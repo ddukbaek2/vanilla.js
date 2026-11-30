@@ -3,7 +3,7 @@
 // - WebGL2 가 보장하는 최솟값은 MAX_VERTEX_UNIFORM_VECTORS 256, MAX_FRAGMENT_UNIFORM_VECTORS 224 칸이다. 데스크탑은 4096 이라 넘어도 돌지만 안드로이드(갤럭시 Z 폴드3)는 256 에서 링크에 실패한다.
 // - 엔진이 짓는 프로그램마다 기본 블록 유니폼을 vec4 칸으로 세어(mat4 4 칸, 배열은 원소마다 한 칸 이상) 한도 안인지 본다.
 //   조각 셰이더가 쓰는 샘플러 수도 WebGL2 최솟값 MAX_TEXTURE_IMAGE_UNITS 16 안인지 본다. (텍스처 유닛 번호가 아니라 한 프로그램이 쓰는 수)
-//   몸 기능 비트를 전부 켠 것(TOON_FEATURE_ALL)과 하나씩 뺀 것, 인스턴스 꼴, 모서리 어둠, 모프 타깃(morph 비트, 세 정점 셰이더와 모프 선의 판), 바깥선, 그림자 깊이, 선의 판, 그림자 맵과 아틀라스, 스키닝 렌더러(뼈 96, 모프 96), 피부 렌더러, 효과를 모두 짓는다.
+//   몸 기능 비트(그리기 낱말과 빛 낱말)를 전부 켠 것과 하나씩 뺀 것, 인스턴스 꼴, 모서리 어둠, 모프 타깃(morph 비트, 세 정점 셰이더와 모프 선의 판), 바깥선, 그림자 깊이, 선의 판, 그림자 맵과 아틀라스, 스키닝 렌더러(뼈 96, 모프 96), 피부 렌더러, 효과를 모두 짓는다.
 //   정점 셰이더가 쓰는 샘플러 수도 WebGL2 최솟값 MAX_VERTEX_TEXTURE_IMAGE_UNITS 16 안인지 본다.
 //   툰 후처리 합성은 톤매핑 곡선(ToonToneMapping)마다 색 표를 건 것과 뺀 것을 모두 짓는다. 글레어(setGlare)의 뽑기, 줄, 얹기 패스도 짓는다.
 //   뼈 행렬 배열은 유니폼 블록(JointBlock)으로 넘겨 기본 블록에 들지 않는다.
@@ -142,7 +142,10 @@ try {
 		};
 		const engine = await import("/import.js");
 		const { ToonRenderer, ToonMaterial, ToonInstanceLayout, ToonScreenOutline, ToonVfx, ToonPostProcess, ToonToneMapping, ShadowMap, ShadowAtlas, SkinnedModelRenderer, HumanSkinRenderer, AmbientOcclusionEffect, SubsurfaceScatteringEffect, BloomEffect, MultiLevelBloomEffect, composeToonProgramSources, ShaderProgram } = engine;
-		const featureNameList = ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "rampTexture", "shadeStops", "rim", "shadeRim", "shadow", "intensityLimit", "normalMap", "boxProjection", "maskTexture", "shadeColorTexture", "faceShadowTexture", "hairHighlight", "hairShiftTexture", "pointSpot", "pointDecay", "pointRange"];
+		// 몸 기능 갈래 이름. (그리기 낱말 다음 빛 낱말, 엔진의 TOON_DRAW_FEATURE_LIST 와 TOON_LIGHT_FEATURE_LIST 차례)
+		const drawFeatureNameList = ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "shadow", "normalMap", "boxProjection", "maskTexture", "shadeColorTexture", "faceShadowTexture", "hairHighlight", "hairShiftTexture"];
+		const lightFeatureNameList = ["rampTexture", "shadeStops", "rim", "shadeRim", "intensityLimit", "pointSpot", "pointDecay", "pointRange"];
+		const featureNameList = drawFeatureNameList.concat(lightFeatureNameList);
 		const instanceLayout = new ToonInstanceLayout([{ name: "instanceMatrix", size: 16 }, { name: "instanceTint", size: 4 }, { name: "instanceLineId", size: 1 }]);
 		const material = new ToonMaterial({ name: "probe", surfaceChunk: "void applySurface(inout ToonSurface surface) { surface.baseColor *= 0.8; }" });
 		const buildSources = (sourceMaterial, layout, isAmbientOcclusion, disabledFeatures, isMorphed) => {
@@ -153,7 +156,7 @@ try {
 				new ShaderProgram(gl, sources.depthVertexShader, sources.depthFragmentShader, sources.attributeLocationTable);
 			}
 		};
-		// 몸 기능 비트: 전부 켠 것(TOON_FEATURE_ALL), 하나씩 뺀 것, 전부 뺀 것. 재질과 인스턴스 꼴, 모서리 어둠, 모프 타깃(morph 비트, 켜면 세 정점 셰이더에 TOON_MORPH_GLSL)의 조합.
+		// 몸 기능 비트: 전부 켠 것(두 낱말 모두), 하나씩 뺀 것, 전부 뺀 것. 재질과 인스턴스 꼴, 모서리 어둠, 모프 타깃(morph 비트, 켜면 세 정점 셰이더에 TOON_MORPH_GLSL)의 조합.
 		const featureSetList = [[], featureNameList.slice()];
 		for (const name of featureNameList) {
 			featureSetList.push([name]);

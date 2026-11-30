@@ -736,7 +736,7 @@ export class ToonDrawQueue {
 	//==============================================================================
 	/**
 	 * @param { object } renderer - ToonRenderer.
-	 * @returns { object } { isAmbientOcclusion, requests, morphLineSource } (requests 는 { material, instanceLayout, featureMask, isBodyDrawn, isMorphed } 의 배열, isAmbientOcclusion 은 이 줄이 모서리 어둠을 켠 것, morphLineSource 는 모프 선의 판을 지을 ToonScreenOutline 이나 null)
+	 * @returns { object } { isAmbientOcclusion, requests, morphLineSource } (requests 는 { material, instanceLayout, featureMask, lightFeatureMask, isBodyDrawn, isMorphed } 의 배열, isAmbientOcclusion 은 이 줄이 모서리 어둠을 켠 것, morphLineSource 는 모프 선의 판을 지을 ToonScreenOutline 이나 null)
 	 * @private
 	 */
 	readProgramRequests(renderer) {
@@ -761,13 +761,14 @@ export class ToonDrawQueue {
 					if (isMorphed && !hasMorphTargets) {
 						continue;
 					}
-					const featureMask = isBodyDrawn ? renderer.readFeatureMask(state, lightSet, isMorphed) : -1;
-					const key = `${material !== null ? material.getId() : 0}/${instanceLayout !== null ? instanceLayout.getId() : 0}/${featureMask}/${isMorphed ? 1 : 0}`;
+					const featureMask = isBodyDrawn ? renderer.readFeatureMask(state, isMorphed) : -1;
+					const lightFeatureMask = isBodyDrawn ? renderer.readLightFeatureMask(lightSet) : 0;
+					const key = `${material !== null ? material.getId() : 0}/${instanceLayout !== null ? instanceLayout.getId() : 0}/${featureMask}/${lightFeatureMask}/${isMorphed ? 1 : 0}`;
 					if (keySet.has(key)) {
 						continue;
 					}
 					keySet.add(key);
-					requests.push({ material: material, instanceLayout: instanceLayout, featureMask: featureMask, isBodyDrawn: isBodyDrawn, isMorphed: isMorphed });
+					requests.push({ material: material, instanceLayout: instanceLayout, featureMask: featureMask, lightFeatureMask: lightFeatureMask, isBodyDrawn: isBodyDrawn, isMorphed: isMorphed });
 				}
 				// 선의 판 주인은 모프 모형을 만났을 때만 읽는다. (모서리 어둠의 미리 그리기는 처음 읽을 때 지어지니 모프 없는 장면은 예전 그대로)
 				if (hasMorphTargets && morphLineSource === null && !item.isTransparent && !item.isAfterPostProcess) {

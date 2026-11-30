@@ -444,63 +444,102 @@ const SOLID_FEATURE_CHUNK = `#ifdef TOON_NO_BASE_TEXTURE
 #endif
 `;
 
-// 몸 조각 셰이더의 기능 갈래. (순서가 기능 비트 자리다. 비트 i 가 켜져 있으면 그 갈래를 쓰는 그리기, 꺼져 있으면 TOON_NO_* 를 정의해 글을 뺀다)
+// 몸 조각 셰이더의 기능 갈래. (갈래가 켜져 있으면 그 갈래를 쓰는 그리기, 꺼져 있으면 TOON_NO_* 를 정의해 글을 뺀다)
 //   렌더러가 그리기의 텍스처, 빛 묶음, 그림자 입력을 보고 스스로 비트를 정한다. (유니티 셰이더 키워드 변형과 같은 꼴, 게임이 이름을 적지 않는다)
+// - TOON_FEATURE_DEFINE_LIST 는 지운 갈래의 #define 을 소스에 넣는 차례다. (차례가 소스 글이라 새 이름은 뒤에 붙인다)
+// - 비트는 두 낱말에 둔다. 그리기 낱말(그리기 꼴이 켜는 것, TOON_DRAW_FEATURE_LIST 의 자리 i 가 비트 i)과 빛 낱말(빛 묶음이 켜는 것, TOON_LIGHT_FEATURE_LIST).
+//   갈래가 32 를 넘어 자바스크립트 비트 연산(32 비트 정수) 하나에 담기지 않아서다. 프로그램 열쇠도 두 낱말을 쓴다. (러스트는 같은 이름과 차례)
 const TOON_FEATURE_DEFINE_LIST = ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "rampTexture", "shadeStops", "rim", "shadeRim", "shadow", "intensityLimit", "normalMap", "boxProjection", "maskTexture", "shadeColorTexture", "faceShadowTexture", "hairHighlight", "hairShiftTexture", "pointSpot", "pointDecay", "pointRange"];
 const TOON_FEATURE_DEFINE_TABLE = { baseTexture: "TOON_NO_BASE_TEXTURE", emissiveTexture: "TOON_NO_EMISSIVE_TEXTURE", decalTexture: "TOON_NO_DECAL_TEXTURE", matcap: "TOON_NO_MATCAP", angelRing: "TOON_NO_ANGEL_RING", rampTexture: "TOON_NO_RAMP_TEXTURE", shadeStops: "TOON_NO_SHADE_STOPS", rim: "TOON_NO_RIM", shadeRim: "TOON_NO_SHADE_RIM", shadow: "TOON_NO_SHADOW", intensityLimit: "TOON_NO_INTENSITY_LIMIT", normalMap: "TOON_NO_NORMAL_MAP", boxProjection: "TOON_NO_BOX_PROJECTION", maskTexture: "TOON_NO_MASK_TEXTURE", shadeColorTexture: "TOON_NO_SHADE_COLOR_TEXTURE", faceShadowTexture: "TOON_NO_FACE_SHADOW_TEXTURE", hairHighlight: "TOON_NO_HAIR_HIGHLIGHT", hairShiftTexture: "TOON_NO_HAIR_SHIFT_TEXTURE", pointSpot: "TOON_NO_POINT_SPOT", pointDecay: "TOON_NO_POINT_DECAY", pointRange: "TOON_NO_POINT_RANGE" };
-const TOON_FEATURE_BASE_TEXTURE = 1;
-const TOON_FEATURE_EMISSIVE_TEXTURE = 2;
-const TOON_FEATURE_DECAL_TEXTURE = 4;
-const TOON_FEATURE_MATCAP = 8;
-const TOON_FEATURE_ANGEL_RING = 16;
-const TOON_FEATURE_RAMP_TEXTURE = 32;
-const TOON_FEATURE_SHADE_STOPS = 64;
-const TOON_FEATURE_RIM = 128;
-const TOON_FEATURE_SHADE_RIM = 256;
-const TOON_FEATURE_SHADOW = 512;
-const TOON_FEATURE_INTENSITY_LIMIT = 1024;
-const TOON_FEATURE_NORMAL_MAP = 2048;
-const TOON_FEATURE_BOX_PROJECTION = 4096;
-const TOON_FEATURE_MASK_TEXTURE = 8192;
-const TOON_FEATURE_SHADE_COLOR_TEXTURE = 16384;
-const TOON_FEATURE_FACE_SHADOW_TEXTURE = 32768;
-const TOON_FEATURE_HAIR_HIGHLIGHT = 65536;
-const TOON_FEATURE_HAIR_SHIFT_TEXTURE = 131072;
-const TOON_FEATURE_POINT_SPOT = 262144;
-const TOON_FEATURE_POINT_DECAY = 524288;
-const TOON_FEATURE_POINT_RANGE = 1048576;
-const TOON_FEATURE_POINT_BITS = TOON_FEATURE_POINT_SPOT | TOON_FEATURE_POINT_DECAY | TOON_FEATURE_POINT_RANGE;
-const TOON_FEATURE_ALL = 2097151;
-// 모프 타깃 비트. (몸 조각 셰이더의 갈래가 아니라 세 정점 셰이더에 TOON_MORPH_GLSL 을 넣은 프로그램 칸을 고른다, 모형에 모프 타깃이 있고 쓰는 가중치가 있는 그리기만 켠다)
+const TOON_DRAW_FEATURE_LIST = ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "shadow", "normalMap", "boxProjection", "maskTexture", "shadeColorTexture", "faceShadowTexture", "hairHighlight", "hairShiftTexture"];
+const TOON_LIGHT_FEATURE_LIST = ["rampTexture", "shadeStops", "rim", "shadeRim", "intensityLimit", "pointSpot", "pointDecay", "pointRange"];
+const TOON_DRAW_FEATURE_BASE_TEXTURE = 1;
+const TOON_DRAW_FEATURE_EMISSIVE_TEXTURE = 2;
+const TOON_DRAW_FEATURE_DECAL_TEXTURE = 4;
+const TOON_DRAW_FEATURE_MATCAP = 8;
+const TOON_DRAW_FEATURE_ANGEL_RING = 16;
+const TOON_DRAW_FEATURE_SHADOW = 32;
+const TOON_DRAW_FEATURE_NORMAL_MAP = 64;
+const TOON_DRAW_FEATURE_BOX_PROJECTION = 128;
+const TOON_DRAW_FEATURE_MASK_TEXTURE = 256;
+const TOON_DRAW_FEATURE_SHADE_COLOR_TEXTURE = 512;
+const TOON_DRAW_FEATURE_FACE_SHADOW_TEXTURE = 1024;
+const TOON_DRAW_FEATURE_HAIR_HIGHLIGHT = 2048;
+const TOON_DRAW_FEATURE_HAIR_SHIFT_TEXTURE = 4096;
+const TOON_DRAW_FEATURE_ALL = 8191;
+// 모프 타깃 비트. (그리기 낱말, 몸 조각 셰이더의 갈래가 아니라 세 정점 셰이더에 TOON_MORPH_GLSL 을 넣은 프로그램 칸을 고른다, 모형에 모프 타깃이 있고 쓰는 가중치가 있는 그리기만 켠다)
 // - 나머지 비트는 그 칸 안의 몸 기능 갈래를 고른다. 꺼진 그리기는 모프를 넣기 전과 같은 프로그램을 쓴다.
-// - 몸 기능 갈래 비트(TOON_FEATURE_DEFINE_LIST 의 자리 i 가 비트 i)와 겹치지 않게 높은 자리에 둔다. (갈래가 늘어도 그대로, 32 비트 부호 칸은 쓰지 않는다)
-const TOON_FEATURE_MORPH = 1073741824;
-const TOON_FEATURE_LIGHT_BIT_TABLE = { rampTexture: TOON_FEATURE_RAMP_TEXTURE, shadeStops: TOON_FEATURE_SHADE_STOPS, rim: TOON_FEATURE_RIM, shadeRim: TOON_FEATURE_SHADE_RIM, intensityLimit: TOON_FEATURE_INTENSITY_LIMIT, pointSpot: TOON_FEATURE_POINT_SPOT, pointDecay: TOON_FEATURE_POINT_DECAY, pointRange: TOON_FEATURE_POINT_RANGE }; // prewarmDrawQueue 의 lightFeatureList 이름 → 비트.
+// - 그리기 갈래 비트와 겹치지 않게 높은 자리에 둔다. (갈래가 늘어도 그대로, 32 비트 부호 칸은 쓰지 않는다)
+const TOON_DRAW_FEATURE_MORPH = 1073741824;
+const TOON_LIGHT_FEATURE_RAMP_TEXTURE = 1;
+const TOON_LIGHT_FEATURE_SHADE_STOPS = 2;
+const TOON_LIGHT_FEATURE_RIM = 4;
+const TOON_LIGHT_FEATURE_SHADE_RIM = 8;
+const TOON_LIGHT_FEATURE_INTENSITY_LIMIT = 16;
+const TOON_LIGHT_FEATURE_POINT_SPOT = 32;
+const TOON_LIGHT_FEATURE_POINT_DECAY = 64;
+const TOON_LIGHT_FEATURE_POINT_RANGE = 128;
+const TOON_LIGHT_FEATURE_POINT_BITS = TOON_LIGHT_FEATURE_POINT_SPOT | TOON_LIGHT_FEATURE_POINT_DECAY | TOON_LIGHT_FEATURE_POINT_RANGE;
+const TOON_LIGHT_FEATURE_ALL = 255;
+const TOON_LIGHT_FEATURE_KEY_SCALE = 65536; // 몸 변형 칸의 수 열쇠 = 그리기 낱말 x 이 값 + 빛 낱말. (빛 낱말은 16 비트 안, 그리기 낱말 31 비트와 곱해도 2^53 안이라 정수로 정확하다)
+const TOON_DRAW_FEATURE_BIT_TABLE = System.Object.fromEntries(TOON_DRAW_FEATURE_LIST.map((name, index) => [name, 1 << index])); // 이름 → 그리기 낱말 비트.
+const TOON_LIGHT_FEATURE_BIT_TABLE = System.Object.fromEntries(TOON_LIGHT_FEATURE_LIST.map((name, index) => [name, 1 << index])); // 이름 → 빛 낱말 비트. (prewarmDrawQueue 의 lightFeatureList)
 // 빛 묶음의 점광이 쓰는 갈래 비트. (셰이더에 넘기는 점광 수 안에서 스포트라이트, 거리 감쇠, 반지름 가운데 쓰는 빛이 하나라도 있으면 그 비트를 켠다)
 // - 점광이 하나도 없으면 세 비트를 모두 켠다. (점광 고리가 돌지 않으니 글을 빼도 이득이 없고, 점광 없는 장면의 변형이 점광 비트가 생기기 전과 같다)
 function readPointFeatureMask(lightSet) {
 	const pointLights = lightSet.getPointLights();
 	const pointLightCount = lightSet.getPointLightCount();
 	if (pointLightCount <= 0) {
-		return TOON_FEATURE_POINT_BITS;
+		return TOON_LIGHT_FEATURE_POINT_BITS;
 	}
 	let mask = 0;
 	for (let lightIndex = 0; lightIndex < pointLightCount; ++lightIndex) {
 		const pointLight = pointLights[lightIndex];
 		if (pointLight.direction !== null) {
-			mask |= TOON_FEATURE_POINT_SPOT;
+			mask |= TOON_LIGHT_FEATURE_POINT_SPOT;
 		}
 		if (pointLight.decay > 0) {
-			mask |= TOON_FEATURE_POINT_DECAY;
+			mask |= TOON_LIGHT_FEATURE_POINT_DECAY;
 		}
 		if (pointLight.range > 0) {
-			mask |= TOON_FEATURE_POINT_RANGE;
+			mask |= TOON_LIGHT_FEATURE_POINT_RANGE;
 		}
 	}
 	return mask;
 }
+
+//==============================================================================
+// 두 낱말이 모든 갈래를 켰는지. (그렇면 갈래를 지우지 않은 기본 몸 프로그램을 쓴다, 모프 비트는 보지 않는다)
+//==============================================================================
+/**
+ * @param { number } featureMask - 그리기 낱말.
+ * @param { number } lightFeatureMask - 빛 낱말.
+ * @returns { boolean } 모두 켰으면 참.
+ */
+function isFullFeatureMask(featureMask, lightFeatureMask) {
+	return (featureMask & TOON_DRAW_FEATURE_ALL) === TOON_DRAW_FEATURE_ALL && (lightFeatureMask & TOON_LIGHT_FEATURE_ALL) === TOON_LIGHT_FEATURE_ALL;
+}
+
+//==============================================================================
+// 두 낱말에서 지울 갈래 이름. (TOON_FEATURE_DEFINE_LIST 차례, composeToonProgramSources 의 disabledFeatures)
+//==============================================================================
+/**
+ * @param { number } featureMask - 그리기 낱말.
+ * @param { number } lightFeatureMask - 빛 낱말.
+ * @returns { Array<string> } 꺼진 갈래 이름.
+ */
+function readDisabledFeatures(featureMask, lightFeatureMask) {
+	const disabledFeatures = [];
+	for (const name of TOON_FEATURE_DEFINE_LIST) {
+		const lightBit = TOON_LIGHT_FEATURE_BIT_TABLE[name];
+		const isEnabled = lightBit !== undefined ? (lightFeatureMask & lightBit) !== 0 : (featureMask & TOON_DRAW_FEATURE_BIT_TABLE[name]) !== 0;
+		if (!isEnabled) {
+			disabledFeatures.push(name);
+		}
+	}
+	return disabledFeatures;
+}
 const PREWARM_FINISH_PER_STEP = 3; // 미리 짓기가 한 걸음에 끝내는 프로그램 수. (끝내기의 유니폼 칸 읽기를 프레임에 나눈다)
-const TOON_FEATURE_DRAW_BITS = TOON_FEATURE_BASE_TEXTURE | TOON_FEATURE_EMISSIVE_TEXTURE | TOON_FEATURE_DECAL_TEXTURE | TOON_FEATURE_MATCAP | TOON_FEATURE_ANGEL_RING | TOON_FEATURE_SHADOW | TOON_FEATURE_NORMAL_MAP | TOON_FEATURE_BOX_PROJECTION | TOON_FEATURE_MASK_TEXTURE | TOON_FEATURE_SHADE_COLOR_TEXTURE | TOON_FEATURE_FACE_SHADOW_TEXTURE | TOON_FEATURE_HAIR_HIGHLIGHT | TOON_FEATURE_HAIR_SHIFT_TEXTURE | TOON_FEATURE_MORPH;
 
 // 몸을 그리는 조각 셰이더의 머리. (유니폼, 표면과 빛 구조, 공용 함수)
 const SOLID_FRAGMENT_HEAD = `#version 300 es
@@ -2379,7 +2418,7 @@ function writeDrawState(state, options) {
 	state[DRAW_STATE_IS_HAIR_HIGHLIGHTED] = isHairHighlightGiven(options);
 	state[DRAW_STATE_HAIR_SHIFT_TEXTURE] = state[DRAW_STATE_IS_HAIR_HIGHLIGHTED] ? readTexture(options.hairShiftTexture) : null;
 	state[DRAW_STATE_MORPH_WEIGHTS] = options.morphWeights !== undefined && options.morphWeights !== null ? options.morphWeights : null;
-	state[DRAW_STATE_FEATURE_BITS] = (state[DRAW_STATE_BASE_COLOR_TEXTURE] !== null ? TOON_FEATURE_BASE_TEXTURE : 0) | (state[DRAW_STATE_EMISSIVE_TEXTURE] !== null ? TOON_FEATURE_EMISSIVE_TEXTURE : 0) | (state[DRAW_STATE_DECAL_TEXTURE] !== null ? TOON_FEATURE_DECAL_TEXTURE : 0) | (state[DRAW_STATE_MATCAP_TEXTURE] !== null ? TOON_FEATURE_MATCAP : 0) | (state[DRAW_STATE_ANGEL_RING_TEXTURE] !== null ? TOON_FEATURE_ANGEL_RING : 0) | (options.receivesShadow !== false ? TOON_FEATURE_SHADOW : 0) | (state[DRAW_STATE_NORMAL_TEXTURE] !== null ? TOON_FEATURE_NORMAL_MAP : 0) | (state[DRAW_STATE_BOX_PROJECTION_SCALE] > 0 ? TOON_FEATURE_BOX_PROJECTION : 0) | (state[DRAW_STATE_MASK_TEXTURE] !== null ? TOON_FEATURE_MASK_TEXTURE : 0) | (state[DRAW_STATE_SHADE_COLOR_TEXTURE] !== null ? TOON_FEATURE_SHADE_COLOR_TEXTURE : 0) | (state[DRAW_STATE_FACE_SHADOW_TEXTURE] !== null ? TOON_FEATURE_FACE_SHADOW_TEXTURE : 0) | (state[DRAW_STATE_IS_HAIR_HIGHLIGHTED] ? TOON_FEATURE_HAIR_HIGHLIGHT : 0) | (state[DRAW_STATE_HAIR_SHIFT_TEXTURE] !== null ? TOON_FEATURE_HAIR_SHIFT_TEXTURE : 0);
+	state[DRAW_STATE_FEATURE_BITS] = (state[DRAW_STATE_BASE_COLOR_TEXTURE] !== null ? TOON_DRAW_FEATURE_BASE_TEXTURE : 0) | (state[DRAW_STATE_EMISSIVE_TEXTURE] !== null ? TOON_DRAW_FEATURE_EMISSIVE_TEXTURE : 0) | (state[DRAW_STATE_DECAL_TEXTURE] !== null ? TOON_DRAW_FEATURE_DECAL_TEXTURE : 0) | (state[DRAW_STATE_MATCAP_TEXTURE] !== null ? TOON_DRAW_FEATURE_MATCAP : 0) | (state[DRAW_STATE_ANGEL_RING_TEXTURE] !== null ? TOON_DRAW_FEATURE_ANGEL_RING : 0) | (options.receivesShadow !== false ? TOON_DRAW_FEATURE_SHADOW : 0) | (state[DRAW_STATE_NORMAL_TEXTURE] !== null ? TOON_DRAW_FEATURE_NORMAL_MAP : 0) | (state[DRAW_STATE_BOX_PROJECTION_SCALE] > 0 ? TOON_DRAW_FEATURE_BOX_PROJECTION : 0) | (state[DRAW_STATE_MASK_TEXTURE] !== null ? TOON_DRAW_FEATURE_MASK_TEXTURE : 0) | (state[DRAW_STATE_SHADE_COLOR_TEXTURE] !== null ? TOON_DRAW_FEATURE_SHADE_COLOR_TEXTURE : 0) | (state[DRAW_STATE_FACE_SHADOW_TEXTURE] !== null ? TOON_DRAW_FEATURE_FACE_SHADOW_TEXTURE : 0) | (state[DRAW_STATE_IS_HAIR_HIGHLIGHTED] ? TOON_DRAW_FEATURE_HAIR_HIGHLIGHT : 0) | (state[DRAW_STATE_HAIR_SHIFT_TEXTURE] !== null ? TOON_DRAW_FEATURE_HAIR_SHIFT_TEXTURE : 0);
 }
 
 //==============================================================================
@@ -2437,14 +2476,14 @@ export function readActiveMorphWeights(mesh, morphWeights) {
 // 미리 짓기 요청이 모프 타깃을 넣은 프로그램 칸을 쓰는지. (ToonDrawQueue.readProgramRequests 의 isMorphed, 없으면 몸 기능 비트의 모프 비트)
 //==============================================================================
 /**
- * @param { object } request - { featureMask, isMorphed } (isMorphed 는 없을 수 있다)
+ * @param { object } request - { featureMask, lightFeatureMask, isMorphed } (isMorphed 는 없을 수 있다)
  * @returns { boolean } 모프 칸이면 참.
  */
 function isMorphedProgramRequest(request) {
 	if (request.isMorphed !== undefined) {
 		return request.isMorphed === true;
 	}
-	return request.featureMask >= 0 && (request.featureMask & TOON_FEATURE_MORPH) !== 0;
+	return request.featureMask >= 0 && (request.featureMask & TOON_DRAW_FEATURE_MORPH) !== 0;
 }
 
 //==============================================================================
@@ -2906,16 +2945,17 @@ export class ToonRenderer {
 	 * @param { ToonMaterial | null } material - 머티리얼.
 	 * @param { ToonInstanceLayout | null } instanceLayout - 인스턴스 꼴.
 	 * @param { boolean } isAmbientOcclusion - 모서리 어둠 몸 프로그램인지.
-	 * @param { number } [featureMask] - 기능 갈래 몸이면 기능 비트. (-1 이면 프로그램 칸의 열쇠)
+	 * @param { number } [featureMask] - 기능 갈래 몸이면 그리기 낱말. (-1 이면 프로그램 칸의 열쇠)
+	 * @param { number } [lightFeatureMask] - 기능 갈래 몸이면 빛 낱말. (프로그램 칸의 열쇠면 보지 않는다, 기본 0)
 	 * @param { boolean } [isMorphed] - 모프 프로그램 칸인지. (기본은 featureMask 의 모프 비트, 프로그램 칸의 열쇠면 false)
 	 * @returns { string } 열쇠. (readProgramSetVariant 의 열쇠와 같은 꼴, 모프 칸은 /morph 가 붙는다)
 	 * @private
 	 */
-	readProgramKey(material, instanceLayout, isAmbientOcclusion, featureMask = -1, isMorphed = featureMask >= 0 && (featureMask & TOON_FEATURE_MORPH) !== 0) {
+	readProgramKey(material, instanceLayout, isAmbientOcclusion, featureMask = -1, lightFeatureMask = 0, isMorphed = featureMask >= 0 && (featureMask & TOON_DRAW_FEATURE_MORPH) !== 0) {
 		const baseKey = `${material !== null ? material.getId() : 0}/${instanceLayout !== null ? instanceLayout.getId() : 0}`;
 		const ambientOcclusionKey = isAmbientOcclusion ? `${baseKey}/ao` : baseKey;
 		const key = isMorphed ? `${ambientOcclusionKey}/morph` : ambientOcclusionKey;
-		return featureMask >= 0 ? `${key}/v${featureMask}` : key;
+		return featureMask >= 0 ? `${key}/v${featureMask}/${lightFeatureMask}` : key;
 	}
 
 	//==============================================================================
@@ -3002,7 +3042,7 @@ export class ToonRenderer {
 		if (lastProgramKey !== null && lastProgramKey.material === material && lastProgramKey.instanceLayout === instanceLayout && lastProgramKey.isAmbientOcclusion === isAmbientOcclusion && lastProgramKey.isMorphed === isMorphed) {
 			return lastProgramKey.programSet;
 		}
-		const key = this.readProgramKey(material, instanceLayout, isAmbientOcclusion, -1, isMorphed);
+		const key = this.readProgramKey(material, instanceLayout, isAmbientOcclusion, -1, 0, isMorphed);
 		if (this.#programSets.has(key)) {
 			const programSet = this.#programSets.get(key);
 			this.#lastProgramKey = { material: material, instanceLayout: instanceLayout, isAmbientOcclusion: isAmbientOcclusion, isMorphed: isMorphed, programSet: programSet };
@@ -3173,7 +3213,7 @@ export class ToonRenderer {
 				const isMorphed = isMorphedProgramRequest(request);
 				const programSet = this.readProgramSetVariant(request.material, request.instanceLayout, isAmbientOcclusion, isMorphed);
 				if (programSet !== null && request.featureMask >= 0) {
-					this.readSolidVariant(programSet, request.material, request.instanceLayout, request.featureMask);
+					this.readSolidVariant(programSet, request.material, request.instanceLayout, request.featureMask, request.lightFeatureMask);
 				}
 			}
 			for (const morphLineSource of programRequests.morphLineSourceList) {
@@ -3185,13 +3225,13 @@ export class ToonRenderer {
 			if (material === null && instanceLayout === null && !isAmbientOcclusionSet && !isMorphedSet) {
 				return;
 			}
-			const key = this.readProgramKey(material, instanceLayout, isAmbientOcclusionSet, -1, isMorphedSet);
+			const key = this.readProgramKey(material, instanceLayout, isAmbientOcclusionSet, -1, 0, isMorphedSet);
 			if (this.#programSets.has(key) || this.#pendingBuilds.has(key)) {
 				return;
 			}
 			try {
 				this.#pendingBuilds.set(key, this.startProgramList(material, instanceLayout, isAmbientOcclusionSet, true, isMorphedSet));
-				unitList.push({ isVariant: false, material: material, instanceLayout: instanceLayout, isAmbientOcclusion: isAmbientOcclusionSet, isMorphed: isMorphedSet, featureMask: -1 });
+				unitList.push({ isVariant: false, material: material, instanceLayout: instanceLayout, isAmbientOcclusion: isAmbientOcclusionSet, isMorphed: isMorphedSet, featureMask: -1, lightFeatureMask: 0 });
 			}
 			catch (error) {
 				// 컨텍스트를 잃은 탓 같은 것은 그릴 때 다시 짓고 알린다.
@@ -3217,22 +3257,23 @@ export class ToonRenderer {
 		}
 		for (const request of programRequests.requests) {
 			const featureMask = request.featureMask;
-			if (featureMask < 0 || (featureMask & TOON_FEATURE_ALL) === TOON_FEATURE_ALL) {
+			const lightFeatureMask = request.lightFeatureMask;
+			if (featureMask < 0 || isFullFeatureMask(featureMask, lightFeatureMask)) {
 				continue;
 			}
-			const isMorphed = (featureMask & TOON_FEATURE_MORPH) !== 0;
-			const setKey = this.readProgramKey(request.material, request.instanceLayout, isAmbientOcclusion, -1, isMorphed);
+			const isMorphed = (featureMask & TOON_DRAW_FEATURE_MORPH) !== 0;
+			const setKey = this.readProgramKey(request.material, request.instanceLayout, isAmbientOcclusion, -1, 0, isMorphed);
 			const builtSet = this.#programSets.get(setKey);
-			if (builtSet === null || (builtSet !== undefined && (builtSet.isShared === true || (builtSet.variants !== undefined && builtSet.variants.has(featureMask))))) {
+			if (builtSet === null || (builtSet !== undefined && (builtSet.isShared === true || (builtSet.variants !== undefined && builtSet.variants.has(featureMask * TOON_LIGHT_FEATURE_KEY_SCALE + lightFeatureMask))))) {
 				continue;
 			}
-			const key = this.readProgramKey(request.material, request.instanceLayout, isAmbientOcclusion, featureMask);
+			const key = this.readProgramKey(request.material, request.instanceLayout, isAmbientOcclusion, featureMask, lightFeatureMask);
 			if (this.#pendingBuilds.has(key)) {
 				continue;
 			}
 			try {
-				this.#pendingBuilds.set(key, this.startSolidVariant(request.material, request.instanceLayout, isAmbientOcclusion, featureMask, true));
-				unitList.push({ isVariant: true, material: request.material, instanceLayout: request.instanceLayout, isAmbientOcclusion: isAmbientOcclusion, isMorphed: isMorphed, featureMask: featureMask });
+				this.#pendingBuilds.set(key, this.startSolidVariant(request.material, request.instanceLayout, isAmbientOcclusion, featureMask, lightFeatureMask, true));
+				unitList.push({ isVariant: true, material: request.material, instanceLayout: request.instanceLayout, isAmbientOcclusion: isAmbientOcclusion, isMorphed: isMorphed, featureMask: featureMask, lightFeatureMask: lightFeatureMask });
 			}
 			catch (error) {
 				// 위와 같다.
@@ -3266,7 +3307,7 @@ export class ToonRenderer {
 		};
 		addMorphLineSource(programRequests.morphLineSource);
 		const keySet = new System.Set();
-		const requestKey = (request) => `${request.material !== null ? request.material.getId() : 0}/${request.instanceLayout !== null ? request.instanceLayout.getId() : 0}/${request.featureMask}/${isMorphedProgramRequest(request) ? 1 : 0}`;
+		const requestKey = (request) => `${request.material !== null ? request.material.getId() : 0}/${request.instanceLayout !== null ? request.instanceLayout.getId() : 0}/${request.featureMask}/${request.lightFeatureMask}/${isMorphedProgramRequest(request) ? 1 : 0}`;
 		for (const request of requests) {
 			keySet.add(requestKey(request));
 		}
@@ -3284,8 +3325,8 @@ export class ToonRenderer {
 				}
 			}
 		}
-		const lightMaskList = []; // 빛 묶음 쪽 비트를 이 값으로 바꿔 맞춰 볼 것. (lightSetList)
-		const addedMaskList = []; // 요청이 이미 가진 빛 묶음 쪽 비트에 더해 맞춰 볼 것. (lightFeatureList)
+		const lightMaskList = []; // 빛 낱말을 이 값으로 바꿔 맞춰 볼 것. (lightSetList)
+		const addedMaskList = []; // 요청이 이미 가진 빛 낱말에 더해 맞춰 볼 것. (lightFeatureList)
 		if (options.lightSetList !== undefined) {
 			for (const lightSet of options.lightSetList) {
 				lightMaskList.push(this.readLightFeatureMask(lightSet));
@@ -3295,7 +3336,7 @@ export class ToonRenderer {
 			for (const nameList of options.lightFeatureList) {
 				let lightMask = 0;
 				for (const name of nameList) {
-					const bit = TOON_FEATURE_LIGHT_BIT_TABLE[name];
+					const bit = TOON_LIGHT_FEATURE_BIT_TABLE[name];
 					if (bit === undefined) {
 						throw new System.Error(`ToonRenderer.prewarmDrawQueue: 알 수 없는 빛 기능 이름 ${name} (rampTexture, shadeStops, rim, shadeRim, intensityLimit, pointSpot, pointDecay, pointRange)`);
 					}
@@ -3310,15 +3351,15 @@ export class ToonRenderer {
 			if (request.featureMask < 0) {
 				continue;
 			}
-			const featureMaskList = [];
+			const lightFeatureMaskList = [];
 			for (const lightMask of lightMaskList) {
-				featureMaskList.push((request.featureMask & TOON_FEATURE_DRAW_BITS) | lightMask);
+				lightFeatureMaskList.push(lightMask);
 			}
 			for (const addedMask of addedMaskList) {
-				featureMaskList.push(request.featureMask | addedMask);
+				lightFeatureMaskList.push(request.lightFeatureMask | addedMask);
 			}
-			for (const featureMask of featureMaskList) {
-				const expanded = { material: request.material, instanceLayout: request.instanceLayout, featureMask: featureMask, isBodyDrawn: request.isBodyDrawn, isMorphed: isMorphedProgramRequest(request) };
+			for (const lightFeatureMask of lightFeatureMaskList) {
+				const expanded = { material: request.material, instanceLayout: request.instanceLayout, featureMask: request.featureMask, lightFeatureMask: lightFeatureMask, isBodyDrawn: request.isBodyDrawn, isMorphed: isMorphedProgramRequest(request) };
 				const key = requestKey(expanded);
 				if (!keySet.has(key)) {
 					keySet.add(key);
@@ -3330,15 +3371,22 @@ export class ToonRenderer {
 	}
 
 	//==============================================================================
-	// 빛 묶음 쪽 몸 기능 비트. (readFeatureMask 의 빛 묶음 몫, 열쇠 칸은 건드리지 않는다)
+	// 빛 묶음이 켜는 몸 기능 비트. (빛 낱말, 마지막에 셈한 빛 묶음과 판 번호가 같으면 다시 셈하지 않는다)
 	//==============================================================================
 	/**
 	 * @param { ToonLightSet } lightSet - 빛 묶음.
-	 * @returns { number } 빛 묶음 쪽 기능 비트.
+	 * @returns { number } 빛 낱말. (TOON_LIGHT_FEATURE_LIST 의 자리 i 가 비트 i)
 	 * @private
 	 */
 	readLightFeatureMask(lightSet) {
-		return (lightSet.getRampTexture() !== null ? TOON_FEATURE_RAMP_TEXTURE : 0) | (lightSet.getShadeRamp().positions.length >= 2 ? TOON_FEATURE_SHADE_STOPS : 0) | (lightSet.getRimLight().power > 0 ? TOON_FEATURE_RIM : 0) | (lightSet.getShadeRimLight().power > 0 ? TOON_FEATURE_SHADE_RIM : 0) | (lightSet.isLightIntensityLimited() ? TOON_FEATURE_INTENSITY_LIMIT : 0) | readPointFeatureMask(lightSet);
+		if (this.#featureLightSet === lightSet && this.#featureLightVersion === lightSet.getVersion()) {
+			return this.#featureLightMask;
+		}
+		const lightMask = (lightSet.getRampTexture() !== null ? TOON_LIGHT_FEATURE_RAMP_TEXTURE : 0) | (lightSet.getShadeRamp().positions.length >= 2 ? TOON_LIGHT_FEATURE_SHADE_STOPS : 0) | (lightSet.getRimLight().power > 0 ? TOON_LIGHT_FEATURE_RIM : 0) | (lightSet.getShadeRimLight().power > 0 ? TOON_LIGHT_FEATURE_SHADE_RIM : 0) | (lightSet.isLightIntensityLimited() ? TOON_LIGHT_FEATURE_INTENSITY_LIMIT : 0) | readPointFeatureMask(lightSet);
+		this.#featureLightSet = lightSet;
+		this.#featureLightVersion = lightSet.getVersion();
+		this.#featureLightMask = lightMask;
+		return lightMask;
 	}
 
 	//==============================================================================
@@ -3365,14 +3413,14 @@ export class ToonRenderer {
 				}
 				continue;
 			}
-			const key = this.readProgramKey(unit.material, unit.instanceLayout, unit.isAmbientOcclusion, unit.featureMask, unit.isMorphed);
+			const key = this.readProgramKey(unit.material, unit.instanceLayout, unit.isAmbientOcclusion, unit.featureMask, unit.lightFeatureMask, unit.isMorphed);
 			const pending = this.#pendingBuilds.get(key);
 			let isDone = false;
 			if (pending === undefined) {
 				isDone = true; // 그릴 때 이미 끝냈거나 머티리얼을 지웠다.
 			}
 			else if (!unit.isVariant) {
-				const baseKey = this.readProgramKey(unit.material, unit.instanceLayout, false, -1, unit.isMorphed);
+				const baseKey = this.readProgramKey(unit.material, unit.instanceLayout, false, -1, 0, unit.isMorphed);
 				const isBaseWaiting = unit.isAmbientOcclusion && this.#pendingBuilds.has(baseKey);
 				if (!isBaseWaiting && finishBudget > 0 && pending.every((shaderProgram) => shaderProgram.isBuildComplete())) {
 					this.readProgramSetVariant(unit.material, unit.instanceLayout, unit.isAmbientOcclusion, unit.isMorphed);
@@ -3381,7 +3429,7 @@ export class ToonRenderer {
 				}
 			}
 			else {
-				const setKey = this.readProgramKey(unit.material, unit.instanceLayout, unit.isAmbientOcclusion, -1, unit.isMorphed);
+				const setKey = this.readProgramKey(unit.material, unit.instanceLayout, unit.isAmbientOcclusion, -1, 0, unit.isMorphed);
 				if (!this.#pendingBuilds.has(setKey)) {
 					const programSet = this.#programSets.get(setKey);
 					if (programSet === undefined || programSet === null || programSet.isShared === true) {
@@ -3389,7 +3437,7 @@ export class ToonRenderer {
 						isDone = true;
 					}
 					else if (finishBudget > 0 && pending.isBuildComplete()) {
-						this.readSolidVariant(programSet, unit.material, unit.instanceLayout, unit.featureMask);
+						this.readSolidVariant(programSet, unit.material, unit.instanceLayout, unit.featureMask, unit.lightFeatureMask);
 						finishBudget -= 1;
 						isDone = true;
 					}
@@ -3432,28 +3480,17 @@ export class ToonRenderer {
 	}
 
 	//==============================================================================
-	// 그리기가 쓰는 몸 기능 갈래 비트. (그리기 꼴의 비트에 빛 묶음과 그림자 입력을 더한다)
+	// 그리기가 쓰는 몸 기능 갈래 비트. (그리기 낱말, 그리기 꼴의 비트에 모프 비트를 더한다, 빛 낱말은 readLightFeatureMask)
 	//==============================================================================
 	/**
 	 * @param { Array<any> } state - readDrawEntry 의 푼 칸.
-	 * @param { ToonLightSet } lightSet - 이 그리기의 빛 묶음.
 	 * @param { boolean } [isMorphed] - 모프 타깃을 쓰는 그리기인지. (기본 false, 참이면 모프 비트를 더한다, readActiveMorphWeights)
-	 * @returns { number } 기능 비트. (모프 비트를 뺀 나머지가 TOON_FEATURE_ALL 이면 전부 쓰는 기본 프로그램)
+	 * @returns { number } 그리기 낱말. (모프 비트를 뺀 나머지가 TOON_DRAW_FEATURE_ALL 이고 빛 낱말이 TOON_LIGHT_FEATURE_ALL 이면 전부 쓰는 기본 프로그램)
 	 * @private
 	 */
-	readFeatureMask(state, lightSet, isMorphed = false) {
-		let lightMask = 0;
-		if (this.#featureLightSet === lightSet && this.#featureLightVersion === lightSet.getVersion()) {
-			lightMask = this.#featureLightMask;
-		}
-		else {
-			lightMask = (lightSet.getRampTexture() !== null ? TOON_FEATURE_RAMP_TEXTURE : 0) | (lightSet.getShadeRamp().positions.length >= 2 ? TOON_FEATURE_SHADE_STOPS : 0) | (lightSet.getRimLight().power > 0 ? TOON_FEATURE_RIM : 0) | (lightSet.getShadeRimLight().power > 0 ? TOON_FEATURE_SHADE_RIM : 0) | (lightSet.isLightIntensityLimited() ? TOON_FEATURE_INTENSITY_LIMIT : 0) | readPointFeatureMask(lightSet);
-			this.#featureLightSet = lightSet;
-			this.#featureLightVersion = lightSet.getVersion();
-			this.#featureLightMask = lightMask;
-		}
+	readFeatureMask(state, isMorphed = false) {
 		// 그림자 입력이 없을 때 그림자 갈래를 빼면 맥 크롬에서 툰 예제 하나(toonview)가 8 화소 1 단계 달라져(컴파일러가 식을 다르게 접음) 비트에 넣지 않는다. 그리기 꼴의 receivesShadow false 만 뺀다.
-		return state[DRAW_STATE_FEATURE_BITS] | lightMask | (isMorphed ? TOON_FEATURE_MORPH : 0);
+		return state[DRAW_STATE_FEATURE_BITS] | (isMorphed ? TOON_DRAW_FEATURE_MORPH : 0);
 	}
 
 	//==============================================================================
@@ -3463,13 +3500,14 @@ export class ToonRenderer {
 	 * @param { object } programSet - readProgramSet 의 칸.
 	 * @param { ToonMaterial | null } material - 머티리얼.
 	 * @param { ToonInstanceLayout | null } instanceLayout - 인스턴스 꼴.
-	 * @param { number } featureMask - 기능 비트.
+	 * @param { number } featureMask - 그리기 낱말.
+	 * @param { number } lightFeatureMask - 빛 낱말.
 	 * @returns { object } 몸 프로그램 칸.
 	 * @private
 	 */
-	readSolidVariant(programSet, material, instanceLayout, featureMask) {
+	readSolidVariant(programSet, material, instanceLayout, featureMask, lightFeatureMask) {
 		// 모프 비트는 programSet 이 이미 고른 것이다. (모프 칸이면 그 칸의 몸이 전부 켠 몸)
-		if ((featureMask & TOON_FEATURE_ALL) === TOON_FEATURE_ALL || programSet.isShared === true) {
+		if (isFullFeatureMask(featureMask, lightFeatureMask) || programSet.isShared === true) {
 			return programSet.solid;
 		}
 		let variants = programSet.variants;
@@ -3477,7 +3515,8 @@ export class ToonRenderer {
 			variants = new System.Map();
 			programSet.variants = variants;
 		}
-		let entry = variants.get(featureMask);
+		const variantKey = featureMask * TOON_LIGHT_FEATURE_KEY_SCALE + lightFeatureMask;
+		let entry = variants.get(variantKey);
 		if (entry !== undefined) {
 			return entry;
 		}
@@ -3485,7 +3524,7 @@ export class ToonRenderer {
 		try {
 			const isAmbientOcclusion = programSet.isAmbientOcclusion === true;
 			// 미리 짓기가 컴파일을 맡겨 둔 것이 있으면 그것을 끝내 쓴다.
-			const pendingKey = this.readProgramKey(material, instanceLayout, isAmbientOcclusion, featureMask);
+			const pendingKey = this.readProgramKey(material, instanceLayout, isAmbientOcclusion, featureMask, lightFeatureMask);
 			const pendingProgram = this.#pendingBuilds.get(pendingKey);
 			// 찍기 모드는 그 자리에서 짓는다. (병렬 컴파일이 끝나는 때는 실제 시간이라 맡기면 기본 몸으로 그리는 프레임 수가 실행마다 달라진다, 러스트 판과 같다)
 			const engine = System.vanillaEngine;
@@ -3496,21 +3535,21 @@ export class ToonRenderer {
 			}
 			if (pendingProgram === undefined && isAsyncProgramBuild && ShaderProgram.isParallelCompileSupported(this.getWebGL2RenderingContext())) {
 				// 처음 보는 변형은 컴파일만 맡기고 이번 프레임은 기본 몸으로 그려 프레임을 막지 않는다.
-				this.#pendingBuilds.set(pendingKey, this.startSolidVariant(material, instanceLayout, isAmbientOcclusion, featureMask, true));
+				this.#pendingBuilds.set(pendingKey, this.startSolidVariant(material, instanceLayout, isAmbientOcclusion, featureMask, lightFeatureMask, true));
 				return programSet.solid;
 			}
 			let solidProgram = this.takePendingBuild(pendingKey);
 			if (solidProgram === null) {
-				solidProgram = this.startSolidVariant(material, instanceLayout, isAmbientOcclusion, featureMask, false);
+				solidProgram = this.startSolidVariant(material, instanceLayout, isAmbientOcclusion, featureMask, lightFeatureMask, false);
 			}
 			solidProgram.finishBuild();
 			this.prepareSolidProgram(solidProgram, isAmbientOcclusion);
 			entry = { program: solidProgram, kind: ToonProgramKind.solid, lightSet: null, lightVersion: -1 };
 		}
 		catch (error) {
-			System.console.error(`ToonRenderer: 기능 갈래 ${featureMask} 의 몸 셰이더를 짓지 못해 기본 몸 셰이더로 그립니다.`, error);
+			System.console.error(`ToonRenderer: 기능 갈래 ${featureMask}/${lightFeatureMask} 의 몸 셰이더를 짓지 못해 기본 몸 셰이더로 그립니다.`, error);
 		}
-		variants.set(featureMask, entry);
+		variants.set(variantKey, entry);
 		return entry;
 	}
 
@@ -3521,19 +3560,15 @@ export class ToonRenderer {
 	 * @param { ToonMaterial | null } material - 머티리얼.
 	 * @param { ToonInstanceLayout | null } instanceLayout - 인스턴스 꼴.
 	 * @param { boolean } isAmbientOcclusion - 모서리 어둠 몸 프로그램인지.
-	 * @param { number } featureMask - 기능 비트.
+	 * @param { number } featureMask - 그리기 낱말.
+	 * @param { number } lightFeatureMask - 빛 낱말.
 	 * @param { boolean } isDeferred - 컴파일만 맡길 때 true.
 	 * @returns { ShaderProgram } 지은 몸 프로그램.
 	 * @private
 	 */
-	startSolidVariant(material, instanceLayout, isAmbientOcclusion, featureMask, isDeferred) {
-		const disabledFeatures = [];
-		for (let index = 0; index < TOON_FEATURE_DEFINE_LIST.length; ++index) {
-			if ((featureMask & (1 << index)) === 0) {
-				disabledFeatures.push(TOON_FEATURE_DEFINE_LIST[index]);
-			}
-		}
-		const sources = composeToonProgramSources(material, instanceLayout, isAmbientOcclusion, this.#colorSpace, disabledFeatures, (featureMask & TOON_FEATURE_MORPH) !== 0);
+	startSolidVariant(material, instanceLayout, isAmbientOcclusion, featureMask, lightFeatureMask, isDeferred) {
+		const disabledFeatures = readDisabledFeatures(featureMask, lightFeatureMask);
+		const sources = composeToonProgramSources(material, instanceLayout, isAmbientOcclusion, this.#colorSpace, disabledFeatures, (featureMask & TOON_DRAW_FEATURE_MORPH) !== 0);
 		return new ShaderProgram(this.getWebGL2RenderingContext(), sources.solidVertexShader, sources.solidFragmentShader, sources.attributeLocationTable, isDeferred);
 	}
 
@@ -6364,7 +6399,7 @@ export class ToonRenderer {
 
 		// 몸.
 		const lightSet = state[DRAW_STATE_LIGHT_SET] !== null ? state[DRAW_STATE_LIGHT_SET] : this.#lightSet;
-		const solidEntry = this.readSolidVariant(programSet, material, instanceLayout, this.readFeatureMask(state, lightSet, isMorphed));
+		const solidEntry = this.readSolidVariant(programSet, material, instanceLayout, this.readFeatureMask(state, isMorphed), this.readLightFeatureMask(lightSet));
 		const solidProgram = solidEntry.program;
 		solidProgram.useProgram();
 		this.uploadFrameUniforms(solidEntry);
