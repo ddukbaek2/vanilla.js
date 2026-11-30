@@ -98,6 +98,66 @@ void main() {
 }
 `;
 
+// FXAA 와 대비 적응 샤픈 셰이더. (예제 toonshading 의 FXAA_FRAGMENTSHADER_SOURCE 를 그대로 옮김, 톤매핑과 색 곡선을 마친 화면 색에 건다)
+// - FXAA 는 휘도 대비로 끝 방향을 찾아 그 방향으로 두 번 섞는다. (NVIDIA FXAA 의 가벼운 꼴, 방향 줄임 1/8, 최소 1/128, 최대 8 텍셀)
+// - sharpenStrength 가 0 보다 크면 FXAA 뒤에 이웃 넷의 대비에 맞춰 날을 세운다. (AMD FidelityFX CAS 와 같은 뜻의 대비 적응 샤픈)
+const FXAA_FRAGMENT_SHADER = `#version 300 es
+precision highp float;
+in vec2 fragmentTextureCoordinate;
+uniform sampler2D sourceTexture;
+uniform vec2 texelSize;
+uniform float sharpenStrength;
+out vec4 fragmentColor;
+
+float luminance(vec3 color) {
+	return dot(color, vec3(0.299, 0.587, 0.114));
+}
+
+vec3 sharpen(vec3 color, vec2 coordinate) {
+	vec3 north = texture(sourceTexture, coordinate + vec2(0.0, -1.0) * texelSize).rgb;
+	vec3 south = texture(sourceTexture, coordinate + vec2(0.0, 1.0) * texelSize).rgb;
+	vec3 west = texture(sourceTexture, coordinate + vec2(-1.0, 0.0) * texelSize).rgb;
+	vec3 east = texture(sourceTexture, coordinate + vec2(1.0, 0.0) * texelSize).rgb;
+	vec3 minimumColor = min(color, min(min(north, south), min(west, east)));
+	vec3 maximumColor = max(color, max(max(north, south), max(west, east)));
+	vec3 contrast = min(minimumColor, 1.0 - maximumColor) / max(maximumColor, vec3(0.001));
+	vec3 weight = sqrt(clamp(contrast, 0.0, 1.0)) * sharpenStrength;
+	vec3 sharpened = (color + (north + south + west + east) * weight) / (1.0 + 4.0 * weight);
+	return mix(color, color * 2.0 - sharpened, weight);
+}
+
+void main() {
+	vec3 colorNorthWest = texture(sourceTexture, fragmentTextureCoordinate + vec2(-1.0, -1.0) * texelSize).rgb;
+	vec3 colorNorthEast = texture(sourceTexture, fragmentTextureCoordinate + vec2(1.0, -1.0) * texelSize).rgb;
+	vec3 colorSouthWest = texture(sourceTexture, fragmentTextureCoordinate + vec2(-1.0, 1.0) * texelSize).rgb;
+	vec3 colorSouthEast = texture(sourceTexture, fragmentTextureCoordinate + vec2(1.0, 1.0) * texelSize).rgb;
+	vec3 colorCenter = texture(sourceTexture, fragmentTextureCoordinate).rgb;
+	float lumaNorthWest = luminance(colorNorthWest);
+	float lumaNorthEast = luminance(colorNorthEast);
+	float lumaSouthWest = luminance(colorSouthWest);
+	float lumaSouthEast = luminance(colorSouthEast);
+	float lumaCenter = luminance(colorCenter);
+	float lumaMinimum = min(lumaCenter, min(min(lumaNorthWest, lumaNorthEast), min(lumaSouthWest, lumaSouthEast)));
+	float lumaMaximum = max(lumaCenter, max(max(lumaNorthWest, lumaNorthEast), max(lumaSouthWest, lumaSouthEast)));
+
+	vec2 direction;
+	direction.x = -((lumaNorthWest + lumaNorthEast) - (lumaSouthWest + lumaSouthEast));
+	direction.y = ((lumaNorthWest + lumaSouthWest) - (lumaNorthEast + lumaSouthEast));
+	float directionReduce = max((lumaNorthWest + lumaNorthEast + lumaSouthWest + lumaSouthEast) * (0.25 * 0.125), 1.0 / 128.0);
+	float reciprocalDirectionMinimum = 1.0 / (min(abs(direction.x), abs(direction.y)) + directionReduce);
+	direction = min(vec2(8.0), max(vec2(-8.0), direction * reciprocalDirectionMinimum)) * texelSize;
+
+	vec3 colorA = 0.5 * (texture(sourceTexture, fragmentTextureCoordinate + direction * (1.0 / 3.0 - 0.5)).rgb + texture(sourceTexture, fragmentTextureCoordinate + direction * (2.0 / 3.0 - 0.5)).rgb);
+	vec3 colorB = colorA * 0.5 + 0.25 * (texture(sourceTexture, fragmentTextureCoordinate + direction * -0.5).rgb + texture(sourceTexture, fragmentTextureCoordinate + direction * 0.5).rgb);
+	float lumaB = luminance(colorB);
+	vec3 color = (lumaB < lumaMinimum || lumaB > lumaMaximum) ? colorA : colorB;
+	if (sharpenStrength > 0.0) {
+		color = sharpen(color, fragmentTextureCoordinate);
+	}
+	fragmentColor = vec4(color, 1.0);
+}
+`;
+
 // 화면 공간 모서리 어둠(GTAO) 셰이더의 공용 머리. (선의 판의 노멀과 깊이를 읽는다)
 // - 깊이는 역투영 행렬로 보기 공간 자리로 되돌려 원근과 직교를 함께 받는다. 노멀은 선의 판의 팔면체 노멀(월드)을 보기 회전으로 돌린다.
 // - 반 해상도 칸 j 가 읽는 온 해상도 화소는 floor(j x 배 + 0.5) 다. (흐림과 키우기가 같은 화소를 다시 찾는다)
@@ -368,6 +428,10 @@ export class ToonPostProcess {
 	/** @private @type { Array<number> } */ #hazeColor;
 	/** @private @type { number } */ #hazeAmount;
 	/** @private @type { number } */ #vignetteStrength;
+	/** @private @type { boolean } */ #isFxaaEnabled; // 합성 뒤 FXAA 를 거는지.
+	/** @private @type { number } */ #sharpenStrength; // FXAA 뒤 대비 적응 샤픈 세기. (0 이면 없음)
+	/** @private @type { FullscreenPass | null } */ #fxaaPass; // FXAA 패스. (처음 켤 때 짓는다)
+	/** @private @type { RenderTarget | null } */ #finishRenderTarget; // FXAA 가 읽는 합성 결과 판. (출력 크기 RGBA8, 처음 켤 때 짓는다)
 	/** @private @type { object } */ #ambientOcclusion; // 모서리 어둠 설정. ({ isEnabled, intensity, radius, resolutionScale, directLightingStrength })
 	/** @private @type { object | null } */ #ambientOcclusionPasses; // 모서리 어둠의 세 패스. ({ occlusionPass, blurPass, upsamplePass }, 처음 셀 때 짓는다)
 	/** @private @type { object | null } */ #ambientOcclusionTarget; // 모서리 어둠 판. ({ occlusionTexture, blurTexture, resultTexture 와 그 프레임버퍼, width, height, cellWidth, cellHeight })
@@ -417,6 +481,10 @@ export class ToonPostProcess {
 		this.#hazeColor = [0, 0, 0];
 		this.#hazeAmount = 0;
 		this.#vignetteStrength = 0;
+		this.#isFxaaEnabled = false;
+		this.#sharpenStrength = 0;
+		this.#fxaaPass = null;
+		this.#finishRenderTarget = null;
 		this.#ambientOcclusion = { isEnabled: false, intensity: 0.5, radius: 0.5, resolutionScale: 0.5, directLightingStrength: 0 };
 		this.#ambientOcclusionPasses = null;
 		this.#ambientOcclusionTarget = null;
@@ -661,8 +729,17 @@ export class ToonPostProcess {
 				bloomTexture = this.#bloomEffect.getResultTexture();
 			}
 		}
-		webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, outputFramebuffer);
-		webGL2RenderingContext.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+		const isFxaaEnabled = this.#isFxaaEnabled;
+		if (isFxaaEnabled) {
+			// FXAA 를 켜면 합성을 출력 크기의 판에 그리고, FXAA 패스가 그 판을 읽어 출력에 쓴다.
+			const finishRenderTarget = this.readFinishRenderTarget(viewport[2], viewport[3]);
+			finishRenderTarget.bind();
+			webGL2RenderingContext.clearBufferfv(webGL2RenderingContext.COLOR, 0, ZERO_CLEAR_FLOAT_VALUE);
+		}
+		else {
+			webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, outputFramebuffer);
+			webGL2RenderingContext.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+		}
 		webGL2RenderingContext.disable(webGL2RenderingContext.DEPTH_TEST);
 		webGL2RenderingContext.disable(webGL2RenderingContext.BLEND);
 		const compositePass = this.#compositePass;
@@ -707,6 +784,42 @@ export class ToonPostProcess {
 		webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE2);
 		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, null);
 		webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
+		if (isFxaaEnabled) {
+			const finishRenderTarget = this.#finishRenderTarget;
+			const fxaaPass = this.#fxaaPass;
+			webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, outputFramebuffer);
+			webGL2RenderingContext.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+			fxaaPass.useProgram();
+			webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, finishRenderTarget.getColorTexture(0));
+			webGL2RenderingContext.uniform1i(fxaaPass.getUniformLocation("sourceTexture"), 0);
+			webGL2RenderingContext.uniform2f(fxaaPass.getUniformLocation("texelSize"), 1 / finishRenderTarget.getWidth(), 1 / finishRenderTarget.getHeight());
+			webGL2RenderingContext.uniform1f(fxaaPass.getUniformLocation("sharpenStrength"), this.#sharpenStrength);
+			fxaaPass.draw();
+			webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, null);
+		}
+	}
+
+	//==============================================================================
+	// FXAA 가 읽는 합성 결과 판 꺼내기. (출력 크기 RGBA8, 깊이 없음, 처음에 짓고 크기가 바뀌면 고친다)
+	//==============================================================================
+	/**
+	 * @param { number } width - 출력 너비. (픽셀)
+	 * @param { number } height - 출력 높이. (픽셀)
+	 * @returns { RenderTarget } 합성 결과 판.
+	 */
+	readFinishRenderTarget(width, height) {
+		const targetWidth = System.Math.max(1, System.Math.round(width));
+		const targetHeight = System.Math.max(1, System.Math.round(height));
+		if (this.#finishRenderTarget === null) {
+			this.#finishRenderTarget = new RenderTarget(this.#webGL2RenderingContext, targetWidth, targetHeight, false, { colorAttachmentCount: 1, useFloatColor: false, sampleCount: 0 });
+		}
+		else if (this.#finishRenderTarget.getWidth() !== targetWidth || this.#finishRenderTarget.getHeight() !== targetHeight) {
+			this.#finishRenderTarget.resize(targetWidth, targetHeight);
+		}
+		if (this.#fxaaPass === null) {
+			this.#fxaaPass = new FullscreenPass(this.#webGL2RenderingContext, FXAA_FRAGMENT_SHADER);
+		}
+		return this.#finishRenderTarget;
 	}
 
 	//==============================================================================
@@ -882,6 +995,62 @@ export class ToonPostProcess {
 	 */
 	setVignette(vignetteStrength) {
 		this.#vignetteStrength = System.Math.max(0, vignetteStrength);
+	}
+
+	//==============================================================================
+	// FXAA 와 대비 적응 샤픈 설정. (합성을 마친 화면 색에 거는 빠른 근사 안티에일리어싱, 처음은 꺼짐)
+	// - 유니티 URP 카메라의 Fast Approximate Anti-aliasing (FXAA) 와 같은 자리다. MSAA(sampleCount)와 함께 써도 되고, MSAA 를 못 쓰거나 끈 기기에서 계단을 줄인다.
+	// - sharpenStrength 는 FXAA 뒤 이웃 넷의 대비에 맞춘 샤픈 세기다. (0 이면 없음, 0.5 가 예제 값, AMD FidelityFX CAS 와 같은 뜻)
+	// - 켜면 출력 크기의 RGBA8 판 하나와 전체 화면 패스 하나가 더 든다. 끄면 화면과 비용이 그대로다.
+	//==============================================================================
+	/**
+	 * @param { boolean } isFxaaEnabled - FXAA 를 걸지.
+	 * @param { number } [sharpenStrength] - FXAA 뒤 대비 적응 샤픈 세기. (0 이상, 기본 0)
+	 * @example <caption>MSAA 없이 FXAA 와 샤픈으로 계단 줄이기</caption>
+	 * import { ToonRenderer, ToonPostProcess, MeshBuilder, createBoxGeometry, Camera3D, Matrix4, Vector3 } from "./vanilla.js";
+	 * const canvas = Object.assign(document.createElement("canvas"), { width: 320, height: 180 });
+	 * const webGL2RenderingContext = canvas.getContext("webgl2", { antialias: false });
+	 * const postProcess = new ToonPostProcess(webGL2RenderingContext, canvas.width, canvas.height, { sampleCount: 0 });
+	 * postProcess.setFxaa(true, 0.5);
+	 * const renderer = new ToonRenderer(webGL2RenderingContext);
+	 * renderer.setHdrOutput(postProcess.getUseFloatColor());
+	 * const builder = new MeshBuilder();
+	 * builder.addPart(createBoxGeometry(1, 1, 1), Matrix4.createIdentity(), "#d0a070", { hasOutline: true });
+	 * const mesh = renderer.createMesh(builder.readArrays());
+	 * const camera = new Camera3D();
+	 * camera.setPerspective(0.8, 0.1, 100);
+	 * camera.setAspectRatio(canvas.width / canvas.height);
+	 * camera.lookAt(Vector3.create(1.5, 1.2, 2.5), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0));
+	 * postProcess.begin([0.1, 0.12, 0.16]);
+	 * renderer.beginFrameWithCamera(camera);
+	 * renderer.drawMesh(mesh, Matrix4.createRotationY(0.4));
+	 * renderer.endFrame();
+	 * postProcess.end(null, [0, 0, canvas.width, canvas.height]);
+	 * console.log(postProcess.isFxaaEnabled(), postProcess.getSharpenStrength());
+	 */
+	setFxaa(isFxaaEnabled, sharpenStrength = 0) {
+		this.#isFxaaEnabled = isFxaaEnabled === true;
+		this.#sharpenStrength = System.Math.max(0, sharpenStrength);
+	}
+
+	//==============================================================================
+	// FXAA 를 거는지. (setFxaa 의 값)
+	//==============================================================================
+	/**
+	 * @returns { boolean } FXAA 를 걸면 true.
+	 */
+	isFxaaEnabled() {
+		return this.#isFxaaEnabled;
+	}
+
+	//==============================================================================
+	// 대비 적응 샤픈 세기. (setFxaa 의 둘째 값, 0 이면 없음)
+	//==============================================================================
+	/**
+	 * @returns { number } 샤픈 세기.
+	 */
+	getSharpenStrength() {
+		return this.#sharpenStrength;
 	}
 
 	//==============================================================================
@@ -1254,6 +1423,14 @@ export class ToonPostProcess {
 			this.#multiLevelBloomEffect = null;
 		}
 		this.#compositePass.destroy();
+		if (this.#fxaaPass !== null) {
+			this.#fxaaPass.destroy();
+			this.#fxaaPass = null;
+		}
+		if (this.#finishRenderTarget !== null) {
+			this.#finishRenderTarget.destroy();
+			this.#finishRenderTarget = null;
+		}
 		this.deleteAmbientOcclusionTarget();
 		const ambientOcclusionPasses = this.#ambientOcclusionPasses;
 		if (ambientOcclusionPasses !== null) {
