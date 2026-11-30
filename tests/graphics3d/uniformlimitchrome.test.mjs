@@ -2,6 +2,7 @@
 // 정점 유니폼 칸 한도의 크롬 시험. (NODE_PATH=$(npm root -g) node tests/graphics3d/uniformlimitchrome.test.mjs)
 // - WebGL2 가 보장하는 최솟값은 MAX_VERTEX_UNIFORM_VECTORS 256, MAX_FRAGMENT_UNIFORM_VECTORS 224 칸이다. 데스크탑은 4096 이라 넘어도 돌지만 안드로이드(갤럭시 Z 폴드3)는 256 에서 링크에 실패한다.
 // - 엔진이 짓는 프로그램마다 기본 블록 유니폼을 vec4 칸으로 세어(mat4 4 칸, 배열은 원소마다 한 칸 이상) 한도 안인지 본다.
+//   조각 셰이더가 쓰는 샘플러 수도 WebGL2 최솟값 MAX_TEXTURE_IMAGE_UNITS 16 안인지 본다. (텍스처 유닛 번호가 아니라 한 프로그램이 쓰는 수)
 //   몸 기능 비트를 전부 켠 것(TOON_FEATURE_ALL)과 하나씩 뺀 것, 인스턴스 꼴, 모서리 어둠, 바깥선, 그림자 깊이, 선의 판, 그림자 맵과 아틀라스, 스키닝 렌더러(뼈 96, 모프 96), 피부 렌더러, 효과를 모두 짓는다.
 //   뼈 행렬 배열은 유니폼 블록(JointBlock)으로 넘겨 기본 블록에 들지 않는다.
 //   puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
@@ -108,6 +109,7 @@ try {
 			const blockList = count > 0 ? gl.getActiveUniforms(program, indexList, gl.UNIFORM_BLOCK_INDEX) : [];
 			let vertexRows = 0;
 			let fragmentRows = 0;
+			let fragmentSamplers = 0;
 			let biggest = "";
 			for (let index = 0; index < count; ++index) {
 				if (blockList[index] !== -1) {
@@ -125,13 +127,16 @@ try {
 				}
 				if (pattern.test(fragmentSource)) {
 					fragmentRows += rows;
+					if (rows === 0) {
+						fragmentSamplers += info.size;
+					}
 				}
 			}
-			programList.push({ linked: gl.getProgramParameter(program, gl.LINK_STATUS), vertexRows: Math.ceil(vertexRows), fragmentRows: Math.ceil(fragmentRows), biggest: biggest, hasJointBlock: gl.getUniformBlockIndex(program, "JointBlock") !== gl.INVALID_INDEX });
+			programList.push({ linked: gl.getProgramParameter(program, gl.LINK_STATUS), vertexRows: Math.ceil(vertexRows), fragmentRows: Math.ceil(fragmentRows), fragmentSamplers: fragmentSamplers, biggest: biggest, hasJointBlock: gl.getUniformBlockIndex(program, "JointBlock") !== gl.INVALID_INDEX });
 		};
 		const engine = await import("/import.js");
 		const { ToonRenderer, ToonMaterial, ToonInstanceLayout, ToonScreenOutline, ToonVfx, ShadowMap, ShadowAtlas, SkinnedModelRenderer, HumanSkinRenderer, AmbientOcclusionEffect, SubsurfaceScatteringEffect, BloomEffect, MultiLevelBloomEffect, composeToonProgramSources, ShaderProgram } = engine;
-		const featureNameList = ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "rampTexture", "shadeStops", "rim", "shadeRim", "shadow", "intensityLimit"];
+		const featureNameList = ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "rampTexture", "shadeStops", "rim", "shadeRim", "shadow", "intensityLimit", "normalMap", "boxProjection"];
 		const instanceLayout = new ToonInstanceLayout([{ name: "instanceMatrix", size: 16 }, { name: "instanceTint", size: 4 }, { name: "instanceLineId", size: 1 }]);
 		const material = new ToonMaterial({ name: "probe", surfaceChunk: "void applySurface(inout ToonSurface surface) { surface.baseColor *= 0.8; }" });
 		const buildSources = (sourceMaterial, layout, isAmbientOcclusion, disabledFeatures) => {
@@ -173,6 +178,7 @@ check(result.toonProgramCount > 100, "툰 몸 기능 변형을 센 수 (" + resu
 let jointProgramCount = 0;
 let worstVertex = 0;
 let worstFragment = 0;
+let worstSamplers = 0;
 for (const program of result.programList) {
 	check(program.linked, "링크됨");
 	worstVertex = Math.max(worstVertex, program.vertexRows);
@@ -180,6 +186,8 @@ for (const program of result.programList) {
 	jointProgramCount += program.hasJointBlock ? 1 : 0;
 	check(program.vertexRows <= 256, "정점 유니폼 " + program.vertexRows + " 칸이 WebGL2 최솟값 256 칸 안" + program.biggest);
 	check(program.fragmentRows <= 224, "조각 유니폼 " + program.fragmentRows + " 칸이 WebGL2 최솟값 224 칸 안");
+	worstSamplers = Math.max(worstSamplers, program.fragmentSamplers);
+	check(program.fragmentSamplers <= 16, "조각 셰이더가 쓰는 샘플러 " + program.fragmentSamplers + " 개가 WebGL2 최솟값 MAX_TEXTURE_IMAGE_UNITS 16 안");
 }
 check(jointProgramCount >= 40, "뼈 행렬 블록(JointBlock)을 쓰는 프로그램 수 (" + jointProgramCount + ")");
-console.log("유니폼 칸 한도 크롬 시험 통과 (프로그램 " + result.programList.length + " 개, 정점 최대 " + worstVertex + " 칸, 조각 최대 " + worstFragment + " 칸, " + checkCount + " 개 확인)");
+console.log("유니폼 칸 한도 크롬 시험 통과 (프로그램 " + result.programList.length + " 개, 정점 최대 " + worstVertex + " 칸, 조각 최대 " + worstFragment + " 칸, 조각 샘플러 최대 " + worstSamplers + " 개, " + checkCount + " 개 확인)");

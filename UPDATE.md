@@ -1,5 +1,13 @@
 # 업데이트 기록
 
+# 0.4.1 (개발 중)
+
+## 새 기능과 바뀐 것
+
+- 툰 노멀 맵(정석: 유니티 툰 셰이더와 언리얼 툰, glTF normalTexture 처럼 접선 공간 노멀 맵을 받음): ToonRenderer 그리기 꼴에 normalTexture(접선 공간 노멀 맵, RGB = 노멀 x 0.5 + 0.5, createTexture 의 isColorData: false 로 지음)와 normalScale(기본 1, 맵 노멀의 xy 배, glTF normalTexture.scale 과 같은 셈)을 더했다. 접선 틀은 화면 미분으로 셈해 모형에 접선 어트리뷰트가 없어도 된다(Mikkelsen, Bump Mapping Unparametrized Surfaces on the GPU). 노멀 맵을 주지 않은 그리기는 기능 비트로 샘플러와 셈이 프로그램에서 빠져 화면과 비용이 그대로다.
+- 툰 상자 투영(정석: 유니티 Triplanar, 언리얼 WorldAlignedTexture 와 같은 뜻, 면마다 한 축): 그리기 꼴에 boxProjectionScale(기본 0 이면 끔)을 더했다. 주면 바탕색과 노멀 맵을 모형 좌표의 상자 투영(면 노멀이 가장 큰 축의 나머지 두 좌표 x 값)으로 읽어 UV 없는 모형에도 무늬를 입힌다. 세 축이 비기는 45 도 면은 x, y, z 차례로 골라 화소마다 축이 갈려 지글거리지 않는다.
+- 유니폼 한도 시험(tests/graphics3d/uniformlimitchrome.test.mjs)이 새 기능 비트(normalMap, boxProjection)까지 짓고, 조각 셰이더가 쓰는 샘플러 수가 WebGL2 최솟값 MAX_TEXTURE_IMAGE_UNITS 16 안인지도 본다.
+
 # 0.4.0 (2026-11-28)
 
 ## 새 기능과 바뀐 것
