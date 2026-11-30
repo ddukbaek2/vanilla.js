@@ -5,7 +5,7 @@
 //   조각 셰이더가 쓰는 샘플러 수도 WebGL2 최솟값 MAX_TEXTURE_IMAGE_UNITS 16 안인지 본다. (텍스처 유닛 번호가 아니라 한 프로그램이 쓰는 수)
 //   몸 기능 비트를 전부 켠 것(TOON_FEATURE_ALL)과 하나씩 뺀 것, 인스턴스 꼴, 모서리 어둠, 모프 타깃(morph 비트, 세 정점 셰이더와 모프 선의 판), 바깥선, 그림자 깊이, 선의 판, 그림자 맵과 아틀라스, 스키닝 렌더러(뼈 96, 모프 96), 피부 렌더러, 효과를 모두 짓는다.
 //   정점 셰이더가 쓰는 샘플러 수도 WebGL2 최솟값 MAX_VERTEX_TEXTURE_IMAGE_UNITS 16 안인지 본다.
-//   툰 후처리 합성은 톤매핑 곡선(ToonToneMapping)마다 색 표를 건 것과 뺀 것을 모두 짓는다.
+//   툰 후처리 합성은 톤매핑 곡선(ToonToneMapping)마다 색 표를 건 것과 뺀 것을 모두 짓는다. 글레어(setGlare)의 뽑기, 줄, 얹기 패스도 짓는다.
 //   뼈 행렬 배열은 유니폼 블록(JointBlock)으로 넘겨 기본 블록에 들지 않는다.
 //   puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
 //==============================================================================
@@ -138,7 +138,7 @@ try {
 					}
 				}
 			}
-			programList.push({ linked: gl.getProgramParameter(program, gl.LINK_STATUS), vertexRows: Math.ceil(vertexRows), fragmentRows: Math.ceil(fragmentRows), fragmentSamplers: fragmentSamplers, vertexSamplers: vertexSamplers, biggest: biggest, hasJointBlock: gl.getUniformBlockIndex(program, "JointBlock") !== gl.INVALID_INDEX, isToonComposite: fragmentSource.includes("uniform float vignetteStrength;") });
+			programList.push({ linked: gl.getProgramParameter(program, gl.LINK_STATUS), vertexRows: Math.ceil(vertexRows), fragmentRows: Math.ceil(fragmentRows), fragmentSamplers: fragmentSamplers, vertexSamplers: vertexSamplers, biggest: biggest, hasJointBlock: gl.getUniformBlockIndex(program, "JointBlock") !== gl.INVALID_INDEX, isToonComposite: fragmentSource.includes("uniform float vignetteStrength;"), isToonGlare: fragmentSource.includes("uniform vec3 thresholdSettings;") || fragmentSource.includes("uniform vec4 sampleWeights;") || fragmentSource.includes("uniform float glareStrength;") });
 		};
 		const engine = await import("/import.js");
 		const { ToonRenderer, ToonMaterial, ToonInstanceLayout, ToonScreenOutline, ToonVfx, ToonPostProcess, ToonToneMapping, ShadowMap, ShadowAtlas, SkinnedModelRenderer, HumanSkinRenderer, AmbientOcclusionEffect, SubsurfaceScatteringEffect, BloomEffect, MultiLevelBloomEffect, composeToonProgramSources, ShaderProgram } = engine;
@@ -195,6 +195,12 @@ try {
 				postProcess.end(null, [0, 0, 16, 16]);
 			}
 		}
+		// 글레어 패스. (켠 프레임에 처음 짓는다)
+		postProcess.setToneMapping(ToonToneMapping.aces);
+		postProcess.setColorLookup(null);
+		postProcess.setGlare({ isEnabled: true, streakCount: 8, passCount: 4 });
+		postProcess.begin([0, 0, 0]);
+		postProcess.end(null, [0, 0, 16, 16]);
 		objectList.push(postProcess);
 		const error = gl.getError();
 		return { limits: limits, programList: programList, toonProgramCount: toonProgramCount, objectCount: objectList.length, error: error };
@@ -234,4 +240,7 @@ const compositeProgramList = result.programList.filter((program) => program.isTo
 const worstCompositeSamplers = compositeProgramList.reduce((worst, program) => Math.max(worst, program.fragmentSamplers), 0);
 check(compositeProgramList.length === 10, "툰 후처리 합성 갈래 10 개 (곡선 5 x 색 표 둘, " + compositeProgramList.length + ")");
 check(worstCompositeSamplers === 4, "색 표를 건 합성의 조각 샘플러 4 개 (씬, 블룸, 깊이, 색 표, " + worstCompositeSamplers + ")");
-console.log("유니폼 칸 한도 크롬 시험 통과 (프로그램 " + result.programList.length + " 개, 정점 최대 " + worstVertex + " 칸, 조각 최대 " + worstFragment + " 칸, 조각 샘플러 최대 " + worstSamplers + " 개, 정점 샘플러 최대 " + worstVertexSamplers + " 개, 모프 프로그램 " + morphProgramCount + " 개, 합성 갈래 " + compositeProgramList.length + " 개, " + checkCount + " 개 확인)");
+const glareProgramList = result.programList.filter((program) => program.isToonGlare);
+check(glareProgramList.length === 3, "툰 후처리 글레어 패스 3 개 (뽑기, 줄, 얹기, " + glareProgramList.length + ")");
+check(glareProgramList.every((program) => program.fragmentSamplers === 1), "글레어 패스마다 조각 샘플러 1 개");
+console.log("유니폼 칸 한도 크롬 시험 통과 (프로그램 " + result.programList.length + " 개, 정점 최대 " + worstVertex + " 칸, 조각 최대 " + worstFragment + " 칸, 조각 샘플러 최대 " + worstSamplers + " 개, 정점 샘플러 최대 " + worstVertexSamplers + " 개, 모프 프로그램 " + morphProgramCount + " 개, 합성 갈래 " + compositeProgramList.length + " 개, 글레어 패스 " + glareProgramList.length + " 개, " + checkCount + " 개 확인)");
