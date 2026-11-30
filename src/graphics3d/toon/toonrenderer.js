@@ -156,6 +156,7 @@ const FRAME_BLOCK_CHUNK = `layout(std140) uniform ToonFrame {
 	float pointLightShadowSlots[8];
 	vec4 shadowBias;
 	float ambientOcclusionDirectLightingStrength;
+	float frameTime;
 };
 `;
 
@@ -2594,6 +2595,20 @@ export function readActiveMorphWeights(mesh, morphWeights) {
 }
 
 //==============================================================================
+// 엔진 시각을 렌더러의 프레임 시각으로 넘기기. (ToonDrawQueue 와 ToonView3D 가 그리기 전에 부른다, 엔진이 없으면 렌더러 값 그대로)
+//==============================================================================
+/**
+ * @param { ToonRenderer } renderer - 툰 렌더러.
+ */
+export function applyEngineFrameTime(renderer) {
+	const engine = System.vanillaEngine;
+	if (engine === undefined || engine === null || typeof engine.getTimeManager !== "function") {
+		return;
+	}
+	renderer.setFrameTime(engine.getTimeManager().getTime());
+}
+
+//==============================================================================
 // 미리 짓기 요청이 모프 타깃을 넣은 프로그램 칸을 쓰는지. (ToonDrawQueue.readProgramRequests 의 isMorphed, 없으면 몸 기능 비트의 모프 비트)
 //==============================================================================
 /**
@@ -2822,6 +2837,7 @@ export class ToonRenderer {
 	/** @private @type { ToonLightSet } */ #lightSet; // 기본 빛 묶음.
 	/** @private @type { Array<number> } */ #outlineColor; // 바깥선 색. (sRGB, 알파)
 	/** @private @type { boolean } */ #isHdrOutput; // 선형 색을 낼지.
+	/** @private @type { number } */ #frameTime; // 셰이더 시간 애니메이션이 읽는 프레임 시각. (초, setFrameTime)
 	/** @private @type { ToonLightSet | null } */ #featureLightSet = null; // 기능 비트를 셈한 빛 묶음과 판 번호와 비트. (readFeatureMask)
 	/** @private @type { number } */ #featureLightVersion = -1;
 	/** @private @type { number } */ #featureLightMask = 0;
@@ -2921,6 +2937,7 @@ export class ToonRenderer {
 		this.#lightSet = new ToonLightSet();
 		this.#outlineColor = [0.05, 0.05, 0.08, 1];
 		this.#isHdrOutput = false;
+		this.#frameTime = 0;
 		this.#shadowInput = null;
 		this.#ambientOcclusionInput = null;
 		this.#isShadowPass = false;
@@ -5636,6 +5653,8 @@ export class ToonRenderer {
 		values[63] = ambientOcclusionInput !== null ? ambientOcclusionInput.origin[1] : 0;
 		// 모서리 어둠이 직접 빛에 미치는 몫. (걸지 않았으면 0)
 		values[168] = ambientOcclusionInput !== null ? ambientOcclusionInput.directLightingStrength : 0;
+		// 프레임 시각. (setFrameTime 의 초, 블록 끝의 std140 채움 자리라 블록 크기는 그대로)
+		values[169] = this.#frameTime;
 		// 점광 그림자. (칸 넷의 자리, 앞, 위, 첫 칸과 점광마다의 칸 번호, 없으면 0)
 		const localShadowInput = this.#localShadowInput;
 		values.fill(0, 68, 164);
@@ -7073,6 +7092,39 @@ export class ToonRenderer {
 	setHdrOutput(isHdrOutput) {
 		this.#isHdrOutput = isHdrOutput;
 		this.#frameSerial += 1;
+	}
+
+	//==============================================================================
+	// 프레임 시각 설정. (셰이더의 시간 애니메이션이 읽는 초, 프레임 블록 ToonFrame 의 frameTime, 기본 0)
+	// - 유니티 셰이더의 _Time, 언리얼 머티리얼의 Time 노드와 같은 뜻이다. ToonDrawQueue 의 그리기와 ToonView3D 는 엔진 시각(TimeManager.getTime)을 스스로 넘긴다.
+	// - 렌더러를 바로 쓰면 그리기 전에 넘긴다. 바뀌면 다음 그리기부터 프레임 블록에 들어간다. 쓰는 기능이 없으면 화면은 그대로다.
+	//==============================================================================
+	/**
+	 * @param { number } seconds - 프레임 시각. (초, 수가 아니면 0)
+	 * @example <caption>엔진 없이 렌더러를 쓸 때 프레임마다 시각 넘기기</caption>
+	 * import { ToonRenderer } from "./vanilla.js";
+	 * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+	 * renderer.setFrameTime(performance.now() / 1000);
+	 * if (renderer.getFrameTime() <= 0) {
+	 * 	throw new Error("frame time is not set");
+	 * }
+	 */
+	setFrameTime(seconds) {
+		const frameTime = System.Number.isFinite(seconds) ? seconds : 0;
+		if (frameTime !== this.#frameTime) {
+			this.#frameTime = frameTime;
+			this.#frameSerial += 1;
+		}
+	}
+
+	//==============================================================================
+	// 프레임 시각 반환. (setFrameTime 의 값, 기본 0)
+	//==============================================================================
+	/**
+	 * @returns { number } 프레임 시각. (초)
+	 */
+	getFrameTime() {
+		return this.#frameTime;
 	}
 
 	//==============================================================================

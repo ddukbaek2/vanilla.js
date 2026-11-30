@@ -5,7 +5,7 @@ const System = globalThis;
 import { Component } from "../../core/component.js";
 import { Rect } from "../../base/rect.js";
 import { Camera3D } from "../camera3d.js";
-import { ToonRenderer } from "./toonrenderer.js";
+import { ToonRenderer, applyEngineFrameTime } from "./toonrenderer.js";
 import { reportShaderBuildFailure } from "../../core/graphic/shaderprogram.js";
 import { RenderTarget } from "../rendertarget.js";
 
@@ -373,6 +373,7 @@ export class ToonView3D extends Component {
 		}
 		const camera = this.#camera;
 		camera.setAspectRatio(screenWidth / screenHeight);
+		applyEngineFrameTime(renderer); // 셰이더 시간 애니메이션의 프레임 시각. (그리기 함수가 렌더러를 바로 써도 엔진 시각)
 		if (this.#renderScale !== 1) {
 			this.drawWithRenderScale(graphic, renderer, drawCallback);
 			return;
