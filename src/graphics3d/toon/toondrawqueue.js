@@ -4,7 +4,7 @@
 const System = globalThis;
 import { ToonBlendMode } from "./toonmaterial.js";
 import { TOON_SCREEN_OUTLINE_MAXIMUM_LINE_ID } from "./toonscreenoutline.js";
-import { writeInstanceBufferSphere, readMatrixDeterminant, isSameBatchState, DRAW_STATE_JOINT_MATRICES, DRAW_STATE_INDEX_START, DRAW_STATE_INDEX_COUNT, DRAW_STATE_IS_MIRRORED, DRAW_STATE_MATERIAL, DRAW_STATE_IS_TRANSPARENT, DRAW_STATE_HAS_OUTLINE, DRAW_STATE_IS_CULLED, DRAW_STATE_CASTS_SHADOW, DRAW_STATE_LINE_ID, DRAW_STATE_GROUP, DRAW_STATE_IS_DEPTH_PREPASSED, DRAW_STATE_IS_DRAWN_AFTER_POST_PROCESS, DRAW_STATE_BASE_COLOR_TEXTURE, DRAW_STATE_IS_BODY_DRAWN, DRAW_STATE_LIGHT_SET, EMPTY_OPTIONS } from "./toonrenderer.js";
+import { writeInstanceBufferSphere, readMatrixDeterminant, isSameBatchState, DRAW_STATE_JOINT_MATRICES, DRAW_STATE_INDEX_START, DRAW_STATE_INDEX_COUNT, DRAW_STATE_IS_MIRRORED, DRAW_STATE_MATERIAL, DRAW_STATE_IS_TRANSPARENT, DRAW_STATE_HAS_OUTLINE, DRAW_STATE_IS_CULLED, DRAW_STATE_CASTS_SHADOW, DRAW_STATE_LINE_ID, DRAW_STATE_GROUP, DRAW_STATE_IS_DEPTH_PREPASSED, DRAW_STATE_IS_DRAWN_AFTER_POST_PROCESS, DRAW_STATE_BASE_COLOR_TEXTURE, DRAW_STATE_IS_BODY_DRAWN, DRAW_STATE_LIGHT_SET, DRAW_STATE_MORPH_WEIGHTS, EMPTY_OPTIONS, readActiveMorphWeights } from "./toonrenderer.js";
 import { ShadowUpdateMode } from "../shadowmap.js";
 import { Matrix4 } from "../../base/matrix4.js";
 
@@ -73,7 +73,7 @@ const INSTANCE_BUFFER_SPHERE = [0, 0, 0, 0]; // addMeshInstanceBuffer 의 경계
 
 //==============================================================================
 // 드리우개 기록 쓰기. (그림자 깊이에 닿는 값을 기록과 견주고 새 값으로 바꾼다, 다르면 true)
-// - 모형, 재질, 모형 행렬이나 인스턴스 행렬, 관절 행렬, 번호 버퍼의 범위, 화면 밖 거르기, 뒤집기. (틴트, 색, 바깥선 같은 것은 깊이에 닿지 않는다)
+// - 모형, 재질, 모형 행렬이나 인스턴스 행렬, 관절 행렬, 모프 가중치, 번호 버퍼의 범위, 화면 밖 거르기, 뒤집기. (틴트, 색, 바깥선 같은 것은 깊이에 닿지 않는다)
 //==============================================================================
 /**
  * @param { object } record - { mesh, material, values Float32Array, stableFrameCount, isStatic }
@@ -86,7 +86,8 @@ function writeCasterRecord(record, item) {
 	const jointMatrices = state[DRAW_STATE_JOINT_MATRICES];
 	const instanceBuffer = item.instanceBuffer;
 	const matrixCount = instanceBuffer !== null ? 0 : (item.instances !== null ? item.instances.length : 1);
-	const valueCount = 6 + matrixCount * 16 + (instanceBuffer !== null ? 1 : 0) + (jointMatrices !== null ? jointMatrices.length : 0);
+	const morphWeights = readActiveMorphWeights(item.mesh, state[DRAW_STATE_MORPH_WEIGHTS]);
+	const valueCount = 7 + matrixCount * 16 + (instanceBuffer !== null ? 1 : 0) + (jointMatrices !== null ? jointMatrices.length : 0) + (morphWeights !== null ? morphWeights.length : 0);
 	const generation = instanceBuffer !== null ? instanceBuffer.generation : -1;
 	let isChanged = record.mesh !== item.mesh || record.material !== material || record.instanceBuffer !== instanceBuffer || record.generation !== generation;
 	record.mesh = item.mesh;
@@ -122,6 +123,13 @@ function writeCasterRecord(record, item) {
 	}
 	if (jointMatrices !== null) {
 		isChanged = writeRecordValues(values, index, jointMatrices, jointMatrices.length) || isChanged;
+		index += jointMatrices.length;
+	}
+	// 모프 가중치. (모프를 쓰지 않으면 -1 하나, 쓰면 수와 값, readActiveMorphWeights)
+	isChanged = writeRecordValue(values, index, morphWeights !== null ? morphWeights.length : -1) || isChanged;
+	index += 1;
+	if (morphWeights !== null) {
+		isChanged = writeRecordValues(values, index, morphWeights, morphWeights.length) || isChanged;
 	}
 	return isChanged;
 }
@@ -742,7 +750,7 @@ export class ToonDrawQueue {
 				const instanceLayout = item.instanceBuffer !== null ? item.instanceBuffer.layout : null;
 				const lightSet = state[DRAW_STATE_LIGHT_SET] !== null ? state[DRAW_STATE_LIGHT_SET] : renderer.getLightSet();
 				const isBodyDrawn = state[DRAW_STATE_IS_BODY_DRAWN];
-				const featureMask = isBodyDrawn ? renderer.readFeatureMask(state, lightSet) : -1;
+				const featureMask = isBodyDrawn ? renderer.readFeatureMask(state, lightSet, readActiveMorphWeights(item.mesh, state[DRAW_STATE_MORPH_WEIGHTS]) !== null) : -1;
 				const key = `${material !== null ? material.getId() : 0}/${instanceLayout !== null ? instanceLayout.getId() : 0}/${featureMask}`;
 				if (keySet.has(key)) {
 					continue;

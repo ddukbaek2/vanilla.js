@@ -3,7 +3,8 @@
 // - WebGL2 가 보장하는 최솟값은 MAX_VERTEX_UNIFORM_VECTORS 256, MAX_FRAGMENT_UNIFORM_VECTORS 224 칸이다. 데스크탑은 4096 이라 넘어도 돌지만 안드로이드(갤럭시 Z 폴드3)는 256 에서 링크에 실패한다.
 // - 엔진이 짓는 프로그램마다 기본 블록 유니폼을 vec4 칸으로 세어(mat4 4 칸, 배열은 원소마다 한 칸 이상) 한도 안인지 본다.
 //   조각 셰이더가 쓰는 샘플러 수도 WebGL2 최솟값 MAX_TEXTURE_IMAGE_UNITS 16 안인지 본다. (텍스처 유닛 번호가 아니라 한 프로그램이 쓰는 수)
-//   몸 기능 비트를 전부 켠 것(TOON_FEATURE_ALL)과 하나씩 뺀 것, 인스턴스 꼴, 모서리 어둠, 바깥선, 그림자 깊이, 선의 판, 그림자 맵과 아틀라스, 스키닝 렌더러(뼈 96, 모프 96), 피부 렌더러, 효과를 모두 짓는다.
+//   몸 기능 비트를 전부 켠 것(TOON_FEATURE_ALL)과 하나씩 뺀 것, 인스턴스 꼴, 모서리 어둠, 모프 타깃(morph 비트, 세 정점 셰이더와 모프 선의 판), 바깥선, 그림자 깊이, 선의 판, 그림자 맵과 아틀라스, 스키닝 렌더러(뼈 96, 모프 96), 피부 렌더러, 효과를 모두 짓는다.
+//   정점 셰이더가 쓰는 샘플러 수도 WebGL2 최솟값 MAX_VERTEX_TEXTURE_IMAGE_UNITS 16 안인지 본다.
 //   뼈 행렬 배열은 유니폼 블록(JointBlock)으로 넘겨 기본 블록에 들지 않는다.
 //   puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
 //==============================================================================
@@ -110,6 +111,7 @@ try {
 			let vertexRows = 0;
 			let fragmentRows = 0;
 			let fragmentSamplers = 0;
+			let vertexSamplers = 0;
 			let biggest = "";
 			for (let index = 0; index < count; ++index) {
 				if (blockList[index] !== -1) {
@@ -121,6 +123,9 @@ try {
 				const pattern = new RegExp("\\b" + baseName + "\\b");
 				if (pattern.test(vertexSource)) {
 					vertexRows += rows;
+					if (rows === 0) {
+						vertexSamplers += info.size;
+					}
 					if (rows >= 24) {
 						biggest += " " + baseName + ":" + rows;
 					}
@@ -132,22 +137,22 @@ try {
 					}
 				}
 			}
-			programList.push({ linked: gl.getProgramParameter(program, gl.LINK_STATUS), vertexRows: Math.ceil(vertexRows), fragmentRows: Math.ceil(fragmentRows), fragmentSamplers: fragmentSamplers, biggest: biggest, hasJointBlock: gl.getUniformBlockIndex(program, "JointBlock") !== gl.INVALID_INDEX });
+			programList.push({ linked: gl.getProgramParameter(program, gl.LINK_STATUS), vertexRows: Math.ceil(vertexRows), fragmentRows: Math.ceil(fragmentRows), fragmentSamplers: fragmentSamplers, vertexSamplers: vertexSamplers, biggest: biggest, hasJointBlock: gl.getUniformBlockIndex(program, "JointBlock") !== gl.INVALID_INDEX });
 		};
 		const engine = await import("/import.js");
 		const { ToonRenderer, ToonMaterial, ToonInstanceLayout, ToonScreenOutline, ToonVfx, ShadowMap, ShadowAtlas, SkinnedModelRenderer, HumanSkinRenderer, AmbientOcclusionEffect, SubsurfaceScatteringEffect, BloomEffect, MultiLevelBloomEffect, composeToonProgramSources, ShaderProgram } = engine;
 		const featureNameList = ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "rampTexture", "shadeStops", "rim", "shadeRim", "shadow", "intensityLimit", "normalMap", "boxProjection", "maskTexture", "shadeColorTexture", "faceShadowTexture", "hairHighlight", "hairShiftTexture"];
 		const instanceLayout = new ToonInstanceLayout([{ name: "instanceMatrix", size: 16 }, { name: "instanceTint", size: 4 }, { name: "instanceLineId", size: 1 }]);
 		const material = new ToonMaterial({ name: "probe", surfaceChunk: "void applySurface(inout ToonSurface surface) { surface.baseColor *= 0.8; }" });
-		const buildSources = (sourceMaterial, layout, isAmbientOcclusion, disabledFeatures) => {
-			const sources = composeToonProgramSources(sourceMaterial, layout, isAmbientOcclusion, undefined, disabledFeatures);
+		const buildSources = (sourceMaterial, layout, isAmbientOcclusion, disabledFeatures, isMorphed) => {
+			const sources = composeToonProgramSources(sourceMaterial, layout, isAmbientOcclusion, undefined, disabledFeatures, isMorphed);
 			new ShaderProgram(gl, sources.solidVertexShader, sources.solidFragmentShader, sources.attributeLocationTable);
 			if (disabledFeatures.length === 0) {
 				new ShaderProgram(gl, sources.outlineVertexShader, sources.outlineFragmentShader, sources.attributeLocationTable);
 				new ShaderProgram(gl, sources.depthVertexShader, sources.depthFragmentShader, sources.attributeLocationTable);
 			}
 		};
-		// 몸 기능 비트: 전부 켠 것(TOON_FEATURE_ALL), 하나씩 뺀 것, 전부 뺀 것. 재질과 인스턴스 꼴, 모서리 어둠의 조합.
+		// 몸 기능 비트: 전부 켠 것(TOON_FEATURE_ALL), 하나씩 뺀 것, 전부 뺀 것. 재질과 인스턴스 꼴, 모서리 어둠, 모프 타깃(morph 비트, 켜면 세 정점 셰이더에 TOON_MORPH_GLSL)의 조합.
 		const featureSetList = [[], featureNameList.slice()];
 		for (const name of featureNameList) {
 			featureSetList.push([name]);
@@ -156,13 +161,27 @@ try {
 			for (const layout of [null, instanceLayout]) {
 				for (const isAmbientOcclusion of [false, true]) {
 					for (const disabledFeatures of featureSetList) {
-						buildSources(sourceMaterial, layout, isAmbientOcclusion, disabledFeatures);
+						for (const isMorphed of [false, true]) {
+							buildSources(sourceMaterial, layout, isAmbientOcclusion, disabledFeatures, isMorphed);
+						}
 					}
 				}
 			}
 		}
 		const renderer = new ToonRenderer(gl); // 기본 프로그램 칸(몸, 바깥선, 깊이)
 		const toonProgramCount = programList.length;
+		// 모프 선의 판. (처음 모프 그리기 때 짓는 프로그램, 화면 바깥선의 drawMesh 에 모프 가중치를 주어 짓게 한다)
+		const { MeshBuilder, createSphereGeometry, Matrix4 } = engine;
+		const morphBuilder = new MeshBuilder();
+		const morphSphere = createSphereGeometry(0.5, 8, 6);
+		morphBuilder.addTriangles(morphSphere.positions, morphSphere.normals, morphSphere.indices, Matrix4.createIdentity(), [1, 1, 1], 0, false, null, null);
+		morphBuilder.addMorphTargets(0, [{ name: "probe", positionDeltas: new Float32Array(morphSphere.positions.length).fill(0.1), normalDeltas: null }], Matrix4.createIdentity(), [1]);
+		const morphMesh = renderer.createMesh(morphBuilder.readArrays());
+		const morphScreenOutline = new ToonScreenOutline(gl);
+		if (morphScreenOutline.beginLineIds(Matrix4.createIdentity(), Matrix4.createIdentity())) {
+			morphScreenOutline.drawMesh(morphMesh, Matrix4.createIdentity(), 1);
+			morphScreenOutline.endLineIds();
+		}
 		const objectList = [renderer, new ToonScreenOutline(gl), new ToonVfx(gl), new ShadowMap(gl, 256), new ShadowAtlas(gl, 256, 128), new SkinnedModelRenderer(gl), new HumanSkinRenderer(gl), new AmbientOcclusionEffect(gl), new SubsurfaceScatteringEffect(gl), new BloomEffect(gl), new MultiLevelBloomEffect(gl)];
 		const error = gl.getError();
 		return { limits: limits, programList: programList, toonProgramCount: toonProgramCount, objectCount: objectList.length, error: error };
@@ -190,4 +209,12 @@ for (const program of result.programList) {
 	check(program.fragmentSamplers <= 16, "조각 셰이더가 쓰는 샘플러 " + program.fragmentSamplers + " 개가 WebGL2 최솟값 MAX_TEXTURE_IMAGE_UNITS 16 안");
 }
 check(jointProgramCount >= 40, "뼈 행렬 블록(JointBlock)을 쓰는 프로그램 수 (" + jointProgramCount + ")");
-console.log("유니폼 칸 한도 크롬 시험 통과 (프로그램 " + result.programList.length + " 개, 정점 최대 " + worstVertex + " 칸, 조각 최대 " + worstFragment + " 칸, 조각 샘플러 최대 " + worstSamplers + " 개, " + checkCount + " 개 확인)");
+let worstVertexSamplers = 0;
+let morphProgramCount = 0;
+for (const program of result.programList) {
+	worstVertexSamplers = Math.max(worstVertexSamplers, program.vertexSamplers);
+	morphProgramCount += program.vertexSamplers > 0 ? 1 : 0;
+	check(program.vertexSamplers <= 16, "정점 셰이더가 쓰는 샘플러 " + program.vertexSamplers + " 개가 WebGL2 최솟값 MAX_VERTEX_TEXTURE_IMAGE_UNITS 16 안");
+}
+check(morphProgramCount >= 160, "모프 타깃 텍스처를 읽는 프로그램 수 (" + morphProgramCount + ")");
+console.log("유니폼 칸 한도 크롬 시험 통과 (프로그램 " + result.programList.length + " 개, 정점 최대 " + worstVertex + " 칸, 조각 최대 " + worstFragment + " 칸, 조각 샘플러 최대 " + worstSamplers + " 개, 정점 샘플러 최대 " + worstVertexSamplers + " 개, 모프 프로그램 " + morphProgramCount + " 개, " + checkCount + " 개 확인)");

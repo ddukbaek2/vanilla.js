@@ -5,7 +5,8 @@ const System = globalThis;
 import { Matrix4 } from "../../base/matrix4.js";
 import { ShaderProgram, reportShaderBuildFailure } from "../../core/graphic/shaderprogram.js";
 import { WebGLStateCache } from "../../core/graphic/webglstatecache.js";
-import { JOINT_BLOCK_GLSL, JOINT_BLOCK_MAXIMUM, JointBlockBuffer } from "../jointblock.js";
+import { JOINT_BLOCK_GLSL, JOINT_BLOCK_MAXIMUM, JointBlockBuffer, MORPH_WEIGHT_VECTOR_COUNT } from "../jointblock.js";
+import { SkinnedModel, MORPH_TARGET_MAXIMUM } from "../skinnedmodel.js";
 import { ColorSpace, readColorSpace, readEngineColorSpace, addColorSpaceDefine } from "../../core/graphic/colorspace.js";
 import { VERTEX_FLOAT_COUNT, SKIN_FLOAT_COUNT } from "./meshbuilder.js";
 import { ToonLightSet, TOON_MAXIMUM_POINT_LIGHTS, TOON_MAXIMUM_BAND_STEPS } from "./toonlightset.js";
@@ -43,6 +44,9 @@ import { ToonMaterial, ToonInstanceLayout, ToonBlendMode, ToonMatcapBlend, ToonS
 // 한 모형이 쓰는 뼈대 수의 상한. (셰이더의 유니폼 배열 크기, 엔진 SkinnedModelRenderer 와 같은 96)
 export const TOON_MAXIMUM_JOINTS = JOINT_BLOCK_MAXIMUM;
 
+// 한 모형이 쓰는 모프 타깃 수의 상한. (셰이더의 가중치 배열 크기, 엔진 SkinnedModel 과 같은 96, 넘는 타깃은 올리지 않는다)
+export const TOON_MAXIMUM_MORPH_TARGETS = MORPH_TARGET_MAXIMUM;
+
 // 인스턴스 하나의 수 개수. (행렬 16, 틴트 4)
 // - 행렬은 아핀 3x4 로 읽는다. 아래 줄 네 칸(원소 3, 7, 11, 15)은 인스턴스 빛남(sRGB r, g, b 와 선형 세기)이다. (Godot MultiMesh, 유니티 BatchRendererGroup 의 3x4 행렬 꼴)
 //   Matrix4 원소를 그대로 담으면 아래 줄이 0, 0, 0, 1 이라 빛남이 없다.
@@ -77,6 +81,10 @@ const MASK_TEXTURE_UNIT = 18;
 const SHADE_COLOR_TEXTURE_UNIT = 19;
 const FACE_SHADOW_TEXTURE_UNIT = 20;
 const HAIR_SHIFT_TEXTURE_UNIT = 21;
+// 모프 타깃 텍스처 유닛. (정점 셰이더가 읽는 샘플러 하나, 조각 셰이더 유닛 0 ~ 21 뒤, WebGL2 가 보장하는 합친 유닛 32 안, 모프를 쓰는 그리기만 묶는다)
+const MORPH_TEXTURE_UNIT = 22;
+// 모프 가중치를 쓰지 않는 것으로 보는 크기. (셰이더 applyMorphTargets 가 건너뛰는 값과 같다)
+const MORPH_WEIGHT_EPSILON = 0.0001;
 
 // 머티리얼이 그리기마다 묶을 수 있는 텍스처 수의 상한. (유닛 8 ~ 15)
 export const TOON_MAXIMUM_MATERIAL_TEXTURES = 8;
@@ -201,8 +209,53 @@ vec4 readInstanceEmissive() {
 }
 `;
 
-// 정점 조각이 고칠 꼭짓점. (월드로 옮기기 전)
-const VERTEX_STRUCT_CHUNK = `struct ToonVertex {
+// 모프 타깃 GLSL. (세 정점 셰이더와 화면 공간 바깥선의 선의 판에 넣는다, 엔진 MORPH_GLSL 과 같은 이름, 텍스처 꼴, 셈)
+// - 텍스처는 SkinnedModel.buildMorphTexelData 의 꼴이다. (텍셀 자리 = 모프 꼭짓점 번호, 타깃 블록 = [위치 행들][노멀 행들] 차례, RGBA32F)
+// - 모형의 꼭짓점 가운데 모프 델타가 있는 범위(morphFirstVertex 부터 morphVertexCount 개)만 텍스처에 담는다. 범위 밖 꼭짓점은 그대로다. (얼굴만 표정이 있는 캐릭터의 몸, 머리카락 꼭짓점이 텍스처를 차지하지 않는다)
+// - 정점 셰이더의 샘플러 기본 정밀도는 lowp 라(GLSL ES 3.00 4.5.4) highp 로 적는다. (델타를 실수 그대로 읽게)
+// - TOON_MORPH 를 정의하므로 머티리얼 정점 조각이 #ifdef TOON_MORPH 로 가를 수 있다.
+export const TOON_MORPH_GLSL = `#define TOON_MORPH
+uniform highp sampler2D morphTexture;
+uniform int morphTargetCount;
+uniform int morphRowsPerTarget;
+uniform int morphTextureWidth;
+uniform int morphFirstVertex;
+uniform int morphVertexCount;
+uniform vec4 morphWeights[${MORPH_WEIGHT_VECTOR_COUNT}];
+vec3 fetchMorphDelta(int blockRow, int vertexIndex) {
+	int texelX = vertexIndex % morphTextureWidth;
+	int texelY = blockRow + vertexIndex / morphTextureWidth;
+	return texelFetch(morphTexture, ivec2(texelX, texelY), 0).xyz;
+}
+void applyMorphTargets(inout vec3 position, inout vec3 normal) {
+	int vertexIndex = gl_VertexID - morphFirstVertex;
+	if (vertexIndex < 0 || vertexIndex >= morphVertexCount) {
+		return;
+	}
+	for (int targetIndex = 0; targetIndex < morphTargetCount; ++targetIndex) {
+		float weight = morphWeights[targetIndex >> 2][targetIndex & 3];
+		if (abs(weight) < 0.0001) {
+			continue;
+		}
+		int blockRow = targetIndex * 2 * morphRowsPerTarget;
+		position += weight * fetchMorphDelta(blockRow, vertexIndex);
+		normal += weight * fetchMorphDelta(blockRow + morphRowsPerTarget, vertexIndex);
+	}
+}
+`;
+
+//==============================================================================
+// 정점 조각이 고칠 꼭짓점의 셰이더 조각 짓기. (월드로 옮기기 전)
+// - isMorphed 면 꼭짓점을 읽자마자 모프 타깃을 건다. (머티리얼 정점 조각과 뼈대보다 먼저, glTF 와 엔진 SkinnedModel 처럼 모프 뒤 스키닝)
+//   몸, 바깥선 껍데기, 그림자 깊이 셰이더가 모두 이 readVertex 를 쓰니 한 자리에서 셋에 같이 걸린다. 껍데기의 localNormal 은 미는 쪽이다.
+// - isMorphed 가 false 면 모프를 넣기 전과 글이 바이트까지 같다.
+//==============================================================================
+/**
+ * @param { boolean } isMorphed - 모프 타깃을 걸지.
+ * @returns { string } ToonVertex 와 readVertex 의 셰이더 조각.
+ */
+function readVertexStructChunk(isMorphed) {
+	return `struct ToonVertex {
 	vec3 localPosition;
 	vec3 localNormal;
 	vec3 color;
@@ -218,7 +271,7 @@ ToonVertex readVertex() {
 	ToonVertex vertex;
 	vertex.localPosition = vertexPosition;
 	vertex.localNormal = vertexNormal;
-	vertex.color = vertexColor;
+${isMorphed ? "\tapplyMorphTargets(vertex.localPosition, vertex.localNormal);\n" : ""}	vertex.color = vertexColor;
 	vertex.material = vertexMaterial;
 	vertex.detail = vertexDetail;
 	vertex.uv = vertexUv.xy;
@@ -229,6 +282,9 @@ ToonVertex readVertex() {
 	return vertex;
 }
 `;
+}
+const VERTEX_STRUCT_CHUNK = readVertexStructChunk(false);
+const MORPH_VERTEX_STRUCT_CHUNK = readVertexStructChunk(true); // 모프 타깃을 거는 판. (TOON_MORPH_GLSL 뒤에 둔다)
 
 // 머티리얼에 조각이 없을 때의 빈 함수.
 const DEFAULT_VERTEX_CHUNK = `void applyVertex(inout ToonVertex vertex) {
@@ -396,9 +452,12 @@ const TOON_FEATURE_FACE_SHADOW_TEXTURE = 32768;
 const TOON_FEATURE_HAIR_HIGHLIGHT = 65536;
 const TOON_FEATURE_HAIR_SHIFT_TEXTURE = 131072;
 const TOON_FEATURE_ALL = 262143;
+// 모프 타깃 비트. (몸 조각 셰이더의 갈래가 아니라 세 정점 셰이더에 TOON_MORPH_GLSL 을 넣은 프로그램 칸을 고른다, 모형에 모프 타깃이 있고 쓰는 가중치가 있는 그리기만 켠다)
+// - 나머지 비트는 그 칸 안의 몸 기능 갈래를 고른다. 꺼진 그리기는 모프를 넣기 전과 같은 프로그램을 쓴다.
+const TOON_FEATURE_MORPH = 262144;
 const TOON_FEATURE_LIGHT_BIT_TABLE = { rampTexture: TOON_FEATURE_RAMP_TEXTURE, shadeStops: TOON_FEATURE_SHADE_STOPS, rim: TOON_FEATURE_RIM, shadeRim: TOON_FEATURE_SHADE_RIM, intensityLimit: TOON_FEATURE_INTENSITY_LIMIT }; // prewarmDrawQueue 의 lightFeatureList 이름 → 비트.
 const PREWARM_FINISH_PER_STEP = 3; // 미리 짓기가 한 걸음에 끝내는 프로그램 수. (끝내기의 유니폼 칸 읽기를 프레임에 나눈다)
-const TOON_FEATURE_DRAW_BITS = TOON_FEATURE_BASE_TEXTURE | TOON_FEATURE_EMISSIVE_TEXTURE | TOON_FEATURE_DECAL_TEXTURE | TOON_FEATURE_MATCAP | TOON_FEATURE_ANGEL_RING | TOON_FEATURE_SHADOW | TOON_FEATURE_NORMAL_MAP | TOON_FEATURE_BOX_PROJECTION | TOON_FEATURE_MASK_TEXTURE | TOON_FEATURE_SHADE_COLOR_TEXTURE | TOON_FEATURE_FACE_SHADOW_TEXTURE | TOON_FEATURE_HAIR_HIGHLIGHT | TOON_FEATURE_HAIR_SHIFT_TEXTURE;
+const TOON_FEATURE_DRAW_BITS = TOON_FEATURE_BASE_TEXTURE | TOON_FEATURE_EMISSIVE_TEXTURE | TOON_FEATURE_DECAL_TEXTURE | TOON_FEATURE_MATCAP | TOON_FEATURE_ANGEL_RING | TOON_FEATURE_SHADOW | TOON_FEATURE_NORMAL_MAP | TOON_FEATURE_BOX_PROJECTION | TOON_FEATURE_MASK_TEXTURE | TOON_FEATURE_SHADE_COLOR_TEXTURE | TOON_FEATURE_FACE_SHADOW_TEXTURE | TOON_FEATURE_HAIR_HIGHLIGHT | TOON_FEATURE_HAIR_SHIFT_TEXTURE | TOON_FEATURE_MORPH;
 
 // 몸을 그리는 조각 셰이더의 머리. (유니폼, 표면과 빛 구조, 공용 함수)
 const SOLID_FRAGMENT_HEAD = `#version 300 es
@@ -1139,6 +1198,7 @@ void main() {
  * @param { boolean } [isAmbientOcclusion] - 몸 조각 셰이더에 TOON_AMBIENT_OCCLUSION 을 정의해 모서리 어둠 텍스처를 바탕빛에 곱할지. (기본 false)
  * @param { string } [colorSpace] - 색 공간. (ColorSpace, 기본은 엔진의 색 공간, linear 면 소스마다 #define VANILLA_COLOR_SPACE_LINEAR 1 이 들어간다)
  * @param { Array<string> } [disabledFeatures] - 몸 조각 셰이더에서 컴파일 때 지울 기능 갈래. (baseTexture, emissiveTexture, decalTexture, matcap, angelRing, rampTexture, shadeStops, rim, shadeRim, shadow, intensityLimit, normalMap, boxProjection, maskTexture, shadeColorTexture, faceShadowTexture, hairHighlight, hairShiftTexture 가운데, 기본은 없음, 지운 갈래를 그리기 때 켜면 그 갈래는 그려지지 않는다. 렌더러는 그리기가 쓰지 않는 갈래를 스스로 알아 넘긴다)
+ * @param { boolean } [isMorphed] - 세 정점 셰이더에 모프 타깃(TOON_MORPH_GLSL)을 넣을지. (기본 false 면 소스가 모프를 넣기 전과 바이트까지 같다, 렌더러는 모프 가중치를 쓰는 그리기만 참으로 짓는다)
  * @returns { object } 세 프로그램의 소스와 어트리뷰트 자리. ({ solidVertexShader, solidFragmentShader, outlineVertexShader, outlineFragmentShader, depthVertexShader, depthFragmentShader, attributeLocationTable })
  * @example <caption>머티리얼과 인스턴스 꼴로 지은 몸 프로그램을 직접 컴파일해 보기</caption>
  * import { composeToonProgramSources, ToonMaterial, ToonInstanceLayout } from "./vanilla.js";
@@ -1154,7 +1214,7 @@ void main() {
  * }
  * context.deleteShader(shader);
  */
-export function composeToonProgramSources(material, instanceLayout, isAmbientOcclusion = false, colorSpace = readEngineColorSpace(), disabledFeatures = []) {
+export function composeToonProgramSources(material, instanceLayout, isAmbientOcclusion = false, colorSpace = readEngineColorSpace(), disabledFeatures = [], isMorphed = false) {
 	const featureList = disabledFeatures;
 	let fragmentDefines = isAmbientOcclusion ? "#define TOON_AMBIENT_OCCLUSION\n" : "";
 	for (const feature of featureList) {
@@ -1170,7 +1230,7 @@ export function composeToonProgramSources(material, instanceLayout, isAmbientOcc
 	const surfaceChunk = material !== null && material.getSurfaceChunk() !== "" ? material.getSurfaceChunk() : DEFAULT_SURFACE_CHUNK;
 	const lightChunk = material !== null && material.getLightChunk() !== "" ? material.getLightChunk() : DEFAULT_LIGHT_CHUNK;
 	const instanceChunk = instanceLayout !== null ? instanceLayout.readDeclarationSource() : "";
-	const vertexHead = VERTEX_HEAD_CHUNK + FRAME_BLOCK_CHUNK + VERTEX_COMMON_CHUNK + instanceChunk + VERTEX_STRUCT_CHUNK + vertexChunk;
+	const vertexHead = VERTEX_HEAD_CHUNK + FRAME_BLOCK_CHUNK + VERTEX_COMMON_CHUNK + instanceChunk + (isMorphed ? TOON_MORPH_GLSL + MORPH_VERTEX_STRUCT_CHUNK : VERTEX_STRUCT_CHUNK) + vertexChunk;
 	const attributeLocationTable = System.Object.assign({}, TOON_ATTRIBUTE_LOCATIONS);
 	if (instanceLayout !== null) {
 		for (const attribute of instanceLayout.getAttributes()) {
@@ -2121,12 +2181,14 @@ const DRAW_STATE_FACE_SHADOW_TEXTURE = 34;
 const DRAW_STATE_HAIR_SHIFT_TEXTURE = 35; // 머리카락 하이라이트를 켠 그리기만, 아니면 null.
 const DRAW_STATE_IS_HAIR_HIGHLIGHTED = 36;
 export const DRAW_STATE_IS_DRAWN_AFTER_POST_PROCESS = 37; // isDrawnAfterPostProcess 가 true. (그리기 줄이 후처리 뒤 그리기 자리로 보낸다)
-const DRAW_STATE_COUNT = 38;
+export const DRAW_STATE_MORPH_WEIGHTS = 38; // 꼴의 morphWeights 나 null. (null 이면 모형의 기본 가중치)
+const DRAW_STATE_COUNT = 39;
 
 //==============================================================================
 // 자동 인스턴싱으로 묶을 수 있는 푼 칸인지. (그리기 줄이 같은 모형, 같은 재질 블록의 이어진 것을 drawMeshBatch 한 번으로 그린다)
 // - 선 번호, 묶음, 깊이 먼저, 그림자 드리우기, 거르기 말고 모든 칸이 같아야 한다. (거르기는 그리기 줄이 하나씩 먼저 한다)
-// - 뼈대 행렬, 그리기 앞 함수가 있거나 비치는 것은 묶지 않는다. (그리기마다 다를 수 있다)
+// - 뼈대 행렬, 모프 가중치, 그리기 앞 함수가 있거나 비치는 것은 묶지 않는다. (그리기마다 다를 수 있다)
+//   모프 가중치를 주지 않은 그리기는 같은 모형의 기본 가중치로 그리니 묶는다. (인스턴스가 모두 같은 표정)
 //==============================================================================
 /**
  * @param { Array<any> } state - readDrawEntry 의 푼 칸.
@@ -2135,9 +2197,9 @@ const DRAW_STATE_COUNT = 38;
  */
 export function isSameBatchState(state, other) {
 	if (state === other) {
-		return state[DRAW_STATE_JOINT_MATRICES] === null && state[DRAW_STATE_ON_BEFORE_DRAW] === null && !state[DRAW_STATE_IS_TRANSPARENT];
+		return state[DRAW_STATE_JOINT_MATRICES] === null && state[DRAW_STATE_MORPH_WEIGHTS] === null && state[DRAW_STATE_ON_BEFORE_DRAW] === null && !state[DRAW_STATE_IS_TRANSPARENT];
 	}
-	if (state[DRAW_STATE_JOINT_MATRICES] !== null || state[DRAW_STATE_ON_BEFORE_DRAW] !== null || state[DRAW_STATE_IS_TRANSPARENT]) {
+	if (state[DRAW_STATE_JOINT_MATRICES] !== null || state[DRAW_STATE_MORPH_WEIGHTS] !== null || state[DRAW_STATE_ON_BEFORE_DRAW] !== null || state[DRAW_STATE_IS_TRANSPARENT]) {
 		return false;
 	}
 	for (let index = 0; index < DRAW_STATE_COUNT; ++index) {
@@ -2211,7 +2273,59 @@ function writeDrawState(state, options) {
 	state[DRAW_STATE_FACE_SHADOW_TEXTURE] = readTexture(options.faceShadowTexture);
 	state[DRAW_STATE_IS_HAIR_HIGHLIGHTED] = isHairHighlightGiven(options);
 	state[DRAW_STATE_HAIR_SHIFT_TEXTURE] = state[DRAW_STATE_IS_HAIR_HIGHLIGHTED] ? readTexture(options.hairShiftTexture) : null;
+	state[DRAW_STATE_MORPH_WEIGHTS] = options.morphWeights !== undefined && options.morphWeights !== null ? options.morphWeights : null;
 	state[DRAW_STATE_FEATURE_BITS] = (state[DRAW_STATE_BASE_COLOR_TEXTURE] !== null ? TOON_FEATURE_BASE_TEXTURE : 0) | (state[DRAW_STATE_EMISSIVE_TEXTURE] !== null ? TOON_FEATURE_EMISSIVE_TEXTURE : 0) | (state[DRAW_STATE_DECAL_TEXTURE] !== null ? TOON_FEATURE_DECAL_TEXTURE : 0) | (state[DRAW_STATE_MATCAP_TEXTURE] !== null ? TOON_FEATURE_MATCAP : 0) | (state[DRAW_STATE_ANGEL_RING_TEXTURE] !== null ? TOON_FEATURE_ANGEL_RING : 0) | (options.receivesShadow !== false ? TOON_FEATURE_SHADOW : 0) | (state[DRAW_STATE_NORMAL_TEXTURE] !== null ? TOON_FEATURE_NORMAL_MAP : 0) | (state[DRAW_STATE_BOX_PROJECTION_SCALE] > 0 ? TOON_FEATURE_BOX_PROJECTION : 0) | (state[DRAW_STATE_MASK_TEXTURE] !== null ? TOON_FEATURE_MASK_TEXTURE : 0) | (state[DRAW_STATE_SHADE_COLOR_TEXTURE] !== null ? TOON_FEATURE_SHADE_COLOR_TEXTURE : 0) | (state[DRAW_STATE_FACE_SHADOW_TEXTURE] !== null ? TOON_FEATURE_FACE_SHADOW_TEXTURE : 0) | (state[DRAW_STATE_IS_HAIR_HIGHLIGHTED] ? TOON_FEATURE_HAIR_HIGHLIGHT : 0) | (state[DRAW_STATE_HAIR_SHIFT_TEXTURE] !== null ? TOON_FEATURE_HAIR_SHIFT_TEXTURE : 0);
+}
+
+//==============================================================================
+// 모프 타깃이 꼭짓점을 옮길 수 있는 가장 긴 길이. (타깃마다 가장 긴 위치 델타의 합, 가중치를 1 까지로 보고 경계 구에 더한다, 타깃이 없으면 0)
+//==============================================================================
+/**
+ * @param { Array<object> | undefined } morphTargets - [{ positionDeltas }] (없으면 undefined)
+ * @returns { number } 길이. (모형 좌표)
+ */
+function readMorphExtent(morphTargets) {
+	if (morphTargets === undefined || morphTargets === null) {
+		return 0;
+	}
+	let extent = 0;
+	for (const morphTarget of morphTargets) {
+		const positionDeltas = morphTarget.positionDeltas;
+		let longestSquare = 0;
+		for (let index = 0; index + 2 < positionDeltas.length; index += 3) {
+			longestSquare = System.Math.max(longestSquare, positionDeltas[index] * positionDeltas[index] + positionDeltas[index + 1] * positionDeltas[index + 1] + positionDeltas[index + 2] * positionDeltas[index + 2]);
+		}
+		extent += System.Math.sqrt(longestSquare);
+	}
+	return extent;
+}
+
+//==============================================================================
+// 그리기가 쓸 모프 가중치. (모형에 모프 타깃이 없거나 가중치가 모두 0 에 가까우면 null, 그 그리기는 모프 없는 프로그램으로 그린다)
+// - 꼴의 morphWeights 를 주지 않으면 모형의 기본 가중치(mesh.morphWeights, GLB 의 mesh.weights)를 쓴다.
+// - ToonRenderer, ToonScreenOutline, ToonDrawQueue(그림자 캐시의 드리우개 기록, 미리 짓기)가 같은 것으로 가린다. 가중치는 그릴 때마다 읽으니 게임이 배열을 그 자리에서 고쳐도 된다.
+//==============================================================================
+/**
+ * @param { object } mesh - ToonRenderer.createMesh 의 결과.
+ * @param { ArrayLike<number> | null | undefined } morphWeights - 그리기 꼴의 morphWeights. (주지 않았으면 null 이나 undefined)
+ * @returns { ArrayLike<number> | null } 쓸 가중치. (타깃 차례, 쓰지 않으면 null)
+ */
+export function readActiveMorphWeights(mesh, morphWeights) {
+	if (mesh === null) {
+		return null;
+	}
+	const morph = mesh.morph;
+	if (morph === undefined || morph === null) {
+		return null;
+	}
+	const weights = morphWeights !== undefined && morphWeights !== null ? morphWeights : mesh.morphWeights;
+	const count = System.Math.min(weights.length, morph.targetCount);
+	for (let index = 0; index < count; ++index) {
+		if (System.Math.abs(weights[index]) >= MORPH_WEIGHT_EPSILON) {
+			return weights;
+		}
+	}
+	return null;
 }
 
 //==============================================================================
@@ -2341,12 +2455,18 @@ function isSameOptionsSnapshot(entry, options) {
 //   angelRingTexture 는 천사 고리 텍스처다. u 는 보기 공간 노멀의 x, v 는 2 번 UV 의 y 와 보기 노멀의 y 를 angelRingOffsetV (기본 0.3) 로 섞은 것이다. (유니티 툰 셰이더의 Angel Ring)
 //   angelRingColor [r, g, b] (선형 배, 기본 흰색), angelRingOffsetU (0 ~ 0.5, 기본 0), isAngelRingAlpha (기본 false 면 더하고 true 면 텍스처 알파로 덮는다)
 //   천사 고리 UV 는 카메라 기울임만큼 되돌려 돌린다. (readCameraRoll, 유니티 툰 셰이더의 Camera Rolling Stabilizer, 카메라를 기울여도 고리는 머리에 붙어 있다)
+//   morphWeights 는 모프 타깃 가중치다. (타깃 차례의 수 배열, 주지 않으면 모형의 기본 가중치, 아래 모프 타깃)
 //   lineId, hasScreenOutline, hasCreaseLine 은 ToonDrawQueue 가 화면 공간 바깥선에 넘기는 값이다. (렌더러는 읽지 않는다)
 // - 바깥선 껍데기(inverted hull): MeshBuilder 가 지은 껍데기의 바탕 자리와 미는 쪽(지은 굵기, 같은 자리의 노멀을 평균한 쪽)을 올리고, 셰이더가 outlineWidthScale 만큼 밀어 뒷면만 그린다.
 //   setOutlineDistanceScale(기준 거리, 가장 작은 배, 가장 큰 배) 를 주면 카메라까지의 거리 / 기준 거리 를 굵기에 곱해 화면 굵기를 맞춘다. (원근만)
 //   setOutlineFadeDistance(가까운 거리, 먼 거리) 를 주면 모형의 자리에서 카메라까지가 먼 거리에 다가갈수록 굵기가 0 이 된다. (smoothstep, 유니티 툰 셰이더의 Nearest, Farthest Distance)
 //   껍데기 색은 빛 묶음의 outline 빛 색 쓰기가 켜져 있으면(기본) 해의 색을 곱한다. (세기가 1 이상이면 세기로 나눈 색, 유니티 툰 셰이더 바깥선과 같다)
 // - 뼈대: writeSkinPose 가 셈한 본 행렬을 drawMesh 에 넘긴다. (TOON_MAXIMUM_JOINTS 까지)
+// - 모프 타깃(블렌드 셰이프, glTF morph targets): 배열의 morphTargets(readGlbArrays 가 glTF 타깃의 위치와 노멀 델타를 읽고, 코드로는 MeshBuilder.addMorphTargets)를 createMesh 가 실수 텍스처로 올리고,
+//   그리기 꼴의 morphWeights(타깃 차례의 가중치, 주지 않으면 모형의 기본 가중치 mesh.morphWeights)로 건다. 이름의 차례는 getMorphTargetIndex 로 찾는다. (TOON_MAXIMUM_MORPH_TARGETS 까지)
+//   몸, 바깥선 껍데기, 그림자 깊이(해와 점광 아틀라스), 깊이 먼저 그리기, 화면 공간 바깥선의 선의 판(모서리 어둠이 읽는 판)이 모두 같은 모프를 뼈대보다 먼저 건다. (TOON_MORPH_GLSL, 엔진 MORPH_GLSL 과 같은 셈)
+//   바깥선 껍데기는 몸 꼭짓점의 위치 델타만 받고 미는 쪽(지은 굵기의 쪽)은 그대로다. (껍데기가 이음매에서 갈라지지 않는다, 유니티 툰 셰이더가 꼭짓점 색이나 접선에 구운 바깥선 노멀을 쓰는 것과 같다)
+//   모형에 모프 타깃이 없거나 쓰는 가중치가 모두 0 이면 모프를 넣기 전과 같은 프로그램으로 그려 화면과 비용이 그대로다. 모프 가중치를 준 그리기는 자동 인스턴싱으로 묶지 않는다.
 // - GPU 인스턴싱: drawMeshInstanced 로 같은 모형 여럿을 인스턴스마다 행렬과 틴트로 한 번에 그린다. (몸과 바깥선 모두, 그릴 때마다 걸러서 올림)
 //   오래 두는 인스턴스는 createInstanceLayout 과 createInstanceBuffer 로 영구 버퍼를 짓고 drawMeshInstanceBuffer 로 그린다. (버퍼 전체의 경계로 통째 거름, 머티리얼 정점 조각이 사용자 어트리뷰트를 읽음)
 //   고칠 때는 updateInstanceBuffer(전체) 나 updateInstanceBufferRange(일부, bufferSubData). 몸, 바깥선 껍데기, 그림자, 화면 공간 바깥선의 선의 판이 같은 GPU 버퍼를 같이 쓴다.
@@ -2468,6 +2588,7 @@ export class ToonRenderer {
 	/** @private @type { object } */ #materialBlocks; // 몸의 재질 블록 갈래. (createBlockCache)
 	/** @private @type { object } */ #outlineBlocks; // 바깥선 껍데기의 블록 갈래.
 	/** @private @type { object | null } */ #lastProgramKey; // 마지막으로 찾은 프로그램 셋의 머티리얼과 인스턴스 꼴. ({ material, instanceLayout, programSet })
+	/** @private @type { Float32Array } */ #morphWeightValues; // 모프 가중치를 vec4 칸에 맞춰 채우는 자리. (TOON_MAXIMUM_MORPH_TARGETS 개, 넘는 칸은 0)
 	/** @private @type { string } */ #colorSpace; // 색 공간. (ColorSpace, 생성 때 정함, 프로그램의 정의와 색 텍스처 형식을 가른다)
 
 	//==============================================================================
@@ -2542,6 +2663,7 @@ export class ToonRenderer {
 		this.#frameBlockOffset = 0;
 		this.#frameBlockSerial = 0;
 		this.#frameNumber = 0;
+		this.#morphWeightValues = new System.Float32Array(MORPH_WEIGHT_VECTOR_COUNT * 4);
 	}
 
 	//==============================================================================
@@ -2619,12 +2741,13 @@ export class ToonRenderer {
 	 * @param { ToonInstanceLayout | null } instanceLayout - 인스턴스 꼴. (null 이면 없음)
 	 * @param { boolean } isAmbientOcclusion - 모서리 어둠 몸 프로그램만 지을 때 true.
 	 * @param { boolean } isDeferred - 컴파일만 맡길 때 true. (ShaderProgram.finishBuild 로 끝낸다)
+	 * @param { boolean } [isMorphed] - 모프 타깃을 넣은 프로그램인지. (기본 false)
 	 * @returns { Array<ShaderProgram> } 지은 프로그램. (짓지 못하면 던진다)
 	 * @private
 	 */
-	startProgramList(material, instanceLayout, isAmbientOcclusion, isDeferred) {
+	startProgramList(material, instanceLayout, isAmbientOcclusion, isDeferred, isMorphed = false) {
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
-		const sources = composeToonProgramSources(material, instanceLayout, isAmbientOcclusion, this.#colorSpace);
+		const sources = composeToonProgramSources(material, instanceLayout, isAmbientOcclusion, this.#colorSpace, [], isMorphed);
 		const programList = [];
 		try {
 			programList.push(new ShaderProgram(webGL2RenderingContext, sources.solidVertexShader, sources.solidFragmentShader, sources.attributeLocationTable, isDeferred));
@@ -2650,12 +2773,14 @@ export class ToonRenderer {
 	 * @param { ToonInstanceLayout | null } instanceLayout - 인스턴스 꼴.
 	 * @param { boolean } isAmbientOcclusion - 모서리 어둠 몸 프로그램인지.
 	 * @param { number } [featureMask] - 기능 갈래 몸이면 기능 비트. (-1 이면 프로그램 칸의 열쇠)
-	 * @returns { string } 열쇠. (readProgramSetVariant 의 열쇠와 같은 꼴)
+	 * @param { boolean } [isMorphed] - 모프 프로그램 칸인지. (기본은 featureMask 의 모프 비트, 프로그램 칸의 열쇠면 false)
+	 * @returns { string } 열쇠. (readProgramSetVariant 의 열쇠와 같은 꼴, 모프 칸은 /morph 가 붙는다)
 	 * @private
 	 */
-	readProgramKey(material, instanceLayout, isAmbientOcclusion, featureMask = -1) {
+	readProgramKey(material, instanceLayout, isAmbientOcclusion, featureMask = -1, isMorphed = featureMask >= 0 && (featureMask & TOON_FEATURE_MORPH) !== 0) {
 		const baseKey = `${material !== null ? material.getId() : 0}/${instanceLayout !== null ? instanceLayout.getId() : 0}`;
-		const key = isAmbientOcclusion ? `${baseKey}/ao` : baseKey;
+		const ambientOcclusionKey = isAmbientOcclusion ? `${baseKey}/ao` : baseKey;
+		const key = isMorphed ? `${ambientOcclusionKey}/morph` : ambientOcclusionKey;
 		return featureMask >= 0 ? `${key}/v${featureMask}` : key;
 	}
 
@@ -2667,12 +2792,13 @@ export class ToonRenderer {
 	 * @param { ToonInstanceLayout | null } instanceLayout - 인스턴스 꼴. (null 이면 없음)
 	 * @param { object | null } [baseProgramSet] - 모서리 어둠 몸 프로그램만 짓고 바깥선과 그림자 깊이는 이 칸의 것을 같이 쓸 때. (기본 null)
 	 * @param { Array<ShaderProgram> | null } [startedProgramList] - 미리 짓기가 컴파일을 맡겨 둔 프로그램. (있으면 새로 컴파일하지 않고 그 결과를 끝내 쓴다, 기본 null)
+	 * @param { boolean } [isMorphed] - 세 정점 셰이더에 모프 타깃을 넣을지. (기본 false)
 	 * @returns { object } 세 프로그램 칸. ({ solid, outline, depth } 마다 { program, kind, frameSerial, lightSet, lightVersion }, 같이 쓰면 isAmbientOcclusion true)
 	 * @private
 	 */
-	createProgramSet(material, instanceLayout, baseProgramSet = null, startedProgramList = null) {
+	createProgramSet(material, instanceLayout, baseProgramSet = null, startedProgramList = null, isMorphed = false) {
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
-		const programList = startedProgramList !== null ? startedProgramList : this.startProgramList(material, instanceLayout, baseProgramSet !== null, false);
+		const programList = startedProgramList !== null ? startedProgramList : this.startProgramList(material, instanceLayout, baseProgramSet !== null, false, isMorphed);
 		try {
 			for (const shaderProgram of programList) {
 				shaderProgram.finishBuild();
@@ -2714,11 +2840,12 @@ export class ToonRenderer {
 	/**
 	 * @param { ToonMaterial | null } material - 머티리얼. (null 이면 빈 조각)
 	 * @param { ToonInstanceLayout | null } instanceLayout - 인스턴스 꼴. (null 이면 없음)
+	 * @param { boolean } [isMorphed] - 모프 타깃을 쓰는 그리기인지. (기본 false)
 	 * @returns { object | null } { solid, outline, depth } 프로그램 칸. (짓지 못했으면 null)
 	 * @private
 	 */
-	readProgramSet(material, instanceLayout) {
-		return this.readProgramSetVariant(material, instanceLayout, this.#ambientOcclusionInput !== null);
+	readProgramSet(material, instanceLayout, isMorphed = false) {
+		return this.readProgramSetVariant(material, instanceLayout, this.#ambientOcclusionInput !== null, isMorphed);
 	}
 
 	//==============================================================================
@@ -2728,23 +2855,23 @@ export class ToonRenderer {
 	 * @param { ToonMaterial | null } material - 머티리얼. (null 이면 빈 조각)
 	 * @param { ToonInstanceLayout | null } instanceLayout - 인스턴스 꼴. (null 이면 없음)
 	 * @param { boolean } isAmbientOcclusion - 모서리 어둠 몸 프로그램인지.
+	 * @param { boolean } [isMorphed] - 세 정점 셰이더에 모프 타깃을 넣은 칸인지. (기본 false)
 	 * @returns { object | null } { solid, outline, depth } 프로그램 칸. (짓지 못했으면 null)
 	 * @private
 	 */
-	readProgramSetVariant(material, instanceLayout, isAmbientOcclusion) {
-		if (material === null && instanceLayout === null && !isAmbientOcclusion) {
+	readProgramSetVariant(material, instanceLayout, isAmbientOcclusion, isMorphed = false) {
+		if (material === null && instanceLayout === null && !isAmbientOcclusion && !isMorphed) {
 			return this.#defaultProgramSet;
 		}
 		// 정렬한 그리기 줄은 같은 머티리얼이 이어진다. 마지막에 찾은 것이면 열쇠 글을 짓지 않는다.
 		const lastProgramKey = this.#lastProgramKey;
-		if (lastProgramKey !== null && lastProgramKey.material === material && lastProgramKey.instanceLayout === instanceLayout && lastProgramKey.isAmbientOcclusion === isAmbientOcclusion) {
+		if (lastProgramKey !== null && lastProgramKey.material === material && lastProgramKey.instanceLayout === instanceLayout && lastProgramKey.isAmbientOcclusion === isAmbientOcclusion && lastProgramKey.isMorphed === isMorphed) {
 			return lastProgramKey.programSet;
 		}
-		const baseKey = `${material !== null ? material.getId() : 0}/${instanceLayout !== null ? instanceLayout.getId() : 0}`;
-		const key = isAmbientOcclusion ? `${baseKey}/ao` : baseKey;
+		const key = this.readProgramKey(material, instanceLayout, isAmbientOcclusion, -1, isMorphed);
 		if (this.#programSets.has(key)) {
 			const programSet = this.#programSets.get(key);
-			this.#lastProgramKey = { material: material, instanceLayout: instanceLayout, isAmbientOcclusion: isAmbientOcclusion, programSet: programSet };
+			this.#lastProgramKey = { material: material, instanceLayout: instanceLayout, isAmbientOcclusion: isAmbientOcclusion, isMorphed: isMorphed, programSet: programSet };
 			return programSet;
 		}
 		// 미리 짓기가 컴파일을 맡겨 둔 것이 있으면 그것을 끝내 쓴다. (아직 안 끝났으면 여기서 기다린다, 동작은 그 자리에서 짓는 것과 같다)
@@ -2752,7 +2879,7 @@ export class ToonRenderer {
 		// 모서리 어둠 몸 프로그램은 바깥선과 그림자 깊이를 기본 칸과 같이 쓴다. 짓지 못하면 (머티리얼 텍스처가 조각 셰이더 유닛을 다 쓴 기기 같은) 모서리 어둠 없이 기본 칸으로 그린다.
 		let baseProgramSet = null;
 		if (isAmbientOcclusion) {
-			baseProgramSet = this.readProgramSetVariant(material, instanceLayout, false);
+			baseProgramSet = this.readProgramSetVariant(material, instanceLayout, false, isMorphed);
 			if (baseProgramSet === null) {
 				this.deletePendingPrograms(startedProgramList);
 				// 컨텍스트를 잃은 탓이면 기억하지 않는다. (되살린 뒤 다시 짓는다)
@@ -2764,7 +2891,7 @@ export class ToonRenderer {
 		}
 		let programSet = null;
 		try {
-			programSet = this.createProgramSet(material, instanceLayout, baseProgramSet, startedProgramList);
+			programSet = this.createProgramSet(material, instanceLayout, baseProgramSet, startedProgramList, isMorphed);
 		}
 		catch (error) {
 			const name = material !== null && material.getName() !== "" ? material.getName() : key;
@@ -2899,41 +3026,44 @@ export class ToonRenderer {
 		const unitList = [];
 		if (!ShaderProgram.isParallelCompileSupported(webGL2RenderingContext)) {
 			for (const request of programRequests.requests) {
-				const programSet = this.readProgramSetVariant(request.material, request.instanceLayout, isAmbientOcclusion);
+				const isMorphed = request.featureMask >= 0 && (request.featureMask & TOON_FEATURE_MORPH) !== 0;
+				const programSet = this.readProgramSetVariant(request.material, request.instanceLayout, isAmbientOcclusion, isMorphed);
 				if (programSet !== null && request.featureMask >= 0) {
 					this.readSolidVariant(programSet, request.material, request.instanceLayout, request.featureMask);
 				}
 			}
 			return new ToonProgramPrewarm(this, unitList);
 		}
-		const startSet = (material, instanceLayout, isAmbientOcclusionSet) => {
-			if (material === null && instanceLayout === null && !isAmbientOcclusionSet) {
+		const startSet = (material, instanceLayout, isAmbientOcclusionSet, isMorphedSet) => {
+			if (material === null && instanceLayout === null && !isAmbientOcclusionSet && !isMorphedSet) {
 				return;
 			}
-			const key = this.readProgramKey(material, instanceLayout, isAmbientOcclusionSet);
+			const key = this.readProgramKey(material, instanceLayout, isAmbientOcclusionSet, -1, isMorphedSet);
 			if (this.#programSets.has(key) || this.#pendingBuilds.has(key)) {
 				return;
 			}
 			try {
-				this.#pendingBuilds.set(key, this.startProgramList(material, instanceLayout, isAmbientOcclusionSet, true));
-				unitList.push({ isVariant: false, material: material, instanceLayout: instanceLayout, isAmbientOcclusion: isAmbientOcclusionSet, featureMask: -1 });
+				this.#pendingBuilds.set(key, this.startProgramList(material, instanceLayout, isAmbientOcclusionSet, true, isMorphedSet));
+				unitList.push({ isVariant: false, material: material, instanceLayout: instanceLayout, isAmbientOcclusion: isAmbientOcclusionSet, isMorphed: isMorphedSet, featureMask: -1 });
 			}
 			catch (error) {
 				// 컨텍스트를 잃은 탓 같은 것은 그릴 때 다시 짓고 알린다.
 			}
 		};
 		for (const request of programRequests.requests) {
-			startSet(request.material, request.instanceLayout, false);
+			const isMorphed = request.featureMask >= 0 && (request.featureMask & TOON_FEATURE_MORPH) !== 0;
+			startSet(request.material, request.instanceLayout, false, isMorphed);
 			if (isAmbientOcclusion) {
-				startSet(request.material, request.instanceLayout, true);
+				startSet(request.material, request.instanceLayout, true, isMorphed);
 			}
 		}
 		for (const request of programRequests.requests) {
 			const featureMask = request.featureMask;
-			if (featureMask < 0 || featureMask === TOON_FEATURE_ALL) {
+			if (featureMask < 0 || (featureMask & TOON_FEATURE_ALL) === TOON_FEATURE_ALL) {
 				continue;
 			}
-			const setKey = this.readProgramKey(request.material, request.instanceLayout, isAmbientOcclusion);
+			const isMorphed = (featureMask & TOON_FEATURE_MORPH) !== 0;
+			const setKey = this.readProgramKey(request.material, request.instanceLayout, isAmbientOcclusion, -1, isMorphed);
 			const builtSet = this.#programSets.get(setKey);
 			if (builtSet === null || (builtSet !== undefined && (builtSet.isShared === true || (builtSet.variants !== undefined && builtSet.variants.has(featureMask))))) {
 				continue;
@@ -2944,7 +3074,7 @@ export class ToonRenderer {
 			}
 			try {
 				this.#pendingBuilds.set(key, this.startSolidVariant(request.material, request.instanceLayout, isAmbientOcclusion, featureMask, true));
-				unitList.push({ isVariant: true, material: request.material, instanceLayout: request.instanceLayout, isAmbientOcclusion: isAmbientOcclusion, featureMask: featureMask });
+				unitList.push({ isVariant: true, material: request.material, instanceLayout: request.instanceLayout, isAmbientOcclusion: isAmbientOcclusion, isMorphed: isMorphed, featureMask: featureMask });
 			}
 			catch (error) {
 				// 위와 같다.
@@ -3057,23 +3187,23 @@ export class ToonRenderer {
 		let finishBudget = PREWARM_FINISH_PER_STEP;
 		for (let index = 0; index < unitList.length;) {
 			const unit = unitList[index];
-			const key = this.readProgramKey(unit.material, unit.instanceLayout, unit.isAmbientOcclusion, unit.featureMask);
+			const key = this.readProgramKey(unit.material, unit.instanceLayout, unit.isAmbientOcclusion, unit.featureMask, unit.isMorphed);
 			const pending = this.#pendingBuilds.get(key);
 			let isDone = false;
 			if (pending === undefined) {
 				isDone = true; // 그릴 때 이미 끝냈거나 머티리얼을 지웠다.
 			}
 			else if (!unit.isVariant) {
-				const baseKey = this.readProgramKey(unit.material, unit.instanceLayout, false);
+				const baseKey = this.readProgramKey(unit.material, unit.instanceLayout, false, -1, unit.isMorphed);
 				const isBaseWaiting = unit.isAmbientOcclusion && this.#pendingBuilds.has(baseKey);
 				if (!isBaseWaiting && finishBudget > 0 && pending.every((shaderProgram) => shaderProgram.isBuildComplete())) {
-					this.readProgramSetVariant(unit.material, unit.instanceLayout, unit.isAmbientOcclusion);
+					this.readProgramSetVariant(unit.material, unit.instanceLayout, unit.isAmbientOcclusion, unit.isMorphed);
 					finishBudget -= 1;
 					isDone = true;
 				}
 			}
 			else {
-				const setKey = this.readProgramKey(unit.material, unit.instanceLayout, unit.isAmbientOcclusion);
+				const setKey = this.readProgramKey(unit.material, unit.instanceLayout, unit.isAmbientOcclusion, -1, unit.isMorphed);
 				if (!this.#pendingBuilds.has(setKey)) {
 					const programSet = this.#programSets.get(setKey);
 					if (programSet === undefined || programSet === null || programSet.isShared === true) {
@@ -3129,10 +3259,11 @@ export class ToonRenderer {
 	/**
 	 * @param { Array<any> } state - readDrawEntry 의 푼 칸.
 	 * @param { ToonLightSet } lightSet - 이 그리기의 빛 묶음.
-	 * @returns { number } 기능 비트. (TOON_FEATURE_ALL 이면 전부 쓰는 기본 프로그램)
+	 * @param { boolean } [isMorphed] - 모프 타깃을 쓰는 그리기인지. (기본 false, 참이면 모프 비트를 더한다, readActiveMorphWeights)
+	 * @returns { number } 기능 비트. (모프 비트를 뺀 나머지가 TOON_FEATURE_ALL 이면 전부 쓰는 기본 프로그램)
 	 * @private
 	 */
-	readFeatureMask(state, lightSet) {
+	readFeatureMask(state, lightSet, isMorphed = false) {
 		let lightMask = 0;
 		if (this.#featureLightSet === lightSet && this.#featureLightVersion === lightSet.getVersion()) {
 			lightMask = this.#featureLightMask;
@@ -3144,7 +3275,7 @@ export class ToonRenderer {
 			this.#featureLightMask = lightMask;
 		}
 		// 그림자 입력이 없을 때 그림자 갈래를 빼면 맥 크롬에서 툰 예제 하나(toonview)가 8 화소 1 단계 달라져(컴파일러가 식을 다르게 접음) 비트에 넣지 않는다. 그리기 꼴의 receivesShadow false 만 뺀다.
-		return state[DRAW_STATE_FEATURE_BITS] | lightMask;
+		return state[DRAW_STATE_FEATURE_BITS] | lightMask | (isMorphed ? TOON_FEATURE_MORPH : 0);
 	}
 
 	//==============================================================================
@@ -3159,7 +3290,8 @@ export class ToonRenderer {
 	 * @private
 	 */
 	readSolidVariant(programSet, material, instanceLayout, featureMask) {
-		if (featureMask === TOON_FEATURE_ALL || programSet.isShared === true) {
+		// 모프 비트는 programSet 이 이미 고른 것이다. (모프 칸이면 그 칸의 몸이 전부 켠 몸)
+		if ((featureMask & TOON_FEATURE_ALL) === TOON_FEATURE_ALL || programSet.isShared === true) {
 			return programSet.solid;
 		}
 		let variants = programSet.variants;
@@ -3219,7 +3351,7 @@ export class ToonRenderer {
 				disabledFeatures.push(TOON_FEATURE_DEFINE_LIST[index]);
 			}
 		}
-		const sources = composeToonProgramSources(material, instanceLayout, isAmbientOcclusion, this.#colorSpace, disabledFeatures);
+		const sources = composeToonProgramSources(material, instanceLayout, isAmbientOcclusion, this.#colorSpace, disabledFeatures, (featureMask & TOON_FEATURE_MORPH) !== 0);
 		return new ShaderProgram(this.getWebGL2RenderingContext(), sources.solidVertexShader, sources.solidFragmentShader, sources.attributeLocationTable, isDeferred);
 	}
 
@@ -3565,7 +3697,7 @@ export class ToonRenderer {
 		const hasUv = arrays.uvData !== undefined && arrays.uvData !== null && vertexCount > 0 && arrays.uvData.length >= vertexCount * 2;
 		const hasSecondUv = hasUv && arrays.uv1Data !== undefined && arrays.uv1Data !== null && arrays.uv1Data.length >= vertexCount * 2;
 		const boundingSphere = readBoundingSphere(arrays.vertexData, VERTEX_FLOAT_COUNT);
-		const boundingRadius = isSkinned ? boundingSphere.radius * 1.5 : boundingSphere.radius;
+		const boundingRadius = (isSkinned ? boundingSphere.radius * 1.5 : boundingSphere.radius) + readMorphExtent(arrays.morphTargets);
 
 		// 인스턴스 버퍼. (보통 그리기에서도 인스턴스 어트리뷰트가 켜져 있으므로 한 인스턴스 분량을 늘 채워 둔다)
 		const defaultInstance = new System.Float32Array(TOON_INSTANCE_FLOAT_COUNT);
@@ -3592,6 +3724,10 @@ export class ToonRenderer {
 			outlineBuffer: null,
 			outlineSkinBuffer: null,
 			outlineIndexBuffer: null,
+			morph: null, // 몸의 모프 타깃 텍스처. ({ texture, textureWidth, rowsPerTarget, firstVertex, vertexCount, targetCount }, 모프 타깃이 없으면 null)
+			outlineMorph: null, // 바깥선 껍데기의 모프 타깃 텍스처. (같은 꼴, 타깃 차례는 몸과 같다, 없으면 null)
+			morphTargetNames: [], // 모프 타깃 이름. (타깃 차례, getMorphTargetIndex 가 찾는다)
+			morphWeights: new System.Float32Array(0), // 꼴에 morphWeights 를 주지 않은 그리기의 가중치. (타깃 차례, GLB 의 mesh.weights, 고치면 그 뒤 그리기에 걸린다)
 		};
 
 		// 몸.
@@ -3632,6 +3768,9 @@ export class ToonRenderer {
 		}
 		webGL2RenderingContext.bindVertexArray(null);
 		buffers.push(instanceBuffer);
+
+		// 모프 타깃. (몸과 바깥선 껍데기마다 실수 텍스처 하나)
+		this.attachMorphTargets(mesh, arrays);
 		return mesh;
 	}
 
@@ -3696,6 +3835,150 @@ export class ToonRenderer {
 		}
 		// WebGL2 의 bufferSubData(대상, 바이트 자리, 자료, 시작, 수) 로 고친 꼭짓점이 든 자리만 올린다. (subarray 를 짓지 않는다)
 		webGL2RenderingContext.bufferSubData(webGL2RenderingContext.ARRAY_BUFFER, firstVertex * VERTEX_FLOAT_COUNT * 4, vertexDataCopy, firstVertex * VERTEX_FLOAT_COUNT, vertexCount * VERTEX_FLOAT_COUNT);
+	}
+
+	//==============================================================================
+	// 모형에 모프 타깃 붙이기. (createMesh 가 부른다, 배열에 모프 타깃이 없으면 하지 않는다)
+	// - 몸은 arrays.morphTargets 와 morphVertexRange, 껍데기는 outlineMorphTargets 와 outlineMorphVertexRange 를 올린다. (MeshBuilder.readArrays 의 꼴)
+	// - 타깃이 TOON_MAXIMUM_MORPH_TARGETS 보다 많으면 앞의 것만 올리고 한 번 알린다. (모형은 그대로 그린다)
+	//==============================================================================
+	/**
+	 * @param { object } mesh - createMesh 가 짓는 모형.
+	 * @param { object } arrays - createMesh 에 준 배열.
+	 * @private
+	 */
+	attachMorphTargets(mesh, arrays) {
+		const morphTargets = arrays.morphTargets;
+		if (morphTargets === undefined || morphTargets === null || morphTargets.length === 0) {
+			return;
+		}
+		if (morphTargets.length > TOON_MAXIMUM_MORPH_TARGETS) {
+			System.console.warn(`ToonRenderer: 모프 타깃 ${morphTargets.length} 개 가운데 앞의 ${TOON_MAXIMUM_MORPH_TARGETS} 개만 올립니다.`);
+		}
+		const targetCount = System.Math.min(morphTargets.length, TOON_MAXIMUM_MORPH_TARGETS);
+		mesh.morphTargetNames = morphTargets.slice(0, targetCount).map((morphTarget) => {
+			return morphTarget.name;
+		});
+		const morphWeights = new System.Float32Array(targetCount);
+		if (arrays.morphWeights !== undefined && arrays.morphWeights !== null) {
+			for (let index = 0; index < targetCount && index < arrays.morphWeights.length; ++index) {
+				morphWeights[index] = arrays.morphWeights[index];
+			}
+		}
+		mesh.morphWeights = morphWeights;
+		mesh.morph = this.createMorphTexture(morphTargets, arrays.morphVertexRange, targetCount);
+		if (mesh.outlineVertexArray !== null) {
+			mesh.outlineMorph = this.createMorphTexture(arrays.outlineMorphTargets, arrays.outlineMorphVertexRange, targetCount);
+		}
+	}
+
+	//==============================================================================
+	// 모프 타깃 텍스처 짓기. (SkinnedModel.buildMorphTexelData 의 꼴, RGBA32F, 가까운 텍셀, 범위 밖은 끝 텍셀)
+	//==============================================================================
+	/**
+	 * @param { Array<object> | undefined } morphTargets - [{ name, positionDeltas, normalDeltas }] (델타는 범위의 꼭짓점마다 x, y, z, 노멀 델타는 null 이면 0)
+	 * @param { Array<number> | undefined } vertexRange - [첫 꼭짓점, 꼭짓점 수] (델타가 든 범위)
+	 * @param { number } targetCount - 올릴 타깃 수. (앞에서부터)
+	 * @returns { object | null } { texture, textureWidth, rowsPerTarget, firstVertex, vertexCount, targetCount } (타깃이나 범위가 없으면 null)
+	 * @private
+	 */
+	createMorphTexture(morphTargets, vertexRange, targetCount) {
+		if (morphTargets === undefined || morphTargets === null || morphTargets.length === 0 || vertexRange === undefined || vertexRange === null || vertexRange[1] <= 0) {
+			return null;
+		}
+		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		const vertexCount = vertexRange[1];
+		const morphTexelData = SkinnedModel.buildMorphTexelData(morphTargets.slice(0, targetCount), vertexCount);
+		const textureHeight = morphTexelData.rowsPerTarget * 2 * targetCount;
+		const texture = webGL2RenderingContext.createTexture();
+		// createTexture 와 같이 제 유닛에 묶어 올리고 풀어 유닛 0 을 고른 채 둔다. (그리기 밖에서 불러도 엔진 2D 의 묶음을 건드리지 않는다)
+		webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0 + MORPH_TEXTURE_UNIT);
+		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, texture);
+		webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, webGL2RenderingContext.RGBA32F, morphTexelData.textureWidth, textureHeight, 0, webGL2RenderingContext.RGBA, webGL2RenderingContext.FLOAT, morphTexelData.texelData);
+		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MIN_FILTER, webGL2RenderingContext.NEAREST);
+		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MAG_FILTER, webGL2RenderingContext.NEAREST);
+		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_WRAP_S, webGL2RenderingContext.CLAMP_TO_EDGE);
+		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_WRAP_T, webGL2RenderingContext.CLAMP_TO_EDGE);
+		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, null);
+		webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
+		return { texture: texture, textureWidth: morphTexelData.textureWidth, rowsPerTarget: morphTexelData.rowsPerTarget, firstVertex: vertexRange[0], vertexCount: vertexCount, targetCount: targetCount };
+	}
+
+	//==============================================================================
+	// 모프 타깃의 차례 찾기. (이름이 같은 첫 타깃, 없으면 -1, 유니티 Mesh.GetBlendShapeIndex 와 같은 뜻)
+	// - 그리기 꼴의 morphWeights 는 타깃 차례의 수 배열이다. 이 차례 칸에 가중치를 넣는다. (주지 않으면 mesh.morphWeights)
+	//==============================================================================
+	/**
+	 * @param { object } mesh - createMesh 의 결과.
+	 * @param { string } targetName - 타깃 이름. (GLB 의 mesh.extras.targetNames, MeshBuilder.addMorphTargets 의 name)
+	 * @returns { number } 타깃 차례. (없으면 -1)
+	 * @example <caption>코드로 지은 모프 타깃을 이름으로 찾아 반만 걸어 그리기</caption>
+	 * import { ToonRenderer, MeshBuilder, createSphereGeometry, Matrix4, Vector3 } from "./vanilla.js";
+	 * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+	 * const builder = new MeshBuilder();
+	 * const sphere = createSphereGeometry(0.5, 24, 16);
+	 * const firstVertex = builder.getVertexCount();
+	 * builder.addTriangles(sphere.positions, sphere.normals, sphere.indices, Matrix4.createIdentity(), [0.95, 0.85, 0.75], 0, false, null, null);
+	 * const positionDeltas = new Float32Array(sphere.positions.length);
+	 * for (let pointIndex = 1; pointIndex < positionDeltas.length; pointIndex += 3) {
+	 * 	positionDeltas[pointIndex] = sphere.positions[pointIndex] * 0.5;
+	 * }
+	 * builder.addMorphTargets(firstVertex, [{ name: "stretch", positionDeltas: positionDeltas, normalDeltas: null }], Matrix4.createIdentity());
+	 * const mesh = renderer.createMesh(builder.readArrays());
+	 * const morphWeights = new Float32Array(mesh.morphTargetNames.length);
+	 * morphWeights[renderer.getMorphTargetIndex(mesh, "stretch")] = 0.5;
+	 * renderer.beginFrameWithMatrices(Matrix4.createLookAt(Vector3.create(0, 0.5, 3), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0)), Matrix4.createPerspective(0.8, 1, 0.1, 20));
+	 * renderer.drawMesh(mesh, Matrix4.createIdentity(), { morphWeights: morphWeights });
+	 * renderer.endFrame();
+	 * if (renderer.getMorphTargetIndex(mesh, "missing") !== -1) {
+	 * 	throw new Error("unexpected morph target");
+	 * }
+	 */
+	getMorphTargetIndex(mesh, targetName) {
+		return mesh.morphTargetNames !== undefined ? mesh.morphTargetNames.indexOf(targetName) : -1;
+	}
+
+	//==============================================================================
+	// 모프 유니폼 올리기와 텍스처 묶기. (모프 칸 프로그램을 use 한 뒤, morph 가 null 이면 타깃 수 0 으로 모프를 끈다)
+	//==============================================================================
+	/**
+	 * @param { ShaderProgram } shaderProgram - 지금 쓰는 프로그램. (TOON_MORPH_GLSL 을 넣은 것)
+	 * @param { object | null } morph - 모형의 morph 나 outlineMorph.
+	 * @param { ArrayLike<number> } morphWeights - 타깃 차례의 가중치. (readActiveMorphWeights)
+	 * @private
+	 */
+	uploadMorphUniforms(shaderProgram, morph, morphWeights) {
+		// 샘플러는 모프를 끄는 그리기에도 모프 유닛을 가리킨다. (기본 유닛 0 에는 비교 깊이 텍스처가 묶여 있어 실수 샘플러가 가리키면 WebGL 이 그리기를 거부한다)
+		this.writeUniform1i(shaderProgram, "morphTexture", MORPH_TEXTURE_UNIT);
+		const targetCount = morph !== null ? morph.targetCount : 0;
+		this.writeUniform1i(shaderProgram, "morphTargetCount", targetCount);
+		if (targetCount === 0) {
+			return;
+		}
+		this.writeUniform1i(shaderProgram, "morphRowsPerTarget", morph.rowsPerTarget);
+		this.writeUniform1i(shaderProgram, "morphTextureWidth", morph.textureWidth);
+		this.writeUniform1i(shaderProgram, "morphFirstVertex", morph.firstVertex);
+		this.writeUniform1i(shaderProgram, "morphVertexCount", morph.vertexCount);
+		// 가중치는 vec4 배열로 올린다. (float 배열은 원소마다 한 칸이라 96 칸, 넷씩 묶으면 24 칸, 엔진 SkinnedModelRenderer 와 같다)
+		const morphWeightValues = this.#morphWeightValues;
+		const slot = this.readUniformSlot(shaderProgram, "morphWeights[0]");
+		let isSame = slot.serial === this.#uniformSerial && slot.values !== null;
+		for (let index = 0; index < morphWeightValues.length; ++index) {
+			const value = index < targetCount && index < morphWeights.length ? System.Math.fround(morphWeights[index]) : 0;
+			morphWeightValues[index] = value;
+			if (isSame && slot.values[index] !== value) {
+				isSame = false;
+			}
+		}
+		if (!isSame && slot.location !== null) {
+			if (slot.values === null) {
+				slot.values = new System.Float32Array(morphWeightValues.length);
+			}
+			slot.values.set(morphWeightValues);
+			slot.serial = this.#uniformSerial;
+			this.getWebGL2RenderingContext().uniform4fv(slot.location, morphWeightValues);
+		}
+		this.bindTexture2D(MORPH_TEXTURE_UNIT, morph.texture);
 	}
 
 	//==============================================================================
@@ -3926,6 +4209,13 @@ export class ToonRenderer {
 		for (const buffer of mesh.buffers) {
 			webGL2RenderingContext.deleteBuffer(buffer);
 		}
+		for (const morph of [mesh.morph, mesh.outlineMorph]) {
+			if (morph !== undefined && morph !== null) {
+				webGL2RenderingContext.deleteTexture(morph.texture);
+			}
+		}
+		mesh.morph = null;
+		mesh.outlineMorph = null;
 		mesh.vertexDataCopy = null;
 	}
 
@@ -5647,7 +5937,10 @@ export class ToonRenderer {
 		const state = drawEntry.state;
 		const material = state[DRAW_STATE_MATERIAL];
 		const instanceLayout = instanceBuffer !== null ? instanceBuffer.layout : null;
-		const programSet = this.readProgramSet(material, instanceLayout);
+		// 모프 가중치를 쓰는 그리기는 세 정점 셰이더에 모프를 넣은 칸으로 그린다. (아니면 모프를 넣기 전과 같은 칸)
+		const morphWeights = readActiveMorphWeights(mesh, state[DRAW_STATE_MORPH_WEIGHTS]);
+		const isMorphed = morphWeights !== null;
+		const programSet = this.readProgramSet(material, instanceLayout, isMorphed);
 		if (programSet === null) {
 			return;
 		}
@@ -5685,6 +5978,9 @@ export class ToonRenderer {
 			depthEntry.program.useProgram();
 			this.uploadFrameUniforms(depthEntry);
 			this.uploadDrawUniforms(depthEntry.program, modelElements, isSkinned, instancedMode, jointMatrices);
+			if (isMorphed) {
+				this.uploadMorphUniforms(depthEntry.program, mesh.morph, morphWeights);
+			}
 			if (onBeforeDraw !== null) {
 				onBeforeDraw(depthEntry.program, webGL2RenderingContext, ToonProgramKind.depth);
 				this.forgetUniformValues(depthEntry.program);
@@ -5723,6 +6019,9 @@ export class ToonRenderer {
 			outlineProgram.useProgram();
 			this.uploadFrameUniforms(outlineEntry);
 			this.uploadDrawUniforms(outlineProgram, modelElements, isSkinned, instancedMode, jointMatrices);
+			if (isMorphed) {
+				this.uploadMorphUniforms(outlineProgram, mesh.outlineMorph, morphWeights);
+			}
 			// 선 값은 블록 하나로. (몸의 재질 블록과 같은 꼴)
 			const outlineBlocks = this.#outlineBlocks;
 			const outlineLightSet = state[DRAW_STATE_LIGHT_SET] !== null ? state[DRAW_STATE_LIGHT_SET] : this.#lightSet;
@@ -5768,12 +6067,15 @@ export class ToonRenderer {
 
 		// 몸.
 		const lightSet = state[DRAW_STATE_LIGHT_SET] !== null ? state[DRAW_STATE_LIGHT_SET] : this.#lightSet;
-		const solidEntry = this.readSolidVariant(programSet, material, instanceLayout, this.readFeatureMask(state, lightSet));
+		const solidEntry = this.readSolidVariant(programSet, material, instanceLayout, this.readFeatureMask(state, lightSet, isMorphed));
 		const solidProgram = solidEntry.program;
 		solidProgram.useProgram();
 		this.uploadFrameUniforms(solidEntry);
 		this.uploadLightUniforms(solidEntry, lightSet);
 		this.uploadDrawUniforms(solidProgram, modelElements, isSkinned, instancedMode, jointMatrices);
+		if (isMorphed) {
+			this.uploadMorphUniforms(solidProgram, mesh.morph, morphWeights);
+		}
 		// 재질 값은 블록 하나로. (값이 같은 블록은 하나, 그리기마다 bindBufferBase 하나)
 		const materialBlocks = this.#materialBlocks;
 		if (drawEntry.materialBlock === null || drawEntry.materialBlock.buffer === null) { // 내보낸 블록이면 다시. (readUniformBlock)
