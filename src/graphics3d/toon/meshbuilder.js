@@ -526,6 +526,123 @@ export function createFacetedChunkGeometry(radius, vertexScales, axisScale) {
 	return geometry;
 }
 
+//==============================================================================
+// 구면 노멀 섞기. (꼭짓점 노멀을 중심에서 꼭짓점 쪽 단위 벡터와 섞어, 툰 얼굴과 머리카락의 그늘 경계를 구 하나의 경계처럼 매끈하게)
+//
+// 툰 얼굴과 머리카락은 코, 입, 머리 다발의 잔 굴곡이 그늘 경계에 그대로 찍혀 얼룩진다. 노멀을 둥근 공의 노멀 쪽으로 섞으면 그늘이 한 줄로 흐른다.
+//   정석: 손그림 툰의 부위별 노멀 손질. 길티기어 Xrd(GDC 2015, "we modified the normals on every major feature of the model"), 붕괴3rd(Unite Tokyo 2018 26 쪽, "Facial shading tweak").
+//   예제 toonshading 의 computeSphereNormals 를 그대로 옮겼다. 결과 = normalize(원래 노멀 x (1 - blend) + 구 노멀 x blend), 구 노멀 = normalize(꼭짓점 자리 - center).
+//   - blend 는 0 ~ 1 로 자른다. 0 이면 원래 노멀을 그대로 베끼고(normals 가 없으면 구 노멀), 1 이면 구 노멀이다.
+//   - normals 가 null 이거나 positions 보다 짧으면 구 노멀만 쓴다. (예제와 같음)
+//   - 길이가 0 에 가까운 벡터(중심과 겹친 꼭짓점, 반대인 두 노멀의 반반)는 [0, 1, 0] 으로 둔다. (예제와 같음)
+//   - positions, normals, center 는 같은 좌표여야 한다. (MeshBuilder 의 부위면 짓는 좌표, GLB 면 모형 좌표, 뼈대 모형이면 바인드 자세)
+//   - 짓는 때(또는 슬라이더를 움직일 때) 한 번 셈한다. 셰이더 비용과 기능 비트가 없다.
+//   - MeshBuilder 부위는 addPart 의 sphereNormalCenter, sphereNormalBlend 로 준다. GLB 는 얼굴, 머리카락 재질 범위의 꼭짓점에 이 함수를 불러 createMesh 앞에 vertexData 에 다시 쓰거나, 실행 중이면 ToonRenderer.updateMeshNormals 로 올린다.
+//==============================================================================
+/**
+ * @param { ArrayLike<number> } positions - 꼭짓점마다 [x, y, z].
+ * @param { ArrayLike<number> | null } normals - 꼭짓점마다 원래 노멀 [x, y, z]. (null 이나 빈 배열이면 구 노멀)
+ * @param { Array<number> } center - 구의 중심 [x, y, z]. (positions 와 같은 좌표)
+ * @param { number } blend - 구 노멀 몫. (0 ~ 1, 0 이면 원래 노멀 그대로)
+ * @returns { Float32Array } 꼭짓점마다 섞은 단위 노멀 [x, y, z]. (positions 와 같은 길이)
+ * @example <caption>울퉁불퉁한 머리 덩어리의 노멀을 구 노멀 쪽으로 섞기</caption>
+ * import { blendSphereNormals, createFacetedChunkGeometry } from "./vanilla.js";
+ * const head = createFacetedChunkGeometry(0.5, [1, 0.9, 1.1, 0.95], [1, 1.1, 1]);
+ * const smoothNormals = blendSphereNormals(head.positions, head.normals, [0, 0, 0], 0.8);
+ * const sphereNormals = blendSphereNormals(head.positions, null, [0, 0, 0], 1);
+ * const length = Math.hypot(smoothNormals[0], smoothNormals[1], smoothNormals[2]);
+ * if (smoothNormals.length !== head.positions.length || Math.abs(length - 1) > 1e-5 || sphereNormals.length !== head.positions.length) {
+ * 	throw new Error("blendSphereNormals failed");
+ * }
+ * @example <caption>GLB 의 얼굴과 머리카락 재질 범위 꼭짓점만 구 노멀로 섞고 올리기</caption>
+ * import { ToonRenderer, readGlbArrays, blendSphereNormals, VERTEX_FLOAT_COUNT } from "./vanilla.js";
+ * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+ * const arrayBuffer = await (await fetch("examples/toonshading/assets/VRM1_Constraint_Twist_Sample.vrm")).arrayBuffer();
+ * const arrays = readGlbArrays(arrayBuffer);
+ * const blendTable = { Face_00_SKIN: 0.7, Hair_00_HAIR: 0.5 };
+ * for (const materialRange of arrays.materialRanges) {
+ * 	const blend = blendTable[materialRange.name];
+ * 	if (blend === undefined) {
+ * 		continue;
+ * 	}
+ * 	let firstVertex = Infinity;
+ * 	let lastVertex = -1;
+ * 	for (let index = materialRange.indexStart; index < materialRange.indexStart + materialRange.indexCount; ++index) {
+ * 		firstVertex = Math.min(firstVertex, arrays.indexData[index]);
+ * 		lastVertex = Math.max(lastVertex, arrays.indexData[index]);
+ * 	}
+ * 	const vertexCount = lastVertex - firstVertex + 1;
+ * 	const positions = new Float32Array(vertexCount * 3);
+ * 	const normals = new Float32Array(vertexCount * 3);
+ * 	const minimum = [Infinity, Infinity, Infinity];
+ * 	const maximum = [-Infinity, -Infinity, -Infinity];
+ * 	for (let vertexIndex = 0; vertexIndex < vertexCount; ++vertexIndex) {
+ * 		const offset = (firstVertex + vertexIndex) * VERTEX_FLOAT_COUNT;
+ * 		for (let axis = 0; axis < 3; ++axis) {
+ * 			positions[vertexIndex * 3 + axis] = arrays.vertexData[offset + axis];
+ * 			normals[vertexIndex * 3 + axis] = arrays.vertexData[offset + 3 + axis];
+ * 			minimum[axis] = Math.min(minimum[axis], arrays.vertexData[offset + axis]);
+ * 			maximum[axis] = Math.max(maximum[axis], arrays.vertexData[offset + axis]);
+ * 		}
+ * 	}
+ * 	const center = [(minimum[0] + maximum[0]) / 2, (minimum[1] + maximum[1]) / 2, (minimum[2] + maximum[2]) / 2 - 0.05];
+ * 	const blended = blendSphereNormals(positions, normals, center, blend);
+ * 	for (let vertexIndex = 0; vertexIndex < vertexCount; ++vertexIndex) {
+ * 		arrays.vertexData.set(blended.subarray(vertexIndex * 3, vertexIndex * 3 + 3), (firstVertex + vertexIndex) * VERTEX_FLOAT_COUNT + 3);
+ * 	}
+ * }
+ * const mesh = renderer.createMesh(arrays);
+ * renderer.deleteMesh(mesh);
+ */
+export function blendSphereNormals(positions, normals, center, blend) {
+	const vertexCount = System.Math.floor(positions.length / 3);
+	const result = new System.Float32Array(vertexCount * 3);
+	const hasNormals = normals !== null && normals !== undefined && normals.length >= vertexCount * 3 && vertexCount > 0;
+	const sphereBlend = System.Math.min(1, System.Math.max(0, blend));
+	if (hasNormals && sphereBlend <= 0) {
+		for (let index = 0; index < vertexCount * 3; ++index) {
+			result[index] = normals[index];
+		}
+		return result;
+	}
+	for (let vertexIndex = 0; vertexIndex < vertexCount; ++vertexIndex) {
+		const offset = vertexIndex * 3;
+		// 구 노멀. (중심에서 꼭짓점 쪽 단위 벡터)
+		let sphereX = positions[offset] - center[0];
+		let sphereY = positions[offset + 1] - center[1];
+		let sphereZ = positions[offset + 2] - center[2];
+		const sphereLength = System.Math.sqrt(sphereX * sphereX + sphereY * sphereY + sphereZ * sphereZ);
+		if (sphereLength < 0.000001) {
+			sphereX = 0;
+			sphereY = 1;
+			sphereZ = 0;
+		}
+		else {
+			sphereX /= sphereLength;
+			sphereY /= sphereLength;
+			sphereZ /= sphereLength;
+		}
+		const originalX = hasNormals ? normals[offset] : sphereX;
+		const originalY = hasNormals ? normals[offset + 1] : sphereY;
+		const originalZ = hasNormals ? normals[offset + 2] : sphereZ;
+		// 섞어 다시 단위 길이로.
+		const mixedX = originalX * (1 - sphereBlend) + sphereX * sphereBlend;
+		const mixedY = originalY * (1 - sphereBlend) + sphereY * sphereBlend;
+		const mixedZ = originalZ * (1 - sphereBlend) + sphereZ * sphereBlend;
+		const mixedLength = System.Math.sqrt(mixedX * mixedX + mixedY * mixedY + mixedZ * mixedZ);
+		if (mixedLength < 0.000001) {
+			result[offset] = 0;
+			result[offset + 1] = 1;
+			result[offset + 2] = 0;
+			continue;
+		}
+		result[offset] = mixedX / mixedLength;
+		result[offset + 1] = mixedY / mixedLength;
+		result[offset + 2] = mixedZ / mixedLength;
+	}
+	return result;
+}
+
 
 //==============================================================================
 // 모형 한 덩어리를 짓는 것.
@@ -631,13 +748,26 @@ export class MeshBuilder {
 	 * @param { object } geometry { positions, normals, indices, uvs (없어도 됨), uvs1 (2 번 UV, 없어도 됨) }
 	 * @param { Matrix4 } matrix - 도형에 곱할 자리, 돌림, 크기 행렬.
 	 * @param { string } colorText "#rrggbb"
-	 * @param { object } [options] { glow 빛남(0 ~), isUnlit 빛을 받지 않음, hasOutline 바깥선(기본 있음), outlineWidth 바깥선 굵기 }
+	 * @param { object } [options] { glow 빛남(0 ~), isUnlit 빛을 받지 않음, hasOutline 바깥선(기본 있음), outlineWidth 바깥선 굵기, sphereNormalCenter 구면 노멀 중심, sphereNormalBlend 구면 노멀 몫 }
+	 *   sphereNormalCenter 는 [x, y, z] 도형 좌표다. (matrix 를 곱하기 전, 도형은 가운데가 원점이라 기본 [0, 0, 0] 이 부위의 가운데) 짓는 때 matrix 로 옮겨, 곱한 뒤의 꼭짓점 자리와 노멀로 blendSphereNormals 를 셈한다.
+	 *   sphereNormalBlend(0 ~ 1, 기본 0)가 0 보다 크면 그 부위의 꼭짓점 노멀만 구 노멀 쪽으로 섞는다. (툰 얼굴과 머리카락의 그늘을 구 하나의 경계처럼 매끈하게, blendSphereNormals)
+	 *   감기 맞추기와 바깥선 껍데기는 원래 노멀로 짓는다. (모양은 그대로, 빛 셈의 노멀만 바뀜) 주지 않거나 0 이면 지은 배열이 바이트까지 그대로다.
 	 * @example <caption>빛나는 눈과 바깥선 없는 그림자 판</caption>
 	 * import { MeshBuilder, createSphereGeometry, createCylinderGeometry, Matrix4 } from "./vanilla.js";
 	 * const builder = new MeshBuilder();
 	 * builder.addPart(createSphereGeometry(0.5, 24, 16), Matrix4.createTranslation(0, 0.5, 0), "#f0e0d0", { outlineWidth: 0.03 });
 	 * builder.addPart(createSphereGeometry(0.06, 10, 8), Matrix4.createTranslation(0.15, 0.6, 0.45), "#40ffff", { glow: 2, isUnlit: true, hasOutline: false });
 	 * builder.addPart(createCylinderGeometry(0.5, 0.5, 0.01, 24), Matrix4.createTranslation(0, 0.005, 0), "#202020", { hasOutline: false });
+	 * @example <caption>각진 머리 덩어리의 그늘을 구면 노멀로 매끈하게</caption>
+	 * import { ToonRenderer, MeshBuilder, createFacetedChunkGeometry, createPartMatrix, Matrix4, Vector3 } from "./vanilla.js";
+	 * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+	 * const builder = new MeshBuilder();
+	 * const headMatrix = createPartMatrix(null, [0, 1.2, 0], null, [1, 1.1, 1]);
+	 * builder.addPart(createFacetedChunkGeometry(0.4, [1, 0.92, 1.08, 0.96], [1, 1, 1]), headMatrix, "#f8e0c8", { sphereNormalCenter: [0, 0, -0.05], sphereNormalBlend: 0.85 });
+	 * const mesh = renderer.createMesh(builder.readArrays());
+	 * renderer.beginFrameWithMatrices(Matrix4.createLookAt(Vector3.create(0, 1.4, 2.5), Vector3.create(0, 1.2, 0), Vector3.create(0, 1, 0)), Matrix4.createPerspective(0.8, 1, 0.1, 30));
+	 * renderer.drawMesh(mesh, Matrix4.createIdentity());
+	 * renderer.endFrame();
 	 */
 	addPart(geometry, matrix, colorText, options = {}) {
 		const color = readColorValues(colorText);
@@ -664,6 +794,19 @@ export class MeshBuilder {
 			worldPositions.push(transformedPoint.x, transformedPoint.y, transformedPoint.z);
 			worldNormals.push(unitX, unitY, unitZ);
 			this.#vertices.push(transformedPoint.x, transformedPoint.y, transformedPoint.z, unitX, unitY, unitZ, color[0], color[1], color[2], glow, unlit, 0, 0, 0, 0);
+		}
+		// 구면 노멀. (몫을 준 부위만, 담은 꼭짓점의 노멀 칸만 바꾼다, 감기와 바깥선은 원래 노멀 worldNormals 로 짓는다)
+		const sphereNormalBlend = options.sphereNormalBlend !== undefined ? options.sphereNormalBlend : 0;
+		if (sphereNormalBlend > 0) {
+			const sphereNormalCenter = options.sphereNormalCenter !== undefined ? options.sphereNormalCenter : [0, 0, 0];
+			const worldCenter = matrix.transformPoint(sphereNormalCenter[0], sphereNormalCenter[1], sphereNormalCenter[2]);
+			const blendedNormals = blendSphereNormals(worldPositions, worldNormals, [worldCenter.x, worldCenter.y, worldCenter.z], sphereNormalBlend);
+			for (let vertexIndex = 0; vertexIndex < blendedNormals.length / 3; ++vertexIndex) {
+				const vertexOffset = (startIndex + vertexIndex) * VERTEX_FLOAT_COUNT;
+				this.#vertices[vertexOffset + 3] = blendedNormals[vertexIndex * 3];
+				this.#vertices[vertexOffset + 4] = blendedNormals[vertexIndex * 3 + 1];
+				this.#vertices[vertexOffset + 5] = blendedNormals[vertexIndex * 3 + 2];
+			}
 		}
 		this.pushUvValues(geometry.uvs !== undefined && geometry.uvs.length >= positions.length / 3 * 2 ? geometry.uvs : null, positions.length / 3);
 		this.pushUv1Values(geometry.uvs1 !== undefined && geometry.uvs1.length >= positions.length / 3 * 2 ? geometry.uvs1 : null, positions.length / 3);

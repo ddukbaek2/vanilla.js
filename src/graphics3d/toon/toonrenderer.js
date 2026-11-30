@@ -3583,6 +3583,7 @@ export class ToonRenderer {
 			boundingCenter: boundingSphere.center,
 			boundingRadius: boundingRadius,
 			vertexBuffer: null,
+			vertexDataCopy: null, // 몸 꼭짓점 버퍼의 사본. (updateMeshNormals 를 처음 부를 때만 GPU 에서 한 번 읽어 둔다, 그 전에는 null)
 			skinBuffer: null,
 			uvBuffer: null,
 			bodyIndexBuffer: null,
@@ -3630,6 +3631,69 @@ export class ToonRenderer {
 		webGL2RenderingContext.bindVertexArray(null);
 		buffers.push(instanceBuffer);
 		return mesh;
+	}
+
+	//==============================================================================
+	// 모형의 노멀 다시 올리기. (몸 꼭짓점 버퍼의 노멀 칸만 고침, 실행 중에 구면 노멀을 다시 굽는 슬라이더 같은 것)
+	//
+	// 몸 꼭짓점은 VERTEX_FLOAT_COUNT 씩 이어 담겨 노멀이 꼭짓점마다 4 ~ 6 번째 수(바이트 12 ~ 23)에 든다. (attachBodyAttributes 의 꼴)
+	//   - 처음 부를 때 몸 꼭짓점 버퍼를 GPU 에서 한 번 읽어 사본(vertexDataCopy)을 둔다. (getBufferSubData, 한 번 기다림) 부르지 않는 모형은 사본이 없다.
+	//   - 사본의 노멀 칸에 normals 를 쓰고, 고친 꼭짓점이 든 자리만 bufferSubData 로 올린다. 자리, 색, 재질, 무늬 칸은 사본 값 그대로라 바뀌지 않는다.
+	//   - 몸의 그리기, 인스턴스 그리기, 묶음 그리기가 모두 이 버퍼를 같이 쓴다. 바깥선 껍데기, 경계 구, 그림자 맵(깊이)은 노멀을 쓰지 않아 그대로다.
+	//   - 원래 노멀로 되돌리려면 처음 노멀(MeshBuilder.readArrays 의 vertexData 에서 읽어 둔 것)을 다시 올린다.
+	//==============================================================================
+	/**
+	 * @param { object } mesh - createMesh 의 결과.
+	 * @param { ArrayLike<number> } normals - 꼭짓점마다 노멀 [x, y, z]. (firstVertex 부터 normals.length / 3 개, blendSphereNormals 의 결과)
+	 * @param { number } [firstVertex] - 고칠 첫 꼭짓점 번호. (기본 0, 몸 꼭짓점 수를 넘으면 던진다)
+	 * @example <caption>슬라이더로 머리의 구면 노멀 몫을 바꿀 때마다 다시 올리기</caption>
+	 * import { ToonRenderer, MeshBuilder, createFacetedChunkGeometry, blendSphereNormals, VERTEX_FLOAT_COUNT, Matrix4, Vector3 } from "./vanilla.js";
+	 * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+	 * const builder = new MeshBuilder();
+	 * builder.addPart(createFacetedChunkGeometry(0.4, [1, 0.92, 1.08, 0.96], [1, 1.1, 1]), Matrix4.createTranslation(0, 1.2, 0), "#f8e0c8");
+	 * const arrays = builder.readArrays();
+	 * const mesh = renderer.createMesh(arrays);
+	 * const vertexCount = arrays.vertexData.length / VERTEX_FLOAT_COUNT;
+	 * const positions = new Float32Array(vertexCount * 3);
+	 * const originalNormals = new Float32Array(vertexCount * 3);
+	 * for (let vertexIndex = 0; vertexIndex < vertexCount; ++vertexIndex) {
+	 * 	positions.set(arrays.vertexData.subarray(vertexIndex * VERTEX_FLOAT_COUNT, vertexIndex * VERTEX_FLOAT_COUNT + 3), vertexIndex * 3);
+	 * 	originalNormals.set(arrays.vertexData.subarray(vertexIndex * VERTEX_FLOAT_COUNT + 3, vertexIndex * VERTEX_FLOAT_COUNT + 6), vertexIndex * 3);
+	 * }
+	 * const onSliderChange = (blend) => {
+	 * 	renderer.updateMeshNormals(mesh, blendSphereNormals(positions, originalNormals, [0, 1.2, -0.05], blend));
+	 * };
+	 * onSliderChange(0.8);
+	 * renderer.beginFrameWithMatrices(Matrix4.createLookAt(Vector3.create(0, 1.4, 2.5), Vector3.create(0, 1.2, 0), Vector3.create(0, 1, 0)), Matrix4.createPerspective(0.8, 1, 0.1, 30));
+	 * renderer.drawMesh(mesh, Matrix4.createIdentity());
+	 * renderer.endFrame();
+	 * onSliderChange(0);
+	 */
+	updateMeshNormals(mesh, normals, firstVertex = 0) {
+		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, mesh.vertexBuffer);
+		if (mesh.vertexDataCopy === undefined || mesh.vertexDataCopy === null) {
+			const byteLength = webGL2RenderingContext.getBufferParameter(webGL2RenderingContext.ARRAY_BUFFER, webGL2RenderingContext.BUFFER_SIZE);
+			mesh.vertexDataCopy = new System.Float32Array(byteLength / 4);
+			webGL2RenderingContext.getBufferSubData(webGL2RenderingContext.ARRAY_BUFFER, 0, mesh.vertexDataCopy);
+		}
+		const vertexDataCopy = mesh.vertexDataCopy;
+		const meshVertexCount = System.Math.floor(vertexDataCopy.length / VERTEX_FLOAT_COUNT);
+		const vertexCount = normals.length / 3;
+		if (!System.Number.isInteger(firstVertex) || firstVertex < 0 || !System.Number.isInteger(vertexCount) || firstVertex + vertexCount > meshVertexCount) {
+			throw new System.Error(`모형의 노멀을 고칠 자리가 맞지 않습니다: ${firstVertex} 번부터 노멀 수 ${normals.length} 개 (몸 꼭짓점 ${meshVertexCount} 개)`);
+		}
+		if (vertexCount === 0) {
+			return;
+		}
+		for (let vertexIndex = 0; vertexIndex < vertexCount; ++vertexIndex) {
+			const vertexOffset = (firstVertex + vertexIndex) * VERTEX_FLOAT_COUNT;
+			vertexDataCopy[vertexOffset + 3] = normals[vertexIndex * 3];
+			vertexDataCopy[vertexOffset + 4] = normals[vertexIndex * 3 + 1];
+			vertexDataCopy[vertexOffset + 5] = normals[vertexIndex * 3 + 2];
+		}
+		// WebGL2 의 bufferSubData(대상, 바이트 자리, 자료, 시작, 수) 로 고친 꼭짓점이 든 자리만 올린다. (subarray 를 짓지 않는다)
+		webGL2RenderingContext.bufferSubData(webGL2RenderingContext.ARRAY_BUFFER, firstVertex * VERTEX_FLOAT_COUNT * 4, vertexDataCopy, firstVertex * VERTEX_FLOAT_COUNT, vertexCount * VERTEX_FLOAT_COUNT);
 	}
 
 	//==============================================================================
@@ -3860,6 +3924,7 @@ export class ToonRenderer {
 		for (const buffer of mesh.buffers) {
 			webGL2RenderingContext.deleteBuffer(buffer);
 		}
+		mesh.vertexDataCopy = null;
 	}
 
 	//==============================================================================
