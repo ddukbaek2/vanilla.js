@@ -3,6 +3,7 @@
 //==============================================================================
 const System = globalThis;
 import { Object } from "../base/object.js";
+import * as MathUtility from "../base/math.js";
 import { ModalDialogKind, ModalDialog, ModalDialogHandle, ModalDialogResult } from "./modaldialog.js";
 import { Version } from "../base/version.js";
 import { Colors } from "../base/colors.js";
@@ -38,6 +39,12 @@ const DEFAULT_CAPTURE_FILE_NAME = "capture_{frame}.png";
 
 // 찍기 모드(주소 쿼리 capture)의 한 프레임 간격. (밀리초, 1/60 초. 러스트 판 찍기 모드와 같은 셈)
 const CAPTURE_FRAME_MILLISECONDS = 1000 / 60;
+
+// 찍기 모드의 엔진 난수 씨앗. (Math.setRandomSeed, 러스트 판 CAPTURE_RANDOM_SEED 와 같은 값이라 두 엔진이 같은 수열을 쓴다)
+const CAPTURE_RANDOM_SEED = 20260101;
+
+// 찍기 모드의 현지 시각 기준. (밀리초, 2026-01-01 12:00:00 을 시간대 없이 UTC 달력으로 본다. 러스트 판과 같다)
+const CAPTURE_LOCAL_TIME_EPOCH_MILLISECONDS = 1767268800000;
 
 // GPU 처리량 재기(measureGpuThroughput)의 데움 프레임 수와 한 덩이의 프레임 수. (덩이마다 1 화소 readPixels 로 GPU 를 기다리고 다음 rAF 로 넘겨 한 번에 길게 막지 않는다)
 const GPU_THROUGHPUT_WARMUP_FRAME_COUNT = 10;
@@ -1639,6 +1646,7 @@ export class Engine extends Object {
 	//==============================================================================
 	// 현지 시각 읽기. (지금에서 분 오프셋만큼 더한 때를 이 기계의 시간대로 본 달력 시각, 러스트 판 Engine::read_local_time 과 같다)
 	// - 웹은 Date 로 읽는다. 더한 때의 일광 절약 시간까지 반영한다. (new Date(Date.now() + 오프셋) 과 같다)
+	// - 찍기 모드는 실행마다 같은 화면을 찍게 지금 대신 2026-01-01 12:00:00 에 엔진 시각(프레임 번호 x 1/60 초)을 더한 때를 시간대 없이 UTC 달력으로 본다. (러스트 판과 같다)
 	//==============================================================================
 	/**
 	 * @param { number } [minuteOffset=0] 지금에 더할 분. (음수는 과거, 0 이면 지금)
@@ -1662,6 +1670,10 @@ export class Engine extends Object {
 	 * engine.run(new MainScene());
 	 */
 	readLocalTime(minuteOffset = 0) {
+		if (this.isCaptureTimeStepFixed()) {
+			const captureDate = new System.Date(CAPTURE_LOCAL_TIME_EPOCH_MILLISECONDS + this.getFrameNumber() * CAPTURE_FRAME_MILLISECONDS + minuteOffset * 60000);
+			return { year: captureDate.getUTCFullYear(), month: captureDate.getUTCMonth() + 1, day: captureDate.getUTCDate(), hour: captureDate.getUTCHours(), minute: captureDate.getUTCMinutes(), second: captureDate.getUTCSeconds(), weekday: captureDate.getUTCDay() };
+		}
 		const date = new System.Date(System.Date.now() + minuteOffset * 60000);
 		return { year: date.getFullYear(), month: date.getMonth() + 1, day: date.getDate(), hour: date.getHours(), minute: date.getMinutes(), second: date.getSeconds(), weekday: date.getDay() };
 	}
@@ -1671,7 +1683,7 @@ export class Engine extends Object {
 	//==============================================================================
 	/**
 	 * @private
-	 * @returns { boolean } 찍기 모드면 참. (씬 매니저와 게임 씬이 로딩 기다림을 엔진 시계로 셀 때 읽는다)
+	 * @returns { boolean } 찍기 모드면 참. (씬 매니저와 게임 씬이 로딩 기다림을 엔진 시계로 셀 때, 툰 렌더러가 몸 변형을 그 자리에서 지을 때 읽는다)
 	 */
 	isCaptureTimeStepFixed() {
 		return this.#isCaptureTimeStepFixed;
@@ -2341,6 +2353,8 @@ export class Engine extends Object {
 
 	//==============================================================================
 	// 주소 쿼리의 화면 저장 요청 걸기. (capture, captureName, captureExit)
+	// - 찍기 모드는 실행마다 같은 화면을 찍게 시간을 프레임마다 1/60 초씩 보내고, 엔진 난수에 고정 씨앗(CAPTURE_RANDOM_SEED)을 주고,
+	//   readLocalTime 은 고정 시각(2026-01-01 12:00:00 + 엔진 시각, 시간대 없이 UTC 달력)을 주며, 툰 렌더러는 몸 변형을 그 자리에서 짓는다. (러스트 판과 같다)
 	//==============================================================================
 	requestFrameCapturesFromUrl() {
 		if (!System.location || typeof System.URLSearchParams !== "function") {
@@ -2362,6 +2376,8 @@ export class Engine extends Object {
 			frameNumbers.push(120);
 		}
 		this.#isCaptureTimeStepFixed = true;
+		// 실행마다 같은 화면을 찍게 엔진 난수에 고정 씨앗을 준다. (씬을 만들기 전, 생성자에서)
+		MathUtility.setRandomSeed(CAPTURE_RANDOM_SEED);
 		const captureNameText = searchParameters.get("captureName");
 		const captureFileName = captureNameText !== null && captureNameText !== "" ? captureNameText : DEFAULT_CAPTURE_FILE_NAME;
 		const isExitAfterLastCapture = searchParameters.get("captureExit") === "1";

@@ -3087,6 +3087,7 @@ export class ToonRenderer {
 
 	//==============================================================================
 	// 처음 보는 몸 변형을 맡기고 기본 몸으로 그릴지. (기본 true, KHR_parallel_shader_compile 이 없으면 이 값과 상관없이 그 자리에서 짓는다)
+	// - 찍기 모드(주소 쿼리 capture)는 이 값과 상관없이 그 자리에서 짓는다. (실행마다 같은 화면)
 	//==============================================================================
 	/**
 	 * @param { boolean } isAsync - true 면 장면 중간에 처음 보는 몸 변형을 그 자리에서 짓지 않고, 다 지어질 때까지 전부 켠 기본 몸(같은 화면)으로 그린다. false 면 그 자리에서 짓고 기다린다.
@@ -3486,10 +3487,14 @@ export class ToonRenderer {
 			// 미리 짓기가 컴파일을 맡겨 둔 것이 있으면 그것을 끝내 쓴다.
 			const pendingKey = this.readProgramKey(material, instanceLayout, isAmbientOcclusion, featureMask);
 			const pendingProgram = this.#pendingBuilds.get(pendingKey);
-			if (pendingProgram !== undefined && this.#isAsyncProgramBuild && !pendingProgram.isBuildComplete()) {
+			// 찍기 모드는 그 자리에서 짓는다. (병렬 컴파일이 끝나는 때는 실제 시간이라 맡기면 기본 몸으로 그리는 프레임 수가 실행마다 달라진다, 러스트 판과 같다)
+			const engine = System.vanillaEngine;
+			const isCaptureTimeStepFixed = engine !== undefined && engine !== null && engine.isCaptureTimeStepFixed();
+			const isAsyncProgramBuild = this.#isAsyncProgramBuild && !isCaptureTimeStepFixed;
+			if (pendingProgram !== undefined && isAsyncProgramBuild && !pendingProgram.isBuildComplete()) {
 				return programSet.solid; // 아직 짓는 중이면 전부 켠 기본 몸(같은 화면)으로 그리고 칸에 넣지 않는다. 다음 그리기에 다시 묻는다.
 			}
-			if (pendingProgram === undefined && this.#isAsyncProgramBuild && ShaderProgram.isParallelCompileSupported(this.getWebGL2RenderingContext())) {
+			if (pendingProgram === undefined && isAsyncProgramBuild && ShaderProgram.isParallelCompileSupported(this.getWebGL2RenderingContext())) {
 				// 처음 보는 변형은 컴파일만 맡기고 이번 프레임은 기본 몸으로 그려 프레임을 막지 않는다.
 				this.#pendingBuilds.set(pendingKey, this.startSolidVariant(material, instanceLayout, isAmbientOcclusion, featureMask, true));
 				return programSet.solid;
