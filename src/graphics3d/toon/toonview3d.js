@@ -50,6 +50,8 @@ import { RenderTarget } from "../rendertarget.js";
 //   보통 ToonDrawQueue 에 담아 queue.draw(renderer, camera) 하거나 renderer.beginFrameWithCamera 와 endFrame 사이에 그린다.
 //   ToonPostProcess 를 쓰면 renderer.clearScreenRect() 를 부르고 실수 렌더 타겟에 그린 뒤 end 에 output 의 프레임 버퍼와 뷰포트를 준다.
 //   (그래야 렌더 스케일, 투명도 층과 상관없이 맞는 자리에 낸다)
+//   후처리 뒤 그리기(ToonPostProcess.addAfterPostProcessPass, ToonDrawQueue 꼴의 isDrawnAfterPostProcess)는 그 end 안에서 끝 화면 판에 그리고 FXAA 와 함께 output 에 내므로
+//   렌더 스케일(setRenderScale), 후처리의 해상도 배율과 상관없이 같은 자리에 맞는다. (2D 자르기의 가위는 판에 걸지 않고 output 에 낼 때 다시 건다)
 //==============================================================================
 /**
  * @example <caption>3D 점 위에 2D 표시를 띄울 자리 셈하기</caption>

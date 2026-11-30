@@ -2120,7 +2120,8 @@ const DRAW_STATE_SHADE_COLOR_TEXTURE = 33;
 const DRAW_STATE_FACE_SHADOW_TEXTURE = 34;
 const DRAW_STATE_HAIR_SHIFT_TEXTURE = 35; // 머리카락 하이라이트를 켠 그리기만, 아니면 null.
 const DRAW_STATE_IS_HAIR_HIGHLIGHTED = 36;
-const DRAW_STATE_COUNT = 37;
+export const DRAW_STATE_IS_DRAWN_AFTER_POST_PROCESS = 37; // isDrawnAfterPostProcess 가 true. (그리기 줄이 후처리 뒤 그리기 자리로 보낸다)
+const DRAW_STATE_COUNT = 38;
 
 //==============================================================================
 // 자동 인스턴싱으로 묶을 수 있는 푼 칸인지. (그리기 줄이 같은 모형, 같은 재질 블록의 이어진 것을 drawMeshBatch 한 번으로 그린다)
@@ -2202,6 +2203,7 @@ function writeDrawState(state, options) {
 	state[DRAW_STATE_LINE_ID] = typeof lineId === "number" ? lineId : null;
 	state[DRAW_STATE_GROUP] = group !== undefined && group !== null ? group : null;
 	state[DRAW_STATE_IS_DEPTH_PREPASSED] = options.isDepthPrepassed === true;
+	state[DRAW_STATE_IS_DRAWN_AFTER_POST_PROCESS] = options.isDrawnAfterPostProcess === true;
 	state[DRAW_STATE_NORMAL_TEXTURE] = readTexture(options.normalTexture);
 	state[DRAW_STATE_BOX_PROJECTION_SCALE] = options.boxProjectionScale !== undefined && options.boxProjectionScale > 0 ? options.boxProjectionScale : 0;
 	state[DRAW_STATE_MASK_TEXTURE] = readTexture(options.maskTexture);
@@ -6180,6 +6182,23 @@ export class ToonRenderer {
 	setHdrOutput(isHdrOutput) {
 		this.#isHdrOutput = isHdrOutput;
 		this.#frameSerial += 1;
+	}
+
+	//==============================================================================
+	// HDR 출력인지 반환. (setHdrOutput 의 값)
+	//==============================================================================
+	/**
+	 * @returns { boolean } 감마를 걸지 않은 선형 색을 내면 true.
+	 * @example <caption>후처리 뒤 자리에서 잠깐 화면 색으로 그리고 되돌리기</caption>
+	 * import { ToonRenderer } from "./vanilla.js";
+	 * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+	 * renderer.setHdrOutput(true);
+	 * const isHdrOutput = renderer.isHdrOutput();
+	 * renderer.setHdrOutput(false);
+	 * renderer.setHdrOutput(isHdrOutput);
+	 */
+	isHdrOutput() {
+		return this.#isHdrOutput;
 	}
 
 	//==============================================================================

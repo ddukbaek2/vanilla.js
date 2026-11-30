@@ -158,6 +158,17 @@ void main() {
 }
 `;
 
+// 후처리 뒤 그리기 자리의 마지막 옮기기 셰이더. (FXAA 를 끈 때, 끝 화면 판을 출력 뷰포트로 선형 거르기로 옮긴다, 알파는 합성처럼 1)
+const AFTER_POST_PROCESS_COPY_FRAGMENT_SHADER = `#version 300 es
+precision highp float;
+in vec2 fragmentTextureCoordinate;
+uniform sampler2D sourceTexture;
+out vec4 fragmentColor;
+void main() {
+	fragmentColor = vec4(texture(sourceTexture, fragmentTextureCoordinate).rgb, 1.0);
+}
+`;
+
 // 화면 공간 모서리 어둠(GTAO) 셰이더의 공용 머리. (선의 판의 노멀과 깊이를 읽는다)
 // - 깊이는 역투영 행렬로 보기 공간 자리로 되돌려 원근과 직교를 함께 받는다. 노멀은 선의 판의 팔면체 노멀(월드)을 보기 회전으로 돌린다.
 // - 반 해상도 칸 j 가 읽는 온 해상도 화소는 floor(j x 배 + 0.5) 다. (흐림과 키우기가 같은 화소를 다시 찾는다)
@@ -385,6 +396,8 @@ void main() {
 //   노멀과 깊이는 화면 바깥선(ToonScreenOutline)의 선의 판을 다시 쓴다. 바깥선이 없는 장면은 선은 긋지 않고 선의 판만 그리는 getAmbientOcclusionPrepass() 를 쓴다.
 //   ToonDrawQueue.setPostProcess(이것) 이면 큐가 선의 판 뒤, 몸 앞에 drawAmbientOcclusion 을 부르고 렌더러에 결과를 건다. 몸 셰이더는 바탕빛(하늘과 땅 빛)에 곱하고, 직접 빛 몫만큼 해, 채움빛, 점광의 확산과 반사광에도 곱한다. (칸을 고른 뒤라 칸 경계는 그대로, 몫 0 이면 바탕빛에만)
 //   엔진에 있던 AmbientOcclusionEffect 는 원근의 시야각과 가까운, 먼 면으로만 깊이를 풀고 RGB 월드 노멀과 커버리지 알파를 받는 반구 표본 꼴이라 직교 카메라와 선의 판(팔면체 노멀)에 맞지 않아 따로 짓는다.
+// - 후처리 뒤 그리기: addAfterPostProcessPass(콜백) 로 이번 프레임 end 에서 합성(톤매핑, 블룸, 색 보정)을 마친 화면 위, FXAA 앞에 그린다. (유니티 URP 의 AfterRenderingPostProcessing)
+//   씬 깊이를 붙여 장면에 가리게도, 깊이 시험을 꺼 늘 위에 보이게도 그린다. ToonDrawQueue 는 꼴의 afterPostProcess 와 단계 ToonDrawStage.afterPostProcess 로 이 자리에 보낸다.
 //==============================================================================
 /**
  * @example <caption>3D 만 낮춰 그리고 색 보정 걸기</caption>
@@ -437,6 +450,14 @@ export class ToonPostProcess {
 	/** @private @type { object | null } */ #ambientOcclusionTarget; // 모서리 어둠 판. ({ occlusionTexture, blurTexture, resultTexture 와 그 프레임버퍼, width, height, cellWidth, cellHeight })
 	/** @private @type { ToonScreenOutline | null } */ #ambientOcclusionPrepass; // 바깥선이 없는 장면의 노멀과 깊이 미리 그리기. (선은 긋지 않는다)
 	/** @private @type { string } */ #colorSpace; // 색 공간. (ColorSpace, 생성 때 정함, 톤매핑 뒤 화면 색의 곡선, gamma 는 pow 1 / 2.2, linear 는 sRGB 표준 곡선)
+	/** @private @type { Array<Function> } */ #afterPostProcessPassList; // 이번 프레임의 후처리 뒤 그리기. ((webGL2RenderingContext, output) => void, end 가 부르고 비운다)
+	/** @private @type { WebGLFramebuffer | null } */ #afterPostProcessFramebuffer; // 끝 화면 판의 색과 씬 깊이를 붙인 프레임버퍼. (처음 쓸 때 짓고, 붙인 것이 바뀌면 다시 짓는다)
+	/** @private @type { WebGLTexture | null } */ #afterPostProcessColorTexture; // 그 프레임버퍼에 붙인 색. (끝 화면 판의 색 텍스처)
+	/** @private @type { WebGLTexture | WebGLRenderbuffer | null } */ #afterPostProcessDepthAttachment; // 그 프레임버퍼에 붙인 깊이. (씬 깊이 텍스처나 렌더버퍼, 멀티샘플이면 푼 깊이 렌더버퍼)
+	/** @private @type { WebGLRenderbuffer | null } */ #afterPostProcessDepthRenderbuffer; // 멀티샘플 씬 깊이를 푸는 렌더버퍼. (깊이 텍스처 없이 멀티샘플일 때만)
+	/** @private @type { Array<number> } */ #afterPostProcessDepthFormat; // 푼 깊이 렌더버퍼의 [너비, 높이, 내부 포맷].
+	/** @private @type { FullscreenPass | null } */ #afterPostProcessCopyPass; // FXAA 를 끈 때 끝 화면 판을 출력에 옮기는 패스. (처음 쓸 때 짓는다)
+	/** @private @type { object } */ #afterPostProcessOutput; // 후처리 뒤 그리기에 넘기는 출력. ({ outputFramebuffer, outputViewport }, ToonView3D 의 출력과 같은 꼴, 다시 쓴다)
 
 	//==============================================================================
 	// 생성. (화면 픽셀 크기, 옵션 { sampleCount = 0, useFloatColor = true, depthBits = 16, useDepthTexture = false })
@@ -489,6 +510,14 @@ export class ToonPostProcess {
 		this.#ambientOcclusionPasses = null;
 		this.#ambientOcclusionTarget = null;
 		this.#ambientOcclusionPrepass = null;
+		this.#afterPostProcessPassList = [];
+		this.#afterPostProcessFramebuffer = null;
+		this.#afterPostProcessColorTexture = null;
+		this.#afterPostProcessDepthAttachment = null;
+		this.#afterPostProcessDepthRenderbuffer = null;
+		this.#afterPostProcessDepthFormat = [0, 0, 0];
+		this.#afterPostProcessCopyPass = null;
+		this.#afterPostProcessOutput = { outputFramebuffer: null, outputViewport: [0, 0, 0, 0] };
 	}
 
 	//==============================================================================
@@ -730,7 +759,19 @@ export class ToonPostProcess {
 			}
 		}
 		const isFxaaEnabled = this.#isFxaaEnabled;
-		if (isFxaaEnabled) {
+		const isAfterPostProcessDrawn = this.#afterPostProcessPassList.length > 0;
+		const isScissorTestEnabled = isAfterPostProcessDrawn && webGL2RenderingContext.isEnabled(webGL2RenderingContext.SCISSOR_TEST);
+		if (isAfterPostProcessDrawn) {
+			// 후처리 뒤 그리기가 있으면 합성을 씬 판 크기의 끝 화면 판에 그리고, 그 위에 그린 뒤 마지막 패스(FXAA 나 옮기기)가 출력 크기로 키워 쓴다.
+			// (유니티 URP 의 UberPost → AfterRenderingPostProcessing → FinalPost 차례) 가위는 출력의 것이라 판에는 걸지 않는다.
+			webGL2RenderingContext.disable(webGL2RenderingContext.SCISSOR_TEST);
+			const sceneWidth = sceneRenderTarget.getWidth();
+			const sceneHeight = sceneRenderTarget.getHeight();
+			const finishRenderTarget = this.readFinishRenderTarget(sceneWidth, sceneHeight);
+			finishRenderTarget.bind();
+			webGL2RenderingContext.clearBufferfv(webGL2RenderingContext.COLOR, 0, ZERO_CLEAR_FLOAT_VALUE);
+		}
+		else if (isFxaaEnabled) {
 			// FXAA 를 켜면 합성을 출력 크기의 판에 그리고, FXAA 패스가 그 판을 읽어 출력에 쓴다.
 			const finishRenderTarget = this.readFinishRenderTarget(viewport[2], viewport[3]);
 			finishRenderTarget.bind();
@@ -784,7 +825,10 @@ export class ToonPostProcess {
 		webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE2);
 		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, null);
 		webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
-		if (isFxaaEnabled) {
+		if (isAfterPostProcessDrawn) {
+			this.drawAfterPostProcess(outputFramebuffer, viewport, isScissorTestEnabled);
+		}
+		else if (isFxaaEnabled) {
 			const finishRenderTarget = this.#finishRenderTarget;
 			const fxaaPass = this.#fxaaPass;
 			webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, outputFramebuffer);
@@ -801,6 +845,7 @@ export class ToonPostProcess {
 
 	//==============================================================================
 	// FXAA 가 읽는 합성 결과 판 꺼내기. (출력 크기 RGBA8, 깊이 없음, 처음에 짓고 크기가 바뀌면 고친다)
+	// - 후처리 뒤 그리기(addAfterPostProcessPass)가 있는 프레임은 씬 판 크기로 꺼내 그 위에 그린 뒤 마지막 패스가 읽는다.
 	//==============================================================================
 	/**
 	 * @param { number } width - 출력 너비. (픽셀)
@@ -820,6 +865,226 @@ export class ToonPostProcess {
 			this.#fxaaPass = new FullscreenPass(this.#webGL2RenderingContext, FXAA_FRAGMENT_SHADER);
 		}
 		return this.#finishRenderTarget;
+	}
+
+	//==============================================================================
+	// 후처리 뒤 그리기 넣기. (이번 프레임 end 에서 톤매핑, 블룸, 색 보정을 마친 화면 위에 그리고, FXAA 와 출력 앞에 부른다)
+	// - 유니티 URP 의 RenderPassEvent.AfterRenderingPostProcessing, HDRP 의 사용자 패스 AfterPostProcess 와 같은 자리다.
+	//   차례: 씬 → (풂) → 블룸 → 합성(톤매핑, 감마, 색 보정, 가장자리) → 후처리 뒤 그리기 → FXAA(setFxaa) 나 옮기기 → 출력.
+	//   FXAA 는 마지막에 걸어 여기 그린 것의 계단도 줄인다. (URP 는 FXAA 를 사용자 패스 뒤의 FinalPost 에서 건다)
+	// - 쓰임: 톤매핑과 블룸을 거치지 않고 정한 색 그대로 내야 하는 3D(화면 표시, 아이콘, 표정, 선택 표시, 화면 공간 효과)를 HDR 장면 위에 그린다.
+	// - 판: 합성 결과를 담은 끝 화면 판(RGBA8, 씬 판 크기 = 출력 x 해상도 배율)에 씬 깊이를 붙인 프레임버퍼를 묶고, 뷰포트를 판 전체로 둔 채 부른다.
+	//   색은 화면 색(감마를 건 색)이다. ToonRenderer 로 그릴 때는 setHdrOutput(false) 로 화면 색을 내고 다시 돌린다. (ToonDrawQueue 의 afterPostProcess 는 스스로 한다)
+	//   깊이는 씬을 그린 그 깊이라 깊이 시험을 켜면 장면에 가리고(ToonRenderer.beginFrame 은 스스로 켠다), 끄면 늘 위에 보인다.
+	//   멀티샘플이면 씬 깊이를 단일 표본으로 풀어 붙인다. 여기 그린 것은 멀티샘플을 받지 않고 FXAA 를 켜면 그것으로 계단을 줄인다. (HDRP 의 AfterPostProcess 와 같다)
+	//   깊이를 쓰면 씬 깊이 텍스처(useDepthTexture)에도 남는다. 붙인 깊이 텍스처를 이 자리의 셰이더가 읽으면 되먹임이라 GL 오류다.
+	// - 콜백: (webGL2RenderingContext, output) => void. output 은 { outputFramebuffer, outputViewport } 로 지금 묶인 끝 화면 프레임버퍼와 그 뷰포트 [0, 0, 너비, 높이] 다. (ToonView3D 그리기 함수의 output 과 같은 꼴)
+	//   깊이 시험과 섞기는 꺼진 채로 부른다. 다른 프레임버퍼를 묶었으면 output 의 것으로 돌려 둔다. 콜백 뒤 프레임버퍼, 뷰포트, 깊이 시험, 섞기는 후처리가 다시 건다.
+	// - 이번 프레임만이다. end 가 넣은 차례로 부르고 비우므로 프레임마다 다시 넣는다. (URP 의 EnqueuePass 처럼) 넣지 않은 프레임은 화면과 비용이 그대로다.
+	// - 해상도 배율이 1 이 아니면 합성과 이 자리는 씬 판 크기에서 하고 마지막 패스가 키운다. (넣지 않은 프레임은 합성이 바로 출력 크기로 키운다)
+	//==============================================================================
+	/**
+	 * @param { Function } callback - (webGL2RenderingContext, output) => void. output 은 { outputFramebuffer, outputViewport }.
+	 * @example <caption>톤매핑을 거치지 않은 색으로 장면 깊이에 가리는 표시 그리기</caption>
+	 * import { ToonRenderer, ToonPostProcess, MeshBuilder, createBoxGeometry, createSphereGeometry, Camera3D, Matrix4, Vector3 } from "./vanilla.js";
+	 * const canvas = Object.assign(document.createElement("canvas"), { width: 320, height: 180 });
+	 * const webGL2RenderingContext = canvas.getContext("webgl2", { antialias: false });
+	 * const postProcess = new ToonPostProcess(webGL2RenderingContext, canvas.width, canvas.height, { sampleCount: 4 });
+	 * postProcess.setExposure(1.4);
+	 * postProcess.setFxaa(true);
+	 * const renderer = new ToonRenderer(webGL2RenderingContext);
+	 * const isHdrOutput = postProcess.getUseFloatColor();
+	 * const boxBuilder = new MeshBuilder();
+	 * boxBuilder.addPart(createBoxGeometry(1, 1, 1), Matrix4.createIdentity(), "#80a0c0", { hasOutline: false });
+	 * const boxMesh = renderer.createMesh(boxBuilder.readArrays());
+	 * const markerBuilder = new MeshBuilder();
+	 * markerBuilder.addPart(createSphereGeometry(0.2, 16, 12), Matrix4.createIdentity(), "#ffcc00", { hasOutline: false, glow: 1 });
+	 * const markerMesh = renderer.createMesh(markerBuilder.readArrays());
+	 * const camera = new Camera3D();
+	 * camera.setPerspective(0.8, 0.1, 50);
+	 * camera.setAspectRatio(canvas.width / canvas.height);
+	 * camera.lookAt(Vector3.create(1.5, 1.2, 2.5), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0));
+	 * renderer.setHdrOutput(isHdrOutput);
+	 * postProcess.begin([0.1, 0.12, 0.16]);
+	 * renderer.beginFrameWithCamera(camera);
+	 * renderer.drawMesh(boxMesh, Matrix4.createIdentity());
+	 * renderer.endFrame();
+	 * postProcess.addAfterPostProcessPass((afterContext, output) => {
+	 * 	renderer.setHdrOutput(false);
+	 * 	renderer.beginFrameWithCamera(camera);
+	 * 	renderer.drawMesh(markerMesh, Matrix4.createTranslation(0.4, 0.8, 0.2));
+	 * 	renderer.endFrame();
+	 * 	renderer.setHdrOutput(isHdrOutput);
+	 * });
+	 * postProcess.end(null, [0, 0, canvas.width, canvas.height]);
+	 */
+	addAfterPostProcessPass(callback) {
+		this.#afterPostProcessPassList.push(callback);
+	}
+
+	//==============================================================================
+	// 이번 프레임에 넣은 후처리 뒤 그리기 수 반환. (end 가 부르고 0 으로 비운다)
+	//==============================================================================
+	/**
+	 * @returns { number } 넣은 콜백 수.
+	 */
+	getAfterPostProcessPassCount() {
+		return this.#afterPostProcessPassList.length;
+	}
+
+	//==============================================================================
+	// 후처리 뒤 그리기와 마지막 패스. (end 가 합성을 끝 화면 판에 그린 뒤 부른다)
+	// - 끝 화면 판에 씬 깊이를 붙여 묶고 넣은 콜백을 차례로 부른 뒤 비운다. 그 뒤 출력에 FXAA(켰으면)나 옮기기로 쓴다.
+	//==============================================================================
+	/**
+	 * @param { WebGLFramebuffer | null } outputFramebuffer - 낼 프레임버퍼. (null 이면 화면)
+	 * @param { Array<number> } viewport - [x, y, 너비, 높이] 낼 자리.
+	 * @param { boolean } isScissorTestEnabled - end 에 들어올 때 가위가 켜져 있었는지. (출력에 다시 건다)
+	 */
+	drawAfterPostProcess(outputFramebuffer, viewport, isScissorTestEnabled) {
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		const finishRenderTarget = this.#finishRenderTarget;
+		const width = finishRenderTarget.getWidth();
+		const height = finishRenderTarget.getHeight();
+		const framebuffer = this.readAfterPostProcessFramebuffer(finishRenderTarget);
+		webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, framebuffer);
+		webGL2RenderingContext.viewport(0, 0, width, height);
+		const output = this.#afterPostProcessOutput;
+		const outputViewport = output.outputViewport;
+		output.outputFramebuffer = framebuffer;
+		outputViewport[0] = 0;
+		outputViewport[1] = 0;
+		outputViewport[2] = width;
+		outputViewport[3] = height;
+		const passList = this.#afterPostProcessPassList;
+		try {
+			for (let passIndex = 0; passIndex < passList.length; ++passIndex) {
+				const callback = passList[passIndex];
+				callback(webGL2RenderingContext, output);
+			}
+		}
+		finally {
+			passList.length = 0;
+			output.outputFramebuffer = null;
+			webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, outputFramebuffer);
+			webGL2RenderingContext.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+			webGL2RenderingContext.disable(webGL2RenderingContext.DEPTH_TEST);
+			webGL2RenderingContext.disable(webGL2RenderingContext.BLEND);
+			if (isScissorTestEnabled) {
+				webGL2RenderingContext.enable(webGL2RenderingContext.SCISSOR_TEST);
+			}
+		}
+		const finishTexture = finishRenderTarget.getColorTexture(0);
+		webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
+		if (this.#isFxaaEnabled) {
+			const fxaaPass = this.#fxaaPass;
+			fxaaPass.useProgram();
+			webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, finishTexture);
+			webGL2RenderingContext.uniform1i(fxaaPass.getUniformLocation("sourceTexture"), 0);
+			webGL2RenderingContext.uniform2f(fxaaPass.getUniformLocation("texelSize"), 1 / width, 1 / height);
+			webGL2RenderingContext.uniform1f(fxaaPass.getUniformLocation("sharpenStrength"), this.#sharpenStrength);
+			fxaaPass.draw();
+		}
+		else {
+			if (this.#afterPostProcessCopyPass === null) {
+				this.#afterPostProcessCopyPass = new FullscreenPass(webGL2RenderingContext, AFTER_POST_PROCESS_COPY_FRAGMENT_SHADER);
+			}
+			const copyPass = this.#afterPostProcessCopyPass;
+			copyPass.useProgram();
+			webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, finishTexture);
+			webGL2RenderingContext.uniform1i(copyPass.getUniformLocation("sourceTexture"), 0);
+			copyPass.draw();
+		}
+		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, null);
+	}
+
+	//==============================================================================
+	// 후처리 뒤 그리기 프레임버퍼 꺼내기. (끝 화면 판의 색과 씬 깊이를 붙인 것, 붙인 것이 바뀌면 다시 짓는다)
+	// - 씬 깊이: 깊이 텍스처가 있으면 그것(멀티샘플이면 end 앞의 풂이 이미 채웠다), 멀티샘플이 없으면 씬 판의 깊이 렌더버퍼를 그대로 붙인다.
+	//   깊이 텍스처 없이 멀티샘플이면 같은 포맷의 단일 표본 렌더버퍼에 깊이를 푼다. (blitFramebuffer, 프레임마다)
+	// - 묶인 프레임버퍼는 이 프레임버퍼로 바뀐다.
+	//==============================================================================
+	/**
+	 * @param { RenderTarget } finishRenderTarget - 합성 결과를 담은 끝 화면 판. (씬 판 크기)
+	 * @returns { WebGLFramebuffer } 색과 깊이를 붙인 프레임버퍼.
+	 */
+	readAfterPostProcessFramebuffer(finishRenderTarget) {
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		const sceneRenderTarget = this.#sceneRenderTarget;
+		const width = finishRenderTarget.getWidth();
+		const height = finishRenderTarget.getHeight();
+		const colorTexture = finishRenderTarget.getColorTexture(0);
+		const depthTexture = sceneRenderTarget.getDepthTexture();
+		const sampleCount = sceneRenderTarget.getSampleCount();
+		let depthAttachment = depthTexture;
+		let isDepthResolved = false;
+		if (depthTexture === null) {
+			if (sampleCount === 0) {
+				depthAttachment = sceneRenderTarget.getDepthRenderbuffer();
+			}
+			else {
+				const depthBits = sceneRenderTarget.getDepthBits();
+				const internalFormat = depthBits === 24 ? webGL2RenderingContext.DEPTH_COMPONENT24 : webGL2RenderingContext.DEPTH_COMPONENT16;
+				depthAttachment = this.readAfterPostProcessDepthRenderbuffer(width, height, internalFormat);
+				isDepthResolved = true;
+			}
+		}
+		let framebuffer = this.#afterPostProcessFramebuffer;
+		if (framebuffer === null || this.#afterPostProcessColorTexture !== colorTexture || this.#afterPostProcessDepthAttachment !== depthAttachment) {
+			if (framebuffer !== null) {
+				webGL2RenderingContext.deleteFramebuffer(framebuffer);
+			}
+			framebuffer = webGL2RenderingContext.createFramebuffer();
+			webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, framebuffer);
+			webGL2RenderingContext.framebufferTexture2D(webGL2RenderingContext.FRAMEBUFFER, webGL2RenderingContext.COLOR_ATTACHMENT0, webGL2RenderingContext.TEXTURE_2D, colorTexture, 0);
+			if (depthTexture !== null) {
+				webGL2RenderingContext.framebufferTexture2D(webGL2RenderingContext.FRAMEBUFFER, webGL2RenderingContext.DEPTH_ATTACHMENT, webGL2RenderingContext.TEXTURE_2D, depthTexture, 0);
+			}
+			else {
+				webGL2RenderingContext.framebufferRenderbuffer(webGL2RenderingContext.FRAMEBUFFER, webGL2RenderingContext.DEPTH_ATTACHMENT, webGL2RenderingContext.RENDERBUFFER, depthAttachment);
+			}
+			this.#afterPostProcessFramebuffer = framebuffer;
+			this.#afterPostProcessColorTexture = colorTexture;
+			this.#afterPostProcessDepthAttachment = depthAttachment;
+		}
+		if (isDepthResolved) {
+			const multisampleFramebuffer = sceneRenderTarget.getFramebuffer();
+			webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.READ_FRAMEBUFFER, multisampleFramebuffer);
+			webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.DRAW_FRAMEBUFFER, framebuffer);
+			webGL2RenderingContext.blitFramebuffer(0, 0, width, height, 0, 0, width, height, webGL2RenderingContext.DEPTH_BUFFER_BIT, webGL2RenderingContext.NEAREST);
+		}
+		webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, framebuffer);
+		return framebuffer;
+	}
+
+	//==============================================================================
+	// 멀티샘플 씬 깊이를 푸는 렌더버퍼 꺼내기. (크기나 포맷이 바뀌면 다시 짓는다)
+	//==============================================================================
+	/**
+	 * @param { number } width - 너비. (픽셀)
+	 * @param { number } height - 높이. (픽셀)
+	 * @param { number } internalFormat - 깊이 포맷. (씬 판의 멀티샘플 깊이와 같은 DEPTH_COMPONENT16 이나 DEPTH_COMPONENT24)
+	 * @returns { WebGLRenderbuffer } 깊이 렌더버퍼.
+	 */
+	readAfterPostProcessDepthRenderbuffer(width, height, internalFormat) {
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		const depthFormat = this.#afterPostProcessDepthFormat;
+		let depthRenderbuffer = this.#afterPostProcessDepthRenderbuffer;
+		if (depthRenderbuffer !== null && depthFormat[0] === width && depthFormat[1] === height && depthFormat[2] === internalFormat) {
+			return depthRenderbuffer;
+		}
+		if (depthRenderbuffer !== null) {
+			webGL2RenderingContext.deleteRenderbuffer(depthRenderbuffer);
+		}
+		depthRenderbuffer = webGL2RenderingContext.createRenderbuffer();
+		webGL2RenderingContext.bindRenderbuffer(webGL2RenderingContext.RENDERBUFFER, depthRenderbuffer);
+		webGL2RenderingContext.renderbufferStorage(webGL2RenderingContext.RENDERBUFFER, internalFormat, width, height);
+		webGL2RenderingContext.bindRenderbuffer(webGL2RenderingContext.RENDERBUFFER, null);
+		depthFormat[0] = width;
+		depthFormat[1] = height;
+		depthFormat[2] = internalFormat;
+		this.#afterPostProcessDepthRenderbuffer = depthRenderbuffer;
+		return depthRenderbuffer;
 	}
 
 	//==============================================================================
@@ -1431,6 +1696,22 @@ export class ToonPostProcess {
 			this.#finishRenderTarget.destroy();
 			this.#finishRenderTarget = null;
 		}
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		if (this.#afterPostProcessFramebuffer !== null) {
+			webGL2RenderingContext.deleteFramebuffer(this.#afterPostProcessFramebuffer);
+			this.#afterPostProcessFramebuffer = null;
+			this.#afterPostProcessColorTexture = null;
+			this.#afterPostProcessDepthAttachment = null;
+		}
+		if (this.#afterPostProcessDepthRenderbuffer !== null) {
+			webGL2RenderingContext.deleteRenderbuffer(this.#afterPostProcessDepthRenderbuffer);
+			this.#afterPostProcessDepthRenderbuffer = null;
+		}
+		if (this.#afterPostProcessCopyPass !== null) {
+			this.#afterPostProcessCopyPass.destroy();
+			this.#afterPostProcessCopyPass = null;
+		}
+		this.#afterPostProcessPassList.length = 0;
 		this.deleteAmbientOcclusionTarget();
 		const ambientOcclusionPasses = this.#ambientOcclusionPasses;
 		if (ambientOcclusionPasses !== null) {
