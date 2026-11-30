@@ -26,6 +26,12 @@
 - 툰 점광 갈래 변형(정석: 유니티 셰이더 키워드 변형, 화면 그대로): 몸 기능 비트에 pointSpot, pointDecay, pointRange 를 더했다. 셰이더에 넘기는 점광 가운데 스포트라이트, 거리 감쇠(decay 가 0 보다 큼), 반지름(range 가 0 보다 큼)을 쓰는 빛이 없으면 그 글이 컴파일 때 빠진다. 점광이 하나도 없으면 세 비트를 켜 둬 변형이 앞 판과 같다(점광 고리가 돌지 않으니 뺄 이득이 없다). 음영 단계 범위(램프 양 끝 밝기)는 화소마다 한 번만 셈해 해, 채움 빛, 점광 고리에서 다시 셈하지 않는다(값은 같음). composeToonProgramSources 의 disabledFeatures 와 prewarmDrawQueue 의 lightFeatureList 가 세 이름을 받는다. 점광이 처음 켜지거나 스포트라이트가 생기면 새 변형을 짓느라 한 번 끊길 수 있으니 그런 장면은 lightFeatureList 로 미리 짓는다. 아이폰 SE2 에서 앞서 잰 몫은 흩어짐 안이었다(바깥선과 그림자 끈 툰 장면 24.60~24.91 대 24.04~24.61 ms).
   - 옮기는 법: 없다. (화면과 기존 API 그대로, 방 장면 tests/graphics3d/toonroomscene.mjs 와 toonscenepage.html 에 점광 여덟, 그림자, 땅 나누기 옵션, toondrawbench.mjs 에 roomlights 장면)
 
+## 고침
+
+- 쓰는 중인 셰이더 프로그램을 지운 뒤 다음 프레임의 GL 오류(INVALID_OPERATION): GL 은 쓰는 중인 프로그램을 지워도 다른 프로그램을 쓰게 할 때까지 쓰는 프로그램(CURRENT_PROGRAM)으로 남겨 두는데, 툰 렌더러(와 화면 바깥선, 툰 효과)는 그리기 앞에 쓰는 프로그램을 적어 두었다 뒤에 되돌려 다음 프레임에 지운 프로그램을 다시 걸었다. ToonPostProcess 를 지우면 마지막에 쓴 합성, FXAA, 후처리 뒤 옮기기 패스가 그랬다. ShaderProgram.destroy() 를 더해 쓰는 중이면 useProgram(null) 로 풀고 지우게 하고(bgfx 의 ProgramGL::destroy 와 같은 꼴, 맡긴 짓기의 셰이더도 지움), FullscreenPass(블룸, 다단 블룸, 모서리 어둠, 합성, FXAA, 옮기기, 화면 효과), ToonScreenOutline, ToonVfx, ScreenEffect, ToonRenderer 의 프로그램 지우기가 이것을 쓴다. 
+- 화면 바깥선, 모서리 어둠의 미리 그리기(뼈 행렬 블록 버퍼를 가진 것)를 지운 뒤 다음 프레임의 GL 오류(INVALID_OPERATION): 뼈 행렬 블록 버퍼(JointBlockBuffer)는 JOINT_BLOCK_BINDING 자리에 버퍼가 늘 묶여 있다고 보고(뼈대가 아닌 그리기도 JointBlock 을 쓰는 프로그램이라) 지을 때 한 번만 묶는데, 마지막에 지은 버퍼를 지우면 GL 이 그 자리를 비워 남은 렌더러의 그리기가 오류였다. 지울 때 자리가 비면 같은 컨텍스트에 남은 버퍼 가운데 가장 늦게 지은 것을 다시 묶는다.
+- 두 고침의 시험 tests/graphics3d/toonpassdestroychrome.test.mjs(컨텍스트 둘에서 패스 아홉 갈래를 그리고 지운 뒤 툰 렌더러로 한 프레임 더 그려 GL 오류가 없는지 본다, 고치기 전 판은 합성 갈래에서 1282).
+
 # 0.4.0 (2026-11-28)
 
 ## 새 기능과 바뀐 것

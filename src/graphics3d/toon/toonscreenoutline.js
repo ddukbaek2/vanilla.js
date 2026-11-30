@@ -2244,18 +2244,18 @@ export class ToonScreenOutline {
 			webGL2RenderingContext.deleteBuffer(slot.buffer);
 		}
 		this.#batchSlots.length = 0;
-		webGL2RenderingContext.deleteProgram(this.#lineProgram.getProgram());
+		this.#lineProgram.destroy();
 		if (this.#lineMorphProgram !== null) {
-			webGL2RenderingContext.deleteProgram(this.#lineMorphProgram.getProgram());
+			this.#lineMorphProgram.destroy();
 			this.#lineMorphProgram = null;
 		}
-		webGL2RenderingContext.deleteProgram(this.#seedProgram.getProgram());
-		webGL2RenderingContext.deleteProgram(this.#seedGatherProgram.getProgram());
-		webGL2RenderingContext.deleteProgram(this.#jumpFloodProgram.getProgram());
-		webGL2RenderingContext.deleteProgram(this.#compositeProgram.getProgram());
-		webGL2RenderingContext.deleteProgram(this.#edgeMaskProgram.getProgram());
-		webGL2RenderingContext.deleteProgram(this.#thinCompositeProgram.getProgram());
-		webGL2RenderingContext.deleteProgram(this.#thinCoverageProgram.getProgram());
-		webGL2RenderingContext.deleteProgram(this.#coverageBlitProgram.getProgram());
+		this.#seedProgram.destroy();
+		this.#seedGatherProgram.destroy();
+		this.#jumpFloodProgram.destroy();
+		this.#compositeProgram.destroy();
+		this.#edgeMaskProgram.destroy();
+		this.#thinCompositeProgram.destroy();
+		this.#thinCoverageProgram.destroy();
+		this.#coverageBlitProgram.destroy();
 	}
 }

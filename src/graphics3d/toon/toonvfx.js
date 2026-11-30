@@ -2934,7 +2934,7 @@ export class ToonVfx {
 			webGL2RenderingContext.deleteVertexArray(vertexArray);
 		}
 		for (const shaderProgram of [this.#particleProgram, this.#fireballProgram, this.#bandProgram, this.#decalProgram, this.#beamProgram, this.#plumeProgram, this.#ribbonProgram, this.#flashProgram]) {
-			webGL2RenderingContext.deleteProgram(shaderProgram.getProgram());
+			shaderProgram.destroy();
 		}
 		if (this.#atlasTexture !== null) {
 			webGL2RenderingContext.deleteTexture(this.#atlasTexture);

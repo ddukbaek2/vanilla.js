@@ -1492,8 +1492,7 @@ export class ScreenEffect extends Object {
 			if (pass === null) {
 				continue;
 			}
-			webGL2RenderingContext.deleteProgram(pass.getShaderProgram().getProgram());
-			webGL2RenderingContext.deleteVertexArray(pass.getVertexArray());
+			pass.destroy();
 		}
 		this.#passTable.clear();
 		destroyRenderTarget(webGL2RenderingContext, this.#sceneTarget);

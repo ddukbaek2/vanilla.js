@@ -45,6 +45,9 @@ export const JOINT_BLOCK_GLSL = `layout(std140) uniform ${JOINT_BLOCK_NAME} {
 	mat4 jointMatrices[${JOINT_BLOCK_MAXIMUM}];
 };`;
 
+// 컨텍스트마다 살아 있는 뼈 행렬 블록 버퍼. (지은 차례, 지운 것은 뺀다, 바인딩 자리를 비우지 않게 지울 때 남은 것을 다시 묶는다)
+const liveBufferTable = new System.WeakMap();
+
 
 //==============================================================================
 // 뼈 행렬 블록 버퍼. (컨텍스트마다 렌더러가 하나씩 갖는다, std140 의 mat4 는 열 우선 vec4 넷이라 Float32Array 16 개가 그대로 들어간다)
@@ -73,6 +76,12 @@ export class JointBlockBuffer extends System.Object {
 		// 뼈대가 아닌 그리기도 프로그램이 JointBlock 을 쓰는 것으로 잡히므로(셰이더가 분기 안에서 읽어도 블록은 쓰는 것) 바인딩 자리에 버퍼가 늘 묶여 있어야 한다. (안 묶이면 그리기가 INVALID_OPERATION)
 		webGL2RenderingContext.bindBufferBase(webGL2RenderingContext.UNIFORM_BUFFER, JOINT_BLOCK_BINDING, this.#buffer);
 		webGL2RenderingContext.bindBuffer(webGL2RenderingContext.UNIFORM_BUFFER, previousBuffer);
+		let liveBufferList = liveBufferTable.get(webGL2RenderingContext);
+		if (liveBufferList === undefined) {
+			liveBufferList = [];
+			liveBufferTable.set(webGL2RenderingContext, liveBufferList);
+		}
+		liveBufferList.push(this);
 	}
 
 	//==============================================================================
@@ -100,12 +109,39 @@ export class JointBlockBuffer extends System.Object {
 	}
 
 	//==============================================================================
+	// 바인딩 자리에 묶기. (올리지 않고 JOINT_BLOCK_BINDING 자리에 이 버퍼만 묶는다)
+	//==============================================================================
+	bind() {
+		this.#webGL2RenderingContext.bindBufferBase(this.#webGL2RenderingContext.UNIFORM_BUFFER, JOINT_BLOCK_BINDING, this.#buffer);
+	}
+
+	//==============================================================================
 	// 지우기.
+	// - 바인딩 자리에 묶인 버퍼를 지우면 GL 이 그 자리를 비운다. 그러면 JointBlock 을 쓰는 다른 렌더러의 그리기(뼈대가 아닌 것도)가 INVALID_OPERATION 이라,
+	//   같은 컨텍스트에 남은 버퍼가 있으면 가장 늦게 지은 것을 그 자리에 다시 묶는다. (자리에 다른 버퍼가 묶여 있으면 건드리지 않는다)
 	//==============================================================================
 	destroy() {
-		if (this.#buffer !== null) {
-			this.#webGL2RenderingContext.deleteBuffer(this.#buffer);
-			this.#buffer = null;
+		if (this.#buffer === null) {
+			return;
+		}
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		webGL2RenderingContext.deleteBuffer(this.#buffer);
+		this.#buffer = null;
+		const liveBufferList = liveBufferTable.get(webGL2RenderingContext);
+		if (liveBufferList === undefined) {
+			return;
+		}
+		const bufferIndex = liveBufferList.indexOf(this);
+		if (bufferIndex >= 0) {
+			liveBufferList.splice(bufferIndex, 1);
+		}
+		if (liveBufferList.length === 0 || webGL2RenderingContext.isContextLost()) {
+			return;
+		}
+		const boundBuffer = webGL2RenderingContext.getIndexedParameter(webGL2RenderingContext.UNIFORM_BUFFER_BINDING, JOINT_BLOCK_BINDING);
+		if (boundBuffer === null) {
+			const liveBuffer = liveBufferList[liveBufferList.length - 1];
+			liveBuffer.bind();
 		}
 	}
 }

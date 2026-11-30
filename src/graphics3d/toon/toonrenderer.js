@@ -2868,7 +2868,7 @@ export class ToonRenderer {
 		}
 		catch (error) {
 			for (const shaderProgram of programList) {
-				webGL2RenderingContext.deleteProgram(shaderProgram.getProgram());
+				shaderProgram.destroy();
 			}
 			throw error;
 		}
@@ -2916,7 +2916,7 @@ export class ToonRenderer {
 		}
 		catch (error) {
 			for (const shaderProgram of programList) {
-				webGL2RenderingContext.deleteProgram(shaderProgram.getProgram());
+				shaderProgram.destroy();
 			}
 			throw error;
 		}
@@ -3493,9 +3493,8 @@ export class ToonRenderer {
 		if (pending === null) {
 			return;
 		}
-		const webGL2RenderingContext = this.getWebGL2RenderingContext();
 		for (const shaderProgram of System.Array.isArray(pending) ? pending : [pending]) {
-			webGL2RenderingContext.deleteProgram(shaderProgram.getProgram());
+			shaderProgram.destroy();
 		}
 	}
 
@@ -3510,11 +3509,10 @@ export class ToonRenderer {
 		if (programSet === null) {
 			return;
 		}
-		const webGL2RenderingContext = this.getWebGL2RenderingContext();
 		if (programSet.variants !== undefined) {
 			for (const entry of programSet.variants.values()) {
 				if (entry !== programSet.solid) {
-					webGL2RenderingContext.deleteProgram(entry.program.getProgram());
+					entry.program.destroy();
 				}
 			}
 			programSet.variants.clear();
@@ -3522,13 +3520,13 @@ export class ToonRenderer {
 		// 모서리 어둠 칸은 몸만 제 것이다. (바깥선과 그림자 깊이는 기본 칸이 지운다, 짓지 못해 기본 칸을 빌린 것은 몸도 빌린 것)
 		if (programSet.isAmbientOcclusion === true) {
 			if (programSet.isShared !== true) {
-				webGL2RenderingContext.deleteProgram(programSet.solid.program.getProgram());
+				programSet.solid.program.destroy();
 			}
 			return;
 		}
-		webGL2RenderingContext.deleteProgram(programSet.solid.program.getProgram());
-		webGL2RenderingContext.deleteProgram(programSet.outline.program.getProgram());
-		webGL2RenderingContext.deleteProgram(programSet.depth.program.getProgram());
+		programSet.solid.program.destroy();
+		programSet.outline.program.destroy();
+		programSet.depth.program.destroy();
 	}
 
 	//==============================================================================
