@@ -90,6 +90,27 @@ export const ToonMatcapBlend = System.Object.freeze({
 });
 
 /**
+ * 그늘 색 텍스처를 쓰는 방식. (multiply 는 그늘 쪽 바탕색에 텍셀을 곱함, replace 는 그늘 쪽 바탕색을 텍셀로 바꿈)
+ * multiply 는 길티기어 Xrd 의 틴트 텍스처(그늘에서 얼마나 어두워지는지), replace 는 유니티 툰 셰이더의 1st Shade Map 과 lilToon 의 그늘 색 텍스처(그늘 색을 그림으로) 꼴이다.
+ * replace 로 유니티 툰 셰이더처럼 쓰려면 그늘 램프의 그늘 단 색을 밝게 두어 텍스처 색이 그대로 보이게 한다.
+ * @example <caption>그늘 쪽만 붉은 기를 곱하기</caption>
+ * import { ToonRenderer, ToonShadeColorBlend, MeshBuilder, createSphereGeometry, Matrix4, Vector3 } from "./vanilla.js";
+ * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+ * const shadeColorTexture = renderer.createTexture({ width: 1, height: 1, data: new Uint8Array([230, 150, 170, 255]) }, { isMipmapped: false });
+ * const builder = new MeshBuilder();
+ * builder.addPart(createSphereGeometry(0.5, 24, 16), Matrix4.createIdentity(), "#f0d8c8", { hasOutline: true });
+ * const mesh = renderer.createMesh(builder.readArrays());
+ * renderer.beginFrameWithMatrices(Matrix4.createLookAt(Vector3.create(0, 0, 3), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0)), Matrix4.createPerspective(0.8, 1, 0.1, 20));
+ * renderer.drawMesh(mesh, Matrix4.createIdentity(), { shadeColorTexture: shadeColorTexture, shadeColorBlend: ToonShadeColorBlend.multiply });
+ * renderer.endFrame();
+ * renderer.deleteTexture(shadeColorTexture);
+ */
+export const ToonShadeColorBlend = System.Object.freeze({
+	multiply: "multiply", // 그늘 쪽 바탕색에 텍셀을 곱한다.
+	replace: "replace", // 그늘 쪽 바탕색을 텍셀로 바꾼다.
+});
+
+/**
  * 인스턴스 버퍼의 쓰임. (static 은 한 번 올리고 오래 그림, dynamic 은 자주 고침)
  * @example <caption>매 프레임 고칠 인스턴스 버퍼 짓기</caption>
  * import { ToonRenderer, ToonBufferUsage, Matrix4 } from "./vanilla.js";
