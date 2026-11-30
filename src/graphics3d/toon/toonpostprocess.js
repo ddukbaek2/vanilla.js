@@ -41,6 +41,9 @@ import { readColorSpace, readEngineColorSpace, addColorSpaceDefine } from "../..
 //==============================================================================
 // 판을 덮어쓰기 앞에 비울 값. (옛 내용을 읽어 들이지 않게 하는 비우기. invalidateFramebuffer 는 아이패드와 아이폰 사파리에서 프레임마다 수 ~ 수십 ms 가 붙어 쓰지 않는다)
 const ZERO_CLEAR_FLOAT_VALUE = new System.Float32Array(4);
+// 합성 셰이더. (톤매핑 곡선과 색 표는 정의로 고른다, 정의가 없으면 ACES 곡선에 색 표 없음)
+// - TOON_TONE_MAPPING_NEUTRAL, TOON_TONE_MAPPING_HABLE, TOON_TONE_MAPPING_REINHARD, TOON_TONE_MAPPING_LINEAR 가운데 하나를 정의하면 그 곡선을 쓴다. (setToneMapping)
+// - TOON_COLOR_LOOKUP 을 정의하면 색 보정(대비) 뒤, 가장자리 어둡게 앞에서 색 표(3D 텍스처)를 읽어 세기만큼 섞는다. (setColorLookup)
 const COMPOSITE_FRAGMENT_SHADER = `#version 300 es
 precision highp float;
 in vec2 fragmentTextureCoordinate;
@@ -61,11 +64,56 @@ uniform float toneAmount;
 uniform vec3 hazeColor;
 uniform float hazeAmount;
 uniform float vignetteStrength;
+#if defined(TOON_TONE_MAPPING_HABLE) || defined(TOON_TONE_MAPPING_REINHARD)
+uniform float whitePoint;
+#endif
+#ifdef TOON_COLOR_LOOKUP
+precision highp sampler3D;
+uniform sampler3D colorLookupTexture;
+uniform float colorLookupStrength;
+uniform vec3 colorLookupScale;
+uniform vec3 colorLookupOffset;
+#endif
 out vec4 fragmentColor;
+#ifdef TOON_TONE_MAPPING_HABLE
+vec3 mapHableCurve(vec3 color) {
+	return (color * (0.15 * color + 0.10 * 0.50) + 0.20 * 0.02) / (color * (0.15 * color + 0.50) + 0.20 * 0.30) - 0.02 / 0.30;
+}
+#endif
 vec3 mapTone(vec3 color) {
 	color *= exposure;
+#if defined(TOON_TONE_MAPPING_NEUTRAL)
+	float minimumChannel = min(color.r, min(color.g, color.b));
+	float offset = minimumChannel <= 0.08 ? minimumChannel - 6.25 * minimumChannel * minimumChannel : 0.04;
+	color -= offset;
+	float peak = max(color.r, max(color.g, color.b));
+	if (peak <= 0.76) {
+		return clamp(color, 0.0, 1.0);
+	}
+	float newPeak = 1.0 - 0.24 * 0.24 / (peak + 0.24 - 0.76);
+	color *= newPeak / peak;
+	float keep = 1.0 / (0.15 * (peak - newPeak) + 1.0);
+	return clamp(mix(vec3(newPeak), color, keep), 0.0, 1.0);
+#elif defined(TOON_TONE_MAPPING_HABLE)
+	return clamp(mapHableCurve(color * 2.0) / mapHableCurve(vec3(whitePoint)), 0.0, 1.0);
+#elif defined(TOON_TONE_MAPPING_REINHARD)
+	return clamp(color * (1.0 + color / (whitePoint * whitePoint)) / (1.0 + color), 0.0, 1.0);
+#elif defined(TOON_TONE_MAPPING_LINEAR)
+	return clamp(color, 0.0, 1.0);
+#else
 	return clamp((color * (2.51 * color + 0.03)) / (color * (2.43 * color + 0.59) + 0.14), 0.0, 1.0);
+#endif
 }
+#ifdef TOON_COLOR_LOOKUP
+vec3 applyColorLookup(vec3 color) {
+	vec3 clampedColor = clamp(color, 0.0, 1.0);
+	float lookupSize = float(textureSize(colorLookupTexture, 0).x);
+	vec3 domainColor = clamp(clampedColor * colorLookupScale + colorLookupOffset, 0.0, 1.0);
+	vec3 lookupCoordinate = domainColor * ((lookupSize - 1.0) / lookupSize) + 0.5 / lookupSize;
+	vec3 lookupColor = texture(colorLookupTexture, lookupCoordinate).rgb;
+	return mix(clampedColor, lookupColor, colorLookupStrength);
+}
+#endif
 #ifdef VANILLA_COLOR_SPACE_LINEAR
 vec3 toOutput(vec3 color) {
 	return mix(color * 12.92, 1.055 * pow(color, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), color));
@@ -92,6 +140,9 @@ void main() {
 	color = mix(color, color * toneColor, toneAmount);
 	color = mix(color, hazeColor, hazeAmount * (1.0 - luminance));
 	color = (color - 0.5) * contrast + 0.5;
+#ifdef TOON_COLOR_LOOKUP
+	color = applyColorLookup(color);
+#endif
 	vec2 centered = fragmentTextureCoordinate * 2.0 - 1.0;
 	color *= 1.0 - vignetteStrength * smoothstep(0.45, 1.42, length(centered));
 	fragmentColor = vec4(clamp(color, 0.0, 1.0), 1.0);
@@ -365,6 +416,253 @@ void main() {
 	fragmentColor = vec4(1.0 - intensity * (1.0 - visibility), packDepth(depth));
 }
 `;
+// 합성 셰이더에 정의 줄 넣기. (#version 다음 줄에 정의마다 한 줄)
+function addCompositeDefines(source, defineList) {
+	if (defineList.length === 0) {
+		return source;
+	}
+	const lineEnd = source.indexOf("\n");
+	let defineText = "";
+	for (const defineName of defineList) {
+		defineText += "#define " + defineName + "\n";
+	}
+	return source.slice(0, lineEnd + 1) + defineText + source.slice(lineEnd + 1);
+}
+
+// 색 표의 텍스처 유닛. (합성은 씬 0, 블룸 1, 깊이 2 를 쓴다)
+const COLOR_LOOKUP_TEXTURE_UNIT = 3;
+// 색 표 크기 한도. (Adobe Cube LUT Specification 1.0 의 3D 표 N 은 2 ~ 256)
+const COLOR_LOOKUP_MINIMUM_SIZE = 2;
+const COLOR_LOOKUP_MAXIMUM_SIZE = 256;
+// .cube 숫자 꼴. (명세 5.4: 10 진수, 부호, 정수부나 소수부나 둘 다, e 나 E 지수)
+const CUBE_NUMBER_PATTERN = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
+// 톤매핑 곡선마다 기본 흰 점. (hable 은 Hable 2010 의 W, reinhard 는 Reinhard 2002 식 4 의 Lwhite, 노출을 곱한 선형 값)
+const TONE_MAPPING_DEFAULT_WHITE_POINT_TABLE = System.Object.freeze({ hable: 11.2, reinhard: 4 });
+// 톤매핑 곡선마다 합성 셰이더 정의. (aces 는 정의 없음)
+const TONE_MAPPING_DEFINE_TABLE = System.Object.freeze({ aces: null, neutral: "TOON_TONE_MAPPING_NEUTRAL", hable: "TOON_TONE_MAPPING_HABLE", reinhard: "TOON_TONE_MAPPING_REINHARD", linear: "TOON_TONE_MAPPING_LINEAR" });
+
+
+/**
+ * 툰 후처리의 톤매핑 곡선. (ToonPostProcess.setToneMapping, 노출을 곱한 선형 색을 0 ~ 1 로 접는다, 그 뒤 감마나 sRGB 곡선은 그대로)
+ * - aces: ACES 근사. (Krzysztof Narkowicz 2016, 기본, 지금까지의 화면) 밝은 곳이 노랗게, 채도가 오르는 색조 이동이 있다.
+ * - neutral: Khronos PBR Neutral. (https://github.com/KhronosGroup/ToneMapping/blob/main/PBR_Neutral/README.md 명세 식) 0.08 ~ 0.8 의 바탕색을 0.04 만 빼고 그대로 내고 색조가 바뀌지 않는다.
+ * - hable: Uncharted 2 필름 곡선. (John Hable 2010, http://filmicworlds.com/blog/filmic-tonemapping-operators/ 의 A 0.15, B 0.50, C 0.10, D 0.20, E 0.02, F 0.30, 노출 배 2, 흰 점 W 기본 11.2)
+ * - reinhard: Reinhard 확장 곡선. (Reinhard 외 2002 UUCS-02-001 식 4, L(1 + L / Lwhite²) / (1 + L), 흰 점 Lwhite 기본 4, 논문은 휘도에 걸고 여기서는 채널마다 건다)
+ * - linear: 노출만 곱하고 0 ~ 1 로 자른다.
+ * @example <caption>색조가 바뀌지 않는 곡선으로 바꾸기</caption>
+ * import { ToonPostProcess, ToonToneMapping } from "./vanilla.js";
+ * const postProcess = new ToonPostProcess(document.createElement("canvas").getContext("webgl2"), 320, 180);
+ * postProcess.setToneMapping(ToonToneMapping.neutral);
+ * if (postProcess.getToneMapping() !== ToonToneMapping.neutral) {
+ * 	throw new Error("tone mapping is not neutral");
+ * }
+ */
+export const ToonToneMapping = System.Object.freeze({
+	aces: "aces", // ACES 근사. (기본)
+	neutral: "neutral", // Khronos PBR Neutral. (색조 이동 없음)
+	hable: "hable", // Uncharted 2 필름 곡선. (흰 점 기본 11.2)
+	reinhard: "reinhard", // Reinhard 확장 곡선. (흰 점 기본 4)
+	linear: "linear", // 노출 뒤 자르기.
+});
+
+
+//==============================================================================
+// .cube 글에서 색 표 읽기. (Adobe Cube LUT Specification 1.0 의 3D 표)
+// - 명세: Adobe Cube LUT Specification 1.0 (2013, IRIDAS 가 2003 년에 지은 꼴을 적은 것)
+//   https://wwwimages2.adobe.com/content/dam/acom/en/products/speedgrade/cc/pdfs/cube-lut-specification-1.0.pdf
+//   열쇠말 TITLE "글", DOMAIN_MIN r g b (빠지면 0 0 0), DOMAIN_MAX r g b (빠지면 1 1 1), LUT_3D_SIZE N (2 ~ 256) 이 표 앞에 한 번씩 오고,
+//   표는 N x N x N 줄의 "빨강 초록 파랑" 출력 값이다. 빨강 번호가 가장 빨리, 파랑 번호가 가장 늦게 바뀐다. (C 번호로 r + N x g + N x N x b)
+//   입력의 아래 끝과 위 끝(DOMAIN_MIN, DOMAIN_MAX)이 첫 칸과 끝 칸이고 그 사이를 고르게 나눈다. 출력 값은 0 ~ 1 밖이어도 된다.
+//   # 로 시작하는 줄은 주석이다. 줄 앞뒤의 공백과 탭은 건너뛴다.
+// - 명세는 줄 나눔을 LF 로 정하지만, CR 이나 CR LF 로 쓴 파일도 있다고 적어 두어 그것도 받는다.
+// - 1D 표(LUT_1D_SIZE)는 받지 않고 던진다. 명세에 없는 열쇠말(표 앞)은 건너뛴다. (ffmpeg 의 lut3d 처럼, 다른 도구가 쓰는 줄)
+// - 틀린 꼴은 던진다: 크기가 2 ~ 256 밖, 표 줄 수가 N³ 이 아님, 숫자가 아님, 아래 끝이 위 끝보다 작지 않음, 같은 열쇠말 두 번, 표 뒤의 열쇠말.
+// - 명세는 3D 표를 사면체 보간으로 읽으라고 권한다. ToonPostProcess 는 유니티, 언리얼의 색 표처럼 GPU 의 3선형 거르기로 읽는다.
+//==============================================================================
+/**
+ * @param { string } text - .cube 파일 글.
+ * @returns { object } { size, data: Float32Array (N x N x N x 3, 빨강 번호가 가장 빨리), domainMinimum: [r, g, b], domainMaximum: [r, g, b], title: string | null }
+ * @example <caption>빨강과 파랑을 바꾸는 2 칸 표를 읽어 후처리에 걸기</caption>
+ * import { ToonPostProcess, readCubeColorLookup } from "./vanilla.js";
+ * const cubeText = [
+ * 	"TITLE \"swap red and blue\"",
+ * 	"LUT_3D_SIZE 2",
+ * 	"0 0 0",
+ * 	"0 0 1",
+ * 	"0 1 0",
+ * 	"0 1 1",
+ * 	"1 0 0",
+ * 	"1 0 1",
+ * 	"1 1 0",
+ * 	"1 1 1",
+ * ].join("\n");
+ * const colorLookup = readCubeColorLookup(cubeText);
+ * const postProcess = new ToonPostProcess(document.createElement("canvas").getContext("webgl2"), 320, 180);
+ * const colorLookupTexture = postProcess.createColorLookupTexture(colorLookup);
+ * postProcess.setColorLookup(colorLookupTexture, 1, colorLookup);
+ */
+export function readCubeColorLookup(text) {
+	const lineList = System.String(text).split(/\r\n|\r|\n/);
+	const keywordSet = new System.Set();
+	let title = null;
+	let size = 0;
+	let data = null;
+	let dataCount = 0;
+	const domainMinimum = [0, 0, 0];
+	const domainMaximum = [1, 1, 1];
+	const readNumber = (token, lineNumber) => {
+		if (!CUBE_NUMBER_PATTERN.test(token)) {
+			throw new System.Error("readCubeColorLookup: " + lineNumber + " 줄의 '" + token + "' 은 숫자가 아니다");
+		}
+		return System.Number(token);
+	};
+	for (let lineIndex = 0; lineIndex < lineList.length; ++lineIndex) {
+		const line = lineList[lineIndex].trim();
+		const lineNumber = lineIndex + 1;
+		if (line.length === 0 || line.startsWith("#")) {
+			continue;
+		}
+		const tokenList = line.split(/[ \t]+/);
+		const keyword = tokenList[0];
+		if (/^[A-Za-z_]/.test(keyword)) {
+			if (dataCount > 0) {
+				throw new System.Error("readCubeColorLookup: " + lineNumber + " 줄의 열쇠말 " + keyword + " 이 표 뒤에 있다");
+			}
+			if (keywordSet.has(keyword)) {
+				throw new System.Error("readCubeColorLookup: 열쇠말 " + keyword + " 이 두 번 있다");
+			}
+			keywordSet.add(keyword);
+			if (keyword === "TITLE") {
+				const titleText = line.slice(keyword.length).trim();
+				title = titleText.length >= 2 && titleText.startsWith("\"") && titleText.endsWith("\"") ? titleText.slice(1, -1) : titleText;
+			}
+			else if (keyword === "DOMAIN_MIN" || keyword === "DOMAIN_MAX") {
+				if (tokenList.length !== 4) {
+					throw new System.Error("readCubeColorLookup: " + lineNumber + " 줄의 " + keyword + " 은 숫자 셋이어야 한다");
+				}
+				const domain = keyword === "DOMAIN_MIN" ? domainMinimum : domainMaximum;
+				for (let channelIndex = 0; channelIndex < 3; ++channelIndex) {
+					domain[channelIndex] = readNumber(tokenList[channelIndex + 1], lineNumber);
+				}
+			}
+			else if (keyword === "LUT_3D_SIZE") {
+				const sizeValue = tokenList.length === 2 ? readNumber(tokenList[1], lineNumber) : System.Number.NaN;
+				if (!System.Number.isInteger(sizeValue) || sizeValue < COLOR_LOOKUP_MINIMUM_SIZE || sizeValue > COLOR_LOOKUP_MAXIMUM_SIZE) {
+					throw new System.Error("readCubeColorLookup: LUT_3D_SIZE 는 2 ~ 256 의 정수여야 한다 (" + line + ")");
+				}
+				size = sizeValue;
+				data = new System.Float32Array(size * size * size * 3);
+			}
+			else if (keyword === "LUT_1D_SIZE") {
+				throw new System.Error("readCubeColorLookup: 1D 표(LUT_1D_SIZE)는 받지 않는다");
+			}
+			continue;
+		}
+		if (data === null) {
+			throw new System.Error("readCubeColorLookup: " + lineNumber + " 줄의 표 앞에 LUT_3D_SIZE 가 없다");
+		}
+		if (tokenList.length !== 3) {
+			throw new System.Error("readCubeColorLookup: " + lineNumber + " 줄의 표 값은 숫자 셋이어야 한다");
+		}
+		if (dataCount >= size * size * size) {
+			throw new System.Error("readCubeColorLookup: 표 줄이 " + size + "³ 보다 많다");
+		}
+		for (let channelIndex = 0; channelIndex < 3; ++channelIndex) {
+			data[dataCount * 3 + channelIndex] = readNumber(tokenList[channelIndex], lineNumber);
+		}
+		dataCount += 1;
+	}
+	if (data === null) {
+		throw new System.Error("readCubeColorLookup: LUT_3D_SIZE 가 없다");
+	}
+	if (dataCount !== size * size * size) {
+		throw new System.Error("readCubeColorLookup: 표 줄이 " + dataCount + " 이고 " + size + "³ = " + (size * size * size) + " 이어야 한다");
+	}
+	for (let channelIndex = 0; channelIndex < 3; ++channelIndex) {
+		if (!(domainMinimum[channelIndex] < domainMaximum[channelIndex])) {
+			throw new System.Error("readCubeColorLookup: DOMAIN_MIN 이 DOMAIN_MAX 보다 작아야 한다");
+		}
+	}
+	return { size: size, data: data, domainMinimum: domainMinimum, domainMaximum: domainMaximum, title: title };
+}
+
+//==============================================================================
+// 띠 그림에서 색 표 읽기. (가로로 N 칸을 이은 너비 N x N, 높이 N 의 그림, 칸 i 가 파랑 번호 i)
+// - 칸 안에서 가로가 빨강 번호, 세로가 초록 번호다. 유니티 URP 의 Color Lookup(높이 N, 너비 N x N, sRGB 가 아닌 텍스처, 프로젝트의 LUT 크기 16 이나 32)과
+//   언리얼의 색 표(16 x 16 x 16 을 펼친 256 x 16, 기본 그림 RGBTable16x1.png)가 같은 꼴이다.
+// - 초록의 방향: 언리얼의 RGBTable16x1.png 는 맨 윗줄이 초록 0 이고(기본), 유니티의 NeutralLdrLut.png(1024 x 32)는 맨 아랫줄이 초록 0 이다. (options.isBottomUp: true)
+//   두 그림의 화소를 읽어 확인했다. (언리얼: 문서 Using Lookup Tables for Color Grading 의 첨부, 유니티: Unity-Technologies/PostProcessing v2 의 PostProcessing/Textures/LUTs)
+// - 그림 화소는 색 변환 없이 읽어야 한다. 이미지 요소는 브라우저가 파일의 색 프로필로 바꿔 그릴 수 있어서,
+//   createImageBitmap(파일, { colorSpaceConversion: "none", premultiplyAlpha: "none" }) 로 만든 ImageBitmap 이나 { width, height, data } 를 넘긴다.
+// - 너비가 높이의 제곱이 아니거나 높이가 2 보다 작으면 던진다.
+//==============================================================================
+/**
+ * @param { object } source - ImageBitmap, 캔버스, 이미지, ImageData 나 { width, height, data: Uint8Array | Uint8ClampedArray (RGBA, 0 ~ 255) | Float32Array (RGBA, 0 ~ 1) }. (맨 윗줄부터)
+ * @param { object | null } [options] - { isBottomUp (기본 false 면 맨 윗줄이 초록 0, true 면 맨 아랫줄이 초록 0) }
+ * @returns { object } { size, data: Float32Array (N x N x N x 3, 빨강 번호가 가장 빨리), domainMinimum: [0, 0, 0], domainMaximum: [1, 1, 1], title: null }
+ * @example <caption>항등 띠 그림(4 칸)을 지어 읽기</caption>
+ * import { readStripColorLookup } from "./vanilla.js";
+ * const size = 4;
+ * const width = size * size;
+ * const data = new Uint8Array(width * size * 4);
+ * for (let y = 0; y < size; ++y) {
+ * 	for (let x = 0; x < width; ++x) {
+ * 		const offset = (y * width + x) * 4;
+ * 		data[offset] = Math.round((x % size) * 255 / (size - 1));
+ * 		data[offset + 1] = Math.round(y * 255 / (size - 1));
+ * 		data[offset + 2] = Math.round(Math.floor(x / size) * 255 / (size - 1));
+ * 		data[offset + 3] = 255;
+ * 	}
+ * }
+ * const colorLookup = readStripColorLookup({ width: width, height: size, data: data });
+ * if (colorLookup.size !== 4 || colorLookup.data.length !== 4 * 4 * 4 * 3) {
+ * 	throw new Error("unexpected color lookup size");
+ * }
+ */
+export function readStripColorLookup(source, options = null) {
+	const isBottomUp = options !== null && options.isBottomUp === true;
+	let width = 0;
+	let height = 0;
+	let pixels = null;
+	if (System.ArrayBuffer.isView(source.data) && typeof source.width === "number" && typeof source.height === "number") {
+		width = source.width;
+		height = source.height;
+		pixels = source.data;
+	}
+	else {
+		width = typeof source.naturalWidth === "number" && source.naturalWidth > 0 ? source.naturalWidth : source.width;
+		height = typeof source.naturalHeight === "number" && source.naturalHeight > 0 ? source.naturalHeight : source.height;
+		const canvas = typeof System.OffscreenCanvas === "function" ? new System.OffscreenCanvas(width, height) : System.document.createElement("canvas");
+		canvas.width = width;
+		canvas.height = height;
+		const canvasRenderingContext = canvas.getContext("2d", { willReadFrequently: true });
+		canvasRenderingContext.drawImage(source, 0, 0);
+		pixels = canvasRenderingContext.getImageData(0, 0, width, height).data;
+	}
+	const size = height;
+	if (!System.Number.isInteger(size) || size < COLOR_LOOKUP_MINIMUM_SIZE || size > COLOR_LOOKUP_MAXIMUM_SIZE || width !== size * size) {
+		throw new System.Error("readStripColorLookup: 띠 그림은 높이 N(2 ~ 256), 너비 N x N 이어야 한다 (" + width + " x " + height + ")");
+	}
+	if (pixels.length < width * height * 4) {
+		throw new System.Error("readStripColorLookup: 화소 자료가 너비 x 높이 x 4 보다 짧다");
+	}
+	const scale = pixels instanceof System.Float32Array ? 1 : 1 / 255;
+	const data = new System.Float32Array(size * size * size * 3);
+	for (let blueIndex = 0; blueIndex < size; ++blueIndex) {
+		for (let greenIndex = 0; greenIndex < size; ++greenIndex) {
+			const rowIndex = isBottomUp ? size - 1 - greenIndex : greenIndex;
+			for (let redIndex = 0; redIndex < size; ++redIndex) {
+				const pixelOffset = (rowIndex * width + blueIndex * size + redIndex) * 4;
+				const dataOffset = (redIndex + size * greenIndex + size * size * blueIndex) * 3;
+				data[dataOffset] = pixels[pixelOffset] * scale;
+				data[dataOffset + 1] = pixels[pixelOffset + 1] * scale;
+				data[dataOffset + 2] = pixels[pixelOffset + 2] * scale;
+			}
+		}
+	}
+	return { size: size, data: data, domainMinimum: [0, 0, 0], domainMaximum: [1, 1, 1], title: null };
+}
+
 
 //==============================================================================
 // 툰 HDR 마무리. (실수 렌더 타겟에 그린 선형 색을 블룸, 노출, 톤매핑, 감마로 화면에 낸다)
@@ -386,9 +684,15 @@ void main() {
 // - 블룸: 기본은 반 해상도 9 탭 가우시안(BloomEffect, 문턱 0.9 ~ 1.6, 주고받는 판 RGBA8, setBloomFloatColor 로 RGBA16F).
 //   setBloomLevels(단 수, 문턱, 무릎) 로 단 수를 1 이상 주면 MultiLevelBloomEffect(반씩 줄였다 천막 꼴로 키우며 더함, 씬과 같은 정밀도의 판)로 바꾼다. 0 이면 기본으로 돌린다. 세기는 setBloom 이 둘 다에 쓴다.
 // - 톤매핑은 ACES 근사(Krzysztof Narkowicz 2016, 원문이 CC0 또는 MIT 로 쓰게 함)다. 노출(setExposure)을 곱한 뒤 매핑하고 sRGB 감마를 건다.
+//   setToneMapping(ToonToneMapping 곡선, { whitePoint }) 로 곡선을 고른다. (aces 기본, neutral 은 Khronos PBR Neutral, hable 은 Uncharted 2 필름, reinhard 는 Reinhard 확장, linear 는 자르기)
+//   곡선마다 합성 프로그램을 정의로 따로 지어(처음 쓸 때) 고르지 않은 곡선의 셈은 들지 않는다. aces 는 지금까지와 같은 프로그램이다. LDR 길은 톤매핑을 하지 않는다.
 //   감마 색 공간(기본)은 pow(1 / 2.2), 선형 색 공간(options.colorSpace 나 엔진의 ColorSpace.linear)은 sRGB 표준 곡선(IEC 61966-2-1)이다. (ToonRenderer 의 LDR 출력과 같은 곡선)
 // - 색 보정: 감마를 건 뒤 밝기(setBrightness, 밝힌 자리 setLitArea 안은 1 쪽으로), 채도, 색조(밝기 1 로 맞춘 색을 곱함), 안개빛(어두운 곳을 그 색 쪽으로), 대비, 가장자리 어둡게 차례로 건다. (setColorGrade, setVignette)
 //   기본은 밝기 1, 채도 1, 대비 1, 색조 0, 안개빛 0, 가장자리 0 이라 보정이 없다.
+// - 색 표(LUT): setColorLookup(3D 텍스처, 세기, 입력 범위) 로 색 보정(대비) 뒤, 가장자리 어둡게 앞에서 화면 색을 색 표로 바꿔 세기만큼 섞는다. (유니티 URP 의 Color Lookup, 언리얼의 Color Grading LUT)
+//   색 표는 .cube 글(readCubeColorLookup, DaVinci Resolve 같은 도구가 내보내는 꼴)이나 띠 그림(readStripColorLookup, 유니티와 언리얼의 꼴)을 읽어 createColorLookupTexture 로 3D 텍스처에 올린다.
+//   색 표는 감마를 건 화면 색(0 ~ 1)을 받는다. 색 표를 만들 때 쓸 화면은 가장자리 어둡게를 0 으로 두고 찍는다. HDR 길과 LDR 길이 같은 자리다.
+//   걸면 3D 텍스처 읽기 하나가 들고, 걸지 않으면(텍스처 null 이나 세기 0) 프로그램과 화면이 그대로다.
 // - 해상도 배율: setResolutionScale(배율) 이면 씬 판을 출력 크기 x 배율로 짓고 end 의 뷰포트로 키워(선형 거르기) 낸다. (3D 만 낮춰 그리고 UI 는 기기 화소 그대로 둘 때, 기본 1)
 // - 노드 사각형 안에 낼 때: resize(사각형 너비, 높이) → begin → 그리기(ToonRenderer 의 화면 사각형은 풀어 둔다) → end(null, [x, 드로잉 버퍼 높이 - y - 높이, 너비, 높이]).
 // - 모서리 어둠(화면 공간 AO): setAmbientOcclusion(켬, 세기, 반지름, 해상도 배율, 직접 빛 몫) 로 켠다. (기본 꺼짐, 세기 0.5, 반지름 0.5 월드 길이, 반 해상도, 직접 빛 몫 0)
@@ -458,6 +762,13 @@ export class ToonPostProcess {
 	/** @private @type { Array<number> } */ #afterPostProcessDepthFormat; // 푼 깊이 렌더버퍼의 [너비, 높이, 내부 포맷].
 	/** @private @type { FullscreenPass | null } */ #afterPostProcessCopyPass; // FXAA 를 끈 때 끝 화면 판을 출력에 옮기는 패스. (처음 쓸 때 짓는다)
 	/** @private @type { object } */ #afterPostProcessOutput; // 후처리 뒤 그리기에 넘기는 출력. ({ outputFramebuffer, outputViewport }, ToonView3D 의 출력과 같은 꼴, 다시 쓴다)
+	/** @private @type { Map<string, FullscreenPass> } */ #compositePassTable; // 기본(aces, 색 표 없음) 밖의 합성 프로그램. (정의 묶음 이름 → 패스, 처음 쓸 때 짓는다)
+	/** @private @type { string } */ #toneMapping; // 톤매핑 곡선. (ToonToneMapping)
+	/** @private @type { number } */ #whitePoint; // hable, reinhard 의 흰 점. (노출을 곱한 선형 값)
+	/** @private @type { WebGLTexture | null } */ #colorLookupTexture; // 색 표 3D 텍스처. (null 이면 없음)
+	/** @private @type { number } */ #colorLookupStrength; // 색 표 섞는 세기. (0 ~ 1)
+	/** @private @type { Array<number> } */ #colorLookupScale; // 색 표 입력 범위를 0 ~ 1 로 옮기는 곱. (1 / (위 끝 - 아래 끝))
+	/** @private @type { Array<number> } */ #colorLookupOffset; // 색 표 입력 범위를 0 ~ 1 로 옮기는 더함. (-아래 끝 / (위 끝 - 아래 끝))
 
 	//==============================================================================
 	// 생성. (화면 픽셀 크기, 옵션 { sampleCount = 0, useFloatColor = true, depthBits = 16, useDepthTexture = false })
@@ -518,6 +829,13 @@ export class ToonPostProcess {
 		this.#afterPostProcessDepthFormat = [0, 0, 0];
 		this.#afterPostProcessCopyPass = null;
 		this.#afterPostProcessOutput = { outputFramebuffer: null, outputViewport: [0, 0, 0, 0] };
+		this.#compositePassTable = new System.Map();
+		this.#toneMapping = ToonToneMapping.aces;
+		this.#whitePoint = 0;
+		this.#colorLookupTexture = null;
+		this.#colorLookupStrength = 1;
+		this.#colorLookupScale = [1, 1, 1];
+		this.#colorLookupOffset = [0, 0, 0];
 	}
 
 	//==============================================================================
@@ -783,7 +1101,7 @@ export class ToonPostProcess {
 		}
 		webGL2RenderingContext.disable(webGL2RenderingContext.DEPTH_TEST);
 		webGL2RenderingContext.disable(webGL2RenderingContext.BLEND);
-		const compositePass = this.#compositePass;
+		const compositePass = this.readCompositePass();
 		compositePass.useProgram();
 		webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
 		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, sceneTexture);
@@ -820,10 +1138,29 @@ export class ToonPostProcess {
 		webGL2RenderingContext.uniform3f(compositePass.getUniformLocation("hazeColor"), hazeColor[0], hazeColor[1], hazeColor[2]);
 		webGL2RenderingContext.uniform1f(compositePass.getUniformLocation("hazeAmount"), this.#hazeAmount);
 		webGL2RenderingContext.uniform1f(compositePass.getUniformLocation("vignetteStrength"), this.#vignetteStrength);
+		const isWhitePointUsed = this.#useFloatColor && (this.#toneMapping === ToonToneMapping.hable || this.#toneMapping === ToonToneMapping.reinhard);
+		if (isWhitePointUsed) {
+			webGL2RenderingContext.uniform1f(compositePass.getUniformLocation("whitePoint"), this.#whitePoint);
+		}
+		const isColorLookupApplied = this.isColorLookupApplied();
+		if (isColorLookupApplied) {
+			const colorLookupScale = this.#colorLookupScale;
+			const colorLookupOffset = this.#colorLookupOffset;
+			webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0 + COLOR_LOOKUP_TEXTURE_UNIT);
+			webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_3D, this.#colorLookupTexture);
+			webGL2RenderingContext.uniform1i(compositePass.getUniformLocation("colorLookupTexture"), COLOR_LOOKUP_TEXTURE_UNIT);
+			webGL2RenderingContext.uniform1f(compositePass.getUniformLocation("colorLookupStrength"), this.#colorLookupStrength);
+			webGL2RenderingContext.uniform3f(compositePass.getUniformLocation("colorLookupScale"), colorLookupScale[0], colorLookupScale[1], colorLookupScale[2]);
+			webGL2RenderingContext.uniform3f(compositePass.getUniformLocation("colorLookupOffset"), colorLookupOffset[0], colorLookupOffset[1], colorLookupOffset[2]);
+		}
 		webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
 		compositePass.draw();
 		webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE2);
 		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, null);
+		if (isColorLookupApplied) {
+			webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0 + COLOR_LOOKUP_TEXTURE_UNIT);
+			webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_3D, null);
+		}
 		webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
 		if (isAfterPostProcessDrawn) {
 			this.drawAfterPostProcess(outputFramebuffer, viewport, isScissorTestEnabled);
@@ -1263,6 +1600,245 @@ export class ToonPostProcess {
 	}
 
 	//==============================================================================
+	// 톤매핑 곡선 고르기. (ToonToneMapping, 처음은 aces)
+	// - 노출(setExposure)을 곱한 선형 색에 곡선을 걸어 0 ~ 1 로 접고, 그 뒤 감마나 sRGB 곡선과 색 보정은 그대로다. HDR 길에서만 쓴다. (LDR 길은 톤매핑이 없다)
+	// - whitePoint 는 hable 과 reinhard 의 흰 점이다. (노출을 곱한 선형 값, 이 값 이상이 흰색, 빠지면 hable 11.2, reinhard 4) 다른 곡선은 쓰지 않는다.
+	//   hable 은 Hable 2010 의 셰이더처럼 노출 배 2 를 곱해 곡선에 넣고 곡선(흰 점)으로 나눈다. reinhard 는 Reinhard 2002 식 4 를 채널마다 건다. (논문은 휘도에 건다)
+	//   neutral 은 Khronos PBR Neutral 명세 식 그대로다. (F90 0.04, Ks 0.76, Kd 0.15, 0.08 ~ 0.8 의 색은 0.04 를 빼고 그대로, 색조 이동 없음)
+	// - 곡선마다 합성 프로그램을 따로 지어(처음 쓸 때) 고른 곡선의 셈만 든다. aces 는 지금까지의 프로그램 그대로다.
+	// - 모르는 곡선 이름은 던진다.
+	//==============================================================================
+	/**
+	 * @param { string } toneMapping - ToonToneMapping 곡선. (aces, neutral, hable, reinhard, linear)
+	 * @param { object | null } [options] - { whitePoint (hable, reinhard 의 흰 점, 0 보다 큰 수, 빠지면 곡선의 기본) }
+	 * @example <caption>Uncharted 2 필름 곡선의 흰 점을 낮춰 밝은 곳을 일찍 하얗게</caption>
+	 * import { ToonPostProcess, ToonToneMapping } from "./vanilla.js";
+	 * const postProcess = new ToonPostProcess(document.createElement("canvas").getContext("webgl2"), 320, 180);
+	 * postProcess.setExposure(1.5);
+	 * postProcess.setToneMapping(ToonToneMapping.hable, { whitePoint: 6 });
+	 * if (postProcess.getWhitePoint() !== 6) {
+	 * 	throw new Error("white point is not 6");
+	 * }
+	 * postProcess.setToneMapping(ToonToneMapping.reinhard);
+	 * if (postProcess.getWhitePoint() !== 4) {
+	 * 	throw new Error("reinhard white point is not 4");
+	 * }
+	 */
+	setToneMapping(toneMapping, options = null) {
+		if (!System.Object.prototype.hasOwnProperty.call(TONE_MAPPING_DEFINE_TABLE, toneMapping)) {
+			throw new System.Error("ToonPostProcess.setToneMapping: 모르는 곡선 " + toneMapping);
+		}
+		const defaultWhitePoint = TONE_MAPPING_DEFAULT_WHITE_POINT_TABLE[toneMapping];
+		let whitePoint = 0;
+		if (defaultWhitePoint !== undefined) {
+			const isWhitePointGiven = options !== null && typeof options.whitePoint === "number" && System.Number.isFinite(options.whitePoint) && options.whitePoint > 0;
+			whitePoint = isWhitePointGiven ? options.whitePoint : defaultWhitePoint;
+		}
+		this.#toneMapping = toneMapping;
+		this.#whitePoint = whitePoint;
+	}
+
+	//==============================================================================
+	// 톤매핑 곡선 반환.
+	//==============================================================================
+	/**
+	 * @returns { string } ToonToneMapping 곡선.
+	 */
+	getToneMapping() {
+		return this.#toneMapping;
+	}
+
+	//==============================================================================
+	// 톤매핑 흰 점 반환. (hable, reinhard 가 쓰는 값, 다른 곡선은 0)
+	//==============================================================================
+	/**
+	 * @returns { number } 흰 점. (노출을 곱한 선형 값)
+	 */
+	getWhitePoint() {
+		return this.#whitePoint;
+	}
+
+	//==============================================================================
+	// 색 표 3D 텍스처 짓기. (readCubeColorLookup, readStripColorLookup 의 결과나 { size, data })
+	// - data 는 N x N x N 칸의 [빨강, 초록, 파랑] 출력 값이고 빨강 번호가 가장 빨리, 파랑 번호가 가장 늦게 바뀐다. (.cube 표 차례, 텍스처의 x 가 빨강, y 가 초록, z 가 파랑)
+	// - RGB16F 3D 텍스처(반정밀 실수, 0 ~ 1 밖의 값도 담는다)에 선형 거르기, 가장자리 붙임으로 올린다. (WebGL2 는 16 비트 실수 텍스처를 확장 없이 거른다)
+	//   반정밀이라 1 부근 값의 간격은 1 / 2048 로 8 비트 화면 한 칸(1 / 255)보다 촘촘하다.
+	// - 다 쓰면 deleteColorLookupTexture 로 지운다. (지은 쪽이 지운다, 후처리의 destroy 는 지우지 않는다)
+	//==============================================================================
+	/**
+	 * @param { object } colorLookup - { size (2 ~ 256), data: Float32Array 나 숫자 배열 (size x size x size x 3) }
+	 * @returns { WebGLTexture } 색 표 3D 텍스처.
+	 * @example <caption>바꾸지 않는 항등 표(17 칸)를 지어 반만 섞기</caption>
+	 * import { ToonPostProcess } from "./vanilla.js";
+	 * const size = 17;
+	 * const data = new Float32Array(size * size * size * 3);
+	 * for (let blueIndex = 0; blueIndex < size; ++blueIndex) {
+	 * 	for (let greenIndex = 0; greenIndex < size; ++greenIndex) {
+	 * 		for (let redIndex = 0; redIndex < size; ++redIndex) {
+	 * 			const offset = (redIndex + size * greenIndex + size * size * blueIndex) * 3;
+	 * 			data[offset] = redIndex / (size - 1);
+	 * 			data[offset + 1] = greenIndex / (size - 1);
+	 * 			data[offset + 2] = blueIndex / (size - 1);
+	 * 		}
+	 * 	}
+	 * }
+	 * const postProcess = new ToonPostProcess(document.createElement("canvas").getContext("webgl2"), 320, 180);
+	 * const colorLookupTexture = postProcess.createColorLookupTexture({ size: size, data: data });
+	 * postProcess.setColorLookup(colorLookupTexture, 0.5);
+	 * postProcess.setColorLookup(null);
+	 * postProcess.deleteColorLookupTexture(colorLookupTexture);
+	 */
+	createColorLookupTexture(colorLookup) {
+		const size = colorLookup.size;
+		if (!System.Number.isInteger(size) || size < COLOR_LOOKUP_MINIMUM_SIZE || size > COLOR_LOOKUP_MAXIMUM_SIZE) {
+			throw new System.Error("ToonPostProcess.createColorLookupTexture: size 는 2 ~ 256 의 정수여야 한다 (" + size + ")");
+		}
+		const valueCount = size * size * size * 3;
+		if (colorLookup.data === null || colorLookup.data === undefined || colorLookup.data.length !== valueCount) {
+			throw new System.Error("ToonPostProcess.createColorLookupTexture: data 는 size x size x size x 3 = " + valueCount + " 개여야 한다");
+		}
+		const data = colorLookup.data instanceof System.Float32Array ? colorLookup.data : new System.Float32Array(colorLookup.data);
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		const texture = webGL2RenderingContext.createTexture();
+		// 배열을 3D 텍스처에 올릴 때 뒤집기와 알파 곱하기가 켜져 있으면 GL 오류라 잠깐 끈다.
+		const isPremultiplied = webGL2RenderingContext.getParameter(webGL2RenderingContext.UNPACK_PREMULTIPLY_ALPHA_WEBGL);
+		const isFlipped = webGL2RenderingContext.getParameter(webGL2RenderingContext.UNPACK_FLIP_Y_WEBGL);
+		const unpackAlignment = webGL2RenderingContext.getParameter(webGL2RenderingContext.UNPACK_ALIGNMENT);
+		webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+		webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_FLIP_Y_WEBGL, false);
+		webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_ALIGNMENT, 4);
+		webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0 + COLOR_LOOKUP_TEXTURE_UNIT);
+		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_3D, texture);
+		webGL2RenderingContext.texImage3D(webGL2RenderingContext.TEXTURE_3D, 0, webGL2RenderingContext.RGB16F, size, size, size, 0, webGL2RenderingContext.RGB, webGL2RenderingContext.FLOAT, data);
+		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_3D, webGL2RenderingContext.TEXTURE_MIN_FILTER, webGL2RenderingContext.LINEAR);
+		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_3D, webGL2RenderingContext.TEXTURE_MAG_FILTER, webGL2RenderingContext.LINEAR);
+		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_3D, webGL2RenderingContext.TEXTURE_WRAP_S, webGL2RenderingContext.CLAMP_TO_EDGE);
+		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_3D, webGL2RenderingContext.TEXTURE_WRAP_T, webGL2RenderingContext.CLAMP_TO_EDGE);
+		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_3D, webGL2RenderingContext.TEXTURE_WRAP_R, webGL2RenderingContext.CLAMP_TO_EDGE);
+		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_3D, null);
+		webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
+		webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_PREMULTIPLY_ALPHA_WEBGL, isPremultiplied);
+		webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_FLIP_Y_WEBGL, isFlipped);
+		webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_ALIGNMENT, unpackAlignment);
+		return texture;
+	}
+
+	//==============================================================================
+	// 색 표 3D 텍스처 지우기. (지금 건 색 표면 먼저 뗀다, null 이면 하지 않는다)
+	//==============================================================================
+	/**
+	 * @param { WebGLTexture | null } texture - createColorLookupTexture 로 지은 텍스처.
+	 */
+	deleteColorLookupTexture(texture) {
+		if (texture === null) {
+			return;
+		}
+		if (this.#colorLookupTexture === texture) {
+			this.#colorLookupTexture = null;
+		}
+		this.#webGL2RenderingContext.deleteTexture(texture);
+	}
+
+	//==============================================================================
+	// 색 표 걸기. (null 이면 뗀다, 처음은 없음)
+	// - 합성에서 색 보정(밝기, 채도, 색조, 안개빛, 대비) 뒤, 가장자리 어둡게 앞의 화면 색 c(감마를 건 색)를 0 ~ 1 로 자르고 색 표로 바꿔, 자른 색과 세기만큼 섞는다. (HDR 길과 LDR 길이 같은 자리)
+	//   자르고 화면 색(sRGB 곡선) 쪽에서 읽어 섞는 것은 유니티 URP 의 ApplyColorGrading(userLut: saturate, GetLinearToSRGB, ApplyLut2D, lerp)과 같다.
+	//   색 표 좌표는 c x (N - 1) / N + 0.5 / N 이라 끝 칸의 가운데를 읽는다. (유니티 URP 의 ApplyLut2D, 언리얼의 색 표 읽기와 같은 반 칸 옮김) GPU 의 3선형 거르기로 칸 사이를 섞는다.
+	// - domain 은 .cube 의 입력 범위다. ({ domainMinimum, domainMaximum }, readCubeColorLookup 의 결과를 그대로 넘겨도 된다, 빠지면 0 ~ 1) c 를 (c - 아래 끝) / (위 끝 - 아래 끝) 로 옮겨 읽는다.
+	// - 텍스처가 null 이거나 세기가 0 이면 걸지 않아 프로그램과 화면이 그대로다. 걸면 색 표를 읽는 합성 프로그램을 따로 짓는다. (처음 쓸 때)
+	// - 세기는 유니티 URP 의 Contribution 과 같다. (0 ~ 1 로 자른다)
+	//==============================================================================
+	/**
+	 * @param { WebGLTexture | null } texture - createColorLookupTexture 로 지은 색 표. (null 이면 뗀다)
+	 * @param { number } [strength] - 섞는 세기. (0 ~ 1, 기본 1)
+	 * @param { object | null } [domain] - { domainMinimum: [r, g, b], domainMaximum: [r, g, b] } 입력 범위. (빠지면 0 ~ 1)
+	 * @example <caption>.cube 글의 색 표를 80 % 세기로 걸기</caption>
+	 * import { ToonPostProcess, readCubeColorLookup } from "./vanilla.js";
+	 * const cubeText = "LUT_3D_SIZE 2\n0 0 0\n0.9 0 0\n0 1 0\n0.9 1 0\n0 0 0.8\n0.9 0 0.8\n0 1 0.8\n0.9 1 0.8\n";
+	 * const colorLookup = readCubeColorLookup(cubeText);
+	 * const postProcess = new ToonPostProcess(document.createElement("canvas").getContext("webgl2"), 320, 180);
+	 * const colorLookupTexture = postProcess.createColorLookupTexture(colorLookup);
+	 * postProcess.setColorLookup(colorLookupTexture, 0.8, colorLookup);
+	 * if (postProcess.getColorLookupTexture() !== colorLookupTexture || postProcess.getColorLookupStrength() !== 0.8) {
+	 * 	throw new Error("color lookup is not set");
+	 * }
+	 */
+	setColorLookup(texture, strength = 1, domain = null) {
+		this.#colorLookupTexture = texture;
+		this.#colorLookupStrength = System.Math.max(0, System.Math.min(1, strength));
+		const domainMinimum = domain !== null && domain.domainMinimum !== undefined ? domain.domainMinimum : [0, 0, 0];
+		const domainMaximum = domain !== null && domain.domainMaximum !== undefined ? domain.domainMaximum : [1, 1, 1];
+		for (let channelIndex = 0; channelIndex < 3; ++channelIndex) {
+			const domainRange = domainMaximum[channelIndex] - domainMinimum[channelIndex];
+			if (!(domainRange > 0)) {
+				throw new System.Error("ToonPostProcess.setColorLookup: domainMinimum 이 domainMaximum 보다 작아야 한다");
+			}
+			this.#colorLookupScale[channelIndex] = 1 / domainRange;
+			this.#colorLookupOffset[channelIndex] = -domainMinimum[channelIndex] / domainRange;
+		}
+	}
+
+	//==============================================================================
+	// 건 색 표 반환. (없으면 null)
+	//==============================================================================
+	/**
+	 * @returns { WebGLTexture | null } 색 표 3D 텍스처.
+	 */
+	getColorLookupTexture() {
+		return this.#colorLookupTexture;
+	}
+
+	//==============================================================================
+	// 색 표 섞는 세기 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 세기. (0 ~ 1)
+	 */
+	getColorLookupStrength() {
+		return this.#colorLookupStrength;
+	}
+
+	//==============================================================================
+	// 이번 합성에 색 표를 거는지. (텍스처가 있고 세기가 0 보다 클 때)
+	//==============================================================================
+	/**
+	 * @returns { boolean } 색 표를 읽으면 참.
+	 * @private
+	 */
+	isColorLookupApplied() {
+		return this.#colorLookupTexture !== null && this.#colorLookupStrength > 0;
+	}
+
+	//==============================================================================
+	// 이번 합성 프로그램 꺼내기. (톤매핑 곡선과 색 표에 맞는 것, 기본은 생성 때 지은 것, 다른 것은 처음 쓸 때 짓는다)
+	// - LDR 길은 톤매핑을 하지 않아 곡선을 가르지 않는다.
+	//==============================================================================
+	/**
+	 * @returns { FullscreenPass } 합성 패스.
+	 * @private
+	 */
+	readCompositePass() {
+		const defineList = [];
+		const toneMappingDefine = this.#useFloatColor ? TONE_MAPPING_DEFINE_TABLE[this.#toneMapping] : null;
+		if (toneMappingDefine !== null) {
+			defineList.push(toneMappingDefine);
+		}
+		if (this.isColorLookupApplied()) {
+			defineList.push("TOON_COLOR_LOOKUP");
+		}
+		if (defineList.length === 0) {
+			return this.#compositePass;
+		}
+		const passKey = defineList.join(" ");
+		let compositePass = this.#compositePassTable.get(passKey);
+		if (compositePass === undefined) {
+			compositePass = new FullscreenPass(this.#webGL2RenderingContext, addColorSpaceDefine(addCompositeDefines(COMPOSITE_FRAGMENT_SHADER, defineList), this.#colorSpace));
+			this.#compositePassTable.set(passKey, compositePass);
+		}
+		return compositePass;
+	}
+
+	//==============================================================================
 	// FXAA 와 대비 적응 샤픈 설정. (합성을 마친 화면 색에 거는 빠른 근사 안티에일리어싱, 처음은 꺼짐)
 	// - 유니티 URP 카메라의 Fast Approximate Anti-aliasing (FXAA) 와 같은 자리다. MSAA(sampleCount)와 함께 써도 되고, MSAA 를 못 쓰거나 끈 기기에서 계단을 줄인다.
 	// - sharpenStrength 는 FXAA 뒤 이웃 넷의 대비에 맞춘 샤픈 세기다. (0 이면 없음, 0.5 가 예제 값, AMD FidelityFX CAS 와 같은 뜻)
@@ -1688,6 +2264,11 @@ export class ToonPostProcess {
 			this.#multiLevelBloomEffect = null;
 		}
 		this.#compositePass.destroy();
+		for (const compositePass of this.#compositePassTable.values()) {
+			compositePass.destroy();
+		}
+		this.#compositePassTable.clear();
+		this.#colorLookupTexture = null;
 		if (this.#fxaaPass !== null) {
 			this.#fxaaPass.destroy();
 			this.#fxaaPass = null;
