@@ -9,12 +9,25 @@
 // - 두 길의 화면은 같다. 프레임 번호로만 움직인다.
 // - 쓰는 법: const scene = createRoomScene(vanilla, webGL2RenderingContext, width, height, "item"); scene.drawFrame(frame);
 // - isCameraMoving 을 주면 카메라가 프레임마다 방을 돈다. (프레임 블록 값이 패스마다 바뀌는 꼴, toondrawbench.mjs 와 toonscenepage.html 의 roommove)
+// - options.pointLightCount 를 주면 ROOM_POINT_LIGHTS 의 앞에서부터 그만큼 점광을 켠다. (반지름 2.4 ~ 4.5 의 점광과 스포트라이트가 방 곳곳에, 바닥에는 다 닿고 모형마다는 몇만 닿는다, 기본 0)
+//   options.hasLocalShadows 가 참이면 점광 0 과 스포트라이트 6 이 그림자를 드리운다. (ShadowAtlas, 프레임마다 drawLocalShadows)
 //==============================================================================
 const System = globalThis;
 
 export const ROOM_MODEL_COUNT = 36;
 export const ROOM_PART_COUNT = 6;
 export const ROOM_KIND_COUNT = 6;
+// 방 점광 여덟. (게임 판의 방처럼 감쇠 0, 창 지수 1 인 점광과 창 지수 4 인 스포트라이트, 선형 색)
+export const ROOM_POINT_LIGHTS = [
+	{ position: [-4.4, 1.2, -4.4], color: [1, 0.7, 0.4], intensity: 2.4, range: 3, decay: 0, rangeExponent: 1 },
+	{ position: [0, 1.2, -4.4], color: [0.4, 0.8, 1], intensity: 2, range: 2.4, decay: 0, rangeExponent: 1 },
+	{ position: [4.4, 1.2, -4.4], color: [1, 0.3, 0.3], intensity: 2.8, range: 3.5, decay: 0, rangeExponent: 1 },
+	{ position: [-4.4, 1.2, 0], color: [0.5, 1, 0.5], intensity: 2.2, range: 4.5, decay: 0, rangeExponent: 1 },
+	{ position: [4.4, 1.2, 0], color: [1, 0.9, 0.5], intensity: 2, range: 2.4, decay: 0, rangeExponent: 1 },
+	{ position: [-2.2, 1, 4.4], color: [0.8, 0.5, 1], intensity: 2.6, range: 3, decay: 0, rangeExponent: 1 },
+	{ position: [2.2, 2.4, 4.4], color: [1, 0.95, 0.85], intensity: 4, range: 3.5, decay: 0, rangeExponent: 4, direction: [0, -1, -0.3], innerConeAngle: 0.3, outerConeAngle: 0.7 },
+	{ position: [0, 2, 0], color: [0.9, 0.9, 1], intensity: 2, range: 4.5, decay: 0, rangeExponent: 1 },
+];
 
 //==============================================================================
 // 장면 짓기.
@@ -26,9 +39,10 @@ export const ROOM_KIND_COUNT = 6;
  * @param { number } height - 캔버스 높이.
  * @param { string } path - "fresh" 나 "item".
  * @param { boolean } [isCameraMoving] - 참이면 카메라가 프레임마다 방을 돈다. (기본 거짓)
+ * @param { object } [options] - { pointLightCount (ROOM_POINT_LIGHTS 의 앞에서부터 켤 수, 기본 0), hasLocalShadows (점광 0 과 6 이 그림자를 드리울지, 기본 거짓) }
  * @returns { object } { renderer, queue, drawFrame(frame), path }
  */
-export function createRoomScene(vanilla, webGL2RenderingContext, width, height, path, isCameraMoving = false) {
+export function createRoomScene(vanilla, webGL2RenderingContext, width, height, path, isCameraMoving = false, options = {}) {
 	const { ToonRenderer, ToonDrawQueue, ToonScreenOutline, ToonMaterial, MeshBuilder, createBoxGeometry, createSphereGeometry, createRoundedBoxGeometry, createCylinderGeometry, createOctahedronGeometry, ShadowMap, ShadowUpdateMode, Camera3D, Matrix4, Vector3 } = vanilla;
 	const drawPath = path === "item" && vanilla.ToonDrawItem !== undefined ? "item" : "fresh";
 	const renderer = new ToonRenderer(webGL2RenderingContext);
@@ -157,6 +171,16 @@ export function createRoomScene(vanilla, webGL2RenderingContext, width, height, 
 	shadowMap.setUpdateMode(ShadowUpdateMode.onChange);
 	shadowMap.updateLightMatrix(Vector3.create(0, 0, 0), Vector3.create(-0.4, -1, -0.3), 12, 0.1, 40);
 	renderer.setShadow(shadowMap, 0.6);
+	const pointLightCount = System.Math.min(options.pointLightCount ?? 0, ROOM_POINT_LIGHTS.length);
+	let shadowAtlas = null;
+	if (pointLightCount > 0) {
+		renderer.setPointLights(ROOM_POINT_LIGHTS.slice(0, pointLightCount).map((pointLight, lightIndex) => System.Object.assign({}, pointLight, { castsShadow: options.hasLocalShadows === true && (lightIndex === 0 || lightIndex === 6) })));
+		if (options.hasLocalShadows === true) {
+			shadowAtlas = new vanilla.ShadowAtlas(webGL2RenderingContext, 1024);
+			shadowAtlas.updateLights(renderer.getLightSet().getPointLights());
+			renderer.setLocalShadows(shadowAtlas, 1);
+		}
+	}
 	const camera = new Camera3D();
 	camera.setPerspective(0.75, 0.1, 80);
 	camera.setAspectRatio(width / height);
@@ -202,6 +226,9 @@ export function createRoomScene(vanilla, webGL2RenderingContext, width, height, 
 				}
 			}
 			queue.drawShadows(renderer, shadowMap);
+			if (shadowAtlas !== null) {
+				queue.drawLocalShadows(renderer, shadowAtlas);
+			}
 			queue.draw(renderer, camera);
 		},
 	};

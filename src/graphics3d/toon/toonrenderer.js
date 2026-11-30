@@ -427,12 +427,27 @@ const SOLID_FEATURE_CHUNK = `#ifdef TOON_NO_BASE_TEXTURE
 #else
 #define TOON_USES_HAIR_SHIFT_TEXTURE (hairHighlightSettings.z > 0.5)
 #endif
+#ifdef TOON_NO_POINT_SPOT
+#define TOON_USES_POINT_SPOT false
+#else
+#define TOON_USES_POINT_SPOT (spot.w > 0.5)
+#endif
+#ifdef TOON_NO_POINT_DECAY
+#define TOON_USES_POINT_DECAY false
+#else
+#define TOON_USES_POINT_DECAY (shape.x > 0.0)
+#endif
+#ifdef TOON_NO_POINT_RANGE
+#define TOON_USES_POINT_RANGE false
+#else
+#define TOON_USES_POINT_RANGE (lightRange > 0.0)
+#endif
 `;
 
 // 몸 조각 셰이더의 기능 갈래. (순서가 기능 비트 자리다. 비트 i 가 켜져 있으면 그 갈래를 쓰는 그리기, 꺼져 있으면 TOON_NO_* 를 정의해 글을 뺀다)
 //   렌더러가 그리기의 텍스처, 빛 묶음, 그림자 입력을 보고 스스로 비트를 정한다. (유니티 셰이더 키워드 변형과 같은 꼴, 게임이 이름을 적지 않는다)
-const TOON_FEATURE_DEFINE_LIST = ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "rampTexture", "shadeStops", "rim", "shadeRim", "shadow", "intensityLimit", "normalMap", "boxProjection", "maskTexture", "shadeColorTexture", "faceShadowTexture", "hairHighlight", "hairShiftTexture"];
-const TOON_FEATURE_DEFINE_TABLE = { baseTexture: "TOON_NO_BASE_TEXTURE", emissiveTexture: "TOON_NO_EMISSIVE_TEXTURE", decalTexture: "TOON_NO_DECAL_TEXTURE", matcap: "TOON_NO_MATCAP", angelRing: "TOON_NO_ANGEL_RING", rampTexture: "TOON_NO_RAMP_TEXTURE", shadeStops: "TOON_NO_SHADE_STOPS", rim: "TOON_NO_RIM", shadeRim: "TOON_NO_SHADE_RIM", shadow: "TOON_NO_SHADOW", intensityLimit: "TOON_NO_INTENSITY_LIMIT", normalMap: "TOON_NO_NORMAL_MAP", boxProjection: "TOON_NO_BOX_PROJECTION", maskTexture: "TOON_NO_MASK_TEXTURE", shadeColorTexture: "TOON_NO_SHADE_COLOR_TEXTURE", faceShadowTexture: "TOON_NO_FACE_SHADOW_TEXTURE", hairHighlight: "TOON_NO_HAIR_HIGHLIGHT", hairShiftTexture: "TOON_NO_HAIR_SHIFT_TEXTURE" };
+const TOON_FEATURE_DEFINE_LIST = ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "rampTexture", "shadeStops", "rim", "shadeRim", "shadow", "intensityLimit", "normalMap", "boxProjection", "maskTexture", "shadeColorTexture", "faceShadowTexture", "hairHighlight", "hairShiftTexture", "pointSpot", "pointDecay", "pointRange"];
+const TOON_FEATURE_DEFINE_TABLE = { baseTexture: "TOON_NO_BASE_TEXTURE", emissiveTexture: "TOON_NO_EMISSIVE_TEXTURE", decalTexture: "TOON_NO_DECAL_TEXTURE", matcap: "TOON_NO_MATCAP", angelRing: "TOON_NO_ANGEL_RING", rampTexture: "TOON_NO_RAMP_TEXTURE", shadeStops: "TOON_NO_SHADE_STOPS", rim: "TOON_NO_RIM", shadeRim: "TOON_NO_SHADE_RIM", shadow: "TOON_NO_SHADOW", intensityLimit: "TOON_NO_INTENSITY_LIMIT", normalMap: "TOON_NO_NORMAL_MAP", boxProjection: "TOON_NO_BOX_PROJECTION", maskTexture: "TOON_NO_MASK_TEXTURE", shadeColorTexture: "TOON_NO_SHADE_COLOR_TEXTURE", faceShadowTexture: "TOON_NO_FACE_SHADOW_TEXTURE", hairHighlight: "TOON_NO_HAIR_HIGHLIGHT", hairShiftTexture: "TOON_NO_HAIR_SHIFT_TEXTURE", pointSpot: "TOON_NO_POINT_SPOT", pointDecay: "TOON_NO_POINT_DECAY", pointRange: "TOON_NO_POINT_RANGE" };
 const TOON_FEATURE_BASE_TEXTURE = 1;
 const TOON_FEATURE_EMISSIVE_TEXTURE = 2;
 const TOON_FEATURE_DECAL_TEXTURE = 4;
@@ -451,11 +466,39 @@ const TOON_FEATURE_SHADE_COLOR_TEXTURE = 16384;
 const TOON_FEATURE_FACE_SHADOW_TEXTURE = 32768;
 const TOON_FEATURE_HAIR_HIGHLIGHT = 65536;
 const TOON_FEATURE_HAIR_SHIFT_TEXTURE = 131072;
-const TOON_FEATURE_ALL = 262143;
+const TOON_FEATURE_POINT_SPOT = 262144;
+const TOON_FEATURE_POINT_DECAY = 524288;
+const TOON_FEATURE_POINT_RANGE = 1048576;
+const TOON_FEATURE_POINT_BITS = TOON_FEATURE_POINT_SPOT | TOON_FEATURE_POINT_DECAY | TOON_FEATURE_POINT_RANGE;
+const TOON_FEATURE_ALL = 2097151;
 // 모프 타깃 비트. (몸 조각 셰이더의 갈래가 아니라 세 정점 셰이더에 TOON_MORPH_GLSL 을 넣은 프로그램 칸을 고른다, 모형에 모프 타깃이 있고 쓰는 가중치가 있는 그리기만 켠다)
 // - 나머지 비트는 그 칸 안의 몸 기능 갈래를 고른다. 꺼진 그리기는 모프를 넣기 전과 같은 프로그램을 쓴다.
-const TOON_FEATURE_MORPH = 262144;
-const TOON_FEATURE_LIGHT_BIT_TABLE = { rampTexture: TOON_FEATURE_RAMP_TEXTURE, shadeStops: TOON_FEATURE_SHADE_STOPS, rim: TOON_FEATURE_RIM, shadeRim: TOON_FEATURE_SHADE_RIM, intensityLimit: TOON_FEATURE_INTENSITY_LIMIT }; // prewarmDrawQueue 의 lightFeatureList 이름 → 비트.
+// - 몸 기능 갈래 비트(TOON_FEATURE_DEFINE_LIST 의 자리 i 가 비트 i)와 겹치지 않게 높은 자리에 둔다. (갈래가 늘어도 그대로, 32 비트 부호 칸은 쓰지 않는다)
+const TOON_FEATURE_MORPH = 1073741824;
+const TOON_FEATURE_LIGHT_BIT_TABLE = { rampTexture: TOON_FEATURE_RAMP_TEXTURE, shadeStops: TOON_FEATURE_SHADE_STOPS, rim: TOON_FEATURE_RIM, shadeRim: TOON_FEATURE_SHADE_RIM, intensityLimit: TOON_FEATURE_INTENSITY_LIMIT, pointSpot: TOON_FEATURE_POINT_SPOT, pointDecay: TOON_FEATURE_POINT_DECAY, pointRange: TOON_FEATURE_POINT_RANGE }; // prewarmDrawQueue 의 lightFeatureList 이름 → 비트.
+// 빛 묶음의 점광이 쓰는 갈래 비트. (셰이더에 넘기는 점광 수 안에서 스포트라이트, 거리 감쇠, 반지름 가운데 쓰는 빛이 하나라도 있으면 그 비트를 켠다)
+// - 점광이 하나도 없으면 세 비트를 모두 켠다. (점광 고리가 돌지 않으니 글을 빼도 이득이 없고, 점광 없는 장면의 변형이 점광 비트가 생기기 전과 같다)
+function readPointFeatureMask(lightSet) {
+	const pointLights = lightSet.getPointLights();
+	const pointLightCount = lightSet.getPointLightCount();
+	if (pointLightCount <= 0) {
+		return TOON_FEATURE_POINT_BITS;
+	}
+	let mask = 0;
+	for (let lightIndex = 0; lightIndex < pointLightCount; ++lightIndex) {
+		const pointLight = pointLights[lightIndex];
+		if (pointLight.direction !== null) {
+			mask |= TOON_FEATURE_POINT_SPOT;
+		}
+		if (pointLight.decay > 0) {
+			mask |= TOON_FEATURE_POINT_DECAY;
+		}
+		if (pointLight.range > 0) {
+			mask |= TOON_FEATURE_POINT_RANGE;
+		}
+	}
+	return mask;
+}
 const PREWARM_FINISH_PER_STEP = 3; // 미리 짓기가 한 걸음에 끝내는 프로그램 수. (끝내기의 유니폼 칸 읽기를 프레임에 나눈다)
 const TOON_FEATURE_DRAW_BITS = TOON_FEATURE_BASE_TEXTURE | TOON_FEATURE_EMISSIVE_TEXTURE | TOON_FEATURE_DECAL_TEXTURE | TOON_FEATURE_MATCAP | TOON_FEATURE_ANGEL_RING | TOON_FEATURE_SHADOW | TOON_FEATURE_NORMAL_MAP | TOON_FEATURE_BOX_PROJECTION | TOON_FEATURE_MASK_TEXTURE | TOON_FEATURE_SHADE_COLOR_TEXTURE | TOON_FEATURE_FACE_SHADOW_TEXTURE | TOON_FEATURE_HAIR_HIGHLIGHT | TOON_FEATURE_HAIR_SHIFT_TEXTURE | TOON_FEATURE_MORPH;
 
@@ -739,9 +782,9 @@ vec3 readShadeRampWithWidth(float coordinate, float edgeWidth) {
 	}
 	return color;
 }
-float readShadeLevel(vec3 rampColor, float cosine) {
-	float bottom;
-	float top;
+vec2 readShadeLevelRange() {
+	float bottom = 0.0;
+	float top = 0.0;
 	if (TOON_USES_RAMP_TEXTURE) {
 #ifdef VANILLA_COLOR_SPACE_LINEAR
 		bottom = readLuminance(textureLod(rampTexture, vec2(0.0, 0.5), 0.0).rgb);
@@ -752,7 +795,7 @@ float readShadeLevel(vec3 rampColor, float cosine) {
 #endif
 	}
 	else if (!TOON_USES_SHADE_STOPS) {
-		return clamp(cosine, 0.0, 1.0);
+		return vec2(0.0);
 	}
 	else {
 		bottom = readLuminance(shadeStopColors[0]);
@@ -764,7 +807,16 @@ float readShadeLevel(vec3 rampColor, float cosine) {
 			}
 		}
 	}
-	return clamp((readLuminance(rampColor) - bottom) / max(top - bottom, 0.0001), 0.0, 1.0);
+	return vec2(bottom, top);
+}
+float readShadeLevelWithRange(vec3 rampColor, float cosine, vec2 range) {
+	if (!TOON_USES_RAMP_TEXTURE && !TOON_USES_SHADE_STOPS) {
+		return clamp(cosine, 0.0, 1.0);
+	}
+	return clamp((readLuminance(rampColor) - range.x) / max(range.y - range.x, 0.0001), 0.0, 1.0);
+}
+float readShadeLevel(vec3 rampColor, float cosine) {
+	return readShadeLevelWithRange(rampColor, cosine, readShadeLevelRange());
 }
 float readToonSpecular(vec3 normal, vec3 toLight, vec3 viewDirection) {
 	vec3 halfway = normalize(toLight + viewDirection);
@@ -950,7 +1002,8 @@ ToonLighting readLighting(ToonSurface surface) {
 		sunLevelCosine = sunCoordinate;
 	}
 	vec3 sunRamp = readShadeRamp(sunCoordinate);
-	float sunLevel = readShadeLevel(sunRamp, sunLevelCosine);
+	vec2 shadeLevelRange = readShadeLevelRange();
+	float sunLevel = readShadeLevelWithRange(sunRamp, sunLevelCosine, shadeLevelRange);
 #ifdef TOON_AMBIENT_OCCLUSION
 	// 직접 빛의 가림. (1 - 몫 x (1 - 보임), 칸을 고른 뒤 해, 채움빛, 점광의 확산과 반사광에 곱한다, 몫 0 이나 트인 곳은 정확히 1)
 	float ambientOcclusion = readAmbientOcclusion();
@@ -969,7 +1022,7 @@ ToonLighting readLighting(ToonSurface surface) {
 	}
 	vec3 toFill = -normalize(fillDirection);
 	float fillCosine = dot(normal, toFill);
-	irradiance += readLightColor(readLimitedDirectionalColor(fillColor), lightColorUsage.x) * directOcclusion * readShadeLevel(readShadeRamp(readToonCoordinate(fillCosine, surface.shadeOffset)), fillCosine);
+	irradiance += readLightColor(readLimitedDirectionalColor(fillColor), lightColorUsage.x) * directOcclusion * readShadeLevelWithRange(readShadeRamp(readToonCoordinate(fillCosine, surface.shadeOffset)), fillCosine, shadeLevelRange);
 	for (int index = 0; index < 8; ++index) {
 		if (index >= pointLightCount) {
 			break;
@@ -995,22 +1048,22 @@ ToonLighting readLighting(ToonSurface surface) {
 			specularEdgeWidth = max(fwidth(blinn), 0.0001);
 		}
 		// 반지름 밖(window 가 정확히 0)이면 이 빛의 기여가 0 이라 도함수 없는 무거운 셈을 건너뛴다.
-		if (lightRange > 0.0 && shape.y > 0.0 && lightDistance >= lightRange) {
+		if (TOON_USES_POINT_RANGE && shape.y > 0.0 && lightDistance >= lightRange) {
 			continue;
 		}
 		float window = 1.0;
-		if (lightRange > 0.0) {
+		if (TOON_USES_POINT_RANGE) {
 			window = clamp(1.0 - pow(lightDistance / lightRange, shape.y), 0.0, 1.0);
 			window *= window;
 		}
-		float falloff = shape.x > 0.0 ? window / max(pow(lightDistance, shape.x), 0.01) : window;
+		float falloff = TOON_USES_POINT_DECAY ? window / max(pow(lightDistance, shape.x), 0.01) : window;
 		vec4 spot = pointLightSpots[index];
-		if (spot.w > 0.5) {
+		if (TOON_USES_POINT_SPOT) {
 			vec2 cone = pointLightCones[index];
 			float angular = clamp(dot(spot.xyz, -lightDirection) * cone.x + cone.y, 0.0, 1.0);
 			falloff *= angular * angular;
 		}
-		float level = readShadeLevel(readShadeRampWithWidth(rampCoordinate, rampEdgeWidth), cosine * lightShadow);
+		float level = readShadeLevelWithRange(readShadeRampWithWidth(rampCoordinate, rampEdgeWidth), cosine * lightShadow, shadeLevelRange);
 		vec3 pointColor = readLimitedLocalColor(pointLightColors[index] * falloff);
 		irradiance += readLightColor(pointColor, lightColorUsage.x) * directOcclusion * level;
 		if (hasSpecular) {
@@ -1197,7 +1250,7 @@ void main() {
  * @param { ToonInstanceLayout | null } instanceLayout - 사용자 어트리뷰트를 선언할 인스턴스 꼴. (null 이면 없음)
  * @param { boolean } [isAmbientOcclusion] - 몸 조각 셰이더에 TOON_AMBIENT_OCCLUSION 을 정의해 모서리 어둠 텍스처를 바탕빛에 곱할지. (기본 false)
  * @param { string } [colorSpace] - 색 공간. (ColorSpace, 기본은 엔진의 색 공간, linear 면 소스마다 #define VANILLA_COLOR_SPACE_LINEAR 1 이 들어간다)
- * @param { Array<string> } [disabledFeatures] - 몸 조각 셰이더에서 컴파일 때 지울 기능 갈래. (baseTexture, emissiveTexture, decalTexture, matcap, angelRing, rampTexture, shadeStops, rim, shadeRim, shadow, intensityLimit, normalMap, boxProjection, maskTexture, shadeColorTexture, faceShadowTexture, hairHighlight, hairShiftTexture 가운데, 기본은 없음, 지운 갈래를 그리기 때 켜면 그 갈래는 그려지지 않는다. 렌더러는 그리기가 쓰지 않는 갈래를 스스로 알아 넘긴다)
+ * @param { Array<string> } [disabledFeatures] - 몸 조각 셰이더에서 컴파일 때 지울 기능 갈래. (baseTexture, emissiveTexture, decalTexture, matcap, angelRing, rampTexture, shadeStops, rim, shadeRim, shadow, intensityLimit, normalMap, boxProjection, maskTexture, shadeColorTexture, faceShadowTexture, hairHighlight, hairShiftTexture, pointSpot, pointDecay, pointRange 가운데, 기본은 없음, 지운 갈래를 그리기 때 켜면 그 갈래는 그려지지 않는다. 렌더러는 그리기가 쓰지 않는 갈래를 스스로 알아 넘긴다)
  * @param { boolean } [isMorphed] - 세 정점 셰이더에 모프 타깃(TOON_MORPH_GLSL)을 넣을지. (기본 false 면 소스가 모프를 넣기 전과 바이트까지 같다, 렌더러는 모프 가중치를 쓰는 그리기만 참으로 짓는다)
  * @returns { object } 세 프로그램의 소스와 어트리뷰트 자리. ({ solidVertexShader, solidFragmentShader, outlineVertexShader, outlineFragmentShader, depthVertexShader, depthFragmentShader, attributeLocationTable })
  * @example <caption>머티리얼과 인스턴스 꼴로 지은 몸 프로그램을 직접 컴파일해 보기</caption>
@@ -2988,7 +3041,7 @@ export class ToonRenderer {
 	 * @param { object } [options] - 게임이 장면 중간에 쓸 조합 목록. (유니티 ShaderVariantCollection 처럼, 기본은 빈 객체)
 	 * @param { Array<ToonDrawQueue> } [options.queueList] - 더 읽을 그리기 줄. (나중에 나올 재질이나 인스턴스 꼴을 담은 줄)
 	 * @param { Array<ToonLightSet> } [options.lightSetList] - 그리기 줄의 모든 그리기에 더 맞춰 볼 빛 묶음. (지금 값의 기능 비트를 쓴다)
-	 * @param { Array<Array<string>> } [options.lightFeatureList] - 더 맞춰 볼 빛 묶음 쪽 기능 조합. (조합마다 "rampTexture", "shadeStops", "rim", "shadeRim", "intensityLimit" 중 그 빛 묶음에 더 켜질 것의 이름, 이미 켜진 것에 더해 맞춰 본다)
+	 * @param { Array<Array<string>> } [options.lightFeatureList] - 더 맞춰 볼 빛 묶음 쪽 기능 조합. (조합마다 "rampTexture", "shadeStops", "rim", "shadeRim", "intensityLimit", "pointSpot", "pointDecay", "pointRange" 중 그 빛 묶음에 더 켜질 것의 이름, 이미 켜진 것에 더해 맞춰 본다. 뒤 셋은 점광 가운데 스포트라이트, 거리 감쇠, 반지름을 쓰는 빛이 생길 때)
 	 * @returns { ToonProgramPrewarm } 미리 짓기의 진행. (isReady, wait)
 	 * @example <caption>장면을 담은 뒤 첫 프레임 앞에 변형을 미리 짓기</caption>
 	 * import { ToonRenderer, ToonDrawQueue, MeshBuilder, createSphereGeometry, Matrix4 } from "./vanilla.js";
@@ -3131,7 +3184,7 @@ export class ToonRenderer {
 				for (const name of nameList) {
 					const bit = TOON_FEATURE_LIGHT_BIT_TABLE[name];
 					if (bit === undefined) {
-						throw new System.Error(`ToonRenderer.prewarmDrawQueue: 알 수 없는 빛 기능 이름 ${name} (rampTexture, shadeStops, rim, shadeRim, intensityLimit)`);
+						throw new System.Error(`ToonRenderer.prewarmDrawQueue: 알 수 없는 빛 기능 이름 ${name} (rampTexture, shadeStops, rim, shadeRim, intensityLimit, pointSpot, pointDecay, pointRange)`);
 					}
 					lightMask |= bit;
 				}
@@ -3172,7 +3225,7 @@ export class ToonRenderer {
 	 * @private
 	 */
 	readLightFeatureMask(lightSet) {
-		return (lightSet.getRampTexture() !== null ? TOON_FEATURE_RAMP_TEXTURE : 0) | (lightSet.getShadeRamp().positions.length >= 2 ? TOON_FEATURE_SHADE_STOPS : 0) | (lightSet.getRimLight().power > 0 ? TOON_FEATURE_RIM : 0) | (lightSet.getShadeRimLight().power > 0 ? TOON_FEATURE_SHADE_RIM : 0) | (lightSet.isLightIntensityLimited() ? TOON_FEATURE_INTENSITY_LIMIT : 0);
+		return (lightSet.getRampTexture() !== null ? TOON_FEATURE_RAMP_TEXTURE : 0) | (lightSet.getShadeRamp().positions.length >= 2 ? TOON_FEATURE_SHADE_STOPS : 0) | (lightSet.getRimLight().power > 0 ? TOON_FEATURE_RIM : 0) | (lightSet.getShadeRimLight().power > 0 ? TOON_FEATURE_SHADE_RIM : 0) | (lightSet.isLightIntensityLimited() ? TOON_FEATURE_INTENSITY_LIMIT : 0) | readPointFeatureMask(lightSet);
 	}
 
 	//==============================================================================
@@ -3269,7 +3322,7 @@ export class ToonRenderer {
 			lightMask = this.#featureLightMask;
 		}
 		else {
-			lightMask = (lightSet.getRampTexture() !== null ? TOON_FEATURE_RAMP_TEXTURE : 0) | (lightSet.getShadeRamp().positions.length >= 2 ? TOON_FEATURE_SHADE_STOPS : 0) | (lightSet.getRimLight().power > 0 ? TOON_FEATURE_RIM : 0) | (lightSet.getShadeRimLight().power > 0 ? TOON_FEATURE_SHADE_RIM : 0) | (lightSet.isLightIntensityLimited() ? TOON_FEATURE_INTENSITY_LIMIT : 0);
+			lightMask = (lightSet.getRampTexture() !== null ? TOON_FEATURE_RAMP_TEXTURE : 0) | (lightSet.getShadeRamp().positions.length >= 2 ? TOON_FEATURE_SHADE_STOPS : 0) | (lightSet.getRimLight().power > 0 ? TOON_FEATURE_RIM : 0) | (lightSet.getShadeRimLight().power > 0 ? TOON_FEATURE_SHADE_RIM : 0) | (lightSet.isLightIntensityLimited() ? TOON_FEATURE_INTENSITY_LIMIT : 0) | readPointFeatureMask(lightSet);
 			this.#featureLightSet = lightSet;
 			this.#featureLightVersion = lightSet.getVersion();
 			this.#featureLightMask = lightMask;
