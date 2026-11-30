@@ -3874,6 +3874,7 @@ export class ToonRenderer {
 
 	//==============================================================================
 	// 모프 타깃 텍스처 짓기. (SkinnedModel.buildMorphTexelData 의 꼴, RGBA32F, 가까운 텍셀, 범위 밖은 끝 텍셀)
+	// - 텍스처 높이(꼭짓점 범위 / 2048 을 올림한 행 수 x 2 x 타깃 수)가 기기의 MAX_TEXTURE_SIZE(WebGL2 최솟값 4096)를 넘으면 올리지 않고 한 번 알린다. (그 모형은 모프 없이 그린다)
 	//==============================================================================
 	/**
 	 * @param { Array<object> | undefined } morphTargets - [{ name, positionDeltas, normalDeltas }] (델타는 범위의 꼭짓점마다 x, y, z, 노멀 델타는 null 이면 0)
@@ -3888,6 +3889,12 @@ export class ToonRenderer {
 		}
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
 		const vertexCount = vertexRange[1];
+		const maximumTextureSize = webGL2RenderingContext.getParameter(webGL2RenderingContext.MAX_TEXTURE_SIZE);
+		const plannedHeight = System.Math.ceil(vertexCount / System.Math.max(1, System.Math.min(vertexCount, 2048))) * 2 * targetCount;
+		if (typeof maximumTextureSize === "number" && plannedHeight > maximumTextureSize) {
+			System.console.warn(`ToonRenderer: 모프 텍스처 높이 ${plannedHeight} 가 이 기기의 MAX_TEXTURE_SIZE ${maximumTextureSize} 를 넘어 모프 타깃을 올리지 않습니다. (꼭짓점 범위 ${vertexCount} 개, 타깃 ${targetCount} 개)`);
+			return null;
+		}
 		const morphTexelData = SkinnedModel.buildMorphTexelData(morphTargets.slice(0, targetCount), vertexCount);
 		const textureHeight = morphTexelData.rowsPerTarget * 2 * targetCount;
 		const texture = webGL2RenderingContext.createTexture();
