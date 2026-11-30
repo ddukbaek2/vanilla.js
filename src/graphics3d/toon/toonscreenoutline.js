@@ -683,6 +683,7 @@ export class ToonScreenOutline {
 	/** @private @type { WebGL2RenderingContext } */ #webGL2RenderingContext;
 	/** @private @type { ShaderProgram } */ #lineProgram;
 	/** @private @type { ShaderProgram | null } */ #lineMorphProgram = null; // 모프 타깃을 거는 선의 판 프로그램. (처음 모프 그리기 때 짓는다)
+	/** @private @type { ShaderProgram | null } */ #pendingLineMorphProgram = null; // 미리 짓기가 컴파일을 맡겨 둔 모프 선의 판 프로그램. (ToonRenderer.prewarmDrawQueue, 처음 모프 그리기나 미리 짓기 걸음이 끝내 쓴다)
 	/** @private @type { Float32Array } */ #lineMorphUniformValues = new System.Float32Array([System.NaN, System.NaN, System.NaN, System.NaN]); // 모프 선의 판에 올린 instanced, instanceLineIds, skinned, lineFlags.
 	/** @private @type { boolean } */ #isLineMorphFrameDirty = true; // 모프 선의 판에 이번 프레임 보기와 투영을 아직 안 올렸는지.
 	/** @private @type { Float32Array } */ #lineMorphWeightValues = new System.Float32Array(MORPH_WEIGHT_VECTOR_COUNT * 4); // 모프 가중치를 vec4 칸에 맞춰 채우는 자리.
@@ -780,14 +781,21 @@ export class ToonScreenOutline {
 	/**
 	 * @static
 	 * @param { string } [colorSpace] - 색 공간. (ColorSpace, 기본은 엔진의 색 공간, 지을 ToonScreenOutline 과 같은 값을 준다)
-	 * @returns { Array<object> } { vertexShader, fragmentShader, attributeLocationTable } 아홉. (번호, 씨앗, 모으기, 넓히기, 섞기, 가는 선의 씨앗 쪽 판, 가는 선 섞기, 줄인 판의 가는 선 덮는 몫, 덮는 몫 판 섞기)
+	 * @param { boolean } [isMorphed] - 모프 타깃을 거는 선의 판도 넣을지. (기본 false, 참이면 끝에 하나 더해 열)
+	 * @returns { Array<object> } { vertexShader, fragmentShader, attributeLocationTable } 아홉. (번호, 씨앗, 모으기, 넓히기, 섞기, 가는 선의 씨앗 쪽 판, 가는 선 섞기, 줄인 판의 가는 선 덮는 몫, 덮는 몫 판 섞기, isMorphed 면 모프 선의 판)
 	 * @example <caption>셰이더를 미리 링크할 목록에 넣기</caption>
 	 * import { ToonScreenOutline } from "./vanilla.js";
 	 * const sources = ToonScreenOutline.readProgramSources();
 	 * const vertexShaders = sources.map((source) => source.vertexShader);
+	 * @example <caption>표정(모프 타깃)을 쓰는 장면은 모프 선의 판까지 넣기</caption>
+	 * import { ToonScreenOutline } from "./vanilla.js";
+	 * const sources = ToonScreenOutline.readProgramSources(undefined, true);
+	 * if (sources.length !== 10 || !sources[9].vertexShader.includes("applyMorphTargets")) {
+	 * 	throw new Error("morph line source is missing");
+	 * }
 	 */
-	static readProgramSources(colorSpace = readEngineColorSpace()) {
-		return [
+	static readProgramSources(colorSpace = readEngineColorSpace(), isMorphed = false) {
+		const sourceList = [
 			{ vertexShader: LINE_VERTEX_SHADER, fragmentShader: LINE_FRAGMENT_SHADER, attributeLocationTable: TOON_ATTRIBUTE_LOCATIONS },
 			{ vertexShader: SCREEN_TRIANGLE_VERTEX_SHADER, fragmentShader: SEED_FRAGMENT_SHADER, attributeLocationTable: {} },
 			{ vertexShader: SCREEN_TRIANGLE_VERTEX_SHADER, fragmentShader: SEED_GATHER_FRAGMENT_SHADER, attributeLocationTable: {} },
@@ -798,6 +806,10 @@ export class ToonScreenOutline {
 			{ vertexShader: SCREEN_TRIANGLE_VERTEX_SHADER, fragmentShader: addCoveragePassDefine(addColorSpaceDefine(THIN_COMPOSITE_FRAGMENT_SHADER, colorSpace)), attributeLocationTable: {} },
 			{ vertexShader: SCREEN_TRIANGLE_VERTEX_SHADER, fragmentShader: COVERAGE_BLIT_FRAGMENT_SHADER, attributeLocationTable: {} },
 		];
+		if (isMorphed) {
+			sourceList.push({ vertexShader: composeLineVertexShader(true), fragmentShader: LINE_FRAGMENT_SHADER, attributeLocationTable: System.Object.assign({ instanceLineId: TOON_INSTANCE_LINE_ID_LOCATION }, TOON_ATTRIBUTE_LOCATIONS) });
+		}
+		return sourceList;
 	}
 
 	//==============================================================================
@@ -1507,7 +1519,15 @@ export class ToonScreenOutline {
 			return this.#lineMorphProgram;
 		}
 		const webGL2RenderingContext = this.#webGL2RenderingContext;
-		const lineMorphProgram = new ShaderProgram(webGL2RenderingContext, composeLineVertexShader(true), LINE_FRAGMENT_SHADER, System.Object.assign({ instanceLineId: TOON_INSTANCE_LINE_ID_LOCATION }, TOON_ATTRIBUTE_LOCATIONS));
+		// 미리 짓기가 컴파일을 맡겨 둔 것이 있으면 그것을 끝내 쓴다. (아직 안 끝났으면 여기서 기다린다, 동작은 그 자리에서 짓는 것과 같다)
+		let lineMorphProgram = this.#pendingLineMorphProgram;
+		if (lineMorphProgram !== null) {
+			this.#pendingLineMorphProgram = null;
+			lineMorphProgram.finishBuild();
+		}
+		else {
+			lineMorphProgram = new ShaderProgram(webGL2RenderingContext, composeLineVertexShader(true), LINE_FRAGMENT_SHADER, System.Object.assign({ instanceLineId: TOON_INSTANCE_LINE_ID_LOCATION }, TOON_ATTRIBUTE_LOCATIONS));
+		}
 		const previousProgram = webGL2RenderingContext.getParameter(webGL2RenderingContext.CURRENT_PROGRAM);
 		lineMorphProgram.useProgram();
 		webGL2RenderingContext.uniform1i(lineMorphProgram.getUniformLocation("morphTexture"), LINE_MORPH_TEXTURE_UNIT);
@@ -1515,6 +1535,70 @@ export class ToonScreenOutline {
 		this.#lineMorphProgram = lineMorphProgram;
 		this.#isLineMorphFrameDirty = true;
 		return lineMorphProgram;
+	}
+
+	//==============================================================================
+	// 모프 선의 판 프로그램 미리 짓기. (처음 모프 그리기의 멈춤을 피할 때, 짓지 못하면 false, ToonRenderer.prepareMaterial 의 모프 짝)
+	// - 그리기 줄의 미리 짓기(ToonRenderer.prewarmDrawQueue)는 선의 판에 모프 타깃이 있는 모형이 담겼으면 이것을 맡아 짓는다. 그리기 줄 없이 그리는 게임이 부른다.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 짓지 못하면 false.
+	 * @example <caption>표정(모프 타깃)을 쓰는 캐릭터를 불러온 뒤 모프 선의 판을 미리 짓기</caption>
+	 * import { ToonScreenOutline } from "./vanilla.js";
+	 * const screenOutline = new ToonScreenOutline(document.createElement("canvas").getContext("webgl2"));
+	 * if (!screenOutline.prepareMorphProgram()) {
+	 * 	throw new Error("morph line program is not ready");
+	 * }
+	 * screenOutline.destroy();
+	 */
+	prepareMorphProgram() {
+		try {
+			this.readLineMorphProgram();
+		}
+		catch (error) {
+			System.console.error("ToonScreenOutline: 모프 선의 판 셰이더를 짓지 못했습니다.", error);
+			return false;
+		}
+		return true;
+	}
+
+	//==============================================================================
+	// 모프 선의 판 프로그램의 컴파일 맡기기. (ToonRenderer.prewarmDrawQueue 가 부른다, 이미 지었거나 맡겼으면 하지 않는다)
+	//==============================================================================
+	/**
+	 * @returns { boolean } 새로 맡겼으면 true.
+	 * @private
+	 */
+	startLineMorphProgramBuild() {
+		if (this.#lineMorphProgram !== null || this.#pendingLineMorphProgram !== null) {
+			return false;
+		}
+		this.#pendingLineMorphProgram = new ShaderProgram(this.#webGL2RenderingContext, composeLineVertexShader(true), LINE_FRAGMENT_SHADER, System.Object.assign({ instanceLineId: TOON_INSTANCE_LINE_ID_LOCATION }, TOON_ATTRIBUTE_LOCATIONS), true);
+		return true;
+	}
+
+	//==============================================================================
+	// 맡긴 모프 선의 판 프로그램의 컴파일이 끝났는지. (맡긴 것이 없으면 true, 물을 뿐 주 스레드를 막지 않는다)
+	//==============================================================================
+	/**
+	 * @returns { boolean } 끝났으면 true.
+	 * @private
+	 */
+	isLineMorphProgramBuildComplete() {
+		return this.#pendingLineMorphProgram === null || this.#pendingLineMorphProgram.isBuildComplete();
+	}
+
+	//==============================================================================
+	// 맡긴 모프 선의 판 프로그램 끝내기. (맡긴 것이 없으면 하지 않는다, 짓지 못하면 알리고 그릴 때 다시 짓는다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	finishLineMorphProgramBuild() {
+		if (this.#pendingLineMorphProgram === null) {
+			return;
+		}
+		this.prepareMorphProgram();
 	}
 
 	//==============================================================================
@@ -2238,6 +2322,10 @@ export class ToonScreenOutline {
 		}
 		webGL2RenderingContext.deleteVertexArray(this.#emptyVertexArray);
 		for (const slot of this.#batchSlots) {
+			// 한 모형뿐인 묶음은 자리를 짓지 않고 번호만 넘겨 빈 칸이 있다. (drawMeshBatch)
+			if (slot === undefined) {
+				continue;
+			}
 			for (const vertexArray of slot.vertexArrays.values()) {
 				webGL2RenderingContext.deleteVertexArray(vertexArray);
 			}
@@ -2248,6 +2336,10 @@ export class ToonScreenOutline {
 		if (this.#lineMorphProgram !== null) {
 			this.#lineMorphProgram.destroy();
 			this.#lineMorphProgram = null;
+		}
+		if (this.#pendingLineMorphProgram !== null) {
+			this.#pendingLineMorphProgram.destroy();
+			this.#pendingLineMorphProgram = null;
 		}
 		this.#seedProgram.destroy();
 		this.#seedGatherProgram.destroy();

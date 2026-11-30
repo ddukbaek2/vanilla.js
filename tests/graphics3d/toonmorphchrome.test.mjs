@@ -211,6 +211,18 @@ try {
 			queue.draw(renderer, camera);
 			return readPixels();
 		};
+		// 화면 공간 바깥선을 맡긴 그리기 줄. (같은 모형 둘을 다른 가중치로, 선의 판 자동 인스턴싱이 첫 모형의 가중치로 둘을 묶지 않는다)
+		const lineQueue = new ToonDrawQueue();
+		lineQueue.setScreenOutline(screenOutline);
+		const readLineQueueFrame = (frontMesh, frontOptions, backMesh, backOptions) => {
+			clear();
+			lineQueue.clear();
+			lineQueue.addMesh(frontMesh, identity, frontOptions);
+			lineQueue.addMesh(backMesh, Matrix4.createTranslation(0, 0, -1.2), backOptions);
+			renderer.setShadow(null);
+			lineQueue.draw(renderer, camera);
+			return readPixels();
+		};
 		const weightOne = new Float32Array([1]);
 		const weightZero = new Float32Array([0]);
 		result.plain = readFullFrame(plainMesh, {});
@@ -232,6 +244,8 @@ try {
 		result.instancedBaked = readInstancedFrame(bakedMesh, {});
 		result.queueMorph = readQueueFrame(morphMesh, { morphWeights: weightOne }, morphMesh, { morphWeights: weightZero });
 		result.queueBaked = readQueueFrame(bakedMesh, {}, plainMesh, {});
+		result.lineQueueMorph = readLineQueueFrame(morphMesh, { morphWeights: weightZero }, morphMesh, { morphWeights: weightOne });
+		result.lineQueueBaked = readLineQueueFrame(plainMesh, {}, bakedMesh, {});
 		// 가중치를 그 자리에서 바꾼 배열도 다음 그리기에 걸린다. (그림자 캐시 기록이 가중치를 본다)
 		const changingWeights = new Float32Array([0]);
 		const changingOptions = { morphWeights: changingWeights };
@@ -441,6 +455,9 @@ void main() {
 		for (const blockBuffer of blockBuffers) {
 			gl.deleteBuffer(blockBuffer);
 		}
+		// 쓰는 중인 프로그램(exampleProgram)은 풀고 지운다. 지워도 GL 은 다른 프로그램을 쓰게 할 때까지 그것을 쓰는 프로그램으로 남기고,
+		// 렌더러가 그림자 판 앞에 적어 둔 쓰는 프로그램을 끝에 되돌리면 지운 프로그램이라 INVALID_OPERATION 이 난다. (엔진 ShaderProgram.destroy 와 같은 꼴)
+		gl.useProgram(null);
 		gl.deleteProgram(toonProgram);
 		gl.deleteProgram(exampleProgram);
 		// VRM 을 툰 렌더러로 그려 GL 오류가 없는지. (몸, 껍데기 없음, 그림자, 화면 공간 바깥선)
@@ -499,7 +516,7 @@ const compare = (first, second, minimumX = 0) => {
 const describe = (result) => result.differentCount + " 화소, 가장 큰 차이 " + result.largestDifference;
 
 check(captures.sceneError === 0, "구 장면 GL 오류 없음 (" + captures.sceneError + ")");
-check(captures.loadError === 0 && captures.captureError === 0 && captures.vrmShadowError === 0 && captures.vrmError === 0 && captures.finalError === 0, "VRM 읽기, 맞대기, 그림자와 선의 판, 몸 그리기, 지우기 GL 오류 없음 (" + [captures.loadError, captures.captureError, captures.vrmShadowError, captures.vrmError, captures.finalError].join(", ") + ", 지우기 " + captures.vrmClearError + ", 그림자 " + captures.vrmShadowPassError + ")");
+check(captures.loadError === 0 && captures.captureError === 0 && captures.vrmClearError === 0 && captures.vrmShadowPassError === 0 && captures.vrmShadowError === 0 && captures.vrmError === 0 && captures.finalError === 0, "VRM 읽기, 맞대기, 화면 비우기, 그림자, 선의 판, 몸 그리기, 지우기 GL 오류 없음 (" + [captures.loadError, captures.captureError, captures.vrmClearError, captures.vrmShadowPassError, captures.vrmShadowError, captures.vrmError, captures.finalError].join(", ") + ")");
 check(captures.liftIndex === 0 && captures.missingIndex === -1 && captures.morphTargetNames.join() === "lift", "타깃 이름과 차례");
 check(captures.morphVertexRange[0] === 0 && captures.morphVertexRange[1] === captures.leftVertexCount, "몸 모프 범위가 왼쪽 구 꼭짓점 (" + captures.morphVertexRange + ")");
 check(captures.outlineMorphVertexRange[0] === 0 && captures.outlineMorphVertexRange[1] === captures.leftOutlineCount, "껍데기 모프 범위가 왼쪽 구 껍데기 (" + captures.outlineMorphVertexRange + ")");
@@ -534,6 +551,8 @@ const instancedResult = compare(captures.instancedMorphOne, captures.instancedBa
 check(instancedResult.differentCount === 0, "인스턴스 그리기도 같은 가중치 (" + describe(instancedResult) + ")");
 const queueResult = compare(captures.queueMorph, captures.queueBaked);
 check(queueResult.differentCount === 0, "그리기 줄의 같은 모형 둘이 제 가중치로 그려짐 (묶지 않음, " + describe(queueResult) + ")");
+const lineQueueResult = compare(captures.lineQueueMorph, captures.lineQueueBaked);
+check(lineQueueResult.differentCount === 0, "화면 공간 바깥선을 맡긴 그리기 줄의 같은 모형 둘이 선의 판에도 제 가중치로 그려짐 (묶지 않음, " + describe(lineQueueResult) + ")");
 const queueChangedResult = compare(captures.queueChanged, captures.queueChangedBaked);
 check(queueChangedResult.differentCount === 0, "그 자리에서 고친 가중치가 그림자 캐시와 몸에 걸림 (" + describe(queueChangedResult) + ")");
 const defaultOneResult = compare(captures.defaultOne, captures.baked);

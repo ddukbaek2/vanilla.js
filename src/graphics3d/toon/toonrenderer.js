@@ -2434,6 +2434,20 @@ export function readActiveMorphWeights(mesh, morphWeights) {
 }
 
 //==============================================================================
+// 미리 짓기 요청이 모프 타깃을 넣은 프로그램 칸을 쓰는지. (ToonDrawQueue.readProgramRequests 의 isMorphed, 없으면 몸 기능 비트의 모프 비트)
+//==============================================================================
+/**
+ * @param { object } request - { featureMask, isMorphed } (isMorphed 는 없을 수 있다)
+ * @returns { boolean } 모프 칸이면 참.
+ */
+function isMorphedProgramRequest(request) {
+	if (request.isMorphed !== undefined) {
+		return request.isMorphed === true;
+	}
+	return request.featureMask >= 0 && (request.featureMask & TOON_FEATURE_MORPH) !== 0;
+}
+
+//==============================================================================
 // 수 배열인지. (틴트 같은 칸, 값의 내용까지 견줄 것)
 //==============================================================================
 /**
@@ -2785,6 +2799,7 @@ export class ToonRenderer {
 	 * @param { ToonInstanceLayout | null } [instanceLayout] - 인스턴스 꼴. (기본 null)
 	 * @param { boolean } [isAmbientOcclusion] - 모서리 어둠을 켠 프레임의 몸 프로그램인지. (기본 false, setAmbientOcclusionTexture 로 텍스처를 건 프레임은 이 몸 프로그램을 쓴다)
 	 * @param { string } [colorSpace] - 색 공간. (ColorSpace, 기본은 엔진의 색 공간, 렌더러가 짓는 것과 같은 값을 준다)
+	 * @param { boolean } [isMorphed] - 모프 타깃(TOON_MORPH_GLSL)을 넣은 프로그램인지. (기본 false, 모프 가중치를 쓰는 그리기는 이 프로그램으로 그린다)
 	 * @returns { Array<object> } { vertexShader, fragmentShader, attributeLocationTable } 의 배열. (몸, 바깥선, 그림자 깊이)
 	 * @example <caption>로딩 동안 기본과 머티리얼의 프로그램을 뒤에서 링크해 두기</caption>
 	 * import { ToonRenderer, ToonMaterial, ShaderWarmer } from "./vanilla.js";
@@ -2794,9 +2809,18 @@ export class ToonRenderer {
 	 * shaderWarmer.update();
 	 * const renderer = new ToonRenderer(webGL2RenderingContext);
 	 * renderer.prepareMaterial(material);
+	 * @example <caption>표정(모프 타깃)을 쓰는 캐릭터의 모프 프로그램도 링크해 두기</caption>
+	 * import { ToonRenderer, ShaderWarmer } from "./vanilla.js";
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const sources = ToonRenderer.readProgramSources().concat(ToonRenderer.readProgramSources(null, null, false, undefined, true));
+	 * if (sources.length !== 6 || !sources[3].vertexShader.includes("applyMorphTargets")) {
+	 * 	throw new Error("morph sources are missing");
+	 * }
+	 * const shaderWarmer = new ShaderWarmer(webGL2RenderingContext, sources);
+	 * shaderWarmer.update();
 	 */
-	static readProgramSources(material = null, instanceLayout = null, isAmbientOcclusion = false, colorSpace = readEngineColorSpace()) {
-		const sources = composeToonProgramSources(material, instanceLayout, isAmbientOcclusion, colorSpace);
+	static readProgramSources(material = null, instanceLayout = null, isAmbientOcclusion = false, colorSpace = readEngineColorSpace(), isMorphed = false) {
+		const sources = composeToonProgramSources(material, instanceLayout, isAmbientOcclusion, colorSpace, [], isMorphed);
 		return [
 			{ vertexShader: sources.solidVertexShader, fragmentShader: sources.solidFragmentShader, attributeLocationTable: sources.attributeLocationTable },
 			{ vertexShader: sources.outlineVertexShader, fragmentShader: sources.outlineFragmentShader, attributeLocationTable: sources.attributeLocationTable },
@@ -3035,6 +3059,7 @@ export class ToonRenderer {
 	/**
 	 * @param { ToonMaterial | null } material - 미리 지을 머티리얼. (null 이면 기본 프로그램)
 	 * @param { ToonInstanceLayout | null } [instanceLayout] - 함께 쓸 인스턴스 꼴. (기본 null)
+	 * @param { boolean } [isMorphed] - 모프 타깃을 넣은 프로그램 칸(몸, 바깥선, 그림자 깊이)을 지을지. (기본 false, 모프 가중치를 쓸 모형은 참으로도 한 번 부른다)
 	 * @returns { boolean } 짓지 못하면 false.
 	 * @example <caption>불러오는 동안 머티리얼 프로그램을 미리 짓기</caption>
 	 * import { ToonRenderer } from "./vanilla.js";
@@ -3048,9 +3073,16 @@ export class ToonRenderer {
 	 * if (!isReady) {
 	 * 	renderer.deleteMaterial(material);
 	 * }
+	 * @example <caption>표정(모프 타깃)을 쓰는 캐릭터의 모프 프로그램까지 미리 짓기</caption>
+	 * import { ToonRenderer } from "./vanilla.js";
+	 * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+	 * const isReady = renderer.prepareMaterial(null) && renderer.prepareMaterial(null, null, true);
+	 * if (!isReady) {
+	 * 	throw new Error("morph program is not ready");
+	 * }
 	 */
-	prepareMaterial(material, instanceLayout = null) {
-		return this.readProgramSet(material, instanceLayout) !== null;
+	prepareMaterial(material, instanceLayout = null, isMorphed = false) {
+		return this.readProgramSet(material, instanceLayout, isMorphed === true) !== null;
 	}
 
 	//==============================================================================
@@ -3089,6 +3121,7 @@ export class ToonRenderer {
 	//==============================================================================
 	// 그리기 줄에 담긴 것이 쓸 프로그램 변형을 그리지 않고 미리 짓기. (유니티 ShaderVariantCollection.WarmUp, 언리얼 PSO 캐시 꼴)
 	// - 머티리얼, 인스턴스 꼴, 몸 기능 비트(빛 묶음과 그리기 꼴이 정함), 모서리 어둠 몸, 바깥선, 그림자 깊이를 그리기 줄이 그릴 때와 같은 열쇠로 짓는다.
+	// - 모프 타깃이 있는 모형은 지금 가중치와 상관없이 모프를 넣은 것과 뺀 것을 둘 다 짓는다. (몸, 깊이 먼저 그리기, 바깥선 껍데기, 그림자 깊이, 선의 판에 그려지면 화면 공간 바깥선의 모프 선의 판까지)
 	// - 첫 그리기에서 처음 보는 조합의 프로그램을 짓느라 한 프레임이 끊기는 것을 불러오는 동안으로 옮긴다. 장면을 담은 뒤 첫 프레임 앞에서 한 번 부른다.
 	// - KHR_parallel_shader_compile 이 있으면 컴파일만 맡기고 프레임마다 끝났는지 물어 주 스레드를 막지 않는다. 없으면 이 호출 안에서 짓는다.
 	// - 미리 짓기가 끝나기 전에 그려도 된다. 아직 안 지어진 변형은 그 자리에서 지어 쓴다. (동작은 같다)
@@ -3136,11 +3169,14 @@ export class ToonRenderer {
 		const unitList = [];
 		if (!ShaderProgram.isParallelCompileSupported(webGL2RenderingContext)) {
 			for (const request of programRequests.requests) {
-				const isMorphed = request.featureMask >= 0 && (request.featureMask & TOON_FEATURE_MORPH) !== 0;
+				const isMorphed = isMorphedProgramRequest(request);
 				const programSet = this.readProgramSetVariant(request.material, request.instanceLayout, isAmbientOcclusion, isMorphed);
 				if (programSet !== null && request.featureMask >= 0) {
 					this.readSolidVariant(programSet, request.material, request.instanceLayout, request.featureMask);
 				}
+			}
+			for (const morphLineSource of programRequests.morphLineSourceList) {
+				morphLineSource.prepareMorphProgram();
 			}
 			return new ToonProgramPrewarm(this, unitList);
 		}
@@ -3161,10 +3197,21 @@ export class ToonRenderer {
 			}
 		};
 		for (const request of programRequests.requests) {
-			const isMorphed = request.featureMask >= 0 && (request.featureMask & TOON_FEATURE_MORPH) !== 0;
+			const isMorphed = isMorphedProgramRequest(request);
 			startSet(request.material, request.instanceLayout, false, isMorphed);
 			if (isAmbientOcclusion) {
 				startSet(request.material, request.instanceLayout, true, isMorphed);
+			}
+		}
+		// 화면 공간 바깥선(또는 모서리 어둠의 미리 그리기)의 모프 선의 판. (선의 판 주인마다 하나)
+		for (const morphLineSource of programRequests.morphLineSourceList) {
+			try {
+				if (morphLineSource.startLineMorphProgramBuild()) {
+					unitList.push({ morphLineSource: morphLineSource });
+				}
+			}
+			catch (error) {
+				// 위와 같다.
 			}
 		}
 		for (const request of programRequests.requests) {
@@ -3203,15 +3250,22 @@ export class ToonRenderer {
 	/**
 	 * @param { ToonDrawQueue } queue - 변형을 읽을 그리기 줄.
 	 * @param { object } options - prewarmDrawQueue 의 options.
-	 * @returns { object } { isAmbientOcclusion, requests } (ToonDrawQueue.readProgramRequests 와 같은 꼴)
+	 * @returns { object } { isAmbientOcclusion, requests, morphLineSourceList } (requests 는 ToonDrawQueue.readProgramRequests 와 같은 꼴, morphLineSourceList 는 모프 선의 판을 지을 ToonScreenOutline 의 배열)
 	 * @private
 	 */
 	expandPrewarmRequests(queue, options) {
 		const programRequests = queue.readProgramRequests(this);
 		let isAmbientOcclusion = programRequests.isAmbientOcclusion;
 		const requests = programRequests.requests;
+		const morphLineSourceList = [];
+		const addMorphLineSource = (morphLineSource) => {
+			if (morphLineSource !== undefined && morphLineSource !== null && !morphLineSourceList.includes(morphLineSource)) {
+				morphLineSourceList.push(morphLineSource);
+			}
+		};
+		addMorphLineSource(programRequests.morphLineSource);
 		const keySet = new System.Set();
-		const requestKey = (request) => `${request.material !== null ? request.material.getId() : 0}/${request.instanceLayout !== null ? request.instanceLayout.getId() : 0}/${request.featureMask}`;
+		const requestKey = (request) => `${request.material !== null ? request.material.getId() : 0}/${request.instanceLayout !== null ? request.instanceLayout.getId() : 0}/${request.featureMask}/${isMorphedProgramRequest(request) ? 1 : 0}`;
 		for (const request of requests) {
 			keySet.add(requestKey(request));
 		}
@@ -3219,6 +3273,7 @@ export class ToonRenderer {
 			for (const otherQueue of options.queueList) {
 				const otherRequests = otherQueue.readProgramRequests(this);
 				isAmbientOcclusion = isAmbientOcclusion || otherRequests.isAmbientOcclusion;
+				addMorphLineSource(otherRequests.morphLineSource);
 				for (const request of otherRequests.requests) {
 					const key = requestKey(request);
 					if (!keySet.has(key)) {
@@ -3262,7 +3317,7 @@ export class ToonRenderer {
 				featureMaskList.push(request.featureMask | addedMask);
 			}
 			for (const featureMask of featureMaskList) {
-				const expanded = { material: request.material, instanceLayout: request.instanceLayout, featureMask: featureMask, isBodyDrawn: request.isBodyDrawn };
+				const expanded = { material: request.material, instanceLayout: request.instanceLayout, featureMask: featureMask, isBodyDrawn: request.isBodyDrawn, isMorphed: isMorphedProgramRequest(request) };
 				const key = requestKey(expanded);
 				if (!keySet.has(key)) {
 					keySet.add(key);
@@ -3270,7 +3325,7 @@ export class ToonRenderer {
 				}
 			}
 		}
-		return { isAmbientOcclusion: isAmbientOcclusion, requests: requests };
+		return { isAmbientOcclusion: isAmbientOcclusion, requests: requests, morphLineSourceList: morphLineSourceList };
 	}
 
 	//==============================================================================
@@ -3297,6 +3352,18 @@ export class ToonRenderer {
 		let finishBudget = PREWARM_FINISH_PER_STEP;
 		for (let index = 0; index < unitList.length;) {
 			const unit = unitList[index];
+			if (unit.morphLineSource !== undefined) {
+				// 모프 선의 판. (컴파일이 끝났으면 끝내 쓸 프로그램으로 둔다, 그릴 때 이미 끝냈으면 할 것이 없다)
+				if (finishBudget > 0 && unit.morphLineSource.isLineMorphProgramBuildComplete()) {
+					unit.morphLineSource.finishLineMorphProgramBuild();
+					finishBudget -= 1;
+					unitList.splice(index, 1);
+				}
+				else {
+					index += 1;
+				}
+				continue;
+			}
 			const key = this.readProgramKey(unit.material, unit.instanceLayout, unit.isAmbientOcclusion, unit.featureMask, unit.isMorphed);
 			const pending = this.#pendingBuilds.get(key);
 			let isDone = false;

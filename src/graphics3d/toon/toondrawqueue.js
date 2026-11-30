@@ -729,11 +729,14 @@ export class ToonDrawQueue {
 
 	//==============================================================================
 	// 담은 것이 그릴 때 쓸 프로그램 변형 읽기. (렌더러의 prewarmDrawQueue 가 부른다, 그리지 않는다)
-	// - 같은 변형은 한 번만 담는다. (머티리얼, 인스턴스 꼴, 몸 기능 비트가 같은 것)
+	// - 같은 변형은 한 번만 담는다. (머티리얼, 인스턴스 꼴, 몸 기능 비트, 모프가 같은 것)
+	// - 모프 타깃이 있는 모형은 지금 가중치와 상관없이 모프를 넣은 변형과 뺀 변형을 둘 다 담는다. (가중치가 장면 중간에 0 에서 바뀌거나 0 으로 돌아가도 프로그램을 짓지 않게, readActiveMorphWeights)
+	//   몸을 그리지 않는 것(바깥선 껍데기나 그림자만)도 모프를 넣은 프로그램 칸(몸, 바깥선, 그림자 깊이)을 짓게 isMorphed 로 가른다.
+	// - 선의 판(화면 공간 바깥선이나 모서리 어둠의 미리 그리기)에 그려질 불투명한 모형에 모프 타깃이 있으면 그 선의 판 주인을 morphLineSource 로 준다. (모프 선의 판 프로그램을 미리 짓는다)
 	//==============================================================================
 	/**
 	 * @param { object } renderer - ToonRenderer.
-	 * @returns { object } { isAmbientOcclusion, requests } (requests 는 { material, instanceLayout, featureMask, isBodyDrawn } 의 배열, isAmbientOcclusion 은 이 줄이 모서리 어둠을 켠 것)
+	 * @returns { object } { isAmbientOcclusion, requests, morphLineSource } (requests 는 { material, instanceLayout, featureMask, isBodyDrawn, isMorphed } 의 배열, isAmbientOcclusion 은 이 줄이 모서리 어둠을 켠 것, morphLineSource 는 모프 선의 판을 지을 ToonScreenOutline 이나 null)
 	 * @private
 	 */
 	readProgramRequests(renderer) {
@@ -743,6 +746,7 @@ export class ToonDrawQueue {
 			const requests = [];
 			const keySet = new System.Set();
 			const itemList = this.#itemList;
+			let morphLineSource = null;
 			for (let index = 0; index < this.#itemCount; ++index) {
 				const item = itemList[index];
 				const state = item.state;
@@ -750,16 +754,28 @@ export class ToonDrawQueue {
 				const instanceLayout = item.instanceBuffer !== null ? item.instanceBuffer.layout : null;
 				const lightSet = state[DRAW_STATE_LIGHT_SET] !== null ? state[DRAW_STATE_LIGHT_SET] : renderer.getLightSet();
 				const isBodyDrawn = state[DRAW_STATE_IS_BODY_DRAWN];
-				const featureMask = isBodyDrawn ? renderer.readFeatureMask(state, lightSet, readActiveMorphWeights(item.mesh, state[DRAW_STATE_MORPH_WEIGHTS]) !== null) : -1;
-				const key = `${material !== null ? material.getId() : 0}/${instanceLayout !== null ? instanceLayout.getId() : 0}/${featureMask}`;
-				if (keySet.has(key)) {
-					continue;
+				const mesh = item.mesh;
+				const hasMorphTargets = mesh.morph !== undefined && mesh.morph !== null; // 모프 타깃 텍스처가 없으면 가중치와 상관없이 모프 없이 그린다. (readActiveMorphWeights)
+				for (let morphState = 0; morphState < 2; ++morphState) {
+					const isMorphed = morphState === 1;
+					if (isMorphed && !hasMorphTargets) {
+						continue;
+					}
+					const featureMask = isBodyDrawn ? renderer.readFeatureMask(state, lightSet, isMorphed) : -1;
+					const key = `${material !== null ? material.getId() : 0}/${instanceLayout !== null ? instanceLayout.getId() : 0}/${featureMask}/${isMorphed ? 1 : 0}`;
+					if (keySet.has(key)) {
+						continue;
+					}
+					keySet.add(key);
+					requests.push({ material: material, instanceLayout: instanceLayout, featureMask: featureMask, isBodyDrawn: isBodyDrawn, isMorphed: isMorphed });
 				}
-				keySet.add(key);
-				requests.push({ material: material, instanceLayout: instanceLayout, featureMask: featureMask, isBodyDrawn: isBodyDrawn });
+				// 선의 판 주인은 모프 모형을 만났을 때만 읽는다. (모서리 어둠의 미리 그리기는 처음 읽을 때 지어지니 모프 없는 장면은 예전 그대로)
+				if (hasMorphTargets && morphLineSource === null && !item.isTransparent && !item.isAfterPostProcess) {
+					morphLineSource = this.readLineSource();
+				}
 			}
 			const postProcess = this.#postProcess;
-			return { isAmbientOcclusion: postProcess !== null && postProcess.isAmbientOcclusionEnabled(), requests: requests };
+			return { isAmbientOcclusion: postProcess !== null && postProcess.isAmbientOcclusionEnabled(), requests: requests, morphLineSource: morphLineSource };
 		}
 		finally {
 			renderer.endTrustedOptions();
@@ -1634,7 +1650,8 @@ export class ToonDrawQueue {
 					screenOutline.drawMeshInstanced(item.mesh, item.instances, lineId, item.options);
 					continue;
 				}
-				if (item.state[DRAW_STATE_JOINT_MATRICES] !== null) {
+				// 뼈대와 모프 가중치를 준 것은 하나씩 그린다. (몸의 자동 인스턴싱과 같은 가름, isSameBatchState, 묶으면 첫 모형의 뼈대나 가중치로 모두 그린다)
+				if (item.state[DRAW_STATE_JOINT_MATRICES] !== null || item.state[DRAW_STATE_MORPH_WEIGHTS] !== null) {
 					this.flushLineGroups(screenOutline);
 					screenOutline.drawMesh(item.mesh, item.modelMatrix, lineId, item.options);
 					continue;
