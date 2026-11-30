@@ -11,6 +11,7 @@
 // - isCameraMoving 을 주면 카메라가 프레임마다 방을 돈다. (프레임 블록 값이 패스마다 바뀌는 꼴, toondrawbench.mjs 와 toonscenepage.html 의 roommove)
 // - options.pointLightCount 를 주면 ROOM_POINT_LIGHTS 의 앞에서부터 그만큼 점광을 켠다. (반지름 2.4 ~ 4.5 의 점광과 스포트라이트가 방 곳곳에, 바닥에는 다 닿고 모형마다는 몇만 닿는다, 기본 0)
 //   options.hasLocalShadows 가 참이면 점광 0 과 스포트라이트 6 이 그림자를 드리운다. (ShadowAtlas, 프레임마다 drawLocalShadows)
+//   options.groundTileCount 를 주면 땅을 한 변에 그만큼의 판으로 나눠 판마다 따로 그린다. (물체별 빛 목록이 땅에서도 빛을 거르는 꼴, 기본 1 이면 땅 하나)
 //==============================================================================
 const System = globalThis;
 
@@ -39,7 +40,7 @@ export const ROOM_POINT_LIGHTS = [
  * @param { number } height - 캔버스 높이.
  * @param { string } path - "fresh" 나 "item".
  * @param { boolean } [isCameraMoving] - 참이면 카메라가 프레임마다 방을 돈다. (기본 거짓)
- * @param { object } [options] - { pointLightCount (ROOM_POINT_LIGHTS 의 앞에서부터 켤 수, 기본 0), hasLocalShadows (점광 0 과 6 이 그림자를 드리울지, 기본 거짓) }
+ * @param { object } [options] - { pointLightCount (ROOM_POINT_LIGHTS 의 앞에서부터 켤 수, 기본 0), hasLocalShadows (점광 0 과 6 이 그림자를 드리울지, 기본 거짓), groundTileCount (땅을 한 변에 나눌 판 수, 기본 1) }
  * @returns { object } { renderer, queue, drawFrame(frame), path }
  */
 export function createRoomScene(vanilla, webGL2RenderingContext, width, height, path, isCameraMoving = false, options = {}) {
@@ -49,6 +50,21 @@ export function createRoomScene(vanilla, webGL2RenderingContext, width, height, 
 	const groundBuilder = new MeshBuilder();
 	groundBuilder.addPart(createBoxGeometry(20, 0.2, 20), Matrix4.createTranslation(0, -0.1, 0), "#7a8090", { hasOutline: false });
 	const groundMesh = renderer.createMesh(groundBuilder.readArrays());
+	// 나눈 땅. (판 하나의 모형을 자리마다 옮겨 그린다, 그리기 줄이 자동 인스턴싱으로 한데 묶지 않게 판마다 uvTransform 을 달리 둔다, 텍스처가 없어 화면에는 안 보인다)
+	const groundTileCount = System.Math.max(1, System.Math.floor(options.groundTileCount ?? 1));
+	const groundTileList = [];
+	if (groundTileCount > 1) {
+		const tileSize = 20 / groundTileCount;
+		const tileBuilder = new MeshBuilder();
+		tileBuilder.addPart(createBoxGeometry(tileSize, 0.2, tileSize), Matrix4.createTranslation(0, -0.1, 0), "#7a8090", { hasOutline: false });
+		const tileMesh = renderer.createMesh(tileBuilder.readArrays());
+		for (let row = 0; row < groundTileCount; ++row) {
+			for (let column = 0; column < groundTileCount; ++column) {
+				const tileMatrix = Matrix4.createTranslation(-10 + (column + 0.5) * tileSize, 0, -10 + (row + 0.5) * tileSize);
+				groundTileList.push({ mesh: tileMesh, matrix: tileMatrix, options: { lineId: 1, hasScreenOutline: false, hasCreaseLine: false, uvTransform: [row * groundTileCount + column, 0, 1, 1] } });
+			}
+		}
+	}
 
 	// 모형 여섯 종. (부품 여섯, 부품마다 몸과 바깥선 껍데기의 번호 범위)
 	const kindList = [];
@@ -202,7 +218,14 @@ export function createRoomScene(vanilla, webGL2RenderingContext, width, height, 
 			queue.clear();
 			if (drawPath === "item") {
 				pulsePart.drawItem.setOption("emissiveIntensity", pulsePart.look.emissiveIntensity);
-				queue.addItem(groundItem);
+				if (groundTileList.length > 0) {
+					for (const tile of groundTileList) {
+						queue.addMesh(tile.mesh, tile.matrix, tile.options);
+					}
+				}
+				else {
+					queue.addItem(groundItem);
+				}
 				for (const model of modelList) {
 					if (model.isRotating) {
 						model.matrix.copyFrom(readModelMatrix(model, frame));
@@ -216,7 +239,14 @@ export function createRoomScene(vanilla, webGL2RenderingContext, width, height, 
 				}
 			}
 			else {
-				queue.addMesh(groundMesh, Matrix4.createIdentity(), { lineId: 1, hasScreenOutline: false, hasCreaseLine: false });
+				if (groundTileList.length > 0) {
+					for (const tile of groundTileList) {
+						queue.addMesh(tile.mesh, tile.matrix, tile.options);
+					}
+				}
+				else {
+					queue.addMesh(groundMesh, Matrix4.createIdentity(), { lineId: 1, hasScreenOutline: false, hasCreaseLine: false });
+				}
 				for (const model of modelList) {
 					const modelMatrix = readModelMatrix(model, frame);
 					const mesh = kindList[model.kind].mesh;

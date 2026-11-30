@@ -3,6 +3,7 @@
 // - 두 엔진 사본을 견준다. a: 견줄 저장소(고치기 전 사본), b: 이 저장소. 장면은 이 저장소의 것을 두 엔진에 같이 쓴다.
 //   lobby: 애버런트 로비 꼴(toonlobbyscene.mjs), lobbymove: 같은 로비를 카메라가 돌며(프레임 블록 값이 패스마다 바뀜), roommove: 판의 방(fresh)을 카메라가 돌며, miner: 광부 mid 꼴(toonminerscene.mjs, 인스턴스 버퍼, 청크 6),
 //   room: 애버런트 판의 방 꼴(toonroomscene.mjs, 부품마다 꼴을 프레임마다 새로 지음), roomitem: 같은 방을 남겨 두는 항목(ToonDrawItem)으로. (엔진에 없으면 room 과 같다)
+//   roomlights: roomitem 에 점광 여덟(ROOM_POINT_LIGHTS)을 켜고 땅을 10 x 10 판으로 나눈 것. (물체별 빛 목록의 CPU 몫)
 // - 찍는 것:
 //   1. 센 값(부하와 상관없음): 프레임당 GL 호출 수(전부, 유니폼, 프로그램 바꿈, 텍스처 묶기, 버텍스 어레이 묶기, 버퍼 올림, 유니폼 버퍼 묶기, 드로 콜).
 //   2. 화면: 프레임 30, 90, 150 의 readPixels 해시가 a 와 b 에서 같은지.
@@ -140,9 +141,10 @@ async function runScene(version, sceneName, mode) {
 			const { createLobbyScene } = await import("/b/tests/graphics3d/toonlobbyscene.mjs");
 			scene = createLobbyScene(vanilla, gl, width, height, mode === "read" ? readCounter : null, sceneName === "lobbymove");
 		}
-		else if (sceneName === "room" || sceneName === "roomitem" || sceneName === "roommove") {
+		else if (sceneName === "room" || sceneName === "roomitem" || sceneName === "roommove" || sceneName === "roomlights") {
 			const { createRoomScene } = await import("/b/tests/graphics3d/toonroomscene.mjs");
-			scene = createRoomScene(vanilla, gl, width, height, sceneName === "roomitem" ? "item" : "fresh", sceneName === "roommove");
+			const roomOptions = sceneName === "roomlights" ? { pointLightCount: 8, groundTileCount: 10 } : {};
+			scene = createRoomScene(vanilla, gl, width, height, sceneName === "roomitem" || sceneName === "roomlights" ? "item" : "fresh", sceneName === "roommove", roomOptions);
 		}
 		else {
 			const { createMinerScene } = await import("/b/tests/graphics3d/toonminerscene.mjs");

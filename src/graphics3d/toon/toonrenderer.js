@@ -542,6 +542,7 @@ uniform vec3 pointLightColors[8];
 uniform vec3 pointLightShapes[8];
 uniform vec4 pointLightSpots[8];
 uniform vec2 pointLightCones[8];
+uniform int pointLightCulledMask;
 uniform sampler2DShadow localShadowTexture;
 uniform vec4 lightColorUsage;
 uniform vec3 lightColorUsageExtra;
@@ -1023,9 +1024,18 @@ ToonLighting readLighting(ToonSurface surface) {
 	vec3 toFill = -normalize(fillDirection);
 	float fillCosine = dot(normal, toFill);
 	irradiance += readLightColor(readLimitedDirectionalColor(fillColor), lightColorUsage.x) * directOcclusion * readShadeLevelWithRange(readShadeRamp(readToonCoordinate(fillCosine, surface.shadeOffset)), fillCosine, shadeLevelRange);
+	// 물체별 빛 목록. (렌더러가 이 그리기의 경계에 반지름이 닿지 않는 점광의 비트를 pointLightCulledMask 에 켜 넘긴다, 그 빛은 어느 화소에서도 아래의 반지름 밖 건너뛰기에 걸려 기여가 0 이라 통째로 건너뛴다)
+	// - 비트는 그리기마다 같아 모든 화소가 같은 갈래를 돈다. (도함수가 그대로 정해진다, 값을 올리지 않은 프로그램은 0 이라 모든 빛을 돈다)
+	int pointLightActiveMask = ~pointLightCulledMask & ((1 << pointLightCount) - 1);
 	for (int index = 0; index < 8; ++index) {
 		if (index >= pointLightCount) {
 			break;
+		}
+		if ((pointLightActiveMask >> index) == 0) {
+			break;
+		}
+		if (((pointLightActiveMask >> index) & 1) == 0) {
+			continue;
 		}
 		vec3 toLight = pointLightPositions[index].xyz - surface.worldPosition;
 		float lightDistance = length(toLight);
@@ -1701,6 +1711,41 @@ function readMaximumScale(elements) {
 	return System.Math.max(scaleX, scaleY, scaleZ);
 }
 
+//==============================================================================
+// 켜진 비트 수.
+//==============================================================================
+/**
+ * @param { number } value - 0 이상의 정수. (32 비트 안)
+ * @returns { number } 켜진 비트 수.
+ */
+function readBitCount(value) {
+	let count = 0;
+	for (let rest = value; rest !== 0; rest &= rest - 1) {
+		count += 1;
+	}
+	return count;
+}
+
+//==============================================================================
+// 모형 좌표의 경계 구를 아핀 행렬로 옮겨 쓰기. (가운데는 행렬로, 반지름은 가장 큰 크기를 곱한다, isVisible 과 같은 셈)
+//==============================================================================
+/**
+ * @param { Array<number> } sphere - 쓸 칸. ([x, y, z, 반지름])
+ * @param { Array<number> } center - 모형 좌표의 가운데.
+ * @param { number } radius - 모형 좌표의 반지름.
+ * @param { ArrayLike<number> } elements - 행렬의 수를 담은 배열. (열 우선 16 개, 맨 아래 줄은 읽지 않는다)
+ * @param { number } offset - elements 안의 행렬 자리.
+ */
+function writeTransformedSphere(sphere, center, radius, elements, offset) {
+	sphere[0] = elements[offset] * center[0] + elements[offset + 4] * center[1] + elements[offset + 8] * center[2] + elements[offset + 12];
+	sphere[1] = elements[offset + 1] * center[0] + elements[offset + 5] * center[1] + elements[offset + 9] * center[2] + elements[offset + 13];
+	sphere[2] = elements[offset + 2] * center[0] + elements[offset + 6] * center[1] + elements[offset + 10] * center[2] + elements[offset + 14];
+	const scaleX = readHypot(elements[offset], elements[offset + 1], elements[offset + 2]);
+	const scaleY = readHypot(elements[offset + 4], elements[offset + 5], elements[offset + 6]);
+	const scaleZ = readHypot(elements[offset + 8], elements[offset + 9], elements[offset + 10]);
+	sphere[3] = radius * System.Math.max(scaleX, scaleY, scaleZ);
+}
+
 
 //==============================================================================
 // 인스턴스 버퍼 전체의 경계. (꼴에 행렬이 있을 때만, 자리들의 상자 가운데와 가장 먼 자리까지의 거리, 가장 큰 크기)
@@ -1980,6 +2025,13 @@ const FACE_RIGHT = System.Object.freeze([1, 0, 0]); // 얼굴 그림자 맵의 �
 const HAIR_HIGHLIGHT_SECONDARY_COLOR = System.Object.freeze([1, 0.9, 0.8]); // 머리카락 둘째 겹 하이라이트 색 기본값. (sRGB)
 const IDENTITY_ELEMENTS = new Matrix4().getElements(); // 인스턴스 버퍼 그리기의 모형 행렬. (단위 행렬, 고치지 않는다, 그리기마다 짓지 않게)
 const INSTANCE_BUFFER_SPHERE = [0, 0, 0, 0]; // 인스턴스 버퍼 거르기의 경계 구 칸. (다시 쓴다)
+const DRAW_BOUNDS_UNKNOWN = 0; // drawWithCount 가 물체별 빛 목록에 쓸 경계: 모름. (모든 점광을 돈다)
+const DRAW_BOUNDS_MODEL = 1; // 모형의 경계 구를 모형 행렬로 옮긴 것.
+const DRAW_BOUNDS_INSTANCE_DATA = 2; // 인스턴스 올리기 칸(#instanceData)의 앞 instanceCount 개 행렬마다 모형의 경계 구. (drawMeshInstanced, drawMeshBatch)
+const DRAW_BOUNDS_INSTANCE_BUFFER = 3; // 영구 인스턴스 버퍼 전체의 경계 구. (writeInstanceBufferSphere, 꼴에 행렬이 없으면 모름)
+const POINT_LIGHT_CULL_SCALE = 1.001; // 물체별 빛 목록이 빛을 거를 때 반지름과 경계 구 반지름의 합에 곱할 여유. (float32 로 셈한 화소 자리의 오차를 덮는다)
+const POINT_LIGHT_CULL_MARGIN = 0.001; // 더할 여유. (월드 단위)
+const DRAW_LIGHT_SPHERE = [0, 0, 0, 0]; // 물체별 빛 목록의 경계 구 칸. (다시 쓴다)
 export const EMPTY_OPTIONS = System.Object.freeze({}); // 꼴을 주지 않은 그리기의 꼴. (그리기마다 새 빈 객체를 짓지 않아 렌더러가 기억한 푼 칸을 같이 쓴다)
 
 
@@ -2596,6 +2648,11 @@ export class ToonRenderer {
 	/** @private @type { ToonLightSet | null } */ #featureLightSet = null; // 기능 비트를 셈한 빛 묶음과 판 번호와 비트. (readFeatureMask)
 	/** @private @type { number } */ #featureLightVersion = -1;
 	/** @private @type { number } */ #featureLightMask = 0;
+	/** @private @type { ToonLightSet | null } */ #cullLightSet = null; // 물체별 빛 목록에 쓸 점광 자리를 담은 빛 묶음과 판 번호. (readPointLightCulledMask)
+	/** @private @type { number } */ #cullLightVersion = -1;
+	/** @private @type { number } */ #cullLightBits = 0; // 반지름이 있어 거를 수 있는 점광의 비트.
+	/** @private @type { Float64Array } */ #cullLightValues = new System.Float64Array(TOON_MAXIMUM_POINT_LIGHTS * 4); // 점광마다 [x, y, z, 반지름]. (반지름이 있는 빛만 채운다)
+	/** @private @type { number } */ #drawBoundsKind = DRAW_BOUNDS_UNKNOWN; // 다음 drawWithCount 가 물체별 빛 목록에 쓸 경계. (DRAW_BOUNDS_*, 부르는 쪽이 정하고 drawWithCount 가 읽자마자 모름으로 되돌린다)
 	/** @private @type { object | null } */ #shadowInput; // 받을 그림자. ({ depthTexture, lightViewProjectionMatrix, resolution, strength })
 	/** @private @type { object | null } */ #ambientOcclusionInput; // 모서리 어둠. ({ texture, origin [x, y] 이번 프레임 뷰포트의 왼쪽 아래, directLightingStrength 직접 빛에 미치는 몫 }, null 이면 기본 몸 프로그램)
 	/** @private @type { boolean } */ #isShadowPass; // 그림자 깊이 패스 중인지.
@@ -2692,7 +2749,7 @@ export class ToonRenderer {
 		this.#frameSerial = 1;
 		this.#savedState = null;
 		this.#instanceData = new System.Float32Array(TOON_INSTANCE_FLOAT_COUNT * 64);
-		this.#frameStatistics = { drawCallCount: 0, drawnObjectCount: 0, culledObjectCount: 0 };
+		this.#frameStatistics = { drawCallCount: 0, drawnObjectCount: 0, culledObjectCount: 0, culledPointLightCount: 0 };
 		this.#screenRect = null;
 		this.#isScissorApplied = false;
 		this.#pointPositionValues = new System.Float32Array(TOON_MAXIMUM_POINT_LIGHTS * 4);
@@ -4405,7 +4462,7 @@ export class ToonRenderer {
 		this.#isFrameMirrored = frameCamera.isMirrored;
 		this.#viewRotationElements.set(readViewRotation(elements, frameCamera.forward));
 		this.#cameraRoll = readCameraRoll(this.#viewRotationElements, frameCamera.isMirrored);
-		this.#frameStatistics = { drawCallCount: 0, drawnObjectCount: 0, culledObjectCount: 0 };
+		this.#frameStatistics = { drawCallCount: 0, drawnObjectCount: 0, culledObjectCount: 0, culledPointLightCount: 0 };
 		this.#isShadowPass = false;
 		this.#frameSerial += 1;
 		this.#frameNumber += 1;
@@ -4777,6 +4834,7 @@ export class ToonRenderer {
 			return;
 		}
 		this.#frameStatistics.drawnObjectCount += 1;
+		this.#drawBoundsKind = DRAW_BOUNDS_MODEL;
 		this.drawWithCount(mesh, modelElements, 0, options, null);
 	}
 
@@ -4855,6 +4913,7 @@ export class ToonRenderer {
 		webGL2RenderingContext.bufferData(webGL2RenderingContext.ARRAY_BUFFER, instanceData.subarray(0, instanceCount * TOON_INSTANCE_FLOAT_COUNT), webGL2RenderingContext.DYNAMIC_DRAW);
 		// 감기는 첫 인스턴스의 행렬로 가린다. (options.isMirrored 를 주면 그것)
 		const mirrorElements = instanceData.subarray(0, 16);
+		this.#drawBoundsKind = DRAW_BOUNDS_INSTANCE_DATA;
 		this.drawWithCount(mesh, mirrorElements, instanceCount, options, null);
 	}
 
@@ -4898,6 +4957,7 @@ export class ToonRenderer {
 			return;
 		}
 		this.#frameStatistics.drawnObjectCount += count;
+		this.#drawBoundsKind = DRAW_BOUNDS_INSTANCE_BUFFER;
 		this.drawWithCount(mesh, IDENTITY_ELEMENTS, count, options, instanceBuffer);
 	}
 
@@ -4930,6 +4990,7 @@ export class ToonRenderer {
 			return;
 		}
 		this.#frameStatistics.drawnObjectCount += 1;
+		this.#drawBoundsKind = DRAW_BOUNDS_MODEL;
 		this.drawWithCount(mesh, modelMatrix.getElements(), 0, options, null, DRAW_PART_BODY);
 	}
 
@@ -5046,6 +5107,7 @@ export class ToonRenderer {
 		for (let index = 0; index < 16; ++index) {
 			batchElements[index] = instanceData[index];
 		}
+		this.#drawBoundsKind = DRAW_BOUNDS_INSTANCE_DATA;
 		this.drawWithCount(mesh, batchElements, count, options, null, parts, vertexArrays);
 	}
 
@@ -5360,6 +5422,109 @@ export class ToonRenderer {
 		webGL2RenderingContext.uniform3fv(shaderProgram.getUniformLocation("pointLightShapes"), shapeValues);
 		webGL2RenderingContext.uniform4fv(shaderProgram.getUniformLocation("pointLightSpots"), spotValues);
 		webGL2RenderingContext.uniform2fv(shaderProgram.getUniformLocation("pointLightCones"), coneValues);
+	}
+
+	//==============================================================================
+	// 물체별 빛 목록. (이 그리기의 경계에 반지름이 닿지 않는 점광의 비트, 몸 셰이더가 그 빛을 통째로 건너뛴다)
+	// - 정석: 유니티 URP 포워드가 물체(렌더러)의 경계마다 닿는 추가 빛의 번호 목록(unity_LightData, unity_LightIndices)을 넘기고 셰이더가 그 빛만 도는 것,
+	//   언리얼 포워드 셰이딩이 빛을 미리 걸러 닿는 빛만 셈하는 것과 같다. 여기서는 점광 여덟을 비트 하나로 넘긴다.
+	// - 화면은 그대로다. 반지름이 있는 빛(range > 0)만 거르고, 경계 구의 모든 자리가 반지름 밖일 때만 거른다(여유 POINT_LIGHT_CULL_SCALE, POINT_LIGHT_CULL_MARGIN).
+	//   그 빛은 셰이더의 반지름 밖 건너뛰기(거리 >= 반지름)에 모든 화소가 걸려 기여가 0 이던 빛이다.
+	// - 경계는 화면 거르기(isVisible, isSphereInFrustum)와 같은 것을 쓴다. 경계를 모르면(그림 꼴에 행렬이 없는 인스턴스 버퍼, 정점 조각으로 자리를 옮기는 머티리얼, isCulled 가 false) 거르지 않는다.
+	//==============================================================================
+	/**
+	 * @param { ToonLightSet } lightSet - 이 그리기의 빛 묶음.
+	 * @param { number } drawBoundsKind - 경계의 갈래. (DRAW_BOUNDS_*)
+	 * @param { object } mesh - createMesh 의 결과.
+	 * @param { ArrayLike<number> } modelElements - 모형 행렬의 수 16.
+	 * @param { number } instanceCount - 인스턴스 수.
+	 * @param { object | null } instanceBuffer - createInstanceBuffer 의 결과.
+	 * @param { Array<any> } state - readDrawEntry 의 푼 칸.
+	 * @returns { number } 거른 점광의 비트. (비트 i 가 켜지면 i 번 점광을 건너뛴다, 0 이면 모두 돈다)
+	 * @private
+	 */
+	readPointLightCulledMask(lightSet, drawBoundsKind, mesh, modelElements, instanceCount, instanceBuffer, state) {
+		if (drawBoundsKind === DRAW_BOUNDS_UNKNOWN || !state[DRAW_STATE_IS_CULLED]) {
+			return 0;
+		}
+		if (this.#cullLightSet !== lightSet || this.#cullLightVersion !== lightSet.getVersion()) {
+			const pointLights = lightSet.getPointLights();
+			const pointLightCount = lightSet.getPointLightCount();
+			const values = this.#cullLightValues;
+			let bits = 0;
+			for (let lightIndex = 0; lightIndex < pointLightCount; ++lightIndex) {
+				const pointLight = pointLights[lightIndex];
+				if (pointLight.range > 0) {
+					bits |= 1 << lightIndex;
+					values[lightIndex * 4] = pointLight.position[0];
+					values[lightIndex * 4 + 1] = pointLight.position[1];
+					values[lightIndex * 4 + 2] = pointLight.position[2];
+					values[lightIndex * 4 + 3] = pointLight.range;
+				}
+			}
+			this.#cullLightSet = lightSet;
+			this.#cullLightVersion = lightSet.getVersion();
+			this.#cullLightBits = bits;
+		}
+		const cullableBits = this.#cullLightBits;
+		if (cullableBits === 0) {
+			return 0;
+		}
+		const material = state[DRAW_STATE_MATERIAL];
+		if (material !== null && material.getVertexChunk() !== "") {
+			return 0;
+		}
+		const sphere = DRAW_LIGHT_SPHERE;
+		if (drawBoundsKind === DRAW_BOUNDS_INSTANCE_BUFFER) {
+			if (instanceBuffer === null || !writeInstanceBufferSphere(sphere, mesh, instanceBuffer)) {
+				return 0;
+			}
+			return this.readSphereCulledMask(sphere, cullableBits, cullableBits);
+		}
+		const center = mesh.boundingCenter;
+		const boundingRadius = mesh.boundingRadius;
+		if (drawBoundsKind === DRAW_BOUNDS_MODEL) {
+			writeTransformedSphere(sphere, center, boundingRadius, modelElements, 0);
+			return this.readSphereCulledMask(sphere, cullableBits, cullableBits);
+		}
+		// 인스턴스마다 경계 구를 따로 견준다. (모든 인스턴스에서 반지름 밖인 빛만 남긴다, 합친 구 하나보다 덜 놓친다)
+		const instanceData = this.#instanceData;
+		let culledMask = cullableBits;
+		for (let index = 0; index < instanceCount && culledMask !== 0; ++index) {
+			writeTransformedSphere(sphere, center, boundingRadius, instanceData, index * TOON_INSTANCE_FLOAT_COUNT);
+			culledMask = this.readSphereCulledMask(sphere, cullableBits, culledMask);
+		}
+		return culledMask;
+	}
+
+	//==============================================================================
+	// 경계 구 하나에 반지름이 닿지 않는 점광의 비트. (candidateMask 가운데에서만 본다)
+	//==============================================================================
+	/**
+	 * @param { Array<number> } sphere - [x, y, z, 반지름].
+	 * @param { number } cullableBits - 반지름이 있는 점광의 비트.
+	 * @param { number } candidateMask - 아직 걸러질 수 있는 비트.
+	 * @returns { number } candidateMask 가운데 이 구에 닿지 않는 비트.
+	 * @private
+	 */
+	readSphereCulledMask(sphere, cullableBits, candidateMask) {
+		const values = this.#cullLightValues;
+		let culledMask = 0;
+		for (let lightIndex = 0; lightIndex < TOON_MAXIMUM_POINT_LIGHTS; ++lightIndex) {
+			const bit = 1 << lightIndex;
+			if ((candidateMask & bit) === 0 || (cullableBits & bit) === 0) {
+				continue;
+			}
+			const offset = lightIndex * 4;
+			const reach = (values[offset + 3] + sphere[3]) * POINT_LIGHT_CULL_SCALE + POINT_LIGHT_CULL_MARGIN;
+			const deltaX = values[offset] - sphere[0];
+			const deltaY = values[offset + 1] - sphere[1];
+			const deltaZ = values[offset + 2] - sphere[2];
+			if (deltaX * deltaX + deltaY * deltaY + deltaZ * deltaZ >= reach * reach) {
+				culledMask |= bit;
+			}
+		}
+		return culledMask;
 	}
 
 	//==============================================================================
@@ -5993,6 +6158,8 @@ export class ToonRenderer {
 	 */
 	drawWithCount(mesh, modelElements, instanceCount, options, instanceBuffer, parts = DRAW_PART_ALL, vertexArrays = null) {
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		const drawBoundsKind = this.#drawBoundsKind;
+		this.#drawBoundsKind = DRAW_BOUNDS_UNKNOWN;
 		const drawEntry = this.readDrawEntry(options);
 		const state = drawEntry.state;
 		const material = state[DRAW_STATE_MATERIAL];
@@ -6132,6 +6299,11 @@ export class ToonRenderer {
 		solidProgram.useProgram();
 		this.uploadFrameUniforms(solidEntry);
 		this.uploadLightUniforms(solidEntry, lightSet);
+		const pointLightCulledMask = this.readPointLightCulledMask(lightSet, drawBoundsKind, mesh, modelElements, instanceCount, instanceBuffer, state);
+		if (pointLightCulledMask !== 0) {
+			this.#frameStatistics.culledPointLightCount += readBitCount(pointLightCulledMask);
+		}
+		this.writeUniform1i(solidProgram, "pointLightCulledMask", pointLightCulledMask);
 		this.uploadDrawUniforms(solidProgram, modelElements, isSkinned, instancedMode, jointMatrices);
 		if (isMorphed) {
 			this.uploadMorphUniforms(solidProgram, mesh.morph, morphWeights);
@@ -6650,7 +6822,21 @@ export class ToonRenderer {
 	// 이번 프레임의 그린 수와 거른 수와 드로우콜.
 	//==============================================================================
 	/**
-	 * @returns { object } 이번 프레임의 셈. ({ drawCallCount, drawnObjectCount, culledObjectCount })
+	 * @returns { object } 이번 프레임의 셈. ({ drawCallCount, drawnObjectCount, culledObjectCount, culledPointLightCount (몸 그리기마다 물체별 빛 목록이 걸러 건너뛴 점광 수의 합) })
+	 * @example <caption>반지름이 닿지 않는 점광을 그리기마다 건너뛴 수 보기</caption>
+	 * import { ToonRenderer, MeshBuilder, createSphereGeometry, Matrix4, Vector3 } from "./vanilla.js";
+	 * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+	 * const builder = new MeshBuilder();
+	 * builder.addPart(createSphereGeometry(0.4, 16, 10), Matrix4.createIdentity(), "#d0c8c0");
+	 * const mesh = renderer.createMesh(builder.readArrays());
+	 * renderer.setPointLights([{ position: [-2, 0.5, 0], color: [1, 0.6, 0.3], intensity: 3, range: 1 }, { position: [2, 0.5, 0], color: [0.3, 0.6, 1], intensity: 3, range: 1 }]);
+	 * renderer.beginFrameWithMatrices(Matrix4.createLookAt(Vector3.create(0, 2, 5), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0)), Matrix4.createPerspective(0.8, 1, 0.1, 20));
+	 * renderer.drawMesh(mesh, Matrix4.createTranslation(-2, 0, 0));
+	 * renderer.drawMesh(mesh, Matrix4.createTranslation(2, 0, 0));
+	 * renderer.endFrame();
+	 * if (renderer.getFrameStatistics().culledPointLightCount !== 2) {
+	 * 	throw new Error("each sphere should skip the far light");
+	 * }
 	 */
 	getFrameStatistics() {
 		return this.#frameStatistics;

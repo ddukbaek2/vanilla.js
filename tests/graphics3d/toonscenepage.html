@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
 	툰 재기 장면을 requestAnimationFrame 으로 돌리는 페이지. (tools/perftrace.mjs 로 프레임 전체 시간을 잰다, 시험이 아니다)
-	- 주소 값: scene (lobby, lobbymove, room, roomitem, roommove, miner, translucent, 기본 lobbymove), engine (import.js 가 든 폴더, 기본 이 저장소 뿌리), point (translucent 의 점광 수 0 이나 1, 기본 1), layers (translucent 의 겹 수, 기본 12), points (room, roomitem, roommove 의 점광 수 0 ~ 8, 기본 0), localshadow (있으면 room 의 점광 둘이 그림자를 드리움), measure (있으면 프레임마다 화소 하나를 읽어 GPU 를 기다리며 60 프레임의 ms 가운데 값을 window.__result 에 낸다)
+	- 주소 값: scene (lobby, lobbymove, room, roomitem, roommove, miner, translucent, 기본 lobbymove), engine (import.js 가 든 폴더, 기본 이 저장소 뿌리), point (translucent 의 점광 수 0 이나 1, 기본 1), layers (translucent 의 겹 수, 기본 12), points (room, roomitem, roommove 의 점광 수 0 ~ 8, 기본 0), localshadow (있으면 room 의 점광 둘이 그림자를 드리움), tiles (room 의 땅을 한 변에 나눌 판 수, 기본 1), measure (있으면 프레임마다 화소 하나를 읽어 GPU 를 기다리며 60 프레임의 ms 가운데 값을 window.__result 에 낸다)
 	- 예: NODE_PATH=$(npm root -g) node tools/perftrace.mjs "tests/graphics3d/toonscenepage.html?scene=lobbymove" --seconds 10 --keep-trace trace.json
 -->
 <html>
@@ -27,7 +27,7 @@ if (sceneName === "lobby" || sceneName === "lobbymove") {
 }
 else if (sceneName === "room" || sceneName === "roomitem" || sceneName === "roommove") {
 	const { createRoomScene } = await import("./toonroomscene.mjs");
-	scene = createRoomScene(vanilla, gl, canvas.width, canvas.height, sceneName === "roomitem" ? "item" : "fresh", sceneName === "roommove", { pointLightCount: Number(parameters.get("points") ?? 0), hasLocalShadows: parameters.has("localshadow") });
+	scene = createRoomScene(vanilla, gl, canvas.width, canvas.height, sceneName === "roomitem" ? "item" : "fresh", sceneName === "roommove", { pointLightCount: Number(parameters.get("points") ?? 0), hasLocalShadows: parameters.has("localshadow"), groundTileCount: Number(parameters.get("tiles") ?? 1) });
 }
 else if (sceneName === "translucent") {
 	const { createTranslucentScene } = await import("./tooltranslucentscene.mjs");
