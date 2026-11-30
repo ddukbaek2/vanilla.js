@@ -179,6 +179,7 @@ export class ToonMaterial {
 	/** @private @type { string } */ #surfaceChunk;
 	/** @private @type { string } */ #lightChunk;
 	/** @private @type { string } */ #vertexChunk;
+	/** @private @type { number } */ #samplerCount; // 유니폼 조각의 샘플러 수. (처음 물을 때 센다, -1 이면 아직)
 
 	//==============================================================================
 	// 생성.
@@ -195,6 +196,7 @@ export class ToonMaterial {
 		this.#surfaceChunk = typeof chunks.surfaceChunk === "string" ? chunks.surfaceChunk : "";
 		this.#lightChunk = typeof chunks.lightChunk === "string" ? chunks.lightChunk : "";
 		this.#vertexChunk = typeof chunks.vertexChunk === "string" ? chunks.vertexChunk : "";
+		this.#samplerCount = -1;
 	}
 
 	//==============================================================================
@@ -256,6 +258,50 @@ export class ToonMaterial {
 	getVertexChunk() {
 		return this.#vertexChunk;
 	}
+
+	//==============================================================================
+	// 유니폼 조각이 선언한 샘플러 수. (몸 조각 셰이더의 샘플러 한도 TOON_MAXIMUM_SOLID_SAMPLERS 를 셀 때 렌더러가 쓴다)
+	// - 주석을 빼고 uniform 선언 가운데 형식이 sampler 인 것(sampler2D, samplerCube, isampler2D 같은 것)을 센다. 배열은 원소 수다.
+	// - 쓰지 않는 선언도 센다. (셰이더 컴파일러가 빼 줄지는 기기마다 달라 어느 기기에서나 같게 센다)
+	//==============================================================================
+	/**
+	 * @returns { number } 샘플러 수. (없으면 0)
+	 * @example
+	 * import { ToonMaterial } from "./vanilla.js";
+	 * const material = new ToonMaterial({ name: "stripes", uniformChunk: "uniform sampler2D stripeTexture;\nuniform sampler2D noiseTextures[2];\nuniform float stripeShift;\n" });
+	 * if (material.getSamplerCount() !== 3) {
+	 * 	throw new Error("sampler count " + material.getSamplerCount());
+	 * }
+	 */
+	getSamplerCount() {
+		if (this.#samplerCount < 0) {
+			this.#samplerCount = readSamplerCount(this.#uniformChunk);
+		}
+		return this.#samplerCount;
+	}
+}
+
+
+//==============================================================================
+// GLSL 글의 sampler 유니폼 수 세기. (ToonMaterial.getSamplerCount)
+//==============================================================================
+/**
+ * @param { string } source - 유니폼 조각.
+ * @returns { number } 샘플러 수. (배열은 원소 수, 원소 수를 수로 읽지 못하면 하나)
+ */
+function readSamplerCount(source) {
+	const text = source.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\n]*/g, " ");
+	let count = 0;
+	for (const match of text.matchAll(/\buniform\s+(?:(?:lowp|mediump|highp)\s+)?(\w+)\s+([^;{]+);/g)) {
+		if (!/^[iu]?sampler/.test(match[1])) {
+			continue;
+		}
+		for (const declarator of match[2].split(",")) {
+			const sizeMatch = /\[\s*(\d+)\s*\]/.exec(declarator);
+			count += sizeMatch !== null ? System.Number(sizeMatch[1]) : 1;
+		}
+	}
+	return count;
 }
 
 

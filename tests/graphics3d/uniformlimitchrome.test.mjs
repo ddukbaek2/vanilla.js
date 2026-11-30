@@ -3,8 +3,10 @@
 // - WebGL2 가 보장하는 최솟값은 MAX_VERTEX_UNIFORM_VECTORS 256, MAX_FRAGMENT_UNIFORM_VECTORS 224 칸이다. 데스크탑은 4096 이라 넘어도 돌지만 안드로이드(갤럭시 Z 폴드3)는 256 에서 링크에 실패한다.
 // - 엔진이 짓는 프로그램마다 기본 블록 유니폼을 vec4 칸으로 세어(mat4 4 칸, 배열은 원소마다 한 칸 이상) 한도 안인지 본다.
 //   조각 셰이더가 쓰는 샘플러 수도 WebGL2 최솟값 MAX_TEXTURE_IMAGE_UNITS 16 안인지 본다. (텍스처 유닛 번호가 아니라 한 프로그램이 쓰는 수)
-//   몸 기능 비트(그리기 낱말과 빛 낱말)를 전부 켠 것과 하나씩 뺀 것, 인스턴스 꼴, 모서리 어둠, 모프 타깃(morph 비트, 세 정점 셰이더와 모프 선의 판), 바깥선, 그림자 깊이, 선의 판, 그림자 맵과 아틀라스, 스키닝 렌더러(뼈 96, 모프 96), 피부 렌더러, 효과를 모두 짓는다.
+//   몸 기능 비트(그리기 낱말과 빛 낱말)를 전부 켠 것과 하나씩 뺀 것, 하나씩만 켠 것, 인스턴스 꼴, 모서리 어둠, 모프 타깃(morph 비트, 세 정점 셰이더와 모프 선의 판), 바깥선, 그림자 깊이, 선의 판, 그림자 맵과 아틀라스, 스키닝 렌더러(뼈 96, 모프 96), 피부 렌더러, 효과를 모두 짓는다.
 //   정점 셰이더가 쓰는 샘플러 수도 WebGL2 최솟값 MAX_VERTEX_TEXTURE_IMAGE_UNITS 16 안인지 본다.
+//   몸 조각 셰이더는 머티리얼 텍스처(유니폼 조각의 sampler, 8 개까지)까지 세어, 렌더러의 셈(readToonSolidSamplerCount)이 링크한 프로그램의 활성 샘플러 수와 같은지 보고
+//   한도(TOON_MAXIMUM_SOLID_SAMPLERS 16)를 넘는 조합은 짓지 않는다. (렌더러도 짓지 않고 그 그리기를 건너뛴다)
 //   툰 후처리 합성은 톤매핑 곡선(ToonToneMapping)마다 색 표를 건 것과 뺀 것을 모두 짓는다. 글레어(setGlare)의 뽑기, 줄, 얹기 패스도 짓는다.
 //   뼈 행렬 배열은 유니폼 블록(JointBlock)으로 넘겨 기본 블록에 들지 않는다.
 //   puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
@@ -67,6 +69,7 @@ try {
 		const limits = { vertex: gl.getParameter(gl.MAX_VERTEX_UNIFORM_VECTORS), fragment: gl.getParameter(gl.MAX_FRAGMENT_UNIFORM_VECTORS) };
 		// 링크한 프로그램마다 기본 블록 유니폼을 vec4 칸으로 센다. (유니폼 이름이 그 단계 소스에 나오면 그 단계의 것으로 본다)
 		const programList = [];
+		let expectedSolidSamplers = -1; // 지금 짓는 몸 프로그램에 렌더러가 센 샘플러 수. (-1 이면 몸이 아님)
 		const sourceTable = new WeakMap();
 		const attachTable = new WeakMap();
 		const originalShaderSource = gl.shaderSource.bind(gl);
@@ -138,19 +141,40 @@ try {
 					}
 				}
 			}
-			programList.push({ linked: gl.getProgramParameter(program, gl.LINK_STATUS), vertexRows: Math.ceil(vertexRows), fragmentRows: Math.ceil(fragmentRows), fragmentSamplers: fragmentSamplers, vertexSamplers: vertexSamplers, biggest: biggest, hasJointBlock: gl.getUniformBlockIndex(program, "JointBlock") !== gl.INVALID_INDEX, isToonComposite: fragmentSource.includes("uniform float vignetteStrength;"), isToonGlare: fragmentSource.includes("uniform vec3 thresholdSettings;") || fragmentSource.includes("uniform vec4 sampleWeights;") || fragmentSource.includes("uniform float glareStrength;") });
+			programList.push({ linked: gl.getProgramParameter(program, gl.LINK_STATUS), vertexRows: Math.ceil(vertexRows), fragmentRows: Math.ceil(fragmentRows), fragmentSamplers: fragmentSamplers, vertexSamplers: vertexSamplers, biggest: biggest, hasJointBlock: gl.getUniformBlockIndex(program, "JointBlock") !== gl.INVALID_INDEX, expectedSolidSamplers: expectedSolidSamplers, isToonComposite: fragmentSource.includes("uniform float vignetteStrength;"), isToonGlare: fragmentSource.includes("uniform vec3 thresholdSettings;") || fragmentSource.includes("uniform vec4 sampleWeights;") || fragmentSource.includes("uniform float glareStrength;") });
 		};
 		const engine = await import("/import.js");
-		const { ToonRenderer, ToonMaterial, ToonInstanceLayout, ToonScreenOutline, ToonVfx, ToonPostProcess, ToonToneMapping, ShadowMap, ShadowAtlas, SkinnedModelRenderer, HumanSkinRenderer, AmbientOcclusionEffect, SubsurfaceScatteringEffect, BloomEffect, MultiLevelBloomEffect, composeToonProgramSources, ShaderProgram } = engine;
+		const { ToonRenderer, ToonMaterial, ToonInstanceLayout, ToonScreenOutline, ToonVfx, ToonPostProcess, ToonToneMapping, ShadowMap, ShadowAtlas, SkinnedModelRenderer, HumanSkinRenderer, AmbientOcclusionEffect, SubsurfaceScatteringEffect, BloomEffect, MultiLevelBloomEffect, composeToonProgramSources, readToonSolidSamplerCount, TOON_MAXIMUM_SOLID_SAMPLERS, TOON_MAXIMUM_MATERIAL_TEXTURES, ShaderProgram } = engine;
 		// 몸 기능 갈래 이름. (그리기 낱말 다음 빛 낱말, 엔진의 TOON_DRAW_FEATURE_LIST 와 TOON_LIGHT_FEATURE_LIST 차례)
 		const drawFeatureNameList = ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "shadow", "normalMap", "boxProjection", "maskTexture", "shadeColorTexture", "faceShadowTexture", "hairHighlight", "hairShiftTexture"];
 		const lightFeatureNameList = ["rampTexture", "shadeStops", "rim", "shadeRim", "intensityLimit", "pointSpot", "pointDecay", "pointRange"];
 		const featureNameList = drawFeatureNameList.concat(lightFeatureNameList);
 		const instanceLayout = new ToonInstanceLayout([{ name: "instanceMatrix", size: 16 }, { name: "instanceTint", size: 4 }, { name: "instanceLineId", size: 1 }]);
 		const material = new ToonMaterial({ name: "probe", surfaceChunk: "void applySurface(inout ToonSurface surface) { surface.baseColor *= 0.8; }" });
+		// 머티리얼 텍스처를 한도(TOON_MAXIMUM_MATERIAL_TEXTURES)까지 쓰는 머티리얼. (표면 조각이 모두 읽는다)
+		const textureNameList = Array.from({ length: TOON_MAXIMUM_MATERIAL_TEXTURES }, (value, index) => "layerTexture" + index);
+		const texturedMaterial = new ToonMaterial({
+			name: "texturedProbe",
+			uniformChunk: textureNameList.map((name) => "uniform sampler2D " + name + ";\n").join(""),
+			surfaceChunk: "void applySurface(inout ToonSurface surface) { vec3 sum = vec3(0.0); " + textureNameList.map((name) => "sum += texture(" + name + ", surface.uv).rgb;").join(" ") + " surface.baseColor *= sum * 0.125; }",
+		});
+		const samplerCheck = { built: 0, skipped: 0, mismatch: [] };
 		const buildSources = (sourceMaterial, layout, isAmbientOcclusion, disabledFeatures, isMorphed) => {
 			const sources = composeToonProgramSources(sourceMaterial, layout, isAmbientOcclusion, undefined, disabledFeatures, isMorphed);
-			new ShaderProgram(gl, sources.solidVertexShader, sources.solidFragmentShader, sources.attributeLocationTable);
+			// 렌더러의 셈이 한도를 넘는 조합은 렌더러가 짓지 않으니 시험도 짓지 않는다. (머티리얼이 없거나 텍스처가 없으면 모든 조합이 한도 안이어야 한다)
+			const solidSamplers = readToonSolidSamplerCount(sourceMaterial, isAmbientOcclusion, disabledFeatures);
+			if (solidSamplers > TOON_MAXIMUM_SOLID_SAMPLERS) {
+				samplerCheck.skipped += 1;
+				if (sourceMaterial !== texturedMaterial) {
+					samplerCheck.mismatch.push("over limit without material textures: " + disabledFeatures.join(","));
+				}
+			}
+			else {
+				expectedSolidSamplers = solidSamplers;
+				new ShaderProgram(gl, sources.solidVertexShader, sources.solidFragmentShader, sources.attributeLocationTable);
+				expectedSolidSamplers = -1;
+				samplerCheck.built += 1;
+			}
 			if (disabledFeatures.length === 0) {
 				new ShaderProgram(gl, sources.outlineVertexShader, sources.outlineFragmentShader, sources.attributeLocationTable);
 				new ShaderProgram(gl, sources.depthVertexShader, sources.depthFragmentShader, sources.attributeLocationTable);
@@ -169,6 +193,15 @@ try {
 							buildSources(sourceMaterial, layout, isAmbientOcclusion, disabledFeatures, isMorphed);
 						}
 					}
+				}
+			}
+		}
+		// 샘플러 셈: 하나씩만 켠 것까지, 머티리얼 텍스처 8 개를 쓰는 머티리얼과 없는 것. (인스턴스 꼴과 모프는 조각 샘플러를 바꾸지 않아 뺀다)
+		const samplerFeatureSetList = featureSetList.concat(featureNameList.map((name) => featureNameList.filter((otherName) => otherName !== name)));
+		for (const sourceMaterial of [null, texturedMaterial]) {
+			for (const isAmbientOcclusion of [false, true]) {
+				for (const disabledFeatures of samplerFeatureSetList) {
+					buildSources(sourceMaterial, null, isAmbientOcclusion, disabledFeatures, false);
 				}
 			}
 		}
@@ -206,7 +239,7 @@ try {
 		postProcess.end(null, [0, 0, 16, 16]);
 		objectList.push(postProcess);
 		const error = gl.getError();
-		return { limits: limits, programList: programList, toonProgramCount: toonProgramCount, objectCount: objectList.length, error: error };
+		return { limits: limits, programList: programList, toonProgramCount: toonProgramCount, objectCount: objectList.length, samplerCheck: samplerCheck, error: error };
 	});
 }
 finally {
@@ -230,6 +263,17 @@ for (const program of result.programList) {
 	worstSamplers = Math.max(worstSamplers, program.fragmentSamplers);
 	check(program.fragmentSamplers <= 16, "조각 셰이더가 쓰는 샘플러 " + program.fragmentSamplers + " 개가 WebGL2 최솟값 MAX_TEXTURE_IMAGE_UNITS 16 안");
 }
+let solidSamplerCheckCount = 0;
+let worstSolidSamplers = 0;
+for (const program of result.programList) {
+	if (program.expectedSolidSamplers >= 0) {
+		solidSamplerCheckCount += 1;
+		worstSolidSamplers = Math.max(worstSolidSamplers, program.fragmentSamplers);
+		check(program.fragmentSamplers === program.expectedSolidSamplers, "몸 조각 샘플러 셈(readToonSolidSamplerCount " + program.expectedSolidSamplers + ")이 링크한 프로그램의 활성 샘플러 " + program.fragmentSamplers + " 개와 같음");
+	}
+}
+check(result.samplerCheck.mismatch.length === 0, "머티리얼 텍스처가 없으면 모든 조합이 한도 안 (" + result.samplerCheck.mismatch.join("; ") + ")");
+check(result.samplerCheck.skipped > 0 && solidSamplerCheckCount === result.samplerCheck.built, "머티리얼 텍스처 8 개를 쓰면 한도를 넘는 조합이 있고 짓지 않음 (지음 " + result.samplerCheck.built + ", 넘어 안 지음 " + result.samplerCheck.skipped + ")");
 check(jointProgramCount >= 40, "뼈 행렬 블록(JointBlock)을 쓰는 프로그램 수 (" + jointProgramCount + ")");
 let worstVertexSamplers = 0;
 let morphProgramCount = 0;
@@ -246,4 +290,4 @@ check(worstCompositeSamplers === 4, "색 표를 건 합성의 조각 샘플러 4
 const glareProgramList = result.programList.filter((program) => program.isToonGlare);
 check(glareProgramList.length === 3, "툰 후처리 글레어 패스 3 개 (뽑기, 줄, 얹기, " + glareProgramList.length + ")");
 check(glareProgramList.every((program) => program.fragmentSamplers === 1), "글레어 패스마다 조각 샘플러 1 개");
-console.log("유니폼 칸 한도 크롬 시험 통과 (프로그램 " + result.programList.length + " 개, 정점 최대 " + worstVertex + " 칸, 조각 최대 " + worstFragment + " 칸, 조각 샘플러 최대 " + worstSamplers + " 개, 정점 샘플러 최대 " + worstVertexSamplers + " 개, 모프 프로그램 " + morphProgramCount + " 개, 합성 갈래 " + compositeProgramList.length + " 개, 글레어 패스 " + glareProgramList.length + " 개, " + checkCount + " 개 확인)");
+console.log("유니폼 칸 한도 크롬 시험 통과 (프로그램 " + result.programList.length + " 개, 정점 최대 " + worstVertex + " 칸, 조각 최대 " + worstFragment + " 칸, 조각 샘플러 최대 " + worstSamplers + " 개, 몸 샘플러 셈 " + solidSamplerCheckCount + " 개 같음(최대 " + worstSolidSamplers + " 개, 한도 넘어 안 지음 " + result.samplerCheck.skipped + " 개), 정점 샘플러 최대 " + worstVertexSamplers + " 개, 모프 프로그램 " + morphProgramCount + " 개, 합성 갈래 " + compositeProgramList.length + " 개, 글레어 패스 " + glareProgramList.length + " 개, " + checkCount + " 개 확인)");

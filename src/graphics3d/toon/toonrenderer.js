@@ -539,6 +539,124 @@ function readDisabledFeatures(featureMask, lightFeatureMask) {
 	}
 	return disabledFeatures;
 }
+// 몸 조각 셰이더의 내장 샘플러. (feature 갈래가 켜져 있으면 프로그램이 쓴다, requires 가 있으면 그 갈래도 켜져야 쓴다, 차례는 알림 글의 차례)
+// - 셰이더가 샘플러를 읽는 자리의 갈래 조건과 같아야 한다. (유니폼 한도 시험이 갈래 조합마다 이 셈과 링크한 프로그램의 활성 샘플러 수를 견준다)
+const TOON_BUILTIN_SAMPLER_LIST = [
+	{ name: "rampTexture", feature: "rampTexture", requires: null },
+	{ name: "shadowTexture", feature: "shadow", requires: null },
+	{ name: "localShadowTexture", feature: "shadow", requires: null },
+	{ name: "baseColorTexture", feature: "baseTexture", requires: null },
+	{ name: "emissiveTexture", feature: "emissiveTexture", requires: null },
+	{ name: "decalTexture", feature: "decalTexture", requires: null },
+	{ name: "matcapTexture", feature: "matcap", requires: null },
+	{ name: "angelRingTexture", feature: "angelRing", requires: null },
+	{ name: "normalMapTexture", feature: "normalMap", requires: null },
+	{ name: "surfaceMaskTexture", feature: "maskTexture", requires: null },
+	{ name: "shadeColorTexture", feature: "shadeColorTexture", requires: null },
+	{ name: "faceShadowTexture", feature: "faceShadowTexture", requires: null },
+	{ name: "hairShiftTexture", feature: "hairShiftTexture", requires: "hairHighlight" },
+].map((sampler) => {
+	return {
+		name: sampler.name,
+		drawBit: TOON_DRAW_FEATURE_BIT_TABLE[sampler.feature] !== undefined ? TOON_DRAW_FEATURE_BIT_TABLE[sampler.feature] : 0,
+		lightBit: TOON_LIGHT_FEATURE_BIT_TABLE[sampler.feature] !== undefined ? TOON_LIGHT_FEATURE_BIT_TABLE[sampler.feature] : 0,
+		requiredDrawBit: sampler.requires !== null ? TOON_DRAW_FEATURE_BIT_TABLE[sampler.requires] : 0,
+	};
+});
+const TOON_AMBIENT_OCCLUSION_SAMPLER_NAME = "ambientOcclusionTexture"; // 모서리 어둠 몸 프로그램(TOON_AMBIENT_OCCLUSION)만 쓰는 샘플러.
+
+//==============================================================================
+// 몸 조각 셰이더가 한 프로그램에서 쓸 수 있는 샘플러 수.
+// - WebGL2 가 보장하는 MAX_TEXTURE_IMAGE_UNITS 최솟값이 16 이다. (러스트 판의 GL 3.3 도 GL_MAX_TEXTURE_IMAGE_UNITS 최솟값 16 이라 같은 한도)
+//   데스크탑 GPU 는 32 라 넘어도 돌지만 16 인 기기(맥의 크롬, 모바일)는 링크에 실패한다. 렌더러는 기기와 상관없이 이 값으로 센다.
+// - 머티리얼 텍스처(ToonMaterial 유니폼 조각의 sampler)와 그 그리기가 켠 내장 샘플러를 더해 넘으면 그 그리기를 건너뛰고 알린다. (readToonSolidSamplerCount)
+//==============================================================================
+export const TOON_MAXIMUM_SOLID_SAMPLERS = 16;
+
+//==============================================================================
+// 두 낱말이 켠 내장 샘플러 수. (모서리 어둠은 빼고)
+//==============================================================================
+/**
+ * @param { number } featureMask - 그리기 낱말.
+ * @param { number } lightFeatureMask - 빛 낱말.
+ * @returns { number } 내장 샘플러 수.
+ */
+function readBuiltinSamplerCount(featureMask, lightFeatureMask) {
+	let count = 0;
+	for (const sampler of TOON_BUILTIN_SAMPLER_LIST) {
+		if (((featureMask & sampler.drawBit) !== 0 || (lightFeatureMask & sampler.lightBit) !== 0) && (featureMask & sampler.requiredDrawBit) === sampler.requiredDrawBit) {
+			count += 1;
+		}
+	}
+	return count;
+}
+
+//==============================================================================
+// 두 낱말이 켠 내장 샘플러 이름. (알림 글, 모서리 어둠은 빼고)
+//==============================================================================
+/**
+ * @param { number } featureMask - 그리기 낱말.
+ * @param { number } lightFeatureMask - 빛 낱말.
+ * @returns { Array<string> } 셰이더의 샘플러 이름.
+ */
+function readBuiltinSamplerNames(featureMask, lightFeatureMask) {
+	const nameList = [];
+	for (const sampler of TOON_BUILTIN_SAMPLER_LIST) {
+		if (((featureMask & sampler.drawBit) !== 0 || (lightFeatureMask & sampler.lightBit) !== 0) && (featureMask & sampler.requiredDrawBit) === sampler.requiredDrawBit) {
+			nameList.push(sampler.name);
+		}
+	}
+	return nameList;
+}
+const TOON_FULL_BUILTIN_SAMPLER_COUNT = readBuiltinSamplerCount(TOON_DRAW_FEATURE_ALL, TOON_LIGHT_FEATURE_ALL); // 모든 갈래를 켠 몸 프로그램의 내장 샘플러 수. (모서리 어둠은 빼고)
+
+//==============================================================================
+// 머티리얼의 샘플러 수. (null 이면 0)
+//==============================================================================
+/**
+ * @param { ToonMaterial | null } material - 머티리얼.
+ * @returns { number } 유니폼 조각이 선언한 샘플러 수.
+ */
+function readMaterialSamplerCount(material) {
+	return material !== null ? material.getSamplerCount() : 0;
+}
+
+//==============================================================================
+// 몸 조각 셰이더가 쓸 샘플러 수. (composeToonProgramSources 와 같은 인자로 지은 몸 프로그램, 머티리얼 텍스처와 내장 샘플러를 더한 것)
+// - TOON_MAXIMUM_SOLID_SAMPLERS 를 넘는 조합은 렌더러가 짓지 않고 그 그리기를 건너뛰며 알린다. 게임이 머티리얼을 짤 때 미리 셀 수 있다.
+// - 머티리얼 텍스처는 유니폼 조각의 sampler 선언을 센다. (ToonMaterial.getSamplerCount, 쓰지 않는 선언도 센다)
+// - 내장 샘플러는 지우지 않은 갈래가 쓰는 것이다. 모든 갈래를 켠 몸은 13 개(모서리 어둠이면 14 개)라 머티리얼 텍스처는 셋(둘)까지 쓸 수 있고, 그리기가 켠 갈래가 적으면 그만큼 더 쓸 수 있다.
+//==============================================================================
+/**
+ * @param { ToonMaterial | null } material - 셰이더 조각을 끼울 머티리얼. (null 이면 빈 조각)
+ * @param { boolean } [isAmbientOcclusion] - 모서리 어둠 몸 프로그램인지. (기본 false)
+ * @param { Array<string> } [disabledFeatures] - 지울 기능 갈래. (composeToonProgramSources 의 disabledFeatures, 기본은 없음)
+ * @returns { number } 몸 조각 셰이더가 쓰는 샘플러 수.
+ * @example <caption>텍스처 넷을 쓰는 머티리얼이 몇 갈래까지 같이 켤 수 있는지 세기</caption>
+ * import { ToonMaterial, readToonSolidSamplerCount, TOON_MAXIMUM_SOLID_SAMPLERS } from "./vanilla.js";
+ * const material = new ToonMaterial({ name: "layered", uniformChunk: "uniform sampler2D layerTextures[4];\n" });
+ * const allFeatures = readToonSolidSamplerCount(material);
+ * const plain = readToonSolidSamplerCount(material, false, ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "normalMap", "maskTexture", "shadeColorTexture", "faceShadowTexture", "hairHighlight", "hairShiftTexture"]);
+ * if (allFeatures !== 17 || plain !== 7 || plain > TOON_MAXIMUM_SOLID_SAMPLERS) {
+ * 	throw new Error("unexpected sampler count " + allFeatures + " " + plain);
+ * }
+ */
+export function readToonSolidSamplerCount(material, isAmbientOcclusion = false, disabledFeatures = []) {
+	let featureMask = TOON_DRAW_FEATURE_ALL;
+	let lightFeatureMask = TOON_LIGHT_FEATURE_ALL;
+	for (const feature of disabledFeatures) {
+		if (TOON_DRAW_FEATURE_BIT_TABLE[feature] !== undefined) {
+			featureMask &= ~TOON_DRAW_FEATURE_BIT_TABLE[feature];
+		}
+		else if (TOON_LIGHT_FEATURE_BIT_TABLE[feature] !== undefined) {
+			lightFeatureMask &= ~TOON_LIGHT_FEATURE_BIT_TABLE[feature];
+		}
+		else {
+			throw new System.Error(`unknown toon shader feature: ${feature}`);
+		}
+	}
+	return readMaterialSamplerCount(material) + readBuiltinSamplerCount(featureMask, lightFeatureMask) + (isAmbientOcclusion ? 1 : 0);
+}
 const PREWARM_FINISH_PER_STEP = 3; // 미리 짓기가 한 걸음에 끝내는 프로그램 수. (끝내기의 유니폼 칸 읽기를 프레임에 나눈다)
 
 // 몸을 그리는 조각 셰이더의 머리. (유니폼, 표면과 빛 구조, 공용 함수)
@@ -2655,6 +2773,9 @@ function isSameOptionsSnapshot(entry, options) {
 //   linear: 색 텍스처를 sRGB 형식으로 올려 GPU 가 선형으로 풀고, 넘기는 색은 sRGB 표준 곡선(IEC 61966-2-1)으로 선형으로 바꿔 곱하고 섞는다. 화면에 낼 때 같은 곡선으로 sRGB 로 바꾼다.
 //     셰이더 소스마다 #define VANILLA_COLOR_SPACE_LINEAR 1 이 들어간다. (ToonPostProcess, ToonScreenOutline 도 같은 값으로 짓는다)
 // - 텍스처 유닛: 점광 그림자 아틀라스 0, 램프 1, 매트캡 2, 해 그림자 3, 바탕색 4, 빛남 5, 데칼 6, 천사 고리 7, 머티리얼 8 ~ 15. 유닛 0 의 묶음은 beginFrame 이 적어 두고 endFrame 이 돌린다.
+//   몸 조각 셰이더 하나가 쓰는 샘플러는 TOON_MAXIMUM_SOLID_SAMPLERS(16, WebGL2 의 MAX_TEXTURE_IMAGE_UNITS 최솟값) 안이어야 한다. 머티리얼 텍스처(유니폼 조각의 sampler 선언)와 그 그리기가 켠 내장 샘플러를 더해
+//   넘는 그리기는 기기와 상관없이 짓지 않고 건너뛰며(그림자, 바깥선, 몸) 엔진 오류 길로 무엇이 몇 개인지 한 번 알린다. 모든 갈래를 켠 몸은 내장 13 개(모서리 어둠이면 14 개)라
+//   그 몸이 넘는 머티리얼은 몸을 그리기마다 켠 갈래만 지어 그린다. (readToonSolidSamplerCount 로 미리 센다)
 //   유닛마다 묶인 텍스처가 같으면 묶지 않고, 고른 유닛도 그리기마다 0 으로 되돌리지 않는다. (고른 유닛은 endFrame 이 돌린다, 단계 콜백과 onBeforeDraw 에는 유닛 0 을 고른 채 넘긴다)
 // - 2 번 UV: 배열에 uv1Data 가 있으면 vertexUv 가 (UV, 2 번 UV) 넷이다. 셰이더 조각은 ToonSurface.uv1 로 읽는다. (없으면 (0, 1))
 // - 빛 색 쓰기(setLightColorUsage), 그늘 쪽 림(setShadeRimLight), 빛 세기 막기(setLightIntensityLimited)는 빛 묶음(ToonLightSet)에 둔다.
@@ -2704,6 +2825,7 @@ export class ToonRenderer {
 	/** @private @type { ToonLightSet | null } */ #featureLightSet = null; // 기능 비트를 셈한 빛 묶음과 판 번호와 비트. (readFeatureMask)
 	/** @private @type { number } */ #featureLightVersion = -1;
 	/** @private @type { number } */ #featureLightMask = 0;
+	/** @private @type { Set<string> } */ #samplerLimitReports = new System.Set(); // 샘플러 한도를 넘어 알린 것. (reportSamplerLimit 의 열쇠)
 	/** @private @type { ToonLightSet | null } */ #cullLightSet = null; // 물체별 빛 목록에 쓸 점광 자리를 담은 빛 묶음과 판 번호. (readPointLightCulledMask)
 	/** @private @type { number } */ #cullLightVersion = -1;
 	/** @private @type { number } */ #cullLightBits = 0; // 반지름이 있어 거를 수 있는 점광의 비트.
@@ -2918,7 +3040,7 @@ export class ToonRenderer {
 	 * @param { boolean } isAmbientOcclusion - 모서리 어둠 몸 프로그램만 지을 때 true.
 	 * @param { boolean } isDeferred - 컴파일만 맡길 때 true. (ShaderProgram.finishBuild 로 끝낸다)
 	 * @param { boolean } [isMorphed] - 모프 타깃을 넣은 프로그램인지. (기본 false)
-	 * @returns { Array<ShaderProgram> } 지은 프로그램. (짓지 못하면 던진다)
+	 * @returns { Array<ShaderProgram | null> } 지은 프로그램. (짓지 못하면 던진다, 모든 갈래를 켠 몸이 샘플러 한도를 넘으면 몸 자리가 null)
 	 * @private
 	 */
 	startProgramList(material, instanceLayout, isAmbientOcclusion, isDeferred, isMorphed = false) {
@@ -2926,7 +3048,9 @@ export class ToonRenderer {
 		const sources = composeToonProgramSources(material, instanceLayout, isAmbientOcclusion, this.#colorSpace, [], isMorphed);
 		const programList = [];
 		try {
-			programList.push(new ShaderProgram(webGL2RenderingContext, sources.solidVertexShader, sources.solidFragmentShader, sources.attributeLocationTable, isDeferred));
+			// 모든 갈래를 켠 몸이 샘플러 한도를 넘으면 짓지 않는다. (기기에 따라 링크가 실패하니 어느 기기에서나 짓지 않고, 그리기마다 켠 갈래만 지은 몸으로 그린다)
+			const isSolidOverLimit = readMaterialSamplerCount(material) + TOON_FULL_BUILTIN_SAMPLER_COUNT + (isAmbientOcclusion ? 1 : 0) > TOON_MAXIMUM_SOLID_SAMPLERS;
+			programList.push(isSolidOverLimit ? null : new ShaderProgram(webGL2RenderingContext, sources.solidVertexShader, sources.solidFragmentShader, sources.attributeLocationTable, isDeferred));
 			if (!isAmbientOcclusion) {
 				programList.push(new ShaderProgram(webGL2RenderingContext, sources.outlineVertexShader, sources.outlineFragmentShader, sources.attributeLocationTable, isDeferred));
 				programList.push(new ShaderProgram(webGL2RenderingContext, sources.depthVertexShader, sources.depthFragmentShader, sources.attributeLocationTable, isDeferred));
@@ -2934,7 +3058,9 @@ export class ToonRenderer {
 		}
 		catch (error) {
 			for (const shaderProgram of programList) {
-				shaderProgram.destroy();
+				if (shaderProgram !== null) {
+					shaderProgram.destroy();
+				}
 			}
 			throw error;
 		}
@@ -2970,7 +3096,7 @@ export class ToonRenderer {
 	 * @param { object | null } [baseProgramSet] - 모서리 어둠 몸 프로그램만 짓고 바깥선과 그림자 깊이는 이 칸의 것을 같이 쓸 때. (기본 null)
 	 * @param { Array<ShaderProgram> | null } [startedProgramList] - 미리 짓기가 컴파일을 맡겨 둔 프로그램. (있으면 새로 컴파일하지 않고 그 결과를 끝내 쓴다, 기본 null)
 	 * @param { boolean } [isMorphed] - 세 정점 셰이더에 모프 타깃을 넣을지. (기본 false)
-	 * @returns { object } 세 프로그램 칸. ({ solid, outline, depth } 마다 { program, kind, frameSerial, lightSet, lightVersion }, 같이 쓰면 isAmbientOcclusion true)
+	 * @returns { object } 세 프로그램 칸. ({ solid, outline, depth } 마다 { program, kind, frameSerial, lightSet, lightVersion }, 같이 쓰면 isAmbientOcclusion true 와 baseProgramSet, 모든 갈래를 켠 몸이 샘플러 한도를 넘으면 solid 가 null)
 	 * @private
 	 */
 	createProgramSet(material, instanceLayout, baseProgramSet = null, startedProgramList = null, isMorphed = false) {
@@ -2978,18 +3104,24 @@ export class ToonRenderer {
 		const programList = startedProgramList !== null ? startedProgramList : this.startProgramList(material, instanceLayout, baseProgramSet !== null, false, isMorphed);
 		try {
 			for (const shaderProgram of programList) {
-				shaderProgram.finishBuild();
+				if (shaderProgram !== null) {
+					shaderProgram.finishBuild();
+				}
 			}
 		}
 		catch (error) {
 			for (const shaderProgram of programList) {
-				shaderProgram.destroy();
+				if (shaderProgram !== null) {
+					shaderProgram.destroy();
+				}
 			}
 			throw error;
 		}
 		const solidProgram = programList[0];
 		const previousProgram = webGL2RenderingContext.getParameter(webGL2RenderingContext.CURRENT_PROGRAM);
-		this.prepareSolidProgram(solidProgram, baseProgramSet !== null);
+		if (solidProgram !== null) {
+			this.prepareSolidProgram(solidProgram, baseProgramSet !== null);
+		}
 		const bindBlock = (shaderProgram, blockName, binding) => {
 			const blockIndex = webGL2RenderingContext.getUniformBlockIndex(shaderProgram.getProgram(), blockName);
 			if (blockIndex !== webGL2RenderingContext.INVALID_INDEX) {
@@ -2997,18 +3129,21 @@ export class ToonRenderer {
 			}
 		};
 		for (const shaderProgram of programList) {
-			bindBlock(shaderProgram, FRAME_BLOCK_NAME, FRAME_BLOCK_BINDING);
+			if (shaderProgram !== null) {
+				bindBlock(shaderProgram, FRAME_BLOCK_NAME, FRAME_BLOCK_BINDING);
+			}
 		}
 		const createEntry = (shaderProgram, kind) => {
 			return { program: shaderProgram, kind: kind, lightSet: null, lightVersion: -1 };
 		};
+		const solidEntry = solidProgram !== null ? createEntry(solidProgram, ToonProgramKind.solid) : null;
 		if (baseProgramSet !== null) {
 			webGL2RenderingContext.useProgram(previousProgram);
-			return { solid: createEntry(solidProgram, ToonProgramKind.solid), outline: baseProgramSet.outline, depth: baseProgramSet.depth, isAmbientOcclusion: true };
+			return { solid: solidEntry, outline: baseProgramSet.outline, depth: baseProgramSet.depth, isAmbientOcclusion: true, baseProgramSet: baseProgramSet };
 		}
 		bindBlock(programList[1], OUTLINE_BLOCK_NAME, OUTLINE_BLOCK_BINDING);
 		webGL2RenderingContext.useProgram(previousProgram);
-		return { solid: createEntry(solidProgram, ToonProgramKind.solid), outline: createEntry(programList[1], ToonProgramKind.outline), depth: createEntry(programList[2], ToonProgramKind.depth) };
+		return { solid: solidEntry, outline: createEntry(programList[1], ToonProgramKind.outline), depth: createEntry(programList[2], ToonProgramKind.depth) };
 	}
 
 	//==============================================================================
@@ -3103,7 +3238,7 @@ export class ToonRenderer {
 	 * @param { ToonMaterial | null } material - 미리 지을 머티리얼. (null 이면 기본 프로그램)
 	 * @param { ToonInstanceLayout | null } [instanceLayout] - 함께 쓸 인스턴스 꼴. (기본 null)
 	 * @param { boolean } [isMorphed] - 모프 타깃을 넣은 프로그램 칸(몸, 바깥선, 그림자 깊이)을 지을지. (기본 false, 모프 가중치를 쓸 모형은 참으로도 한 번 부른다)
-	 * @returns { boolean } 짓지 못하면 false.
+	 * @returns { boolean } 짓지 못하면 false. (머티리얼 텍스처와 모든 갈래의 내장 샘플러를 더해 TOON_MAXIMUM_SOLID_SAMPLERS 를 넘어도 false 이고 무엇이 몇 개인지 알린다, 이때 바깥선과 그림자 깊이는 짓고 몸은 그리기마다 켠 갈래만 지어 그린다)
 	 * @example <caption>불러오는 동안 머티리얼 프로그램을 미리 짓기</caption>
 	 * import { ToonRenderer } from "./vanilla.js";
 	 * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
@@ -3125,7 +3260,77 @@ export class ToonRenderer {
 	 * }
 	 */
 	prepareMaterial(material, instanceLayout = null, isMorphed = false) {
-		return this.readProgramSet(material, instanceLayout, isMorphed === true) !== null;
+		const programSet = this.readProgramSet(material, instanceLayout, isMorphed === true);
+		if (programSet === null) {
+			return false;
+		}
+		if (readMaterialSamplerCount(material) + TOON_FULL_BUILTIN_SAMPLER_COUNT > TOON_MAXIMUM_SOLID_SAMPLERS) {
+			this.reportSamplerLimit(material, TOON_DRAW_FEATURE_ALL, TOON_LIGHT_FEATURE_ALL, false);
+			return false;
+		}
+		return true;
+	}
+
+	//==============================================================================
+	// 몸 조각 셰이더 샘플러 한도를 넘은 것 알리기. (머티리얼, 두 낱말, 모서리 어둠을 뺐는지마다 한 번, 엔진 오류 길 shaderBuildFailed)
+	//==============================================================================
+	/**
+	 * @param { ToonMaterial | null } material - 머티리얼.
+	 * @param { number } featureMask - 그리기 낱말.
+	 * @param { number } lightFeatureMask - 빛 낱말.
+	 * @param { boolean } isAmbientOcclusionDropped - 모서리 어둠을 더하면 넘어 모서리 어둠 없이 그릴 때 true. (아니면 그리기를 건너뜀)
+	 * @private
+	 */
+	reportSamplerLimit(material, featureMask, lightFeatureMask, isAmbientOcclusionDropped) {
+		const key = `${material !== null ? material.getId() : 0}/${featureMask & TOON_DRAW_FEATURE_ALL}/${lightFeatureMask}/${isAmbientOcclusionDropped ? 1 : 0}`;
+		if (this.#samplerLimitReports.has(key)) {
+			return;
+		}
+		const materialSamplerCount = readMaterialSamplerCount(material);
+		const builtinNames = readBuiltinSamplerNames(featureMask, lightFeatureMask);
+		if (isAmbientOcclusionDropped) {
+			builtinNames.push(TOON_AMBIENT_OCCLUSION_SAMPLER_NAME);
+		}
+		const totalCount = materialSamplerCount + builtinNames.length;
+		const name = material !== null && material.getName() !== "" ? material.getName() : `${material !== null ? material.getId() : 0}`;
+		const result = isAmbientOcclusionDropped ? "모서리 어둠 없이 그립니다" : "그리기를 건너뜁니다";
+		const error = new System.Error(`ToonRenderer: 머티리얼 ${name} 의 몸 조각 셰이더 샘플러 ${totalCount} 개가 한도 ${TOON_MAXIMUM_SOLID_SAMPLERS} 개를 넘어 ${result}. (머티리얼 텍스처 ${materialSamplerCount} 개, 내장 ${builtinNames.length} 개: ${builtinNames.join(", ")})`);
+		System.console.error(error.message);
+		// 컨텍스트를 잃은 탓이면 기억하지 않는다. (되살린 뒤 다시 알린다)
+		if (reportShaderBuildFailure(this.getWebGL2RenderingContext(), `ToonRenderer.${name}`, error)) {
+			this.#samplerLimitReports.add(key);
+		}
+	}
+
+	//==============================================================================
+	// 몸 변형을 그릴 프로그램 칸 고르기. (샘플러 한도로, 넘으면 null)
+	// - 머티리얼 텍스처와 그 그리기가 켠 내장 샘플러를 더해 TOON_MAXIMUM_SOLID_SAMPLERS 를 넘으면 null 이다. (그리기를 건너뛴다)
+	// - 모서리 어둠 칸인데 모서리 어둠 샘플러를 더하면 넘으면 기본 칸(모서리 어둠 없음)을 준다. (모서리 어둠 몸을 짓지 못한 머티리얼과 같은 꼴)
+	//==============================================================================
+	/**
+	 * @param { object } programSet - readProgramSet 의 칸.
+	 * @param { ToonMaterial | null } material - 머티리얼.
+	 * @param { number } featureMask - 그리기 낱말.
+	 * @param { number } lightFeatureMask - 빛 낱말.
+	 * @param { boolean } isReported - 넘으면 알릴지.
+	 * @returns { object | null } 몸 변형을 고를 칸.
+	 * @private
+	 */
+	readBodyProgramSet(programSet, material, featureMask, lightFeatureMask, isReported) {
+		const samplerCount = readMaterialSamplerCount(material) + readBuiltinSamplerCount(featureMask, lightFeatureMask);
+		if (samplerCount > TOON_MAXIMUM_SOLID_SAMPLERS) {
+			if (isReported) {
+				this.reportSamplerLimit(material, featureMask, lightFeatureMask, false);
+			}
+			return null;
+		}
+		if (programSet.isAmbientOcclusion === true && programSet.baseProgramSet !== undefined && samplerCount + 1 > TOON_MAXIMUM_SOLID_SAMPLERS) {
+			if (isReported) {
+				this.reportSamplerLimit(material, featureMask, lightFeatureMask, true);
+			}
+			return programSet.baseProgramSet;
+		}
+		return programSet;
 	}
 
 	//==============================================================================
@@ -3215,8 +3420,9 @@ export class ToonRenderer {
 			for (const request of programRequests.requests) {
 				const isMorphed = isMorphedProgramRequest(request);
 				const programSet = this.readProgramSetVariant(request.material, request.instanceLayout, isAmbientOcclusion, isMorphed);
-				if (programSet !== null && request.featureMask >= 0) {
-					this.readSolidVariant(programSet, request.material, request.instanceLayout, request.featureMask, request.lightFeatureMask);
+				const bodyProgramSet = programSet !== null && request.featureMask >= 0 ? this.readBodyProgramSet(programSet, request.material, request.featureMask, request.lightFeatureMask, false) : null;
+				if (bodyProgramSet !== null) {
+					this.readSolidVariant(bodyProgramSet, request.material, request.instanceLayout, request.featureMask, request.lightFeatureMask);
 				}
 			}
 			for (const morphLineSource of programRequests.morphLineSourceList) {
@@ -3265,18 +3471,24 @@ export class ToonRenderer {
 				continue;
 			}
 			const isMorphed = (featureMask & TOON_DRAW_FEATURE_MORPH) !== 0;
-			const setKey = this.readProgramKey(request.material, request.instanceLayout, isAmbientOcclusion, -1, 0, isMorphed);
+			// 샘플러 한도를 넘는 변형은 짓지 않고, 모서리 어둠을 더해야 넘는 것은 모서리 어둠 없는 변형을 짓는다. (readBodyProgramSet 과 같은 셈)
+			const samplerCount = readMaterialSamplerCount(request.material) + readBuiltinSamplerCount(featureMask, lightFeatureMask);
+			if (samplerCount > TOON_MAXIMUM_SOLID_SAMPLERS) {
+				continue;
+			}
+			const isAmbientOcclusionVariant = isAmbientOcclusion && samplerCount + 1 <= TOON_MAXIMUM_SOLID_SAMPLERS;
+			const setKey = this.readProgramKey(request.material, request.instanceLayout, isAmbientOcclusionVariant, -1, 0, isMorphed);
 			const builtSet = this.#programSets.get(setKey);
 			if (builtSet === null || (builtSet !== undefined && (builtSet.isShared === true || (builtSet.variants !== undefined && builtSet.variants.has(featureMask * TOON_LIGHT_FEATURE_KEY_SCALE + lightFeatureMask))))) {
 				continue;
 			}
-			const key = this.readProgramKey(request.material, request.instanceLayout, isAmbientOcclusion, featureMask, lightFeatureMask);
+			const key = this.readProgramKey(request.material, request.instanceLayout, isAmbientOcclusionVariant, featureMask, lightFeatureMask);
 			if (this.#pendingBuilds.has(key)) {
 				continue;
 			}
 			try {
-				this.#pendingBuilds.set(key, this.startSolidVariant(request.material, request.instanceLayout, isAmbientOcclusion, featureMask, lightFeatureMask, true));
-				unitList.push({ isVariant: true, material: request.material, instanceLayout: request.instanceLayout, isAmbientOcclusion: isAmbientOcclusion, isMorphed: isMorphed, featureMask: featureMask, lightFeatureMask: lightFeatureMask });
+				this.#pendingBuilds.set(key, this.startSolidVariant(request.material, request.instanceLayout, isAmbientOcclusionVariant, featureMask, lightFeatureMask, true));
+				unitList.push({ isVariant: true, material: request.material, instanceLayout: request.instanceLayout, isAmbientOcclusion: isAmbientOcclusionVariant, isMorphed: isMorphed, featureMask: featureMask, lightFeatureMask: lightFeatureMask });
 			}
 			catch (error) {
 				// 위와 같다.
@@ -3425,7 +3637,7 @@ export class ToonRenderer {
 			else if (!unit.isVariant) {
 				const baseKey = this.readProgramKey(unit.material, unit.instanceLayout, false, -1, 0, unit.isMorphed);
 				const isBaseWaiting = unit.isAmbientOcclusion && this.#pendingBuilds.has(baseKey);
-				if (!isBaseWaiting && finishBudget > 0 && pending.every((shaderProgram) => shaderProgram.isBuildComplete())) {
+				if (!isBaseWaiting && finishBudget > 0 && pending.every((shaderProgram) => shaderProgram === null || shaderProgram.isBuildComplete())) {
 					this.readProgramSetVariant(unit.material, unit.instanceLayout, unit.isAmbientOcclusion, unit.isMorphed);
 					finishBudget -= 1;
 					isDone = true;
@@ -3505,7 +3717,7 @@ export class ToonRenderer {
 	 * @param { ToonInstanceLayout | null } instanceLayout - 인스턴스 꼴.
 	 * @param { number } featureMask - 그리기 낱말.
 	 * @param { number } lightFeatureMask - 빛 낱말.
-	 * @returns { object } 몸 프로그램 칸.
+	 * @returns { object | null } 몸 프로그램 칸. (모든 갈래를 켠 몸이 없고 변형도 짓지 못하면 null)
 	 * @private
 	 */
 	readSolidVariant(programSet, material, instanceLayout, featureMask, lightFeatureMask) {
@@ -3524,6 +3736,8 @@ export class ToonRenderer {
 			return entry;
 		}
 		entry = programSet.solid;
+		// 모든 갈래를 켠 몸이 샘플러 한도를 넘어 없으면 기다릴 몸이 없다. (변형을 그 자리에서 끝내 쓴다)
+		const isFallbackReady = programSet.solid !== null;
 		try {
 			const isAmbientOcclusion = programSet.isAmbientOcclusion === true;
 			// 미리 짓기가 컴파일을 맡겨 둔 것이 있으면 그것을 끝내 쓴다.
@@ -3533,10 +3747,10 @@ export class ToonRenderer {
 			const engine = System.vanillaEngine;
 			const isCaptureTimeStepFixed = engine !== undefined && engine !== null && engine.isCaptureTimeStepFixed();
 			const isAsyncProgramBuild = this.#isAsyncProgramBuild && !isCaptureTimeStepFixed;
-			if (pendingProgram !== undefined && isAsyncProgramBuild && !pendingProgram.isBuildComplete()) {
+			if (pendingProgram !== undefined && isAsyncProgramBuild && !pendingProgram.isBuildComplete() && isFallbackReady) {
 				return programSet.solid; // 아직 짓는 중이면 전부 켠 기본 몸(같은 화면)으로 그리고 칸에 넣지 않는다. 다음 그리기에 다시 묻는다.
 			}
-			if (pendingProgram === undefined && isAsyncProgramBuild && ShaderProgram.isParallelCompileSupported(this.getWebGL2RenderingContext())) {
+			if (pendingProgram === undefined && isAsyncProgramBuild && isFallbackReady && ShaderProgram.isParallelCompileSupported(this.getWebGL2RenderingContext())) {
 				// 처음 보는 변형은 컴파일만 맡기고 이번 프레임은 기본 몸으로 그려 프레임을 막지 않는다.
 				this.#pendingBuilds.set(pendingKey, this.startSolidVariant(material, instanceLayout, isAmbientOcclusion, featureMask, lightFeatureMask, true));
 				return programSet.solid;
@@ -3550,7 +3764,17 @@ export class ToonRenderer {
 			entry = { program: solidProgram, kind: ToonProgramKind.solid, lightSet: null, lightVersion: -1 };
 		}
 		catch (error) {
-			System.console.error(`ToonRenderer: 기능 갈래 ${featureMask}/${lightFeatureMask} 의 몸 셰이더를 짓지 못해 기본 몸 셰이더로 그립니다.`, error);
+			if (isFallbackReady) {
+				System.console.error(`ToonRenderer: 기능 갈래 ${featureMask}/${lightFeatureMask} 의 몸 셰이더를 짓지 못해 기본 몸 셰이더로 그립니다.`, error);
+			}
+			else {
+				// 기본 몸이 없으면 그리기를 건너뛴다. 셰이더 탓이면 게임에 한 번 알리고 기억하고, 컨텍스트를 잃은 탓이면 기억하지 않고 되살린 뒤 다시 짓는다.
+				const name = material !== null && material.getName() !== "" ? material.getName() : `${material !== null ? material.getId() : 0}`;
+				System.console.error(`ToonRenderer: 머티리얼 ${name} 의 기능 갈래 ${featureMask}/${lightFeatureMask} 몸 셰이더를 짓지 못해 그리기를 건너뜁니다.`, error);
+				if (!reportShaderBuildFailure(this.getWebGL2RenderingContext(), `ToonRenderer.${name}`, error)) {
+					return null;
+				}
+			}
 		}
 		variants.set(variantKey, entry);
 		return entry;
@@ -3604,7 +3828,9 @@ export class ToonRenderer {
 			return;
 		}
 		for (const shaderProgram of System.Array.isArray(pending) ? pending : [pending]) {
-			shaderProgram.destroy();
+			if (shaderProgram !== null) {
+				shaderProgram.destroy();
+			}
 		}
 	}
 
@@ -3621,7 +3847,7 @@ export class ToonRenderer {
 		}
 		if (programSet.variants !== undefined) {
 			for (const entry of programSet.variants.values()) {
-				if (entry !== programSet.solid) {
+				if (entry !== null && entry !== programSet.solid) {
 					entry.program.destroy();
 				}
 			}
@@ -3629,12 +3855,14 @@ export class ToonRenderer {
 		}
 		// 모서리 어둠 칸은 몸만 제 것이다. (바깥선과 그림자 깊이는 기본 칸이 지운다, 짓지 못해 기본 칸을 빌린 것은 몸도 빌린 것)
 		if (programSet.isAmbientOcclusion === true) {
-			if (programSet.isShared !== true) {
+			if (programSet.isShared !== true && programSet.solid !== null) {
 				programSet.solid.program.destroy();
 			}
 			return;
 		}
-		programSet.solid.program.destroy();
+		if (programSet.solid !== null) {
+			programSet.solid.program.destroy();
+		}
 		programSet.outline.program.destroy();
 		programSet.depth.program.destroy();
 	}
@@ -6279,6 +6507,20 @@ export class ToonRenderer {
 		if (programSet === null) {
 			return;
 		}
+		// 몸 조각 셰이더 샘플러 한도. (머티리얼 텍스처와 이 그리기가 켠 내장 샘플러를 더해 넘으면 그림자, 바깥선, 몸 모두 건너뛰고 한 번 알린다, readBodyProgramSet)
+		let bodyProgramSet = programSet;
+		let lightSet = null;
+		let featureMask = 0;
+		let lightFeatureMask = 0;
+		if (state[DRAW_STATE_IS_BODY_DRAWN]) {
+			lightSet = state[DRAW_STATE_LIGHT_SET] !== null ? state[DRAW_STATE_LIGHT_SET] : this.#lightSet;
+			featureMask = this.readFeatureMask(state, isMorphed);
+			lightFeatureMask = this.readLightFeatureMask(lightSet);
+			bodyProgramSet = this.readBodyProgramSet(programSet, material, featureMask, lightFeatureMask, true);
+			if (bodyProgramSet === null) {
+				return;
+			}
+		}
 		const jointMatrices = state[DRAW_STATE_JOINT_MATRICES];
 		const isSkinned = mesh.isSkinned && jointMatrices !== null;
 		const isInstanced = instanceCount > 0;
@@ -6401,8 +6643,15 @@ export class ToonRenderer {
 		}
 
 		// 몸.
-		const lightSet = state[DRAW_STATE_LIGHT_SET] !== null ? state[DRAW_STATE_LIGHT_SET] : this.#lightSet;
-		const solidEntry = this.readSolidVariant(programSet, material, instanceLayout, this.readFeatureMask(state, isMorphed), this.readLightFeatureMask(lightSet));
+		const solidEntry = this.readSolidVariant(bodyProgramSet, material, instanceLayout, featureMask, lightFeatureMask);
+		if (solidEntry === null) {
+			if (isTransparent) {
+				webGL2RenderingContext.disable(webGL2RenderingContext.BLEND);
+			}
+			this.applyCullFace(webGL2RenderingContext.BACK);
+			this.applyFrontFace(webGL2RenderingContext.CCW);
+			return;
+		}
 		const solidProgram = solidEntry.program;
 		solidProgram.useProgram();
 		this.uploadFrameUniforms(solidEntry);
@@ -6882,7 +7131,7 @@ export class ToonRenderer {
 	//   칸(밝기 단계)을 고른 뒤에 곱해 칸 경계 자리는 옮겨 가지 않는다. 테두리빛, 빛남, 매트캡, 천사 고리는 그대로다. 몫 0 이면 바탕빛에만 곱한다.
 	// - 비치는 것(alpha 나 틴트 알파가 1 보다 작음)과 텍스처의 깊이와 다른 면(선의 판에 없던 것)은 곱하지 않는다.
 	// - null 이면 기본 몸 프로그램으로 돌아가 텍스처를 읽지 않는다. (끈 화면은 건 적이 없을 때와 같다)
-	// - 머티리얼 텍스처 8 개를 다 쓰는 머티리얼은 조각 셰이더 유닛이 16 개인 기기에서 모서리 어둠 없이 그린다.
+	// - 머티리얼 텍스처와 그 그리기가 켠 내장 샘플러에 모서리 어둠 샘플러를 더해 TOON_MAXIMUM_SOLID_SAMPLERS(16)를 넘는 그리기는 기기와 상관없이 모서리 어둠 없이 그리고 한 번 알린다.
 	//==============================================================================
 	/**
 	 * @param { WebGLTexture | null } texture - 선의 판 크기의 RGBA8. (r 보임, gba 깊이 24 비트, null 이면 끈다)
@@ -6984,11 +7233,11 @@ export class ToonRenderer {
 	//==============================================================================
 	/**
 	 * @param { ToonMaterial | null } [material] - 머티리얼. (기본 null 이면 기본 프로그램)
-	 * @returns { ShaderProgram | null } 몸 프로그램. (짓지 못했으면 null)
+	 * @returns { ShaderProgram | null } 몸 프로그램. (짓지 못했거나, 머티리얼 텍스처와 모든 갈래의 내장 샘플러를 더해 TOON_MAXIMUM_SOLID_SAMPLERS 를 넘어 모든 갈래를 켠 몸을 짓지 않았으면 null)
 	 */
 	getSolidProgram(material = null) {
 		const programSet = this.readProgramSet(material, null);
-		return programSet !== null ? programSet.solid.program : null;
+		return programSet !== null && programSet.solid !== null ? programSet.solid.program : null;
 	}
 
 	//==============================================================================
