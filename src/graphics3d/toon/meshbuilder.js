@@ -879,6 +879,8 @@ export class MeshBuilder {
 	//==============================================================================
 	// 받은 모형의 몸으로 바깥선 껍데기 짓기. (addPart 의 바깥선과 같은 셈, 감기는 그대로, 뼈대 번호와 무게는 몸의 것 그대로)
 	//   - 여러 프리미티브를 이어 붙여 한 번에 넘기면 프리미티브 사이의 같은 자리 점도 함께 민다.
+	//   - widthScales 를 주면 점마다 미는 길이에 곱한다. (꼭짓점마다 바깥선 굵기, lilToon 의 꼭짓점 색 A 를 굵기로 쓰는 것, 길티기어 Xrd 와 붕괴3rd 의 꼭짓점 색 바깥선)
+	//     짓기 때 곱하니 셰이더 비용이 없다. 같은 자리의 점(이음매)에 다른 배를 주면 그 자리에서 껍데기가 갈라진다. GLB 는 readGlbArrays 의 outlineWidthFromVertexColor 로 COLOR_0 의 알파를 넘긴다.
 	//==============================================================================
 	/**
 	 * @param { ArrayLike<number> } positions - 몸의 꼭짓점마다 [x, y, z].
@@ -888,6 +890,7 @@ export class MeshBuilder {
 	 * @param { number } outlineWidth - 껍데기 굵기. (행렬을 곱한 뒤의 길이)
 	 * @param { ArrayLike<number> | null } joints - 꼭짓점마다 뼈대 번호 넷. (없으면 null)
 	 * @param { ArrayLike<number> | null } weights - 꼭짓점마다 무게 넷. (없으면 null)
+	 * @param { ArrayLike<number> | null } [widthScales] - 꼭짓점마다 굵기 배 하나. (없으면 null, 모두 1)
 	 * @example <caption>받은 몸으로 같은 굵기의 껍데기 짓기</caption>
 	 * import { MeshBuilder, createFacetedChunkGeometry, Matrix4 } from "./vanilla.js";
 	 * const builder = new MeshBuilder();
@@ -895,8 +898,18 @@ export class MeshBuilder {
 	 * const matrix = Matrix4.createTranslation(0, 0.4, 0);
 	 * builder.addTriangles(new Float32Array(body.positions), new Float32Array(body.normals), body.indices, matrix, [0.6, 0.55, 0.5], 0, false, null, null);
 	 * builder.addTriangleShell(body.positions, body.normals, body.indices, matrix, 0.02, null, null);
+	 * @example <caption>꼭짓점마다 굵기 배를 주어 위로 갈수록 가는 껍데기 짓기</caption>
+	 * import { MeshBuilder, createFacetedChunkGeometry, Matrix4 } from "./vanilla.js";
+	 * const builder = new MeshBuilder();
+	 * const body = createFacetedChunkGeometry(0.5, [1, 0.9, 1.1], [1, 0.8, 1]);
+	 * const widthScales = [];
+	 * for (let pointIndex = 1; pointIndex < body.positions.length; pointIndex += 3) {
+	 * 	widthScales.push(Math.min(1, Math.max(0, 0.5 - body.positions[pointIndex])));
+	 * }
+	 * builder.addTriangles(new Float32Array(body.positions), new Float32Array(body.normals), body.indices, Matrix4.createIdentity(), [0.6, 0.55, 0.5], 0, false, null, null);
+	 * builder.addTriangleShell(body.positions, body.normals, body.indices, Matrix4.createIdentity(), 0.03, null, null, widthScales);
 	 */
-	addTriangleShell(positions, normals, indices, matrix, outlineWidth, joints, weights) {
+	addTriangleShell(positions, normals, indices, matrix, outlineWidth, joints, weights, widthScales = null) {
 		const elements = matrix.getElements();
 		const normalMatrix = this.readNormalMatrix(elements);
 		const worldPositions = [];
@@ -914,6 +927,14 @@ export class MeshBuilder {
 			worldNormals.push(unitX, unitY, unitZ);
 		}
 		const offsets = this.readOutlineOffsets(worldPositions, worldNormals, outlineWidth);
+		if (widthScales !== null) {
+			for (let pointIndex = 0; pointIndex < offsets.length; pointIndex += 3) {
+				const widthScale = pointIndex / 3 < widthScales.length ? widthScales[pointIndex / 3] : 1;
+				offsets[pointIndex] *= widthScale;
+				offsets[pointIndex + 1] *= widthScale;
+				offsets[pointIndex + 2] *= widthScale;
+			}
+		}
 		const startIndex = this.#outlinePositions.length / 3;
 		for (let pointIndex = 0; pointIndex < worldPositions.length; pointIndex += 3) {
 			const pointX = worldPositions[pointIndex] + offsets[pointIndex];

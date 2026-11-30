@@ -42,6 +42,7 @@ import { ColorSpace, readColorSpace, readEngineColorSpace } from "../../core/gra
 //   - 그림은 readGlbImages 로 읽고 decodeGlbImage 로 풀어 ToonRenderer.createTexture 에 넘긴다.
 //   - 재질 extras 의 outline 은 바깥선 껍데기(뒷면만 그림), basic 은 빛을 받지 않는 부품이다.
 //     outlineOptions 를 주면 그 껍데기는 담지 않고, ".outline" 짝이 있는 노드의 몸으로 점마다 같은 굵기의 껍데기를 새로 짓는다. (MeshBuilder.addTriangleShell)
+//     outlineOptions.outlineWidthFromVertexColor 가 참이면 새로 짓는 껍데기의 굵기에 꼭짓점마다 COLOR_0 의 알파를 곱한다. (lilToon 의 RGBA -> Normal & Width 의 A, 길티기어 Xrd 와 붕괴3rd 의 꼭짓점 색 바깥선, 셰이더 비용 0)
 //   - 뼈대(skin)가 있으면 본 노드와 그 거꾸로 묶는 행렬, 움직임(animations)과 그 extras(치기의 hitAt, 한 번만 트는 loop "once" 등)를 함께 읽는다. 자세는 writeSkinPose 가 셈한다.
 //   - 부품을 따로 숨기거나 칠하는 모형(무더기의 결정 여럿처럼)은 readGlbNodeArrays 로 노드마다 따로 읽는다.
 //     노드 extras(문과 다리가 도는 자리 pivot 등)는 그 부품의 extras 로 함께 담는다.
@@ -537,6 +538,7 @@ function readRebuiltOutlineWidth(node, nodeNames, outlineOptions) {
 
 //==============================================================================
 // 노드의 몸으로 바깥선 껍데기 짓기. (색마다 나뉜 프리미티브를 이어 붙여 한 번에 넘김, 바깥선 재질은 뺌, 노멀이 없는 것은 평평한 노멀로)
+//   - isWidthFromVertexColor 면 꼭짓점마다 COLOR_0 의 알파를 굵기 배로 넘긴다. (VEC3 이거나 COLOR_0 이 없는 프리미티브의 꼭짓점은 1, 정수 색은 glTF 명세대로 정규화로 읽음)
 //==============================================================================
 /**
  * @param { MeshBuilder } builder - 담을 MeshBuilder.
@@ -545,11 +547,13 @@ function readRebuiltOutlineWidth(node, nodeNames, outlineOptions) {
  * @param { object } node - 껍데기를 지을 메시 노드.
  * @param { Matrix4 } matrix - 부모까지 곱한 노드 행렬. (뼈대 노드는 쓰지 않음)
  * @param { number } outlineWidth - 껍데기 굵기. (모형 좌표, 정수 위치 뼈대 메시는 readSkinBindScale 로 나눠 메시 좌표로 바꿈)
+ * @param { boolean } [isWidthFromVertexColor] - COLOR_0 의 알파를 꼭짓점마다의 굵기 배로 쓸지. (기본 false)
  */
-function addRebuiltOutline(builder, json, binaryBuffer, node, matrix, outlineWidth) {
+function addRebuiltOutline(builder, json, binaryBuffer, node, matrix, outlineWidth, isWidthFromVertexColor = false) {
 	const positions = [];
 	const normals = [];
 	const indices = [];
+	const widthScales = isWidthFromVertexColor ? [] : null;
 	const isSkinned = node.skin !== undefined;
 	const joints = isSkinned ? [] : null;
 	const weights = isSkinned ? [] : null;
@@ -581,8 +585,12 @@ function addRebuiltOutline(builder, json, binaryBuffer, node, matrix, outlineWid
 		}
 		let primitiveJoints = isSkinned ? readAccessor(json, binaryBuffer, attributes.JOINTS_0) : null;
 		let primitiveWeights = isSkinned ? readWeightAccessor(json, binaryBuffer, attributes.WEIGHTS_0) : null;
+		let primitiveWidthScales = isWidthFromVertexColor ? readVertexColorAlphas(json, binaryBuffer, attributes.COLOR_0, primitivePositions.length / 3) : null;
 		if (primitiveNormals === null) {
 			// 노멀이 없으면 몸과 같이 평평한 노멀로 짓는다. (껍데기는 같은 자리 점을 함께 밀어 이어진다)
+			if (primitiveWidthScales !== null) {
+				primitiveWidthScales = unweldAttribute(primitiveWidthScales, primitiveIndices, 1);
+			}
 			const flatPrimitive = createFlatNormals(primitivePositions, primitiveIndices, primitiveJoints, primitiveWeights, null, null);
 			primitivePositions = flatPrimitive.positions;
 			primitiveNormals = flatPrimitive.normals;
@@ -593,6 +601,11 @@ function addRebuiltOutline(builder, json, binaryBuffer, node, matrix, outlineWid
 		for (let valueIndex = 0; valueIndex < primitivePositions.length; ++valueIndex) {
 			positions.push(primitivePositions[valueIndex]);
 			normals.push(primitiveNormals[valueIndex]);
+		}
+		if (widthScales !== null) {
+			for (let vertexIndex = 0; vertexIndex < primitiveWidthScales.length; ++vertexIndex) {
+				widthScales.push(primitiveWidthScales[vertexIndex]);
+			}
 		}
 		for (const index of primitiveIndices) {
 			indices.push(startIndex + index);
@@ -610,7 +623,29 @@ function addRebuiltOutline(builder, json, binaryBuffer, node, matrix, outlineWid
 	const partMatrix = isSkinned ? Matrix4.createIdentity() : matrix;
 	// 정수 위치 뼈대 메시는 메시 좌표가 양자화 칸이라, 굵기를 쉬는 자세의 모형 좌표로 맞춘다. (실수 위치는 메시 좌표 그대로)
 	const shellWidth = isSkinned && hasIntegerPositions ? outlineWidth / readSkinBindScale(json, binaryBuffer, json.skins[node.skin]) : outlineWidth;
-	builder.addTriangleShell(positions, normals, indices, partMatrix, shellWidth, joints, weights);
+	builder.addTriangleShell(positions, normals, indices, partMatrix, shellWidth, joints, weights, widthScales);
+}
+
+//==============================================================================
+// 꼭짓점 색 COLOR_0 의 알파. (꼭짓점마다 하나, VEC3 이거나 COLOR_0 이 없으면 모두 1, 정수 색은 glTF 명세대로 늘 정규화로 읽음)
+//==============================================================================
+/**
+ * @param { object } json - glTF 의 JSON 덩어리.
+ * @param { ArrayBuffer } binaryBuffer - GLB 의 바이너리 덩어리.
+ * @param { number | undefined } accessorIndex - COLOR_0 접근자 차례. (없으면 undefined)
+ * @param { number } vertexCount - 꼭짓점 수.
+ * @returns { Float32Array } 꼭짓점마다의 알파.
+ */
+function readVertexColorAlphas(json, binaryBuffer, accessorIndex, vertexCount) {
+	const alphas = new System.Float32Array(vertexCount).fill(1);
+	if (accessorIndex === undefined || json.accessors[accessorIndex].type !== "VEC4") {
+		return alphas;
+	}
+	const colors = readFloatAccessor(json, binaryBuffer, accessorIndex, true);
+	for (let vertexIndex = 0; vertexIndex < vertexCount && vertexIndex * 4 + 3 < colors.length; ++vertexIndex) {
+		alphas[vertexIndex] = colors[vertexIndex * 4 + 3];
+	}
+	return alphas;
 }
 
 //==============================================================================
@@ -767,10 +802,12 @@ function visitMeshNodes(json, visitEvent) {
 //==============================================================================
 /**
  * @param { ArrayBuffer } arrayBuffer - GLB 파일 전체.
- * @param { object | null } [outlineOptions] { width, partWidths, addedParts, innerParts, innerOverParts, innerWidth } 주면 GLB 의 바깥선 껍데기 대신 ".outline" 짝이 있는 노드의 몸으로 껍데기를 새로 짓는다. (모형 좌표의 굵기, partWidths 는 노드 이름마다, addedParts 는 짝이 없어도 껍데기를 지을 노드 이름)
+ * @param { object | null } [outlineOptions] { width, partWidths, addedParts, innerParts, innerOverParts, innerWidth, outlineWidthFromVertexColor } 주면 GLB 의 바깥선 껍데기 대신 ".outline" 짝이 있는 노드의 몸으로 껍데기를 새로 짓는다. (모형 좌표의 굵기, partWidths 는 노드 이름마다, addedParts 는 짝이 없어도 껍데기를 지을 노드 이름)
  *   width 가 0 이면 껍데기를 하나도 짓지 않는다. (GLB 의 껍데기도 담지 않음)
  *   innerParts(노드 이름들)는 innerWidth 가 0 보다 크면 그 굵기의 껍데기를 하나 더 지어 바깥선 껍데기 끝에 담고, 그 자리를 innerOutlineRanges({ start, count } 들)로 돌려준다. (몸을 그린 뒤 그 부위를 둘레의 가는 선과 함께 한 번 더 그림)
  *   innerParts 와 그 위에 얹힌 innerOverParts(노드 이름들, 유리 위의 빛 반사 등)의 몸이 든 자리는 GLB 의 노드 차례대로 innerBodyRanges 로 돌려준다. (innerParts 가 없으면 빔)
+ *   outlineWidthFromVertexColor (기본 false) 가 참이면 새로 짓는 껍데기(안쪽 껍데기도)의 굵기에 꼭짓점마다 COLOR_0 의 알파를 곱한다. (알파 0 은 선 없음, 1 은 width 그대로, COLOR_0 이 없거나 RGB 뿐이면 그대로)
+ *   lilToon 의 RGBA -> Normal & Width 의 A, 길티기어 Xrd 와 붕괴3rd 의 꼭짓점 색 바깥선 굵기와 같은 뜻이다. 짓기 때 곱하니 셰이더 비용이 없다. GLB 에 미리 그린 껍데기(재질 extras.outline)는 이미 부풀린 것이라 그대로 둔다.
  * @param { string } [colorSpace] - 색 공간. (ColorSpace, 기본은 엔진의 색 공간, 그릴 ToonRenderer 의 getColorSpace 와 같은 값. 선형 baseColorFactor 를 꼭짓점 sRGB 색으로 바꾸는 곡선을 고른다)
  * @returns { object } MeshBuilder.readArrays 의 꼴과 skeleton (없으면 null), innerOutlineRanges, innerBodyRanges. (ToonRenderer.createMesh 에 넘긴다)
  * @example <caption>재질 범위마다 따로 칠하기</caption>
@@ -802,6 +839,7 @@ export function readGlbArrays(arrayBuffer, outlineOptions = null, colorSpace = r
 	const nodeNames = readNodeNames(json);
 	const innerParts = isOutlineRebuilt && outlineOptions.innerParts !== undefined ? outlineOptions.innerParts : [];
 	const innerOverParts = isOutlineRebuilt && outlineOptions.innerOverParts !== undefined ? outlineOptions.innerOverParts : [];
+	const isWidthFromVertexColor = isOutlineRebuilt && outlineOptions.outlineWidthFromVertexColor === true;
 	const innerNodes = [];
 	const innerBodyRanges = [];
 	visitMeshNodes(json, (node, matrix, partNode) => {
@@ -814,7 +852,7 @@ export function readGlbArrays(arrayBuffer, outlineOptions = null, colorSpace = r
 		}
 		const outlineWidth = readRebuiltOutlineWidth(partNode, nodeNames, outlineOptions);
 		if (outlineWidth !== null) {
-			addRebuiltOutline(builder, json, binaryBuffer, node, matrix, outlineWidth);
+			addRebuiltOutline(builder, json, binaryBuffer, node, matrix, outlineWidth, isWidthFromVertexColor);
 		}
 		const nodeName = typeof partNode.name === "string" ? partNode.name : "";
 		if (innerParts.includes(nodeName)) {
@@ -833,7 +871,7 @@ export function readGlbArrays(arrayBuffer, outlineOptions = null, colorSpace = r
 			break;
 		}
 		const innerStart = builder.getOutlineIndexCount();
-		addRebuiltOutline(builder, json, binaryBuffer, innerNode.node, innerNode.matrix, innerWidth);
+		addRebuiltOutline(builder, json, binaryBuffer, innerNode.node, innerNode.matrix, innerWidth, isWidthFromVertexColor);
 		const innerCount = builder.getOutlineIndexCount() - innerStart;
 		if (innerCount > 0) {
 			innerOutlineRanges.push({ start: innerStart, count: innerCount });
@@ -913,7 +951,7 @@ export function decodeGlbImage(image) {
 //==============================================================================
 /**
  * @param { ArrayBuffer } arrayBuffer - GLB 파일 전체.
- * @param { object | null } [outlineOptions] readGlbArrays 와 같음.
+ * @param { object | null } [outlineOptions] readGlbArrays 와 같음. (outlineWidthFromVertexColor 도 같다)
  * @param { string } [colorSpace] - 색 공간. (readGlbArrays 와 같음, 기본은 엔진의 색 공간)
  * @returns { object } { 노드 이름: MeshBuilder.readArrays 의 꼴과 extras, alpha } 부품마다의 배열.
  * @example <caption>부품마다 메시를 따로 올려 하나만 숨기기</caption>
@@ -949,6 +987,7 @@ export function readGlbNodeArrays(arrayBuffer, outlineOptions = null, colorSpace
 	const partExtras = {};
 	const partAlphas = {};
 	const isOutlineRebuilt = outlineOptions !== null;
+	const isWidthFromVertexColor = isOutlineRebuilt && outlineOptions.outlineWidthFromVertexColor === true;
 	const nodeNames = readNodeNames(json);
 	visitMeshNodes(json, (node, matrix, partNode) => {
 		const nodeName = typeof partNode.name === "string" ? partNode.name : "";
@@ -974,7 +1013,7 @@ export function readGlbNodeArrays(arrayBuffer, outlineOptions = null, colorSpace
 		}
 		const outlineWidth = readRebuiltOutlineWidth(partNode, nodeNames, outlineOptions);
 		if (outlineWidth !== null) {
-			addRebuiltOutline(builders[partName], json, binaryBuffer, node, matrix, outlineWidth);
+			addRebuiltOutline(builders[partName], json, binaryBuffer, node, matrix, outlineWidth, isWidthFromVertexColor);
 		}
 	});
 	const partArrays = {};

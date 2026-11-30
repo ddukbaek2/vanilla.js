@@ -71,6 +71,8 @@ const FIRST_MATERIAL_TEXTURE_UNIT = 8;
 const AMBIENT_OCCLUSION_TEXTURE_UNIT = 16;
 // 노멀 맵 텍스처 유닛. (normalTexture 를 준 그리기만 묶는다. 안 쓰는 그리기는 기능 비트로 샘플러가 프로그램에서 빠진다)
 const NORMAL_TEXTURE_UNIT = 17;
+// 마스크 텍스처 유닛. (maskTexture 를 준 그리기만 묶는다. 안 쓰는 그리기는 기능 비트로 샘플러가 프로그램에서 빠진다)
+const MASK_TEXTURE_UNIT = 18;
 
 // 머티리얼이 그리기마다 묶을 수 있는 텍스처 수의 상한. (유닛 8 ~ 15)
 export const TOON_MAXIMUM_MATERIAL_TEXTURES = 8;
@@ -340,12 +342,17 @@ const SOLID_FEATURE_CHUNK = `#ifdef TOON_NO_BASE_TEXTURE
 #else
 #define TOON_USES_BOX_PROJECTION (normalSettings.z > 0.0)
 #endif
+#ifdef TOON_NO_MASK_TEXTURE
+#define TOON_USES_MASK_TEXTURE false
+#else
+#define TOON_USES_MASK_TEXTURE (surfaceSettings.x > 0.5)
+#endif
 `;
 
 // 몸 조각 셰이더의 기능 갈래. (순서가 기능 비트 자리다. 비트 i 가 켜져 있으면 그 갈래를 쓰는 그리기, 꺼져 있으면 TOON_NO_* 를 정의해 글을 뺀다)
 //   렌더러가 그리기의 텍스처, 빛 묶음, 그림자 입력을 보고 스스로 비트를 정한다. (유니티 셰이더 키워드 변형과 같은 꼴, 게임이 이름을 적지 않는다)
-const TOON_FEATURE_DEFINE_LIST = ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "rampTexture", "shadeStops", "rim", "shadeRim", "shadow", "intensityLimit", "normalMap", "boxProjection"];
-const TOON_FEATURE_DEFINE_TABLE = { baseTexture: "TOON_NO_BASE_TEXTURE", emissiveTexture: "TOON_NO_EMISSIVE_TEXTURE", decalTexture: "TOON_NO_DECAL_TEXTURE", matcap: "TOON_NO_MATCAP", angelRing: "TOON_NO_ANGEL_RING", rampTexture: "TOON_NO_RAMP_TEXTURE", shadeStops: "TOON_NO_SHADE_STOPS", rim: "TOON_NO_RIM", shadeRim: "TOON_NO_SHADE_RIM", shadow: "TOON_NO_SHADOW", intensityLimit: "TOON_NO_INTENSITY_LIMIT", normalMap: "TOON_NO_NORMAL_MAP", boxProjection: "TOON_NO_BOX_PROJECTION" };
+const TOON_FEATURE_DEFINE_LIST = ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "rampTexture", "shadeStops", "rim", "shadeRim", "shadow", "intensityLimit", "normalMap", "boxProjection", "maskTexture"];
+const TOON_FEATURE_DEFINE_TABLE = { baseTexture: "TOON_NO_BASE_TEXTURE", emissiveTexture: "TOON_NO_EMISSIVE_TEXTURE", decalTexture: "TOON_NO_DECAL_TEXTURE", matcap: "TOON_NO_MATCAP", angelRing: "TOON_NO_ANGEL_RING", rampTexture: "TOON_NO_RAMP_TEXTURE", shadeStops: "TOON_NO_SHADE_STOPS", rim: "TOON_NO_RIM", shadeRim: "TOON_NO_SHADE_RIM", shadow: "TOON_NO_SHADOW", intensityLimit: "TOON_NO_INTENSITY_LIMIT", normalMap: "TOON_NO_NORMAL_MAP", boxProjection: "TOON_NO_BOX_PROJECTION", maskTexture: "TOON_NO_MASK_TEXTURE" };
 const TOON_FEATURE_BASE_TEXTURE = 1;
 const TOON_FEATURE_EMISSIVE_TEXTURE = 2;
 const TOON_FEATURE_DECAL_TEXTURE = 4;
@@ -359,10 +366,11 @@ const TOON_FEATURE_SHADOW = 512;
 const TOON_FEATURE_INTENSITY_LIMIT = 1024;
 const TOON_FEATURE_NORMAL_MAP = 2048;
 const TOON_FEATURE_BOX_PROJECTION = 4096;
-const TOON_FEATURE_ALL = 8191;
+const TOON_FEATURE_MASK_TEXTURE = 8192;
+const TOON_FEATURE_ALL = 16383;
 const TOON_FEATURE_LIGHT_BIT_TABLE = { rampTexture: TOON_FEATURE_RAMP_TEXTURE, shadeStops: TOON_FEATURE_SHADE_STOPS, rim: TOON_FEATURE_RIM, shadeRim: TOON_FEATURE_SHADE_RIM, intensityLimit: TOON_FEATURE_INTENSITY_LIMIT }; // prewarmDrawQueue 의 lightFeatureList 이름 → 비트.
 const PREWARM_FINISH_PER_STEP = 3; // 미리 짓기가 한 걸음에 끝내는 프로그램 수. (끝내기의 유니폼 칸 읽기를 프레임에 나눈다)
-const TOON_FEATURE_DRAW_BITS = TOON_FEATURE_BASE_TEXTURE | TOON_FEATURE_EMISSIVE_TEXTURE | TOON_FEATURE_DECAL_TEXTURE | TOON_FEATURE_MATCAP | TOON_FEATURE_ANGEL_RING | TOON_FEATURE_SHADOW | TOON_FEATURE_NORMAL_MAP | TOON_FEATURE_BOX_PROJECTION;
+const TOON_FEATURE_DRAW_BITS = TOON_FEATURE_BASE_TEXTURE | TOON_FEATURE_EMISSIVE_TEXTURE | TOON_FEATURE_DECAL_TEXTURE | TOON_FEATURE_MATCAP | TOON_FEATURE_ANGEL_RING | TOON_FEATURE_SHADOW | TOON_FEATURE_NORMAL_MAP | TOON_FEATURE_BOX_PROJECTION | TOON_FEATURE_MASK_TEXTURE;
 
 // 몸을 그리는 조각 셰이더의 머리. (유니폼, 표면과 빛 구조, 공용 함수)
 const SOLID_FRAGMENT_HEAD = `#version 300 es
@@ -432,6 +440,7 @@ layout(std140) uniform ToonDrawMaterial {
 	float receivesShadow;
 	float shadeOffset;
 	vec4 normalSettings;
+	vec4 surfaceSettings;
 };
 uniform sampler2D baseColorTexture;
 uniform sampler2D emissiveTexture;
@@ -439,6 +448,7 @@ uniform sampler2D decalTexture;
 uniform sampler2D matcapTexture;
 uniform sampler2D angelRingTexture;
 uniform sampler2D normalMapTexture;
+uniform sampler2D surfaceMaskTexture;
 uniform sampler2DShadow shadowTexture;
 out vec4 fragmentColor;
 const float RECIPROCAL_PI = 0.3183098862;
@@ -458,6 +468,7 @@ struct ToonSurface {
 	float shadeOffset;
 	float specularMask;
 	float rimMask;
+	float matcapMask;
 };
 struct ToonLighting {
 	vec3 irradiance;
@@ -763,6 +774,14 @@ const SOLID_FRAGMENT_BODY = `ToonSurface readSurface() {
 	surface.shadeOffset = shadeOffset;
 	surface.specularMask = highlightScale.x;
 	surface.rimMask = highlightScale.y;
+	surface.matcapMask = 1.0;
+	if (TOON_USES_MASK_TEXTURE) {
+		// 마스크 텍스처: R 은 하이라이트, G 는 림, B 는 매트캡 세기에 곱한다. A 는 뒤 판을 위해 비워 둔다. (유니티 툰 셰이더의 High Color Mask, Rim Light Mask, MatCap Mask 를 한 장에, UV 는 노멀 맵과 같다)
+		vec3 mask = texture(surfaceMaskTexture, uv).rgb;
+		surface.specularMask *= mask.r;
+		surface.rimMask *= mask.g;
+		surface.matcapMask = mask.b;
+	}
 	return surface;
 }
 ToonLighting readLighting(ToonSurface surface) {
@@ -885,7 +904,8 @@ void main() {
 		ToonLighting lighting = readLighting(surface);
 		applyLight(surface, lighting);
 		float diffuseScale = energyNormalized > 0.5 ? RECIPROCAL_PI : 1.0;
-		color = albedo * lighting.irradiance * diffuseScale + lighting.specular * surface.specularMask + lighting.rim * surface.rimMask + emission;
+		// 밝기 바닥: 확산 몫을 바탕색 x minimumBrightness 아래로 내리지 않는다. (lilToon 의 明るさの下限, 유니티 툰 셰이더의 최소 밝기와 같은 뜻, 0 이면 그대로)
+		color = max(albedo * lighting.irradiance * diffuseScale, albedo * surfaceSettings.y) + lighting.specular * surface.specularMask + lighting.rim * surface.rimMask + emission;
 	}
 	// 보기 노멀과 해 빛색은 매캡과 천사 고리가 켜진 때만 쓰니 그 갈래 안에서 셈한다. (끄면 모든 화소가 셈하던 노멀 정규화와 빛 제한을 건너뜀, 값은 같다)
 	if (TOON_USES_MATCAP) {
@@ -896,7 +916,8 @@ void main() {
 #else
 		vec3 matcap = toLinear(texture(matcapTexture, vec2(viewNormal.x * 0.5 + 0.5, 0.5 - viewNormal.y * 0.5)).rgb) * mix(vec3(1.0), sunLightColor, lightColorUsageExtra.y);
 #endif
-		color = matcapSettings.z > 0.5 ? color + matcap * matcapSettings.y : color * mix(vec3(1.0), matcap, matcapSettings.y);
+		float matcapAmount = matcapSettings.y * surface.matcapMask;
+		color = matcapSettings.z > 0.5 ? color + matcap * matcapAmount : color * mix(vec3(1.0), matcap, matcapAmount);
 	}
 	if (TOON_USES_ANGEL_RING) {
 		vec3 viewNormal = normalize(viewRotation * surface.normal);
@@ -1708,12 +1729,12 @@ export function createMeshInstanceVertexArray(webGL2RenderingContext, mesh, inst
 // 전역 상수 목록. (재질 블록)
 // - 몸 프로그램의 재질 값(틴트, 빛남, 텍스처 쓰기, 무늬 옮김, 반사 세기 같은 것)은 std140 유니폼 블록 ToonDrawMaterial 하나에 담는다. (유니티 SRP Batcher 의 UnityPerMaterial 꼴)
 //   값이 같은 블록은 하나만 지어 두고(GPU 버퍼) 그리기마다 bindBufferBase 하나로 고른다. 바뀐 값은 새 블록을 지어 올린다. (그리기마다 유니폼 스물을 올리지 않는다)
-// - float 자리는 셰이더의 블록 선언 차례와 같다. (vec4 여섯, vec3 셋 + float 셋, vec2 + float 둘, float 넷, vec4 하나 = 48)
+// - float 자리는 셰이더의 블록 선언 차례와 같다. (vec4 여섯, vec3 셋 + float 셋, vec2 + float 둘, float 넷, vec4 둘 = 52)
 //==============================================================================
 // - 바깥선 껍데기 프로그램의 값(선 색, 굵기 배, 깊이 밀기, 빛 색, 알파)도 같은 꼴의 블록 ToonDrawOutline 에 담는다. (vec4, vec3 + float, float 셋 = 12)
 const MATERIAL_BLOCK_NAME = "ToonDrawMaterial";
 const MATERIAL_BLOCK_BINDING = 0; // 재질 블록의 바인딩 자리.
-const MATERIAL_BLOCK_FLOAT_COUNT = 48;
+const MATERIAL_BLOCK_FLOAT_COUNT = 52;
 const OUTLINE_BLOCK_NAME = "ToonDrawOutline";
 const OUTLINE_BLOCK_BINDING = 1;
 const OUTLINE_BLOCK_FLOAT_COUNT = 12;
@@ -1737,7 +1758,7 @@ export const EMPTY_OPTIONS = System.Object.freeze({}); // 꼴을 주지 않은 �
 
 
 //==============================================================================
-// 재질 블록 값 쓰기. (그리기 꼴을 ToonDrawMaterial 의 float 48 로 푼다, 기본값은 drawMesh 머리말과 같다)
+// 재질 블록 값 쓰기. (그리기 꼴을 ToonDrawMaterial 의 float 52 로 푼다, 기본값은 drawMesh 머리말과 같다)
 //==============================================================================
 /**
  * @param { Float32Array } values - 쓸 칸. (MATERIAL_BLOCK_FLOAT_COUNT)
@@ -1798,6 +1819,10 @@ function writeMaterialBlockValues(values, options) {
 	values[45] = options.normalScale !== undefined ? options.normalScale : 1;
 	values[46] = options.boxProjectionScale !== undefined ? System.Math.max(0, options.boxProjectionScale) : 0;
 	values[47] = 0;
+	values[48] = isTextureGiven(options.maskTexture) ? 1 : 0;
+	values[49] = options.minimumBrightness !== undefined ? System.Math.max(0, options.minimumBrightness) : 0;
+	values[50] = 0;
+	values[51] = 0;
 }
 
 //==============================================================================
@@ -1925,7 +1950,8 @@ export const DRAW_STATE_IS_DEPTH_PREPASSED = 28;
 const DRAW_STATE_FEATURE_BITS = 29; // 그리기 꼴이 정하는 몸 기능 갈래 비트. (텍스처 다섯, 그림자 받기)
 const DRAW_STATE_NORMAL_TEXTURE = 30;
 const DRAW_STATE_BOX_PROJECTION_SCALE = 31;
-const DRAW_STATE_COUNT = 32;
+const DRAW_STATE_MASK_TEXTURE = 32;
+const DRAW_STATE_COUNT = 33;
 
 //==============================================================================
 // 자동 인스턴싱으로 묶을 수 있는 푼 칸인지. (그리기 줄이 같은 모형, 같은 재질 블록의 이어진 것을 drawMeshBatch 한 번으로 그린다)
@@ -2009,7 +2035,8 @@ function writeDrawState(state, options) {
 	state[DRAW_STATE_IS_DEPTH_PREPASSED] = options.isDepthPrepassed === true;
 	state[DRAW_STATE_NORMAL_TEXTURE] = readTexture(options.normalTexture);
 	state[DRAW_STATE_BOX_PROJECTION_SCALE] = options.boxProjectionScale !== undefined && options.boxProjectionScale > 0 ? options.boxProjectionScale : 0;
-	state[DRAW_STATE_FEATURE_BITS] = (state[DRAW_STATE_BASE_COLOR_TEXTURE] !== null ? TOON_FEATURE_BASE_TEXTURE : 0) | (state[DRAW_STATE_EMISSIVE_TEXTURE] !== null ? TOON_FEATURE_EMISSIVE_TEXTURE : 0) | (state[DRAW_STATE_DECAL_TEXTURE] !== null ? TOON_FEATURE_DECAL_TEXTURE : 0) | (state[DRAW_STATE_MATCAP_TEXTURE] !== null ? TOON_FEATURE_MATCAP : 0) | (state[DRAW_STATE_ANGEL_RING_TEXTURE] !== null ? TOON_FEATURE_ANGEL_RING : 0) | (options.receivesShadow !== false ? TOON_FEATURE_SHADOW : 0) | (state[DRAW_STATE_NORMAL_TEXTURE] !== null ? TOON_FEATURE_NORMAL_MAP : 0) | (state[DRAW_STATE_BOX_PROJECTION_SCALE] > 0 ? TOON_FEATURE_BOX_PROJECTION : 0);
+	state[DRAW_STATE_MASK_TEXTURE] = readTexture(options.maskTexture);
+	state[DRAW_STATE_FEATURE_BITS] = (state[DRAW_STATE_BASE_COLOR_TEXTURE] !== null ? TOON_FEATURE_BASE_TEXTURE : 0) | (state[DRAW_STATE_EMISSIVE_TEXTURE] !== null ? TOON_FEATURE_EMISSIVE_TEXTURE : 0) | (state[DRAW_STATE_DECAL_TEXTURE] !== null ? TOON_FEATURE_DECAL_TEXTURE : 0) | (state[DRAW_STATE_MATCAP_TEXTURE] !== null ? TOON_FEATURE_MATCAP : 0) | (state[DRAW_STATE_ANGEL_RING_TEXTURE] !== null ? TOON_FEATURE_ANGEL_RING : 0) | (options.receivesShadow !== false ? TOON_FEATURE_SHADOW : 0) | (state[DRAW_STATE_NORMAL_TEXTURE] !== null ? TOON_FEATURE_NORMAL_MAP : 0) | (state[DRAW_STATE_BOX_PROJECTION_SCALE] > 0 ? TOON_FEATURE_BOX_PROJECTION : 0) | (state[DRAW_STATE_MASK_TEXTURE] !== null ? TOON_FEATURE_MASK_TEXTURE : 0);
 }
 
 //==============================================================================
@@ -2116,6 +2143,9 @@ function isSameOptionsSnapshot(entry, options) {
 //   specularScale, rimScale (기본 1) 은 그 그리기의 하이라이트와 림 배다. (0 이면 없음, 재질마다의 세기)
 //   normalTexture 는 접선 공간 노멀 맵이다. (RGB = 노멀 x 0.5 + 0.5, 접선 틀은 화면 미분으로 셈하니 모형에 접선 어트리뷰트가 없어도 된다) normalTexture 는 색 자료가 아니니 createTexture 의 isColorData 를 false 로 짓는다. normalScale (기본 1) 은 맵 노멀의 xy 배다. (0 이면 모형 노멀 그대로, glTF normalTexture.scale 과 같은 셈)
 //   boxProjectionScale (기본 0 이면 끔) 를 주면 바탕색과 노멀 맵을 모형 좌표의 상자 투영(면 노멀이 가장 큰 축의 나머지 두 좌표 x 값)으로 읽는다. UV 없는 모형용. (유니티 Triplanar, 언리얼 WorldAlignedTexture)
+//   minimumBrightness (기본 0) 는 빛을 받는 몸 색의 밝기 바닥이다. 확산 몫을 바탕색 x 그 값 아래로 내리지 않아 그늘이 새까맣게 가라앉지 않는다. (lilToon 의 明るさの下限, 유니티 툰 셰이더의 최소 밝기와 같은 뜻) 하이라이트, 림, 빛남은 그 위에 그대로 더한다. 0 이면 화면이 그대로다.
+//   maskTexture 는 텍셀마다 R 을 하이라이트, G 를 림, B 를 매트캡 세기에 곱하는 마스크다. (유니티 툰 셰이더의 High Color Mask, Rim Light Mask, MatCap Mask 를 한 장에 묶음, A 는 뒤 판을 위해 비워 둔다) maskTexture 는 색 자료가 아니니 createTexture 의 isColorData 를 false 로 짓는다.
+//   UV 는 노멀 맵과 같다. (uvTransform 을 건 UV, 상자 투영이면 상자 UV) 마스크를 주지 않은 그리기는 기능 비트로 샘플러와 셈이 프로그램에서 빠져 화면과 비용이 그대로다.
 //   matcapTexture 는 보기 공간 노멀로 읽는 매트캡이다. matcapStrength (기본 1), matcapBlend (ToonMatcapBlend.multiply 기본, add)
 //   outlineColor [r, g, b, a] sRGB 는 그 그리기의 껍데기 바깥선 색 (주지 않으면 setOutlineColor), outlineWidthScale (기본 1) 은 지은 굵기의 배다.
 //   outlineOffsetZ (기본 0) 는 껍데기를 카메라에서 먼 쪽으로 미는 월드 길이다. (몸 앞으로 비치지 않게, 유니티 툰 셰이더의 Offset Z)
@@ -2374,6 +2404,7 @@ export class ToonRenderer {
 		webGL2RenderingContext.uniform1i(solidProgram.getUniformLocation("localShadowTexture"), LOCAL_SHADOW_TEXTURE_UNIT);
 		webGL2RenderingContext.uniform1i(solidProgram.getUniformLocation("angelRingTexture"), ANGEL_RING_TEXTURE_UNIT);
 		webGL2RenderingContext.uniform1i(solidProgram.getUniformLocation("normalMapTexture"), NORMAL_TEXTURE_UNIT);
+		webGL2RenderingContext.uniform1i(solidProgram.getUniformLocation("surfaceMaskTexture"), MASK_TEXTURE_UNIT);
 		if (isAmbientOcclusion) {
 			webGL2RenderingContext.uniform1i(solidProgram.getUniformLocation("ambientOcclusionTexture"), AMBIENT_OCCLUSION_TEXTURE_UNIT);
 		}
@@ -4091,6 +4122,21 @@ export class ToonRenderer {
 	 * renderer.endFrame();
 	 * renderer.deleteTexture(normalTexture);
 	 * renderer.deleteTexture(checkerTexture);
+	 * @example <caption>밝기 바닥과 마스크 텍스처 (왼쪽은 그늘을 바닥까지만 어둡게, 오른쪽은 마스크 한 줄이 하이라이트와 림을 끔)</caption>
+	 * import { ToonRenderer, MeshBuilder, createSphereGeometry, Matrix4, Vector3 } from "./vanilla.js";
+	 * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+	 * const builder = new MeshBuilder();
+	 * builder.addPart(createSphereGeometry(0.6, 32, 16), Matrix4.createIdentity(), "#d0a080", { hasOutline: true });
+	 * const mesh = renderer.createMesh(builder.readArrays());
+	 * renderer.setSpecular(0.6, 64, 0, [1, 1, 1]);
+	 * renderer.setRimLight([0.5, 0.55, 0.7], 3, 0.2, 1);
+	 * const maskData = new Uint8Array([255, 255, 255, 0, 255, 255, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0]);
+	 * const maskTexture = renderer.createTexture({ width: 2, height: 2, data: maskData }, { isMipmapped: false, isFiltered: false, isColorData: false });
+	 * renderer.beginFrameWithMatrices(Matrix4.createLookAt(Vector3.create(0, 1, 4), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0)), Matrix4.createPerspective(0.8, 1, 0.1, 20));
+	 * renderer.drawMesh(mesh, Matrix4.createTranslation(-0.8, 0, 0), { minimumBrightness: 0.5 });
+	 * renderer.drawMesh(mesh, Matrix4.createTranslation(0.8, 0, 0), { maskTexture: maskTexture, minimumBrightness: 0.3 });
+	 * renderer.endFrame();
+	 * renderer.deleteTexture(maskTexture);
 	 */
 	drawMesh(mesh, modelMatrix, options = EMPTY_OPTIONS) {
 		if (mesh === null) {
@@ -5471,6 +5517,7 @@ export class ToonRenderer {
 		this.bindTextureUnit(MATCAP_TEXTURE_UNIT, matcapTexture);
 		this.bindTextureUnit(ANGEL_RING_TEXTURE_UNIT, angelRingTexture);
 		this.bindTextureUnit(NORMAL_TEXTURE_UNIT, state[DRAW_STATE_NORMAL_TEXTURE]);
+		this.bindTextureUnit(MASK_TEXTURE_UNIT, state[DRAW_STATE_MASK_TEXTURE]);
 		this.bindTexture2D(LOCAL_SHADOW_TEXTURE_UNIT, this.#localShadowInput !== null ? this.#localShadowInput.depthTexture : this.#emptyShadowTexture);
 		if (this.#ambientOcclusionInput !== null) {
 			this.bindTexture2D(AMBIENT_OCCLUSION_TEXTURE_UNIT, this.#ambientOcclusionInput.texture);
