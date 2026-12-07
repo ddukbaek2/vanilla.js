@@ -3,6 +3,7 @@
 //==============================================================================
 const System = globalThis;
 import { Object } from "../base/object.js";
+import { isResponseSuccess } from "../resource/responsecheck.js";
 
 // 빌드 판을 적는 meta 의 이름. (<meta name="build-version" content="...">)
 const DEFAULT_META_NAME = "build-version";
@@ -97,7 +98,7 @@ export class BuildInfo extends Object {
 		if (versionJsonPath !== "") {
 			try {
 				const response = await System.fetch(versionJsonPath, { cache: "no-cache" });
-				if (response.ok) {
+				if (isResponseSuccess(response, versionJsonPath)) {
 					const versionData = await response.json();
 					if (versionData !== null && typeof versionData === "object") {
 						this.#versionData = versionData;

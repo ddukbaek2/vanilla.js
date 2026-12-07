@@ -5,6 +5,7 @@ const System = globalThis;
 import { Vector2 } from "../base/vector2.js";
 import { Asset, AssetType } from "../core/asset.js";
 import { DecodedImageStore } from "../core/graphic/decodedimagestore.js";
+import { isResponseSuccess } from "./responsecheck.js";
 
 
 //==============================================================================
@@ -70,7 +71,7 @@ export class ImageAsset extends Asset {
 			response = null;
 		}
 		if (response !== null) {
-			if (!response.ok) {
+			if (!isResponseSuccess(response, assetPath)) {
 				throw new Error(`Load fail: ${assetPath}`);
 			}
 			const blob = await response.blob();

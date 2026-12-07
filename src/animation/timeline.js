@@ -14,6 +14,7 @@ import { Text } from "../core/component/text.js";
 import { ParticleSystem } from "../effect/particlesystem.js";
 import { ShaderSprite, ShaderSpriteEffect } from "../effect/shadersprite.js";
 import { AudioAsset } from "../resource/audioasset.js";
+import { isResponseSuccess } from "../resource/responsecheck.js";
 
 
 // 자료 속 방향 이름("in", "out", "inOut")과 트윈 함수 이름(easeIn, easeOut, easeInOut)의 짝. (자료 꼴은 그대로 둔다)
@@ -489,7 +490,7 @@ export class Timeline extends Object {
 	static async loadFromUrl(url) {
 		const response = await System.fetch(url);
 		// 실패 응답(404 등)은 받지 못한 것으로 친다.
-		if (!response.ok) {
+		if (!isResponseSuccess(response, url)) {
 			throw new System.Error(`Timeline: HTTP ${response.status}: ${url}`);
 		}
 		const description = await response.json();

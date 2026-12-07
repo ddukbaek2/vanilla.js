@@ -149,7 +149,7 @@ export class Paint extends Component {
 	// 색상 설정.
 	//==============================================================================
 	/**
-	 * @param { Color | string | CanvasGradient | CanvasPattern } other 색. (Color 나 "#rrggbb(aa)", "rgb(a)(...)" 글, null 이나 undefined 면 투명, 그 밖의 값은 무시한다)
+	 * @param { Color | string } other 색. (Color 나 "#rrggbb(aa)", "rgb(a)(...)" 글, null 이나 undefined 면 투명, 그 밖의 값은 무시한다)
 	 */
 	setColor(other) {
 		if (other === null || other === undefined) {

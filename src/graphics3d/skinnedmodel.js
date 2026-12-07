@@ -8,6 +8,7 @@ import { Quaternion } from "../base/quaternion.js";
 import { FbxLoader } from "./fbxloader.js";
 import { Material } from "./material.js";
 import { SkinnedModelAsset } from "./skinnedmodelasset.js";
+import { isResponseSuccess } from "../resource/responsecheck.js";
 
 
 //==============================================================================
@@ -541,7 +542,7 @@ export class SkinnedModel extends Object {
 	static async loadFromUrl(webGL2RenderingContext, url, skinnedModelRenderer) {
 		const model = await SkinnedModel.#loadCachedAsset(url, skinnedModelRenderer, async () => {
 			const response = await System.fetch(url);
-			if (!response.ok) {
+			if (!isResponseSuccess(response, url)) {
 				throw new Error(`SkinnedModel load failed: ${url}`);
 			}
 			const arrayBuffer = await response.arrayBuffer();

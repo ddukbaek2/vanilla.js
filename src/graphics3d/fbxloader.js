@@ -3,6 +3,7 @@
 //==============================================================================
 const System = globalThis;
 import { Object } from "../base/object.js";
+import { isResponseSuccess } from "../resource/responsecheck.js";
 
 
 //==============================================================================
@@ -107,7 +108,7 @@ export class FbxLoader extends Object {
 	 */
 	static async loadFromUrl(url) {
 		const response = await System.fetch(url);
-		if (!response.ok) {
+		if (!isResponseSuccess(response, url)) {
 			throw new Error(`FbxLoader load failed: ${url}`);
 		}
 		const arrayBuffer = await response.arrayBuffer();
