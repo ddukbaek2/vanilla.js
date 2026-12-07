@@ -66,7 +66,7 @@ try {
 		const { Engine, EngineConfiguration, Scene, Vector2, Graphic } = await import("/import.js");
 		const lineList = [
 			["16px sans-serif", "Score 12345 HP 98/100"],
-			["bold 13px sans-serif", "안녕하세요 플레이어님 가격 1,234원"],
+			["bold 13px sans-serif", "안녕하세요 용사님 가격 1,234원"],
 			["italic 20px serif", "AVATAR Toyota office ﬁ fi ffl"],
 			["24px system-ui", "office fifty Wâté naïve"],
 			["18px sans-serif", "😀👍🏽 👨‍👩‍👧 🇰🇷 1️⃣"],
