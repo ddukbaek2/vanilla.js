@@ -3031,7 +3031,11 @@ export class ToonRenderer {
 	 * @param { boolean } [isAmbientOcclusion] - 모서리 어둠을 켠 프레임의 몸 프로그램인지. (기본 false, setAmbientOcclusionTexture 로 텍스처를 건 프레임은 이 몸 프로그램을 쓴다)
 	 * @param { string } [colorSpace] - 색 공간. (ColorSpace, 기본은 엔진의 색 공간, 렌더러가 짓는 것과 같은 값을 준다)
 	 * @param { boolean } [isMorphed] - 모프 타깃(TOON_MORPH_GLSL)을 넣은 프로그램인지. (기본 false, 모프 가중치를 쓰는 그리기는 이 프로그램으로 그린다)
-	 * @returns { Array<object> } { vertexShader, fragmentShader, attributeLocationTable } 의 배열. (몸, 바깥선, 그림자 깊이)
+	 * @param { number } [featureMask] - 몸의 그리기 낱말. (기본 -1 이면 모든 갈래를 켠 몸, 렌더러가 그리기 꼴로 정하는 기능 비트와 같은 값을 주면 렌더러가 그 그리기에 짓는 몸과 같은 소스다)
+	 *   비트 i 는 baseTexture, emissiveTexture, decalTexture, matcap, angelRing, shadow, normalMap, boxProjection, maskTexture, shadeColorTexture, faceShadowTexture, hairHighlight, hairShiftTexture 차례이고, 1073741824 는 모프 타깃이다. (모프 비트가 있으면 isMorphed 와 같다)
+	 * @param { number } [lightFeatureMask] - 몸의 빛 낱말. (기본 0, featureMask 가 0 이상일 때만 본다, 비트 i 는 rampTexture, shadeStops, rim, shadeRim, intensityLimit, pointSpot, pointDecay, pointRange 차례)
+	 * @param { boolean } [isShadowAlphaTested] - alphaCutoff 를 준 그리기가 그림자를 드리우는지. (기본 false, 참이면 넷째로 알파 시험 그림자 깊이 프로그램을 붙인다)
+	 * @returns { Array<object> } { vertexShader, fragmentShader, attributeLocationTable } 의 배열. (몸, 바깥선, 그림자 깊이, isShadowAlphaTested 면 알파 시험 그림자 깊이까지)
 	 * @example <caption>로딩 동안 기본과 머티리얼의 프로그램을 뒤에서 링크해 두기</caption>
 	 * import { ToonRenderer, ToonMaterial, ShaderWarmer } from "./vanilla.js";
 	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
@@ -3049,14 +3053,33 @@ export class ToonRenderer {
 	 * }
 	 * const shaderWarmer = new ShaderWarmer(webGL2RenderingContext, sources);
 	 * shaderWarmer.update();
+	 * @example <caption>바탕 텍스처를 쓰고 알파 시험 그림자를 드리우는 그리기가 쓸 몸 변형과 그림자 깊이를 링크해 두기</caption>
+	 * import { ToonRenderer, ShaderWarmer } from "./vanilla.js";
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const baseTextureBit = 1;
+	 * const shadowBit = 32;
+	 * const sources = ToonRenderer.readProgramSources(null, null, false, undefined, false, baseTextureBit | shadowBit, 255, true);
+	 * if (sources.length !== 4 || !sources[0].fragmentShader.includes("#define TOON_NO_EMISSIVE_TEXTURE") || !sources[3].fragmentShader.includes("discard")) {
+	 * 	throw new Error("variant sources are wrong");
+	 * }
+	 * const shaderWarmer = new ShaderWarmer(webGL2RenderingContext, sources);
+	 * shaderWarmer.update();
 	 */
-	static readProgramSources(material = null, instanceLayout = null, isAmbientOcclusion = false, colorSpace = readEngineColorSpace(), isMorphed = false) {
-		const sources = composeToonProgramSources(material, instanceLayout, isAmbientOcclusion, colorSpace, [], isMorphed);
-		return [
+	static readProgramSources(material = null, instanceLayout = null, isAmbientOcclusion = false, colorSpace = readEngineColorSpace(), isMorphed = false, featureMask = -1, lightFeatureMask = 0, isShadowAlphaTested = false) {
+		// 렌더러와 같은 셈: 모든 갈래를 켠 낱말은 기본 몸이고, 아니면 꺼진 갈래를 지운 몸이다. (readSolidVariant, startSolidVariant)
+		const isVariant = featureMask >= 0 && !isFullFeatureMask(featureMask, lightFeatureMask);
+		const disabledFeatures = isVariant ? readDisabledFeatures(featureMask, lightFeatureMask) : [];
+		const isMorphedProgram = isMorphed === true || (featureMask >= 0 && (featureMask & TOON_DRAW_FEATURE_MORPH) !== 0);
+		const sources = composeToonProgramSources(material, instanceLayout, isAmbientOcclusion, colorSpace, disabledFeatures, isMorphedProgram);
+		const sourceList = [
 			{ vertexShader: sources.solidVertexShader, fragmentShader: sources.solidFragmentShader, attributeLocationTable: sources.attributeLocationTable },
 			{ vertexShader: sources.outlineVertexShader, fragmentShader: sources.outlineFragmentShader, attributeLocationTable: sources.attributeLocationTable },
 			{ vertexShader: sources.depthVertexShader, fragmentShader: sources.depthFragmentShader, attributeLocationTable: sources.attributeLocationTable },
 		];
+		if (isShadowAlphaTested === true) {
+			sourceList.push({ vertexShader: sources.depthAlphaTestVertexShader, fragmentShader: sources.depthAlphaTestFragmentShader, attributeLocationTable: sources.attributeLocationTable });
+		}
+		return sourceList;
 	}
 
 	//==============================================================================
