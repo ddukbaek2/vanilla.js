@@ -5,6 +5,8 @@
 //   미리 짓기 뒤에는 모든 프레임이 0 번이다. 미리 짓기 없이는 모프가 켜지는 프레임에 짓는다. 화면 바이트는 두 갈래가 같다.
 // - KHR_parallel_shader_compile 이 있는 컨텍스트(맡기고 프레임마다 묻는 길)와, 확장을 숨긴 컨텍스트(호출 안에서 짓는 길) 둘 다 본다.
 //   puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
+// - 깃허브 액션의 리눅스와 윈도우 크롬(SwiftShader)에는 그 확장이 없다. 기계의 사정이라 확장이 없으면 병렬 컴파일 길의 확인만 건너뛰고 줄을 찍는다.
+//   확장이 없는 기계는 VANILLA_TEST_HIDE_PARALLEL_COMPILE=1 로 흉내 낸다. (모든 컨텍스트에서 getExtension 이 그 이름에 null)
 //==============================================================================
 const System = globalThis;
 import fs from "node:fs";
@@ -68,12 +70,12 @@ try {
 		errorMessageList.push("pageerror: " + error.message);
 	});
 	await gotoPage(page, "http://127.0.0.1:" + port + "/");
-	result = await page.evaluate(async () => {
+	result = await page.evaluate(async (isAllHidden) => {
 		const { ToonRenderer, ToonDrawQueue, ToonScreenOutline, ToonOutlineWidthUnit, MeshBuilder, createSphereGeometry, createBoxGeometry, ShadowMap, Camera3D, Matrix4, Vector3 } = await import("/import.js");
 		// 캔버스 하나에 컨텍스트 하나. (serial 은 병렬 컴파일 확장을 숨겨 미리 짓기가 호출 안에서 짓는 길을 탄다)
 		const createContext = (canvasId, isParallelHidden) => {
 			const gl = document.getElementById(canvasId).getContext("webgl2", { antialias: false, preserveDrawingBuffer: true });
-			if (isParallelHidden) {
+			if (isParallelHidden || isAllHidden) {
 				const getExtension = gl.getExtension.bind(gl);
 				gl.getExtension = (name) => name === "KHR_parallel_shader_compile" ? null : getExtension(name);
 			}
@@ -198,7 +200,7 @@ try {
 			resultTable[canvasId] = { isParallel, plainFrameList, warmedFrameList, prewarmBuilt, isReady: prewarm.isReady() };
 		}
 		return resultTable;
-	});
+	}, process.env.VANILLA_TEST_HIDE_PARALLEL_COMPILE === "1");
 }
 finally {
 	await browser.close();
@@ -209,6 +211,10 @@ const builtList = (frameList) => frameList.map((frame) => frame.built.compile);
 for (const [canvasId, entry] of Object.entries(result)) {
 	const label = canvasId === "parallelCanvas" ? "병렬 컴파일 길" : "호출 안에서 짓는 길";
 	console.log("  " + label + " (확장 " + entry.isParallel + "): 가중치 [0, 1, 0.5, 0] 프레임별 짓기(컴파일) 수 미리 짓기 없이 " + JSON.stringify(builtList(entry.plainFrameList)) + ", 미리 짓기 뒤 " + JSON.stringify(builtList(entry.warmedFrameList)) + ", 미리 짓기가 지은 것 " + JSON.stringify(entry.prewarmBuilt));
+	if (canvasId === "parallelCanvas" && !entry.isParallel) {
+		console.log("[건너뜀] 병렬 컴파일 확장이 없어 이 길은 보지 않음");
+		continue;
+	}
 	check(entry.isParallel === (canvasId === "parallelCanvas"), label + ": 확장 있음과 숨김이 맞음");
 	check(entry.isReady === true, label + ": 미리 짓기가 끝남");
 	check(entry.prewarmBuilt.compile > 0 && entry.prewarmBuilt.link > 0, label + ": 미리 짓기가 프로그램을 지음");

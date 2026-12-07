@@ -9,6 +9,8 @@
 //   지운 직후, 다른 프로그램으로 그린 뒤, 다음 프레임, 미룬 지우기가 끝날 때까지 getError 가 0 인지, 지운 프로그램이 결국 GL 에서 지워지는지(isProgram) 본다.
 // - 갈래마다 되풀이 수는 SHADER_PROGRAM_DELETE_REPEAT_COUNT(기본 8), 다른 저장소를 시험하려면 SHADER_PROGRAM_DELETE_REPOSITORY_PATH.
 //   크롬 경로는 CHROME_PATH 로 바꿀 수 있다. puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
+// - 깃허브 액션의 리눅스와 윈도우 크롬(SwiftShader)에는 KHR_parallel_shader_compile 이 없다. 기계의 사정이라 확장이 없으면 확장 있음 확인만 건너뛰고 줄을 찍는다.
+//   확장이 없는 기계는 VANILLA_TEST_HIDE_PARALLEL_COMPILE=1 로 흉내 낸다. (getExtension 이 그 이름에 null)
 //==============================================================================
 import fs from "node:fs";
 import http from "node:http";
@@ -63,11 +65,15 @@ try {
 		consoleTextList.push(message.text());
 	});
 	await gotoPage(page, "http://127.0.0.1:" + port + "/");
-	result = await page.evaluate(async (repeatCount) => {
+	result = await page.evaluate(async (repeatCount, isParallelHidden) => {
 		const { ShaderProgram } = await import("/import.js");
 		const canvas = document.getElementById("canvas");
 		const webGL2RenderingContext = canvas.getContext("webgl2", { antialias: false });
-		const isParallelCompileSupported = ShaderProgram.isParallelCompileSupported(webGL2RenderingContext);
+		if (isParallelHidden) {
+				const getExtension = webGL2RenderingContext.getExtension.bind(webGL2RenderingContext);
+				webGL2RenderingContext.getExtension = (name) => name === "KHR_parallel_shader_compile" ? null : getExtension(name);
+			}
+			const isParallelCompileSupported = ShaderProgram.isParallelCompileSupported(webGL2RenderingContext);
 		const waitFrame = () => {
 			return new Promise((resolve) => {
 				requestAnimationFrame(() => {
@@ -207,7 +213,7 @@ try {
 		webGL2RenderingContext.deleteVertexArray(vertexArray);
 		webGL2RenderingContext.deleteBuffer(vertexBuffer);
 		return { isParallelCompileSupported, caseList };
-	}, repeatCount);
+	}, repeatCount, process.env.VANILLA_TEST_HIDE_PARALLEL_COMPILE === "1");
 	await page.close();
 }
 finally {
@@ -215,7 +221,12 @@ finally {
 	server.close();
 }
 
-check(result.isParallelCompileSupported, "병렬 컴파일 확장(KHR_parallel_shader_compile)이 있다 (없으면 이 시험이 보는 길을 타지 않는다)");
+if (result.isParallelCompileSupported) {
+	check(true, "병렬 컴파일 확장(KHR_parallel_shader_compile)이 있다");
+}
+else {
+	console.log("[건너뜀] 병렬 컴파일 확장이 없어 이 길은 보지 않음");
+}
 // 갈래마다 다 찍은 뒤에 견준다. (어느 갈래가 몇 번 났는지 한 번에 보게)
 for (const caseResult of result.caseList) {
 	for (const failure of caseResult.failureList) {
