@@ -21,6 +21,10 @@ const DEFAULT_SHADOW_NORMAL_BIAS = 1;
 const CUBE_FACE_FORWARDS = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
 const CUBE_FACE_UPS = [[0, 1, 0], [0, 1, 0], [0, 0, 1], [0, 0, 1], [0, 1, 0], [0, 1, 0]];
 
+// 점광과 스포트라이트 그림자의 기본 가까운 거리와, 빛이 닿는 거리가 끝없음(0)일 때의 먼 거리. (readPointLightShadowNear, readPointLightShadowFar)
+const POINT_LIGHT_SHADOW_DEFAULT_NEAR = 0.05;
+const POINT_LIGHT_SHADOW_DEFAULT_FAR = 30;
+
 /**
  * 그림자 깊이를 다시 그리는 방식. (ShadowMap 과 ShadowAtlas 의 setUpdateMode, ToonDrawQueue.drawShadows 와 drawLocalShadows 가 따른다)
  * - everyFrame: 매 프레임 드리우개 전부를 다시 그린다.
@@ -175,6 +179,40 @@ function createBasisViewMatrix(position, forward, up) {
 	elements[11] = 0;
 	elements[15] = 1;
 	return matrix;
+}
+
+//==============================================================================
+// 점광과 스포트라이트 그림자의 가까운 거리. (ToonLightSet.setPointLights 가 담고 ShadowAtlas.updateLights 가 칸을 지을 때 같은 셈)
+// - 유니티 빛의 그림자 Near Plane 처럼 하한을 0.001 과 빛이 닿는 거리 x 0.01 가운데 작은 쪽으로 묶는다. (유니티는 0.1 단위와 Range 의 1% 가운데 작은 쪽)
+//   빛이 닿는 거리가 아주 작은 빛(0.1 아래)도 그 거리에 견준 가까운 거리를 받아 빛 둘레가 잘리지 않는다.
+// - 주지 않으면 0.05 와 빛이 닿는 거리 x 0.05 가운데 작은 쪽이다. (빛이 닿는 거리 1 이상이면 0.05, 작은 빛에서 가까운 거리가 먼 거리를 넘어 그림자가 통째로 사라지지 않게)
+// - 빛이 닿는 거리가 0 이하(끝없음)면 그림자의 먼 거리 30 으로 셈한다. (readPointLightShadowFar 와 같다)
+// - 한 번 셈한 값을 다시 넣어도 같은 값이다. (빛 묶음이 담은 값을 아틀라스가 다시 셈한다)
+//==============================================================================
+/**
+ * @param { number | undefined } shadowNear - 빛이 준 가까운 거리. (없으면 undefined)
+ * @param { number | undefined } range - 빛이 닿는 거리. (0 이나 undefined 면 끝없음)
+ * @returns { number } 그림자 칸의 가까운 거리.
+ */
+export function readPointLightShadowNear(shadowNear, range) {
+	const shadowRange = range !== undefined && range > 0 ? range : POINT_LIGHT_SHADOW_DEFAULT_FAR;
+	if (shadowNear === undefined) {
+		return System.Math.min(POINT_LIGHT_SHADOW_DEFAULT_NEAR, shadowRange * 0.05);
+	}
+	return System.Math.max(System.Math.min(0.001, shadowRange * 0.01), shadowNear);
+}
+
+//==============================================================================
+// 점광과 스포트라이트 그림자의 먼 거리. (빛이 닿는 거리, 가까운 거리에 닿아도 빛이 닿는 거리 x 0.01 만큼은 남긴다)
+//==============================================================================
+/**
+ * @param { number } shadowNear - readPointLightShadowNear 의 가까운 거리.
+ * @param { number | undefined } range - 빛이 닿는 거리. (0 이나 undefined 면 30)
+ * @returns { number } 그림자 칸의 먼 거리.
+ */
+export function readPointLightShadowFar(shadowNear, range) {
+	const shadowRange = range !== undefined && range > 0 ? range : POINT_LIGHT_SHADOW_DEFAULT_FAR;
+	return System.Math.max(shadowNear + shadowRange * 0.01, shadowRange);
 }
 
 
@@ -534,7 +572,8 @@ export class ShadowMap extends Object {
 // 그림자 아틀라스. (점광과 스포트라이트의 실시간 그림자를 깊이 텍스처 한 장에 칸으로 나눠 담는다)
 // - 유니티 URP 의 추가 빛 그림자 아틀라스 꼴이다. 스포트라이트는 원근 그림자 맵 한 칸, 점광은 큐브 여섯 면을 칸 여섯에 (면마다 90 도 원근) 그린다.
 // - updateLights(빛 목록) 이 castsShadow 가 true 인 빛을 SHADOW_ATLAS_MAXIMUM_LIGHTS 까지 골라 칸을 나누고 칸마다 보기와 투영을 셈한다.
-//   빛은 ToonLightSet.setPointLights 의 꼴이다. { position, direction (있으면 스포트라이트), outerConeAngle, range (먼 거리, 0 이면 30), shadowNear (가까운 거리, 기본 0.05), castsShadow }
+//   빛은 ToonLightSet.setPointLights 의 꼴이다. { position, direction (있으면 스포트라이트), outerConeAngle, range (먼 거리, 0 이면 30), shadowNear (가까운 거리, readPointLightShadowNear), castsShadow }
+//   가까운 거리의 하한은 0.001 과 range x 0.01 가운데 작은 쪽, 주지 않으면 0.05 와 range x 0.05 가운데 작은 쪽, 먼 거리는 range 와 가까운 거리 + range x 0.01 가운데 큰 쪽이다. (유니티 그림자 Near Plane 꼴, 아주 작은 빛도 둘레가 잘리지 않는다)
 //   목록에서의 차례(lightIndex)를 적어 두어, ToonRenderer 가 그 점광에 이 그림자를 붙인다. (아틀라스는 기본 빛 묶음의 점광 목록으로 짓는다)
 // - 칸 크기는 유니티 URP 기본과 같이 정한다. 칸마다 tileResolution(기본 1024, URP 추가 빛 그림자 해상도 단계 High 의 기본값이고 빛의 기본 단계가 High)을 바라고,
 //   아틀라스(기본 2048, URP 기본)에 다 들어가지 않으면 다 들어갈 때까지 칸 한 변을 반씩 줄인다. (URP 의 shadowSlicesScaleFactor 를 두 배씩)
@@ -610,8 +649,8 @@ export class ShadowAtlas extends Object {
 			if (pointLight.castsShadow !== true || this.#lights.length >= SHADOW_ATLAS_MAXIMUM_LIGHTS) {
 				continue;
 			}
-			const near = pointLight.shadowNear !== undefined ? System.Math.max(0.001, pointLight.shadowNear) : 0.05;
-			const far = System.Math.max(near + 0.01, pointLight.range !== undefined && pointLight.range > 0 ? pointLight.range : 30);
+			const near = readPointLightShadowNear(pointLight.shadowNear, pointLight.range);
+			const far = readPointLightShadowFar(near, pointLight.range);
 			const direction = pointLight.direction !== undefined && pointLight.direction !== null ? normalizeDirection(pointLight.direction) : null;
 			const light = { lightIndex: lightIndex, position: pointLight.position.slice(), forward: [0, 0, 1], up: [0, 1, 0], tangent: 0, near: near, far: far, firstTile: tileCount };
 			if (direction !== null) {
