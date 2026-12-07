@@ -1202,8 +1202,11 @@ ToonLighting readLighting(ToonSurface surface) {
 		vec3 shape = pointLightShapes[index];
 		float lightShadow = 1.0;
 		int shadowSlot = int(pointLightShadowSlots[index] + 0.5) - 1;
-		if (shadowSlot >= 0 && TOON_USES_SHADOW) {
-			lightShadow = readLocalShadow(shadowSlot, surface.worldPosition, normal);
+		// 갈래 조건만 따로 건다. (그림자 갈래를 끈 몸에서 셰이더 컴파일러가 상수 조건 갈래를 지워 localShadowTexture 가 활성 샘플러에서 빠진다, 크롬 158 ANGLE 은 && 의 상수를 접지 않아 남았다)
+		if (TOON_USES_SHADOW) {
+			if (shadowSlot >= 0) {
+				lightShadow = readLocalShadow(shadowSlot, surface.worldPosition, normal);
+			}
 		}
 		float cosine = (dot(normal, lightDirection) + shape.z) / (1.0 + shape.z);
 		float rampCoordinate = readToonCoordinate(cosine, surface.shadeOffset) * lightShadow;

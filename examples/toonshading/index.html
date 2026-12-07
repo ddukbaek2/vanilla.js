@@ -2800,7 +2800,7 @@
 			return;
 		}
 		frameLimiter.lastRenderTime = nowTimestamp;
-		const cpuFrameStart = nowTimestamp;
+		const cpuFrameStart = System.performance.now(); // 찍기 모드도 실제 시각으로 잰다. (nowTimestamp 는 찍기 모드에서 프레임 번호 시각)
 		resizeCanvas();
 		const elapsedTime = (nowTimestamp - startTimestamp) / 1000;
 		const deltaTime = System.Math.min((nowTimestamp - previousTimestamp) / 1000, 0.1);
