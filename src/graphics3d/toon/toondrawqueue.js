@@ -4,7 +4,7 @@
 const System = globalThis;
 import { ToonBlendMode } from "./toonmaterial.js";
 import { TOON_SCREEN_OUTLINE_MAXIMUM_LINE_ID } from "./toonscreenoutline.js";
-import { writeInstanceBufferSphere, readMatrixDeterminant, isSameBatchState, DRAW_STATE_JOINT_MATRICES, DRAW_STATE_INDEX_START, DRAW_STATE_INDEX_COUNT, DRAW_STATE_IS_MIRRORED, DRAW_STATE_MATERIAL, DRAW_STATE_IS_TRANSPARENT, DRAW_STATE_HAS_OUTLINE, DRAW_STATE_IS_CULLED, DRAW_STATE_CASTS_SHADOW, DRAW_STATE_LINE_ID, DRAW_STATE_GROUP, DRAW_STATE_IS_DEPTH_PREPASSED, DRAW_STATE_IS_DRAWN_AFTER_POST_PROCESS, DRAW_STATE_BASE_COLOR_TEXTURE, DRAW_STATE_IS_BODY_DRAWN, DRAW_STATE_LIGHT_SET, DRAW_STATE_MORPH_WEIGHTS, EMPTY_OPTIONS, readActiveMorphWeights, applyEngineFrameTime } from "./toonrenderer.js";
+import { writeInstanceBufferSphere, readMatrixDeterminant, isSameBatchState, DRAW_STATE_JOINT_MATRICES, DRAW_STATE_INDEX_START, DRAW_STATE_INDEX_COUNT, DRAW_STATE_IS_MIRRORED, DRAW_STATE_MATERIAL, DRAW_STATE_IS_TRANSPARENT, DRAW_STATE_HAS_OUTLINE, DRAW_STATE_IS_CULLED, DRAW_STATE_CASTS_SHADOW, DRAW_STATE_LINE_ID, DRAW_STATE_GROUP, DRAW_STATE_IS_DEPTH_PREPASSED, DRAW_STATE_IS_DRAWN_AFTER_POST_PROCESS, DRAW_STATE_BASE_COLOR_TEXTURE, DRAW_STATE_IS_BODY_DRAWN, DRAW_STATE_LIGHT_SET, DRAW_STATE_MORPH_WEIGHTS, DRAW_STATE_ALPHA_CUTOFF, EMPTY_OPTIONS, readActiveMorphWeights, applyEngineFrameTime } from "./toonrenderer.js";
 import { ShadowUpdateMode } from "../shadowmap.js";
 import { Matrix4 } from "../../base/matrix4.js";
 
@@ -87,13 +87,19 @@ function writeCasterRecord(record, item) {
 	const instanceBuffer = item.instanceBuffer;
 	const matrixCount = instanceBuffer !== null ? 0 : (item.instances !== null ? item.instances.length : 1);
 	const morphWeights = readActiveMorphWeights(item.mesh, state[DRAW_STATE_MORPH_WEIGHTS]);
-	const valueCount = 7 + matrixCount * 16 + (instanceBuffer !== null ? 1 : 0) + (jointMatrices !== null ? jointMatrices.length : 0) + (morphWeights !== null ? morphWeights.length : 0);
+	// 알파 시험 드리우개는 재질 블록(불투명도, alphaCutoff, UV)과 바탕 텍스처, 인스턴스 틴트 알파도 그림자 모양이다. (아니면 보지 않는다)
+	const alphaTestBlock = item.alphaTestBlock;
+	const alphaTestTexture = alphaTestBlock !== null ? state[DRAW_STATE_BASE_COLOR_TEXTURE] : null;
+	const tintCount = alphaTestBlock !== null && item.instances !== null ? matrixCount : 0;
+	const valueCount = 7 + matrixCount * 16 + tintCount + (instanceBuffer !== null ? 1 : 0) + (jointMatrices !== null ? jointMatrices.length : 0) + (morphWeights !== null ? morphWeights.length : 0);
 	const generation = instanceBuffer !== null ? instanceBuffer.generation : -1;
-	let isChanged = record.mesh !== item.mesh || record.material !== material || record.instanceBuffer !== instanceBuffer || record.generation !== generation;
+	let isChanged = record.mesh !== item.mesh || record.material !== material || record.instanceBuffer !== instanceBuffer || record.generation !== generation || record.alphaTestBlock !== alphaTestBlock || record.alphaTestTexture !== alphaTestTexture;
 	record.mesh = item.mesh;
 	record.material = material;
 	record.instanceBuffer = instanceBuffer;
 	record.generation = generation;
+	record.alphaTestBlock = alphaTestBlock;
+	record.alphaTestTexture = alphaTestTexture;
 	if (record.values.length !== valueCount) {
 		record.values = new System.Float32Array(valueCount);
 		isChanged = true;
@@ -115,6 +121,11 @@ function writeCasterRecord(record, item) {
 		for (let instanceIndex = 0; instanceIndex < instances.length; ++instanceIndex) {
 			isChanged = writeRecordValues(values, index, instances[instanceIndex].modelMatrix.getElements(), 16) || isChanged;
 			index += 16;
+		}
+		for (let instanceIndex = 0; instanceIndex < tintCount; ++instanceIndex) {
+			const tintColor = instances[instanceIndex].tintColor;
+			isChanged = writeRecordValue(values, index, tintColor !== undefined ? tintColor[3] : 1) || isChanged;
+			index += 1;
 		}
 	}
 	else {
@@ -652,6 +663,11 @@ export class ToonDrawQueue {
 				const isMirrored = state[DRAW_STATE_IS_MIRRORED];
 				item.mirrorSign = isMirrored >= 0 ? isMirrored : (readMatrixDeterminant(item.modelMatrix.getElements()) < 0 ? 1 : 0);
 			}
+			// 알파 시험 그림자 드리우개의 재질 블록. (불투명도와 alphaCutoff 가 그림자 모양을 바꾸니 그림자 캐시가 블록이 바뀐 것을 본다, writeCasterRecord)
+			item.alphaTestBlock = null;
+			if (!item.isTransparent && state[DRAW_STATE_CASTS_SHADOW] && state[DRAW_STATE_ALPHA_CUTOFF] > 0) {
+				item.alphaTestBlock = item.materialBlock !== null ? item.materialBlock : renderer.readEntryMaterialBlock(entry, item.options);
+			}
 		}
 		this.#afterPostProcessItemCount = afterPostProcessItemCount;
 		this.#isResolved = true;
@@ -706,7 +722,7 @@ export class ToonDrawQueue {
 		const itemCount = this.#itemCount;
 		let item = itemList[itemCount];
 		if (item === undefined) {
-			item = { mesh: null, modelMatrix: null, instances: null, instanceBuffer: null, instanceCount: 0, options: null, drawItem: null, entry: null, heldEntry: null, heldRenderer: null, state: null, isTransparent: false, isAfterPostProcess: false, materialBlock: null, mirrorSign: 0, isStaticCaster: false, depthPosition: { x: 0, y: 0, z: 0 }, depth: 0 };
+			item = { mesh: null, modelMatrix: null, instances: null, instanceBuffer: null, instanceCount: 0, options: null, drawItem: null, entry: null, heldEntry: null, heldRenderer: null, state: null, isTransparent: false, isAfterPostProcess: false, materialBlock: null, alphaTestBlock: null, mirrorSign: 0, isStaticCaster: false, depthPosition: { x: 0, y: 0, z: 0 }, depth: 0 };
 			itemList.push(item);
 		}
 		item.mesh = mesh;
@@ -736,7 +752,7 @@ export class ToonDrawQueue {
 	//==============================================================================
 	/**
 	 * @param { object } renderer - ToonRenderer.
-	 * @returns { object } { isAmbientOcclusion, requests, morphLineSource } (requests 는 { material, instanceLayout, featureMask, lightFeatureMask, isBodyDrawn, isMorphed } 의 배열, isAmbientOcclusion 은 이 줄이 모서리 어둠을 켠 것, morphLineSource 는 모프 선의 판을 지을 ToonScreenOutline 이나 null)
+	 * @returns { object } { isAmbientOcclusion, requests, morphLineSource } (requests 는 { material, instanceLayout, featureMask, lightFeatureMask, isBodyDrawn, isMorphed, isShadowAlphaTested } 의 배열, isShadowAlphaTested 는 alphaCutoff 를 준 그림자 드리우개라 알파 시험 그림자 깊이를 쓰는지, isAmbientOcclusion 은 이 줄이 모서리 어둠을 켠 것, morphLineSource 는 모프 선의 판을 지을 ToonScreenOutline 이나 null)
 	 * @private
 	 */
 	readProgramRequests(renderer) {
@@ -754,6 +770,7 @@ export class ToonDrawQueue {
 				const instanceLayout = item.instanceBuffer !== null ? item.instanceBuffer.layout : null;
 				const lightSet = state[DRAW_STATE_LIGHT_SET] !== null ? state[DRAW_STATE_LIGHT_SET] : renderer.getLightSet();
 				const isBodyDrawn = state[DRAW_STATE_IS_BODY_DRAWN];
+				const isShadowAlphaTested = !item.isTransparent && !item.isAfterPostProcess && state[DRAW_STATE_CASTS_SHADOW] && state[DRAW_STATE_ALPHA_CUTOFF] > 0; // 알파 시험 그림자 깊이를 쓰는 드리우개. (drawShadowCasters 가 고르는 것과 같은 조건)
 				const mesh = item.mesh;
 				const hasMorphTargets = mesh.morph !== undefined && mesh.morph !== null; // 모프 타깃 텍스처가 없으면 가중치와 상관없이 모프 없이 그린다. (readActiveMorphWeights)
 				for (let morphState = 0; morphState < 2; ++morphState) {
@@ -763,12 +780,12 @@ export class ToonDrawQueue {
 					}
 					const featureMask = isBodyDrawn ? renderer.readFeatureMask(state, isMorphed) : -1;
 					const lightFeatureMask = isBodyDrawn ? renderer.readLightFeatureMask(lightSet) : 0;
-					const key = `${material !== null ? material.getId() : 0}/${instanceLayout !== null ? instanceLayout.getId() : 0}/${featureMask}/${lightFeatureMask}/${isMorphed ? 1 : 0}`;
+					const key = `${material !== null ? material.getId() : 0}/${instanceLayout !== null ? instanceLayout.getId() : 0}/${featureMask}/${lightFeatureMask}/${isMorphed ? 1 : 0}/${isShadowAlphaTested ? 1 : 0}`;
 					if (keySet.has(key)) {
 						continue;
 					}
 					keySet.add(key);
-					requests.push({ material: material, instanceLayout: instanceLayout, featureMask: featureMask, lightFeatureMask: lightFeatureMask, isBodyDrawn: isBodyDrawn, isMorphed: isMorphed });
+					requests.push({ material: material, instanceLayout: instanceLayout, featureMask: featureMask, lightFeatureMask: lightFeatureMask, isBodyDrawn: isBodyDrawn, isMorphed: isMorphed, isShadowAlphaTested: isShadowAlphaTested });
 				}
 				// 선의 판 주인은 모프 모형을 만났을 때만 읽는다. (모서리 어둠의 미리 그리기는 처음 읽을 때 지어지니 모프 없는 장면은 예전 그대로)
 				if (hasMorphTargets && morphLineSource === null && !item.isTransparent && !item.isAfterPostProcess) {
@@ -799,6 +816,7 @@ export class ToonDrawQueue {
 			item.entry = null;
 			item.state = null;
 			item.materialBlock = null;
+			item.alphaTestBlock = null;
 		}
 		this.#itemCount = 0;
 		this.#passList.length = 0;
@@ -1267,7 +1285,7 @@ export class ToonDrawQueue {
 				continue;
 			}
 			if (casterIndex >= recordList.length) {
-				recordList.push({ mesh: null, material: undefined, instanceBuffer: null, generation: -1, values: new System.Float32Array(0), stableFrameCount: 0, isStatic: false, drawItem: null, changeSerial: -1 });
+				recordList.push({ mesh: null, material: undefined, instanceBuffer: null, generation: -1, alphaTestBlock: null, alphaTestTexture: null, values: new System.Float32Array(0), stableFrameCount: 0, isStatic: false, drawItem: null, changeSerial: -1 });
 			}
 			const record = recordList[casterIndex];
 			casterIndex += 1;

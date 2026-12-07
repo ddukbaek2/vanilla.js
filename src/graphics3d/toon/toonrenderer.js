@@ -660,6 +660,38 @@ export function readToonSolidSamplerCount(material, isAmbientOcclusion = false, 
 }
 const PREWARM_FINISH_PER_STEP = 3; // 미리 짓기가 한 걸음에 끝내는 프로그램 수. (끝내기의 유니폼 칸 읽기를 프레임에 나눈다)
 
+// 몸 조각 셰이더의 재질 블록. (그리기마다 값이 같은 블록 하나, 바인딩 MATERIAL_BLOCK_BINDING, 알파 시험 그림자 깊이 조각 셰이더도 같은 블록을 읽는다)
+const MATERIAL_BLOCK_CHUNK = `layout(std140) uniform ToonDrawMaterial {
+	vec4 tintColor;
+	vec4 emissiveColor;
+	vec4 uvTransform;
+	vec4 decalUvTransform;
+	vec4 decalColor;
+	vec4 angelRingSettings;
+	vec3 textureEnabled;
+	float tintAmount;
+	vec3 matcapSettings;
+	float alpha;
+	vec3 angelRingColor;
+	float glowScale;
+	vec2 highlightScale;
+	float colorScale;
+	float softEdge;
+	float alphaCutoff;
+	float premultipliedOutput;
+	float receivesShadow;
+	float shadeOffset;
+	vec4 normalSettings;
+	vec4 surfaceSettings;
+	vec4 faceForwardSettings;
+	vec4 faceRightSettings;
+	vec4 hairHighlightColor;
+	vec4 hairHighlightSecondaryColor;
+	vec4 hairHighlightShape;
+	vec4 hairHighlightSettings;
+};
+`;
+
 // 몸을 그리는 조각 셰이더의 머리. (유니폼, 표면과 빛 구조, 공용 함수)
 const SOLID_FRAGMENT_HEAD = `#version 300 es
 precision highp float;
@@ -708,36 +740,7 @@ uniform vec4 shadeRimLight;
 #ifdef TOON_AMBIENT_OCCLUSION
 uniform sampler2D ambientOcclusionTexture;
 #endif
-layout(std140) uniform ToonDrawMaterial {
-	vec4 tintColor;
-	vec4 emissiveColor;
-	vec4 uvTransform;
-	vec4 decalUvTransform;
-	vec4 decalColor;
-	vec4 angelRingSettings;
-	vec3 textureEnabled;
-	float tintAmount;
-	vec3 matcapSettings;
-	float alpha;
-	vec3 angelRingColor;
-	float glowScale;
-	vec2 highlightScale;
-	float colorScale;
-	float softEdge;
-	float alphaCutoff;
-	float premultipliedOutput;
-	float receivesShadow;
-	float shadeOffset;
-	vec4 normalSettings;
-	vec4 surfaceSettings;
-	vec4 faceForwardSettings;
-	vec4 faceRightSettings;
-	vec4 hairHighlightColor;
-	vec4 hairHighlightSecondaryColor;
-	vec4 hairHighlightShape;
-	vec4 hairHighlightSettings;
-};
-uniform sampler2D baseColorTexture;
+${MATERIAL_BLOCK_CHUNK}uniform sampler2D baseColorTexture;
 uniform sampler2D emissiveTexture;
 uniform sampler2D decalTexture;
 uniform sampler2D matcapTexture;
@@ -1412,6 +1415,45 @@ void main() {
 }
 `;
 
+// 알파 시험(alphaCutoff > 0) 그리기의 그림자 깊이 셰이더. (유니티 URP ShadowCaster 의 _ALPHATEST_ON 변형 꼴, 렌더러가 그런 그리기를 처음 만날 때 짓는다)
+// - 몸 조각 셰이더의 readSurface 와 같은 불투명도(alpha x 틴트 알파 x 정점과 인스턴스 틴트 알파 x 바탕 텍스처 알파, 상자 투영이면 상자 UV)를 alphaCutoff 로 버린다.
+// - 머티리얼 표면 조각(applySurface)이 바꾼 알파는 들지 않는다. (조각은 몸의 표면 구조 전부를 읽어 그림자 깊이에서 돌리지 않는다)
+const DEPTH_ALPHA_TEST_VERTEX_BODY = `out vec3 localPosition;
+out vec2 surfaceUv;
+out float surfaceTintAlpha;
+void main() {
+	ToonVertex vertex = readVertex();
+	applyVertex(vertex);
+	localPosition = vertex.localPosition;
+	surfaceUv = vertex.uv;
+	surfaceTintAlpha = vertex.tint.a;
+	gl_Position = viewProjectionMatrix * vertex.modelMatrix * readSkinMatrix() * vec4(vertex.localPosition, 1.0);
+}
+`;
+const DEPTH_ALPHA_TEST_FRAGMENT_SHADER = `#version 300 es
+precision highp float;
+in vec3 localPosition;
+in vec2 surfaceUv;
+in float surfaceTintAlpha;
+${MATERIAL_BLOCK_CHUNK}uniform sampler2D baseColorTexture;
+void main() {
+	float opacity = alpha * tintColor.a * surfaceTintAlpha;
+	if (textureEnabled.x > 0.5) {
+		vec2 uv = surfaceUv * uvTransform.zw + uvTransform.xy;
+		if (normalSettings.z > 0.0) {
+			vec3 localFace = abs(cross(dFdx(localPosition), dFdy(localPosition)));
+			localFace += vec3(0.002, 0.001, 0.0) * (localFace.x + localFace.y + localFace.z);
+			vec2 boxUv = localFace.x >= localFace.y && localFace.x >= localFace.z ? localPosition.zy : (localFace.y >= localFace.z ? localPosition.xz : localPosition.xy);
+			uv = boxUv * normalSettings.z * uvTransform.zw + uvTransform.xy;
+		}
+		opacity *= texture(baseColorTexture, uv).a;
+	}
+	if (opacity < alphaCutoff) {
+		discard;
+	}
+}
+`;
+
 
 //==============================================================================
 // 머티리얼과 인스턴스 꼴로 세 프로그램의 소스 짓기. (둘 다 null 이면 기본 프로그램)
@@ -1423,7 +1465,7 @@ void main() {
  * @param { string } [colorSpace] - 색 공간. (ColorSpace, 기본은 엔진의 색 공간, linear 면 소스마다 #define VANILLA_COLOR_SPACE_LINEAR 1 이 들어간다)
  * @param { Array<string> } [disabledFeatures] - 몸 조각 셰이더에서 컴파일 때 지울 기능 갈래. (baseTexture, emissiveTexture, decalTexture, matcap, angelRing, rampTexture, shadeStops, rim, shadeRim, shadow, intensityLimit, normalMap, boxProjection, maskTexture, shadeColorTexture, faceShadowTexture, hairHighlight, hairShiftTexture, pointSpot, pointDecay, pointRange 가운데, 기본은 없음, 지운 갈래를 그리기 때 켜면 그 갈래는 그려지지 않는다. 렌더러는 그리기가 쓰지 않는 갈래를 스스로 알아 넘긴다)
  * @param { boolean } [isMorphed] - 세 정점 셰이더에 모프 타깃(TOON_MORPH_GLSL)을 넣을지. (기본 false 면 소스가 모프를 넣기 전과 바이트까지 같다, 렌더러는 모프 가중치를 쓰는 그리기만 참으로 짓는다)
- * @returns { object } 세 프로그램의 소스와 어트리뷰트 자리. ({ solidVertexShader, solidFragmentShader, outlineVertexShader, outlineFragmentShader, depthVertexShader, depthFragmentShader, attributeLocationTable })
+ * @returns { object } 세 프로그램의 소스와 어트리뷰트 자리. ({ solidVertexShader, solidFragmentShader, outlineVertexShader, outlineFragmentShader, depthVertexShader, depthFragmentShader, depthAlphaTestVertexShader, depthAlphaTestFragmentShader, attributeLocationTable }, depthAlphaTest 둘은 alphaCutoff 를 준 그리기의 그림자 깊이)
  * @example <caption>머티리얼과 인스턴스 꼴로 지은 몸 프로그램을 직접 컴파일해 보기</caption>
  * import { composeToonProgramSources, ToonMaterial, ToonInstanceLayout } from "./vanilla.js";
  * const material = new ToonMaterial({ name: "sway", vertexChunk: "void applyVertex(inout ToonVertex vertex) { vertex.localPosition.x += instanceSway * vertex.localPosition.y; }" });
@@ -1470,6 +1512,8 @@ export function composeToonProgramSources(material, instanceLayout, isAmbientOcc
 		outlineFragmentShader: addColorSpaceDefine(OUTLINE_FRAGMENT_SHADER, colorSpace),
 		depthVertexShader: addColorSpaceDefine(vertexHead + DEPTH_VERTEX_BODY, colorSpace),
 		depthFragmentShader: addColorSpaceDefine(DEPTH_FRAGMENT_SHADER, colorSpace),
+		depthAlphaTestVertexShader: addColorSpaceDefine(vertexHead + DEPTH_ALPHA_TEST_VERTEX_BODY, colorSpace),
+		depthAlphaTestFragmentShader: addColorSpaceDefine(DEPTH_ALPHA_TEST_FRAGMENT_SHADER, colorSpace),
 		attributeLocationTable: attributeLocationTable,
 	};
 }
@@ -2451,7 +2495,8 @@ const DRAW_STATE_HAIR_SHIFT_TEXTURE = 35; // 머리카락 하이라이트를 켠
 const DRAW_STATE_IS_HAIR_HIGHLIGHTED = 36;
 export const DRAW_STATE_IS_DRAWN_AFTER_POST_PROCESS = 37; // isDrawnAfterPostProcess 가 true. (그리기 줄이 후처리 뒤 그리기 자리로 보낸다)
 export const DRAW_STATE_MORPH_WEIGHTS = 38; // 꼴의 morphWeights 나 null. (null 이면 모형의 기본 가중치)
-const DRAW_STATE_COUNT = 39;
+export const DRAW_STATE_ALPHA_CUTOFF = 39; // 꼴의 alphaCutoff. (없으면 0, 0 보다 크면 그림자 깊이도 알파 시험 프로그램으로 그린다)
+const DRAW_STATE_COUNT = 40;
 
 //==============================================================================
 // 자동 인스턴싱으로 묶을 수 있는 푼 칸인지. (그리기 줄이 같은 모형, 같은 재질 블록의 이어진 것을 drawMeshBatch 한 번으로 그린다)
@@ -2543,6 +2588,7 @@ function writeDrawState(state, options) {
 	state[DRAW_STATE_IS_HAIR_HIGHLIGHTED] = isHairHighlightGiven(options);
 	state[DRAW_STATE_HAIR_SHIFT_TEXTURE] = state[DRAW_STATE_IS_HAIR_HIGHLIGHTED] ? readTexture(options.hairShiftTexture) : null;
 	state[DRAW_STATE_MORPH_WEIGHTS] = options.morphWeights !== undefined && options.morphWeights !== null ? options.morphWeights : null;
+	state[DRAW_STATE_ALPHA_CUTOFF] = options.alphaCutoff !== undefined ? options.alphaCutoff : 0;
 	state[DRAW_STATE_FEATURE_BITS] = (state[DRAW_STATE_BASE_COLOR_TEXTURE] !== null ? TOON_DRAW_FEATURE_BASE_TEXTURE : 0) | (state[DRAW_STATE_EMISSIVE_TEXTURE] !== null ? TOON_DRAW_FEATURE_EMISSIVE_TEXTURE : 0) | (state[DRAW_STATE_DECAL_TEXTURE] !== null ? TOON_DRAW_FEATURE_DECAL_TEXTURE : 0) | (state[DRAW_STATE_MATCAP_TEXTURE] !== null ? TOON_DRAW_FEATURE_MATCAP : 0) | (state[DRAW_STATE_ANGEL_RING_TEXTURE] !== null ? TOON_DRAW_FEATURE_ANGEL_RING : 0) | (options.receivesShadow !== false ? TOON_DRAW_FEATURE_SHADOW : 0) | (state[DRAW_STATE_NORMAL_TEXTURE] !== null ? TOON_DRAW_FEATURE_NORMAL_MAP : 0) | (state[DRAW_STATE_BOX_PROJECTION_SCALE] > 0 ? TOON_DRAW_FEATURE_BOX_PROJECTION : 0) | (state[DRAW_STATE_MASK_TEXTURE] !== null ? TOON_DRAW_FEATURE_MASK_TEXTURE : 0) | (state[DRAW_STATE_SHADE_COLOR_TEXTURE] !== null ? TOON_DRAW_FEATURE_SHADE_COLOR_TEXTURE : 0) | (state[DRAW_STATE_FACE_SHADOW_TEXTURE] !== null ? TOON_DRAW_FEATURE_FACE_SHADOW_TEXTURE : 0) | (state[DRAW_STATE_IS_HAIR_HIGHLIGHTED] ? TOON_DRAW_FEATURE_HAIR_HIGHLIGHT : 0) | (state[DRAW_STATE_HAIR_SHIFT_TEXTURE] !== null ? TOON_DRAW_FEATURE_HAIR_SHIFT_TEXTURE : 0);
 }
 
@@ -2719,6 +2765,7 @@ function isSameOptionsSnapshot(entry, options) {
 //   baseColorTexture(바탕색에 곱함, 알파는 불투명도에), emissiveTexture(빛남 색에 곱함), uvTransform [u 옮김, v 옮김, u 배, v 배] (KHR_texture_transform 의 offset, scale).
 //   decalTexture 는 바탕색 위에 알파로 덮는다(색 = 텍스처 x decalColor). decalEmission 만큼 그 색으로 빛난다. decalUvTransform 은 묶음 그림의 한 칸을 고를 때.
 //   alphaCutoff 는 불투명도가 그보다 작은 화소를 버린다. (0 이면 끔, glTF MASK)
+//   해 그림자와 점광 그림자의 깊이도 같은 불투명도(alpha, tintColor 와 인스턴스 틴트 알파, 바탕 텍스처 알파)로 버려 그림자가 오린 모양을 따른다. (유니티 URP ShadowCaster 의 _ALPHATEST_ON, 머티리얼 표면 조각이 바꾼 알파는 그림자에 들지 않는다)
 //   blendMode: ToonBlendMode.alpha(기본, 곧은 알파), premultiplied(미리 곱한 알파), additive(더하기). alpha 가 아니면 비치는 것으로 그린다.
 //   softEdge 는 pow(|dot(N, V)|, softEdge) 를 불투명도에 곱해 가장자리를 엷게 한다. (0 이면 끔, 프레넬 꼴)
 //   isMirrored 는 감기를 뒤집어 그린다. 주지 않으면 모형 행렬의 행렬식이 음수일 때 스스로 뒤집는다. 보기 행렬이 거울에 비쳤으면 그것도 더해 뒤집는다.
@@ -3233,7 +3280,7 @@ export class ToonRenderer {
 				return null;
 			}
 			if (baseProgramSet !== null) {
-				programSet = { solid: baseProgramSet.solid, outline: baseProgramSet.outline, depth: baseProgramSet.depth, isAmbientOcclusion: true, isShared: true };
+				programSet = { solid: baseProgramSet.solid, outline: baseProgramSet.outline, depth: baseProgramSet.depth, isAmbientOcclusion: true, isShared: true, baseProgramSet: baseProgramSet };
 			}
 		}
 		this.#programSets.set(key, programSet);
@@ -3389,7 +3436,7 @@ export class ToonRenderer {
 
 	//==============================================================================
 	// 그리기 줄에 담긴 것이 쓸 프로그램 변형을 그리지 않고 미리 짓기. (유니티 ShaderVariantCollection.WarmUp, 언리얼 PSO 캐시 꼴)
-	// - 머티리얼, 인스턴스 꼴, 몸 기능 비트(빛 묶음과 그리기 꼴이 정함), 모서리 어둠 몸, 바깥선, 그림자 깊이를 그리기 줄이 그릴 때와 같은 열쇠로 짓는다.
+	// - 머티리얼, 인스턴스 꼴, 몸 기능 비트(빛 묶음과 그리기 꼴이 정함), 모서리 어둠 몸, 바깥선, 그림자 깊이를 그리기 줄이 그릴 때와 같은 열쇠로 짓는다. (alphaCutoff 를 준 그림자 드리우개가 있으면 알파 시험 그림자 깊이도)
 	// - 모프 타깃이 있는 모형은 지금 가중치와 상관없이 모프를 넣은 것과 뺀 것을 둘 다 짓는다. (몸, 깊이 먼저 그리기, 바깥선 껍데기, 그림자 깊이, 선의 판에 그려지면 화면 공간 바깥선의 모프 선의 판까지)
 	// - 첫 그리기에서 처음 보는 조합의 프로그램을 짓느라 한 프레임이 끊기는 것을 불러오는 동안으로 옮긴다. 장면을 담은 뒤 첫 프레임 앞에서 한 번 부른다.
 	// - KHR_parallel_shader_compile 이 있으면 컴파일만 맡기고 프레임마다 끝났는지 물어 주 스레드를 막지 않는다. 없으면 이 호출 안에서 짓는다.
@@ -3443,6 +3490,12 @@ export class ToonRenderer {
 				const bodyProgramSet = programSet !== null && request.featureMask >= 0 ? this.readBodyProgramSet(programSet, request.material, request.featureMask, request.lightFeatureMask, false) : null;
 				if (bodyProgramSet !== null) {
 					this.readSolidVariant(bodyProgramSet, request.material, request.instanceLayout, request.featureMask, request.lightFeatureMask);
+				}
+				if (request.isShadowAlphaTested === true) {
+					const depthProgramSet = this.readProgramSetVariant(request.material, request.instanceLayout, false, isMorphed);
+					if (depthProgramSet !== null) {
+						this.readDepthAlphaTestEntry(depthProgramSet, request.material, request.instanceLayout, isMorphed);
+					}
 				}
 			}
 			for (const morphLineSource of programRequests.morphLineSourceList) {
@@ -3514,6 +3567,28 @@ export class ToonRenderer {
 				// 위와 같다.
 			}
 		}
+		// 알파 시험 그림자 깊이. (alphaCutoff 를 준 그림자 드리우개가 있는 머티리얼과 인스턴스 꼴마다 하나, 기본 칸의 것)
+		for (const request of programRequests.requests) {
+			if (request.isShadowAlphaTested !== true) {
+				continue;
+			}
+			const isMorphed = isMorphedProgramRequest(request);
+			const builtSet = this.#programSets.get(this.readProgramKey(request.material, request.instanceLayout, false, -1, 0, isMorphed));
+			if (builtSet === null || (builtSet !== undefined && builtSet.depthAlphaTest !== undefined)) {
+				continue;
+			}
+			const key = this.readDepthAlphaTestKey(request.material, request.instanceLayout, isMorphed);
+			if (this.#pendingBuilds.has(key)) {
+				continue;
+			}
+			try {
+				this.#pendingBuilds.set(key, this.startDepthAlphaTest(request.material, request.instanceLayout, isMorphed, true));
+				unitList.push({ isDepthAlphaTest: true, material: request.material, instanceLayout: request.instanceLayout, isMorphed: isMorphed });
+			}
+			catch (error) {
+				// 위와 같다.
+			}
+		}
 		if (unitList.length > 0) {
 			// 맡긴 컴파일과 링크 명령을 GPU 프로세스로 보낸다. (그리지 않는 프레임에는 명령이 저절로 흘러가지 않아 병렬 짓기가 시작되지 않을 수 있다)
 			webGL2RenderingContext.flush();
@@ -3542,7 +3617,7 @@ export class ToonRenderer {
 		};
 		addMorphLineSource(programRequests.morphLineSource);
 		const keySet = new System.Set();
-		const requestKey = (request) => `${request.material !== null ? request.material.getId() : 0}/${request.instanceLayout !== null ? request.instanceLayout.getId() : 0}/${request.featureMask}/${request.lightFeatureMask}/${isMorphedProgramRequest(request) ? 1 : 0}`;
+		const requestKey = (request) => `${request.material !== null ? request.material.getId() : 0}/${request.instanceLayout !== null ? request.instanceLayout.getId() : 0}/${request.featureMask}/${request.lightFeatureMask}/${isMorphedProgramRequest(request) ? 1 : 0}/${request.isShadowAlphaTested === true ? 1 : 0}`;
 		for (const request of requests) {
 			keySet.add(requestKey(request));
 		}
@@ -3594,7 +3669,7 @@ export class ToonRenderer {
 				lightFeatureMaskList.push(request.lightFeatureMask | addedMask);
 			}
 			for (const lightFeatureMask of lightFeatureMaskList) {
-				const expanded = { material: request.material, instanceLayout: request.instanceLayout, featureMask: request.featureMask, lightFeatureMask: lightFeatureMask, isBodyDrawn: request.isBodyDrawn, isMorphed: isMorphedProgramRequest(request) };
+				const expanded = { material: request.material, instanceLayout: request.instanceLayout, featureMask: request.featureMask, lightFeatureMask: lightFeatureMask, isBodyDrawn: request.isBodyDrawn, isMorphed: isMorphedProgramRequest(request), isShadowAlphaTested: request.isShadowAlphaTested === true };
 				const key = requestKey(expanded);
 				if (!keySet.has(key)) {
 					keySet.add(key);
@@ -3641,6 +3716,32 @@ export class ToonRenderer {
 				if (finishBudget > 0 && unit.morphLineSource.isLineMorphProgramBuildComplete()) {
 					unit.morphLineSource.finishLineMorphProgramBuild();
 					finishBudget -= 1;
+					unitList.splice(index, 1);
+				}
+				else {
+					index += 1;
+				}
+				continue;
+			}
+			if (unit.isDepthAlphaTest === true) {
+				// 알파 시험 그림자 깊이. (기본 칸이 지어진 뒤 끝내 그 칸에 넣는다, 기본 칸을 짓지 못했으면 버린다)
+				const depthKey = this.readDepthAlphaTestKey(unit.material, unit.instanceLayout, unit.isMorphed);
+				const depthPending = this.#pendingBuilds.get(depthKey);
+				const setKey = this.readProgramKey(unit.material, unit.instanceLayout, false, -1, 0, unit.isMorphed);
+				let isDepthDone = depthPending === undefined; // 그릴 때 이미 끝냈거나 머티리얼을 지웠다.
+				if (!isDepthDone && !this.#pendingBuilds.has(setKey)) {
+					const programSet = this.#programSets.get(setKey);
+					if (programSet === undefined || programSet === null) {
+						this.deletePendingPrograms(this.takePendingBuild(depthKey)); // 쓰일 칸이 없다.
+						isDepthDone = true;
+					}
+					else if (finishBudget > 0 && depthPending.isBuildComplete()) {
+						this.readDepthAlphaTestEntry(programSet, unit.material, unit.instanceLayout, unit.isMorphed);
+						finishBudget -= 1;
+						isDepthDone = true;
+					}
+				}
+				if (isDepthDone) {
 					unitList.splice(index, 1);
 				}
 				else {
@@ -3820,6 +3921,87 @@ export class ToonRenderer {
 	}
 
 	//==============================================================================
+	// 알파 시험 그림자 깊이 프로그램의 열쇠. (모서리 어둠과 상관없이 기본 칸의 것, 미리 짓기가 맡긴 칸의 열쇠)
+	//==============================================================================
+	/**
+	 * @param { ToonMaterial | null } material - 머티리얼.
+	 * @param { ToonInstanceLayout | null } instanceLayout - 인스턴스 꼴.
+	 * @param { boolean } isMorphed - 모프 프로그램 칸인지.
+	 * @returns { string } 열쇠. (프로그램 칸의 열쇠에 /depthAlphaTest 가 붙는다)
+	 * @private
+	 */
+	readDepthAlphaTestKey(material, instanceLayout, isMorphed) {
+		return `${this.readProgramKey(material, instanceLayout, false, -1, 0, isMorphed)}/depthAlphaTest`;
+	}
+
+	//==============================================================================
+	// 알파 시험 그림자 깊이 프로그램의 컴파일 시작. (isDeferred 면 결과를 확인하지 않고 맡기기만 한다)
+	//==============================================================================
+	/**
+	 * @param { ToonMaterial | null } material - 머티리얼.
+	 * @param { ToonInstanceLayout | null } instanceLayout - 인스턴스 꼴.
+	 * @param { boolean } isMorphed - 모프 타깃을 넣은 프로그램인지.
+	 * @param { boolean } isDeferred - 컴파일만 맡길 때 true.
+	 * @returns { ShaderProgram } 지은 프로그램.
+	 * @private
+	 */
+	startDepthAlphaTest(material, instanceLayout, isMorphed, isDeferred) {
+		const sources = composeToonProgramSources(material, instanceLayout, false, this.#colorSpace, [], isMorphed);
+		return new ShaderProgram(this.getWebGL2RenderingContext(), sources.depthAlphaTestVertexShader, sources.depthAlphaTestFragmentShader, sources.attributeLocationTable, isDeferred);
+	}
+
+	//==============================================================================
+	// 알파 시험 그림자 깊이 프로그램 칸 반환. (alphaCutoff 를 준 그리기의 그림자 깊이, 처음 쓸 때 짓는다, 짓지 못하면 알파 시험 없는 그림자 깊이 칸)
+	// - 유니티 URP ShadowCaster 의 _ALPHATEST_ON 변형 꼴이다. 알파 시험 없는 그리기는 지금 그림자 깊이 칸 그대로 쓴다. (비용과 화면 그대로)
+	// - 모서리 어둠 칸은 바깥선, 그림자 깊이처럼 기본 칸의 것을 같이 쓴다.
+	// - 짓기를 맡긴 것이 끝나지 않았으면 여기서 끝낸다. (알파 시험 없는 그림자로 대신 그리면 그림자 모양이 다르다)
+	//==============================================================================
+	/**
+	 * @param { object } programSet - readProgramSet 의 칸.
+	 * @param { ToonMaterial | null } material - 머티리얼.
+	 * @param { ToonInstanceLayout | null } instanceLayout - 인스턴스 꼴.
+	 * @param { boolean } isMorphed - 모프 프로그램 칸인지.
+	 * @returns { object } 그림자 깊이 프로그램 칸. ({ program, kind, lightSet, lightVersion }, kind 는 ToonProgramKind.depth)
+	 * @private
+	 */
+	readDepthAlphaTestEntry(programSet, material, instanceLayout, isMorphed) {
+		const depthProgramSet = programSet.isAmbientOcclusion === true ? programSet.baseProgramSet : programSet;
+		if (depthProgramSet.depthAlphaTest !== undefined) {
+			return depthProgramSet.depthAlphaTest;
+		}
+		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		let entry = depthProgramSet.depth;
+		try {
+			let depthProgram = this.takePendingBuild(this.readDepthAlphaTestKey(material, instanceLayout, isMorphed));
+			if (depthProgram === null) {
+				depthProgram = this.startDepthAlphaTest(material, instanceLayout, isMorphed, false);
+			}
+			depthProgram.finishBuild();
+			const previousProgram = webGL2RenderingContext.getParameter(webGL2RenderingContext.CURRENT_PROGRAM);
+			depthProgram.useProgram();
+			webGL2RenderingContext.uniform1i(depthProgram.getUniformLocation("baseColorTexture"), BASE_COLOR_TEXTURE_UNIT);
+			for (const [blockName, binding] of [[MATERIAL_BLOCK_NAME, MATERIAL_BLOCK_BINDING], [FRAME_BLOCK_NAME, FRAME_BLOCK_BINDING]]) {
+				const blockIndex = webGL2RenderingContext.getUniformBlockIndex(depthProgram.getProgram(), blockName);
+				if (blockIndex !== webGL2RenderingContext.INVALID_INDEX) {
+					webGL2RenderingContext.uniformBlockBinding(depthProgram.getProgram(), blockIndex, binding);
+				}
+			}
+			webGL2RenderingContext.useProgram(previousProgram);
+			entry = { program: depthProgram, kind: ToonProgramKind.depth, lightSet: null, lightVersion: -1 };
+		}
+		catch (error) {
+			const name = material !== null && material.getName() !== "" ? material.getName() : `${material !== null ? material.getId() : 0}`;
+			System.console.error(`ToonRenderer: 머티리얼 ${name} 의 알파 시험 그림자 깊이 셰이더를 짓지 못해 알파 시험 없이 그림자를 그립니다.`, error);
+			// 셰이더 탓이면 게임에 한 번 알리고 기억한다. 컨텍스트를 잃은 탓이면 기억하지 않고 되살린 뒤 다시 짓는다.
+			if (!reportShaderBuildFailure(webGL2RenderingContext, `ToonRenderer.${name}`, error)) {
+				return depthProgramSet.depth;
+			}
+		}
+		depthProgramSet.depthAlphaTest = entry;
+		return entry;
+	}
+
+	//==============================================================================
 	// 미리 짓기가 맡겨 둔 프로그램 꺼내기. (꺼내면 맡긴 칸에서 빠진다, 없으면 null)
 	//==============================================================================
 	/**
@@ -3885,6 +4067,11 @@ export class ToonRenderer {
 		}
 		programSet.outline.program.destroy();
 		programSet.depth.program.destroy();
+		// 알파 시험 그림자 깊이는 처음 쓸 때 지은 것만 제 것이다. (짓지 못해 그림자 깊이를 빌린 것은 지우지 않는다)
+		const depthAlphaTestEntry = programSet.depthAlphaTest;
+		if (depthAlphaTestEntry !== undefined && depthAlphaTestEntry !== programSet.depth) {
+			depthAlphaTestEntry.program.destroy();
+		}
 	}
 
 	//==============================================================================
@@ -6571,14 +6758,25 @@ export class ToonRenderer {
 		this.applyFrontFace(isMirrored ? webGL2RenderingContext.CW : webGL2RenderingContext.CCW);
 		const onBeforeDraw = state[DRAW_STATE_ON_BEFORE_DRAW];
 
-		// 그림자 패스. (몸의 깊이만)
+		// 그림자 패스. (몸의 깊이만, alphaCutoff 를 준 그리기는 바탕 텍스처 알파와 틴트 알파로 버리는 알파 시험 그림자 깊이로)
 		if (this.#isShadowPass) {
-			const depthEntry = programSet.depth;
+			const isAlphaTested = state[DRAW_STATE_ALPHA_CUTOFF] > 0;
+			const depthEntry = isAlphaTested ? this.readDepthAlphaTestEntry(programSet, material, instanceLayout, isMorphed) : programSet.depth;
 			depthEntry.program.useProgram();
 			this.uploadFrameUniforms(depthEntry);
 			this.uploadDrawUniforms(depthEntry.program, modelElements, isSkinned, instancedMode, jointMatrices);
 			if (isMorphed) {
 				this.uploadMorphUniforms(depthEntry.program, mesh.morph, morphWeights);
+			}
+			if (isAlphaTested) {
+				// 재질 블록과 바탕 텍스처. (몸과 같은 블록, 같은 유닛)
+				const materialBlocks = this.#materialBlocks;
+				if (drawEntry.materialBlock === null || drawEntry.materialBlock.buffer === null) {
+					writeMaterialBlockValues(materialBlocks.values, options);
+					drawEntry.materialBlock = this.readUniformBlock(materialBlocks);
+				}
+				this.bindBlock(materialBlocks, drawEntry.materialBlock);
+				this.bindTextureUnit(BASE_COLOR_TEXTURE_UNIT, state[DRAW_STATE_BASE_COLOR_TEXTURE]);
 			}
 			if (onBeforeDraw !== null) {
 				onBeforeDraw(depthEntry.program, webGL2RenderingContext, ToonProgramKind.depth);
