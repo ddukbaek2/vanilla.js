@@ -62,6 +62,19 @@ export const PageEvent = System.Object.freeze({
 	pointerDown: "pointerDown", // 창을 누름. (pointerdown, 포커스를 알리지 않아도 누르면 창은 포커스를 가진 것이다)
 	pointerLocked: "pointerLocked", // 포인터가 잠김. (setPointerLocked(true) 가 받아들여짐, 커서는 숨고 멈추며 마우스 이동량만 들어온다)
 	pointerUnlocked: "pointerUnlocked", // 포인터 잠금이 풀림. (setPointerLocked(false), 사용자가 Esc 로 풂, 창이 포커스를 잃음)
+	fullscreenEntered: "fullscreenEntered", // 전체 화면이 됨. (setWindowMode(WindowMode.fullscreen) 가 받아들여짐, fullscreenchange)
+	fullscreenExited: "fullscreenExited", // 전체 화면에서 나옴. (setWindowMode(WindowMode.windowed), 사용자가 Esc 로 나감, fullscreenchange)
+});
+
+
+//==============================================================================
+// 창 방식. (Engine.setWindowMode, getWindowMode)
+// - windowed: 창. (웹은 브라우저 창 안의 페이지)
+// - fullscreen: 경계 없는 전체 화면. (창이 모니터를 덮는다, 모니터 해상도는 바꾸지 않는다. 해상도를 바꾸는 배타 전체 화면은 없다)
+//==============================================================================
+export const WindowMode = System.Object.freeze({
+	windowed: "windowed", // 창.
+	fullscreen: "fullscreen", // 경계 없는 전체 화면.
 });
 
 
@@ -148,6 +161,11 @@ export class EngineConfiguration extends Object {
 	// 정하면 autoResizeOnWindowResize 로 맞출 때 창이 그보다 길쭉하면 캔버스를 그 비까지 줄여 창의 가운데에 둔다. (남는 곳은 페이지의 바탕)
 	// (게임 영역의 가로세로 비를 제한하는 포털처럼, 캔버스가 창을 다 채우면 안 되는 곳에서 정한다)
 	/** @type { number } */ maxCanvasAspectRatio;
+	// 캔버스 가로 나누기 세로의 하한. 0 이면 제한하지 않는다. (기본, 지금까지와 같다)
+	// 정하면 autoResizeOnWindowResize 로 맞출 때 창이 그보다 세로로 길면 캔버스의 세로를 그 비까지 줄여 창의 가운데에 둔다. (남는 곳은 페이지의 바탕)
+	// maxCanvasAspectRatio 는 긴 쪽 나누기 짧은 쪽이라 가로로 길든 세로로 길든 같은 비까지 받는다. 이 값은 세로로 긴 창만 막는다. 둘 다 정하면 둘 다 건다.
+	// 예: engineConfiguration.minCanvasAspectRatio = 1; (캔버스가 세로로 길어지지 않게, 가로 화면 게임)
+	/** @type { number } */ minCanvasAspectRatio;
 	// 손을 뗄 때(touchend, pointerup)에도 오디오 컨텍스트를 깨울지. 생성 때 정한다.
 	// 끄면(기본) 지금까지처럼 click, touchstart, keydown 에서만 깨운다. touchstart 는 사용자 활성화를 주지 않아,
 	// iOS WebKit 에서 앱 전환이나 전면 광고로 멈춘(suspended, interrupted) 컨텍스트를 화면을 끌기만 하는 게임이 다시 깨우지 못했다.
@@ -182,6 +200,7 @@ export class EngineConfiguration extends Object {
 		this.rebakeTextOnFontLoad = false;
 		this.useDevTools = true;
 		this.maxCanvasAspectRatio = 0;
+		this.minCanvasAspectRatio = 0;
 		this.resumeAudioOnTouchEnd = false;
 		this.colorSpace = ColorSpace.gamma;
 	}
@@ -239,6 +258,7 @@ export class Engine extends Object {
 	/** @private @type { boolean } */ #isPageHidden; // 페이지가 가려져 있는지.
 	/** @private @type { boolean } */ #isPointerLocked; // 포인터가 실제로 잠겨 있는지. (pointerlockchange 로 안다)
 	/** @private @type { boolean } */ #isPointerLockRequested; // 게임이 잠금을 바라는지. (거절되면 다음 사용자 입력에서 다시 건다, 풀리면 거짓)
+	/** @private @type { boolean } */ #isFullscreen; // 전체 화면인지. (fullscreenchange 로 안다)
 	/** @private @type { Array<Function> } */ #graphicErrorListeners; // 그래픽 오류 리스너. (({ kind, name, error }) => void)
 	/** @private @type { Array<Function> } */ #graphicContextEventListeners; // 그래픽 컨텍스트 이벤트 리스너. ((graphicContextEvent) => void)
 	/** @private @type { Array<Function> } */ #pageEventListeners; // 페이지 이벤트 리스너. ((pageEvent) => void)
@@ -299,6 +319,7 @@ export class Engine extends Object {
 		this.#isPageHidden = System.document.visibilityState === "hidden";
 		this.#isPointerLocked = false;
 		this.#isPointerLockRequested = false;
+		this.#isFullscreen = false;
 		this.#pageEventListeners = [];
 		this.#graphicContextEventListeners = [];
 		this.#graphicErrorListeners = [];
@@ -432,10 +453,15 @@ export class Engine extends Object {
 			const canvas = viewManager.getCanvas();
 
 			// 설정: 캔버스의 가로세로 비 제한. (창이 그보다 길쭉하면 캔버스를 줄여 창의 가운데에 둔다)
+			// - 하한(minCanvasAspectRatio)은 상한을 건 뒤의 가로로 세로를 줄인다. (창이 그보다 세로로 길 때)
 			const maxCanvasAspectRatio = engineConfiguration.maxCanvasAspectRatio;
-			if (maxCanvasAspectRatio > 0) {
-				const canvasWidth = System.Math.floor(System.Math.min(clientNativeSize.x, clientNativeSize.y * maxCanvasAspectRatio));
-				const canvasHeight = System.Math.floor(System.Math.min(clientNativeSize.y, clientNativeSize.x * maxCanvasAspectRatio));
+			const minCanvasAspectRatio = engineConfiguration.minCanvasAspectRatio;
+			if (maxCanvasAspectRatio > 0 || minCanvasAspectRatio > 0) {
+				const canvasWidth = maxCanvasAspectRatio > 0 ? System.Math.floor(System.Math.min(clientNativeSize.x, clientNativeSize.y * maxCanvasAspectRatio)) : clientNativeSize.x;
+				let canvasHeight = maxCanvasAspectRatio > 0 ? System.Math.floor(System.Math.min(clientNativeSize.y, clientNativeSize.x * maxCanvasAspectRatio)) : clientNativeSize.y;
+				if (minCanvasAspectRatio > 0) {
+					canvasHeight = System.Math.floor(System.Math.min(canvasHeight, canvasWidth / minCanvasAspectRatio));
+				}
 				const canvasLeft = System.Math.floor((clientNativeSize.x - canvasWidth) * 0.5);
 				const canvasTop = System.Math.floor((clientNativeSize.y - canvasHeight) * 0.5);
 				canvas.style.width = `${canvasWidth}px`;
@@ -795,6 +821,17 @@ export class Engine extends Object {
 				return;
 			}
 			const pageEvent = isPointerLocked ? PageEvent.pointerLocked : PageEvent.pointerUnlocked;
+			this.dispatchPageEvent(pageEvent);
+		});
+
+		// 전체 화면이 바뀔 때. (setWindowMode, 사용자가 Esc 로 나감, 페이지가 직접 건 전체 화면 모두. 캔버스를 품은 요소가 전체 화면이면 전체 화면이다)
+		// - 창 크기도 바뀌어 resize 가 따로 불린다. 여기서는 바뀌었을 때만 페이지 이벤트로 알린다.
+		System.document.addEventListener("fullscreenchange", () => {
+			const isFullscreen = this.#readFullscreen();
+			if (isFullscreen === this.#isFullscreen) {
+				return;
+			}
+			const pageEvent = isFullscreen ? PageEvent.fullscreenEntered : PageEvent.fullscreenExited;
 			this.dispatchPageEvent(pageEvent);
 		});
 
@@ -1532,6 +1569,143 @@ export class Engine extends Object {
 		}
 		catch (error) {
 		}
+	}
+
+	//==============================================================================
+	// 창 방식 설정. (창과 경계 없는 전체 화면, 유니티 Screen.fullScreenMode 의 Windowed 와 FullScreenWindow)
+	// - 웹은 Fullscreen API 로 문서 전체(document.documentElement)를 전체 화면으로 한다. 캔버스만 전체 화면으로 하면
+	//   브라우저 기본 스타일(:not(:root):fullscreen)이 너비, 높이, 여백을 !important 로 덮어 엔진의 캔버스 배치(가로세로 비 제한)와
+	//   캔버스 밖의 엔진 DOM(글자 입력칸)이 어긋난다. 문서 전체면 창 크기만 모니터 크기로 바뀌고 배치는 창과 같은 길로 맞춘다.
+	// - 브라우저는 사용자 동작(누름, 키) 처리기 안에서 부른 전체 화면만 받는다. 그 밖에서 부르면 거절되고 아무것도 바뀌지 않는다. (다시 걸지 않는다)
+	// - 전체 화면에서 나오는 것(windowed)은 사용자 동작이 없어도 된다. 사용자는 Esc 로도 나온다.
+	// - 실제로 바뀌면 페이지 이벤트 fullscreenEntered, fullscreenExited 로 알린다. (addPageEventListener)
+	// - 브라우저 자체의 전체 화면(F11)은 페이지가 알 수 없어 창으로 본다.
+	//==============================================================================
+	/**
+	 * @param { string } windowMode WindowMode.windowed 나 WindowMode.fullscreen.
+	 * @example <caption>F 키를 누르면 전체 화면과 창을 바꾸고, 바뀜을 받기</caption>
+	 * import { Engine, EngineConfiguration, Scene, PageEvent, WindowMode } from "./build/vanilla.js";
+	 *
+	 * const engine = new Engine(new EngineConfiguration());
+	 * engine.run(new Scene());
+	 * window.addEventListener("keydown", (keyboardEvent) => {
+	 * 	if (keyboardEvent.code === "KeyF") {
+	 * 		const isFullscreen = engine.getWindowMode() === WindowMode.fullscreen;
+	 * 		engine.setWindowMode(isFullscreen ? WindowMode.windowed : WindowMode.fullscreen);
+	 * 	}
+	 * });
+	 * engine.addPageEventListener((pageEvent) => {
+	 * 	if (pageEvent === PageEvent.fullscreenEntered) {
+	 * 		console.log("전체 화면");
+	 * 	}
+	 * 	else if (pageEvent === PageEvent.fullscreenExited) {
+	 * 		console.log("창");
+	 * 	}
+	 * });
+	 * console.log(engine.getWindowMode()); // 처음에는 "windowed"
+	 */
+	setWindowMode(windowMode) {
+		const document = System.document;
+		if (windowMode === WindowMode.fullscreen) {
+			if (this.#readFullscreen()) {
+				return;
+			}
+			const documentElement = document.documentElement;
+			if (!documentElement || typeof documentElement.requestFullscreen !== "function") {
+				return;
+			}
+			try {
+				const result = documentElement.requestFullscreen();
+				if (result && typeof result.catch === "function") {
+					result.catch(() => {
+					});
+				}
+			}
+			catch (error) {
+			}
+			return;
+		}
+		if (!document.fullscreenElement || typeof document.exitFullscreen !== "function") {
+			return;
+		}
+		try {
+			const result = document.exitFullscreen();
+			if (result && typeof result.catch === "function") {
+				result.catch(() => {
+				});
+			}
+		}
+		catch (error) {
+		}
+	}
+
+	//==============================================================================
+	// 창 방식 반환. (바란 것이 아니라 실제 상태, 전체 화면이 받아들여진 뒤부터 fullscreen)
+	//==============================================================================
+	/**
+	 * @returns { string } WindowMode.windowed 나 WindowMode.fullscreen.
+	 */
+	getWindowMode() {
+		return this.#isFullscreen ? WindowMode.fullscreen : WindowMode.windowed;
+	}
+
+	//==============================================================================
+	// 창 안쪽 크기 설정. (물리 픽셀, 유니티 Screen.SetResolution 의 창 크기)
+	// - 웹은 페이지가 브라우저 창 크기를 바꿀 수 없어 아무것도 하지 않고 거짓을 돌려준다. (러스트 데스크탑만 바꾼다)
+	// - 데스크탑도 전체 화면 중이면 바꾸지 않고 거짓이다. 창으로 돌아온 뒤 다시 부른다.
+	//==============================================================================
+	/**
+	 * @param { number } width 창 안쪽 너비. (물리 픽셀)
+	 * @param { number } height 창 안쪽 높이. (물리 픽셀)
+	 * @returns { boolean } 받아들였으면 참. (웹은 늘 거짓)
+	 * @example <caption>창 크기를 바꿔 보고, 안 되면 그대로 두기</caption>
+	 * import { Engine, EngineConfiguration, Scene } from "./build/vanilla.js";
+	 *
+	 * const engine = new Engine(new EngineConfiguration());
+	 * engine.run(new Scene());
+	 * const isAccepted = engine.setWindowSize(1280, 720);
+	 * console.log(isAccepted); // 웹은 false
+	 */
+	setWindowSize(width, height) {
+		return false;
+	}
+
+	//==============================================================================
+	// 모니터 크기 반환. (지금 창이 있는 모니터의 물리 픽셀 크기, 유니티 Screen.currentResolution)
+	// - 웹은 screen.width, screen.height 에 devicePixelRatio 를 곱해 반올림한다. (페이지 확대도 배율에 들어 대략의 값이다)
+	// - 읽을 수 없으면 null.
+	//==============================================================================
+	/**
+	 * @returns { { width: number, height: number } | null } 모니터의 물리 픽셀 너비와 높이.
+	 * @example <caption>모니터 크기로 창 크기 고르기</caption>
+	 * import { Engine, EngineConfiguration, Scene } from "./build/vanilla.js";
+	 *
+	 * const engine = new Engine(new EngineConfiguration());
+	 * engine.run(new Scene());
+	 * const monitorSize = engine.readMonitorSize();
+	 * if (monitorSize !== null) {
+	 * 	engine.setWindowSize(Math.floor(monitorSize.width * 0.75), Math.floor(monitorSize.height * 0.75));
+	 * }
+	 */
+	readMonitorSize() {
+		const screen = System.window.screen;
+		if (!screen || !(screen.width > 0) || !(screen.height > 0)) {
+			return null;
+		}
+		const devicePixelRatio = System.window.devicePixelRatio > 0 ? System.window.devicePixelRatio : 1;
+		return { width: System.Math.round(screen.width * devicePixelRatio), height: System.Math.round(screen.height * devicePixelRatio) };
+	}
+
+	//==============================================================================
+	// 캔버스를 품은 요소가 전체 화면인지. (문서 전체나 캔버스, 그 사이 요소)
+	//==============================================================================
+	#readFullscreen() {
+		const fullscreenElement = System.document.fullscreenElement;
+		const canvas = this.getCanvas();
+		if (!fullscreenElement || !canvas) {
+			return false;
+		}
+		return fullscreenElement === canvas || fullscreenElement.contains(canvas);
 	}
 
 	//==============================================================================
@@ -2391,6 +2565,12 @@ export class Engine extends Object {
 		}
 		else if (pageEvent === PageEvent.pointerUnlocked) {
 			this.#isPointerLocked = false;
+		}
+		else if (pageEvent === PageEvent.fullscreenEntered) {
+			this.#isFullscreen = true;
+		}
+		else if (pageEvent === PageEvent.fullscreenExited) {
+			this.#isFullscreen = false;
 		}
 		const pageEventListeners = this.#pageEventListeners.slice();
 		for (const pageEventListener of pageEventListeners) {
