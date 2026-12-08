@@ -4,7 +4,7 @@
 const System = globalThis;
 import { ToonBlendMode } from "./toonmaterial.js";
 import { TOON_SCREEN_OUTLINE_MAXIMUM_LINE_ID } from "./toonscreenoutline.js";
-import { writeInstanceBufferSphere, readMatrixDeterminant, isSameBatchState, DRAW_STATE_JOINT_MATRICES, DRAW_STATE_INDEX_START, DRAW_STATE_INDEX_COUNT, DRAW_STATE_IS_MIRRORED, DRAW_STATE_MATERIAL, DRAW_STATE_IS_TRANSPARENT, DRAW_STATE_HAS_OUTLINE, DRAW_STATE_IS_CULLED, DRAW_STATE_CASTS_SHADOW, DRAW_STATE_LINE_ID, DRAW_STATE_GROUP, DRAW_STATE_IS_DEPTH_PREPASSED, DRAW_STATE_BASE_COLOR_TEXTURE, DRAW_STATE_IS_BODY_DRAWN, DRAW_STATE_LIGHT_SET, EMPTY_OPTIONS } from "./toonrenderer.js";
+import { writeInstanceBufferSphere, readMatrixDeterminant, isSameBatchState, DRAW_STATE_JOINT_MATRICES, DRAW_STATE_INDEX_START, DRAW_STATE_INDEX_COUNT, DRAW_STATE_IS_MIRRORED, DRAW_STATE_MATERIAL, DRAW_STATE_IS_TRANSPARENT, DRAW_STATE_HAS_OUTLINE, DRAW_STATE_IS_CULLED, DRAW_STATE_CASTS_SHADOW, DRAW_STATE_LINE_ID, DRAW_STATE_GROUP, DRAW_STATE_IS_DEPTH_PREPASSED, DRAW_STATE_IS_DRAWN_AFTER_POST_PROCESS, DRAW_STATE_BASE_COLOR_TEXTURE, DRAW_STATE_IS_BODY_DRAWN, DRAW_STATE_LIGHT_SET, DRAW_STATE_MORPH_WEIGHTS, DRAW_STATE_ALPHA_CUTOFF, EMPTY_OPTIONS, readActiveMorphWeights, applyEngineFrameTime } from "./toonrenderer.js";
 import { ShadowUpdateMode } from "../shadowmap.js";
 import { Matrix4 } from "../../base/matrix4.js";
 
@@ -73,7 +73,7 @@ const INSTANCE_BUFFER_SPHERE = [0, 0, 0, 0]; // addMeshInstanceBuffer 의 경계
 
 //==============================================================================
 // 드리우개 기록 쓰기. (그림자 깊이에 닿는 값을 기록과 견주고 새 값으로 바꾼다, 다르면 true)
-// - 모형, 재질, 모형 행렬이나 인스턴스 행렬, 관절 행렬, 번호 버퍼의 범위, 화면 밖 거르기, 뒤집기. (틴트, 색, 바깥선 같은 것은 깊이에 닿지 않는다)
+// - 모형, 재질, 모형 행렬이나 인스턴스 행렬, 관절 행렬, 모프 가중치, 번호 버퍼의 범위, 화면 밖 거르기, 뒤집기. (틴트, 색, 바깥선 같은 것은 깊이에 닿지 않는다)
 //==============================================================================
 /**
  * @param { object } record - { mesh, material, values Float32Array, stableFrameCount, isStatic }
@@ -86,13 +86,20 @@ function writeCasterRecord(record, item) {
 	const jointMatrices = state[DRAW_STATE_JOINT_MATRICES];
 	const instanceBuffer = item.instanceBuffer;
 	const matrixCount = instanceBuffer !== null ? 0 : (item.instances !== null ? item.instances.length : 1);
-	const valueCount = 6 + matrixCount * 16 + (instanceBuffer !== null ? 1 : 0) + (jointMatrices !== null ? jointMatrices.length : 0);
+	const morphWeights = readActiveMorphWeights(item.mesh, state[DRAW_STATE_MORPH_WEIGHTS]);
+	// 알파 시험 드리우개는 재질 블록(불투명도, alphaCutoff, UV)과 바탕 텍스처, 인스턴스 틴트 알파도 그림자 모양이다. (아니면 보지 않는다)
+	const alphaTestBlock = item.alphaTestBlock;
+	const alphaTestTexture = alphaTestBlock !== null ? state[DRAW_STATE_BASE_COLOR_TEXTURE] : null;
+	const tintCount = alphaTestBlock !== null && item.instances !== null ? matrixCount : 0;
+	const valueCount = 7 + matrixCount * 16 + tintCount + (instanceBuffer !== null ? 1 : 0) + (jointMatrices !== null ? jointMatrices.length : 0) + (morphWeights !== null ? morphWeights.length : 0);
 	const generation = instanceBuffer !== null ? instanceBuffer.generation : -1;
-	let isChanged = record.mesh !== item.mesh || record.material !== material || record.instanceBuffer !== instanceBuffer || record.generation !== generation;
+	let isChanged = record.mesh !== item.mesh || record.material !== material || record.instanceBuffer !== instanceBuffer || record.generation !== generation || record.alphaTestBlock !== alphaTestBlock || record.alphaTestTexture !== alphaTestTexture;
 	record.mesh = item.mesh;
 	record.material = material;
 	record.instanceBuffer = instanceBuffer;
 	record.generation = generation;
+	record.alphaTestBlock = alphaTestBlock;
+	record.alphaTestTexture = alphaTestTexture;
 	if (record.values.length !== valueCount) {
 		record.values = new System.Float32Array(valueCount);
 		isChanged = true;
@@ -115,6 +122,11 @@ function writeCasterRecord(record, item) {
 			isChanged = writeRecordValues(values, index, instances[instanceIndex].modelMatrix.getElements(), 16) || isChanged;
 			index += 16;
 		}
+		for (let instanceIndex = 0; instanceIndex < tintCount; ++instanceIndex) {
+			const tintColor = instances[instanceIndex].tintColor;
+			isChanged = writeRecordValue(values, index, tintColor !== undefined ? tintColor[3] : 1) || isChanged;
+			index += 1;
+		}
 	}
 	else {
 		isChanged = writeRecordValues(values, index, item.modelMatrix.getElements(), 16) || isChanged;
@@ -122,6 +134,13 @@ function writeCasterRecord(record, item) {
 	}
 	if (jointMatrices !== null) {
 		isChanged = writeRecordValues(values, index, jointMatrices, jointMatrices.length) || isChanged;
+		index += jointMatrices.length;
+	}
+	// 모프 가중치. (모프를 쓰지 않으면 -1 하나, 쓰면 수와 값, readActiveMorphWeights)
+	isChanged = writeRecordValue(values, index, morphWeights !== null ? morphWeights.length : -1) || isChanged;
+	index += 1;
+	if (morphWeights !== null) {
+		isChanged = writeRecordValues(values, index, morphWeights, morphWeights.length) || isChanged;
 	}
 	return isChanged;
 }
@@ -235,6 +254,8 @@ function isSameValues(values, other) {
  * - afterOpaque: 불투명한 몸 뒤, 바깥선 껍데기 앞.
  * - afterOutline: 바깥선 껍데기와 화면 공간 바깥선 뒤, 비치는 것 앞.
  * - afterTransparent: 비치는 것 뒤. (효과)
+ * - afterPostProcess: 후처리(톤매핑, 블룸, 색 보정) 뒤, FXAA 앞. (setPostProcess 로 맡긴 ToonPostProcess 의 end 가 부른다, 화면 색, 씬 깊이)
+ *   꼴의 isDrawnAfterPostProcess 로 보낸 모형보다 먼저 부른다. 여기서 깊이를 비우면 그 모형들이 장면에 가리지 않고 늘 위에 보인다.
  * @example <caption>불투명한 것 뒤에 하늘 그리기</caption>
  * import { ToonDrawQueue, ToonDrawStage } from "./vanilla.js";
  * const queue = new ToonDrawQueue();
@@ -247,6 +268,7 @@ export const ToonDrawStage = System.Object.freeze({
 	afterOpaque: "afterOpaque", // 불투명한 몸 뒤, 바깥선 껍데기 앞.
 	afterOutline: "afterOutline", // 바깥선 껍데기와 화면 공간 바깥선 뒤, 비치는 것 앞.
 	afterTransparent: "afterTransparent", // 비치는 것 뒤.
+	afterPostProcess: "afterPostProcess", // 후처리(톤매핑, 블룸, 색 보정) 뒤, FXAA 앞.
 });
 
 
@@ -258,7 +280,7 @@ export const ToonDrawStage = System.Object.freeze({
 //   setOption(이름, 값) 이나 setOptions(새 꼴) 은 스스로 표시한다. 꼴 객체의 값(틴트 배열의 수까지)을 그 자리에서 고쳤으면 markDirty() 를 부른다.
 // - 모형 행렬은 복사해 쥔다. 바꾸면 setModelMatrix 로 넘긴다. (그 자리에서 고친 행렬도 다시 넘긴다, 쥔 행렬을 고치지 않는다)
 //   바뀐 것(모형, 행렬, 꼴)이 없는 항목은 그림자 캐시(ShadowUpdateMode.onChange)도 견주지 않는다. (뼈대 행렬이 있으면 견준다)
-// - addMesh 와 화면이 같다. 꼴은 addMesh 의 꼴과 같다. (ToonRenderer.drawMesh 의 꼴과 castsShadow, group, isDepthPrepassed, lineId, hasScreenOutline, hasCreaseLine)
+// - addMesh 와 화면이 같다. 꼴은 addMesh 의 꼴과 같다. (ToonRenderer.drawMesh 의 꼴과 castsShadow, group, isDepthPrepassed, lineId, hasScreenOutline, hasCreaseLine, isDrawnAfterPostProcess)
 //==============================================================================
 /**
  * @example <caption>꼴을 바꿀 때만 표시하기</caption>
@@ -491,7 +513,13 @@ export class ToonDrawItem {
 // - 사용: 매 프레임 clear() → addMesh / addMeshInstanced / addMeshInstanceBuffer / addPass → (drawShadows) → draw(renderer, camera) 나 drawWithMatrices(renderer, 보기 행렬, 투영 행렬)
 //   draw 는 renderer.beginFrameWithCamera(camera) 와 endFrame 을 스스로 부른다. drawWithMatrices 는 beginFrameWithMatrices 를 부른다. (직교 원 행렬 카메라)
 //   화면 사각형(ToonRenderer.setScreenRect)은 그 전에 건다. clear 는 담은 모형과 단계 콜백을 모두 비운다. (화면 공간 바깥선은 그대로 둔다)
-// - 담는 것은 행렬과 꼴의 참조다. draw 를 부를 때까지 고치지 않는다.
+// - 담는 것은 행렬과 꼴의 참조다. draw 를 부를 때까지 고치지 않는다. (후처리 뒤 그리기가 있으면 후처리의 end 까지)
+// - 후처리 뒤 그리기: 꼴에 isDrawnAfterPostProcess: true 를 준 모형은 장면(그림자, 선의 판, 모서리 어둠, 몸, 바깥선, 비치는 것)에서 빠지고,
+//   setPostProcess 로 맡긴 ToonPostProcess 의 end 에서 톤매핑, 블룸, 색 보정을 마친 화면 위, FXAA 앞에 그린다. (유니티 URP 의 AfterRenderingPostProcessing 에 Render Objects 로 거르는 꼴)
+//   차례: 단계 afterPostProcess 콜백 → 불투명한 것(담은 차례) → 비치는 것(먼 것부터, 묶음과 깊이 먼저는 장면과 같다). 렌더러는 그동안 화면 색(setHdrOutput(false))을 내고 끝나면 되돌린다.
+//   씬 깊이로 깊이 시험을 해 장면에 가린다. 늘 위에 보이려면 단계 afterPostProcess 에서 깊이를 비운다. 빛 셈은 장면과 같고 톤매핑만 거치지 않는다. 정한 색 그대로 내려면 빛을 받지 않는 부위(MeshBuilder.addPart 의 isUnlit)로 짓는다.
+//   후처리를 맡기지 않으면 같은 프레임의 맨 끝(afterTransparent 뒤)에 그대로 그린다. (URP 도 후처리가 꺼져도 그 자리의 패스는 돈다)
+//   draw 는 그 프레임의 보기 투영 행렬을 복사해 두고 후처리의 addAfterPostProcessPass 에 넣는다. 그 사이 렌더러 통계(getFrameStatistics)는 후처리 뒤 그리기의 것으로 바뀐다.
 //==============================================================================
 /**
  * @example <caption>모형마다 바깥선 꼴 정하기</caption>
@@ -549,6 +577,12 @@ export class ToonDrawQueue {
 	/** @private @type { WeakMap<object, object> } */ #lineGroupOfMesh; // 모형 → { serial, firstIndex, lastIndex } (모형마다 한 번 짓는다)
 	/** @private @type { Array<object> } */ #transparentPool; // 비치는 것 덩어리 칸. ({ depthSum, itemList, isDepthPrepassed, group }, 다시 쓴다)
 	/** @private @type { Array<object> } */ #transparentList; // 이번 프레임의 덩어리.
+	/** @private @type { number } */ #afterPostProcessItemCount; // 후처리 뒤 그리기로 보낸 담은 것 수. (꼴을 풀 때 센다)
+	/** @private @type { boolean } */ #hasAfterPostProcessPass; // 단계 afterPostProcess 콜백이 있는지.
+	/** @private @type { object | null } */ #afterPostProcessRenderer; // 후처리 뒤 그리기에 쓸 렌더러. (draw 가 넣고, 그린 뒤 null)
+	/** @private @type { Matrix4 } */ #afterPostProcessViewMatrix; // 그 프레임의 보기 행렬 사본. (비치는 것의 깊이)
+	/** @private @type { Matrix4 } */ #afterPostProcessViewProjectionMatrix; // 그 프레임의 보기 투영 행렬 사본. (씬과 같은 깊이를 내게 같은 행렬)
+	/** @private @type { Function } */ #afterPostProcessCallback; // 후처리에 넣는 콜백. (한 번 짓는다)
 
 	//==============================================================================
 	// 생성.
@@ -586,6 +620,14 @@ export class ToonDrawQueue {
 		this.#lineGroupOfMesh = new System.WeakMap();
 		this.#transparentPool = [];
 		this.#transparentList = [];
+		this.#afterPostProcessItemCount = 0;
+		this.#hasAfterPostProcessPass = false;
+		this.#afterPostProcessRenderer = null;
+		this.#afterPostProcessViewMatrix = Matrix4.createIdentity();
+		this.#afterPostProcessViewProjectionMatrix = Matrix4.createIdentity();
+		this.#afterPostProcessCallback = () => {
+			this.drawAfterPostProcessFrame();
+		};
 	}
 
 	//==============================================================================
@@ -601,6 +643,7 @@ export class ToonDrawQueue {
 			return;
 		}
 		const itemList = this.#itemList;
+		let afterPostProcessItemCount = 0;
 		for (let index = 0; index < this.#itemCount; ++index) {
 			const item = itemList[index];
 			const entry = this.readItemEntry(renderer, item);
@@ -608,6 +651,10 @@ export class ToonDrawQueue {
 			item.entry = entry;
 			item.state = state;
 			item.isTransparent = state[DRAW_STATE_IS_TRANSPARENT];
+			item.isAfterPostProcess = state[DRAW_STATE_IS_DRAWN_AFTER_POST_PROCESS];
+			if (item.isAfterPostProcess) {
+				afterPostProcessItemCount += 1;
+			}
 			// 자동 인스턴싱의 열쇠. (보통 모형 하나씩인 불투명한 것만, 감기는 0 이나 1)
 			item.materialBlock = null;
 			item.mirrorSign = 0;
@@ -616,7 +663,13 @@ export class ToonDrawQueue {
 				const isMirrored = state[DRAW_STATE_IS_MIRRORED];
 				item.mirrorSign = isMirrored >= 0 ? isMirrored : (readMatrixDeterminant(item.modelMatrix.getElements()) < 0 ? 1 : 0);
 			}
+			// 알파 시험 그림자 드리우개의 재질 블록. (불투명도와 alphaCutoff 가 그림자 모양을 바꾸니 그림자 캐시가 블록이 바뀐 것을 본다, writeCasterRecord)
+			item.alphaTestBlock = null;
+			if (!item.isTransparent && state[DRAW_STATE_CASTS_SHADOW] && state[DRAW_STATE_ALPHA_CUTOFF] > 0) {
+				item.alphaTestBlock = item.materialBlock !== null ? item.materialBlock : renderer.readEntryMaterialBlock(entry, item.options);
+			}
 		}
+		this.#afterPostProcessItemCount = afterPostProcessItemCount;
 		this.#isResolved = true;
 		this.#opaqueItemList = null;
 	}
@@ -669,7 +722,7 @@ export class ToonDrawQueue {
 		const itemCount = this.#itemCount;
 		let item = itemList[itemCount];
 		if (item === undefined) {
-			item = { mesh: null, modelMatrix: null, instances: null, instanceBuffer: null, instanceCount: 0, options: null, drawItem: null, entry: null, heldEntry: null, heldRenderer: null, state: null, isTransparent: false, materialBlock: null, mirrorSign: 0, isStaticCaster: false, depthPosition: { x: 0, y: 0, z: 0 }, depth: 0 };
+			item = { mesh: null, modelMatrix: null, instances: null, instanceBuffer: null, instanceCount: 0, options: null, drawItem: null, entry: null, heldEntry: null, heldRenderer: null, state: null, isTransparent: false, isAfterPostProcess: false, materialBlock: null, alphaTestBlock: null, mirrorSign: 0, isStaticCaster: false, depthPosition: { x: 0, y: 0, z: 0 }, depth: 0 };
 			itemList.push(item);
 		}
 		item.mesh = mesh;
@@ -682,6 +735,7 @@ export class ToonDrawQueue {
 		item.entry = null;
 		item.state = null;
 		item.isTransparent = false;
+		item.isAfterPostProcess = false;
 		item.depth = 0;
 		this.#opaqueItemList = null;
 		this.#isResolved = false;
@@ -691,11 +745,14 @@ export class ToonDrawQueue {
 
 	//==============================================================================
 	// 담은 것이 그릴 때 쓸 프로그램 변형 읽기. (렌더러의 prewarmDrawQueue 가 부른다, 그리지 않는다)
-	// - 같은 변형은 한 번만 담는다. (머티리얼, 인스턴스 꼴, 몸 기능 비트가 같은 것)
+	// - 같은 변형은 한 번만 담는다. (머티리얼, 인스턴스 꼴, 몸 기능 비트, 모프가 같은 것)
+	// - 모프 타깃이 있는 모형은 지금 가중치와 상관없이 모프를 넣은 변형과 뺀 변형을 둘 다 담는다. (가중치가 장면 중간에 0 에서 바뀌거나 0 으로 돌아가도 프로그램을 짓지 않게, readActiveMorphWeights)
+	//   몸을 그리지 않는 것(바깥선 껍데기나 그림자만)도 모프를 넣은 프로그램 칸(몸, 바깥선, 그림자 깊이)을 짓게 isMorphed 로 가른다.
+	// - 선의 판(화면 공간 바깥선이나 모서리 어둠의 미리 그리기)에 그려질 불투명한 모형에 모프 타깃이 있으면 그 선의 판 주인을 morphLineSource 로 준다. (모프 선의 판 프로그램을 미리 짓는다)
 	//==============================================================================
 	/**
 	 * @param { object } renderer - ToonRenderer.
-	 * @returns { object } { isAmbientOcclusion, requests } (requests 는 { material, instanceLayout, featureMask, isBodyDrawn } 의 배열, isAmbientOcclusion 은 이 줄이 모서리 어둠을 켠 것)
+	 * @returns { object } { isAmbientOcclusion, requests, morphLineSource } (requests 는 { material, instanceLayout, featureMask, lightFeatureMask, isBodyDrawn, isMorphed, isShadowAlphaTested } 의 배열, isShadowAlphaTested 는 alphaCutoff 를 준 그림자 드리우개라 알파 시험 그림자 깊이를 쓰는지, isAmbientOcclusion 은 이 줄이 모서리 어둠을 켠 것, morphLineSource 는 모프 선의 판을 지을 ToonScreenOutline 이나 null)
 	 * @private
 	 */
 	readProgramRequests(renderer) {
@@ -705,6 +762,7 @@ export class ToonDrawQueue {
 			const requests = [];
 			const keySet = new System.Set();
 			const itemList = this.#itemList;
+			let morphLineSource = null;
 			for (let index = 0; index < this.#itemCount; ++index) {
 				const item = itemList[index];
 				const state = item.state;
@@ -712,16 +770,30 @@ export class ToonDrawQueue {
 				const instanceLayout = item.instanceBuffer !== null ? item.instanceBuffer.layout : null;
 				const lightSet = state[DRAW_STATE_LIGHT_SET] !== null ? state[DRAW_STATE_LIGHT_SET] : renderer.getLightSet();
 				const isBodyDrawn = state[DRAW_STATE_IS_BODY_DRAWN];
-				const featureMask = isBodyDrawn ? renderer.readFeatureMask(state, lightSet) : -1;
-				const key = `${material !== null ? material.getId() : 0}/${instanceLayout !== null ? instanceLayout.getId() : 0}/${featureMask}`;
-				if (keySet.has(key)) {
-					continue;
+				const isShadowAlphaTested = !item.isTransparent && !item.isAfterPostProcess && state[DRAW_STATE_CASTS_SHADOW] && state[DRAW_STATE_ALPHA_CUTOFF] > 0; // 알파 시험 그림자 깊이를 쓰는 드리우개. (drawShadowCasters 가 고르는 것과 같은 조건)
+				const mesh = item.mesh;
+				const hasMorphTargets = mesh.morph !== undefined && mesh.morph !== null; // 모프 타깃 텍스처가 없으면 가중치와 상관없이 모프 없이 그린다. (readActiveMorphWeights)
+				for (let morphState = 0; morphState < 2; ++morphState) {
+					const isMorphed = morphState === 1;
+					if (isMorphed && !hasMorphTargets) {
+						continue;
+					}
+					const featureMask = isBodyDrawn ? renderer.readFeatureMask(state, isMorphed) : -1;
+					const lightFeatureMask = isBodyDrawn ? renderer.readLightFeatureMask(lightSet) : 0;
+					const key = `${material !== null ? material.getId() : 0}/${instanceLayout !== null ? instanceLayout.getId() : 0}/${featureMask}/${lightFeatureMask}/${isMorphed ? 1 : 0}/${isShadowAlphaTested ? 1 : 0}`;
+					if (keySet.has(key)) {
+						continue;
+					}
+					keySet.add(key);
+					requests.push({ material: material, instanceLayout: instanceLayout, featureMask: featureMask, lightFeatureMask: lightFeatureMask, isBodyDrawn: isBodyDrawn, isMorphed: isMorphed, isShadowAlphaTested: isShadowAlphaTested });
 				}
-				keySet.add(key);
-				requests.push({ material: material, instanceLayout: instanceLayout, featureMask: featureMask, isBodyDrawn: isBodyDrawn });
+				// 선의 판 주인은 모프 모형을 만났을 때만 읽는다. (모서리 어둠의 미리 그리기는 처음 읽을 때 지어지니 모프 없는 장면은 예전 그대로)
+				if (hasMorphTargets && morphLineSource === null && !item.isTransparent && !item.isAfterPostProcess) {
+					morphLineSource = this.readLineSource();
+				}
 			}
 			const postProcess = this.#postProcess;
-			return { isAmbientOcclusion: postProcess !== null && postProcess.isAmbientOcclusionEnabled(), requests: requests };
+			return { isAmbientOcclusion: postProcess !== null && postProcess.isAmbientOcclusionEnabled(), requests: requests, morphLineSource: morphLineSource };
 		}
 		finally {
 			renderer.endTrustedOptions();
@@ -744,10 +816,13 @@ export class ToonDrawQueue {
 			item.entry = null;
 			item.state = null;
 			item.materialBlock = null;
+			item.alphaTestBlock = null;
 		}
 		this.#itemCount = 0;
 		this.#passList.length = 0;
 		this.#opaqueItemList = null;
+		this.#afterPostProcessItemCount = 0;
+		this.#hasAfterPostProcessPass = false;
 	}
 
 	//==============================================================================
@@ -801,6 +876,34 @@ export class ToonDrawQueue {
 	 * const queue = new ToonDrawQueue();
 	 * queue.setScreenOutline(new ToonScreenOutline(webGL2RenderingContext));
 	 * queue.setPostProcess(postProcess);
+	 * @example <caption>표시만 후처리 뒤 자리로 보내 톤매핑 없이 늘 위에 그리기</caption>
+	 * import { ToonRenderer, ToonDrawQueue, ToonDrawStage, ToonPostProcess, MeshBuilder, createBoxGeometry, createSphereGeometry, Camera3D, Matrix4, Vector3 } from "./vanilla.js";
+	 * const canvas = Object.assign(document.createElement("canvas"), { width: 320, height: 180 });
+	 * const webGL2RenderingContext = canvas.getContext("webgl2", { antialias: false });
+	 * const postProcess = new ToonPostProcess(webGL2RenderingContext, canvas.width, canvas.height, { sampleCount: 4 });
+	 * postProcess.setExposure(1.4);
+	 * const renderer = new ToonRenderer(webGL2RenderingContext);
+	 * renderer.setHdrOutput(postProcess.getUseFloatColor());
+	 * const boxBuilder = new MeshBuilder();
+	 * boxBuilder.addPart(createBoxGeometry(1, 1, 1), Matrix4.createIdentity(), "#80a0c0", { hasOutline: false });
+	 * const boxMesh = renderer.createMesh(boxBuilder.readArrays());
+	 * const markerBuilder = new MeshBuilder();
+	 * markerBuilder.addPart(createSphereGeometry(0.15, 16, 12), Matrix4.createIdentity(), "#ffcc00", { hasOutline: false });
+	 * const markerMesh = renderer.createMesh(markerBuilder.readArrays());
+	 * const camera = new Camera3D();
+	 * camera.setPerspective(0.8, 0.1, 50);
+	 * camera.setAspectRatio(canvas.width / canvas.height);
+	 * camera.lookAt(Vector3.create(0, 1, 3), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0));
+	 * const queue = new ToonDrawQueue();
+	 * queue.setPostProcess(postProcess);
+	 * queue.addMesh(boxMesh, Matrix4.createIdentity());
+	 * queue.addMesh(markerMesh, Matrix4.createTranslation(0, 0, -0.8), { isDrawnAfterPostProcess: true });
+	 * queue.addPass(ToonDrawStage.afterPostProcess, (passRenderer, passContext) => {
+	 * 	passContext.clear(passContext.DEPTH_BUFFER_BIT);
+	 * });
+	 * postProcess.begin([0.1, 0.12, 0.16]);
+	 * queue.draw(renderer, camera);
+	 * postProcess.end(null, [0, 0, canvas.width, canvas.height]);
 	 */
 	setPostProcess(postProcess) {
 		this.#postProcess = postProcess;
@@ -864,6 +967,9 @@ export class ToonDrawQueue {
 	 */
 	addPass(stage, callback) {
 		this.#passList.push({ stage: stage, callback: callback });
+		if (stage === ToonDrawStage.afterPostProcess) {
+			this.#hasAfterPostProcessPass = true;
+		}
 	}
 
 	//==============================================================================
@@ -872,7 +978,7 @@ export class ToonDrawQueue {
 	/**
 	 * @param { object | null } mesh - ToonRenderer.createMesh 의 결과.
 	 * @param { Matrix4 } modelMatrix - 모형 행렬. (draw 때까지 고치지 않는다)
-	 * @param { object } [options] - ToonRenderer.drawMesh 의 꼴과 castsShadow (기본 true), group, isDepthPrepassed, lineId, hasScreenOutline (기본 true), hasCreaseLine (기본 true).
+	 * @param { object } [options] - ToonRenderer.drawMesh 의 꼴과 castsShadow (기본 true), group, isDepthPrepassed, lineId, hasScreenOutline (기본 true), hasCreaseLine (기본 true), isDrawnAfterPostProcess (기본 false, 후처리 뒤 그리기 자리로 보낸다).
 	 */
 	addMesh(mesh, modelMatrix, options = EMPTY_OPTIONS) {
 		if (mesh === null || mesh === undefined) {
@@ -1175,11 +1281,11 @@ export class ToonDrawQueue {
 		let casterIndex = 0;
 		for (let index = 0; index < this.#itemCount; ++index) {
 			const item = itemList[index];
-			if (item.isTransparent || !item.state[DRAW_STATE_CASTS_SHADOW]) {
+			if (item.isTransparent || item.isAfterPostProcess || !item.state[DRAW_STATE_CASTS_SHADOW]) {
 				continue;
 			}
 			if (casterIndex >= recordList.length) {
-				recordList.push({ mesh: null, material: undefined, instanceBuffer: null, generation: -1, values: new System.Float32Array(0), stableFrameCount: 0, isStatic: false, drawItem: null, changeSerial: -1 });
+				recordList.push({ mesh: null, material: undefined, instanceBuffer: null, generation: -1, alphaTestBlock: null, alphaTestTexture: null, values: new System.Float32Array(0), stableFrameCount: 0, isStatic: false, drawItem: null, changeSerial: -1 });
 			}
 			const record = recordList[casterIndex];
 			casterIndex += 1;
@@ -1297,6 +1403,7 @@ export class ToonDrawQueue {
 	 * @param { object } camera - Camera3D.
 	 */
 	draw(renderer, camera) {
+		applyEngineFrameTime(renderer); // 셰이더 시간 애니메이션의 프레임 시각. (엔진이 없으면 렌더러 값 그대로)
 		renderer.beginTrustedOptions();
 		let isAmbientOcclusionApplied = false;
 		try {
@@ -1306,6 +1413,7 @@ export class ToonDrawQueue {
 			this.drawStages(renderer, (position) => {
 				return camera.readViewDepth(position.x, position.y, position.z);
 			});
+			this.scheduleAfterPostProcess(renderer, camera.getViewMatrix(), camera.getProjectionMatrix(), camera.getViewProjectionMatrix());
 			renderer.endFrame();
 		}
 		finally {
@@ -1325,6 +1433,7 @@ export class ToonDrawQueue {
 	 * @param { Matrix4 } projectionMatrix - 투영 행렬.
 	 */
 	drawWithMatrices(renderer, viewMatrix, projectionMatrix) {
+		applyEngineFrameTime(renderer); // 셰이더 시간 애니메이션의 프레임 시각. (엔진이 없으면 렌더러 값 그대로)
 		renderer.beginTrustedOptions();
 		let isAmbientOcclusionApplied = false;
 		try {
@@ -1335,6 +1444,7 @@ export class ToonDrawQueue {
 			this.drawStages(renderer, (position) => {
 				return -(elements[2] * position.x + elements[6] * position.y + elements[10] * position.z + elements[14]);
 			});
+			this.scheduleAfterPostProcess(renderer, viewMatrix, projectionMatrix, null);
 			renderer.endFrame();
 		}
 		finally {
@@ -1343,6 +1453,172 @@ export class ToonDrawQueue {
 			}
 			renderer.endTrustedOptions();
 		}
+	}
+
+	//==============================================================================
+	// 후처리 뒤 그리기 맡기기. (draw 가 단계를 다 그린 뒤 부른다, 보낸 모형도 단계 콜백도 없으면 아무것도 하지 않음)
+	// - 후처리를 맡겼으면 보기와 보기 투영 행렬을 복사해 두고 후처리의 addAfterPostProcessPass 에 넣는다. (end 가 drawAfterPostProcessFrame 을 부른다)
+	// - 맡기지 않았으면 이 프레임의 맨 끝에 바로 그린다.
+	//==============================================================================
+	/**
+	 * @param { object } renderer - ToonRenderer.
+	 * @param { Matrix4 } viewMatrix - 보기 행렬.
+	 * @param { Matrix4 } projectionMatrix - 투영 행렬.
+	 * @param { Matrix4 | null } viewProjectionMatrix - 이 프레임을 그린 보기 투영 행렬. (null 이면 투영 x 보기)
+	 * @private
+	 */
+	scheduleAfterPostProcess(renderer, viewMatrix, projectionMatrix, viewProjectionMatrix) {
+		if (this.#afterPostProcessItemCount === 0 && !this.#hasAfterPostProcessPass) {
+			return;
+		}
+		const postProcess = this.#postProcess;
+		if (postProcess === null) {
+			const viewElements = viewMatrix.getElements();
+			this.drawAfterPostProcessItems(renderer, viewElements);
+			return;
+		}
+		const storedViewProjectionMatrix = this.#afterPostProcessViewProjectionMatrix;
+		this.#afterPostProcessViewMatrix.copyFrom(viewMatrix);
+		if (viewProjectionMatrix !== null) {
+			storedViewProjectionMatrix.copyFrom(viewProjectionMatrix);
+		}
+		else {
+			storedViewProjectionMatrix.copyFrom(projectionMatrix);
+			storedViewProjectionMatrix.multiply(viewMatrix);
+		}
+		if (this.#afterPostProcessRenderer === null) {
+			postProcess.addAfterPostProcessPass(this.#afterPostProcessCallback);
+		}
+		this.#afterPostProcessRenderer = renderer;
+	}
+
+	//==============================================================================
+	// 후처리 뒤 그리기 프레임. (ToonPostProcess.end 가 끝 화면 판과 씬 깊이를 묶고 부른다)
+	// - 렌더러를 화면 색 출력(setHdrOutput(false))으로 두고 draw 때의 보기 투영 행렬로 프레임을 열어 보낸 것을 그린 뒤 되돌린다.
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	drawAfterPostProcessFrame() {
+		const renderer = this.#afterPostProcessRenderer;
+		if (renderer === null) {
+			return;
+		}
+		this.#afterPostProcessRenderer = null;
+		const isHdrOutput = renderer.isHdrOutput();
+		renderer.beginTrustedOptions();
+		renderer.setHdrOutput(false);
+		try {
+			this.resolveItems(renderer);
+			renderer.beginFrame(this.#afterPostProcessViewProjectionMatrix);
+			try {
+				const viewElements = this.#afterPostProcessViewMatrix.getElements();
+				this.drawAfterPostProcessItems(renderer, viewElements);
+			}
+			finally {
+				renderer.endFrame();
+			}
+		}
+		finally {
+			renderer.setHdrOutput(isHdrOutput);
+			renderer.endTrustedOptions();
+		}
+	}
+
+	//==============================================================================
+	// 후처리 뒤 그리기로 보낸 것 그리기. (프레임 안에서, 단계 afterPostProcess 콜백 → 불투명한 것 담은 차례 → 비치는 것 먼 것부터)
+	// - 비치는 것은 장면처럼 묶음(group)을 한 덩어리로 가운데 깊이로 정렬하고, 깊이 먼저(isDepthPrepassed)가 있으면 깊이만 먼저 그린다.
+	//==============================================================================
+	/**
+	 * @param { object } renderer - ToonRenderer.
+	 * @param { Float32Array | Array<number> } viewElements - 보기 행렬의 원소. (비치는 것의 보기 깊이)
+	 * @private
+	 */
+	drawAfterPostProcessItems(renderer, viewElements) {
+		this.runPasses(renderer, ToonDrawStage.afterPostProcess);
+		if (this.#afterPostProcessItemCount === 0) {
+			return;
+		}
+		const itemList = this.#itemList;
+		let transparentCount = 0;
+		for (let index = 0; index < this.#itemCount; ++index) {
+			const item = itemList[index];
+			if (!item.isAfterPostProcess) {
+				continue;
+			}
+			if (item.isTransparent) {
+				transparentCount += 1;
+				continue;
+			}
+			this.drawItem(renderer, item, item.options);
+		}
+		if (transparentCount === 0) {
+			return;
+		}
+		const webGL2RenderingContext = renderer.getWebGL2RenderingContext();
+		const entryList = this.#transparentList;
+		const entryPool = this.#transparentPool;
+		let entryCount = 0;
+		for (let index = 0; index < this.#itemCount; ++index) {
+			const item = itemList[index];
+			if (!item.isAfterPostProcess || !item.isTransparent) {
+				continue;
+			}
+			const position = item.depthPosition;
+			item.depth = -(viewElements[2] * position.x + viewElements[6] * position.y + viewElements[10] * position.z + viewElements[14]);
+			const group = item.state[DRAW_STATE_GROUP];
+			let entry = null;
+			if (group !== null) {
+				for (let entryIndex = 0; entryIndex < entryCount; ++entryIndex) {
+					if (entryList[entryIndex].group === group) {
+						entry = entryList[entryIndex];
+						break;
+					}
+				}
+			}
+			if (entry === null) {
+				entry = entryPool[entryCount];
+				if (entry === undefined) {
+					entry = { depthSum: 0, itemList: [], itemCount: 0, isDepthPrepassed: false, group: null, averageDepth: 0 };
+					entryPool.push(entry);
+				}
+				entry.depthSum = 0;
+				entry.itemCount = 0;
+				entry.isDepthPrepassed = false;
+				entry.group = group;
+				entryList[entryCount] = entry;
+				entryCount += 1;
+			}
+			entry.depthSum += item.depth;
+			entry.itemList[entry.itemCount] = item;
+			entry.itemCount += 1;
+			entry.isDepthPrepassed = entry.isDepthPrepassed || item.state[DRAW_STATE_IS_DEPTH_PREPASSED];
+		}
+		setListLength(entryList, entryCount);
+		for (const entry of entryList) {
+			entry.averageDepth = entry.depthSum / entry.itemCount;
+		}
+		entryList.sort(compareTransparentEntry);
+		webGL2RenderingContext.depthMask(false);
+		for (const entry of entryList) {
+			if (entry.isDepthPrepassed) {
+				webGL2RenderingContext.colorMask(false, false, false, false);
+				webGL2RenderingContext.depthMask(true);
+				for (let index = 0; index < entry.itemCount; ++index) {
+					const item = entry.itemList[index];
+					this.drawItem(renderer, item, item.options);
+				}
+				webGL2RenderingContext.colorMask(true, true, true, true);
+				webGL2RenderingContext.depthMask(false);
+			}
+			for (let index = 0; index < entry.itemCount; ++index) {
+				const item = entry.itemList[index];
+				this.drawItem(renderer, item, item.options);
+				entry.itemList[index] = null; // 담은 칸을 쥐지 않게.
+			}
+			entry.group = null;
+		}
+		webGL2RenderingContext.depthMask(true);
 	}
 
 	//==============================================================================
@@ -1380,7 +1656,7 @@ export class ToonDrawQueue {
 			const itemList = this.#itemList;
 			for (let itemIndex = 1; itemIndex <= this.#itemCount; ++itemIndex) {
 				const item = itemList[itemIndex - 1];
-				if (item.isTransparent) {
+				if (item.isTransparent || item.isAfterPostProcess) {
 					continue;
 				}
 				const stateLineId = item.state[DRAW_STATE_LINE_ID];
@@ -1395,7 +1671,8 @@ export class ToonDrawQueue {
 					screenOutline.drawMeshInstanced(item.mesh, item.instances, lineId, item.options);
 					continue;
 				}
-				if (item.state[DRAW_STATE_JOINT_MATRICES] !== null) {
+				// 뼈대와 모프 가중치를 준 것은 하나씩 그린다. (몸의 자동 인스턴싱과 같은 가름, isSameBatchState, 묶으면 첫 모형의 뼈대나 가중치로 모두 그린다)
+				if (item.state[DRAW_STATE_JOINT_MATRICES] !== null || item.state[DRAW_STATE_MORPH_WEIGHTS] !== null) {
 					this.flushLineGroups(screenOutline);
 					screenOutline.drawMesh(item.mesh, item.modelMatrix, lineId, item.options);
 					continue;
@@ -1621,7 +1898,7 @@ export class ToonDrawQueue {
 		let entryCount = 0;
 		for (let index = 0; index < this.#itemCount; ++index) {
 			const item = itemList[index];
-			if (!item.isTransparent) {
+			if (!item.isTransparent || item.isAfterPostProcess) {
 				continue;
 			}
 			item.depth = readDepth(item.depthPosition);
@@ -1701,7 +1978,7 @@ export class ToonDrawQueue {
 		let count = 0;
 		for (let index = 0; index < this.#itemCount; ++index) {
 			const item = itemList[index];
-			if (!item.isTransparent) {
+			if (!item.isTransparent && !item.isAfterPostProcess) {
 				scratch[count] = item;
 				count += 1;
 			}

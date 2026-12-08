@@ -260,7 +260,7 @@ class RimminerSettingsScene extends Scene {
 				createTextButtonNode(controlNode, 0, 6, 446, 44, "한국어");
 			}
 			else if (kind === "account") {
-				createLabelNode(controlNode, 0, 0, 360, RIMMINER_ROW_HEIGHT, "뚝백이", 19, TextAlign.left, false);
+				createLabelNode(controlNode, 0, 0, 360, RIMMINER_ROW_HEIGHT, "플레이어", 19, TextAlign.left, false);
 				createTextButtonNode(controlNode, 370, 6, 76, 44, "로그인");
 			}
 			else {

@@ -452,6 +452,37 @@ export class RenderTarget extends Object {
 	}
 
 	//==============================================================================
+	// 깊이 렌더버퍼 반환. (멀티샘플 없이 깊이 텍스처를 쓰지 않을 때만 존재)
+	// - 다른 프레임버퍼에 같은 깊이를 붙여 그 깊이로 가리며 그릴 때 쓴다. (ToonPostProcess 의 후처리 뒤 그리기 자리 같은 것)
+	// - 크기를 바꾸거나 지우면 새 렌더버퍼로 바뀌므로 쥐어 두지 않고 쓸 때마다 꺼낸다.
+	//==============================================================================
+	/**
+	 * @returns { WebGLRenderbuffer | null } 깊이 렌더버퍼. (useDepth 를 켜고 useDepthTexture 를 끄고 멀티샘플이 없을 때만, 아니면 null)
+	 * @example <caption>렌더 타겟의 깊이를 다른 프레임버퍼에 붙이기</caption>
+	 * import { RenderTarget } from "./build/vanilla.js";
+	 *
+	 * const canvas = document.createElement("canvas");
+	 * const webGL2RenderingContext = canvas.getContext("webgl2");
+	 * const sceneTarget = new RenderTarget(webGL2RenderingContext, 256, 256, true, { depthBits: 24 });
+	 * const overlayTarget = new RenderTarget(webGL2RenderingContext, 256, 256, false);
+	 * const overlayColorTexture = overlayTarget.getColorTexture();
+	 * const sceneDepthRenderbuffer = sceneTarget.getDepthRenderbuffer();
+	 * const framebuffer = webGL2RenderingContext.createFramebuffer();
+	 * webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, framebuffer);
+	 * webGL2RenderingContext.framebufferTexture2D(webGL2RenderingContext.FRAMEBUFFER, webGL2RenderingContext.COLOR_ATTACHMENT0, webGL2RenderingContext.TEXTURE_2D, overlayColorTexture, 0);
+	 * webGL2RenderingContext.framebufferRenderbuffer(webGL2RenderingContext.FRAMEBUFFER, webGL2RenderingContext.DEPTH_ATTACHMENT, webGL2RenderingContext.RENDERBUFFER, sceneDepthRenderbuffer);
+	 * const status = webGL2RenderingContext.checkFramebufferStatus(webGL2RenderingContext.FRAMEBUFFER);
+	 * console.log(status === webGL2RenderingContext.FRAMEBUFFER_COMPLETE);
+	 * webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, null);
+	 * webGL2RenderingContext.deleteFramebuffer(framebuffer);
+	 * overlayTarget.destroy();
+	 * sceneTarget.destroy();
+	 */
+	getDepthRenderbuffer() {
+		return this.#depthRenderbuffer;
+	}
+
+	//==============================================================================
 	// 컬러 어태치먼트 개수 반환.
 	//==============================================================================
 	/**

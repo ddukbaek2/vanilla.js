@@ -3,6 +3,7 @@
 //==============================================================================
 const System = globalThis;
 import { Object } from "../base/object.js";
+import { isResponseSuccess } from "../resource/responsecheck.js";
 
 
 //==============================================================================
@@ -261,7 +262,7 @@ export class Material extends Object {
 	 */
 	static async loadImageDescription(url, options = null) {
 		const response = await System.fetch(url);
-		if (!response.ok) {
+		if (!isResponseSuccess(response, url)) {
 			throw new Error(`Material image load failed: ${url}`);
 		}
 		const arrayBuffer = await response.arrayBuffer();

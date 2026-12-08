@@ -41,6 +41,9 @@ import { readColorSpace, readEngineColorSpace, addColorSpaceDefine } from "../..
 //==============================================================================
 // 판을 덮어쓰기 앞에 비울 값. (옛 내용을 읽어 들이지 않게 하는 비우기. invalidateFramebuffer 는 아이패드와 아이폰 사파리에서 프레임마다 수 ~ 수십 ms 가 붙어 쓰지 않는다)
 const ZERO_CLEAR_FLOAT_VALUE = new System.Float32Array(4);
+// 합성 셰이더. (톤매핑 곡선과 색 표는 정의로 고른다, 정의가 없으면 ACES 곡선에 색 표 없음)
+// - TOON_TONE_MAPPING_NEUTRAL, TOON_TONE_MAPPING_HABLE, TOON_TONE_MAPPING_REINHARD, TOON_TONE_MAPPING_LINEAR 가운데 하나를 정의하면 그 곡선을 쓴다. (setToneMapping)
+// - TOON_COLOR_LOOKUP 을 정의하면 색 보정(대비) 뒤, 가장자리 어둡게 앞에서 색 표(3D 텍스처)를 읽어 세기만큼 섞는다. (setColorLookup)
 const COMPOSITE_FRAGMENT_SHADER = `#version 300 es
 precision highp float;
 in vec2 fragmentTextureCoordinate;
@@ -61,11 +64,56 @@ uniform float toneAmount;
 uniform vec3 hazeColor;
 uniform float hazeAmount;
 uniform float vignetteStrength;
+#if defined(TOON_TONE_MAPPING_HABLE) || defined(TOON_TONE_MAPPING_REINHARD)
+uniform float whitePoint;
+#endif
+#ifdef TOON_COLOR_LOOKUP
+precision highp sampler3D;
+uniform sampler3D colorLookupTexture;
+uniform float colorLookupStrength;
+uniform vec3 colorLookupScale;
+uniform vec3 colorLookupOffset;
+#endif
 out vec4 fragmentColor;
+#ifdef TOON_TONE_MAPPING_HABLE
+vec3 mapHableCurve(vec3 color) {
+	return (color * (0.15 * color + 0.10 * 0.50) + 0.20 * 0.02) / (color * (0.15 * color + 0.50) + 0.20 * 0.30) - 0.02 / 0.30;
+}
+#endif
 vec3 mapTone(vec3 color) {
 	color *= exposure;
+#if defined(TOON_TONE_MAPPING_NEUTRAL)
+	float minimumChannel = min(color.r, min(color.g, color.b));
+	float offset = minimumChannel <= 0.08 ? minimumChannel - 6.25 * minimumChannel * minimumChannel : 0.04;
+	color -= offset;
+	float peak = max(color.r, max(color.g, color.b));
+	if (peak <= 0.76) {
+		return clamp(color, 0.0, 1.0);
+	}
+	float newPeak = 1.0 - 0.24 * 0.24 / (peak + 0.24 - 0.76);
+	color *= newPeak / peak;
+	float keep = 1.0 / (0.15 * (peak - newPeak) + 1.0);
+	return clamp(mix(vec3(newPeak), color, keep), 0.0, 1.0);
+#elif defined(TOON_TONE_MAPPING_HABLE)
+	return clamp(mapHableCurve(color * 2.0) / mapHableCurve(vec3(whitePoint)), 0.0, 1.0);
+#elif defined(TOON_TONE_MAPPING_REINHARD)
+	return clamp(color * (1.0 + color / (whitePoint * whitePoint)) / (1.0 + color), 0.0, 1.0);
+#elif defined(TOON_TONE_MAPPING_LINEAR)
+	return clamp(color, 0.0, 1.0);
+#else
 	return clamp((color * (2.51 * color + 0.03)) / (color * (2.43 * color + 0.59) + 0.14), 0.0, 1.0);
+#endif
 }
+#ifdef TOON_COLOR_LOOKUP
+vec3 applyColorLookup(vec3 color) {
+	vec3 clampedColor = clamp(color, 0.0, 1.0);
+	float lookupSize = float(textureSize(colorLookupTexture, 0).x);
+	vec3 domainColor = clamp(clampedColor * colorLookupScale + colorLookupOffset, 0.0, 1.0);
+	vec3 lookupCoordinate = domainColor * ((lookupSize - 1.0) / lookupSize) + 0.5 / lookupSize;
+	vec3 lookupColor = texture(colorLookupTexture, lookupCoordinate).rgb;
+	return mix(clampedColor, lookupColor, colorLookupStrength);
+}
+#endif
 #ifdef VANILLA_COLOR_SPACE_LINEAR
 vec3 toOutput(vec3 color) {
 	return mix(color * 12.92, 1.055 * pow(color, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), color));
@@ -92,9 +140,83 @@ void main() {
 	color = mix(color, color * toneColor, toneAmount);
 	color = mix(color, hazeColor, hazeAmount * (1.0 - luminance));
 	color = (color - 0.5) * contrast + 0.5;
+#ifdef TOON_COLOR_LOOKUP
+	color = applyColorLookup(color);
+#endif
 	vec2 centered = fragmentTextureCoordinate * 2.0 - 1.0;
 	color *= 1.0 - vignetteStrength * smoothstep(0.45, 1.42, length(centered));
 	fragmentColor = vec4(clamp(color, 0.0, 1.0), 1.0);
+}
+`;
+
+// FXAA 와 대비 적응 샤픈 셰이더. (예제 toonshading 의 FXAA_FRAGMENTSHADER_SOURCE 를 그대로 옮김, 톤매핑과 색 곡선을 마친 화면 색에 건다)
+// - FXAA 는 휘도 대비로 끝 방향을 찾아 그 방향으로 두 번 섞는다. (NVIDIA FXAA 의 가벼운 꼴, 방향 줄임 1/8, 최소 1/128, 최대 8 텍셀)
+// - sharpenStrength 가 0 보다 크면 FXAA 뒤에 이웃 넷의 대비에 맞춰 날을 세운다. (AMD FidelityFX CAS 와 같은 뜻의 대비 적응 샤픈)
+const FXAA_FRAGMENT_SHADER = `#version 300 es
+precision highp float;
+in vec2 fragmentTextureCoordinate;
+uniform sampler2D sourceTexture;
+uniform vec2 texelSize;
+uniform float sharpenStrength;
+out vec4 fragmentColor;
+
+float luminance(vec3 color) {
+	return dot(color, vec3(0.299, 0.587, 0.114));
+}
+
+vec3 sharpen(vec3 color, vec2 coordinate) {
+	vec3 north = texture(sourceTexture, coordinate + vec2(0.0, -1.0) * texelSize).rgb;
+	vec3 south = texture(sourceTexture, coordinate + vec2(0.0, 1.0) * texelSize).rgb;
+	vec3 west = texture(sourceTexture, coordinate + vec2(-1.0, 0.0) * texelSize).rgb;
+	vec3 east = texture(sourceTexture, coordinate + vec2(1.0, 0.0) * texelSize).rgb;
+	vec3 minimumColor = min(color, min(min(north, south), min(west, east)));
+	vec3 maximumColor = max(color, max(max(north, south), max(west, east)));
+	vec3 contrast = min(minimumColor, 1.0 - maximumColor) / max(maximumColor, vec3(0.001));
+	vec3 weight = sqrt(clamp(contrast, 0.0, 1.0)) * sharpenStrength;
+	vec3 sharpened = (color + (north + south + west + east) * weight) / (1.0 + 4.0 * weight);
+	return mix(color, color * 2.0 - sharpened, weight);
+}
+
+void main() {
+	vec3 colorNorthWest = texture(sourceTexture, fragmentTextureCoordinate + vec2(-1.0, -1.0) * texelSize).rgb;
+	vec3 colorNorthEast = texture(sourceTexture, fragmentTextureCoordinate + vec2(1.0, -1.0) * texelSize).rgb;
+	vec3 colorSouthWest = texture(sourceTexture, fragmentTextureCoordinate + vec2(-1.0, 1.0) * texelSize).rgb;
+	vec3 colorSouthEast = texture(sourceTexture, fragmentTextureCoordinate + vec2(1.0, 1.0) * texelSize).rgb;
+	vec3 colorCenter = texture(sourceTexture, fragmentTextureCoordinate).rgb;
+	float lumaNorthWest = luminance(colorNorthWest);
+	float lumaNorthEast = luminance(colorNorthEast);
+	float lumaSouthWest = luminance(colorSouthWest);
+	float lumaSouthEast = luminance(colorSouthEast);
+	float lumaCenter = luminance(colorCenter);
+	float lumaMinimum = min(lumaCenter, min(min(lumaNorthWest, lumaNorthEast), min(lumaSouthWest, lumaSouthEast)));
+	float lumaMaximum = max(lumaCenter, max(max(lumaNorthWest, lumaNorthEast), max(lumaSouthWest, lumaSouthEast)));
+
+	vec2 direction;
+	direction.x = -((lumaNorthWest + lumaNorthEast) - (lumaSouthWest + lumaSouthEast));
+	direction.y = ((lumaNorthWest + lumaSouthWest) - (lumaNorthEast + lumaSouthEast));
+	float directionReduce = max((lumaNorthWest + lumaNorthEast + lumaSouthWest + lumaSouthEast) * (0.25 * 0.125), 1.0 / 128.0);
+	float reciprocalDirectionMinimum = 1.0 / (min(abs(direction.x), abs(direction.y)) + directionReduce);
+	direction = min(vec2(8.0), max(vec2(-8.0), direction * reciprocalDirectionMinimum)) * texelSize;
+
+	vec3 colorA = 0.5 * (texture(sourceTexture, fragmentTextureCoordinate + direction * (1.0 / 3.0 - 0.5)).rgb + texture(sourceTexture, fragmentTextureCoordinate + direction * (2.0 / 3.0 - 0.5)).rgb);
+	vec3 colorB = colorA * 0.5 + 0.25 * (texture(sourceTexture, fragmentTextureCoordinate + direction * -0.5).rgb + texture(sourceTexture, fragmentTextureCoordinate + direction * 0.5).rgb);
+	float lumaB = luminance(colorB);
+	vec3 color = (lumaB < lumaMinimum || lumaB > lumaMaximum) ? colorA : colorB;
+	if (sharpenStrength > 0.0) {
+		color = sharpen(color, fragmentTextureCoordinate);
+	}
+	fragmentColor = vec4(color, 1.0);
+}
+`;
+
+// 후처리 뒤 그리기 자리의 마지막 옮기기 셰이더. (FXAA 를 끈 때, 끝 화면 판을 출력 뷰포트로 선형 거르기로 옮긴다, 알파는 합성처럼 1)
+const AFTER_POST_PROCESS_COPY_FRAGMENT_SHADER = `#version 300 es
+precision highp float;
+in vec2 fragmentTextureCoordinate;
+uniform sampler2D sourceTexture;
+out vec4 fragmentColor;
+void main() {
+	fragmentColor = vec4(texture(sourceTexture, fragmentTextureCoordinate).rgb, 1.0);
 }
 `;
 
@@ -294,6 +416,334 @@ void main() {
 	fragmentColor = vec4(1.0 - intensity * (1.0 - visibility), packDepth(depth));
 }
 `;
+// 합성 셰이더에 정의 줄 넣기. (#version 다음 줄에 정의마다 한 줄)
+function addCompositeDefines(source, defineList) {
+	if (defineList.length === 0) {
+		return source;
+	}
+	const lineEnd = source.indexOf("\n");
+	let defineText = "";
+	for (const defineName of defineList) {
+		defineText += "#define " + defineName + "\n";
+	}
+	return source.slice(0, lineEnd + 1) + defineText + source.slice(lineEnd + 1);
+}
+
+// 색 표의 텍스처 유닛. (합성은 씬 0, 블룸 1, 깊이 2 를 쓴다)
+const COLOR_LOOKUP_TEXTURE_UNIT = 3;
+// 색 표 크기 한도. (Adobe Cube LUT Specification 1.0 의 3D 표 N 은 2 ~ 256)
+const COLOR_LOOKUP_MINIMUM_SIZE = 2;
+const COLOR_LOOKUP_MAXIMUM_SIZE = 256;
+// .cube 숫자 꼴. (명세 5.4: 10 진수, 부호, 정수부나 소수부나 둘 다, e 나 E 지수)
+const CUBE_NUMBER_PATTERN = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
+// 톤매핑 곡선마다 기본 흰 점. (hable 은 Hable 2010 의 W, reinhard 는 Reinhard 2002 식 4 의 Lwhite, 노출을 곱한 선형 값)
+const TONE_MAPPING_DEFAULT_WHITE_POINT_TABLE = System.Object.freeze({ hable: 11.2, reinhard: 4 });
+// 톤매핑 곡선마다 합성 셰이더 정의. (aces 는 정의 없음)
+const TONE_MAPPING_DEFINE_TABLE = System.Object.freeze({ aces: null, neutral: "TOON_TONE_MAPPING_NEUTRAL", hable: "TOON_TONE_MAPPING_HABLE", reinhard: "TOON_TONE_MAPPING_REINHARD", linear: "TOON_TONE_MAPPING_LINEAR" });
+
+// 글레어 기본값. (setGlare 에서 빠진 칸, Kawase 2003 이 권한 감쇠 0.9 ~ 0.95 와 패스 2 ~ 3)
+const GLARE_DEFAULT_SETTINGS = System.Object.freeze({ isEnabled: false, streakCount: 4, passCount: 3, attenuation: 0.95, strength: 0.5, rotation: 0 });
+// 글레어 줄 수와 패스 수 한도. (Kawase 2003 의 2, 4, 6, 8 방향, 패스 4 면 한 줄이 4^4 = 256 텍셀)
+const GLARE_MINIMUM_STREAK_COUNT = 2;
+const GLARE_MAXIMUM_STREAK_COUNT = 8;
+const GLARE_MINIMUM_PASS_COUNT = 1;
+const GLARE_MAXIMUM_PASS_COUNT = 4;
+// 글레어 패스마다 표본 수. (Kawase 2003 의 텍스처 단 0 ~ 3, 패스마다 걸음이 이 수의 거듭제곱으로 는다)
+const GLARE_SAMPLE_COUNT = 4;
+// 글레어 밝은 곳 뽑기. (씬을 1/4 해상도로 줄이며 2 x 2 묶음 넷마다 블룸 문턱을 걸고 평균, 블룸의 밝은 곳 판을 1/4 로 줄인 것과 같다)
+// - thresholdSettings: x 문턱 시작(다단 블룸은 문턱), y 문턱 끝(다단 블룸은 무릎), z 0 이면 기본 블룸의 smoothstep, 1 이면 다단 블룸의 부드러운 무릎.
+const GLARE_EXTRACT_FRAGMENT_SHADER = `#version 300 es
+precision highp float;
+in vec2 fragmentTextureCoordinate;
+uniform sampler2D sceneTexture;
+uniform vec2 sceneTexel;
+uniform vec3 thresholdSettings;
+out vec4 outputColor;
+vec3 readBright(vec2 offset) {
+	vec3 color = max(texture(sceneTexture, fragmentTextureCoordinate + sceneTexel * offset).rgb, vec3(0.0));
+	float brightness = max(color.r, max(color.g, color.b));
+	if (thresholdSettings.z < 0.5) {
+		return color * smoothstep(thresholdSettings.x, thresholdSettings.y, brightness);
+	}
+	float knee = thresholdSettings.y;
+	float soft = clamp(brightness - thresholdSettings.x + knee, 0.0, 2.0 * knee);
+	soft = soft * soft / (4.0 * knee + 0.00001);
+	return color * (max(soft, brightness - thresholdSettings.x) / max(brightness, 0.00001));
+}
+void main() {
+	vec3 color = readBright(vec2(-1.0, -1.0)) + readBright(vec2(1.0, -1.0)) + readBright(vec2(-1.0, 1.0)) + readBright(vec2(1.0, 1.0));
+	outputColor = vec4(color * 0.25, 0.0);
+}
+`;
+// 글레어 줄 한 패스. (Kawase 2003 Light streak: n 번째 패스는 b = 4^(n-1) 텍셀 걸음으로 표본 s = 0 ~ 3 을 읽어 무게 a^(b x s) 로 더한다, 무게는 그 합으로 나눠 넘긴다)
+// - 그리는 화소에서 줄 방향의 거꾸로 읽어 밝은 점의 빛이 줄 방향으로 뻗는다. 판 밖 표본은 0 이다. (가장자리 화소가 줄로 늘어나지 않게)
+const GLARE_STREAK_FRAGMENT_SHADER = `#version 300 es
+precision highp float;
+in vec2 fragmentTextureCoordinate;
+uniform sampler2D sourceTexture;
+uniform vec2 sampleStep;
+uniform vec4 sampleWeights;
+out vec4 outputColor;
+void main() {
+	vec3 color = vec3(0.0);
+	for (int sampleIndex = 0; sampleIndex < 4; ++sampleIndex) {
+		vec2 sampleCoordinate = fragmentTextureCoordinate - sampleStep * float(sampleIndex);
+		vec2 inside = step(vec2(0.0), sampleCoordinate) * step(sampleCoordinate, vec2(1.0));
+		color += texture(sourceTexture, sampleCoordinate).rgb * (sampleWeights[sampleIndex] * inside.x * inside.y);
+	}
+	outputColor = vec4(color, 0.0);
+}
+`;
+// 글레어 얹기. (1/4 해상도 줄의 합을 쌍선형으로 키워 세기(strength / 줄 수)를 곱해 블룸 판에 더하기 섞기로 얹는다)
+const GLARE_ADD_FRAGMENT_SHADER = `#version 300 es
+precision highp float;
+in vec2 fragmentTextureCoordinate;
+uniform sampler2D glareTexture;
+uniform float glareStrength;
+out vec4 outputColor;
+void main() {
+	outputColor = vec4(texture(glareTexture, fragmentTextureCoordinate).rgb * glareStrength, 0.0);
+}
+`;
+// 글레어 설정 다듬기. (빠진 칸과 수가 아닌 칸은 기본값, 줄 수와 패스 수는 정수로 반올림해 한도 안, 감쇠는 0 ~ 1, 세기는 0 이상)
+function readGlareSettings(options) {
+	const readNumber = (name) => {
+		const value = options !== null && options !== undefined ? options[name] : undefined;
+		return typeof value === "number" && System.Number.isFinite(value) ? value : GLARE_DEFAULT_SETTINGS[name];
+	};
+	const isEnabled = options !== null && options !== undefined && typeof options.isEnabled === "boolean" ? options.isEnabled : GLARE_DEFAULT_SETTINGS.isEnabled;
+	return {
+		isEnabled: isEnabled,
+		streakCount: System.Math.max(GLARE_MINIMUM_STREAK_COUNT, System.Math.min(GLARE_MAXIMUM_STREAK_COUNT, System.Math.round(readNumber("streakCount")))),
+		passCount: System.Math.max(GLARE_MINIMUM_PASS_COUNT, System.Math.min(GLARE_MAXIMUM_PASS_COUNT, System.Math.round(readNumber("passCount")))),
+		attenuation: System.Math.max(0, System.Math.min(1, readNumber("attenuation"))),
+		strength: System.Math.max(0, readNumber("strength")),
+		rotation: readNumber("rotation"),
+	};
+}
+
+
+/**
+ * 툰 후처리의 톤매핑 곡선. (ToonPostProcess.setToneMapping, 노출을 곱한 선형 색을 0 ~ 1 로 접는다, 그 뒤 감마나 sRGB 곡선은 그대로)
+ * - aces: ACES 근사. (Krzysztof Narkowicz 2016, 기본, 지금까지의 화면) 밝은 곳이 노랗게, 채도가 오르는 색조 이동이 있다.
+ * - neutral: Khronos PBR Neutral. (https://github.com/KhronosGroup/ToneMapping/blob/main/PBR_Neutral/README.md 명세 식) 0.08 ~ 0.8 의 바탕색을 0.04 만 빼고 그대로 내고 색조가 바뀌지 않는다.
+ * - hable: Uncharted 2 필름 곡선. (John Hable 2010, http://filmicworlds.com/blog/filmic-tonemapping-operators/ 의 A 0.15, B 0.50, C 0.10, D 0.20, E 0.02, F 0.30, 노출 배 2, 흰 점 W 기본 11.2)
+ * - reinhard: Reinhard 확장 곡선. (Reinhard 외 2002 UUCS-02-001 식 4, L(1 + L / Lwhite²) / (1 + L), 흰 점 Lwhite 기본 4, 논문은 휘도에 걸고 여기서는 채널마다 건다)
+ * - linear: 노출만 곱하고 0 ~ 1 로 자른다.
+ * @example <caption>색조가 바뀌지 않는 곡선으로 바꾸기</caption>
+ * import { ToonPostProcess, ToonToneMapping } from "./vanilla.js";
+ * const postProcess = new ToonPostProcess(document.createElement("canvas").getContext("webgl2"), 320, 180);
+ * postProcess.setToneMapping(ToonToneMapping.neutral);
+ * if (postProcess.getToneMapping() !== ToonToneMapping.neutral) {
+ * 	throw new Error("tone mapping is not neutral");
+ * }
+ */
+export const ToonToneMapping = System.Object.freeze({
+	aces: "aces", // ACES 근사. (기본)
+	neutral: "neutral", // Khronos PBR Neutral. (색조 이동 없음)
+	hable: "hable", // Uncharted 2 필름 곡선. (흰 점 기본 11.2)
+	reinhard: "reinhard", // Reinhard 확장 곡선. (흰 점 기본 4)
+	linear: "linear", // 노출 뒤 자르기.
+});
+
+
+//==============================================================================
+// .cube 글에서 색 표 읽기. (Adobe Cube LUT Specification 1.0 의 3D 표)
+// - 명세: Adobe Cube LUT Specification 1.0 (2013, IRIDAS 가 2003 년에 지은 꼴을 적은 것)
+//   https://wwwimages2.adobe.com/content/dam/acom/en/products/speedgrade/cc/pdfs/cube-lut-specification-1.0.pdf
+//   열쇠말 TITLE "글", DOMAIN_MIN r g b (빠지면 0 0 0), DOMAIN_MAX r g b (빠지면 1 1 1), LUT_3D_SIZE N (2 ~ 256) 이 표 앞에 한 번씩 오고,
+//   표는 N x N x N 줄의 "빨강 초록 파랑" 출력 값이다. 빨강 번호가 가장 빨리, 파랑 번호가 가장 늦게 바뀐다. (C 번호로 r + N x g + N x N x b)
+//   입력의 아래 끝과 위 끝(DOMAIN_MIN, DOMAIN_MAX)이 첫 칸과 끝 칸이고 그 사이를 고르게 나눈다. 출력 값은 0 ~ 1 밖이어도 된다.
+//   # 로 시작하는 줄은 주석이다. 줄 앞뒤의 공백과 탭은 건너뛴다.
+// - 명세는 줄 나눔을 LF 로 정하지만, CR 이나 CR LF 로 쓴 파일도 있다고 적어 두어 그것도 받는다.
+// - 1D 표(LUT_1D_SIZE)는 받지 않고 던진다. 명세에 없는 열쇠말(표 앞)은 건너뛴다. (ffmpeg 의 lut3d 처럼, 다른 도구가 쓰는 줄)
+// - 틀린 꼴은 던진다: 크기가 2 ~ 256 밖, 표 줄 수가 N³ 이 아님, 숫자가 아님, 아래 끝이 위 끝보다 작지 않음, 같은 열쇠말 두 번, 표 뒤의 열쇠말.
+// - 명세는 3D 표를 사면체 보간으로 읽으라고 권한다. ToonPostProcess 는 유니티, 언리얼의 색 표처럼 GPU 의 3선형 거르기로 읽는다.
+//==============================================================================
+/**
+ * @param { string } text - .cube 파일 글.
+ * @returns { object } { size, data: Float32Array (N x N x N x 3, 빨강 번호가 가장 빨리), domainMinimum: [r, g, b], domainMaximum: [r, g, b], title: string | null }
+ * @example <caption>빨강과 파랑을 바꾸는 2 칸 표를 읽어 후처리에 걸기</caption>
+ * import { ToonPostProcess, readCubeColorLookup } from "./vanilla.js";
+ * const cubeText = [
+ * 	"TITLE \"swap red and blue\"",
+ * 	"LUT_3D_SIZE 2",
+ * 	"0 0 0",
+ * 	"0 0 1",
+ * 	"0 1 0",
+ * 	"0 1 1",
+ * 	"1 0 0",
+ * 	"1 0 1",
+ * 	"1 1 0",
+ * 	"1 1 1",
+ * ].join("\n");
+ * const colorLookup = readCubeColorLookup(cubeText);
+ * const postProcess = new ToonPostProcess(document.createElement("canvas").getContext("webgl2"), 320, 180);
+ * const colorLookupTexture = postProcess.createColorLookupTexture(colorLookup);
+ * postProcess.setColorLookup(colorLookupTexture, 1, colorLookup);
+ */
+export function readCubeColorLookup(text) {
+	const lineList = System.String(text).split(/\r\n|\r|\n/);
+	const keywordSet = new System.Set();
+	let title = null;
+	let size = 0;
+	let data = null;
+	let dataCount = 0;
+	const domainMinimum = [0, 0, 0];
+	const domainMaximum = [1, 1, 1];
+	const readNumber = (token, lineNumber) => {
+		if (!CUBE_NUMBER_PATTERN.test(token)) {
+			throw new System.Error("readCubeColorLookup: " + lineNumber + " 줄의 '" + token + "' 은 숫자가 아니다");
+		}
+		return System.Number(token);
+	};
+	for (let lineIndex = 0; lineIndex < lineList.length; ++lineIndex) {
+		const line = lineList[lineIndex].trim();
+		const lineNumber = lineIndex + 1;
+		if (line.length === 0 || line.startsWith("#")) {
+			continue;
+		}
+		const tokenList = line.split(/[ \t]+/);
+		const keyword = tokenList[0];
+		if (/^[A-Za-z_]/.test(keyword)) {
+			if (dataCount > 0) {
+				throw new System.Error("readCubeColorLookup: " + lineNumber + " 줄의 열쇠말 " + keyword + " 이 표 뒤에 있다");
+			}
+			if (keywordSet.has(keyword)) {
+				throw new System.Error("readCubeColorLookup: 열쇠말 " + keyword + " 이 두 번 있다");
+			}
+			keywordSet.add(keyword);
+			if (keyword === "TITLE") {
+				const titleText = line.slice(keyword.length).trim();
+				title = titleText.length >= 2 && titleText.startsWith("\"") && titleText.endsWith("\"") ? titleText.slice(1, -1) : titleText;
+			}
+			else if (keyword === "DOMAIN_MIN" || keyword === "DOMAIN_MAX") {
+				if (tokenList.length !== 4) {
+					throw new System.Error("readCubeColorLookup: " + lineNumber + " 줄의 " + keyword + " 은 숫자 셋이어야 한다");
+				}
+				const domain = keyword === "DOMAIN_MIN" ? domainMinimum : domainMaximum;
+				for (let channelIndex = 0; channelIndex < 3; ++channelIndex) {
+					domain[channelIndex] = readNumber(tokenList[channelIndex + 1], lineNumber);
+				}
+			}
+			else if (keyword === "LUT_3D_SIZE") {
+				const sizeValue = tokenList.length === 2 ? readNumber(tokenList[1], lineNumber) : System.Number.NaN;
+				if (!System.Number.isInteger(sizeValue) || sizeValue < COLOR_LOOKUP_MINIMUM_SIZE || sizeValue > COLOR_LOOKUP_MAXIMUM_SIZE) {
+					throw new System.Error("readCubeColorLookup: LUT_3D_SIZE 는 2 ~ 256 의 정수여야 한다 (" + line + ")");
+				}
+				size = sizeValue;
+				data = new System.Float32Array(size * size * size * 3);
+			}
+			else if (keyword === "LUT_1D_SIZE") {
+				throw new System.Error("readCubeColorLookup: 1D 표(LUT_1D_SIZE)는 받지 않는다");
+			}
+			continue;
+		}
+		if (data === null) {
+			throw new System.Error("readCubeColorLookup: " + lineNumber + " 줄의 표 앞에 LUT_3D_SIZE 가 없다");
+		}
+		if (tokenList.length !== 3) {
+			throw new System.Error("readCubeColorLookup: " + lineNumber + " 줄의 표 값은 숫자 셋이어야 한다");
+		}
+		if (dataCount >= size * size * size) {
+			throw new System.Error("readCubeColorLookup: 표 줄이 " + size + "³ 보다 많다");
+		}
+		for (let channelIndex = 0; channelIndex < 3; ++channelIndex) {
+			data[dataCount * 3 + channelIndex] = readNumber(tokenList[channelIndex], lineNumber);
+		}
+		dataCount += 1;
+	}
+	if (data === null) {
+		throw new System.Error("readCubeColorLookup: LUT_3D_SIZE 가 없다");
+	}
+	if (dataCount !== size * size * size) {
+		throw new System.Error("readCubeColorLookup: 표 줄이 " + dataCount + " 이고 " + size + "³ = " + (size * size * size) + " 이어야 한다");
+	}
+	for (let channelIndex = 0; channelIndex < 3; ++channelIndex) {
+		if (!(domainMinimum[channelIndex] < domainMaximum[channelIndex])) {
+			throw new System.Error("readCubeColorLookup: DOMAIN_MIN 이 DOMAIN_MAX 보다 작아야 한다");
+		}
+	}
+	return { size: size, data: data, domainMinimum: domainMinimum, domainMaximum: domainMaximum, title: title };
+}
+
+//==============================================================================
+// 띠 그림에서 색 표 읽기. (가로로 N 칸을 이은 너비 N x N, 높이 N 의 그림, 칸 i 가 파랑 번호 i)
+// - 칸 안에서 가로가 빨강 번호, 세로가 초록 번호다. 유니티 URP 의 Color Lookup(높이 N, 너비 N x N, sRGB 가 아닌 텍스처, 프로젝트의 LUT 크기 16 이나 32)과
+//   언리얼의 색 표(16 x 16 x 16 을 펼친 256 x 16, 기본 그림 RGBTable16x1.png)가 같은 꼴이다.
+// - 초록의 방향: 언리얼의 RGBTable16x1.png 는 맨 윗줄이 초록 0 이고(기본), 유니티의 NeutralLdrLut.png(1024 x 32)는 맨 아랫줄이 초록 0 이다. (options.isBottomUp: true)
+//   두 그림의 화소를 읽어 확인했다. (언리얼: 문서 Using Lookup Tables for Color Grading 의 첨부, 유니티: Unity-Technologies/PostProcessing v2 의 PostProcessing/Textures/LUTs)
+// - 그림 화소는 색 변환 없이 읽어야 한다. 이미지 요소는 브라우저가 파일의 색 프로필로 바꿔 그릴 수 있어서,
+//   createImageBitmap(파일, { colorSpaceConversion: "none", premultiplyAlpha: "none" }) 로 만든 ImageBitmap 이나 { width, height, data } 를 넘긴다.
+// - 너비가 높이의 제곱이 아니거나 높이가 2 보다 작으면 던진다.
+//==============================================================================
+/**
+ * @param { object } source - ImageBitmap, 캔버스, 이미지, ImageData 나 { width, height, data: Uint8Array | Uint8ClampedArray (RGBA, 0 ~ 255) | Float32Array (RGBA, 0 ~ 1) }. (맨 윗줄부터)
+ * @param { object | null } [options] - { isBottomUp (기본 false 면 맨 윗줄이 초록 0, true 면 맨 아랫줄이 초록 0) }
+ * @returns { object } { size, data: Float32Array (N x N x N x 3, 빨강 번호가 가장 빨리), domainMinimum: [0, 0, 0], domainMaximum: [1, 1, 1], title: null }
+ * @example <caption>항등 띠 그림(4 칸)을 지어 읽기</caption>
+ * import { readStripColorLookup } from "./vanilla.js";
+ * const size = 4;
+ * const width = size * size;
+ * const data = new Uint8Array(width * size * 4);
+ * for (let y = 0; y < size; ++y) {
+ * 	for (let x = 0; x < width; ++x) {
+ * 		const offset = (y * width + x) * 4;
+ * 		data[offset] = Math.round((x % size) * 255 / (size - 1));
+ * 		data[offset + 1] = Math.round(y * 255 / (size - 1));
+ * 		data[offset + 2] = Math.round(Math.floor(x / size) * 255 / (size - 1));
+ * 		data[offset + 3] = 255;
+ * 	}
+ * }
+ * const colorLookup = readStripColorLookup({ width: width, height: size, data: data });
+ * if (colorLookup.size !== 4 || colorLookup.data.length !== 4 * 4 * 4 * 3) {
+ * 	throw new Error("unexpected color lookup size");
+ * }
+ */
+export function readStripColorLookup(source, options = null) {
+	const isBottomUp = options !== null && options.isBottomUp === true;
+	let width = 0;
+	let height = 0;
+	let pixels = null;
+	if (System.ArrayBuffer.isView(source.data) && typeof source.width === "number" && typeof source.height === "number") {
+		width = source.width;
+		height = source.height;
+		pixels = source.data;
+	}
+	else {
+		width = typeof source.naturalWidth === "number" && source.naturalWidth > 0 ? source.naturalWidth : source.width;
+		height = typeof source.naturalHeight === "number" && source.naturalHeight > 0 ? source.naturalHeight : source.height;
+		const canvas = typeof System.OffscreenCanvas === "function" ? new System.OffscreenCanvas(width, height) : System.document.createElement("canvas");
+		canvas.width = width;
+		canvas.height = height;
+		const canvasRenderingContext = canvas.getContext("2d", { willReadFrequently: true });
+		canvasRenderingContext.drawImage(source, 0, 0);
+		pixels = canvasRenderingContext.getImageData(0, 0, width, height).data;
+	}
+	const size = height;
+	if (!System.Number.isInteger(size) || size < COLOR_LOOKUP_MINIMUM_SIZE || size > COLOR_LOOKUP_MAXIMUM_SIZE || width !== size * size) {
+		throw new System.Error("readStripColorLookup: 띠 그림은 높이 N(2 ~ 256), 너비 N x N 이어야 한다 (" + width + " x " + height + ")");
+	}
+	if (pixels.length < width * height * 4) {
+		throw new System.Error("readStripColorLookup: 화소 자료가 너비 x 높이 x 4 보다 짧다");
+	}
+	const scale = pixels instanceof System.Float32Array ? 1 : 1 / 255;
+	const data = new System.Float32Array(size * size * size * 3);
+	for (let blueIndex = 0; blueIndex < size; ++blueIndex) {
+		for (let greenIndex = 0; greenIndex < size; ++greenIndex) {
+			const rowIndex = isBottomUp ? size - 1 - greenIndex : greenIndex;
+			for (let redIndex = 0; redIndex < size; ++redIndex) {
+				const pixelOffset = (rowIndex * width + blueIndex * size + redIndex) * 4;
+				const dataOffset = (redIndex + size * greenIndex + size * size * blueIndex) * 3;
+				data[dataOffset] = pixels[pixelOffset] * scale;
+				data[dataOffset + 1] = pixels[pixelOffset + 1] * scale;
+				data[dataOffset + 2] = pixels[pixelOffset + 2] * scale;
+			}
+		}
+	}
+	return { size: size, data: data, domainMinimum: [0, 0, 0], domainMaximum: [1, 1, 1], title: null };
+}
+
 
 //==============================================================================
 // 툰 HDR 마무리. (실수 렌더 타겟에 그린 선형 색을 블룸, 노출, 톤매핑, 감마로 화면에 낸다)
@@ -315,9 +765,15 @@ void main() {
 // - 블룸: 기본은 반 해상도 9 탭 가우시안(BloomEffect, 문턱 0.9 ~ 1.6, 주고받는 판 RGBA8, setBloomFloatColor 로 RGBA16F).
 //   setBloomLevels(단 수, 문턱, 무릎) 로 단 수를 1 이상 주면 MultiLevelBloomEffect(반씩 줄였다 천막 꼴로 키우며 더함, 씬과 같은 정밀도의 판)로 바꾼다. 0 이면 기본으로 돌린다. 세기는 setBloom 이 둘 다에 쓴다.
 // - 톤매핑은 ACES 근사(Krzysztof Narkowicz 2016, 원문이 CC0 또는 MIT 로 쓰게 함)다. 노출(setExposure)을 곱한 뒤 매핑하고 sRGB 감마를 건다.
+//   setToneMapping(ToonToneMapping 곡선, { whitePoint }) 로 곡선을 고른다. (aces 기본, neutral 은 Khronos PBR Neutral, hable 은 Uncharted 2 필름, reinhard 는 Reinhard 확장, linear 는 자르기)
+//   곡선마다 합성 프로그램을 정의로 따로 지어(처음 쓸 때) 고르지 않은 곡선의 셈은 들지 않는다. aces 는 지금까지와 같은 프로그램이다. LDR 길은 톤매핑을 하지 않는다.
 //   감마 색 공간(기본)은 pow(1 / 2.2), 선형 색 공간(options.colorSpace 나 엔진의 ColorSpace.linear)은 sRGB 표준 곡선(IEC 61966-2-1)이다. (ToonRenderer 의 LDR 출력과 같은 곡선)
 // - 색 보정: 감마를 건 뒤 밝기(setBrightness, 밝힌 자리 setLitArea 안은 1 쪽으로), 채도, 색조(밝기 1 로 맞춘 색을 곱함), 안개빛(어두운 곳을 그 색 쪽으로), 대비, 가장자리 어둡게 차례로 건다. (setColorGrade, setVignette)
 //   기본은 밝기 1, 채도 1, 대비 1, 색조 0, 안개빛 0, 가장자리 0 이라 보정이 없다.
+// - 색 표(LUT): setColorLookup(3D 텍스처, 세기, 입력 범위) 로 색 보정(대비) 뒤, 가장자리 어둡게 앞에서 화면 색을 색 표로 바꿔 세기만큼 섞는다. (유니티 URP 의 Color Lookup, 언리얼의 Color Grading LUT)
+//   색 표는 .cube 글(readCubeColorLookup, DaVinci Resolve 같은 도구가 내보내는 꼴)이나 띠 그림(readStripColorLookup, 유니티와 언리얼의 꼴)을 읽어 createColorLookupTexture 로 3D 텍스처에 올린다.
+//   색 표는 감마를 건 화면 색(0 ~ 1)을 받는다. 색 표를 만들 때 쓸 화면은 가장자리 어둡게를 0 으로 두고 찍는다. HDR 길과 LDR 길이 같은 자리다.
+//   걸면 3D 텍스처 읽기 하나가 들고, 걸지 않으면(텍스처 null 이나 세기 0) 프로그램과 화면이 그대로다.
 // - 해상도 배율: setResolutionScale(배율) 이면 씬 판을 출력 크기 x 배율로 짓고 end 의 뷰포트로 키워(선형 거르기) 낸다. (3D 만 낮춰 그리고 UI 는 기기 화소 그대로 둘 때, 기본 1)
 // - 노드 사각형 안에 낼 때: resize(사각형 너비, 높이) → begin → 그리기(ToonRenderer 의 화면 사각형은 풀어 둔다) → end(null, [x, 드로잉 버퍼 높이 - y - 높이, 너비, 높이]).
 // - 모서리 어둠(화면 공간 AO): setAmbientOcclusion(켬, 세기, 반지름, 해상도 배율, 직접 빛 몫) 로 켠다. (기본 꺼짐, 세기 0.5, 반지름 0.5 월드 길이, 반 해상도, 직접 빛 몫 0)
@@ -325,6 +781,10 @@ void main() {
 //   노멀과 깊이는 화면 바깥선(ToonScreenOutline)의 선의 판을 다시 쓴다. 바깥선이 없는 장면은 선은 긋지 않고 선의 판만 그리는 getAmbientOcclusionPrepass() 를 쓴다.
 //   ToonDrawQueue.setPostProcess(이것) 이면 큐가 선의 판 뒤, 몸 앞에 drawAmbientOcclusion 을 부르고 렌더러에 결과를 건다. 몸 셰이더는 바탕빛(하늘과 땅 빛)에 곱하고, 직접 빛 몫만큼 해, 채움빛, 점광의 확산과 반사광에도 곱한다. (칸을 고른 뒤라 칸 경계는 그대로, 몫 0 이면 바탕빛에만)
 //   엔진에 있던 AmbientOcclusionEffect 는 원근의 시야각과 가까운, 먼 면으로만 깊이를 풀고 RGB 월드 노멀과 커버리지 알파를 받는 반구 표본 꼴이라 직교 카메라와 선의 판(팔면체 노멀)에 맞지 않아 따로 짓는다.
+// - 렌즈 글레어(별빛 줄): setGlare({ isEnabled, streakCount, passCount, attenuation, strength, rotation }) 로 켠다. (기본 꺼짐)
+//   블룸의 밝은 곳을 1/4 해상도로 줄여 줄마다 Kawase 2003 의 반복 방향 흐림을 걸고 블룸 판에 더하기 섞기로 얹는다. 블룸을 끄면 그리지 않는다. 합성의 샘플러는 그대로다.
+// - 후처리 뒤 그리기: addAfterPostProcessPass(콜백) 로 이번 프레임 end 에서 합성(톤매핑, 블룸, 색 보정)을 마친 화면 위, FXAA 앞에 그린다. (유니티 URP 의 AfterRenderingPostProcessing)
+//   씬 깊이를 붙여 장면에 가리게도, 깊이 시험을 꺼 늘 위에 보이게도 그린다. ToonDrawQueue 는 꼴의 afterPostProcess 와 단계 ToonDrawStage.afterPostProcess 로 이 자리에 보낸다.
 //==============================================================================
 /**
  * @example <caption>3D 만 낮춰 그리고 색 보정 걸기</caption>
@@ -357,6 +817,8 @@ export class ToonPostProcess {
 	/** @private @type { number } */ #exposure;
 	/** @private @type { number } */ #bloomStrength;
 	/** @private @type { boolean } */ #isBloomEnabled;
+	/** @private @type { number } */ #bloomThresholdStart; // 기본 블룸의 문턱 시작. (글레어도 쓴다)
+	/** @private @type { number } */ #bloomThresholdEnd; // 기본 블룸의 문턱 끝.
 	/** @private @type { number } */ #bloomThreshold; // 다단 블룸의 문턱.
 	/** @private @type { number } */ #bloomKnee; // 다단 블룸의 무릎.
 	/** @private @type { number } */ #brightness;
@@ -368,11 +830,33 @@ export class ToonPostProcess {
 	/** @private @type { Array<number> } */ #hazeColor;
 	/** @private @type { number } */ #hazeAmount;
 	/** @private @type { number } */ #vignetteStrength;
+	/** @private @type { boolean } */ #isFxaaEnabled; // 합성 뒤 FXAA 를 거는지.
+	/** @private @type { number } */ #sharpenStrength; // FXAA 뒤 대비 적응 샤픈 세기. (0 이면 없음)
+	/** @private @type { FullscreenPass | null } */ #fxaaPass; // FXAA 패스. (처음 켤 때 짓는다)
+	/** @private @type { RenderTarget | null } */ #finishRenderTarget; // FXAA 가 읽는 합성 결과 판. (출력 크기 RGBA8, 처음 켤 때 짓는다)
 	/** @private @type { object } */ #ambientOcclusion; // 모서리 어둠 설정. ({ isEnabled, intensity, radius, resolutionScale, directLightingStrength })
 	/** @private @type { object | null } */ #ambientOcclusionPasses; // 모서리 어둠의 세 패스. ({ occlusionPass, blurPass, upsamplePass }, 처음 셀 때 짓는다)
 	/** @private @type { object | null } */ #ambientOcclusionTarget; // 모서리 어둠 판. ({ occlusionTexture, blurTexture, resultTexture 와 그 프레임버퍼, width, height, cellWidth, cellHeight })
 	/** @private @type { ToonScreenOutline | null } */ #ambientOcclusionPrepass; // 바깥선이 없는 장면의 노멀과 깊이 미리 그리기. (선은 긋지 않는다)
 	/** @private @type { string } */ #colorSpace; // 색 공간. (ColorSpace, 생성 때 정함, 톤매핑 뒤 화면 색의 곡선, gamma 는 pow 1 / 2.2, linear 는 sRGB 표준 곡선)
+	/** @private @type { Array<Function> } */ #afterPostProcessPassList; // 이번 프레임의 후처리 뒤 그리기. ((webGL2RenderingContext, output) => void, end 가 부르고 비운다)
+	/** @private @type { WebGLFramebuffer | null } */ #afterPostProcessFramebuffer; // 끝 화면 판의 색과 씬 깊이를 붙인 프레임버퍼. (처음 쓸 때 짓고, 붙인 것이 바뀌면 다시 짓는다)
+	/** @private @type { WebGLTexture | null } */ #afterPostProcessColorTexture; // 그 프레임버퍼에 붙인 색. (끝 화면 판의 색 텍스처)
+	/** @private @type { WebGLTexture | WebGLRenderbuffer | null } */ #afterPostProcessDepthAttachment; // 그 프레임버퍼에 붙인 깊이. (씬 깊이 텍스처나 렌더버퍼, 멀티샘플이면 푼 깊이 렌더버퍼)
+	/** @private @type { WebGLRenderbuffer | null } */ #afterPostProcessDepthRenderbuffer; // 멀티샘플 씬 깊이를 푸는 렌더버퍼. (깊이 텍스처 없이 멀티샘플일 때만)
+	/** @private @type { Array<number> } */ #afterPostProcessDepthFormat; // 푼 깊이 렌더버퍼의 [너비, 높이, 내부 포맷].
+	/** @private @type { FullscreenPass | null } */ #afterPostProcessCopyPass; // FXAA 를 끈 때 끝 화면 판을 출력에 옮기는 패스. (처음 쓸 때 짓는다)
+	/** @private @type { object } */ #afterPostProcessOutput; // 후처리 뒤 그리기에 넘기는 출력. ({ outputFramebuffer, outputViewport }, ToonView3D 의 출력과 같은 꼴, 다시 쓴다)
+	/** @private @type { Map<string, FullscreenPass> } */ #compositePassTable; // 기본(aces, 색 표 없음) 밖의 합성 프로그램. (정의 묶음 이름 → 패스, 처음 쓸 때 짓는다)
+	/** @private @type { string } */ #toneMapping; // 톤매핑 곡선. (ToonToneMapping)
+	/** @private @type { number } */ #whitePoint; // hable, reinhard 의 흰 점. (노출을 곱한 선형 값)
+	/** @private @type { WebGLTexture | null } */ #colorLookupTexture; // 색 표 3D 텍스처. (null 이면 없음)
+	/** @private @type { number } */ #colorLookupStrength; // 색 표 섞는 세기. (0 ~ 1)
+	/** @private @type { Array<number> } */ #colorLookupScale; // 색 표 입력 범위를 0 ~ 1 로 옮기는 곱. (1 / (위 끝 - 아래 끝))
+	/** @private @type { Array<number> } */ #colorLookupOffset; // 색 표 입력 범위를 0 ~ 1 로 옮기는 더함. (-아래 끝 / (위 끝 - 아래 끝))
+	/** @private @type { object } */ #glare; // 글레어 설정. ({ isEnabled, streakCount, passCount, attenuation, strength, rotation })
+	/** @private @type { object | null } */ #glarePasses; // 글레어의 세 패스. ({ extractPass, streakPass, addPass }, 처음 그릴 때 짓는다)
+	/** @private @type { object | null } */ #glareTarget; // 글레어 판. ({ sourceRenderTarget, workRenderTargetList, sumRenderTarget, width, height, useFloatColor }, 1/4 해상도)
 
 	//==============================================================================
 	// 생성. (화면 픽셀 크기, 옵션 { sampleCount = 0, useFloatColor = true, depthBits = 16, useDepthTexture = false })
@@ -406,6 +890,8 @@ export class ToonPostProcess {
 		this.#exposure = 1;
 		this.#bloomStrength = 0.6;
 		this.#isBloomEnabled = true;
+		this.#bloomThresholdStart = 0.9;
+		this.#bloomThresholdEnd = 1.6;
 		this.#bloomThreshold = 1;
 		this.#bloomKnee = 0.25;
 		this.#brightness = 1;
@@ -417,10 +903,32 @@ export class ToonPostProcess {
 		this.#hazeColor = [0, 0, 0];
 		this.#hazeAmount = 0;
 		this.#vignetteStrength = 0;
+		this.#isFxaaEnabled = false;
+		this.#sharpenStrength = 0;
+		this.#fxaaPass = null;
+		this.#finishRenderTarget = null;
 		this.#ambientOcclusion = { isEnabled: false, intensity: 0.5, radius: 0.5, resolutionScale: 0.5, directLightingStrength: 0 };
 		this.#ambientOcclusionPasses = null;
 		this.#ambientOcclusionTarget = null;
 		this.#ambientOcclusionPrepass = null;
+		this.#afterPostProcessPassList = [];
+		this.#afterPostProcessFramebuffer = null;
+		this.#afterPostProcessColorTexture = null;
+		this.#afterPostProcessDepthAttachment = null;
+		this.#afterPostProcessDepthRenderbuffer = null;
+		this.#afterPostProcessDepthFormat = [0, 0, 0];
+		this.#afterPostProcessCopyPass = null;
+		this.#afterPostProcessOutput = { outputFramebuffer: null, outputViewport: [0, 0, 0, 0] };
+		this.#compositePassTable = new System.Map();
+		this.#toneMapping = ToonToneMapping.aces;
+		this.#whitePoint = 0;
+		this.#colorLookupTexture = null;
+		this.#colorLookupStrength = 1;
+		this.#colorLookupScale = [1, 1, 1];
+		this.#colorLookupOffset = [0, 0, 0];
+		this.#glare = readGlareSettings(null);
+		this.#glarePasses = null;
+		this.#glareTarget = null;
 	}
 
 	//==============================================================================
@@ -660,12 +1168,39 @@ export class ToonPostProcess {
 				this.#bloomEffect.render(sceneTexture);
 				bloomTexture = this.#bloomEffect.getResultTexture();
 			}
+			if (this.isGlareDrawn()) {
+				const bloomRenderTarget = multiLevelBloomEffect !== null ? multiLevelBloomEffect.getResultRenderTarget() : this.#bloomEffect.getPingRenderTarget();
+				if (bloomRenderTarget !== null) {
+					this.drawGlare(sceneTexture, bloomRenderTarget);
+				}
+			}
 		}
-		webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, outputFramebuffer);
-		webGL2RenderingContext.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+		const isFxaaEnabled = this.#isFxaaEnabled;
+		const isAfterPostProcessDrawn = this.#afterPostProcessPassList.length > 0;
+		const isScissorTestEnabled = isAfterPostProcessDrawn && webGL2RenderingContext.isEnabled(webGL2RenderingContext.SCISSOR_TEST);
+		if (isAfterPostProcessDrawn) {
+			// 후처리 뒤 그리기가 있으면 합성을 씬 판 크기의 끝 화면 판에 그리고, 그 위에 그린 뒤 마지막 패스(FXAA 나 옮기기)가 출력 크기로 키워 쓴다.
+			// (유니티 URP 의 UberPost → AfterRenderingPostProcessing → FinalPost 차례) 가위는 출력의 것이라 판에는 걸지 않는다.
+			webGL2RenderingContext.disable(webGL2RenderingContext.SCISSOR_TEST);
+			const sceneWidth = sceneRenderTarget.getWidth();
+			const sceneHeight = sceneRenderTarget.getHeight();
+			const finishRenderTarget = this.readFinishRenderTarget(sceneWidth, sceneHeight);
+			finishRenderTarget.bind();
+			webGL2RenderingContext.clearBufferfv(webGL2RenderingContext.COLOR, 0, ZERO_CLEAR_FLOAT_VALUE);
+		}
+		else if (isFxaaEnabled) {
+			// FXAA 를 켜면 합성을 출력 크기의 판에 그리고, FXAA 패스가 그 판을 읽어 출력에 쓴다.
+			const finishRenderTarget = this.readFinishRenderTarget(viewport[2], viewport[3]);
+			finishRenderTarget.bind();
+			webGL2RenderingContext.clearBufferfv(webGL2RenderingContext.COLOR, 0, ZERO_CLEAR_FLOAT_VALUE);
+		}
+		else {
+			webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, outputFramebuffer);
+			webGL2RenderingContext.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+		}
 		webGL2RenderingContext.disable(webGL2RenderingContext.DEPTH_TEST);
 		webGL2RenderingContext.disable(webGL2RenderingContext.BLEND);
-		const compositePass = this.#compositePass;
+		const compositePass = this.readCompositePass();
 		compositePass.useProgram();
 		webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
 		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, sceneTexture);
@@ -702,11 +1237,290 @@ export class ToonPostProcess {
 		webGL2RenderingContext.uniform3f(compositePass.getUniformLocation("hazeColor"), hazeColor[0], hazeColor[1], hazeColor[2]);
 		webGL2RenderingContext.uniform1f(compositePass.getUniformLocation("hazeAmount"), this.#hazeAmount);
 		webGL2RenderingContext.uniform1f(compositePass.getUniformLocation("vignetteStrength"), this.#vignetteStrength);
+		const isWhitePointUsed = this.#useFloatColor && (this.#toneMapping === ToonToneMapping.hable || this.#toneMapping === ToonToneMapping.reinhard);
+		if (isWhitePointUsed) {
+			webGL2RenderingContext.uniform1f(compositePass.getUniformLocation("whitePoint"), this.#whitePoint);
+		}
+		const isColorLookupApplied = this.isColorLookupApplied();
+		if (isColorLookupApplied) {
+			const colorLookupScale = this.#colorLookupScale;
+			const colorLookupOffset = this.#colorLookupOffset;
+			webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0 + COLOR_LOOKUP_TEXTURE_UNIT);
+			webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_3D, this.#colorLookupTexture);
+			webGL2RenderingContext.uniform1i(compositePass.getUniformLocation("colorLookupTexture"), COLOR_LOOKUP_TEXTURE_UNIT);
+			webGL2RenderingContext.uniform1f(compositePass.getUniformLocation("colorLookupStrength"), this.#colorLookupStrength);
+			webGL2RenderingContext.uniform3f(compositePass.getUniformLocation("colorLookupScale"), colorLookupScale[0], colorLookupScale[1], colorLookupScale[2]);
+			webGL2RenderingContext.uniform3f(compositePass.getUniformLocation("colorLookupOffset"), colorLookupOffset[0], colorLookupOffset[1], colorLookupOffset[2]);
+		}
 		webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
 		compositePass.draw();
 		webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE2);
 		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, null);
+		if (isColorLookupApplied) {
+			webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0 + COLOR_LOOKUP_TEXTURE_UNIT);
+			webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_3D, null);
+		}
 		webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
+		if (isAfterPostProcessDrawn) {
+			this.drawAfterPostProcess(outputFramebuffer, viewport, isScissorTestEnabled);
+		}
+		else if (isFxaaEnabled) {
+			const finishRenderTarget = this.#finishRenderTarget;
+			const fxaaPass = this.#fxaaPass;
+			webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, outputFramebuffer);
+			webGL2RenderingContext.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+			fxaaPass.useProgram();
+			webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, finishRenderTarget.getColorTexture(0));
+			webGL2RenderingContext.uniform1i(fxaaPass.getUniformLocation("sourceTexture"), 0);
+			webGL2RenderingContext.uniform2f(fxaaPass.getUniformLocation("texelSize"), 1 / finishRenderTarget.getWidth(), 1 / finishRenderTarget.getHeight());
+			webGL2RenderingContext.uniform1f(fxaaPass.getUniformLocation("sharpenStrength"), this.#sharpenStrength);
+			fxaaPass.draw();
+			webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, null);
+		}
+	}
+
+	//==============================================================================
+	// FXAA 가 읽는 합성 결과 판 꺼내기. (출력 크기 RGBA8, 깊이 없음, 처음에 짓고 크기가 바뀌면 고친다)
+	// - 후처리 뒤 그리기(addAfterPostProcessPass)가 있는 프레임은 씬 판 크기로 꺼내 그 위에 그린 뒤 마지막 패스가 읽는다.
+	//==============================================================================
+	/**
+	 * @param { number } width - 출력 너비. (픽셀)
+	 * @param { number } height - 출력 높이. (픽셀)
+	 * @returns { RenderTarget } 합성 결과 판.
+	 */
+	readFinishRenderTarget(width, height) {
+		const targetWidth = System.Math.max(1, System.Math.round(width));
+		const targetHeight = System.Math.max(1, System.Math.round(height));
+		if (this.#finishRenderTarget === null) {
+			this.#finishRenderTarget = new RenderTarget(this.#webGL2RenderingContext, targetWidth, targetHeight, false, { colorAttachmentCount: 1, useFloatColor: false, sampleCount: 0 });
+		}
+		else if (this.#finishRenderTarget.getWidth() !== targetWidth || this.#finishRenderTarget.getHeight() !== targetHeight) {
+			this.#finishRenderTarget.resize(targetWidth, targetHeight);
+		}
+		if (this.#fxaaPass === null) {
+			this.#fxaaPass = new FullscreenPass(this.#webGL2RenderingContext, FXAA_FRAGMENT_SHADER);
+		}
+		return this.#finishRenderTarget;
+	}
+
+	//==============================================================================
+	// 후처리 뒤 그리기 넣기. (이번 프레임 end 에서 톤매핑, 블룸, 색 보정을 마친 화면 위에 그리고, FXAA 와 출력 앞에 부른다)
+	// - 유니티 URP 의 RenderPassEvent.AfterRenderingPostProcessing, HDRP 의 사용자 패스 AfterPostProcess 와 같은 자리다.
+	//   차례: 씬 → (풂) → 블룸 → 합성(톤매핑, 감마, 색 보정, 가장자리) → 후처리 뒤 그리기 → FXAA(setFxaa) 나 옮기기 → 출력.
+	//   FXAA 는 마지막에 걸어 여기 그린 것의 계단도 줄인다. (URP 는 FXAA 를 사용자 패스 뒤의 FinalPost 에서 건다)
+	// - 쓰임: 톤매핑과 블룸을 거치지 않고 정한 색 그대로 내야 하는 3D(화면 표시, 아이콘, 표정, 선택 표시, 화면 공간 효과)를 HDR 장면 위에 그린다.
+	// - 판: 합성 결과를 담은 끝 화면 판(RGBA8, 씬 판 크기 = 출력 x 해상도 배율)에 씬 깊이를 붙인 프레임버퍼를 묶고, 뷰포트를 판 전체로 둔 채 부른다.
+	//   색은 화면 색(감마를 건 색)이다. ToonRenderer 로 그릴 때는 setHdrOutput(false) 로 화면 색을 내고 다시 돌린다. (ToonDrawQueue 의 afterPostProcess 는 스스로 한다)
+	//   깊이는 씬을 그린 그 깊이라 깊이 시험을 켜면 장면에 가리고(ToonRenderer.beginFrame 은 스스로 켠다), 끄면 늘 위에 보인다.
+	//   멀티샘플이면 씬 깊이를 단일 표본으로 풀어 붙인다. 여기 그린 것은 멀티샘플을 받지 않고 FXAA 를 켜면 그것으로 계단을 줄인다. (HDRP 의 AfterPostProcess 와 같다)
+	//   깊이를 쓰면 씬 깊이 텍스처(useDepthTexture)에도 남는다. 붙인 깊이 텍스처를 이 자리의 셰이더가 읽으면 되먹임이라 GL 오류다.
+	// - 콜백: (webGL2RenderingContext, output) => void. output 은 { outputFramebuffer, outputViewport } 로 지금 묶인 끝 화면 프레임버퍼와 그 뷰포트 [0, 0, 너비, 높이] 다. (ToonView3D 그리기 함수의 output 과 같은 꼴)
+	//   깊이 시험과 섞기는 꺼진 채로 부른다. 다른 프레임버퍼를 묶었으면 output 의 것으로 돌려 둔다. 콜백 뒤 프레임버퍼, 뷰포트, 깊이 시험, 섞기는 후처리가 다시 건다.
+	// - 이번 프레임만이다. end 가 넣은 차례로 부르고 비우므로 프레임마다 다시 넣는다. (URP 의 EnqueuePass 처럼) 넣지 않은 프레임은 화면과 비용이 그대로다.
+	// - 해상도 배율이 1 이 아니면 합성과 이 자리는 씬 판 크기에서 하고 마지막 패스가 키운다. (넣지 않은 프레임은 합성이 바로 출력 크기로 키운다)
+	//==============================================================================
+	/**
+	 * @param { Function } callback - (webGL2RenderingContext, output) => void. output 은 { outputFramebuffer, outputViewport }.
+	 * @example <caption>톤매핑을 거치지 않은 색으로 장면 깊이에 가리는 표시 그리기</caption>
+	 * import { ToonRenderer, ToonPostProcess, MeshBuilder, createBoxGeometry, createSphereGeometry, Camera3D, Matrix4, Vector3 } from "./vanilla.js";
+	 * const canvas = Object.assign(document.createElement("canvas"), { width: 320, height: 180 });
+	 * const webGL2RenderingContext = canvas.getContext("webgl2", { antialias: false });
+	 * const postProcess = new ToonPostProcess(webGL2RenderingContext, canvas.width, canvas.height, { sampleCount: 4 });
+	 * postProcess.setExposure(1.4);
+	 * postProcess.setFxaa(true);
+	 * const renderer = new ToonRenderer(webGL2RenderingContext);
+	 * const isHdrOutput = postProcess.getUseFloatColor();
+	 * const boxBuilder = new MeshBuilder();
+	 * boxBuilder.addPart(createBoxGeometry(1, 1, 1), Matrix4.createIdentity(), "#80a0c0", { hasOutline: false });
+	 * const boxMesh = renderer.createMesh(boxBuilder.readArrays());
+	 * const markerBuilder = new MeshBuilder();
+	 * markerBuilder.addPart(createSphereGeometry(0.2, 16, 12), Matrix4.createIdentity(), "#ffcc00", { hasOutline: false, glow: 1 });
+	 * const markerMesh = renderer.createMesh(markerBuilder.readArrays());
+	 * const camera = new Camera3D();
+	 * camera.setPerspective(0.8, 0.1, 50);
+	 * camera.setAspectRatio(canvas.width / canvas.height);
+	 * camera.lookAt(Vector3.create(1.5, 1.2, 2.5), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0));
+	 * renderer.setHdrOutput(isHdrOutput);
+	 * postProcess.begin([0.1, 0.12, 0.16]);
+	 * renderer.beginFrameWithCamera(camera);
+	 * renderer.drawMesh(boxMesh, Matrix4.createIdentity());
+	 * renderer.endFrame();
+	 * postProcess.addAfterPostProcessPass((afterContext, output) => {
+	 * 	renderer.setHdrOutput(false);
+	 * 	renderer.beginFrameWithCamera(camera);
+	 * 	renderer.drawMesh(markerMesh, Matrix4.createTranslation(0.4, 0.8, 0.2));
+	 * 	renderer.endFrame();
+	 * 	renderer.setHdrOutput(isHdrOutput);
+	 * });
+	 * postProcess.end(null, [0, 0, canvas.width, canvas.height]);
+	 */
+	addAfterPostProcessPass(callback) {
+		this.#afterPostProcessPassList.push(callback);
+	}
+
+	//==============================================================================
+	// 이번 프레임에 넣은 후처리 뒤 그리기 수 반환. (end 가 부르고 0 으로 비운다)
+	//==============================================================================
+	/**
+	 * @returns { number } 넣은 콜백 수.
+	 */
+	getAfterPostProcessPassCount() {
+		return this.#afterPostProcessPassList.length;
+	}
+
+	//==============================================================================
+	// 후처리 뒤 그리기와 마지막 패스. (end 가 합성을 끝 화면 판에 그린 뒤 부른다)
+	// - 끝 화면 판에 씬 깊이를 붙여 묶고 넣은 콜백을 차례로 부른 뒤 비운다. 그 뒤 출력에 FXAA(켰으면)나 옮기기로 쓴다.
+	//==============================================================================
+	/**
+	 * @param { WebGLFramebuffer | null } outputFramebuffer - 낼 프레임버퍼. (null 이면 화면)
+	 * @param { Array<number> } viewport - [x, y, 너비, 높이] 낼 자리.
+	 * @param { boolean } isScissorTestEnabled - end 에 들어올 때 가위가 켜져 있었는지. (출력에 다시 건다)
+	 */
+	drawAfterPostProcess(outputFramebuffer, viewport, isScissorTestEnabled) {
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		const finishRenderTarget = this.#finishRenderTarget;
+		const width = finishRenderTarget.getWidth();
+		const height = finishRenderTarget.getHeight();
+		const framebuffer = this.readAfterPostProcessFramebuffer(finishRenderTarget);
+		webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, framebuffer);
+		webGL2RenderingContext.viewport(0, 0, width, height);
+		const output = this.#afterPostProcessOutput;
+		const outputViewport = output.outputViewport;
+		output.outputFramebuffer = framebuffer;
+		outputViewport[0] = 0;
+		outputViewport[1] = 0;
+		outputViewport[2] = width;
+		outputViewport[3] = height;
+		const passList = this.#afterPostProcessPassList;
+		try {
+			for (let passIndex = 0; passIndex < passList.length; ++passIndex) {
+				const callback = passList[passIndex];
+				callback(webGL2RenderingContext, output);
+			}
+		}
+		finally {
+			passList.length = 0;
+			output.outputFramebuffer = null;
+			webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, outputFramebuffer);
+			webGL2RenderingContext.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+			webGL2RenderingContext.disable(webGL2RenderingContext.DEPTH_TEST);
+			webGL2RenderingContext.disable(webGL2RenderingContext.BLEND);
+			if (isScissorTestEnabled) {
+				webGL2RenderingContext.enable(webGL2RenderingContext.SCISSOR_TEST);
+			}
+		}
+		const finishTexture = finishRenderTarget.getColorTexture(0);
+		webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
+		if (this.#isFxaaEnabled) {
+			const fxaaPass = this.#fxaaPass;
+			fxaaPass.useProgram();
+			webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, finishTexture);
+			webGL2RenderingContext.uniform1i(fxaaPass.getUniformLocation("sourceTexture"), 0);
+			webGL2RenderingContext.uniform2f(fxaaPass.getUniformLocation("texelSize"), 1 / width, 1 / height);
+			webGL2RenderingContext.uniform1f(fxaaPass.getUniformLocation("sharpenStrength"), this.#sharpenStrength);
+			fxaaPass.draw();
+		}
+		else {
+			if (this.#afterPostProcessCopyPass === null) {
+				this.#afterPostProcessCopyPass = new FullscreenPass(webGL2RenderingContext, AFTER_POST_PROCESS_COPY_FRAGMENT_SHADER);
+			}
+			const copyPass = this.#afterPostProcessCopyPass;
+			copyPass.useProgram();
+			webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, finishTexture);
+			webGL2RenderingContext.uniform1i(copyPass.getUniformLocation("sourceTexture"), 0);
+			copyPass.draw();
+		}
+		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, null);
+	}
+
+	//==============================================================================
+	// 후처리 뒤 그리기 프레임버퍼 꺼내기. (끝 화면 판의 색과 씬 깊이를 붙인 것, 붙인 것이 바뀌면 다시 짓는다)
+	// - 씬 깊이: 깊이 텍스처가 있으면 그것(멀티샘플이면 end 앞의 풂이 이미 채웠다), 멀티샘플이 없으면 씬 판의 깊이 렌더버퍼를 그대로 붙인다.
+	//   깊이 텍스처 없이 멀티샘플이면 같은 포맷의 단일 표본 렌더버퍼에 깊이를 푼다. (blitFramebuffer, 프레임마다)
+	// - 묶인 프레임버퍼는 이 프레임버퍼로 바뀐다.
+	//==============================================================================
+	/**
+	 * @param { RenderTarget } finishRenderTarget - 합성 결과를 담은 끝 화면 판. (씬 판 크기)
+	 * @returns { WebGLFramebuffer } 색과 깊이를 붙인 프레임버퍼.
+	 */
+	readAfterPostProcessFramebuffer(finishRenderTarget) {
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		const sceneRenderTarget = this.#sceneRenderTarget;
+		const width = finishRenderTarget.getWidth();
+		const height = finishRenderTarget.getHeight();
+		const colorTexture = finishRenderTarget.getColorTexture(0);
+		const depthTexture = sceneRenderTarget.getDepthTexture();
+		const sampleCount = sceneRenderTarget.getSampleCount();
+		let depthAttachment = depthTexture;
+		let isDepthResolved = false;
+		if (depthTexture === null) {
+			if (sampleCount === 0) {
+				depthAttachment = sceneRenderTarget.getDepthRenderbuffer();
+			}
+			else {
+				const depthBits = sceneRenderTarget.getDepthBits();
+				const internalFormat = depthBits === 24 ? webGL2RenderingContext.DEPTH_COMPONENT24 : webGL2RenderingContext.DEPTH_COMPONENT16;
+				depthAttachment = this.readAfterPostProcessDepthRenderbuffer(width, height, internalFormat);
+				isDepthResolved = true;
+			}
+		}
+		let framebuffer = this.#afterPostProcessFramebuffer;
+		if (framebuffer === null || this.#afterPostProcessColorTexture !== colorTexture || this.#afterPostProcessDepthAttachment !== depthAttachment) {
+			if (framebuffer !== null) {
+				webGL2RenderingContext.deleteFramebuffer(framebuffer);
+			}
+			framebuffer = webGL2RenderingContext.createFramebuffer();
+			webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, framebuffer);
+			webGL2RenderingContext.framebufferTexture2D(webGL2RenderingContext.FRAMEBUFFER, webGL2RenderingContext.COLOR_ATTACHMENT0, webGL2RenderingContext.TEXTURE_2D, colorTexture, 0);
+			if (depthTexture !== null) {
+				webGL2RenderingContext.framebufferTexture2D(webGL2RenderingContext.FRAMEBUFFER, webGL2RenderingContext.DEPTH_ATTACHMENT, webGL2RenderingContext.TEXTURE_2D, depthTexture, 0);
+			}
+			else {
+				webGL2RenderingContext.framebufferRenderbuffer(webGL2RenderingContext.FRAMEBUFFER, webGL2RenderingContext.DEPTH_ATTACHMENT, webGL2RenderingContext.RENDERBUFFER, depthAttachment);
+			}
+			this.#afterPostProcessFramebuffer = framebuffer;
+			this.#afterPostProcessColorTexture = colorTexture;
+			this.#afterPostProcessDepthAttachment = depthAttachment;
+		}
+		if (isDepthResolved) {
+			const multisampleFramebuffer = sceneRenderTarget.getFramebuffer();
+			webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.READ_FRAMEBUFFER, multisampleFramebuffer);
+			webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.DRAW_FRAMEBUFFER, framebuffer);
+			webGL2RenderingContext.blitFramebuffer(0, 0, width, height, 0, 0, width, height, webGL2RenderingContext.DEPTH_BUFFER_BIT, webGL2RenderingContext.NEAREST);
+		}
+		webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, framebuffer);
+		return framebuffer;
+	}
+
+	//==============================================================================
+	// 멀티샘플 씬 깊이를 푸는 렌더버퍼 꺼내기. (크기나 포맷이 바뀌면 다시 짓는다)
+	//==============================================================================
+	/**
+	 * @param { number } width - 너비. (픽셀)
+	 * @param { number } height - 높이. (픽셀)
+	 * @param { number } internalFormat - 깊이 포맷. (씬 판의 멀티샘플 깊이와 같은 DEPTH_COMPONENT16 이나 DEPTH_COMPONENT24)
+	 * @returns { WebGLRenderbuffer } 깊이 렌더버퍼.
+	 */
+	readAfterPostProcessDepthRenderbuffer(width, height, internalFormat) {
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		const depthFormat = this.#afterPostProcessDepthFormat;
+		let depthRenderbuffer = this.#afterPostProcessDepthRenderbuffer;
+		if (depthRenderbuffer !== null && depthFormat[0] === width && depthFormat[1] === height && depthFormat[2] === internalFormat) {
+			return depthRenderbuffer;
+		}
+		if (depthRenderbuffer !== null) {
+			webGL2RenderingContext.deleteRenderbuffer(depthRenderbuffer);
+		}
+		depthRenderbuffer = webGL2RenderingContext.createRenderbuffer();
+		webGL2RenderingContext.bindRenderbuffer(webGL2RenderingContext.RENDERBUFFER, depthRenderbuffer);
+		webGL2RenderingContext.renderbufferStorage(webGL2RenderingContext.RENDERBUFFER, internalFormat, width, height);
+		webGL2RenderingContext.bindRenderbuffer(webGL2RenderingContext.RENDERBUFFER, null);
+		depthFormat[0] = width;
+		depthFormat[1] = height;
+		depthFormat[2] = internalFormat;
+		this.#afterPostProcessDepthRenderbuffer = depthRenderbuffer;
+		return depthRenderbuffer;
 	}
 
 	//==============================================================================
@@ -737,6 +1551,8 @@ export class ToonPostProcess {
 	setBloom(isBloomEnabled, bloomStrength, thresholdStart, thresholdEnd) {
 		this.#isBloomEnabled = isBloomEnabled;
 		this.#bloomStrength = System.Math.max(0, bloomStrength);
+		this.#bloomThresholdStart = thresholdStart;
+		this.#bloomThresholdEnd = thresholdEnd;
 		this.#bloomEffect.setThreshold(thresholdStart, thresholdEnd);
 	}
 
@@ -795,6 +1611,267 @@ export class ToonPostProcess {
 	 */
 	setBloomFloatColor(isFloatColor) {
 		this.#bloomEffect.setUseFloatColor(isFloatColor && this.#useFloatColor);
+	}
+
+	//==============================================================================
+	// 렌즈 글레어(별빛 줄) 설정. (기본 꺼짐, 켜면 블룸의 밝은 곳에서 줄 수만큼의 방향으로 빛줄기를 뻗어 블룸 판에 얹는다)
+	// - 정석: 붕괴3rd 의 렌즈 글레어(Unite Tokyo 2018 발표 48 쪽 "Image Space Glare", "Lens glare", "Star streak", https://docswell.com/s/UnityJapan/KWLQP5-unite-tokyo-20183rd)
+	// - 셈은 Kawase 2003 GDC 발표 "Frame Buffer Postprocessing Effects in DOUBLE-S.T.E.A.L (Wreckless)" 의 Light streak 꼴이다.
+	//   (발표 자료 http://www.daionet.gr.jp/~masa/archives/GDC2003_DSTEAL.ppt 의 "b = 4^(n-1)", "color weight[s] = a^(b*s)", "a: attenuation(about ~0.9-0.95)", "n=2 or 3 for good results", "2, 4, 6 or 8 directions")
+	//   씬을 1/4 해상도로 줄이며 블룸 문턱(기본 블룸은 setBloom 의 시작과 끝, 다단 블룸은 setBloomLevels 의 문턱과 무릎)으로 밝은 곳을 뽑고,
+	//   줄마다 passCount 번 방향 흐림을 건다. n 번째 패스는 b = 4^(n-1) 텍셀 걸음으로 표본 넷(s = 0 ~ 3)을 읽어 무게 attenuation^(b x s) 로 더한다.
+	//   패스를 거듭하면 한 줄은 0 ~ 4^passCount - 1 텍셀 거리 d 마다 무게 attenuation^d 가 된다. (패스 3 이면 64 텍셀, 1/4 해상도라 씬 판 화소로 약 256)
+	//   발표 자료는 무게를 나누지 않고 8 비트 판에 그려 패스마다 1 에서 잘린 뒤 끝에 세기를 곱한다. 여기는 실수 판에서 밝기가 터지지 않게 패스마다 무게를 그 합으로 나눈다.
+	//   (줄의 꼴은 같고 상수 배만 다르다, 한 줄의 빛 양이 밝은 곳의 빛 양과 같다) 줄들을 더해 strength / streakCount 를 곱해(DirectX SDK HDRLighting 처럼 줄을 평균) 블룸 판에 더한다.
+	//   그래서 strength 는 밝은 곳 빛 가운데 줄로 가는 몫이고, 줄 수를 바꿔도 줄 전체의 밝기는 같다. 합성에서 블룸 세기(setBloom)를 같이 곱한다.
+	// - 줄 방향은 화면 오른쪽이 0, 시계 반대쪽이 + 인 라디안이다. 줄 i 는 밝은 점에서 rotation + 2π x i / streakCount 쪽으로 뻗는다. (4 줄 기본은 오른쪽, 위, 왼쪽, 아래의 십자)
+	// - 블룸을 끄면(setBloom 의 켜기 false 나 세기 0) 글레어도 그리지 않는다. 블룸 판에 얹고 블룸 문턱을 같이 쓰기 때문이다.
+	//   (유니티 URP 의 화면 공간 렌즈 플레어가 블룸과 같은 판에서 밝은 곳을 읽어 블룸 세기가 0 이면 나오지 않는 것과 같은 꼴)
+	// - 글레어 판은 씬 판과 같은 정밀도다. (HDR 길은 RGBA16F 라 밝은 곳의 1 을 넘는 밝기가 줄 길이로 이어진다, 밝을수록 줄이 멀리까지 보인다) LDR 길은 RGBA8 이다.
+	//   더하는 블룸 판이 RGBA8(기본 블룸)이면 얹은 값은 1 에서 잘린다.
+	// - 줄 길이는 1/4 해상도 텍셀로 정해져 있어 씬 판이 클수록(해상도 배율, 화면 크기) 화면에 견준 줄이 짧아진다. (Kawase 원식 그대로) 대각 줄은 쌍선형 읽기로 조금 넓고 흐리다.
+	// - 비용: 뽑기 1 패스, 줄 x 패스(기본 4 x 3 = 12) 패스, 얹기 1 패스(블룸 판 크기). 줄 패스는 1/4 해상도(씬 판 화소의 1/16)에서 표본 넷이다.
+	//   타일 GPU 는 패스 수가 아프다. 합성 프로그램과 샘플러는 그대로다. 끄면(기본) 패스와 판을 쓰지 않고 화면이 바이트까지 그대로다.
+	// - 빠진 칸은 기본값이다. 줄 수와 패스 수는 정수로 반올림해 한도 안에 넣고, 감쇠는 0 ~ 1, 세기는 0 이상으로 자른다.
+	//==============================================================================
+	/**
+	 * @param { object | null } options - { isEnabled (기본 false), streakCount (줄 수 2 ~ 8, 기본 4, 6 이나 8 도 흔함), passCount (줄마다 패스 1 ~ 4, 기본 3), attenuation (텍셀마다 감쇠 0 ~ 1, 기본 0.95, Kawase 는 0.9 ~ 0.95), strength (밝은 곳 빛 가운데 줄로 가는 몫, 기본 0.5, 1 을 넘어도 됨), rotation (라디안, 기본 0) }
+	 * @example <caption>밝은 점에 여섯 줄 별빛 걸기</caption>
+	 * import { ToonRenderer, ToonPostProcess, MeshBuilder, createSphereGeometry, Camera3D, Matrix4, Vector3 } from "./vanilla.js";
+	 * const canvas = Object.assign(document.createElement("canvas"), { width: 320, height: 180 });
+	 * const webGL2RenderingContext = canvas.getContext("webgl2");
+	 * const postProcess = new ToonPostProcess(webGL2RenderingContext, canvas.width, canvas.height);
+	 * postProcess.setBloom(true, 0.8, 0.9, 1.6);
+	 * postProcess.setGlare({ isEnabled: true, streakCount: 6, passCount: 3, attenuation: 0.95, strength: 0.5, rotation: Math.PI / 12 });
+	 * const renderer = new ToonRenderer(webGL2RenderingContext);
+	 * renderer.setHdrOutput(postProcess.getUseFloatColor());
+	 * const builder = new MeshBuilder();
+	 * builder.addPart(createSphereGeometry(0.1, 16, 12), Matrix4.createIdentity(), "#fff4d0", { glow: 6 });
+	 * const mesh = renderer.createMesh(builder.readArrays());
+	 * const camera = new Camera3D();
+	 * camera.setPerspective(0.8, 0.1, 50);
+	 * camera.setAspectRatio(canvas.width / canvas.height);
+	 * camera.lookAt(Vector3.create(0, 0, 3), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0));
+	 * postProcess.begin([0.02, 0.02, 0.04]);
+	 * renderer.beginFrameWithCamera(camera);
+	 * renderer.drawMesh(mesh, Matrix4.createIdentity());
+	 * renderer.endFrame();
+	 * postProcess.end(null, [0, 0, canvas.width, canvas.height]);
+	 * if (postProcess.getGlare().streakCount !== 6) {
+	 * 	throw new Error("streak count is not 6");
+	 * }
+	 */
+	setGlare(options) {
+		this.#glare = readGlareSettings(options);
+	}
+
+	//==============================================================================
+	// 렌즈 글레어 설정 반환.
+	//==============================================================================
+	/**
+	 * @returns { object } { isEnabled, streakCount, passCount, attenuation, strength, rotation } (새 객체, 다듬은 값)
+	 * @example <caption>한도 밖의 값이 다듬어진 것 보기</caption>
+	 * import { ToonPostProcess } from "./vanilla.js";
+	 * const postProcess = new ToonPostProcess(document.createElement("canvas").getContext("webgl2"), 320, 180);
+	 * postProcess.setGlare({ isEnabled: true, streakCount: 12, passCount: 2.4 });
+	 * const glare = postProcess.getGlare();
+	 * if (glare.streakCount !== 8 || glare.passCount !== 2 || glare.attenuation !== 0.95) {
+	 * 	throw new Error("glare settings are not clamped");
+	 * }
+	 */
+	getGlare() {
+		const glare = this.#glare;
+		return { isEnabled: glare.isEnabled, streakCount: glare.streakCount, passCount: glare.passCount, attenuation: glare.attenuation, strength: glare.strength, rotation: glare.rotation };
+	}
+
+	//==============================================================================
+	// 이번 프레임에 글레어를 그릴지. (켰고 세기가 0 보다 크며, 블룸이 켜져 블룸 세기가 0 보다 클 때)
+	//==============================================================================
+	/**
+	 * @returns { boolean } 글레어 패스를 돌리면 true.
+	 * @private
+	 */
+	isGlareDrawn() {
+		const glare = this.#glare;
+		return glare.isEnabled && glare.strength > 0 && this.#isBloomEnabled && this.#bloomStrength > 0;
+	}
+
+	//==============================================================================
+	// 글레어 그리기. (밝은 곳 뽑기 → 줄마다 방향 흐림 패스 → 블룸 판에 더하기 섞기, setGlare 머리말의 셈)
+	// - 부수 효과: 깊이 시험을 끄고, TEXTURE0 을 활성으로, 프레임버퍼 바인드와 뷰포트가 바뀐다. 섞기는 끄고 섞기 함수는 앞의 것으로 돌린다.
+	//==============================================================================
+	/**
+	 * @param { WebGLTexture } sceneTexture - 씬 색 텍스처. (푼 것)
+	 * @param { RenderTarget } bloomRenderTarget - 블룸 결과 판. (여기에 더한다)
+	 * @private
+	 */
+	drawGlare(sceneTexture, bloomRenderTarget) {
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		const glare = this.#glare;
+		const sceneRenderTarget = this.#sceneRenderTarget;
+		const sceneWidth = sceneRenderTarget.getWidth();
+		const sceneHeight = sceneRenderTarget.getHeight();
+		const target = this.readGlareTarget(System.Math.max(1, sceneWidth >> 2), System.Math.max(1, sceneHeight >> 2), this.#useFloatColor);
+		const passes = this.readGlarePasses();
+		webGL2RenderingContext.disable(webGL2RenderingContext.DEPTH_TEST);
+		webGL2RenderingContext.disable(webGL2RenderingContext.BLEND);
+		webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
+		const blendSourceRGB = webGL2RenderingContext.getParameter(webGL2RenderingContext.BLEND_SRC_RGB);
+		const blendDestinationRGB = webGL2RenderingContext.getParameter(webGL2RenderingContext.BLEND_DST_RGB);
+		const blendSourceAlpha = webGL2RenderingContext.getParameter(webGL2RenderingContext.BLEND_SRC_ALPHA);
+		const blendDestinationAlpha = webGL2RenderingContext.getParameter(webGL2RenderingContext.BLEND_DST_ALPHA);
+		webGL2RenderingContext.blendFunc(webGL2RenderingContext.ONE, webGL2RenderingContext.ONE);
+
+		// 1. 밝은 곳 뽑기. (씬 → 1/4 해상도, 블룸 문턱)
+		const sourceRenderTarget = target.sourceRenderTarget;
+		sourceRenderTarget.bind();
+		webGL2RenderingContext.clearBufferfv(webGL2RenderingContext.COLOR, 0, ZERO_CLEAR_FLOAT_VALUE);
+		const extractPass = passes.extractPass;
+		extractPass.useProgram();
+		webGL2RenderingContext.uniform1i(extractPass.getUniformLocation("sceneTexture"), 0);
+		webGL2RenderingContext.uniform2f(extractPass.getUniformLocation("sceneTexel"), 1 / sceneWidth, 1 / sceneHeight);
+		if (this.#multiLevelBloomEffect !== null) {
+			webGL2RenderingContext.uniform3f(extractPass.getUniformLocation("thresholdSettings"), this.#bloomThreshold, this.#bloomKnee, 1);
+		}
+		else {
+			webGL2RenderingContext.uniform3f(extractPass.getUniformLocation("thresholdSettings"), this.#bloomThresholdStart, this.#bloomThresholdEnd, 0);
+		}
+		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, sceneTexture);
+		extractPass.draw();
+
+		// 2. 줄 합 판 비우기.
+		const sumRenderTarget = target.sumRenderTarget;
+		sumRenderTarget.bind();
+		webGL2RenderingContext.clearBufferfv(webGL2RenderingContext.COLOR, 0, ZERO_CLEAR_FLOAT_VALUE);
+
+		// 3. 줄마다 패스. (마지막 패스는 줄 합 판에 더하기 섞기로)
+		const streakPass = passes.streakPass;
+		streakPass.useProgram();
+		webGL2RenderingContext.uniform1i(streakPass.getUniformLocation("sourceTexture"), 0);
+		const sampleStepLocation = streakPass.getUniformLocation("sampleStep");
+		const sampleWeightsLocation = streakPass.getUniformLocation("sampleWeights");
+		const streakCount = glare.streakCount;
+		const passCount = glare.passCount;
+		const attenuation = glare.attenuation;
+		const workRenderTargetList = target.workRenderTargetList;
+		const sourceTexture = sourceRenderTarget.getColorTexture(0);
+		for (let streakIndex = 0; streakIndex < streakCount; ++streakIndex) {
+			const angle = glare.rotation + System.Math.PI * 2 * streakIndex / streakCount;
+			const directionU = System.Math.cos(angle) / target.width;
+			const directionV = System.Math.sin(angle) / target.height;
+			let readTexture = sourceTexture;
+			let stepLength = 1;
+			for (let passIndex = 0; passIndex < passCount; ++passIndex) {
+				const isLastPass = passIndex === passCount - 1;
+				let writeRenderTarget = sumRenderTarget;
+				if (isLastPass) {
+					sumRenderTarget.bind();
+					webGL2RenderingContext.enable(webGL2RenderingContext.BLEND);
+				}
+				else {
+					writeRenderTarget = workRenderTargetList[passIndex & 1];
+					writeRenderTarget.bind();
+					webGL2RenderingContext.disable(webGL2RenderingContext.BLEND);
+					webGL2RenderingContext.clearBufferfv(webGL2RenderingContext.COLOR, 0, ZERO_CLEAR_FLOAT_VALUE);
+				}
+				webGL2RenderingContext.uniform2f(sampleStepLocation, directionU * stepLength, directionV * stepLength);
+				const secondWeight = System.Math.pow(attenuation, stepLength);
+				const thirdWeight = System.Math.pow(attenuation, stepLength * 2);
+				const fourthWeight = System.Math.pow(attenuation, stepLength * 3);
+				const weightScale = 1 / (1 + secondWeight + thirdWeight + fourthWeight);
+				webGL2RenderingContext.uniform4f(sampleWeightsLocation, weightScale, secondWeight * weightScale, thirdWeight * weightScale, fourthWeight * weightScale);
+				webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, readTexture);
+				streakPass.draw();
+				readTexture = writeRenderTarget.getColorTexture(0);
+				stepLength *= GLARE_SAMPLE_COUNT;
+			}
+		}
+
+		// 4. 블룸 판에 얹기. (쌍선형으로 키워 더하기 섞기)
+		bloomRenderTarget.bind();
+		webGL2RenderingContext.enable(webGL2RenderingContext.BLEND);
+		const addPass = passes.addPass;
+		addPass.useProgram();
+		webGL2RenderingContext.uniform1i(addPass.getUniformLocation("glareTexture"), 0);
+		webGL2RenderingContext.uniform1f(addPass.getUniformLocation("glareStrength"), glare.strength / streakCount);
+		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, sumRenderTarget.getColorTexture(0));
+		addPass.draw();
+		webGL2RenderingContext.disable(webGL2RenderingContext.BLEND);
+		webGL2RenderingContext.blendFuncSeparate(blendSourceRGB, blendDestinationRGB, blendSourceAlpha, blendDestinationAlpha);
+	}
+
+	//==============================================================================
+	// 글레어 패스 반환. (처음 부를 때 짓는다)
+	//==============================================================================
+	/**
+	 * @returns { object } { extractPass, streakPass, addPass }
+	 * @private
+	 */
+	readGlarePasses() {
+		if (this.#glarePasses === null) {
+			const webGL2RenderingContext = this.#webGL2RenderingContext;
+			this.#glarePasses = {
+				extractPass: new FullscreenPass(webGL2RenderingContext, GLARE_EXTRACT_FRAGMENT_SHADER),
+				streakPass: new FullscreenPass(webGL2RenderingContext, GLARE_STREAK_FRAGMENT_SHADER),
+				addPass: new FullscreenPass(webGL2RenderingContext, GLARE_ADD_FRAGMENT_SHADER),
+			};
+		}
+		return this.#glarePasses;
+	}
+
+	//==============================================================================
+	// 글레어 판 반환. (1/4 해상도 넷: 밝은 곳, 주고받는 둘, 줄 합. 정밀도가 같으면 있던 것을 크기만 맞추고, 다르면 다시 짓는다)
+	//==============================================================================
+	/**
+	 * @param { number } width - 판 너비. (씬 판의 1/4)
+	 * @param { number } height - 판 높이. (씬 판의 1/4)
+	 * @param { boolean } useFloatColor - RGBA16F 판인지. (씬 판을 따른다)
+	 * @returns { object } { sourceRenderTarget, workRenderTargetList, sumRenderTarget, width, height, useFloatColor }
+	 * @private
+	 */
+	readGlareTarget(width, height, useFloatColor) {
+		const existingTarget = this.#glareTarget;
+		if (existingTarget !== null && existingTarget.useFloatColor === useFloatColor) {
+			if (existingTarget.width !== width || existingTarget.height !== height) {
+				existingTarget.sourceRenderTarget.resize(width, height);
+				existingTarget.workRenderTargetList[0].resize(width, height);
+				existingTarget.workRenderTargetList[1].resize(width, height);
+				existingTarget.sumRenderTarget.resize(width, height);
+				existingTarget.width = width;
+				existingTarget.height = height;
+			}
+			return existingTarget;
+		}
+		this.deleteGlareTarget();
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		const createRenderTarget = () => new RenderTarget(webGL2RenderingContext, width, height, false, { useFloatColor: useFloatColor });
+		this.#glareTarget = {
+			sourceRenderTarget: createRenderTarget(),
+			workRenderTargetList: [createRenderTarget(), createRenderTarget()],
+			sumRenderTarget: createRenderTarget(),
+			width: width,
+			height: height,
+			useFloatColor: useFloatColor,
+		};
+		return this.#glareTarget;
+	}
+
+	//==============================================================================
+	// 글레어 판 지우기.
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	deleteGlareTarget() {
+		const target = this.#glareTarget;
+		if (target === null) {
+			return;
+		}
+		target.sourceRenderTarget.destroy();
+		target.workRenderTargetList[0].destroy();
+		target.workRenderTargetList[1].destroy();
+		target.sumRenderTarget.destroy();
+		this.#glareTarget = null;
 	}
 
 	//==============================================================================
@@ -882,6 +1959,301 @@ export class ToonPostProcess {
 	 */
 	setVignette(vignetteStrength) {
 		this.#vignetteStrength = System.Math.max(0, vignetteStrength);
+	}
+
+	//==============================================================================
+	// 톤매핑 곡선 고르기. (ToonToneMapping, 처음은 aces)
+	// - 노출(setExposure)을 곱한 선형 색에 곡선을 걸어 0 ~ 1 로 접고, 그 뒤 감마나 sRGB 곡선과 색 보정은 그대로다. HDR 길에서만 쓴다. (LDR 길은 톤매핑이 없다)
+	// - whitePoint 는 hable 과 reinhard 의 흰 점이다. (노출을 곱한 선형 값, 이 값 이상이 흰색, 빠지면 hable 11.2, reinhard 4) 다른 곡선은 쓰지 않는다.
+	//   hable 은 Hable 2010 의 셰이더처럼 노출 배 2 를 곱해 곡선에 넣고 곡선(흰 점)으로 나눈다. reinhard 는 Reinhard 2002 식 4 를 채널마다 건다. (논문은 휘도에 건다)
+	//   neutral 은 Khronos PBR Neutral 명세 식 그대로다. (F90 0.04, Ks 0.76, Kd 0.15, 0.08 ~ 0.8 의 색은 0.04 를 빼고 그대로, 색조 이동 없음)
+	// - 곡선마다 합성 프로그램을 따로 지어(처음 쓸 때) 고른 곡선의 셈만 든다. aces 는 지금까지의 프로그램 그대로다.
+	// - 모르는 곡선 이름은 던진다.
+	//==============================================================================
+	/**
+	 * @param { string } toneMapping - ToonToneMapping 곡선. (aces, neutral, hable, reinhard, linear)
+	 * @param { object | null } [options] - { whitePoint (hable, reinhard 의 흰 점, 0 보다 큰 수, 빠지면 곡선의 기본) }
+	 * @example <caption>Uncharted 2 필름 곡선의 흰 점을 낮춰 밝은 곳을 일찍 하얗게</caption>
+	 * import { ToonPostProcess, ToonToneMapping } from "./vanilla.js";
+	 * const postProcess = new ToonPostProcess(document.createElement("canvas").getContext("webgl2"), 320, 180);
+	 * postProcess.setExposure(1.5);
+	 * postProcess.setToneMapping(ToonToneMapping.hable, { whitePoint: 6 });
+	 * if (postProcess.getWhitePoint() !== 6) {
+	 * 	throw new Error("white point is not 6");
+	 * }
+	 * postProcess.setToneMapping(ToonToneMapping.reinhard);
+	 * if (postProcess.getWhitePoint() !== 4) {
+	 * 	throw new Error("reinhard white point is not 4");
+	 * }
+	 */
+	setToneMapping(toneMapping, options = null) {
+		if (!System.Object.prototype.hasOwnProperty.call(TONE_MAPPING_DEFINE_TABLE, toneMapping)) {
+			throw new System.Error("ToonPostProcess.setToneMapping: 모르는 곡선 " + toneMapping);
+		}
+		const defaultWhitePoint = TONE_MAPPING_DEFAULT_WHITE_POINT_TABLE[toneMapping];
+		let whitePoint = 0;
+		if (defaultWhitePoint !== undefined) {
+			const isWhitePointGiven = options !== null && typeof options.whitePoint === "number" && System.Number.isFinite(options.whitePoint) && options.whitePoint > 0;
+			whitePoint = isWhitePointGiven ? options.whitePoint : defaultWhitePoint;
+		}
+		this.#toneMapping = toneMapping;
+		this.#whitePoint = whitePoint;
+	}
+
+	//==============================================================================
+	// 톤매핑 곡선 반환.
+	//==============================================================================
+	/**
+	 * @returns { string } ToonToneMapping 곡선.
+	 */
+	getToneMapping() {
+		return this.#toneMapping;
+	}
+
+	//==============================================================================
+	// 톤매핑 흰 점 반환. (hable, reinhard 가 쓰는 값, 다른 곡선은 0)
+	//==============================================================================
+	/**
+	 * @returns { number } 흰 점. (노출을 곱한 선형 값)
+	 */
+	getWhitePoint() {
+		return this.#whitePoint;
+	}
+
+	//==============================================================================
+	// 색 표 3D 텍스처 짓기. (readCubeColorLookup, readStripColorLookup 의 결과나 { size, data })
+	// - data 는 N x N x N 칸의 [빨강, 초록, 파랑] 출력 값이고 빨강 번호가 가장 빨리, 파랑 번호가 가장 늦게 바뀐다. (.cube 표 차례, 텍스처의 x 가 빨강, y 가 초록, z 가 파랑)
+	// - RGB16F 3D 텍스처(반정밀 실수, 0 ~ 1 밖의 값도 담는다)에 선형 거르기, 가장자리 붙임으로 올린다. (WebGL2 는 16 비트 실수 텍스처를 확장 없이 거른다)
+	//   반정밀이라 1 부근 값의 간격은 1 / 2048 로 8 비트 화면 한 칸(1 / 255)보다 촘촘하다.
+	// - 다 쓰면 deleteColorLookupTexture 로 지운다. (지은 쪽이 지운다, 후처리의 destroy 는 지우지 않는다)
+	//==============================================================================
+	/**
+	 * @param { object } colorLookup - { size (2 ~ 256), data: Float32Array 나 숫자 배열 (size x size x size x 3) }
+	 * @returns { WebGLTexture } 색 표 3D 텍스처.
+	 * @example <caption>바꾸지 않는 항등 표(17 칸)를 지어 반만 섞기</caption>
+	 * import { ToonPostProcess } from "./vanilla.js";
+	 * const size = 17;
+	 * const data = new Float32Array(size * size * size * 3);
+	 * for (let blueIndex = 0; blueIndex < size; ++blueIndex) {
+	 * 	for (let greenIndex = 0; greenIndex < size; ++greenIndex) {
+	 * 		for (let redIndex = 0; redIndex < size; ++redIndex) {
+	 * 			const offset = (redIndex + size * greenIndex + size * size * blueIndex) * 3;
+	 * 			data[offset] = redIndex / (size - 1);
+	 * 			data[offset + 1] = greenIndex / (size - 1);
+	 * 			data[offset + 2] = blueIndex / (size - 1);
+	 * 		}
+	 * 	}
+	 * }
+	 * const postProcess = new ToonPostProcess(document.createElement("canvas").getContext("webgl2"), 320, 180);
+	 * const colorLookupTexture = postProcess.createColorLookupTexture({ size: size, data: data });
+	 * postProcess.setColorLookup(colorLookupTexture, 0.5);
+	 * postProcess.setColorLookup(null);
+	 * postProcess.deleteColorLookupTexture(colorLookupTexture);
+	 */
+	createColorLookupTexture(colorLookup) {
+		const size = colorLookup.size;
+		if (!System.Number.isInteger(size) || size < COLOR_LOOKUP_MINIMUM_SIZE || size > COLOR_LOOKUP_MAXIMUM_SIZE) {
+			throw new System.Error("ToonPostProcess.createColorLookupTexture: size 는 2 ~ 256 의 정수여야 한다 (" + size + ")");
+		}
+		const valueCount = size * size * size * 3;
+		if (colorLookup.data === null || colorLookup.data === undefined || colorLookup.data.length !== valueCount) {
+			throw new System.Error("ToonPostProcess.createColorLookupTexture: data 는 size x size x size x 3 = " + valueCount + " 개여야 한다");
+		}
+		const data = colorLookup.data instanceof System.Float32Array ? colorLookup.data : new System.Float32Array(colorLookup.data);
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		const texture = webGL2RenderingContext.createTexture();
+		// 배열을 3D 텍스처에 올릴 때 뒤집기와 알파 곱하기가 켜져 있으면 GL 오류라 잠깐 끈다.
+		const isPremultiplied = webGL2RenderingContext.getParameter(webGL2RenderingContext.UNPACK_PREMULTIPLY_ALPHA_WEBGL);
+		const isFlipped = webGL2RenderingContext.getParameter(webGL2RenderingContext.UNPACK_FLIP_Y_WEBGL);
+		const unpackAlignment = webGL2RenderingContext.getParameter(webGL2RenderingContext.UNPACK_ALIGNMENT);
+		webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+		webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_FLIP_Y_WEBGL, false);
+		webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_ALIGNMENT, 4);
+		webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0 + COLOR_LOOKUP_TEXTURE_UNIT);
+		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_3D, texture);
+		webGL2RenderingContext.texImage3D(webGL2RenderingContext.TEXTURE_3D, 0, webGL2RenderingContext.RGB16F, size, size, size, 0, webGL2RenderingContext.RGB, webGL2RenderingContext.FLOAT, data);
+		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_3D, webGL2RenderingContext.TEXTURE_MIN_FILTER, webGL2RenderingContext.LINEAR);
+		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_3D, webGL2RenderingContext.TEXTURE_MAG_FILTER, webGL2RenderingContext.LINEAR);
+		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_3D, webGL2RenderingContext.TEXTURE_WRAP_S, webGL2RenderingContext.CLAMP_TO_EDGE);
+		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_3D, webGL2RenderingContext.TEXTURE_WRAP_T, webGL2RenderingContext.CLAMP_TO_EDGE);
+		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_3D, webGL2RenderingContext.TEXTURE_WRAP_R, webGL2RenderingContext.CLAMP_TO_EDGE);
+		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_3D, null);
+		webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
+		webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_PREMULTIPLY_ALPHA_WEBGL, isPremultiplied);
+		webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_FLIP_Y_WEBGL, isFlipped);
+		webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_ALIGNMENT, unpackAlignment);
+		return texture;
+	}
+
+	//==============================================================================
+	// 색 표 3D 텍스처 지우기. (지금 건 색 표면 먼저 뗀다, null 이면 하지 않는다)
+	//==============================================================================
+	/**
+	 * @param { WebGLTexture | null } texture - createColorLookupTexture 로 지은 텍스처.
+	 */
+	deleteColorLookupTexture(texture) {
+		if (texture === null) {
+			return;
+		}
+		if (this.#colorLookupTexture === texture) {
+			this.#colorLookupTexture = null;
+		}
+		this.#webGL2RenderingContext.deleteTexture(texture);
+	}
+
+	//==============================================================================
+	// 색 표 걸기. (null 이면 뗀다, 처음은 없음)
+	// - 합성에서 색 보정(밝기, 채도, 색조, 안개빛, 대비) 뒤, 가장자리 어둡게 앞의 화면 색 c(감마를 건 색)를 0 ~ 1 로 자르고 색 표로 바꿔, 자른 색과 세기만큼 섞는다. (HDR 길과 LDR 길이 같은 자리)
+	//   자르고 화면 색(sRGB 곡선) 쪽에서 읽어 섞는 것은 유니티 URP 의 ApplyColorGrading(userLut: saturate, GetLinearToSRGB, ApplyLut2D, lerp)과 같다.
+	//   색 표 좌표는 c x (N - 1) / N + 0.5 / N 이라 끝 칸의 가운데를 읽는다. (유니티 URP 의 ApplyLut2D, 언리얼의 색 표 읽기와 같은 반 칸 옮김) GPU 의 3선형 거르기로 칸 사이를 섞는다.
+	// - domain 은 .cube 의 입력 범위다. ({ domainMinimum, domainMaximum }, readCubeColorLookup 의 결과를 그대로 넘겨도 된다, 빠지면 0 ~ 1) c 를 (c - 아래 끝) / (위 끝 - 아래 끝) 로 옮겨 읽는다.
+	// - 텍스처가 null 이거나 세기가 0 이면 걸지 않아 프로그램과 화면이 그대로다. 걸면 색 표를 읽는 합성 프로그램을 따로 짓는다. (처음 쓸 때)
+	// - 세기는 유니티 URP 의 Contribution 과 같다. (0 ~ 1 로 자른다)
+	//==============================================================================
+	/**
+	 * @param { WebGLTexture | null } texture - createColorLookupTexture 로 지은 색 표. (null 이면 뗀다)
+	 * @param { number } [strength] - 섞는 세기. (0 ~ 1, 기본 1)
+	 * @param { object | null } [domain] - { domainMinimum: [r, g, b], domainMaximum: [r, g, b] } 입력 범위. (빠지면 0 ~ 1)
+	 * @example <caption>.cube 글의 색 표를 80 % 세기로 걸기</caption>
+	 * import { ToonPostProcess, readCubeColorLookup } from "./vanilla.js";
+	 * const cubeText = "LUT_3D_SIZE 2\n0 0 0\n0.9 0 0\n0 1 0\n0.9 1 0\n0 0 0.8\n0.9 0 0.8\n0 1 0.8\n0.9 1 0.8\n";
+	 * const colorLookup = readCubeColorLookup(cubeText);
+	 * const postProcess = new ToonPostProcess(document.createElement("canvas").getContext("webgl2"), 320, 180);
+	 * const colorLookupTexture = postProcess.createColorLookupTexture(colorLookup);
+	 * postProcess.setColorLookup(colorLookupTexture, 0.8, colorLookup);
+	 * if (postProcess.getColorLookupTexture() !== colorLookupTexture || postProcess.getColorLookupStrength() !== 0.8) {
+	 * 	throw new Error("color lookup is not set");
+	 * }
+	 */
+	setColorLookup(texture, strength = 1, domain = null) {
+		this.#colorLookupTexture = texture;
+		this.#colorLookupStrength = System.Math.max(0, System.Math.min(1, strength));
+		const domainMinimum = domain !== null && domain.domainMinimum !== undefined ? domain.domainMinimum : [0, 0, 0];
+		const domainMaximum = domain !== null && domain.domainMaximum !== undefined ? domain.domainMaximum : [1, 1, 1];
+		for (let channelIndex = 0; channelIndex < 3; ++channelIndex) {
+			const domainRange = domainMaximum[channelIndex] - domainMinimum[channelIndex];
+			if (!(domainRange > 0)) {
+				throw new System.Error("ToonPostProcess.setColorLookup: domainMinimum 이 domainMaximum 보다 작아야 한다");
+			}
+			this.#colorLookupScale[channelIndex] = 1 / domainRange;
+			this.#colorLookupOffset[channelIndex] = -domainMinimum[channelIndex] / domainRange;
+		}
+	}
+
+	//==============================================================================
+	// 건 색 표 반환. (없으면 null)
+	//==============================================================================
+	/**
+	 * @returns { WebGLTexture | null } 색 표 3D 텍스처.
+	 */
+	getColorLookupTexture() {
+		return this.#colorLookupTexture;
+	}
+
+	//==============================================================================
+	// 색 표 섞는 세기 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 세기. (0 ~ 1)
+	 */
+	getColorLookupStrength() {
+		return this.#colorLookupStrength;
+	}
+
+	//==============================================================================
+	// 이번 합성에 색 표를 거는지. (텍스처가 있고 세기가 0 보다 클 때)
+	//==============================================================================
+	/**
+	 * @returns { boolean } 색 표를 읽으면 참.
+	 * @private
+	 */
+	isColorLookupApplied() {
+		return this.#colorLookupTexture !== null && this.#colorLookupStrength > 0;
+	}
+
+	//==============================================================================
+	// 이번 합성 프로그램 꺼내기. (톤매핑 곡선과 색 표에 맞는 것, 기본은 생성 때 지은 것, 다른 것은 처음 쓸 때 짓는다)
+	// - LDR 길은 톤매핑을 하지 않아 곡선을 가르지 않는다.
+	//==============================================================================
+	/**
+	 * @returns { FullscreenPass } 합성 패스.
+	 * @private
+	 */
+	readCompositePass() {
+		const defineList = [];
+		const toneMappingDefine = this.#useFloatColor ? TONE_MAPPING_DEFINE_TABLE[this.#toneMapping] : null;
+		if (toneMappingDefine !== null) {
+			defineList.push(toneMappingDefine);
+		}
+		if (this.isColorLookupApplied()) {
+			defineList.push("TOON_COLOR_LOOKUP");
+		}
+		if (defineList.length === 0) {
+			return this.#compositePass;
+		}
+		const passKey = defineList.join(" ");
+		let compositePass = this.#compositePassTable.get(passKey);
+		if (compositePass === undefined) {
+			compositePass = new FullscreenPass(this.#webGL2RenderingContext, addColorSpaceDefine(addCompositeDefines(COMPOSITE_FRAGMENT_SHADER, defineList), this.#colorSpace));
+			this.#compositePassTable.set(passKey, compositePass);
+		}
+		return compositePass;
+	}
+
+	//==============================================================================
+	// FXAA 와 대비 적응 샤픈 설정. (합성을 마친 화면 색에 거는 빠른 근사 안티에일리어싱, 처음은 꺼짐)
+	// - 유니티 URP 카메라의 Fast Approximate Anti-aliasing (FXAA) 와 같은 자리다. MSAA(sampleCount)와 함께 써도 되고, MSAA 를 못 쓰거나 끈 기기에서 계단을 줄인다.
+	// - sharpenStrength 는 FXAA 뒤 이웃 넷의 대비에 맞춘 샤픈 세기다. (0 이면 없음, 0.5 가 예제 값, AMD FidelityFX CAS 와 같은 뜻)
+	// - 켜면 출력 크기의 RGBA8 판 하나와 전체 화면 패스 하나가 더 든다. 끄면 화면과 비용이 그대로다.
+	//==============================================================================
+	/**
+	 * @param { boolean } isFxaaEnabled - FXAA 를 걸지.
+	 * @param { number } [sharpenStrength] - FXAA 뒤 대비 적응 샤픈 세기. (0 이상, 기본 0)
+	 * @example <caption>MSAA 없이 FXAA 와 샤픈으로 계단 줄이기</caption>
+	 * import { ToonRenderer, ToonPostProcess, MeshBuilder, createBoxGeometry, Camera3D, Matrix4, Vector3 } from "./vanilla.js";
+	 * const canvas = Object.assign(document.createElement("canvas"), { width: 320, height: 180 });
+	 * const webGL2RenderingContext = canvas.getContext("webgl2", { antialias: false });
+	 * const postProcess = new ToonPostProcess(webGL2RenderingContext, canvas.width, canvas.height, { sampleCount: 0 });
+	 * postProcess.setFxaa(true, 0.5);
+	 * const renderer = new ToonRenderer(webGL2RenderingContext);
+	 * renderer.setHdrOutput(postProcess.getUseFloatColor());
+	 * const builder = new MeshBuilder();
+	 * builder.addPart(createBoxGeometry(1, 1, 1), Matrix4.createIdentity(), "#d0a070", { hasOutline: true });
+	 * const mesh = renderer.createMesh(builder.readArrays());
+	 * const camera = new Camera3D();
+	 * camera.setPerspective(0.8, 0.1, 100);
+	 * camera.setAspectRatio(canvas.width / canvas.height);
+	 * camera.lookAt(Vector3.create(1.5, 1.2, 2.5), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0));
+	 * postProcess.begin([0.1, 0.12, 0.16]);
+	 * renderer.beginFrameWithCamera(camera);
+	 * renderer.drawMesh(mesh, Matrix4.createRotationY(0.4));
+	 * renderer.endFrame();
+	 * postProcess.end(null, [0, 0, canvas.width, canvas.height]);
+	 * console.log(postProcess.isFxaaEnabled(), postProcess.getSharpenStrength());
+	 */
+	setFxaa(isFxaaEnabled, sharpenStrength = 0) {
+		this.#isFxaaEnabled = isFxaaEnabled === true;
+		this.#sharpenStrength = System.Math.max(0, sharpenStrength);
+	}
+
+	//==============================================================================
+	// FXAA 를 거는지. (setFxaa 의 값)
+	//==============================================================================
+	/**
+	 * @returns { boolean } FXAA 를 걸면 true.
+	 */
+	isFxaaEnabled() {
+		return this.#isFxaaEnabled;
+	}
+
+	//==============================================================================
+	// 대비 적응 샤픈 세기. (setFxaa 의 둘째 값, 0 이면 없음)
+	//==============================================================================
+	/**
+	 * @returns { number } 샤픈 세기.
+	 */
+	getSharpenStrength() {
+		return this.#sharpenStrength;
 	}
 
 	//==============================================================================
@@ -1254,6 +2626,35 @@ export class ToonPostProcess {
 			this.#multiLevelBloomEffect = null;
 		}
 		this.#compositePass.destroy();
+		for (const compositePass of this.#compositePassTable.values()) {
+			compositePass.destroy();
+		}
+		this.#compositePassTable.clear();
+		this.#colorLookupTexture = null;
+		if (this.#fxaaPass !== null) {
+			this.#fxaaPass.destroy();
+			this.#fxaaPass = null;
+		}
+		if (this.#finishRenderTarget !== null) {
+			this.#finishRenderTarget.destroy();
+			this.#finishRenderTarget = null;
+		}
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		if (this.#afterPostProcessFramebuffer !== null) {
+			webGL2RenderingContext.deleteFramebuffer(this.#afterPostProcessFramebuffer);
+			this.#afterPostProcessFramebuffer = null;
+			this.#afterPostProcessColorTexture = null;
+			this.#afterPostProcessDepthAttachment = null;
+		}
+		if (this.#afterPostProcessDepthRenderbuffer !== null) {
+			webGL2RenderingContext.deleteRenderbuffer(this.#afterPostProcessDepthRenderbuffer);
+			this.#afterPostProcessDepthRenderbuffer = null;
+		}
+		if (this.#afterPostProcessCopyPass !== null) {
+			this.#afterPostProcessCopyPass.destroy();
+			this.#afterPostProcessCopyPass = null;
+		}
+		this.#afterPostProcessPassList.length = 0;
 		this.deleteAmbientOcclusionTarget();
 		const ambientOcclusionPasses = this.#ambientOcclusionPasses;
 		if (ambientOcclusionPasses !== null) {
@@ -1265,6 +2666,14 @@ export class ToonPostProcess {
 		if (this.#ambientOcclusionPrepass !== null) {
 			this.#ambientOcclusionPrepass.destroy();
 			this.#ambientOcclusionPrepass = null;
+		}
+		this.deleteGlareTarget();
+		const glarePasses = this.#glarePasses;
+		if (glarePasses !== null) {
+			glarePasses.extractPass.destroy();
+			glarePasses.streakPass.destroy();
+			glarePasses.addPass.destroy();
+			this.#glarePasses = null;
 		}
 	}
 }

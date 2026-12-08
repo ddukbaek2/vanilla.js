@@ -437,6 +437,69 @@
 	const SKIN_TEXTURE_UNIT_LAYERCOLOR = engineModule.SKIN_TEXTURE_UNIT_LAYERCOLOR;
 	const Material = engineModule.Material;
 	const ShadowMap = engineModule.ShadowMap;
+	const SeededRandom = engineModule.SeededRandom;
+
+	//==============================================================================
+	// 찍기 모드. (주소 쿼리 capture=번호,번호&captureName=이름_{frame}.png&captureExit=1, 엔진 찍기 모드와 같은 쿼리와 규칙)
+	// - 이 예제는 엔진 루프 밖에서 자기 rAF 루프를 돌므로 엔진 찍기 모드의 규칙을 루프가 직접 따른다: (toonshading 과 같다)
+	//   시간은 실제 시각 대신 프레임 번호 x 1/60 초, 프레임 제한은 건너뛰고, 난수는 엔진 찍기 씨앗(20260101)의 SeededRandom, 그 프레임을 다 그린 캔버스를 PNG 로 내려받는다.
+	//   애셋은 모두 받은 뒤에 루프를 시작하므로 첫 프레임부터 같은 장면이다.
+	//==============================================================================
+	const CAPTURE_FRAME_MILLISECONDS = 1000 / 60;
+	const CAPTURE_RANDOM_SEED = 20260101;
+	const captureSearchParameters = new System.URLSearchParams(System.location.search);
+	const captureText = captureSearchParameters.get("capture");
+	const isCaptureMode = captureText !== null;
+	const captureFrameNumbers = [];
+	if (isCaptureMode) {
+		for (const frameText of captureText.split(",")) {
+			const frameNumber = System.Number.parseInt(frameText.trim(), 10);
+			if (System.Number.isFinite(frameNumber) && !captureFrameNumbers.includes(frameNumber)) {
+				captureFrameNumbers.push(frameNumber);
+			}
+		}
+		if (captureFrameNumbers.length === 0) {
+			captureFrameNumbers.push(120);
+		}
+	}
+	const captureNameText = captureSearchParameters.get("captureName");
+	const captureFileName = captureNameText !== null && captureNameText !== "" ? captureNameText : "capture_{frame}.png";
+	const isExitAfterLastCapture = captureSearchParameters.get("captureExit") === "1";
+	const captureRandom = isCaptureMode ? new SeededRandom(CAPTURE_RANDOM_SEED) : null;
+	let captureFrameNumber = 1;
+
+	// 0 이상 1 미만 난수. (찍기 모드는 고정 씨앗)
+	function readRandom() {
+		return captureRandom !== null ? captureRandom.nextValue() : System.Math.random();
+	}
+
+	// 지금 시각. (밀리초, 찍기 모드는 프레임 번호 x 1/60 초)
+	function readNowTimestamp() {
+		return isCaptureMode ? captureFrameNumber * CAPTURE_FRAME_MILLISECONDS : System.performance.now();
+	}
+
+	// 찍기 모드에서 요청한 프레임이면 다 그린 캔버스를 PNG 로 내려받고 다음 프레임 번호로. (프레임 끝에서 부른다)
+	function captureFrameIfRequested(canvas) {
+		if (!isCaptureMode) {
+			return;
+		}
+		const frameIndex = captureFrameNumbers.indexOf(captureFrameNumber);
+		if (frameIndex >= 0) {
+			captureFrameNumbers.splice(frameIndex, 1);
+			const fileName = captureFileName.split("{frame}").join(System.String(captureFrameNumber));
+			const anchorElement = System.document.createElement("a");
+			anchorElement.href = canvas.toDataURL("image/png");
+			anchorElement.download = fileName;
+			System.document.body.appendChild(anchorElement);
+			anchorElement.click();
+			anchorElement.remove();
+			System.console.log(`[oldface] 화면 저장 ${fileName} (${canvas.width}x${canvas.height})`);
+			if (captureFrameNumbers.length === 0 && isExitAfterLastCapture) {
+				System.window.close();
+			}
+		}
+		captureFrameNumber += 1;
+	}
 
 	//==============================================================================
 	// 전역 상수 목록.
@@ -1386,7 +1449,7 @@
 		// 깜빡임. (눈 감기 단위 — 표정이 감은 만큼보다 크게 덮어쓴다, 간격은 BLINK RATE 슬라이더)
 		if (elapsedTime >= expressionState.nextBlinkTime) {
 			expressionState.blinkStartTime = elapsedTime;
-			const blinkInterval = sliderStates.blinkRate > 0.001 ? (2.8 + System.Math.random() * 3.6) / sliderStates.blinkRate : 1e9;
+			const blinkInterval = sliderStates.blinkRate > 0.001 ? (2.8 + readRandom() * 3.6) / sliderStates.blinkRate : 1e9;
 			expressionState.nextBlinkTime = elapsedTime + blinkInterval;
 		}
 		const blinkLocal = elapsedTime - expressionState.blinkStartTime;
@@ -2081,7 +2144,7 @@
 	//==============================================================================
 	// 메인 루프. (섀도우 깊이 → 피부 MRT → 화면 공간 SSS → 합성(HDR) → 블룸 → 톤 매핑 → FXAA → 와이어프레임 → 머티리얼 그래프 → HUD)
 	//==============================================================================
-	const startTimestamp = System.performance.now();
+	const startTimestamp = readNowTimestamp();
 	let previousTimestamp = startTimestamp;
 	const frameLimiter = { nextFrameDue: startTimestamp };
 	// 흉상 모델 행렬. (골격이 없는 메시라 목 아래 피벗을 중심으로 포인터 방향에 맞춰 회전)
@@ -2101,13 +2164,13 @@
 		// 프레임 레이트 제한. (30 / 60 — 다음 프레임 예정 시각을 누적해 vsync 콜백의 흔들림에 프레임을 잃지 않는다. 예정보다 6ms 이상 이르면 건너뛰고, 한 간격 넘게 늦었으면 예정을 지금으로 맞춘다)
 		const targetFrameRate = FRAME_RATE_OPTIONS[sliderStates.frameRate];
 		const frameInterval = 1000 / targetFrameRate;
-		const nowTimestamp = System.performance.now();
-		if (nowTimestamp < frameLimiter.nextFrameDue - 6) {
+		const nowTimestamp = readNowTimestamp();
+		if (!isCaptureMode && nowTimestamp < frameLimiter.nextFrameDue - 6) {
 			System.window.requestAnimationFrame(renderFrame);
 			return;
 		}
 		frameLimiter.nextFrameDue = nowTimestamp - frameLimiter.nextFrameDue > frameInterval ? nowTimestamp + frameInterval : frameLimiter.nextFrameDue + frameInterval;
-		const cpuFrameStart = nowTimestamp;
+		const cpuFrameStart = System.performance.now(); // 찍기 모드도 실제 시각으로 잰다. (nowTimestamp 는 찍기 모드에서 프레임 번호 시각)
 		resizeCanvas();
 		const currentTimestamp = nowTimestamp;
 		const elapsedTime = (currentTimestamp - startTimestamp) / 1000;
@@ -2381,6 +2444,7 @@
 		uiGraphic.flushBatch();
 		webGL2RenderingContext.disable(webGL2RenderingContext.BLEND);
 		statistics.cpuFrameMilliseconds = statistics.cpuFrameMilliseconds * 0.9 + (System.performance.now() - cpuFrameStart) * 0.1;
+		captureFrameIfRequested(canvas);
 
 		System.window.requestAnimationFrame(renderFrame);
 	}

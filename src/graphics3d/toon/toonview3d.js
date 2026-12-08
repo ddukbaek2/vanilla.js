@@ -5,7 +5,7 @@ const System = globalThis;
 import { Component } from "../../core/component.js";
 import { Rect } from "../../base/rect.js";
 import { Camera3D } from "../camera3d.js";
-import { ToonRenderer } from "./toonrenderer.js";
+import { ToonRenderer, applyEngineFrameTime } from "./toonrenderer.js";
 import { reportShaderBuildFailure } from "../../core/graphic/shaderprogram.js";
 import { RenderTarget } from "../rendertarget.js";
 
@@ -50,6 +50,8 @@ import { RenderTarget } from "../rendertarget.js";
 //   보통 ToonDrawQueue 에 담아 queue.draw(renderer, camera) 하거나 renderer.beginFrameWithCamera 와 endFrame 사이에 그린다.
 //   ToonPostProcess 를 쓰면 renderer.clearScreenRect() 를 부르고 실수 렌더 타겟에 그린 뒤 end 에 output 의 프레임 버퍼와 뷰포트를 준다.
 //   (그래야 렌더 스케일, 투명도 층과 상관없이 맞는 자리에 낸다)
+//   후처리 뒤 그리기(ToonPostProcess.addAfterPostProcessPass, ToonDrawQueue 꼴의 isDrawnAfterPostProcess)는 그 end 안에서 끝 화면 판에 그리고 FXAA 와 함께 output 에 내므로
+//   렌더 스케일(setRenderScale), 후처리의 해상도 배율과 상관없이 같은 자리에 맞는다. (2D 자르기의 가위는 판에 걸지 않고 output 에 낼 때 다시 건다)
 //==============================================================================
 /**
  * @example <caption>3D 점 위에 2D 표시를 띄울 자리 셈하기</caption>
@@ -371,6 +373,7 @@ export class ToonView3D extends Component {
 		}
 		const camera = this.#camera;
 		camera.setAspectRatio(screenWidth / screenHeight);
+		applyEngineFrameTime(renderer); // 셰이더 시간 애니메이션의 프레임 시각. (그리기 함수가 렌더러를 바로 써도 엔진 시각)
 		if (this.#renderScale !== 1) {
 			this.drawWithRenderScale(graphic, renderer, drawCallback);
 			return;

@@ -127,4 +127,15 @@ checkEqual(stateRandom.getState(), 1, "setSeed(0) 은 1");
 stateRandom.setState(0);
 checkEqual(stateRandom.getState(), 0, "setState(0)");
 
+// 엔진 난수의 씨앗. (setRandomSeed 뒤로는 SeededRandom(씨앗) 과 같은 수열, 같은 씨앗이면 같은 수열, 0 은 1. 러스트 판 짝: math.rs 의 set_random_seed_follows_seeded_random)
+VanillaMath.setRandomSeed(20260101);
+const seededSequence = [VanillaMath.random(), VanillaMath.randomRange(5, 10), VanillaMath.randomInt(1, 6)];
+const referenceRandom = new SeededRandom(20260101);
+checkJson(seededSequence, [referenceRandom.nextValue(), 5 + 5 * referenceRandom.nextValue(), 1 + Math.floor(referenceRandom.nextValue() * 6)], "setRandomSeed 수열");
+checkJson(seededSequence.slice(0, 1), [0.2559139896184206], "setRandomSeed(20260101) 첫 값");
+VanillaMath.setRandomSeed(20260101);
+checkEqual(VanillaMath.random(), seededSequence[0], "같은 씨앗 다시");
+VanillaMath.setRandomSeed(0);
+checkEqual(VanillaMath.random(), new SeededRandom(1).nextValue(), "setRandomSeed(0) 은 1");
+
 finish("tests/base/math.test.mjs");

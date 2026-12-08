@@ -90,6 +90,27 @@ export const ToonMatcapBlend = System.Object.freeze({
 });
 
 /**
+ * 그늘 색 텍스처를 쓰는 방식. (multiply 는 그늘 쪽 바탕색에 텍셀을 곱함, replace 는 그늘 쪽 바탕색을 텍셀로 바꿈)
+ * multiply 는 길티기어 Xrd 의 틴트 텍스처(그늘에서 얼마나 어두워지는지), replace 는 유니티 툰 셰이더의 1st Shade Map 과 lilToon 의 그늘 색 텍스처(그늘 색을 그림으로) 꼴이다.
+ * replace 로 유니티 툰 셰이더처럼 쓰려면 그늘 램프의 그늘 단 색을 밝게 두어 텍스처 색이 그대로 보이게 한다.
+ * @example <caption>그늘 쪽만 붉은 기를 곱하기</caption>
+ * import { ToonRenderer, ToonShadeColorBlend, MeshBuilder, createSphereGeometry, Matrix4, Vector3 } from "./vanilla.js";
+ * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+ * const shadeColorTexture = renderer.createTexture({ width: 1, height: 1, data: new Uint8Array([230, 150, 170, 255]) }, { isMipmapped: false });
+ * const builder = new MeshBuilder();
+ * builder.addPart(createSphereGeometry(0.5, 24, 16), Matrix4.createIdentity(), "#f0d8c8", { hasOutline: true });
+ * const mesh = renderer.createMesh(builder.readArrays());
+ * renderer.beginFrameWithMatrices(Matrix4.createLookAt(Vector3.create(0, 0, 3), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0)), Matrix4.createPerspective(0.8, 1, 0.1, 20));
+ * renderer.drawMesh(mesh, Matrix4.createIdentity(), { shadeColorTexture: shadeColorTexture, shadeColorBlend: ToonShadeColorBlend.multiply });
+ * renderer.endFrame();
+ * renderer.deleteTexture(shadeColorTexture);
+ */
+export const ToonShadeColorBlend = System.Object.freeze({
+	multiply: "multiply", // 그늘 쪽 바탕색에 텍셀을 곱한다.
+	replace: "replace", // 그늘 쪽 바탕색을 텍셀로 바꾼다.
+});
+
+/**
  * 인스턴스 버퍼의 쓰임. (static 은 한 번 올리고 오래 그림, dynamic 은 자주 고침)
  * @example <caption>매 프레임 고칠 인스턴스 버퍼 짓기</caption>
  * import { ToonRenderer, ToonBufferUsage, Matrix4 } from "./vanilla.js";
@@ -122,10 +143,10 @@ const SHADER_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 // - surfaceChunk: void applySurface(inout ToonSurface surface) 를 정의한다. 엔진이 꼭짓점 색, 텍스처, 데칼을 셈한 뒤, 틴트와 빛 전에 부른다.
 //   ToonSurface { vec3 baseColor (감마 색 공간은 sRGB, 선형 색 공간은 선형, sRGB 색을 섞을 때는 toSurfaceColor 로 바꿔 넣는다), float alpha, vec3 emission (선형), vec3 normal (월드, 단위), float glow (꼭짓점 빛남), bool isUnlit,
 //                 vec4 detail (꼭짓점 무늬 번호와 무늬 색), vec2 uv, vec2 uv1 (2 번 UV, 없으면 (0, 1)), vec3 localPosition (모형 좌표), vec3 worldPosition, vec3 viewDirection (면에서 카메라 쪽, 단위),
-//                 float shadeOffset (빛을 받는 몫에 더할 값, 그늘 경계를 옮김), float specularMask (하이라이트 배), float rimMask (림 빛 배) }
+//                 float shadeOffset (빛을 받는 몫에 더할 값, 그늘 경계를 옮김), float specularMask (하이라이트 배), float rimMask (림 빛 배), float matcapMask (매트캡 세기 배, 그리기 꼴 maskTexture 의 B, 없으면 1) }
 // - lightChunk: void applyLight(ToonSurface surface, inout ToonLighting lighting) 를 정의한다. 엔진이 해, 바탕빛, 채움, 점광과 스포트라이트, 하이라이트, 림을 모은 뒤 합치기 전에 부른다.
 //   ToonLighting { vec3 irradiance (바탕색에 곱할 빛, 그늘 램프를 거친 것), vec3 specular (더할 하이라이트), vec3 rim (더할 림 빛), float shadow (0 ~ 1), float sunLevel (해를 받는 밝기 단계 0 ~ 1) }
-//   합치기는 바탕색 x irradiance + specular x specularMask + rim x rimMask + 빛남 이다.
+//   합치기는 max(바탕색 x irradiance, 바탕색 x minimumBrightness) + specular x specularMask + rim x rimMask + 빛남 이다. (minimumBrightness 는 그리기 꼴, 기본 0)
 // - vertexChunk: 정점 셰이더(몸, 바깥선, 그림자 깊이 셋 모두)의 맨 위 칸에 들어가고 void applyVertex(inout ToonVertex vertex) 를 정의한다. 월드로 옮기기 전에 부른다.
 //   ToonVertex { vec3 localPosition, vec3 localNormal, vec3 color, vec2 material, vec4 detail, vec2 uv, vec2 uv1, vec4 tint, vec4 emissive, mat4 modelMatrix }
 //   인스턴스 꼴(ToonInstanceLayout)의 사용자 어트리뷰트는 그 이름의 in 으로 읽는다. 셋 모두에 들어가므로 몸에만 있는 out 은 쓰지 않는다. (꼭짓점 어트리뷰트 이름 대신 vertex 의 칸을 쓴다)
@@ -158,6 +179,7 @@ export class ToonMaterial {
 	/** @private @type { string } */ #surfaceChunk;
 	/** @private @type { string } */ #lightChunk;
 	/** @private @type { string } */ #vertexChunk;
+	/** @private @type { number } */ #samplerCount; // 유니폼 조각의 샘플러 수. (처음 물을 때 센다, -1 이면 아직)
 
 	//==============================================================================
 	// 생성.
@@ -174,6 +196,7 @@ export class ToonMaterial {
 		this.#surfaceChunk = typeof chunks.surfaceChunk === "string" ? chunks.surfaceChunk : "";
 		this.#lightChunk = typeof chunks.lightChunk === "string" ? chunks.lightChunk : "";
 		this.#vertexChunk = typeof chunks.vertexChunk === "string" ? chunks.vertexChunk : "";
+		this.#samplerCount = -1;
 	}
 
 	//==============================================================================
@@ -235,6 +258,50 @@ export class ToonMaterial {
 	getVertexChunk() {
 		return this.#vertexChunk;
 	}
+
+	//==============================================================================
+	// 유니폼 조각이 선언한 샘플러 수. (몸 조각 셰이더의 샘플러 한도 TOON_MAXIMUM_SOLID_SAMPLERS 를 셀 때 렌더러가 쓴다)
+	// - 주석을 빼고 uniform 선언 가운데 형식이 sampler 인 것(sampler2D, samplerCube, isampler2D 같은 것)을 센다. 배열은 원소 수다.
+	// - 쓰지 않는 선언도 센다. (셰이더 컴파일러가 빼 줄지는 기기마다 달라 어느 기기에서나 같게 센다)
+	//==============================================================================
+	/**
+	 * @returns { number } 샘플러 수. (없으면 0)
+	 * @example
+	 * import { ToonMaterial } from "./vanilla.js";
+	 * const material = new ToonMaterial({ name: "stripes", uniformChunk: "uniform sampler2D stripeTexture;\nuniform sampler2D noiseTextures[2];\nuniform float stripeShift;\n" });
+	 * if (material.getSamplerCount() !== 3) {
+	 * 	throw new Error("sampler count " + material.getSamplerCount());
+	 * }
+	 */
+	getSamplerCount() {
+		if (this.#samplerCount < 0) {
+			this.#samplerCount = readSamplerCount(this.#uniformChunk);
+		}
+		return this.#samplerCount;
+	}
+}
+
+
+//==============================================================================
+// GLSL 글의 sampler 유니폼 수 세기. (ToonMaterial.getSamplerCount)
+//==============================================================================
+/**
+ * @param { string } source - 유니폼 조각.
+ * @returns { number } 샘플러 수. (배열은 원소 수, 원소 수를 수로 읽지 못하면 하나)
+ */
+function readSamplerCount(source) {
+	const text = source.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\n]*/g, " ");
+	let count = 0;
+	for (const match of text.matchAll(/\buniform\s+(?:(?:lowp|mediump|highp)\s+)?(\w+)\s+([^;{]+);/g)) {
+		if (!/^[iu]?sampler/.test(match[1])) {
+			continue;
+		}
+		for (const declarator of match[2].split(",")) {
+			const sizeMatch = /\[\s*(\d+)\s*\]/.exec(declarator);
+			count += sizeMatch !== null ? System.Number(sizeMatch[1]) : 1;
+		}
+	}
+	return count;
 }
 
 

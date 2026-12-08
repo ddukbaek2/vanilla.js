@@ -42,7 +42,10 @@ import { ColorSpace, readColorSpace, readEngineColorSpace } from "../../core/gra
 //   - 그림은 readGlbImages 로 읽고 decodeGlbImage 로 풀어 ToonRenderer.createTexture 에 넘긴다.
 //   - 재질 extras 의 outline 은 바깥선 껍데기(뒷면만 그림), basic 은 빛을 받지 않는 부품이다.
 //     outlineOptions 를 주면 그 껍데기는 담지 않고, ".outline" 짝이 있는 노드의 몸으로 점마다 같은 굵기의 껍데기를 새로 짓는다. (MeshBuilder.addTriangleShell)
+//     outlineOptions.outlineWidthFromVertexColor 가 참이면 새로 짓는 껍데기의 굵기에 꼭짓점마다 COLOR_0 의 알파를 곱한다. (lilToon 의 RGBA -> Normal & Width 의 A, 길티기어 Xrd 와 붕괴3rd 의 꼭짓점 색 바깥선, 셰이더 비용 0)
 //   - 뼈대(skin)가 있으면 본 노드와 그 거꾸로 묶는 행렬, 움직임(animations)과 그 extras(치기의 hitAt, 한 번만 트는 loop "once" 등)를 함께 읽는다. 자세는 writeSkinPose 가 셈한다.
+//   - 모프 타깃(primitive.targets 의 POSITION, NORMAL 델타, 희소 접근자 포함)과 이름(mesh.extras.targetNames), 기본 가중치(node.weights, 없으면 mesh.weights)를 읽어 몸과 바깥선 껍데기에 담는다. (MeshBuilder.addMorphTargets, addOutlineMorphTargets)
+//     이름이 같은 타깃은 여러 메시에 걸쳐 한 타깃으로 모인다. 이름이 없으면 target 차례(target0 같은)다. 그릴 때 ToonRenderer 그리기 꼴의 morphWeights 로 건다.
 //   - 부품을 따로 숨기거나 칠하는 모형(무더기의 결정 여럿처럼)은 readGlbNodeArrays 로 노드마다 따로 읽는다.
 //     노드 extras(문과 다리가 도는 자리 pivot 등)는 그 부품의 extras 로 함께 담는다.
 //   - 한 덩이로 읽은 뼈대 모형(탈것 같은)의 노드 extras 와 부품의 자리, 따르는 본은 readGlbNodeInfos 로 따로 읽는다.
@@ -98,7 +101,7 @@ const LOOP_ONCE = "once";
 
 
 //==============================================================================
-// 접근자 하나 읽기. (촘촘한 것과 byteStride 로 띄운 것, 바이너리 덩어리 밖을 읽으면 오류, bufferView 가 없으면 glTF 명세대로 0 으로 채움)
+// 접근자 하나 읽기. (촘촘한 것과 byteStride 로 띄운 것, 바이너리 덩어리 밖을 읽으면 오류, bufferView 가 없으면 glTF 명세대로 0 으로 채움, 희소(sparse) 값은 그 위에 덮음)
 //==============================================================================
 /**
  * @param { object } json - glTF 의 JSON 덩어리.
@@ -111,7 +114,7 @@ function readAccessor(json, binaryBuffer, accessorIndex) {
 	const componentCount = TYPE_COMPONENT_COUNTS[accessor.type];
 	const ArrayConstructor = COMPONENT_ARRAYS[accessor.componentType];
 	if (accessor.bufferView === undefined) {
-		return new ArrayConstructor(accessor.count * componentCount);
+		return applySparseAccessor(json, binaryBuffer, accessor, new ArrayConstructor(accessor.count * componentCount));
 	}
 	const bufferView = json.bufferViews[accessor.bufferView];
 	if ((bufferView.buffer || 0) !== 0) {
@@ -128,14 +131,57 @@ function readAccessor(json, binaryBuffer, accessorIndex) {
 		}
 	}
 	if (byteStride === 0 || byteStride === tightByteSize) {
-		return new ArrayConstructor(binaryBuffer.slice(elementOffset, elementOffset + accessor.count * tightByteSize));
+		return applySparseAccessor(json, binaryBuffer, accessor, new ArrayConstructor(binaryBuffer.slice(elementOffset, elementOffset + accessor.count * tightByteSize)));
 	}
 	const result = new ArrayConstructor(accessor.count * componentCount);
 	for (let elementIndex = 0; elementIndex < accessor.count; ++elementIndex) {
 		const source = new ArrayConstructor(binaryBuffer.slice(elementOffset + elementIndex * byteStride, elementOffset + elementIndex * byteStride + tightByteSize));
 		result.set(source, elementIndex * componentCount);
 	}
-	return result;
+	return applySparseAccessor(json, binaryBuffer, accessor, result);
+}
+
+//==============================================================================
+// 희소(sparse) 접근자의 값 덮기. (glTF 2.0 명세 accessor.sparse, 번호 목록의 요소만 값으로 바꾼다, 모프 타깃 델타에 흔히 쓰인다, 엔진 SkinnedModel 의 readAccessorArray 와 같은 셈)
+//==============================================================================
+/**
+ * @param { object } json - glTF 의 JSON 덩어리.
+ * @param { ArrayBuffer } binaryBuffer - GLB 의 바이너리 덩어리.
+ * @param { object } accessor - glTF 접근자.
+ * @param { ArrayLike<number> } values - 바탕 값. (bufferView 의 값이나 0, 그 자리에서 고친다)
+ * @returns { ArrayLike<number> } 덮은 값. (values 그대로, 희소가 없으면 손대지 않는다)
+ */
+function applySparseAccessor(json, binaryBuffer, accessor, values) {
+	const sparse = accessor.sparse;
+	if (sparse === undefined || sparse === null || !(sparse.count > 0)) {
+		return values;
+	}
+	const componentCount = TYPE_COMPONENT_COUNTS[accessor.type];
+	const ValueArrayConstructor = COMPONENT_ARRAYS[accessor.componentType];
+	const IndexArrayConstructor = COMPONENT_ARRAYS[sparse.indices.componentType];
+	const readView = (bufferViewIndex, byteOffset, byteLength) => {
+		const bufferView = json.bufferViews[bufferViewIndex];
+		if ((bufferView.buffer || 0) !== 0) {
+			throw new System.Error(`GLB 의 바깥 버퍼(buffers[${bufferView.buffer}])는 읽지 못합니다. (희소 접근자)`);
+		}
+		const start = (bufferView.byteOffset || 0) + (byteOffset || 0);
+		if (start + byteLength > binaryBuffer.byteLength) {
+			throw new System.Error(`GLB 희소 접근자가 바이너리 덩어리 밖을 읽습니다. (바이트 ${start} ~ ${start + byteLength}, 바이너리 덩어리 ${binaryBuffer.byteLength} 바이트)`);
+		}
+		return binaryBuffer.slice(start, start + byteLength);
+	};
+	const sparseIndices = new IndexArrayConstructor(readView(sparse.indices.bufferView, sparse.indices.byteOffset, sparse.count * IndexArrayConstructor.BYTES_PER_ELEMENT));
+	const sparseValues = new ValueArrayConstructor(readView(sparse.values.bufferView, sparse.values.byteOffset, sparse.count * componentCount * ValueArrayConstructor.BYTES_PER_ELEMENT));
+	for (let sparseIndex = 0; sparseIndex < sparse.count; ++sparseIndex) {
+		const elementIndex = sparseIndices[sparseIndex];
+		if (elementIndex >= accessor.count) {
+			continue;
+		}
+		for (let componentIndex = 0; componentIndex < componentCount; ++componentIndex) {
+			values[elementIndex * componentCount + componentIndex] = sparseValues[sparseIndex * componentCount + componentIndex];
+		}
+	}
+	return values;
 }
 
 //==============================================================================
@@ -292,6 +338,58 @@ function createFlatNormals(positions, indices, joints, weights, uvs, uvs1) {
 }
 
 //==============================================================================
+// 프리미티브의 모프 타깃 읽기. (glTF 2.0 명세 primitive.targets 의 POSITION, NORMAL 델타, 이름은 mesh.extras.targetNames, 없으면 target 차례)
+//   - 타깃 차례를 glTF 그대로 둔다. (POSITION 이 없는 타깃은 위치 델타 0, mesh.weights 의 차례와 맞는다)
+//   - flatIndices 를 주면 평평한 노멀로 푼 몸이라 델타도 그 번호로 풀고 노멀 델타는 버린다. (평평한 노멀은 삼각형에서 셈한 것이라 노멀 델타가 맞지 않는다)
+//==============================================================================
+/**
+ * @param { object } json - glTF 의 JSON 덩어리.
+ * @param { ArrayBuffer } binaryBuffer - GLB 의 바이너리 덩어리.
+ * @param { object } node - 프리미티브가 든 노드.
+ * @param { object } primitive - glTF 프리미티브.
+ * @param { ArrayLike<number> | null } flatIndices - 평평한 노멀로 풀 때의 원래 꼭짓점 번호. (풀지 않으면 null)
+ * @returns { Array<object> } [{ name, positionDeltas, normalDeltas }] (타깃이 없으면 빈 배열)
+ */
+function readMorphTargets(json, binaryBuffer, node, primitive, flatIndices) {
+	const primitiveTargets = System.Array.isArray(primitive.targets) ? primitive.targets : [];
+	if (primitiveTargets.length === 0) {
+		return [];
+	}
+	const mesh = json.meshes[node.mesh];
+	const targetNames = mesh.extras !== undefined && mesh.extras !== null && System.Array.isArray(mesh.extras.targetNames) ? mesh.extras.targetNames : [];
+	const vertexCount = json.accessors[primitive.attributes.POSITION].count;
+	const morphTargets = [];
+	for (let targetIndex = 0; targetIndex < primitiveTargets.length; ++targetIndex) {
+		const target = primitiveTargets[targetIndex];
+		let positionDeltas = target.POSITION !== undefined ? readFloatAccessor(json, binaryBuffer, target.POSITION) : new System.Float32Array(vertexCount * 3);
+		let normalDeltas = target.NORMAL !== undefined && flatIndices === null ? readFloatAccessor(json, binaryBuffer, target.NORMAL) : null;
+		if (flatIndices !== null) {
+			positionDeltas = unweldAttribute(positionDeltas, flatIndices, 3);
+			normalDeltas = null;
+		}
+		const name = typeof targetNames[targetIndex] === "string" ? targetNames[targetIndex] : `target${targetIndex}`;
+		morphTargets.push({ name: name, positionDeltas: positionDeltas, normalDeltas: normalDeltas });
+	}
+	return morphTargets;
+}
+
+//==============================================================================
+// 노드의 모프 기본 가중치. (glTF 2.0 명세: node.weights 가 있으면 그것, 없으면 mesh.weights, 둘 다 없으면 null 이라 모두 0)
+//==============================================================================
+/**
+ * @param { object } json - glTF 의 JSON 덩어리.
+ * @param { object } node - 메시 노드.
+ * @returns { Array<number> | null } 타깃 차례의 기본 가중치.
+ */
+function readMorphDefaultWeights(json, node) {
+	if (System.Array.isArray(node.weights)) {
+		return node.weights;
+	}
+	const mesh = json.meshes[node.mesh];
+	return System.Array.isArray(mesh.weights) ? mesh.weights : null;
+}
+
+//==============================================================================
 // 필수 확장 확인. (extensionsRequired 에 읽지 못하는 확장이 있으면 오류를 던진다)
 //==============================================================================
 /**
@@ -438,7 +536,12 @@ function addPrimitive(builder, json, binaryBuffer, node, primitive, matrix, isOu
 		if (isOutlineRebuilt) {
 			return;
 		}
+		const firstOutlineVertex = builder.getOutlineVertexCount();
 		builder.addOutlineTriangles(positions, indices, partMatrix, joints, weights);
+		const outlineMorphTargets = readMorphTargets(json, binaryBuffer, node, primitive, null);
+		if (outlineMorphTargets.length > 0) {
+			builder.addOutlineMorphTargets(firstOutlineVertex, outlineMorphTargets, partMatrix);
+		}
 		return;
 	}
 	let normals = attributes.NORMAL !== undefined ? readFloatAccessor(json, binaryBuffer, attributes.NORMAL) : null;
@@ -448,6 +551,8 @@ function addPrimitive(builder, json, binaryBuffer, node, primitive, matrix, isOu
 	const sourceUvs1 = attributes.TEXCOORD_1 !== undefined ? readFloatAccessor(json, binaryBuffer, attributes.TEXCOORD_1) : null;
 	let uvs = applyTextureTransform(sourceUvs, transformedTextureInfo, 0);
 	let uvs1 = applyTextureTransform(sourceUvs1, transformedTextureInfo, 1);
+	const sourceIndices = indices;
+	const isFlatShaded = normals === null;
 	if (normals === null) {
 		// 노멀이 없으면 명세대로 평평한 노멀을 짓는다. (꼭짓점을 삼각형마다 따로 푼다)
 		const flatPrimitive = createFlatNormals(positions, indices, joints, weights, uvs, uvs1);
@@ -476,7 +581,13 @@ function addPrimitive(builder, json, binaryBuffer, node, primitive, matrix, isOu
 		glow = emissiveMaximum / baseMaximum;
 	}
 	const indexStart = builder.getIndexCount();
+	const firstVertex = builder.getVertexCount();
 	builder.addTriangles(positions, normals, indices, partMatrix, color, glow, extras.basic === true, joints, weights, uvs, uvs1);
+	// 모프 타깃. (몸 꼭짓점과 같은 차례, 평평한 노멀로 풀었으면 델타도 같이 푼다)
+	const morphTargets = readMorphTargets(json, binaryBuffer, node, primitive, isFlatShaded ? sourceIndices : null);
+	if (morphTargets.length > 0) {
+		builder.addMorphTargets(firstVertex, morphTargets, partMatrix, readMorphDefaultWeights(json, node));
+	}
 	const emissiveFactor = System.Array.isArray(material.emissiveFactor) ? material.emissiveFactor.slice(0, 3) : [0, 0, 0];
 	builder.addMaterialRange({
 		name: typeof material.name === "string" ? material.name : "",
@@ -537,6 +648,7 @@ function readRebuiltOutlineWidth(node, nodeNames, outlineOptions) {
 
 //==============================================================================
 // 노드의 몸으로 바깥선 껍데기 짓기. (색마다 나뉜 프리미티브를 이어 붙여 한 번에 넘김, 바깥선 재질은 뺌, 노멀이 없는 것은 평평한 노멀로)
+//   - isWidthFromVertexColor 면 꼭짓점마다 COLOR_0 의 알파를 굵기 배로 넘긴다. (VEC3 이거나 COLOR_0 이 없는 프리미티브의 꼭짓점은 1, 정수 색은 glTF 명세대로 정규화로 읽음)
 //==============================================================================
 /**
  * @param { MeshBuilder } builder - 담을 MeshBuilder.
@@ -545,14 +657,17 @@ function readRebuiltOutlineWidth(node, nodeNames, outlineOptions) {
  * @param { object } node - 껍데기를 지을 메시 노드.
  * @param { Matrix4 } matrix - 부모까지 곱한 노드 행렬. (뼈대 노드는 쓰지 않음)
  * @param { number } outlineWidth - 껍데기 굵기. (모형 좌표, 정수 위치 뼈대 메시는 readSkinBindScale 로 나눠 메시 좌표로 바꿈)
+ * @param { boolean } [isWidthFromVertexColor] - COLOR_0 의 알파를 꼭짓점마다의 굵기 배로 쓸지. (기본 false)
  */
-function addRebuiltOutline(builder, json, binaryBuffer, node, matrix, outlineWidth) {
+function addRebuiltOutline(builder, json, binaryBuffer, node, matrix, outlineWidth, isWidthFromVertexColor = false) {
 	const positions = [];
 	const normals = [];
 	const indices = [];
+	const widthScales = isWidthFromVertexColor ? [] : null;
 	const isSkinned = node.skin !== undefined;
 	const joints = isSkinned ? [] : null;
 	const weights = isSkinned ? [] : null;
+	const morphTargetLists = []; // 타깃 차례마다 { name, positionDeltas } (껍데기 꼭짓점 차례로 이어 붙임)
 	let hasIntegerPositions = false;
 	for (const primitive of json.meshes[node.mesh].primitives) {
 		const mode = primitive.mode !== undefined ? primitive.mode : TRIANGLES_MODE;
@@ -581,8 +696,13 @@ function addRebuiltOutline(builder, json, binaryBuffer, node, matrix, outlineWid
 		}
 		let primitiveJoints = isSkinned ? readAccessor(json, binaryBuffer, attributes.JOINTS_0) : null;
 		let primitiveWeights = isSkinned ? readWeightAccessor(json, binaryBuffer, attributes.WEIGHTS_0) : null;
+		let primitiveWidthScales = isWidthFromVertexColor ? readVertexColorAlphas(json, binaryBuffer, attributes.COLOR_0, primitivePositions.length / 3) : null;
+		const primitiveMorphTargets = readMorphTargets(json, binaryBuffer, node, primitive, primitiveNormals === null ? primitiveIndices : null);
 		if (primitiveNormals === null) {
 			// 노멀이 없으면 몸과 같이 평평한 노멀로 짓는다. (껍데기는 같은 자리 점을 함께 밀어 이어진다)
+			if (primitiveWidthScales !== null) {
+				primitiveWidthScales = unweldAttribute(primitiveWidthScales, primitiveIndices, 1);
+			}
 			const flatPrimitive = createFlatNormals(primitivePositions, primitiveIndices, primitiveJoints, primitiveWeights, null, null);
 			primitivePositions = flatPrimitive.positions;
 			primitiveNormals = flatPrimitive.normals;
@@ -593,6 +713,23 @@ function addRebuiltOutline(builder, json, binaryBuffer, node, matrix, outlineWid
 		for (let valueIndex = 0; valueIndex < primitivePositions.length; ++valueIndex) {
 			positions.push(primitivePositions[valueIndex]);
 			normals.push(primitiveNormals[valueIndex]);
+		}
+		// 모프 타깃도 같은 차례로 잇는다. (타깃이 모자란 프리미티브는 0)
+		const morphTargetCount = System.Math.max(morphTargetLists.length, primitiveMorphTargets.length);
+		for (let targetIndex = 0; targetIndex < morphTargetCount; ++targetIndex) {
+			if (targetIndex >= morphTargetLists.length) {
+				morphTargetLists.push({ name: primitiveMorphTargets[targetIndex].name, positionDeltas: new System.Array(startIndex * 3).fill(0) });
+			}
+			const deltaList = morphTargetLists[targetIndex].positionDeltas;
+			const primitiveDeltas = targetIndex < primitiveMorphTargets.length ? primitiveMorphTargets[targetIndex].positionDeltas : null;
+			for (let valueIndex = 0; valueIndex < primitivePositions.length; ++valueIndex) {
+				deltaList.push(primitiveDeltas !== null ? primitiveDeltas[valueIndex] : 0);
+			}
+		}
+		if (widthScales !== null) {
+			for (let vertexIndex = 0; vertexIndex < primitiveWidthScales.length; ++vertexIndex) {
+				widthScales.push(primitiveWidthScales[vertexIndex]);
+			}
 		}
 		for (const index of primitiveIndices) {
 			indices.push(startIndex + index);
@@ -610,7 +747,33 @@ function addRebuiltOutline(builder, json, binaryBuffer, node, matrix, outlineWid
 	const partMatrix = isSkinned ? Matrix4.createIdentity() : matrix;
 	// 정수 위치 뼈대 메시는 메시 좌표가 양자화 칸이라, 굵기를 쉬는 자세의 모형 좌표로 맞춘다. (실수 위치는 메시 좌표 그대로)
 	const shellWidth = isSkinned && hasIntegerPositions ? outlineWidth / readSkinBindScale(json, binaryBuffer, json.skins[node.skin]) : outlineWidth;
-	builder.addTriangleShell(positions, normals, indices, partMatrix, shellWidth, joints, weights);
+	const firstOutlineVertex = builder.getOutlineVertexCount();
+	builder.addTriangleShell(positions, normals, indices, partMatrix, shellWidth, joints, weights, widthScales);
+	if (morphTargetLists.length > 0) {
+		builder.addOutlineMorphTargets(firstOutlineVertex, morphTargetLists, partMatrix);
+	}
+}
+
+//==============================================================================
+// 꼭짓점 색 COLOR_0 의 알파. (꼭짓점마다 하나, VEC3 이거나 COLOR_0 이 없으면 모두 1, 정수 색은 glTF 명세대로 늘 정규화로 읽음)
+//==============================================================================
+/**
+ * @param { object } json - glTF 의 JSON 덩어리.
+ * @param { ArrayBuffer } binaryBuffer - GLB 의 바이너리 덩어리.
+ * @param { number | undefined } accessorIndex - COLOR_0 접근자 차례. (없으면 undefined)
+ * @param { number } vertexCount - 꼭짓점 수.
+ * @returns { Float32Array } 꼭짓점마다의 알파.
+ */
+function readVertexColorAlphas(json, binaryBuffer, accessorIndex, vertexCount) {
+	const alphas = new System.Float32Array(vertexCount).fill(1);
+	if (accessorIndex === undefined || json.accessors[accessorIndex].type !== "VEC4") {
+		return alphas;
+	}
+	const colors = readFloatAccessor(json, binaryBuffer, accessorIndex, true);
+	for (let vertexIndex = 0; vertexIndex < vertexCount && vertexIndex * 4 + 3 < colors.length; ++vertexIndex) {
+		alphas[vertexIndex] = colors[vertexIndex * 4 + 3];
+	}
+	return alphas;
 }
 
 //==============================================================================
@@ -767,10 +930,12 @@ function visitMeshNodes(json, visitEvent) {
 //==============================================================================
 /**
  * @param { ArrayBuffer } arrayBuffer - GLB 파일 전체.
- * @param { object | null } [outlineOptions] { width, partWidths, addedParts, innerParts, innerOverParts, innerWidth } 주면 GLB 의 바깥선 껍데기 대신 ".outline" 짝이 있는 노드의 몸으로 껍데기를 새로 짓는다. (모형 좌표의 굵기, partWidths 는 노드 이름마다, addedParts 는 짝이 없어도 껍데기를 지을 노드 이름)
+ * @param { object | null } [outlineOptions] { width, partWidths, addedParts, innerParts, innerOverParts, innerWidth, outlineWidthFromVertexColor } 주면 GLB 의 바깥선 껍데기 대신 ".outline" 짝이 있는 노드의 몸으로 껍데기를 새로 짓는다. (모형 좌표의 굵기, partWidths 는 노드 이름마다, addedParts 는 짝이 없어도 껍데기를 지을 노드 이름)
  *   width 가 0 이면 껍데기를 하나도 짓지 않는다. (GLB 의 껍데기도 담지 않음)
  *   innerParts(노드 이름들)는 innerWidth 가 0 보다 크면 그 굵기의 껍데기를 하나 더 지어 바깥선 껍데기 끝에 담고, 그 자리를 innerOutlineRanges({ start, count } 들)로 돌려준다. (몸을 그린 뒤 그 부위를 둘레의 가는 선과 함께 한 번 더 그림)
  *   innerParts 와 그 위에 얹힌 innerOverParts(노드 이름들, 유리 위의 빛 반사 등)의 몸이 든 자리는 GLB 의 노드 차례대로 innerBodyRanges 로 돌려준다. (innerParts 가 없으면 빔)
+ *   outlineWidthFromVertexColor (기본 false) 가 참이면 새로 짓는 껍데기(안쪽 껍데기도)의 굵기에 꼭짓점마다 COLOR_0 의 알파를 곱한다. (알파 0 은 선 없음, 1 은 width 그대로, COLOR_0 이 없거나 RGB 뿐이면 그대로)
+ *   lilToon 의 RGBA -> Normal & Width 의 A, 길티기어 Xrd 와 붕괴3rd 의 꼭짓점 색 바깥선 굵기와 같은 뜻이다. 짓기 때 곱하니 셰이더 비용이 없다. GLB 에 미리 그린 껍데기(재질 extras.outline)는 이미 부풀린 것이라 그대로 둔다.
  * @param { string } [colorSpace] - 색 공간. (ColorSpace, 기본은 엔진의 색 공간, 그릴 ToonRenderer 의 getColorSpace 와 같은 값. 선형 baseColorFactor 를 꼭짓점 sRGB 색으로 바꾸는 곡선을 고른다)
  * @returns { object } MeshBuilder.readArrays 의 꼴과 skeleton (없으면 null), innerOutlineRanges, innerBodyRanges. (ToonRenderer.createMesh 에 넘긴다)
  * @example <caption>재질 범위마다 따로 칠하기</caption>
@@ -802,6 +967,7 @@ export function readGlbArrays(arrayBuffer, outlineOptions = null, colorSpace = r
 	const nodeNames = readNodeNames(json);
 	const innerParts = isOutlineRebuilt && outlineOptions.innerParts !== undefined ? outlineOptions.innerParts : [];
 	const innerOverParts = isOutlineRebuilt && outlineOptions.innerOverParts !== undefined ? outlineOptions.innerOverParts : [];
+	const isWidthFromVertexColor = isOutlineRebuilt && outlineOptions.outlineWidthFromVertexColor === true;
 	const innerNodes = [];
 	const innerBodyRanges = [];
 	visitMeshNodes(json, (node, matrix, partNode) => {
@@ -814,7 +980,7 @@ export function readGlbArrays(arrayBuffer, outlineOptions = null, colorSpace = r
 		}
 		const outlineWidth = readRebuiltOutlineWidth(partNode, nodeNames, outlineOptions);
 		if (outlineWidth !== null) {
-			addRebuiltOutline(builder, json, binaryBuffer, node, matrix, outlineWidth);
+			addRebuiltOutline(builder, json, binaryBuffer, node, matrix, outlineWidth, isWidthFromVertexColor);
 		}
 		const nodeName = typeof partNode.name === "string" ? partNode.name : "";
 		if (innerParts.includes(nodeName)) {
@@ -833,7 +999,7 @@ export function readGlbArrays(arrayBuffer, outlineOptions = null, colorSpace = r
 			break;
 		}
 		const innerStart = builder.getOutlineIndexCount();
-		addRebuiltOutline(builder, json, binaryBuffer, innerNode.node, innerNode.matrix, innerWidth);
+		addRebuiltOutline(builder, json, binaryBuffer, innerNode.node, innerNode.matrix, innerWidth, isWidthFromVertexColor);
 		const innerCount = builder.getOutlineIndexCount() - innerStart;
 		if (innerCount > 0) {
 			innerOutlineRanges.push({ start: innerStart, count: innerCount });
@@ -913,7 +1079,7 @@ export function decodeGlbImage(image) {
 //==============================================================================
 /**
  * @param { ArrayBuffer } arrayBuffer - GLB 파일 전체.
- * @param { object | null } [outlineOptions] readGlbArrays 와 같음.
+ * @param { object | null } [outlineOptions] readGlbArrays 와 같음. (outlineWidthFromVertexColor 도 같다)
  * @param { string } [colorSpace] - 색 공간. (readGlbArrays 와 같음, 기본은 엔진의 색 공간)
  * @returns { object } { 노드 이름: MeshBuilder.readArrays 의 꼴과 extras, alpha } 부품마다의 배열.
  * @example <caption>부품마다 메시를 따로 올려 하나만 숨기기</caption>
@@ -949,6 +1115,7 @@ export function readGlbNodeArrays(arrayBuffer, outlineOptions = null, colorSpace
 	const partExtras = {};
 	const partAlphas = {};
 	const isOutlineRebuilt = outlineOptions !== null;
+	const isWidthFromVertexColor = isOutlineRebuilt && outlineOptions.outlineWidthFromVertexColor === true;
 	const nodeNames = readNodeNames(json);
 	visitMeshNodes(json, (node, matrix, partNode) => {
 		const nodeName = typeof partNode.name === "string" ? partNode.name : "";
@@ -974,7 +1141,7 @@ export function readGlbNodeArrays(arrayBuffer, outlineOptions = null, colorSpace
 		}
 		const outlineWidth = readRebuiltOutlineWidth(partNode, nodeNames, outlineOptions);
 		if (outlineWidth !== null) {
-			addRebuiltOutline(builders[partName], json, binaryBuffer, node, matrix, outlineWidth);
+			addRebuiltOutline(builders[partName], json, binaryBuffer, node, matrix, outlineWidth, isWidthFromVertexColor);
 		}
 	});
 	const partArrays = {};

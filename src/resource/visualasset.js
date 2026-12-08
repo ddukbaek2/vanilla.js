@@ -4,6 +4,7 @@
 const System = globalThis;
 import { Asset, AssetType } from "../core/asset.js";
 import { Visual } from "../misc/visual.js";
+import { isResponseSuccess } from "./responsecheck.js";
 
 
 //==============================================================================
@@ -64,7 +65,7 @@ export class VisualAsset extends Asset {
 			await super.load(assetPath);
 			const response = await System.fetch(assetPath);
 			// 실패 응답(404 등)은 받지 못한 것으로 친다.
-			if (!response.ok) {
+			if (!isResponseSuccess(response, assetPath)) {
 				throw new System.Error(`HTTP ${response.status}`);
 			}
 			const documentText = await response.text();

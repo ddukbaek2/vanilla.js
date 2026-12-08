@@ -322,6 +322,37 @@ export class MultiLevelBloomEffect extends Object {
 	}
 
 	//==============================================================================
+	// 결과 판 반환. (render() 이후, 첫 단, 결과에 다른 빛을 더하기 섞기로 얹을 때 묶는다)
+	//==============================================================================
+	/**
+	 * @returns { RenderTarget | null } 첫 단(씬의 반 크기)의 렌더 타겟. (단이 없으면 null)
+	 * @example <caption>다단 블룸 결과에 같은 크기의 빛을 더 얹기</caption>
+	 * import { MultiLevelBloomEffect, RenderTarget } from "./vanilla.js";
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const sceneRenderTarget = new RenderTarget(webGL2RenderingContext, 320, 180, false);
+	 * const multiLevelBloomEffect = new MultiLevelBloomEffect(webGL2RenderingContext, 4, false);
+	 * multiLevelBloomEffect.resize(320, 180);
+	 * multiLevelBloomEffect.render(sceneRenderTarget.getColorTexture(0));
+	 * const resultRenderTarget = multiLevelBloomEffect.getResultRenderTarget();
+	 * if (resultRenderTarget.getWidth() !== 160 || resultRenderTarget.getColorTexture(0) !== multiLevelBloomEffect.getResultTexture()) {
+	 * 	throw new Error("result render target is not the first level");
+	 * }
+	 * resultRenderTarget.bind();
+	 * webGL2RenderingContext.enable(webGL2RenderingContext.BLEND);
+	 * webGL2RenderingContext.blendFunc(webGL2RenderingContext.ONE, webGL2RenderingContext.ONE);
+	 * webGL2RenderingContext.disable(webGL2RenderingContext.BLEND);
+	 * multiLevelBloomEffect.destroy();
+	 * sceneRenderTarget.destroy();
+	 */
+	getResultRenderTarget() {
+		const levelRenderTargetList = this.#levelRenderTargetList;
+		if (levelRenderTargetList.length === 0) {
+			return null;
+		}
+		return levelRenderTargetList[0];
+	}
+
+	//==============================================================================
 	// 파괴. (GL 리소스 해제)
 	//==============================================================================
 	/**

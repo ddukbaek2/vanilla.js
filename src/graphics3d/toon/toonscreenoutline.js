@@ -3,8 +3,8 @@
 //==============================================================================
 const System = globalThis;
 import { ShaderProgram } from "../../core/graphic/shaderprogram.js";
-import { JOINT_BLOCK_GLSL, JointBlockBuffer } from "../jointblock.js";
-import { TOON_ATTRIBUTE_LOCATIONS, TOON_INSTANCE_FLOAT_COUNT, extractFrustumPlanes, readMatrixDeterminant, writeInstanceBufferSphere, isSphereInFrustum, readHypot, createMeshInstanceVertexArray } from "./toonrenderer.js";
+import { JOINT_BLOCK_GLSL, JointBlockBuffer, MORPH_WEIGHT_VECTOR_COUNT } from "../jointblock.js";
+import { TOON_ATTRIBUTE_LOCATIONS, TOON_INSTANCE_FLOAT_COUNT, TOON_MORPH_GLSL, extractFrustumPlanes, readMatrixDeterminant, writeInstanceBufferSphere, isSphereInFrustum, readHypot, createMeshInstanceVertexArray, readActiveMorphWeights } from "./toonrenderer.js";
 import { TOON_INSTANCE_MATRIX_NAME, TOON_INSTANCE_LINE_ID_LOCATION } from "./toonmaterial.js";
 import { readColorSpace, readEngineColorSpace, addColorSpaceDefine } from "../../core/graphic/colorspace.js";
 
@@ -74,6 +74,8 @@ const DEPTH_TEXTURE_UNIT = 6;
 const LINE_COLOR_TEXTURE_UNIT = 4;
 const COMPOSITE_LINE_TEXTURE_UNIT = 6;
 const COMPOSITE_DEPTH_TEXTURE_UNIT = 7;
+// 모프 타깃 텍스처 유닛. (선의 판 정점 셰이더, ToonRenderer 의 모프 유닛과 같은 22)
+const LINE_MORPH_TEXTURE_UNIT = 22;
 
 // 가는 선 길의 가장 큰 굵기. (그리는 영역 픽셀, 2 x sqrt(4.5) - 1 = 약 3.24)
 // - 덮는 몫이 0 보다 크려면 거리가 굵기 / 2 + 0.5 보다 작아야 한다. 이 굵기까지는 덮는 토막이 모두 화소 하나 거리(0.5, 0.71)나 두 칸 사이(1.5, 1.58)에 있고,
@@ -83,9 +85,21 @@ const THIN_LINE_MAXIMUM_WIDTH = 2 * System.Math.sqrt(4.5) - 1;
 // 번호 색 표 텍스처의 너비. (선 번호 0 ~ TOON_SCREEN_OUTLINE_MAXIMUM_LINE_ID 를 128 x 128 칸에 하나씩, 번호 % 128 이 x, 번호 / 128 이 y)
 const LINE_COLOR_TABLE_WIDTH = 128;
 
-// 선의 판에 노멀과 선 번호를 그리는 셰이더. (툰 렌더러의 몸 버텍스 어레이를 그대로 쓴다)
+//==============================================================================
+// 선의 판에 노멀과 선 번호를 그리는 정점 셰이더 짓기. (툰 렌더러의 몸 버텍스 어레이를 그대로 쓴다)
 // - instanceLineIds: 0 이면 공통 번호, 1 이면 틴트 칸의 x (drawMeshInstanced 가 담은 것), 2 면 인스턴스 버퍼의 instanceLineId (drawMeshInstanceBuffer).
-const LINE_VERTEX_SHADER = `#version 300 es
+// - isMorphed 면 모프 타깃(TOON_MORPH_GLSL)을 뼈대보다 먼저 건다. (툰 몸과 같은 자리, 같은 노멀, 모서리 어둠이 읽는 판도 이것) 아니면 모프를 넣기 전과 글이 바이트까지 같다.
+//==============================================================================
+/**
+ * @param { boolean } isMorphed - 모프 타깃을 걸지.
+ * @returns { string } 선의 판 정점 셰이더.
+ */
+function composeLineVertexShader(isMorphed) {
+	const positionName = isMorphed ? "morphedPosition" : "vertexPosition";
+	const normalName = isMorphed ? "morphedNormal" : "vertexNormal";
+	const morphChunk = isMorphed ? TOON_MORPH_GLSL : "";
+	const morphLines = isMorphed ? "\tvec3 morphedPosition = vertexPosition;\n\tvec3 morphedNormal = vertexNormal;\n\tapplyMorphTargets(morphedPosition, morphedNormal);\n" : "";
+	return `#version 300 es
 in vec3 vertexPosition;
 in vec3 vertexNormal;
 in vec4 vertexJoints;
@@ -105,20 +119,22 @@ uniform mat4 modelMatrix;
 uniform float lineId;
 out vec3 worldNormal;
 flat out float surfaceLineId;
-mat4 readSkinMatrix() {
+${morphChunk}mat4 readSkinMatrix() {
 	if (skinned < 0.5) {
 		return mat4(1.0);
 	}
 	return jointMatrices[int(vertexJoints.x)] * vertexWeights.x + jointMatrices[int(vertexJoints.y)] * vertexWeights.y + jointMatrices[int(vertexJoints.z)] * vertexWeights.z + jointMatrices[int(vertexJoints.w)] * vertexWeights.w;
 }
 void main() {
-	mat4 skinMatrix = readSkinMatrix();
+${morphLines}	mat4 skinMatrix = readSkinMatrix();
 	mat4 objectMatrix = instanced > 0.5 ? mat4(vec4(instanceMatrix0.xyz, 0.0), vec4(instanceMatrix1.xyz, 0.0), vec4(instanceMatrix2.xyz, 0.0), vec4(instanceMatrix3.xyz, 1.0)) : modelMatrix;
-	worldNormal = transpose(inverse(mat3(objectMatrix) * mat3(skinMatrix))) * vertexNormal;
+	worldNormal = transpose(inverse(mat3(objectMatrix) * mat3(skinMatrix))) * ${normalName};
 	surfaceLineId = instanced < 0.5 || instanceLineIds < 0.5 ? lineId : (instanceLineIds < 1.5 ? instanceTint.x : instanceLineId);
-	gl_Position = viewProjectionMatrix * objectMatrix * skinMatrix * vec4(vertexPosition, 1.0);
+	gl_Position = viewProjectionMatrix * objectMatrix * skinMatrix * vec4(${positionName}, 1.0);
 }
 `;
+}
+const LINE_VERTEX_SHADER = composeLineVertexShader(false);
 // 노멀은 팔면체로 접어 rg, 번호는 낮은 8 비트를 b, 높은 6 비트와 꼴 2 비트(꺾임 선 64, 바깥 선 128)를 a 에 쓴다.
 const LINE_FRAGMENT_SHADER = `#version 300 es
 precision highp float;
@@ -666,6 +682,11 @@ export class ToonScreenOutline {
 	//==============================================================================
 	/** @private @type { WebGL2RenderingContext } */ #webGL2RenderingContext;
 	/** @private @type { ShaderProgram } */ #lineProgram;
+	/** @private @type { ShaderProgram | null } */ #lineMorphProgram = null; // 모프 타깃을 거는 선의 판 프로그램. (처음 모프 그리기 때 짓는다)
+	/** @private @type { ShaderProgram | null } */ #pendingLineMorphProgram = null; // 미리 짓기가 컴파일을 맡겨 둔 모프 선의 판 프로그램. (ToonRenderer.prewarmDrawQueue, 처음 모프 그리기나 미리 짓기 걸음이 끝내 쓴다)
+	/** @private @type { Float32Array } */ #lineMorphUniformValues = new System.Float32Array([System.NaN, System.NaN, System.NaN, System.NaN]); // 모프 선의 판에 올린 instanced, instanceLineIds, skinned, lineFlags.
+	/** @private @type { boolean } */ #isLineMorphFrameDirty = true; // 모프 선의 판에 이번 프레임 보기와 투영을 아직 안 올렸는지.
+	/** @private @type { Float32Array } */ #lineMorphWeightValues = new System.Float32Array(MORPH_WEIGHT_VECTOR_COUNT * 4); // 모프 가중치를 vec4 칸에 맞춰 채우는 자리.
 	/** @private @type { ShaderProgram } */ #seedProgram;
 	/** @private @type { ShaderProgram } */ #seedGatherProgram;
 	/** @private @type { ShaderProgram } */ #jumpFloodProgram;
@@ -760,14 +781,21 @@ export class ToonScreenOutline {
 	/**
 	 * @static
 	 * @param { string } [colorSpace] - 색 공간. (ColorSpace, 기본은 엔진의 색 공간, 지을 ToonScreenOutline 과 같은 값을 준다)
-	 * @returns { Array<object> } { vertexShader, fragmentShader, attributeLocationTable } 아홉. (번호, 씨앗, 모으기, 넓히기, 섞기, 가는 선의 씨앗 쪽 판, 가는 선 섞기, 줄인 판의 가는 선 덮는 몫, 덮는 몫 판 섞기)
+	 * @param { boolean } [isMorphed] - 모프 타깃을 거는 선의 판도 넣을지. (기본 false, 참이면 끝에 하나 더해 열)
+	 * @returns { Array<object> } { vertexShader, fragmentShader, attributeLocationTable } 아홉. (번호, 씨앗, 모으기, 넓히기, 섞기, 가는 선의 씨앗 쪽 판, 가는 선 섞기, 줄인 판의 가는 선 덮는 몫, 덮는 몫 판 섞기, isMorphed 면 모프 선의 판)
 	 * @example <caption>셰이더를 미리 링크할 목록에 넣기</caption>
 	 * import { ToonScreenOutline } from "./vanilla.js";
 	 * const sources = ToonScreenOutline.readProgramSources();
 	 * const vertexShaders = sources.map((source) => source.vertexShader);
+	 * @example <caption>표정(모프 타깃)을 쓰는 장면은 모프 선의 판까지 넣기</caption>
+	 * import { ToonScreenOutline } from "./vanilla.js";
+	 * const sources = ToonScreenOutline.readProgramSources(undefined, true);
+	 * if (sources.length !== 10 || !sources[9].vertexShader.includes("applyMorphTargets")) {
+	 * 	throw new Error("morph line source is missing");
+	 * }
 	 */
-	static readProgramSources(colorSpace = readEngineColorSpace()) {
-		return [
+	static readProgramSources(colorSpace = readEngineColorSpace(), isMorphed = false) {
+		const sourceList = [
 			{ vertexShader: LINE_VERTEX_SHADER, fragmentShader: LINE_FRAGMENT_SHADER, attributeLocationTable: TOON_ATTRIBUTE_LOCATIONS },
 			{ vertexShader: SCREEN_TRIANGLE_VERTEX_SHADER, fragmentShader: SEED_FRAGMENT_SHADER, attributeLocationTable: {} },
 			{ vertexShader: SCREEN_TRIANGLE_VERTEX_SHADER, fragmentShader: SEED_GATHER_FRAGMENT_SHADER, attributeLocationTable: {} },
@@ -778,6 +806,10 @@ export class ToonScreenOutline {
 			{ vertexShader: SCREEN_TRIANGLE_VERTEX_SHADER, fragmentShader: addCoveragePassDefine(addColorSpaceDefine(THIN_COMPOSITE_FRAGMENT_SHADER, colorSpace)), attributeLocationTable: {} },
 			{ vertexShader: SCREEN_TRIANGLE_VERTEX_SHADER, fragmentShader: COVERAGE_BLIT_FRAGMENT_SHADER, attributeLocationTable: {} },
 		];
+		if (isMorphed) {
+			sourceList.push({ vertexShader: composeLineVertexShader(true), fragmentShader: LINE_FRAGMENT_SHADER, attributeLocationTable: System.Object.assign({ instanceLineId: TOON_INSTANCE_LINE_ID_LOCATION }, TOON_ATTRIBUTE_LOCATIONS) });
+		}
+		return sourceList;
 	}
 
 	//==============================================================================
@@ -1123,6 +1155,8 @@ export class ToonScreenOutline {
 		lineProgram.useProgram();
 		webGL2RenderingContext.uniformMatrix4fv(lineProgram.getUniformLocation("viewProjectionMatrix"), false, this.#frame.viewProjectionElements);
 		this.#lineUniformValues.fill(System.NaN);
+		this.#lineMorphUniformValues.fill(System.NaN);
+		this.#isLineMorphFrameDirty = true;
 		return true;
 	}
 
@@ -1407,13 +1441,24 @@ export class ToonScreenOutline {
 	 */
 	drawWithCount(mesh, modelElements, instanceCount, lineId, lineIdSource, isMirrored, options, vertexArray) {
 		const webGL2RenderingContext = this.#webGL2RenderingContext;
-		const lineProgram = this.#lineProgram;
+		// 모프 가중치를 쓰는 그리기는 모프 선의 판 프로그램으로 그리고 끝에 기본 선의 판 프로그램으로 돌린다. (툰 몸과 같은 가림, readActiveMorphWeights)
+		const morphWeights = readActiveMorphWeights(mesh, options.morphWeights);
+		const isMorphed = morphWeights !== null;
+		const lineProgram = isMorphed ? this.readLineMorphProgram() : this.#lineProgram;
+		if (isMorphed) {
+			lineProgram.useProgram();
+			if (this.#isLineMorphFrameDirty) {
+				webGL2RenderingContext.uniformMatrix4fv(lineProgram.getUniformLocation("viewProjectionMatrix"), false, this.#frame.viewProjectionElements);
+				this.#isLineMorphFrameDirty = false;
+			}
+			this.uploadLineMorphUniforms(lineProgram, mesh.morph, morphWeights);
+		}
 		const jointMatrices = options.jointMatrices !== undefined ? options.jointMatrices : null;
 		const isSkinned = mesh.isSkinned && jointMatrices !== null;
 		const lineFlags = (options.hasCreaseLine !== false ? 1 : 0) + (options.hasScreenOutline !== false ? 2 : 0);
 		webGL2RenderingContext.uniformMatrix4fv(lineProgram.getUniformLocation("modelMatrix"), false, modelElements);
 		// 그리기마다 거의 같은 넷은 바뀔 때만 올린다. (beginLineIds 가 잊는다)
-		const lineUniformValues = this.#lineUniformValues;
+		const lineUniformValues = isMorphed ? this.#lineMorphUniformValues : this.#lineUniformValues;
 		const instancedValue = instanceCount > 0 ? 1 : 0;
 		const skinnedValue = isSkinned ? 1 : 0;
 		if (lineUniformValues[0] !== instancedValue) {
@@ -1439,6 +1484,9 @@ export class ToonScreenOutline {
 		const indexStart = options.indexStart !== undefined ? System.Math.max(0, options.indexStart) : 0;
 		const indexCount = options.indexCount !== undefined ? System.Math.min(options.indexCount, mesh.bodyIndexCount - indexStart) : mesh.bodyIndexCount - indexStart;
 		if (indexCount <= 0) {
+			if (isMorphed) {
+				this.#lineProgram.useProgram();
+			}
 			return;
 		}
 		if (isMirrored) {
@@ -1454,6 +1502,129 @@ export class ToonScreenOutline {
 		if (isMirrored) {
 			webGL2RenderingContext.frontFace(webGL2RenderingContext.CCW);
 		}
+		if (isMorphed) {
+			this.#lineProgram.useProgram();
+		}
+	}
+
+	//==============================================================================
+	// 모프 선의 판 프로그램 반환. (없으면 짓는다, 샘플러는 모프 유닛)
+	//==============================================================================
+	/**
+	 * @returns { ShaderProgram } 모프 타깃을 거는 선의 판 프로그램.
+	 * @private
+	 */
+	readLineMorphProgram() {
+		if (this.#lineMorphProgram !== null) {
+			return this.#lineMorphProgram;
+		}
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		// 미리 짓기가 컴파일을 맡겨 둔 것이 있으면 그것을 끝내 쓴다. (아직 안 끝났으면 여기서 기다린다, 동작은 그 자리에서 짓는 것과 같다)
+		let lineMorphProgram = this.#pendingLineMorphProgram;
+		if (lineMorphProgram !== null) {
+			this.#pendingLineMorphProgram = null;
+			lineMorphProgram.finishBuild();
+		}
+		else {
+			lineMorphProgram = new ShaderProgram(webGL2RenderingContext, composeLineVertexShader(true), LINE_FRAGMENT_SHADER, System.Object.assign({ instanceLineId: TOON_INSTANCE_LINE_ID_LOCATION }, TOON_ATTRIBUTE_LOCATIONS));
+		}
+		const previousProgram = webGL2RenderingContext.getParameter(webGL2RenderingContext.CURRENT_PROGRAM);
+		lineMorphProgram.useProgram();
+		webGL2RenderingContext.uniform1i(lineMorphProgram.getUniformLocation("morphTexture"), LINE_MORPH_TEXTURE_UNIT);
+		webGL2RenderingContext.useProgram(previousProgram);
+		this.#lineMorphProgram = lineMorphProgram;
+		this.#isLineMorphFrameDirty = true;
+		return lineMorphProgram;
+	}
+
+	//==============================================================================
+	// 모프 선의 판 프로그램 미리 짓기. (처음 모프 그리기의 멈춤을 피할 때, 짓지 못하면 false, ToonRenderer.prepareMaterial 의 모프 짝)
+	// - 그리기 줄의 미리 짓기(ToonRenderer.prewarmDrawQueue)는 선의 판에 모프 타깃이 있는 모형이 담겼으면 이것을 맡아 짓는다. 그리기 줄 없이 그리는 게임이 부른다.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 짓지 못하면 false.
+	 * @example <caption>표정(모프 타깃)을 쓰는 캐릭터를 불러온 뒤 모프 선의 판을 미리 짓기</caption>
+	 * import { ToonScreenOutline } from "./vanilla.js";
+	 * const screenOutline = new ToonScreenOutline(document.createElement("canvas").getContext("webgl2"));
+	 * if (!screenOutline.prepareMorphProgram()) {
+	 * 	throw new Error("morph line program is not ready");
+	 * }
+	 * screenOutline.destroy();
+	 */
+	prepareMorphProgram() {
+		try {
+			this.readLineMorphProgram();
+		}
+		catch (error) {
+			System.console.error("ToonScreenOutline: 모프 선의 판 셰이더를 짓지 못했습니다.", error);
+			return false;
+		}
+		return true;
+	}
+
+	//==============================================================================
+	// 모프 선의 판 프로그램의 컴파일 맡기기. (ToonRenderer.prewarmDrawQueue 가 부른다, 이미 지었거나 맡겼으면 하지 않는다)
+	//==============================================================================
+	/**
+	 * @returns { boolean } 새로 맡겼으면 true.
+	 * @private
+	 */
+	startLineMorphProgramBuild() {
+		if (this.#lineMorphProgram !== null || this.#pendingLineMorphProgram !== null) {
+			return false;
+		}
+		this.#pendingLineMorphProgram = new ShaderProgram(this.#webGL2RenderingContext, composeLineVertexShader(true), LINE_FRAGMENT_SHADER, System.Object.assign({ instanceLineId: TOON_INSTANCE_LINE_ID_LOCATION }, TOON_ATTRIBUTE_LOCATIONS), true);
+		return true;
+	}
+
+	//==============================================================================
+	// 맡긴 모프 선의 판 프로그램의 컴파일이 끝났는지. (맡긴 것이 없으면 true, 물을 뿐 주 스레드를 막지 않는다)
+	//==============================================================================
+	/**
+	 * @returns { boolean } 끝났으면 true.
+	 * @private
+	 */
+	isLineMorphProgramBuildComplete() {
+		return this.#pendingLineMorphProgram === null || this.#pendingLineMorphProgram.isBuildComplete();
+	}
+
+	//==============================================================================
+	// 맡긴 모프 선의 판 프로그램 끝내기. (맡긴 것이 없으면 하지 않는다, 짓지 못하면 알리고 그릴 때 다시 짓는다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	finishLineMorphProgramBuild() {
+		if (this.#pendingLineMorphProgram === null) {
+			return;
+		}
+		this.prepareMorphProgram();
+	}
+
+	//==============================================================================
+	// 모프 선의 판 유니폼 올리기와 텍스처 묶기. (그 프로그램을 use 한 뒤, ToonRenderer.uploadMorphUniforms 와 같은 값)
+	//==============================================================================
+	/**
+	 * @param { ShaderProgram } lineMorphProgram - 모프 선의 판 프로그램.
+	 * @param { object } morph - 모형의 morph. (ToonRenderer.createMesh)
+	 * @param { ArrayLike<number> } morphWeights - 타깃 차례의 가중치.
+	 * @private
+	 */
+	uploadLineMorphUniforms(lineMorphProgram, morph, morphWeights) {
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		webGL2RenderingContext.uniform1i(lineMorphProgram.getUniformLocation("morphTargetCount"), morph.targetCount);
+		webGL2RenderingContext.uniform1i(lineMorphProgram.getUniformLocation("morphRowsPerTarget"), morph.rowsPerTarget);
+		webGL2RenderingContext.uniform1i(lineMorphProgram.getUniformLocation("morphTextureWidth"), morph.textureWidth);
+		webGL2RenderingContext.uniform1i(lineMorphProgram.getUniformLocation("morphFirstVertex"), morph.firstVertex);
+		webGL2RenderingContext.uniform1i(lineMorphProgram.getUniformLocation("morphVertexCount"), morph.vertexCount);
+		const morphWeightValues = this.#lineMorphWeightValues;
+		for (let index = 0; index < morphWeightValues.length; ++index) {
+			morphWeightValues[index] = index < morph.targetCount && index < morphWeights.length ? morphWeights[index] : 0;
+		}
+		webGL2RenderingContext.uniform4fv(lineMorphProgram.getUniformLocation("morphWeights[0]"), morphWeightValues);
+		webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0 + LINE_MORPH_TEXTURE_UNIT);
+		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, morph.texture);
+		webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
 	}
 
 	//==============================================================================
@@ -2151,20 +2322,32 @@ export class ToonScreenOutline {
 		}
 		webGL2RenderingContext.deleteVertexArray(this.#emptyVertexArray);
 		for (const slot of this.#batchSlots) {
+			// 한 모형뿐인 묶음은 자리를 짓지 않고 번호만 넘겨 빈 칸이 있다. (drawMeshBatch)
+			if (slot === undefined) {
+				continue;
+			}
 			for (const vertexArray of slot.vertexArrays.values()) {
 				webGL2RenderingContext.deleteVertexArray(vertexArray);
 			}
 			webGL2RenderingContext.deleteBuffer(slot.buffer);
 		}
 		this.#batchSlots.length = 0;
-		webGL2RenderingContext.deleteProgram(this.#lineProgram.getProgram());
-		webGL2RenderingContext.deleteProgram(this.#seedProgram.getProgram());
-		webGL2RenderingContext.deleteProgram(this.#seedGatherProgram.getProgram());
-		webGL2RenderingContext.deleteProgram(this.#jumpFloodProgram.getProgram());
-		webGL2RenderingContext.deleteProgram(this.#compositeProgram.getProgram());
-		webGL2RenderingContext.deleteProgram(this.#edgeMaskProgram.getProgram());
-		webGL2RenderingContext.deleteProgram(this.#thinCompositeProgram.getProgram());
-		webGL2RenderingContext.deleteProgram(this.#thinCoverageProgram.getProgram());
-		webGL2RenderingContext.deleteProgram(this.#coverageBlitProgram.getProgram());
+		this.#lineProgram.destroy();
+		if (this.#lineMorphProgram !== null) {
+			this.#lineMorphProgram.destroy();
+			this.#lineMorphProgram = null;
+		}
+		if (this.#pendingLineMorphProgram !== null) {
+			this.#pendingLineMorphProgram.destroy();
+			this.#pendingLineMorphProgram = null;
+		}
+		this.#seedProgram.destroy();
+		this.#seedGatherProgram.destroy();
+		this.#jumpFloodProgram.destroy();
+		this.#compositeProgram.destroy();
+		this.#edgeMaskProgram.destroy();
+		this.#thinCompositeProgram.destroy();
+		this.#thinCoverageProgram.destroy();
+		this.#coverageBlitProgram.destroy();
 	}
 }

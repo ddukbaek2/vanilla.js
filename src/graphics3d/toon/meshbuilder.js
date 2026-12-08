@@ -526,6 +526,169 @@ export function createFacetedChunkGeometry(radius, vertexScales, axisScale) {
 	return geometry;
 }
 
+//==============================================================================
+// 구면 노멀 섞기. (꼭짓점 노멀을 중심에서 꼭짓점 쪽 단위 벡터와 섞어, 툰 얼굴과 머리카락의 그늘 경계를 구 하나의 경계처럼 매끈하게)
+//
+// 툰 얼굴과 머리카락은 코, 입, 머리 다발의 잔 굴곡이 그늘 경계에 그대로 찍혀 얼룩진다. 노멀을 둥근 공의 노멀 쪽으로 섞으면 그늘이 한 줄로 흐른다.
+//   정석: 손그림 툰의 부위별 노멀 손질. 길티기어 Xrd(GDC 2015, "we modified the normals on every major feature of the model"), 붕괴3rd(Unite Tokyo 2018 26 쪽, "Facial shading tweak").
+//   예제 toonshading 의 computeSphereNormals 를 그대로 옮겼다. 결과 = normalize(원래 노멀 x (1 - blend) + 구 노멀 x blend), 구 노멀 = normalize(꼭짓점 자리 - center).
+//   - blend 는 0 ~ 1 로 자른다. 0 이면 원래 노멀을 그대로 베끼고(normals 가 없으면 구 노멀), 1 이면 구 노멀이다.
+//   - normals 가 null 이거나 positions 보다 짧으면 구 노멀만 쓴다. (예제와 같음)
+//   - 길이가 0 에 가까운 벡터(중심과 겹친 꼭짓점, 반대인 두 노멀의 반반)는 [0, 1, 0] 으로 둔다. (예제와 같음)
+//   - positions, normals, center 는 같은 좌표여야 한다. (MeshBuilder 의 부위면 짓는 좌표, GLB 면 모형 좌표, 뼈대 모형이면 바인드 자세)
+//   - 짓는 때(또는 슬라이더를 움직일 때) 한 번 셈한다. 셰이더 비용과 기능 비트가 없다.
+//   - MeshBuilder 부위는 addPart 의 sphereNormalCenter, sphereNormalBlend 로 준다. GLB 는 얼굴, 머리카락 재질 범위의 꼭짓점에 이 함수를 불러 createMesh 앞에 vertexData 에 다시 쓰거나, 실행 중이면 ToonRenderer.updateMeshNormals 로 올린다.
+//==============================================================================
+/**
+ * @param { ArrayLike<number> } positions - 꼭짓점마다 [x, y, z].
+ * @param { ArrayLike<number> | null } normals - 꼭짓점마다 원래 노멀 [x, y, z]. (null 이나 빈 배열이면 구 노멀)
+ * @param { Array<number> } center - 구의 중심 [x, y, z]. (positions 와 같은 좌표)
+ * @param { number } blend - 구 노멀 몫. (0 ~ 1, 0 이면 원래 노멀 그대로)
+ * @returns { Float32Array } 꼭짓점마다 섞은 단위 노멀 [x, y, z]. (positions 와 같은 길이)
+ * @example <caption>울퉁불퉁한 머리 덩어리의 노멀을 구 노멀 쪽으로 섞기</caption>
+ * import { blendSphereNormals, createFacetedChunkGeometry } from "./vanilla.js";
+ * const head = createFacetedChunkGeometry(0.5, [1, 0.9, 1.1, 0.95], [1, 1.1, 1]);
+ * const smoothNormals = blendSphereNormals(head.positions, head.normals, [0, 0, 0], 0.8);
+ * const sphereNormals = blendSphereNormals(head.positions, null, [0, 0, 0], 1);
+ * const length = Math.hypot(smoothNormals[0], smoothNormals[1], smoothNormals[2]);
+ * if (smoothNormals.length !== head.positions.length || Math.abs(length - 1) > 1e-5 || sphereNormals.length !== head.positions.length) {
+ * 	throw new Error("blendSphereNormals failed");
+ * }
+ * @example <caption>GLB 의 얼굴과 머리카락 재질 범위 꼭짓점만 구 노멀로 섞고 올리기</caption>
+ * import { ToonRenderer, readGlbArrays, blendSphereNormals, VERTEX_FLOAT_COUNT } from "./vanilla.js";
+ * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+ * const arrayBuffer = await (await fetch("examples/toonshading/assets/VRM1_Constraint_Twist_Sample.vrm")).arrayBuffer();
+ * const arrays = readGlbArrays(arrayBuffer);
+ * const blendTable = { Face_00_SKIN: 0.7, Hair_00_HAIR: 0.5 };
+ * for (const materialRange of arrays.materialRanges) {
+ * 	const blend = blendTable[materialRange.name];
+ * 	if (blend === undefined) {
+ * 		continue;
+ * 	}
+ * 	let firstVertex = Infinity;
+ * 	let lastVertex = -1;
+ * 	for (let index = materialRange.indexStart; index < materialRange.indexStart + materialRange.indexCount; ++index) {
+ * 		firstVertex = Math.min(firstVertex, arrays.indexData[index]);
+ * 		lastVertex = Math.max(lastVertex, arrays.indexData[index]);
+ * 	}
+ * 	const vertexCount = lastVertex - firstVertex + 1;
+ * 	const positions = new Float32Array(vertexCount * 3);
+ * 	const normals = new Float32Array(vertexCount * 3);
+ * 	const minimum = [Infinity, Infinity, Infinity];
+ * 	const maximum = [-Infinity, -Infinity, -Infinity];
+ * 	for (let vertexIndex = 0; vertexIndex < vertexCount; ++vertexIndex) {
+ * 		const offset = (firstVertex + vertexIndex) * VERTEX_FLOAT_COUNT;
+ * 		for (let axis = 0; axis < 3; ++axis) {
+ * 			positions[vertexIndex * 3 + axis] = arrays.vertexData[offset + axis];
+ * 			normals[vertexIndex * 3 + axis] = arrays.vertexData[offset + 3 + axis];
+ * 			minimum[axis] = Math.min(minimum[axis], arrays.vertexData[offset + axis]);
+ * 			maximum[axis] = Math.max(maximum[axis], arrays.vertexData[offset + axis]);
+ * 		}
+ * 	}
+ * 	const center = [(minimum[0] + maximum[0]) / 2, (minimum[1] + maximum[1]) / 2, (minimum[2] + maximum[2]) / 2 - 0.05];
+ * 	const blended = blendSphereNormals(positions, normals, center, blend);
+ * 	for (let vertexIndex = 0; vertexIndex < vertexCount; ++vertexIndex) {
+ * 		arrays.vertexData.set(blended.subarray(vertexIndex * 3, vertexIndex * 3 + 3), (firstVertex + vertexIndex) * VERTEX_FLOAT_COUNT + 3);
+ * 	}
+ * }
+ * const mesh = renderer.createMesh(arrays);
+ * renderer.deleteMesh(mesh);
+ */
+export function blendSphereNormals(positions, normals, center, blend) {
+	const vertexCount = System.Math.floor(positions.length / 3);
+	const result = new System.Float32Array(vertexCount * 3);
+	const hasNormals = normals !== null && normals !== undefined && normals.length >= vertexCount * 3 && vertexCount > 0;
+	const sphereBlend = System.Math.min(1, System.Math.max(0, blend));
+	if (hasNormals && sphereBlend <= 0) {
+		for (let index = 0; index < vertexCount * 3; ++index) {
+			result[index] = normals[index];
+		}
+		return result;
+	}
+	for (let vertexIndex = 0; vertexIndex < vertexCount; ++vertexIndex) {
+		const offset = vertexIndex * 3;
+		// 구 노멀. (중심에서 꼭짓점 쪽 단위 벡터)
+		let sphereX = positions[offset] - center[0];
+		let sphereY = positions[offset + 1] - center[1];
+		let sphereZ = positions[offset + 2] - center[2];
+		const sphereLength = System.Math.sqrt(sphereX * sphereX + sphereY * sphereY + sphereZ * sphereZ);
+		if (sphereLength < 0.000001) {
+			sphereX = 0;
+			sphereY = 1;
+			sphereZ = 0;
+		}
+		else {
+			sphereX /= sphereLength;
+			sphereY /= sphereLength;
+			sphereZ /= sphereLength;
+		}
+		const originalX = hasNormals ? normals[offset] : sphereX;
+		const originalY = hasNormals ? normals[offset + 1] : sphereY;
+		const originalZ = hasNormals ? normals[offset + 2] : sphereZ;
+		// 섞어 다시 단위 길이로.
+		const mixedX = originalX * (1 - sphereBlend) + sphereX * sphereBlend;
+		const mixedY = originalY * (1 - sphereBlend) + sphereY * sphereBlend;
+		const mixedZ = originalZ * (1 - sphereBlend) + sphereZ * sphereBlend;
+		const mixedLength = System.Math.sqrt(mixedX * mixedX + mixedY * mixedY + mixedZ * mixedZ);
+		if (mixedLength < 0.000001) {
+			result[offset] = 0;
+			result[offset + 1] = 1;
+			result[offset + 2] = 0;
+			continue;
+		}
+		result[offset] = mixedX / mixedLength;
+		result[offset + 1] = mixedY / mixedLength;
+		result[offset + 2] = mixedZ / mixedLength;
+	}
+	return result;
+}
+
+
+//==============================================================================
+// 모프 위치 델타를 행렬로 옮기기. (왼쪽 위 3x3 만 곱한다, 옮김은 델타에 닿지 않는다)
+//==============================================================================
+/**
+ * @param { ArrayLike<number> } deltas - 꼭짓점마다 [x, y, z] 델타.
+ * @param { Float32Array } elements - Matrix4 의 수. (열 차례)
+ * @returns { Float64Array } 옮긴 델타.
+ */
+function transformPositionDeltas(deltas, elements) {
+	const result = new System.Float64Array(deltas.length);
+	for (let offset = 0; offset + 2 < deltas.length; offset += 3) {
+		const x = deltas[offset];
+		const y = deltas[offset + 1];
+		const z = deltas[offset + 2];
+		result[offset] = elements[0] * x + elements[4] * y + elements[8] * z;
+		result[offset + 1] = elements[1] * x + elements[5] * y + elements[9] * z;
+		result[offset + 2] = elements[2] * x + elements[6] * y + elements[10] * z;
+	}
+	return result;
+}
+
+//==============================================================================
+// 모프 노멀 델타를 노멀 행렬로 옮기기. (MeshBuilder.addTriangles 가 노멀을 노멀 행렬로 옮겨 길이 1 로 줄이는 것과 같은 몫)
+// - 노멀 행렬을 곱한 뒤 행렬식의 세제곱근으로 나눈다. (닮음 변환이면 노멀 행렬 = 돌림 / 배라 델타가 돌림만 받는다, 고르지 않은 배는 그 근사)
+//==============================================================================
+/**
+ * @param { ArrayLike<number> } deltas - 꼭짓점마다 [x, y, z] 노멀 델타.
+ * @param { Array<number> } normalMatrix - readNormalMatrix 의 3x3. (행 차례)
+ * @returns { Float64Array } 옮긴 노멀 델타.
+ */
+function transformNormalDeltas(deltas, normalMatrix) {
+	const determinant = normalMatrix[0] * (normalMatrix[4] * normalMatrix[8] - normalMatrix[5] * normalMatrix[7]) - normalMatrix[1] * (normalMatrix[3] * normalMatrix[8] - normalMatrix[5] * normalMatrix[6]) + normalMatrix[2] * (normalMatrix[3] * normalMatrix[7] - normalMatrix[4] * normalMatrix[6]);
+	const scale = System.Math.abs(determinant) > 1e-20 ? 1 / System.Math.cbrt(System.Math.abs(determinant)) : 1;
+	const result = new System.Float64Array(deltas.length);
+	for (let offset = 0; offset + 2 < deltas.length; offset += 3) {
+		const x = deltas[offset];
+		const y = deltas[offset + 1];
+		const z = deltas[offset + 2];
+		result[offset] = (normalMatrix[0] * x + normalMatrix[1] * y + normalMatrix[2] * z) * scale;
+		result[offset + 1] = (normalMatrix[3] * x + normalMatrix[4] * y + normalMatrix[5] * z) * scale;
+		result[offset + 2] = (normalMatrix[6] * x + normalMatrix[7] * y + normalMatrix[8] * z) * scale;
+	}
+	return result;
+}
+
 
 //==============================================================================
 // 모형 한 덩어리를 짓는 것.
@@ -563,6 +726,7 @@ export class MeshBuilder {
 	/** @private @type { Array<number> } */ #uvValues; // 꼭짓점마다 텍스처 좌표 둘. (UV 를 준 꼭짓점이 있을 때만, 없는 꼭짓점은 0)
 	/** @private @type { Array<number> } */ #uv1Values; // 꼭짓점마다 2 번 텍스처 좌표 둘. (같은 꼴)
 	/** @private @type { Array<object> } */ #materialRanges; // 재질 범위. ({ name, indexStart, indexCount, ... })
+	/** @private @type { Array<object> } */ #morphTargets; // 모프 타깃. (이름마다 하나, { name, weight 기본 가중치, chunks 몸 [{ firstVertex, positionDeltas, normalDeltas }], outlineChunks 껍데기 [{ firstVertex, positionDeltas }] })
 
 	//==============================================================================
 	// 생성.
@@ -578,6 +742,7 @@ export class MeshBuilder {
 		this.#uvValues = [];
 		this.#uv1Values = [];
 		this.#materialRanges = [];
+		this.#morphTargets = [];
 	}
 
 	//==============================================================================
@@ -625,19 +790,244 @@ export class MeshBuilder {
 	}
 
 	//==============================================================================
+	// 지금까지 담은 몸의 꼭짓점 수. (addTriangles 앞에 읽어 addMorphTargets 의 firstVertex 로 준다)
+	//==============================================================================
+	/**
+	 * @returns { number } 몸의 꼭짓점 수. (vertexData 의 길이 / VERTEX_FLOAT_COUNT)
+	 * @example <caption>두 번째 부품의 첫 꼭짓점 번호 읽기</caption>
+	 * import { MeshBuilder, createBoxGeometry, Matrix4 } from "./vanilla.js";
+	 * const builder = new MeshBuilder();
+	 * builder.addPart(createBoxGeometry(1, 1, 1), Matrix4.createIdentity(), "#a0a0a0");
+	 * const firstVertex = builder.getVertexCount();
+	 * builder.addPart(createBoxGeometry(0.5, 0.5, 0.5), Matrix4.createTranslation(0, 1, 0), "#c08080");
+	 * if (builder.getVertexCount() <= firstVertex) {
+	 * 	throw new Error("unexpected vertex count");
+	 * }
+	 */
+	getVertexCount() {
+		return this.#vertices.length / VERTEX_FLOAT_COUNT;
+	}
+
+	//==============================================================================
+	// 지금까지 담은 바깥선 껍데기의 꼭짓점 수. (addTriangleShell, addOutlineTriangles 앞에 읽어 addOutlineMorphTargets 의 firstOutlineVertex 로 준다)
+	//==============================================================================
+	/**
+	 * @returns { number } 바깥선 껍데기의 꼭짓점 수. (outlineVertexData 의 길이 / 3)
+	 * @example <caption>껍데기를 담기 전과 뒤의 꼭짓점 수</caption>
+	 * import { MeshBuilder, createSphereGeometry, Matrix4 } from "./vanilla.js";
+	 * const builder = new MeshBuilder();
+	 * const firstOutlineVertex = builder.getOutlineVertexCount();
+	 * builder.addPart(createSphereGeometry(0.5, 12, 8), Matrix4.createIdentity(), "#f0e0d0", { outlineWidth: 0.02 });
+	 * if (builder.getOutlineVertexCount() - firstOutlineVertex !== builder.getVertexCount()) {
+	 * 	throw new Error("unexpected outline vertex count");
+	 * }
+	 */
+	getOutlineVertexCount() {
+		return this.#outlinePositions.length / 3;
+	}
+
+	//==============================================================================
+	// 모프 타깃 하나 찾기. (이름이 같은 것, 없으면 기본 가중치와 함께 더한다)
+	//==============================================================================
+	/**
+	 * @param { string } targetName - 타깃 이름.
+	 * @param { number } weight - 처음 더할 때의 기본 가중치.
+	 * @returns { object } { name, weight, chunks, outlineChunks }
+	 * @private
+	 */
+	readMorphTarget(targetName, weight) {
+		for (const morphTarget of this.#morphTargets) {
+			if (morphTarget.name === targetName) {
+				return morphTarget;
+			}
+		}
+		const morphTarget = { name: targetName, weight: weight, chunks: [], outlineChunks: [] };
+		this.#morphTargets.push(morphTarget);
+		return morphTarget;
+	}
+
+	//==============================================================================
+	// 방금 담은 몸 꼭짓점들의 모프 타깃(블렌드 셰이프) 담기. (glTF morph targets 의 위치와 노멀 델타, ToonRenderer 가 그리기 꼴의 morphWeights 로 건다)
+	// - 델타는 addTriangles 에 준 positions 와 같은 차례, 같은 좌표다. matrix 는 그 addTriangles 의 행렬을 준다. (위치 델타는 왼쪽 위 3x3, 노멀 델타는 노멀 행렬로 옮긴다)
+	// - 이름이 같은 타깃은 한 타깃으로 모은다. (여러 프리미티브와 부품이 한 이름을 나눠 가진다, 유니티의 블렌드 셰이프 이름과 엔진 SkinnedModel.setMorphWeight 처럼 이름 하나가 모두를 움직인다)
+	//   타깃 차례는 처음 담은 차례다. 기본 가중치(GLB 의 mesh.weights)는 그 이름을 처음 담을 때의 값이다.
+	// - 바깥선 껍데기도 같이 움직이려면 그 껍데기 꼭짓점에 addOutlineMorphTargets 를 부른다. (readGlbArrays 는 둘 다 부른다)
+	//==============================================================================
+	/**
+	 * @param { number } firstVertex - 델타의 첫 꼭짓점 번호. (addTriangles 앞에 읽은 getVertexCount)
+	 * @param { Array<object> } morphTargets - [{ name, positionDeltas, normalDeltas }] (델타는 꼭짓점마다 x, y, z, normalDeltas 는 없으면 null)
+	 * @param { Matrix4 } matrix - 그 꼭짓점을 담을 때 곱한 행렬.
+	 * @param { ArrayLike<number> | null } [morphWeights] - 타깃마다의 기본 가중치. (morphTargets 와 같은 차례, 기본 null 이면 0)
+	 * @example <caption>구의 윗반만 부풀리는 타깃을 담기</caption>
+	 * import { MeshBuilder, createSphereGeometry, Matrix4 } from "./vanilla.js";
+	 * const builder = new MeshBuilder();
+	 * const sphere = createSphereGeometry(0.5, 16, 12);
+	 * const matrix = Matrix4.createTranslation(0, 1, 0);
+	 * const firstVertex = builder.getVertexCount();
+	 * builder.addTriangles(sphere.positions, sphere.normals, sphere.indices, matrix, [0.9, 0.8, 0.7], 0, false, null, null);
+	 * const positionDeltas = new Float32Array(sphere.positions.length);
+	 * for (let pointIndex = 0; pointIndex < positionDeltas.length; pointIndex += 3) {
+	 * 	const upper = Math.max(0, sphere.positions[pointIndex + 1]);
+	 * 	positionDeltas[pointIndex] = sphere.normals[pointIndex] * upper * 0.2;
+	 * 	positionDeltas[pointIndex + 1] = sphere.normals[pointIndex + 1] * upper * 0.2;
+	 * 	positionDeltas[pointIndex + 2] = sphere.normals[pointIndex + 2] * upper * 0.2;
+	 * }
+	 * builder.addMorphTargets(firstVertex, [{ name: "puff", positionDeltas: positionDeltas, normalDeltas: null }], matrix, [0.25]);
+	 * const arrays = builder.readArrays();
+	 * if (arrays.morphTargets.length !== 1 || arrays.morphTargets[0].name !== "puff" || arrays.morphWeights[0] !== 0.25) {
+	 * 	throw new Error("unexpected morph targets");
+	 * }
+	 */
+	addMorphTargets(firstVertex, morphTargets, matrix, morphWeights = null) {
+		const elements = matrix.getElements();
+		const normalMatrix = this.readNormalMatrix(elements);
+		const vertexCount = this.getVertexCount();
+		for (let targetIndex = 0; targetIndex < morphTargets.length; ++targetIndex) {
+			const morphTarget = morphTargets[targetIndex];
+			const deltaVertexCount = morphTarget.positionDeltas.length / 3;
+			if (!System.Number.isInteger(firstVertex) || firstVertex < 0 || !System.Number.isInteger(deltaVertexCount) || firstVertex + deltaVertexCount > vertexCount) {
+				throw new System.Error(`모프 타깃 ${morphTarget.name} 의 자리가 맞지 않습니다: ${firstVertex} 번부터 위치 델타 ${morphTarget.positionDeltas.length} 개 (몸 꼭짓점 ${vertexCount} 개)`);
+			}
+			const normalDeltas = morphTarget.normalDeltas !== undefined && morphTarget.normalDeltas !== null ? morphTarget.normalDeltas : null;
+			if (normalDeltas !== null && normalDeltas.length !== morphTarget.positionDeltas.length) {
+				throw new System.Error(`모프 타깃 ${morphTarget.name} 의 노멀 델타 수 ${normalDeltas.length} 가 위치 델타 수 ${morphTarget.positionDeltas.length} 와 다릅니다.`);
+			}
+			const weight = morphWeights !== null && targetIndex < morphWeights.length ? morphWeights[targetIndex] : 0;
+			const target = this.readMorphTarget(morphTarget.name, weight);
+			target.chunks.push({
+				firstVertex: firstVertex,
+				positionDeltas: transformPositionDeltas(morphTarget.positionDeltas, elements),
+				normalDeltas: normalDeltas !== null ? transformNormalDeltas(normalDeltas, normalMatrix) : null,
+			});
+		}
+	}
+
+	//==============================================================================
+	// 방금 담은 바깥선 껍데기 꼭짓점들의 모프 타깃 담기. (위치 델타만, 껍데기의 바탕 자리를 옮기고 미는 쪽은 지은 그대로)
+	// - 델타는 addTriangleShell 이나 addOutlineTriangles 에 준 positions 와 같은 차례, 같은 좌표다. matrix 는 그 행렬을 준다.
+	// - 이름은 addMorphTargets 와 같은 타깃으로 모인다. (몸과 같은 가중치로 움직인다)
+	//==============================================================================
+	/**
+	 * @param { number } firstOutlineVertex - 델타의 첫 껍데기 꼭짓점 번호. (껍데기를 담기 앞에 읽은 getOutlineVertexCount)
+	 * @param { Array<object> } morphTargets - [{ name, positionDeltas }] (델타는 꼭짓점마다 x, y, z, 노멀 델타는 읽지 않는다)
+	 * @param { Matrix4 } matrix - 그 껍데기를 담을 때 곱한 행렬.
+	 * @example <caption>몸과 껍데기에 같은 타깃을 담기</caption>
+	 * import { MeshBuilder, createSphereGeometry, Matrix4 } from "./vanilla.js";
+	 * const builder = new MeshBuilder();
+	 * const sphere = createSphereGeometry(0.5, 16, 12);
+	 * const matrix = Matrix4.createIdentity();
+	 * const positionDeltas = new Float32Array(sphere.positions.length);
+	 * for (let pointIndex = 1; pointIndex < positionDeltas.length; pointIndex += 3) {
+	 * 	positionDeltas[pointIndex] = 0.3;
+	 * }
+	 * const firstVertex = builder.getVertexCount();
+	 * builder.addTriangles(sphere.positions, sphere.normals, sphere.indices, matrix, [0.9, 0.8, 0.7], 0, false, null, null);
+	 * builder.addMorphTargets(firstVertex, [{ name: "lift", positionDeltas: positionDeltas, normalDeltas: null }], matrix);
+	 * const firstOutlineVertex = builder.getOutlineVertexCount();
+	 * builder.addTriangleShell(sphere.positions, sphere.normals, sphere.indices, matrix, 0.02, null, null);
+	 * builder.addOutlineMorphTargets(firstOutlineVertex, [{ name: "lift", positionDeltas: positionDeltas }], matrix);
+	 * const arrays = builder.readArrays();
+	 * if (arrays.outlineMorphTargets.length !== 1 || arrays.outlineMorphVertexRange[1] !== sphere.positions.length / 3) {
+	 * 	throw new Error("unexpected outline morph targets");
+	 * }
+	 */
+	addOutlineMorphTargets(firstOutlineVertex, morphTargets, matrix) {
+		const elements = matrix.getElements();
+		const outlineVertexCount = this.getOutlineVertexCount();
+		for (const morphTarget of morphTargets) {
+			const deltaVertexCount = morphTarget.positionDeltas.length / 3;
+			if (!System.Number.isInteger(firstOutlineVertex) || firstOutlineVertex < 0 || !System.Number.isInteger(deltaVertexCount) || firstOutlineVertex + deltaVertexCount > outlineVertexCount) {
+				throw new System.Error(`모프 타깃 ${morphTarget.name} 의 껍데기 자리가 맞지 않습니다: ${firstOutlineVertex} 번부터 위치 델타 ${morphTarget.positionDeltas.length} 개 (껍데기 꼭짓점 ${outlineVertexCount} 개)`);
+			}
+			const target = this.readMorphTarget(morphTarget.name, 0);
+			target.outlineChunks.push({ firstVertex: firstOutlineVertex, positionDeltas: transformPositionDeltas(morphTarget.positionDeltas, elements) });
+		}
+	}
+
+	//==============================================================================
+	// 다 지은 모프 타깃 배열. (readArrays 의 morphTargets, morphWeights, morphVertexRange, outlineMorphTargets, outlineMorphVertexRange)
+	// - 몸과 껍데기마다 델타가 든 꼭짓점 범위 하나에 촘촘한 델타를 담는다. (범위 밖은 모프가 없다, 겹쳐 담은 델타는 더한다)
+	// - 껍데기 타깃은 몸 타깃과 같은 차례다. (껍데기 델타가 없는 타깃은 0)
+	//==============================================================================
+	/**
+	 * @returns { object } { morphTargets, morphWeights, morphVertexRange, outlineMorphTargets, outlineMorphVertexRange }
+	 * @private
+	 */
+	readMorphArrays() {
+		const morphTargets = this.#morphTargets;
+		const readRange = (chunkName) => {
+			let first = System.Infinity;
+			let end = 0;
+			for (const morphTarget of morphTargets) {
+				for (const chunk of morphTarget[chunkName]) {
+					first = System.Math.min(first, chunk.firstVertex);
+					end = System.Math.max(end, chunk.firstVertex + chunk.positionDeltas.length / 3);
+				}
+			}
+			return first < end ? [first, end - first] : [0, 0];
+		};
+		const morphVertexRange = readRange("chunks");
+		const outlineMorphVertexRange = readRange("outlineChunks");
+		const result = { morphTargets: [], morphWeights: new System.Float32Array(morphTargets.length), morphVertexRange: morphVertexRange, outlineMorphTargets: [], outlineMorphVertexRange: outlineMorphVertexRange };
+		const addDeltas = (target, deltas, offset) => {
+			for (let index = 0; index < deltas.length; ++index) {
+				target[offset + index] += deltas[index];
+			}
+		};
+		for (let targetIndex = 0; targetIndex < morphTargets.length; ++targetIndex) {
+			const morphTarget = morphTargets[targetIndex];
+			result.morphWeights[targetIndex] = morphTarget.weight;
+			const positionDeltas = new System.Float32Array(morphVertexRange[1] * 3);
+			const hasNormalDeltas = morphTarget.chunks.some((chunk) => {
+				return chunk.normalDeltas !== null;
+			});
+			const normalDeltas = hasNormalDeltas ? new System.Float32Array(morphVertexRange[1] * 3) : null;
+			for (const chunk of morphTarget.chunks) {
+				const offset = (chunk.firstVertex - morphVertexRange[0]) * 3;
+				addDeltas(positionDeltas, chunk.positionDeltas, offset);
+				if (chunk.normalDeltas !== null) {
+					addDeltas(normalDeltas, chunk.normalDeltas, offset);
+				}
+			}
+			result.morphTargets.push({ name: morphTarget.name, positionDeltas: positionDeltas, normalDeltas: normalDeltas });
+			if (outlineMorphVertexRange[1] > 0) {
+				const outlinePositionDeltas = new System.Float32Array(outlineMorphVertexRange[1] * 3);
+				for (const chunk of morphTarget.outlineChunks) {
+					addDeltas(outlinePositionDeltas, chunk.positionDeltas, (chunk.firstVertex - outlineMorphVertexRange[0]) * 3);
+				}
+				result.outlineMorphTargets.push({ name: morphTarget.name, positionDeltas: outlinePositionDeltas, normalDeltas: null });
+			}
+		}
+		return result;
+	}
+
+	//==============================================================================
 	// 부품 하나 더하기. (도형에 행렬을 곱해 담고, 바깥선이면 조금 키운 사본도 담음)
 	//==============================================================================
 	/**
 	 * @param { object } geometry { positions, normals, indices, uvs (없어도 됨), uvs1 (2 번 UV, 없어도 됨) }
 	 * @param { Matrix4 } matrix - 도형에 곱할 자리, 돌림, 크기 행렬.
 	 * @param { string } colorText "#rrggbb"
-	 * @param { object } [options] { glow 빛남(0 ~), isUnlit 빛을 받지 않음, hasOutline 바깥선(기본 있음), outlineWidth 바깥선 굵기 }
+	 * @param { object } [options] { glow 빛남(0 ~), isUnlit 빛을 받지 않음, hasOutline 바깥선(기본 있음), outlineWidth 바깥선 굵기, sphereNormalCenter 구면 노멀 중심, sphereNormalBlend 구면 노멀 몫 }
+	 *   sphereNormalCenter 는 [x, y, z] 도형 좌표다. (matrix 를 곱하기 전, 도형은 가운데가 원점이라 기본 [0, 0, 0] 이 부위의 가운데) 짓는 때 matrix 로 옮겨, 곱한 뒤의 꼭짓점 자리와 노멀로 blendSphereNormals 를 셈한다.
+	 *   sphereNormalBlend(0 ~ 1, 기본 0)가 0 보다 크면 그 부위의 꼭짓점 노멀만 구 노멀 쪽으로 섞는다. (툰 얼굴과 머리카락의 그늘을 구 하나의 경계처럼 매끈하게, blendSphereNormals)
+	 *   감기 맞추기와 바깥선 껍데기는 원래 노멀로 짓는다. (모양은 그대로, 빛 셈의 노멀만 바뀜) 주지 않거나 0 이면 지은 배열이 바이트까지 그대로다.
 	 * @example <caption>빛나는 눈과 바깥선 없는 그림자 판</caption>
 	 * import { MeshBuilder, createSphereGeometry, createCylinderGeometry, Matrix4 } from "./vanilla.js";
 	 * const builder = new MeshBuilder();
 	 * builder.addPart(createSphereGeometry(0.5, 24, 16), Matrix4.createTranslation(0, 0.5, 0), "#f0e0d0", { outlineWidth: 0.03 });
 	 * builder.addPart(createSphereGeometry(0.06, 10, 8), Matrix4.createTranslation(0.15, 0.6, 0.45), "#40ffff", { glow: 2, isUnlit: true, hasOutline: false });
 	 * builder.addPart(createCylinderGeometry(0.5, 0.5, 0.01, 24), Matrix4.createTranslation(0, 0.005, 0), "#202020", { hasOutline: false });
+	 * @example <caption>각진 머리 덩어리의 그늘을 구면 노멀로 매끈하게</caption>
+	 * import { ToonRenderer, MeshBuilder, createFacetedChunkGeometry, createPartMatrix, Matrix4, Vector3 } from "./vanilla.js";
+	 * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+	 * const builder = new MeshBuilder();
+	 * const headMatrix = createPartMatrix(null, [0, 1.2, 0], null, [1, 1.1, 1]);
+	 * builder.addPart(createFacetedChunkGeometry(0.4, [1, 0.92, 1.08, 0.96], [1, 1, 1]), headMatrix, "#f8e0c8", { sphereNormalCenter: [0, 0, -0.05], sphereNormalBlend: 0.85 });
+	 * const mesh = renderer.createMesh(builder.readArrays());
+	 * renderer.beginFrameWithMatrices(Matrix4.createLookAt(Vector3.create(0, 1.4, 2.5), Vector3.create(0, 1.2, 0), Vector3.create(0, 1, 0)), Matrix4.createPerspective(0.8, 1, 0.1, 30));
+	 * renderer.drawMesh(mesh, Matrix4.createIdentity());
+	 * renderer.endFrame();
 	 */
 	addPart(geometry, matrix, colorText, options = {}) {
 		const color = readColorValues(colorText);
@@ -664,6 +1054,19 @@ export class MeshBuilder {
 			worldPositions.push(transformedPoint.x, transformedPoint.y, transformedPoint.z);
 			worldNormals.push(unitX, unitY, unitZ);
 			this.#vertices.push(transformedPoint.x, transformedPoint.y, transformedPoint.z, unitX, unitY, unitZ, color[0], color[1], color[2], glow, unlit, 0, 0, 0, 0);
+		}
+		// 구면 노멀. (몫을 준 부위만, 담은 꼭짓점의 노멀 칸만 바꾼다, 감기와 바깥선은 원래 노멀 worldNormals 로 짓는다)
+		const sphereNormalBlend = options.sphereNormalBlend !== undefined ? options.sphereNormalBlend : 0;
+		if (sphereNormalBlend > 0) {
+			const sphereNormalCenter = options.sphereNormalCenter !== undefined ? options.sphereNormalCenter : [0, 0, 0];
+			const worldCenter = matrix.transformPoint(sphereNormalCenter[0], sphereNormalCenter[1], sphereNormalCenter[2]);
+			const blendedNormals = blendSphereNormals(worldPositions, worldNormals, [worldCenter.x, worldCenter.y, worldCenter.z], sphereNormalBlend);
+			for (let vertexIndex = 0; vertexIndex < blendedNormals.length / 3; ++vertexIndex) {
+				const vertexOffset = (startIndex + vertexIndex) * VERTEX_FLOAT_COUNT;
+				this.#vertices[vertexOffset + 3] = blendedNormals[vertexIndex * 3];
+				this.#vertices[vertexOffset + 4] = blendedNormals[vertexIndex * 3 + 1];
+				this.#vertices[vertexOffset + 5] = blendedNormals[vertexIndex * 3 + 2];
+			}
 		}
 		this.pushUvValues(geometry.uvs !== undefined && geometry.uvs.length >= positions.length / 3 * 2 ? geometry.uvs : null, positions.length / 3);
 		this.pushUv1Values(geometry.uvs1 !== undefined && geometry.uvs1.length >= positions.length / 3 * 2 ? geometry.uvs1 : null, positions.length / 3);
@@ -879,6 +1282,8 @@ export class MeshBuilder {
 	//==============================================================================
 	// 받은 모형의 몸으로 바깥선 껍데기 짓기. (addPart 의 바깥선과 같은 셈, 감기는 그대로, 뼈대 번호와 무게는 몸의 것 그대로)
 	//   - 여러 프리미티브를 이어 붙여 한 번에 넘기면 프리미티브 사이의 같은 자리 점도 함께 민다.
+	//   - widthScales 를 주면 점마다 미는 길이에 곱한다. (꼭짓점마다 바깥선 굵기, lilToon 의 꼭짓점 색 A 를 굵기로 쓰는 것, 길티기어 Xrd 와 붕괴3rd 의 꼭짓점 색 바깥선)
+	//     짓기 때 곱하니 셰이더 비용이 없다. 같은 자리의 점(이음매)에 다른 배를 주면 그 자리에서 껍데기가 갈라진다. GLB 는 readGlbArrays 의 outlineWidthFromVertexColor 로 COLOR_0 의 알파를 넘긴다.
 	//==============================================================================
 	/**
 	 * @param { ArrayLike<number> } positions - 몸의 꼭짓점마다 [x, y, z].
@@ -888,6 +1293,7 @@ export class MeshBuilder {
 	 * @param { number } outlineWidth - 껍데기 굵기. (행렬을 곱한 뒤의 길이)
 	 * @param { ArrayLike<number> | null } joints - 꼭짓점마다 뼈대 번호 넷. (없으면 null)
 	 * @param { ArrayLike<number> | null } weights - 꼭짓점마다 무게 넷. (없으면 null)
+	 * @param { ArrayLike<number> | null } [widthScales] - 꼭짓점마다 굵기 배 하나. (없으면 null, 모두 1)
 	 * @example <caption>받은 몸으로 같은 굵기의 껍데기 짓기</caption>
 	 * import { MeshBuilder, createFacetedChunkGeometry, Matrix4 } from "./vanilla.js";
 	 * const builder = new MeshBuilder();
@@ -895,8 +1301,18 @@ export class MeshBuilder {
 	 * const matrix = Matrix4.createTranslation(0, 0.4, 0);
 	 * builder.addTriangles(new Float32Array(body.positions), new Float32Array(body.normals), body.indices, matrix, [0.6, 0.55, 0.5], 0, false, null, null);
 	 * builder.addTriangleShell(body.positions, body.normals, body.indices, matrix, 0.02, null, null);
+	 * @example <caption>꼭짓점마다 굵기 배를 주어 위로 갈수록 가는 껍데기 짓기</caption>
+	 * import { MeshBuilder, createFacetedChunkGeometry, Matrix4 } from "./vanilla.js";
+	 * const builder = new MeshBuilder();
+	 * const body = createFacetedChunkGeometry(0.5, [1, 0.9, 1.1], [1, 0.8, 1]);
+	 * const widthScales = [];
+	 * for (let pointIndex = 1; pointIndex < body.positions.length; pointIndex += 3) {
+	 * 	widthScales.push(Math.min(1, Math.max(0, 0.5 - body.positions[pointIndex])));
+	 * }
+	 * builder.addTriangles(new Float32Array(body.positions), new Float32Array(body.normals), body.indices, Matrix4.createIdentity(), [0.6, 0.55, 0.5], 0, false, null, null);
+	 * builder.addTriangleShell(body.positions, body.normals, body.indices, Matrix4.createIdentity(), 0.03, null, null, widthScales);
 	 */
-	addTriangleShell(positions, normals, indices, matrix, outlineWidth, joints, weights) {
+	addTriangleShell(positions, normals, indices, matrix, outlineWidth, joints, weights, widthScales = null) {
 		const elements = matrix.getElements();
 		const normalMatrix = this.readNormalMatrix(elements);
 		const worldPositions = [];
@@ -914,6 +1330,14 @@ export class MeshBuilder {
 			worldNormals.push(unitX, unitY, unitZ);
 		}
 		const offsets = this.readOutlineOffsets(worldPositions, worldNormals, outlineWidth);
+		if (widthScales !== null) {
+			for (let pointIndex = 0; pointIndex < offsets.length; pointIndex += 3) {
+				const widthScale = pointIndex / 3 < widthScales.length ? widthScales[pointIndex / 3] : 1;
+				offsets[pointIndex] *= widthScale;
+				offsets[pointIndex + 1] *= widthScale;
+				offsets[pointIndex + 2] *= widthScale;
+			}
+		}
 		const startIndex = this.#outlinePositions.length / 3;
 		for (let pointIndex = 0; pointIndex < worldPositions.length; pointIndex += 3) {
 			const pointX = worldPositions[pointIndex] + offsets[pointIndex];
@@ -1011,7 +1435,9 @@ export class MeshBuilder {
 	// 다 지은 배열. ({ vertexData, indexData, outlineVertexData, outlineIndexData, outlineBaseData })
 	//==============================================================================
 	/**
-	 * @returns { object } { vertexData, indexData, outlineVertexData, outlineIndexData, outlineBaseData, skinData, outlineSkinData, skeleton, uvData, uv1Data, materialRanges }
+	 * @returns { object } { vertexData, indexData, outlineVertexData, outlineIndexData, outlineBaseData, skinData, outlineSkinData, skeleton, uvData, uv1Data, materialRanges, morphTargets, morphWeights, morphVertexRange, outlineMorphTargets, outlineMorphVertexRange }
+	 *   morphTargets 는 [{ name, positionDeltas, normalDeltas }] (델타는 morphVertexRange [첫 꼭짓점, 수] 의 꼭짓점마다 x, y, z, 노멀 델타가 없으면 null), morphWeights 는 타깃마다의 기본 가중치다.
+	 *   outlineMorphTargets 는 같은 차례의 껍데기 타깃(위치 델타만, outlineMorphVertexRange)이다. 모프 타깃을 담지 않았으면 빈 배열과 [0, 0] 이다.
 	 * @example <caption>지은 배열을 툰 렌더러에 올리기</caption>
 	 * import { ToonRenderer, MeshBuilder, createTorusGeometry, Matrix4 } from "./vanilla.js";
 	 * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
@@ -1026,6 +1452,7 @@ export class MeshBuilder {
 		uvData.set(this.#uvValues.slice(0, uvData.length));
 		const uv1Data = new System.Float32Array(this.#uv1Values.length > 0 ? vertexCount * 2 : 0);
 		uv1Data.set(this.#uv1Values.slice(0, uv1Data.length));
+		const morphArrays = this.readMorphArrays();
 		return {
 			vertexData: new System.Float32Array(this.#vertices),
 			indexData: new System.Uint32Array(this.#indices),
@@ -1040,6 +1467,11 @@ export class MeshBuilder {
 			materialRanges: this.#materialRanges.map((materialRange) => {
 				return System.Object.assign({}, materialRange);
 			}),
+			morphTargets: morphArrays.morphTargets,
+			morphWeights: morphArrays.morphWeights,
+			morphVertexRange: morphArrays.morphVertexRange,
+			outlineMorphTargets: morphArrays.outlineMorphTargets,
+			outlineMorphVertexRange: morphArrays.outlineMorphVertexRange,
 		};
 	}
 
@@ -1301,7 +1733,7 @@ export class MeshBuilder {
 	// 지어 둔 배열 여럿을 옮겨 한 배열로 잇기. (움직이지 않는 조각을 한 메시로, 돌리거나 키우지 않음)
 	// - 조각마다 { arrays: readArrays 나 readGlbArrays 의 결과, offset: [x, y, z] (없으면 옮기지 않음) }.
 	//   자리에 옮김을 더하고 번호에 앞 조각의 꼭짓점 수를 더한다. 바깥선 껍데기와 안쪽 범위(innerOutlineRanges, innerBodyRanges)도 같이 옮겨 잇는다.
-	// - 뼈대는 잇지 않는다. 뼈대가 있는 조각도 쉬는 자세 그대로 움직이지 않는 몸이 된다.
+	// - 뼈대는 잇지 않는다. 뼈대가 있는 조각도 쉬는 자세 그대로 움직이지 않는 몸이 된다. 모프 타깃도 잇지 않는다. (쉬는 모양 그대로)
 	//==============================================================================
 	/**
 	 * @static

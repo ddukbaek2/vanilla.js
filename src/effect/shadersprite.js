@@ -3,6 +3,7 @@
 //==============================================================================
 const System = globalThis;
 import { Color } from "../base/color.js";
+import * as Math from "../base/math.js";
 import { Rect } from "../base/rect.js";
 import { Graphic } from "../core/graphic.js";
 import { Sprite } from "../core/component/sprite.js";
@@ -690,7 +691,7 @@ export class ShaderSprite extends Sprite {
 		this.#effect = ShaderSpriteEffect.none;
 		this.#effectProgress = 0;
 		this.#effectTime = 0;
-		this.#effectSeed = System.Math.random() * 100;
+		this.#effectSeed = Math.random() * 100; // 엔진 난수. (찍기 모드는 엔진이 씨앗을 고정한다, 러스트 판 math::random)
 		this.#effectColor = Color.white();
 		this.#effectParameters = [0, 0, 0, 0];
 	}

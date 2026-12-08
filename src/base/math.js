@@ -108,14 +108,45 @@ export function lerp(source, destination, normalizedTime) {
 	return source * (1 - normalizedTime) + destination * normalizedTime;
 }
 
+// 씨앗을 준 난수 상태. (setRandomSeed, null 이 아니면 random 이 SeededRandom 과 같은 수열을 쓴다)
+let seededRandomState = null;
+
 //==============================================================================
 // 랜덤 반환. (0 ~ 1)
+// - setRandomSeed 로 씨앗을 주었으면 SeededRandom 과 같은 수열이다. (러스트 판 math::random 과 같은 수열)
 //==============================================================================
 /**
  * @returns { number } 0 이상 1 미만의 난수.
  */
 export function random() {
+	if (seededRandomState !== null) {
+		seededRandomState = (seededRandomState + 0x6D2B79F5) >>> 0;
+		let mixed = seededRandomState;
+		mixed = System.Math.imul(mixed ^ (mixed >>> 15), mixed | 1);
+		mixed ^= mixed + System.Math.imul(mixed ^ (mixed >>> 7), mixed | 61);
+		return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
+	}
 	return System.Math.random();
+}
+
+//==============================================================================
+// 엔진 난수의 씨앗 정하기. (유니티 Random.InitState 꼴, 러스트 판 math::set_random_seed)
+// - 그 뒤로 random, randomRange, randomInt, pick, shuffle 과 엔진 난수를 쓰는 기능(씨앗 없는 파티클, 떠오르는 글자 같은)이 SeededRandom(씨앗) 과 같은 수열을 쓴다. 같은 씨앗이면 같은 수열이다.
+// - 찍기 모드(주소 쿼리 capture)는 엔진을 만들 때 고정 씨앗으로 불러 실행마다 같은 화면을 찍는다.
+//==============================================================================
+/**
+ * @param { number } seed 씨앗. (32 비트 부호 없는 정수로 바꾸고, 0 이면 1 을 쓴다. SeededRandom 과 같다)
+ * @example <caption>같은 씨앗이면 같은 수열</caption>
+ * import { Math, SeededRandom } from "./build/vanilla.js";
+ *
+ * Math.setRandomSeed(42);
+ * const first = Math.random();
+ * const dice = Math.randomInt(1, 6);
+ * Math.setRandomSeed(42);
+ * console.log(Math.random() === first, Math.randomInt(1, 6) === dice, first === new SeededRandom(42).nextValue());
+ */
+export function setRandomSeed(seed) {
+	seededRandomState = (seed >>> 0) || 1;
 }
 
 //==============================================================================

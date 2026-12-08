@@ -149,7 +149,7 @@ export class FullscreenPass extends Object {
 	destroy() {
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
 		const shaderProgram = this.getShaderProgram();
-		webGL2RenderingContext.deleteProgram(shaderProgram.getProgram());
+		shaderProgram.destroy();
 		webGL2RenderingContext.deleteVertexArray(this.#vertexArray);
 	}
 }

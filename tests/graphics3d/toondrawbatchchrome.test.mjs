@@ -64,10 +64,14 @@ try {
 		const createSide = (canvasId) => {
 			const gl = document.getElementById(canvasId).getContext("webgl2", { antialias: false, preserveDrawingBuffer: true });
 			const side = { gl: gl, blockUploadCount: 0, renderer: new ToonRenderer(gl) };
+			// 재질 블록의 크기는 링크한 몸 프로그램에서 읽는다. (뒤 기능이 블록 칸을 더해도 시험을 고치지 않는다, 프레임 블록 ToonFrame 과 크기가 달라야 한다)
+			const solidProgram = side.renderer.getSolidProgram().getProgram();
+			side.materialBlockByteLength = gl.getActiveUniformBlockParameter(solidProgram, gl.getUniformBlockIndex(solidProgram, "ToonDrawMaterial"), gl.UNIFORM_BLOCK_DATA_SIZE);
+			side.frameBlockByteLength = gl.getActiveUniformBlockParameter(solidProgram, gl.getUniformBlockIndex(solidProgram, "ToonFrame"), gl.UNIFORM_BLOCK_DATA_SIZE);
 			const original = gl.bufferData.bind(gl);
 			gl.bufferData = (target, ...args) => {
-				// 재질 블록(float 44)만 센다. (프레임 블록 ToonFrame 은 float 168)
-				if (target === gl.UNIFORM_BUFFER && args[0] !== null && typeof args[0] === "object" && args[0].byteLength === 44 * 4) {
+				// 재질 블록만 센다.
+				if (target === gl.UNIFORM_BUFFER && args[0] !== null && typeof args[0] === "object" && args[0].byteLength === side.materialBlockByteLength) {
 					side.blockUploadCount += 1;
 				}
 				return original(target, ...args);
@@ -171,7 +175,7 @@ try {
 			reference.renderer.destroy();
 			queueResult.push({ isSameAsReference: isSamePixels(pixels, referencePixels), pixels: Array.from(pixels) });
 		}
-		return { blockResult: blockResult, freshUploads: freshUploads, queueResult: queueResult.map((entry) => entry.isSameAsReference), lastFrames: [queueResult[3].pixels, queueResult[4].pixels], error: main.gl.getError() };
+		return { blockResult: blockResult, freshUploads: freshUploads, queueResult: queueResult.map((entry) => entry.isSameAsReference), lastFrames: [queueResult[3].pixels, queueResult[4].pixels], materialBlockByteLength: main.materialBlockByteLength, frameBlockByteLength: main.frameBlockByteLength, error: main.gl.getError() };
 	}, SIZE);
 }
 finally {
@@ -179,6 +183,7 @@ finally {
 	server.close();
 }
 const blockResult = result.blockResult;
+check(result.materialBlockByteLength > 0 && result.materialBlockByteLength % 16 === 0 && result.materialBlockByteLength !== result.frameBlockByteLength, "재질 블록 크기를 프로그램에서 읽음 (" + result.materialBlockByteLength + " 바이트, 프레임 블록 " + result.frameBlockByteLength + " 바이트와 다름)");
 check(blockResult[0].uploads === 1, "첫 그리기는 재질 블록 하나를 지어 올림 (" + blockResult[0].uploads + ")");
 check(blockResult[1].uploads === 0, "값이 같으면 다시 올리지 않음 (" + blockResult[1].uploads + ")");
 check(blockResult[2].uploads === 1 && blockResult[2].center[1] > blockResult[1].center[1] + 40, "같은 꼴 객체의 틴트를 그 자리에서 고치면 그 프레임에 반영 (" + blockResult[1].center + " → " + blockResult[2].center + ")");

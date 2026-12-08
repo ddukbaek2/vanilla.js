@@ -82,6 +82,7 @@
 	const BeepPlayer = engineModule.BeepPlayer;
 	const Format = engineModule.Format;
 	const SeededRandom = engineModule.SeededRandom;
+	const MathUtility = engineModule.Math;
 
 	//==============================================================================
 	// 전역 상수 목록.
@@ -1559,10 +1560,11 @@
 			this.#secondAccumulator += deltaTime;
 			if (this.#secondAccumulator >= 1) {
 				this.#secondAccumulator -= 1;
+				// 지표 흔들림은 엔진 난수를 쓴다. (찍기 모드는 엔진이 씨앗을 고정한다)
 				this.#requestsPerSecond = System.Math.max(40, System.Math.min(250,
-					this.#requestsPerSecond + (System.Math.random() - 0.48) * 30));
-				this.#activeUserCount += System.Math.round((System.Math.random() - 0.35) * 9);
-				this.#revenueValue += System.Math.random() * 14;
+					this.#requestsPerSecond + (MathUtility.random() - 0.48) * 30));
+				this.#activeUserCount += System.Math.round((MathUtility.random() - 0.35) * 9);
+				this.#revenueValue += MathUtility.random() * 14;
 				if (this.#liveChart) {
 					this.#liveChart.pushValue(this.#requestsPerSecond);
 				}

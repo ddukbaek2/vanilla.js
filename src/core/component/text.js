@@ -1538,7 +1538,7 @@ export class Text extends Component {
 	// 텍스트 색상 설정.
 	//==============================================================================
 	/**
-	 * @param { Color | string | CanvasGradient | CanvasPattern } color 글 색. (Color 나 "#rrggbb(aa)", "rgb(a)(...)" 글, null 이나 undefined 면 투명, 그 밖의 값은 무시한다)
+	 * @param { Color | string } color 글 색. (Color 나 "#rrggbb(aa)", "rgb(a)(...)" 글, null 이나 undefined 면 투명, 그 밖의 값은 무시한다)
 	 */
 	setTextColor(color) {
 		color = Color.from(color);
@@ -1581,7 +1581,7 @@ export class Text extends Component {
 	// 텍스트 외곽선 색상 설정.
 	//==============================================================================
 	/**
-	 * @param { Color | string | CanvasGradient | CanvasPattern } color 외곽선 색. (Color 나 "#rrggbb(aa)", "rgb(a)(...)" 글, null 이나 undefined 면 투명, 그 밖의 값은 무시한다)
+	 * @param { Color | string } color 외곽선 색. (Color 나 "#rrggbb(aa)", "rgb(a)(...)" 글, null 이나 undefined 면 투명, 그 밖의 값은 무시한다)
 	 */
 	setStrokeColor(color) {
 		color = Color.from(color);

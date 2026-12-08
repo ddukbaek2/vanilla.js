@@ -3,6 +3,7 @@
 //==============================================================================
 const System = globalThis;
 import { Object } from "../base/object.js";
+import * as MathUtility from "../base/math.js";
 import { ModalDialogKind, ModalDialog, ModalDialogHandle, ModalDialogResult } from "./modaldialog.js";
 import { Version } from "../base/version.js";
 import { Colors } from "../base/colors.js";
@@ -39,6 +40,12 @@ const DEFAULT_CAPTURE_FILE_NAME = "capture_{frame}.png";
 // 찍기 모드(주소 쿼리 capture)의 한 프레임 간격. (밀리초, 1/60 초. 러스트 판 찍기 모드와 같은 셈)
 const CAPTURE_FRAME_MILLISECONDS = 1000 / 60;
 
+// 찍기 모드의 엔진 난수 씨앗. (Math.setRandomSeed, 러스트 판 CAPTURE_RANDOM_SEED 와 같은 값이라 두 엔진이 같은 수열을 쓴다)
+const CAPTURE_RANDOM_SEED = 20260101;
+
+// 찍기 모드의 현지 시각 기준. (밀리초, 2026-01-01 12:00:00 을 시간대 없이 UTC 달력으로 본다. 러스트 판과 같다)
+const CAPTURE_LOCAL_TIME_EPOCH_MILLISECONDS = 1767268800000;
+
 // GPU 처리량 재기(measureGpuThroughput)의 데움 프레임 수와 한 덩이의 프레임 수. (덩이마다 1 화소 readPixels 로 GPU 를 기다리고 다음 rAF 로 넘겨 한 번에 길게 막지 않는다)
 const GPU_THROUGHPUT_WARMUP_FRAME_COUNT = 10;
 const GPU_THROUGHPUT_CHUNK_FRAME_COUNT = 30;
@@ -53,6 +60,8 @@ export const PageEvent = System.Object.freeze({
 	blurred: "blurred", // 창이 포커스를 잃음. (blur)
 	focused: "focused", // 창이 포커스를 얻음. (focus)
 	pointerDown: "pointerDown", // 창을 누름. (pointerdown, 포커스를 알리지 않아도 누르면 창은 포커스를 가진 것이다)
+	pointerLocked: "pointerLocked", // 포인터가 잠김. (setPointerLocked(true) 가 받아들여짐, 커서는 숨고 멈추며 마우스 이동량만 들어온다)
+	pointerUnlocked: "pointerUnlocked", // 포인터 잠금이 풀림. (setPointerLocked(false), 사용자가 Esc 로 풂, 창이 포커스를 잃음)
 });
 
 
@@ -228,6 +237,8 @@ export class Engine extends Object {
 	/** @private @type { Array<() => boolean> } */ #engineFrameCallbacks; // 엔진 프레임마다 시간을 올린 바로 뒤 부를 함수 목록. (참을 돌려주면 뺀다, 찍기 모드의 로딩 기다림)
 	/** @private @type { boolean } */ #isExitRequested; // 종료를 요청했는지.
 	/** @private @type { boolean } */ #isPageHidden; // 페이지가 가려져 있는지.
+	/** @private @type { boolean } */ #isPointerLocked; // 포인터가 실제로 잠겨 있는지. (pointerlockchange 로 안다)
+	/** @private @type { boolean } */ #isPointerLockRequested; // 게임이 잠금을 바라는지. (거절되면 다음 사용자 입력에서 다시 건다, 풀리면 거짓)
 	/** @private @type { Array<Function> } */ #graphicErrorListeners; // 그래픽 오류 리스너. (({ kind, name, error }) => void)
 	/** @private @type { Array<Function> } */ #graphicContextEventListeners; // 그래픽 컨텍스트 이벤트 리스너. ((graphicContextEvent) => void)
 	/** @private @type { Array<Function> } */ #pageEventListeners; // 페이지 이벤트 리스너. ((pageEvent) => void)
@@ -280,12 +291,14 @@ export class Engine extends Object {
 		this.#frameLimitFramePerSecond = 0;
 
 		this.#statisticsTextRect = Rect.zero();
-		this.#version = Version.create(0, 4, 0);
+		this.#version = Version.create(0, 4, 1);
 		this.#frameCaptureRequests = new System.Map();
 		this.#isCaptureTimeStepFixed = false;
 		this.#engineFrameCallbacks = [];
 		this.#isExitRequested = false;
 		this.#isPageHidden = System.document.visibilityState === "hidden";
+		this.#isPointerLocked = false;
+		this.#isPointerLockRequested = false;
 		this.#pageEventListeners = [];
 		this.#graphicContextEventListeners = [];
 		this.#graphicErrorListeners = [];
@@ -613,6 +626,16 @@ export class Engine extends Object {
 				this.updateCanvasNativeInputPosition(touchEvent.clientX, touchEvent.clientY);
 			});
 
+		// 마우스 상대 이동량. (캔버스 밖으로 끌고 나가도 받게 창에 단다, 손가락이 흉내 낸 마우스 사건은 거른다)
+		// - 포인터가 잠기면 사건은 잠근 캔버스로 와서 창까지 올라온다. 커서는 멈추고 movementX/Y 만 바뀐다.
+		System.window.addEventListener("mousemove", (mouseEvent) => {
+			if (System.performance.now() - lastTouchTimestamp < COMPATIBILITY_MOUSE_MILLISECONDS) {
+				return;
+			}
+			const inputManager = this.getInputManager();
+			inputManager.addMouseDelta(mouseEvent.movementX || 0, mouseEvent.movementY || 0);
+		});
+
 		// 마우스 뗄 때.
 		canvas.addEventListener("mouseup", (touchEvent) => {
 				const inputManager = this.getInputManager();
@@ -757,14 +780,32 @@ export class Engine extends Object {
 			}
 		});
 
-		// 커서가 보이거나 감춰질 때.
+		// 포인터 잠금이 바뀔 때. (실제 상태를 적고 바뀌었으면 페이지 이벤트로 알린다)
+		// - 풀리면(Esc, 포커스 잃음, setPointerLocked(false)) 바란 상태도 거짓으로 돌린다. 다시 눌러도 저절로 다시 잠그지 않는다.
+		// - 잠금을 바라지 않는 사이에 앞선 요청이 받아들여졌으면 바로 푼다.
 		System.document.addEventListener("pointerlockchange", () => {
-			if (document.pointerLockElement === canvas) {
-				// console.log("커서가 숨겨졌습니다.");
-			} else {
-				// console.log("커서가 다시 나타났습니다.");
+			const isPointerLocked = System.document.pointerLockElement === canvas;
+			if (!isPointerLocked) {
+				this.#isPointerLockRequested = false;
 			}
+			else if (!this.#isPointerLockRequested) {
+				System.document.exitPointerLock();
+			}
+			if (isPointerLocked === this.#isPointerLocked) {
+				return;
+			}
+			const pageEvent = isPointerLocked ? PageEvent.pointerLocked : PageEvent.pointerUnlocked;
+			this.dispatchPageEvent(pageEvent);
 		});
+
+		// 포인터 잠금 다시 걸기. (브라우저는 사용자 입력 처리기 안에서만 잠금을 받는다, 거절된 요청을 다음 누름이나 키에서 다시 건다)
+		const pointerLockRetryHandler = () => {
+			if (this.#isPointerLockRequested && !this.#isPointerLocked) {
+				this.#requestPointerLock();
+			}
+		};
+		System.window.addEventListener("pointerdown", pointerLockRetryHandler);
+		System.window.addEventListener("keydown", pointerLockRetryHandler);
 
 		// 페이지 이벤트. (가려짐과 보임, 포커스를 잃고 얻음, 창 누름을 리스너에 넘긴다)
 		System.document.addEventListener("visibilitychange", () => {
@@ -1175,6 +1216,7 @@ export class Engine extends Object {
 		inputManager.setTouchReleased(false);
 		inputManager.setTouchCancelled(false);
 		inputManager.clearWheelDelta();
+		inputManager.clearMouseDelta();
 		inputManager.updateFrameSnapshot();
 
 		// 검증용 화면 저장. (요청한 프레임이면 그린 캔버스를 PNG 로 넘긴다)
@@ -1426,6 +1468,73 @@ export class Engine extends Object {
 	}
 
 	//==============================================================================
+	// 포인터 잠금 설정. (1 인칭 둘러보기처럼 커서를 숨기고 멈춘 채 마우스 이동량만 받을 때)
+	// - 잠기면 커서는 숨고 움직이지 않으며 InputManager 의 마우스 이동량(getMouseDeltaX/Y)만 들어온다.
+	// - 브라우저는 사용자 입력 처리기 안에서만 잠금을 받는다. 참이면 바로 걸어 보고, 거절되면 다음 누름이나 키 입력 때 다시 건다.
+	// - 사용자가 Esc 로 풀거나 창이 포커스를 잃으면 풀리고 바란 상태도 거짓이 된다. 다시 잠그려면 게임이 다시 부른다.
+	// - 잠금이 실제로 바뀌면 페이지 이벤트 pointerLocked, pointerUnlocked 로 알린다. (addPageEventListener)
+	//==============================================================================
+	/**
+	 * @param { boolean } locked 참이면 잠그고, 거짓이면 푼다.
+	 * @example <caption>누르면 잠그고, 풀리면 멈춤 메뉴 띄우기</caption>
+	 * import { Engine, EngineConfiguration, Scene, PageEvent } from "./build/vanilla.js";
+	 *
+	 * const engine = new Engine(new EngineConfiguration());
+	 * engine.run(new Scene());
+	 * engine.setPointerLocked(true);
+	 * engine.addPageEventListener((pageEvent) => {
+	 * 	if (pageEvent === PageEvent.pointerLocked) {
+	 * 		console.log("둘러보기 시작");
+	 * 	}
+	 * 	else if (pageEvent === PageEvent.pointerUnlocked) {
+	 * 		console.log("멈춤 메뉴");
+	 * 	}
+	 * });
+	 * console.log(engine.isPointerLocked()); // 사용자 입력 전에는 false
+	 */
+	setPointerLocked(locked) {
+		this.#isPointerLockRequested = locked;
+		if (locked) {
+			if (!this.#isPointerLocked) {
+				this.#requestPointerLock();
+			}
+			return;
+		}
+		if (System.document.pointerLockElement === this.getCanvas()) {
+			System.document.exitPointerLock();
+		}
+	}
+
+	//==============================================================================
+	// 포인터가 잠겨 있는지. (바란 상태가 아니라 실제 상태, 잠금이 받아들여진 뒤부터 참)
+	//==============================================================================
+	/**
+	 * @returns { boolean } 엔진 캔버스가 포인터를 잠그고 있으면 참.
+	 */
+	isPointerLocked() {
+		return this.#isPointerLocked;
+	}
+
+	//==============================================================================
+	// 캔버스에 포인터 잠금 요청. (거절은 조용히 넘긴다, 다음 사용자 입력에서 다시 건다)
+	//==============================================================================
+	#requestPointerLock() {
+		const canvas = this.getCanvas();
+		if (!canvas || typeof canvas.requestPointerLock !== "function") {
+			return;
+		}
+		try {
+			const result = canvas.requestPointerLock();
+			if (result && typeof result.catch === "function") {
+				result.catch(() => {
+				});
+			}
+		}
+		catch (error) {
+		}
+	}
+
+	//==============================================================================
 	// 캔버스 정보 반환.
 	//==============================================================================
 	/**
@@ -1639,6 +1748,7 @@ export class Engine extends Object {
 	//==============================================================================
 	// 현지 시각 읽기. (지금에서 분 오프셋만큼 더한 때를 이 기계의 시간대로 본 달력 시각, 러스트 판 Engine::read_local_time 과 같다)
 	// - 웹은 Date 로 읽는다. 더한 때의 일광 절약 시간까지 반영한다. (new Date(Date.now() + 오프셋) 과 같다)
+	// - 찍기 모드는 실행마다 같은 화면을 찍게 지금 대신 2026-01-01 12:00:00 에 엔진 시각(프레임 번호 x 1/60 초)을 더한 때를 시간대 없이 UTC 달력으로 본다. (러스트 판과 같다)
 	//==============================================================================
 	/**
 	 * @param { number } [minuteOffset=0] 지금에 더할 분. (음수는 과거, 0 이면 지금)
@@ -1662,6 +1772,10 @@ export class Engine extends Object {
 	 * engine.run(new MainScene());
 	 */
 	readLocalTime(minuteOffset = 0) {
+		if (this.isCaptureTimeStepFixed()) {
+			const captureDate = new System.Date(CAPTURE_LOCAL_TIME_EPOCH_MILLISECONDS + this.getFrameNumber() * CAPTURE_FRAME_MILLISECONDS + minuteOffset * 60000);
+			return { year: captureDate.getUTCFullYear(), month: captureDate.getUTCMonth() + 1, day: captureDate.getUTCDate(), hour: captureDate.getUTCHours(), minute: captureDate.getUTCMinutes(), second: captureDate.getUTCSeconds(), weekday: captureDate.getUTCDay() };
+		}
 		const date = new System.Date(System.Date.now() + minuteOffset * 60000);
 		return { year: date.getFullYear(), month: date.getMonth() + 1, day: date.getDate(), hour: date.getHours(), minute: date.getMinutes(), second: date.getSeconds(), weekday: date.getDay() };
 	}
@@ -1671,7 +1785,7 @@ export class Engine extends Object {
 	//==============================================================================
 	/**
 	 * @private
-	 * @returns { boolean } 찍기 모드면 참. (씬 매니저와 게임 씬이 로딩 기다림을 엔진 시계로 셀 때 읽는다)
+	 * @returns { boolean } 찍기 모드면 참. (씬 매니저와 게임 씬이 로딩 기다림을 엔진 시계로 셀 때, 툰 렌더러가 몸 변형을 그 자리에서 지을 때 읽는다)
 	 */
 	isCaptureTimeStepFixed() {
 		return this.#isCaptureTimeStepFixed;
@@ -2272,6 +2386,12 @@ export class Engine extends Object {
 		else if (pageEvent === PageEvent.visible) {
 			this.#isPageHidden = false;
 		}
+		else if (pageEvent === PageEvent.pointerLocked) {
+			this.#isPointerLocked = true;
+		}
+		else if (pageEvent === PageEvent.pointerUnlocked) {
+			this.#isPointerLocked = false;
+		}
 		const pageEventListeners = this.#pageEventListeners.slice();
 		for (const pageEventListener of pageEventListeners) {
 			try {
@@ -2341,6 +2461,8 @@ export class Engine extends Object {
 
 	//==============================================================================
 	// 주소 쿼리의 화면 저장 요청 걸기. (capture, captureName, captureExit)
+	// - 찍기 모드는 실행마다 같은 화면을 찍게 시간을 프레임마다 1/60 초씩 보내고, 엔진 난수에 고정 씨앗(CAPTURE_RANDOM_SEED)을 주고,
+	//   readLocalTime 은 고정 시각(2026-01-01 12:00:00 + 엔진 시각, 시간대 없이 UTC 달력)을 주며, 툰 렌더러는 몸 변형을 그 자리에서 짓는다. (러스트 판과 같다)
 	//==============================================================================
 	requestFrameCapturesFromUrl() {
 		if (!System.location || typeof System.URLSearchParams !== "function") {
@@ -2362,6 +2484,8 @@ export class Engine extends Object {
 			frameNumbers.push(120);
 		}
 		this.#isCaptureTimeStepFixed = true;
+		// 실행마다 같은 화면을 찍게 엔진 난수에 고정 씨앗을 준다. (씬을 만들기 전, 생성자에서)
+		MathUtility.setRandomSeed(CAPTURE_RANDOM_SEED);
 		const captureNameText = searchParameters.get("captureName");
 		const captureFileName = captureNameText !== null && captureNameText !== "" ? captureNameText : DEFAULT_CAPTURE_FILE_NAME;
 		const isExitAfterLastCapture = searchParameters.get("captureExit") === "1";

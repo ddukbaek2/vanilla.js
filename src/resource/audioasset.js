@@ -3,6 +3,7 @@
 //==============================================================================
 const System = globalThis;
 import { Asset, AssetType } from "../core/asset.js";
+import { isResponseSuccess } from "./responsecheck.js";
 
 
 // OfflineAudioContext 로 디코딩할 때의 샘플레이트. (재생하는 AudioContext 의 샘플레이트가 다르면 재생할 때 맞춰진다)
@@ -154,7 +155,7 @@ export class AudioAsset extends Asset {
 			}
 			const response = await System.fetch(assetPath);
 			// 실패 응답(404 등)은 디코딩 전에 실패로 친다.
-			if (!response.ok) {
+			if (!isResponseSuccess(response, assetPath)) {
 				throw new System.Error(`HTTP ${response.status}`);
 			}
 			// 자동이면 머리의 크기로 먼저 가린다. (크면 몸을 받지 않고 그 경로를 흘려 튼다)

@@ -302,6 +302,8 @@ export class InputManager extends Object {
 	/** @private @type { GamepadManager } */ #gamepadManager;
 	/** @private @type { number } */ #wheelDeltaX; // 이번 프레임에 누적된 휠 가로.
 	/** @private @type { number } */ #wheelDeltaY; // 이번 프레임에 누적된 휠 세로.
+	/** @private @type { number } */ #mouseDeltaX; // 이번 프레임에 누적된 마우스 가로 이동량.
+	/** @private @type { number } */ #mouseDeltaY; // 이번 프레임에 누적된 마우스 세로 이동량.
 	/** @private @type { Engine } */ #engine;
 	/** @private @type { boolean[] } */ #mouseButtonsDown; // 마우스 단추 셋의 눌림. (MouseButton 차례)
 	/** @private @type { boolean[] } */ #mouseButtonsJustPressed; // 지난 프레임 끝 뒤로 눌린 단추.
@@ -338,6 +340,8 @@ export class InputManager extends Object {
 		this.#gamepadManager = new GamepadManager(engine);
 		this.#wheelDeltaX = 0;
 		this.#wheelDeltaY = 0;
+		this.#mouseDeltaX = 0;
+		this.#mouseDeltaY = 0;
 		this.#engine = engine;
 		this.#mouseButtonsDown = new System.Array(MOUSE_BUTTON_COUNT).fill(false);
 		this.#mouseButtonsJustPressed = new System.Array(MOUSE_BUTTON_COUNT).fill(false);
@@ -393,6 +397,8 @@ export class InputManager extends Object {
 		this.#isTouchDown = false;
 		this.#wheelDeltaX = 0;
 		this.#wheelDeltaY = 0;
+		this.#mouseDeltaX = 0;
+		this.#mouseDeltaY = 0;
 		this.#mouseButtonsDown.fill(false);
 		this.#mouseButtonsJustPressed.fill(false);
 		this.#mouseButtonsJustReleased.fill(false);
@@ -451,6 +457,76 @@ export class InputManager extends Object {
 	clearWheelDelta() {
 		this.#wheelDeltaX = 0;
 		this.#wheelDeltaY = 0;
+	}
+
+	//==============================================================================
+	// 마우스 상대 이동량 누적.
+	// - 엔진이 마우스 이동 사건마다 MouseEvent.movementX/Y 를 더해 한 프레임 동안 들고 있다가, 프레임 끝에
+	//   clearMouseDelta() 로 비운다. 포인터가 잠기지 않았을 때도 쌓인다.
+	// - 포인터가 잠기면(Engine.setPointerLocked) 커서는 멈추고 이 값만 들어온다. 1 인칭 둘러보기에 쓴다.
+	//==============================================================================
+	/**
+	 * @param { number } deltaX 더할 가로 이동량. (CSS 픽셀, MouseEvent.movementX, 오른쪽으로 움직이면 양수)
+	 * @param { number } deltaY 더할 세로 이동량. (CSS 픽셀, MouseEvent.movementY, 아래로 움직이면 양수)
+	 * @example <caption>잠근 포인터의 이동량으로 둘러보기</caption>
+	 * import { Engine, EngineConfiguration, Scene } from "./build/vanilla.js";
+	 *
+	 * const engine = new Engine(new EngineConfiguration());
+	 * engine.run(new Scene());
+	 * engine.setPointerLocked(true);
+	 * const inputManager = engine.getInputManager();
+	 * inputManager.addMouseDelta(3, -2);
+	 * inputManager.addMouseDelta(1, 0);
+	 * let yaw = 0;
+	 * let pitch = 0;
+	 * if (inputManager.hasMouseDelta()) {
+	 * 	yaw += inputManager.getMouseDeltaX() * 0.002;
+	 * 	pitch -= inputManager.getMouseDeltaY() * 0.002;
+	 * }
+	 * console.log(inputManager.getMouseDeltaX(), inputManager.getMouseDeltaY(), yaw, pitch); // 4 -2 0.008 0.004
+	 * inputManager.clearMouseDelta();
+	 */
+	addMouseDelta(deltaX, deltaY) {
+		this.#mouseDeltaX += deltaX;
+		this.#mouseDeltaY += deltaY;
+	}
+
+	//==============================================================================
+	// 이번 프레임에 쌓인 마우스 가로 이동량 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 가로 이동량. (CSS 픽셀, MouseEvent.movementX 의 합, 오른쪽으로 움직이면 양수)
+	 */
+	getMouseDeltaX() {
+		return this.#mouseDeltaX;
+	}
+
+	//==============================================================================
+	// 이번 프레임에 쌓인 마우스 세로 이동량 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 세로 이동량. (CSS 픽셀, MouseEvent.movementY 의 합, 아래로 움직이면 양수)
+	 */
+	getMouseDeltaY() {
+		return this.#mouseDeltaY;
+	}
+
+	//==============================================================================
+	// 이번 프레임에 쌓인 마우스 이동량이 있는지.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 가로나 세로가 0 이 아니면 참.
+	 */
+	hasMouseDelta() {
+		return this.#mouseDeltaX !== 0 || this.#mouseDeltaY !== 0;
+	}
+
+	//==============================================================================
+	// 쌓인 마우스 이동량 비우기. (엔진이 프레임 끝과 포커스를 잃을 때 부른다)
+	//==============================================================================
+	clearMouseDelta() {
+		this.#mouseDeltaX = 0;
+		this.#mouseDeltaY = 0;
 	}
 
 	//==============================================================================

@@ -4,6 +4,7 @@
 const System = globalThis;
 import * as Wait from "../base/wait.js";
 import { Asset, AssetType } from "../core/asset.js";
+import { isResponseSuccess } from "./responsecheck.js";
 
 
 
@@ -77,7 +78,7 @@ export class TextAsset extends Asset
 			await super.load(assetPath);
 			const response = await System.fetch(assetPath, this.isNoCache() ? { cache: "no-cache" } : undefined);
 			// 실패 응답(404 등)은 받지 못한 것으로 친다.
-			if (!response.ok) {
+			if (!isResponseSuccess(response, assetPath)) {
 				throw new System.Error(`HTTP ${response.status}`);
 			}
 			this.text = await response.text();
