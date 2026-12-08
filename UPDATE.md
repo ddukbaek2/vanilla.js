@@ -6,7 +6,7 @@
 
 - 창 모드: setWindowMode(WindowMode windowed, fullscreen)와 getWindowMode. 데스크톱은 테두리 없는 전체 화면으로, 웹은 Fullscreen API 로 바뀐다(웹은 사용자 입력 처리 안에서 불러야 한다). 페이지 이벤트 fullscreenEntered 와 fullscreenExited 를 낸다.
 - 창 크기와 모니터 크기: setWindowSize 는 데스크톱 창 안쪽 크기를 물리 화소로 바꾸고 바꿨으면 true 를 돌려준다(전체 화면, 0 크기, 창 없음, 웹에서는 false). readMonitorSize 는 지금 모니터의 물리 크기({width, height} 또는 null)를 돌려준다.
-- 엔진 설정 minCanvasAspectRatio(기본 0): 캔버스가 이 가로 세로 비율보다 세로로 길어지면 좌우에 여백(필러박스)을 둔다. 0 이면 쓰지 않는다.
+- 엔진 설정 minCanvasAspectRatio(기본 0): 캔버스가 이 가로 세로 비율보다 세로로 길어지면 캔버스 세로를 그 비율까지 줄인다(위아래 여백). 0 이면 쓰지 않는다.
 - 툰 절차 도형 일곱(둥근 상자, 원기둥, 회전체, 캡슐, 토러스, 팔면체, 깎은 덩어리)에 UV 를 더했다. 정점 꼴은 그대로다. 부분마다 텍스처를 다는 예제를 add_part 문서에 넣었다.
 
 # 0.4.1 (2026-12-08)
