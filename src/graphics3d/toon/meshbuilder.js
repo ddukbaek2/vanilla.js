@@ -34,7 +34,7 @@ import { Matrix4 } from "../../base/matrix4.js";
 //   - 꼭짓점 하나는 자리 3, 노멀 3, 색 3(sRGB), 재질 2(빛남의 세기, 빛을 받지 않음), 무늬 4(무늬 번호, 무늬 색) 이다. 무늬 번호와 색의 뜻은 그리는 셰이더가 정한다. (0 이면 무늬 없음)
 //   - 텍스처 좌표(UV)는 꼭짓점 배열 밖의 uvData 에 꼭짓점마다 2 씩 따로 담는다. UV 를 준 꼭짓점이 하나라도 있으면 나머지는 0 으로 채운다. (도형의 uvs, addTriangles 의 uvs)
 //   - 2 번 UV 도 같은 꼴로 uv1Data 에 담는다. (도형의 uvs1, addTriangles 의 uvs1, GLB 의 TEXCOORD_1, 천사 고리처럼 두 번째 펼침을 읽는 것)
-//     (0, 0) 이 그림의 왼쪽 위다. (glTF 와 같음) 상자는 면마다 0 ~ 1, 구는 경도와 위도로 0 ~ 1 이다.
+//     (0, 0) 이 그림의 왼쪽 위다. (glTF 와 같음) 기본 도형은 모두 uvs 를 짓는다. 도형마다의 펼침은 아래 '기본 도형' 머리말과 각 함수 설명에 있다.
 //   - 재질 범위(materialRanges)는 몸의 꼭짓점 번호 가운데 한 재질이 든 자리다. GLB 읽기가 프리미티브마다 담는다. (재질 이름, extras, 텍스처, ToonRenderer.drawMesh 의 indexStart, indexCount)
 //   - 바깥선은 부품을 조금 키운 사본이다. 뒷면만 그리므로 따로 담는다. (inverted hull)
 //   - 삼각형의 감기는 꼭짓점 노멀을 보고 바깥이 앞면이 되게 맞춘다. (뒷면 가리기와 바깥선이 감기에 기댐)
@@ -107,7 +107,12 @@ export function createPartMatrix(parentMatrix, position, rotation, scale) {
 
 
 //==============================================================================
-// 기본 도형. ({ positions, normals, indices }, 가운데가 원점, 상자와 구는 텍스처 좌표 uvs 도)
+// 기본 도형. ({ positions, normals, indices, uvs }, 가운데가 원점)
+//   - uvs 는 점마다 텍스처 좌표 둘이다. (기본 도형은 모두 짓는다, 직접 지은 도형은 없어도 된다)
+//     v 는 위가 0 이다. (그림의 첫 줄이 v 0, GLB 의 TEXCOORD_0 과 같은 방향, 엔진은 그림을 뒤집지 않고 올린다)
+//   - 정석: 업계 기본 도형(three.js 의 원기둥, 돌려 깎기, 캡슐, 고리, 다면체)의 펼침 자리를 따르고 v 만 1 - v 로 뒤집었다. (같은 그림이 같은 쪽으로 붙는다)
+//   - Y 축을 도는 도형(원기둥, 구, 돌려 깎기, 캡슐)의 u 는 +Z 에서 0 이고 +X 쪽으로 늘어 한 바퀴에 1 이다. 이음매(u 0 과 1)에는 원래부터 점이 겹쳐 있다.
+//   - 다면체(팔면체, 각진 돌덩이)는 면마다 점이 따로라 구와 같은 경도와 위도로 펼친다. 도형마다의 약속은 각 함수 설명에 있다.
 //==============================================================================
 
 //==============================================================================
@@ -159,7 +164,9 @@ export function createBoxGeometry(width, height, depth) {
  * @param { number } depth - Z 축 길이.
  * @param { number } segments 둥근 곳의 마디 수.
  * @param { number } radius - 모서리 반지름. (반 길이보다 크면 그 축은 다 둥글다)
- * @returns { object } { positions, normals, indices } 도형.
+ * @returns { object } { positions, normals, indices, uvs } 도형. (면마다 UV 0 ~ 1, createBoxGeometry 와 같은 펼침)
+ *   면이 보는 축 다음 축(X 면은 Y, Y 면은 Z, Z 면은 X)이 u 로 - 쪽이 0, 그다음 축(X 면은 Z, Y 면은 X, Z 면은 Y)이 v 로 + 쪽이 0 이다.
+ *   둥근 곳은 둥글리기 전 격자의 자리로 잰다. (반지름이 0 이면 상자와 같은 값, 반 길이가 0 인 축은 0.5)
  * @example <caption>모서리가 둥근 상자</caption>
  * import { MeshBuilder, createRoundedBoxGeometry, Matrix4 } from "./vanilla.js";
  * const builder = new MeshBuilder();
@@ -168,7 +175,7 @@ export function createBoxGeometry(width, height, depth) {
  * const arrays = builder.readArrays();
  */
 export function createRoundedBoxGeometry(width, height, depth, segments, radius) {
-	const geometry = { positions: [], normals: [], indices: [] };
+	const geometry = { positions: [], normals: [], indices: [], uvs: [] };
 	const halfSizes = [width * 0.5, height * 0.5, depth * 0.5];
 	const innerSizes = halfSizes.map((halfSize) => {
 		return System.Math.max(0, halfSize - radius);
@@ -211,6 +218,7 @@ export function createRoundedBoxGeometry(width, height, depth, segments, radius)
 					}
 					geometry.positions.push(inner[0] + normal[0] * radius, inner[1] + normal[1] * radius, inner[2] + normal[2] * radius);
 					geometry.normals.push(normal[0], normal[1], normal[2]);
+					geometry.uvs.push(readBoxFaceCoordinate(firstValue, halfSizes[firstAxis]), 1 - readBoxFaceCoordinate(secondValue, halfSizes[secondAxis]));
 				}
 			}
 			const rowLength = firstSamples.length;
@@ -233,7 +241,9 @@ export function createRoundedBoxGeometry(width, height, depth, segments, radius)
  * @param { number } radiusBottom - 아래 반지름.
  * @param { number } height - 높이. (가운데가 원점)
  * @param { number } radialSegments - 둘레 마디 수.
- * @returns { object } { positions, normals, indices } 도형.
+ * @returns { object } { positions, normals, indices, uvs } 도형.
+ *   옆면: u 는 둘레 각(+Z 가 0, +X 쪽으로 늘어 한 바퀴에 1, 이음매에 점이 겹침), v 는 위 테두리가 0, 아래 테두리가 1 이다.
+ *   뚜껑: 원판을 위에서 내려다본 꼴로 펼친다. 가운데가 (0.5, 0.5) 이고 테두리 점은 u = 0.5 + 0.5 cos(각), v = 0.5 - 0.5 sin(각) x 부호(위 1, 아래 -1) 이다.
  * @example <caption>나무 기둥과 원뿔 잎</caption>
  * import { MeshBuilder, createCylinderGeometry, Matrix4 } from "./vanilla.js";
  * const builder = new MeshBuilder();
@@ -242,7 +252,7 @@ export function createRoundedBoxGeometry(width, height, depth, segments, radius)
  * const arrays = builder.readArrays();
  */
 export function createCylinderGeometry(radiusTop, radiusBottom, height, radialSegments) {
-	const geometry = { positions: [], normals: [], indices: [] };
+	const geometry = { positions: [], normals: [], indices: [], uvs: [] };
 	const halfHeight = height * 0.5;
 	const slope = (radiusBottom - radiusTop) / height;
 	// 옆면.
@@ -252,10 +262,13 @@ export function createCylinderGeometry(radiusTop, radiusBottom, height, radialSe
 		const sine = System.Math.sin(angle);
 		const cosine = System.Math.cos(angle);
 		const normalLength = System.Math.sqrt(1 + slope * slope);
+		const u = segmentIndex / radialSegments;
 		geometry.positions.push(radiusTop * sine, halfHeight, radiusTop * cosine);
 		geometry.normals.push(sine / normalLength, slope / normalLength, cosine / normalLength);
+		geometry.uvs.push(u, 0);
 		geometry.positions.push(radiusBottom * sine, -halfHeight, radiusBottom * cosine);
 		geometry.normals.push(sine / normalLength, slope / normalLength, cosine / normalLength);
+		geometry.uvs.push(u, 1);
 	}
 	for (let segmentIndex = 0; segmentIndex < radialSegments; ++segmentIndex) {
 		const top = sideStart + segmentIndex * 2;
@@ -269,10 +282,14 @@ export function createCylinderGeometry(radiusTop, radiusBottom, height, radialSe
 		const centerIndex = geometry.positions.length / 3;
 		geometry.positions.push(0, halfHeight * sign, 0);
 		geometry.normals.push(0, sign, 0);
+		geometry.uvs.push(0.5, 0.5);
 		for (let segmentIndex = 0; segmentIndex <= radialSegments; ++segmentIndex) {
 			const angle = segmentIndex / radialSegments * System.Math.PI * 2;
-			geometry.positions.push(radius * System.Math.sin(angle), halfHeight * sign, radius * System.Math.cos(angle));
+			const sine = System.Math.sin(angle);
+			const cosine = System.Math.cos(angle);
+			geometry.positions.push(radius * sine, halfHeight * sign, radius * cosine);
 			geometry.normals.push(0, sign, 0);
+			geometry.uvs.push(0.5 + cosine * 0.5, 0.5 - sine * 0.5 * sign);
 		}
 		for (let segmentIndex = 0; segmentIndex < radialSegments; ++segmentIndex) {
 			geometry.indices.push(centerIndex, centerIndex + 1 + segmentIndex, centerIndex + 2 + segmentIndex);
@@ -327,7 +344,8 @@ export function createSphereGeometry(radius, widthSegments, heightSegments, thet
 /**
  * @param { Array<Array<number>> } points 아래에서 위로.
  * @param { number } segments - 둘레 마디 수.
- * @returns { object } { positions, normals, indices } 도형.
+ * @returns { object } { positions, normals, indices, uvs } 도형.
+ *   u 는 둘레 각(+Z 가 0, +X 쪽으로 늘어 한 바퀴에 1, 이음매에 점이 겹침), v 는 옆모습 점의 차례로 마지막 점(위)이 0, 첫 점(아래)이 1 이다. (점 사이 길이와 상관없이 고르게)
  * @example <caption>옆모습을 돌려 꽃병 짓기</caption>
  * import { MeshBuilder, createLatheGeometry, Matrix4 } from "./vanilla.js";
  * const builder = new MeshBuilder();
@@ -336,7 +354,24 @@ export function createSphereGeometry(radius, widthSegments, heightSegments, thet
  * const arrays = builder.readArrays();
  */
 export function createLatheGeometry(points, segments) {
-	const geometry = { positions: [], normals: [], indices: [] };
+	const lastIndex = System.Math.max(1, points.length - 1);
+	const profileValues = points.map((point, pointIndex) => {
+		return 1 - pointIndex / lastIndex;
+	});
+	return buildLatheGeometry(points, segments, profileValues);
+}
+
+//==============================================================================
+// 돌려 깎기를 옆모습 점마다의 v 와 함께 짓기. (createLatheGeometry, createCapsuleGeometry 가 같이 씀)
+//==============================================================================
+/**
+ * @param { Array<Array<number>> } points 옆모습의 점 [x, y] 들. (아래에서 위로)
+ * @param { number } segments - 둘레 마디 수.
+ * @param { Array<number> } profileValues 옆모습 점마다의 v. (points 와 같은 길이)
+ * @returns { object } { positions, normals, indices, uvs } 도형.
+ */
+function buildLatheGeometry(points, segments, profileValues) {
+	const geometry = { positions: [], normals: [], indices: [], uvs: [] };
 	const profileNormals = points.map((point, pointIndex) => {
 		const previous = points[System.Math.max(0, pointIndex - 1)];
 		const next = points[System.Math.min(points.length - 1, pointIndex + 1)];
@@ -357,6 +392,7 @@ export function createLatheGeometry(points, segments) {
 			const profileNormal = profileNormals[pointIndex];
 			geometry.positions.push(point[0] * sine, point[1], point[0] * cosine);
 			geometry.normals.push(profileNormal[0] * sine, profileNormal[1], profileNormal[0] * cosine);
+			geometry.uvs.push(segmentIndex / segments, profileValues[pointIndex]);
 		}
 	}
 	const rowLength = points.length;
@@ -377,7 +413,9 @@ export function createLatheGeometry(points, segments) {
  * @param { number } length - 가운데 원기둥의 길이. (반구는 빼고)
  * @param { number } capSegments - 반구 하나의 위도 마디 수.
  * @param { number } radialSegments - 둘레 마디 수.
- * @returns { object } { positions, normals, indices } 도형.
+ * @returns { object } { positions, normals, indices, uvs } 도형.
+ *   u 는 둘레 각(+Z 가 0, +X 쪽으로 늘어 한 바퀴에 1, 이음매에 점이 겹침), v 는 옆모습을 따라 잰 길이의 몫으로 위 끝이 0, 아래 끝이 1 이다.
+ *   (반구와 가운데 원기둥의 텍스처 밀도가 같다, 길이가 모두 0 이면 v 0)
  * @example <caption>눕힌 캡슐</caption>
  * import { MeshBuilder, createCapsuleGeometry, Matrix4 } from "./vanilla.js";
  * const builder = new MeshBuilder();
@@ -396,7 +434,18 @@ export function createCapsuleGeometry(radius, length, capSegments, radialSegment
 		const angle = segmentIndex / capSegments * System.Math.PI * 0.5;
 		points.push([System.Math.cos(angle) * radius, halfLength + System.Math.sin(angle) * radius]);
 	}
-	return createLatheGeometry(points, radialSegments);
+	// 옆모습을 따라 잰 길이. (아래 끝에서부터)
+	const profileLengths = [0];
+	for (let pointIndex = 1; pointIndex < points.length; ++pointIndex) {
+		const deltaX = points[pointIndex][0] - points[pointIndex - 1][0];
+		const deltaY = points[pointIndex][1] - points[pointIndex - 1][1];
+		profileLengths.push(profileLengths[pointIndex - 1] + System.Math.sqrt(deltaX * deltaX + deltaY * deltaY));
+	}
+	const totalLength = profileLengths[profileLengths.length - 1];
+	const profileValues = profileLengths.map((profileLength) => {
+		return totalLength > 0 ? 1 - profileLength / totalLength : 0;
+	});
+	return buildLatheGeometry(points, radialSegments, profileValues);
 }
 
 //==============================================================================
@@ -408,7 +457,9 @@ export function createCapsuleGeometry(radius, length, capSegments, radialSegment
  * @param { number } radialSegments 관을 도는 마디.
  * @param { number } tubularSegments 고리를 도는 마디.
  * @param { number } [arc] - 고리를 도는 각. (라디안, 기본 2π)
- * @returns { object } { positions, normals, indices } 도형.
+ * @returns { object } { positions, normals, indices, uvs } 도형.
+ *   u 는 고리를 도는 몫으로 +X 가 0 이고 +Y 쪽으로 늘어 arc 끝에서 1 이다. (arc 가 2π 보다 작아도 0 ~ 1 을 다 쓴다)
+ *   v 는 관을 도는 몫으로 관의 바깥 둘레가 1 이고 +Z 쪽으로 돌며 줄어 한 바퀴에 0 이다. 두 이음매 모두 점이 겹쳐 있다.
  * @example <caption>바닥에 눕힌 반쪽 고리</caption>
  * import { MeshBuilder, createTorusGeometry, Matrix4 } from "./vanilla.js";
  * const builder = new MeshBuilder();
@@ -417,7 +468,7 @@ export function createCapsuleGeometry(radius, length, capSegments, radialSegment
  * const arrays = builder.readArrays();
  */
 export function createTorusGeometry(radius, tube, radialSegments, tubularSegments, arc = System.Math.PI * 2) {
-	const geometry = { positions: [], normals: [], indices: [] };
+	const geometry = { positions: [], normals: [], indices: [], uvs: [] };
 	for (let radialIndex = 0; radialIndex <= radialSegments; ++radialIndex) {
 		const tubeAngle = radialIndex / radialSegments * System.Math.PI * 2;
 		for (let tubularIndex = 0; tubularIndex <= tubularSegments; ++tubularIndex) {
@@ -429,6 +480,7 @@ export function createTorusGeometry(radius, tube, radialSegments, tubularSegment
 			const normalZ = System.Math.sin(tubeAngle);
 			geometry.positions.push(centerX + normalX * tube, centerY + normalY * tube, normalZ * tube);
 			geometry.normals.push(normalX, normalY, normalZ);
+			geometry.uvs.push(tubularIndex / tubularSegments, 1 - radialIndex / radialSegments);
 		}
 	}
 	const rowLength = tubularSegments + 1;
@@ -446,7 +498,10 @@ export function createTorusGeometry(radius, tube, radialSegments, tubularSegment
 //==============================================================================
 /**
  * @param { number } radius - 가운데에서 꼭짓점까지.
- * @returns { object } { positions, normals, indices } 도형.
+ * @returns { object } { positions, normals, indices, uvs } 도형.
+ *   꼭짓점 방향을 구처럼 펼친다. (readFaceSphereUvs, 같은 그림을 createSphereGeometry 와 같은 자리에 붙임)
+ *   u 는 경도로 +Z 가 0 이고 +X 쪽으로 늘어 한 바퀴에 1, v 는 위 꼭짓점이 0, 아래 꼭짓점이 1 이다.
+ *   위아래 꼭짓점은 경도가 없어 면 가운데의 경도를 쓴다. 면 경계가 이음매(+Z 쪽 반 평면)에 놓여 면은 이음매를 걸치지 않고, u 는 모두 0 ~ 1 이다.
  * @example <caption>빛나는 결정</caption>
  * import { MeshBuilder, createOctahedronGeometry, createCylinderGeometry, Matrix4 } from "./vanilla.js";
  * const builder = new MeshBuilder();
@@ -455,7 +510,7 @@ export function createTorusGeometry(radius, tube, radialSegments, tubularSegment
  * const arrays = builder.readArrays();
  */
 export function createOctahedronGeometry(radius) {
-	const geometry = { positions: [], normals: [], indices: [] };
+	const geometry = { positions: [], normals: [], indices: [], uvs: [] };
 	for (const signX of [-1, 1]) {
 		for (const signY of [-1, 1]) {
 			for (const signZ of [-1, 1]) {
@@ -465,6 +520,9 @@ export function createOctahedronGeometry(radius) {
 				for (const corner of corners) {
 					geometry.positions.push(corner[0], corner[1], corner[2]);
 					geometry.normals.push(signX / normalLength, signY / normalLength, signZ / normalLength);
+				}
+				for (const uv of readFaceSphereUvs(corners)) {
+					geometry.uvs.push(uv[0], uv[1]);
 				}
 				geometry.indices.push(startIndex, startIndex + 1, startIndex + 2);
 			}
@@ -480,7 +538,11 @@ export function createOctahedronGeometry(radius) {
  * @param { number } radius - 기준 반지름.
  * @param { Array<number> } vertexScales 꼭짓점 열둘의 반지름 배. (모자라면 처음부터 되풀이)
  * @param { Array<number> } axisScale [x, y, z] 배.
- * @returns { object } { positions, normals, indices }
+ * @returns { object } { positions, normals, indices, uvs }
+ *   늘이고 줄이기 전 이십면체의 꼭짓점 방향을 구처럼 펼친다. (readFaceSphereUvs, createOctahedronGeometry 와 같은 약속, vertexScales, axisScale 이 바뀌어도 UV 는 같다)
+ *   u 는 경도로 +Z 가 0 이고 +X 쪽으로 늘어 한 바퀴에 1, v 는 위가 0, 아래가 1 이다.
+ *   이음매(+Z 쪽 반 평면)를 걸치는 면은 0.5 보다 작은 u 에 1 을 더해 그림을 거꾸로 가로지르지 않게 한다. 극을 모서리에 둔 위아래 두 면은 u 가 1 을 넘어 1.25 까지 간다.
+ *   (텍스처 반복이 기본이라 이어진다, 점을 나누지 않아 면 수와 바깥선이 그대로)
  * @example <caption>납작하고 울퉁불퉁한 돌</caption>
  * import { MeshBuilder, createFacetedChunkGeometry, Matrix4 } from "./vanilla.js";
  * const builder = new MeshBuilder();
@@ -489,7 +551,7 @@ export function createOctahedronGeometry(radius) {
  * const arrays = builder.readArrays();
  */
 export function createFacetedChunkGeometry(radius, vertexScales, axisScale) {
-	const geometry = { positions: [], normals: [], indices: [] };
+	const geometry = { positions: [], normals: [], indices: [], uvs: [] };
 	const golden = (1 + System.Math.sqrt(5)) / 2;
 	const baseCorners = [[-1, golden, 0], [1, golden, 0], [-1, -golden, 0], [1, -golden, 0], [0, -1, golden], [0, 1, golden], [0, -1, -golden], [0, 1, -golden], [golden, 0, -1], [golden, 0, 1], [-golden, 0, -1], [-golden, 0, 1]];
 	const faces = [[0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11], [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8], [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9], [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1]];
@@ -504,6 +566,7 @@ export function createFacetedChunkGeometry(radius, vertexScales, axisScale) {
 		const first = corners[face[0]];
 		let second = corners[face[1]];
 		let third = corners[face[2]];
+		const faceCorners = [baseCorners[face[0]], baseCorners[face[1]], baseCorners[face[2]]];
 		const edgeA = [second[0] - first[0], second[1] - first[1], second[2] - first[2]];
 		const edgeB = [third[0] - first[0], third[1] - first[1], third[2] - first[2]];
 		let normal = [edgeA[1] * edgeB[2] - edgeA[2] * edgeB[1], edgeA[2] * edgeB[0] - edgeA[0] * edgeB[2], edgeA[0] * edgeB[1] - edgeA[1] * edgeB[0]];
@@ -513,6 +576,7 @@ export function createFacetedChunkGeometry(radius, vertexScales, axisScale) {
 			const swapped = second;
 			second = third;
 			third = swapped;
+			faceCorners.push(faceCorners.splice(1, 1)[0]);
 			normal = [-normal[0], -normal[1], -normal[2]];
 		}
 		const normalLength = System.Math.max(0.000001, System.Math.sqrt(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]));
@@ -521,9 +585,77 @@ export function createFacetedChunkGeometry(radius, vertexScales, axisScale) {
 			geometry.positions.push(corner[0], corner[1], corner[2]);
 			geometry.normals.push(normal[0] / normalLength, normal[1] / normalLength, normal[2] / normalLength);
 		}
+		for (const uv of readFaceSphereUvs(faceCorners)) {
+			geometry.uvs.push(uv[0], uv[1]);
+		}
 		geometry.indices.push(startIndex, startIndex + 1, startIndex + 2);
 	}
 	return geometry;
+}
+
+//==============================================================================
+// 상자 면 위 한 축의 자리를 0 ~ 1 로. (- 쪽 끝이 0, + 쪽 끝이 1, 반 길이가 0 이면 0.5)
+//==============================================================================
+/**
+ * @param { number } value - 그 축의 자리.
+ * @param { number } halfSize - 그 축의 반 길이.
+ * @returns { number } 0 ~ 1.
+ */
+function readBoxFaceCoordinate(value, halfSize) {
+	if (halfSize > 0) {
+		return (value + halfSize) / (halfSize * 2);
+	}
+	else {
+		return 0.5;
+	}
+}
+
+//==============================================================================
+// 방향의 경도 몫. (Y 축을 도는 각, +Z 가 0 이고 +X 쪽으로 늘어 0 ~ 1, createSphereGeometry 의 u 와 같은 자리)
+//==============================================================================
+/**
+ * @param { Array<number> } direction - [x, y, z]
+ * @returns { number } 0 ~ 1.
+ */
+function readLongitude(direction) {
+	const longitude = System.Math.atan2(direction[0], direction[2]) / (System.Math.PI * 2);
+	if (longitude < 0) {
+		return longitude + 1;
+	}
+	else {
+		return longitude;
+	}
+}
+
+//==============================================================================
+// 다면체 면 하나의 텍스처 좌표. (세 꼭짓점 방향을 구처럼 경도와 위도로 펼침, 면마다 점이 따로인 도형용)
+//   - u 는 readLongitude, v 는 위에서 잰 각의 몫이다. (위 0, 아래 1, createSphereGeometry 와 같음)
+//   - 극(Y 축 위)에 놓인 꼭짓점은 경도가 없으니 면 무게 중심의 경도를 쓴다.
+//   - 면의 u 폭이 0.5 를 넘으면 이음매를 걸친 것이다. 0.5 보다 작은 u 에 1 을 더해 면이 그림을 거꾸로 가로지르지 않게 한다. (그 면의 u 는 1 을 넘는다)
+//==============================================================================
+/**
+ * @param { Array<Array<number>> } corners - 면의 세 꼭짓점 [x, y, z]. (가운데가 원점, 길이는 상관없음)
+ * @returns { Array<Array<number>> } 꼭짓점마다 [u, v].
+ */
+function readFaceSphereUvs(corners) {
+	const centroid = [corners[0][0] + corners[1][0] + corners[2][0], corners[0][1] + corners[1][1] + corners[2][1], corners[0][2] + corners[1][2] + corners[2][2]];
+	const centroidLongitude = readLongitude(centroid);
+	const uvs = corners.map((corner) => {
+		const horizontalLength = System.Math.sqrt(corner[0] * corner[0] + corner[2] * corner[2]);
+		const length = System.Math.sqrt(horizontalLength * horizontalLength + corner[1] * corner[1]);
+		const u = horizontalLength <= length * 1e-9 ? centroidLongitude : readLongitude(corner);
+		return [u, System.Math.atan2(horizontalLength, corner[1]) / System.Math.PI];
+	});
+	const minimum = System.Math.min(uvs[0][0], uvs[1][0], uvs[2][0]);
+	const maximum = System.Math.max(uvs[0][0], uvs[1][0], uvs[2][0]);
+	if (maximum - minimum > 0.5) {
+		for (const uv of uvs) {
+			if (uv[0] < 0.5) {
+				uv[0] += 1;
+			}
+		}
+	}
+	return uvs;
 }
 
 //==============================================================================
@@ -1018,6 +1150,23 @@ export class MeshBuilder {
 	 * builder.addPart(createSphereGeometry(0.5, 24, 16), Matrix4.createTranslation(0, 0.5, 0), "#f0e0d0", { outlineWidth: 0.03 });
 	 * builder.addPart(createSphereGeometry(0.06, 10, 8), Matrix4.createTranslation(0.15, 0.6, 0.45), "#40ffff", { glow: 2, isUnlit: true, hasOutline: false });
 	 * builder.addPart(createCylinderGeometry(0.5, 0.5, 0.01, 24), Matrix4.createTranslation(0, 0.005, 0), "#202020", { hasOutline: false });
+	 * @example <caption>기둥과 고리 부위에 다른 바탕 텍스처 주기 (addPart 앞뒤로 getIndexCount 를 읽어 그 부위의 몸 번호 자리만 따로 그림, 이름을 붙여 두려면 addMaterialRange)</caption>
+	 * import { ToonRenderer, MeshBuilder, createCylinderGeometry, createTorusGeometry, Matrix4, Vector3 } from "./vanilla.js";
+	 * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+	 * const builder = new MeshBuilder();
+	 * const pillarStart = builder.getIndexCount();
+	 * builder.addPart(createCylinderGeometry(0.3, 0.3, 1.2, 24), Matrix4.createTranslation(0, 0.6, 0), "#ffffff");
+	 * const pillarCount = builder.getIndexCount() - pillarStart;
+	 * const ringStart = builder.getIndexCount();
+	 * builder.addPart(createTorusGeometry(0.45, 0.06, 12, 32), Matrix4.createTranslation(0, 1, 0), "#ffffff");
+	 * const ringCount = builder.getIndexCount() - ringStart;
+	 * const mesh = renderer.createMesh(builder.readArrays());
+	 * const stoneTexture = renderer.createTexture({ width: 2, height: 2, data: new Uint8Array([200, 190, 170, 255, 120, 110, 100, 255, 120, 110, 100, 255, 200, 190, 170, 255]) }, { isMipmapped: false, isFiltered: false });
+	 * const goldTexture = renderer.createTexture({ width: 2, height: 1, data: new Uint8Array([255, 220, 120, 255, 200, 150, 40, 255]) }, { isMipmapped: false });
+	 * renderer.beginFrameWithMatrices(Matrix4.createLookAt(Vector3.create(0, 1.2, 3), Vector3.create(0, 0.7, 0), Vector3.create(0, 1, 0)), Matrix4.createPerspective(0.8, 1, 0.1, 20));
+	 * renderer.drawMesh(mesh, Matrix4.createIdentity(), { indexStart: pillarStart, indexCount: pillarCount, baseColorTexture: stoneTexture, uvTransform: [0, 0, 4, 2] });
+	 * renderer.drawMesh(mesh, Matrix4.createIdentity(), { indexStart: ringStart, indexCount: ringCount, baseColorTexture: goldTexture });
+	 * renderer.endFrame();
 	 * @example <caption>각진 머리 덩어리의 그늘을 구면 노멀로 매끈하게</caption>
 	 * import { ToonRenderer, MeshBuilder, createFacetedChunkGeometry, createPartMatrix, Matrix4, Vector3 } from "./vanilla.js";
 	 * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
