@@ -311,7 +311,7 @@ export class Engine extends Object {
 		this.#frameLimitFramePerSecond = 0;
 
 		this.#statisticsTextRect = Rect.zero();
-		this.#version = Version.create(0, 4, 1);
+		this.#version = Version.create(0, 4, 2);
 		this.#frameCaptureRequests = new System.Map();
 		this.#isCaptureTimeStepFixed = false;
 		this.#engineFrameCallbacks = [];

@@ -14300,7 +14300,8 @@ var CAPTURE_RANDOM_SEED = 20260101;
 var CAPTURE_LOCAL_TIME_EPOCH_MILLISECONDS = 17672688e5;
 var GPU_THROUGHPUT_WARMUP_FRAME_COUNT = 10;
 var GPU_THROUGHPUT_CHUNK_FRAME_COUNT = 30;
-var PageEvent = System36.Object.freeze({ hidden: "hidden", visible: "visible", blurred: "blurred", focused: "focused", pointerDown: "pointerDown", pointerLocked: "pointerLocked", pointerUnlocked: "pointerUnlocked" });
+var PageEvent = System36.Object.freeze({ hidden: "hidden", visible: "visible", blurred: "blurred", focused: "focused", pointerDown: "pointerDown", pointerLocked: "pointerLocked", pointerUnlocked: "pointerUnlocked", fullscreenEntered: "fullscreenEntered", fullscreenExited: "fullscreenExited" });
+var WindowMode = System36.Object.freeze({ windowed: "windowed", fullscreen: "fullscreen" });
 var GraphicContextEvent = System36.Object.freeze({ lost: "lost", restored: "restored" });
 var GraphicErrorKind = System36.Object.freeze({ shaderBuildFailed: "shaderBuildFailed" });
 var EngineConfiguration = class extends Object2 {
@@ -14321,6 +14322,7 @@ var EngineConfiguration = class extends Object2 {
   rebakeTextOnFontLoad;
   useDevTools;
   maxCanvasAspectRatio;
+  minCanvasAspectRatio;
   resumeAudioOnTouchEnd;
   colorSpace;
   trackGpuMemory;
@@ -14341,6 +14343,7 @@ var EngineConfiguration = class extends Object2 {
     this.rebakeTextOnFontLoad = false;
     this.useDevTools = true;
     this.maxCanvasAspectRatio = 0;
+    this.minCanvasAspectRatio = 0;
     this.resumeAudioOnTouchEnd = false;
     this.colorSpace = ColorSpace.gamma;
   }
@@ -14375,6 +14378,7 @@ var Engine = class extends Object2 {
   #isPageHidden;
   #isPointerLocked;
   #isPointerLockRequested;
+  #isFullscreen;
   #graphicErrorListeners;
   #graphicContextEventListeners;
   #pageEventListeners;
@@ -14409,7 +14413,7 @@ var Engine = class extends Object2 {
     this.#frameLimitFrameCount = 0;
     this.#frameLimitFramePerSecond = 0;
     this.#statisticsTextRect = Rect.zero();
-    this.#version = Version.create(0, 4, 1);
+    this.#version = Version.create(0, 4, 2);
     this.#frameCaptureRequests = new System36.Map();
     this.#isCaptureTimeStepFixed = false;
     this.#engineFrameCallbacks = [];
@@ -14417,6 +14421,7 @@ var Engine = class extends Object2 {
     this.#isPageHidden = System36.document.visibilityState === "hidden";
     this.#isPointerLocked = false;
     this.#isPointerLockRequested = false;
+    this.#isFullscreen = false;
     this.#pageEventListeners = [];
     this.#graphicContextEventListeners = [];
     this.#graphicErrorListeners = [];
@@ -14501,9 +14506,13 @@ var Engine = class extends Object2 {
       this.#appliedClientNativeSize = clientNativeSize;
       const canvas = viewManager.getCanvas();
       const maxCanvasAspectRatio = engineConfiguration.maxCanvasAspectRatio;
-      if (maxCanvasAspectRatio > 0) {
-        const canvasWidth = System36.Math.floor(System36.Math.min(clientNativeSize.x, clientNativeSize.y * maxCanvasAspectRatio));
-        const canvasHeight = System36.Math.floor(System36.Math.min(clientNativeSize.y, clientNativeSize.x * maxCanvasAspectRatio));
+      const minCanvasAspectRatio = engineConfiguration.minCanvasAspectRatio;
+      if (maxCanvasAspectRatio > 0 || minCanvasAspectRatio > 0) {
+        const canvasWidth = maxCanvasAspectRatio > 0 ? System36.Math.floor(System36.Math.min(clientNativeSize.x, clientNativeSize.y * maxCanvasAspectRatio)) : clientNativeSize.x;
+        let canvasHeight = maxCanvasAspectRatio > 0 ? System36.Math.floor(System36.Math.min(clientNativeSize.y, clientNativeSize.x * maxCanvasAspectRatio)) : clientNativeSize.y;
+        if (minCanvasAspectRatio > 0) {
+          canvasHeight = System36.Math.floor(System36.Math.min(canvasHeight, canvasWidth / minCanvasAspectRatio));
+        }
         const canvasLeft = System36.Math.floor((clientNativeSize.x - canvasWidth) * 0.5);
         const canvasTop = System36.Math.floor((clientNativeSize.y - canvasHeight) * 0.5);
         canvas.style.width = `${canvasWidth}px`;
@@ -14775,6 +14784,14 @@ var Engine = class extends Object2 {
         return;
       }
       const pageEvent = isPointerLocked ? PageEvent.pointerLocked : PageEvent.pointerUnlocked;
+      this.dispatchPageEvent(pageEvent);
+    });
+    System36.document.addEventListener("fullscreenchange", () => {
+      const isFullscreen = this.#readFullscreen();
+      if (isFullscreen === this.#isFullscreen) {
+        return;
+      }
+      const pageEvent = isFullscreen ? PageEvent.fullscreenEntered : PageEvent.fullscreenExited;
       this.dispatchPageEvent(pageEvent);
     });
     const pointerLockRetryHandler = __name(() => {
@@ -15165,6 +15182,60 @@ var Engine = class extends Object2 {
     } catch (error) {
     }
   }
+  setWindowMode(windowMode) {
+    const document2 = System36.document;
+    if (windowMode === WindowMode.fullscreen) {
+      if (this.#readFullscreen()) {
+        return;
+      }
+      const documentElement = document2.documentElement;
+      if (!documentElement || typeof documentElement.requestFullscreen !== "function") {
+        return;
+      }
+      try {
+        const result = documentElement.requestFullscreen();
+        if (result && typeof result.catch === "function") {
+          result.catch(() => {
+          });
+        }
+      } catch (error) {
+      }
+      return;
+    }
+    if (!document2.fullscreenElement || typeof document2.exitFullscreen !== "function") {
+      return;
+    }
+    try {
+      const result = document2.exitFullscreen();
+      if (result && typeof result.catch === "function") {
+        result.catch(() => {
+        });
+      }
+    } catch (error) {
+    }
+  }
+  getWindowMode() {
+    return this.#isFullscreen ? WindowMode.fullscreen : WindowMode.windowed;
+  }
+  setWindowSize(width, height) {
+    return false;
+  }
+  readMonitorSize() {
+    const screen = System36.window.screen;
+    if (!screen || !(screen.width > 0) || !(screen.height > 0)) {
+      return null;
+    }
+    const devicePixelRatio = System36.window.devicePixelRatio > 0 ? System36.window.devicePixelRatio : 1;
+    return { width: System36.Math.round(screen.width * devicePixelRatio), height: System36.Math.round(screen.height * devicePixelRatio) };
+  }
+  #readFullscreen() {
+    const fullscreenElement = System36.document.fullscreenElement;
+    const canvas = this.getCanvas();
+    if (!fullscreenElement || !canvas) {
+      return false;
+    }
+    return fullscreenElement === canvas || fullscreenElement.contains(canvas);
+  }
   getCanvas() {
     const viewManager = this.getViewManager();
     return viewManager.getCanvas();
@@ -15451,6 +15522,10 @@ var Engine = class extends Object2 {
       this.#isPointerLocked = true;
     } else if (pageEvent === PageEvent.pointerUnlocked) {
       this.#isPointerLocked = false;
+    } else if (pageEvent === PageEvent.fullscreenEntered) {
+      this.#isFullscreen = true;
+    } else if (pageEvent === PageEvent.fullscreenExited) {
+      this.#isFullscreen = false;
     }
     const pageEventListeners = this.#pageEventListeners.slice();
     for (const pageEventListener of pageEventListeners) {
@@ -35038,7 +35113,7 @@ function createBoxGeometry(width, height, depth) {
 }
 __name(createBoxGeometry, "createBoxGeometry");
 function createRoundedBoxGeometry(width, height, depth, segments, radius) {
-  const geometry = { positions: [], normals: [], indices: [] };
+  const geometry = { positions: [], normals: [], indices: [], uvs: [] };
   const halfSizes = [width * 0.5, height * 0.5, depth * 0.5];
   const innerSizes = halfSizes.map((halfSize) => {
     return System87.Math.max(0, halfSize - radius);
@@ -35080,6 +35155,7 @@ function createRoundedBoxGeometry(width, height, depth, segments, radius) {
           }
           geometry.positions.push(inner[0] + normal[0] * radius, inner[1] + normal[1] * radius, inner[2] + normal[2] * radius);
           geometry.normals.push(normal[0], normal[1], normal[2]);
+          geometry.uvs.push(readBoxFaceCoordinate(firstValue, halfSizes[firstAxis]), 1 - readBoxFaceCoordinate(secondValue, halfSizes[secondAxis]));
         }
       }
       const rowLength = firstSamples.length;
@@ -35095,7 +35171,7 @@ function createRoundedBoxGeometry(width, height, depth, segments, radius) {
 }
 __name(createRoundedBoxGeometry, "createRoundedBoxGeometry");
 function createCylinderGeometry(radiusTop, radiusBottom, height, radialSegments) {
-  const geometry = { positions: [], normals: [], indices: [] };
+  const geometry = { positions: [], normals: [], indices: [], uvs: [] };
   const halfHeight = height * 0.5;
   const slope = (radiusBottom - radiusTop) / height;
   const sideStart = 0;
@@ -35104,10 +35180,13 @@ function createCylinderGeometry(radiusTop, radiusBottom, height, radialSegments)
     const sine = System87.Math.sin(angle);
     const cosine = System87.Math.cos(angle);
     const normalLength = System87.Math.sqrt(1 + slope * slope);
+    const u = segmentIndex / radialSegments;
     geometry.positions.push(radiusTop * sine, halfHeight, radiusTop * cosine);
     geometry.normals.push(sine / normalLength, slope / normalLength, cosine / normalLength);
+    geometry.uvs.push(u, 0);
     geometry.positions.push(radiusBottom * sine, -halfHeight, radiusBottom * cosine);
     geometry.normals.push(sine / normalLength, slope / normalLength, cosine / normalLength);
+    geometry.uvs.push(u, 1);
   }
   for (let segmentIndex = 0; segmentIndex < radialSegments; ++segmentIndex) {
     const top = sideStart + segmentIndex * 2;
@@ -35120,10 +35199,14 @@ function createCylinderGeometry(radiusTop, radiusBottom, height, radialSegments)
     const centerIndex = geometry.positions.length / 3;
     geometry.positions.push(0, halfHeight * sign, 0);
     geometry.normals.push(0, sign, 0);
+    geometry.uvs.push(0.5, 0.5);
     for (let segmentIndex = 0; segmentIndex <= radialSegments; ++segmentIndex) {
       const angle = segmentIndex / radialSegments * System87.Math.PI * 2;
-      geometry.positions.push(radius * System87.Math.sin(angle), halfHeight * sign, radius * System87.Math.cos(angle));
+      const sine = System87.Math.sin(angle);
+      const cosine = System87.Math.cos(angle);
+      geometry.positions.push(radius * sine, halfHeight * sign, radius * cosine);
       geometry.normals.push(0, sign, 0);
+      geometry.uvs.push(0.5 + cosine * 0.5, 0.5 - sine * 0.5 * sign);
     }
     for (let segmentIndex = 0; segmentIndex < radialSegments; ++segmentIndex) {
       geometry.indices.push(centerIndex, centerIndex + 1 + segmentIndex, centerIndex + 2 + segmentIndex);
@@ -35157,7 +35240,15 @@ function createSphereGeometry(radius, widthSegments, heightSegments, thetaLength
 }
 __name(createSphereGeometry, "createSphereGeometry");
 function createLatheGeometry(points, segments) {
-  const geometry = { positions: [], normals: [], indices: [] };
+  const lastIndex = System87.Math.max(1, points.length - 1);
+  const profileValues = points.map((point, pointIndex) => {
+    return 1 - pointIndex / lastIndex;
+  });
+  return buildLatheGeometry(points, segments, profileValues);
+}
+__name(createLatheGeometry, "createLatheGeometry");
+function buildLatheGeometry(points, segments, profileValues) {
+  const geometry = { positions: [], normals: [], indices: [], uvs: [] };
   const profileNormals = points.map((point, pointIndex) => {
     const previous = points[System87.Math.max(0, pointIndex - 1)];
     const next = points[System87.Math.min(points.length - 1, pointIndex + 1)];
@@ -35178,6 +35269,7 @@ function createLatheGeometry(points, segments) {
       const profileNormal = profileNormals[pointIndex];
       geometry.positions.push(point[0] * sine, point[1], point[0] * cosine);
       geometry.normals.push(profileNormal[0] * sine, profileNormal[1], profileNormal[0] * cosine);
+      geometry.uvs.push(segmentIndex / segments, profileValues[pointIndex]);
     }
   }
   const rowLength = points.length;
@@ -35189,7 +35281,7 @@ function createLatheGeometry(points, segments) {
   }
   return geometry;
 }
-__name(createLatheGeometry, "createLatheGeometry");
+__name(buildLatheGeometry, "buildLatheGeometry");
 function createCapsuleGeometry(radius, length, capSegments, radialSegments) {
   const points = [];
   const halfLength = length * 0.5;
@@ -35201,11 +35293,21 @@ function createCapsuleGeometry(radius, length, capSegments, radialSegments) {
     const angle = segmentIndex / capSegments * System87.Math.PI * 0.5;
     points.push([System87.Math.cos(angle) * radius, halfLength + System87.Math.sin(angle) * radius]);
   }
-  return createLatheGeometry(points, radialSegments);
+  const profileLengths = [0];
+  for (let pointIndex = 1; pointIndex < points.length; ++pointIndex) {
+    const deltaX = points[pointIndex][0] - points[pointIndex - 1][0];
+    const deltaY = points[pointIndex][1] - points[pointIndex - 1][1];
+    profileLengths.push(profileLengths[pointIndex - 1] + System87.Math.sqrt(deltaX * deltaX + deltaY * deltaY));
+  }
+  const totalLength = profileLengths[profileLengths.length - 1];
+  const profileValues = profileLengths.map((profileLength) => {
+    return totalLength > 0 ? 1 - profileLength / totalLength : 0;
+  });
+  return buildLatheGeometry(points, radialSegments, profileValues);
 }
 __name(createCapsuleGeometry, "createCapsuleGeometry");
 function createTorusGeometry(radius, tube, radialSegments, tubularSegments, arc = System87.Math.PI * 2) {
-  const geometry = { positions: [], normals: [], indices: [] };
+  const geometry = { positions: [], normals: [], indices: [], uvs: [] };
   for (let radialIndex = 0; radialIndex <= radialSegments; ++radialIndex) {
     const tubeAngle = radialIndex / radialSegments * System87.Math.PI * 2;
     for (let tubularIndex = 0; tubularIndex <= tubularSegments; ++tubularIndex) {
@@ -35217,6 +35319,7 @@ function createTorusGeometry(radius, tube, radialSegments, tubularSegments, arc 
       const normalZ = System87.Math.sin(tubeAngle);
       geometry.positions.push(centerX + normalX * tube, centerY + normalY * tube, normalZ * tube);
       geometry.normals.push(normalX, normalY, normalZ);
+      geometry.uvs.push(tubularIndex / tubularSegments, 1 - radialIndex / radialSegments);
     }
   }
   const rowLength = tubularSegments + 1;
@@ -35230,7 +35333,7 @@ function createTorusGeometry(radius, tube, radialSegments, tubularSegments, arc 
 }
 __name(createTorusGeometry, "createTorusGeometry");
 function createOctahedronGeometry(radius) {
-  const geometry = { positions: [], normals: [], indices: [] };
+  const geometry = { positions: [], normals: [], indices: [], uvs: [] };
   for (const signX of [-1, 1]) {
     for (const signY of [-1, 1]) {
       for (const signZ of [-1, 1]) {
@@ -35241,6 +35344,9 @@ function createOctahedronGeometry(radius) {
           geometry.positions.push(corner[0], corner[1], corner[2]);
           geometry.normals.push(signX / normalLength, signY / normalLength, signZ / normalLength);
         }
+        for (const uv of readFaceSphereUvs(corners)) {
+          geometry.uvs.push(uv[0], uv[1]);
+        }
         geometry.indices.push(startIndex, startIndex + 1, startIndex + 2);
       }
     }
@@ -35249,7 +35355,7 @@ function createOctahedronGeometry(radius) {
 }
 __name(createOctahedronGeometry, "createOctahedronGeometry");
 function createFacetedChunkGeometry(radius, vertexScales, axisScale) {
-  const geometry = { positions: [], normals: [], indices: [] };
+  const geometry = { positions: [], normals: [], indices: [], uvs: [] };
   const golden = (1 + System87.Math.sqrt(5)) / 2;
   const baseCorners = [[-1, golden, 0], [1, golden, 0], [-1, -golden, 0], [1, -golden, 0], [0, -1, golden], [0, 1, golden], [0, -1, -golden], [0, 1, -golden], [golden, 0, -1], [golden, 0, 1], [-golden, 0, -1], [-golden, 0, 1]];
   const faces = [[0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11], [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8], [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9], [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1]];
@@ -35264,6 +35370,7 @@ function createFacetedChunkGeometry(radius, vertexScales, axisScale) {
     const first = corners[face[0]];
     let second = corners[face[1]];
     let third = corners[face[2]];
+    const faceCorners = [baseCorners[face[0]], baseCorners[face[1]], baseCorners[face[2]]];
     const edgeA = [second[0] - first[0], second[1] - first[1], second[2] - first[2]];
     const edgeB = [third[0] - first[0], third[1] - first[1], third[2] - first[2]];
     let normal = [edgeA[1] * edgeB[2] - edgeA[2] * edgeB[1], edgeA[2] * edgeB[0] - edgeA[0] * edgeB[2], edgeA[0] * edgeB[1] - edgeA[1] * edgeB[0]];
@@ -35272,6 +35379,7 @@ function createFacetedChunkGeometry(radius, vertexScales, axisScale) {
       const swapped = second;
       second = third;
       third = swapped;
+      faceCorners.push(faceCorners.splice(1, 1)[0]);
       normal = [-normal[0], -normal[1], -normal[2]];
     }
     const normalLength = System87.Math.max(1e-6, System87.Math.sqrt(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]));
@@ -35280,11 +35388,52 @@ function createFacetedChunkGeometry(radius, vertexScales, axisScale) {
       geometry.positions.push(corner[0], corner[1], corner[2]);
       geometry.normals.push(normal[0] / normalLength, normal[1] / normalLength, normal[2] / normalLength);
     }
+    for (const uv of readFaceSphereUvs(faceCorners)) {
+      geometry.uvs.push(uv[0], uv[1]);
+    }
     geometry.indices.push(startIndex, startIndex + 1, startIndex + 2);
   }
   return geometry;
 }
 __name(createFacetedChunkGeometry, "createFacetedChunkGeometry");
+function readBoxFaceCoordinate(value, halfSize) {
+  if (halfSize > 0) {
+    return (value + halfSize) / (halfSize * 2);
+  } else {
+    return 0.5;
+  }
+}
+__name(readBoxFaceCoordinate, "readBoxFaceCoordinate");
+function readLongitude(direction) {
+  const longitude = System87.Math.atan2(direction[0], direction[2]) / (System87.Math.PI * 2);
+  if (longitude < 0) {
+    return longitude + 1;
+  } else {
+    return longitude;
+  }
+}
+__name(readLongitude, "readLongitude");
+function readFaceSphereUvs(corners) {
+  const centroid = [corners[0][0] + corners[1][0] + corners[2][0], corners[0][1] + corners[1][1] + corners[2][1], corners[0][2] + corners[1][2] + corners[2][2]];
+  const centroidLongitude = readLongitude(centroid);
+  const uvs = corners.map((corner) => {
+    const horizontalLength = System87.Math.sqrt(corner[0] * corner[0] + corner[2] * corner[2]);
+    const length = System87.Math.sqrt(horizontalLength * horizontalLength + corner[1] * corner[1]);
+    const u = horizontalLength <= length * 1e-9 ? centroidLongitude : readLongitude(corner);
+    return [u, System87.Math.atan2(horizontalLength, corner[1]) / System87.Math.PI];
+  });
+  const minimum = System87.Math.min(uvs[0][0], uvs[1][0], uvs[2][0]);
+  const maximum = System87.Math.max(uvs[0][0], uvs[1][0], uvs[2][0]);
+  if (maximum - minimum > 0.5) {
+    for (const uv of uvs) {
+      if (uv[0] < 0.5) {
+        uv[0] += 1;
+      }
+    }
+  }
+  return uvs;
+}
+__name(readFaceSphereUvs, "readFaceSphereUvs");
 function blendSphereNormals(positions, normals, center, blend) {
   const vertexCount = System87.Math.floor(positions.length / 3);
   const result = new System87.Float32Array(vertexCount * 3);
@@ -61479,6 +61628,7 @@ export {
   WRINKLE_CHANNEL_COUNT,
   wait_exports as Wait,
   WebSocketClient,
+  WindowMode,
   WorldNode,
   adjustBones,
   applyTweenProperty,
