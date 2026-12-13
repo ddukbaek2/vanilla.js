@@ -55,7 +55,9 @@
 node tools/bundle.cjs
 ```
 
-- `vanilla.js` 는 줄과 들여쓰기를 남기고 주석을 뺀 읽는 판입니다. 원래 소스와 주석은 소스 맵(`vanilla.js.map`)에 들어 있습니다. `vanilla.min.js` 는 줄인 판입니다.
+- `vanilla.js` 는 읽는 판입니다. 줄과 들여쓰기는 남기고 주석은 뺍니다. 원래 소스와 주석은 소스 맵에 다 들어 있어 브라우저 개발 도구에서는 원래 파일로 보입니다. (esbuild 는 줄이지 않은 묶음에 주석을 그대로 남겨, 주석이 묶음의 40% 쯤 되어 읽는 시간이 늘었습니다. 그래서 공백을 줄여 주석을 뺀 묶음을 한 번 더 esbuild 로 펴서 씁니다)
+- `vanilla.min.js` 는 줄인 판입니다. (`esbuild import.js --bundle --format=esm --minify --keep-names`)
+- 저장소 맨 위 `package.json` 의 `sideEffects` 는 묶는 도구(esbuild, webpack)에 엔진 모듈이 불러올 때 따로 하는 일이 없다고 알립니다. 그래서 게임을 소스에서 묶으면 쓰지 않는 모듈이 통째로 빠집니다. (`import.js` 만 예외로 두어, 초안이 엔진 진입점을 먼저 읽는 `import "../../import.js"` 는 남습니다)
 
 - 묶음 머리의 `/*! ... */` 한 줄은 엔진 라이선스와 제3자 고지 파일(THIRD_PARTY_LICENSES.md)을 가리킵니다. 줄여도 남습니다.
 - 초안(src/experimental 의 2D 물리, 타일맵, 2D 뼈대, 공간 소리, 세이브)은 진입점 `import.js` 와 묶음에 들지 않습니다. 쓰려면 묶음 대신 소스를 불러옵니다. 초안이 src 의 엔진 모듈을 불러오므로 엔진도 묶음이 아닌 `import.js` 로 불러야 클래스가 하나입니다. 게임을 esbuild 로 묶으면 초안도 함께 묶입니다.

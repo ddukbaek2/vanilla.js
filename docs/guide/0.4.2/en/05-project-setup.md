@@ -55,7 +55,9 @@ The smallest page is one canvas and one module script.
 node tools/bundle.cjs
 ```
 
-- `vanilla.js` is the readable build: it keeps lines and indentation and drops comments. The original sources and comments are in the source map (`vanilla.js.map`). `vanilla.min.js` is the minified build.
+- `vanilla.js` is the readable build. It keeps lines and indentation and drops comments. The original sources and comments are all in the source map, so browser developer tools show the original files. (esbuild leaves comments as they are in an unminified bundle, and the comments made up about 40% of the bundle and slowed reading. So the bundle is run through esbuild once more to collapse whitespace and drop the comments)
+- `vanilla.min.js` is the minified build. (`esbuild import.js --bundle --format=esm --minify --keep-names`)
+- `sideEffects` in the `package.json` at the top of the repository tells bundlers (esbuild, webpack) that engine modules do nothing else when imported. So when a game is bundled from source, unused modules are dropped entirely. (Only `import.js` is an exception, so that `import "../../import.js"`, which drafts use to load the engine entry point first, stays)
 
 - The `/*! ... */` line at the top of the bundles points to the engine license and the third-party notices file (THIRD_PARTY_LICENSES.md). It survives minification.
 - The drafts (2D physics, tilemap, 2D skeleton, spatial audio, save slots in src/experimental) are not part of the entry point `import.js` or the bundles. To use them, import the source instead of a bundle. The drafts import the engine modules under src, so import the engine from `import.js` too, not from a bundle, so there is one set of classes. Bundling your game with esbuild bundles the drafts along with it.
