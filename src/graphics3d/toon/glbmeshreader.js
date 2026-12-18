@@ -101,6 +101,24 @@ const LOOP_ONCE = "once";
 
 
 //==============================================================================
+// 뼈 변형 벡터를 비중만큼 섞기. (비중 1 이상이면 뒤 값 그대로, 뼈마다 부르는 곳에서 함수를 새로 만들지 않으려고 바깥에 둔다)
+//==============================================================================
+/**
+ * @param { number[] } before - 원래 값.
+ * @param { number[] } after - 바뀐 값.
+ * @param { number } weight - 0 에서 1 사이 비중.
+ * @returns { number[] } 섞은 값.
+ */
+function mixBoneVector(before, after, weight) {
+	if (weight >= 1) {
+		return System.Array.from(after);
+	}
+	return before.map((value, componentIndex) => {
+		return value + (after[componentIndex] - value) * weight;
+	});
+}
+
+//==============================================================================
 // 접근자 하나 읽기. (촘촘한 것과 byteStride 로 띄운 것, 바이너리 덩어리 밖을 읽으면 오류, bufferView 가 없으면 glTF 명세대로 0 으로 채움, 희소(sparse) 값은 그 위에 덮음)
 //==============================================================================
 /**
@@ -1560,20 +1578,12 @@ export function adjustBones(locals, skeleton, modifiers) {
 		if (weight <= 0) {
 			continue;
 		}
-		const mixVector = (before, after) => {
-			if (weight >= 1) {
-				return System.Array.from(after);
-			}
-			return before.map((value, componentIndex) => {
-				return value + (after[componentIndex] - value) * weight;
-			});
-		};
 		if (modifier.translation !== undefined && modifier.translation !== null) {
 			const before = local.translation;
 			const after = isReplace ? modifier.translation : before.map((value, componentIndex) => {
 				return value + modifier.translation[componentIndex];
 			});
-			local.translation = mixVector(before, after);
+			local.translation = mixBoneVector(before, after, weight);
 		}
 		if (modifier.rotation !== undefined && modifier.rotation !== null) {
 			const before = local.rotation;
@@ -1585,7 +1595,7 @@ export function adjustBones(locals, skeleton, modifiers) {
 			const after = isReplace ? modifier.scale : before.map((value, componentIndex) => {
 				return value * modifier.scale[componentIndex];
 			});
-			local.scale = mixVector(before, after);
+			local.scale = mixBoneVector(before, after, weight);
 		}
 	}
 }

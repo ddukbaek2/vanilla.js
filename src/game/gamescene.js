@@ -978,10 +978,6 @@ export class GameScene extends Scene {
 			return;
 		}
 		this.#isScreenFadeWaiting = true;
-		const brighten = () => {
-			this.#isScreenFadeWaiting = false;
-			this.#screenFadeDirection = -1;
-		};
 		let result = null;
 		try {
 			result = screenFadeEvent();
@@ -993,14 +989,27 @@ export class GameScene extends Scene {
 			this.#screenFadeHold = result;
 		}
 		else if (result && typeof result.then === "function") {
-			result.then(brighten, (error) => {
+			result.then(() => {
+				this.brightenScreenFade();
+			}, (error) => {
 				console.error(error);
-				brighten();
+				this.brightenScreenFade();
 			});
 		}
 		else {
-			brighten();
+			this.brightenScreenFade();
 		}
+	}
+
+	//==============================================================================
+	// 어두운 막을 걷기. (맡긴 일이 끝났을 때 밝아지기 시작한다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	brightenScreenFade() {
+		this.#isScreenFadeWaiting = false;
+		this.#screenFadeDirection = -1;
 	}
 
 	//==============================================================================

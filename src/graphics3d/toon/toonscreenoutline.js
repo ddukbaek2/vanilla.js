@@ -86,6 +86,18 @@ const THIN_LINE_MAXIMUM_WIDTH = 2 * System.Math.sqrt(4.5) - 1;
 const LINE_COLOR_TABLE_WIDTH = 128;
 
 //==============================================================================
+// 선 굵기를 화면 픽셀로 바꾸기. (0 이하는 선이 없는 것, 1 픽셀 아래로는 내리지 않는다, 프레임마다 부르는 곳에서 함수를 새로 만들지 않으려고 바깥에 둔다)
+//==============================================================================
+/**
+ * @param { number } width - 선 굵기. (월드 단위나 픽셀)
+ * @param { number } pixelsPerUnit - 한 단위가 차지하는 픽셀 수.
+ * @returns { number } 화면 픽셀 굵기.
+ */
+function convertOutlineWidthToPixels(width, pixelsPerUnit) {
+	return width > 0 ? System.Math.max(1, width * pixelsPerUnit) : 0;
+}
+
+//==============================================================================
 // 선의 판에 노멀과 선 번호를 그리는 정점 셰이더 짓기. (툰 렌더러의 몸 버텍스 어레이를 그대로 쓴다)
 // - instanceLineIds: 0 이면 공통 번호, 1 이면 틴트 칸의 x (drawMeshInstanced 가 담은 것), 2 면 인스턴스 버퍼의 instanceLineId (drawMeshInstanceBuffer).
 // - isMorphed 면 모프 타깃(TOON_MORPH_GLSL)을 뼈대보다 먼저 건다. (툰 몸과 같은 자리, 같은 노멀, 모서리 어둠이 읽는 판도 이것) 아니면 모프를 넣기 전과 글이 바이트까지 같다.
@@ -2020,10 +2032,7 @@ export class ToonScreenOutline {
 				pixelsPerUnit /= System.Math.max(0.001, focusDistance);
 			}
 		}
-		const toPixels = (width) => {
-			return width > 0 ? System.Math.max(1, width * pixelsPerUnit) : 0;
-		};
-		return [toPixels(this.#width), toPixels(this.#creaseWidth)];
+		return [convertOutlineWidthToPixels(this.#width, pixelsPerUnit), convertOutlineWidthToPixels(this.#creaseWidth, pixelsPerUnit)];
 	}
 
 	//==============================================================================

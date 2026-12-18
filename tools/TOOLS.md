@@ -4,17 +4,19 @@
 node tools/atlas.cjs <폴더경로> [--extrude 픽셀] [--padding 픽셀] [--max-size 쪽 상한]
 
 ## 프로젝트 도구. (빌드 / 자산 현황 체크 / 배포 복사)
-node tools/project.cjs build --script <진입파일> --input <입력디렉토리> --output <출력디렉토리> [-t|--template <빌드템플릿경로>]
+node tools/project.cjs build --script <진입파일> --input <입력디렉토리> --output <출력디렉토리> [-t|--template <빌드템플릿경로>] [--drop-names]
 node tools/project.cjs check --input <입력디렉토리>
 node tools/project.cjs stage --source <소스디렉토리> --destination <대상디렉토리> [--skip <이름1,이름2,...>]
-- build: 출력 디렉토리를 비우고 빌드 템플릿(기본 tools/buildtemplate, -t 나 --template 로 바꿈)과 <입력>/assets 를 복사한 뒤 진입 파일을 esbuild 로 묶어 <출력>/js/bundle.min.js 에 쓴다. (iife, --minify --keep-names) 끝으로 엔진의 LICENSE 와 THIRD_PARTY_LICENSES.md 를 출력 맨 위에 복사한다. (같은 이름이 이미 있으면 licenses/vanilla.js/ 아래에)
+- build: 출력 디렉토리를 비우고 빌드 템플릿(기본 tools/buildtemplate, -t 나 --template 로 바꿈)과 <입력>/assets 를 복사한 뒤 진입 파일을 esbuild 로 묶어 <출력>/js/bundle.min.js 에 쓴다. (iife, --minify --keep-names, 기본) --drop-names 를 주면 --keep-names 를 빼 이름을 지키지 않는다. 끝으로 엔진의 LICENSE 와 THIRD_PARTY_LICENSES.md 를 출력 맨 위에 복사한다. (같은 이름이 이미 있으면 licenses/vanilla.js/ 아래에)
 - check: <입력>/assets/sprites 아래 그림과 아틀라스 현황 보고. (npm 패키지 canvas 가 필요하다)
 - stage: 소스 디렉토리를 대상 디렉토리로 복사한다. (대상은 먼저 비운다, --skip 에 쉼표로 준 맨 위 이름은 건너뛴다)
 
 ## 엔진 묶음을 짓는 도구. (esbuild 가 PATH 에 있어야 한다)
-node tools/bundle.cjs
+node tools/bundle.cjs [--drop-names]
 - build/vanilla.js: 읽는 판. 줄과 들여쓰기는 남기고 주석은 뺀다. 원래 소스와 주석은 소스 맵 build/vanilla.js.map 에 든다. (공백만 줄여 주석을 뺀 묶음을 build 안 임시 폴더에 짓고, esbuild 로 한 번 더 펴서 쓴다, 소스 맵은 원래 소스로 잇는다)
 - build/vanilla.min.js: 줄인 판. (--minify --keep-names)
+- 이름 지키기의 값: esbuild --keep-names 는 이름 붙은 함수를 만들 때마다 __name(함수, "이름") 으로 Object.defineProperty 를 부른다. 반복 안에서 부를 때마다 함수를 만드는 코드는 만들 때마다 값이 든다. (이 맥, node 25, esbuild 0.28: 반복 천만 번에 끔 89 ms, 켬 1730 ms, 한 번에 160 ns 쯤) 엔진은 프레임마다 도는 곳에서 이름 붙은 함수를 만들지 않게 짜 두었다. 게임 코드도 반복 안에서는 함수를 바깥으로 빼는 것이 좋다.
+- --drop-names: 이름을 지키지 않는다. (--keep-names 를 뺀다, project.cjs build 와 bundle.cjs 둘 다) 기본은 지킨다. 대신 줄인 번들에서 클래스 이름이 한 글자가 되므로, constructor.name 에 기대는 게임 코드가 없을 때만 출시 빌드에 쓴다. 엔진 자체는 이름에 기대지 않는다.
 - 두 판 다 머리에 엔진 라이선스와 제3자 고지 파일을 가리키는 /*! */ 한 줄을 단다.
 
 ## 여러 종류의 음원을 webm 형식으로 변환해주는 도구.

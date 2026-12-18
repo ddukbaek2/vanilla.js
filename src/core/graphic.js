@@ -4701,19 +4701,6 @@ export class Graphic extends Object {
 		const quadCount = System.Math.floor(vertexCount / 6);
 		let groupStartQuadIndex = 0;
 		let groupRectCount = 0;
-		const drawGroup = (endQuadIndex) => {
-			if (groupRectCount > 0) {
-				// 떠 올 칸을 처음 만들 때 0 번 유닛을 쓰므로 그림은 떠 온 뒤에 묶는다.
-				this.copyBackdrop(framebuffer, groupRect);
-				this.bindTexture(texture);
-				const groupVertexCount = (endQuadIndex - groupStartQuadIndex) * 6;
-				webGL2RenderingContext.drawArrays(webGL2RenderingContext.TRIANGLES, groupStartQuadIndex * 6, groupVertexCount);
-				this.#drawCallCount += 1;
-				this.#drawVertexCount += groupVertexCount;
-			}
-			groupStartQuadIndex = endQuadIndex;
-			groupRectCount = 0;
-		};
 		for (let quadIndex = 0; quadIndex < quadCount; ++quadIndex) {
 			const isVisible = this.measureBackdropRect(particleVertexData, PARTICLE_FLOATS_PER_VERTEX, quadIndex * 6, 6, quadRect);
 			if (!isVisible) {
@@ -4725,7 +4712,11 @@ export class Graphic extends Object {
 				isOverlapped = quadRect.x < rect.x + rect.width && rect.x < quadRect.x + quadRect.width && quadRect.y < rect.y + rect.height && rect.y < quadRect.y + quadRect.height;
 			}
 			if (isOverlapped) {
-				drawGroup(quadIndex);
+				if (groupRectCount > 0) {
+					this.drawQuadGroup(framebuffer, groupRect, texture, groupStartQuadIndex, quadIndex);
+				}
+				groupStartQuadIndex = quadIndex;
+				groupRectCount = 0;
 			}
 
 			// 영역을 모은다. (모은 영역 전체의 경계 상자를 떠 온다)
@@ -4752,7 +4743,31 @@ export class Graphic extends Object {
 			}
 			groupRectCount += 1;
 		}
-		drawGroup(quadCount);
+		if (groupRectCount > 0) {
+			this.drawQuadGroup(framebuffer, groupRect, texture, groupStartQuadIndex, quadCount);
+		}
+	}
+
+	//==============================================================================
+	// 모은 파티클 쿼드 한 무리를 떠 온 뒤 그리기. (drawColoredQuadGroups 가 무리마다 부른다, 함수를 새로 만들지 않으려고 메서드로 둔다)
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { WebGLFramebuffer | null } framebuffer
+	 * @param { object } groupRect - 무리의 경계 상자.
+	 * @param { WebGLTexture } texture
+	 * @param { number } startQuadIndex - 무리의 첫 쿼드.
+	 * @param { number } endQuadIndex - 무리의 끝 쿼드. (이 쿼드는 넣지 않는다)
+	 */
+	drawQuadGroup(framebuffer, groupRect, texture, startQuadIndex, endQuadIndex) {
+		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		// 떠 올 칸을 처음 만들 때 0 번 유닛을 쓰므로 그림은 떠 온 뒤에 묶는다.
+		this.copyBackdrop(framebuffer, groupRect);
+		this.bindTexture(texture);
+		const groupVertexCount = (endQuadIndex - startQuadIndex) * 6;
+		webGL2RenderingContext.drawArrays(webGL2RenderingContext.TRIANGLES, startQuadIndex * 6, groupVertexCount);
+		this.#drawCallCount += 1;
+		this.#drawVertexCount += groupVertexCount;
 	}
 
 	//==============================================================================

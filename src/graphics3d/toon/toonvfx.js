@@ -1837,9 +1837,6 @@ export class ToonVfx {
 		const age = options.age !== undefined ? options.age : 0;
 		const position = options.position !== undefined ? options.position : [0, 0, 0];
 		const seededRandom = this.#seededRandom;
-		const random = () => {
-			return seededRandom.nextValue();
-		};
 		const count = this.readCount(options.count);
 		const shape = options.shape !== undefined ? options.shape : ToonVfxShape.point;
 		const radius = options.radius !== undefined ? options.radius : 0;
@@ -1866,7 +1863,7 @@ export class ToonVfx {
 			let headingZ = 0;
 			switch (shape) {
 				case ToonVfxShape.ring: {
-					const angle = (particleIndex + random() * 0.8) / count * System.Math.PI * 2;
+					const angle = (particleIndex + seededRandom.nextValue() * 0.8) / count * System.Math.PI * 2;
 					offsetX = System.Math.cos(angle) * radius;
 					offsetZ = System.Math.sin(angle) * radius;
 					headingX = System.Math.cos(angle);
@@ -1875,8 +1872,8 @@ export class ToonVfx {
 					break;
 				}
 				case ToonVfxShape.disc: {
-					const angle = random() * System.Math.PI * 2;
-					const reach = System.Math.sqrt(random()) * radius;
+					const angle = seededRandom.nextValue() * System.Math.PI * 2;
+					const reach = System.Math.sqrt(seededRandom.nextValue()) * radius;
 					offsetX = System.Math.cos(angle) * reach;
 					offsetZ = System.Math.sin(angle) * reach;
 					headingX = System.Math.cos(angle);
@@ -1886,8 +1883,8 @@ export class ToonVfx {
 				}
 				case ToonVfxShape.cone: {
 					// 고른 쪽을 가운데로 spread 안의 원뿔. (쪽에 수직인 두 축으로 기울임)
-					const tilt = random() * spread;
-					const turn = random() * System.Math.PI * 2;
+					const tilt = seededRandom.nextValue() * spread;
+					const turn = seededRandom.nextValue() * System.Math.PI * 2;
 					const tiltSine = System.Math.sin(tilt);
 					const tiltCosine = System.Math.cos(tilt);
 					const turnCosine = System.Math.cos(turn);
@@ -1895,16 +1892,16 @@ export class ToonVfx {
 					headingX = axisX * tiltCosine + (sides[0][0] * turnCosine + sides[1][0] * turnSine) * tiltSine;
 					headingY = axisY * tiltCosine + (sides[0][1] * turnCosine + sides[1][1] * turnSine) * tiltSine;
 					headingZ = axisZ * tiltCosine + (sides[0][2] * turnCosine + sides[1][2] * turnSine) * tiltSine;
-					const reach = System.Math.sqrt(random()) * radius;
+					const reach = System.Math.sqrt(seededRandom.nextValue()) * radius;
 					offsetX = (sides[0][0] * turnCosine + sides[1][0] * turnSine) * reach;
 					offsetY = (sides[0][1] * turnCosine + sides[1][1] * turnSine) * reach;
 					offsetZ = (sides[0][2] * turnCosine + sides[1][2] * turnSine) * reach;
 					break;
 				}
 				case ToonVfxShape.line: {
-					const along = random() * (options.length !== undefined ? options.length : 1);
-					const turn = random() * System.Math.PI * 2;
-					const reach = System.Math.sqrt(random()) * radius;
+					const along = seededRandom.nextValue() * (options.length !== undefined ? options.length : 1);
+					const turn = seededRandom.nextValue() * System.Math.PI * 2;
+					const reach = System.Math.sqrt(seededRandom.nextValue()) * radius;
 					headingX = axisX;
 					headingY = axisY;
 					headingZ = axisZ;
@@ -1915,13 +1912,13 @@ export class ToonVfx {
 				}
 				default: {
 					// 공 안의 고른 쪽. (point 는 반지름 0)
-					const heightRatio = random() * 2 - 1;
-					const angle = random() * System.Math.PI * 2;
+					const heightRatio = seededRandom.nextValue() * 2 - 1;
+					const angle = seededRandom.nextValue() * System.Math.PI * 2;
 					const ringRatio = System.Math.sqrt(1 - heightRatio * heightRatio);
 					headingX = System.Math.cos(angle) * ringRatio;
 					headingY = heightRatio;
 					headingZ = System.Math.sin(angle) * ringRatio;
-					const reach = System.Math.cbrt(random()) * radius;
+					const reach = System.Math.cbrt(seededRandom.nextValue()) * radius;
 					offsetX = headingX * reach;
 					offsetY = headingY * reach;
 					offsetZ = headingZ * reach;
@@ -1953,7 +1950,7 @@ export class ToonVfx {
 				[options.gravity !== undefined ? options.gravity : 0, options.drag !== undefined ? options.drag : 0, size, sizeEnd],
 				[color[0], color[1], color[2], ramp],
 				[look, options.stretch !== undefined ? options.stretch : 0, spin, floor],
-				[options.brightness !== undefined ? options.brightness : 1, options.alpha !== undefined ? options.alpha : 1, random(), options.fadeIn !== undefined ? options.fadeIn : 0],
+				[options.brightness !== undefined ? options.brightness : 1, options.alpha !== undefined ? options.alpha : 1, seededRandom.nextValue(), options.fadeIn !== undefined ? options.fadeIn : 0],
 				[options.sizeCurve !== undefined ? options.sizeCurve : 1, options.rim !== undefined ? options.rim : 0, 0, 0],
 			);
 		}
@@ -2256,16 +2253,13 @@ export class ToonVfx {
 		const seededRandom = new SeededRandom(1);
 		for (let boltIndex = 0; boltIndex < count; ++boltIndex) {
 			seededRandom.setSeed((System.Math.floor(seed * 7919) + kinkStep * 131 + boltIndex * 977) >>> 0);
-			const random = () => {
-				return seededRandom.nextValue();
-			};
-			const phase = boltIndex / count * System.Math.PI * 2 + random() * 0.8;
-			const boltTurns = turns * (0.8 + random() * 0.4) * (random() < 0.5 ? -1 : 1);
+			const phase = boltIndex / count * System.Math.PI * 2 + seededRandom.nextValue() * 0.8;
+			const boltTurns = turns * (0.8 + seededRandom.nextValue() * 0.4) * (seededRandom.nextValue() < 0.5 ? -1 : 1);
 			const points = [];
 			for (let pointIndex = 0; pointIndex < LIGHTNING_POINT_COUNT; ++pointIndex) {
 				const along = pointIndex / (LIGHTNING_POINT_COUNT - 1);
-				const angle = phase + along * boltTurns * System.Math.PI * 2 + (random() - 0.5) * 0.5;
-				const reach = options.radius * (0.75 + random() * 0.5);
+				const angle = phase + along * boltTurns * System.Math.PI * 2 + (seededRandom.nextValue() - 0.5) * 0.5;
+				const reach = options.radius * (0.75 + seededRandom.nextValue() * 0.5);
 				const cosine = System.Math.cos(angle) * reach;
 				const sine = System.Math.sin(angle) * reach;
 				points.push([
@@ -2274,7 +2268,7 @@ export class ToonVfx {
 					start[2] + axis[2] * along + sides[0][2] * cosine + sides[1][2] * sine,
 				]);
 			}
-			this.queueRibbon({ points: points, width: options.width * (0.7 + random() * 0.6), taper: 0.6, color: options.color, ramp: options.ramp, alpha: options.alpha, brightness: options.brightness, grainRepeat: 1.5, flow: time * 6 + boltIndex, glow: options.glow, rim: options.rim });
+			this.queueRibbon({ points: points, width: options.width * (0.7 + seededRandom.nextValue() * 0.6), taper: 0.6, color: options.color, ramp: options.ramp, alpha: options.alpha, brightness: options.brightness, grainRepeat: 1.5, flow: time * 6 + boltIndex, glow: options.glow, rim: options.rim });
 		}
 	}
 
