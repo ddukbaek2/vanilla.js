@@ -10,6 +10,7 @@ import { writeShiftedModelElements, ZERO_RENDER_ORIGIN } from "./renderer3d.js";
 import { SHADOW_PCSS_GLSL, DEFAULT_SHADOW_LIGHT_ANGULAR_RADIUS, readShadowFilterRadius, readShadowFilterSettings, createShadowDepthSampler } from "./shadowmap.js";
 import { QualityItem, ShadowFilter, readEngineQualitySettings } from "../core/qualitysettings.js";
 import { Shader, ShaderLibrary, ShaderPass } from "./shader.js";
+import { ShaderProgramPrewarm, SHADER_PREWARM_FINISH_PER_STEP } from "./shaderprogramcache.js";
 
 
 //==============================================================================
@@ -917,6 +918,18 @@ export class SkinnedModelRenderer extends Object {
 		if (defineName === null) {
 			return this.#shaderProgram;
 		}
+		return this.readFilterShaderProgram(defineName);
+	}
+
+	//==============================================================================
+	// 거르기 변형 프로그램 꺼내기. (처음 부를 때 짓는다)
+	//==============================================================================
+	/**
+	 * @param { string } defineName - 변형 정의 이름. (SHADOW_FILTER_HARD, SHADOW_FILTER_PCSS)
+	 * @returns { ShaderProgram } 본 패스 셰이딩 프로그램.
+	 * @private
+	 */
+	readFilterShaderProgram(defineName) {
 		let shaderProgram = this.#filterShaderPrograms.get(defineName);
 		if (shaderProgram === undefined) {
 			const fragmentShaderSource = this.#fragmentShaderSource.replace(/^(#version[^\n]*\n)/, `$1#define ${defineName}\n`);
@@ -930,21 +943,77 @@ export class SkinnedModelRenderer extends Object {
 	// 지금 거르기의 변형 정의 이름. (원본에 그 이름이 없거나 pcf3x3 이면 null)
 	//==============================================================================
 	/**
+	 * @param { string } [shadowFilter] - ShadowFilter. (기본은 지금 거르기)
 	 * @returns { string | null } SHADOW_FILTER_HARD, SHADOW_FILTER_PCSS 나 null.
 	 * @private
 	 */
-	readShadowFilterDefineName() {
+	readShadowFilterDefineName(shadowFilter = this.#shadowFilter) {
 		let defineName = null;
-		if (this.#shadowFilter === ShadowFilter.hard) {
+		if (shadowFilter === ShadowFilter.hard) {
 			defineName = "SHADOW_FILTER_HARD";
 		}
-		else if (this.#shadowFilter === ShadowFilter.pcss16 || this.#shadowFilter === ShadowFilter.pcss32) {
+		else if (shadowFilter === ShadowFilter.pcss16 || shadowFilter === ShadowFilter.pcss32) {
 			defineName = "SHADOW_FILTER_PCSS";
 		}
 		if (defineName === null || !this.#fragmentShaderSource.includes(defineName)) {
 			return null;
 		}
 		return defineName;
+	}
+
+	//==============================================================================
+	// 그릴 때 쓸 본 패스 변형을 그리지 않고 미리 짓기. (유니티 ShaderVariantCollection.WarmUp 꼴)
+	// - 본 패스, 그림자 깊이, 선은 생성 때 짓는다. 처음 쓸 때 짓는 것은 해 그림자 거르기의 변형(SHADOW_FILTER_HARD, SHADOW_FILTER_PCSS)이라 그것을 앞당긴다.
+	// - 지금 거르기(품질 단계를 따르면 지금 품질 값을 먼저 건다)와 shadowFilterList 의 거르기 가운데 원본에 그 변형이 있고 아직 짓지 않은 것을 칸으로 맡긴다.
+	// - 칸은 걸음마다 SHADER_PREWARM_FINISH_PER_STEP 개까지 그 자리에서 짓는다. ShaderProgramPrewarmGroup 에 넣으면 그 update 의 시간 예산 안에서 짓는다. (HumanSkinRenderer 도 같다)
+	//==============================================================================
+	/**
+	 * @param { Array<string> } [shadowFilterList] - 더 지을 거르기. (ShadowFilter 의 값, 품질 단계를 바꿀 때 쓸 것, 기본 빈 배열)
+	 * @returns { ShaderProgramPrewarm } 미리 짓기의 진행. (isReady, wait, getProgress)
+	 * @example <caption>그림자 품질 단계를 바꿀 때 쓸 PCSS 변형까지 미리 짓기</caption>
+	 * import { SkinnedModelRenderer, ShadowFilter } from "./vanilla.js";
+	 * const renderer = new SkinnedModelRenderer(document.createElement("canvas").getContext("webgl2"));
+	 * renderer.setShadowFilter(ShadowFilter.hard);
+	 * const prewarm = renderer.prewarm([ShadowFilter.pcss16]);
+	 * prewarm.wait().then(() => {
+	 * 	if (!prewarm.isReady() || prewarm.getTotalCount() !== 2) {
+	 * 		throw new Error("skinned prewarm " + prewarm.getTotalCount());
+	 * 	}
+	 * });
+	 */
+	prewarm(shadowFilterList = []) {
+		this.followQualitySettings();
+		const unitList = [];
+		for (const shadowFilter of [this.#shadowFilter, ...shadowFilterList]) {
+			const defineName = this.readShadowFilterDefineName(shadowFilter);
+			if (defineName !== null && !this.#filterShaderPrograms.has(defineName) && !unitList.includes(defineName)) {
+				unitList.push(defineName);
+			}
+		}
+		return new ShaderProgramPrewarm((pendingUnitList) => this.advancePrewarm(pendingUnitList), unitList);
+	}
+
+	//==============================================================================
+	// 미리 짓기 한 걸음. (거르기 변형을 SHADER_PREWARM_FINISH_PER_STEP 개까지 그 자리에서 짓고 뺀다)
+	//==============================================================================
+	/**
+	 * @param { Array<string> } unitList - prewarm 이 맡긴 변형 정의 이름. (끝낸 것은 이 배열에서 뺀다)
+	 * @returns { boolean } 모두 끝났으면 true.
+	 * @private
+	 */
+	advancePrewarm(unitList) {
+		let finishBudget = SHADER_PREWARM_FINISH_PER_STEP;
+		while (finishBudget > 0 && unitList.length > 0) {
+			const defineName = unitList.shift();
+			finishBudget -= 1;
+			try {
+				this.readFilterShaderProgram(defineName);
+			}
+			catch (error) {
+				// 컨텍스트를 잃은 탓 같은 것은 그릴 때 다시 짓고 알린다.
+			}
+		}
+		return unitList.length === 0;
 	}
 
 	//==============================================================================

@@ -20,6 +20,16 @@ import { IndirectMode } from "./shader.js";
  */
 export const SHADER_PREWARM_FINISH_PER_STEP = 3;
 
+/**
+ * 미리 짓기 묶음이 프레임마다 쓰는 기본 시간 예산. (밀리초, ShaderProgramPrewarmGroup.update 의 기본값과 wait 가 프레임마다 쓰는 값)
+ * @example
+ * import { SHADER_PREWARM_TIME_BUDGET } from "./vanilla.js";
+ * if (SHADER_PREWARM_TIME_BUDGET !== 4) {
+ * 	throw new Error("time budget " + SHADER_PREWARM_TIME_BUDGET);
+ * }
+ */
+export const SHADER_PREWARM_TIME_BUDGET = 4;
+
 
 //==============================================================================
 // 셰이더 프로그램 캐시. (렌더러 하나의 프로그램 짓기 바탕, three.js WebGLPrograms 와 getProgramCacheKey 꼴)
@@ -339,7 +349,9 @@ export class ShaderProgramPrewarm {
 	//==============================================================================
 	/** @private @type { Function } */ #advance;
 	/** @private @type { Array<object> } */ #unitList;
+	/** @private @type { number } */ #totalCount; // 만들 때 맡긴 칸 수.
 	/** @private @type { boolean } */ #isReady;
+	/** @private @type { boolean } */ #isGroupDriven; // 묶음(ShaderProgramPrewarmGroup)이 걸음을 맡았는지. (참이면 스스로 다음 프레임을 부르지 않는다)
 	/** @private @type { Promise<void> } */ #promise;
 	/** @private @type { Function } */ #resolve;
 
@@ -354,7 +366,9 @@ export class ShaderProgramPrewarm {
 	constructor(advance, unitList) {
 		this.#advance = advance;
 		this.#unitList = unitList;
+		this.#totalCount = unitList.length;
 		this.#isReady = false;
+		this.#isGroupDriven = false;
 		this.#resolve = null;
 		this.#promise = new System.Promise((resolve) => {
 			this.#resolve = resolve;
@@ -363,18 +377,13 @@ export class ShaderProgramPrewarm {
 	}
 
 	//==============================================================================
-	// 한 걸음. (끝난 컴파일을 끝내고, 남았으면 다음 프레임에 다시)
+	// 한 걸음. (끝난 컴파일을 끝내고, 남았으면 다음 프레임에 다시, 묶음이 걸음을 맡았으면 하지 않는다)
 	//==============================================================================
 	/**
 	 * @private
 	 */
 	step() {
-		if (this.#isReady) {
-			return;
-		}
-		if (this.#advance(this.#unitList)) {
-			this.#isReady = true;
-			this.#resolve();
+		if (this.#isGroupDriven || this.stepOnce()) {
 			return;
 		}
 		if (typeof System.requestAnimationFrame === "function") {
@@ -390,6 +399,34 @@ export class ShaderProgramPrewarm {
 	}
 
 	//==============================================================================
+	// 한 걸음만 가기. (다음 프레임을 부르지 않는다, 묶음의 update 가 부른다)
+	//==============================================================================
+	/**
+	 * @returns { boolean } 모두 지었으면 true.
+	 * @private
+	 */
+	stepOnce() {
+		if (this.#isReady) {
+			return true;
+		}
+		if (this.#advance(this.#unitList)) {
+			this.#isReady = true;
+			this.#resolve();
+		}
+		return this.#isReady;
+	}
+
+	//==============================================================================
+	// 걸음을 묶음에 맡기기. (ShaderProgramPrewarmGroup.add 가 부른다, 그 뒤로는 스스로 다음 프레임을 부르지 않는다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	attachGroup() {
+		this.#isGroupDriven = true;
+	}
+
+	//==============================================================================
 	// 다 지었는지.
 	//==============================================================================
 	/**
@@ -400,12 +437,284 @@ export class ShaderProgramPrewarm {
 	}
 
 	//==============================================================================
+	// 맡긴 칸 수 반환. (만들 때의 수, 그 자리에서 이미 지은 것은 들지 않는다)
+	//==============================================================================
+	/**
+	 * @returns { number } 칸 수.
+	 * @example
+	 * import { ShaderProgramPrewarm } from "./vanilla.js";
+	 * const prewarm = new ShaderProgramPrewarm((unitList) => {
+	 * 	unitList.pop();
+	 * 	return unitList.length === 0;
+	 * }, ["first", "second", "third"]);
+	 * if (prewarm.getTotalCount() !== 3 || prewarm.getFinishedCount() !== 1) {
+	 * 	throw new Error("counts " + prewarm.getFinishedCount() + "/" + prewarm.getTotalCount());
+	 * }
+	 */
+	getTotalCount() {
+		return this.#totalCount;
+	}
+
+	//==============================================================================
+	// 끝낸 칸 수 반환. (맡긴 칸에서 빠진 것, 다 지었으면 getTotalCount 와 같다)
+	//==============================================================================
+	/**
+	 * @returns { number } 끝낸 칸 수.
+	 */
+	getFinishedCount() {
+		if (this.#isReady) {
+			return this.#totalCount;
+		}
+		return System.Math.max(0, this.#totalCount - this.#unitList.length);
+	}
+
+	//==============================================================================
+	// 진행률 반환. (끝낸 칸 / 맡긴 칸, 맡긴 칸이 없으면 다 지었을 때 1)
+	//==============================================================================
+	/**
+	 * @returns { number } 0 ~ 1.
+	 * @example
+	 * import { ShaderProgramPrewarm } from "./vanilla.js";
+	 * const prewarm = new ShaderProgramPrewarm((unitList) => {
+	 * 	unitList.pop();
+	 * 	return unitList.length === 0;
+	 * }, ["first", "second", "third", "fourth"]);
+	 * if (prewarm.getProgress() !== 0.25) {
+	 * 	throw new Error("progress " + prewarm.getProgress());
+	 * }
+	 */
+	getProgress() {
+		if (this.#totalCount === 0) {
+			return this.#isReady ? 1 : 0;
+		}
+		return this.getFinishedCount() / this.#totalCount;
+	}
+
+	//==============================================================================
 	// 다 지을 때까지 기다리기.
+	//==============================================================================
+	/**
+	 * @returns { Promise<void> } 다 지으면 풀리는 약속. (묶음에 넣었으면 묶음의 update 나 wait 가 걸음을 간다)
+	 */
+	wait() {
+		return this.#promise;
+	}
+}
+
+
+//==============================================================================
+// 장면 미리 짓기 묶음. (여러 렌더러와 후처리의 미리 짓기를 모아 프레임 시간 예산 안에서 나눠 짓고 진행률을 묻는다)
+// - 유니티 ShaderVariantCollection.WarmUpProgressively(변형 수만큼씩 나눠 짓고 끝났는지 돌려줌)와 warmedUpVariantCount, variantCount, 언리얼 PSO 미리 캐시의 남은 수와 같은 자리다.
+// - 넣는 것: ShaderProgramPrewarm 과 그 파생. (ToonRenderer.prewarmDrawQueue, ToonPostProcess.prewarm, SkinnedModelRenderer.prewarm 의 결과)
+// - update(밀리초) 를 프레임마다 부른다. 넣은 것을 돌아가며 한 걸음씩(SHADER_PREWARM_FINISH_PER_STEP 개까지) 가고, 예산을 다 쓰거나 더 나아갈 것이 없으면(병렬 컴파일을 기다림) 돌아온다.
+//   넣은 것은 스스로 다음 프레임을 부르지 않는다. update 를 부르지 않으려면 wait 가 프레임마다 SHADER_PREWARM_TIME_BUDGET 으로 부른다.
+// - 병렬 컴파일 확장(KHR_parallel_shader_compile)이 있으면 컴파일은 미리 짓기를 부를 때 맡겨져 GPU 쪽에서 돌고, 예산은 끝내기(결과 확인, 칸에 넣기)와 그 자리에서 짓는 것(전체 화면 패스)에 쓴다.
+//   확장이 없으면 툰 그리기 줄의 변형은 미리 짓기를 부를 때 그 자리에서 지어져 있고, 후처리와 다른 렌더러의 것은 update 의 예산 안에서 하나씩 짓는다.
+// - 다 짓기 전에 그려도 된다. 아직 안 지은 것은 그 렌더러가 하던 대로 한다. (그릴 때 그 자리에서 짓거나, 툰 렌더러가 setAsyncProgramBuild 로 맡기는 길이면 짓는 동안 기본 변형으로 그린다)
+//==============================================================================
+/**
+ * @class
+ * @example <caption>불러오는 동안 장면의 그리기 줄과 후처리를 미리 짓고 프레임마다 나눠 끝내기</caption>
+ * import { ShaderProgramPrewarmGroup, ToonRenderer, ToonPostProcess, ToonDrawQueue, MeshBuilder, createSphereGeometry, Matrix4 } from "./vanilla.js";
+ * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+ * const postProcess = new ToonPostProcess(webGL2RenderingContext, 320, 180);
+ * postProcess.setFxaa(true, 0.5);
+ * const renderer = new ToonRenderer(webGL2RenderingContext);
+ * const builder = new MeshBuilder();
+ * builder.addPart(createSphereGeometry(0.5, 16, 10), Matrix4.createIdentity(), "#c0d0ff");
+ * const mesh = renderer.createMesh(builder.readArrays());
+ * const queue = new ToonDrawQueue();
+ * queue.addMesh(mesh, Matrix4.createIdentity(), { castsShadow: false });
+ * const group = new ShaderProgramPrewarmGroup();
+ * group.add(renderer.prewarmDrawQueue(queue)).add(postProcess.prewarm());
+ * const isReady = group.update(4);
+ * console.log(isReady, group.getFinishedCount() + "/" + group.getTotalCount(), group.getProgress());
+ * group.wait().then(() => {
+ * 	if (!group.isReady() || group.getProgress() !== 1) {
+ * 		throw new Error("group is not ready");
+ * 	}
+ * });
+ */
+export class ShaderProgramPrewarmGroup {
+	//==============================================================================
+	// 멤버 변수 목록.
+	//==============================================================================
+	/** @private @type { Array<ShaderProgramPrewarm> } */ #prewarmList; // 넣은 미리 짓기.
+	/** @private @type { Promise<void> | null } */ #promise; // wait 가 돌려준 약속. (다 지으면 풀고 비운다)
+	/** @private @type { Function | null } */ #resolve;
+
+	//==============================================================================
+	// 생성. (빈 묶음, 비었으면 다 지은 것)
+	//==============================================================================
+	/**
+	 * @constructor
+	 */
+	constructor() {
+		this.#prewarmList = [];
+		this.#promise = null;
+		this.#resolve = null;
+	}
+
+	//==============================================================================
+	// 미리 짓기 넣기. (그 뒤로 걸음은 이 묶음이 간다)
+	//==============================================================================
+	/**
+	 * @param { ShaderProgramPrewarm } prewarm - 넣을 미리 짓기. (ToonRenderer.prewarmDrawQueue, ToonPostProcess.prewarm, SkinnedModelRenderer.prewarm 의 결과)
+	 * @returns { ShaderProgramPrewarmGroup } 이 묶음. (이어 부르기)
+	 * @example
+	 * import { ShaderProgramPrewarmGroup, ShaderProgramPrewarm } from "./vanilla.js";
+	 * const group = new ShaderProgramPrewarmGroup();
+	 * group.add(new ShaderProgramPrewarm((unitList) => unitList.length === 0, []));
+	 * if (!group.isReady() || group.getTotalCount() !== 0) {
+	 * 	throw new Error("empty prewarm is not ready");
+	 * }
+	 */
+	add(prewarm) {
+		prewarm.attachGroup();
+		this.#prewarmList.push(prewarm);
+		return this;
+	}
+
+	//==============================================================================
+	// 프레임마다 부르기. (시간 예산 안에서 넣은 것을 돌아가며 한 걸음씩 간다)
+	// - 예산을 넘기면 그 자리에서 멈춘다. 한 걸음은 끊지 않으니 예산은 대략이다. (한 걸음은 SHADER_PREWARM_FINISH_PER_STEP 개까지)
+	// - 한 바퀴를 돌아도 끝낸 것이 없으면(병렬 컴파일이 아직 돌고 있음) 예산이 남아도 돌아온다.
+	//==============================================================================
+	/**
+	 * @param { number } [timeBudgetMilliseconds] - 이번 프레임에 쓸 시간. (밀리초, 기본 SHADER_PREWARM_TIME_BUDGET)
+	 * @returns { boolean } 모두 지었으면 true.
+	 * @example
+	 * import { ShaderProgramPrewarmGroup, ShaderProgramPrewarm } from "./vanilla.js";
+	 * const group = new ShaderProgramPrewarmGroup();
+	 * group.add(new ShaderProgramPrewarm((unitList) => {
+	 * 	unitList.pop();
+	 * 	return unitList.length === 0;
+	 * }, ["first", "second", "third"]));
+	 * while (!group.update(4)) {
+	 * }
+	 * if (group.getFinishedCount() !== 3) {
+	 * 	throw new Error("finished " + group.getFinishedCount());
+	 * }
+	 */
+	update(timeBudgetMilliseconds = SHADER_PREWARM_TIME_BUDGET) {
+		const startTime = System.performance.now();
+		let isAdvanced = true;
+		while (isAdvanced) {
+			isAdvanced = false;
+			for (const prewarm of this.#prewarmList) {
+				if (prewarm.isReady()) {
+					continue;
+				}
+				const finishedCount = prewarm.getFinishedCount();
+				if (prewarm.stepOnce() || prewarm.getFinishedCount() > finishedCount) {
+					isAdvanced = true;
+				}
+				if (System.performance.now() - startTime >= timeBudgetMilliseconds) {
+					isAdvanced = false;
+					break;
+				}
+			}
+		}
+		const isReady = this.isReady();
+		if (isReady && this.#resolve !== null) {
+			const resolve = this.#resolve;
+			this.#promise = null;
+			this.#resolve = null;
+			resolve();
+		}
+		return isReady;
+	}
+
+	//==============================================================================
+	// 다 지었는지. (넣은 것이 모두 다 지었거나 넣은 것이 없으면 true)
+	//==============================================================================
+	/**
+	 * @returns { boolean } 모두 지었으면 true.
+	 */
+	isReady() {
+		return this.#prewarmList.every((prewarm) => prewarm.isReady());
+	}
+
+	//==============================================================================
+	// 다 지을 때까지 기다리기. (프레임마다 SHADER_PREWARM_TIME_BUDGET 으로 update 를 스스로 부른다)
 	//==============================================================================
 	/**
 	 * @returns { Promise<void> } 다 지으면 풀리는 약속.
 	 */
 	wait() {
+		if (this.isReady()) {
+			return System.Promise.resolve();
+		}
+		if (this.#promise === null) {
+			this.#promise = new System.Promise((resolve) => {
+				this.#resolve = resolve;
+			});
+			this.driveFrame();
+		}
 		return this.#promise;
+	}
+
+	//==============================================================================
+	// wait 의 한 프레임. (update 를 부르고, 남았으면 다음 프레임에 다시)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	driveFrame() {
+		if (this.update(SHADER_PREWARM_TIME_BUDGET)) {
+			return;
+		}
+		if (typeof System.requestAnimationFrame === "function") {
+			System.requestAnimationFrame(() => {
+				this.driveFrame();
+			});
+		}
+		else {
+			System.setTimeout(() => {
+				this.driveFrame();
+			}, 16);
+		}
+	}
+
+	//==============================================================================
+	// 넣은 것의 맡긴 칸 수 합 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 칸 수.
+	 */
+	getTotalCount() {
+		let totalCount = 0;
+		for (const prewarm of this.#prewarmList) {
+			totalCount += prewarm.getTotalCount();
+		}
+		return totalCount;
+	}
+
+	//==============================================================================
+	// 넣은 것의 끝낸 칸 수 합 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 끝낸 칸 수.
+	 */
+	getFinishedCount() {
+		let finishedCount = 0;
+		for (const prewarm of this.#prewarmList) {
+			finishedCount += prewarm.getFinishedCount();
+		}
+		return finishedCount;
+	}
+
+	//==============================================================================
+	// 진행률 반환. (끝낸 칸 합 / 맡긴 칸 합, 칸이 없으면 다 지었을 때 1)
+	//==============================================================================
+	/**
+	 * @returns { number } 0 ~ 1. (로딩 막대에 쓴다)
+	 */
+	getProgress() {
+		const totalCount = this.getTotalCount();
+		if (totalCount === 0) {
+			return this.isReady() ? 1 : 0;
+		}
+		return this.getFinishedCount() / totalCount;
 	}
 }

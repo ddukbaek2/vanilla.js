@@ -11,6 +11,7 @@ import { ToonScreenOutline } from "./toonscreenoutline.js";
 import { readColorSpace, readEngineColorSpace, addColorSpaceDefine } from "../../core/graphic/colorspace.js";
 import { FrameProfiler } from "../../core/graphic/frameprofiler.js";
 import { QualityItem, readEngineQualitySettings } from "../../core/qualitysettings.js";
+import { ShaderProgramPrewarm, SHADER_PREWARM_FINISH_PER_STEP } from "../shaderprogramcache.js";
 
 
 /**
@@ -1389,10 +1390,22 @@ export class ToonPostProcess {
 		else if (this.#finishRenderTarget.getWidth() !== targetWidth || this.#finishRenderTarget.getHeight() !== targetHeight) {
 			this.#finishRenderTarget.resize(targetWidth, targetHeight);
 		}
+		this.readFxaaPass();
+		return this.#finishRenderTarget;
+	}
+
+	//==============================================================================
+	// FXAA 패스 꺼내기. (처음 부를 때 짓는다, 끝 화면 판을 읽는 마지막 패스)
+	//==============================================================================
+	/**
+	 * @returns { FullscreenPass } FXAA 패스.
+	 * @private
+	 */
+	readFxaaPass() {
 		if (this.#fxaaPass === null) {
 			this.#fxaaPass = new FullscreenPass(this.#webGL2RenderingContext, FXAA_FRAGMENT_SHADER);
 		}
-		return this.#finishRenderTarget;
+		return this.#fxaaPass;
 	}
 
 	//==============================================================================
@@ -3080,6 +3093,136 @@ export class ToonPostProcess {
 			this.applyBloomMaximumIterationCount(qualitySettings.getValue(QualityItem.bloomMaximumIterationCount));
 		}
 		this.applyGlareQuality(qualitySettings);
+	}
+
+	//==============================================================================
+	// 지금 설정이 그릴 때 쓸 프로그램을 그리지 않고 미리 짓기. (유니티 ShaderVariantCollection.WarmUp, 언리얼 PSO 미리 캐시 꼴)
+	// - 처음 쓸 때 짓던 것을 앞당긴다. 품질 단계를 따르는 항목은 지금 품질 값을 먼저 건다. (begin 과 같다) 이미 지은 것과 생성 때 짓는 것(기본 합성, 블룸, 다단 블룸)은 칸에 넣지 않는다.
+	//   칸: 톤매핑 곡선과 색 표에 맞는 합성(composite), FXAA(fxaa, 켰거나 후처리 뒤 그리기가 있을 때), 후처리 뒤 그리기의 옮기기(afterPostProcessCopy, FXAA 를 끄고 후처리 뒤 그리기가 있을 때),
+	//   글레어 셋(glare, 블룸과 함께 켰을 때), 기본 블룸의 넓게 읽는 밝은 곳 뽑기(bloomWideBright, 블룸 해상도 배율이 반보다 작을 때), 모서리 어둠 셋(ambientOcclusion, 켰을 때), 모서리 어둠의 미리 그리기(ambientOcclusionPrepass, 켜고 options 로 줬을 때).
+	// - 칸은 걸음마다 SHADER_PREWARM_FINISH_PER_STEP 개까지 그 자리에서 짓는다. (전체 화면 패스는 작아 병렬 컴파일에 맡기지 않는다) ShaderProgramPrewarmGroup 에 넣으면 그 update 의 시간 예산 안에서 짓는다.
+	// - 다 짓기 전에 그려도 된다. 아직 안 지은 것은 그릴 때 짓는다. (화면은 같다) 짓다 실패한 칸은 그릴 때 다시 짓고 알린다.
+	//==============================================================================
+	/**
+	 * @param { object } [options] - 지금 상태로는 알 수 없는 것. (기본 빈 객체)
+	 * @param { boolean } [options.isAfterPostProcessDrawn] - 후처리 뒤 그리기(addAfterPostProcessPass, ToonDrawQueue 의 isDrawnAfterPostProcess)를 쓸 장면인지. (기본 false, 지금 넣어 둔 것이 있으면 참으로 본다)
+	 * @param { boolean } [options.isAmbientOcclusionPrepassDrawn] - 모서리 어둠을 바깥선 없이(getAmbientOcclusionPrepass) 셀 장면인지. (기본 false, ToonDrawQueue 가 setScreenOutline 없이 모서리 어둠을 켜면 쓴다)
+	 * @returns { ShaderProgramPrewarm } 미리 짓기의 진행. (isReady, wait, getProgress)
+	 * @example <caption>FXAA 와 글레어를 켠 후처리를 첫 프레임 앞에 미리 짓기</caption>
+	 * import { ToonPostProcess } from "./vanilla.js";
+	 * const postProcess = new ToonPostProcess(document.createElement("canvas").getContext("webgl2"), 320, 180);
+	 * postProcess.setFxaa(true, 0.5);
+	 * postProcess.setGlare({ isEnabled: true });
+	 * const prewarm = postProcess.prewarm();
+	 * prewarm.wait().then(() => {
+	 * 	if (!prewarm.isReady() || prewarm.getProgress() !== 1) {
+	 * 		throw new Error("post process prewarm is not ready");
+	 * 	}
+	 * });
+	 */
+	prewarm(options = {}) {
+		this.followQualitySettings();
+		const isAfterPostProcessDrawn = options.isAfterPostProcessDrawn === true || this.#afterPostProcessPassList.length > 0;
+		const unitList = [];
+		const compositePassKey = this.readCompositePassKey();
+		if (compositePassKey !== null && !this.#compositePassTable.has(compositePassKey)) {
+			unitList.push("composite");
+		}
+		if (this.#fxaaPass === null && (this.#isFxaaEnabled || isAfterPostProcessDrawn)) {
+			unitList.push("fxaa");
+		}
+		if (this.#afterPostProcessCopyPass === null && isAfterPostProcessDrawn && !this.#isFxaaEnabled) {
+			unitList.push("afterPostProcessCopy");
+		}
+		if (this.#glarePasses === null && this.isGlareDrawn()) {
+			unitList.push("glare");
+		}
+		if (this.#isBloomEnabled && this.#multiLevelBloomEffect === null && this.#bloomEffect.getResolutionScale() < BLOOM_RESOLUTION_SCALE_DEFAULT) {
+			unitList.push("bloomWideBright");
+		}
+		if (this.#ambientOcclusionPasses === null && this.#ambientOcclusion.isEnabled) {
+			unitList.push("ambientOcclusion");
+		}
+		if (this.#ambientOcclusionPrepass === null && this.#ambientOcclusion.isEnabled && options.isAmbientOcclusionPrepassDrawn === true) {
+			unitList.push("ambientOcclusionPrepass");
+		}
+		return new ShaderProgramPrewarm((pendingUnitList) => this.advancePrewarm(pendingUnitList), unitList);
+	}
+
+	//==============================================================================
+	// 이번 합성 프로그램의 표 이름. (readCompositePass 와 같은 셈, 정의가 없으면 표에 없는 기본)
+	//==============================================================================
+	/**
+	 * @returns { string | null } 정의 묶음 이름. (기본 합성이면 null)
+	 * @private
+	 */
+	readCompositePassKey() {
+		const defineList = [];
+		const toneMappingDefine = this.#useFloatColor ? TONE_MAPPING_DEFINE_TABLE[this.#toneMapping] : null;
+		if (toneMappingDefine !== null) {
+			defineList.push(toneMappingDefine);
+		}
+		if (this.isColorLookupApplied()) {
+			defineList.push("TOON_COLOR_LOOKUP");
+		}
+		return defineList.length > 0 ? defineList.join(" ") : null;
+	}
+
+	//==============================================================================
+	// 미리 짓기 한 걸음. (칸을 SHADER_PREWARM_FINISH_PER_STEP 개까지 그 자리에서 짓고 뺀다)
+	//==============================================================================
+	/**
+	 * @param { Array<string> } unitList - prewarm 이 맡긴 칸. (끝낸 것은 이 배열에서 뺀다)
+	 * @returns { boolean } 모두 끝났으면 true.
+	 * @private
+	 */
+	advancePrewarm(unitList) {
+		let finishBudget = SHADER_PREWARM_FINISH_PER_STEP;
+		while (finishBudget > 0 && unitList.length > 0) {
+			const unit = unitList.shift();
+			finishBudget -= 1;
+			try {
+				switch (unit) {
+					case "composite": {
+						this.readCompositePass();
+						break;
+					}
+					case "fxaa": {
+						this.readFxaaPass();
+						break;
+					}
+					case "afterPostProcessCopy": {
+						if (this.#afterPostProcessCopyPass === null) {
+							this.#afterPostProcessCopyPass = new FullscreenPass(this.#webGL2RenderingContext, AFTER_POST_PROCESS_COPY_FRAGMENT_SHADER);
+						}
+						break;
+					}
+					case "glare": {
+						this.readGlarePasses();
+						break;
+					}
+					case "bloomWideBright": {
+						this.#bloomEffect.readWideBrightPass();
+						break;
+					}
+					case "ambientOcclusion": {
+						this.readAmbientOcclusionPasses();
+						break;
+					}
+					case "ambientOcclusionPrepass": {
+						this.getAmbientOcclusionPrepass();
+						break;
+					}
+					default: {
+						break;
+					}
+				}
+			}
+			catch (error) {
+				// 컨텍스트를 잃은 탓 같은 것은 그릴 때 다시 짓고 알린다.
+			}
+		}
+		return unitList.length === 0;
 	}
 
 	//==============================================================================
