@@ -6,6 +6,7 @@ import { SkinnedModelRenderer, MORPH_GLSL } from "./skinnedmodelrenderer.js";
 import { JOINT_BLOCK_GLSL } from "./jointblock.js";
 import { ShaderProgram } from "../core/graphic/shaderprogram.js";
 import { QualityItem, readEngineQualitySettings } from "../core/qualitysettings.js";
+import { SHADOW_PCSS_GLSL } from "./shadowmap.js";
 
 
 //==============================================================================
@@ -68,7 +69,12 @@ uniform int useAlphaCutout;
 uniform float subsurfaceFactor;
 uniform int shadingMode;
 uniform int passMode;
+#ifdef SHADOW_FILTER_PCSS
+uniform highp sampler2D shadowMapTexture;
+uniform vec4 shadowFilterSettings;
+#else
 uniform highp sampler2DShadow shadowMapTexture;
+#endif
 uniform float shadowStrength;
 uniform float shadowTexelSize;
 uniform float shadowSoftness;
@@ -122,8 +128,11 @@ const vec2 POISSON_DISK[${SHADOW_SAMPLE_COUNT}] = vec2[](
 float interleavedGradientNoise(vec2 screenPosition) {
 	return fract(52.9829189 * fract(dot(screenPosition, vec2(0.06711056, 0.00583715))));
 }
+#ifdef SHADOW_FILTER_PCSS
+${SHADOW_PCSS_GLSL}#endif
 
 // 섀도우. (회전 포아송 PCF — 비교 샘플러, 경사 비례 바이어스)
+// - 품질 항목 shadowFilter 를 따른다. (SkinnedModelRenderer.setShadowFilter) pcf3x3 은 이 회전 포아송 PCF, SHADOW_FILTER_HARD 는 비교 한 번(치우침에 거르기 반지름의 비 1 / 1.5), SHADOW_FILTER_PCSS 는 PCSS 다.
 float sampleShadowFactor(float normalDotLight) {
 	vec3 projected = lightSpacePosition.xyz / lightSpacePosition.w;
 	projected = projected * 0.5 + 0.5;
@@ -131,6 +140,11 @@ float sampleShadowFactor(float normalDotLight) {
 		return 1.0;
 	}
 	float bias = 0.0012 + 0.0035 * (1.0 - normalDotLight);
+#if defined(SHADOW_FILTER_PCSS)
+	return readPercentageCloserSoftShadow(shadowMapTexture, vec3(projected.xy, projected.z - bias), shadowTexelSize, shadowFilterSettings, gl_FragCoord.xy);
+#elif defined(SHADOW_FILTER_HARD)
+	return texture(shadowMapTexture, vec3(projected.xy, projected.z - bias * (1.0 / 1.5)));
+#else
 	float angle = interleavedGradientNoise(gl_FragCoord.xy) * 2.0 * PI;
 	float cosine = cos(angle);
 	float sine = sin(angle);
@@ -145,6 +159,7 @@ float sampleShadowFactor(float normalDotLight) {
 		shadowSum += texture(shadowMapTexture, vec3(projected.xy + tapOffset, projected.z - bias));
 	}
 	return shadowSum / float(max(shadowSampleCount, 1));
+#endif
 }
 
 // 화면 공간 미분 코탄젠트 프레임. (탄젠트 어트리뷰트 불필요)
@@ -884,7 +899,7 @@ export class HumanSkinRenderer extends SkinnedModelRenderer {
 	drawPass(skinnedModel, viewProjectionElements, modelMatrixElements, cameraX, cameraY, cameraZ, passMode, worldOffset = null) {
 		this.followQualitySettings();
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
-		const shaderProgram = this.getShaderProgram();
+		const shaderProgram = this.getActiveShaderProgram();
 		shaderProgram.useProgram();
 		const viewProjectionLocation = shaderProgram.getUniformLocation("viewProjectionMatrix");
 		webGL2RenderingContext.uniformMatrix4fv(viewProjectionLocation, false, viewProjectionElements);
@@ -896,6 +911,7 @@ export class HumanSkinRenderer extends SkinnedModelRenderer {
 		webGL2RenderingContext.uniform3f(cameraPositionLocation, cameraX - renderOrigin[0], cameraY - renderOrigin[1], cameraZ - renderOrigin[2]);
 		this.applyEnvironmentUniforms(shaderProgram);
 		this.applyShadowUniforms(shaderProgram);
+		const isShadowDepthRead = this.applyShadowFilterUniforms(shaderProgram);
 		const passModeLocation = shaderProgram.getUniformLocation("passMode");
 		webGL2RenderingContext.uniform1i(passModeLocation, passMode);
 		const hairSwayLocation = shaderProgram.getUniformLocation("hairSway");
@@ -921,7 +937,7 @@ export class HumanSkinRenderer extends SkinnedModelRenderer {
 			this.uploadJointMatrices(skin.jointMatrixArray);
 			this.applyMorphUniforms(shaderProgram, drawable);
 			webGL2RenderingContext.uniform1i(shadingModeLocation, shadingMode);
-			drawable.material.apply();
+			drawable.material.apply(shaderProgram);
 			webGL2RenderingContext.bindVertexArray(drawable.vertexArray);
 			if (drawable.isIndexed) {
 				webGL2RenderingContext.drawElements(webGL2RenderingContext.TRIANGLES, drawable.indexCount, drawable.indexComponentType, drawable.indexByteOffset);
@@ -931,6 +947,9 @@ export class HumanSkinRenderer extends SkinnedModelRenderer {
 			}
 		}
 		webGL2RenderingContext.bindVertexArray(null);
+		if (isShadowDepthRead) {
+			this.bindShadowDepthSampler(false);
+		}
 	}
 
 	//==============================================================================
@@ -1078,7 +1097,7 @@ export class HumanSkinRenderer extends SkinnedModelRenderer {
 		webGL2RenderingContext.uniform1f(shadowSoftnessLocation, this.#shadowSoftness);
 		const shadowSampleCountLocation = shaderProgram.getUniformLocation("shadowSampleCount");
 		webGL2RenderingContext.uniform1i(shadowSampleCountLocation, this.#shadowSampleCount);
-		if (this.#shadowMapTexture && this.#lightViewProjectionElements) {
+		if (this.isShadowEnabled() && this.#shadowMapTexture && this.#lightViewProjectionElements) {
 			const lightViewProjectionLocation = shaderProgram.getUniformLocation("lightViewProjectionMatrix");
 			webGL2RenderingContext.uniformMatrix4fv(lightViewProjectionLocation, false, this.#lightViewProjectionElements);
 			const shadowTexelSizeLocation = shaderProgram.getUniformLocation("shadowTexelSize");
@@ -1104,9 +1123,10 @@ export class HumanSkinRenderer extends SkinnedModelRenderer {
 	 * @param { WebGLTexture | null } shadowMapTexture 섀도우 맵 깊이 텍스처. (비교 샘플링, null 이면 그림자를 받지 않는다)
 	 * @param { Float32Array | null } lightViewProjectionElements 광원 뷰 투영 행렬 원소. (null 이면 그림자를 받지 않는다)
 	 * @param { number } texelSize 섀도우 맵 한 텍셀의 텍스처 좌표 크기. (1 / 해상도, 표본 간격)
+	 * @param { number } [lightAngularRadius] PCSS 빛 각반지름. (라디안, SkinnedModelRenderer.setShadowMap)
 	 */
-	setShadowMap(shadowMapTexture, lightViewProjectionElements, texelSize) {
-		super.setShadowMap(shadowMapTexture, lightViewProjectionElements, texelSize);
+	setShadowMap(shadowMapTexture, lightViewProjectionElements, texelSize, lightAngularRadius = undefined) {
+		super.setShadowMap(shadowMapTexture, lightViewProjectionElements, texelSize, lightAngularRadius);
 		this.#shadowMapTexture = shadowMapTexture;
 		this.#lightViewProjectionElements = lightViewProjectionElements;
 		this.#shadowTexelSize = texelSize;
@@ -1168,7 +1188,7 @@ export class HumanSkinRenderer extends SkinnedModelRenderer {
 
 	//==============================================================================
 	// 품질 항목을 따를지 설정. (유니티 카메라의 'Use settings from Render Pipeline Asset' 꼴)
-	// - 사람 피부 렌더러가 따르는 항목은 skinShadowSampleCount 하나다. 다른 항목은 무시한다.
+	// - 사람 피부 렌더러가 따르는 항목은 skinShadowSampleCount 와 기반 렌더러의 shadowEnabled, shadowFilter 다. 다른 항목은 무시한다.
 	// - true 면 다음 프레임 입구에서 품질 설정의 지금 값을 다시 건다. false 면 지금 값을 그대로 둔다. 엔진이 없으면 따르지 않고 지금 값을 쓴다.
 	//==============================================================================
 	/**
@@ -1184,6 +1204,7 @@ export class HumanSkinRenderer extends SkinnedModelRenderer {
 	 */
 	setQualityFollowing(item, isFollowing) {
 		if (item !== QualityItem.skinShadowSampleCount) {
+			super.setQualityFollowing(item, isFollowing);
 			return;
 		}
 		this.#isShadowSampleCountQualityFollowing = isFollowing === true;
@@ -1197,11 +1218,11 @@ export class HumanSkinRenderer extends SkinnedModelRenderer {
 	//==============================================================================
 	/**
 	 * @param { string } item - 품질 항목.
-	 * @returns { boolean } 따르면 true. (사람 피부 렌더러가 따르지 않는 항목이면 false)
+	 * @returns { boolean } 따르면 true. (사람 피부 렌더러와 기반 렌더러가 따르지 않는 항목이면 false)
 	 */
 	isQualityFollowing(item) {
 		if (item !== QualityItem.skinShadowSampleCount) {
-			return false;
+			return super.isQualityFollowing(item);
 		}
 		return this.#isShadowSampleCountQualityFollowing;
 	}
@@ -1213,6 +1234,7 @@ export class HumanSkinRenderer extends SkinnedModelRenderer {
 	 * @private
 	 */
 	followQualitySettings() {
+		super.followQualitySettings();
 		if (!this.#isShadowSampleCountQualityFollowing) {
 			return;
 		}

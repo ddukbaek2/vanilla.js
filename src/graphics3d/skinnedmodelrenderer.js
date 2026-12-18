@@ -7,6 +7,8 @@ import { ShaderProgram } from "../core/graphic/shaderprogram.js";
 import { MORPH_TARGET_MAXIMUM } from "./skinnedmodel.js";
 import { JOINT_BLOCK_GLSL, JointBlockBuffer, MORPH_WEIGHT_VECTOR_COUNT } from "./jointblock.js";
 import { writeShiftedModelElements, ZERO_RENDER_ORIGIN } from "./toon/toonrenderer.js";
+import { SHADOW_PCSS_GLSL, DEFAULT_SHADOW_LIGHT_ANGULAR_RADIUS, readShadowFilterRadius, readShadowFilterSettings, createShadowDepthSampler } from "./shadowmap.js";
+import { QualityItem, ShadowFilter, readEngineQualitySettings } from "../core/qualitysettings.js";
 
 
 //==============================================================================
@@ -103,7 +105,12 @@ uniform float roughnessFactor;
 uniform vec3 emissiveFactor;
 uniform int useGlossiness;
 uniform int useAlphaCutout;
+#ifdef SHADOW_FILTER_PCSS
+uniform highp sampler2D shadowMapTexture;
+uniform vec4 shadowFilterSettings;
+#else
 uniform highp sampler2DShadow shadowMapTexture;
+#endif
 uniform float shadowStrength;
 uniform float shadowTexelSize;
 uniform vec3 sunDirection;
@@ -111,13 +118,22 @@ uniform vec3 cameraPosition;
 uniform vec3 fogColor;
 uniform vec2 fogRange;
 out vec4 outputColor;
+#ifdef SHADOW_FILTER_PCSS
+${SHADOW_PCSS_GLSL}#endif
 
+// 섀도우. (품질 항목 shadowFilter 를 따른다, 기본 3x3 PCF, SHADOW_FILTER_HARD 는 비교 한 번, SHADOW_FILTER_PCSS 는 PCSS)
+// - 깊이 치우침 0.0018 은 3x3 PCF 의 것이고, hard 는 거르기 반지름의 비(1 / 1.5)를 곱한 0.0012 다. (readShadowFilterRadius, 툰 렌더러와 같은 셈)
 float sampleShadowFactor() {
 	vec3 projected = lightSpacePosition.xyz / lightSpacePosition.w;
 	projected = projected * 0.5 + 0.5;
 	if (projected.x < 0.0 || projected.x > 1.0 || projected.y < 0.0 || projected.y > 1.0 || projected.z > 1.0) {
 		return 1.0;
 	}
+#if defined(SHADOW_FILTER_PCSS)
+	return readPercentageCloserSoftShadow(shadowMapTexture, vec3(projected.xy, projected.z - 0.0018), shadowTexelSize, shadowFilterSettings, gl_FragCoord.xy);
+#elif defined(SHADOW_FILTER_HARD)
+	return texture(shadowMapTexture, vec3(projected.xy, projected.z - 0.0012));
+#else
 	float shadowSum = 0.0;
 	for (int offsetY = -1; offsetY <= 1; ++offsetY) {
 		for (int offsetX = -1; offsetX <= 1; ++offsetX) {
@@ -126,6 +142,7 @@ float sampleShadowFactor() {
 		}
 	}
 	return shadowSum / 9.0;
+#endif
 }
 
 vec3 applyNormalMap(vec3 geometryNormal) {
@@ -345,6 +362,16 @@ export class SkinnedModelRenderer extends Object {
 	/** @private @type { Array<number> } */ #renderOrigin = ZERO_RENDER_ORIGIN; // 렌더 원점. ([x, y, z] 64 비트 수, setRenderOrigin, 카메라 상대가 아니면 [0, 0, 0])
 	/** @private @type { boolean } */ #isRelativePass = false; // 렌더 원점을 뺀 값으로 그리는지.
 	/** @private @type { Float32Array } */ #shiftedModelElements = new System.Float32Array(16); // 렌더 원점과 worldOffset 으로 옮긴 모델 행렬 칸. (다시 쓴다)
+	/** @private @type { string } */ #fragmentShaderSource; // 본 패스 프래그먼트 원본. (그림자 거르기 변형을 지을 때 앞에 정의를 넣는다)
+	/** @private @type { string } */ #vertexShaderSource; // 본 패스 버텍스 원본.
+	/** @private @type { Map<string, ShaderProgram> } */ #filterShaderPrograms = new System.Map(); // 그림자 거르기 변형 프로그램. (SHADOW_FILTER_HARD, SHADOW_FILTER_PCSS 정의, 처음 쓸 때 짓는다)
+	/** @private @type { string } */ #shadowFilter = ShadowFilter.pcf3x3; // 해 그림자 거르기. (ShadowFilter)
+	/** @private @type { boolean } */ #isShadowFilterQualityFollowing = true; // 거르기가 품질 항목 shadowFilter 를 따르는지. (setShadowFilter 를 부르면 끈다)
+	/** @private @type { boolean } */ #isShadowEnabled = true; // 해 그림자를 받는지. (품질 항목 shadowEnabled, 꺼지면 setShadowMap 으로 받은 그림자를 읽지 않는다)
+	/** @private @type { boolean } */ #isShadowEnabledQualityFollowing = true; // 해 그림자 받기가 품질 항목 shadowEnabled 를 따르는지. (setShadowEnabled 를 부르면 끈다)
+	/** @private @type { number } */ #appliedQualityChangeSerial = -1; // 마지막으로 건 품질 설정의 바뀜 차례 번호. (-1 이면 다음에 건다)
+	/** @private @type { number } */ #lightAngularRadius = DEFAULT_SHADOW_LIGHT_ANGULAR_RADIUS; // PCSS 빛 각반지름. (라디안, setShadowMap 의 넷째 인자)
+	/** @private @type { WebGLSampler | null } */ #shadowDepthSampler = null; // PCSS 변형이 그림자 유닛을 날 깊이로 읽을 때 묶는 샘플러 객체. (처음 쓸 때 짓는다)
 
 	//==============================================================================
 	// 생성.
@@ -383,7 +410,9 @@ export class SkinnedModelRenderer extends Object {
 		const resolvedFragmentShaderSource = fragmentShaderSource ? fragmentShaderSource : SKINNED_FRAGMENTSHADER_SOURCE;
 		const resolvedVertexShaderSource = vertexShaderSource ? vertexShaderSource : SKINNED_VERTEXSHADER_SOURCE;
 		this.#webGL2RenderingContext = webGL2RenderingContext;
-		this.#shaderProgram = new ShaderProgram(webGL2RenderingContext, resolvedVertexShaderSource.trim(), resolvedFragmentShaderSource.trim());
+		this.#fragmentShaderSource = resolvedFragmentShaderSource.trim();
+		this.#vertexShaderSource = resolvedVertexShaderSource.trim();
+		this.#shaderProgram = new ShaderProgram(webGL2RenderingContext, this.#vertexShaderSource, this.#fragmentShaderSource);
 		this.#depthShaderProgram = new ShaderProgram(webGL2RenderingContext, SKINNED_DEPTH_VERTEXSHADER_SOURCE.trim(), SKINNED_DEPTH_FRAGMENTSHADER_SOURCE.trim());
 		this.#wireframeShaderProgram = new ShaderProgram(webGL2RenderingContext, SKINNED_WIREFRAME_VERTEXSHADER_SOURCE.trim(), SKINNED_WIREFRAME_FRAGMENTSHADER_SOURCE.trim());
 		this.#shadowMapTexture = null;
@@ -445,8 +474,9 @@ export class SkinnedModelRenderer extends Object {
 	 * @param { Array<number> | null } [worldOffset] 모델 행렬 앞에 거는 64 비트 월드 옮김. ([x, y, z], 기본 null 이면 없음, 머리말의 카메라 상대 렌더링)
 	 */
 	draw(skinnedModel, viewProjectionElements, modelMatrixElements, cameraX, cameraY, cameraZ, worldOffset = null) {
+		this.followQualitySettings();
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
-		const shaderProgram = this.getShaderProgram();
+		const shaderProgram = this.getActiveShaderProgram();
 		shaderProgram.useProgram();
 		const viewProjectionLocation = shaderProgram.getUniformLocation("viewProjectionMatrix");
 		webGL2RenderingContext.uniformMatrix4fv(viewProjectionLocation, false, viewProjectionElements);
@@ -465,7 +495,7 @@ export class SkinnedModelRenderer extends Object {
 
 		// 섀도우 맵 수신. (섀도우 샘플러 타입 불일치로 드로우가 무효화되지 않도록 강도와 무관하게 항상 바인드)
 		const shadowStrengthLocation = shaderProgram.getUniformLocation("shadowStrength");
-		if (this.#shadowMapTexture && this.#lightViewProjectionElements) {
+		if (this.#isShadowEnabled && this.#shadowMapTexture && this.#lightViewProjectionElements) {
 			const lightViewProjectionLocation = shaderProgram.getUniformLocation("lightViewProjectionMatrix");
 			webGL2RenderingContext.uniformMatrix4fv(lightViewProjectionLocation, false, this.#lightViewProjectionElements);
 			const shadowMapTextureLocation = shaderProgram.getUniformLocation("shadowMapTexture");
@@ -485,6 +515,7 @@ export class SkinnedModelRenderer extends Object {
 			webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, this.#emptyShadowTexture);
 			webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
 		}
+		const isShadowDepthRead = this.applyShadowFilterUniforms(shaderProgram);
 
 		const skinList = skinnedModel.getSkinList();
 		const drawableList = skinnedModel.getDrawableList();
@@ -492,7 +523,7 @@ export class SkinnedModelRenderer extends Object {
 			const skin = skinList[drawable.skinIndex];
 			this.uploadJointMatrices(skin.jointMatrixArray);
 			this.applyMorphUniforms(shaderProgram, drawable);
-			drawable.material.apply();
+			drawable.material.apply(shaderProgram);
 			webGL2RenderingContext.bindVertexArray(drawable.vertexArray);
 			if (drawable.isIndexed) {
 				webGL2RenderingContext.drawElements(webGL2RenderingContext.TRIANGLES, drawable.indexCount, drawable.indexComponentType, drawable.indexByteOffset);
@@ -502,6 +533,50 @@ export class SkinnedModelRenderer extends Object {
 			}
 		}
 		webGL2RenderingContext.bindVertexArray(null);
+		if (isShadowDepthRead) {
+			this.bindShadowDepthSampler(false);
+		}
+	}
+
+	//==============================================================================
+	// 그림자 거르기 유니폼 적용. (PCSS 변형이면 거르기 값을 넣고 그림자 유닛에 비교를 끈 샘플러 객체를 묶는다, 그린 뒤 bindShadowDepthSampler(false) 로 푼다)
+	// - 파생 렌더러가 본 패스에서 같이 쓴다. (HumanSkinRenderer.drawPass)
+	//==============================================================================
+	/**
+	 * @param { ShaderProgram } shaderProgram - use 한 본 패스 프로그램. (getActiveShaderProgram)
+	 * @returns { boolean } 샘플러 객체를 묶었으면 true.
+	 * @private
+	 */
+	applyShadowFilterUniforms(shaderProgram) {
+		if (shaderProgram !== this.#filterShaderPrograms.get("SHADOW_FILTER_PCSS")) {
+			return false;
+		}
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		const lightViewProjectionElements = this.#lightViewProjectionElements;
+		const resolution = 1 / System.Math.max(1e-6, this.#shadowTexelSize);
+		const settings = lightViewProjectionElements !== null ? readShadowFilterSettings(lightViewProjectionElements, resolution, this.#shadowFilter, this.#lightAngularRadius) : readShadowFilterSettings(null, 1, ShadowFilter.pcf3x3);
+		webGL2RenderingContext.uniform4f(shaderProgram.getUniformLocation("shadowFilterSettings"), settings[0], settings[1], settings[2], settings[3]);
+		this.bindShadowDepthSampler(true);
+		return true;
+	}
+
+	//==============================================================================
+	// 그림자 유닛(1)의 샘플러 객체 걸기. (PCSS 변형이면 비교를 끈 샘플러 객체, 아니면 풀어 텍스처의 비교 설정으로 읽게)
+	//==============================================================================
+	/**
+	 * @param { boolean } isShadowDepthRead - 그림자를 날 깊이로 읽는 프로그램인지.
+	 * @private
+	 */
+	bindShadowDepthSampler(isShadowDepthRead) {
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		if (!isShadowDepthRead) {
+			webGL2RenderingContext.bindSampler(1, null);
+			return;
+		}
+		if (this.#shadowDepthSampler === null) {
+			this.#shadowDepthSampler = createShadowDepthSampler(webGL2RenderingContext);
+		}
+		webGL2RenderingContext.bindSampler(1, this.#shadowDepthSampler);
 	}
 
 	//==============================================================================
@@ -710,11 +785,205 @@ export class SkinnedModelRenderer extends Object {
 	 * @param { WebGLTexture | null } shadowMapTexture 섀도우 맵 깊이 텍스처. (비교 샘플링, null 이면 그림자를 받지 않는다)
 	 * @param { Float32Array | null } lightViewProjectionElements 광원 뷰 투영 행렬 원소. (null 이면 그림자를 받지 않는다, 렌더 원점을 정했으면 그 원점을 뺀 점을 받는 것, ShadowMap.getRelativeLightViewProjectionMatrix)
 	 * @param { number } texelSize 섀도우 맵 한 텍셀의 텍스처 좌표 크기. (1 / 해상도, 표본 간격)
+	 * @param { number } [lightAngularRadius] PCSS 빛 각반지름. (라디안, ShadowMap.getLightAngularRadius, 품질 항목 shadowFilter 가 PCSS 일 때만 쓴다, 기본 DEFAULT_SHADOW_LIGHT_ANGULAR_RADIUS)
 	 */
-	setShadowMap(shadowMapTexture, lightViewProjectionElements, texelSize) {
+	setShadowMap(shadowMapTexture, lightViewProjectionElements, texelSize, lightAngularRadius = DEFAULT_SHADOW_LIGHT_ANGULAR_RADIUS) {
 		this.#shadowMapTexture = shadowMapTexture;
 		this.#lightViewProjectionElements = lightViewProjectionElements;
 		this.#shadowTexelSize = texelSize;
+		this.#lightAngularRadius = lightAngularRadius;
+	}
+
+	//==============================================================================
+	// 해 그림자 거르기 설정. (ShadowFilter, 처음 pcf3x3, ToonRenderer.setShadowFilter 와 같은 값)
+	// - hard 는 비교 한 번, pcf3x3 은 기본 거르기, pcss16 과 pcss32 는 PCSS 다. 치우침 반지름도 같이 따른다. (readShadowFilterRadius)
+	// - 본 패스 원본에 SHADOW_FILTER_HARD, SHADOW_FILTER_PCSS 이름이 있으면 그 정의를 넣은 변형을 처음 쓸 때 짓는다. (기본 PBR, HumanSkinRenderer)
+	//   이름이 없는 대체 원본은 어느 거르기든 그 원본 그대로 그린다. (원본이 거르기를 정한다)
+	// - 부르면 품질 항목 shadowFilter 를 따르지 않고 이 값을 쓴다. (다시 따르게 하려면 setQualityFollowing)
+	//==============================================================================
+	/**
+	 * @param { string } shadowFilter - ShadowFilter. (모르는 값이면 pcf3x3)
+	 * @example <caption>스키닝 모델의 그림자를 PCSS 로</caption>
+	 * import { SkinnedModelRenderer, ShadowFilter } from "./vanilla.js";
+	 * const renderer = new SkinnedModelRenderer(document.createElement("canvas").getContext("webgl2"));
+	 * renderer.setShadowFilter(ShadowFilter.pcss16);
+	 * console.log(renderer.getShadowFilter(), renderer.getActiveShaderProgram() !== renderer.getShaderProgram());
+	 */
+	setShadowFilter(shadowFilter) {
+		this.#isShadowFilterQualityFollowing = false;
+		this.applyShadowFilter(shadowFilter);
+	}
+
+	//==============================================================================
+	// 해 그림자 거르기 걸기. (따름을 건드리지 않는다)
+	//==============================================================================
+	/**
+	 * @param { string } shadowFilter - ShadowFilter.
+	 * @private
+	 */
+	applyShadowFilter(shadowFilter) {
+		this.#shadowFilter = System.Object.values(ShadowFilter).includes(shadowFilter) ? shadowFilter : ShadowFilter.pcf3x3;
+	}
+
+	//==============================================================================
+	// 해 그림자 거르기 반환.
+	//==============================================================================
+	/**
+	 * @returns { string } ShadowFilter.
+	 */
+	getShadowFilter() {
+		return this.#shadowFilter;
+	}
+
+	//==============================================================================
+	// 해 그림자 받기 설정. (끄면 setShadowMap 으로 받은 그림자를 그대로 두고 읽지 않는다, ToonRenderer.setShadowEnabled 와 같은 값)
+	// - 드리우개 패스(drawDepth)는 게임이 돌리니, 끈 동안 건너뛰려면 게임이 isShadowEnabled 를 보고 건너뛴다.
+	// - 부르면 품질 항목 shadowEnabled 를 따르지 않고 이 값을 쓴다. (다시 따르게 하려면 setQualityFollowing)
+	//==============================================================================
+	/**
+	 * @param { boolean } isEnabled - 받을지.
+	 * @example <caption>그림자 받기를 끄고 드리우개 패스도 건너뛰기</caption>
+	 * import { SkinnedModelRenderer } from "./vanilla.js";
+	 * const renderer = new SkinnedModelRenderer(document.createElement("canvas").getContext("webgl2"));
+	 * renderer.setShadowEnabled(false);
+	 * if (renderer.isShadowEnabled()) {
+	 * 	throw new Error("shadow should be off");
+	 * }
+	 */
+	setShadowEnabled(isEnabled) {
+		this.#isShadowEnabledQualityFollowing = false;
+		this.#isShadowEnabled = isEnabled === true;
+	}
+
+	//==============================================================================
+	// 해 그림자를 받는지 반환. (품질 따름은 그리기 입구에서 걸린다, 드리우개 패스 앞에서 부르면 그 자리에서 따른다)
+	//==============================================================================
+	/**
+	 * @returns { boolean } 받으면 true.
+	 */
+	isShadowEnabled() {
+		this.followQualitySettings();
+		return this.#isShadowEnabled;
+	}
+
+	//==============================================================================
+	// 이번 그리기에 쓸 본 패스 프로그램 반환. (해 그림자 거르기의 변형, 원본에 변형 이름이 없거나 pcf3x3 이면 getShaderProgram 과 같다)
+	// - 같은 원본에 정의만 넣은 프로그램이라 유니폼 이름이 같다. 머티리얼은 Material.apply(이 프로그램) 으로 넣는다.
+	//==============================================================================
+	/**
+	 * @returns { ShaderProgram } 본 패스 셰이딩 프로그램.
+	 */
+	getActiveShaderProgram() {
+		const defineName = this.readShadowFilterDefineName();
+		if (defineName === null) {
+			return this.#shaderProgram;
+		}
+		let shaderProgram = this.#filterShaderPrograms.get(defineName);
+		if (shaderProgram === undefined) {
+			const fragmentShaderSource = this.#fragmentShaderSource.replace(/^(#version[^\n]*\n)/, `$1#define ${defineName}\n`);
+			shaderProgram = new ShaderProgram(this.#webGL2RenderingContext, this.#vertexShaderSource, fragmentShaderSource);
+			this.#filterShaderPrograms.set(defineName, shaderProgram);
+		}
+		return shaderProgram;
+	}
+
+	//==============================================================================
+	// 지금 거르기의 변형 정의 이름. (원본에 그 이름이 없거나 pcf3x3 이면 null)
+	//==============================================================================
+	/**
+	 * @returns { string | null } SHADOW_FILTER_HARD, SHADOW_FILTER_PCSS 나 null.
+	 * @private
+	 */
+	readShadowFilterDefineName() {
+		let defineName = null;
+		if (this.#shadowFilter === ShadowFilter.hard) {
+			defineName = "SHADOW_FILTER_HARD";
+		}
+		else if (this.#shadowFilter === ShadowFilter.pcss16 || this.#shadowFilter === ShadowFilter.pcss32) {
+			defineName = "SHADOW_FILTER_PCSS";
+		}
+		if (defineName === null || !this.#fragmentShaderSource.includes(defineName)) {
+			return null;
+		}
+		return defineName;
+	}
+
+	//==============================================================================
+	// 그림자 치우침 반지름 반환. (텍셀, 지금 거르기의 readShadowFilterRadius, 파생 렌더러의 셰이더 치우침을 같은 셈으로 맞출 때)
+	//==============================================================================
+	/**
+	 * @returns { number } 반지름. (hard 1, 나머지 1.5)
+	 */
+	getShadowFilterRadius() {
+		return readShadowFilterRadius(this.#shadowFilter);
+	}
+
+	//==============================================================================
+	// 품질 항목을 따를지 설정. (유니티 카메라의 'Use settings from Render Pipeline Asset' 꼴)
+	// - 스키닝 모델 렌더러가 따르는 항목은 shadowEnabled, shadowFilter 둘이다. 다른 항목은 무시한다.
+	// - true 면 다음 그리기 입구에서 품질 설정의 지금 값을 다시 건다. false 면 지금 값을 그대로 둔다. 엔진이 없으면 따르지 않고 지금 값을 쓴다.
+	//==============================================================================
+	/**
+	 * @param { string } item - 품질 항목. (QualityItem.shadowEnabled, QualityItem.shadowFilter)
+	 * @param { boolean } isFollowing - 따를지.
+	 */
+	setQualityFollowing(item, isFollowing) {
+		if (item === QualityItem.shadowFilter) {
+			this.#isShadowFilterQualityFollowing = isFollowing === true;
+		}
+		else if (item === QualityItem.shadowEnabled) {
+			this.#isShadowEnabledQualityFollowing = isFollowing === true;
+		}
+		else {
+			return;
+		}
+		if (isFollowing === true) {
+			this.#appliedQualityChangeSerial = -1;
+		}
+	}
+
+	//==============================================================================
+	// 품질 항목을 따르는지 반환.
+	//==============================================================================
+	/**
+	 * @param { string } item - 품질 항목.
+	 * @returns { boolean } 따르면 true. (스키닝 모델 렌더러가 따르지 않는 항목이면 false)
+	 */
+	isQualityFollowing(item) {
+		if (item === QualityItem.shadowFilter) {
+			return this.#isShadowFilterQualityFollowing;
+		}
+		if (item === QualityItem.shadowEnabled) {
+			return this.#isShadowEnabledQualityFollowing;
+		}
+		return false;
+	}
+
+	//==============================================================================
+	// 품질 설정 따르기. (그리기 입구에서 부른다, 엔진이 있고 바뀜 차례 번호가 달라졌을 때만 건다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	followQualitySettings() {
+		if (!this.#isShadowFilterQualityFollowing && !this.#isShadowEnabledQualityFollowing) {
+			return;
+		}
+		const qualitySettings = readEngineQualitySettings();
+		if (qualitySettings === null) {
+			return;
+		}
+		const changeSerial = qualitySettings.getChangeSerial();
+		if (changeSerial === this.#appliedQualityChangeSerial) {
+			return;
+		}
+		this.#appliedQualityChangeSerial = changeSerial;
+		if (this.#isShadowFilterQualityFollowing) {
+			this.applyShadowFilter(qualitySettings.getValue(QualityItem.shadowFilter));
+		}
+		if (this.#isShadowEnabledQualityFollowing) {
+			this.#isShadowEnabled = qualitySettings.getValue(QualityItem.shadowEnabled) === true;
+		}
 	}
 
 	//==============================================================================

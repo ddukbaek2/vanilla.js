@@ -3,6 +3,7 @@
 //==============================================================================
 const System = globalThis;
 import { readPointLightShadowNear } from "../shadowmap.js";
+import { QualityItem, readEngineQualitySettings } from "../../core/qualitysettings.js";
 
 
 /**
@@ -118,6 +119,8 @@ export class ToonLightSet {
 	/** @private @type { Array<number> } */ #specularColor;
 	/** @private @type { Array<object> } */ #pointLights;
 	/** @private @type { number } */ #pointLightLimit;
+	/** @private @type { boolean } */ #isPointLightLimitQualityFollowing; // 점광 수의 한도가 품질 항목 pointLightLimit 을 따르는지. (처음 따름, setPointLightLimit 을 부르면 끈다)
+	/** @private @type { number } */ #appliedQualityChangeSerial; // 마지막으로 건 품질 설정의 바뀜 차례 번호. (-1 이면 다음에 건다)
 	/** @private @type { Array<number> } */ #shadePositions; // 램프 칸의 자리. (첫 칸은 쓰지 않는다)
 	/** @private @type { Array<Array<number>> } */ #shadeColors; // 램프 칸의 색. (선형 배)
 	/** @private @type { Array<number> } */ #shadeFeathers; // 램프 칸의 부드러움. (첫 칸은 쓰지 않는다)
@@ -152,6 +155,8 @@ export class ToonLightSet {
 		this.#specularColor = [1, 1, 1];
 		this.#pointLights = [];
 		this.#pointLightLimit = TOON_MAXIMUM_POINT_LIGHTS;
+		this.#isPointLightLimitQualityFollowing = true;
+		this.#appliedQualityChangeSerial = -1;
 		this.#shadePositions = [];
 		this.#shadeColors = [];
 		this.#shadeFeathers = [];
@@ -476,13 +481,104 @@ export class ToonLightSet {
 
 	//==============================================================================
 	// 셰이더에 넣을 점광 수의 한도 설정. (0 ~ TOON_MAXIMUM_POINT_LIGHTS, 가벼운 길에서 줄인다)
+	// - 부르면 품질 항목 pointLightLimit 을 따르지 않고 이 값을 쓴다. (다시 따르게 하려면 setQualityFollowing)
 	//==============================================================================
 	/**
 	 * @param { number } pointLightLimit - 한도.
 	 */
 	setPointLightLimit(pointLightLimit) {
-		this.#pointLightLimit = System.Math.max(0, System.Math.min(TOON_MAXIMUM_POINT_LIGHTS, System.Math.floor(pointLightLimit)));
+		this.#isPointLightLimitQualityFollowing = false;
+		this.applyPointLightLimit(pointLightLimit);
 		this.markChanged();
+	}
+
+	//==============================================================================
+	// 점광 수의 한도 걸기. (따름을 건드리지 않는다, 값이 바뀌었으면 참)
+	//==============================================================================
+	/**
+	 * @param { number } pointLightLimit - 한도.
+	 * @returns { boolean } 한도가 바뀌었으면 참.
+	 * @private
+	 */
+	applyPointLightLimit(pointLightLimit) {
+		const nextPointLightLimit = System.Math.max(0, System.Math.min(TOON_MAXIMUM_POINT_LIGHTS, System.Math.floor(pointLightLimit)));
+		const isChanged = nextPointLightLimit !== this.#pointLightLimit;
+		this.#pointLightLimit = nextPointLightLimit;
+		return isChanged;
+	}
+
+	//==============================================================================
+	// 점광 수의 한도 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 한도. (0 ~ TOON_MAXIMUM_POINT_LIGHTS)
+	 */
+	getPointLightLimit() {
+		return this.#pointLightLimit;
+	}
+
+	//==============================================================================
+	// 품질 항목을 따를지 설정. (유니티 URP 의 Per Object Limit 를 렌더 파이프라인 애셋에서 받는 꼴)
+	// - 빛 묶음이 따르는 항목은 pointLightLimit 하나다. 다른 항목은 무시한다.
+	// - true 면 다음 그리기에서 품질 설정의 지금 값을 다시 건다. false 면 지금 값을 그대로 둔다. 엔진이 없으면 따르지 않고 지금 값을 쓴다.
+	//==============================================================================
+	/**
+	 * @param { string } item - 품질 항목. (QualityItem.pointLightLimit)
+	 * @param { boolean } isFollowing - 따를지.
+	 * @example <caption>점광 수의 한도를 품질 단계에 다시 맡기기</caption>
+	 * import { ToonLightSet, QualityItem } from "./vanilla.js";
+	 * const lightSet = new ToonLightSet();
+	 * lightSet.setPointLightLimit(2);
+	 * lightSet.setQualityFollowing(QualityItem.pointLightLimit, true);
+	 * console.log(lightSet.isQualityFollowing(QualityItem.pointLightLimit), lightSet.getPointLightLimit());
+	 */
+	setQualityFollowing(item, isFollowing) {
+		if (item !== QualityItem.pointLightLimit) {
+			return;
+		}
+		this.#isPointLightLimitQualityFollowing = isFollowing === true;
+		if (this.#isPointLightLimitQualityFollowing) {
+			this.#appliedQualityChangeSerial = -1;
+		}
+	}
+
+	//==============================================================================
+	// 품질 항목을 따르는지 반환.
+	//==============================================================================
+	/**
+	 * @param { string } item - 품질 항목.
+	 * @returns { boolean } 따르면 true. (빛 묶음이 따르지 않는 항목이면 false)
+	 */
+	isQualityFollowing(item) {
+		if (item !== QualityItem.pointLightLimit) {
+			return false;
+		}
+		return this.#isPointLightLimitQualityFollowing;
+	}
+
+	//==============================================================================
+	// 품질 설정 따르기. (ToonRenderer 가 그리기 입구에서 부른다, 엔진이 있고 바뀜 차례 번호가 달라졌을 때만 걸고, 한도가 바뀌었을 때만 판 번호를 올린다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	followQualitySettings() {
+		if (!this.#isPointLightLimitQualityFollowing) {
+			return;
+		}
+		const qualitySettings = readEngineQualitySettings();
+		if (qualitySettings === null) {
+			return;
+		}
+		const changeSerial = qualitySettings.getChangeSerial();
+		if (changeSerial === this.#appliedQualityChangeSerial) {
+			return;
+		}
+		this.#appliedQualityChangeSerial = changeSerial;
+		const pointLightLimit = qualitySettings.getValue(QualityItem.pointLightLimit);
+		if (this.applyPointLightLimit(pointLightLimit)) {
+			this.markChanged();
+		}
 	}
 
 	//==============================================================================

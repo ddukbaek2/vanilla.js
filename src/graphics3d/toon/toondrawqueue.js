@@ -903,7 +903,7 @@ export class ToonDrawQueue {
 						continue;
 					}
 					const featureMask = isBodyDrawn ? renderer.readFeatureMask(state, isMorphed) : -1;
-					const lightFeatureMask = isBodyDrawn ? renderer.readLightFeatureMask(lightSet) : 0;
+					const lightFeatureMask = isBodyDrawn ? renderer.readShadowFeatureMask(featureMask, renderer.readLightFeatureMask(lightSet), renderer.isShadowEnabled()) : 0;
 					const key = `${material !== null ? material.getId() : 0}/${instanceLayout !== null ? instanceLayout.getId() : 0}/${featureMask}/${lightFeatureMask}/${isMorphed ? 1 : 0}/${isShadowAlphaTested ? 1 : 0}`;
 					if (keySet.has(key)) {
 						continue;
@@ -1288,6 +1288,13 @@ export class ToonDrawQueue {
 	 * @param { object } shadowMap - ShadowMap.
 	 */
 	drawShadows(renderer, shadowMap) {
+		// 렌더러가 해 그림자를 받지 않으면(품질 항목 shadowEnabled 가 꺼짐, setShadowEnabled(false)) 드리우개 패스를 건너뛴다. (판의 갱신 방식과 구운 판은 그대로)
+		// 그림자 패스는 beginFrame 앞에 돌아 렌더러의 품질 따름을 먼저 건다. (같은 프레임의 받기와 같은 값, 바뀜 차례 번호가 같으면 아무것도 안 한다)
+		renderer.followQualitySettings();
+		if (!renderer.isShadowEnabled()) {
+			return;
+		}
+		shadowMap.followQualitySettings();
 		const webGL2RenderingContext = renderer.getWebGL2RenderingContext();
 		FrameProfiler.beginGpuScopeOn(webGL2RenderingContext, "shadowMap");
 		const lightKey = this.#lightKey;
@@ -1334,6 +1341,12 @@ export class ToonDrawQueue {
 	 * queue.draw(renderer, camera);
 	 */
 	drawLocalShadows(renderer, shadowAtlas) {
+		// 렌더러가 점광 그림자를 받지 않으면(품질 항목 localShadowEnabled 가 꺼짐, setLocalShadowEnabled(false)) 드리우개 패스를 건너뛴다.
+		renderer.followQualitySettings();
+		if (!renderer.isLocalShadowEnabled()) {
+			return;
+		}
+		shadowAtlas.followQualitySettings();
 		const tileCount = shadowAtlas.getTileCount();
 		if (this.#localLightKey.length !== 2 + tileCount * 25) {
 			this.#localLightKey = new System.Float32Array(2 + tileCount * 25);

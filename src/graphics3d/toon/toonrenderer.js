@@ -13,7 +13,8 @@ import { isResponseSuccess } from "../../resource/responsecheck.js";
 import { VERTEX_FLOAT_COUNT, SKIN_FLOAT_COUNT } from "./meshbuilder.js";
 import { ToonLightSet, TOON_MAXIMUM_POINT_LIGHTS, TOON_MAXIMUM_BAND_STEPS } from "./toonlightset.js";
 import { TextureQualityTracker, applyBoundTextureQuality, readTextureLevelCount, readTextureQuality, readRequestedTextureAnisotropy } from "../texturequality.js";
-import { createRelativeLightViewProjectionMatrix } from "../shadowmap.js";
+import { createRelativeLightViewProjectionMatrix, readShadowFilterRadius, readShadowFilterSettings, createShadowDepthSampler, SHADOW_PCSS_GLSL } from "../shadowmap.js";
+import { QualityItem, ShadowFilter, readEngineQualitySettings } from "../../core/qualitysettings.js";
 import { ToonMaterial, ToonInstanceLayout, ToonBlendMode, ToonMatcapBlend, ToonShadeColorBlend, ToonBufferUsage, TOON_INSTANCE_MATRIX_NAME, TOON_INSTANCE_TINT_NAME } from "./toonmaterial.js";
 
 
@@ -58,6 +59,7 @@ export const TOON_INSTANCE_FLOAT_COUNT = 20;
 
 // 해 그림자 치우침. (ShadowMap.setBias 의 텍셀 단위 값에 곱하는 PCF 반지름, 기울기 비례 치우침의 텍셀 배수, 기울기 상한)
 // - 3x3 PCF 는 가운데에서 1.5 텍셀까지 읽으므로 깊이와 노멀 치우침에 1.5 를 곱한다. (유니티 URP ShadowUtils 의 soft shadow kernel radius, Low 3x3 이 1.5)
+//   품질 항목 shadowFilter 가 hard 면 1 이다. (readShadowFilterRadius, URP 는 부드러운 그림자를 끄면 곱하지 않는다)
 // - 기울기 비례 치우침은 텍셀 하나 안에서 면의 깊이가 바뀌는 몫(텍셀 크기 x tan(빛과 노멀 사이 각))에 2.5 를 곱한다. (URP 가 HDRP 기본값과 같다고 적은 slope scale 2.5)
 // - 기울기는 10(약 84 도)에서 자른다. (빛과 거의 나란한 면에서 치우침이 끝없이 커지지 않게, 언리얼의 MaxSlopeDepthBias 와 같은 자리)
 const SHADOW_FILTER_RADIUS = 1.5;
@@ -165,6 +167,7 @@ const FRAME_BLOCK_CHUNK = `layout(std140) uniform ToonFrame {
 	vec4 shadowBias;
 	float ambientOcclusionDirectLightingStrength;
 	float frameTime;
+	vec4 shadowFilterSettings;
 };
 `;
 
@@ -477,6 +480,11 @@ const SOLID_FEATURE_CHUNK = `#ifdef TOON_NO_BASE_TEXTURE
 #else
 #define TOON_USES_SPECULAR (specularLight.x > 0.0)
 #endif
+#ifdef TOON_NO_SOFT_SHADOW
+#define TOON_USES_SOFT_SHADOW false
+#else
+#define TOON_USES_SOFT_SHADOW (shadowFilterSettings.x > 0.5)
+#endif
 `;
 
 // 몸 조각 셰이더의 기능 갈래. (갈래가 켜져 있으면 그 갈래를 쓰는 그리기, 꺼져 있으면 TOON_NO_* 를 정의해 글을 뺀다)
@@ -487,10 +495,15 @@ const SOLID_FEATURE_CHUNK = `#ifdef TOON_NO_BASE_TEXTURE
 // - alphaTest 는 버리기 문(discard)이다. alphaCutoff 를 준 그리기만 켜고, 나머지 몸은 버리기 문이 없는 프로그램을 쓴다. (유니티 URP 의 _ALPHATEST_ON 셰이더 변형)
 // - pointLights 는 점광 고리 자체다. 빛 묶음이 셰이더에 넘기는 점광이 하나라도 있을 때만 켠다. (유니티 URP 의 _ADDITIONAL_LIGHTS 키워드)
 // - specular 는 빛 묶음의 하이라이트(반사광)다. 세기가 0 이면 끈다. (유니티 URP 의 _SPECULARHIGHLIGHTS_OFF 키워드, 머리카락 하이라이트는 따로)
-const TOON_FEATURE_DEFINE_LIST = ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "rampTexture", "shadeStops", "rim", "shadeRim", "shadow", "intensityLimit", "normalMap", "boxProjection", "maskTexture", "shadeColorTexture", "faceShadowTexture", "hairHighlight", "hairShiftTexture", "pointSpot", "pointDecay", "pointRange", "alphaTest", "pointLights", "specular"];
-const TOON_FEATURE_DEFINE_TABLE = { baseTexture: "TOON_NO_BASE_TEXTURE", emissiveTexture: "TOON_NO_EMISSIVE_TEXTURE", decalTexture: "TOON_NO_DECAL_TEXTURE", matcap: "TOON_NO_MATCAP", angelRing: "TOON_NO_ANGEL_RING", rampTexture: "TOON_NO_RAMP_TEXTURE", shadeStops: "TOON_NO_SHADE_STOPS", rim: "TOON_NO_RIM", shadeRim: "TOON_NO_SHADE_RIM", shadow: "TOON_NO_SHADOW", intensityLimit: "TOON_NO_INTENSITY_LIMIT", normalMap: "TOON_NO_NORMAL_MAP", boxProjection: "TOON_NO_BOX_PROJECTION", maskTexture: "TOON_NO_MASK_TEXTURE", shadeColorTexture: "TOON_NO_SHADE_COLOR_TEXTURE", faceShadowTexture: "TOON_NO_FACE_SHADOW_TEXTURE", hairHighlight: "TOON_NO_HAIR_HIGHLIGHT", hairShiftTexture: "TOON_NO_HAIR_SHIFT_TEXTURE", pointSpot: "TOON_NO_POINT_SPOT", pointDecay: "TOON_NO_POINT_DECAY", pointRange: "TOON_NO_POINT_RANGE", alphaTest: "TOON_NO_ALPHA_TEST", pointLights: "TOON_NO_POINT_LIGHTS", specular: "TOON_NO_SPECULAR" };
+// - softShadow 는 해 그림자의 3x3 PCF 다. 품질 항목 shadowFilter 가 hard 면 끄고 비교 읽기 한 번(하드웨어 쌍선형 비교)만 남긴다. (유니티 URP 의 _SHADOWS_SOFT 키워드)
+//   켠 몸(기본 몸 포함)은 프레임 블록의 shadowFilterSettings.x 로 다시 갈라, 변형을 짓는 동안 기본 몸으로 그려도 같은 화면이다.
+// - shadowCompare 는 해 그림자를 비교 샘플러(sampler2DShadow)로 읽는 갈래다. PCSS(pcss16, pcss32)면 끄고, 같은 유닛을 비교를 끈 샘플러 객체와 highp sampler2D 로 읽어 손으로 견준다.
+//   (0.4.1 설계 C D1 의 날 깊이 읽기, 샘플러 수가 늘지 않는다) 기본 몸은 비교 갈래라, PCSS 변형을 짓는 동안은 3x3 PCF 로 그린다.
+// - 그림자 두 비트는 해 그림자를 받지 않는 그리기(그림자 갈래가 꺼진 것)와 받을 그림자가 없을 때 모두 켠다. (글을 바꾸지 않으니 열쇠를 하나로 모은다, readShadowFeatureMask)
+const TOON_FEATURE_DEFINE_LIST = ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "rampTexture", "shadeStops", "rim", "shadeRim", "shadow", "intensityLimit", "normalMap", "boxProjection", "maskTexture", "shadeColorTexture", "faceShadowTexture", "hairHighlight", "hairShiftTexture", "pointSpot", "pointDecay", "pointRange", "alphaTest", "pointLights", "specular", "softShadow", "shadowCompare"];
+const TOON_FEATURE_DEFINE_TABLE = { baseTexture: "TOON_NO_BASE_TEXTURE", emissiveTexture: "TOON_NO_EMISSIVE_TEXTURE", decalTexture: "TOON_NO_DECAL_TEXTURE", matcap: "TOON_NO_MATCAP", angelRing: "TOON_NO_ANGEL_RING", rampTexture: "TOON_NO_RAMP_TEXTURE", shadeStops: "TOON_NO_SHADE_STOPS", rim: "TOON_NO_RIM", shadeRim: "TOON_NO_SHADE_RIM", shadow: "TOON_NO_SHADOW", intensityLimit: "TOON_NO_INTENSITY_LIMIT", normalMap: "TOON_NO_NORMAL_MAP", boxProjection: "TOON_NO_BOX_PROJECTION", maskTexture: "TOON_NO_MASK_TEXTURE", shadeColorTexture: "TOON_NO_SHADE_COLOR_TEXTURE", faceShadowTexture: "TOON_NO_FACE_SHADOW_TEXTURE", hairHighlight: "TOON_NO_HAIR_HIGHLIGHT", hairShiftTexture: "TOON_NO_HAIR_SHIFT_TEXTURE", pointSpot: "TOON_NO_POINT_SPOT", pointDecay: "TOON_NO_POINT_DECAY", pointRange: "TOON_NO_POINT_RANGE", alphaTest: "TOON_NO_ALPHA_TEST", pointLights: "TOON_NO_POINT_LIGHTS", specular: "TOON_NO_SPECULAR", softShadow: "TOON_NO_SOFT_SHADOW", shadowCompare: "TOON_NO_SHADOW_COMPARE" };
 const TOON_DRAW_FEATURE_LIST = ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "shadow", "normalMap", "boxProjection", "maskTexture", "shadeColorTexture", "faceShadowTexture", "hairHighlight", "hairShiftTexture", "alphaTest"];
-const TOON_LIGHT_FEATURE_LIST = ["rampTexture", "shadeStops", "rim", "shadeRim", "intensityLimit", "pointSpot", "pointDecay", "pointRange", "pointLights", "specular"];
+const TOON_LIGHT_FEATURE_LIST = ["rampTexture", "shadeStops", "rim", "shadeRim", "intensityLimit", "pointSpot", "pointDecay", "pointRange", "pointLights", "specular", "softShadow", "shadowCompare"];
 const TOON_DRAW_FEATURE_BASE_TEXTURE = 1;
 const TOON_DRAW_FEATURE_EMISSIVE_TEXTURE = 2;
 const TOON_DRAW_FEATURE_DECAL_TEXTURE = 4;
@@ -520,8 +533,12 @@ const TOON_LIGHT_FEATURE_POINT_DECAY = 64;
 const TOON_LIGHT_FEATURE_POINT_RANGE = 128;
 const TOON_LIGHT_FEATURE_POINT_LIGHTS = 256;
 const TOON_LIGHT_FEATURE_SPECULAR = 512;
+const TOON_LIGHT_FEATURE_SOFT_SHADOW = 1024;
+const TOON_LIGHT_FEATURE_SHADOW_COMPARE = 2048;
 const TOON_LIGHT_FEATURE_POINT_BITS = TOON_LIGHT_FEATURE_POINT_SPOT | TOON_LIGHT_FEATURE_POINT_DECAY | TOON_LIGHT_FEATURE_POINT_RANGE;
-const TOON_LIGHT_FEATURE_ALL = 1023;
+const TOON_LIGHT_FEATURE_SHADOW_BITS = TOON_LIGHT_FEATURE_SOFT_SHADOW | TOON_LIGHT_FEATURE_SHADOW_COMPARE; // 해 그림자 거르기 두 비트. (pcf3x3 이 둘 다 켠 것)
+const TOON_LIGHT_FEATURE_ALL = 4095;
+const DEFAULT_SHADOW_FILTER_SETTINGS = readShadowFilterSettings(null, 1, ShadowFilter.pcf3x3); // 받을 그림자가 없을 때의 거르기 값. (3x3 PCF)
 const TOON_LIGHT_FEATURE_KEY_SCALE = 65536; // 몸 변형 칸의 수 열쇠 = 그리기 낱말 x 이 값 + 빛 낱말. (빛 낱말은 16 비트 안, 그리기 낱말 31 비트와 곱해도 2^53 안이라 정수로 정확하다)
 const TOON_DRAW_FEATURE_BIT_TABLE = System.Object.fromEntries(TOON_DRAW_FEATURE_LIST.map((name, index) => [name, 1 << index])); // 이름 → 그리기 낱말 비트.
 const TOON_LIGHT_FEATURE_BIT_TABLE = System.Object.fromEntries(TOON_LIGHT_FEATURE_LIST.map((name, index) => [name, 1 << index])); // 이름 → 빛 낱말 비트. (prewarmDrawQueue 의 lightFeatureList)
@@ -574,6 +591,31 @@ function readWidePointFeatureMask(lightFeatureMask) {
  */
 function readPointLightsTwinMask(lightFeatureMask) {
 	return (lightFeatureMask ^ TOON_LIGHT_FEATURE_POINT_LIGHTS) | TOON_LIGHT_FEATURE_POINT_BITS;
+}
+
+//==============================================================================
+// 해 그림자 거르기의 빛 낱말 비트 걸기. (softShadow, shadowCompare 두 비트를 거르기대로 바꾼다)
+// - hard 는 softShadow 를 끄고, PCSS 는 shadowCompare 를 끄고, pcf3x3 과 모르는 값은 둘 다 켠다.
+//==============================================================================
+/**
+ * @param { number } lightFeatureMask - 빛 낱말.
+ * @param { string } shadowFilter - ShadowFilter.
+ * @returns { number } 그림자 두 비트를 바꾼 빛 낱말.
+ */
+function applyShadowFilterFeatureBits(lightFeatureMask, shadowFilter) {
+	const sharedMask = lightFeatureMask | TOON_LIGHT_FEATURE_SHADOW_BITS;
+	switch (shadowFilter) {
+		case ShadowFilter.hard: {
+			return sharedMask & ~TOON_LIGHT_FEATURE_SOFT_SHADOW;
+		}
+		case ShadowFilter.pcss16:
+		case ShadowFilter.pcss32: {
+			return sharedMask & ~TOON_LIGHT_FEATURE_SHADOW_COMPARE;
+		}
+		default: {
+			return sharedMask;
+		}
+	}
 }
 
 //==============================================================================
@@ -818,7 +860,11 @@ uniform sampler2D surfaceMaskTexture;
 uniform sampler2D shadeColorTexture;
 uniform sampler2D faceShadowTexture;
 uniform sampler2D hairShiftTexture;
+#ifdef TOON_NO_SHADOW_COMPARE
+uniform highp sampler2D shadowTexture;
+${SHADOW_PCSS_GLSL}#else
 uniform sampler2DShadow shadowTexture;
+#endif
 out vec4 fragmentColor;
 const float RECIPROCAL_PI = 0.3183098862;
 struct ToonSurface {
@@ -897,6 +943,12 @@ float readShadow() {
 	if (projected.x < 0.0 || projected.x > 1.0 || projected.y < 0.0 || projected.y > 1.0 || projected.z > 1.0) {
 		return 1.0;
 	}
+#ifdef TOON_NO_SHADOW_COMPARE
+	return mix(1.0, readPercentageCloserSoftShadow(shadowTexture, projected, shadowTexelSize, shadowFilterSettings, gl_FragCoord.xy), shadowStrength);
+#else
+	if (!TOON_USES_SOFT_SHADOW) {
+		return mix(1.0, texture(shadowTexture, projected), shadowStrength);
+	}
 	float lit = 0.0;
 	for (int offsetY = -1; offsetY <= 1; ++offsetY) {
 		for (int offsetX = -1; offsetX <= 1; ++offsetX) {
@@ -904,6 +956,7 @@ float readShadow() {
 		}
 	}
 	return mix(1.0, lit / 9.0, shadowStrength);
+#endif
 }
 float readLocalShadow(int slot, vec3 position, vec3 normal) {
 	vec4 lightPosition = localShadowPositions[slot];
@@ -1842,14 +1895,15 @@ export function readCameraRoll(viewRotationElements, isMirrored) {
  * @param { number } resolution - 그림자 판 한 변의 텍셀 수.
  * @param { number } depthBias - 깊이 치우침. (텍셀 단위)
  * @param { number } normalBias - 노멀 치우침. (텍셀 단위)
+ * @param { number } [filterRadius] - 거르기 반지름. (텍셀, 기본 1.5 는 3x3 PCF, readShadowFilterRadius)
  * @returns { Array<number> } [깊이 치우침 (0 ~ 1 깊이), 노멀 치우침 (월드 거리), 기울기 1 의 치우침 (0 ~ 1 깊이), 기울기 상한]
  */
-export function readShadowBias(lightViewProjectionMatrix, resolution, depthBias, normalBias) {
+export function readShadowBias(lightViewProjectionMatrix, resolution, depthBias, normalBias, filterRadius = SHADOW_FILTER_RADIUS) {
 	const elements = lightViewProjectionMatrix.getElements();
 	const widthScale = readHypot(elements[0], elements[4], elements[8]);
 	const depthScale = readHypot(elements[2], elements[6], elements[10]) * 0.5;
 	const texelWorldSize = 2 / (System.Math.max(widthScale, 1e-6) * System.Math.max(1, resolution));
-	return [depthBias * SHADOW_FILTER_RADIUS * texelWorldSize * depthScale, normalBias * SHADOW_FILTER_RADIUS * texelWorldSize, SHADOW_SLOPE_BIAS * texelWorldSize * depthScale, SHADOW_MAXIMUM_SLOPE];
+	return [depthBias * filterRadius * texelWorldSize * depthScale, normalBias * filterRadius * texelWorldSize, SHADOW_SLOPE_BIAS * texelWorldSize * depthScale, SHADOW_MAXIMUM_SLOPE];
 }
 
 //==============================================================================
@@ -2290,7 +2344,7 @@ const OUTLINE_BLOCK_BINDING = 1;
 const OUTLINE_BLOCK_FLOAT_COUNT = 12;
 const FRAME_BLOCK_NAME = "ToonFrame"; // 프레임 블록. (FRAME_BLOCK_CHUNK)
 const FRAME_BLOCK_BINDING = 2;
-const FRAME_BLOCK_FLOAT_COUNT = 172;
+const FRAME_BLOCK_FLOAT_COUNT = 176;
 const MATERIAL_BLOCK_LIMIT = 1024; // 블록 갈래마다 기억할 블록 수. (넘으면 오래 안 쓴 블록 하나를 내보내고 그 버퍼에 새 값을 bufferSubData 로 쓴다, 갈래를 통째 지우지 않는다)
 const FRAME_RING_SLOT_COUNT = 1; // 프레임 블록 장(유니폼 버퍼 하나)마다 칸 수. (하나면 장을 통째 bindBufferBase 로 묶어 멈춘 장면의 GL 호출이 값마다 버퍼를 짓던 꼴과 같다, 여럿이면 칸을 bindBufferRange 로 고른다)
 // - 칸 여덟(UNIFORM_BUFFER_OFFSET_ALIGNMENT 맞춤, 패스마다 다른 자리를 bindBufferRange)으로 재 보니 멈춘 로비와 인스턴스 버퍼 장면의 GPU 프로세스 가운데가 0.1 ~ 0.4 ms 늘어 하나로 둔다. (헤드리스 크롬, 맥미니, 2026-11-28)
@@ -3030,7 +3084,15 @@ export class ToonRenderer {
 	/** @private @type { number } */ #cullLightBits = 0; // 반지름이 있어 거를 수 있는 점광의 비트.
 	/** @private @type { Float64Array } */ #cullLightValues = new System.Float64Array(TOON_MAXIMUM_POINT_LIGHTS * 4); // 점광마다 [x, y, z, 반지름]. (반지름이 있는 빛만 채운다)
 	/** @private @type { number } */ #drawBoundsKind = DRAW_BOUNDS_UNKNOWN; // 다음 drawWithCount 가 물체별 빛 목록에 쓸 경계. (DRAW_BOUNDS_*, 부르는 쪽이 정하고 drawWithCount 가 읽자마자 모름으로 되돌린다)
-	/** @private @type { object | null } */ #shadowInput; // 받을 그림자. ({ depthTexture, lightViewProjectionMatrix, resolution, strength })
+	/** @private @type { object | null } */ #shadowInput; // 받을 그림자. ({ shadowMap, depthTexture, lightViewProjectionMatrix, lightBasis, resolution, strength, depthBias, normalBias, bias, biasRadius, lightAngularRadius })
+	/** @private @type { string } */ #shadowFilter; // 해 그림자 거르기. (ShadowFilter, 처음 pcf3x3)
+	/** @private @type { boolean } */ #isShadowEnabled; // 해 그림자를 받는지. (품질 항목 shadowEnabled, 꺼지면 setShadow 로 받은 그림자를 읽지 않는다)
+	/** @private @type { boolean } */ #isLocalShadowEnabled; // 점광과 스포트라이트 그림자를 받는지. (품질 항목 localShadowEnabled)
+	/** @private @type { boolean } */ #isShadowFilterQualityFollowing; // 거르기가 품질 항목 shadowFilter 를 따르는지. (처음 따름, setShadowFilter 를 부르면 끈다)
+	/** @private @type { boolean } */ #isShadowEnabledQualityFollowing; // 해 그림자 받기가 품질 항목 shadowEnabled 를 따르는지.
+	/** @private @type { boolean } */ #isLocalShadowEnabledQualityFollowing; // 점광 그림자 받기가 품질 항목 localShadowEnabled 를 따르는지.
+	/** @private @type { number } */ #appliedQualityChangeSerial; // 마지막으로 건 품질 설정의 바뀜 차례 번호. (-1 이면 다음에 건다)
+	/** @private @type { WebGLSampler | null } */ #shadowDepthSampler; // PCSS 가 해 그림자 유닛을 날 깊이로 읽을 때 묶는 샘플러 객체. (처음 쓸 때 짓는다)
 	/** @private @type { object | null } */ #ambientOcclusionInput; // 모서리 어둠. ({ texture, origin [x, y] 이번 프레임 뷰포트의 왼쪽 아래, directLightingStrength 직접 빛에 미치는 몫 }, null 이면 기본 몸 프로그램)
 	/** @private @type { boolean } */ #isShadowPass; // 그림자 깊이 패스 중인지.
 	/** @private @type { number } */ #frameSerial; // 프레임 값이 바뀔 때마다 오르는 번호. (프로그램마다 마지막으로 올린 번호와 견준다)
@@ -3132,6 +3194,14 @@ export class ToonRenderer {
 		this.#isHdrOutput = false;
 		this.#frameTime = 0;
 		this.#shadowInput = null;
+		this.#shadowFilter = ShadowFilter.pcf3x3;
+		this.#isShadowEnabled = true;
+		this.#isLocalShadowEnabled = true;
+		this.#isShadowFilterQualityFollowing = true;
+		this.#isShadowEnabledQualityFollowing = true;
+		this.#isLocalShadowEnabledQualityFollowing = true;
+		this.#appliedQualityChangeSerial = -1;
+		this.#shadowDepthSampler = null;
 		this.#ambientOcclusionInput = null;
 		this.#isShadowPass = false;
 		this.#frameSerial = 1;
@@ -3615,6 +3685,7 @@ export class ToonRenderer {
 	 * @param { object } [options] - 게임이 장면 중간에 쓸 조합 목록. (유니티 ShaderVariantCollection 처럼, 기본은 빈 객체)
 	 * @param { Array<ToonDrawQueue> } [options.queueList] - 더 읽을 그리기 줄. (나중에 나올 재질이나 인스턴스 꼴을 담은 줄)
 	 * @param { Array<ToonLightSet> } [options.lightSetList] - 그리기 줄의 모든 그리기에 더 맞춰 볼 빛 묶음. (지금 값의 기능 비트를 쓴다)
+	 * @param { Array<string> } [options.shadowFilterList] - 해 그림자를 받는 그리기에 더 맞춰 볼 거르기. (ShadowFilter 의 값, 품질 단계를 바꿀 때 쓸 거르기의 변형을 미리 짓는다, 지금 거르기는 주지 않아도 짓는다)
 	 * @param { Array<Array<string>> } [options.lightFeatureList] - 더 맞춰 볼 빛 묶음 쪽 기능 조합. (조합마다 "rampTexture", "shadeStops", "rim", "shadeRim", "intensityLimit", "pointSpot", "pointDecay", "pointRange", "pointLights", "specular" 중 그 빛 묶음에 더 켜질 것의 이름, 이미 켜진 것에 더해 맞춰 본다. pointSpot, pointDecay, pointRange 는 점광 가운데 스포트라이트, 거리 감쇠, 반지름을 쓰는 빛이 생길 때, specular 는 하이라이트 세기를 0 보다 크게 할 때. 점광이 나타나거나 사라질 때의 짝(pointLights)은 주지 않아도 늘 짓는다)
 	 * @returns { ToonProgramPrewarm } 미리 짓기의 진행. (isReady, wait)
 	 * @example <caption>장면을 담은 뒤 첫 프레임 앞에 변형을 미리 짓기</caption>
@@ -3810,7 +3881,7 @@ export class ToonRenderer {
 		const addedMaskList = []; // 요청이 이미 가진 빛 낱말에 더해 맞춰 볼 것. (lightFeatureList)
 		if (options.lightSetList !== undefined) {
 			for (const lightSet of options.lightSetList) {
-				lightMaskList.push(this.readLightFeatureMask(lightSet));
+				lightMaskList.push(this.readLightFeatureMask(lightSet) & ~TOON_LIGHT_FEATURE_SHADOW_BITS);
 			}
 		}
 		if (options.lightFeatureList !== undefined) {
@@ -3819,7 +3890,7 @@ export class ToonRenderer {
 				for (const name of nameList) {
 					const bit = TOON_LIGHT_FEATURE_BIT_TABLE[name];
 					if (bit === undefined) {
-						throw new System.Error(`ToonRenderer.prewarmDrawQueue: 알 수 없는 빛 기능 이름 ${name} (rampTexture, shadeStops, rim, shadeRim, intensityLimit, pointSpot, pointDecay, pointRange, pointLights, specular)`);
+						throw new System.Error(`ToonRenderer.prewarmDrawQueue: 알 수 없는 빛 기능 이름 ${name} (rampTexture, shadeStops, rim, shadeRim, intensityLimit, pointSpot, pointDecay, pointRange, pointLights, specular, softShadow, shadowCompare)`);
 					}
 					lightMask |= bit;
 				}
@@ -3834,10 +3905,18 @@ export class ToonRenderer {
 			}
 			const lightFeatureMaskList = [];
 			for (const lightMask of lightMaskList) {
-				lightFeatureMaskList.push(lightMask);
+				lightFeatureMaskList.push(lightMask | (request.lightFeatureMask & TOON_LIGHT_FEATURE_SHADOW_BITS));
 			}
 			for (const addedMask of addedMaskList) {
 				lightFeatureMaskList.push(request.lightFeatureMask | addedMask);
+			}
+			if (options.shadowFilterList !== undefined && (request.featureMask & TOON_DRAW_FEATURE_SHADOW) !== 0) {
+				const baseMaskList = [request.lightFeatureMask, ...lightFeatureMaskList];
+				for (const shadowFilter of options.shadowFilterList) {
+					for (const baseMask of baseMaskList) {
+						lightFeatureMaskList.push(applyShadowFilterFeatureBits(baseMask, shadowFilter));
+					}
+				}
 			}
 			for (const lightFeatureMask of lightFeatureMaskList) {
 				const expanded = { material: request.material, instanceLayout: request.instanceLayout, featureMask: request.featureMask, lightFeatureMask: lightFeatureMask, isBodyDrawn: request.isBodyDrawn, isMorphed: isMorphedProgramRequest(request), isShadowAlphaTested: request.isShadowAlphaTested === true };
@@ -4074,7 +4153,7 @@ export class ToonRenderer {
 			}
 			solidProgram.finishBuild();
 			this.prepareSolidProgram(solidProgram, isAmbientOcclusion);
-			entry = { program: solidProgram, kind: ToonProgramKind.solid, lightSet: null, lightVersion: -1 };
+			entry = { program: solidProgram, kind: ToonProgramKind.solid, lightSet: null, lightVersion: -1, isShadowDepthRead: (lightFeatureMask & TOON_LIGHT_FEATURE_SHADOW_COMPARE) === 0 };
 		}
 		catch (error) {
 			if (isFallbackReady) {
@@ -5152,6 +5231,10 @@ export class ToonRenderer {
 		this.clearBlockCache(this.#outlineBlocks);
 		this.#jointBlockBuffer.destroy();
 		webGL2RenderingContext.deleteTexture(this.#emptyShadowTexture);
+		if (this.#shadowDepthSampler !== null) {
+			webGL2RenderingContext.deleteSampler(this.#shadowDepthSampler);
+			this.#shadowDepthSampler = null;
+		}
 		webGL2RenderingContext.deleteTexture(this.#whiteTexture);
 		for (const page of this.#frameBlocks.pages) {
 			webGL2RenderingContext.deleteBuffer(page.buffer);
@@ -5318,6 +5401,8 @@ export class ToonRenderer {
 	 */
 	beginFrame(viewProjectionMatrix, renderOrigin = null) {
 		this.#textureQualityTracker.applyIfChanged(this.getWebGL2RenderingContext());
+		this.followQualitySettings();
+		this.refreshShadowInputs();
 		this.applyRenderOrigin(renderOrigin);
 		const elements = viewProjectionMatrix.getElements();
 		this.#viewProjectionElements.set(elements);
@@ -6278,7 +6363,7 @@ export class ToonRenderer {
 	 */
 	writeFrameBlockValues(values) {
 		values.set(this.#viewProjectionElements, 0);
-		const shadowInput = this.#shadowInput;
+		const shadowInput = this.readActiveShadowInput();
 		const isRelativePass = this.#isRelativePass;
 		const renderOrigin = this.#renderOrigin;
 		if (shadowInput !== null) {
@@ -6318,13 +6403,19 @@ export class ToonRenderer {
 		if (shadowInput !== null) {
 			values[60] = shadowInput.strength;
 			values[61] = 1 / System.Math.max(1, shadowInput.resolution);
-			// 해 그림자 치우침. (x 깊이, y 노멀 월드 거리, z 기울기 깊이, w 기울기 상한, readShadowBias)
-			const shadowBias = shadowInput.bias;
+			// 해 그림자 치우침. (x 깊이, y 노멀 월드 거리, z 기울기 깊이, w 기울기 상한, readShadowBias, 반지름은 거르기를 따른다)
+			const shadowBias = this.readShadowInputBias(shadowInput);
 			values[164] = shadowBias[0];
 			values[165] = shadowBias[1];
 			values[166] = shadowBias[2];
 			values[167] = shadowBias[3];
 		}
+		// 해 그림자 거르기. (x 셈 번호, y 표본 수, z 깊이 1 의 반그림자 텍셀, w 반지름 상한 텍셀, readShadowFilterSettings, 받을 그림자가 없으면 3x3 PCF 값)
+		const shadowFilterSettings = shadowInput !== null ? this.readShadowInputFilterSettings(shadowInput) : DEFAULT_SHADOW_FILTER_SETTINGS;
+		values[172] = shadowFilterSettings[0];
+		values[173] = shadowFilterSettings[1];
+		values[174] = shadowFilterSettings[2];
+		values[175] = shadowFilterSettings[3];
 		// 모서리 어둠 텍스처의 화면 원점. (이번 프레임 뷰포트의 왼쪽 아래, 걸지 않았으면 0)
 		const ambientOcclusionInput = this.#ambientOcclusionInput;
 		values[62] = ambientOcclusionInput !== null ? ambientOcclusionInput.origin[0] : 0;
@@ -6334,7 +6425,7 @@ export class ToonRenderer {
 		// 프레임 시각. (setFrameTime 의 초, 블록 끝의 std140 채움 자리라 블록 크기는 그대로)
 		values[169] = this.#frameTime;
 		// 점광 그림자. (칸 넷의 자리, 앞, 위, 첫 칸과 점광마다의 칸 번호, 없으면 0)
-		const localShadowInput = this.#localShadowInput;
+		const localShadowInput = this.readActiveLocalShadowInput();
 		values.fill(0, 68, 164);
 		if (localShadowInput !== null) {
 			values[64] = localShadowInput.gridSize;
@@ -6361,6 +6452,39 @@ export class ToonRenderer {
 				values[116 + offset] = light.firstTile;
 			});
 		}
+	}
+
+	//==============================================================================
+	// 받은 해 그림자의 치우침. (거르기가 바뀌어 반지름이 달라졌으면 다시 셈한다, readShadowBias)
+	//==============================================================================
+	/**
+	 * @param { object } shadowInput - setShadow 의 입력.
+	 * @returns { Array<number> } readShadowBias 의 값.
+	 * @private
+	 */
+	readShadowInputBias(shadowInput) {
+		const biasRadius = readShadowFilterRadius(this.#shadowFilter);
+		if (shadowInput.biasRadius !== biasRadius) {
+			shadowInput.bias = readShadowBias(shadowInput.lightViewProjectionMatrix, shadowInput.resolution, shadowInput.depthBias, shadowInput.normalBias, biasRadius);
+			shadowInput.biasRadius = biasRadius;
+		}
+		return shadowInput.bias;
+	}
+
+	//==============================================================================
+	// 받은 해 그림자의 거르기 셰이더 값. (거르기가 바뀌었을 때만 다시 셈한다, readShadowFilterSettings)
+	//==============================================================================
+	/**
+	 * @param { object } shadowInput - setShadow 의 입력.
+	 * @returns { Array<number> } readShadowFilterSettings 의 값.
+	 * @private
+	 */
+	readShadowInputFilterSettings(shadowInput) {
+		if (shadowInput.filterSettingsFilter !== this.#shadowFilter) {
+			shadowInput.filterSettings = readShadowFilterSettings(shadowInput.lightViewProjectionMatrix.getElements(), shadowInput.resolution, this.#shadowFilter, shadowInput.lightAngularRadius);
+			shadowInput.filterSettingsFilter = this.#shadowFilter;
+		}
+		return shadowInput.filterSettings;
 	}
 
 	//==============================================================================
@@ -7234,8 +7358,9 @@ export class ToonRenderer {
 		let lightFeatureMask = 0;
 		if (state[DRAW_STATE_IS_BODY_DRAWN]) {
 			lightSet = state[DRAW_STATE_LIGHT_SET] !== null ? state[DRAW_STATE_LIGHT_SET] : this.#lightSet;
+			lightSet.followQualitySettings(); // 그리기마다 건 빛 묶음도 점광 수 한도를 따르게. (바뀜 차례 번호가 같으면 아무것도 안 한다)
 			featureMask = this.readFeatureMask(state, isMorphed);
-			lightFeatureMask = this.readLightFeatureMask(lightSet);
+			lightFeatureMask = this.readShadowFeatureMask(featureMask, this.readLightFeatureMask(lightSet));
 			bodyProgramSet = this.readBodyProgramSet(programSet, material, featureMask, lightFeatureMask, true);
 			if (bodyProgramSet === null) {
 				return;
@@ -7412,7 +7537,7 @@ export class ToonRenderer {
 		const decalTexture = state[DRAW_STATE_DECAL_TEXTURE];
 		const matcapTexture = state[DRAW_STATE_MATCAP_TEXTURE];
 		const angelRingTexture = state[DRAW_STATE_ANGEL_RING_TEXTURE];
-		const shadowInput = this.#shadowInput;
+		const shadowInput = this.readActiveShadowInput();
 		this.bindTexture2D(SHADOW_TEXTURE_UNIT, shadowInput !== null ? shadowInput.depthTexture : this.#emptyShadowTexture);
 		this.bindTextureUnit(BASE_COLOR_TEXTURE_UNIT, baseColorTexture);
 		this.bindTextureUnit(EMISSIVE_TEXTURE_UNIT, emissiveTexture);
@@ -7425,7 +7550,8 @@ export class ToonRenderer {
 		this.bindTextureUnit(SHADE_COLOR_TEXTURE_UNIT, state[DRAW_STATE_SHADE_COLOR_TEXTURE]);
 		this.bindTextureUnit(FACE_SHADOW_TEXTURE_UNIT, state[DRAW_STATE_FACE_SHADOW_TEXTURE]);
 		this.bindTextureUnit(HAIR_SHIFT_TEXTURE_UNIT, state[DRAW_STATE_HAIR_SHIFT_TEXTURE]);
-		this.bindTexture2D(LOCAL_SHADOW_TEXTURE_UNIT, this.#localShadowInput !== null ? this.#localShadowInput.depthTexture : this.#emptyShadowTexture);
+		const localShadowInput = this.readActiveLocalShadowInput();
+		this.bindTexture2D(LOCAL_SHADOW_TEXTURE_UNIT, localShadowInput !== null ? localShadowInput.depthTexture : this.#emptyShadowTexture);
 		if (this.#ambientOcclusionInput !== null) {
 			this.bindTexture2D(AMBIENT_OCCLUSION_TEXTURE_UNIT, this.#ambientOcclusionInput.texture);
 		}
@@ -7449,7 +7575,15 @@ export class ToonRenderer {
 		}
 		this.applyCullFace(webGL2RenderingContext.BACK);
 		this.applyVertexArray(bodyVertexArray);
+		// PCSS 몸은 해 그림자 유닛을 비교를 끈 샘플러 객체로 읽고, 그린 뒤 바로 풀어 다른 프로그램의 비교 읽기를 지킨다.
+		const isShadowDepthRead = solidEntry.isShadowDepthRead === true;
+		if (isShadowDepthRead) {
+			this.bindShadowDepthSampler(true);
+		}
 		this.drawElementRange(indexStart, indexCount, instanceCount);
+		if (isShadowDepthRead) {
+			this.bindShadowDepthSampler(false);
+		}
 		if (isTransparent) {
 			webGL2RenderingContext.disable(webGL2RenderingContext.BLEND);
 		}
@@ -7742,7 +7876,7 @@ export class ToonRenderer {
 			return;
 		}
 		const resolution = shadowAtlas.getResolution();
-		this.#localShadowInput = { depthTexture: shadowAtlas.getDepthTexture(), lights: shadowAtlas.getLights(), gridSize: shadowAtlas.getGridSize(), tileSize: shadowAtlas.getTileSize() / resolution, texelSize: 1 / resolution, strength: System.Math.max(0, System.Math.min(1, strength)) };
+		this.#localShadowInput = { shadowAtlas: shadowAtlas, depthTexture: shadowAtlas.getDepthTexture(), lights: shadowAtlas.getLights(), gridSize: shadowAtlas.getGridSize(), tileSize: shadowAtlas.getTileSize() / resolution, texelSize: 1 / resolution, strength: System.Math.max(0, System.Math.min(1, strength)) };
 	}
 
 	//==============================================================================
@@ -7889,7 +8023,322 @@ export class ToonRenderer {
 		}
 		const lightViewProjectionMatrix = shadowMap.getLightViewProjectionMatrix();
 		const resolution = shadowMap.getResolution();
-		this.#shadowInput = { depthTexture: shadowMap.getDepthTexture(), lightViewProjectionMatrix: lightViewProjectionMatrix, lightBasis: shadowMap.getLightBasis(), resolution: resolution, strength: strength, bias: readShadowBias(lightViewProjectionMatrix, resolution, shadowMap.getDepthBias(), shadowMap.getNormalBias()) };
+		const depthBias = shadowMap.getDepthBias();
+		const normalBias = shadowMap.getNormalBias();
+		const biasRadius = readShadowFilterRadius(this.#shadowFilter);
+		const lightAngularRadius = typeof shadowMap.getLightAngularRadius === "function" ? shadowMap.getLightAngularRadius() : undefined;
+		this.#shadowInput = { shadowMap: shadowMap, depthTexture: shadowMap.getDepthTexture(), lightViewProjectionMatrix: lightViewProjectionMatrix, lightBasis: shadowMap.getLightBasis(), resolution: resolution, strength: strength, depthBias: depthBias, normalBias: normalBias, bias: readShadowBias(lightViewProjectionMatrix, resolution, depthBias, normalBias, biasRadius), biasRadius: biasRadius, lightAngularRadius: lightAngularRadius, filterSettings: null, filterSettingsFilter: null };
+	}
+
+	//==============================================================================
+	// 해 그림자 거르기 설정. (ShadowFilter, 처음 pcf3x3)
+	// - hard 는 비교 읽기 한 번(하드웨어 쌍선형 비교, 유니티 URP 부드러운 그림자 끔), pcf3x3 은 3x3 PCF, pcss16 과 pcss32 는 PCSS(가린 것 찾기와 거르기 16, 32 탭)다.
+	// - 거르기마다 셰이더 변형이 다르다. (readProgramSources 의 빛 낱말 softShadow, shadowCompare) 처음 쓰는 거르기는 변형을 짓는 동안 기본 몸(3x3 PCF)으로 그린다.
+	// - 치우침 반지름도 거르기를 따른다. (readShadowFilterRadius, hard 1 텍셀, 나머지 1.5 텍셀)
+	// - PCSS 빛 크기는 ShadowMap.setLightAngularRadius 다. 점광과 스포트라이트 그림자(아틀라스)는 거르기와 상관없이 3x3 PCF 다.
+	// - 부르면 품질 항목 shadowFilter 를 따르지 않고 이 값을 쓴다. (다시 따르게 하려면 setQualityFollowing)
+	//==============================================================================
+	/**
+	 * @param { string } shadowFilter - ShadowFilter. (모르는 값이면 pcf3x3)
+	 * @example <caption>해 그림자를 PCSS 32 로</caption>
+	 * import { ToonRenderer, ShadowFilter } from "./vanilla.js";
+	 * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+	 * renderer.setShadowFilter(ShadowFilter.pcss32);
+	 * console.log(renderer.getShadowFilter());
+	 */
+	setShadowFilter(shadowFilter) {
+		this.#isShadowFilterQualityFollowing = false;
+		this.applyShadowFilter(shadowFilter);
+	}
+
+	//==============================================================================
+	// 해 그림자 거르기 걸기. (따름을 건드리지 않는다, setShadowFilter 와 품질 따름이 같이 쓴다)
+	//==============================================================================
+	/**
+	 * @param { string } shadowFilter - ShadowFilter.
+	 * @private
+	 */
+	applyShadowFilter(shadowFilter) {
+		const nextShadowFilter = System.Object.values(ShadowFilter).includes(shadowFilter) ? shadowFilter : ShadowFilter.pcf3x3;
+		if (nextShadowFilter === this.#shadowFilter) {
+			return;
+		}
+		this.#shadowFilter = nextShadowFilter;
+		this.#frameSerial += 1;
+	}
+
+	//==============================================================================
+	// 해 그림자 거르기 반환.
+	//==============================================================================
+	/**
+	 * @returns { string } ShadowFilter.
+	 */
+	getShadowFilter() {
+		return this.#shadowFilter;
+	}
+
+	//==============================================================================
+	// 해 그림자 받기 설정. (끄면 setShadow 로 받은 그림자를 그대로 두고 읽지 않는다, 유니티 URP 의 Main Light Cast Shadows 끔)
+	// - ToonDrawQueue.drawShadows 도 이 값을 보고 드리우개 패스를 건너뛴다.
+	// - 부르면 품질 항목 shadowEnabled 를 따르지 않고 이 값을 쓴다. (다시 따르게 하려면 setQualityFollowing)
+	//==============================================================================
+	/**
+	 * @param { boolean } isEnabled - 받을지.
+	 * @example <caption>해 그림자 받기를 잠시 끄기</caption>
+	 * import { ToonRenderer } from "./vanilla.js";
+	 * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+	 * renderer.setShadowEnabled(false);
+	 * console.log(renderer.isShadowEnabled());
+	 */
+	setShadowEnabled(isEnabled) {
+		this.#isShadowEnabledQualityFollowing = false;
+		this.applyShadowEnabled(isEnabled === true);
+	}
+
+	//==============================================================================
+	// 해 그림자 받기 걸기. (따름을 건드리지 않는다)
+	//==============================================================================
+	/**
+	 * @param { boolean } isEnabled - 받을지.
+	 * @private
+	 */
+	applyShadowEnabled(isEnabled) {
+		if (isEnabled === this.#isShadowEnabled) {
+			return;
+		}
+		this.#isShadowEnabled = isEnabled;
+		this.#frameSerial += 1;
+	}
+
+	//==============================================================================
+	// 해 그림자를 받는지 반환.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 받으면 true.
+	 */
+	isShadowEnabled() {
+		return this.#isShadowEnabled;
+	}
+
+	//==============================================================================
+	// 점광과 스포트라이트 그림자 받기 설정. (끄면 setLocalShadows 로 받은 아틀라스를 그대로 두고 읽지 않는다, 유니티 URP 의 Additional Lights Cast Shadows 끔)
+	// - ToonDrawQueue.drawLocalShadows 도 이 값을 보고 드리우개 패스를 건너뛴다.
+	// - 부르면 품질 항목 localShadowEnabled 를 따르지 않고 이 값을 쓴다. (다시 따르게 하려면 setQualityFollowing)
+	//==============================================================================
+	/**
+	 * @param { boolean } isEnabled - 받을지.
+	 * @example <caption>점광 그림자 받기를 끄기</caption>
+	 * import { ToonRenderer } from "./vanilla.js";
+	 * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+	 * renderer.setLocalShadowEnabled(false);
+	 * console.log(renderer.isLocalShadowEnabled());
+	 */
+	setLocalShadowEnabled(isEnabled) {
+		this.#isLocalShadowEnabledQualityFollowing = false;
+		this.applyLocalShadowEnabled(isEnabled === true);
+	}
+
+	//==============================================================================
+	// 점광과 스포트라이트 그림자 받기 걸기. (따름을 건드리지 않는다)
+	//==============================================================================
+	/**
+	 * @param { boolean } isEnabled - 받을지.
+	 * @private
+	 */
+	applyLocalShadowEnabled(isEnabled) {
+		if (isEnabled === this.#isLocalShadowEnabled) {
+			return;
+		}
+		this.#isLocalShadowEnabled = isEnabled;
+		this.#frameSerial += 1;
+	}
+
+	//==============================================================================
+	// 점광과 스포트라이트 그림자를 받는지 반환.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 받으면 true.
+	 */
+	isLocalShadowEnabled() {
+		return this.#isLocalShadowEnabled;
+	}
+
+	//==============================================================================
+	// 품질 항목을 따를지 설정. (유니티 카메라와 빛의 'Use settings from Render Pipeline Asset' 꼴)
+	// - 툰 렌더러가 따르는 항목은 shadowEnabled, shadowFilter, localShadowEnabled, pointLightLimit(기본 빛 묶음, ToonLightSet.setQualityFollowing) 넷이다. 다른 항목은 무시한다.
+	// - true 면 다음 beginFrame 에서 품질 설정의 지금 값을 다시 건다. false 면 지금 값을 그대로 둔다. 엔진이 없으면 따르지 않고 지금 값을 쓴다.
+	//==============================================================================
+	/**
+	 * @param { string } item - 품질 항목. (QualityItem.shadowEnabled, shadowFilter, localShadowEnabled, pointLightLimit)
+	 * @param { boolean } isFollowing - 따를지.
+	 * @example <caption>거르기를 품질 단계에 다시 맡기기</caption>
+	 * import { ToonRenderer, ShadowFilter, QualityItem } from "./vanilla.js";
+	 * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+	 * renderer.setShadowFilter(ShadowFilter.hard);
+	 * renderer.setQualityFollowing(QualityItem.shadowFilter, true);
+	 * console.log(renderer.isQualityFollowing(QualityItem.shadowFilter));
+	 */
+	setQualityFollowing(item, isFollowing) {
+		const isFollowingValue = isFollowing === true;
+		switch (item) {
+			case QualityItem.shadowEnabled: {
+				this.#isShadowEnabledQualityFollowing = isFollowingValue;
+				break;
+			}
+			case QualityItem.shadowFilter: {
+				this.#isShadowFilterQualityFollowing = isFollowingValue;
+				break;
+			}
+			case QualityItem.localShadowEnabled: {
+				this.#isLocalShadowEnabledQualityFollowing = isFollowingValue;
+				break;
+			}
+			case QualityItem.pointLightLimit: {
+				this.#lightSet.setQualityFollowing(item, isFollowingValue);
+				return;
+			}
+			default: {
+				return;
+			}
+		}
+		if (isFollowingValue) {
+			this.#appliedQualityChangeSerial = -1;
+		}
+	}
+
+	//==============================================================================
+	// 품질 항목을 따르는지 반환.
+	//==============================================================================
+	/**
+	 * @param { string } item - 품질 항목.
+	 * @returns { boolean } 따르면 true. (툰 렌더러가 따르지 않는 항목이면 false)
+	 */
+	isQualityFollowing(item) {
+		switch (item) {
+			case QualityItem.shadowEnabled: {
+				return this.#isShadowEnabledQualityFollowing;
+			}
+			case QualityItem.shadowFilter: {
+				return this.#isShadowFilterQualityFollowing;
+			}
+			case QualityItem.localShadowEnabled: {
+				return this.#isLocalShadowEnabledQualityFollowing;
+			}
+			case QualityItem.pointLightLimit: {
+				return this.#lightSet.isQualityFollowing(item);
+			}
+			default: {
+				return false;
+			}
+		}
+	}
+
+	//==============================================================================
+	// 품질 설정 따르기. (beginFrame 이 부른다, 엔진이 있고 바뀜 차례 번호가 달라졌을 때만 건다, 기본 빛 묶음의 점광 수 한도도 따르게 한다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	followQualitySettings() {
+		this.#lightSet.followQualitySettings();
+		if (!this.#isShadowEnabledQualityFollowing && !this.#isShadowFilterQualityFollowing && !this.#isLocalShadowEnabledQualityFollowing) {
+			return;
+		}
+		const qualitySettings = readEngineQualitySettings();
+		if (qualitySettings === null) {
+			return;
+		}
+		const changeSerial = qualitySettings.getChangeSerial();
+		if (changeSerial === this.#appliedQualityChangeSerial) {
+			return;
+		}
+		this.#appliedQualityChangeSerial = changeSerial;
+		if (this.#isShadowEnabledQualityFollowing) {
+			this.applyShadowEnabled(qualitySettings.getValue(QualityItem.shadowEnabled) === true);
+		}
+		if (this.#isShadowFilterQualityFollowing) {
+			this.applyShadowFilter(qualitySettings.getValue(QualityItem.shadowFilter));
+		}
+		if (this.#isLocalShadowEnabledQualityFollowing) {
+			this.applyLocalShadowEnabled(qualitySettings.getValue(QualityItem.localShadowEnabled) === true);
+		}
+	}
+
+	//==============================================================================
+	// 받은 그림자 판이 해상도를 바꿨으면 새 텍스처로 다시 받기. (beginFrame 이 부른다, ShadowMap.setResolution, ShadowAtlas.setResolution 이나 품질 따름으로 판을 다시 지었을 때, 아틀라스는 칸 나눔이 바뀌었을 때도)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	refreshShadowInputs() {
+		const shadowInput = this.#shadowInput;
+		if (shadowInput !== null && shadowInput.depthTexture !== shadowInput.shadowMap.getDepthTexture()) {
+			this.setShadow(shadowInput.shadowMap, shadowInput.strength);
+		}
+		const localShadowInput = this.#localShadowInput;
+		if (localShadowInput !== null && (localShadowInput.depthTexture !== localShadowInput.shadowAtlas.getDepthTexture() || localShadowInput.gridSize !== localShadowInput.shadowAtlas.getGridSize() || localShadowInput.tileSize !== localShadowInput.shadowAtlas.getTileSize() / localShadowInput.shadowAtlas.getResolution())) {
+			this.setLocalShadows(localShadowInput.shadowAtlas, localShadowInput.strength);
+		}
+	}
+
+	//==============================================================================
+	// 이번 프레임에 읽을 해 그림자. (받을 그림자가 있고 받기가 켜졌을 때, 아니면 null)
+	//==============================================================================
+	/**
+	 * @returns { object | null } setShadow 의 입력.
+	 * @private
+	 */
+	readActiveShadowInput() {
+		return this.#isShadowEnabled ? this.#shadowInput : null;
+	}
+
+	//==============================================================================
+	// 이번 프레임에 읽을 점광과 스포트라이트 그림자. (받을 아틀라스가 있고 받기가 켜졌을 때, 아니면 null)
+	//==============================================================================
+	/**
+	 * @returns { object | null } setLocalShadows 의 입력.
+	 * @private
+	 */
+	readActiveLocalShadowInput() {
+		return this.#isLocalShadowEnabled ? this.#localShadowInput : null;
+	}
+
+	//==============================================================================
+	// 그리기가 쓰는 해 그림자 거르기 비트를 빛 낱말에 걸기. (softShadow, shadowCompare)
+	// - 해 그림자를 받지 않는 그리기와 받을 그림자가 없을 때는 두 비트를 모두 켠다. (그림자 글이 돌지 않으니 열쇠를 하나로 모은다)
+	// - hard 는 softShadow 를 끄고, PCSS 는 shadowCompare 를 끈다. (PCSS 변형에서 softShadow 는 글을 바꾸지 않아 켠다)
+	//==============================================================================
+	/**
+	 * @param { number } featureMask - 그리기 낱말.
+	 * @param { number } lightFeatureMask - 빛 낱말. (readLightFeatureMask)
+	 * @param { boolean } [isShadowReceived] - 해 그림자를 받는 프레임인지. (기본은 setShadow 로 받은 그림자가 있고 받기가 켜졌는지, 미리 짓기는 받기가 켜졌는지만 본다)
+	 * @returns { number } 그림자 비트를 건 빛 낱말.
+	 * @private
+	 */
+	readShadowFeatureMask(featureMask, lightFeatureMask, isShadowReceived = this.readActiveShadowInput() !== null) {
+		if (featureMask < 0 || (featureMask & TOON_DRAW_FEATURE_SHADOW) === 0 || !isShadowReceived) {
+			return lightFeatureMask | TOON_LIGHT_FEATURE_SHADOW_BITS;
+		}
+		return applyShadowFilterFeatureBits(lightFeatureMask, this.#shadowFilter);
+	}
+
+	//==============================================================================
+	// 해 그림자 유닛의 샘플러 객체 걸기. (PCSS 변형이면 비교를 끈 샘플러 객체, 아니면 풀어 텍스처의 비교 설정으로 읽게)
+	//==============================================================================
+	/**
+	 * @param { boolean } isShadowDepthRead - 해 그림자를 날 깊이로 읽는 몸인지.
+	 * @private
+	 */
+	bindShadowDepthSampler(isShadowDepthRead) {
+		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		if (!isShadowDepthRead) {
+			webGL2RenderingContext.bindSampler(SHADOW_TEXTURE_UNIT, null);
+			return;
+		}
+		if (this.#shadowDepthSampler === null) {
+			this.#shadowDepthSampler = createShadowDepthSampler(webGL2RenderingContext);
+		}
+		webGL2RenderingContext.bindSampler(SHADOW_TEXTURE_UNIT, this.#shadowDepthSampler);
 	}
 
 	//==============================================================================

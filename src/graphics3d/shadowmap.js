@@ -5,6 +5,7 @@ const System = globalThis;
 import { Object } from "../base/object.js";
 import { Matrix4 } from "../base/matrix4.js";
 import { Vector3 } from "../base/vector3.js";
+import { QualityItem, ShadowFilter, readEngineQualitySettings } from "../core/qualitysettings.js";
 
 
 //==============================================================================
@@ -16,6 +17,81 @@ export const SHADOW_ATLAS_MAXIMUM_LIGHTS = 4;
 // 해 그림자 치우침의 기본값. (그림자 텍셀 단위, 유니티 URP 애셋의 Depth Bias 1, Normal Bias 1 과 같은 단위와 값)
 const DEFAULT_SHADOW_DEPTH_BIAS = 1;
 const DEFAULT_SHADOW_NORMAL_BIAS = 1;
+
+// 해 그림자 맵과 아틀라스의 처음 해상도. (품질 항목을 따르지 않거나 엔진이 없을 때, 보통 단계와 같다)
+const DEFAULT_SHADOW_MAP_RESOLUTION = 2048;
+const DEFAULT_SHADOW_ATLAS_RESOLUTION = 2048;
+const DEFAULT_SHADOW_ATLAS_TILE_RESOLUTION = 1024;
+
+// 해 그림자 거르기의 치우침 반지름. (텍셀, ShadowMap.setBias 의 텍셀 단위 치우침에 곱한다, readShadowFilterRadius)
+// - 거르기가 받는 자리에서 멀리 읽을수록 치우침도 키운다. 유니티 URP ShadowUtils.GetShadowBias 는 부드러운 그림자일 때만 깊이와 노멀 치우침에
+//   커널 반지름(Low 3x3 1.5, Medium 5x5 2.5, High 7x7 3.5)을 곱하고, 부드러운 그림자를 끄면 곱하지 않는다. (1 배)
+// - hard 는 1, pcf3x3 은 1.5 다. PCSS 는 거르기 반지름이 반그림자 폭을 따라 바뀌어 pcf3x3 과 같은 1.5 를 바탕으로 두고, 기울기 비례 치우침이 나머지를 맡는다.
+const SHADOW_FILTER_HARD_RADIUS = 1;
+const SHADOW_FILTER_SOFT_RADIUS = 1.5;
+
+/**
+ * PCSS 빛의 처음 각반지름. (라디안, 0.4.1 설계 C D1 의 기본값, ShadowMap.setLightAngularRadius)
+ * - 해는 평행광이라 빛의 크기를 각도로 받는다. 반그림자 폭 = (받는 깊이 - 가린 깊이) x tan(각반지름). (유니티 HDRP 방향광의 Angular Diameter 와 같은 뜻, 그 값의 반)
+ */
+export const DEFAULT_SHADOW_LIGHT_ANGULAR_RADIUS = 0.02;
+
+// PCSS 가린 것 찾기와 거르기 반지름의 상한. (텍셀, 0.4.1 설계 C D1 의 maximumRadius)
+const SHADOW_PCSS_MAXIMUM_RADIUS = 16;
+
+// 해 그림자 거르기 셈 번호. (readShadowFilterSettings 의 첫 칸, 셰이더가 읽는 값)
+const SHADOW_FILTER_MODE_HARD = 0;
+const SHADOW_FILTER_MODE_PCF = 1;
+const SHADOW_FILTER_MODE_PCSS = 2;
+
+/**
+ * PCSS 셰이더 조각. (툰 렌더러와 스킨 모델 렌더러가 같이 쓴다, 날 깊이를 읽는 highp sampler2D 로 손으로 견준다)
+ * - 셈은 Fernando 2005 NVIDIA "Percentage-Closer Soft Shadows" 의 세 걸음이다. 1 가린 것 찾기(받는 깊이보다 앞인 깊이의 평균),
+ *   2 반그림자 폭 = (받는 깊이 - 가린 깊이) x 깊이 범위 x tan(빛 각반지름) / 텍셀 월드 크기(평행광의 기하), 3 그 폭으로 거르기(손으로 견준 비율).
+ * - 표본은 보겔 원판(황금각 나선)이고 화소마다 인터리브드 그래디언트 잡음(Jimenez 2014)으로 돌린다. 표본 수가 16 이든 32 든 원판을 고르게 덮는다. (멈춘 화면은 실행마다 같다)
+ * - filterSettings 는 readShadowFilterSettings 의 값이다. (x 셈 번호, y 표본 수, z 깊이 1 의 반그림자 텍셀, w 반지름 상한 텍셀)
+ * - projected 는 0 ~ 1 의 그림자 판 자리와 치우침을 건 받는 깊이다. 판 밖은 부르는 쪽이 거른다.
+ */
+export const SHADOW_PCSS_GLSL = `float readShadowRotationNoise(vec2 fragmentCoordinate) {
+	return fract(52.9829189 * fract(dot(fragmentCoordinate, vec2(0.06711056, 0.00583715))));
+}
+vec2 readShadowVogelOffset(int sampleIndex, int sampleCount, float rotation) {
+	float radius = sqrt((float(sampleIndex) + 0.5) / float(sampleCount));
+	float angle = float(sampleIndex) * 2.39996323 + rotation;
+	return vec2(cos(angle), sin(angle)) * radius;
+}
+float readPercentageCloserSoftShadow(highp sampler2D depthTexture, vec3 projected, float texelSize, vec4 filterSettings, vec2 fragmentCoordinate) {
+	int sampleCount = int(filterSettings.y);
+	float rotation = readShadowRotationNoise(fragmentCoordinate) * 6.28318531;
+	float searchRadius = clamp(projected.z * filterSettings.z, 1.0, filterSettings.w) * texelSize;
+	float blockerDepthSum = 0.0;
+	float blockerCount = 0.0;
+	for (int sampleIndex = 0; sampleIndex < 32; ++sampleIndex) {
+		if (sampleIndex >= sampleCount) {
+			break;
+		}
+		float depth = texture(depthTexture, projected.xy + readShadowVogelOffset(sampleIndex, sampleCount, rotation) * searchRadius).r;
+		if (depth < projected.z) {
+			blockerDepthSum += depth;
+			blockerCount += 1.0;
+		}
+	}
+	if (blockerCount < 0.5) {
+		return 1.0;
+	}
+	float blockerDepth = blockerDepthSum / blockerCount;
+	float filterRadius = clamp((projected.z - blockerDepth) * filterSettings.z, 1.0, filterSettings.w) * texelSize;
+	float lit = 0.0;
+	for (int sampleIndex = 0; sampleIndex < 32; ++sampleIndex) {
+		if (sampleIndex >= sampleCount) {
+			break;
+		}
+		float depth = texture(depthTexture, projected.xy + readShadowVogelOffset(sampleIndex, sampleCount, rotation) * filterRadius).r;
+		lit += projected.z <= depth ? 1.0 : 0.0;
+	}
+	return lit / float(max(sampleCount, 1));
+}
+`;
 
 // 점광 큐브 여섯 면의 앞쪽과 위쪽. (+x, -x, +y, -y, +z, -z 차례, 오른쪽은 앞쪽 x 위쪽, 셰이더의 면 고르기와 같다)
 const CUBE_FACE_FORWARDS = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
@@ -278,6 +354,91 @@ export function readPointLightShadowFar(shadowNear, range) {
 	return System.Math.max(shadowNear + shadowRange * 0.01, shadowRange);
 }
 
+//==============================================================================
+// 해 그림자 거르기의 치우침 반지름. (텍셀, ShadowMap.setBias 의 텍셀 단위 치우침에 곱하는 값, 툰 렌더러와 스킨 모델 렌더러가 같이 쓴다)
+// - hard 는 1(유니티 URP 의 부드러운 그림자를 끈 것), 나머지는 1.5(3x3 PCF 가 가운데에서 1.5 텍셀까지 읽는다, URP Low 3x3 의 커널 반지름)다.
+//==============================================================================
+/**
+ * @param { string } shadowFilter - ShadowFilter.
+ * @returns { number } 반지름. (텍셀)
+ * @example <caption>거르기마다의 치우침 반지름</caption>
+ * import { ShadowFilter, readShadowFilterRadius } from "./vanilla.js";
+ * console.log(readShadowFilterRadius(ShadowFilter.hard), readShadowFilterRadius(ShadowFilter.pcf3x3));
+ */
+export function readShadowFilterRadius(shadowFilter) {
+	return shadowFilter === ShadowFilter.hard ? SHADOW_FILTER_HARD_RADIUS : SHADOW_FILTER_SOFT_RADIUS;
+}
+
+//==============================================================================
+// 해 그림자 거르기 셰이더 값. (툰 렌더러 프레임 블록의 shadowFilterSettings, 스킨 모델 렌더러의 같은 이름 유니폼)
+// - [셈 번호 (0 hard, 1 pcf3x3, 2 PCSS), 표본 수, 깊이 1 의 반그림자 텍셀, 반지름 상한 텍셀].
+// - PCSS 의 반그림자 텍셀은 깊이 범위(깊이 0 ~ 1 의 월드 거리) x tan(빛 각반지름) / 텍셀 월드 크기다. 깊이 범위와 텍셀 크기는 직교 빛 행렬에서 읽는다. (readShadowBias 와 같은 셈)
+//==============================================================================
+/**
+ * @param { Float32Array | Array<number> } lightViewProjectionElements - 빛 보기 투영 행렬 칸. (열 우선 4x4, 직교)
+ * @param { number } resolution - 그림자 판 한 변의 텍셀 수.
+ * @param { string } shadowFilter - ShadowFilter.
+ * @param { number } [lightAngularRadius] - 빛 각반지름. (라디안, 기본 DEFAULT_SHADOW_LIGHT_ANGULAR_RADIUS)
+ * @returns { Array<number> } [셈 번호, 표본 수, 깊이 1 의 반그림자 텍셀, 반지름 상한 텍셀]
+ * @example <caption>PCSS 16 의 셰이더 값</caption>
+ * import { Matrix4, ShadowFilter, readShadowFilterSettings } from "./vanilla.js";
+ * const lightMatrix = Matrix4.createOrthographic(-4, 4, -4, 4, 0.5, 20);
+ * const settings = readShadowFilterSettings(lightMatrix.getElements(), 2048, ShadowFilter.pcss16);
+ * console.log(settings[0], settings[1], settings[3]);
+ */
+export function readShadowFilterSettings(lightViewProjectionElements, resolution, shadowFilter, lightAngularRadius = DEFAULT_SHADOW_LIGHT_ANGULAR_RADIUS) {
+	switch (shadowFilter) {
+		case ShadowFilter.hard: {
+			return [SHADOW_FILTER_MODE_HARD, 1, 0, 0];
+		}
+		case ShadowFilter.pcss16:
+		case ShadowFilter.pcss32: {
+			const elements = lightViewProjectionElements;
+			const widthScale = System.Math.hypot(elements[0], elements[4], elements[8]);
+			const depthScale = System.Math.hypot(elements[2], elements[6], elements[10]) * 0.5;
+			const texelWorldSize = 2 / (System.Math.max(widthScale, 1e-6) * System.Math.max(1, resolution));
+			const depthRange = 1 / System.Math.max(depthScale, 1e-6);
+			const angularRadius = System.Math.max(0, System.Math.min(0.5, lightAngularRadius));
+			const sampleCount = shadowFilter === ShadowFilter.pcss32 ? 32 : 16;
+			return [SHADOW_FILTER_MODE_PCSS, sampleCount, depthRange * System.Math.tan(angularRadius) / texelWorldSize, SHADOW_PCSS_MAXIMUM_RADIUS];
+		}
+		default: {
+			return [SHADOW_FILTER_MODE_PCF, 9, 0, 0];
+		}
+	}
+}
+
+//==============================================================================
+// 날 깊이 읽기 샘플러 객체 짓기. (비교를 끄고 가장 가까운 텍셀, PCSS 가 비교 깊이 텍스처를 sampler2D 로 읽을 때 그 유닛에 묶는다)
+// - 깊이 형식(DEPTH_COMPONENT24)은 비교를 끄면 선형 거르기를 받지 않아 NEAREST 다. (OpenGL ES 3.0 3.8.13, 거르기를 받지 않는 형식에 LINEAR 면 불완전 텍스처)
+// - 샘플러 객체는 텍스처의 비교 설정을 덮어쓴다. 쓴 뒤 bindSampler(유닛, null) 로 풀어 다른 프로그램의 비교 읽기를 지킨다.
+//==============================================================================
+/**
+ * @param { WebGL2RenderingContext } webGL2RenderingContext - 렌더링 컨텍스트.
+ * @returns { WebGLSampler } 샘플러 객체.
+ */
+export function createShadowDepthSampler(webGL2RenderingContext) {
+	const sampler = webGL2RenderingContext.createSampler();
+	webGL2RenderingContext.samplerParameteri(sampler, webGL2RenderingContext.TEXTURE_MIN_FILTER, webGL2RenderingContext.NEAREST);
+	webGL2RenderingContext.samplerParameteri(sampler, webGL2RenderingContext.TEXTURE_MAG_FILTER, webGL2RenderingContext.NEAREST);
+	webGL2RenderingContext.samplerParameteri(sampler, webGL2RenderingContext.TEXTURE_WRAP_S, webGL2RenderingContext.CLAMP_TO_EDGE);
+	webGL2RenderingContext.samplerParameteri(sampler, webGL2RenderingContext.TEXTURE_WRAP_T, webGL2RenderingContext.CLAMP_TO_EDGE);
+	webGL2RenderingContext.samplerParameteri(sampler, webGL2RenderingContext.TEXTURE_COMPARE_MODE, webGL2RenderingContext.NONE);
+	return sampler;
+}
+
+//==============================================================================
+// 품질 설정의 그림자 해상도 읽기. (기기 한도로 줄인 값)
+//==============================================================================
+/**
+ * @param { object } qualitySettings - QualitySettings.
+ * @param { string } item - 품질 항목.
+ * @returns { number } 해상도. (정수 픽셀)
+ */
+function readQualityShadowResolution(qualitySettings, item) {
+	return System.Math.max(1, System.Math.floor(qualitySettings.readEffectiveValue(item)));
+}
+
 
 //==============================================================================
 // 섀도우 맵. (방향광 실시간 그림자, 깊이 텍스처 + 직교 광원 행렬)
@@ -347,20 +508,32 @@ export class ShadowMap extends Object {
 	/** @private @type { number } */ #normalBias; // 노멀 치우침. (그림자 텍셀 단위)
 	/** @private @type { number } */ #focusStep; // 초점을 끊어 옮기는 월드 칸. (0 이면 끊지 않고 텍셀 맞춤만)
 	/** @private @type { object } */ #lightBasis; // 64 비트로 든 광원 행렬의 바탕. (createLightBasis, 갱신마다 새 객체)
+	/** @private @type { number } */ #lightAngularRadius; // PCSS 빛 각반지름. (라디안)
+	/** @private @type { boolean } */ #isResolutionQualityFollowing; // 해상도가 품질 항목 shadowResolution 을 따르는지. (해상도를 주지 않고 지으면 따름, setResolution 을 부르면 끈다)
+	/** @private @type { number } */ #appliedQualityChangeSerial; // 마지막으로 건 품질 설정의 바뀜 차례 번호. (-1 이면 다음에 건다)
 
 	//==============================================================================
 	// 생성.
+	// - 해상도를 주지 않으면 품질 항목 shadowResolution 을 따른다. (엔진이 없으면 2048, 주면 따르지 않고 그 값)
 	//==============================================================================
 	/**
 	 * @constructor
 	 * @param { WebGL2RenderingContext } webGL2RenderingContext WebGL2 렌더링 컨텍스트.
-	 * @param { number } resolution 깊이 텍스처 한 변의 크기. (픽셀, 기본 2048)
+	 * @param { number } [resolution] 깊이 텍스처 한 변의 크기. (픽셀, 주지 않으면 품질 항목 shadowResolution, 엔진이 없으면 2048)
 	 */
-	constructor(webGL2RenderingContext, resolution = 2048) {
+	constructor(webGL2RenderingContext, resolution = undefined) {
 		super();
 
+		this.#isResolutionQualityFollowing = resolution === undefined;
+		this.#appliedQualityChangeSerial = -1;
+		if (resolution === undefined) {
+			const qualitySettings = readEngineQualitySettings();
+			resolution = qualitySettings !== null ? readQualityShadowResolution(qualitySettings, QualityItem.shadowResolution) : DEFAULT_SHADOW_MAP_RESOLUTION;
+			this.#appliedQualityChangeSerial = qualitySettings !== null ? qualitySettings.getChangeSerial() : -1;
+		}
 		this.#webGL2RenderingContext = webGL2RenderingContext;
 		this.#resolution = resolution;
+		this.#lightAngularRadius = DEFAULT_SHADOW_LIGHT_ANGULAR_RADIUS;
 		this.#lightViewProjectionMatrix = Matrix4.createIdentity();
 		const depthTarget = createDepthTarget(webGL2RenderingContext, resolution);
 		this.#framebuffer = depthTarget.framebuffer;
@@ -476,7 +649,143 @@ export class ShadowMap extends Object {
 	// 깊이 패스 시작. (프레임버퍼 바인드 + 뷰포트 + 깊이 클리어, ToonDrawQueue 가 캐시를 쓸 때는 구운 판에 그리거나 구운 판을 옮겨 그 위에 덧그린다)
 	//==============================================================================
 	beginRender() {
+		this.followQualitySettings();
 		bindShadowTarget(this.getWebGL2RenderingContext(), this.#shadowCache, this.getFramebuffer());
+	}
+
+	//==============================================================================
+	// 해상도 바꾸기. (깊이 판과 구운 판을 지운 뒤 새 크기로 다시 짓고, 다음 그리기에서 전부 다시 그린다, 갱신 방식은 그대로)
+	// - 부르면 품질 항목 shadowResolution 을 따르지 않고 이 값을 쓴다. (다시 따르게 하려면 setQualityFollowing)
+	// - 깊이 텍스처가 새것이 된다. ToonRenderer 는 다음 beginFrame 에서 setShadow 로 받은 맵의 새 텍스처로 바꿔 든다. 텍스처를 직접 넘긴 곳(SkinnedModelRenderer.setShadowMap)은 다시 넘긴다.
+	//==============================================================================
+	/**
+	 * @param { number } resolution - 깊이 텍스처 한 변의 크기. (픽셀, 소수는 버리고 1 이상)
+	 * @example <caption>그림자 판을 1024 로 줄이기</caption>
+	 * import { ShadowMap } from "./vanilla.js";
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const shadowMap = new ShadowMap(webGL2RenderingContext, 2048);
+	 * shadowMap.setResolution(1024);
+	 * console.log(shadowMap.getResolution());
+	 * shadowMap.destroy();
+	 */
+	setResolution(resolution) {
+		this.#isResolutionQualityFollowing = false;
+		this.applyResolution(resolution);
+	}
+
+	//==============================================================================
+	// 해상도 걸기. (따름을 건드리지 않는다, setResolution 과 품질 따름이 같이 쓴다)
+	//==============================================================================
+	/**
+	 * @param { number } resolution - 깊이 텍스처 한 변의 크기.
+	 * @private
+	 */
+	applyResolution(resolution) {
+		const nextResolution = System.Math.max(1, System.Math.floor(typeof resolution === "number" && System.Number.isFinite(resolution) ? resolution : DEFAULT_SHADOW_MAP_RESOLUTION));
+		if (nextResolution === this.#resolution) {
+			return;
+		}
+		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		webGL2RenderingContext.deleteFramebuffer(this.#framebuffer);
+		webGL2RenderingContext.deleteTexture(this.#depthTexture);
+		const shadowCache = this.#shadowCache;
+		deleteShadowCache(webGL2RenderingContext, shadowCache);
+		const depthTarget = createDepthTarget(webGL2RenderingContext, nextResolution);
+		this.#framebuffer = depthTarget.framebuffer;
+		this.#depthTexture = depthTarget.depthTexture;
+		this.#resolution = nextResolution;
+		shadowCache.resolution = nextResolution;
+		shadowCache.isUpdateRequested = true;
+	}
+
+	//==============================================================================
+	// 품질 항목을 따를지 설정. (유니티 빛의 'Use settings from Render Pipeline Asset' 꼴)
+	// - 해 그림자 맵이 따르는 항목은 shadowResolution 하나다. 다른 항목은 무시한다.
+	// - true 면 다음 그리기 입구에서 품질 설정의 지금 값을 다시 건다. false 면 지금 값을 그대로 둔다. 엔진이 없으면 따르지 않고 지금 값을 쓴다.
+	//==============================================================================
+	/**
+	 * @param { string } item - 품질 항목. (QualityItem.shadowResolution)
+	 * @param { boolean } isFollowing - 따를지.
+	 * @example <caption>해상도를 품질 단계에 다시 맡기기</caption>
+	 * import { ShadowMap, QualityItem } from "./vanilla.js";
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const shadowMap = new ShadowMap(webGL2RenderingContext, 1024);
+	 * shadowMap.setQualityFollowing(QualityItem.shadowResolution, true);
+	 * console.log(shadowMap.isQualityFollowing(QualityItem.shadowResolution));
+	 * shadowMap.destroy();
+	 */
+	setQualityFollowing(item, isFollowing) {
+		if (item !== QualityItem.shadowResolution) {
+			return;
+		}
+		this.#isResolutionQualityFollowing = isFollowing === true;
+		if (this.#isResolutionQualityFollowing) {
+			this.#appliedQualityChangeSerial = -1;
+		}
+	}
+
+	//==============================================================================
+	// 품질 항목을 따르는지 반환.
+	//==============================================================================
+	/**
+	 * @param { string } item - 품질 항목.
+	 * @returns { boolean } 따르면 true. (해 그림자 맵이 따르지 않는 항목이면 false)
+	 */
+	isQualityFollowing(item) {
+		if (item !== QualityItem.shadowResolution) {
+			return false;
+		}
+		return this.#isResolutionQualityFollowing;
+	}
+
+	//==============================================================================
+	// 품질 설정 따르기. (그리기 입구에서 부른다, 엔진이 있고 바뀜 차례 번호가 달라졌을 때만 건다, ToonDrawQueue.drawShadows 와 beginRender 가 부른다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	followQualitySettings() {
+		if (!this.#isResolutionQualityFollowing) {
+			return;
+		}
+		const qualitySettings = readEngineQualitySettings();
+		if (qualitySettings === null) {
+			return;
+		}
+		const changeSerial = qualitySettings.getChangeSerial();
+		if (changeSerial === this.#appliedQualityChangeSerial) {
+			return;
+		}
+		this.#appliedQualityChangeSerial = changeSerial;
+		this.applyResolution(readQualityShadowResolution(qualitySettings, QualityItem.shadowResolution));
+	}
+
+	//==============================================================================
+	// PCSS 빛 각반지름 설정. (라디안, 해의 겉보기 크기의 반, 클수록 가린 것에서 멀어질수록 그림자가 넓게 흐려진다)
+	// - 품질 항목 shadowFilter 가 pcss16, pcss32 일 때만 쓴다. 0 ~ 0.5 로 자른다. (기본 DEFAULT_SHADOW_LIGHT_ANGULAR_RADIUS)
+	//==============================================================================
+	/**
+	 * @param { number } lightAngularRadius - 각반지름. (라디안)
+	 * @example <caption>해를 조금 더 크게</caption>
+	 * import { ShadowMap } from "./vanilla.js";
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const shadowMap = new ShadowMap(webGL2RenderingContext, 1024);
+	 * shadowMap.setLightAngularRadius(0.04);
+	 * console.log(shadowMap.getLightAngularRadius());
+	 * shadowMap.destroy();
+	 */
+	setLightAngularRadius(lightAngularRadius) {
+		this.#lightAngularRadius = typeof lightAngularRadius === "number" && System.Number.isFinite(lightAngularRadius) ? System.Math.max(0, System.Math.min(0.5, lightAngularRadius)) : DEFAULT_SHADOW_LIGHT_ANGULAR_RADIUS;
+	}
+
+	//==============================================================================
+	// PCSS 빛 각반지름 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 각반지름. (라디안)
+	 */
+	getLightAngularRadius() {
+		return this.#lightAngularRadius;
 	}
 
 	//==============================================================================
@@ -720,18 +1029,35 @@ export class ShadowAtlas extends Object {
 	/** @private @type { Array<object> } */ #lights; // { lightIndex, position, forward, up, tangent (0 이면 점광), near, far, firstTile }
 	/** @private @type { Array<object> } */ #tiles; // { viewProjectionMatrix, relativeViewProjectionMatrix, position, x, y, size }
 	/** @private @type { object } */ #shadowCache; // 갱신 방식과 구운 판. (createShadowCache)
+	/** @private @type { boolean } */ #isResolutionQualityFollowing; // 한 변이 품질 항목 localShadowResolution 을 따르는지. (주지 않고 지으면 따름, setResolution 을 부르면 끈다)
+	/** @private @type { boolean } */ #isTileResolutionQualityFollowing; // 칸 한 변이 품질 항목 localShadowTileResolution 을 따르는지.
+	/** @private @type { number } */ #appliedQualityChangeSerial; // 마지막으로 건 품질 설정의 바뀜 차례 번호. (-1 이면 다음에 건다)
 
 	//==============================================================================
 	// 생성. (깊이 텍스처와 컬러 없는 프레임버퍼, 앞의 묶음은 돌린다)
+	// - 한 변과 칸 한 변을 주지 않으면 품질 항목 localShadowResolution, localShadowTileResolution 을 따른다. (엔진이 없으면 2048, 1024, 주면 따르지 않고 그 값)
 	//==============================================================================
 	/**
 	 * @constructor
 	 * @param { WebGL2RenderingContext } webGL2RenderingContext - 렌더링 컨텍스트.
-	 * @param { number } [resolution] - 아틀라스 한 변의 크기. (픽셀, 기본 2048)
-	 * @param { number } [tileResolution] - 칸마다 바라는 한 변. (픽셀, 기본 1024, 다 들어가지 않으면 반씩 줄인다)
+	 * @param { number } [resolution] - 아틀라스 한 변의 크기. (픽셀, 주지 않으면 품질 항목 localShadowResolution, 엔진이 없으면 2048)
+	 * @param { number } [tileResolution] - 칸마다 바라는 한 변. (픽셀, 주지 않으면 품질 항목 localShadowTileResolution, 엔진이 없으면 1024, 다 들어가지 않으면 반씩 줄인다)
 	 */
-	constructor(webGL2RenderingContext, resolution = 2048, tileResolution = 1024) {
+	constructor(webGL2RenderingContext, resolution = undefined, tileResolution = undefined) {
 		super();
+		this.#isResolutionQualityFollowing = resolution === undefined;
+		this.#isTileResolutionQualityFollowing = tileResolution === undefined;
+		this.#appliedQualityChangeSerial = -1;
+		const qualitySettings = resolution === undefined || tileResolution === undefined ? readEngineQualitySettings() : null;
+		if (resolution === undefined) {
+			resolution = qualitySettings !== null ? readQualityShadowResolution(qualitySettings, QualityItem.localShadowResolution) : DEFAULT_SHADOW_ATLAS_RESOLUTION;
+		}
+		if (tileResolution === undefined) {
+			tileResolution = qualitySettings !== null ? readQualityShadowResolution(qualitySettings, QualityItem.localShadowTileResolution) : DEFAULT_SHADOW_ATLAS_TILE_RESOLUTION;
+		}
+		if (qualitySettings !== null) {
+			this.#appliedQualityChangeSerial = qualitySettings.getChangeSerial();
+		}
 		this.#webGL2RenderingContext = webGL2RenderingContext;
 		this.#resolution = resolution;
 		this.#tileResolution = System.Math.max(1, System.Math.min(tileResolution, resolution));
@@ -777,6 +1103,20 @@ export class ShadowAtlas extends Object {
 			}
 			this.#lights.push(light);
 		}
+		this.layoutTiles();
+	}
+
+	//==============================================================================
+	// 빛 목록으로 칸 크기와 자리 셈하기. (updateLights 와 해상도를 바꿀 때)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	layoutTiles() {
+		let tileCount = 0;
+		for (const light of this.#lights) {
+			tileCount += light.tangent > 0 ? 1 : 6;
+		}
 		let tileSize = this.#tileResolution;
 		while (tileSize > 1 && tileCount > System.Math.floor(this.#resolution / tileSize) * System.Math.floor(this.#resolution / tileSize)) {
 			tileSize = System.Math.floor(tileSize / 2);
@@ -821,7 +1161,135 @@ export class ShadowAtlas extends Object {
 	// 깊이 패스 시작. (프레임버퍼를 묶고 판 전체를 비운다, 칸마다 beginTile, ToonDrawQueue 가 캐시를 쓸 때는 구운 판에 그리거나 구운 판을 옮겨 그 위에 덧그린다)
 	//==============================================================================
 	beginRender() {
+		this.followQualitySettings();
 		bindShadowTarget(this.#webGL2RenderingContext, this.#shadowCache, this.#framebuffer);
+	}
+
+	//==============================================================================
+	// 한 변과 칸 한 변 바꾸기. (깊이 판과 구운 판을 지운 뒤 새 크기로 다시 짓고 지금 빛 목록으로 칸을 다시 나눈다, 다음 그리기에서 전부 다시 그린다)
+	// - 부르면 품질 항목 localShadowResolution, localShadowTileResolution 을 따르지 않고 이 값을 쓴다. (다시 따르게 하려면 setQualityFollowing)
+	// - 깊이 텍스처가 새것이 된다. ToonRenderer 는 다음 beginFrame 에서 setLocalShadows 로 받은 아틀라스의 새 텍스처와 칸으로 바꿔 든다.
+	//==============================================================================
+	/**
+	 * @param { number } resolution - 아틀라스 한 변의 크기. (픽셀, 소수는 버리고 1 이상)
+	 * @param { number } [tileResolution] - 칸마다 바라는 한 변. (픽셀, 기본은 지금 값, 한 변을 넘으면 한 변)
+	 * @example <caption>점광 그림자 아틀라스를 1024 와 512 로 줄이기</caption>
+	 * import { ShadowAtlas } from "./vanilla.js";
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const shadowAtlas = new ShadowAtlas(webGL2RenderingContext, 2048, 1024);
+	 * shadowAtlas.updateLights([{ position: [0, 3, 0], range: 8, castsShadow: true }]);
+	 * shadowAtlas.setResolution(1024, 512);
+	 * console.log(shadowAtlas.getResolution(), shadowAtlas.getTileResolution(), shadowAtlas.getTileSize());
+	 * shadowAtlas.destroy();
+	 */
+	setResolution(resolution, tileResolution = this.#tileResolution) {
+		this.#isResolutionQualityFollowing = false;
+		this.#isTileResolutionQualityFollowing = false;
+		this.applyResolution(resolution, tileResolution);
+	}
+
+	//==============================================================================
+	// 한 변과 칸 한 변 걸기. (따름을 건드리지 않는다, setResolution 과 품질 따름이 같이 쓴다)
+	//==============================================================================
+	/**
+	 * @param { number } resolution - 아틀라스 한 변.
+	 * @param { number } tileResolution - 칸마다 바라는 한 변.
+	 * @private
+	 */
+	applyResolution(resolution, tileResolution) {
+		const nextResolution = System.Math.max(1, System.Math.floor(typeof resolution === "number" && System.Number.isFinite(resolution) ? resolution : DEFAULT_SHADOW_ATLAS_RESOLUTION));
+		const requestedTileResolution = System.Math.floor(typeof tileResolution === "number" && System.Number.isFinite(tileResolution) ? tileResolution : DEFAULT_SHADOW_ATLAS_TILE_RESOLUTION);
+		const nextTileResolution = System.Math.max(1, System.Math.min(requestedTileResolution, nextResolution));
+		if (nextResolution === this.#resolution && nextTileResolution === this.#tileResolution) {
+			return;
+		}
+		if (nextResolution !== this.#resolution) {
+			const webGL2RenderingContext = this.#webGL2RenderingContext;
+			webGL2RenderingContext.deleteFramebuffer(this.#framebuffer);
+			webGL2RenderingContext.deleteTexture(this.#depthTexture);
+			deleteShadowCache(webGL2RenderingContext, this.#shadowCache);
+			const depthTarget = createDepthTarget(webGL2RenderingContext, nextResolution);
+			this.#framebuffer = depthTarget.framebuffer;
+			this.#depthTexture = depthTarget.depthTexture;
+			this.#resolution = nextResolution;
+			this.#shadowCache.resolution = nextResolution;
+		}
+		this.#tileResolution = nextTileResolution;
+		this.#shadowCache.isUpdateRequested = true;
+		this.layoutTiles();
+	}
+
+	//==============================================================================
+	// 품질 항목을 따를지 설정. (유니티 빛의 'Use settings from Render Pipeline Asset' 꼴)
+	// - 점광 그림자 아틀라스가 따르는 항목은 localShadowResolution, localShadowTileResolution 둘이다. 다른 항목은 무시한다.
+	// - true 면 다음 그리기 입구에서 품질 설정의 지금 값을 다시 건다. false 면 지금 값을 그대로 둔다. 엔진이 없으면 따르지 않고 지금 값을 쓴다.
+	//==============================================================================
+	/**
+	 * @param { string } item - 품질 항목. (QualityItem.localShadowResolution, QualityItem.localShadowTileResolution)
+	 * @param { boolean } isFollowing - 따를지.
+	 * @example <caption>아틀라스 크기를 품질 단계에 다시 맡기기</caption>
+	 * import { ShadowAtlas, QualityItem } from "./vanilla.js";
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const shadowAtlas = new ShadowAtlas(webGL2RenderingContext, 1024, 512);
+	 * shadowAtlas.setQualityFollowing(QualityItem.localShadowResolution, true);
+	 * shadowAtlas.setQualityFollowing(QualityItem.localShadowTileResolution, true);
+	 * console.log(shadowAtlas.isQualityFollowing(QualityItem.localShadowResolution));
+	 * shadowAtlas.destroy();
+	 */
+	setQualityFollowing(item, isFollowing) {
+		if (item === QualityItem.localShadowResolution) {
+			this.#isResolutionQualityFollowing = isFollowing === true;
+		}
+		else if (item === QualityItem.localShadowTileResolution) {
+			this.#isTileResolutionQualityFollowing = isFollowing === true;
+		}
+		else {
+			return;
+		}
+		if (isFollowing === true) {
+			this.#appliedQualityChangeSerial = -1;
+		}
+	}
+
+	//==============================================================================
+	// 품질 항목을 따르는지 반환.
+	//==============================================================================
+	/**
+	 * @param { string } item - 품질 항목.
+	 * @returns { boolean } 따르면 true. (아틀라스가 따르지 않는 항목이면 false)
+	 */
+	isQualityFollowing(item) {
+		if (item === QualityItem.localShadowResolution) {
+			return this.#isResolutionQualityFollowing;
+		}
+		if (item === QualityItem.localShadowTileResolution) {
+			return this.#isTileResolutionQualityFollowing;
+		}
+		return false;
+	}
+
+	//==============================================================================
+	// 품질 설정 따르기. (그리기 입구에서 부른다, 엔진이 있고 바뀜 차례 번호가 달라졌을 때만 건다, ToonDrawQueue.drawLocalShadows 와 beginRender 가 부른다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	followQualitySettings() {
+		if (!this.#isResolutionQualityFollowing && !this.#isTileResolutionQualityFollowing) {
+			return;
+		}
+		const qualitySettings = readEngineQualitySettings();
+		if (qualitySettings === null) {
+			return;
+		}
+		const changeSerial = qualitySettings.getChangeSerial();
+		if (changeSerial === this.#appliedQualityChangeSerial) {
+			return;
+		}
+		this.#appliedQualityChangeSerial = changeSerial;
+		const resolution = this.#isResolutionQualityFollowing ? readQualityShadowResolution(qualitySettings, QualityItem.localShadowResolution) : this.#resolution;
+		const tileResolution = this.#isTileResolutionQualityFollowing ? readQualityShadowResolution(qualitySettings, QualityItem.localShadowTileResolution) : this.#tileResolution;
+		this.applyResolution(resolution, tileResolution);
 	}
 
 	//==============================================================================

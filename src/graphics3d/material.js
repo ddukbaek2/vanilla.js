@@ -333,11 +333,14 @@ export class Material extends Object {
 
 	//==============================================================================
 	// 적용. (참조 셰이더에 유니폼 설정 + 텍스처 유닛 바인드)
+	// - 셰이더를 주면 그 셰이더에 넣는다. (렌더러가 같은 원본으로 지은 그림자 거르기 변형을 쓸 때, SkinnedModelRenderer.getActiveShaderProgram)
 	//==============================================================================
-	apply() {
+	/**
+	 * @param { ShaderProgram } [shaderProgram] 유니폼을 넣을 셰이더 프로그램. (use 한 것, 기본은 참조 셰이더)
+	 */
+	apply(shaderProgram = this.getShaderProgram()) {
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
 		this.#textureQualityTracker.applyIfChanged(webGL2RenderingContext);
-		const shaderProgram = this.getShaderProgram();
 		const baseColorFactor = this.getBaseColorFactor();
 		const baseColorFactorLocation = shaderProgram.getUniformLocation("baseColorFactor");
 		webGL2RenderingContext.uniform3f(baseColorFactorLocation, baseColorFactor[0], baseColorFactor[1], baseColorFactor[2]);
