@@ -7,6 +7,7 @@ import { JOINT_BLOCK_GLSL } from "./jointblock.js";
 import { ShaderProgram } from "../core/graphic/shaderprogram.js";
 import { QualityItem, readEngineQualitySettings } from "../core/qualitysettings.js";
 import { SHADOW_PCSS_GLSL } from "./shadowmap.js";
+import { Shader, ShaderLibrary, ShaderPass } from "./shader.js";
 
 
 //==============================================================================
@@ -693,6 +694,41 @@ void main() {
 
 
 //==============================================================================
+// 사람 피부 셰이더의 패스 하나 소스 짓기. (SKIN_SHADER 의 소스 짓기, 키워드 없음, 여섯 셰이딩 모드는 유니폼 갈래)
+// - shadowCaster 의 알파 시험은 머리카락 컷아웃 그림자 깊이고, 알파 시험 없는 그림자 깊이는 PBR 셰이더(vanilla/lit)의 것을 같이 쓴다.
+//==============================================================================
+/**
+ * @param { object } request - Shader.readProgramSources 가 푼 요청.
+ * @returns { object | null } { vertexShader, fragmentShader, attributeLocationTable } (forward 와 shadowCaster 밖이면 null)
+ */
+function composeSkinShaderSources(request) {
+	switch (request.pass) {
+		case ShaderPass.forward: {
+			return { vertexShader: SKIN_VERTEXSHADER_SOURCE.trim(), fragmentShader: SKIN_FRAGMENTSHADER_SOURCE.trim(), attributeLocationTable: null };
+		}
+		case ShaderPass.shadowCaster: {
+			if (request.isAlphaTested) {
+				return { vertexShader: CUTOUT_DEPTH_VERTEXSHADER_SOURCE.trim(), fragmentShader: CUTOUT_DEPTH_FRAGMENTSHADER_SOURCE.trim(), attributeLocationTable: null };
+			}
+			return ShaderLibrary.find("vanilla/lit").readProgramSources({ pass: ShaderPass.shadowCaster });
+		}
+		default: {
+			return null;
+		}
+	}
+}
+
+// 사람 피부 셰이더. (ShaderLibrary 의 "vanilla/skin", 피부, 눈, 머리카락, 차폐, 유체, 얼굴 털 셰이딩, 키워드 없음)
+// - HumanSkinRenderer 가 이 셰이더의 소스로 그린다. 셈을 SkinMaterial 로 옮기는 것은 뒤 단계다.
+const SKIN_SHADER = new Shader({
+	name: "vanilla/skin",
+	passList: [ShaderPass.forward, ShaderPass.shadowCaster],
+	composeSources: composeSkinShaderSources,
+});
+ShaderLibrary.register(SKIN_SHADER);
+
+
+//==============================================================================
 // 인체 피부 렌더러. (SkinnedModelRenderer 의 스키닝/모프 버텍스 경로 위에 피부 / 눈 / 머리카락 셰이딩 템플릿을 세운다)
 // - 선형 HDR 로 조도 / 알베도 / 스펙큘러 / 노멀을 MRT 로 나눠 출력하고, 합성은 SubsurfaceScatteringEffect 이후 호출자가 한다.
 // - 머티리얼마다 셰이딩 모드를 등록한다(setMaterialShading). 불투명 패스(draw)는 피부 / 눈 / 머리카락 컷아웃,
@@ -801,9 +837,10 @@ export class HumanSkinRenderer extends SkinnedModelRenderer {
 	 * @param { WebGL2RenderingContext } webGL2RenderingContext WebGL2 렌더링 컨텍스트.
 	 */
 	constructor(webGL2RenderingContext) {
-		super(webGL2RenderingContext, SKIN_FRAGMENTSHADER_SOURCE, SKIN_VERTEXSHADER_SOURCE);
+		super(webGL2RenderingContext, null, null, SKIN_SHADER);
 
-		this.#cutoutDepthShaderProgram = new ShaderProgram(webGL2RenderingContext, CUTOUT_DEPTH_VERTEXSHADER_SOURCE.trim(), CUTOUT_DEPTH_FRAGMENTSHADER_SOURCE.trim());
+		const cutoutDepthSources = SKIN_SHADER.readProgramSources({ pass: ShaderPass.shadowCaster, isAlphaTested: true });
+		this.#cutoutDepthShaderProgram = new ShaderProgram(webGL2RenderingContext, cutoutDepthSources.vertexShader, cutoutDepthSources.fragmentShader);
 		this.#materialShadingModes = new System.Map();
 		this.#shadowMapTexture = null;
 		this.#lightViewProjectionElements = null;

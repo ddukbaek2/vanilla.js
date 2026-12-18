@@ -9,6 +9,7 @@ import { JOINT_BLOCK_GLSL, JointBlockBuffer, MORPH_WEIGHT_VECTOR_COUNT } from ".
 import { writeShiftedModelElements, ZERO_RENDER_ORIGIN } from "./toon/toonrenderer.js";
 import { SHADOW_PCSS_GLSL, DEFAULT_SHADOW_LIGHT_ANGULAR_RADIUS, readShadowFilterRadius, readShadowFilterSettings, createShadowDepthSampler } from "./shadowmap.js";
 import { QualityItem, ShadowFilter, readEngineQualitySettings } from "../core/qualitysettings.js";
+import { Shader, ShaderLibrary, ShaderPass } from "./shader.js";
 
 
 //==============================================================================
@@ -293,6 +294,37 @@ void main() {
 
 
 //==============================================================================
+// PBR 셰이더의 패스 하나 소스 짓기. (LIT_SHADER 의 소스 짓기, 키워드 없음, 해 그림자 거르기 변형은 렌더러가 정의를 끼운다)
+//==============================================================================
+/**
+ * @param { object } request - Shader.readProgramSources 가 푼 요청.
+ * @returns { object | null } { vertexShader, fragmentShader, attributeLocationTable } (forward 와 shadowCaster 밖이면 null)
+ */
+function composeLitShaderSources(request) {
+	switch (request.pass) {
+		case ShaderPass.forward: {
+			return { vertexShader: SKINNED_VERTEXSHADER_SOURCE.trim(), fragmentShader: SKINNED_FRAGMENTSHADER_SOURCE.trim(), attributeLocationTable: null };
+		}
+		case ShaderPass.shadowCaster: {
+			return { vertexShader: SKINNED_DEPTH_VERTEXSHADER_SOURCE.trim(), fragmentShader: SKINNED_DEPTH_FRAGMENTSHADER_SOURCE.trim(), attributeLocationTable: null };
+		}
+		default: {
+			return null;
+		}
+	}
+}
+
+// PBR 셰이더. (ShaderLibrary 의 "vanilla/lit", 스키닝과 모프를 받는 메탈릭 러프니스 몸과 그림자 깊이, 키워드 없음)
+// - SkinnedModelRenderer 가 이 셰이더의 소스로 그린다. 셈을 공통 조명 조각과 LitMaterial 로 옮기는 것은 뒤 단계다.
+const LIT_SHADER = new Shader({
+	name: "vanilla/lit",
+	passList: [ShaderPass.forward, ShaderPass.shadowCaster],
+	composeSources: composeLitShaderSources,
+});
+ShaderLibrary.register(LIT_SHADER);
+
+
+//==============================================================================
 // 스킨드 모델 렌더러. (스키닝 PBR 셰이더 템플릿 + 환경 상태 소유, 씬당 하나)
 // - SkinnedModel 은 데이터/포즈만 갖고, 렌더링은 이 객체가 모델 인스턴스를 받아 수행한다.
 // - 환경 상태(섀도우 맵 / 태양 / 안개)는 모델이 아닌 렌더러에 설정한다. 섀도우 맵이 없으면 섀도우 유닛에 1x1 비교 깊이 텍스처를 묶는다.
@@ -346,6 +378,7 @@ export class SkinnedModelRenderer extends Object {
 	// 멤버 변수 목록.
 	//==============================================================================
 	/** @private @type { WebGL2RenderingContext } */ #webGL2RenderingContext;
+	/** @private @type { Shader | null } */ #shader; // 그리는 셰이더. (대체 소스로 그리면 null)
 	/** @private @type { ShaderProgram } */ #shaderProgram;
 	/** @private @type { ShaderProgram } */ #depthShaderProgram;
 	/** @private @type { ShaderProgram } */ #wireframeShaderProgram;
@@ -381,6 +414,7 @@ export class SkinnedModelRenderer extends Object {
 	 * @param { WebGL2RenderingContext } webGL2RenderingContext WebGL2 렌더링 컨텍스트.
 	 * @param { string | null } fragmentShaderSource 대체 프래그먼트 셰이더 소스. (null 이면 기본 PBR)
 	 * @param { string | null } vertexShaderSource 대체 버텍스 셰이더 소스. (null 이면 기본 스키닝, 같은 어트리뷰트 / 출력 규약을 지켜야 한다)
+	 * @param { Shader | null } [shader] 그릴 셰이더. (기본 null 이면 대체 소스가 없을 때 "vanilla/lit", 주면 그 셰이더의 forward 와 shadowCaster 패스로 그리고 대체 소스가 있으면 그것이 먼저다)
 	 * @example <caption>같은 스키닝 경로 위에 다른 프래그먼트 셰이더 세우기</caption>
 	 * import { SkinnedModel, SkinnedModelRenderer } from "./build/vanilla.js";
 	 *
@@ -404,16 +438,21 @@ export class SkinnedModelRenderer extends Object {
 	 * const drawableList = skinnedModel.getDrawableList();
 	 * console.log(drawableList.length);
 	 */
-	constructor(webGL2RenderingContext, fragmentShaderSource = null, vertexShaderSource = null) {
+	constructor(webGL2RenderingContext, fragmentShaderSource = null, vertexShaderSource = null, shader = null) {
 		super();
 
-		const resolvedFragmentShaderSource = fragmentShaderSource ? fragmentShaderSource : SKINNED_FRAGMENTSHADER_SOURCE;
-		const resolvedVertexShaderSource = vertexShaderSource ? vertexShaderSource : SKINNED_VERTEXSHADER_SOURCE;
+		const isSourceReplaced = Boolean(fragmentShaderSource) || Boolean(vertexShaderSource);
+		const drawShader = shader !== null ? shader : LIT_SHADER;
+		const forwardSources = drawShader.readProgramSources({ pass: ShaderPass.forward });
+		const shadowCasterSources = drawShader.readProgramSources({ pass: ShaderPass.shadowCaster });
+		const resolvedFragmentShaderSource = fragmentShaderSource ? fragmentShaderSource : forwardSources.fragmentShader;
+		const resolvedVertexShaderSource = vertexShaderSource ? vertexShaderSource : forwardSources.vertexShader;
 		this.#webGL2RenderingContext = webGL2RenderingContext;
+		this.#shader = shader !== null || !isSourceReplaced ? drawShader : null;
 		this.#fragmentShaderSource = resolvedFragmentShaderSource.trim();
 		this.#vertexShaderSource = resolvedVertexShaderSource.trim();
 		this.#shaderProgram = new ShaderProgram(webGL2RenderingContext, this.#vertexShaderSource, this.#fragmentShaderSource);
-		this.#depthShaderProgram = new ShaderProgram(webGL2RenderingContext, SKINNED_DEPTH_VERTEXSHADER_SOURCE.trim(), SKINNED_DEPTH_FRAGMENTSHADER_SOURCE.trim());
+		this.#depthShaderProgram = new ShaderProgram(webGL2RenderingContext, shadowCasterSources.vertexShader, shadowCasterSources.fragmentShader);
 		this.#wireframeShaderProgram = new ShaderProgram(webGL2RenderingContext, SKINNED_WIREFRAME_VERTEXSHADER_SOURCE.trim(), SKINNED_WIREFRAME_FRAGMENTSHADER_SOURCE.trim());
 		this.#shadowMapTexture = null;
 		this.#jointBlockBuffer = new JointBlockBuffer(webGL2RenderingContext);
@@ -1029,6 +1068,22 @@ export class SkinnedModelRenderer extends Object {
 	 */
 	setFogRange(startDistance, endDistance) {
 		this.#fogRange = [startDistance, endDistance];
+	}
+
+	//==============================================================================
+	// 그리는 셰이더 반환. (기본은 "vanilla/lit", HumanSkinRenderer 는 "vanilla/skin", 대체 소스로 지었으면 null)
+	//==============================================================================
+	/**
+	 * @returns { Shader | null } 셰이더.
+	 * @example
+	 * import { SkinnedModelRenderer, ShaderLibrary } from "./vanilla.js";
+	 * const renderer = new SkinnedModelRenderer(document.createElement("canvas").getContext("webgl2"));
+	 * if (renderer.getShader() !== ShaderLibrary.find("vanilla/lit")) {
+	 * 	throw new Error("unexpected shader");
+	 * }
+	 */
+	getShader() {
+		return this.#shader;
 	}
 
 	//==============================================================================

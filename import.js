@@ -172,6 +172,8 @@ export { AmbientOcclusionEffect } from "./src/graphics3d/ambientocclusioneffect.
 export { SubsurfaceScatteringEffect } from "./src/graphics3d/subsurfacescatteringeffect.js";
 export { Material } from "./src/graphics3d/material.js";
 export { MaterialBase, CullMode, IndirectSource } from "./src/graphics3d/materialbase.js";
+export { Shader, ShaderLibrary, ShaderPass, IndirectMode, SHADER_MAXIMUM_SAMPLERS } from "./src/graphics3d/shader.js";
+export { ShaderProgramCache, ShaderProgramPrewarm, SHADER_PREWARM_FINISH_PER_STEP } from "./src/graphics3d/shaderprogramcache.js";
 export { ShadowMap, ShadowAtlas, ShadowUpdateMode, SHADOW_ATLAS_MAXIMUM_LIGHTS, DEFAULT_SHADOW_LIGHT_ANGULAR_RADIUS, SHADOW_PCSS_GLSL, readShadowFilterRadius, readShadowFilterSettings, createShadowDepthSampler } from "./src/graphics3d/shadowmap.js";
 
 
