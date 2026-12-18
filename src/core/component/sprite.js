@@ -69,12 +69,13 @@ let isUnsupportedImageWarned = false; // 받지 못하는 그림 경고를 이�
 
 //==============================================================================
 // 그릴 수 있는 그림 원천인지. (HTMLImageElement, HTMLCanvasElement, OffscreenCanvas, ImageBitmap, 텍스처 캐시가 올리는 꼴)
+// - 그림을 받는 2D 컴포넌트(Sprite, ShadowImage, ImageScroller)가 같이 쓴다.
 //==============================================================================
 /**
  * @param { any } image 볼 값.
  * @returns { boolean } 그릴 수 있는 원천이면 참. (이 꼴이 없는 환경이면 그 꼴은 거짓)
  */
-function isDrawableImageSource(image) {
+export function isDrawableImageSource(image) {
 	if (typeof HTMLImageElement !== "undefined" && image instanceof HTMLImageElement) {
 		return true;
 	}

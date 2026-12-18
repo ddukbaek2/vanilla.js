@@ -8,6 +8,7 @@ import { Component } from "../component.js";
 import { Color } from "../../base/color.js";
 import { buildRGBAString, readColor } from "./shadowtext.js";
 import { acquireSharedBake, releaseSharedBake } from "../graphic/sharedbakecache.js";
+import { isDrawableImageSource } from "./sprite.js";
 
 
 //==============================================================================
@@ -19,6 +20,7 @@ const BAKE_PADDING = 2;
 // 그림마다 붙이는 번호. (구운 그림을 나눠 쓰는 열쇠, setImage 할 때마다 새 번호를 붙여 그 그림을 다시 굽게 한다)
 const imageIdentifiers = new System.WeakMap();
 let nextImageIdentifier = 1;
+let isUnsupportedImageWarned = false; // 받지 못하는 그림 경고를 이미 냈는지.
 
 
 //==============================================================================
@@ -294,10 +296,18 @@ export class ShadowImage extends Component {
 	// 그림 설정. (조각을 주지 않으면 그림 전체)
 	//==============================================================================
 	/**
-	 * @param { HTMLImageElement | HTMLCanvasElement | null } image 그림. (null 이면 그리지 않는다)
+	 * @param { HTMLImageElement | HTMLCanvasElement | OffscreenCanvas | ImageBitmap | null } image 그림. (그릴 수 있는 원천인 HTMLImageElement, HTMLCanvasElement, OffscreenCanvas, ImageBitmap, null 이면 그리지 않는다, 그 밖의 꼴은 한 번 경고하고 무시한다)
 	 * @param { Rect | null } imageRect 그림 안의 조각. (픽셀, 사본을 둔다, null 이면 그림 전체)
 	 */
 	setImage(image, imageRect = null) {
+		if (image !== null && image !== undefined && !isDrawableImageSource(image)) {
+			// 받지 못하는 값은 조용히 버리지 않고 한 번 알린다.
+			if (!isUnsupportedImageWarned) {
+				isUnsupportedImageWarned = true;
+				console.warn("ShadowImage.setImage: 그릴 수 없는 그림이라 무시한다. (HTMLImageElement, HTMLCanvasElement, OffscreenCanvas, ImageBitmap 만 받는다)");
+			}
+			return;
+		}
 		this.#image = image;
 		this.#imageRect = imageRect === null ? null : imageRect.clone();
 		this.#imageVersion += 1;
@@ -311,7 +321,7 @@ export class ShadowImage extends Component {
 	// 그림 반환.
 	//==============================================================================
 	/**
-	 * @returns { HTMLImageElement | HTMLCanvasElement | null } 그림. (없으면 null)
+	 * @returns { HTMLImageElement | HTMLCanvasElement | OffscreenCanvas | ImageBitmap | null } 그림. (없으면 null)
 	 */
 	getImage() {
 		return this.#image;
