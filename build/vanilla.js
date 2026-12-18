@@ -7655,7 +7655,7 @@ function addColorSpaceDefine(source, colorSpace) {
 __name(addColorSpaceDefine, "addColorSpaceDefine");
 var System24 = globalThis;
 var QualityLevel = System24.Object.freeze({ low: "low", medium: "medium", high: "high", ultra: "ultra" });
-var QualityItem = System24.Object.freeze({ maxRenderPixelRatio: "maxRenderPixelRatio", renderScale: "renderScale", screenMsaaSampleCount: "screenMsaaSampleCount", postProcessMsaaSampleCount: "postProcessMsaaSampleCount", fxaa: "fxaa", shadowEnabled: "shadowEnabled", shadowResolution: "shadowResolution", shadowFilter: "shadowFilter", localShadowEnabled: "localShadowEnabled", localShadowResolution: "localShadowResolution", localShadowTileResolution: "localShadowTileResolution", characterShadowResolution: "characterShadowResolution", pointLightLimit: "pointLightLimit", ambientOcclusion: "ambientOcclusion", ambientOcclusionResolutionScale: "ambientOcclusionResolutionScale", capsuleAmbientOcclusion: "capsuleAmbientOcclusion", bloomHighPrecision: "bloomHighPrecision", hdr: "hdr", outlineResolutionScale: "outlineResolutionScale", particleCountRatio: "particleCountRatio", textureAnisotropy: "textureAnisotropy", textureMipmapLimit: "textureMipmapLimit", toonFeatureMask: "toonFeatureMask", skinShadowSampleCount: "skinShadowSampleCount", screenSpaceReflection: "screenSpaceReflection", screenSpaceReflectionResolutionScale: "screenSpaceReflectionResolutionScale", screenSpaceReflectionStepCount: "screenSpaceReflectionStepCount", glareStreakCount: "glareStreakCount", glarePassCount: "glarePassCount", viewNormalTarget: "viewNormalTarget", frontHairShadowPath: "frontHairShadowPath", shadowPenetration: "shadowPenetration", lodBias: "lodBias", backdropBlurEnabled: "backdropBlurEnabled", backdropBlurResolutionScale: "backdropBlurResolutionScale" });
+var QualityItem = System24.Object.freeze({ maxRenderPixelRatio: "maxRenderPixelRatio", renderScale: "renderScale", screenMsaaSampleCount: "screenMsaaSampleCount", postProcessMsaaSampleCount: "postProcessMsaaSampleCount", fxaa: "fxaa", shadowEnabled: "shadowEnabled", shadowResolution: "shadowResolution", shadowFilter: "shadowFilter", localShadowEnabled: "localShadowEnabled", localShadowResolution: "localShadowResolution", localShadowTileResolution: "localShadowTileResolution", characterShadowResolution: "characterShadowResolution", pointLightLimit: "pointLightLimit", ambientOcclusion: "ambientOcclusion", ambientOcclusionResolutionScale: "ambientOcclusionResolutionScale", capsuleAmbientOcclusion: "capsuleAmbientOcclusion", bloomHighPrecision: "bloomHighPrecision", bloomResolutionScale: "bloomResolutionScale", bloomMaximumIterationCount: "bloomMaximumIterationCount", hdr: "hdr", outlineResolutionScale: "outlineResolutionScale", particleCountRatio: "particleCountRatio", textureAnisotropy: "textureAnisotropy", textureMipmapLimit: "textureMipmapLimit", toonFeatureMask: "toonFeatureMask", skinShadowSampleCount: "skinShadowSampleCount", screenSpaceReflection: "screenSpaceReflection", screenSpaceReflectionResolutionScale: "screenSpaceReflectionResolutionScale", screenSpaceReflectionStepCount: "screenSpaceReflectionStepCount", glareStreakCount: "glareStreakCount", glarePassCount: "glarePassCount", viewNormalTarget: "viewNormalTarget", frontHairShadowPath: "frontHairShadowPath", shadowPenetration: "shadowPenetration", lodBias: "lodBias", backdropBlurEnabled: "backdropBlurEnabled", backdropBlurResolutionScale: "backdropBlurResolutionScale" });
 var ShadowFilter = System24.Object.freeze({ hard: "hard", pcf3x3: "pcf3x3", pcss16: "pcss16", pcss32: "pcss32" });
 var FrontHairShadowPath = System24.Object.freeze({ mesh: "mesh", screenSpace: "screenSpace" });
 var ScreenMsaaPath = System24.Object.freeze({ engine: "engine", canvas: "canvas" });
@@ -7673,7 +7673,7 @@ var SHADOW_RESOLUTION_MINIMUM = 16;
 var SHADOW_RESOLUTION_MAXIMUM = 16384;
 var POINT_LIGHT_LIMIT_MAXIMUM = 8;
 var SKIN_SHADOW_SAMPLE_COUNT_MAXIMUM = 24;
-var QUALITY_ITEM_DESCRIPTION_LIST = System24.Object.freeze([{ item: QualityItem.maxRenderPixelRatio, kind: VALUE_KIND_NUMBER, minimum: 0, maximum: System24.Number.POSITIVE_INFINITY, levelValueList: [2, 0, 0, 0] }, { item: QualityItem.renderScale, kind: VALUE_KIND_NUMBER, minimum: 0.05, maximum: 4, levelValueList: [0.8, 1, 1, 1] }, { item: QualityItem.screenMsaaSampleCount, kind: VALUE_KIND_SAMPLE_COUNT, levelValueList: [0, 4, 4, 8] }, { item: QualityItem.postProcessMsaaSampleCount, kind: VALUE_KIND_SAMPLE_COUNT, levelValueList: [0, 0, 4, 8] }, { item: QualityItem.fxaa, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, false, false, true] }, { item: QualityItem.shadowEnabled, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, true, true, true] }, { item: QualityItem.shadowResolution, kind: VALUE_KIND_INTEGER, minimum: SHADOW_RESOLUTION_MINIMUM, maximum: SHADOW_RESOLUTION_MAXIMUM, levelValueList: [1024, 2048, 2048, 4096] }, { item: QualityItem.shadowFilter, kind: VALUE_KIND_CHOICE, choiceList: System24.Object.values(ShadowFilter), levelValueList: [ShadowFilter.hard, ShadowFilter.pcf3x3, ShadowFilter.pcss16, ShadowFilter.pcss32] }, { item: QualityItem.localShadowEnabled, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, true, true, true] }, { item: QualityItem.localShadowResolution, kind: VALUE_KIND_INTEGER, minimum: SHADOW_RESOLUTION_MINIMUM, maximum: SHADOW_RESOLUTION_MAXIMUM, levelValueList: [1024, 2048, 2048, 4096] }, { item: QualityItem.localShadowTileResolution, kind: VALUE_KIND_INTEGER, minimum: SHADOW_RESOLUTION_MINIMUM, maximum: SHADOW_RESOLUTION_MAXIMUM, levelValueList: [512, 1024, 1024, 2048] }, { item: QualityItem.characterShadowResolution, kind: VALUE_KIND_INTEGER, minimum: 0, maximum: SHADOW_RESOLUTION_MAXIMUM, levelValueList: [0, 0, 1024, 2048] }, { item: QualityItem.pointLightLimit, kind: VALUE_KIND_INTEGER, minimum: 0, maximum: POINT_LIGHT_LIMIT_MAXIMUM, levelValueList: [4, 8, 8, 8] }, { item: QualityItem.ambientOcclusion, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, false, true, true] }, { item: QualityItem.ambientOcclusionResolutionScale, kind: VALUE_KIND_NUMBER, minimum: 0.25, maximum: 1, levelValueList: [0.5, 0.5, 0.5, 1] }, { item: QualityItem.capsuleAmbientOcclusion, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, false, true, true] }, { item: QualityItem.bloomHighPrecision, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, false, true, true] }, { item: QualityItem.hdr, kind: VALUE_KIND_BOOLEAN, levelValueList: [true, true, true, true] }, { item: QualityItem.outlineResolutionScale, kind: VALUE_KIND_NUMBER, minimum: 0.25, maximum: 1, levelValueList: [0.5, 1, 1, 1] }, { item: QualityItem.particleCountRatio, kind: VALUE_KIND_NUMBER, minimum: 0, maximum: 1, levelValueList: [0.5, 1, 1, 1] }, { item: QualityItem.textureAnisotropy, kind: VALUE_KIND_INTEGER, minimum: 0, maximum: 16, levelValueList: [1, 0, 0, 8] }, { item: QualityItem.textureMipmapLimit, kind: VALUE_KIND_INTEGER, minimum: 0, maximum: 3, levelValueList: [1, 0, 0, 0] }, { item: QualityItem.toonFeatureMask, kind: VALUE_KIND_INTEGER, minimum: 0, maximum: System24.Number.MAX_SAFE_INTEGER, levelValueList: [0, 0, 0, 0] }, { item: QualityItem.skinShadowSampleCount, kind: VALUE_KIND_INTEGER, minimum: 1, maximum: SKIN_SHADOW_SAMPLE_COUNT_MAXIMUM, levelValueList: [4, 12, 12, 24] }, { item: QualityItem.screenSpaceReflection, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, false, true, true] }, { item: QualityItem.screenSpaceReflectionResolutionScale, kind: VALUE_KIND_NUMBER, minimum: 0.25, maximum: 1, levelValueList: [0.5, 0.5, 0.5, 1] }, { item: QualityItem.screenSpaceReflectionStepCount, kind: VALUE_KIND_INTEGER, minimum: 1, maximum: 256, levelValueList: [48, 48, 48, 96] }, { item: QualityItem.glareStreakCount, kind: VALUE_KIND_ROUNDED_INTEGER, minimum: 2, maximum: 8, levelValueList: [4, 4, 4, 6] }, { item: QualityItem.glarePassCount, kind: VALUE_KIND_ROUNDED_INTEGER, minimum: 1, maximum: 4, levelValueList: [2, 2, 3, 3] }, { item: QualityItem.viewNormalTarget, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, false, true, true] }, { item: QualityItem.frontHairShadowPath, kind: VALUE_KIND_CHOICE, choiceList: System24.Object.values(FrontHairShadowPath), levelValueList: [FrontHairShadowPath.mesh, FrontHairShadowPath.mesh, FrontHairShadowPath.screenSpace, FrontHairShadowPath.screenSpace] }, { item: QualityItem.shadowPenetration, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, true, true, true] }, { item: QualityItem.lodBias, kind: VALUE_KIND_NUMBER, minimum: 0.1, maximum: 8, levelValueList: [0.4, 1, 1, 2] }, { item: QualityItem.backdropBlurEnabled, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, true, true, true] }, { item: QualityItem.backdropBlurResolutionScale, kind: VALUE_KIND_NUMBER, minimum: 0.0625, maximum: 1, levelValueList: [0.25, 1, 1, 1] }]);
+var QUALITY_ITEM_DESCRIPTION_LIST = System24.Object.freeze([{ item: QualityItem.maxRenderPixelRatio, kind: VALUE_KIND_NUMBER, minimum: 0, maximum: System24.Number.POSITIVE_INFINITY, levelValueList: [2, 0, 0, 0] }, { item: QualityItem.renderScale, kind: VALUE_KIND_NUMBER, minimum: 0.05, maximum: 4, levelValueList: [0.8, 1, 1, 1] }, { item: QualityItem.screenMsaaSampleCount, kind: VALUE_KIND_SAMPLE_COUNT, levelValueList: [0, 4, 4, 8] }, { item: QualityItem.postProcessMsaaSampleCount, kind: VALUE_KIND_SAMPLE_COUNT, levelValueList: [0, 0, 4, 8] }, { item: QualityItem.fxaa, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, false, false, true] }, { item: QualityItem.shadowEnabled, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, true, true, true] }, { item: QualityItem.shadowResolution, kind: VALUE_KIND_INTEGER, minimum: SHADOW_RESOLUTION_MINIMUM, maximum: SHADOW_RESOLUTION_MAXIMUM, levelValueList: [1024, 2048, 2048, 4096] }, { item: QualityItem.shadowFilter, kind: VALUE_KIND_CHOICE, choiceList: System24.Object.values(ShadowFilter), levelValueList: [ShadowFilter.hard, ShadowFilter.pcf3x3, ShadowFilter.pcss16, ShadowFilter.pcss32] }, { item: QualityItem.localShadowEnabled, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, true, true, true] }, { item: QualityItem.localShadowResolution, kind: VALUE_KIND_INTEGER, minimum: SHADOW_RESOLUTION_MINIMUM, maximum: SHADOW_RESOLUTION_MAXIMUM, levelValueList: [1024, 2048, 2048, 4096] }, { item: QualityItem.localShadowTileResolution, kind: VALUE_KIND_INTEGER, minimum: SHADOW_RESOLUTION_MINIMUM, maximum: SHADOW_RESOLUTION_MAXIMUM, levelValueList: [512, 1024, 1024, 2048] }, { item: QualityItem.characterShadowResolution, kind: VALUE_KIND_INTEGER, minimum: 0, maximum: SHADOW_RESOLUTION_MAXIMUM, levelValueList: [0, 0, 1024, 2048] }, { item: QualityItem.pointLightLimit, kind: VALUE_KIND_INTEGER, minimum: 0, maximum: POINT_LIGHT_LIMIT_MAXIMUM, levelValueList: [4, 8, 8, 8] }, { item: QualityItem.ambientOcclusion, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, false, true, true] }, { item: QualityItem.ambientOcclusionResolutionScale, kind: VALUE_KIND_NUMBER, minimum: 0.25, maximum: 1, levelValueList: [0.5, 0.5, 0.5, 1] }, { item: QualityItem.capsuleAmbientOcclusion, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, false, true, true] }, { item: QualityItem.bloomHighPrecision, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, false, true, true] }, { item: QualityItem.bloomResolutionScale, kind: VALUE_KIND_NUMBER, minimum: 0.25, maximum: 1, levelValueList: [0.5, 0.5, 0.5, 0.5] }, { item: QualityItem.bloomMaximumIterationCount, kind: VALUE_KIND_INTEGER, minimum: 0, maximum: 16, levelValueList: [0, 0, 0, 0] }, { item: QualityItem.hdr, kind: VALUE_KIND_BOOLEAN, levelValueList: [true, true, true, true] }, { item: QualityItem.outlineResolutionScale, kind: VALUE_KIND_NUMBER, minimum: 0.25, maximum: 1, levelValueList: [0.5, 1, 1, 1] }, { item: QualityItem.particleCountRatio, kind: VALUE_KIND_NUMBER, minimum: 0, maximum: 1, levelValueList: [0.5, 1, 1, 1] }, { item: QualityItem.textureAnisotropy, kind: VALUE_KIND_INTEGER, minimum: 0, maximum: 16, levelValueList: [1, 0, 0, 8] }, { item: QualityItem.textureMipmapLimit, kind: VALUE_KIND_INTEGER, minimum: 0, maximum: 3, levelValueList: [1, 0, 0, 0] }, { item: QualityItem.toonFeatureMask, kind: VALUE_KIND_INTEGER, minimum: 0, maximum: System24.Number.MAX_SAFE_INTEGER, levelValueList: [0, 0, 0, 0] }, { item: QualityItem.skinShadowSampleCount, kind: VALUE_KIND_INTEGER, minimum: 1, maximum: SKIN_SHADOW_SAMPLE_COUNT_MAXIMUM, levelValueList: [4, 12, 12, 24] }, { item: QualityItem.screenSpaceReflection, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, false, true, true] }, { item: QualityItem.screenSpaceReflectionResolutionScale, kind: VALUE_KIND_NUMBER, minimum: 0.25, maximum: 1, levelValueList: [0.5, 0.5, 0.5, 1] }, { item: QualityItem.screenSpaceReflectionStepCount, kind: VALUE_KIND_INTEGER, minimum: 1, maximum: 256, levelValueList: [48, 48, 48, 96] }, { item: QualityItem.glareStreakCount, kind: VALUE_KIND_ROUNDED_INTEGER, minimum: 2, maximum: 8, levelValueList: [4, 4, 4, 6] }, { item: QualityItem.glarePassCount, kind: VALUE_KIND_ROUNDED_INTEGER, minimum: 1, maximum: 4, levelValueList: [2, 3, 3, 3] }, { item: QualityItem.viewNormalTarget, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, false, true, true] }, { item: QualityItem.frontHairShadowPath, kind: VALUE_KIND_CHOICE, choiceList: System24.Object.values(FrontHairShadowPath), levelValueList: [FrontHairShadowPath.mesh, FrontHairShadowPath.mesh, FrontHairShadowPath.screenSpace, FrontHairShadowPath.screenSpace] }, { item: QualityItem.shadowPenetration, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, true, true, true] }, { item: QualityItem.lodBias, kind: VALUE_KIND_NUMBER, minimum: 0.1, maximum: 8, levelValueList: [0.4, 1, 1, 2] }, { item: QualityItem.backdropBlurEnabled, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, true, true, true] }, { item: QualityItem.backdropBlurResolutionScale, kind: VALUE_KIND_NUMBER, minimum: 0.0625, maximum: 1, levelValueList: [0.25, 1, 1, 1] }]);
 var QUALITY_ITEM_DESCRIPTION_MAP = new System24.Map(QUALITY_ITEM_DESCRIPTION_LIST.map((itemDescription) => [itemDescription.item, itemDescription]));
 var QUALITY_ITEM_LIST = System24.Object.freeze(QUALITY_ITEM_DESCRIPTION_LIST.map((itemDescription) => itemDescription.item));
 function createDefaultLevelValueTable() {
@@ -36439,6 +36439,16 @@ function readTextureAnisotropy(requestedAnisotropy, anisotropyQuality) {
   return anisotropyQuality;
 }
 __name(readTextureAnisotropy, "readTextureAnisotropy");
+function readRequestedTextureAnisotropy(isFiltered, anisotropy) {
+  if (!isFiltered) {
+    return -1;
+  }
+  if (typeof anisotropy !== "number" || !System91.Number.isFinite(anisotropy) || anisotropy <= 1) {
+    return 0;
+  }
+  return System91.Math.floor(anisotropy);
+}
+__name(readRequestedTextureAnisotropy, "readRequestedTextureAnisotropy");
 function readTextureLevelCount(width, height) {
   let size = System91.Math.max(1, width, height);
   let levelCount = 1;
@@ -43106,7 +43116,7 @@ var ToonRenderer = class {
     if (isMipmapped) {
       webGL2RenderingContext.generateMipmap(webGL2RenderingContext.TEXTURE_2D);
       minifyFilter = isFiltered ? webGL2RenderingContext.LINEAR_MIPMAP_LINEAR : webGL2RenderingContext.NEAREST_MIPMAP_NEAREST;
-      const requestedAnisotropy = isFiltered ? 0 : -1;
+      const requestedAnisotropy = readRequestedTextureAnisotropy(isFiltered, options.anisotropy);
       const levelCount = readTextureLevelCount(source.width, source.height);
       const textureQuality = readTextureQuality();
       applyBoundTextureQuality(webGL2RenderingContext, requestedAnisotropy, levelCount, textureQuality.anisotropyQuality, textureQuality.mipmapLimit, false);
@@ -43173,7 +43183,7 @@ var ToonRenderer = class {
         if (isLastBand) {
           this.applyTextureParameters(options);
           if (options.isMipmapped !== false) {
-            const requestedAnisotropy = options.isFiltered !== false ? 0 : -1;
+            const requestedAnisotropy = readRequestedTextureAnisotropy(options.isFiltered !== false, options.anisotropy);
             const levelCount = readTextureLevelCount(width, height);
             const textureQuality = readTextureQuality();
             applyBoundTextureQuality(webGL2RenderingContext, requestedAnisotropy, levelCount, textureQuality.anisotropyQuality, textureQuality.mipmapLimit, false);
@@ -45102,6 +45112,7 @@ var RenderTarget = class extends Object2 {
   #multisampleFramebuffer;
   #multisampleColorRenderbufferList;
   #multisampleDepthRenderbuffer;
+  #isMultisampleDiscardedAfterResolve;
   constructor(webGL2RenderingContext, width, height, useDepth, options = null) {
     super();
     this.#webGL2RenderingContext = webGL2RenderingContext;
@@ -45118,6 +45129,7 @@ var RenderTarget = class extends Object2 {
     this.#requestedSampleCount = options && options.sampleCount ? System100.Math.max(0, System100.Math.floor(options.sampleCount)) : 0;
     this.#sampleCount = 0;
     this.#depthBits = options && options.depthBits === 24 ? 24 : 16;
+    this.#isMultisampleDiscardedAfterResolve = false;
     this.#multisampleFramebuffer = null;
     this.#multisampleColorRenderbufferList = [];
     this.#multisampleDepthRenderbuffer = null;
@@ -45280,7 +45292,23 @@ var RenderTarget = class extends Object2 {
     if (depthTexture !== null) {
       webGL2RenderingContext.blitFramebuffer(0, 0, width, height, 0, 0, width, height, webGL2RenderingContext.DEPTH_BUFFER_BIT, webGL2RenderingContext.NEAREST);
     }
+    if (this.#isMultisampleDiscardedAfterResolve && isAttachmentKept !== true) {
+      const attachmentList = [];
+      for (let attachmentIndex = 0; attachmentIndex < colorAttachmentCount; ++attachmentIndex) {
+        attachmentList.push(webGL2RenderingContext.COLOR_ATTACHMENT0 + attachmentIndex);
+      }
+      if (depthTexture !== null) {
+        attachmentList.push(webGL2RenderingContext.DEPTH_ATTACHMENT);
+      }
+      webGL2RenderingContext.invalidateFramebuffer(webGL2RenderingContext.READ_FRAMEBUFFER, attachmentList);
+    }
     webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, previousFramebuffer);
+  }
+  setMultisampleDiscardedAfterResolve(isDiscarded) {
+    this.#isMultisampleDiscardedAfterResolve = isDiscarded === true;
+  }
+  isMultisampleDiscardedAfterResolve() {
+    return this.#isMultisampleDiscardedAfterResolve;
   }
   bind() {
     const webGL2RenderingContext = this.getWebGL2RenderingContext();
@@ -49862,6 +49890,26 @@ void main() {
 	outputColor = vec4(sceneColor * extractFactor, 1.0);
 }
 `;
+var WIDE_BRIGHTPASS_FRAGMENTSHADER_SOURCE = `#version 300 es
+precision highp float;
+in vec2 fragmentTextureCoordinate;
+uniform sampler2D sceneTexture;
+uniform vec2 thresholdRange;
+uniform vec2 sceneTexelOffset;
+out vec4 outputColor;
+vec3 readScene(vec2 offset) {
+	return texture(sceneTexture, fragmentTextureCoordinate + sceneTexelOffset * offset).rgb;
+}
+void main() {
+	vec3 sceneColor = (readScene(vec2(-1.0, -1.0)) + readScene(vec2(1.0, -1.0)) + readScene(vec2(-1.0, 1.0)) + readScene(vec2(1.0, 1.0))) * 0.25;
+	float brightness = max(max(sceneColor.r, sceneColor.g), sceneColor.b);
+	float extractFactor = smoothstep(thresholdRange.x, thresholdRange.y, brightness);
+	outputColor = vec4(sceneColor * extractFactor, 1.0);
+}
+`;
+var RESOLUTION_SCALE_MINIMUM = 0.25;
+var RESOLUTION_SCALE_MAXIMUM = 1;
+var RESOLUTION_SCALE_DEFAULT = 0.5;
 var BLUR_FRAGMENTSHADER_SOURCE = `#version 300 es
 precision highp float;
 in vec2 fragmentTextureCoordinate;
@@ -49891,6 +49939,10 @@ var BloomEffect = class extends Object2 {
   #thresholdStart;
   #thresholdEnd;
   #iterationCount;
+  #resolutionScale;
+  #sceneWidth;
+  #sceneHeight;
+  #wideBrightPass;
   constructor(webGL2RenderingContext) {
     super();
     this.#webGL2RenderingContext = webGL2RenderingContext;
@@ -49901,12 +49953,32 @@ var BloomEffect = class extends Object2 {
     this.#thresholdStart = 0.5;
     this.#thresholdEnd = 0.95;
     this.#iterationCount = 2;
+    this.#resolutionScale = RESOLUTION_SCALE_DEFAULT;
+    this.#sceneWidth = 0;
+    this.#sceneHeight = 0;
+    this.#wideBrightPass = null;
   }
   resize(sceneWidth, sceneHeight) {
-    const halfWidth = System120.Math.max(1, sceneWidth >> 1);
-    const halfHeight = System120.Math.max(1, sceneHeight >> 1);
-    this.#pingRenderTarget.resize(halfWidth, halfHeight);
-    this.#pongRenderTarget.resize(halfWidth, halfHeight);
+    this.#sceneWidth = sceneWidth;
+    this.#sceneHeight = sceneHeight;
+    const resolutionScale = this.#resolutionScale;
+    const targetWidth = System120.Math.max(1, System120.Math.floor(sceneWidth * resolutionScale));
+    const targetHeight = System120.Math.max(1, System120.Math.floor(sceneHeight * resolutionScale));
+    this.#pingRenderTarget.resize(targetWidth, targetHeight);
+    this.#pongRenderTarget.resize(targetWidth, targetHeight);
+  }
+  setResolutionScale(resolutionScale) {
+    const safeResolutionScale = System120.Math.max(RESOLUTION_SCALE_MINIMUM, System120.Math.min(RESOLUTION_SCALE_MAXIMUM, resolutionScale));
+    if (safeResolutionScale === this.#resolutionScale) {
+      return;
+    }
+    this.#resolutionScale = safeResolutionScale;
+    if (this.#sceneWidth > 0 && this.#sceneHeight > 0) {
+      this.resize(this.#sceneWidth, this.#sceneHeight);
+    }
+  }
+  getResolutionScale() {
+    return this.#resolutionScale;
   }
   render(sceneColorTexture) {
     const webGL2RenderingContext = this.getWebGL2RenderingContext();
@@ -49917,12 +49989,18 @@ var BloomEffect = class extends Object2 {
     const pongRenderTarget = this.getPongRenderTarget();
     pingRenderTarget.bind();
     webGL2RenderingContext.clearBufferfv(webGL2RenderingContext.COLOR, 0, ZERO_CLEAR_FLOAT_VALUE);
-    const brightPass = this.getBrightPass();
+    const resolutionScale = this.#resolutionScale;
+    const isWideBrightPass = resolutionScale < RESOLUTION_SCALE_DEFAULT && this.#sceneWidth > 0 && this.#sceneHeight > 0;
+    const brightPass = isWideBrightPass ? this.readWideBrightPass() : this.getBrightPass();
     brightPass.useProgram();
     const brightSceneTextureLocation = brightPass.getUniformLocation("sceneTexture");
     webGL2RenderingContext.uniform1i(brightSceneTextureLocation, 0);
     const brightThresholdRangeLocation = brightPass.getUniformLocation("thresholdRange");
     webGL2RenderingContext.uniform2f(brightThresholdRangeLocation, this.#thresholdStart, this.#thresholdEnd);
+    if (isWideBrightPass) {
+      const offsetTexelCount = 0.25 / resolutionScale;
+      webGL2RenderingContext.uniform2f(brightPass.getUniformLocation("sceneTexelOffset"), offsetTexelCount / this.#sceneWidth, offsetTexelCount / this.#sceneHeight);
+    }
     webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, sceneColorTexture);
     brightPass.draw();
     const blurPass = this.getBlurPass();
@@ -49957,6 +50035,12 @@ var BloomEffect = class extends Object2 {
     this.#thresholdStart = thresholdStart;
     this.#thresholdEnd = thresholdEnd;
   }
+  readWideBrightPass() {
+    if (this.#wideBrightPass === null) {
+      this.#wideBrightPass = new FullscreenPass(this.getWebGL2RenderingContext(), WIDE_BRIGHTPASS_FRAGMENTSHADER_SOURCE);
+    }
+    return this.#wideBrightPass;
+  }
   setIterationCount(iterationCount) {
     this.#iterationCount = iterationCount;
   }
@@ -49986,6 +50070,10 @@ var BloomEffect = class extends Object2 {
     this.#pongRenderTarget.destroy();
     this.#brightPass.destroy();
     this.#blurPass.destroy();
+    if (this.#wideBrightPass !== null) {
+      this.#wideBrightPass.destroy();
+      this.#wideBrightPass = null;
+    }
   }
   getWebGL2RenderingContext() {
     return this.#webGL2RenderingContext;
@@ -51537,6 +51625,9 @@ void main() {
 	outputColor = vec4(color * contribution, 1.0);
 }
 `;
+var RESOLUTION_SCALE_MINIMUM2 = 0.25;
+var RESOLUTION_SCALE_MAXIMUM2 = 1;
+var RESOLUTION_SCALE_DEFAULT2 = 0.5;
 var DOWNSAMPLE_FRAGMENTSHADER_SOURCE2 = `#version 300 es
 precision highp float;
 in vec2 fragmentTextureCoordinate;
@@ -51581,6 +51672,7 @@ var MultiLevelBloomEffect = class extends Object2 {
   #knee;
   #sceneWidth;
   #sceneHeight;
+  #resolutionScale;
   constructor(webGL2RenderingContext, levelCount = 5, useFloatColor = true) {
     super();
     this.#webGL2RenderingContext = webGL2RenderingContext;
@@ -51594,17 +51686,24 @@ var MultiLevelBloomEffect = class extends Object2 {
     this.#knee = 0.25;
     this.#sceneWidth = 2;
     this.#sceneHeight = 2;
+    this.#resolutionScale = RESOLUTION_SCALE_DEFAULT2;
     this.createLevels();
   }
   createLevels() {
     this.destroyLevels();
     const webGL2RenderingContext = this.getWebGL2RenderingContext();
     const levelRenderTargetList = [];
+    const resolutionScale = this.#resolutionScale;
     let levelWidth = this.#sceneWidth;
     let levelHeight = this.#sceneHeight;
     for (let levelIndex = 0; levelIndex < this.#levelCount; ++levelIndex) {
-      levelWidth = System123.Math.max(1, System123.Math.floor(levelWidth / 2));
-      levelHeight = System123.Math.max(1, System123.Math.floor(levelHeight / 2));
+      if (levelIndex === 0) {
+        levelWidth = System123.Math.max(1, System123.Math.floor(levelWidth * resolutionScale));
+        levelHeight = System123.Math.max(1, System123.Math.floor(levelHeight * resolutionScale));
+      } else {
+        levelWidth = System123.Math.max(1, System123.Math.floor(levelWidth / 2));
+        levelHeight = System123.Math.max(1, System123.Math.floor(levelHeight / 2));
+      }
       levelRenderTargetList.push(new RenderTarget(webGL2RenderingContext, levelWidth, levelHeight, false, { useFloatColor: this.#useFloatColor }));
     }
     this.#levelRenderTargetList = levelRenderTargetList;
@@ -51633,6 +51732,17 @@ var MultiLevelBloomEffect = class extends Object2 {
     this.#levelCount = safeLevelCount;
     this.createLevels();
   }
+  setResolutionScale(resolutionScale) {
+    const safeResolutionScale = System123.Math.max(RESOLUTION_SCALE_MINIMUM2, System123.Math.min(RESOLUTION_SCALE_MAXIMUM2, resolutionScale));
+    if (safeResolutionScale === this.#resolutionScale) {
+      return;
+    }
+    this.#resolutionScale = safeResolutionScale;
+    this.createLevels();
+  }
+  getResolutionScale() {
+    return this.#resolutionScale;
+  }
   getLevelCount() {
     return this.#levelCount;
   }
@@ -51659,7 +51769,8 @@ var MultiLevelBloomEffect = class extends Object2 {
     webGL2RenderingContext.clearBufferfv(webGL2RenderingContext.COLOR, 0, ZERO_CLEAR_FLOAT_VALUE2);
     extractPass.useProgram();
     webGL2RenderingContext.uniform1i(extractPass.getUniformLocation("sourceTexture"), 0);
-    webGL2RenderingContext.uniform2f(extractPass.getUniformLocation("sourceTexel"), 1 / this.#sceneWidth, 1 / this.#sceneHeight);
+    const extractTexelScale = 0.5 / this.#resolutionScale;
+    webGL2RenderingContext.uniform2f(extractPass.getUniformLocation("sourceTexel"), 1 / this.#sceneWidth * extractTexelScale, 1 / this.#sceneHeight * extractTexelScale);
     webGL2RenderingContext.uniform1f(extractPass.getUniformLocation("threshold"), this.#threshold);
     webGL2RenderingContext.uniform1f(extractPass.getUniformLocation("knee"), this.#knee);
     webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, sceneColorTexture);
@@ -53774,13 +53885,26 @@ void main() {
 	outputColor = vec4(texture(glareTexture, fragmentTextureCoordinate).rgb * glareStrength, 0.0);
 }
 `;
+var QUALITY_FOLLOWING_ITEM_LIST = System125.Object.freeze([QualityItem.postProcessMsaaSampleCount, QualityItem.fxaa, QualityItem.ambientOcclusion, QualityItem.ambientOcclusionResolutionScale, QualityItem.bloomHighPrecision, QualityItem.bloomResolutionScale, QualityItem.bloomMaximumIterationCount, QualityItem.hdr, QualityItem.glareStreakCount, QualityItem.glarePassCount]);
+var BLOOM_RESOLUTION_SCALE_MINIMUM = 0.25;
+var BLOOM_RESOLUTION_SCALE_MAXIMUM = 1;
+var BLOOM_RESOLUTION_SCALE_DEFAULT = 0.5;
+var BLOOM_MAXIMUM_ITERATION_COUNT_LIMIT = 16;
+function readGlareStreakCount(streakCount) {
+  return System125.Math.max(GLARE_MINIMUM_STREAK_COUNT, System125.Math.min(GLARE_MAXIMUM_STREAK_COUNT, System125.Math.round(streakCount)));
+}
+__name(readGlareStreakCount, "readGlareStreakCount");
+function readGlarePassCount(passCount) {
+  return System125.Math.max(GLARE_MINIMUM_PASS_COUNT, System125.Math.min(GLARE_MAXIMUM_PASS_COUNT, System125.Math.round(passCount)));
+}
+__name(readGlarePassCount, "readGlarePassCount");
 function readGlareSettings(options) {
   const readNumber = __name((name) => {
     const value = options !== null && options !== void 0 ? options[name] : void 0;
     return typeof value === "number" && System125.Number.isFinite(value) ? value : GLARE_DEFAULT_SETTINGS[name];
   }, "readNumber");
   const isEnabled = options !== null && options !== void 0 && typeof options.isEnabled === "boolean" ? options.isEnabled : GLARE_DEFAULT_SETTINGS.isEnabled;
-  return { isEnabled, streakCount: System125.Math.max(GLARE_MINIMUM_STREAK_COUNT, System125.Math.min(GLARE_MAXIMUM_STREAK_COUNT, System125.Math.round(readNumber("streakCount")))), passCount: System125.Math.max(GLARE_MINIMUM_PASS_COUNT, System125.Math.min(GLARE_MAXIMUM_PASS_COUNT, System125.Math.round(readNumber("passCount")))), attenuation: System125.Math.max(0, System125.Math.min(1, readNumber("attenuation"))), strength: System125.Math.max(0, readNumber("strength")), rotation: readNumber("rotation") };
+  return { isEnabled, streakCount: readGlareStreakCount(readNumber("streakCount")), passCount: readGlarePassCount(readNumber("passCount")), attenuation: System125.Math.max(0, System125.Math.min(1, readNumber("attenuation"))), strength: System125.Math.max(0, readNumber("strength")), rotation: readNumber("rotation") };
 }
 __name(readGlareSettings, "readGlareSettings");
 var ToonToneMapping = System125.Object.freeze({ aces: "aces", neutral: "neutral", hable: "hable", reinhard: "reinhard", linear: "linear" });
@@ -53968,14 +54092,43 @@ var ToonPostProcess = class _ToonPostProcess {
   #glare;
   #glarePasses;
   #glareTarget;
+  #qualityFollowingItemSet;
+  #appliedQualityChangeSerial;
+  #bloomResolutionScale;
+  #bloomMaximumIterationCount;
+  #bloomIterationCount;
+  #bloomLevelCount;
+  #isMultisampleDiscardedAfterResolve;
+  #beforePostProcessPassList;
+  #beforePostProcessOutput;
   constructor(webGL2RenderingContext, width, height, options = null) {
     this.#webGL2RenderingContext = webGL2RenderingContext;
     this.#colorSpace = options !== null && options.colorSpace !== void 0 ? readColorSpace(options.colorSpace) : readEngineColorSpace();
     webGL2RenderingContext.getExtension("EXT_color_buffer_float");
     webGL2RenderingContext.getExtension("EXT_color_buffer_half_float");
-    const isFloatColorRequested = options === null || options.useFloatColor !== false;
+    const qualityFollowingItemSet = new System125.Set(QUALITY_FOLLOWING_ITEM_LIST);
+    const requestedSampleCount = options !== null && options.sampleCount ? options.sampleCount : 0;
+    if (requestedSampleCount !== 0) {
+      qualityFollowingItemSet.delete(QualityItem.postProcessMsaaSampleCount);
+    }
+    if (options !== null && options.useFloatColor === false) {
+      qualityFollowingItemSet.delete(QualityItem.hdr);
+    }
+    this.#qualityFollowingItemSet = qualityFollowingItemSet;
+    this.#appliedQualityChangeSerial = -1;
+    const qualitySettings = readEngineQualitySettings();
+    let isFloatColorRequested = options === null || options.useFloatColor !== false;
+    this.#requestedSampleCount = requestedSampleCount;
+    if (qualitySettings !== null) {
+      if (qualityFollowingItemSet.has(QualityItem.hdr)) {
+        isFloatColorRequested = qualitySettings.getValue(QualityItem.hdr) === true;
+      }
+      if (qualityFollowingItemSet.has(QualityItem.postProcessMsaaSampleCount)) {
+        this.#requestedSampleCount = qualitySettings.getValue(QualityItem.postProcessMsaaSampleCount);
+      }
+    }
     this.#useFloatColor = isFloatColorRequested && _ToonPostProcess.isFloatColorSupported(webGL2RenderingContext);
-    this.#requestedSampleCount = options !== null && options.sampleCount ? options.sampleCount : 0;
+    this.#isMultisampleDiscardedAfterResolve = false;
     this.#depthBits = options !== null && options.depthBits === 24 ? 24 : 16;
     this.#useDepthTexture = options !== null && options.useDepthTexture === true;
     this.#outputWidth = System125.Math.max(1, width);
@@ -54029,6 +54182,16 @@ var ToonPostProcess = class _ToonPostProcess {
     this.#glare = readGlareSettings(null);
     this.#glarePasses = null;
     this.#glareTarget = null;
+    this.#bloomResolutionScale = BLOOM_RESOLUTION_SCALE_DEFAULT;
+    this.#bloomMaximumIterationCount = 0;
+    this.#bloomIterationCount = this.#bloomEffect.getIterationCount();
+    this.#bloomLevelCount = 0;
+    this.#beforePostProcessPassList = [];
+    this.#beforePostProcessOutput = { outputFramebuffer: null, outputViewport: [0, 0, 0, 0] };
+    if (qualitySettings !== null) {
+      this.#appliedQualityChangeSerial = qualitySettings.getChangeSerial();
+      this.applyQualitySettings(qualitySettings);
+    }
   }
   static isFloatColorSupported(webGL2RenderingContext) {
     const floatExtension = webGL2RenderingContext.getExtension("EXT_color_buffer_float");
@@ -54055,7 +54218,11 @@ var ToonPostProcess = class _ToonPostProcess {
     const sceneWidth = this.readSceneWidth();
     const sceneHeight = this.readSceneHeight();
     const options = { colorAttachmentCount: 1, useFloatColor: this.#useFloatColor, useDepthTexture: this.#useDepthTexture, sampleCount: this.#requestedSampleCount, depthBits: this.#depthBits };
-    return new RenderTarget(this.#webGL2RenderingContext, sceneWidth, sceneHeight, true, options);
+    const sceneRenderTarget = new RenderTarget(this.#webGL2RenderingContext, sceneWidth, sceneHeight, true, options);
+    if (this.#isMultisampleDiscardedAfterResolve) {
+      sceneRenderTarget.setMultisampleDiscardedAfterResolve(true);
+    }
+    return sceneRenderTarget;
   }
   readSceneWidth() {
     return System125.Math.max(1, System125.Math.round(this.#outputWidth * this.#resolutionScale));
@@ -54087,6 +54254,10 @@ var ToonPostProcess = class _ToonPostProcess {
     return this.#resolutionScale;
   }
   setSampleCount(sampleCount) {
+    this.#qualityFollowingItemSet.delete(QualityItem.postProcessMsaaSampleCount);
+    this.applySampleCount(sampleCount);
+  }
+  applySampleCount(sampleCount) {
     const safeSampleCount = System125.Math.max(0, System125.Math.floor(sampleCount));
     if (safeSampleCount === this.#requestedSampleCount) {
       return;
@@ -54105,6 +54276,7 @@ var ToonPostProcess = class _ToonPostProcess {
     return this.#colorSpace;
   }
   begin(clearColor) {
+    this.followQualitySettings();
     const webGL2RenderingContext = this.#webGL2RenderingContext;
     const sceneRenderTarget = this.#sceneRenderTarget;
     sceneRenderTarget.bind();
@@ -54115,6 +54287,9 @@ var ToonPostProcess = class _ToonPostProcess {
   }
   end(outputFramebuffer, viewport) {
     const webGL2RenderingContext = this.#webGL2RenderingContext;
+    if (this.#beforePostProcessPassList.length > 0) {
+      this.drawBeforePostProcess();
+    }
     FrameProfiler.beginGpuScopeOn(webGL2RenderingContext, "postProcess");
     const sceneRenderTarget = this.#sceneRenderTarget;
     sceneRenderTarget.resolve();
@@ -54248,6 +54423,34 @@ var ToonPostProcess = class _ToonPostProcess {
   }
   addAfterPostProcessPass(callback) {
     this.#afterPostProcessPassList.push(callback);
+  }
+  addBeforePostProcessPass(callback) {
+    this.#beforePostProcessPassList.push(callback);
+  }
+  getBeforePostProcessPassCount() {
+    return this.#beforePostProcessPassList.length;
+  }
+  drawBeforePostProcess() {
+    const webGL2RenderingContext = this.#webGL2RenderingContext;
+    const sceneRenderTarget = this.#sceneRenderTarget;
+    sceneRenderTarget.bind();
+    const output = this.#beforePostProcessOutput;
+    const outputViewport = output.outputViewport;
+    output.outputFramebuffer = sceneRenderTarget.getFramebuffer();
+    outputViewport[0] = 0;
+    outputViewport[1] = 0;
+    outputViewport[2] = sceneRenderTarget.getWidth();
+    outputViewport[3] = sceneRenderTarget.getHeight();
+    const passList = this.#beforePostProcessPassList;
+    try {
+      for (let passIndex = 0; passIndex < passList.length; ++passIndex) {
+        const callback = passList[passIndex];
+        callback(webGL2RenderingContext, output);
+      }
+    } finally {
+      passList.length = 0;
+      output.outputFramebuffer = null;
+    }
   }
   getAfterPostProcessPassCount() {
     return this.#afterPostProcessPassList.length;
@@ -54386,6 +54589,7 @@ var ToonPostProcess = class _ToonPostProcess {
     this.#bloomThreshold = System125.Math.max(0, threshold);
     this.#bloomKnee = System125.Math.max(0, knee);
     const safeLevelCount = System125.Math.max(0, System125.Math.floor(levelCount));
+    this.#bloomLevelCount = safeLevelCount;
     let multiLevelBloomEffect = this.#multiLevelBloomEffect;
     if (safeLevelCount === 0) {
       if (multiLevelBloomEffect !== null) {
@@ -54394,12 +54598,14 @@ var ToonPostProcess = class _ToonPostProcess {
       }
       return;
     }
+    const effectiveLevelCount = this.readBloomIterationCount(safeLevelCount);
     if (multiLevelBloomEffect === null) {
-      multiLevelBloomEffect = new MultiLevelBloomEffect(this.#webGL2RenderingContext, safeLevelCount, this.#useFloatColor);
+      multiLevelBloomEffect = new MultiLevelBloomEffect(this.#webGL2RenderingContext, effectiveLevelCount, this.#useFloatColor);
+      multiLevelBloomEffect.setResolutionScale(this.#bloomResolutionScale);
       multiLevelBloomEffect.resize(this.readSceneWidth(), this.readSceneHeight());
       this.#multiLevelBloomEffect = multiLevelBloomEffect;
     }
-    multiLevelBloomEffect.setLevelCount(safeLevelCount);
+    multiLevelBloomEffect.setLevelCount(effectiveLevelCount);
     multiLevelBloomEffect.setThreshold(this.#bloomThreshold, this.#bloomKnee);
   }
   getBloomLevelCount() {
@@ -54407,10 +54613,72 @@ var ToonPostProcess = class _ToonPostProcess {
     return multiLevelBloomEffect !== null ? multiLevelBloomEffect.getLevelCount() : 0;
   }
   setBloomFloatColor(isFloatColor) {
-    this.#bloomEffect.setUseFloatColor(isFloatColor && this.#useFloatColor);
+    this.#qualityFollowingItemSet.delete(QualityItem.bloomHighPrecision);
+    this.#bloomEffect.setUseFloatColor(isFloatColor === true && this.#useFloatColor);
+  }
+  getBloomFloatColor() {
+    return this.#bloomEffect.getUseFloatColor();
+  }
+  setBloomResolutionScale(resolutionScale) {
+    this.#qualityFollowingItemSet.delete(QualityItem.bloomResolutionScale);
+    this.applyBloomResolutionScale(resolutionScale);
+  }
+  applyBloomResolutionScale(resolutionScale) {
+    const safeResolutionScale = System125.Math.max(BLOOM_RESOLUTION_SCALE_MINIMUM, System125.Math.min(BLOOM_RESOLUTION_SCALE_MAXIMUM, resolutionScale));
+    this.#bloomResolutionScale = safeResolutionScale;
+    this.#bloomEffect.setResolutionScale(safeResolutionScale);
+    const multiLevelBloomEffect = this.#multiLevelBloomEffect;
+    if (multiLevelBloomEffect !== null) {
+      multiLevelBloomEffect.setResolutionScale(safeResolutionScale);
+    }
+  }
+  getBloomResolutionScale() {
+    return this.#bloomResolutionScale;
+  }
+  setBloomMaximumIterationCount(maximumIterationCount) {
+    this.#qualityFollowingItemSet.delete(QualityItem.bloomMaximumIterationCount);
+    this.applyBloomMaximumIterationCount(maximumIterationCount);
+  }
+  applyBloomMaximumIterationCount(maximumIterationCount) {
+    this.#bloomMaximumIterationCount = System125.Math.max(0, System125.Math.min(BLOOM_MAXIMUM_ITERATION_COUNT_LIMIT, System125.Math.floor(maximumIterationCount)));
+    this.#bloomEffect.setIterationCount(this.readBloomIterationCount(this.#bloomIterationCount));
+    const multiLevelBloomEffect = this.#multiLevelBloomEffect;
+    if (multiLevelBloomEffect !== null) {
+      multiLevelBloomEffect.setLevelCount(this.readBloomIterationCount(this.#bloomLevelCount));
+    }
+  }
+  getBloomMaximumIterationCount() {
+    return this.#bloomMaximumIterationCount;
+  }
+  readBloomIterationCount(iterationCount) {
+    const maximumIterationCount = this.#bloomMaximumIterationCount;
+    return maximumIterationCount > 0 ? System125.Math.min(iterationCount, maximumIterationCount) : iterationCount;
   }
   setGlare(options) {
     this.#glare = readGlareSettings(options);
+    const isStreakCountGiven = options !== null && options !== void 0 && typeof options.streakCount === "number" && System125.Number.isFinite(options.streakCount);
+    const isPassCountGiven = options !== null && options !== void 0 && typeof options.passCount === "number" && System125.Number.isFinite(options.passCount);
+    const qualityFollowingItemSet = this.#qualityFollowingItemSet;
+    if (isStreakCountGiven) {
+      qualityFollowingItemSet.delete(QualityItem.glareStreakCount);
+    }
+    if (isPassCountGiven) {
+      qualityFollowingItemSet.delete(QualityItem.glarePassCount);
+    }
+    const qualitySettings = readEngineQualitySettings();
+    if (qualitySettings !== null) {
+      this.applyGlareQuality(qualitySettings);
+    }
+  }
+  applyGlareQuality(qualitySettings) {
+    const qualityFollowingItemSet = this.#qualityFollowingItemSet;
+    const glare = this.#glare;
+    if (qualityFollowingItemSet.has(QualityItem.glareStreakCount)) {
+      glare.streakCount = readGlareStreakCount(qualitySettings.getValue(QualityItem.glareStreakCount));
+    }
+    if (qualityFollowingItemSet.has(QualityItem.glarePassCount)) {
+      glare.passCount = readGlarePassCount(qualitySettings.getValue(QualityItem.glarePassCount));
+    }
   }
   getGlare() {
     const glare = this.#glare;
@@ -54669,6 +54937,7 @@ var ToonPostProcess = class _ToonPostProcess {
     return compositePass;
   }
   setFxaa(isFxaaEnabled, sharpenStrength = 0) {
+    this.#qualityFollowingItemSet.delete(QualityItem.fxaa);
     this.#isFxaaEnabled = isFxaaEnabled === true;
     this.#sharpenStrength = System125.Math.max(0, sharpenStrength);
   }
@@ -54679,7 +54948,13 @@ var ToonPostProcess = class _ToonPostProcess {
     return this.#sharpenStrength;
   }
   setAmbientOcclusion(isEnabled, intensity = 0.5, radius = 0.5, resolutionScale = 0.5, directLightingStrength = 0) {
+    this.#qualityFollowingItemSet.delete(QualityItem.ambientOcclusion);
+    this.#qualityFollowingItemSet.delete(QualityItem.ambientOcclusionResolutionScale);
     this.#ambientOcclusion = { isEnabled: isEnabled === true, intensity: System125.Math.max(0, System125.Math.min(1, intensity)), radius: System125.Math.max(1e-4, radius), resolutionScale: System125.Math.max(0.25, System125.Math.min(1, resolutionScale)), directLightingStrength: System125.Math.max(0, System125.Math.min(1, directLightingStrength)) };
+  }
+  setAmbientOcclusionParameters(intensity, radius, directLightingStrength) {
+    const ambientOcclusion = this.#ambientOcclusion;
+    this.#ambientOcclusion = { isEnabled: ambientOcclusion.isEnabled, intensity: System125.Math.max(0, System125.Math.min(1, intensity)), radius: System125.Math.max(1e-4, radius), resolutionScale: ambientOcclusion.resolutionScale, directLightingStrength: System125.Math.max(0, System125.Math.min(1, directLightingStrength)) };
   }
   getAmbientOcclusion() {
     const ambientOcclusion = this.#ambientOcclusion;
@@ -54857,6 +55132,69 @@ var ToonPostProcess = class _ToonPostProcess {
       webGL2RenderingContext.deleteFramebuffer(framebuffer);
     }
     this.#ambientOcclusionTarget = null;
+  }
+  setMultisampleDiscardedAfterResolve(isDiscarded) {
+    this.#isMultisampleDiscardedAfterResolve = isDiscarded === true;
+    this.#sceneRenderTarget.setMultisampleDiscardedAfterResolve(this.#isMultisampleDiscardedAfterResolve);
+  }
+  isMultisampleDiscardedAfterResolve() {
+    return this.#isMultisampleDiscardedAfterResolve;
+  }
+  setQualityFollowing(item, isFollowing) {
+    if (!QUALITY_FOLLOWING_ITEM_LIST.includes(item)) {
+      return;
+    }
+    if (isFollowing === true) {
+      this.#qualityFollowingItemSet.add(item);
+      this.#appliedQualityChangeSerial = -1;
+    } else {
+      this.#qualityFollowingItemSet.delete(item);
+    }
+  }
+  isQualityFollowing(item) {
+    return this.#qualityFollowingItemSet.has(item);
+  }
+  followQualitySettings() {
+    if (this.#qualityFollowingItemSet.size === 0) {
+      return;
+    }
+    const qualitySettings = readEngineQualitySettings();
+    if (qualitySettings === null) {
+      return;
+    }
+    const changeSerial = qualitySettings.getChangeSerial();
+    if (changeSerial === this.#appliedQualityChangeSerial) {
+      return;
+    }
+    this.#appliedQualityChangeSerial = changeSerial;
+    this.applyQualitySettings(qualitySettings);
+  }
+  applyQualitySettings(qualitySettings) {
+    const qualityFollowingItemSet = this.#qualityFollowingItemSet;
+    if (qualityFollowingItemSet.has(QualityItem.postProcessMsaaSampleCount)) {
+      this.applySampleCount(qualitySettings.getValue(QualityItem.postProcessMsaaSampleCount));
+    }
+    if (qualityFollowingItemSet.has(QualityItem.fxaa)) {
+      this.#isFxaaEnabled = qualitySettings.getValue(QualityItem.fxaa) === true;
+    }
+    const isAmbientOcclusionFollowing = qualityFollowingItemSet.has(QualityItem.ambientOcclusion);
+    const isAmbientOcclusionResolutionFollowing = qualityFollowingItemSet.has(QualityItem.ambientOcclusionResolutionScale);
+    if (isAmbientOcclusionFollowing || isAmbientOcclusionResolutionFollowing) {
+      const ambientOcclusion = this.#ambientOcclusion;
+      const isEnabled = isAmbientOcclusionFollowing ? qualitySettings.getValue(QualityItem.ambientOcclusion) === true : ambientOcclusion.isEnabled;
+      const resolutionScale = isAmbientOcclusionResolutionFollowing ? System125.Math.max(0.25, System125.Math.min(1, qualitySettings.getValue(QualityItem.ambientOcclusionResolutionScale))) : ambientOcclusion.resolutionScale;
+      this.#ambientOcclusion = { isEnabled, intensity: ambientOcclusion.intensity, radius: ambientOcclusion.radius, resolutionScale, directLightingStrength: ambientOcclusion.directLightingStrength };
+    }
+    if (qualityFollowingItemSet.has(QualityItem.bloomHighPrecision)) {
+      this.#bloomEffect.setUseFloatColor(qualitySettings.getValue(QualityItem.bloomHighPrecision) === true && this.#useFloatColor);
+    }
+    if (qualityFollowingItemSet.has(QualityItem.bloomResolutionScale)) {
+      this.applyBloomResolutionScale(qualitySettings.getValue(QualityItem.bloomResolutionScale));
+    }
+    if (qualityFollowingItemSet.has(QualityItem.bloomMaximumIterationCount)) {
+      this.applyBloomMaximumIterationCount(qualitySettings.getValue(QualityItem.bloomMaximumIterationCount));
+    }
+    this.applyGlareQuality(qualitySettings);
   }
   getSceneRenderTarget() {
     return this.#sceneRenderTarget;
