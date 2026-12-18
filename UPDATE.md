@@ -1,5 +1,16 @@
 # 업데이트 기록
 
+# 0.4.3 (다음 판)
+
+## 새 기능과 바뀐 것
+
+- ImageAsset 이 그림을 다 풀었는지 묻고 기다리는 isImageReady(), waitForImageReady()(HTMLImageElement 로 풀리는 Promise), addImageReadyHandler(handler)(풀리면 그림, 실패하면 null 로 한 번 부름)를 더했다. 이미 끝났으면 바로 끝나고, 읽기 실패, unload, 다시 읽기, 요청 전 기다리기는 실패로 끝난다. AssetLoader.addImage 로 넣은 그림은 넣는 순간부터 기다릴 수 있다.
+- 세이브 슬롯(SaveGameManager, SaveGameError, SaveSlotInfo, SaveSlotOptions, calculateCrc32, SaveStorage, LocalSaveStorage, MemorySaveStorage, SaveCloudProvider)을 experimental 에서 misc 로 옮겨 build/vanilla.js 에서 바로 낸다. 이름, 동작, 기록 꼴은 그대로다.
+
+## 옮기는 법
+
+- 옮기는 법: Experimental.SaveGameManager 같은 옛 자리는 0.4.3 한 판 동안 @deprecated 로 같은 것을 다시 내보내고 다음 판에 뺀다. import { SaveGameManager } from "./build/vanilla.js" 로 바꾼다.
+
 # 0.4.2 (2026-12-09)
 
 ## 새 기능과 바뀐 것
