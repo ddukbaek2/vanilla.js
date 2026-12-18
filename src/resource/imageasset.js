@@ -16,6 +16,8 @@ import { isResponseSuccess } from "./responsecheck.js";
 // - 읽은 그림은 씬을 불러오는 동안(로딩 화면) SceneManager 가 GPU 에 올린다. (Graphic.prepareLoadedImages)
 // - 바이트를 받지 못하면(file:// 주소, CORS 없는 다른 출처) 예전처럼 그림 요소에 주소를 바로 넣는다.
 //   그때 getImage().src 는 그 주소이고, 바이트를 받았으면 blob: 주소다. (애셋 경로는 getAssetPath)
+// - 그림이 다 풀려 쓸 수 있는지는 isImageReady 로 묻고, 풀리기를 기다릴 때는 waitForImageReady(프로미스)나 addImageReadyHandler(함수)를 쓴다.
+//   (웹 HTMLImageElement.decode, 유니티 AsyncOperation.isDone 과 completed 의 자리) 기다림은 부른 때의 읽기 하나에 묶인다.
 //==============================================================================
 /**
  * @example <caption>그림 파일 읽고 크기 보기</caption>
@@ -31,6 +33,11 @@ export class ImageAsset extends Asset {
 	// 멤버 변수 목록.
 	//==============================================================================
 	/** @type { HTMLImageElement } */ image = null; // 이미지 요소. (생성할 때 빈 요소를 만들고, 읽을 때마다 새 요소로 바꾼다)
+	/** @private @type { number } */ #imageLoadNumber; // 읽기 차례 번호. (새로 읽거나 내리면 늘고, 기다림은 부른 때의 번호에 묶인다)
+	/** @private @type { boolean } */ #isImageLoading; // 지금 차례의 읽기가 아직 끝나지 않았는지.
+	/** @private @type { boolean } */ #isImageLoadReserved; // 읽기를 맡겨 두었으나 아직 시작하지 않았는지. (AssetLoader 가 넣은 차례, 처음 읽기가 같은 번호를 쓴다)
+	/** @private @type { Error | null } */ #imageLoadError; // 지금 차례의 읽기가 실패한 까닭. (끝나지 않았거나 성공했으면 null)
+	/** @private @type { Array<object> } */ #imageReadyWaiterList; // 풀리기를 기다리는 것. ({ imageLoadNumber, settle(image, error) })
 
 
 	//==============================================================================
@@ -40,6 +47,11 @@ export class ImageAsset extends Asset {
 		super();
 		this.setAssetType(AssetType.image);
 		this.image = new System.window.Image();
+		this.#imageLoadNumber = 0;
+		this.#isImageLoading = false;
+		this.#isImageLoadReserved = false;
+		this.#imageLoadError = null;
+		this.#imageReadyWaiterList = [];
 	}
 
 	//==============================================================================
@@ -57,6 +69,26 @@ export class ImageAsset extends Asset {
 		if (isLoaded) {
 			return Promise.resolve();
 		}
+		const imageLoadNumber = this.beginImageLoad();
+		try {
+			await this.loadImage(assetPath);
+		}
+		catch (error) {
+			this.finishImageLoad(imageLoadNumber, error);
+			throw error;
+		}
+		this.finishImageLoad(imageLoadNumber, null);
+	}
+
+	//==============================================================================
+	// 경로로 그림 읽기. (load 가 읽기 차례를 연 뒤 부른다)
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { string } assetPath 그림 파일 경로.
+	 * @returns { Promise<void> } 그림이 다 읽히면 풀리는 프로미스. (읽지 못하면 거부된다)
+	 */
+	async loadImage(assetPath) {
 		// 그림의 주인은 읽기 시작할 때 씬을 불러오던 Graphic 이다. (기다린 뒤에는 다른 엔진이 불러오기 시작했을 수 있어 먼저 받아 둔다)
 		const owner = DecodedImageStore.getLoadingOwner();
 
@@ -119,10 +151,18 @@ export class ImageAsset extends Asset {
 	async loadFromBytes(assetPath, bytes) {
 		this.setLoaded(false);
 		this.setAssetPath(assetPath);
+		const imageLoadNumber = this.beginImageLoad();
 		const owner = DecodedImageStore.getLoadingOwner();
 		const blob = bytes instanceof System.Blob ? bytes : new System.Blob([bytes]);
-		await this.loadFromBlob(assetPath, blob, owner);
+		try {
+			await this.loadFromBlob(assetPath, blob, owner);
+		}
+		catch (error) {
+			this.finishImageLoad(imageLoadNumber, error);
+			throw error;
+		}
 		this.setLoaded(true);
+		this.finishImageLoad(imageLoadNumber, null);
 	}
 
 	//==============================================================================
@@ -187,8 +227,199 @@ export class ImageAsset extends Asset {
 	 * @override
 	 */
 	unload() {
+		const assetPath = this.getAssetPath();
 		DecodedImageStore.release(this.image);
 		super.unload();
+		this.cancelImageLoad(new System.Error(`Load cancelled: ${assetPath}`));
+	}
+
+	//==============================================================================
+	// 읽기 차례 열기. (load, loadFromBytes 가 읽기 앞에 부른다, 앞 차례를 기다리던 것은 실패로 끝낸다)
+	// - AssetLoader 가 맡겨 둔 차례가 있으면 그 번호를 그대로 쓴다. (맡긴 뒤 기다리기 시작한 것이 이 읽기를 기다린다)
+	//==============================================================================
+	/**
+	 * @private
+	 * @returns { number } 연 차례의 번호. (끝날 때 finishImageLoad 에 넘긴다)
+	 */
+	beginImageLoad() {
+		if (this.#isImageLoadReserved) {
+			this.#isImageLoadReserved = false;
+			return this.#imageLoadNumber;
+		}
+		const assetPath = this.getAssetPath();
+		this.cancelImageLoad(new System.Error(`Load replaced: ${assetPath}`));
+		this.#isImageLoading = true;
+		return this.#imageLoadNumber;
+	}
+
+	//==============================================================================
+	// 읽기 차례 맡겨 두기. (AssetLoader 가 그림을 넣을 때 부른다, 받기 전에 기다리기 시작해도 그 받기를 기다린다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	reserveImageLoad() {
+		if (this.#isImageLoading) {
+			return;
+		}
+		this.cancelImageLoad(new System.Error(`Load replaced: ${this.getAssetPath()}`));
+		this.#isImageLoading = true;
+		this.#isImageLoadReserved = true;
+	}
+
+	//==============================================================================
+	// 읽기 차례 닫기. (그 차례를 기다리던 것을 다 풀린 그림이나 실패로 끝낸다, 뒤 차례가 열렸으면 아무것도 하지 않는다)
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { number } imageLoadNumber beginImageLoad 가 준 번호.
+	 * @param { Error | null } error 실패 까닭. (성공이면 null)
+	 */
+	finishImageLoad(imageLoadNumber, error) {
+		if (imageLoadNumber !== this.#imageLoadNumber) {
+			return;
+		}
+		this.#isImageLoading = false;
+		this.#imageLoadError = error;
+		this.settleImageReadyWaiters(error === null ? this.image : null, error);
+	}
+
+	//==============================================================================
+	// 지금 차례 버리기. (차례 번호를 늘리고 기다리던 것을 실패로 끝낸다, 새로 읽기와 내리기가 부른다)
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { Error } error 기다리던 것에 줄 실패 까닭.
+	 */
+	cancelImageLoad(error) {
+		this.#imageLoadNumber += 1;
+		this.#isImageLoading = false;
+		this.#isImageLoadReserved = false;
+		this.#imageLoadError = null;
+		this.settleImageReadyWaiters(null, error);
+	}
+
+	//==============================================================================
+	// 기다리던 것 모두 끝내기. (목록을 비운 뒤 차례로 부른다)
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { HTMLImageElement | null } image 다 풀린 그림. (실패면 null)
+	 * @param { Error | null } error 실패 까닭. (성공이면 null)
+	 */
+	settleImageReadyWaiters(image, error) {
+		const imageReadyWaiterList = this.#imageReadyWaiterList;
+		if (imageReadyWaiterList.length === 0) {
+			return;
+		}
+		this.#imageReadyWaiterList = [];
+		for (const imageReadyWaiter of imageReadyWaiterList) {
+			imageReadyWaiter.settle(image, error);
+		}
+	}
+
+	//==============================================================================
+	// 풀리기 기다리기에 넣기. (이미 끝났으면 그 자리에서 부른다, waitForImageReady 와 addImageReadyHandler 가 같이 쓴다)
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { (image: HTMLImageElement | null, error: Error | null) => void } settle 다 풀린 그림이나 실패 까닭을 받는 함수.
+	 */
+	addImageReadyWaiter(settle) {
+		const isImageReady = this.isImageReady();
+		if (isImageReady) {
+			settle(this.image, null);
+			return;
+		}
+		if (!this.#isImageLoading) {
+			const error = this.#imageLoadError ?? new System.Error(`Load not requested: ${this.getAssetPath()}`);
+			settle(null, error);
+			return;
+		}
+		this.#imageReadyWaiterList.push({ imageLoadNumber: this.#imageLoadNumber, settle: settle });
+	}
+
+	//==============================================================================
+	// 그림이 다 풀려 쓸 수 있는지. (웹 HTMLImageElement.decode 가 풀린 뒤, 유니티 AsyncOperation.isDone 자리)
+	// - 읽기가 끝나 그림 요소가 풀렸으면 참이다. 읽기 전, 읽는 중, 읽기에 실패했거나 내린 뒤에는 거짓이다.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 그림을 바로 쓸 수 있으면 참.
+	 * @example <caption>읽는 중에는 거짓, 다 읽으면 참</caption>
+	 * import { ImageAsset } from "./build/vanilla.js";
+	 *
+	 * const imageAsset = new ImageAsset();
+	 * const loadPromise = imageAsset.load("examples/assets/spritesheet.png");
+	 * console.log(imageAsset.isImageReady()); // false
+	 * await loadPromise;
+	 * console.log(imageAsset.isImageReady()); // true
+	 */
+	isImageReady() {
+		const isLoaded = this.isLoaded();
+		return isLoaded && !this.#isImageLoading;
+	}
+
+	//==============================================================================
+	// 그림이 다 풀리기 기다리기. (웹 HTMLImageElement.decode 처럼 프로미스를 돌려준다)
+	// - 이미 풀렸으면 바로 풀리고, 지금 차례의 읽기가 실패하면 그 까닭으로 거부된다.
+	// - 읽기를 맡기기 전이거나 내린 뒤면 바로 거부된다. 기다리는 동안 다시 읽거나 내리면 거부된다. (decode 가 src 를 바꾸면 거부되는 것과 같다)
+	//==============================================================================
+	/**
+	 * @returns { Promise<HTMLImageElement> } 다 풀린 그림 요소로 풀리는 프로미스. (getImage 와 같은 것)
+	 * @example <caption>읽기를 맡겨 두고 다른 곳에서 풀리기 기다리기</caption>
+	 * import { ImageAsset } from "./build/vanilla.js";
+	 *
+	 * const imageAsset = new ImageAsset();
+	 * imageAsset.load("examples/assets/spritesheet.png").catch(() => {
+	 * });
+	 * const image = await imageAsset.waitForImageReady();
+	 * console.log(image.width, image.height, imageAsset.isImageReady());
+	 */
+	waitForImageReady() {
+		return new System.Promise((resolve, reject) => {
+			this.addImageReadyWaiter((image, error) => {
+				if (image !== null) {
+					resolve(image);
+				}
+				else {
+					reject(error);
+				}
+			});
+		});
+	}
+
+	//==============================================================================
+	// 그림이 다 풀리면 부를 함수 넣기. (유니티 AsyncOperation.completed 자리, 한 번만 부른다)
+	// - 이미 풀렸으면 그 자리에서 그림 요소로, 읽기 전이거나 실패했으면 그 자리에서 null 로 부른다.
+	// - 읽는 중이면 그 읽기가 끝날 때 그림 요소나 null 로 부른다. 기다리는 동안 다시 읽거나 내리면 null 로 부른다.
+	// - 함수가 던진 예외는 console.error 로 찍고 넘긴다.
+	//==============================================================================
+	/**
+	 * @param { (image: HTMLImageElement | null) => void } imageReadyHandler 다 풀린 그림 요소를 받는 함수. (실패면 null)
+	 * @example <caption>그림이 풀리면 크기 찍기</caption>
+	 * import { ImageAsset } from "./build/vanilla.js";
+	 *
+	 * const imageAsset = new ImageAsset();
+	 * const loadPromise = imageAsset.load("examples/assets/spritesheet.png");
+	 * imageAsset.addImageReadyHandler((image) => {
+	 * 	if (image !== null) {
+	 * 		console.log(image.width, image.height);
+	 * 	}
+	 * 	else {
+	 * 		console.log("failed");
+	 * 	}
+	 * });
+	 * await loadPromise;
+	 */
+	addImageReadyHandler(imageReadyHandler) {
+		this.addImageReadyWaiter((image) => {
+			try {
+				imageReadyHandler(image);
+			}
+			catch (error) {
+				console.error(error);
+			}
+		});
 	}
 
 	//==============================================================================
