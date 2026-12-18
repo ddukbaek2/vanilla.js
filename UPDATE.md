@@ -8,10 +8,13 @@
 - Paint 선형 그러데이션: LinearGradient(CSS linear-gradient 와 같은 각도, 처음 180 위에서 아래로, 색 멈춤 둘 이상)와 Paint.setLinearGradient, getLinearGradient. 둥근 크기를 그대로 지키고 멈춤 사이는 Canvas2D 처럼 알파를 곱하지 않고 곧게 섞는다. 정점 색으로 그려 단색 Paint 와 같은 묶음에 쌓인다. 그림이 없는 Sprite 도 같다. Graphic.drawRoundRectWithLinearGradient 를 더했고, UIDocument 는 linearGradient 칸으로 적고 읽는다.
 - BoxShadow 컴포넌트: 노드 내용 크기의 둥근 네모가 드리우는 바깥 그림자(색, 밀기, 흐림 반경, 번짐, 모서리 반지름, CSS box-shadow 와 같은 뜻). 판을 칠하는 Paint 앞에 붙인다. 상자 밑은 잘라 내지 않는다. UIDocument 기본 표와 에디터 표에 들었다.
 - 프레임 프로파일러(개발용): EngineConfiguration.useFrameProfiler 나 주소 꼬리 ?profile 로 켜면 최근 120 프레임(FRAME_PROFILE_FRAME_COUNT)의 frame, cpu(update, draw), gpu 를 가운데값, 90 % 값, 최대값으로 모은다. 화면 오른쪽 위에 보이고 Engine.readFrameProfile(), window.vanillaFrameProfile 로 읽는다. Engine.setFrameProfilerEnabled, isFrameProfilerEnabled 로 실행 중에 켜고 끈다. GPU 는 EXT_disjoint_timer_query_webgl2 로 엔진 범위(frame, shadowMap, localShadowMap, toonDrawQueue, postProcess, statistics)마다 total 과 self 를 재고(결과는 몇 프레임 늦게, GPU_DISJOINT 면 버림), 게임은 Graphic.beginGpuScope(name), endGpuScope() 로 제 범위를 연다. 질의가 없는 기기는 CPU 시간과 그리기 수(툰 포함)만 낸다. 찍기 모드와 함께 쓰면 찍을 때 한 줄을 남긴다. 끄면(기본) 화면과 동작이 그대로다.
+- 미리 풀기(DecodedImageStore)가 GIF, 8 비트 불투명 AVIF, 알파 없는 움직이는 WebP 를 더 받고, ICCP 없는 알파 WebP 는 곧은 알파로 풀어 올릴 때 GPU 로 곱한다(그림 요소 길과 화소 같음). 색 조각이 있는 알파 PNG, 16 비트 PNG, ICCP 가 있는 알파 WebP, 10 비트와 알파, 게인 맵, PQ, HLG, 움직이는 AVIF, SVG 는 화소가 달라지거나 확인할 길이 없어 그림 요소로 푼다. ImageAsset.isImageDecodedOffMainThread() 로 미리 풀렸는지 본다.
+- ToonRenderer.createTextureAsync(바이트나 주소, { ...createTexture 옵션, uploadBytesPerFrame }): createImageBitmap 으로 주 스레드 밖에서 풀고, uploadBytesPerFrame(기본 4 MiB)을 넘는 그림은 줄 띠로 나눠 프레임마다 texSubImage2D 로 올린다(밉맵은 끝에 한 번). 그림 요소 길과 화소가 같다.
 - 세이브 슬롯(SaveGameManager, SaveGameError, SaveSlotInfo, SaveSlotOptions, calculateCrc32, SaveStorage, LocalSaveStorage, MemorySaveStorage, SaveCloudProvider)을 experimental 에서 misc 로 옮겨 build/vanilla.js 에서 바로 낸다. 이름, 동작, 기록 꼴은 그대로다.
 
 ## 고친 것
 
+- ShadowImage.setImage, ImageScroller.setImage 가 ImageBitmap, OffscreenCanvas 를 받는다. 그릴 수 없는 값은 조용히 버리지 않고 한 번 경고하고 무시한다.
 - autoResizeOnWindowResize 를 끈 채 캔버스에 CSS 크기가 없으면 크기를 맞출 때마다(창 크기 바뀜, 뷰 배율 모드 바꿈) 캔버스가 화면 배율만큼 커지던 것을 고쳤다. 화소 수를 맞춘 뒤 보이는 크기가 화소 수를 따라가면 처음 읽은 크기를 CSS 크기로 넣어 고정한다. CSS 크기를 준 캔버스(인라인, 스타일시트)와 켠 경우는 그대로다.
 
 ## 옮기는 법

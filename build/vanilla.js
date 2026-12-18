@@ -5114,6 +5114,7 @@ var ShaderProgram = class _ShaderProgram extends Object2 {
 var System18 = globalThis;
 var HEADER_BYTE_COUNT = 262144;
 var IMAGE_BITMAP_OPTIONS = { premultiplyAlpha: "premultiply", colorSpaceConversion: "default", imageOrientation: "from-image" };
+var STRAIGHT_IMAGE_BITMAP_OPTIONS = { premultiplyAlpha: "none", colorSpaceConversion: "default", imageOrientation: "from-image" };
 var DecodedImageStore = class _DecodedImageStore {
   static {
     __name(this, "DecodedImageStore");
@@ -5124,50 +5125,139 @@ var DecodedImageStore = class _DecodedImageStore {
   static #ownerMap = /* @__PURE__ */ new WeakMap();
   static #loadingOwnerList = [];
   static #ownerReferenceList = [];
+  static #straightImageBitmapSet = /* @__PURE__ */ new WeakSet();
+  static #offMainThreadImageSet = /* @__PURE__ */ new WeakSet();
   static async decode(blob) {
     if (typeof System18.createImageBitmap !== "function" || !(blob instanceof System18.Blob)) {
       return null;
     }
     try {
       const headerBuffer = await blob.slice(0, HEADER_BYTE_COUNT).arrayBuffer();
-      const isExactlyDecodable = _DecodedImageStore.isExactlyDecodable(new System18.Uint8Array(headerBuffer));
-      if (!isExactlyDecodable) {
+      const premultiplyAlpha = _DecodedImageStore.readBitmapPremultiplyAlpha(new System18.Uint8Array(headerBuffer));
+      if (premultiplyAlpha === null) {
         return null;
       }
-      return await System18.createImageBitmap(blob, IMAGE_BITMAP_OPTIONS);
+      const isStraightAlpha = premultiplyAlpha === "none";
+      const imageBitmap = await System18.createImageBitmap(blob, isStraightAlpha ? STRAIGHT_IMAGE_BITMAP_OPTIONS : IMAGE_BITMAP_OPTIONS);
+      if (isStraightAlpha) {
+        _DecodedImageStore.#straightImageBitmapSet.add(imageBitmap);
+      }
+      return imageBitmap;
     } catch (error) {
       return null;
     }
   }
+  static isStraightAlpha(imageBitmap) {
+    return _DecodedImageStore.#straightImageBitmapSet.has(imageBitmap);
+  }
   static isExactlyDecodable(bytes) {
+    return _DecodedImageStore.readBitmapPremultiplyAlpha(bytes) !== null;
+  }
+  static readBitmapPremultiplyAlpha(bytes) {
     const byteCount = bytes.length;
     if (byteCount >= 3 && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) {
-      return true;
+      return "premultiply";
     }
     const pngSignature = [137, 80, 78, 71, 13, 10, 26, 10];
     if (byteCount >= 8 && pngSignature.every((value, index) => bytes[index] === value)) {
-      return _DecodedImageStore.isExactlyDecodablePng(bytes);
+      return _DecodedImageStore.isExactlyDecodablePng(bytes) ? "premultiply" : null;
     }
     const readText = __name((offset) => {
       return System18.String.fromCharCode(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]);
     }, "readText");
+    if (byteCount >= 6 && readText(0) === "GIF8" && (bytes[4] === 55 || bytes[4] === 57) && bytes[5] === 97) {
+      return "premultiply";
+    }
     if (byteCount >= 30 && readText(0) === "RIFF" && readText(8) === "WEBP") {
       const chunkType = readText(12);
       if (chunkType === "VP8 ") {
-        return true;
+        return "premultiply";
       }
       if (chunkType === "VP8L") {
+        if (bytes[20] !== 47) {
+          return null;
+        }
         const isAlphaUsed = (bytes[24] & 16) !== 0;
-        return bytes[20] === 47 && !isAlphaUsed;
+        return isAlphaUsed ? "none" : "premultiply";
       }
       if (chunkType === "VP8X") {
         const flags = bytes[20];
+        const hasIccProfile = (flags & 32) !== 0;
         const isAlphaUsed = (flags & 16) !== 0;
-        const isAnimated = (flags & 2) !== 0;
-        return !isAlphaUsed && !isAnimated;
+        if (!isAlphaUsed) {
+          return "premultiply";
+        }
+        return hasIccProfile ? null : "none";
+      }
+      return null;
+    }
+    if (byteCount >= 16 && readText(4) === "ftyp") {
+      return _DecodedImageStore.isExactlyDecodableAvif(bytes) ? "premultiply" : null;
+    }
+    return null;
+  }
+  static isExactlyDecodableAvif(bytes) {
+    const byteCount = bytes.length;
+    const readUint32 = __name((offset) => {
+      return (bytes[offset] << 24 >>> 0) + (bytes[offset + 1] << 16) + (bytes[offset + 2] << 8) + bytes[offset + 3];
+    }, "readUint32");
+    const readText = __name((offset) => {
+      return System18.String.fromCharCode(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]);
+    }, "readText");
+    const fileTypeBoxSize = readUint32(0);
+    if (fileTypeBoxSize < 16 || fileTypeBoxSize > byteCount) {
+      return false;
+    }
+    const brandList = [readText(8)];
+    for (let offset = 16; offset + 4 <= fileTypeBoxSize; offset += 4) {
+      brandList.push(readText(offset));
+    }
+    if (!brandList.includes("avif") || brandList.includes("avis")) {
+      return false;
+    }
+    let metaStart = -1;
+    let metaEnd = -1;
+    let boxOffset = fileTypeBoxSize;
+    while (boxOffset + 8 <= byteCount) {
+      const boxSize = readUint32(boxOffset);
+      if (readText(boxOffset + 4) === "meta") {
+        metaStart = boxOffset + 8;
+        metaEnd = boxSize === 0 ? byteCount : boxOffset + boxSize;
+        break;
+      }
+      if (boxSize < 8) {
+        return false;
+      }
+      boxOffset += boxSize;
+    }
+    if (metaStart < 0 || metaEnd > byteCount) {
+      return false;
+    }
+    let isCodecConfigurationFound = false;
+    for (let offset = metaStart; offset + 4 <= metaEnd; offset++) {
+      const firstByte = bytes[offset];
+      if (firstByte !== 97 && firstByte !== 116 && firstByte !== 99) {
+        continue;
+      }
+      const boxType = readText(offset);
+      if (boxType === "auxC" || boxType === "tmap") {
+        return false;
+      }
+      if (boxType === "av1C" && offset + 7 <= metaEnd) {
+        const isHighBitDepth = (bytes[offset + 6] & 64) !== 0;
+        if (isHighBitDepth) {
+          return false;
+        }
+        isCodecConfigurationFound = true;
+      }
+      if (boxType === "colr" && offset + 12 <= metaEnd && readText(offset + 4) === "nclx") {
+        const transferCharacteristics = (bytes[offset + 10] << 8) + bytes[offset + 11];
+        if (transferCharacteristics === 16 || transferCharacteristics === 18) {
+          return false;
+        }
       }
     }
-    return false;
+    return isCodecConfigurationFound;
   }
   static isExactlyDecodablePng(bytes) {
     const byteCount = bytes.length;
@@ -5222,6 +5312,11 @@ var DecodedImageStore = class _DecodedImageStore {
   static register(image, imageBitmap, owner = null) {
     _DecodedImageStore.release(image);
     _DecodedImageStore.#decodedImageMap.set(image, imageBitmap);
+    if (imageBitmap !== null) {
+      _DecodedImageStore.#offMainThreadImageSet.add(image);
+    } else {
+      _DecodedImageStore.#offMainThreadImageSet.delete(image);
+    }
     _DecodedImageStore.#ownerMap.set(image, owner);
     const pendingImageReferenceList = _DecodedImageStore.#pendingImageReferenceList;
     pendingImageReferenceList.push(new System18.WeakRef(image));
@@ -5232,6 +5327,9 @@ var DecodedImageStore = class _DecodedImageStore {
   }
   static isPending(image) {
     return _DecodedImageStore.#decodedImageMap.has(image);
+  }
+  static isDecodedOffMainThread(image) {
+    return _DecodedImageStore.#offMainThreadImageSet.has(image);
   }
   static take(image, owner = null) {
     const decodedImageMap = _DecodedImageStore.#decodedImageMap;
@@ -5313,6 +5411,22 @@ var DecodedImageStore = class _DecodedImageStore {
     });
   }
 };
+var PREMULTIPLY_VERTEX_SHADER_SOURCE = `#version 300 es
+void main() {
+	vec2 position = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+	gl_Position = vec4(position * 2.0 - 1.0, 0.0, 1.0);
+}
+`;
+var PREMULTIPLY_FRAGMENT_SHADER_SOURCE = `#version 300 es
+precision highp float;
+uniform highp sampler2D sourceImage;
+out vec4 fragmentColor;
+void main() {
+	vec4 color = texelFetch(sourceImage, ivec2(gl_FragCoord.xy), 0);
+	fragmentColor = vec4(color.rgb * color.a, color.a);
+}
+`;
+var PREMULTIPLY_DISABLED_CAPABILITY_NAME_LIST = ["BLEND", "SCISSOR_TEST", "DEPTH_TEST", "STENCIL_TEST", "CULL_FACE", "DITHER", "RASTERIZER_DISCARD", "SAMPLE_ALPHA_TO_COVERAGE", "SAMPLE_COVERAGE", "POLYGON_OFFSET_FILL"];
 var ImageTextureCache = class extends Object2 {
   static {
     __name(this, "ImageTextureCache");
@@ -5320,11 +5434,15 @@ var ImageTextureCache = class extends Object2 {
   #webGL2RenderingContext;
   #entries;
   #textureBinder;
+  #premultiplyProgram;
+  #emptyVertexArray;
   constructor(webGL2RenderingContext, textureBinder = null) {
     super();
     this.#webGL2RenderingContext = webGL2RenderingContext;
     this.#entries = /* @__PURE__ */ new WeakMap();
     this.#textureBinder = textureBinder;
+    this.#premultiplyProgram = void 0;
+    this.#emptyVertexArray = null;
   }
   getTexture(image, isSmoothingEnabled, isMipmapEnabled = false) {
     if (image === null || image === void 0) {
@@ -5339,9 +5457,14 @@ var ImageTextureCache = class extends Object2 {
       const texture = webGL2RenderingContext.createTexture();
       this.bindTexture(texture);
       const decodedImage = DecodedImageStore.take(image, webGL2RenderingContext);
-      webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
-      webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, webGL2RenderingContext.RGBA, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, decodedImage !== null ? decodedImage : image);
-      webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      const isPremultiplyNeeded = decodedImage !== null && DecodedImageStore.isStraightAlpha(decodedImage);
+      const isPremultiplied = isPremultiplyNeeded && this.uploadPremultipliedImage(texture, decodedImage);
+      if (!isPremultiplied) {
+        const uploadedImage = decodedImage !== null && !isPremultiplyNeeded ? decodedImage : image;
+        webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+        webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, webGL2RenderingContext.RGBA, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, uploadedImage);
+        webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      }
       if (decodedImage !== null) {
         decodedImage.close();
       }
@@ -5367,6 +5490,86 @@ var ImageTextureCache = class extends Object2 {
       entry.isMipmapApplied = isMipmapEnabled;
     }
     return entry.texture;
+  }
+  uploadPremultipliedImage(texture, straightImage) {
+    const program = this.getPremultiplyProgram();
+    if (program === null) {
+      return false;
+    }
+    const webGL2RenderingContext = this.getWebGL2RenderingContext();
+    const width = straightImage.width;
+    const height = straightImage.height;
+    webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, webGL2RenderingContext.RGBA, width, height, 0, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, null);
+    const activeTextureUnit = webGL2RenderingContext.getParameter(webGL2RenderingContext.ACTIVE_TEXTURE) - webGL2RenderingContext.TEXTURE0;
+    const previousProgram = webGL2RenderingContext.getParameter(webGL2RenderingContext.CURRENT_PROGRAM);
+    const previousVertexArray = webGL2RenderingContext.getParameter(webGL2RenderingContext.VERTEX_ARRAY_BINDING);
+    const previousDrawFramebuffer = webGL2RenderingContext.getParameter(webGL2RenderingContext.DRAW_FRAMEBUFFER_BINDING);
+    const previousReadFramebuffer = webGL2RenderingContext.getParameter(webGL2RenderingContext.READ_FRAMEBUFFER_BINDING);
+    const previousViewport = webGL2RenderingContext.getParameter(webGL2RenderingContext.VIEWPORT);
+    const previousColorMask = webGL2RenderingContext.getParameter(webGL2RenderingContext.COLOR_WRITEMASK);
+    const capabilityList = PREMULTIPLY_DISABLED_CAPABILITY_NAME_LIST.map((capabilityName) => webGL2RenderingContext[capabilityName]);
+    const enabledList = capabilityList.map((capability) => webGL2RenderingContext.isEnabled(capability));
+    const sourceTexture = webGL2RenderingContext.createTexture();
+    webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, sourceTexture);
+    webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, webGL2RenderingContext.RGBA, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, straightImage);
+    webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MIN_FILTER, webGL2RenderingContext.NEAREST);
+    webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MAG_FILTER, webGL2RenderingContext.NEAREST);
+    const framebuffer = webGL2RenderingContext.createFramebuffer();
+    webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, framebuffer);
+    webGL2RenderingContext.framebufferTexture2D(webGL2RenderingContext.FRAMEBUFFER, webGL2RenderingContext.COLOR_ATTACHMENT0, webGL2RenderingContext.TEXTURE_2D, texture, 0);
+    for (const capability of capabilityList) {
+      webGL2RenderingContext.disable(capability);
+    }
+    webGL2RenderingContext.colorMask(true, true, true, true);
+    webGL2RenderingContext.viewport(0, 0, width, height);
+    webGL2RenderingContext.useProgram(program);
+    webGL2RenderingContext.uniform1i(webGL2RenderingContext.getUniformLocation(program, "sourceImage"), activeTextureUnit);
+    webGL2RenderingContext.bindVertexArray(this.#emptyVertexArray);
+    webGL2RenderingContext.drawArrays(webGL2RenderingContext.TRIANGLES, 0, 3);
+    webGL2RenderingContext.bindVertexArray(previousVertexArray);
+    webGL2RenderingContext.useProgram(previousProgram);
+    webGL2RenderingContext.viewport(previousViewport[0], previousViewport[1], previousViewport[2], previousViewport[3]);
+    webGL2RenderingContext.colorMask(previousColorMask[0], previousColorMask[1], previousColorMask[2], previousColorMask[3]);
+    capabilityList.forEach((capability, capabilityIndex) => {
+      if (enabledList[capabilityIndex]) {
+        webGL2RenderingContext.enable(capability);
+      }
+    });
+    webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.DRAW_FRAMEBUFFER, previousDrawFramebuffer);
+    webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.READ_FRAMEBUFFER, previousReadFramebuffer);
+    webGL2RenderingContext.deleteFramebuffer(framebuffer);
+    webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, texture);
+    webGL2RenderingContext.deleteTexture(sourceTexture);
+    return true;
+  }
+  getPremultiplyProgram() {
+    if (this.#premultiplyProgram !== void 0) {
+      return this.#premultiplyProgram;
+    }
+    const webGL2RenderingContext = this.getWebGL2RenderingContext();
+    const compileShader = __name((shaderType, shaderSource) => {
+      const shader = webGL2RenderingContext.createShader(shaderType);
+      webGL2RenderingContext.shaderSource(shader, shaderSource);
+      webGL2RenderingContext.compileShader(shader);
+      return shader;
+    }, "compileShader");
+    const vertexShader = compileShader(webGL2RenderingContext.VERTEX_SHADER, PREMULTIPLY_VERTEX_SHADER_SOURCE);
+    const fragmentShader = compileShader(webGL2RenderingContext.FRAGMENT_SHADER, PREMULTIPLY_FRAGMENT_SHADER_SOURCE);
+    const program = webGL2RenderingContext.createProgram();
+    webGL2RenderingContext.attachShader(program, vertexShader);
+    webGL2RenderingContext.attachShader(program, fragmentShader);
+    webGL2RenderingContext.linkProgram(program);
+    webGL2RenderingContext.deleteShader(vertexShader);
+    webGL2RenderingContext.deleteShader(fragmentShader);
+    const isLinked = webGL2RenderingContext.getProgramParameter(program, webGL2RenderingContext.LINK_STATUS) === true;
+    if (!isLinked) {
+      webGL2RenderingContext.deleteProgram(program);
+      this.#premultiplyProgram = null;
+      return null;
+    }
+    this.#premultiplyProgram = program;
+    this.#emptyVertexArray = webGL2RenderingContext.createVertexArray();
+    return program;
   }
   bindTexture(texture) {
     const textureBinder = this.#textureBinder;
@@ -18633,6 +18836,10 @@ var ImageAsset = class extends Asset {
     const isLoaded = this.isLoaded();
     return isLoaded && !this.#isImageLoading;
   }
+  isImageDecodedOffMainThread() {
+    const isImageReady = this.isImageReady();
+    return isImageReady && DecodedImageStore.isDecodedOffMainThread(this.image);
+  }
   waitForImageReady() {
     return new System43.Promise((resolve, reject) => {
       this.addImageReadyWaiter((image, error) => {
@@ -26581,6 +26788,7 @@ var System67 = globalThis;
 var BAKE_PADDING2 = 2;
 var imageIdentifiers = new System67.WeakMap();
 var nextImageIdentifier = 1;
+var isUnsupportedImageWarned2 = false;
 var ShadowImage = class extends Component {
   static {
     __name(this, "ShadowImage");
@@ -26738,6 +26946,13 @@ var ShadowImage = class extends Component {
     return scaledCanvas;
   }
   setImage(image, imageRect = null) {
+    if (image !== null && image !== void 0 && !isDrawableImageSource(image)) {
+      if (!isUnsupportedImageWarned2) {
+        isUnsupportedImageWarned2 = true;
+        console.warn("ShadowImage.setImage: \uADF8\uB9B4 \uC218 \uC5C6\uB294 \uADF8\uB9BC\uC774\uB77C \uBB34\uC2DC\uD55C\uB2E4. (HTMLImageElement, HTMLCanvasElement, OffscreenCanvas, ImageBitmap \uB9CC \uBC1B\uB294\uB2E4)");
+      }
+      return;
+    }
     this.#image = image;
     this.#imageRect = imageRect === null ? null : imageRect.clone();
     this.#imageVersion += 1;
@@ -38083,6 +38298,8 @@ var EMISSIVE_TEXTURE_UNIT = 5;
 var DECAL_TEXTURE_UNIT = 6;
 var ANGEL_RING_TEXTURE_UNIT = 7;
 var FIRST_MATERIAL_TEXTURE_UNIT = 8;
+var ASYNC_TEXTURE_UPLOAD_BYTES_PER_FRAME = 4 * 1024 * 1024;
+var ASYNC_TEXTURE_BITMAP_OPTIONS = { premultiplyAlpha: "none", colorSpaceConversion: "none", imageOrientation: "from-image" };
 var AMBIENT_OCCLUSION_TEXTURE_UNIT = 16;
 var NORMAL_TEXTURE_UNIT = 17;
 var MASK_TEXTURE_UNIT = 18;
@@ -38192,6 +38409,18 @@ void applyMorphTargets(inout vec3 position, inout vec3 normal) {
 	}
 }
 `;
+function waitForNextAnimationFrame() {
+  return new System94.Promise((resolve) => {
+    if (typeof System94.requestAnimationFrame === "function") {
+      System94.requestAnimationFrame(() => {
+        resolve();
+      });
+    } else {
+      System94.setTimeout(resolve, 0);
+    }
+  });
+}
+__name(waitForNextAnimationFrame, "waitForNextAnimationFrame");
 function readVertexStructChunk(isMorphed) {
   return `struct ToonVertex {
 	vec3 localPosition;
@@ -40922,6 +41151,84 @@ var ToonRenderer = class {
     webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_PREMULTIPLY_ALPHA_WEBGL, isPremultiplied);
     webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_FLIP_Y_WEBGL, isFlipped);
     return texture;
+  }
+  async createTextureAsync(source, options = {}) {
+    let blob = null;
+    if (typeof source === "string") {
+      const response = await System94.fetch(source);
+      if (!isResponseSuccess(response, source)) {
+        throw new System94.Error(`ToonRenderer: \uD14D\uC2A4\uCC98 \uADF8\uB9BC\uC744 \uBC1B\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4 (${source}, ${response.status})`);
+      }
+      blob = await response.blob();
+    } else if (source instanceof System94.Blob) {
+      blob = source;
+    } else {
+      blob = new System94.Blob([source]);
+    }
+    const imageBitmap = await System94.createImageBitmap(blob, ASYNC_TEXTURE_BITMAP_OPTIONS);
+    try {
+      const width = imageBitmap.width;
+      const height = imageBitmap.height;
+      const uploadBytesPerFrame = typeof options.uploadBytesPerFrame === "number" ? options.uploadBytesPerFrame : ASYNC_TEXTURE_UPLOAD_BYTES_PER_FRAME;
+      const isSplit = uploadBytesPerFrame > 0 && System94.Number.isFinite(uploadBytesPerFrame) && width * height * 4 > uploadBytesPerFrame;
+      if (!isSplit) {
+        return this.createTexture(imageBitmap, options);
+      }
+      const bandRowCount = System94.Math.max(1, System94.Math.floor(uploadBytesPerFrame / (width * 4)));
+      const webGL2RenderingContext = this.getWebGL2RenderingContext();
+      let internalFormat = webGL2RenderingContext.RGBA;
+      if (this.#colorSpace === ColorSpace.linear) {
+        internalFormat = options.isColorData !== false ? webGL2RenderingContext.SRGB8_ALPHA8 : webGL2RenderingContext.RGBA8;
+      }
+      const texture = webGL2RenderingContext.createTexture();
+      for (let rowStart = 0; rowStart < height; rowStart += bandRowCount) {
+        if (rowStart > 0) {
+          await waitForNextAnimationFrame();
+        }
+        const rowCount = System94.Math.min(bandRowCount, height - rowStart);
+        const isPremultiplied = webGL2RenderingContext.getParameter(webGL2RenderingContext.UNPACK_PREMULTIPLY_ALPHA_WEBGL);
+        const isFlipped = webGL2RenderingContext.getParameter(webGL2RenderingContext.UNPACK_FLIP_Y_WEBGL);
+        const skipRowCount = webGL2RenderingContext.getParameter(webGL2RenderingContext.UNPACK_SKIP_ROWS);
+        webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+        webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_FLIP_Y_WEBGL, false);
+        webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0 + BASE_COLOR_TEXTURE_UNIT);
+        webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, texture);
+        if (rowStart === 0) {
+          webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, internalFormat, width, height, 0, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, null);
+        }
+        webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_SKIP_ROWS, rowStart);
+        webGL2RenderingContext.texSubImage2D(webGL2RenderingContext.TEXTURE_2D, 0, 0, rowStart, width, rowCount, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, imageBitmap);
+        webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_SKIP_ROWS, skipRowCount);
+        const isLastBand = rowStart + rowCount >= height;
+        if (isLastBand) {
+          this.applyTextureParameters(options);
+        }
+        webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, null);
+        webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
+        webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_PREMULTIPLY_ALPHA_WEBGL, isPremultiplied);
+        webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_FLIP_Y_WEBGL, isFlipped);
+      }
+      return texture;
+    } finally {
+      imageBitmap.close();
+    }
+  }
+  applyTextureParameters(options) {
+    const webGL2RenderingContext = this.getWebGL2RenderingContext();
+    const isMipmapped = options.isMipmapped !== false;
+    const isRepeated = options.isRepeated !== false;
+    const isFiltered = options.isFiltered !== false;
+    const wrap = isRepeated ? webGL2RenderingContext.REPEAT : webGL2RenderingContext.CLAMP_TO_EDGE;
+    const magnifyFilter = isFiltered ? webGL2RenderingContext.LINEAR : webGL2RenderingContext.NEAREST;
+    let minifyFilter = magnifyFilter;
+    if (isMipmapped) {
+      webGL2RenderingContext.generateMipmap(webGL2RenderingContext.TEXTURE_2D);
+      minifyFilter = isFiltered ? webGL2RenderingContext.LINEAR_MIPMAP_LINEAR : webGL2RenderingContext.NEAREST_MIPMAP_NEAREST;
+    }
+    webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MIN_FILTER, minifyFilter);
+    webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MAG_FILTER, magnifyFilter);
+    webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_WRAP_S, wrap);
+    webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_WRAP_T, wrap);
   }
   deleteTexture(texture) {
     if (texture === null) {
@@ -46098,6 +46405,7 @@ var BunchAsset = class extends BlobAsset {
     await super.load(assetPath);
   }
 };
+var isUnsupportedImageWarned3 = false;
 var ImageScroller = class extends Object2 {
   static {
     __name(this, "ImageScroller");
@@ -46149,8 +46457,11 @@ var ImageScroller = class extends Object2 {
       this.#image = null;
     } else if (image instanceof ImageAsset) {
       this.#image = image.getImage();
-    } else {
+    } else if (isDrawableImageSource(image)) {
       this.#image = image;
+    } else if (!isUnsupportedImageWarned3) {
+      isUnsupportedImageWarned3 = true;
+      console.warn("ImageScroller.setImage: \uADF8\uB9B4 \uC218 \uC5C6\uB294 \uADF8\uB9BC\uC774\uB77C \uBB34\uC2DC\uD55C\uB2E4. (ImageAsset, HTMLImageElement, HTMLCanvasElement, OffscreenCanvas, ImageBitmap \uB9CC \uBC1B\uB294\uB2E4)");
     }
   }
   getImage() {
