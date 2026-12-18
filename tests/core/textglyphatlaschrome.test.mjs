@@ -3,15 +3,18 @@
 // - 원본은 글리프를 (글자 덩어리, 1/8 자리 칸) 열쇠로 아틀라스에 한 번만 굽고 문자열은 글리프 사각형으로 그린다.
 //   헤드리스 크롬(창을 띄우지 않는다)에서 엔진이 그린 글자와, 예전 길(fillText 로 문자열을 통째로 구운 텍스처 한 장을 같은 그리기 길로)로 그린 것을 화소로 견준다.
 //   (한글, 영어, 숫자, 섞인 글, 이모지, 합자, 아랍어, 태국어, 여러 크기와 굵기)
-//   정수 자리(화소 맞추기)는 다른 화소가 없어야 한다.
+//   정수 자리(화소 맞추기)는 다른 화소가 없어야 한다. (소프트웨어 렌더러는 255 단계의 한 단계 반올림 차이까지 같은 것으로 본다)
 //   소수 자리(맞추기 끔, 가로 세로 소수 자리)는 덩어리마다 선형 거르기가 따로 걸려 잉크가 닿는 이웃의 겹친 가장자리만 조금 다르다.
 //   그 차이가 정해 둔 상한(화면 전체 다른 화소 수, 가장 큰 차이)을 넘지 않는지 본다. (칸 위아래 가장자리 되풀이로 다른 줄을 뽑지 않는다)
 // - 이미 구운 덩어리로만 된 새 문자열, 숫자만 바뀌는 새 문자열은 굽지 않고(올린 수가 늘지 않고), 글자 많은 화면이 드로 콜 하나로 묶이는지 본다.
+//   숫자 단계는 고정폭 글꼴로 그린다. 비례 글꼴은 숫자 짝 커닝(윈도우 sans-serif 인 Arial 의 "11" 같은)이 뒤 숫자의 1/8 자리를 옮겨,
+//   드물게 나오는 짝 뒤에서 처음 보는 (숫자, 자리) 글리프를 굽는다. (크롬이 그리는 자리와 같은 바른 동작이라 언제 굽는지가 글꼴마다 다르다)
 // - 글자 안티앨리어싱을 도중에 끄면 이미 만든 글도 새 꼴(NEAREST 장)로 다시 굽고, 다시 켜면 처음 글을 그대로 쓰는지, 다른 Graphic 에는 걸리지 않는지 본다.
 // - 크롬 경로는 CHROME_PATH 로 바꿀 수 있다. puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
 //==============================================================================
 const System = globalThis;
 const IS_SOFTWARE_RENDERER = System.process.platform !== "darwin"; // 맥은 GPU, 리눅스와 윈도우의 CI 는 GPU 가 없어 SwiftShader(소프트웨어)로 그린다. 거르기 끝 자리 반올림이 달라 상한이 다르다.
+const INTEGER_MAXIMUM_LIMIT = IS_SOFTWARE_RENDERER ? 1 : 0; // 정수 자리에서 가장 큰 화소 차이 상한. (맥 0, 리눅스 CI 의 SwiftShader 는 한글 굵은 줄에서 한 단계 차이 화소 6 개가 나왔다. 자리나 글리프가 틀리면 차이가 훨씬 크다)
 const FRACTION_COUNT_LIMIT = IS_SOFTWARE_RENDERER ? 600 : 167; // 소수 자리에서 예전 길과 다른 화소 수 상한. (헤드리스 크롬 맥에서 잰 값, 줄 높이를 넘는 잉크를 자르지 않게 한 뒤도 167, 가장자리 되풀이 전 dev 0bcfd84 는 185)
 const FRACTION_MAXIMUM_LIMIT = IS_SOFTWARE_RENDERER ? 24 : 17; // 소수 자리에서 가장 큰 화소 차이 상한. (255 단계, dev 0bcfd84 도 17)
 import fs from "node:fs";
@@ -158,8 +161,8 @@ try {
 					}
 				}
 				else {
-					// 숫자만 바뀌는 새 문자열. (숫자는 덩어리마다 구워 두어 새로 굽지 않는다)
-					graphic.setFontString("14px sans-serif");
+					// 숫자만 바뀌는 새 문자열. (숫자는 덩어리마다 구워 두어 새로 굽지 않는다, 고정폭 글꼴이라 숫자의 1/8 자리는 앞 숫자에 따르지 않는다)
+					graphic.setFontString("14px monospace");
 					for (let lineIndex = 0; lineIndex < 50; ++lineIndex) {
 						graphic.drawFillText(`${(lineIndex * 7919 + frame * 104729) % 100000}`, 8 + (lineIndex % 5) * 120, 20 + System.Math.floor(lineIndex / 5) * 20);
 					}
@@ -264,7 +267,7 @@ try {
 	checkEqual(pageErrorList.length, 0, "페이지 오류 " + pageErrorList.join(" / "));
 	check(result.statistics.litPixelCount >= 2000, `글이 그려진 장면을 찍었다 (검정이 아닌 화소 ${result.statistics.litPixelCount})`);
 	result.lineDifferenceList.forEach((lineDifference, lineIndex) => {
-		checkEqual(lineDifference.count, 0, `줄 ${lineIndex} 정수 자리에서 예전 길과 다른 화소 수 (최대 ${lineDifference.maximum})`);
+		check(lineDifference.maximum <= INTEGER_MAXIMUM_LIMIT, `줄 ${lineIndex} 정수 자리에서 예전 길과 다른 화소 ${lineDifference.count} 개, 가장 큰 차이 ${lineDifference.maximum} (상한 ${INTEGER_MAXIMUM_LIMIT})`);
 	});
 	// 소수 자리는 덩어리마다 거르기가 따로 걸리는 몫만 다르다. (상한을 넘으면 다른 줄을 뽑거나 자리가 어긋난 것)
 	const fractionDifferenceCount = result.fractionLineDifferenceList.reduce((sum, lineDifference) => sum + lineDifference.count, 0);
