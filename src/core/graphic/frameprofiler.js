@@ -25,6 +25,24 @@ const System = globalThis;
 import { Object } from "../../base/object.js";
 
 
+/**
+ * @example <caption>프레임 프로파일러를 켜고 CPU 가운데값 읽기</caption>
+ * import { Engine, EngineConfiguration, Scene, FRAME_PROFILE_FRAME_COUNT } from "./build/vanilla.js";
+ *
+ * const engineConfiguration = new EngineConfiguration();
+ * engineConfiguration.useFrameProfiler = true;
+ * const engine = new Engine(engineConfiguration);
+ * engine.run(new Scene());
+ * await engine.waitForNextEngineFrame();
+ * await engine.waitForNextEngineFrame();
+ * const frameProfile = engine.readFrameProfile();
+ * if (frameProfile.cpuTime.sampleCount > FRAME_PROFILE_FRAME_COUNT) {
+ * 	throw new Error("the window holds at most FRAME_PROFILE_FRAME_COUNT frames");
+ * }
+ * console.log(frameProfile.cpuTime.median);
+ */
+
+
 //==============================================================================
 // 전역 상수 목록.
 //==============================================================================

@@ -259,6 +259,7 @@ export { SpriteAtlas } from "./src/resource/spriteatlas.js";
 export { PageEvent, WindowMode } from "./src/core/engine.js";
 export { GraphicContextEvent, GraphicErrorKind } from "./src/core/engine.js";
 export { GpuMemoryTracker, GpuMemoryKind } from "./src/core/graphic/gpumemorytracker.js";
+export { FRAME_PROFILE_FRAME_COUNT, FRAME_PROFILE_ROOT_SCOPE_NAME } from "./src/core/graphic/frameprofiler.js";
 // 효과 갈래. (아지랑이 컴포넌트)
 export { HeatHazeEffect } from "./src/effect/heathazeeffect.js";
 export { TweenProperty, applyTweenProperty } from "./src/core/tween.js";
