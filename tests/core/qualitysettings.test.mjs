@@ -71,7 +71,7 @@ const levelList = [QualityLevel.low, QualityLevel.medium, QualityLevel.high, Qua
 	const engineConfiguration = new EngineConfiguration();
 	checkEqual(engineConfiguration.qualityLevel, QualityLevel.medium, "EngineConfiguration.qualityLevel 처음 보통");
 	checkEqual(engineConfiguration.qualityValues, null, "EngineConfiguration.qualityValues 처음 null");
-	checkEqual(engineConfiguration.screenMsaaPath, ScreenMsaaPath.engine, "EngineConfiguration.screenMsaaPath 처음 engine");
+	checkEqual(engineConfiguration.screenMsaaPath, ScreenMsaaPath.canvas, "EngineConfiguration.screenMsaaPath 처음 canvas");
 }
 
 // 단계마다 표 값, 처음 단계 보통.

@@ -196,11 +196,13 @@ export class EngineConfiguration extends Object {
 	// antialias 가 false 면 screenMsaaSampleCount 0 을 덮어쓴 것과 같고, 여기에 screenMsaaSampleCount 를 주면 그 값이 이긴다.
 	// 예: engineConfiguration.qualityValues = { renderScale: 0.75 };
 	/** @type { object | null } */ qualityValues;
-	// 화면 MSAA 길. (ScreenMsaaPath.engine 이 기본, 생성 때 정한다)
+	// 화면 MSAA 길. (ScreenMsaaPath.canvas 가 기본, 생성 때 정한다)
+	// 기본이 canvas 인 까닭: 안드로이드 크롬은 antialias 캔버스를 타일 안에서 싸게 풀지만 엔진 화면 판은 그 길을 못 써 더 비쌀 수 있어(짐작, 안 잼), 실기기로 재기 전에는 캔버스 속성과 동작을 지금과 같게 둔다.
+	// canvas 는 처음 screenMsaaSampleCount 로 캔버스 antialias 를 정하고, 실행 중 바꾸면 다음 실행부터 걸린다. (Graphic.isScreenMsaaRestartPending)
 	// engine 은 캔버스를 antialias 없이 짓고 엔진이 화면 판(멀티샘플 렌더버퍼)에 그려 프레임 끝에 캔버스로 푼다. 실행 중 바꾼 screenMsaaSampleCount 가 다음 프레임부터 걸린다.
 	// 크롬의 antialias 캔버스와 같은 꼴이라 같은 표본 수면 화면이 화소까지 같다. 캔버스를 묶는 bindFramebuffer(null) 은 그대로 화면 판을 묶는다.
-	// 캔버스 컨텍스트 속성 antialias 는 false 라 화면 MSAA 는 Graphic.getScreenSampleCount 로 읽는다.
-	// canvas 는 처음 screenMsaaSampleCount 로 캔버스 antialias 를 정하고, 실행 중 바꾸면 다음 실행부터 걸린다. (Graphic.isScreenMsaaRestartPending)
+	// 캔버스 컨텍스트 속성 antialias 는 false 라 화면 MSAA 는 Graphic.getScreenSampleCount 로 읽는다. 실행 중 화면 MSAA 를 바꾸는 게임이 고른다.
+	// 예: engineConfiguration.screenMsaaPath = ScreenMsaaPath.engine; (설정 화면에서 MSAA 를 바로 바꾸는 게임)
 	/** @type { string } */ screenMsaaPath;
 
 	//==============================================================================
@@ -230,7 +232,7 @@ export class EngineConfiguration extends Object {
 		this.colorSpace = ColorSpace.gamma;
 		this.qualityLevel = QualityLevel.medium;
 		this.qualityValues = null;
-		this.screenMsaaPath = ScreenMsaaPath.engine;
+		this.screenMsaaPath = ScreenMsaaPath.canvas;
 	}
 }
 
@@ -330,11 +332,11 @@ export class Engine extends Object {
 			System.Object.assign(initialQualityValues, engineConfiguration.qualityValues);
 		}
 
-		// 화면 MSAA 길. (engine 이면 엔진 화면 판이 맡아 실행 중 바꾼 표본 수가 다음 프레임부터 걸리고, canvas 면 처음 표본 수로 캔버스 antialias 를 정한다)
+		// 화면 MSAA 길. (canvas(기본)면 처음 표본 수로 캔버스 antialias 를 정하고, engine 이면 엔진 화면 판이 맡아 실행 중 바꾼 표본 수가 다음 프레임부터 걸린다)
 		let screenMsaaPath = engineConfiguration.screenMsaaPath;
 		if (screenMsaaPath !== ScreenMsaaPath.engine && screenMsaaPath !== ScreenMsaaPath.canvas) {
-			console.warn("Engine: unknown screenMsaaPath \"" + screenMsaaPath + "\", using \"" + ScreenMsaaPath.engine + "\".");
-			screenMsaaPath = ScreenMsaaPath.engine;
+			console.warn("Engine: unknown screenMsaaPath \"" + screenMsaaPath + "\", using \"" + ScreenMsaaPath.canvas + "\".");
+			screenMsaaPath = ScreenMsaaPath.canvas;
 		}
 		let isCanvasAntialias = false;
 		if (screenMsaaPath === ScreenMsaaPath.canvas) {
@@ -1975,6 +1977,7 @@ export class Engine extends Object {
 	//==============================================================================
 	// 품질 설정 반환. (EngineConfiguration 의 qualityLevel, qualityValues 로 지은 것, 엔진마다 하나)
 	// - 단계(QualityLevel)와 항목(QualityItem) 값을 쥔다. 바꾸면 다시 켜지 않고 다음 프레임부터 걸린다.
+	//   화면 MSAA(screenMsaaSampleCount)만 기본 canvas 길에서 다음 실행부터 걸린다. (EngineConfiguration.screenMsaaPath 가 engine 이면 다음 프레임부터)
 	// - 바뀜 알림(addChangeListener)은 엔진이 프레임 첫머리에 한 번 모아 부른다.
 	//==============================================================================
 	/**

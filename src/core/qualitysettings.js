@@ -81,7 +81,7 @@ export const FrontHairShadowPath = System.Object.freeze({
 //==============================================================================
 export const ScreenMsaaPath = System.Object.freeze({
 	engine: "engine", // 엔진이 화면 판을 지어 MSAA 를 맡는다. (실행 중 바꾼 표본 수가 다음 프레임부터 걸린다)
-	canvas: "canvas", // 캔버스 antialias 로 맡는다. (만들 때의 값으로 정해지고, 실행 중 바꾸면 다음 실행부터 걸린다)
+	canvas: "canvas", // 캔버스 antialias 로 맡는다. (기본, 만들 때의 값으로 정해지고, 실행 중 바꾸면 다음 실행부터 걸린다)
 });
 
 

@@ -7265,7 +7265,7 @@ export class Graphic extends Object {
 	/**
 	 * @returns { number } 표본 수. (멀티샘플이 아니면 0)
 	 * @example <caption>화면 MSAA 표본 수를 보이고 실행 중 바꾸기</caption>
-	 * import { Engine, EngineConfiguration, Scene, QualityItem } from "./build/vanilla.js";
+	 * import { Engine, EngineConfiguration, Scene, QualityItem, ScreenMsaaPath } from "./build/vanilla.js";
 	 *
 	 * class MainScene extends Scene {
 	 * 	draw(graphic) {
@@ -7275,7 +7275,9 @@ export class Graphic extends Object {
 	 * 	}
 	 * }
 	 *
-	 * const engine = new Engine(new EngineConfiguration());
+	 * const engineConfiguration = new EngineConfiguration();
+	 * engineConfiguration.screenMsaaPath = ScreenMsaaPath.engine;
+	 * const engine = new Engine(engineConfiguration);
 	 * engine.getQualitySettings().setValue(QualityItem.screenMsaaSampleCount, 2);
 	 * engine.run(new MainScene());
 	 */

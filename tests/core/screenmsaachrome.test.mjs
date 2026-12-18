@@ -1,6 +1,7 @@
 //==============================================================================
 // 엔진 화면 판(실행 중 화면 MSAA)의 크롬 시험. (NODE_PATH=$(npm root -g) node tests/core/screenmsaachrome.test.mjs)
-// - 헤드리스 크롬(창을 띄우지 않는다)에서 엔진을 screenMsaaPath engine(기본)과 canvas 로 돌려 같은 장면을 찍고 견준다.
+// - 헤드리스 크롬(창을 띄우지 않는다)에서 엔진을 screenMsaaPath engine 과 canvas(기본) 로 돌려 같은 장면을 찍고 견준다.
+//   0. 길을 고르지 않은 엔진은 canvas 길이고 캔버스 컨텍스트 속성 antialias 가 참이라 지금까지와 같다. (canvas 길로 지은 것과 PNG 바이트까지 같다)
 //   1. 보통 단계(화면 MSAA 4)의 engine 길과 canvas 길(캔버스 antialias)이 PNG 바이트까지 같다.
 //   2. antialias false 인 엔진은 두 길 모두 MSAA 없이 같은 그림이다.
 //   3. engine 길에서 실행 중 화면 MSAA 를 4 → 0 → 2 → 4 로 바꾸면 다음 프레임부터 걸린다. (getScreenSampleCount, 그림이 바뀌고 4 로 돌아오면 처음과 같다)
@@ -77,14 +78,16 @@ async function runCase(caseOptions) {
 		const { Engine, EngineConfiguration, Scene, Rect, Vector2, QualityItem } = await import("/import.js");
 		const engineConfiguration = new EngineConfiguration();
 		engineConfiguration.referenceResolutionSize = Vector2.create(320, 180);
-		engineConfiguration.screenMsaaPath = caseOptions.screenMsaaPath;
+		if (caseOptions.screenMsaaPath !== undefined) {
+			engineConfiguration.screenMsaaPath = caseOptions.screenMsaaPath;
+		}
 		if (caseOptions.antialias === false) {
 			engineConfiguration.antialias = false;
 		}
 		const engine = new Engine(engineConfiguration);
 		const graphic = engine.getGraphic();
 		const webGL2RenderingContext = graphic.getWebGL2RenderingContext();
-		const output = { sampleCountList: [], captureList: [], drawBinding: undefined, middlePixel: null, contextAntialias: webGL2RenderingContext.getContextAttributes().antialias, glErrorList: [] };
+		const output = { sampleCountList: [], captureList: [], drawBinding: undefined, middlePixel: null, contextAntialias: webGL2RenderingContext.getContextAttributes().antialias, screenMsaaPath: graphic.getScreenMsaaPath(), glErrorList: [] };
 		let isProbeRequested = false;
 		// 가장자리가 계단지는 바깥 삼각형. (엔진 2D 도형은 셰이더로 가장자리를 부드럽게 그려 MSAA 로 바뀌지 않는다)
 		let triangleProgram = null;
@@ -199,10 +202,17 @@ try {
 	const engineOffResult = await runCase({ screenMsaaPath: "engine", antialias: false, sampleCountStepList: [null], isProbeEnabled: false });
 	const canvasOffResult = await runCase({ screenMsaaPath: "canvas", antialias: false, sampleCountStepList: [null], isProbeEnabled: false });
 	const probeResult = await runCase({ screenMsaaPath: "engine", sampleCountStepList: [null], isProbeEnabled: true });
-	for (const result of [engineResult, canvasResult, engineOffResult, canvasOffResult, probeResult]) {
+	const defaultResult = await runCase({ sampleCountStepList: [null, 0], isProbeEnabled: false });
+	for (const result of [engineResult, canvasResult, engineOffResult, canvasOffResult, probeResult, defaultResult]) {
 		check(result.errorList.length === 0, "페이지 오류 없음 " + result.errorList.join(" | "));
 		check(result.glErrorList.every((error) => error === 0), "GL 오류 없음 " + result.glErrorList.join(","));
 	}
+
+	// 0. 길을 고르지 않으면 canvas 길이고 지금까지와 같다.
+	check(defaultResult.screenMsaaPath === "canvas", "길을 고르지 않으면 canvas 길 (" + defaultResult.screenMsaaPath + ")");
+	check(defaultResult.contextAntialias === true, "길을 고르지 않은 엔진의 캔버스 antialias 는 지금까지처럼 참");
+	check(defaultResult.captureList[0] === canvasResult.captureList[0], "길을 고르지 않은 엔진은 canvas 길로 지은 것과 PNG 바이트까지 같다");
+	check(defaultResult.sampleCountList[1] === 4 && defaultResult.isRestartPending === true, "길을 고르지 않은 엔진에서 화면 MSAA 를 끄면 다음 실행부터 걸린다");
 
 	// 1. 보통 단계의 두 길이 같다.
 	check(engineResult.contextAntialias === false, "engine 길은 캔버스를 antialias 없이 짓는다");
