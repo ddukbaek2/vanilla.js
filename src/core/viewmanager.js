@@ -69,6 +69,7 @@ export class ViewManager extends Object {
 	// 멤버 변수 목록.
 	//==============================================================================
 	/** @private @type { HTMLCanvasElement } */ #canvas; // 캔버스.
+	/** @private @type { EngineConfiguration } */ #engineConfiguration; // 엔진 설정. (autoResizeOnWindowResize 를 읽는다)
 	/** @private @type { number } */ #devicePixelRatio; // 장치의 화면 배율.
 	/** @private @type { number } */ #targetResolutionScale; // 기준 해상도와 화면 해상도 사이의 크기 배율.
 	/** @private @type { number } */ #maxRenderPixelRatio; // 렌더에 쓸 devicePixelRatio 상한. (0 이면 제한 없음)
@@ -114,6 +115,7 @@ export class ViewManager extends Object {
 
 		// 설정: 기준 해상도.
 		const engineConfiguration = engine.getEngineConfiguration();
+		this.#engineConfiguration = engineConfiguration;
 		this.#referenceResolutionSize = engineConfiguration.referenceResolutionSize;
 
 		// 이시점에서 호출하면 캔버스가 없음.
@@ -143,6 +145,22 @@ export class ViewManager extends Object {
 		// 캔버스 렌더링 사이즈 조정.
 		this.#canvas.width = canvasPixelSize.x; 
 		this.#canvas.height = canvasPixelSize.y;
+
+		// 캔버스 크기 자동 반영을 끈 채 페이지가 캔버스의 CSS 크기를 주지 않았으면, 캔버스가 보이는 크기가 곧 화소 수라 화소 수를 맞출 때마다 화면 배율만큼 따라 커진다.
+		// 화소 수를 맞춘 뒤 보이는 크기가 화소 수와 같아지고 읽은 크기와 달라졌으면 그때만 읽은 크기를 CSS 크기로 넣어 고정한다.
+		// (CSS 크기가 있으면 화소 수를 바꿔도 보이는 크기가 그대로라 아무것도 하지 않는다, 러스트 판 짝: platform/web.rs 의 resize_if_changed)
+		const engineConfiguration = this.#engineConfiguration;
+		if (engineConfiguration !== null && engineConfiguration !== undefined && !engineConfiguration.autoResizeOnWindowResize) {
+			const shownCanvasRect = canvas.getBoundingClientRect();
+			const shownCanvasWidth = Math.round(shownCanvasRect.width);
+			const shownCanvasHeight = Math.round(shownCanvasRect.height);
+			const isShownAsPixelSize = shownCanvasWidth === canvasPixelSize.x && shownCanvasHeight === canvasPixelSize.y;
+			const isShownSizeChanged = shownCanvasWidth !== canvasNativeSize.x || shownCanvasHeight !== canvasNativeSize.y;
+			if (isShownAsPixelSize && isShownSizeChanged) {
+				canvas.style.width = `${canvasNativeSize.x}px`;
+				canvas.style.height = `${canvasNativeSize.y}px`;
+			}
+		}
 
 		// 뷰 영역 설정.
 		const viewScaleMode = this.getViewScaleMode();
