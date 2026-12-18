@@ -542,6 +542,9 @@ const TOON_LIGHT_FEATURE_SHADOW_BITS = TOON_LIGHT_FEATURE_SOFT_SHADOW | TOON_LIG
 const TOON_LIGHT_FEATURE_ALL = 4095;
 const DEFAULT_SHADOW_FILTER_SETTINGS = readShadowFilterSettings(null, 1, ShadowFilter.pcf3x3); // 받을 그림자가 없을 때의 거르기 값. (3x3 PCF)
 const TOON_LIGHT_FEATURE_KEY_SCALE = 65536; // 몸 변형 칸의 수 열쇠 = 그리기 낱말 x 이 값 + 빛 낱말. (빛 낱말은 16 비트 안, 그리기 낱말 31 비트와 곱해도 2^53 안이라 정수로 정확하다)
+// 품질 항목 toonFeatureMask 가 덜지 않는 갈래. (alphaTest 는 버리기 문이라 빼면 구멍이 메워져 화면 뜻이 바뀌고, 해 그림자 거르기 두 비트는 품질 항목 shadowFilter 와 묶은 그림자 샘플러가 정한다)
+const TOON_QUALITY_KEPT_DRAW_FEATURES = TOON_DRAW_FEATURE_ALPHA_TEST;
+const TOON_QUALITY_KEPT_LIGHT_FEATURES = TOON_LIGHT_FEATURE_SHADOW_BITS;
 const TOON_DRAW_FEATURE_BIT_TABLE = System.Object.fromEntries(TOON_DRAW_FEATURE_LIST.map((name, index) => [name, 1 << index])); // 이름 → 그리기 낱말 비트.
 const TOON_LIGHT_FEATURE_BIT_TABLE = System.Object.fromEntries(TOON_LIGHT_FEATURE_LIST.map((name, index) => [name, 1 << index])); // 이름 → 빛 낱말 비트. (prewarmDrawQueue 의 lightFeatureList)
 // 빛 묶음의 점광이 쓰는 갈래 비트. (셰이더에 넘기는 점광이 있으면 점광 고리 비트를 켜고, 그 수 안에서 스포트라이트, 거리 감쇠, 반지름 가운데 쓰는 빛이 하나라도 있으면 그 비트를 켠다)
@@ -618,6 +621,21 @@ function applyShadowFilterFeatureBits(lightFeatureMask, shadowFilter) {
 			return sharedMask;
 		}
 	}
+}
+
+//==============================================================================
+// 품질 항목 toonFeatureMask 를 덜 그리기 낱말과 빛 낱말로 풀기. (값 = 그리기 낱말 비트 x 65536 + 빛 낱말 비트, 몸 변형 열쇠와 같은 꼴)
+// - 모르는 비트와 덜지 않는 갈래(alphaTest, 해 그림자 거르기 두 비트)는 버린다.
+//==============================================================================
+/**
+ * @param { number } toonFeatureMask - 품질 항목 toonFeatureMask 의 값. (0 이면 덜지 않음)
+ * @returns { { drawMask: number, lightMask: number } } 덜 그리기 낱말과 빛 낱말.
+ */
+function readQualityFeatureMasks(toonFeatureMask) {
+	const value = typeof toonFeatureMask === "number" && System.Number.isFinite(toonFeatureMask) && toonFeatureMask > 0 ? System.Math.floor(toonFeatureMask) : 0;
+	const drawMask = (System.Math.floor(value / TOON_LIGHT_FEATURE_KEY_SCALE) & TOON_DRAW_FEATURE_ALL) & ~TOON_QUALITY_KEPT_DRAW_FEATURES;
+	const lightMask = ((value % TOON_LIGHT_FEATURE_KEY_SCALE) & TOON_LIGHT_FEATURE_ALL) & ~TOON_QUALITY_KEPT_LIGHT_FEATURES;
+	return { drawMask: drawMask, lightMask: lightMask };
 }
 
 //==============================================================================
@@ -3097,6 +3115,10 @@ export class ToonRenderer {
 	/** @private @type { boolean } */ #isShadowFilterQualityFollowing; // 거르기가 품질 항목 shadowFilter 를 따르는지. (처음 따름, setShadowFilter 를 부르면 끈다)
 	/** @private @type { boolean } */ #isShadowEnabledQualityFollowing; // 해 그림자 받기가 품질 항목 shadowEnabled 를 따르는지.
 	/** @private @type { boolean } */ #isLocalShadowEnabledQualityFollowing; // 점광 그림자 받기가 품질 항목 localShadowEnabled 를 따르는지.
+	/** @private @type { number } */ #featureQualityMask = 0; // 덜어 낼 기능 비트. (품질 항목 toonFeatureMask 꼴, 그리기 낱말 비트 x 65536 + 빛 낱말 비트, 0 이면 덜지 않음)
+	/** @private @type { number } */ #qualityDrawFeatureMask = 0; // 덜어 낼 그리기 낱말. (readQualityFeatureMasks)
+	/** @private @type { number } */ #qualityLightFeatureMask = 0; // 덜어 낼 빛 낱말. (readQualityFeatureMasks)
+	/** @private @type { boolean } */ #isFeatureMaskQualityFollowing = true; // 덜 기능이 품질 항목 toonFeatureMask 를 따르는지.
 	/** @private @type { number } */ #appliedQualityChangeSerial; // 마지막으로 건 품질 설정의 바뀜 차례 번호. (-1 이면 다음에 건다)
 	/** @private @type { WebGLSampler | null } */ #shadowDepthSampler; // PCSS 가 해 그림자 유닛을 날 깊이로 읽을 때 묶는 샘플러 객체. (처음 쓸 때 짓는다)
 	/** @private @type { object | null } */ #ambientOcclusionInput; // 모서리 어둠. ({ texture, origin [x, y] 이번 프레임 뷰포트의 왼쪽 아래, directLightingStrength 직접 빛에 미치는 몫 }, null 이면 기본 몸 프로그램)
@@ -3213,7 +3235,7 @@ export class ToonRenderer {
 		this.#frameSerial = 1;
 		this.#savedState = null;
 		this.#instanceData = new System.Float32Array(TOON_INSTANCE_FLOAT_COUNT * 64);
-		this.#frameStatistics = { drawCallCount: 0, drawnObjectCount: 0, culledObjectCount: 0, culledPointLightCount: 0 };
+		this.#frameStatistics = { drawCallCount: 0, drawnObjectCount: 0, culledObjectCount: 0, culledPointLightCount: 0, ambientOcclusionSkippedDrawCount: 0 };
 		this.#screenRect = null;
 		this.#isScissorApplied = false;
 		this.#pointPositionValues = new System.Float32Array(TOON_MAXIMUM_POINT_LIGHTS * 4);
@@ -3663,6 +3685,7 @@ export class ToonRenderer {
 		if (programSet.isAmbientOcclusion === true && programSet.baseProgramSet !== undefined && samplerCount + 1 > TOON_MAXIMUM_SOLID_SAMPLERS) {
 			if (isReported) {
 				this.reportSamplerLimit(material, featureMask, lightFeatureMask, true);
+				this.#frameStatistics.ambientOcclusionSkippedDrawCount += 1;
 			}
 			return programSet.baseProgramSet;
 		}
@@ -3951,7 +3974,7 @@ export class ToonRenderer {
 				}
 			}
 			for (const lightFeatureMask of lightFeatureMaskList) {
-				const expanded = { material: request.material, instanceLayout: request.instanceLayout, featureMask: request.featureMask, lightFeatureMask: lightFeatureMask, isBodyDrawn: request.isBodyDrawn, isMorphed: isMorphedProgramRequest(request), isShadowAlphaTested: request.isShadowAlphaTested === true };
+				const expanded = { material: request.material, instanceLayout: request.instanceLayout, featureMask: request.featureMask, lightFeatureMask: lightFeatureMask & ~this.#qualityLightFeatureMask, isBodyDrawn: request.isBodyDrawn, isMorphed: isMorphedProgramRequest(request), isShadowAlphaTested: request.isShadowAlphaTested === true };
 				const key = requestKey(expanded);
 				if (!keySet.has(key)) {
 					keySet.add(key);
@@ -3966,7 +3989,7 @@ export class ToonRenderer {
 			if (request.featureMask < 0) {
 				continue;
 			}
-			const twin = { material: request.material, instanceLayout: request.instanceLayout, featureMask: request.featureMask, lightFeatureMask: readPointLightsTwinMask(request.lightFeatureMask), isBodyDrawn: request.isBodyDrawn, isMorphed: isMorphedProgramRequest(request), isShadowAlphaTested: request.isShadowAlphaTested === true };
+			const twin = { material: request.material, instanceLayout: request.instanceLayout, featureMask: request.featureMask, lightFeatureMask: readPointLightsTwinMask(request.lightFeatureMask) & ~this.#qualityLightFeatureMask, isBodyDrawn: request.isBodyDrawn, isMorphed: isMorphedProgramRequest(request), isShadowAlphaTested: request.isShadowAlphaTested === true };
 			const key = requestKey(twin);
 			if (!keySet.has(key)) {
 				keySet.add(key);
@@ -4118,7 +4141,8 @@ export class ToonRenderer {
 	 */
 	readFeatureMask(state, isMorphed = false) {
 		// 그림자 입력이 없을 때 그림자 갈래를 빼면 맥 크롬에서 툰 예제 하나(toonview)가 8 화소 1 단계 달라져(컴파일러가 식을 다르게 접음) 비트에 넣지 않는다. 그리기 꼴의 receivesShadow false 만 뺀다.
-		return state[DRAW_STATE_FEATURE_BITS] | (isMorphed ? TOON_DRAW_FEATURE_MORPH : 0);
+		// 품질 항목 toonFeatureMask 가 덜어 낸 갈래는 끈다. (그 갈래를 지운 몸 변형으로 그린다)
+		return (state[DRAW_STATE_FEATURE_BITS] & ~this.#qualityDrawFeatureMask) | (isMorphed ? TOON_DRAW_FEATURE_MORPH : 0);
 	}
 
 	//==============================================================================
@@ -5423,7 +5447,7 @@ export class ToonRenderer {
 		this.#isFrameMirrored = frameCamera.isMirrored;
 		this.#viewRotationElements.set(readViewRotation(elements, frameCamera.forward));
 		this.#cameraRoll = readCameraRoll(this.#viewRotationElements, frameCamera.isMirrored);
-		this.#frameStatistics = { drawCallCount: 0, drawnObjectCount: 0, culledObjectCount: 0, culledPointLightCount: 0 };
+		this.#frameStatistics = { drawCallCount: 0, drawnObjectCount: 0, culledObjectCount: 0, culledPointLightCount: 0, ambientOcclusionSkippedDrawCount: 0 };
 		this.#isShadowPass = false;
 		this.#frameSerial += 1;
 		this.#frameNumber += 1;
@@ -8174,12 +8198,91 @@ export class ToonRenderer {
 	}
 
 	//==============================================================================
+	// 덜어 낼 기능 설정. (품질 항목 toonFeatureMask 와 같은 값, 언리얼 r.MaterialQualityLevel 처럼 셰이더 갈래를 덜어 낸 변형으로 그린다)
+	// - 값 = 그리기 낱말 비트 x 65536 + 빛 낱말 비트. (getShader() 의 readMaterialKeywordMask 와 readSceneKeywordMask 로 짓는다, readFeatureQualityMask)
+	// - 덜어 낸 갈래는 그 그리기가 켜도 셰이더에서 빠진다. alphaTest 와 해 그림자 거르기 두 비트(softShadow, shadowCompare)는 덜지 않는다.
+	// - 부르면 품질 항목 toonFeatureMask 를 따르지 않고 이 값을 쓴다. (다시 따르게 하려면 setQualityFollowing)
+	//==============================================================================
+	/**
+	 * @param { number } featureMask - 덜어 낼 기능 비트. (0 이면 덜지 않음)
+	 * @example <caption>매트캡과 림을 덜어 낸 변형으로 그리기</caption>
+	 * import { ToonRenderer } from "./vanilla.js";
+	 * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+	 * renderer.setFeatureQualityMask(ToonRenderer.readFeatureQualityMask(["matcap", "rim"]));
+	 * if (renderer.getFeatureQualityMask() !== 8 * 65536 + 4) {
+	 * 	throw new Error("unexpected feature mask " + renderer.getFeatureQualityMask());
+	 * }
+	 */
+	setFeatureQualityMask(featureMask) {
+		this.#isFeatureMaskQualityFollowing = false;
+		this.applyFeatureQualityMask(featureMask);
+	}
+
+	//==============================================================================
+	// 덜어 낼 기능 걸기. (따름을 건드리지 않는다, setFeatureQualityMask 와 품질 따름이 같이 쓴다)
+	//==============================================================================
+	/**
+	 * @param { number } featureMask - 덜어 낼 기능 비트.
+	 * @private
+	 */
+	applyFeatureQualityMask(featureMask) {
+		const masks = readQualityFeatureMasks(featureMask);
+		const nextFeatureMask = masks.drawMask * TOON_LIGHT_FEATURE_KEY_SCALE + masks.lightMask;
+		if (nextFeatureMask === this.#featureQualityMask) {
+			return;
+		}
+		this.#featureQualityMask = nextFeatureMask;
+		this.#qualityDrawFeatureMask = masks.drawMask;
+		this.#qualityLightFeatureMask = masks.lightMask;
+		this.#frameSerial += 1;
+	}
+
+	//==============================================================================
+	// 덜어 낼 기능 반환. (덜지 않는 갈래와 모르는 비트를 버린 값)
+	//==============================================================================
+	/**
+	 * @returns { number } 덜어 낼 기능 비트. (그리기 낱말 비트 x 65536 + 빛 낱말 비트)
+	 */
+	getFeatureQualityMask() {
+		return this.#featureQualityMask;
+	}
+
+	//==============================================================================
+	// 기능 이름으로 덜어 낼 기능 비트 짓기. (그리기 낱말과 빛 낱말 이름 어느 쪽이든, 품질 항목 toonFeatureMask 의 값)
+	//==============================================================================
+	/**
+	 * @static
+	 * @param { Array<string> } featureNameList - 기능 이름. (그리기 낱말: baseTexture, emissiveTexture, decalTexture, matcap, angelRing, shadow, normalMap, boxProjection, maskTexture, shadeColorTexture, faceShadowTexture, hairHighlight, hairShiftTexture, 빛 낱말: rampTexture, shadeStops, rim, shadeRim, intensityLimit, pointSpot, pointDecay, pointRange, pointLights, specular)
+	 * @returns { number } 덜어 낼 기능 비트. (모르는 이름이면 던진다)
+	 * @example <caption>품질 설정에 툰 노멀 맵과 하이라이트 덜기 걸기</caption>
+	 * import { ToonRenderer } from "./vanilla.js";
+	 * const featureMask = ToonRenderer.readFeatureQualityMask(["normalMap", "specular"]);
+	 * if (featureMask !== 64 * 65536 + 512) {
+	 * 	throw new Error("unexpected feature mask " + featureMask);
+	 * }
+	 */
+	static readFeatureQualityMask(featureNameList) {
+		let drawMask = 0;
+		let lightMask = 0;
+		for (const name of featureNameList) {
+			const drawBit = TOON_SHADER.readMaterialKeywordBit(name);
+			const lightBit = TOON_SHADER.readSceneKeywordBit(name);
+			if (drawBit === 0 && lightBit === 0) {
+				throw new System.Error(`ToonRenderer.readFeatureQualityMask: 알 수 없는 기능 이름 ${name}`);
+			}
+			drawMask |= drawBit;
+			lightMask |= lightBit;
+		}
+		return drawMask * TOON_LIGHT_FEATURE_KEY_SCALE + lightMask;
+	}
+
+	//==============================================================================
 	// 품질 항목을 따를지 설정. (유니티 카메라와 빛의 'Use settings from Render Pipeline Asset' 꼴)
-	// - 툰 렌더러가 따르는 항목은 shadowEnabled, shadowFilter, localShadowEnabled, pointLightLimit(기본 빛 묶음, ToonLightSet.setQualityFollowing) 넷이다. 다른 항목은 무시한다.
+	// - 툰 렌더러가 따르는 항목은 shadowEnabled, shadowFilter, localShadowEnabled, toonFeatureMask, pointLightLimit(기본 빛 묶음, ToonLightSet.setQualityFollowing) 다섯이다. 다른 항목은 무시한다.
 	// - true 면 다음 beginFrame 에서 품질 설정의 지금 값을 다시 건다. false 면 지금 값을 그대로 둔다. 엔진이 없으면 따르지 않고 지금 값을 쓴다.
 	//==============================================================================
 	/**
-	 * @param { string } item - 품질 항목. (QualityItem.shadowEnabled, shadowFilter, localShadowEnabled, pointLightLimit)
+	 * @param { string } item - 품질 항목. (QualityItem.shadowEnabled, shadowFilter, localShadowEnabled, toonFeatureMask, pointLightLimit)
 	 * @param { boolean } isFollowing - 따를지.
 	 * @example <caption>거르기를 품질 단계에 다시 맡기기</caption>
 	 * import { ToonRenderer, ShadowFilter, QualityItem } from "./vanilla.js";
@@ -8201,6 +8304,10 @@ export class ToonRenderer {
 			}
 			case QualityItem.localShadowEnabled: {
 				this.#isLocalShadowEnabledQualityFollowing = isFollowingValue;
+				break;
+			}
+			case QualityItem.toonFeatureMask: {
+				this.#isFeatureMaskQualityFollowing = isFollowingValue;
 				break;
 			}
 			case QualityItem.pointLightLimit: {
@@ -8234,6 +8341,9 @@ export class ToonRenderer {
 			case QualityItem.localShadowEnabled: {
 				return this.#isLocalShadowEnabledQualityFollowing;
 			}
+			case QualityItem.toonFeatureMask: {
+				return this.#isFeatureMaskQualityFollowing;
+			}
 			case QualityItem.pointLightLimit: {
 				return this.#lightSet.isQualityFollowing(item);
 			}
@@ -8251,7 +8361,7 @@ export class ToonRenderer {
 	 */
 	followQualitySettings() {
 		this.#lightSet.followQualitySettings();
-		if (!this.#isShadowEnabledQualityFollowing && !this.#isShadowFilterQualityFollowing && !this.#isLocalShadowEnabledQualityFollowing) {
+		if (!this.#isShadowEnabledQualityFollowing && !this.#isShadowFilterQualityFollowing && !this.#isLocalShadowEnabledQualityFollowing && !this.#isFeatureMaskQualityFollowing) {
 			return;
 		}
 		const qualitySettings = readEngineQualitySettings();
@@ -8271,6 +8381,9 @@ export class ToonRenderer {
 		}
 		if (this.#isLocalShadowEnabledQualityFollowing) {
 			this.applyLocalShadowEnabled(qualitySettings.getValue(QualityItem.localShadowEnabled) === true);
+		}
+		if (this.#isFeatureMaskQualityFollowing) {
+			this.applyFeatureQualityMask(qualitySettings.getValue(QualityItem.toonFeatureMask));
 		}
 	}
 
@@ -8326,10 +8439,11 @@ export class ToonRenderer {
 	 * @private
 	 */
 	readShadowFeatureMask(featureMask, lightFeatureMask, isShadowReceived = this.readActiveShadowInput() !== null) {
+		const qualityLightFeatureMask = lightFeatureMask & ~this.#qualityLightFeatureMask; // 품질 항목 toonFeatureMask 가 덜어 낸 빛 갈래는 끈다.
 		if (featureMask < 0 || (featureMask & TOON_DRAW_FEATURE_SHADOW) === 0 || !isShadowReceived) {
-			return lightFeatureMask | TOON_LIGHT_FEATURE_SHADOW_BITS;
+			return qualityLightFeatureMask | TOON_LIGHT_FEATURE_SHADOW_BITS;
 		}
-		return applyShadowFilterFeatureBits(lightFeatureMask, this.#shadowFilter);
+		return applyShadowFilterFeatureBits(qualityLightFeatureMask, this.#shadowFilter);
 	}
 
 	//==============================================================================
@@ -8406,7 +8520,7 @@ export class ToonRenderer {
 	// 이번 프레임의 그린 수와 거른 수와 드로우콜.
 	//==============================================================================
 	/**
-	 * @returns { object } 이번 프레임의 셈. ({ drawCallCount, drawnObjectCount, culledObjectCount, culledPointLightCount (몸 그리기마다 물체별 빛 목록이 걸러 건너뛴 점광 수의 합) })
+	 * @returns { object } 이번 프레임의 셈. ({ drawCallCount, drawnObjectCount, culledObjectCount, culledPointLightCount (몸 그리기마다 물체별 빛 목록이 걸러 건너뛴 점광 수의 합), ambientOcclusionSkippedDrawCount (머티리얼 샘플러가 많아 모서리 어둠 없이 그린 몸 그리기 수) })
 	 * @example <caption>반지름이 닿지 않는 점광을 그리기마다 건너뛴 수 보기</caption>
 	 * import { ToonRenderer, MeshBuilder, createSphereGeometry, Matrix4, Vector3 } from "./vanilla.js";
 	 * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));

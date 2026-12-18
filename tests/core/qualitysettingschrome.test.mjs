@@ -225,10 +225,19 @@ try {
 			toonRenderer.beginFrame(Matrix4.createIdentity());
 			toonRenderer.endFrame();
 			const toonFollowed = readTextureState(toonTexture);
+			// 툰 기능 덜기: 품질 항목 toonFeatureMask 를 다음 beginFrame 에 따른다. (덜지 않는 softShadow 는 버린다, 직접 걸면 따름을 끈다)
+			const featureMaskBefore = toonRenderer.getFeatureQualityMask();
+			qualitySettings.setValue(QualityItem.toonFeatureMask, ToonRenderer.readFeatureQualityMask(["matcap", "softShadow"]));
+			toonRenderer.beginFrame(Matrix4.createIdentity());
+			toonRenderer.endFrame();
+			const featureMaskFollowed = toonRenderer.getFeatureQualityMask();
+			toonRenderer.setFeatureQualityMask(0);
+			const featureMask = { before: featureMaskBefore, followed: featureMaskFollowed, after: toonRenderer.getFeatureQualityMask(), isFollowingAfter: toonRenderer.isQualityFollowing(QualityItem.toonFeatureMask) };
+			qualitySettings.setValue(QualityItem.toonFeatureMask, 0);
 			const materialKept = readTextureState(materialTexture);
 			toonRenderer.deleteTexture(toonTexture);
 			gl.deleteTexture(materialTexture);
-			outcome.textureCheck = { hasAnisotropy: anisotropicExtension !== null, materialLow, toonLow, toonBeforeFrame, toonFollowed, materialKept, glError: gl.getError() };
+			outcome.textureCheck = { hasAnisotropy: anisotropicExtension !== null, materialLow, toonLow, toonBeforeFrame, toonFollowed, materialKept, featureMask, glError: gl.getError() };
 			return outcome;
 		}, caseName);
 		await page.close();
@@ -274,6 +283,7 @@ for (const { caseName, result } of resultList) {
 	check(textureCheck.materialLow.baseLevel === 1 && textureCheck.materialLow.anisotropy === lowAnisotropy, caseName + ": 재질 텍스처가 낮음 단계로 올라감 " + JSON.stringify(textureCheck.materialLow));
 	check(textureCheck.toonLow.baseLevel === 1 && textureCheck.toonLow.anisotropy === lowAnisotropy, caseName + ": 툰 텍스처가 낮음 단계로 올라감 " + JSON.stringify(textureCheck.toonLow));
 	check(textureCheck.toonBeforeFrame.baseLevel === 1, caseName + ": 프레임 입구 전에는 그대로 " + JSON.stringify(textureCheck.toonBeforeFrame));
+	check(textureCheck.featureMask.before === 0 && textureCheck.featureMask.followed === 8 * 65536 && textureCheck.featureMask.after === 0 && textureCheck.featureMask.isFollowingAfter === false, caseName + ": 툰 기능 덜기가 품질 항목 toonFeatureMask 를 따름 " + JSON.stringify(textureCheck.featureMask));
 	check(textureCheck.toonFollowed.baseLevel === 0 && textureCheck.toonFollowed.anisotropy === forcedAnisotropy, caseName + ": 툰 텍스처가 바뀐 값을 따름 " + JSON.stringify(textureCheck.toonFollowed));
 	check(textureCheck.materialKept.baseLevel === 1, caseName + ": createTexture 로 돌려준 재질 텍스처는 부른 쪽 것이라 다시 걸지 않음 " + JSON.stringify(textureCheck.materialKept));
 

@@ -193,8 +193,16 @@ try {
 		gl.bindTexture(gl.TEXTURE_2D, null);
 		renderer.setAmbientOcclusionTexture(ambientOcclusionTexture, 0.5);
 		const narrowAmbientOcclusionFrame = drawFrame([{ matrix: rightMatrix, options: narrowOptions }]);
+		const ambientOcclusionSkippedDrawCount = renderer.getFrameStatistics().ambientOcclusionSkippedDrawCount;
+		// 4-1. 품질 덜기(toonFeatureMask)로 매트캡을 덜면 16 이라 모서리 어둠을 그대로 건다. (덜어 낸 갈래는 프로그램 열쇠에서 빠진다)
+		renderer.setFeatureQualityMask(ToonRenderer.readFeatureQualityMask(["matcap"]));
+		drawFrame([{ matrix: rightMatrix, options: narrowOptions }]);
+		const reducedSkippedDrawCount = renderer.getFrameStatistics().ambientOcclusionSkippedDrawCount;
+		const reducedSamplerCount = readToonSolidSamplerCount(narrow.material, true, ["matcap"]);
+		renderer.setFeatureQualityMask(0);
 		renderer.setAmbientOcclusionTexture(null);
 		const narrowPlainFrame = drawFrame([{ matrix: rightMatrix, options: narrowOptions }]);
+		const plainSkippedDrawCount = renderer.getFrameStatistics().ambientOcclusionSkippedDrawCount;
 		const ambientOcclusionErrors = errorList.slice(errorCountAfterNarrow);
 		// 5. prepareMaterial 과 프로그램 반환.
 		const errorCountBeforePrepare = errorList.length;
@@ -215,6 +223,10 @@ try {
 			ambientOcclusionDifference: countDifferentPixels(narrowAmbientOcclusionFrame, narrowPlainFrame),
 			ambientOcclusionDrawn: countDifferentPixels(narrowPlainFrame, drawFrame([])),
 			ambientOcclusionErrors: ambientOcclusionErrors,
+			ambientOcclusionSkippedDrawCount: ambientOcclusionSkippedDrawCount,
+			reducedSkippedDrawCount: reducedSkippedDrawCount,
+			reducedSamplerCount: reducedSamplerCount,
+			plainSkippedDrawCount: plainSkippedDrawCount,
 			prepareWide: prepareWide,
 			prepareNarrow: prepareNarrow,
 			prepareErrors: prepareErrors,
@@ -242,6 +254,8 @@ check(result.errorCountAfterFit === 1, "넘지 않는 그리기는 알리지 않
 check(result.narrowDrawn > 500 && result.errorCountAfterNarrow === 1, "한도에 꼭 맞는 16 개는 그대로 그림");
 check(result.ambientOcclusionDrawn > 500 && result.ambientOcclusionDifference === 0, "모서리 어둠을 더하면 넘는 그리기는 모서리 어둠 없이 그림 (걸지 않은 것과 다른 화소 " + result.ambientOcclusionDifference + ")");
 check(result.ambientOcclusionErrors.length === 1 && result.ambientOcclusionErrors[0].message.includes("모서리 어둠 없이") && result.ambientOcclusionErrors[0].message.includes("ambientOcclusionTexture"), "모서리 어둠을 뺀 것을 한 번 알림");
+check(result.ambientOcclusionSkippedDrawCount === 1 && result.plainSkippedDrawCount === 0, "프레임 통계의 모서리 어둠 건너뛴 그리기 수 (" + result.ambientOcclusionSkippedDrawCount + ", " + result.plainSkippedDrawCount + ")");
+check(result.reducedSamplerCount === 16 && result.reducedSkippedDrawCount === 0, "품질 덜기로 매트캡을 덜면 모서리 어둠을 건너뛰지 않음 (" + result.reducedSamplerCount + ", " + result.reducedSkippedDrawCount + ")");
 check(result.prepareWide === false && result.prepareNarrow === true, "prepareMaterial 은 모든 갈래를 켠 몸이 넘으면 false (" + result.prepareWide + ", " + result.prepareNarrow + ")");
 check(result.prepareErrors.length === 1 && result.prepareErrors[0].name.includes("wideProbe"), "prepareMaterial 이 넘는 것을 알림");
 check(!result.wideSolidProgram && result.wideOutlineProgram, "모든 갈래를 켠 몸이 넘는 머티리얼은 몸 프로그램 없이 바깥선과 그림자 깊이만 지음");
