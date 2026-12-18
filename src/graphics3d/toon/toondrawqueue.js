@@ -7,6 +7,7 @@ import { TOON_SCREEN_OUTLINE_MAXIMUM_LINE_ID } from "./toonscreenoutline.js";
 import { writeInstanceBufferSphere, readMatrixDeterminant, isSameBatchState, DRAW_STATE_JOINT_MATRICES, DRAW_STATE_INDEX_START, DRAW_STATE_INDEX_COUNT, DRAW_STATE_IS_MIRRORED, DRAW_STATE_MATERIAL, DRAW_STATE_IS_TRANSPARENT, DRAW_STATE_HAS_OUTLINE, DRAW_STATE_IS_CULLED, DRAW_STATE_CASTS_SHADOW, DRAW_STATE_LINE_ID, DRAW_STATE_GROUP, DRAW_STATE_IS_DEPTH_PREPASSED, DRAW_STATE_IS_DRAWN_AFTER_POST_PROCESS, DRAW_STATE_BASE_COLOR_TEXTURE, DRAW_STATE_IS_BODY_DRAWN, DRAW_STATE_LIGHT_SET, DRAW_STATE_MORPH_WEIGHTS, DRAW_STATE_ALPHA_CUTOFF, EMPTY_OPTIONS, readActiveMorphWeights, applyEngineFrameTime } from "./toonrenderer.js";
 import { ShadowUpdateMode } from "../shadowmap.js";
 import { Matrix4 } from "../../base/matrix4.js";
+import { FrameProfiler } from "../../core/graphic/frameprofiler.js";
 
 
 /**
@@ -1146,6 +1147,8 @@ export class ToonDrawQueue {
 	 * @param { object } shadowMap - ShadowMap.
 	 */
 	drawShadows(renderer, shadowMap) {
+		const webGL2RenderingContext = renderer.getWebGL2RenderingContext();
+		FrameProfiler.beginGpuScopeOn(webGL2RenderingContext, "shadowMap");
 		const lightKey = this.#lightKey;
 		lightKey.set(shadowMap.getLightViewProjectionMatrix().getElements());
 		lightKey[16] = shadowMap.getResolution();
@@ -1155,6 +1158,7 @@ export class ToonDrawQueue {
 		}
 		finally {
 			renderer.endTrustedOptions();
+			FrameProfiler.endGpuScopeOn(webGL2RenderingContext);
 		}
 	}
 
@@ -1199,12 +1203,15 @@ export class ToonDrawQueue {
 			lightKey[offset + 17] = tile.y;
 			lightKey[offset + 18] = tile.size;
 		}
+		const webGL2RenderingContext = renderer.getWebGL2RenderingContext();
+		FrameProfiler.beginGpuScopeOn(webGL2RenderingContext, "localShadowMap");
 		renderer.beginTrustedOptions();
 		try {
 			this.drawShadowCasters(renderer, shadowAtlas.getShadowCache(), lightKey, null, shadowAtlas);
 		}
 		finally {
 			renderer.endTrustedOptions();
+			FrameProfiler.endGpuScopeOn(webGL2RenderingContext);
 		}
 	}
 
@@ -1404,6 +1411,8 @@ export class ToonDrawQueue {
 	 */
 	draw(renderer, camera) {
 		applyEngineFrameTime(renderer); // 셰이더 시간 애니메이션의 프레임 시각. (엔진이 없으면 렌더러 값 그대로)
+		const webGL2RenderingContext = renderer.getWebGL2RenderingContext();
+		FrameProfiler.beginGpuScopeOn(webGL2RenderingContext, "toonDrawQueue");
 		renderer.beginTrustedOptions();
 		let isAmbientOcclusionApplied = false;
 		try {
@@ -1421,6 +1430,7 @@ export class ToonDrawQueue {
 				renderer.setAmbientOcclusionTexture(null);
 			}
 			renderer.endTrustedOptions();
+			FrameProfiler.endGpuScopeOn(webGL2RenderingContext);
 		}
 	}
 
@@ -1434,6 +1444,8 @@ export class ToonDrawQueue {
 	 */
 	drawWithMatrices(renderer, viewMatrix, projectionMatrix) {
 		applyEngineFrameTime(renderer); // 셰이더 시간 애니메이션의 프레임 시각. (엔진이 없으면 렌더러 값 그대로)
+		const webGL2RenderingContext = renderer.getWebGL2RenderingContext();
+		FrameProfiler.beginGpuScopeOn(webGL2RenderingContext, "toonDrawQueue");
 		renderer.beginTrustedOptions();
 		let isAmbientOcclusionApplied = false;
 		try {
@@ -1452,6 +1464,7 @@ export class ToonDrawQueue {
 				renderer.setAmbientOcclusionTexture(null);
 			}
 			renderer.endTrustedOptions();
+			FrameProfiler.endGpuScopeOn(webGL2RenderingContext);
 		}
 	}
 

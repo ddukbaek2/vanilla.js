@@ -9,6 +9,7 @@ import { FullscreenPass } from "../../core/fullscreenpass.js";
 import { Matrix4 } from "../../base/matrix4.js";
 import { ToonScreenOutline } from "./toonscreenoutline.js";
 import { readColorSpace, readEngineColorSpace, addColorSpaceDefine } from "../../core/graphic/colorspace.js";
+import { FrameProfiler } from "../../core/graphic/frameprofiler.js";
 
 
 /**
@@ -1153,6 +1154,7 @@ export class ToonPostProcess {
 	 */
 	end(outputFramebuffer, viewport) {
 		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		FrameProfiler.beginGpuScopeOn(webGL2RenderingContext, "postProcess");
 		const sceneRenderTarget = this.#sceneRenderTarget;
 		sceneRenderTarget.resolve();
 		const sceneTexture = sceneRenderTarget.getColorTexture(0);
@@ -1277,6 +1279,7 @@ export class ToonPostProcess {
 			fxaaPass.draw();
 			webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, null);
 		}
+		FrameProfiler.endGpuScopeOn(webGL2RenderingContext);
 	}
 
 	//==============================================================================

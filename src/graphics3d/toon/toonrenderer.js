@@ -5,6 +5,7 @@ const System = globalThis;
 import { Matrix4 } from "../../base/matrix4.js";
 import { ShaderProgram, reportShaderBuildFailure } from "../../core/graphic/shaderprogram.js";
 import { WebGLStateCache } from "../../core/graphic/webglstatecache.js";
+import { FrameProfiler } from "../../core/graphic/frameprofiler.js";
 import { JOINT_BLOCK_GLSL, JOINT_BLOCK_MAXIMUM, JointBlockBuffer, MORPH_WEIGHT_VECTOR_COUNT } from "../jointblock.js";
 import { SkinnedModel, MORPH_TARGET_MAXIMUM } from "../skinnedmodel.js";
 import { ColorSpace, readColorSpace, readEngineColorSpace, addColorSpaceDefine } from "../../core/graphic/colorspace.js";
@@ -6710,6 +6711,8 @@ export class ToonRenderer {
 			webGL2RenderingContext.drawElements(webGL2RenderingContext.TRIANGLES, count, webGL2RenderingContext.UNSIGNED_INT, start * 4);
 		}
 		this.#frameStatistics.drawCallCount += 1;
+		// 프레임 프로파일러의 그리기 수. (꺼져 있으면 깃발 하나만 본다)
+		FrameProfiler.countDrawOn(webGL2RenderingContext, count, instanceCount);
 	}
 
 	//==============================================================================
