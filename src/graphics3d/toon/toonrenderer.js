@@ -9,6 +9,7 @@ import { FrameProfiler } from "../../core/graphic/frameprofiler.js";
 import { JOINT_BLOCK_GLSL, JOINT_BLOCK_MAXIMUM, JointBlockBuffer, MORPH_WEIGHT_VECTOR_COUNT } from "../jointblock.js";
 import { SkinnedModel, MORPH_TARGET_MAXIMUM } from "../skinnedmodel.js";
 import { ColorSpace, readColorSpace, readEngineColorSpace, addColorSpaceDefine } from "../../core/graphic/colorspace.js";
+import { isResponseSuccess } from "../../resource/responsecheck.js";
 import { VERTEX_FLOAT_COUNT, SKIN_FLOAT_COUNT } from "./meshbuilder.js";
 import { ToonLightSet, TOON_MAXIMUM_POINT_LIGHTS, TOON_MAXIMUM_BAND_STEPS } from "./toonlightset.js";
 import { ToonMaterial, ToonInstanceLayout, ToonBlendMode, ToonMatcapBlend, ToonShadeColorBlend, ToonBufferUsage, TOON_INSTANCE_MATRIX_NAME, TOON_INSTANCE_TINT_NAME } from "./toonmaterial.js";
@@ -72,6 +73,10 @@ const EMISSIVE_TEXTURE_UNIT = 5;
 const DECAL_TEXTURE_UNIT = 6;
 const ANGEL_RING_TEXTURE_UNIT = 7;
 const FIRST_MATERIAL_TEXTURE_UNIT = 8;
+// createTextureAsync 가 한 프레임에 올리는 바이트. (넘는 그림은 줄 띠로 나눠 프레임마다 올린다, 4 MiB 는 1024 x 1024 RGBA 한 장)
+const ASYNC_TEXTURE_UPLOAD_BYTES_PER_FRAME = 4 * 1024 * 1024;
+// createTextureAsync 가 그림을 풀 때의 옵션. (GLB 그림과 Material 의 바이트 서술과 같은 3D 텍스처 관례: 곧은 알파, 박힌 색 프로필은 바꾸지 않음, EXIF 방향은 따름)
+const ASYNC_TEXTURE_BITMAP_OPTIONS = { premultiplyAlpha: "none", colorSpaceConversion: "none", imageOrientation: "from-image" };
 // 모서리 어둠(화면 공간 AO) 텍스처 유닛. (조각 셰이더 유닛 16 개를 머티리얼까지 다 쓰므로 그 뒤, WebGL2 가 보장하는 합친 유닛 32 안)
 const AMBIENT_OCCLUSION_TEXTURE_UNIT = 16;
 // 노멀 맵 텍스처 유닛. (normalTexture 를 준 그리기만 묶는다. 안 쓰는 그리기는 기능 비트로 샘플러가 프로그램에서 빠진다)
@@ -245,6 +250,25 @@ void applyMorphTargets(inout vec3 position, inout vec3 normal) {
 	}
 }
 `;
+
+//==============================================================================
+// 다음 화면 프레임까지 기다리기. (requestAnimationFrame, 없는 곳에서는 setTimeout 0)
+//==============================================================================
+/**
+ * @returns { Promise<void> } 다음 프레임에 풀리는 프로미스.
+ */
+function waitForNextAnimationFrame() {
+	return new System.Promise((resolve) => {
+		if (typeof System.requestAnimationFrame === "function") {
+			System.requestAnimationFrame(() => {
+				resolve();
+			});
+		}
+		else {
+			System.setTimeout(resolve, 0);
+		}
+	});
+}
 
 //==============================================================================
 // 정점 조각이 고칠 꼭짓점의 셰이더 조각 짓기. (월드로 옮기기 전)
@@ -2833,6 +2857,7 @@ function isSameOptionsSnapshot(entry, options) {
 // - beginFrameWithCamera(Camera3D) 는 카메라의 보기와 투영으로 beginFrame 을 부른다. 2D 표시(Camera3D.projectToView)와 같은 카메라를 쓴다.
 // - drawMeshOutline 은 바깥선 껍데기만 그린다. (ToonDrawQueue 가 불투명한 몸을 다 그린 뒤 바깥선을 몰아 그릴 때, 그린 수는 세지 않는다)
 // - 텍스처: createTexture(그림이나 { width, height, data }, { isMipmapped, isRepeated, isFiltered, isColorData }) 로 RGBA 텍스처를 짓는다. UV (0, 0) 이 그림의 왼쪽 위다. (glTF 와 같음)
+//   그림 파일의 바이트나 주소는 createTextureAsync 로 주 스레드 밖에서 풀고 큰 그림은 여러 프레임에 나눠 올린다.
 // - 색 공간: 생성의 options.colorSpace(기본은 엔진의 EngineConfiguration.colorSpace, 엔진이 없으면 gamma)로 정하고 바뀌지 않는다. (getColorSpace)
 //   gamma(기본): 넘기는 색(꼭짓점 색, 틴트, 빛남 색, 데칼 색, 바깥선 색)과 색 텍스처는 sRGB 이고 바탕색, 틴트, 데칼은 sRGB 로 곱하고 섞은 뒤 pow(색, 2.2) 로 선형으로 바꿔 빛을 셈한다.
 //     화면에 낼 때 pow(1 / 2.2) 를 건다. (HDR 출력이면 선형 그대로)
@@ -4330,6 +4355,117 @@ export class ToonRenderer {
 		webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_PREMULTIPLY_ALPHA_WEBGL, isPremultiplied);
 		webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_FLIP_Y_WEBGL, isFlipped);
 		return texture;
+	}
+
+	//==============================================================================
+	// 텍스처를 비동기로 짓기. (그림 파일의 바이트나 주소를 받아 주 스레드 밖에서 풀고, 큰 그림은 여러 프레임에 나눠 올린다, 유니티 비동기 텍스처 올리기의 자리)
+	// - 바이트(Blob, ArrayBuffer, Uint8Array 같은 ArrayBufferView)나 주소(글)를 받는다. 주소면 fetch 로 받는다.
+	// - createImageBitmap 으로 푼다. (크롬은 Blob 을 일꾼 스레드에서 푼다, createTexture 에 그림 요소를 넘기면 texImage2D 가 주 스레드에서 다시 푼다)
+	//   알파는 곱하지 않고 박힌 색 프로필(ICC, gAMA 같은)은 바꾸지 않는다. (GLB 그림, Material 의 바이트 서술과 같은 3D 텍스처 관례, EXIF 방향은 따른다)
+	//   그래서 박힌 색 프로필이 없는 그림은 그 그림 요소를 createTexture 에 넘긴 것과 화소까지 같다.
+	// - 너비 x 높이 x 4 바이트가 uploadBytesPerFrame 을 넘으면 줄 띠로 나눠 프레임(requestAnimationFrame)마다 하나씩 texSubImage2D 로 올린다. (WebGL2 의 UNPACK_SKIP_ROWS 로 그림 안의 띠를 고른다)
+	//   밉맵은 다 올린 뒤 generateMipmap 한 번으로 짓는다. (WebGL 의 밉맵 짓기는 한 부름이라 나눌 수 없다, 층마다 손으로 줄이면 거르기가 달라 화소가 바뀐다)
+	// - 다 올려야 풀린다. 올릴 때마다 createTexture 처럼 제 유닛에 묶었다 풀고 유닛 0 을 고른 채 둔다. (그사이 그리기는 이 텍스처를 쓰지 않는다)
+	//==============================================================================
+	/**
+	 * @param { Blob | ArrayBuffer | ArrayBufferView | string } source - 그림 파일의 바이트나 주소. (png, jpeg, webp, gif, avif 같은 브라우저가 푸는 꼴)
+	 * @param { object } [options] - createTexture 의 꼴 { isMipmapped, isRepeated, isFiltered, isColorData } 에 더해 { uploadBytesPerFrame (기본 4194304, 한 프레임에 올릴 바이트, 0 이하나 Infinity 면 나누지 않는다) }
+	 * @returns { Promise<WebGLTexture> } 다 올린 RGBA 텍스처로 풀리는 프로미스. (주소를 받지 못하거나 그림을 풀지 못하면 거부된다)
+	 * @example <caption>그림 파일을 뒤에서 풀어 바탕색 텍스처로 쓰기</caption>
+	 * import { ToonRenderer } from "./vanilla.js";
+	 * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+	 * const baseColorTexture = await renderer.createTextureAsync("examples/assets/spritesheet.png", { isRepeated: false });
+	 * console.log(baseColorTexture !== null);
+	 * renderer.deleteTexture(baseColorTexture);
+	 */
+	async createTextureAsync(source, options = {}) {
+		let blob = null;
+		if (typeof source === "string") {
+			const response = await System.fetch(source);
+			if (!isResponseSuccess(response, source)) {
+				throw new System.Error(`ToonRenderer: 텍스처 그림을 받지 못했습니다 (${source}, ${response.status})`);
+			}
+			blob = await response.blob();
+		}
+		else if (source instanceof System.Blob) {
+			blob = source;
+		}
+		else {
+			blob = new System.Blob([source]);
+		}
+		const imageBitmap = await System.createImageBitmap(blob, ASYNC_TEXTURE_BITMAP_OPTIONS);
+		try {
+			const width = imageBitmap.width;
+			const height = imageBitmap.height;
+			const uploadBytesPerFrame = typeof options.uploadBytesPerFrame === "number" ? options.uploadBytesPerFrame : ASYNC_TEXTURE_UPLOAD_BYTES_PER_FRAME;
+			const isSplit = uploadBytesPerFrame > 0 && System.Number.isFinite(uploadBytesPerFrame) && width * height * 4 > uploadBytesPerFrame;
+			if (!isSplit) {
+				return this.createTexture(imageBitmap, options);
+			}
+			const bandRowCount = System.Math.max(1, System.Math.floor(uploadBytesPerFrame / (width * 4)));
+			const webGL2RenderingContext = this.getWebGL2RenderingContext();
+			let internalFormat = webGL2RenderingContext.RGBA;
+			if (this.#colorSpace === ColorSpace.linear) {
+				internalFormat = options.isColorData !== false ? webGL2RenderingContext.SRGB8_ALPHA8 : webGL2RenderingContext.RGBA8;
+			}
+			const texture = webGL2RenderingContext.createTexture();
+			for (let rowStart = 0; rowStart < height; rowStart += bandRowCount) {
+				if (rowStart > 0) {
+					await waitForNextAnimationFrame();
+				}
+				const rowCount = System.Math.min(bandRowCount, height - rowStart);
+				const isPremultiplied = webGL2RenderingContext.getParameter(webGL2RenderingContext.UNPACK_PREMULTIPLY_ALPHA_WEBGL);
+				const isFlipped = webGL2RenderingContext.getParameter(webGL2RenderingContext.UNPACK_FLIP_Y_WEBGL);
+				const skipRowCount = webGL2RenderingContext.getParameter(webGL2RenderingContext.UNPACK_SKIP_ROWS);
+				webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+				webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_FLIP_Y_WEBGL, false);
+				webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0 + BASE_COLOR_TEXTURE_UNIT);
+				webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, texture);
+				if (rowStart === 0) {
+					webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, internalFormat, width, height, 0, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, null);
+				}
+				webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_SKIP_ROWS, rowStart);
+				webGL2RenderingContext.texSubImage2D(webGL2RenderingContext.TEXTURE_2D, 0, 0, rowStart, width, rowCount, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, imageBitmap);
+				webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_SKIP_ROWS, skipRowCount);
+				const isLastBand = rowStart + rowCount >= height;
+				if (isLastBand) {
+					this.applyTextureParameters(options);
+				}
+				webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, null);
+				webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
+				webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_PREMULTIPLY_ALPHA_WEBGL, isPremultiplied);
+				webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_FLIP_Y_WEBGL, isFlipped);
+			}
+			return texture;
+		}
+		finally {
+			imageBitmap.close();
+		}
+	}
+
+	//==============================================================================
+	// 묶인 텍스처에 밉맵과 거르기, 감싸기 걸기. (createTextureAsync 가 다 올린 뒤 부른다, createTexture 의 것과 같다)
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { object } options - createTexture 의 꼴. ({ isMipmapped, isRepeated, isFiltered })
+	 */
+	applyTextureParameters(options) {
+		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		const isMipmapped = options.isMipmapped !== false;
+		const isRepeated = options.isRepeated !== false;
+		const isFiltered = options.isFiltered !== false;
+		const wrap = isRepeated ? webGL2RenderingContext.REPEAT : webGL2RenderingContext.CLAMP_TO_EDGE;
+		const magnifyFilter = isFiltered ? webGL2RenderingContext.LINEAR : webGL2RenderingContext.NEAREST;
+		let minifyFilter = magnifyFilter;
+		if (isMipmapped) {
+			webGL2RenderingContext.generateMipmap(webGL2RenderingContext.TEXTURE_2D);
+			minifyFilter = isFiltered ? webGL2RenderingContext.LINEAR_MIPMAP_LINEAR : webGL2RenderingContext.NEAREST_MIPMAP_NEAREST;
+		}
+		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MIN_FILTER, minifyFilter);
+		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MAG_FILTER, magnifyFilter);
+		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_WRAP_S, wrap);
+		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_WRAP_T, wrap);
 	}
 
 	//==============================================================================
