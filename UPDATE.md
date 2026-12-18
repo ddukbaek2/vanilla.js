@@ -5,6 +5,8 @@
 ## 새 기능과 바뀐 것
 
 - 재질 바탕 MaterialBase(Material 과 ToonMaterial 이 상속)와 CullMode, IndirectSource: 그리기 차례, 섞는 방식, 면 버리기, 깊이 시험과 쓰기, 알파 시험 문턱, 재질 키워드, 그림자 드리움과 받음, 간접광 받는 길, 안개 받음, 바뀜 차례 번호. 재질과 셰이더를 상속 구조로 나누는 첫 걸음이라 이번에는 값만 담고 렌더러는 아직 읽지 않는다.
+- 공통 셰이더 객체: Shader, ShaderLibrary(내장 vanilla/toon, vanilla/lit, vanilla/skin), ShaderPass, IndirectMode, ShaderProgramCache, ShaderProgramPrewarm, SHADER_MAXIMUM_SAMPLERS, SHADER_PREWARM_FINISH_PER_STEP. 셰이더 변형 짓기, 프로그램 캐시, 비동기 짓기, 미리 짓기, 샘플러 셈을 툰 렌더러에서 떼어 툰, PBR, 사람 피부가 같이 쓴다. ToonRenderer.getShader, getProgramCache, SkinnedModelRenderer 의 넷째 인자 shader 와 getShader. ToonProgramPrewarm 과 지금 함수는 그대로 돈다(새 구조 위의 겉).
+- 툰 기능 덜기: ToonRenderer.setFeatureQualityMask, getFeatureQualityMask, ToonRenderer.readFeatureQualityMask, 품질 항목 toonFeatureMask 를 따름(꺼진 기능은 셰이더에서 빠짐). 프레임 통계 ambientOcclusionSkippedDrawCount.
 - 그림자 품질 항목을 렌더러가 따른다: 해 그림자 판 해상도(ShadowMap), 점광 그림자 아틀라스 해상도(ShadowAtlas), 그림자 받기 켬과 끔(shadowEnabled, localShadowEnabled, 끄면 드리우개 패스를 건너뜀), 점광 한도(pointLightLimit), 해 그림자 거르기(shadowFilter). 실행 중 바꾸면 다음 프레임에 걸리고, 설정 함수를 직접 부른 항목은 그 값을 지킨다.
 - 해 그림자 거르기에 hard(비교 한 번, 유니티 URP 부드러운 그림자 끔과 같음)와 PCSS 16, 32 탭(가린 것 찾기, 빛 크기에 따른 반그림자)을 더했다. 툰, 스킨 PBR, 사람 피부 렌더러가 같은 그림자 셰이더 조각과 같은 치우침 셈을 쓴다. 빛 크기는 setLightAngularRadius, 미리 짓기에 shadowFilterList 옵션. 툰 셰이더 기능 변형 비트 softShadow 1024, shadowCompare 2048. 점광 아틀라스는 3x3 PCF 그대로다.
 - ImageAsset 이 그림을 다 풀었는지 묻고 기다리는 isImageReady(), waitForImageReady()(HTMLImageElement 로 풀리는 Promise), addImageReadyHandler(handler)(풀리면 그림, 실패하면 null 로 한 번 부름)를 더했다. 이미 끝났으면 바로 끝나고, 읽기 실패, unload, 다시 읽기, 요청 전 기다리기는 실패로 끝난다. AssetLoader.addImage 로 넣은 그림은 넣는 순간부터 기다릴 수 있다.
@@ -32,6 +34,7 @@
 
 ## 고친 것
 
+- 두 엔진 셰이더 넷(스킨 PBR, 사람 피부, 모서리 어둠, 피부 속 산란)의 GLSL 주석을 같은 글로 맞춰 3D 셰이더 프로그램 122 개의 소스가 두 엔진에서 모두 같다(코드는 전부터 같았음).
 - UIView 뒤 흐림이 섞기 모드(source-in 같은 다섯)를 무시하고 늘 바탕과 섞던 것을 고쳤다. 둥근 판은 둥근 꼴이 덮은 화소만 바꾸고, 가장자리 띠는 덮임 비율로 바탕과 잇는다(엔진 둥근 네모와 같은 뜻).
 - 사람 피부 렌더러의 머리카락 셰이딩이 실행마다 화소가 흔들리던 것을 고쳤다(쿼드 일부가 discard 된 뒤의 도함수와 밉 고르기가 GLSL ES 3.00 에서 정해지지 않아 GPU 와 실행마다 달랐던 것을, 텍스처 표본과 도함수를 discard 앞에서 읽게 바꿈).
 - ShadowImage.setImage, ImageScroller.setImage 가 ImageBitmap, OffscreenCanvas 를 받는다. 그릴 수 없는 값은 조용히 버리지 않고 한 번 경고하고 무시한다.
