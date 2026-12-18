@@ -901,6 +901,8 @@ export class Graphic extends Object {
 	/** @private @type { boolean } */ #isBackdropBlurEnabled; // UI 뒤 흐림을 그리는지. (setBackdropBlurEnabled, 처음 참)
 	/** @private @type { number } */ #backdropBlurResolutionScale; // UI 뒤 흐림의 해상도 배율. (setBackdropBlurResolutionScale, 처음 1)
 	/** @private @type { BackdropBlurRenderer | null } */ #backdropBlurRenderer; // UI 뒤 흐림 그리개. (지연 생성)
+	/** @private @type { Float32Array } */ #backdropBlurMaskValueList; // 둥근 판 가리기 값 11 개. (BackdropBlurRenderer.maskRoundRect, 고쳐 쓴다)
+	/** @private @type { Float64Array } */ #backdropBlurCornerValueList; // 둥근 판을 깔 화면 영역 네 귀퉁이의 그리는 좌표. (왼쪽 위, 오른쪽 위, 왼쪽 아래, 오른쪽 아래, 고쳐 쓴다)
 	/** @private @type { number } */ #backdropBlurResultGeneration; // 흐림 결과를 묶음에 넣었을 때의 묶음 번호. (#batchGeneration 과 다르면 그 결과는 이미 그렸다)
 	/** @private @type { number } */ #backdropBlurResultCount; // 그 묶음에 넣은 흐림 결과 칸 번호의 다음 번호.
 	/** @private @type { boolean } */ #isBackdropBlurEnabledQualityFollowing; // UI 뒤 흐림 켜기가 품질 항목 backdropBlurEnabled 를 따르는지. (처음 따름, setBackdropBlurEnabled 를 부르면 끈다)
@@ -1150,6 +1152,8 @@ export class Graphic extends Object {
 		this.#isBackdropBlurEnabled = true;
 		this.#backdropBlurResolutionScale = 1;
 		this.#backdropBlurRenderer = null;
+		this.#backdropBlurMaskValueList = new System.Float32Array(11);
+		this.#backdropBlurCornerValueList = new System.Float64Array(8);
 		this.#backdropBlurResultGeneration = -1;
 		this.#backdropBlurResultCount = 0;
 		this.#isBackdropBlurEnabledQualityFollowing = true;
@@ -5480,12 +5484,14 @@ export class Graphic extends Object {
 	//==============================================================================
 	// UI 뒤 흐림 그리기. (사각형 아래의 지금 화면을 흐려 그 꼴로 깐다, CSS backdrop-filter: blur(), 언리얼 UMG Background Blur)
 	// - 사각형의 화면 경계 상자(화소 경계로 넓히고 화면으로 자른 것)를 지금 프레임버퍼에서 떠 오고, 그 밖은 경계에서 거울로 비춰 흐린다. (크롬과 같다)
-	//   흐린 그림은 drawRoundRect 와 같은 삼각형으로 지금 변환, 전역 투명도, 섞기 모드, 자르기를 지켜 깐다. (같은 둥근 크기의 Paint 와 꼴이 같다)
+	//   흐린 그림은 지금 변환, 전역 투명도, 섞기 모드, 자르기를 지켜 깐다. 각진 판은 사각형 두 삼각형으로 깐다.
+	//   둥근 판은 흐린 칸에 둥근 네모의 해석적 덮임(화소 가운데에서 잰 부호 거리, 가장자리 1.5 화소에 걸쳐 부드럽게)을 곱한 영역 칸을 화면 영역 사각형으로 깐다.
+	//   (삼각형과 멀티샘플로 내는 가장자리는 GPU 와 드라이버마다 표본 자리가 달라 두 엔진과 크롬이 어긋난다, 해석적 덮임은 같은 셈이면 같은 값이다)
 	// - 앞서 그린 것을 흐리고, 깐 그림은 묶음에 이어 쌓인다. 투명도 층(beginOpacityLayer) 안이면 그 층에 그린 것만 흐린다. (CSS 의 Backdrop Root 와 같다)
 	//   묶어 둔 것은 영역에 닿을 때만 먼저 그린다. 닿지 않으면 남겨 두어, 겹치지 않는 판 여럿의 흐림 패스가 화면 그리기를 사이사이 끊지 않는다.
 	// - 시그마는 지금 변환의 축 배율을 곱해 화소로 바꾼다. (돌린 사각형은 경계 상자를 화면 축으로 흐린다)
 	// - 셈과 값: 축마다 배율(4 / 시그마 와 해상도 배율 가운데 작은 것)까지 가운데를 기준으로 반씩 줄여 가로, 세로 가우스로 흐린다. (크롬 스키아와 같은 단계)
-	//   떠 오기 한 번, 줄이기 패스(두 단계를 한 패스로 몬다, 시그마 4 이하는 0, 12 는 1, 40 은 2), 가우스 둘, 그리기 하나다.
+	//   떠 오기 한 번, 줄이기 패스(두 단계를 한 패스로 몬다, 시그마 4 이하는 0, 12 는 1, 40 은 2), 가우스 둘, 둥근 판이면 가리기 하나, 그리기 하나다.
 	//   GPU 범위 이름은 backdropBlur 다. (프레임 프로파일러)
 	//==============================================================================
 	/**
@@ -5563,6 +5569,13 @@ export class Graphic extends Object {
 		backdropRect.width = regionRightX - regionLeftX;
 		backdropRect.height = regionBottomY - regionTopY;
 
+		// 둥근 판은 화면 화소에서 그리는 좌표로 되돌리는 역행렬이 있어야 덮임을 잰다. (넓이 없는 변환이면 그리지 않는다)
+		const determinant = matrixA * matrixD - matrixB * matrixC;
+		const isRoundMasked = roundSize > 0;
+		if (isRoundMasked && !(System.Math.abs(determinant) > 0 && System.Number.isFinite(determinant))) {
+			return false;
+		}
+
 		// 떠 와서 흐린다. (묶어 둔 것이 영역에 닿으면 먼저 그리고, 닿지 않으면 남겨 둔다)
 		this.breakGeometryRecord();
 		const resultSlot = this.prepareBackdropBlurBatch(regionLeftX, regionTopY, regionRightX, regionBottomY);
@@ -5579,7 +5592,31 @@ export class Graphic extends Object {
 		// RGBA32F 칸은 OES_texture_float_linear 가 있어야 쌍선형으로 읽는다.
 		const isSourceFilterable = internalFormat !== webGL2RenderingContext.RGBA32F || webGL2RenderingContext.getExtension("OES_texture_float_linear") !== null;
 		const backdropBlurRenderer = this.ensureBackdropBlurRenderer();
-		const blurredTarget = backdropBlurRenderer.blur(backdropTarget, backdropRect, sigmaX, sigmaY, this.#backdropBlurResolutionScale, isFloatTarget, isSourceFilterable, resultSlot);
+		let blurredTarget = backdropBlurRenderer.blur(backdropTarget, backdropRect, sigmaX, sigmaY, this.#backdropBlurResolutionScale, isFloatTarget, isSourceFilterable, resultSlot);
+		if (isRoundMasked) {
+			// 영역 텍셀 p(아래 줄이 0)의 화면 자리는 (영역 왼쪽 + p.x, 영역 아래 - p.y), 그리는 좌표는 역행렬로 되돌린 것이다.
+			const inverseA = matrixD / determinant;
+			const inverseB = -matrixB / determinant;
+			const inverseC = -matrixC / determinant;
+			const inverseD = matrixA / determinant;
+			const offsetX = regionLeftX - matrixE;
+			const offsetY = regionBottomY - matrixF;
+			const maskValueList = this.#backdropBlurMaskValueList;
+			maskValueList[0] = inverseA;
+			maskValueList[1] = -inverseC;
+			maskValueList[2] = inverseB;
+			maskValueList[3] = -inverseD;
+			maskValueList[4] = inverseA * offsetX + inverseC * offsetY;
+			maskValueList[5] = inverseB * offsetX + inverseD * offsetY;
+			const halfWidth = (rightX - leftX) / 2;
+			const halfHeight = (bottomY - topY) / 2;
+			maskValueList[6] = leftX + halfWidth;
+			maskValueList[7] = topY + halfHeight;
+			maskValueList[8] = halfWidth;
+			maskValueList[9] = halfHeight;
+			maskValueList[10] = System.Math.min(roundSize, halfWidth, halfHeight);
+			blurredTarget = backdropBlurRenderer.maskRoundRect(blurredTarget, backdropRect.width, backdropRect.height, maskValueList, isFloatTarget, isSourceFilterable, resultSlot);
+		}
 		this.#drawCallCount += backdropBlurRenderer.getLastPassCount();
 		webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, framebuffer);
 		this.restoreRenderState();
@@ -5588,18 +5625,25 @@ export class Graphic extends Object {
 		// 흐린 칸을 사각형 꼴로 깐다. (텍스처 좌표는 정점의 화면 자리를 영역에 댄 것, 아래 줄이 0)
 		const vertexData = this.getVertexData();
 		let offset = 0;
-		if (roundSize > 0) {
-			this.writeRoundRectPositionData(rect, roundSize);
-			const firstX = ROUND_RECT_POSITION_DATA[0];
-			const firstY = ROUND_RECT_POSITION_DATA[1];
-			for (let positionIndex = 1; positionIndex < ROUND_RECT_POSITION_COUNT - 1; ++positionIndex) {
-				if (offset + 3 * FLOATS_PER_VERTEX > vertexData.length) {
-					break;
-				}
-				offset = this.writeBackdropBlurVertex(offset, firstX, firstY, backdropRect);
-				offset = this.writeBackdropBlurVertex(offset, ROUND_RECT_POSITION_DATA[positionIndex * 2], ROUND_RECT_POSITION_DATA[positionIndex * 2 + 1], backdropRect);
-				offset = this.writeBackdropBlurVertex(offset, ROUND_RECT_POSITION_DATA[positionIndex * 2 + 2], ROUND_RECT_POSITION_DATA[positionIndex * 2 + 3], backdropRect);
+		if (isRoundMasked) {
+			// 화면 영역 사각형의 네 귀퉁이를 그리는 좌표로 되돌려 writeQuad 와 같은 차례로 깐다. (영역은 화소 경계라 멀티샘플 표본이 모두 덮인다)
+			const inverseA = matrixD / determinant;
+			const inverseB = -matrixB / determinant;
+			const inverseC = -matrixC / determinant;
+			const inverseD = matrixA / determinant;
+			const cornerList = this.#backdropBlurCornerValueList;
+			for (let cornerIndex = 0; cornerIndex < 4; ++cornerIndex) {
+				const deviceX = (cornerIndex % 2 === 0 ? regionLeftX : regionRightX) - matrixE;
+				const deviceY = (cornerIndex < 2 ? regionTopY : regionBottomY) - matrixF;
+				cornerList[cornerIndex * 2] = inverseA * deviceX + inverseC * deviceY;
+				cornerList[cornerIndex * 2 + 1] = inverseB * deviceX + inverseD * deviceY;
 			}
+			offset = this.writeBackdropBlurVertex(offset, cornerList[0], cornerList[1], backdropRect);
+			offset = this.writeBackdropBlurVertex(offset, cornerList[2], cornerList[3], backdropRect);
+			offset = this.writeBackdropBlurVertex(offset, cornerList[4], cornerList[5], backdropRect);
+			offset = this.writeBackdropBlurVertex(offset, cornerList[4], cornerList[5], backdropRect);
+			offset = this.writeBackdropBlurVertex(offset, cornerList[2], cornerList[3], backdropRect);
+			offset = this.writeBackdropBlurVertex(offset, cornerList[6], cornerList[7], backdropRect);
 		}
 		else {
 			// writeQuad 와 같은 차례.
