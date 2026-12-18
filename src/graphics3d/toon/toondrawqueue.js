@@ -1086,7 +1086,7 @@ export class ToonDrawQueue {
 	 * @param { object | null } instanceBuffer - ToonRenderer.createInstanceBuffer 의 결과.
 	 * @param { number } instanceCount - 그릴 인스턴스 수. (버퍼에 든 수를 넘으면 자른다, 0 이하면 담지 않는다)
 	 * @param { object } [options] - addMesh 와 같다.
-	 * @example <caption>광부의 바위 밭을 한 번 올린 버퍼로 그리고 하나만 고치기</caption>
+	 * @example <caption>같은 모양을 여러 개 놓은 밭을 한 번 올린 버퍼로 그리고 하나만 고치기</caption>
 	 * import { ToonRenderer, ToonDrawQueue, ToonScreenOutline, MeshBuilder, createOctahedronGeometry, Camera3D, Matrix4, Vector3 } from "./vanilla.js";
 	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
 	 * const renderer = new ToonRenderer(webGL2RenderingContext);
