@@ -20,6 +20,7 @@ import { SceneManager } from "./scenemanager.js";
 import { AudioManager } from "./audiomanager.js";
 import { FontAsset } from "../resource/fontasset.js";
 import { PointerCursor } from "./pointercursor.js";
+import { FrameProfilerSection, readFrameProfileTextList } from "./graphic/frameprofiler.js";
 
 
 // 최대 FPS 제한에서 제 차례보다 일찍 온 프레임도 처리하는 여유. (밀리초) 주사율의 흔들림 때문에 제 차례보다 조금 일찍 온 프레임을 건너뛰지 않게 한다.
@@ -179,6 +180,11 @@ export class EngineConfiguration extends Object {
 	// 켜면 엔진이 처음 짓는 자원까지 센다. 나중에 켜려면 Engine.enableGpuMemoryTracking() 이고 그 뒤에 지은 것부터 센다.
 	// 예: engineConfiguration.trackGpuMemory = true; (프로파일링 때)
 	/** @type { boolean } */ trackGpuMemory;
+	// 프레임 프로파일러(개발용)를 처음부터 켤지. 끄면(기본) 프레임마다 깃발 하나만 보고 지나가 화면과 동작이 그대로다.
+	// 켜면 최근 120 프레임의 프레임 간격, CPU 시간(update, draw 갈래), GPU 시간과 이름 붙은 GPU 범위를 모아 화면 오른쪽 위에 보이고 Engine.readFrameProfile 로 읽는다.
+	// 주소에 ?profile 을 붙여도 켜진다. (?profile=0 은 켜지 않는다) 나중에 켜려면 Engine.setFrameProfilerEnabled(true).
+	// 예: engineConfiguration.useFrameProfiler = true; (기기마다 병목 재기)
+	/** @type { boolean } */ useFrameProfiler;
 
 	//==============================================================================
 	// 생성.
@@ -195,6 +201,7 @@ export class EngineConfiguration extends Object {
 		this.preserveDrawingBuffer = false;
 		this.antialias = true;
 		this.trackGpuMemory = false;
+		this.useFrameProfiler = false;
 		this.maximumFramePerSecond = 0;
 		this.defaultFontUrl = "";
 		this.ignoreVirtualKeyboardResize = false;
@@ -345,6 +352,11 @@ export class Engine extends Object {
 
 		// 주소 쿼리로 건 검증용 화면 저장. (?capture=120,240&captureName=shot_{frame}.png&captureExit=1)
 		this.requestFrameCapturesFromUrl();
+
+		// 프레임 프로파일러. (설정이나 주소 쿼리 ?profile, 꺼져 있으면 아무것도 걸지 않는다)
+		if (engineConfiguration.useFrameProfiler === true || this.isFrameProfilerRequestedByUrl()) {
+			this.setFrameProfilerEnabled(true);
+		}
 	}
 
 	//==============================================================================
@@ -1147,6 +1159,46 @@ export class Engine extends Object {
 	}
 
 	//==============================================================================
+	// 프레임 프로파일 창 그리기. (화면 오른쪽 위 1.4 배, 정보창과 같은 꼴, 시간은 가운데값 / 90 % 값 / 최대값 밀리초)
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { Graphic } graphic 그릴 그래픽.
+	 * @param { FrameProfiler } frameProfiler 켜진 프레임 프로파일러.
+	 */
+	drawFrameProfile(graphic, frameProfiler) {
+		const frameProfile = frameProfiler.readProfile();
+		const textList = readFrameProfileTextList(frameProfile);
+
+		// 캔버스 픽셀 기본 변환에 1.4 배. (정보창과 같다)
+		graphic.setTransform(1, 0, 0, 1, 0, 0);
+		graphic.scale(1.4, 1.4);
+		graphic.setFontString("16px default");
+		graphic.setTextAlign("left");
+		graphic.setTextBaseline("top");
+
+		// 가장 긴 줄로 오른쪽에 붙인다.
+		let textWidth = 0;
+		for (const text of textList) {
+			const metrics = graphic.measureText(text);
+			textWidth = System.Math.max(textWidth, metrics.width);
+		}
+		const viewManager = this.getViewManager();
+		const canvasPixelSize = viewManager.getCanvasPixelSize();
+		const textX = canvasPixelSize.x / 1.4 - 16 - textWidth;
+		const textY = 16;
+
+		// 배경과 글.
+		graphic.setFillColor("rgba(0, 0, 0, 0.6)");
+		graphic.drawRoundRect(Rect.create(textX - 10, textY - 10, textWidth + 20, textList.length * 16 + 20), 12);
+		graphic.setFillColor(Colors.white);
+		for (let textIndex = 0; textIndex < textList.length; ++textIndex) {
+			const text = textList[textIndex];
+			graphic.drawFillText(text, textX, textY + textIndex * 16);
+		}
+	}
+
+	//==============================================================================
 	// 엔진 갱신.
 	//==============================================================================
 	/**
@@ -1187,15 +1239,24 @@ export class Engine extends Object {
 			++this.#frameLimitFrameCount;
 		}
 
+		// 프레임 프로파일러. (켜져 있을 때만 프레임을 시작한다, 꺼져 있으면 null)
+		const graphic = this.getGraphic();
+		const frameProfiler = graphic.beginFrameProfile();
+
 		// 렌더 배율 상한을 바꿨으면 프레임 머리에서 캔버스 크기를 맞춘다. (그리는 중에 바꾸면 그 프레임이 까맣다)
 		if (this.getViewManager().isViewRectPending()) {
 			this.resize();
 		}
 
 		// 렌더러 처리. (컨텍스트를 잃은 동안은 GL 을 부르지 않는다)
-		const graphic = this.getGraphic();
+		if (frameProfiler !== null) {
+			frameProfiler.switchCpuSection(FrameProfilerSection.draw);
+		}
 		if (!graphic.isContextLost()) {
 			graphic.applySettings(this);
+		}
+		if (frameProfiler !== null) {
+			frameProfiler.switchCpuSection(FrameProfilerSection.update);
 		}
 
 		// 시간 처리.
@@ -1243,7 +1304,10 @@ export class Engine extends Object {
 		// this.canvasRenderingContext.canvas.style.textRendering = "optimizeLegibility";
 
 		// 씬 갱신과 그리기.
-		this.#tickAndDrawScenes(graphic, timeDelta, !isModalDialogOpen);
+		this.#tickAndDrawScenes(graphic, timeDelta, !isModalDialogOpen, frameProfiler);
+		if (frameProfiler !== null) {
+			frameProfiler.switchCpuSection(FrameProfilerSection.other);
+		}
 
 		// 마우스 커서. (켜져 있을 때만 캔버스의 커서를 정한다)
 		const pointerCursor = PointerCursor.getInstance();
@@ -1256,6 +1320,11 @@ export class Engine extends Object {
 		inputManager.clearWheelDelta();
 		inputManager.clearMouseDelta();
 		inputManager.updateFrameSnapshot();
+
+		// 프레임 프로파일 끝. (열린 GPU 범위를 닫고 CPU 시간을 넣는다, 화면 저장은 재지 않는다)
+		if (frameProfiler !== null) {
+			frameProfiler.endFrame();
+		}
 
 		// 검증용 화면 저장. (요청한 프레임이면 그린 캔버스를 PNG 로 넘긴다)
 		this.captureFrameIfRequested();
@@ -1278,8 +1347,9 @@ export class Engine extends Object {
 	 * @param { Graphic } graphic 엔진 그래픽.
 	 * @param { number } timeDelta 이번 프레임 간격. (초)
 	 * @param { boolean } isTickEnabled 거짓이면 씬을 갱신하지 않고 그리기만 한다.
+	 * @param { FrameProfiler | null } [frameProfiler] 켜진 프레임 프로파일러. (CPU 갈래를 바꾸고 정보창을 그린다, 기본 null)
 	 */
-	#tickAndDrawScenes(graphic, timeDelta, isTickEnabled) {
+	#tickAndDrawScenes(graphic, timeDelta, isTickEnabled, frameProfiler = null) {
 		// 컨텍스트를 잃은 동안은 씬만 갱신하고 그리지 않는다. (GL 이 null 을 주어 그리기 길마다 예외를 프레임마다 던지지 않게, 되살아나면 다음 프레임부터 그린다)
 		const isContextLost = graphic.isContextLost();
 
@@ -1297,6 +1367,9 @@ export class Engine extends Object {
 				if (!loadedScene.isLoaded()) {
 					// 로딩 중: 로딩 전용 출력만 호출. 씬의 tick/draw는 호출하지 않음.
 					if (!isContextLost) {
+						if (frameProfiler !== null) {
+							frameProfiler.switchCpuSection(FrameProfilerSection.draw);
+						}
 						viewManager.applyViewRect(graphic);
 						loadedScene.drawOnLoad(graphic);
 					}
@@ -1305,6 +1378,9 @@ export class Engine extends Object {
 
 				// 갱신. (질문 창이 떠 있거나 GPU 처리량을 재는 중이면 멈춘 화면 그대로 그리기만 한다)
 				if (isTickEnabled) {
+					if (frameProfiler !== null) {
+						frameProfiler.switchCpuSection(FrameProfilerSection.update);
+					}
 					loadedScene.tick(timeDelta);
 				}
 
@@ -1313,6 +1389,9 @@ export class Engine extends Object {
 				}
 
 				// 출력. (앞 씬의 그리기와 이 씬의 갱신 사이에 바깥 WebGL 이 바꾼 묶음과 상태는 Graphic 이 그리기 앞에 상태 캐시에 견주어 다시 건다)
+				if (frameProfiler !== null) {
+					frameProfiler.switchCpuSection(FrameProfilerSection.draw);
+				}
 				viewManager.applyViewRect(graphic);
 				loadedScene.preDraw(graphic);
 				loadedScene.draw(graphic);
@@ -1336,10 +1415,20 @@ export class Engine extends Object {
 			return;
 		}
 
-		// 개발 정보 출력.
+		// 개발 정보 출력. (프레임 프로파일러가 켜져 있으면 프로파일 창도 그리고, 정보창의 GPU 시간을 statistics 범위로 잰다)
 		const engineConfiguration = this.getEngineConfiguration();
+		if (frameProfiler !== null) {
+			frameProfiler.switchCpuSection(FrameProfilerSection.draw);
+			graphic.flushBatch();
+			frameProfiler.beginGpuScope("statistics");
+		}
 		if (engineConfiguration.useStatistics) {
 			this.drawStatistics(graphic);
+		}
+		if (frameProfiler !== null) {
+			this.drawFrameProfile(graphic, frameProfiler);
+			graphic.flushBatch();
+			frameProfiler.endGpuScope();
 		}
 
 		// 질문 창. (모든 것 위에, 캔버스 안쪽 CSS 픽셀 좌표)
@@ -2549,6 +2638,107 @@ export class Engine extends Object {
 	}
 
 	//==============================================================================
+	// 프레임 프로파일러 켜고 끄기. (개발용)
+	//==============================================================================
+	/**
+	 * 다음 엔진 프레임 첫머리부터 걸린다. 켜면 화면 오른쪽 위에 프로파일 창을 그리고 window.vanillaFrameProfile 로도 읽게 한다.
+	 * 끄면 GPU 질의를 지우고 모은 값을 버린다. 다시 켜면 처음부터 센다. 처음부터 켜려면 EngineConfiguration.useFrameProfiler 나 주소 쿼리 ?profile.
+	 * @param { boolean } enabled 켤지. (true 일 때만 켠다)
+	 * @example <caption>프레임 프로파일러를 켜고 끄기</caption>
+	 * import { Engine, EngineConfiguration, Scene } from "./build/vanilla.js";
+	 *
+	 * const engine = new Engine(new EngineConfiguration());
+	 * engine.run(new Scene());
+	 * engine.setFrameProfilerEnabled(true);
+	 * console.log(engine.isFrameProfilerEnabled());
+	 * engine.setFrameProfilerEnabled(false);
+	 * console.log(engine.isFrameProfilerEnabled());
+	 */
+	setFrameProfilerEnabled(enabled) {
+		const graphic = this.getGraphic();
+		graphic.setFrameProfilerEnabled(enabled);
+		if (enabled === true) {
+			this.defineFrameProfileWindowValue();
+		}
+	}
+
+	//==============================================================================
+	// 프레임 프로파일러가 켜져 있는지.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 켜 달라고 했으면 true.
+	 */
+	isFrameProfilerEnabled() {
+		const graphic = this.getGraphic();
+		return graphic.isFrameProfilerEnabled();
+	}
+
+	//==============================================================================
+	// 프레임 프로파일 읽기. (개발용)
+	// - 최근 120 프레임의 시간마다 { sampleCount, median, percentile90, maximum } (밀리초, 가운데값은 짝수 개면 가운데 둘의 평균, 90 % 값은 가장 가까운 순위)
+	// - frameTime 은 프레임 시작 사이 간격이라 화면 주사율 칸으로 뭉친다. 병목은 cpuTime(그 갈래 updateTime, drawTime)과 gpuTime 으로 본다.
+	// - gpuTime 은 루트 범위 frame 의 GPU 시간이고, gpuScopeList 는 처음 연 차례의 범위마다 { name, totalTime, selfTime } 이다. (첫째가 frame)
+	//   GPU 값은 2 ~ 4 프레임 늦게 들어온다. 타이머 질의가 없는 기기는 isGpuTimerSupported 가 false, gpuTime 이 null, gpuScopeList 가 빈 목록이다.
+	// - drawCallCount, triangleCount 는 지난 프레임의 2D 와 툰 렌더러 그리기를 더한 것이다.
+	// - 헤드리스에서 잴 때는 rAF 를 세지 말고 주소 쿼리 ?profile 로 켠 뒤 window.vanillaFrameProfile 을 읽거나,
+	//   찍기 모드(?capture=600&captureExit=1)와 함께 써서 찍을 때 콘솔에 남는 "[Engine] 프레임 프로파일 ..." 줄을 읽는다.
+	//==============================================================================
+	/**
+	 * @returns { { frameTime: object, cpuTime: object, updateTime: object, drawTime: object, isGpuTimerSupported: boolean, gpuTime: object | null, gpuScopeList: Array<{ name: string, totalTime: object, selfTime: object }>, drawCallCount: number, triangleCount: number } | null }
+	 * 프레임 프로파일. (꺼져 있거나 켠 뒤 엔진 프레임이 아직 돌지 않았으면 null)
+	 * @example <caption>프레임 프로파일러를 켜고 CPU 와 GPU 가운데값 읽기</caption>
+	 * import { Engine, EngineConfiguration, Scene } from "./build/vanilla.js";
+	 *
+	 * const engineConfiguration = new EngineConfiguration();
+	 * engineConfiguration.useFrameProfiler = true;
+	 * const engine = new Engine(engineConfiguration);
+	 * engine.run(new Scene());
+	 * await engine.waitForNextEngineFrame();
+	 * await engine.waitForNextEngineFrame();
+	 * const frameProfile = engine.readFrameProfile();
+	 * console.log(frameProfile.cpuTime.median, frameProfile.gpuTime !== null ? frameProfile.gpuTime.median : "not supported");
+	 */
+	readFrameProfile() {
+		const graphic = this.getGraphic();
+		return graphic.readFrameProfile();
+	}
+
+	//==============================================================================
+	// window 에 프레임 프로파일 읽는 값 걸기. (window.vanillaFrameProfile, 읽을 때마다 readFrameProfile 을 부른다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	defineFrameProfileWindowValue() {
+		if (!System.window) {
+			return;
+		}
+		System.Object.defineProperty(System.window, "vanillaFrameProfile", {
+			configurable: true,
+			enumerable: false,
+			get: () => {
+				return this.readFrameProfile();
+			},
+		});
+	}
+
+	//==============================================================================
+	// 주소 쿼리가 프레임 프로파일러를 켜는지. (?profile, ?profile=1, 값이 "0" 이면 켜지 않는다)
+	//==============================================================================
+	/**
+	 * @private
+	 * @returns { boolean } 켜면 true.
+	 */
+	isFrameProfilerRequestedByUrl() {
+		if (!System.location || typeof System.URLSearchParams !== "function") {
+			return false;
+		}
+		const searchParameters = new System.URLSearchParams(System.location.search);
+		const profileText = searchParameters.get("profile");
+		return profileText !== null && profileText !== "0";
+	}
+
+	//==============================================================================
 	// 페이지 이벤트 알리기. (가려짐을 적고 리스너에 그 자리에서 넘긴다, 리스너의 예외는 알리고 다음으로 간다)
 	//==============================================================================
 	/**
@@ -2683,6 +2873,12 @@ export class Engine extends Object {
 				anchorElement.remove();
 				const canvas = this.getCanvas();
 				console.log(`[Engine] 화면 저장 ${fileName} (${canvas.width}x${canvas.height})`);
+				// 프레임 프로파일러가 켜져 있으면 찍은 프레임까지의 프로파일 한 줄. (헤드리스에서 rAF 를 세는 대신 읽는다)
+				const frameProfile = this.readFrameProfile();
+				if (frameProfile !== null) {
+					const frameProfileTextList = readFrameProfileTextList(frameProfile);
+					console.log(`[Engine] 프레임 프로파일 ${frameProfileTextList.join(", ")}`);
+				}
 				remainingCount -= 1;
 				if (remainingCount === 0 && isExitAfterLastCapture) {
 					this.exitApplication();

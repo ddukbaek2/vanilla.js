@@ -16,6 +16,7 @@ import { DecodedImageStore } from "./graphic/decodedimagestore.js";
 import { TextStringTextureCache } from "./graphic/textstringtexturecache.js";
 import { WebGLStateCache } from "./graphic/webglstatecache.js";
 import { GpuMemoryTracker } from "./graphic/gpumemorytracker.js";
+import { FrameProfiler } from "./graphic/frameprofiler.js";
 import { ColorSpace, readColorSpace } from "./graphic/colorspace.js";
 import * as Math from "../base/math.js";
 
@@ -808,6 +809,8 @@ export class Graphic extends Object {
 	/** @private @type { boolean } */ #isContextLost; // WebGL 컨텍스트를 잃은 동안 참. (webglcontextlost 로 세우고 되살려 다시 지은 뒤 내린다, 엔진이 이 동안 그리지 않는다)
 	/** @private @type { ((event: string) => void) | null } */ #contextEventCallback; // 잃음과 되살림을 알리는 함수. (엔진이 건다, "lost" 와 "restored")
 	/** @private @type { GpuMemoryTracker | null } */ #gpuMemoryTracker; // GPU 메모리 셈. (텍스처, 렌더버퍼, 버퍼, 켜기 전에는 null 이라 GL 짓기 호출을 가로채지 않는다)
+	/** @private @type { FrameProfiler | null } */ #frameProfiler; // 프레임 프로파일러. (꺼져 있으면 null, 켜고 끄기는 엔진이 다음 프레임 첫머리에 건다)
+	/** @private @type { boolean } */ #isFrameProfilerRequested; // 프레임 프로파일러를 켜 달라고 했는지. (setFrameProfilerEnabled)
 	/** @private @type { ShaderProgram } */ #shaderProgram;
 	/** @private @type { Map<string, ShaderProgram | null> } */ #resolvedShaderProgramTable = new System.Map(); // resolveShaderProgram 이 담아 둔 프로그램. ("묶음\u0000이름" → 프로그램, 실패는 null)
 	/** @private @type { ShaderProgram | null } */ #shaderProgramOverride; // 드로우에 잠시 바꿔 끼우는 프로그램. (ShaderSprite 등)
@@ -972,6 +975,8 @@ export class Graphic extends Object {
 		this.#webGLStateCache = WebGLStateCache.attach(webGL2RenderingContext);
 		// GPU 메모리 셈. (개발용이라 기본은 꺼 둔다, 켜면 텍스처, 렌더버퍼, 버퍼를 짓고 크기를 정하는 함수를 가로챈다, 엔진 자원을 짓기 전에 걸어야 엔진 자원도 센다)
 		this.#gpuMemoryTracker = trackGpuMemory === true ? GpuMemoryTracker.attach(webGL2RenderingContext) : null;
+		this.#frameProfiler = null;
+		this.#isFrameProfilerRequested = false;
 		this.#isContextLost = false;
 		this.#contextEventCallback = null;
 
@@ -2529,6 +2534,118 @@ export class Graphic extends Object {
 	}
 
 	//==============================================================================
+	// 프레임 프로파일러 켜고 끄기. (개발용, Engine.setFrameProfilerEnabled 와 같다)
+	//==============================================================================
+	/**
+	 * 엔진이 다음 프레임 첫머리에 건다. 끄면 GPU 질의를 지우고 모은 값을 버린다. 다시 켜면 처음부터 센다.
+	 * 꺼져 있으면(기본) 엔진과 렌더러가 깃발 하나만 보고 지나가 프레임에 드는 일이 없다.
+	 * @param { boolean } enabled 켤지. (true 일 때만 켠다)
+	 * @example <caption>프레임 프로파일러 켜기</caption>
+	 * import { Engine, EngineConfiguration, Scene } from "./build/vanilla.js";
+	 *
+	 * const engine = new Engine(new EngineConfiguration());
+	 * engine.run(new Scene());
+	 * engine.getGraphic().setFrameProfilerEnabled(true);
+	 * console.log(engine.getGraphic().isFrameProfilerEnabled());
+	 */
+	setFrameProfilerEnabled(enabled) {
+		this.#isFrameProfilerRequested = enabled === true;
+	}
+
+	//==============================================================================
+	// 프레임 프로파일러가 켜져 있는지.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 켜 달라고 했으면 true. (setFrameProfilerEnabled 의 값, 엔진이 거는 것은 다음 프레임 첫머리)
+	 */
+	isFrameProfilerEnabled() {
+		return this.#isFrameProfilerRequested;
+	}
+
+	//==============================================================================
+	// 프레임 프로파일 시작. (엔진이 프레임 첫머리에 부른다, 켜고 끄기를 걸고 켜져 있으면 프레임을 시작한다)
+	//==============================================================================
+	/**
+	 * @private
+	 * @returns { FrameProfiler | null } 켜져 있으면 프로파일러. (꺼져 있으면 null)
+	 */
+	beginFrameProfile() {
+		if (this.#frameProfiler === null && !this.#isFrameProfilerRequested) {
+			return null;
+		}
+		if (this.#isFrameProfilerRequested && this.#frameProfiler === null) {
+			this.#frameProfiler = FrameProfiler.attach(this.#webGL2RenderingContext);
+		}
+		else if (!this.#isFrameProfilerRequested && this.#frameProfiler !== null) {
+			FrameProfiler.detach(this.#webGL2RenderingContext);
+			this.#frameProfiler = null;
+			return null;
+		}
+		const timestamp = System.performance.now();
+		this.#frameProfiler.beginFrame(timestamp);
+		return this.#frameProfiler;
+	}
+
+	//==============================================================================
+	// 이름 붙은 GPU 범위 열기. (프레임 프로파일러가 켜져 있을 때만 잰다, 꺼져 있으면 깃발 하나만 본다)
+	//==============================================================================
+	/**
+	 * 닫을 때까지 GPU 가 그린 시간을 그 이름으로 모은다. 범위 안에서 범위를 열어도 된다. (안 범위 시간은 바깥 범위 total 에도 든다)
+	 * 열고 닫기는 짝이 맞아야 하고 프레임 안에서 닫는다. (프레임 끝에 열린 범위는 엔진이 닫는다)
+	 * 엔진이 이름을 붙인 범위: frame(엔진 프레임 전체), shadowMap, localShadowMap, toonDrawQueue, postProcess, statistics(정보창).
+	 * @param { string } name 범위 이름.
+	 * @example <caption>게임의 물 그리기를 범위로 재기</caption>
+	 * import { Engine, EngineConfiguration, Scene, Rect, Vector2 } from "./build/vanilla.js";
+	 *
+	 * class MainScene extends Scene {
+	 * 	draw(graphic) {
+	 * 		super.draw(graphic);
+	 * 		graphic.beginGpuScope("water");
+	 * 		graphic.setFillColor("#3080c0");
+	 * 		graphic.drawRect(Rect.create(0, 200, 640, 160));
+	 * 		graphic.flushBatch();
+	 * 		graphic.endGpuScope();
+	 * 	}
+	 * }
+	 *
+	 * const engineConfiguration = new EngineConfiguration();
+	 * engineConfiguration.referenceResolutionSize = Vector2.create(640, 360);
+	 * engineConfiguration.useFrameProfiler = true;
+	 * const engine = new Engine(engineConfiguration);
+	 * engine.run(new MainScene());
+	 */
+	beginGpuScope(name) {
+		if (this.#frameProfiler !== null) {
+			this.#frameProfiler.beginGpuScope(name);
+		}
+	}
+
+	//==============================================================================
+	// 이름 붙은 GPU 범위 닫기. (맨 안쪽 범위를 닫는다)
+	//==============================================================================
+	/**
+	 * 묶어 그리기로 쌓인 것은 범위를 닫기 전에 flushBatch 로 내보내야 그 범위에 든다.
+	 */
+	endGpuScope() {
+		if (this.#frameProfiler !== null) {
+			this.#frameProfiler.endGpuScope();
+		}
+	}
+
+	//==============================================================================
+	// 프레임 프로파일 읽기. (개발용, Engine.readFrameProfile 과 같다)
+	//==============================================================================
+	/**
+	 * @returns { object | null } 프레임 프로파일. (Engine.readFrameProfile 의 꼴, 꺼져 있거나 켠 뒤 엔진 프레임이 아직 돌지 않았으면 null)
+	 */
+	readFrameProfile() {
+		if (this.#frameProfiler === null || !this.#isFrameProfilerRequested) {
+			return null;
+		}
+		return this.#frameProfiler.readProfile();
+	}
+
+	//==============================================================================
 	// 프레임 그리기 통계 시작.
 	// - 엔진이 매 프레임 씬을 그리기 전에 부른다. 지난 프레임의 드로우 콜 / 정점 수를 넘겨 두고 이번 프레임 값을 비운다.
 	// - 2D 경로(drawVertices, drawColoredQuads)만 센다. 3D 렌더러와 화면 효과 패스는 세지 않는다.
@@ -2542,6 +2659,10 @@ export class Graphic extends Object {
 		this.#lastFrameGeometryCacheHitCount = this.#geometryCacheHitCount;
 		this.#lastFrameGeometryRebuildCount = this.#geometryRebuildCount;
 		this.#lastFrameRetainedBatchCount = this.#retainedBatchCount;
+		if (this.#frameProfiler !== null) {
+			const lastFrameTriangleCount = this.getLastFrameTriangleCount();
+			this.#frameProfiler.recordTwoDimensionalDrawCounts(this.#lastFrameDrawCallCount, lastFrameTriangleCount);
+		}
 		this.#drawCallCount = 0;
 		this.#drawVertexCount = 0;
 		this.#culledNodeCount = 0;
