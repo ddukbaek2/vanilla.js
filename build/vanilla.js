@@ -41324,6 +41324,7 @@ var Renderer3D = class extends Object2 {
 };
 var System102 = globalThis;
 var SHADER_PREWARM_FINISH_PER_STEP = 3;
+var SHADER_PREWARM_TIME_BUDGET = 4;
 var ShaderProgramCache = class _ShaderProgramCache extends Object2 {
   static {
     __name(this, "ShaderProgramCache");
@@ -41445,13 +41446,17 @@ var ShaderProgramPrewarm = class {
   }
   #advance;
   #unitList;
+  #totalCount;
   #isReady;
+  #isGroupDriven;
   #promise;
   #resolve;
   constructor(advance, unitList) {
     this.#advance = advance;
     this.#unitList = unitList;
+    this.#totalCount = unitList.length;
     this.#isReady = false;
+    this.#isGroupDriven = false;
     this.#resolve = null;
     this.#promise = new System102.Promise((resolve) => {
       this.#resolve = resolve;
@@ -41459,12 +41464,7 @@ var ShaderProgramPrewarm = class {
     this.step();
   }
   step() {
-    if (this.#isReady) {
-      return;
-    }
-    if (this.#advance(this.#unitList)) {
-      this.#isReady = true;
-      this.#resolve();
+    if (this.#isGroupDriven || this.stepOnce()) {
       return;
     }
     if (typeof System102.requestAnimationFrame === "function") {
@@ -41477,11 +41477,135 @@ var ShaderProgramPrewarm = class {
       }, 16);
     }
   }
+  stepOnce() {
+    if (this.#isReady) {
+      return true;
+    }
+    if (this.#advance(this.#unitList)) {
+      this.#isReady = true;
+      this.#resolve();
+    }
+    return this.#isReady;
+  }
+  attachGroup() {
+    this.#isGroupDriven = true;
+  }
   isReady() {
     return this.#isReady;
   }
+  getTotalCount() {
+    return this.#totalCount;
+  }
+  getFinishedCount() {
+    if (this.#isReady) {
+      return this.#totalCount;
+    }
+    return System102.Math.max(0, this.#totalCount - this.#unitList.length);
+  }
+  getProgress() {
+    if (this.#totalCount === 0) {
+      return this.#isReady ? 1 : 0;
+    }
+    return this.getFinishedCount() / this.#totalCount;
+  }
   wait() {
     return this.#promise;
+  }
+};
+var ShaderProgramPrewarmGroup = class {
+  static {
+    __name(this, "ShaderProgramPrewarmGroup");
+  }
+  #prewarmList;
+  #promise;
+  #resolve;
+  constructor() {
+    this.#prewarmList = [];
+    this.#promise = null;
+    this.#resolve = null;
+  }
+  add(prewarm) {
+    prewarm.attachGroup();
+    this.#prewarmList.push(prewarm);
+    return this;
+  }
+  update(timeBudgetMilliseconds = SHADER_PREWARM_TIME_BUDGET) {
+    const startTime = System102.performance.now();
+    let isAdvanced = true;
+    while (isAdvanced) {
+      isAdvanced = false;
+      for (const prewarm of this.#prewarmList) {
+        if (prewarm.isReady()) {
+          continue;
+        }
+        const finishedCount = prewarm.getFinishedCount();
+        if (prewarm.stepOnce() || prewarm.getFinishedCount() > finishedCount) {
+          isAdvanced = true;
+        }
+        if (System102.performance.now() - startTime >= timeBudgetMilliseconds) {
+          isAdvanced = false;
+          break;
+        }
+      }
+    }
+    const isReady = this.isReady();
+    if (isReady && this.#resolve !== null) {
+      const resolve = this.#resolve;
+      this.#promise = null;
+      this.#resolve = null;
+      resolve();
+    }
+    return isReady;
+  }
+  isReady() {
+    return this.#prewarmList.every((prewarm) => prewarm.isReady());
+  }
+  wait() {
+    if (this.isReady()) {
+      return System102.Promise.resolve();
+    }
+    if (this.#promise === null) {
+      this.#promise = new System102.Promise((resolve) => {
+        this.#resolve = resolve;
+      });
+      this.driveFrame();
+    }
+    return this.#promise;
+  }
+  driveFrame() {
+    if (this.update(SHADER_PREWARM_TIME_BUDGET)) {
+      return;
+    }
+    if (typeof System102.requestAnimationFrame === "function") {
+      System102.requestAnimationFrame(() => {
+        this.driveFrame();
+      });
+    } else {
+      System102.setTimeout(() => {
+        this.driveFrame();
+      }, 16);
+    }
+  }
+  getTotalCount() {
+    let totalCount = 0;
+    for (const prewarm of this.#prewarmList) {
+      totalCount += prewarm.getTotalCount();
+    }
+    return totalCount;
+  }
+  getFinishedCount() {
+    let finishedCount = 0;
+    for (const prewarm of this.#prewarmList) {
+      finishedCount += prewarm.getFinishedCount();
+    }
+    return finishedCount;
+  }
+  getProgress() {
+    const totalCount = this.getTotalCount();
+    if (totalCount === 0) {
+      return this.isReady() ? 1 : 0;
+    }
+    return this.getFinishedCount() / totalCount;
   }
 };
 var System103 = globalThis;
@@ -51656,6 +51780,9 @@ var SkinnedModelRenderer = class extends Object2 {
     if (defineName === null) {
       return this.#shaderProgram;
     }
+    return this.readFilterShaderProgram(defineName);
+  }
+  readFilterShaderProgram(defineName) {
     let shaderProgram = this.#filterShaderPrograms.get(defineName);
     if (shaderProgram === void 0) {
       const fragmentShaderSource = this.#fragmentShaderSource.replace(/^(#version[^\n]*\n)/, `$1#define ${defineName}
@@ -51665,17 +51792,40 @@ var SkinnedModelRenderer = class extends Object2 {
     }
     return shaderProgram;
   }
-  readShadowFilterDefineName() {
+  readShadowFilterDefineName(shadowFilter = this.#shadowFilter) {
     let defineName = null;
-    if (this.#shadowFilter === ShadowFilter.hard) {
+    if (shadowFilter === ShadowFilter.hard) {
       defineName = "SHADOW_FILTER_HARD";
-    } else if (this.#shadowFilter === ShadowFilter.pcss16 || this.#shadowFilter === ShadowFilter.pcss32) {
+    } else if (shadowFilter === ShadowFilter.pcss16 || shadowFilter === ShadowFilter.pcss32) {
       defineName = "SHADOW_FILTER_PCSS";
     }
     if (defineName === null || !this.#fragmentShaderSource.includes(defineName)) {
       return null;
     }
     return defineName;
+  }
+  prewarm(shadowFilterList = []) {
+    this.followQualitySettings();
+    const unitList = [];
+    for (const shadowFilter of [this.#shadowFilter, ...shadowFilterList]) {
+      const defineName = this.readShadowFilterDefineName(shadowFilter);
+      if (defineName !== null && !this.#filterShaderPrograms.has(defineName) && !unitList.includes(defineName)) {
+        unitList.push(defineName);
+      }
+    }
+    return new ShaderProgramPrewarm((pendingUnitList) => this.advancePrewarm(pendingUnitList), unitList);
+  }
+  advancePrewarm(unitList) {
+    let finishBudget = SHADER_PREWARM_FINISH_PER_STEP;
+    while (finishBudget > 0 && unitList.length > 0) {
+      const defineName = unitList.shift();
+      finishBudget -= 1;
+      try {
+        this.readFilterShaderProgram(defineName);
+      } catch (error) {
+      }
+    }
+    return unitList.length === 0;
   }
   getShadowFilterRadius() {
     return readShadowFilterRadius(this.#shadowFilter);
@@ -55621,10 +55771,14 @@ var ToonPostProcess = class _ToonPostProcess {
     } else if (this.#finishRenderTarget.getWidth() !== targetWidth || this.#finishRenderTarget.getHeight() !== targetHeight) {
       this.#finishRenderTarget.resize(targetWidth, targetHeight);
     }
+    this.readFxaaPass();
+    return this.#finishRenderTarget;
+  }
+  readFxaaPass() {
     if (this.#fxaaPass === null) {
       this.#fxaaPass = new FullscreenPass(this.#webGL2RenderingContext, FXAA_FRAGMENT_SHADER);
     }
-    return this.#finishRenderTarget;
+    return this.#fxaaPass;
   }
   addAfterPostProcessPass(callback) {
     this.#afterPostProcessPassList.push(callback);
@@ -56400,6 +56554,91 @@ var ToonPostProcess = class _ToonPostProcess {
       this.applyBloomMaximumIterationCount(qualitySettings.getValue(QualityItem.bloomMaximumIterationCount));
     }
     this.applyGlareQuality(qualitySettings);
+  }
+  prewarm(options = {}) {
+    this.followQualitySettings();
+    const isAfterPostProcessDrawn = options.isAfterPostProcessDrawn === true || this.#afterPostProcessPassList.length > 0;
+    const unitList = [];
+    const compositePassKey = this.readCompositePassKey();
+    if (compositePassKey !== null && !this.#compositePassTable.has(compositePassKey)) {
+      unitList.push("composite");
+    }
+    if (this.#fxaaPass === null && (this.#isFxaaEnabled || isAfterPostProcessDrawn)) {
+      unitList.push("fxaa");
+    }
+    if (this.#afterPostProcessCopyPass === null && isAfterPostProcessDrawn && !this.#isFxaaEnabled) {
+      unitList.push("afterPostProcessCopy");
+    }
+    if (this.#glarePasses === null && this.isGlareDrawn()) {
+      unitList.push("glare");
+    }
+    if (this.#isBloomEnabled && this.#multiLevelBloomEffect === null && this.#bloomEffect.getResolutionScale() < BLOOM_RESOLUTION_SCALE_DEFAULT) {
+      unitList.push("bloomWideBright");
+    }
+    if (this.#ambientOcclusionPasses === null && this.#ambientOcclusion.isEnabled) {
+      unitList.push("ambientOcclusion");
+    }
+    if (this.#ambientOcclusionPrepass === null && this.#ambientOcclusion.isEnabled && options.isAmbientOcclusionPrepassDrawn === true) {
+      unitList.push("ambientOcclusionPrepass");
+    }
+    return new ShaderProgramPrewarm((pendingUnitList) => this.advancePrewarm(pendingUnitList), unitList);
+  }
+  readCompositePassKey() {
+    const defineList = [];
+    const toneMappingDefine = this.#useFloatColor ? TONE_MAPPING_DEFINE_TABLE[this.#toneMapping] : null;
+    if (toneMappingDefine !== null) {
+      defineList.push(toneMappingDefine);
+    }
+    if (this.isColorLookupApplied()) {
+      defineList.push("TOON_COLOR_LOOKUP");
+    }
+    return defineList.length > 0 ? defineList.join(" ") : null;
+  }
+  advancePrewarm(unitList) {
+    let finishBudget = SHADER_PREWARM_FINISH_PER_STEP;
+    while (finishBudget > 0 && unitList.length > 0) {
+      const unit = unitList.shift();
+      finishBudget -= 1;
+      try {
+        switch (unit) {
+          case "composite": {
+            this.readCompositePass();
+            break;
+          }
+          case "fxaa": {
+            this.readFxaaPass();
+            break;
+          }
+          case "afterPostProcessCopy": {
+            if (this.#afterPostProcessCopyPass === null) {
+              this.#afterPostProcessCopyPass = new FullscreenPass(this.#webGL2RenderingContext, AFTER_POST_PROCESS_COPY_FRAGMENT_SHADER);
+            }
+            break;
+          }
+          case "glare": {
+            this.readGlarePasses();
+            break;
+          }
+          case "bloomWideBright": {
+            this.#bloomEffect.readWideBrightPass();
+            break;
+          }
+          case "ambientOcclusion": {
+            this.readAmbientOcclusionPasses();
+            break;
+          }
+          case "ambientOcclusionPrepass": {
+            this.getAmbientOcclusionPrepass();
+            break;
+          }
+          default: {
+            break;
+          }
+        }
+      } catch (error) {
+      }
+    }
+    return unitList.length === 0;
   }
   getSceneRenderTarget() {
     return this.#sceneRenderTarget;
@@ -68719,6 +68958,7 @@ export {
   SCREEN_EFFECT_PARAMETER_NAMES,
   SHADER_MAXIMUM_SAMPLERS,
   SHADER_PREWARM_FINISH_PER_STEP,
+  SHADER_PREWARM_TIME_BUDGET,
   SHADOW_ATLAS_MAXIMUM_LIGHTS,
   SHADOW_PCSS_GLSL,
   SKIN_FLOAT_COUNT,
@@ -68756,6 +68996,7 @@ export {
   ShaderProgram,
   ShaderProgramCache,
   ShaderProgramPrewarm,
+  ShaderProgramPrewarmGroup,
   ShaderSprite,
   ShaderSpriteEffect,
   ShaderWarmer,
