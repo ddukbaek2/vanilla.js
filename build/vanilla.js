@@ -50352,6 +50352,9 @@ var SkinnedModelRenderer = class extends Object2 {
   #sunDirection;
   #fogColor;
   #fogRange;
+  #renderOrigin = ZERO_RENDER_ORIGIN;
+  #isRelativePass = false;
+  #shiftedModelElements = new System121.Float32Array(16);
   constructor(webGL2RenderingContext, fragmentShaderSource = null, vertexShaderSource = null) {
     super();
     const resolvedFragmentShaderSource = fragmentShaderSource ? fragmentShaderSource : SKINNED_FRAGMENTSHADER_SOURCE;
@@ -50390,18 +50393,20 @@ var SkinnedModelRenderer = class extends Object2 {
     webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
     return texture;
   }
-  draw(skinnedModel, viewProjectionElements, modelMatrixElements, cameraX, cameraY, cameraZ) {
+  draw(skinnedModel, viewProjectionElements, modelMatrixElements, cameraX, cameraY, cameraZ, worldOffset = null) {
     const webGL2RenderingContext = this.getWebGL2RenderingContext();
     const shaderProgram = this.getShaderProgram();
     shaderProgram.useProgram();
     const viewProjectionLocation = shaderProgram.getUniformLocation("viewProjectionMatrix");
     webGL2RenderingContext.uniformMatrix4fv(viewProjectionLocation, false, viewProjectionElements);
     const modelMatrixLocation = shaderProgram.getUniformLocation("modelMatrix");
-    webGL2RenderingContext.uniformMatrix4fv(modelMatrixLocation, false, modelMatrixElements);
+    const shiftedModelElements = this.readShiftedModelElements(modelMatrixElements, worldOffset);
+    webGL2RenderingContext.uniformMatrix4fv(modelMatrixLocation, false, shiftedModelElements);
     const sunDirectionLocation = shaderProgram.getUniformLocation("sunDirection");
     webGL2RenderingContext.uniform3f(sunDirectionLocation, this.#sunDirection[0], this.#sunDirection[1], this.#sunDirection[2]);
     const cameraPositionLocation = shaderProgram.getUniformLocation("cameraPosition");
-    webGL2RenderingContext.uniform3f(cameraPositionLocation, cameraX, cameraY, cameraZ);
+    const renderOrigin = this.#renderOrigin;
+    webGL2RenderingContext.uniform3f(cameraPositionLocation, cameraX - renderOrigin[0], cameraY - renderOrigin[1], cameraZ - renderOrigin[2]);
     const fogColorLocation = shaderProgram.getUniformLocation("fogColor");
     webGL2RenderingContext.uniform3f(fogColorLocation, this.#fogColor[0], this.#fogColor[1], this.#fogColor[2]);
     const fogRangeLocation = shaderProgram.getUniformLocation("fogRange");
@@ -50442,14 +50447,15 @@ var SkinnedModelRenderer = class extends Object2 {
     }
     webGL2RenderingContext.bindVertexArray(null);
   }
-  drawDepth(skinnedModel, lightViewProjectionElements, modelMatrixElements) {
+  drawDepth(skinnedModel, lightViewProjectionElements, modelMatrixElements, worldOffset = null) {
     const webGL2RenderingContext = this.getWebGL2RenderingContext();
     const depthShaderProgram = this.getDepthShaderProgram();
     depthShaderProgram.useProgram();
     const lightViewProjectionLocation = depthShaderProgram.getUniformLocation("lightViewProjectionMatrix");
     webGL2RenderingContext.uniformMatrix4fv(lightViewProjectionLocation, false, lightViewProjectionElements);
     const modelMatrixLocation = depthShaderProgram.getUniformLocation("modelMatrix");
-    webGL2RenderingContext.uniformMatrix4fv(modelMatrixLocation, false, modelMatrixElements);
+    const shiftedModelElements = this.readShiftedModelElements(modelMatrixElements, worldOffset);
+    webGL2RenderingContext.uniformMatrix4fv(modelMatrixLocation, false, shiftedModelElements);
     const skinList = skinnedModel.getSkinList();
     const drawableList = skinnedModel.getDrawableList();
     for (const drawable of drawableList) {
@@ -50465,14 +50471,15 @@ var SkinnedModelRenderer = class extends Object2 {
     }
     webGL2RenderingContext.bindVertexArray(null);
   }
-  drawWireframe(skinnedModel, viewProjectionElements, modelMatrixElements, red, green, blue, alpha) {
+  drawWireframe(skinnedModel, viewProjectionElements, modelMatrixElements, red, green, blue, alpha, worldOffset = null) {
     const webGL2RenderingContext = this.getWebGL2RenderingContext();
     const wireframeShaderProgram = this.getWireframeShaderProgram();
     wireframeShaderProgram.useProgram();
     const viewProjectionLocation = wireframeShaderProgram.getUniformLocation("viewProjectionMatrix");
     webGL2RenderingContext.uniformMatrix4fv(viewProjectionLocation, false, viewProjectionElements);
     const modelMatrixLocation = wireframeShaderProgram.getUniformLocation("modelMatrix");
-    webGL2RenderingContext.uniformMatrix4fv(modelMatrixLocation, false, modelMatrixElements);
+    const shiftedModelElements = this.readShiftedModelElements(modelMatrixElements, worldOffset);
+    webGL2RenderingContext.uniformMatrix4fv(modelMatrixLocation, false, shiftedModelElements);
     const wireframeColorLocation = wireframeShaderProgram.getUniformLocation("wireframeColor");
     webGL2RenderingContext.uniform4f(wireframeColorLocation, red, green, blue, alpha);
     const skinList = skinnedModel.getSkinList();
@@ -50513,6 +50520,29 @@ var SkinnedModelRenderer = class extends Object2 {
     webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0 + MORPH_TEXTURE_UNIT2);
     webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, drawable.morphTexture);
     webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
+  }
+  setRenderOrigin(renderOrigin) {
+    if (renderOrigin === null) {
+      this.#isRelativePass = false;
+      this.#renderOrigin = ZERO_RENDER_ORIGIN;
+      return;
+    }
+    this.#isRelativePass = true;
+    this.#renderOrigin = System121.Object.freeze([renderOrigin[0], renderOrigin[1], renderOrigin[2]]);
+  }
+  getRenderOrigin() {
+    return this.#renderOrigin;
+  }
+  readShiftedModelElements(modelMatrixElements, worldOffset) {
+    const hasWorldOffset = worldOffset !== void 0 && worldOffset !== null;
+    if (!this.#isRelativePass && !hasWorldOffset) {
+      return modelMatrixElements;
+    }
+    const renderOrigin = this.#renderOrigin;
+    const shiftX = (hasWorldOffset ? worldOffset[0] : 0) - renderOrigin[0];
+    const shiftY = (hasWorldOffset ? worldOffset[1] : 0) - renderOrigin[1];
+    const shiftZ = (hasWorldOffset ? worldOffset[2] : 0) - renderOrigin[2];
+    return writeShiftedModelElements(this.#shiftedModelElements, modelMatrixElements, shiftX, shiftY, shiftZ);
   }
   setShadowMap(shadowMapTexture, lightViewProjectionElements, texelSize) {
     this.#shadowMapTexture = shadowMapTexture;
@@ -55982,13 +56012,13 @@ var HumanSkinRenderer = class extends SkinnedModelRenderer {
     this.setLight(1, -0.7, 0.15, 0.6, 0.55, 0.65, 0.85, 0.8);
     this.setLight(2, 0.5, 0.4, -0.75, 0.9, 0.95, 1, 2.2);
   }
-  draw(skinnedModel, viewProjectionElements, modelMatrixElements, cameraX, cameraY, cameraZ) {
-    this.drawPass(skinnedModel, viewProjectionElements, modelMatrixElements, cameraX, cameraY, cameraZ, 0);
+  draw(skinnedModel, viewProjectionElements, modelMatrixElements, cameraX, cameraY, cameraZ, worldOffset = null) {
+    this.drawPass(skinnedModel, viewProjectionElements, modelMatrixElements, cameraX, cameraY, cameraZ, 0, worldOffset);
   }
-  drawBlended(skinnedModel, viewProjectionElements, modelMatrixElements, cameraX, cameraY, cameraZ) {
-    this.drawPass(skinnedModel, viewProjectionElements, modelMatrixElements, cameraX, cameraY, cameraZ, 1);
+  drawBlended(skinnedModel, viewProjectionElements, modelMatrixElements, cameraX, cameraY, cameraZ, worldOffset = null) {
+    this.drawPass(skinnedModel, viewProjectionElements, modelMatrixElements, cameraX, cameraY, cameraZ, 1, worldOffset);
   }
-  drawPass(skinnedModel, viewProjectionElements, modelMatrixElements, cameraX, cameraY, cameraZ, passMode) {
+  drawPass(skinnedModel, viewProjectionElements, modelMatrixElements, cameraX, cameraY, cameraZ, passMode, worldOffset = null) {
     this.followQualitySettings();
     const webGL2RenderingContext = this.getWebGL2RenderingContext();
     const shaderProgram = this.getShaderProgram();
@@ -55996,9 +56026,11 @@ var HumanSkinRenderer = class extends SkinnedModelRenderer {
     const viewProjectionLocation = shaderProgram.getUniformLocation("viewProjectionMatrix");
     webGL2RenderingContext.uniformMatrix4fv(viewProjectionLocation, false, viewProjectionElements);
     const modelMatrixLocation = shaderProgram.getUniformLocation("modelMatrix");
-    webGL2RenderingContext.uniformMatrix4fv(modelMatrixLocation, false, modelMatrixElements);
+    const shiftedModelElements = this.readShiftedModelElements(modelMatrixElements, worldOffset);
+    webGL2RenderingContext.uniformMatrix4fv(modelMatrixLocation, false, shiftedModelElements);
     const cameraPositionLocation = shaderProgram.getUniformLocation("cameraPosition");
-    webGL2RenderingContext.uniform3f(cameraPositionLocation, cameraX, cameraY, cameraZ);
+    const renderOrigin = this.getRenderOrigin();
+    webGL2RenderingContext.uniform3f(cameraPositionLocation, cameraX - renderOrigin[0], cameraY - renderOrigin[1], cameraZ - renderOrigin[2]);
     this.applyEnvironmentUniforms(shaderProgram);
     this.applyShadowUniforms(shaderProgram);
     const passModeLocation = shaderProgram.getUniformLocation("passMode");
@@ -56035,8 +56067,9 @@ var HumanSkinRenderer = class extends SkinnedModelRenderer {
     }
     webGL2RenderingContext.bindVertexArray(null);
   }
-  drawDepth(skinnedModel, lightViewProjectionElements, modelMatrixElements) {
+  drawDepth(skinnedModel, lightViewProjectionElements, modelMatrixElements, worldOffset = null) {
     const webGL2RenderingContext = this.getWebGL2RenderingContext();
+    const shiftedModelElements = this.readShiftedModelElements(modelMatrixElements, worldOffset);
     const skinList = skinnedModel.getSkinList();
     const drawableList = skinnedModel.getDrawableList();
     const depthShaderProgram = this.getDepthShaderProgram();
@@ -56047,7 +56080,7 @@ var HumanSkinRenderer = class extends SkinnedModelRenderer {
       const lightViewProjectionLocation = shaderProgram.getUniformLocation("lightViewProjectionMatrix");
       webGL2RenderingContext.uniformMatrix4fv(lightViewProjectionLocation, false, lightViewProjectionElements);
       const modelMatrixLocation = shaderProgram.getUniformLocation("modelMatrix");
-      webGL2RenderingContext.uniformMatrix4fv(modelMatrixLocation, false, modelMatrixElements);
+      webGL2RenderingContext.uniformMatrix4fv(modelMatrixLocation, false, shiftedModelElements);
       const coverageTextureLocation = shaderProgram.getUniformLocation("coverageTexture");
       for (const drawable of drawableList) {
         const shadingMode = this.getMaterialShadingMode(drawable.material);
@@ -63627,6 +63660,8 @@ var ToonVfxDecalMode = System161.Object.freeze({ scorch: 0, glow: 1, ring: 2, st
 var TOON_VFX_DEFAULT_PARTICLE_CAPACITY = 3e3;
 var PARTICLE_FLOAT_COUNT = 28;
 var NO_FLOOR = -1e5;
+var ZERO_ORIGIN = System161.Object.freeze([0, 0, 0]);
+var PARTICLE_FLOOR_INDEX = 19;
 var FIREBALL_SEGMENTS = [32, 20];
 var BAND_SEGMENTS = [96, 8];
 var LATHE_SEGMENTS = [40, 28];
@@ -63714,6 +63749,7 @@ uniform mat4 viewProjectionMatrix;
 uniform vec3 viewDirection;
 uniform vec3 cameraRight;
 uniform vec3 cameraUp;
+uniform vec3 particleOrigin;
 uniform float time;
 out vec2 cornerCoordinate;
 out float particleProgress;
@@ -63756,7 +63792,7 @@ void main() {
 		right = (cameraRight * cosine + cameraUp * sine) * size * 0.5;
 		up = (cameraUp * cosine - cameraRight * sine) * size * 0.5;
 	}
-	vec3 worldPosition = position + right * vertexCorner.x + up * vertexCorner.y;
+	vec3 worldPosition = position + right * vertexCorner.x + up * vertexCorner.y + particleOrigin;
 	gl_Position = viewProjectionMatrix * vec4(worldPosition, 1.0);
 	cornerCoordinate = vertexCorner * 0.5 + 0.5;
 	particleProgress = progress;
@@ -64557,6 +64593,9 @@ var ToonVfx = class {
   #time;
   #seededRandom;
   #floorHeightReader;
+  #particleOrigin = ZERO_ORIGIN;
+  #renderOrigin = ZERO_ORIGIN;
+  #isParticleOriginWritten = false;
   constructor(webGL2RenderingContext, particleCapacity = TOON_VFX_DEFAULT_PARTICLE_CAPACITY) {
     this.#webGL2RenderingContext = webGL2RenderingContext;
     this.#atlasTexture = null;
@@ -64806,6 +64845,36 @@ var ToonVfx = class {
     const floorHeightReader = this.#floorHeightReader;
     return floorHeightReader(x, z);
   }
+  setParticleOrigin(particleOrigin) {
+    const previousOrigin = this.#particleOrigin;
+    const shiftX = previousOrigin[0] - particleOrigin[0];
+    const shiftY = previousOrigin[1] - particleOrigin[1];
+    const shiftZ = previousOrigin[2] - particleOrigin[2];
+    if (shiftX === 0 && shiftY === 0 && shiftZ === 0) {
+      return;
+    }
+    this.#particleOrigin = System161.Object.freeze([particleOrigin[0], particleOrigin[1], particleOrigin[2]]);
+    this.rebaseParticleValues(this.#particleData, this.#particleUsedCount, shiftX, shiftY, shiftZ);
+    this.rebaseParticleValues(this.#glintData, this.#queuedGlintCount, shiftX, shiftY, shiftZ);
+    if (this.#particleUsedCount > 0) {
+      this.#isParticleDirty = true;
+    }
+  }
+  getParticleOrigin() {
+    return this.#particleOrigin;
+  }
+  rebaseParticleValues(values, count, shiftX, shiftY, shiftZ) {
+    for (let index = 0; index < count; ++index) {
+      const offset = index * PARTICLE_FLOAT_COUNT;
+      values[offset] = values[offset] + shiftX;
+      values[offset + 1] = values[offset + 1] + shiftY;
+      values[offset + 2] = values[offset + 2] + shiftZ;
+      const floorValue = values[offset + PARTICLE_FLOOR_INDEX];
+      if (floorValue !== NO_FLOOR) {
+        values[offset + PARTICLE_FLOOR_INDEX] = floorValue + shiftY;
+      }
+    }
+  }
   getTime() {
     return this.#time;
   }
@@ -64870,6 +64939,13 @@ var ToonVfx = class {
     let floor2 = options.floor !== void 0 ? options.floor : NO_FLOOR;
     if (options.floor === void 0 && options.isGrounded === true) {
       floor2 = this.readFloorHeight(position[0], position[2]);
+    }
+    const particleOrigin = this.#particleOrigin;
+    const startX = position[0] - particleOrigin[0];
+    const startY = position[1] - particleOrigin[1];
+    const startZ = position[2] - particleOrigin[2];
+    if (floor2 !== NO_FLOOR) {
+      floor2 -= particleOrigin[1];
     }
     const direction = options.direction !== void 0 ? options.direction : [0, 1, 0];
     const spread = options.spread !== void 0 ? options.spread : System161.Math.PI;
@@ -64966,7 +65042,7 @@ var ToonVfx = class {
         velocityY = -offsetY / life;
         velocityZ = -offsetZ / life;
       }
-      this.writeParticle([position[0] + offsetX, position[1] + offsetY, position[2] + offsetZ, this.#time + delay - age], [velocityX, velocityY, velocityZ, life], [options.gravity !== void 0 ? options.gravity : 0, options.drag !== void 0 ? options.drag : 0, size, sizeEnd], [color[0], color[1], color[2], ramp], [look, options.stretch !== void 0 ? options.stretch : 0, spin, floor2], [options.brightness !== void 0 ? options.brightness : 1, options.alpha !== void 0 ? options.alpha : 1, seededRandom.nextValue(), options.fadeIn !== void 0 ? options.fadeIn : 0], [options.sizeCurve !== void 0 ? options.sizeCurve : 1, options.rim !== void 0 ? options.rim : 0, 0, 0]);
+      this.writeParticle([startX + offsetX, startY + offsetY, startZ + offsetZ, this.#time + delay - age], [velocityX, velocityY, velocityZ, life], [options.gravity !== void 0 ? options.gravity : 0, options.drag !== void 0 ? options.drag : 0, size, sizeEnd], [color[0], color[1], color[2], ramp], [look, options.stretch !== void 0 ? options.stretch : 0, spin, floor2], [options.brightness !== void 0 ? options.brightness : 1, options.alpha !== void 0 ? options.alpha : 1, seededRandom.nextValue(), options.fadeIn !== void 0 ? options.fadeIn : 0], [options.sizeCurve !== void 0 ? options.sizeCurve : 1, options.rim !== void 0 ? options.rim : 0, 0, 0]);
     }
   }
   writeParticle(start, velocity, motion, color, look, extra, shape) {
@@ -65077,7 +65153,8 @@ var ToonVfx = class {
     const size = options.size !== void 0 ? options.size : 0.2;
     const color = options.color !== void 0 ? options.color : [1, 1, 1];
     const angle = options.angle !== void 0 ? options.angle : 0;
-    const values = [[position[0], position[1], position[2], this.#time], [0, 0, 0, 1e6], [0, 0, size, size], [color[0], color[1], color[2], options.ramp !== void 0 ? options.ramp : -1], [options.look !== void 0 ? options.look : ToonVfxLook.soft, 0, 0, NO_FLOOR], [options.brightness !== void 0 ? options.brightness : 1, options.alpha !== void 0 ? options.alpha : 1, angle / (System161.Math.PI * 2), 0], [1, options.rim !== void 0 ? options.rim : 0, 0, 0]];
+    const particleOrigin = this.#particleOrigin;
+    const values = [[position[0] - particleOrigin[0], position[1] - particleOrigin[1], position[2] - particleOrigin[2], this.#time], [0, 0, 0, 1e6], [0, 0, size, size], [color[0], color[1], color[2], options.ramp !== void 0 ? options.ramp : -1], [options.look !== void 0 ? options.look : ToonVfxLook.soft, 0, 0, NO_FLOOR], [options.brightness !== void 0 ? options.brightness : 1, options.alpha !== void 0 ? options.alpha : 1, angle / (System161.Math.PI * 2), 0], [1, options.rim !== void 0 ? options.rim : 0, 0, 0]];
     const glintData = this.#glintData;
     let offset = this.#queuedGlintCount * PARTICLE_FLOAT_COUNT;
     for (const value of values) {
@@ -65115,7 +65192,8 @@ var ToonVfx = class {
   isShaking() {
     return this.#shaker.isShaking();
   }
-  draw(viewMatrix, projectionMatrix) {
+  draw(viewMatrix, projectionMatrix, renderOrigin = null) {
+    this.#renderOrigin = renderOrigin !== null ? renderOrigin : ZERO_ORIGIN;
     const isParticleLive = this.#particleUsedCount > 0 && this.#time < this.#particleLiveUntil;
     for (const lightning of this.#lightnings) {
       if (lightning.age < 0) {
@@ -65220,8 +65298,9 @@ var ToonVfx = class {
     const decalProgram = this.#decalProgram;
     const grow = decal.growSeconds > 0 ? 1 - System161.Math.pow(1 - System161.Math.min(1, System161.Math.max(0, decal.age) / decal.growSeconds), 2) : 1;
     const radius = decal.startRadius + (decal.radius - decal.startRadius) * grow;
-    webGL2RenderingContext.uniform4f(decalProgram.getUniformLocation("decalShape"), decal.x, decal.z, radius, decal.angle);
-    webGL2RenderingContext.uniform1f(decalProgram.getUniformLocation("decalHeight"), decal.floorHeight + DECAL_LIFT);
+    const renderOrigin = this.#renderOrigin;
+    webGL2RenderingContext.uniform4f(decalProgram.getUniformLocation("decalShape"), decal.x - renderOrigin[0], decal.z - renderOrigin[2], radius, decal.angle);
+    webGL2RenderingContext.uniform1f(decalProgram.getUniformLocation("decalHeight"), decal.floorHeight - renderOrigin[1] + DECAL_LIFT);
     webGL2RenderingContext.uniform1f(decalProgram.getUniformLocation("decalSlot"), decal.slot);
     webGL2RenderingContext.uniform1f(decalProgram.getUniformLocation("decalAlpha"), alpha);
     webGL2RenderingContext.uniform1f(decalProgram.getUniformLocation("decalHeat"), heat);
@@ -65242,6 +65321,7 @@ var ToonVfx = class {
     const rimColor = this.#rimColor;
     webGL2RenderingContext.uniform3f(bandProgram.getUniformLocation("rimColor"), rimColor[0], rimColor[1], rimColor[2]);
     webGL2RenderingContext.bindVertexArray(this.#bandMesh.vertexArray);
+    const renderOrigin = this.#renderOrigin;
     for (const band of this.#bands) {
       const activeAge = band.age - band.delay;
       if (activeAge < 0) {
@@ -65260,12 +65340,15 @@ var ToonVfx = class {
       webGL2RenderingContext.uniform1f(bandProgram.getUniformLocation("bandAlpha"), alpha);
       webGL2RenderingContext.uniform1f(bandProgram.getUniformLocation("bandRim"), band.rim);
       webGL2RenderingContext.uniform1f(bandProgram.getUniformLocation("bandFlat"), 1);
-      webGL2RenderingContext.uniform4f(bandProgram.getUniformLocation("bandShape"), band.x, band.z, radius, System161.Math.min(radius, width * 2.6));
-      webGL2RenderingContext.uniform2f(bandProgram.getUniformLocation("bandLift"), 0, band.floorHeight + GROUND_GLOW_LIFT);
+      const bandX = band.x - renderOrigin[0];
+      const bandZ = band.z - renderOrigin[2];
+      const floorHeight = band.floorHeight - renderOrigin[1];
+      webGL2RenderingContext.uniform4f(bandProgram.getUniformLocation("bandShape"), bandX, bandZ, radius, System161.Math.min(radius, width * 2.6));
+      webGL2RenderingContext.uniform2f(bandProgram.getUniformLocation("bandLift"), 0, floorHeight + GROUND_GLOW_LIFT);
       webGL2RenderingContext.drawElements(webGL2RenderingContext.TRIANGLES, this.#bandMesh.indexCount, webGL2RenderingContext.UNSIGNED_SHORT, 0);
       webGL2RenderingContext.uniform1f(bandProgram.getUniformLocation("bandFlat"), 0);
-      webGL2RenderingContext.uniform4f(bandProgram.getUniformLocation("bandShape"), band.x, band.z, radius, width);
-      webGL2RenderingContext.uniform2f(bandProgram.getUniformLocation("bandLift"), band.lift * (1 - progress * 0.5), band.floorHeight + band.height);
+      webGL2RenderingContext.uniform4f(bandProgram.getUniformLocation("bandShape"), bandX, bandZ, radius, width);
+      webGL2RenderingContext.uniform2f(bandProgram.getUniformLocation("bandLift"), band.lift * (1 - progress * 0.5), floorHeight + band.height);
       webGL2RenderingContext.drawElements(webGL2RenderingContext.TRIANGLES, this.#bandMesh.indexCount, webGL2RenderingContext.UNSIGNED_SHORT, 0);
     }
   }
@@ -65279,6 +65362,7 @@ var ToonVfx = class {
     const viewDirection = frame.viewDirection;
     webGL2RenderingContext.uniform4f(plumeProgram.getUniformLocation("cameraPoint"), viewDirection[0], viewDirection[1], viewDirection[2], 0);
     webGL2RenderingContext.bindVertexArray(this.#latheMesh.vertexArray);
+    const renderOrigin = this.#renderOrigin;
     for (const plume of this.#plumes) {
       if (plume.age < 0) {
         continue;
@@ -65286,9 +65370,9 @@ var ToonVfx = class {
       const progress = System161.Math.min(1, plume.age / plume.life);
       const alpha = smoothStep(0, 0.08, progress) * (1 - smoothStep(0.6, 1, progress));
       const heat = System161.Math.max(0, 1 - progress * 1.4);
-      webGL2RenderingContext.uniform4f(plumeProgram.getUniformLocation("plumeShape"), plume.x, plume.z, plume.height, plume.capRadius);
+      webGL2RenderingContext.uniform4f(plumeProgram.getUniformLocation("plumeShape"), plume.x - renderOrigin[0], plume.z - renderOrigin[2], plume.height, plume.capRadius);
       webGL2RenderingContext.uniform4f(plumeProgram.getUniformLocation("plumeMotion"), progress, plume.age, plume.seed, plume.stemRadius);
-      webGL2RenderingContext.uniform1f(plumeProgram.getUniformLocation("plumeBase"), plume.floorHeight);
+      webGL2RenderingContext.uniform1f(plumeProgram.getUniformLocation("plumeBase"), plume.floorHeight - renderOrigin[1]);
       webGL2RenderingContext.uniform4f(plumeProgram.getUniformLocation("plumeLook"), alpha, heat, plume.ramp, plume.age);
       webGL2RenderingContext.uniform3f(plumeProgram.getUniformLocation("smokeColor"), plume.smokeColor[0], plume.smokeColor[1], plume.smokeColor[2]);
       webGL2RenderingContext.drawElements(webGL2RenderingContext.TRIANGLES, this.#latheMesh.indexCount, webGL2RenderingContext.UNSIGNED_SHORT, 0);
@@ -65306,6 +65390,7 @@ var ToonVfx = class {
     const rimColor = this.#rimColor;
     webGL2RenderingContext.uniform3f(fireballProgram.getUniformLocation("rimColor"), rimColor[0], rimColor[1], rimColor[2]);
     webGL2RenderingContext.bindVertexArray(this.#sphereMesh.vertexArray);
+    const renderOrigin = this.#renderOrigin;
     for (const fireball of this.#fireballs) {
       if (fireball.age < 0) {
         continue;
@@ -65315,7 +65400,7 @@ var ToonVfx = class {
       const radius = fireball.radius * (0.25 + 0.75 * grow) * (1 + 0.25 * progress);
       const heat = System161.Math.max(0, 1 - System161.Math.pow(progress, 1.4) * 1.25);
       const alpha = 1 - smoothStep(0.55, 1, progress);
-      webGL2RenderingContext.uniform4f(fireballProgram.getUniformLocation("ballCenter"), fireball.x, fireball.y + fireball.rise * progress, fireball.z, radius);
+      webGL2RenderingContext.uniform4f(fireballProgram.getUniformLocation("ballCenter"), fireball.x - renderOrigin[0], fireball.y - renderOrigin[1] + fireball.rise * progress, fireball.z - renderOrigin[2], radius);
       webGL2RenderingContext.uniform1f(fireballProgram.getUniformLocation("ballTime"), fireball.age);
       webGL2RenderingContext.uniform1f(fireballProgram.getUniformLocation("ballSeed"), fireball.seed);
       webGL2RenderingContext.uniform1f(fireballProgram.getUniformLocation("ballBoil"), fireball.boil);
@@ -65337,12 +65422,13 @@ var ToonVfx = class {
     const cameraPoint = frame.cameraPoint;
     webGL2RenderingContext.uniform4f(beamProgram.getUniformLocation("cameraPoint"), cameraPoint[0], cameraPoint[1], cameraPoint[2], cameraPoint[3]);
     webGL2RenderingContext.bindVertexArray(this.#latheMesh.vertexArray);
+    const renderOrigin = this.#renderOrigin;
     for (const beam of this.#queuedBeams) {
       const start = beam.start;
       const axis = [beam.end[0] - start[0], beam.end[1] - start[1], beam.end[2] - start[2]];
       const beamLength = System161.Math.hypot(axis[0], axis[1], axis[2]);
       const sides = readAxisSides(axis);
-      webGL2RenderingContext.uniform3f(beamProgram.getUniformLocation("beamStart"), start[0], start[1], start[2]);
+      webGL2RenderingContext.uniform3f(beamProgram.getUniformLocation("beamStart"), start[0] - renderOrigin[0], start[1] - renderOrigin[1], start[2] - renderOrigin[2]);
       webGL2RenderingContext.uniform3f(beamProgram.getUniformLocation("beamAxis"), axis[0], axis[1], axis[2]);
       webGL2RenderingContext.uniform3f(beamProgram.getUniformLocation("beamSideA"), sides[0][0], sides[0][1], sides[0][2]);
       webGL2RenderingContext.uniform3f(beamProgram.getUniformLocation("beamSideB"), sides[1][0], sides[1][1], sides[1][2]);
@@ -65368,6 +65454,7 @@ var ToonVfx = class {
     }
     const ribbonData = this.#ribbonData;
     const ribbonLengths = [];
+    const renderOrigin = this.#renderOrigin;
     let offset = 0;
     for (const ribbon of ribbons) {
       const points = ribbon.points;
@@ -65382,13 +65469,16 @@ var ToonVfx = class {
           ribbonLength += System161.Math.hypot(point[0] - previous[0], point[1] - previous[1], point[2] - previous[2]);
         }
         const tangent = [next[0] - previous[0], next[1] - previous[1], next[2] - previous[2]];
+        const pointX = point[0] - renderOrigin[0];
+        const pointY = point[1] - renderOrigin[1];
+        const pointZ = point[2] - renderOrigin[2];
         let towardX = cameraPoint[0];
         let towardY = cameraPoint[1];
         let towardZ = cameraPoint[2];
         if (cameraPoint[3] > 0.5) {
-          towardX -= point[0];
-          towardY -= point[1];
-          towardZ -= point[2];
+          towardX -= pointX;
+          towardY -= pointY;
+          towardZ -= pointZ;
         }
         let sideX = tangent[1] * towardZ - tangent[2] * towardY;
         let sideY = tangent[2] * towardX - tangent[0] * towardZ;
@@ -65402,9 +65492,9 @@ var ToonVfx = class {
         sideZ *= halfWidth / sideLength;
         for (const across of [1, 0]) {
           const sign = across === 1 ? 1 : -1;
-          ribbonData[offset] = point[0] + sideX * sign;
-          ribbonData[offset + 1] = point[1] + sideY * sign;
-          ribbonData[offset + 2] = point[2] + sideZ * sign;
+          ribbonData[offset] = pointX + sideX * sign;
+          ribbonData[offset + 1] = pointY + sideY * sign;
+          ribbonData[offset + 2] = pointZ + sideZ * sign;
           ribbonData[offset + 3] = along;
           ribbonData[offset + 4] = across;
           offset += RIBBON_FLOAT_COUNT;
@@ -65450,6 +65540,16 @@ var ToonVfx = class {
     const rimColor = this.#rimColor;
     webGL2RenderingContext.uniform3f(particleProgram.getUniformLocation("rimColor"), rimColor[0], rimColor[1], rimColor[2]);
     webGL2RenderingContext.uniform1fv(particleProgram.getUniformLocation("lookGains"), this.#lookGains);
+    const particleOrigin = this.#particleOrigin;
+    const renderOrigin = this.#renderOrigin;
+    const shiftX = particleOrigin[0] - renderOrigin[0];
+    const shiftY = particleOrigin[1] - renderOrigin[1];
+    const shiftZ = particleOrigin[2] - renderOrigin[2];
+    const hasShift = shiftX !== 0 || shiftY !== 0 || shiftZ !== 0;
+    if (hasShift || this.#isParticleOriginWritten) {
+      webGL2RenderingContext.uniform3f(particleProgram.getUniformLocation("particleOrigin"), shiftX, shiftY, shiftZ);
+      this.#isParticleOriginWritten = hasShift;
+    }
     if (isParticleLive) {
       webGL2RenderingContext.bindVertexArray(this.#particleVertexArray);
       const usedCount = this.#particleUsedCount;
