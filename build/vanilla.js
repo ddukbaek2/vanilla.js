@@ -7307,6 +7307,7 @@ var FullscreenPass = class extends Object2 {
 };
 var System22 = globalThis;
 var BACKDROP_BLUR_MAXIMUM_PASS_SIGMA = 4;
+var BACKDROP_BLUR_MAXIMUM_MERGED_STEP_COUNT = 2;
 var BACKDROP_BLUR_IDENTITY_SIGMA = 0.03;
 var MIRROR_SAMPLE_SOURCE = `
 uniform sampler2D sourceTexture;
@@ -7325,21 +7326,16 @@ vec4 sampleClamped(vec2 localPoint) {
 	return texture(sourceTexture, (sourceRect.xy + clampedPoint) / sourceTextureSize);
 }
 `;
-var DOWNSAMPLE_FRAGMENTSHADER_SOURCE = `#version 300 es
+var DOWNSAMPLE_FRAGMENTSHADER_HEAD_SOURCE = `#version 300 es
 precision highp float;
 ${MIRROR_SAMPLE_SOURCE}
-uniform vec2 targetToSourceScale;
-uniform vec2 targetToSourceOffset;
 uniform int isMirrorSample;
 out vec4 outputColor;
-void main() {
-	vec2 sourcePoint = gl_FragCoord.xy * targetToSourceScale + targetToSourceOffset;
+vec4 sampleSource(vec2 sourcePoint) {
 	if (isMirrorSample == 1) {
-		outputColor = sampleMirrored(sourcePoint);
+		return sampleMirrored(sourcePoint);
 	}
-	else {
-		outputColor = sampleClamped(sourcePoint);
-	}
+	return sampleClamped(sourcePoint);
 }
 `;
 var GAUSSIAN_FRAGMENTSHADER_SOURCE = `#version 300 es
@@ -7377,10 +7373,54 @@ void main() {
 var TARGET_USAGE_DOWNSAMPLE_EVEN = 0;
 var TARGET_USAGE_DOWNSAMPLE_ODD = 1;
 var TARGET_USAGE_HORIZONTAL = 2;
-var TARGET_USAGE_VERTICAL = 3;
 var TARGET_USAGE_SOURCE_COPY = 4;
+var TARGET_USAGE_RESULT = 5;
 var MULTI_PASS_STEP_LIMIT = 0.9;
 var NEAR_IDENTITY_STEP_LIMIT = 1 - 1e-3;
+function createDownsampleFragmentShaderSource(mergedStepCount) {
+  const axisList = [{ name: "X", coordinate: "x", ratio: "x", shift: "y" }, { name: "Y", coordinate: "y", ratio: "z", shift: "w" }];
+  const lineList = [];
+  for (const axis of axisList) {
+    lineList.push(`	float point${axis.name}_0_0 = gl_FragCoord.${axis.coordinate};`);
+    lineList.push(`	float weight${axis.name}_0_0 = 1.0;`);
+  }
+  let entryCount = 1;
+  let stageIndex = 0;
+  for (let stepIndex = mergedStepCount - 1; stepIndex >= 1; --stepIndex) {
+    for (let entryIndex = 0; entryIndex < entryCount; ++entryIndex) {
+      for (const axis of axisList) {
+        const entryName = `${axis.name}_${stageIndex}_${entryIndex}`;
+        const firstChildName = `${axis.name}_${stageIndex + 1}_${entryIndex * 2}`;
+        const secondChildName = `${axis.name}_${stageIndex + 1}_${entryIndex * 2 + 1}`;
+        lineList.push(`	float sample${entryName} = clamp(point${entryName} * stepMappingList[${stepIndex}].${axis.ratio} + stepMappingList[${stepIndex}].${axis.shift}, 0.5, levelSizeList[${stepIndex}].${axis.coordinate} - 0.5) - 0.5;`);
+        lineList.push(`	float base${entryName} = floor(sample${entryName});`);
+        lineList.push(`	float fraction${entryName} = sample${entryName} - base${entryName};`);
+        lineList.push(`	float point${firstChildName} = base${entryName} + 0.5;`);
+        lineList.push(`	float weight${firstChildName} = weight${entryName} * (1.0 - fraction${entryName});`);
+        lineList.push(`	float point${secondChildName} = min(base${entryName} + 1.5, levelSizeList[${stepIndex}].${axis.coordinate} - 0.5);`);
+        lineList.push(`	float weight${secondChildName} = weight${entryName} * fraction${entryName};`);
+      }
+    }
+    entryCount *= 2;
+    stageIndex += 1;
+  }
+  lineList.push("	vec4 sum = vec4(0.0);");
+  for (let indexY = 0; indexY < entryCount; ++indexY) {
+    for (let indexX = 0; indexX < entryCount; ++indexX) {
+      const nameX = `X_${stageIndex}_${indexX}`;
+      const nameY = `Y_${stageIndex}_${indexY}`;
+      lineList.push(`	sum += sampleSource(vec2(point${nameX} * stepMappingList[0].x + stepMappingList[0].y, point${nameY} * stepMappingList[0].z + stepMappingList[0].w)) * (weight${nameX} * weight${nameY});`);
+    }
+  }
+  lineList.push("	outputColor = sum;");
+  return `${DOWNSAMPLE_FRAGMENTSHADER_HEAD_SOURCE}uniform vec4 stepMappingList[${mergedStepCount}];
+uniform vec2 levelSizeList[${mergedStepCount}];
+void main() {
+${lineList.join("\n")}
+}
+`;
+}
+__name(createDownsampleFragmentShaderSource, "createDownsampleFragmentShaderSource");
 function calculateBackdropBlurStepCount(sigma, resolutionScale) {
   let netScale = sigma > BACKDROP_BLUR_MAXIMUM_PASS_SIGMA ? BACKDROP_BLUR_MAXIMUM_PASS_SIGMA / sigma : 1;
   netScale = System22.Math.min(netScale, resolutionScale);
@@ -7425,7 +7465,7 @@ var BackdropBlurRenderer = class extends Object2 {
     __name(this, "BackdropBlurRenderer");
   }
   #webGL2RenderingContext;
-  #downsamplePass;
+  #downsamplePassList;
   #gaussianPass;
   #targetTable;
   #frameSerial;
@@ -7435,10 +7475,12 @@ var BackdropBlurRenderer = class extends Object2 {
   #currentLevelY;
   #nextLevelX;
   #nextLevelY;
+  #stepMappingValueList;
+  #levelSizeValueList;
   constructor(webGL2RenderingContext) {
     super();
     this.#webGL2RenderingContext = webGL2RenderingContext;
-    this.#downsamplePass = null;
+    this.#downsamplePassList = new System22.Array(BACKDROP_BLUR_MAXIMUM_MERGED_STEP_COUNT).fill(null);
     this.#gaussianPass = null;
     this.#targetTable = /* @__PURE__ */ new Map();
     this.#frameSerial = 0;
@@ -7448,6 +7490,8 @@ var BackdropBlurRenderer = class extends Object2 {
     this.#currentLevelY = [0, 0, 1];
     this.#nextLevelX = [0, 0, 1];
     this.#nextLevelY = [0, 0, 1];
+    this.#stepMappingValueList = new System22.Float32Array(BACKDROP_BLUR_MAXIMUM_MERGED_STEP_COUNT * 4);
+    this.#levelSizeValueList = new System22.Float32Array(BACKDROP_BLUR_MAXIMUM_MERGED_STEP_COUNT * 2);
   }
   beginFrame() {
     this.#frameSerial += 1;
@@ -7461,7 +7505,7 @@ var BackdropBlurRenderer = class extends Object2 {
       }
     }
   }
-  blur(sourceTarget, sourceRect, sigmaX, sigmaY, resolutionScale, isFloatTarget, isSourceFilterable) {
+  blur(sourceTarget, sourceRect, sigmaX, sigmaY, resolutionScale, isFloatTarget, isSourceFilterable, resultSlot = 0) {
     const webGL2RenderingContext = this.#webGL2RenderingContext;
     const internalFormat = isFloatTarget || !isSourceFilterable ? webGL2RenderingContext.RGBA16F : webGL2RenderingContext.RGBA8;
     const regionWidth = sourceRect.width;
@@ -7502,18 +7546,37 @@ var BackdropBlurRenderer = class extends Object2 {
     describeBackdropBlurLevel(regionWidth, 0, 0, currentLevelX);
     describeBackdropBlurLevel(regionHeight, 0, 0, currentLevelY);
     const stepCount = System22.Math.max(stepCountX, stepCountY);
-    for (let stepIndex = 1; stepIndex <= stepCount; ++stepIndex) {
-      describeBackdropBlurLevel(regionWidth, stepCountX, stepIndex, nextLevelX);
-      describeBackdropBlurLevel(regionHeight, stepCountY, stepIndex, nextLevelY);
-      const usage = stepIndex % 2 === 0 ? TARGET_USAGE_DOWNSAMPLE_EVEN : TARGET_USAGE_DOWNSAMPLE_ODD;
-      const target = this.ensureTarget(internalFormat, nextLevelX[0], nextLevelY[0], usage);
-      const downsamplePass = this.ensureDownsamplePass();
+    const stepMappingValueList = this.#stepMappingValueList;
+    const levelSizeValueList = this.#levelSizeValueList;
+    let downsamplePassIndex = 0;
+    for (let firstStepIndex = 1; firstStepIndex <= stepCount; firstStepIndex += BACKDROP_BLUR_MAXIMUM_MERGED_STEP_COUNT) {
+      const mergedStepCount = System22.Math.min(BACKDROP_BLUR_MAXIMUM_MERGED_STEP_COUNT, stepCount - firstStepIndex + 1);
+      for (let mergedStepIndex = 0; mergedStepIndex < mergedStepCount; ++mergedStepIndex) {
+        describeBackdropBlurLevel(regionWidth, stepCountX, firstStepIndex + mergedStepIndex, nextLevelX);
+        describeBackdropBlurLevel(regionHeight, stepCountY, firstStepIndex + mergedStepIndex, nextLevelY);
+        stepMappingValueList[mergedStepIndex * 4] = nextLevelX[2] / currentLevelX[2];
+        stepMappingValueList[mergedStepIndex * 4 + 1] = (nextLevelX[1] - currentLevelX[1]) / currentLevelX[2];
+        stepMappingValueList[mergedStepIndex * 4 + 2] = nextLevelY[2] / currentLevelY[2];
+        stepMappingValueList[mergedStepIndex * 4 + 3] = (nextLevelY[1] - currentLevelY[1]) / currentLevelY[2];
+        levelSizeValueList[mergedStepIndex * 2] = currentLevelX[0];
+        levelSizeValueList[mergedStepIndex * 2 + 1] = currentLevelY[0];
+        currentLevelX[0] = nextLevelX[0];
+        currentLevelX[1] = nextLevelX[1];
+        currentLevelX[2] = nextLevelX[2];
+        currentLevelY[0] = nextLevelY[0];
+        currentLevelY[1] = nextLevelY[1];
+        currentLevelY[2] = nextLevelY[2];
+      }
+      const usage = downsamplePassIndex % 2 === 0 ? TARGET_USAGE_DOWNSAMPLE_ODD : TARGET_USAGE_DOWNSAMPLE_EVEN;
+      const target = this.ensureTarget(internalFormat, currentLevelX[0], currentLevelY[0], usage);
+      const downsamplePass = this.ensureDownsamplePass(mergedStepCount);
       this.beginPass(downsamplePass, target, currentTexture, currentTextureWidth, currentTextureHeight, currentRect);
-      webGL2RenderingContext.uniform2f(downsamplePass.getUniformLocation("targetToSourceScale"), nextLevelX[2] / currentLevelX[2], nextLevelY[2] / currentLevelY[2]);
-      webGL2RenderingContext.uniform2f(downsamplePass.getUniformLocation("targetToSourceOffset"), (nextLevelX[1] - currentLevelX[1]) / currentLevelX[2], (nextLevelY[1] - currentLevelY[1]) / currentLevelY[2]);
-      webGL2RenderingContext.uniform1i(downsamplePass.getUniformLocation("isMirrorSample"), stepIndex === 1 ? 1 : 0);
+      webGL2RenderingContext.uniform4fv(downsamplePass.getUniformLocation("stepMappingList"), stepMappingValueList, 0, mergedStepCount * 4);
+      webGL2RenderingContext.uniform2fv(downsamplePass.getUniformLocation("levelSizeList"), levelSizeValueList, 0, mergedStepCount * 2);
+      webGL2RenderingContext.uniform1i(downsamplePass.getUniformLocation("isMirrorSample"), firstStepIndex === 1 ? 1 : 0);
       downsamplePass.draw();
       passCount += 1;
+      downsamplePassIndex += 1;
       currentTexture = target.texture;
       currentTextureWidth = target.width;
       currentTextureHeight = target.height;
@@ -7521,12 +7584,6 @@ var BackdropBlurRenderer = class extends Object2 {
       currentRect[1] = 0;
       currentRect[2] = target.width;
       currentRect[3] = target.height;
-      currentLevelX[0] = nextLevelX[0];
-      currentLevelX[1] = nextLevelX[1];
-      currentLevelX[2] = nextLevelX[2];
-      currentLevelY[0] = nextLevelY[0];
-      currentLevelY[1] = nextLevelY[1];
-      currentLevelY[2] = nextLevelY[2];
     }
     const blurWidth = currentRect[2];
     const blurHeight = currentRect[3];
@@ -7534,8 +7591,11 @@ var BackdropBlurRenderer = class extends Object2 {
     const passSigmaY = stepCountY > 0 ? System22.Math.min(sigmaY * blurHeight / regionHeight, BACKDROP_BLUR_MAXIMUM_PASS_SIGMA) : sigmaY;
     let resultTarget = null;
     const gaussianPass = this.ensureGaussianPass();
-    if (passSigmaX > BACKDROP_BLUR_IDENTITY_SIGMA) {
-      const target = this.ensureTarget(internalFormat, blurWidth, blurHeight, TARGET_USAGE_HORIZONTAL);
+    const isHorizontalPassDrawn = passSigmaX > BACKDROP_BLUR_IDENTITY_SIGMA;
+    const isVerticalPassDrawn = passSigmaY > BACKDROP_BLUR_IDENTITY_SIGMA || !isHorizontalPassDrawn;
+    if (isHorizontalPassDrawn) {
+      const horizontalUsage = isVerticalPassDrawn ? TARGET_USAGE_HORIZONTAL : TARGET_USAGE_RESULT + resultSlot;
+      const target = this.ensureTarget(internalFormat, blurWidth, blurHeight, horizontalUsage);
       this.beginPass(gaussianPass, target, currentTexture, currentTextureWidth, currentTextureHeight, currentRect);
       webGL2RenderingContext.uniform2f(gaussianPass.getUniformLocation("blurDirection"), 1, 0);
       webGL2RenderingContext.uniform1f(gaussianPass.getUniformLocation("sigma"), passSigmaX);
@@ -7548,8 +7608,8 @@ var BackdropBlurRenderer = class extends Object2 {
       currentRect[0] = 0;
       currentRect[1] = 0;
     }
-    if (passSigmaY > BACKDROP_BLUR_IDENTITY_SIGMA || resultTarget === null) {
-      const target = this.ensureTarget(internalFormat, blurWidth, blurHeight, TARGET_USAGE_VERTICAL);
+    if (isVerticalPassDrawn) {
+      const target = this.ensureTarget(internalFormat, blurWidth, blurHeight, TARGET_USAGE_RESULT + resultSlot);
       this.beginPass(gaussianPass, target, currentTexture, currentTextureWidth, currentTextureHeight, currentRect);
       webGL2RenderingContext.uniform2f(gaussianPass.getUniformLocation("blurDirection"), 0, 1);
       webGL2RenderingContext.uniform1f(gaussianPass.getUniformLocation("sigma"), passSigmaY);
@@ -7592,11 +7652,12 @@ var BackdropBlurRenderer = class extends Object2 {
     target.usedFrameSerial = this.#frameSerial;
     return target;
   }
-  ensureDownsamplePass() {
-    if (this.#downsamplePass === null) {
-      this.#downsamplePass = new FullscreenPass(this.#webGL2RenderingContext, DOWNSAMPLE_FRAGMENTSHADER_SOURCE);
+  ensureDownsamplePass(mergedStepCount) {
+    const passIndex = mergedStepCount - 1;
+    if (this.#downsamplePassList[passIndex] === null) {
+      this.#downsamplePassList[passIndex] = new FullscreenPass(this.#webGL2RenderingContext, createDownsampleFragmentShaderSource(mergedStepCount));
     }
-    return this.#downsamplePass;
+    return this.#downsamplePassList[passIndex];
   }
   ensureGaussianPass() {
     if (this.#gaussianPass === null) {
@@ -7617,9 +7678,11 @@ var BackdropBlurRenderer = class extends Object2 {
       webGL2RenderingContext.deleteTexture(target.texture);
     }
     this.#targetTable.clear();
-    if (this.#downsamplePass !== null) {
-      this.#downsamplePass.destroy();
-      this.#downsamplePass = null;
+    for (let passIndex = 0; passIndex < this.#downsamplePassList.length; ++passIndex) {
+      if (this.#downsamplePassList[passIndex] !== null) {
+        this.#downsamplePassList[passIndex].destroy();
+        this.#downsamplePassList[passIndex] = null;
+      }
     }
     if (this.#gaussianPass !== null) {
       this.#gaussianPass.destroy();
@@ -8532,6 +8595,7 @@ void main() {
 var subtreeCullRect = new Rect();
 var BATCH_CLIP_SLOT_CAPACITY = 32;
 var BATCH_TEXTURE_SLOT_LIMIT = 16;
+var BACKDROP_BLUR_PENDING_RESULT_LIMIT = 16;
 var BATCH_UNCLIPPED_EXTENT = 16777216;
 var CLIP_EDGE_EPSILON = 1 / 256;
 var NODE_VISIBILITY_UNKNOWN = 0;
@@ -8542,6 +8606,31 @@ function isClipEdgeOnPixelCenter(edge) {
   return System26.Math.abs(fraction - 0.5) < CLIP_EDGE_EPSILON;
 }
 __name(isClipEdgeOnPixelCenter, "isClipEdgeOnPixelCenter");
+function isVertexDataOverlappingRect(vertexData, vertexOffset, vertexCount, leftX, topY, rightX, bottomY) {
+  const triangleCount = System26.Math.floor(vertexCount / 3);
+  if (triangleCount * 3 !== vertexCount) {
+    return true;
+  }
+  let offset = vertexOffset * BATCH_FLOATS_PER_VERTEX;
+  for (let triangleIndex = 0; triangleIndex < triangleCount; ++triangleIndex) {
+    const firstX = vertexData[offset];
+    const firstY = vertexData[offset + 1];
+    const secondX = vertexData[offset + BATCH_FLOATS_PER_VERTEX];
+    const secondY = vertexData[offset + BATCH_FLOATS_PER_VERTEX + 1];
+    const thirdX = vertexData[offset + BATCH_FLOATS_PER_VERTEX * 2];
+    const thirdY = vertexData[offset + BATCH_FLOATS_PER_VERTEX * 2 + 1];
+    offset += BATCH_FLOATS_PER_VERTEX * 3;
+    const minimumX = System26.Math.min(firstX, secondX, thirdX);
+    const maximumX = System26.Math.max(firstX, secondX, thirdX);
+    const minimumY = System26.Math.min(firstY, secondY, thirdY);
+    const maximumY = System26.Math.max(firstY, secondY, thirdY);
+    if (maximumX > leftX && minimumX < rightX && maximumY > topY && minimumY < bottomY) {
+      return true;
+    }
+  }
+  return false;
+}
+__name(isVertexDataOverlappingRect, "isVertexDataOverlappingRect");
 var BATCH_VERTEXSHADER_SOURCE = `#version 300 es
 in vec2 vertexPosition;
 in vec2 vertexTextureCoordinate;
@@ -9034,6 +9123,8 @@ var Graphic = class extends Object2 {
   #isBackdropBlurEnabled;
   #backdropBlurResolutionScale;
   #backdropBlurRenderer;
+  #backdropBlurResultGeneration;
+  #backdropBlurResultCount;
   #isBackdropBlurEnabledQualityFollowing;
   #isBackdropBlurResolutionScaleQualityFollowing;
   #appliedBackdropBlurQualityChangeSerial;
@@ -9234,6 +9325,8 @@ var Graphic = class extends Object2 {
     this.#isBackdropBlurEnabled = true;
     this.#backdropBlurResolutionScale = 1;
     this.#backdropBlurRenderer = null;
+    this.#backdropBlurResultGeneration = -1;
+    this.#backdropBlurResultCount = 0;
     this.#isBackdropBlurEnabledQualityFollowing = true;
     this.#isBackdropBlurResolutionScaleQualityFollowing = true;
     this.#appliedBackdropBlurQualityChangeSerial = -1;
@@ -11824,7 +11917,7 @@ var Graphic = class extends Object2 {
     backdropRect.width = regionRightX - regionLeftX;
     backdropRect.height = regionBottomY - regionTopY;
     this.breakGeometryRecord();
-    this.flushBatch();
+    const resultSlot = this.prepareBackdropBlurBatch(regionLeftX, regionTopY, regionRightX, regionBottomY);
     this.beginGpuScope("backdropBlur");
     const webGL2RenderingContext = this.getWebGL2RenderingContext();
     const framebuffer = this.getCurrentFramebuffer();
@@ -11837,7 +11930,7 @@ var Graphic = class extends Object2 {
     }
     const isSourceFilterable = internalFormat !== webGL2RenderingContext.RGBA32F || webGL2RenderingContext.getExtension("OES_texture_float_linear") !== null;
     const backdropBlurRenderer = this.ensureBackdropBlurRenderer();
-    const blurredTarget = backdropBlurRenderer.blur(backdropTarget, backdropRect, sigmaX, sigmaY, this.#backdropBlurResolutionScale, isFloatTarget, isSourceFilterable);
+    const blurredTarget = backdropBlurRenderer.blur(backdropTarget, backdropRect, sigmaX, sigmaY, this.#backdropBlurResolutionScale, isFloatTarget, isSourceFilterable, resultSlot);
     this.#drawCallCount += backdropBlurRenderer.getLastPassCount();
     webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, framebuffer);
     this.restoreRenderState();
@@ -11866,7 +11959,50 @@ var Graphic = class extends Object2 {
     }
     const whiteColor = this.getWhiteColor();
     this.drawVertices(offset / FLOATS_PER_VERTEX, blurredTarget.texture, whiteColor);
+    this.#backdropBlurResultGeneration = this.#batchGeneration;
+    this.#backdropBlurResultCount = resultSlot + 1;
     return true;
+  }
+  prepareBackdropBlurBatch(leftX, topY, rightX, bottomY) {
+    let pendingResultCount = 0;
+    if (this.#batchVertexCount > 0 && this.#backdropBlurResultGeneration === this.#batchGeneration) {
+      pendingResultCount = this.#backdropBlurResultCount;
+    }
+    if (pendingResultCount >= BACKDROP_BLUR_PENDING_RESULT_LIMIT || this.isBatchOverlappingRect(leftX, topY, rightX, bottomY)) {
+      this.flushBatch();
+      pendingResultCount = 0;
+    }
+    return pendingResultCount;
+  }
+  isBatchOverlappingRect(leftX, topY, rightX, bottomY) {
+    const batchVertexCount = this.#batchVertexCount;
+    if (batchVertexCount <= 0) {
+      return false;
+    }
+    const batchVertexData = this.#batchVertexData;
+    const retainedFlush = this.#batchRetainedFlush;
+    if (retainedFlush === null || this.#batchDeferredSegmentCount === 0) {
+      return isVertexDataOverlappingRect(batchVertexData, 0, batchVertexCount, leftX, topY, rightX, bottomY);
+    }
+    let vertexOffset = 0;
+    for (let segmentIndex = 0; segmentIndex < this.#batchSegmentCount; ++segmentIndex) {
+      const vertexCount = retainedFlush.countList[segmentIndex];
+      const subAppend = retainedFlush.segmentList[segmentIndex];
+      let isOverlapping = false;
+      if (subAppend !== null && retainedFlush.deferredList[segmentIndex]) {
+        isOverlapping = isVertexDataOverlappingRect(subAppend.worldVertexData, 0, vertexCount, leftX, topY, rightX, bottomY);
+      } else {
+        isOverlapping = isVertexDataOverlappingRect(batchVertexData, vertexOffset, vertexCount, leftX, topY, rightX, bottomY);
+      }
+      if (isOverlapping) {
+        return true;
+      }
+      vertexOffset += vertexCount;
+    }
+    if (vertexOffset < batchVertexCount) {
+      return isVertexDataOverlappingRect(batchVertexData, vertexOffset, batchVertexCount - vertexOffset, leftX, topY, rightX, bottomY);
+    }
+    return false;
   }
   writeBackdropBlurVertex(offset, positionX, positionY, backdropRect) {
     const vertexData = this.getVertexData();
@@ -51704,7 +51840,7 @@ void main() {
 var RESOLUTION_SCALE_MINIMUM2 = 0.25;
 var RESOLUTION_SCALE_MAXIMUM2 = 1;
 var RESOLUTION_SCALE_DEFAULT2 = 0.5;
-var DOWNSAMPLE_FRAGMENTSHADER_SOURCE2 = `#version 300 es
+var DOWNSAMPLE_FRAGMENTSHADER_SOURCE = `#version 300 es
 precision highp float;
 in vec2 fragmentTextureCoordinate;
 uniform sampler2D sourceTexture;
@@ -51753,7 +51889,7 @@ var MultiLevelBloomEffect = class extends Object2 {
     super();
     this.#webGL2RenderingContext = webGL2RenderingContext;
     this.#extractPass = new FullscreenPass(webGL2RenderingContext, EXTRACT_FRAGMENTSHADER_SOURCE);
-    this.#downsamplePass = new FullscreenPass(webGL2RenderingContext, DOWNSAMPLE_FRAGMENTSHADER_SOURCE2);
+    this.#downsamplePass = new FullscreenPass(webGL2RenderingContext, DOWNSAMPLE_FRAGMENTSHADER_SOURCE);
     this.#upsamplePass = new FullscreenPass(webGL2RenderingContext, UPSAMPLE_FRAGMENTSHADER_SOURCE);
     this.#levelRenderTargetList = [];
     this.#levelCount = System123.Math.max(1, System123.Math.floor(levelCount));
