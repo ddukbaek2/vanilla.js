@@ -654,6 +654,8 @@ for (let cornerIndex = 0; cornerIndex < 4; ++cornerIndex) {
 const ROUND_RECT_POSITION_DATA = new System.Float64Array(ROUND_RECT_POSITION_COUNT * 2);
 // 둥근 흐림 판 가리기의 덮임이 0 이 되는 화소 거리. (덮임 1 - smoothstep(-0.75, 0.75, 거리), 이 거리 이상인 화소는 깔지 않는다)
 const BACKDROP_BLUR_COVERAGE_EDGE_DISTANCE = 0.75;
+// 둥근 흐림 판을 떠 온 바탕과 섞어 까는 섞기 모드와 그 번호. (BackdropBlurRenderer.blendRoundRect, 바탕 쪽 계수가 0 이나 원본 알파인 다섯, 그림이 덮은 자리만 바꾼다)
+const BACKDROP_BLUR_COVERAGE_BLEND_MODE_INDEX_TABLE = new System.Map([["source-in", 1], ["destination-in", 2], ["copy", 3], ["source-out", 4], ["destination-atop", 5]]);
 // findRoundRectCoveredSpan 이 고쳐 쓰는 교차 구간.
 const ROUND_RECT_SPAN_INTERVAL_LIST = new System.Float64Array(2);
 
@@ -1070,6 +1072,7 @@ export class Graphic extends Object {
 	/** @private @type { Float64Array } */ #backdropBlurMaskShapeList; // 둥근 판 가리기 값 11 개의 64 비트 값. (깔 화소 구간을 이것으로 잰다, 고쳐 쓴다)
 	/** @private @type { Float32Array } */ #backdropBlurMaskValueList; // 둥근 판 가리기 값 11 개. (BackdropBlurRenderer.blur 의 maskValueList, 고쳐 쓴다)
 	/** @private @type { Float64Array } */ #backdropBlurSpanList; // 둥근 판을 깔 화소 구간. ([처음 화소, 끝 화소 다음], 고쳐 쓴다)
+	/** @private @type { Float32Array } */ #backdropBlurTintValueList; // 둥근 판 바탕 섞기의 틴트 색 넷. (BackdropBlurRenderer.blendRoundRect, 고쳐 쓴다)
 	/** @private @type { number } */ #backdropBlurResultGeneration; // 흐림 결과를 묶음에 넣었을 때의 묶음 번호. (#batchGeneration 과 다르면 그 결과는 이미 그렸다)
 	/** @private @type { number } */ #backdropBlurResultCount; // 그 묶음에 넣은 흐림 결과 칸 번호의 다음 번호.
 	/** @private @type { boolean } */ #isBackdropBlurEnabledQualityFollowing; // UI 뒤 흐림 켜기가 품질 항목 backdropBlurEnabled 를 따르는지. (처음 따름, setBackdropBlurEnabled 를 부르면 끈다)
@@ -1322,6 +1325,7 @@ export class Graphic extends Object {
 		this.#backdropBlurMaskShapeList = new System.Float64Array(11);
 		this.#backdropBlurMaskValueList = new System.Float32Array(11);
 		this.#backdropBlurSpanList = new System.Float64Array(2);
+		this.#backdropBlurTintValueList = new System.Float32Array(4);
 		this.#backdropBlurResultGeneration = -1;
 		this.#backdropBlurResultCount = 0;
 		this.#isBackdropBlurEnabledQualityFollowing = true;
@@ -5657,12 +5661,15 @@ export class Graphic extends Object {
 	//   (삼각형과 멀티샘플로 내는 가장자리는 GPU 와 드라이버마다 표본 자리가 달라 두 엔진과 크롬이 어긋난다, 해석적 덮임은 같은 셈이면 같은 값이다)
 	//   깔 때는 덮임이 0 보다 큰 화소만 화소 경계의 사각형으로 덮는다. (영역 줄마다 그 구간을 CPU 에서 같은 셈으로 찾고, 구간이 같은 줄은 하나로 잇는다)
 	//   덮임 0 인 화소(둥근 꼴 밖의 영역 귀퉁이)는 그림이 덮은 자리가 아니라서 섞기 모드 다섯(source-in 같은, 덮은 자리만 바꾼다)에서도 그대로다.
+	//   그 다섯 모드는 덮임을 원본 알파로 곱해서는 가장자리가 바탕을 지우므로, 떠 온 바탕과 그 모드로 섞은 값을 덮임 비율로 바탕과 이은 칸을 copy 섞기로 깐다.
+	//   (엔진 둥근 네모의 멀티샘플 가장자리, 스키아와 같은 뜻, 다른 모드는 덮임을 원본 알파로 곱한 것이 그와 같다)
 	// - 앞서 그린 것을 흐리고, 깐 그림은 묶음에 이어 쌓인다. 투명도 층(beginOpacityLayer) 안이면 그 층에 그린 것만 흐린다. (CSS 의 Backdrop Root 와 같다)
 	//   묶어 둔 것은 영역에 닿을 때만 먼저 그린다. 닿지 않으면 남겨 두어, 겹치지 않는 판 여럿의 흐림 패스가 화면 그리기를 사이사이 끊지 않는다.
 	// - 시그마는 지금 변환의 축 배율을 곱해 화소로 바꾼다. (돌린 사각형은 경계 상자를 화면 축으로 흐린다)
 	// - 셈과 값: 축마다 배율(4 / 시그마 와 해상도 배율 가운데 작은 것)까지 가운데를 기준으로 반씩 줄여 가로, 세로 가우스로 흐린다. (크롬 스키아와 같은 단계)
 	//   떠 오기 한 번, 줄이기 패스(두 단계를 한 패스로 몬다, 시그마 4 이하는 0, 12 는 1, 40 은 2), 가우스 둘, 그리기 하나다.
 	//   둥근 판은 줄이지 않으면 마지막 가우스가 덮임을 곱하고, 줄였으면 영역 크기로 늘려 읽으며 덮임을 곱하는 가리기 패스 하나가 더 든다.
+	//   섞기 모드 다섯의 둥근 판은 가리기 대신 바탕 섞기 패스 하나가 들고, 그 앞뒤로 묶음을 한 번씩 그린다.
 	//   GPU 범위 이름은 backdropBlur 다. (프레임 프로파일러)
 	//==============================================================================
 	/**
@@ -5787,7 +5794,18 @@ export class Graphic extends Object {
 		// RGBA32F 칸은 OES_texture_float_linear 가 있어야 쌍선형으로 읽는다.
 		const isSourceFilterable = internalFormat !== webGL2RenderingContext.RGBA32F || webGL2RenderingContext.getExtension("OES_texture_float_linear") !== null;
 		const backdropBlurRenderer = this.ensureBackdropBlurRenderer();
-		const blurredTarget = backdropBlurRenderer.blur(backdropTarget, backdropRect, sigmaX, sigmaY, this.#backdropBlurResolutionScale, isFloatTarget, isSourceFilterable, resultSlot, isRoundMasked ? this.#backdropBlurMaskValueList : null);
+		// 섞기 모드 다섯이면 둥근 판을 떠 온 바탕과 섞는다. (가리기 대신)
+		const coverageBlendModeIndex = isRoundMasked ? (BACKDROP_BLUR_COVERAGE_BLEND_MODE_INDEX_TABLE.get(this.#blendMode) ?? 0) : 0;
+		let blurredTarget = backdropBlurRenderer.blur(backdropTarget, backdropRect, sigmaX, sigmaY, this.#backdropBlurResolutionScale, isFloatTarget, isSourceFilterable, resultSlot, isRoundMasked && coverageBlendModeIndex === 0 ? this.#backdropBlurMaskValueList : null);
+		if (coverageBlendModeIndex > 0) {
+			const tintValueList = this.#backdropBlurTintValueList;
+			const imageTintColor = this.#imageTintColor;
+			tintValueList[0] = imageTintColor ? imageTintColor.red : 0;
+			tintValueList[1] = imageTintColor ? imageTintColor.green : 0;
+			tintValueList[2] = imageTintColor ? imageTintColor.blue : 0;
+			tintValueList[3] = imageTintColor ? imageTintColor.alpha : 0;
+			blurredTarget = backdropBlurRenderer.blendRoundRect(blurredTarget, backdropTarget, backdropRect, this.#backdropBlurMaskValueList, coverageBlendModeIndex, tintValueList, this.#globalAlpha, isFloatTarget, isSourceFilterable, resultSlot);
+		}
 		this.#drawCallCount += backdropBlurRenderer.getLastPassCount();
 		webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, framebuffer);
 		this.restoreRenderState();
@@ -5799,6 +5817,15 @@ export class Graphic extends Object {
 		if (isRoundMasked) {
 			// 덮임이 0 보다 큰 화소만 화소 경계의 사각형으로 깐다. (영역 줄마다 구간을 찾고, 구간이 같은 줄은 사각형 하나로 잇는다)
 			// 화소 경계의 사각형은 멀티샘플 표본을 모두 덮거나 하나도 덮지 않는다. 정점 배열이 차면 그때까지 깐 것을 넘기고 이어 쓴다.
+			// 바탕과 섞은 칸이면 copy 섞기로, 틴트와 전역 투명도 없이 깔고 되돌린다. (섞기 모드가 바뀌면 묶음을 그리므로 앞뒤로 한 번씩 그린다)
+			const blendMode = this.#blendMode;
+			const globalAlpha = this.#globalAlpha;
+			const imageTintColor = this.#imageTintColor;
+			if (coverageBlendModeIndex > 0) {
+				this.setBlendMode("copy");
+				this.#globalAlpha = 1.0;
+				this.#imageTintColor = null;
+			}
 			const regionWidth = backdropRect.width;
 			const regionHeight = backdropRect.height;
 			const spanList = this.#backdropBlurSpanList;
@@ -5845,6 +5872,12 @@ export class Graphic extends Object {
 					runEndColumn = endColumn;
 				}
 			}
+			this.drawVertices(offset / FLOATS_PER_VERTEX, blurredTarget.texture, whiteColor);
+			if (coverageBlendModeIndex > 0) {
+				this.#globalAlpha = globalAlpha;
+				this.#imageTintColor = imageTintColor;
+				this.setBlendMode(blendMode);
+			}
 		}
 		else {
 			// writeQuad 와 같은 차례.
@@ -5854,8 +5887,8 @@ export class Graphic extends Object {
 			offset = this.writeBackdropBlurVertex(offset, leftX, bottomY, backdropRect);
 			offset = this.writeBackdropBlurVertex(offset, rightX, topY, backdropRect);
 			offset = this.writeBackdropBlurVertex(offset, rightX, bottomY, backdropRect);
+			this.drawVertices(offset / FLOATS_PER_VERTEX, blurredTarget.texture, whiteColor);
 		}
-		this.drawVertices(offset / FLOATS_PER_VERTEX, blurredTarget.texture, whiteColor);
 		this.#backdropBlurResultGeneration = this.#batchGeneration;
 		this.#backdropBlurResultCount = resultSlot + 1;
 		return true;

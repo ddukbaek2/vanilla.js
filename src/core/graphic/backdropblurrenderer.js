@@ -163,9 +163,48 @@ void main() {
 }
 `;
 
+// 둥근 판 바탕 섞기 패스. (섞기 모드 다섯에서 쓴다, 흐린 칸을 영역 크기로 읽어 떠 온 바탕과 그 모드로 섞고, 덮임 비율로 바탕과 잇는다)
+// - 섞기 모드 다섯(source-in, destination-in, copy, source-out, destination-atop)은 덮임을 원본 알파로 곱해서는 앤티에일리어싱이 되지 않는다.
+//   (바탕 쪽 계수가 0 이나 원본 알파라서 덮임이 작은 화소도 바탕을 지운다) 그래서 엔진 둥근 네모(멀티샘플)와 스키아처럼 결과 = 바탕과 섞은 값을 덮임 비율로 바탕과 잇는다.
+// - 원본 색은 묶음 셰이더가 깔 때 내는 색과 같다. (틴트를 섞고 전역 투명도를 곱한다) 부르는 쪽은 결과를 copy 섞기로, 틴트와 전역 투명도 없이 깐다.
+// - 바탕은 떠 온 칸(흐리기 전 화면 그대로)이다. 판을 깔 때 영역의 화면은 떠 온 때와 같다. (영역에 닿는 묶음은 떠 오기 전에 그렸다)
+// - blendModeIndex: 1 source-in, 2 destination-in, 3 copy, 4 source-out, 5 destination-atop. (미리 곱한 알파의 포터 더프 식)
+const ROUND_RECT_BLEND_FRAGMENTSHADER_SOURCE = `#version 300 es
+precision highp float;
+uniform sampler2D sourceTexture;
+uniform sampler2D backdropTexture;
+uniform vec2 regionSize;
+uniform ivec2 backdropOffset;
+uniform vec4 tintColor;
+uniform float globalAlpha;
+uniform int blendModeIndex;
+${ROUND_RECT_COVERAGE_SOURCE}
+out vec4 outputColor;
+void main() {
+	vec2 pixelPoint = gl_FragCoord.xy;
+	vec4 textureColor = texture(sourceTexture, pixelPoint / regionSize);
+	vec4 sourceColor = vec4(mix(textureColor.rgb, tintColor.rgb * textureColor.a, tintColor.a) * globalAlpha, textureColor.a * globalAlpha);
+	vec4 destinationColor = texelFetch(backdropTexture, backdropOffset + ivec2(pixelPoint), 0);
+	vec4 blendedColor = sourceColor * (1.0 - destinationColor.a) + destinationColor * sourceColor.a;
+	if (blendModeIndex == 1) {
+		blendedColor = sourceColor * destinationColor.a;
+	}
+	else if (blendModeIndex == 2) {
+		blendedColor = destinationColor * sourceColor.a;
+	}
+	else if (blendModeIndex == 3) {
+		blendedColor = sourceColor;
+	}
+	else if (blendModeIndex == 4) {
+		blendedColor = sourceColor * (1.0 - destinationColor.a);
+	}
+	outputColor = mix(destinationColor, blendedColor, calculateRoundRectCoverage(pixelPoint));
+}
+`;
+
 // 칸 쓰임. (같은 크기라도 쓰임이 다르면 다른 칸을 쓴다, 한 패스가 읽는 칸과 쓰는 칸이 같지 않게, 줄이기는 단계마다 둘을 번갈아 쓴다)
 // - 마지막 패스는 결과 칸(TARGET_USAGE_RESULT + 결과 칸 번호 x 2)에 쓴다. 세로를 건너뛰면 가로가 결과 칸에 쓴다.
-// - 줄여 흐린 판의 둥근 가리기는 그 다음 칸(TARGET_USAGE_RESULT + 결과 칸 번호 x 2 + 1)에 쓴다.
+// - 줄여 흐린 판의 둥근 가리기와 둥근 판 바탕 섞기는 그 다음 칸(TARGET_USAGE_RESULT + 결과 칸 번호 x 2 + 1)에 쓴다.
 const TARGET_USAGE_DOWNSAMPLE_EVEN = 0;
 const TARGET_USAGE_DOWNSAMPLE_ODD = 1;
 const TARGET_USAGE_HORIZONTAL = 2;
@@ -306,6 +345,7 @@ export class BackdropBlurRenderer extends Object {
 	/** @private @type { FullscreenPass | null } */ #gaussianPass; // 한 축 가우스 패스. (지연 생성)
 	/** @private @type { FullscreenPass | null } */ #roundMaskedGaussianPass; // 둥근 네모 덮임을 곱하는 한 축 가우스 패스. (지연 생성)
 	/** @private @type { FullscreenPass | null } */ #roundRectMaskPass; // 둥근 가리기 패스. (지연 생성)
+	/** @private @type { FullscreenPass | null } */ #roundRectBlendPass; // 둥근 판 바탕 섞기 패스. (지연 생성)
 	/** @private @type { Map<string, object> } */ #targetTable; // 담아 둔 칸. ("형식:폭x높이:쓰임" → { texture, framebuffer, width, height, usedFrameSerial })
 	/** @private @type { number } */ #frameSerial; // 프레임 번호. (beginFrame 마다 1 씩)
 	/** @private @type { number } */ #lastPassCount; // 지난 blur 가 그린 패스 수.
@@ -331,6 +371,7 @@ export class BackdropBlurRenderer extends Object {
 		this.#gaussianPass = null;
 		this.#roundMaskedGaussianPass = null;
 		this.#roundRectMaskPass = null;
+		this.#roundRectBlendPass = null;
 		this.#targetTable = new Map();
 		this.#frameSerial = 0;
 		this.#lastPassCount = 0;
@@ -566,6 +607,53 @@ export class BackdropBlurRenderer extends Object {
 	}
 
 	//==============================================================================
+	// 흐린 칸을 둥근 판 꼴로 떠 온 바탕과 섞기. (섞기 모드 다섯에서 blur 바로 뒤에 부른다, 영역 크기 칸에 바탕과 섞은 값을 덮임 비율로 바탕과 이어 담는다, 패스 하나)
+	// - 부르는 쪽은 돌려준 칸을 copy 섞기로, 틴트와 전역 투명도 없이 덮임이 0 보다 큰 화소에만 깐다. (ROUND_RECT_BLEND_FRAGMENTSHADER_SOURCE)
+	//==============================================================================
+	/**
+	 * @param { object } sourceTarget blur 가 가리기 없이 돌려준 흐린 칸.
+	 * @param { object } backdropTarget 떠 온 칸. (blur 에 준 것)
+	 * @param { object } sourceRect 칸 안의 영역. (blur 에 준 것, { x, y, width, height } 텍셀, 아래 줄이 0)
+	 * @param { Float32Array } maskValueList 가리기 값 11 개. (blur 의 maskValueList)
+	 * @param { number } blendModeIndex 섞기 모드 번호. (1 source-in, 2 destination-in, 3 copy, 4 source-out, 5 destination-atop)
+	 * @param { Float32Array } tintValueList 틴트 색 넷. (빨강, 초록, 파랑, 알파, 틴트가 없으면 알파 0)
+	 * @param { number } globalAlpha 전역 투명도.
+	 * @param { boolean } isFloatTarget blur 에 준 것과 같은 값.
+	 * @param { boolean } isSourceFilterable blur 에 준 것과 같은 값.
+	 * @param { number } [resultSlot=0] blur 에 준 것과 같은 값.
+	 * @returns { object } 섞은 칸. (영역 크기, 미리 곱한 알파)
+	 */
+	blendRoundRect(sourceTarget, backdropTarget, sourceRect, maskValueList, blendModeIndex, tintValueList, globalAlpha, isFloatTarget, isSourceFilterable, resultSlot = 0) {
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		const internalFormat = isFloatTarget || !isSourceFilterable ? webGL2RenderingContext.RGBA16F : webGL2RenderingContext.RGBA8;
+		const regionWidth = sourceRect.width;
+		const regionHeight = sourceRect.height;
+		const target = this.ensureTarget(internalFormat, regionWidth, regionHeight, TARGET_USAGE_RESULT + resultSlot * 2 + 1);
+		if (this.#roundRectBlendPass === null) {
+			this.#roundRectBlendPass = new FullscreenPass(webGL2RenderingContext, ROUND_RECT_BLEND_FRAGMENTSHADER_SOURCE);
+		}
+		const roundRectBlendPass = this.#roundRectBlendPass;
+		webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, target.framebuffer);
+		webGL2RenderingContext.viewport(0, 0, target.width, target.height);
+		roundRectBlendPass.useProgram();
+		webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE1);
+		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, backdropTarget.texture);
+		webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
+		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, sourceTarget.texture);
+		webGL2RenderingContext.uniform1i(roundRectBlendPass.getUniformLocation("sourceTexture"), 0);
+		webGL2RenderingContext.uniform1i(roundRectBlendPass.getUniformLocation("backdropTexture"), 1);
+		webGL2RenderingContext.uniform2f(roundRectBlendPass.getUniformLocation("regionSize"), regionWidth, regionHeight);
+		webGL2RenderingContext.uniform2i(roundRectBlendPass.getUniformLocation("backdropOffset"), sourceRect.x, sourceRect.y);
+		webGL2RenderingContext.uniform4f(roundRectBlendPass.getUniformLocation("tintColor"), tintValueList[0], tintValueList[1], tintValueList[2], tintValueList[3]);
+		webGL2RenderingContext.uniform1f(roundRectBlendPass.getUniformLocation("globalAlpha"), globalAlpha);
+		webGL2RenderingContext.uniform1i(roundRectBlendPass.getUniformLocation("blendModeIndex"), blendModeIndex);
+		this.setRoundRectMaskUniforms(roundRectBlendPass, maskValueList);
+		roundRectBlendPass.draw();
+		this.#lastPassCount += 1;
+		return target;
+	}
+
+	//==============================================================================
 	// 패스 하나 시작. (목표 칸을 묶고 뷰포트를 맞추고, 프로그램과 읽을 칸, 영역 유니폼을 건다)
 	//==============================================================================
 	/**
@@ -702,6 +790,10 @@ export class BackdropBlurRenderer extends Object {
 		if (this.#roundRectMaskPass !== null) {
 			this.#roundRectMaskPass.destroy();
 			this.#roundRectMaskPass = null;
+		}
+		if (this.#roundRectBlendPass !== null) {
+			this.#roundRectBlendPass.destroy();
+			this.#roundRectBlendPass = null;
 		}
 	}
 }
