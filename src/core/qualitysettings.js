@@ -997,3 +997,23 @@ export class QualitySettings extends Object {
 		++this.#changeSerial;
 	}
 }
+
+//==============================================================================
+// 엔진의 품질 설정 반환. (품질 항목을 따르는 엔진 객체가 프레임 입구에서 쓴다, 러스트 판 read_global_quality_snapshot)
+// - 엔진이 없는 페이지(엔진 없이 지은 헤드리스 툰 시험 같은 것)는 null 이다. 그때 객체는 따르지 않고 지금 값(= 보통)을 쓴다.
+//==============================================================================
+/**
+ * @returns { QualitySettings | null } 엔진의 품질 설정. (엔진이 없으면 null)
+ * @example <caption>엔진이 없는 페이지는 null</caption>
+ * import { readEngineQualitySettings } from "./src/core/qualitysettings.js";
+ * if (globalThis.vanillaEngine === undefined && readEngineQualitySettings() !== null) {
+ * 	throw new Error("unexpected quality settings");
+ * }
+ */
+export function readEngineQualitySettings() {
+	const engine = System.vanillaEngine;
+	if (engine === undefined || engine === null || typeof engine.getQualitySettings !== "function") {
+		return null;
+	}
+	return engine.getQualitySettings();
+}

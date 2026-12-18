@@ -1304,6 +1304,9 @@ export class Engine extends Object {
 			graphic.setScreenSampleCount(qualitySettings.getValue(QualityItem.screenMsaaSampleCount));
 		}
 
+		// 뷰 매니저가 따르는 품질 항목(렌더 배율 상한)을 건다. (바뀜 차례 번호가 달라졌을 때만, 바뀌면 아래에서 캔버스 크기를 맞춘다)
+		this.getViewManager().followQualitySettings(qualitySettings);
+
 		// 렌더 배율 상한을 바꿨으면 프레임 머리에서 캔버스 크기를 맞춘다. (그리는 중에 바꾸면 그 프레임이 까맣다)
 		if (this.getViewManager().isViewRectPending()) {
 			this.resize();

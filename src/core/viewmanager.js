@@ -7,6 +7,7 @@ import { Vector2 } from "../base/vector2.js";
 import { Rect } from "../base/rect.js";
 import { Engine } from "./engine.js";
 import { Graphic } from "./graphic.js";
+import { QualityItem } from "./qualitysettings.js";
 
 
 //==============================================================================
@@ -73,6 +74,8 @@ export class ViewManager extends Object {
 	/** @private @type { number } */ #devicePixelRatio; // 장치의 화면 배율.
 	/** @private @type { number } */ #targetResolutionScale; // 기준 해상도와 화면 해상도 사이의 크기 배율.
 	/** @private @type { number } */ #maxRenderPixelRatio; // 렌더에 쓸 devicePixelRatio 상한. (0 이면 제한 없음)
+	/** @private @type { boolean } */ #isMaxRenderPixelRatioQualityFollowing; // 렌더 배율 상한이 품질 항목 maxRenderPixelRatio 를 따르는지. (처음 따름, setMaxRenderPixelRatio 를 부르면 끈다)
+	/** @private @type { number } */ #appliedQualityChangeSerial; // 마지막으로 건 품질 설정 바뀜 차례 번호. (-1 이면 다음 프레임 머리에 다시 건다)
 	/** @private @type { boolean } */ #isViewRectPending; // 다음 프레임 머리에 뷰 영역을 다시 셈할지. (렌더 배율 상한을 바꿨을 때)
 	/** @private @type { object | null } */ #safeAreaOverride; // 세이프에어리어 강제값. (CSS px)
 	/** @private @type { HTMLElement | null } */ #safeAreaProbeElement; // env() 측정용 숨은 요소.
@@ -101,6 +104,8 @@ export class ViewManager extends Object {
 		this.#devicePixelRatio = 1.0;
 		this.#targetResolutionScale = 1.0;
 		this.#maxRenderPixelRatio = 0;
+		this.#isMaxRenderPixelRatioQualityFollowing = true;
+		this.#appliedQualityChangeSerial = -1;
 		this.#isViewRectPending = false;
 		this.#safeAreaOverride = null;
 		this.#safeAreaProbeElement = null;
@@ -569,11 +574,23 @@ export class ViewManager extends Object {
 	// - 고DPI 기기에서 캔버스가 과대해지는 것을 막는다. 0 이면 제한하지 않는다.
 	// - 캔버스 크기는 다음 프레임 머리에서 엔진이 창 크기 바뀜과 같은 길(Engine.resize)로 맞춘다. (씬도 화면 영역이 바뀐 것을 받는다)
 	//   프레임 가운데(tick, draw)에서 캔버스 크기를 바꾸면 그리기 버퍼가 비워지는데 그 프레임은 앞서 맞춘 뷰포트로 그려 한 프레임이 까맸다.
+	// - 부르면 품질 항목 maxRenderPixelRatio 를 따르지 않고 이 값을 쓴다. (다시 따르게 하려면 setQualityFollowing)
 	//==============================================================================
 	/**
 	 * @param { number } maxRenderPixelRatio 렌더 배율 상한. (0 이면 제한하지 않고, 음수는 0)
 	 */
 	setMaxRenderPixelRatio(maxRenderPixelRatio) {
+		this.#isMaxRenderPixelRatioQualityFollowing = false;
+		this.#applyMaxRenderPixelRatio(maxRenderPixelRatio);
+	}
+
+	//==============================================================================
+	// 렌더 배율 상한 걸기. (따름을 건드리지 않는다, setMaxRenderPixelRatio 와 품질 따름이 같이 쓴다)
+	//==============================================================================
+	/**
+	 * @param { number } maxRenderPixelRatio 렌더 배율 상한.
+	 */
+	#applyMaxRenderPixelRatio(maxRenderPixelRatio) {
 		const nextMaxRenderPixelRatio = Math.max(0, maxRenderPixelRatio);
 		if (nextMaxRenderPixelRatio === this.#maxRenderPixelRatio) {
 			return;
@@ -597,6 +614,65 @@ export class ViewManager extends Object {
 	 */
 	isViewRectPending() {
 		return this.#isViewRectPending;
+	}
+
+	//==============================================================================
+	// 품질 항목을 따를지 설정. (유니티 카메라의 'Use settings from Render Pipeline Asset' 꼴)
+	// - 뷰 매니저가 따르는 항목은 maxRenderPixelRatio 하나다. 다른 항목은 무시한다.
+	// - true 면 다음 프레임 머리에서 품질 설정의 지금 값을 다시 건다. false 면 지금 값을 그대로 둔다.
+	//==============================================================================
+	/**
+	 * @param { string } item 품질 항목. (QualityItem.maxRenderPixelRatio)
+	 * @param { boolean } isFollowing 따를지.
+	 * @example <caption>렌더 배율 상한을 게임이 정했다가 다시 품질 단계에 맡기기</caption>
+	 * import { Engine, EngineConfiguration, QualityItem } from "./build/vanilla.js";
+	 *
+	 * const engine = new Engine(new EngineConfiguration());
+	 * const viewManager = engine.getViewManager();
+	 * viewManager.setMaxRenderPixelRatio(1);
+	 * viewManager.setQualityFollowing(QualityItem.maxRenderPixelRatio, true);
+	 * console.log(viewManager.isQualityFollowing(QualityItem.maxRenderPixelRatio));
+	 */
+	setQualityFollowing(item, isFollowing) {
+		if (item !== QualityItem.maxRenderPixelRatio) {
+			return;
+		}
+		this.#isMaxRenderPixelRatioQualityFollowing = isFollowing === true;
+		if (this.#isMaxRenderPixelRatioQualityFollowing) {
+			this.#appliedQualityChangeSerial = -1;
+		}
+	}
+
+	//==============================================================================
+	// 품질 항목을 따르는지 반환.
+	//==============================================================================
+	/**
+	 * @param { string } item 품질 항목.
+	 * @returns { boolean } 따르면 true. (뷰 매니저가 따르지 않는 항목이면 false)
+	 */
+	isQualityFollowing(item) {
+		if (item !== QualityItem.maxRenderPixelRatio) {
+			return false;
+		}
+		return this.#isMaxRenderPixelRatioQualityFollowing;
+	}
+
+	//==============================================================================
+	// 품질 설정 따르기. (엔진이 프레임 머리에 부른다, 바뀜 차례 번호가 달라졌을 때만 따르는 항목을 건다)
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { object } qualitySettings QualitySettings.
+	 */
+	followQualitySettings(qualitySettings) {
+		const changeSerial = qualitySettings.getChangeSerial();
+		if (changeSerial === this.#appliedQualityChangeSerial) {
+			return;
+		}
+		this.#appliedQualityChangeSerial = changeSerial;
+		if (this.#isMaxRenderPixelRatioQualityFollowing) {
+			this.#applyMaxRenderPixelRatio(qualitySettings.getValue(QualityItem.maxRenderPixelRatio));
+		}
 	}
 
 	//==============================================================================

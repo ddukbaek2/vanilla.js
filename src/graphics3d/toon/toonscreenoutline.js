@@ -7,6 +7,7 @@ import { JOINT_BLOCK_GLSL, JointBlockBuffer, MORPH_WEIGHT_VECTOR_COUNT } from ".
 import { TOON_ATTRIBUTE_LOCATIONS, TOON_INSTANCE_FLOAT_COUNT, TOON_MORPH_GLSL, extractFrustumPlanes, readMatrixDeterminant, writeInstanceBufferSphere, isSphereInFrustum, readHypot, createMeshInstanceVertexArray, readActiveMorphWeights } from "./toonrenderer.js";
 import { TOON_INSTANCE_MATRIX_NAME, TOON_INSTANCE_LINE_ID_LOCATION } from "./toonmaterial.js";
 import { readColorSpace, readEngineColorSpace, addColorSpaceDefine } from "../../core/graphic/colorspace.js";
+import { QualityItem, readEngineQualitySettings } from "../../core/qualitysettings.js";
 
 
 /**
@@ -720,6 +721,8 @@ export class ToonScreenOutline {
 	/** @private @type { number } */ #creaseWidth; // 꺾임 선 굵기. (바깥 선과 같은 단위)
 	/** @private @type { number } */ #creaseOpacity;
 	/** @private @type { number } */ #resolutionScale;
+	/** @private @type { boolean } */ #isResolutionScaleQualityFollowing; // 선의 판 몫이 품질 항목 outlineResolutionScale 을 따르는지. (처음 따름, setResolutionScale 을 부르면 끈다)
+	/** @private @type { number } */ #appliedQualityChangeSerial; // 마지막으로 건 품질 설정 바뀜 차례 번호. (-1 이면 다음 beginLineIds 에서 다시 건다)
 	/** @private @type { boolean } */ #isHdrOutput;
 	/** @private @type { object | null } */ #frame; // 이번 프레임의 카메라. ({ viewProjectionElements, viewElements, projectionElements, frustumPlanes, isPerspective, viewport })
 	/** @private @type { object | null } */ #savedState; // beginLineIds 앞의 그리기 상태.
@@ -770,6 +773,8 @@ export class ToonScreenOutline {
 		this.#creaseWidth = 1;
 		this.#creaseOpacity = 1;
 		this.#resolutionScale = 1;
+		this.#isResolutionScaleQualityFollowing = true;
+		this.#appliedQualityChangeSerial = -1;
 		this.#isHdrOutput = false;
 		this.#frame = null;
 		this.#savedState = null;
@@ -1052,6 +1057,7 @@ export class ToonScreenOutline {
 	//   굵은 선은 선의 판 해상도에서 점프 플러딩을 하고 섞을 때 거리를 그리는 영역 픽셀로 곱해 잰다. 어느 길이든 선 굵기는 그리는 영역 픽셀(setWidth)이고 선 자리는 몫이 작을수록 가장자리가 부드러워진다.
 	// - getLineTarget() 의 lineTexture, depthTexture 해상도는 그리는 영역 x 몫이다. (광부의 lineTexture 약속 RGBA8, b 와 a 아래 6 비트 번호, a 위 2 비트 깃발, 굵기 0 이면 선의 판만은 그대로, 해상도만 그리는 영역과 다를 수 있다)
 	// - CSS 화소당 1.5 화소로 맞추려면 몫 = 1.5 / (그리는 버퍼 화소 / CSS 화소) 로 준다. 엔진 해상도 설정이 그리는 버퍼를 묶어 devicePixelRatio 와 다를 수 있어 캔버스의 width / clientWidth 로 센다.
+	// - 부르면 품질 항목 outlineResolutionScale 을 따르지 않고 이 값을 쓴다. (다시 따르게 하려면 setQualityFollowing)
 	//==============================================================================
 	/**
 	 * @param { number } resolutionScale - 0.25 ~ 1. (1 이면 그리는 영역 해상도 그대로)
@@ -1066,7 +1072,90 @@ export class ToonScreenOutline {
 	 * outline.setResolutionScale(1.5 / bufferPixelPerCssPixel);
 	 */
 	setResolutionScale(resolutionScale) {
+		this.#isResolutionScaleQualityFollowing = false;
+		this.#applyResolutionScale(resolutionScale);
+	}
+
+	//==============================================================================
+	// 선의 판 해상도 몫 걸기. (따름을 건드리지 않는다, setResolutionScale 과 품질 따름이 같이 쓴다)
+	//==============================================================================
+	/**
+	 * @param { number } resolutionScale - 0.25 ~ 1.
+	 */
+	#applyResolutionScale(resolutionScale) {
 		this.#resolutionScale = System.Math.max(0.25, System.Math.min(1, resolutionScale));
+	}
+
+	//==============================================================================
+	// 선의 판 해상도 몫 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 0.25 ~ 1. (1 이면 그리는 영역 해상도 그대로)
+	 */
+	getResolutionScale() {
+		return this.#resolutionScale;
+	}
+
+	//==============================================================================
+	// 품질 항목을 따를지 설정. (유니티 카메라의 'Use settings from Render Pipeline Asset' 꼴)
+	// - 화면 바깥선가 따르는 항목은 outlineResolutionScale 하나다. 다른 항목은 무시한다.
+	// - true 면 다음 프레임 입구에서 품질 설정의 지금 값을 다시 건다. false 면 지금 값을 그대로 둔다. 엔진이 없으면 따르지 않고 지금 값을 쓴다.
+	//==============================================================================
+	/**
+	 * @param { string } item - 품질 항목. (QualityItem.outlineResolutionScale)
+	 * @param { boolean } isFollowing - 따를지.
+	 * @example <caption>선의 판 몫을 품질 단계에 다시 맡기기</caption>
+	 * import { ToonScreenOutline, QualityItem } from "./vanilla.js";
+	 * const canvas = document.createElement("canvas");
+	 * const outline = new ToonScreenOutline(canvas.getContext("webgl2"));
+	 * outline.setResolutionScale(0.5);
+	 * outline.setQualityFollowing(QualityItem.outlineResolutionScale, true);
+	 * const isFollowing = outline.isQualityFollowing(QualityItem.outlineResolutionScale);
+	 */
+	setQualityFollowing(item, isFollowing) {
+		if (item !== QualityItem.outlineResolutionScale) {
+			return;
+		}
+		this.#isResolutionScaleQualityFollowing = isFollowing === true;
+		if (this.#isResolutionScaleQualityFollowing) {
+			this.#appliedQualityChangeSerial = -1;
+		}
+	}
+
+	//==============================================================================
+	// 품질 항목을 따르는지 반환.
+	//==============================================================================
+	/**
+	 * @param { string } item - 품질 항목.
+	 * @returns { boolean } 따르면 true. (화면 바깥선가 따르지 않는 항목이면 false)
+	 */
+	isQualityFollowing(item) {
+		if (item !== QualityItem.outlineResolutionScale) {
+			return false;
+		}
+		return this.#isResolutionScaleQualityFollowing;
+	}
+
+	//==============================================================================
+	// 품질 설정 따르기. (프레임 입구에서 부른다, 엔진이 있고 바뀜 차례 번호가 달라졌을 때만 건다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	followQualitySettings() {
+		if (!this.#isResolutionScaleQualityFollowing) {
+			return;
+		}
+		const qualitySettings = readEngineQualitySettings();
+		if (qualitySettings === null) {
+			return;
+		}
+		const changeSerial = qualitySettings.getChangeSerial();
+		if (changeSerial === this.#appliedQualityChangeSerial) {
+			return;
+		}
+		this.#appliedQualityChangeSerial = changeSerial;
+		this.#applyResolutionScale(qualitySettings.getValue(QualityItem.outlineResolutionScale));
 	}
 
 	//==============================================================================
@@ -1126,6 +1215,7 @@ export class ToonScreenOutline {
 	 * @returns { boolean } 선의 판을 짓지 못했으면 false. (그때 drawMesh 는 아무것도 하지 않는다)
 	 */
 	beginLineIds(viewMatrix, projectionMatrix) {
+		this.followQualitySettings();
 		const webGL2RenderingContext = this.#webGL2RenderingContext;
 		const viewElements = viewMatrix.getElements();
 		const projectionElements = projectionMatrix.getElements();

@@ -6,6 +6,7 @@ import { ShaderProgram } from "../../core/graphic/shaderprogram.js";
 import { SeededRandom } from "../../base/seededrandom.js";
 import { Vector2 } from "../../base/vector2.js";
 import { Shaker } from "../../misc/shaker.js";
+import { QualityItem, readEngineQualitySettings } from "../../core/qualitysettings.js";
 
 
 /**
@@ -1239,6 +1240,8 @@ export class ToonVfx {
 	/** @private @type { boolean } */ #isParticleDirty; // 버퍼에 올릴 것이 있는지.
 	/** @private @type { number } */ #particleLiveUntil; // 낸 파티클이 다 사라지는 시각.
 	/** @private @type { number } */ #countRatio; // 내는 파티클 수에 곱하는 몫.
+	/** @private @type { boolean } */ #isCountRatioQualityFollowing; // 몫이 품질 항목 particleCountRatio 를 따르는지. (처음 따름, setCountRatio 를 부르면 끈다)
+	/** @private @type { number } */ #appliedQualityChangeSerial; // 마지막으로 건 품질 설정 바뀜 차례 번호. (-1 이면 다음에 낼 때 다시 건다)
 	/** @private @type { object } */ #sphereMesh; // 불덩이 구. ({ vertexArray, indexCount })
 	/** @private @type { object } */ #bandMesh; // 충격파 띠.
 	/** @private @type { object } */ #latheMesh; // 회전체 격자.
@@ -1292,6 +1295,8 @@ export class ToonVfx {
 		this.#rimColor = [DEFAULT_RIM_COLOR[0], DEFAULT_RIM_COLOR[1], DEFAULT_RIM_COLOR[2]];
 		this.#buffers = [];
 		this.#countRatio = 1;
+		this.#isCountRatioQualityFollowing = true;
+		this.#appliedQualityChangeSerial = -1;
 		const cornerData = new System.Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]);
 		// 파티클: 네 귀퉁이(정점마다)와 인스턴스 값 일곱(인스턴스마다).
 		this.#particleCapacity = System.Math.max(1, System.Math.floor(particleCapacity));
@@ -1547,12 +1552,86 @@ export class ToonVfx {
 
 	//==============================================================================
 	// 내는 파티클 수의 몫 설정. (폰이나 가벼운 길에서 짜임은 그대로 두고 수만 줄임, 0 ~ 1, 내면 적어도 하나)
+	// - 부르면 품질 항목 particleCountRatio 를 따르지 않고 이 값을 쓴다. (다시 따르게 하려면 setQualityFollowing)
 	//==============================================================================
 	/**
 	 * @param { number } countRatio - 내는 파티클 수에 곱하는 몫. (0 ~ 1)
 	 */
 	setCountRatio(countRatio) {
+		this.#isCountRatioQualityFollowing = false;
+		this.#applyCountRatio(countRatio);
+	}
+
+	//==============================================================================
+	// 내는 파티클 수의 몫 걸기. (따름을 건드리지 않는다, setCountRatio 와 품질 따름이 같이 쓴다)
+	//==============================================================================
+	/**
+	 * @param { number } countRatio - 내는 파티클 수에 곱하는 몫.
+	 */
+	#applyCountRatio(countRatio) {
 		this.#countRatio = System.Math.max(0, System.Math.min(1, countRatio));
+	}
+
+	//==============================================================================
+	// 품질 항목을 따를지 설정. (유니티 카메라의 'Use settings from Render Pipeline Asset' 꼴)
+	// - 툰 파티클가 따르는 항목은 particleCountRatio 하나다. 다른 항목은 무시한다.
+	// - true 면 다음 프레임 입구에서 품질 설정의 지금 값을 다시 건다. false 면 지금 값을 그대로 둔다. 엔진이 없으면 따르지 않고 지금 값을 쓴다.
+	//==============================================================================
+	/**
+	 * @param { string } item - 품질 항목. (QualityItem.particleCountRatio)
+	 * @param { boolean } isFollowing - 따를지.
+	 * @example <caption>파티클 수 몫을 품질 단계에 다시 맡기기</caption>
+	 * import { ToonVfx, QualityItem } from "./vanilla.js";
+	 * const canvas = document.createElement("canvas");
+	 * const vfx = new ToonVfx(canvas.getContext("webgl2"));
+	 * vfx.setCountRatio(0.5);
+	 * vfx.setQualityFollowing(QualityItem.particleCountRatio, true);
+	 * const isFollowing = vfx.isQualityFollowing(QualityItem.particleCountRatio);
+	 */
+	setQualityFollowing(item, isFollowing) {
+		if (item !== QualityItem.particleCountRatio) {
+			return;
+		}
+		this.#isCountRatioQualityFollowing = isFollowing === true;
+		if (this.#isCountRatioQualityFollowing) {
+			this.#appliedQualityChangeSerial = -1;
+		}
+	}
+
+	//==============================================================================
+	// 품질 항목을 따르는지 반환.
+	//==============================================================================
+	/**
+	 * @param { string } item - 품질 항목.
+	 * @returns { boolean } 따르면 true. (툰 파티클가 따르지 않는 항목이면 false)
+	 */
+	isQualityFollowing(item) {
+		if (item !== QualityItem.particleCountRatio) {
+			return false;
+		}
+		return this.#isCountRatioQualityFollowing;
+	}
+
+	//==============================================================================
+	// 품질 설정 따르기. (프레임 입구에서 부른다, 엔진이 있고 바뀜 차례 번호가 달라졌을 때만 건다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	followQualitySettings() {
+		if (!this.#isCountRatioQualityFollowing) {
+			return;
+		}
+		const qualitySettings = readEngineQualitySettings();
+		if (qualitySettings === null) {
+			return;
+		}
+		const changeSerial = qualitySettings.getChangeSerial();
+		if (changeSerial === this.#appliedQualityChangeSerial) {
+			return;
+		}
+		this.#appliedQualityChangeSerial = changeSerial;
+		this.#applyCountRatio(qualitySettings.getValue(QualityItem.particleCountRatio));
 	}
 
 	//==============================================================================
@@ -1797,6 +1876,7 @@ export class ToonVfx {
 	 * @private
 	 */
 	readCount(count) {
+		this.followQualitySettings();
 		if (count <= 0) {
 			return 0;
 		}

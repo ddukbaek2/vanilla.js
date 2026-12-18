@@ -5,6 +5,7 @@ const System = globalThis;
 import { SkinnedModelRenderer, MORPH_GLSL } from "./skinnedmodelrenderer.js";
 import { JOINT_BLOCK_GLSL } from "./jointblock.js";
 import { ShaderProgram } from "../core/graphic/shaderprogram.js";
+import { QualityItem, readEngineQualitySettings } from "../core/qualitysettings.js";
 
 
 //==============================================================================
@@ -736,6 +737,8 @@ export class HumanSkinRenderer extends SkinnedModelRenderer {
 	/** @private @type { number } */ #shadowTexelSize;
 	/** @private @type { number } */ #shadowSoftness;
 	/** @private @type { number } */ #shadowSampleCount;
+	/** @private @type { boolean } */ #isShadowSampleCountQualityFollowing; // 그림자 표본 수가 품질 항목 skinShadowSampleCount 를 따르는지. (처음 따름, setShadowSampleCount 를 부르면 끈다)
+	/** @private @type { number } */ #appliedQualityChangeSerial; // 마지막으로 건 품질 설정 바뀜 차례 번호. (-1 이면 다음 그리기에서 다시 건다)
 	/** @private @type { number[] } */ #hairSway;
 	/** @private @type { boolean } */ #useHairFringe;
 	/** @private @type { Float32Array } */ #lightDirections;
@@ -785,6 +788,8 @@ export class HumanSkinRenderer extends SkinnedModelRenderer {
 		this.#shadowTexelSize = 1 / 2048;
 		this.#shadowSoftness = 2.5;
 		this.#shadowSampleCount = 12;
+		this.#isShadowSampleCountQualityFollowing = true;
+		this.#appliedQualityChangeSerial = -1;
 		this.#hairSway = [0, 0, 1.5];
 		this.#useHairFringe = true;
 		this.#lightDirections = new System.Float32Array(9);
@@ -866,6 +871,7 @@ export class HumanSkinRenderer extends SkinnedModelRenderer {
 	 * @param { number } passMode 0 = 불투명, 1 = 블렌드.
 	 */
 	drawPass(skinnedModel, viewProjectionElements, modelMatrixElements, cameraX, cameraY, cameraZ, passMode) {
+		this.followQualitySettings();
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
 		const shaderProgram = this.getShaderProgram();
 		shaderProgram.useProgram();
@@ -1115,12 +1121,96 @@ export class HumanSkinRenderer extends SkinnedModelRenderer {
 
 	//==============================================================================
 	// 그림자 표본 수 설정. (1 ~ 24, 많을수록 부드럽고 느리다)
+	// - 부르면 품질 항목 skinShadowSampleCount 를 따르지 않고 이 값을 쓴다. (다시 따르게 하려면 setQualityFollowing)
 	//==============================================================================
 	/**
 	 * @param { number } shadowSampleCount 표본 수. (소수는 버리고 1 ~ 24 로 자른다, 기본 12)
 	 */
 	setShadowSampleCount(shadowSampleCount) {
+		this.#isShadowSampleCountQualityFollowing = false;
+		this.#applyShadowSampleCount(shadowSampleCount);
+	}
+
+	//==============================================================================
+	// 그림자 표본 수 걸기. (따름을 건드리지 않는다, setShadowSampleCount 와 품질 따름이 같이 쓴다)
+	//==============================================================================
+	/**
+	 * @param { number } shadowSampleCount 표본 수.
+	 */
+	#applyShadowSampleCount(shadowSampleCount) {
 		this.#shadowSampleCount = System.Math.max(1, System.Math.min(SHADOW_SAMPLE_COUNT, System.Math.floor(shadowSampleCount)));
+	}
+
+	//==============================================================================
+	// 그림자 표본 수 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 표본 수. (1 ~ 24)
+	 */
+	getShadowSampleCount() {
+		return this.#shadowSampleCount;
+	}
+
+	//==============================================================================
+	// 품질 항목을 따를지 설정. (유니티 카메라의 'Use settings from Render Pipeline Asset' 꼴)
+	// - 사람 피부 렌더러가 따르는 항목은 skinShadowSampleCount 하나다. 다른 항목은 무시한다.
+	// - true 면 다음 프레임 입구에서 품질 설정의 지금 값을 다시 건다. false 면 지금 값을 그대로 둔다. 엔진이 없으면 따르지 않고 지금 값을 쓴다.
+	//==============================================================================
+	/**
+	 * @param { string } item - 품질 항목. (QualityItem.skinShadowSampleCount)
+	 * @param { boolean } isFollowing - 따를지.
+	 * @example <caption>그림자 표본 수를 품질 단계에 다시 맡기기</caption>
+	 * import { HumanSkinRenderer, QualityItem } from "./vanilla.js";
+	 * const canvas = document.createElement("canvas");
+	 * const renderer = new HumanSkinRenderer(canvas.getContext("webgl2"));
+	 * renderer.setShadowSampleCount(4);
+	 * renderer.setQualityFollowing(QualityItem.skinShadowSampleCount, true);
+	 * const isFollowing = renderer.isQualityFollowing(QualityItem.skinShadowSampleCount);
+	 */
+	setQualityFollowing(item, isFollowing) {
+		if (item !== QualityItem.skinShadowSampleCount) {
+			return;
+		}
+		this.#isShadowSampleCountQualityFollowing = isFollowing === true;
+		if (this.#isShadowSampleCountQualityFollowing) {
+			this.#appliedQualityChangeSerial = -1;
+		}
+	}
+
+	//==============================================================================
+	// 품질 항목을 따르는지 반환.
+	//==============================================================================
+	/**
+	 * @param { string } item - 품질 항목.
+	 * @returns { boolean } 따르면 true. (사람 피부 렌더러가 따르지 않는 항목이면 false)
+	 */
+	isQualityFollowing(item) {
+		if (item !== QualityItem.skinShadowSampleCount) {
+			return false;
+		}
+		return this.#isShadowSampleCountQualityFollowing;
+	}
+
+	//==============================================================================
+	// 품질 설정 따르기. (프레임 입구에서 부른다, 엔진이 있고 바뀜 차례 번호가 달라졌을 때만 건다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	followQualitySettings() {
+		if (!this.#isShadowSampleCountQualityFollowing) {
+			return;
+		}
+		const qualitySettings = readEngineQualitySettings();
+		if (qualitySettings === null) {
+			return;
+		}
+		const changeSerial = qualitySettings.getChangeSerial();
+		if (changeSerial === this.#appliedQualityChangeSerial) {
+			return;
+		}
+		this.#appliedQualityChangeSerial = changeSerial;
+		this.#applyShadowSampleCount(qualitySettings.getValue(QualityItem.skinShadowSampleCount));
 	}
 
 	//==============================================================================
