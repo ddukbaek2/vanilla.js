@@ -5,6 +5,8 @@
 ## 새 기능과 바뀐 것
 
 - ImageAsset 이 그림을 다 풀었는지 묻고 기다리는 isImageReady(), waitForImageReady()(HTMLImageElement 로 풀리는 Promise), addImageReadyHandler(handler)(풀리면 그림, 실패하면 null 로 한 번 부름)를 더했다. 이미 끝났으면 바로 끝나고, 읽기 실패, unload, 다시 읽기, 요청 전 기다리기는 실패로 끝난다. AssetLoader.addImage 로 넣은 그림은 넣는 순간부터 기다릴 수 있다.
+- Paint 선형 그러데이션: LinearGradient(CSS linear-gradient 와 같은 각도, 처음 180 위에서 아래로, 색 멈춤 둘 이상)와 Paint.setLinearGradient, getLinearGradient. 둥근 크기를 그대로 지키고 멈춤 사이는 Canvas2D 처럼 알파를 곱하지 않고 곧게 섞는다. 정점 색으로 그려 단색 Paint 와 같은 묶음에 쌓인다. 그림이 없는 Sprite 도 같다. Graphic.drawRoundRectWithLinearGradient 를 더했고, UIDocument 는 linearGradient 칸으로 적고 읽는다.
+- BoxShadow 컴포넌트: 노드 내용 크기의 둥근 네모가 드리우는 바깥 그림자(색, 밀기, 흐림 반경, 번짐, 모서리 반지름, CSS box-shadow 와 같은 뜻). 판을 칠하는 Paint 앞에 붙인다. 상자 밑은 잘라 내지 않는다. UIDocument 기본 표와 에디터 표에 들었다.
 - 세이브 슬롯(SaveGameManager, SaveGameError, SaveSlotInfo, SaveSlotOptions, calculateCrc32, SaveStorage, LocalSaveStorage, MemorySaveStorage, SaveCloudProvider)을 experimental 에서 misc 로 옮겨 build/vanilla.js 에서 바로 낸다. 이름, 동작, 기록 꼴은 그대로다.
 
 ## 옮기는 법
