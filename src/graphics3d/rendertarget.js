@@ -14,6 +14,7 @@ import { Object } from "../base/object.js";
 //   기기가 받는 수(MAX_SAMPLES, 포맷마다 받는 표본 수)를 넘으면 그 밑의 가장 큰 수로 줄이고, 못 받거나 프레임버퍼가 완성되지 않으면 멀티샘플 없이 짓는다. (getSampleCount)
 //   멀티샘플이면 getFramebuffer 는 그리는 멀티샘플 프레임버퍼, getResolveFramebuffer 는 텍스처가 붙은 프레임버퍼다. 텍스처를 읽기 전에 resolve() 를 부른다.
 // - resolve() 는 푼 뒤에도 멀티샘플 색과 깊이를 그대로 둔다. (invalidateFramebuffer 로 버리는 것은 아이패드와 아이폰 사파리에서 프레임마다 수 ~ 수십 ms 가 붙고 이득이 재어지지 않아 하지 않는다, 풀고 나서 이어 그리는 것도 된다)
+//   setMultisampleDiscardedAfterResolve(true) 면 푼 뒤 푼 것(색 어태치먼트, 깊이 텍스처를 쓰면 깊이)을 invalidateFramebuffer 로 버린다. (기본 꺼짐, 기기에서 이득을 잰 뒤에만 켠다)
 // - depthBits 는 깊이 렌더버퍼의 비트 수(16 이나 24)다. 깊이 텍스처는 늘 24 비트다. 멀티샘플이면서 깊이 텍스처를 쓰면 멀티샘플 깊이도 24 비트로 지어 그대로 푼다.
 //==============================================================================
 /**
@@ -55,6 +56,7 @@ export class RenderTarget extends Object {
 	/** @private @type { WebGLFramebuffer | null } */ #multisampleFramebuffer;
 	/** @private @type { WebGLRenderbuffer[] } */ #multisampleColorRenderbufferList;
 	/** @private @type { WebGLRenderbuffer | null } */ #multisampleDepthRenderbuffer;
+	/** @private @type { boolean } */ #isMultisampleDiscardedAfterResolve; // resolve 가 푼 뒤 멀티샘플 색과 깊이를 버리는지. (기본 false)
 
 	//==============================================================================
 	// 생성.
@@ -98,6 +100,7 @@ export class RenderTarget extends Object {
 		this.#requestedSampleCount = options && options.sampleCount ? System.Math.max(0, System.Math.floor(options.sampleCount)) : 0;
 		this.#sampleCount = 0;
 		this.#depthBits = options && options.depthBits === 24 ? 24 : 16;
+		this.#isMultisampleDiscardedAfterResolve = false;
 		this.#multisampleFramebuffer = null;
 		this.#multisampleColorRenderbufferList = [];
 		this.#multisampleDepthRenderbuffer = null;
@@ -260,10 +263,11 @@ export class RenderTarget extends Object {
 
 	//==============================================================================
 	// 멀티샘플을 텍스처로 풀기. (컬러 어태치먼트마다와 깊이 텍스처, 묶여 있던 프레임버퍼로 돌림)
-	// - 푼 뒤에도 멀티샘플 색과 깊이는 그대로 남는다. (invalidateFramebuffer 로 버리지 않는다, 아이패드와 아이폰 사파리에서 프레임마다 수 ~ 수십 ms 가 붙고 이득이 재어지지 않았다)
+	// - 푼 뒤에도 멀티샘플 색과 깊이는 그대로 남는다. (기본은 invalidateFramebuffer 로 버리지 않는다, 아이패드와 아이폰 사파리에서 프레임마다 수 ~ 수십 ms 가 붙고 이득이 재어지지 않았다)
+	// - setMultisampleDiscardedAfterResolve(true) 면 푼 색과(깊이 텍스처로 풀었으면) 깊이를 버린다. isAttachmentKept 가 true 면 그래도 버리지 않는다.
 	//==============================================================================
 	/**
-	 * @param { boolean } isAttachmentKept 더는 쓰지 않는다. (옛 꼴과 맞추려고 남김, 어느 쪽이든 푼 뒤에 멀티샘플 색과 깊이를 버리지 않는다)
+	 * @param { boolean } isAttachmentKept true 면 setMultisampleDiscardedAfterResolve 를 켰어도 이번에는 버리지 않는다. (푼 뒤 같은 판에 이어 그릴 때, 기본 false)
 	 * @example <caption>풀고 나서 같은 판에 이어 그리기</caption>
 	 * import { RenderTarget } from "./build/vanilla.js";
 	 *
@@ -315,7 +319,51 @@ export class RenderTarget extends Object {
 		if (depthTexture !== null) {
 			webGL2RenderingContext.blitFramebuffer(0, 0, width, height, 0, 0, width, height, webGL2RenderingContext.DEPTH_BUFFER_BIT, webGL2RenderingContext.NEAREST);
 		}
+		if (this.#isMultisampleDiscardedAfterResolve && isAttachmentKept !== true) {
+			// 푼 것만 버린다. 깊이 텍스처 없이 멀티샘플 깊이를 쓰는 길(뒤에서 깊이만 따로 푸는 것)이 있어 깊이는 깊이 텍스처로 풀었을 때만 버린다.
+			const attachmentList = [];
+			for (let attachmentIndex = 0; attachmentIndex < colorAttachmentCount; ++attachmentIndex) {
+				attachmentList.push(webGL2RenderingContext.COLOR_ATTACHMENT0 + attachmentIndex);
+			}
+			if (depthTexture !== null) {
+				attachmentList.push(webGL2RenderingContext.DEPTH_ATTACHMENT);
+			}
+			webGL2RenderingContext.invalidateFramebuffer(webGL2RenderingContext.READ_FRAMEBUFFER, attachmentList);
+		}
 		webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, previousFramebuffer);
+	}
+
+	//==============================================================================
+	// 푼 뒤 멀티샘플 판을 버릴지 설정. (기본 false, true 면 resolve 가 블릿 뒤 invalidateFramebuffer 로 푼 것을 버린다)
+	// - 판의 내용이 더는 필요 없다고 GL 에 알려(OpenGL ES 3.0 의 glInvalidateFramebuffer) 타일 GPU 가 멀티샘플 판을 메모리에 내려 쓰지 않아도 되게 한다. (Metal 의 MTLStoreActionDontCare, Vulkan 의 VK_ATTACHMENT_STORE_OP_DONT_CARE 와 같은 뜻)
+	// - 아이패드와 아이폰 사파리에서 프레임마다 수 ~ 수십 ms 가 붙은 일이 있어 기본은 꺼짐이다. 기기에서 켜고 끈 값을 재어 이득일 때만 켠다.
+	// - 켜면 푼 뒤 같은 판에 이어 그리면 앞서 그린 것이 남는다고 기대할 수 없다. (다음 프레임처럼 처음부터 비우고 그리는 판에만 켠다)
+	//==============================================================================
+	/**
+	 * @param { boolean } isDiscarded 버리면 true.
+	 * @example <caption>멀티샘플 씬 판을 푼 뒤 버리기</caption>
+	 * import { RenderTarget } from "./vanilla.js";
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const renderTarget = new RenderTarget(webGL2RenderingContext, 128, 128, true, { sampleCount: 4 });
+	 * renderTarget.setMultisampleDiscardedAfterResolve(true);
+	 * renderTarget.bind();
+	 * webGL2RenderingContext.clear(webGL2RenderingContext.COLOR_BUFFER_BIT | webGL2RenderingContext.DEPTH_BUFFER_BIT);
+	 * renderTarget.resolve();
+	 * console.log(renderTarget.isMultisampleDiscardedAfterResolve());
+	 * renderTarget.destroy();
+	 */
+	setMultisampleDiscardedAfterResolve(isDiscarded) {
+		this.#isMultisampleDiscardedAfterResolve = isDiscarded === true;
+	}
+
+	//==============================================================================
+	// 푼 뒤 멀티샘플 판을 버리는지 반환.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 버리면 true.
+	 */
+	isMultisampleDiscardedAfterResolve() {
+		return this.#isMultisampleDiscardedAfterResolve;
 	}
 
 	//==============================================================================

@@ -12,7 +12,7 @@ import { ColorSpace, readColorSpace, readEngineColorSpace, addColorSpaceDefine }
 import { isResponseSuccess } from "../../resource/responsecheck.js";
 import { VERTEX_FLOAT_COUNT, SKIN_FLOAT_COUNT } from "./meshbuilder.js";
 import { ToonLightSet, TOON_MAXIMUM_POINT_LIGHTS, TOON_MAXIMUM_BAND_STEPS } from "./toonlightset.js";
-import { TextureQualityTracker, applyBoundTextureQuality, readTextureLevelCount, readTextureQuality } from "../texturequality.js";
+import { TextureQualityTracker, applyBoundTextureQuality, readTextureLevelCount, readTextureQuality, readRequestedTextureAnisotropy } from "../texturequality.js";
 import { createRelativeLightViewProjectionMatrix } from "../shadowmap.js";
 import { ToonMaterial, ToonInstanceLayout, ToonBlendMode, ToonMatcapBlend, ToonShadeColorBlend, ToonBufferUsage, TOON_INSTANCE_MATRIX_NAME, TOON_INSTANCE_TINT_NAME } from "./toonmaterial.js";
 
@@ -4364,10 +4364,12 @@ export class ToonRenderer {
 	//   노멀, 마스크, 번호 같은 자료 텍스처는 isColorData: false 로 RGBA8 에 그대로 올린다. (머티리얼 조각이 읽는 자료)
 	// - 감마 색 공간(기본)은 isColorData 와 상관없이 RGBA 로 올리고 셰이더가 색 텍스처를 pow 2.2 로 선형으로 바꾼다. (지금까지와 같음)
 	// - 밉맵 텍스처는 품질 항목 textureAnisotropy(강제일 때, 가까운 화소 거르기는 빼고)와 textureMipmapLimit(TEXTURE_BASE_LEVEL)를 따른다. 올릴 때 걸고, 바뀌면 다음 beginFrame 에서 다시 건다.
+	// - 이방성: options.anisotropy(2 ~ 16, 기본 0 걸지 않음)는 이 텍스처의 이방성이다. (밉맵 텍스처만, 바닥과 길처럼 비스듬히 보는 텍스처에 준다)
+	//   품질 항목 textureAnisotropy 가 0(텍스처마다)이면 이 값을 쓰고, 1(끔)이나 2 ~ 16(강제)이면 품질 값이 이긴다. (유니티 Anisotropic Textures 의 Per Texture, Forced On 과 같음)
 	//==============================================================================
 	/**
 	 * @param { object } source - ImageBitmap, 캔버스, 이미지, ImageData 나 { width, height, data }.
-	 * @param { object } [options] - { isMipmapped (기본 true), isRepeated (기본 true, false 면 가장자리 붙임), isFiltered (기본 true, false 면 가까운 화소), isColorData (기본 true 면 색, false 면 노멀이나 마스크 같은 자료, 선형 색 공간에서만 가른다) }
+	 * @param { object } [options] - { isMipmapped (기본 true), isRepeated (기본 true, false 면 가장자리 붙임), isFiltered (기본 true, false 면 가까운 화소), isColorData (기본 true 면 색, false 면 노멀이나 마스크 같은 자료, 선형 색 공간에서만 가른다), anisotropy (기본 0 걸지 않음, 2 ~ 16 이면 이 텍스처의 이방성, 기기 한도로 자른다) }
 	 * @returns { WebGLTexture } 지은 RGBA 텍스처.
 	 * @example <caption>캔버스에 그린 무늬를 바탕색 텍스처로 쓰기</caption>
 	 * import { ToonRenderer, MeshBuilder, createBoxGeometry, Matrix4, Vector3 } from "./vanilla.js";
@@ -4418,7 +4420,7 @@ export class ToonRenderer {
 		if (isMipmapped) {
 			webGL2RenderingContext.generateMipmap(webGL2RenderingContext.TEXTURE_2D);
 			minifyFilter = isFiltered ? webGL2RenderingContext.LINEAR_MIPMAP_LINEAR : webGL2RenderingContext.NEAREST_MIPMAP_NEAREST;
-			const requestedAnisotropy = isFiltered ? 0 : -1;
+			const requestedAnisotropy = readRequestedTextureAnisotropy(isFiltered, options.anisotropy);
 			const levelCount = readTextureLevelCount(source.width, source.height);
 			const textureQuality = readTextureQuality();
 			applyBoundTextureQuality(webGL2RenderingContext, requestedAnisotropy, levelCount, textureQuality.anisotropyQuality, textureQuality.mipmapLimit, false);
@@ -4510,7 +4512,7 @@ export class ToonRenderer {
 					this.applyTextureParameters(options);
 					// 밉맵 텍스처는 createTexture 처럼 품질(이방성, 해상도 한계)을 걸고 품질이 바뀌면 다시 건다.
 					if (options.isMipmapped !== false) {
-						const requestedAnisotropy = options.isFiltered !== false ? 0 : -1;
+						const requestedAnisotropy = readRequestedTextureAnisotropy(options.isFiltered !== false, options.anisotropy);
 						const levelCount = readTextureLevelCount(width, height);
 						const textureQuality = readTextureQuality();
 						applyBoundTextureQuality(webGL2RenderingContext, requestedAnisotropy, levelCount, textureQuality.anisotropyQuality, textureQuality.mipmapLimit, false);

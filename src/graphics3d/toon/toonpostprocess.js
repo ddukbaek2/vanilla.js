@@ -10,6 +10,7 @@ import { Matrix4 } from "../../base/matrix4.js";
 import { ToonScreenOutline } from "./toonscreenoutline.js";
 import { readColorSpace, readEngineColorSpace, addColorSpaceDefine } from "../../core/graphic/colorspace.js";
 import { FrameProfiler } from "../../core/graphic/frameprofiler.js";
+import { QualityItem, readEngineQualitySettings } from "../../core/qualitysettings.js";
 
 
 /**
@@ -506,6 +507,22 @@ void main() {
 	outputColor = vec4(texture(glareTexture, fragmentTextureCoordinate).rgb * glareStrength, 0.0);
 }
 `;
+// 품질 단계를 따르는 항목. (처음은 모두 따른다, 설정 함수를 부르거나 생성 옵션으로 주면 그 항목은 따르지 않는다. hdr 은 생성 때만 읽는다)
+const QUALITY_FOLLOWING_ITEM_LIST = System.Object.freeze([QualityItem.postProcessMsaaSampleCount, QualityItem.fxaa, QualityItem.ambientOcclusion, QualityItem.ambientOcclusionResolutionScale, QualityItem.bloomHighPrecision, QualityItem.bloomResolutionScale, QualityItem.bloomMaximumIterationCount, QualityItem.hdr, QualityItem.glareStreakCount, QualityItem.glarePassCount]);
+// 블룸 시작 해상도 배율의 범위와 기본값. (BloomEffect, MultiLevelBloomEffect 의 setResolutionScale 과 같은 범위, 기본은 반 해상도)
+const BLOOM_RESOLUTION_SCALE_MINIMUM = 0.25;
+const BLOOM_RESOLUTION_SCALE_MAXIMUM = 1;
+const BLOOM_RESOLUTION_SCALE_DEFAULT = 0.5;
+// 블룸 반복 수 상한의 가장 큰 값. (0 은 제한 없음)
+const BLOOM_MAXIMUM_ITERATION_COUNT_LIMIT = 16;
+// 글레어 줄 수 다듬기. (정수로 반올림해 한도 안)
+function readGlareStreakCount(streakCount) {
+	return System.Math.max(GLARE_MINIMUM_STREAK_COUNT, System.Math.min(GLARE_MAXIMUM_STREAK_COUNT, System.Math.round(streakCount)));
+}
+// 글레어 패스 수 다듬기. (정수로 반올림해 한도 안)
+function readGlarePassCount(passCount) {
+	return System.Math.max(GLARE_MINIMUM_PASS_COUNT, System.Math.min(GLARE_MAXIMUM_PASS_COUNT, System.Math.round(passCount)));
+}
 // 글레어 설정 다듬기. (빠진 칸과 수가 아닌 칸은 기본값, 줄 수와 패스 수는 정수로 반올림해 한도 안, 감쇠는 0 ~ 1, 세기는 0 이상)
 function readGlareSettings(options) {
 	const readNumber = (name) => {
@@ -515,8 +532,8 @@ function readGlareSettings(options) {
 	const isEnabled = options !== null && options !== undefined && typeof options.isEnabled === "boolean" ? options.isEnabled : GLARE_DEFAULT_SETTINGS.isEnabled;
 	return {
 		isEnabled: isEnabled,
-		streakCount: System.Math.max(GLARE_MINIMUM_STREAK_COUNT, System.Math.min(GLARE_MAXIMUM_STREAK_COUNT, System.Math.round(readNumber("streakCount")))),
-		passCount: System.Math.max(GLARE_MINIMUM_PASS_COUNT, System.Math.min(GLARE_MAXIMUM_PASS_COUNT, System.Math.round(readNumber("passCount")))),
+		streakCount: readGlareStreakCount(readNumber("streakCount")),
+		passCount: readGlarePassCount(readNumber("passCount")),
 		attenuation: System.Math.max(0, System.Math.min(1, readNumber("attenuation"))),
 		strength: System.Math.max(0, readNumber("strength")),
 		rotation: readNumber("rotation"),
@@ -786,6 +803,14 @@ export function readStripColorLookup(source, options = null) {
 //   블룸의 밝은 곳을 1/4 해상도로 줄여 줄마다 Kawase 2003 의 반복 방향 흐림을 걸고 블룸 판에 더하기 섞기로 얹는다. 블룸을 끄면 그리지 않는다. 합성의 샘플러는 그대로다.
 // - 후처리 뒤 그리기: addAfterPostProcessPass(콜백) 로 이번 프레임 end 에서 합성(톤매핑, 블룸, 색 보정)을 마친 화면 위, FXAA 앞에 그린다. (유니티 URP 의 AfterRenderingPostProcessing)
 //   씬 깊이를 붙여 장면에 가리게도, 깊이 시험을 꺼 늘 위에 보이게도 그린다. ToonDrawQueue 는 꼴의 afterPostProcess 와 단계 ToonDrawStage.afterPostProcess 로 이 자리에 보낸다.
+// - 후처리 앞 그리기: addBeforePostProcessPass(콜백) 로 이번 프레임 end 에서 블룸과 톤매핑에 들어가기 앞, 씬 판(멀티샘플이면 멀티샘플 판, 씬 깊이)에 그린다. (유니티 URP 의 BeforeRenderingPostProcessing)
+//   그린 것은 블룸, 톤매핑, 색 보정을 같이 받는다. 장면을 다 그린 뒤 그리기를 맡긴 다른 객체(그리기 줄 같은 것)가 end 를 부르는 길에서 쓴다.
+// - 품질 단계: 엔진이 있으면 품질 항목 postProcessMsaaSampleCount, fxaa, ambientOcclusion, ambientOcclusionResolutionScale, bloomHighPrecision,
+//   bloomResolutionScale, bloomMaximumIterationCount, glareStreakCount, glarePassCount 를 begin 에서 따르고, hdr 은 생성 때 읽는다. (QualitySettings, 바뀜 차례 번호가 달라졌을 때만 건다)
+//   그 항목의 설정 함수(setSampleCount, setFxaa, setAmbientOcclusion, setBloomFloatColor, setBloomResolutionScale, setBloomMaximumIterationCount, setGlare 의 줄 수와 패스 수)를 부르거나
+//   생성 옵션으로 sampleCount 를 0 아닌 값으로, useFloatColor 를 false 로 주면 그 항목은 따르지 않는다. 다시 따르게 하려면 setQualityFollowing.
+//   해상도 배율(setResolutionScale)은 품질 항목 renderScale 을 곱하지 않는다. (renderScale 은 ToonView3D 가 건다) 엔진이 없으면 따르지 않고 지금 값(보통 단계와 같음)을 쓴다.
+// - 블룸 값 줄이기: setBloomResolutionScale(배율) 로 블룸 시작 해상도를(기본 반, 사분의 일까지), setBloomMaximumIterationCount(상한) 로 흐림 반복 수(기본 블룸의 흐림 쌍, 다단 블룸의 단 수)를 줄인다. (유니티 URP Bloom 의 Downscale, Max Iterations)
 //==============================================================================
 /**
  * @example <caption>3D 만 낮춰 그리고 색 보정 걸기</caption>
@@ -858,6 +883,15 @@ export class ToonPostProcess {
 	/** @private @type { object } */ #glare; // 글레어 설정. ({ isEnabled, streakCount, passCount, attenuation, strength, rotation })
 	/** @private @type { object | null } */ #glarePasses; // 글레어의 세 패스. ({ extractPass, streakPass, addPass }, 처음 그릴 때 짓는다)
 	/** @private @type { object | null } */ #glareTarget; // 글레어 판. ({ sourceRenderTarget, workRenderTargetList, sumRenderTarget, width, height, useFloatColor }, 1/4 해상도)
+	/** @private @type { Set<string> } */ #qualityFollowingItemSet; // 품질 단계를 따르는 항목. (QualityItem, 처음은 QUALITY_FOLLOWING_ITEM_LIST 모두)
+	/** @private @type { number } */ #appliedQualityChangeSerial; // 마지막으로 건 품질 설정 바뀜 차례 번호. (-1 이면 다음 begin 에서 다시 건다)
+	/** @private @type { number } */ #bloomResolutionScale; // 블룸 시작 해상도 배율. (0.25 ~ 1, 기본 0.5)
+	/** @private @type { number } */ #bloomMaximumIterationCount; // 블룸 반복 수 상한. (0 이면 제한 없음)
+	/** @private @type { number } */ #bloomIterationCount; // 기본 블룸의 흐림 쌍 반복 수. (상한을 걸기 전 값)
+	/** @private @type { number } */ #bloomLevelCount; // setBloomLevels 로 받은 다단 블룸 단 수. (상한을 걸기 전 값, 0 이면 기본 블룸)
+	/** @private @type { boolean } */ #isMultisampleDiscardedAfterResolve; // 씬 판을 푼 뒤 멀티샘플 판을 버리는지. (기본 false)
+	/** @private @type { Array<Function> } */ #beforePostProcessPassList; // 이번 프레임의 후처리 앞 그리기. ((webGL2RenderingContext, output) => void, end 가 부르고 비운다)
+	/** @private @type { object } */ #beforePostProcessOutput; // 후처리 앞 그리기에 넘기는 출력. ({ outputFramebuffer, outputViewport }, 다시 쓴다)
 
 	//==============================================================================
 	// 생성. (화면 픽셀 크기, 옵션 { sampleCount = 0, useFloatColor = true, depthBits = 16, useDepthTexture = false })
@@ -867,16 +901,37 @@ export class ToonPostProcess {
 	 * @param { WebGL2RenderingContext } webGL2RenderingContext - 툰 렌더러와 같은 컨텍스트.
 	 * @param { number } width - 출력 너비. (픽셀)
 	 * @param { number } height - 출력 높이. (픽셀)
-	 * @param { object | null } [options] - { sampleCount (기본 0), useFloatColor (기본 true), depthBits (16 이나 24), useDepthTexture (기본 false), colorSpace (ColorSpace, 기본은 엔진의 색 공간, ToonRenderer 와 같은 값) }
+	 * @param { object | null } [options] - { sampleCount (기본 0, 0 이 아니면 품질 항목 postProcessMsaaSampleCount 를 따르지 않는다), useFloatColor (기본 true, false 면 품질 항목 hdr 을 따르지 않는다), depthBits (16 이나 24), useDepthTexture (기본 false), colorSpace (ColorSpace, 기본은 엔진의 색 공간, ToonRenderer 와 같은 값) }
 	 */
 	constructor(webGL2RenderingContext, width, height, options = null) {
 		this.#webGL2RenderingContext = webGL2RenderingContext;
 		this.#colorSpace = options !== null && options.colorSpace !== undefined ? readColorSpace(options.colorSpace) : readEngineColorSpace();
 		webGL2RenderingContext.getExtension("EXT_color_buffer_float");
 		webGL2RenderingContext.getExtension("EXT_color_buffer_half_float");
-		const isFloatColorRequested = options === null || options.useFloatColor !== false;
+		// 품질 따름. (생성 옵션으로 표본 수를 0 아닌 값으로 주거나 useFloatColor 를 false 로 주면 그 항목은 따르지 않는다)
+		const qualityFollowingItemSet = new System.Set(QUALITY_FOLLOWING_ITEM_LIST);
+		const requestedSampleCount = options !== null && options.sampleCount ? options.sampleCount : 0;
+		if (requestedSampleCount !== 0) {
+			qualityFollowingItemSet.delete(QualityItem.postProcessMsaaSampleCount);
+		}
+		if (options !== null && options.useFloatColor === false) {
+			qualityFollowingItemSet.delete(QualityItem.hdr);
+		}
+		this.#qualityFollowingItemSet = qualityFollowingItemSet;
+		this.#appliedQualityChangeSerial = -1;
+		const qualitySettings = readEngineQualitySettings();
+		let isFloatColorRequested = options === null || options.useFloatColor !== false;
+		this.#requestedSampleCount = requestedSampleCount;
+		if (qualitySettings !== null) {
+			if (qualityFollowingItemSet.has(QualityItem.hdr)) {
+				isFloatColorRequested = qualitySettings.getValue(QualityItem.hdr) === true;
+			}
+			if (qualityFollowingItemSet.has(QualityItem.postProcessMsaaSampleCount)) {
+				this.#requestedSampleCount = qualitySettings.getValue(QualityItem.postProcessMsaaSampleCount);
+			}
+		}
 		this.#useFloatColor = isFloatColorRequested && ToonPostProcess.isFloatColorSupported(webGL2RenderingContext);
-		this.#requestedSampleCount = options !== null && options.sampleCount ? options.sampleCount : 0;
+		this.#isMultisampleDiscardedAfterResolve = false;
 		this.#depthBits = options !== null && options.depthBits === 24 ? 24 : 16;
 		this.#useDepthTexture = options !== null && options.useDepthTexture === true;
 		this.#outputWidth = System.Math.max(1, width);
@@ -930,6 +985,16 @@ export class ToonPostProcess {
 		this.#glare = readGlareSettings(null);
 		this.#glarePasses = null;
 		this.#glareTarget = null;
+		this.#bloomResolutionScale = BLOOM_RESOLUTION_SCALE_DEFAULT;
+		this.#bloomMaximumIterationCount = 0;
+		this.#bloomIterationCount = this.#bloomEffect.getIterationCount();
+		this.#bloomLevelCount = 0;
+		this.#beforePostProcessPassList = [];
+		this.#beforePostProcessOutput = { outputFramebuffer: null, outputViewport: [0, 0, 0, 0] };
+		if (qualitySettings !== null) {
+			this.#appliedQualityChangeSerial = qualitySettings.getChangeSerial();
+			this.applyQualitySettings(qualitySettings);
+		}
 	}
 
 	//==============================================================================
@@ -979,7 +1044,11 @@ export class ToonPostProcess {
 		const sceneWidth = this.readSceneWidth();
 		const sceneHeight = this.readSceneHeight();
 		const options = { colorAttachmentCount: 1, useFloatColor: this.#useFloatColor, useDepthTexture: this.#useDepthTexture, sampleCount: this.#requestedSampleCount, depthBits: this.#depthBits };
-		return new RenderTarget(this.#webGL2RenderingContext, sceneWidth, sceneHeight, true, options);
+		const sceneRenderTarget = new RenderTarget(this.#webGL2RenderingContext, sceneWidth, sceneHeight, true, options);
+		if (this.#isMultisampleDiscardedAfterResolve) {
+			sceneRenderTarget.setMultisampleDiscardedAfterResolve(true);
+		}
+		return sceneRenderTarget;
 	}
 
 	//==============================================================================
@@ -1065,6 +1134,7 @@ export class ToonPostProcess {
 
 	//==============================================================================
 	// 멀티샘플 표본 수 설정. (2 밑이면 없음, 바뀌면 씬 판을 다시 짓는다)
+	// - 부르면 품질 항목 postProcessMsaaSampleCount 를 따르지 않고 이 값을 쓴다. (다시 따르게 하려면 setQualityFollowing)
 	//==============================================================================
 	/**
 	 * @param { number } sampleCount - 멀티샘플 표본 수. (2 밑이면 멀티샘플 없음)
@@ -1076,6 +1146,18 @@ export class ToonPostProcess {
 	 * const isMultisampled = sampleCount >= 2;
 	 */
 	setSampleCount(sampleCount) {
+		this.#qualityFollowingItemSet.delete(QualityItem.postProcessMsaaSampleCount);
+		this.applySampleCount(sampleCount);
+	}
+
+	//==============================================================================
+	// 멀티샘플 표본 수 걸기. (따름을 건드리지 않는다, setSampleCount 와 품질 따름이 같이 쓴다)
+	//==============================================================================
+	/**
+	 * @param { number } sampleCount - 멀티샘플 표본 수. (2 밑이면 멀티샘플 없음)
+	 * @private
+	 */
+	applySampleCount(sampleCount) {
 		const safeSampleCount = System.Math.max(0, System.Math.floor(sampleCount));
 		if (safeSampleCount === this.#requestedSampleCount) {
 			return;
@@ -1125,11 +1207,13 @@ export class ToonPostProcess {
 
 	//==============================================================================
 	// 씬 그리기 시작. (씬 렌더 타겟을 묶고 바탕 색과 깊이로 비운다, HDR 길은 선형 색, LDR 길은 화면 색)
+	// - 품질 단계를 따르는 항목은 여기서 건다. (바뀜 차례 번호가 달라졌을 때만, 표본 수가 바뀌면 씬 판을 다시 짓는다)
 	//==============================================================================
 	/**
 	 * @param { Array<number> } clearColor - [r, g, b] 바탕 색. (HDR 길은 선형 색, LDR 길은 화면 색)
 	 */
 	begin(clearColor) {
+		this.followQualitySettings();
 		const webGL2RenderingContext = this.#webGL2RenderingContext;
 		const sceneRenderTarget = this.#sceneRenderTarget;
 		sceneRenderTarget.bind();
@@ -1156,6 +1240,9 @@ export class ToonPostProcess {
 	 */
 	end(outputFramebuffer, viewport) {
 		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		if (this.#beforePostProcessPassList.length > 0) {
+			this.drawBeforePostProcess();
+		}
 		FrameProfiler.beginGpuScopeOn(webGL2RenderingContext, "postProcess");
 		const sceneRenderTarget = this.#sceneRenderTarget;
 		sceneRenderTarget.resolve();
@@ -1361,6 +1448,84 @@ export class ToonPostProcess {
 	 */
 	addAfterPostProcessPass(callback) {
 		this.#afterPostProcessPassList.push(callback);
+	}
+
+	//==============================================================================
+	// 후처리 앞 그리기 넣기. (이번 프레임 end 에서 블룸과 톤매핑 앞, 씬 판에 그린다, 유니티 URP 의 BeforeRenderingPostProcessing)
+	// - 콜백은 (webGL2RenderingContext, output) 을 받는다. output 은 { outputFramebuffer, outputViewport } 로 씬 판(멀티샘플이면 멀티샘플 판)과 [0, 0, 씬 판 너비, 높이]다.
+	//   씬 판과 뷰포트를 묶고 부른다. 씬 깊이가 붙어 있어 장면에 가리게 그릴 수 있다. 색은 씬 판의 색(HDR 길은 선형, LDR 길은 화면 색)으로 그린다.
+	// - 그린 것은 블룸, 글레어, 톤매핑, 색 보정을 같이 받는다. 넣은 차례로 부르고 end 가 비운다. (다음 프레임에는 다시 넣는다)
+	// - 장면을 다 그린 뒤 end 를 다른 객체가 부르는 길(ToonDrawQueue.endPostProcess 같은 것)에서 장면에 무언가를 더 얹을 때 쓴다.
+	//==============================================================================
+	/**
+	 * @param { Function } callback - (webGL2RenderingContext, output) => void. (output 은 { outputFramebuffer, outputViewport })
+	 * @example <caption>후처리 앞에 빛나는 점을 얹어 블룸을 같이 받게</caption>
+	 * import { ToonRenderer, ToonPostProcess, MeshBuilder, createSphereGeometry, Camera3D, Matrix4, Vector3 } from "./vanilla.js";
+	 * const canvas = Object.assign(document.createElement("canvas"), { width: 320, height: 180 });
+	 * const webGL2RenderingContext = canvas.getContext("webgl2");
+	 * const postProcess = new ToonPostProcess(webGL2RenderingContext, canvas.width, canvas.height);
+	 * const renderer = new ToonRenderer(webGL2RenderingContext);
+	 * renderer.setHdrOutput(postProcess.getUseFloatColor());
+	 * const builder = new MeshBuilder();
+	 * builder.addPart(createSphereGeometry(0.2, 16, 12), Matrix4.createIdentity(), "#fff4d0", { hasOutline: false, glow: 4 });
+	 * const mesh = renderer.createMesh(builder.readArrays());
+	 * const camera = new Camera3D();
+	 * camera.setPerspective(0.8, 0.1, 50);
+	 * camera.setAspectRatio(canvas.width / canvas.height);
+	 * camera.lookAt(Vector3.create(0, 0, 3), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0));
+	 * postProcess.begin([0.02, 0.02, 0.04]);
+	 * postProcess.addBeforePostProcessPass((passContext, output) => {
+	 * 	renderer.beginFrameWithCamera(camera);
+	 * 	renderer.drawMesh(mesh, Matrix4.createIdentity());
+	 * 	renderer.endFrame();
+	 * });
+	 * postProcess.end(null, [0, 0, canvas.width, canvas.height]);
+	 * if (postProcess.getBeforePostProcessPassCount() !== 0) {
+	 * 	throw new Error("before post process passes are not cleared");
+	 * }
+	 */
+	addBeforePostProcessPass(callback) {
+		this.#beforePostProcessPassList.push(callback);
+	}
+
+	//==============================================================================
+	// 이번 프레임에 넣은 후처리 앞 그리기 수 반환. (end 가 부르고 0 으로 비운다)
+	//==============================================================================
+	/**
+	 * @returns { number } 넣은 콜백 수.
+	 */
+	getBeforePostProcessPassCount() {
+		return this.#beforePostProcessPassList.length;
+	}
+
+	//==============================================================================
+	// 후처리 앞 그리기. (end 가 씬 판을 풀기 앞에 부른다, 씬 판과 뷰포트를 묶고 넣은 콜백을 차례로 부른 뒤 비운다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	drawBeforePostProcess() {
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		const sceneRenderTarget = this.#sceneRenderTarget;
+		sceneRenderTarget.bind();
+		const output = this.#beforePostProcessOutput;
+		const outputViewport = output.outputViewport;
+		output.outputFramebuffer = sceneRenderTarget.getFramebuffer();
+		outputViewport[0] = 0;
+		outputViewport[1] = 0;
+		outputViewport[2] = sceneRenderTarget.getWidth();
+		outputViewport[3] = sceneRenderTarget.getHeight();
+		const passList = this.#beforePostProcessPassList;
+		try {
+			for (let passIndex = 0; passIndex < passList.length; ++passIndex) {
+				const callback = passList[passIndex];
+				callback(webGL2RenderingContext, output);
+			}
+		}
+		finally {
+			passList.length = 0;
+			output.outputFramebuffer = null;
+		}
 	}
 
 	//==============================================================================
@@ -1580,6 +1745,7 @@ export class ToonPostProcess {
 		this.#bloomThreshold = System.Math.max(0, threshold);
 		this.#bloomKnee = System.Math.max(0, knee);
 		const safeLevelCount = System.Math.max(0, System.Math.floor(levelCount));
+		this.#bloomLevelCount = safeLevelCount;
 		let multiLevelBloomEffect = this.#multiLevelBloomEffect;
 		if (safeLevelCount === 0) {
 			if (multiLevelBloomEffect !== null) {
@@ -1588,17 +1754,19 @@ export class ToonPostProcess {
 			}
 			return;
 		}
+		const effectiveLevelCount = this.readBloomIterationCount(safeLevelCount);
 		if (multiLevelBloomEffect === null) {
-			multiLevelBloomEffect = new MultiLevelBloomEffect(this.#webGL2RenderingContext, safeLevelCount, this.#useFloatColor);
+			multiLevelBloomEffect = new MultiLevelBloomEffect(this.#webGL2RenderingContext, effectiveLevelCount, this.#useFloatColor);
+			multiLevelBloomEffect.setResolutionScale(this.#bloomResolutionScale);
 			multiLevelBloomEffect.resize(this.readSceneWidth(), this.readSceneHeight());
 			this.#multiLevelBloomEffect = multiLevelBloomEffect;
 		}
-		multiLevelBloomEffect.setLevelCount(safeLevelCount);
+		multiLevelBloomEffect.setLevelCount(effectiveLevelCount);
 		multiLevelBloomEffect.setThreshold(this.#bloomThreshold, this.#bloomKnee);
 	}
 
 	//==============================================================================
-	// 블룸 단 수 반환. (0 이면 기본 9 탭 블룸)
+	// 블룸 단 수 반환. (0 이면 기본 9 탭 블룸, 반복 수 상한을 걸었으면 건 뒤의 단 수)
 	//==============================================================================
 	/**
 	 * @returns { number } 다단 블룸의 단 수. (0 이면 기본 9 탭 블룸)
@@ -1610,12 +1778,131 @@ export class ToonPostProcess {
 
 	//==============================================================================
 	// 기본 9 탭 블룸의 주고받는 판을 실수로. (true 면 RGBA16F, 기본 false 는 RGBA8, 씬 판이 실수가 아니면 무시)
+	// - 부르면 품질 항목 bloomHighPrecision 을 따르지 않고 이 값을 쓴다. (다시 따르게 하려면 setQualityFollowing)
 	//==============================================================================
 	/**
 	 * @param { boolean } isFloatColor - true 면 RGBA16F, false 면 RGBA8.
 	 */
 	setBloomFloatColor(isFloatColor) {
-		this.#bloomEffect.setUseFloatColor(isFloatColor && this.#useFloatColor);
+		this.#qualityFollowingItemSet.delete(QualityItem.bloomHighPrecision);
+		this.#bloomEffect.setUseFloatColor(isFloatColor === true && this.#useFloatColor);
+	}
+
+	//==============================================================================
+	// 기본 9 탭 블룸의 주고받는 판이 실수인지 반환.
+	//==============================================================================
+	/**
+	 * @returns { boolean } RGBA16F 면 true.
+	 */
+	getBloomFloatColor() {
+		return this.#bloomEffect.getUseFloatColor();
+	}
+
+	//==============================================================================
+	// 블룸 시작 해상도 배율 설정. (블룸 판 = 씬 판 x 배율, 0.25 ~ 1, 기본 0.5, 유니티 URP Bloom 의 Downscale 반과 사분의 일)
+	// - 기본 블룸은 주고받는 판, 다단 블룸은 첫 단의 크기다. 사분의 일이면 블룸 판 화소가 1/4 로 줄어 값이 준다. (번짐은 넓어진다)
+	// - 부르면 품질 항목 bloomResolutionScale 을 따르지 않고 이 값을 쓴다. (다시 따르게 하려면 setQualityFollowing)
+	//==============================================================================
+	/**
+	 * @param { number } resolutionScale - 씬 판에 대한 블룸 시작 배율. (0.25 ~ 1)
+	 * @example <caption>폰에서 블룸을 사분의 일 해상도로</caption>
+	 * import { ToonPostProcess } from "./vanilla.js";
+	 * const postProcess = new ToonPostProcess(document.createElement("canvas").getContext("webgl2"), 1280, 720);
+	 * postProcess.setBloomResolutionScale(0.25);
+	 * if (postProcess.getBloomResolutionScale() !== 0.25) {
+	 * 	throw new Error("bloom resolution scale is not 0.25");
+	 * }
+	 */
+	setBloomResolutionScale(resolutionScale) {
+		this.#qualityFollowingItemSet.delete(QualityItem.bloomResolutionScale);
+		this.applyBloomResolutionScale(resolutionScale);
+	}
+
+	//==============================================================================
+	// 블룸 시작 해상도 배율 걸기. (따름을 건드리지 않는다)
+	//==============================================================================
+	/**
+	 * @param { number } resolutionScale - 씬 판에 대한 블룸 시작 배율. (0.25 ~ 1)
+	 * @private
+	 */
+	applyBloomResolutionScale(resolutionScale) {
+		const safeResolutionScale = System.Math.max(BLOOM_RESOLUTION_SCALE_MINIMUM, System.Math.min(BLOOM_RESOLUTION_SCALE_MAXIMUM, resolutionScale));
+		this.#bloomResolutionScale = safeResolutionScale;
+		this.#bloomEffect.setResolutionScale(safeResolutionScale);
+		const multiLevelBloomEffect = this.#multiLevelBloomEffect;
+		if (multiLevelBloomEffect !== null) {
+			multiLevelBloomEffect.setResolutionScale(safeResolutionScale);
+		}
+	}
+
+	//==============================================================================
+	// 블룸 시작 해상도 배율 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 씬 판에 대한 블룸 시작 배율. (0.25 ~ 1)
+	 */
+	getBloomResolutionScale() {
+		return this.#bloomResolutionScale;
+	}
+
+	//==============================================================================
+	// 블룸 반복 수 상한 설정. (0 이면 제한 없음, 기본 0, 유니티 URP Bloom 의 Max Iterations)
+	// - 기본 블룸은 가로, 세로 흐림 한 쌍의 반복 수(지금 2)를, 다단 블룸은 단 수(setBloomLevels)를 이 값 밑으로 줄인다. 줄이면 패스가 줄고 번짐이 좁아진다.
+	// - 부르면 품질 항목 bloomMaximumIterationCount 를 따르지 않고 이 값을 쓴다. (다시 따르게 하려면 setQualityFollowing)
+	//==============================================================================
+	/**
+	 * @param { number } maximumIterationCount - 반복 수 상한. (0 이면 제한 없음, 0 ~ 16 정수)
+	 * @example <caption>다단 블룸을 세 단까지만</caption>
+	 * import { ToonPostProcess } from "./vanilla.js";
+	 * const postProcess = new ToonPostProcess(document.createElement("canvas").getContext("webgl2"), 1280, 720);
+	 * postProcess.setBloomLevels(6, 1, 0.25);
+	 * postProcess.setBloomMaximumIterationCount(3);
+	 * if (postProcess.getBloomLevelCount() !== 3) {
+	 * 	throw new Error("bloom level count is not 3");
+	 * }
+	 */
+	setBloomMaximumIterationCount(maximumIterationCount) {
+		this.#qualityFollowingItemSet.delete(QualityItem.bloomMaximumIterationCount);
+		this.applyBloomMaximumIterationCount(maximumIterationCount);
+	}
+
+	//==============================================================================
+	// 블룸 반복 수 상한 걸기. (따름을 건드리지 않는다)
+	//==============================================================================
+	/**
+	 * @param { number } maximumIterationCount - 반복 수 상한. (0 이면 제한 없음)
+	 * @private
+	 */
+	applyBloomMaximumIterationCount(maximumIterationCount) {
+		this.#bloomMaximumIterationCount = System.Math.max(0, System.Math.min(BLOOM_MAXIMUM_ITERATION_COUNT_LIMIT, System.Math.floor(maximumIterationCount)));
+		this.#bloomEffect.setIterationCount(this.readBloomIterationCount(this.#bloomIterationCount));
+		const multiLevelBloomEffect = this.#multiLevelBloomEffect;
+		if (multiLevelBloomEffect !== null) {
+			multiLevelBloomEffect.setLevelCount(this.readBloomIterationCount(this.#bloomLevelCount));
+		}
+	}
+
+	//==============================================================================
+	// 블룸 반복 수 상한 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 반복 수 상한. (0 이면 제한 없음)
+	 */
+	getBloomMaximumIterationCount() {
+		return this.#bloomMaximumIterationCount;
+	}
+
+	//==============================================================================
+	// 상한을 건 반복 수. (상한 0 이면 그대로)
+	//==============================================================================
+	/**
+	 * @param { number } iterationCount - 상한을 걸기 전 반복 수.
+	 * @returns { number } 상한을 건 반복 수.
+	 * @private
+	 */
+	readBloomIterationCount(iterationCount) {
+		const maximumIterationCount = this.#bloomMaximumIterationCount;
+		return maximumIterationCount > 0 ? System.Math.min(iterationCount, maximumIterationCount) : iterationCount;
 	}
 
 	//==============================================================================
@@ -1638,6 +1925,7 @@ export class ToonPostProcess {
 	// - 비용: 뽑기 1 패스, 줄 x 패스(기본 4 x 3 = 12) 패스, 얹기 1 패스(블룸 판 크기). 줄 패스는 1/4 해상도(씬 판 화소의 1/16)에서 표본 넷이다.
 	//   타일 GPU 는 패스 수가 아프다. 합성 프로그램과 샘플러는 그대로다. 끄면(기본) 패스와 판을 쓰지 않고 화면이 바이트까지 그대로다.
 	// - 빠진 칸은 기본값이다. 줄 수와 패스 수는 정수로 반올림해 한도 안에 넣고, 감쇠는 0 ~ 1, 세기는 0 이상으로 자른다.
+	// - 줄 수와 패스 수는 엔진이 있으면 품질 항목 glareStreakCount, glarePassCount 를 따른다. 그 칸을 주면 그 항목은 따르지 않고 준 값을 쓴다. (빠진 칸은 품질 값, 켬과 세기는 게임 몫)
 	//==============================================================================
 	/**
 	 * @param { object | null } options - { isEnabled (기본 false), streakCount (줄 수 2 ~ 8, 기본 4, 6 이나 8 도 흔함), passCount (줄마다 패스 1 ~ 4, 기본 3), attenuation (텍셀마다 감쇠 0 ~ 1, 기본 0.95, Kawase 는 0.9 ~ 0.95), strength (밝은 곳 빛 가운데 줄로 가는 몫, 기본 0.5, 1 을 넘어도 됨), rotation (라디안, 기본 0) }
@@ -1668,6 +1956,38 @@ export class ToonPostProcess {
 	 */
 	setGlare(options) {
 		this.#glare = readGlareSettings(options);
+		const isStreakCountGiven = options !== null && options !== undefined && typeof options.streakCount === "number" && System.Number.isFinite(options.streakCount);
+		const isPassCountGiven = options !== null && options !== undefined && typeof options.passCount === "number" && System.Number.isFinite(options.passCount);
+		const qualityFollowingItemSet = this.#qualityFollowingItemSet;
+		if (isStreakCountGiven) {
+			qualityFollowingItemSet.delete(QualityItem.glareStreakCount);
+		}
+		if (isPassCountGiven) {
+			qualityFollowingItemSet.delete(QualityItem.glarePassCount);
+		}
+		// 주지 않은 칸이 품질을 따르면 기본값 대신 지금 품질 값을 바로 건다.
+		const qualitySettings = readEngineQualitySettings();
+		if (qualitySettings !== null) {
+			this.applyGlareQuality(qualitySettings);
+		}
+	}
+
+	//==============================================================================
+	// 글레어 줄 수와 패스 수에 품질 값 걸기. (따르는 칸만)
+	//==============================================================================
+	/**
+	 * @param { QualitySettings } qualitySettings - 엔진의 품질 설정.
+	 * @private
+	 */
+	applyGlareQuality(qualitySettings) {
+		const qualityFollowingItemSet = this.#qualityFollowingItemSet;
+		const glare = this.#glare;
+		if (qualityFollowingItemSet.has(QualityItem.glareStreakCount)) {
+			glare.streakCount = readGlareStreakCount(qualitySettings.getValue(QualityItem.glareStreakCount));
+		}
+		if (qualityFollowingItemSet.has(QualityItem.glarePassCount)) {
+			glare.passCount = readGlarePassCount(qualitySettings.getValue(QualityItem.glarePassCount));
+		}
 	}
 
 	//==============================================================================
@@ -2208,6 +2528,7 @@ export class ToonPostProcess {
 	//==============================================================================
 	// FXAA 와 대비 적응 샤픈 설정. (합성을 마친 화면 색에 거는 빠른 근사 안티에일리어싱, 처음은 꺼짐)
 	// - 유니티 URP 카메라의 Fast Approximate Anti-aliasing (FXAA) 와 같은 자리다. MSAA(sampleCount)와 함께 써도 되고, MSAA 를 못 쓰거나 끈 기기에서 계단을 줄인다.
+	// - 부르면 품질 항목 fxaa 를 따르지 않고 이 값을 쓴다. (다시 따르게 하려면 setQualityFollowing)
 	// - sharpenStrength 는 FXAA 뒤 이웃 넷의 대비에 맞춘 샤픈 세기다. (0 이면 없음, 0.5 가 예제 값, AMD FidelityFX CAS 와 같은 뜻)
 	// - 켜면 출력 크기의 RGBA8 판 하나와 전체 화면 패스 하나가 더 든다. 끄면 화면과 비용이 그대로다.
 	//==============================================================================
@@ -2237,6 +2558,7 @@ export class ToonPostProcess {
 	 * console.log(postProcess.isFxaaEnabled(), postProcess.getSharpenStrength());
 	 */
 	setFxaa(isFxaaEnabled, sharpenStrength = 0) {
+		this.#qualityFollowingItemSet.delete(QualityItem.fxaa);
 		this.#isFxaaEnabled = isFxaaEnabled === true;
 		this.#sharpenStrength = System.Math.max(0, sharpenStrength);
 	}
@@ -2266,6 +2588,7 @@ export class ToonPostProcess {
 	// - 벽과 바닥이 만나는 곳, 물건 밑, 발밑이 엷게 어두워진다. 세기 1 이면 가린 만큼 다 어둡고 0.5 면 그 반이다.
 	// - 직접 빛 몫은 해가 비추는 곳에서 얼마나 보일지다. (유니티 URP SSAO 의 Direct Lighting Strength, HDRP 의 directLightingStrength)
 	//   0 이면 바탕빛에만 곱하고, 1 이면 해, 채움빛, 점광과 스포트라이트의 확산과 반사광에도 보임을 다 곱한다. 칸(밝기 단계)을 고른 뒤에 곱해 칸 경계 자리는 그대로다.
+	// - 부르면 품질 항목 ambientOcclusion, ambientOcclusionResolutionScale 을 따르지 않고 이 값을 쓴다. 꼴만 정하고 켬과 해상도는 단계에 맡기려면 setAmbientOcclusionParameters.
 	//==============================================================================
 	/**
 	 * @param { boolean } isEnabled - 켤지.
@@ -2300,11 +2623,41 @@ export class ToonPostProcess {
 	 * }
 	 */
 	setAmbientOcclusion(isEnabled, intensity = 0.5, radius = 0.5, resolutionScale = 0.5, directLightingStrength = 0) {
+		this.#qualityFollowingItemSet.delete(QualityItem.ambientOcclusion);
+		this.#qualityFollowingItemSet.delete(QualityItem.ambientOcclusionResolutionScale);
 		this.#ambientOcclusion = {
 			isEnabled: isEnabled === true,
 			intensity: System.Math.max(0, System.Math.min(1, intensity)),
 			radius: System.Math.max(0.0001, radius),
 			resolutionScale: System.Math.max(0.25, System.Math.min(1, resolutionScale)),
+			directLightingStrength: System.Math.max(0, System.Math.min(1, directLightingStrength)),
+		};
+	}
+
+	//==============================================================================
+	// 모서리 어둠 꼴 설정. (세기, 반지름, 직접 빛 몫만, 켬과 해상도 배율은 그대로 둔다)
+	// - 켬과 해상도 배율은 품질 항목 ambientOcclusion, ambientOcclusionResolutionScale 이 정하고 꼴은 게임이 정할 때 쓴다. (부르는 것으로 따름을 끄지 않는다)
+	// - setAmbientOcclusion 은 켬과 해상도까지 한 번에 받아 그 두 항목의 따름을 끈다.
+	//==============================================================================
+	/**
+	 * @param { number } intensity - 세기 0 ~ 1.
+	 * @param { number } radius - 가림을 찾는 반지름. (월드 길이)
+	 * @param { number } directLightingStrength - 직접 빛에 미치는 몫 0 ~ 1.
+	 * @example <caption>켬은 품질 단계에 맡기고 꼴만 정하기</caption>
+	 * import { ToonPostProcess, QualityItem } from "./vanilla.js";
+	 * const postProcess = new ToonPostProcess(document.createElement("canvas").getContext("webgl2"), 640, 360, { depthBits: 24 });
+	 * postProcess.setAmbientOcclusionParameters(0.7, 0.4, 0.3);
+	 * if (!postProcess.isQualityFollowing(QualityItem.ambientOcclusion) || postProcess.getAmbientOcclusion().intensity !== 0.7) {
+	 * 	throw new Error("ambient occlusion parameters are not applied");
+	 * }
+	 */
+	setAmbientOcclusionParameters(intensity, radius, directLightingStrength) {
+		const ambientOcclusion = this.#ambientOcclusion;
+		this.#ambientOcclusion = {
+			isEnabled: ambientOcclusion.isEnabled,
+			intensity: System.Math.max(0, System.Math.min(1, intensity)),
+			radius: System.Math.max(0.0001, radius),
+			resolutionScale: ambientOcclusion.resolutionScale,
 			directLightingStrength: System.Math.max(0, System.Math.min(1, directLightingStrength)),
 		};
 	}
@@ -2600,6 +2953,133 @@ export class ToonPostProcess {
 			webGL2RenderingContext.deleteFramebuffer(framebuffer);
 		}
 		this.#ambientOcclusionTarget = null;
+	}
+
+	//==============================================================================
+	// 씬 판을 푼 뒤 멀티샘플 판을 버릴지 설정. (기본 false, RenderTarget.setMultisampleDiscardedAfterResolve 를 씬 판에 건다)
+	// - true 면 end 가 멀티샘플 씬 판을 텍스처로 푼 뒤 invalidateFramebuffer 로 푼 색(과 깊이 텍스처를 쓰면 깊이)을 버린다. 다시 지은 씬 판에도 건다.
+	// - 아이패드와 아이폰 사파리에서 프레임마다 수 ~ 수십 ms 가 붙은 일이 있어 기본은 꺼짐이다. 기기에서 켜고 끈 프레임 시간을 재어 이득일 때만 켠다.
+	//==============================================================================
+	/**
+	 * @param { boolean } isDiscarded - 버리면 true.
+	 * @example <caption>멀티샘플 씬 판을 푼 뒤 버리기</caption>
+	 * import { ToonPostProcess } from "./vanilla.js";
+	 * const postProcess = new ToonPostProcess(document.createElement("canvas").getContext("webgl2"), 640, 360, { sampleCount: 4 });
+	 * postProcess.setMultisampleDiscardedAfterResolve(true);
+	 * if (!postProcess.getSceneRenderTarget().isMultisampleDiscardedAfterResolve()) {
+	 * 	throw new Error("scene render target does not discard");
+	 * }
+	 */
+	setMultisampleDiscardedAfterResolve(isDiscarded) {
+		this.#isMultisampleDiscardedAfterResolve = isDiscarded === true;
+		this.#sceneRenderTarget.setMultisampleDiscardedAfterResolve(this.#isMultisampleDiscardedAfterResolve);
+	}
+
+	//==============================================================================
+	// 씬 판을 푼 뒤 멀티샘플 판을 버리는지 반환.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 버리면 true.
+	 */
+	isMultisampleDiscardedAfterResolve() {
+		return this.#isMultisampleDiscardedAfterResolve;
+	}
+
+	//==============================================================================
+	// 품질 항목을 따를지 설정. (유니티 카메라의 'Use settings from Render Pipeline Asset' 꼴)
+	// - 따르는 항목: postProcessMsaaSampleCount, fxaa, ambientOcclusion, ambientOcclusionResolutionScale, bloomHighPrecision, bloomResolutionScale, bloomMaximumIterationCount, hdr, glareStreakCount, glarePassCount. 다른 항목은 무시한다.
+	// - true 면 다음 begin 에서 품질 설정의 지금 값을 다시 건다. false 면 지금 값을 그대로 둔다. 엔진이 없으면 따르지 않고 지금 값을 쓴다.
+	// - hdr 은 생성 때만 읽는다. (실행 중에 바꿔도 지금 씬 판은 그대로, 다음에 짓는 후처리부터 걸린다)
+	//==============================================================================
+	/**
+	 * @param { string } item - 품질 항목. (QualityItem)
+	 * @param { boolean } isFollowing - 따를지.
+	 * @example <caption>게임이 고른 표본 수를 다시 품질 단계에 맡기기</caption>
+	 * import { ToonPostProcess, QualityItem } from "./vanilla.js";
+	 * const postProcess = new ToonPostProcess(document.createElement("canvas").getContext("webgl2"), 640, 360);
+	 * postProcess.setSampleCount(4);
+	 * postProcess.setQualityFollowing(QualityItem.postProcessMsaaSampleCount, true);
+	 * const isFollowing = postProcess.isQualityFollowing(QualityItem.postProcessMsaaSampleCount);
+	 */
+	setQualityFollowing(item, isFollowing) {
+		if (!QUALITY_FOLLOWING_ITEM_LIST.includes(item)) {
+			return;
+		}
+		if (isFollowing === true) {
+			this.#qualityFollowingItemSet.add(item);
+			this.#appliedQualityChangeSerial = -1;
+		}
+		else {
+			this.#qualityFollowingItemSet.delete(item);
+		}
+	}
+
+	//==============================================================================
+	// 품질 항목을 따르는지 반환.
+	//==============================================================================
+	/**
+	 * @param { string } item - 품질 항목. (QualityItem)
+	 * @returns { boolean } 따르면 true. (따르지 않는 항목이면 false)
+	 */
+	isQualityFollowing(item) {
+		return this.#qualityFollowingItemSet.has(item);
+	}
+
+	//==============================================================================
+	// 품질 설정 따르기. (begin 이 부른다, 엔진이 있고 바뀜 차례 번호가 달라졌을 때만 건다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	followQualitySettings() {
+		if (this.#qualityFollowingItemSet.size === 0) {
+			return;
+		}
+		const qualitySettings = readEngineQualitySettings();
+		if (qualitySettings === null) {
+			return;
+		}
+		const changeSerial = qualitySettings.getChangeSerial();
+		if (changeSerial === this.#appliedQualityChangeSerial) {
+			return;
+		}
+		this.#appliedQualityChangeSerial = changeSerial;
+		this.applyQualitySettings(qualitySettings);
+	}
+
+	//==============================================================================
+	// 따르는 항목에 품질 값 걸기. (생성과 followQualitySettings 가 쓴다, hdr 은 생성 때 따로 읽는다)
+	//==============================================================================
+	/**
+	 * @param { QualitySettings } qualitySettings - 엔진의 품질 설정.
+	 * @private
+	 */
+	applyQualitySettings(qualitySettings) {
+		const qualityFollowingItemSet = this.#qualityFollowingItemSet;
+		if (qualityFollowingItemSet.has(QualityItem.postProcessMsaaSampleCount)) {
+			this.applySampleCount(qualitySettings.getValue(QualityItem.postProcessMsaaSampleCount));
+		}
+		if (qualityFollowingItemSet.has(QualityItem.fxaa)) {
+			this.#isFxaaEnabled = qualitySettings.getValue(QualityItem.fxaa) === true;
+		}
+		const isAmbientOcclusionFollowing = qualityFollowingItemSet.has(QualityItem.ambientOcclusion);
+		const isAmbientOcclusionResolutionFollowing = qualityFollowingItemSet.has(QualityItem.ambientOcclusionResolutionScale);
+		if (isAmbientOcclusionFollowing || isAmbientOcclusionResolutionFollowing) {
+			const ambientOcclusion = this.#ambientOcclusion;
+			const isEnabled = isAmbientOcclusionFollowing ? qualitySettings.getValue(QualityItem.ambientOcclusion) === true : ambientOcclusion.isEnabled;
+			const resolutionScale = isAmbientOcclusionResolutionFollowing ? System.Math.max(0.25, System.Math.min(1, qualitySettings.getValue(QualityItem.ambientOcclusionResolutionScale))) : ambientOcclusion.resolutionScale;
+			this.#ambientOcclusion = { isEnabled: isEnabled, intensity: ambientOcclusion.intensity, radius: ambientOcclusion.radius, resolutionScale: resolutionScale, directLightingStrength: ambientOcclusion.directLightingStrength };
+		}
+		if (qualityFollowingItemSet.has(QualityItem.bloomHighPrecision)) {
+			this.#bloomEffect.setUseFloatColor(qualitySettings.getValue(QualityItem.bloomHighPrecision) === true && this.#useFloatColor);
+		}
+		if (qualityFollowingItemSet.has(QualityItem.bloomResolutionScale)) {
+			this.applyBloomResolutionScale(qualitySettings.getValue(QualityItem.bloomResolutionScale));
+		}
+		if (qualityFollowingItemSet.has(QualityItem.bloomMaximumIterationCount)) {
+			this.applyBloomMaximumIterationCount(qualitySettings.getValue(QualityItem.bloomMaximumIterationCount));
+		}
+		this.applyGlareQuality(qualitySettings);
 	}
 
 	//==============================================================================

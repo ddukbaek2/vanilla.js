@@ -38,6 +38,25 @@ export function readTextureAnisotropy(requestedAnisotropy, anisotropyQuality) {
 }
 
 //==============================================================================
+// 텍스처 짓기 옵션의 이방성을 텍스처마다 준 이방성으로 읽기. (가까운 화소 거르기면 -1, 수가 아니거나 1 이하면 0 = 걸지 않음, 아니면 내림한 값)
+// - 기기 한도로 자르는 것은 걸 때 한다. (applyBoundTextureQuality) 품질 항목 textureAnisotropy 가 0(텍스처마다)이면 이 값을 쓰고, 1 이나 2 ~ 16 이면 품질이 이긴다.
+//==============================================================================
+/**
+ * @param { boolean } isFiltered - 고르게 읽는 텍스처인지. (false 면 가까운 화소라 이방성을 쓰지 않는다)
+ * @param { number | undefined } anisotropy - 옵션으로 받은 이방성. (2 ~ 16 이 흔하다)
+ * @returns { number } 텍스처마다 준 이방성. (-1 이방성 안 씀, 0 걸지 않음, 2 이상 그 값)
+ */
+export function readRequestedTextureAnisotropy(isFiltered, anisotropy) {
+	if (!isFiltered) {
+		return -1;
+	}
+	if (typeof anisotropy !== "number" || !System.Number.isFinite(anisotropy) || anisotropy <= 1) {
+		return 0;
+	}
+	return System.Math.floor(anisotropy);
+}
+
+//==============================================================================
 // 밉 단계 수 반환. (가로, 세로 가운데 긴 쪽을 1 이 될 때까지 반으로 줄인 횟수 + 1)
 //==============================================================================
 /**
