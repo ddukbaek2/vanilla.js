@@ -25,6 +25,9 @@ const CUBE_FACE_UPS = [[0, 1, 0], [0, 1, 0], [0, 0, 1], [0, 0, 1], [0, 1, 0], [0
 const POINT_LIGHT_SHADOW_DEFAULT_NEAR = 0.05;
 const POINT_LIGHT_SHADOW_DEFAULT_FAR = 30;
 
+// 원점. (빛의 자리를 원점에 둔 아틀라스 칸 행렬)
+const ZERO_POSITION = System.Object.freeze([0, 0, 0]);
+
 /**
  * 그림자 깊이를 다시 그리는 방식. (ShadowMap 과 ShadowAtlas 의 setUpdateMode, ToonDrawQueue.drawShadows 와 drawLocalShadows 가 따른다)
  * - everyFrame: 매 프레임 드리우개 전부를 다시 그린다.
@@ -182,6 +185,66 @@ function createBasisViewMatrix(position, forward, up) {
 }
 
 //==============================================================================
+// 광원 행렬의 바탕 짓기. (투영, 보기의 돌림, 64 비트 이동, 초점)
+// - 보기의 돌림은 32 비트 보기 행렬의 칸 그대로다. 이동은 눈의 64 비트 자리와 그 돌림으로 다시 셈하고 x, y 를 텍셀 크기로 맞춘다. (updateLightMatrix 의 텍셀 스냅과 같은 셈)
+// - eye 가 null 이면 보기 행렬의 32 비트 이동을 그대로 쓴다. (updateLightMatrix 전)
+//==============================================================================
+/**
+ * @param { Matrix4 } projectionMatrix - 광원 투영.
+ * @param { Matrix4 } viewMatrix - 광원 보기. (텍셀 맞춤을 한 것)
+ * @param { object | null } eye - { position (Vector3, 64 비트), unitsPerTexel } 이나 null.
+ * @param { Array<number> } focusPosition - 초점. [x, y, z]
+ * @returns { object } { projectionMatrix, rotation (Float32Array 9, 열 차례), translation ([x, y, z] 64 비트), focusPosition }
+ */
+function createLightBasis(projectionMatrix, viewMatrix, eye, focusPosition) {
+	const viewElements = viewMatrix.getElements();
+	const rotation = new System.Float32Array([viewElements[0], viewElements[1], viewElements[2], viewElements[4], viewElements[5], viewElements[6], viewElements[8], viewElements[9], viewElements[10]]);
+	let translation = [viewElements[12], viewElements[13], viewElements[14]];
+	if (eye !== null) {
+		const position = eye.position;
+		const unitsPerTexel = eye.unitsPerTexel;
+		const translationX = -(rotation[0] * position.x + rotation[3] * position.y + rotation[6] * position.z);
+		const translationY = -(rotation[1] * position.x + rotation[4] * position.y + rotation[7] * position.z);
+		const translationZ = -(rotation[2] * position.x + rotation[5] * position.y + rotation[8] * position.z);
+		translation = [System.Math.round(translationX / unitsPerTexel) * unitsPerTexel, System.Math.round(translationY / unitsPerTexel) * unitsPerTexel, translationZ];
+	}
+	return System.Object.freeze({ projectionMatrix: projectionMatrix.clone(), rotation: rotation, translation: translation, focusPosition: System.Object.freeze(focusPosition) });
+}
+
+//==============================================================================
+// 광원 바탕으로 카메라 상대 뷰 투영 행렬 짓기. (투영 x [돌림 | 이동 + 돌림 x 원점], 64 비트 수로 셈하고 32 비트 행렬에 담는다)
+//==============================================================================
+/**
+ * @param { object } lightBasis - createLightBasis 의 결과.
+ * @param { Array<number> } renderOrigin - 원점으로 삼을 월드 자리. [x, y, z]
+ * @returns { Matrix4 } 새 행렬.
+ */
+export function createRelativeLightViewProjectionMatrix(lightBasis, renderOrigin) {
+	const rotation = lightBasis.rotation;
+	const translation = lightBasis.translation;
+	const originX = renderOrigin[0];
+	const originY = renderOrigin[1];
+	const originZ = renderOrigin[2];
+	const viewMatrix = Matrix4.createIdentity();
+	const viewElements = viewMatrix.getElements();
+	viewElements[0] = rotation[0];
+	viewElements[1] = rotation[1];
+	viewElements[2] = rotation[2];
+	viewElements[4] = rotation[3];
+	viewElements[5] = rotation[4];
+	viewElements[6] = rotation[5];
+	viewElements[8] = rotation[6];
+	viewElements[9] = rotation[7];
+	viewElements[10] = rotation[8];
+	viewElements[12] = translation[0] + (rotation[0] * originX + rotation[3] * originY + rotation[6] * originZ);
+	viewElements[13] = translation[1] + (rotation[1] * originX + rotation[4] * originY + rotation[7] * originZ);
+	viewElements[14] = translation[2] + (rotation[2] * originX + rotation[5] * originY + rotation[8] * originZ);
+	const viewProjectionMatrix = lightBasis.projectionMatrix.clone();
+	viewProjectionMatrix.multiply(viewMatrix);
+	return viewProjectionMatrix;
+}
+
+//==============================================================================
 // 점광과 스포트라이트 그림자의 가까운 거리. (ToonLightSet.setPointLights 가 담고 ShadowAtlas.updateLights 가 칸을 지을 때 같은 셈)
 // - 유니티 빛의 그림자 Near Plane 처럼 하한을 0.001 과 빛이 닿는 거리 x 0.01 가운데 작은 쪽으로 묶는다. (유니티는 0.1 단위와 Range 의 1% 가운데 작은 쪽)
 //   빛이 닿는 거리가 아주 작은 빛(0.1 아래)도 그 거리에 견준 가까운 거리를 받아 빛 둘레가 잘리지 않는다.
@@ -283,6 +346,7 @@ export class ShadowMap extends Object {
 	/** @private @type { number } */ #depthBias; // 깊이 치우침. (그림자 텍셀 단위)
 	/** @private @type { number } */ #normalBias; // 노멀 치우침. (그림자 텍셀 단위)
 	/** @private @type { number } */ #focusStep; // 초점을 끊어 옮기는 월드 칸. (0 이면 끊지 않고 텍셀 맞춤만)
+	/** @private @type { object } */ #lightBasis; // 64 비트로 든 광원 행렬의 바탕. (createLightBasis, 갱신마다 새 객체)
 
 	//==============================================================================
 	// 생성.
@@ -305,6 +369,7 @@ export class ShadowMap extends Object {
 		this.#depthBias = DEFAULT_SHADOW_DEPTH_BIAS;
 		this.#normalBias = DEFAULT_SHADOW_NORMAL_BIAS;
 		this.#focusStep = 0;
+		this.#lightBasis = createLightBasis(Matrix4.createIdentity(), Matrix4.createIdentity(), null, [0, 0, 0]);
 	}
 
 	//==============================================================================
@@ -360,6 +425,51 @@ export class ShadowMap extends Object {
 		const lightViewProjectionMatrix = orthographicMatrix.clone();
 		lightViewProjectionMatrix.multiply(viewMatrix);
 		this.#lightViewProjectionMatrix = lightViewProjectionMatrix;
+		this.#lightBasis = createLightBasis(orthographicMatrix, viewMatrix, { position: eyePosition, unitsPerTexel: worldUnitsPerTexel }, [focusPosition.x, focusPosition.y, focusPosition.z]);
+	}
+
+	//==============================================================================
+	// 초점 자리 반환. (마지막 updateLightMatrix 의 초점, 칸으로 끊어 옮겼으면 옮긴 자리, 64 비트 수)
+	//==============================================================================
+	/**
+	 * @returns { Array<number> } [x, y, z] (담아 둔 배열, 고치지 않는다, updateLightMatrix 전에는 원점)
+	 */
+	getFocusPosition() {
+		return this.#lightBasis.focusPosition;
+	}
+
+	//==============================================================================
+	// 카메라 상대 광원 뷰 투영 행렬 반환. (월드 자리에서 renderOrigin 을 뺀 점을 받는다, 64 비트 수로 셈한다)
+	// - 광원 보기의 이동(텍셀 맞춤을 한 것)을 64 비트로 들고 renderOrigin 만큼 옮긴 뒤 32 비트 행렬로 짓는다.
+	//   원점에서 먼 장면에서도 getLightViewProjectionMatrix 처럼 이동 칸이 32 비트 걸음으로 끊기지 않는다. (ToonRenderer 의 카메라 상대 렌더링)
+	//==============================================================================
+	/**
+	 * @param { Array<number> } renderOrigin - 원점으로 삼을 월드 자리. [x, y, z] (64 비트 수)
+	 * @returns { Matrix4 } 카메라 상대 광원 뷰 투영 행렬. (새 행렬)
+	 * @example <caption>원점에서 백만 떨어진 초점의 광원 행렬을 초점 상대로</caption>
+	 * import { ShadowMap, Vector3 } from "./vanilla.js";
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const shadowMap = new ShadowMap(webGL2RenderingContext, 1024);
+	 * shadowMap.updateLightMatrix(Vector3.create(1000000, 0, 1000000), Vector3.create(-0.4, -1, -0.3), 20, 0.5, 100);
+	 * const focusPosition = shadowMap.getFocusPosition();
+	 * const relativeMatrix = shadowMap.getRelativeLightViewProjectionMatrix(focusPosition);
+	 * const clipPoint = relativeMatrix.transformPoint(0.5, 0, 0);
+	 * console.log(clipPoint.x, clipPoint.y, clipPoint.z);
+	 * shadowMap.destroy();
+	 */
+	getRelativeLightViewProjectionMatrix(renderOrigin) {
+		return createRelativeLightViewProjectionMatrix(this.#lightBasis, renderOrigin);
+	}
+
+	//==============================================================================
+	// 64 비트로 든 광원 행렬의 바탕 반환. (ToonRenderer.setShadow 가 그때의 것을 쥔다)
+	//==============================================================================
+	/**
+	 * @returns { object } createLightBasis 의 결과. (고치지 않는다)
+	 * @private
+	 */
+	getLightBasis() {
+		return this.#lightBasis;
 	}
 
 	//==============================================================================
@@ -608,7 +718,7 @@ export class ShadowAtlas extends Object {
 	/** @private @type { number } */ #gridSize; // 격자 한 변의 칸 수.
 	/** @private @type { number } */ #tileSize; // 칸 한 변. (픽셀)
 	/** @private @type { Array<object> } */ #lights; // { lightIndex, position, forward, up, tangent (0 이면 점광), near, far, firstTile }
-	/** @private @type { Array<object> } */ #tiles; // { viewProjectionMatrix, x, y, size }
+	/** @private @type { Array<object> } */ #tiles; // { viewProjectionMatrix, relativeViewProjectionMatrix, position, x, y, size }
 	/** @private @type { object } */ #shadowCache; // 갱신 방식과 구운 판. (createShadowCache)
 
 	//==============================================================================
@@ -695,13 +805,16 @@ export class ShadowAtlas extends Object {
 	 * @param { number } tangent - 반각의 탄젠트. (점광 면은 1, 90 도)
 	 * @param { number } near - 가까운 거리.
 	 * @param { number } far - 먼 거리.
-	 * @returns { object } { viewProjectionMatrix, x, y, size }
+	 * @returns { object } { viewProjectionMatrix, relativeViewProjectionMatrix (빛의 자리를 원점에 둔 것, 카메라 상대 렌더링), position (빛의 64 비트 자리), x, y, size }
 	 */
 	createTile(position, forward, up, tangent, near, far) {
 		const tileIndex = this.#tiles.length;
-		const viewProjectionMatrix = Matrix4.createPerspective(2 * System.Math.atan(tangent), 1, near, far);
+		const projectionMatrix = Matrix4.createPerspective(2 * System.Math.atan(tangent), 1, near, far);
+		const viewProjectionMatrix = projectionMatrix.clone();
 		viewProjectionMatrix.multiply(createBasisViewMatrix(position, forward, up));
-		return { viewProjectionMatrix: viewProjectionMatrix, x: (tileIndex % this.#gridSize) * this.#tileSize, y: System.Math.floor(tileIndex / this.#gridSize) * this.#tileSize, size: this.#tileSize };
+		const relativeViewProjectionMatrix = projectionMatrix;
+		relativeViewProjectionMatrix.multiply(createBasisViewMatrix(ZERO_POSITION, forward, up));
+		return { viewProjectionMatrix: viewProjectionMatrix, relativeViewProjectionMatrix: relativeViewProjectionMatrix, position: position.slice(), x: (tileIndex % this.#gridSize) * this.#tileSize, y: System.Math.floor(tileIndex / this.#gridSize) * this.#tileSize, size: this.#tileSize };
 	}
 
 	//==============================================================================
@@ -818,7 +931,7 @@ export class ShadowAtlas extends Object {
 	//==============================================================================
 	/**
 	 * @param { number } tileIndex - 칸 번호.
-	 * @returns { object } { viewProjectionMatrix (Matrix4), x, y, size (픽셀) }
+	 * @returns { object } { viewProjectionMatrix (Matrix4), relativeViewProjectionMatrix (Matrix4, 빛의 자리 position 을 원점에 둔 것), position ([x, y, z] 64 비트), x, y, size (픽셀) }
 	 */
 	getTile(tileIndex) {
 		return this.#tiles[tileIndex];

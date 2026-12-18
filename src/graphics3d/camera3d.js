@@ -30,6 +30,10 @@ const MINIMUM_FRONT_DEPTH = 0.0001;
 //   시야각, 보이는 높이, 가까운 거리, 먼 거리, 가로 세로 비는 마지막으로 준 값 그대로다. setPerspective, setOrthographic, lookAt 을 부르면 원 행렬을 버리고 셈하는 길로 돌아간다.
 // - 보기 덧붙임: setViewOffset(자리, 돌림) 은 카메라 지역 축의 덧붙임을 마지막에 건다. (CameraShake 의 흔들림, 걸음 흔들림, 반동 같은 것, 셈하는 길과 원 행렬 모두)
 //   보기 행렬과 그 뒤의 행렬, projectToView, unprojectToPlane 은 덧붙인 카메라로 돈다. getEyePosition, getTargetPosition, getUpDirection 은 덧붙이기 앞 값이다.
+// - 카메라 상대 행렬: getRelativeViewMatrix, getRelativeViewProjectionMatrix 는 눈(getEyePosition)을 원점에 둔 보기와 그 투영이다. (유니티 HDRP 의 카메라 상대 렌더링)
+//   눈과 보는 곳은 64 비트 수로 들고 그 차이로 돌림만 지으므로, 원점에서 먼 자리(10^6 넘는 좌표)에서도 32 비트 행렬의 걸음(0.0625 같은)으로 끊기지 않는다.
+//   ToonRenderer.setCameraRelativeRendering(true) 가 이 행렬과 눈의 자리를 쓴다. 원 행렬 길은 받은 보기 행렬의 이동을 버린 것이고 눈은 그 행렬에서 뽑은 값이다. (32 비트라 큰 좌표에서는 lookAt 길을 쓴다)
+// - 깊이 범위: setClipDistances 로 가까운 거리와 먼 거리만 바꾸고, fitClipDistances(가운데, 반지름) 가 장면 경계와 카메라 거리로 둘을 맞춘다. (행성에서 풀 한 포기까지 줌하는 장면)
 //==============================================================================
 /**
  * @example <caption>원근 카메라로 월드 점을 화면 자리로 옮기기</caption>
@@ -70,6 +74,9 @@ export class Camera3D {
 	/** @private @type { Matrix4 | null } */ #rawProjectionMatrix;
 	/** @private @type { Vector3 } */ #viewOffsetPosition; // 카메라 지역 자리 덧붙임. (x 오른쪽, y 위, z 뒤)
 	/** @private @type { Vector3 } */ #viewOffsetRotation; // 카메라 지역 돌림 덧붙임. (라디안, x pitch, y yaw, z roll)
+	/** @private @type { Matrix4 } */ #relativeViewMatrix; // 눈을 원점에 둔 보기 행렬. (getRelativeViewMatrix)
+	/** @private @type { Matrix4 } */ #relativeViewProjectionMatrix; // 투영 x 눈을 원점에 둔 보기.
+	/** @private @type { boolean } */ #isRelativeMatrixDirty; // 카메라 상대 행렬을 아직 다시 셈하지 않았는지. (읽을 때만 셈한다)
 
 	//==============================================================================
 	// 생성. (원근 시야각 0.8 라디안, 비 1, 거리 0.1 ~ 1000, 눈 (0, 0, 10) 에서 원점을 본다)
@@ -93,6 +100,9 @@ export class Camera3D {
 		this.#rawProjectionMatrix = null;
 		this.#viewOffsetPosition = Vector3.zero();
 		this.#viewOffsetRotation = Vector3.zero();
+		this.#relativeViewMatrix = Matrix4.createIdentity();
+		this.#relativeViewProjectionMatrix = Matrix4.createIdentity();
+		this.#isRelativeMatrixDirty = true;
 	}
 
 	//==============================================================================
@@ -377,6 +387,41 @@ export class Camera3D {
 		this.#viewProjectionMatrix = viewProjectionMatrix;
 		this.#inverseViewProjectionMatrix = Matrix4.createInverse(viewProjectionMatrix);
 		this.#isMatrixDirty = false;
+		this.#isRelativeMatrixDirty = true;
+	}
+
+	//==============================================================================
+	// 바뀐 값이 있으면 카메라 상대 행렬 둘을 다시 셈하기. (보기와 투영을 먼저 셈한 뒤, 보는 쪽은 64 비트 수의 차이로, 보기 덧붙임은 마지막에)
+	//==============================================================================
+	#refreshRelativeMatrices() {
+		this.#refreshMatrices();
+		if (!this.#isRelativeMatrixDirty) {
+			return;
+		}
+		let relativeViewMatrix = null;
+		const rawViewMatrix = this.#rawViewMatrix;
+		if (rawViewMatrix !== null) {
+			relativeViewMatrix = rawViewMatrix.clone();
+			const relativeElements = relativeViewMatrix.getElements();
+			relativeElements[12] = 0;
+			relativeElements[13] = 0;
+			relativeElements[14] = 0;
+		}
+		else {
+			const eyeToTarget = this.#targetPosition.subtract(this.#eyePosition);
+			relativeViewMatrix = Matrix4.createLookAt(Vector3.zero(), eyeToTarget, this.#upDirection);
+		}
+		const offsetPosition = this.#viewOffsetPosition;
+		const offsetRotation = this.#viewOffsetRotation;
+		const hasViewOffset = offsetPosition.x !== 0 || offsetPosition.y !== 0 || offsetPosition.z !== 0 || offsetRotation.x !== 0 || offsetRotation.y !== 0 || offsetRotation.z !== 0;
+		if (hasViewOffset) {
+			relativeViewMatrix = createOffsetViewMatrix(relativeViewMatrix, offsetPosition, offsetRotation);
+		}
+		const relativeViewProjectionMatrix = this.#projectionMatrix.clone();
+		relativeViewProjectionMatrix.multiply(relativeViewMatrix);
+		this.#relativeViewMatrix = relativeViewMatrix;
+		this.#relativeViewProjectionMatrix = relativeViewProjectionMatrix;
+		this.#isRelativeMatrixDirty = false;
 	}
 
 	//==============================================================================
@@ -421,6 +466,89 @@ export class Camera3D {
 	getInverseViewProjectionMatrix() {
 		this.#refreshMatrices();
 		return this.#inverseViewProjectionMatrix;
+	}
+
+	//==============================================================================
+	// 카메라 상대 보기 행렬 반환. (눈을 원점에 둔 보기, 돌림과 보기 덧붙임만, 월드 자리에서 getEyePosition 을 뺀 점을 받는다)
+	//==============================================================================
+	/**
+	 * @returns { Matrix4 } 카메라 상대 보기 행렬. (담아 둔 행렬, 고칠 것은 clone)
+	 * @example <caption>원점에서 백만 떨어진 카메라의 상대 보기로 점 옮기기</caption>
+	 * import { Camera3D, Vector3 } from "./vanilla.js";
+	 * const camera = new Camera3D();
+	 * camera.setPerspective(0.8, 0.1, 100);
+	 * camera.lookAt(Vector3.create(1000000, 2, 1000005), Vector3.create(1000000, 0, 1000000));
+	 * const eyePosition = camera.getEyePosition();
+	 * const relativeViewMatrix = camera.getRelativeViewMatrix();
+	 * const viewPoint = relativeViewMatrix.transformPoint(1000000.25 - eyePosition.x, 0 - eyePosition.y, 1000000 - eyePosition.z);
+	 * console.log(viewPoint.x, viewPoint.y, viewPoint.z);
+	 */
+	getRelativeViewMatrix() {
+		this.#refreshRelativeMatrices();
+		return this.#relativeViewMatrix;
+	}
+
+	//==============================================================================
+	// 카메라 상대 보기와 투영 행렬 반환. (투영 x 눈을 원점에 둔 보기, 월드 자리에서 getEyePosition 을 뺀 점을 받는다)
+	//==============================================================================
+	/**
+	 * @returns { Matrix4 } 카메라 상대 보기와 투영 행렬. (담아 둔 행렬, 고칠 것은 clone)
+	 */
+	getRelativeViewProjectionMatrix() {
+		this.#refreshRelativeMatrices();
+		return this.#relativeViewProjectionMatrix;
+	}
+
+	//==============================================================================
+	// 가까운 거리와 먼 거리만 바꾸기. (원근이나 직교, 시야각과 보이는 높이는 그대로, 원 행렬을 쓰는 동안에는 값만 담는다)
+	//==============================================================================
+	/**
+	 * @param { number } nearDistance 가까운 거리. (월드 단위)
+	 * @param { number } farDistance 먼 거리. (월드 단위)
+	 */
+	setClipDistances(nearDistance, farDistance) {
+		if (nearDistance === this.#nearDistance && farDistance === this.#farDistance) {
+			return;
+		}
+		this.#nearDistance = nearDistance;
+		this.#farDistance = farDistance;
+		this.#isMatrixDirty = true;
+	}
+
+	//==============================================================================
+	// 장면 경계로 가까운 거리와 먼 거리 맞추기. (경계 구의 보는 쪽 깊이 앞뒤로, 줌마다 부른다)
+	// - 먼 거리는 구의 깊이 + 반지름, 가까운 거리는 구의 깊이 - 반지름이다. 가까운 거리는 minimumNearDistance 와 먼 거리 / maximumDepthRatio 보다 작아지지 않는다.
+	//   원근 깊이의 정밀도는 가까운 거리에 달렸다. (깊이 d 의 한 칸은 대략 d x d / (가까운 거리 x 2^24), 24 비트 깊이)
+	//   그래서 행성처럼 큰 것을 멀리서 볼 때는 가까운 거리를 키우고, 풀 한 포기까지 다가가면 줄여 늘 장면 앞뒤에 맞춘다.
+	// - 구가 눈 뒤에 있으면 먼 거리는 minimumNearDistance 의 두 배다. 셈은 눈과 가운데의 64 비트 수 차이로 한다.
+	//==============================================================================
+	/**
+	 * @param { Vector3 } centerPosition 장면 경계 구의 가운데. (월드 자리)
+	 * @param { number } radius 장면 경계 구의 반지름. (월드 단위)
+	 * @param { number } [minimumNearDistance] 가까운 거리의 아래 끝. (기본 0.01)
+	 * @param { number } [maximumDepthRatio] 먼 거리 / 가까운 거리의 위 끝. (기본 100000)
+	 * @example <caption>행성 둘레로 다가가며 깊이 범위 맞추기</caption>
+	 * import { Camera3D, Vector3 } from "./vanilla.js";
+	 * const camera = new Camera3D();
+	 * camera.setPerspective(0.8, 0.1, 1000);
+	 * const planetCenter = Vector3.create(0, -6000000, 0);
+	 * camera.lookAt(Vector3.create(0, 20000000, 0), planetCenter, Vector3.create(0, 0, -1));
+	 * camera.fitClipDistances(planetCenter, 6000000);
+	 * console.log(camera.getNearDistance(), camera.getFarDistance());
+	 * camera.lookAt(Vector3.create(0, 1.7, 0), Vector3.create(0, 1.6, -3));
+	 * camera.fitClipDistances(Vector3.create(0, 0, -20), 40);
+	 * console.log(camera.getNearDistance(), camera.getFarDistance());
+	 */
+	fitClipDistances(centerPosition, radius, minimumNearDistance = 0.01, maximumDepthRatio = 100000) {
+		const eyePosition = this.#eyePosition;
+		const forward = this.#targetPosition.subtract(eyePosition).normalize();
+		const depth = forward.x * (centerPosition.x - eyePosition.x) + forward.y * (centerPosition.y - eyePosition.y) + forward.z * (centerPosition.z - eyePosition.z);
+		const farDistance = System.Math.max(depth + radius, minimumNearDistance * 2);
+		let nearDistance = System.Math.max(depth - radius, farDistance / System.Math.max(1, maximumDepthRatio), minimumNearDistance);
+		if (nearDistance >= farDistance) {
+			nearDistance = farDistance * 0.5;
+		}
+		this.setClipDistances(nearDistance, farDistance);
 	}
 
 	//==============================================================================
