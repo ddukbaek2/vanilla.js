@@ -9,10 +9,11 @@ import { Vector2 } from "../base/vector2.js";
 import { Component } from "../core/component.js";
 import { Engine } from "../core/engine.js";
 import { Graphic } from "../core/graphic.js";
-import { ScreenEffect } from "../effect/screeneffect.js";
 import { WorldNode } from "../core/node/worldnode.js";
 
 const geometryKeyContentSize = Vector2.zero(); // writeGeometryKey 가 노드의 내용 크기를 복제본 없이 받는 곳.
+// 뒤 화면 흐림을 깔 사각형. (그릴 때마다 다시 채운다)
+const backdropBlurRect = Rect.create(0, 0, 0, 0);
 
 
 //==============================================================================
@@ -75,7 +76,6 @@ export class UIView extends Component {
 	/** @private @type { Color } */ #backgroundColor;
 	/** @private @type { number } */ #backdropBlurRadius; // 뒤 화면 흐림 반지름. (픽셀, 0 이면 끔)
 	/** @private @type { number } */ #backdropCornerRadius; // 뒤 화면 흐림과 바탕색의 둥근 모서리 반지름. (노드 좌표 단위, 0 이면 사각형)
-	/** @private @type { ScreenEffect | null } */ #backdropScreenEffect; // 뒤 화면을 흐릴 화면 효과. (처음 흐릴 때 만든다)
 
 	//==============================================================================
 	// 생성.
@@ -91,7 +91,6 @@ export class UIView extends Component {
 		this.#backgroundColor = new Color(1, 1, 1, 0);
 		this.#backdropBlurRadius = 0;
 		this.#backdropCornerRadius = 0;
-		this.#backdropScreenEffect = null;
 	}
 
 	//==============================================================================
@@ -227,9 +226,8 @@ export class UIView extends Component {
 	}
 
 	//==============================================================================
-	// 뒤 화면 흐리기. (draw 가 부른다)
-	// - 먼저 그린 것을 화면에 내보내고, 이 뷰의 내용 영역이 화면에서 차지한 사각형(변환한 네 귀퉁이의 경계 상자, 기기 픽셀)만 ScreenEffect 의 흐림(blur)으로 흐려 같은 자리에 되돌린다.
-	// - 화면(기본 프레임버퍼)을 그릴 때만 한다. 렌더 타겟에 그리는 중이면 흐리지 않는다.
+	// 뒤 화면 흐리기. (draw 가 부른다, Graphic.drawBackdropBlur 로 이 뷰의 내용 영역을 흐려 깐다)
+	// - 모서리 반지름이 있으면 바탕색과 같은 둥근 네모로 깐다.
 	//==============================================================================
 	/**
 	 * @private
@@ -241,56 +239,19 @@ export class UIView extends Component {
 		if (!(contentSize.x > 0 && contentSize.y > 0)) {
 			return;
 		}
-		const transformMatrix = graphic.getTransformMatrix();
-		const cornerList = [
-			transformMatrix.transformPoint(0, 0),
-			transformMatrix.transformPoint(contentSize.x, 0),
-			transformMatrix.transformPoint(contentSize.x, contentSize.y),
-			transformMatrix.transformPoint(0, contentSize.y),
-		];
-		let leftX = System.Infinity;
-		let topY = System.Infinity;
-		let rightX = -System.Infinity;
-		let bottomY = -System.Infinity;
-		for (const corner of cornerList) {
-			leftX = System.Math.min(leftX, corner.x);
-			topY = System.Math.min(topY, corner.y);
-			rightX = System.Math.max(rightX, corner.x);
-			bottomY = System.Math.max(bottomY, corner.y);
-		}
-		const unitOrigin = transformMatrix.transformPoint(0, 0);
-		const unitX = transformMatrix.transformPoint(1, 0);
-		const devicePixelPerUnit = System.Math.hypot(unitX.x - unitOrigin.x, unitX.y - unitOrigin.y);
-		const regionX = System.Math.round(leftX);
-		const regionY = System.Math.round(topY);
-		const regionWidth = System.Math.round(rightX) - regionX;
-		const regionHeight = System.Math.round(bottomY) - regionY;
-		if (regionWidth <= 0 || regionHeight <= 0) {
-			return;
-		}
-		graphic.runExternalPass((webGL2RenderingContext) => {
-			if (webGL2RenderingContext.getParameter(webGL2RenderingContext.FRAMEBUFFER_BINDING) !== null) {
-				return;
-			}
-			let screenEffect = this.#backdropScreenEffect;
-			if (screenEffect === null) {
-				screenEffect = new ScreenEffect();
-				screenEffect.setEnabled("gaussianBlur", true);
-				this.#backdropScreenEffect = screenEffect;
-			}
-			screenEffect.setParameters("gaussianBlur", this.#backdropBlurRadius * devicePixelPerUnit);
-			screenEffect.setRegion(regionX, regionY, regionWidth, regionHeight, this.#backdropCornerRadius * devicePixelPerUnit);
-			screenEffect.begin(graphic);
-			screenEffect.end(graphic);
-		}, { clearDepth: false });
+		const rect = backdropBlurRect;
+		rect.position.set(0, 0);
+		rect.size.set(contentSize.x, contentSize.y);
+		graphic.drawBackdropBlur(rect, this.#backdropCornerRadius, this.#backdropBlurRadius);
 	}
 
 	//==============================================================================
 	// 뒤 화면 흐림 설정. (CSS backdrop-filter: blur(), 언리얼 UMG BackgroundBlur 와 같은 뜻)
 	// - 켜면 이 뷰가 그려질 때, 그보다 먼저 그려진 화면을 이 뷰의 내용 영역만 흐리고 그 위에 배경색(반투명)을 얹는다.
 	// - 인자는 CSS backdrop-filter: blur(Npx) 의 N 과 같은 표준편차다. (노드 좌표 단위, 화면에서는 변환 배율을 곱한 기기 픽셀)
-	// - 흐림은 ScreenEffect 의 gaussianBlur(분리형 가우스, 선형 샘플링, 3 시그마까지, 모서리는 거울 접기)다. 크롬의 backdrop-filter 와 같다.
-	// - 화면에 그릴 때만 된다. (렌더 타겟에 그리는 중이면 흐리지 않는다) 켜진 동안은 기하 캐시를 쓰지 않는다. (매 그리기마다 화면을 읽는다)
+	// - 흐림은 Graphic.drawBackdropBlur(BackdropBlur 컴포넌트와 같은 길, 크롬 스키아처럼 줄인 해상도에서 분리 가우스, 영역 밖은 거울)다. 크롬의 backdrop-filter 와 같다.
+	//   렌더 타겟이나 투명도 층에 그리는 중이면 그 칸에 먼저 그린 것을 흐린다. 그래픽의 UI 뒤 흐림을 끈 품질(setBackdropBlurEnabled)이면 흐리지 않고 배경색만 칠한다.
+	// - 켜진 동안은 기하 캐시를 쓰지 않는다. (매 그리기마다 화면을 읽는다)
 	//==============================================================================
 	/**
 	 * @param { number } blurRadius 흐림 표준편차. (CSS blur(Npx) 의 N, 노드 좌표 단위, 0 이하면 끈다, 처음은 0)
