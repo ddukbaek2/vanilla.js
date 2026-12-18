@@ -174,6 +174,7 @@ export { Material } from "./src/graphics3d/material.js";
 export { MaterialBase, CullMode, IndirectSource } from "./src/graphics3d/materialbase.js";
 export { Shader, ShaderLibrary, ShaderPass, IndirectMode, SHADER_MAXIMUM_SAMPLERS } from "./src/graphics3d/shader.js";
 export { ShaderProgramCache, ShaderProgramPrewarm, SHADER_PREWARM_FINISH_PER_STEP } from "./src/graphics3d/shaderprogramcache.js";
+export { LightEnvironment, LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS } from "./src/graphics3d/lightenvironment.js";
 export { ShadowMap, ShadowAtlas, ShadowUpdateMode, SHADOW_ATLAS_MAXIMUM_LIGHTS, DEFAULT_SHADOW_LIGHT_ANGULAR_RADIUS, SHADOW_PCSS_GLSL, readShadowFilterRadius, readShadowFilterSettings, createShadowDepthSampler } from "./src/graphics3d/shadowmap.js";
 
 
@@ -281,7 +282,8 @@ export { MultiLevelBloomEffect } from "./src/graphics3d/multilevelbloomeffect.js
 // 글자, 그리기 갈래. (러스트 판에만 있던 Graphic 없이 글 재기)
 export { measureTextWithoutGraphic } from "./src/core/graphic/textstringtexturecache.js";
 // 툰 3D 확장 자리와 빛. (빛 묶음, 머티리얼 셰이더 조각, 인스턴스 꼴과 영구 버퍼, 섞는 방식, 그리기 단계, 평면 거울 행렬)
-export { ToonLightSet, TOON_MAXIMUM_POINT_LIGHTS, TOON_MAXIMUM_BAND_STEPS } from "./src/graphics3d/toon/toonlightset.js";
+export { ToonLightSet, TOON_MAXIMUM_POINT_LIGHTS } from "./src/graphics3d/toon/toonlightset.js";
+export { ToonLightResponse, TOON_MAXIMUM_BAND_STEPS } from "./src/graphics3d/toon/toonlightresponse.js";
 export { ToonMaterial, ToonInstanceLayout, ToonBlendMode, ToonMatcapBlend, ToonShadeColorBlend, ToonBufferUsage, TOON_MAXIMUM_INSTANCE_ATTRIBUTES, TOON_FIRST_INSTANCE_ATTRIBUTE_LOCATION, TOON_INSTANCE_MATRIX_NAME, TOON_INSTANCE_TINT_NAME, TOON_INSTANCE_LINE_ID_NAME, TOON_INSTANCE_LINE_ID_LOCATION } from "./src/graphics3d/toon/toonmaterial.js";
 export { ToonProgramKind, TOON_MAXIMUM_MATERIAL_TEXTURES, TOON_MAXIMUM_SOLID_SAMPLERS, TOON_MORPH_GLSL, composeToonProgramSources, readToonSolidSamplerCount, createReflectionMatrix, readFrameCamera, readMatrixDeterminant, readViewRotation, readCameraRoll, readOutlineVertexData, readUvData } from "./src/graphics3d/toon/toonrenderer.js";
 export { ToonDrawStage } from "./src/graphics3d/toon/toondrawqueue.js";

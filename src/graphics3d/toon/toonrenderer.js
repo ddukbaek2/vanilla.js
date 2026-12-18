@@ -11,7 +11,8 @@ import { SkinnedModel, MORPH_TARGET_MAXIMUM } from "../skinnedmodel.js";
 import { ColorSpace, readColorSpace, readEngineColorSpace, addColorSpaceDefine } from "../../core/graphic/colorspace.js";
 import { isResponseSuccess } from "../../resource/responsecheck.js";
 import { VERTEX_FLOAT_COUNT, SKIN_FLOAT_COUNT } from "./meshbuilder.js";
-import { ToonLightSet, TOON_MAXIMUM_POINT_LIGHTS, TOON_MAXIMUM_BAND_STEPS } from "./toonlightset.js";
+import { ToonLightSet, TOON_MAXIMUM_POINT_LIGHTS } from "./toonlightset.js";
+import { TOON_MAXIMUM_BAND_STEPS } from "./toonlightresponse.js";
 import { TextureQualityTracker, applyBoundTextureQuality, readTextureLevelCount, readTextureQuality, readRequestedTextureAnisotropy } from "../texturequality.js";
 import { createRelativeLightViewProjectionMatrix, readShadowFilterRadius, readShadowFilterSettings, createShadowDepthSampler, SHADOW_PCSS_GLSL } from "../shadowmap.js";
 import { QualityItem, ShadowFilter, readEngineQualitySettings } from "../../core/qualitysettings.js";
@@ -547,11 +548,11 @@ const TOON_QUALITY_KEPT_DRAW_FEATURES = TOON_DRAW_FEATURE_ALPHA_TEST;
 const TOON_QUALITY_KEPT_LIGHT_FEATURES = TOON_LIGHT_FEATURE_SHADOW_BITS;
 const TOON_DRAW_FEATURE_BIT_TABLE = System.Object.fromEntries(TOON_DRAW_FEATURE_LIST.map((name, index) => [name, 1 << index])); // 이름 → 그리기 낱말 비트.
 const TOON_LIGHT_FEATURE_BIT_TABLE = System.Object.fromEntries(TOON_LIGHT_FEATURE_LIST.map((name, index) => [name, 1 << index])); // 이름 → 빛 낱말 비트. (prewarmDrawQueue 의 lightFeatureList)
-// 빛 묶음의 점광이 쓰는 갈래 비트. (셰이더에 넘기는 점광이 있으면 점광 고리 비트를 켜고, 그 수 안에서 스포트라이트, 거리 감쇠, 반지름 가운데 쓰는 빛이 하나라도 있으면 그 비트를 켠다)
+// 장면 빛의 점광이 쓰는 갈래 비트. (셰이더에 넘기는 점광이 있으면 점광 고리 비트를 켜고, 그 수 안에서 스포트라이트, 거리 감쇠, 반지름 가운데 쓰는 빛이 하나라도 있으면 그 비트를 켠다)
 // - 점광이 하나도 없으면 점광 고리 비트를 끄고 세 비트는 모두 켠다. (고리를 통째로 빼니 세 비트는 글을 바꾸지 않는다, 열쇠를 하나로 모은다)
-function readPointFeatureMask(lightSet) {
-	const pointLights = lightSet.getPointLights();
-	const pointLightCount = lightSet.getPointLightCount();
+function readPointFeatureMask(lightEnvironment) {
+	const pointLights = lightEnvironment.getPointLights();
+	const pointLightCount = lightEnvironment.getPointLightCount();
 	if (pointLightCount <= 0) {
 		return TOON_LIGHT_FEATURE_POINT_BITS;
 	}
@@ -4011,7 +4012,9 @@ export class ToonRenderer {
 		if (this.#featureLightSet === lightSet && this.#featureLightVersion === lightSet.getVersion()) {
 			return this.#featureLightMask;
 		}
-		const lightMask = (lightSet.getRampTexture() !== null ? TOON_LIGHT_FEATURE_RAMP_TEXTURE : 0) | (lightSet.getShadeRamp().positions.length >= 2 ? TOON_LIGHT_FEATURE_SHADE_STOPS : 0) | (lightSet.getRimLight().power > 0 ? TOON_LIGHT_FEATURE_RIM : 0) | (lightSet.getShadeRimLight().power > 0 ? TOON_LIGHT_FEATURE_SHADE_RIM : 0) | (lightSet.isLightIntensityLimited() ? TOON_LIGHT_FEATURE_INTENSITY_LIMIT : 0) | readPointFeatureMask(lightSet) | (lightSet.getSpecular().strength > 0 ? TOON_LIGHT_FEATURE_SPECULAR : 0);
+		const lightEnvironment = lightSet.getLightEnvironment();
+		const lightResponse = lightSet.getLightResponse();
+		const lightMask = (lightResponse.getRampTexture() !== null ? TOON_LIGHT_FEATURE_RAMP_TEXTURE : 0) | (lightResponse.getShadeRamp().positions.length >= 2 ? TOON_LIGHT_FEATURE_SHADE_STOPS : 0) | (lightResponse.getRimLight().power > 0 ? TOON_LIGHT_FEATURE_RIM : 0) | (lightResponse.getShadeRimLight().power > 0 ? TOON_LIGHT_FEATURE_SHADE_RIM : 0) | (lightResponse.isLightIntensityLimited() ? TOON_LIGHT_FEATURE_INTENSITY_LIMIT : 0) | readPointFeatureMask(lightEnvironment) | (lightResponse.getSpecular().strength > 0 ? TOON_LIGHT_FEATURE_SPECULAR : 0);
 		this.#featureLightSet = lightSet;
 		this.#featureLightVersion = lightSet.getVersion();
 		this.#featureLightMask = lightMask;
@@ -6522,7 +6525,7 @@ export class ToonRenderer {
 	}
 
 	//==============================================================================
-	// 몸 프로그램의 빛 묶음 올리기. (같은 묶음, 같은 판이면 건너뛴다)
+	// 몸 프로그램의 빛 묶음 올리기. (같은 묶음, 같은 판이면 건너뛴다, 장면 빛과 툰 빛 반응을 꺼내 읽는다)
 	//==============================================================================
 	/**
 	 * @param { object } entry - 몸 프로그램 칸.
@@ -6539,14 +6542,16 @@ export class ToonRenderer {
 		entry.lightOrigin = renderOrigin;
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
 		const shaderProgram = entry.program;
-		const sunDirection = lightSet.getSunDirection();
-		const sunColor = lightSet.getSunColor();
-		const skyColor = lightSet.getSkyColor();
-		const groundColor = lightSet.getGroundColor();
-		const fillLight = lightSet.getFillLight();
-		const rimLight = lightSet.getRimLight();
-		const specular = lightSet.getSpecular();
-		const shadeRamp = lightSet.getShadeRamp();
+		const lightEnvironment = lightSet.getLightEnvironment();
+		const lightResponse = lightSet.getLightResponse();
+		const sunDirection = lightEnvironment.getSunDirection();
+		const sunColor = lightEnvironment.getSunColor();
+		const skyColor = lightEnvironment.getSkyColor();
+		const groundColor = lightEnvironment.getGroundColor();
+		const fillLight = lightEnvironment.getFillLight();
+		const rimLight = lightResponse.getRimLight();
+		const specular = lightResponse.getSpecular();
+		const shadeRamp = lightResponse.getShadeRamp();
 		webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("sunDirection"), sunDirection[0], sunDirection[1], sunDirection[2]);
 		webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("sunColor"), sunColor[0], sunColor[1], sunColor[2]);
 		webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("skyColor"), skyColor[0], skyColor[1], skyColor[2]);
@@ -6555,9 +6560,9 @@ export class ToonRenderer {
 		webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("fillColor"), fillLight.color[0], fillLight.color[1], fillLight.color[2]);
 		webGL2RenderingContext.uniform4f(shaderProgram.getUniformLocation("rimLight"), rimLight.color[0], rimLight.color[1], rimLight.color[2], rimLight.power);
 		webGL2RenderingContext.uniform2f(shaderProgram.getUniformLocation("rimShape"), rimLight.feather, rimLight.lightMask);
-		const shadeRimLight = lightSet.getShadeRimLight();
+		const shadeRimLight = lightResponse.getShadeRimLight();
 		webGL2RenderingContext.uniform4f(shaderProgram.getUniformLocation("shadeRimLight"), shadeRimLight.color[0], shadeRimLight.color[1], shadeRimLight.color[2], shadeRimLight.power);
-		const lightColorUsage = lightSet.getLightColorUsage();
+		const lightColorUsage = lightResponse.getLightColorUsage();
 		const readUsage = (isUsed) => {
 			return isUsed ? 1 : 0;
 		};
@@ -6565,8 +6570,8 @@ export class ToonRenderer {
 		webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("lightColorUsageExtra"), readUsage(lightColorUsage.shadeRim), readUsage(lightColorUsage.matcap), readUsage(lightColorUsage.angelRing));
 		webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("specularLight"), specular.strength, specular.exponent, specular.feather);
 		webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("specularColor"), specular.color[0], specular.color[1], specular.color[2]);
-		webGL2RenderingContext.uniform1f(shaderProgram.getUniformLocation("energyNormalized"), lightSet.getLightModel().isEnergyNormalized ? 1 : 0);
-		webGL2RenderingContext.uniform1f(shaderProgram.getUniformLocation("lightIntensityLimit"), lightSet.isLightIntensityLimited() ? 1 : 0);
+		webGL2RenderingContext.uniform1f(shaderProgram.getUniformLocation("energyNormalized"), lightResponse.getLightModel().isEnergyNormalized ? 1 : 0);
+		webGL2RenderingContext.uniform1f(shaderProgram.getUniformLocation("lightIntensityLimit"), lightResponse.isLightIntensityLimited() ? 1 : 0);
 		const shadePositionValues = this.#shadePositionValues;
 		const shadeFeatherValues = this.#shadeFeatherValues;
 		const shadeColorValues = this.#shadeColorValues;
@@ -6584,9 +6589,9 @@ export class ToonRenderer {
 		webGL2RenderingContext.uniform1fv(shaderProgram.getUniformLocation("shadeStopFeathers"), shadeFeatherValues);
 		webGL2RenderingContext.uniform3fv(shaderProgram.getUniformLocation("shadeStopColors"), shadeColorValues);
 		webGL2RenderingContext.uniform1f(shaderProgram.getUniformLocation("shadeHalfLambert"), shadeRamp.isHalfLambert ? 1 : 0);
-		webGL2RenderingContext.uniform1f(shaderProgram.getUniformLocation("rampTextureEnabled"), lightSet.getRampTexture() !== null ? 1 : 0);
-		const pointLights = lightSet.getPointLights();
-		const pointLightCount = lightSet.getPointLightCount();
+		webGL2RenderingContext.uniform1f(shaderProgram.getUniformLocation("rampTextureEnabled"), lightResponse.getRampTexture() !== null ? 1 : 0);
+		const pointLights = lightEnvironment.getPointLights();
+		const pointLightCount = lightEnvironment.getPointLightCount();
 		const positionValues = this.#pointPositionValues;
 		const colorValues = this.#pointColorValues;
 		const shapeValues = this.#pointShapeValues;
@@ -6642,8 +6647,9 @@ export class ToonRenderer {
 		}
 		const renderOrigin = this.#renderOrigin;
 		if (this.#cullLightSet !== lightSet || this.#cullLightVersion !== lightSet.getVersion() || this.#cullLightOrigin !== renderOrigin) {
-			const pointLights = lightSet.getPointLights();
-			const pointLightCount = lightSet.getPointLightCount();
+			const lightEnvironment = lightSet.getLightEnvironment();
+			const pointLights = lightEnvironment.getPointLights();
+			const pointLightCount = lightEnvironment.getPointLightCount();
 			const values = this.#cullLightValues;
 			let bits = 0;
 			for (let lightIndex = 0; lightIndex < pointLightCount; ++lightIndex) {
@@ -7392,7 +7398,7 @@ export class ToonRenderer {
 		let lightFeatureMask = 0;
 		if (state[DRAW_STATE_IS_BODY_DRAWN]) {
 			lightSet = state[DRAW_STATE_LIGHT_SET] !== null ? state[DRAW_STATE_LIGHT_SET] : this.#lightSet;
-			lightSet.followQualitySettings(); // 그리기마다 건 빛 묶음도 점광 수 한도를 따르게. (바뀜 차례 번호가 같으면 아무것도 안 한다)
+			lightSet.getLightEnvironment().followQualitySettings(); // 그리기마다 건 빛 묶음의 장면 빛도 점광 수 한도를 따르게. (바뀜 차례 번호가 같으면 아무것도 안 한다)
 			featureMask = this.readFeatureMask(state, isMorphed);
 			lightFeatureMask = this.readShadowFeatureMask(featureMask, this.readLightFeatureMask(lightSet));
 			bodyProgramSet = this.readBodyProgramSet(programSet, material, featureMask, lightFeatureMask, true);
@@ -7499,7 +7505,7 @@ export class ToonRenderer {
 			const outlineLightVersion = outlineLightSet.getVersion();
 			if (drawEntry.outlineBlock === null || drawEntry.outlineBlock.buffer === null || drawEntry.outlineColor !== this.#outlineColor || drawEntry.outlineLightSet !== outlineLightSet || drawEntry.outlineLightVersion !== outlineLightVersion) {
 				const outlineColor = state[DRAW_STATE_OUTLINE_COLOR] !== null ? state[DRAW_STATE_OUTLINE_COLOR] : this.#outlineColor;
-				const outlineLightColor = outlineLightSet.getLightColorUsage().outline ? readOutlineLightColor(outlineLightSet.getSunColor()) : WHITE_COLOR;
+				const outlineLightColor = outlineLightSet.getLightResponse().getLightColorUsage().outline ? readOutlineLightColor(outlineLightSet.getLightEnvironment().getSunColor()) : WHITE_COLOR;
 				const outlineValues = outlineBlocks.values;
 				outlineValues[0] = outlineColor[0];
 				outlineValues[1] = outlineColor[1];
@@ -7576,7 +7582,7 @@ export class ToonRenderer {
 		this.bindTextureUnit(BASE_COLOR_TEXTURE_UNIT, baseColorTexture);
 		this.bindTextureUnit(EMISSIVE_TEXTURE_UNIT, emissiveTexture);
 		this.bindTextureUnit(DECAL_TEXTURE_UNIT, decalTexture);
-		this.bindTextureUnit(RAMP_TEXTURE_UNIT, lightSet.getRampTexture());
+		this.bindTextureUnit(RAMP_TEXTURE_UNIT, lightSet.getLightResponse().getRampTexture());
 		this.bindTextureUnit(MATCAP_TEXTURE_UNIT, matcapTexture);
 		this.bindTextureUnit(ANGEL_RING_TEXTURE_UNIT, angelRingTexture);
 		this.bindTextureUnit(NORMAL_TEXTURE_UNIT, state[DRAW_STATE_NORMAL_TEXTURE]);

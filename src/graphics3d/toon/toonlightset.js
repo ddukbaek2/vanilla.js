@@ -2,8 +2,8 @@
 // 포함 모듈 목록.
 //==============================================================================
 const System = globalThis;
-import { readPointLightShadowNear } from "../shadowmap.js";
-import { QualityItem, readEngineQualitySettings } from "../../core/qualitysettings.js";
+import { LightEnvironment, LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS } from "../lightenvironment.js";
+import { ToonLightResponse, TOON_MAXIMUM_BAND_STEPS } from "./toonlightresponse.js";
 
 
 /**
@@ -21,34 +21,21 @@ import { QualityItem, readEngineQualitySettings } from "../../core/qualitysettin
 //==============================================================================
 // 전역 상수 목록.
 //==============================================================================
-// 한 그리기에 받는 점광과 스포트라이트 수의 상한. (셰이더의 유니폼 배열 크기)
-export const TOON_MAXIMUM_POINT_LIGHTS = 8;
+// 한 그리기에 받는 점광과 스포트라이트 수의 상한. (셰이더의 유니폼 배열 크기, 장면 빛의 상한과 같다)
+export const TOON_MAXIMUM_POINT_LIGHTS = LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS;
 
-// 그늘 램프 칸 수의 상한. (셰이더의 유니폼 배열 크기)
-export const TOON_MAXIMUM_BAND_STEPS = 8;
+// 그늘 램프 칸 수의 상한. (셰이더의 유니폼 배열 크기, ToonLightResponse 에 있다)
+export { TOON_MAXIMUM_BAND_STEPS };
 
 // 빛 묶음마다 다른 번호를 주는 셈. (렌더러가 프로그램마다 마지막으로 올린 묶음을 가린다)
 let nextLightSetId = 1;
 
 
 //==============================================================================
-// 3 수 벡터 길이를 1 로. (길이 0 이면 아래쪽)
-//==============================================================================
-/**
- * @param { Array<number> } direction - [x, y, z].
- * @returns { Array<number> } 길이 1 인 [x, y, z].
- */
-function normalizeDirection(direction) {
-	const length = System.Math.hypot(direction[0], direction[1], direction[2]);
-	if (length <= 0) {
-		return [0, -1, 0];
-	}
-	return [direction[0] / length, direction[1] / length, direction[2] / length];
-}
-
-
-//==============================================================================
 // 툰 빛 묶음. (ToonRenderer 가 몸을 칠할 빛과 툰 빛 반응을 한 덩어리로 든다)
+// - 장면 빛(해, 바탕빛, 채움 빛, 점광과 스포트라이트, 점광 수의 한도)은 LightEnvironment 가, 툰 빛 반응(그늘 램프, 램프 텍스처, 하이라이트, 림, 그늘 쪽 림, 빛 색 쓰기, 빛 세기 막기, 빛 꼴)은 ToonLightResponse 가 쥔다.
+//   이 묶음은 둘을 하나씩 쥐는 겉이고 아래 함수는 그 둘에 그대로 넘긴다. getLightEnvironment, getLightResponse 로 둘을 꺼내 바로 고쳐도 된다. 툰 렌더러는 둘을 꺼내 읽는다.
+//   판 번호는 겉과 둘의 판 번호를 더한 것이라 어느 쪽을 고쳐도 오른다.
 // - 렌더러는 기본 묶음 하나를 들고, setLight 같은 렌더러의 빛 설정은 그 묶음을 고친다. 그리기마다 options.lightSet 으로 다른 묶음을 줄 수 있다. (재질마다 그늘 색이 다를 때)
 // - 해(주광): 방향(sunDirection)은 빛이 나아가는 쪽이다. 면에서 해 쪽을 가리키는 방향의 반대다. (위에서 내리쬐면 [0, -1, 0]) 그림자를 받는다.
 // - 바탕빛: 하늘색과 땅색을 노멀의 위아래(N.y x 0.5 + 0.5)로 섞는다. (반구 빛)
@@ -98,35 +85,9 @@ export class ToonLightSet {
 	// 멤버 변수 목록.
 	//==============================================================================
 	/** @private @type { number } */ #id;
-	/** @private @type { number } */ #version;
-	/** @private @type { Array<number> } */ #sunDirection;
-	/** @private @type { Array<number> } */ #sunColor;
-	/** @private @type { Array<number> } */ #skyColor;
-	/** @private @type { Array<number> } */ #groundColor;
-	/** @private @type { Array<number> } */ #fillDirection;
-	/** @private @type { Array<number> } */ #fillColor;
-	/** @private @type { Array<number> } */ #rimColor;
-	/** @private @type { number } */ #rimPower;
-	/** @private @type { number } */ #rimFeather;
-	/** @private @type { number } */ #rimLightMask;
-	/** @private @type { Array<number> } */ #shadeRimColor;
-	/** @private @type { number } */ #shadeRimPower;
-	/** @private @type { object } */ #lightColorUsage; // { base, shade, highlight, rim, shadeRim, matcap, angelRing, outline }
-	/** @private @type { boolean } */ #isLightIntensityLimited; // 빛마다 받은 몫을 1 로 막는지.
-	/** @private @type { number } */ #specularStrength;
-	/** @private @type { number } */ #specularExponent;
-	/** @private @type { number } */ #specularFeather;
-	/** @private @type { Array<number> } */ #specularColor;
-	/** @private @type { Array<object> } */ #pointLights;
-	/** @private @type { number } */ #pointLightLimit;
-	/** @private @type { boolean } */ #isPointLightLimitQualityFollowing; // 점광 수의 한도가 품질 항목 pointLightLimit 을 따르는지. (처음 따름, setPointLightLimit 을 부르면 끈다)
-	/** @private @type { number } */ #appliedQualityChangeSerial; // 마지막으로 건 품질 설정의 바뀜 차례 번호. (-1 이면 다음에 건다)
-	/** @private @type { Array<number> } */ #shadePositions; // 램프 칸의 자리. (첫 칸은 쓰지 않는다)
-	/** @private @type { Array<Array<number>> } */ #shadeColors; // 램프 칸의 색. (선형 배)
-	/** @private @type { Array<number> } */ #shadeFeathers; // 램프 칸의 부드러움. (첫 칸은 쓰지 않는다)
-	/** @private @type { boolean } */ #isShadeHalfLambert;
-	/** @private @type { WebGLTexture | null } */ #rampTexture;
-	/** @private @type { boolean } */ #isEnergyNormalized;
+	/** @private @type { number } */ #version; // 겉이 따로 올린 판. (markChanged)
+	/** @private @type { LightEnvironment } */ #lightEnvironment; // 장면 빛.
+	/** @private @type { ToonLightResponse } */ #lightResponse; // 툰 빛 반응.
 
 	//==============================================================================
 	// 생성. (기본은 반 램버트 0.5 에서 갈리는 두 단계 그늘, 그늘 색은 서늘한 보라)
@@ -135,35 +96,8 @@ export class ToonLightSet {
 		this.#id = nextLightSetId;
 		nextLightSetId += 1;
 		this.#version = 0;
-		this.#sunDirection = [-0.4, -1.0, -0.3];
-		this.#sunColor = [0.84, 0.8, 0.74];
-		this.#skyColor = [0.3, 0.33, 0.42];
-		this.#groundColor = [0.17, 0.16, 0.15];
-		this.#fillDirection = [0, -1, 0];
-		this.#fillColor = [0, 0, 0];
-		this.#rimColor = [0, 0, 0];
-		this.#rimPower = 0;
-		this.#rimFeather = 1;
-		this.#rimLightMask = 0;
-		this.#shadeRimColor = [0, 0, 0];
-		this.#shadeRimPower = 0;
-		this.#lightColorUsage = { base: true, shade: true, highlight: true, rim: true, shadeRim: true, matcap: true, angelRing: true, outline: true };
-		this.#isLightIntensityLimited = true;
-		this.#specularStrength = 0;
-		this.#specularExponent = 48;
-		this.#specularFeather = 0;
-		this.#specularColor = [1, 1, 1];
-		this.#pointLights = [];
-		this.#pointLightLimit = TOON_MAXIMUM_POINT_LIGHTS;
-		this.#isPointLightLimitQualityFollowing = true;
-		this.#appliedQualityChangeSerial = -1;
-		this.#shadePositions = [];
-		this.#shadeColors = [];
-		this.#shadeFeathers = [];
-		this.#isShadeHalfLambert = true;
-		this.#rampTexture = null;
-		this.#isEnergyNormalized = false;
-		this.setShade({});
+		this.#lightEnvironment = new LightEnvironment();
+		this.#lightResponse = new ToonLightResponse();
 	}
 
 	//==============================================================================
@@ -184,13 +118,41 @@ export class ToonLightSet {
 	}
 
 	//==============================================================================
-	// 판 번호 반환. (고칠 때마다 오른다)
+	// 판 번호 반환. (고칠 때마다 오른다, 겉과 장면 빛과 툰 빛 반응의 판 번호를 더한 것)
 	//==============================================================================
 	/**
 	 * @returns { number } 판 번호.
 	 */
 	getVersion() {
-		return this.#version;
+		return this.#version + this.#lightEnvironment.getVersion() + this.#lightResponse.getVersion();
+	}
+
+	//==============================================================================
+	// 장면 빛 반환. (해, 바탕빛, 채움 빛, 점광, 고치면 이 묶음의 판 번호도 오른다)
+	//==============================================================================
+	/**
+	 * @returns { LightEnvironment } 이 묶음이 쥔 장면 빛.
+	 * @example <caption>빛 묶음의 장면 빛을 바로 고치기</caption>
+	 * import { ToonLightSet } from "./vanilla.js";
+	 * const lightSet = new ToonLightSet();
+	 * const firstVersion = lightSet.getVersion();
+	 * lightSet.getLightEnvironment().setFillLight([0.4, -0.2, 0.7], [0.1, 0.12, 0.18]);
+	 * if (lightSet.getVersion() <= firstVersion || lightSet.getFillLight().color[2] !== 0.18) {
+	 * 	throw new Error("unexpected light environment");
+	 * }
+	 */
+	getLightEnvironment() {
+		return this.#lightEnvironment;
+	}
+
+	//==============================================================================
+	// 툰 빛 반응 반환. (그늘 램프, 하이라이트, 림, 빛 색 쓰기, 빛 세기 막기, 빛 꼴, 고치면 이 묶음의 판 번호도 오른다)
+	//==============================================================================
+	/**
+	 * @returns { ToonLightResponse } 이 묶음이 쥔 툰 빛 반응.
+	 */
+	getLightResponse() {
+		return this.#lightResponse;
 	}
 
 	//==============================================================================
@@ -203,11 +165,7 @@ export class ToonLightSet {
 	 * @param { Array<number> } groundColor - 아래를 보는 면의 바탕빛. [r, g, b]
 	 */
 	setLight(sunDirection, sunColor, skyColor, groundColor) {
-		this.#sunDirection = sunDirection.slice();
-		this.#sunColor = sunColor.slice();
-		this.#skyColor = skyColor.slice();
-		this.#groundColor = groundColor.slice();
-		this.markChanged();
+		this.#lightEnvironment.setLight(sunDirection, sunColor, skyColor, groundColor);
 	}
 
 	//==============================================================================
@@ -217,8 +175,7 @@ export class ToonLightSet {
 	 * @param { Array<number> } sunDirection - [x, y, z]
 	 */
 	setSunDirection(sunDirection) {
-		this.#sunDirection = sunDirection.slice();
-		this.markChanged();
+		this.#lightEnvironment.setSunDirection(sunDirection);
 	}
 
 	//==============================================================================
@@ -228,7 +185,7 @@ export class ToonLightSet {
 	 * @returns { Array<number> } [x, y, z]
 	 */
 	getSunDirection() {
-		return this.#sunDirection;
+		return this.#lightEnvironment.getSunDirection();
 	}
 
 	//==============================================================================
@@ -238,7 +195,7 @@ export class ToonLightSet {
 	 * @returns { Array<number> } 선형 [r, g, b].
 	 */
 	getSunColor() {
-		return this.#sunColor;
+		return this.#lightEnvironment.getSunColor();
 	}
 
 	//==============================================================================
@@ -248,7 +205,7 @@ export class ToonLightSet {
 	 * @returns { Array<number> } 선형 [r, g, b].
 	 */
 	getSkyColor() {
-		return this.#skyColor;
+		return this.#lightEnvironment.getSkyColor();
 	}
 
 	//==============================================================================
@@ -258,7 +215,7 @@ export class ToonLightSet {
 	 * @returns { Array<number> } 선형 [r, g, b].
 	 */
 	getGroundColor() {
-		return this.#groundColor;
+		return this.#lightEnvironment.getGroundColor();
 	}
 
 	//==============================================================================
@@ -269,9 +226,7 @@ export class ToonLightSet {
 	 * @param { Array<number> } fillColor - 선형 [r, g, b].
 	 */
 	setFillLight(fillDirection, fillColor) {
-		this.#fillDirection = normalizeDirection(fillDirection);
-		this.#fillColor = fillColor.slice();
-		this.markChanged();
+		this.#lightEnvironment.setFillLight(fillDirection, fillColor);
 	}
 
 	//==============================================================================
@@ -281,7 +236,7 @@ export class ToonLightSet {
 	 * @returns { object } { direction, color }
 	 */
 	getFillLight() {
-		return { direction: this.#fillDirection, color: this.#fillColor };
+		return this.#lightEnvironment.getFillLight();
 	}
 
 	//==============================================================================
@@ -298,11 +253,7 @@ export class ToonLightSet {
 	 * lightSet.setRimLight([0.6, 0.65, 0.8], 2.5, 0, 1);
 	 */
 	setRimLight(rimColor, rimPower, rimFeather = 1, rimLightMask = 0) {
-		this.#rimColor = rimColor.slice();
-		this.#rimPower = System.Math.max(0, rimPower);
-		this.#rimFeather = System.Math.max(0, System.Math.min(1, rimFeather));
-		this.#rimLightMask = System.Math.max(0, System.Math.min(1, rimLightMask));
-		this.markChanged();
+		this.#lightResponse.setRimLight(rimColor, rimPower, rimFeather, rimLightMask);
 	}
 
 	//==============================================================================
@@ -312,7 +263,7 @@ export class ToonLightSet {
 	 * @returns { object } { color, power, feather, lightMask }
 	 */
 	getRimLight() {
-		return { color: this.#rimColor, power: this.#rimPower, feather: this.#rimFeather, lightMask: this.#rimLightMask };
+		return this.#lightResponse.getRimLight();
 	}
 
 	//==============================================================================
@@ -328,9 +279,7 @@ export class ToonLightSet {
 	 * lightSet.setShadeRimLight([0.2, 0.3, 0.6], 2.5);
 	 */
 	setShadeRimLight(shadeRimColor, shadeRimPower) {
-		this.#shadeRimColor = shadeRimColor.slice();
-		this.#shadeRimPower = System.Math.max(0, shadeRimPower);
-		this.markChanged();
+		this.#lightResponse.setShadeRimLight(shadeRimColor, shadeRimPower);
 	}
 
 	//==============================================================================
@@ -340,7 +289,7 @@ export class ToonLightSet {
 	 * @returns { object } { color, power }
 	 */
 	getShadeRimLight() {
-		return { color: this.#shadeRimColor, power: this.#shadeRimPower };
+		return this.#lightResponse.getShadeRimLight();
 	}
 
 	//==============================================================================
@@ -356,12 +305,7 @@ export class ToonLightSet {
 	 * lightSet.setLightColorUsage({ shade: false, outline: false });
 	 */
 	setLightColorUsage(lightColorUsage) {
-		for (const key of System.Object.keys(this.#lightColorUsage)) {
-			if (lightColorUsage[key] !== undefined) {
-				this.#lightColorUsage[key] = lightColorUsage[key] === true;
-			}
-		}
-		this.markChanged();
+		this.#lightResponse.setLightColorUsage(lightColorUsage);
 	}
 
 	//==============================================================================
@@ -371,7 +315,7 @@ export class ToonLightSet {
 	 * @returns { object } { base, shade, highlight, rim, shadeRim, matcap, angelRing, outline }
 	 */
 	getLightColorUsage() {
-		return System.Object.assign({}, this.#lightColorUsage);
+		return this.#lightResponse.getLightColorUsage();
 	}
 
 	//==============================================================================
@@ -393,8 +337,7 @@ export class ToonLightSet {
 	 * }
 	 */
 	setLightIntensityLimited(isLimited) {
-		this.#isLightIntensityLimited = isLimited === true;
-		this.markChanged();
+		this.#lightResponse.setLightIntensityLimited(isLimited);
 	}
 
 	//==============================================================================
@@ -404,7 +347,7 @@ export class ToonLightSet {
 	 * @returns { boolean } 막으면 true.
 	 */
 	isLightIntensityLimited() {
-		return this.#isLightIntensityLimited;
+		return this.#lightResponse.isLightIntensityLimited();
 	}
 
 	//==============================================================================
@@ -421,11 +364,7 @@ export class ToonLightSet {
 	 * lightSet.setSpecular(0.4, 32, 1, [1, 0.95, 0.9]);
 	 */
 	setSpecular(specularStrength, specularExponent = 48, specularFeather = 0, specularColor = [1, 1, 1]) {
-		this.#specularStrength = System.Math.max(0, specularStrength);
-		this.#specularExponent = System.Math.max(1, specularExponent);
-		this.#specularFeather = System.Math.max(0, System.Math.min(1, specularFeather));
-		this.#specularColor = specularColor.slice();
-		this.markChanged();
+		this.#lightResponse.setSpecular(specularStrength, specularExponent, specularFeather, specularColor);
 	}
 
 	//==============================================================================
@@ -435,7 +374,7 @@ export class ToonLightSet {
 	 * @returns { object } { strength, exponent, feather, color }
 	 */
 	getSpecular() {
-		return { strength: this.#specularStrength, exponent: this.#specularExponent, feather: this.#specularFeather, color: this.#specularColor };
+		return this.#lightResponse.getSpecular();
 	}
 
 	//==============================================================================
@@ -450,23 +389,7 @@ export class ToonLightSet {
 	 * lightSet.setPointLights([{ position: [0, 4, 0], color: [1, 0.9, 0.7], intensity: 4, range: 8, direction: [0, -1, 0], innerConeAngle: 0.25, outerConeAngle: 0.5 }]);
 	 */
 	setPointLights(pointLights) {
-		this.#pointLights = pointLights.slice(0, TOON_MAXIMUM_POINT_LIGHTS).map((pointLight) => {
-			return {
-				position: pointLight.position.slice(),
-				color: pointLight.color !== undefined ? pointLight.color.slice() : [1, 1, 1],
-				intensity: pointLight.intensity !== undefined ? pointLight.intensity : 1,
-				range: pointLight.range !== undefined ? System.Math.max(0, pointLight.range) : 0,
-				decay: pointLight.decay !== undefined ? System.Math.max(0, pointLight.decay) : 2,
-				rangeExponent: pointLight.rangeExponent !== undefined ? System.Math.max(0.0001, pointLight.rangeExponent) : 4,
-				wrap: pointLight.wrap !== undefined ? System.Math.max(0, pointLight.wrap) : 0,
-				direction: pointLight.direction !== undefined && pointLight.direction !== null ? normalizeDirection(pointLight.direction) : null,
-				innerConeAngle: pointLight.innerConeAngle !== undefined ? System.Math.max(0, pointLight.innerConeAngle) : 0,
-				outerConeAngle: pointLight.outerConeAngle !== undefined ? System.Math.max(0.0001, pointLight.outerConeAngle) : System.Math.PI / 4,
-				castsShadow: pointLight.castsShadow === true,
-				shadowNear: readPointLightShadowNear(pointLight.shadowNear, pointLight.range),
-			};
-		});
-		this.markChanged();
+		this.#lightEnvironment.setPointLights(pointLights);
 	}
 
 	//==============================================================================
@@ -476,7 +399,7 @@ export class ToonLightSet {
 	 * @returns { Array<object> } setPointLights 가 채운 꼴의 배열.
 	 */
 	getPointLights() {
-		return this.#pointLights;
+		return this.#lightEnvironment.getPointLights();
 	}
 
 	//==============================================================================
@@ -487,9 +410,7 @@ export class ToonLightSet {
 	 * @param { number } pointLightLimit - 한도.
 	 */
 	setPointLightLimit(pointLightLimit) {
-		this.#isPointLightLimitQualityFollowing = false;
-		this.applyPointLightLimit(pointLightLimit);
-		this.markChanged();
+		this.#lightEnvironment.setPointLightLimit(pointLightLimit);
 	}
 
 	//==============================================================================
@@ -501,10 +422,7 @@ export class ToonLightSet {
 	 * @private
 	 */
 	applyPointLightLimit(pointLightLimit) {
-		const nextPointLightLimit = System.Math.max(0, System.Math.min(TOON_MAXIMUM_POINT_LIGHTS, System.Math.floor(pointLightLimit)));
-		const isChanged = nextPointLightLimit !== this.#pointLightLimit;
-		this.#pointLightLimit = nextPointLightLimit;
-		return isChanged;
+		return this.#lightEnvironment.applyPointLightLimit(pointLightLimit);
 	}
 
 	//==============================================================================
@@ -514,7 +432,7 @@ export class ToonLightSet {
 	 * @returns { number } 한도. (0 ~ TOON_MAXIMUM_POINT_LIGHTS)
 	 */
 	getPointLightLimit() {
-		return this.#pointLightLimit;
+		return this.#lightEnvironment.getPointLightLimit();
 	}
 
 	//==============================================================================
@@ -533,13 +451,7 @@ export class ToonLightSet {
 	 * console.log(lightSet.isQualityFollowing(QualityItem.pointLightLimit), lightSet.getPointLightLimit());
 	 */
 	setQualityFollowing(item, isFollowing) {
-		if (item !== QualityItem.pointLightLimit) {
-			return;
-		}
-		this.#isPointLightLimitQualityFollowing = isFollowing === true;
-		if (this.#isPointLightLimitQualityFollowing) {
-			this.#appliedQualityChangeSerial = -1;
-		}
+		this.#lightEnvironment.setQualityFollowing(item, isFollowing);
 	}
 
 	//==============================================================================
@@ -550,10 +462,7 @@ export class ToonLightSet {
 	 * @returns { boolean } 따르면 true. (빛 묶음이 따르지 않는 항목이면 false)
 	 */
 	isQualityFollowing(item) {
-		if (item !== QualityItem.pointLightLimit) {
-			return false;
-		}
-		return this.#isPointLightLimitQualityFollowing;
+		return this.#lightEnvironment.isQualityFollowing(item);
 	}
 
 	//==============================================================================
@@ -563,22 +472,7 @@ export class ToonLightSet {
 	 * @private
 	 */
 	followQualitySettings() {
-		if (!this.#isPointLightLimitQualityFollowing) {
-			return;
-		}
-		const qualitySettings = readEngineQualitySettings();
-		if (qualitySettings === null) {
-			return;
-		}
-		const changeSerial = qualitySettings.getChangeSerial();
-		if (changeSerial === this.#appliedQualityChangeSerial) {
-			return;
-		}
-		this.#appliedQualityChangeSerial = changeSerial;
-		const pointLightLimit = qualitySettings.getValue(QualityItem.pointLightLimit);
-		if (this.applyPointLightLimit(pointLightLimit)) {
-			this.markChanged();
-		}
+		this.#lightEnvironment.followQualitySettings();
 	}
 
 	//==============================================================================
@@ -588,7 +482,7 @@ export class ToonLightSet {
 	 * @returns { number } 셰이더에 넣을 점광 수.
 	 */
 	getPointLightCount() {
-		return System.Math.min(this.#pointLights.length, this.#pointLightLimit);
+		return this.#lightEnvironment.getPointLightCount();
 	}
 
 	//==============================================================================
@@ -605,18 +499,7 @@ export class ToonLightSet {
 	 * lightSet.setShade({ step: 0.5, feather: 0.03, color: [0.8, 0.62, 0.6], secondStep: 0.2, secondFeather: 0.03, secondColor: [0.5, 0.36, 0.42] });
 	 */
 	setShade(shade) {
-		const step = shade.step !== undefined ? shade.step : 0.5;
-		const feather = shade.feather !== undefined ? shade.feather : 0.02;
-		const color = shade.color !== undefined ? shade.color : [0.5, 0.48, 0.66];
-		const secondStep = shade.secondStep !== undefined ? shade.secondStep : 0;
-		const secondFeather = shade.secondFeather !== undefined ? shade.secondFeather : 0.02;
-		const secondColor = shade.secondColor !== undefined ? shade.secondColor : [0.32, 0.3, 0.48];
-		const isHalfLambert = shade.isHalfLambert !== undefined ? shade.isHalfLambert === true : true;
-		if (secondStep > 0) {
-			this.setShadeRamp([0, secondStep, step], [secondColor, color, [1, 1, 1]], [0, secondFeather, feather], isHalfLambert);
-			return;
-		}
-		this.setShadeRamp([0, step], [color, [1, 1, 1]], [0, feather], isHalfLambert);
+		this.#lightResponse.setShade(shade);
 	}
 
 	//==============================================================================
@@ -634,31 +517,14 @@ export class ToonLightSet {
 	 * lightSet.setShadeRamp([0, 0.4, 0.62], [[0.3, 0.3, 0.45], [0.62, 0.6, 0.75], [1, 1, 1]], [0, 0.05, 0.02], true);
 	 */
 	setShadeRamp(positions, colors, feathers, isHalfLambert) {
-		const stopCount = System.Math.min(positions.length, colors.length, TOON_MAXIMUM_BAND_STEPS);
-		if (stopCount < 2) {
-			this.#shadePositions = [];
-			this.#shadeColors = [];
-			this.#shadeFeathers = [];
-		}
-		else {
-			this.#shadePositions = positions.slice(0, stopCount);
-			this.#shadeColors = colors.slice(0, stopCount).map((color) => {
-				return [color[0], color[1], color[2]];
-			});
-			this.#shadeFeathers = [];
-			for (let stopIndex = 0; stopIndex < stopCount; ++stopIndex) {
-				this.#shadeFeathers.push(feathers[stopIndex] !== undefined ? System.Math.max(0, feathers[stopIndex]) : 0);
-			}
-		}
-		this.#isShadeHalfLambert = isHalfLambert === true;
-		this.markChanged();
+		this.#lightResponse.setShadeRamp(positions, colors, feathers, isHalfLambert);
 	}
 
 	//==============================================================================
 	// 그늘 램프 끄기. (부드러운 램버트)
 	//==============================================================================
 	clearShadeRamp() {
-		this.setShadeRamp([], [], [], false);
+		this.#lightResponse.clearShadeRamp();
 	}
 
 	//==============================================================================
@@ -668,7 +534,7 @@ export class ToonLightSet {
 	 * @returns { object } { positions, colors, feathers, isHalfLambert }
 	 */
 	getShadeRamp() {
-		return { positions: this.#shadePositions, colors: this.#shadeColors, feathers: this.#shadeFeathers, isHalfLambert: this.#isShadeHalfLambert };
+		return this.#lightResponse.getShadeRamp();
 	}
 
 	//==============================================================================
@@ -678,21 +544,7 @@ export class ToonLightSet {
 	 * @param { number } bandCount - 칸 수. (0 이면 부드럽게)
 	 */
 	setBandCount(bandCount) {
-		const count = System.Math.max(0, System.Math.min(TOON_MAXIMUM_BAND_STEPS - 1, System.Math.floor(bandCount)));
-		if (count === 0) {
-			this.clearShadeRamp();
-			return;
-		}
-		const positions = [0];
-		const colors = [[0, 0, 0]];
-		const feathers = [0];
-		for (let bandIndex = 1; bandIndex <= count; ++bandIndex) {
-			const value = bandIndex / count;
-			positions.push((bandIndex - 0.5) / count);
-			colors.push([value, value, value]);
-			feathers.push(0);
-		}
-		this.setShadeRamp(positions, colors, feathers, false);
+		this.#lightResponse.setBandCount(bandCount);
 	}
 
 	//==============================================================================
@@ -704,18 +556,7 @@ export class ToonLightSet {
 	 * @param { boolean } isHalfLambert - dot x 0.5 + 0.5 를 문턱에 댈지.
 	 */
 	setBandRamp(thresholds, values, isHalfLambert) {
-		const valueCount = System.Math.min(values.length, TOON_MAXIMUM_BAND_STEPS);
-		const positions = [0];
-		const colors = [];
-		const feathers = [0];
-		for (let valueIndex = 0; valueIndex < valueCount; ++valueIndex) {
-			colors.push([values[valueIndex], values[valueIndex], values[valueIndex]]);
-			if (valueIndex > 0) {
-				positions.push(thresholds[valueIndex - 1] !== undefined ? thresholds[valueIndex - 1] : 1e9);
-				feathers.push(0);
-			}
-		}
-		this.setShadeRamp(positions, colors, feathers, isHalfLambert);
+		this.#lightResponse.setBandRamp(thresholds, values, isHalfLambert);
 	}
 
 	//==============================================================================
@@ -734,9 +575,7 @@ export class ToonLightSet {
 	 * renderer.getLightSet().setRampTexture(rampTexture);
 	 */
 	setRampTexture(rampTexture, isHalfLambert = true) {
-		this.#rampTexture = rampTexture;
-		this.#isShadeHalfLambert = isHalfLambert === true;
-		this.markChanged();
+		this.#lightResponse.setRampTexture(rampTexture, isHalfLambert);
 	}
 
 	//==============================================================================
@@ -746,7 +585,7 @@ export class ToonLightSet {
 	 * @returns { WebGLTexture | null } 램프 텍스처. (없으면 null)
 	 */
 	getRampTexture() {
-		return this.#rampTexture;
+		return this.#lightResponse.getRampTexture();
 	}
 
 	//==============================================================================
@@ -756,8 +595,7 @@ export class ToonLightSet {
 	 * @param { object } lightModel - { isEnergyNormalized }
 	 */
 	setLightModel(lightModel) {
-		this.#isEnergyNormalized = lightModel.isEnergyNormalized === true;
-		this.markChanged();
+		this.#lightResponse.setLightModel(lightModel);
 	}
 
 	//==============================================================================
@@ -767,6 +605,6 @@ export class ToonLightSet {
 	 * @returns { object } { isEnergyNormalized }
 	 */
 	getLightModel() {
-		return { isEnergyNormalized: this.#isEnergyNormalized };
+		return this.#lightResponse.getLightModel();
 	}
 }
