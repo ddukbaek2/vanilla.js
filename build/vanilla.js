@@ -36308,10 +36308,9 @@ var Material = class _Material extends Object2 {
   setTexture(uniformName, textureUnit, glTexture) {
     this.#extraTextureBindings.set(uniformName, [textureUnit, glTexture]);
   }
-  apply() {
+  apply(shaderProgram = this.getShaderProgram()) {
     const webGL2RenderingContext = this.getWebGL2RenderingContext();
     this.#textureQualityTracker.applyIfChanged(webGL2RenderingContext);
-    const shaderProgram = this.getShaderProgram();
     const baseColorFactor = this.getBaseColorFactor();
     const baseColorFactorLocation = shaderProgram.getUniformLocation("baseColorFactor");
     webGL2RenderingContext.uniform3f(baseColorFactorLocation, baseColorFactor[0], baseColorFactor[1], baseColorFactor[2]);
@@ -38989,6 +38988,56 @@ var System95 = globalThis;
 var SHADOW_ATLAS_MAXIMUM_LIGHTS = 4;
 var DEFAULT_SHADOW_DEPTH_BIAS = 1;
 var DEFAULT_SHADOW_NORMAL_BIAS = 1;
+var DEFAULT_SHADOW_MAP_RESOLUTION = 2048;
+var DEFAULT_SHADOW_ATLAS_RESOLUTION = 2048;
+var DEFAULT_SHADOW_ATLAS_TILE_RESOLUTION = 1024;
+var SHADOW_FILTER_HARD_RADIUS = 1;
+var SHADOW_FILTER_SOFT_RADIUS = 1.5;
+var DEFAULT_SHADOW_LIGHT_ANGULAR_RADIUS = 0.02;
+var SHADOW_PCSS_MAXIMUM_RADIUS = 16;
+var SHADOW_FILTER_MODE_HARD = 0;
+var SHADOW_FILTER_MODE_PCF = 1;
+var SHADOW_FILTER_MODE_PCSS = 2;
+var SHADOW_PCSS_GLSL = `float readShadowRotationNoise(vec2 fragmentCoordinate) {
+	return fract(52.9829189 * fract(dot(fragmentCoordinate, vec2(0.06711056, 0.00583715))));
+}
+vec2 readShadowVogelOffset(int sampleIndex, int sampleCount, float rotation) {
+	float radius = sqrt((float(sampleIndex) + 0.5) / float(sampleCount));
+	float angle = float(sampleIndex) * 2.39996323 + rotation;
+	return vec2(cos(angle), sin(angle)) * radius;
+}
+float readPercentageCloserSoftShadow(highp sampler2D depthTexture, vec3 projected, float texelSize, vec4 filterSettings, vec2 fragmentCoordinate) {
+	int sampleCount = int(filterSettings.y);
+	float rotation = readShadowRotationNoise(fragmentCoordinate) * 6.28318531;
+	float searchRadius = clamp(projected.z * filterSettings.z, 1.0, filterSettings.w) * texelSize;
+	float blockerDepthSum = 0.0;
+	float blockerCount = 0.0;
+	for (int sampleIndex = 0; sampleIndex < 32; ++sampleIndex) {
+		if (sampleIndex >= sampleCount) {
+			break;
+		}
+		float depth = texture(depthTexture, projected.xy + readShadowVogelOffset(sampleIndex, sampleCount, rotation) * searchRadius).r;
+		if (depth < projected.z) {
+			blockerDepthSum += depth;
+			blockerCount += 1.0;
+		}
+	}
+	if (blockerCount < 0.5) {
+		return 1.0;
+	}
+	float blockerDepth = blockerDepthSum / blockerCount;
+	float filterRadius = clamp((projected.z - blockerDepth) * filterSettings.z, 1.0, filterSettings.w) * texelSize;
+	float lit = 0.0;
+	for (int sampleIndex = 0; sampleIndex < 32; ++sampleIndex) {
+		if (sampleIndex >= sampleCount) {
+			break;
+		}
+		float depth = texture(depthTexture, projected.xy + readShadowVogelOffset(sampleIndex, sampleCount, rotation) * filterRadius).r;
+		lit += projected.z <= depth ? 1.0 : 0.0;
+	}
+	return lit / float(max(sampleCount, 1));
+}
+`;
 var CUBE_FACE_FORWARDS = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
 var CUBE_FACE_UPS = [[0, 1, 0], [0, 1, 0], [0, 0, 1], [0, 0, 1], [0, 1, 0], [0, 1, 0]];
 var POINT_LIGHT_SHADOW_DEFAULT_NEAR = 0.05;
@@ -39136,6 +39185,46 @@ function readPointLightShadowFar(shadowNear, range) {
   return System95.Math.max(shadowNear + shadowRange * 0.01, shadowRange);
 }
 __name(readPointLightShadowFar, "readPointLightShadowFar");
+function readShadowFilterRadius(shadowFilter) {
+  return shadowFilter === ShadowFilter.hard ? SHADOW_FILTER_HARD_RADIUS : SHADOW_FILTER_SOFT_RADIUS;
+}
+__name(readShadowFilterRadius, "readShadowFilterRadius");
+function readShadowFilterSettings(lightViewProjectionElements, resolution, shadowFilter, lightAngularRadius = DEFAULT_SHADOW_LIGHT_ANGULAR_RADIUS) {
+  switch (shadowFilter) {
+    case ShadowFilter.hard: {
+      return [SHADOW_FILTER_MODE_HARD, 1, 0, 0];
+    }
+    case ShadowFilter.pcss16:
+    case ShadowFilter.pcss32: {
+      const elements = lightViewProjectionElements;
+      const widthScale = System95.Math.hypot(elements[0], elements[4], elements[8]);
+      const depthScale = System95.Math.hypot(elements[2], elements[6], elements[10]) * 0.5;
+      const texelWorldSize = 2 / (System95.Math.max(widthScale, 1e-6) * System95.Math.max(1, resolution));
+      const depthRange = 1 / System95.Math.max(depthScale, 1e-6);
+      const angularRadius = System95.Math.max(0, System95.Math.min(0.5, lightAngularRadius));
+      const sampleCount = shadowFilter === ShadowFilter.pcss32 ? 32 : 16;
+      return [SHADOW_FILTER_MODE_PCSS, sampleCount, depthRange * System95.Math.tan(angularRadius) / texelWorldSize, SHADOW_PCSS_MAXIMUM_RADIUS];
+    }
+    default: {
+      return [SHADOW_FILTER_MODE_PCF, 9, 0, 0];
+    }
+  }
+}
+__name(readShadowFilterSettings, "readShadowFilterSettings");
+function createShadowDepthSampler(webGL2RenderingContext) {
+  const sampler = webGL2RenderingContext.createSampler();
+  webGL2RenderingContext.samplerParameteri(sampler, webGL2RenderingContext.TEXTURE_MIN_FILTER, webGL2RenderingContext.NEAREST);
+  webGL2RenderingContext.samplerParameteri(sampler, webGL2RenderingContext.TEXTURE_MAG_FILTER, webGL2RenderingContext.NEAREST);
+  webGL2RenderingContext.samplerParameteri(sampler, webGL2RenderingContext.TEXTURE_WRAP_S, webGL2RenderingContext.CLAMP_TO_EDGE);
+  webGL2RenderingContext.samplerParameteri(sampler, webGL2RenderingContext.TEXTURE_WRAP_T, webGL2RenderingContext.CLAMP_TO_EDGE);
+  webGL2RenderingContext.samplerParameteri(sampler, webGL2RenderingContext.TEXTURE_COMPARE_MODE, webGL2RenderingContext.NONE);
+  return sampler;
+}
+__name(createShadowDepthSampler, "createShadowDepthSampler");
+function readQualityShadowResolution(qualitySettings, item) {
+  return System95.Math.max(1, System95.Math.floor(qualitySettings.readEffectiveValue(item)));
+}
+__name(readQualityShadowResolution, "readQualityShadowResolution");
 var ShadowMap = class extends Object2 {
   static {
     __name(this, "ShadowMap");
@@ -39150,10 +39239,21 @@ var ShadowMap = class extends Object2 {
   #normalBias;
   #focusStep;
   #lightBasis;
-  constructor(webGL2RenderingContext, resolution = 2048) {
+  #lightAngularRadius;
+  #isResolutionQualityFollowing;
+  #appliedQualityChangeSerial;
+  constructor(webGL2RenderingContext, resolution = void 0) {
     super();
+    this.#isResolutionQualityFollowing = resolution === void 0;
+    this.#appliedQualityChangeSerial = -1;
+    if (resolution === void 0) {
+      const qualitySettings = readEngineQualitySettings();
+      resolution = qualitySettings !== null ? readQualityShadowResolution(qualitySettings, QualityItem.shadowResolution) : DEFAULT_SHADOW_MAP_RESOLUTION;
+      this.#appliedQualityChangeSerial = qualitySettings !== null ? qualitySettings.getChangeSerial() : -1;
+    }
     this.#webGL2RenderingContext = webGL2RenderingContext;
     this.#resolution = resolution;
+    this.#lightAngularRadius = DEFAULT_SHADOW_LIGHT_ANGULAR_RADIUS;
     this.#lightViewProjectionMatrix = Matrix4.createIdentity();
     const depthTarget = createDepthTarget(webGL2RenderingContext, resolution);
     this.#framebuffer = depthTarget.framebuffer;
@@ -39198,7 +39298,65 @@ var ShadowMap = class extends Object2 {
     return this.#lightBasis;
   }
   beginRender() {
+    this.followQualitySettings();
     bindShadowTarget(this.getWebGL2RenderingContext(), this.#shadowCache, this.getFramebuffer());
+  }
+  setResolution(resolution) {
+    this.#isResolutionQualityFollowing = false;
+    this.applyResolution(resolution);
+  }
+  applyResolution(resolution) {
+    const nextResolution = System95.Math.max(1, System95.Math.floor(typeof resolution === "number" && System95.Number.isFinite(resolution) ? resolution : DEFAULT_SHADOW_MAP_RESOLUTION));
+    if (nextResolution === this.#resolution) {
+      return;
+    }
+    const webGL2RenderingContext = this.getWebGL2RenderingContext();
+    webGL2RenderingContext.deleteFramebuffer(this.#framebuffer);
+    webGL2RenderingContext.deleteTexture(this.#depthTexture);
+    const shadowCache = this.#shadowCache;
+    deleteShadowCache(webGL2RenderingContext, shadowCache);
+    const depthTarget = createDepthTarget(webGL2RenderingContext, nextResolution);
+    this.#framebuffer = depthTarget.framebuffer;
+    this.#depthTexture = depthTarget.depthTexture;
+    this.#resolution = nextResolution;
+    shadowCache.resolution = nextResolution;
+    shadowCache.isUpdateRequested = true;
+  }
+  setQualityFollowing(item, isFollowing) {
+    if (item !== QualityItem.shadowResolution) {
+      return;
+    }
+    this.#isResolutionQualityFollowing = isFollowing === true;
+    if (this.#isResolutionQualityFollowing) {
+      this.#appliedQualityChangeSerial = -1;
+    }
+  }
+  isQualityFollowing(item) {
+    if (item !== QualityItem.shadowResolution) {
+      return false;
+    }
+    return this.#isResolutionQualityFollowing;
+  }
+  followQualitySettings() {
+    if (!this.#isResolutionQualityFollowing) {
+      return;
+    }
+    const qualitySettings = readEngineQualitySettings();
+    if (qualitySettings === null) {
+      return;
+    }
+    const changeSerial = qualitySettings.getChangeSerial();
+    if (changeSerial === this.#appliedQualityChangeSerial) {
+      return;
+    }
+    this.#appliedQualityChangeSerial = changeSerial;
+    this.applyResolution(readQualityShadowResolution(qualitySettings, QualityItem.shadowResolution));
+  }
+  setLightAngularRadius(lightAngularRadius) {
+    this.#lightAngularRadius = typeof lightAngularRadius === "number" && System95.Number.isFinite(lightAngularRadius) ? System95.Math.max(0, System95.Math.min(0.5, lightAngularRadius)) : DEFAULT_SHADOW_LIGHT_ANGULAR_RADIUS;
+  }
+  getLightAngularRadius() {
+    return this.#lightAngularRadius;
   }
   setUpdateMode(updateMode, updateInterval = 1) {
     const shadowCache = this.#shadowCache;
@@ -39271,8 +39429,24 @@ var ShadowAtlas = class extends Object2 {
   #lights;
   #tiles;
   #shadowCache;
-  constructor(webGL2RenderingContext, resolution = 2048, tileResolution = 1024) {
+  #isResolutionQualityFollowing;
+  #isTileResolutionQualityFollowing;
+  #appliedQualityChangeSerial;
+  constructor(webGL2RenderingContext, resolution = void 0, tileResolution = void 0) {
     super();
+    this.#isResolutionQualityFollowing = resolution === void 0;
+    this.#isTileResolutionQualityFollowing = tileResolution === void 0;
+    this.#appliedQualityChangeSerial = -1;
+    const qualitySettings = resolution === void 0 || tileResolution === void 0 ? readEngineQualitySettings() : null;
+    if (resolution === void 0) {
+      resolution = qualitySettings !== null ? readQualityShadowResolution(qualitySettings, QualityItem.localShadowResolution) : DEFAULT_SHADOW_ATLAS_RESOLUTION;
+    }
+    if (tileResolution === void 0) {
+      tileResolution = qualitySettings !== null ? readQualityShadowResolution(qualitySettings, QualityItem.localShadowTileResolution) : DEFAULT_SHADOW_ATLAS_TILE_RESOLUTION;
+    }
+    if (qualitySettings !== null) {
+      this.#appliedQualityChangeSerial = qualitySettings.getChangeSerial();
+    }
     this.#webGL2RenderingContext = webGL2RenderingContext;
     this.#resolution = resolution;
     this.#tileResolution = System95.Math.max(1, System95.Math.min(tileResolution, resolution));
@@ -39310,6 +39484,13 @@ var ShadowAtlas = class extends Object2 {
       }
       this.#lights.push(light);
     }
+    this.layoutTiles();
+  }
+  layoutTiles() {
+    let tileCount = 0;
+    for (const light of this.#lights) {
+      tileCount += light.tangent > 0 ? 1 : 6;
+    }
     let tileSize = this.#tileResolution;
     while (tileSize > 1 && tileCount > System95.Math.floor(this.#resolution / tileSize) * System95.Math.floor(this.#resolution / tileSize)) {
       tileSize = System95.Math.floor(tileSize / 2);
@@ -39337,7 +39518,73 @@ var ShadowAtlas = class extends Object2 {
     return { viewProjectionMatrix, relativeViewProjectionMatrix, position: position.slice(), x: tileIndex % this.#gridSize * this.#tileSize, y: System95.Math.floor(tileIndex / this.#gridSize) * this.#tileSize, size: this.#tileSize };
   }
   beginRender() {
+    this.followQualitySettings();
     bindShadowTarget(this.#webGL2RenderingContext, this.#shadowCache, this.#framebuffer);
+  }
+  setResolution(resolution, tileResolution = this.#tileResolution) {
+    this.#isResolutionQualityFollowing = false;
+    this.#isTileResolutionQualityFollowing = false;
+    this.applyResolution(resolution, tileResolution);
+  }
+  applyResolution(resolution, tileResolution) {
+    const nextResolution = System95.Math.max(1, System95.Math.floor(typeof resolution === "number" && System95.Number.isFinite(resolution) ? resolution : DEFAULT_SHADOW_ATLAS_RESOLUTION));
+    const requestedTileResolution = System95.Math.floor(typeof tileResolution === "number" && System95.Number.isFinite(tileResolution) ? tileResolution : DEFAULT_SHADOW_ATLAS_TILE_RESOLUTION);
+    const nextTileResolution = System95.Math.max(1, System95.Math.min(requestedTileResolution, nextResolution));
+    if (nextResolution === this.#resolution && nextTileResolution === this.#tileResolution) {
+      return;
+    }
+    if (nextResolution !== this.#resolution) {
+      const webGL2RenderingContext = this.#webGL2RenderingContext;
+      webGL2RenderingContext.deleteFramebuffer(this.#framebuffer);
+      webGL2RenderingContext.deleteTexture(this.#depthTexture);
+      deleteShadowCache(webGL2RenderingContext, this.#shadowCache);
+      const depthTarget = createDepthTarget(webGL2RenderingContext, nextResolution);
+      this.#framebuffer = depthTarget.framebuffer;
+      this.#depthTexture = depthTarget.depthTexture;
+      this.#resolution = nextResolution;
+      this.#shadowCache.resolution = nextResolution;
+    }
+    this.#tileResolution = nextTileResolution;
+    this.#shadowCache.isUpdateRequested = true;
+    this.layoutTiles();
+  }
+  setQualityFollowing(item, isFollowing) {
+    if (item === QualityItem.localShadowResolution) {
+      this.#isResolutionQualityFollowing = isFollowing === true;
+    } else if (item === QualityItem.localShadowTileResolution) {
+      this.#isTileResolutionQualityFollowing = isFollowing === true;
+    } else {
+      return;
+    }
+    if (isFollowing === true) {
+      this.#appliedQualityChangeSerial = -1;
+    }
+  }
+  isQualityFollowing(item) {
+    if (item === QualityItem.localShadowResolution) {
+      return this.#isResolutionQualityFollowing;
+    }
+    if (item === QualityItem.localShadowTileResolution) {
+      return this.#isTileResolutionQualityFollowing;
+    }
+    return false;
+  }
+  followQualitySettings() {
+    if (!this.#isResolutionQualityFollowing && !this.#isTileResolutionQualityFollowing) {
+      return;
+    }
+    const qualitySettings = readEngineQualitySettings();
+    if (qualitySettings === null) {
+      return;
+    }
+    const changeSerial = qualitySettings.getChangeSerial();
+    if (changeSerial === this.#appliedQualityChangeSerial) {
+      return;
+    }
+    this.#appliedQualityChangeSerial = changeSerial;
+    const resolution = this.#isResolutionQualityFollowing ? readQualityShadowResolution(qualitySettings, QualityItem.localShadowResolution) : this.#resolution;
+    const tileResolution = this.#isTileResolutionQualityFollowing ? readQualityShadowResolution(qualitySettings, QualityItem.localShadowTileResolution) : this.#tileResolution;
+    this.applyResolution(resolution, tileResolution);
   }
   setUpdateMode(updateMode, updateInterval = 1) {
     const shadowCache = this.#shadowCache;
@@ -39445,6 +39692,8 @@ var ToonLightSet = class {
   #specularColor;
   #pointLights;
   #pointLightLimit;
+  #isPointLightLimitQualityFollowing;
+  #appliedQualityChangeSerial;
   #shadePositions;
   #shadeColors;
   #shadeFeathers;
@@ -39475,6 +39724,8 @@ var ToonLightSet = class {
     this.#specularColor = [1, 1, 1];
     this.#pointLights = [];
     this.#pointLightLimit = TOON_MAXIMUM_POINT_LIGHTS;
+    this.#isPointLightLimitQualityFollowing = true;
+    this.#appliedQualityChangeSerial = -1;
     this.#shadePositions = [];
     this.#shadeColors = [];
     this.#shadeFeathers = [];
@@ -39579,8 +39830,51 @@ var ToonLightSet = class {
     return this.#pointLights;
   }
   setPointLightLimit(pointLightLimit) {
-    this.#pointLightLimit = System96.Math.max(0, System96.Math.min(TOON_MAXIMUM_POINT_LIGHTS, System96.Math.floor(pointLightLimit)));
+    this.#isPointLightLimitQualityFollowing = false;
+    this.applyPointLightLimit(pointLightLimit);
     this.markChanged();
+  }
+  applyPointLightLimit(pointLightLimit) {
+    const nextPointLightLimit = System96.Math.max(0, System96.Math.min(TOON_MAXIMUM_POINT_LIGHTS, System96.Math.floor(pointLightLimit)));
+    const isChanged = nextPointLightLimit !== this.#pointLightLimit;
+    this.#pointLightLimit = nextPointLightLimit;
+    return isChanged;
+  }
+  getPointLightLimit() {
+    return this.#pointLightLimit;
+  }
+  setQualityFollowing(item, isFollowing) {
+    if (item !== QualityItem.pointLightLimit) {
+      return;
+    }
+    this.#isPointLightLimitQualityFollowing = isFollowing === true;
+    if (this.#isPointLightLimitQualityFollowing) {
+      this.#appliedQualityChangeSerial = -1;
+    }
+  }
+  isQualityFollowing(item) {
+    if (item !== QualityItem.pointLightLimit) {
+      return false;
+    }
+    return this.#isPointLightLimitQualityFollowing;
+  }
+  followQualitySettings() {
+    if (!this.#isPointLightLimitQualityFollowing) {
+      return;
+    }
+    const qualitySettings = readEngineQualitySettings();
+    if (qualitySettings === null) {
+      return;
+    }
+    const changeSerial = qualitySettings.getChangeSerial();
+    if (changeSerial === this.#appliedQualityChangeSerial) {
+      return;
+    }
+    this.#appliedQualityChangeSerial = changeSerial;
+    const pointLightLimit = qualitySettings.getValue(QualityItem.pointLightLimit);
+    if (this.applyPointLightLimit(pointLightLimit)) {
+      this.markChanged();
+    }
   }
   getPointLightCount() {
     return System96.Math.min(this.#pointLights.length, this.#pointLightLimit);
@@ -39891,6 +40185,7 @@ var FRAME_BLOCK_CHUNK = `layout(std140) uniform ToonFrame {
 	vec4 shadowBias;
 	float ambientOcclusionDirectLightingStrength;
 	float frameTime;
+	vec4 shadowFilterSettings;
 };
 `;
 var VERTEX_HEAD_CHUNK = `#version 300 es
@@ -40166,11 +40461,16 @@ var SOLID_FEATURE_CHUNK = `#ifdef TOON_NO_BASE_TEXTURE
 #else
 #define TOON_USES_SPECULAR (specularLight.x > 0.0)
 #endif
+#ifdef TOON_NO_SOFT_SHADOW
+#define TOON_USES_SOFT_SHADOW false
+#else
+#define TOON_USES_SOFT_SHADOW (shadowFilterSettings.x > 0.5)
+#endif
 `;
-var TOON_FEATURE_DEFINE_LIST = ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "rampTexture", "shadeStops", "rim", "shadeRim", "shadow", "intensityLimit", "normalMap", "boxProjection", "maskTexture", "shadeColorTexture", "faceShadowTexture", "hairHighlight", "hairShiftTexture", "pointSpot", "pointDecay", "pointRange", "alphaTest", "pointLights", "specular"];
-var TOON_FEATURE_DEFINE_TABLE = { baseTexture: "TOON_NO_BASE_TEXTURE", emissiveTexture: "TOON_NO_EMISSIVE_TEXTURE", decalTexture: "TOON_NO_DECAL_TEXTURE", matcap: "TOON_NO_MATCAP", angelRing: "TOON_NO_ANGEL_RING", rampTexture: "TOON_NO_RAMP_TEXTURE", shadeStops: "TOON_NO_SHADE_STOPS", rim: "TOON_NO_RIM", shadeRim: "TOON_NO_SHADE_RIM", shadow: "TOON_NO_SHADOW", intensityLimit: "TOON_NO_INTENSITY_LIMIT", normalMap: "TOON_NO_NORMAL_MAP", boxProjection: "TOON_NO_BOX_PROJECTION", maskTexture: "TOON_NO_MASK_TEXTURE", shadeColorTexture: "TOON_NO_SHADE_COLOR_TEXTURE", faceShadowTexture: "TOON_NO_FACE_SHADOW_TEXTURE", hairHighlight: "TOON_NO_HAIR_HIGHLIGHT", hairShiftTexture: "TOON_NO_HAIR_SHIFT_TEXTURE", pointSpot: "TOON_NO_POINT_SPOT", pointDecay: "TOON_NO_POINT_DECAY", pointRange: "TOON_NO_POINT_RANGE", alphaTest: "TOON_NO_ALPHA_TEST", pointLights: "TOON_NO_POINT_LIGHTS", specular: "TOON_NO_SPECULAR" };
+var TOON_FEATURE_DEFINE_LIST = ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "rampTexture", "shadeStops", "rim", "shadeRim", "shadow", "intensityLimit", "normalMap", "boxProjection", "maskTexture", "shadeColorTexture", "faceShadowTexture", "hairHighlight", "hairShiftTexture", "pointSpot", "pointDecay", "pointRange", "alphaTest", "pointLights", "specular", "softShadow", "shadowCompare"];
+var TOON_FEATURE_DEFINE_TABLE = { baseTexture: "TOON_NO_BASE_TEXTURE", emissiveTexture: "TOON_NO_EMISSIVE_TEXTURE", decalTexture: "TOON_NO_DECAL_TEXTURE", matcap: "TOON_NO_MATCAP", angelRing: "TOON_NO_ANGEL_RING", rampTexture: "TOON_NO_RAMP_TEXTURE", shadeStops: "TOON_NO_SHADE_STOPS", rim: "TOON_NO_RIM", shadeRim: "TOON_NO_SHADE_RIM", shadow: "TOON_NO_SHADOW", intensityLimit: "TOON_NO_INTENSITY_LIMIT", normalMap: "TOON_NO_NORMAL_MAP", boxProjection: "TOON_NO_BOX_PROJECTION", maskTexture: "TOON_NO_MASK_TEXTURE", shadeColorTexture: "TOON_NO_SHADE_COLOR_TEXTURE", faceShadowTexture: "TOON_NO_FACE_SHADOW_TEXTURE", hairHighlight: "TOON_NO_HAIR_HIGHLIGHT", hairShiftTexture: "TOON_NO_HAIR_SHIFT_TEXTURE", pointSpot: "TOON_NO_POINT_SPOT", pointDecay: "TOON_NO_POINT_DECAY", pointRange: "TOON_NO_POINT_RANGE", alphaTest: "TOON_NO_ALPHA_TEST", pointLights: "TOON_NO_POINT_LIGHTS", specular: "TOON_NO_SPECULAR", softShadow: "TOON_NO_SOFT_SHADOW", shadowCompare: "TOON_NO_SHADOW_COMPARE" };
 var TOON_DRAW_FEATURE_LIST = ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "shadow", "normalMap", "boxProjection", "maskTexture", "shadeColorTexture", "faceShadowTexture", "hairHighlight", "hairShiftTexture", "alphaTest"];
-var TOON_LIGHT_FEATURE_LIST = ["rampTexture", "shadeStops", "rim", "shadeRim", "intensityLimit", "pointSpot", "pointDecay", "pointRange", "pointLights", "specular"];
+var TOON_LIGHT_FEATURE_LIST = ["rampTexture", "shadeStops", "rim", "shadeRim", "intensityLimit", "pointSpot", "pointDecay", "pointRange", "pointLights", "specular", "softShadow", "shadowCompare"];
 var TOON_DRAW_FEATURE_BASE_TEXTURE = 1;
 var TOON_DRAW_FEATURE_EMISSIVE_TEXTURE = 2;
 var TOON_DRAW_FEATURE_DECAL_TEXTURE = 4;
@@ -40197,8 +40497,12 @@ var TOON_LIGHT_FEATURE_POINT_DECAY = 64;
 var TOON_LIGHT_FEATURE_POINT_RANGE = 128;
 var TOON_LIGHT_FEATURE_POINT_LIGHTS = 256;
 var TOON_LIGHT_FEATURE_SPECULAR = 512;
+var TOON_LIGHT_FEATURE_SOFT_SHADOW = 1024;
+var TOON_LIGHT_FEATURE_SHADOW_COMPARE = 2048;
 var TOON_LIGHT_FEATURE_POINT_BITS = TOON_LIGHT_FEATURE_POINT_SPOT | TOON_LIGHT_FEATURE_POINT_DECAY | TOON_LIGHT_FEATURE_POINT_RANGE;
-var TOON_LIGHT_FEATURE_ALL = 1023;
+var TOON_LIGHT_FEATURE_SHADOW_BITS = TOON_LIGHT_FEATURE_SOFT_SHADOW | TOON_LIGHT_FEATURE_SHADOW_COMPARE;
+var TOON_LIGHT_FEATURE_ALL = 4095;
+var DEFAULT_SHADOW_FILTER_SETTINGS = readShadowFilterSettings(null, 1, ShadowFilter.pcf3x3);
 var TOON_LIGHT_FEATURE_KEY_SCALE = 65536;
 var TOON_DRAW_FEATURE_BIT_TABLE = System98.Object.fromEntries(TOON_DRAW_FEATURE_LIST.map((name, index) => [name, 1 << index]));
 var TOON_LIGHT_FEATURE_BIT_TABLE = System98.Object.fromEntries(TOON_LIGHT_FEATURE_LIST.map((name, index) => [name, 1 << index]));
@@ -40235,6 +40539,22 @@ function readPointLightsTwinMask(lightFeatureMask) {
   return lightFeatureMask ^ TOON_LIGHT_FEATURE_POINT_LIGHTS | TOON_LIGHT_FEATURE_POINT_BITS;
 }
 __name(readPointLightsTwinMask, "readPointLightsTwinMask");
+function applyShadowFilterFeatureBits(lightFeatureMask, shadowFilter) {
+  const sharedMask = lightFeatureMask | TOON_LIGHT_FEATURE_SHADOW_BITS;
+  switch (shadowFilter) {
+    case ShadowFilter.hard: {
+      return sharedMask & ~TOON_LIGHT_FEATURE_SOFT_SHADOW;
+    }
+    case ShadowFilter.pcss16:
+    case ShadowFilter.pcss32: {
+      return sharedMask & ~TOON_LIGHT_FEATURE_SHADOW_COMPARE;
+    }
+    default: {
+      return sharedMask;
+    }
+  }
+}
+__name(applyShadowFilterFeatureBits, "applyShadowFilterFeatureBits");
 function isFullFeatureMask(featureMask, lightFeatureMask) {
   return (featureMask & TOON_DRAW_FEATURE_ALL) === TOON_DRAW_FEATURE_ALL && (lightFeatureMask & TOON_LIGHT_FEATURE_ALL) === TOON_LIGHT_FEATURE_ALL;
 }
@@ -40384,7 +40704,11 @@ uniform sampler2D surfaceMaskTexture;
 uniform sampler2D shadeColorTexture;
 uniform sampler2D faceShadowTexture;
 uniform sampler2D hairShiftTexture;
+#ifdef TOON_NO_SHADOW_COMPARE
+uniform highp sampler2D shadowTexture;
+${SHADOW_PCSS_GLSL}#else
 uniform sampler2DShadow shadowTexture;
+#endif
 out vec4 fragmentColor;
 const float RECIPROCAL_PI = 0.3183098862;
 struct ToonSurface {
@@ -40463,6 +40787,12 @@ float readShadow() {
 	if (projected.x < 0.0 || projected.x > 1.0 || projected.y < 0.0 || projected.y > 1.0 || projected.z > 1.0) {
 		return 1.0;
 	}
+#ifdef TOON_NO_SHADOW_COMPARE
+	return mix(1.0, readPercentageCloserSoftShadow(shadowTexture, projected, shadowTexelSize, shadowFilterSettings, gl_FragCoord.xy), shadowStrength);
+#else
+	if (!TOON_USES_SOFT_SHADOW) {
+		return mix(1.0, texture(shadowTexture, projected), shadowStrength);
+	}
 	float lit = 0.0;
 	for (int offsetY = -1; offsetY <= 1; ++offsetY) {
 		for (int offsetX = -1; offsetX <= 1; ++offsetX) {
@@ -40470,6 +40800,7 @@ float readShadow() {
 		}
 	}
 	return mix(1.0, lit / 9.0, shadowStrength);
+#endif
 }
 float readLocalShadow(int slot, vec3 position, vec3 normal) {
 	vec4 lightPosition = localShadowPositions[slot];
@@ -41237,12 +41568,12 @@ function readCameraRoll(viewRotationElements, isMirrored) {
   return -(direction * roll);
 }
 __name(readCameraRoll, "readCameraRoll");
-function readShadowBias(lightViewProjectionMatrix, resolution, depthBias, normalBias) {
+function readShadowBias(lightViewProjectionMatrix, resolution, depthBias, normalBias, filterRadius = SHADOW_FILTER_RADIUS) {
   const elements = lightViewProjectionMatrix.getElements();
   const widthScale = readHypot(elements[0], elements[4], elements[8]);
   const depthScale = readHypot(elements[2], elements[6], elements[10]) * 0.5;
   const texelWorldSize = 2 / (System98.Math.max(widthScale, 1e-6) * System98.Math.max(1, resolution));
-  return [depthBias * SHADOW_FILTER_RADIUS * texelWorldSize * depthScale, normalBias * SHADOW_FILTER_RADIUS * texelWorldSize, SHADOW_SLOPE_BIAS * texelWorldSize * depthScale, SHADOW_MAXIMUM_SLOPE];
+  return [depthBias * filterRadius * texelWorldSize * depthScale, normalBias * filterRadius * texelWorldSize, SHADOW_SLOPE_BIAS * texelWorldSize * depthScale, SHADOW_MAXIMUM_SLOPE];
 }
 __name(readShadowBias, "readShadowBias");
 function readOutlineLightColor(sunColor) {
@@ -41473,7 +41804,7 @@ var OUTLINE_BLOCK_BINDING = 1;
 var OUTLINE_BLOCK_FLOAT_COUNT = 12;
 var FRAME_BLOCK_NAME = "ToonFrame";
 var FRAME_BLOCK_BINDING = 2;
-var FRAME_BLOCK_FLOAT_COUNT = 172;
+var FRAME_BLOCK_FLOAT_COUNT = 176;
 var MATERIAL_BLOCK_LIMIT = 1024;
 var FRAME_RING_SLOT_COUNT = 1;
 var FRAME_RING_LATENCY = 8;
@@ -41915,6 +42246,14 @@ var ToonRenderer = class {
   #cullLightValues = new System98.Float64Array(TOON_MAXIMUM_POINT_LIGHTS * 4);
   #drawBoundsKind = DRAW_BOUNDS_UNKNOWN2;
   #shadowInput;
+  #shadowFilter;
+  #isShadowEnabled;
+  #isLocalShadowEnabled;
+  #isShadowFilterQualityFollowing;
+  #isShadowEnabledQualityFollowing;
+  #isLocalShadowEnabledQualityFollowing;
+  #appliedQualityChangeSerial;
+  #shadowDepthSampler;
   #ambientOcclusionInput;
   #isShadowPass;
   #frameSerial;
@@ -42007,6 +42346,14 @@ var ToonRenderer = class {
     this.#isHdrOutput = false;
     this.#frameTime = 0;
     this.#shadowInput = null;
+    this.#shadowFilter = ShadowFilter.pcf3x3;
+    this.#isShadowEnabled = true;
+    this.#isLocalShadowEnabled = true;
+    this.#isShadowFilterQualityFollowing = true;
+    this.#isShadowEnabledQualityFollowing = true;
+    this.#isLocalShadowEnabledQualityFollowing = true;
+    this.#appliedQualityChangeSerial = -1;
+    this.#shadowDepthSampler = null;
     this.#ambientOcclusionInput = null;
     this.#isShadowPass = false;
     this.#frameSerial = 1;
@@ -42392,7 +42739,7 @@ var ToonRenderer = class {
     const addedMaskList = [];
     if (options.lightSetList !== void 0) {
       for (const lightSet of options.lightSetList) {
-        lightMaskList.push(this.readLightFeatureMask(lightSet));
+        lightMaskList.push(this.readLightFeatureMask(lightSet) & ~TOON_LIGHT_FEATURE_SHADOW_BITS);
       }
     }
     if (options.lightFeatureList !== void 0) {
@@ -42401,7 +42748,7 @@ var ToonRenderer = class {
         for (const name of nameList) {
           const bit = TOON_LIGHT_FEATURE_BIT_TABLE[name];
           if (bit === void 0) {
-            throw new System98.Error(`ToonRenderer.prewarmDrawQueue: \uC54C \uC218 \uC5C6\uB294 \uBE5B \uAE30\uB2A5 \uC774\uB984 ${name} (rampTexture, shadeStops, rim, shadeRim, intensityLimit, pointSpot, pointDecay, pointRange, pointLights, specular)`);
+            throw new System98.Error(`ToonRenderer.prewarmDrawQueue: \uC54C \uC218 \uC5C6\uB294 \uBE5B \uAE30\uB2A5 \uC774\uB984 ${name} (rampTexture, shadeStops, rim, shadeRim, intensityLimit, pointSpot, pointDecay, pointRange, pointLights, specular, softShadow, shadowCompare)`);
           }
           lightMask |= bit;
         }
@@ -42416,10 +42763,18 @@ var ToonRenderer = class {
       }
       const lightFeatureMaskList = [];
       for (const lightMask of lightMaskList) {
-        lightFeatureMaskList.push(lightMask);
+        lightFeatureMaskList.push(lightMask | request.lightFeatureMask & TOON_LIGHT_FEATURE_SHADOW_BITS);
       }
       for (const addedMask of addedMaskList) {
         lightFeatureMaskList.push(request.lightFeatureMask | addedMask);
+      }
+      if (options.shadowFilterList !== void 0 && (request.featureMask & TOON_DRAW_FEATURE_SHADOW) !== 0) {
+        const baseMaskList = [request.lightFeatureMask, ...lightFeatureMaskList];
+        for (const shadowFilter of options.shadowFilterList) {
+          for (const baseMask of baseMaskList) {
+            lightFeatureMaskList.push(applyShadowFilterFeatureBits(baseMask, shadowFilter));
+          }
+        }
       }
       for (const lightFeatureMask of lightFeatureMaskList) {
         const expanded = { material: request.material, instanceLayout: request.instanceLayout, featureMask: request.featureMask, lightFeatureMask, isBodyDrawn: request.isBodyDrawn, isMorphed: isMorphedProgramRequest(request), isShadowAlphaTested: request.isShadowAlphaTested === true };
@@ -42591,7 +42946,7 @@ var ToonRenderer = class {
       }
       solidProgram.finishBuild();
       this.prepareSolidProgram(solidProgram, isAmbientOcclusion);
-      entry = { program: solidProgram, kind: ToonProgramKind.solid, lightSet: null, lightVersion: -1 };
+      entry = { program: solidProgram, kind: ToonProgramKind.solid, lightSet: null, lightVersion: -1, isShadowDepthRead: (lightFeatureMask & TOON_LIGHT_FEATURE_SHADOW_COMPARE) === 0 };
     } catch (error) {
       if (isFallbackReady) {
         System98.console.error(`ToonRenderer: \uAE30\uB2A5 \uAC08\uB798 ${featureMask}/${lightFeatureMask} \uC758 \uBAB8 \uC170\uC774\uB354\uB97C \uC9D3\uC9C0 \uBABB\uD574 \uAE30\uBCF8 \uBAB8 \uC170\uC774\uB354\uB85C \uADF8\uB9BD\uB2C8\uB2E4.`, error);
@@ -43165,6 +43520,10 @@ var ToonRenderer = class {
     this.clearBlockCache(this.#outlineBlocks);
     this.#jointBlockBuffer.destroy();
     webGL2RenderingContext.deleteTexture(this.#emptyShadowTexture);
+    if (this.#shadowDepthSampler !== null) {
+      webGL2RenderingContext.deleteSampler(this.#shadowDepthSampler);
+      this.#shadowDepthSampler = null;
+    }
     webGL2RenderingContext.deleteTexture(this.#whiteTexture);
     for (const page of this.#frameBlocks.pages) {
       webGL2RenderingContext.deleteBuffer(page.buffer);
@@ -43267,6 +43626,8 @@ var ToonRenderer = class {
   }
   beginFrame(viewProjectionMatrix, renderOrigin = null) {
     this.#textureQualityTracker.applyIfChanged(this.getWebGL2RenderingContext());
+    this.followQualitySettings();
+    this.refreshShadowInputs();
     this.applyRenderOrigin(renderOrigin);
     const elements = viewProjectionMatrix.getElements();
     this.#viewProjectionElements.set(elements);
@@ -43757,7 +44118,7 @@ var ToonRenderer = class {
   }
   writeFrameBlockValues(values) {
     values.set(this.#viewProjectionElements, 0);
-    const shadowInput = this.#shadowInput;
+    const shadowInput = this.readActiveShadowInput();
     const isRelativePass = this.#isRelativePass;
     const renderOrigin = this.#renderOrigin;
     if (shadowInput !== null) {
@@ -43796,18 +44157,23 @@ var ToonRenderer = class {
     if (shadowInput !== null) {
       values[60] = shadowInput.strength;
       values[61] = 1 / System98.Math.max(1, shadowInput.resolution);
-      const shadowBias = shadowInput.bias;
+      const shadowBias = this.readShadowInputBias(shadowInput);
       values[164] = shadowBias[0];
       values[165] = shadowBias[1];
       values[166] = shadowBias[2];
       values[167] = shadowBias[3];
     }
+    const shadowFilterSettings = shadowInput !== null ? this.readShadowInputFilterSettings(shadowInput) : DEFAULT_SHADOW_FILTER_SETTINGS;
+    values[172] = shadowFilterSettings[0];
+    values[173] = shadowFilterSettings[1];
+    values[174] = shadowFilterSettings[2];
+    values[175] = shadowFilterSettings[3];
     const ambientOcclusionInput = this.#ambientOcclusionInput;
     values[62] = ambientOcclusionInput !== null ? ambientOcclusionInput.origin[0] : 0;
     values[63] = ambientOcclusionInput !== null ? ambientOcclusionInput.origin[1] : 0;
     values[168] = ambientOcclusionInput !== null ? ambientOcclusionInput.directLightingStrength : 0;
     values[169] = this.#frameTime;
-    const localShadowInput = this.#localShadowInput;
+    const localShadowInput = this.readActiveLocalShadowInput();
     values.fill(0, 68, 164);
     if (localShadowInput !== null) {
       values[64] = localShadowInput.gridSize;
@@ -43834,6 +44200,21 @@ var ToonRenderer = class {
         values[116 + offset] = light.firstTile;
       });
     }
+  }
+  readShadowInputBias(shadowInput) {
+    const biasRadius = readShadowFilterRadius(this.#shadowFilter);
+    if (shadowInput.biasRadius !== biasRadius) {
+      shadowInput.bias = readShadowBias(shadowInput.lightViewProjectionMatrix, shadowInput.resolution, shadowInput.depthBias, shadowInput.normalBias, biasRadius);
+      shadowInput.biasRadius = biasRadius;
+    }
+    return shadowInput.bias;
+  }
+  readShadowInputFilterSettings(shadowInput) {
+    if (shadowInput.filterSettingsFilter !== this.#shadowFilter) {
+      shadowInput.filterSettings = readShadowFilterSettings(shadowInput.lightViewProjectionMatrix.getElements(), shadowInput.resolution, this.#shadowFilter, shadowInput.lightAngularRadius);
+      shadowInput.filterSettingsFilter = this.#shadowFilter;
+    }
+    return shadowInput.filterSettings;
   }
   uploadLightUniforms(entry, lightSet) {
     const renderOrigin = this.#renderOrigin;
@@ -44368,8 +44749,9 @@ var ToonRenderer = class {
     let lightFeatureMask = 0;
     if (state[DRAW_STATE_IS_BODY_DRAWN]) {
       lightSet = state[DRAW_STATE_LIGHT_SET] !== null ? state[DRAW_STATE_LIGHT_SET] : this.#lightSet;
+      lightSet.followQualitySettings();
       featureMask = this.readFeatureMask(state, isMorphed);
-      lightFeatureMask = this.readLightFeatureMask(lightSet);
+      lightFeatureMask = this.readShadowFeatureMask(featureMask, this.readLightFeatureMask(lightSet));
       bodyProgramSet = this.readBodyProgramSet(programSet, material, featureMask, lightFeatureMask, true);
       if (bodyProgramSet === null) {
         return;
@@ -44531,7 +44913,7 @@ var ToonRenderer = class {
     const decalTexture = state[DRAW_STATE_DECAL_TEXTURE];
     const matcapTexture = state[DRAW_STATE_MATCAP_TEXTURE];
     const angelRingTexture = state[DRAW_STATE_ANGEL_RING_TEXTURE];
-    const shadowInput = this.#shadowInput;
+    const shadowInput = this.readActiveShadowInput();
     this.bindTexture2D(SHADOW_TEXTURE_UNIT, shadowInput !== null ? shadowInput.depthTexture : this.#emptyShadowTexture);
     this.bindTextureUnit(BASE_COLOR_TEXTURE_UNIT, baseColorTexture);
     this.bindTextureUnit(EMISSIVE_TEXTURE_UNIT, emissiveTexture);
@@ -44544,7 +44926,8 @@ var ToonRenderer = class {
     this.bindTextureUnit(SHADE_COLOR_TEXTURE_UNIT, state[DRAW_STATE_SHADE_COLOR_TEXTURE]);
     this.bindTextureUnit(FACE_SHADOW_TEXTURE_UNIT, state[DRAW_STATE_FACE_SHADOW_TEXTURE]);
     this.bindTextureUnit(HAIR_SHIFT_TEXTURE_UNIT, state[DRAW_STATE_HAIR_SHIFT_TEXTURE]);
-    this.bindTexture2D(LOCAL_SHADOW_TEXTURE_UNIT, this.#localShadowInput !== null ? this.#localShadowInput.depthTexture : this.#emptyShadowTexture);
+    const localShadowInput = this.readActiveLocalShadowInput();
+    this.bindTexture2D(LOCAL_SHADOW_TEXTURE_UNIT, localShadowInput !== null ? localShadowInput.depthTexture : this.#emptyShadowTexture);
     if (this.#ambientOcclusionInput !== null) {
       this.bindTexture2D(AMBIENT_OCCLUSION_TEXTURE_UNIT, this.#ambientOcclusionInput.texture);
     }
@@ -44566,7 +44949,14 @@ var ToonRenderer = class {
     }
     this.applyCullFace(webGL2RenderingContext.BACK);
     this.applyVertexArray(bodyVertexArray);
+    const isShadowDepthRead = solidEntry.isShadowDepthRead === true;
+    if (isShadowDepthRead) {
+      this.bindShadowDepthSampler(true);
+    }
     this.drawElementRange(indexStart, indexCount, instanceCount);
+    if (isShadowDepthRead) {
+      this.bindShadowDepthSampler(false);
+    }
     if (isTransparent) {
       webGL2RenderingContext.disable(webGL2RenderingContext.BLEND);
     }
@@ -44639,7 +45029,7 @@ var ToonRenderer = class {
       return;
     }
     const resolution = shadowAtlas.getResolution();
-    this.#localShadowInput = { depthTexture: shadowAtlas.getDepthTexture(), lights: shadowAtlas.getLights(), gridSize: shadowAtlas.getGridSize(), tileSize: shadowAtlas.getTileSize() / resolution, texelSize: 1 / resolution, strength: System98.Math.max(0, System98.Math.min(1, strength)) };
+    this.#localShadowInput = { shadowAtlas, depthTexture: shadowAtlas.getDepthTexture(), lights: shadowAtlas.getLights(), gridSize: shadowAtlas.getGridSize(), tileSize: shadowAtlas.getTileSize() / resolution, texelSize: 1 / resolution, strength: System98.Math.max(0, System98.Math.min(1, strength)) };
   }
   setLightColorUsage(lightColorUsage) {
     this.#lightSet.setLightColorUsage(lightColorUsage);
@@ -44678,7 +45068,157 @@ var ToonRenderer = class {
     }
     const lightViewProjectionMatrix = shadowMap.getLightViewProjectionMatrix();
     const resolution = shadowMap.getResolution();
-    this.#shadowInput = { depthTexture: shadowMap.getDepthTexture(), lightViewProjectionMatrix, lightBasis: shadowMap.getLightBasis(), resolution, strength, bias: readShadowBias(lightViewProjectionMatrix, resolution, shadowMap.getDepthBias(), shadowMap.getNormalBias()) };
+    const depthBias = shadowMap.getDepthBias();
+    const normalBias = shadowMap.getNormalBias();
+    const biasRadius = readShadowFilterRadius(this.#shadowFilter);
+    const lightAngularRadius = typeof shadowMap.getLightAngularRadius === "function" ? shadowMap.getLightAngularRadius() : void 0;
+    this.#shadowInput = { shadowMap, depthTexture: shadowMap.getDepthTexture(), lightViewProjectionMatrix, lightBasis: shadowMap.getLightBasis(), resolution, strength, depthBias, normalBias, bias: readShadowBias(lightViewProjectionMatrix, resolution, depthBias, normalBias, biasRadius), biasRadius, lightAngularRadius, filterSettings: null, filterSettingsFilter: null };
+  }
+  setShadowFilter(shadowFilter) {
+    this.#isShadowFilterQualityFollowing = false;
+    this.applyShadowFilter(shadowFilter);
+  }
+  applyShadowFilter(shadowFilter) {
+    const nextShadowFilter = System98.Object.values(ShadowFilter).includes(shadowFilter) ? shadowFilter : ShadowFilter.pcf3x3;
+    if (nextShadowFilter === this.#shadowFilter) {
+      return;
+    }
+    this.#shadowFilter = nextShadowFilter;
+    this.#frameSerial += 1;
+  }
+  getShadowFilter() {
+    return this.#shadowFilter;
+  }
+  setShadowEnabled(isEnabled) {
+    this.#isShadowEnabledQualityFollowing = false;
+    this.applyShadowEnabled(isEnabled === true);
+  }
+  applyShadowEnabled(isEnabled) {
+    if (isEnabled === this.#isShadowEnabled) {
+      return;
+    }
+    this.#isShadowEnabled = isEnabled;
+    this.#frameSerial += 1;
+  }
+  isShadowEnabled() {
+    return this.#isShadowEnabled;
+  }
+  setLocalShadowEnabled(isEnabled) {
+    this.#isLocalShadowEnabledQualityFollowing = false;
+    this.applyLocalShadowEnabled(isEnabled === true);
+  }
+  applyLocalShadowEnabled(isEnabled) {
+    if (isEnabled === this.#isLocalShadowEnabled) {
+      return;
+    }
+    this.#isLocalShadowEnabled = isEnabled;
+    this.#frameSerial += 1;
+  }
+  isLocalShadowEnabled() {
+    return this.#isLocalShadowEnabled;
+  }
+  setQualityFollowing(item, isFollowing) {
+    const isFollowingValue = isFollowing === true;
+    switch (item) {
+      case QualityItem.shadowEnabled: {
+        this.#isShadowEnabledQualityFollowing = isFollowingValue;
+        break;
+      }
+      case QualityItem.shadowFilter: {
+        this.#isShadowFilterQualityFollowing = isFollowingValue;
+        break;
+      }
+      case QualityItem.localShadowEnabled: {
+        this.#isLocalShadowEnabledQualityFollowing = isFollowingValue;
+        break;
+      }
+      case QualityItem.pointLightLimit: {
+        this.#lightSet.setQualityFollowing(item, isFollowingValue);
+        return;
+      }
+      default: {
+        return;
+      }
+    }
+    if (isFollowingValue) {
+      this.#appliedQualityChangeSerial = -1;
+    }
+  }
+  isQualityFollowing(item) {
+    switch (item) {
+      case QualityItem.shadowEnabled: {
+        return this.#isShadowEnabledQualityFollowing;
+      }
+      case QualityItem.shadowFilter: {
+        return this.#isShadowFilterQualityFollowing;
+      }
+      case QualityItem.localShadowEnabled: {
+        return this.#isLocalShadowEnabledQualityFollowing;
+      }
+      case QualityItem.pointLightLimit: {
+        return this.#lightSet.isQualityFollowing(item);
+      }
+      default: {
+        return false;
+      }
+    }
+  }
+  followQualitySettings() {
+    this.#lightSet.followQualitySettings();
+    if (!this.#isShadowEnabledQualityFollowing && !this.#isShadowFilterQualityFollowing && !this.#isLocalShadowEnabledQualityFollowing) {
+      return;
+    }
+    const qualitySettings = readEngineQualitySettings();
+    if (qualitySettings === null) {
+      return;
+    }
+    const changeSerial = qualitySettings.getChangeSerial();
+    if (changeSerial === this.#appliedQualityChangeSerial) {
+      return;
+    }
+    this.#appliedQualityChangeSerial = changeSerial;
+    if (this.#isShadowEnabledQualityFollowing) {
+      this.applyShadowEnabled(qualitySettings.getValue(QualityItem.shadowEnabled) === true);
+    }
+    if (this.#isShadowFilterQualityFollowing) {
+      this.applyShadowFilter(qualitySettings.getValue(QualityItem.shadowFilter));
+    }
+    if (this.#isLocalShadowEnabledQualityFollowing) {
+      this.applyLocalShadowEnabled(qualitySettings.getValue(QualityItem.localShadowEnabled) === true);
+    }
+  }
+  refreshShadowInputs() {
+    const shadowInput = this.#shadowInput;
+    if (shadowInput !== null && shadowInput.depthTexture !== shadowInput.shadowMap.getDepthTexture()) {
+      this.setShadow(shadowInput.shadowMap, shadowInput.strength);
+    }
+    const localShadowInput = this.#localShadowInput;
+    if (localShadowInput !== null && (localShadowInput.depthTexture !== localShadowInput.shadowAtlas.getDepthTexture() || localShadowInput.gridSize !== localShadowInput.shadowAtlas.getGridSize() || localShadowInput.tileSize !== localShadowInput.shadowAtlas.getTileSize() / localShadowInput.shadowAtlas.getResolution())) {
+      this.setLocalShadows(localShadowInput.shadowAtlas, localShadowInput.strength);
+    }
+  }
+  readActiveShadowInput() {
+    return this.#isShadowEnabled ? this.#shadowInput : null;
+  }
+  readActiveLocalShadowInput() {
+    return this.#isLocalShadowEnabled ? this.#localShadowInput : null;
+  }
+  readShadowFeatureMask(featureMask, lightFeatureMask, isShadowReceived = this.readActiveShadowInput() !== null) {
+    if (featureMask < 0 || (featureMask & TOON_DRAW_FEATURE_SHADOW) === 0 || !isShadowReceived) {
+      return lightFeatureMask | TOON_LIGHT_FEATURE_SHADOW_BITS;
+    }
+    return applyShadowFilterFeatureBits(lightFeatureMask, this.#shadowFilter);
+  }
+  bindShadowDepthSampler(isShadowDepthRead) {
+    const webGL2RenderingContext = this.getWebGL2RenderingContext();
+    if (!isShadowDepthRead) {
+      webGL2RenderingContext.bindSampler(SHADOW_TEXTURE_UNIT, null);
+      return;
+    }
+    if (this.#shadowDepthSampler === null) {
+      this.#shadowDepthSampler = createShadowDepthSampler(webGL2RenderingContext);
+    }
+    webGL2RenderingContext.bindSampler(SHADOW_TEXTURE_UNIT, this.#shadowDepthSampler);
   }
   setAmbientOcclusionTexture(texture, directLightingStrength = 0) {
     this.#frameSerial += 1;
@@ -49840,7 +50380,12 @@ uniform float roughnessFactor;
 uniform vec3 emissiveFactor;
 uniform int useGlossiness;
 uniform int useAlphaCutout;
+#ifdef SHADOW_FILTER_PCSS
+uniform highp sampler2D shadowMapTexture;
+uniform vec4 shadowFilterSettings;
+#else
 uniform highp sampler2DShadow shadowMapTexture;
+#endif
 uniform float shadowStrength;
 uniform float shadowTexelSize;
 uniform vec3 sunDirection;
@@ -49848,13 +50393,22 @@ uniform vec3 cameraPosition;
 uniform vec3 fogColor;
 uniform vec2 fogRange;
 out vec4 outputColor;
+#ifdef SHADOW_FILTER_PCSS
+${SHADOW_PCSS_GLSL}#endif
 
+// \uC100\uB3C4\uC6B0. (\uD488\uC9C8 \uD56D\uBAA9 shadowFilter \uB97C \uB530\uB978\uB2E4, \uAE30\uBCF8 3x3 PCF, SHADOW_FILTER_HARD \uB294 \uBE44\uAD50 \uD55C \uBC88, SHADOW_FILTER_PCSS \uB294 PCSS)
+// - \uAE4A\uC774 \uCE58\uC6B0\uCE68 0.0018 \uC740 3x3 PCF \uC758 \uAC83\uC774\uACE0, hard \uB294 \uAC70\uB974\uAE30 \uBC18\uC9C0\uB984\uC758 \uBE44(1 / 1.5)\uB97C \uACF1\uD55C 0.0012 \uB2E4. (readShadowFilterRadius, \uD230 \uB80C\uB354\uB7EC\uC640 \uAC19\uC740 \uC148)
 float sampleShadowFactor() {
 	vec3 projected = lightSpacePosition.xyz / lightSpacePosition.w;
 	projected = projected * 0.5 + 0.5;
 	if (projected.x < 0.0 || projected.x > 1.0 || projected.y < 0.0 || projected.y > 1.0 || projected.z > 1.0) {
 		return 1.0;
 	}
+#if defined(SHADOW_FILTER_PCSS)
+	return readPercentageCloserSoftShadow(shadowMapTexture, vec3(projected.xy, projected.z - 0.0018), shadowTexelSize, shadowFilterSettings, gl_FragCoord.xy);
+#elif defined(SHADOW_FILTER_HARD)
+	return texture(shadowMapTexture, vec3(projected.xy, projected.z - 0.0012));
+#else
 	float shadowSum = 0.0;
 	for (int offsetY = -1; offsetY <= 1; ++offsetY) {
 		for (int offsetX = -1; offsetX <= 1; ++offsetX) {
@@ -49863,6 +50417,7 @@ float sampleShadowFactor() {
 		}
 	}
 	return shadowSum / 9.0;
+#endif
 }
 
 vec3 applyNormalMap(vec3 geometryNormal) {
@@ -50023,12 +50578,24 @@ var SkinnedModelRenderer = class extends Object2 {
   #renderOrigin = ZERO_RENDER_ORIGIN;
   #isRelativePass = false;
   #shiftedModelElements = new System120.Float32Array(16);
+  #fragmentShaderSource;
+  #vertexShaderSource;
+  #filterShaderPrograms = new System120.Map();
+  #shadowFilter = ShadowFilter.pcf3x3;
+  #isShadowFilterQualityFollowing = true;
+  #isShadowEnabled = true;
+  #isShadowEnabledQualityFollowing = true;
+  #appliedQualityChangeSerial = -1;
+  #lightAngularRadius = DEFAULT_SHADOW_LIGHT_ANGULAR_RADIUS;
+  #shadowDepthSampler = null;
   constructor(webGL2RenderingContext, fragmentShaderSource = null, vertexShaderSource = null) {
     super();
     const resolvedFragmentShaderSource = fragmentShaderSource ? fragmentShaderSource : SKINNED_FRAGMENTSHADER_SOURCE;
     const resolvedVertexShaderSource = vertexShaderSource ? vertexShaderSource : SKINNED_VERTEXSHADER_SOURCE;
     this.#webGL2RenderingContext = webGL2RenderingContext;
-    this.#shaderProgram = new ShaderProgram(webGL2RenderingContext, resolvedVertexShaderSource.trim(), resolvedFragmentShaderSource.trim());
+    this.#fragmentShaderSource = resolvedFragmentShaderSource.trim();
+    this.#vertexShaderSource = resolvedVertexShaderSource.trim();
+    this.#shaderProgram = new ShaderProgram(webGL2RenderingContext, this.#vertexShaderSource, this.#fragmentShaderSource);
     this.#depthShaderProgram = new ShaderProgram(webGL2RenderingContext, SKINNED_DEPTH_VERTEXSHADER_SOURCE.trim(), SKINNED_DEPTH_FRAGMENTSHADER_SOURCE.trim());
     this.#wireframeShaderProgram = new ShaderProgram(webGL2RenderingContext, SKINNED_WIREFRAME_VERTEXSHADER_SOURCE.trim(), SKINNED_WIREFRAME_FRAGMENTSHADER_SOURCE.trim());
     this.#shadowMapTexture = null;
@@ -50062,8 +50629,9 @@ var SkinnedModelRenderer = class extends Object2 {
     return texture;
   }
   draw(skinnedModel, viewProjectionElements, modelMatrixElements, cameraX, cameraY, cameraZ, worldOffset = null) {
+    this.followQualitySettings();
     const webGL2RenderingContext = this.getWebGL2RenderingContext();
-    const shaderProgram = this.getShaderProgram();
+    const shaderProgram = this.getActiveShaderProgram();
     shaderProgram.useProgram();
     const viewProjectionLocation = shaderProgram.getUniformLocation("viewProjectionMatrix");
     webGL2RenderingContext.uniformMatrix4fv(viewProjectionLocation, false, viewProjectionElements);
@@ -50080,7 +50648,7 @@ var SkinnedModelRenderer = class extends Object2 {
     const fogRangeLocation = shaderProgram.getUniformLocation("fogRange");
     webGL2RenderingContext.uniform2f(fogRangeLocation, this.#fogRange[0], this.#fogRange[1]);
     const shadowStrengthLocation = shaderProgram.getUniformLocation("shadowStrength");
-    if (this.#shadowMapTexture && this.#lightViewProjectionElements) {
+    if (this.#isShadowEnabled && this.#shadowMapTexture && this.#lightViewProjectionElements) {
       const lightViewProjectionLocation = shaderProgram.getUniformLocation("lightViewProjectionMatrix");
       webGL2RenderingContext.uniformMatrix4fv(lightViewProjectionLocation, false, this.#lightViewProjectionElements);
       const shadowMapTextureLocation = shaderProgram.getUniformLocation("shadowMapTexture");
@@ -50099,13 +50667,14 @@ var SkinnedModelRenderer = class extends Object2 {
       webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, this.#emptyShadowTexture);
       webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
     }
+    const isShadowDepthRead = this.applyShadowFilterUniforms(shaderProgram);
     const skinList = skinnedModel.getSkinList();
     const drawableList = skinnedModel.getDrawableList();
     for (const drawable of drawableList) {
       const skin = skinList[drawable.skinIndex];
       this.uploadJointMatrices(skin.jointMatrixArray);
       this.applyMorphUniforms(shaderProgram, drawable);
-      drawable.material.apply();
+      drawable.material.apply(shaderProgram);
       webGL2RenderingContext.bindVertexArray(drawable.vertexArray);
       if (drawable.isIndexed) {
         webGL2RenderingContext.drawElements(webGL2RenderingContext.TRIANGLES, drawable.indexCount, drawable.indexComponentType, drawable.indexByteOffset);
@@ -50114,6 +50683,32 @@ var SkinnedModelRenderer = class extends Object2 {
       }
     }
     webGL2RenderingContext.bindVertexArray(null);
+    if (isShadowDepthRead) {
+      this.bindShadowDepthSampler(false);
+    }
+  }
+  applyShadowFilterUniforms(shaderProgram) {
+    if (shaderProgram !== this.#filterShaderPrograms.get("SHADOW_FILTER_PCSS")) {
+      return false;
+    }
+    const webGL2RenderingContext = this.#webGL2RenderingContext;
+    const lightViewProjectionElements = this.#lightViewProjectionElements;
+    const resolution = 1 / System120.Math.max(1e-6, this.#shadowTexelSize);
+    const settings = lightViewProjectionElements !== null ? readShadowFilterSettings(lightViewProjectionElements, resolution, this.#shadowFilter, this.#lightAngularRadius) : readShadowFilterSettings(null, 1, ShadowFilter.pcf3x3);
+    webGL2RenderingContext.uniform4f(shaderProgram.getUniformLocation("shadowFilterSettings"), settings[0], settings[1], settings[2], settings[3]);
+    this.bindShadowDepthSampler(true);
+    return true;
+  }
+  bindShadowDepthSampler(isShadowDepthRead) {
+    const webGL2RenderingContext = this.#webGL2RenderingContext;
+    if (!isShadowDepthRead) {
+      webGL2RenderingContext.bindSampler(1, null);
+      return;
+    }
+    if (this.#shadowDepthSampler === null) {
+      this.#shadowDepthSampler = createShadowDepthSampler(webGL2RenderingContext);
+    }
+    webGL2RenderingContext.bindSampler(1, this.#shadowDepthSampler);
   }
   drawDepth(skinnedModel, lightViewProjectionElements, modelMatrixElements, worldOffset = null) {
     const webGL2RenderingContext = this.getWebGL2RenderingContext();
@@ -50212,10 +50807,99 @@ var SkinnedModelRenderer = class extends Object2 {
     const shiftZ = (hasWorldOffset ? worldOffset[2] : 0) - renderOrigin[2];
     return writeShiftedModelElements(this.#shiftedModelElements, modelMatrixElements, shiftX, shiftY, shiftZ);
   }
-  setShadowMap(shadowMapTexture, lightViewProjectionElements, texelSize) {
+  setShadowMap(shadowMapTexture, lightViewProjectionElements, texelSize, lightAngularRadius = DEFAULT_SHADOW_LIGHT_ANGULAR_RADIUS) {
     this.#shadowMapTexture = shadowMapTexture;
     this.#lightViewProjectionElements = lightViewProjectionElements;
     this.#shadowTexelSize = texelSize;
+    this.#lightAngularRadius = lightAngularRadius;
+  }
+  setShadowFilter(shadowFilter) {
+    this.#isShadowFilterQualityFollowing = false;
+    this.applyShadowFilter(shadowFilter);
+  }
+  applyShadowFilter(shadowFilter) {
+    this.#shadowFilter = System120.Object.values(ShadowFilter).includes(shadowFilter) ? shadowFilter : ShadowFilter.pcf3x3;
+  }
+  getShadowFilter() {
+    return this.#shadowFilter;
+  }
+  setShadowEnabled(isEnabled) {
+    this.#isShadowEnabledQualityFollowing = false;
+    this.#isShadowEnabled = isEnabled === true;
+  }
+  isShadowEnabled() {
+    this.followQualitySettings();
+    return this.#isShadowEnabled;
+  }
+  getActiveShaderProgram() {
+    const defineName = this.readShadowFilterDefineName();
+    if (defineName === null) {
+      return this.#shaderProgram;
+    }
+    let shaderProgram = this.#filterShaderPrograms.get(defineName);
+    if (shaderProgram === void 0) {
+      const fragmentShaderSource = this.#fragmentShaderSource.replace(/^(#version[^\n]*\n)/, `$1#define ${defineName}
+`);
+      shaderProgram = new ShaderProgram(this.#webGL2RenderingContext, this.#vertexShaderSource, fragmentShaderSource);
+      this.#filterShaderPrograms.set(defineName, shaderProgram);
+    }
+    return shaderProgram;
+  }
+  readShadowFilterDefineName() {
+    let defineName = null;
+    if (this.#shadowFilter === ShadowFilter.hard) {
+      defineName = "SHADOW_FILTER_HARD";
+    } else if (this.#shadowFilter === ShadowFilter.pcss16 || this.#shadowFilter === ShadowFilter.pcss32) {
+      defineName = "SHADOW_FILTER_PCSS";
+    }
+    if (defineName === null || !this.#fragmentShaderSource.includes(defineName)) {
+      return null;
+    }
+    return defineName;
+  }
+  getShadowFilterRadius() {
+    return readShadowFilterRadius(this.#shadowFilter);
+  }
+  setQualityFollowing(item, isFollowing) {
+    if (item === QualityItem.shadowFilter) {
+      this.#isShadowFilterQualityFollowing = isFollowing === true;
+    } else if (item === QualityItem.shadowEnabled) {
+      this.#isShadowEnabledQualityFollowing = isFollowing === true;
+    } else {
+      return;
+    }
+    if (isFollowing === true) {
+      this.#appliedQualityChangeSerial = -1;
+    }
+  }
+  isQualityFollowing(item) {
+    if (item === QualityItem.shadowFilter) {
+      return this.#isShadowFilterQualityFollowing;
+    }
+    if (item === QualityItem.shadowEnabled) {
+      return this.#isShadowEnabledQualityFollowing;
+    }
+    return false;
+  }
+  followQualitySettings() {
+    if (!this.#isShadowFilterQualityFollowing && !this.#isShadowEnabledQualityFollowing) {
+      return;
+    }
+    const qualitySettings = readEngineQualitySettings();
+    if (qualitySettings === null) {
+      return;
+    }
+    const changeSerial = qualitySettings.getChangeSerial();
+    if (changeSerial === this.#appliedQualityChangeSerial) {
+      return;
+    }
+    this.#appliedQualityChangeSerial = changeSerial;
+    if (this.#isShadowFilterQualityFollowing) {
+      this.applyShadowFilter(qualitySettings.getValue(QualityItem.shadowFilter));
+    }
+    if (this.#isShadowEnabledQualityFollowing) {
+      this.#isShadowEnabled = qualitySettings.getValue(QualityItem.shadowEnabled) === true;
+    }
   }
   setShadowStrength(shadowStrength) {
     this.#shadowStrength = shadowStrength;
@@ -54997,7 +55681,12 @@ uniform int useAlphaCutout;
 uniform float subsurfaceFactor;
 uniform int shadingMode;
 uniform int passMode;
+#ifdef SHADOW_FILTER_PCSS
+uniform highp sampler2D shadowMapTexture;
+uniform vec4 shadowFilterSettings;
+#else
 uniform highp sampler2DShadow shadowMapTexture;
+#endif
 uniform float shadowStrength;
 uniform float shadowTexelSize;
 uniform float shadowSoftness;
@@ -55051,8 +55740,11 @@ const vec2 POISSON_DISK[${SHADOW_SAMPLE_COUNT}] = vec2[](
 float interleavedGradientNoise(vec2 screenPosition) {
 	return fract(52.9829189 * fract(dot(screenPosition, vec2(0.06711056, 0.00583715))));
 }
+#ifdef SHADOW_FILTER_PCSS
+${SHADOW_PCSS_GLSL}#endif
 
 // \uC100\uB3C4\uC6B0. (\uD68C\uC804 \uD3EC\uC544\uC1A1 PCF \u2014 \uBE44\uAD50 \uC0D8\uD50C\uB7EC, \uACBD\uC0AC \uBE44\uB840 \uBC14\uC774\uC5B4\uC2A4)
+// - \uD488\uC9C8 \uD56D\uBAA9 shadowFilter \uB97C \uB530\uB978\uB2E4. (SkinnedModelRenderer.setShadowFilter) pcf3x3 \uC740 \uC774 \uD68C\uC804 \uD3EC\uC544\uC1A1 PCF, SHADOW_FILTER_HARD \uB294 \uBE44\uAD50 \uD55C \uBC88(\uCE58\uC6B0\uCE68\uC5D0 \uAC70\uB974\uAE30 \uBC18\uC9C0\uB984\uC758 \uBE44 1 / 1.5), SHADOW_FILTER_PCSS \uB294 PCSS \uB2E4.
 float sampleShadowFactor(float normalDotLight) {
 	vec3 projected = lightSpacePosition.xyz / lightSpacePosition.w;
 	projected = projected * 0.5 + 0.5;
@@ -55060,6 +55752,11 @@ float sampleShadowFactor(float normalDotLight) {
 		return 1.0;
 	}
 	float bias = 0.0012 + 0.0035 * (1.0 - normalDotLight);
+#if defined(SHADOW_FILTER_PCSS)
+	return readPercentageCloserSoftShadow(shadowMapTexture, vec3(projected.xy, projected.z - bias), shadowTexelSize, shadowFilterSettings, gl_FragCoord.xy);
+#elif defined(SHADOW_FILTER_HARD)
+	return texture(shadowMapTexture, vec3(projected.xy, projected.z - bias * (1.0 / 1.5)));
+#else
 	float angle = interleavedGradientNoise(gl_FragCoord.xy) * 2.0 * PI;
 	float cosine = cos(angle);
 	float sine = sin(angle);
@@ -55074,6 +55771,7 @@ float sampleShadowFactor(float normalDotLight) {
 		shadowSum += texture(shadowMapTexture, vec3(projected.xy + tapOffset, projected.z - bias));
 	}
 	return shadowSum / float(max(shadowSampleCount, 1));
+#endif
 }
 
 // \uD654\uBA74 \uACF5\uAC04 \uBBF8\uBD84 \uCF54\uD0C4\uC820\uD2B8 \uD504\uB808\uC784. (\uD0C4\uC820\uD2B8 \uC5B4\uD2B8\uB9AC\uBDF0\uD2B8 \uBD88\uD544\uC694)
@@ -55697,7 +56395,7 @@ var HumanSkinRenderer = class extends SkinnedModelRenderer {
   drawPass(skinnedModel, viewProjectionElements, modelMatrixElements, cameraX, cameraY, cameraZ, passMode, worldOffset = null) {
     this.followQualitySettings();
     const webGL2RenderingContext = this.getWebGL2RenderingContext();
-    const shaderProgram = this.getShaderProgram();
+    const shaderProgram = this.getActiveShaderProgram();
     shaderProgram.useProgram();
     const viewProjectionLocation = shaderProgram.getUniformLocation("viewProjectionMatrix");
     webGL2RenderingContext.uniformMatrix4fv(viewProjectionLocation, false, viewProjectionElements);
@@ -55709,6 +56407,7 @@ var HumanSkinRenderer = class extends SkinnedModelRenderer {
     webGL2RenderingContext.uniform3f(cameraPositionLocation, cameraX - renderOrigin[0], cameraY - renderOrigin[1], cameraZ - renderOrigin[2]);
     this.applyEnvironmentUniforms(shaderProgram);
     this.applyShadowUniforms(shaderProgram);
+    const isShadowDepthRead = this.applyShadowFilterUniforms(shaderProgram);
     const passModeLocation = shaderProgram.getUniformLocation("passMode");
     webGL2RenderingContext.uniform1i(passModeLocation, passMode);
     const hairSwayLocation = shaderProgram.getUniformLocation("hairSway");
@@ -55733,7 +56432,7 @@ var HumanSkinRenderer = class extends SkinnedModelRenderer {
       this.uploadJointMatrices(skin.jointMatrixArray);
       this.applyMorphUniforms(shaderProgram, drawable);
       webGL2RenderingContext.uniform1i(shadingModeLocation, shadingMode);
-      drawable.material.apply();
+      drawable.material.apply(shaderProgram);
       webGL2RenderingContext.bindVertexArray(drawable.vertexArray);
       if (drawable.isIndexed) {
         webGL2RenderingContext.drawElements(webGL2RenderingContext.TRIANGLES, drawable.indexCount, drawable.indexComponentType, drawable.indexByteOffset);
@@ -55742,6 +56441,9 @@ var HumanSkinRenderer = class extends SkinnedModelRenderer {
       }
     }
     webGL2RenderingContext.bindVertexArray(null);
+    if (isShadowDepthRead) {
+      this.bindShadowDepthSampler(false);
+    }
   }
   drawDepth(skinnedModel, lightViewProjectionElements, modelMatrixElements, worldOffset = null) {
     const webGL2RenderingContext = this.getWebGL2RenderingContext();
@@ -55862,7 +56564,7 @@ var HumanSkinRenderer = class extends SkinnedModelRenderer {
     webGL2RenderingContext.uniform1f(shadowSoftnessLocation, this.#shadowSoftness);
     const shadowSampleCountLocation = shaderProgram.getUniformLocation("shadowSampleCount");
     webGL2RenderingContext.uniform1i(shadowSampleCountLocation, this.#shadowSampleCount);
-    if (this.#shadowMapTexture && this.#lightViewProjectionElements) {
+    if (this.isShadowEnabled() && this.#shadowMapTexture && this.#lightViewProjectionElements) {
       const lightViewProjectionLocation = shaderProgram.getUniformLocation("lightViewProjectionMatrix");
       webGL2RenderingContext.uniformMatrix4fv(lightViewProjectionLocation, false, this.#lightViewProjectionElements);
       const shadowTexelSizeLocation = shaderProgram.getUniformLocation("shadowTexelSize");
@@ -55878,8 +56580,8 @@ var HumanSkinRenderer = class extends SkinnedModelRenderer {
       webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
     }
   }
-  setShadowMap(shadowMapTexture, lightViewProjectionElements, texelSize) {
-    super.setShadowMap(shadowMapTexture, lightViewProjectionElements, texelSize);
+  setShadowMap(shadowMapTexture, lightViewProjectionElements, texelSize, lightAngularRadius = void 0) {
+    super.setShadowMap(shadowMapTexture, lightViewProjectionElements, texelSize, lightAngularRadius);
     this.#shadowMapTexture = shadowMapTexture;
     this.#lightViewProjectionElements = lightViewProjectionElements;
     this.#shadowTexelSize = texelSize;
@@ -55903,6 +56605,7 @@ var HumanSkinRenderer = class extends SkinnedModelRenderer {
   }
   setQualityFollowing(item, isFollowing) {
     if (item !== QualityItem.skinShadowSampleCount) {
+      super.setQualityFollowing(item, isFollowing);
       return;
     }
     this.#isShadowSampleCountQualityFollowing = isFollowing === true;
@@ -55912,11 +56615,12 @@ var HumanSkinRenderer = class extends SkinnedModelRenderer {
   }
   isQualityFollowing(item) {
     if (item !== QualityItem.skinShadowSampleCount) {
-      return false;
+      return super.isQualityFollowing(item);
     }
     return this.#isShadowSampleCountQualityFollowing;
   }
   followQualitySettings() {
+    super.followQualitySettings();
     if (!this.#isShadowSampleCountQualityFollowing) {
       return;
     }
@@ -62749,7 +63453,7 @@ var ToonDrawQueue = class {
             continue;
           }
           const featureMask = isBodyDrawn ? renderer.readFeatureMask(state, isMorphed) : -1;
-          const lightFeatureMask = isBodyDrawn ? renderer.readLightFeatureMask(lightSet) : 0;
+          const lightFeatureMask = isBodyDrawn ? renderer.readShadowFeatureMask(featureMask, renderer.readLightFeatureMask(lightSet), renderer.isShadowEnabled()) : 0;
           const key = `${material !== null ? material.getId() : 0}/${instanceLayout !== null ? instanceLayout.getId() : 0}/${featureMask}/${lightFeatureMask}/${isMorphed ? 1 : 0}/${isShadowAlphaTested ? 1 : 0}`;
           if (keySet.has(key)) {
             continue;
@@ -62907,6 +63611,11 @@ var ToonDrawQueue = class {
     return alpha < 1 || tintAlpha < 1 || blendMode !== ToonBlendMode.alpha;
   }
   drawShadows(renderer, shadowMap) {
+    renderer.followQualitySettings();
+    if (!renderer.isShadowEnabled()) {
+      return;
+    }
+    shadowMap.followQualitySettings();
     const webGL2RenderingContext = renderer.getWebGL2RenderingContext();
     FrameProfiler.beginGpuScopeOn(webGL2RenderingContext, "shadowMap");
     const lightKey = this.#lightKey;
@@ -62924,6 +63633,11 @@ var ToonDrawQueue = class {
     }
   }
   drawLocalShadows(renderer, shadowAtlas) {
+    renderer.followQualitySettings();
+    if (!renderer.isLocalShadowEnabled()) {
+      return;
+    }
+    shadowAtlas.followQualitySettings();
     const tileCount = shadowAtlas.getTileCount();
     if (this.#localLightKey.length !== 2 + tileCount * 25) {
       this.#localLightKey = new System156.Float32Array(2 + tileCount * 25);
@@ -67040,6 +67754,7 @@ export {
   Component,
   ComponentNode,
   Cooldown,
+  DEFAULT_SHADOW_LIGHT_ANGULAR_RADIUS,
   DevTools,
   DialogueRunner,
   DialogueScriptParser,
@@ -67153,6 +67868,7 @@ export {
   RichText,
   SCREEN_EFFECT_PARAMETER_NAMES,
   SHADOW_ATLAS_MAXIMUM_LIGHTS,
+  SHADOW_PCSS_GLSL,
   SKIN_FLOAT_COUNT,
   SKIN_SHADING_EYE,
   SKIN_SHADING_FACIALHAIR,
@@ -67338,6 +68054,7 @@ export {
   createPartMatrix,
   createReflectionMatrix,
   createRoundedBoxGeometry,
+  createShadowDepthSampler,
   createSphereGeometry,
   createTorusGeometry,
   decodeGlbImage,
@@ -67361,6 +68078,8 @@ export {
   readJumpFloodSteps,
   readMatrixDeterminant,
   readOutlineVertexData,
+  readShadowFilterRadius,
+  readShadowFilterSettings,
   readSoundSystem,
   readStripColorLookup,
   readToastSeconds,

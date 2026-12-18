@@ -4,6 +4,8 @@
 
 ## 새 기능과 바뀐 것
 
+- 그림자 품질 항목을 렌더러가 따른다: 해 그림자 판 해상도(ShadowMap), 점광 그림자 아틀라스 해상도(ShadowAtlas), 그림자 받기 켬과 끔(shadowEnabled, localShadowEnabled, 끄면 드리우개 패스를 건너뜀), 점광 한도(pointLightLimit), 해 그림자 거르기(shadowFilter). 실행 중 바꾸면 다음 프레임에 걸리고, 설정 함수를 직접 부른 항목은 그 값을 지킨다.
+- 해 그림자 거르기에 hard(비교 한 번, 유니티 URP 부드러운 그림자 끔과 같음)와 PCSS 16, 32 탭(가린 것 찾기, 빛 크기에 따른 반그림자)을 더했다. 툰, 스킨 PBR, 사람 피부 렌더러가 같은 그림자 셰이더 조각과 같은 치우침 셈을 쓴다. 빛 크기는 setLightAngularRadius, 미리 짓기에 shadowFilterList 옵션. 툰 셰이더 기능 변형 비트 softShadow 1024, shadowCompare 2048. 점광 아틀라스는 3x3 PCF 그대로다.
 - ImageAsset 이 그림을 다 풀었는지 묻고 기다리는 isImageReady(), waitForImageReady()(HTMLImageElement 로 풀리는 Promise), addImageReadyHandler(handler)(풀리면 그림, 실패하면 null 로 한 번 부름)를 더했다. 이미 끝났으면 바로 끝나고, 읽기 실패, unload, 다시 읽기, 요청 전 기다리기는 실패로 끝난다. AssetLoader.addImage 로 넣은 그림은 넣는 순간부터 기다릴 수 있다.
 - Paint 선형 그러데이션: LinearGradient(CSS linear-gradient 와 같은 각도, 처음 180 위에서 아래로, 색 멈춤 둘 이상)와 Paint.setLinearGradient, getLinearGradient. 둥근 크기를 그대로 지키고 멈춤 사이는 Canvas2D 처럼 알파를 곱하지 않고 곧게 섞는다. 정점 색으로 그려 단색 Paint 와 같은 묶음에 쌓인다. 그림이 없는 Sprite 도 같다. Graphic.drawRoundRectWithLinearGradient 를 더했고, UIDocument 는 linearGradient 칸으로 적고 읽는다.
 - BoxShadow 컴포넌트: 노드 내용 크기의 둥근 네모가 드리우는 바깥 그림자(색, 밀기, 흐림 반경, 번짐, 모서리 반지름, CSS box-shadow 와 같은 뜻). 판을 칠하는 Paint 앞에 붙인다. 상자 밑은 잘라 내지 않는다. UIDocument 기본 표와 에디터 표에 들었다.
