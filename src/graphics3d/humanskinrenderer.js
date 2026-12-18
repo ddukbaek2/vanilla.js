@@ -838,9 +838,10 @@ export class HumanSkinRenderer extends SkinnedModelRenderer {
 	 * @param { number } cameraX 카메라 월드 X.
 	 * @param { number } cameraY 카메라 월드 Y.
 	 * @param { number } cameraZ 카메라 월드 Z.
+	 * @param { Array<number> | null } [worldOffset] 모델 행렬 앞에 거는 64 비트 월드 옮김. ([x, y, z], 기본 null 이면 없음, SkinnedModelRenderer 머리말의 카메라 상대 렌더링)
 	 */
-	draw(skinnedModel, viewProjectionElements, modelMatrixElements, cameraX, cameraY, cameraZ) {
-		this.drawPass(skinnedModel, viewProjectionElements, modelMatrixElements, cameraX, cameraY, cameraZ, 0);
+	draw(skinnedModel, viewProjectionElements, modelMatrixElements, cameraX, cameraY, cameraZ, worldOffset = null) {
+		this.drawPass(skinnedModel, viewProjectionElements, modelMatrixElements, cameraX, cameraY, cameraZ, 0, worldOffset);
 	}
 
 	//==============================================================================
@@ -853,9 +854,10 @@ export class HumanSkinRenderer extends SkinnedModelRenderer {
 	 * @param { number } cameraX 카메라 월드 X.
 	 * @param { number } cameraY 카메라 월드 Y.
 	 * @param { number } cameraZ 카메라 월드 Z.
+	 * @param { Array<number> | null } [worldOffset] 모델 행렬 앞에 거는 64 비트 월드 옮김. ([x, y, z], 기본 null 이면 없음, SkinnedModelRenderer 머리말의 카메라 상대 렌더링)
 	 */
-	drawBlended(skinnedModel, viewProjectionElements, modelMatrixElements, cameraX, cameraY, cameraZ) {
-		this.drawPass(skinnedModel, viewProjectionElements, modelMatrixElements, cameraX, cameraY, cameraZ, 1);
+	drawBlended(skinnedModel, viewProjectionElements, modelMatrixElements, cameraX, cameraY, cameraZ, worldOffset = null) {
+		this.drawPass(skinnedModel, viewProjectionElements, modelMatrixElements, cameraX, cameraY, cameraZ, 1, worldOffset);
 	}
 
 	//==============================================================================
@@ -869,8 +871,9 @@ export class HumanSkinRenderer extends SkinnedModelRenderer {
 	 * @param { number } cameraY 카메라 월드 Y.
 	 * @param { number } cameraZ 카메라 월드 Z.
 	 * @param { number } passMode 0 = 불투명, 1 = 블렌드.
+	 * @param { Array<number> | null } [worldOffset] 모델 행렬 앞에 거는 64 비트 월드 옮김. ([x, y, z], 기본 null 이면 없음, SkinnedModelRenderer 머리말의 카메라 상대 렌더링)
 	 */
-	drawPass(skinnedModel, viewProjectionElements, modelMatrixElements, cameraX, cameraY, cameraZ, passMode) {
+	drawPass(skinnedModel, viewProjectionElements, modelMatrixElements, cameraX, cameraY, cameraZ, passMode, worldOffset = null) {
 		this.followQualitySettings();
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
 		const shaderProgram = this.getShaderProgram();
@@ -878,9 +881,11 @@ export class HumanSkinRenderer extends SkinnedModelRenderer {
 		const viewProjectionLocation = shaderProgram.getUniformLocation("viewProjectionMatrix");
 		webGL2RenderingContext.uniformMatrix4fv(viewProjectionLocation, false, viewProjectionElements);
 		const modelMatrixLocation = shaderProgram.getUniformLocation("modelMatrix");
-		webGL2RenderingContext.uniformMatrix4fv(modelMatrixLocation, false, modelMatrixElements);
+		const shiftedModelElements = this.readShiftedModelElements(modelMatrixElements, worldOffset);
+		webGL2RenderingContext.uniformMatrix4fv(modelMatrixLocation, false, shiftedModelElements);
 		const cameraPositionLocation = shaderProgram.getUniformLocation("cameraPosition");
-		webGL2RenderingContext.uniform3f(cameraPositionLocation, cameraX, cameraY, cameraZ);
+		const renderOrigin = this.getRenderOrigin();
+		webGL2RenderingContext.uniform3f(cameraPositionLocation, cameraX - renderOrigin[0], cameraY - renderOrigin[1], cameraZ - renderOrigin[2]);
 		this.applyEnvironmentUniforms(shaderProgram);
 		this.applyShadowUniforms(shaderProgram);
 		const passModeLocation = shaderProgram.getUniformLocation("passMode");
@@ -928,9 +933,11 @@ export class HumanSkinRenderer extends SkinnedModelRenderer {
 	 * @param { SkinnedModel } skinnedModel 그림자를 드리울 모델.
 	 * @param { Float32Array } lightViewProjectionElements 광원 뷰 투영 행렬 원소. (열 우선 4x4)
 	 * @param { Float32Array } modelMatrixElements 모델 월드 행렬 원소. (열 우선 4x4)
+	 * @param { Array<number> | null } [worldOffset] 모델 행렬 앞에 거는 64 비트 월드 옮김. ([x, y, z], 기본 null 이면 없음, SkinnedModelRenderer 머리말의 카메라 상대 렌더링)
 	 */
-	drawDepth(skinnedModel, lightViewProjectionElements, modelMatrixElements) {
+	drawDepth(skinnedModel, lightViewProjectionElements, modelMatrixElements, worldOffset = null) {
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		const shiftedModelElements = this.readShiftedModelElements(modelMatrixElements, worldOffset);
 		const skinList = skinnedModel.getSkinList();
 		const drawableList = skinnedModel.getDrawableList();
 		const depthShaderProgram = this.getDepthShaderProgram();
@@ -941,7 +948,7 @@ export class HumanSkinRenderer extends SkinnedModelRenderer {
 			const lightViewProjectionLocation = shaderProgram.getUniformLocation("lightViewProjectionMatrix");
 			webGL2RenderingContext.uniformMatrix4fv(lightViewProjectionLocation, false, lightViewProjectionElements);
 			const modelMatrixLocation = shaderProgram.getUniformLocation("modelMatrix");
-			webGL2RenderingContext.uniformMatrix4fv(modelMatrixLocation, false, modelMatrixElements);
+			webGL2RenderingContext.uniformMatrix4fv(modelMatrixLocation, false, shiftedModelElements);
 			const coverageTextureLocation = shaderProgram.getUniformLocation("coverageTexture");
 			for (const drawable of drawableList) {
 				const shadingMode = this.getMaterialShadingMode(drawable.material);

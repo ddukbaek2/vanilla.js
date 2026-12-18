@@ -6,6 +6,7 @@ import { Object } from "../base/object.js";
 import { ShaderProgram } from "../core/graphic/shaderprogram.js";
 import { MORPH_TARGET_MAXIMUM } from "./skinnedmodel.js";
 import { JOINT_BLOCK_GLSL, JointBlockBuffer, MORPH_WEIGHT_VECTOR_COUNT } from "./jointblock.js";
+import { writeShiftedModelElements, ZERO_RENDER_ORIGIN } from "./toon/toonrenderer.js";
 
 
 //==============================================================================
@@ -280,6 +281,10 @@ void main() {
 // - 환경 상태(섀도우 맵 / 태양 / 안개)는 모델이 아닌 렌더러에 설정한다. 섀도우 맵이 없으면 섀도우 유닛에 1x1 비교 깊이 텍스처를 묶는다.
 // - 프래그먼트 셰이더 소스를 주입하면 같은 스키닝/모프 버텍스 경로 위에 다른 셰이딩 템플릿을 세울 수 있다.
 //   (파생 렌더러는 use() 후 고유 유니폼을 설정하고 draw() 를 호출한다)
+// - 카메라 상대 렌더링: setRenderOrigin(렌더 원점) 뒤의 그리기는 모델 행렬과 카메라 자리에서 그 원점을 64 비트 수로 뺀 값을 올린다. (ToonRenderer.setCameraRelativeRendering 과 같은 꼴)
+//   보기와 투영은 그 원점을 뺀 점을 받는 것(Camera3D.getRelativeViewProjectionMatrix), 그림자 행렬도 같은 원점의 것(ShadowMap.getRelativeLightViewProjectionMatrix)을 준다.
+//   그리기의 worldOffset [x, y, z] 은 모델 행렬 앞에 거는 64 비트 월드 옮김이다. (큰 자리는 행렬 밖에 두어 32 비트 걸음으로 끊기지 않는다)
+//   원점을 주지 않고(null, 기본) worldOffset 도 없으면 예전과 같은 값을 올린다.
 //==============================================================================
 /**
  * @example <caption>GLB 모델 하나를 태양과 안개 아래 그리기</caption>
@@ -337,6 +342,9 @@ export class SkinnedModelRenderer extends Object {
 	/** @private @type { number[] } */ #sunDirection;
 	/** @private @type { number[] } */ #fogColor;
 	/** @private @type { number[] } */ #fogRange;
+	/** @private @type { Array<number> } */ #renderOrigin = ZERO_RENDER_ORIGIN; // 렌더 원점. ([x, y, z] 64 비트 수, setRenderOrigin, 카메라 상대가 아니면 [0, 0, 0])
+	/** @private @type { boolean } */ #isRelativePass = false; // 렌더 원점을 뺀 값으로 그리는지.
+	/** @private @type { Float32Array } */ #shiftedModelElements = new System.Float32Array(16); // 렌더 원점과 worldOffset 으로 옮긴 모델 행렬 칸. (다시 쓴다)
 
 	//==============================================================================
 	// 생성.
@@ -434,19 +442,22 @@ export class SkinnedModelRenderer extends Object {
 	 * @param { number } cameraX 카메라 월드 X.
 	 * @param { number } cameraY 카메라 월드 Y.
 	 * @param { number } cameraZ 카메라 월드 Z.
+	 * @param { Array<number> | null } [worldOffset] 모델 행렬 앞에 거는 64 비트 월드 옮김. ([x, y, z], 기본 null 이면 없음, 머리말의 카메라 상대 렌더링)
 	 */
-	draw(skinnedModel, viewProjectionElements, modelMatrixElements, cameraX, cameraY, cameraZ) {
+	draw(skinnedModel, viewProjectionElements, modelMatrixElements, cameraX, cameraY, cameraZ, worldOffset = null) {
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
 		const shaderProgram = this.getShaderProgram();
 		shaderProgram.useProgram();
 		const viewProjectionLocation = shaderProgram.getUniformLocation("viewProjectionMatrix");
 		webGL2RenderingContext.uniformMatrix4fv(viewProjectionLocation, false, viewProjectionElements);
 		const modelMatrixLocation = shaderProgram.getUniformLocation("modelMatrix");
-		webGL2RenderingContext.uniformMatrix4fv(modelMatrixLocation, false, modelMatrixElements);
+		const shiftedModelElements = this.readShiftedModelElements(modelMatrixElements, worldOffset);
+		webGL2RenderingContext.uniformMatrix4fv(modelMatrixLocation, false, shiftedModelElements);
 		const sunDirectionLocation = shaderProgram.getUniformLocation("sunDirection");
 		webGL2RenderingContext.uniform3f(sunDirectionLocation, this.#sunDirection[0], this.#sunDirection[1], this.#sunDirection[2]);
 		const cameraPositionLocation = shaderProgram.getUniformLocation("cameraPosition");
-		webGL2RenderingContext.uniform3f(cameraPositionLocation, cameraX, cameraY, cameraZ);
+		const renderOrigin = this.#renderOrigin;
+		webGL2RenderingContext.uniform3f(cameraPositionLocation, cameraX - renderOrigin[0], cameraY - renderOrigin[1], cameraZ - renderOrigin[2]);
 		const fogColorLocation = shaderProgram.getUniformLocation("fogColor");
 		webGL2RenderingContext.uniform3f(fogColorLocation, this.#fogColor[0], this.#fogColor[1], this.#fogColor[2]);
 		const fogRangeLocation = shaderProgram.getUniformLocation("fogRange");
@@ -498,17 +509,19 @@ export class SkinnedModelRenderer extends Object {
 	//==============================================================================
 	/**
 	 * @param { SkinnedModel } skinnedModel 그림자를 드리울 모델.
-	 * @param { Float32Array } lightViewProjectionElements 광원 뷰 투영 행렬 원소. (열 우선 4x4)
+	 * @param { Float32Array } lightViewProjectionElements 광원 뷰 투영 행렬 원소. (열 우선 4x4, 렌더 원점을 정했으면 그 원점을 뺀 점을 받는 것)
 	 * @param { Float32Array } modelMatrixElements 모델 월드 행렬 원소. (열 우선 4x4)
+	 * @param { Array<number> | null } [worldOffset] 모델 행렬 앞에 거는 64 비트 월드 옮김. ([x, y, z], 기본 null 이면 없음)
 	 */
-	drawDepth(skinnedModel, lightViewProjectionElements, modelMatrixElements) {
+	drawDepth(skinnedModel, lightViewProjectionElements, modelMatrixElements, worldOffset = null) {
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
 		const depthShaderProgram = this.getDepthShaderProgram();
 		depthShaderProgram.useProgram();
 		const lightViewProjectionLocation = depthShaderProgram.getUniformLocation("lightViewProjectionMatrix");
 		webGL2RenderingContext.uniformMatrix4fv(lightViewProjectionLocation, false, lightViewProjectionElements);
 		const modelMatrixLocation = depthShaderProgram.getUniformLocation("modelMatrix");
-		webGL2RenderingContext.uniformMatrix4fv(modelMatrixLocation, false, modelMatrixElements);
+		const shiftedModelElements = this.readShiftedModelElements(modelMatrixElements, worldOffset);
+		webGL2RenderingContext.uniformMatrix4fv(modelMatrixLocation, false, shiftedModelElements);
 		const skinList = skinnedModel.getSkinList();
 		const drawableList = skinnedModel.getDrawableList();
 		for (const drawable of drawableList) {
@@ -538,6 +551,7 @@ export class SkinnedModelRenderer extends Object {
 	 * @param { number } green 선 초록. (0 ~ 1)
 	 * @param { number } blue 선 파랑. (0 ~ 1)
 	 * @param { number } alpha 선 알파. (0 ~ 1, 섞기는 호출자가 켠다)
+	 * @param { Array<number> | null } [worldOffset] 모델 행렬 앞에 거는 64 비트 월드 옮김. ([x, y, z], 기본 null 이면 없음)
 	 * @example <caption>본 패스 위에 반투명 선 얹기</caption>
 	 * import { SkinnedModel, SkinnedModelRenderer, Camera3D, Matrix4, Vector3 } from "./build/vanilla.js";
 	 *
@@ -564,14 +578,15 @@ export class SkinnedModelRenderer extends Object {
 	 * webGL2RenderingContext.depthFunc(webGL2RenderingContext.LESS);
 	 * webGL2RenderingContext.disable(webGL2RenderingContext.BLEND);
 	 */
-	drawWireframe(skinnedModel, viewProjectionElements, modelMatrixElements, red, green, blue, alpha) {
+	drawWireframe(skinnedModel, viewProjectionElements, modelMatrixElements, red, green, blue, alpha, worldOffset = null) {
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
 		const wireframeShaderProgram = this.getWireframeShaderProgram();
 		wireframeShaderProgram.useProgram();
 		const viewProjectionLocation = wireframeShaderProgram.getUniformLocation("viewProjectionMatrix");
 		webGL2RenderingContext.uniformMatrix4fv(viewProjectionLocation, false, viewProjectionElements);
 		const modelMatrixLocation = wireframeShaderProgram.getUniformLocation("modelMatrix");
-		webGL2RenderingContext.uniformMatrix4fv(modelMatrixLocation, false, modelMatrixElements);
+		const shiftedModelElements = this.readShiftedModelElements(modelMatrixElements, worldOffset);
+		webGL2RenderingContext.uniformMatrix4fv(modelMatrixLocation, false, shiftedModelElements);
 		const wireframeColorLocation = wireframeShaderProgram.getUniformLocation("wireframeColor");
 		webGL2RenderingContext.uniform4f(wireframeColorLocation, red, green, blue, alpha);
 		const skinList = skinnedModel.getSkinList();
@@ -624,11 +639,76 @@ export class SkinnedModelRenderer extends Object {
 	}
 
 	//==============================================================================
+	// 렌더 원점 정하기. (다음 그리기부터 모델 행렬과 카메라 자리에서 이 원점을 뺀 값을 올린다, null 이면 카메라 상대가 아니다, 기본 null, 머리말)
+	// - 보기와 투영, 그림자 행렬은 같은 원점을 뺀 점을 받는 것을 준다. 원점은 본 패스는 카메라 눈(ToonRenderer.getRenderOrigin), 깊이 패스는 그림자 초점처럼 패스마다 바꿔도 된다.
+	//==============================================================================
+	/**
+	 * @param { Array<number> | null } renderOrigin 렌더 원점. ([x, y, z] 64 비트 수나 null)
+	 * @example <caption>원점에서 백만 떨어진 모델을 카메라 상대로 그리기</caption>
+	 * import { SkinnedModel, SkinnedModelRenderer, Camera3D, Matrix4, Vector3 } from "./build/vanilla.js";
+	 *
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const skinnedModelRenderer = new SkinnedModelRenderer(webGL2RenderingContext);
+	 * const skinnedModel = await SkinnedModel.loadFromUrl(webGL2RenderingContext, "examples/ancientmountain/assets/fox.glb", skinnedModelRenderer);
+	 * skinnedModel.update(0);
+	 * const camera = new Camera3D();
+	 * camera.setPerspective(Math.PI / 3, 1, 2000);
+	 * camera.lookAt(Vector3.create(1000000, 80, 1000220), Vector3.create(1000000, 45, 1000000));
+	 * const eyePosition = camera.getEyePosition();
+	 * skinnedModelRenderer.setRenderOrigin([eyePosition.x, eyePosition.y, eyePosition.z]);
+	 * const viewProjectionElements = camera.getRelativeViewProjectionMatrix().getElements();
+	 * const modelMatrixElements = Matrix4.createIdentity().getElements();
+	 * skinnedModelRenderer.draw(skinnedModel, viewProjectionElements, modelMatrixElements, eyePosition.x, eyePosition.y, eyePosition.z, [1000000, 0, 1000000]);
+	 * console.log(skinnedModelRenderer.getRenderOrigin());
+	 */
+	setRenderOrigin(renderOrigin) {
+		if (renderOrigin === null) {
+			this.#isRelativePass = false;
+			this.#renderOrigin = ZERO_RENDER_ORIGIN;
+			return;
+		}
+		this.#isRelativePass = true;
+		this.#renderOrigin = System.Object.freeze([renderOrigin[0], renderOrigin[1], renderOrigin[2]]);
+	}
+
+	//==============================================================================
+	// 렌더 원점 반환. (카메라 상대가 아니면 [0, 0, 0])
+	//==============================================================================
+	/**
+	 * @returns { Array<number> } [x, y, z] (64 비트 수, 담아 둔 배열, 고치지 않는다)
+	 */
+	getRenderOrigin() {
+		return this.#renderOrigin;
+	}
+
+	//==============================================================================
+	// 그리기의 모델 행렬 수 읽기. (렌더 원점을 정했으면 빼고, worldOffset 이 있으면 더한다, 64 비트 수로 셈해 32 비트 칸에 한 번만 줄인다)
+	// - 둘 다 없으면 받은 수를 그대로 돌려준다. (예전과 같은 길)
+	//==============================================================================
+	/**
+	 * @param { Float32Array } modelMatrixElements 모델 월드 행렬 원소. (열 우선 4x4)
+	 * @param { Array<number> | null | undefined } worldOffset 그리기의 월드 옮김. ([x, y, z] 나 없음)
+	 * @returns { Float32Array } 올릴 모델 행렬 원소. (modelMatrixElements 나 다시 쓰는 칸)
+	 * @private
+	 */
+	readShiftedModelElements(modelMatrixElements, worldOffset) {
+		const hasWorldOffset = worldOffset !== undefined && worldOffset !== null;
+		if (!this.#isRelativePass && !hasWorldOffset) {
+			return modelMatrixElements;
+		}
+		const renderOrigin = this.#renderOrigin;
+		const shiftX = (hasWorldOffset ? worldOffset[0] : 0) - renderOrigin[0];
+		const shiftY = (hasWorldOffset ? worldOffset[1] : 0) - renderOrigin[1];
+		const shiftZ = (hasWorldOffset ? worldOffset[2] : 0) - renderOrigin[2];
+		return writeShiftedModelElements(this.#shiftedModelElements, modelMatrixElements, shiftX, shiftY, shiftZ);
+	}
+
+	//==============================================================================
 	// 섀도우 맵 설정. (본 패스에서 그림자 수신)
 	//==============================================================================
 	/**
 	 * @param { WebGLTexture | null } shadowMapTexture 섀도우 맵 깊이 텍스처. (비교 샘플링, null 이면 그림자를 받지 않는다)
-	 * @param { Float32Array | null } lightViewProjectionElements 광원 뷰 투영 행렬 원소. (null 이면 그림자를 받지 않는다)
+	 * @param { Float32Array | null } lightViewProjectionElements 광원 뷰 투영 행렬 원소. (null 이면 그림자를 받지 않는다, 렌더 원점을 정했으면 그 원점을 뺀 점을 받는 것, ShadowMap.getRelativeLightViewProjectionMatrix)
 	 * @param { number } texelSize 섀도우 맵 한 텍셀의 텍스처 좌표 크기. (1 / 해상도, 표본 간격)
 	 */
 	setShadowMap(shadowMapTexture, lightViewProjectionElements, texelSize) {
