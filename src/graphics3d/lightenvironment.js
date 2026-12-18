@@ -61,7 +61,10 @@ function normalizeDirection(direction) {
 // - 점광 수의 한도: 품질 항목 pointLightLimit 을 따른다. (유니티 URP 의 Per Object Limit, setPointLightLimit 을 부르면 따르지 않는다)
 // - 색은 모두 선형 색이다. (HDR 이면 1 을 넘어도 된다)
 // - 고치면 판 번호(getVersion)가 오른다.
-// - 앞으로 간접광(SH 환경광, 라이트 프로브 무리, 라이트맵 목록), 반사(환경맵, 반사 프로브), 안개가 이 장면 빛에 붙는다. 그림자 판과 아틀라스는 지금 프레임마다 하나라 렌더러가 받는다. (ToonRenderer.setShadow, setLocalShadows)
+// - 받는 그림자: 해 그림자 판(ShadowMap)과 점광, 스포트라이트 그림자 아틀라스(ShadowAtlas)를 세기와 함께 쥔다. (setShadowMap, setShadowAtlas)
+//   판과 아틀라스는 쥐기만 한다. (짓고 그리고 지우는 것은 부르는 쪽) 바꾸면 빛 판 번호(getVersion)가 아니라 그림자 판 번호(getShadowVersion)가 오른다. (빛 값을 다시 올리지 않는다)
+//   렌더러는 기본 빛 묶음의 장면 빛에서 프레임마다 하나를 읽는다. (ToonRenderer.setShadow, setLocalShadows 는 이것을 고치는 겉, 그리기마다 준 빛 묶음의 받는 그림자는 읽지 않는다)
+// - 앞으로 간접광(SH 환경광, 라이트 프로브 무리, 라이트맵 목록), 반사(환경맵, 반사 프로브), 안개가 이 장면 빛에 붙는다.
 //==============================================================================
 /**
  * @example <caption>빛 묶음이 쥔 장면 빛 꺼내 보기</caption>
@@ -89,6 +92,11 @@ export class LightEnvironment {
 	/** @private @type { number } */ #pointLightLimit;
 	/** @private @type { boolean } */ #isPointLightLimitQualityFollowing; // 점광 수의 한도가 품질 항목 pointLightLimit 을 따르는지. (처음 따름, setPointLightLimit 을 부르면 끈다)
 	/** @private @type { number } */ #appliedQualityChangeSerial; // 마지막으로 건 품질 설정의 바뀜 차례 번호. (-1 이면 다음에 건다)
+	/** @private @type { object | null } */ #shadowMap; // 받을 해 그림자 판. (ShadowMap, 없으면 null)
+	/** @private @type { number } */ #shadowStrength; // 해 그림자 세기.
+	/** @private @type { object | null } */ #shadowAtlas; // 받을 점광과 스포트라이트 그림자 아틀라스. (ShadowAtlas, 없으면 null)
+	/** @private @type { number } */ #shadowAtlasStrength; // 아틀라스 그림자 세기.
+	/** @private @type { number } */ #shadowVersion; // 받는 그림자를 바꿀 때마다 오르는 번호.
 
 	//==============================================================================
 	// 생성. (기본은 비스듬히 내리쬐는 따뜻한 해, 서늘한 하늘과 어두운 땅의 반구 바탕빛)
@@ -107,6 +115,11 @@ export class LightEnvironment {
 		this.#pointLightLimit = LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS;
 		this.#isPointLightLimitQualityFollowing = true;
 		this.#appliedQualityChangeSerial = -1;
+		this.#shadowMap = null;
+		this.#shadowStrength = 0.6;
+		this.#shadowAtlas = null;
+		this.#shadowAtlasStrength = 1;
+		this.#shadowVersion = 0;
 	}
 
 	//==============================================================================
@@ -392,5 +405,130 @@ export class LightEnvironment {
 	 */
 	getPointLightCount() {
 		return System.Math.min(this.#pointLights.length, this.#pointLightLimit);
+	}
+
+	//==============================================================================
+	// 받을 해 그림자 판 설정. (ShadowMap 이나 null, 세기 0 ~ 1, 그림자 판 번호가 오른다)
+	//==============================================================================
+	/**
+	 * @param { object | null } shadowMap - 받을 ShadowMap. (null 이면 해 그림자를 받지 않는다)
+	 * @param { number } [strength] - 그림자 세기 0 ~ 1. (기본 0.6)
+	 * @example <caption>렌더러의 기본 장면 빛에 해 그림자 판 걸기</caption>
+	 * import { ToonRenderer, ShadowMap, Vector3 } from "./vanilla.js";
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const renderer = new ToonRenderer(webGL2RenderingContext);
+	 * const shadowMap = new ShadowMap(webGL2RenderingContext, 512);
+	 * shadowMap.updateLightMatrix(Vector3.create(0, 0, 0), Vector3.create(-0.3, -1, -0.2), 4, 0.5, 20);
+	 * const lightEnvironment = renderer.getLightSet().getLightEnvironment();
+	 * lightEnvironment.setShadowMap(shadowMap, 0.8);
+	 * if (!lightEnvironment.hasShadowMap() || lightEnvironment.getShadowStrength() !== 0.8) {
+	 * 	throw new Error("unexpected shadow");
+	 * }
+	 * lightEnvironment.setShadowMap(null);
+	 * shadowMap.destroy();
+	 */
+	setShadowMap(shadowMap, strength = 0.6) {
+		this.#shadowMap = shadowMap;
+		this.#shadowStrength = strength;
+		this.#shadowVersion += 1;
+	}
+
+	//==============================================================================
+	// 받을 해 그림자 판 반환. (없으면 null)
+	//==============================================================================
+	/**
+	 * @returns { object | null } ShadowMap 이나 null.
+	 * @private
+	 */
+	getShadowMap() {
+		return this.#shadowMap;
+	}
+
+	//==============================================================================
+	// 해 그림자 판을 받는지.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 받을 판이 있으면 true.
+	 */
+	hasShadowMap() {
+		return this.#shadowMap !== null;
+	}
+
+	//==============================================================================
+	// 해 그림자 세기 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } setShadowMap 의 세기.
+	 */
+	getShadowStrength() {
+		return this.#shadowStrength;
+	}
+
+	//==============================================================================
+	// 받을 점광과 스포트라이트 그림자 아틀라스 설정. (ShadowAtlas 나 null, 세기 0 ~ 1, 그림자 판 번호가 오른다)
+	// - 아틀라스는 이 장면 빛의 점광 목록으로 지은 것이어야 한다. (ShadowAtlas.updateLights(getPointLights()))
+	//==============================================================================
+	/**
+	 * @param { object | null } shadowAtlas - 받을 ShadowAtlas. (null 이면 점광 그림자를 받지 않는다)
+	 * @param { number } [strength] - 그림자 세기 0 ~ 1. (기본 1)
+	 * @example <caption>스포트라이트 그림자 아틀라스를 장면 빛에 걸기</caption>
+	 * import { LightEnvironment, ShadowAtlas } from "./vanilla.js";
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const lightEnvironment = new LightEnvironment();
+	 * lightEnvironment.setPointLights([{ position: [0, 3, 0], color: [1, 0.9, 0.8], intensity: 4, range: 8, direction: [0, -1, 0], innerConeAngle: 0.3, outerConeAngle: 0.6, castsShadow: true }]);
+	 * const shadowAtlas = new ShadowAtlas(webGL2RenderingContext, 1024);
+	 * shadowAtlas.updateLights(lightEnvironment.getPointLights());
+	 * const shadowVersion = lightEnvironment.getShadowVersion();
+	 * lightEnvironment.setShadowAtlas(shadowAtlas, 0.8);
+	 * if (!lightEnvironment.hasShadowAtlas() || lightEnvironment.getShadowVersion() === shadowVersion) {
+	 * 	throw new Error("unexpected shadow atlas");
+	 * }
+	 * lightEnvironment.setShadowAtlas(null);
+	 */
+	setShadowAtlas(shadowAtlas, strength = 1) {
+		this.#shadowAtlas = shadowAtlas;
+		this.#shadowAtlasStrength = strength;
+		this.#shadowVersion += 1;
+	}
+
+	//==============================================================================
+	// 받을 그림자 아틀라스 반환. (없으면 null)
+	//==============================================================================
+	/**
+	 * @returns { object | null } ShadowAtlas 나 null.
+	 * @private
+	 */
+	getShadowAtlas() {
+		return this.#shadowAtlas;
+	}
+
+	//==============================================================================
+	// 점광과 스포트라이트 그림자 아틀라스를 받는지.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 받을 아틀라스가 있으면 true.
+	 */
+	hasShadowAtlas() {
+		return this.#shadowAtlas !== null;
+	}
+
+	//==============================================================================
+	// 아틀라스 그림자 세기 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } setShadowAtlas 의 세기.
+	 */
+	getShadowAtlasStrength() {
+		return this.#shadowAtlasStrength;
+	}
+
+	//==============================================================================
+	// 그림자 판 번호 반환. (setShadowMap, setShadowAtlas 마다 오른다, 빛 판 번호 getVersion 과 따로)
+	//==============================================================================
+	/**
+	 * @returns { number } 그림자 판 번호.
+	 */
+	getShadowVersion() {
+		return this.#shadowVersion;
 	}
 }

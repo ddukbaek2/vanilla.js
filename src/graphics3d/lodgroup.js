@@ -3,7 +3,7 @@
 //==============================================================================
 const System = globalThis;
 import { Vector3 } from "../base/vector3.js";
-import { readHypot } from "./toon/toonrenderer.js";
+import { readHypot } from "./renderer3d.js";
 
 
 //==============================================================================

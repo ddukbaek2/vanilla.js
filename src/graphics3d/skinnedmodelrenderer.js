@@ -6,7 +6,7 @@ import { Object } from "../base/object.js";
 import { ShaderProgram } from "../core/graphic/shaderprogram.js";
 import { MORPH_TARGET_MAXIMUM } from "./skinnedmodel.js";
 import { JOINT_BLOCK_GLSL, JointBlockBuffer, MORPH_WEIGHT_VECTOR_COUNT } from "./jointblock.js";
-import { writeShiftedModelElements, ZERO_RENDER_ORIGIN } from "./toon/toonrenderer.js";
+import { writeShiftedModelElements, ZERO_RENDER_ORIGIN } from "./renderer3d.js";
 import { SHADOW_PCSS_GLSL, DEFAULT_SHADOW_LIGHT_ANGULAR_RADIUS, readShadowFilterRadius, readShadowFilterSettings, createShadowDepthSampler } from "./shadowmap.js";
 import { QualityItem, ShadowFilter, readEngineQualitySettings } from "../core/qualitysettings.js";
 import { Shader, ShaderLibrary, ShaderPass } from "./shader.js";
