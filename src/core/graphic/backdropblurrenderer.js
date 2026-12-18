@@ -7,12 +7,16 @@
 //   - 축마다 시그마가 4 텍셀(스키아 SkShaderBlurAlgorithm::kMaxLinearSigma)을 넘으면 줄여 흐린다. 줄이는 단계 수와 칸 크기는 스키아 FilterResult::rescale 과 같다.
 //     단계 수는 downscale_step_count(4 / 시그마) 이고(1 / 배율을 올림한 수의 다음 2 의 거듭제곱 지수, 마지막 단계 배율이 0.9 이상이면 하나 줄임), 가운데를 기준으로 반씩 줄인다.
 //     가운데 단계는 논리 경계를 올림한 화소에 한 화소씩 덧대고, 마지막 단계는 2 x ceil(길이 x 2^-단계 / 2) 화소로 영역을 꼭 채운다. 첫 단계는 거울, 그 뒤는 붙이기로 읽는다.
+//     단계는 BACKDROP_BLUR_MAXIMUM_MERGED_STEP_COUNT(2) 개까지 한 패스로 몬다. 패스는 마지막 단계 칸의 텍셀에서 단계마다의 쌍선형 읽기(두 텍셀과 무게)를 거꾸로 따라가
+//     첫 단계가 읽을 자리를 모으고, 그 자리를 원본에서 쌍선형으로 읽어 무게대로 더한다. (단계마다 따로 그린 것과 같은 셈, 가운데 단계 칸의 8 비트 반올림만 없다)
+//     패스 하나는 렌더 패스 하나라 GPU 와 명령 버퍼의 고정 값이 들어, 단계를 따로 그리면 판마다 단계 수만큼 그 값이 붙는다.
 //     줄인 칸의 시그마는 시그마 x 칸 크기 / 영역 크기를 4 로 자른 것이다. (FilterResult::blur 의 lowResSigma)
 //   - 낟알은 3 시그마까지이고, 시그마가 0.03 이하인 축은 흐리지 않는다. (스키아 SkBlurEngine::SigmaToRadius, IsEffectivelyIdentity)
 //   - 낟알은 이웃한 두 텍셀을 쌍선형 읽기 하나로 묶는다. (ScreenEffect 의 gaussianBlur 와 같은 셈)
 // - 해상도 배율을 주면 줄이는 배율을 4 / 시그마 와 해상도 배율 가운데 작은 것으로 삼는다. (같은 단계 셈이라 2 의 거듭제곱 칸으로 내려간다)
 // - 떠 온 칸을 쌍선형으로 읽을 수 없으면(RGBA32F 인데 OES_texture_float_linear 가 없음) 영역을 RGBA16F 칸에 blitFramebuffer 로 옮겨 그것을 읽는다.
-// - 칸은 형식과 크기와 쓰임(옮김, 줄이기 둘, 가로, 세로)마다 담아 두고, 지난 프레임에 쓰지 않은 것은 프레임 첫머리에 지운다. (beginFrame)
+// - 칸은 형식과 크기와 쓰임(옮김, 줄이기 둘, 가로, 결과)마다 담아 두고, 지난 프레임에 쓰지 않은 것은 프레임 첫머리에 지운다. (beginFrame)
+//   결과 칸은 부르는 쪽이 준 결과 칸 번호마다 따로 둔다. 아직 그리지 않은 묶음이 앞 흐림의 결과를 읽는 동안 다음 흐림이 그 칸을 덮지 않게 한다.
 //==============================================================================
 
 
@@ -29,6 +33,9 @@ import { FullscreenPass } from "../fullscreenpass.js";
 //==============================================================================
 // 한 패스의 시그마 한도. (텍셀, 넘으면 반씩 줄인다, 스키아 kMaxLinearSigma)
 export const BACKDROP_BLUR_MAXIMUM_PASS_SIGMA = 4;
+// 줄이기 패스 하나가 몰아 셈하는 단계 수 한도. (화소마다 원본 읽기 4^(단계 - 1) 번)
+// - 더 몰면 출력 칸의 화소는 적은데 화소마다 읽기가 많아 GPU 가 읽기 기다림을 숨기지 못한다. (맥 크롬 2560x1440 판 셋에서 넷을 몰면 둘보다 0.37 ms 더 듦, 1280x720 에서는 둘과 넷이 같음)
+export const BACKDROP_BLUR_MAXIMUM_MERGED_STEP_COUNT = 2;
 // 흐리지 않는 것과 같은 시그마. (이 값 이하인 축은 흐리지 않는다, 스키아 IsEffectivelyIdentity)
 export const BACKDROP_BLUR_IDENTITY_SIGMA = 0.03;
 
@@ -52,22 +59,20 @@ vec4 sampleClamped(vec2 localPoint) {
 }
 `;
 
-// 줄이기 패스. (목표 칸 화소 가운데를 원본 영역 안 자리로 옮겨 쌍선형으로 읽는다, 뷰포트는 목표 칸 전체, 첫 단계는 거울 그 뒤는 붙이기)
-const DOWNSAMPLE_FRAGMENTSHADER_SOURCE = `#version 300 es
+// 줄이기 패스의 셰이더 머리. (본문은 createDownsampleFragmentShaderSource 가 몬 단계 수마다 짓는다)
+// - stepMappingList[j] 는 단계 j 가 짓는 칸의 텍셀 자리 t 를 그 단계가 읽는 칸의 자리 t x 배율 + 밀기로 옮기는 값이다. (가로 배율, 가로 밀기, 세로 배율, 세로 밀기)
+// - levelSizeList[j] 는 단계 j 가 읽는 칸의 크기다. (j 가 1 이상일 때 쓴다, 그 칸을 붙여 읽는 쌍선형의 자리 자르기)
+// - 원본은 첫 패스면 거울로, 그 뒤는 붙여 읽는다. (isMirrorSample)
+const DOWNSAMPLE_FRAGMENTSHADER_HEAD_SOURCE = `#version 300 es
 precision highp float;
 ${MIRROR_SAMPLE_SOURCE}
-uniform vec2 targetToSourceScale;
-uniform vec2 targetToSourceOffset;
 uniform int isMirrorSample;
 out vec4 outputColor;
-void main() {
-	vec2 sourcePoint = gl_FragCoord.xy * targetToSourceScale + targetToSourceOffset;
+vec4 sampleSource(vec2 sourcePoint) {
 	if (isMirrorSample == 1) {
-		outputColor = sampleMirrored(sourcePoint);
+		return sampleMirrored(sourcePoint);
 	}
-	else {
-		outputColor = sampleClamped(sourcePoint);
-	}
+	return sampleClamped(sourcePoint);
 }
 `;
 
@@ -106,14 +111,70 @@ void main() {
 `;
 
 // 칸 쓰임. (같은 크기라도 쓰임이 다르면 다른 칸을 쓴다, 한 패스가 읽는 칸과 쓰는 칸이 같지 않게, 줄이기는 단계마다 둘을 번갈아 쓴다)
+// - 마지막 패스는 결과 칸(TARGET_USAGE_RESULT + 결과 칸 번호)에 쓴다. 세로를 건너뛰면 가로가 결과 칸에 쓴다.
 const TARGET_USAGE_DOWNSAMPLE_EVEN = 0;
 const TARGET_USAGE_DOWNSAMPLE_ODD = 1;
 const TARGET_USAGE_HORIZONTAL = 2;
-const TARGET_USAGE_VERTICAL = 3;
 const TARGET_USAGE_SOURCE_COPY = 4;
+const TARGET_USAGE_RESULT = 5;
 // 하나로 줄이지 않는 마지막 단계 배율 한도. (스키아 downscale_step_count 의 kMultiPassLimit 과 kNearIdentityLimit = 1 - kRoundEpsilon)
 const MULTI_PASS_STEP_LIMIT = 0.9;
 const NEAR_IDENTITY_STEP_LIMIT = 1 - 1e-3;
+
+
+//==============================================================================
+// 줄이기 패스 셰이더 짓기. (몬 단계 수마다 하나, 단계마다의 읽을 자리와 무게를 상수 이름의 변수로 풀어 쓴다)
+// - 마지막 단계부터 단계 1 까지 축마다 읽을 자리를 두 텍셀(무게 1 - 소수, 소수)로 늘려 가고, 단계 0 은 그 자리마다 원본을 쌍선형으로 한 번 읽어 무게대로 더한다.
+//   한 단계면 원본을 한 번 읽는 셰이더다. 두 단계면 축마다 자리 2 개, 원본 읽기 4 번이다.
+// - 셰이더 안 배열을 변수 번호로 읽지 않는다. (GPU 에 따라 그 배열을 레지스터 밖에 둔다)
+//==============================================================================
+/**
+ * @param { number } mergedStepCount 몬 단계 수. (1 ~ BACKDROP_BLUR_MAXIMUM_MERGED_STEP_COUNT)
+ * @returns { string } 조각 셰이더 소스.
+ */
+export function createDownsampleFragmentShaderSource(mergedStepCount) {
+	const axisList = [{ name: "X", coordinate: "x", ratio: "x", shift: "y" }, { name: "Y", coordinate: "y", ratio: "z", shift: "w" }];
+	const lineList = [];
+	for (const axis of axisList) {
+		lineList.push(`\tfloat point${axis.name}_0_0 = gl_FragCoord.${axis.coordinate};`);
+		lineList.push(`\tfloat weight${axis.name}_0_0 = 1.0;`);
+	}
+	let entryCount = 1;
+	let stageIndex = 0;
+	for (let stepIndex = mergedStepCount - 1; stepIndex >= 1; --stepIndex) {
+		for (let entryIndex = 0; entryIndex < entryCount; ++entryIndex) {
+			for (const axis of axisList) {
+				const entryName = `${axis.name}_${stageIndex}_${entryIndex}`;
+				const firstChildName = `${axis.name}_${stageIndex + 1}_${entryIndex * 2}`;
+				const secondChildName = `${axis.name}_${stageIndex + 1}_${entryIndex * 2 + 1}`;
+				lineList.push(`\tfloat sample${entryName} = clamp(point${entryName} * stepMappingList[${stepIndex}].${axis.ratio} + stepMappingList[${stepIndex}].${axis.shift}, 0.5, levelSizeList[${stepIndex}].${axis.coordinate} - 0.5) - 0.5;`);
+				lineList.push(`\tfloat base${entryName} = floor(sample${entryName});`);
+				lineList.push(`\tfloat fraction${entryName} = sample${entryName} - base${entryName};`);
+				lineList.push(`\tfloat point${firstChildName} = base${entryName} + 0.5;`);
+				lineList.push(`\tfloat weight${firstChildName} = weight${entryName} * (1.0 - fraction${entryName});`);
+				lineList.push(`\tfloat point${secondChildName} = min(base${entryName} + 1.5, levelSizeList[${stepIndex}].${axis.coordinate} - 0.5);`);
+				lineList.push(`\tfloat weight${secondChildName} = weight${entryName} * fraction${entryName};`);
+			}
+		}
+		entryCount *= 2;
+		stageIndex += 1;
+	}
+	lineList.push("\tvec4 sum = vec4(0.0);");
+	for (let indexY = 0; indexY < entryCount; ++indexY) {
+		for (let indexX = 0; indexX < entryCount; ++indexX) {
+			const nameX = `X_${stageIndex}_${indexX}`;
+			const nameY = `Y_${stageIndex}_${indexY}`;
+			lineList.push(`\tsum += sampleSource(vec2(point${nameX} * stepMappingList[0].x + stepMappingList[0].y, point${nameY} * stepMappingList[0].z + stepMappingList[0].w)) * (weight${nameX} * weight${nameY});`);
+		}
+	}
+	lineList.push("\toutputColor = sum;");
+	return `${DOWNSAMPLE_FRAGMENTSHADER_HEAD_SOURCE}uniform vec4 stepMappingList[${mergedStepCount}];
+uniform vec2 levelSizeList[${mergedStepCount}];
+void main() {
+${lineList.join("\n")}
+}
+`;
+}
 
 
 //==============================================================================
@@ -187,7 +248,7 @@ export class BackdropBlurRenderer extends Object {
 	// 멤버 변수 목록.
 	//==============================================================================
 	/** @private @type { WebGL2RenderingContext } */ #webGL2RenderingContext;
-	/** @private @type { FullscreenPass | null } */ #downsamplePass; // 줄이기 패스. (지연 생성)
+	/** @private @type { (FullscreenPass | null)[] } */ #downsamplePassList; // 몬 단계 수마다의 줄이기 패스. (칸 번호는 단계 수 - 1, 지연 생성)
 	/** @private @type { FullscreenPass | null } */ #gaussianPass; // 한 축 가우스 패스. (지연 생성)
 	/** @private @type { Map<string, object> } */ #targetTable; // 담아 둔 칸. ("형식:폭x높이:쓰임" → { texture, framebuffer, width, height, usedFrameSerial })
 	/** @private @type { number } */ #frameSerial; // 프레임 번호. (beginFrame 마다 1 씩)
@@ -197,6 +258,8 @@ export class BackdropBlurRenderer extends Object {
 	/** @private @type { number[] } */ #currentLevelY; // 읽을 칸의 세로 단계.
 	/** @private @type { number[] } */ #nextLevelX; // 쓸 칸의 가로 단계.
 	/** @private @type { number[] } */ #nextLevelY; // 쓸 칸의 세로 단계.
+	/** @private @type { Float32Array } */ #stepMappingValueList; // 줄이기 패스의 단계마다 자리 옮김. (stepMappingList 유니폼, 고쳐 쓴다)
+	/** @private @type { Float32Array } */ #levelSizeValueList; // 줄이기 패스의 단계마다 읽는 칸 크기. (levelSizeList 유니폼, 고쳐 쓴다)
 
 	//==============================================================================
 	// 생성.
@@ -208,7 +271,7 @@ export class BackdropBlurRenderer extends Object {
 	constructor(webGL2RenderingContext) {
 		super();
 		this.#webGL2RenderingContext = webGL2RenderingContext;
-		this.#downsamplePass = null;
+		this.#downsamplePassList = new System.Array(BACKDROP_BLUR_MAXIMUM_MERGED_STEP_COUNT).fill(null);
 		this.#gaussianPass = null;
 		this.#targetTable = new Map();
 		this.#frameSerial = 0;
@@ -218,6 +281,8 @@ export class BackdropBlurRenderer extends Object {
 		this.#currentLevelY = [0, 0, 1];
 		this.#nextLevelX = [0, 0, 1];
 		this.#nextLevelY = [0, 0, 1];
+		this.#stepMappingValueList = new System.Float32Array(BACKDROP_BLUR_MAXIMUM_MERGED_STEP_COUNT * 4);
+		this.#levelSizeValueList = new System.Float32Array(BACKDROP_BLUR_MAXIMUM_MERGED_STEP_COUNT * 2);
 	}
 
 	//==============================================================================
@@ -249,9 +314,10 @@ export class BackdropBlurRenderer extends Object {
 	 * @param { number } resolutionScale 해상도 배율. (0 보다 크고 1 이하)
 	 * @param { boolean } isFloatTarget 실수 칸(RGBA16F)에 흐릴지. (거짓이면 RGBA8)
 	 * @param { boolean } isSourceFilterable 떠 온 칸을 쌍선형으로 읽을 수 있는지. (거짓이면 영역을 RGBA16F 칸에 옮겨 읽는다)
+	 * @param { number } [resultSlot=0] 결과 칸 번호. (0 이상의 정수, 번호가 다르면 다른 칸에 담는다, 아직 그리지 않은 앞 결과를 덮지 않게)
 	 * @returns { object } 흐린 칸. ({ texture, framebuffer, width, height }, 영역 전체를 덮는다, 쌍선형 거르기, 가장자리 붙이기)
 	 */
-	blur(sourceTarget, sourceRect, sigmaX, sigmaY, resolutionScale, isFloatTarget, isSourceFilterable) {
+	blur(sourceTarget, sourceRect, sigmaX, sigmaY, resolutionScale, isFloatTarget, isSourceFilterable, resultSlot = 0) {
 		const webGL2RenderingContext = this.#webGL2RenderingContext;
 		const internalFormat = isFloatTarget || !isSourceFilterable ? webGL2RenderingContext.RGBA16F : webGL2RenderingContext.RGBA8;
 		const regionWidth = sourceRect.width;
@@ -296,21 +362,40 @@ export class BackdropBlurRenderer extends Object {
 		describeBackdropBlurLevel(regionWidth, 0, 0, currentLevelX);
 		describeBackdropBlurLevel(regionHeight, 0, 0, currentLevelY);
 
-		// 줄이기. (단계마다 두 축을 한 패스로, 첫 단계는 영역 밖을 거울로, 그 뒤는 붙여 읽는다)
+		// 줄이기. (BACKDROP_BLUR_MAXIMUM_MERGED_STEP_COUNT 단계까지 두 축을 한 패스로 몰아 셈한다, 첫 패스는 영역 밖을 거울로, 그 뒤는 붙여 읽는다)
 		const stepCount = System.Math.max(stepCountX, stepCountY);
-		for (let stepIndex = 1; stepIndex <= stepCount; ++stepIndex) {
-			describeBackdropBlurLevel(regionWidth, stepCountX, stepIndex, nextLevelX);
-			describeBackdropBlurLevel(regionHeight, stepCountY, stepIndex, nextLevelY);
-			const usage = stepIndex % 2 === 0 ? TARGET_USAGE_DOWNSAMPLE_EVEN : TARGET_USAGE_DOWNSAMPLE_ODD;
-			const target = this.ensureTarget(internalFormat, nextLevelX[0], nextLevelY[0], usage);
-			const downsamplePass = this.ensureDownsamplePass();
+		const stepMappingValueList = this.#stepMappingValueList;
+		const levelSizeValueList = this.#levelSizeValueList;
+		let downsamplePassIndex = 0;
+		for (let firstStepIndex = 1; firstStepIndex <= stepCount; firstStepIndex += BACKDROP_BLUR_MAXIMUM_MERGED_STEP_COUNT) {
+			const mergedStepCount = System.Math.min(BACKDROP_BLUR_MAXIMUM_MERGED_STEP_COUNT, stepCount - firstStepIndex + 1);
+			for (let mergedStepIndex = 0; mergedStepIndex < mergedStepCount; ++mergedStepIndex) {
+				describeBackdropBlurLevel(regionWidth, stepCountX, firstStepIndex + mergedStepIndex, nextLevelX);
+				describeBackdropBlurLevel(regionHeight, stepCountY, firstStepIndex + mergedStepIndex, nextLevelY);
+				// 지을 칸의 텍셀 t 를 영역 자리 x = 지을 칸 offset + t x 지을 칸 scale 로, 다시 읽는 칸의 텍셀 (x - 읽는 칸 offset) / 읽는 칸 scale 로.
+				stepMappingValueList[mergedStepIndex * 4] = nextLevelX[2] / currentLevelX[2];
+				stepMappingValueList[mergedStepIndex * 4 + 1] = (nextLevelX[1] - currentLevelX[1]) / currentLevelX[2];
+				stepMappingValueList[mergedStepIndex * 4 + 2] = nextLevelY[2] / currentLevelY[2];
+				stepMappingValueList[mergedStepIndex * 4 + 3] = (nextLevelY[1] - currentLevelY[1]) / currentLevelY[2];
+				levelSizeValueList[mergedStepIndex * 2] = currentLevelX[0];
+				levelSizeValueList[mergedStepIndex * 2 + 1] = currentLevelY[0];
+				currentLevelX[0] = nextLevelX[0];
+				currentLevelX[1] = nextLevelX[1];
+				currentLevelX[2] = nextLevelX[2];
+				currentLevelY[0] = nextLevelY[0];
+				currentLevelY[1] = nextLevelY[1];
+				currentLevelY[2] = nextLevelY[2];
+			}
+			const usage = downsamplePassIndex % 2 === 0 ? TARGET_USAGE_DOWNSAMPLE_ODD : TARGET_USAGE_DOWNSAMPLE_EVEN;
+			const target = this.ensureTarget(internalFormat, currentLevelX[0], currentLevelY[0], usage);
+			const downsamplePass = this.ensureDownsamplePass(mergedStepCount);
 			this.beginPass(downsamplePass, target, currentTexture, currentTextureWidth, currentTextureHeight, currentRect);
-			// 목표 텍셀 t 를 영역 자리 x = 목표 offset + t x 목표 scale 로, 다시 원본 텍셀 (x - 원본 offset) / 원본 scale 로.
-			webGL2RenderingContext.uniform2f(downsamplePass.getUniformLocation("targetToSourceScale"), nextLevelX[2] / currentLevelX[2], nextLevelY[2] / currentLevelY[2]);
-			webGL2RenderingContext.uniform2f(downsamplePass.getUniformLocation("targetToSourceOffset"), (nextLevelX[1] - currentLevelX[1]) / currentLevelX[2], (nextLevelY[1] - currentLevelY[1]) / currentLevelY[2]);
-			webGL2RenderingContext.uniform1i(downsamplePass.getUniformLocation("isMirrorSample"), stepIndex === 1 ? 1 : 0);
+			webGL2RenderingContext.uniform4fv(downsamplePass.getUniformLocation("stepMappingList"), stepMappingValueList, 0, mergedStepCount * 4);
+			webGL2RenderingContext.uniform2fv(downsamplePass.getUniformLocation("levelSizeList"), levelSizeValueList, 0, mergedStepCount * 2);
+			webGL2RenderingContext.uniform1i(downsamplePass.getUniformLocation("isMirrorSample"), firstStepIndex === 1 ? 1 : 0);
 			downsamplePass.draw();
 			passCount += 1;
+			downsamplePassIndex += 1;
 			currentTexture = target.texture;
 			currentTextureWidth = target.width;
 			currentTextureHeight = target.height;
@@ -318,12 +403,6 @@ export class BackdropBlurRenderer extends Object {
 			currentRect[1] = 0;
 			currentRect[2] = target.width;
 			currentRect[3] = target.height;
-			currentLevelX[0] = nextLevelX[0];
-			currentLevelX[1] = nextLevelX[1];
-			currentLevelX[2] = nextLevelX[2];
-			currentLevelY[0] = nextLevelY[0];
-			currentLevelY[1] = nextLevelY[1];
-			currentLevelY[2] = nextLevelY[2];
 		}
 
 		// 가로, 세로 가우스. (줄인 축의 시그마는 칸 크기 / 영역 크기를 곱해 4 로 자르고, 0.03 이하인 축은 건너뛴다)
@@ -333,8 +412,11 @@ export class BackdropBlurRenderer extends Object {
 		const passSigmaY = stepCountY > 0 ? System.Math.min(sigmaY * blurHeight / regionHeight, BACKDROP_BLUR_MAXIMUM_PASS_SIGMA) : sigmaY;
 		let resultTarget = null;
 		const gaussianPass = this.ensureGaussianPass();
-		if (passSigmaX > BACKDROP_BLUR_IDENTITY_SIGMA) {
-			const target = this.ensureTarget(internalFormat, blurWidth, blurHeight, TARGET_USAGE_HORIZONTAL);
+		const isHorizontalPassDrawn = passSigmaX > BACKDROP_BLUR_IDENTITY_SIGMA;
+		const isVerticalPassDrawn = passSigmaY > BACKDROP_BLUR_IDENTITY_SIGMA || !isHorizontalPassDrawn;
+		if (isHorizontalPassDrawn) {
+			const horizontalUsage = isVerticalPassDrawn ? TARGET_USAGE_HORIZONTAL : TARGET_USAGE_RESULT + resultSlot;
+			const target = this.ensureTarget(internalFormat, blurWidth, blurHeight, horizontalUsage);
 			this.beginPass(gaussianPass, target, currentTexture, currentTextureWidth, currentTextureHeight, currentRect);
 			webGL2RenderingContext.uniform2f(gaussianPass.getUniformLocation("blurDirection"), 1, 0);
 			webGL2RenderingContext.uniform1f(gaussianPass.getUniformLocation("sigma"), passSigmaX);
@@ -347,9 +429,9 @@ export class BackdropBlurRenderer extends Object {
 			currentRect[0] = 0;
 			currentRect[1] = 0;
 		}
-		if (passSigmaY > BACKDROP_BLUR_IDENTITY_SIGMA || resultTarget === null) {
+		if (isVerticalPassDrawn) {
 			// 가로를 건너뛰었으면 결과를 제 칸에 담아야 하므로 세로를 늘 그린다. (시그마가 0.03 이하면 가운데 텍셀만 옮긴다)
-			const target = this.ensureTarget(internalFormat, blurWidth, blurHeight, TARGET_USAGE_VERTICAL);
+			const target = this.ensureTarget(internalFormat, blurWidth, blurHeight, TARGET_USAGE_RESULT + resultSlot);
 			this.beginPass(gaussianPass, target, currentTexture, currentTextureWidth, currentTextureHeight, currentRect);
 			webGL2RenderingContext.uniform2f(gaussianPass.getUniformLocation("blurDirection"), 0, 1);
 			webGL2RenderingContext.uniform1f(gaussianPass.getUniformLocation("sigma"), passSigmaY);
@@ -417,16 +499,18 @@ export class BackdropBlurRenderer extends Object {
 	}
 
 	//==============================================================================
-	// 줄이기 패스 반환. (처음 부를 때 짓는다)
+	// 줄이기 패스 반환. (몬 단계 수마다 하나, 처음 부를 때 짓는다)
 	//==============================================================================
 	/**
+	 * @param { number } mergedStepCount 몬 단계 수. (1 ~ BACKDROP_BLUR_MAXIMUM_MERGED_STEP_COUNT)
 	 * @returns { FullscreenPass } 줄이기 패스.
 	 */
-	ensureDownsamplePass() {
-		if (this.#downsamplePass === null) {
-			this.#downsamplePass = new FullscreenPass(this.#webGL2RenderingContext, DOWNSAMPLE_FRAGMENTSHADER_SOURCE);
+	ensureDownsamplePass(mergedStepCount) {
+		const passIndex = mergedStepCount - 1;
+		if (this.#downsamplePassList[passIndex] === null) {
+			this.#downsamplePassList[passIndex] = new FullscreenPass(this.#webGL2RenderingContext, createDownsampleFragmentShaderSource(mergedStepCount));
 		}
-		return this.#downsamplePass;
+		return this.#downsamplePassList[passIndex];
 	}
 
 	//==============================================================================
@@ -472,9 +556,11 @@ export class BackdropBlurRenderer extends Object {
 			webGL2RenderingContext.deleteTexture(target.texture);
 		}
 		this.#targetTable.clear();
-		if (this.#downsamplePass !== null) {
-			this.#downsamplePass.destroy();
-			this.#downsamplePass = null;
+		for (let passIndex = 0; passIndex < this.#downsamplePassList.length; ++passIndex) {
+			if (this.#downsamplePassList[passIndex] !== null) {
+				this.#downsamplePassList[passIndex].destroy();
+				this.#downsamplePassList[passIndex] = null;
+			}
 		}
 		if (this.#gaussianPass !== null) {
 			this.#gaussianPass.destroy();

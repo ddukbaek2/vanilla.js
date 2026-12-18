@@ -105,6 +105,8 @@ const BATCH_CLIP_SLOT_CAPACITY = 32;
 
 // 스프라이트 묶어 그리기의 텍스처 칸 수 상한. (기기의 MAX_TEXTURE_IMAGE_UNITS 와 이 값 가운데 작은 것, PixiJS 와 같은 16)
 const BATCH_TEXTURE_SLOT_LIMIT = 16;
+// 묶음에 남겨 둘 수 있는 UI 뒤 흐림 결과 수. (넘으면 묶음을 먼저 그린다, 결과 칸이 끝없이 늘지 않게)
+const BACKDROP_BLUR_PENDING_RESULT_LIMIT = 16;
 
 // 자르지 않는 칸의 사각형 끝. (디바이스 픽셀, float 로 정확한 2^24)
 const BATCH_UNCLIPPED_EXTENT = 16777216;
@@ -122,6 +124,36 @@ const NODE_VISIBILITY_INSIDE = 2; // 다 안이다. (그 아래 자손은 견주
 function isClipEdgeOnPixelCenter(edge) {
 	const fraction = edge - System.Math.floor(edge);
 	return System.Math.abs(fraction - 0.5) < CLIP_EDGE_EPSILON;
+}
+
+//==============================================================================
+// 묶음 정점 배열의 삼각형이 사각형에 닿는지. (정점은 BATCH_FLOATS_PER_VERTEX 간격, 앞 둘이 화면 화소 자리, 삼각형마다 경계 상자로 본다)
+// - 경계 상자가 사각형과 변만 맞닿으면 닿지 않는다고 본다. (그 삼각형은 사각형 안의 화소 표본을 덮지 않는다)
+// - 셋으로 나누어떨어지지 않는 남은 정점은 닿는다고 본다.
+//==============================================================================
+function isVertexDataOverlappingRect(vertexData, vertexOffset, vertexCount, leftX, topY, rightX, bottomY) {
+	const triangleCount = System.Math.floor(vertexCount / 3);
+	if (triangleCount * 3 !== vertexCount) {
+		return true;
+	}
+	let offset = vertexOffset * BATCH_FLOATS_PER_VERTEX;
+	for (let triangleIndex = 0; triangleIndex < triangleCount; ++triangleIndex) {
+		const firstX = vertexData[offset];
+		const firstY = vertexData[offset + 1];
+		const secondX = vertexData[offset + BATCH_FLOATS_PER_VERTEX];
+		const secondY = vertexData[offset + BATCH_FLOATS_PER_VERTEX + 1];
+		const thirdX = vertexData[offset + BATCH_FLOATS_PER_VERTEX * 2];
+		const thirdY = vertexData[offset + BATCH_FLOATS_PER_VERTEX * 2 + 1];
+		offset += BATCH_FLOATS_PER_VERTEX * 3;
+		const minimumX = System.Math.min(firstX, secondX, thirdX);
+		const maximumX = System.Math.max(firstX, secondX, thirdX);
+		const minimumY = System.Math.min(firstY, secondY, thirdY);
+		const maximumY = System.Math.max(firstY, secondY, thirdY);
+		if (maximumX > leftX && minimumX < rightX && maximumY > topY && minimumY < bottomY) {
+			return true;
+		}
+	}
+	return false;
 }
 
 // 스프라이트 묶어 그리기 버텍스 셰이더. (정점은 쌓을 때 이미 디바이스 픽셀 좌표로 바꿔 둔다)
@@ -869,6 +901,8 @@ export class Graphic extends Object {
 	/** @private @type { boolean } */ #isBackdropBlurEnabled; // UI 뒤 흐림을 그리는지. (setBackdropBlurEnabled, 처음 참)
 	/** @private @type { number } */ #backdropBlurResolutionScale; // UI 뒤 흐림의 해상도 배율. (setBackdropBlurResolutionScale, 처음 1)
 	/** @private @type { BackdropBlurRenderer | null } */ #backdropBlurRenderer; // UI 뒤 흐림 그리개. (지연 생성)
+	/** @private @type { number } */ #backdropBlurResultGeneration; // 흐림 결과를 묶음에 넣었을 때의 묶음 번호. (#batchGeneration 과 다르면 그 결과는 이미 그렸다)
+	/** @private @type { number } */ #backdropBlurResultCount; // 그 묶음에 넣은 흐림 결과 칸 번호의 다음 번호.
 	/** @private @type { boolean } */ #isBackdropBlurEnabledQualityFollowing; // UI 뒤 흐림 켜기가 품질 항목 backdropBlurEnabled 를 따르는지. (처음 따름, setBackdropBlurEnabled 를 부르면 끈다)
 	/** @private @type { boolean } */ #isBackdropBlurResolutionScaleQualityFollowing; // UI 뒤 흐림 해상도 배율이 품질 항목 backdropBlurResolutionScale 을 따르는지. (처음 따름, setBackdropBlurResolutionScale 을 부르면 끈다)
 	/** @private @type { number } */ #appliedBackdropBlurQualityChangeSerial; // 마지막으로 따른 품질 설정의 바뀜 차례 번호.
@@ -1116,6 +1150,8 @@ export class Graphic extends Object {
 		this.#isBackdropBlurEnabled = true;
 		this.#backdropBlurResolutionScale = 1;
 		this.#backdropBlurRenderer = null;
+		this.#backdropBlurResultGeneration = -1;
+		this.#backdropBlurResultCount = 0;
 		this.#isBackdropBlurEnabledQualityFollowing = true;
 		this.#isBackdropBlurResolutionScaleQualityFollowing = true;
 		this.#appliedBackdropBlurQualityChangeSerial = -1;
@@ -5445,10 +5481,11 @@ export class Graphic extends Object {
 	// UI 뒤 흐림 그리기. (사각형 아래의 지금 화면을 흐려 그 꼴로 깐다, CSS backdrop-filter: blur(), 언리얼 UMG Background Blur)
 	// - 사각형의 화면 경계 상자(화소 경계로 넓히고 화면으로 자른 것)를 지금 프레임버퍼에서 떠 오고, 그 밖은 경계에서 거울로 비춰 흐린다. (크롬과 같다)
 	//   흐린 그림은 drawRoundRect 와 같은 삼각형으로 지금 변환, 전역 투명도, 섞기 모드, 자르기를 지켜 깐다. (같은 둥근 크기의 Paint 와 꼴이 같다)
-	// - 앞서 묶어 둔 것을 먼저 그려 그 화면을 흐리고, 깐 그림은 묶음에 이어 쌓인다. 투명도 층(beginOpacityLayer) 안이면 그 층에 그린 것만 흐린다. (CSS 의 Backdrop Root 와 같다)
+	// - 앞서 그린 것을 흐리고, 깐 그림은 묶음에 이어 쌓인다. 투명도 층(beginOpacityLayer) 안이면 그 층에 그린 것만 흐린다. (CSS 의 Backdrop Root 와 같다)
+	//   묶어 둔 것은 영역에 닿을 때만 먼저 그린다. 닿지 않으면 남겨 두어, 겹치지 않는 판 여럿의 흐림 패스가 화면 그리기를 사이사이 끊지 않는다.
 	// - 시그마는 지금 변환의 축 배율을 곱해 화소로 바꾼다. (돌린 사각형은 경계 상자를 화면 축으로 흐린다)
 	// - 셈과 값: 축마다 배율(4 / 시그마 와 해상도 배율 가운데 작은 것)까지 가운데를 기준으로 반씩 줄여 가로, 세로 가우스로 흐린다. (크롬 스키아와 같은 단계)
-	//   떠 오기 한 번, 줄이기 패스(시그마 4 이하는 0, 12 는 2, 40 은 4), 가우스 둘, 그리기 하나다.
+	//   떠 오기 한 번, 줄이기 패스(두 단계를 한 패스로 몬다, 시그마 4 이하는 0, 12 는 1, 40 은 2), 가우스 둘, 그리기 하나다.
 	//   GPU 범위 이름은 backdropBlur 다. (프레임 프로파일러)
 	//==============================================================================
 	/**
@@ -5526,9 +5563,9 @@ export class Graphic extends Object {
 		backdropRect.width = regionRightX - regionLeftX;
 		backdropRect.height = regionBottomY - regionTopY;
 
-		// 떠 와서 흐린다. (앞서 묶어 둔 것을 먼저 그린다)
+		// 떠 와서 흐린다. (묶어 둔 것이 영역에 닿으면 먼저 그리고, 닿지 않으면 남겨 둔다)
 		this.breakGeometryRecord();
-		this.flushBatch();
+		const resultSlot = this.prepareBackdropBlurBatch(regionLeftX, regionTopY, regionRightX, regionBottomY);
 		this.beginGpuScope("backdropBlur");
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
 		const framebuffer = this.getCurrentFramebuffer();
@@ -5542,7 +5579,7 @@ export class Graphic extends Object {
 		// RGBA32F 칸은 OES_texture_float_linear 가 있어야 쌍선형으로 읽는다.
 		const isSourceFilterable = internalFormat !== webGL2RenderingContext.RGBA32F || webGL2RenderingContext.getExtension("OES_texture_float_linear") !== null;
 		const backdropBlurRenderer = this.ensureBackdropBlurRenderer();
-		const blurredTarget = backdropBlurRenderer.blur(backdropTarget, backdropRect, sigmaX, sigmaY, this.#backdropBlurResolutionScale, isFloatTarget, isSourceFilterable);
+		const blurredTarget = backdropBlurRenderer.blur(backdropTarget, backdropRect, sigmaX, sigmaY, this.#backdropBlurResolutionScale, isFloatTarget, isSourceFilterable, resultSlot);
 		this.#drawCallCount += backdropBlurRenderer.getLastPassCount();
 		webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, framebuffer);
 		this.restoreRenderState();
@@ -5575,7 +5612,80 @@ export class Graphic extends Object {
 		}
 		const whiteColor = this.getWhiteColor();
 		this.drawVertices(offset / FLOATS_PER_VERTEX, blurredTarget.texture, whiteColor);
+		this.#backdropBlurResultGeneration = this.#batchGeneration;
+		this.#backdropBlurResultCount = resultSlot + 1;
 		return true;
+	}
+
+	//==============================================================================
+	// UI 뒤 흐림 앞의 묶음 정리. (떠 올 영역에 닿는 것이 묶음에 쌓여 있으면 먼저 그리고, 이번 흐림 결과를 담을 칸 번호를 돌려준다)
+	// - 묶음에 쌓인 것이 영역에 닿지 않으면 그리지 않고 남겨 둔다. 영역의 화면 화소는 이미 그려진 그대로라 떠 온 값이 같다.
+	//   그러면 이어지는 여러 흐림이 화면 그리기를 사이사이 끊지 않고, 흐림 패스를 몰아 돌린 뒤 남은 묶음과 흐린 판을 한 번에 그린다.
+	//   (타일 기반 GPU 는 그리던 화면을 끊고 다른 칸에 그렸다 돌아올 때마다 화면을 메모리에 내렸다 다시 올린다, 맥 크롬 판 셋에서 0.1 ms 쯤 줄어듦을 잼)
+	// - 남겨 둔 묶음이 앞 흐림의 결과 칸을 읽으므로 결과 칸 번호를 늘려 다른 칸에 담는다. 남긴 결과가 한도에 이르면 묶음을 먼저 그린다.
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { number } leftX 영역 왼쪽. (화면 화소, 위 줄이 0)
+	 * @param { number } topY 영역 위쪽.
+	 * @param { number } rightX 영역 오른쪽.
+	 * @param { number } bottomY 영역 아래쪽.
+	 * @returns { number } 결과 칸 번호.
+	 */
+	prepareBackdropBlurBatch(leftX, topY, rightX, bottomY) {
+		let pendingResultCount = 0;
+		if (this.#batchVertexCount > 0 && this.#backdropBlurResultGeneration === this.#batchGeneration) {
+			pendingResultCount = this.#backdropBlurResultCount;
+		}
+		if (pendingResultCount >= BACKDROP_BLUR_PENDING_RESULT_LIMIT || this.isBatchOverlappingRect(leftX, topY, rightX, bottomY)) {
+			this.flushBatch();
+			pendingResultCount = 0;
+		}
+		return pendingResultCount;
+	}
+
+	//==============================================================================
+	// 묶음에 쌓인 삼각형이 사각형에 닿는지. (삼각형마다 경계 상자로 본다, 기하 캐시에서 미뤄 둔 조각은 그 정점을 본다)
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { number } leftX 사각형 왼쪽. (화면 화소, 위 줄이 0)
+	 * @param { number } topY 사각형 위쪽.
+	 * @param { number } rightX 사각형 오른쪽.
+	 * @param { number } bottomY 사각형 아래쪽.
+	 * @returns { boolean } 닿는 삼각형이 있으면 참.
+	 */
+	isBatchOverlappingRect(leftX, topY, rightX, bottomY) {
+		const batchVertexCount = this.#batchVertexCount;
+		if (batchVertexCount <= 0) {
+			return false;
+		}
+		const batchVertexData = this.#batchVertexData;
+		const retainedFlush = this.#batchRetainedFlush;
+		if (retainedFlush === null || this.#batchDeferredSegmentCount === 0) {
+			return isVertexDataOverlappingRect(batchVertexData, 0, batchVertexCount, leftX, topY, rightX, bottomY);
+		}
+		let vertexOffset = 0;
+		for (let segmentIndex = 0; segmentIndex < this.#batchSegmentCount; ++segmentIndex) {
+			const vertexCount = retainedFlush.countList[segmentIndex];
+			const subAppend = retainedFlush.segmentList[segmentIndex];
+			let isOverlapping = false;
+			if (subAppend !== null && retainedFlush.deferredList[segmentIndex]) {
+				isOverlapping = isVertexDataOverlappingRect(subAppend.worldVertexData, 0, vertexCount, leftX, topY, rightX, bottomY);
+			}
+			else {
+				isOverlapping = isVertexDataOverlappingRect(batchVertexData, vertexOffset, vertexCount, leftX, topY, rightX, bottomY);
+			}
+			if (isOverlapping) {
+				return true;
+			}
+			vertexOffset += vertexCount;
+		}
+		// 조각이 정점 수를 다 덮지 못했으면 남은 정점은 묶음 배열에 있다.
+		if (vertexOffset < batchVertexCount) {
+			return isVertexDataOverlappingRect(batchVertexData, vertexOffset, batchVertexCount - vertexOffset, leftX, topY, rightX, bottomY);
+		}
+		return false;
 	}
 
 	//==============================================================================
