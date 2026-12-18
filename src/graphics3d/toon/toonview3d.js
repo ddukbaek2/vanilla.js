@@ -115,6 +115,8 @@ export class ToonView3D extends Component {
 	// - 판은 제 깊이를 쓰므로 setDepthCleared(false) 로 앞의 3D 깊이를 이어 쓰던 것은 배율이 1 일 때만 된다.
 	// - 그리기 함수는 넘겨받은 출력(output)의 프레임 버퍼와 뷰포트로 내야 배율과 상관없이 맞는 자리에 낸다. (ToonPostProcess.end 같은 것)
 	// - 부르면 품질 항목 renderScale 을 따르지 않고 이 값을 쓴다. (다시 따르게 하려면 setQualityFollowing)
+	// - 품질 항목 renderScale 은 카메라 그림 판 하나에 한 번만 걸린다. (유니티 URP 의 renderScale 이 카메라 색 판만 줄이고 그 판 위의 후처리는 다시 줄이지 않는 것과 같다)
+	//   이 뷰의 그리기 함수 안에서 쓰는 ToonPostProcess 는 이미 줄인 screenRect 크기로 짓고 해상도 배율에 renderScale 을 곱하지 않는다. (곱하면 0.8 x 0.8 = 0.64 로 두 번 준다)
 	//==============================================================================
 	/**
 	 * @param { number } renderScale - 배율. (0.05 ~ 4, 1 이면 화면에 바로, 수가 아니면 1)
