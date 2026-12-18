@@ -21,6 +21,7 @@ import { AudioManager } from "./audiomanager.js";
 import { FontAsset } from "../resource/fontasset.js";
 import { PointerCursor } from "./pointercursor.js";
 import { FrameProfilerSection, readFrameProfileTextList } from "./graphic/frameprofiler.js";
+import { QualitySettings, QualityLevel, QualityItem, ScreenMsaaPath } from "./qualitysettings.js";
 
 
 // 최대 FPS 제한에서 제 차례보다 일찍 온 프레임도 처리하는 여유. (밀리초) 주사율의 흔들림 때문에 제 차례보다 조금 일찍 온 프레임을 건너뛰지 않게 한다.
@@ -185,6 +186,19 @@ export class EngineConfiguration extends Object {
 	// 주소에 ?profile 을 붙여도 켜진다. (?profile=0 은 켜지 않는다) 나중에 켜려면 Engine.setFrameProfilerEnabled(true).
 	// 예: engineConfiguration.useFrameProfiler = true; (기기마다 병목 재기)
 	/** @type { boolean } */ useFrameProfiler;
+	// 처음 품질 단계. (QualityLevel, 기본 QualityLevel.medium 이 지금 엔진의 처음 값이다. 빈 글이면 보통)
+	// 엔진이 이 단계로 품질 설정(Engine.getQualitySettings)을 짓는다. 실행 중에는 품질 설정의 setLevel 로 바꾼다.
+	// (트랙 기본 셋업은 vanilla.js 낮음에서 보통이고, 템플릿이 게임 코드에 이 줄을 드러내 적는다. 게임이 '처음 값은 최고' 를 원하면 처음 실행 때 setLevel 로 고른다)
+	// 예: engineConfiguration.qualityLevel = QualityLevel.low; (모바일 웹)
+	/** @type { string } */ qualityLevel;
+	// 처음 덮어쓸 품질 항목. ({ QualityItem 의 이름: 값 }, 처음 null 이면 없음) 단계 값 위에 항목만 덮어쓴다.
+	// antialias 가 false 면 screenMsaaSampleCount 0 을 덮어쓴 것과 같고, 여기에 screenMsaaSampleCount 를 주면 그 값이 이긴다.
+	// 예: engineConfiguration.qualityValues = { renderScale: 0.75 };
+	/** @type { object | null } */ qualityValues;
+	// 화면 MSAA 길. (ScreenMsaaPath.engine 이 기본, 생성 때 정한다)
+	// engine 은 엔진이 화면 판을 지어 실행 중 바꾼 screenMsaaSampleCount 가 다음 프레임부터 걸리고, canvas 는 캔버스 antialias 로 맡아 다음 실행부터 걸린다.
+	// (엔진 화면 판이 들어오기 전에는 두 길 모두 캔버스 antialias 로 그린다)
+	/** @type { string } */ screenMsaaPath;
 
 	//==============================================================================
 	// 생성.
@@ -211,6 +225,9 @@ export class EngineConfiguration extends Object {
 		this.minCanvasAspectRatio = 0;
 		this.resumeAudioOnTouchEnd = false;
 		this.colorSpace = ColorSpace.gamma;
+		this.qualityLevel = QualityLevel.medium;
+		this.qualityValues = null;
+		this.screenMsaaPath = ScreenMsaaPath.engine;
 	}
 }
 
@@ -272,6 +289,7 @@ export class Engine extends Object {
 	/** @private @type { Array<Function> } */ #graphicContextEventListeners; // 그래픽 컨텍스트 이벤트 리스너. ((graphicContextEvent) => void)
 	/** @private @type { Array<Function> } */ #pageEventListeners; // 페이지 이벤트 리스너. ((pageEvent) => void)
 	/** @private @type { object | null } */ #gpuThroughputMeasurement; // 재고 있는 GPU 처리량. (없으면 null, measureGpuThroughput)
+	/** @private @type { QualitySettings } */ #qualitySettings; // 품질 설정. (EngineConfiguration 의 qualityLevel, qualityValues 로 짓는다)
 
 	//==============================================================================
 	// 생성.
@@ -344,6 +362,17 @@ export class Engine extends Object {
 			this.dispatchGraphicContextEvent(graphicContextEvent);
 		});
 		this.#gpuThroughputMeasurement = null;
+
+		// 품질 설정. (antialias 를 끈 엔진은 screenMsaaSampleCount 0 을 덮어쓴 것과 같고, qualityValues 가 준 값이 그 위에 이긴다)
+		const initialQualityValues = {};
+		if (engineConfiguration.antialias === false) {
+			initialQualityValues[QualityItem.screenMsaaSampleCount] = 0;
+		}
+		if (engineConfiguration.qualityValues !== null && engineConfiguration.qualityValues !== undefined) {
+			System.Object.assign(initialQualityValues, engineConfiguration.qualityValues);
+		}
+		const webGL2RenderingContext = this.#graphic.getWebGL2RenderingContext();
+		this.#qualitySettings = new QualitySettings(engineConfiguration.qualityLevel, initialQualityValues, webGL2RenderingContext);
 
 		// 현재 엔진 인스턴스 글로벌 등록. (루트 노드 등 컨텍스트 없는 객체에서 ViewManager 등 접근용)
 		System.vanillaEngine = this;
@@ -1245,6 +1274,10 @@ export class Engine extends Object {
 		const graphic = this.getGraphic();
 		const frameProfiler = graphic.beginFrameProfile();
 
+		// 품질 설정의 바뀜 알림. (지난 프레임 뒤로 바꾼 것을 프레임 첫머리에 한 번 모아 부른다, 리스너가 건 렌더 배율 상한도 이 프레임에 맞춘다)
+		const qualitySettings = this.getQualitySettings();
+		qualitySettings.dispatchChanges();
+
 		// 렌더 배율 상한을 바꿨으면 프레임 머리에서 캔버스 크기를 맞춘다. (그리는 중에 바꾸면 그 프레임이 까맣다)
 		if (this.getViewManager().isViewRectPending()) {
 			this.resize();
@@ -1897,6 +1930,40 @@ export class Engine extends Object {
 	 */
 	getColorSpace() {
 		return this.#graphic.getColorSpace();
+	}
+
+	//==============================================================================
+	// 품질 설정 반환. (EngineConfiguration 의 qualityLevel, qualityValues 로 지은 것, 엔진마다 하나)
+	// - 단계(QualityLevel)와 항목(QualityItem) 값을 쥔다. 바꾸면 다시 켜지 않고 다음 프레임부터 걸린다.
+	// - 바뀜 알림(addChangeListener)은 엔진이 프레임 첫머리에 한 번 모아 부른다.
+	//==============================================================================
+	/**
+	 * @returns { QualitySettings } 품질 설정.
+	 * @example <caption>처음 실행이면 최고 화질로 맞추고 그 뒤로는 저장한 것을 쓰기</caption>
+	 * import { Engine, EngineConfiguration, Scene, LocalStorage, QualityLevel, QualityItem } from "./build/vanilla.js";
+	 *
+	 * const engineConfiguration = new EngineConfiguration();
+	 * engineConfiguration.qualityLevel = QualityLevel.medium;
+	 * const engine = new Engine(engineConfiguration);
+	 * const qualitySettings = engine.getQualitySettings();
+	 * const savedQuality = LocalStorage.getJson("example.quality", null);
+	 * if (savedQuality === null) {
+	 * 	qualitySettings.setLevel(QualityLevel.ultra);
+	 * 	LocalStorage.setJson("example.quality", qualitySettings.toJson());
+	 * }
+	 * else {
+	 * 	qualitySettings.applyJson(savedQuality);
+	 * }
+	 * qualitySettings.addChangeListener((values, changedItemList) => {
+	 * 	console.log(changedItemList, values.screenMsaaSampleCount);
+	 * });
+	 * qualitySettings.setValue(QualityItem.screenMsaaSampleCount, 2);
+	 * LocalStorage.setJson("example.quality", qualitySettings.toJson());
+	 * engine.run(new Scene());
+	 * LocalStorage.remove("example.quality");
+	 */
+	getQualitySettings() {
+		return this.#qualitySettings;
 	}
 
 	//==============================================================================
