@@ -4,6 +4,7 @@
 const System = globalThis;
 import { Object } from "../base/object.js";
 import { isResponseSuccess } from "../resource/responsecheck.js";
+import { TextureQualityTracker, applyBoundTextureQuality, readTextureLevelCount, readTextureQuality } from "./texturequality.js";
 
 
 //==============================================================================
@@ -87,6 +88,7 @@ export class Material extends Object {
 	/** @private @type { number } */ #subsurfaceFactor;
 	/** @private @type { boolean } */ #ownsTextures; // 기본 슬롯 텍스처를 이 머티리얼이 지었는지. (createInstance 로 갈라진 사본은 원본 것을 빌려 쓴다)
 	/** @private @type { number } */ #textureByteCount; // 이 머티리얼이 지은 기본 슬롯 텍스처의 GPU 바이트 수. (밉맵 포함)
+	/** @private @type { TextureQualityTracker } */ #textureQualityTracker; // 기본 슬롯 그림 텍스처의 품질(이방성, 해상도 한계) 다시 걸기. (createInstance 사본과 같이 쓴다)
 
 	//==============================================================================
 	// 생성.
@@ -119,6 +121,7 @@ export class Material extends Object {
 		this.#opacityTexture = null;
 		this.#ownsTextures = true;
 		this.#textureByteCount = 0;
+		this.#textureQualityTracker = new TextureQualityTracker();
 	}
 
 	//==============================================================================
@@ -185,6 +188,8 @@ export class Material extends Object {
 	// - 이미지 서술: { bytes, mimeType, flipY } 또는 { source(캔버스/비트맵), flipY }
 	// - isColorData: sRGB 로 저장된 색 텍스처, 하드웨어 디코드(SRGB8_ALPHA8)로 선형 공간 샘플링.
 	// - anisotropy: 이방성 필터 단계. (확장 미지원 시 무시)
+	// - 품질 항목 textureAnisotropy(텍스처마다, 끔, 강제)와 textureMipmapLimit(TEXTURE_BASE_LEVEL)을 올릴 때의 값으로 건다. 돌려준 텍스처는 부른 쪽 것이라 뒤에 품질이 바뀌어도 다시 걸지 않는다.
+	//   (기본 슬롯 텍스처는 머티리얼이 들고 있어 apply 에서 다시 건다)
 	// - 그림을 다 푼 뒤에 텍스처를 짓는다. (풀지 못하면 텍스처를 남기지 않고, 기다리는 동안 다른 텍스처가 묶여도 이 텍스처에 올린다)
 	//==============================================================================
 	/**
@@ -203,6 +208,9 @@ export class Material extends Object {
 	async #createOwnedTexture(imageDescription, fallbackColor) {
 		const textureCreation = await this.#createTextureWithByteCount(imageDescription, fallbackColor);
 		this.#textureByteCount += textureCreation.byteCount;
+		if (textureCreation.levelCount > 1) {
+			this.#textureQualityTracker.add(textureCreation.glTexture, textureCreation.requestedAnisotropy, textureCreation.levelCount, textureCreation.qualityChangeSerial);
+		}
 		return textureCreation.glTexture;
 	}
 
@@ -217,7 +225,7 @@ export class Material extends Object {
 			const fallbackTexture = webGL2RenderingContext.createTexture();
 			webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, fallbackTexture);
 			webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, webGL2RenderingContext.RGBA8, 1, 1, 0, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, new System.Uint8Array(fallbackColor));
-			return { glTexture: fallbackTexture, byteCount: 4 };
+			return { glTexture: fallbackTexture, byteCount: 4, levelCount: 1, requestedAnisotropy: 0, qualityChangeSerial: -1 };
 		}
 		let imageSource = imageDescription.source;
 		if (!hasSource) {
@@ -240,15 +248,11 @@ export class Material extends Object {
 		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MAG_FILTER, webGL2RenderingContext.LINEAR);
 		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_WRAP_S, webGL2RenderingContext.REPEAT);
 		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_WRAP_T, webGL2RenderingContext.REPEAT);
-		if (imageDescription.anisotropy) {
-			const anisotropicExtension = webGL2RenderingContext.getExtension("EXT_texture_filter_anisotropic");
-			if (anisotropicExtension) {
-				const maximumAnisotropy = webGL2RenderingContext.getParameter(anisotropicExtension.MAX_TEXTURE_MAX_ANISOTROPY_EXT);
-				const anisotropy = System.Math.min(imageDescription.anisotropy, maximumAnisotropy);
-				webGL2RenderingContext.texParameterf(webGL2RenderingContext.TEXTURE_2D, anisotropicExtension.TEXTURE_MAX_ANISOTROPY_EXT, anisotropy);
-			}
-		}
-		return { glTexture: glTexture, byteCount: computeMipmapByteCount(imageBitmap.width, imageBitmap.height) };
+		const requestedAnisotropy = imageDescription.anisotropy ? imageDescription.anisotropy : 0;
+		const levelCount = readTextureLevelCount(imageBitmap.width, imageBitmap.height);
+		const textureQuality = readTextureQuality();
+		applyBoundTextureQuality(webGL2RenderingContext, requestedAnisotropy, levelCount, textureQuality.anisotropyQuality, textureQuality.mipmapLimit, false);
+		return { glTexture: glTexture, byteCount: computeMipmapByteCount(imageBitmap.width, imageBitmap.height), levelCount: levelCount, requestedAnisotropy: requestedAnisotropy, qualityChangeSerial: textureQuality.changeSerial };
 	}
 
 	//==============================================================================
@@ -332,6 +336,7 @@ export class Material extends Object {
 	//==============================================================================
 	apply() {
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		this.#textureQualityTracker.applyIfChanged(webGL2RenderingContext);
 		const shaderProgram = this.getShaderProgram();
 		const baseColorFactor = this.getBaseColorFactor();
 		const baseColorFactorLocation = shaderProgram.getUniformLocation("baseColorFactor");
@@ -477,6 +482,7 @@ export class Material extends Object {
 		material.#extraTextureBindings = new System.Map(this.#extraTextureBindings);
 		material.#ownsTextures = false;
 		material.#textureByteCount = 0;
+		material.#textureQualityTracker = this.#textureQualityTracker;
 		return material;
 	}
 
@@ -574,6 +580,9 @@ export class Material extends Object {
 			if (glTexture && this.#ownsTextures) {
 				webGL2RenderingContext.deleteTexture(glTexture);
 			}
+		}
+		if (this.#ownsTextures) {
+			this.#textureQualityTracker.clear();
 		}
 		this.#textureByteCount = 0;
 		this.#baseColorTexture = null;

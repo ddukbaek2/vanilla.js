@@ -62,11 +62,12 @@ try {
 		await page.setViewport({ width: 640, height: 360, deviceScaleFactor: 1 });
 		await gotoPage(page, "http://127.0.0.1:" + port + "/");
 		const result = await page.evaluate(async (caseName) => {
-			const { Engine, EngineConfiguration, Scene, Vector2, QualityLevel, QualityItem } = await import("/import.js");
-			return await new Promise((resolve) => {
+			const { Engine, EngineConfiguration, Scene, Vector2, QualityLevel, QualityItem, WorldNode, ToonView3D, ToonScreenOutline, ToonVfx, HumanSkinRenderer, ToonRenderer, Material, Matrix4 } = await import("/import.js");
+			const outcome = await new Promise((resolve) => {
 				const eventList = [];
 				let tickCount = 0;
 				let qualitySettings = null;
+				const followList = [];
 				class MainScene extends Scene {
 					tick(timeDelta) {
 						super.tick(timeDelta);
@@ -79,6 +80,60 @@ try {
 							qualitySettings.setValue(QualityItem.renderScale, 0.6);
 							qualitySettings.setValue(QualityItem.fxaa, true);
 							eventList.push({ kind: "changed", renderScale: qualitySettings.getValue(QualityItem.renderScale) });
+						}
+						// 품질 따름: 뷰 매니저의 렌더 배율 상한과 툰 뷰의 렌더 스케일.
+						const viewManager = engine.getViewManager();
+						if (tickCount === 6) {
+							followList.push({ maxRenderPixelRatio: viewManager.getMaxRenderPixelRatio(), isFollowing: viewManager.isQualityFollowing(QualityItem.maxRenderPixelRatio) });
+						}
+						if (tickCount === 7) {
+							viewManager.setMaxRenderPixelRatio(1.5);
+							qualitySettings.setValue(QualityItem.maxRenderPixelRatio, 3);
+						}
+						if (tickCount === 8) {
+							followList.push({ maxRenderPixelRatio: viewManager.getMaxRenderPixelRatio(), isFollowing: viewManager.isQualityFollowing(QualityItem.maxRenderPixelRatio) });
+							viewManager.setQualityFollowing(QualityItem.maxRenderPixelRatio, true);
+						}
+						if (tickCount === 9) {
+							followList.push({ maxRenderPixelRatio: viewManager.getMaxRenderPixelRatio(), isFollowing: viewManager.isQualityFollowing(QualityItem.maxRenderPixelRatio) });
+							const node = new WorldNode();
+							node.setContentSizeXY(32, 32);
+							const view = node.addComponent(ToonView3D);
+							view.followQualitySettings();
+							const followedRenderScale = view.getRenderScale();
+							view.setRenderScale(0.5);
+							const isFollowingAfterSet = view.isQualityFollowing(QualityItem.renderScale);
+							qualitySettings.setValue(QualityItem.renderScale, 0.7);
+							view.followQualitySettings();
+							const keptRenderScale = view.getRenderScale();
+							view.setQualityFollowing(QualityItem.renderScale, true);
+							view.followQualitySettings();
+							followList.push({ followedRenderScale, isFollowingAfterSet, keptRenderScale, refollowedRenderScale: view.getRenderScale(), qualityRenderScale: qualitySettings.getValue(QualityItem.renderScale) });
+							// 화면 바깥선, 툰 파티클, 사람 피부 렌더러. (낮음 단계 0.5, 0.5, 4 를 따르고, 게임이 정하면 그 값, 다시 따르면 단계 값)
+							const gl = engine.getGraphic().getWebGL2RenderingContext();
+							const outline = new ToonScreenOutline(gl);
+							const vfx = new ToonVfx(gl);
+							const skinRenderer = new HumanSkinRenderer(gl);
+							outline.followQualitySettings();
+							vfx.followQualitySettings();
+							skinRenderer.followQualitySettings();
+							const followed = [outline.getResolutionScale(), vfx.getCountRatio(), skinRenderer.getShadowSampleCount()];
+							outline.setResolutionScale(0.75);
+							vfx.setCountRatio(0.25);
+							skinRenderer.setShadowSampleCount(20);
+							outline.followQualitySettings();
+							vfx.followQualitySettings();
+							skinRenderer.followQualitySettings();
+							const kept = [outline.getResolutionScale(), vfx.getCountRatio(), skinRenderer.getShadowSampleCount()];
+							const following = [outline.isQualityFollowing(QualityItem.outlineResolutionScale), vfx.isQualityFollowing(QualityItem.particleCountRatio), skinRenderer.isQualityFollowing(QualityItem.skinShadowSampleCount)];
+							outline.setQualityFollowing(QualityItem.outlineResolutionScale, true);
+							vfx.setQualityFollowing(QualityItem.particleCountRatio, true);
+							skinRenderer.setQualityFollowing(QualityItem.skinShadowSampleCount, true);
+							outline.followQualitySettings();
+							vfx.followQualitySettings();
+							skinRenderer.followQualitySettings();
+							const refollowed = [outline.getResolutionScale(), vfx.getCountRatio(), skinRenderer.getShadowSampleCount()];
+							followList.push({ followed, kept, following, refollowed });
 						}
 						if (tickCount === 10) {
 							const deviceLimits = qualitySettings.readDeviceLimits();
@@ -93,7 +148,7 @@ try {
 							};
 							const gl = engine.getGraphic().getWebGL2RenderingContext();
 							const glError = gl.getError();
-							resolve({ eventList, initial, deviceLimits, effectiveValues, glError });
+							resolve({ eventList, initial, deviceLimits, effectiveValues, glError, followList });
 						}
 					}
 				}
@@ -127,6 +182,38 @@ try {
 				});
 				engine.run(new MainScene());
 			});
+			// 텍스처 품질. (낮음: 이방성 끔 1, 해상도 한계 1 → TEXTURE_BASE_LEVEL 1, 바뀌면 툰 렌더러가 다음 beginFrame 에서 다시 건다)
+			const engine = Engine.getEngine();
+			const qualitySettings = engine.getQualitySettings();
+			const gl = engine.getGraphic().getWebGL2RenderingContext();
+			const anisotropicExtension = gl.getExtension("EXT_texture_filter_anisotropic");
+			const readTextureState = (texture) => {
+				gl.bindTexture(gl.TEXTURE_2D, texture);
+				const state = { baseLevel: gl.getTexParameter(gl.TEXTURE_2D, gl.TEXTURE_BASE_LEVEL), anisotropy: anisotropicExtension ? gl.getTexParameter(gl.TEXTURE_2D, anisotropicExtension.TEXTURE_MAX_ANISOTROPY_EXT) : -1 };
+				gl.bindTexture(gl.TEXTURE_2D, null);
+				return state;
+			};
+			qualitySettings.clearAllValues();
+			qualitySettings.setLevel(QualityLevel.low);
+			const textureCanvas = document.createElement("canvas");
+			textureCanvas.width = 16;
+			textureCanvas.height = 16;
+			const materialTexture = await new Material(gl, null).createTexture({ source: textureCanvas, flipY: false, isColorData: false, anisotropy: 2 }, [255, 255, 255, 255]);
+			const materialLow = readTextureState(materialTexture);
+			const toonRenderer = new ToonRenderer(gl);
+			const toonTexture = toonRenderer.createTexture({ width: 16, height: 16, data: new Uint8Array(16 * 16 * 4) });
+			const toonLow = readTextureState(toonTexture);
+			qualitySettings.setLevel(QualityLevel.medium);
+			qualitySettings.setValue(QualityItem.textureAnisotropy, 4);
+			const toonBeforeFrame = readTextureState(toonTexture);
+			toonRenderer.beginFrame(Matrix4.createIdentity());
+			toonRenderer.endFrame();
+			const toonFollowed = readTextureState(toonTexture);
+			const materialKept = readTextureState(materialTexture);
+			toonRenderer.deleteTexture(toonTexture);
+			gl.deleteTexture(materialTexture);
+			outcome.textureCheck = { hasAnisotropy: anisotropicExtension !== null, materialLow, toonLow, toonBeforeFrame, toonFollowed, materialKept, glError: gl.getError() };
+			return outcome;
 		}, caseName);
 		await page.close();
 		resultList.push({ caseName, result });
@@ -144,7 +231,7 @@ for (const { caseName, result } of resultList) {
 	check(glError === 0, caseName + ": GL 오류 없음 " + glError);
 
 	// 알림: 5 번째 tick 에서 바꾼 것을 다음 프레임 첫머리(6 번째 tick 앞)에 한 번.
-	const notifyEventList = eventList.filter((event) => event.kind === "notify");
+	const notifyEventList = eventList.filter((event) => event.kind === "notify" && event.tickCount <= 5);
 	check(notifyEventList.length === 1, caseName + ": 알림 한 번 " + JSON.stringify(notifyEventList));
 	const notifyIndex = eventList.findIndex((event) => event.kind === "notify");
 	const changedIndex = eventList.findIndex((event) => event.kind === "changed");
@@ -153,6 +240,25 @@ for (const { caseName, result } of resultList) {
 	check(changedIndex < notifyIndex && notifyIndex === tick6Index - 1, caseName + ": 알림은 바꾼 tick 뒤, 다음 tick 바로 앞 " + changedIndex + " " + notifyIndex + " " + tick6Index);
 	check(notifyEventList[0].frameNumber === eventList[tick6Index].frameNumber, caseName + ": 알림은 다음 프레임 " + notifyEventList[0].frameNumber + " " + eventList[tick6Index].frameNumber);
 	check(notifyEventList[0].renderScale === 0.6 && notifyEventList[0].changedItemList.includes("renderScale") && notifyEventList[0].changedItemList.includes("fxaa"), caseName + ": 알림 값과 바뀐 항목 " + JSON.stringify(notifyEventList[0]));
+
+	// 품질 따름. (뷰 매니저 렌더 배율 상한: 낮음 2, 게임이 정하면 따름 끔, 다시 따르면 항목 값 3 / 툰 뷰 렌더 스케일)
+	const followList = result.followList;
+	check(followList[0].maxRenderPixelRatio === 2 && followList[0].isFollowing, caseName + ": 뷰 매니저가 낮음 단계 렌더 배율 상한을 따름 " + JSON.stringify(followList[0]));
+	check(followList[1].maxRenderPixelRatio === 1.5 && !followList[1].isFollowing, caseName + ": setMaxRenderPixelRatio 뒤 따르지 않음 " + JSON.stringify(followList[1]));
+	check(followList[2].maxRenderPixelRatio === 3 && followList[2].isFollowing, caseName + ": 다시 따르면 항목 값 " + JSON.stringify(followList[2]));
+	check(JSON.stringify(followList[4]) === JSON.stringify({ followed: [0.5, 0.5, 4], kept: [0.75, 0.25, 20], following: [false, false, false], refollowed: [0.5, 0.5, 4] }), caseName + ": 바깥선, 파티클, 피부 그림자 따름 " + JSON.stringify(followList[4]));
+	check(followList[3].followedRenderScale === 0.6 && !followList[3].isFollowingAfterSet && followList[3].keptRenderScale === 0.5 && followList[3].refollowedRenderScale === 0.7, caseName + ": 툰 뷰 렌더 스케일 따름 " + JSON.stringify(followList[3]));
+
+	// 텍스처 품질.
+	const textureCheck = result.textureCheck;
+	const lowAnisotropy = textureCheck.hasAnisotropy ? 1 : -1;
+	const forcedAnisotropy = textureCheck.hasAnisotropy ? 4 : -1;
+	check(textureCheck.glError === 0, caseName + ": 텍스처 품질 GL 오류 없음 " + textureCheck.glError);
+	check(textureCheck.materialLow.baseLevel === 1 && textureCheck.materialLow.anisotropy === lowAnisotropy, caseName + ": 재질 텍스처가 낮음 단계로 올라감 " + JSON.stringify(textureCheck.materialLow));
+	check(textureCheck.toonLow.baseLevel === 1 && textureCheck.toonLow.anisotropy === lowAnisotropy, caseName + ": 툰 텍스처가 낮음 단계로 올라감 " + JSON.stringify(textureCheck.toonLow));
+	check(textureCheck.toonBeforeFrame.baseLevel === 1, caseName + ": 프레임 입구 전에는 그대로 " + JSON.stringify(textureCheck.toonBeforeFrame));
+	check(textureCheck.toonFollowed.baseLevel === 0 && textureCheck.toonFollowed.anisotropy === forcedAnisotropy, caseName + ": 툰 텍스처가 바뀐 값을 따름 " + JSON.stringify(textureCheck.toonFollowed));
+	check(textureCheck.materialKept.baseLevel === 1, caseName + ": createTexture 로 돌려준 재질 텍스처는 부른 쪽 것이라 다시 걸지 않음 " + JSON.stringify(textureCheck.materialKept));
 
 	// 기기 한도와 실제 값.
 	check(deviceLimits !== null && deviceLimits.maximumSampleCount >= 4 && deviceLimits.maximumTextureSize >= 2048 && deviceLimits.maximumAnisotropy >= 1 && typeof deviceLimits.isFloatColorSupported === "boolean", caseName + ": 기기 한도 " + JSON.stringify(deviceLimits));

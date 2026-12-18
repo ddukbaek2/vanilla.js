@@ -12,6 +12,7 @@ import { ColorSpace, readColorSpace, readEngineColorSpace, addColorSpaceDefine }
 import { isResponseSuccess } from "../../resource/responsecheck.js";
 import { VERTEX_FLOAT_COUNT, SKIN_FLOAT_COUNT } from "./meshbuilder.js";
 import { ToonLightSet, TOON_MAXIMUM_POINT_LIGHTS, TOON_MAXIMUM_BAND_STEPS } from "./toonlightset.js";
+import { TextureQualityTracker, applyBoundTextureQuality, readTextureLevelCount, readTextureQuality } from "../texturequality.js";
 import { ToonMaterial, ToonInstanceLayout, ToonBlendMode, ToonMatcapBlend, ToonShadeColorBlend, ToonBufferUsage, TOON_INSTANCE_MATRIX_NAME, TOON_INSTANCE_TINT_NAME } from "./toonmaterial.js";
 
 
@@ -2970,6 +2971,7 @@ export class ToonRenderer {
 	/** @private @type { object | null } */ #lastProgramKey; // 마지막으로 찾은 프로그램 셋의 머티리얼과 인스턴스 꼴. ({ material, instanceLayout, programSet })
 	/** @private @type { Float32Array } */ #morphWeightValues; // 모프 가중치를 vec4 칸에 맞춰 채우는 자리. (TOON_MAXIMUM_MORPH_TARGETS 개, 넘는 칸은 0)
 	/** @private @type { string } */ #colorSpace; // 색 공간. (ColorSpace, 생성 때 정함, 프로그램의 정의와 색 텍스처 형식을 가른다)
+	/** @private @type { TextureQualityTracker } */ #textureQualityTracker; // createTexture 로 지은 밉맵 텍스처의 품질(이방성, 해상도 한계) 다시 걸기. (deleteTexture 가 뺀다)
 
 	//==============================================================================
 	// 생성.
@@ -2982,6 +2984,7 @@ export class ToonRenderer {
 	constructor(webGL2RenderingContext, options = null) {
 		this.#webGL2RenderingContext = webGL2RenderingContext;
 		this.#colorSpace = options !== null && options.colorSpace !== undefined ? readColorSpace(options.colorSpace) : readEngineColorSpace();
+		this.#textureQualityTracker = new TextureQualityTracker();
 		this.#stateCache = WebGLStateCache.attach(webGL2RenderingContext);
 		this.#uniformSlotTable = new System.WeakMap();
 		this.#uniformSerial = 1;
@@ -4291,6 +4294,7 @@ export class ToonRenderer {
 	//   GPU 가 읽을 때 선형으로 풀어 거르기와 밉맵이 선형 공간에서 일어나고, 셰이더는 받은 값을 선형 색으로 그대로 쓴다. (유니티, 언리얼의 sRGB 텍스처와 같음)
 	//   노멀, 마스크, 번호 같은 자료 텍스처는 isColorData: false 로 RGBA8 에 그대로 올린다. (머티리얼 조각이 읽는 자료)
 	// - 감마 색 공간(기본)은 isColorData 와 상관없이 RGBA 로 올리고 셰이더가 색 텍스처를 pow 2.2 로 선형으로 바꾼다. (지금까지와 같음)
+	// - 밉맵 텍스처는 품질 항목 textureAnisotropy(강제일 때, 가까운 화소 거르기는 빼고)와 textureMipmapLimit(TEXTURE_BASE_LEVEL)를 따른다. 올릴 때 걸고, 바뀌면 다음 beginFrame 에서 다시 건다.
 	//==============================================================================
 	/**
 	 * @param { object } source - ImageBitmap, 캔버스, 이미지, ImageData 나 { width, height, data }.
@@ -4345,6 +4349,11 @@ export class ToonRenderer {
 		if (isMipmapped) {
 			webGL2RenderingContext.generateMipmap(webGL2RenderingContext.TEXTURE_2D);
 			minifyFilter = isFiltered ? webGL2RenderingContext.LINEAR_MIPMAP_LINEAR : webGL2RenderingContext.NEAREST_MIPMAP_NEAREST;
+			const requestedAnisotropy = isFiltered ? 0 : -1;
+			const levelCount = readTextureLevelCount(source.width, source.height);
+			const textureQuality = readTextureQuality();
+			applyBoundTextureQuality(webGL2RenderingContext, requestedAnisotropy, levelCount, textureQuality.anisotropyQuality, textureQuality.mipmapLimit, false);
+			this.#textureQualityTracker.add(texture, requestedAnisotropy, levelCount, textureQuality.changeSerial);
 		}
 		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MIN_FILTER, minifyFilter);
 		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MAG_FILTER, magnifyFilter);
@@ -4478,6 +4487,7 @@ export class ToonRenderer {
 		if (texture === null) {
 			return;
 		}
+		this.#textureQualityTracker.remove(texture);
 		this.getWebGL2RenderingContext().deleteTexture(texture);
 	}
 
@@ -5156,6 +5166,7 @@ export class ToonRenderer {
 	 * @param { Matrix4 } viewProjectionMatrix - 보기와 투영 행렬. (투영 x 보기)
 	 */
 	beginFrame(viewProjectionMatrix) {
+		this.#textureQualityTracker.applyIfChanged(this.getWebGL2RenderingContext());
 		const elements = viewProjectionMatrix.getElements();
 		this.#viewProjectionElements.set(elements);
 		this.#frustumPlanes = extractFrustumPlanes(viewProjectionMatrix);
