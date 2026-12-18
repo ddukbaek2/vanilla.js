@@ -237,6 +237,7 @@ export { MouseButton, TouchPhase, TouchPoint, InputDevice } from "./src/core/inp
 export { InputActions } from "./src/core/inputactions.js";
 export { GamepadKind, readGamepadKind } from "./src/core/gamepadmanager.js";
 export { Camera3D } from "./src/graphics3d/camera3d.js";
+export { LodGroup } from "./src/graphics3d/lodgroup.js";
 export { CameraShake, createOffsetViewMatrix } from "./src/graphics3d/camerashake.js";
 export { ToonDrawQueue } from "./src/graphics3d/toon/toondrawqueue.js";
 export { ToonView3D } from "./src/graphics3d/toon/toonview3d.js";

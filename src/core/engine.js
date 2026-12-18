@@ -257,6 +257,7 @@ export class Engine extends Object {
 	/** @private @type { number } */ #frameLimitStartTimestamp; // 최대 FPS 제한에서 프레임 수를 세기 시작한 시각. (밀리초, 아직 없으면 -1)
 	/** @private @type { number } */ #frameLimitFrameCount; // 세기 시작한 뒤 처리한 프레임 수.
 	/** @private @type { number } */ #frameLimitFramePerSecond; // 세고 있는 최대 FPS. (바뀌면 다시 센다)
+	/** @private @type { number } */ #lodBias; // 전역 LOD 배율. (LodGroup 의 화면 높이 비율에 곱한다, 기본 1)
 	/** @private @type { Rect } */ #statisticsTextRect;
 	/** @private @type { Version } */ #version;
 	/** @private @type { Map<number, Array<Function>> } */ #frameCaptureRequests; // 프레임 번호 → 화면을 받을 함수 목록. (검증용 화면 저장)
@@ -317,6 +318,7 @@ export class Engine extends Object {
 		this.#frameLimitStartTimestamp = -1;
 		this.#frameLimitFrameCount = 0;
 		this.#frameLimitFramePerSecond = 0;
+		this.#lodBias = 1;
 
 		this.#statisticsTextRect = Rect.zero();
 		this.#version = Version.create(0, 4, 2);
@@ -1933,6 +1935,39 @@ export class Engine extends Object {
 	getMaximumFramePerSecond() {
 		const engineConfiguration = this.getEngineConfiguration();
 		return engineConfiguration.maximumFramePerSecond;
+	}
+
+	//==============================================================================
+	// 전역 LOD 배율 설정. (유니티 QualitySettings.lodBias, 실행 중에 바꿀 수 있다)
+	// - LodGroup 이 화면 높이 비율에 곱한다. 1 보다 크면 멀리까지 고운 단계를 쓰고, 작으면 가까이서도 거친 단계로 바꾼다.
+	// - 0 보다 크고 유한한 수가 아니면 1 로 둔다.
+	//==============================================================================
+	/**
+	 * @param { number } lodBias LOD 배율. (기본 1)
+	 * @example <caption>낮은 품질에서 거친 단계로 일찍 바꾸기</caption>
+	 * import { Engine } from "./vanilla.js";
+	 * const engine = Engine.getEngine();
+	 * if (engine !== undefined) {
+	 * 	engine.setLodBias(0.7);
+	 * 	console.log(engine.getLodBias());
+	 * }
+	 */
+	setLodBias(lodBias) {
+		if (typeof lodBias !== "number" || !System.Number.isFinite(lodBias) || lodBias <= 0) {
+			this.#lodBias = 1;
+			return;
+		}
+		this.#lodBias = lodBias;
+	}
+
+	//==============================================================================
+	// 전역 LOD 배율 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } LOD 배율. (기본 1)
+	 */
+	getLodBias() {
+		return this.#lodBias;
 	}
 
 	//==============================================================================
