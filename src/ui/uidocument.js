@@ -15,6 +15,7 @@ import { RichText } from "../core/component/richtext.js";
 import { Mask } from "../core/component/mask.js";
 import { Outline } from "../core/component/outline.js";
 import { BoxShadow } from "../core/component/boxshadow.js";
+import { BackdropBlur } from "../core/component/backdropblur.js";
 import { SoftShade } from "../core/component/softshade.js";
 import { ShadowText } from "../core/component/shadowtext.js";
 import { ShadowImage } from "../core/component/shadowimage.js";
@@ -91,6 +92,7 @@ const DEFAULT_COMPONENT_TYPE_TABLE = {
 	Mask: Mask,
 	Outline: Outline,
 	BoxShadow: BoxShadow,
+	BackdropBlur: BackdropBlur,
 	SoftShade: SoftShade,
 	ShadowText: ShadowText,
 	UIProgressRing: UIProgressRing,
@@ -1504,6 +1506,7 @@ export class UIDocument extends Object {
 	registerEditorTypes() {
 		// 표를 함수 안에서 만든다. (uilistview.js 가 이 모듈을 불러 서로 부르므로 모듈을 읽을 때는 아직 클래스가 없을 수 있다)
 		const editorComponentTypeList = [
+			["BackdropBlur", BackdropBlur],
 			["BoxShadow", BoxShadow],
 			["ButtonMotion", ButtonMotion],
 			["HeatHazeEffect", HeatHazeEffect],

@@ -17,6 +17,7 @@ import { TextStringTextureCache } from "./graphic/textstringtexturecache.js";
 import { WebGLStateCache } from "./graphic/webglstatecache.js";
 import { GpuMemoryTracker } from "./graphic/gpumemorytracker.js";
 import { FrameProfiler } from "./graphic/frameprofiler.js";
+import { BackdropBlurRenderer, BACKDROP_BLUR_IDENTITY_SIGMA } from "./graphic/backdropblurrenderer.js";
 import { ColorSpace, readColorSpace } from "./graphic/colorspace.js";
 import * as Math from "../base/math.js";
 
@@ -863,6 +864,9 @@ export class Graphic extends Object {
 	/** @private @type { object[] } */ #opacityLayerTargetPool; // 다 쓴 투명도 층 칸. ({ texture, framebuffer, stencilRenderbuffer, width, height }, 다시 쓴다)
 	/** @private @type { object } */ #backdropRect; // 떠 올 영역. ({ x, y, width, height } GL 픽셀, 왼쪽 아래 원점, 고쳐 쓴다)
 	/** @private @type { boolean } */ #isStencilRecording; // 스텐실에 자르기 영역을 적는 중인지. (색을 쓰지 않으므로 섞지 않는다)
+	/** @private @type { boolean } */ #isBackdropBlurEnabled; // UI 뒤 흐림을 그리는지. (setBackdropBlurEnabled, 처음 참)
+	/** @private @type { number } */ #backdropBlurResolutionScale; // UI 뒤 흐림의 해상도 배율. (setBackdropBlurResolutionScale, 처음 1)
+	/** @private @type { BackdropBlurRenderer | null } */ #backdropBlurRenderer; // UI 뒤 흐림 그리개. (지연 생성)
 	/** @private @type { TransformMatrix } */ #identityTransformMatrix; // 덧그림 칸을 옮겨 그릴 때 쓰는 단위 행렬.
 	/** @private @type { object[] } */ #particleGroupRectList; // 셰이더 섞기로 함께 그릴 파티클 쿼드의 영역. (SHADER_BLEND_PARTICLE_GROUP_CAPACITY 칸, 고쳐 쓴다)
 	/** @private @type { Color } */ #fillColor;
@@ -1087,6 +1091,9 @@ export class Graphic extends Object {
 		this.#opacityLayerTargetPool = [];
 		this.#backdropRect = { x: 0, y: 0, width: 0, height: 0 };
 		this.#isStencilRecording = false;
+		this.#isBackdropBlurEnabled = true;
+		this.#backdropBlurResolutionScale = 1;
+		this.#backdropBlurRenderer = null;
 		this.#identityTransformMatrix = new TransformMatrix();
 		this.#particleGroupRectList = [];
 		for (let rectIndex = 0; rectIndex < SHADER_BLEND_PARTICLE_GROUP_CAPACITY; ++rectIndex) {
@@ -1246,6 +1253,9 @@ export class Graphic extends Object {
 		this.#stateStack.length = 0;
 		this.#isUploadedUniformKnown = false;
 		this.#framebufferFormatTable.clear();
+		if (this.#backdropBlurRenderer !== null) {
+			this.#backdropBlurRenderer.beginFrame();
+		}
 		this.#transformMatrix.setIdentity();
 		this.#globalAlpha = 1.0;
 		this.#imageTintColor = null;
@@ -2393,6 +2403,7 @@ export class Graphic extends Object {
 		this.#backdropTargetTable.clear();
 		this.#framebufferFormatTable.clear();
 		this.#layerTarget = null;
+		this.#backdropBlurRenderer = null;
 		this.#opacityLayerStack = [];
 		this.#opacityLayerTargetPool = [];
 		this.#uniformLocationProgram = null;
@@ -2592,7 +2603,7 @@ export class Graphic extends Object {
 	/**
 	 * 닫을 때까지 GPU 가 그린 시간을 그 이름으로 모은다. 범위 안에서 범위를 열어도 된다. (안 범위 시간은 바깥 범위 total 에도 든다)
 	 * 열고 닫기는 짝이 맞아야 하고 프레임 안에서 닫는다. (프레임 끝에 열린 범위는 엔진이 닫는다)
-	 * 엔진이 이름을 붙인 범위: frame(엔진 프레임 전체), shadowMap, localShadowMap, toonDrawQueue, postProcess, statistics(정보창).
+	 * 엔진이 이름을 붙인 범위: frame(엔진 프레임 전체), shadowMap, localShadowMap, toonDrawQueue, postProcess, backdropBlur(UI 뒤 흐림), statistics(정보창).
 	 * @param { string } name 범위 이름.
 	 * @example <caption>게임의 물 그리기를 범위로 재기</caption>
 	 * import { Engine, EngineConfiguration, Scene, Rect, Vector2 } from "./build/vanilla.js";
@@ -5271,6 +5282,225 @@ export class Graphic extends Object {
 		else {
 			this.drawStrokeRect(rect, lineWidth);
 		}
+	}
+
+	//==============================================================================
+	// UI 뒤 흐림 켜기 설정. (품질 설정, 끄면 drawBackdropBlur 가 그리지 않고 BackdropBlur 는 대신 칠할 색을 칠한다)
+	//==============================================================================
+	/**
+	 * @param { boolean } isBackdropBlurEnabled 그리면 참. (처음 참, 언리얼 Slate.ForceBackgroundBlurLowQualityOverride 의 반대)
+	 */
+	setBackdropBlurEnabled(isBackdropBlurEnabled) {
+		this.#isBackdropBlurEnabled = isBackdropBlurEnabled === true;
+	}
+
+	//==============================================================================
+	// UI 뒤 흐림 켜기 반환.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 그리면 참.
+	 */
+	isBackdropBlurEnabled() {
+		return this.#isBackdropBlurEnabled;
+	}
+
+	//==============================================================================
+	// UI 뒤 흐림의 해상도 배율 설정. (품질 설정, 흐림을 셈할 칸을 화면 화소의 이 배율로 시작한다)
+	// - 큰 시그마는 배율과 관계없이 한 패스의 시그마가 4 텍셀 안에 들 때까지 반씩 줄인다. 배율은 작은 시그마까지 줄여 값을 아낄 때 쓴다. (1 보다 작으면 크롬과 화소가 달라진다)
+	//==============================================================================
+	/**
+	 * @param { number } resolutionScale 해상도 배율. (1 / 16 ~ 1 로 자른다, 유한한 수가 아니거나 0 이하면 무시한다, 처음 1)
+	 */
+	setBackdropBlurResolutionScale(resolutionScale) {
+		if (!System.Number.isFinite(resolutionScale) || resolutionScale <= 0) {
+			return;
+		}
+		this.#backdropBlurResolutionScale = System.Math.min(System.Math.max(resolutionScale, 1 / 16), 1);
+	}
+
+	//==============================================================================
+	// UI 뒤 흐림의 해상도 배율 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 해상도 배율.
+	 */
+	getBackdropBlurResolutionScale() {
+		return this.#backdropBlurResolutionScale;
+	}
+
+	//==============================================================================
+	// UI 뒤 흐림 그리기. (사각형 아래의 지금 화면을 흐려 그 꼴로 깐다, CSS backdrop-filter: blur(), 언리얼 UMG Background Blur)
+	// - 사각형의 화면 경계 상자(화소 경계로 넓히고 화면으로 자른 것)를 지금 프레임버퍼에서 떠 오고, 그 밖은 경계에서 거울로 비춰 흐린다. (크롬과 같다)
+	//   흐린 그림은 drawRoundRect 와 같은 삼각형으로 지금 변환, 전역 투명도, 섞기 모드, 자르기를 지켜 깐다. (같은 둥근 크기의 Paint 와 꼴이 같다)
+	// - 앞서 묶어 둔 것을 먼저 그려 그 화면을 흐리고, 깐 그림은 묶음에 이어 쌓인다. 투명도 층(beginOpacityLayer) 안이면 그 층에 그린 것만 흐린다. (CSS 의 Backdrop Root 와 같다)
+	// - 시그마는 지금 변환의 축 배율을 곱해 화소로 바꾼다. (돌린 사각형은 경계 상자를 화면 축으로 흐린다)
+	// - 셈과 값: 축마다 배율(4 / 시그마 와 해상도 배율 가운데 작은 것)까지 가운데를 기준으로 반씩 줄여 가로, 세로 가우스로 흐린다. (크롬 스키아와 같은 단계)
+	//   떠 오기 한 번, 줄이기 패스(시그마 4 이하는 0, 12 는 2, 40 은 4), 가우스 둘, 그리기 하나다.
+	//   GPU 범위 이름은 backdropBlur 다. (프레임 프로파일러)
+	//==============================================================================
+	/**
+	 * @param { Rect } rect 깔 사각형. (지금 변환 좌표)
+	 * @param { number } roundSize 모서리 반지름. (0 이하면 각진 사각형, 짧은 변의 반을 넘으면 반으로 자른다)
+	 * @param { number } sigma 흐림 시그마. (지금 변환 좌표, CSS blur() 의 길이와 같은 뜻, 화소로 바꿔 0.03 이하면 그리지 않는다)
+	 * @returns { boolean } 흐린 화면을 깔았으면 참. (꺼졌거나, 화면 밖이거나, 흐림이 없거나, 크기가 없으면 거짓)
+	 * @example <caption>그림 위에 흐린 둥근 판 깔기</caption>
+	 * import { Engine, EngineConfiguration, Scene, Vector2, Rect } from "./build/vanilla.js";
+	 *
+	 * class MainScene extends Scene {
+	 * 	draw(graphic) {
+	 * 		super.draw(graphic);
+	 * 		graphic.setFillColor("#3366ff");
+	 * 		graphic.drawCircle(Vector2.create(320, 180), 120);
+	 * 		graphic.drawBackdropBlur(Rect.create(200, 120, 240, 120), 16, 12);
+	 * 		graphic.setFillColor("rgba(255, 255, 255, 0.3)");
+	 * 		graphic.drawRoundRect(Rect.create(200, 120, 240, 120), 16);
+	 * 	}
+	 * }
+	 *
+	 * const engineConfiguration = new EngineConfiguration();
+	 * engineConfiguration.referenceResolutionSize = Vector2.create(640, 360);
+	 * const engine = new Engine(engineConfiguration);
+	 * engine.run(new MainScene());
+	 */
+	drawBackdropBlur(rect, roundSize, sigma) {
+		if (!this.#isBackdropBlurEnabled || this.#isStencilRecording || !(sigma > 0) || !(rect.size.x > 0) || !(rect.size.y > 0)) {
+			return false;
+		}
+		const transformMatrix = this.#transformMatrix;
+		const matrixA = transformMatrix.a;
+		const matrixB = transformMatrix.b;
+		const matrixC = transformMatrix.c;
+		const matrixD = transformMatrix.d;
+		const matrixE = transformMatrix.e;
+		const matrixF = transformMatrix.f;
+		const sigmaX = sigma * System.Math.hypot(matrixA, matrixB);
+		const sigmaY = sigma * System.Math.hypot(matrixC, matrixD);
+		if (sigmaX <= BACKDROP_BLUR_IDENTITY_SIGMA && sigmaY <= BACKDROP_BLUR_IDENTITY_SIGMA) {
+			return false;
+		}
+
+		// 화면 경계 상자. (네 귀퉁이를 옮겨 화소 경계로 넓히고 화면으로 자른다)
+		const leftX = rect.position.x;
+		const topY = rect.position.y;
+		const rightX = leftX + rect.size.x;
+		const bottomY = topY + rect.size.y;
+		let minimumX = System.Infinity;
+		let minimumY = System.Infinity;
+		let maximumX = -System.Infinity;
+		let maximumY = -System.Infinity;
+		for (let cornerIndex = 0; cornerIndex < 4; ++cornerIndex) {
+			const cornerX = cornerIndex === 0 || cornerIndex === 3 ? leftX : rightX;
+			const cornerY = cornerIndex < 2 ? topY : bottomY;
+			const deviceX = matrixA * cornerX + matrixC * cornerY + matrixE;
+			const deviceY = matrixB * cornerX + matrixD * cornerY + matrixF;
+			minimumX = System.Math.min(minimumX, deviceX);
+			minimumY = System.Math.min(minimumY, deviceY);
+			maximumX = System.Math.max(maximumX, deviceX);
+			maximumY = System.Math.max(maximumY, deviceY);
+		}
+		const viewportWidth = this.#appliedViewportWidth;
+		const viewportHeight = this.#appliedViewportHeight;
+		const regionLeftX = System.Math.max(0, System.Math.floor(minimumX));
+		const regionTopY = System.Math.max(0, System.Math.floor(minimumY));
+		const regionRightX = System.Math.min(viewportWidth, System.Math.ceil(maximumX));
+		const regionBottomY = System.Math.min(viewportHeight, System.Math.ceil(maximumY));
+		if (!(regionRightX > regionLeftX && regionBottomY > regionTopY)) {
+			return false;
+		}
+		const backdropRect = this.#backdropRect;
+		backdropRect.x = regionLeftX;
+		backdropRect.y = viewportHeight - regionBottomY;
+		backdropRect.width = regionRightX - regionLeftX;
+		backdropRect.height = regionBottomY - regionTopY;
+
+		// 떠 와서 흐린다. (앞서 묶어 둔 것을 먼저 그린다)
+		this.breakGeometryRecord();
+		this.flushBatch();
+		this.beginGpuScope("backdropBlur");
+		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		const framebuffer = this.getCurrentFramebuffer();
+		this.copyBackdrop(framebuffer, backdropRect);
+		const backdropTarget = this.ensureBackdropTarget(framebuffer);
+		const internalFormat = this.#framebufferFormatTable.get(framebuffer);
+		let isFloatTarget = internalFormat === webGL2RenderingContext.RGBA16F || internalFormat === webGL2RenderingContext.RGBA32F;
+		if (isFloatTarget && webGL2RenderingContext.getExtension("EXT_color_buffer_float") === null) {
+			isFloatTarget = false;
+		}
+		// RGBA32F 칸은 OES_texture_float_linear 가 있어야 쌍선형으로 읽는다.
+		const isSourceFilterable = internalFormat !== webGL2RenderingContext.RGBA32F || webGL2RenderingContext.getExtension("OES_texture_float_linear") !== null;
+		const backdropBlurRenderer = this.ensureBackdropBlurRenderer();
+		const blurredTarget = backdropBlurRenderer.blur(backdropTarget, backdropRect, sigmaX, sigmaY, this.#backdropBlurResolutionScale, isFloatTarget, isSourceFilterable);
+		this.#drawCallCount += backdropBlurRenderer.getLastPassCount();
+		webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, framebuffer);
+		this.restoreRenderState();
+		this.endGpuScope();
+
+		// 흐린 칸을 사각형 꼴로 깐다. (텍스처 좌표는 정점의 화면 자리를 영역에 댄 것, 아래 줄이 0)
+		const vertexData = this.getVertexData();
+		let offset = 0;
+		if (roundSize > 0) {
+			this.writeRoundRectPositionData(rect, roundSize);
+			const firstX = ROUND_RECT_POSITION_DATA[0];
+			const firstY = ROUND_RECT_POSITION_DATA[1];
+			for (let positionIndex = 1; positionIndex < ROUND_RECT_POSITION_COUNT - 1; ++positionIndex) {
+				if (offset + 3 * FLOATS_PER_VERTEX > vertexData.length) {
+					break;
+				}
+				offset = this.writeBackdropBlurVertex(offset, firstX, firstY, backdropRect);
+				offset = this.writeBackdropBlurVertex(offset, ROUND_RECT_POSITION_DATA[positionIndex * 2], ROUND_RECT_POSITION_DATA[positionIndex * 2 + 1], backdropRect);
+				offset = this.writeBackdropBlurVertex(offset, ROUND_RECT_POSITION_DATA[positionIndex * 2 + 2], ROUND_RECT_POSITION_DATA[positionIndex * 2 + 3], backdropRect);
+			}
+		}
+		else {
+			// writeQuad 와 같은 차례.
+			offset = this.writeBackdropBlurVertex(offset, leftX, topY, backdropRect);
+			offset = this.writeBackdropBlurVertex(offset, rightX, topY, backdropRect);
+			offset = this.writeBackdropBlurVertex(offset, leftX, bottomY, backdropRect);
+			offset = this.writeBackdropBlurVertex(offset, leftX, bottomY, backdropRect);
+			offset = this.writeBackdropBlurVertex(offset, rightX, topY, backdropRect);
+			offset = this.writeBackdropBlurVertex(offset, rightX, bottomY, backdropRect);
+		}
+		const whiteColor = this.getWhiteColor();
+		this.drawVertices(offset / FLOATS_PER_VERTEX, blurredTarget.texture, whiteColor);
+		return true;
+	}
+
+	//==============================================================================
+	// UI 뒤 흐림을 깔 정점 하나 적기. (자리는 지금 변환 좌표, 텍스처 좌표는 그 자리의 화면 화소를 떠 온 영역에 댄 것)
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { number } offset 적기 시작할 자리. (플로트 단위)
+	 * @param { number } positionX 자리 x.
+	 * @param { number } positionY 자리 y.
+	 * @param { object } backdropRect 떠 온 영역. ({ x, y, width, height } GL 픽셀, 왼쪽 아래 원점)
+	 * @returns { number } 적은 뒤의 자리.
+	 */
+	writeBackdropBlurVertex(offset, positionX, positionY, backdropRect) {
+		const vertexData = this.getVertexData();
+		const transformMatrix = this.#transformMatrix;
+		const deviceX = transformMatrix.a * positionX + transformMatrix.c * positionY + transformMatrix.e;
+		const deviceY = transformMatrix.b * positionX + transformMatrix.d * positionY + transformMatrix.f;
+		const regionBottomY = this.#appliedViewportHeight - backdropRect.y;
+		vertexData[offset++] = positionX;
+		vertexData[offset++] = positionY;
+		vertexData[offset++] = (deviceX - backdropRect.x) / backdropRect.width;
+		vertexData[offset++] = (regionBottomY - deviceY) / backdropRect.height;
+		return offset;
+	}
+
+	//==============================================================================
+	// UI 뒤 흐림 그리개 반환. (처음 부를 때 짓는다)
+	//==============================================================================
+	/**
+	 * @private
+	 * @returns { BackdropBlurRenderer } UI 뒤 흐림 그리개.
+	 */
+	ensureBackdropBlurRenderer() {
+		if (this.#backdropBlurRenderer === null) {
+			this.#backdropBlurRenderer = new BackdropBlurRenderer(this.getWebGL2RenderingContext());
+		}
+		return this.#backdropBlurRenderer;
 	}
 
 	//==============================================================================
