@@ -7655,7 +7655,7 @@ function addColorSpaceDefine(source, colorSpace) {
 __name(addColorSpaceDefine, "addColorSpaceDefine");
 var System24 = globalThis;
 var QualityLevel = System24.Object.freeze({ low: "low", medium: "medium", high: "high", ultra: "ultra" });
-var QualityItem = System24.Object.freeze({ maxRenderPixelRatio: "maxRenderPixelRatio", renderScale: "renderScale", screenMsaaSampleCount: "screenMsaaSampleCount", postProcessMsaaSampleCount: "postProcessMsaaSampleCount", fxaa: "fxaa", shadowEnabled: "shadowEnabled", shadowResolution: "shadowResolution", shadowFilter: "shadowFilter", localShadowEnabled: "localShadowEnabled", localShadowResolution: "localShadowResolution", localShadowTileResolution: "localShadowTileResolution", characterShadowResolution: "characterShadowResolution", pointLightLimit: "pointLightLimit", ambientOcclusion: "ambientOcclusion", ambientOcclusionResolutionScale: "ambientOcclusionResolutionScale", capsuleAmbientOcclusion: "capsuleAmbientOcclusion", bloomHighPrecision: "bloomHighPrecision", hdr: "hdr", outlineResolutionScale: "outlineResolutionScale", particleCountRatio: "particleCountRatio", textureAnisotropy: "textureAnisotropy", textureMipmapLimit: "textureMipmapLimit", toonFeatureMask: "toonFeatureMask", skinShadowSampleCount: "skinShadowSampleCount", screenSpaceReflection: "screenSpaceReflection", screenSpaceReflectionResolutionScale: "screenSpaceReflectionResolutionScale", screenSpaceReflectionStepCount: "screenSpaceReflectionStepCount", glareStreakCount: "glareStreakCount", glarePassCount: "glarePassCount", viewNormalTarget: "viewNormalTarget", frontHairShadowPath: "frontHairShadowPath", shadowPenetration: "shadowPenetration" });
+var QualityItem = System24.Object.freeze({ maxRenderPixelRatio: "maxRenderPixelRatio", renderScale: "renderScale", screenMsaaSampleCount: "screenMsaaSampleCount", postProcessMsaaSampleCount: "postProcessMsaaSampleCount", fxaa: "fxaa", shadowEnabled: "shadowEnabled", shadowResolution: "shadowResolution", shadowFilter: "shadowFilter", localShadowEnabled: "localShadowEnabled", localShadowResolution: "localShadowResolution", localShadowTileResolution: "localShadowTileResolution", characterShadowResolution: "characterShadowResolution", pointLightLimit: "pointLightLimit", ambientOcclusion: "ambientOcclusion", ambientOcclusionResolutionScale: "ambientOcclusionResolutionScale", capsuleAmbientOcclusion: "capsuleAmbientOcclusion", bloomHighPrecision: "bloomHighPrecision", hdr: "hdr", outlineResolutionScale: "outlineResolutionScale", particleCountRatio: "particleCountRatio", textureAnisotropy: "textureAnisotropy", textureMipmapLimit: "textureMipmapLimit", toonFeatureMask: "toonFeatureMask", skinShadowSampleCount: "skinShadowSampleCount", screenSpaceReflection: "screenSpaceReflection", screenSpaceReflectionResolutionScale: "screenSpaceReflectionResolutionScale", screenSpaceReflectionStepCount: "screenSpaceReflectionStepCount", glareStreakCount: "glareStreakCount", glarePassCount: "glarePassCount", viewNormalTarget: "viewNormalTarget", frontHairShadowPath: "frontHairShadowPath", shadowPenetration: "shadowPenetration", lodBias: "lodBias", backdropBlurEnabled: "backdropBlurEnabled", backdropBlurResolutionScale: "backdropBlurResolutionScale" });
 var ShadowFilter = System24.Object.freeze({ hard: "hard", pcf3x3: "pcf3x3", pcss16: "pcss16", pcss32: "pcss32" });
 var FrontHairShadowPath = System24.Object.freeze({ mesh: "mesh", screenSpace: "screenSpace" });
 var ScreenMsaaPath = System24.Object.freeze({ engine: "engine", canvas: "canvas" });
@@ -7673,7 +7673,7 @@ var SHADOW_RESOLUTION_MINIMUM = 16;
 var SHADOW_RESOLUTION_MAXIMUM = 16384;
 var POINT_LIGHT_LIMIT_MAXIMUM = 8;
 var SKIN_SHADOW_SAMPLE_COUNT_MAXIMUM = 24;
-var QUALITY_ITEM_DESCRIPTION_LIST = System24.Object.freeze([{ item: QualityItem.maxRenderPixelRatio, kind: VALUE_KIND_NUMBER, minimum: 0, maximum: System24.Number.POSITIVE_INFINITY, levelValueList: [2, 0, 0, 0] }, { item: QualityItem.renderScale, kind: VALUE_KIND_NUMBER, minimum: 0.05, maximum: 4, levelValueList: [0.8, 1, 1, 1] }, { item: QualityItem.screenMsaaSampleCount, kind: VALUE_KIND_SAMPLE_COUNT, levelValueList: [0, 4, 4, 8] }, { item: QualityItem.postProcessMsaaSampleCount, kind: VALUE_KIND_SAMPLE_COUNT, levelValueList: [0, 0, 4, 8] }, { item: QualityItem.fxaa, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, false, false, true] }, { item: QualityItem.shadowEnabled, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, true, true, true] }, { item: QualityItem.shadowResolution, kind: VALUE_KIND_INTEGER, minimum: SHADOW_RESOLUTION_MINIMUM, maximum: SHADOW_RESOLUTION_MAXIMUM, levelValueList: [1024, 2048, 2048, 4096] }, { item: QualityItem.shadowFilter, kind: VALUE_KIND_CHOICE, choiceList: System24.Object.values(ShadowFilter), levelValueList: [ShadowFilter.hard, ShadowFilter.pcf3x3, ShadowFilter.pcss16, ShadowFilter.pcss32] }, { item: QualityItem.localShadowEnabled, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, true, true, true] }, { item: QualityItem.localShadowResolution, kind: VALUE_KIND_INTEGER, minimum: SHADOW_RESOLUTION_MINIMUM, maximum: SHADOW_RESOLUTION_MAXIMUM, levelValueList: [1024, 2048, 2048, 4096] }, { item: QualityItem.localShadowTileResolution, kind: VALUE_KIND_INTEGER, minimum: SHADOW_RESOLUTION_MINIMUM, maximum: SHADOW_RESOLUTION_MAXIMUM, levelValueList: [512, 1024, 1024, 2048] }, { item: QualityItem.characterShadowResolution, kind: VALUE_KIND_INTEGER, minimum: 0, maximum: SHADOW_RESOLUTION_MAXIMUM, levelValueList: [0, 0, 1024, 2048] }, { item: QualityItem.pointLightLimit, kind: VALUE_KIND_INTEGER, minimum: 0, maximum: POINT_LIGHT_LIMIT_MAXIMUM, levelValueList: [4, 8, 8, 8] }, { item: QualityItem.ambientOcclusion, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, false, true, true] }, { item: QualityItem.ambientOcclusionResolutionScale, kind: VALUE_KIND_NUMBER, minimum: 0.25, maximum: 1, levelValueList: [0.5, 0.5, 0.5, 1] }, { item: QualityItem.capsuleAmbientOcclusion, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, false, true, true] }, { item: QualityItem.bloomHighPrecision, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, false, true, true] }, { item: QualityItem.hdr, kind: VALUE_KIND_BOOLEAN, levelValueList: [true, true, true, true] }, { item: QualityItem.outlineResolutionScale, kind: VALUE_KIND_NUMBER, minimum: 0.25, maximum: 1, levelValueList: [0.5, 1, 1, 1] }, { item: QualityItem.particleCountRatio, kind: VALUE_KIND_NUMBER, minimum: 0, maximum: 1, levelValueList: [0.5, 1, 1, 1] }, { item: QualityItem.textureAnisotropy, kind: VALUE_KIND_INTEGER, minimum: 0, maximum: 16, levelValueList: [1, 0, 0, 8] }, { item: QualityItem.textureMipmapLimit, kind: VALUE_KIND_INTEGER, minimum: 0, maximum: 3, levelValueList: [1, 0, 0, 0] }, { item: QualityItem.toonFeatureMask, kind: VALUE_KIND_INTEGER, minimum: 0, maximum: System24.Number.MAX_SAFE_INTEGER, levelValueList: [0, 0, 0, 0] }, { item: QualityItem.skinShadowSampleCount, kind: VALUE_KIND_INTEGER, minimum: 1, maximum: SKIN_SHADOW_SAMPLE_COUNT_MAXIMUM, levelValueList: [4, 12, 12, 24] }, { item: QualityItem.screenSpaceReflection, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, false, true, true] }, { item: QualityItem.screenSpaceReflectionResolutionScale, kind: VALUE_KIND_NUMBER, minimum: 0.25, maximum: 1, levelValueList: [0.5, 0.5, 0.5, 1] }, { item: QualityItem.screenSpaceReflectionStepCount, kind: VALUE_KIND_INTEGER, minimum: 1, maximum: 256, levelValueList: [48, 48, 48, 96] }, { item: QualityItem.glareStreakCount, kind: VALUE_KIND_ROUNDED_INTEGER, minimum: 2, maximum: 8, levelValueList: [4, 4, 4, 6] }, { item: QualityItem.glarePassCount, kind: VALUE_KIND_ROUNDED_INTEGER, minimum: 1, maximum: 4, levelValueList: [2, 2, 3, 3] }, { item: QualityItem.viewNormalTarget, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, false, true, true] }, { item: QualityItem.frontHairShadowPath, kind: VALUE_KIND_CHOICE, choiceList: System24.Object.values(FrontHairShadowPath), levelValueList: [FrontHairShadowPath.mesh, FrontHairShadowPath.mesh, FrontHairShadowPath.screenSpace, FrontHairShadowPath.screenSpace] }, { item: QualityItem.shadowPenetration, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, true, true, true] }]);
+var QUALITY_ITEM_DESCRIPTION_LIST = System24.Object.freeze([{ item: QualityItem.maxRenderPixelRatio, kind: VALUE_KIND_NUMBER, minimum: 0, maximum: System24.Number.POSITIVE_INFINITY, levelValueList: [2, 0, 0, 0] }, { item: QualityItem.renderScale, kind: VALUE_KIND_NUMBER, minimum: 0.05, maximum: 4, levelValueList: [0.8, 1, 1, 1] }, { item: QualityItem.screenMsaaSampleCount, kind: VALUE_KIND_SAMPLE_COUNT, levelValueList: [0, 4, 4, 8] }, { item: QualityItem.postProcessMsaaSampleCount, kind: VALUE_KIND_SAMPLE_COUNT, levelValueList: [0, 0, 4, 8] }, { item: QualityItem.fxaa, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, false, false, true] }, { item: QualityItem.shadowEnabled, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, true, true, true] }, { item: QualityItem.shadowResolution, kind: VALUE_KIND_INTEGER, minimum: SHADOW_RESOLUTION_MINIMUM, maximum: SHADOW_RESOLUTION_MAXIMUM, levelValueList: [1024, 2048, 2048, 4096] }, { item: QualityItem.shadowFilter, kind: VALUE_KIND_CHOICE, choiceList: System24.Object.values(ShadowFilter), levelValueList: [ShadowFilter.hard, ShadowFilter.pcf3x3, ShadowFilter.pcss16, ShadowFilter.pcss32] }, { item: QualityItem.localShadowEnabled, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, true, true, true] }, { item: QualityItem.localShadowResolution, kind: VALUE_KIND_INTEGER, minimum: SHADOW_RESOLUTION_MINIMUM, maximum: SHADOW_RESOLUTION_MAXIMUM, levelValueList: [1024, 2048, 2048, 4096] }, { item: QualityItem.localShadowTileResolution, kind: VALUE_KIND_INTEGER, minimum: SHADOW_RESOLUTION_MINIMUM, maximum: SHADOW_RESOLUTION_MAXIMUM, levelValueList: [512, 1024, 1024, 2048] }, { item: QualityItem.characterShadowResolution, kind: VALUE_KIND_INTEGER, minimum: 0, maximum: SHADOW_RESOLUTION_MAXIMUM, levelValueList: [0, 0, 1024, 2048] }, { item: QualityItem.pointLightLimit, kind: VALUE_KIND_INTEGER, minimum: 0, maximum: POINT_LIGHT_LIMIT_MAXIMUM, levelValueList: [4, 8, 8, 8] }, { item: QualityItem.ambientOcclusion, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, false, true, true] }, { item: QualityItem.ambientOcclusionResolutionScale, kind: VALUE_KIND_NUMBER, minimum: 0.25, maximum: 1, levelValueList: [0.5, 0.5, 0.5, 1] }, { item: QualityItem.capsuleAmbientOcclusion, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, false, true, true] }, { item: QualityItem.bloomHighPrecision, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, false, true, true] }, { item: QualityItem.hdr, kind: VALUE_KIND_BOOLEAN, levelValueList: [true, true, true, true] }, { item: QualityItem.outlineResolutionScale, kind: VALUE_KIND_NUMBER, minimum: 0.25, maximum: 1, levelValueList: [0.5, 1, 1, 1] }, { item: QualityItem.particleCountRatio, kind: VALUE_KIND_NUMBER, minimum: 0, maximum: 1, levelValueList: [0.5, 1, 1, 1] }, { item: QualityItem.textureAnisotropy, kind: VALUE_KIND_INTEGER, minimum: 0, maximum: 16, levelValueList: [1, 0, 0, 8] }, { item: QualityItem.textureMipmapLimit, kind: VALUE_KIND_INTEGER, minimum: 0, maximum: 3, levelValueList: [1, 0, 0, 0] }, { item: QualityItem.toonFeatureMask, kind: VALUE_KIND_INTEGER, minimum: 0, maximum: System24.Number.MAX_SAFE_INTEGER, levelValueList: [0, 0, 0, 0] }, { item: QualityItem.skinShadowSampleCount, kind: VALUE_KIND_INTEGER, minimum: 1, maximum: SKIN_SHADOW_SAMPLE_COUNT_MAXIMUM, levelValueList: [4, 12, 12, 24] }, { item: QualityItem.screenSpaceReflection, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, false, true, true] }, { item: QualityItem.screenSpaceReflectionResolutionScale, kind: VALUE_KIND_NUMBER, minimum: 0.25, maximum: 1, levelValueList: [0.5, 0.5, 0.5, 1] }, { item: QualityItem.screenSpaceReflectionStepCount, kind: VALUE_KIND_INTEGER, minimum: 1, maximum: 256, levelValueList: [48, 48, 48, 96] }, { item: QualityItem.glareStreakCount, kind: VALUE_KIND_ROUNDED_INTEGER, minimum: 2, maximum: 8, levelValueList: [4, 4, 4, 6] }, { item: QualityItem.glarePassCount, kind: VALUE_KIND_ROUNDED_INTEGER, minimum: 1, maximum: 4, levelValueList: [2, 2, 3, 3] }, { item: QualityItem.viewNormalTarget, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, false, true, true] }, { item: QualityItem.frontHairShadowPath, kind: VALUE_KIND_CHOICE, choiceList: System24.Object.values(FrontHairShadowPath), levelValueList: [FrontHairShadowPath.mesh, FrontHairShadowPath.mesh, FrontHairShadowPath.screenSpace, FrontHairShadowPath.screenSpace] }, { item: QualityItem.shadowPenetration, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, true, true, true] }, { item: QualityItem.lodBias, kind: VALUE_KIND_NUMBER, minimum: 0.1, maximum: 8, levelValueList: [0.4, 1, 1, 2] }, { item: QualityItem.backdropBlurEnabled, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, true, true, true] }, { item: QualityItem.backdropBlurResolutionScale, kind: VALUE_KIND_NUMBER, minimum: 0.0625, maximum: 1, levelValueList: [0.25, 1, 1, 1] }]);
 var QUALITY_ITEM_DESCRIPTION_MAP = new System24.Map(QUALITY_ITEM_DESCRIPTION_LIST.map((itemDescription) => [itemDescription.item, itemDescription]));
 var QUALITY_ITEM_LIST = System24.Object.freeze(QUALITY_ITEM_DESCRIPTION_LIST.map((itemDescription) => itemDescription.item));
 function createDefaultLevelValueTable() {
@@ -9034,6 +9034,9 @@ var Graphic = class extends Object2 {
   #isBackdropBlurEnabled;
   #backdropBlurResolutionScale;
   #backdropBlurRenderer;
+  #isBackdropBlurEnabledQualityFollowing;
+  #isBackdropBlurResolutionScaleQualityFollowing;
+  #appliedBackdropBlurQualityChangeSerial;
   #identityTransformMatrix;
   #particleGroupRectList;
   #fillColor;
@@ -9231,6 +9234,9 @@ var Graphic = class extends Object2 {
     this.#isBackdropBlurEnabled = true;
     this.#backdropBlurResolutionScale = 1;
     this.#backdropBlurRenderer = null;
+    this.#isBackdropBlurEnabledQualityFollowing = true;
+    this.#isBackdropBlurResolutionScaleQualityFollowing = true;
+    this.#appliedBackdropBlurQualityChangeSerial = -1;
     this.#identityTransformMatrix = new TransformMatrix();
     this.#particleGroupRectList = [];
     for (let rectIndex = 0; rectIndex < SHADER_BLEND_PARTICLE_GROUP_CAPACITY; ++rectIndex) {
@@ -11719,6 +11725,7 @@ var Graphic = class extends Object2 {
     }
   }
   setBackdropBlurEnabled(isBackdropBlurEnabled) {
+    this.#isBackdropBlurEnabledQualityFollowing = false;
     this.#isBackdropBlurEnabled = isBackdropBlurEnabled === true;
   }
   isBackdropBlurEnabled() {
@@ -11728,7 +11735,42 @@ var Graphic = class extends Object2 {
     if (!System26.Number.isFinite(resolutionScale) || resolutionScale <= 0) {
       return;
     }
+    this.#isBackdropBlurResolutionScaleQualityFollowing = false;
     this.#backdropBlurResolutionScale = System26.Math.min(System26.Math.max(resolutionScale, 1 / 16), 1);
+  }
+  setQualityFollowing(item, isFollowing) {
+    if (item === QualityItem.backdropBlurEnabled) {
+      this.#isBackdropBlurEnabledQualityFollowing = isFollowing === true;
+    } else if (item === QualityItem.backdropBlurResolutionScale) {
+      this.#isBackdropBlurResolutionScaleQualityFollowing = isFollowing === true;
+    } else {
+      return;
+    }
+    if (isFollowing === true) {
+      this.#appliedBackdropBlurQualityChangeSerial = -1;
+    }
+  }
+  isQualityFollowing(item) {
+    if (item === QualityItem.backdropBlurEnabled) {
+      return this.#isBackdropBlurEnabledQualityFollowing;
+    }
+    if (item === QualityItem.backdropBlurResolutionScale) {
+      return this.#isBackdropBlurResolutionScaleQualityFollowing;
+    }
+    return false;
+  }
+  followQualitySettings(qualitySettings) {
+    const changeSerial = qualitySettings.getChangeSerial();
+    if (changeSerial === this.#appliedBackdropBlurQualityChangeSerial) {
+      return;
+    }
+    this.#appliedBackdropBlurQualityChangeSerial = changeSerial;
+    if (this.#isBackdropBlurEnabledQualityFollowing) {
+      this.#isBackdropBlurEnabled = qualitySettings.getValue(QualityItem.backdropBlurEnabled) === true;
+    }
+    if (this.#isBackdropBlurResolutionScaleQualityFollowing) {
+      this.#backdropBlurResolutionScale = qualitySettings.getValue(QualityItem.backdropBlurResolutionScale);
+    }
   }
   getBackdropBlurResolutionScale() {
     return this.#backdropBlurResolutionScale;
@@ -16903,6 +16945,8 @@ var Engine = class extends Object2 {
   #frameLimitFrameCount;
   #frameLimitFramePerSecond;
   #lodBias;
+  #isLodBiasQualityFollowing;
+  #appliedLodBiasQualityChangeSerial;
   #statisticsTextRect;
   #version;
   #frameCaptureRequests;
@@ -16966,6 +17010,8 @@ var Engine = class extends Object2 {
     this.#frameLimitFrameCount = 0;
     this.#frameLimitFramePerSecond = 0;
     this.#lodBias = 1;
+    this.#isLodBiasQualityFollowing = true;
+    this.#appliedLodBiasQualityChangeSerial = -1;
     this.#statisticsTextRect = Rect.zero();
     this.#version = Version.create(0, 4, 2);
     this.#frameCaptureRequests = new System41.Map();
@@ -17573,6 +17619,13 @@ var Engine = class extends Object2 {
       graphic.setScreenSampleCount(qualitySettings.getValue(QualityItem.screenMsaaSampleCount));
     }
     this.getViewManager().followQualitySettings(qualitySettings);
+    graphic.followQualitySettings(qualitySettings);
+    if (qualityChangeSerial !== this.#appliedLodBiasQualityChangeSerial) {
+      this.#appliedLodBiasQualityChangeSerial = qualityChangeSerial;
+      if (this.#isLodBiasQualityFollowing) {
+        this.#lodBias = qualitySettings.getValue(QualityItem.lodBias);
+      }
+    }
     if (this.getViewManager().isViewRectPending()) {
       this.resize();
     }
@@ -17918,11 +17971,27 @@ var Engine = class extends Object2 {
     return engineConfiguration.maximumFramePerSecond;
   }
   setLodBias(lodBias) {
+    this.#isLodBiasQualityFollowing = false;
     if (typeof lodBias !== "number" || !System41.Number.isFinite(lodBias) || lodBias <= 0) {
       this.#lodBias = 1;
       return;
     }
     this.#lodBias = lodBias;
+  }
+  setQualityFollowing(item, isFollowing) {
+    if (item !== QualityItem.lodBias) {
+      return;
+    }
+    this.#isLodBiasQualityFollowing = isFollowing === true;
+    if (this.#isLodBiasQualityFollowing) {
+      this.#appliedLodBiasQualityChangeSerial = -1;
+    }
+  }
+  isQualityFollowing(item) {
+    if (item !== QualityItem.lodBias) {
+      return false;
+    }
+    return this.#isLodBiasQualityFollowing;
   }
   getLodBias() {
     return this.#lodBias;
@@ -62255,6 +62324,8 @@ var GraphicsQualityGovernor = class {
   #normalMaxRenderPixelRatio;
   #liteMaxRenderPixelRatio;
   #wasLite;
+  #normalQualityLevel;
+  #liteQualityLevel;
   constructor() {
     this.#quality = GraphicsQuality.auto;
     this.#liteOverride = null;
@@ -62263,6 +62334,8 @@ var GraphicsQualityGovernor = class {
     this.#normalMaxRenderPixelRatio = 0;
     this.#liteMaxRenderPixelRatio = 0;
     this.#wasLite = false;
+    this.#normalQualityLevel = null;
+    this.#liteQualityLevel = null;
   }
   setQuality(quality) {
     const isKnown = quality === GraphicsQuality.high || quality === GraphicsQuality.low;
@@ -62341,6 +62414,32 @@ var GraphicsQualityGovernor = class {
       return false;
     }
     viewManager.setMaxRenderPixelRatio(maxRenderPixelRatio);
+    return true;
+  }
+  setQualityLevels(normalQualityLevel, liteQualityLevel) {
+    const isKnown = System157.Object.values(QualityLevel).includes(normalQualityLevel) && System157.Object.values(QualityLevel).includes(liteQualityLevel);
+    if (!isKnown) {
+      console.warn("GraphicsQualityGovernor: unknown quality level is ignored.");
+      return;
+    }
+    this.#normalQualityLevel = normalQualityLevel;
+    this.#liteQualityLevel = liteQualityLevel;
+  }
+  getNormalQualityLevel() {
+    return this.#normalQualityLevel;
+  }
+  getLiteQualityLevel() {
+    return this.#liteQualityLevel;
+  }
+  applyQualityLevel(qualitySettings) {
+    if (this.#normalQualityLevel === null || this.#liteQualityLevel === null) {
+      return false;
+    }
+    const qualityLevel = this.isLite() ? this.#liteQualityLevel : this.#normalQualityLevel;
+    if (qualitySettings.getLevel() === qualityLevel) {
+      return false;
+    }
+    qualitySettings.setLevel(qualityLevel);
     return true;
   }
 };
