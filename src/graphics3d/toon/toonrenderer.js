@@ -4439,6 +4439,14 @@ export class ToonRenderer {
 				const isLastBand = rowStart + rowCount >= height;
 				if (isLastBand) {
 					this.applyTextureParameters(options);
+					// 밉맵 텍스처는 createTexture 처럼 품질(이방성, 해상도 한계)을 걸고 품질이 바뀌면 다시 건다.
+					if (options.isMipmapped !== false) {
+						const requestedAnisotropy = options.isFiltered !== false ? 0 : -1;
+						const levelCount = readTextureLevelCount(width, height);
+						const textureQuality = readTextureQuality();
+						applyBoundTextureQuality(webGL2RenderingContext, requestedAnisotropy, levelCount, textureQuality.anisotropyQuality, textureQuality.mipmapLimit, false);
+						this.#textureQualityTracker.add(texture, requestedAnisotropy, levelCount, textureQuality.changeSerial);
+					}
 				}
 				webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, null);
 				webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
