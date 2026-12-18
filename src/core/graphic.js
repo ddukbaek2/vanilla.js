@@ -20,7 +20,7 @@ import { FrameProfiler } from "./graphic/frameprofiler.js";
 import { BackdropBlurRenderer, BACKDROP_BLUR_IDENTITY_SIGMA } from "./graphic/backdropblurrenderer.js";
 import { ColorSpace, readColorSpace } from "./graphic/colorspace.js";
 import { ScreenFramebuffer } from "./graphic/screenframebuffer.js";
-import { ScreenMsaaPath, ScreenMsaaResolvePath } from "./qualitysettings.js";
+import { ScreenMsaaPath, ScreenMsaaResolvePath, QualityItem } from "./qualitysettings.js";
 import * as Math from "../base/math.js";
 
 
@@ -869,6 +869,9 @@ export class Graphic extends Object {
 	/** @private @type { boolean } */ #isBackdropBlurEnabled; // UI 뒤 흐림을 그리는지. (setBackdropBlurEnabled, 처음 참)
 	/** @private @type { number } */ #backdropBlurResolutionScale; // UI 뒤 흐림의 해상도 배율. (setBackdropBlurResolutionScale, 처음 1)
 	/** @private @type { BackdropBlurRenderer | null } */ #backdropBlurRenderer; // UI 뒤 흐림 그리개. (지연 생성)
+	/** @private @type { boolean } */ #isBackdropBlurEnabledQualityFollowing; // UI 뒤 흐림 켜기가 품질 항목 backdropBlurEnabled 를 따르는지. (처음 따름, setBackdropBlurEnabled 를 부르면 끈다)
+	/** @private @type { boolean } */ #isBackdropBlurResolutionScaleQualityFollowing; // UI 뒤 흐림 해상도 배율이 품질 항목 backdropBlurResolutionScale 을 따르는지. (처음 따름, setBackdropBlurResolutionScale 을 부르면 끈다)
+	/** @private @type { number } */ #appliedBackdropBlurQualityChangeSerial; // 마지막으로 따른 품질 설정의 바뀜 차례 번호.
 	/** @private @type { TransformMatrix } */ #identityTransformMatrix; // 덧그림 칸을 옮겨 그릴 때 쓰는 단위 행렬.
 	/** @private @type { object[] } */ #particleGroupRectList; // 셰이더 섞기로 함께 그릴 파티클 쿼드의 영역. (SHADER_BLEND_PARTICLE_GROUP_CAPACITY 칸, 고쳐 쓴다)
 	/** @private @type { Color } */ #fillColor;
@@ -1113,6 +1116,9 @@ export class Graphic extends Object {
 		this.#isBackdropBlurEnabled = true;
 		this.#backdropBlurResolutionScale = 1;
 		this.#backdropBlurRenderer = null;
+		this.#isBackdropBlurEnabledQualityFollowing = true;
+		this.#isBackdropBlurResolutionScaleQualityFollowing = true;
+		this.#appliedBackdropBlurQualityChangeSerial = -1;
 		this.#identityTransformMatrix = new TransformMatrix();
 		this.#particleGroupRectList = [];
 		for (let rectIndex = 0; rectIndex < SHADER_BLEND_PARTICLE_GROUP_CAPACITY; ++rectIndex) {
@@ -5325,6 +5331,7 @@ export class Graphic extends Object {
 	 * @param { boolean } isBackdropBlurEnabled 그리면 참. (처음 참, 언리얼 Slate.ForceBackgroundBlurLowQualityOverride 의 반대)
 	 */
 	setBackdropBlurEnabled(isBackdropBlurEnabled) {
+		this.#isBackdropBlurEnabledQualityFollowing = false;
 		this.#isBackdropBlurEnabled = isBackdropBlurEnabled === true;
 	}
 
@@ -5349,7 +5356,79 @@ export class Graphic extends Object {
 		if (!System.Number.isFinite(resolutionScale) || resolutionScale <= 0) {
 			return;
 		}
+		this.#isBackdropBlurResolutionScaleQualityFollowing = false;
 		this.#backdropBlurResolutionScale = System.Math.min(System.Math.max(resolutionScale, 1 / 16), 1);
+	}
+
+	//==============================================================================
+	// UI 뒤 흐림 품질 항목을 따를지 설정. (유니티 카메라의 'Use settings from Render Pipeline Asset' 꼴)
+	// - 그래픽이 따르는 항목은 backdropBlurEnabled 와 backdropBlurResolutionScale 둘이다. 다른 항목은 무시한다.
+	// - setBackdropBlurEnabled, setBackdropBlurResolutionScale 을 부르면 그 항목은 따르지 않고 준 값을 쓴다.
+	// - true 면 다음 프레임 머리에서 품질 설정의 지금 값을 다시 건다. false 면 지금 값을 그대로 둔다.
+	//==============================================================================
+	/**
+	 * @param { string } item 품질 항목. (QualityItem.backdropBlurEnabled, QualityItem.backdropBlurResolutionScale)
+	 * @param { boolean } isFollowing 따를지.
+	 * @example <caption>UI 뒤 흐림 켜기를 게임이 정했다가 다시 품질 단계에 맡기기</caption>
+	 * import { Engine, EngineConfiguration, QualityItem } from "./build/vanilla.js";
+	 *
+	 * const engine = new Engine(new EngineConfiguration());
+	 * const graphic = engine.getGraphic();
+	 * graphic.setBackdropBlurEnabled(false);
+	 * graphic.setQualityFollowing(QualityItem.backdropBlurEnabled, true);
+	 * console.log(graphic.isQualityFollowing(QualityItem.backdropBlurEnabled));
+	 */
+	setQualityFollowing(item, isFollowing) {
+		if (item === QualityItem.backdropBlurEnabled) {
+			this.#isBackdropBlurEnabledQualityFollowing = isFollowing === true;
+		}
+		else if (item === QualityItem.backdropBlurResolutionScale) {
+			this.#isBackdropBlurResolutionScaleQualityFollowing = isFollowing === true;
+		}
+		else {
+			return;
+		}
+		if (isFollowing === true) {
+			this.#appliedBackdropBlurQualityChangeSerial = -1;
+		}
+	}
+
+	//==============================================================================
+	// UI 뒤 흐림 품질 항목을 따르는지 반환.
+	//==============================================================================
+	/**
+	 * @param { string } item 품질 항목.
+	 * @returns { boolean } 따르면 true. (그래픽이 따르지 않는 항목이면 false)
+	 */
+	isQualityFollowing(item) {
+		if (item === QualityItem.backdropBlurEnabled) {
+			return this.#isBackdropBlurEnabledQualityFollowing;
+		}
+		if (item === QualityItem.backdropBlurResolutionScale) {
+			return this.#isBackdropBlurResolutionScaleQualityFollowing;
+		}
+		return false;
+	}
+
+	//==============================================================================
+	// 품질 설정 따르기. (엔진이 프레임 머리에 부른다, 바뀜 차례 번호가 달라졌을 때만 따르는 항목을 건다)
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { object } qualitySettings QualitySettings.
+	 */
+	followQualitySettings(qualitySettings) {
+		const changeSerial = qualitySettings.getChangeSerial();
+		if (changeSerial === this.#appliedBackdropBlurQualityChangeSerial) {
+			return;
+		}
+		this.#appliedBackdropBlurQualityChangeSerial = changeSerial;
+		if (this.#isBackdropBlurEnabledQualityFollowing) {
+			this.#isBackdropBlurEnabled = qualitySettings.getValue(QualityItem.backdropBlurEnabled) === true;
+		}
+		if (this.#isBackdropBlurResolutionScaleQualityFollowing) {
+			this.#backdropBlurResolutionScale = qualitySettings.getValue(QualityItem.backdropBlurResolutionScale);
+		}
 	}
 
 	//==============================================================================

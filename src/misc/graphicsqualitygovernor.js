@@ -3,6 +3,7 @@
 //==============================================================================
 const System = globalThis;
 import { FrameProbe } from "./frameprobe.js";
+import { QualityLevel } from "../core/qualitysettings.js";
 
 
 //==============================================================================
@@ -22,6 +23,8 @@ export const GraphicsQuality = System.Object.freeze({
 // - 매 프레임 update(프레임 초, 최대 프레임) 를 부르면 자동일 때만 FrameProbe 로 잰다. 가벼운 길이 바뀐 프레임에 true 를 돌려준다.
 //   한 번 처지는 기기로 재면 다시 재지 않는다. (FrameProbe 와 같다)
 // - 렌더 배율 상한: setRenderPixelRatioLimits(보통, 가벼운 길) 로 주고 applyRenderPixelRatio(viewManager) 가 바뀔 때만 건다. (0 이면 제한 없음)
+// - 품질 단계 짝: setQualityLevels(보통, 가벼운 길) 로 주고 applyQualityLevel(qualitySettings) 가 isLite 에 맞는 단계로 바꾼다. (단계 짝을 주지 않으면 건드리지 않는다)
+//   자동 조절은 게임이 거버너를 지어 update 를 부를 때만 돈다. 엔진은 거버너를 짓지 않고 몰래 단계를 깎지 않는다.
 // - 가벼운 길에서 무엇을 줄일지(그림자, 바깥선, 효과, 그리는 수)는 게임이 isLite 를 읽어 정한다.
 // - 엔진과 브라우저를 들여오지 않는다. 주소 글은 applyPageQuery 가 지금 페이지에서 읽거나, 부르는 쪽이 applySearchText(location.search) 로 넘긴다.
 //==============================================================================
@@ -54,6 +57,8 @@ export class GraphicsQualityGovernor {
 	/** @private @type { number } */ #normalMaxRenderPixelRatio; // 보통 길의 렌더 배율 상한. (0 이면 제한 없음)
 	/** @private @type { number } */ #liteMaxRenderPixelRatio; // 가벼운 길의 렌더 배율 상한.
 	/** @private @type { boolean } */ #wasLite; // 지난 update 때의 가벼운 길.
+	/** @private @type { string | null } */ #normalQualityLevel; // 보통 길의 품질 단계. (QualityLevel, null 이면 단계를 건드리지 않음)
+	/** @private @type { string | null } */ #liteQualityLevel; // 가벼운 길의 품질 단계. (QualityLevel, null 이면 단계를 건드리지 않음)
 
 	//==============================================================================
 	// 생성. (자동, 덮어쓰기 없음, 렌더 배율 제한 없음)
@@ -66,6 +71,8 @@ export class GraphicsQualityGovernor {
 		this.#normalMaxRenderPixelRatio = 0;
 		this.#liteMaxRenderPixelRatio = 0;
 		this.#wasLite = false;
+		this.#normalQualityLevel = null;
+		this.#liteQualityLevel = null;
 	}
 
 	//==============================================================================
@@ -284,6 +291,72 @@ export class GraphicsQualityGovernor {
 			return false;
 		}
 		viewManager.setMaxRenderPixelRatio(maxRenderPixelRatio);
+		return true;
+	}
+
+	//==============================================================================
+	// 품질 단계 짝 설정. (보통 길과 가벼운 길에서 고를 QualityLevel)
+	//==============================================================================
+	/**
+	 * @param { string } normalQualityLevel 가벼운 길이 아닐 때 고를 단계. (QualityLevel)
+	 * @param { string } liteQualityLevel 가벼운 길일 때 고를 단계. (QualityLevel)
+	 * @example <caption>가벼운 길로 바뀌면 품질 단계를 낮추기</caption>
+	 * import { GraphicsQualityGovernor, QualityLevel, QualitySettings } from "./build/vanilla.js";
+	 *
+	 * const governor = new GraphicsQualityGovernor();
+	 * governor.setQualityLevels(QualityLevel.high, QualityLevel.low);
+	 * governor.setLiteOverride(true);
+	 * const qualitySettings = new QualitySettings();
+	 * const isApplied = governor.applyQualityLevel(qualitySettings);
+	 * console.log(isApplied, qualitySettings.getLevel(), governor.getNormalQualityLevel(), governor.getLiteQualityLevel());
+	 */
+	setQualityLevels(normalQualityLevel, liteQualityLevel) {
+		const isKnown = System.Object.values(QualityLevel).includes(normalQualityLevel) && System.Object.values(QualityLevel).includes(liteQualityLevel);
+		if (!isKnown) {
+			console.warn("GraphicsQualityGovernor: unknown quality level is ignored.");
+			return;
+		}
+		this.#normalQualityLevel = normalQualityLevel;
+		this.#liteQualityLevel = liteQualityLevel;
+	}
+
+	//==============================================================================
+	// 보통 길의 품질 단계 반환.
+	//==============================================================================
+	/**
+	 * @returns { string | null } 보통 길의 단계. (QualityLevel, 주지 않았으면 null)
+	 */
+	getNormalQualityLevel() {
+		return this.#normalQualityLevel;
+	}
+
+	//==============================================================================
+	// 가벼운 길의 품질 단계 반환.
+	//==============================================================================
+	/**
+	 * @returns { string | null } 가벼운 길의 단계. (QualityLevel, 주지 않았으면 null)
+	 */
+	getLiteQualityLevel() {
+		return this.#liteQualityLevel;
+	}
+
+	//==============================================================================
+	// 품질 단계 걸기. (지금 길에 맞는 단계가 QualitySettings 의 지금 단계와 다를 때만, 걸었으면 true)
+	// - 덮어쓴 항목은 건드리지 않는다. 단계 짝을 주지 않았으면 아무것도 하지 않는다.
+	//==============================================================================
+	/**
+	 * @param { object } qualitySettings QualitySettings.
+	 * @returns { boolean } 새 단계를 걸었으면 참. (같아서 그대로 두었거나 단계 짝이 없으면 거짓)
+	 */
+	applyQualityLevel(qualitySettings) {
+		if (this.#normalQualityLevel === null || this.#liteQualityLevel === null) {
+			return false;
+		}
+		const qualityLevel = this.isLite() ? this.#liteQualityLevel : this.#normalQualityLevel;
+		if (qualitySettings.getLevel() === qualityLevel) {
+			return false;
+		}
+		qualitySettings.setLevel(qualityLevel);
 		return true;
 	}
 }

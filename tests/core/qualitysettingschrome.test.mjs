@@ -136,6 +136,22 @@ try {
 							followList.push({ followed, kept, following, refollowed });
 						}
 						if (tickCount === 10) {
+							// LOD 배율과 UI 뒤 흐림. (낮음 단계 0.4, 꺼짐, 0.25 를 따르고, 게임이 정하면 그 값, 다시 따르면 따름 켬)
+							const graphic = engine.getGraphic();
+							const followedQuality = [engine.getLodBias(), graphic.isBackdropBlurEnabled(), graphic.getBackdropBlurResolutionScale()];
+							const followingBefore = [engine.isQualityFollowing(QualityItem.lodBias), graphic.isQualityFollowing(QualityItem.backdropBlurEnabled), graphic.isQualityFollowing(QualityItem.backdropBlurResolutionScale)];
+							engine.setLodBias(1.5);
+							graphic.setBackdropBlurEnabled(true);
+							graphic.setBackdropBlurResolutionScale(0.5);
+							const keptQuality = [engine.getLodBias(), graphic.isBackdropBlurEnabled(), graphic.getBackdropBlurResolutionScale()];
+							const followingAfter = [engine.isQualityFollowing(QualityItem.lodBias), graphic.isQualityFollowing(QualityItem.backdropBlurEnabled), graphic.isQualityFollowing(QualityItem.backdropBlurResolutionScale)];
+							engine.setQualityFollowing(QualityItem.lodBias, true);
+							graphic.setQualityFollowing(QualityItem.backdropBlurEnabled, true);
+							graphic.setQualityFollowing(QualityItem.backdropBlurResolutionScale, true);
+							const followingRestored = [engine.isQualityFollowing(QualityItem.lodBias), graphic.isQualityFollowing(QualityItem.backdropBlurEnabled), graphic.isQualityFollowing(QualityItem.backdropBlurResolutionScale)];
+							followList.push({ followedQuality, followingBefore, keptQuality, followingAfter, followingRestored });
+						}
+						if (tickCount === 10) {
 							const deviceLimits = qualitySettings.readDeviceLimits();
 							qualitySettings.setLevel(QualityLevel.ultra);
 							qualitySettings.setValue(QualityItem.textureAnisotropy, 16);
@@ -247,6 +263,7 @@ for (const { caseName, result } of resultList) {
 	check(followList[1].maxRenderPixelRatio === 1.5 && !followList[1].isFollowing, caseName + ": setMaxRenderPixelRatio 뒤 따르지 않음 " + JSON.stringify(followList[1]));
 	check(followList[2].maxRenderPixelRatio === 3 && followList[2].isFollowing, caseName + ": 다시 따르면 항목 값 " + JSON.stringify(followList[2]));
 	check(JSON.stringify(followList[4]) === JSON.stringify({ followed: [0.5, 0.5, 4], kept: [0.75, 0.25, 20], following: [false, false, false], refollowed: [0.5, 0.5, 4] }), caseName + ": 바깥선, 파티클, 피부 그림자 따름 " + JSON.stringify(followList[4]));
+	check(JSON.stringify(followList[5]) === JSON.stringify({ followedQuality: [0.4, false, 0.25], followingBefore: [true, true, true], keptQuality: [1.5, true, 0.5], followingAfter: [false, false, false], followingRestored: [true, true, true] }), caseName + ": LOD 배율, UI 뒤 흐림 따름 " + JSON.stringify(followList[5]));
 	check(followList[3].followedRenderScale === 0.6 && !followList[3].isFollowingAfterSet && followList[3].keptRenderScale === 0.5 && followList[3].refollowedRenderScale === 0.7, caseName + ": 툰 뷰 렌더 스케일 따름 " + JSON.stringify(followList[3]));
 
 	// 텍스처 품질.

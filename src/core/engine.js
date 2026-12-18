@@ -280,6 +280,8 @@ export class Engine extends Object {
 	/** @private @type { number } */ #frameLimitFrameCount; // 세기 시작한 뒤 처리한 프레임 수.
 	/** @private @type { number } */ #frameLimitFramePerSecond; // 세고 있는 최대 FPS. (바뀌면 다시 센다)
 	/** @private @type { number } */ #lodBias; // 전역 LOD 배율. (LodGroup 의 화면 높이 비율에 곱한다, 기본 1)
+	/** @private @type { boolean } */ #isLodBiasQualityFollowing; // 전역 LOD 배율이 품질 항목 lodBias 를 따르는지. (처음 따름, setLodBias 를 부르면 끈다)
+	/** @private @type { number } */ #appliedLodBiasQualityChangeSerial; // LOD 배율을 마지막으로 따른 품질 설정의 바뀜 차례 번호.
 	/** @private @type { Rect } */ #statisticsTextRect;
 	/** @private @type { Version } */ #version;
 	/** @private @type { Map<number, Array<Function>> } */ #frameCaptureRequests; // 프레임 번호 → 화면을 받을 함수 목록. (검증용 화면 저장)
@@ -363,6 +365,8 @@ export class Engine extends Object {
 		this.#frameLimitFrameCount = 0;
 		this.#frameLimitFramePerSecond = 0;
 		this.#lodBias = 1;
+		this.#isLodBiasQualityFollowing = true;
+		this.#appliedLodBiasQualityChangeSerial = -1;
 
 		this.#statisticsTextRect = Rect.zero();
 		this.#version = Version.create(0, 4, 2);
@@ -1309,6 +1313,15 @@ export class Engine extends Object {
 		// 뷰 매니저가 따르는 품질 항목(렌더 배율 상한)을 건다. (바뀜 차례 번호가 달라졌을 때만, 바뀌면 아래에서 캔버스 크기를 맞춘다)
 		this.getViewManager().followQualitySettings(qualitySettings);
 
+		// 그래픽(UI 뒤 흐림)과 엔진(LOD 배율)이 따르는 품질 항목을 건다. (바뀜 차례 번호가 달라졌을 때만)
+		graphic.followQualitySettings(qualitySettings);
+		if (qualityChangeSerial !== this.#appliedLodBiasQualityChangeSerial) {
+			this.#appliedLodBiasQualityChangeSerial = qualityChangeSerial;
+			if (this.#isLodBiasQualityFollowing) {
+				this.#lodBias = qualitySettings.getValue(QualityItem.lodBias);
+			}
+		}
+
 		// 렌더 배율 상한을 바꿨으면 프레임 머리에서 캔버스 크기를 맞춘다. (그리는 중에 바꾸면 그 프레임이 까맣다)
 		if (this.getViewManager().isViewRectPending()) {
 			this.resize();
@@ -2051,6 +2064,7 @@ export class Engine extends Object {
 	// 전역 LOD 배율 설정. (유니티 QualitySettings.lodBias, 실행 중에 바꿀 수 있다)
 	// - LodGroup 이 화면 높이 비율에 곱한다. 1 보다 크면 멀리까지 고운 단계를 쓰고, 작으면 가까이서도 거친 단계로 바꾼다.
 	// - 0 보다 크고 유한한 수가 아니면 1 로 둔다.
+	// - 부르면 품질 항목 lodBias 를 따르지 않고 이 값을 쓴다. (다시 따르게 하려면 setQualityFollowing)
 	//==============================================================================
 	/**
 	 * @param { number } lodBias LOD 배율. (기본 1)
@@ -2063,11 +2077,52 @@ export class Engine extends Object {
 	 * }
 	 */
 	setLodBias(lodBias) {
+		this.#isLodBiasQualityFollowing = false;
 		if (typeof lodBias !== "number" || !System.Number.isFinite(lodBias) || lodBias <= 0) {
 			this.#lodBias = 1;
 			return;
 		}
 		this.#lodBias = lodBias;
+	}
+
+	//==============================================================================
+	// 품질 항목을 따를지 설정. (유니티 카메라의 'Use settings from Render Pipeline Asset' 꼴)
+	// - 엔진이 따르는 항목은 lodBias 하나다. 다른 항목은 무시한다. (화면 MSAA 는 항상 품질 설정을 따른다)
+	// - true 면 다음 프레임 머리에서 품질 설정의 지금 값을 다시 건다. false 면 지금 값을 그대로 둔다.
+	//==============================================================================
+	/**
+	 * @param { string } item 품질 항목. (QualityItem.lodBias)
+	 * @param { boolean } isFollowing 따를지.
+	 * @example <caption>LOD 배율을 게임이 정했다가 다시 품질 단계에 맡기기</caption>
+	 * import { Engine, EngineConfiguration, QualityItem } from "./build/vanilla.js";
+	 *
+	 * const engine = new Engine(new EngineConfiguration());
+	 * engine.setLodBias(0.7);
+	 * engine.setQualityFollowing(QualityItem.lodBias, true);
+	 * console.log(engine.isQualityFollowing(QualityItem.lodBias));
+	 */
+	setQualityFollowing(item, isFollowing) {
+		if (item !== QualityItem.lodBias) {
+			return;
+		}
+		this.#isLodBiasQualityFollowing = isFollowing === true;
+		if (this.#isLodBiasQualityFollowing) {
+			this.#appliedLodBiasQualityChangeSerial = -1;
+		}
+	}
+
+	//==============================================================================
+	// 품질 항목을 따르는지 반환.
+	//==============================================================================
+	/**
+	 * @param { string } item 품질 항목.
+	 * @returns { boolean } 따르면 true. (엔진이 따르지 않는 항목이면 false)
+	 */
+	isQualityFollowing(item) {
+		if (item !== QualityItem.lodBias) {
+			return false;
+		}
+		return this.#isLodBiasQualityFollowing;
 	}
 
 	//==============================================================================

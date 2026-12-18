@@ -50,6 +50,9 @@ const expectedLevelTable = {
 	viewNormalTarget: [false, false, true, true],
 	frontHairShadowPath: ["mesh", "mesh", "screenSpace", "screenSpace"],
 	shadowPenetration: [false, true, true, true],
+	lodBias: [0.4, 1, 1, 2],
+	backdropBlurEnabled: [false, true, true, true],
+	backdropBlurResolutionScale: [0.25, 1, 1, 1],
 };
 const levelList = [QualityLevel.low, QualityLevel.medium, QualityLevel.high, QualityLevel.ultra];
 
