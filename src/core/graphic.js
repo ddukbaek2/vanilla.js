@@ -156,6 +156,168 @@ function isVertexDataOverlappingRect(vertexData, vertexOffset, vertexCount, left
 	return false;
 }
 
+//==============================================================================
+// 둥근 흐림 판 가리기의 화소 거리. (BackdropBlurRenderer 가 셰이더에서 재는 둥근 네모 덮임과 같은 셈, 덮임은 1 - smoothstep(-0.75, 0.75, 거리))
+//==============================================================================
+/**
+ * @param { Float64Array } maskShapeList 가리기 값 11 개. (localFromPixel 행렬 가로 행 둘, localOffset 둘, 둥근 네모 가운데 둘과 반 크기 둘, 모서리 반지름)
+ * @param { number } pixelX 화소 가운데의 영역 텍셀 가로 자리.
+ * @param { number } pixelY 화소 가운데의 영역 텍셀 세로 자리. (아래 줄이 0)
+ * @returns { number } 화소 거리. (둥근 네모 밖이 양수, BACKDROP_BLUR_COVERAGE_EDGE_DISTANCE 이상이면 덮임 0)
+ */
+function measureRoundRectPixelDistance(maskShapeList, pixelX, pixelY) {
+	const localX = maskShapeList[0] * pixelX + maskShapeList[1] * pixelY + maskShapeList[4];
+	const localY = maskShapeList[2] * pixelX + maskShapeList[3] * pixelY + maskShapeList[5];
+	const centerOffsetX = localX - maskShapeList[6];
+	const centerOffsetY = localY - maskShapeList[7];
+	const radius = maskShapeList[10];
+	const cornerOffsetX = System.Math.abs(centerOffsetX) - (maskShapeList[8] - radius);
+	const cornerOffsetY = System.Math.abs(centerOffsetY) - (maskShapeList[9] - radius);
+	const outsideX = System.Math.max(cornerOffsetX, 0);
+	const outsideY = System.Math.max(cornerOffsetY, 0);
+	const localDistance = System.Math.sqrt(outsideX * outsideX + outsideY * outsideY) + System.Math.min(System.Math.max(cornerOffsetX, cornerOffsetY), 0) - radius;
+	let normalX = 0;
+	let normalY = 1;
+	if (cornerOffsetX > 0 && cornerOffsetY > 0) {
+		const cornerLength = System.Math.sqrt(cornerOffsetX * cornerOffsetX + cornerOffsetY * cornerOffsetY);
+		normalX = cornerOffsetX / cornerLength;
+		normalY = cornerOffsetY / cornerLength;
+	}
+	else if (cornerOffsetX > cornerOffsetY) {
+		normalX = 1;
+		normalY = 0;
+	}
+	if (centerOffsetX < 0) {
+		normalX = -normalX;
+	}
+	if (centerOffsetY < 0) {
+		normalY = -normalY;
+	}
+	const gradientX = maskShapeList[0] * normalX + maskShapeList[2] * normalY;
+	const gradientY = maskShapeList[1] * normalX + maskShapeList[3] * normalY;
+	return localDistance / System.Math.sqrt(gradientX * gradientX + gradientY * gradientY);
+}
+
+//==============================================================================
+// 직선과 축에 맞는 상자의 교차 구간. (직선은 기준 + t x 방향, 구간은 t 로)
+//==============================================================================
+/**
+ * @param { number } baseX 기준 가로.
+ * @param { number } baseY 기준 세로.
+ * @param { number } directionX 방향 가로.
+ * @param { number } directionY 방향 세로.
+ * @param { number } minimumX 상자 왼쪽.
+ * @param { number } minimumY 상자 위쪽.
+ * @param { number } maximumX 상자 오른쪽.
+ * @param { number } maximumY 상자 아래쪽.
+ * @param { Float64Array } intervalList 구간을 담을 배열. ([처음 t, 끝 t])
+ * @returns { boolean } 만나면 참.
+ */
+function intersectLineWithBox(baseX, baseY, directionX, directionY, minimumX, minimumY, maximumX, maximumY, intervalList) {
+	let startT = -System.Infinity;
+	let endT = System.Infinity;
+	if (directionX === 0) {
+		if (baseX < minimumX || baseX > maximumX) {
+			return false;
+		}
+	}
+	else {
+		const firstT = (minimumX - baseX) / directionX;
+		const secondT = (maximumX - baseX) / directionX;
+		startT = System.Math.max(startT, System.Math.min(firstT, secondT));
+		endT = System.Math.min(endT, System.Math.max(firstT, secondT));
+	}
+	if (directionY === 0) {
+		if (baseY < minimumY || baseY > maximumY) {
+			return false;
+		}
+	}
+	else {
+		const firstT = (minimumY - baseY) / directionY;
+		const secondT = (maximumY - baseY) / directionY;
+		startT = System.Math.max(startT, System.Math.min(firstT, secondT));
+		endT = System.Math.min(endT, System.Math.max(firstT, secondT));
+	}
+	if (!(startT <= endT)) {
+		return false;
+	}
+	intervalList[0] = startT;
+	intervalList[1] = endT;
+	return true;
+}
+
+//==============================================================================
+// 둥근 흐림 판이 덮는 화소 구간 찾기. (영역 한 줄에서 가리기 덮임이 0 보다 큰 화소, 곧 화소 거리가 BACKDROP_BLUR_COVERAGE_EDGE_DISTANCE 보다 작은 화소의 처음과 끝)
+// - 둥근 네모를 그 거리만큼 넉넉히 넓힌 꼴(가로로 넓힌 상자, 세로로 넓힌 상자, 귀퉁이 원 넷, 덮임이 0 보다 큰 화소를 모두 품는다)과 줄이 만나는 구간에서 시작해
+//   양 끝에서 안으로 화소마다 거리를 재며 좁힌다. (축에 맞고 축 배율이 같은 판은 거의 좁힐 일이 없다)
+// - 두 엔진이 같은 64 비트 셈으로 같은 구간을 얻는다.
+//==============================================================================
+/**
+ * @param { Float64Array } maskShapeList 가리기 값 11 개. (measureRoundRectPixelDistance)
+ * @param { number } regionWidth 영역 폭. (화소)
+ * @param { number } pixelY 줄 가운데의 영역 텍셀 세로 자리. (아래 줄이 0)
+ * @param { Float64Array } spanList 찾은 구간을 담을 배열. ([처음 화소, 끝 화소 다음], 없으면 둘이 같다)
+ */
+function findRoundRectCoveredSpan(maskShapeList, regionWidth, pixelY, spanList) {
+	const directionX = maskShapeList[0];
+	const directionY = maskShapeList[2];
+	const baseX = maskShapeList[1] * pixelY + maskShapeList[4];
+	const baseY = maskShapeList[3] * pixelY + maskShapeList[5];
+	const centerX = maskShapeList[6];
+	const centerY = maskShapeList[7];
+	const halfWidth = maskShapeList[8];
+	const halfHeight = maskShapeList[9];
+	const radius = maskShapeList[10];
+	const innerHalfWidth = halfWidth - radius;
+	const innerHalfHeight = halfHeight - radius;
+	// 화소 거리 한도를 그리는 좌표로 바꾼 넓힘. (가로 변, 세로 변은 그 축의 배율, 귀퉁이는 배율의 가장 큰 값을 넘는 행렬 크기)
+	const expandX = BACKDROP_BLUR_COVERAGE_EDGE_DISTANCE * System.Math.sqrt(maskShapeList[0] * maskShapeList[0] + maskShapeList[1] * maskShapeList[1]);
+	const expandY = BACKDROP_BLUR_COVERAGE_EDGE_DISTANCE * System.Math.sqrt(maskShapeList[2] * maskShapeList[2] + maskShapeList[3] * maskShapeList[3]);
+	const expandCorner = BACKDROP_BLUR_COVERAGE_EDGE_DISTANCE * System.Math.sqrt(maskShapeList[0] * maskShapeList[0] + maskShapeList[1] * maskShapeList[1] + maskShapeList[2] * maskShapeList[2] + maskShapeList[3] * maskShapeList[3]);
+	const intervalList = ROUND_RECT_SPAN_INTERVAL_LIST;
+	let startT = System.Infinity;
+	let endT = -System.Infinity;
+	if (intersectLineWithBox(baseX, baseY, directionX, directionY, centerX - halfWidth - expandX, centerY - innerHalfHeight, centerX + halfWidth + expandX, centerY + innerHalfHeight, intervalList)) {
+		startT = System.Math.min(startT, intervalList[0]);
+		endT = System.Math.max(endT, intervalList[1]);
+	}
+	if (intersectLineWithBox(baseX, baseY, directionX, directionY, centerX - innerHalfWidth, centerY - halfHeight - expandY, centerX + innerHalfWidth, centerY + halfHeight + expandY, intervalList)) {
+		startT = System.Math.min(startT, intervalList[0]);
+		endT = System.Math.max(endT, intervalList[1]);
+	}
+	const cornerRadius = radius + expandCorner;
+	const directionLengthSquared = directionX * directionX + directionY * directionY;
+	for (let cornerIndex = 0; cornerIndex < 4; ++cornerIndex) {
+		const offsetX = baseX - (cornerIndex % 2 === 0 ? centerX - innerHalfWidth : centerX + innerHalfWidth);
+		const offsetY = baseY - (cornerIndex < 2 ? centerY - innerHalfHeight : centerY + innerHalfHeight);
+		const halfLinear = offsetX * directionX + offsetY * directionY;
+		const constant = offsetX * offsetX + offsetY * offsetY - cornerRadius * cornerRadius;
+		const discriminant = halfLinear * halfLinear - directionLengthSquared * constant;
+		if (discriminant > 0) {
+			const root = System.Math.sqrt(discriminant);
+			startT = System.Math.min(startT, (-halfLinear - root) / directionLengthSquared);
+			endT = System.Math.max(endT, (-halfLinear + root) / directionLengthSquared);
+		}
+	}
+	spanList[0] = 0;
+	spanList[1] = 0;
+	if (!(startT <= endT)) {
+		return;
+	}
+	let firstColumn = System.Math.max(0, System.Math.ceil(startT - 0.5));
+	let lastColumn = System.Math.min(regionWidth - 1, System.Math.floor(endT - 0.5));
+	while (firstColumn <= lastColumn && measureRoundRectPixelDistance(maskShapeList, firstColumn + 0.5, pixelY) >= BACKDROP_BLUR_COVERAGE_EDGE_DISTANCE) {
+		firstColumn += 1;
+	}
+	while (lastColumn >= firstColumn && measureRoundRectPixelDistance(maskShapeList, lastColumn + 0.5, pixelY) >= BACKDROP_BLUR_COVERAGE_EDGE_DISTANCE) {
+		lastColumn -= 1;
+	}
+	if (firstColumn <= lastColumn) {
+		spanList[0] = firstColumn;
+		spanList[1] = lastColumn + 1;
+	}
+}
+
 // 스프라이트 묶어 그리기 버텍스 셰이더. (정점은 쌓을 때 이미 디바이스 픽셀 좌표로 바꿔 둔다)
 // - vertexSlot.x 는 텍스처 칸 번호, vertexSlot.y 는 자르기 사각형 표의 칸 번호다. (텍스처와 축에 맞는 자르기가 바뀌어도 묶음이 이어진다)
 const BATCH_VERTEXSHADER_SOURCE = `#version 300 es
@@ -490,6 +652,10 @@ for (let cornerIndex = 0; cornerIndex < 4; ++cornerIndex) {
 
 // 라운드 사각형 경로 좌표를 적어 두고 고쳐 쓰는 칸. (x, y 차례)
 const ROUND_RECT_POSITION_DATA = new System.Float64Array(ROUND_RECT_POSITION_COUNT * 2);
+// 둥근 흐림 판 가리기의 덮임이 0 이 되는 화소 거리. (덮임 1 - smoothstep(-0.75, 0.75, 거리), 이 거리 이상인 화소는 깔지 않는다)
+const BACKDROP_BLUR_COVERAGE_EDGE_DISTANCE = 0.75;
+// findRoundRectCoveredSpan 이 고쳐 쓰는 교차 구간.
+const ROUND_RECT_SPAN_INTERVAL_LIST = new System.Float64Array(2);
 
 // 선형 그러데이션 판의 점 수 한도. (둥근 사각형의 점에 색 멈춤 선 둘로 자를 때 늘어나는 둘을 더한 것)
 const GRADIENT_POLYGON_CAPACITY = ROUND_RECT_POSITION_COUNT + 2;
@@ -901,8 +1067,9 @@ export class Graphic extends Object {
 	/** @private @type { boolean } */ #isBackdropBlurEnabled; // UI 뒤 흐림을 그리는지. (setBackdropBlurEnabled, 처음 참)
 	/** @private @type { number } */ #backdropBlurResolutionScale; // UI 뒤 흐림의 해상도 배율. (setBackdropBlurResolutionScale, 처음 1)
 	/** @private @type { BackdropBlurRenderer | null } */ #backdropBlurRenderer; // UI 뒤 흐림 그리개. (지연 생성)
-	/** @private @type { Float32Array } */ #backdropBlurMaskValueList; // 둥근 판 가리기 값 11 개. (BackdropBlurRenderer.maskRoundRect, 고쳐 쓴다)
-	/** @private @type { Float64Array } */ #backdropBlurCornerValueList; // 둥근 판을 깔 화면 영역 네 귀퉁이의 그리는 좌표. (왼쪽 위, 오른쪽 위, 왼쪽 아래, 오른쪽 아래, 고쳐 쓴다)
+	/** @private @type { Float64Array } */ #backdropBlurMaskShapeList; // 둥근 판 가리기 값 11 개의 64 비트 값. (깔 화소 구간을 이것으로 잰다, 고쳐 쓴다)
+	/** @private @type { Float32Array } */ #backdropBlurMaskValueList; // 둥근 판 가리기 값 11 개. (BackdropBlurRenderer.blur 의 maskValueList, 고쳐 쓴다)
+	/** @private @type { Float64Array } */ #backdropBlurSpanList; // 둥근 판을 깔 화소 구간. ([처음 화소, 끝 화소 다음], 고쳐 쓴다)
 	/** @private @type { number } */ #backdropBlurResultGeneration; // 흐림 결과를 묶음에 넣었을 때의 묶음 번호. (#batchGeneration 과 다르면 그 결과는 이미 그렸다)
 	/** @private @type { number } */ #backdropBlurResultCount; // 그 묶음에 넣은 흐림 결과 칸 번호의 다음 번호.
 	/** @private @type { boolean } */ #isBackdropBlurEnabledQualityFollowing; // UI 뒤 흐림 켜기가 품질 항목 backdropBlurEnabled 를 따르는지. (처음 따름, setBackdropBlurEnabled 를 부르면 끈다)
@@ -1152,8 +1319,9 @@ export class Graphic extends Object {
 		this.#isBackdropBlurEnabled = true;
 		this.#backdropBlurResolutionScale = 1;
 		this.#backdropBlurRenderer = null;
+		this.#backdropBlurMaskShapeList = new System.Float64Array(11);
 		this.#backdropBlurMaskValueList = new System.Float32Array(11);
-		this.#backdropBlurCornerValueList = new System.Float64Array(8);
+		this.#backdropBlurSpanList = new System.Float64Array(2);
 		this.#backdropBlurResultGeneration = -1;
 		this.#backdropBlurResultCount = 0;
 		this.#isBackdropBlurEnabledQualityFollowing = true;
@@ -5485,13 +5653,16 @@ export class Graphic extends Object {
 	// UI 뒤 흐림 그리기. (사각형 아래의 지금 화면을 흐려 그 꼴로 깐다, CSS backdrop-filter: blur(), 언리얼 UMG Background Blur)
 	// - 사각형의 화면 경계 상자(화소 경계로 넓히고 화면으로 자른 것)를 지금 프레임버퍼에서 떠 오고, 그 밖은 경계에서 거울로 비춰 흐린다. (크롬과 같다)
 	//   흐린 그림은 지금 변환, 전역 투명도, 섞기 모드, 자르기를 지켜 깐다. 각진 판은 사각형 두 삼각형으로 깐다.
-	//   둥근 판은 흐린 칸에 둥근 네모의 해석적 덮임(화소 가운데에서 잰 부호 거리, 가장자리 1.5 화소에 걸쳐 부드럽게)을 곱한 영역 칸을 화면 영역 사각형으로 깐다.
+	//   둥근 판은 흐린 칸에 둥근 네모의 해석적 덮임(화소 가운데에서 잰 부호 거리, 가장자리 1.5 화소에 걸쳐 부드럽게)을 곱한 영역 칸을 깐다.
 	//   (삼각형과 멀티샘플로 내는 가장자리는 GPU 와 드라이버마다 표본 자리가 달라 두 엔진과 크롬이 어긋난다, 해석적 덮임은 같은 셈이면 같은 값이다)
+	//   깔 때는 덮임이 0 보다 큰 화소만 화소 경계의 사각형으로 덮는다. (영역 줄마다 그 구간을 CPU 에서 같은 셈으로 찾고, 구간이 같은 줄은 하나로 잇는다)
+	//   덮임 0 인 화소(둥근 꼴 밖의 영역 귀퉁이)는 그림이 덮은 자리가 아니라서 섞기 모드 다섯(source-in 같은, 덮은 자리만 바꾼다)에서도 그대로다.
 	// - 앞서 그린 것을 흐리고, 깐 그림은 묶음에 이어 쌓인다. 투명도 층(beginOpacityLayer) 안이면 그 층에 그린 것만 흐린다. (CSS 의 Backdrop Root 와 같다)
 	//   묶어 둔 것은 영역에 닿을 때만 먼저 그린다. 닿지 않으면 남겨 두어, 겹치지 않는 판 여럿의 흐림 패스가 화면 그리기를 사이사이 끊지 않는다.
 	// - 시그마는 지금 변환의 축 배율을 곱해 화소로 바꾼다. (돌린 사각형은 경계 상자를 화면 축으로 흐린다)
 	// - 셈과 값: 축마다 배율(4 / 시그마 와 해상도 배율 가운데 작은 것)까지 가운데를 기준으로 반씩 줄여 가로, 세로 가우스로 흐린다. (크롬 스키아와 같은 단계)
-	//   떠 오기 한 번, 줄이기 패스(두 단계를 한 패스로 몬다, 시그마 4 이하는 0, 12 는 1, 40 은 2), 가우스 둘, 둥근 판이면 가리기 하나, 그리기 하나다.
+	//   떠 오기 한 번, 줄이기 패스(두 단계를 한 패스로 몬다, 시그마 4 이하는 0, 12 는 1, 40 은 2), 가우스 둘, 그리기 하나다.
+	//   둥근 판은 줄이지 않으면 마지막 가우스가 덮임을 곱하고, 줄였으면 영역 크기로 늘려 읽으며 덮임을 곱하는 가리기 패스 하나가 더 든다.
 	//   GPU 범위 이름은 backdropBlur 다. (프레임 프로파일러)
 	//==============================================================================
 	/**
@@ -5575,6 +5746,30 @@ export class Graphic extends Object {
 		if (isRoundMasked && !(System.Math.abs(determinant) > 0 && System.Number.isFinite(determinant))) {
 			return false;
 		}
+		const maskShapeList = this.#backdropBlurMaskShapeList;
+		if (isRoundMasked) {
+			// 영역 텍셀 p(아래 줄이 0)의 화면 자리는 (영역 왼쪽 + p.x, 영역 아래 - p.y), 그리는 좌표는 역행렬로 되돌린 것이다.
+			const inverseA = matrixD / determinant;
+			const inverseB = -matrixB / determinant;
+			const inverseC = -matrixC / determinant;
+			const inverseD = matrixA / determinant;
+			const offsetX = regionLeftX - matrixE;
+			const offsetY = regionBottomY - matrixF;
+			maskShapeList[0] = inverseA;
+			maskShapeList[1] = -inverseC;
+			maskShapeList[2] = inverseB;
+			maskShapeList[3] = -inverseD;
+			maskShapeList[4] = inverseA * offsetX + inverseC * offsetY;
+			maskShapeList[5] = inverseB * offsetX + inverseD * offsetY;
+			const halfWidth = (rightX - leftX) / 2;
+			const halfHeight = (bottomY - topY) / 2;
+			maskShapeList[6] = leftX + halfWidth;
+			maskShapeList[7] = topY + halfHeight;
+			maskShapeList[8] = halfWidth;
+			maskShapeList[9] = halfHeight;
+			maskShapeList[10] = System.Math.min(roundSize, halfWidth, halfHeight);
+			this.#backdropBlurMaskValueList.set(maskShapeList);
+		}
 
 		// 떠 와서 흐린다. (묶어 둔 것이 영역에 닿으면 먼저 그리고, 닿지 않으면 남겨 둔다)
 		this.breakGeometryRecord();
@@ -5592,58 +5787,64 @@ export class Graphic extends Object {
 		// RGBA32F 칸은 OES_texture_float_linear 가 있어야 쌍선형으로 읽는다.
 		const isSourceFilterable = internalFormat !== webGL2RenderingContext.RGBA32F || webGL2RenderingContext.getExtension("OES_texture_float_linear") !== null;
 		const backdropBlurRenderer = this.ensureBackdropBlurRenderer();
-		let blurredTarget = backdropBlurRenderer.blur(backdropTarget, backdropRect, sigmaX, sigmaY, this.#backdropBlurResolutionScale, isFloatTarget, isSourceFilterable, resultSlot);
-		if (isRoundMasked) {
-			// 영역 텍셀 p(아래 줄이 0)의 화면 자리는 (영역 왼쪽 + p.x, 영역 아래 - p.y), 그리는 좌표는 역행렬로 되돌린 것이다.
-			const inverseA = matrixD / determinant;
-			const inverseB = -matrixB / determinant;
-			const inverseC = -matrixC / determinant;
-			const inverseD = matrixA / determinant;
-			const offsetX = regionLeftX - matrixE;
-			const offsetY = regionBottomY - matrixF;
-			const maskValueList = this.#backdropBlurMaskValueList;
-			maskValueList[0] = inverseA;
-			maskValueList[1] = -inverseC;
-			maskValueList[2] = inverseB;
-			maskValueList[3] = -inverseD;
-			maskValueList[4] = inverseA * offsetX + inverseC * offsetY;
-			maskValueList[5] = inverseB * offsetX + inverseD * offsetY;
-			const halfWidth = (rightX - leftX) / 2;
-			const halfHeight = (bottomY - topY) / 2;
-			maskValueList[6] = leftX + halfWidth;
-			maskValueList[7] = topY + halfHeight;
-			maskValueList[8] = halfWidth;
-			maskValueList[9] = halfHeight;
-			maskValueList[10] = System.Math.min(roundSize, halfWidth, halfHeight);
-			blurredTarget = backdropBlurRenderer.maskRoundRect(blurredTarget, backdropRect.width, backdropRect.height, maskValueList, isFloatTarget, isSourceFilterable, resultSlot);
-		}
+		const blurredTarget = backdropBlurRenderer.blur(backdropTarget, backdropRect, sigmaX, sigmaY, this.#backdropBlurResolutionScale, isFloatTarget, isSourceFilterable, resultSlot, isRoundMasked ? this.#backdropBlurMaskValueList : null);
 		this.#drawCallCount += backdropBlurRenderer.getLastPassCount();
 		webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, framebuffer);
 		this.restoreRenderState();
 		this.endGpuScope();
 
-		// 흐린 칸을 사각형 꼴로 깐다. (텍스처 좌표는 정점의 화면 자리를 영역에 댄 것, 아래 줄이 0)
-		const vertexData = this.getVertexData();
+		// 흐린 칸을 깐다. (텍스처 좌표는 정점의 화면 자리를 영역에 댄 것, 아래 줄이 0)
+		const whiteColor = this.getWhiteColor();
 		let offset = 0;
 		if (isRoundMasked) {
-			// 화면 영역 사각형의 네 귀퉁이를 그리는 좌표로 되돌려 writeQuad 와 같은 차례로 깐다. (영역은 화소 경계라 멀티샘플 표본이 모두 덮인다)
-			const inverseA = matrixD / determinant;
-			const inverseB = -matrixB / determinant;
-			const inverseC = -matrixC / determinant;
-			const inverseD = matrixA / determinant;
-			const cornerList = this.#backdropBlurCornerValueList;
-			for (let cornerIndex = 0; cornerIndex < 4; ++cornerIndex) {
-				const deviceX = (cornerIndex % 2 === 0 ? regionLeftX : regionRightX) - matrixE;
-				const deviceY = (cornerIndex < 2 ? regionTopY : regionBottomY) - matrixF;
-				cornerList[cornerIndex * 2] = inverseA * deviceX + inverseC * deviceY;
-				cornerList[cornerIndex * 2 + 1] = inverseB * deviceX + inverseD * deviceY;
+			// 덮임이 0 보다 큰 화소만 화소 경계의 사각형으로 깐다. (영역 줄마다 구간을 찾고, 구간이 같은 줄은 사각형 하나로 잇는다)
+			// 화소 경계의 사각형은 멀티샘플 표본을 모두 덮거나 하나도 덮지 않는다. 정점 배열이 차면 그때까지 깐 것을 넘기고 이어 쓴다.
+			const regionWidth = backdropRect.width;
+			const regionHeight = backdropRect.height;
+			const spanList = this.#backdropBlurSpanList;
+			// 축에 맞는 판은 둥근 모서리 사이 줄(그리는 좌표의 세로 자리가 모서리 원 가운데 사이인 줄)의 구간이 모두 같아 한 번만 잰다.
+			const isAxisAligned = maskShapeList[1] === 0 && maskShapeList[2] === 0;
+			const innerHalfHeight = maskShapeList[9] - maskShapeList[10];
+			let isInnerSpanMeasured = false;
+			let innerFirstColumn = 0;
+			let innerEndColumn = 0;
+			let runStartRow = 0;
+			let runFirstColumn = 0;
+			let runEndColumn = 0;
+			for (let rowIndex = 0; rowIndex <= regionHeight; ++rowIndex) {
+				let firstColumn = 0;
+				let endColumn = 0;
+				if (rowIndex < regionHeight) {
+					const pixelY = regionHeight - rowIndex - 0.5;
+					const isInnerRow = isAxisAligned && System.Math.abs(maskShapeList[3] * pixelY + maskShapeList[5] - maskShapeList[7]) < innerHalfHeight;
+					if (isInnerRow && isInnerSpanMeasured) {
+						firstColumn = innerFirstColumn;
+						endColumn = innerEndColumn;
+					}
+					else {
+						findRoundRectCoveredSpan(maskShapeList, regionWidth, pixelY, spanList);
+						firstColumn = spanList[0];
+						endColumn = spanList[1];
+						if (isInnerRow) {
+							isInnerSpanMeasured = true;
+							innerFirstColumn = firstColumn;
+							innerEndColumn = endColumn;
+						}
+					}
+				}
+				if (rowIndex === regionHeight || firstColumn !== runFirstColumn || endColumn !== runEndColumn) {
+					if (runEndColumn > runFirstColumn) {
+						if (offset + 6 * FLOATS_PER_VERTEX > VERTEX_CAPACITY * FLOATS_PER_VERTEX) {
+							this.drawVertices(offset / FLOATS_PER_VERTEX, blurredTarget.texture, whiteColor);
+							offset = 0;
+						}
+						offset = this.writeBackdropBlurDeviceQuad(offset, regionLeftX + runFirstColumn, regionTopY + runStartRow, regionLeftX + runEndColumn, regionTopY + rowIndex, backdropRect);
+					}
+					runStartRow = rowIndex;
+					runFirstColumn = firstColumn;
+					runEndColumn = endColumn;
+				}
 			}
-			offset = this.writeBackdropBlurVertex(offset, cornerList[0], cornerList[1], backdropRect);
-			offset = this.writeBackdropBlurVertex(offset, cornerList[2], cornerList[3], backdropRect);
-			offset = this.writeBackdropBlurVertex(offset, cornerList[4], cornerList[5], backdropRect);
-			offset = this.writeBackdropBlurVertex(offset, cornerList[4], cornerList[5], backdropRect);
-			offset = this.writeBackdropBlurVertex(offset, cornerList[2], cornerList[3], backdropRect);
-			offset = this.writeBackdropBlurVertex(offset, cornerList[6], cornerList[7], backdropRect);
 		}
 		else {
 			// writeQuad 와 같은 차례.
@@ -5654,7 +5855,6 @@ export class Graphic extends Object {
 			offset = this.writeBackdropBlurVertex(offset, rightX, topY, backdropRect);
 			offset = this.writeBackdropBlurVertex(offset, rightX, bottomY, backdropRect);
 		}
-		const whiteColor = this.getWhiteColor();
 		this.drawVertices(offset / FLOATS_PER_VERTEX, blurredTarget.texture, whiteColor);
 		this.#backdropBlurResultGeneration = this.#batchGeneration;
 		this.#backdropBlurResultCount = resultSlot + 1;
@@ -5753,6 +5953,47 @@ export class Graphic extends Object {
 		vertexData[offset++] = positionY;
 		vertexData[offset++] = (deviceX - backdropRect.x) / backdropRect.width;
 		vertexData[offset++] = (regionBottomY - deviceY) / backdropRect.height;
+		return offset;
+	}
+
+	//==============================================================================
+	// UI 뒤 흐림의 화면 사각형 정점 여섯 쓰기. (화면 화소 경계의 사각형을 그리는 좌표로 되돌려 writeQuad 와 같은 차례로 쓴다, 지금 변환은 역행렬이 있어야 한다)
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { number } offset 정점 배열에서 쓸 자리. (플로트 단위)
+	 * @param { number } leftX 사각형 왼쪽. (화면 화소, 위 줄이 0)
+	 * @param { number } topY 사각형 위쪽.
+	 * @param { number } rightX 사각형 오른쪽.
+	 * @param { number } bottomY 사각형 아래쪽.
+	 * @param { object } backdropRect 떠 온 영역. ({ x, y, width, height } 화소, 아래 줄이 0)
+	 * @returns { number } 다음에 쓸 자리.
+	 */
+	writeBackdropBlurDeviceQuad(offset, leftX, topY, rightX, bottomY, backdropRect) {
+		const transformMatrix = this.#transformMatrix;
+		const determinant = transformMatrix.a * transformMatrix.d - transformMatrix.b * transformMatrix.c;
+		const inverseA = transformMatrix.d / determinant;
+		const inverseB = -transformMatrix.b / determinant;
+		const inverseC = -transformMatrix.c / determinant;
+		const inverseD = transformMatrix.a / determinant;
+		const leftOffsetX = leftX - transformMatrix.e;
+		const rightOffsetX = rightX - transformMatrix.e;
+		const topOffsetY = topY - transformMatrix.f;
+		const bottomOffsetY = bottomY - transformMatrix.f;
+		const topLeftX = inverseA * leftOffsetX + inverseC * topOffsetY;
+		const topLeftY = inverseB * leftOffsetX + inverseD * topOffsetY;
+		const topRightX = inverseA * rightOffsetX + inverseC * topOffsetY;
+		const topRightY = inverseB * rightOffsetX + inverseD * topOffsetY;
+		const bottomLeftX = inverseA * leftOffsetX + inverseC * bottomOffsetY;
+		const bottomLeftY = inverseB * leftOffsetX + inverseD * bottomOffsetY;
+		const bottomRightX = inverseA * rightOffsetX + inverseC * bottomOffsetY;
+		const bottomRightY = inverseB * rightOffsetX + inverseD * bottomOffsetY;
+		offset = this.writeBackdropBlurVertex(offset, topLeftX, topLeftY, backdropRect);
+		offset = this.writeBackdropBlurVertex(offset, topRightX, topRightY, backdropRect);
+		offset = this.writeBackdropBlurVertex(offset, bottomLeftX, bottomLeftY, backdropRect);
+		offset = this.writeBackdropBlurVertex(offset, bottomLeftX, bottomLeftY, backdropRect);
+		offset = this.writeBackdropBlurVertex(offset, topRightX, topRightY, backdropRect);
+		offset = this.writeBackdropBlurVertex(offset, bottomRightX, bottomRightY, backdropRect);
 		return offset;
 	}
 

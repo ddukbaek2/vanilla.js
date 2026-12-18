@@ -76,10 +76,48 @@ vec4 sampleSource(vec2 sourcePoint) {
 }
 `;
 
-// 한 축 가우스 패스. (목표 칸은 원본 영역과 같은 크기, 이웃 두 텍셀을 무게 자리 하나로 읽는다, 낟알은 ceil(3 시그마)까지)
-const GAUSSIAN_FRAGMENTSHADER_SOURCE = `#version 300 es
+// 둥근 네모 덮임. (둥근 가리기 패스와 가린 가우스 패스가 함께 쓴다)
+// - 화소 가운데 p(영역 텍셀, 아래 줄이 0)를 그리는 좌표 L = localFromPixel 행렬 x p + localOffset 으로 옮겨 둥근 네모의 부호 거리(roundRect 가운데와 반 크기, roundRadius)를 잰다.
+// - 거리를 화소로 바꾸는 배율은 거리가 가장 빨리 느는 쪽(둥근 네모의 바깥 방향 n)으로 p 를 한 화소 옮길 때 L 이 움직이는 길이 |localFromPixel 의 전치 x n| 이다. (돌리기와 축마다 다른 배율도 받는다)
+// - 덮임은 1 - smoothstep(-0.75, 0.75, 화소 거리)다. (옛 ScreenEffect 영역 합성의 둥근 모서리와 같은 셈)
+const ROUND_RECT_COVERAGE_SOURCE = `
+uniform vec4 localFromPixel;
+uniform vec2 localOffset;
+uniform vec4 roundRect;
+uniform float roundRadius;
+float calculateRoundRectCoverage(vec2 pixelPoint) {
+	vec2 localPoint = vec2(dot(localFromPixel.xy, pixelPoint), dot(localFromPixel.zw, pixelPoint)) + localOffset;
+	vec2 centerOffset = localPoint - roundRect.xy;
+	vec2 cornerOffset = abs(centerOffset) - (roundRect.zw - roundRadius);
+	float localDistance = length(max(cornerOffset, 0.0)) + min(max(cornerOffset.x, cornerOffset.y), 0.0) - roundRadius;
+	vec2 normalDirection = vec2(0.0, 1.0);
+	if (cornerOffset.x > 0.0 && cornerOffset.y > 0.0) {
+		normalDirection = normalize(cornerOffset);
+	}
+	else if (cornerOffset.x > cornerOffset.y) {
+		normalDirection = vec2(1.0, 0.0);
+	}
+	normalDirection *= vec2(centerOffset.x < 0.0 ? -1.0 : 1.0, centerOffset.y < 0.0 ? -1.0 : 1.0);
+	vec2 pixelGradient = vec2(localFromPixel.x * normalDirection.x + localFromPixel.z * normalDirection.y, localFromPixel.y * normalDirection.x + localFromPixel.w * normalDirection.y);
+	float pixelDistance = localDistance / length(pixelGradient);
+	return 1.0 - smoothstep(-0.75, 0.75, pixelDistance);
+}
+`;
+
+//==============================================================================
+// 한 축 가우스 패스 셰이더 짓기. (목표 칸은 원본 영역과 같은 크기, 이웃 두 텍셀을 무게 자리 하나로 읽는다, 낟알은 ceil(3 시그마)까지)
+// - 가리면 결과에 둥근 네모 덮임을 곱한다. (줄이지 않아 목표 칸이 영역 크기일 때 마지막 패스가 둥근 가리기를 겸한다)
+//==============================================================================
+/**
+ * @param { boolean } isRoundMasked 둥근 네모 덮임을 곱할지.
+ * @returns { string } 조각 셰이더 소스.
+ */
+function createGaussianFragmentShaderSource(isRoundMasked) {
+	const coverageSource = isRoundMasked ? ROUND_RECT_COVERAGE_SOURCE : "";
+	const coverageFactor = isRoundMasked ? " * calculateRoundRectCoverage(gl_FragCoord.xy)" : "";
+	return `#version 300 es
 precision highp float;
-${MIRROR_SAMPLE_SOURCE}
+${MIRROR_SAMPLE_SOURCE}${coverageSource}
 uniform vec2 blurDirection;
 uniform float sigma;
 out vec4 outputColor;
@@ -87,7 +125,7 @@ void main() {
 	vec2 centerPoint = gl_FragCoord.xy;
 	vec4 sum = sampleMirrored(centerPoint);
 	if (sigma <= ${BACKDROP_BLUR_IDENTITY_SIGMA}) {
-		outputColor = sum;
+		outputColor = sum${coverageFactor};
 		return;
 	}
 	float tapRadius = ceil(sigma * 3.0);
@@ -106,47 +144,28 @@ void main() {
 		sum += (sampleMirrored(centerPoint + sampleOffset) + sampleMirrored(centerPoint - sampleOffset)) * pairWeight;
 		total += 2.0 * pairWeight;
 	}
-	outputColor = sum / total;
+	outputColor = sum / total${coverageFactor};
 }
 `;
+}
 
-// 둥근 가리기 패스. (영역 크기 칸의 화소마다 흐린 칸을 쌍선형으로 읽고 둥근 네모의 덮임을 곱한다, 미리 곱한 알파)
-// - 화소 가운데 p(영역 텍셀, 아래 줄이 0)를 그리는 좌표 L = localFromPixel 행렬 x p + localOffset 으로 옮겨 둥근 네모의 부호 거리(roundRect 가운데와 반 크기, roundRadius)를 잰다.
-// - 거리를 화소로 바꾸는 배율은 거리가 가장 빨리 느는 쪽(둥근 네모의 바깥 방향 n)으로 p 를 한 화소 옮길 때 L 이 움직이는 길이 |localFromPixel 의 전치 x n| 이다. (돌리기와 축마다 다른 배율도 받는다)
-// - 덮임은 1 - smoothstep(-0.75, 0.75, 화소 거리)다. (옛 ScreenEffect 영역 합성의 둥근 모서리와 같은 셈)
+// 둥근 가리기 패스. (줄여 흐린 칸을 영역 크기 칸에 쌍선형으로 늘려 읽고 둥근 네모 덮임을 곱한다, 미리 곱한 알파)
+// - 흐린 칸이 영역보다 작을 때만 쓴다. 덮임은 화면 화소마다 재야 하는데, 화면에 깔 때는 모든 그리기가 함께 쓰는 묶음 셰이더(텍스처 하나 x 정점 색)를 지나므로 거기서는 잴 수 없다.
 const ROUND_RECT_MASK_FRAGMENTSHADER_SOURCE = `#version 300 es
 precision highp float;
 uniform sampler2D sourceTexture;
 uniform vec2 regionSize;
-uniform vec4 localFromPixel;
-uniform vec2 localOffset;
-uniform vec4 roundRect;
-uniform float roundRadius;
+${ROUND_RECT_COVERAGE_SOURCE}
 out vec4 outputColor;
 void main() {
 	vec2 pixelPoint = gl_FragCoord.xy;
-	vec2 localPoint = vec2(dot(localFromPixel.xy, pixelPoint), dot(localFromPixel.zw, pixelPoint)) + localOffset;
-	vec2 centerOffset = localPoint - roundRect.xy;
-	vec2 cornerOffset = abs(centerOffset) - (roundRect.zw - roundRadius);
-	float localDistance = length(max(cornerOffset, 0.0)) + min(max(cornerOffset.x, cornerOffset.y), 0.0) - roundRadius;
-	vec2 normalDirection = vec2(0.0, 1.0);
-	if (cornerOffset.x > 0.0 && cornerOffset.y > 0.0) {
-		normalDirection = normalize(cornerOffset);
-	}
-	else if (cornerOffset.x > cornerOffset.y) {
-		normalDirection = vec2(1.0, 0.0);
-	}
-	normalDirection *= vec2(centerOffset.x < 0.0 ? -1.0 : 1.0, centerOffset.y < 0.0 ? -1.0 : 1.0);
-	vec2 pixelGradient = vec2(localFromPixel.x * normalDirection.x + localFromPixel.z * normalDirection.y, localFromPixel.y * normalDirection.x + localFromPixel.w * normalDirection.y);
-	float pixelDistance = localDistance / length(pixelGradient);
-	float coverage = 1.0 - smoothstep(-0.75, 0.75, pixelDistance);
-	outputColor = texture(sourceTexture, pixelPoint / regionSize) * coverage;
+	outputColor = texture(sourceTexture, pixelPoint / regionSize) * calculateRoundRectCoverage(pixelPoint);
 }
 `;
 
 // 칸 쓰임. (같은 크기라도 쓰임이 다르면 다른 칸을 쓴다, 한 패스가 읽는 칸과 쓰는 칸이 같지 않게, 줄이기는 단계마다 둘을 번갈아 쓴다)
 // - 마지막 패스는 결과 칸(TARGET_USAGE_RESULT + 결과 칸 번호 x 2)에 쓴다. 세로를 건너뛰면 가로가 결과 칸에 쓴다.
-// - 둥근 가리기(maskRoundRect)는 그 다음 칸(TARGET_USAGE_RESULT + 결과 칸 번호 x 2 + 1)에 쓴다.
+// - 줄여 흐린 판의 둥근 가리기는 그 다음 칸(TARGET_USAGE_RESULT + 결과 칸 번호 x 2 + 1)에 쓴다.
 const TARGET_USAGE_DOWNSAMPLE_EVEN = 0;
 const TARGET_USAGE_DOWNSAMPLE_ODD = 1;
 const TARGET_USAGE_HORIZONTAL = 2;
@@ -285,6 +304,7 @@ export class BackdropBlurRenderer extends Object {
 	/** @private @type { WebGL2RenderingContext } */ #webGL2RenderingContext;
 	/** @private @type { (FullscreenPass | null)[] } */ #downsamplePassList; // 몬 단계 수마다의 줄이기 패스. (칸 번호는 단계 수 - 1, 지연 생성)
 	/** @private @type { FullscreenPass | null } */ #gaussianPass; // 한 축 가우스 패스. (지연 생성)
+	/** @private @type { FullscreenPass | null } */ #roundMaskedGaussianPass; // 둥근 네모 덮임을 곱하는 한 축 가우스 패스. (지연 생성)
 	/** @private @type { FullscreenPass | null } */ #roundRectMaskPass; // 둥근 가리기 패스. (지연 생성)
 	/** @private @type { Map<string, object> } */ #targetTable; // 담아 둔 칸. ("형식:폭x높이:쓰임" → { texture, framebuffer, width, height, usedFrameSerial })
 	/** @private @type { number } */ #frameSerial; // 프레임 번호. (beginFrame 마다 1 씩)
@@ -309,6 +329,7 @@ export class BackdropBlurRenderer extends Object {
 		this.#webGL2RenderingContext = webGL2RenderingContext;
 		this.#downsamplePassList = new System.Array(BACKDROP_BLUR_MAXIMUM_MERGED_STEP_COUNT).fill(null);
 		this.#gaussianPass = null;
+		this.#roundMaskedGaussianPass = null;
 		this.#roundRectMaskPass = null;
 		this.#targetTable = new Map();
 		this.#frameSerial = 0;
@@ -352,9 +373,11 @@ export class BackdropBlurRenderer extends Object {
 	 * @param { boolean } isFloatTarget 실수 칸(RGBA16F)에 흐릴지. (거짓이면 RGBA8)
 	 * @param { boolean } isSourceFilterable 떠 온 칸을 쌍선형으로 읽을 수 있는지. (거짓이면 영역을 RGBA16F 칸에 옮겨 읽는다)
 	 * @param { number } [resultSlot=0] 결과 칸 번호. (0 이상의 정수, 번호가 다르면 다른 칸에 담는다, 아직 그리지 않은 앞 결과를 덮지 않게)
+	 * @param { Float32Array | null } [maskValueList=null] 둥근 가리기 값 11 개. (localFromPixel 행렬 가로 행 둘, localOffset 둘, 둥근 네모 가운데 둘과 반 크기 둘, 모서리 반지름, 모두 그리는 좌표, 반지름은 반 크기를 넘지 않게 부르는 쪽이 자른다)
+	 *   주면 결과에 둥근 네모 덮임을 곱한다. (미리 곱한 알파, 줄이지 않으면 마지막 가우스 패스가, 줄이면 영역 크기의 가리기 패스 하나가 한다, 결과는 영역 크기)
 	 * @returns { object } 흐린 칸. ({ texture, framebuffer, width, height }, 영역 전체를 덮는다, 쌍선형 거르기, 가장자리 붙이기)
 	 */
-	blur(sourceTarget, sourceRect, sigmaX, sigmaY, resolutionScale, isFloatTarget, isSourceFilterable, resultSlot = 0) {
+	blur(sourceTarget, sourceRect, sigmaX, sigmaY, resolutionScale, isFloatTarget, isSourceFilterable, resultSlot = 0, maskValueList = null) {
 		const webGL2RenderingContext = this.#webGL2RenderingContext;
 		const internalFormat = isFloatTarget || !isSourceFilterable ? webGL2RenderingContext.RGBA16F : webGL2RenderingContext.RGBA8;
 		const regionWidth = sourceRect.width;
@@ -448,13 +471,18 @@ export class BackdropBlurRenderer extends Object {
 		const passSigmaX = stepCountX > 0 ? System.Math.min(sigmaX * blurWidth / regionWidth, BACKDROP_BLUR_MAXIMUM_PASS_SIGMA) : sigmaX;
 		const passSigmaY = stepCountY > 0 ? System.Math.min(sigmaY * blurHeight / regionHeight, BACKDROP_BLUR_MAXIMUM_PASS_SIGMA) : sigmaY;
 		let resultTarget = null;
-		const gaussianPass = this.ensureGaussianPass();
 		const isHorizontalPassDrawn = passSigmaX > BACKDROP_BLUR_IDENTITY_SIGMA;
 		const isVerticalPassDrawn = passSigmaY > BACKDROP_BLUR_IDENTITY_SIGMA || !isHorizontalPassDrawn;
+		// 흐린 칸이 영역 크기면(줄이지 않았으면) 마지막 가우스 패스가 둥근 가리기를 겸한다.
+		const isMaskFolded = maskValueList !== null && blurWidth === regionWidth && blurHeight === regionHeight;
 		if (isHorizontalPassDrawn) {
 			const horizontalUsage = isVerticalPassDrawn ? TARGET_USAGE_HORIZONTAL : TARGET_USAGE_RESULT + resultSlot * 2;
 			const target = this.ensureTarget(internalFormat, blurWidth, blurHeight, horizontalUsage);
+			const gaussianPass = this.ensureGaussianPass(isMaskFolded && !isVerticalPassDrawn);
 			this.beginPass(gaussianPass, target, currentTexture, currentTextureWidth, currentTextureHeight, currentRect);
+			if (isMaskFolded && !isVerticalPassDrawn) {
+				this.setRoundRectMaskUniforms(gaussianPass, maskValueList);
+			}
 			webGL2RenderingContext.uniform2f(gaussianPass.getUniformLocation("blurDirection"), 1, 0);
 			webGL2RenderingContext.uniform1f(gaussianPass.getUniformLocation("sigma"), passSigmaX);
 			gaussianPass.draw();
@@ -469,42 +497,62 @@ export class BackdropBlurRenderer extends Object {
 		if (isVerticalPassDrawn) {
 			// 가로를 건너뛰었으면 결과를 제 칸에 담아야 하므로 세로를 늘 그린다. (시그마가 0.03 이하면 가운데 텍셀만 옮긴다)
 			const target = this.ensureTarget(internalFormat, blurWidth, blurHeight, TARGET_USAGE_RESULT + resultSlot * 2);
+			const gaussianPass = this.ensureGaussianPass(isMaskFolded);
 			this.beginPass(gaussianPass, target, currentTexture, currentTextureWidth, currentTextureHeight, currentRect);
+			if (isMaskFolded) {
+				this.setRoundRectMaskUniforms(gaussianPass, maskValueList);
+			}
 			webGL2RenderingContext.uniform2f(gaussianPass.getUniformLocation("blurDirection"), 0, 1);
 			webGL2RenderingContext.uniform1f(gaussianPass.getUniformLocation("sigma"), passSigmaY);
 			gaussianPass.draw();
 			passCount += 1;
 			resultTarget = target;
 		}
+		// 줄였으면 영역 크기 칸에 늘려 읽으며 가린다.
+		if (maskValueList !== null && !isMaskFolded) {
+			resultTarget = this.drawRoundRectMask(resultTarget, regionWidth, regionHeight, maskValueList, internalFormat, resultSlot);
+			passCount += 1;
+		}
 		this.#lastPassCount = passCount;
 		return resultTarget;
 	}
 
 	//==============================================================================
-	// 흐린 칸에 둥근 네모 가리기. (blur 바로 뒤에 부른다, 영역 크기 칸에 흐린 칸을 덮임만큼 곱해 담는다, 패스 하나)
-	// - 부르는 쪽은 돌려준 칸을 영역 사각형 그대로 깐다. 덮임이 0 인 화소는 투명이라 그 자리의 화면은 그대로다.
-	// - maskValueList 는 11 개다: localFromPixel 행렬(가로 행 둘), localOffset 둘, 둥근 네모 가운데 둘과 반 크기 둘, 모서리 반지름. (모두 그리는 좌표, 반지름은 반 크기를 넘지 않게 부르는 쪽이 자른다)
+	// 둥근 가리기 유니폼 올리기. (가리기 값 11 개, blur 의 maskValueList)
 	//==============================================================================
 	/**
-	 * @param { object } sourceTarget blur 가 돌려준 흐린 칸.
+	 * @private
+	 * @param { FullscreenPass } pass 덮임 셈을 가진 패스. (프로그램을 쓰는 중)
+	 * @param { Float32Array } maskValueList 가리기 값 11 개.
+	 */
+	setRoundRectMaskUniforms(pass, maskValueList) {
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		webGL2RenderingContext.uniform4f(pass.getUniformLocation("localFromPixel"), maskValueList[0], maskValueList[1], maskValueList[2], maskValueList[3]);
+		webGL2RenderingContext.uniform2f(pass.getUniformLocation("localOffset"), maskValueList[4], maskValueList[5]);
+		webGL2RenderingContext.uniform4f(pass.getUniformLocation("roundRect"), maskValueList[6], maskValueList[7], maskValueList[8], maskValueList[9]);
+		webGL2RenderingContext.uniform1f(pass.getUniformLocation("roundRadius"), maskValueList[10]);
+	}
+
+	//==============================================================================
+	// 줄여 흐린 칸에 둥근 네모 가리기. (blur 가 부른다, 영역 크기 칸에 늘려 읽은 흐린 값을 덮임만큼 곱해 담는다, 패스 하나)
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { object } sourceTarget 줄여 흐린 칸.
 	 * @param { number } regionWidth 영역 폭. (화소)
 	 * @param { number } regionHeight 영역 높이. (화소)
 	 * @param { Float32Array } maskValueList 가리기 값 11 개.
-	 * @param { boolean } isFloatTarget blur 에 준 것과 같은 값.
-	 * @param { boolean } isSourceFilterable blur 에 준 것과 같은 값.
-	 * @param { number } resultSlot blur 에 준 것과 같은 결과 칸 번호.
-	 * @returns { object } 가린 칸. ({ texture, framebuffer, width, height }, 영역 크기, 미리 곱한 알파)
+	 * @param { number } internalFormat 칸 형식.
+	 * @param { number } resultSlot 결과 칸 번호.
+	 * @returns { object } 가린 칸. (영역 크기, 미리 곱한 알파)
 	 */
-	maskRoundRect(sourceTarget, regionWidth, regionHeight, maskValueList, isFloatTarget, isSourceFilterable, resultSlot = 0) {
+	drawRoundRectMask(sourceTarget, regionWidth, regionHeight, maskValueList, internalFormat, resultSlot) {
 		const webGL2RenderingContext = this.#webGL2RenderingContext;
-		const internalFormat = isFloatTarget || !isSourceFilterable ? webGL2RenderingContext.RGBA16F : webGL2RenderingContext.RGBA8;
 		const target = this.ensureTarget(internalFormat, regionWidth, regionHeight, TARGET_USAGE_RESULT + resultSlot * 2 + 1);
 		if (this.#roundRectMaskPass === null) {
 			this.#roundRectMaskPass = new FullscreenPass(webGL2RenderingContext, ROUND_RECT_MASK_FRAGMENTSHADER_SOURCE);
 		}
 		const roundRectMaskPass = this.#roundRectMaskPass;
-		webGL2RenderingContext.disable(webGL2RenderingContext.BLEND);
-		webGL2RenderingContext.disable(webGL2RenderingContext.SCISSOR_TEST);
 		webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, target.framebuffer);
 		webGL2RenderingContext.viewport(0, 0, target.width, target.height);
 		roundRectMaskPass.useProgram();
@@ -512,12 +560,8 @@ export class BackdropBlurRenderer extends Object {
 		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, sourceTarget.texture);
 		webGL2RenderingContext.uniform1i(roundRectMaskPass.getUniformLocation("sourceTexture"), 0);
 		webGL2RenderingContext.uniform2f(roundRectMaskPass.getUniformLocation("regionSize"), regionWidth, regionHeight);
-		webGL2RenderingContext.uniform4f(roundRectMaskPass.getUniformLocation("localFromPixel"), maskValueList[0], maskValueList[1], maskValueList[2], maskValueList[3]);
-		webGL2RenderingContext.uniform2f(roundRectMaskPass.getUniformLocation("localOffset"), maskValueList[4], maskValueList[5]);
-		webGL2RenderingContext.uniform4f(roundRectMaskPass.getUniformLocation("roundRect"), maskValueList[6], maskValueList[7], maskValueList[8], maskValueList[9]);
-		webGL2RenderingContext.uniform1f(roundRectMaskPass.getUniformLocation("roundRadius"), maskValueList[10]);
+		this.setRoundRectMaskUniforms(roundRectMaskPass, maskValueList);
 		roundRectMaskPass.draw();
-		this.#lastPassCount += 1;
 		return target;
 	}
 
@@ -595,11 +639,18 @@ export class BackdropBlurRenderer extends Object {
 	// 한 축 가우스 패스 반환. (처음 부를 때 짓는다)
 	//==============================================================================
 	/**
+	 * @param { boolean } [isRoundMasked=false] 둥근 네모 덮임을 곱하는 패스인지.
 	 * @returns { FullscreenPass } 가우스 패스.
 	 */
-	ensureGaussianPass() {
+	ensureGaussianPass(isRoundMasked = false) {
+		if (isRoundMasked) {
+			if (this.#roundMaskedGaussianPass === null) {
+				this.#roundMaskedGaussianPass = new FullscreenPass(this.#webGL2RenderingContext, createGaussianFragmentShaderSource(true));
+			}
+			return this.#roundMaskedGaussianPass;
+		}
 		if (this.#gaussianPass === null) {
-			this.#gaussianPass = new FullscreenPass(this.#webGL2RenderingContext, GAUSSIAN_FRAGMENTSHADER_SOURCE);
+			this.#gaussianPass = new FullscreenPass(this.#webGL2RenderingContext, createGaussianFragmentShaderSource(false));
 		}
 		return this.#gaussianPass;
 	}
@@ -643,6 +694,10 @@ export class BackdropBlurRenderer extends Object {
 		if (this.#gaussianPass !== null) {
 			this.#gaussianPass.destroy();
 			this.#gaussianPass = null;
+		}
+		if (this.#roundMaskedGaussianPass !== null) {
+			this.#roundMaskedGaussianPass.destroy();
+			this.#roundMaskedGaussianPass = null;
 		}
 		if (this.#roundRectMaskPass !== null) {
 			this.#roundRectMaskPass.destroy();
