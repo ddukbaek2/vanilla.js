@@ -1611,13 +1611,13 @@ export class Engine extends Object {
 	 * engine.setPointerLocked(true);
 	 * engine.addPageEventListener((pageEvent) => {
 	 * 	if (pageEvent === PageEvent.pointerLocked) {
-	 * 		console.log("둘러보기 시작");
+	 * 		console.log("look-around started");
 	 * 	}
 	 * 	else if (pageEvent === PageEvent.pointerUnlocked) {
-	 * 		console.log("멈춤 메뉴");
+	 * 		console.log("pause menu");
 	 * 	}
 	 * });
-	 * console.log(engine.isPointerLocked()); // 사용자 입력 전에는 false
+	 * console.log(engine.isPointerLocked()); // false before user input
 	 */
 	setPointerLocked(locked) {
 		this.#isPointerLockRequested = locked;
@@ -1686,13 +1686,13 @@ export class Engine extends Object {
 	 * });
 	 * engine.addPageEventListener((pageEvent) => {
 	 * 	if (pageEvent === PageEvent.fullscreenEntered) {
-	 * 		console.log("전체 화면");
+	 * 		console.log("fullscreen");
 	 * 	}
 	 * 	else if (pageEvent === PageEvent.fullscreenExited) {
-	 * 		console.log("창");
+	 * 		console.log("windowed");
 	 * 	}
 	 * });
-	 * console.log(engine.getWindowMode()); // 처음에는 "windowed"
+	 * console.log(engine.getWindowMode()); // "windowed" at first
 	 */
 	setWindowMode(windowMode) {
 		const document = System.document;
@@ -1754,7 +1754,7 @@ export class Engine extends Object {
 	 * const engine = new Engine(new EngineConfiguration());
 	 * engine.run(new Scene());
 	 * const isAccepted = engine.setWindowSize(1280, 720);
-	 * console.log(isAccepted); // 웹은 false
+	 * console.log(isAccepted); // always false on the web
 	 */
 	setWindowSize(width, height) {
 		return false;
