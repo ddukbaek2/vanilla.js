@@ -4,9 +4,8 @@
 const System = globalThis;
 import { ShaderProgram } from "../../core/graphic/shaderprogram.js";
 import { JOINT_BLOCK_GLSL, JointBlockBuffer, MORPH_WEIGHT_VECTOR_COUNT } from "../jointblock.js";
-import { extractFrustumPlanes, readMatrixDeterminant, readHypot, writeShiftedModelElements, ZERO_RENDER_ORIGIN } from "../renderer3d.js";
-import { TOON_ATTRIBUTE_LOCATIONS, TOON_INSTANCE_FLOAT_COUNT, TOON_MORPH_GLSL, writeInstanceBufferSphere, isSphereInFrustum, createMeshInstanceVertexArray, readActiveMorphWeights } from "./toonrenderer.js";
-import { TOON_INSTANCE_MATRIX_NAME, TOON_INSTANCE_LINE_ID_LOCATION } from "./toonmaterial.js";
+import { extractFrustumPlanes, readMatrixDeterminant, readHypot, writeShiftedModelElements, createMeshInstanceVertexArray, ZERO_RENDER_ORIGIN, TOON_INSTANCE_MATRIX_NAME, TOON_INSTANCE_LINE_ID_LOCATION } from "../renderer3d.js";
+import { TOON_ATTRIBUTE_LOCATIONS, TOON_INSTANCE_FLOAT_COUNT, TOON_MORPH_GLSL, writeInstanceBufferSphere, isSphereInFrustum, readActiveMorphWeights } from "./toonrenderer.js";
 import { readColorSpace, readEngineColorSpace, addColorSpaceDefine } from "../../core/graphic/colorspace.js";
 import { QualityItem, readEngineQualitySettings } from "../../core/qualitysettings.js";
 
