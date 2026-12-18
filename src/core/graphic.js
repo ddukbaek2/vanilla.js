@@ -455,6 +455,17 @@ for (let cornerIndex = 0; cornerIndex < 4; ++cornerIndex) {
 // 라운드 사각형 경로 좌표를 적어 두고 고쳐 쓰는 칸. (x, y 차례)
 const ROUND_RECT_POSITION_DATA = new System.Float64Array(ROUND_RECT_POSITION_COUNT * 2);
 
+// 선형 그러데이션 판의 점 수 한도. (둥근 사각형의 점에 색 멈춤 선 둘로 자를 때 늘어나는 둘을 더한 것)
+const GRADIENT_POLYGON_CAPACITY = ROUND_RECT_POSITION_COUNT + 2;
+// 선형 그러데이션 판과 자른 띠를 적어 두고 고쳐 쓰는 칸. (점마다 x, y, 그러데이션 자리)
+const GRADIENT_SOURCE_POLYGON_DATA = new System.Float64Array(GRADIENT_POLYGON_CAPACITY * 3);
+const GRADIENT_LOWER_POLYGON_DATA = new System.Float64Array(GRADIENT_POLYGON_CAPACITY * 3);
+const GRADIENT_BAND_POLYGON_DATA = new System.Float64Array(GRADIENT_POLYGON_CAPACITY * 3);
+// 선형 그러데이션 판을 한 번에 그리는 정점 수 한도. (차면 그때까지 적은 것을 그리고 이어 적는다, 러스트 판과 같은 값)
+const GRADIENT_VERTEX_CHUNK = 6 * 256;
+// 그러데이션 자리가 판 끝과 이만큼 안에서 같으면 그 쪽은 자르지 않는다. (셈의 오차로 너비 0 의 조각을 짓지 않게)
+const GRADIENT_OFFSET_EPSILON = 1e-9;
+
 // 텍스트 베이크 스케일 상한. (과도한 확대 굽기 방지)
 const MAXIMUM_TEXT_BAKE_SCALE = 8;
 const DEFAULT_TEXT_BAKE_SCALE_STEP = 0.25;
@@ -463,6 +474,80 @@ const DEFAULT_TEXT_BAKE_SCALE_STEP = 0.25;
 const RIGHT_TO_LEFT_CHARACTER_PATTERN = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF\u{10800}-\u{10FFF}\u{1E800}-\u{1EFFF}]/u;
 // 방향이 강한 글자. (글자 갈래의 문자, 방향 표시 문자 LRM / RLM / ALM)
 const STRONG_DIRECTION_CHARACTER_PATTERN = /[\p{L}\u200E\u200F\u061C]/u;
+
+
+//==============================================================================
+// 볼록 다각형을 그러데이션 자리의 한쪽만 남기고 자르기. (Sutherland-Hodgman, 점마다 x, y, 그러데이션 자리)
+// - 자른 변 위의 새 점은 자리를 경계 값 그대로 둔다. (띠 끝의 색이 멈춤 색과 같게)
+//==============================================================================
+/**
+ * @param { Float64Array } sourceData 자를 다각형. (점마다 x, y, 자리)
+ * @param { number } sourceCount 자를 다각형의 점 수.
+ * @param { Float64Array } targetData 자른 다각형을 적을 칸. (점이 sourceCount + 1 개까지 들어가야 한다)
+ * @param { number } bound 자르는 자리.
+ * @param { boolean } isKeepingAbove 참이면 자리가 bound 이상인 쪽, 거짓이면 이하인 쪽을 남긴다.
+ * @returns { number } 자른 다각형의 점 수.
+ */
+function clipGradientPolygon(sourceData, sourceCount, targetData, bound, isKeepingAbove) {
+	let targetCount = 0;
+	for (let pointIndex = 0; pointIndex < sourceCount; ++pointIndex) {
+		let nextIndex = pointIndex + 1;
+		if (nextIndex === sourceCount) {
+			nextIndex = 0;
+		}
+		const currentX = sourceData[pointIndex * 3];
+		const currentY = sourceData[pointIndex * 3 + 1];
+		const currentOffset = sourceData[pointIndex * 3 + 2];
+		const nextX = sourceData[nextIndex * 3];
+		const nextY = sourceData[nextIndex * 3 + 1];
+		const nextOffset = sourceData[nextIndex * 3 + 2];
+		const isCurrentInside = isKeepingAbove ? currentOffset >= bound : currentOffset <= bound;
+		const isNextInside = isKeepingAbove ? nextOffset >= bound : nextOffset <= bound;
+		if (isCurrentInside) {
+			targetData[targetCount * 3] = currentX;
+			targetData[targetCount * 3 + 1] = currentY;
+			targetData[targetCount * 3 + 2] = currentOffset;
+			targetCount += 1;
+		}
+		if (isCurrentInside !== isNextInside) {
+			const ratio = (bound - currentOffset) / (nextOffset - currentOffset);
+			targetData[targetCount * 3] = currentX + (nextX - currentX) * ratio;
+			targetData[targetCount * 3 + 1] = currentY + (nextY - currentY) * ratio;
+			targetData[targetCount * 3 + 2] = bound;
+			targetCount += 1;
+		}
+	}
+	return targetCount;
+}
+
+
+//==============================================================================
+// 적어 둔 그러데이션 정점 그리기. (정점 수를 쿼드 단위인 6 의 배수로 채워 drawColoredQuads 로 넘긴다)
+// - 삼각형 하나가 남으면 마지막 점을 세 번 적은 넓이 0 의 삼각형을 붙인다. (셰이더 섞기 모드는 6 개씩 묶어 아래를 떠 온다)
+//==============================================================================
+/**
+ * @param { Graphic } graphic 그릴 그래픽.
+ * @param { Float32Array } vertexData getParticleVertexData 로 받은 정점 칸.
+ * @param { number } vertexCount 적은 정점 수. (3 의 배수)
+ * @param { WebGLTexture } whiteTexture 흰 텍스처.
+ */
+function drawGradientVertices(graphic, vertexData, vertexCount, whiteTexture) {
+	if (vertexCount <= 0) {
+		return;
+	}
+	let paddedVertexCount = vertexCount;
+	if (paddedVertexCount % 6 !== 0) {
+		const lastOffset = (vertexCount - 1) * PARTICLE_FLOATS_PER_VERTEX;
+		for (let paddingIndex = 0; paddingIndex < 3; ++paddingIndex) {
+			const targetOffset = paddedVertexCount * PARTICLE_FLOATS_PER_VERTEX;
+			for (let floatIndex = 0; floatIndex < PARTICLE_FLOATS_PER_VERTEX; ++floatIndex) {
+				vertexData[targetOffset + floatIndex] = vertexData[lastOffset + floatIndex];
+			}
+			paddedVertexCount += 1;
+		}
+	}
+	graphic.drawColoredQuads(paddedVertexCount, whiteTexture);
+}
 
 
 //==============================================================================
@@ -4878,6 +4963,174 @@ export class Graphic extends Object {
 		}
 
 		this.drawVertices(vertexCount, this.getWhiteTexture(), color);
+	}
+
+	//==============================================================================
+	// 선형 그러데이션으로 라운드 사각형 출력. (CSS linear-gradient, Canvas2D createLinearGradient 와 같은 색)
+	// - 그러데이션 선은 사각형 가운데를 지나 각도 쪽으로 놓이고, 길이는 네 귀퉁이가 자리 0 과 1 에 닿는 길이다. (CSS 와 같다)
+	// - 판(drawRoundRect 와 같은 점의 볼록 다각형)을 색 멈춤 자리의 선으로 잘라 띠마다 첫 점 기준 팬으로 나누고, 꼭짓점에 그 자리의 색을 싣는다.
+	//   띠 안에서 색은 자리의 일차 함수라 꼭짓점 색 보간이 화소마다 셈한 색과 같다. (멈춤 사이를 더 나누지 않는다, 멈춤이 0 과 1 의 둘이면 자르지 않는다)
+	// - 정점 색 쿼드(drawColoredQuads)로 그려 스프라이트 묶음에 이어 쌓인다. 채우기 색은 쓰지도 바꾸지도 않는다.
+	//==============================================================================
+	/**
+	 * @param { Rect } rect 칠할 사각형.
+	 * @param { number } roundSize 모서리 반지름. (0 이하면 각진 사각형, 짧은 변의 반을 넘으면 반으로 자른다)
+	 * @param { LinearGradient } linearGradient 칠할 그러데이션. (색 멈춤이 없거나 그러데이션 선의 길이가 0 이면 그리지 않는다)
+	 * @example <caption>위에서 아래로 두 색인 둥근 판</caption>
+	 * import { Engine, EngineConfiguration, Scene, Vector2, Rect, LinearGradient } from "./build/vanilla.js";
+	 *
+	 * const linearGradient = LinearGradient.create("#3366ff", "#99ccff");
+	 *
+	 * class MainScene extends Scene {
+	 * 	draw(graphic) {
+	 * 		super.draw(graphic);
+	 * 		graphic.drawRoundRectWithLinearGradient(Rect.create(220, 120, 200, 120), 16, linearGradient);
+	 * 	}
+	 * }
+	 *
+	 * const engineConfiguration = new EngineConfiguration();
+	 * engineConfiguration.referenceResolutionSize = Vector2.create(640, 360);
+	 * const engine = new Engine(engineConfiguration);
+	 * engine.run(new MainScene());
+	 */
+	drawRoundRectWithLinearGradient(rect, roundSize, linearGradient) {
+		const colorStopCount = linearGradient.getColorStopCount();
+		if (colorStopCount === 0) {
+			return;
+		}
+
+		// 그러데이션 선의 쪽. (CSS 각도, 직각은 셈의 오차 없는 값)
+		const width = rect.size.x;
+		const height = rect.size.y;
+		const angle = linearGradient.getAngle();
+		const normalizedAngle = ((angle % 360) + 360) % 360;
+		let directionX = 0;
+		let directionY = 0;
+		if (normalizedAngle === 0) {
+			directionY = -1;
+		}
+		else if (normalizedAngle === 90) {
+			directionX = 1;
+		}
+		else if (normalizedAngle === 180) {
+			directionY = 1;
+		}
+		else if (normalizedAngle === 270) {
+			directionX = -1;
+		}
+		else {
+			const radian = normalizedAngle * System.Math.PI / 180;
+			directionX = System.Math.sin(radian);
+			directionY = -System.Math.cos(radian);
+		}
+		const gradientLength = System.Math.abs(width * directionX) + System.Math.abs(height * directionY);
+		if (!(gradientLength > 0)) {
+			return;
+		}
+		const centerX = rect.position.x + width * 0.5;
+		const centerY = rect.position.y + height * 0.5;
+
+		// 판의 점과 점마다의 그러데이션 자리. (둥근 사각형은 drawRoundRect 와 같은 점, 아니면 네 귀퉁이)
+		const sourceData = GRADIENT_SOURCE_POLYGON_DATA;
+		let sourceCount = 0;
+		if (roundSize > 0) {
+			this.writeRoundRectPositionData(rect, roundSize);
+			for (let positionIndex = 0; positionIndex < ROUND_RECT_POSITION_COUNT; ++positionIndex) {
+				sourceData[positionIndex * 3] = ROUND_RECT_POSITION_DATA[positionIndex * 2];
+				sourceData[positionIndex * 3 + 1] = ROUND_RECT_POSITION_DATA[positionIndex * 2 + 1];
+			}
+			sourceCount = ROUND_RECT_POSITION_COUNT;
+		}
+		else {
+			const leftX = rect.position.x;
+			const topY = rect.position.y;
+			const rightX = leftX + width;
+			const bottomY = topY + height;
+			sourceData[0] = leftX;
+			sourceData[1] = topY;
+			sourceData[3] = rightX;
+			sourceData[4] = topY;
+			sourceData[6] = rightX;
+			sourceData[7] = bottomY;
+			sourceData[9] = leftX;
+			sourceData[10] = bottomY;
+			sourceCount = 4;
+		}
+		let minimumOffset = System.Infinity;
+		let maximumOffset = -System.Infinity;
+		for (let pointIndex = 0; pointIndex < sourceCount; ++pointIndex) {
+			const pointX = sourceData[pointIndex * 3];
+			const pointY = sourceData[pointIndex * 3 + 1];
+			const offset = ((pointX - centerX) * directionX + (pointY - centerY) * directionY) / gradientLength + 0.5;
+			sourceData[pointIndex * 3 + 2] = offset;
+			minimumOffset = System.Math.min(minimumOffset, offset);
+			maximumOffset = System.Math.max(maximumOffset, offset);
+		}
+
+		// 띠마다 판을 잘라 팬으로 적는다. (첫 띠는 첫 멈춤 앞, 끝 띠는 끝 멈춤 뒤라 한 색, 그 사이 띠는 두 멈춤 사이를 곧게 섞는다)
+		const whiteTexture = this.getWhiteTexture();
+		const vertexData = this.getParticleVertexData(GRADIENT_VERTEX_CHUNK * PARTICLE_FLOATS_PER_VERTEX);
+		let vertexCount = 0;
+		for (let bandIndex = 0; bandIndex <= colorStopCount; ++bandIndex) {
+			const isFirstBand = bandIndex === 0;
+			const isLastBand = bandIndex === colorStopCount;
+			const lowerOffset = isFirstBand ? -System.Infinity : linearGradient.getColorStopOffset(bandIndex - 1);
+			const upperOffset = isLastBand ? System.Infinity : linearGradient.getColorStopOffset(bandIndex);
+			// 판과 겹치지 않거나 너비가 없는 띠는 건너뛴다.
+			if (upperOffset <= lowerOffset || upperOffset <= minimumOffset + GRADIENT_OFFSET_EPSILON || lowerOffset >= maximumOffset - GRADIENT_OFFSET_EPSILON) {
+				continue;
+			}
+			let bandData = sourceData;
+			let bandCount = sourceCount;
+			if (lowerOffset > minimumOffset + GRADIENT_OFFSET_EPSILON) {
+				bandCount = clipGradientPolygon(bandData, bandCount, GRADIENT_LOWER_POLYGON_DATA, lowerOffset, true);
+				bandData = GRADIENT_LOWER_POLYGON_DATA;
+			}
+			if (upperOffset < maximumOffset - GRADIENT_OFFSET_EPSILON) {
+				bandCount = clipGradientPolygon(bandData, bandCount, GRADIENT_BAND_POLYGON_DATA, upperOffset, false);
+				bandData = GRADIENT_BAND_POLYGON_DATA;
+			}
+			if (bandCount < 3) {
+				continue;
+			}
+
+			// 띠 양 끝의 색.
+			const lowerColor = linearGradient.getColorStopColor(isFirstBand ? 0 : bandIndex - 1);
+			const upperColor = linearGradient.getColorStopColor(isLastBand ? colorStopCount - 1 : bandIndex);
+			const isSingleColor = isFirstBand || isLastBand;
+			const bandLength = upperOffset - lowerOffset;
+
+			// 정점 칸이 모자라면 적은 것을 먼저 그린다. (넓이 0 의 삼각형 하나를 붙일 자리를 남긴다)
+			const bandVertexCount = (bandCount - 2) * 3;
+			if (vertexCount + bandVertexCount + 3 > GRADIENT_VERTEX_CHUNK) {
+				drawGradientVertices(this, vertexData, vertexCount, whiteTexture);
+				vertexCount = 0;
+			}
+			for (let triangleIndex = 1; triangleIndex < bandCount - 1; ++triangleIndex) {
+				for (let cornerIndex = 0; cornerIndex < 3; ++cornerIndex) {
+					let pointIndex = 0;
+					if (cornerIndex > 0) {
+						pointIndex = triangleIndex + cornerIndex - 1;
+					}
+					let ratio = 0;
+					if (!isSingleColor) {
+						ratio = (bandData[pointIndex * 3 + 2] - lowerOffset) / bandLength;
+						ratio = System.Math.min(System.Math.max(ratio, 0), 1);
+					}
+					const targetOffset = vertexCount * PARTICLE_FLOATS_PER_VERTEX;
+					vertexData[targetOffset] = bandData[pointIndex * 3];
+					vertexData[targetOffset + 1] = bandData[pointIndex * 3 + 1];
+					vertexData[targetOffset + 2] = 0.5;
+					vertexData[targetOffset + 3] = 0.5;
+					vertexData[targetOffset + 4] = lowerColor.red * (1 - ratio) + upperColor.red * ratio;
+					vertexData[targetOffset + 5] = lowerColor.green * (1 - ratio) + upperColor.green * ratio;
+					vertexData[targetOffset + 6] = lowerColor.blue * (1 - ratio) + upperColor.blue * ratio;
+					vertexData[targetOffset + 7] = lowerColor.alpha * (1 - ratio) + upperColor.alpha * ratio;
+					vertexCount += 1;
+				}
+			}
+		}
+		drawGradientVertices(this, vertexData, vertexCount, whiteTexture);
 	}
 
 	//==============================================================================

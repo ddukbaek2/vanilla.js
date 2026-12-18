@@ -18,6 +18,7 @@ export * as Reflection from "./src/base/reflection.js";
 export { Object } from "./src/base/object.js";
 export { Color } from "./src/base/color.js";
 export { Colors } from "./src/base/colors.js";
+export { LinearGradient } from "./src/base/lineargradient.js";
 export { Vector2 } from "./src/base/vector2.js";
 export { Vector3 } from "./src/base/vector3.js";
 export { Matrix4 } from "./src/base/matrix4.js";
