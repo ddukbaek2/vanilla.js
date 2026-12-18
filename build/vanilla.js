@@ -10751,6 +10751,7 @@ var ViewManager = class extends Object2 {
     __name(this, "ViewManager");
   }
   #canvas;
+  #engineConfiguration;
   #devicePixelRatio;
   #targetResolutionScale;
   #maxRenderPixelRatio;
@@ -10782,6 +10783,7 @@ var ViewManager = class extends Object2 {
     this.#viewNativeRect = Rect.zero();
     this.#viewSize = Vector2.zero();
     const engineConfiguration = engine.getEngineConfiguration();
+    this.#engineConfiguration = engineConfiguration;
     this.#referenceResolutionSize = engineConfiguration.referenceResolutionSize;
   }
   calculateViewRect() {
@@ -10802,6 +10804,18 @@ var ViewManager = class extends Object2 {
     this.#canvasPixelSize = canvasPixelSize;
     this.#canvas.width = canvasPixelSize.x;
     this.#canvas.height = canvasPixelSize.y;
+    const engineConfiguration = this.#engineConfiguration;
+    if (engineConfiguration !== null && engineConfiguration !== void 0 && !engineConfiguration.autoResizeOnWindowResize) {
+      const shownCanvasRect = canvas.getBoundingClientRect();
+      const shownCanvasWidth = Math.round(shownCanvasRect.width);
+      const shownCanvasHeight = Math.round(shownCanvasRect.height);
+      const isShownAsPixelSize = shownCanvasWidth === canvasPixelSize.x && shownCanvasHeight === canvasPixelSize.y;
+      const isShownSizeChanged = shownCanvasWidth !== canvasNativeSize.x || shownCanvasHeight !== canvasNativeSize.y;
+      if (isShownAsPixelSize && isShownSizeChanged) {
+        canvas.style.width = `${canvasNativeSize.x}px`;
+        canvas.style.height = `${canvasNativeSize.y}px`;
+      }
+    }
     const viewScaleMode = this.getViewScaleMode();
     switch (viewScaleMode) {
       case ViewScaleMode.none: {

@@ -9,6 +9,10 @@
 - BoxShadow 컴포넌트: 노드 내용 크기의 둥근 네모가 드리우는 바깥 그림자(색, 밀기, 흐림 반경, 번짐, 모서리 반지름, CSS box-shadow 와 같은 뜻). 판을 칠하는 Paint 앞에 붙인다. 상자 밑은 잘라 내지 않는다. UIDocument 기본 표와 에디터 표에 들었다.
 - 세이브 슬롯(SaveGameManager, SaveGameError, SaveSlotInfo, SaveSlotOptions, calculateCrc32, SaveStorage, LocalSaveStorage, MemorySaveStorage, SaveCloudProvider)을 experimental 에서 misc 로 옮겨 build/vanilla.js 에서 바로 낸다. 이름, 동작, 기록 꼴은 그대로다.
 
+## 고친 것
+
+- autoResizeOnWindowResize 를 끈 채 캔버스에 CSS 크기가 없으면 크기를 맞출 때마다(창 크기 바뀜, 뷰 배율 모드 바꿈) 캔버스가 화면 배율만큼 커지던 것을 고쳤다. 화소 수를 맞춘 뒤 보이는 크기가 화소 수를 따라가면 처음 읽은 크기를 CSS 크기로 넣어 고정한다. CSS 크기를 준 캔버스(인라인, 스타일시트)와 켠 경우는 그대로다.
+
 ## 옮기는 법
 
 - 옮기는 법: Experimental.SaveGameManager 같은 옛 자리는 0.4.3 한 판 동안 @deprecated 로 같은 것을 다시 내보내고 다음 판에 뺀다. import { SaveGameManager } from "./build/vanilla.js" 로 바꾼다.
