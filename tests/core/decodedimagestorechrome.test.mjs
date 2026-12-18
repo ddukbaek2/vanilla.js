@@ -1,8 +1,12 @@
 //==============================================================================
 // 미리 푼 그림과 판 끝 첨부 버리기의 크롬 시험. (NODE_PATH=$(npm root -g) node tests/core/decodedimagestorechrome.test.mjs)
 // - ImageAsset 이 읽은 그림을 Graphic 이 올린 텍스처가 그림 요소를 texImage2D(미리 곱한 알파) 로 올린 텍스처와 바이트까지 같은지 본다.
-//   미리 푸는 꼴(8 비트 PNG, sRGB 조각 PNG, JPEG, 알파 없는 WebP)과 미리 풀지 않는 꼴(gAMA 1.0 PNG, 16 비트 PNG, 알파 WebP) 모두.
-// - 미리 푸는 꼴은 ImageBitmap 을 맡기고, 아닌 꼴은 맡기지 않는지 본다. prepareLoadedImages 가 올리고 맡긴 것을 비우는지 본다.
+//   알파를 곱해 미리 푸는 꼴(8 비트 PNG, sRGB 조각 PNG, JPEG, 알파 없는 WebP 와 움직이는 것, GIF 와 움직이는 것, 8 비트 불투명 AVIF),
+//   알파를 곱하지 않고 미리 풀어 GPU 로 곱해 올리는 꼴(알파 WebP 손실과 무손실, 움직이는 것),
+//   미리 풀지 않는 꼴(gAMA 1.0 PNG, 16 비트 PNG, ICCP 있는 알파 WebP, 10 비트 AVIF) 모두.
+//   GIF, AVIF, 움직이는 WebP 는 testdata/decodedimage 의 파일이다. (ffmpeg 의 palettegen 과 libsvtav1, cwebp, img2webp 로 96x48 그림에서 지음)
+// - 미리 푸는 꼴은 ImageBitmap 을 맡기고, 아닌 꼴은 맡기지 않는지, ImageAsset.isImageDecodedOffMainThread 가 그와 같은지 본다. prepareLoadedImages 가 올리고 맡긴 것을 비우는지 본다.
+// - GPU 로 곱해 올린 뒤 GL 상태(프레임버퍼, 뷰포트, 프로그램, 섞기, 가위, 색 쓰기, 묶인 텍스처)가 앞과 같은지 본다.
 // - 엔진이 둘이면 그림을 읽기 시작할 때 씬을 불러오던 Graphic 만 그 그림을 미리 올리고, 다른 Graphic 은 미리 올리지도 꺼내지도 않는지 본다.
 //   주인을 모르는 그림(씬 불러오기 밖에서 읽은 것)은 Graphic 이 둘이면 어느 쪽도 미리 올리지 않는지 본다.
 // - RenderTarget.resolve 가 첨부를 버려도 푼 텍스처가 맞고, resolve(true) 로 남긴 멀티샘플 판에 이어 그린 것이 남는지 본다.
@@ -20,7 +24,7 @@ import { gotoPage, launchBrowser } from "../chromepage.mjs";
 const require = createRequire(import.meta.url);
 const puppeteer = require("puppeteer-core");
 const repositoryPath = path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), "../..");
-const contentTypeTable = { ".js": "text/javascript", ".mjs": "text/javascript", ".json": "application/json", ".html": "text/html" };
+const contentTypeTable = { ".js": "text/javascript", ".mjs": "text/javascript", ".json": "application/json", ".html": "text/html", ".webp": "image/webp", ".gif": "image/gif", ".avif": "image/avif" };
 let checkCount = 0;
 function check(condition, message) {
 	checkCount++;
@@ -176,15 +180,48 @@ try {
 			context.fillRect(0, 0, 128, 32);
 			return sourceCanvas.convertToBlob({ type: type, quality: 0.9 });
 		};
+		const readTestData = async (name) => {
+			return await (await fetch("/tests/core/testdata/decodedimage/" + name)).blob();
+		};
 		const caseList = [
-			{ name: "rgba.png", blob: await (await fetch("/image/rgba.png")).blob(), isDecodedExpected: true },
-			{ name: "srgb.png", blob: await (await fetch("/image/srgb.png")).blob(), isDecodedExpected: true },
-			{ name: "gamma.png", blob: await (await fetch("/image/gamma.png")).blob(), isDecodedExpected: false },
-			{ name: "deep.png", blob: await (await fetch("/image/deep.png")).blob(), isDecodedExpected: false },
-			{ name: "photo.jpg", blob: await createCanvasBlob("image/jpeg", true), isDecodedExpected: true },
-			{ name: "opaque.webp", blob: await createCanvasBlob("image/webp", true), isDecodedExpected: true },
-			{ name: "alpha.webp", blob: await createCanvasBlob("image/webp", false), isDecodedExpected: false },
+			{ name: "rgba.png", blob: await (await fetch("/image/rgba.png")).blob(), isDecodedExpected: true, isStraightExpected: false },
+			{ name: "srgb.png", blob: await (await fetch("/image/srgb.png")).blob(), isDecodedExpected: true, isStraightExpected: false },
+			{ name: "gamma.png", blob: await (await fetch("/image/gamma.png")).blob(), isDecodedExpected: false, isStraightExpected: false },
+			{ name: "deep.png", blob: await (await fetch("/image/deep.png")).blob(), isDecodedExpected: false, isStraightExpected: false },
+			{ name: "photo.jpg", blob: await createCanvasBlob("image/jpeg", true), isDecodedExpected: true, isStraightExpected: false },
+			{ name: "opaque.webp", blob: await createCanvasBlob("image/webp", true), isDecodedExpected: true, isStraightExpected: false },
+			// 크롬 캔버스가 짓는 WebP 는 sRGB ICCP 를 넣어서 알파 WebP 라도 미리 풀지 않는다.
+			{ name: "alpha.webp", blob: await createCanvasBlob("image/webp", false), isDecodedExpected: false, isStraightExpected: false },
+			{ name: "alpha-lossless.webp", blob: await readTestData("alpha-lossless.webp"), isDecodedExpected: true, isStraightExpected: true },
+			{ name: "animated-alpha.webp", blob: await readTestData("animated-alpha.webp"), isDecodedExpected: true, isStraightExpected: true },
+			{ name: "animated-opaque.webp", blob: await readTestData("animated-opaque.webp"), isDecodedExpected: true, isStraightExpected: false },
+			{ name: "icc-alpha.webp", blob: await readTestData("icc-alpha.webp"), isDecodedExpected: false, isStraightExpected: false },
+			{ name: "alpha.gif", blob: await readTestData("alpha.gif"), isDecodedExpected: true, isStraightExpected: false },
+			{ name: "animated.gif", blob: await readTestData("animated.gif"), isDecodedExpected: true, isStraightExpected: false },
+			{ name: "opaque.avif", blob: await readTestData("opaque.avif"), isDecodedExpected: true, isStraightExpected: false },
+			{ name: "deep.avif", blob: await readTestData("deep.avif"), isDecodedExpected: false, isStraightExpected: false },
 		];
+		// GPU 로 곱해 올리는 동안 바꾼 상태를 되돌리는지 볼 앞 상태. (그리던 중인 것처럼 섞기, 가위, 뷰포트, 색 쓰기, 프레임버퍼를 바꿔 둔다)
+		const stateFramebuffer = gl.createFramebuffer();
+		const stateTexture = gl.createTexture();
+		gl.bindTexture(gl.TEXTURE_2D, stateTexture);
+		gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 4, 4, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+		gl.bindFramebuffer(gl.FRAMEBUFFER, stateFramebuffer);
+		gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, stateTexture, 0);
+		gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+		const readGlState = () => {
+			return JSON.stringify({
+				drawFramebuffer: gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING) === stateFramebuffer,
+				readFramebuffer: gl.getParameter(gl.READ_FRAMEBUFFER_BINDING) === stateFramebuffer,
+				viewport: Array.from(gl.getParameter(gl.VIEWPORT)),
+				colorMask: gl.getParameter(gl.COLOR_WRITEMASK),
+				blend: gl.isEnabled(gl.BLEND),
+				scissor: gl.isEnabled(gl.SCISSOR_TEST),
+				program: gl.getParameter(gl.CURRENT_PROGRAM),
+				vertexArray: gl.getParameter(gl.VERTEX_ARRAY_BINDING),
+				activeTexture: gl.getParameter(gl.ACTIVE_TEXTURE),
+			});
+		};
 		const caseResultList = [];
 		const imageAssetList = [];
 		for (const testCase of caseList) {
@@ -193,12 +230,28 @@ try {
 			imageAssetList.push(imageAsset);
 			const image = imageAsset.getImage();
 			const isPending = DecodedImageStore.isPending(image);
+			const isDecodedOffMainThread = imageAsset.isImageDecodedOffMainThread();
 			const decodedImage = DecodedImageStore.take(image);
 			const isDecoded = decodedImage !== null;
+			const isStraight = isDecoded && DecodedImageStore.isStraightAlpha(decodedImage);
 			DecodedImageStore.register(image, decodedImage);
 			const width = image.width;
 			const height = image.height;
+			gl.bindFramebuffer(gl.FRAMEBUFFER, stateFramebuffer);
+			gl.viewport(1, 1, 2, 2);
+			gl.enable(gl.BLEND);
+			gl.enable(gl.SCISSOR_TEST);
+			gl.colorMask(true, false, true, true);
+			const glStateBefore = readGlState();
 			const texture = graphic.getImageTextureCache().getTexture(image, true, false);
+			const glStateAfter = readGlState();
+			const boundTexture = gl.getParameter(gl.TEXTURE_BINDING_2D);
+			gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+			gl.viewport(0, 0, canvas.width, canvas.height);
+			gl.disable(gl.BLEND);
+			gl.disable(gl.SCISSOR_TEST);
+			gl.colorMask(true, true, true, true);
+			const isDecodedOffMainThreadAfterUpload = imageAsset.isImageDecodedOffMainThread();
 			const isTakenAfterUpload = !DecodedImageStore.isPending(image);
 			const isClosedAfterUpload = decodedImage === null || decodedImage.width === 0;
 			const pixels = readTexture(texture, width, height);
@@ -209,7 +262,10 @@ try {
 					differentByteCount++;
 				}
 			}
-			caseResultList.push({ name: testCase.name, isPending, isDecoded, isDecodedExpected: testCase.isDecodedExpected, isTakenAfterUpload, isClosedAfterUpload, differentByteCount, width, height });
+			caseResultList.push({
+				name: testCase.name, isPending, isDecoded, isDecodedExpected: testCase.isDecodedExpected, isStraight, isStraightExpected: testCase.isStraightExpected, isTakenAfterUpload, isClosedAfterUpload, differentByteCount, width, height,
+				isDecodedOffMainThread, isDecodedOffMainThreadAfterUpload, isGlStateKept: glStateBefore === glStateAfter, isTextureBound: boundTexture === texture, glError: gl.getError(),
+			});
 		}
 
 		// prepareLoadedImages: 읽고 아직 올리지 않은 그림을 올리고 비운다.
@@ -317,13 +373,23 @@ check(DecodedImageStore.isExactlyDecodable(headerOf("srgb.png")), "sRGB 조각 P
 check(!DecodedImageStore.isExactlyDecodable(headerOf("gamma.png")), "gAMA 1.0 알파 PNG 는 미리 풀지 않는다");
 check(!DecodedImageStore.isExactlyDecodable(headerOf("deep.png")), "16 비트 PNG 는 미리 풀지 않는다");
 check(DecodedImageStore.isExactlyDecodable(new System.Uint8Array([0xff, 0xd8, 0xff, 0xe0])), "JPEG 는 미리 푼다");
-check(!DecodedImageStore.isExactlyDecodable(new System.TextEncoder().encode("GIF89a")), "GIF 는 미리 풀지 않는다");
+check(DecodedImageStore.readBitmapPremultiplyAlpha(new System.TextEncoder().encode("GIF89a")) === "premultiply", "GIF 는 알파를 곱해 미리 푼다");
+const testDataOf = (name) => new System.Uint8Array(fs.readFileSync(path.join(repositoryPath, "tests/core/testdata/decodedimage", name)));
+check(DecodedImageStore.readBitmapPremultiplyAlpha(testDataOf("opaque.avif")) === "premultiply", "8 비트 불투명 AVIF 는 알파를 곱해 미리 푼다");
+check(DecodedImageStore.readBitmapPremultiplyAlpha(testDataOf("deep.avif")) === null, "10 비트 AVIF 는 미리 풀지 않는다");
+check(DecodedImageStore.readBitmapPremultiplyAlpha(testDataOf("alpha-lossless.webp")) === "none", "알파 무손실 WebP 는 곱하지 않고 미리 푼다");
+check(DecodedImageStore.readBitmapPremultiplyAlpha(testDataOf("icc-alpha.webp")) === null, "ICCP 있는 알파 WebP 는 미리 풀지 않는다");
 check(!DecodedImageStore.isExactlyDecodable(new System.TextEncoder().encode("<svg xmlns")), "SVG 는 미리 풀지 않는다");
 
 for (const caseResult of result.caseResultList) {
-	console.log("  " + caseResult.name + " " + caseResult.width + "x" + caseResult.height + " 미리 풂 " + caseResult.isDecoded + ", 다른 바이트 " + caseResult.differentByteCount);
+	console.log("  " + caseResult.name + " " + caseResult.width + "x" + caseResult.height + " 미리 풂 " + caseResult.isDecoded + (caseResult.isStraight ? " (곱하지 않고 풀어 GPU 로 곱함)" : "") + ", 다른 바이트 " + caseResult.differentByteCount);
 	check(caseResult.isPending, caseResult.name + " 읽은 뒤 올리기 전 그림으로 맡겨짐");
 	check(caseResult.isDecoded === caseResult.isDecodedExpected, caseResult.name + " 미리 풀기 " + caseResult.isDecoded + " (기대 " + caseResult.isDecodedExpected + ")");
+	check(caseResult.isStraight === caseResult.isStraightExpected, caseResult.name + " 곱하지 않고 풀기 " + caseResult.isStraight + " (기대 " + caseResult.isStraightExpected + ")");
+	check(caseResult.isDecodedOffMainThread === caseResult.isDecodedExpected && caseResult.isDecodedOffMainThreadAfterUpload === caseResult.isDecodedExpected, caseResult.name + " isImageDecodedOffMainThread " + caseResult.isDecodedOffMainThread + ", 올린 뒤 " + caseResult.isDecodedOffMainThreadAfterUpload);
+	check(caseResult.isGlStateKept, caseResult.name + " 올린 뒤 GL 상태가 앞과 같음");
+	check(caseResult.isTextureBound, caseResult.name + " 올린 뒤 지은 텍스처가 묶여 있음");
+	check(caseResult.glError === 0, caseResult.name + " GL 오류 " + caseResult.glError);
 	check(caseResult.differentByteCount === 0, caseResult.name + " 텍스처가 그림 요소를 올린 것과 다름 " + caseResult.differentByteCount + " 바이트");
 	check(caseResult.isTakenAfterUpload, caseResult.name + " 올린 뒤 맡긴 것이 빠짐");
 	check(caseResult.isClosedAfterUpload, caseResult.name + " 올린 뒤 ImageBitmap 을 닫음");

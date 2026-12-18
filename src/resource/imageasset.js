@@ -360,6 +360,26 @@ export class ImageAsset extends Asset {
 	}
 
 	//==============================================================================
+	// 그림이 주 스레드 밖에서 풀렸는지. (처음 그리거나 GPU 에 올릴 때 주 스레드가 그림을 다시 풀지 않는지, 유니티 비동기 텍스처 올리기의 자리)
+	// - 읽을 때 createImageBitmap 으로 미리 푼 그림이 있으면 참이다. 올린 뒤에도 참이다.
+	// - 그림 요소와 화소까지 같게 미리 풀 수 없는 꼴(색 조각이 있는 알파 PNG, 16 비트 PNG, SVG 같은 것)은 다 읽어도 거짓이다. (그 그림은 로딩 화면 동안 주 스레드가 풀어 올린다)
+	// - 읽기 전, 읽는 중, 읽기에 실패했거나 내린 뒤에는 거짓이다.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 미리 푼 그림이 있으면 참.
+	 * @example <caption>다 읽은 그림이 미리 풀렸는지 보기</caption>
+	 * import { ImageAsset } from "./build/vanilla.js";
+	 *
+	 * const imageAsset = new ImageAsset();
+	 * await imageAsset.load("examples/assets/spritesheet.png");
+	 * console.log(imageAsset.isImageReady(), imageAsset.isImageDecodedOffMainThread()); // true true
+	 */
+	isImageDecodedOffMainThread() {
+		const isImageReady = this.isImageReady();
+		return isImageReady && DecodedImageStore.isDecodedOffMainThread(this.image);
+	}
+
+	//==============================================================================
 	// 그림이 다 풀리기 기다리기. (웹 HTMLImageElement.decode 처럼 프로미스를 돌려준다)
 	// - 이미 풀렸으면 바로 풀리고, 지금 차례의 읽기가 실패하면 그 까닭으로 거부된다.
 	// - 읽기를 맡기기 전이거나 내린 뒤면 바로 거부된다. 기다리는 동안 다시 읽거나 내리면 거부된다. (decode 가 src 를 바꾸면 거부되는 것과 같다)
