@@ -7,12 +7,12 @@ import { Object } from "../base/object.js";
 
 //==============================================================================
 // 품질 단계. (두 엔진 같은 이름, 러스트 판 QualityLevel)
-// - 보통이 지금 엔진의 처음 값이다. vanilla.js 는 보통으로 시작한다. (EngineConfiguration.qualityLevel)
+// - 보통이 지금 엔진의 처음 값이다. 두 엔진 모두 보통으로 시작한다. (EngineConfiguration.qualityLevel)
 //==============================================================================
 export const QualityLevel = System.Object.freeze({
 	low: "low", // 낮음. (그림자, 점광 그림자, 화면 MSAA 를 끄고 렌더 배율을 줄인다. 유니티 URP 템플릿 Mobile, 언리얼 단계 0 에서 1 쯤)
-	medium: "medium", // 보통. (지금 엔진의 처음 값 그대로, vanilla.js 기본)
-	high: "high", // 높음. (후처리 MSAA, 모서리 어둠, PCSS 를 켠다. 유니티 URP 템플릿 PC, 언리얼 Epic 쯤, vanilla-engine 기본)
+	medium: "medium", // 보통. (지금 엔진의 처음 값 그대로, 두 엔진 기본)
+	high: "high", // 높음. (후처리 MSAA, 모서리 어둠, PCSS 를 켠다. 유니티 URP 템플릿 PC, 언리얼 Epic 쯤)
 	ultra: "ultra", // 최고. (모두 켜고 가장 높은 값, 언리얼 Cinematic 쯤)
 });
 
@@ -82,6 +82,16 @@ export const FrontHairShadowPath = System.Object.freeze({
 export const ScreenMsaaPath = System.Object.freeze({
 	engine: "engine", // 엔진이 화면 판을 지어 MSAA 를 맡는다. (실행 중 바꾼 표본 수가 다음 프레임부터 걸린다)
 	canvas: "canvas", // 캔버스 antialias 로 맡는다. (만들 때의 값으로 정해지고, 실행 중 바꾸면 다음 실행부터 걸린다)
+});
+
+
+//==============================================================================
+// 화면 판을 캔버스에 푸는 길. (Graphic.getScreenMsaaResolvePath 의 값)
+//==============================================================================
+export const ScreenMsaaResolvePath = System.Object.freeze({
+	none: "none", // 화면 판이 없다. (캔버스에 바로 그린다)
+	direct: "direct", // 멀티샘플 화면 판을 캔버스에 블릿 한 번으로 푼다. (두 판의 색 형식이 같을 때)
+	twoPass: "twoPass", // 같은 형식의 판에 먼저 푼 뒤 캔버스로 옮긴다. (캔버스 색 형식이 다를 때, 블릿 두 번)
 });
 
 
@@ -326,7 +336,7 @@ function isJsonObject(value) {
 // 품질 설정. (두 엔진 공통 품질 단계와 설정 항목, 러스트 판 QualitySettings)
 // - 단계(QualityLevel)마다 항목(QualityItem) 값 표를 쥐고, 지금 값 = 덮어쓴 값이 있으면 그 값, 없으면 지금 단계 표의 값이다.
 //   (언리얼 확장성 묶음 위에 게임 설정이 항목 하나만 덮어쓰는 꼴, 유니티 품질 단계와 URP 애셋 값)
-// - 엔진 기본값은 엔진이 정한다. 보통이 지금 엔진의 처음 값이고 vanilla.js 는 보통으로 시작한다. 기기를 보고 몰래 깎는 값은 없다.
+// - 엔진 기본값은 엔진이 정한다. 보통이 지금 엔진의 처음 값이고 두 엔진 모두 보통으로 시작한다. 기기를 보고 몰래 깎는 값은 없다.
 //   기기 한도(MAX_SAMPLES 같은 것)로 실제로 줄어드는 값은 readEffectiveValue 와 readDeviceLimits 로 보인다.
 // - 단계를 고르거나(setLevel) 항목을 덮어써도(setValue) 덮어쓴 항목은 그대로다. 덮어쓰기를 풀려면 clearValue, clearAllValues.
 // - 받는 값은 범위로 잘라 쥐고 getValue 가 자른 값을 돌려준다. 꼴이 틀린 값과 모르는 항목, 모르는 단계는 경고를 찍고 무시한다.

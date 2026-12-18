@@ -21,6 +21,13 @@ const READ_FRAMEBUFFER = 0x8CA8;
 const DRAW_FRAMEBUFFER = 0x8CA9;
 const FRAMEBUFFER_BINDING = 0x8CA6; // DRAW_FRAMEBUFFER_BINDING 과 같은 값.
 const READ_FRAMEBUFFER_BINDING = 0x8CAA;
+const BACK = 0x0405;
+const COLOR = 0x1800;
+const DEPTH = 0x1801;
+const STENCIL = 0x1802;
+const COLOR_ATTACHMENT0 = 0x8CE0;
+const DEPTH_ATTACHMENT = 0x8D00;
+const STENCIL_ATTACHMENT = 0x8D20;
 const VIEWPORT = 0x0BA2;
 const SCISSOR_BOX = 0x0C10;
 const COLOR_CLEAR_VALUE = 0x0C22;
@@ -112,6 +119,14 @@ const CONSTANT_PARAMETER_SET = new System.Set([
 // 컨텍스트마다 하나. (같은 컨텍스트에 두 번 걸지 않는다)
 const stateCacheTable = new System.WeakMap();
 
+// 기본 프레임 버퍼의 붙임 이름 → 화면 판의 붙임 이름. (화면 판을 캔버스 대신 묶은 동안 캔버스를 뜻하던 이름을 바꿔 넘긴다)
+const SCREEN_ATTACHMENT_TABLE = new System.Map([
+	[BACK, COLOR_ATTACHMENT0],
+	[COLOR, COLOR_ATTACHMENT0],
+	[DEPTH, DEPTH_ATTACHMENT],
+	[STENCIL, STENCIL_ATTACHMENT],
+]);
+
 
 //==============================================================================
 // 값 하나 베끼기. (getParameter 가 돌려주는 배열은 부를 때마다 새것이므로 같게 새것을 준다)
@@ -185,6 +200,9 @@ export class WebGLStateCache extends Object {
 	/** @private @type { WeakMap<WebGLProgram, boolean> } */ #programLinkStatusTable; // 프로그램마다 알아낸 링크 결과. (링크에 실패한 프로그램은 쓰게 해도 GL 이 무시한다)
 	/** @private @type { WeakSet<object> } */ #deletedObjectSet; // 지운 프레임 버퍼, 텍스처, 버텍스 어레이, 프로그램. (묶으면 GL 이 무시한다)
 	/** @private @type { boolean } */ #isContextLost; // 컨텍스트를 잃었는지. (webglcontextlost, webglcontextrestored 이벤트로 바꾼다, 읽을 때마다 isContextLost 를 부르지 않는다)
+	/** @private @type { Function } */ #originalBindFramebuffer; // 가로채기 전의 bindFramebuffer.
+	/** @private @type { WebGLFramebuffer | null } */ #screenFramebuffer; // 캔버스 대신 묶는 화면 판. (없으면 null, Graphic 이 엔진 화면 판을 걸 때 정한다)
+	/** @private @type { Function | null } */ #screenReadResolver; // 화면 판 읽기 영역을 풀어 줄 함수. ((x, y, width, height) => 읽을 프레임 버퍼, 없으면 null)
 
 	//==============================================================================
 	// 생성.
@@ -208,6 +226,9 @@ export class WebGLStateCache extends Object {
 		this.#isContextLost = typeof webGL2RenderingContext.isContextLost === "function" && webGL2RenderingContext.isContextLost();
 		this.#originalGetParameter = webGL2RenderingContext.getParameter;
 		this.#originalIsEnabled = webGL2RenderingContext.isEnabled;
+		this.#originalBindFramebuffer = webGL2RenderingContext.bindFramebuffer;
+		this.#screenFramebuffer = null;
+		this.#screenReadResolver = null;
 		this.reset();
 		this.installTrackers();
 
@@ -545,7 +566,99 @@ export class WebGLStateCache extends Object {
 		if (!this.canRemember()) {
 			return this.queryParameter(parameterName);
 		}
+		// 화면 판은 캔버스를 대신하므로 묶음을 읽으면 캔버스(null)로 답한다.
+		if (parameterName === FRAMEBUFFER_BINDING || parameterName === READ_FRAMEBUFFER_BINDING) {
+			const framebuffer = this.readTrackedParameter(parameterName);
+			if (framebuffer !== null && framebuffer === this.#screenFramebuffer) {
+				return null;
+			}
+			return framebuffer;
+		}
 		return copyParameterValue(this.readTrackedParameter(parameterName));
+	}
+
+	//==============================================================================
+	// 화면 판 걸기. (엔진 화면 판, Graphic 이 짓고 지울 때 부른다)
+	// - 판이 걸려 있는 동안 bindFramebuffer 에 null(캔버스)을 주면 이 판을 묶고, FRAMEBUFFER_BINDING, READ_FRAMEBUFFER_BINDING 은 이 판을 null 로 답한다.
+	//   캔버스를 묶던 코드가 고치지 않고 화면 판에 그린다. (크롬이 antialias 캔버스의 기본 프레임 버퍼를 멀티샘플 판으로 대신하는 것과 같은 꼴)
+	// - 이 판을 읽는 프레임 버퍼로 묶고 readPixels, copyTexImage2D, copyTexSubImage2D, copyTexSubImage3D 를 부르면 screenReadResolver 가 푼 판에서 읽는다.
+	// - 기본 프레임 버퍼의 붙임 이름(BACK, COLOR, DEPTH, STENCIL)을 받는 함수는 이 판의 붙임 이름으로 바꿔 넘긴다.
+	//==============================================================================
+	/**
+	 * @param { WebGLFramebuffer | null } screenFramebuffer 화면 판. (null 이면 거둔다, 캔버스를 그대로 묶는다)
+	 * @param { Function | null } screenReadResolver (x, y, width, height) => 그 영역을 풀어 둔 프레임 버퍼. (멀티샘플 판을 바로 읽지 못해서, null 이면 판을 그대로 읽는다)
+	 */
+	setScreenFramebuffer(screenFramebuffer, screenReadResolver) {
+		this.#screenFramebuffer = screenFramebuffer ?? null;
+		this.#screenReadResolver = screenFramebuffer ? (screenReadResolver ?? null) : null;
+	}
+
+	//==============================================================================
+	// 걸린 화면 판 반환. (없으면 null)
+	//==============================================================================
+	/**
+	 * @returns { WebGLFramebuffer | null } 화면 판.
+	 */
+	getScreenFramebuffer() {
+		return this.#screenFramebuffer;
+	}
+
+	//==============================================================================
+	// 화면 판으로 돌리지 않고 그대로 묶기. (엔진 화면 판이 캔버스로 풀 때와 판을 되돌릴 때 쓴다, null 이면 캔버스)
+	//==============================================================================
+	/**
+	 * @param { number } target 묶을 대상. (FRAMEBUFFER, DRAW_FRAMEBUFFER, READ_FRAMEBUFFER)
+	 * @param { WebGLFramebuffer | null } framebuffer 묶을 프레임 버퍼. (null 이면 캔버스의 기본 프레임 버퍼)
+	 */
+	bindExactFramebuffer(target, framebuffer) {
+		this.#originalBindFramebuffer.call(this.#webGL2RenderingContext, target, framebuffer);
+		this.trackFramebufferBinding(target, framebuffer);
+	}
+
+	//==============================================================================
+	// 프레임 버퍼 묶음 기억. (bindFramebuffer 를 부른 뒤)
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { number } target 묶은 대상.
+	 * @param { WebGLFramebuffer | null | undefined } framebufferOrUndefined 묶은 프레임 버퍼.
+	 */
+	trackFramebufferBinding(target, framebufferOrUndefined) {
+		const framebuffer = framebufferOrUndefined === undefined ? null : framebufferOrUndefined; // WebIDL 은 undefined 를 null 로 받는다.
+		if (framebuffer !== null && (!(framebuffer instanceof System.Object) || this.#deletedObjectSet.has(framebuffer))) {
+			this.#drawFramebuffer = undefined;
+			this.#readFramebuffer = undefined;
+			return;
+		}
+		if (target === FRAMEBUFFER) {
+			this.#drawFramebuffer = framebuffer;
+			this.#readFramebuffer = framebuffer;
+		}
+		else if (target === DRAW_FRAMEBUFFER) {
+			this.#drawFramebuffer = framebuffer;
+		}
+		else if (target === READ_FRAMEBUFFER) {
+			this.#readFramebuffer = framebuffer;
+		}
+	}
+
+	//==============================================================================
+	// 대상에 묶인 것이 화면 판인지. (FRAMEBUFFER, DRAW_FRAMEBUFFER 는 그리는 판, READ_FRAMEBUFFER 는 읽는 판을 본다)
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { number } target 대상.
+	 * @returns { boolean } 화면 판이 걸려 있고 그 대상에 묶여 있으면 참.
+	 */
+	isScreenFramebufferBound(target) {
+		const screenFramebuffer = this.#screenFramebuffer;
+		if (screenFramebuffer === null) {
+			return false;
+		}
+		if (target === READ_FRAMEBUFFER) {
+			return this.getReadFramebuffer() === screenFramebuffer;
+		}
+		return this.getDrawFramebuffer() === screenFramebuffer;
 	}
 
 	//==============================================================================
@@ -796,23 +909,92 @@ export class WebGLStateCache extends Object {
 			return stateCache.isEnabled(capability);
 		};
 
-		// 프레임 버퍼.
-		wrap("bindFramebuffer", (target, framebufferOrUndefined) => {
-			const framebuffer = framebufferOrUndefined === undefined ? null : framebufferOrUndefined; // WebIDL 은 undefined 를 null 로 받는다.
-			if (framebuffer !== null && (!(framebuffer instanceof System.Object) || this.#deletedObjectSet.has(framebuffer))) {
-				this.#drawFramebuffer = undefined;
-				this.#readFramebuffer = undefined;
+		// 프레임 버퍼. (화면 판이 걸려 있으면 null 을 화면 판으로 돌려 묶는다, setScreenFramebuffer)
+		const originalBindFramebuffer = this.#originalBindFramebuffer;
+		if (typeof originalBindFramebuffer === "function") {
+			webGL2RenderingContext.bindFramebuffer = function (target, framebuffer) {
+				if (arguments.length < 2) {
+					return originalBindFramebuffer.apply(webGL2RenderingContext, arguments);
+				}
+				let boundFramebuffer = framebuffer;
+				if ((framebuffer === null || framebuffer === undefined) && stateCache.#screenFramebuffer !== null) {
+					boundFramebuffer = stateCache.#screenFramebuffer;
+				}
+				const result = originalBindFramebuffer.call(webGL2RenderingContext, target, boundFramebuffer);
+				stateCache.trackFramebufferBinding(target, boundFramebuffer);
+				return result;
+			};
+		}
+
+		// 화면 판 읽기. (멀티샘플 판은 바로 읽지 못해 그 영역을 풀어 둔 판에서 읽고 읽는 묶음을 화면 판으로 되돌린다)
+		const wrapScreenRead = (functionName, regionOffset) => {
+			const originalFunction = webGL2RenderingContext[functionName];
+			if (typeof originalFunction !== "function") {
 				return;
 			}
-			if (target === FRAMEBUFFER) {
-				this.#drawFramebuffer = framebuffer;
-				this.#readFramebuffer = framebuffer;
+			webGL2RenderingContext[functionName] = function (...argumentList) {
+				const screenFramebuffer = stateCache.#screenFramebuffer;
+				const screenReadResolver = stateCache.#screenReadResolver;
+				if (screenReadResolver === null || argumentList.length < regionOffset + 4 || !stateCache.isScreenFramebufferBound(READ_FRAMEBUFFER)) {
+					return originalFunction.apply(webGL2RenderingContext, argumentList);
+				}
+				const resolveFramebuffer = screenReadResolver(argumentList[regionOffset], argumentList[regionOffset + 1], argumentList[regionOffset + 2], argumentList[regionOffset + 3]);
+				if (resolveFramebuffer === null) {
+					return originalFunction.apply(webGL2RenderingContext, argumentList);
+				}
+				originalBindFramebuffer.call(webGL2RenderingContext, READ_FRAMEBUFFER, resolveFramebuffer);
+				try {
+					return originalFunction.apply(webGL2RenderingContext, argumentList);
+				}
+				finally {
+					originalBindFramebuffer.call(webGL2RenderingContext, READ_FRAMEBUFFER, screenFramebuffer);
+				}
+			};
+		};
+		wrapScreenRead("readPixels", 0);
+		wrapScreenRead("copyTexImage2D", 3);
+		wrapScreenRead("copyTexSubImage2D", 4);
+		wrapScreenRead("copyTexSubImage3D", 5);
+
+		// 기본 프레임 버퍼의 붙임 이름을 받는 함수. (화면 판이 묶여 있으면 화면 판의 붙임 이름으로 바꿔 넘긴다)
+		const readScreenAttachment = (attachment) => {
+			const screenAttachment = SCREEN_ATTACHMENT_TABLE.get(attachment);
+			return screenAttachment === undefined ? attachment : screenAttachment;
+		};
+		const wrapScreenAttachment = (functionName, translateArgumentList) => {
+			const originalFunction = webGL2RenderingContext[functionName];
+			if (typeof originalFunction !== "function") {
+				return;
 			}
-			else if (target === DRAW_FRAMEBUFFER) {
-				this.#drawFramebuffer = framebuffer;
+			webGL2RenderingContext[functionName] = function (...argumentList) {
+				if (stateCache.#screenFramebuffer === null || argumentList.length < 1) {
+					return originalFunction.apply(webGL2RenderingContext, argumentList);
+				}
+				translateArgumentList(argumentList);
+				return originalFunction.apply(webGL2RenderingContext, argumentList);
+			};
+		};
+		wrapScreenAttachment("getFramebufferAttachmentParameter", (argumentList) => {
+			if (stateCache.isScreenFramebufferBound(argumentList[0])) {
+				argumentList[1] = readScreenAttachment(argumentList[1]);
 			}
-			else if (target === READ_FRAMEBUFFER) {
-				this.#readFramebuffer = framebuffer;
+		});
+		const translateAttachmentList = (argumentList) => {
+			if (stateCache.isScreenFramebufferBound(argumentList[0]) && System.Array.isArray(argumentList[1])) {
+				argumentList[1] = argumentList[1].map(readScreenAttachment);
+			}
+		};
+		wrapScreenAttachment("invalidateFramebuffer", translateAttachmentList);
+		wrapScreenAttachment("invalidateSubFramebuffer", translateAttachmentList);
+		wrapScreenAttachment("readBuffer", (argumentList) => {
+			if (argumentList[0] === BACK && stateCache.isScreenFramebufferBound(READ_FRAMEBUFFER)) {
+				argumentList[0] = COLOR_ATTACHMENT0;
+			}
+		});
+		wrapScreenAttachment("drawBuffers", (argumentList) => {
+			const bufferList = argumentList[0];
+			if (stateCache.isScreenFramebufferBound(DRAW_FRAMEBUFFER) && bufferList !== null && typeof bufferList === "object" && bufferList.length === 1 && bufferList[0] === BACK) {
+				argumentList[0] = [COLOR_ATTACHMENT0];
 			}
 		});
 		wrap("deleteFramebuffer", (framebuffer) => {

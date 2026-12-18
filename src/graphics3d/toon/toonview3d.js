@@ -79,6 +79,7 @@ export class ToonView3D extends Component {
 	/** @private @type { Rect } */ #screenRect; // 이번 그리기의 화면 사각형. (드로잉 버퍼 픽셀, 왼쪽 위 원점)
 	/** @private @type { number } */ #renderScale; // 3D 를 그리는 판의 배율. (1 이면 화면에 바로, 아니면 그 배율의 판에 그려 선형으로 늘여 얹는다)
 	/** @private @type { RenderTarget | null } */ #renderScaleTarget; // 배율 판. (처음 쓸 때 짓는다)
+	/** @private @type { number } */ #renderScaleSampleCount; // 배율 판을 지을 때 바란 표본 수. (화면 표본 수, 바뀌면 판을 다시 짓는다)
 	/** @private @type { Rect } */ #drawScreenRect; // 그리기 함수에 넘기는 사각형. (배율 판에 그리면 판 전체)
 	/** @private @type { object } */ #output; // 그리기 함수에 넘기는 출력. ({ outputFramebuffer, outputViewport }, 러스트 판 ToonViewOutput)
 
@@ -97,6 +98,7 @@ export class ToonView3D extends Component {
 		this.#screenRect = Rect.create(0, 0, 0, 0);
 		this.#renderScale = 1;
 		this.#renderScaleTarget = null;
+		this.#renderScaleSampleCount = 0;
 		this.#drawScreenRect = Rect.create(0, 0, 0, 0);
 		this.#output = { outputFramebuffer: null, outputViewport: [0, 0, 0, 0] };
 	}
@@ -430,15 +432,20 @@ export class ToonView3D extends Component {
 	 * @param { WebGL2RenderingContext } webGL2RenderingContext - 컨텍스트.
 	 * @param { number } width - 판 너비. (픽셀)
 	 * @param { number } height - 판 높이. (픽셀)
+	 * @param { number } sampleCount - 판 표본 수. (화면 표본 수, Graphic.getScreenSampleCount)
 	 * @returns { RenderTarget | null } 배율 판.
 	 */
-	readRenderScaleTarget(webGL2RenderingContext, width, height) {
+	readRenderScaleTarget(webGL2RenderingContext, width, height, sampleCount) {
 		let target = this.#renderScaleTarget;
+		// 화면 표본 수가 바뀌었으면 판을 다시 짓는다. (품질 설정 screenMsaaSampleCount 를 실행 중 바꾼 때)
+		if (target !== null && this.#renderScaleSampleCount !== sampleCount) {
+			target.destroy();
+			target = null;
+			this.#renderScaleTarget = null;
+		}
 		if (target === null) {
 			try {
-				// 캔버스가 안티에일리어싱이면 판도 멀티샘플로 그린다. (러스트 데스크탑의 캔버스 표본 수 4 와 같게)
-				const contextAttributes = webGL2RenderingContext.getContextAttributes();
-				const sampleCount = contextAttributes && contextAttributes.antialias ? 4 : 0;
+				// 화면이 멀티샘플이면 판도 같은 표본 수의 멀티샘플로 그린다. (러스트 판과 같다)
 				target = new RenderTarget(webGL2RenderingContext, width, height, true, { sampleCount: sampleCount, depthBits: 24 });
 			}
 			catch (error) {
@@ -447,6 +454,7 @@ export class ToonView3D extends Component {
 				return null;
 			}
 			this.#renderScaleTarget = target;
+			this.#renderScaleSampleCount = sampleCount;
 			return target;
 		}
 		if (target.getWidth() !== width || target.getHeight() !== height) {
@@ -473,8 +481,9 @@ export class ToonView3D extends Component {
 		const drawScreenRect = this.#drawScreenRect;
 		const output = this.#output;
 		let colorTexture = null;
+		const screenSampleCount = graphic.getScreenSampleCount();
 		graphic.runExternalPass((webGL2RenderingContext) => {
-			const target = this.readRenderScaleTarget(webGL2RenderingContext, targetWidth, targetHeight);
+			const target = this.readRenderScaleTarget(webGL2RenderingContext, targetWidth, targetHeight, screenSampleCount);
 			if (target === null) {
 				return;
 			}

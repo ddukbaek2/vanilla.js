@@ -135,9 +135,10 @@ export class EngineConfiguration extends Object {
 	// 프레임이 끝난 뒤에도 그린 것을 캔버스에 남길지. 캔버스 위에 후처리를 얹는 프로젝트가 켠다.
 	// (다른 캔버스가 texImage2D 나 drawImage 로 읽으려면 필요하다) 한 번 더 복사하는 만큼 비용이 있다.
 	/** @type { boolean } */ preserveDrawingBuffer;
-	// 캔버스(기본 프레임 버퍼)의 멀티샘플 안티에일리어싱(MSAA)을 켤지. 생성 때 정한다. 켜면(기본) 지금까지와 같다.
+	// 캔버스(기본 프레임 버퍼)의 멀티샘플 안티에일리어싱(MSAA)을 켤지. 켜면(기본) 지금까지와 같다.
 	// 끄면 도형과 3D 의 가장자리가 계단져 보이는 대신 고해상도 모바일에서 프레임마다 드는 리졸브 비용이 빠진다.
-	// (웹은 WebGL 컨텍스트 속성 antialias 로 켬과 끔만 고르고 표본 수는 브라우저가 정한다. 데스크탑은 켜면 표본 4)
+	// false 는 처음 품질 항목 screenMsaaSampleCount 를 0 으로 덮어쓴 것과 같다. (qualityValues 가 준 값이 이긴다, 실행 중에는 품질 설정으로 다시 켤 수 있다)
+	// (screenMsaaPath 가 canvas 면 WebGL 컨텍스트 속성 antialias 로 켬과 끔만 고르고 표본 수는 브라우저가 정한다. engine 이면 엔진 화면 판이 그 표본 수로 맡는다)
 	// 후처리(ToonPostProcess)가 자기 MSAA 판에 그리므로 그걸 쓰는 게임은 캔버스 antialias 를 false 로 짓는다.
 	// true 면 캔버스 자체가 MSAA 라 화면에 옮기는 패스와 UI 가 표본마다 섞여 값이 더 든다.
 	// (맥미니 2560x1440 툰 후처리 장면 GPU 처리량 6.89 → 6.49 ms, 끈 판 6.81 → 5.22 ms)
@@ -196,8 +197,10 @@ export class EngineConfiguration extends Object {
 	// 예: engineConfiguration.qualityValues = { renderScale: 0.75 };
 	/** @type { object | null } */ qualityValues;
 	// 화면 MSAA 길. (ScreenMsaaPath.engine 이 기본, 생성 때 정한다)
-	// engine 은 엔진이 화면 판을 지어 실행 중 바꾼 screenMsaaSampleCount 가 다음 프레임부터 걸리고, canvas 는 캔버스 antialias 로 맡아 다음 실행부터 걸린다.
-	// (엔진 화면 판이 들어오기 전에는 두 길 모두 캔버스 antialias 로 그린다)
+	// engine 은 캔버스를 antialias 없이 짓고 엔진이 화면 판(멀티샘플 렌더버퍼)에 그려 프레임 끝에 캔버스로 푼다. 실행 중 바꾼 screenMsaaSampleCount 가 다음 프레임부터 걸린다.
+	// 크롬의 antialias 캔버스와 같은 꼴이라 같은 표본 수면 화면이 화소까지 같다. 캔버스를 묶는 bindFramebuffer(null) 은 그대로 화면 판을 묶는다.
+	// 캔버스 컨텍스트 속성 antialias 는 false 라 화면 MSAA 는 Graphic.getScreenSampleCount 로 읽는다.
+	// canvas 는 처음 screenMsaaSampleCount 로 캔버스 antialias 를 정하고, 실행 중 바꾸면 다음 실행부터 걸린다. (Graphic.isScreenMsaaRestartPending)
 	/** @type { string } */ screenMsaaPath;
 
 	//==============================================================================
@@ -290,6 +293,7 @@ export class Engine extends Object {
 	/** @private @type { Array<Function> } */ #pageEventListeners; // 페이지 이벤트 리스너. ((pageEvent) => void)
 	/** @private @type { object | null } */ #gpuThroughputMeasurement; // 재고 있는 GPU 처리량. (없으면 null, measureGpuThroughput)
 	/** @private @type { QualitySettings } */ #qualitySettings; // 품질 설정. (EngineConfiguration 의 qualityLevel, qualityValues 로 짓는다)
+	/** @private @type { number } */ #appliedQualityChangeSerial; // 엔진이 그래픽에 마지막으로 건 품질 설정 바뀜 차례 번호.
 
 	//==============================================================================
 	// 생성.
@@ -317,7 +321,27 @@ export class Engine extends Object {
 		const canvas = this.#platform.getOrAddCanvas(canvasId);
 		
 
-		this.#graphic = new Graphic(canvas, engineConfiguration.preserveDrawingBuffer === true, engineConfiguration.antialias !== false, readColorSpace(engineConfiguration.colorSpace), engineConfiguration.trackGpuMemory === true);
+		// 처음 품질 값. (antialias 를 끈 엔진은 screenMsaaSampleCount 0 을 덮어쓴 것과 같고, qualityValues 가 준 값이 그 위에 이긴다)
+		const initialQualityValues = {};
+		if (engineConfiguration.antialias === false) {
+			initialQualityValues[QualityItem.screenMsaaSampleCount] = 0;
+		}
+		if (engineConfiguration.qualityValues !== null && engineConfiguration.qualityValues !== undefined) {
+			System.Object.assign(initialQualityValues, engineConfiguration.qualityValues);
+		}
+
+		// 화면 MSAA 길. (engine 이면 엔진 화면 판이 맡아 실행 중 바꾼 표본 수가 다음 프레임부터 걸리고, canvas 면 처음 표본 수로 캔버스 antialias 를 정한다)
+		let screenMsaaPath = engineConfiguration.screenMsaaPath;
+		if (screenMsaaPath !== ScreenMsaaPath.engine && screenMsaaPath !== ScreenMsaaPath.canvas) {
+			console.warn("Engine: unknown screenMsaaPath \"" + screenMsaaPath + "\", using \"" + ScreenMsaaPath.engine + "\".");
+			screenMsaaPath = ScreenMsaaPath.engine;
+		}
+		let isCanvasAntialias = false;
+		if (screenMsaaPath === ScreenMsaaPath.canvas) {
+			const initialQualitySettings = new QualitySettings(engineConfiguration.qualityLevel, initialQualityValues, null);
+			isCanvasAntialias = initialQualitySettings.getValue(QualityItem.screenMsaaSampleCount) >= 2;
+		}
+		this.#graphic = new Graphic(canvas, engineConfiguration.preserveDrawingBuffer === true, isCanvasAntialias, readColorSpace(engineConfiguration.colorSpace), engineConfiguration.trackGpuMemory === true, screenMsaaPath);
 		this.#sceneManager = new SceneManager(this);
 		this.#timeManager = new TimeManager(this);
 		this.#viewManager = new ViewManager(this);
@@ -363,16 +387,11 @@ export class Engine extends Object {
 		});
 		this.#gpuThroughputMeasurement = null;
 
-		// 품질 설정. (antialias 를 끈 엔진은 screenMsaaSampleCount 0 을 덮어쓴 것과 같고, qualityValues 가 준 값이 그 위에 이긴다)
-		const initialQualityValues = {};
-		if (engineConfiguration.antialias === false) {
-			initialQualityValues[QualityItem.screenMsaaSampleCount] = 0;
-		}
-		if (engineConfiguration.qualityValues !== null && engineConfiguration.qualityValues !== undefined) {
-			System.Object.assign(initialQualityValues, engineConfiguration.qualityValues);
-		}
+		// 품질 설정. (화면 MSAA 표본 수를 그래픽에 건다, 그 뒤로는 바뀔 때마다 프레임 첫머리에서 건다)
 		const webGL2RenderingContext = this.#graphic.getWebGL2RenderingContext();
 		this.#qualitySettings = new QualitySettings(engineConfiguration.qualityLevel, initialQualityValues, webGL2RenderingContext);
+		this.#graphic.setScreenSampleCount(this.#qualitySettings.getValue(QualityItem.screenMsaaSampleCount));
+		this.#appliedQualityChangeSerial = this.#qualitySettings.getChangeSerial();
 
 		// 현재 엔진 인스턴스 글로벌 등록. (루트 노드 등 컨텍스트 없는 객체에서 ViewManager 등 접근용)
 		System.vanillaEngine = this;
@@ -1278,16 +1297,24 @@ export class Engine extends Object {
 		const qualitySettings = this.getQualitySettings();
 		qualitySettings.dispatchChanges();
 
+		// 바뀐 화면 MSAA 표본 수를 그래픽에 건다. (engine 길이면 아래 화면 프레임 시작에서 화면 판을 다시 짓는다)
+		const qualityChangeSerial = qualitySettings.getChangeSerial();
+		if (qualityChangeSerial !== this.#appliedQualityChangeSerial) {
+			this.#appliedQualityChangeSerial = qualityChangeSerial;
+			graphic.setScreenSampleCount(qualitySettings.getValue(QualityItem.screenMsaaSampleCount));
+		}
+
 		// 렌더 배율 상한을 바꿨으면 프레임 머리에서 캔버스 크기를 맞춘다. (그리는 중에 바꾸면 그 프레임이 까맣다)
 		if (this.getViewManager().isViewRectPending()) {
 			this.resize();
 		}
 
-		// 렌더러 처리. (컨텍스트를 잃은 동안은 GL 을 부르지 않는다)
+		// 렌더러 처리. (컨텍스트를 잃은 동안은 GL 을 부르지 않는다, 화면 판을 먼저 묶어 이 프레임의 그리기가 모두 화면 판에 간다)
 		if (frameProfiler !== null) {
 			frameProfiler.switchCpuSection(FrameProfilerSection.draw);
 		}
 		if (!graphic.isContextLost()) {
+			graphic.beginScreenFrame();
 			graphic.applySettings(this);
 		}
 		if (frameProfiler !== null) {
@@ -1342,6 +1369,11 @@ export class Engine extends Object {
 		this.#tickAndDrawScenes(graphic, timeDelta, !isModalDialogOpen, frameProfiler);
 		if (frameProfiler !== null) {
 			frameProfiler.switchCpuSection(FrameProfilerSection.other);
+		}
+
+		// 화면 판을 캔버스로 푼다. (engine 길, 화면 찍기 앞)
+		if (!graphic.isContextLost()) {
+			graphic.endScreenFrame();
 		}
 
 		// 마우스 커서. (켜져 있을 때만 캔버스의 커서를 정한다)
@@ -1554,13 +1586,18 @@ export class Engine extends Object {
 			if (webGL2RenderingContext.isContextLost()) {
 				throw new System.Error("WebGL2 context lost while measureGpuThroughput.");
 			}
+			graphic.beginScreenFrame();
 			graphic.applySettings(this);
 			const timeDelta = this.getTimeManager().getTimeDelta();
 			const isWarmup = measurement.warmupFrameCount > 0;
 			const chunkFrameCount = isWarmup ? measurement.warmupFrameCount : System.Math.min(GPU_THROUGHPUT_CHUNK_FRAME_COUNT, measurement.frameCount - measurement.measuredFrameCount);
 			const startMilliseconds = System.performance.now();
 			for (let index = 0; index < chunkFrameCount; ++index) {
+				if (index > 0) {
+					graphic.beginScreenFrame();
+				}
 				this.#tickAndDrawScenes(graphic, timeDelta, false);
+				graphic.endScreenFrame();
 			}
 			this.#waitGpuForGpuThroughput(webGL2RenderingContext, measurement.pixel);
 			const chunkMilliseconds = System.performance.now() - startMilliseconds;

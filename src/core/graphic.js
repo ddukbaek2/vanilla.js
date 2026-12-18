@@ -19,6 +19,8 @@ import { GpuMemoryTracker } from "./graphic/gpumemorytracker.js";
 import { FrameProfiler } from "./graphic/frameprofiler.js";
 import { BackdropBlurRenderer, BACKDROP_BLUR_IDENTITY_SIGMA } from "./graphic/backdropblurrenderer.js";
 import { ColorSpace, readColorSpace } from "./graphic/colorspace.js";
+import { ScreenFramebuffer } from "./graphic/screenframebuffer.js";
+import { ScreenMsaaPath, ScreenMsaaResolvePath } from "./qualitysettings.js";
 import * as Math from "../base/math.js";
 
 
@@ -943,6 +945,10 @@ export class Graphic extends Object {
 	/** @private @type { number } */ #lastFrameGeometryRebuildCount; // 지난 프레임에 다시 셈한 컴포넌트 수.
 	/** @private @type { WebGLStateCache } */ #webGLStateCache; // 컨텍스트의 GL 상태 기억. (getParameter, isEnabled 를 GL 에 묻지 않고 답한다, Graphic 은 묶음과 상태를 따로 기억하지 않고 이것에 견준다)
 	/** @private @type { string } */ #colorSpace; // 3D 색 공간. (ColorSpace, 생성 때 정함, 2D 묶음은 어느 값이든 감마 공간에서 합성한다)
+	/** @private @type { string } */ #screenMsaaPath; // 화면 MSAA 길. (ScreenMsaaPath, 생성 때 정함)
+	/** @private @type { ScreenFramebuffer | null } */ #screenFramebuffer; // 엔진 화면 판. (engine 길일 때만, canvas 길이면 null)
+	/** @private @type { number } */ #canvasSampleCount; // 캔버스 기본 프레임 버퍼의 표본 수. (생성 때 읽음, antialias 를 끈 캔버스면 0)
+	/** @private @type { number } */ #requestedScreenSampleCount; // 바라는 화면 표본 수. (setScreenSampleCount, canvas 길에서는 다음 실행부터 걸린다)
 
 	//==============================================================================
 	// 생성.
@@ -954,18 +960,23 @@ export class Graphic extends Object {
 	 * @param { boolean } [antialias] 캔버스의 멀티샘플 안티에일리어싱을 켤지. (기본 true, false 일 때만 끈다)
 	 * @param { string } [colorSpace] 3D 색 공간. (ColorSpace, 기본 ColorSpace.gamma, 엔진은 EngineConfiguration.colorSpace 를 넘긴다)
 	 * @param { boolean } [trackGpuMemory] GPU 메모리 셈을 처음부터 켤지. (기본 false, 엔진은 EngineConfiguration.trackGpuMemory 를 넘긴다)
+	 * @param { string } [screenMsaaPath] 화면 MSAA 길. (ScreenMsaaPath, 기본 canvas 는 antialias 로 캔버스 MSAA 를 정한다.
+	 * engine 은 캔버스를 antialias 없이 짓고 엔진 화면 판이 MSAA 를 맡아 setScreenSampleCount 가 다음 프레임부터 걸린다, 엔진은 EngineConfiguration.screenMsaaPath 를 넘긴다)
 	 */
-	constructor(canvas, preserveDrawingBuffer, antialias = true, colorSpace = ColorSpace.gamma, trackGpuMemory = false) {
+	constructor(canvas, preserveDrawingBuffer, antialias = true, colorSpace = ColorSpace.gamma, trackGpuMemory = false, screenMsaaPath = ScreenMsaaPath.canvas) {
 		super();
 		this.#colorSpace = readColorSpace(colorSpace);
+		this.#screenMsaaPath = screenMsaaPath === ScreenMsaaPath.engine ? ScreenMsaaPath.engine : ScreenMsaaPath.canvas;
+		const isEngineScreenMsaa = this.#screenMsaaPath === ScreenMsaaPath.engine;
 
 		// preserveDrawingBuffer 를 켜면 프레임이 끝난 뒤에도 그린 것이 캔버스에 남는다.
 		// 캔버스 위에 후처리를 얹는 프로젝트가 그 그림을 읽어 쓴다. (엔진 설정에서 켠다)
 		// antialias 를 끄면 캔버스의 멀티샘플을 쓰지 않는다. (엔진 설정에서 끈다, 고해상도 모바일에서 리졸브 비용을 아낀다)
+		// engine 길이면 캔버스는 늘 antialias 없이 짓고 엔진 화면 판이 MSAA 를 맡는다.
 		const webGL2RenderingContext = canvas.getContext("webgl2", {
 			alpha: false,
 			stencil: true,
-			antialias: antialias !== false,
+			antialias: !isEngineScreenMsaa && antialias !== false,
 			premultipliedAlpha: true,
 			preserveDrawingBuffer: preserveDrawingBuffer === true,
 		}); // WebGL2RenderingContext
@@ -984,6 +995,11 @@ export class Graphic extends Object {
 		this.#isContextLost = false;
 		this.#contextEventCallback = null;
 
+		// 화면 MSAA. (캔버스 표본 수는 기본 프레임 버퍼가 묶인 지금 읽는다, engine 길이면 엔진 화면 판을 짓는다)
+		this.#canvasSampleCount = webGL2RenderingContext.getParameter(webGL2RenderingContext.SAMPLES) ?? 0;
+		this.#requestedScreenSampleCount = this.#canvasSampleCount;
+		this.#screenFramebuffer = isEngineScreenMsaa ? new ScreenFramebuffer(webGL2RenderingContext, this.#webGLStateCache, preserveDrawingBuffer === true) : null;
+
 		// 컨텍스트를 잃으면 preventDefault 로 되살림을 받고, 그리기를 멈추고, 기하 캐시와 남긴 묶음을 잊는다. (GL 묶음 기억은 상태 캐시가 스스로 잊는다)
 		// 되살아나면 엔진이 짓는 기본 자원(셰이더 프로그램, 버텍스 어레이, 흰 텍스처, 묶어 그리기, 파티클, 섞기 프로그램, 그림 텍스처, 글자 아틀라스)을 다시 짓고 그리기를 잇는다.
 		// 게임이 지은 GL 객체(자기 셰이더 프로그램, 렌더 타겟, 3D 렌더러와 메시)는 잃은 컨텍스트의 객체라 엔진이 다시 짓지 못한다. 엔진이 알리는 "restored" 에서 게임이 다시 짓는다.
@@ -999,6 +1015,9 @@ export class Graphic extends Object {
 		canvas.addEventListener("webglcontextlost", (event) => {
 			event.preventDefault();
 			this.#isContextLost = true;
+			if (this.#screenFramebuffer !== null) {
+				this.#screenFramebuffer.forget();
+			}
 			this.#batchVertexCount = 0;
 			this.#batchTextureCount = 0;
 			this.#isBatchSegmentDeferring = false;
@@ -6829,13 +6848,16 @@ export class Graphic extends Object {
 	}
 
 	//==============================================================================
-	// 기본 프레임버퍼가 멀티샘플인지 반환. (컨텍스트 속성 antialias, 처음 한 번 읽어 둔다)
+	// 기본 프레임버퍼가 멀티샘플인지 반환. (컨텍스트 속성 antialias, 처음 한 번 읽어 둔다, 엔진 화면 판이 있으면 지금 화면 판의 표본 수)
 	//==============================================================================
 	/**
 	 * @private
 	 * @returns { boolean }
 	 */
 	isFramebufferMultisampled() {
+		if (this.#screenFramebuffer !== null) {
+			return this.#screenFramebuffer.getSampleCount() > 1;
+		}
 		if (this.#framebufferSampleState < 0) {
 			const contextAttributes = this.getWebGL2RenderingContext().getContextAttributes();
 			this.#framebufferSampleState = contextAttributes && contextAttributes.antialias === false ? 0 : 1;
@@ -7210,7 +7232,134 @@ export class Graphic extends Object {
 	 * engine.run(new MainScene());
 	 */
 	getCurrentFramebuffer() {
-		return this.#webGLStateCache.getDrawFramebuffer();
+		const framebuffer = this.#webGLStateCache.getDrawFramebuffer();
+		if (framebuffer !== null && framebuffer === this.#webGLStateCache.getScreenFramebuffer()) {
+			return null;
+		}
+		return framebuffer;
+	}
+
+	//==============================================================================
+	// 화면 MSAA 표본 수 걸기. (엔진이 품질 설정 QualityItem.screenMsaaSampleCount 를 바뀔 때마다 이것으로 건다)
+	// - engine 길: 다음 프레임 첫머리(beginScreenFrame)에서 화면 판을 그 표본 수로 다시 짓는다. 2 보다 작으면 판 없이 캔버스에 바로 그린다.
+	// - canvas 길: 캔버스 antialias 는 만들 때 정해져 지금 실행에는 걸리지 않는다. (isScreenMsaaRestartPending 이 참이 되어 다음 실행부터임을 보인다)
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { number } sampleCount 표본 수. (0, 2, 4, 8, 기기 MAX_SAMPLES 로 줄여 짓는다)
+	 */
+	setScreenSampleCount(sampleCount) {
+		const requestedSampleCount = System.Number.isFinite(sampleCount) ? System.Math.max(0, System.Math.floor(sampleCount)) : 0;
+		this.#requestedScreenSampleCount = requestedSampleCount;
+		if (this.#screenFramebuffer !== null) {
+			this.#screenFramebuffer.setRequestedSampleCount(requestedSampleCount);
+		}
+	}
+
+	//==============================================================================
+	// 화면에 실제로 걸린 MSAA 표본 수 반환.
+	// - engine 길: 화면 판의 표본 수. (판이 없으면 0, 첫 프레임 전이면 기기 한도로 줄인 바라는 값)
+	// - canvas 길: 캔버스 기본 프레임 버퍼의 표본 수. (만들 때 정해짐, 크롬은 antialias 면 min(4, MAX_SAMPLES))
+	// - 캔버스 컨텍스트 속성 antialias 는 engine 길에서 늘 false 라 화면 MSAA 를 알려면 이것을 읽는다.
+	//==============================================================================
+	/**
+	 * @returns { number } 표본 수. (멀티샘플이 아니면 0)
+	 * @example <caption>화면 MSAA 표본 수를 보이고 실행 중 바꾸기</caption>
+	 * import { Engine, EngineConfiguration, Scene, QualityItem } from "./build/vanilla.js";
+	 *
+	 * class MainScene extends Scene {
+	 * 	draw(graphic) {
+	 * 		super.draw(graphic);
+	 * 		graphic.setFillColor("#ffffff");
+	 * 		graphic.drawFillText("MSAA " + graphic.getScreenSampleCount() + " (" + graphic.getScreenMsaaPath() + ")", 16, 32);
+	 * 	}
+	 * }
+	 *
+	 * const engine = new Engine(new EngineConfiguration());
+	 * engine.getQualitySettings().setValue(QualityItem.screenMsaaSampleCount, 2);
+	 * engine.run(new MainScene());
+	 */
+	getScreenSampleCount() {
+		const screenFramebuffer = this.#screenFramebuffer;
+		if (screenFramebuffer === null) {
+			return this.#canvasSampleCount;
+		}
+		if (screenFramebuffer.getFramebuffer() !== null || this.#isContextLost) {
+			return screenFramebuffer.getSampleCount();
+		}
+		return screenFramebuffer.readLimitedSampleCount();
+	}
+
+	//==============================================================================
+	// 화면 MSAA 길 반환. (ScreenMsaaPath, 생성 때 정함)
+	//==============================================================================
+	/**
+	 * @returns { string } engine 이나 canvas.
+	 */
+	getScreenMsaaPath() {
+		return this.#screenMsaaPath;
+	}
+
+	//==============================================================================
+	// 화면 판을 캔버스에 푸는 길 반환. (ScreenMsaaResolvePath, 화면 판이 없으면 none)
+	//==============================================================================
+	/**
+	 * @returns { string } none, direct, twoPass.
+	 */
+	getScreenMsaaResolvePath() {
+		const screenFramebuffer = this.#screenFramebuffer;
+		if (screenFramebuffer === null) {
+			return ScreenMsaaResolvePath.none;
+		}
+		return screenFramebuffer.getResolvePath();
+	}
+
+	//==============================================================================
+	// 바라는 화면 MSAA 가 다음 실행부터 걸리는지. (canvas 길에서 켬과 끔이 지금 캔버스와 다를 때 참, engine 길은 늘 거짓)
+	// - canvas 길은 캔버스 antialias 를 켜고 끄는 것만 정하고 표본 수는 브라우저가 정한다.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 다음 실행부터면 참.
+	 */
+	isScreenMsaaRestartPending() {
+		if (this.#screenFramebuffer !== null) {
+			return false;
+		}
+		const isRequestedMultisampled = this.#requestedScreenSampleCount >= 2;
+		const isCanvasMultisampled = this.#canvasSampleCount >= 2;
+		return isRequestedMultisampled !== isCanvasMultisampled;
+	}
+
+	//==============================================================================
+	// 화면 프레임 시작. (엔진이 프레임 첫머리, applySettings 앞에 부른다)
+	// - engine 길이면 화면 판을 지금 그리는 버퍼 크기와 바라는 표본 수에 맞춰 짓고 묶는다. (그 뒤 null 묶음은 화면 판이다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	beginScreenFrame() {
+		const screenFramebuffer = this.#screenFramebuffer;
+		if (screenFramebuffer === null || this.#isContextLost) {
+			return;
+		}
+		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		screenFramebuffer.beginFrame(webGL2RenderingContext.drawingBufferWidth, webGL2RenderingContext.drawingBufferHeight);
+	}
+
+	//==============================================================================
+	// 화면 프레임 끝. (엔진이 씬과 개발 정보를 다 그린 뒤, 화면 찍기 앞에 부른다)
+	// - engine 길이면 화면 판을 캔버스로 푼다.
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	endScreenFrame() {
+		const screenFramebuffer = this.#screenFramebuffer;
+		if (screenFramebuffer === null || this.#isContextLost) {
+			return;
+		}
+		this.flushBatch();
+		screenFramebuffer.present();
 	}
 
 	//==============================================================================
