@@ -617,6 +617,7 @@ export class ToonDrawItem {
 // - 불투명한 것(몸, 바깥선 껍데기, 그림자 깊이)은 재질, 모형, 바탕색 텍스처로 정렬해 그린다. (같은 것끼리는 담은 차례, 유니티 SRP Batcher 처럼 상태를 덜 바꾼다)
 //   깊이 시험(LEQUAL)으로 가장 가까운 것이 남으므로 화면은 담은 차례와 같다. 깊이가 꼭 같은 면(겹친 평면)만 나중에 그린 것이 이겨 차례가 드러난다.
 //   그런 것은 한 모형으로 합치거나 깊이를 띄운다. 비치는 것은 지금처럼 먼 것부터 담은 차례로 그린다.
+//   알파 시험(alphaCutoff 를 준 것)은 순 불투명한 것을 다 그린 뒤에 같은 열쇠 차례로 그린다. (유니티 렌더 큐 AlphaTest 2450 이 Geometry 2000 다음인 꼴)
 // - 비치는 것: 그릴 때의 alpha 나 tintColor 의 알파가 1 보다 작거나 blendMode 가 alpha 가 아닌 것. 바깥선 껍데기도 함께(hasOutline) 그린다.
 // - 묶음: options.group 이 같은 비치는 것은 한 덩어리로 가운데 깊이(담긴 것의 평균)로 정렬하고 담은 차례로 그린다.
 //   options.isDepthPrepassed 가 묶음 안에 하나라도 있으면 그 덩어리는 깊이만 먼저 그린 뒤 같은 깊이(LEQUAL)인 화소에만 색을 칠한다.
@@ -676,7 +677,7 @@ export class ToonDrawQueue {
 	/** @private @type { number } */ #batchMatrixCount; // #batchMatrices 의 쓴 수. (배열 길이를 줄이지 않아 프레임마다 다시 잡지 않는다)
 	/** @private @type { number } */ #outlineBatchCount; // #outlineBatches 의 쓴 수.
 	/** @private @type { number } */ #lineMatrixCount; // #lineMatrices, #lineIds 의 쓴 수.
-	/** @private @type { Int32Array } */ #sortKeys; // 앞의 정렬의 불투명한 것 열쇠. (하나에 재질, 모형, 텍스처 번호 셋, 담은 차례대로)
+	/** @private @type { Int32Array } */ #sortKeys; // 앞의 정렬의 불투명한 것 열쇠. (하나에 알파 시험, 재질, 모형, 텍스처, 재질 블록 번호 다섯, 담은 차례대로)
 	/** @private @type { Int32Array } */ #sortOrder; // 앞의 정렬 차례. (불투명한 것의 담은 차례 번호, 열쇠가 모두 같으면 다시 정렬하지 않고 쓴다)
 	/** @private @type { number } */ #sortCount; // 앞의 정렬의 불투명한 것 수. (-1 이면 없음)
 	/** @private @type { Array<object> } */ #opaqueScratch; // 담은 차례의 불투명한 것. (프레임마다 다시 쓴다)
@@ -2159,6 +2160,7 @@ export class ToonDrawQueue {
 
 	//==============================================================================
 	// 정렬한 불투명한 것 읽기. (재질, 모형, 바탕색 텍스처의 차례, 같으면 담은 차례, 담은 것이 그대로면 앞서 만든 것을 쓴다)
+	// - 알파 시험(alphaCutoff 를 준 것)은 순 불투명한 것을 다 그린 뒤에 같은 열쇠 차례로 그린다. (유니티 렌더 큐 AlphaTest 2450 이 Geometry 2000 다음인 꼴, 버리기 문이 있는 몸이 앞을 가려 이른 깊이 시험을 놓치지 않게)
 	//==============================================================================
 	/**
 	 * @returns { Array<object> } 불투명한 것의 목록. (고치지 않는다)
@@ -2183,24 +2185,26 @@ export class ToonDrawQueue {
 		// 열쇠가 앞의 정렬과 모두 같으면 (게임이 프레임마다 같은 것을 같은 차례로 담으면) 앞의 차례를 그대로 쓴다.
 		let keys = this.#sortKeys;
 		let isSame = count === this.#sortCount;
-		if (keys.length < count * 4) {
-			keys = new System.Int32Array(count * 4);
+		if (keys.length < count * 5) {
+			keys = new System.Int32Array(count * 5);
 			this.#sortKeys = keys;
 			this.#sortOrder = new System.Int32Array(count);
 			isSame = false;
 		}
 		for (let index = 0; index < count; ++index) {
 			const item = scratch[index];
+			const alphaTestOrder = item.state[DRAW_STATE_ALPHA_CUTOFF] > 0 ? 1 : 0;
 			const materialId = readSortId(item.state[DRAW_STATE_MATERIAL]);
 			const meshId = readSortId(item.mesh);
 			const textureId = readSortId(item.state[DRAW_STATE_BASE_COLOR_TEXTURE]);
 			const blockId = readSortId(item.materialBlock);
-			const offset = index * 4;
-			if (keys[offset] !== materialId || keys[offset + 1] !== meshId || keys[offset + 2] !== textureId || keys[offset + 3] !== blockId) {
-				keys[offset] = materialId;
-				keys[offset + 1] = meshId;
-				keys[offset + 2] = textureId;
-				keys[offset + 3] = blockId;
+			const offset = index * 5;
+			if (keys[offset] !== alphaTestOrder || keys[offset + 1] !== materialId || keys[offset + 2] !== meshId || keys[offset + 3] !== textureId || keys[offset + 4] !== blockId) {
+				keys[offset] = alphaTestOrder;
+				keys[offset + 1] = materialId;
+				keys[offset + 2] = meshId;
+				keys[offset + 3] = textureId;
+				keys[offset + 4] = blockId;
 				isSame = false;
 			}
 		}
@@ -2212,7 +2216,7 @@ export class ToonDrawQueue {
 			}
 			setListLength(indexList, count);
 			indexList.sort((index, other) => {
-				return keys[index * 4] - keys[other * 4] || keys[index * 4 + 1] - keys[other * 4 + 1] || keys[index * 4 + 2] - keys[other * 4 + 2] || keys[index * 4 + 3] - keys[other * 4 + 3] || index - other;
+				return keys[index * 5] - keys[other * 5] || keys[index * 5 + 1] - keys[other * 5 + 1] || keys[index * 5 + 2] - keys[other * 5 + 2] || keys[index * 5 + 3] - keys[other * 5 + 3] || keys[index * 5 + 4] - keys[other * 5 + 4] || index - other;
 			});
 			order.set(indexList);
 			this.#sortCount = count;

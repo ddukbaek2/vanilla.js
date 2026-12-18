@@ -125,7 +125,9 @@ try {
 		}
 		const rampLightSet = new ToonLightSet();
 		rampLightSet.setRampTexture(renderer.createTexture({ width: 8, height: 1, data: rampData }, { isColorData: true }));
-		// 내장 샘플러를 모두 켜는 그리기 꼴. (램프 빛 묶음과 그림자까지 13 개)
+		// 점광 그림자 샘플러(localShadowTexture)는 점광이 있는 빛 묶음의 몸만 쓴다. (점광 고리 갈래)
+		rampLightSet.setPointLights([{ position: [0, 1.5, 2], color: [1, 0.9, 0.8], intensity: 0.4, range: 6 }]);
+		// 내장 샘플러를 모두 켜는 그리기 꼴. (램프 빛 묶음, 점광, 그림자까지 13 개)
 		const allBuiltinOptions = {
 			lightSet: rampLightSet,
 			baseColorTexture: makeTexture(1, true),
