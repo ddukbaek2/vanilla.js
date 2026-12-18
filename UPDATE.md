@@ -12,6 +12,8 @@
 - ToonRenderer.createTextureAsync(바이트나 주소, { ...createTexture 옵션, uploadBytesPerFrame }): createImageBitmap 으로 주 스레드 밖에서 풀고, uploadBytesPerFrame(기본 4 MiB)을 넘는 그림은 줄 띠로 나눠 프레임마다 texSubImage2D 로 올린다(밉맵은 끝에 한 번). 그림 요소 길과 화소가 같다.
 - LodGroup: 거리에 따라 모형을 바꾸고 멀면 끈다(유니티 LODGroup 꼴). setLevels([{ screenRelativeHeight, nodes }])의 화면 높이 비율 문턱으로 앞에서부터 처음 넘는 단계를 고르고 마지막 문턱 밑이면 끈다. 원근, 직교, 원 행렬 카메라를 투영 행렬에서 읽어 셈하고, 단계가 깜빡이지 않게 문턱 여유(setTransitionMargin, 기본 0.05)를 둔다. 엔진 프레임마다 처음 update(camera) 에 넘긴 카메라로 한 번 고르고, 단계 노드는 setVisible 로 켜고 끈다. forceLevel, getCurrentLevel, isCulled, setBoundsFromMesh, calculateScreenRelativeHeight. Engine.setLodBias, getLodBias(전역 LOD 배율, 기본 1).
 - BackdropBlur 컴포넌트와 Graphic.drawBackdropBlur 를 더했다. 노드 내용 크기의 둥근 네모 아래 화면을 CSS backdrop-filter: blur() 와 같은 셈(크롬과 판 안 최대 1 ~ 2 차이, 판 밖 같음)으로 흐려 깐다. setBackdropBlurEnabled, setBackdropBlurResolutionScale 로 품질을 고르고, 끄면 대신 칠할 색을 칠한다.
+- 프레임마다 도는 곳(파티클 그리기, 아지랑이, 입력 동작, 화면 바깥선 굵기, 뼈 변형 섞기, 타임라인 되감기, 툰 이펙트 난수)에서 부를 때마다 이름 붙은 함수를 새로 만들던 것을 바깥으로 뺐다. 이름을 지키는 빌드(esbuild --keep-names)에서 함수를 만들 때마다 붙던 값(이 맥에서 천만 번에 약 1.8 초)이 줄어든다.
+- tools/project.cjs build 와 tools/bundle.cjs 에 --drop-names 옵션을 더했다. 이름 지키기를 빼서 번들이 작아지고(vanilla.min.js 약 20 KB) 함수 만들기 값이 없어지는 출시용 옵션이다. 기본은 이름을 지키며, 줄인 번들에서 클래스 이름이 한 글자가 되므로 constructor.name 에 기대는 게임 코드가 없을 때만 쓴다.
 - 세이브 슬롯(SaveGameManager, SaveGameError, SaveSlotInfo, SaveSlotOptions, calculateCrc32, SaveStorage, LocalSaveStorage, MemorySaveStorage, SaveCloudProvider)을 experimental 에서 misc 로 옮겨 build/vanilla.js 에서 바로 낸다. 이름, 동작, 기록 꼴은 그대로다.
 
 ## 고친 것

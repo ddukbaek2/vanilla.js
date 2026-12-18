@@ -10358,18 +10358,6 @@ var Graphic = class extends Object2 {
     const quadCount = System24.Math.floor(vertexCount / 6);
     let groupStartQuadIndex = 0;
     let groupRectCount = 0;
-    const drawGroup = __name((endQuadIndex) => {
-      if (groupRectCount > 0) {
-        this.copyBackdrop(framebuffer, groupRect);
-        this.bindTexture(texture);
-        const groupVertexCount = (endQuadIndex - groupStartQuadIndex) * 6;
-        webGL2RenderingContext.drawArrays(webGL2RenderingContext.TRIANGLES, groupStartQuadIndex * 6, groupVertexCount);
-        this.#drawCallCount += 1;
-        this.#drawVertexCount += groupVertexCount;
-      }
-      groupStartQuadIndex = endQuadIndex;
-      groupRectCount = 0;
-    }, "drawGroup");
     for (let quadIndex = 0; quadIndex < quadCount; ++quadIndex) {
       const isVisible = this.measureBackdropRect(particleVertexData, PARTICLE_FLOATS_PER_VERTEX, quadIndex * 6, 6, quadRect);
       if (!isVisible) {
@@ -10381,7 +10369,11 @@ var Graphic = class extends Object2 {
         isOverlapped = quadRect.x < rect2.x + rect2.width && rect2.x < quadRect.x + quadRect.width && quadRect.y < rect2.y + rect2.height && rect2.y < quadRect.y + quadRect.height;
       }
       if (isOverlapped) {
-        drawGroup(quadIndex);
+        if (groupRectCount > 0) {
+          this.drawQuadGroup(framebuffer, groupRect, texture, groupStartQuadIndex, quadIndex);
+        }
+        groupStartQuadIndex = quadIndex;
+        groupRectCount = 0;
       }
       const rect = groupRectList[groupRectCount];
       rect.x = quadRect.x;
@@ -10405,7 +10397,18 @@ var Graphic = class extends Object2 {
       }
       groupRectCount += 1;
     }
-    drawGroup(quadCount);
+    if (groupRectCount > 0) {
+      this.drawQuadGroup(framebuffer, groupRect, texture, groupStartQuadIndex, quadCount);
+    }
+  }
+  drawQuadGroup(framebuffer, groupRect, texture, startQuadIndex, endQuadIndex) {
+    const webGL2RenderingContext = this.getWebGL2RenderingContext();
+    this.copyBackdrop(framebuffer, groupRect);
+    this.bindTexture(texture);
+    const groupVertexCount = (endQuadIndex - startQuadIndex) * 6;
+    webGL2RenderingContext.drawArrays(webGL2RenderingContext.TRIANGLES, startQuadIndex * 6, groupVertexCount);
+    this.#drawCallCount += 1;
+    this.#drawVertexCount += groupVertexCount;
   }
   getSoftDiscTexture() {
     if (this.#softDiscTexture) {
@@ -12579,6 +12582,15 @@ var MOVE_LEFT_KEYS = ["KeyA", "ArrowLeft"];
 var MOVE_RIGHT_KEYS = ["KeyD", "ArrowRight"];
 var MOVE_UP_KEYS = ["KeyW", "ArrowUp"];
 var MOVE_DOWN_KEYS = ["KeyS", "ArrowDown"];
+function isAnyKeyPressed(inputManager, keys) {
+  for (const key of keys) {
+    if (inputManager.isKeyPressed(key)) {
+      return true;
+    }
+  }
+  return false;
+}
+__name(isAnyKeyPressed, "isAnyKeyPressed");
 var InputActions = class extends Object2 {
   static {
     __name(this, "InputActions");
@@ -12796,16 +12808,8 @@ var InputActions = class extends Object2 {
     this.#sourceMoveAxis = sourceMoveAxis;
     let keyMoveAxis = Vector2.zero();
     if (!this.#isTyping) {
-      const isAnyKeyPressed = __name((keys) => {
-        for (const key of keys) {
-          if (inputManager.isKeyPressed(key)) {
-            return true;
-          }
-        }
-        return false;
-      }, "isAnyKeyPressed");
-      const directionX = (isAnyKeyPressed(MOVE_RIGHT_KEYS) ? 1 : 0) - (isAnyKeyPressed(MOVE_LEFT_KEYS) ? 1 : 0);
-      const directionY = (isAnyKeyPressed(MOVE_DOWN_KEYS) ? 1 : 0) - (isAnyKeyPressed(MOVE_UP_KEYS) ? 1 : 0);
+      const directionX = (isAnyKeyPressed(inputManager, MOVE_RIGHT_KEYS) ? 1 : 0) - (isAnyKeyPressed(inputManager, MOVE_LEFT_KEYS) ? 1 : 0);
+      const directionY = (isAnyKeyPressed(inputManager, MOVE_DOWN_KEYS) ? 1 : 0) - (isAnyKeyPressed(inputManager, MOVE_UP_KEYS) ? 1 : 0);
       const keyLength = System27.Math.hypot(directionX, directionY);
       if (keyLength > 0) {
         keyMoveAxis = Vector2.create(directionX / keyLength, directionY / keyLength);
@@ -24808,10 +24812,6 @@ var GameScene = class _GameScene extends Scene {
       return;
     }
     this.#isScreenFadeWaiting = true;
-    const brighten = __name(() => {
-      this.#isScreenFadeWaiting = false;
-      this.#screenFadeDirection = -1;
-    }, "brighten");
     let result = null;
     try {
       result = screenFadeEvent();
@@ -24821,13 +24821,19 @@ var GameScene = class _GameScene extends Scene {
     if (result instanceof ScreenFadeHold) {
       this.#screenFadeHold = result;
     } else if (result && typeof result.then === "function") {
-      result.then(brighten, (error) => {
+      result.then(() => {
+        this.brightenScreenFade();
+      }, (error) => {
         console.error(error);
-        brighten();
+        this.brightenScreenFade();
       });
     } else {
-      brighten();
+      this.brightenScreenFade();
     }
+  }
+  brightenScreenFade() {
+    this.#isScreenFadeWaiting = false;
+    this.#screenFadeDirection = -1;
   }
   drawScreenFade(graphic) {
     const screenFadeAlpha = this.getScreenFadeAlpha();
@@ -31877,6 +31883,18 @@ var UISlider = class extends UIControl {
 var System76 = globalThis;
 var PARTICLE_FLOATS_PER_VERTEX2 = 8;
 var DEFAULT_CONTENT_SIZE = 300;
+function writeHazeVertex(vertexData, floatOffset, x, y, u, v) {
+  vertexData[floatOffset++] = x;
+  vertexData[floatOffset++] = y;
+  vertexData[floatOffset++] = u;
+  vertexData[floatOffset++] = v;
+  vertexData[floatOffset++] = 1;
+  vertexData[floatOffset++] = 1;
+  vertexData[floatOffset++] = 1;
+  vertexData[floatOffset++] = 1;
+  return floatOffset;
+}
+__name(writeHazeVertex, "writeHazeVertex");
 var HeatHazeEffect = class extends Component {
   static {
     __name(this, "HeatHazeEffect");
@@ -31950,16 +31968,6 @@ var HeatHazeEffect = class extends Component {
       const rightU = (maximumX - regionX) / regionWidth;
       const vertexData = graphic.getParticleVertexData(rowCount * 6 * PARTICLE_FLOATS_PER_VERTEX2);
       let floatOffset = 0;
-      const writeVertex = __name((x, y, u, v) => {
-        vertexData[floatOffset++] = x;
-        vertexData[floatOffset++] = y;
-        vertexData[floatOffset++] = u;
-        vertexData[floatOffset++] = v;
-        vertexData[floatOffset++] = 1;
-        vertexData[floatOffset++] = 1;
-        vertexData[floatOffset++] = 1;
-        vertexData[floatOffset++] = 1;
-      }, "writeVertex");
       for (let rowIndex = 0; rowIndex < rowCount; ++rowIndex) {
         const topY = rowIndex * rowHeight;
         const bottomY = topY + rowHeight;
@@ -31970,12 +31978,12 @@ var HeatHazeEffect = class extends Component {
         const bottomV = 1 - (sourceBottomY - regionY) / regionHeight;
         const leftX = offsetX;
         const rightX = offsetX + contentSize.x;
-        writeVertex(leftX, topY, leftU, topV);
-        writeVertex(rightX, topY, rightU, topV);
-        writeVertex(leftX, bottomY, leftU, bottomV);
-        writeVertex(leftX, bottomY, leftU, bottomV);
-        writeVertex(rightX, topY, rightU, topV);
-        writeVertex(rightX, bottomY, rightU, bottomV);
+        floatOffset = writeHazeVertex(vertexData, floatOffset, leftX, topY, leftU, topV);
+        floatOffset = writeHazeVertex(vertexData, floatOffset, rightX, topY, rightU, topV);
+        floatOffset = writeHazeVertex(vertexData, floatOffset, leftX, bottomY, leftU, bottomV);
+        floatOffset = writeHazeVertex(vertexData, floatOffset, leftX, bottomY, leftU, bottomV);
+        floatOffset = writeHazeVertex(vertexData, floatOffset, rightX, topY, rightU, topV);
+        floatOffset = writeHazeVertex(vertexData, floatOffset, rightX, bottomY, rightU, bottomV);
       }
       graphic.drawColoredQuads(floatOffset / PARTICLE_FLOATS_PER_VERTEX2, captureTexture);
     }
@@ -32116,6 +32124,18 @@ var SeededRandom = class _SeededRandom extends Object2 {
 var System78 = globalThis;
 var ParticleEmitterShape = { point: "point", circle: "circle", cone: "cone", box: "box", edge: "edge" };
 var ParticleRenderShape = { circle: "circle", rect: "rect", streak: "streak", image: "image" };
+function writeParticleVertex(vertexData, floatOffset, colorChannels, x, y, u, v) {
+  vertexData[floatOffset++] = x;
+  vertexData[floatOffset++] = y;
+  vertexData[floatOffset++] = u;
+  vertexData[floatOffset++] = v;
+  vertexData[floatOffset++] = colorChannels[0];
+  vertexData[floatOffset++] = colorChannels[1];
+  vertexData[floatOffset++] = colorChannels[2];
+  vertexData[floatOffset++] = colorChannels[3];
+  return floatOffset;
+}
+__name(writeParticleVertex, "writeParticleVertex");
 function countBurstFires(burstTime, previousTime, currentTime, isStartIncluded, loopDuration) {
   if (!(loopDuration > 0)) {
     const isAfterStart = isStartIncluded ? burstTime >= previousTime : burstTime > previousTime;
@@ -32497,16 +32517,6 @@ var ParticleSystem = class extends Component {
     const isStreak = this.#renderShape === ParticleRenderShape.streak;
     const isRect = this.#renderShape === ParticleRenderShape.rect;
     let floatOffset = 0;
-    const writeVertex = __name((x, y, u, v) => {
-      vertexData[floatOffset++] = x;
-      vertexData[floatOffset++] = y;
-      vertexData[floatOffset++] = u;
-      vertexData[floatOffset++] = v;
-      vertexData[floatOffset++] = colorChannels[0];
-      vertexData[floatOffset++] = colorChannels[1];
-      vertexData[floatOffset++] = colorChannels[2];
-      vertexData[floatOffset++] = colorChannels[3];
-    }, "writeVertex");
     for (const particle of this.#particleList) {
       const lifeRatio = particle.age / particle.lifetime;
       const sizeScale = this.#sizeOverLifetimeStart + (this.#sizeOverLifetimeEnd - this.#sizeOverLifetimeStart) * lifeRatio;
@@ -32527,12 +32537,12 @@ var ParticleSystem = class extends Component {
         const halfWidth = drawSize * 0.5;
         const sideX = -directionY * halfWidth;
         const sideY = directionX * halfWidth;
-        writeVertex(drawX + sideX, drawY + sideY, 0, 0);
-        writeVertex(drawX - sideX, drawY - sideY, 1, 0);
-        writeVertex(tailX - sideX, tailY - sideY, 1, 1);
-        writeVertex(drawX + sideX, drawY + sideY, 0, 0);
-        writeVertex(tailX - sideX, tailY - sideY, 1, 1);
-        writeVertex(tailX + sideX, tailY + sideY, 0, 1);
+        floatOffset = writeParticleVertex(vertexData, floatOffset, colorChannels, drawX + sideX, drawY + sideY, 0, 0);
+        floatOffset = writeParticleVertex(vertexData, floatOffset, colorChannels, drawX - sideX, drawY - sideY, 1, 0);
+        floatOffset = writeParticleVertex(vertexData, floatOffset, colorChannels, tailX - sideX, tailY - sideY, 1, 1);
+        floatOffset = writeParticleVertex(vertexData, floatOffset, colorChannels, drawX + sideX, drawY + sideY, 0, 0);
+        floatOffset = writeParticleVertex(vertexData, floatOffset, colorChannels, tailX - sideX, tailY - sideY, 1, 1);
+        floatOffset = writeParticleVertex(vertexData, floatOffset, colorChannels, tailX + sideX, tailY + sideY, 0, 1);
       } else if (isRect && particle.rotation !== 0) {
         const halfSize = drawSize * 0.5;
         const cosValue = System78.Math.cos(particle.rotation);
@@ -32541,20 +32551,20 @@ var ParticleSystem = class extends Component {
         const axisY1 = sinValue * halfSize;
         const axisX2 = -sinValue * halfSize;
         const axisY2 = cosValue * halfSize;
-        writeVertex(drawX - axisX1 - axisX2, drawY - axisY1 - axisY2, 0, 0);
-        writeVertex(drawX + axisX1 - axisX2, drawY + axisY1 - axisY2, 1, 0);
-        writeVertex(drawX + axisX1 + axisX2, drawY + axisY1 + axisY2, 1, 1);
-        writeVertex(drawX - axisX1 - axisX2, drawY - axisY1 - axisY2, 0, 0);
-        writeVertex(drawX + axisX1 + axisX2, drawY + axisY1 + axisY2, 1, 1);
-        writeVertex(drawX - axisX1 + axisX2, drawY - axisY1 + axisY2, 0, 1);
+        floatOffset = writeParticleVertex(vertexData, floatOffset, colorChannels, drawX - axisX1 - axisX2, drawY - axisY1 - axisY2, 0, 0);
+        floatOffset = writeParticleVertex(vertexData, floatOffset, colorChannels, drawX + axisX1 - axisX2, drawY + axisY1 - axisY2, 1, 0);
+        floatOffset = writeParticleVertex(vertexData, floatOffset, colorChannels, drawX + axisX1 + axisX2, drawY + axisY1 + axisY2, 1, 1);
+        floatOffset = writeParticleVertex(vertexData, floatOffset, colorChannels, drawX - axisX1 - axisX2, drawY - axisY1 - axisY2, 0, 0);
+        floatOffset = writeParticleVertex(vertexData, floatOffset, colorChannels, drawX + axisX1 + axisX2, drawY + axisY1 + axisY2, 1, 1);
+        floatOffset = writeParticleVertex(vertexData, floatOffset, colorChannels, drawX - axisX1 + axisX2, drawY - axisY1 + axisY2, 0, 1);
       } else {
         const halfSize = drawSize * 0.5;
-        writeVertex(drawX - halfSize, drawY - halfSize, 0, 0);
-        writeVertex(drawX + halfSize, drawY - halfSize, 1, 0);
-        writeVertex(drawX + halfSize, drawY + halfSize, 1, 1);
-        writeVertex(drawX - halfSize, drawY - halfSize, 0, 0);
-        writeVertex(drawX + halfSize, drawY + halfSize, 1, 1);
-        writeVertex(drawX - halfSize, drawY + halfSize, 0, 1);
+        floatOffset = writeParticleVertex(vertexData, floatOffset, colorChannels, drawX - halfSize, drawY - halfSize, 0, 0);
+        floatOffset = writeParticleVertex(vertexData, floatOffset, colorChannels, drawX + halfSize, drawY - halfSize, 1, 0);
+        floatOffset = writeParticleVertex(vertexData, floatOffset, colorChannels, drawX + halfSize, drawY + halfSize, 1, 1);
+        floatOffset = writeParticleVertex(vertexData, floatOffset, colorChannels, drawX - halfSize, drawY - halfSize, 0, 0);
+        floatOffset = writeParticleVertex(vertexData, floatOffset, colorChannels, drawX + halfSize, drawY + halfSize, 1, 1);
+        floatOffset = writeParticleVertex(vertexData, floatOffset, colorChannels, drawX - halfSize, drawY + halfSize, 0, 1);
       }
     }
     const texture = this.#renderShape === ParticleRenderShape.circle ? graphic.getSoftDiscTexture() : graphic.getWhiteTexture();
@@ -48876,6 +48886,15 @@ var TYPE_COMPONENT_COUNTS = System119.Object.freeze({ SCALAR: 1, VEC2: 2, VEC3: 
 var TRIANGLES_MODE = 4;
 var OUTLINE_NODE_SUFFIX = ".outline";
 var LOOP_ONCE = "once";
+function mixBoneVector(before, after, weight) {
+  if (weight >= 1) {
+    return System119.Array.from(after);
+  }
+  return before.map((value, componentIndex) => {
+    return value + (after[componentIndex] - value) * weight;
+  });
+}
+__name(mixBoneVector, "mixBoneVector");
 function readAccessor(json, binaryBuffer, accessorIndex) {
   const accessor = json.accessors[accessorIndex];
   const componentCount = TYPE_COMPONENT_COUNTS[accessor.type];
@@ -49836,20 +49855,12 @@ function adjustBones(locals, skeleton, modifiers) {
     if (weight <= 0) {
       continue;
     }
-    const mixVector = __name((before, after) => {
-      if (weight >= 1) {
-        return System119.Array.from(after);
-      }
-      return before.map((value, componentIndex) => {
-        return value + (after[componentIndex] - value) * weight;
-      });
-    }, "mixVector");
     if (modifier.translation !== void 0 && modifier.translation !== null) {
       const before = local.translation;
       const after = isReplace ? modifier.translation : before.map((value, componentIndex) => {
         return value + modifier.translation[componentIndex];
       });
-      local.translation = mixVector(before, after);
+      local.translation = mixBoneVector(before, after, weight);
     }
     if (modifier.rotation !== void 0 && modifier.rotation !== null) {
       const before = local.rotation;
@@ -49861,7 +49872,7 @@ function adjustBones(locals, skeleton, modifiers) {
       const after = isReplace ? modifier.scale : before.map((value, componentIndex) => {
         return value * modifier.scale[componentIndex];
       });
-      local.scale = mixVector(before, after);
+      local.scale = mixBoneVector(before, after, weight);
     }
   }
 }
@@ -50144,6 +50155,10 @@ var COMPOSITE_DEPTH_TEXTURE_UNIT = 7;
 var LINE_MORPH_TEXTURE_UNIT = 22;
 var THIN_LINE_MAXIMUM_WIDTH = 2 * System121.Math.sqrt(4.5) - 1;
 var LINE_COLOR_TABLE_WIDTH = 128;
+function convertOutlineWidthToPixels(width, pixelsPerUnit) {
+  return width > 0 ? System121.Math.max(1, width * pixelsPerUnit) : 0;
+}
+__name(convertOutlineWidthToPixels, "convertOutlineWidthToPixels");
 function composeLineVertexShader(isMorphed) {
   const positionName = isMorphed ? "morphedPosition" : "vertexPosition";
   const normalName = isMorphed ? "morphedNormal" : "vertexNormal";
@@ -51448,10 +51463,7 @@ var ToonScreenOutline = class {
         pixelsPerUnit /= System121.Math.max(1e-3, focusDistance);
       }
     }
-    const toPixels = __name((width) => {
-      return width > 0 ? System121.Math.max(1, width * pixelsPerUnit) : 0;
-    }, "toPixels");
-    return [toPixels(this.#width), toPixels(this.#creaseWidth)];
+    return [convertOutlineWidthToPixels(this.#width, pixelsPerUnit), convertOutlineWidthToPixels(this.#creaseWidth, pixelsPerUnit)];
   }
   addDrawnDistance(mesh, modelElements) {
     const center = mesh.boundingCenter;
@@ -59027,18 +59039,19 @@ var Timeline = class _Timeline extends Object2 {
     eventList.sort((left, right) => left.time - right.time);
     const stepSeconds = System151.Math.max(1 / 60, time / 600);
     let currentTime = 0;
-    const advanceTo = __name((targetTime) => {
-      while (currentTime < targetTime - 1e-6) {
-        const stepDelta = System151.Math.min(stepSeconds, targetTime - currentTime);
-        this.simulateParticles(stepDelta);
-        currentTime += stepDelta;
-      }
-    }, "advanceTo");
     for (const eventEntry of eventList) {
-      advanceTo(eventEntry.time);
+      currentTime = this.advanceParticlesTo(currentTime, eventEntry.time, stepSeconds);
       this.dispatchEvent(eventEntry.compiledTrack, eventEntry.key, true);
     }
-    advanceTo(time);
+    this.advanceParticlesTo(currentTime, time, stepSeconds);
+  }
+  advanceParticlesTo(currentTime, targetTime, stepSeconds) {
+    while (currentTime < targetTime - 1e-6) {
+      const stepDelta = System151.Math.min(stepSeconds, targetTime - currentTime);
+      this.simulateParticles(stepDelta);
+      currentTime += stepDelta;
+    }
+    return currentTime;
   }
   resolveTarget(targetName) {
     if (this.#targetTable.has(targetName)) {
@@ -59271,25 +59284,19 @@ var Timeline = class _Timeline extends Object2 {
     if (this.#isDirty) {
       this.compile();
     }
-    const isInside2 = __name((time) => {
-      if (time <= fromTime) {
-        return false;
-      }
-      return time <= toTime;
-    }, "isInside");
     for (const compiledTrack of this.#compiledTracks) {
       if (compiledTrack.track.property !== "event" || compiledTrack.track.enabled === false) {
         continue;
       }
       for (const key of compiledTrack.keys) {
-        if (isInside2(key.time)) {
+        if (key.time > fromTime && key.time <= toTime) {
           this.dispatchEvent(compiledTrack, key);
         }
       }
     }
     if (this.#markerHandler) {
       for (const marker of this.#compiledMarkers) {
-        if (isInside2(marker.time)) {
+        if (marker.time > fromTime && marker.time <= toTime) {
           this.#markerHandler(marker.name, marker, this);
         }
       }
@@ -62603,9 +62610,6 @@ var ToonVfx = class {
     const age = options.age !== void 0 ? options.age : 0;
     const position = options.position !== void 0 ? options.position : [0, 0, 0];
     const seededRandom = this.#seededRandom;
-    const random2 = __name(() => {
-      return seededRandom.nextValue();
-    }, "random");
     const count = this.readCount(options.count);
     const shape = options.shape !== void 0 ? options.shape : ToonVfxShape.point;
     const radius = options.radius !== void 0 ? options.radius : 0;
@@ -62632,7 +62636,7 @@ var ToonVfx = class {
       let headingZ = 0;
       switch (shape) {
         case ToonVfxShape.ring: {
-          const angle = (particleIndex + random2() * 0.8) / count * System158.Math.PI * 2;
+          const angle = (particleIndex + seededRandom.nextValue() * 0.8) / count * System158.Math.PI * 2;
           offsetX = System158.Math.cos(angle) * radius;
           offsetZ = System158.Math.sin(angle) * radius;
           headingX = System158.Math.cos(angle);
@@ -62641,8 +62645,8 @@ var ToonVfx = class {
           break;
         }
         case ToonVfxShape.disc: {
-          const angle = random2() * System158.Math.PI * 2;
-          const reach = System158.Math.sqrt(random2()) * radius;
+          const angle = seededRandom.nextValue() * System158.Math.PI * 2;
+          const reach = System158.Math.sqrt(seededRandom.nextValue()) * radius;
           offsetX = System158.Math.cos(angle) * reach;
           offsetZ = System158.Math.sin(angle) * reach;
           headingX = System158.Math.cos(angle);
@@ -62651,8 +62655,8 @@ var ToonVfx = class {
           break;
         }
         case ToonVfxShape.cone: {
-          const tilt = random2() * spread;
-          const turn = random2() * System158.Math.PI * 2;
+          const tilt = seededRandom.nextValue() * spread;
+          const turn = seededRandom.nextValue() * System158.Math.PI * 2;
           const tiltSine = System158.Math.sin(tilt);
           const tiltCosine = System158.Math.cos(tilt);
           const turnCosine = System158.Math.cos(turn);
@@ -62660,16 +62664,16 @@ var ToonVfx = class {
           headingX = axisX * tiltCosine + (sides[0][0] * turnCosine + sides[1][0] * turnSine) * tiltSine;
           headingY = axisY * tiltCosine + (sides[0][1] * turnCosine + sides[1][1] * turnSine) * tiltSine;
           headingZ = axisZ * tiltCosine + (sides[0][2] * turnCosine + sides[1][2] * turnSine) * tiltSine;
-          const reach = System158.Math.sqrt(random2()) * radius;
+          const reach = System158.Math.sqrt(seededRandom.nextValue()) * radius;
           offsetX = (sides[0][0] * turnCosine + sides[1][0] * turnSine) * reach;
           offsetY = (sides[0][1] * turnCosine + sides[1][1] * turnSine) * reach;
           offsetZ = (sides[0][2] * turnCosine + sides[1][2] * turnSine) * reach;
           break;
         }
         case ToonVfxShape.line: {
-          const along = random2() * (options.length !== void 0 ? options.length : 1);
-          const turn = random2() * System158.Math.PI * 2;
-          const reach = System158.Math.sqrt(random2()) * radius;
+          const along = seededRandom.nextValue() * (options.length !== void 0 ? options.length : 1);
+          const turn = seededRandom.nextValue() * System158.Math.PI * 2;
+          const reach = System158.Math.sqrt(seededRandom.nextValue()) * radius;
           headingX = axisX;
           headingY = axisY;
           headingZ = axisZ;
@@ -62679,13 +62683,13 @@ var ToonVfx = class {
           break;
         }
         default: {
-          const heightRatio = random2() * 2 - 1;
-          const angle = random2() * System158.Math.PI * 2;
+          const heightRatio = seededRandom.nextValue() * 2 - 1;
+          const angle = seededRandom.nextValue() * System158.Math.PI * 2;
           const ringRatio = System158.Math.sqrt(1 - heightRatio * heightRatio);
           headingX = System158.Math.cos(angle) * ringRatio;
           headingY = heightRatio;
           headingZ = System158.Math.sin(angle) * ringRatio;
-          const reach = System158.Math.cbrt(random2()) * radius;
+          const reach = System158.Math.cbrt(seededRandom.nextValue()) * radius;
           offsetX = headingX * reach;
           offsetY = headingY * reach;
           offsetZ = headingZ * reach;
@@ -62711,7 +62715,7 @@ var ToonVfx = class {
         velocityY = -offsetY / life;
         velocityZ = -offsetZ / life;
       }
-      this.writeParticle([position[0] + offsetX, position[1] + offsetY, position[2] + offsetZ, this.#time + delay - age], [velocityX, velocityY, velocityZ, life], [options.gravity !== void 0 ? options.gravity : 0, options.drag !== void 0 ? options.drag : 0, size, sizeEnd], [color[0], color[1], color[2], ramp], [look, options.stretch !== void 0 ? options.stretch : 0, spin, floor2], [options.brightness !== void 0 ? options.brightness : 1, options.alpha !== void 0 ? options.alpha : 1, random2(), options.fadeIn !== void 0 ? options.fadeIn : 0], [options.sizeCurve !== void 0 ? options.sizeCurve : 1, options.rim !== void 0 ? options.rim : 0, 0, 0]);
+      this.writeParticle([position[0] + offsetX, position[1] + offsetY, position[2] + offsetZ, this.#time + delay - age], [velocityX, velocityY, velocityZ, life], [options.gravity !== void 0 ? options.gravity : 0, options.drag !== void 0 ? options.drag : 0, size, sizeEnd], [color[0], color[1], color[2], ramp], [look, options.stretch !== void 0 ? options.stretch : 0, spin, floor2], [options.brightness !== void 0 ? options.brightness : 1, options.alpha !== void 0 ? options.alpha : 1, seededRandom.nextValue(), options.fadeIn !== void 0 ? options.fadeIn : 0], [options.sizeCurve !== void 0 ? options.sizeCurve : 1, options.rim !== void 0 ? options.rim : 0, 0, 0]);
     }
   }
   writeParticle(start, velocity, motion, color, look, extra, shape) {
@@ -62800,21 +62804,18 @@ var ToonVfx = class {
     const seededRandom = new SeededRandom(1);
     for (let boltIndex = 0; boltIndex < count; ++boltIndex) {
       seededRandom.setSeed(System158.Math.floor(seed * 7919) + kinkStep * 131 + boltIndex * 977 >>> 0);
-      const random2 = __name(() => {
-        return seededRandom.nextValue();
-      }, "random");
-      const phase = boltIndex / count * System158.Math.PI * 2 + random2() * 0.8;
-      const boltTurns = turns * (0.8 + random2() * 0.4) * (random2() < 0.5 ? -1 : 1);
+      const phase = boltIndex / count * System158.Math.PI * 2 + seededRandom.nextValue() * 0.8;
+      const boltTurns = turns * (0.8 + seededRandom.nextValue() * 0.4) * (seededRandom.nextValue() < 0.5 ? -1 : 1);
       const points = [];
       for (let pointIndex = 0; pointIndex < LIGHTNING_POINT_COUNT; ++pointIndex) {
         const along = pointIndex / (LIGHTNING_POINT_COUNT - 1);
-        const angle = phase + along * boltTurns * System158.Math.PI * 2 + (random2() - 0.5) * 0.5;
-        const reach = options.radius * (0.75 + random2() * 0.5);
+        const angle = phase + along * boltTurns * System158.Math.PI * 2 + (seededRandom.nextValue() - 0.5) * 0.5;
+        const reach = options.radius * (0.75 + seededRandom.nextValue() * 0.5);
         const cosine = System158.Math.cos(angle) * reach;
         const sine = System158.Math.sin(angle) * reach;
         points.push([start[0] + axis[0] * along + sides[0][0] * cosine + sides[1][0] * sine, start[1] + axis[1] * along + sides[0][1] * cosine + sides[1][1] * sine, start[2] + axis[2] * along + sides[0][2] * cosine + sides[1][2] * sine]);
       }
-      this.queueRibbon({ points, width: options.width * (0.7 + random2() * 0.6), taper: 0.6, color: options.color, ramp: options.ramp, alpha: options.alpha, brightness: options.brightness, grainRepeat: 1.5, flow: time * 6 + boltIndex, glow: options.glow, rim: options.rim });
+      this.queueRibbon({ points, width: options.width * (0.7 + seededRandom.nextValue() * 0.6), taper: 0.6, color: options.color, ramp: options.ramp, alpha: options.alpha, brightness: options.brightness, grainRepeat: 1.5, flow: time * 6 + boltIndex, glow: options.glow, rim: options.rim });
     }
   }
   queueGlint(options) {
