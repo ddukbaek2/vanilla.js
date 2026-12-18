@@ -127,6 +127,7 @@ export class EngineConfiguration extends Object {
 	// 캔버스 식별자. 문서에 그 id 의 요소가 없으면 캔버스를 새로 만들어 그 id 를 주고 body 끝에 붙인다.
 	/** @type { string } */ canvasId; // 캔버스 식별자.
 	/** @type { boolean } */ useStatistics; // 정보창 출력 여부.
+	// 끄면 캔버스의 CSS 크기(style 의 width, height)는 게임(페이지)이 정해야 한다. 정하지 않으면 캔버스 화소 크기가 곧 CSS 크기라, 화면 배율(devicePixelRatio)이 1 보다 크면 크기를 다시 맞출 때마다(창 크기 바뀜 같은) 그 배율만큼 커진다.
 	/** @type { boolean } */ autoResizeOnWindowResize; // 윈도우가 리사이즈 될 때 캔버스 사이즈 자동 반영.
 	/** @type { string } */ title; // 이름.
 	// 프레임이 끝난 뒤에도 그린 것을 캔버스에 남길지. 캔버스 위에 후처리를 얹는 프로젝트가 켠다.
