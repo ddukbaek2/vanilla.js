@@ -1,0 +1,292 @@
+//==============================================================================
+// 3D 셰이더 프로그램 소스 해시 표 시험. (NODE_PATH=$(npm root -g) node tests/graphics3d/programsourcehashchrome.test.mjs [--write] [--compare <러스트 표 경로>])
+// - 엔진이 짓는 3D 셰이더 프로그램의 마지막 GLSL 글(정점, 조각)을 떠서 SHA-256 해시를 tests/graphics3d/testdata/programsourcehash.json 과 견준다.
+//   구조를 바꾸는 일(재질 바탕, Shader 와 프로그램 캐시 떼기, 조명 체계 가르기, 렌더러와 그리기 줄 나누기)이 셰이더 글을 한 글자도 바꾸지 않았는지 보는 시험이다.
+// - 글을 일부러 바꾼 커밋은 --write 로 표를 다시 뽑아 같이 커밋한다. (표에 없는 이름, 표에만 있는 이름, 해시가 다른 이름을 찍고 실패한다)
+// - --compare 에 러스트 판의 표(vanilla-engine tests/assets/programsourcehash.json)를 주면 이름마다 두 엔진의 해시를 견주어 다른 이름을 찍는다. (실패로 치지 않는다)
+// - --dump <폴더> 를 주면 이름마다 정점과 조각 글을 <이름의 / 를 _ 로>.vert, .frag 로 쓴다. (표와 다를 때 글을 견줄 때, 러스트 판 VANILLA_DUMP_PROGRAM_SOURCE 와 같은 꼴)
+// - 떠내는 것:
+//   - GL 없이 소스를 주는 함수: ToonRenderer.readProgramSources(기본, 선형 색 공간, 모서리 어둠, 모프, 알파 시험 그림자, 그리기 낱말 하나씩 끔, 빛 낱말 하나씩 끔, 모두 끔, 인스턴스 꼴, 셰이더 조각 재질),
+//     ToonScreenOutline.readProgramSources(감마, 선형, 모프), ToonVfx.readProgramSources().
+//   - 헤드리스 크롬(창을 띄우지 않는다)의 WebGL2 에서 지을 때 링크한 프로그램(linkProgram 을 가로채 붙은 셰이더의 소스를 읽는다):
+//     SkinnedModelRenderer, HumanSkinRenderer, BloomEffect, MultiLevelBloomEffect, AmbientOcclusionEffect, SubsurfaceScatteringEffect 생성,
+//     ToonPostProcess 생성(감마, 선형)과 톤 매핑 곡선 넷, 색 표, FXAA, 글레어, 후처리 뒤 그리기, 다단 블룸, 블룸 해상도 배율, 모서리 어둠을 켠 프레임.
+//     단계마다 새로 링크한 짝을 해시 차례로 늘어놓아 '단계 이름/번호' 로 적는다. (짓는 차례가 바뀌어도 같은 글이면 같은 표)
+// - 러스트 판 src/graphics3d/programsourcehashtests.rs 가 같은 이름으로 같은 것을 떠낸다.
+// - puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
+//==============================================================================
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import url from "node:url";
+import { createRequire } from "node:module";
+import { check, checkEqual, finish } from "../testcheck.mjs";
+import { gotoPage, launchBrowser } from "../chromepage.mjs";
+
+const System = globalThis;
+const require = createRequire(import.meta.url);
+const puppeteer = require("puppeteer-core");
+const repositoryPath = path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), "../..");
+const tablePath = path.join(repositoryPath, "tests/graphics3d/testdata/programsourcehash.json");
+const contentTypeTable = { ".js": "text/javascript", ".mjs": "text/javascript", ".json": "application/json", ".html": "text/html" };
+const argumentList = process.argv.slice(2);
+const isWriting = argumentList.includes("--write");
+const compareIndex = argumentList.indexOf("--compare");
+const comparePath = compareIndex >= 0 ? argumentList[compareIndex + 1] : null;
+const dumpIndex = argumentList.indexOf("--dump");
+const dumpPath = dumpIndex >= 0 ? path.resolve(argumentList[dumpIndex + 1]) : null;
+
+//==============================================================================
+// 글의 SHA-256. (UTF-8 바이트, 16 진 소문자)
+//==============================================================================
+function readSha256(text) {
+	return crypto.createHash("sha256").update(text, "utf8").digest("hex");
+}
+
+//==============================================================================
+// 표 글 짓기. (이름 차례, 한 줄에 하나, 러스트 판과 같은 꼴)
+//==============================================================================
+function writeTableText(programTable) {
+	const nameList = System.Object.keys(programTable).sort();
+	const lineList = nameList.map((name) => "\t\t" + JSON.stringify(name) + ": " + JSON.stringify(programTable[name]));
+	return "{\n\t\"programs\": {\n" + lineList.join(",\n") + "\n\t}\n}\n";
+}
+
+//==============================================================================
+// 저장소를 잠깐 내주는 http 서버. (모듈은 file:// 로 못 불러온다)
+//==============================================================================
+const server = http.createServer((request, response) => {
+	const requestPath = decodeURIComponent(new URL(request.url, "http://localhost").pathname);
+	if (requestPath === "/") {
+		response.writeHead(200, { "Content-Type": "text/html" });
+		response.end("<!doctype html><title>programsourcehash</title><body><canvas id=\"canvas\" width=\"64\" height=\"48\"></canvas></body>");
+		return;
+	}
+	const filePath = path.join(repositoryPath, requestPath);
+	if (!filePath.startsWith(repositoryPath) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+		response.writeHead(404);
+		response.end();
+		return;
+	}
+	response.writeHead(200, { "Content-Type": contentTypeTable[path.extname(filePath)] ?? "application/octet-stream" });
+	fs.createReadStream(filePath).pipe(response);
+});
+await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+const port = server.address().port;
+
+const chromePathList = [
+	...(process.env.CHROME_PATH ? [process.env.CHROME_PATH] : []),
+	"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+	"C:/Program Files/Google/Chrome/Application/chrome.exe",
+	"/usr/bin/google-chrome",
+];
+const executablePath = chromePathList.find((chromePath) => fs.existsSync(chromePath));
+check(executablePath !== undefined, "크롬을 찾지 못함 (CHROME_PATH)");
+const browser = await launchBrowser(puppeteer, { executablePath, headless: true });
+let sourceTable = null;
+let pageErrorList = [];
+try {
+	const page = await browser.newPage();
+	page.on("pageerror", (error) => pageErrorList.push(error.message));
+	await gotoPage(page, "http://127.0.0.1:" + port + "/");
+	sourceTable = await page.evaluate(async () => {
+		const vanilla = await import("/import.js");
+		const { ToonRenderer, ToonScreenOutline, ToonVfx, ToonMaterial, ToonInstanceLayout, ColorSpace, SkinnedModelRenderer, HumanSkinRenderer, BloomEffect, MultiLevelBloomEffect, AmbientOcclusionEffect, SubsurfaceScatteringEffect, ToonPostProcess, Matrix4, Vector3 } = vanilla;
+		const table = {};
+		// 소스 짝 적기. (이름 → [정점, 조각])
+		const addSources = (prefix, sourceList, nameList) => {
+			for (let index = 0; index < sourceList.length; ++index) {
+				const name = nameList !== undefined ? nameList[index] : String(index);
+				table[prefix + "/" + name] = [sourceList[index].vertexShader, sourceList[index].fragmentShader];
+			}
+		};
+		const TOON_SET_NAMES = ["solid", "outline", "depth", "depthalphatest"];
+		const DRAW_FEATURE_NAMES = ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "shadow", "normalMap", "boxProjection", "maskTexture", "shadeColorTexture", "faceShadowTexture", "hairHighlight", "hairShiftTexture", "alphaTest"];
+		const LIGHT_FEATURE_NAMES = ["rampTexture", "shadeStops", "rim", "shadeRim", "intensityLimit", "pointSpot", "pointDecay", "pointRange", "pointLights", "specular"];
+		const drawFeatureAll = (1 << DRAW_FEATURE_NAMES.length) - 1;
+		const lightFeatureAll = (1 << LIGHT_FEATURE_NAMES.length) - 1;
+		// 툰 렌더러. (GL 없이 짓는 소스)
+		const gamma = ColorSpace.gamma;
+		addSources("toon/default", ToonRenderer.readProgramSources(null, null, false, gamma), TOON_SET_NAMES);
+		addSources("toon/linear", ToonRenderer.readProgramSources(null, null, false, ColorSpace.linear), TOON_SET_NAMES);
+		addSources("toon/ambientocclusion", ToonRenderer.readProgramSources(null, null, true, gamma).slice(0, 1), TOON_SET_NAMES);
+		addSources("toon/morph", ToonRenderer.readProgramSources(null, null, false, gamma, true), TOON_SET_NAMES);
+		addSources("toon/shadowalphatest", ToonRenderer.readProgramSources(null, null, false, gamma, false, drawFeatureAll, lightFeatureAll, true).slice(3), ["depthalphatest"]);
+		for (let index = 0; index < DRAW_FEATURE_NAMES.length; ++index) {
+			const sources = ToonRenderer.readProgramSources(null, null, false, gamma, false, drawFeatureAll & ~(1 << index), lightFeatureAll);
+			addSources("toon/drawoff/" + DRAW_FEATURE_NAMES[index], sources.slice(0, 1), TOON_SET_NAMES);
+		}
+		for (let index = 0; index < LIGHT_FEATURE_NAMES.length; ++index) {
+			const sources = ToonRenderer.readProgramSources(null, null, false, gamma, false, drawFeatureAll, lightFeatureAll & ~(1 << index));
+			addSources("toon/lightoff/" + LIGHT_FEATURE_NAMES[index], sources.slice(0, 1), TOON_SET_NAMES);
+		}
+		addSources("toon/alloff", ToonRenderer.readProgramSources(null, null, false, gamma, false, 0, 0).slice(0, 1), TOON_SET_NAMES);
+		const instanceLayout = new ToonInstanceLayout([{ name: "instanceMatrix", size: 16 }, { name: "instanceTint", size: 4 }, { name: "instanceLineId", size: 1 }, { name: "instanceGlow", size: 2 }]);
+		addSources("toon/instance", ToonRenderer.readProgramSources(null, instanceLayout, false, gamma), TOON_SET_NAMES);
+		const material = new ToonMaterial({
+			name: "hashprobe",
+			uniformChunk: "uniform float probeShift;\n",
+			surfaceChunk: "void applySurface(inout ToonSurface surface) { surface.baseColor *= 0.5 + probeShift; }",
+			lightChunk: "void applyLight(ToonSurface surface, inout ToonLighting lighting) { lighting.rim *= 2.0; }",
+			vertexChunk: "void applyVertex(inout ToonVertex vertex) { vertex.localPosition.x += vertex.localPosition.y * 0.2; }",
+		});
+		addSources("toon/material", ToonRenderer.readProgramSources(material, null, false, gamma), TOON_SET_NAMES);
+		// 화면 바깥선과 효과. (GL 없이 짓는 소스)
+		addSources("screenoutline/gamma", ToonScreenOutline.readProgramSources(gamma, false));
+		addSources("screenoutline/linear", ToonScreenOutline.readProgramSources(ColorSpace.linear, false));
+		addSources("screenoutline/morph", ToonScreenOutline.readProgramSources(gamma, true).slice(9), ["9"]);
+		addSources("vfx", ToonVfx.readProgramSources());
+		// GL 로 짓는 것. (단계마다 새로 링크한 짝, 해시 차례로 번호를 단다)
+		const canvas = document.getElementById("canvas");
+		const gl = canvas.getContext("webgl2", { antialias: false, preserveDrawingBuffer: true });
+		let linkedPairList = [];
+		const originalLinkProgram = gl.linkProgram.bind(gl);
+		gl.linkProgram = (program) => {
+			let vertexSource = "";
+			let fragmentSource = "";
+			for (const shader of gl.getAttachedShaders(program)) {
+				if (gl.getShaderParameter(shader, gl.SHADER_TYPE) === gl.VERTEX_SHADER) {
+					vertexSource = gl.getShaderSource(shader);
+				}
+				else {
+					fragmentSource = gl.getShaderSource(shader);
+				}
+			}
+			linkedPairList.push([vertexSource, fragmentSource]);
+			return originalLinkProgram(program);
+		};
+		const pairTable = {};
+		const runStep = (stepName, callback) => {
+			linkedPairList = [];
+			callback();
+			pairTable[stepName] = linkedPairList;
+		};
+		const viewport = [0, 0, 64, 48];
+		const drawFrame = (postProcess) => {
+			postProcess.begin([0.1, 0.1, 0.1]);
+			postProcess.end(null, viewport);
+		};
+		runStep("skinnedmodelrenderer", () => new SkinnedModelRenderer(gl));
+		runStep("humanskinrenderer", () => new HumanSkinRenderer(gl));
+		runStep("bloomeffect", () => new BloomEffect(gl));
+		runStep("multilevelbloomeffect", () => new MultiLevelBloomEffect(gl, 5, true));
+		runStep("ambientocclusioneffect", () => new AmbientOcclusionEffect(gl));
+		runStep("subsurfacescatteringeffect", () => new SubsurfaceScatteringEffect(gl));
+		let postProcess = null;
+		runStep("toonpostprocess/gamma", () => {
+			postProcess = new ToonPostProcess(gl, 64, 48, { colorSpace: ColorSpace.gamma });
+			drawFrame(postProcess);
+		});
+		runStep("toonpostprocess/linear", () => drawFrame(new ToonPostProcess(gl, 64, 48, { colorSpace: ColorSpace.linear })));
+		runStep("toonpostprocess/tonemapping", () => {
+			for (const toneMapping of ["neutral", "hable", "reinhard", "linear"]) {
+				postProcess.setToneMapping(toneMapping);
+				drawFrame(postProcess);
+			}
+			postProcess.setToneMapping("aces");
+		});
+		runStep("toonpostprocess/colorlookup", () => {
+			const data = new Float32Array(2 * 2 * 2 * 3).fill(1);
+			postProcess.setColorLookup(postProcess.createColorLookupTexture({ size: 2, data: data }), 1);
+			drawFrame(postProcess);
+			postProcess.setColorLookup(null, 0);
+		});
+		runStep("toonpostprocess/fxaa", () => {
+			postProcess.setFxaa(true, 0);
+			drawFrame(postProcess);
+			postProcess.setFxaa(false, 0);
+		});
+		runStep("toonpostprocess/glare", () => {
+			postProcess.setGlare({ isEnabled: true });
+			drawFrame(postProcess);
+			postProcess.setGlare({ isEnabled: false });
+		});
+		runStep("toonpostprocess/afterpostprocess", () => {
+			postProcess.addAfterPostProcessPass(() => {});
+			drawFrame(postProcess);
+		});
+		runStep("toonpostprocess/bloomlevels", () => {
+			postProcess.setBloomLevels(5, 1, 0.25);
+			drawFrame(postProcess);
+		});
+		runStep("toonpostprocess/bloomresolution", () => {
+			const scaledPostProcess = new ToonPostProcess(gl, 64, 48, { colorSpace: ColorSpace.gamma });
+			scaledPostProcess.setBloomResolutionScale(0.25);
+			drawFrame(scaledPostProcess);
+		});
+		runStep("toonpostprocess/ambientocclusion", () => {
+			const occlusionPostProcess = new ToonPostProcess(gl, 64, 48, { colorSpace: ColorSpace.gamma, depthBits: 24 });
+			occlusionPostProcess.setAmbientOcclusion(true);
+			const viewMatrix = Matrix4.createLookAt(Vector3.create(2, 3, 3), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0));
+			const projectionMatrix = Matrix4.createOrthographic(-2, 2, -1, 1, 0.1, 20);
+			occlusionPostProcess.begin([0, 0, 0]);
+			const prepass = occlusionPostProcess.getAmbientOcclusionPrepass();
+			if (prepass.beginLineIds(viewMatrix, projectionMatrix)) {
+				prepass.endLineIds();
+			}
+			occlusionPostProcess.drawAmbientOcclusion(prepass.getLineTarget(), viewMatrix, projectionMatrix);
+			occlusionPostProcess.end(null, viewport);
+		});
+		return { table, pairTable, glError: gl.getError() };
+	});
+}
+finally {
+	await browser.close();
+	server.close();
+}
+checkEqual(pageErrorList.length, 0, "페이지 오류 없음 " + pageErrorList.join(" | "));
+checkEqual(sourceTable.glError, 0, "GL 오류 없음");
+
+// 이름마다 해시. (GL 단계는 단계 안에서 짝 해시 차례로 번호)
+const programTable = {};
+for (const [name, [vertexSource, fragmentSource]] of System.Object.entries(sourceTable.table)) {
+	programTable[name] = readSha256(vertexSource) + " " + readSha256(fragmentSource);
+}
+for (const [stepName, pairList] of System.Object.entries(sourceTable.pairTable)) {
+	check(pairList.length > 0, stepName + " 단계가 프로그램을 지었다");
+	const pairTable = new System.Map(pairList.map((pair) => [readSha256(pair[0]) + " " + readSha256(pair[1]), pair]));
+	const hashList = [...pairTable.keys()].sort();
+	for (let index = 0; index < hashList.length; ++index) {
+		programTable[stepName + "/" + index] = hashList[index];
+		sourceTable.table[stepName + "/" + index] = pairTable.get(hashList[index]);
+	}
+}
+if (dumpPath !== null) {
+	fs.mkdirSync(dumpPath, { recursive: true });
+	for (const [name, [vertexSource, fragmentSource]] of System.Object.entries(sourceTable.table)) {
+		fs.writeFileSync(path.join(dumpPath, name.replaceAll("/", "_") + ".vert"), vertexSource);
+		fs.writeFileSync(path.join(dumpPath, name.replaceAll("/", "_") + ".frag"), fragmentSource);
+	}
+	console.log("글을 씀: " + dumpPath);
+}
+const programCount = System.Object.keys(programTable).length;
+console.log("프로그램 " + programCount + " 개 (서로 다른 짝 " + new System.Set(System.Object.values(programTable)).size + " 개)");
+const tableText = writeTableText(programTable);
+if (isWriting) {
+	fs.mkdirSync(path.dirname(tablePath), { recursive: true });
+	fs.writeFileSync(tablePath, tableText);
+	console.log("표를 다시 씀: " + path.relative(repositoryPath, tablePath));
+}
+else {
+	check(fs.existsSync(tablePath), "표가 있다 (--write 로 짓는다): " + tablePath);
+	const savedTable = JSON.parse(fs.readFileSync(tablePath, "utf8")).programs;
+	const differentNameList = [];
+	for (const name of new System.Set([...System.Object.keys(savedTable), ...System.Object.keys(programTable)])) {
+		if (savedTable[name] !== programTable[name]) {
+			differentNameList.push(name + (savedTable[name] === undefined ? " (표에 없음)" : programTable[name] === undefined ? " (지금 짓지 않음)" : ""));
+		}
+	}
+	checkEqual(differentNameList.join(", "), "", "셰이더 글이 표와 같다 (다른 이름: " + differentNameList.length + " 개)");
+}
+if (comparePath !== null) {
+	const otherTable = JSON.parse(fs.readFileSync(comparePath, "utf8")).programs;
+	const engineDifferentList = [];
+	for (const name of new System.Set([...System.Object.keys(otherTable), ...System.Object.keys(programTable)])) {
+		if (otherTable[name] !== programTable[name]) {
+			engineDifferentList.push(name + (otherTable[name] === undefined ? " (러스트에 없음)" : programTable[name] === undefined ? " (원본에 없음)" : ""));
+		}
+	}
+	console.log("두 엔진 해시가 다른 이름 " + engineDifferentList.length + " 개" + (engineDifferentList.length > 0 ? ":\n  " + engineDifferentList.join("\n  ") : ""));
+}
+finish("programsourcehashchrome");
