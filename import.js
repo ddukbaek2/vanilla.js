@@ -66,6 +66,7 @@ export { Animation } from "./src/core/animation.js";
 //==============================================================================
 export { Paint } from "./src/core/component/paint.js";
 export { Outline } from "./src/core/component/outline.js";
+export { BoxShadow } from "./src/core/component/boxshadow.js";
 export { SoftShade, SoftShadeShape } from "./src/core/component/softshade.js";
 export { ShadowText } from "./src/core/component/shadowtext.js";
 export { ShadowImage } from "./src/core/component/shadowimage.js";
