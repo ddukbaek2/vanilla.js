@@ -440,11 +440,10 @@ void shadeEye(vec2 textureCoordinate, vec3 geometryNormal, vec3 viewDirection, m
 }
 
 //==============================================================================
-// 머리카락. (기본 색 rgb + 커버리지 a, 12 = 카드 탄젠트 rgb + 가닥 좌표 a)
+// 머리카락. (기본 색 rgb + 커버리지 a, 12 = 카드 탄젠트 rgb + 가닥 좌표 a, 두 표본은 main 이 discard 앞에서 읽어 넘긴다)
 //==============================================================================
-void shadeHair(vec2 textureCoordinate, vec3 geometryNormal, vec3 viewDirection, mat3 tangentFrame, float coverage) {
-	vec3 albedo = decodeSrgb(texture(baseColorTexture, textureCoordinate).rgb) * baseColorFactor;
-	vec4 tangentSample = texture(layerNormalTexture, textureCoordinate);
+void shadeHair(vec4 baseColorSample, vec4 tangentSample, vec3 geometryNormal, vec3 viewDirection, mat3 tangentFrame, float coverage) {
+	vec3 albedo = decodeSrgb(baseColorSample.rgb) * baseColorFactor;
 	vec3 cardTangent = tangentSample.xyz * 2.0 - 1.0;
 	vec3 strandTangent = normalize(tangentFrame * cardTangent);
 	float strandCoordinate = tangentSample.a;
@@ -542,11 +541,26 @@ void shadeOverlay(vec2 textureCoordinate, vec3 geometryNormal, vec3 viewDirectio
 void main() {
 	vec2 textureCoordinate = fragmentTextureCoordinate;
 
+	// 도함수(dFdx, dFdy)와 밉을 스스로 고르는 texture 는 discard 앞에서 셈한다. (쿼드의 네 조각이 다 살아 있을 때)
+	// 쿼드 일부가 discard 된 뒤의 도함수는 GLSL ES 3.00 에서 정해지지 않아(6.4 절), 가장자리 조각의 밉 고르기와 가닥 탄젠트가 GPU 와 실행에 따라 달랐다.
+	vec3 geometryNormal = normalize(worldNormal);
+	vec3 viewDirection = normalize(cameraPosition - worldPosition);
+	if (dot(geometryNormal, viewDirection) < 0.0) {
+		geometryNormal = -geometryNormal;
+	}
+	mat3 tangentFrame = computeTangentFrame(geometryNormal);
+
 	// 커버리지. (머리카락은 기본 색 알파, 그 외 컷아웃 머티리얼은 오파시티 텍스처 알파)
+	// 머리카락은 셰이딩에 쓰는 두 표본을 여기서 읽고 바로 버린다. 컷아웃은 피부 셰이딩이 텍스처를 여럿 읽어 버리기를 끝으로 미룬다.
 	float coverage = 1.0;
 	bool isHairMode = shadingMode == ${SKIN_SHADING_HAIR} || shadingMode == ${SKIN_SHADING_FACIALHAIR};
+	bool isCutoutDiscarded = false;
+	vec4 hairBaseColorSample = vec4(0.0);
+	vec4 hairTangentSample = vec4(0.0);
 	if (isHairMode) {
-		coverage = texture(baseColorTexture, textureCoordinate).a;
+		hairBaseColorSample = texture(baseColorTexture, textureCoordinate);
+		hairTangentSample = texture(layerNormalTexture, textureCoordinate);
+		coverage = hairBaseColorSample.a;
 		if (passMode == 0 && coverage < 0.5) {
 			discard;
 		}
@@ -557,29 +571,23 @@ void main() {
 	}
 	else if (useAlphaCutout == 1) {
 		float opacity = texture(opacityTexture, textureCoordinate).a;
-		if (opacity < 0.5) {
-			discard;
-		}
+		isCutoutDiscarded = opacity < 0.5;
 	}
-
-	vec3 geometryNormal = normalize(worldNormal);
-	vec3 viewDirection = normalize(cameraPosition - worldPosition);
-	if (dot(geometryNormal, viewDirection) < 0.0) {
-		geometryNormal = -geometryNormal;
-	}
-	mat3 tangentFrame = computeTangentFrame(geometryNormal);
 
 	if (shadingMode == ${SKIN_SHADING_EYE}) {
 		shadeEye(textureCoordinate, geometryNormal, viewDirection, tangentFrame);
 	}
 	else if (isHairMode) {
-		shadeHair(textureCoordinate, geometryNormal, viewDirection, tangentFrame, coverage);
+		shadeHair(hairBaseColorSample, hairTangentSample, geometryNormal, viewDirection, tangentFrame, coverage);
 	}
 	else if (shadingMode == ${SKIN_SHADING_OCCLUSION} || shadingMode == ${SKIN_SHADING_FLUID}) {
 		shadeOverlay(textureCoordinate, geometryNormal, viewDirection);
 	}
 	else {
 		shadeSkin(textureCoordinate, geometryNormal, viewDirection, tangentFrame);
+	}
+	if (isCutoutDiscarded) {
+		discard;
 	}
 }
 `;
