@@ -2,6 +2,7 @@
 // 포함 모듈 목록.
 //==============================================================================
 const System = globalThis;
+import { CullMode, MaterialBase } from "../materialbase.js";
 
 
 /**
@@ -128,8 +129,7 @@ export const ToonBufferUsage = System.Object.freeze({
 	dynamic: "dynamic", // 자주 고친다. (DYNAMIC_DRAW)
 });
 
-// 머티리얼과 인스턴스 꼴마다 다른 번호를 주는 셈. (렌더러의 프로그램 캐시 열쇠)
-let nextMaterialId = 1;
+// 인스턴스 꼴마다 다른 번호를 주는 셈. (렌더러의 프로그램 캐시 열쇠, 머티리얼 번호는 MaterialBase 가 준다)
 let nextInstanceLayoutId = 1;
 
 // 셰이더 이름으로 쓸 수 있는 글자.
@@ -138,6 +138,7 @@ const SHADER_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 //==============================================================================
 // 툰 머티리얼. (ToonRenderer 의 몸 셰이더에 끼울 셰이더 조각, 게임마다의 확장 자리)
+// - 번호, 이름, 조각과 재질 상태(그리기 차례, 섞기, 면 버리기, 깊이, 알파 시험 문턱, 키워드, 그림자, 간접광, 안개)는 MaterialBase 에서 받는다. 재질 상태는 이 판에서 렌더러가 아직 읽지 않는다.
 // - 엔진의 표준 기능(텍스처, 빛, 틴트, 섞기)으로 되지 않는 무늬나 연출만 조각으로 넣는다. 조각이 없는 칸은 엔진의 빈 함수가 들어간다.
 // - uniformChunk: 조각 셰이더의 맨 위 칸에 들어간다. 유니폼, 상수, 함수, 정점 조각이 내보낸 in 을 적는다.
 // - surfaceChunk: void applySurface(inout ToonSurface surface) 를 정의한다. 엔진이 꼭짓점 색, 텍스처, 데칼을 셈한 뒤, 틴트와 빛 전에 부른다.
@@ -169,94 +170,24 @@ const SHADER_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
  * 	throw new Error("shader failed: " + material.getName());
  * }
  */
-export class ToonMaterial {
+export class ToonMaterial extends MaterialBase {
 	//==============================================================================
 	// 멤버 변수 목록.
 	//==============================================================================
-	/** @private @type { number } */ #id;
-	/** @private @type { string } */ #name;
-	/** @private @type { string } */ #uniformChunk;
-	/** @private @type { string } */ #surfaceChunk;
-	/** @private @type { string } */ #lightChunk;
-	/** @private @type { string } */ #vertexChunk;
 	/** @private @type { number } */ #samplerCount; // 유니폼 조각의 샘플러 수. (처음 물을 때 센다, -1 이면 아직)
 
 	//==============================================================================
-	// 생성.
+	// 생성. (번호, 이름, 셰이더 조각과 재질 상태는 MaterialBase 가 든다, 면 버리기 처음 값 back, 안개 받음 처음 값 false)
 	//==============================================================================
 	/**
 	 * @constructor
 	 * @param { object } [chunks] - { name, uniformChunk, surfaceChunk, lightChunk, vertexChunk } (없는 칸은 빈 글)
 	 */
 	constructor(chunks = {}) {
-		this.#id = nextMaterialId;
-		nextMaterialId += 1;
-		this.#name = typeof chunks.name === "string" ? chunks.name : "";
-		this.#uniformChunk = typeof chunks.uniformChunk === "string" ? chunks.uniformChunk : "";
-		this.#surfaceChunk = typeof chunks.surfaceChunk === "string" ? chunks.surfaceChunk : "";
-		this.#lightChunk = typeof chunks.lightChunk === "string" ? chunks.lightChunk : "";
-		this.#vertexChunk = typeof chunks.vertexChunk === "string" ? chunks.vertexChunk : "";
+		super(chunks);
+
+		this.initializeDefaults(CullMode.back, false);
 		this.#samplerCount = -1;
-	}
-
-	//==============================================================================
-	// 번호 반환. (머티리얼마다 다르다)
-	//==============================================================================
-	/**
-	 * @returns { number } 머티리얼 번호.
-	 */
-	getId() {
-		return this.#id;
-	}
-
-	//==============================================================================
-	// 이름 반환. (알림 글에 쓴다)
-	//==============================================================================
-	/**
-	 * @returns { string } 이름. (주지 않았으면 빈 글)
-	 */
-	getName() {
-		return this.#name;
-	}
-
-	//==============================================================================
-	// 유니폼 조각 반환.
-	//==============================================================================
-	/**
-	 * @returns { string } 유니폼 조각. (없으면 빈 글)
-	 */
-	getUniformChunk() {
-		return this.#uniformChunk;
-	}
-
-	//==============================================================================
-	// 표면 조각 반환.
-	//==============================================================================
-	/**
-	 * @returns { string } 표면 조각. (없으면 빈 글)
-	 */
-	getSurfaceChunk() {
-		return this.#surfaceChunk;
-	}
-
-	//==============================================================================
-	// 빛 조각 반환.
-	//==============================================================================
-	/**
-	 * @returns { string } 빛 조각. (없으면 빈 글)
-	 */
-	getLightChunk() {
-		return this.#lightChunk;
-	}
-
-	//==============================================================================
-	// 정점 조각 반환.
-	//==============================================================================
-	/**
-	 * @returns { string } 정점 조각. (없으면 빈 글)
-	 */
-	getVertexChunk() {
-		return this.#vertexChunk;
 	}
 
 	//==============================================================================
@@ -275,7 +206,7 @@ export class ToonMaterial {
 	 */
 	getSamplerCount() {
 		if (this.#samplerCount < 0) {
-			this.#samplerCount = readSamplerCount(this.#uniformChunk);
+			this.#samplerCount = readSamplerCount(this.getUniformChunk());
 		}
 		return this.#samplerCount;
 	}

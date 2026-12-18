@@ -2,7 +2,7 @@
 // 포함 모듈 목록.
 //==============================================================================
 const System = globalThis;
-import { Object } from "../base/object.js";
+import { CullMode, MaterialBase } from "./materialbase.js";
 import { isResponseSuccess } from "../resource/responsecheck.js";
 import { TextureQualityTracker, applyBoundTextureQuality, readTextureLevelCount, readTextureQuality } from "./texturequality.js";
 
@@ -45,6 +45,7 @@ function computeMipmapByteCount(width, height) {
 // - 셰이더(템플릿)를 참조하는 인스턴스로, 모델은 머티리얼 인스턴스를 적용만 한다.
 // - 임포터가 만든 중립 머티리얼 서술(팩터 + 이미지 바이트)로부터 GL 텍스처를 생성한다.
 // - FBX 의 스펙큘러/글로스 맵은 glossiness 경로로 러프니스를 근사한다.
+// - 재질 상태(그리기 차례, 섞기, 면 버리기, 깊이, 알파 시험 문턱, 키워드, 그림자, 간접광, 안개)는 MaterialBase 에서 받는다. 면 버리기 처음 값은 off 다. (스킨 모델 렌더러가 양면을 그린다) 이 판에서는 렌더러가 아직 읽지 않는다.
 //==============================================================================
 /**
  * @example <caption>외부 텍스처로 머티리얼을 지어 모델에 입히기</caption>
@@ -64,7 +65,7 @@ function computeMipmapByteCount(width, height) {
  * const textureBindings = material.getTextureBindings();
  * console.log(textureBindings.length);
  */
-export class Material extends Object {
+export class Material extends MaterialBase {
 	//==============================================================================
 	// 멤버 변수 목록.
 	//==============================================================================
@@ -101,6 +102,7 @@ export class Material extends Object {
 	constructor(webGL2RenderingContext, shaderProgram) {
 		super();
 
+		this.initializeDefaults(CullMode.off, true);
 		this.#webGL2RenderingContext = webGL2RenderingContext;
 		this.#shaderProgram = shaderProgram;
 		this.#extraTextureBindings = new System.Map();
@@ -467,6 +469,7 @@ export class Material extends Object {
 	 */
 	createInstance() {
 		const material = new Material(this.#webGL2RenderingContext, this.#shaderProgram);
+		material.copyMaterialBaseFrom(this);
 		material.#baseColorFactor = this.#baseColorFactor.slice();
 		material.#metallicFactor = this.#metallicFactor;
 		material.#roughnessFactor = this.#roughnessFactor;
