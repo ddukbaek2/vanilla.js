@@ -4,7 +4,7 @@
 const System = globalThis;
 import { ShaderProgram } from "../../core/graphic/shaderprogram.js";
 import { JOINT_BLOCK_GLSL, JointBlockBuffer, MORPH_WEIGHT_VECTOR_COUNT } from "../jointblock.js";
-import { TOON_ATTRIBUTE_LOCATIONS, TOON_INSTANCE_FLOAT_COUNT, TOON_MORPH_GLSL, extractFrustumPlanes, readMatrixDeterminant, writeInstanceBufferSphere, isSphereInFrustum, readHypot, createMeshInstanceVertexArray, readActiveMorphWeights } from "./toonrenderer.js";
+import { TOON_ATTRIBUTE_LOCATIONS, TOON_INSTANCE_FLOAT_COUNT, TOON_MORPH_GLSL, extractFrustumPlanes, readMatrixDeterminant, writeInstanceBufferSphere, isSphereInFrustum, readHypot, createMeshInstanceVertexArray, readActiveMorphWeights, writeShiftedModelElements, ZERO_RENDER_ORIGIN } from "./toonrenderer.js";
 import { TOON_INSTANCE_MATRIX_NAME, TOON_INSTANCE_LINE_ID_LOCATION } from "./toonmaterial.js";
 import { readColorSpace, readEngineColorSpace, addColorSpaceDefine } from "../../core/graphic/colorspace.js";
 import { QualityItem, readEngineQualitySettings } from "../../core/qualitysettings.js";
@@ -129,6 +129,7 @@ uniform float instanced;
 uniform float instanceLineIds;
 uniform mat4 viewProjectionMatrix;
 uniform mat4 modelMatrix;
+uniform vec3 instanceOrigin;
 uniform float lineId;
 out vec3 worldNormal;
 flat out float surfaceLineId;
@@ -140,7 +141,7 @@ ${morphChunk}mat4 readSkinMatrix() {
 }
 void main() {
 ${morphLines}	mat4 skinMatrix = readSkinMatrix();
-	mat4 objectMatrix = instanced > 0.5 ? mat4(vec4(instanceMatrix0.xyz, 0.0), vec4(instanceMatrix1.xyz, 0.0), vec4(instanceMatrix2.xyz, 0.0), vec4(instanceMatrix3.xyz, 1.0)) : modelMatrix;
+	mat4 objectMatrix = instanced > 0.5 ? mat4(vec4(instanceMatrix0.xyz, 0.0), vec4(instanceMatrix1.xyz, 0.0), vec4(instanceMatrix2.xyz, 0.0), vec4(instanceMatrix3.xyz + instanceOrigin, 1.0)) : modelMatrix;
 	worldNormal = transpose(inverse(mat3(objectMatrix) * mat3(skinMatrix))) * ${normalName};
 	surfaceLineId = instanced < 0.5 || instanceLineIds < 0.5 ? lineId : (instanceLineIds < 1.5 ? instanceTint.x : instanceLineId);
 	gl_Position = viewProjectionMatrix * objectMatrix * skinMatrix * vec4(${positionName}, 1.0);
@@ -725,6 +726,10 @@ export class ToonScreenOutline {
 	/** @private @type { number } */ #appliedQualityChangeSerial; // 마지막으로 건 품질 설정 바뀜 차례 번호. (-1 이면 다음 beginLineIds 에서 다시 건다)
 	/** @private @type { boolean } */ #isHdrOutput;
 	/** @private @type { object | null } */ #frame; // 이번 프레임의 카메라. ({ viewProjectionElements, viewElements, projectionElements, frustumPlanes, isPerspective, viewport })
+	/** @private @type { Array<number> | null } */ #renderOrigin = null; // 이번 프레임의 렌더 원점. (카메라 상대 렌더링, null 이면 월드 원점)
+	/** @private @type { Float32Array } */ #shiftedModelElements = new System.Float32Array(16); // 렌더 원점과 worldOffset 으로 옮긴 모형 행렬 칸. (다시 쓴다)
+	/** @private @type { Float64Array } */ #lineInstanceOrigin = new System.Float64Array(3); // 선의 판 프로그램에 올린 instanceOrigin. (GL 처음 값 0)
+	/** @private @type { Float64Array } */ #lineMorphInstanceOrigin = new System.Float64Array(3); // 모프 선의 판 프로그램에 올린 instanceOrigin.
 	/** @private @type { object | null } */ #savedState; // beginLineIds 앞의 그리기 상태.
 	/** @private @type { Float32Array } */ #instanceData;
 	/** @private @type { Array<object> } */ #batchSlots; // 자동 인스턴싱 묶음 자리. ({ buffer, values, count, vertexArrays }, 그리기 줄이 프레임마다 같은 차례로 주고 값이 같으면 다시 올리지 않는다)
@@ -1212,11 +1217,13 @@ export class ToonScreenOutline {
 	/**
 	 * @param { Matrix4 } viewMatrix - 보기 행렬.
 	 * @param { Matrix4 } projectionMatrix - 투영 행렬. (원근이나 직교)
+	 * @param { Array<number> | null } [renderOrigin] - 카메라 상대 렌더링의 렌더 원점. ([x, y, z] 64 비트 수, 기본 null 이면 월드 원점, 주면 viewMatrix 는 그 원점을 뺀 점을 받는 것이고 모형 행렬과 worldOffset 에서 그 원점을 뺀다, ToonRenderer.getRenderOrigin)
 	 * @returns { boolean } 선의 판을 짓지 못했으면 false. (그때 drawMesh 는 아무것도 하지 않는다)
 	 */
-	beginLineIds(viewMatrix, projectionMatrix) {
+	beginLineIds(viewMatrix, projectionMatrix, renderOrigin = null) {
 		this.followQualitySettings();
 		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		this.#renderOrigin = renderOrigin !== null ? [renderOrigin[0], renderOrigin[1], renderOrigin[2]] : null;
 		const viewElements = viewMatrix.getElements();
 		const projectionElements = projectionMatrix.getElements();
 		const viewport = webGL2RenderingContext.getParameter(webGL2RenderingContext.VIEWPORT);
@@ -1269,15 +1276,39 @@ export class ToonScreenOutline {
 	 * @param { object } mesh - ToonRenderer.createMesh 의 결과.
 	 * @param { Float32Array } modelElements - 모형 행렬의 수 16.
 	 * @param { boolean } isCulled - 화면 밖을 거르는지.
+	 * @param { Array<number> | null } [worldOffset] - 그리기의 64 비트 월드 옮김. (기본 null)
 	 * @returns { boolean } 그릴 것이면 true.
 	 * @private
 	 */
-	acceptMesh(mesh, modelElements, isCulled) {
-		if (this.#savedState === null || (isCulled && !this.isVisible(mesh, modelElements))) {
+	acceptMesh(mesh, modelElements, isCulled, worldOffset = null) {
+		const shiftedElements = this.readShiftedModelElements(modelElements, worldOffset);
+		if (this.#savedState === null || (isCulled && !this.isVisible(mesh, shiftedElements))) {
 			return false;
 		}
-		this.addDrawnDistance(mesh, modelElements);
+		this.addDrawnDistance(mesh, shiftedElements);
 		return true;
+	}
+
+	//==============================================================================
+	// 그리기의 모형 행렬 수 읽기. (렌더 원점이 있으면 빼고, worldOffset 이 있으면 더해 다시 쓰는 칸에 담는다, 둘 다 없으면 받은 것 그대로)
+	//==============================================================================
+	/**
+	 * @param { ArrayLike<number> } modelElements - 모형 행렬의 수 16.
+	 * @param { Array<number> | null | undefined } worldOffset - 그리기의 월드 옮김.
+	 * @returns { ArrayLike<number> } 그릴 모형 행렬의 수. (다음 부름에 다시 쓰는 칸일 수 있다)
+	 * @private
+	 */
+	readShiftedModelElements(modelElements, worldOffset) {
+		const hasWorldOffset = worldOffset !== undefined && worldOffset !== null;
+		const renderOrigin = this.#renderOrigin;
+		if (renderOrigin === null && !hasWorldOffset) {
+			return modelElements;
+		}
+		const origin = renderOrigin !== null ? renderOrigin : ZERO_RENDER_ORIGIN;
+		const shiftX = (hasWorldOffset ? worldOffset[0] : 0) - origin[0];
+		const shiftY = (hasWorldOffset ? worldOffset[1] : 0) - origin[1];
+		const shiftZ = (hasWorldOffset ? worldOffset[2] : 0) - origin[2];
+		return writeShiftedModelElements(this.#shiftedModelElements, modelElements, shiftX, shiftY, shiftZ);
 	}
 
 	//==============================================================================
@@ -1299,8 +1330,9 @@ export class ToonScreenOutline {
 		if (this.#savedState === null || count <= 0) {
 			return;
 		}
+		const worldOffset = options.worldOffset;
 		if (count === 1) {
-			this.drawWithCount(mesh, modelMatrixList[start].getElements(), 0, lineIdList[start], 0, isMirrored, options, mesh.bodyVertexArray);
+			this.drawWithCount(mesh, this.readShiftedModelElements(modelMatrixList[start].getElements(), worldOffset), 0, lineIdList[start], 0, isMirrored, options, mesh.bodyVertexArray);
 			return;
 		}
 		const webGL2RenderingContext = this.#webGL2RenderingContext;
@@ -1310,7 +1342,7 @@ export class ToonScreenOutline {
 		const instanceData = this.#instanceData;
 		for (let index = 0; index < count; ++index) {
 			const offset = index * TOON_INSTANCE_FLOAT_COUNT;
-			instanceData.set(modelMatrixList[start + index].getElements(), offset);
+			instanceData.set(this.readShiftedModelElements(modelMatrixList[start + index].getElements(), worldOffset), offset);
 			instanceData[offset + 16] = System.Math.max(0, System.Math.min(TOON_SCREEN_OUTLINE_MAXIMUM_LINE_ID, lineIdList[start + index]));
 			instanceData[offset + 17] = 0;
 			instanceData[offset + 18] = 0;
@@ -1389,7 +1421,7 @@ export class ToonScreenOutline {
 		if (mesh === null || mesh === undefined || this.#savedState === null) {
 			return;
 		}
-		const modelElements = modelMatrix.getElements();
+		const modelElements = this.readShiftedModelElements(modelMatrix.getElements(), options.worldOffset);
 		if (options.isCulled !== false && !this.isVisible(mesh, modelElements)) {
 			return;
 		}
@@ -1434,7 +1466,8 @@ export class ToonScreenOutline {
 		const isCulled = options.isCulled !== false;
 		let instanceCount = 0;
 		for (const instance of instances) {
-			const modelElements = instance.modelMatrix.getElements();
+			const worldOffset = instance.worldOffset !== undefined && instance.worldOffset !== null ? instance.worldOffset : options.worldOffset;
+			const modelElements = this.readShiftedModelElements(instance.modelMatrix.getElements(), worldOffset);
 			if (isCulled && !this.isVisible(mesh, modelElements)) {
 				continue;
 			}
@@ -1505,8 +1538,21 @@ export class ToonScreenOutline {
 			return;
 		}
 		const isCulled = options.isCulled !== false;
-		if (isCulled && writeInstanceBufferSphere(INSTANCE_BUFFER_SPHERE, mesh, instanceBuffer) && !isSphereInFrustum(this.#frame.frustumPlanes, INSTANCE_BUFFER_SPHERE)) {
-			return;
+		// 버퍼 전체의 옮김. (렌더 원점 빼기와 worldOffset, 셰이더의 instanceOrigin 으로 건다)
+		const shiftElements = this.readShiftedModelElements(IDENTITY_ELEMENTS, options.worldOffset);
+		const hasShift = shiftElements !== IDENTITY_ELEMENTS;
+		const shiftX = shiftElements[12];
+		const shiftY = shiftElements[13];
+		const shiftZ = shiftElements[14];
+		if (isCulled && writeInstanceBufferSphere(INSTANCE_BUFFER_SPHERE, mesh, instanceBuffer)) {
+			if (hasShift) {
+				INSTANCE_BUFFER_SPHERE[0] += shiftX;
+				INSTANCE_BUFFER_SPHERE[1] += shiftY;
+				INSTANCE_BUFFER_SPHERE[2] += shiftZ;
+			}
+			if (!isSphereInFrustum(this.#frame.frustumPlanes, INSTANCE_BUFFER_SPHERE)) {
+				return;
+			}
 		}
 		// 초점 거리를 모형 거리로 셀 때만 인스턴스마다의 거리를 더한다. (drawMeshInstanced 와 같은 굵기)
 		if (this.#widthUnit === ToonOutlineWidthUnit.world && this.#focusDistance <= 0 && this.#frame.isPerspective && instanceBuffer.data !== null) {
@@ -1518,14 +1564,16 @@ export class ToonScreenOutline {
 			}
 			for (let instanceIndex = 0; instanceIndex < count; ++instanceIndex) {
 				const offset = instanceIndex * layoutFloatCount + matrixOffset;
-				const modelElements = instanceBuffer.data.subarray(offset, offset + 16);
+				const bufferElements = instanceBuffer.data.subarray(offset, offset + 16);
+				const modelElements = hasShift ? writeShiftedModelElements(this.#shiftedModelElements, bufferElements, shiftX, shiftY, shiftZ) : bufferElements;
 				if (!isCulled || this.isVisible(mesh, modelElements)) {
 					this.addDrawnDistance(mesh, modelElements);
 				}
 			}
 		}
 		const vertexArrays = instanceBuffer.renderer.readInstanceVertexArrays(mesh, instanceBuffer);
-		this.drawWithCount(mesh, IDENTITY_ELEMENTS, count, lineId, instanceLayout.hasLineId() ? 2 : 0, options.isMirrored === true, options, vertexArrays.body);
+		const instanceOrigin = hasShift ? [shiftX, shiftY, shiftZ] : null;
+		this.drawWithCount(mesh, IDENTITY_ELEMENTS, count, lineId, instanceLayout.hasLineId() ? 2 : 0, options.isMirrored === true, options, vertexArrays.body, instanceOrigin);
 	}
 
 	//==============================================================================
@@ -1540,8 +1588,9 @@ export class ToonScreenOutline {
 	 * @param { boolean } isMirrored - 감기를 뒤집어 그릴지.
 	 * @param { object } options - drawMesh 의 꼴.
 	 * @param { WebGLVertexArrayObject } vertexArray - 그릴 버텍스 어레이. (모형의 몸이나 모형과 인스턴스 버퍼를 묶은 것)
+	 * @param { Array<number> | null } [instanceOrigin] - 인스턴스 행렬에 더할 옮김. ([x, y, z], 기본 null 이면 0)
 	 */
-	drawWithCount(mesh, modelElements, instanceCount, lineId, lineIdSource, isMirrored, options, vertexArray) {
+	drawWithCount(mesh, modelElements, instanceCount, lineId, lineIdSource, isMirrored, options, vertexArray, instanceOrigin = null) {
 		const webGL2RenderingContext = this.#webGL2RenderingContext;
 		// 모프 가중치를 쓰는 그리기는 모프 선의 판 프로그램으로 그리고 끝에 기본 선의 판 프로그램으로 돌린다. (툰 몸과 같은 가림, readActiveMorphWeights)
 		const morphWeights = readActiveMorphWeights(mesh, options.morphWeights);
@@ -1576,6 +1625,17 @@ export class ToonScreenOutline {
 			webGL2RenderingContext.uniform1f(lineProgram.getUniformLocation("skinned"), skinnedValue);
 		}
 		webGL2RenderingContext.uniform1f(lineProgram.getUniformLocation("lineId"), System.Math.max(0, System.Math.min(TOON_SCREEN_OUTLINE_MAXIMUM_LINE_ID, lineId)));
+		// 인스턴스 행렬의 옮김. (올린 값과 다를 때만, 쓰지 않으면 GL 부름이 예전과 같다)
+		if (instanceCount > 0) {
+			const origin = instanceOrigin !== null ? instanceOrigin : ZERO_RENDER_ORIGIN;
+			const writtenOrigin = isMorphed ? this.#lineMorphInstanceOrigin : this.#lineInstanceOrigin;
+			if (writtenOrigin[0] !== origin[0] || writtenOrigin[1] !== origin[1] || writtenOrigin[2] !== origin[2]) {
+				writtenOrigin[0] = origin[0];
+				writtenOrigin[1] = origin[1];
+				writtenOrigin[2] = origin[2];
+				webGL2RenderingContext.uniform3f(lineProgram.getUniformLocation("instanceOrigin"), origin[0], origin[1], origin[2]);
+			}
+		}
 		if (lineUniformValues[3] !== lineFlags) {
 			lineUniformValues[3] = lineFlags;
 			webGL2RenderingContext.uniform1f(lineProgram.getUniformLocation("lineFlags"), lineFlags);
@@ -1635,6 +1695,7 @@ export class ToonScreenOutline {
 		webGL2RenderingContext.uniform1i(lineMorphProgram.getUniformLocation("morphTexture"), LINE_MORPH_TEXTURE_UNIT);
 		webGL2RenderingContext.useProgram(previousProgram);
 		this.#lineMorphProgram = lineMorphProgram;
+		this.#lineMorphInstanceOrigin.fill(0); // 새 프로그램의 유니폼은 0 이다.
 		this.#isLineMorphFrameDirty = true;
 		return lineMorphProgram;
 	}

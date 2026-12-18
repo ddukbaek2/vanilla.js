@@ -4,7 +4,7 @@
 const System = globalThis;
 import { ToonBlendMode } from "./toonmaterial.js";
 import { TOON_SCREEN_OUTLINE_MAXIMUM_LINE_ID } from "./toonscreenoutline.js";
-import { writeInstanceBufferSphere, readMatrixDeterminant, isSameBatchState, DRAW_STATE_JOINT_MATRICES, DRAW_STATE_INDEX_START, DRAW_STATE_INDEX_COUNT, DRAW_STATE_IS_MIRRORED, DRAW_STATE_MATERIAL, DRAW_STATE_IS_TRANSPARENT, DRAW_STATE_HAS_OUTLINE, DRAW_STATE_IS_CULLED, DRAW_STATE_CASTS_SHADOW, DRAW_STATE_LINE_ID, DRAW_STATE_GROUP, DRAW_STATE_IS_DEPTH_PREPASSED, DRAW_STATE_IS_DRAWN_AFTER_POST_PROCESS, DRAW_STATE_BASE_COLOR_TEXTURE, DRAW_STATE_IS_BODY_DRAWN, DRAW_STATE_LIGHT_SET, DRAW_STATE_MORPH_WEIGHTS, DRAW_STATE_ALPHA_CUTOFF, EMPTY_OPTIONS, readActiveMorphWeights, applyEngineFrameTime } from "./toonrenderer.js";
+import { writeInstanceBufferSphere, readMatrixDeterminant, isSameBatchState, DRAW_STATE_JOINT_MATRICES, DRAW_STATE_INDEX_START, DRAW_STATE_INDEX_COUNT, DRAW_STATE_IS_MIRRORED, DRAW_STATE_MATERIAL, DRAW_STATE_IS_TRANSPARENT, DRAW_STATE_HAS_OUTLINE, DRAW_STATE_IS_CULLED, DRAW_STATE_CASTS_SHADOW, DRAW_STATE_LINE_ID, DRAW_STATE_GROUP, DRAW_STATE_IS_DEPTH_PREPASSED, DRAW_STATE_IS_DRAWN_AFTER_POST_PROCESS, DRAW_STATE_BASE_COLOR_TEXTURE, DRAW_STATE_IS_BODY_DRAWN, DRAW_STATE_LIGHT_SET, DRAW_STATE_MORPH_WEIGHTS, DRAW_STATE_ALPHA_CUTOFF, EMPTY_OPTIONS, ZERO_RENDER_ORIGIN, readActiveMorphWeights, applyEngineFrameTime, readRelativeView } from "./toonrenderer.js";
 import { ShadowUpdateMode } from "../shadowmap.js";
 import { Matrix4 } from "../../base/matrix4.js";
 import { FrameProfiler } from "../../core/graphic/frameprofiler.js";
@@ -143,7 +143,128 @@ function writeCasterRecord(record, item) {
 	if (morphWeights !== null) {
 		isChanged = writeRecordValues(values, index, morphWeights, morphWeights.length) || isChanged;
 	}
+	isChanged = writeCasterWorldOffsets(record, item) || isChanged;
 	return isChanged;
+}
+
+//==============================================================================
+// 드리우개 기록의 64 비트 월드 옮김 쓰기. (꼴의 worldOffset 과 인스턴스마다의 worldOffset, 32 비트 기록 칸에 넣으면 큰 좌표의 작은 움직임을 놓쳐 따로 든다)
+// - 옮김이 하나도 없으면 기록하지 않는다. (예전과 같은 기록)
+//==============================================================================
+/**
+ * @param { object } record - 드리우개 기록. (worldOffsets 칸을 쓴다)
+ * @param { object } item - 담은 것 하나.
+ * @returns { boolean } 앞의 프레임과 다르면 true.
+ */
+function writeCasterWorldOffsets(record, item) {
+	const instances = item.instances;
+	let hasWorldOffset = isWorldOffset(item.options.worldOffset);
+	if (instances !== null) {
+		for (let instanceIndex = 0; instanceIndex < instances.length && !hasWorldOffset; ++instanceIndex) {
+			hasWorldOffset = isWorldOffset(instances[instanceIndex].worldOffset);
+		}
+	}
+	const previousOffsets = record.worldOffsets !== undefined ? record.worldOffsets : null;
+	if (!hasWorldOffset) {
+		record.worldOffsets = null;
+		return previousOffsets !== null;
+	}
+	const valueCount = 3 + (instances !== null ? instances.length * 3 : 0);
+	let offsets = previousOffsets;
+	let isChanged = false;
+	if (offsets === null || offsets.length !== valueCount) {
+		offsets = new System.Float64Array(valueCount);
+		record.worldOffsets = offsets;
+		isChanged = true;
+	}
+	isChanged = writeWorldOffsetValues(offsets, 0, item.options.worldOffset) || isChanged;
+	if (instances !== null) {
+		for (let instanceIndex = 0; instanceIndex < instances.length; ++instanceIndex) {
+			isChanged = writeWorldOffsetValues(offsets, 3 + instanceIndex * 3, instances[instanceIndex].worldOffset) || isChanged;
+		}
+	}
+	return isChanged;
+}
+
+//==============================================================================
+// 64 비트 수 셋을 32 비트 칸 여섯에 나눠 쓰기. (높은 자리 셋, 낮은 자리 셋, 열쇠에서 큰 좌표의 작은 차이를 놓치지 않게)
+//==============================================================================
+/**
+ * @param { Float32Array } values - 쓸 칸.
+ * @param { number } offset - 첫 자리.
+ * @param { ArrayLike<number> } source - [x, y, z]
+ */
+function writeSplitValues(values, offset, source) {
+	for (let index = 0; index < 3; ++index) {
+		const value = source[index];
+		const high = System.Math.fround(value);
+		values[offset + index] = high;
+		values[offset + 3 + index] = value - high;
+	}
+}
+
+//==============================================================================
+// 월드 옮김 셋 쓰기. (없으면 0, 다르면 바꾸고 true)
+//==============================================================================
+/**
+ * @param { Float64Array } values - 쓸 칸.
+ * @param { number } offset - 첫 자리.
+ * @param { Array<number> | null | undefined } worldOffset - [x, y, z] 나 없음.
+ * @returns { boolean } 달랐으면 true.
+ */
+function writeWorldOffsetValues(values, offset, worldOffset) {
+	let isChanged = false;
+	for (let index = 0; index < 3; ++index) {
+		const value = isWorldOffset(worldOffset) ? worldOffset[index] : 0;
+		if (values[offset + index] !== value) {
+			values[offset + index] = value;
+			isChanged = true;
+		}
+	}
+	return isChanged;
+}
+
+//==============================================================================
+// 월드 옮김이 있는지. (undefined 와 null 이 아니면)
+//==============================================================================
+/**
+ * @param { Array<number> | null | undefined } worldOffset - 그리기 꼴의 worldOffset.
+ * @returns { boolean } 있으면 true.
+ */
+function isWorldOffset(worldOffset) {
+	return worldOffset !== undefined && worldOffset !== null;
+}
+
+//==============================================================================
+// 두 월드 옮김이 같은지. (둘 다 없으면 같다, 하나만 있으면 다르다)
+//==============================================================================
+/**
+ * @param { Array<number> | null | undefined } worldOffset - 앞의 것.
+ * @param { Array<number> | null | undefined } otherWorldOffset - 견줄 것.
+ * @returns { boolean } 같으면 true.
+ */
+function isSameWorldOffset(worldOffset, otherWorldOffset) {
+	const hasWorldOffset = isWorldOffset(worldOffset);
+	if (!hasWorldOffset || !isWorldOffset(otherWorldOffset)) {
+		return hasWorldOffset === isWorldOffset(otherWorldOffset);
+	}
+	return worldOffset[0] === otherWorldOffset[0] && worldOffset[1] === otherWorldOffset[1] && worldOffset[2] === otherWorldOffset[2];
+}
+
+//==============================================================================
+// 렌더 원점에서 잰 보기 깊이. (카메라 상대 보기의 원소와 64 비트 자리, 비치는 것의 차례)
+//==============================================================================
+/**
+ * @param { ArrayLike<number> } viewElements - 보기 행렬의 원소. (renderOrigin 을 뺀 점을 받는 것)
+ * @param { Array<number> } renderOrigin - 렌더 원점. [x, y, z]
+ * @param { object } position - { x, y, z } 월드 자리.
+ * @returns { number } 보는 쪽으로 잰 깊이.
+ */
+function readRelativeViewDepth(viewElements, renderOrigin, position) {
+	const relativeX = position.x - renderOrigin[0];
+	const relativeY = position.y - renderOrigin[1];
+	const relativeZ = position.z - renderOrigin[2];
+	return -(viewElements[2] * relativeX + viewElements[6] * relativeY + viewElements[10] * relativeZ + viewElements[14]);
 }
 
 //==============================================================================
@@ -221,7 +342,7 @@ function setListLength(list, length) {
  * @returns { boolean } 묶을 수 있으면 true.
  */
 function isBatchableItem(item, other) {
-	return other.mesh === item.mesh && other.modelMatrix !== null && other.instances === null && other.instanceBuffer === null && other.materialBlock === item.materialBlock && other.mirrorSign === item.mirrorSign && isSameBatchState(item.state, other.state);
+	return other.mesh === item.mesh && other.modelMatrix !== null && other.instances === null && other.instanceBuffer === null && other.materialBlock === item.materialBlock && other.mirrorSign === item.mirrorSign && isSameBatchState(item.state, other.state) && isSameWorldOffset(item.options.worldOffset, other.options.worldOffset);
 }
 
 
@@ -569,7 +690,7 @@ export class ToonDrawQueue {
 	/** @private @type { Array<object> } */ #casterList; // 그림자를 드리우는 것. (프레임마다 다시 쓴다)
 	/** @private @type { Array<object> } */ #staticCasterList; // 구울 드리우개.
 	/** @private @type { Array<object> } */ #dynamicCasterList; // 덧그릴 드리우개.
-	/** @private @type { Float32Array } */ #lightKey; // 해 그림자의 빛 열쇠. (빛의 보기 투영 행렬 16 과 해상도, 다시 쓴다)
+	/** @private @type { Float32Array } */ #lightKey; // 해 그림자의 빛 열쇠. (빛의 보기 투영 행렬 16 과 해상도, 카메라 상대 렌더링인지, 64 비트 빛 이동의 높고 낮은 자리 6, 다시 쓴다)
 	/** @private @type { Float32Array } */ #localLightKey; // 점광과 스포트라이트 그림자의 빛 열쇠. (칸 수가 늘 때만 다시 짓는다)
 	/** @private @type { Array<object> } */ #lineGroupPool; // 선의 판 묶음 칸. ({ item, lineFlags, indexStart, indexCount, itemIndexList, nextIndex }, 다시 쓴다)
 	/** @private @type { number } */ #lineGroupCount; // 지금 쓰는 묶음 칸 수.
@@ -583,6 +704,7 @@ export class ToonDrawQueue {
 	/** @private @type { object | null } */ #afterPostProcessRenderer; // 후처리 뒤 그리기에 쓸 렌더러. (draw 가 넣고, 그린 뒤 null)
 	/** @private @type { Matrix4 } */ #afterPostProcessViewMatrix; // 그 프레임의 보기 행렬 사본. (비치는 것의 깊이)
 	/** @private @type { Matrix4 } */ #afterPostProcessViewProjectionMatrix; // 그 프레임의 보기 투영 행렬 사본. (씬과 같은 깊이를 내게 같은 행렬)
+	/** @private @type { Array<number> | null } */ #afterPostProcessRenderOrigin = null; // 그 프레임의 렌더 원점. (카메라 상대가 아니면 null)
 	/** @private @type { Function } */ #afterPostProcessCallback; // 후처리에 넣는 콜백. (한 번 짓는다)
 
 	//==============================================================================
@@ -612,7 +734,7 @@ export class ToonDrawQueue {
 		this.#casterList = [];
 		this.#staticCasterList = [];
 		this.#dynamicCasterList = [];
-		this.#lightKey = new System.Float32Array(17);
+		this.#lightKey = new System.Float32Array(24);
 		this.#localLightKey = new System.Float32Array(0);
 		this.#lineGroupPool = [];
 		this.#lineGroupCount = 0;
@@ -993,6 +1115,12 @@ export class ToonDrawQueue {
 		depthPosition.x = elements[0] * center[0] + elements[4] * center[1] + elements[8] * center[2] + elements[12];
 		depthPosition.y = elements[1] * center[0] + elements[5] * center[1] + elements[9] * center[2] + elements[13];
 		depthPosition.z = elements[2] * center[0] + elements[6] * center[1] + elements[10] * center[2] + elements[14];
+		const worldOffset = options.worldOffset;
+		if (isWorldOffset(worldOffset)) {
+			depthPosition.x += worldOffset[0];
+			depthPosition.y += worldOffset[1];
+			depthPosition.z += worldOffset[2];
+		}
 	}
 
 	//==============================================================================
@@ -1069,6 +1197,12 @@ export class ToonDrawQueue {
 			depthPosition.x += elements[12];
 			depthPosition.y += elements[13];
 			depthPosition.z += elements[14];
+			const worldOffset = isWorldOffset(instance.worldOffset) ? instance.worldOffset : options.worldOffset;
+			if (isWorldOffset(worldOffset)) {
+				depthPosition.x += worldOffset[0];
+				depthPosition.y += worldOffset[1];
+				depthPosition.z += worldOffset[2];
+			}
 		}
 		depthPosition.x /= instances.length;
 		depthPosition.y /= instances.length;
@@ -1123,6 +1257,12 @@ export class ToonDrawQueue {
 		item.depthPosition.x = hasSphere ? sphere[0] : 0;
 		item.depthPosition.y = hasSphere ? sphere[1] : 0;
 		item.depthPosition.z = hasSphere ? sphere[2] : 0;
+		const worldOffset = options.worldOffset;
+		if (isWorldOffset(worldOffset)) {
+			item.depthPosition.x += worldOffset[0];
+			item.depthPosition.y += worldOffset[1];
+			item.depthPosition.z += worldOffset[2];
+		}
 	}
 
 	//==============================================================================
@@ -1152,6 +1292,10 @@ export class ToonDrawQueue {
 		const lightKey = this.#lightKey;
 		lightKey.set(shadowMap.getLightViewProjectionMatrix().getElements());
 		lightKey[16] = shadowMap.getResolution();
+		// 카메라 상대 렌더링의 그림자 패스는 64 비트 빛 이동으로 그린다. (32 비트 행렬이 같아도 큰 좌표의 작은 움직임에 다시 굽게)
+		const isCameraRelative = renderer.isCameraRelativeRendering();
+		lightKey[17] = isCameraRelative ? 1 : 0;
+		writeSplitValues(lightKey, 18, isCameraRelative ? shadowMap.getLightBasis().translation : ZERO_RENDER_ORIGIN);
 		renderer.beginTrustedOptions();
 		try {
 			this.drawShadowCasters(renderer, shadowMap.getShadowCache(), lightKey, shadowMap, null);
@@ -1190,18 +1334,21 @@ export class ToonDrawQueue {
 	 */
 	drawLocalShadows(renderer, shadowAtlas) {
 		const tileCount = shadowAtlas.getTileCount();
-		if (this.#localLightKey.length !== 1 + tileCount * 19) {
-			this.#localLightKey = new System.Float32Array(1 + tileCount * 19);
+		if (this.#localLightKey.length !== 2 + tileCount * 25) {
+			this.#localLightKey = new System.Float32Array(2 + tileCount * 25);
 		}
 		const lightKey = this.#localLightKey;
 		lightKey[0] = shadowAtlas.getResolution();
+		const isCameraRelative = renderer.isCameraRelativeRendering();
+		lightKey[1] = isCameraRelative ? 1 : 0;
 		for (let tileIndex = 0; tileIndex < tileCount; ++tileIndex) {
 			const tile = shadowAtlas.getTile(tileIndex);
-			const offset = 1 + tileIndex * 19;
+			const offset = 2 + tileIndex * 25;
 			lightKey.set(tile.viewProjectionMatrix.getElements(), offset);
 			lightKey[offset + 16] = tile.x;
 			lightKey[offset + 17] = tile.y;
 			lightKey[offset + 18] = tile.size;
+			writeSplitValues(lightKey, offset + 19, isCameraRelative ? tile.position : ZERO_RENDER_ORIGIN); // 64 비트 빛 자리. (카메라 상대 렌더링의 칸 원점)
 		}
 		const webGL2RenderingContext = renderer.getWebGL2RenderingContext();
 		FrameProfiler.beginGpuScopeOn(webGL2RenderingContext, "localShadowMap");
@@ -1416,6 +1563,23 @@ export class ToonDrawQueue {
 		renderer.beginTrustedOptions();
 		let isAmbientOcclusionApplied = false;
 		try {
+			// 카메라 상대 렌더링이면 선의 판, 모서리 어둠, 비치는 것의 깊이, 후처리 뒤 그리기도 렌더러와 같은 상대 보기와 원점(카메라 눈)으로 한다.
+			if (renderer.isCameraRelativeRendering()) {
+				const eyePosition = camera.getEyePosition();
+				const renderOrigin = [eyePosition.x, eyePosition.y, eyePosition.z];
+				const relativeViewMatrix = camera.getRelativeViewMatrix();
+				const projectionMatrix = camera.getProjectionMatrix();
+				this.drawLineIds(renderer, relativeViewMatrix, projectionMatrix, renderOrigin);
+				isAmbientOcclusionApplied = this.drawAmbientOcclusion(renderer, relativeViewMatrix, projectionMatrix);
+				renderer.beginFrameWithCamera(camera);
+				const relativeViewElements = relativeViewMatrix.getElements();
+				this.drawStages(renderer, (position) => {
+					return readRelativeViewDepth(relativeViewElements, renderOrigin, position);
+				});
+				this.scheduleAfterPostProcess(renderer, relativeViewMatrix, projectionMatrix, camera.getRelativeViewProjectionMatrix(), renderOrigin);
+				renderer.endFrame();
+				return;
+			}
 			this.drawLineIds(renderer, camera.getViewMatrix(), camera.getProjectionMatrix());
 			isAmbientOcclusionApplied = this.drawAmbientOcclusion(renderer, camera.getViewMatrix(), camera.getProjectionMatrix());
 			renderer.beginFrameWithCamera(camera);
@@ -1449,6 +1613,21 @@ export class ToonDrawQueue {
 		renderer.beginTrustedOptions();
 		let isAmbientOcclusionApplied = false;
 		try {
+			if (renderer.isCameraRelativeRendering()) {
+				const relativeView = readRelativeView(viewMatrix);
+				const renderOrigin = relativeView.origin;
+				const relativeViewMatrix = relativeView.viewMatrix;
+				this.drawLineIds(renderer, relativeViewMatrix, projectionMatrix, renderOrigin);
+				isAmbientOcclusionApplied = this.drawAmbientOcclusion(renderer, relativeViewMatrix, projectionMatrix);
+				renderer.beginFrameWithMatrices(viewMatrix, projectionMatrix);
+				const relativeViewElements = relativeViewMatrix.getElements();
+				this.drawStages(renderer, (position) => {
+					return readRelativeViewDepth(relativeViewElements, renderOrigin, position);
+				});
+				this.scheduleAfterPostProcess(renderer, relativeViewMatrix, projectionMatrix, null, renderOrigin);
+				renderer.endFrame();
+				return;
+			}
 			this.drawLineIds(renderer, viewMatrix, projectionMatrix);
 			isAmbientOcclusionApplied = this.drawAmbientOcclusion(renderer, viewMatrix, projectionMatrix);
 			renderer.beginFrameWithMatrices(viewMatrix, projectionMatrix);
@@ -1478,18 +1657,20 @@ export class ToonDrawQueue {
 	 * @param { Matrix4 } viewMatrix - 보기 행렬.
 	 * @param { Matrix4 } projectionMatrix - 투영 행렬.
 	 * @param { Matrix4 | null } viewProjectionMatrix - 이 프레임을 그린 보기 투영 행렬. (null 이면 투영 x 보기)
+	 * @param { Array<number> | null } [renderOrigin] - 카메라 상대 렌더링의 렌더 원점. (기본 null 이면 월드 원점)
 	 * @private
 	 */
-	scheduleAfterPostProcess(renderer, viewMatrix, projectionMatrix, viewProjectionMatrix) {
+	scheduleAfterPostProcess(renderer, viewMatrix, projectionMatrix, viewProjectionMatrix, renderOrigin = null) {
 		if (this.#afterPostProcessItemCount === 0 && !this.#hasAfterPostProcessPass) {
 			return;
 		}
 		const postProcess = this.#postProcess;
 		if (postProcess === null) {
 			const viewElements = viewMatrix.getElements();
-			this.drawAfterPostProcessItems(renderer, viewElements);
+			this.drawAfterPostProcessItems(renderer, viewElements, renderOrigin !== null ? renderOrigin : ZERO_RENDER_ORIGIN);
 			return;
 		}
+		this.#afterPostProcessRenderOrigin = renderOrigin;
 		const storedViewProjectionMatrix = this.#afterPostProcessViewProjectionMatrix;
 		this.#afterPostProcessViewMatrix.copyFrom(viewMatrix);
 		if (viewProjectionMatrix !== null) {
@@ -1523,10 +1704,11 @@ export class ToonDrawQueue {
 		renderer.setHdrOutput(false);
 		try {
 			this.resolveItems(renderer);
-			renderer.beginFrame(this.#afterPostProcessViewProjectionMatrix);
+			const renderOrigin = this.#afterPostProcessRenderOrigin;
+			renderer.beginFrame(this.#afterPostProcessViewProjectionMatrix, renderOrigin);
 			try {
 				const viewElements = this.#afterPostProcessViewMatrix.getElements();
-				this.drawAfterPostProcessItems(renderer, viewElements);
+				this.drawAfterPostProcessItems(renderer, viewElements, renderOrigin !== null ? renderOrigin : ZERO_RENDER_ORIGIN);
 			}
 			finally {
 				renderer.endFrame();
@@ -1545,9 +1727,10 @@ export class ToonDrawQueue {
 	/**
 	 * @param { object } renderer - ToonRenderer.
 	 * @param { Float32Array | Array<number> } viewElements - 보기 행렬의 원소. (비치는 것의 보기 깊이)
+	 * @param { Array<number> } renderOrigin - 보기 행렬이 받는 점의 원점. (카메라 상대가 아니면 ZERO_RENDER_ORIGIN)
 	 * @private
 	 */
-	drawAfterPostProcessItems(renderer, viewElements) {
+	drawAfterPostProcessItems(renderer, viewElements, renderOrigin) {
 		this.runPasses(renderer, ToonDrawStage.afterPostProcess);
 		if (this.#afterPostProcessItemCount === 0) {
 			return;
@@ -1577,8 +1760,7 @@ export class ToonDrawQueue {
 			if (!item.isAfterPostProcess || !item.isTransparent) {
 				continue;
 			}
-			const position = item.depthPosition;
-			item.depth = -(viewElements[2] * position.x + viewElements[6] * position.y + viewElements[10] * position.z + viewElements[14]);
+			item.depth = readRelativeViewDepth(viewElements, renderOrigin, item.depthPosition);
 			const group = item.state[DRAW_STATE_GROUP];
 			let entry = null;
 			if (group !== null) {
@@ -1641,8 +1823,9 @@ export class ToonDrawQueue {
 	 * @param { object } renderer - ToonRenderer.
 	 * @param { Matrix4 } viewMatrix - 보기 행렬.
 	 * @param { Matrix4 } projectionMatrix - 투영 행렬.
+	 * @param { Array<number> | null } [renderOrigin] - 카메라 상대 렌더링의 렌더 원점. (기본 null 이면 월드 원점, 보기 행렬은 그 원점을 뺀 점을 받는 것)
 	 */
-	drawLineIds(renderer, viewMatrix, projectionMatrix) {
+	drawLineIds(renderer, viewMatrix, projectionMatrix, renderOrigin = null) {
 		this.resolveItems(renderer);
 		const screenOutline = this.readLineSource();
 		if (screenOutline === null) {
@@ -1656,7 +1839,7 @@ export class ToonDrawQueue {
 			const bottom = System.Math.floor(viewport[3] - screenRect.y - screenRect.height);
 			webGL2RenderingContext.viewport(viewport[0] + left, viewport[1] + bottom, System.Math.max(1, System.Math.round(screenRect.width)), System.Math.max(1, System.Math.round(screenRect.height)));
 		}
-		if (screenOutline.beginLineIds(viewMatrix, projectionMatrix)) {
+		if (screenOutline.beginLineIds(viewMatrix, projectionMatrix, renderOrigin)) {
 			// 자동 인스턴싱: 보통 모형은 담은 차례로 거르고 초점 거리에 더한 뒤(acceptMesh), 같은 모형과 선 꼴인 것을 모아 인스턴스 그리기 한 번으로.
 			// (번호는 인스턴스마다, 깊이가 같은 곳이 아니면 그리는 차례와 상관없이 같은 판)
 			// 감기를 뒤집는 것(행렬식이 음수, 거울에 비친 모습)은 뒤집는 것끼리 묶는다. 묶지 않는 것(인스턴스 묶음, 인스턴스 버퍼, 뼈대)을 만나면 모은 것을 먼저 그려 그것과의 차례는 담은 차례 그대로 둔다. (선의 판은 LEQUAL)
@@ -1690,10 +1873,10 @@ export class ToonDrawQueue {
 					screenOutline.drawMesh(item.mesh, item.modelMatrix, lineId, item.options);
 					continue;
 				}
-				if (!screenOutline.acceptMesh(item.mesh, item.modelMatrix.getElements(), item.state[DRAW_STATE_IS_CULLED])) {
+				const options = item.options;
+				if (!screenOutline.acceptMesh(item.mesh, item.modelMatrix.getElements(), item.state[DRAW_STATE_IS_CULLED], options.worldOffset)) {
 					continue;
 				}
-				const options = item.options;
 				const lineFlags = (options.hasCreaseLine !== false ? 1 : 0) + (options.hasScreenOutline !== false ? 2 : 0);
 				const indexStart = options.indexStart;
 				const indexCount = options.indexCount;
@@ -1713,7 +1896,7 @@ export class ToonDrawQueue {
 				let group = null;
 				for (let groupIndex = meshGroups.firstIndex; groupIndex >= 0; groupIndex = groupPool[groupIndex].nextIndex) {
 					const candidate = groupPool[groupIndex];
-					if (candidate.lineFlags === lineFlags && candidate.isMirrored === isMirrored && candidate.indexStart === indexStart && candidate.indexCount === indexCount) {
+					if (candidate.lineFlags === lineFlags && candidate.isMirrored === isMirrored && candidate.indexStart === indexStart && candidate.indexCount === indexCount && isSameWorldOffset(candidate.item.options.worldOffset, options.worldOffset)) {
 						group = candidate;
 						break;
 					}
@@ -1852,7 +2035,7 @@ export class ToonDrawQueue {
 				continue;
 			}
 			// 화면 밖이면 drawMesh 가 걸러 센다. 바깥선도 담지 않는다.
-			if (item.state[DRAW_STATE_IS_CULLED] && !renderer.isVisible(item.mesh, item.modelMatrix.getElements())) {
+			if (item.state[DRAW_STATE_IS_CULLED] && !renderer.isDrawVisible(item.mesh, item.modelMatrix, item.options)) {
 				this.drawItem(renderer, item, item.options);
 				continue;
 			}
@@ -2064,7 +2247,7 @@ export class ToonDrawQueue {
 				break;
 			}
 			itemIndex += 1;
-			if (other.state[DRAW_STATE_IS_CULLED] && !renderer.isVisible(other.mesh, other.modelMatrix.getElements())) {
+			if (other.state[DRAW_STATE_IS_CULLED] && !renderer.isDrawVisible(other.mesh, other.modelMatrix, other.options)) {
 				this.drawItem(renderer, other, other.options);
 				continue;
 			}
@@ -2088,7 +2271,7 @@ export class ToonDrawQueue {
 		while (itemIndex < casterList.length) {
 			const item = casterList[itemIndex];
 			itemIndex += 1;
-			if (item.modelMatrix === null || (item.state[DRAW_STATE_IS_CULLED] && !renderer.isVisible(item.mesh, item.modelMatrix.getElements()))) {
+			if (item.modelMatrix === null || (item.state[DRAW_STATE_IS_CULLED] && !renderer.isDrawVisible(item.mesh, item.modelMatrix, item.options))) {
 				this.drawItem(renderer, item, item.options);
 				continue;
 			}

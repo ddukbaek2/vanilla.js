@@ -13,6 +13,7 @@ import { isResponseSuccess } from "../../resource/responsecheck.js";
 import { VERTEX_FLOAT_COUNT, SKIN_FLOAT_COUNT } from "./meshbuilder.js";
 import { ToonLightSet, TOON_MAXIMUM_POINT_LIGHTS, TOON_MAXIMUM_BAND_STEPS } from "./toonlightset.js";
 import { TextureQualityTracker, applyBoundTextureQuality, readTextureLevelCount, readTextureQuality } from "../texturequality.js";
+import { createRelativeLightViewProjectionMatrix } from "../shadowmap.js";
 import { ToonMaterial, ToonInstanceLayout, ToonBlendMode, ToonMatcapBlend, ToonShadeColorBlend, ToonBufferUsage, TOON_INSTANCE_MATRIX_NAME, TOON_INSTANCE_TINT_NAME } from "./toonmaterial.js";
 
 
@@ -179,6 +180,7 @@ in vec4 vertexUv;
 
 // 꼭짓점을 본으로 움직이고 인스턴스 행렬을 고르는 셰이더 조각.
 // - instanced: 0 이면 인스턴스 아님, 1 이면 인스턴스 행렬과 틴트, 2 면 인스턴스 틴트만(모형 행렬은 유니폼).
+// - instanceOrigin 은 영구 인스턴스 버퍼의 행렬에 더할 옮김이다. (카메라 상대 렌더링과 worldOffset, 쓰지 않으면 쓰지 않아 0)
 // - 인스턴스 행렬은 아핀 3x4 로 짓고, 네 열의 w(행렬의 아래 줄)는 인스턴스 빛남으로 읽는다. (TOON_INSTANCE_FLOAT_COUNT 머리말)
 const VERTEX_COMMON_CHUNK = `in vec4 vertexJoints;
 in vec4 vertexWeights;
@@ -191,6 +193,7 @@ ${JOINT_BLOCK_GLSL}
 uniform float skinned;
 uniform float instanced;
 uniform mat4 modelMatrix;
+uniform vec3 instanceOrigin;
 mat4 readSkinMatrix() {
 	if (skinned < 0.5) {
 		return mat4(1.0);
@@ -201,7 +204,7 @@ mat4 readModelMatrix() {
 	if (instanced < 0.5 || instanced > 1.5) {
 		return modelMatrix;
 	}
-	return mat4(vec4(instanceMatrix0.xyz, 0.0), vec4(instanceMatrix1.xyz, 0.0), vec4(instanceMatrix2.xyz, 0.0), vec4(instanceMatrix3.xyz, 1.0));
+	return mat4(vec4(instanceMatrix0.xyz, 0.0), vec4(instanceMatrix1.xyz, 0.0), vec4(instanceMatrix2.xyz, 0.0), vec4(instanceMatrix3.xyz + instanceOrigin, 1.0));
 }
 vec4 readInstanceTint() {
 	if (instanced < 0.5) {
@@ -2267,6 +2270,56 @@ const POINT_LIGHT_CULL_SCALE = 1.001; // 물체별 빛 목록이 빛을 거를 �
 const POINT_LIGHT_CULL_MARGIN = 0.001; // 더할 여유. (월드 단위)
 const DRAW_LIGHT_SPHERE = [0, 0, 0, 0]; // 물체별 빛 목록의 경계 구 칸. (다시 쓴다)
 export const EMPTY_OPTIONS = System.Object.freeze({}); // 꼴을 주지 않은 그리기의 꼴. (그리기마다 새 빈 객체를 짓지 않아 렌더러가 기억한 푼 칸을 같이 쓴다)
+export const ZERO_RENDER_ORIGIN = System.Object.freeze([0, 0, 0]); // 카메라 상대가 아닌 패스의 렌더 원점. (월드 원점)
+
+//==============================================================================
+// 모형 행렬 수를 옮겨 쓰기. (월드에서 (shiftX, shiftY, shiftZ) 만큼 옮긴 행렬, 64 비트 수로 셈한 뒤 target 에 담는다)
+// - 옮김 x 모형 행렬이다. 아핀 행렬이면 이동 칸만 바뀐다. (아래 줄 w 를 곱해 더하므로 다른 칸은 0 을 더한 그대로)
+//==============================================================================
+/**
+ * @param { Float32Array } target - 쓸 칸. (16)
+ * @param { ArrayLike<number> } modelElements - 모형 행렬의 수 16.
+ * @param { number } shiftX - 월드 옮김 x.
+ * @param { number } shiftY - 월드 옮김 y.
+ * @param { number } shiftZ - 월드 옮김 z.
+ * @returns { Float32Array } target.
+ */
+export function writeShiftedModelElements(target, modelElements, shiftX, shiftY, shiftZ) {
+	for (let column = 0; column < 4; ++column) {
+		const offset = column * 4;
+		const w = modelElements[offset + 3];
+		target[offset] = modelElements[offset] + shiftX * w;
+		target[offset + 1] = modelElements[offset + 1] + shiftY * w;
+		target[offset + 2] = modelElements[offset + 2] + shiftZ * w;
+		target[offset + 3] = w;
+	}
+	return target;
+}
+
+//==============================================================================
+// 보기 행렬의 카메라 상대 꼴 읽기. (눈을 원점에 둔 보기와 눈의 자리, 원 행렬 길)
+// - 눈은 보기 행렬의 이동과 돌림으로 셈한다. (Camera3D.setMatrices 와 같은 셈, 32 비트 행렬이라 이동 칸의 걸음만큼 정밀하다)
+//   상대 보기는 받은 행렬의 이동 칸을 0 으로 둔 것이다.
+//==============================================================================
+/**
+ * @param { Matrix4 } viewMatrix - 보기 행렬. (월드 → 카메라 강체 변환)
+ * @returns { object } { viewMatrix (새 Matrix4, 눈을 원점에 둔 보기), origin ([x, y, z] 눈의 자리) }
+ */
+export function readRelativeView(viewMatrix) {
+	const viewElements = viewMatrix.getElements();
+	const translationX = viewElements[12];
+	const translationY = viewElements[13];
+	const translationZ = viewElements[14];
+	const eyeX = -(viewElements[0] * translationX + viewElements[1] * translationY + viewElements[2] * translationZ);
+	const eyeY = -(viewElements[4] * translationX + viewElements[5] * translationY + viewElements[6] * translationZ);
+	const eyeZ = -(viewElements[8] * translationX + viewElements[9] * translationY + viewElements[10] * translationZ);
+	const relativeViewMatrix = viewMatrix.clone();
+	const relativeElements = relativeViewMatrix.getElements();
+	relativeElements[12] = 0;
+	relativeElements[13] = 0;
+	relativeElements[14] = 0;
+	return { viewMatrix: relativeViewMatrix, origin: [eyeX, eyeY, eyeZ] };
+}
 
 
 //==============================================================================
@@ -2827,6 +2880,14 @@ function isSameOptionsSnapshot(entry, options) {
 //   천사 고리 UV 는 카메라 기울임만큼 되돌려 돌린다. (readCameraRoll, 유니티 툰 셰이더의 Camera Rolling Stabilizer, 카메라를 기울여도 고리는 머리에 붙어 있다)
 //   morphWeights 는 모프 타깃 가중치다. (타깃 차례의 수 배열, 주지 않으면 모형의 기본 가중치, 아래 모프 타깃)
 //   lineId, hasScreenOutline, hasCreaseLine 은 ToonDrawQueue 가 화면 공간 바깥선에 넘기는 값이다. (렌더러는 읽지 않는다)
+//   worldOffset [x, y, z] 는 모형 행렬 앞에 거는 64 비트 월드 옮김이다. (월드 = 옮김 x 모형 행렬, 큰 좌표의 자리를 32 비트 행렬 밖에 든다, drawMeshInstanced 는 인스턴스마다 instance.worldOffset 도 받는다)
+//   행렬에는 그 옮김에서 가까운 자리만 두고 큰 자리는 worldOffset 에 준다. (언리얼 5 큰 월드 좌표의 타일 자리와 상대 행렬 꼴) 영구 인스턴스 버퍼는 버퍼의 자리 전체에 건다.
+// - 카메라 상대 렌더링: setCameraRelativeRendering(true) 면 GPU 에 올리는 보기, 모형 행렬, 빛 자리, 그림자 행렬을 렌더 원점(getRenderOrigin)을 뺀 값으로 올린다. (유니티 HDRP 의 카메라 상대 렌더링)
+//   beginFrameWithCamera 는 카메라 눈(Camera3D.getEyePosition, 64 비트)이 원점이고 보기는 돌림만 남긴 것(Camera3D.getRelativeViewProjectionMatrix)이다.
+//   beginFrameWithMatrices 는 받은 보기 행렬에서 뽑은 눈이 원점이다. 해 그림자 패스는 ShadowMap 의 초점, 점광 그림자 칸은 그 빛의 자리가 원점이다.
+//   빼기는 64 비트 수로 하고 32 비트로 줄이므로 원점에서 10^6, 10^7 떨어진 장면도 원점 둘레의 장면처럼 그린다. (모형 자리는 worldOffset 을 주어야 64 비트로 든다)
+//   셰이더 조각이 읽는 surface.worldPosition 과 vertex.modelMatrix 는 렌더 원점에서 잰 자리다. 절대 월드 자리가 필요한 조각은 getRenderOrigin 을 머티리얼 유니폼으로 넘겨 더한다.
+//   기본은 꺼짐이다. (켜면 원점 둘레에서도 행렬 셈의 차례가 달라 화소가 조금 다를 수 있다) beginFrame(보기와 투영, 렌더 원점) 으로 원점을 바로 줄 수도 있다.
 // - 바깥선 껍데기(inverted hull): MeshBuilder 가 지은 껍데기의 바탕 자리와 미는 쪽(지은 굵기, 같은 자리의 노멀을 평균한 쪽)을 올리고, 셰이더가 outlineWidthScale 만큼 밀어 뒷면만 그린다.
 //   setOutlineDistanceScale(기준 거리, 가장 작은 배, 가장 큰 배) 를 주면 카메라까지의 거리 / 기준 거리 를 굵기에 곱해 화면 굵기를 맞춘다. (원근만)
 //   setOutlineFadeDistance(가까운 거리, 먼 거리) 를 주면 모형의 자리에서 카메라까지가 먼 거리에 다가갈수록 굵기가 0 이 된다. (smoothstep, 유니티 툰 셰이더의 Nearest, Farthest Distance)
@@ -2972,6 +3033,14 @@ export class ToonRenderer {
 	/** @private @type { Float32Array } */ #morphWeightValues; // 모프 가중치를 vec4 칸에 맞춰 채우는 자리. (TOON_MAXIMUM_MORPH_TARGETS 개, 넘는 칸은 0)
 	/** @private @type { string } */ #colorSpace; // 색 공간. (ColorSpace, 생성 때 정함, 프로그램의 정의와 색 텍스처 형식을 가른다)
 	/** @private @type { TextureQualityTracker } */ #textureQualityTracker; // createTexture 로 지은 밉맵 텍스처의 품질(이방성, 해상도 한계) 다시 걸기. (deleteTexture 가 뺀다)
+	/** @private @type { boolean } */ #isCameraRelativeRendering = false; // 카메라 상대 렌더링을 켰는지. (setCameraRelativeRendering)
+	/** @private @type { boolean } */ #isRelativePass = false; // 지금 패스가 렌더 원점을 뺀 값으로 그리는지.
+	/** @private @type { Array<number> } */ #renderOrigin = ZERO_RENDER_ORIGIN; // 지금 패스의 렌더 원점. ([x, y, z] 64 비트 수, 카메라 상대가 아니면 원점)
+	/** @private @type { Float32Array } */ #shiftedModelElements = new System.Float32Array(16); // 렌더 원점과 worldOffset 으로 옮긴 모형 행렬 칸. (다시 쓴다)
+	/** @private @type { Float64Array } */ #instanceBufferShift = new System.Float64Array(3); // 영구 인스턴스 버퍼 그리기의 월드 옮김. (drawMeshInstanceBuffer 가 정한다)
+	/** @private @type { boolean } */ #hasInstanceBufferShift = false; // 영구 인스턴스 버퍼 그리기에 옮김이 있는지.
+	/** @private @type { boolean } */ #isInstanceOriginWritten = false; // instanceOrigin 유니폼에 0 아닌 값을 쓴 적이 있는지. (쓴 뒤로는 다른 인스턴스 그리기에서 0 으로 되돌린다)
+	/** @private @type { Array<number> } */ #cullLightOrigin = ZERO_RENDER_ORIGIN; // 물체별 빛 목록의 점광 자리를 셈한 렌더 원점.
 
 	//==============================================================================
 	// 생성.
@@ -5171,10 +5240,12 @@ export class ToonRenderer {
 	// 프레임 시작. (보기와 투영과 절두체를 정하고, 앞의 상태를 적어 둔 뒤 깊이 시험과 면 가리기를 켠다, 깊이를 비우는 것은 부르는 쪽이 정한다)
 	//==============================================================================
 	/**
-	 * @param { Matrix4 } viewProjectionMatrix - 보기와 투영 행렬. (투영 x 보기)
+	 * @param { Matrix4 } viewProjectionMatrix - 보기와 투영 행렬. (투영 x 보기, renderOrigin 을 주면 월드 자리에서 그것을 뺀 점을 받는 행렬)
+	 * @param { Array<number> | null } [renderOrigin] - 렌더 원점. ([x, y, z] 64 비트 수, 기본 null 이면 월드 원점이고 카메라 상대가 아니다)
 	 */
-	beginFrame(viewProjectionMatrix) {
+	beginFrame(viewProjectionMatrix, renderOrigin = null) {
 		this.#textureQualityTracker.applyIfChanged(this.getWebGL2RenderingContext());
+		this.applyRenderOrigin(renderOrigin);
 		const elements = viewProjectionMatrix.getElements();
 		this.#viewProjectionElements.set(elements);
 		this.#frustumPlanes = extractFrustumPlanes(viewProjectionMatrix);
@@ -5226,6 +5297,12 @@ export class ToonRenderer {
 	 * renderer.endFrame();
 	 */
 	beginFrameWithCamera(camera) {
+		if (this.#isCameraRelativeRendering) {
+			const eyePosition = camera.getEyePosition();
+			const relativeViewProjectionMatrix = camera.getRelativeViewProjectionMatrix();
+			this.beginFrame(relativeViewProjectionMatrix, [eyePosition.x, eyePosition.y, eyePosition.z]);
+			return;
+		}
 		const viewProjectionMatrix = camera.getViewProjectionMatrix();
 		this.beginFrame(viewProjectionMatrix);
 	}
@@ -5238,9 +5315,115 @@ export class ToonRenderer {
 	 * @param { Matrix4 } projectionMatrix - 투영 행렬.
 	 */
 	beginFrameWithMatrices(viewMatrix, projectionMatrix) {
+		if (this.#isCameraRelativeRendering) {
+			const relativeView = readRelativeView(viewMatrix);
+			const relativeViewProjectionMatrix = projectionMatrix.clone();
+			relativeViewProjectionMatrix.multiply(relativeView.viewMatrix);
+			this.beginFrame(relativeViewProjectionMatrix, relativeView.origin);
+			return;
+		}
 		const viewProjectionMatrix = projectionMatrix.clone();
 		viewProjectionMatrix.multiply(viewMatrix);
 		this.beginFrame(viewProjectionMatrix);
+	}
+
+	//==============================================================================
+	// 카메라 상대 렌더링 켜고 끄기. (다음 beginFrameWithCamera, beginFrameWithMatrices, 그림자 패스부터, 기본 끔)
+	//==============================================================================
+	/**
+	 * @param { boolean } isEnabled - 켤지.
+	 * @example <caption>원점에서 백만 떨어진 곳의 모형을 카메라 상대로 그리기</caption>
+	 * import { ToonRenderer, MeshBuilder, createBoxGeometry, Camera3D, Matrix4, Vector3 } from "./vanilla.js";
+	 * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+	 * const builder = new MeshBuilder();
+	 * builder.addPart(createBoxGeometry(1, 1, 1), Matrix4.createIdentity(), "#c08060", { hasOutline: true });
+	 * const mesh = renderer.createMesh(builder.readArrays());
+	 * const camera = new Camera3D();
+	 * camera.setPerspective(0.8, 0.1, 100);
+	 * camera.lookAt(Vector3.create(1000000, 2, 1000004), Vector3.create(1000000, 0, 1000000));
+	 * renderer.setCameraRelativeRendering(true);
+	 * renderer.beginFrameWithCamera(camera);
+	 * renderer.drawMesh(mesh, Matrix4.createTranslation(0.25, 0.5, 0), { worldOffset: [1000000, 0, 1000000] });
+	 * renderer.endFrame();
+	 * console.log(renderer.getRenderOrigin());
+	 */
+	setCameraRelativeRendering(isEnabled) {
+		this.#isCameraRelativeRendering = isEnabled === true;
+	}
+
+	//==============================================================================
+	// 카메라 상대 렌더링을 켰는지.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 켰으면 true.
+	 */
+	isCameraRelativeRendering() {
+		return this.#isCameraRelativeRendering;
+	}
+
+	//==============================================================================
+	// 지금 패스의 렌더 원점 반환. (GPU 에 올리는 월드 자리에서 뺀 자리, 카메라 상대가 아닌 패스면 [0, 0, 0])
+	//==============================================================================
+	/**
+	 * @returns { Array<number> } [x, y, z] (64 비트 수, 담아 둔 배열, 고치지 않는다)
+	 */
+	getRenderOrigin() {
+		return this.#renderOrigin;
+	}
+
+	//==============================================================================
+	// 패스의 렌더 원점 정하기. (null 이면 월드 원점이고 카메라 상대가 아니다)
+	//==============================================================================
+	/**
+	 * @param { Array<number> | null } renderOrigin - [x, y, z] 나 null.
+	 * @private
+	 */
+	applyRenderOrigin(renderOrigin) {
+		if (renderOrigin === null) {
+			this.#isRelativePass = false;
+			this.#renderOrigin = ZERO_RENDER_ORIGIN;
+			return;
+		}
+		this.#isRelativePass = true;
+		this.#renderOrigin = System.Object.freeze([renderOrigin[0], renderOrigin[1], renderOrigin[2]]);
+	}
+
+	//==============================================================================
+	// 그리기의 모형 행렬 수 읽기. (카메라 상대 패스면 렌더 원점을 빼고, worldOffset 이 있으면 더해 target 에 담는다)
+	// - 둘 다 없으면 modelElements 를 그대로 돌려준다. (예전과 같은 길) 빼기와 더하기는 64 비트 수로 먼저 셈해 32 비트 행렬 칸에 한 번만 줄인다.
+	//==============================================================================
+	/**
+	 * @param { ArrayLike<number> } modelElements - 모형 행렬의 수 16.
+	 * @param { Array<number> | null | undefined } worldOffset - 그리기의 월드 옮김. ([x, y, z] 나 없음)
+	 * @param { Float32Array } target - 옮긴 행렬을 쓸 칸. (16)
+	 * @returns { ArrayLike<number> } 그릴 모형 행렬의 수. (modelElements 나 target)
+	 * @private
+	 */
+	readShiftedModelElements(modelElements, worldOffset, target) {
+		const hasWorldOffset = worldOffset !== undefined && worldOffset !== null;
+		if (!this.#isRelativePass && !hasWorldOffset) {
+			return modelElements;
+		}
+		const renderOrigin = this.#renderOrigin;
+		const shiftX = (hasWorldOffset ? worldOffset[0] : 0) - renderOrigin[0];
+		const shiftY = (hasWorldOffset ? worldOffset[1] : 0) - renderOrigin[1];
+		const shiftZ = (hasWorldOffset ? worldOffset[2] : 0) - renderOrigin[2];
+		return writeShiftedModelElements(target, modelElements, shiftX, shiftY, shiftZ);
+	}
+
+	//==============================================================================
+	// 그리기 하나가 절두체 안에 드는지. (isVisible 과 같은데 렌더 원점과 꼴의 worldOffset 으로 옮긴 행렬로 본다, 그리기 줄이 거를 때)
+	//==============================================================================
+	/**
+	 * @param { object } mesh - createMesh 의 결과.
+	 * @param { Matrix4 } modelMatrix - 모형 행렬.
+	 * @param { object } options - 그리기 꼴. (worldOffset)
+	 * @returns { boolean } 절두체 안에 들면 true.
+	 * @private
+	 */
+	isDrawVisible(mesh, modelMatrix, options) {
+		const modelElements = this.readShiftedModelElements(modelMatrix.getElements(), options.worldOffset, this.#shiftedModelElements);
+		return this.isVisible(mesh, modelElements);
 	}
 
 	//==============================================================================
@@ -5370,7 +5553,15 @@ export class ToonRenderer {
 	beginShadowPass(shadowMap) {
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
 		this.saveState();
-		const lightViewProjectionMatrix = shadowMap.getLightViewProjectionMatrix();
+		let lightViewProjectionMatrix = shadowMap.getLightViewProjectionMatrix();
+		if (this.#isCameraRelativeRendering) {
+			const focusPosition = shadowMap.getFocusPosition();
+			lightViewProjectionMatrix = shadowMap.getRelativeLightViewProjectionMatrix(focusPosition);
+			this.applyRenderOrigin(focusPosition);
+		}
+		else {
+			this.applyRenderOrigin(null);
+		}
 		this.#viewProjectionElements.set(lightViewProjectionMatrix.getElements());
 		this.#frustumPlanes = extractFrustumPlanes(lightViewProjectionMatrix);
 		this.#isShadowPass = true;
@@ -5429,7 +5620,15 @@ export class ToonRenderer {
 	 * @param { number } tileIndex - 칸 번호.
 	 */
 	setShadowAtlasTile(shadowAtlas, tileIndex) {
-		const viewProjectionMatrix = shadowAtlas.getTile(tileIndex).viewProjectionMatrix;
+		const tile = shadowAtlas.getTile(tileIndex);
+		let viewProjectionMatrix = tile.viewProjectionMatrix;
+		if (this.#isCameraRelativeRendering) {
+			viewProjectionMatrix = tile.relativeViewProjectionMatrix;
+			this.applyRenderOrigin(tile.position);
+		}
+		else {
+			this.applyRenderOrigin(null);
+		}
 		this.#viewProjectionElements.set(viewProjectionMatrix.getElements());
 		this.#frustumPlanes = extractFrustumPlanes(viewProjectionMatrix);
 		this.#frameSerial += 1;
@@ -5549,7 +5748,7 @@ export class ToonRenderer {
 		if (mesh === null) {
 			return;
 		}
-		const modelElements = modelMatrix.getElements();
+		const modelElements = this.readShiftedModelElements(modelMatrix.getElements(), options.worldOffset, this.#shiftedModelElements);
 		const isCulled = options.isCulled !== false;
 		if (isCulled && !this.isVisible(mesh, modelElements)) {
 			this.#frameStatistics.culledObjectCount += 1;
@@ -5565,7 +5764,8 @@ export class ToonRenderer {
 	//==============================================================================
 	/**
 	 * @param { object } mesh - createMesh 의 결과.
-	 * @param { Array<object> } instances - { modelMatrix: Matrix4, tintColor: [r, g, b, a], emissiveColor: [r, g, b], emissiveIntensity: number } 의 배열.
+	 * @param { Array<object> } instances - { modelMatrix: Matrix4, tintColor: [r, g, b, a], emissiveColor: [r, g, b], emissiveIntensity: number, worldOffset: [x, y, z] } 의 배열.
+	 * worldOffset 은 그 인스턴스의 64 비트 월드 옮김이다. (없으면 options.worldOffset)
 	 * 틴트는 곱하는 sRGB 와 알파(기본 1), emissiveColor 는 그 인스턴스에 더하는 빛남 sRGB(기본 없음, 명암과 무늬 위에 더해 그 인스턴스만 밝힘), emissiveIntensity 는 빛남의 선형 배(기본 1).
 	 * 모형 행렬은 아핀으로 읽는다. (TOON_INSTANCE_FLOAT_COUNT 머리말)
 	 * @param { object } [options] - drawMesh 와 같다. (모든 인스턴스에 같게 건다)
@@ -5607,8 +5807,11 @@ export class ToonRenderer {
 		}
 		const instanceData = this.#instanceData;
 		let instanceCount = 0;
+		const sharedWorldOffset = options.worldOffset;
+		const shiftedElements = this.#shiftedModelElements;
 		for (const instance of instances) {
-			const modelElements = instance.modelMatrix.getElements();
+			const worldOffset = instance.worldOffset !== undefined && instance.worldOffset !== null ? instance.worldOffset : sharedWorldOffset;
+			const modelElements = this.readShiftedModelElements(instance.modelMatrix.getElements(), worldOffset, shiftedElements);
 			if (isCulled && !this.isVisible(mesh, modelElements)) {
 				this.#frameStatistics.culledObjectCount += 1;
 				continue;
@@ -5674,13 +5877,33 @@ export class ToonRenderer {
 		if (count <= 0) {
 			return;
 		}
-		if (options.isCulled !== false && writeInstanceBufferSphere(INSTANCE_BUFFER_SPHERE, mesh, instanceBuffer) && !isSphereInFrustum(this.#frustumPlanes, INSTANCE_BUFFER_SPHERE)) {
-			this.#frameStatistics.culledObjectCount += count;
-			return;
+		// 버퍼 전체의 월드 옮김. (카메라 상대 패스의 렌더 원점 빼기와 worldOffset, 꼴에 행렬이 있으면 instanceOrigin 으로, 없으면 모형 행렬로)
+		const modelElements = this.readShiftedModelElements(IDENTITY_ELEMENTS, options.worldOffset, this.#shiftedModelElements);
+		const instanceBufferShift = this.#instanceBufferShift;
+		instanceBufferShift[0] = modelElements[12];
+		instanceBufferShift[1] = modelElements[13];
+		instanceBufferShift[2] = modelElements[14];
+		const hasInstanceBufferShift = modelElements !== IDENTITY_ELEMENTS;
+		if (options.isCulled !== false && writeInstanceBufferSphere(INSTANCE_BUFFER_SPHERE, mesh, instanceBuffer)) {
+			if (hasInstanceBufferShift) {
+				INSTANCE_BUFFER_SPHERE[0] += instanceBufferShift[0];
+				INSTANCE_BUFFER_SPHERE[1] += instanceBufferShift[1];
+				INSTANCE_BUFFER_SPHERE[2] += instanceBufferShift[2];
+			}
+			if (!isSphereInFrustum(this.#frustumPlanes, INSTANCE_BUFFER_SPHERE)) {
+				this.#frameStatistics.culledObjectCount += count;
+				return;
+			}
 		}
 		this.#frameStatistics.drawnObjectCount += count;
 		this.#drawBoundsKind = DRAW_BOUNDS_INSTANCE_BUFFER;
-		this.drawWithCount(mesh, IDENTITY_ELEMENTS, count, options, instanceBuffer);
+		this.#hasInstanceBufferShift = hasInstanceBufferShift;
+		try {
+			this.drawWithCount(mesh, modelElements, count, options, instanceBuffer);
+		}
+		finally {
+			this.#hasInstanceBufferShift = false;
+		}
 	}
 
 	//==============================================================================
@@ -5695,7 +5918,8 @@ export class ToonRenderer {
 		if (mesh === null || mesh.outlineVertexArray === null || options.hasOutline === false || this.#isShadowPass) {
 			return;
 		}
-		this.drawWithCount(mesh, modelMatrix.getElements(), 0, options, null, DRAW_PART_OUTLINE);
+		const modelElements = this.readShiftedModelElements(modelMatrix.getElements(), options.worldOffset, this.#shiftedModelElements);
+		this.drawWithCount(mesh, modelElements, 0, options, null, DRAW_PART_OUTLINE);
 	}
 
 	//==============================================================================
@@ -5713,7 +5937,8 @@ export class ToonRenderer {
 		}
 		this.#frameStatistics.drawnObjectCount += 1;
 		this.#drawBoundsKind = DRAW_BOUNDS_MODEL;
-		this.drawWithCount(mesh, modelMatrix.getElements(), 0, options, null, DRAW_PART_BODY);
+		const modelElements = this.readShiftedModelElements(modelMatrix.getElements(), options.worldOffset, this.#shiftedModelElements);
+		this.drawWithCount(mesh, modelElements, 0, options, null, DRAW_PART_BODY);
 	}
 
 	//==============================================================================
@@ -5772,9 +5997,12 @@ export class ToonRenderer {
 			this.#instanceData = new System.Float32Array(floatCount);
 		}
 		const instanceData = this.#instanceData;
+		const worldOffset = options.worldOffset;
+		const shiftedElements = this.#shiftedModelElements;
 		for (let index = 0; index < count; ++index) {
 			const offset = index * TOON_INSTANCE_FLOAT_COUNT;
-			instanceData.set(modelMatrixList[start + index].getElements(), offset);
+			const modelElements = this.readShiftedModelElements(modelMatrixList[start + index].getElements(), worldOffset, shiftedElements);
+			instanceData.set(modelElements, offset);
 			instanceData[offset + 3] = 0;
 			instanceData[offset + 7] = 0;
 			instanceData[offset + 11] = 0;
@@ -5978,8 +6206,16 @@ export class ToonRenderer {
 	writeFrameBlockValues(values) {
 		values.set(this.#viewProjectionElements, 0);
 		const shadowInput = this.#shadowInput;
+		const isRelativePass = this.#isRelativePass;
+		const renderOrigin = this.#renderOrigin;
 		if (shadowInput !== null) {
-			values.set(shadowInput.lightViewProjectionMatrix.getElements(), 16);
+			if (isRelativePass) {
+				const relativeLightMatrix = createRelativeLightViewProjectionMatrix(shadowInput.lightBasis, renderOrigin);
+				values.set(relativeLightMatrix.getElements(), 16);
+			}
+			else {
+				values.set(shadowInput.lightViewProjectionMatrix.getElements(), 16);
+			}
 		}
 		const cameraPosition = this.#cameraPosition;
 		const cameraForward = this.#cameraForward;
@@ -6037,9 +6273,9 @@ export class ToonRenderer {
 					values[132 + light.lightIndex * 4] = slot + 1;
 				}
 				const offset = slot * 4;
-				values[68 + offset] = light.position[0];
-				values[69 + offset] = light.position[1];
-				values[70 + offset] = light.position[2];
+				values[68 + offset] = light.position[0] - renderOrigin[0];
+				values[69 + offset] = light.position[1] - renderOrigin[1];
+				values[70 + offset] = light.position[2] - renderOrigin[2];
 				values[71 + offset] = light.near;
 				values[84 + offset] = light.forward[0];
 				values[85 + offset] = light.forward[1];
@@ -6063,11 +6299,13 @@ export class ToonRenderer {
 	 * @private
 	 */
 	uploadLightUniforms(entry, lightSet) {
-		if (entry.lightSet === lightSet && entry.lightVersion === lightSet.getVersion()) {
+		const renderOrigin = this.#renderOrigin;
+		if (entry.lightSet === lightSet && entry.lightVersion === lightSet.getVersion() && entry.lightOrigin === renderOrigin) {
 			return;
 		}
 		entry.lightSet = lightSet;
 		entry.lightVersion = lightSet.getVersion();
+		entry.lightOrigin = renderOrigin;
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
 		const shaderProgram = entry.program;
 		const sunDirection = lightSet.getSunDirection();
@@ -6130,7 +6368,7 @@ export class ToonRenderer {
 		coneValues.fill(0);
 		for (let lightIndex = 0; lightIndex < pointLightCount; ++lightIndex) {
 			const pointLight = pointLights[lightIndex];
-			positionValues.set([pointLight.position[0], pointLight.position[1], pointLight.position[2], pointLight.range], lightIndex * 4);
+			positionValues.set([pointLight.position[0] - renderOrigin[0], pointLight.position[1] - renderOrigin[1], pointLight.position[2] - renderOrigin[2], pointLight.range], lightIndex * 4);
 			colorValues.set([pointLight.color[0] * pointLight.intensity, pointLight.color[1] * pointLight.intensity, pointLight.color[2] * pointLight.intensity], lightIndex * 3);
 			shapeValues.set([pointLight.decay, pointLight.rangeExponent, pointLight.wrap], lightIndex * 3);
 			if (pointLight.direction !== null) {
@@ -6171,7 +6409,8 @@ export class ToonRenderer {
 		if (drawBoundsKind === DRAW_BOUNDS_UNKNOWN || !state[DRAW_STATE_IS_CULLED]) {
 			return 0;
 		}
-		if (this.#cullLightSet !== lightSet || this.#cullLightVersion !== lightSet.getVersion()) {
+		const renderOrigin = this.#renderOrigin;
+		if (this.#cullLightSet !== lightSet || this.#cullLightVersion !== lightSet.getVersion() || this.#cullLightOrigin !== renderOrigin) {
 			const pointLights = lightSet.getPointLights();
 			const pointLightCount = lightSet.getPointLightCount();
 			const values = this.#cullLightValues;
@@ -6180,14 +6419,15 @@ export class ToonRenderer {
 				const pointLight = pointLights[lightIndex];
 				if (pointLight.range > 0) {
 					bits |= 1 << lightIndex;
-					values[lightIndex * 4] = pointLight.position[0];
-					values[lightIndex * 4 + 1] = pointLight.position[1];
-					values[lightIndex * 4 + 2] = pointLight.position[2];
+					values[lightIndex * 4] = pointLight.position[0] - renderOrigin[0];
+					values[lightIndex * 4 + 1] = pointLight.position[1] - renderOrigin[1];
+					values[lightIndex * 4 + 2] = pointLight.position[2] - renderOrigin[2];
 					values[lightIndex * 4 + 3] = pointLight.range;
 				}
 			}
 			this.#cullLightSet = lightSet;
 			this.#cullLightVersion = lightSet.getVersion();
+			this.#cullLightOrigin = renderOrigin;
 			this.#cullLightBits = bits;
 		}
 		const cullableBits = this.#cullLightBits;
@@ -6202,6 +6442,12 @@ export class ToonRenderer {
 		if (drawBoundsKind === DRAW_BOUNDS_INSTANCE_BUFFER) {
 			if (instanceBuffer === null || !writeInstanceBufferSphere(sphere, mesh, instanceBuffer)) {
 				return 0;
+			}
+			if (this.#hasInstanceBufferShift) {
+				const instanceBufferShift = this.#instanceBufferShift;
+				sphere[0] += instanceBufferShift[0];
+				sphere[1] += instanceBufferShift[1];
+				sphere[2] += instanceBufferShift[2];
 			}
 			return this.readSphereCulledMask(sphere, cullableBits, cullableBits);
 		}
@@ -6260,10 +6506,21 @@ export class ToonRenderer {
 	 * @param { boolean } isSkinned - 뼈대로 움직일지.
 	 * @param { number } instancedMode - 0 아님, 1 인스턴스 행렬과 틴트, 2 인스턴스 틴트만
 	 * @param { Float32Array | null } jointMatrices - 본 행렬의 수. (뼈대가 아니면 null)
+	 * @param { ArrayLike<number> | null } [instanceOrigin] - 영구 인스턴스 버퍼의 행렬에 더할 옮김. ([x, y, z], 기본 null 이면 0)
 	 */
-	uploadDrawUniforms(shaderProgram, modelElements, isSkinned, instancedMode, jointMatrices) {
+	uploadDrawUniforms(shaderProgram, modelElements, isSkinned, instancedMode, jointMatrices, instanceOrigin = null) {
 		this.writeUniformMatrix4(shaderProgram, "modelMatrix", modelElements);
 		this.writeUniformFloats(shaderProgram, "instanced", 1, instancedMode);
+		// 인스턴스 행렬 길의 옮김. (0 아닌 값을 쓴 적이 없으면 건드리지 않아 예전과 같은 GL 부름)
+		if (instancedMode === 1) {
+			if (instanceOrigin !== null) {
+				this.writeUniformFloats(shaderProgram, "instanceOrigin", 3, instanceOrigin[0], instanceOrigin[1], instanceOrigin[2]);
+				this.#isInstanceOriginWritten = true;
+			}
+			else if (this.#isInstanceOriginWritten) {
+				this.writeUniformFloats(shaderProgram, "instanceOrigin", 3, 0, 0, 0);
+			}
+		}
 		this.writeUniformFloats(shaderProgram, "skinned", 1, isSkinned ? 1 : 0);
 		if (isSkinned) {
 			this.#jointBlockBuffer.upload(jointMatrices);
@@ -6917,11 +7174,15 @@ export class ToonRenderer {
 		let instancedMode = isInstanced ? 1 : 0;
 		let bodyVertexArray = mesh.bodyVertexArray;
 		let outlineVertexArray = mesh.outlineVertexArray;
+		let instanceOrigin = null;
 		if (instanceBuffer !== null) {
 			const vertexArrays = this.readInstanceVertexArrays(mesh, instanceBuffer);
 			bodyVertexArray = vertexArrays.body;
 			outlineVertexArray = vertexArrays.outline;
 			instancedMode = instanceLayout.hasMatrix() ? 1 : 2;
+			if (instancedMode === 1 && this.#hasInstanceBufferShift) {
+				instanceOrigin = this.#instanceBufferShift;
+			}
 			if (!instanceLayout.hasTint()) {
 				webGL2RenderingContext.vertexAttrib4f(TOON_ATTRIBUTE_LOCATIONS.instanceTint, 1, 1, 1, 1);
 			}
@@ -6945,7 +7206,7 @@ export class ToonRenderer {
 			const depthEntry = isAlphaTested ? this.readDepthAlphaTestEntry(programSet, material, instanceLayout, isMorphed) : programSet.depth;
 			depthEntry.program.useProgram();
 			this.uploadFrameUniforms(depthEntry);
-			this.uploadDrawUniforms(depthEntry.program, modelElements, isSkinned, instancedMode, jointMatrices);
+			this.uploadDrawUniforms(depthEntry.program, modelElements, isSkinned, instancedMode, jointMatrices, instanceOrigin);
 			if (isMorphed) {
 				this.uploadMorphUniforms(depthEntry.program, mesh.morph, morphWeights);
 			}
@@ -6996,7 +7257,7 @@ export class ToonRenderer {
 			const outlineProgram = outlineEntry.program;
 			outlineProgram.useProgram();
 			this.uploadFrameUniforms(outlineEntry);
-			this.uploadDrawUniforms(outlineProgram, modelElements, isSkinned, instancedMode, jointMatrices);
+			this.uploadDrawUniforms(outlineProgram, modelElements, isSkinned, instancedMode, jointMatrices, instanceOrigin);
 			if (isMorphed) {
 				this.uploadMorphUniforms(outlineProgram, mesh.outlineMorph, morphWeights);
 			}
@@ -7062,7 +7323,7 @@ export class ToonRenderer {
 			this.#frameStatistics.culledPointLightCount += readBitCount(pointLightCulledMask);
 		}
 		this.writeUniform1i(solidProgram, "pointLightCulledMask", pointLightCulledMask);
-		this.uploadDrawUniforms(solidProgram, modelElements, isSkinned, instancedMode, jointMatrices);
+		this.uploadDrawUniforms(solidProgram, modelElements, isSkinned, instancedMode, jointMatrices, instanceOrigin);
 		if (isMorphed) {
 			this.uploadMorphUniforms(solidProgram, mesh.morph, morphWeights);
 		}
@@ -7555,7 +7816,7 @@ export class ToonRenderer {
 		}
 		const lightViewProjectionMatrix = shadowMap.getLightViewProjectionMatrix();
 		const resolution = shadowMap.getResolution();
-		this.#shadowInput = { depthTexture: shadowMap.getDepthTexture(), lightViewProjectionMatrix: lightViewProjectionMatrix, resolution: resolution, strength: strength, bias: readShadowBias(lightViewProjectionMatrix, resolution, shadowMap.getDepthBias(), shadowMap.getNormalBias()) };
+		this.#shadowInput = { depthTexture: shadowMap.getDepthTexture(), lightViewProjectionMatrix: lightViewProjectionMatrix, lightBasis: shadowMap.getLightBasis(), resolution: resolution, strength: strength, bias: readShadowBias(lightViewProjectionMatrix, resolution, shadowMap.getDepthBias(), shadowMap.getNormalBias()) };
 	}
 
 	//==============================================================================
