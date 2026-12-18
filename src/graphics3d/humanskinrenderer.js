@@ -116,7 +116,7 @@ layout(location = 3) out vec4 normalOutput;
 
 const float PI = 3.14159265;
 
-// 포아송 원판. (24 표본 — 프래그먼트마다 회전, 앞쪽 표본부터 쓴다)
+// 포아송 원판. (24 표본, 프래그먼트마다 회전, 앞쪽 표본부터 쓴다)
 const vec2 POISSON_DISK[${SHADOW_SAMPLE_COUNT}] = vec2[](
 	vec2(-0.326, -0.406), vec2(-0.840, -0.074), vec2(-0.696, 0.457), vec2(-0.203, 0.621),
 	vec2(0.962, -0.195), vec2(0.473, -0.480), vec2(0.519, 0.767), vec2(0.185, -0.893),
@@ -125,15 +125,15 @@ const vec2 POISSON_DISK[${SHADOW_SAMPLE_COUNT}] = vec2[](
 	vec2(0.700, 0.240), vec2(-0.450, 0.780), vec2(0.020, 0.930), vec2(-0.950, -0.300),
 	vec2(0.630, -0.740), vec2(-0.240, 0.060), vec2(0.280, 0.520), vec2(-0.610, -0.250));
 
-// 인터리브드 그래디언트 잡음. (Jorge Jimenez, SIGGRAPH 2014 "Next Generation Post Processing in Call of Duty: Advanced Warfare" 발표에 실린 식)
+// 인터리브드 그래디언트 잡음. (Jorge Jimenez, SIGGRAPH 2014 Next Generation Post Processing in Call of Duty: Advanced Warfare 발표에 실린 식)
 float interleavedGradientNoise(vec2 screenPosition) {
 	return fract(52.9829189 * fract(dot(screenPosition, vec2(0.06711056, 0.00583715))));
 }
 #ifdef SHADOW_FILTER_PCSS
 ${SHADOW_PCSS_GLSL}#endif
 
-// 섀도우. (회전 포아송 PCF — 비교 샘플러, 경사 비례 바이어스)
-// - 품질 항목 shadowFilter 를 따른다. (SkinnedModelRenderer.setShadowFilter) pcf3x3 은 이 회전 포아송 PCF, SHADOW_FILTER_HARD 는 비교 한 번(치우침에 거르기 반지름의 비 1 / 1.5), SHADOW_FILTER_PCSS 는 PCSS 다.
+// 섀도우. (회전 포아송 PCF, 비교 샘플러, 경사 비례 바이어스)
+// - 품질 항목 shadowFilter 를 따른다. (SkinnedModelRenderer 의 그림자 거르기 설정) 기본 3x3 PCF 는 이 회전 포아송 PCF, SHADOW_FILTER_HARD 는 비교 한 번(치우침에 거르기 반지름의 비 1 / 1.5), SHADOW_FILTER_PCSS 는 PCSS 다.
 float sampleShadowFactor(float normalDotLight) {
 	vec3 projected = lightSpacePosition.xyz / lightSpacePosition.w;
 	projected = projected * 0.5 + 0.5;
@@ -181,7 +181,7 @@ mat3 computeTangentFrame(vec3 geometryNormal) {
 	return mat3(tangent * inverseLength, bitangent * inverseLength, geometryNormal);
 }
 
-// GGX 스펙큘러 로브. (분포 x 가시성 — 프레넬 제외)
+// GGX 스펙큘러 로브. (분포 x 가시성, 프레넬 제외)
 float specularLobe(float normalDotHalf, float normalDotLight, float normalDotView, float roughness) {
 	float alpha = roughness * roughness;
 	float alphaSquared = alpha * alpha;
@@ -193,7 +193,7 @@ float specularLobe(float normalDotHalf, float normalDotLight, float normalDotVie
 	return distribution * visibilityLight * visibilityView / max(4.0 * normalDotLight * normalDotView, 0.0001);
 }
 
-// 스튜디오 반사 환경. (3색 반구 + 조명 방향의 소프트박스 — 러프니스만큼 넓어진다)
+// 스튜디오 반사 환경. (3색 반구 + 조명 방향의 소프트박스, 러프니스만큼 넓어진다)
 vec3 studioEnvironment(vec3 direction, float roughness) {
 	float upness = direction.y;
 	vec3 environment = upness > 0.0 ? mix(ambientHorizonColor, ambientSkyColor, upness) : mix(ambientHorizonColor, ambientGroundColor, -upness);
@@ -254,7 +254,7 @@ vec3 blendTangentNormal(vec3 baseNormal, vec2 detailXy) {
 	return normalize(vec3(baseNormal.xy + detailXy, baseNormal.z));
 }
 
-// 주름 맵 가중치. (마스크 아틀라스 4x4 타일 x RGBA 채널 → 주름 맵 1 / 2 / 3 기여 합 — 가중치가 있는 타일만 샘플)
+// 주름 맵 가중치. (마스크 아틀라스 4x4 타일 x RGBA 채널 → 주름 맵 1 / 2 / 3 기여 합, 가중치가 있는 타일만 샘플)
 vec3 wrinkleWeights(vec2 textureCoordinate) {
 	vec3 weights = vec3(0.0);
 	for (int tileIndex = 0; tileIndex < 16; ++tileIndex) {
@@ -288,7 +288,7 @@ void shadeSkin(vec2 textureCoordinate, vec3 geometryNormal, vec3 viewDirection, 
 	tangentNormal.xy *= normalStrength;
 	tangentNormal = normalize(tangentNormal);
 
-	// 표정 주름. (마스크 가중치만큼 주름 노멀을 UDN 합성하고 주름 색으로 알베도를 당긴다 — 활성 타일이 없으면 통째로 건너뛴다)
+	// 표정 주름. (마스크 가중치만큼 주름 노멀을 UDN 합성하고 주름 색으로 알베도를 당긴다, 활성 타일이 없으면 통째로 건너뛴다)
 	if (useWrinkleMaps == 1 && wrinkleTileMask != 0) {
 		vec3 weights = wrinkleWeights(textureCoordinate);
 		for (int layerIndex = 0; layerIndex < 3; ++layerIndex) {
@@ -299,13 +299,13 @@ void shadeSkin(vec2 textureCoordinate, vec3 geometryNormal, vec3 viewDirection, 
 			vec2 tileCoordinate = layerTileCoordinate(textureCoordinate, layerIndex);
 			vec3 wrinkleNormal = texture(layerNormalTexture, tileCoordinate).xyz * 2.0 - 1.0;
 			tangentNormal = blendTangentNormal(tangentNormal, wrinkleNormal.xy * weight * wrinkleNormalStrength);
-			// 주름 색 맵은 중간 회색(0.5) 기준의 오버레이 — 가중치만큼 밝기 / 색 변화를 곱하되 (눈꺼풀이 파랗게 뜨지 않도록) 폭을 제한한다
+			// 주름 색 맵은 중간 회색(0.5) 기준의 오버레이, 가중치만큼 밝기 / 색 변화를 곱하되 (눈꺼풀이 파랗게 뜨지 않도록) 폭을 제한한다
 			vec3 wrinkleColor = texture(layerColorTexture, tileCoordinate).rgb;
 			albedo *= clamp(vec3(1.0) + (wrinkleColor - vec3(0.5)) * 2.0 * weight * wrinkleColorStrength, vec3(0.7), vec3(1.3));
 		}
 	}
 
-	// 마이크로 노멀 / 캐비티. (타일링 — 모공 사이 미세 요철)
+	// 마이크로 노멀 / 캐비티. (타일링, 모공 사이 미세 요철)
 	vec4 micro = texture(microTexture, textureCoordinate * microTiling);
 	vec2 microNormalXy = (micro.xy * 2.0 - 1.0) * microStrength;
 	float microCavity = mix(1.0, micro.a, microStrength * 0.6);
@@ -320,7 +320,7 @@ void shadeSkin(vec2 textureCoordinate, vec3 geometryNormal, vec3 viewDirection, 
 	vec3 surfaceNormal = normalize(tangentFrame * combinedTangentNormal);
 	vec3 diffuseNormal = normalize(mix(geometryNormal, normalize(tangentFrame * tangentNormal), 0.75));
 
-	// 캐비티. (높이 - 저역 높이 — 모공 / 주름 골 차폐)
+	// 캐비티. (높이 - 저역 높이, 모공 / 주름 골 차폐)
 	float heightCenter = texture(detailHeightTexture, textureCoordinate).r;
 	float heightAverage = textureLod(detailHeightTexture, textureCoordinate, 4.0).r;
 	float cavity = clamp(1.0 + (heightCenter - heightAverage) * cavityStrength, 0.2, 1.0) * microCavity;
@@ -359,7 +359,7 @@ void shadeSkin(vec2 textureCoordinate, vec3 geometryNormal, vec3 viewDirection, 
 			specular += lightColor * fresnel * (0.8 * lobeWide + 0.2 * lobeTight) * PI * normalDotLight * lightShadow;
 		}
 
-		// 잔털. (스침각에서 빛을 감싸는 옅은 산란 — 림 라이트에 특히 반응, 피부색을 띠고 눈꺼풀 가장자리 같은 좁은 면에서 흰 줄이 되지 않게 약하게)
+		// 잔털. (스침각에서 빛을 감싸는 옅은 산란, 림 라이트에 특히 반응, 피부색을 띠고 눈꺼풀 가장자리 같은 좁은 면에서 흰 줄이 되지 않게 약하게)
 		float wrapDotLight = max(dot(geometryNormal, lightDirection) * 0.5 + 0.5, 0.0);
 		specular += lightColor * mix(vec3(1.0), albedo * 2.0, 0.5) * pow(1.0 - geometryDotView, 5.0) * wrapDotLight * sheenStrength * 0.5 * lightShadow;
 	}
@@ -405,7 +405,7 @@ void shadeEye(vec2 textureCoordinate, vec3 geometryNormal, vec3 viewDirection, m
 	vec3 scleraColor = decodeSrgb(texture(baseColorTexture, textureCoordinate).rgb);
 	vec3 albedo = mix(scleraColor, irisColor, irisMask);
 
-	// 노멀. (공막 정맥 + 홍채 요철 — 각막 하이라이트는 매끈한 기하 노멀)
+	// 노멀. (공막 정맥 + 홍채 요철, 각막 하이라이트는 매끈한 기하 노멀)
 	vec3 scleraNormal = texture(normalTexture, textureCoordinate).xyz * 2.0 - 1.0;
 	scleraNormal.xy *= 0.5 * (1.0 - corneaMask);
 	vec3 irisNormal = texture(layerNormalTexture, irisTextureCoordinate).xyz * 2.0 - 1.0;
@@ -519,7 +519,7 @@ void shadeHair(vec4 baseColorSample, vec4 tangentSample, vec3 geometryNormal, ve
 }
 
 //==============================================================================
-// 차폐 / 유체. (블렌드 패스 — 차폐는 조도만 어둡게, 유체는 스펙큘러만 얹는다)
+// 차폐 / 유체. (블렌드 패스, 차폐는 조도만 어둡게, 유체는 스펙큘러만 얹는다)
 //==============================================================================
 void shadeOverlay(vec2 textureCoordinate, vec3 geometryNormal, vec3 viewDirection) {
 	if (shadingMode == ${SKIN_SHADING_OCCLUSION}) {
@@ -628,7 +628,7 @@ out vec2 fragmentTextureCoordinate;
 out vec4 lightSpacePosition;
 ${MORPH_GLSL}
 void main() {
-	// 노멀 미보유 모델 가드. (비활성 어트리뷰트는 영벡터 — 위쪽으로 대체)
+	// 노멀 미보유 모델 가드. (비활성 어트리뷰트는 영벡터, 위쪽으로 대체)
 	vec3 safeNormal = dot(vertexNormal, vertexNormal) < 0.0001 ? vec3(0.0, 1.0, 0.0) : vertexNormal;
 	vec3 morphedPosition = vertexPosition;
 	vec3 morphedNormal = safeNormal;
@@ -640,7 +640,7 @@ void main() {
 		+ vertexWeights.w * jointMatrices[vertexJoints.w];
 	vec4 skinnedPosition = modelMatrix * skinMatrix * vec4(morphedPosition, 1.0);
 
-	// 머리카락 흔들림. (hairSway: x 진폭(m), y 시간, z 주파수 — 가닥 끝일수록, 낮은 주파수 여러 겹)
+	// 머리카락 흔들림. (hairSway: x 진폭(m), y 시간, z 주파수, 가닥 끝일수록, 낮은 주파수 여러 겹)
 	if (shadingMode == ${SKIN_SHADING_HAIR} && hairSway.x > 0.0) {
 		float strandCoordinate = textureLod(layerNormalTexture, vertexTextureCoordinate, 0.0).a;
 		float tip = strandCoordinate * strandCoordinate;

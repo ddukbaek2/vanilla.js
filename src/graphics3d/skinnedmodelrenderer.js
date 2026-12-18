@@ -64,7 +64,7 @@ out vec2 fragmentTextureCoordinate;
 out vec4 lightSpacePosition;
 ${MORPH_GLSL}
 void main() {
-	// 노멀 미보유 모델 가드. (비활성 어트리뷰트는 영벡터 — 위쪽으로 대체)
+	// 노멀 미보유 모델 가드. (비활성 어트리뷰트는 영벡터, 위쪽으로 대체)
 	vec3 safeNormal = dot(vertexNormal, vertexNormal) < 0.0001 ? vec3(0.0, 1.0, 0.0) : vertexNormal;
 	vec3 morphedPosition = vertexPosition;
 	vec3 morphedNormal = safeNormal;
@@ -123,7 +123,7 @@ out vec4 outputColor;
 ${SHADOW_PCSS_GLSL}#endif
 
 // 섀도우. (품질 항목 shadowFilter 를 따른다, 기본 3x3 PCF, SHADOW_FILTER_HARD 는 비교 한 번, SHADOW_FILTER_PCSS 는 PCSS)
-// - 깊이 치우침 0.0018 은 3x3 PCF 의 것이고, hard 는 거르기 반지름의 비(1 / 1.5)를 곱한 0.0012 다. (readShadowFilterRadius, 툰 렌더러와 같은 셈)
+// - 깊이 치우침 0.0018 은 3x3 PCF 의 것이고, hard 는 거르기 반지름의 비(1 / 1.5)를 곱한 0.0012 다. (툰 렌더러의 거르기 반지름과 같은 셈)
 float sampleShadowFactor() {
 	vec3 projected = lightSpacePosition.xyz / lightSpacePosition.w;
 	projected = projected * 0.5 + 0.5;
@@ -166,7 +166,7 @@ vec3 applyNormalMap(vec3 geometryNormal) {
 }
 
 void main() {
-	// 알파 컷아웃. (오파시티 맵 보유 재질 — 머리카락/속눈썹의 투명 영역 제거)
+	// 알파 컷아웃. (오파시티 맵 보유 재질, 머리카락/속눈썹의 투명 영역 제거)
 	if (useAlphaCutout == 1) {
 		float opacity = texture(opacityTexture, fragmentTextureCoordinate).r;
 		if (opacity < 0.5) {
