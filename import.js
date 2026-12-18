@@ -190,6 +190,8 @@ export { FiniteStateMachine } from "./src/base/fsm.js";
 export * as Format from "./src/base/format.js";
 export { LocalStorage } from "./src/misc/localstorage.js";
 export { PersistedStore } from "./src/misc/persistedstore.js";
+export { SaveGameManager, SaveGameError, SaveSlotInfo, SaveSlotOptions, calculateCrc32 } from "./src/misc/savegamemanager.js";
+export { SaveStorage, LocalSaveStorage, MemorySaveStorage, SaveCloudProvider } from "./src/misc/savestorage.js";
 export { Localization } from "./src/misc/localization.js";
 export { PathFinder } from "./src/misc/pathfinder.js";
 export { Grid } from "./src/misc/grid.js";

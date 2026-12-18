@@ -2,20 +2,19 @@
 // 포함 모듈 목록.
 //==============================================================================
 const System = globalThis;
-import { LocalStorage } from "../../misc/localstorage.js";
+import { LocalStorage } from "./localstorage.js";
 
 
 //==============================================================================
 // 세이브 기록을 글로 두는 곳. (러스트 판의 SaveStorage 트레이트 자리, 이 꼴을 따르는 객체면 된다)
-// - 초안: 0.4.0 뒤 기능, API 가 바뀔 수 있다.
 // - 한 키에 쓰기는 다 되거나 안 되거나여야 한다. (localStorage.setItem, 임시 파일 뒤 이름 바꾸기) SaveGameManager 는 그 위에서 두 키를 번갈아 쓴다.
 // - 기본 구현은 아무것도 두지 않는다. 하위 클래스가 네 함수를 다시 정의한다.
 //==============================================================================
 /**
  * @example <caption>내 저장소 만들기</caption>
- * import * as Experimental from "./src/experimental/experimental.js";
+ * import { SaveStorage } from "./build/vanilla.js";
  *
- * class ConsoleSaveStorage extends Experimental.SaveStorage {
+ * class ConsoleSaveStorage extends SaveStorage {
  * 	writeText(key, text) {
  * 		console.log(key, text.length);
  * 		return true;
@@ -82,9 +81,9 @@ export class SaveStorage {
 //==============================================================================
 /**
  * @example <caption>LocalStorage 에 쓰고 읽기</caption>
- * import * as Experimental from "./src/experimental/experimental.js";
+ * import { LocalSaveStorage } from "./build/vanilla.js";
  *
- * const storage = new Experimental.LocalSaveStorage();
+ * const storage = new LocalSaveStorage();
  * storage.writeText("example.savestorage.key", "value");
  * console.log(storage.readText("example.savestorage.key"), storage.listKeys("example.savestorage.").length);
  * storage.removeText("example.savestorage.key");
@@ -141,9 +140,9 @@ export class LocalSaveStorage extends SaveStorage {
 //==============================================================================
 /**
  * @example <caption>메모리 저장소의 키 목록</caption>
- * import * as Experimental from "./src/experimental/experimental.js";
+ * import { MemorySaveStorage } from "./build/vanilla.js";
  *
- * const storage = new Experimental.MemorySaveStorage();
+ * const storage = new MemorySaveStorage();
  * storage.writeText("save.slot.a.0", "text");
  * console.log(storage.listKeys("save.slot."));
  */
@@ -220,9 +219,9 @@ export class MemorySaveStorage extends SaveStorage {
 //==============================================================================
 /**
  * @example <caption>메모리 클라우드</caption>
- * import * as Experimental from "./src/experimental/experimental.js";
+ * import { SaveCloudProvider } from "./build/vanilla.js";
  *
- * class MemoryCloud extends Experimental.SaveCloudProvider {
+ * class MemoryCloud extends SaveCloudProvider {
  * 	textBySlot = new Map();
  * 	upload(slotId, exportedText) {
  * 		this.textBySlot.set(slotId, exportedText);
