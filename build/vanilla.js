@@ -35317,6 +35317,9 @@ var Camera3D = class {
   #rawProjectionMatrix;
   #viewOffsetPosition;
   #viewOffsetRotation;
+  #relativeViewMatrix;
+  #relativeViewProjectionMatrix;
+  #isRelativeMatrixDirty;
   constructor() {
     this.#isOrthographic = false;
     this.#fieldOfViewRadian = 0.8;
@@ -35336,6 +35339,9 @@ var Camera3D = class {
     this.#rawProjectionMatrix = null;
     this.#viewOffsetPosition = Vector3.zero();
     this.#viewOffsetRotation = Vector3.zero();
+    this.#relativeViewMatrix = Matrix4.createIdentity();
+    this.#relativeViewProjectionMatrix = Matrix4.createIdentity();
+    this.#isRelativeMatrixDirty = true;
   }
   setPerspective(fieldOfViewRadian, nearDistance, farDistance) {
     this.clearRawMatrices();
@@ -35462,6 +35468,36 @@ var Camera3D = class {
     this.#viewProjectionMatrix = viewProjectionMatrix;
     this.#inverseViewProjectionMatrix = Matrix4.createInverse(viewProjectionMatrix);
     this.#isMatrixDirty = false;
+    this.#isRelativeMatrixDirty = true;
+  }
+  #refreshRelativeMatrices() {
+    this.#refreshMatrices();
+    if (!this.#isRelativeMatrixDirty) {
+      return;
+    }
+    let relativeViewMatrix = null;
+    const rawViewMatrix = this.#rawViewMatrix;
+    if (rawViewMatrix !== null) {
+      relativeViewMatrix = rawViewMatrix.clone();
+      const relativeElements = relativeViewMatrix.getElements();
+      relativeElements[12] = 0;
+      relativeElements[13] = 0;
+      relativeElements[14] = 0;
+    } else {
+      const eyeToTarget = this.#targetPosition.subtract(this.#eyePosition);
+      relativeViewMatrix = Matrix4.createLookAt(Vector3.zero(), eyeToTarget, this.#upDirection);
+    }
+    const offsetPosition = this.#viewOffsetPosition;
+    const offsetRotation = this.#viewOffsetRotation;
+    const hasViewOffset = offsetPosition.x !== 0 || offsetPosition.y !== 0 || offsetPosition.z !== 0 || offsetRotation.x !== 0 || offsetRotation.y !== 0 || offsetRotation.z !== 0;
+    if (hasViewOffset) {
+      relativeViewMatrix = createOffsetViewMatrix(relativeViewMatrix, offsetPosition, offsetRotation);
+    }
+    const relativeViewProjectionMatrix = this.#projectionMatrix.clone();
+    relativeViewProjectionMatrix.multiply(relativeViewMatrix);
+    this.#relativeViewMatrix = relativeViewMatrix;
+    this.#relativeViewProjectionMatrix = relativeViewProjectionMatrix;
+    this.#isRelativeMatrixDirty = false;
   }
   getViewMatrix() {
     this.#refreshMatrices();
@@ -35478,6 +35514,33 @@ var Camera3D = class {
   getInverseViewProjectionMatrix() {
     this.#refreshMatrices();
     return this.#inverseViewProjectionMatrix;
+  }
+  getRelativeViewMatrix() {
+    this.#refreshRelativeMatrices();
+    return this.#relativeViewMatrix;
+  }
+  getRelativeViewProjectionMatrix() {
+    this.#refreshRelativeMatrices();
+    return this.#relativeViewProjectionMatrix;
+  }
+  setClipDistances(nearDistance, farDistance) {
+    if (nearDistance === this.#nearDistance && farDistance === this.#farDistance) {
+      return;
+    }
+    this.#nearDistance = nearDistance;
+    this.#farDistance = farDistance;
+    this.#isMatrixDirty = true;
+  }
+  fitClipDistances(centerPosition, radius, minimumNearDistance = 0.01, maximumDepthRatio = 1e5) {
+    const eyePosition = this.#eyePosition;
+    const forward = this.#targetPosition.subtract(eyePosition).normalize();
+    const depth = forward.x * (centerPosition.x - eyePosition.x) + forward.y * (centerPosition.y - eyePosition.y) + forward.z * (centerPosition.z - eyePosition.z);
+    const farDistance = System88.Math.max(depth + radius, minimumNearDistance * 2);
+    let nearDistance = System88.Math.max(depth - radius, farDistance / System88.Math.max(1, maximumDepthRatio), minimumNearDistance);
+    if (nearDistance >= farDistance) {
+      nearDistance = farDistance * 0.5;
+    }
+    this.setClipDistances(nearDistance, farDistance);
   }
   readViewDepth(x, y, z) {
     const viewElements = this.getViewMatrix().getElements();
@@ -39298,6 +39361,7 @@ var CUBE_FACE_FORWARDS = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1
 var CUBE_FACE_UPS = [[0, 1, 0], [0, 1, 0], [0, 0, 1], [0, 0, 1], [0, 1, 0], [0, 1, 0]];
 var POINT_LIGHT_SHADOW_DEFAULT_NEAR = 0.05;
 var POINT_LIGHT_SHADOW_DEFAULT_FAR = 30;
+var ZERO_POSITION = System96.Object.freeze([0, 0, 0]);
 var ShadowUpdateMode = System96.Object.freeze({ everyFrame: "everyFrame", onChange: "onChange", interval: "interval" });
 function createDepthTarget(webGL2RenderingContext, resolution) {
   const previousTexture = webGL2RenderingContext.getParameter(webGL2RenderingContext.TEXTURE_BINDING_2D);
@@ -39387,6 +39451,46 @@ function createBasisViewMatrix(position, forward, up) {
   return matrix;
 }
 __name(createBasisViewMatrix, "createBasisViewMatrix");
+function createLightBasis(projectionMatrix, viewMatrix, eye, focusPosition) {
+  const viewElements = viewMatrix.getElements();
+  const rotation = new System96.Float32Array([viewElements[0], viewElements[1], viewElements[2], viewElements[4], viewElements[5], viewElements[6], viewElements[8], viewElements[9], viewElements[10]]);
+  let translation = [viewElements[12], viewElements[13], viewElements[14]];
+  if (eye !== null) {
+    const position = eye.position;
+    const unitsPerTexel = eye.unitsPerTexel;
+    const translationX = -(rotation[0] * position.x + rotation[3] * position.y + rotation[6] * position.z);
+    const translationY = -(rotation[1] * position.x + rotation[4] * position.y + rotation[7] * position.z);
+    const translationZ = -(rotation[2] * position.x + rotation[5] * position.y + rotation[8] * position.z);
+    translation = [System96.Math.round(translationX / unitsPerTexel) * unitsPerTexel, System96.Math.round(translationY / unitsPerTexel) * unitsPerTexel, translationZ];
+  }
+  return System96.Object.freeze({ projectionMatrix: projectionMatrix.clone(), rotation, translation, focusPosition: System96.Object.freeze(focusPosition) });
+}
+__name(createLightBasis, "createLightBasis");
+function createRelativeLightViewProjectionMatrix(lightBasis, renderOrigin) {
+  const rotation = lightBasis.rotation;
+  const translation = lightBasis.translation;
+  const originX = renderOrigin[0];
+  const originY = renderOrigin[1];
+  const originZ = renderOrigin[2];
+  const viewMatrix = Matrix4.createIdentity();
+  const viewElements = viewMatrix.getElements();
+  viewElements[0] = rotation[0];
+  viewElements[1] = rotation[1];
+  viewElements[2] = rotation[2];
+  viewElements[4] = rotation[3];
+  viewElements[5] = rotation[4];
+  viewElements[6] = rotation[5];
+  viewElements[8] = rotation[6];
+  viewElements[9] = rotation[7];
+  viewElements[10] = rotation[8];
+  viewElements[12] = translation[0] + (rotation[0] * originX + rotation[3] * originY + rotation[6] * originZ);
+  viewElements[13] = translation[1] + (rotation[1] * originX + rotation[4] * originY + rotation[7] * originZ);
+  viewElements[14] = translation[2] + (rotation[2] * originX + rotation[5] * originY + rotation[8] * originZ);
+  const viewProjectionMatrix = lightBasis.projectionMatrix.clone();
+  viewProjectionMatrix.multiply(viewMatrix);
+  return viewProjectionMatrix;
+}
+__name(createRelativeLightViewProjectionMatrix, "createRelativeLightViewProjectionMatrix");
 function readPointLightShadowNear(shadowNear, range) {
   const shadowRange = range !== void 0 && range > 0 ? range : POINT_LIGHT_SHADOW_DEFAULT_FAR;
   if (shadowNear === void 0) {
@@ -39413,6 +39517,7 @@ var ShadowMap = class extends Object2 {
   #depthBias;
   #normalBias;
   #focusStep;
+  #lightBasis;
   constructor(webGL2RenderingContext, resolution = 2048) {
     super();
     this.#webGL2RenderingContext = webGL2RenderingContext;
@@ -39425,6 +39530,7 @@ var ShadowMap = class extends Object2 {
     this.#depthBias = DEFAULT_SHADOW_DEPTH_BIAS;
     this.#normalBias = DEFAULT_SHADOW_NORMAL_BIAS;
     this.#focusStep = 0;
+    this.#lightBasis = createLightBasis(Matrix4.createIdentity(), Matrix4.createIdentity(), null, [0, 0, 0]);
   }
   updateLightMatrix(focusPosition, lightDirection, extent, nearDistance, farDistance) {
     const normalizedDirection = lightDirection.normalize();
@@ -39448,6 +39554,16 @@ var ShadowMap = class extends Object2 {
     const lightViewProjectionMatrix = orthographicMatrix.clone();
     lightViewProjectionMatrix.multiply(viewMatrix);
     this.#lightViewProjectionMatrix = lightViewProjectionMatrix;
+    this.#lightBasis = createLightBasis(orthographicMatrix, viewMatrix, { position: eyePosition, unitsPerTexel: worldUnitsPerTexel }, [focusPosition.x, focusPosition.y, focusPosition.z]);
+  }
+  getFocusPosition() {
+    return this.#lightBasis.focusPosition;
+  }
+  getRelativeLightViewProjectionMatrix(renderOrigin) {
+    return createRelativeLightViewProjectionMatrix(this.#lightBasis, renderOrigin);
+  }
+  getLightBasis() {
+    return this.#lightBasis;
   }
   beginRender() {
     bindShadowTarget(this.getWebGL2RenderingContext(), this.#shadowCache, this.getFramebuffer());
@@ -39581,9 +39697,12 @@ var ShadowAtlas = class extends Object2 {
   }
   createTile(position, forward, up, tangent, near, far) {
     const tileIndex = this.#tiles.length;
-    const viewProjectionMatrix = Matrix4.createPerspective(2 * System96.Math.atan(tangent), 1, near, far);
+    const projectionMatrix = Matrix4.createPerspective(2 * System96.Math.atan(tangent), 1, near, far);
+    const viewProjectionMatrix = projectionMatrix.clone();
     viewProjectionMatrix.multiply(createBasisViewMatrix(position, forward, up));
-    return { viewProjectionMatrix, x: tileIndex % this.#gridSize * this.#tileSize, y: System96.Math.floor(tileIndex / this.#gridSize) * this.#tileSize, size: this.#tileSize };
+    const relativeViewProjectionMatrix = projectionMatrix;
+    relativeViewProjectionMatrix.multiply(createBasisViewMatrix(ZERO_POSITION, forward, up));
+    return { viewProjectionMatrix, relativeViewProjectionMatrix, position: position.slice(), x: tileIndex % this.#gridSize * this.#tileSize, y: System96.Math.floor(tileIndex / this.#gridSize) * this.#tileSize, size: this.#tileSize };
   }
   beginRender() {
     bindShadowTarget(this.#webGL2RenderingContext, this.#shadowCache, this.#framebuffer);
@@ -40161,6 +40280,7 @@ ${JOINT_BLOCK_GLSL}
 uniform float skinned;
 uniform float instanced;
 uniform mat4 modelMatrix;
+uniform vec3 instanceOrigin;
 mat4 readSkinMatrix() {
 	if (skinned < 0.5) {
 		return mat4(1.0);
@@ -40171,7 +40291,7 @@ mat4 readModelMatrix() {
 	if (instanced < 0.5 || instanced > 1.5) {
 		return modelMatrix;
 	}
-	return mat4(vec4(instanceMatrix0.xyz, 0.0), vec4(instanceMatrix1.xyz, 0.0), vec4(instanceMatrix2.xyz, 0.0), vec4(instanceMatrix3.xyz, 1.0));
+	return mat4(vec4(instanceMatrix0.xyz, 0.0), vec4(instanceMatrix1.xyz, 0.0), vec4(instanceMatrix2.xyz, 0.0), vec4(instanceMatrix3.xyz + instanceOrigin, 1.0));
 }
 vec4 readInstanceTint() {
 	if (instanced < 0.5) {
@@ -41720,6 +41840,35 @@ var POINT_LIGHT_CULL_SCALE = 1.001;
 var POINT_LIGHT_CULL_MARGIN = 1e-3;
 var DRAW_LIGHT_SPHERE = [0, 0, 0, 0];
 var EMPTY_OPTIONS = System99.Object.freeze({});
+var ZERO_RENDER_ORIGIN = System99.Object.freeze([0, 0, 0]);
+function writeShiftedModelElements(target, modelElements, shiftX, shiftY, shiftZ) {
+  for (let column = 0; column < 4; ++column) {
+    const offset = column * 4;
+    const w = modelElements[offset + 3];
+    target[offset] = modelElements[offset] + shiftX * w;
+    target[offset + 1] = modelElements[offset + 1] + shiftY * w;
+    target[offset + 2] = modelElements[offset + 2] + shiftZ * w;
+    target[offset + 3] = w;
+  }
+  return target;
+}
+__name(writeShiftedModelElements, "writeShiftedModelElements");
+function readRelativeView(viewMatrix) {
+  const viewElements = viewMatrix.getElements();
+  const translationX = viewElements[12];
+  const translationY = viewElements[13];
+  const translationZ = viewElements[14];
+  const eyeX = -(viewElements[0] * translationX + viewElements[1] * translationY + viewElements[2] * translationZ);
+  const eyeY = -(viewElements[4] * translationX + viewElements[5] * translationY + viewElements[6] * translationZ);
+  const eyeZ = -(viewElements[8] * translationX + viewElements[9] * translationY + viewElements[10] * translationZ);
+  const relativeViewMatrix = viewMatrix.clone();
+  const relativeElements = relativeViewMatrix.getElements();
+  relativeElements[12] = 0;
+  relativeElements[13] = 0;
+  relativeElements[14] = 0;
+  return { viewMatrix: relativeViewMatrix, origin: [eyeX, eyeY, eyeZ] };
+}
+__name(readRelativeView, "readRelativeView");
 function writeMaterialBlockValues(values, options) {
   const tintColor = options.tintColor !== void 0 ? options.tintColor : WHITE_COLOR;
   const emissiveColor = options.emissiveColor !== void 0 ? options.emissiveColor : BLACK_COLOR;
@@ -42156,6 +42305,14 @@ var ToonRenderer = class {
   #morphWeightValues;
   #colorSpace;
   #textureQualityTracker;
+  #isCameraRelativeRendering = false;
+  #isRelativePass = false;
+  #renderOrigin = ZERO_RENDER_ORIGIN;
+  #shiftedModelElements = new System99.Float32Array(16);
+  #instanceBufferShift = new System99.Float64Array(3);
+  #hasInstanceBufferShift = false;
+  #isInstanceOriginWritten = false;
+  #cullLightOrigin = ZERO_RENDER_ORIGIN;
   constructor(webGL2RenderingContext, options = null) {
     this.#webGL2RenderingContext = webGL2RenderingContext;
     this.#colorSpace = options !== null && options.colorSpace !== void 0 ? readColorSpace(options.colorSpace) : readEngineColorSpace();
@@ -43430,8 +43587,9 @@ var ToonRenderer = class {
     webGL2RenderingContext.frontFace(webGL2RenderingContext.CCW);
     webGL2RenderingContext.colorMask(true, true, true, true);
   }
-  beginFrame(viewProjectionMatrix) {
+  beginFrame(viewProjectionMatrix, renderOrigin = null) {
     this.#textureQualityTracker.applyIfChanged(this.getWebGL2RenderingContext());
+    this.applyRenderOrigin(renderOrigin);
     const elements = viewProjectionMatrix.getElements();
     this.#viewProjectionElements.set(elements);
     this.#frustumPlanes = extractFrustumPlanes(viewProjectionMatrix);
@@ -43460,13 +43618,59 @@ var ToonRenderer = class {
     this.restoreState(false);
   }
   beginFrameWithCamera(camera) {
+    if (this.#isCameraRelativeRendering) {
+      const eyePosition = camera.getEyePosition();
+      const relativeViewProjectionMatrix = camera.getRelativeViewProjectionMatrix();
+      this.beginFrame(relativeViewProjectionMatrix, [eyePosition.x, eyePosition.y, eyePosition.z]);
+      return;
+    }
     const viewProjectionMatrix = camera.getViewProjectionMatrix();
     this.beginFrame(viewProjectionMatrix);
   }
   beginFrameWithMatrices(viewMatrix, projectionMatrix) {
+    if (this.#isCameraRelativeRendering) {
+      const relativeView = readRelativeView(viewMatrix);
+      const relativeViewProjectionMatrix = projectionMatrix.clone();
+      relativeViewProjectionMatrix.multiply(relativeView.viewMatrix);
+      this.beginFrame(relativeViewProjectionMatrix, relativeView.origin);
+      return;
+    }
     const viewProjectionMatrix = projectionMatrix.clone();
     viewProjectionMatrix.multiply(viewMatrix);
     this.beginFrame(viewProjectionMatrix);
+  }
+  setCameraRelativeRendering(isEnabled) {
+    this.#isCameraRelativeRendering = isEnabled === true;
+  }
+  isCameraRelativeRendering() {
+    return this.#isCameraRelativeRendering;
+  }
+  getRenderOrigin() {
+    return this.#renderOrigin;
+  }
+  applyRenderOrigin(renderOrigin) {
+    if (renderOrigin === null) {
+      this.#isRelativePass = false;
+      this.#renderOrigin = ZERO_RENDER_ORIGIN;
+      return;
+    }
+    this.#isRelativePass = true;
+    this.#renderOrigin = System99.Object.freeze([renderOrigin[0], renderOrigin[1], renderOrigin[2]]);
+  }
+  readShiftedModelElements(modelElements, worldOffset, target) {
+    const hasWorldOffset = worldOffset !== void 0 && worldOffset !== null;
+    if (!this.#isRelativePass && !hasWorldOffset) {
+      return modelElements;
+    }
+    const renderOrigin = this.#renderOrigin;
+    const shiftX = (hasWorldOffset ? worldOffset[0] : 0) - renderOrigin[0];
+    const shiftY = (hasWorldOffset ? worldOffset[1] : 0) - renderOrigin[1];
+    const shiftZ = (hasWorldOffset ? worldOffset[2] : 0) - renderOrigin[2];
+    return writeShiftedModelElements(target, modelElements, shiftX, shiftY, shiftZ);
+  }
+  isDrawVisible(mesh, modelMatrix, options) {
+    const modelElements = this.readShiftedModelElements(modelMatrix.getElements(), options.worldOffset, this.#shiftedModelElements);
+    return this.isVisible(mesh, modelElements);
   }
   getFrameCamera() {
     return { position: this.#cameraPosition, forward: this.#cameraForward, isMirrored: this.#isFrameMirrored };
@@ -43519,7 +43723,14 @@ var ToonRenderer = class {
   beginShadowPass(shadowMap) {
     const webGL2RenderingContext = this.getWebGL2RenderingContext();
     this.saveState();
-    const lightViewProjectionMatrix = shadowMap.getLightViewProjectionMatrix();
+    let lightViewProjectionMatrix = shadowMap.getLightViewProjectionMatrix();
+    if (this.#isCameraRelativeRendering) {
+      const focusPosition = shadowMap.getFocusPosition();
+      lightViewProjectionMatrix = shadowMap.getRelativeLightViewProjectionMatrix(focusPosition);
+      this.applyRenderOrigin(focusPosition);
+    } else {
+      this.applyRenderOrigin(null);
+    }
     this.#viewProjectionElements.set(lightViewProjectionMatrix.getElements());
     this.#frustumPlanes = extractFrustumPlanes(lightViewProjectionMatrix);
     this.#isShadowPass = true;
@@ -43546,7 +43757,14 @@ var ToonRenderer = class {
     webGL2RenderingContext.cullFace(webGL2RenderingContext.BACK);
   }
   setShadowAtlasTile(shadowAtlas, tileIndex) {
-    const viewProjectionMatrix = shadowAtlas.getTile(tileIndex).viewProjectionMatrix;
+    const tile = shadowAtlas.getTile(tileIndex);
+    let viewProjectionMatrix = tile.viewProjectionMatrix;
+    if (this.#isCameraRelativeRendering) {
+      viewProjectionMatrix = tile.relativeViewProjectionMatrix;
+      this.applyRenderOrigin(tile.position);
+    } else {
+      this.applyRenderOrigin(null);
+    }
     this.#viewProjectionElements.set(viewProjectionMatrix.getElements());
     this.#frustumPlanes = extractFrustumPlanes(viewProjectionMatrix);
     this.#frameSerial += 1;
@@ -43576,7 +43794,7 @@ var ToonRenderer = class {
     if (mesh === null) {
       return;
     }
-    const modelElements = modelMatrix.getElements();
+    const modelElements = this.readShiftedModelElements(modelMatrix.getElements(), options.worldOffset, this.#shiftedModelElements);
     const isCulled = options.isCulled !== false;
     if (isCulled && !this.isVisible(mesh, modelElements)) {
       this.#frameStatistics.culledObjectCount += 1;
@@ -43597,8 +43815,11 @@ var ToonRenderer = class {
     }
     const instanceData = this.#instanceData;
     let instanceCount = 0;
+    const sharedWorldOffset = options.worldOffset;
+    const shiftedElements = this.#shiftedModelElements;
     for (const instance of instances) {
-      const modelElements = instance.modelMatrix.getElements();
+      const worldOffset = instance.worldOffset !== void 0 && instance.worldOffset !== null ? instance.worldOffset : sharedWorldOffset;
+      const modelElements = this.readShiftedModelElements(instance.modelMatrix.getElements(), worldOffset, shiftedElements);
       if (isCulled && !this.isVisible(mesh, modelElements)) {
         this.#frameStatistics.culledObjectCount += 1;
         continue;
@@ -43636,19 +43857,38 @@ var ToonRenderer = class {
     if (count <= 0) {
       return;
     }
-    if (options.isCulled !== false && writeInstanceBufferSphere(INSTANCE_BUFFER_SPHERE, mesh, instanceBuffer) && !isSphereInFrustum(this.#frustumPlanes, INSTANCE_BUFFER_SPHERE)) {
-      this.#frameStatistics.culledObjectCount += count;
-      return;
+    const modelElements = this.readShiftedModelElements(IDENTITY_ELEMENTS, options.worldOffset, this.#shiftedModelElements);
+    const instanceBufferShift = this.#instanceBufferShift;
+    instanceBufferShift[0] = modelElements[12];
+    instanceBufferShift[1] = modelElements[13];
+    instanceBufferShift[2] = modelElements[14];
+    const hasInstanceBufferShift = modelElements !== IDENTITY_ELEMENTS;
+    if (options.isCulled !== false && writeInstanceBufferSphere(INSTANCE_BUFFER_SPHERE, mesh, instanceBuffer)) {
+      if (hasInstanceBufferShift) {
+        INSTANCE_BUFFER_SPHERE[0] += instanceBufferShift[0];
+        INSTANCE_BUFFER_SPHERE[1] += instanceBufferShift[1];
+        INSTANCE_BUFFER_SPHERE[2] += instanceBufferShift[2];
+      }
+      if (!isSphereInFrustum(this.#frustumPlanes, INSTANCE_BUFFER_SPHERE)) {
+        this.#frameStatistics.culledObjectCount += count;
+        return;
+      }
     }
     this.#frameStatistics.drawnObjectCount += count;
     this.#drawBoundsKind = DRAW_BOUNDS_INSTANCE_BUFFER;
-    this.drawWithCount(mesh, IDENTITY_ELEMENTS, count, options, instanceBuffer);
+    this.#hasInstanceBufferShift = hasInstanceBufferShift;
+    try {
+      this.drawWithCount(mesh, modelElements, count, options, instanceBuffer);
+    } finally {
+      this.#hasInstanceBufferShift = false;
+    }
   }
   drawMeshOutline(mesh, modelMatrix, options = EMPTY_OPTIONS) {
     if (mesh === null || mesh.outlineVertexArray === null || options.hasOutline === false || this.#isShadowPass) {
       return;
     }
-    this.drawWithCount(mesh, modelMatrix.getElements(), 0, options, null, DRAW_PART_OUTLINE);
+    const modelElements = this.readShiftedModelElements(modelMatrix.getElements(), options.worldOffset, this.#shiftedModelElements);
+    this.drawWithCount(mesh, modelElements, 0, options, null, DRAW_PART_OUTLINE);
   }
   drawMeshBody(mesh, modelMatrix, options = EMPTY_OPTIONS) {
     if (mesh === null) {
@@ -43656,7 +43896,8 @@ var ToonRenderer = class {
     }
     this.#frameStatistics.drawnObjectCount += 1;
     this.#drawBoundsKind = DRAW_BOUNDS_MODEL;
-    this.drawWithCount(mesh, modelMatrix.getElements(), 0, options, null, DRAW_PART_BODY);
+    const modelElements = this.readShiftedModelElements(modelMatrix.getElements(), options.worldOffset, this.#shiftedModelElements);
+    this.drawWithCount(mesh, modelElements, 0, options, null, DRAW_PART_BODY);
   }
   readMaterialBlock(options) {
     return this.readEntryMaterialBlock(this.readDrawEntry(options), options);
@@ -43678,9 +43919,12 @@ var ToonRenderer = class {
       this.#instanceData = new System99.Float32Array(floatCount);
     }
     const instanceData = this.#instanceData;
+    const worldOffset = options.worldOffset;
+    const shiftedElements = this.#shiftedModelElements;
     for (let index = 0; index < count; ++index) {
       const offset = index * TOON_INSTANCE_FLOAT_COUNT;
-      instanceData.set(modelMatrixList[start + index].getElements(), offset);
+      const modelElements = this.readShiftedModelElements(modelMatrixList[start + index].getElements(), worldOffset, shiftedElements);
+      instanceData.set(modelElements, offset);
       instanceData[offset + 3] = 0;
       instanceData[offset + 7] = 0;
       instanceData[offset + 11] = 0;
@@ -43836,8 +44080,15 @@ var ToonRenderer = class {
   writeFrameBlockValues(values) {
     values.set(this.#viewProjectionElements, 0);
     const shadowInput = this.#shadowInput;
+    const isRelativePass = this.#isRelativePass;
+    const renderOrigin = this.#renderOrigin;
     if (shadowInput !== null) {
-      values.set(shadowInput.lightViewProjectionMatrix.getElements(), 16);
+      if (isRelativePass) {
+        const relativeLightMatrix = createRelativeLightViewProjectionMatrix(shadowInput.lightBasis, renderOrigin);
+        values.set(relativeLightMatrix.getElements(), 16);
+      } else {
+        values.set(shadowInput.lightViewProjectionMatrix.getElements(), 16);
+      }
     }
     const cameraPosition = this.#cameraPosition;
     const cameraForward = this.#cameraForward;
@@ -43890,9 +44141,9 @@ var ToonRenderer = class {
           values[132 + light.lightIndex * 4] = slot + 1;
         }
         const offset = slot * 4;
-        values[68 + offset] = light.position[0];
-        values[69 + offset] = light.position[1];
-        values[70 + offset] = light.position[2];
+        values[68 + offset] = light.position[0] - renderOrigin[0];
+        values[69 + offset] = light.position[1] - renderOrigin[1];
+        values[70 + offset] = light.position[2] - renderOrigin[2];
         values[71 + offset] = light.near;
         values[84 + offset] = light.forward[0];
         values[85 + offset] = light.forward[1];
@@ -43907,11 +44158,13 @@ var ToonRenderer = class {
     }
   }
   uploadLightUniforms(entry, lightSet) {
-    if (entry.lightSet === lightSet && entry.lightVersion === lightSet.getVersion()) {
+    const renderOrigin = this.#renderOrigin;
+    if (entry.lightSet === lightSet && entry.lightVersion === lightSet.getVersion() && entry.lightOrigin === renderOrigin) {
       return;
     }
     entry.lightSet = lightSet;
     entry.lightVersion = lightSet.getVersion();
+    entry.lightOrigin = renderOrigin;
     const webGL2RenderingContext = this.getWebGL2RenderingContext();
     const shaderProgram = entry.program;
     const sunDirection = lightSet.getSunDirection();
@@ -43974,7 +44227,7 @@ var ToonRenderer = class {
     coneValues.fill(0);
     for (let lightIndex = 0; lightIndex < pointLightCount; ++lightIndex) {
       const pointLight = pointLights[lightIndex];
-      positionValues.set([pointLight.position[0], pointLight.position[1], pointLight.position[2], pointLight.range], lightIndex * 4);
+      positionValues.set([pointLight.position[0] - renderOrigin[0], pointLight.position[1] - renderOrigin[1], pointLight.position[2] - renderOrigin[2], pointLight.range], lightIndex * 4);
       colorValues.set([pointLight.color[0] * pointLight.intensity, pointLight.color[1] * pointLight.intensity, pointLight.color[2] * pointLight.intensity], lightIndex * 3);
       shapeValues.set([pointLight.decay, pointLight.rangeExponent, pointLight.wrap], lightIndex * 3);
       if (pointLight.direction !== null) {
@@ -43995,7 +44248,8 @@ var ToonRenderer = class {
     if (drawBoundsKind === DRAW_BOUNDS_UNKNOWN2 || !state[DRAW_STATE_IS_CULLED]) {
       return 0;
     }
-    if (this.#cullLightSet !== lightSet || this.#cullLightVersion !== lightSet.getVersion()) {
+    const renderOrigin = this.#renderOrigin;
+    if (this.#cullLightSet !== lightSet || this.#cullLightVersion !== lightSet.getVersion() || this.#cullLightOrigin !== renderOrigin) {
       const pointLights = lightSet.getPointLights();
       const pointLightCount = lightSet.getPointLightCount();
       const values = this.#cullLightValues;
@@ -44004,14 +44258,15 @@ var ToonRenderer = class {
         const pointLight = pointLights[lightIndex];
         if (pointLight.range > 0) {
           bits |= 1 << lightIndex;
-          values[lightIndex * 4] = pointLight.position[0];
-          values[lightIndex * 4 + 1] = pointLight.position[1];
-          values[lightIndex * 4 + 2] = pointLight.position[2];
+          values[lightIndex * 4] = pointLight.position[0] - renderOrigin[0];
+          values[lightIndex * 4 + 1] = pointLight.position[1] - renderOrigin[1];
+          values[lightIndex * 4 + 2] = pointLight.position[2] - renderOrigin[2];
           values[lightIndex * 4 + 3] = pointLight.range;
         }
       }
       this.#cullLightSet = lightSet;
       this.#cullLightVersion = lightSet.getVersion();
+      this.#cullLightOrigin = renderOrigin;
       this.#cullLightBits = bits;
     }
     const cullableBits = this.#cullLightBits;
@@ -44026,6 +44281,12 @@ var ToonRenderer = class {
     if (drawBoundsKind === DRAW_BOUNDS_INSTANCE_BUFFER) {
       if (instanceBuffer === null || !writeInstanceBufferSphere(sphere, mesh, instanceBuffer)) {
         return 0;
+      }
+      if (this.#hasInstanceBufferShift) {
+        const instanceBufferShift = this.#instanceBufferShift;
+        sphere[0] += instanceBufferShift[0];
+        sphere[1] += instanceBufferShift[1];
+        sphere[2] += instanceBufferShift[2];
       }
       return this.readSphereCulledMask(sphere, cullableBits, cullableBits);
     }
@@ -44062,9 +44323,17 @@ var ToonRenderer = class {
     }
     return culledMask;
   }
-  uploadDrawUniforms(shaderProgram, modelElements, isSkinned, instancedMode, jointMatrices) {
+  uploadDrawUniforms(shaderProgram, modelElements, isSkinned, instancedMode, jointMatrices, instanceOrigin = null) {
     this.writeUniformMatrix4(shaderProgram, "modelMatrix", modelElements);
     this.writeUniformFloats(shaderProgram, "instanced", 1, instancedMode);
+    if (instancedMode === 1) {
+      if (instanceOrigin !== null) {
+        this.writeUniformFloats(shaderProgram, "instanceOrigin", 3, instanceOrigin[0], instanceOrigin[1], instanceOrigin[2]);
+        this.#isInstanceOriginWritten = true;
+      } else if (this.#isInstanceOriginWritten) {
+        this.writeUniformFloats(shaderProgram, "instanceOrigin", 3, 0, 0, 0);
+      }
+    }
     this.writeUniformFloats(shaderProgram, "skinned", 1, isSkinned ? 1 : 0);
     if (isSkinned) {
       this.#jointBlockBuffer.upload(jointMatrices);
@@ -44434,11 +44703,15 @@ var ToonRenderer = class {
     let instancedMode = isInstanced ? 1 : 0;
     let bodyVertexArray = mesh.bodyVertexArray;
     let outlineVertexArray = mesh.outlineVertexArray;
+    let instanceOrigin = null;
     if (instanceBuffer !== null) {
       const vertexArrays2 = this.readInstanceVertexArrays(mesh, instanceBuffer);
       bodyVertexArray = vertexArrays2.body;
       outlineVertexArray = vertexArrays2.outline;
       instancedMode = instanceLayout.hasMatrix() ? 1 : 2;
+      if (instancedMode === 1 && this.#hasInstanceBufferShift) {
+        instanceOrigin = this.#instanceBufferShift;
+      }
       if (!instanceLayout.hasTint()) {
         webGL2RenderingContext.vertexAttrib4f(TOON_ATTRIBUTE_LOCATIONS.instanceTint, 1, 1, 1, 1);
       }
@@ -44460,7 +44733,7 @@ var ToonRenderer = class {
       const depthEntry = isAlphaTested ? this.readDepthAlphaTestEntry(programSet, material, instanceLayout, isMorphed) : programSet.depth;
       depthEntry.program.useProgram();
       this.uploadFrameUniforms(depthEntry);
-      this.uploadDrawUniforms(depthEntry.program, modelElements, isSkinned, instancedMode, jointMatrices);
+      this.uploadDrawUniforms(depthEntry.program, modelElements, isSkinned, instancedMode, jointMatrices, instanceOrigin);
       if (isMorphed) {
         this.uploadMorphUniforms(depthEntry.program, mesh.morph, morphWeights);
       }
@@ -44502,7 +44775,7 @@ var ToonRenderer = class {
       const outlineProgram = outlineEntry.program;
       outlineProgram.useProgram();
       this.uploadFrameUniforms(outlineEntry);
-      this.uploadDrawUniforms(outlineProgram, modelElements, isSkinned, instancedMode, jointMatrices);
+      this.uploadDrawUniforms(outlineProgram, modelElements, isSkinned, instancedMode, jointMatrices, instanceOrigin);
       if (isMorphed) {
         this.uploadMorphUniforms(outlineProgram, mesh.outlineMorph, morphWeights);
       }
@@ -44565,7 +44838,7 @@ var ToonRenderer = class {
       this.#frameStatistics.culledPointLightCount += readBitCount(pointLightCulledMask);
     }
     this.writeUniform1i(solidProgram, "pointLightCulledMask", pointLightCulledMask);
-    this.uploadDrawUniforms(solidProgram, modelElements, isSkinned, instancedMode, jointMatrices);
+    this.uploadDrawUniforms(solidProgram, modelElements, isSkinned, instancedMode, jointMatrices, instanceOrigin);
     if (isMorphed) {
       this.uploadMorphUniforms(solidProgram, mesh.morph, morphWeights);
     }
@@ -44727,7 +45000,7 @@ var ToonRenderer = class {
     }
     const lightViewProjectionMatrix = shadowMap.getLightViewProjectionMatrix();
     const resolution = shadowMap.getResolution();
-    this.#shadowInput = { depthTexture: shadowMap.getDepthTexture(), lightViewProjectionMatrix, resolution, strength, bias: readShadowBias(lightViewProjectionMatrix, resolution, shadowMap.getDepthBias(), shadowMap.getNormalBias()) };
+    this.#shadowInput = { depthTexture: shadowMap.getDepthTexture(), lightViewProjectionMatrix, lightBasis: shadowMap.getLightBasis(), resolution, strength, bias: readShadowBias(lightViewProjectionMatrix, resolution, shadowMap.getDepthBias(), shadowMap.getNormalBias()) };
   }
   setAmbientOcclusionTexture(texture, directLightingStrength = 0) {
     this.#frameSerial += 1;
@@ -51494,6 +51767,7 @@ uniform float instanced;
 uniform float instanceLineIds;
 uniform mat4 viewProjectionMatrix;
 uniform mat4 modelMatrix;
+uniform vec3 instanceOrigin;
 uniform float lineId;
 out vec3 worldNormal;
 flat out float surfaceLineId;
@@ -51505,7 +51779,7 @@ ${morphChunk}mat4 readSkinMatrix() {
 }
 void main() {
 ${morphLines}	mat4 skinMatrix = readSkinMatrix();
-	mat4 objectMatrix = instanced > 0.5 ? mat4(vec4(instanceMatrix0.xyz, 0.0), vec4(instanceMatrix1.xyz, 0.0), vec4(instanceMatrix2.xyz, 0.0), vec4(instanceMatrix3.xyz, 1.0)) : modelMatrix;
+	mat4 objectMatrix = instanced > 0.5 ? mat4(vec4(instanceMatrix0.xyz, 0.0), vec4(instanceMatrix1.xyz, 0.0), vec4(instanceMatrix2.xyz, 0.0), vec4(instanceMatrix3.xyz + instanceOrigin, 1.0)) : modelMatrix;
 	worldNormal = transpose(inverse(mat3(objectMatrix) * mat3(skinMatrix))) * ${normalName};
 	surfaceLineId = instanced < 0.5 || instanceLineIds < 0.5 ? lineId : (instanceLineIds < 1.5 ? instanceTint.x : instanceLineId);
 	gl_Position = viewProjectionMatrix * objectMatrix * skinMatrix * vec4(${positionName}, 1.0);
@@ -52007,6 +52281,10 @@ var ToonScreenOutline = class {
   #appliedQualityChangeSerial;
   #isHdrOutput;
   #frame;
+  #renderOrigin = null;
+  #shiftedModelElements = new System124.Float32Array(16);
+  #lineInstanceOrigin = new System124.Float64Array(3);
+  #lineMorphInstanceOrigin = new System124.Float64Array(3);
   #savedState;
   #instanceData;
   #batchSlots;
@@ -52196,9 +52474,10 @@ var ToonScreenOutline = class {
   getLineTarget() {
     return this.#lineTarget;
   }
-  beginLineIds(viewMatrix, projectionMatrix) {
+  beginLineIds(viewMatrix, projectionMatrix, renderOrigin = null) {
     this.followQualitySettings();
     const webGL2RenderingContext = this.#webGL2RenderingContext;
+    this.#renderOrigin = renderOrigin !== null ? [renderOrigin[0], renderOrigin[1], renderOrigin[2]] : null;
     const viewElements = viewMatrix.getElements();
     const projectionElements = projectionMatrix.getElements();
     const viewport = webGL2RenderingContext.getParameter(webGL2RenderingContext.VIEWPORT);
@@ -52236,19 +52515,33 @@ var ToonScreenOutline = class {
     this.#isLineMorphFrameDirty = true;
     return true;
   }
-  acceptMesh(mesh, modelElements, isCulled) {
-    if (this.#savedState === null || isCulled && !this.isVisible(mesh, modelElements)) {
+  acceptMesh(mesh, modelElements, isCulled, worldOffset = null) {
+    const shiftedElements = this.readShiftedModelElements(modelElements, worldOffset);
+    if (this.#savedState === null || isCulled && !this.isVisible(mesh, shiftedElements)) {
       return false;
     }
-    this.addDrawnDistance(mesh, modelElements);
+    this.addDrawnDistance(mesh, shiftedElements);
     return true;
+  }
+  readShiftedModelElements(modelElements, worldOffset) {
+    const hasWorldOffset = worldOffset !== void 0 && worldOffset !== null;
+    const renderOrigin = this.#renderOrigin;
+    if (renderOrigin === null && !hasWorldOffset) {
+      return modelElements;
+    }
+    const origin = renderOrigin !== null ? renderOrigin : ZERO_RENDER_ORIGIN;
+    const shiftX = (hasWorldOffset ? worldOffset[0] : 0) - origin[0];
+    const shiftY = (hasWorldOffset ? worldOffset[1] : 0) - origin[1];
+    const shiftZ = (hasWorldOffset ? worldOffset[2] : 0) - origin[2];
+    return writeShiftedModelElements(this.#shiftedModelElements, modelElements, shiftX, shiftY, shiftZ);
   }
   drawMeshBatch(mesh, modelMatrixList, lineIdList, start, count, options, slotIndex, isMirrored = false) {
     if (this.#savedState === null || count <= 0) {
       return;
     }
+    const worldOffset = options.worldOffset;
     if (count === 1) {
-      this.drawWithCount(mesh, modelMatrixList[start].getElements(), 0, lineIdList[start], 0, isMirrored, options, mesh.bodyVertexArray);
+      this.drawWithCount(mesh, this.readShiftedModelElements(modelMatrixList[start].getElements(), worldOffset), 0, lineIdList[start], 0, isMirrored, options, mesh.bodyVertexArray);
       return;
     }
     const webGL2RenderingContext = this.#webGL2RenderingContext;
@@ -52258,7 +52551,7 @@ var ToonScreenOutline = class {
     const instanceData = this.#instanceData;
     for (let index = 0; index < count; ++index) {
       const offset = index * TOON_INSTANCE_FLOAT_COUNT;
-      instanceData.set(modelMatrixList[start + index].getElements(), offset);
+      instanceData.set(this.readShiftedModelElements(modelMatrixList[start + index].getElements(), worldOffset), offset);
       instanceData[offset + 16] = System124.Math.max(0, System124.Math.min(TOON_SCREEN_OUTLINE_MAXIMUM_LINE_ID, lineIdList[start + index]));
       instanceData[offset + 17] = 0;
       instanceData[offset + 18] = 0;
@@ -52308,7 +52601,7 @@ var ToonScreenOutline = class {
     if (mesh === null || mesh === void 0 || this.#savedState === null) {
       return;
     }
-    const modelElements = modelMatrix.getElements();
+    const modelElements = this.readShiftedModelElements(modelMatrix.getElements(), options.worldOffset);
     if (options.isCulled !== false && !this.isVisible(mesh, modelElements)) {
       return;
     }
@@ -52328,7 +52621,8 @@ var ToonScreenOutline = class {
     const isCulled = options.isCulled !== false;
     let instanceCount = 0;
     for (const instance of instances) {
-      const modelElements = instance.modelMatrix.getElements();
+      const worldOffset = instance.worldOffset !== void 0 && instance.worldOffset !== null ? instance.worldOffset : options.worldOffset;
+      const modelElements = this.readShiftedModelElements(instance.modelMatrix.getElements(), worldOffset);
       if (isCulled && !this.isVisible(mesh, modelElements)) {
         continue;
       }
@@ -52362,8 +52656,20 @@ var ToonScreenOutline = class {
       return;
     }
     const isCulled = options.isCulled !== false;
-    if (isCulled && writeInstanceBufferSphere(INSTANCE_BUFFER_SPHERE2, mesh, instanceBuffer) && !isSphereInFrustum(this.#frame.frustumPlanes, INSTANCE_BUFFER_SPHERE2)) {
-      return;
+    const shiftElements = this.readShiftedModelElements(IDENTITY_ELEMENTS2, options.worldOffset);
+    const hasShift = shiftElements !== IDENTITY_ELEMENTS2;
+    const shiftX = shiftElements[12];
+    const shiftY = shiftElements[13];
+    const shiftZ = shiftElements[14];
+    if (isCulled && writeInstanceBufferSphere(INSTANCE_BUFFER_SPHERE2, mesh, instanceBuffer)) {
+      if (hasShift) {
+        INSTANCE_BUFFER_SPHERE2[0] += shiftX;
+        INSTANCE_BUFFER_SPHERE2[1] += shiftY;
+        INSTANCE_BUFFER_SPHERE2[2] += shiftZ;
+      }
+      if (!isSphereInFrustum(this.#frame.frustumPlanes, INSTANCE_BUFFER_SPHERE2)) {
+        return;
+      }
     }
     if (this.#widthUnit === ToonOutlineWidthUnit.world && this.#focusDistance <= 0 && this.#frame.isPerspective && instanceBuffer.data !== null) {
       let matrixOffset = 0;
@@ -52374,16 +52680,18 @@ var ToonScreenOutline = class {
       }
       for (let instanceIndex = 0; instanceIndex < count; ++instanceIndex) {
         const offset = instanceIndex * layoutFloatCount + matrixOffset;
-        const modelElements = instanceBuffer.data.subarray(offset, offset + 16);
+        const bufferElements = instanceBuffer.data.subarray(offset, offset + 16);
+        const modelElements = hasShift ? writeShiftedModelElements(this.#shiftedModelElements, bufferElements, shiftX, shiftY, shiftZ) : bufferElements;
         if (!isCulled || this.isVisible(mesh, modelElements)) {
           this.addDrawnDistance(mesh, modelElements);
         }
       }
     }
     const vertexArrays = instanceBuffer.renderer.readInstanceVertexArrays(mesh, instanceBuffer);
-    this.drawWithCount(mesh, IDENTITY_ELEMENTS2, count, lineId, instanceLayout.hasLineId() ? 2 : 0, options.isMirrored === true, options, vertexArrays.body);
+    const instanceOrigin = hasShift ? [shiftX, shiftY, shiftZ] : null;
+    this.drawWithCount(mesh, IDENTITY_ELEMENTS2, count, lineId, instanceLayout.hasLineId() ? 2 : 0, options.isMirrored === true, options, vertexArrays.body, instanceOrigin);
   }
-  drawWithCount(mesh, modelElements, instanceCount, lineId, lineIdSource, isMirrored, options, vertexArray) {
+  drawWithCount(mesh, modelElements, instanceCount, lineId, lineIdSource, isMirrored, options, vertexArray, instanceOrigin = null) {
     const webGL2RenderingContext = this.#webGL2RenderingContext;
     const morphWeights = readActiveMorphWeights(mesh, options.morphWeights);
     const isMorphed = morphWeights !== null;
@@ -52416,6 +52724,16 @@ var ToonScreenOutline = class {
       webGL2RenderingContext.uniform1f(lineProgram.getUniformLocation("skinned"), skinnedValue);
     }
     webGL2RenderingContext.uniform1f(lineProgram.getUniformLocation("lineId"), System124.Math.max(0, System124.Math.min(TOON_SCREEN_OUTLINE_MAXIMUM_LINE_ID, lineId)));
+    if (instanceCount > 0) {
+      const origin = instanceOrigin !== null ? instanceOrigin : ZERO_RENDER_ORIGIN;
+      const writtenOrigin = isMorphed ? this.#lineMorphInstanceOrigin : this.#lineInstanceOrigin;
+      if (writtenOrigin[0] !== origin[0] || writtenOrigin[1] !== origin[1] || writtenOrigin[2] !== origin[2]) {
+        writtenOrigin[0] = origin[0];
+        writtenOrigin[1] = origin[1];
+        writtenOrigin[2] = origin[2];
+        webGL2RenderingContext.uniform3f(lineProgram.getUniformLocation("instanceOrigin"), origin[0], origin[1], origin[2]);
+      }
+    }
     if (lineUniformValues[3] !== lineFlags) {
       lineUniformValues[3] = lineFlags;
       webGL2RenderingContext.uniform1f(lineProgram.getUniformLocation("lineFlags"), lineFlags);
@@ -52464,6 +52782,7 @@ var ToonScreenOutline = class {
     webGL2RenderingContext.uniform1i(lineMorphProgram.getUniformLocation("morphTexture"), LINE_MORPH_TEXTURE_UNIT);
     webGL2RenderingContext.useProgram(previousProgram);
     this.#lineMorphProgram = lineMorphProgram;
+    this.#lineMorphInstanceOrigin.fill(0);
     this.#isLineMorphFrameDirty = true;
     return lineMorphProgram;
   }
@@ -61110,9 +61429,80 @@ function writeCasterRecord(record, item) {
   if (morphWeights !== null) {
     isChanged = writeRecordValues(values, index, morphWeights, morphWeights.length) || isChanged;
   }
+  isChanged = writeCasterWorldOffsets(record, item) || isChanged;
   return isChanged;
 }
 __name(writeCasterRecord, "writeCasterRecord");
+function writeCasterWorldOffsets(record, item) {
+  const instances = item.instances;
+  let hasWorldOffset = isWorldOffset(item.options.worldOffset);
+  if (instances !== null) {
+    for (let instanceIndex = 0; instanceIndex < instances.length && !hasWorldOffset; ++instanceIndex) {
+      hasWorldOffset = isWorldOffset(instances[instanceIndex].worldOffset);
+    }
+  }
+  const previousOffsets = record.worldOffsets !== void 0 ? record.worldOffsets : null;
+  if (!hasWorldOffset) {
+    record.worldOffsets = null;
+    return previousOffsets !== null;
+  }
+  const valueCount = 3 + (instances !== null ? instances.length * 3 : 0);
+  let offsets = previousOffsets;
+  let isChanged = false;
+  if (offsets === null || offsets.length !== valueCount) {
+    offsets = new System156.Float64Array(valueCount);
+    record.worldOffsets = offsets;
+    isChanged = true;
+  }
+  isChanged = writeWorldOffsetValues(offsets, 0, item.options.worldOffset) || isChanged;
+  if (instances !== null) {
+    for (let instanceIndex = 0; instanceIndex < instances.length; ++instanceIndex) {
+      isChanged = writeWorldOffsetValues(offsets, 3 + instanceIndex * 3, instances[instanceIndex].worldOffset) || isChanged;
+    }
+  }
+  return isChanged;
+}
+__name(writeCasterWorldOffsets, "writeCasterWorldOffsets");
+function writeSplitValues(values, offset, source) {
+  for (let index = 0; index < 3; ++index) {
+    const value = source[index];
+    const high = System156.Math.fround(value);
+    values[offset + index] = high;
+    values[offset + 3 + index] = value - high;
+  }
+}
+__name(writeSplitValues, "writeSplitValues");
+function writeWorldOffsetValues(values, offset, worldOffset) {
+  let isChanged = false;
+  for (let index = 0; index < 3; ++index) {
+    const value = isWorldOffset(worldOffset) ? worldOffset[index] : 0;
+    if (values[offset + index] !== value) {
+      values[offset + index] = value;
+      isChanged = true;
+    }
+  }
+  return isChanged;
+}
+__name(writeWorldOffsetValues, "writeWorldOffsetValues");
+function isWorldOffset(worldOffset) {
+  return worldOffset !== void 0 && worldOffset !== null;
+}
+__name(isWorldOffset, "isWorldOffset");
+function isSameWorldOffset(worldOffset, otherWorldOffset) {
+  const hasWorldOffset = isWorldOffset(worldOffset);
+  if (!hasWorldOffset || !isWorldOffset(otherWorldOffset)) {
+    return hasWorldOffset === isWorldOffset(otherWorldOffset);
+  }
+  return worldOffset[0] === otherWorldOffset[0] && worldOffset[1] === otherWorldOffset[1] && worldOffset[2] === otherWorldOffset[2];
+}
+__name(isSameWorldOffset, "isSameWorldOffset");
+function readRelativeViewDepth(viewElements, renderOrigin, position) {
+  const relativeX = position.x - renderOrigin[0];
+  const relativeY = position.y - renderOrigin[1];
+  const relativeZ = position.z - renderOrigin[2];
+  return -(viewElements[2] * relativeX + viewElements[6] * relativeY + viewElements[10] * relativeZ + viewElements[14]);
+}
+__name(readRelativeViewDepth, "readRelativeViewDepth");
 function writeRecordValue(values, index, value) {
   const rounded = System156.Math.fround(value);
   if (values[index] !== rounded) {
@@ -61145,7 +61535,7 @@ function setListLength(list, length) {
 }
 __name(setListLength, "setListLength");
 function isBatchableItem(item, other) {
-  return other.mesh === item.mesh && other.modelMatrix !== null && other.instances === null && other.instanceBuffer === null && other.materialBlock === item.materialBlock && other.mirrorSign === item.mirrorSign && isSameBatchState(item.state, other.state);
+  return other.mesh === item.mesh && other.modelMatrix !== null && other.instances === null && other.instanceBuffer === null && other.materialBlock === item.materialBlock && other.mirrorSign === item.mirrorSign && isSameBatchState(item.state, other.state) && isSameWorldOffset(item.options.worldOffset, other.options.worldOffset);
 }
 __name(isBatchableItem, "isBatchableItem");
 function isSameValues(values, other) {
@@ -61283,6 +61673,7 @@ var ToonDrawQueue = class {
   #afterPostProcessRenderer;
   #afterPostProcessViewMatrix;
   #afterPostProcessViewProjectionMatrix;
+  #afterPostProcessRenderOrigin = null;
   #afterPostProcessCallback;
   constructor() {
     this.#itemList = [];
@@ -61308,7 +61699,7 @@ var ToonDrawQueue = class {
     this.#casterList = [];
     this.#staticCasterList = [];
     this.#dynamicCasterList = [];
-    this.#lightKey = new System156.Float32Array(17);
+    this.#lightKey = new System156.Float32Array(24);
     this.#localLightKey = new System156.Float32Array(0);
     this.#lineGroupPool = [];
     this.#lineGroupCount = 0;
@@ -61517,6 +61908,12 @@ var ToonDrawQueue = class {
     depthPosition.x = elements[0] * center[0] + elements[4] * center[1] + elements[8] * center[2] + elements[12];
     depthPosition.y = elements[1] * center[0] + elements[5] * center[1] + elements[9] * center[2] + elements[13];
     depthPosition.z = elements[2] * center[0] + elements[6] * center[1] + elements[10] * center[2] + elements[14];
+    const worldOffset = options.worldOffset;
+    if (isWorldOffset(worldOffset)) {
+      depthPosition.x += worldOffset[0];
+      depthPosition.y += worldOffset[1];
+      depthPosition.z += worldOffset[2];
+    }
   }
   createItem(mesh, modelMatrix, options = {}) {
     return new ToonDrawItem(mesh, modelMatrix, options);
@@ -61543,6 +61940,12 @@ var ToonDrawQueue = class {
       depthPosition.x += elements[12];
       depthPosition.y += elements[13];
       depthPosition.z += elements[14];
+      const worldOffset = isWorldOffset(instance.worldOffset) ? instance.worldOffset : options.worldOffset;
+      if (isWorldOffset(worldOffset)) {
+        depthPosition.x += worldOffset[0];
+        depthPosition.y += worldOffset[1];
+        depthPosition.z += worldOffset[2];
+      }
     }
     depthPosition.x /= instances.length;
     depthPosition.y /= instances.length;
@@ -61558,6 +61961,12 @@ var ToonDrawQueue = class {
     item.depthPosition.x = hasSphere ? sphere[0] : 0;
     item.depthPosition.y = hasSphere ? sphere[1] : 0;
     item.depthPosition.z = hasSphere ? sphere[2] : 0;
+    const worldOffset = options.worldOffset;
+    if (isWorldOffset(worldOffset)) {
+      item.depthPosition.x += worldOffset[0];
+      item.depthPosition.y += worldOffset[1];
+      item.depthPosition.z += worldOffset[2];
+    }
   }
   isTransparentOptions(options) {
     const alpha = options.alpha !== void 0 ? options.alpha : 1;
@@ -61571,6 +61980,9 @@ var ToonDrawQueue = class {
     const lightKey = this.#lightKey;
     lightKey.set(shadowMap.getLightViewProjectionMatrix().getElements());
     lightKey[16] = shadowMap.getResolution();
+    const isCameraRelative = renderer.isCameraRelativeRendering();
+    lightKey[17] = isCameraRelative ? 1 : 0;
+    writeSplitValues(lightKey, 18, isCameraRelative ? shadowMap.getLightBasis().translation : ZERO_RENDER_ORIGIN);
     renderer.beginTrustedOptions();
     try {
       this.drawShadowCasters(renderer, shadowMap.getShadowCache(), lightKey, shadowMap, null);
@@ -61581,18 +61993,21 @@ var ToonDrawQueue = class {
   }
   drawLocalShadows(renderer, shadowAtlas) {
     const tileCount = shadowAtlas.getTileCount();
-    if (this.#localLightKey.length !== 1 + tileCount * 19) {
-      this.#localLightKey = new System156.Float32Array(1 + tileCount * 19);
+    if (this.#localLightKey.length !== 2 + tileCount * 25) {
+      this.#localLightKey = new System156.Float32Array(2 + tileCount * 25);
     }
     const lightKey = this.#localLightKey;
     lightKey[0] = shadowAtlas.getResolution();
+    const isCameraRelative = renderer.isCameraRelativeRendering();
+    lightKey[1] = isCameraRelative ? 1 : 0;
     for (let tileIndex = 0; tileIndex < tileCount; ++tileIndex) {
       const tile = shadowAtlas.getTile(tileIndex);
-      const offset = 1 + tileIndex * 19;
+      const offset = 2 + tileIndex * 25;
       lightKey.set(tile.viewProjectionMatrix.getElements(), offset);
       lightKey[offset + 16] = tile.x;
       lightKey[offset + 17] = tile.y;
       lightKey[offset + 18] = tile.size;
+      writeSplitValues(lightKey, offset + 19, isCameraRelative ? tile.position : ZERO_RENDER_ORIGIN);
     }
     const webGL2RenderingContext = renderer.getWebGL2RenderingContext();
     FrameProfiler.beginGpuScopeOn(webGL2RenderingContext, "localShadowMap");
@@ -61746,6 +62161,22 @@ var ToonDrawQueue = class {
     renderer.beginTrustedOptions();
     let isAmbientOcclusionApplied = false;
     try {
+      if (renderer.isCameraRelativeRendering()) {
+        const eyePosition = camera.getEyePosition();
+        const renderOrigin = [eyePosition.x, eyePosition.y, eyePosition.z];
+        const relativeViewMatrix = camera.getRelativeViewMatrix();
+        const projectionMatrix = camera.getProjectionMatrix();
+        this.drawLineIds(renderer, relativeViewMatrix, projectionMatrix, renderOrigin);
+        isAmbientOcclusionApplied = this.drawAmbientOcclusion(renderer, relativeViewMatrix, projectionMatrix);
+        renderer.beginFrameWithCamera(camera);
+        const relativeViewElements = relativeViewMatrix.getElements();
+        this.drawStages(renderer, (position) => {
+          return readRelativeViewDepth(relativeViewElements, renderOrigin, position);
+        });
+        this.scheduleAfterPostProcess(renderer, relativeViewMatrix, projectionMatrix, camera.getRelativeViewProjectionMatrix(), renderOrigin);
+        renderer.endFrame();
+        return;
+      }
       this.drawLineIds(renderer, camera.getViewMatrix(), camera.getProjectionMatrix());
       isAmbientOcclusionApplied = this.drawAmbientOcclusion(renderer, camera.getViewMatrix(), camera.getProjectionMatrix());
       renderer.beginFrameWithCamera(camera);
@@ -61769,6 +62200,21 @@ var ToonDrawQueue = class {
     renderer.beginTrustedOptions();
     let isAmbientOcclusionApplied = false;
     try {
+      if (renderer.isCameraRelativeRendering()) {
+        const relativeView = readRelativeView(viewMatrix);
+        const renderOrigin = relativeView.origin;
+        const relativeViewMatrix = relativeView.viewMatrix;
+        this.drawLineIds(renderer, relativeViewMatrix, projectionMatrix, renderOrigin);
+        isAmbientOcclusionApplied = this.drawAmbientOcclusion(renderer, relativeViewMatrix, projectionMatrix);
+        renderer.beginFrameWithMatrices(viewMatrix, projectionMatrix);
+        const relativeViewElements = relativeViewMatrix.getElements();
+        this.drawStages(renderer, (position) => {
+          return readRelativeViewDepth(relativeViewElements, renderOrigin, position);
+        });
+        this.scheduleAfterPostProcess(renderer, relativeViewMatrix, projectionMatrix, null, renderOrigin);
+        renderer.endFrame();
+        return;
+      }
       this.drawLineIds(renderer, viewMatrix, projectionMatrix);
       isAmbientOcclusionApplied = this.drawAmbientOcclusion(renderer, viewMatrix, projectionMatrix);
       renderer.beginFrameWithMatrices(viewMatrix, projectionMatrix);
@@ -61786,16 +62232,17 @@ var ToonDrawQueue = class {
       FrameProfiler.endGpuScopeOn(webGL2RenderingContext);
     }
   }
-  scheduleAfterPostProcess(renderer, viewMatrix, projectionMatrix, viewProjectionMatrix) {
+  scheduleAfterPostProcess(renderer, viewMatrix, projectionMatrix, viewProjectionMatrix, renderOrigin = null) {
     if (this.#afterPostProcessItemCount === 0 && !this.#hasAfterPostProcessPass) {
       return;
     }
     const postProcess = this.#postProcess;
     if (postProcess === null) {
       const viewElements = viewMatrix.getElements();
-      this.drawAfterPostProcessItems(renderer, viewElements);
+      this.drawAfterPostProcessItems(renderer, viewElements, renderOrigin !== null ? renderOrigin : ZERO_RENDER_ORIGIN);
       return;
     }
+    this.#afterPostProcessRenderOrigin = renderOrigin;
     const storedViewProjectionMatrix = this.#afterPostProcessViewProjectionMatrix;
     this.#afterPostProcessViewMatrix.copyFrom(viewMatrix);
     if (viewProjectionMatrix !== null) {
@@ -61820,10 +62267,11 @@ var ToonDrawQueue = class {
     renderer.setHdrOutput(false);
     try {
       this.resolveItems(renderer);
-      renderer.beginFrame(this.#afterPostProcessViewProjectionMatrix);
+      const renderOrigin = this.#afterPostProcessRenderOrigin;
+      renderer.beginFrame(this.#afterPostProcessViewProjectionMatrix, renderOrigin);
       try {
         const viewElements = this.#afterPostProcessViewMatrix.getElements();
-        this.drawAfterPostProcessItems(renderer, viewElements);
+        this.drawAfterPostProcessItems(renderer, viewElements, renderOrigin !== null ? renderOrigin : ZERO_RENDER_ORIGIN);
       } finally {
         renderer.endFrame();
       }
@@ -61832,7 +62280,7 @@ var ToonDrawQueue = class {
       renderer.endTrustedOptions();
     }
   }
-  drawAfterPostProcessItems(renderer, viewElements) {
+  drawAfterPostProcessItems(renderer, viewElements, renderOrigin) {
     this.runPasses(renderer, ToonDrawStage.afterPostProcess);
     if (this.#afterPostProcessItemCount === 0) {
       return;
@@ -61862,8 +62310,7 @@ var ToonDrawQueue = class {
       if (!item.isAfterPostProcess || !item.isTransparent) {
         continue;
       }
-      const position = item.depthPosition;
-      item.depth = -(viewElements[2] * position.x + viewElements[6] * position.y + viewElements[10] * position.z + viewElements[14]);
+      item.depth = readRelativeViewDepth(viewElements, renderOrigin, item.depthPosition);
       const group = item.state[DRAW_STATE_GROUP];
       let entry = null;
       if (group !== null) {
@@ -61918,7 +62365,7 @@ var ToonDrawQueue = class {
     }
     webGL2RenderingContext.depthMask(true);
   }
-  drawLineIds(renderer, viewMatrix, projectionMatrix) {
+  drawLineIds(renderer, viewMatrix, projectionMatrix, renderOrigin = null) {
     this.resolveItems(renderer);
     const screenOutline = this.readLineSource();
     if (screenOutline === null) {
@@ -61932,7 +62379,7 @@ var ToonDrawQueue = class {
       const bottom = System156.Math.floor(viewport[3] - screenRect.y - screenRect.height);
       webGL2RenderingContext.viewport(viewport[0] + left, viewport[1] + bottom, System156.Math.max(1, System156.Math.round(screenRect.width)), System156.Math.max(1, System156.Math.round(screenRect.height)));
     }
-    if (screenOutline.beginLineIds(viewMatrix, projectionMatrix)) {
+    if (screenOutline.beginLineIds(viewMatrix, projectionMatrix, renderOrigin)) {
       const lineMatrices = this.#lineMatrices;
       const lineIds = this.#lineIds;
       this.#lineMatrixCount = 0;
@@ -61962,10 +62409,10 @@ var ToonDrawQueue = class {
           screenOutline.drawMesh(item.mesh, item.modelMatrix, lineId, item.options);
           continue;
         }
-        if (!screenOutline.acceptMesh(item.mesh, item.modelMatrix.getElements(), item.state[DRAW_STATE_IS_CULLED])) {
+        const options = item.options;
+        if (!screenOutline.acceptMesh(item.mesh, item.modelMatrix.getElements(), item.state[DRAW_STATE_IS_CULLED], options.worldOffset)) {
           continue;
         }
-        const options = item.options;
         const lineFlags = (options.hasCreaseLine !== false ? 1 : 0) + (options.hasScreenOutline !== false ? 2 : 0);
         const indexStart = options.indexStart;
         const indexCount = options.indexCount;
@@ -61984,7 +62431,7 @@ var ToonDrawQueue = class {
         let group = null;
         for (let groupIndex = meshGroups.firstIndex; groupIndex >= 0; groupIndex = groupPool[groupIndex].nextIndex) {
           const candidate = groupPool[groupIndex];
-          if (candidate.lineFlags === lineFlags && candidate.isMirrored === isMirrored && candidate.indexStart === indexStart && candidate.indexCount === indexCount) {
+          if (candidate.lineFlags === lineFlags && candidate.isMirrored === isMirrored && candidate.indexStart === indexStart && candidate.indexCount === indexCount && isSameWorldOffset(candidate.item.options.worldOffset, options.worldOffset)) {
             group = candidate;
             break;
           }
@@ -62082,7 +62529,7 @@ var ToonDrawQueue = class {
         this.drawItem(renderer, item, item.options);
         continue;
       }
-      if (item.state[DRAW_STATE_IS_CULLED] && !renderer.isVisible(item.mesh, item.modelMatrix.getElements())) {
+      if (item.state[DRAW_STATE_IS_CULLED] && !renderer.isDrawVisible(item.mesh, item.modelMatrix, item.options)) {
         this.drawItem(renderer, item, item.options);
         continue;
       }
@@ -62264,7 +62711,7 @@ var ToonDrawQueue = class {
         break;
       }
       itemIndex += 1;
-      if (other.state[DRAW_STATE_IS_CULLED] && !renderer.isVisible(other.mesh, other.modelMatrix.getElements())) {
+      if (other.state[DRAW_STATE_IS_CULLED] && !renderer.isDrawVisible(other.mesh, other.modelMatrix, other.options)) {
         this.drawItem(renderer, other, other.options);
         continue;
       }
@@ -62279,7 +62726,7 @@ var ToonDrawQueue = class {
     while (itemIndex < casterList.length) {
       const item = casterList[itemIndex];
       itemIndex += 1;
-      if (item.modelMatrix === null || item.state[DRAW_STATE_IS_CULLED] && !renderer.isVisible(item.mesh, item.modelMatrix.getElements())) {
+      if (item.modelMatrix === null || item.state[DRAW_STATE_IS_CULLED] && !renderer.isDrawVisible(item.mesh, item.modelMatrix, item.options)) {
         this.drawItem(renderer, item, item.options);
         continue;
       }
