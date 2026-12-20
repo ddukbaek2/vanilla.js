@@ -10,6 +10,7 @@
 - 3D 렌더러 바탕 Renderer3D 를 더했다. 프레임 시작과 끝, GL 상태 적어 두기와 되돌리기, 화면 사각형, 카메라 상대 렌더 원점, 프레임 블록, 프레임 통계가 ToonRenderer 에서 옮겨 갔고, ToonRenderer 는 Renderer3D 를 상속해 지금 함수를 그대로 쓴다. extractFrustumPlanes, readFrameCamera 같은 도움 함수도 같은 이름으로 내보낸다. LightEnvironment 가 받는 그림자 판과 아틀라스를 쥐고(setShadowMap, setShadowAtlas, hasShadowMap, hasShadowAtlas, getShadowStrength, getShadowAtlasStrength, getShadowVersion), ToonRenderer.setShadow 와 setLocalShadows 는 기본 장면 빛에 거는 겉 함수다.
 - 장면 미리 짓기 묶음 ShaderProgramPrewarmGroup(update(밀리초), getProgress, isReady, wait, 시간 예산 SHADER_PREWARM_TIME_BUDGET)과 ToonPostProcess.prewarm, SkinnedModelRenderer.prewarm 을 더했다. 툰 그리기 줄, 후처리(합성, FXAA, 후처리 뒤 옮기기, 글레어, 블룸, 모서리 어둠), 스키닝과 사람 피부 렌더러의 그림자 거르기 변형까지 한데 모아 프레임마다 나눠 짓고 진행률을 묻는다. ShaderProgramPrewarm 에 getProgress, getFinishedCount, getTotalCount 를 더했다.
 - Renderer3D 가 메시 짓기와 고치기, 지우기, 인스턴싱 꼴 InstanceLayout3D 와 인스턴스 버퍼, 모프 타깃 텍스처, 뼈 행렬 버퍼, 텍스처 짓기(비동기 포함)와 품질 다시 걸기, 색 공간을 맡는다. ToonRenderer 는 상속으로 같은 이름과 인자를 그대로 쓰고, 정점 속성 자리 ATTRIBUTE_LOCATIONS_3D 를 더했다. 옛 이름 ToonInstanceLayout, TOON_ATTRIBUTE_LOCATIONS 는 같은 클래스와 같은 객체다.
+- Renderer3D 가 그리기 길(재질 블록과 블록 캐시, 그리기 기억 칸, 장면 빛 올리기, 물체별 점광 목록)을 맡고, 셰이딩 모형은 재질 값만 채운다. drawMesh 꼴의 material 은 MaterialBase 를 상속한 재질이면 받는다. MaterialBase.getSamplerCount 를 더했고 ToonMaterial 은 상속해 같은 값을 돌려준다.
 - 툰 기능 덜기: ToonRenderer.setFeatureQualityMask, getFeatureQualityMask, ToonRenderer.readFeatureQualityMask, 품질 항목 toonFeatureMask 를 따름(꺼진 기능은 셰이더에서 빠짐). 프레임 통계 ambientOcclusionSkippedDrawCount.
 - 그림자 품질 항목을 렌더러가 따른다: 해 그림자 판 해상도(ShadowMap), 점광 그림자 아틀라스 해상도(ShadowAtlas), 그림자 받기 켬과 끔(shadowEnabled, localShadowEnabled, 끄면 드리우개 패스를 건너뜀), 점광 한도(pointLightLimit), 해 그림자 거르기(shadowFilter). 실행 중 바꾸면 다음 프레임에 걸리고, 설정 함수를 직접 부른 항목은 그 값을 지킨다.
 - 해 그림자 거르기에 hard(비교 한 번, 유니티 URP 부드러운 그림자 끔과 같음)와 PCSS 16, 32 탭(가린 것 찾기, 빛 크기에 따른 반그림자)을 더했다. 툰, 스킨 PBR, 사람 피부 렌더러가 같은 그림자 셰이더 조각과 같은 치우침 셈을 쓴다. 빛 크기는 setLightAngularRadius, 미리 짓기에 shadowFilterList 옵션. 툰 셰이더 기능 변형 비트 softShadow 1024, shadowCompare 2048. 점광 아틀라스는 3x3 PCF 그대로다.
@@ -43,6 +44,7 @@
 - 사람 피부 렌더러의 머리카락 셰이딩이 실행마다 화소가 흔들리던 것을 고쳤다(쿼드 일부가 discard 된 뒤의 도함수와 밉 고르기가 GLSL ES 3.00 에서 정해지지 않아 GPU 와 실행마다 달랐던 것을, 텍스처 표본과 도함수를 discard 앞에서 읽게 바꿈).
 - ShadowImage.setImage, ImageScroller.setImage 가 ImageBitmap, OffscreenCanvas 를 받는다. 그릴 수 없는 값은 조용히 버리지 않고 한 번 경고하고 무시한다.
 - autoResizeOnWindowResize 를 끈 채 캔버스에 CSS 크기가 없으면 크기를 맞출 때마다(창 크기 바뀜, 뷰 배율 모드 바꿈) 캔버스가 화면 배율만큼 커지던 것을 고쳤다. 화소 수를 맞춘 뒤 보이는 크기가 화소 수를 따라가면 처음 읽은 크기를 CSS 크기로 넣어 고정한다. CSS 크기를 준 캔버스(인라인, 스타일시트)와 켠 경우는 그대로다.
+- 품질 덜기(setFeatureQualityMask)를 건 동안 덜어 낸 변형이 지어지는 사이 대신 그리는 기본 몸과 넓힌 변형이 덜어 낸 갈래(림, 하이라이트, 점광 갈래, 빛남 텍스처, 매트캡 같은 것)를 그리던 것을 고쳤다. 병렬 셰이더 짓기 확장이 있는 기기에서 짓는 동안의 화면이 다 지은 뒤의 화면과 같다.
 
 ## 옮기는 법
 
