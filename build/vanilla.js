@@ -38144,1077 +38144,6 @@ var SkinnedModel = class _SkinnedModel extends Object2 {
   }
 };
 var System95 = globalThis;
-var VERTEX_FLOAT_COUNT = 15;
-var SKIN_FLOAT_COUNT = 8;
-var DEFAULT_OUTLINE_WIDTH = 0.02;
-var MINIMUM_OUTLINE_MITER_COSINE = 0.85;
-var DEGENERATE_AREA = 1e-12;
-function readColorValues(colorText) {
-  const value = System95.parseInt(colorText.slice(1), 16);
-  return [(value >> 16 & 255) / 255, (value >> 8 & 255) / 255, (value & 255) / 255];
-}
-__name(readColorValues, "readColorValues");
-function createPartMatrix(parentMatrix, position, rotation, scale) {
-  const matrix = parentMatrix !== null ? parentMatrix.clone() : Matrix4.createIdentity();
-  matrix.translate(position[0], position[1], position[2]);
-  if (rotation !== null) {
-    matrix.rotateX(rotation[0]);
-    matrix.rotateY(rotation[1]);
-    matrix.rotateZ(rotation[2]);
-  }
-  if (scale !== null) {
-    matrix.scale(scale[0], scale[1], scale[2]);
-  }
-  return matrix;
-}
-__name(createPartMatrix, "createPartMatrix");
-function createBoxGeometry(width, height, depth) {
-  const geometry = { positions: [], normals: [], indices: [], uvs: [] };
-  const halfSizes = [width * 0.5, height * 0.5, depth * 0.5];
-  for (let axisIndex = 0; axisIndex < 3; ++axisIndex) {
-    for (const sign of [-1, 1]) {
-      const firstAxis = (axisIndex + 1) % 3;
-      const secondAxis = (axisIndex + 2) % 3;
-      const startIndex = geometry.positions.length / 3;
-      for (const [firstSign, secondSign] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
-        const point = [0, 0, 0];
-        point[axisIndex] = halfSizes[axisIndex] * sign;
-        point[firstAxis] = halfSizes[firstAxis] * firstSign;
-        point[secondAxis] = halfSizes[secondAxis] * secondSign;
-        const normal = [0, 0, 0];
-        normal[axisIndex] = sign;
-        geometry.positions.push(point[0], point[1], point[2]);
-        geometry.normals.push(normal[0], normal[1], normal[2]);
-        geometry.uvs.push((firstSign + 1) * 0.5, (1 - secondSign) * 0.5);
-      }
-      geometry.indices.push(startIndex, startIndex + 1, startIndex + 2, startIndex, startIndex + 2, startIndex + 3);
-    }
-  }
-  return geometry;
-}
-__name(createBoxGeometry, "createBoxGeometry");
-function createRoundedBoxGeometry(width, height, depth, segments, radius) {
-  const geometry = { positions: [], normals: [], indices: [], uvs: [] };
-  const halfSizes = [width * 0.5, height * 0.5, depth * 0.5];
-  const innerSizes = halfSizes.map((halfSize) => {
-    return System95.Math.max(0, halfSize - radius);
-  });
-  const axisSamples = halfSizes.map((halfSize, axisIndex) => {
-    const innerSize = innerSizes[axisIndex];
-    const samples = [];
-    for (let segmentIndex = 0; segmentIndex <= segments; ++segmentIndex) {
-      samples.push(-halfSize + (halfSize - innerSize) * segmentIndex / segments);
-    }
-    for (let segmentIndex = 0; segmentIndex <= segments; ++segmentIndex) {
-      samples.push(innerSize + (halfSize - innerSize) * segmentIndex / segments);
-    }
-    return samples;
-  });
-  for (let axisIndex = 0; axisIndex < 3; ++axisIndex) {
-    for (const sign of [-1, 1]) {
-      const firstAxis = (axisIndex + 1) % 3;
-      const secondAxis = (axisIndex + 2) % 3;
-      const firstSamples = axisSamples[firstAxis];
-      const secondSamples = axisSamples[secondAxis];
-      const startIndex = geometry.positions.length / 3;
-      for (const secondValue of secondSamples) {
-        for (const firstValue of firstSamples) {
-          const point = [0, 0, 0];
-          point[axisIndex] = halfSizes[axisIndex] * sign;
-          point[firstAxis] = firstValue;
-          point[secondAxis] = secondValue;
-          const inner = point.map((value, valueIndex) => {
-            return System95.Math.max(-innerSizes[valueIndex], System95.Math.min(innerSizes[valueIndex], value));
-          });
-          const direction = [point[0] - inner[0], point[1] - inner[1], point[2] - inner[2]];
-          const length = System95.Math.sqrt(direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2]);
-          const normal = length > 0 ? direction.map((value) => {
-            return value / length;
-          }) : [0, 0, 0];
-          if (length <= 0) {
-            normal[axisIndex] = sign;
-          }
-          geometry.positions.push(inner[0] + normal[0] * radius, inner[1] + normal[1] * radius, inner[2] + normal[2] * radius);
-          geometry.normals.push(normal[0], normal[1], normal[2]);
-          geometry.uvs.push(readBoxFaceCoordinate(firstValue, halfSizes[firstAxis]), 1 - readBoxFaceCoordinate(secondValue, halfSizes[secondAxis]));
-        }
-      }
-      const rowLength = firstSamples.length;
-      for (let secondIndex = 0; secondIndex < secondSamples.length - 1; ++secondIndex) {
-        for (let firstIndex = 0; firstIndex < rowLength - 1; ++firstIndex) {
-          const corner = startIndex + secondIndex * rowLength + firstIndex;
-          geometry.indices.push(corner, corner + 1, corner + rowLength + 1, corner, corner + rowLength + 1, corner + rowLength);
-        }
-      }
-    }
-  }
-  return geometry;
-}
-__name(createRoundedBoxGeometry, "createRoundedBoxGeometry");
-function createCylinderGeometry(radiusTop, radiusBottom, height, radialSegments) {
-  const geometry = { positions: [], normals: [], indices: [], uvs: [] };
-  const halfHeight = height * 0.5;
-  const slope = (radiusBottom - radiusTop) / height;
-  const sideStart = 0;
-  for (let segmentIndex = 0; segmentIndex <= radialSegments; ++segmentIndex) {
-    const angle = segmentIndex / radialSegments * System95.Math.PI * 2;
-    const sine = System95.Math.sin(angle);
-    const cosine = System95.Math.cos(angle);
-    const normalLength = System95.Math.sqrt(1 + slope * slope);
-    const u = segmentIndex / radialSegments;
-    geometry.positions.push(radiusTop * sine, halfHeight, radiusTop * cosine);
-    geometry.normals.push(sine / normalLength, slope / normalLength, cosine / normalLength);
-    geometry.uvs.push(u, 0);
-    geometry.positions.push(radiusBottom * sine, -halfHeight, radiusBottom * cosine);
-    geometry.normals.push(sine / normalLength, slope / normalLength, cosine / normalLength);
-    geometry.uvs.push(u, 1);
-  }
-  for (let segmentIndex = 0; segmentIndex < radialSegments; ++segmentIndex) {
-    const top = sideStart + segmentIndex * 2;
-    geometry.indices.push(top, top + 1, top + 3, top, top + 3, top + 2);
-  }
-  for (const [radius, sign] of [[radiusTop, 1], [radiusBottom, -1]]) {
-    if (radius <= 0) {
-      continue;
-    }
-    const centerIndex = geometry.positions.length / 3;
-    geometry.positions.push(0, halfHeight * sign, 0);
-    geometry.normals.push(0, sign, 0);
-    geometry.uvs.push(0.5, 0.5);
-    for (let segmentIndex = 0; segmentIndex <= radialSegments; ++segmentIndex) {
-      const angle = segmentIndex / radialSegments * System95.Math.PI * 2;
-      const sine = System95.Math.sin(angle);
-      const cosine = System95.Math.cos(angle);
-      geometry.positions.push(radius * sine, halfHeight * sign, radius * cosine);
-      geometry.normals.push(0, sign, 0);
-      geometry.uvs.push(0.5 + cosine * 0.5, 0.5 - sine * 0.5 * sign);
-    }
-    for (let segmentIndex = 0; segmentIndex < radialSegments; ++segmentIndex) {
-      geometry.indices.push(centerIndex, centerIndex + 1 + segmentIndex, centerIndex + 2 + segmentIndex);
-    }
-  }
-  return geometry;
-}
-__name(createCylinderGeometry, "createCylinderGeometry");
-function createSphereGeometry(radius, widthSegments, heightSegments, thetaLength = System95.Math.PI) {
-  const geometry = { positions: [], normals: [], indices: [], uvs: [] };
-  for (let heightIndex = 0; heightIndex <= heightSegments; ++heightIndex) {
-    const theta = heightIndex / heightSegments * thetaLength;
-    for (let widthIndex = 0; widthIndex <= widthSegments; ++widthIndex) {
-      const phi = widthIndex / widthSegments * System95.Math.PI * 2;
-      const normalX = System95.Math.sin(theta) * System95.Math.sin(phi);
-      const normalY = System95.Math.cos(theta);
-      const normalZ = System95.Math.sin(theta) * System95.Math.cos(phi);
-      geometry.positions.push(normalX * radius, normalY * radius, normalZ * radius);
-      geometry.normals.push(normalX, normalY, normalZ);
-      geometry.uvs.push(widthIndex / widthSegments, heightIndex / heightSegments);
-    }
-  }
-  const rowLength = widthSegments + 1;
-  for (let heightIndex = 0; heightIndex < heightSegments; ++heightIndex) {
-    for (let widthIndex = 0; widthIndex < widthSegments; ++widthIndex) {
-      const corner = heightIndex * rowLength + widthIndex;
-      geometry.indices.push(corner, corner + rowLength, corner + rowLength + 1, corner, corner + rowLength + 1, corner + 1);
-    }
-  }
-  return geometry;
-}
-__name(createSphereGeometry, "createSphereGeometry");
-function createLatheGeometry(points, segments) {
-  const lastIndex = System95.Math.max(1, points.length - 1);
-  const profileValues = points.map((point, pointIndex) => {
-    return 1 - pointIndex / lastIndex;
-  });
-  return buildLatheGeometry(points, segments, profileValues);
-}
-__name(createLatheGeometry, "createLatheGeometry");
-function buildLatheGeometry(points, segments, profileValues) {
-  const geometry = { positions: [], normals: [], indices: [], uvs: [] };
-  const profileNormals = points.map((point, pointIndex) => {
-    const previous = points[System95.Math.max(0, pointIndex - 1)];
-    const next = points[System95.Math.min(points.length - 1, pointIndex + 1)];
-    const tangentX = next[0] - previous[0];
-    const tangentY = next[1] - previous[1];
-    const length = System95.Math.sqrt(tangentX * tangentX + tangentY * tangentY);
-    if (length <= 0) {
-      return [1, 0];
-    }
-    return [tangentY / length, -tangentX / length];
-  });
-  for (let segmentIndex = 0; segmentIndex <= segments; ++segmentIndex) {
-    const phi = segmentIndex / segments * System95.Math.PI * 2;
-    const sine = System95.Math.sin(phi);
-    const cosine = System95.Math.cos(phi);
-    for (let pointIndex = 0; pointIndex < points.length; ++pointIndex) {
-      const point = points[pointIndex];
-      const profileNormal = profileNormals[pointIndex];
-      geometry.positions.push(point[0] * sine, point[1], point[0] * cosine);
-      geometry.normals.push(profileNormal[0] * sine, profileNormal[1], profileNormal[0] * cosine);
-      geometry.uvs.push(segmentIndex / segments, profileValues[pointIndex]);
-    }
-  }
-  const rowLength = points.length;
-  for (let segmentIndex = 0; segmentIndex < segments; ++segmentIndex) {
-    for (let pointIndex = 0; pointIndex < rowLength - 1; ++pointIndex) {
-      const corner = segmentIndex * rowLength + pointIndex;
-      geometry.indices.push(corner, corner + rowLength, corner + rowLength + 1, corner, corner + rowLength + 1, corner + 1);
-    }
-  }
-  return geometry;
-}
-__name(buildLatheGeometry, "buildLatheGeometry");
-function createCapsuleGeometry(radius, length, capSegments, radialSegments) {
-  const points = [];
-  const halfLength = length * 0.5;
-  for (let segmentIndex = 0; segmentIndex <= capSegments; ++segmentIndex) {
-    const angle = -System95.Math.PI * 0.5 + segmentIndex / capSegments * System95.Math.PI * 0.5;
-    points.push([System95.Math.cos(angle) * radius, -halfLength + System95.Math.sin(angle) * radius]);
-  }
-  for (let segmentIndex = 0; segmentIndex <= capSegments; ++segmentIndex) {
-    const angle = segmentIndex / capSegments * System95.Math.PI * 0.5;
-    points.push([System95.Math.cos(angle) * radius, halfLength + System95.Math.sin(angle) * radius]);
-  }
-  const profileLengths = [0];
-  for (let pointIndex = 1; pointIndex < points.length; ++pointIndex) {
-    const deltaX = points[pointIndex][0] - points[pointIndex - 1][0];
-    const deltaY = points[pointIndex][1] - points[pointIndex - 1][1];
-    profileLengths.push(profileLengths[pointIndex - 1] + System95.Math.sqrt(deltaX * deltaX + deltaY * deltaY));
-  }
-  const totalLength = profileLengths[profileLengths.length - 1];
-  const profileValues = profileLengths.map((profileLength) => {
-    return totalLength > 0 ? 1 - profileLength / totalLength : 0;
-  });
-  return buildLatheGeometry(points, radialSegments, profileValues);
-}
-__name(createCapsuleGeometry, "createCapsuleGeometry");
-function createTorusGeometry(radius, tube, radialSegments, tubularSegments, arc = System95.Math.PI * 2) {
-  const geometry = { positions: [], normals: [], indices: [], uvs: [] };
-  for (let radialIndex = 0; radialIndex <= radialSegments; ++radialIndex) {
-    const tubeAngle = radialIndex / radialSegments * System95.Math.PI * 2;
-    for (let tubularIndex = 0; tubularIndex <= tubularSegments; ++tubularIndex) {
-      const ringAngle = tubularIndex / tubularSegments * arc;
-      const centerX = radius * System95.Math.cos(ringAngle);
-      const centerY = radius * System95.Math.sin(ringAngle);
-      const normalX = System95.Math.cos(tubeAngle) * System95.Math.cos(ringAngle);
-      const normalY = System95.Math.cos(tubeAngle) * System95.Math.sin(ringAngle);
-      const normalZ = System95.Math.sin(tubeAngle);
-      geometry.positions.push(centerX + normalX * tube, centerY + normalY * tube, normalZ * tube);
-      geometry.normals.push(normalX, normalY, normalZ);
-      geometry.uvs.push(tubularIndex / tubularSegments, 1 - radialIndex / radialSegments);
-    }
-  }
-  const rowLength = tubularSegments + 1;
-  for (let radialIndex = 0; radialIndex < radialSegments; ++radialIndex) {
-    for (let tubularIndex = 0; tubularIndex < tubularSegments; ++tubularIndex) {
-      const corner = radialIndex * rowLength + tubularIndex;
-      geometry.indices.push(corner, corner + rowLength, corner + rowLength + 1, corner, corner + rowLength + 1, corner + 1);
-    }
-  }
-  return geometry;
-}
-__name(createTorusGeometry, "createTorusGeometry");
-function createOctahedronGeometry(radius) {
-  const geometry = { positions: [], normals: [], indices: [], uvs: [] };
-  for (const signX of [-1, 1]) {
-    for (const signY of [-1, 1]) {
-      for (const signZ of [-1, 1]) {
-        const corners = [[radius * signX, 0, 0], [0, radius * signY, 0], [0, 0, radius * signZ]];
-        const normalLength = System95.Math.sqrt(3);
-        const startIndex = geometry.positions.length / 3;
-        for (const corner of corners) {
-          geometry.positions.push(corner[0], corner[1], corner[2]);
-          geometry.normals.push(signX / normalLength, signY / normalLength, signZ / normalLength);
-        }
-        for (const uv of readFaceSphereUvs(corners)) {
-          geometry.uvs.push(uv[0], uv[1]);
-        }
-        geometry.indices.push(startIndex, startIndex + 1, startIndex + 2);
-      }
-    }
-  }
-  return geometry;
-}
-__name(createOctahedronGeometry, "createOctahedronGeometry");
-function createFacetedChunkGeometry(radius, vertexScales, axisScale) {
-  const geometry = { positions: [], normals: [], indices: [], uvs: [] };
-  const golden = (1 + System95.Math.sqrt(5)) / 2;
-  const baseCorners = [[-1, golden, 0], [1, golden, 0], [-1, -golden, 0], [1, -golden, 0], [0, -1, golden], [0, 1, golden], [0, -1, -golden], [0, 1, -golden], [golden, 0, -1], [golden, 0, 1], [-golden, 0, -1], [-golden, 0, 1]];
-  const faces = [[0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11], [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8], [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9], [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1]];
-  const scaleCount = vertexScales.length;
-  const corners = baseCorners.map((corner, cornerIndex) => {
-    const length = System95.Math.sqrt(corner[0] * corner[0] + corner[1] * corner[1] + corner[2] * corner[2]);
-    const vertexScale = scaleCount > 0 ? vertexScales[cornerIndex % scaleCount] : 1;
-    const scale = radius * vertexScale / length;
-    return [corner[0] * scale * axisScale[0], corner[1] * scale * axisScale[1], corner[2] * scale * axisScale[2]];
-  });
-  for (const face of faces) {
-    const first = corners[face[0]];
-    let second = corners[face[1]];
-    let third = corners[face[2]];
-    const faceCorners = [baseCorners[face[0]], baseCorners[face[1]], baseCorners[face[2]]];
-    const edgeA = [second[0] - first[0], second[1] - first[1], second[2] - first[2]];
-    const edgeB = [third[0] - first[0], third[1] - first[1], third[2] - first[2]];
-    let normal = [edgeA[1] * edgeB[2] - edgeA[2] * edgeB[1], edgeA[2] * edgeB[0] - edgeA[0] * edgeB[2], edgeA[0] * edgeB[1] - edgeA[1] * edgeB[0]];
-    const centroid = [first[0] + second[0] + third[0], first[1] + second[1] + third[1], first[2] + second[2] + third[2]];
-    if (normal[0] * centroid[0] + normal[1] * centroid[1] + normal[2] * centroid[2] < 0) {
-      const swapped = second;
-      second = third;
-      third = swapped;
-      faceCorners.push(faceCorners.splice(1, 1)[0]);
-      normal = [-normal[0], -normal[1], -normal[2]];
-    }
-    const normalLength = System95.Math.max(1e-6, System95.Math.sqrt(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]));
-    const startIndex = geometry.positions.length / 3;
-    for (const corner of [first, second, third]) {
-      geometry.positions.push(corner[0], corner[1], corner[2]);
-      geometry.normals.push(normal[0] / normalLength, normal[1] / normalLength, normal[2] / normalLength);
-    }
-    for (const uv of readFaceSphereUvs(faceCorners)) {
-      geometry.uvs.push(uv[0], uv[1]);
-    }
-    geometry.indices.push(startIndex, startIndex + 1, startIndex + 2);
-  }
-  return geometry;
-}
-__name(createFacetedChunkGeometry, "createFacetedChunkGeometry");
-function readBoxFaceCoordinate(value, halfSize) {
-  if (halfSize > 0) {
-    return (value + halfSize) / (halfSize * 2);
-  } else {
-    return 0.5;
-  }
-}
-__name(readBoxFaceCoordinate, "readBoxFaceCoordinate");
-function readLongitude(direction) {
-  const longitude = System95.Math.atan2(direction[0], direction[2]) / (System95.Math.PI * 2);
-  if (longitude < 0) {
-    return longitude + 1;
-  } else {
-    return longitude;
-  }
-}
-__name(readLongitude, "readLongitude");
-function readFaceSphereUvs(corners) {
-  const centroid = [corners[0][0] + corners[1][0] + corners[2][0], corners[0][1] + corners[1][1] + corners[2][1], corners[0][2] + corners[1][2] + corners[2][2]];
-  const centroidLongitude = readLongitude(centroid);
-  const uvs = corners.map((corner) => {
-    const horizontalLength = System95.Math.sqrt(corner[0] * corner[0] + corner[2] * corner[2]);
-    const length = System95.Math.sqrt(horizontalLength * horizontalLength + corner[1] * corner[1]);
-    const u = horizontalLength <= length * 1e-9 ? centroidLongitude : readLongitude(corner);
-    return [u, System95.Math.atan2(horizontalLength, corner[1]) / System95.Math.PI];
-  });
-  const minimum = System95.Math.min(uvs[0][0], uvs[1][0], uvs[2][0]);
-  const maximum = System95.Math.max(uvs[0][0], uvs[1][0], uvs[2][0]);
-  if (maximum - minimum > 0.5) {
-    for (const uv of uvs) {
-      if (uv[0] < 0.5) {
-        uv[0] += 1;
-      }
-    }
-  }
-  return uvs;
-}
-__name(readFaceSphereUvs, "readFaceSphereUvs");
-function blendSphereNormals(positions, normals, center, blend) {
-  const vertexCount = System95.Math.floor(positions.length / 3);
-  const result = new System95.Float32Array(vertexCount * 3);
-  const hasNormals = normals !== null && normals !== void 0 && normals.length >= vertexCount * 3 && vertexCount > 0;
-  const sphereBlend = System95.Math.min(1, System95.Math.max(0, blend));
-  if (hasNormals && sphereBlend <= 0) {
-    for (let index = 0; index < vertexCount * 3; ++index) {
-      result[index] = normals[index];
-    }
-    return result;
-  }
-  for (let vertexIndex = 0; vertexIndex < vertexCount; ++vertexIndex) {
-    const offset = vertexIndex * 3;
-    let sphereX = positions[offset] - center[0];
-    let sphereY = positions[offset + 1] - center[1];
-    let sphereZ = positions[offset + 2] - center[2];
-    const sphereLength = System95.Math.sqrt(sphereX * sphereX + sphereY * sphereY + sphereZ * sphereZ);
-    if (sphereLength < 1e-6) {
-      sphereX = 0;
-      sphereY = 1;
-      sphereZ = 0;
-    } else {
-      sphereX /= sphereLength;
-      sphereY /= sphereLength;
-      sphereZ /= sphereLength;
-    }
-    const originalX = hasNormals ? normals[offset] : sphereX;
-    const originalY = hasNormals ? normals[offset + 1] : sphereY;
-    const originalZ = hasNormals ? normals[offset + 2] : sphereZ;
-    const mixedX = originalX * (1 - sphereBlend) + sphereX * sphereBlend;
-    const mixedY = originalY * (1 - sphereBlend) + sphereY * sphereBlend;
-    const mixedZ = originalZ * (1 - sphereBlend) + sphereZ * sphereBlend;
-    const mixedLength = System95.Math.sqrt(mixedX * mixedX + mixedY * mixedY + mixedZ * mixedZ);
-    if (mixedLength < 1e-6) {
-      result[offset] = 0;
-      result[offset + 1] = 1;
-      result[offset + 2] = 0;
-      continue;
-    }
-    result[offset] = mixedX / mixedLength;
-    result[offset + 1] = mixedY / mixedLength;
-    result[offset + 2] = mixedZ / mixedLength;
-  }
-  return result;
-}
-__name(blendSphereNormals, "blendSphereNormals");
-function transformPositionDeltas(deltas, elements) {
-  const result = new System95.Float64Array(deltas.length);
-  for (let offset = 0; offset + 2 < deltas.length; offset += 3) {
-    const x = deltas[offset];
-    const y = deltas[offset + 1];
-    const z = deltas[offset + 2];
-    result[offset] = elements[0] * x + elements[4] * y + elements[8] * z;
-    result[offset + 1] = elements[1] * x + elements[5] * y + elements[9] * z;
-    result[offset + 2] = elements[2] * x + elements[6] * y + elements[10] * z;
-  }
-  return result;
-}
-__name(transformPositionDeltas, "transformPositionDeltas");
-function transformNormalDeltas(deltas, normalMatrix) {
-  const determinant = normalMatrix[0] * (normalMatrix[4] * normalMatrix[8] - normalMatrix[5] * normalMatrix[7]) - normalMatrix[1] * (normalMatrix[3] * normalMatrix[8] - normalMatrix[5] * normalMatrix[6]) + normalMatrix[2] * (normalMatrix[3] * normalMatrix[7] - normalMatrix[4] * normalMatrix[6]);
-  const scale = System95.Math.abs(determinant) > 1e-20 ? 1 / System95.Math.cbrt(System95.Math.abs(determinant)) : 1;
-  const result = new System95.Float64Array(deltas.length);
-  for (let offset = 0; offset + 2 < deltas.length; offset += 3) {
-    const x = deltas[offset];
-    const y = deltas[offset + 1];
-    const z = deltas[offset + 2];
-    result[offset] = (normalMatrix[0] * x + normalMatrix[1] * y + normalMatrix[2] * z) * scale;
-    result[offset + 1] = (normalMatrix[3] * x + normalMatrix[4] * y + normalMatrix[5] * z) * scale;
-    result[offset + 2] = (normalMatrix[6] * x + normalMatrix[7] * y + normalMatrix[8] * z) * scale;
-  }
-  return result;
-}
-__name(transformNormalDeltas, "transformNormalDeltas");
-var MeshBuilder = class {
-  static {
-    __name(this, "MeshBuilder");
-  }
-  #vertices;
-  #indices;
-  #outlinePositions;
-  #outlineBasePositions;
-  #outlineIndices;
-  #skinValues;
-  #outlineSkinValues;
-  #uvValues;
-  #uv1Values;
-  #materialRanges;
-  #morphTargets;
-  constructor() {
-    this.#vertices = [];
-    this.#indices = [];
-    this.#outlinePositions = [];
-    this.#outlineBasePositions = [];
-    this.#outlineIndices = [];
-    this.#skinValues = [];
-    this.#outlineSkinValues = [];
-    this.#uvValues = [];
-    this.#uv1Values = [];
-    this.#materialRanges = [];
-    this.#morphTargets = [];
-  }
-  isEmpty() {
-    return this.#indices.length === 0;
-  }
-  getIndexCount() {
-    return this.#indices.length;
-  }
-  getOutlineIndexCount() {
-    return this.#outlineIndices.length;
-  }
-  getVertexCount() {
-    return this.#vertices.length / VERTEX_FLOAT_COUNT;
-  }
-  getOutlineVertexCount() {
-    return this.#outlinePositions.length / 3;
-  }
-  readMorphTarget(targetName, weight) {
-    for (const morphTarget2 of this.#morphTargets) {
-      if (morphTarget2.name === targetName) {
-        return morphTarget2;
-      }
-    }
-    const morphTarget = { name: targetName, weight, chunks: [], outlineChunks: [] };
-    this.#morphTargets.push(morphTarget);
-    return morphTarget;
-  }
-  addMorphTargets(firstVertex, morphTargets, matrix, morphWeights = null) {
-    const elements = matrix.getElements();
-    const normalMatrix = this.readNormalMatrix(elements);
-    const vertexCount = this.getVertexCount();
-    for (let targetIndex = 0; targetIndex < morphTargets.length; ++targetIndex) {
-      const morphTarget = morphTargets[targetIndex];
-      const deltaVertexCount = morphTarget.positionDeltas.length / 3;
-      if (!System95.Number.isInteger(firstVertex) || firstVertex < 0 || !System95.Number.isInteger(deltaVertexCount) || firstVertex + deltaVertexCount > vertexCount) {
-        throw new System95.Error(`\uBAA8\uD504 \uD0C0\uAE43 ${morphTarget.name} \uC758 \uC790\uB9AC\uAC00 \uB9DE\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4: ${firstVertex} \uBC88\uBD80\uD130 \uC704\uCE58 \uB378\uD0C0 ${morphTarget.positionDeltas.length} \uAC1C (\uBAB8 \uAF2D\uC9D3\uC810 ${vertexCount} \uAC1C)`);
-      }
-      const normalDeltas = morphTarget.normalDeltas !== void 0 && morphTarget.normalDeltas !== null ? morphTarget.normalDeltas : null;
-      if (normalDeltas !== null && normalDeltas.length !== morphTarget.positionDeltas.length) {
-        throw new System95.Error(`\uBAA8\uD504 \uD0C0\uAE43 ${morphTarget.name} \uC758 \uB178\uBA40 \uB378\uD0C0 \uC218 ${normalDeltas.length} \uAC00 \uC704\uCE58 \uB378\uD0C0 \uC218 ${morphTarget.positionDeltas.length} \uC640 \uB2E4\uB985\uB2C8\uB2E4.`);
-      }
-      const weight = morphWeights !== null && targetIndex < morphWeights.length ? morphWeights[targetIndex] : 0;
-      const target = this.readMorphTarget(morphTarget.name, weight);
-      target.chunks.push({ firstVertex, positionDeltas: transformPositionDeltas(morphTarget.positionDeltas, elements), normalDeltas: normalDeltas !== null ? transformNormalDeltas(normalDeltas, normalMatrix) : null });
-    }
-  }
-  addOutlineMorphTargets(firstOutlineVertex, morphTargets, matrix) {
-    const elements = matrix.getElements();
-    const outlineVertexCount = this.getOutlineVertexCount();
-    for (const morphTarget of morphTargets) {
-      const deltaVertexCount = morphTarget.positionDeltas.length / 3;
-      if (!System95.Number.isInteger(firstOutlineVertex) || firstOutlineVertex < 0 || !System95.Number.isInteger(deltaVertexCount) || firstOutlineVertex + deltaVertexCount > outlineVertexCount) {
-        throw new System95.Error(`\uBAA8\uD504 \uD0C0\uAE43 ${morphTarget.name} \uC758 \uAECD\uB370\uAE30 \uC790\uB9AC\uAC00 \uB9DE\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4: ${firstOutlineVertex} \uBC88\uBD80\uD130 \uC704\uCE58 \uB378\uD0C0 ${morphTarget.positionDeltas.length} \uAC1C (\uAECD\uB370\uAE30 \uAF2D\uC9D3\uC810 ${outlineVertexCount} \uAC1C)`);
-      }
-      const target = this.readMorphTarget(morphTarget.name, 0);
-      target.outlineChunks.push({ firstVertex: firstOutlineVertex, positionDeltas: transformPositionDeltas(morphTarget.positionDeltas, elements) });
-    }
-  }
-  readMorphArrays() {
-    const morphTargets = this.#morphTargets;
-    const readRange = __name((chunkName) => {
-      let first = System95.Infinity;
-      let end = 0;
-      for (const morphTarget of morphTargets) {
-        for (const chunk of morphTarget[chunkName]) {
-          first = System95.Math.min(first, chunk.firstVertex);
-          end = System95.Math.max(end, chunk.firstVertex + chunk.positionDeltas.length / 3);
-        }
-      }
-      return first < end ? [first, end - first] : [0, 0];
-    }, "readRange");
-    const morphVertexRange = readRange("chunks");
-    const outlineMorphVertexRange = readRange("outlineChunks");
-    const result = { morphTargets: [], morphWeights: new System95.Float32Array(morphTargets.length), morphVertexRange, outlineMorphTargets: [], outlineMorphVertexRange };
-    const addDeltas = __name((target, deltas, offset) => {
-      for (let index = 0; index < deltas.length; ++index) {
-        target[offset + index] += deltas[index];
-      }
-    }, "addDeltas");
-    for (let targetIndex = 0; targetIndex < morphTargets.length; ++targetIndex) {
-      const morphTarget = morphTargets[targetIndex];
-      result.morphWeights[targetIndex] = morphTarget.weight;
-      const positionDeltas = new System95.Float32Array(morphVertexRange[1] * 3);
-      const hasNormalDeltas = morphTarget.chunks.some((chunk) => {
-        return chunk.normalDeltas !== null;
-      });
-      const normalDeltas = hasNormalDeltas ? new System95.Float32Array(morphVertexRange[1] * 3) : null;
-      for (const chunk of morphTarget.chunks) {
-        const offset = (chunk.firstVertex - morphVertexRange[0]) * 3;
-        addDeltas(positionDeltas, chunk.positionDeltas, offset);
-        if (chunk.normalDeltas !== null) {
-          addDeltas(normalDeltas, chunk.normalDeltas, offset);
-        }
-      }
-      result.morphTargets.push({ name: morphTarget.name, positionDeltas, normalDeltas });
-      if (outlineMorphVertexRange[1] > 0) {
-        const outlinePositionDeltas = new System95.Float32Array(outlineMorphVertexRange[1] * 3);
-        for (const chunk of morphTarget.outlineChunks) {
-          addDeltas(outlinePositionDeltas, chunk.positionDeltas, (chunk.firstVertex - outlineMorphVertexRange[0]) * 3);
-        }
-        result.outlineMorphTargets.push({ name: morphTarget.name, positionDeltas: outlinePositionDeltas, normalDeltas: null });
-      }
-    }
-    return result;
-  }
-  addPart(geometry, matrix, colorText, options = {}) {
-    const color = readColorValues(colorText);
-    const glow = options.glow !== void 0 ? options.glow : 0;
-    const unlit = options.isUnlit === true ? 1 : 0;
-    const hasOutline = options.hasOutline !== false;
-    const outlineWidth = options.outlineWidth !== void 0 ? options.outlineWidth : DEFAULT_OUTLINE_WIDTH;
-    const elements = matrix.getElements();
-    const normalMatrix = this.readNormalMatrix(elements);
-    const positions = geometry.positions;
-    const normals = geometry.normals;
-    const startIndex = this.#vertices.length / VERTEX_FLOAT_COUNT;
-    const worldPositions = [];
-    const worldNormals = [];
-    for (let pointIndex = 0; pointIndex < positions.length; pointIndex += 3) {
-      const transformedPoint = matrix.transformPoint(positions[pointIndex], positions[pointIndex + 1], positions[pointIndex + 2]);
-      const normalX = normalMatrix[0] * normals[pointIndex] + normalMatrix[1] * normals[pointIndex + 1] + normalMatrix[2] * normals[pointIndex + 2];
-      const normalY = normalMatrix[3] * normals[pointIndex] + normalMatrix[4] * normals[pointIndex + 1] + normalMatrix[5] * normals[pointIndex + 2];
-      const normalZ = normalMatrix[6] * normals[pointIndex] + normalMatrix[7] * normals[pointIndex + 1] + normalMatrix[8] * normals[pointIndex + 2];
-      const normalLength = System95.Math.sqrt(normalX * normalX + normalY * normalY + normalZ * normalZ);
-      const unitX = normalLength > 0 ? normalX / normalLength : 0;
-      const unitY = normalLength > 0 ? normalY / normalLength : 1;
-      const unitZ = normalLength > 0 ? normalZ / normalLength : 0;
-      worldPositions.push(transformedPoint.x, transformedPoint.y, transformedPoint.z);
-      worldNormals.push(unitX, unitY, unitZ);
-      this.#vertices.push(transformedPoint.x, transformedPoint.y, transformedPoint.z, unitX, unitY, unitZ, color[0], color[1], color[2], glow, unlit, 0, 0, 0, 0);
-    }
-    const sphereNormalBlend = options.sphereNormalBlend !== void 0 ? options.sphereNormalBlend : 0;
-    if (sphereNormalBlend > 0) {
-      const sphereNormalCenter = options.sphereNormalCenter !== void 0 ? options.sphereNormalCenter : [0, 0, 0];
-      const worldCenter = matrix.transformPoint(sphereNormalCenter[0], sphereNormalCenter[1], sphereNormalCenter[2]);
-      const blendedNormals = blendSphereNormals(worldPositions, worldNormals, [worldCenter.x, worldCenter.y, worldCenter.z], sphereNormalBlend);
-      for (let vertexIndex = 0; vertexIndex < blendedNormals.length / 3; ++vertexIndex) {
-        const vertexOffset = (startIndex + vertexIndex) * VERTEX_FLOAT_COUNT;
-        this.#vertices[vertexOffset + 3] = blendedNormals[vertexIndex * 3];
-        this.#vertices[vertexOffset + 4] = blendedNormals[vertexIndex * 3 + 1];
-        this.#vertices[vertexOffset + 5] = blendedNormals[vertexIndex * 3 + 2];
-      }
-    }
-    this.pushUvValues(geometry.uvs !== void 0 && geometry.uvs.length >= positions.length / 3 * 2 ? geometry.uvs : null, positions.length / 3);
-    this.pushUv1Values(geometry.uvs1 !== void 0 && geometry.uvs1.length >= positions.length / 3 * 2 ? geometry.uvs1 : null, positions.length / 3);
-    const flips = this.readTriangleFlips(geometry.indices, worldPositions, worldNormals);
-    this.pushTriangles(this.#indices, geometry.indices, flips, startIndex);
-    if (!hasOutline) {
-      return;
-    }
-    const offsets = this.readOutlineOffsets(worldPositions, worldNormals, outlineWidth);
-    const outlineStartIndex = this.#outlinePositions.length / 3;
-    for (let pointIndex = 0; pointIndex < worldPositions.length; pointIndex += 3) {
-      const pointX = worldPositions[pointIndex] + offsets[pointIndex];
-      const pointY = worldPositions[pointIndex + 1] + offsets[pointIndex + 1];
-      const pointZ = worldPositions[pointIndex + 2] + offsets[pointIndex + 2];
-      this.#outlinePositions.push(pointX, pointY, pointZ);
-      this.#outlineBasePositions.push(worldPositions[pointIndex], worldPositions[pointIndex + 1], worldPositions[pointIndex + 2]);
-    }
-    this.pushShellTriangles(this.#outlineIndices, geometry.indices, flips, outlineStartIndex, worldPositions, offsets);
-  }
-  addQuad(corners, normal, color, pattern, patternColor, isUnlit) {
-    const startIndex = this.#vertices.length / VERTEX_FLOAT_COUNT;
-    const patternRed = patternColor !== null ? patternColor[0] : 0;
-    const patternGreen = patternColor !== null ? patternColor[1] : 0;
-    const patternBlue = patternColor !== null ? patternColor[2] : 0;
-    const unlit = isUnlit ? 1 : 0;
-    for (const corner of corners) {
-      this.#vertices.push(corner[0], corner[1], corner[2], normal[0], normal[1], normal[2], color[0], color[1], color[2], 0, unlit, pattern, patternRed, patternGreen, patternBlue);
-    }
-    this.pushUvValues(null, 4);
-    this.pushUv1Values(null, 4);
-    const firstEdge = [corners[1][0] - corners[0][0], corners[1][1] - corners[0][1], corners[1][2] - corners[0][2]];
-    const secondEdge = [corners[2][0] - corners[0][0], corners[2][1] - corners[0][1], corners[2][2] - corners[0][2]];
-    const faceNormalX = firstEdge[1] * secondEdge[2] - firstEdge[2] * secondEdge[1];
-    const faceNormalY = firstEdge[2] * secondEdge[0] - firstEdge[0] * secondEdge[2];
-    const faceNormalZ = firstEdge[0] * secondEdge[1] - firstEdge[1] * secondEdge[0];
-    const isFlipped = faceNormalX * normal[0] + faceNormalY * normal[1] + faceNormalZ * normal[2] < 0;
-    if (isFlipped) {
-      this.#indices.push(startIndex, startIndex + 2, startIndex + 1, startIndex, startIndex + 3, startIndex + 2);
-    } else {
-      this.#indices.push(startIndex, startIndex + 1, startIndex + 2, startIndex, startIndex + 2, startIndex + 3);
-    }
-  }
-  addQuadShell(quads, outlineWidth) {
-    const readPointKey = __name((corner) => {
-      return System95.Math.round(corner[0] * 1e4) + "," + System95.Math.round(corner[1] * 1e4) + "," + System95.Math.round(corner[2] * 1e4);
-    }, "readPointKey");
-    const pointNormals = new System95.Map();
-    for (const quad of quads) {
-      const normal = quad.normal;
-      const normalKey = System95.Math.round(normal[0] * 1e3) + "," + System95.Math.round(normal[1] * 1e3) + "," + System95.Math.round(normal[2] * 1e3);
-      for (const corner of quad.corners) {
-        const pointKey = readPointKey(corner);
-        let entry = pointNormals.get(pointKey);
-        if (entry === void 0) {
-          entry = { normalKeys: [], sum: [0, 0, 0] };
-          pointNormals.set(pointKey, entry);
-        }
-        if (entry.normalKeys.includes(normalKey)) {
-          continue;
-        }
-        entry.normalKeys.push(normalKey);
-        entry.sum[0] += normal[0];
-        entry.sum[1] += normal[1];
-        entry.sum[2] += normal[2];
-      }
-    }
-    for (const quad of quads) {
-      const corners = quad.corners;
-      const normal = quad.normal;
-      const startIndex = this.#outlinePositions.length / 3;
-      for (const corner of corners) {
-        const entry = pointNormals.get(readPointKey(corner));
-        const sumLength = System95.Math.sqrt(entry.sum[0] * entry.sum[0] + entry.sum[1] * entry.sum[1] + entry.sum[2] * entry.sum[2]);
-        const scale = sumLength > 0 ? outlineWidth / sumLength : 0;
-        this.#outlinePositions.push(corner[0] + entry.sum[0] * scale, corner[1] + entry.sum[1] * scale, corner[2] + entry.sum[2] * scale);
-        this.#outlineBasePositions.push(corner[0], corner[1], corner[2]);
-      }
-      const firstEdge = [corners[1][0] - corners[0][0], corners[1][1] - corners[0][1], corners[1][2] - corners[0][2]];
-      const secondEdge = [corners[2][0] - corners[0][0], corners[2][1] - corners[0][1], corners[2][2] - corners[0][2]];
-      const faceNormalX = firstEdge[1] * secondEdge[2] - firstEdge[2] * secondEdge[1];
-      const faceNormalY = firstEdge[2] * secondEdge[0] - firstEdge[0] * secondEdge[2];
-      const faceNormalZ = firstEdge[0] * secondEdge[1] - firstEdge[1] * secondEdge[0];
-      const isFlipped = faceNormalX * normal[0] + faceNormalY * normal[1] + faceNormalZ * normal[2] < 0;
-      if (isFlipped) {
-        this.#outlineIndices.push(startIndex, startIndex + 2, startIndex + 1, startIndex, startIndex + 3, startIndex + 2);
-      } else {
-        this.#outlineIndices.push(startIndex, startIndex + 1, startIndex + 2, startIndex, startIndex + 2, startIndex + 3);
-      }
-    }
-  }
-  addTriangles(positions, normals, indices, matrix, color, glow, isUnlit, joints, weights, uvs = null, uvs1 = null) {
-    const elements = matrix.getElements();
-    const normalMatrix = this.readNormalMatrix(elements);
-    const unlit = isUnlit ? 1 : 0;
-    const startIndex = this.#vertices.length / VERTEX_FLOAT_COUNT;
-    for (let pointIndex = 0; pointIndex < positions.length; pointIndex += 3) {
-      const transformedPoint = matrix.transformPoint(positions[pointIndex], positions[pointIndex + 1], positions[pointIndex + 2]);
-      const normalX = normalMatrix[0] * normals[pointIndex] + normalMatrix[1] * normals[pointIndex + 1] + normalMatrix[2] * normals[pointIndex + 2];
-      const normalY = normalMatrix[3] * normals[pointIndex] + normalMatrix[4] * normals[pointIndex + 1] + normalMatrix[5] * normals[pointIndex + 2];
-      const normalZ = normalMatrix[6] * normals[pointIndex] + normalMatrix[7] * normals[pointIndex + 1] + normalMatrix[8] * normals[pointIndex + 2];
-      const normalLength = System95.Math.sqrt(normalX * normalX + normalY * normalY + normalZ * normalZ);
-      const unitX = normalLength > 0 ? normalX / normalLength : 0;
-      const unitY = normalLength > 0 ? normalY / normalLength : 1;
-      const unitZ = normalLength > 0 ? normalZ / normalLength : 0;
-      this.#vertices.push(transformedPoint.x, transformedPoint.y, transformedPoint.z, unitX, unitY, unitZ, color[0], color[1], color[2], glow, unlit, 0, 0, 0, 0);
-    }
-    this.pushUvValues(uvs, positions.length / 3);
-    this.pushUv1Values(uvs1, positions.length / 3);
-    for (const index of indices) {
-      this.#indices.push(startIndex + index);
-    }
-    this.pushSkinValues(this.#skinValues, joints, weights, positions.length / 3);
-  }
-  addOutlineTriangles(positions, indices, matrix, joints, weights) {
-    const startIndex = this.#outlinePositions.length / 3;
-    for (let pointIndex = 0; pointIndex < positions.length; pointIndex += 3) {
-      const transformedPoint = matrix.transformPoint(positions[pointIndex], positions[pointIndex + 1], positions[pointIndex + 2]);
-      this.#outlinePositions.push(transformedPoint.x, transformedPoint.y, transformedPoint.z);
-      this.#outlineBasePositions.push(transformedPoint.x, transformedPoint.y, transformedPoint.z);
-    }
-    for (const index of indices) {
-      this.#outlineIndices.push(startIndex + index);
-    }
-    this.pushSkinValues(this.#outlineSkinValues, joints, weights, positions.length / 3);
-  }
-  addTriangleShell(positions, normals, indices, matrix, outlineWidth, joints, weights, widthScales = null) {
-    const elements = matrix.getElements();
-    const normalMatrix = this.readNormalMatrix(elements);
-    const worldPositions = [];
-    const worldNormals = [];
-    for (let pointIndex = 0; pointIndex < positions.length; pointIndex += 3) {
-      const transformedPoint = matrix.transformPoint(positions[pointIndex], positions[pointIndex + 1], positions[pointIndex + 2]);
-      const normalX = normalMatrix[0] * normals[pointIndex] + normalMatrix[1] * normals[pointIndex + 1] + normalMatrix[2] * normals[pointIndex + 2];
-      const normalY = normalMatrix[3] * normals[pointIndex] + normalMatrix[4] * normals[pointIndex + 1] + normalMatrix[5] * normals[pointIndex + 2];
-      const normalZ = normalMatrix[6] * normals[pointIndex] + normalMatrix[7] * normals[pointIndex + 1] + normalMatrix[8] * normals[pointIndex + 2];
-      const normalLength = System95.Math.sqrt(normalX * normalX + normalY * normalY + normalZ * normalZ);
-      const unitX = normalLength > 0 ? normalX / normalLength : 0;
-      const unitY = normalLength > 0 ? normalY / normalLength : 1;
-      const unitZ = normalLength > 0 ? normalZ / normalLength : 0;
-      worldPositions.push(transformedPoint.x, transformedPoint.y, transformedPoint.z);
-      worldNormals.push(unitX, unitY, unitZ);
-    }
-    const offsets = this.readOutlineOffsets(worldPositions, worldNormals, outlineWidth);
-    if (widthScales !== null) {
-      for (let pointIndex = 0; pointIndex < offsets.length; pointIndex += 3) {
-        const widthScale = pointIndex / 3 < widthScales.length ? widthScales[pointIndex / 3] : 1;
-        offsets[pointIndex] *= widthScale;
-        offsets[pointIndex + 1] *= widthScale;
-        offsets[pointIndex + 2] *= widthScale;
-      }
-    }
-    const startIndex = this.#outlinePositions.length / 3;
-    for (let pointIndex = 0; pointIndex < worldPositions.length; pointIndex += 3) {
-      const pointX = worldPositions[pointIndex] + offsets[pointIndex];
-      const pointY = worldPositions[pointIndex + 1] + offsets[pointIndex + 1];
-      const pointZ = worldPositions[pointIndex + 2] + offsets[pointIndex + 2];
-      this.#outlinePositions.push(pointX, pointY, pointZ);
-      this.#outlineBasePositions.push(worldPositions[pointIndex], worldPositions[pointIndex + 1], worldPositions[pointIndex + 2]);
-    }
-    this.pushShellTriangles(this.#outlineIndices, indices, null, startIndex, worldPositions, offsets);
-    this.pushSkinValues(this.#outlineSkinValues, joints, weights, positions.length / 3);
-  }
-  pushUvValues(uvs, vertexCount) {
-    this.pushUvTarget(this.#uvValues, uvs, vertexCount);
-  }
-  pushUv1Values(uvs1, vertexCount) {
-    this.pushUvTarget(this.#uv1Values, uvs1, vertexCount);
-  }
-  pushUvTarget(target, uvs, vertexCount) {
-    if (uvs === null && target.length === 0) {
-      return;
-    }
-    const startVertex = this.#vertices.length / VERTEX_FLOAT_COUNT - vertexCount;
-    while (target.length < startVertex * 2) {
-      target.push(0);
-    }
-    for (let valueIndex = 0; valueIndex < vertexCount * 2; ++valueIndex) {
-      const value = uvs !== null && valueIndex < uvs.length ? uvs[valueIndex] : 0;
-      target.push(value);
-    }
-  }
-  addMaterialRange(materialRange) {
-    this.#materialRanges.push(materialRange);
-  }
-  pushSkinValues(target, joints, weights, vertexCount) {
-    if (joints === null || weights === null) {
-      return;
-    }
-    for (let vertexIndex = 0; vertexIndex < vertexCount; ++vertexIndex) {
-      const offset = vertexIndex * 4;
-      target.push(joints[offset], joints[offset + 1], joints[offset + 2], joints[offset + 3], weights[offset], weights[offset + 1], weights[offset + 2], weights[offset + 3]);
-    }
-  }
-  readArrays() {
-    const vertexCount = this.#vertices.length / VERTEX_FLOAT_COUNT;
-    const uvData = new System95.Float32Array(this.#uvValues.length > 0 ? vertexCount * 2 : 0);
-    uvData.set(this.#uvValues.slice(0, uvData.length));
-    const uv1Data = new System95.Float32Array(this.#uv1Values.length > 0 ? vertexCount * 2 : 0);
-    uv1Data.set(this.#uv1Values.slice(0, uv1Data.length));
-    const morphArrays = this.readMorphArrays();
-    return { vertexData: new System95.Float32Array(this.#vertices), indexData: new System95.Uint32Array(this.#indices), outlineVertexData: new System95.Float32Array(this.#outlinePositions), outlineIndexData: new System95.Uint32Array(this.#outlineIndices), outlineBaseData: new System95.Float32Array(this.#outlineBasePositions), skinData: new System95.Float32Array(this.#skinValues), outlineSkinData: new System95.Float32Array(this.#outlineSkinValues), skeleton: null, uvData, uv1Data, materialRanges: this.#materialRanges.map((materialRange) => {
-      return System95.Object.assign({}, materialRange);
-    }), morphTargets: morphArrays.morphTargets, morphWeights: morphArrays.morphWeights, morphVertexRange: morphArrays.morphVertexRange, outlineMorphTargets: morphArrays.outlineMorphTargets, outlineMorphVertexRange: morphArrays.outlineMorphVertexRange };
-  }
-  readNormalMatrix(elements) {
-    const m00 = elements[0];
-    const m10 = elements[1];
-    const m20 = elements[2];
-    const m01 = elements[4];
-    const m11 = elements[5];
-    const m21 = elements[6];
-    const m02 = elements[8];
-    const m12 = elements[9];
-    const m22 = elements[10];
-    const cofactor00 = m11 * m22 - m12 * m21;
-    const cofactor01 = m12 * m20 - m10 * m22;
-    const cofactor02 = m10 * m21 - m11 * m20;
-    const determinant = m00 * cofactor00 + m01 * cofactor01 + m02 * cofactor02;
-    if (System95.Math.abs(determinant) < 1e-20) {
-      return [1, 0, 0, 0, 1, 0, 0, 0, 1];
-    }
-    const inverseDeterminant = 1 / determinant;
-    return [cofactor00 * inverseDeterminant, cofactor01 * inverseDeterminant, cofactor02 * inverseDeterminant, (m02 * m21 - m01 * m22) * inverseDeterminant, (m00 * m22 - m02 * m20) * inverseDeterminant, (m01 * m20 - m00 * m21) * inverseDeterminant, (m01 * m12 - m02 * m11) * inverseDeterminant, (m02 * m10 - m00 * m12) * inverseDeterminant, (m00 * m11 - m01 * m10) * inverseDeterminant];
-  }
-  readTriangleFlips(indices, worldPositions, worldNormals) {
-    const flips = [];
-    for (let triangleIndex = 0; triangleIndex < indices.length; triangleIndex += 3) {
-      const first = indices[triangleIndex] * 3;
-      const second = indices[triangleIndex + 1] * 3;
-      const third = indices[triangleIndex + 2] * 3;
-      const firstEdgeX = worldPositions[second] - worldPositions[first];
-      const firstEdgeY = worldPositions[second + 1] - worldPositions[first + 1];
-      const firstEdgeZ = worldPositions[second + 2] - worldPositions[first + 2];
-      const secondEdgeX = worldPositions[third] - worldPositions[first];
-      const secondEdgeY = worldPositions[third + 1] - worldPositions[first + 1];
-      const secondEdgeZ = worldPositions[third + 2] - worldPositions[first + 2];
-      const faceNormalX = firstEdgeY * secondEdgeZ - firstEdgeZ * secondEdgeY;
-      const faceNormalY = firstEdgeZ * secondEdgeX - firstEdgeX * secondEdgeZ;
-      const faceNormalZ = firstEdgeX * secondEdgeY - firstEdgeY * secondEdgeX;
-      const area = faceNormalX * faceNormalX + faceNormalY * faceNormalY + faceNormalZ * faceNormalZ;
-      if (area < DEGENERATE_AREA) {
-        flips.push(false);
-        continue;
-      }
-      const normalSumX = worldNormals[first] + worldNormals[second] + worldNormals[third];
-      const normalSumY = worldNormals[first + 1] + worldNormals[second + 1] + worldNormals[third + 1];
-      const normalSumZ = worldNormals[first + 2] + worldNormals[second + 2] + worldNormals[third + 2];
-      flips.push(faceNormalX * normalSumX + faceNormalY * normalSumY + faceNormalZ * normalSumZ < 0);
-    }
-    return flips;
-  }
-  pushTriangles(target, indices, flips, startIndex) {
-    for (let triangleIndex = 0; triangleIndex < indices.length; triangleIndex += 3) {
-      const first = startIndex + indices[triangleIndex];
-      const second = startIndex + indices[triangleIndex + 1];
-      const third = startIndex + indices[triangleIndex + 2];
-      if (flips[triangleIndex / 3]) {
-        target.push(first, third, second);
-      } else {
-        target.push(first, second, third);
-      }
-    }
-  }
-  pushShellTriangles(target, indices, flips, startIndex, worldPositions, offsets) {
-    const readFaceNormal = __name((first, second, third, isOffset) => {
-      const pointValue = __name((pointIndex, axis) => {
-        return worldPositions[pointIndex * 3 + axis] + (isOffset ? offsets[pointIndex * 3 + axis] : 0);
-      }, "pointValue");
-      const firstEdgeX = pointValue(second, 0) - pointValue(first, 0);
-      const firstEdgeY = pointValue(second, 1) - pointValue(first, 1);
-      const firstEdgeZ = pointValue(second, 2) - pointValue(first, 2);
-      const secondEdgeX = pointValue(third, 0) - pointValue(first, 0);
-      const secondEdgeY = pointValue(third, 1) - pointValue(first, 1);
-      const secondEdgeZ = pointValue(third, 2) - pointValue(first, 2);
-      return [firstEdgeY * secondEdgeZ - firstEdgeZ * secondEdgeY, firstEdgeZ * secondEdgeX - firstEdgeX * secondEdgeZ, firstEdgeX * secondEdgeY - firstEdgeY * secondEdgeX];
-    }, "readFaceNormal");
-    for (let triangleIndex = 0; triangleIndex < indices.length; triangleIndex += 3) {
-      const first = indices[triangleIndex];
-      const second = indices[triangleIndex + 1];
-      const third = indices[triangleIndex + 2];
-      const bodyNormal = readFaceNormal(first, second, third, false);
-      const shellNormal = readFaceNormal(first, second, third, true);
-      const bodyArea = bodyNormal[0] * bodyNormal[0] + bodyNormal[1] * bodyNormal[1] + bodyNormal[2] * bodyNormal[2];
-      const facing = bodyNormal[0] * shellNormal[0] + bodyNormal[1] * shellNormal[1] + bodyNormal[2] * shellNormal[2];
-      if (bodyArea >= DEGENERATE_AREA && facing <= 0) {
-        continue;
-      }
-      const isFlipped = flips !== null && flips[triangleIndex / 3];
-      if (isFlipped) {
-        target.push(startIndex + first, startIndex + third, startIndex + second);
-      } else {
-        target.push(startIndex + first, startIndex + second, startIndex + third);
-      }
-    }
-  }
-  readOutlineOffsets(worldPositions, worldNormals, outlineWidth) {
-    const pointKeys = [];
-    const pointNormals = new System95.Map();
-    for (let pointIndex = 0; pointIndex < worldPositions.length; pointIndex += 3) {
-      const pointKey = System95.Math.round(worldPositions[pointIndex] * 1e4) + "," + System95.Math.round(worldPositions[pointIndex + 1] * 1e4) + "," + System95.Math.round(worldPositions[pointIndex + 2] * 1e4);
-      const normalX = worldNormals[pointIndex];
-      const normalY = worldNormals[pointIndex + 1];
-      const normalZ = worldNormals[pointIndex + 2];
-      const normalKey = System95.Math.round(normalX * 1e3) + "," + System95.Math.round(normalY * 1e3) + "," + System95.Math.round(normalZ * 1e3);
-      pointKeys.push(pointKey);
-      let entry = pointNormals.get(pointKey);
-      if (entry === void 0) {
-        entry = { normalKeys: [], normals: [] };
-        pointNormals.set(pointKey, entry);
-      }
-      if (entry.normalKeys.includes(normalKey)) {
-        continue;
-      }
-      entry.normalKeys.push(normalKey);
-      entry.normals.push([normalX, normalY, normalZ]);
-    }
-    const pointOffsets = new System95.Map();
-    for (const [pointKey, entry] of pointNormals) {
-      const sum = [0, 0, 0];
-      for (const normal of entry.normals) {
-        sum[0] += normal[0];
-        sum[1] += normal[1];
-        sum[2] += normal[2];
-      }
-      const sumLength = System95.Math.sqrt(sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]);
-      if (sumLength <= 0) {
-        pointOffsets.set(pointKey, null);
-        continue;
-      }
-      const direction = [sum[0] / sumLength, sum[1] / sumLength, sum[2] / sumLength];
-      let minimumCosine = 1;
-      for (const normal of entry.normals) {
-        const cosine = direction[0] * normal[0] + direction[1] * normal[1] + direction[2] * normal[2];
-        minimumCosine = System95.Math.min(minimumCosine, cosine);
-      }
-      const distance = outlineWidth / System95.Math.max(minimumCosine, MINIMUM_OUTLINE_MITER_COSINE);
-      pointOffsets.set(pointKey, [direction[0] * distance, direction[1] * distance, direction[2] * distance]);
-    }
-    const offsets = [];
-    for (let pointIndex = 0; pointIndex < worldPositions.length; pointIndex += 3) {
-      const pointKey = pointKeys[pointIndex / 3];
-      const offset = pointOffsets.get(pointKey);
-      if (offset === null) {
-        offsets.push(worldNormals[pointIndex] * outlineWidth, worldNormals[pointIndex + 1] * outlineWidth, worldNormals[pointIndex + 2] * outlineWidth);
-        continue;
-      }
-      offsets.push(offset[0], offset[1], offset[2]);
-    }
-    return offsets;
-  }
-  readBoundingRadius(positions) {
-    const minimum = [System95.Infinity, System95.Infinity, System95.Infinity];
-    const maximum = [-System95.Infinity, -System95.Infinity, -System95.Infinity];
-    for (let pointIndex = 0; pointIndex < positions.length; pointIndex += 3) {
-      for (let axisIndex = 0; axisIndex < 3; ++axisIndex) {
-        minimum[axisIndex] = System95.Math.min(minimum[axisIndex], positions[pointIndex + axisIndex]);
-        maximum[axisIndex] = System95.Math.max(maximum[axisIndex], positions[pointIndex + axisIndex]);
-      }
-    }
-    const center = [(minimum[0] + maximum[0]) * 0.5, (minimum[1] + maximum[1]) * 0.5, (minimum[2] + maximum[2]) * 0.5];
-    let radius = 0;
-    for (let pointIndex = 0; pointIndex < positions.length; pointIndex += 3) {
-      const distance = System95.Math.hypot(positions[pointIndex] - center[0], positions[pointIndex + 1] - center[1], positions[pointIndex + 2] - center[2]);
-      radius = System95.Math.max(radius, distance);
-    }
-    return radius;
-  }
-  readMaximumScale(elements) {
-    const scaleX = System95.Math.sqrt(elements[0] * elements[0] + elements[1] * elements[1] + elements[2] * elements[2]);
-    const scaleY = System95.Math.sqrt(elements[4] * elements[4] + elements[5] * elements[5] + elements[6] * elements[6]);
-    const scaleZ = System95.Math.sqrt(elements[8] * elements[8] + elements[9] * elements[9] + elements[10] * elements[10]);
-    return System95.Math.max(scaleX, scaleY, scaleZ);
-  }
-  static combine(pieces) {
-    let vertexFloatCount = 0;
-    let indexCount = 0;
-    let outlineFloatCount = 0;
-    let outlineIndexCount = 0;
-    for (const piece of pieces) {
-      const arrays = piece.arrays;
-      vertexFloatCount += arrays.vertexData.length;
-      indexCount += arrays.indexData.length;
-      outlineFloatCount += arrays.outlineVertexData.length;
-      outlineIndexCount += arrays.outlineIndexData.length;
-    }
-    const vertexData = new System95.Float32Array(vertexFloatCount);
-    const indexData = new System95.Uint32Array(indexCount);
-    const outlineVertexData = new System95.Float32Array(outlineFloatCount);
-    const outlineBaseData = new System95.Float32Array(outlineFloatCount);
-    const outlineIndexData = new System95.Uint32Array(outlineIndexCount);
-    const innerOutlineRanges = [];
-    const innerBodyRanges = [];
-    const materialRanges = [];
-    const hasUv = pieces.some((piece) => {
-      return piece.arrays.uvData !== void 0 && piece.arrays.uvData !== null && piece.arrays.uvData.length > 0;
-    });
-    const uvData = new System95.Float32Array(hasUv ? vertexFloatCount / VERTEX_FLOAT_COUNT * 2 : 0);
-    const hasUv1 = pieces.some((piece) => {
-      return piece.arrays.uv1Data !== void 0 && piece.arrays.uv1Data !== null && piece.arrays.uv1Data.length > 0;
-    });
-    const uv1Data = new System95.Float32Array(hasUv1 ? vertexFloatCount / VERTEX_FLOAT_COUNT * 2 : 0);
-    let vertexOffset = 0;
-    let indexOffset = 0;
-    let outlineOffset = 0;
-    let outlineIndexOffset = 0;
-    for (const piece of pieces) {
-      const arrays = piece.arrays;
-      const offset = piece.offset !== void 0 && piece.offset !== null ? piece.offset : [0, 0, 0];
-      const startVertex = vertexOffset / VERTEX_FLOAT_COUNT;
-      vertexData.set(arrays.vertexData, vertexOffset);
-      for (let floatIndex = vertexOffset; floatIndex < vertexOffset + arrays.vertexData.length; floatIndex += VERTEX_FLOAT_COUNT) {
-        vertexData[floatIndex] += offset[0];
-        vertexData[floatIndex + 1] += offset[1];
-        vertexData[floatIndex + 2] += offset[2];
-      }
-      for (let index = 0; index < arrays.indexData.length; ++index) {
-        indexData[indexOffset + index] = arrays.indexData[index] + startVertex;
-      }
-      if (hasUv && arrays.uvData !== void 0 && arrays.uvData !== null && arrays.uvData.length > 0) {
-        uvData.set(arrays.uvData.subarray(0, System95.Math.min(arrays.uvData.length, arrays.vertexData.length / VERTEX_FLOAT_COUNT * 2)), startVertex * 2);
-      }
-      if (hasUv1 && arrays.uv1Data !== void 0 && arrays.uv1Data !== null && arrays.uv1Data.length > 0) {
-        uv1Data.set(arrays.uv1Data.subarray(0, System95.Math.min(arrays.uv1Data.length, arrays.vertexData.length / VERTEX_FLOAT_COUNT * 2)), startVertex * 2);
-      }
-      const pieceMaterialRanges = arrays.materialRanges !== void 0 ? arrays.materialRanges : [];
-      for (const range of pieceMaterialRanges) {
-        materialRanges.push(System95.Object.assign({}, range, { indexStart: range.indexStart + indexOffset }));
-      }
-      const startOutlineVertex = outlineOffset / 3;
-      const pieceOutlineBaseData = arrays.outlineBaseData !== void 0 && arrays.outlineBaseData.length === arrays.outlineVertexData.length ? arrays.outlineBaseData : arrays.outlineVertexData;
-      outlineVertexData.set(arrays.outlineVertexData, outlineOffset);
-      outlineBaseData.set(pieceOutlineBaseData, outlineOffset);
-      for (let floatIndex = outlineOffset; floatIndex < outlineOffset + arrays.outlineVertexData.length; floatIndex += 3) {
-        for (let axis = 0; axis < 3; ++axis) {
-          outlineVertexData[floatIndex + axis] += offset[axis];
-          outlineBaseData[floatIndex + axis] += offset[axis];
-        }
-      }
-      for (let index = 0; index < arrays.outlineIndexData.length; ++index) {
-        outlineIndexData[outlineIndexOffset + index] = arrays.outlineIndexData[index] + startOutlineVertex;
-      }
-      const pieceInnerOutlineRanges = arrays.innerOutlineRanges !== void 0 ? arrays.innerOutlineRanges : [];
-      for (const range of pieceInnerOutlineRanges) {
-        innerOutlineRanges.push({ start: range.start + outlineIndexOffset, count: range.count });
-      }
-      const pieceInnerBodyRanges = arrays.innerBodyRanges !== void 0 ? arrays.innerBodyRanges : [];
-      for (const range of pieceInnerBodyRanges) {
-        innerBodyRanges.push({ start: range.start + indexOffset, count: range.count });
-      }
-      vertexOffset += arrays.vertexData.length;
-      indexOffset += arrays.indexData.length;
-      outlineOffset += arrays.outlineVertexData.length;
-      outlineIndexOffset += arrays.outlineIndexData.length;
-    }
-    return { vertexData, indexData, outlineVertexData, outlineIndexData, outlineBaseData, skinData: new System95.Float32Array(0), outlineSkinData: new System95.Float32Array(0), skeleton: null, innerOutlineRanges, innerBodyRanges, uvData, uv1Data, materialRanges };
-  }
-};
-var System96 = globalThis;
 var SHADOW_ATLAS_MAXIMUM_LIGHTS = 4;
 var DEFAULT_SHADOW_DEPTH_BIAS = 1;
 var DEFAULT_SHADOW_NORMAL_BIAS = 1;
@@ -39272,8 +38201,8 @@ var CUBE_FACE_FORWARDS = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1
 var CUBE_FACE_UPS = [[0, 1, 0], [0, 1, 0], [0, 0, 1], [0, 0, 1], [0, 1, 0], [0, 1, 0]];
 var POINT_LIGHT_SHADOW_DEFAULT_NEAR = 0.05;
 var POINT_LIGHT_SHADOW_DEFAULT_FAR = 30;
-var ZERO_POSITION = System96.Object.freeze([0, 0, 0]);
-var ShadowUpdateMode = System96.Object.freeze({ everyFrame: "everyFrame", onChange: "onChange", interval: "interval" });
+var ZERO_POSITION = System95.Object.freeze([0, 0, 0]);
+var ShadowUpdateMode = System95.Object.freeze({ everyFrame: "everyFrame", onChange: "onChange", interval: "interval" });
 function createDepthTarget(webGL2RenderingContext, resolution) {
   const previousTexture = webGL2RenderingContext.getParameter(webGL2RenderingContext.TEXTURE_BINDING_2D);
   const previousFramebuffer = webGL2RenderingContext.getParameter(webGL2RenderingContext.FRAMEBUFFER_BINDING);
@@ -39364,7 +38293,7 @@ function createBasisViewMatrix(position, forward, up) {
 __name(createBasisViewMatrix, "createBasisViewMatrix");
 function createLightBasis(projectionMatrix, viewMatrix, eye, focusPosition) {
   const viewElements = viewMatrix.getElements();
-  const rotation = new System96.Float32Array([viewElements[0], viewElements[1], viewElements[2], viewElements[4], viewElements[5], viewElements[6], viewElements[8], viewElements[9], viewElements[10]]);
+  const rotation = new System95.Float32Array([viewElements[0], viewElements[1], viewElements[2], viewElements[4], viewElements[5], viewElements[6], viewElements[8], viewElements[9], viewElements[10]]);
   let translation = [viewElements[12], viewElements[13], viewElements[14]];
   if (eye !== null) {
     const position = eye.position;
@@ -39372,9 +38301,9 @@ function createLightBasis(projectionMatrix, viewMatrix, eye, focusPosition) {
     const translationX = -(rotation[0] * position.x + rotation[3] * position.y + rotation[6] * position.z);
     const translationY = -(rotation[1] * position.x + rotation[4] * position.y + rotation[7] * position.z);
     const translationZ = -(rotation[2] * position.x + rotation[5] * position.y + rotation[8] * position.z);
-    translation = [System96.Math.round(translationX / unitsPerTexel) * unitsPerTexel, System96.Math.round(translationY / unitsPerTexel) * unitsPerTexel, translationZ];
+    translation = [System95.Math.round(translationX / unitsPerTexel) * unitsPerTexel, System95.Math.round(translationY / unitsPerTexel) * unitsPerTexel, translationZ];
   }
-  return System96.Object.freeze({ projectionMatrix: projectionMatrix.clone(), rotation, translation, focusPosition: System96.Object.freeze(focusPosition) });
+  return System95.Object.freeze({ projectionMatrix: projectionMatrix.clone(), rotation, translation, focusPosition: System95.Object.freeze(focusPosition) });
 }
 __name(createLightBasis, "createLightBasis");
 function createRelativeLightViewProjectionMatrix(lightBasis, renderOrigin) {
@@ -39405,14 +38334,14 @@ __name(createRelativeLightViewProjectionMatrix, "createRelativeLightViewProjecti
 function readPointLightShadowNear(shadowNear, range) {
   const shadowRange = range !== void 0 && range > 0 ? range : POINT_LIGHT_SHADOW_DEFAULT_FAR;
   if (shadowNear === void 0) {
-    return System96.Math.min(POINT_LIGHT_SHADOW_DEFAULT_NEAR, shadowRange * 0.05);
+    return System95.Math.min(POINT_LIGHT_SHADOW_DEFAULT_NEAR, shadowRange * 0.05);
   }
-  return System96.Math.max(System96.Math.min(1e-3, shadowRange * 0.01), shadowNear);
+  return System95.Math.max(System95.Math.min(1e-3, shadowRange * 0.01), shadowNear);
 }
 __name(readPointLightShadowNear, "readPointLightShadowNear");
 function readPointLightShadowFar(shadowNear, range) {
   const shadowRange = range !== void 0 && range > 0 ? range : POINT_LIGHT_SHADOW_DEFAULT_FAR;
-  return System96.Math.max(shadowNear + shadowRange * 0.01, shadowRange);
+  return System95.Math.max(shadowNear + shadowRange * 0.01, shadowRange);
 }
 __name(readPointLightShadowFar, "readPointLightShadowFar");
 function readShadowFilterRadius(shadowFilter) {
@@ -39427,13 +38356,13 @@ function readShadowFilterSettings(lightViewProjectionElements, resolution, shado
     case ShadowFilter.pcss16:
     case ShadowFilter.pcss32: {
       const elements = lightViewProjectionElements;
-      const widthScale = System96.Math.hypot(elements[0], elements[4], elements[8]);
-      const depthScale = System96.Math.hypot(elements[2], elements[6], elements[10]) * 0.5;
-      const texelWorldSize = 2 / (System96.Math.max(widthScale, 1e-6) * System96.Math.max(1, resolution));
-      const depthRange = 1 / System96.Math.max(depthScale, 1e-6);
-      const angularRadius = System96.Math.max(0, System96.Math.min(0.5, lightAngularRadius));
+      const widthScale = System95.Math.hypot(elements[0], elements[4], elements[8]);
+      const depthScale = System95.Math.hypot(elements[2], elements[6], elements[10]) * 0.5;
+      const texelWorldSize = 2 / (System95.Math.max(widthScale, 1e-6) * System95.Math.max(1, resolution));
+      const depthRange = 1 / System95.Math.max(depthScale, 1e-6);
+      const angularRadius = System95.Math.max(0, System95.Math.min(0.5, lightAngularRadius));
       const sampleCount = shadowFilter === ShadowFilter.pcss32 ? 32 : 16;
-      return [SHADOW_FILTER_MODE_PCSS, sampleCount, depthRange * System96.Math.tan(angularRadius) / texelWorldSize, SHADOW_PCSS_MAXIMUM_RADIUS];
+      return [SHADOW_FILTER_MODE_PCSS, sampleCount, depthRange * System95.Math.tan(angularRadius) / texelWorldSize, SHADOW_PCSS_MAXIMUM_RADIUS];
     }
     default: {
       return [SHADOW_FILTER_MODE_PCF, 9, 0, 0];
@@ -39452,7 +38381,7 @@ function createShadowDepthSampler(webGL2RenderingContext) {
 }
 __name(createShadowDepthSampler, "createShadowDepthSampler");
 function readQualityShadowResolution(qualitySettings, item) {
-  return System96.Math.max(1, System96.Math.floor(qualitySettings.readEffectiveValue(item)));
+  return System95.Math.max(1, System95.Math.floor(qualitySettings.readEffectiveValue(item)));
 }
 __name(readQualityShadowResolution, "readQualityShadowResolution");
 var ShadowMap = class extends Object2 {
@@ -39497,21 +38426,21 @@ var ShadowMap = class extends Object2 {
   updateLightMatrix(focusPosition, lightDirection, extent, nearDistance, farDistance) {
     const normalizedDirection = lightDirection.normalize();
     const eyeDistance = (nearDistance + farDistance) * 0.5;
-    const upDirection = System96.Math.abs(normalizedDirection.y) > 0.99 ? Vector3.create(0, 0, 1) : Vector3.up();
+    const upDirection = System95.Math.abs(normalizedDirection.y) > 0.99 ? Vector3.create(0, 0, 1) : Vector3.up();
     const focusStep = this.#focusStep;
     if (focusStep > 0) {
-      focusPosition = Vector3.create(System96.Math.round(focusPosition.x / focusStep) * focusStep, System96.Math.round(focusPosition.y / focusStep) * focusStep, System96.Math.round(focusPosition.z / focusStep) * focusStep);
+      focusPosition = Vector3.create(System95.Math.round(focusPosition.x / focusStep) * focusStep, System95.Math.round(focusPosition.y / focusStep) * focusStep, System95.Math.round(focusPosition.z / focusStep) * focusStep);
       extent += focusStep;
       farDistance += focusStep;
-      nearDistance = System96.Math.max(nearDistance - focusStep, nearDistance * 0.1);
+      nearDistance = System95.Math.max(nearDistance - focusStep, nearDistance * 0.1);
     }
     const eyeOffset = normalizedDirection.multiply(-eyeDistance);
     const eyePosition = focusPosition.add(eyeOffset);
     const viewMatrix = Matrix4.createLookAt(eyePosition, focusPosition, upDirection);
     const worldUnitsPerTexel = extent * 2 / this.getResolution();
     const viewElements = viewMatrix.getElements();
-    viewElements[12] = System96.Math.round(viewElements[12] / worldUnitsPerTexel) * worldUnitsPerTexel;
-    viewElements[13] = System96.Math.round(viewElements[13] / worldUnitsPerTexel) * worldUnitsPerTexel;
+    viewElements[12] = System95.Math.round(viewElements[12] / worldUnitsPerTexel) * worldUnitsPerTexel;
+    viewElements[13] = System95.Math.round(viewElements[13] / worldUnitsPerTexel) * worldUnitsPerTexel;
     const orthographicMatrix = Matrix4.createOrthographic(-extent, extent, -extent, extent, nearDistance, farDistance);
     const lightViewProjectionMatrix = orthographicMatrix.clone();
     lightViewProjectionMatrix.multiply(viewMatrix);
@@ -39536,7 +38465,7 @@ var ShadowMap = class extends Object2 {
     this.applyResolution(resolution);
   }
   applyResolution(resolution) {
-    const nextResolution = System96.Math.max(1, System96.Math.floor(typeof resolution === "number" && System96.Number.isFinite(resolution) ? resolution : DEFAULT_SHADOW_MAP_RESOLUTION));
+    const nextResolution = System95.Math.max(1, System95.Math.floor(typeof resolution === "number" && System95.Number.isFinite(resolution) ? resolution : DEFAULT_SHADOW_MAP_RESOLUTION));
     if (nextResolution === this.#resolution) {
       return;
     }
@@ -39583,7 +38512,7 @@ var ShadowMap = class extends Object2 {
     this.applyResolution(readQualityShadowResolution(qualitySettings, QualityItem.shadowResolution));
   }
   setLightAngularRadius(lightAngularRadius) {
-    this.#lightAngularRadius = typeof lightAngularRadius === "number" && System96.Number.isFinite(lightAngularRadius) ? System96.Math.max(0, System96.Math.min(0.5, lightAngularRadius)) : DEFAULT_SHADOW_LIGHT_ANGULAR_RADIUS;
+    this.#lightAngularRadius = typeof lightAngularRadius === "number" && System95.Number.isFinite(lightAngularRadius) ? System95.Math.max(0, System95.Math.min(0.5, lightAngularRadius)) : DEFAULT_SHADOW_LIGHT_ANGULAR_RADIUS;
   }
   getLightAngularRadius() {
     return this.#lightAngularRadius;
@@ -39591,7 +38520,7 @@ var ShadowMap = class extends Object2 {
   setUpdateMode(updateMode, updateInterval = 1) {
     const shadowCache = this.#shadowCache;
     shadowCache.updateMode = updateMode;
-    shadowCache.updateInterval = System96.Math.max(1, System96.Math.floor(updateInterval));
+    shadowCache.updateInterval = System95.Math.max(1, System95.Math.floor(updateInterval));
     shadowCache.frameCount = 0;
     shadowCache.isUpdateRequested = true;
   }
@@ -39629,8 +38558,8 @@ var ShadowMap = class extends Object2 {
     return this.#lightViewProjectionMatrix;
   }
   setBias(depthBias, normalBias) {
-    this.#depthBias = System96.Math.max(0, depthBias);
-    this.#normalBias = System96.Math.max(0, normalBias);
+    this.#depthBias = System95.Math.max(0, depthBias);
+    this.#normalBias = System95.Math.max(0, normalBias);
   }
   getDepthBias() {
     return this.#depthBias;
@@ -39679,7 +38608,7 @@ var ShadowAtlas = class extends Object2 {
     }
     this.#webGL2RenderingContext = webGL2RenderingContext;
     this.#resolution = resolution;
-    this.#tileResolution = System96.Math.max(1, System96.Math.min(tileResolution, resolution));
+    this.#tileResolution = System95.Math.max(1, System95.Math.min(tileResolution, resolution));
     const depthTarget = createDepthTarget(webGL2RenderingContext, resolution);
     this.#framebuffer = depthTarget.framebuffer;
     this.#depthTexture = depthTarget.depthTexture;
@@ -39702,12 +38631,12 @@ var ShadowAtlas = class extends Object2 {
       const direction = pointLight.direction !== void 0 && pointLight.direction !== null ? normalizeDirection(pointLight.direction) : null;
       const light = { lightIndex, position: pointLight.position.slice(), forward: [0, 0, 1], up: [0, 1, 0], tangent: 0, near, far, firstTile: tileCount };
       if (direction !== null) {
-        const outerConeAngle = pointLight.outerConeAngle !== void 0 ? pointLight.outerConeAngle : System96.Math.PI / 4;
-        const helper = System96.Math.abs(direction[1]) < 0.99 ? [0, 1, 0] : [1, 0, 0];
+        const outerConeAngle = pointLight.outerConeAngle !== void 0 ? pointLight.outerConeAngle : System95.Math.PI / 4;
+        const helper = System95.Math.abs(direction[1]) < 0.99 ? [0, 1, 0] : [1, 0, 0];
         const along = helper[0] * direction[0] + helper[1] * direction[1] + helper[2] * direction[2];
         light.forward = direction;
         light.up = normalizeDirection([helper[0] - direction[0] * along, helper[1] - direction[1] * along, helper[2] - direction[2] * along]);
-        light.tangent = System96.Math.tan(System96.Math.min(System96.Math.max(0.01, outerConeAngle) + 0.05, 1.45));
+        light.tangent = System95.Math.tan(System95.Math.min(System95.Math.max(0.01, outerConeAngle) + 0.05, 1.45));
         tileCount += 1;
       } else {
         tileCount += 6;
@@ -39722,11 +38651,11 @@ var ShadowAtlas = class extends Object2 {
       tileCount += light.tangent > 0 ? 1 : 6;
     }
     let tileSize = this.#tileResolution;
-    while (tileSize > 1 && tileCount > System96.Math.floor(this.#resolution / tileSize) * System96.Math.floor(this.#resolution / tileSize)) {
-      tileSize = System96.Math.floor(tileSize / 2);
+    while (tileSize > 1 && tileCount > System95.Math.floor(this.#resolution / tileSize) * System95.Math.floor(this.#resolution / tileSize)) {
+      tileSize = System95.Math.floor(tileSize / 2);
     }
     this.#tileSize = tileSize;
-    this.#gridSize = System96.Math.max(1, System96.Math.floor(this.#resolution / tileSize));
+    this.#gridSize = System95.Math.max(1, System95.Math.floor(this.#resolution / tileSize));
     this.#tiles = [];
     for (const light of this.#lights) {
       if (light.tangent > 0) {
@@ -39740,12 +38669,12 @@ var ShadowAtlas = class extends Object2 {
   }
   createTile(position, forward, up, tangent, near, far) {
     const tileIndex = this.#tiles.length;
-    const projectionMatrix = Matrix4.createPerspective(2 * System96.Math.atan(tangent), 1, near, far);
+    const projectionMatrix = Matrix4.createPerspective(2 * System95.Math.atan(tangent), 1, near, far);
     const viewProjectionMatrix = projectionMatrix.clone();
     viewProjectionMatrix.multiply(createBasisViewMatrix(position, forward, up));
     const relativeViewProjectionMatrix = projectionMatrix;
     relativeViewProjectionMatrix.multiply(createBasisViewMatrix(ZERO_POSITION, forward, up));
-    return { viewProjectionMatrix, relativeViewProjectionMatrix, position: position.slice(), x: tileIndex % this.#gridSize * this.#tileSize, y: System96.Math.floor(tileIndex / this.#gridSize) * this.#tileSize, size: this.#tileSize };
+    return { viewProjectionMatrix, relativeViewProjectionMatrix, position: position.slice(), x: tileIndex % this.#gridSize * this.#tileSize, y: System95.Math.floor(tileIndex / this.#gridSize) * this.#tileSize, size: this.#tileSize };
   }
   beginRender() {
     this.followQualitySettings();
@@ -39757,9 +38686,9 @@ var ShadowAtlas = class extends Object2 {
     this.applyResolution(resolution, tileResolution);
   }
   applyResolution(resolution, tileResolution) {
-    const nextResolution = System96.Math.max(1, System96.Math.floor(typeof resolution === "number" && System96.Number.isFinite(resolution) ? resolution : DEFAULT_SHADOW_ATLAS_RESOLUTION));
-    const requestedTileResolution = System96.Math.floor(typeof tileResolution === "number" && System96.Number.isFinite(tileResolution) ? tileResolution : DEFAULT_SHADOW_ATLAS_TILE_RESOLUTION);
-    const nextTileResolution = System96.Math.max(1, System96.Math.min(requestedTileResolution, nextResolution));
+    const nextResolution = System95.Math.max(1, System95.Math.floor(typeof resolution === "number" && System95.Number.isFinite(resolution) ? resolution : DEFAULT_SHADOW_ATLAS_RESOLUTION));
+    const requestedTileResolution = System95.Math.floor(typeof tileResolution === "number" && System95.Number.isFinite(tileResolution) ? tileResolution : DEFAULT_SHADOW_ATLAS_TILE_RESOLUTION);
+    const nextTileResolution = System95.Math.max(1, System95.Math.min(requestedTileResolution, nextResolution));
     if (nextResolution === this.#resolution && nextTileResolution === this.#tileResolution) {
       return;
     }
@@ -39819,7 +38748,7 @@ var ShadowAtlas = class extends Object2 {
   setUpdateMode(updateMode, updateInterval = 1) {
     const shadowCache = this.#shadowCache;
     shadowCache.updateMode = updateMode;
-    shadowCache.updateInterval = System96.Math.max(1, System96.Math.floor(updateInterval));
+    shadowCache.updateInterval = System95.Math.max(1, System95.Math.floor(updateInterval));
     shadowCache.frameCount = 0;
     shadowCache.isUpdateRequested = true;
   }
@@ -39877,18 +38806,18 @@ var ShadowAtlas = class extends Object2 {
   }
 };
 function normalizeDirection(direction) {
-  const length = System96.Math.hypot(direction[0], direction[1], direction[2]);
+  const length = System95.Math.hypot(direction[0], direction[1], direction[2]);
   if (length <= 0) {
     return [0, -1, 0];
   }
   return [direction[0] / length, direction[1] / length, direction[2] / length];
 }
 __name(normalizeDirection, "normalizeDirection");
-var System97 = globalThis;
+var System96 = globalThis;
 var LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS = 8;
 var nextLightEnvironmentId = 1;
 function normalizeDirection2(direction) {
-  const length = System97.Math.hypot(direction[0], direction[1], direction[2]);
+  const length = System96.Math.hypot(direction[0], direction[1], direction[2]);
   if (length <= 0) {
     return [0, -1, 0];
   }
@@ -39978,7 +38907,7 @@ var LightEnvironment = class {
   }
   setPointLights(pointLights) {
     this.#pointLights = pointLights.slice(0, LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS).map((pointLight) => {
-      return { position: pointLight.position.slice(), color: pointLight.color !== void 0 ? pointLight.color.slice() : [1, 1, 1], intensity: pointLight.intensity !== void 0 ? pointLight.intensity : 1, range: pointLight.range !== void 0 ? System97.Math.max(0, pointLight.range) : 0, decay: pointLight.decay !== void 0 ? System97.Math.max(0, pointLight.decay) : 2, rangeExponent: pointLight.rangeExponent !== void 0 ? System97.Math.max(1e-4, pointLight.rangeExponent) : 4, wrap: pointLight.wrap !== void 0 ? System97.Math.max(0, pointLight.wrap) : 0, direction: pointLight.direction !== void 0 && pointLight.direction !== null ? normalizeDirection2(pointLight.direction) : null, innerConeAngle: pointLight.innerConeAngle !== void 0 ? System97.Math.max(0, pointLight.innerConeAngle) : 0, outerConeAngle: pointLight.outerConeAngle !== void 0 ? System97.Math.max(1e-4, pointLight.outerConeAngle) : System97.Math.PI / 4, castsShadow: pointLight.castsShadow === true, shadowNear: readPointLightShadowNear(pointLight.shadowNear, pointLight.range) };
+      return { position: pointLight.position.slice(), color: pointLight.color !== void 0 ? pointLight.color.slice() : [1, 1, 1], intensity: pointLight.intensity !== void 0 ? pointLight.intensity : 1, range: pointLight.range !== void 0 ? System96.Math.max(0, pointLight.range) : 0, decay: pointLight.decay !== void 0 ? System96.Math.max(0, pointLight.decay) : 2, rangeExponent: pointLight.rangeExponent !== void 0 ? System96.Math.max(1e-4, pointLight.rangeExponent) : 4, wrap: pointLight.wrap !== void 0 ? System96.Math.max(0, pointLight.wrap) : 0, direction: pointLight.direction !== void 0 && pointLight.direction !== null ? normalizeDirection2(pointLight.direction) : null, innerConeAngle: pointLight.innerConeAngle !== void 0 ? System96.Math.max(0, pointLight.innerConeAngle) : 0, outerConeAngle: pointLight.outerConeAngle !== void 0 ? System96.Math.max(1e-4, pointLight.outerConeAngle) : System96.Math.PI / 4, castsShadow: pointLight.castsShadow === true, shadowNear: readPointLightShadowNear(pointLight.shadowNear, pointLight.range) };
     });
     this.markChanged();
   }
@@ -39991,7 +38920,7 @@ var LightEnvironment = class {
     this.markChanged();
   }
   applyPointLightLimit(pointLightLimit) {
-    const nextPointLightLimit = System97.Math.max(0, System97.Math.min(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS, System97.Math.floor(pointLightLimit)));
+    const nextPointLightLimit = System96.Math.max(0, System96.Math.min(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS, System96.Math.floor(pointLightLimit)));
     const isChanged = nextPointLightLimit !== this.#pointLightLimit;
     this.#pointLightLimit = nextPointLightLimit;
     return isChanged;
@@ -40033,7 +38962,7 @@ var LightEnvironment = class {
     }
   }
   getPointLightCount() {
-    return System97.Math.min(this.#pointLights.length, this.#pointLightLimit);
+    return System96.Math.min(this.#pointLights.length, this.#pointLightLimit);
   }
   setShadowMap(shadowMap, strength = 0.6) {
     this.#shadowMap = shadowMap;
@@ -40067,7 +38996,7 @@ var LightEnvironment = class {
     return this.#shadowVersion;
   }
 };
-var System98 = globalThis;
+var System97 = globalThis;
 var TOON_MAXIMUM_BAND_STEPS = 8;
 var nextLightResponseId = 1;
 var ToonLightResponse = class {
@@ -40129,9 +39058,9 @@ var ToonLightResponse = class {
   }
   setRimLight(rimColor, rimPower, rimFeather = 1, rimLightMask = 0) {
     this.#rimColor = rimColor.slice();
-    this.#rimPower = System98.Math.max(0, rimPower);
-    this.#rimFeather = System98.Math.max(0, System98.Math.min(1, rimFeather));
-    this.#rimLightMask = System98.Math.max(0, System98.Math.min(1, rimLightMask));
+    this.#rimPower = System97.Math.max(0, rimPower);
+    this.#rimFeather = System97.Math.max(0, System97.Math.min(1, rimFeather));
+    this.#rimLightMask = System97.Math.max(0, System97.Math.min(1, rimLightMask));
     this.markChanged();
   }
   getRimLight() {
@@ -40139,14 +39068,14 @@ var ToonLightResponse = class {
   }
   setShadeRimLight(shadeRimColor, shadeRimPower) {
     this.#shadeRimColor = shadeRimColor.slice();
-    this.#shadeRimPower = System98.Math.max(0, shadeRimPower);
+    this.#shadeRimPower = System97.Math.max(0, shadeRimPower);
     this.markChanged();
   }
   getShadeRimLight() {
     return { color: this.#shadeRimColor, power: this.#shadeRimPower };
   }
   setLightColorUsage(lightColorUsage) {
-    for (const key of System98.Object.keys(this.#lightColorUsage)) {
+    for (const key of System97.Object.keys(this.#lightColorUsage)) {
       if (lightColorUsage[key] !== void 0) {
         this.#lightColorUsage[key] = lightColorUsage[key] === true;
       }
@@ -40154,7 +39083,7 @@ var ToonLightResponse = class {
     this.markChanged();
   }
   getLightColorUsage() {
-    return System98.Object.assign({}, this.#lightColorUsage);
+    return System97.Object.assign({}, this.#lightColorUsage);
   }
   setLightIntensityLimited(isLimited) {
     this.#isLightIntensityLimited = isLimited === true;
@@ -40164,9 +39093,9 @@ var ToonLightResponse = class {
     return this.#isLightIntensityLimited;
   }
   setSpecular(specularStrength, specularExponent = 48, specularFeather = 0, specularColor = [1, 1, 1]) {
-    this.#specularStrength = System98.Math.max(0, specularStrength);
-    this.#specularExponent = System98.Math.max(1, specularExponent);
-    this.#specularFeather = System98.Math.max(0, System98.Math.min(1, specularFeather));
+    this.#specularStrength = System97.Math.max(0, specularStrength);
+    this.#specularExponent = System97.Math.max(1, specularExponent);
+    this.#specularFeather = System97.Math.max(0, System97.Math.min(1, specularFeather));
     this.#specularColor = specularColor.slice();
     this.markChanged();
   }
@@ -40188,7 +39117,7 @@ var ToonLightResponse = class {
     this.setShadeRamp([0, step], [color, [1, 1, 1]], [0, feather], isHalfLambert);
   }
   setShadeRamp(positions, colors, feathers, isHalfLambert) {
-    const stopCount = System98.Math.min(positions.length, colors.length, TOON_MAXIMUM_BAND_STEPS);
+    const stopCount = System97.Math.min(positions.length, colors.length, TOON_MAXIMUM_BAND_STEPS);
     if (stopCount < 2) {
       this.#shadePositions = [];
       this.#shadeColors = [];
@@ -40200,7 +39129,7 @@ var ToonLightResponse = class {
       });
       this.#shadeFeathers = [];
       for (let stopIndex = 0; stopIndex < stopCount; ++stopIndex) {
-        this.#shadeFeathers.push(feathers[stopIndex] !== void 0 ? System98.Math.max(0, feathers[stopIndex]) : 0);
+        this.#shadeFeathers.push(feathers[stopIndex] !== void 0 ? System97.Math.max(0, feathers[stopIndex]) : 0);
       }
     }
     this.#isShadeHalfLambert = isHalfLambert === true;
@@ -40213,7 +39142,7 @@ var ToonLightResponse = class {
     return { positions: this.#shadePositions, colors: this.#shadeColors, feathers: this.#shadeFeathers, isHalfLambert: this.#isShadeHalfLambert };
   }
   setBandCount(bandCount) {
-    const count = System98.Math.max(0, System98.Math.min(TOON_MAXIMUM_BAND_STEPS - 1, System98.Math.floor(bandCount)));
+    const count = System97.Math.max(0, System97.Math.min(TOON_MAXIMUM_BAND_STEPS - 1, System97.Math.floor(bandCount)));
     if (count === 0) {
       this.clearShadeRamp();
       return;
@@ -40230,7 +39159,7 @@ var ToonLightResponse = class {
     this.setShadeRamp(positions, colors, feathers, false);
   }
   setBandRamp(thresholds, values, isHalfLambert) {
-    const valueCount = System98.Math.min(values.length, TOON_MAXIMUM_BAND_STEPS);
+    const valueCount = System97.Math.min(values.length, TOON_MAXIMUM_BAND_STEPS);
     const positions = [0];
     const colors = [];
     const feathers = [0];
@@ -40403,19 +39332,11 @@ var ToonLightSet = class {
     return this.#lightResponse.getLightModel();
   }
 };
-var System99 = globalThis;
-var TOON_MAXIMUM_INSTANCE_ATTRIBUTES = 3;
-var TOON_FIRST_INSTANCE_ATTRIBUTE_LOCATION = 13;
-var TOON_INSTANCE_MATRIX_NAME = "instanceMatrix";
-var TOON_INSTANCE_TINT_NAME = "instanceTint";
-var TOON_INSTANCE_LINE_ID_NAME = "instanceLineId";
-var TOON_INSTANCE_LINE_ID_LOCATION = TOON_FIRST_INSTANCE_ATTRIBUTE_LOCATION + TOON_MAXIMUM_INSTANCE_ATTRIBUTES - 1;
-var ToonBlendMode = System99.Object.freeze({ alpha: "alpha", premultiplied: "premultiplied", additive: "additive" });
-var ToonMatcapBlend = System99.Object.freeze({ multiply: "multiply", add: "add" });
-var ToonShadeColorBlend = System99.Object.freeze({ multiply: "multiply", replace: "replace" });
-var ToonBufferUsage = System99.Object.freeze({ static: "static", dynamic: "dynamic" });
-var nextInstanceLayoutId = 1;
-var SHADER_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+var System98 = globalThis;
+var ToonBlendMode = System98.Object.freeze({ alpha: "alpha", premultiplied: "premultiplied", additive: "additive" });
+var ToonMatcapBlend = System98.Object.freeze({ multiply: "multiply", add: "add" });
+var ToonShadeColorBlend = System98.Object.freeze({ multiply: "multiply", replace: "replace" });
+var ToonBufferUsage = System98.Object.freeze({ static: "static", dynamic: "dynamic" });
 var ToonMaterial = class extends MaterialBase {
   static {
     __name(this, "ToonMaterial");
@@ -40442,108 +39363,15 @@ function readSamplerCount(source) {
     }
     for (const declarator of match[2].split(",")) {
       const sizeMatch = /\[\s*(\d+)\s*\]/.exec(declarator);
-      count += sizeMatch !== null ? System99.Number(sizeMatch[1]) : 1;
+      count += sizeMatch !== null ? System98.Number(sizeMatch[1]) : 1;
     }
   }
   return count;
 }
 __name(readSamplerCount, "readSamplerCount");
-var ToonInstanceLayout = class {
-  static {
-    __name(this, "ToonInstanceLayout");
-  }
-  #id;
-  #attributes;
-  #floatCount;
-  #hasMatrix;
-  #hasTint;
-  #hasLineId;
-  constructor(attributes) {
-    this.#id = nextInstanceLayoutId;
-    nextInstanceLayoutId += 1;
-    this.#attributes = [];
-    this.#floatCount = 0;
-    this.#hasMatrix = false;
-    this.#hasTint = false;
-    this.#hasLineId = false;
-    const names = new System99.Set();
-    let customCount = 0;
-    const hasLineId = attributes.some((attribute) => {
-      return attribute.name === TOON_INSTANCE_LINE_ID_NAME;
-    });
-    const maximumCustomCount = hasLineId ? TOON_MAXIMUM_INSTANCE_ATTRIBUTES - 1 : TOON_MAXIMUM_INSTANCE_ATTRIBUTES;
-    this.#hasLineId = hasLineId;
-    for (const attribute of attributes) {
-      const name = attribute.name;
-      const size = attribute.size;
-      if (typeof name !== "string" || !SHADER_NAME_PATTERN.test(name) || names.has(name)) {
-        throw new System99.Error(`\uC778\uC2A4\uD134\uC2A4 \uC5B4\uD2B8\uB9AC\uBDF0\uD2B8 \uC774\uB984\uC774 \uB9DE\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4: ${name}`);
-      }
-      names.add(name);
-      let location = -1;
-      if (name === TOON_INSTANCE_MATRIX_NAME) {
-        if (size !== 16) {
-          throw new System99.Error("instanceMatrix \uC758 \uD06C\uAE30\uB294 16 \uC785\uB2C8\uB2E4.");
-        }
-        this.#hasMatrix = true;
-      } else if (name === TOON_INSTANCE_TINT_NAME) {
-        if (size !== 4) {
-          throw new System99.Error("instanceTint \uC758 \uD06C\uAE30\uB294 4 \uC785\uB2C8\uB2E4.");
-        }
-        this.#hasTint = true;
-      } else if (name === TOON_INSTANCE_LINE_ID_NAME) {
-        if (size !== 1) {
-          throw new System99.Error("instanceLineId \uC758 \uD06C\uAE30\uB294 1 \uC785\uB2C8\uB2E4.");
-        }
-        location = TOON_INSTANCE_LINE_ID_LOCATION;
-      } else {
-        if (!System99.Number.isInteger(size) || size < 1 || size > 4) {
-          throw new System99.Error(`\uC778\uC2A4\uD134\uC2A4 \uC5B4\uD2B8\uB9AC\uBDF0\uD2B8 ${name} \uC758 \uD06C\uAE30\uB294 1 ~ 4 \uC785\uB2C8\uB2E4.`);
-        }
-        if (customCount >= maximumCustomCount) {
-          throw new System99.Error(`\uC0AC\uC6A9\uC790 \uC778\uC2A4\uD134\uC2A4 \uC5B4\uD2B8\uB9AC\uBDF0\uD2B8\uB294 ${maximumCustomCount} \uAC1C\uAE4C\uC9C0\uC785\uB2C8\uB2E4. (instanceLineId \uAC00 \uC788\uC73C\uBA74 \uD558\uB098 \uC801\uB2E4)`);
-        }
-        location = TOON_FIRST_INSTANCE_ATTRIBUTE_LOCATION + customCount;
-        customCount += 1;
-      }
-      this.#attributes.push({ name, size, offset: this.#floatCount, location });
-      this.#floatCount += size;
-    }
-  }
-  getId() {
-    return this.#id;
-  }
-  getAttributes() {
-    return this.#attributes;
-  }
-  getFloatCount() {
-    return this.#floatCount;
-  }
-  hasMatrix() {
-    return this.#hasMatrix;
-  }
-  hasTint() {
-    return this.#hasTint;
-  }
-  hasLineId() {
-    return this.#hasLineId;
-  }
-  readDeclarationSource() {
-    const typeNames = ["", "float", "vec2", "vec3", "vec4"];
-    let source = "";
-    for (const attribute of this.#attributes) {
-      if (attribute.location < 0) {
-        continue;
-      }
-      source += `in ${typeNames[attribute.size]} ${attribute.name};
-`;
-    }
-    return source;
-  }
-};
-var System100 = globalThis;
-var ShaderPass = System100.Object.freeze({ forward: "forward", outline: "outline", shadowCaster: "shadowCaster", depthNormals: "depthNormals", meta: "meta" });
-var IndirectMode = System100.Object.freeze({ hemisphere: "hemisphere", sphericalHarmonics: "sphericalHarmonics", lightProbe: "lightProbe", lightmap: "lightmap", directionalLightmap: "directionalLightmap" });
+var System99 = globalThis;
+var ShaderPass = System99.Object.freeze({ forward: "forward", outline: "outline", shadowCaster: "shadowCaster", depthNormals: "depthNormals", meta: "meta" });
+var IndirectMode = System99.Object.freeze({ hemisphere: "hemisphere", sphericalHarmonics: "sphericalHarmonics", lightProbe: "lightProbe", lightmap: "lightmap", directionalLightmap: "directionalLightmap" });
 var SHADER_MAXIMUM_SAMPLERS = 16;
 var nextShaderId = 1;
 var Shader = class extends Object2 {
@@ -40568,28 +39396,28 @@ var Shader = class extends Object2 {
     this.#id = nextShaderId;
     nextShaderId += 1;
     this.#name = typeof description.name === "string" ? description.name : "";
-    this.#passList = System100.Array.isArray(description.passList) ? description.passList.slice() : [];
-    this.#materialKeywordList = System100.Array.isArray(description.materialKeywordList) ? description.materialKeywordList.slice() : [];
-    this.#sceneKeywordList = System100.Array.isArray(description.sceneKeywordList) ? description.sceneKeywordList.slice() : [];
+    this.#passList = System99.Array.isArray(description.passList) ? description.passList.slice() : [];
+    this.#materialKeywordList = System99.Array.isArray(description.materialKeywordList) ? description.materialKeywordList.slice() : [];
+    this.#sceneKeywordList = System99.Array.isArray(description.sceneKeywordList) ? description.sceneKeywordList.slice() : [];
     if (this.#materialKeywordList.length > 31 || this.#sceneKeywordList.length > 31) {
-      throw new System100.Error(`Shader ${this.#name}: \uD0A4\uC6CC\uB4DC\uB294 \uAC08\uB798\uB9C8\uB2E4 31 \uAC1C\uAE4C\uC9C0\uB2E4`);
+      throw new System99.Error(`Shader ${this.#name}: \uD0A4\uC6CC\uB4DC\uB294 \uAC08\uB798\uB9C8\uB2E4 31 \uAC1C\uAE4C\uC9C0\uB2E4`);
     }
-    this.#keywordOrder = System100.Array.isArray(description.keywordOrder) ? description.keywordOrder.slice() : this.#materialKeywordList.concat(this.#sceneKeywordList);
-    this.#materialKeywordBitTable = new System100.Map(this.#materialKeywordList.map((name, index) => [name, 1 << index]));
-    this.#sceneKeywordBitTable = new System100.Map(this.#sceneKeywordList.map((name, index) => [name, 1 << index]));
+    this.#keywordOrder = System99.Array.isArray(description.keywordOrder) ? description.keywordOrder.slice() : this.#materialKeywordList.concat(this.#sceneKeywordList);
+    this.#materialKeywordBitTable = new System99.Map(this.#materialKeywordList.map((name, index) => [name, 1 << index]));
+    this.#sceneKeywordBitTable = new System99.Map(this.#sceneKeywordList.map((name, index) => [name, 1 << index]));
     this.#fullMaterialKeywordMask = this.#materialKeywordList.length > 0 ? 2 ** this.#materialKeywordList.length - 1 : 0;
     this.#fullSceneKeywordMask = this.#sceneKeywordList.length > 0 ? 2 ** this.#sceneKeywordList.length - 1 : 0;
     for (const name of this.#keywordOrder) {
       if (!this.#materialKeywordBitTable.has(name) && !this.#sceneKeywordBitTable.has(name)) {
-        throw new System100.Error(`Shader ${this.#name}: \uC815\uC758 \uCC28\uB840\uC5D0 \uBAA8\uB974\uB294 \uD0A4\uC6CC\uB4DC ${name}`);
+        throw new System99.Error(`Shader ${this.#name}: \uC815\uC758 \uCC28\uB840\uC5D0 \uBAA8\uB974\uB294 \uD0A4\uC6CC\uB4DC ${name}`);
       }
     }
-    const samplerList = System100.Array.isArray(description.samplerList) ? description.samplerList : [];
+    const samplerList = System99.Array.isArray(description.samplerList) ? description.samplerList : [];
     this.#samplerList = samplerList.map((sampler) => {
       const requires = sampler.requires !== void 0 ? sampler.requires : null;
       return { name: sampler.name, materialBit: this.readMaterialKeywordBit(sampler.keyword), sceneBit: this.readSceneKeywordBit(sampler.keyword), requiredMaterialBit: requires !== null ? this.readMaterialKeywordBit(requires) : 0, requiredSceneBit: requires !== null ? this.readSceneKeywordBit(requires) : 0 };
     });
-    this.#indirectModeList = System100.Array.isArray(description.indirectModeList) && description.indirectModeList.length > 0 ? description.indirectModeList.slice() : [IndirectMode.hemisphere];
+    this.#indirectModeList = System99.Array.isArray(description.indirectModeList) && description.indirectModeList.length > 0 ? description.indirectModeList.slice() : [IndirectMode.hemisphere];
     this.#composeSources = description.composeSources;
   }
   getId() {
@@ -40623,7 +39451,7 @@ var Shader = class extends Object2 {
     for (const name of nameList) {
       const bit = this.#materialKeywordBitTable.get(name);
       if (bit === void 0) {
-        throw new System100.Error(`Shader ${this.#name}: \uBAA8\uB974\uB294 \uC7AC\uC9C8 \uD0A4\uC6CC\uB4DC ${name} (${this.#materialKeywordList.join(", ")})`);
+        throw new System99.Error(`Shader ${this.#name}: \uBAA8\uB974\uB294 \uC7AC\uC9C8 \uD0A4\uC6CC\uB4DC ${name} (${this.#materialKeywordList.join(", ")})`);
       }
       mask |= bit;
     }
@@ -40634,7 +39462,7 @@ var Shader = class extends Object2 {
     for (const name of nameList) {
       const bit = this.#sceneKeywordBitTable.get(name);
       if (bit === void 0) {
-        throw new System100.Error(`Shader ${this.#name}: \uBAA8\uB974\uB294 \uC7A5\uBA74 \uD0A4\uC6CC\uB4DC ${name} (${this.#sceneKeywordList.join(", ")})`);
+        throw new System99.Error(`Shader ${this.#name}: \uBAA8\uB974\uB294 \uC7A5\uBA74 \uD0A4\uC6CC\uB4DC ${name} (${this.#sceneKeywordList.join(", ")})`);
       }
       mask |= bit;
     }
@@ -40696,7 +39524,7 @@ var ShaderLibrary = class _ShaderLibrary {
   static {
     __name(this, "ShaderLibrary");
   }
-  static #shaderTable = new System100.Map();
+  static #shaderTable = new System99.Map();
   static register(shader) {
     _ShaderLibrary.#shaderTable.set(shader.getName(), shader);
   }
@@ -40705,7 +39533,1078 @@ var ShaderLibrary = class _ShaderLibrary {
     return shader !== void 0 ? shader : null;
   }
   static readNameList() {
-    return System100.Array.from(_ShaderLibrary.#shaderTable.keys());
+    return System99.Array.from(_ShaderLibrary.#shaderTable.keys());
+  }
+};
+var System100 = globalThis;
+var VERTEX_FLOAT_COUNT = 15;
+var SKIN_FLOAT_COUNT = 8;
+var DEFAULT_OUTLINE_WIDTH = 0.02;
+var MINIMUM_OUTLINE_MITER_COSINE = 0.85;
+var DEGENERATE_AREA = 1e-12;
+function readColorValues(colorText) {
+  const value = System100.parseInt(colorText.slice(1), 16);
+  return [(value >> 16 & 255) / 255, (value >> 8 & 255) / 255, (value & 255) / 255];
+}
+__name(readColorValues, "readColorValues");
+function createPartMatrix(parentMatrix, position, rotation, scale) {
+  const matrix = parentMatrix !== null ? parentMatrix.clone() : Matrix4.createIdentity();
+  matrix.translate(position[0], position[1], position[2]);
+  if (rotation !== null) {
+    matrix.rotateX(rotation[0]);
+    matrix.rotateY(rotation[1]);
+    matrix.rotateZ(rotation[2]);
+  }
+  if (scale !== null) {
+    matrix.scale(scale[0], scale[1], scale[2]);
+  }
+  return matrix;
+}
+__name(createPartMatrix, "createPartMatrix");
+function createBoxGeometry(width, height, depth) {
+  const geometry = { positions: [], normals: [], indices: [], uvs: [] };
+  const halfSizes = [width * 0.5, height * 0.5, depth * 0.5];
+  for (let axisIndex = 0; axisIndex < 3; ++axisIndex) {
+    for (const sign of [-1, 1]) {
+      const firstAxis = (axisIndex + 1) % 3;
+      const secondAxis = (axisIndex + 2) % 3;
+      const startIndex = geometry.positions.length / 3;
+      for (const [firstSign, secondSign] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+        const point = [0, 0, 0];
+        point[axisIndex] = halfSizes[axisIndex] * sign;
+        point[firstAxis] = halfSizes[firstAxis] * firstSign;
+        point[secondAxis] = halfSizes[secondAxis] * secondSign;
+        const normal = [0, 0, 0];
+        normal[axisIndex] = sign;
+        geometry.positions.push(point[0], point[1], point[2]);
+        geometry.normals.push(normal[0], normal[1], normal[2]);
+        geometry.uvs.push((firstSign + 1) * 0.5, (1 - secondSign) * 0.5);
+      }
+      geometry.indices.push(startIndex, startIndex + 1, startIndex + 2, startIndex, startIndex + 2, startIndex + 3);
+    }
+  }
+  return geometry;
+}
+__name(createBoxGeometry, "createBoxGeometry");
+function createRoundedBoxGeometry(width, height, depth, segments, radius) {
+  const geometry = { positions: [], normals: [], indices: [], uvs: [] };
+  const halfSizes = [width * 0.5, height * 0.5, depth * 0.5];
+  const innerSizes = halfSizes.map((halfSize) => {
+    return System100.Math.max(0, halfSize - radius);
+  });
+  const axisSamples = halfSizes.map((halfSize, axisIndex) => {
+    const innerSize = innerSizes[axisIndex];
+    const samples = [];
+    for (let segmentIndex = 0; segmentIndex <= segments; ++segmentIndex) {
+      samples.push(-halfSize + (halfSize - innerSize) * segmentIndex / segments);
+    }
+    for (let segmentIndex = 0; segmentIndex <= segments; ++segmentIndex) {
+      samples.push(innerSize + (halfSize - innerSize) * segmentIndex / segments);
+    }
+    return samples;
+  });
+  for (let axisIndex = 0; axisIndex < 3; ++axisIndex) {
+    for (const sign of [-1, 1]) {
+      const firstAxis = (axisIndex + 1) % 3;
+      const secondAxis = (axisIndex + 2) % 3;
+      const firstSamples = axisSamples[firstAxis];
+      const secondSamples = axisSamples[secondAxis];
+      const startIndex = geometry.positions.length / 3;
+      for (const secondValue of secondSamples) {
+        for (const firstValue of firstSamples) {
+          const point = [0, 0, 0];
+          point[axisIndex] = halfSizes[axisIndex] * sign;
+          point[firstAxis] = firstValue;
+          point[secondAxis] = secondValue;
+          const inner = point.map((value, valueIndex) => {
+            return System100.Math.max(-innerSizes[valueIndex], System100.Math.min(innerSizes[valueIndex], value));
+          });
+          const direction = [point[0] - inner[0], point[1] - inner[1], point[2] - inner[2]];
+          const length = System100.Math.sqrt(direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2]);
+          const normal = length > 0 ? direction.map((value) => {
+            return value / length;
+          }) : [0, 0, 0];
+          if (length <= 0) {
+            normal[axisIndex] = sign;
+          }
+          geometry.positions.push(inner[0] + normal[0] * radius, inner[1] + normal[1] * radius, inner[2] + normal[2] * radius);
+          geometry.normals.push(normal[0], normal[1], normal[2]);
+          geometry.uvs.push(readBoxFaceCoordinate(firstValue, halfSizes[firstAxis]), 1 - readBoxFaceCoordinate(secondValue, halfSizes[secondAxis]));
+        }
+      }
+      const rowLength = firstSamples.length;
+      for (let secondIndex = 0; secondIndex < secondSamples.length - 1; ++secondIndex) {
+        for (let firstIndex = 0; firstIndex < rowLength - 1; ++firstIndex) {
+          const corner = startIndex + secondIndex * rowLength + firstIndex;
+          geometry.indices.push(corner, corner + 1, corner + rowLength + 1, corner, corner + rowLength + 1, corner + rowLength);
+        }
+      }
+    }
+  }
+  return geometry;
+}
+__name(createRoundedBoxGeometry, "createRoundedBoxGeometry");
+function createCylinderGeometry(radiusTop, radiusBottom, height, radialSegments) {
+  const geometry = { positions: [], normals: [], indices: [], uvs: [] };
+  const halfHeight = height * 0.5;
+  const slope = (radiusBottom - radiusTop) / height;
+  const sideStart = 0;
+  for (let segmentIndex = 0; segmentIndex <= radialSegments; ++segmentIndex) {
+    const angle = segmentIndex / radialSegments * System100.Math.PI * 2;
+    const sine = System100.Math.sin(angle);
+    const cosine = System100.Math.cos(angle);
+    const normalLength = System100.Math.sqrt(1 + slope * slope);
+    const u = segmentIndex / radialSegments;
+    geometry.positions.push(radiusTop * sine, halfHeight, radiusTop * cosine);
+    geometry.normals.push(sine / normalLength, slope / normalLength, cosine / normalLength);
+    geometry.uvs.push(u, 0);
+    geometry.positions.push(radiusBottom * sine, -halfHeight, radiusBottom * cosine);
+    geometry.normals.push(sine / normalLength, slope / normalLength, cosine / normalLength);
+    geometry.uvs.push(u, 1);
+  }
+  for (let segmentIndex = 0; segmentIndex < radialSegments; ++segmentIndex) {
+    const top = sideStart + segmentIndex * 2;
+    geometry.indices.push(top, top + 1, top + 3, top, top + 3, top + 2);
+  }
+  for (const [radius, sign] of [[radiusTop, 1], [radiusBottom, -1]]) {
+    if (radius <= 0) {
+      continue;
+    }
+    const centerIndex = geometry.positions.length / 3;
+    geometry.positions.push(0, halfHeight * sign, 0);
+    geometry.normals.push(0, sign, 0);
+    geometry.uvs.push(0.5, 0.5);
+    for (let segmentIndex = 0; segmentIndex <= radialSegments; ++segmentIndex) {
+      const angle = segmentIndex / radialSegments * System100.Math.PI * 2;
+      const sine = System100.Math.sin(angle);
+      const cosine = System100.Math.cos(angle);
+      geometry.positions.push(radius * sine, halfHeight * sign, radius * cosine);
+      geometry.normals.push(0, sign, 0);
+      geometry.uvs.push(0.5 + cosine * 0.5, 0.5 - sine * 0.5 * sign);
+    }
+    for (let segmentIndex = 0; segmentIndex < radialSegments; ++segmentIndex) {
+      geometry.indices.push(centerIndex, centerIndex + 1 + segmentIndex, centerIndex + 2 + segmentIndex);
+    }
+  }
+  return geometry;
+}
+__name(createCylinderGeometry, "createCylinderGeometry");
+function createSphereGeometry(radius, widthSegments, heightSegments, thetaLength = System100.Math.PI) {
+  const geometry = { positions: [], normals: [], indices: [], uvs: [] };
+  for (let heightIndex = 0; heightIndex <= heightSegments; ++heightIndex) {
+    const theta = heightIndex / heightSegments * thetaLength;
+    for (let widthIndex = 0; widthIndex <= widthSegments; ++widthIndex) {
+      const phi = widthIndex / widthSegments * System100.Math.PI * 2;
+      const normalX = System100.Math.sin(theta) * System100.Math.sin(phi);
+      const normalY = System100.Math.cos(theta);
+      const normalZ = System100.Math.sin(theta) * System100.Math.cos(phi);
+      geometry.positions.push(normalX * radius, normalY * radius, normalZ * radius);
+      geometry.normals.push(normalX, normalY, normalZ);
+      geometry.uvs.push(widthIndex / widthSegments, heightIndex / heightSegments);
+    }
+  }
+  const rowLength = widthSegments + 1;
+  for (let heightIndex = 0; heightIndex < heightSegments; ++heightIndex) {
+    for (let widthIndex = 0; widthIndex < widthSegments; ++widthIndex) {
+      const corner = heightIndex * rowLength + widthIndex;
+      geometry.indices.push(corner, corner + rowLength, corner + rowLength + 1, corner, corner + rowLength + 1, corner + 1);
+    }
+  }
+  return geometry;
+}
+__name(createSphereGeometry, "createSphereGeometry");
+function createLatheGeometry(points, segments) {
+  const lastIndex = System100.Math.max(1, points.length - 1);
+  const profileValues = points.map((point, pointIndex) => {
+    return 1 - pointIndex / lastIndex;
+  });
+  return buildLatheGeometry(points, segments, profileValues);
+}
+__name(createLatheGeometry, "createLatheGeometry");
+function buildLatheGeometry(points, segments, profileValues) {
+  const geometry = { positions: [], normals: [], indices: [], uvs: [] };
+  const profileNormals = points.map((point, pointIndex) => {
+    const previous = points[System100.Math.max(0, pointIndex - 1)];
+    const next = points[System100.Math.min(points.length - 1, pointIndex + 1)];
+    const tangentX = next[0] - previous[0];
+    const tangentY = next[1] - previous[1];
+    const length = System100.Math.sqrt(tangentX * tangentX + tangentY * tangentY);
+    if (length <= 0) {
+      return [1, 0];
+    }
+    return [tangentY / length, -tangentX / length];
+  });
+  for (let segmentIndex = 0; segmentIndex <= segments; ++segmentIndex) {
+    const phi = segmentIndex / segments * System100.Math.PI * 2;
+    const sine = System100.Math.sin(phi);
+    const cosine = System100.Math.cos(phi);
+    for (let pointIndex = 0; pointIndex < points.length; ++pointIndex) {
+      const point = points[pointIndex];
+      const profileNormal = profileNormals[pointIndex];
+      geometry.positions.push(point[0] * sine, point[1], point[0] * cosine);
+      geometry.normals.push(profileNormal[0] * sine, profileNormal[1], profileNormal[0] * cosine);
+      geometry.uvs.push(segmentIndex / segments, profileValues[pointIndex]);
+    }
+  }
+  const rowLength = points.length;
+  for (let segmentIndex = 0; segmentIndex < segments; ++segmentIndex) {
+    for (let pointIndex = 0; pointIndex < rowLength - 1; ++pointIndex) {
+      const corner = segmentIndex * rowLength + pointIndex;
+      geometry.indices.push(corner, corner + rowLength, corner + rowLength + 1, corner, corner + rowLength + 1, corner + 1);
+    }
+  }
+  return geometry;
+}
+__name(buildLatheGeometry, "buildLatheGeometry");
+function createCapsuleGeometry(radius, length, capSegments, radialSegments) {
+  const points = [];
+  const halfLength = length * 0.5;
+  for (let segmentIndex = 0; segmentIndex <= capSegments; ++segmentIndex) {
+    const angle = -System100.Math.PI * 0.5 + segmentIndex / capSegments * System100.Math.PI * 0.5;
+    points.push([System100.Math.cos(angle) * radius, -halfLength + System100.Math.sin(angle) * radius]);
+  }
+  for (let segmentIndex = 0; segmentIndex <= capSegments; ++segmentIndex) {
+    const angle = segmentIndex / capSegments * System100.Math.PI * 0.5;
+    points.push([System100.Math.cos(angle) * radius, halfLength + System100.Math.sin(angle) * radius]);
+  }
+  const profileLengths = [0];
+  for (let pointIndex = 1; pointIndex < points.length; ++pointIndex) {
+    const deltaX = points[pointIndex][0] - points[pointIndex - 1][0];
+    const deltaY = points[pointIndex][1] - points[pointIndex - 1][1];
+    profileLengths.push(profileLengths[pointIndex - 1] + System100.Math.sqrt(deltaX * deltaX + deltaY * deltaY));
+  }
+  const totalLength = profileLengths[profileLengths.length - 1];
+  const profileValues = profileLengths.map((profileLength) => {
+    return totalLength > 0 ? 1 - profileLength / totalLength : 0;
+  });
+  return buildLatheGeometry(points, radialSegments, profileValues);
+}
+__name(createCapsuleGeometry, "createCapsuleGeometry");
+function createTorusGeometry(radius, tube, radialSegments, tubularSegments, arc = System100.Math.PI * 2) {
+  const geometry = { positions: [], normals: [], indices: [], uvs: [] };
+  for (let radialIndex = 0; radialIndex <= radialSegments; ++radialIndex) {
+    const tubeAngle = radialIndex / radialSegments * System100.Math.PI * 2;
+    for (let tubularIndex = 0; tubularIndex <= tubularSegments; ++tubularIndex) {
+      const ringAngle = tubularIndex / tubularSegments * arc;
+      const centerX = radius * System100.Math.cos(ringAngle);
+      const centerY = radius * System100.Math.sin(ringAngle);
+      const normalX = System100.Math.cos(tubeAngle) * System100.Math.cos(ringAngle);
+      const normalY = System100.Math.cos(tubeAngle) * System100.Math.sin(ringAngle);
+      const normalZ = System100.Math.sin(tubeAngle);
+      geometry.positions.push(centerX + normalX * tube, centerY + normalY * tube, normalZ * tube);
+      geometry.normals.push(normalX, normalY, normalZ);
+      geometry.uvs.push(tubularIndex / tubularSegments, 1 - radialIndex / radialSegments);
+    }
+  }
+  const rowLength = tubularSegments + 1;
+  for (let radialIndex = 0; radialIndex < radialSegments; ++radialIndex) {
+    for (let tubularIndex = 0; tubularIndex < tubularSegments; ++tubularIndex) {
+      const corner = radialIndex * rowLength + tubularIndex;
+      geometry.indices.push(corner, corner + rowLength, corner + rowLength + 1, corner, corner + rowLength + 1, corner + 1);
+    }
+  }
+  return geometry;
+}
+__name(createTorusGeometry, "createTorusGeometry");
+function createOctahedronGeometry(radius) {
+  const geometry = { positions: [], normals: [], indices: [], uvs: [] };
+  for (const signX of [-1, 1]) {
+    for (const signY of [-1, 1]) {
+      for (const signZ of [-1, 1]) {
+        const corners = [[radius * signX, 0, 0], [0, radius * signY, 0], [0, 0, radius * signZ]];
+        const normalLength = System100.Math.sqrt(3);
+        const startIndex = geometry.positions.length / 3;
+        for (const corner of corners) {
+          geometry.positions.push(corner[0], corner[1], corner[2]);
+          geometry.normals.push(signX / normalLength, signY / normalLength, signZ / normalLength);
+        }
+        for (const uv of readFaceSphereUvs(corners)) {
+          geometry.uvs.push(uv[0], uv[1]);
+        }
+        geometry.indices.push(startIndex, startIndex + 1, startIndex + 2);
+      }
+    }
+  }
+  return geometry;
+}
+__name(createOctahedronGeometry, "createOctahedronGeometry");
+function createFacetedChunkGeometry(radius, vertexScales, axisScale) {
+  const geometry = { positions: [], normals: [], indices: [], uvs: [] };
+  const golden = (1 + System100.Math.sqrt(5)) / 2;
+  const baseCorners = [[-1, golden, 0], [1, golden, 0], [-1, -golden, 0], [1, -golden, 0], [0, -1, golden], [0, 1, golden], [0, -1, -golden], [0, 1, -golden], [golden, 0, -1], [golden, 0, 1], [-golden, 0, -1], [-golden, 0, 1]];
+  const faces = [[0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11], [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8], [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9], [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1]];
+  const scaleCount = vertexScales.length;
+  const corners = baseCorners.map((corner, cornerIndex) => {
+    const length = System100.Math.sqrt(corner[0] * corner[0] + corner[1] * corner[1] + corner[2] * corner[2]);
+    const vertexScale = scaleCount > 0 ? vertexScales[cornerIndex % scaleCount] : 1;
+    const scale = radius * vertexScale / length;
+    return [corner[0] * scale * axisScale[0], corner[1] * scale * axisScale[1], corner[2] * scale * axisScale[2]];
+  });
+  for (const face of faces) {
+    const first = corners[face[0]];
+    let second = corners[face[1]];
+    let third = corners[face[2]];
+    const faceCorners = [baseCorners[face[0]], baseCorners[face[1]], baseCorners[face[2]]];
+    const edgeA = [second[0] - first[0], second[1] - first[1], second[2] - first[2]];
+    const edgeB = [third[0] - first[0], third[1] - first[1], third[2] - first[2]];
+    let normal = [edgeA[1] * edgeB[2] - edgeA[2] * edgeB[1], edgeA[2] * edgeB[0] - edgeA[0] * edgeB[2], edgeA[0] * edgeB[1] - edgeA[1] * edgeB[0]];
+    const centroid = [first[0] + second[0] + third[0], first[1] + second[1] + third[1], first[2] + second[2] + third[2]];
+    if (normal[0] * centroid[0] + normal[1] * centroid[1] + normal[2] * centroid[2] < 0) {
+      const swapped = second;
+      second = third;
+      third = swapped;
+      faceCorners.push(faceCorners.splice(1, 1)[0]);
+      normal = [-normal[0], -normal[1], -normal[2]];
+    }
+    const normalLength = System100.Math.max(1e-6, System100.Math.sqrt(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]));
+    const startIndex = geometry.positions.length / 3;
+    for (const corner of [first, second, third]) {
+      geometry.positions.push(corner[0], corner[1], corner[2]);
+      geometry.normals.push(normal[0] / normalLength, normal[1] / normalLength, normal[2] / normalLength);
+    }
+    for (const uv of readFaceSphereUvs(faceCorners)) {
+      geometry.uvs.push(uv[0], uv[1]);
+    }
+    geometry.indices.push(startIndex, startIndex + 1, startIndex + 2);
+  }
+  return geometry;
+}
+__name(createFacetedChunkGeometry, "createFacetedChunkGeometry");
+function readBoxFaceCoordinate(value, halfSize) {
+  if (halfSize > 0) {
+    return (value + halfSize) / (halfSize * 2);
+  } else {
+    return 0.5;
+  }
+}
+__name(readBoxFaceCoordinate, "readBoxFaceCoordinate");
+function readLongitude(direction) {
+  const longitude = System100.Math.atan2(direction[0], direction[2]) / (System100.Math.PI * 2);
+  if (longitude < 0) {
+    return longitude + 1;
+  } else {
+    return longitude;
+  }
+}
+__name(readLongitude, "readLongitude");
+function readFaceSphereUvs(corners) {
+  const centroid = [corners[0][0] + corners[1][0] + corners[2][0], corners[0][1] + corners[1][1] + corners[2][1], corners[0][2] + corners[1][2] + corners[2][2]];
+  const centroidLongitude = readLongitude(centroid);
+  const uvs = corners.map((corner) => {
+    const horizontalLength = System100.Math.sqrt(corner[0] * corner[0] + corner[2] * corner[2]);
+    const length = System100.Math.sqrt(horizontalLength * horizontalLength + corner[1] * corner[1]);
+    const u = horizontalLength <= length * 1e-9 ? centroidLongitude : readLongitude(corner);
+    return [u, System100.Math.atan2(horizontalLength, corner[1]) / System100.Math.PI];
+  });
+  const minimum = System100.Math.min(uvs[0][0], uvs[1][0], uvs[2][0]);
+  const maximum = System100.Math.max(uvs[0][0], uvs[1][0], uvs[2][0]);
+  if (maximum - minimum > 0.5) {
+    for (const uv of uvs) {
+      if (uv[0] < 0.5) {
+        uv[0] += 1;
+      }
+    }
+  }
+  return uvs;
+}
+__name(readFaceSphereUvs, "readFaceSphereUvs");
+function blendSphereNormals(positions, normals, center, blend) {
+  const vertexCount = System100.Math.floor(positions.length / 3);
+  const result = new System100.Float32Array(vertexCount * 3);
+  const hasNormals = normals !== null && normals !== void 0 && normals.length >= vertexCount * 3 && vertexCount > 0;
+  const sphereBlend = System100.Math.min(1, System100.Math.max(0, blend));
+  if (hasNormals && sphereBlend <= 0) {
+    for (let index = 0; index < vertexCount * 3; ++index) {
+      result[index] = normals[index];
+    }
+    return result;
+  }
+  for (let vertexIndex = 0; vertexIndex < vertexCount; ++vertexIndex) {
+    const offset = vertexIndex * 3;
+    let sphereX = positions[offset] - center[0];
+    let sphereY = positions[offset + 1] - center[1];
+    let sphereZ = positions[offset + 2] - center[2];
+    const sphereLength = System100.Math.sqrt(sphereX * sphereX + sphereY * sphereY + sphereZ * sphereZ);
+    if (sphereLength < 1e-6) {
+      sphereX = 0;
+      sphereY = 1;
+      sphereZ = 0;
+    } else {
+      sphereX /= sphereLength;
+      sphereY /= sphereLength;
+      sphereZ /= sphereLength;
+    }
+    const originalX = hasNormals ? normals[offset] : sphereX;
+    const originalY = hasNormals ? normals[offset + 1] : sphereY;
+    const originalZ = hasNormals ? normals[offset + 2] : sphereZ;
+    const mixedX = originalX * (1 - sphereBlend) + sphereX * sphereBlend;
+    const mixedY = originalY * (1 - sphereBlend) + sphereY * sphereBlend;
+    const mixedZ = originalZ * (1 - sphereBlend) + sphereZ * sphereBlend;
+    const mixedLength = System100.Math.sqrt(mixedX * mixedX + mixedY * mixedY + mixedZ * mixedZ);
+    if (mixedLength < 1e-6) {
+      result[offset] = 0;
+      result[offset + 1] = 1;
+      result[offset + 2] = 0;
+      continue;
+    }
+    result[offset] = mixedX / mixedLength;
+    result[offset + 1] = mixedY / mixedLength;
+    result[offset + 2] = mixedZ / mixedLength;
+  }
+  return result;
+}
+__name(blendSphereNormals, "blendSphereNormals");
+function transformPositionDeltas(deltas, elements) {
+  const result = new System100.Float64Array(deltas.length);
+  for (let offset = 0; offset + 2 < deltas.length; offset += 3) {
+    const x = deltas[offset];
+    const y = deltas[offset + 1];
+    const z = deltas[offset + 2];
+    result[offset] = elements[0] * x + elements[4] * y + elements[8] * z;
+    result[offset + 1] = elements[1] * x + elements[5] * y + elements[9] * z;
+    result[offset + 2] = elements[2] * x + elements[6] * y + elements[10] * z;
+  }
+  return result;
+}
+__name(transformPositionDeltas, "transformPositionDeltas");
+function transformNormalDeltas(deltas, normalMatrix) {
+  const determinant = normalMatrix[0] * (normalMatrix[4] * normalMatrix[8] - normalMatrix[5] * normalMatrix[7]) - normalMatrix[1] * (normalMatrix[3] * normalMatrix[8] - normalMatrix[5] * normalMatrix[6]) + normalMatrix[2] * (normalMatrix[3] * normalMatrix[7] - normalMatrix[4] * normalMatrix[6]);
+  const scale = System100.Math.abs(determinant) > 1e-20 ? 1 / System100.Math.cbrt(System100.Math.abs(determinant)) : 1;
+  const result = new System100.Float64Array(deltas.length);
+  for (let offset = 0; offset + 2 < deltas.length; offset += 3) {
+    const x = deltas[offset];
+    const y = deltas[offset + 1];
+    const z = deltas[offset + 2];
+    result[offset] = (normalMatrix[0] * x + normalMatrix[1] * y + normalMatrix[2] * z) * scale;
+    result[offset + 1] = (normalMatrix[3] * x + normalMatrix[4] * y + normalMatrix[5] * z) * scale;
+    result[offset + 2] = (normalMatrix[6] * x + normalMatrix[7] * y + normalMatrix[8] * z) * scale;
+  }
+  return result;
+}
+__name(transformNormalDeltas, "transformNormalDeltas");
+var MeshBuilder = class {
+  static {
+    __name(this, "MeshBuilder");
+  }
+  #vertices;
+  #indices;
+  #outlinePositions;
+  #outlineBasePositions;
+  #outlineIndices;
+  #skinValues;
+  #outlineSkinValues;
+  #uvValues;
+  #uv1Values;
+  #materialRanges;
+  #morphTargets;
+  constructor() {
+    this.#vertices = [];
+    this.#indices = [];
+    this.#outlinePositions = [];
+    this.#outlineBasePositions = [];
+    this.#outlineIndices = [];
+    this.#skinValues = [];
+    this.#outlineSkinValues = [];
+    this.#uvValues = [];
+    this.#uv1Values = [];
+    this.#materialRanges = [];
+    this.#morphTargets = [];
+  }
+  isEmpty() {
+    return this.#indices.length === 0;
+  }
+  getIndexCount() {
+    return this.#indices.length;
+  }
+  getOutlineIndexCount() {
+    return this.#outlineIndices.length;
+  }
+  getVertexCount() {
+    return this.#vertices.length / VERTEX_FLOAT_COUNT;
+  }
+  getOutlineVertexCount() {
+    return this.#outlinePositions.length / 3;
+  }
+  readMorphTarget(targetName, weight) {
+    for (const morphTarget2 of this.#morphTargets) {
+      if (morphTarget2.name === targetName) {
+        return morphTarget2;
+      }
+    }
+    const morphTarget = { name: targetName, weight, chunks: [], outlineChunks: [] };
+    this.#morphTargets.push(morphTarget);
+    return morphTarget;
+  }
+  addMorphTargets(firstVertex, morphTargets, matrix, morphWeights = null) {
+    const elements = matrix.getElements();
+    const normalMatrix = this.readNormalMatrix(elements);
+    const vertexCount = this.getVertexCount();
+    for (let targetIndex = 0; targetIndex < morphTargets.length; ++targetIndex) {
+      const morphTarget = morphTargets[targetIndex];
+      const deltaVertexCount = morphTarget.positionDeltas.length / 3;
+      if (!System100.Number.isInteger(firstVertex) || firstVertex < 0 || !System100.Number.isInteger(deltaVertexCount) || firstVertex + deltaVertexCount > vertexCount) {
+        throw new System100.Error(`\uBAA8\uD504 \uD0C0\uAE43 ${morphTarget.name} \uC758 \uC790\uB9AC\uAC00 \uB9DE\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4: ${firstVertex} \uBC88\uBD80\uD130 \uC704\uCE58 \uB378\uD0C0 ${morphTarget.positionDeltas.length} \uAC1C (\uBAB8 \uAF2D\uC9D3\uC810 ${vertexCount} \uAC1C)`);
+      }
+      const normalDeltas = morphTarget.normalDeltas !== void 0 && morphTarget.normalDeltas !== null ? morphTarget.normalDeltas : null;
+      if (normalDeltas !== null && normalDeltas.length !== morphTarget.positionDeltas.length) {
+        throw new System100.Error(`\uBAA8\uD504 \uD0C0\uAE43 ${morphTarget.name} \uC758 \uB178\uBA40 \uB378\uD0C0 \uC218 ${normalDeltas.length} \uAC00 \uC704\uCE58 \uB378\uD0C0 \uC218 ${morphTarget.positionDeltas.length} \uC640 \uB2E4\uB985\uB2C8\uB2E4.`);
+      }
+      const weight = morphWeights !== null && targetIndex < morphWeights.length ? morphWeights[targetIndex] : 0;
+      const target = this.readMorphTarget(morphTarget.name, weight);
+      target.chunks.push({ firstVertex, positionDeltas: transformPositionDeltas(morphTarget.positionDeltas, elements), normalDeltas: normalDeltas !== null ? transformNormalDeltas(normalDeltas, normalMatrix) : null });
+    }
+  }
+  addOutlineMorphTargets(firstOutlineVertex, morphTargets, matrix) {
+    const elements = matrix.getElements();
+    const outlineVertexCount = this.getOutlineVertexCount();
+    for (const morphTarget of morphTargets) {
+      const deltaVertexCount = morphTarget.positionDeltas.length / 3;
+      if (!System100.Number.isInteger(firstOutlineVertex) || firstOutlineVertex < 0 || !System100.Number.isInteger(deltaVertexCount) || firstOutlineVertex + deltaVertexCount > outlineVertexCount) {
+        throw new System100.Error(`\uBAA8\uD504 \uD0C0\uAE43 ${morphTarget.name} \uC758 \uAECD\uB370\uAE30 \uC790\uB9AC\uAC00 \uB9DE\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4: ${firstOutlineVertex} \uBC88\uBD80\uD130 \uC704\uCE58 \uB378\uD0C0 ${morphTarget.positionDeltas.length} \uAC1C (\uAECD\uB370\uAE30 \uAF2D\uC9D3\uC810 ${outlineVertexCount} \uAC1C)`);
+      }
+      const target = this.readMorphTarget(morphTarget.name, 0);
+      target.outlineChunks.push({ firstVertex: firstOutlineVertex, positionDeltas: transformPositionDeltas(morphTarget.positionDeltas, elements) });
+    }
+  }
+  readMorphArrays() {
+    const morphTargets = this.#morphTargets;
+    const readRange = __name((chunkName) => {
+      let first = System100.Infinity;
+      let end = 0;
+      for (const morphTarget of morphTargets) {
+        for (const chunk of morphTarget[chunkName]) {
+          first = System100.Math.min(first, chunk.firstVertex);
+          end = System100.Math.max(end, chunk.firstVertex + chunk.positionDeltas.length / 3);
+        }
+      }
+      return first < end ? [first, end - first] : [0, 0];
+    }, "readRange");
+    const morphVertexRange = readRange("chunks");
+    const outlineMorphVertexRange = readRange("outlineChunks");
+    const result = { morphTargets: [], morphWeights: new System100.Float32Array(morphTargets.length), morphVertexRange, outlineMorphTargets: [], outlineMorphVertexRange };
+    const addDeltas = __name((target, deltas, offset) => {
+      for (let index = 0; index < deltas.length; ++index) {
+        target[offset + index] += deltas[index];
+      }
+    }, "addDeltas");
+    for (let targetIndex = 0; targetIndex < morphTargets.length; ++targetIndex) {
+      const morphTarget = morphTargets[targetIndex];
+      result.morphWeights[targetIndex] = morphTarget.weight;
+      const positionDeltas = new System100.Float32Array(morphVertexRange[1] * 3);
+      const hasNormalDeltas = morphTarget.chunks.some((chunk) => {
+        return chunk.normalDeltas !== null;
+      });
+      const normalDeltas = hasNormalDeltas ? new System100.Float32Array(morphVertexRange[1] * 3) : null;
+      for (const chunk of morphTarget.chunks) {
+        const offset = (chunk.firstVertex - morphVertexRange[0]) * 3;
+        addDeltas(positionDeltas, chunk.positionDeltas, offset);
+        if (chunk.normalDeltas !== null) {
+          addDeltas(normalDeltas, chunk.normalDeltas, offset);
+        }
+      }
+      result.morphTargets.push({ name: morphTarget.name, positionDeltas, normalDeltas });
+      if (outlineMorphVertexRange[1] > 0) {
+        const outlinePositionDeltas = new System100.Float32Array(outlineMorphVertexRange[1] * 3);
+        for (const chunk of morphTarget.outlineChunks) {
+          addDeltas(outlinePositionDeltas, chunk.positionDeltas, (chunk.firstVertex - outlineMorphVertexRange[0]) * 3);
+        }
+        result.outlineMorphTargets.push({ name: morphTarget.name, positionDeltas: outlinePositionDeltas, normalDeltas: null });
+      }
+    }
+    return result;
+  }
+  addPart(geometry, matrix, colorText, options = {}) {
+    const color = readColorValues(colorText);
+    const glow = options.glow !== void 0 ? options.glow : 0;
+    const unlit = options.isUnlit === true ? 1 : 0;
+    const hasOutline = options.hasOutline !== false;
+    const outlineWidth = options.outlineWidth !== void 0 ? options.outlineWidth : DEFAULT_OUTLINE_WIDTH;
+    const elements = matrix.getElements();
+    const normalMatrix = this.readNormalMatrix(elements);
+    const positions = geometry.positions;
+    const normals = geometry.normals;
+    const startIndex = this.#vertices.length / VERTEX_FLOAT_COUNT;
+    const worldPositions = [];
+    const worldNormals = [];
+    for (let pointIndex = 0; pointIndex < positions.length; pointIndex += 3) {
+      const transformedPoint = matrix.transformPoint(positions[pointIndex], positions[pointIndex + 1], positions[pointIndex + 2]);
+      const normalX = normalMatrix[0] * normals[pointIndex] + normalMatrix[1] * normals[pointIndex + 1] + normalMatrix[2] * normals[pointIndex + 2];
+      const normalY = normalMatrix[3] * normals[pointIndex] + normalMatrix[4] * normals[pointIndex + 1] + normalMatrix[5] * normals[pointIndex + 2];
+      const normalZ = normalMatrix[6] * normals[pointIndex] + normalMatrix[7] * normals[pointIndex + 1] + normalMatrix[8] * normals[pointIndex + 2];
+      const normalLength = System100.Math.sqrt(normalX * normalX + normalY * normalY + normalZ * normalZ);
+      const unitX = normalLength > 0 ? normalX / normalLength : 0;
+      const unitY = normalLength > 0 ? normalY / normalLength : 1;
+      const unitZ = normalLength > 0 ? normalZ / normalLength : 0;
+      worldPositions.push(transformedPoint.x, transformedPoint.y, transformedPoint.z);
+      worldNormals.push(unitX, unitY, unitZ);
+      this.#vertices.push(transformedPoint.x, transformedPoint.y, transformedPoint.z, unitX, unitY, unitZ, color[0], color[1], color[2], glow, unlit, 0, 0, 0, 0);
+    }
+    const sphereNormalBlend = options.sphereNormalBlend !== void 0 ? options.sphereNormalBlend : 0;
+    if (sphereNormalBlend > 0) {
+      const sphereNormalCenter = options.sphereNormalCenter !== void 0 ? options.sphereNormalCenter : [0, 0, 0];
+      const worldCenter = matrix.transformPoint(sphereNormalCenter[0], sphereNormalCenter[1], sphereNormalCenter[2]);
+      const blendedNormals = blendSphereNormals(worldPositions, worldNormals, [worldCenter.x, worldCenter.y, worldCenter.z], sphereNormalBlend);
+      for (let vertexIndex = 0; vertexIndex < blendedNormals.length / 3; ++vertexIndex) {
+        const vertexOffset = (startIndex + vertexIndex) * VERTEX_FLOAT_COUNT;
+        this.#vertices[vertexOffset + 3] = blendedNormals[vertexIndex * 3];
+        this.#vertices[vertexOffset + 4] = blendedNormals[vertexIndex * 3 + 1];
+        this.#vertices[vertexOffset + 5] = blendedNormals[vertexIndex * 3 + 2];
+      }
+    }
+    this.pushUvValues(geometry.uvs !== void 0 && geometry.uvs.length >= positions.length / 3 * 2 ? geometry.uvs : null, positions.length / 3);
+    this.pushUv1Values(geometry.uvs1 !== void 0 && geometry.uvs1.length >= positions.length / 3 * 2 ? geometry.uvs1 : null, positions.length / 3);
+    const flips = this.readTriangleFlips(geometry.indices, worldPositions, worldNormals);
+    this.pushTriangles(this.#indices, geometry.indices, flips, startIndex);
+    if (!hasOutline) {
+      return;
+    }
+    const offsets = this.readOutlineOffsets(worldPositions, worldNormals, outlineWidth);
+    const outlineStartIndex = this.#outlinePositions.length / 3;
+    for (let pointIndex = 0; pointIndex < worldPositions.length; pointIndex += 3) {
+      const pointX = worldPositions[pointIndex] + offsets[pointIndex];
+      const pointY = worldPositions[pointIndex + 1] + offsets[pointIndex + 1];
+      const pointZ = worldPositions[pointIndex + 2] + offsets[pointIndex + 2];
+      this.#outlinePositions.push(pointX, pointY, pointZ);
+      this.#outlineBasePositions.push(worldPositions[pointIndex], worldPositions[pointIndex + 1], worldPositions[pointIndex + 2]);
+    }
+    this.pushShellTriangles(this.#outlineIndices, geometry.indices, flips, outlineStartIndex, worldPositions, offsets);
+  }
+  addQuad(corners, normal, color, pattern, patternColor, isUnlit) {
+    const startIndex = this.#vertices.length / VERTEX_FLOAT_COUNT;
+    const patternRed = patternColor !== null ? patternColor[0] : 0;
+    const patternGreen = patternColor !== null ? patternColor[1] : 0;
+    const patternBlue = patternColor !== null ? patternColor[2] : 0;
+    const unlit = isUnlit ? 1 : 0;
+    for (const corner of corners) {
+      this.#vertices.push(corner[0], corner[1], corner[2], normal[0], normal[1], normal[2], color[0], color[1], color[2], 0, unlit, pattern, patternRed, patternGreen, patternBlue);
+    }
+    this.pushUvValues(null, 4);
+    this.pushUv1Values(null, 4);
+    const firstEdge = [corners[1][0] - corners[0][0], corners[1][1] - corners[0][1], corners[1][2] - corners[0][2]];
+    const secondEdge = [corners[2][0] - corners[0][0], corners[2][1] - corners[0][1], corners[2][2] - corners[0][2]];
+    const faceNormalX = firstEdge[1] * secondEdge[2] - firstEdge[2] * secondEdge[1];
+    const faceNormalY = firstEdge[2] * secondEdge[0] - firstEdge[0] * secondEdge[2];
+    const faceNormalZ = firstEdge[0] * secondEdge[1] - firstEdge[1] * secondEdge[0];
+    const isFlipped = faceNormalX * normal[0] + faceNormalY * normal[1] + faceNormalZ * normal[2] < 0;
+    if (isFlipped) {
+      this.#indices.push(startIndex, startIndex + 2, startIndex + 1, startIndex, startIndex + 3, startIndex + 2);
+    } else {
+      this.#indices.push(startIndex, startIndex + 1, startIndex + 2, startIndex, startIndex + 2, startIndex + 3);
+    }
+  }
+  addQuadShell(quads, outlineWidth) {
+    const readPointKey = __name((corner) => {
+      return System100.Math.round(corner[0] * 1e4) + "," + System100.Math.round(corner[1] * 1e4) + "," + System100.Math.round(corner[2] * 1e4);
+    }, "readPointKey");
+    const pointNormals = new System100.Map();
+    for (const quad of quads) {
+      const normal = quad.normal;
+      const normalKey = System100.Math.round(normal[0] * 1e3) + "," + System100.Math.round(normal[1] * 1e3) + "," + System100.Math.round(normal[2] * 1e3);
+      for (const corner of quad.corners) {
+        const pointKey = readPointKey(corner);
+        let entry = pointNormals.get(pointKey);
+        if (entry === void 0) {
+          entry = { normalKeys: [], sum: [0, 0, 0] };
+          pointNormals.set(pointKey, entry);
+        }
+        if (entry.normalKeys.includes(normalKey)) {
+          continue;
+        }
+        entry.normalKeys.push(normalKey);
+        entry.sum[0] += normal[0];
+        entry.sum[1] += normal[1];
+        entry.sum[2] += normal[2];
+      }
+    }
+    for (const quad of quads) {
+      const corners = quad.corners;
+      const normal = quad.normal;
+      const startIndex = this.#outlinePositions.length / 3;
+      for (const corner of corners) {
+        const entry = pointNormals.get(readPointKey(corner));
+        const sumLength = System100.Math.sqrt(entry.sum[0] * entry.sum[0] + entry.sum[1] * entry.sum[1] + entry.sum[2] * entry.sum[2]);
+        const scale = sumLength > 0 ? outlineWidth / sumLength : 0;
+        this.#outlinePositions.push(corner[0] + entry.sum[0] * scale, corner[1] + entry.sum[1] * scale, corner[2] + entry.sum[2] * scale);
+        this.#outlineBasePositions.push(corner[0], corner[1], corner[2]);
+      }
+      const firstEdge = [corners[1][0] - corners[0][0], corners[1][1] - corners[0][1], corners[1][2] - corners[0][2]];
+      const secondEdge = [corners[2][0] - corners[0][0], corners[2][1] - corners[0][1], corners[2][2] - corners[0][2]];
+      const faceNormalX = firstEdge[1] * secondEdge[2] - firstEdge[2] * secondEdge[1];
+      const faceNormalY = firstEdge[2] * secondEdge[0] - firstEdge[0] * secondEdge[2];
+      const faceNormalZ = firstEdge[0] * secondEdge[1] - firstEdge[1] * secondEdge[0];
+      const isFlipped = faceNormalX * normal[0] + faceNormalY * normal[1] + faceNormalZ * normal[2] < 0;
+      if (isFlipped) {
+        this.#outlineIndices.push(startIndex, startIndex + 2, startIndex + 1, startIndex, startIndex + 3, startIndex + 2);
+      } else {
+        this.#outlineIndices.push(startIndex, startIndex + 1, startIndex + 2, startIndex, startIndex + 2, startIndex + 3);
+      }
+    }
+  }
+  addTriangles(positions, normals, indices, matrix, color, glow, isUnlit, joints, weights, uvs = null, uvs1 = null) {
+    const elements = matrix.getElements();
+    const normalMatrix = this.readNormalMatrix(elements);
+    const unlit = isUnlit ? 1 : 0;
+    const startIndex = this.#vertices.length / VERTEX_FLOAT_COUNT;
+    for (let pointIndex = 0; pointIndex < positions.length; pointIndex += 3) {
+      const transformedPoint = matrix.transformPoint(positions[pointIndex], positions[pointIndex + 1], positions[pointIndex + 2]);
+      const normalX = normalMatrix[0] * normals[pointIndex] + normalMatrix[1] * normals[pointIndex + 1] + normalMatrix[2] * normals[pointIndex + 2];
+      const normalY = normalMatrix[3] * normals[pointIndex] + normalMatrix[4] * normals[pointIndex + 1] + normalMatrix[5] * normals[pointIndex + 2];
+      const normalZ = normalMatrix[6] * normals[pointIndex] + normalMatrix[7] * normals[pointIndex + 1] + normalMatrix[8] * normals[pointIndex + 2];
+      const normalLength = System100.Math.sqrt(normalX * normalX + normalY * normalY + normalZ * normalZ);
+      const unitX = normalLength > 0 ? normalX / normalLength : 0;
+      const unitY = normalLength > 0 ? normalY / normalLength : 1;
+      const unitZ = normalLength > 0 ? normalZ / normalLength : 0;
+      this.#vertices.push(transformedPoint.x, transformedPoint.y, transformedPoint.z, unitX, unitY, unitZ, color[0], color[1], color[2], glow, unlit, 0, 0, 0, 0);
+    }
+    this.pushUvValues(uvs, positions.length / 3);
+    this.pushUv1Values(uvs1, positions.length / 3);
+    for (const index of indices) {
+      this.#indices.push(startIndex + index);
+    }
+    this.pushSkinValues(this.#skinValues, joints, weights, positions.length / 3);
+  }
+  addOutlineTriangles(positions, indices, matrix, joints, weights) {
+    const startIndex = this.#outlinePositions.length / 3;
+    for (let pointIndex = 0; pointIndex < positions.length; pointIndex += 3) {
+      const transformedPoint = matrix.transformPoint(positions[pointIndex], positions[pointIndex + 1], positions[pointIndex + 2]);
+      this.#outlinePositions.push(transformedPoint.x, transformedPoint.y, transformedPoint.z);
+      this.#outlineBasePositions.push(transformedPoint.x, transformedPoint.y, transformedPoint.z);
+    }
+    for (const index of indices) {
+      this.#outlineIndices.push(startIndex + index);
+    }
+    this.pushSkinValues(this.#outlineSkinValues, joints, weights, positions.length / 3);
+  }
+  addTriangleShell(positions, normals, indices, matrix, outlineWidth, joints, weights, widthScales = null) {
+    const elements = matrix.getElements();
+    const normalMatrix = this.readNormalMatrix(elements);
+    const worldPositions = [];
+    const worldNormals = [];
+    for (let pointIndex = 0; pointIndex < positions.length; pointIndex += 3) {
+      const transformedPoint = matrix.transformPoint(positions[pointIndex], positions[pointIndex + 1], positions[pointIndex + 2]);
+      const normalX = normalMatrix[0] * normals[pointIndex] + normalMatrix[1] * normals[pointIndex + 1] + normalMatrix[2] * normals[pointIndex + 2];
+      const normalY = normalMatrix[3] * normals[pointIndex] + normalMatrix[4] * normals[pointIndex + 1] + normalMatrix[5] * normals[pointIndex + 2];
+      const normalZ = normalMatrix[6] * normals[pointIndex] + normalMatrix[7] * normals[pointIndex + 1] + normalMatrix[8] * normals[pointIndex + 2];
+      const normalLength = System100.Math.sqrt(normalX * normalX + normalY * normalY + normalZ * normalZ);
+      const unitX = normalLength > 0 ? normalX / normalLength : 0;
+      const unitY = normalLength > 0 ? normalY / normalLength : 1;
+      const unitZ = normalLength > 0 ? normalZ / normalLength : 0;
+      worldPositions.push(transformedPoint.x, transformedPoint.y, transformedPoint.z);
+      worldNormals.push(unitX, unitY, unitZ);
+    }
+    const offsets = this.readOutlineOffsets(worldPositions, worldNormals, outlineWidth);
+    if (widthScales !== null) {
+      for (let pointIndex = 0; pointIndex < offsets.length; pointIndex += 3) {
+        const widthScale = pointIndex / 3 < widthScales.length ? widthScales[pointIndex / 3] : 1;
+        offsets[pointIndex] *= widthScale;
+        offsets[pointIndex + 1] *= widthScale;
+        offsets[pointIndex + 2] *= widthScale;
+      }
+    }
+    const startIndex = this.#outlinePositions.length / 3;
+    for (let pointIndex = 0; pointIndex < worldPositions.length; pointIndex += 3) {
+      const pointX = worldPositions[pointIndex] + offsets[pointIndex];
+      const pointY = worldPositions[pointIndex + 1] + offsets[pointIndex + 1];
+      const pointZ = worldPositions[pointIndex + 2] + offsets[pointIndex + 2];
+      this.#outlinePositions.push(pointX, pointY, pointZ);
+      this.#outlineBasePositions.push(worldPositions[pointIndex], worldPositions[pointIndex + 1], worldPositions[pointIndex + 2]);
+    }
+    this.pushShellTriangles(this.#outlineIndices, indices, null, startIndex, worldPositions, offsets);
+    this.pushSkinValues(this.#outlineSkinValues, joints, weights, positions.length / 3);
+  }
+  pushUvValues(uvs, vertexCount) {
+    this.pushUvTarget(this.#uvValues, uvs, vertexCount);
+  }
+  pushUv1Values(uvs1, vertexCount) {
+    this.pushUvTarget(this.#uv1Values, uvs1, vertexCount);
+  }
+  pushUvTarget(target, uvs, vertexCount) {
+    if (uvs === null && target.length === 0) {
+      return;
+    }
+    const startVertex = this.#vertices.length / VERTEX_FLOAT_COUNT - vertexCount;
+    while (target.length < startVertex * 2) {
+      target.push(0);
+    }
+    for (let valueIndex = 0; valueIndex < vertexCount * 2; ++valueIndex) {
+      const value = uvs !== null && valueIndex < uvs.length ? uvs[valueIndex] : 0;
+      target.push(value);
+    }
+  }
+  addMaterialRange(materialRange) {
+    this.#materialRanges.push(materialRange);
+  }
+  pushSkinValues(target, joints, weights, vertexCount) {
+    if (joints === null || weights === null) {
+      return;
+    }
+    for (let vertexIndex = 0; vertexIndex < vertexCount; ++vertexIndex) {
+      const offset = vertexIndex * 4;
+      target.push(joints[offset], joints[offset + 1], joints[offset + 2], joints[offset + 3], weights[offset], weights[offset + 1], weights[offset + 2], weights[offset + 3]);
+    }
+  }
+  readArrays() {
+    const vertexCount = this.#vertices.length / VERTEX_FLOAT_COUNT;
+    const uvData = new System100.Float32Array(this.#uvValues.length > 0 ? vertexCount * 2 : 0);
+    uvData.set(this.#uvValues.slice(0, uvData.length));
+    const uv1Data = new System100.Float32Array(this.#uv1Values.length > 0 ? vertexCount * 2 : 0);
+    uv1Data.set(this.#uv1Values.slice(0, uv1Data.length));
+    const morphArrays = this.readMorphArrays();
+    return { vertexData: new System100.Float32Array(this.#vertices), indexData: new System100.Uint32Array(this.#indices), outlineVertexData: new System100.Float32Array(this.#outlinePositions), outlineIndexData: new System100.Uint32Array(this.#outlineIndices), outlineBaseData: new System100.Float32Array(this.#outlineBasePositions), skinData: new System100.Float32Array(this.#skinValues), outlineSkinData: new System100.Float32Array(this.#outlineSkinValues), skeleton: null, uvData, uv1Data, materialRanges: this.#materialRanges.map((materialRange) => {
+      return System100.Object.assign({}, materialRange);
+    }), morphTargets: morphArrays.morphTargets, morphWeights: morphArrays.morphWeights, morphVertexRange: morphArrays.morphVertexRange, outlineMorphTargets: morphArrays.outlineMorphTargets, outlineMorphVertexRange: morphArrays.outlineMorphVertexRange };
+  }
+  readNormalMatrix(elements) {
+    const m00 = elements[0];
+    const m10 = elements[1];
+    const m20 = elements[2];
+    const m01 = elements[4];
+    const m11 = elements[5];
+    const m21 = elements[6];
+    const m02 = elements[8];
+    const m12 = elements[9];
+    const m22 = elements[10];
+    const cofactor00 = m11 * m22 - m12 * m21;
+    const cofactor01 = m12 * m20 - m10 * m22;
+    const cofactor02 = m10 * m21 - m11 * m20;
+    const determinant = m00 * cofactor00 + m01 * cofactor01 + m02 * cofactor02;
+    if (System100.Math.abs(determinant) < 1e-20) {
+      return [1, 0, 0, 0, 1, 0, 0, 0, 1];
+    }
+    const inverseDeterminant = 1 / determinant;
+    return [cofactor00 * inverseDeterminant, cofactor01 * inverseDeterminant, cofactor02 * inverseDeterminant, (m02 * m21 - m01 * m22) * inverseDeterminant, (m00 * m22 - m02 * m20) * inverseDeterminant, (m01 * m20 - m00 * m21) * inverseDeterminant, (m01 * m12 - m02 * m11) * inverseDeterminant, (m02 * m10 - m00 * m12) * inverseDeterminant, (m00 * m11 - m01 * m10) * inverseDeterminant];
+  }
+  readTriangleFlips(indices, worldPositions, worldNormals) {
+    const flips = [];
+    for (let triangleIndex = 0; triangleIndex < indices.length; triangleIndex += 3) {
+      const first = indices[triangleIndex] * 3;
+      const second = indices[triangleIndex + 1] * 3;
+      const third = indices[triangleIndex + 2] * 3;
+      const firstEdgeX = worldPositions[second] - worldPositions[first];
+      const firstEdgeY = worldPositions[second + 1] - worldPositions[first + 1];
+      const firstEdgeZ = worldPositions[second + 2] - worldPositions[first + 2];
+      const secondEdgeX = worldPositions[third] - worldPositions[first];
+      const secondEdgeY = worldPositions[third + 1] - worldPositions[first + 1];
+      const secondEdgeZ = worldPositions[third + 2] - worldPositions[first + 2];
+      const faceNormalX = firstEdgeY * secondEdgeZ - firstEdgeZ * secondEdgeY;
+      const faceNormalY = firstEdgeZ * secondEdgeX - firstEdgeX * secondEdgeZ;
+      const faceNormalZ = firstEdgeX * secondEdgeY - firstEdgeY * secondEdgeX;
+      const area = faceNormalX * faceNormalX + faceNormalY * faceNormalY + faceNormalZ * faceNormalZ;
+      if (area < DEGENERATE_AREA) {
+        flips.push(false);
+        continue;
+      }
+      const normalSumX = worldNormals[first] + worldNormals[second] + worldNormals[third];
+      const normalSumY = worldNormals[first + 1] + worldNormals[second + 1] + worldNormals[third + 1];
+      const normalSumZ = worldNormals[first + 2] + worldNormals[second + 2] + worldNormals[third + 2];
+      flips.push(faceNormalX * normalSumX + faceNormalY * normalSumY + faceNormalZ * normalSumZ < 0);
+    }
+    return flips;
+  }
+  pushTriangles(target, indices, flips, startIndex) {
+    for (let triangleIndex = 0; triangleIndex < indices.length; triangleIndex += 3) {
+      const first = startIndex + indices[triangleIndex];
+      const second = startIndex + indices[triangleIndex + 1];
+      const third = startIndex + indices[triangleIndex + 2];
+      if (flips[triangleIndex / 3]) {
+        target.push(first, third, second);
+      } else {
+        target.push(first, second, third);
+      }
+    }
+  }
+  pushShellTriangles(target, indices, flips, startIndex, worldPositions, offsets) {
+    const readFaceNormal = __name((first, second, third, isOffset) => {
+      const pointValue = __name((pointIndex, axis) => {
+        return worldPositions[pointIndex * 3 + axis] + (isOffset ? offsets[pointIndex * 3 + axis] : 0);
+      }, "pointValue");
+      const firstEdgeX = pointValue(second, 0) - pointValue(first, 0);
+      const firstEdgeY = pointValue(second, 1) - pointValue(first, 1);
+      const firstEdgeZ = pointValue(second, 2) - pointValue(first, 2);
+      const secondEdgeX = pointValue(third, 0) - pointValue(first, 0);
+      const secondEdgeY = pointValue(third, 1) - pointValue(first, 1);
+      const secondEdgeZ = pointValue(third, 2) - pointValue(first, 2);
+      return [firstEdgeY * secondEdgeZ - firstEdgeZ * secondEdgeY, firstEdgeZ * secondEdgeX - firstEdgeX * secondEdgeZ, firstEdgeX * secondEdgeY - firstEdgeY * secondEdgeX];
+    }, "readFaceNormal");
+    for (let triangleIndex = 0; triangleIndex < indices.length; triangleIndex += 3) {
+      const first = indices[triangleIndex];
+      const second = indices[triangleIndex + 1];
+      const third = indices[triangleIndex + 2];
+      const bodyNormal = readFaceNormal(first, second, third, false);
+      const shellNormal = readFaceNormal(first, second, third, true);
+      const bodyArea = bodyNormal[0] * bodyNormal[0] + bodyNormal[1] * bodyNormal[1] + bodyNormal[2] * bodyNormal[2];
+      const facing = bodyNormal[0] * shellNormal[0] + bodyNormal[1] * shellNormal[1] + bodyNormal[2] * shellNormal[2];
+      if (bodyArea >= DEGENERATE_AREA && facing <= 0) {
+        continue;
+      }
+      const isFlipped = flips !== null && flips[triangleIndex / 3];
+      if (isFlipped) {
+        target.push(startIndex + first, startIndex + third, startIndex + second);
+      } else {
+        target.push(startIndex + first, startIndex + second, startIndex + third);
+      }
+    }
+  }
+  readOutlineOffsets(worldPositions, worldNormals, outlineWidth) {
+    const pointKeys = [];
+    const pointNormals = new System100.Map();
+    for (let pointIndex = 0; pointIndex < worldPositions.length; pointIndex += 3) {
+      const pointKey = System100.Math.round(worldPositions[pointIndex] * 1e4) + "," + System100.Math.round(worldPositions[pointIndex + 1] * 1e4) + "," + System100.Math.round(worldPositions[pointIndex + 2] * 1e4);
+      const normalX = worldNormals[pointIndex];
+      const normalY = worldNormals[pointIndex + 1];
+      const normalZ = worldNormals[pointIndex + 2];
+      const normalKey = System100.Math.round(normalX * 1e3) + "," + System100.Math.round(normalY * 1e3) + "," + System100.Math.round(normalZ * 1e3);
+      pointKeys.push(pointKey);
+      let entry = pointNormals.get(pointKey);
+      if (entry === void 0) {
+        entry = { normalKeys: [], normals: [] };
+        pointNormals.set(pointKey, entry);
+      }
+      if (entry.normalKeys.includes(normalKey)) {
+        continue;
+      }
+      entry.normalKeys.push(normalKey);
+      entry.normals.push([normalX, normalY, normalZ]);
+    }
+    const pointOffsets = new System100.Map();
+    for (const [pointKey, entry] of pointNormals) {
+      const sum = [0, 0, 0];
+      for (const normal of entry.normals) {
+        sum[0] += normal[0];
+        sum[1] += normal[1];
+        sum[2] += normal[2];
+      }
+      const sumLength = System100.Math.sqrt(sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]);
+      if (sumLength <= 0) {
+        pointOffsets.set(pointKey, null);
+        continue;
+      }
+      const direction = [sum[0] / sumLength, sum[1] / sumLength, sum[2] / sumLength];
+      let minimumCosine = 1;
+      for (const normal of entry.normals) {
+        const cosine = direction[0] * normal[0] + direction[1] * normal[1] + direction[2] * normal[2];
+        minimumCosine = System100.Math.min(minimumCosine, cosine);
+      }
+      const distance = outlineWidth / System100.Math.max(minimumCosine, MINIMUM_OUTLINE_MITER_COSINE);
+      pointOffsets.set(pointKey, [direction[0] * distance, direction[1] * distance, direction[2] * distance]);
+    }
+    const offsets = [];
+    for (let pointIndex = 0; pointIndex < worldPositions.length; pointIndex += 3) {
+      const pointKey = pointKeys[pointIndex / 3];
+      const offset = pointOffsets.get(pointKey);
+      if (offset === null) {
+        offsets.push(worldNormals[pointIndex] * outlineWidth, worldNormals[pointIndex + 1] * outlineWidth, worldNormals[pointIndex + 2] * outlineWidth);
+        continue;
+      }
+      offsets.push(offset[0], offset[1], offset[2]);
+    }
+    return offsets;
+  }
+  readBoundingRadius(positions) {
+    const minimum = [System100.Infinity, System100.Infinity, System100.Infinity];
+    const maximum = [-System100.Infinity, -System100.Infinity, -System100.Infinity];
+    for (let pointIndex = 0; pointIndex < positions.length; pointIndex += 3) {
+      for (let axisIndex = 0; axisIndex < 3; ++axisIndex) {
+        minimum[axisIndex] = System100.Math.min(minimum[axisIndex], positions[pointIndex + axisIndex]);
+        maximum[axisIndex] = System100.Math.max(maximum[axisIndex], positions[pointIndex + axisIndex]);
+      }
+    }
+    const center = [(minimum[0] + maximum[0]) * 0.5, (minimum[1] + maximum[1]) * 0.5, (minimum[2] + maximum[2]) * 0.5];
+    let radius = 0;
+    for (let pointIndex = 0; pointIndex < positions.length; pointIndex += 3) {
+      const distance = System100.Math.hypot(positions[pointIndex] - center[0], positions[pointIndex + 1] - center[1], positions[pointIndex + 2] - center[2]);
+      radius = System100.Math.max(radius, distance);
+    }
+    return radius;
+  }
+  readMaximumScale(elements) {
+    const scaleX = System100.Math.sqrt(elements[0] * elements[0] + elements[1] * elements[1] + elements[2] * elements[2]);
+    const scaleY = System100.Math.sqrt(elements[4] * elements[4] + elements[5] * elements[5] + elements[6] * elements[6]);
+    const scaleZ = System100.Math.sqrt(elements[8] * elements[8] + elements[9] * elements[9] + elements[10] * elements[10]);
+    return System100.Math.max(scaleX, scaleY, scaleZ);
+  }
+  static combine(pieces) {
+    let vertexFloatCount = 0;
+    let indexCount = 0;
+    let outlineFloatCount = 0;
+    let outlineIndexCount = 0;
+    for (const piece of pieces) {
+      const arrays = piece.arrays;
+      vertexFloatCount += arrays.vertexData.length;
+      indexCount += arrays.indexData.length;
+      outlineFloatCount += arrays.outlineVertexData.length;
+      outlineIndexCount += arrays.outlineIndexData.length;
+    }
+    const vertexData = new System100.Float32Array(vertexFloatCount);
+    const indexData = new System100.Uint32Array(indexCount);
+    const outlineVertexData = new System100.Float32Array(outlineFloatCount);
+    const outlineBaseData = new System100.Float32Array(outlineFloatCount);
+    const outlineIndexData = new System100.Uint32Array(outlineIndexCount);
+    const innerOutlineRanges = [];
+    const innerBodyRanges = [];
+    const materialRanges = [];
+    const hasUv = pieces.some((piece) => {
+      return piece.arrays.uvData !== void 0 && piece.arrays.uvData !== null && piece.arrays.uvData.length > 0;
+    });
+    const uvData = new System100.Float32Array(hasUv ? vertexFloatCount / VERTEX_FLOAT_COUNT * 2 : 0);
+    const hasUv1 = pieces.some((piece) => {
+      return piece.arrays.uv1Data !== void 0 && piece.arrays.uv1Data !== null && piece.arrays.uv1Data.length > 0;
+    });
+    const uv1Data = new System100.Float32Array(hasUv1 ? vertexFloatCount / VERTEX_FLOAT_COUNT * 2 : 0);
+    let vertexOffset = 0;
+    let indexOffset = 0;
+    let outlineOffset = 0;
+    let outlineIndexOffset = 0;
+    for (const piece of pieces) {
+      const arrays = piece.arrays;
+      const offset = piece.offset !== void 0 && piece.offset !== null ? piece.offset : [0, 0, 0];
+      const startVertex = vertexOffset / VERTEX_FLOAT_COUNT;
+      vertexData.set(arrays.vertexData, vertexOffset);
+      for (let floatIndex = vertexOffset; floatIndex < vertexOffset + arrays.vertexData.length; floatIndex += VERTEX_FLOAT_COUNT) {
+        vertexData[floatIndex] += offset[0];
+        vertexData[floatIndex + 1] += offset[1];
+        vertexData[floatIndex + 2] += offset[2];
+      }
+      for (let index = 0; index < arrays.indexData.length; ++index) {
+        indexData[indexOffset + index] = arrays.indexData[index] + startVertex;
+      }
+      if (hasUv && arrays.uvData !== void 0 && arrays.uvData !== null && arrays.uvData.length > 0) {
+        uvData.set(arrays.uvData.subarray(0, System100.Math.min(arrays.uvData.length, arrays.vertexData.length / VERTEX_FLOAT_COUNT * 2)), startVertex * 2);
+      }
+      if (hasUv1 && arrays.uv1Data !== void 0 && arrays.uv1Data !== null && arrays.uv1Data.length > 0) {
+        uv1Data.set(arrays.uv1Data.subarray(0, System100.Math.min(arrays.uv1Data.length, arrays.vertexData.length / VERTEX_FLOAT_COUNT * 2)), startVertex * 2);
+      }
+      const pieceMaterialRanges = arrays.materialRanges !== void 0 ? arrays.materialRanges : [];
+      for (const range of pieceMaterialRanges) {
+        materialRanges.push(System100.Object.assign({}, range, { indexStart: range.indexStart + indexOffset }));
+      }
+      const startOutlineVertex = outlineOffset / 3;
+      const pieceOutlineBaseData = arrays.outlineBaseData !== void 0 && arrays.outlineBaseData.length === arrays.outlineVertexData.length ? arrays.outlineBaseData : arrays.outlineVertexData;
+      outlineVertexData.set(arrays.outlineVertexData, outlineOffset);
+      outlineBaseData.set(pieceOutlineBaseData, outlineOffset);
+      for (let floatIndex = outlineOffset; floatIndex < outlineOffset + arrays.outlineVertexData.length; floatIndex += 3) {
+        for (let axis = 0; axis < 3; ++axis) {
+          outlineVertexData[floatIndex + axis] += offset[axis];
+          outlineBaseData[floatIndex + axis] += offset[axis];
+        }
+      }
+      for (let index = 0; index < arrays.outlineIndexData.length; ++index) {
+        outlineIndexData[outlineIndexOffset + index] = arrays.outlineIndexData[index] + startOutlineVertex;
+      }
+      const pieceInnerOutlineRanges = arrays.innerOutlineRanges !== void 0 ? arrays.innerOutlineRanges : [];
+      for (const range of pieceInnerOutlineRanges) {
+        innerOutlineRanges.push({ start: range.start + outlineIndexOffset, count: range.count });
+      }
+      const pieceInnerBodyRanges = arrays.innerBodyRanges !== void 0 ? arrays.innerBodyRanges : [];
+      for (const range of pieceInnerBodyRanges) {
+        innerBodyRanges.push({ start: range.start + indexOffset, count: range.count });
+      }
+      vertexOffset += arrays.vertexData.length;
+      indexOffset += arrays.indexData.length;
+      outlineOffset += arrays.outlineVertexData.length;
+      outlineIndexOffset += arrays.outlineIndexData.length;
+    }
+    return { vertexData, indexData, outlineVertexData, outlineIndexData, outlineBaseData, skinData: new System100.Float32Array(0), outlineSkinData: new System100.Float32Array(0), skeleton: null, innerOutlineRanges, innerBodyRanges, uvData, uv1Data, materialRanges };
   }
 };
 var System101 = globalThis;
@@ -40714,6 +40613,20 @@ var FRAME_BLOCK_FLOAT_COUNT = 176;
 var FRAME_RING_SLOT_COUNT = 1;
 var FRAME_RING_LATENCY = 8;
 var ZERO_RENDER_ORIGIN = System101.Object.freeze([0, 0, 0]);
+var ATTRIBUTE_LOCATIONS_3D = System101.Object.freeze({ vertexPosition: 0, vertexNormal: 1, vertexColor: 2, vertexMaterial: 3, vertexDetail: 4, vertexJoints: 5, vertexWeights: 6, instanceMatrix0: 7, instanceMatrix1: 8, instanceMatrix2: 9, instanceMatrix3: 10, instanceTint: 11, vertexUv: 12 });
+var DEFAULT_INSTANCE_FLOAT_COUNT = 20;
+var TOON_MAXIMUM_INSTANCE_ATTRIBUTES = 3;
+var TOON_FIRST_INSTANCE_ATTRIBUTE_LOCATION = 13;
+var TOON_INSTANCE_MATRIX_NAME = "instanceMatrix";
+var TOON_INSTANCE_TINT_NAME = "instanceTint";
+var TOON_INSTANCE_LINE_ID_NAME = "instanceLineId";
+var TOON_INSTANCE_LINE_ID_LOCATION = TOON_FIRST_INSTANCE_ATTRIBUTE_LOCATION + TOON_MAXIMUM_INSTANCE_ATTRIBUTES - 1;
+var TEXTURE_UPLOAD_UNIT = 4;
+var MORPH_TEXTURE_UNIT = 22;
+var ASYNC_TEXTURE_UPLOAD_BYTES_PER_FRAME = 4 * 1024 * 1024;
+var ASYNC_TEXTURE_BITMAP_OPTIONS = { premultiplyAlpha: "none", colorSpaceConversion: "none", imageOrientation: "from-image" };
+var nextInstanceLayoutId = 1;
+var SHADER_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 function extractFrustumPlanes(matrix) {
   const elements = matrix.getElements();
   const readRow = __name((rowIndex) => {
@@ -40891,6 +40804,267 @@ function isSameBitsAt(pageBits, start, bits) {
   return true;
 }
 __name(isSameBitsAt, "isSameBitsAt");
+function waitForNextAnimationFrame() {
+  return new System101.Promise((resolve) => {
+    if (typeof System101.requestAnimationFrame === "function") {
+      System101.requestAnimationFrame(() => {
+        resolve();
+      });
+    } else {
+      System101.setTimeout(resolve, 0);
+    }
+  });
+}
+__name(waitForNextAnimationFrame, "waitForNextAnimationFrame");
+function readMaximumScale(elements) {
+  const scaleX = readHypot(elements[0], elements[1], elements[2]);
+  const scaleY = readHypot(elements[4], elements[5], elements[6]);
+  const scaleZ = readHypot(elements[8], elements[9], elements[10]);
+  return System101.Math.max(scaleX, scaleY, scaleZ);
+}
+__name(readMaximumScale, "readMaximumScale");
+function readInstanceBounds(instanceLayout, data) {
+  if (!instanceLayout.hasMatrix()) {
+    return null;
+  }
+  const floatCount = instanceLayout.getFloatCount();
+  const instanceCount = System101.Math.floor(data.length / floatCount);
+  if (instanceCount <= 0) {
+    return null;
+  }
+  let matrixOffset = 0;
+  for (const attribute of instanceLayout.getAttributes()) {
+    if (attribute.name === TOON_INSTANCE_MATRIX_NAME) {
+      matrixOffset = attribute.offset;
+    }
+  }
+  const minimum = [System101.Infinity, System101.Infinity, System101.Infinity];
+  const maximum = [-System101.Infinity, -System101.Infinity, -System101.Infinity];
+  let scale = 0;
+  for (let instanceIndex = 0; instanceIndex < instanceCount; ++instanceIndex) {
+    const offset = instanceIndex * floatCount + matrixOffset;
+    for (let axis = 0; axis < 3; ++axis) {
+      const value = data[offset + 12 + axis];
+      minimum[axis] = System101.Math.min(minimum[axis], value);
+      maximum[axis] = System101.Math.max(maximum[axis], value);
+    }
+    scale = System101.Math.max(scale, readMaximumScale(data.subarray(offset, offset + 16)));
+  }
+  const center = [(minimum[0] + maximum[0]) * 0.5, (minimum[1] + maximum[1]) * 0.5, (minimum[2] + maximum[2]) * 0.5];
+  let radius = 0;
+  for (let instanceIndex = 0; instanceIndex < instanceCount; ++instanceIndex) {
+    const offset = instanceIndex * floatCount + matrixOffset;
+    radius = System101.Math.max(radius, readHypot(data[offset + 12] - center[0], data[offset + 13] - center[1], data[offset + 14] - center[2]));
+  }
+  return { center, radius, scale };
+}
+__name(readInstanceBounds, "readInstanceBounds");
+function readBoundingSphere(positions, stride) {
+  const minimum = [System101.Infinity, System101.Infinity, System101.Infinity];
+  const maximum = [-System101.Infinity, -System101.Infinity, -System101.Infinity];
+  for (let offset = 0; offset + 3 <= positions.length; offset += stride) {
+    for (let axis = 0; axis < 3; ++axis) {
+      minimum[axis] = System101.Math.min(minimum[axis], positions[offset + axis]);
+      maximum[axis] = System101.Math.max(maximum[axis], positions[offset + axis]);
+    }
+  }
+  if (minimum[0] > maximum[0]) {
+    return { center: [0, 0, 0], radius: 0 };
+  }
+  const center = [(minimum[0] + maximum[0]) * 0.5, (minimum[1] + maximum[1]) * 0.5, (minimum[2] + maximum[2]) * 0.5];
+  let radius = 0;
+  for (let offset = 0; offset + 3 <= positions.length; offset += stride) {
+    radius = System101.Math.max(radius, readHypot(positions[offset] - center[0], positions[offset + 1] - center[1], positions[offset + 2] - center[2]));
+  }
+  return { center, radius };
+}
+__name(readBoundingSphere, "readBoundingSphere");
+function readMorphExtent(morphTargets) {
+  if (morphTargets === void 0 || morphTargets === null) {
+    return 0;
+  }
+  let extent = 0;
+  for (const morphTarget of morphTargets) {
+    const positionDeltas = morphTarget.positionDeltas;
+    let longestSquare = 0;
+    for (let index = 0; index + 2 < positionDeltas.length; index += 3) {
+      longestSquare = System101.Math.max(longestSquare, positionDeltas[index] * positionDeltas[index] + positionDeltas[index + 1] * positionDeltas[index + 1] + positionDeltas[index + 2] * positionDeltas[index + 2]);
+    }
+    extent += System101.Math.sqrt(longestSquare);
+  }
+  return extent;
+}
+__name(readMorphExtent, "readMorphExtent");
+function readUvData(uvData, uv1Data, vertexCount) {
+  if (uv1Data === null) {
+    return uvData.length === vertexCount * 2 ? uvData : uvData.subarray(0, vertexCount * 2);
+  }
+  const data = new System101.Float32Array(vertexCount * 4);
+  for (let vertexIndex = 0; vertexIndex < vertexCount; ++vertexIndex) {
+    data[vertexIndex * 4] = uvData[vertexIndex * 2];
+    data[vertexIndex * 4 + 1] = uvData[vertexIndex * 2 + 1];
+    data[vertexIndex * 4 + 2] = uv1Data[vertexIndex * 2];
+    data[vertexIndex * 4 + 3] = uv1Data[vertexIndex * 2 + 1];
+  }
+  return data;
+}
+__name(readUvData, "readUvData");
+function readOutlineVertexData(outlineVertexData, outlineBaseData) {
+  const pointCount = System101.Math.floor(outlineVertexData.length / 3);
+  const hasBase = outlineBaseData !== void 0 && outlineBaseData !== null && outlineBaseData.length === outlineVertexData.length;
+  const data = new System101.Float32Array(pointCount * 6);
+  for (let pointIndex = 0; pointIndex < pointCount; ++pointIndex) {
+    for (let axis = 0; axis < 3; ++axis) {
+      const outlineValue = outlineVertexData[pointIndex * 3 + axis];
+      const baseValue = hasBase ? outlineBaseData[pointIndex * 3 + axis] : outlineValue;
+      data[pointIndex * 6 + axis] = baseValue;
+      data[pointIndex * 6 + 3 + axis] = outlineValue - baseValue;
+    }
+  }
+  return data;
+}
+__name(readOutlineVertexData, "readOutlineVertexData");
+function attachSkinAttributes(webGL2RenderingContext, skinBuffer) {
+  const stride = SKIN_FLOAT_COUNT * 4;
+  webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, skinBuffer);
+  webGL2RenderingContext.enableVertexAttribArray(ATTRIBUTE_LOCATIONS_3D.vertexJoints);
+  webGL2RenderingContext.vertexAttribPointer(ATTRIBUTE_LOCATIONS_3D.vertexJoints, 4, webGL2RenderingContext.FLOAT, false, stride, 0);
+  webGL2RenderingContext.enableVertexAttribArray(ATTRIBUTE_LOCATIONS_3D.vertexWeights);
+  webGL2RenderingContext.vertexAttribPointer(ATTRIBUTE_LOCATIONS_3D.vertexWeights, 4, webGL2RenderingContext.FLOAT, false, stride, 16);
+}
+__name(attachSkinAttributes, "attachSkinAttributes");
+function attachBodyAttributes(webGL2RenderingContext, mesh) {
+  const stride = VERTEX_FLOAT_COUNT * 4;
+  const attributeLayouts = [[ATTRIBUTE_LOCATIONS_3D.vertexPosition, 3, 0], [ATTRIBUTE_LOCATIONS_3D.vertexNormal, 3, 12], [ATTRIBUTE_LOCATIONS_3D.vertexColor, 3, 24], [ATTRIBUTE_LOCATIONS_3D.vertexMaterial, 2, 36], [ATTRIBUTE_LOCATIONS_3D.vertexDetail, 4, 44]];
+  webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, mesh.vertexBuffer);
+  for (const attributeLayout of attributeLayouts) {
+    webGL2RenderingContext.enableVertexAttribArray(attributeLayout[0]);
+    webGL2RenderingContext.vertexAttribPointer(attributeLayout[0], attributeLayout[1], webGL2RenderingContext.FLOAT, false, stride, attributeLayout[2]);
+  }
+  if (mesh.skinBuffer !== null) {
+    attachSkinAttributes(webGL2RenderingContext, mesh.skinBuffer);
+  }
+  if (mesh.uvBuffer !== null) {
+    webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, mesh.uvBuffer);
+    webGL2RenderingContext.enableVertexAttribArray(ATTRIBUTE_LOCATIONS_3D.vertexUv);
+    webGL2RenderingContext.vertexAttribPointer(ATTRIBUTE_LOCATIONS_3D.vertexUv, mesh.hasSecondUv ? 4 : 2, webGL2RenderingContext.FLOAT, false, mesh.hasSecondUv ? 16 : 8, 0);
+  }
+  webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ELEMENT_ARRAY_BUFFER, mesh.bodyIndexBuffer);
+}
+__name(attachBodyAttributes, "attachBodyAttributes");
+function attachInstanceAttributes(webGL2RenderingContext, instanceBuffer) {
+  const stride = DEFAULT_INSTANCE_FLOAT_COUNT * 4;
+  webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, instanceBuffer);
+  for (let columnIndex = 0; columnIndex < 5; ++columnIndex) {
+    const location = ATTRIBUTE_LOCATIONS_3D.instanceMatrix0 + columnIndex;
+    webGL2RenderingContext.enableVertexAttribArray(location);
+    webGL2RenderingContext.vertexAttribPointer(location, 4, webGL2RenderingContext.FLOAT, false, stride, columnIndex * 16);
+    webGL2RenderingContext.vertexAttribDivisor(location, 1);
+  }
+}
+__name(attachInstanceAttributes, "attachInstanceAttributes");
+function createMeshInstanceVertexArray(webGL2RenderingContext, mesh, instanceBuffer) {
+  const vertexArray = webGL2RenderingContext.createVertexArray();
+  webGL2RenderingContext.bindVertexArray(vertexArray);
+  attachBodyAttributes(webGL2RenderingContext, mesh);
+  attachInstanceAttributes(webGL2RenderingContext, instanceBuffer);
+  webGL2RenderingContext.bindVertexArray(null);
+  return vertexArray;
+}
+__name(createMeshInstanceVertexArray, "createMeshInstanceVertexArray");
+var InstanceLayout3D = class {
+  static {
+    __name(this, "InstanceLayout3D");
+  }
+  #id;
+  #attributes;
+  #floatCount;
+  #hasMatrix;
+  #hasTint;
+  #hasLineId;
+  constructor(attributes) {
+    this.#id = nextInstanceLayoutId;
+    nextInstanceLayoutId += 1;
+    this.#attributes = [];
+    this.#floatCount = 0;
+    this.#hasMatrix = false;
+    this.#hasTint = false;
+    this.#hasLineId = false;
+    const names = new System101.Set();
+    let customCount = 0;
+    const hasLineId = attributes.some((attribute) => {
+      return attribute.name === TOON_INSTANCE_LINE_ID_NAME;
+    });
+    const maximumCustomCount = hasLineId ? TOON_MAXIMUM_INSTANCE_ATTRIBUTES - 1 : TOON_MAXIMUM_INSTANCE_ATTRIBUTES;
+    this.#hasLineId = hasLineId;
+    for (const attribute of attributes) {
+      const name = attribute.name;
+      const size = attribute.size;
+      if (typeof name !== "string" || !SHADER_NAME_PATTERN.test(name) || names.has(name)) {
+        throw new System101.Error(`\uC778\uC2A4\uD134\uC2A4 \uC5B4\uD2B8\uB9AC\uBDF0\uD2B8 \uC774\uB984\uC774 \uB9DE\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4: ${name}`);
+      }
+      names.add(name);
+      let location = -1;
+      if (name === TOON_INSTANCE_MATRIX_NAME) {
+        if (size !== 16) {
+          throw new System101.Error("instanceMatrix \uC758 \uD06C\uAE30\uB294 16 \uC785\uB2C8\uB2E4.");
+        }
+        this.#hasMatrix = true;
+      } else if (name === TOON_INSTANCE_TINT_NAME) {
+        if (size !== 4) {
+          throw new System101.Error("instanceTint \uC758 \uD06C\uAE30\uB294 4 \uC785\uB2C8\uB2E4.");
+        }
+        this.#hasTint = true;
+      } else if (name === TOON_INSTANCE_LINE_ID_NAME) {
+        if (size !== 1) {
+          throw new System101.Error("instanceLineId \uC758 \uD06C\uAE30\uB294 1 \uC785\uB2C8\uB2E4.");
+        }
+        location = TOON_INSTANCE_LINE_ID_LOCATION;
+      } else {
+        if (!System101.Number.isInteger(size) || size < 1 || size > 4) {
+          throw new System101.Error(`\uC778\uC2A4\uD134\uC2A4 \uC5B4\uD2B8\uB9AC\uBDF0\uD2B8 ${name} \uC758 \uD06C\uAE30\uB294 1 ~ 4 \uC785\uB2C8\uB2E4.`);
+        }
+        if (customCount >= maximumCustomCount) {
+          throw new System101.Error(`\uC0AC\uC6A9\uC790 \uC778\uC2A4\uD134\uC2A4 \uC5B4\uD2B8\uB9AC\uBDF0\uD2B8\uB294 ${maximumCustomCount} \uAC1C\uAE4C\uC9C0\uC785\uB2C8\uB2E4. (instanceLineId \uAC00 \uC788\uC73C\uBA74 \uD558\uB098 \uC801\uB2E4)`);
+        }
+        location = TOON_FIRST_INSTANCE_ATTRIBUTE_LOCATION + customCount;
+        customCount += 1;
+      }
+      this.#attributes.push({ name, size, offset: this.#floatCount, location });
+      this.#floatCount += size;
+    }
+  }
+  getId() {
+    return this.#id;
+  }
+  getAttributes() {
+    return this.#attributes;
+  }
+  getFloatCount() {
+    return this.#floatCount;
+  }
+  hasMatrix() {
+    return this.#hasMatrix;
+  }
+  hasTint() {
+    return this.#hasTint;
+  }
+  hasLineId() {
+    return this.#hasLineId;
+  }
+  readDeclarationSource() {
+    const typeNames = ["", "float", "vec2", "vec3", "vec4"];
+    let source = "";
+    for (const attribute of this.#attributes) {
+      if (attribute.location < 0) {
+        continue;
+      }
+      source += `in ${typeNames[attribute.size]} ${attribute.name};
+`;
+    }
+    return source;
+  }
+};
 var Renderer3D = class extends Object2 {
   static {
     __name(this, "Renderer3D");
@@ -40918,7 +41092,10 @@ var Renderer3D = class extends Object2 {
   #isCameraRelativeRendering = false;
   #isRelativePass = false;
   #renderOrigin = ZERO_RENDER_ORIGIN;
-  constructor(webGL2RenderingContext) {
+  #colorSpace;
+  #textureQualityTracker;
+  #jointBlockBuffer;
+  constructor(webGL2RenderingContext, options = null) {
     super();
     this.#webGL2RenderingContext = webGL2RenderingContext;
     this.#stateCache = WebGLStateCache.attach(webGL2RenderingContext);
@@ -40942,6 +41119,9 @@ var Renderer3D = class extends Object2 {
     this.#frameBlock = null;
     this.#frameBlockOffset = 0;
     this.#frameBlockSerial = 0;
+    this.#colorSpace = options !== null && options.colorSpace !== void 0 ? readColorSpace(options.colorSpace) : readEngineColorSpace();
+    this.#textureQualityTracker = new TextureQualityTracker();
+    this.#jointBlockBuffer = new JointBlockBuffer(webGL2RenderingContext);
   }
   destroy() {
     const webGL2RenderingContext = this.getWebGL2RenderingContext();
@@ -40952,6 +41132,7 @@ var Renderer3D = class extends Object2 {
     this.#frameBlocks.writePage = null;
     this.#frameBlocks.boundBuffer = null;
     this.#frameBlock = null;
+    this.#jointBlockBuffer.destroy();
     super.destroy();
   }
   saveState() {
@@ -41016,6 +41197,7 @@ var Renderer3D = class extends Object2 {
     webGL2RenderingContext.colorMask(true, true, true, true);
   }
   beginFrame(viewProjectionMatrix, renderOrigin = null) {
+    this.applyTextureQuality();
     this.applyRenderOrigin(renderOrigin);
     const elements = viewProjectionMatrix.getElements();
     this.#viewProjectionElements.set(elements);
@@ -41321,6 +41503,435 @@ var Renderer3D = class extends Object2 {
   getWebGL2RenderingContext() {
     return this.#webGL2RenderingContext;
   }
+  getColorSpace() {
+    return this.#colorSpace;
+  }
+  applyTextureQuality() {
+    this.#textureQualityTracker.applyIfChanged(this.#webGL2RenderingContext);
+  }
+  uploadJointMatrices(jointMatrices) {
+    this.#jointBlockBuffer.upload(jointMatrices);
+  }
+  createInstanceLayout(attributes) {
+    return new InstanceLayout3D(attributes);
+  }
+  createInstanceBuffer(instanceLayout, data, usage = ToonBufferUsage.static) {
+    const webGL2RenderingContext = this.getWebGL2RenderingContext();
+    const glUsage = usage === ToonBufferUsage.dynamic ? webGL2RenderingContext.DYNAMIC_DRAW : webGL2RenderingContext.STATIC_DRAW;
+    const buffer = this.createArrayBuffer(data, glUsage);
+    const copy = instanceLayout.hasMatrix() ? new System101.Float32Array(data) : null;
+    return { layout: instanceLayout, buffer, usage: glUsage, floatCount: data.length, vertexArrays: /* @__PURE__ */ new Map(), generation: 0, bounds: readInstanceBounds(instanceLayout, data), data: copy, renderer: this };
+  }
+  updateInstanceBuffer(instanceBuffer, data) {
+    const webGL2RenderingContext = this.getWebGL2RenderingContext();
+    webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, instanceBuffer.buffer);
+    webGL2RenderingContext.bufferData(webGL2RenderingContext.ARRAY_BUFFER, data, instanceBuffer.usage);
+    instanceBuffer.floatCount = data.length;
+    instanceBuffer.data = instanceBuffer.layout.hasMatrix() ? new System101.Float32Array(data) : null;
+    instanceBuffer.bounds = readInstanceBounds(instanceBuffer.layout, data);
+    instanceBuffer.generation += 1;
+  }
+  updateInstanceBufferRange(instanceBuffer, firstInstance, data) {
+    const layoutFloatCount = instanceBuffer.layout.getFloatCount();
+    const floatOffset = firstInstance * layoutFloatCount;
+    if (!System101.Number.isInteger(firstInstance) || firstInstance < 0 || data.length % layoutFloatCount !== 0 || floatOffset + data.length > instanceBuffer.floatCount) {
+      throw new System101.Error(`\uC778\uC2A4\uD134\uC2A4 \uBC84\uD37C\uC758 \uACE0\uCE60 \uC790\uB9AC\uAC00 \uB9DE\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4: ${firstInstance} \uBC88\uBD80\uD130 \uC218 ${data.length} \uAC1C (\uBC84\uD37C\uC758 \uC218 ${instanceBuffer.floatCount} \uAC1C)`);
+    }
+    if (data.length === 0) {
+      return;
+    }
+    const webGL2RenderingContext = this.getWebGL2RenderingContext();
+    webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, instanceBuffer.buffer);
+    webGL2RenderingContext.bufferSubData(webGL2RenderingContext.ARRAY_BUFFER, floatOffset * 4, data);
+    if (instanceBuffer.data !== null) {
+      instanceBuffer.data.set(data, floatOffset);
+      instanceBuffer.bounds = readInstanceBounds(instanceBuffer.layout, instanceBuffer.data);
+    }
+    instanceBuffer.generation += 1;
+  }
+  deleteInstanceBuffer(instanceBuffer) {
+    const webGL2RenderingContext = this.getWebGL2RenderingContext();
+    for (const vertexArrays of instanceBuffer.vertexArrays.values()) {
+      webGL2RenderingContext.deleteVertexArray(vertexArrays.body);
+      if (vertexArrays.outline !== null) {
+        webGL2RenderingContext.deleteVertexArray(vertexArrays.outline);
+      }
+    }
+    instanceBuffer.vertexArrays.clear();
+    webGL2RenderingContext.deleteBuffer(instanceBuffer.buffer);
+    instanceBuffer.buffer = null;
+    instanceBuffer.floatCount = 0;
+    instanceBuffer.data = null;
+    instanceBuffer.bounds = null;
+    instanceBuffer.generation += 1;
+  }
+  createTexture(source, options = {}) {
+    const webGL2RenderingContext = this.getWebGL2RenderingContext();
+    const isMipmapped = options.isMipmapped !== false;
+    const isRepeated = options.isRepeated !== false;
+    const isFiltered = options.isFiltered !== false;
+    let internalFormat = webGL2RenderingContext.RGBA;
+    if (this.#colorSpace === ColorSpace.linear) {
+      internalFormat = options.isColorData !== false ? webGL2RenderingContext.SRGB8_ALPHA8 : webGL2RenderingContext.RGBA8;
+    }
+    const texture = webGL2RenderingContext.createTexture();
+    const isPremultiplied = webGL2RenderingContext.getParameter(webGL2RenderingContext.UNPACK_PREMULTIPLY_ALPHA_WEBGL);
+    const isFlipped = webGL2RenderingContext.getParameter(webGL2RenderingContext.UNPACK_FLIP_Y_WEBGL);
+    webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_FLIP_Y_WEBGL, false);
+    webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0 + TEXTURE_UPLOAD_UNIT);
+    webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, texture);
+    if (System101.ArrayBuffer.isView(source.data) && typeof source.width === "number" && typeof source.height === "number") {
+      webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, internalFormat, source.width, source.height, 0, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, new System101.Uint8Array(source.data.buffer, source.data.byteOffset, source.data.byteLength));
+    } else {
+      webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, internalFormat, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, source);
+    }
+    const wrap = isRepeated ? webGL2RenderingContext.REPEAT : webGL2RenderingContext.CLAMP_TO_EDGE;
+    const magnifyFilter = isFiltered ? webGL2RenderingContext.LINEAR : webGL2RenderingContext.NEAREST;
+    let minifyFilter = magnifyFilter;
+    if (isMipmapped) {
+      webGL2RenderingContext.generateMipmap(webGL2RenderingContext.TEXTURE_2D);
+      minifyFilter = isFiltered ? webGL2RenderingContext.LINEAR_MIPMAP_LINEAR : webGL2RenderingContext.NEAREST_MIPMAP_NEAREST;
+      const requestedAnisotropy = readRequestedTextureAnisotropy(isFiltered, options.anisotropy);
+      const levelCount = readTextureLevelCount(source.width, source.height);
+      const textureQuality = readTextureQuality();
+      applyBoundTextureQuality(webGL2RenderingContext, requestedAnisotropy, levelCount, textureQuality.anisotropyQuality, textureQuality.mipmapLimit, false);
+      this.#textureQualityTracker.add(texture, requestedAnisotropy, levelCount, textureQuality.changeSerial);
+    }
+    webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MIN_FILTER, minifyFilter);
+    webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MAG_FILTER, magnifyFilter);
+    webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_WRAP_S, wrap);
+    webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_WRAP_T, wrap);
+    webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, null);
+    webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
+    webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_PREMULTIPLY_ALPHA_WEBGL, isPremultiplied);
+    webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_FLIP_Y_WEBGL, isFlipped);
+    return texture;
+  }
+  async createTextureAsync(source, options = {}) {
+    let blob = null;
+    if (typeof source === "string") {
+      const response = await System101.fetch(source);
+      if (!isResponseSuccess(response, source)) {
+        throw new System101.Error(`ToonRenderer: \uD14D\uC2A4\uCC98 \uADF8\uB9BC\uC744 \uBC1B\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4 (${source}, ${response.status})`);
+      }
+      blob = await response.blob();
+    } else if (source instanceof System101.Blob) {
+      blob = source;
+    } else {
+      blob = new System101.Blob([source]);
+    }
+    const imageBitmap = await System101.createImageBitmap(blob, ASYNC_TEXTURE_BITMAP_OPTIONS);
+    try {
+      const width = imageBitmap.width;
+      const height = imageBitmap.height;
+      const uploadBytesPerFrame = typeof options.uploadBytesPerFrame === "number" ? options.uploadBytesPerFrame : ASYNC_TEXTURE_UPLOAD_BYTES_PER_FRAME;
+      const isSplit = uploadBytesPerFrame > 0 && System101.Number.isFinite(uploadBytesPerFrame) && width * height * 4 > uploadBytesPerFrame;
+      if (!isSplit) {
+        return this.createTexture(imageBitmap, options);
+      }
+      const bandRowCount = System101.Math.max(1, System101.Math.floor(uploadBytesPerFrame / (width * 4)));
+      const webGL2RenderingContext = this.getWebGL2RenderingContext();
+      let internalFormat = webGL2RenderingContext.RGBA;
+      if (this.#colorSpace === ColorSpace.linear) {
+        internalFormat = options.isColorData !== false ? webGL2RenderingContext.SRGB8_ALPHA8 : webGL2RenderingContext.RGBA8;
+      }
+      const texture = webGL2RenderingContext.createTexture();
+      for (let rowStart = 0; rowStart < height; rowStart += bandRowCount) {
+        if (rowStart > 0) {
+          await waitForNextAnimationFrame();
+        }
+        const rowCount = System101.Math.min(bandRowCount, height - rowStart);
+        const isPremultiplied = webGL2RenderingContext.getParameter(webGL2RenderingContext.UNPACK_PREMULTIPLY_ALPHA_WEBGL);
+        const isFlipped = webGL2RenderingContext.getParameter(webGL2RenderingContext.UNPACK_FLIP_Y_WEBGL);
+        const skipRowCount = webGL2RenderingContext.getParameter(webGL2RenderingContext.UNPACK_SKIP_ROWS);
+        webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+        webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_FLIP_Y_WEBGL, false);
+        webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0 + TEXTURE_UPLOAD_UNIT);
+        webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, texture);
+        if (rowStart === 0) {
+          webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, internalFormat, width, height, 0, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, null);
+        }
+        webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_SKIP_ROWS, rowStart);
+        webGL2RenderingContext.texSubImage2D(webGL2RenderingContext.TEXTURE_2D, 0, 0, rowStart, width, rowCount, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, imageBitmap);
+        webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_SKIP_ROWS, skipRowCount);
+        const isLastBand = rowStart + rowCount >= height;
+        if (isLastBand) {
+          this.applyTextureParameters(options);
+          if (options.isMipmapped !== false) {
+            const requestedAnisotropy = readRequestedTextureAnisotropy(options.isFiltered !== false, options.anisotropy);
+            const levelCount = readTextureLevelCount(width, height);
+            const textureQuality = readTextureQuality();
+            applyBoundTextureQuality(webGL2RenderingContext, requestedAnisotropy, levelCount, textureQuality.anisotropyQuality, textureQuality.mipmapLimit, false);
+            this.#textureQualityTracker.add(texture, requestedAnisotropy, levelCount, textureQuality.changeSerial);
+          }
+        }
+        webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, null);
+        webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
+        webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_PREMULTIPLY_ALPHA_WEBGL, isPremultiplied);
+        webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_FLIP_Y_WEBGL, isFlipped);
+      }
+      return texture;
+    } finally {
+      imageBitmap.close();
+    }
+  }
+  applyTextureParameters(options) {
+    const webGL2RenderingContext = this.getWebGL2RenderingContext();
+    const isMipmapped = options.isMipmapped !== false;
+    const isRepeated = options.isRepeated !== false;
+    const isFiltered = options.isFiltered !== false;
+    const wrap = isRepeated ? webGL2RenderingContext.REPEAT : webGL2RenderingContext.CLAMP_TO_EDGE;
+    const magnifyFilter = isFiltered ? webGL2RenderingContext.LINEAR : webGL2RenderingContext.NEAREST;
+    let minifyFilter = magnifyFilter;
+    if (isMipmapped) {
+      webGL2RenderingContext.generateMipmap(webGL2RenderingContext.TEXTURE_2D);
+      minifyFilter = isFiltered ? webGL2RenderingContext.LINEAR_MIPMAP_LINEAR : webGL2RenderingContext.NEAREST_MIPMAP_NEAREST;
+    }
+    webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MIN_FILTER, minifyFilter);
+    webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MAG_FILTER, magnifyFilter);
+    webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_WRAP_S, wrap);
+    webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_WRAP_T, wrap);
+  }
+  deleteTexture(texture) {
+    if (texture === null) {
+      return;
+    }
+    this.#textureQualityTracker.remove(texture);
+    this.getWebGL2RenderingContext().deleteTexture(texture);
+  }
+  createMesh(arrays) {
+    if (arrays.indexData.length === 0) {
+      return null;
+    }
+    const webGL2RenderingContext = this.getWebGL2RenderingContext();
+    const buffers = [];
+    const isSkinned = arrays.skinData !== void 0 && arrays.skinData !== null && arrays.skinData.length > 0;
+    const vertexCount = System101.Math.floor(arrays.vertexData.length / VERTEX_FLOAT_COUNT);
+    const hasUv = arrays.uvData !== void 0 && arrays.uvData !== null && vertexCount > 0 && arrays.uvData.length >= vertexCount * 2;
+    const hasSecondUv = hasUv && arrays.uv1Data !== void 0 && arrays.uv1Data !== null && arrays.uv1Data.length >= vertexCount * 2;
+    const boundingSphere = readBoundingSphere(arrays.vertexData, VERTEX_FLOAT_COUNT);
+    const boundingRadius = (isSkinned ? boundingSphere.radius * 1.5 : boundingSphere.radius) + readMorphExtent(arrays.morphTargets);
+    const defaultInstance = new System101.Float32Array(DEFAULT_INSTANCE_FLOAT_COUNT);
+    defaultInstance.set(Matrix4.createIdentity().getElements(), 0);
+    defaultInstance.set([1, 1, 1, 1], 16);
+    const instanceBuffer = this.createArrayBuffer(defaultInstance, webGL2RenderingContext.DYNAMIC_DRAW);
+    const mesh = { bodyVertexArray: null, bodyIndexCount: arrays.indexData.length, outlineVertexArray: null, outlineIndexCount: 0, instanceBuffer, buffers, isSkinned, hasUv, hasSecondUv, boundingCenter: boundingSphere.center, boundingRadius, vertexBuffer: null, vertexDataCopy: null, skinBuffer: null, uvBuffer: null, bodyIndexBuffer: null, outlineBuffer: null, outlineSkinBuffer: null, outlineIndexBuffer: null, morph: null, outlineMorph: null, morphTargetNames: [], morphWeights: new System101.Float32Array(0) };
+    mesh.vertexBuffer = this.createArrayBuffer(arrays.vertexData, webGL2RenderingContext.STATIC_DRAW);
+    buffers.push(mesh.vertexBuffer);
+    if (isSkinned) {
+      mesh.skinBuffer = this.createArrayBuffer(arrays.skinData, webGL2RenderingContext.STATIC_DRAW);
+      buffers.push(mesh.skinBuffer);
+    }
+    if (hasUv) {
+      mesh.uvBuffer = this.createArrayBuffer(readUvData(arrays.uvData, hasSecondUv ? arrays.uv1Data : null, vertexCount), webGL2RenderingContext.STATIC_DRAW);
+      buffers.push(mesh.uvBuffer);
+    }
+    mesh.bodyVertexArray = webGL2RenderingContext.createVertexArray();
+    webGL2RenderingContext.bindVertexArray(mesh.bodyVertexArray);
+    mesh.bodyIndexBuffer = this.createIndexBuffer(arrays.indexData);
+    buffers.push(mesh.bodyIndexBuffer);
+    this.attachBodyAttributes(mesh);
+    this.attachInstanceAttributes(instanceBuffer);
+    const outlineIndexData = arrays.outlineIndexData;
+    if (outlineIndexData !== void 0 && outlineIndexData !== null && outlineIndexData.length > 0) {
+      mesh.outlineBuffer = this.createArrayBuffer(readOutlineVertexData(arrays.outlineVertexData, arrays.outlineBaseData), webGL2RenderingContext.STATIC_DRAW);
+      buffers.push(mesh.outlineBuffer);
+      const outlineSkinData = arrays.outlineSkinData;
+      if (isSkinned && outlineSkinData !== void 0 && outlineSkinData.length > 0) {
+        mesh.outlineSkinBuffer = this.createArrayBuffer(outlineSkinData, webGL2RenderingContext.STATIC_DRAW);
+        buffers.push(mesh.outlineSkinBuffer);
+      }
+      mesh.outlineVertexArray = webGL2RenderingContext.createVertexArray();
+      webGL2RenderingContext.bindVertexArray(mesh.outlineVertexArray);
+      mesh.outlineIndexBuffer = this.createIndexBuffer(outlineIndexData);
+      buffers.push(mesh.outlineIndexBuffer);
+      this.attachOutlineAttributes(mesh);
+      this.attachInstanceAttributes(instanceBuffer);
+      mesh.outlineIndexCount = outlineIndexData.length;
+    }
+    webGL2RenderingContext.bindVertexArray(null);
+    buffers.push(instanceBuffer);
+    this.attachMorphTargets(mesh, arrays);
+    return mesh;
+  }
+  updateMeshNormals(mesh, normals, firstVertex = 0) {
+    const webGL2RenderingContext = this.getWebGL2RenderingContext();
+    webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, mesh.vertexBuffer);
+    if (mesh.vertexDataCopy === void 0 || mesh.vertexDataCopy === null) {
+      const byteLength = webGL2RenderingContext.getBufferParameter(webGL2RenderingContext.ARRAY_BUFFER, webGL2RenderingContext.BUFFER_SIZE);
+      mesh.vertexDataCopy = new System101.Float32Array(byteLength / 4);
+      webGL2RenderingContext.getBufferSubData(webGL2RenderingContext.ARRAY_BUFFER, 0, mesh.vertexDataCopy);
+    }
+    const vertexDataCopy = mesh.vertexDataCopy;
+    const meshVertexCount = System101.Math.floor(vertexDataCopy.length / VERTEX_FLOAT_COUNT);
+    const vertexCount = normals.length / 3;
+    if (!System101.Number.isInteger(firstVertex) || firstVertex < 0 || !System101.Number.isInteger(vertexCount) || firstVertex + vertexCount > meshVertexCount) {
+      throw new System101.Error(`\uBAA8\uD615\uC758 \uB178\uBA40\uC744 \uACE0\uCE60 \uC790\uB9AC\uAC00 \uB9DE\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4: ${firstVertex} \uBC88\uBD80\uD130 \uB178\uBA40 \uC218 ${normals.length} \uAC1C (\uBAB8 \uAF2D\uC9D3\uC810 ${meshVertexCount} \uAC1C)`);
+    }
+    if (vertexCount === 0) {
+      return;
+    }
+    for (let vertexIndex = 0; vertexIndex < vertexCount; ++vertexIndex) {
+      const vertexOffset = (firstVertex + vertexIndex) * VERTEX_FLOAT_COUNT;
+      vertexDataCopy[vertexOffset + 3] = normals[vertexIndex * 3];
+      vertexDataCopy[vertexOffset + 4] = normals[vertexIndex * 3 + 1];
+      vertexDataCopy[vertexOffset + 5] = normals[vertexIndex * 3 + 2];
+    }
+    webGL2RenderingContext.bufferSubData(webGL2RenderingContext.ARRAY_BUFFER, firstVertex * VERTEX_FLOAT_COUNT * 4, vertexDataCopy, firstVertex * VERTEX_FLOAT_COUNT, vertexCount * VERTEX_FLOAT_COUNT);
+  }
+  attachMorphTargets(mesh, arrays) {
+    const morphTargets = arrays.morphTargets;
+    if (morphTargets === void 0 || morphTargets === null || morphTargets.length === 0) {
+      return;
+    }
+    if (morphTargets.length > MORPH_TARGET_MAXIMUM) {
+      System101.console.warn(`ToonRenderer: \uBAA8\uD504 \uD0C0\uAE43 ${morphTargets.length} \uAC1C \uAC00\uC6B4\uB370 \uC55E\uC758 ${MORPH_TARGET_MAXIMUM} \uAC1C\uB9CC \uC62C\uB9BD\uB2C8\uB2E4.`);
+    }
+    const targetCount = System101.Math.min(morphTargets.length, MORPH_TARGET_MAXIMUM);
+    mesh.morphTargetNames = morphTargets.slice(0, targetCount).map((morphTarget) => {
+      return morphTarget.name;
+    });
+    const morphWeights = new System101.Float32Array(targetCount);
+    if (arrays.morphWeights !== void 0 && arrays.morphWeights !== null) {
+      for (let index = 0; index < targetCount && index < arrays.morphWeights.length; ++index) {
+        morphWeights[index] = arrays.morphWeights[index];
+      }
+    }
+    mesh.morphWeights = morphWeights;
+    mesh.morph = this.createMorphTexture(morphTargets, arrays.morphVertexRange, targetCount);
+    if (mesh.outlineVertexArray !== null) {
+      mesh.outlineMorph = this.createMorphTexture(arrays.outlineMorphTargets, arrays.outlineMorphVertexRange, targetCount);
+    }
+  }
+  createMorphTexture(morphTargets, vertexRange, targetCount) {
+    if (morphTargets === void 0 || morphTargets === null || morphTargets.length === 0 || vertexRange === void 0 || vertexRange === null || vertexRange[1] <= 0) {
+      return null;
+    }
+    const webGL2RenderingContext = this.getWebGL2RenderingContext();
+    const vertexCount = vertexRange[1];
+    const maximumTextureSize = webGL2RenderingContext.getParameter(webGL2RenderingContext.MAX_TEXTURE_SIZE);
+    const plannedHeight = System101.Math.ceil(vertexCount / System101.Math.max(1, System101.Math.min(vertexCount, 2048))) * 2 * targetCount;
+    if (typeof maximumTextureSize === "number" && plannedHeight > maximumTextureSize) {
+      System101.console.warn(`ToonRenderer: \uBAA8\uD504 \uD14D\uC2A4\uCC98 \uB192\uC774 ${plannedHeight} \uAC00 \uC774 \uAE30\uAE30\uC758 MAX_TEXTURE_SIZE ${maximumTextureSize} \uB97C \uB118\uC5B4 \uBAA8\uD504 \uD0C0\uAE43\uC744 \uC62C\uB9AC\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4. (\uAF2D\uC9D3\uC810 \uBC94\uC704 ${vertexCount} \uAC1C, \uD0C0\uAE43 ${targetCount} \uAC1C)`);
+      return null;
+    }
+    const morphTexelData = SkinnedModel.buildMorphTexelData(morphTargets.slice(0, targetCount), vertexCount);
+    const textureHeight = morphTexelData.rowsPerTarget * 2 * targetCount;
+    const texture = webGL2RenderingContext.createTexture();
+    webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0 + MORPH_TEXTURE_UNIT);
+    webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, texture);
+    webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, webGL2RenderingContext.RGBA32F, morphTexelData.textureWidth, textureHeight, 0, webGL2RenderingContext.RGBA, webGL2RenderingContext.FLOAT, morphTexelData.texelData);
+    webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MIN_FILTER, webGL2RenderingContext.NEAREST);
+    webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MAG_FILTER, webGL2RenderingContext.NEAREST);
+    webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_WRAP_S, webGL2RenderingContext.CLAMP_TO_EDGE);
+    webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_WRAP_T, webGL2RenderingContext.CLAMP_TO_EDGE);
+    webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, null);
+    webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
+    return { texture, textureWidth: morphTexelData.textureWidth, rowsPerTarget: morphTexelData.rowsPerTarget, firstVertex: vertexRange[0], vertexCount, targetCount };
+  }
+  getMorphTargetIndex(mesh, targetName) {
+    return mesh.morphTargetNames !== void 0 ? mesh.morphTargetNames.indexOf(targetName) : -1;
+  }
+  createArrayBuffer(data, usage) {
+    const webGL2RenderingContext = this.getWebGL2RenderingContext();
+    const buffer = webGL2RenderingContext.createBuffer();
+    webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, buffer);
+    webGL2RenderingContext.bufferData(webGL2RenderingContext.ARRAY_BUFFER, data, usage);
+    return buffer;
+  }
+  createIndexBuffer(data) {
+    const webGL2RenderingContext = this.getWebGL2RenderingContext();
+    const buffer = webGL2RenderingContext.createBuffer();
+    webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ELEMENT_ARRAY_BUFFER, buffer);
+    webGL2RenderingContext.bufferData(webGL2RenderingContext.ELEMENT_ARRAY_BUFFER, data, webGL2RenderingContext.STATIC_DRAW);
+    return buffer;
+  }
+  attachBodyAttributes(mesh) {
+    attachBodyAttributes(this.getWebGL2RenderingContext(), mesh);
+  }
+  attachOutlineAttributes(mesh) {
+    const webGL2RenderingContext = this.getWebGL2RenderingContext();
+    webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, mesh.outlineBuffer);
+    webGL2RenderingContext.enableVertexAttribArray(ATTRIBUTE_LOCATIONS_3D.vertexPosition);
+    webGL2RenderingContext.vertexAttribPointer(ATTRIBUTE_LOCATIONS_3D.vertexPosition, 3, webGL2RenderingContext.FLOAT, false, 24, 0);
+    webGL2RenderingContext.enableVertexAttribArray(ATTRIBUTE_LOCATIONS_3D.vertexNormal);
+    webGL2RenderingContext.vertexAttribPointer(ATTRIBUTE_LOCATIONS_3D.vertexNormal, 3, webGL2RenderingContext.FLOAT, false, 24, 12);
+    if (mesh.outlineSkinBuffer !== null) {
+      this.attachSkinAttributes(mesh.outlineSkinBuffer);
+    }
+    webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ELEMENT_ARRAY_BUFFER, mesh.outlineIndexBuffer);
+  }
+  attachSkinAttributes(skinBuffer) {
+    attachSkinAttributes(this.getWebGL2RenderingContext(), skinBuffer);
+  }
+  attachInstanceAttributes(instanceBuffer) {
+    attachInstanceAttributes(this.getWebGL2RenderingContext(), instanceBuffer);
+  }
+  attachLayoutAttributes(instanceLayout, buffer) {
+    const webGL2RenderingContext = this.getWebGL2RenderingContext();
+    const stride = instanceLayout.getFloatCount() * 4;
+    webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, buffer);
+    const attach = __name((location, size, floatOffset) => {
+      webGL2RenderingContext.enableVertexAttribArray(location);
+      webGL2RenderingContext.vertexAttribPointer(location, size, webGL2RenderingContext.FLOAT, false, stride, floatOffset * 4);
+      webGL2RenderingContext.vertexAttribDivisor(location, 1);
+    }, "attach");
+    for (const attribute of instanceLayout.getAttributes()) {
+      if (attribute.name === TOON_INSTANCE_MATRIX_NAME) {
+        for (let columnIndex = 0; columnIndex < 4; ++columnIndex) {
+          attach(ATTRIBUTE_LOCATIONS_3D.instanceMatrix0 + columnIndex, 4, attribute.offset + columnIndex * 4);
+        }
+      } else if (attribute.name === TOON_INSTANCE_TINT_NAME) {
+        attach(ATTRIBUTE_LOCATIONS_3D.instanceTint, 4, attribute.offset);
+      } else {
+        attach(attribute.location, attribute.size, attribute.offset);
+      }
+    }
+  }
+  readInstanceVertexArrays(mesh, instanceBuffer) {
+    const existing = instanceBuffer.vertexArrays.get(mesh);
+    if (existing !== void 0) {
+      return existing;
+    }
+    const webGL2RenderingContext = this.getWebGL2RenderingContext();
+    const body = webGL2RenderingContext.createVertexArray();
+    webGL2RenderingContext.bindVertexArray(body);
+    this.attachBodyAttributes(mesh);
+    this.attachLayoutAttributes(instanceBuffer.layout, instanceBuffer.buffer);
+    let outline = null;
+    if (mesh.outlineVertexArray !== null) {
+      outline = webGL2RenderingContext.createVertexArray();
+      webGL2RenderingContext.bindVertexArray(outline);
+      this.attachOutlineAttributes(mesh);
+      this.attachLayoutAttributes(instanceBuffer.layout, instanceBuffer.buffer);
+    }
+    webGL2RenderingContext.bindVertexArray(null);
+    const vertexArrays = { body, outline };
+    instanceBuffer.vertexArrays.set(mesh, vertexArrays);
+    return vertexArrays;
+  }
+  deleteMesh(mesh) {
+    if (mesh === null) {
+      return;
+    }
+    const webGL2RenderingContext = this.getWebGL2RenderingContext();
+    webGL2RenderingContext.deleteVertexArray(mesh.bodyVertexArray);
+    if (mesh.outlineVertexArray !== null) {
+      webGL2RenderingContext.deleteVertexArray(mesh.outlineVertexArray);
+    }
+    for (const buffer of mesh.buffers) {
+      webGL2RenderingContext.deleteBuffer(buffer);
+    }
+    for (const morph of [mesh.morph, mesh.outlineMorph]) {
+      if (morph !== void 0 && morph !== null) {
+        webGL2RenderingContext.deleteTexture(morph.texture);
+      }
+    }
+    mesh.morph = null;
+    mesh.outlineMorph = null;
+    mesh.vertexDataCopy = null;
+  }
 };
 var System102 = globalThis;
 var SHADER_PREWARM_FINISH_PER_STEP = 3;
@@ -41624,18 +42235,15 @@ var EMISSIVE_TEXTURE_UNIT = 5;
 var DECAL_TEXTURE_UNIT = 6;
 var ANGEL_RING_TEXTURE_UNIT = 7;
 var FIRST_MATERIAL_TEXTURE_UNIT = 8;
-var ASYNC_TEXTURE_UPLOAD_BYTES_PER_FRAME = 4 * 1024 * 1024;
-var ASYNC_TEXTURE_BITMAP_OPTIONS = { premultiplyAlpha: "none", colorSpaceConversion: "none", imageOrientation: "from-image" };
 var AMBIENT_OCCLUSION_TEXTURE_UNIT = 16;
 var NORMAL_TEXTURE_UNIT = 17;
 var MASK_TEXTURE_UNIT = 18;
 var SHADE_COLOR_TEXTURE_UNIT = 19;
 var FACE_SHADOW_TEXTURE_UNIT = 20;
 var HAIR_SHIFT_TEXTURE_UNIT = 21;
-var MORPH_TEXTURE_UNIT = 22;
 var MORPH_WEIGHT_EPSILON = 1e-4;
 var TOON_MAXIMUM_MATERIAL_TEXTURES = 8;
-var TOON_ATTRIBUTE_LOCATIONS = System103.Object.freeze({ vertexPosition: 0, vertexNormal: 1, vertexColor: 2, vertexMaterial: 3, vertexDetail: 4, vertexJoints: 5, vertexWeights: 6, instanceMatrix0: 7, instanceMatrix1: 8, instanceMatrix2: 9, instanceMatrix3: 10, instanceTint: 11, vertexUv: 12 });
+var TOON_ATTRIBUTE_LOCATIONS = ATTRIBUTE_LOCATIONS_3D;
 var ToonProgramKind = System103.Object.freeze({ solid: "solid", outline: "outline", depth: "depth" });
 var FRAME_BLOCK_CHUNK = `layout(std140) uniform ToonFrame {
 	mat4 viewProjectionMatrix;
@@ -41737,18 +42345,6 @@ void applyMorphTargets(inout vec3 position, inout vec3 normal) {
 	}
 }
 `;
-function waitForNextAnimationFrame() {
-  return new System103.Promise((resolve) => {
-    if (typeof System103.requestAnimationFrame === "function") {
-      System103.requestAnimationFrame(() => {
-        resolve();
-      });
-    } else {
-      System103.setTimeout(resolve, 0);
-    }
-  });
-}
-__name(waitForNextAnimationFrame, "waitForNextAnimationFrame");
 function readVertexStructChunk(isMorphed) {
   return `struct ToonVertex {
 	vec3 localPosition;
@@ -42938,35 +43534,6 @@ function readOutlineLightColor(sunColor) {
   return intensity < 1 ? sunColor.slice() : [sunColor[0] / intensity, sunColor[1] / intensity, sunColor[2] / intensity];
 }
 __name(readOutlineLightColor, "readOutlineLightColor");
-function readUvData(uvData, uv1Data, vertexCount) {
-  if (uv1Data === null) {
-    return uvData.length === vertexCount * 2 ? uvData : uvData.subarray(0, vertexCount * 2);
-  }
-  const data = new System103.Float32Array(vertexCount * 4);
-  for (let vertexIndex = 0; vertexIndex < vertexCount; ++vertexIndex) {
-    data[vertexIndex * 4] = uvData[vertexIndex * 2];
-    data[vertexIndex * 4 + 1] = uvData[vertexIndex * 2 + 1];
-    data[vertexIndex * 4 + 2] = uv1Data[vertexIndex * 2];
-    data[vertexIndex * 4 + 3] = uv1Data[vertexIndex * 2 + 1];
-  }
-  return data;
-}
-__name(readUvData, "readUvData");
-function readOutlineVertexData(outlineVertexData, outlineBaseData) {
-  const pointCount = System103.Math.floor(outlineVertexData.length / 3);
-  const hasBase = outlineBaseData !== void 0 && outlineBaseData !== null && outlineBaseData.length === outlineVertexData.length;
-  const data = new System103.Float32Array(pointCount * 6);
-  for (let pointIndex = 0; pointIndex < pointCount; ++pointIndex) {
-    for (let axis = 0; axis < 3; ++axis) {
-      const outlineValue = outlineVertexData[pointIndex * 3 + axis];
-      const baseValue = hasBase ? outlineBaseData[pointIndex * 3 + axis] : outlineValue;
-      data[pointIndex * 6 + axis] = baseValue;
-      data[pointIndex * 6 + 3 + axis] = outlineValue - baseValue;
-    }
-  }
-  return data;
-}
-__name(readOutlineVertexData, "readOutlineVertexData");
 function createReflectionMatrix(planePoint, planeNormal) {
   const length = readHypot(planeNormal[0], planeNormal[1], planeNormal[2]);
   const normalX = length > 0 ? planeNormal[0] / length : 0;
@@ -42990,13 +43557,6 @@ function createReflectionMatrix(planePoint, planeNormal) {
   return matrix;
 }
 __name(createReflectionMatrix, "createReflectionMatrix");
-function readMaximumScale(elements) {
-  const scaleX = readHypot(elements[0], elements[1], elements[2]);
-  const scaleY = readHypot(elements[4], elements[5], elements[6]);
-  const scaleZ = readHypot(elements[8], elements[9], elements[10]);
-  return System103.Math.max(scaleX, scaleY, scaleZ);
-}
-__name(readMaximumScale, "readMaximumScale");
 function readBitCount(value) {
   let count = 0;
   for (let rest = value; rest !== 0; rest &= rest - 1) {
@@ -43015,42 +43575,6 @@ function writeTransformedSphere(sphere, center, radius, elements, offset) {
   sphere[3] = radius * System103.Math.max(scaleX, scaleY, scaleZ);
 }
 __name(writeTransformedSphere, "writeTransformedSphere");
-function readInstanceBounds(instanceLayout, data) {
-  if (!instanceLayout.hasMatrix()) {
-    return null;
-  }
-  const floatCount = instanceLayout.getFloatCount();
-  const instanceCount = System103.Math.floor(data.length / floatCount);
-  if (instanceCount <= 0) {
-    return null;
-  }
-  let matrixOffset = 0;
-  for (const attribute of instanceLayout.getAttributes()) {
-    if (attribute.name === TOON_INSTANCE_MATRIX_NAME) {
-      matrixOffset = attribute.offset;
-    }
-  }
-  const minimum = [System103.Infinity, System103.Infinity, System103.Infinity];
-  const maximum = [-System103.Infinity, -System103.Infinity, -System103.Infinity];
-  let scale = 0;
-  for (let instanceIndex = 0; instanceIndex < instanceCount; ++instanceIndex) {
-    const offset = instanceIndex * floatCount + matrixOffset;
-    for (let axis = 0; axis < 3; ++axis) {
-      const value = data[offset + 12 + axis];
-      minimum[axis] = System103.Math.min(minimum[axis], value);
-      maximum[axis] = System103.Math.max(maximum[axis], value);
-    }
-    scale = System103.Math.max(scale, readMaximumScale(data.subarray(offset, offset + 16)));
-  }
-  const center = [(minimum[0] + maximum[0]) * 0.5, (minimum[1] + maximum[1]) * 0.5, (minimum[2] + maximum[2]) * 0.5];
-  let radius = 0;
-  for (let instanceIndex = 0; instanceIndex < instanceCount; ++instanceIndex) {
-    const offset = instanceIndex * floatCount + matrixOffset;
-    radius = System103.Math.max(radius, readHypot(data[offset + 12] - center[0], data[offset + 13] - center[1], data[offset + 14] - center[2]));
-  }
-  return { center, radius, scale };
-}
-__name(readInstanceBounds, "readInstanceBounds");
 function readInstanceBufferSphere(mesh, instanceBuffer) {
   const sphere = [0, 0, 0, 0];
   return writeInstanceBufferSphere(sphere, mesh, instanceBuffer) ? sphere : null;
@@ -43080,78 +43604,10 @@ function isSphereInFrustum(frustumPlanes, sphere) {
   return true;
 }
 __name(isSphereInFrustum, "isSphereInFrustum");
-function readBoundingSphere(positions, stride) {
-  const minimum = [System103.Infinity, System103.Infinity, System103.Infinity];
-  const maximum = [-System103.Infinity, -System103.Infinity, -System103.Infinity];
-  for (let offset = 0; offset + 3 <= positions.length; offset += stride) {
-    for (let axis = 0; axis < 3; ++axis) {
-      minimum[axis] = System103.Math.min(minimum[axis], positions[offset + axis]);
-      maximum[axis] = System103.Math.max(maximum[axis], positions[offset + axis]);
-    }
-  }
-  if (minimum[0] > maximum[0]) {
-    return { center: [0, 0, 0], radius: 0 };
-  }
-  const center = [(minimum[0] + maximum[0]) * 0.5, (minimum[1] + maximum[1]) * 0.5, (minimum[2] + maximum[2]) * 0.5];
-  let radius = 0;
-  for (let offset = 0; offset + 3 <= positions.length; offset += stride) {
-    radius = System103.Math.max(radius, readHypot(positions[offset] - center[0], positions[offset + 1] - center[1], positions[offset + 2] - center[2]));
-  }
-  return { center, radius };
-}
-__name(readBoundingSphere, "readBoundingSphere");
 function isSameNumber(value, other) {
   return value === other && (value !== 0 || 1 / value === 1 / other);
 }
 __name(isSameNumber, "isSameNumber");
-function attachSkinAttributes(webGL2RenderingContext, skinBuffer) {
-  const stride = SKIN_FLOAT_COUNT * 4;
-  webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, skinBuffer);
-  webGL2RenderingContext.enableVertexAttribArray(TOON_ATTRIBUTE_LOCATIONS.vertexJoints);
-  webGL2RenderingContext.vertexAttribPointer(TOON_ATTRIBUTE_LOCATIONS.vertexJoints, 4, webGL2RenderingContext.FLOAT, false, stride, 0);
-  webGL2RenderingContext.enableVertexAttribArray(TOON_ATTRIBUTE_LOCATIONS.vertexWeights);
-  webGL2RenderingContext.vertexAttribPointer(TOON_ATTRIBUTE_LOCATIONS.vertexWeights, 4, webGL2RenderingContext.FLOAT, false, stride, 16);
-}
-__name(attachSkinAttributes, "attachSkinAttributes");
-function attachBodyAttributes(webGL2RenderingContext, mesh) {
-  const stride = VERTEX_FLOAT_COUNT * 4;
-  const attributeLayouts = [[TOON_ATTRIBUTE_LOCATIONS.vertexPosition, 3, 0], [TOON_ATTRIBUTE_LOCATIONS.vertexNormal, 3, 12], [TOON_ATTRIBUTE_LOCATIONS.vertexColor, 3, 24], [TOON_ATTRIBUTE_LOCATIONS.vertexMaterial, 2, 36], [TOON_ATTRIBUTE_LOCATIONS.vertexDetail, 4, 44]];
-  webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, mesh.vertexBuffer);
-  for (const attributeLayout of attributeLayouts) {
-    webGL2RenderingContext.enableVertexAttribArray(attributeLayout[0]);
-    webGL2RenderingContext.vertexAttribPointer(attributeLayout[0], attributeLayout[1], webGL2RenderingContext.FLOAT, false, stride, attributeLayout[2]);
-  }
-  if (mesh.skinBuffer !== null) {
-    attachSkinAttributes(webGL2RenderingContext, mesh.skinBuffer);
-  }
-  if (mesh.uvBuffer !== null) {
-    webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, mesh.uvBuffer);
-    webGL2RenderingContext.enableVertexAttribArray(TOON_ATTRIBUTE_LOCATIONS.vertexUv);
-    webGL2RenderingContext.vertexAttribPointer(TOON_ATTRIBUTE_LOCATIONS.vertexUv, mesh.hasSecondUv ? 4 : 2, webGL2RenderingContext.FLOAT, false, mesh.hasSecondUv ? 16 : 8, 0);
-  }
-  webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ELEMENT_ARRAY_BUFFER, mesh.bodyIndexBuffer);
-}
-__name(attachBodyAttributes, "attachBodyAttributes");
-function attachInstanceAttributes(webGL2RenderingContext, instanceBuffer) {
-  const stride = TOON_INSTANCE_FLOAT_COUNT * 4;
-  webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, instanceBuffer);
-  for (let columnIndex = 0; columnIndex < 5; ++columnIndex) {
-    const location = TOON_ATTRIBUTE_LOCATIONS.instanceMatrix0 + columnIndex;
-    webGL2RenderingContext.enableVertexAttribArray(location);
-    webGL2RenderingContext.vertexAttribPointer(location, 4, webGL2RenderingContext.FLOAT, false, stride, columnIndex * 16);
-    webGL2RenderingContext.vertexAttribDivisor(location, 1);
-  }
-}
-__name(attachInstanceAttributes, "attachInstanceAttributes");
-function createMeshInstanceVertexArray(webGL2RenderingContext, mesh, instanceBuffer) {
-  const vertexArray = webGL2RenderingContext.createVertexArray();
-  webGL2RenderingContext.bindVertexArray(vertexArray);
-  attachBodyAttributes(webGL2RenderingContext, mesh);
-  attachInstanceAttributes(webGL2RenderingContext, instanceBuffer);
-  webGL2RenderingContext.bindVertexArray(null);
-  return vertexArray;
-}
-__name(createMeshInstanceVertexArray, "createMeshInstanceVertexArray");
 var MATERIAL_BLOCK_NAME = "ToonDrawMaterial";
 var MATERIAL_BLOCK_BINDING = 0;
 var MATERIAL_BLOCK_ROW_COUNT = 19;
@@ -43413,22 +43869,6 @@ function writeDrawState(state, options) {
   state[DRAW_STATE_FEATURE_BITS] = (state[DRAW_STATE_BASE_COLOR_TEXTURE] !== null ? TOON_DRAW_FEATURE_BASE_TEXTURE : 0) | (state[DRAW_STATE_EMISSIVE_TEXTURE] !== null ? TOON_DRAW_FEATURE_EMISSIVE_TEXTURE : 0) | (state[DRAW_STATE_DECAL_TEXTURE] !== null ? TOON_DRAW_FEATURE_DECAL_TEXTURE : 0) | (state[DRAW_STATE_MATCAP_TEXTURE] !== null ? TOON_DRAW_FEATURE_MATCAP : 0) | (state[DRAW_STATE_ANGEL_RING_TEXTURE] !== null ? TOON_DRAW_FEATURE_ANGEL_RING : 0) | (options.receivesShadow !== false ? TOON_DRAW_FEATURE_SHADOW : 0) | (state[DRAW_STATE_NORMAL_TEXTURE] !== null ? TOON_DRAW_FEATURE_NORMAL_MAP : 0) | (state[DRAW_STATE_BOX_PROJECTION_SCALE] > 0 ? TOON_DRAW_FEATURE_BOX_PROJECTION : 0) | (state[DRAW_STATE_MASK_TEXTURE] !== null ? TOON_DRAW_FEATURE_MASK_TEXTURE : 0) | (state[DRAW_STATE_SHADE_COLOR_TEXTURE] !== null ? TOON_DRAW_FEATURE_SHADE_COLOR_TEXTURE : 0) | (state[DRAW_STATE_FACE_SHADOW_TEXTURE] !== null ? TOON_DRAW_FEATURE_FACE_SHADOW_TEXTURE : 0) | (state[DRAW_STATE_IS_HAIR_HIGHLIGHTED] ? TOON_DRAW_FEATURE_HAIR_HIGHLIGHT : 0) | (state[DRAW_STATE_HAIR_SHIFT_TEXTURE] !== null ? TOON_DRAW_FEATURE_HAIR_SHIFT_TEXTURE : 0) | (state[DRAW_STATE_ALPHA_CUTOFF] > 0 ? TOON_DRAW_FEATURE_ALPHA_TEST : 0);
 }
 __name(writeDrawState, "writeDrawState");
-function readMorphExtent(morphTargets) {
-  if (morphTargets === void 0 || morphTargets === null) {
-    return 0;
-  }
-  let extent = 0;
-  for (const morphTarget of morphTargets) {
-    const positionDeltas = morphTarget.positionDeltas;
-    let longestSquare = 0;
-    for (let index = 0; index + 2 < positionDeltas.length; index += 3) {
-      longestSquare = System103.Math.max(longestSquare, positionDeltas[index] * positionDeltas[index] + positionDeltas[index + 1] * positionDeltas[index + 1] + positionDeltas[index + 2] * positionDeltas[index + 2]);
-    }
-    extent += System103.Math.sqrt(longestSquare);
-  }
-  return extent;
-}
-__name(readMorphExtent, "readMorphExtent");
 function readActiveMorphWeights(mesh, morphWeights) {
   if (mesh === null) {
     return null;
@@ -43579,22 +44019,17 @@ var ToonRenderer = class extends Renderer3D {
   #hintOptions;
   #hintEntry;
   #batchModelElements;
-  #jointBlockBuffer;
   #materialBlocks;
   #outlineBlocks;
   #lastProgramKey;
   #morphWeightValues;
-  #colorSpace;
-  #textureQualityTracker;
   #shiftedModelElements = new System103.Float32Array(16);
   #instanceBufferShift = new System103.Float64Array(3);
   #hasInstanceBufferShift = false;
   #isInstanceOriginWritten = false;
   #cullLightOrigin = ZERO_RENDER_ORIGIN;
   constructor(webGL2RenderingContext, options = null) {
-    super(webGL2RenderingContext);
-    this.#colorSpace = options !== null && options.colorSpace !== void 0 ? readColorSpace(options.colorSpace) : readEngineColorSpace();
-    this.#textureQualityTracker = new TextureQualityTracker();
+    super(webGL2RenderingContext, options);
     this.#stateCache = WebGLStateCache.attach(webGL2RenderingContext);
     this.#uniformSlotTable = new System103.WeakMap();
     this.#uniformSerial = 1;
@@ -43607,7 +44042,6 @@ var ToonRenderer = class extends Renderer3D {
     this.#batchModelElements = new System103.Float32Array(16);
     this.#trustSerial = 1;
     this.#isTrusting = false;
-    this.#jointBlockBuffer = new JointBlockBuffer(webGL2RenderingContext);
     this.#materialBlocks = createBlockCache(MATERIAL_BLOCK_BINDING, MATERIAL_BLOCK_FLOAT_COUNT);
     this.#outlineBlocks = createBlockCache(OUTLINE_BLOCK_BINDING, OUTLINE_BLOCK_FLOAT_COUNT);
     this.#lastProgramKey = null;
@@ -43688,7 +44122,7 @@ var ToonRenderer = class extends Renderer3D {
     webGL2RenderingContext.useProgram(previousProgram);
   }
   startProgramList(material, instanceLayout, isAmbientOcclusion, isDeferred, isMorphed = false) {
-    const request = { material, instanceLayout, isAmbientOcclusion, isMorphed, colorSpace: this.#colorSpace };
+    const request = { material, instanceLayout, isAmbientOcclusion, isMorphed, colorSpace: this.getColorSpace() };
     const programList = [];
     try {
       const isSolidOverLimit = readMaterialSamplerCount(material) + TOON_FULL_BUILTIN_SAMPLER_COUNT + (isAmbientOcclusion ? 1 : 0) > TOON_MAXIMUM_SOLID_SAMPLERS;
@@ -44222,14 +44656,14 @@ var ToonRenderer = class extends Renderer3D {
     return entry;
   }
   startSolidVariant(material, instanceLayout, isAmbientOcclusion, featureMask, lightFeatureMask, isDeferred) {
-    const request = { pass: ShaderPass.forward, material, instanceLayout, materialKeywordMask: featureMask, sceneKeywordMask: lightFeatureMask, isAmbientOcclusion, isMorphed: (featureMask & TOON_DRAW_FEATURE_MORPH) !== 0, colorSpace: this.#colorSpace };
+    const request = { pass: ShaderPass.forward, material, instanceLayout, materialKeywordMask: featureMask, sceneKeywordMask: lightFeatureMask, isAmbientOcclusion, isMorphed: (featureMask & TOON_DRAW_FEATURE_MORPH) !== 0, colorSpace: this.getColorSpace() };
     return this.#programCache.startProgram(TOON_SHADER, request, isDeferred);
   }
   readDepthAlphaTestKey(material, instanceLayout, isMorphed) {
     return ShaderProgramCache.readProgramKey({ shader: TOON_SHADER, material, instanceLayout, pass: ShaderPass.shadowCaster, isMorphed, isAlphaTested: true });
   }
   startDepthAlphaTest(material, instanceLayout, isMorphed, isDeferred) {
-    const request = { pass: ShaderPass.shadowCaster, material, instanceLayout, isMorphed, isAlphaTested: true, colorSpace: this.#colorSpace };
+    const request = { pass: ShaderPass.shadowCaster, material, instanceLayout, isMorphed, isAlphaTested: true, colorSpace: this.getColorSpace() };
     return this.#programCache.startProgram(TOON_SHADER, request, isDeferred);
   }
   readDepthAlphaTestEntry(programSet, material, instanceLayout, isMorphed) {
@@ -44306,327 +44740,6 @@ var ToonRenderer = class extends Renderer3D {
   getLightSet() {
     return this.#lightSet;
   }
-  createInstanceLayout(attributes) {
-    return new ToonInstanceLayout(attributes);
-  }
-  createInstanceBuffer(instanceLayout, data, usage = ToonBufferUsage.static) {
-    const webGL2RenderingContext = this.getWebGL2RenderingContext();
-    const glUsage = usage === ToonBufferUsage.dynamic ? webGL2RenderingContext.DYNAMIC_DRAW : webGL2RenderingContext.STATIC_DRAW;
-    const buffer = this.createArrayBuffer(data, glUsage);
-    const copy = instanceLayout.hasMatrix() ? new System103.Float32Array(data) : null;
-    return { layout: instanceLayout, buffer, usage: glUsage, floatCount: data.length, vertexArrays: /* @__PURE__ */ new Map(), generation: 0, bounds: readInstanceBounds(instanceLayout, data), data: copy, renderer: this };
-  }
-  updateInstanceBuffer(instanceBuffer, data) {
-    const webGL2RenderingContext = this.getWebGL2RenderingContext();
-    webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, instanceBuffer.buffer);
-    webGL2RenderingContext.bufferData(webGL2RenderingContext.ARRAY_BUFFER, data, instanceBuffer.usage);
-    instanceBuffer.floatCount = data.length;
-    instanceBuffer.data = instanceBuffer.layout.hasMatrix() ? new System103.Float32Array(data) : null;
-    instanceBuffer.bounds = readInstanceBounds(instanceBuffer.layout, data);
-    instanceBuffer.generation += 1;
-  }
-  updateInstanceBufferRange(instanceBuffer, firstInstance, data) {
-    const layoutFloatCount = instanceBuffer.layout.getFloatCount();
-    const floatOffset = firstInstance * layoutFloatCount;
-    if (!System103.Number.isInteger(firstInstance) || firstInstance < 0 || data.length % layoutFloatCount !== 0 || floatOffset + data.length > instanceBuffer.floatCount) {
-      throw new System103.Error(`\uC778\uC2A4\uD134\uC2A4 \uBC84\uD37C\uC758 \uACE0\uCE60 \uC790\uB9AC\uAC00 \uB9DE\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4: ${firstInstance} \uBC88\uBD80\uD130 \uC218 ${data.length} \uAC1C (\uBC84\uD37C\uC758 \uC218 ${instanceBuffer.floatCount} \uAC1C)`);
-    }
-    if (data.length === 0) {
-      return;
-    }
-    const webGL2RenderingContext = this.getWebGL2RenderingContext();
-    webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, instanceBuffer.buffer);
-    webGL2RenderingContext.bufferSubData(webGL2RenderingContext.ARRAY_BUFFER, floatOffset * 4, data);
-    if (instanceBuffer.data !== null) {
-      instanceBuffer.data.set(data, floatOffset);
-      instanceBuffer.bounds = readInstanceBounds(instanceBuffer.layout, instanceBuffer.data);
-    }
-    instanceBuffer.generation += 1;
-  }
-  deleteInstanceBuffer(instanceBuffer) {
-    const webGL2RenderingContext = this.getWebGL2RenderingContext();
-    for (const vertexArrays of instanceBuffer.vertexArrays.values()) {
-      webGL2RenderingContext.deleteVertexArray(vertexArrays.body);
-      if (vertexArrays.outline !== null) {
-        webGL2RenderingContext.deleteVertexArray(vertexArrays.outline);
-      }
-    }
-    instanceBuffer.vertexArrays.clear();
-    webGL2RenderingContext.deleteBuffer(instanceBuffer.buffer);
-    instanceBuffer.buffer = null;
-    instanceBuffer.floatCount = 0;
-    instanceBuffer.data = null;
-    instanceBuffer.bounds = null;
-    instanceBuffer.generation += 1;
-  }
-  createTexture(source, options = {}) {
-    const webGL2RenderingContext = this.getWebGL2RenderingContext();
-    const isMipmapped = options.isMipmapped !== false;
-    const isRepeated = options.isRepeated !== false;
-    const isFiltered = options.isFiltered !== false;
-    let internalFormat = webGL2RenderingContext.RGBA;
-    if (this.#colorSpace === ColorSpace.linear) {
-      internalFormat = options.isColorData !== false ? webGL2RenderingContext.SRGB8_ALPHA8 : webGL2RenderingContext.RGBA8;
-    }
-    const texture = webGL2RenderingContext.createTexture();
-    const isPremultiplied = webGL2RenderingContext.getParameter(webGL2RenderingContext.UNPACK_PREMULTIPLY_ALPHA_WEBGL);
-    const isFlipped = webGL2RenderingContext.getParameter(webGL2RenderingContext.UNPACK_FLIP_Y_WEBGL);
-    webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-    webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_FLIP_Y_WEBGL, false);
-    webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0 + BASE_COLOR_TEXTURE_UNIT);
-    webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, texture);
-    if (System103.ArrayBuffer.isView(source.data) && typeof source.width === "number" && typeof source.height === "number") {
-      webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, internalFormat, source.width, source.height, 0, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, new System103.Uint8Array(source.data.buffer, source.data.byteOffset, source.data.byteLength));
-    } else {
-      webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, internalFormat, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, source);
-    }
-    const wrap = isRepeated ? webGL2RenderingContext.REPEAT : webGL2RenderingContext.CLAMP_TO_EDGE;
-    const magnifyFilter = isFiltered ? webGL2RenderingContext.LINEAR : webGL2RenderingContext.NEAREST;
-    let minifyFilter = magnifyFilter;
-    if (isMipmapped) {
-      webGL2RenderingContext.generateMipmap(webGL2RenderingContext.TEXTURE_2D);
-      minifyFilter = isFiltered ? webGL2RenderingContext.LINEAR_MIPMAP_LINEAR : webGL2RenderingContext.NEAREST_MIPMAP_NEAREST;
-      const requestedAnisotropy = readRequestedTextureAnisotropy(isFiltered, options.anisotropy);
-      const levelCount = readTextureLevelCount(source.width, source.height);
-      const textureQuality = readTextureQuality();
-      applyBoundTextureQuality(webGL2RenderingContext, requestedAnisotropy, levelCount, textureQuality.anisotropyQuality, textureQuality.mipmapLimit, false);
-      this.#textureQualityTracker.add(texture, requestedAnisotropy, levelCount, textureQuality.changeSerial);
-    }
-    webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MIN_FILTER, minifyFilter);
-    webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MAG_FILTER, magnifyFilter);
-    webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_WRAP_S, wrap);
-    webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_WRAP_T, wrap);
-    webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, null);
-    webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
-    webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_PREMULTIPLY_ALPHA_WEBGL, isPremultiplied);
-    webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_FLIP_Y_WEBGL, isFlipped);
-    return texture;
-  }
-  async createTextureAsync(source, options = {}) {
-    let blob = null;
-    if (typeof source === "string") {
-      const response = await System103.fetch(source);
-      if (!isResponseSuccess(response, source)) {
-        throw new System103.Error(`ToonRenderer: \uD14D\uC2A4\uCC98 \uADF8\uB9BC\uC744 \uBC1B\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4 (${source}, ${response.status})`);
-      }
-      blob = await response.blob();
-    } else if (source instanceof System103.Blob) {
-      blob = source;
-    } else {
-      blob = new System103.Blob([source]);
-    }
-    const imageBitmap = await System103.createImageBitmap(blob, ASYNC_TEXTURE_BITMAP_OPTIONS);
-    try {
-      const width = imageBitmap.width;
-      const height = imageBitmap.height;
-      const uploadBytesPerFrame = typeof options.uploadBytesPerFrame === "number" ? options.uploadBytesPerFrame : ASYNC_TEXTURE_UPLOAD_BYTES_PER_FRAME;
-      const isSplit = uploadBytesPerFrame > 0 && System103.Number.isFinite(uploadBytesPerFrame) && width * height * 4 > uploadBytesPerFrame;
-      if (!isSplit) {
-        return this.createTexture(imageBitmap, options);
-      }
-      const bandRowCount = System103.Math.max(1, System103.Math.floor(uploadBytesPerFrame / (width * 4)));
-      const webGL2RenderingContext = this.getWebGL2RenderingContext();
-      let internalFormat = webGL2RenderingContext.RGBA;
-      if (this.#colorSpace === ColorSpace.linear) {
-        internalFormat = options.isColorData !== false ? webGL2RenderingContext.SRGB8_ALPHA8 : webGL2RenderingContext.RGBA8;
-      }
-      const texture = webGL2RenderingContext.createTexture();
-      for (let rowStart = 0; rowStart < height; rowStart += bandRowCount) {
-        if (rowStart > 0) {
-          await waitForNextAnimationFrame();
-        }
-        const rowCount = System103.Math.min(bandRowCount, height - rowStart);
-        const isPremultiplied = webGL2RenderingContext.getParameter(webGL2RenderingContext.UNPACK_PREMULTIPLY_ALPHA_WEBGL);
-        const isFlipped = webGL2RenderingContext.getParameter(webGL2RenderingContext.UNPACK_FLIP_Y_WEBGL);
-        const skipRowCount = webGL2RenderingContext.getParameter(webGL2RenderingContext.UNPACK_SKIP_ROWS);
-        webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-        webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_FLIP_Y_WEBGL, false);
-        webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0 + BASE_COLOR_TEXTURE_UNIT);
-        webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, texture);
-        if (rowStart === 0) {
-          webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, internalFormat, width, height, 0, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, null);
-        }
-        webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_SKIP_ROWS, rowStart);
-        webGL2RenderingContext.texSubImage2D(webGL2RenderingContext.TEXTURE_2D, 0, 0, rowStart, width, rowCount, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, imageBitmap);
-        webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_SKIP_ROWS, skipRowCount);
-        const isLastBand = rowStart + rowCount >= height;
-        if (isLastBand) {
-          this.applyTextureParameters(options);
-          if (options.isMipmapped !== false) {
-            const requestedAnisotropy = readRequestedTextureAnisotropy(options.isFiltered !== false, options.anisotropy);
-            const levelCount = readTextureLevelCount(width, height);
-            const textureQuality = readTextureQuality();
-            applyBoundTextureQuality(webGL2RenderingContext, requestedAnisotropy, levelCount, textureQuality.anisotropyQuality, textureQuality.mipmapLimit, false);
-            this.#textureQualityTracker.add(texture, requestedAnisotropy, levelCount, textureQuality.changeSerial);
-          }
-        }
-        webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, null);
-        webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
-        webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_PREMULTIPLY_ALPHA_WEBGL, isPremultiplied);
-        webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_FLIP_Y_WEBGL, isFlipped);
-      }
-      return texture;
-    } finally {
-      imageBitmap.close();
-    }
-  }
-  applyTextureParameters(options) {
-    const webGL2RenderingContext = this.getWebGL2RenderingContext();
-    const isMipmapped = options.isMipmapped !== false;
-    const isRepeated = options.isRepeated !== false;
-    const isFiltered = options.isFiltered !== false;
-    const wrap = isRepeated ? webGL2RenderingContext.REPEAT : webGL2RenderingContext.CLAMP_TO_EDGE;
-    const magnifyFilter = isFiltered ? webGL2RenderingContext.LINEAR : webGL2RenderingContext.NEAREST;
-    let minifyFilter = magnifyFilter;
-    if (isMipmapped) {
-      webGL2RenderingContext.generateMipmap(webGL2RenderingContext.TEXTURE_2D);
-      minifyFilter = isFiltered ? webGL2RenderingContext.LINEAR_MIPMAP_LINEAR : webGL2RenderingContext.NEAREST_MIPMAP_NEAREST;
-    }
-    webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MIN_FILTER, minifyFilter);
-    webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MAG_FILTER, magnifyFilter);
-    webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_WRAP_S, wrap);
-    webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_WRAP_T, wrap);
-  }
-  deleteTexture(texture) {
-    if (texture === null) {
-      return;
-    }
-    this.#textureQualityTracker.remove(texture);
-    this.getWebGL2RenderingContext().deleteTexture(texture);
-  }
-  createMesh(arrays) {
-    if (arrays.indexData.length === 0) {
-      return null;
-    }
-    const webGL2RenderingContext = this.getWebGL2RenderingContext();
-    const buffers = [];
-    const isSkinned = arrays.skinData !== void 0 && arrays.skinData !== null && arrays.skinData.length > 0;
-    const vertexCount = System103.Math.floor(arrays.vertexData.length / VERTEX_FLOAT_COUNT);
-    const hasUv = arrays.uvData !== void 0 && arrays.uvData !== null && vertexCount > 0 && arrays.uvData.length >= vertexCount * 2;
-    const hasSecondUv = hasUv && arrays.uv1Data !== void 0 && arrays.uv1Data !== null && arrays.uv1Data.length >= vertexCount * 2;
-    const boundingSphere = readBoundingSphere(arrays.vertexData, VERTEX_FLOAT_COUNT);
-    const boundingRadius = (isSkinned ? boundingSphere.radius * 1.5 : boundingSphere.radius) + readMorphExtent(arrays.morphTargets);
-    const defaultInstance = new System103.Float32Array(TOON_INSTANCE_FLOAT_COUNT);
-    defaultInstance.set(Matrix4.createIdentity().getElements(), 0);
-    defaultInstance.set([1, 1, 1, 1], 16);
-    const instanceBuffer = this.createArrayBuffer(defaultInstance, webGL2RenderingContext.DYNAMIC_DRAW);
-    const mesh = { bodyVertexArray: null, bodyIndexCount: arrays.indexData.length, outlineVertexArray: null, outlineIndexCount: 0, instanceBuffer, buffers, isSkinned, hasUv, hasSecondUv, boundingCenter: boundingSphere.center, boundingRadius, vertexBuffer: null, vertexDataCopy: null, skinBuffer: null, uvBuffer: null, bodyIndexBuffer: null, outlineBuffer: null, outlineSkinBuffer: null, outlineIndexBuffer: null, morph: null, outlineMorph: null, morphTargetNames: [], morphWeights: new System103.Float32Array(0) };
-    mesh.vertexBuffer = this.createArrayBuffer(arrays.vertexData, webGL2RenderingContext.STATIC_DRAW);
-    buffers.push(mesh.vertexBuffer);
-    if (isSkinned) {
-      mesh.skinBuffer = this.createArrayBuffer(arrays.skinData, webGL2RenderingContext.STATIC_DRAW);
-      buffers.push(mesh.skinBuffer);
-    }
-    if (hasUv) {
-      mesh.uvBuffer = this.createArrayBuffer(readUvData(arrays.uvData, hasSecondUv ? arrays.uv1Data : null, vertexCount), webGL2RenderingContext.STATIC_DRAW);
-      buffers.push(mesh.uvBuffer);
-    }
-    mesh.bodyVertexArray = webGL2RenderingContext.createVertexArray();
-    webGL2RenderingContext.bindVertexArray(mesh.bodyVertexArray);
-    mesh.bodyIndexBuffer = this.createIndexBuffer(arrays.indexData);
-    buffers.push(mesh.bodyIndexBuffer);
-    this.attachBodyAttributes(mesh);
-    this.attachInstanceAttributes(instanceBuffer);
-    const outlineIndexData = arrays.outlineIndexData;
-    if (outlineIndexData !== void 0 && outlineIndexData !== null && outlineIndexData.length > 0) {
-      mesh.outlineBuffer = this.createArrayBuffer(readOutlineVertexData(arrays.outlineVertexData, arrays.outlineBaseData), webGL2RenderingContext.STATIC_DRAW);
-      buffers.push(mesh.outlineBuffer);
-      const outlineSkinData = arrays.outlineSkinData;
-      if (isSkinned && outlineSkinData !== void 0 && outlineSkinData.length > 0) {
-        mesh.outlineSkinBuffer = this.createArrayBuffer(outlineSkinData, webGL2RenderingContext.STATIC_DRAW);
-        buffers.push(mesh.outlineSkinBuffer);
-      }
-      mesh.outlineVertexArray = webGL2RenderingContext.createVertexArray();
-      webGL2RenderingContext.bindVertexArray(mesh.outlineVertexArray);
-      mesh.outlineIndexBuffer = this.createIndexBuffer(outlineIndexData);
-      buffers.push(mesh.outlineIndexBuffer);
-      this.attachOutlineAttributes(mesh);
-      this.attachInstanceAttributes(instanceBuffer);
-      mesh.outlineIndexCount = outlineIndexData.length;
-    }
-    webGL2RenderingContext.bindVertexArray(null);
-    buffers.push(instanceBuffer);
-    this.attachMorphTargets(mesh, arrays);
-    return mesh;
-  }
-  updateMeshNormals(mesh, normals, firstVertex = 0) {
-    const webGL2RenderingContext = this.getWebGL2RenderingContext();
-    webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, mesh.vertexBuffer);
-    if (mesh.vertexDataCopy === void 0 || mesh.vertexDataCopy === null) {
-      const byteLength = webGL2RenderingContext.getBufferParameter(webGL2RenderingContext.ARRAY_BUFFER, webGL2RenderingContext.BUFFER_SIZE);
-      mesh.vertexDataCopy = new System103.Float32Array(byteLength / 4);
-      webGL2RenderingContext.getBufferSubData(webGL2RenderingContext.ARRAY_BUFFER, 0, mesh.vertexDataCopy);
-    }
-    const vertexDataCopy = mesh.vertexDataCopy;
-    const meshVertexCount = System103.Math.floor(vertexDataCopy.length / VERTEX_FLOAT_COUNT);
-    const vertexCount = normals.length / 3;
-    if (!System103.Number.isInteger(firstVertex) || firstVertex < 0 || !System103.Number.isInteger(vertexCount) || firstVertex + vertexCount > meshVertexCount) {
-      throw new System103.Error(`\uBAA8\uD615\uC758 \uB178\uBA40\uC744 \uACE0\uCE60 \uC790\uB9AC\uAC00 \uB9DE\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4: ${firstVertex} \uBC88\uBD80\uD130 \uB178\uBA40 \uC218 ${normals.length} \uAC1C (\uBAB8 \uAF2D\uC9D3\uC810 ${meshVertexCount} \uAC1C)`);
-    }
-    if (vertexCount === 0) {
-      return;
-    }
-    for (let vertexIndex = 0; vertexIndex < vertexCount; ++vertexIndex) {
-      const vertexOffset = (firstVertex + vertexIndex) * VERTEX_FLOAT_COUNT;
-      vertexDataCopy[vertexOffset + 3] = normals[vertexIndex * 3];
-      vertexDataCopy[vertexOffset + 4] = normals[vertexIndex * 3 + 1];
-      vertexDataCopy[vertexOffset + 5] = normals[vertexIndex * 3 + 2];
-    }
-    webGL2RenderingContext.bufferSubData(webGL2RenderingContext.ARRAY_BUFFER, firstVertex * VERTEX_FLOAT_COUNT * 4, vertexDataCopy, firstVertex * VERTEX_FLOAT_COUNT, vertexCount * VERTEX_FLOAT_COUNT);
-  }
-  attachMorphTargets(mesh, arrays) {
-    const morphTargets = arrays.morphTargets;
-    if (morphTargets === void 0 || morphTargets === null || morphTargets.length === 0) {
-      return;
-    }
-    if (morphTargets.length > TOON_MAXIMUM_MORPH_TARGETS) {
-      System103.console.warn(`ToonRenderer: \uBAA8\uD504 \uD0C0\uAE43 ${morphTargets.length} \uAC1C \uAC00\uC6B4\uB370 \uC55E\uC758 ${TOON_MAXIMUM_MORPH_TARGETS} \uAC1C\uB9CC \uC62C\uB9BD\uB2C8\uB2E4.`);
-    }
-    const targetCount = System103.Math.min(morphTargets.length, TOON_MAXIMUM_MORPH_TARGETS);
-    mesh.morphTargetNames = morphTargets.slice(0, targetCount).map((morphTarget) => {
-      return morphTarget.name;
-    });
-    const morphWeights = new System103.Float32Array(targetCount);
-    if (arrays.morphWeights !== void 0 && arrays.morphWeights !== null) {
-      for (let index = 0; index < targetCount && index < arrays.morphWeights.length; ++index) {
-        morphWeights[index] = arrays.morphWeights[index];
-      }
-    }
-    mesh.morphWeights = morphWeights;
-    mesh.morph = this.createMorphTexture(morphTargets, arrays.morphVertexRange, targetCount);
-    if (mesh.outlineVertexArray !== null) {
-      mesh.outlineMorph = this.createMorphTexture(arrays.outlineMorphTargets, arrays.outlineMorphVertexRange, targetCount);
-    }
-  }
-  createMorphTexture(morphTargets, vertexRange, targetCount) {
-    if (morphTargets === void 0 || morphTargets === null || morphTargets.length === 0 || vertexRange === void 0 || vertexRange === null || vertexRange[1] <= 0) {
-      return null;
-    }
-    const webGL2RenderingContext = this.getWebGL2RenderingContext();
-    const vertexCount = vertexRange[1];
-    const maximumTextureSize = webGL2RenderingContext.getParameter(webGL2RenderingContext.MAX_TEXTURE_SIZE);
-    const plannedHeight = System103.Math.ceil(vertexCount / System103.Math.max(1, System103.Math.min(vertexCount, 2048))) * 2 * targetCount;
-    if (typeof maximumTextureSize === "number" && plannedHeight > maximumTextureSize) {
-      System103.console.warn(`ToonRenderer: \uBAA8\uD504 \uD14D\uC2A4\uCC98 \uB192\uC774 ${plannedHeight} \uAC00 \uC774 \uAE30\uAE30\uC758 MAX_TEXTURE_SIZE ${maximumTextureSize} \uB97C \uB118\uC5B4 \uBAA8\uD504 \uD0C0\uAE43\uC744 \uC62C\uB9AC\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4. (\uAF2D\uC9D3\uC810 \uBC94\uC704 ${vertexCount} \uAC1C, \uD0C0\uAE43 ${targetCount} \uAC1C)`);
-      return null;
-    }
-    const morphTexelData = SkinnedModel.buildMorphTexelData(morphTargets.slice(0, targetCount), vertexCount);
-    const textureHeight = morphTexelData.rowsPerTarget * 2 * targetCount;
-    const texture = webGL2RenderingContext.createTexture();
-    webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0 + MORPH_TEXTURE_UNIT);
-    webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, texture);
-    webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, webGL2RenderingContext.RGBA32F, morphTexelData.textureWidth, textureHeight, 0, webGL2RenderingContext.RGBA, webGL2RenderingContext.FLOAT, morphTexelData.texelData);
-    webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MIN_FILTER, webGL2RenderingContext.NEAREST);
-    webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MAG_FILTER, webGL2RenderingContext.NEAREST);
-    webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_WRAP_S, webGL2RenderingContext.CLAMP_TO_EDGE);
-    webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_WRAP_T, webGL2RenderingContext.CLAMP_TO_EDGE);
-    webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, null);
-    webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
-    return { texture, textureWidth: morphTexelData.textureWidth, rowsPerTarget: morphTexelData.rowsPerTarget, firstVertex: vertexRange[0], vertexCount, targetCount };
-  }
-  getMorphTargetIndex(mesh, targetName) {
-    return mesh.morphTargetNames !== void 0 ? mesh.morphTargetNames.indexOf(targetName) : -1;
-  }
   uploadMorphUniforms(shaderProgram, morph, morphWeights) {
     this.writeUniform1i(shaderProgram, "morphTexture", MORPH_TEXTURE_UNIT);
     const targetCount = morph !== null ? morph.targetCount : 0;
@@ -44658,84 +44771,6 @@ var ToonRenderer = class extends Renderer3D {
     }
     this.bindTexture2D(MORPH_TEXTURE_UNIT, morph.texture);
   }
-  createArrayBuffer(data, usage) {
-    const webGL2RenderingContext = this.getWebGL2RenderingContext();
-    const buffer = webGL2RenderingContext.createBuffer();
-    webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, buffer);
-    webGL2RenderingContext.bufferData(webGL2RenderingContext.ARRAY_BUFFER, data, usage);
-    return buffer;
-  }
-  createIndexBuffer(data) {
-    const webGL2RenderingContext = this.getWebGL2RenderingContext();
-    const buffer = webGL2RenderingContext.createBuffer();
-    webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ELEMENT_ARRAY_BUFFER, buffer);
-    webGL2RenderingContext.bufferData(webGL2RenderingContext.ELEMENT_ARRAY_BUFFER, data, webGL2RenderingContext.STATIC_DRAW);
-    return buffer;
-  }
-  attachBodyAttributes(mesh) {
-    attachBodyAttributes(this.getWebGL2RenderingContext(), mesh);
-  }
-  attachOutlineAttributes(mesh) {
-    const webGL2RenderingContext = this.getWebGL2RenderingContext();
-    webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, mesh.outlineBuffer);
-    webGL2RenderingContext.enableVertexAttribArray(TOON_ATTRIBUTE_LOCATIONS.vertexPosition);
-    webGL2RenderingContext.vertexAttribPointer(TOON_ATTRIBUTE_LOCATIONS.vertexPosition, 3, webGL2RenderingContext.FLOAT, false, 24, 0);
-    webGL2RenderingContext.enableVertexAttribArray(TOON_ATTRIBUTE_LOCATIONS.vertexNormal);
-    webGL2RenderingContext.vertexAttribPointer(TOON_ATTRIBUTE_LOCATIONS.vertexNormal, 3, webGL2RenderingContext.FLOAT, false, 24, 12);
-    if (mesh.outlineSkinBuffer !== null) {
-      this.attachSkinAttributes(mesh.outlineSkinBuffer);
-    }
-    webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ELEMENT_ARRAY_BUFFER, mesh.outlineIndexBuffer);
-  }
-  attachSkinAttributes(skinBuffer) {
-    attachSkinAttributes(this.getWebGL2RenderingContext(), skinBuffer);
-  }
-  attachInstanceAttributes(instanceBuffer) {
-    attachInstanceAttributes(this.getWebGL2RenderingContext(), instanceBuffer);
-  }
-  attachLayoutAttributes(instanceLayout, buffer) {
-    const webGL2RenderingContext = this.getWebGL2RenderingContext();
-    const stride = instanceLayout.getFloatCount() * 4;
-    webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, buffer);
-    const attach = __name((location, size, floatOffset) => {
-      webGL2RenderingContext.enableVertexAttribArray(location);
-      webGL2RenderingContext.vertexAttribPointer(location, size, webGL2RenderingContext.FLOAT, false, stride, floatOffset * 4);
-      webGL2RenderingContext.vertexAttribDivisor(location, 1);
-    }, "attach");
-    for (const attribute of instanceLayout.getAttributes()) {
-      if (attribute.name === TOON_INSTANCE_MATRIX_NAME) {
-        for (let columnIndex = 0; columnIndex < 4; ++columnIndex) {
-          attach(TOON_ATTRIBUTE_LOCATIONS.instanceMatrix0 + columnIndex, 4, attribute.offset + columnIndex * 4);
-        }
-      } else if (attribute.name === TOON_INSTANCE_TINT_NAME) {
-        attach(TOON_ATTRIBUTE_LOCATIONS.instanceTint, 4, attribute.offset);
-      } else {
-        attach(attribute.location, attribute.size, attribute.offset);
-      }
-    }
-  }
-  readInstanceVertexArrays(mesh, instanceBuffer) {
-    const existing = instanceBuffer.vertexArrays.get(mesh);
-    if (existing !== void 0) {
-      return existing;
-    }
-    const webGL2RenderingContext = this.getWebGL2RenderingContext();
-    const body = webGL2RenderingContext.createVertexArray();
-    webGL2RenderingContext.bindVertexArray(body);
-    this.attachBodyAttributes(mesh);
-    this.attachLayoutAttributes(instanceBuffer.layout, instanceBuffer.buffer);
-    let outline = null;
-    if (mesh.outlineVertexArray !== null) {
-      outline = webGL2RenderingContext.createVertexArray();
-      webGL2RenderingContext.bindVertexArray(outline);
-      this.attachOutlineAttributes(mesh);
-      this.attachLayoutAttributes(instanceBuffer.layout, instanceBuffer.buffer);
-    }
-    webGL2RenderingContext.bindVertexArray(null);
-    const vertexArrays = { body, outline };
-    instanceBuffer.vertexArrays.set(mesh, vertexArrays);
-    return vertexArrays;
-  }
   createEmptyShadowTexture() {
     const webGL2RenderingContext = this.getWebGL2RenderingContext();
     const texture = webGL2RenderingContext.createTexture();
@@ -44762,7 +44797,6 @@ var ToonRenderer = class extends Renderer3D {
     this.#lastProgramKey = null;
     this.clearBlockCache(this.#materialBlocks);
     this.clearBlockCache(this.#outlineBlocks);
-    this.#jointBlockBuffer.destroy();
     webGL2RenderingContext.deleteTexture(this.#emptyShadowTexture);
     if (this.#shadowDepthSampler !== null) {
       webGL2RenderingContext.deleteSampler(this.#shadowDepthSampler);
@@ -44781,25 +44815,10 @@ var ToonRenderer = class extends Renderer3D {
     if (mesh === null) {
       return;
     }
-    const webGL2RenderingContext = this.getWebGL2RenderingContext();
     for (const slot of this.#batchSlots.concat(this.#shadowBatchSlots)) {
       this.deleteBatchVertexArrays(slot, mesh);
     }
-    webGL2RenderingContext.deleteVertexArray(mesh.bodyVertexArray);
-    if (mesh.outlineVertexArray !== null) {
-      webGL2RenderingContext.deleteVertexArray(mesh.outlineVertexArray);
-    }
-    for (const buffer of mesh.buffers) {
-      webGL2RenderingContext.deleteBuffer(buffer);
-    }
-    for (const morph of [mesh.morph, mesh.outlineMorph]) {
-      if (morph !== void 0 && morph !== null) {
-        webGL2RenderingContext.deleteTexture(morph.texture);
-      }
-    }
-    mesh.morph = null;
-    mesh.outlineMorph = null;
-    mesh.vertexDataCopy = null;
+    super.deleteMesh(mesh);
   }
   isDrawVisible(mesh, modelMatrix, options) {
     const modelElements = this.readShiftedModelElements(modelMatrix.getElements(), options.worldOffset, this.#shiftedModelElements);
@@ -45304,7 +45323,7 @@ var ToonRenderer = class extends Renderer3D {
     }
     this.writeUniformFloats(shaderProgram, "skinned", 1, isSkinned ? 1 : 0);
     if (isSkinned) {
-      this.#jointBlockBuffer.upload(jointMatrices);
+      this.uploadJointMatrices(jointMatrices);
     }
   }
   bindTextureUnit(unit, texture) {
@@ -45347,7 +45366,7 @@ var ToonRenderer = class extends Renderer3D {
     super.forgetAllUniformValues();
   }
   beginFrame(viewProjectionMatrix, renderOrigin = null) {
-    this.#textureQualityTracker.applyIfChanged(this.getWebGL2RenderingContext());
+    this.applyTextureQuality();
     this.followQualitySettings();
     this.refreshShadowInputs();
     super.beginFrame(viewProjectionMatrix, renderOrigin);
@@ -46195,9 +46214,6 @@ var ToonRenderer = class extends Renderer3D {
   }
   getAmbientOcclusionTexture() {
     return this.#ambientOcclusionInput !== null ? this.#ambientOcclusionInput.texture : null;
-  }
-  getColorSpace() {
-    return this.#colorSpace;
   }
   getSolidProgram(material = null) {
     const programSet = this.readProgramSet(material, null);
@@ -68796,6 +68812,7 @@ var WebSocketClient = class extends Object2 {
 };
 var System172 = globalThis;
 export {
+  ATTRIBUTE_LOCATIONS_3D,
   AUTOMATIC_STREAMING_BYTE_THRESHOLD,
   Action,
   AmbientOcclusionEffect,
@@ -68884,6 +68901,7 @@ export {
   InputActions,
   InputDevice,
   InputManager,
+  InstanceLayout3D,
   JOINT_BLOCK_GLSL,
   JOINT_BLOCK_MAXIMUM,
   JsonAsset,
@@ -69056,7 +69074,7 @@ export {
   ToonDrawItem,
   ToonDrawQueue,
   ToonDrawStage,
-  ToonInstanceLayout,
+  InstanceLayout3D as ToonInstanceLayout,
   ToonLightResponse,
   ToonLightSet,
   ToonMatcapBlend,
