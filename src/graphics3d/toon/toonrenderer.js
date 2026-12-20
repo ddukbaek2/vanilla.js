@@ -486,6 +486,9 @@ const TOON_DRAW_FEATURE_ALL = 16383;
 // - 나머지 비트는 그 칸 안의 몸 기능 갈래를 고른다. 꺼진 그리기는 모프를 넣기 전과 같은 프로그램을 쓴다.
 // - 그리기 갈래 비트와 겹치지 않게 높은 자리에 둔다. (갈래가 늘어도 그대로, 32 비트 부호 칸은 쓰지 않는다)
 const TOON_DRAW_FEATURE_MORPH = 1073741824;
+// LOD 교차 페이드 디더 비트. (그리기 낱말, 몸 조각 셰이더의 갈래가 아니라 몸, 바깥선 껍데기, 그림자 깊이 조각 셰이더 넷에 TOON_LOD_FADE_GLSL 을 넣은 프로그램 칸을 고른다, 꼴의 lodFade 가 1 보다 작은 그리기만 켠다)
+// - 모든 갈래 비트(TOON_DRAW_FEATURE_ALL) 밖에 둔다. 꺼진 그리기는 디더를 넣기 전과 바이트까지 같은 프로그램을 쓴다. (유니티 LOD_FADE_CROSSFADE 셰이더 변형)
+const TOON_DRAW_FEATURE_LOD_FADE = 16384;
 const TOON_LIGHT_FEATURE_RAMP_TEXTURE = 1;
 const TOON_LIGHT_FEATURE_SHADE_STOPS = 2;
 const TOON_LIGHT_FEATURE_RIM = 4;
@@ -611,7 +614,7 @@ function readQualityFeatureMasks(toonFeatureMask) {
 }
 
 //==============================================================================
-// 두 낱말이 모든 갈래를 켰는지. (그렇면 갈래를 지우지 않은 기본 몸 프로그램을 쓴다, 모프 비트는 보지 않는다)
+// 두 낱말이 모든 갈래를 켰는지. (그렇면 갈래를 지우지 않은 기본 몸 프로그램을 쓴다, 모프 비트와 LOD 교차 페이드 비트는 보지 않는다)
 //==============================================================================
 /**
  * @param { number } featureMask - 그리기 낱말.
@@ -1547,6 +1550,39 @@ void main() {
 }
 `;
 
+// LOD 교차 페이드 디더. (TOON_DRAW_FEATURE_LOD_FADE 프로그램 칸의 조각 셰이더 넷이 main 바로 앞에 넣고, main 첫 줄에서 부른다, LodGroup 머리말)
+// - 화면 화소의 4x4 순서 디더(바이어 행렬) 문턱 (번호 + 0.5) / 16 을 그리기마다의 lodFade 와 견주어 버린다.
+//   lodFade 가 0 이상이면 문턱이 lodFade 이상인 화소를, 음수면 문턱이 -lodFade 보다 작은 화소를 버린다. x 와 -x 는 서로 엇갈린 화소를 남긴다. (유니티 unity_LODFade.x 꼴)
+// - 바이어 번호: a = x ^ y 일 때 ((a & 1) << 3) | ((y & 1) << 2) | (a & 2) | ((y >> 1) & 1). (행 y 의 0 8 2 10 / 12 4 14 6 / 3 11 1 9 / 15 7 13 5, gl_FragCoord 의 정수 자리를 4 로 나눈 나머지)
+const TOON_LOD_FADE_GLSL = `uniform highp float lodFade;
+void applyLodFade() {
+	ivec2 cell = ivec2(gl_FragCoord.xy) & 3;
+	int crossed = cell.x ^ cell.y;
+	int ditherIndex = ((crossed & 1) << 3) | ((cell.y & 1) << 2) | (crossed & 2) | ((cell.y >> 1) & 1);
+	float threshold = (float(ditherIndex) + 0.5) / 16.0;
+	if (lodFade >= 0.0 ? threshold >= lodFade : threshold < -lodFade) {
+		discard;
+	}
+}
+`;
+const TOON_LOD_FADE_MAIN_TEXT = "\nvoid main() {\n"; // 디더를 넣을 자리. (조각 셰이더의 마지막 main)
+
+//==============================================================================
+// 조각 셰이더에 LOD 교차 페이드 디더 넣기. (마지막 main 바로 앞에 TOON_LOD_FADE_GLSL, main 첫 줄에 applyLodFade 부르기)
+//==============================================================================
+/**
+ * @param { string } fragmentShader - 조각 셰이더 소스.
+ * @returns { string } 디더를 넣은 소스.
+ */
+function insertLodFadeDither(fragmentShader) {
+	const mainIndex = fragmentShader.lastIndexOf(TOON_LOD_FADE_MAIN_TEXT);
+	if (mainIndex < 0) {
+		throw new System.Error("toon fragment shader has no main for the LOD fade dither");
+	}
+	const bodyIndex = mainIndex + TOON_LOD_FADE_MAIN_TEXT.length;
+	return fragmentShader.slice(0, mainIndex + 1) + TOON_LOD_FADE_GLSL + fragmentShader.slice(mainIndex + 1, bodyIndex) + "\tapplyLodFade();\n" + fragmentShader.slice(bodyIndex);
+}
+
 
 //==============================================================================
 // 머티리얼과 인스턴스 꼴로 세 프로그램의 소스 짓기. (둘 다 null 이면 기본 프로그램)
@@ -1558,6 +1594,7 @@ void main() {
  * @param { string } [colorSpace] - 색 공간. (ColorSpace, 기본은 엔진의 색 공간, linear 면 소스마다 #define VANILLA_COLOR_SPACE_LINEAR 1 이 들어간다)
  * @param { Array<string> } [disabledFeatures] - 몸 조각 셰이더에서 컴파일 때 지울 기능 갈래. (baseTexture, emissiveTexture, decalTexture, matcap, angelRing, rampTexture, shadeStops, rim, shadeRim, shadow, intensityLimit, normalMap, boxProjection, maskTexture, shadeColorTexture, faceShadowTexture, hairHighlight, hairShiftTexture, pointSpot, pointDecay, pointRange, alphaTest, pointLights, specular 가운데, 기본은 없음, 지운 갈래를 그리기 때 켜면 그 갈래는 그려지지 않는다. 렌더러는 그리기가 쓰지 않는 갈래를 스스로 알아 넘긴다)
  * @param { boolean } [isMorphed] - 세 정점 셰이더에 모프 타깃(TOON_MORPH_GLSL)을 넣을지. (기본 false 면 소스가 모프를 넣기 전과 바이트까지 같다, 렌더러는 모프 가중치를 쓰는 그리기만 참으로 짓는다)
+ * @param { boolean } [isLodFaded] - 조각 셰이더 넷(몸, 바깥선, 그림자 깊이, 알파 시험 그림자 깊이)에 LOD 교차 페이드 디더를 넣을지. (기본 false 면 소스가 디더를 넣기 전과 바이트까지 같다, 렌더러는 꼴의 lodFade 가 1 보다 작은 그리기만 참으로 짓는다)
  * @returns { object } 세 프로그램의 소스와 어트리뷰트 자리. ({ solidVertexShader, solidFragmentShader, outlineVertexShader, outlineFragmentShader, depthVertexShader, depthFragmentShader, depthAlphaTestVertexShader, depthAlphaTestFragmentShader, attributeLocationTable }, depthAlphaTest 둘은 alphaCutoff 를 준 그리기의 그림자 깊이)
  * @example <caption>머티리얼과 인스턴스 꼴로 지은 몸 프로그램을 직접 컴파일해 보기</caption>
  * import { composeToonProgramSources, ToonMaterial, ToonInstanceLayout } from "./vanilla.js";
@@ -1573,7 +1610,7 @@ void main() {
  * }
  * context.deleteShader(shader);
  */
-export function composeToonProgramSources(material, instanceLayout, isAmbientOcclusion = false, colorSpace = readEngineColorSpace(), disabledFeatures = [], isMorphed = false) {
+export function composeToonProgramSources(material, instanceLayout, isAmbientOcclusion = false, colorSpace = readEngineColorSpace(), disabledFeatures = [], isMorphed = false, isLodFaded = false) {
 	const featureList = disabledFeatures;
 	let fragmentDefines = isAmbientOcclusion ? "#define TOON_AMBIENT_OCCLUSION\n" : "";
 	for (const feature of featureList) {
@@ -1598,15 +1635,17 @@ export function composeToonProgramSources(material, instanceLayout, isAmbientOcc
 			}
 		}
 	}
+	// LOD 교차 페이드 칸은 조각 셰이더 넷에 디더를 넣는다. (아니면 넣기 전과 같은 글)
+	const readFragment = (fragmentShader) => (isLodFaded ? insertLodFadeDither(fragmentShader) : fragmentShader);
 	return {
 		solidVertexShader: addColorSpaceDefine(vertexHead + SOLID_VERTEX_BODY, colorSpace),
-		solidFragmentShader: addColorSpaceDefine(fragmentHead + uniformChunk + surfaceChunk + lightChunk + SOLID_FRAGMENT_BODY, colorSpace),
+		solidFragmentShader: addColorSpaceDefine(readFragment(fragmentHead + uniformChunk + surfaceChunk + lightChunk + SOLID_FRAGMENT_BODY), colorSpace),
 		outlineVertexShader: addColorSpaceDefine(vertexHead + OUTLINE_VERTEX_BODY, colorSpace),
-		outlineFragmentShader: addColorSpaceDefine(OUTLINE_FRAGMENT_SHADER, colorSpace),
+		outlineFragmentShader: addColorSpaceDefine(readFragment(OUTLINE_FRAGMENT_SHADER), colorSpace),
 		depthVertexShader: addColorSpaceDefine(vertexHead + DEPTH_VERTEX_BODY, colorSpace),
-		depthFragmentShader: addColorSpaceDefine(DEPTH_FRAGMENT_SHADER, colorSpace),
+		depthFragmentShader: addColorSpaceDefine(readFragment(DEPTH_FRAGMENT_SHADER), colorSpace),
 		depthAlphaTestVertexShader: addColorSpaceDefine(vertexHead + DEPTH_ALPHA_TEST_VERTEX_BODY, colorSpace),
-		depthAlphaTestFragmentShader: addColorSpaceDefine(DEPTH_ALPHA_TEST_FRAGMENT_SHADER, colorSpace),
+		depthAlphaTestFragmentShader: addColorSpaceDefine(readFragment(DEPTH_ALPHA_TEST_FRAGMENT_SHADER), colorSpace),
 		attributeLocationTable: attributeLocationTable,
 	};
 }
@@ -1616,14 +1655,14 @@ export function composeToonProgramSources(material, instanceLayout, isAmbientOcc
 // - 몸 패스는 두 마스크가 모든 갈래를 켰으면 기본 몸이고, 아니면 꺼진 갈래를 지운 몸이다. 바깥선과 그림자 깊이는 갈래를 지우지 않는다.
 //==============================================================================
 /**
- * @param { object } request - Shader.readProgramSources 가 푼 요청. ({ pass, material, instanceLayout, materialKeywordMask, sceneKeywordMask, isMorphed, isAmbientOcclusion, isAlphaTested, colorSpace, indirectMode })
+ * @param { object } request - Shader.readProgramSources 가 푼 요청. ({ pass, material, instanceLayout, materialKeywordMask, sceneKeywordMask, isMorphed, isLodFaded, isAmbientOcclusion, isAlphaTested, colorSpace, indirectMode })
  * @returns { object | null } { vertexShader, fragmentShader, attributeLocationTable } (모르는 패스면 null)
  */
 function composeToonShaderSources(request) {
 	const isVariant = request.pass === ShaderPass.forward && !TOON_SHADER.isFullKeywordMask(request.materialKeywordMask, request.sceneKeywordMask);
 	const disabledFeatures = isVariant ? TOON_SHADER.readDisabledKeywordList(request.materialKeywordMask, request.sceneKeywordMask) : [];
 	const colorSpace = request.colorSpace !== undefined ? request.colorSpace : readEngineColorSpace();
-	const sources = composeToonProgramSources(request.material, request.instanceLayout, request.isAmbientOcclusion, colorSpace, disabledFeatures, request.isMorphed);
+	const sources = composeToonProgramSources(request.material, request.instanceLayout, request.isAmbientOcclusion, colorSpace, disabledFeatures, request.isMorphed, request.isLodFaded);
 	switch (request.pass) {
 		case ShaderPass.forward: {
 			return { vertexShader: sources.solidVertexShader, fragmentShader: sources.solidFragmentShader, attributeLocationTable: sources.attributeLocationTable };
@@ -1971,7 +2010,8 @@ const DRAW_STATE_IS_HAIR_HIGHLIGHTED = 36;
 export const DRAW_STATE_IS_DRAWN_AFTER_POST_PROCESS = 37; // isDrawnAfterPostProcess 가 true. (그리기 줄이 후처리 뒤 그리기 자리로 보낸다)
 export const DRAW_STATE_MORPH_WEIGHTS = 38; // 꼴의 morphWeights 나 null. (null 이면 모형의 기본 가중치)
 export const DRAW_STATE_ALPHA_CUTOFF = 39; // 꼴의 alphaCutoff. (없으면 0, 0 보다 크면 그림자 깊이도 알파 시험 프로그램으로 그린다)
-const DRAW_STATE_COUNT = 40;
+export const DRAW_STATE_LOD_FADE = 40; // 꼴의 lodFade. (-1 ~ 1, 없거나 수가 아니면 1, 1 보다 작으면 LOD 교차 페이드 디더 칸으로 그린다)
+const DRAW_STATE_COUNT = 41;
 
 //==============================================================================
 // 자동 인스턴싱으로 묶을 수 있는 푼 칸인지. (그리기 줄이 같은 모형, 같은 재질 블록의 이어진 것을 drawMeshBatch 한 번으로 그린다)
@@ -2064,7 +2104,22 @@ function writeDrawState(state, options) {
 	state[DRAW_STATE_HAIR_SHIFT_TEXTURE] = state[DRAW_STATE_IS_HAIR_HIGHLIGHTED] ? readTexture(options.hairShiftTexture) : null;
 	state[DRAW_STATE_MORPH_WEIGHTS] = options.morphWeights !== undefined && options.morphWeights !== null ? options.morphWeights : null;
 	state[DRAW_STATE_ALPHA_CUTOFF] = options.alphaCutoff !== undefined ? options.alphaCutoff : 0;
-	state[DRAW_STATE_FEATURE_BITS] = (state[DRAW_STATE_BASE_COLOR_TEXTURE] !== null ? TOON_DRAW_FEATURE_BASE_TEXTURE : 0) | (state[DRAW_STATE_EMISSIVE_TEXTURE] !== null ? TOON_DRAW_FEATURE_EMISSIVE_TEXTURE : 0) | (state[DRAW_STATE_DECAL_TEXTURE] !== null ? TOON_DRAW_FEATURE_DECAL_TEXTURE : 0) | (state[DRAW_STATE_MATCAP_TEXTURE] !== null ? TOON_DRAW_FEATURE_MATCAP : 0) | (state[DRAW_STATE_ANGEL_RING_TEXTURE] !== null ? TOON_DRAW_FEATURE_ANGEL_RING : 0) | (options.receivesShadow !== false ? TOON_DRAW_FEATURE_SHADOW : 0) | (state[DRAW_STATE_NORMAL_TEXTURE] !== null ? TOON_DRAW_FEATURE_NORMAL_MAP : 0) | (state[DRAW_STATE_BOX_PROJECTION_SCALE] > 0 ? TOON_DRAW_FEATURE_BOX_PROJECTION : 0) | (state[DRAW_STATE_MASK_TEXTURE] !== null ? TOON_DRAW_FEATURE_MASK_TEXTURE : 0) | (state[DRAW_STATE_SHADE_COLOR_TEXTURE] !== null ? TOON_DRAW_FEATURE_SHADE_COLOR_TEXTURE : 0) | (state[DRAW_STATE_FACE_SHADOW_TEXTURE] !== null ? TOON_DRAW_FEATURE_FACE_SHADOW_TEXTURE : 0) | (state[DRAW_STATE_IS_HAIR_HIGHLIGHTED] ? TOON_DRAW_FEATURE_HAIR_HIGHLIGHT : 0) | (state[DRAW_STATE_HAIR_SHIFT_TEXTURE] !== null ? TOON_DRAW_FEATURE_HAIR_SHIFT_TEXTURE : 0) | (state[DRAW_STATE_ALPHA_CUTOFF] > 0 ? TOON_DRAW_FEATURE_ALPHA_TEST : 0);
+	state[DRAW_STATE_LOD_FADE] = readLodFade(options.lodFade);
+	state[DRAW_STATE_FEATURE_BITS] = (state[DRAW_STATE_BASE_COLOR_TEXTURE] !== null ? TOON_DRAW_FEATURE_BASE_TEXTURE : 0) | (state[DRAW_STATE_EMISSIVE_TEXTURE] !== null ? TOON_DRAW_FEATURE_EMISSIVE_TEXTURE : 0) | (state[DRAW_STATE_DECAL_TEXTURE] !== null ? TOON_DRAW_FEATURE_DECAL_TEXTURE : 0) | (state[DRAW_STATE_MATCAP_TEXTURE] !== null ? TOON_DRAW_FEATURE_MATCAP : 0) | (state[DRAW_STATE_ANGEL_RING_TEXTURE] !== null ? TOON_DRAW_FEATURE_ANGEL_RING : 0) | (options.receivesShadow !== false ? TOON_DRAW_FEATURE_SHADOW : 0) | (state[DRAW_STATE_NORMAL_TEXTURE] !== null ? TOON_DRAW_FEATURE_NORMAL_MAP : 0) | (state[DRAW_STATE_BOX_PROJECTION_SCALE] > 0 ? TOON_DRAW_FEATURE_BOX_PROJECTION : 0) | (state[DRAW_STATE_MASK_TEXTURE] !== null ? TOON_DRAW_FEATURE_MASK_TEXTURE : 0) | (state[DRAW_STATE_SHADE_COLOR_TEXTURE] !== null ? TOON_DRAW_FEATURE_SHADE_COLOR_TEXTURE : 0) | (state[DRAW_STATE_FACE_SHADOW_TEXTURE] !== null ? TOON_DRAW_FEATURE_FACE_SHADOW_TEXTURE : 0) | (state[DRAW_STATE_IS_HAIR_HIGHLIGHTED] ? TOON_DRAW_FEATURE_HAIR_HIGHLIGHT : 0) | (state[DRAW_STATE_HAIR_SHIFT_TEXTURE] !== null ? TOON_DRAW_FEATURE_HAIR_SHIFT_TEXTURE : 0) | (state[DRAW_STATE_ALPHA_CUTOFF] > 0 ? TOON_DRAW_FEATURE_ALPHA_TEST : 0) | (state[DRAW_STATE_LOD_FADE] < 1 ? TOON_DRAW_FEATURE_LOD_FADE : 0);
+}
+
+//==============================================================================
+// 그리기 꼴의 lodFade 풀기. (LodGroup.getLevelFade 의 값, 수가 아니거나 주지 않으면 1, -1 ~ 1 로 자른다)
+//==============================================================================
+/**
+ * @param { number | undefined } lodFade - 꼴의 lodFade.
+ * @returns { number } -1 ~ 1. (1 이면 디더 없음)
+ */
+function readLodFade(lodFade) {
+	if (typeof lodFade !== "number" || !System.Number.isFinite(lodFade)) {
+		return 1;
+	}
+	return System.Math.min(System.Math.max(lodFade, -1), 1);
 }
 
 //==============================================================================
@@ -2124,6 +2179,20 @@ function isMorphedProgramRequest(request) {
 }
 
 //==============================================================================
+// 미리 짓기 요청이 LOD 교차 페이드 디더를 넣은 프로그램 칸을 쓰는지. (ToonDrawQueue.readProgramRequests 의 isLodFaded, 없으면 몸 기능 비트의 LOD 교차 페이드 비트)
+//==============================================================================
+/**
+ * @param { object } request - { featureMask, isLodFaded } (isLodFaded 는 없을 수 있다)
+ * @returns { boolean } LOD 교차 페이드 칸이면 참.
+ */
+function isLodFadedProgramRequest(request) {
+	if (request.isLodFaded !== undefined) {
+		return request.isLodFaded === true;
+	}
+	return request.featureMask >= 0 && (request.featureMask & TOON_DRAW_FEATURE_LOD_FADE) !== 0;
+}
+
+//==============================================================================
 // 툰 렌더러. (MeshBuilder 와 readGlbArrays 의 배열을 한 색 재질과 바깥선으로 그린다)
 // - Renderer3D 를 상속한다. 프레임 시작과 끝, GL 상태 적어 두기와 되돌리기, 화면 사각형, 카메라 상대 렌더 원점, 프레임 블록 고리, 프레임 통계는 Renderer3D 의 것이고,
 //   여기서는 beginFrame, forgetAllUniformValues, writeFrameBlockValues, destroy 를 덮어써 품질과 그림자, 툰 유니폼 기억, 프레임 블록의 툰 칸, 툰 자원을 더한다.
@@ -2175,6 +2244,9 @@ function isMorphedProgramRequest(request) {
 //   angelRingColor [r, g, b] (선형 배, 기본 흰색), angelRingOffsetU (0 ~ 0.5, 기본 0), isAngelRingAlpha (기본 false 면 더하고 true 면 텍스처 알파로 덮는다)
 //   천사 고리 UV 는 카메라 기울임만큼 되돌려 돌린다. (readCameraRoll, 유니티 툰 셰이더의 Camera Rolling Stabilizer, 카메라를 기울여도 고리는 머리에 붙어 있다)
 //   morphWeights 는 모프 타깃 가중치다. (타깃 차례의 수 배열, 주지 않으면 모형의 기본 가중치, 아래 모프 타깃)
+//   lodFade (-1 ~ 1, 기본 1) 는 LOD 교차 페이드 값이다. (LodGroup.getLevelFade 의 값을 그대로 준다, 1 보다 작으면 몸, 바깥선 껍데기, 그림자 깊이를 4x4 순서 디더로 지운다)
+//   0 이상이면 디더 문턱이 lodFade 보다 작은 화소를, 음수면 문턱이 -lodFade 이상인 화소를 남긴다. 같은 크기의 x 와 -x 는 서로 엇갈린 화소를 남겨 두 단계가 겹치거나 비지 않는다.
+//   인스턴스마다가 아니라 그리기마다의 값이다. (인스턴스 꼴은 그대로, 값이 다른 그리기는 자동 인스턴싱으로 묶지 않는다, 화면 공간 바깥선의 선의 판은 디더 없이 그린다)
 //   lineId, hasScreenOutline, hasCreaseLine 은 ToonDrawQueue 가 화면 공간 바깥선에 넘기는 값이다. (렌더러는 읽지 않는다)
 //   worldOffset [x, y, z] 는 모형 행렬 앞에 거는 64 비트 월드 옮김이다. (월드 = 옮김 x 모형 행렬, 큰 좌표의 자리를 32 비트 행렬 밖에 든다, drawMeshInstanced 는 인스턴스마다 instance.worldOffset 도 받는다)
 //   행렬에는 그 옮김에서 가까운 자리만 두고 큰 자리는 worldOffset 에 준다. (언리얼 5 큰 월드 좌표의 타일 자리와 상대 행렬 꼴) 영구 인스턴스 버퍼는 버퍼의 자리 전체에 건다.
@@ -2370,6 +2442,7 @@ export class ToonRenderer extends Renderer3D {
 	 * @param { boolean } [isMorphed] - 모프 타깃(TOON_MORPH_GLSL)을 넣은 프로그램인지. (기본 false, 모프 가중치를 쓰는 그리기는 이 프로그램으로 그린다)
 	 * @param { number } [featureMask] - 몸의 그리기 낱말. (기본 -1 이면 모든 갈래를 켠 몸, 렌더러가 그리기 꼴로 정하는 기능 비트와 같은 값을 주면 렌더러가 그 그리기에 짓는 몸과 같은 소스다)
 	 *   비트 i 는 baseTexture, emissiveTexture, decalTexture, matcap, angelRing, shadow, normalMap, boxProjection, maskTexture, shadeColorTexture, faceShadowTexture, hairHighlight, hairShiftTexture, alphaTest 차례이고, 1073741824 는 모프 타깃이다. (모프 비트가 있으면 isMorphed 와 같다, alphaTest 는 alphaCutoff 를 준 그리기)
+	 *   16384 는 LOD 교차 페이드 디더다. (있으면 몸, 바깥선, 그림자 깊이 소스 모두 디더를 넣은 칸의 것, 꼴의 lodFade 가 1 보다 작은 그리기)
 	 * @param { number } [lightFeatureMask] - 몸의 빛 낱말. (기본 0, featureMask 가 0 이상일 때만 본다, 비트 i 는 rampTexture, shadeStops, rim, shadeRim, intensityLimit, pointSpot, pointDecay, pointRange, pointLights, specular 차례, pointLights 는 셰이더에 넘기는 점광이 있을 때, specular 는 하이라이트 세기가 0 보다 클 때)
 	 * @param { boolean } [isShadowAlphaTested] - alphaCutoff 를 준 그리기가 그림자를 드리우는지. (기본 false, 참이면 넷째로 알파 시험 그림자 깊이 프로그램을 붙인다)
 	 * @returns { Array<object> } { vertexShader, fragmentShader, attributeLocationTable } 의 배열. (몸, 바깥선, 그림자 깊이, isShadowAlphaTested 면 알파 시험 그림자 깊이까지)
@@ -2406,7 +2479,8 @@ export class ToonRenderer extends Renderer3D {
 	static readProgramSources(material = null, instanceLayout = null, isAmbientOcclusion = false, colorSpace = readEngineColorSpace(), isMorphed = false, featureMask = -1, lightFeatureMask = 0, isShadowAlphaTested = false) {
 		// 렌더러와 같은 셈: 모든 갈래를 켠 낱말은 기본 몸이고, 아니면 꺼진 갈래를 지운 몸이다. (툰 셰이더 vanilla/toon 의 패스마다, readSolidVariant, startSolidVariant)
 		const isMorphedProgram = isMorphed === true || (featureMask >= 0 && (featureMask & TOON_DRAW_FEATURE_MORPH) !== 0);
-		const request = { material: material, instanceLayout: instanceLayout, materialKeywordMask: featureMask, sceneKeywordMask: featureMask >= 0 ? lightFeatureMask : -1, isMorphed: isMorphedProgram, isAmbientOcclusion: isAmbientOcclusion, colorSpace: colorSpace };
+		const isLodFadedProgram = featureMask >= 0 && (featureMask & TOON_DRAW_FEATURE_LOD_FADE) !== 0;
+		const request = { material: material, instanceLayout: instanceLayout, materialKeywordMask: featureMask, sceneKeywordMask: featureMask >= 0 ? lightFeatureMask : -1, isMorphed: isMorphedProgram, isLodFaded: isLodFadedProgram, isAmbientOcclusion: isAmbientOcclusion, colorSpace: colorSpace };
 		const passList = [ShaderPass.forward, ShaderPass.outline, ShaderPass.shadowCaster];
 		const sourceList = passList.map((pass) => TOON_SHADER.readProgramSources(System.Object.assign({ pass: pass }, request)));
 		if (isShadowAlphaTested === true) {
@@ -2463,11 +2537,12 @@ export class ToonRenderer extends Renderer3D {
 	 * @param { boolean } isAmbientOcclusion - 모서리 어둠 몸 프로그램만 지을 때 true.
 	 * @param { boolean } isDeferred - 컴파일만 맡길 때 true. (ShaderProgram.finishBuild 로 끝낸다)
 	 * @param { boolean } [isMorphed] - 모프 타깃을 넣은 프로그램인지. (기본 false)
+	 * @param { boolean } [isLodFaded] - LOD 교차 페이드 디더를 넣은 프로그램인지. (기본 false)
 	 * @returns { Array<ShaderProgram | null> } 지은 프로그램. (짓지 못하면 던진다, 모든 갈래를 켠 몸이 샘플러 한도를 넘으면 몸 자리가 null)
 	 * @private
 	 */
-	startProgramList(material, instanceLayout, isAmbientOcclusion, isDeferred, isMorphed = false) {
-		const request = { material: material, instanceLayout: instanceLayout, isAmbientOcclusion: isAmbientOcclusion, isMorphed: isMorphed, colorSpace: this.getColorSpace() };
+	startProgramList(material, instanceLayout, isAmbientOcclusion, isDeferred, isMorphed = false, isLodFaded = false) {
+		const request = { material: material, instanceLayout: instanceLayout, isAmbientOcclusion: isAmbientOcclusion, isMorphed: isMorphed, isLodFaded: isLodFaded, colorSpace: this.getColorSpace() };
 		const programList = [];
 		try {
 			// 모든 갈래를 켠 몸이 샘플러 한도를 넘으면 짓지 않는다. (기기에 따라 링크가 실패하니 어느 기기에서나 짓지 않고, 그리기마다 켠 갈래만 지은 몸으로 그린다)
@@ -2499,12 +2574,13 @@ export class ToonRenderer extends Renderer3D {
 	 * @param { number } [featureMask] - 기능 갈래 몸이면 그리기 낱말. (-1 이면 프로그램 칸의 열쇠)
 	 * @param { number } [lightFeatureMask] - 기능 갈래 몸이면 빛 낱말. (프로그램 칸의 열쇠면 보지 않는다, 기본 0)
 	 * @param { boolean } [isMorphed] - 모프 프로그램 칸인지. (기본은 featureMask 의 모프 비트, 프로그램 칸의 열쇠면 false)
-	 * @returns { string } 열쇠. (ShaderProgramCache.readProgramKey 의 열쇠, 머티리얼 번호가 맨 앞, 모프 칸은 /morph 가 붙는다)
+	 * @param { boolean } [isLodFaded] - LOD 교차 페이드 프로그램 칸인지. (기본은 featureMask 의 LOD 교차 페이드 비트, 프로그램 칸의 열쇠면 false)
+	 * @returns { string } 열쇠. (ShaderProgramCache.readProgramKey 의 열쇠, 머티리얼 번호가 맨 앞, 모프 칸은 /morph, LOD 교차 페이드 칸은 /lodFade 가 붙는다)
 	 * @private
 	 */
-	readProgramKey(material, instanceLayout, isAmbientOcclusion, featureMask = -1, lightFeatureMask = 0, isMorphed = featureMask >= 0 && (featureMask & TOON_DRAW_FEATURE_MORPH) !== 0) {
+	readProgramKey(material, instanceLayout, isAmbientOcclusion, featureMask = -1, lightFeatureMask = 0, isMorphed = featureMask >= 0 && (featureMask & TOON_DRAW_FEATURE_MORPH) !== 0, isLodFaded = featureMask >= 0 && (featureMask & TOON_DRAW_FEATURE_LOD_FADE) !== 0) {
 		// 툰 셰이더의 프로그램 캐시 열쇠. (기능 갈래 몸은 몸 패스와 두 마스크, 프로그램 칸은 패스 묶음)
-		return ShaderProgramCache.readProgramKey({ shader: TOON_SHADER, material: material, instanceLayout: instanceLayout, pass: featureMask >= 0 ? ShaderPass.forward : null, isAmbientOcclusion: isAmbientOcclusion, isMorphed: isMorphed, materialKeywordMask: featureMask, sceneKeywordMask: lightFeatureMask });
+		return ShaderProgramCache.readProgramKey({ shader: TOON_SHADER, material: material, instanceLayout: instanceLayout, pass: featureMask >= 0 ? ShaderPass.forward : null, isAmbientOcclusion: isAmbientOcclusion, isMorphed: isMorphed, isLodFaded: isLodFaded, materialKeywordMask: featureMask, sceneKeywordMask: lightFeatureMask });
 	}
 
 	//==============================================================================
@@ -2516,12 +2592,13 @@ export class ToonRenderer extends Renderer3D {
 	 * @param { object | null } [baseProgramSet] - 모서리 어둠 몸 프로그램만 짓고 바깥선과 그림자 깊이는 이 칸의 것을 같이 쓸 때. (기본 null)
 	 * @param { Array<ShaderProgram> | null } [startedProgramList] - 미리 짓기가 컴파일을 맡겨 둔 프로그램. (있으면 새로 컴파일하지 않고 그 결과를 끝내 쓴다, 기본 null)
 	 * @param { boolean } [isMorphed] - 세 정점 셰이더에 모프 타깃을 넣을지. (기본 false)
+	 * @param { boolean } [isLodFaded] - 조각 셰이더에 LOD 교차 페이드 디더를 넣을지. (기본 false)
 	 * @returns { object } 세 프로그램 칸. ({ solid, outline, depth } 마다 { program, kind, frameSerial, lightSet, lightVersion }, 같이 쓰면 isAmbientOcclusion true 와 baseProgramSet, 모든 갈래를 켠 몸이 샘플러 한도를 넘으면 solid 가 null)
 	 * @private
 	 */
-	createProgramSet(material, instanceLayout, baseProgramSet = null, startedProgramList = null, isMorphed = false) {
+	createProgramSet(material, instanceLayout, baseProgramSet = null, startedProgramList = null, isMorphed = false, isLodFaded = false) {
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
-		const programList = startedProgramList !== null ? startedProgramList : this.startProgramList(material, instanceLayout, baseProgramSet !== null, false, isMorphed);
+		const programList = startedProgramList !== null ? startedProgramList : this.startProgramList(material, instanceLayout, baseProgramSet !== null, false, isMorphed, isLodFaded);
 		try {
 			for (const shaderProgram of programList) {
 				if (shaderProgram !== null) {
@@ -2573,11 +2650,12 @@ export class ToonRenderer extends Renderer3D {
 	 * @param { ToonMaterial | null } material - 머티리얼. (null 이면 빈 조각)
 	 * @param { ToonInstanceLayout | null } instanceLayout - 인스턴스 꼴. (null 이면 없음)
 	 * @param { boolean } [isMorphed] - 모프 타깃을 쓰는 그리기인지. (기본 false)
+	 * @param { boolean } [isLodFaded] - LOD 교차 페이드 디더로 그리는 그리기인지. (기본 false)
 	 * @returns { object | null } { solid, outline, depth } 프로그램 칸. (짓지 못했으면 null)
 	 * @private
 	 */
-	readProgramSet(material, instanceLayout, isMorphed = false) {
-		return this.readProgramSetVariant(material, instanceLayout, this.#ambientOcclusionInput !== null, isMorphed);
+	readProgramSet(material, instanceLayout, isMorphed = false, isLodFaded = false) {
+		return this.readProgramSetVariant(material, instanceLayout, this.#ambientOcclusionInput !== null, isMorphed, isLodFaded);
 	}
 
 	//==============================================================================
@@ -2588,22 +2666,23 @@ export class ToonRenderer extends Renderer3D {
 	 * @param { ToonInstanceLayout | null } instanceLayout - 인스턴스 꼴. (null 이면 없음)
 	 * @param { boolean } isAmbientOcclusion - 모서리 어둠 몸 프로그램인지.
 	 * @param { boolean } [isMorphed] - 세 정점 셰이더에 모프 타깃을 넣은 칸인지. (기본 false)
+	 * @param { boolean } [isLodFaded] - 조각 셰이더에 LOD 교차 페이드 디더를 넣은 칸인지. (기본 false)
 	 * @returns { object | null } { solid, outline, depth } 프로그램 칸. (짓지 못했으면 null)
 	 * @private
 	 */
-	readProgramSetVariant(material, instanceLayout, isAmbientOcclusion, isMorphed = false) {
-		if (material === null && instanceLayout === null && !isAmbientOcclusion && !isMorphed) {
+	readProgramSetVariant(material, instanceLayout, isAmbientOcclusion, isMorphed = false, isLodFaded = false) {
+		if (material === null && instanceLayout === null && !isAmbientOcclusion && !isMorphed && !isLodFaded) {
 			return this.#defaultProgramSet;
 		}
 		// 정렬한 그리기 줄은 같은 머티리얼이 이어진다. 마지막에 찾은 것이면 열쇠 글을 짓지 않는다.
 		const lastProgramKey = this.#lastProgramKey;
-		if (lastProgramKey !== null && lastProgramKey.material === material && lastProgramKey.instanceLayout === instanceLayout && lastProgramKey.isAmbientOcclusion === isAmbientOcclusion && lastProgramKey.isMorphed === isMorphed) {
+		if (lastProgramKey !== null && lastProgramKey.material === material && lastProgramKey.instanceLayout === instanceLayout && lastProgramKey.isAmbientOcclusion === isAmbientOcclusion && lastProgramKey.isMorphed === isMorphed && lastProgramKey.isLodFaded === isLodFaded) {
 			return lastProgramKey.programSet;
 		}
-		const key = this.readProgramKey(material, instanceLayout, isAmbientOcclusion, -1, 0, isMorphed);
+		const key = this.readProgramKey(material, instanceLayout, isAmbientOcclusion, -1, 0, isMorphed, isLodFaded);
 		if (this.#programSets.has(key)) {
 			const programSet = this.#programSets.get(key);
-			this.#lastProgramKey = { material: material, instanceLayout: instanceLayout, isAmbientOcclusion: isAmbientOcclusion, isMorphed: isMorphed, programSet: programSet };
+			this.#lastProgramKey = { material: material, instanceLayout: instanceLayout, isAmbientOcclusion: isAmbientOcclusion, isMorphed: isMorphed, isLodFaded: isLodFaded, programSet: programSet };
 			return programSet;
 		}
 		// 미리 짓기가 컴파일을 맡겨 둔 것이 있으면 그것을 끝내 쓴다. (아직 안 끝났으면 여기서 기다린다, 동작은 그 자리에서 짓는 것과 같다)
@@ -2611,7 +2690,7 @@ export class ToonRenderer extends Renderer3D {
 		// 모서리 어둠 몸 프로그램은 바깥선과 그림자 깊이를 기본 칸과 같이 쓴다. 짓지 못하면 (머티리얼 텍스처가 조각 셰이더 유닛을 다 쓴 기기 같은) 모서리 어둠 없이 기본 칸으로 그린다.
 		let baseProgramSet = null;
 		if (isAmbientOcclusion) {
-			baseProgramSet = this.readProgramSetVariant(material, instanceLayout, false, isMorphed);
+			baseProgramSet = this.readProgramSetVariant(material, instanceLayout, false, isMorphed, isLodFaded);
 			if (baseProgramSet === null) {
 				this.deletePendingPrograms(startedProgramList);
 				// 컨텍스트를 잃은 탓이면 기억하지 않는다. (되살린 뒤 다시 짓는다)
@@ -2623,7 +2702,7 @@ export class ToonRenderer extends Renderer3D {
 		}
 		let programSet = null;
 		try {
-			programSet = this.createProgramSet(material, instanceLayout, baseProgramSet, startedProgramList, isMorphed);
+			programSet = this.createProgramSet(material, instanceLayout, baseProgramSet, startedProgramList, isMorphed, isLodFaded);
 		}
 		catch (error) {
 			const name = material !== null && material.getName() !== "" ? material.getName() : key;
@@ -2838,6 +2917,7 @@ export class ToonRenderer extends Renderer3D {
 	 * @param { Array<ToonDrawQueue> } [options.queueList] - 더 읽을 그리기 줄. (나중에 나올 재질이나 인스턴스 꼴을 담은 줄)
 	 * @param { Array<ToonLightSet> } [options.lightSetList] - 그리기 줄의 모든 그리기에 더 맞춰 볼 빛 묶음. (지금 값의 기능 비트를 쓴다)
 	 * @param { Array<string> } [options.shadowFilterList] - 해 그림자를 받는 그리기에 더 맞춰 볼 거르기. (ShadowFilter 의 값, 품질 단계를 바꿀 때 쓸 거르기의 변형을 미리 짓는다, 지금 거르기는 주지 않아도 짓는다)
+	 * @param { boolean } [options.lodFade] - LOD 교차 페이드 디더로 그릴 변형도 짓는다. (기본 false, LodGroup 의 교차 페이드로 장면 중간에 lodFade 를 줄 그리기가 있을 때, 담은 것마다 디더 칸의 몸, 바깥선, 그림자 깊이를 더 짓는다)
 	 * @param { Array<Array<string>> } [options.lightFeatureList] - 더 맞춰 볼 빛 묶음 쪽 기능 조합. (조합마다 "rampTexture", "shadeStops", "rim", "shadeRim", "intensityLimit", "pointSpot", "pointDecay", "pointRange", "pointLights", "specular" 중 그 빛 묶음에 더 켜질 것의 이름, 이미 켜진 것에 더해 맞춰 본다. pointSpot, pointDecay, pointRange 는 점광 가운데 스포트라이트, 거리 감쇠, 반지름을 쓰는 빛이 생길 때, specular 는 하이라이트 세기를 0 보다 크게 할 때. 점광이 나타나거나 사라질 때의 짝(pointLights)은 주지 않아도 늘 짓는다)
 	 * @returns { ToonProgramPrewarm } 미리 짓기의 진행. (isReady, wait)
 	 * @example <caption>장면을 담은 뒤 첫 프레임 앞에 변형을 미리 짓기</caption>
@@ -2877,15 +2957,16 @@ export class ToonRenderer extends Renderer3D {
 		if (!this.#programCache.isParallelCompileSupported()) {
 			for (const request of programRequests.requests) {
 				const isMorphed = isMorphedProgramRequest(request);
-				const programSet = this.readProgramSetVariant(request.material, request.instanceLayout, isAmbientOcclusion, isMorphed);
+				const isLodFaded = isLodFadedProgramRequest(request);
+				const programSet = this.readProgramSetVariant(request.material, request.instanceLayout, isAmbientOcclusion, isMorphed, isLodFaded);
 				const bodyProgramSet = programSet !== null && request.featureMask >= 0 ? this.readBodyProgramSet(programSet, request.material, request.featureMask, request.lightFeatureMask, false) : null;
 				if (bodyProgramSet !== null) {
 					this.readSolidVariant(bodyProgramSet, request.material, request.instanceLayout, request.featureMask, request.lightFeatureMask);
 				}
 				if (request.isShadowAlphaTested === true) {
-					const depthProgramSet = this.readProgramSetVariant(request.material, request.instanceLayout, false, isMorphed);
+					const depthProgramSet = this.readProgramSetVariant(request.material, request.instanceLayout, false, isMorphed, isLodFaded);
 					if (depthProgramSet !== null) {
-						this.readDepthAlphaTestEntry(depthProgramSet, request.material, request.instanceLayout, isMorphed);
+						this.readDepthAlphaTestEntry(depthProgramSet, request.material, request.instanceLayout, isMorphed, isLodFaded);
 					}
 				}
 			}
@@ -2894,17 +2975,17 @@ export class ToonRenderer extends Renderer3D {
 			}
 			return new ToonProgramPrewarm(this, unitList);
 		}
-		const startSet = (material, instanceLayout, isAmbientOcclusionSet, isMorphedSet) => {
-			if (material === null && instanceLayout === null && !isAmbientOcclusionSet && !isMorphedSet) {
+		const startSet = (material, instanceLayout, isAmbientOcclusionSet, isMorphedSet, isLodFadedSet) => {
+			if (material === null && instanceLayout === null && !isAmbientOcclusionSet && !isMorphedSet && !isLodFadedSet) {
 				return;
 			}
-			const key = this.readProgramKey(material, instanceLayout, isAmbientOcclusionSet, -1, 0, isMorphedSet);
+			const key = this.readProgramKey(material, instanceLayout, isAmbientOcclusionSet, -1, 0, isMorphedSet, isLodFadedSet);
 			if (this.#programSets.has(key) || this.#programCache.hasPendingBuild(key)) {
 				return;
 			}
 			try {
-				this.#programCache.setPendingBuild(key, this.startProgramList(material, instanceLayout, isAmbientOcclusionSet, true, isMorphedSet));
-				unitList.push({ isVariant: false, material: material, instanceLayout: instanceLayout, isAmbientOcclusion: isAmbientOcclusionSet, isMorphed: isMorphedSet, featureMask: -1, lightFeatureMask: 0 });
+				this.#programCache.setPendingBuild(key, this.startProgramList(material, instanceLayout, isAmbientOcclusionSet, true, isMorphedSet, isLodFadedSet));
+				unitList.push({ isVariant: false, material: material, instanceLayout: instanceLayout, isAmbientOcclusion: isAmbientOcclusionSet, isMorphed: isMorphedSet, isLodFaded: isLodFadedSet, featureMask: -1, lightFeatureMask: 0 });
 			}
 			catch (error) {
 				// 컨텍스트를 잃은 탓 같은 것은 그릴 때 다시 짓고 알린다.
@@ -2912,9 +2993,10 @@ export class ToonRenderer extends Renderer3D {
 		};
 		for (const request of programRequests.requests) {
 			const isMorphed = isMorphedProgramRequest(request);
-			startSet(request.material, request.instanceLayout, false, isMorphed);
+			const isLodFaded = isLodFadedProgramRequest(request);
+			startSet(request.material, request.instanceLayout, false, isMorphed, isLodFaded);
 			if (isAmbientOcclusion) {
-				startSet(request.material, request.instanceLayout, true, isMorphed);
+				startSet(request.material, request.instanceLayout, true, isMorphed, isLodFaded);
 			}
 		}
 		// 화면 공간 바깥선(또는 모서리 어둠의 미리 그리기)의 모프 선의 판. (선의 판 주인마다 하나)
@@ -2935,19 +3017,20 @@ export class ToonRenderer extends Renderer3D {
 				continue;
 			}
 			const isMorphed = (featureMask & TOON_DRAW_FEATURE_MORPH) !== 0;
+			const isLodFaded = (featureMask & TOON_DRAW_FEATURE_LOD_FADE) !== 0;
 			// 샘플러 한도를 넘는 변형은 짓지 않고, 모서리 어둠을 더해야 넘는 것은 모서리 어둠 없는 변형을 짓는다. (readBodyProgramSet 과 같은 셈)
 			const samplerCount = readMaterialSamplerCount(request.material) + readBuiltinSamplerCount(featureMask, lightFeatureMask);
 			if (samplerCount > TOON_MAXIMUM_SOLID_SAMPLERS) {
 				continue;
 			}
 			const isAmbientOcclusionVariant = isAmbientOcclusion && samplerCount + 1 <= TOON_MAXIMUM_SOLID_SAMPLERS;
-			const setKey = this.readProgramKey(request.material, request.instanceLayout, isAmbientOcclusionVariant, -1, 0, isMorphed);
+			const setKey = this.readProgramKey(request.material, request.instanceLayout, isAmbientOcclusionVariant, -1, 0, isMorphed, isLodFaded);
 			const builtSet = this.#programSets.get(setKey);
 			if (builtSet === null || (builtSet !== undefined && (builtSet.isShared === true || (builtSet.variants !== undefined && builtSet.variants.has(featureMask * TOON_LIGHT_FEATURE_KEY_SCALE + lightFeatureMask))))) {
 				continue;
 			}
 			const key = this.readProgramKey(request.material, request.instanceLayout, isAmbientOcclusionVariant, featureMask, lightFeatureMask);
-			const variantUnit = { isVariant: true, material: request.material, instanceLayout: request.instanceLayout, isAmbientOcclusion: isAmbientOcclusionVariant, isMorphed: isMorphed, featureMask: featureMask, lightFeatureMask: lightFeatureMask };
+			const variantUnit = { isVariant: true, material: request.material, instanceLayout: request.instanceLayout, isAmbientOcclusion: isAmbientOcclusionVariant, isMorphed: isMorphed, isLodFaded: isLodFaded, featureMask: featureMask, lightFeatureMask: lightFeatureMask };
 			if (this.#programCache.hasPendingBuild(key)) {
 				// 앞선 미리 짓기가 맡겨 두고 끝내지 않은 것은 이 미리 짓기가 끝낸다. (점광 고리 짝처럼 그리기가 바로 쓰지 않는 변형이 맡긴 채 남지 않게)
 				unitList.push(variantUnit);
@@ -2967,17 +3050,18 @@ export class ToonRenderer extends Renderer3D {
 				continue;
 			}
 			const isMorphed = isMorphedProgramRequest(request);
-			const builtSet = this.#programSets.get(this.readProgramKey(request.material, request.instanceLayout, false, -1, 0, isMorphed));
+			const isLodFaded = isLodFadedProgramRequest(request);
+			const builtSet = this.#programSets.get(this.readProgramKey(request.material, request.instanceLayout, false, -1, 0, isMorphed, isLodFaded));
 			if (builtSet === null || (builtSet !== undefined && builtSet.depthAlphaTest !== undefined)) {
 				continue;
 			}
-			const key = this.readDepthAlphaTestKey(request.material, request.instanceLayout, isMorphed);
+			const key = this.readDepthAlphaTestKey(request.material, request.instanceLayout, isMorphed, isLodFaded);
 			if (this.#programCache.hasPendingBuild(key)) {
 				continue;
 			}
 			try {
-				this.#programCache.setPendingBuild(key, this.startDepthAlphaTest(request.material, request.instanceLayout, isMorphed, true));
-				unitList.push({ isDepthAlphaTest: true, material: request.material, instanceLayout: request.instanceLayout, isMorphed: isMorphed });
+				this.#programCache.setPendingBuild(key, this.startDepthAlphaTest(request.material, request.instanceLayout, isMorphed, true, isLodFaded));
+				unitList.push({ isDepthAlphaTest: true, material: request.material, instanceLayout: request.instanceLayout, isMorphed: isMorphed, isLodFaded: isLodFaded });
 			}
 			catch (error) {
 				// 위와 같다.
@@ -3011,7 +3095,7 @@ export class ToonRenderer extends Renderer3D {
 		};
 		addMorphLineSource(programRequests.morphLineSource);
 		const keySet = new System.Set();
-		const requestKey = (request) => `${request.material !== null ? request.material.getId() : 0}/${request.instanceLayout !== null ? request.instanceLayout.getId() : 0}/${request.featureMask}/${request.lightFeatureMask}/${isMorphedProgramRequest(request) ? 1 : 0}/${request.isShadowAlphaTested === true ? 1 : 0}`;
+		const requestKey = (request) => `${request.material !== null ? request.material.getId() : 0}/${request.instanceLayout !== null ? request.instanceLayout.getId() : 0}/${request.featureMask}/${request.lightFeatureMask}/${isMorphedProgramRequest(request) ? 1 : 0}/${request.isShadowAlphaTested === true ? 1 : 0}/${isLodFadedProgramRequest(request) ? 1 : 0}`;
 		for (const request of requests) {
 			keySet.add(requestKey(request));
 		}
@@ -3071,7 +3155,7 @@ export class ToonRenderer extends Renderer3D {
 				}
 			}
 			for (const lightFeatureMask of lightFeatureMaskList) {
-				const expanded = { material: request.material, instanceLayout: request.instanceLayout, featureMask: request.featureMask, lightFeatureMask: lightFeatureMask & ~this.#qualityLightFeatureMask, isBodyDrawn: request.isBodyDrawn, isMorphed: isMorphedProgramRequest(request), isShadowAlphaTested: request.isShadowAlphaTested === true };
+				const expanded = { material: request.material, instanceLayout: request.instanceLayout, featureMask: request.featureMask, lightFeatureMask: lightFeatureMask & ~this.#qualityLightFeatureMask, isBodyDrawn: request.isBodyDrawn, isMorphed: isMorphedProgramRequest(request), isLodFaded: isLodFadedProgramRequest(request), isShadowAlphaTested: request.isShadowAlphaTested === true };
 				const key = requestKey(expanded);
 				if (!keySet.has(key)) {
 					keySet.add(key);
@@ -3086,11 +3170,28 @@ export class ToonRenderer extends Renderer3D {
 			if (request.featureMask < 0) {
 				continue;
 			}
-			const twin = { material: request.material, instanceLayout: request.instanceLayout, featureMask: request.featureMask, lightFeatureMask: readPointLightsTwinMask(request.lightFeatureMask) & ~this.#qualityLightFeatureMask, isBodyDrawn: request.isBodyDrawn, isMorphed: isMorphedProgramRequest(request), isShadowAlphaTested: request.isShadowAlphaTested === true };
+			const twin = { material: request.material, instanceLayout: request.instanceLayout, featureMask: request.featureMask, lightFeatureMask: readPointLightsTwinMask(request.lightFeatureMask) & ~this.#qualityLightFeatureMask, isBodyDrawn: request.isBodyDrawn, isMorphed: isMorphedProgramRequest(request), isLodFaded: isLodFadedProgramRequest(request), isShadowAlphaTested: request.isShadowAlphaTested === true };
 			const key = requestKey(twin);
 			if (!keySet.has(key)) {
 				keySet.add(key);
 				requests.push(twin);
+			}
+		}
+		// LOD 교차 페이드 짝. (options.lodFade, 담은 것마다 디더를 넣은 칸과 몸 변형, 유니티 ShaderVariantCollection 에 LOD_FADE_CROSSFADE 를 켠 변형을 같이 넣는 꼴)
+		if (options.lodFade === true) {
+			const pairCount = requests.length;
+			for (let index = 0; index < pairCount; ++index) {
+				const request = requests[index];
+				if (isLodFadedProgramRequest(request)) {
+					continue;
+				}
+				const fadedFeatureMask = request.featureMask >= 0 ? request.featureMask | TOON_DRAW_FEATURE_LOD_FADE : request.featureMask;
+				const faded = { material: request.material, instanceLayout: request.instanceLayout, featureMask: fadedFeatureMask, lightFeatureMask: request.lightFeatureMask, isBodyDrawn: request.isBodyDrawn, isMorphed: isMorphedProgramRequest(request), isLodFaded: true, isShadowAlphaTested: request.isShadowAlphaTested === true };
+				const key = requestKey(faded);
+				if (!keySet.has(key)) {
+					keySet.add(key);
+					requests.push(faded);
+				}
 			}
 		}
 		return { isAmbientOcclusion: isAmbientOcclusion, requests: requests, morphLineSourceList: morphLineSourceList };
@@ -3143,9 +3244,9 @@ export class ToonRenderer extends Renderer3D {
 			}
 			if (unit.isDepthAlphaTest === true) {
 				// 알파 시험 그림자 깊이. (기본 칸이 지어진 뒤 끝내 그 칸에 넣는다, 기본 칸을 짓지 못했으면 버린다)
-				const depthKey = this.readDepthAlphaTestKey(unit.material, unit.instanceLayout, unit.isMorphed);
+				const depthKey = this.readDepthAlphaTestKey(unit.material, unit.instanceLayout, unit.isMorphed, unit.isLodFaded);
 				const depthPending = this.#programCache.getPendingBuild(depthKey);
-				const setKey = this.readProgramKey(unit.material, unit.instanceLayout, false, -1, 0, unit.isMorphed);
+				const setKey = this.readProgramKey(unit.material, unit.instanceLayout, false, -1, 0, unit.isMorphed, unit.isLodFaded);
 				let isDepthDone = depthPending === undefined; // 그릴 때 이미 끝냈거나 머티리얼을 지웠다.
 				if (!isDepthDone && !this.#programCache.hasPendingBuild(setKey)) {
 					const programSet = this.#programSets.get(setKey);
@@ -3154,7 +3255,7 @@ export class ToonRenderer extends Renderer3D {
 						isDepthDone = true;
 					}
 					else if (finishBudget > 0 && depthPending.isBuildComplete()) {
-						this.readDepthAlphaTestEntry(programSet, unit.material, unit.instanceLayout, unit.isMorphed);
+						this.readDepthAlphaTestEntry(programSet, unit.material, unit.instanceLayout, unit.isMorphed, unit.isLodFaded);
 						finishBudget -= 1;
 						isDepthDone = true;
 					}
@@ -3167,23 +3268,23 @@ export class ToonRenderer extends Renderer3D {
 				}
 				continue;
 			}
-			const key = this.readProgramKey(unit.material, unit.instanceLayout, unit.isAmbientOcclusion, unit.featureMask, unit.lightFeatureMask, unit.isMorphed);
+			const key = this.readProgramKey(unit.material, unit.instanceLayout, unit.isAmbientOcclusion, unit.featureMask, unit.lightFeatureMask, unit.isMorphed, unit.isLodFaded);
 			const pending = this.#programCache.getPendingBuild(key);
 			let isDone = false;
 			if (pending === undefined) {
 				isDone = true; // 그릴 때 이미 끝냈거나 머티리얼을 지웠다.
 			}
 			else if (!unit.isVariant) {
-				const baseKey = this.readProgramKey(unit.material, unit.instanceLayout, false, -1, 0, unit.isMorphed);
+				const baseKey = this.readProgramKey(unit.material, unit.instanceLayout, false, -1, 0, unit.isMorphed, unit.isLodFaded);
 				const isBaseWaiting = unit.isAmbientOcclusion && this.#programCache.hasPendingBuild(baseKey);
 				if (!isBaseWaiting && finishBudget > 0 && pending.every((shaderProgram) => shaderProgram === null || shaderProgram.isBuildComplete())) {
-					this.readProgramSetVariant(unit.material, unit.instanceLayout, unit.isAmbientOcclusion, unit.isMorphed);
+					this.readProgramSetVariant(unit.material, unit.instanceLayout, unit.isAmbientOcclusion, unit.isMorphed, unit.isLodFaded);
 					finishBudget -= 1;
 					isDone = true;
 				}
 			}
 			else {
-				const setKey = this.readProgramKey(unit.material, unit.instanceLayout, unit.isAmbientOcclusion, -1, 0, unit.isMorphed);
+				const setKey = this.readProgramKey(unit.material, unit.instanceLayout, unit.isAmbientOcclusion, -1, 0, unit.isMorphed, unit.isLodFaded);
 				if (!this.#programCache.hasPendingBuild(setKey)) {
 					const programSet = this.#programSets.get(setKey);
 					if (programSet === undefined || programSet === null || programSet.isShared === true) {
@@ -3335,7 +3436,7 @@ export class ToonRenderer extends Renderer3D {
 	 * @private
 	 */
 	startSolidVariant(material, instanceLayout, isAmbientOcclusion, featureMask, lightFeatureMask, isDeferred) {
-		const request = { pass: ShaderPass.forward, material: material, instanceLayout: instanceLayout, materialKeywordMask: featureMask, sceneKeywordMask: lightFeatureMask, isAmbientOcclusion: isAmbientOcclusion, isMorphed: (featureMask & TOON_DRAW_FEATURE_MORPH) !== 0, colorSpace: this.getColorSpace() };
+		const request = { pass: ShaderPass.forward, material: material, instanceLayout: instanceLayout, materialKeywordMask: featureMask, sceneKeywordMask: lightFeatureMask, isAmbientOcclusion: isAmbientOcclusion, isMorphed: (featureMask & TOON_DRAW_FEATURE_MORPH) !== 0, isLodFaded: (featureMask & TOON_DRAW_FEATURE_LOD_FADE) !== 0, colorSpace: this.getColorSpace() };
 		return this.#programCache.startProgram(TOON_SHADER, request, isDeferred);
 	}
 
@@ -3346,11 +3447,12 @@ export class ToonRenderer extends Renderer3D {
 	 * @param { ToonMaterial | null } material - 머티리얼.
 	 * @param { ToonInstanceLayout | null } instanceLayout - 인스턴스 꼴.
 	 * @param { boolean } isMorphed - 모프 프로그램 칸인지.
+	 * @param { boolean } [isLodFaded] - LOD 교차 페이드 프로그램 칸인지. (기본 false)
 	 * @returns { string } 열쇠. (툰 셰이더 그림자 깊이 패스의 알파 시험 열쇠)
 	 * @private
 	 */
-	readDepthAlphaTestKey(material, instanceLayout, isMorphed) {
-		return ShaderProgramCache.readProgramKey({ shader: TOON_SHADER, material: material, instanceLayout: instanceLayout, pass: ShaderPass.shadowCaster, isMorphed: isMorphed, isAlphaTested: true });
+	readDepthAlphaTestKey(material, instanceLayout, isMorphed, isLodFaded = false) {
+		return ShaderProgramCache.readProgramKey({ shader: TOON_SHADER, material: material, instanceLayout: instanceLayout, pass: ShaderPass.shadowCaster, isMorphed: isMorphed, isLodFaded: isLodFaded, isAlphaTested: true });
 	}
 
 	//==============================================================================
@@ -3361,11 +3463,12 @@ export class ToonRenderer extends Renderer3D {
 	 * @param { ToonInstanceLayout | null } instanceLayout - 인스턴스 꼴.
 	 * @param { boolean } isMorphed - 모프 타깃을 넣은 프로그램인지.
 	 * @param { boolean } isDeferred - 컴파일만 맡길 때 true.
+	 * @param { boolean } [isLodFaded] - LOD 교차 페이드 디더를 넣은 프로그램인지. (기본 false)
 	 * @returns { ShaderProgram } 지은 프로그램.
 	 * @private
 	 */
-	startDepthAlphaTest(material, instanceLayout, isMorphed, isDeferred) {
-		const request = { pass: ShaderPass.shadowCaster, material: material, instanceLayout: instanceLayout, isMorphed: isMorphed, isAlphaTested: true, colorSpace: this.getColorSpace() };
+	startDepthAlphaTest(material, instanceLayout, isMorphed, isDeferred, isLodFaded = false) {
+		const request = { pass: ShaderPass.shadowCaster, material: material, instanceLayout: instanceLayout, isMorphed: isMorphed, isLodFaded: isLodFaded, isAlphaTested: true, colorSpace: this.getColorSpace() };
 		return this.#programCache.startProgram(TOON_SHADER, request, isDeferred);
 	}
 
@@ -3380,10 +3483,11 @@ export class ToonRenderer extends Renderer3D {
 	 * @param { ToonMaterial | null } material - 머티리얼.
 	 * @param { ToonInstanceLayout | null } instanceLayout - 인스턴스 꼴.
 	 * @param { boolean } isMorphed - 모프 프로그램 칸인지.
+	 * @param { boolean } [isLodFaded] - LOD 교차 페이드 프로그램 칸인지. (기본 false)
 	 * @returns { object } 그림자 깊이 프로그램 칸. ({ program, kind, lightSet, lightVersion }, kind 는 ToonProgramKind.depth)
 	 * @private
 	 */
-	readDepthAlphaTestEntry(programSet, material, instanceLayout, isMorphed) {
+	readDepthAlphaTestEntry(programSet, material, instanceLayout, isMorphed, isLodFaded = false) {
 		const depthProgramSet = programSet.isAmbientOcclusion === true ? programSet.baseProgramSet : programSet;
 		if (depthProgramSet.depthAlphaTest !== undefined) {
 			return depthProgramSet.depthAlphaTest;
@@ -3391,9 +3495,9 @@ export class ToonRenderer extends Renderer3D {
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
 		let entry = depthProgramSet.depth;
 		try {
-			let depthProgram = this.takePendingBuild(this.readDepthAlphaTestKey(material, instanceLayout, isMorphed));
+			let depthProgram = this.takePendingBuild(this.readDepthAlphaTestKey(material, instanceLayout, isMorphed, isLodFaded));
 			if (depthProgram === null) {
-				depthProgram = this.startDepthAlphaTest(material, instanceLayout, isMorphed, false);
+				depthProgram = this.startDepthAlphaTest(material, instanceLayout, isMorphed, false, isLodFaded);
 			}
 			depthProgram.finishBuild();
 			const previousProgram = webGL2RenderingContext.getParameter(webGL2RenderingContext.CURRENT_PROGRAM);
@@ -3724,6 +3828,21 @@ export class ToonRenderer extends Renderer3D {
 	 * renderer.endFrame();
 	 * renderer.deleteTexture(shadeColorTexture);
 	 * renderer.deleteTexture(faceShadowTexture);
+	 * @example <caption>LOD 교차 페이드 (나가는 공은 0.4, 들어오는 상자는 -0.4 로 같은 자리를 엇갈린 디더로 나눠 그린다)</caption>
+	 * import { ToonRenderer, MeshBuilder, createSphereGeometry, createBoxGeometry, Matrix4, Vector3 } from "./vanilla.js";
+	 * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+	 * const sphereBuilder = new MeshBuilder();
+	 * sphereBuilder.addPart(createSphereGeometry(0.6, 32, 16), Matrix4.createIdentity(), "#d0a080", { hasOutline: true });
+	 * const sphereMesh = renderer.createMesh(sphereBuilder.readArrays());
+	 * const boxBuilder = new MeshBuilder();
+	 * boxBuilder.addPart(createBoxGeometry(1, 1, 1), Matrix4.createIdentity(), "#d0a080", { hasOutline: true });
+	 * const boxMesh = renderer.createMesh(boxBuilder.readArrays());
+	 * renderer.beginFrameWithMatrices(Matrix4.createLookAt(Vector3.create(0, 1, 4), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0)), Matrix4.createPerspective(0.8, 1, 0.1, 20));
+	 * renderer.drawMesh(sphereMesh, Matrix4.createIdentity(), { lodFade: 0.4 });
+	 * renderer.drawMesh(boxMesh, Matrix4.createIdentity(), { lodFade: -0.4 });
+	 * renderer.endFrame();
+	 * renderer.deleteMesh(sphereMesh);
+	 * renderer.deleteMesh(boxMesh);
 	 */
 	drawMesh(mesh, modelMatrix, options = EMPTY_OPTIONS) {
 		if (mesh === null) {
@@ -4646,7 +4765,10 @@ export class ToonRenderer extends Renderer3D {
 		// 모프 가중치를 쓰는 그리기는 세 정점 셰이더에 모프를 넣은 칸으로 그린다. (아니면 모프를 넣기 전과 같은 칸)
 		const morphWeights = readActiveMorphWeights(mesh, state[DRAW_STATE_MORPH_WEIGHTS]);
 		const isMorphed = morphWeights !== null;
-		const programSet = this.readProgramSet(material, instanceLayout, isMorphed);
+		// LOD 교차 페이드 그리기(꼴의 lodFade 가 1 보다 작음)는 네 조각 셰이더에 디더를 넣은 칸으로 그린다. (아니면 넣기 전과 같은 칸)
+		const lodFade = state[DRAW_STATE_LOD_FADE];
+		const isLodFaded = lodFade < 1;
+		const programSet = this.readProgramSet(material, instanceLayout, isMorphed, isLodFaded);
 		if (programSet === null) {
 			return;
 		}
@@ -4700,12 +4822,15 @@ export class ToonRenderer extends Renderer3D {
 		// 그림자 패스. (몸의 깊이만, alphaCutoff 를 준 그리기는 바탕 텍스처 알파와 틴트 알파로 버리는 알파 시험 그림자 깊이로)
 		if (this.isShadowPass()) {
 			const isAlphaTested = state[DRAW_STATE_ALPHA_CUTOFF] > 0;
-			const depthEntry = isAlphaTested ? this.readDepthAlphaTestEntry(programSet, material, instanceLayout, isMorphed) : programSet.depth;
+			const depthEntry = isAlphaTested ? this.readDepthAlphaTestEntry(programSet, material, instanceLayout, isMorphed, isLodFaded) : programSet.depth;
 			depthEntry.program.useProgram();
 			this.uploadFrameBlock();
 			this.uploadDrawUniforms(depthEntry.program, modelElements, isSkinned, instancedMode, jointMatrices, instanceOrigin);
 			if (isMorphed) {
 				this.uploadMorphUniforms(depthEntry.program, mesh.morph, morphWeights);
+			}
+			if (isLodFaded) {
+				this.writeUniformFloats(depthEntry.program, "lodFade", 1, lodFade);
 			}
 			if (isAlphaTested) {
 				// 재질 블록과 바탕 텍스처. (몸과 같은 블록, 같은 유닛)
@@ -4752,6 +4877,9 @@ export class ToonRenderer extends Renderer3D {
 			this.uploadDrawUniforms(outlineProgram, modelElements, isSkinned, instancedMode, jointMatrices, instanceOrigin);
 			if (isMorphed) {
 				this.uploadMorphUniforms(outlineProgram, mesh.outlineMorph, morphWeights);
+			}
+			if (isLodFaded) {
+				this.writeUniformFloats(outlineProgram, "lodFade", 1, lodFade);
 			}
 			// 선 값은 블록 하나로. (몸의 재질 블록과 같은 꼴)
 			const outlineBlocks = this.#outlineBlocks;
@@ -4821,6 +4949,9 @@ export class ToonRenderer extends Renderer3D {
 		this.uploadDrawUniforms(solidProgram, modelElements, isSkinned, instancedMode, jointMatrices, instanceOrigin);
 		if (isMorphed) {
 			this.uploadMorphUniforms(solidProgram, mesh.morph, morphWeights);
+		}
+		if (isLodFaded) {
+			this.writeUniformFloats(solidProgram, "lodFade", 1, lodFade);
 		}
 		// 재질 값은 블록 하나로. (값이 같은 블록은 하나, 그리기마다 bindBufferBase 하나, 내보낸 블록이면 다시 푼다)
 		const materialBlock = this.readEntryMaterialBlock(drawEntry, options);

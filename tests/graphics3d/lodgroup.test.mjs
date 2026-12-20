@@ -1,9 +1,9 @@
 //==============================================================================
 // LodGroup 시험. (node tests/graphics3d/lodgroup.test.mjs)
 // - 러스트 판 짝: src/graphics3d/lodgroup.rs 의 시험. (같은 값을 본다)
-// - 화면 높이 비율 셈(원근 시야각, 직교, 원 행렬, 배율), 단계 고르기, 여유, 노드 켜고 끄기, 강제 단계, 프레임마다 한 번, 모형 경계를 본다.
+// - 화면 높이 비율 셈(원근 시야각, 직교, 원 행렬, 배율), 단계 고르기, 여유, 노드 켜고 끄기, 강제 단계, 프레임마다 한 번, 교차 페이드, 모형 경계를 본다.
 //==============================================================================
-import { LodGroup } from "../../src/graphics3d/lodgroup.js";
+import { LodGroup, LodFadeMode } from "../../src/graphics3d/lodgroup.js";
 import { Camera3D } from "../../src/graphics3d/camera3d.js";
 import { Matrix4 } from "../../src/base/matrix4.js";
 import { Vector3 } from "../../src/base/vector3.js";
@@ -177,6 +177,84 @@ function readLevels(lodGroup, distanceList) {
 	finally {
 		delete globalThis.vanillaEngine;
 	}
+}
+
+// 교차 페이드: 시작, 가운데, 끝의 페이드 값, 두 단계의 값은 크기가 같고 부호가 엇갈림, 바꾸는 동안 두 단계 노드를 켬, 되돌아오기, 끔으로와 끔에서, none 으로 끝내기.
+{
+	const fakeEngine = { frameNumber: 0, time: 0, getFrameNumber() { return this.frameNumber; }, getLodBias() { return 1; }, getTimeManager() { return { getTime: () => this.time }; } };
+	const nodeList = [new WorldNode(), new WorldNode(), new WorldNode()];
+	const readFades = (lodGroup) => [0, 1, 2, 3].map((levelIndex) => lodGroup.getLevelFade(levelIndex)).join(",");
+	const readNodes = () => nodeList.map((node) => (node.isVisible() ? 1 : 0)).join("");
+	const step = (lodGroup, time, distance) => {
+		fakeEngine.frameNumber += 1;
+		fakeEngine.time = time;
+		return lodGroup.update(createCamera(distance));
+	};
+	globalThis.vanillaEngine = fakeEngine;
+	try {
+		const lodGroup = createGroup([[nodeList[0]], [nodeList[1]], [nodeList[2]]]);
+		checkEqual(lodGroup.getFadeMode(), LodFadeMode.none, "꼴 기본 none");
+		checkEqual(lodGroup.getCrossFadeDuration(), 0.5, "교차 페이드 길이 기본 0.5 초");
+		lodGroup.setFadeMode("other");
+		lodGroup.setCrossFadeDuration(-1);
+		checkEqual(lodGroup.getFadeMode() + "/" + lodGroup.getCrossFadeDuration(), "none/0.5", "모르는 꼴과 음수 길이는 무시");
+		checkEqual(readFades(lodGroup), "0,0,0,0", "고르기 앞은 모두 0");
+		lodGroup.setFadeMode(LodFadeMode.crossFade);
+		checkEqual(step(lodGroup, 0, 1), 0, "처음 고르기");
+		checkEqual(readFades(lodGroup), "1,0,0,0", "처음은 바꾸지 않음");
+		checkEqual(step(lodGroup, 1, 3), 1, "단계 1 로");
+		checkEqual(readFades(lodGroup), "1,-1,0,0", "시작: 나가는 단계 1, 들어오는 단계 -1");
+		checkEqual(readNodes(), "110", "바꾸는 동안 두 단계 노드를 켬");
+		step(lodGroup, 1.125, 3);
+		checkEqual(readFades(lodGroup), "0.75,-0.75,0,0", "진행 0.25");
+		step(lodGroup, 1.25, 3);
+		checkEqual(lodGroup.getLevelFade(0), -lodGroup.getLevelFade(1), "가운데: 크기가 같고 부호가 엇갈림 (서로 엇갈린 디더)");
+		checkEqual(lodGroup.getLevelFade(0) + (1 + lodGroup.getLevelFade(1)), 1, "보이는 몫의 합은 1");
+		checkEqual(readNodes(), "110", "가운데도 두 단계 노드");
+		step(lodGroup, 1.5, 3);
+		checkEqual(readFades(lodGroup), "0,1,0,0", "끝: 지금 단계만 1");
+		checkEqual(readNodes(), "010", "끝나면 나가는 단계 노드를 끔");
+		// 되돌아오기.
+		step(lodGroup, 2, 1);
+		checkEqual(readFades(lodGroup), "-1,1,0,0", "단계 0 으로 시작");
+		step(lodGroup, 2.1875, 1);
+		checkEqual(readFades(lodGroup), "-0.625,0.625,0,0", "진행 0.375");
+		checkEqual(lodGroup.update(createCamera(3)), 0, "같은 프레임에 다시 부르면 고르지 않음");
+		checkEqual(readFades(lodGroup), "-0.625,0.625,0,0", "같은 프레임은 진행도 그대로");
+		checkEqual(step(lodGroup, 2.1875, 3), 1, "다음 프레임에 단계 1 로 되돌아옴");
+		checkEqual(readFades(lodGroup), "0.375,-0.375,0,0", "되돌아오면 두 단계를 맞바꾸고 보이는 몫이 이어짐 (단계 0 은 0.375 그대로)");
+		checkEqual(readNodes(), "110", "되돌아오는 동안 두 단계 노드");
+		step(lodGroup, 2.5, 3);
+		checkEqual(readFades(lodGroup), "0,1,0,0", "되돌아온 바꾸기의 끝");
+		// 끔으로, 끔에서.
+		checkEqual(step(lodGroup, 3, 30), 3, "끔으로");
+		checkEqual(lodGroup.isCulled(), true, "끔으로 바꾸는 동안도 isCulled");
+		checkEqual(readFades(lodGroup), "0,1,0,0", "끔으로: 마지막 단계가 나간다");
+		checkEqual(readNodes(), "010", "끔으로 바꾸는 동안 나가는 단계 노드는 켬");
+		step(lodGroup, 3.25, 30);
+		checkEqual(readFades(lodGroup), "0,0.5,0,0", "끔으로 진행 0.5");
+		step(lodGroup, 3.5, 30);
+		checkEqual(readFades(lodGroup) + "/" + readNodes(), "0,0,0,0/000", "끔으로 끝");
+		checkEqual(step(lodGroup, 4, 10), 2, "끔에서 단계 2 로");
+		checkEqual(readFades(lodGroup) + "/" + readNodes(), "0,0,-1,0/001", "끔에서: 들어오는 단계만");
+		step(lodGroup, 4.25, 10);
+		checkEqual(lodGroup.getLevelFade(2), -0.5, "끔에서 진행 0.5");
+		lodGroup.setFadeMode(LodFadeMode.none);
+		checkEqual(readFades(lodGroup), "0,0,1,0", "none 으로 바꾸면 바로 끝");
+		// 길이 0 은 바로 바뀐다.
+		lodGroup.setFadeMode(LodFadeMode.crossFade);
+		lodGroup.setCrossFadeDuration(0);
+		step(lodGroup, 5, 1);
+		checkEqual(readFades(lodGroup) + "/" + readNodes(), "1,0,0,0/100", "길이 0 은 바로");
+	}
+	finally {
+		delete globalThis.vanillaEngine;
+	}
+	// 엔진이 없으면 시간이 흐르지 않아 바로 바뀐다.
+	const lodGroup = createGroup();
+	lodGroup.setFadeMode(LodFadeMode.crossFade);
+	readLevels(lodGroup, [1, 3]);
+	checkEqual(readFades(lodGroup), "0,1,0,0", "엔진이 없으면 바로");
 }
 
 // 툰 모형의 경계: 경계 구를 모형 행렬로 옮기고 반지름에 가장 큰 축 길이를 곱한다.

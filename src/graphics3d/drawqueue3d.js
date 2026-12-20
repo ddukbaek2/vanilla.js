@@ -5,7 +5,7 @@ const System = globalThis;
 import { ToonBlendMode } from "./toon/toonmaterial.js";
 import { TOON_SCREEN_OUTLINE_MAXIMUM_LINE_ID } from "./toon/toonscreenoutline.js";
 import { readMatrixDeterminant, ZERO_RENDER_ORIGIN, readRelativeView } from "./renderer3d.js";
-import { writeInstanceBufferSphere, isSameBatchState, DRAW_STATE_JOINT_MATRICES, DRAW_STATE_INDEX_START, DRAW_STATE_INDEX_COUNT, DRAW_STATE_IS_MIRRORED, DRAW_STATE_MATERIAL, DRAW_STATE_IS_TRANSPARENT, DRAW_STATE_HAS_OUTLINE, DRAW_STATE_IS_CULLED, DRAW_STATE_CASTS_SHADOW, DRAW_STATE_LINE_ID, DRAW_STATE_GROUP, DRAW_STATE_IS_DEPTH_PREPASSED, DRAW_STATE_IS_DRAWN_AFTER_POST_PROCESS, DRAW_STATE_BASE_COLOR_TEXTURE, DRAW_STATE_IS_BODY_DRAWN, DRAW_STATE_LIGHT_SET, DRAW_STATE_MORPH_WEIGHTS, DRAW_STATE_ALPHA_CUTOFF, EMPTY_OPTIONS, readActiveMorphWeights, applyEngineFrameTime } from "./toon/toonrenderer.js";
+import { writeInstanceBufferSphere, isSameBatchState, DRAW_STATE_JOINT_MATRICES, DRAW_STATE_INDEX_START, DRAW_STATE_INDEX_COUNT, DRAW_STATE_IS_MIRRORED, DRAW_STATE_MATERIAL, DRAW_STATE_IS_TRANSPARENT, DRAW_STATE_HAS_OUTLINE, DRAW_STATE_IS_CULLED, DRAW_STATE_CASTS_SHADOW, DRAW_STATE_LINE_ID, DRAW_STATE_GROUP, DRAW_STATE_IS_DEPTH_PREPASSED, DRAW_STATE_IS_DRAWN_AFTER_POST_PROCESS, DRAW_STATE_BASE_COLOR_TEXTURE, DRAW_STATE_IS_BODY_DRAWN, DRAW_STATE_LIGHT_SET, DRAW_STATE_MORPH_WEIGHTS, DRAW_STATE_ALPHA_CUTOFF, DRAW_STATE_LOD_FADE, EMPTY_OPTIONS, readActiveMorphWeights, applyEngineFrameTime } from "./toon/toonrenderer.js";
 import { ShadowUpdateMode } from "./shadowmap.js";
 import { ShaderPass } from "./shader.js";
 import { Matrix4 } from "../base/matrix4.js";
@@ -119,7 +119,7 @@ function readItemShader(renderer, material) {
 
 //==============================================================================
 // 드리우개 기록 쓰기. (그림자 깊이에 닿는 값을 기록과 견주고 새 값으로 바꾼다, 다르면 true)
-// - 모형, 재질, 모형 행렬이나 인스턴스 행렬, 관절 행렬, 모프 가중치, 번호 버퍼의 범위, 화면 밖 거르기, 뒤집기. (틴트, 색, 바깥선 같은 것은 깊이에 닿지 않는다)
+// - 모형, 재질, 모형 행렬이나 인스턴스 행렬, 관절 행렬, 모프 가중치, 번호 버퍼의 범위, 화면 밖 거르기, 뒤집기, LOD 교차 페이드 값. (틴트, 색, 바깥선 같은 것은 깊이에 닿지 않는다)
 //==============================================================================
 /**
  * @param { object } record - { mesh, material, values Float32Array, stableFrameCount, isStatic }
@@ -137,7 +137,7 @@ function writeCasterRecord(record, item) {
 	const alphaTestBlock = item.alphaTestBlock;
 	const alphaTestTexture = alphaTestBlock !== null ? state[DRAW_STATE_BASE_COLOR_TEXTURE] : null;
 	const tintCount = alphaTestBlock !== null && item.instances !== null ? matrixCount : 0;
-	const valueCount = 7 + matrixCount * 16 + tintCount + (instanceBuffer !== null ? 1 : 0) + (jointMatrices !== null ? jointMatrices.length : 0) + (morphWeights !== null ? morphWeights.length : 0);
+	const valueCount = 8 + matrixCount * 16 + tintCount + (instanceBuffer !== null ? 1 : 0) + (jointMatrices !== null ? jointMatrices.length : 0) + (morphWeights !== null ? morphWeights.length : 0);
 	const generation = instanceBuffer !== null ? instanceBuffer.generation : -1;
 	let isChanged = record.mesh !== item.mesh || record.material !== material || record.instanceBuffer !== instanceBuffer || record.generation !== generation || record.alphaTestBlock !== alphaTestBlock || record.alphaTestTexture !== alphaTestTexture;
 	record.mesh = item.mesh;
@@ -187,7 +187,10 @@ function writeCasterRecord(record, item) {
 	index += 1;
 	if (morphWeights !== null) {
 		isChanged = writeRecordValues(values, index, morphWeights, morphWeights.length) || isChanged;
+		index += morphWeights.length;
 	}
+	// LOD 교차 페이드 값. (디더가 그림자 깊이의 모양을 바꾼다)
+	isChanged = writeRecordValue(values, index, state[DRAW_STATE_LOD_FADE]) || isChanged;
 	isChanged = writeCasterWorldOffsets(record, item) || isChanged;
 	return isChanged;
 }
@@ -931,7 +934,7 @@ export class DrawQueue3D {
 	//==============================================================================
 	/**
 	 * @param { object } renderer - ToonRenderer.
-	 * @returns { object } { isAmbientOcclusion, requests, morphLineSource } (requests 는 { material, instanceLayout, featureMask, lightFeatureMask, isBodyDrawn, isMorphed, isShadowAlphaTested } 의 배열, isShadowAlphaTested 는 alphaCutoff 를 준 그림자 드리우개라 알파 시험 그림자 깊이를 쓰는지, isAmbientOcclusion 은 이 줄이 모서리 어둠을 켠 것, morphLineSource 는 모프 선의 판을 지을 ToonScreenOutline 이나 null)
+	 * @returns { object } { isAmbientOcclusion, requests, morphLineSource } (requests 는 { material, instanceLayout, featureMask, lightFeatureMask, isBodyDrawn, isMorphed, isLodFaded, isShadowAlphaTested } 의 배열, isLodFaded 는 꼴의 lodFade 가 1 보다 작아 LOD 교차 페이드 디더 칸을 쓰는지, isShadowAlphaTested 는 alphaCutoff 를 준 그림자 드리우개라 알파 시험 그림자 깊이를 쓰는지, isAmbientOcclusion 은 이 줄이 모서리 어둠을 켠 것, morphLineSource 는 모프 선의 판을 지을 ToonScreenOutline 이나 null)
 	 * @private
 	 */
 	readProgramRequests(renderer) {
@@ -952,6 +955,7 @@ export class DrawQueue3D {
 				const isShadowAlphaTested = !item.isTransparent && !item.isAfterPostProcess && item.castsShadow && state[DRAW_STATE_ALPHA_CUTOFF] > 0; // 알파 시험 그림자 깊이를 쓰는 드리우개. (drawShadowCasters 가 고르는 것과 같은 조건)
 				const mesh = item.mesh;
 				const hasMorphTargets = mesh.morph !== undefined && mesh.morph !== null; // 모프 타깃 텍스처가 없으면 가중치와 상관없이 모프 없이 그린다. (readActiveMorphWeights)
+				const isLodFaded = state[DRAW_STATE_LOD_FADE] < 1;
 				for (let morphState = 0; morphState < 2; ++morphState) {
 					const isMorphed = morphState === 1;
 					if (isMorphed && !hasMorphTargets) {
@@ -959,12 +963,12 @@ export class DrawQueue3D {
 					}
 					const featureMask = isBodyDrawn ? renderer.readFeatureMask(state, isMorphed) : -1;
 					const lightFeatureMask = isBodyDrawn ? renderer.readShadowFeatureMask(featureMask, renderer.readLightFeatureMask(lightSet), renderer.isShadowEnabled()) : 0;
-					const key = `${material !== null ? material.getId() : 0}/${instanceLayout !== null ? instanceLayout.getId() : 0}/${featureMask}/${lightFeatureMask}/${isMorphed ? 1 : 0}/${isShadowAlphaTested ? 1 : 0}`;
+					const key = `${material !== null ? material.getId() : 0}/${instanceLayout !== null ? instanceLayout.getId() : 0}/${featureMask}/${lightFeatureMask}/${isMorphed ? 1 : 0}/${isShadowAlphaTested ? 1 : 0}/${isLodFaded ? 1 : 0}`;
 					if (keySet.has(key)) {
 						continue;
 					}
 					keySet.add(key);
-					requests.push({ material: material, instanceLayout: instanceLayout, featureMask: featureMask, lightFeatureMask: lightFeatureMask, isBodyDrawn: isBodyDrawn, isMorphed: isMorphed, isShadowAlphaTested: isShadowAlphaTested });
+					requests.push({ material: material, instanceLayout: instanceLayout, featureMask: featureMask, lightFeatureMask: lightFeatureMask, isBodyDrawn: isBodyDrawn, isMorphed: isMorphed, isLodFaded: isLodFaded, isShadowAlphaTested: isShadowAlphaTested });
 				}
 				// 선의 판 주인은 모프 모형을 만났을 때만 읽는다. (모서리 어둠의 미리 그리기는 처음 읽을 때 지어지니 모프 없는 장면은 예전 그대로)
 				if (hasMorphTargets && morphLineSource === null && !item.isTransparent && !item.isAfterPostProcess) {

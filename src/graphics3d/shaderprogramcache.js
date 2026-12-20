@@ -103,6 +103,7 @@ export class ShaderProgramCache extends Object {
 	 * @param { string | null } [request.pass] - ShaderPass 의 값. (기본 null 이면 셰이더의 패스 묶음 하나)
 	 * @param { boolean } [request.isAmbientOcclusion] - 모서리 어둠 몸인지. (기본 false)
 	 * @param { boolean } [request.isMorphed] - 모프 타깃을 넣은 것인지. (기본 false)
+	 * @param { boolean } [request.isLodFaded] - LOD 교차 페이드 디더를 넣은 것인지. (기본 false)
 	 * @param { boolean } [request.isAlphaTested] - 알파 시험 그림자 깊이인지. (기본 false)
 	 * @param { number } [request.materialKeywordMask] - 재질 키워드 마스크. (기본 -1 이면 열쇠에 마스크를 넣지 않는다, 모두 켠 기본 변형)
 	 * @param { number } [request.sceneKeywordMask] - 장면 키워드 마스크. (materialKeywordMask 가 0 이상일 때만 넣는다, 기본 0)
@@ -125,6 +126,9 @@ export class ShaderProgramCache extends Object {
 		}
 		if (request.isMorphed === true) {
 			key += "/morph";
+		}
+		if (request.isLodFaded === true) {
+			key += "/lodFade";
 		}
 		if (request.pass !== undefined && request.pass !== null) {
 			key += `/${request.pass}`;

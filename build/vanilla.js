@@ -39516,7 +39516,7 @@ var Shader = class extends Object2 {
     if (!this.hasPass(request.pass)) {
       return null;
     }
-    const resolvedRequest = { pass: request.pass, material: request.material !== void 0 ? request.material : null, instanceLayout: request.instanceLayout !== void 0 ? request.instanceLayout : null, materialKeywordMask: typeof request.materialKeywordMask === "number" ? request.materialKeywordMask : -1, sceneKeywordMask: typeof request.sceneKeywordMask === "number" ? request.sceneKeywordMask : -1, isMorphed: request.isMorphed === true, isAmbientOcclusion: request.isAmbientOcclusion === true, isAlphaTested: request.isAlphaTested === true, colorSpace: request.colorSpace, indirectMode: this.readIndirectMode(request.indirectMode !== void 0 ? request.indirectMode : IndirectMode.hemisphere) };
+    const resolvedRequest = { pass: request.pass, material: request.material !== void 0 ? request.material : null, instanceLayout: request.instanceLayout !== void 0 ? request.instanceLayout : null, materialKeywordMask: typeof request.materialKeywordMask === "number" ? request.materialKeywordMask : -1, sceneKeywordMask: typeof request.sceneKeywordMask === "number" ? request.sceneKeywordMask : -1, isMorphed: request.isMorphed === true, isLodFaded: request.isLodFaded === true, isAmbientOcclusion: request.isAmbientOcclusion === true, isAlphaTested: request.isAlphaTested === true, colorSpace: request.colorSpace, indirectMode: this.readIndirectMode(request.indirectMode !== void 0 ? request.indirectMode : IndirectMode.hemisphere) };
     return this.#composeSources(resolvedRequest);
   }
 };
@@ -42424,6 +42424,9 @@ var ShaderProgramCache = class _ShaderProgramCache extends Object2 {
     if (request.isMorphed === true) {
       key += "/morph";
     }
+    if (request.isLodFaded === true) {
+      key += "/lodFade";
+    }
     if (request.pass !== void 0 && request.pass !== null) {
       key += `/${request.pass}`;
     }
@@ -43018,6 +43021,7 @@ var TOON_DRAW_FEATURE_HAIR_SHIFT_TEXTURE = 4096;
 var TOON_DRAW_FEATURE_ALPHA_TEST = 8192;
 var TOON_DRAW_FEATURE_ALL = 16383;
 var TOON_DRAW_FEATURE_MORPH = 1073741824;
+var TOON_DRAW_FEATURE_LOD_FADE = 16384;
 var TOON_LIGHT_FEATURE_RAMP_TEXTURE = 1;
 var TOON_LIGHT_FEATURE_SHADE_STOPS = 2;
 var TOON_LIGHT_FEATURE_RIM = 4;
@@ -43931,7 +43935,28 @@ void main() {
 	}
 }
 `;
-function composeToonProgramSources(material, instanceLayout, isAmbientOcclusion = false, colorSpace = readEngineColorSpace(), disabledFeatures = [], isMorphed = false) {
+var TOON_LOD_FADE_GLSL = `uniform highp float lodFade;
+void applyLodFade() {
+	ivec2 cell = ivec2(gl_FragCoord.xy) & 3;
+	int crossed = cell.x ^ cell.y;
+	int ditherIndex = ((crossed & 1) << 3) | ((cell.y & 1) << 2) | (crossed & 2) | ((cell.y >> 1) & 1);
+	float threshold = (float(ditherIndex) + 0.5) / 16.0;
+	if (lodFade >= 0.0 ? threshold >= lodFade : threshold < -lodFade) {
+		discard;
+	}
+}
+`;
+var TOON_LOD_FADE_MAIN_TEXT = "\nvoid main() {\n";
+function insertLodFadeDither(fragmentShader) {
+  const mainIndex = fragmentShader.lastIndexOf(TOON_LOD_FADE_MAIN_TEXT);
+  if (mainIndex < 0) {
+    throw new System103.Error("toon fragment shader has no main for the LOD fade dither");
+  }
+  const bodyIndex = mainIndex + TOON_LOD_FADE_MAIN_TEXT.length;
+  return fragmentShader.slice(0, mainIndex + 1) + TOON_LOD_FADE_GLSL + fragmentShader.slice(mainIndex + 1, bodyIndex) + "	applyLodFade();\n" + fragmentShader.slice(bodyIndex);
+}
+__name(insertLodFadeDither, "insertLodFadeDither");
+function composeToonProgramSources(material, instanceLayout, isAmbientOcclusion = false, colorSpace = readEngineColorSpace(), disabledFeatures = [], isMorphed = false, isLodFaded = false) {
   const featureList = disabledFeatures;
   let fragmentDefines = isAmbientOcclusion ? "#define TOON_AMBIENT_OCCLUSION\n" : "";
   for (const feature of featureList) {
@@ -43958,14 +43983,15 @@ ${fragmentDefines}`) : SOLID_FRAGMENT_HEAD;
       }
     }
   }
-  return { solidVertexShader: addColorSpaceDefine(vertexHead + SOLID_VERTEX_BODY, colorSpace), solidFragmentShader: addColorSpaceDefine(fragmentHead + uniformChunk + surfaceChunk + lightChunk + SOLID_FRAGMENT_BODY, colorSpace), outlineVertexShader: addColorSpaceDefine(vertexHead + OUTLINE_VERTEX_BODY, colorSpace), outlineFragmentShader: addColorSpaceDefine(OUTLINE_FRAGMENT_SHADER, colorSpace), depthVertexShader: addColorSpaceDefine(vertexHead + DEPTH_VERTEX_BODY, colorSpace), depthFragmentShader: addColorSpaceDefine(DEPTH_FRAGMENT_SHADER, colorSpace), depthAlphaTestVertexShader: addColorSpaceDefine(vertexHead + DEPTH_ALPHA_TEST_VERTEX_BODY, colorSpace), depthAlphaTestFragmentShader: addColorSpaceDefine(DEPTH_ALPHA_TEST_FRAGMENT_SHADER, colorSpace), attributeLocationTable };
+  const readFragment = __name((fragmentShader) => isLodFaded ? insertLodFadeDither(fragmentShader) : fragmentShader, "readFragment");
+  return { solidVertexShader: addColorSpaceDefine(vertexHead + SOLID_VERTEX_BODY, colorSpace), solidFragmentShader: addColorSpaceDefine(readFragment(fragmentHead + uniformChunk + surfaceChunk + lightChunk + SOLID_FRAGMENT_BODY), colorSpace), outlineVertexShader: addColorSpaceDefine(vertexHead + OUTLINE_VERTEX_BODY, colorSpace), outlineFragmentShader: addColorSpaceDefine(readFragment(OUTLINE_FRAGMENT_SHADER), colorSpace), depthVertexShader: addColorSpaceDefine(vertexHead + DEPTH_VERTEX_BODY, colorSpace), depthFragmentShader: addColorSpaceDefine(readFragment(DEPTH_FRAGMENT_SHADER), colorSpace), depthAlphaTestVertexShader: addColorSpaceDefine(vertexHead + DEPTH_ALPHA_TEST_VERTEX_BODY, colorSpace), depthAlphaTestFragmentShader: addColorSpaceDefine(readFragment(DEPTH_ALPHA_TEST_FRAGMENT_SHADER), colorSpace), attributeLocationTable };
 }
 __name(composeToonProgramSources, "composeToonProgramSources");
 function composeToonShaderSources(request) {
   const isVariant = request.pass === ShaderPass.forward && !TOON_SHADER.isFullKeywordMask(request.materialKeywordMask, request.sceneKeywordMask);
   const disabledFeatures = isVariant ? TOON_SHADER.readDisabledKeywordList(request.materialKeywordMask, request.sceneKeywordMask) : [];
   const colorSpace = request.colorSpace !== void 0 ? request.colorSpace : readEngineColorSpace();
-  const sources = composeToonProgramSources(request.material, request.instanceLayout, request.isAmbientOcclusion, colorSpace, disabledFeatures, request.isMorphed);
+  const sources = composeToonProgramSources(request.material, request.instanceLayout, request.isAmbientOcclusion, colorSpace, disabledFeatures, request.isMorphed, request.isLodFaded);
   switch (request.pass) {
     case ShaderPass.forward: {
       return { vertexShader: sources.solidVertexShader, fragmentShader: sources.solidFragmentShader, attributeLocationTable: sources.attributeLocationTable };
@@ -44199,7 +44225,8 @@ var DRAW_STATE_IS_HAIR_HIGHLIGHTED = 36;
 var DRAW_STATE_IS_DRAWN_AFTER_POST_PROCESS = 37;
 var DRAW_STATE_MORPH_WEIGHTS = 38;
 var DRAW_STATE_ALPHA_CUTOFF = 39;
-var DRAW_STATE_COUNT = 40;
+var DRAW_STATE_LOD_FADE = 40;
+var DRAW_STATE_COUNT = 41;
 function isSameBatchState(state, other) {
   if (state === other) {
     return state[DRAW_STATE_JOINT_MATRICES] === null && state[DRAW_STATE_MORPH_WEIGHTS] === null && state[DRAW_STATE_ON_BEFORE_DRAW] === null && !state[DRAW_STATE_IS_TRANSPARENT];
@@ -44273,9 +44300,17 @@ function writeDrawState(state, options) {
   state[DRAW_STATE_HAIR_SHIFT_TEXTURE] = state[DRAW_STATE_IS_HAIR_HIGHLIGHTED] ? readTexture(options.hairShiftTexture) : null;
   state[DRAW_STATE_MORPH_WEIGHTS] = options.morphWeights !== void 0 && options.morphWeights !== null ? options.morphWeights : null;
   state[DRAW_STATE_ALPHA_CUTOFF] = options.alphaCutoff !== void 0 ? options.alphaCutoff : 0;
-  state[DRAW_STATE_FEATURE_BITS] = (state[DRAW_STATE_BASE_COLOR_TEXTURE] !== null ? TOON_DRAW_FEATURE_BASE_TEXTURE : 0) | (state[DRAW_STATE_EMISSIVE_TEXTURE] !== null ? TOON_DRAW_FEATURE_EMISSIVE_TEXTURE : 0) | (state[DRAW_STATE_DECAL_TEXTURE] !== null ? TOON_DRAW_FEATURE_DECAL_TEXTURE : 0) | (state[DRAW_STATE_MATCAP_TEXTURE] !== null ? TOON_DRAW_FEATURE_MATCAP : 0) | (state[DRAW_STATE_ANGEL_RING_TEXTURE] !== null ? TOON_DRAW_FEATURE_ANGEL_RING : 0) | (options.receivesShadow !== false ? TOON_DRAW_FEATURE_SHADOW : 0) | (state[DRAW_STATE_NORMAL_TEXTURE] !== null ? TOON_DRAW_FEATURE_NORMAL_MAP : 0) | (state[DRAW_STATE_BOX_PROJECTION_SCALE] > 0 ? TOON_DRAW_FEATURE_BOX_PROJECTION : 0) | (state[DRAW_STATE_MASK_TEXTURE] !== null ? TOON_DRAW_FEATURE_MASK_TEXTURE : 0) | (state[DRAW_STATE_SHADE_COLOR_TEXTURE] !== null ? TOON_DRAW_FEATURE_SHADE_COLOR_TEXTURE : 0) | (state[DRAW_STATE_FACE_SHADOW_TEXTURE] !== null ? TOON_DRAW_FEATURE_FACE_SHADOW_TEXTURE : 0) | (state[DRAW_STATE_IS_HAIR_HIGHLIGHTED] ? TOON_DRAW_FEATURE_HAIR_HIGHLIGHT : 0) | (state[DRAW_STATE_HAIR_SHIFT_TEXTURE] !== null ? TOON_DRAW_FEATURE_HAIR_SHIFT_TEXTURE : 0) | (state[DRAW_STATE_ALPHA_CUTOFF] > 0 ? TOON_DRAW_FEATURE_ALPHA_TEST : 0);
+  state[DRAW_STATE_LOD_FADE] = readLodFade(options.lodFade);
+  state[DRAW_STATE_FEATURE_BITS] = (state[DRAW_STATE_BASE_COLOR_TEXTURE] !== null ? TOON_DRAW_FEATURE_BASE_TEXTURE : 0) | (state[DRAW_STATE_EMISSIVE_TEXTURE] !== null ? TOON_DRAW_FEATURE_EMISSIVE_TEXTURE : 0) | (state[DRAW_STATE_DECAL_TEXTURE] !== null ? TOON_DRAW_FEATURE_DECAL_TEXTURE : 0) | (state[DRAW_STATE_MATCAP_TEXTURE] !== null ? TOON_DRAW_FEATURE_MATCAP : 0) | (state[DRAW_STATE_ANGEL_RING_TEXTURE] !== null ? TOON_DRAW_FEATURE_ANGEL_RING : 0) | (options.receivesShadow !== false ? TOON_DRAW_FEATURE_SHADOW : 0) | (state[DRAW_STATE_NORMAL_TEXTURE] !== null ? TOON_DRAW_FEATURE_NORMAL_MAP : 0) | (state[DRAW_STATE_BOX_PROJECTION_SCALE] > 0 ? TOON_DRAW_FEATURE_BOX_PROJECTION : 0) | (state[DRAW_STATE_MASK_TEXTURE] !== null ? TOON_DRAW_FEATURE_MASK_TEXTURE : 0) | (state[DRAW_STATE_SHADE_COLOR_TEXTURE] !== null ? TOON_DRAW_FEATURE_SHADE_COLOR_TEXTURE : 0) | (state[DRAW_STATE_FACE_SHADOW_TEXTURE] !== null ? TOON_DRAW_FEATURE_FACE_SHADOW_TEXTURE : 0) | (state[DRAW_STATE_IS_HAIR_HIGHLIGHTED] ? TOON_DRAW_FEATURE_HAIR_HIGHLIGHT : 0) | (state[DRAW_STATE_HAIR_SHIFT_TEXTURE] !== null ? TOON_DRAW_FEATURE_HAIR_SHIFT_TEXTURE : 0) | (state[DRAW_STATE_ALPHA_CUTOFF] > 0 ? TOON_DRAW_FEATURE_ALPHA_TEST : 0) | (state[DRAW_STATE_LOD_FADE] < 1 ? TOON_DRAW_FEATURE_LOD_FADE : 0);
 }
 __name(writeDrawState, "writeDrawState");
+function readLodFade(lodFade) {
+  if (typeof lodFade !== "number" || !System103.Number.isFinite(lodFade)) {
+    return 1;
+  }
+  return System103.Math.min(System103.Math.max(lodFade, -1), 1);
+}
+__name(readLodFade, "readLodFade");
 function readActiveMorphWeights(mesh, morphWeights) {
   if (mesh === null) {
     return null;
@@ -44309,6 +44344,13 @@ function isMorphedProgramRequest(request) {
   return request.featureMask >= 0 && (request.featureMask & TOON_DRAW_FEATURE_MORPH) !== 0;
 }
 __name(isMorphedProgramRequest, "isMorphedProgramRequest");
+function isLodFadedProgramRequest(request) {
+  if (request.isLodFaded !== void 0) {
+    return request.isLodFaded === true;
+  }
+  return request.featureMask >= 0 && (request.featureMask & TOON_DRAW_FEATURE_LOD_FADE) !== 0;
+}
+__name(isLodFadedProgramRequest, "isLodFadedProgramRequest");
 var ToonRenderer = class extends Renderer3D {
   static {
     __name(this, "ToonRenderer");
@@ -44407,7 +44449,8 @@ var ToonRenderer = class extends Renderer3D {
   }
   static readProgramSources(material = null, instanceLayout = null, isAmbientOcclusion = false, colorSpace = readEngineColorSpace(), isMorphed = false, featureMask = -1, lightFeatureMask = 0, isShadowAlphaTested = false) {
     const isMorphedProgram = isMorphed === true || featureMask >= 0 && (featureMask & TOON_DRAW_FEATURE_MORPH) !== 0;
-    const request = { material, instanceLayout, materialKeywordMask: featureMask, sceneKeywordMask: featureMask >= 0 ? lightFeatureMask : -1, isMorphed: isMorphedProgram, isAmbientOcclusion, colorSpace };
+    const isLodFadedProgram = featureMask >= 0 && (featureMask & TOON_DRAW_FEATURE_LOD_FADE) !== 0;
+    const request = { material, instanceLayout, materialKeywordMask: featureMask, sceneKeywordMask: featureMask >= 0 ? lightFeatureMask : -1, isMorphed: isMorphedProgram, isLodFaded: isLodFadedProgram, isAmbientOcclusion, colorSpace };
     const passList = [ShaderPass.forward, ShaderPass.outline, ShaderPass.shadowCaster];
     const sourceList = passList.map((pass) => TOON_SHADER.readProgramSources(System103.Object.assign({ pass }, request)));
     if (isShadowAlphaTested === true) {
@@ -44445,8 +44488,8 @@ var ToonRenderer = class extends Renderer3D {
     }
     webGL2RenderingContext.useProgram(previousProgram);
   }
-  startProgramList(material, instanceLayout, isAmbientOcclusion, isDeferred, isMorphed = false) {
-    const request = { material, instanceLayout, isAmbientOcclusion, isMorphed, colorSpace: this.getColorSpace() };
+  startProgramList(material, instanceLayout, isAmbientOcclusion, isDeferred, isMorphed = false, isLodFaded = false) {
+    const request = { material, instanceLayout, isAmbientOcclusion, isMorphed, isLodFaded, colorSpace: this.getColorSpace() };
     const programList = [];
     try {
       const isSolidOverLimit = readMaterialSamplerCount(material) + TOON_FULL_BUILTIN_SAMPLER_COUNT + (isAmbientOcclusion ? 1 : 0) > TOON_MAXIMUM_SOLID_SAMPLERS;
@@ -44465,12 +44508,12 @@ var ToonRenderer = class extends Renderer3D {
     }
     return programList;
   }
-  readProgramKey(material, instanceLayout, isAmbientOcclusion, featureMask = -1, lightFeatureMask = 0, isMorphed = featureMask >= 0 && (featureMask & TOON_DRAW_FEATURE_MORPH) !== 0) {
-    return ShaderProgramCache.readProgramKey({ shader: TOON_SHADER, material, instanceLayout, pass: featureMask >= 0 ? ShaderPass.forward : null, isAmbientOcclusion, isMorphed, materialKeywordMask: featureMask, sceneKeywordMask: lightFeatureMask });
+  readProgramKey(material, instanceLayout, isAmbientOcclusion, featureMask = -1, lightFeatureMask = 0, isMorphed = featureMask >= 0 && (featureMask & TOON_DRAW_FEATURE_MORPH) !== 0, isLodFaded = featureMask >= 0 && (featureMask & TOON_DRAW_FEATURE_LOD_FADE) !== 0) {
+    return ShaderProgramCache.readProgramKey({ shader: TOON_SHADER, material, instanceLayout, pass: featureMask >= 0 ? ShaderPass.forward : null, isAmbientOcclusion, isMorphed, isLodFaded, materialKeywordMask: featureMask, sceneKeywordMask: lightFeatureMask });
   }
-  createProgramSet(material, instanceLayout, baseProgramSet = null, startedProgramList = null, isMorphed = false) {
+  createProgramSet(material, instanceLayout, baseProgramSet = null, startedProgramList = null, isMorphed = false, isLodFaded = false) {
     const webGL2RenderingContext = this.getWebGL2RenderingContext();
-    const programList = startedProgramList !== null ? startedProgramList : this.startProgramList(material, instanceLayout, baseProgramSet !== null, false, isMorphed);
+    const programList = startedProgramList !== null ? startedProgramList : this.startProgramList(material, instanceLayout, baseProgramSet !== null, false, isMorphed, isLodFaded);
     try {
       for (const shaderProgram of programList) {
         if (shaderProgram !== null) {
@@ -44513,27 +44556,27 @@ var ToonRenderer = class extends Renderer3D {
     webGL2RenderingContext.useProgram(previousProgram);
     return { solid: solidEntry, outline: createEntry(programList[1], ToonProgramKind.outline), depth: createEntry(programList[2], ToonProgramKind.depth) };
   }
-  readProgramSet(material, instanceLayout, isMorphed = false) {
-    return this.readProgramSetVariant(material, instanceLayout, this.#ambientOcclusionInput !== null, isMorphed);
+  readProgramSet(material, instanceLayout, isMorphed = false, isLodFaded = false) {
+    return this.readProgramSetVariant(material, instanceLayout, this.#ambientOcclusionInput !== null, isMorphed, isLodFaded);
   }
-  readProgramSetVariant(material, instanceLayout, isAmbientOcclusion, isMorphed = false) {
-    if (material === null && instanceLayout === null && !isAmbientOcclusion && !isMorphed) {
+  readProgramSetVariant(material, instanceLayout, isAmbientOcclusion, isMorphed = false, isLodFaded = false) {
+    if (material === null && instanceLayout === null && !isAmbientOcclusion && !isMorphed && !isLodFaded) {
       return this.#defaultProgramSet;
     }
     const lastProgramKey = this.#lastProgramKey;
-    if (lastProgramKey !== null && lastProgramKey.material === material && lastProgramKey.instanceLayout === instanceLayout && lastProgramKey.isAmbientOcclusion === isAmbientOcclusion && lastProgramKey.isMorphed === isMorphed) {
+    if (lastProgramKey !== null && lastProgramKey.material === material && lastProgramKey.instanceLayout === instanceLayout && lastProgramKey.isAmbientOcclusion === isAmbientOcclusion && lastProgramKey.isMorphed === isMorphed && lastProgramKey.isLodFaded === isLodFaded) {
       return lastProgramKey.programSet;
     }
-    const key = this.readProgramKey(material, instanceLayout, isAmbientOcclusion, -1, 0, isMorphed);
+    const key = this.readProgramKey(material, instanceLayout, isAmbientOcclusion, -1, 0, isMorphed, isLodFaded);
     if (this.#programSets.has(key)) {
       const programSet2 = this.#programSets.get(key);
-      this.#lastProgramKey = { material, instanceLayout, isAmbientOcclusion, isMorphed, programSet: programSet2 };
+      this.#lastProgramKey = { material, instanceLayout, isAmbientOcclusion, isMorphed, isLodFaded, programSet: programSet2 };
       return programSet2;
     }
     const startedProgramList = this.takePendingBuild(key);
     let baseProgramSet = null;
     if (isAmbientOcclusion) {
-      baseProgramSet = this.readProgramSetVariant(material, instanceLayout, false, isMorphed);
+      baseProgramSet = this.readProgramSetVariant(material, instanceLayout, false, isMorphed, isLodFaded);
       if (baseProgramSet === null) {
         this.deletePendingPrograms(startedProgramList);
         if (!this.getWebGL2RenderingContext().isContextLost()) {
@@ -44544,7 +44587,7 @@ var ToonRenderer = class extends Renderer3D {
     }
     let programSet = null;
     try {
-      programSet = this.createProgramSet(material, instanceLayout, baseProgramSet, startedProgramList, isMorphed);
+      programSet = this.createProgramSet(material, instanceLayout, baseProgramSet, startedProgramList, isMorphed, isLodFaded);
     } catch (error) {
       const name = material !== null && material.getName() !== "" ? material.getName() : key;
       System103.console.error(`ToonRenderer: \uBA38\uD2F0\uB9AC\uC5BC ${name} \uC758 \uC170\uC774\uB354\uB97C \uC9D3\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.`, error);
@@ -44628,15 +44671,16 @@ var ToonRenderer = class extends Renderer3D {
     if (!this.#programCache.isParallelCompileSupported()) {
       for (const request of programRequests.requests) {
         const isMorphed = isMorphedProgramRequest(request);
-        const programSet = this.readProgramSetVariant(request.material, request.instanceLayout, isAmbientOcclusion, isMorphed);
+        const isLodFaded = isLodFadedProgramRequest(request);
+        const programSet = this.readProgramSetVariant(request.material, request.instanceLayout, isAmbientOcclusion, isMorphed, isLodFaded);
         const bodyProgramSet = programSet !== null && request.featureMask >= 0 ? this.readBodyProgramSet(programSet, request.material, request.featureMask, request.lightFeatureMask, false) : null;
         if (bodyProgramSet !== null) {
           this.readSolidVariant(bodyProgramSet, request.material, request.instanceLayout, request.featureMask, request.lightFeatureMask);
         }
         if (request.isShadowAlphaTested === true) {
-          const depthProgramSet = this.readProgramSetVariant(request.material, request.instanceLayout, false, isMorphed);
+          const depthProgramSet = this.readProgramSetVariant(request.material, request.instanceLayout, false, isMorphed, isLodFaded);
           if (depthProgramSet !== null) {
-            this.readDepthAlphaTestEntry(depthProgramSet, request.material, request.instanceLayout, isMorphed);
+            this.readDepthAlphaTestEntry(depthProgramSet, request.material, request.instanceLayout, isMorphed, isLodFaded);
           }
         }
       }
@@ -44645,25 +44689,26 @@ var ToonRenderer = class extends Renderer3D {
       }
       return new ToonProgramPrewarm(this, unitList);
     }
-    const startSet = __name((material, instanceLayout, isAmbientOcclusionSet, isMorphedSet) => {
-      if (material === null && instanceLayout === null && !isAmbientOcclusionSet && !isMorphedSet) {
+    const startSet = __name((material, instanceLayout, isAmbientOcclusionSet, isMorphedSet, isLodFadedSet) => {
+      if (material === null && instanceLayout === null && !isAmbientOcclusionSet && !isMorphedSet && !isLodFadedSet) {
         return;
       }
-      const key = this.readProgramKey(material, instanceLayout, isAmbientOcclusionSet, -1, 0, isMorphedSet);
+      const key = this.readProgramKey(material, instanceLayout, isAmbientOcclusionSet, -1, 0, isMorphedSet, isLodFadedSet);
       if (this.#programSets.has(key) || this.#programCache.hasPendingBuild(key)) {
         return;
       }
       try {
-        this.#programCache.setPendingBuild(key, this.startProgramList(material, instanceLayout, isAmbientOcclusionSet, true, isMorphedSet));
-        unitList.push({ isVariant: false, material, instanceLayout, isAmbientOcclusion: isAmbientOcclusionSet, isMorphed: isMorphedSet, featureMask: -1, lightFeatureMask: 0 });
+        this.#programCache.setPendingBuild(key, this.startProgramList(material, instanceLayout, isAmbientOcclusionSet, true, isMorphedSet, isLodFadedSet));
+        unitList.push({ isVariant: false, material, instanceLayout, isAmbientOcclusion: isAmbientOcclusionSet, isMorphed: isMorphedSet, isLodFaded: isLodFadedSet, featureMask: -1, lightFeatureMask: 0 });
       } catch (error) {
       }
     }, "startSet");
     for (const request of programRequests.requests) {
       const isMorphed = isMorphedProgramRequest(request);
-      startSet(request.material, request.instanceLayout, false, isMorphed);
+      const isLodFaded = isLodFadedProgramRequest(request);
+      startSet(request.material, request.instanceLayout, false, isMorphed, isLodFaded);
       if (isAmbientOcclusion) {
-        startSet(request.material, request.instanceLayout, true, isMorphed);
+        startSet(request.material, request.instanceLayout, true, isMorphed, isLodFaded);
       }
     }
     for (const morphLineSource of programRequests.morphLineSourceList) {
@@ -44681,18 +44726,19 @@ var ToonRenderer = class extends Renderer3D {
         continue;
       }
       const isMorphed = (featureMask & TOON_DRAW_FEATURE_MORPH) !== 0;
+      const isLodFaded = (featureMask & TOON_DRAW_FEATURE_LOD_FADE) !== 0;
       const samplerCount = readMaterialSamplerCount(request.material) + readBuiltinSamplerCount(featureMask, lightFeatureMask);
       if (samplerCount > TOON_MAXIMUM_SOLID_SAMPLERS) {
         continue;
       }
       const isAmbientOcclusionVariant = isAmbientOcclusion && samplerCount + 1 <= TOON_MAXIMUM_SOLID_SAMPLERS;
-      const setKey = this.readProgramKey(request.material, request.instanceLayout, isAmbientOcclusionVariant, -1, 0, isMorphed);
+      const setKey = this.readProgramKey(request.material, request.instanceLayout, isAmbientOcclusionVariant, -1, 0, isMorphed, isLodFaded);
       const builtSet = this.#programSets.get(setKey);
       if (builtSet === null || builtSet !== void 0 && (builtSet.isShared === true || builtSet.variants !== void 0 && builtSet.variants.has(featureMask * TOON_LIGHT_FEATURE_KEY_SCALE + lightFeatureMask))) {
         continue;
       }
       const key = this.readProgramKey(request.material, request.instanceLayout, isAmbientOcclusionVariant, featureMask, lightFeatureMask);
-      const variantUnit = { isVariant: true, material: request.material, instanceLayout: request.instanceLayout, isAmbientOcclusion: isAmbientOcclusionVariant, isMorphed, featureMask, lightFeatureMask };
+      const variantUnit = { isVariant: true, material: request.material, instanceLayout: request.instanceLayout, isAmbientOcclusion: isAmbientOcclusionVariant, isMorphed, isLodFaded, featureMask, lightFeatureMask };
       if (this.#programCache.hasPendingBuild(key)) {
         unitList.push(variantUnit);
         continue;
@@ -44708,17 +44754,18 @@ var ToonRenderer = class extends Renderer3D {
         continue;
       }
       const isMorphed = isMorphedProgramRequest(request);
-      const builtSet = this.#programSets.get(this.readProgramKey(request.material, request.instanceLayout, false, -1, 0, isMorphed));
+      const isLodFaded = isLodFadedProgramRequest(request);
+      const builtSet = this.#programSets.get(this.readProgramKey(request.material, request.instanceLayout, false, -1, 0, isMorphed, isLodFaded));
       if (builtSet === null || builtSet !== void 0 && builtSet.depthAlphaTest !== void 0) {
         continue;
       }
-      const key = this.readDepthAlphaTestKey(request.material, request.instanceLayout, isMorphed);
+      const key = this.readDepthAlphaTestKey(request.material, request.instanceLayout, isMorphed, isLodFaded);
       if (this.#programCache.hasPendingBuild(key)) {
         continue;
       }
       try {
-        this.#programCache.setPendingBuild(key, this.startDepthAlphaTest(request.material, request.instanceLayout, isMorphed, true));
-        unitList.push({ isDepthAlphaTest: true, material: request.material, instanceLayout: request.instanceLayout, isMorphed });
+        this.#programCache.setPendingBuild(key, this.startDepthAlphaTest(request.material, request.instanceLayout, isMorphed, true, isLodFaded));
+        unitList.push({ isDepthAlphaTest: true, material: request.material, instanceLayout: request.instanceLayout, isMorphed, isLodFaded });
       } catch (error) {
       }
     }
@@ -44739,7 +44786,7 @@ var ToonRenderer = class extends Renderer3D {
     }, "addMorphLineSource");
     addMorphLineSource(programRequests.morphLineSource);
     const keySet = new System103.Set();
-    const requestKey = __name((request) => `${request.material !== null ? request.material.getId() : 0}/${request.instanceLayout !== null ? request.instanceLayout.getId() : 0}/${request.featureMask}/${request.lightFeatureMask}/${isMorphedProgramRequest(request) ? 1 : 0}/${request.isShadowAlphaTested === true ? 1 : 0}`, "requestKey");
+    const requestKey = __name((request) => `${request.material !== null ? request.material.getId() : 0}/${request.instanceLayout !== null ? request.instanceLayout.getId() : 0}/${request.featureMask}/${request.lightFeatureMask}/${isMorphedProgramRequest(request) ? 1 : 0}/${request.isShadowAlphaTested === true ? 1 : 0}/${isLodFadedProgramRequest(request) ? 1 : 0}`, "requestKey");
     for (const request of requests) {
       keySet.add(requestKey(request));
     }
@@ -44799,7 +44846,7 @@ var ToonRenderer = class extends Renderer3D {
         }
       }
       for (const lightFeatureMask of lightFeatureMaskList) {
-        const expanded = { material: request.material, instanceLayout: request.instanceLayout, featureMask: request.featureMask, lightFeatureMask: lightFeatureMask & ~this.#qualityLightFeatureMask, isBodyDrawn: request.isBodyDrawn, isMorphed: isMorphedProgramRequest(request), isShadowAlphaTested: request.isShadowAlphaTested === true };
+        const expanded = { material: request.material, instanceLayout: request.instanceLayout, featureMask: request.featureMask, lightFeatureMask: lightFeatureMask & ~this.#qualityLightFeatureMask, isBodyDrawn: request.isBodyDrawn, isMorphed: isMorphedProgramRequest(request), isLodFaded: isLodFadedProgramRequest(request), isShadowAlphaTested: request.isShadowAlphaTested === true };
         const key = requestKey(expanded);
         if (!keySet.has(key)) {
           keySet.add(key);
@@ -44813,11 +44860,27 @@ var ToonRenderer = class extends Renderer3D {
       if (request.featureMask < 0) {
         continue;
       }
-      const twin = { material: request.material, instanceLayout: request.instanceLayout, featureMask: request.featureMask, lightFeatureMask: readPointLightsTwinMask(request.lightFeatureMask) & ~this.#qualityLightFeatureMask, isBodyDrawn: request.isBodyDrawn, isMorphed: isMorphedProgramRequest(request), isShadowAlphaTested: request.isShadowAlphaTested === true };
+      const twin = { material: request.material, instanceLayout: request.instanceLayout, featureMask: request.featureMask, lightFeatureMask: readPointLightsTwinMask(request.lightFeatureMask) & ~this.#qualityLightFeatureMask, isBodyDrawn: request.isBodyDrawn, isMorphed: isMorphedProgramRequest(request), isLodFaded: isLodFadedProgramRequest(request), isShadowAlphaTested: request.isShadowAlphaTested === true };
       const key = requestKey(twin);
       if (!keySet.has(key)) {
         keySet.add(key);
         requests.push(twin);
+      }
+    }
+    if (options.lodFade === true) {
+      const pairCount = requests.length;
+      for (let index = 0; index < pairCount; ++index) {
+        const request = requests[index];
+        if (isLodFadedProgramRequest(request)) {
+          continue;
+        }
+        const fadedFeatureMask = request.featureMask >= 0 ? request.featureMask | TOON_DRAW_FEATURE_LOD_FADE : request.featureMask;
+        const faded = { material: request.material, instanceLayout: request.instanceLayout, featureMask: fadedFeatureMask, lightFeatureMask: request.lightFeatureMask, isBodyDrawn: request.isBodyDrawn, isMorphed: isMorphedProgramRequest(request), isLodFaded: true, isShadowAlphaTested: request.isShadowAlphaTested === true };
+        const key = requestKey(faded);
+        if (!keySet.has(key)) {
+          keySet.add(key);
+          requests.push(faded);
+        }
       }
     }
     return { isAmbientOcclusion, requests, morphLineSourceList };
@@ -44849,9 +44912,9 @@ var ToonRenderer = class extends Renderer3D {
         continue;
       }
       if (unit.isDepthAlphaTest === true) {
-        const depthKey = this.readDepthAlphaTestKey(unit.material, unit.instanceLayout, unit.isMorphed);
+        const depthKey = this.readDepthAlphaTestKey(unit.material, unit.instanceLayout, unit.isMorphed, unit.isLodFaded);
         const depthPending = this.#programCache.getPendingBuild(depthKey);
-        const setKey = this.readProgramKey(unit.material, unit.instanceLayout, false, -1, 0, unit.isMorphed);
+        const setKey = this.readProgramKey(unit.material, unit.instanceLayout, false, -1, 0, unit.isMorphed, unit.isLodFaded);
         let isDepthDone = depthPending === void 0;
         if (!isDepthDone && !this.#programCache.hasPendingBuild(setKey)) {
           const programSet = this.#programSets.get(setKey);
@@ -44859,7 +44922,7 @@ var ToonRenderer = class extends Renderer3D {
             this.deletePendingPrograms(this.takePendingBuild(depthKey));
             isDepthDone = true;
           } else if (finishBudget > 0 && depthPending.isBuildComplete()) {
-            this.readDepthAlphaTestEntry(programSet, unit.material, unit.instanceLayout, unit.isMorphed);
+            this.readDepthAlphaTestEntry(programSet, unit.material, unit.instanceLayout, unit.isMorphed, unit.isLodFaded);
             finishBudget -= 1;
             isDepthDone = true;
           }
@@ -44871,21 +44934,21 @@ var ToonRenderer = class extends Renderer3D {
         }
         continue;
       }
-      const key = this.readProgramKey(unit.material, unit.instanceLayout, unit.isAmbientOcclusion, unit.featureMask, unit.lightFeatureMask, unit.isMorphed);
+      const key = this.readProgramKey(unit.material, unit.instanceLayout, unit.isAmbientOcclusion, unit.featureMask, unit.lightFeatureMask, unit.isMorphed, unit.isLodFaded);
       const pending = this.#programCache.getPendingBuild(key);
       let isDone = false;
       if (pending === void 0) {
         isDone = true;
       } else if (!unit.isVariant) {
-        const baseKey = this.readProgramKey(unit.material, unit.instanceLayout, false, -1, 0, unit.isMorphed);
+        const baseKey = this.readProgramKey(unit.material, unit.instanceLayout, false, -1, 0, unit.isMorphed, unit.isLodFaded);
         const isBaseWaiting = unit.isAmbientOcclusion && this.#programCache.hasPendingBuild(baseKey);
         if (!isBaseWaiting && finishBudget > 0 && pending.every((shaderProgram) => shaderProgram === null || shaderProgram.isBuildComplete())) {
-          this.readProgramSetVariant(unit.material, unit.instanceLayout, unit.isAmbientOcclusion, unit.isMorphed);
+          this.readProgramSetVariant(unit.material, unit.instanceLayout, unit.isAmbientOcclusion, unit.isMorphed, unit.isLodFaded);
           finishBudget -= 1;
           isDone = true;
         }
       } else {
-        const setKey = this.readProgramKey(unit.material, unit.instanceLayout, unit.isAmbientOcclusion, -1, 0, unit.isMorphed);
+        const setKey = this.readProgramKey(unit.material, unit.instanceLayout, unit.isAmbientOcclusion, -1, 0, unit.isMorphed, unit.isLodFaded);
         if (!this.#programCache.hasPendingBuild(setKey)) {
           const programSet = this.#programSets.get(setKey);
           if (programSet === void 0 || programSet === null || programSet.isShared === true) {
@@ -44980,17 +45043,17 @@ var ToonRenderer = class extends Renderer3D {
     return entry;
   }
   startSolidVariant(material, instanceLayout, isAmbientOcclusion, featureMask, lightFeatureMask, isDeferred) {
-    const request = { pass: ShaderPass.forward, material, instanceLayout, materialKeywordMask: featureMask, sceneKeywordMask: lightFeatureMask, isAmbientOcclusion, isMorphed: (featureMask & TOON_DRAW_FEATURE_MORPH) !== 0, colorSpace: this.getColorSpace() };
+    const request = { pass: ShaderPass.forward, material, instanceLayout, materialKeywordMask: featureMask, sceneKeywordMask: lightFeatureMask, isAmbientOcclusion, isMorphed: (featureMask & TOON_DRAW_FEATURE_MORPH) !== 0, isLodFaded: (featureMask & TOON_DRAW_FEATURE_LOD_FADE) !== 0, colorSpace: this.getColorSpace() };
     return this.#programCache.startProgram(TOON_SHADER, request, isDeferred);
   }
-  readDepthAlphaTestKey(material, instanceLayout, isMorphed) {
-    return ShaderProgramCache.readProgramKey({ shader: TOON_SHADER, material, instanceLayout, pass: ShaderPass.shadowCaster, isMorphed, isAlphaTested: true });
+  readDepthAlphaTestKey(material, instanceLayout, isMorphed, isLodFaded = false) {
+    return ShaderProgramCache.readProgramKey({ shader: TOON_SHADER, material, instanceLayout, pass: ShaderPass.shadowCaster, isMorphed, isLodFaded, isAlphaTested: true });
   }
-  startDepthAlphaTest(material, instanceLayout, isMorphed, isDeferred) {
-    const request = { pass: ShaderPass.shadowCaster, material, instanceLayout, isMorphed, isAlphaTested: true, colorSpace: this.getColorSpace() };
+  startDepthAlphaTest(material, instanceLayout, isMorphed, isDeferred, isLodFaded = false) {
+    const request = { pass: ShaderPass.shadowCaster, material, instanceLayout, isMorphed, isLodFaded, isAlphaTested: true, colorSpace: this.getColorSpace() };
     return this.#programCache.startProgram(TOON_SHADER, request, isDeferred);
   }
-  readDepthAlphaTestEntry(programSet, material, instanceLayout, isMorphed) {
+  readDepthAlphaTestEntry(programSet, material, instanceLayout, isMorphed, isLodFaded = false) {
     const depthProgramSet = programSet.isAmbientOcclusion === true ? programSet.baseProgramSet : programSet;
     if (depthProgramSet.depthAlphaTest !== void 0) {
       return depthProgramSet.depthAlphaTest;
@@ -44998,9 +45061,9 @@ var ToonRenderer = class extends Renderer3D {
     const webGL2RenderingContext = this.getWebGL2RenderingContext();
     let entry = depthProgramSet.depth;
     try {
-      let depthProgram = this.takePendingBuild(this.readDepthAlphaTestKey(material, instanceLayout, isMorphed));
+      let depthProgram = this.takePendingBuild(this.readDepthAlphaTestKey(material, instanceLayout, isMorphed, isLodFaded));
       if (depthProgram === null) {
-        depthProgram = this.startDepthAlphaTest(material, instanceLayout, isMorphed, false);
+        depthProgram = this.startDepthAlphaTest(material, instanceLayout, isMorphed, false, isLodFaded);
       }
       depthProgram.finishBuild();
       const previousProgram = webGL2RenderingContext.getParameter(webGL2RenderingContext.CURRENT_PROGRAM);
@@ -45713,7 +45776,9 @@ var ToonRenderer = class extends Renderer3D {
     const instanceLayout = instanceBuffer !== null ? instanceBuffer.layout : null;
     const morphWeights = readActiveMorphWeights(mesh, state[DRAW_STATE_MORPH_WEIGHTS]);
     const isMorphed = morphWeights !== null;
-    const programSet = this.readProgramSet(material, instanceLayout, isMorphed);
+    const lodFade = state[DRAW_STATE_LOD_FADE];
+    const isLodFaded = lodFade < 1;
+    const programSet = this.readProgramSet(material, instanceLayout, isMorphed, isLodFaded);
     if (programSet === null) {
       return;
     }
@@ -45764,12 +45829,15 @@ var ToonRenderer = class extends Renderer3D {
     const onBeforeDraw = state[DRAW_STATE_ON_BEFORE_DRAW];
     if (this.isShadowPass()) {
       const isAlphaTested = state[DRAW_STATE_ALPHA_CUTOFF] > 0;
-      const depthEntry = isAlphaTested ? this.readDepthAlphaTestEntry(programSet, material, instanceLayout, isMorphed) : programSet.depth;
+      const depthEntry = isAlphaTested ? this.readDepthAlphaTestEntry(programSet, material, instanceLayout, isMorphed, isLodFaded) : programSet.depth;
       depthEntry.program.useProgram();
       this.uploadFrameBlock();
       this.uploadDrawUniforms(depthEntry.program, modelElements, isSkinned, instancedMode, jointMatrices, instanceOrigin);
       if (isMorphed) {
         this.uploadMorphUniforms(depthEntry.program, mesh.morph, morphWeights);
+      }
+      if (isLodFaded) {
+        this.writeUniformFloats(depthEntry.program, "lodFade", 1, lodFade);
       }
       if (isAlphaTested) {
         this.bindMaterialBlock(this.readEntryMaterialBlock(drawEntry, options));
@@ -45807,6 +45875,9 @@ var ToonRenderer = class extends Renderer3D {
       this.uploadDrawUniforms(outlineProgram, modelElements, isSkinned, instancedMode, jointMatrices, instanceOrigin);
       if (isMorphed) {
         this.uploadMorphUniforms(outlineProgram, mesh.outlineMorph, morphWeights);
+      }
+      if (isLodFaded) {
+        this.writeUniformFloats(outlineProgram, "lodFade", 1, lodFade);
       }
       const outlineBlocks = this.#outlineBlocks;
       const outlineLightSet = state[DRAW_STATE_LIGHT_SET] !== null ? state[DRAW_STATE_LIGHT_SET] : this.#lightSet;
@@ -45872,6 +45943,9 @@ var ToonRenderer = class extends Renderer3D {
     this.uploadDrawUniforms(solidProgram, modelElements, isSkinned, instancedMode, jointMatrices, instanceOrigin);
     if (isMorphed) {
       this.uploadMorphUniforms(solidProgram, mesh.morph, morphWeights);
+    }
+    if (isLodFaded) {
+      this.writeUniformFloats(solidProgram, "lodFade", 1, lodFade);
     }
     const materialBlock = this.readEntryMaterialBlock(drawEntry, options);
     this.bindMaterialBlock(removedDrawMask !== 0 ? this.readMaskedMaterialBlock(materialBlock, removedDrawMask) : materialBlock);
@@ -63925,6 +63999,8 @@ var Timeline = class _Timeline extends Object2 {
 var System160 = globalThis;
 var DEFAULT_SIZE = 0.5;
 var DEFAULT_TRANSITION_MARGIN = 0.05;
+var DEFAULT_CROSS_FADE_DURATION = 0.5;
+var LodFadeMode = System160.Object.freeze({ none: "none", crossFade: "crossFade" });
 function readEyeDistance(camera, referencePoint) {
   const eyePosition = camera.getEyePosition();
   return readHypot(referencePoint.x - eyePosition.x, referencePoint.y - eyePosition.y, referencePoint.z - eyePosition.z);
@@ -63982,6 +64058,12 @@ var LodGroup = class {
   #selectedFrameNumber;
   #distance;
   #screenRelativeHeight;
+  #fadeMode;
+  #crossFadeDuration;
+  #fadingLevel;
+  #fadeStartTime;
+  #fadeProgress;
+  #appliedFadingLevel;
   constructor() {
     this.#levelList = [];
     this.#referencePoint = Vector3.create(0, 0, 0);
@@ -63992,6 +64074,12 @@ var LodGroup = class {
     this.#selectedFrameNumber = -1;
     this.#distance = 0;
     this.#screenRelativeHeight = 0;
+    this.#fadeMode = LodFadeMode.none;
+    this.#crossFadeDuration = DEFAULT_CROSS_FADE_DURATION;
+    this.#fadingLevel = -1;
+    this.#fadeStartTime = 0;
+    this.#fadeProgress = 1;
+    this.#appliedFadingLevel = -1;
   }
   static calculateScreenRelativeHeight(camera, referencePoint, size, lodBias = 1) {
     const distance = readEyeDistance(camera, referencePoint);
@@ -64006,6 +64094,9 @@ var LodGroup = class {
     this.#levelList = copiedLevelList;
     this.#currentLevel = -1;
     this.#selectedFrameNumber = -1;
+    this.#fadingLevel = -1;
+    this.#fadeProgress = 1;
+    this.#appliedFadingLevel = -1;
   }
   getLevelCount() {
     return this.#levelList.length;
@@ -64065,6 +64156,45 @@ var LodGroup = class {
   getForcedLevel() {
     return this.#forcedLevel;
   }
+  setFadeMode(fadeMode) {
+    if (fadeMode !== LodFadeMode.none && fadeMode !== LodFadeMode.crossFade) {
+      return;
+    }
+    this.#fadeMode = fadeMode;
+    if (fadeMode === LodFadeMode.none) {
+      this.#fadingLevel = -1;
+      this.#fadeProgress = 1;
+    }
+  }
+  getFadeMode() {
+    return this.#fadeMode;
+  }
+  setCrossFadeDuration(seconds2) {
+    if (!(seconds2 >= 0) || seconds2 === System160.Infinity) {
+      return;
+    }
+    this.#crossFadeDuration = seconds2;
+  }
+  getCrossFadeDuration() {
+    return this.#crossFadeDuration;
+  }
+  getLevelFade(levelIndex) {
+    const currentLevel = this.#currentLevel;
+    if (!(levelIndex >= 0 && levelIndex < this.#levelList.length) || currentLevel < 0) {
+      return 0;
+    }
+    if (this.#fadingLevel >= 0) {
+      const remaining = 1 - this.#fadeProgress;
+      if (levelIndex === currentLevel) {
+        return -remaining;
+      }
+      if (levelIndex === this.#fadingLevel) {
+        return remaining;
+      }
+      return 0;
+    }
+    return levelIndex === currentLevel ? 1 : 0;
+  }
   update(camera) {
     const engine = System160.vanillaEngine;
     let lodBias = 1;
@@ -64085,35 +64215,84 @@ var LodGroup = class {
     if (this.#forcedLevel >= 0) {
       level = System160.Math.min(this.#forcedLevel, this.#levelList.length);
     }
-    this.applyLevel(level);
+    this.updateFade(level, engine);
+    this.applyLevel(level, this.#fadingLevel);
     return this.#currentLevel;
   }
-  applyLevel(level) {
+  updateFade(level, engine) {
+    const isTimed = engine !== void 0 && engine !== null && typeof engine.getTimeManager === "function";
+    if (this.#fadeMode !== LodFadeMode.crossFade || !isTimed) {
+      this.#fadingLevel = -1;
+      this.#fadeProgress = 1;
+      return;
+    }
+    const time = engine.getTimeManager().getTime();
+    let progress = this.readFadeProgress(time);
     const previousLevel = this.#currentLevel;
-    if (level === previousLevel) {
+    if (previousLevel >= 0 && level !== previousLevel) {
+      if (this.#fadingLevel >= 0 && level === this.#fadingLevel && progress < 1) {
+        this.#fadeStartTime = time - (1 - progress) * this.#crossFadeDuration;
+      } else {
+        this.#fadeStartTime = time;
+      }
+      this.#fadingLevel = previousLevel;
+      progress = this.readFadeProgress(time);
+    }
+    if (progress >= 1) {
+      this.#fadingLevel = -1;
+    }
+    this.#fadeProgress = this.#fadingLevel >= 0 ? progress : 1;
+  }
+  readFadeProgress(time) {
+    const duration = this.#crossFadeDuration;
+    if (this.#fadingLevel < 0 || !(duration > 0)) {
+      return 1;
+    }
+    return System160.Math.min(System160.Math.max((time - this.#fadeStartTime) / duration, 0), 1);
+  }
+  applyLevel(level, fadingLevel) {
+    const previousLevel = this.#currentLevel;
+    const previousFadingLevel = this.#appliedFadingLevel;
+    if (level === previousLevel && fadingLevel === previousFadingLevel) {
       return;
     }
     const levelList = this.#levelList;
-    const nextNodes = level < levelList.length ? levelList[level].nodes : [];
+    const readNodes = __name((levelIndex) => levelIndex >= 0 && levelIndex < levelList.length ? levelList[levelIndex].nodes : [], "readNodes");
+    const nextNodes = readNodes(level);
+    const fadingNodes = readNodes(fadingLevel);
+    const isKept = __name((node) => nextNodes.includes(node) || fadingNodes.includes(node), "isKept");
     if (previousLevel < 0) {
       for (const otherLevel of levelList) {
         for (const node of otherLevel.nodes) {
-          if (!nextNodes.includes(node)) {
+          if (!isKept(node)) {
             node.setVisible(false);
           }
         }
       }
-    } else if (previousLevel < levelList.length) {
-      for (const node of levelList[previousLevel].nodes) {
-        if (!nextNodes.includes(node)) {
+    } else {
+      for (const node of readNodes(previousLevel)) {
+        if (!isKept(node)) {
+          node.setVisible(false);
+        }
+      }
+      for (const node of readNodes(previousFadingLevel)) {
+        if (!isKept(node)) {
           node.setVisible(false);
         }
       }
     }
-    for (const node of nextNodes) {
-      node.setVisible(true);
+    if (level !== previousLevel) {
+      for (const node of nextNodes) {
+        node.setVisible(true);
+      }
+    }
+    if (fadingLevel !== previousLevel && fadingLevel !== previousFadingLevel) {
+      for (const node of fadingNodes) {
+        node.setVisible(true);
+      }
     }
     this.#currentLevel = level;
+    this.#appliedFadingLevel = fadingLevel;
   }
   getCurrentLevel() {
     return this.#currentLevel;
@@ -64179,7 +64358,7 @@ function writeCasterRecord(record, item) {
   const alphaTestBlock = item.alphaTestBlock;
   const alphaTestTexture = alphaTestBlock !== null ? state[DRAW_STATE_BASE_COLOR_TEXTURE] : null;
   const tintCount = alphaTestBlock !== null && item.instances !== null ? matrixCount : 0;
-  const valueCount = 7 + matrixCount * 16 + tintCount + (instanceBuffer !== null ? 1 : 0) + (jointMatrices !== null ? jointMatrices.length : 0) + (morphWeights !== null ? morphWeights.length : 0);
+  const valueCount = 8 + matrixCount * 16 + tintCount + (instanceBuffer !== null ? 1 : 0) + (jointMatrices !== null ? jointMatrices.length : 0) + (morphWeights !== null ? morphWeights.length : 0);
   const generation = instanceBuffer !== null ? instanceBuffer.generation : -1;
   let isChanged = record.mesh !== item.mesh || record.material !== material || record.instanceBuffer !== instanceBuffer || record.generation !== generation || record.alphaTestBlock !== alphaTestBlock || record.alphaTestTexture !== alphaTestTexture;
   record.mesh = item.mesh;
@@ -64226,7 +64405,9 @@ function writeCasterRecord(record, item) {
   index += 1;
   if (morphWeights !== null) {
     isChanged = writeRecordValues(values, index, morphWeights, morphWeights.length) || isChanged;
+    index += morphWeights.length;
   }
+  isChanged = writeRecordValue(values, index, state[DRAW_STATE_LOD_FADE]) || isChanged;
   isChanged = writeCasterWorldOffsets(record, item) || isChanged;
   return isChanged;
 }
@@ -64613,6 +64794,7 @@ var DrawQueue3D = class {
         const isShadowAlphaTested = !item.isTransparent && !item.isAfterPostProcess && item.castsShadow && state[DRAW_STATE_ALPHA_CUTOFF] > 0;
         const mesh = item.mesh;
         const hasMorphTargets = mesh.morph !== void 0 && mesh.morph !== null;
+        const isLodFaded = state[DRAW_STATE_LOD_FADE] < 1;
         for (let morphState = 0; morphState < 2; ++morphState) {
           const isMorphed = morphState === 1;
           if (isMorphed && !hasMorphTargets) {
@@ -64620,12 +64802,12 @@ var DrawQueue3D = class {
           }
           const featureMask = isBodyDrawn ? renderer.readFeatureMask(state, isMorphed) : -1;
           const lightFeatureMask = isBodyDrawn ? renderer.readShadowFeatureMask(featureMask, renderer.readLightFeatureMask(lightSet), renderer.isShadowEnabled()) : 0;
-          const key = `${material !== null ? material.getId() : 0}/${instanceLayout !== null ? instanceLayout.getId() : 0}/${featureMask}/${lightFeatureMask}/${isMorphed ? 1 : 0}/${isShadowAlphaTested ? 1 : 0}`;
+          const key = `${material !== null ? material.getId() : 0}/${instanceLayout !== null ? instanceLayout.getId() : 0}/${featureMask}/${lightFeatureMask}/${isMorphed ? 1 : 0}/${isShadowAlphaTested ? 1 : 0}/${isLodFaded ? 1 : 0}`;
           if (keySet.has(key)) {
             continue;
           }
           keySet.add(key);
-          requests.push({ material, instanceLayout, featureMask, lightFeatureMask, isBodyDrawn, isMorphed, isShadowAlphaTested });
+          requests.push({ material, instanceLayout, featureMask, lightFeatureMask, isBodyDrawn, isMorphed, isLodFaded, isShadowAlphaTested });
         }
         if (hasMorphTargets && morphLineSource === null && !item.isTransparent && !item.isAfterPostProcess) {
           morphLineSource = this.readLineSource();
@@ -69033,6 +69215,7 @@ export {
   LocalSaveStorage,
   LocalStorage,
   Localization,
+  LodFadeMode,
   LodGroup,
   MORPH_GLSL,
   MORPH_TARGET_MAXIMUM,

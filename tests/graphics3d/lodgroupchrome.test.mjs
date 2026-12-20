@@ -5,6 +5,9 @@
 //      끔(거리 40)은 아무것도 그리지 않고, 단계마다 그 단계의 모형 하나만 그린다.
 //   2. 같은 카메라에서 강제 단계 0, 1, 2 는 서로 다른 모형을 그린다. (화면이 다르다)
 //   3. LodGroup 으로 고른 단계 0 의 화면은 LodGroup 없이 같은 모형을 그린 화면과 바이트까지 같다.
+//   4. LOD 교차 페이드 디더: 화면을 다 덮는 상자를 lodFade f 와 -f 로 따로 그리면 두 화소 묶음이 겹치지도 비지도 않고(f 0.3, 0.5, 0.8),
+//      남는 화소가 4x4 바이어 문턱 (번호 + 0.5) / 16 그대로다. (러스트 판과 같은 셈이라 두 엔진의 화소가 같다) lodFade 1 은 주지 않은 것과 같은 화면, 0 은 아무것도 남기지 않는다.
+//      해 그림자: 상자의 그림자가 바닥에 남긴 화소 수는 lodFade 0.5 면 1 의 것보다 적고 0 보다 많다. (그림자 깊이도 디더로 지운다)
 //   puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
 //==============================================================================
 const System = globalThis;
@@ -62,7 +65,7 @@ try {
 	page.on("pageerror", (error) => pageErrorList.push(error.message));
 	await gotoPage(page, "http://127.0.0.1:" + port + "/");
 	result = await page.evaluate(async (size) => {
-		const { LodGroup, ToonRenderer, ToonDrawQueue, MeshBuilder, createSphereGeometry, createBoxGeometry, Camera3D, Matrix4, Vector3, WorldNode } = await import("/import.js");
+		const { LodGroup, ToonRenderer, ToonDrawQueue, MeshBuilder, createSphereGeometry, createBoxGeometry, Camera3D, Matrix4, Vector3, WorldNode, ShadowMap, ShadowUpdateMode } = await import("/import.js");
 		const gl = document.getElementById("mainCanvas").getContext("webgl2", { antialias: false, preserveDrawingBuffer: true });
 		const renderer = new ToonRenderer(gl);
 		const createMesh = (geometry, color) => {
@@ -132,11 +135,97 @@ try {
 		const lodDrawn = drawLevel();
 		const directDrawn = drawMeshes([meshList[0]]);
 		const size0 = lodGroup.getSize();
-		for (const mesh of meshList) {
+
+		// 4. LOD 교차 페이드 디더.
+		const wallMesh = createMesh(createBoxGeometry(40, 40, 1), "#e0a070");
+		const readCover = (options) => {
+			gl.clearColor(0, 0, 0, 1);
+			gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+			queue.clear();
+			queue.addMesh(wallMesh, modelMatrix, options);
+			queue.draw(renderer, camera);
+			const pixels = new Uint8Array(size * size * 4);
+			gl.readPixels(0, 0, size, size, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+			const cover = new Uint8Array(size * size);
+			for (let index = 0; index < cover.length; ++index) {
+				cover[index] = pixels[index * 4] !== 0 || pixels[index * 4 + 1] !== 0 || pixels[index * 4 + 2] !== 0 ? 1 : 0;
+			}
+			return { cover: cover, hash: readHash() };
+		};
+		const readBayerThreshold = (x, y) => {
+			const crossed = (x ^ y) & 3;
+			const ditherIndex = ((crossed & 1) << 3) | ((y & 1) << 2) | (crossed & 2) | ((y >> 1) & 1);
+			return (ditherIndex + 0.5) / 16;
+		};
+		moveCamera(3);
+		const fullCover = readCover({});
+		const oneCover = readCover({ lodFade: 1 });
+		const zeroCover = readCover({ lodFade: 0 });
+		const ditherList = [];
+		for (const fade of [0.3, 0.5, 0.8]) {
+			const fadeIn = readCover({ lodFade: fade });
+			const fadeOut = readCover({ lodFade: -fade });
+			let fullCount = 0;
+			let inCount = 0;
+			let overlapCount = 0;
+			let holeCount = 0;
+			let patternMissCount = 0;
+			for (let y = 0; y < size; ++y) {
+				for (let x = 0; x < size; ++x) {
+					const index = y * size + x;
+					fullCount += fullCover.cover[index];
+					inCount += fadeIn.cover[index];
+					overlapCount += fadeIn.cover[index] & fadeOut.cover[index];
+					holeCount += fullCover.cover[index] & (1 - (fadeIn.cover[index] | fadeOut.cover[index]));
+					const isKept = readBayerThreshold(x, y) < fade ? 1 : 0;
+					patternMissCount += fadeIn.cover[index] !== (fullCover.cover[index] & isKept) ? 1 : 0;
+				}
+			}
+			ditherList.push({ fade: fade, fullCount: fullCount, inCount: inCount, overlapCount: overlapCount, holeCount: holeCount, patternMissCount: patternMissCount });
+		}
+
+		// 해 그림자. (해가 비스듬히 비추는 바닥 위 상자, 그림자 드리우기를 끈 같은 그리기와 다른 화소 = 그림자)
+		const groundMesh = createMesh(createBoxGeometry(12, 0.2, 12), "#d0d0d0");
+		const casterMesh = createMesh(createBoxGeometry(1, 1, 1), "#e0a070");
+		const shadowMap = new ShadowMap(gl, 512);
+		shadowMap.setUpdateMode(ShadowUpdateMode.everyFrame);
+		shadowMap.updateLightMatrix(Vector3.create(0, 0, 0), Vector3.create(-1, -1, 0), 8, 0.5, 40.5);
+		renderer.setSunDirection([-1, -1, 0]);
+		const shadowCamera = new Camera3D();
+		shadowCamera.setPerspective(Math.PI / 2, 0.1, 100);
+		shadowCamera.lookAt(Vector3.create(0, 8, 0.01), Vector3.create(0, 0, 0), Vector3.up());
+		const readShadowPixels = (lodFade, castsShadow) => {
+			queue.clear();
+			queue.addMesh(groundMesh, Matrix4.createTranslation(0, -0.1, 0), {});
+			queue.addMesh(casterMesh, Matrix4.createTranslation(0, 2, 0), { lodFade: lodFade, castsShadow: castsShadow });
+			queue.drawShadows(renderer, shadowMap);
+			renderer.setShadow(shadowMap, 0.8);
+			gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+			gl.viewport(0, 0, size, size);
+			gl.clearColor(0, 0, 0, 1);
+			gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+			queue.draw(renderer, shadowCamera);
+			const pixels = new Uint8Array(size * size * 4);
+			gl.readPixels(0, 0, size, size, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+			return pixels;
+		};
+		const countShadow = (lodFade) => {
+			const shadowed = readShadowPixels(lodFade, true);
+			const unshadowed = readShadowPixels(lodFade, false);
+			let count = 0;
+			for (let index = 0; index < shadowed.length; index += 4) {
+				count += shadowed[index] !== unshadowed[index] || shadowed[index + 1] !== unshadowed[index + 1] || shadowed[index + 2] !== unshadowed[index + 2] ? 1 : 0;
+			}
+			return count;
+		};
+		const shadowCountList = [1, 0.5, 0].map((lodFade) => countShadow(lodFade));
+		shadowMap.destroy();
+		for (const mesh of meshList.concat([wallMesh, groundMesh, casterMesh])) {
 			renderer.deleteMesh(mesh);
 		}
 		renderer.destroy();
-		return { dollyList: dollyList, forcedList: forcedList, lodDrawn: lodDrawn, directDrawn: directDrawn, size: size0, error: gl.getError() };
+		const fadeHashList = [fullCover.hash, oneCover.hash];
+		return { dollyList: dollyList, forcedList: forcedList, lodDrawn: lodDrawn, directDrawn: directDrawn, size: size0, ditherList: ditherList, fadeHashList: fadeHashList, zeroCount: zeroCover.cover.reduce((sum, value) => sum + value, 0), shadowCountList: shadowCountList, error: gl.getError() };
 	}, SIZE);
 	check(pageErrorList.length === 0, "페이지 오류 없음 (" + pageErrorList.join(", ") + ")");
 }
@@ -163,5 +252,17 @@ check(new System.Set(forcedHashList).size === 3, "같은 카메라의 강제 단
 check(forcedList.map((drawn) => drawn.level).join(",") === "0,1,2,3" && forcedList[3].drawnObjectCount === 0, "강제 단계와 강제 끔");
 check(forcedList[1].hash === dollyList[1].hash, "강제 단계 1 은 카메라로 고른 단계 1 과 같은 화면");
 check(lodDrawn.level === 0 && lodDrawn.hash === directDrawn.hash, "LodGroup 으로 고른 화면은 LodGroup 없이 그린 화면과 바이트까지 같음");
+for (const dither of result.ditherList) {
+	const label = "lodFade " + dither.fade + " 와 " + (-dither.fade);
+	check(dither.fullCount === SIZE * SIZE, label + ": 상자가 화면을 다 덮음 (" + dither.fullCount + ")");
+	check(dither.overlapCount === 0 && dither.holeCount === 0, label + ": 겹치지도 비지도 않음 (겹침 " + dither.overlapCount + ", 빔 " + dither.holeCount + ")");
+	check(dither.patternMissCount === 0, label + ": 남는 화소가 바이어 문턱 그대로 (다른 화소 " + dither.patternMissCount + ")");
+	const keptCellCount = [...Array(16).keys()].filter((ditherIndex) => (ditherIndex + 0.5) / 16 < dither.fade).length;
+	check(dither.inCount === SIZE * SIZE * keptCellCount / 16, label + ": 남는 몫 " + keptCellCount + "/16 (" + dither.inCount + ")");
+}
+check(result.fadeHashList[0] === result.fadeHashList[1], "lodFade 1 은 주지 않은 것과 같은 화면");
+check(result.zeroCount === 0, "lodFade 0 은 아무것도 남기지 않음 (" + result.zeroCount + ")");
+const [fullShadowCount, halfShadowCount, zeroShadowCount] = result.shadowCountList;
+check(fullShadowCount > 0 && halfShadowCount > 0 && halfShadowCount < fullShadowCount && zeroShadowCount === 0, "그림자도 디더로 줄어듦 (lodFade 1, 0.5, 0 의 그림자 화소 " + result.shadowCountList.join(", ") + ")");
 check(result.error === 0, "GL 오류 없음 (" + result.error + ")");
-console.log("LodGroup 크롬 시험 통과 (" + checkCount + " 개 확인)");
+console.log("LodGroup 크롬 시험 통과 (" + checkCount + " 개 확인, 그림자 화소 " + result.shadowCountList.join(", ") + ")");

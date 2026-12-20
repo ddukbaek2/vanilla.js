@@ -6,7 +6,7 @@
 // - --compare 에 러스트 판의 표(vanilla-engine tests/assets/programsourcehash.json)를 주면 이름마다 두 엔진의 해시를 견주어 다른 이름을 찍는다. (실패로 치지 않는다)
 // - --dump <폴더> 를 주면 이름마다 정점과 조각 글을 <이름의 / 를 _ 로>.vert, .frag 로 쓴다. (표와 다를 때 글을 견줄 때, 러스트 판 VANILLA_DUMP_PROGRAM_SOURCE 와 같은 꼴)
 // - 떠내는 것:
-//   - GL 없이 소스를 주는 함수: ToonRenderer.readProgramSources(기본, 선형 색 공간, 모서리 어둠, 모프, 알파 시험 그림자, 그리기 낱말 하나씩 끔, 빛 낱말 하나씩 끔, 모두 끔, 인스턴스 꼴, 셰이더 조각 재질),
+//   - GL 없이 소스를 주는 함수: ToonRenderer.readProgramSources(기본, 선형 색 공간, 모서리 어둠, 모프, 알파 시험 그림자, 그리기 낱말 하나씩 끔, 빛 낱말 하나씩 끔, 모두 끔, LOD 교차 페이드 칸의 넷, 인스턴스 꼴, 셰이더 조각 재질),
 //     ToonScreenOutline.readProgramSources(감마, 선형, 모프), ToonVfx.readProgramSources().
 //   - 헤드리스 크롬(창을 띄우지 않는다)의 WebGL2 에서 지을 때 링크한 프로그램(linkProgram 을 가로채 붙은 셰이더의 소스를 읽는다):
 //     SkinnedModelRenderer, HumanSkinRenderer, BloomEffect, MultiLevelBloomEffect, AmbientOcclusionEffect, SubsurfaceScatteringEffect 생성,
@@ -122,6 +122,7 @@ try {
 			addSources("toon/lightoff/" + LIGHT_FEATURE_NAMES[index], sources.slice(0, 1), TOON_SET_NAMES);
 		}
 		addSources("toon/alloff", ToonRenderer.readProgramSources(null, null, false, gamma, false, 0, 0).slice(0, 1), TOON_SET_NAMES);
+		addSources("toon/lodfade", ToonRenderer.readProgramSources(null, null, false, gamma, false, drawFeatureAll | 16384, lightFeatureAll, true), TOON_SET_NAMES);
 		const instanceLayout = new ToonInstanceLayout([{ name: "instanceMatrix", size: 16 }, { name: "instanceTint", size: 4 }, { name: "instanceLineId", size: 1 }, { name: "instanceGlow", size: 2 }]);
 		addSources("toon/instance", ToonRenderer.readProgramSources(null, instanceLayout, false, gamma), TOON_SET_NAMES);
 		const material = new ToonMaterial({
