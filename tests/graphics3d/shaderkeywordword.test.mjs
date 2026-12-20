@@ -1,7 +1,7 @@
 //==============================================================================
 // 셰이더 키워드 낱말 시험. (node tests/graphics3d/shaderkeywordword.test.mjs)
 // - 러스트 판 짝: src/graphics3d/shader.rs 의 시험 keyword_words. (같은 값을 본다)
-// - 재질 낱말의 남긴 비트(툰의 LOD 교차 페이드 14, 모프 30)를 키워드가 건너뛰는지, 지금 툰 그리기 갈래 16 개가 비트 0 ~ 13, 15, 16 인지 본다. (더하는 갈래 shadeGrade, maximumBrightness 가 14 를 건너뜀)
+// - 재질 낱말의 남긴 비트(툰의 LOD 교차 페이드 14, 모프 30)를 키워드가 건너뛰는지, 지금 툰 그리기 갈래 18 개가 비트 0 ~ 13, 15 ~ 18 인지 본다. (더하는 갈래 shadeGrade, maximumBrightness, vertexShade, sunOverride 가 14 를 건너뜀)
 // - 재질 낱말 31 비트, 장면 낱말 22 비트가 차면 셰이더를 지을 때 던지는지 본다. (말없이 32 비트를 넘지 않는다)
 // - 두 낱말을 엮은 변형 열쇠(Shader.readVariantKey)가 가장 큰 값(2^53 - 1)까지 되풀리는지, 품질 덜기 값이 같은 꼴인지 본다.
 //==============================================================================
@@ -22,17 +22,19 @@ function createShader(materialCount, sceneCount, reservedMask) {
 	return new Shader({ name: "test/keywordword", passList: [ShaderPass.forward], materialKeywordList: createNameList("material", materialCount), sceneKeywordList: createNameList("scene", sceneCount), reservedMaterialKeywordMask: reservedMask, composeSources: () => null });
 }
 
-// 1. 툰 셰이더: 앞 그리기 갈래 14 개는 비트 0 ~ 13 그대로, 더하는 갈래 둘은 남긴 비트 14 를 건너뛴 15, 16. 남긴 비트는 LOD 교차 페이드와 모프.
+// 1. 툰 셰이더: 앞 그리기 갈래 14 개는 비트 0 ~ 13 그대로, 더하는 갈래 넷은 남긴 비트 14 를 건너뛴 15 ~ 18. 남긴 비트는 LOD 교차 페이드와 모프.
 const toonShader = ShaderLibrary.find("vanilla/toon");
 const toonDrawList = toonShader.getMaterialKeywordList();
-checkEqual(toonDrawList.length, 16, "툰 그리기 갈래 수");
+checkEqual(toonDrawList.length, 18, "툰 그리기 갈래 수");
 for (let index = 0; index < 14; ++index) {
 	checkEqual(toonShader.readMaterialKeywordBit(toonDrawList[index]), 2 ** index, "툰 그리기 갈래 " + toonDrawList[index] + " 비트");
 }
-checkEqual(toonDrawList[14] + "," + toonDrawList[15], "shadeGrade,maximumBrightness", "툰 더하는 갈래 이름");
+checkEqual(toonDrawList.slice(14).join(","), "shadeGrade,maximumBrightness,vertexShade,sunOverride", "툰 더하는 갈래 이름");
 checkEqual(toonShader.readMaterialKeywordBit("shadeGrade"), 32768, "툰 shadeGrade 비트 15");
 checkEqual(toonShader.readMaterialKeywordBit("maximumBrightness"), 65536, "툰 maximumBrightness 비트 16");
-checkEqual(toonShader.getFullMaterialKeywordMask(), 16383 + 32768 + 65536, "툰 그리기 갈래 모두");
+checkEqual(toonShader.readMaterialKeywordBit("vertexShade"), 131072, "툰 vertexShade 비트 17");
+checkEqual(toonShader.readMaterialKeywordBit("sunOverride"), 262144, "툰 sunOverride 비트 18");
+checkEqual(toonShader.getFullMaterialKeywordMask(), 16383 + 32768 + 65536 + 131072 + 262144, "툰 그리기 갈래 모두");
 checkEqual(toonShader.getFullSceneKeywordMask(), 4095, "툰 빛 갈래 모두");
 checkEqual(toonShader.getReservedMaterialKeywordMask(), LOD_FADE_BIT + MORPH_BIT, "툰 남긴 비트");
 

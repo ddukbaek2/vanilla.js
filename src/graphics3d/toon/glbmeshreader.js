@@ -6,6 +6,32 @@ import { Matrix4 } from "../../base/matrix4.js";
 import { MeshBuilder } from "./meshbuilder.js";
 import { ColorSpace, readColorSpace, readEngineColorSpace } from "../../core/graphic/colorspace.js";
 
+//==============================================================================
+// GLB 꼭짓점 색(COLOR_0)의 쓰임. (readGlbArrays, readGlbNodeArrays 의 readOptions.vertexColorUsage)
+// - color (기본) 는 glTF 의 꼭짓점 색 그대로의 뜻이다. 엔진은 몸 색을 재질의 baseColorFactor 로 담고 COLOR_0 을 무늬 칸에 넣지 않는다. (지금까지와 같은 배열)
+// - detail 은 COLOR_0 의 RGBA 를 꼭짓점 무늬 칸(vertexDetail 의 x, y, z, w)에 담는다. 몸 색은 COLOR_0 을 곱하지 않은 재질 색이다. (꼭짓점 색을 그늘 손질 값으로 쓰는 툰 모형)
+//   툰 렌더러의 vertexShadeOffsetChannel, vertexDiffuseChannel 이 그 채널을 읽는다. RGB 뿐인 COLOR_0 은 A 가 1, COLOR_0 이 없으면 glTF 의 기본값대로 모두 1 이다.
+//   길티기어 Xrd (GDC 2015, https://gdcvault.com/play/1022031/) 19 쪽 "We used a channel from the Vertex Colors as an offset on the Threshold."
+//   붕괴3rd (https://docswell.com/s/UnityJapan/KWLQP5-unite-tokyo-20183rd) 26 쪽 "Vertex color Mask control diffuse intensity"
+//   무늬 칸을 쓰는 셰이더 조각(머티리얼)으로 그릴 모형에는 detail 을 고르지 않는다. (같은 칸을 두 뜻으로 읽는다)
+//==============================================================================
+/**
+ * @readonly
+ * @enum { string }
+ * @example <caption>꼭짓점 색을 무늬 칸으로 읽어 R 로 그늘 문턱, G 로 해 확산 세기를 손질하기</caption>
+ * import { ToonRenderer, ToonVertexColorUsage, ToonVertexDetailChannel, readGlbArrays, Matrix4, Vector3 } from "./vanilla.js";
+ * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+ * const arrayBuffer = await (await fetch("examples/ancientmountain/assets/fox.glb")).arrayBuffer();
+ * const mesh = renderer.createMesh(readGlbArrays(arrayBuffer, null, renderer.getColorSpace(), { vertexColorUsage: ToonVertexColorUsage.detail }));
+ * renderer.beginFrameWithMatrices(Matrix4.createLookAt(Vector3.create(0, 60, 160), Vector3.create(0, 30, 0), Vector3.create(0, 1, 0)), Matrix4.createPerspective(0.8, 1, 1, 1000));
+ * renderer.drawMesh(mesh, Matrix4.createIdentity(), { vertexShadeOffsetChannel: ToonVertexDetailChannel.x, vertexDiffuseChannel: ToonVertexDetailChannel.y });
+ * renderer.endFrame();
+ */
+export const ToonVertexColorUsage = System.Object.freeze({
+	color: "color", // glTF 의 꼭짓점 색 그대로. (무늬 칸에 넣지 않음, 기본)
+	detail: "detail", // COLOR_0 의 RGBA 를 꼭짓점 무늬 칸에.
+});
+
 
 /**
  * @example <caption>GLB 모형을 읽어 움직임 자세로 그리기</caption>
@@ -527,8 +553,9 @@ function readSkinBindScale(json, binaryBuffer, skin) {
  * @param { boolean } [isOutlineRebuilt] 바깥선 껍데기를 몸으로 새로 지으면 GLB 의 껍데기는 담지 않는다.
  * @param { object } [partNode] - 재질 범위의 nodeName 으로 쓸 부품 노드. (visitMeshNodes 가 넘긴 것, 없으면 node)
  * @param { string } [colorSpace] - 색 공간. (ColorSpace, 선형 바탕색을 꼭짓점 sRGB 색으로 바꾸는 곡선, gamma 면 pow 1 / 2.2, linear 면 sRGB 표준 곡선)
+ * @param { string } [vertexColorUsage] - 꼭짓점 색의 쓰임. (ToonVertexColorUsage, 기본 color, detail 이면 COLOR_0 의 RGBA 를 무늬 칸에)
  */
-function addPrimitive(builder, json, binaryBuffer, node, primitive, matrix, isOutlineRebuilt = false, partNode = node, colorSpace = ColorSpace.gamma) {
+function addPrimitive(builder, json, binaryBuffer, node, primitive, matrix, isOutlineRebuilt = false, partNode = node, colorSpace = ColorSpace.gamma, vertexColorUsage = ToonVertexColorUsage.color) {
 	const mode = primitive.mode !== undefined ? primitive.mode : TRIANGLES_MODE;
 	const attributes = primitive.attributes;
 	if (mode !== TRIANGLES_MODE || attributes.POSITION === undefined) {
@@ -601,6 +628,12 @@ function addPrimitive(builder, json, binaryBuffer, node, primitive, matrix, isOu
 	const indexStart = builder.getIndexCount();
 	const firstVertex = builder.getVertexCount();
 	builder.addTriangles(positions, normals, indices, partMatrix, color, glow, extras.basic === true, joints, weights, uvs, uvs1);
+	if (vertexColorUsage === ToonVertexColorUsage.detail) {
+		// 꼭짓점 색을 무늬 칸에. (평평한 노멀로 풀었으면 같은 번호로 푼다)
+		const sourceVertexCount = json.accessors[attributes.POSITION].count;
+		const colorValues = readVertexColorValues(json, binaryBuffer, attributes.COLOR_0, sourceVertexCount);
+		builder.writeVertexDetails(firstVertex, isFlatShaded ? unweldAttribute(colorValues, sourceIndices, 4) : colorValues);
+	}
 	// 모프 타깃. (몸 꼭짓점과 같은 차례, 평평한 노멀로 풀었으면 델타도 같이 푼다)
 	const morphTargets = readMorphTargets(json, binaryBuffer, node, primitive, isFlatShaded ? sourceIndices : null);
 	if (morphTargets.length > 0) {
@@ -795,6 +828,42 @@ function readVertexColorAlphas(json, binaryBuffer, accessorIndex, vertexCount) {
 }
 
 //==============================================================================
+// 읽기 꼴의 꼭짓점 색 쓰임. (readOptions.vertexColorUsage 가 detail 이면 detail, 아니면 기본 color)
+//==============================================================================
+/**
+ * @param { object | null } readOptions - 읽기 꼴. ({ vertexColorUsage })
+ * @returns { string } ToonVertexColorUsage 값.
+ */
+function readVertexColorUsage(readOptions) {
+	return readOptions !== null && readOptions !== undefined && readOptions.vertexColorUsage === ToonVertexColorUsage.detail ? ToonVertexColorUsage.detail : ToonVertexColorUsage.color;
+}
+
+//==============================================================================
+// 꼭짓점 색 COLOR_0 의 RGBA. (꼭짓점마다 넷, VEC3 이면 A 가 1, COLOR_0 이 없으면 glTF 의 기본값대로 모두 1, 정수 색은 glTF 명세대로 늘 정규화로 읽음)
+//==============================================================================
+/**
+ * @param { object } json - glTF 의 JSON 덩어리.
+ * @param { ArrayBuffer } binaryBuffer - GLB 의 바이너리 덩어리.
+ * @param { number | undefined } accessorIndex - COLOR_0 접근자 차례. (없으면 undefined)
+ * @param { number } vertexCount - 꼭짓점 수.
+ * @returns { Float64Array } 꼭짓점마다의 [r, g, b, a].
+ */
+function readVertexColorValues(json, binaryBuffer, accessorIndex, vertexCount) {
+	const values = new System.Float64Array(vertexCount * 4).fill(1);
+	if (accessorIndex === undefined) {
+		return values;
+	}
+	const componentCount = json.accessors[accessorIndex].type === "VEC4" ? 4 : 3;
+	const colors = readFloatAccessor(json, binaryBuffer, accessorIndex, true);
+	for (let vertexIndex = 0; vertexIndex < vertexCount && (vertexIndex + 1) * componentCount <= colors.length; ++vertexIndex) {
+		for (let componentIndex = 0; componentIndex < componentCount; ++componentIndex) {
+			values[vertexIndex * 4 + componentIndex] = colors[vertexIndex * componentCount + componentIndex];
+		}
+	}
+	return values;
+}
+
+//==============================================================================
 // 노드 이름 모음. (이름이 없는 노드는 빈 글자)
 //==============================================================================
 /**
@@ -955,6 +1024,8 @@ function visitMeshNodes(json, visitEvent) {
  *   outlineWidthFromVertexColor (기본 false) 가 참이면 새로 짓는 껍데기(안쪽 껍데기도)의 굵기에 꼭짓점마다 COLOR_0 의 알파를 곱한다. (알파 0 은 선 없음, 1 은 width 그대로, COLOR_0 이 없거나 RGB 뿐이면 그대로)
  *   lilToon 의 RGBA -> Normal & Width 의 A, 길티기어 Xrd 와 붕괴3rd 의 꼭짓점 색 바깥선 굵기와 같은 뜻이다. 짓기 때 곱하니 셰이더 비용이 없다. GLB 에 미리 그린 껍데기(재질 extras.outline)는 이미 부풀린 것이라 그대로 둔다.
  * @param { string } [colorSpace] - 색 공간. (ColorSpace, 기본은 엔진의 색 공간, 그릴 ToonRenderer 의 getColorSpace 와 같은 값. 선형 baseColorFactor 를 꼭짓점 sRGB 색으로 바꾸는 곡선을 고른다)
+ * @param { object | null } [readOptions] - 읽기 꼴. ({ vertexColorUsage }, 기본 null 이면 지금까지와 같은 배열)
+ *   vertexColorUsage (ToonVertexColorUsage.color 기본, detail) 가 detail 이면 COLOR_0 의 RGBA 를 꼭짓점 무늬 칸에 담는다. (툰 렌더러의 꼭짓점 그늘 채널이 읽는다, ToonVertexColorUsage 머리말)
  * @returns { object } MeshBuilder.readArrays 의 꼴과 skeleton (없으면 null), innerOutlineRanges, innerBodyRanges. (ToonRenderer.createMesh 에 넘긴다)
  * @example <caption>재질 범위마다 따로 칠하기</caption>
  * import { ToonRenderer, readGlbArrays, Camera3D, Matrix4, Vector3 } from "./vanilla.js";
@@ -975,8 +1046,9 @@ function visitMeshNodes(json, visitEvent) {
  * renderer.drawMeshOutline(mesh, modelMatrix);
  * renderer.endFrame();
  */
-export function readGlbArrays(arrayBuffer, outlineOptions = null, colorSpace = readEngineColorSpace()) {
+export function readGlbArrays(arrayBuffer, outlineOptions = null, colorSpace = readEngineColorSpace(), readOptions = null) {
 	const vertexColorSpace = readColorSpace(colorSpace);
+	const vertexColorUsage = readVertexColorUsage(readOptions);
 	const chunks = readGlbChunks(arrayBuffer);
 	const json = chunks.json;
 	const binaryBuffer = chunks.binaryBuffer;
@@ -991,7 +1063,7 @@ export function readGlbArrays(arrayBuffer, outlineOptions = null, colorSpace = r
 	visitMeshNodes(json, (node, matrix, partNode) => {
 		const bodyStart = builder.getIndexCount();
 		for (const primitive of json.meshes[node.mesh].primitives) {
-			addPrimitive(builder, json, binaryBuffer, node, primitive, matrix, isOutlineRebuilt, partNode, vertexColorSpace);
+			addPrimitive(builder, json, binaryBuffer, node, primitive, matrix, isOutlineRebuilt, partNode, vertexColorSpace, vertexColorUsage);
 		}
 		if (!isOutlineRebuilt) {
 			return;
@@ -1099,6 +1171,7 @@ export function decodeGlbImage(image) {
  * @param { ArrayBuffer } arrayBuffer - GLB 파일 전체.
  * @param { object | null } [outlineOptions] readGlbArrays 와 같음. (outlineWidthFromVertexColor 도 같다)
  * @param { string } [colorSpace] - 색 공간. (readGlbArrays 와 같음, 기본은 엔진의 색 공간)
+ * @param { object | null } [readOptions] - 읽기 꼴. (readGlbArrays 와 같음, { vertexColorUsage })
  * @returns { object } { 노드 이름: MeshBuilder.readArrays 의 꼴과 extras, alpha } 부품마다의 배열.
  * @example <caption>부품마다 메시를 따로 올려 하나만 숨기기</caption>
  * import { ToonRenderer, readGlbNodeArrays, Camera3D, Matrix4, Vector3 } from "./vanilla.js";
@@ -1124,8 +1197,9 @@ export function decodeGlbImage(image) {
  * }
  * renderer.endFrame();
  */
-export function readGlbNodeArrays(arrayBuffer, outlineOptions = null, colorSpace = readEngineColorSpace()) {
+export function readGlbNodeArrays(arrayBuffer, outlineOptions = null, colorSpace = readEngineColorSpace(), readOptions = null) {
 	const vertexColorSpace = readColorSpace(colorSpace);
+	const vertexColorUsage = readVertexColorUsage(readOptions);
 	const chunks = readGlbChunks(arrayBuffer);
 	const json = chunks.json;
 	const binaryBuffer = chunks.binaryBuffer;
@@ -1145,7 +1219,7 @@ export function readGlbNodeArrays(arrayBuffer, outlineOptions = null, colorSpace
 			partExtras[partName] = partNode.extras;
 		}
 		for (const primitive of json.meshes[node.mesh].primitives) {
-			addPrimitive(builders[partName], json, binaryBuffer, node, primitive, matrix, isOutlineRebuilt, partNode, vertexColorSpace);
+			addPrimitive(builders[partName], json, binaryBuffer, node, primitive, matrix, isOutlineRebuilt, partNode, vertexColorSpace, vertexColorUsage);
 			const material = primitive.material !== undefined && json.materials !== undefined ? json.materials[primitive.material] : {};
 			if (material.alphaMode === "BLEND") {
 				const pbrMetallicRoughness = material.pbrMetallicRoughness !== undefined ? material.pbrMetallicRoughness : {};

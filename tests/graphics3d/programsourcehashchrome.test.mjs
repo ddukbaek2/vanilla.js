@@ -127,7 +127,7 @@ try {
 		addSources("toon/alloff", ToonRenderer.readProgramSources(null, null, false, gamma, false, 0, 0).slice(0, 1), TOON_SET_NAMES);
 		addSources("toon/lodfade", ToonRenderer.readProgramSources(null, null, false, gamma, false, drawFeatureAll | 16384, lightFeatureAll, true), TOON_SET_NAMES);
 		// 더하는 갈래는 켤 때만 몸 글에 들어간다. (drawFeatureAll 밖, 하나씩 켠 몸)
-		for (const name of ["shadeGrade", "maximumBrightness"]) {
+		for (const name of ["shadeGrade", "maximumBrightness", "vertexShade", "sunOverride"]) {
 			const sources = ToonRenderer.readProgramSources(null, null, false, gamma, false, drawFeatureAll | toonShader.readMaterialKeywordBit(name), lightFeatureAll);
 			addSources("toon/drawon/" + name, sources.slice(0, 1), TOON_SET_NAMES);
 		}

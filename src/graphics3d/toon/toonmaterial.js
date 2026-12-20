@@ -94,6 +94,62 @@ export const ToonShadeColorBlend = System.Object.freeze({
 });
 
 /**
+ * 해 방향 덮기(그리기 꼴 sunDirectionOverride)의 방향을 읽는 공간. (object 는 모형 행렬, view 는 카메라, world 는 월드 그대로)
+ * object 는 모형이 돌면 빛도 같이 돌아 모형의 같은 쪽이 늘 밝고, view 는 카메라가 돌아도 화면의 같은 쪽이 밝다. (lilToon 의 オブジェクトの向きに追従, 길티기어 Xrd 의 캐릭터마다 빛 방향)
+ * @example <caption>모형을 돌려도 모형의 왼쪽 위가 밝게</caption>
+ * import { ToonRenderer, ToonSunDirectionSpace, MeshBuilder, createSphereGeometry, Matrix4, Vector3 } from "./vanilla.js";
+ * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+ * const builder = new MeshBuilder();
+ * builder.addPart(createSphereGeometry(0.5, 24, 16), Matrix4.createIdentity(), "#f0d8c8", { hasOutline: true });
+ * const mesh = renderer.createMesh(builder.readArrays());
+ * renderer.beginFrameWithMatrices(Matrix4.createLookAt(Vector3.create(0, 0, 3), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0)), Matrix4.createPerspective(0.8, 1, 0.1, 20));
+ * renderer.drawMesh(mesh, Matrix4.createRotationY(1.2), { sunDirectionOverride: [1, -1, -0.5], sunDirectionSpace: ToonSunDirectionSpace.object });
+ * renderer.endFrame();
+ */
+export const ToonSunDirectionSpace = System.Object.freeze({
+	object: "object", // 모형 행렬의 3x3 을 곱한다. (기본)
+	view: "view", // 보기 회전의 역(전치)을 곱한다. (카메라 공간의 방향)
+	world: "world", // 월드 방향 그대로.
+});
+
+/**
+ * 해 방향 덮기를 장면 해 방향과 합치는 방식. (replace 는 덮은 방향으로 바꿈, add 는 장면 해 방향에 더해 정규화)
+ * replace 는 유니티 툰 셰이더의 내장 빛 방향(_Is_BLD), add 는 lilToon 의 ライト方向のオーバーライド 꼴이다.
+ * @example <caption>장면 해에 위쪽 빛을 조금 더하기</caption>
+ * import { ToonRenderer, ToonSunDirectionSpace, ToonSunDirectionBlend, MeshBuilder, createSphereGeometry, Matrix4, Vector3 } from "./vanilla.js";
+ * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+ * const builder = new MeshBuilder();
+ * builder.addPart(createSphereGeometry(0.5, 24, 16), Matrix4.createIdentity(), "#f0d8c8", { hasOutline: true });
+ * const mesh = renderer.createMesh(builder.readArrays());
+ * renderer.beginFrameWithMatrices(Matrix4.createLookAt(Vector3.create(0, 0, 3), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0)), Matrix4.createPerspective(0.8, 1, 0.1, 20));
+ * renderer.drawMesh(mesh, Matrix4.createIdentity(), { sunDirectionOverride: [0, -0.5, 0], sunDirectionSpace: ToonSunDirectionSpace.world, sunDirectionBlend: ToonSunDirectionBlend.add });
+ * renderer.endFrame();
+ */
+export const ToonSunDirectionBlend = System.Object.freeze({
+	replace: "replace", // 덮은 방향으로 바꾼다. (기본)
+	add: "add", // 장면 해 방향(길이 1)에 덮은 방향(준 길이가 무게)을 더해 정규화한다.
+});
+
+/**
+ * 꼭짓점 무늬 칸(vertexDetail, vec4)의 채널. (그리기 꼴 vertexShadeOffsetChannel, vertexDiffuseChannel 이 고른다)
+ * @example <caption>무늬 칸 x 로 그늘 문턱을 옮기고 y 로 확산 세기를 줄이기</caption>
+ * import { ToonRenderer, ToonVertexDetailChannel, MeshBuilder, createSphereGeometry, Matrix4, Vector3 } from "./vanilla.js";
+ * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+ * const builder = new MeshBuilder();
+ * builder.addPart(createSphereGeometry(0.5, 24, 16), Matrix4.createIdentity(), "#f0d8c8", { detail: [0.7, 0.4, 0, 0] });
+ * const mesh = renderer.createMesh(builder.readArrays());
+ * renderer.beginFrameWithMatrices(Matrix4.createLookAt(Vector3.create(0, 0, 3), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0)), Matrix4.createPerspective(0.8, 1, 0.1, 20));
+ * renderer.drawMesh(mesh, Matrix4.createIdentity(), { vertexShadeOffsetChannel: ToonVertexDetailChannel.x, vertexDiffuseChannel: ToonVertexDetailChannel.y });
+ * renderer.endFrame();
+ */
+export const ToonVertexDetailChannel = System.Object.freeze({
+	x: "x", // 무늬 칸 첫째. (GLB 의 vertexColorUsage detail 이면 COLOR_0 의 R)
+	y: "y", // 둘째. (G)
+	z: "z", // 셋째. (B)
+	w: "w", // 넷째. (A)
+});
+
+/**
  * 인스턴스 버퍼의 쓰임. (static 은 한 번 올리고 오래 그림, dynamic 은 자주 고침)
  * @example <caption>매 프레임 고칠 인스턴스 버퍼 짓기</caption>
  * import { ToonRenderer, ToonBufferUsage, Matrix4 } from "./vanilla.js";

@@ -36920,6 +36920,7 @@ var System94 = globalThis;
 var VERTEX_FLOAT_COUNT = 15;
 var SKIN_FLOAT_COUNT = 8;
 var DEFAULT_OUTLINE_WIDTH = 0.02;
+var DEFAULT_DETAIL = [0, 0, 0, 0];
 var MINIMUM_OUTLINE_MITER_COSINE = 0.85;
 var DEGENERATE_AREA = 1e-12;
 function readColorValues(colorText) {
@@ -37402,6 +37403,19 @@ var MeshBuilder = class {
   getVertexCount() {
     return this.#vertices.length / VERTEX_FLOAT_COUNT;
   }
+  writeVertexDetails(firstVertex, details) {
+    const vertexCount = System94.Math.floor(details.length / 4);
+    if (!System94.Number.isInteger(firstVertex) || firstVertex < 0 || details.length % 4 !== 0 || firstVertex + vertexCount > this.getVertexCount()) {
+      throw new System94.Error(`vertex details are out of range: ${firstVertex}, ${details.length}`);
+    }
+    for (let vertexIndex = 0; vertexIndex < vertexCount; ++vertexIndex) {
+      const offset = (firstVertex + vertexIndex) * VERTEX_FLOAT_COUNT + 11;
+      this.#vertices[offset] = details[vertexIndex * 4];
+      this.#vertices[offset + 1] = details[vertexIndex * 4 + 1];
+      this.#vertices[offset + 2] = details[vertexIndex * 4 + 2];
+      this.#vertices[offset + 3] = details[vertexIndex * 4 + 3];
+    }
+  }
   getOutlineVertexCount() {
     return this.#outlinePositions.length / 3;
   }
@@ -37499,6 +37513,7 @@ var MeshBuilder = class {
     const unlit = options.isUnlit === true ? 1 : 0;
     const hasOutline = options.hasOutline !== false;
     const outlineWidth = options.outlineWidth !== void 0 ? options.outlineWidth : DEFAULT_OUTLINE_WIDTH;
+    const detail = options.detail !== void 0 && options.detail !== null ? options.detail : DEFAULT_DETAIL;
     const elements = matrix.getElements();
     const normalMatrix = this.readNormalMatrix(elements);
     const positions = geometry.positions;
@@ -37517,7 +37532,7 @@ var MeshBuilder = class {
       const unitZ = normalLength > 0 ? normalZ / normalLength : 0;
       worldPositions.push(transformedPoint.x, transformedPoint.y, transformedPoint.z);
       worldNormals.push(unitX, unitY, unitZ);
-      this.#vertices.push(transformedPoint.x, transformedPoint.y, transformedPoint.z, unitX, unitY, unitZ, color[0], color[1], color[2], glow, unlit, 0, 0, 0, 0);
+      this.#vertices.push(transformedPoint.x, transformedPoint.y, transformedPoint.z, unitX, unitY, unitZ, color[0], color[1], color[2], glow, unlit, detail[0], detail[1], detail[2], detail[3]);
     }
     const sphereNormalBlend = options.sphereNormalBlend !== void 0 ? options.sphereNormalBlend : 0;
     if (sphereNormalBlend > 0) {
@@ -37991,6 +38006,9 @@ var System95 = globalThis;
 var ToonBlendMode = System95.Object.freeze({ alpha: "alpha", premultiplied: "premultiplied", additive: "additive" });
 var ToonMatcapBlend = System95.Object.freeze({ multiply: "multiply", add: "add" });
 var ToonShadeColorBlend = System95.Object.freeze({ multiply: "multiply", replace: "replace" });
+var ToonSunDirectionSpace = System95.Object.freeze({ object: "object", view: "view", world: "world" });
+var ToonSunDirectionBlend = System95.Object.freeze({ replace: "replace", add: "add" });
+var ToonVertexDetailChannel = System95.Object.freeze({ x: "x", y: "y", z: "z", w: "w" });
 var ToonBufferUsage = System95.Object.freeze({ static: "static", dynamic: "dynamic" });
 var ToonMaterial = class extends MaterialBase {
   static {
@@ -39661,6 +39679,9 @@ var Renderer3D = class extends Object2 {
   }
   getFrameCamera() {
     return { position: this.#cameraPosition, forward: this.#cameraForward, isMirrored: this.#isFrameMirrored };
+  }
+  readViewRotationElements() {
+    return this.#viewRotationElements;
   }
   setScreenRect(x, y, width, height) {
     this.#screenRect = { x, y, width: System98.Math.max(0, width), height: System98.Math.max(0, height) };
@@ -44861,8 +44882,8 @@ var SOLID_FEATURE_CHUNK = `#ifdef TOON_NO_BASE_TEXTURE
 `;
 var TOON_FEATURE_DEFINE_LIST = ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "rampTexture", "shadeStops", "rim", "shadeRim", "shadow", "intensityLimit", "normalMap", "boxProjection", "maskTexture", "shadeColorTexture", "faceShadowTexture", "hairHighlight", "hairShiftTexture", "pointSpot", "pointDecay", "pointRange", "alphaTest", "pointLights", "specular", "softShadow", "shadowCompare"];
 var TOON_FEATURE_DEFINE_TABLE = { baseTexture: "TOON_NO_BASE_TEXTURE", emissiveTexture: "TOON_NO_EMISSIVE_TEXTURE", decalTexture: "TOON_NO_DECAL_TEXTURE", matcap: "TOON_NO_MATCAP", angelRing: "TOON_NO_ANGEL_RING", rampTexture: "TOON_NO_RAMP_TEXTURE", shadeStops: "TOON_NO_SHADE_STOPS", rim: "TOON_NO_RIM", shadeRim: "TOON_NO_SHADE_RIM", shadow: "TOON_NO_SHADOW", intensityLimit: "TOON_NO_INTENSITY_LIMIT", normalMap: "TOON_NO_NORMAL_MAP", boxProjection: "TOON_NO_BOX_PROJECTION", maskTexture: "TOON_NO_MASK_TEXTURE", shadeColorTexture: "TOON_NO_SHADE_COLOR_TEXTURE", faceShadowTexture: "TOON_NO_FACE_SHADOW_TEXTURE", hairHighlight: "TOON_NO_HAIR_HIGHLIGHT", hairShiftTexture: "TOON_NO_HAIR_SHIFT_TEXTURE", pointSpot: "TOON_NO_POINT_SPOT", pointDecay: "TOON_NO_POINT_DECAY", pointRange: "TOON_NO_POINT_RANGE", alphaTest: "TOON_NO_ALPHA_TEST", pointLights: "TOON_NO_POINT_LIGHTS", specular: "TOON_NO_SPECULAR", softShadow: "TOON_NO_SOFT_SHADOW", shadowCompare: "TOON_NO_SHADOW_COMPARE" };
-var TOON_DRAW_FEATURE_LIST = ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "shadow", "normalMap", "boxProjection", "maskTexture", "shadeColorTexture", "faceShadowTexture", "hairHighlight", "hairShiftTexture", "alphaTest", "shadeGrade", "maximumBrightness"];
-var TOON_ADDED_FEATURE_LIST = ["shadeGrade", "maximumBrightness"];
+var TOON_DRAW_FEATURE_LIST = ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "shadow", "normalMap", "boxProjection", "maskTexture", "shadeColorTexture", "faceShadowTexture", "hairHighlight", "hairShiftTexture", "alphaTest", "shadeGrade", "maximumBrightness", "vertexShade", "sunOverride"];
+var TOON_ADDED_FEATURE_LIST = ["shadeGrade", "maximumBrightness", "vertexShade", "sunOverride"];
 var TOON_LIGHT_FEATURE_LIST = ["rampTexture", "shadeStops", "rim", "shadeRim", "intensityLimit", "pointSpot", "pointDecay", "pointRange", "pointLights", "specular", "softShadow", "shadowCompare"];
 var TOON_DRAW_FEATURE_BASE_TEXTURE = 1;
 var TOON_DRAW_FEATURE_EMISSIVE_TEXTURE = 2;
@@ -44880,7 +44901,9 @@ var TOON_DRAW_FEATURE_HAIR_SHIFT_TEXTURE = 4096;
 var TOON_DRAW_FEATURE_ALPHA_TEST = 8192;
 var TOON_DRAW_FEATURE_SHADE_GRADE = 32768;
 var TOON_DRAW_FEATURE_MAXIMUM_BRIGHTNESS = 65536;
-var TOON_DRAW_FEATURE_ADDED = TOON_DRAW_FEATURE_SHADE_GRADE | TOON_DRAW_FEATURE_MAXIMUM_BRIGHTNESS;
+var TOON_DRAW_FEATURE_VERTEX_SHADE = 131072;
+var TOON_DRAW_FEATURE_SUN_OVERRIDE = 262144;
+var TOON_DRAW_FEATURE_ADDED = TOON_DRAW_FEATURE_SHADE_GRADE | TOON_DRAW_FEATURE_MAXIMUM_BRIGHTNESS | TOON_DRAW_FEATURE_VERTEX_SHADE | TOON_DRAW_FEATURE_SUN_OVERRIDE;
 var TOON_DRAW_FEATURE_MORPH = 1073741824;
 var TOON_DRAW_FEATURE_LOD_FADE = 16384;
 var TOON_LIGHT_FEATURE_RAMP_TEXTURE = 1;
@@ -45820,17 +45843,16 @@ function insertLodFadeDither(fragmentShader) {
   return fragmentShader.slice(0, mainIndex + 1) + TOON_LOD_FADE_GLSL + fragmentShader.slice(mainIndex + 1, bodyIndex) + "	applyLodFade();\n" + fragmentShader.slice(bodyIndex);
 }
 __name(insertLodFadeDither, "insertLodFadeDither");
-var TOON_ADDED_FEATURE_GLSL_TABLE = { shadeGrade: { anchor: "		vec3 mask = texture(surfaceMaskTexture, uv).rgb;\n", text: "		vec4 maskTexel = texture(surfaceMaskTexture, uv);\n		vec3 mask = maskTexel.rgb;\n		// \uADF8\uB298 \uACBD\uACC4 \uC62E\uAE40: A \uB97C -1 ~ 1 \uB85C \uD3B4 shadeGradeStrength(normalSettings.w) \uB97C \uACF1\uD574 \uBE5B\uC744 \uBC1B\uB294 \uBAAB\uC5D0 \uB354\uD55C\uB2E4. (0.5 \uB294 \uADF8\uB300\uB85C)\n		surface.shadeOffset += (maskTexel.a * 2.0 - 1.0) * normalSettings.w;\n" }, maximumBrightness: { anchor: "		color = max(albedo * lighting.irradiance * diffuseScale, albedo * surfaceSettings.y) + ", text: "		// \uBC1D\uAE30 \uCC9C\uC7A5: \uD655\uC0B0 \uBAAB\uC744 \uBC14\uD0D5\uC0C9 x maximumBrightness(hairHighlightSettings.w) \uC704\uB85C \uC62C\uB9AC\uC9C0 \uC54A\uB294\uB2E4. (lilToon \uC758 \u660E\u308B\u3055\u306E\u4E0A\u9650)\n		color = min(max(albedo * lighting.irradiance * diffuseScale, albedo * surfaceSettings.y), albedo * hairHighlightSettings.w) + " } };
+var TOON_ADDED_FEATURE_GLSL_TABLE = [{ feature: "shadeGrade", anchor: "		vec3 mask = texture(surfaceMaskTexture, uv).rgb;\n", text: "		vec4 maskTexel = texture(surfaceMaskTexture, uv);\n		vec3 mask = maskTexel.rgb;\n		// \uADF8\uB298 \uACBD\uACC4 \uC62E\uAE40: A \uB97C -1 ~ 1 \uB85C \uD3B4 shadeGradeStrength(normalSettings.w) \uB97C \uACF1\uD574 \uBE5B\uC744 \uBC1B\uB294 \uBAAB\uC5D0 \uB354\uD55C\uB2E4. (0.5 \uB294 \uADF8\uB300\uB85C)\n		surface.shadeOffset += (maskTexel.a * 2.0 - 1.0) * normalSettings.w;\n" }, { feature: "maximumBrightness", anchor: "		color = max(albedo * lighting.irradiance * diffuseScale, albedo * surfaceSettings.y) + ", text: "		// \uBC1D\uAE30 \uCC9C\uC7A5: \uD655\uC0B0 \uBAAB\uC744 \uBC14\uD0D5\uC0C9 x maximumBrightness(hairHighlightSettings.w) \uC704\uB85C \uC62C\uB9AC\uC9C0 \uC54A\uB294\uB2E4. (lilToon \uC758 \u660E\u308B\u3055\u306E\u4E0A\u9650)\n		color = min(max(albedo * lighting.irradiance * diffuseScale, albedo * surfaceSettings.y), albedo * hairHighlightSettings.w) + " }, { feature: "vertexShade", anchor: "vec3 shadeColorTexel;\nfloat faceLitAmount;\n", text: "// \uAF2D\uC9D3\uC810 \uADF8\uB298 \uAC12. (x \uBB38\uD131 \uCC44\uB110, y \uBB38\uD131 \uBC30, z \uD655\uC0B0 \uCC44\uB110, w \uD655\uC0B0 \uC138\uAE30, \uCC44\uB110 -1 \uC740 \uC5C6\uC74C, 0 ~ 3 \uC740 \uBB34\uB2AC \uCE78 x ~ w)\nuniform vec4 vertexShadeSettings;\n// \uBB34\uB2AC \uCE78\uC758 \uD55C \uCC44\uB110. (\uCC44\uB110 0 ~ 3)\nfloat readVertexShadeChannel(float channel) {\n	return dot(surfaceDetail, vec4(equal(vec4(channel), vec4(0.0, 1.0, 2.0, 3.0))));\n}\nvec3 shadeColorTexel;\nfloat faceLitAmount;\n" }, { feature: "vertexShade", anchor: "	surface.shadeOffset = shadeOffset;\n", text: "	surface.shadeOffset = shadeOffset;\n	if (vertexShadeSettings.x >= 0.0) {\n		// \uAF2D\uC9D3\uC810 \uADF8\uB298 \uBB38\uD131: \uCC44\uB110\uC744 -1 ~ 1 \uB85C \uD3B4 \uBB38\uD131 \uBC30\uB97C \uACF1\uD574 \uBE5B\uC744 \uBC1B\uB294 \uBAAB\uC5D0 \uB354\uD55C\uB2E4. (0.5 \uB294 \uADF8\uB300\uB85C)\n		surface.shadeOffset += (readVertexShadeChannel(vertexShadeSettings.x) * 2.0 - 1.0) * vertexShadeSettings.y;\n	}\n" }, { feature: "vertexShade", anchor: "	vec3 sunRamp = readShadeRamp(sunCoordinate);\n", text: "	if (vertexShadeSettings.z >= 0.0) {\n		// \uAF2D\uC9D3\uC810 \uD655\uC0B0 \uC138\uAE30: \uD574\uB97C \uBC1B\uB294 \uBAAB(\uADF8\uB9BC\uC790\uB97C \uACF1\uD558\uAE30 \uC804) c \uB97C mix(1, c, k) \uB85C, k = mix(1, \uCC44\uB110, \uD655\uC0B0 \uC138\uAE30). (k \uAC00 0 \uC774\uBA74 \uB298 \uBC1D\uC74C)\n		float diffuseAmount = mix(1.0, readVertexShadeChannel(vertexShadeSettings.z), vertexShadeSettings.w);\n		sunCoordinate = mix(shadow, sunCoordinate, diffuseAmount);\n		sunLevelCosine = mix(shadow, sunLevelCosine, diffuseAmount);\n	}\n	vec3 sunRamp = readShadeRamp(sunCoordinate);\n" }, { feature: "sunOverride", anchor: "vec3 shadeColorTexel;\nfloat faceLitAmount;\n", text: "// \uD574 \uBC29\uD5A5 \uB36E\uAE30. (\uBE5B\uC774 \uB098\uC544\uAC00\uB294 \uC6D4\uB4DC \uBC29\uD5A5, \uB80C\uB354\uB7EC\uAC00 \uADF8\uB9AC\uAE30\uB9C8\uB2E4 \uADF8\uB9AC\uAE30 \uAF34\uB85C \uC148\uD574 \uC62C\uB9B0\uB2E4)\nuniform vec3 sunDirectionOverride;\nvec3 shadeColorTexel;\nfloat faceLitAmount;\n" }, { feature: "sunOverride", anchor: "		vec3 toSun = -normalize(sunDirection);\n", text: "		vec3 toSun = -normalize(sunDirectionOverride);\n" }, { feature: "sunOverride", anchor: "\n	vec3 toSun = -normalize(sunDirection);\n", text: "\n	// \uD574 \uBC29\uD5A5 \uB36E\uAE30: \uD574\uC758 \uD655\uC0B0, \uD558\uC774\uB77C\uC774\uD2B8, \uBA38\uB9AC\uCE74\uB77D \uD558\uC774\uB77C\uC774\uD2B8, \uB9BC \uADF8\uB298\uC774 \uB36E\uC740 \uBC29\uD5A5\uC744 \uC4F4\uB2E4. (\uADF8\uB9BC\uC790 \uB9F5\uC740 \uC9C4\uC9DC \uD574 \uADF8\uB300\uB85C)\n	vec3 toSun = -normalize(sunDirectionOverride);\n" }];
 function insertAddedFeatures(fragmentBody, enabledFeatures) {
   let body = fragmentBody;
-  for (const feature of TOON_ADDED_FEATURE_LIST) {
-    if (!enabledFeatures.includes(feature)) {
+  for (const glsl of TOON_ADDED_FEATURE_GLSL_TABLE) {
+    if (!enabledFeatures.includes(glsl.feature)) {
       continue;
     }
-    const glsl = TOON_ADDED_FEATURE_GLSL_TABLE[feature];
     const anchorIndex = body.indexOf(glsl.anchor);
     if (anchorIndex < 0 || body.indexOf(glsl.anchor, anchorIndex + 1) >= 0) {
-      throw new System104.Error(`toon fragment shader has no single anchor for the feature: ${feature}`);
+      throw new System104.Error(`toon fragment shader has no single anchor for the feature: ${glsl.feature}`);
     }
     body = body.slice(0, anchorIndex) + glsl.text + body.slice(anchorIndex + glsl.anchor.length);
   }
@@ -45988,7 +46010,8 @@ var FACE_RIGHT = System104.Object.freeze([1, 0, 0]);
 var HAIR_HIGHLIGHT_SECONDARY_COLOR = System104.Object.freeze([1, 0.9, 0.8]);
 var IDENTITY_ELEMENTS2 = new Matrix4().getElements();
 var INSTANCE_BUFFER_SPHERE2 = [0, 0, 0, 0];
-var TOON_MATERIAL_BLOCK_FEATURE_INDICES = [[24], [25], [26], [28], [20], [42], [44], [46], [48], [50], [59], [63, 67], [74], [], [47], [75]];
+var SUN_OVERRIDE_DIRECTION = [0, -1, 0];
+var TOON_MATERIAL_BLOCK_FEATURE_INDICES = [[24], [25], [26], [28], [20], [42], [44], [46], [48], [50], [59], [63, 67], [74], [], [47], [75], [], []];
 var EMPTY_OPTIONS = System104.Object.freeze({});
 function writeMaterialBlockValues(values, options) {
   const tintColor = options.tintColor !== void 0 ? options.tintColor : WHITE_COLOR;
@@ -46116,6 +46139,93 @@ function readMaximumBrightness(options) {
   return typeof maximumBrightness === "number" && System104.Number.isFinite(maximumBrightness) && maximumBrightness > 0 ? maximumBrightness : 0;
 }
 __name(readMaximumBrightness, "readMaximumBrightness");
+function readVertexDetailChannelIndex(channel) {
+  switch (channel) {
+    case ToonVertexDetailChannel.x:
+      return 0;
+    case ToonVertexDetailChannel.y:
+      return 1;
+    case ToonVertexDetailChannel.z:
+      return 2;
+    case ToonVertexDetailChannel.w:
+      return 3;
+    default:
+      return -1;
+  }
+}
+__name(readVertexDetailChannelIndex, "readVertexDetailChannelIndex");
+function readVertexShadeOffsetScale(options) {
+  const scale = options.vertexShadeOffsetScale;
+  return typeof scale === "number" && System104.Number.isFinite(scale) ? scale : 1;
+}
+__name(readVertexShadeOffsetScale, "readVertexShadeOffsetScale");
+function readVertexShadeOffsetChannel(options) {
+  return readVertexShadeOffsetScale(options) !== 0 ? readVertexDetailChannelIndex(options.vertexShadeOffsetChannel) : -1;
+}
+__name(readVertexShadeOffsetChannel, "readVertexShadeOffsetChannel");
+function readVertexDiffuseStrength(options) {
+  const strength = options.vertexDiffuseStrength;
+  return typeof strength === "number" && System104.Number.isFinite(strength) ? System104.Math.min(1, System104.Math.max(0, strength)) : 1;
+}
+__name(readVertexDiffuseStrength, "readVertexDiffuseStrength");
+function readVertexDiffuseChannel(options) {
+  return readVertexDiffuseStrength(options) > 0 ? readVertexDetailChannelIndex(options.vertexDiffuseChannel) : -1;
+}
+__name(readVertexDiffuseChannel, "readVertexDiffuseChannel");
+function readSunDirectionOverride(options) {
+  const direction = options.sunDirectionOverride;
+  if (direction === void 0 || direction === null || direction.length < 3) {
+    return null;
+  }
+  const x = direction[0];
+  const y = direction[1];
+  const z = direction[2];
+  if (!System104.Number.isFinite(x) || !System104.Number.isFinite(y) || !System104.Number.isFinite(z) || x * x + y * y + z * z <= 0) {
+    return null;
+  }
+  return direction;
+}
+__name(readSunDirectionOverride, "readSunDirectionOverride");
+function readSunDirectionSpace(options) {
+  const space = options.sunDirectionSpace;
+  return space === ToonSunDirectionSpace.view || space === ToonSunDirectionSpace.world ? space : ToonSunDirectionSpace.object;
+}
+__name(readSunDirectionSpace, "readSunDirectionSpace");
+function writeSunOverrideDirection(direction, space, blend, modelElements, viewRotationElements, sunDirection, target) {
+  const x = direction[0];
+  const y = direction[1];
+  const z = direction[2];
+  let worldX = x;
+  let worldY = y;
+  let worldZ = z;
+  if (space === ToonSunDirectionSpace.object) {
+    worldX = modelElements[0] * x + modelElements[4] * y + modelElements[8] * z;
+    worldY = modelElements[1] * x + modelElements[5] * y + modelElements[9] * z;
+    worldZ = modelElements[2] * x + modelElements[6] * y + modelElements[10] * z;
+  } else if (space === ToonSunDirectionSpace.view) {
+    worldX = viewRotationElements[0] * x + viewRotationElements[1] * y + viewRotationElements[2] * z;
+    worldY = viewRotationElements[3] * x + viewRotationElements[4] * y + viewRotationElements[5] * z;
+    worldZ = viewRotationElements[6] * x + viewRotationElements[7] * y + viewRotationElements[8] * z;
+  }
+  const sunLength = readHypot(sunDirection[0], sunDirection[1], sunDirection[2]);
+  if (blend === ToonSunDirectionBlend.add && sunLength > 0) {
+    worldX += sunDirection[0] / sunLength;
+    worldY += sunDirection[1] / sunLength;
+    worldZ += sunDirection[2] / sunLength;
+  }
+  const worldLength = readHypot(worldX, worldY, worldZ);
+  if (worldLength > 1e-6) {
+    target[0] = worldX / worldLength;
+    target[1] = worldY / worldLength;
+    target[2] = worldZ / worldLength;
+  } else {
+    target[0] = sunLength > 0 ? sunDirection[0] / sunLength : 0;
+    target[1] = sunLength > 0 ? sunDirection[1] / sunLength : -1;
+    target[2] = sunLength > 0 ? sunDirection[2] / sunLength : 0;
+  }
+  return target;
+}
+__name(writeSunOverrideDirection, "writeSunOverrideDirection");
 var DRAW_STATE_MATERIAL = 0;
 var DRAW_STATE_JOINT_MATRICES = 1;
 var DRAW_STATE_INDEX_START = 2;
@@ -46157,12 +46267,20 @@ var DRAW_STATE_IS_DRAWN_AFTER_POST_PROCESS = 37;
 var DRAW_STATE_MORPH_WEIGHTS = 38;
 var DRAW_STATE_ALPHA_CUTOFF = 39;
 var DRAW_STATE_LOD_FADE = 40;
-var DRAW_STATE_COUNT = 41;
+var DRAW_STATE_VERTEX_SHADE_OFFSET_CHANNEL = 41;
+var DRAW_STATE_VERTEX_SHADE_OFFSET_SCALE = 42;
+var DRAW_STATE_VERTEX_DIFFUSE_CHANNEL = 43;
+var DRAW_STATE_VERTEX_DIFFUSE_STRENGTH = 44;
+var DRAW_STATE_SUN_DIRECTION_OVERRIDE = 45;
+var DRAW_STATE_SUN_DIRECTION_SPACE = 46;
+var DRAW_STATE_SUN_DIRECTION_BLEND = 47;
+var DRAW_STATE_COUNT = 48;
 function isSameBatchState(state, other) {
+  const isObjectSunOverride = state[DRAW_STATE_SUN_DIRECTION_OVERRIDE] !== null && state[DRAW_STATE_SUN_DIRECTION_SPACE] === ToonSunDirectionSpace.object;
   if (state === other) {
-    return state[DRAW_STATE_JOINT_MATRICES] === null && state[DRAW_STATE_MORPH_WEIGHTS] === null && state[DRAW_STATE_ON_BEFORE_DRAW] === null && !state[DRAW_STATE_IS_TRANSPARENT];
+    return state[DRAW_STATE_JOINT_MATRICES] === null && state[DRAW_STATE_MORPH_WEIGHTS] === null && state[DRAW_STATE_ON_BEFORE_DRAW] === null && !state[DRAW_STATE_IS_TRANSPARENT] && !isObjectSunOverride;
   }
-  if (state[DRAW_STATE_JOINT_MATRICES] !== null || state[DRAW_STATE_MORPH_WEIGHTS] !== null || state[DRAW_STATE_ON_BEFORE_DRAW] !== null || state[DRAW_STATE_IS_TRANSPARENT]) {
+  if (state[DRAW_STATE_JOINT_MATRICES] !== null || state[DRAW_STATE_MORPH_WEIGHTS] !== null || state[DRAW_STATE_ON_BEFORE_DRAW] !== null || state[DRAW_STATE_IS_TRANSPARENT] || isObjectSunOverride) {
     return false;
   }
   for (let index = 0; index < DRAW_STATE_COUNT; ++index) {
@@ -46232,7 +46350,14 @@ function writeDrawState(state, options) {
   state[DRAW_STATE_MORPH_WEIGHTS] = options.morphWeights !== void 0 && options.morphWeights !== null ? options.morphWeights : null;
   state[DRAW_STATE_ALPHA_CUTOFF] = options.alphaCutoff !== void 0 ? options.alphaCutoff : 0;
   state[DRAW_STATE_LOD_FADE] = readLodFade(options.lodFade);
-  state[DRAW_STATE_FEATURE_BITS] = (state[DRAW_STATE_BASE_COLOR_TEXTURE] !== null ? TOON_DRAW_FEATURE_BASE_TEXTURE : 0) | (state[DRAW_STATE_EMISSIVE_TEXTURE] !== null ? TOON_DRAW_FEATURE_EMISSIVE_TEXTURE : 0) | (state[DRAW_STATE_DECAL_TEXTURE] !== null ? TOON_DRAW_FEATURE_DECAL_TEXTURE : 0) | (state[DRAW_STATE_MATCAP_TEXTURE] !== null ? TOON_DRAW_FEATURE_MATCAP : 0) | (state[DRAW_STATE_ANGEL_RING_TEXTURE] !== null ? TOON_DRAW_FEATURE_ANGEL_RING : 0) | (options.receivesShadow !== false ? TOON_DRAW_FEATURE_SHADOW : 0) | (state[DRAW_STATE_NORMAL_TEXTURE] !== null ? TOON_DRAW_FEATURE_NORMAL_MAP : 0) | (state[DRAW_STATE_BOX_PROJECTION_SCALE] > 0 ? TOON_DRAW_FEATURE_BOX_PROJECTION : 0) | (state[DRAW_STATE_MASK_TEXTURE] !== null ? TOON_DRAW_FEATURE_MASK_TEXTURE : 0) | (state[DRAW_STATE_SHADE_COLOR_TEXTURE] !== null ? TOON_DRAW_FEATURE_SHADE_COLOR_TEXTURE : 0) | (state[DRAW_STATE_FACE_SHADOW_TEXTURE] !== null ? TOON_DRAW_FEATURE_FACE_SHADOW_TEXTURE : 0) | (state[DRAW_STATE_IS_HAIR_HIGHLIGHTED] ? TOON_DRAW_FEATURE_HAIR_HIGHLIGHT : 0) | (state[DRAW_STATE_CONTROL_TEXTURE] !== null ? TOON_DRAW_FEATURE_HAIR_SHIFT_TEXTURE : 0) | (state[DRAW_STATE_ALPHA_CUTOFF] > 0 ? TOON_DRAW_FEATURE_ALPHA_TEST : 0) | (state[DRAW_STATE_LOD_FADE] < 1 ? TOON_DRAW_FEATURE_LOD_FADE : 0) | (readShadeGradeStrength(options) > 0 ? TOON_DRAW_FEATURE_SHADE_GRADE : 0) | (readMaximumBrightness(options) > 0 ? TOON_DRAW_FEATURE_MAXIMUM_BRIGHTNESS : 0);
+  state[DRAW_STATE_VERTEX_SHADE_OFFSET_CHANNEL] = readVertexShadeOffsetChannel(options);
+  state[DRAW_STATE_VERTEX_SHADE_OFFSET_SCALE] = readVertexShadeOffsetScale(options);
+  state[DRAW_STATE_VERTEX_DIFFUSE_CHANNEL] = readVertexDiffuseChannel(options);
+  state[DRAW_STATE_VERTEX_DIFFUSE_STRENGTH] = readVertexDiffuseStrength(options);
+  state[DRAW_STATE_SUN_DIRECTION_OVERRIDE] = readSunDirectionOverride(options);
+  state[DRAW_STATE_SUN_DIRECTION_SPACE] = readSunDirectionSpace(options);
+  state[DRAW_STATE_SUN_DIRECTION_BLEND] = options.sunDirectionBlend === ToonSunDirectionBlend.add ? ToonSunDirectionBlend.add : ToonSunDirectionBlend.replace;
+  state[DRAW_STATE_FEATURE_BITS] = (state[DRAW_STATE_BASE_COLOR_TEXTURE] !== null ? TOON_DRAW_FEATURE_BASE_TEXTURE : 0) | (state[DRAW_STATE_EMISSIVE_TEXTURE] !== null ? TOON_DRAW_FEATURE_EMISSIVE_TEXTURE : 0) | (state[DRAW_STATE_DECAL_TEXTURE] !== null ? TOON_DRAW_FEATURE_DECAL_TEXTURE : 0) | (state[DRAW_STATE_MATCAP_TEXTURE] !== null ? TOON_DRAW_FEATURE_MATCAP : 0) | (state[DRAW_STATE_ANGEL_RING_TEXTURE] !== null ? TOON_DRAW_FEATURE_ANGEL_RING : 0) | (options.receivesShadow !== false ? TOON_DRAW_FEATURE_SHADOW : 0) | (state[DRAW_STATE_NORMAL_TEXTURE] !== null ? TOON_DRAW_FEATURE_NORMAL_MAP : 0) | (state[DRAW_STATE_BOX_PROJECTION_SCALE] > 0 ? TOON_DRAW_FEATURE_BOX_PROJECTION : 0) | (state[DRAW_STATE_MASK_TEXTURE] !== null ? TOON_DRAW_FEATURE_MASK_TEXTURE : 0) | (state[DRAW_STATE_SHADE_COLOR_TEXTURE] !== null ? TOON_DRAW_FEATURE_SHADE_COLOR_TEXTURE : 0) | (state[DRAW_STATE_FACE_SHADOW_TEXTURE] !== null ? TOON_DRAW_FEATURE_FACE_SHADOW_TEXTURE : 0) | (state[DRAW_STATE_IS_HAIR_HIGHLIGHTED] ? TOON_DRAW_FEATURE_HAIR_HIGHLIGHT : 0) | (state[DRAW_STATE_CONTROL_TEXTURE] !== null ? TOON_DRAW_FEATURE_HAIR_SHIFT_TEXTURE : 0) | (state[DRAW_STATE_ALPHA_CUTOFF] > 0 ? TOON_DRAW_FEATURE_ALPHA_TEST : 0) | (state[DRAW_STATE_LOD_FADE] < 1 ? TOON_DRAW_FEATURE_LOD_FADE : 0) | (readShadeGradeStrength(options) > 0 ? TOON_DRAW_FEATURE_SHADE_GRADE : 0) | (readMaximumBrightness(options) > 0 ? TOON_DRAW_FEATURE_MAXIMUM_BRIGHTNESS : 0) | (state[DRAW_STATE_VERTEX_SHADE_OFFSET_CHANNEL] >= 0 || state[DRAW_STATE_VERTEX_DIFFUSE_CHANNEL] >= 0 ? TOON_DRAW_FEATURE_VERTEX_SHADE : 0) | (state[DRAW_STATE_SUN_DIRECTION_OVERRIDE] !== null ? TOON_DRAW_FEATURE_SUN_OVERRIDE : 0);
 }
 __name(writeDrawState, "writeDrawState");
 function readLodFade(lodFade) {
@@ -47864,6 +47989,13 @@ var ToonRenderer = class extends Renderer3D {
     }
     if (isLodFaded) {
       this.writeUniformFloats(solidProgram, "lodFade", 1, lodFade);
+    }
+    if ((featureMask & TOON_DRAW_FEATURE_VERTEX_SHADE) !== 0) {
+      this.writeUniformFloats(solidProgram, "vertexShadeSettings", 4, state[DRAW_STATE_VERTEX_SHADE_OFFSET_CHANNEL], state[DRAW_STATE_VERTEX_SHADE_OFFSET_SCALE], state[DRAW_STATE_VERTEX_DIFFUSE_CHANNEL], state[DRAW_STATE_VERTEX_DIFFUSE_STRENGTH]);
+    }
+    if ((featureMask & TOON_DRAW_FEATURE_SUN_OVERRIDE) !== 0) {
+      const sunDirection = writeSunOverrideDirection(state[DRAW_STATE_SUN_DIRECTION_OVERRIDE], state[DRAW_STATE_SUN_DIRECTION_SPACE], state[DRAW_STATE_SUN_DIRECTION_BLEND], modelElements, this.readViewRotationElements(), lightSet.getLightEnvironment().getSunDirection(), SUN_OVERRIDE_DIRECTION);
+      this.writeUniformFloats(solidProgram, "sunDirectionOverride", 3, sunDirection[0], sunDirection[1], sunDirection[2]);
     }
     const materialBlock = this.readEntryMaterialBlock(drawEntry, options);
     this.bindMaterialBlock(removedDrawMask !== 0 ? this.readMaskedMaterialBlock(materialBlock, removedDrawMask) : materialBlock);
@@ -53959,6 +54091,7 @@ var SkinnedModelRenderer = class extends Object2 {
   }
 };
 var System127 = globalThis;
+var ToonVertexColorUsage = System127.Object.freeze({ color: "color", detail: "detail" });
 var GLB_MAGIC = 1179937895;
 var CHUNK_TYPE_JSON = 1313821514;
 var CHUNK_TYPE_BINARY = 5130562;
@@ -54238,7 +54371,7 @@ function readSkinBindScale(json, binaryBuffer, skin) {
   return scales[System127.Math.floor(scales.length / 2)];
 }
 __name(readSkinBindScale, "readSkinBindScale");
-function addPrimitive(builder, json, binaryBuffer, node, primitive, matrix, isOutlineRebuilt = false, partNode = node, colorSpace = ColorSpace.gamma) {
+function addPrimitive(builder, json, binaryBuffer, node, primitive, matrix, isOutlineRebuilt = false, partNode = node, colorSpace = ColorSpace.gamma, vertexColorUsage = ToonVertexColorUsage.color) {
   const mode = primitive.mode !== void 0 ? primitive.mode : TRIANGLES_MODE;
   const attributes = primitive.attributes;
   if (mode !== TRIANGLES_MODE || attributes.POSITION === void 0) {
@@ -54308,6 +54441,11 @@ function addPrimitive(builder, json, binaryBuffer, node, primitive, matrix, isOu
   const indexStart = builder.getIndexCount();
   const firstVertex = builder.getVertexCount();
   builder.addTriangles(positions, normals, indices, partMatrix, color, glow, extras.basic === true, joints, weights, uvs, uvs1);
+  if (vertexColorUsage === ToonVertexColorUsage.detail) {
+    const sourceVertexCount = json.accessors[attributes.POSITION].count;
+    const colorValues = readVertexColorValues(json, binaryBuffer, attributes.COLOR_0, sourceVertexCount);
+    builder.writeVertexDetails(firstVertex, isFlatShaded ? unweldAttribute(colorValues, sourceIndices, 4) : colorValues);
+  }
   const morphTargets = readMorphTargets(json, binaryBuffer, node, primitive, isFlatShaded ? sourceIndices : null);
   if (morphTargets.length > 0) {
     builder.addMorphTargets(firstVertex, morphTargets, partMatrix, readMorphDefaultWeights(json, node));
@@ -54442,6 +54580,25 @@ function readVertexColorAlphas(json, binaryBuffer, accessorIndex, vertexCount) {
   return alphas;
 }
 __name(readVertexColorAlphas, "readVertexColorAlphas");
+function readVertexColorUsage(readOptions) {
+  return readOptions !== null && readOptions !== void 0 && readOptions.vertexColorUsage === ToonVertexColorUsage.detail ? ToonVertexColorUsage.detail : ToonVertexColorUsage.color;
+}
+__name(readVertexColorUsage, "readVertexColorUsage");
+function readVertexColorValues(json, binaryBuffer, accessorIndex, vertexCount) {
+  const values = new System127.Float64Array(vertexCount * 4).fill(1);
+  if (accessorIndex === void 0) {
+    return values;
+  }
+  const componentCount = json.accessors[accessorIndex].type === "VEC4" ? 4 : 3;
+  const colors = readFloatAccessor(json, binaryBuffer, accessorIndex, true);
+  for (let vertexIndex = 0; vertexIndex < vertexCount && (vertexIndex + 1) * componentCount <= colors.length; ++vertexIndex) {
+    for (let componentIndex = 0; componentIndex < componentCount; ++componentIndex) {
+      values[vertexIndex * 4 + componentIndex] = colors[vertexIndex * componentCount + componentIndex];
+    }
+  }
+  return values;
+}
+__name(readVertexColorValues, "readVertexColorValues");
 function readNodeNames(json) {
   const nodeNames = json.nodes.map((node) => {
     return typeof node.name === "string" ? node.name : "";
@@ -54550,8 +54707,9 @@ function visitMeshNodes(json, visitEvent) {
   }
 }
 __name(visitMeshNodes, "visitMeshNodes");
-function readGlbArrays(arrayBuffer, outlineOptions = null, colorSpace = readEngineColorSpace()) {
+function readGlbArrays(arrayBuffer, outlineOptions = null, colorSpace = readEngineColorSpace(), readOptions = null) {
   const vertexColorSpace = readColorSpace(colorSpace);
+  const vertexColorUsage = readVertexColorUsage(readOptions);
   const chunks = readGlbChunks(arrayBuffer);
   const json = chunks.json;
   const binaryBuffer = chunks.binaryBuffer;
@@ -54566,7 +54724,7 @@ function readGlbArrays(arrayBuffer, outlineOptions = null, colorSpace = readEngi
   visitMeshNodes(json, (node, matrix, partNode) => {
     const bodyStart = builder.getIndexCount();
     for (const primitive of json.meshes[node.mesh].primitives) {
-      addPrimitive(builder, json, binaryBuffer, node, primitive, matrix, isOutlineRebuilt, partNode, vertexColorSpace);
+      addPrimitive(builder, json, binaryBuffer, node, primitive, matrix, isOutlineRebuilt, partNode, vertexColorSpace, vertexColorUsage);
     }
     if (!isOutlineRebuilt) {
       return;
@@ -54626,8 +54784,9 @@ function decodeGlbImage(image) {
   return System127.createImageBitmap(blob, { premultiplyAlpha: "none", colorSpaceConversion: "none" });
 }
 __name(decodeGlbImage, "decodeGlbImage");
-function readGlbNodeArrays(arrayBuffer, outlineOptions = null, colorSpace = readEngineColorSpace()) {
+function readGlbNodeArrays(arrayBuffer, outlineOptions = null, colorSpace = readEngineColorSpace(), readOptions = null) {
   const vertexColorSpace = readColorSpace(colorSpace);
+  const vertexColorUsage = readVertexColorUsage(readOptions);
   const chunks = readGlbChunks(arrayBuffer);
   const json = chunks.json;
   const binaryBuffer = chunks.binaryBuffer;
@@ -54647,7 +54806,7 @@ function readGlbNodeArrays(arrayBuffer, outlineOptions = null, colorSpace = read
       partExtras[partName] = partNode.extras;
     }
     for (const primitive of json.meshes[node.mesh].primitives) {
-      addPrimitive(builders[partName], json, binaryBuffer, node, primitive, matrix, isOutlineRebuilt, partNode, vertexColorSpace);
+      addPrimitive(builders[partName], json, binaryBuffer, node, primitive, matrix, isOutlineRebuilt, partNode, vertexColorSpace, vertexColorUsage);
       const material = primitive.material !== void 0 && json.materials !== void 0 ? json.materials[primitive.material] : {};
       if (material.alphaMode === "BLEND") {
         const pbrMetallicRoughness = material.pbrMetallicRoughness !== void 0 ? material.pbrMetallicRoughness : {};
@@ -69834,7 +69993,11 @@ export {
   ToonRenderer,
   ScreenOutline as ToonScreenOutline,
   ToonShadeColorBlend,
+  ToonSunDirectionBlend,
+  ToonSunDirectionSpace,
   ToneMapping as ToonToneMapping,
+  ToonVertexColorUsage,
+  ToonVertexDetailChannel,
   ToonVfx,
   ToonVfxDecalMode,
   ToonVfxLook,
