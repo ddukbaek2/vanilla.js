@@ -26,6 +26,17 @@ export const TOON_MAXIMUM_BAND_STEPS = 8;
 // 툰 빛 반응마다 다른 번호를 주는 셈.
 let nextLightResponseId = 1;
 
+//==============================================================================
+// 빛 색 쓰기 몫 읽기. (0 ~ 1 로 자르고 NaN 은 0)
+//==============================================================================
+/**
+ * @param { number } value - 받은 수.
+ * @returns { number } 0 ~ 1 몫.
+ */
+function readLightColorUsageAmount(value) {
+	return System.Number.isNaN(value) ? 0 : System.Math.min(1, System.Math.max(0, value));
+}
+
 
 //==============================================================================
 // 툰 빛 반응. (툰 재질이 장면 빛에 어떻게 반응하는지, 장면 빛 LightEnvironment 와 따로 든다)
@@ -43,6 +54,10 @@ let nextLightResponseId = 1;
 // - 림 빛(rim): pow(1 - max(dot(N, V), 0), power) 를 0.5 에서 가른 단단한 테(부드러움 0)에서 부드러운 테(1)까지. lightMask 가 1 이면 해를 받는 쪽에만. 바탕색과 상관없이 더한다.
 //   그늘 쪽 림(setShadeRimLight)은 같은 테를 해와 등진 쪽에 (테 - (dot(N, L) x 0.5 + 0.5)) 만큼 더한다. (유니티 툰 셰이더의 Antipodean(Ap) Rim Light)
 // - 빛 색 쓰기(setLightColorUsage): 색마다 빛 색을 곱할지 고른다. 끄면 그 색은 빛의 세기(0.299 R + 0.587 G + 0.114 B)만 받고, 림과 매트캡과 천사 고리와 바깥선은 빛을 받지 않는다. (유니티 툰 셰이더의 Is_LightColor_*, 기본 모두 켬)
+//   참 거짓 말고 0 ~ 1 수도 받아 그 몫만큼 섞는다. (true 는 1, false 는 0 과 같은 화면, lilToon 의 ライトのモノクロ化 를 색마다 둔 꼴)
+//   바탕, 그늘, 하이라이트는 mix(빛의 세기, 빛 색, 몫), 나머지는 mix(흰색, 빛 색, 몫)이다. 흑백 값은 엔진의 세기 가중 그대로다. (lilToon 은 (R + G + B) / 3)
+//   lilToon ライトのモノクロ化 (https://lilxyzw.github.io/lilToon/ja_JP/base/lighting.html) "ライトの彩度です。", 셈 "RGB = lerp(RGB, Mono, _MonochromeLighting);",
+//   유니티 툰 셰이더 씬 빛 (https://docs.unity3d.com/Packages/com.unity.toonshader@0.16/manual/SceneLight.html)
 // - 빛 세기 막기(setLightIntensityLimited): 빛마다 받은 몫을 1 로 막는다. 해와 채움 빛은 채널마다 1 로 자르고, 점광과 스포트라이트는 감쇠까지 곱한 색의 세기가 1 을 넘으면 세기로 나눈다.
 //   (유니티 툰 셰이더의 Limit Light Intensity, 기본 켬) HDR 블룸에 센 빛을 쓰려면 끈다.
 // - 빛 꼴: setLightModel({ isEnergyNormalized }) 가 true 면 바탕색 x 빛을 π 로 나누고 하이라이트에 (exponent + 8) / 8π 를 곱한다. (물리 빛 세기를 조도로 주는 약속)
@@ -71,7 +86,7 @@ export class ToonLightResponse {
 	/** @private @type { number } */ #rimLightMask;
 	/** @private @type { Array<number> } */ #shadeRimColor;
 	/** @private @type { number } */ #shadeRimPower;
-	/** @private @type { object } */ #lightColorUsage; // { base, shade, highlight, rim, shadeRim, matcap, angelRing, outline }
+	/** @private @type { object } */ #lightColorUsage; // { base, shade, highlight, rim, shadeRim, matcap, angelRing, outline } (준 꼴 그대로, 참 거짓이나 0 ~ 1 수)
 	/** @private @type { boolean } */ #isLightIntensityLimited; // 빛마다 받은 몫을 1 로 막는지.
 	/** @private @type { number } */ #specularStrength;
 	/** @private @type { number } */ #specularExponent;
@@ -198,27 +213,62 @@ export class ToonLightResponse {
 	// 빛 색 쓰기 설정. (색마다 빛 색을 곱할지, 주지 않은 것은 그대로)
 	// - base 바탕, shade 그늘, highlight 하이라이트, rim 림, shadeRim 그늘 쪽 림, matcap 매트캡, angelRing 천사 고리, outline 껍데기 바깥선.
 	// - 바탕, 그늘, 하이라이트는 끄면 빛의 휘도(회색)를 받고, 나머지는 끄면 빛을 받지 않는다. (유니티 툰 셰이더 소스의 lightIntensity 와 1)
+	// - 참 거짓 말고 0 ~ 1 수도 받는다. 그 몫만큼 빛 색을 섞는다. (true 는 1, false 는 0 과 같다, 0 ~ 1 밖은 자르고 NaN 은 0, lilToon 의 ライトのモノクロ化)
 	//==============================================================================
 	/**
-	 * @param { object } lightColorUsage - { base, shade, highlight, rim, shadeRim, matcap, angelRing, outline } 의 참 거짓.
+	 * @param { object } lightColorUsage - { base, shade, highlight, rim, shadeRim, matcap, angelRing, outline } 의 참 거짓이나 0 ~ 1 수.
+	 * @example <caption>그늘은 빛 색을 반만, 바깥선은 빛을 받지 않게</caption>
+	 * import { ToonLightResponse } from "./vanilla.js";
+	 * const lightResponse = new ToonLightResponse();
+	 * lightResponse.setLightColorUsage({ shade: 0.5, outline: false });
+	 * const usage = lightResponse.getLightColorUsage();
+	 * if (usage.shade !== 0.5 || usage.outline !== false || lightResponse.getLightColorUsageAmount().outline !== 0) {
+	 * 	throw new Error("unexpected light color usage");
+	 * }
 	 */
 	setLightColorUsage(lightColorUsage) {
 		for (const key of System.Object.keys(this.#lightColorUsage)) {
-			if (lightColorUsage[key] !== undefined) {
-				this.#lightColorUsage[key] = lightColorUsage[key] === true;
+			const value = lightColorUsage[key];
+			if (value !== undefined) {
+				this.#lightColorUsage[key] = typeof value === "number" ? readLightColorUsageAmount(value) : value === true;
 			}
 		}
 		this.markChanged();
 	}
 
 	//==============================================================================
-	// 빛 색 쓰기 반환.
+	// 빛 색 쓰기 반환. (준 꼴 그대로, 참 거짓을 준 칸은 참 거짓, 수를 준 칸은 0 ~ 1 수)
 	//==============================================================================
 	/**
 	 * @returns { object } { base, shade, highlight, rim, shadeRim, matcap, angelRing, outline }
 	 */
 	getLightColorUsage() {
 		return System.Object.assign({}, this.#lightColorUsage);
+	}
+
+	//==============================================================================
+	// 빛 색 쓰기를 0 ~ 1 수로 설정. (setLightColorUsage 에 수를 준 것과 같다, 주지 않은 것은 그대로)
+	//==============================================================================
+	/**
+	 * @param { object } lightColorUsageAmount - { base, shade, highlight, rim, shadeRim, matcap, angelRing, outline } 의 0 ~ 1 수. (참 거짓도 받는다)
+	 */
+	setLightColorUsageAmount(lightColorUsageAmount) {
+		this.setLightColorUsage(lightColorUsageAmount);
+	}
+
+	//==============================================================================
+	// 빛 색 쓰기를 0 ~ 1 수로 반환. (true 는 1, false 는 0, 셰이더가 쓰는 값)
+	//==============================================================================
+	/**
+	 * @returns { object } { base, shade, highlight, rim, shadeRim, matcap, angelRing, outline } 의 0 ~ 1 수.
+	 */
+	getLightColorUsageAmount() {
+		const amount = {};
+		for (const key of System.Object.keys(this.#lightColorUsage)) {
+			const value = this.#lightColorUsage[key];
+			amount[key] = typeof value === "number" ? value : (value === true ? 1 : 0);
+		}
+		return amount;
 	}
 
 	//==============================================================================

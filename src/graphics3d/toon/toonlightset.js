@@ -53,6 +53,7 @@ let nextLightSetId = 1;
 // - 림 빛(rim): pow(1 - max(dot(N, V), 0), power) 를 0.5 에서 가른 단단한 테(부드러움 0)에서 부드러운 테(1)까지. lightMask 가 1 이면 해를 받는 쪽에만. 바탕색과 상관없이 더한다.
 //   그늘 쪽 림(setShadeRimLight)은 같은 테를 해와 등진 쪽에 (테 - (dot(N, L) x 0.5 + 0.5)) 만큼 더한다. (유니티 툰 셰이더의 Antipodean(Ap) Rim Light)
 // - 빛 색 쓰기(setLightColorUsage): 색마다 빛 색을 곱할지 고른다. 끄면 그 색은 빛의 세기(0.299 R + 0.587 G + 0.114 B)만 받고, 림과 매트캡과 천사 고리와 바깥선은 빛을 받지 않는다. (유니티 툰 셰이더의 Is_LightColor_*, 기본 모두 켬)
+//   참 거짓 말고 0 ~ 1 수도 받아 그 몫만큼 빛 색을 섞는다. (true 는 1, false 는 0, lilToon 의 ライトのモノクロ化 를 색마다 둔 꼴, getLightColorUsageAmount 는 늘 수로 준다)
 // - 빛 세기 막기(setLightIntensityLimited): 빛마다 받은 몫을 1 로 막는다. 해와 채움 빛은 채널마다 1 로 자르고, 점광과 스포트라이트는 감쇠까지 곱한 색의 세기가 1 을 넘으면 세기로 나눈다.
 //   (유니티 툰 셰이더의 Limit Light Intensity, 기본 켬) HDR 블룸에 센 빛을 쓰려면 끈다.
 //   옛 게임 셰이더(빛 세기를 막지 않던 것)를 옮길 때나 세기 1 을 넘는 점광, HDR 블룸을 쓸 때는 setLightIntensityLimited(false).
@@ -296,26 +297,62 @@ export class ToonLightSet {
 	// 빛 색 쓰기 설정. (색마다 빛 색을 곱할지, 주지 않은 것은 그대로)
 	// - base 바탕, shade 그늘, highlight 하이라이트, rim 림, shadeRim 그늘 쪽 림, matcap 매트캡, angelRing 천사 고리, outline 껍데기 바깥선.
 	// - 바탕, 그늘, 하이라이트는 끄면 빛의 휘도(회색)를 받고, 나머지는 끄면 빛을 받지 않는다. (유니티 툰 셰이더 소스의 lightIntensity 와 1)
+	// - 참 거짓 말고 0 ~ 1 수도 받는다. 그 몫만큼 빛 색을 섞는다. (true 는 1, false 는 0 과 같다, 0 ~ 1 밖은 자르고 NaN 은 0)
+	//   바탕, 그늘, 하이라이트는 mix(빛의 세기, 빛 색, 몫), 나머지는 mix(흰색, 빛 색, 몫)이다. (lilToon ライトのモノクロ化 "RGB = lerp(RGB, Mono, _MonochromeLighting);")
 	//==============================================================================
 	/**
-	 * @param { object } lightColorUsage - { base, shade, highlight, rim, shadeRim, matcap, angelRing, outline } 의 참 거짓.
+	 * @param { object } lightColorUsage - { base, shade, highlight, rim, shadeRim, matcap, angelRing, outline } 의 참 거짓이나 0 ~ 1 수.
 	 * @example <caption>그늘과 바깥선은 빛 색에 물들지 않게</caption>
 	 * import { ToonLightSet } from "./vanilla.js";
 	 * const lightSet = new ToonLightSet();
 	 * lightSet.setLightColorUsage({ shade: false, outline: false });
+	 * @example <caption>바탕은 빛 색을 반만 받게</caption>
+	 * import { ToonLightSet } from "./vanilla.js";
+	 * const lightSet = new ToonLightSet();
+	 * lightSet.setLightColorUsage({ base: 0.5 });
+	 * if (lightSet.getLightColorUsageAmount().base !== 0.5) {
+	 * 	throw new Error("unexpected light color usage amount");
+	 * }
 	 */
 	setLightColorUsage(lightColorUsage) {
 		this.#lightResponse.setLightColorUsage(lightColorUsage);
 	}
 
 	//==============================================================================
-	// 빛 색 쓰기 반환.
+	// 빛 색 쓰기 반환. (준 꼴 그대로, 참 거짓을 준 칸은 참 거짓, 수를 준 칸은 0 ~ 1 수)
 	//==============================================================================
 	/**
 	 * @returns { object } { base, shade, highlight, rim, shadeRim, matcap, angelRing, outline }
 	 */
 	getLightColorUsage() {
 		return this.#lightResponse.getLightColorUsage();
+	}
+
+	//==============================================================================
+	// 빛 색 쓰기를 0 ~ 1 수로 설정. (setLightColorUsage 에 수를 준 것과 같다, 주지 않은 것은 그대로)
+	//==============================================================================
+	/**
+	 * @param { object } lightColorUsageAmount - { base, shade, highlight, rim, shadeRim, matcap, angelRing, outline } 의 0 ~ 1 수. (참 거짓도 받는다)
+	 * @example <caption>그늘 쪽 림은 빛 색을 4 분의 1 만</caption>
+	 * import { ToonLightSet } from "./vanilla.js";
+	 * const lightSet = new ToonLightSet();
+	 * lightSet.setLightColorUsageAmount({ shadeRim: 0.25 });
+	 * if (lightSet.getLightColorUsageAmount().shadeRim !== 0.25 || lightSet.getLightColorUsageAmount().base !== 1) {
+	 * 	throw new Error("unexpected light color usage amount");
+	 * }
+	 */
+	setLightColorUsageAmount(lightColorUsageAmount) {
+		this.#lightResponse.setLightColorUsageAmount(lightColorUsageAmount);
+	}
+
+	//==============================================================================
+	// 빛 색 쓰기를 0 ~ 1 수로 반환. (true 는 1, false 는 0, 셰이더가 쓰는 값)
+	//==============================================================================
+	/**
+	 * @returns { object } { base, shade, highlight, rim, shadeRim, matcap, angelRing, outline } 의 0 ~ 1 수.
+	 */
+	getLightColorUsageAmount() {
+		return this.#lightResponse.getLightColorUsageAmount();
 	}
 
 	//==============================================================================

@@ -147,7 +147,7 @@ try {
 		const engine = await import("/import.js");
 		const { ToonRenderer, ToonMaterial, ToonInstanceLayout, ToonScreenOutline, ToonVfx, ToonPostProcess, ToonToneMapping, ShadowMap, ShadowAtlas, SkinnedModelRenderer, HumanSkinRenderer, AmbientOcclusionEffect, SubsurfaceScatteringEffect, BloomEffect, MultiLevelBloomEffect, composeToonProgramSources, readToonSolidSamplerCount, TOON_MAXIMUM_SOLID_SAMPLERS, TOON_MAXIMUM_MATERIAL_TEXTURES, ShaderProgram } = engine;
 		// 몸 기능 갈래 이름. (그리기 낱말 다음 빛 낱말, 엔진의 TOON_DRAW_FEATURE_LIST 와 TOON_LIGHT_FEATURE_LIST 차례)
-		const drawFeatureNameList = ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "shadow", "normalMap", "boxProjection", "maskTexture", "shadeColorTexture", "faceShadowTexture", "hairHighlight", "hairShiftTexture", "alphaTest"];
+		const drawFeatureNameList = ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "shadow", "normalMap", "boxProjection", "maskTexture", "shadeColorTexture", "faceShadowTexture", "hairHighlight", "hairShiftTexture", "alphaTest", "shadeGrade", "maximumBrightness"];
 		const lightFeatureNameList = ["rampTexture", "shadeStops", "rim", "shadeRim", "intensityLimit", "pointSpot", "pointDecay", "pointRange", "pointLights", "specular", "softShadow", "shadowCompare"];
 		const featureNameList = drawFeatureNameList.concat(lightFeatureNameList);
 		const instanceLayout = new ToonInstanceLayout([{ name: "instanceMatrix", size: 16 }, { name: "instanceTint", size: 4 }, { name: "instanceLineId", size: 1 }]);
@@ -160,8 +160,11 @@ try {
 			surfaceChunk: "void applySurface(inout ToonSurface surface) { vec3 sum = vec3(0.0); " + textureNameList.map((name) => "sum += texture(" + name + ", surface.uv).rgb;").join(" ") + " surface.baseColor *= sum * 0.125; }",
 		});
 		const samplerCheck = { built: 0, skipped: 0, mismatch: [] };
+		// 더하는 갈래(켤 때만 몸 글에 들어가는 것)는 지울 갈래에 없으면 켠다. (다른 갈래와 같은 뜻: 목록에 없는 갈래는 켠 것)
+		const addedFeatureNameList = ["shadeGrade", "maximumBrightness"];
 		const buildSources = (sourceMaterial, layout, isAmbientOcclusion, disabledFeatures, isMorphed) => {
-			const sources = composeToonProgramSources(sourceMaterial, layout, isAmbientOcclusion, undefined, disabledFeatures, isMorphed);
+			const enabledFeatures = addedFeatureNameList.filter((name) => !disabledFeatures.includes(name));
+			const sources = composeToonProgramSources(sourceMaterial, layout, isAmbientOcclusion, undefined, disabledFeatures, isMorphed, false, enabledFeatures);
 			// 렌더러의 셈이 한도를 넘는 조합은 렌더러가 짓지 않으니 시험도 짓지 않는다. (머티리얼이 없거나 텍스처가 없으면 모든 조합이 한도 안이어야 한다)
 			const solidSamplers = readToonSolidSamplerCount(sourceMaterial, isAmbientOcclusion, disabledFeatures);
 			if (solidSamplers > TOON_MAXIMUM_SOLID_SAMPLERS) {

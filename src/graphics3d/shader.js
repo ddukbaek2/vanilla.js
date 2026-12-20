@@ -131,7 +131,7 @@ export class Shader extends Object {
 	 * @param { Array<string> } [description.materialKeywordList] - 재질 키워드 이름. (기본 없음, reservedMaterialKeywordMask 의 비트와 합쳐 31 개까지)
 	 * @param { Array<string> } [description.sceneKeywordList] - 장면 키워드 이름. (기본 없음, 22 개까지)
 	 * @param { number } [description.reservedMaterialKeywordMask] - 재질 낱말에서 키워드에 주지 않을 비트. (기본 0, 렌더러가 프로그램 칸을 고르는 비트를 재질 낱말에 같이 둘 때, 비트 31 은 쓸 수 없다)
-	 * @param { Array<string> } [description.keywordOrder] - 꺼진 키워드 이름을 내는 차례. (기본은 재질 키워드 뒤 장면 키워드, 두 목록의 이름을 모두 담아야 한다)
+	 * @param { Array<string> } [description.keywordOrder] - 꺼진 키워드 이름을 내는 차례. (기본은 재질 키워드 뒤 장면 키워드, 담지 않은 키워드는 꺼져도 readDisabledKeywordList 에 나오지 않는다. 켤 때만 소스에 글을 더하는 키워드는 빼 둔다)
 	 * @param { Array<object> } [description.samplerList] - 내장 샘플러. ({ name 셰이더의 샘플러 이름, keyword 켜면 쓰는 키워드, requires 함께 켜져야 하는 키워드나 null }, 기본 없음)
 	 * @param { Array<string> } [description.indirectModeList] - 갖춘 간접광 길. (IndirectMode 의 값, 기본 [hemisphere])
 	 */

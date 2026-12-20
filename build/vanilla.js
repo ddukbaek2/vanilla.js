@@ -39022,6 +39022,10 @@ var LightEnvironment = class {
 var System97 = globalThis;
 var TOON_MAXIMUM_BAND_STEPS = 8;
 var nextLightResponseId = 1;
+function readLightColorUsageAmount(value) {
+  return System97.Number.isNaN(value) ? 0 : System97.Math.min(1, System97.Math.max(0, value));
+}
+__name(readLightColorUsageAmount, "readLightColorUsageAmount");
 var ToonLightResponse = class {
   static {
     __name(this, "ToonLightResponse");
@@ -39099,14 +39103,26 @@ var ToonLightResponse = class {
   }
   setLightColorUsage(lightColorUsage) {
     for (const key of System97.Object.keys(this.#lightColorUsage)) {
-      if (lightColorUsage[key] !== void 0) {
-        this.#lightColorUsage[key] = lightColorUsage[key] === true;
+      const value = lightColorUsage[key];
+      if (value !== void 0) {
+        this.#lightColorUsage[key] = typeof value === "number" ? readLightColorUsageAmount(value) : value === true;
       }
     }
     this.markChanged();
   }
   getLightColorUsage() {
     return System97.Object.assign({}, this.#lightColorUsage);
+  }
+  setLightColorUsageAmount(lightColorUsageAmount) {
+    this.setLightColorUsage(lightColorUsageAmount);
+  }
+  getLightColorUsageAmount() {
+    const amount = {};
+    for (const key of System97.Object.keys(this.#lightColorUsage)) {
+      const value = this.#lightColorUsage[key];
+      amount[key] = typeof value === "number" ? value : value === true ? 1 : 0;
+    }
+    return amount;
   }
   setLightIntensityLimited(isLimited) {
     this.#isLightIntensityLimited = isLimited === true;
@@ -39284,6 +39300,12 @@ var ToonLightSet = class {
   }
   getLightColorUsage() {
     return this.#lightResponse.getLightColorUsage();
+  }
+  setLightColorUsageAmount(lightColorUsageAmount) {
+    this.#lightResponse.setLightColorUsageAmount(lightColorUsageAmount);
+  }
+  getLightColorUsageAmount() {
+    return this.#lightResponse.getLightColorUsageAmount();
   }
   setLightIntensityLimited(isLimited) {
     this.#lightResponse.setLightIntensityLimited(isLimited);
@@ -44676,7 +44698,8 @@ var SOLID_FEATURE_CHUNK = `#ifdef TOON_NO_BASE_TEXTURE
 `;
 var TOON_FEATURE_DEFINE_LIST = ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "rampTexture", "shadeStops", "rim", "shadeRim", "shadow", "intensityLimit", "normalMap", "boxProjection", "maskTexture", "shadeColorTexture", "faceShadowTexture", "hairHighlight", "hairShiftTexture", "pointSpot", "pointDecay", "pointRange", "alphaTest", "pointLights", "specular", "softShadow", "shadowCompare"];
 var TOON_FEATURE_DEFINE_TABLE = { baseTexture: "TOON_NO_BASE_TEXTURE", emissiveTexture: "TOON_NO_EMISSIVE_TEXTURE", decalTexture: "TOON_NO_DECAL_TEXTURE", matcap: "TOON_NO_MATCAP", angelRing: "TOON_NO_ANGEL_RING", rampTexture: "TOON_NO_RAMP_TEXTURE", shadeStops: "TOON_NO_SHADE_STOPS", rim: "TOON_NO_RIM", shadeRim: "TOON_NO_SHADE_RIM", shadow: "TOON_NO_SHADOW", intensityLimit: "TOON_NO_INTENSITY_LIMIT", normalMap: "TOON_NO_NORMAL_MAP", boxProjection: "TOON_NO_BOX_PROJECTION", maskTexture: "TOON_NO_MASK_TEXTURE", shadeColorTexture: "TOON_NO_SHADE_COLOR_TEXTURE", faceShadowTexture: "TOON_NO_FACE_SHADOW_TEXTURE", hairHighlight: "TOON_NO_HAIR_HIGHLIGHT", hairShiftTexture: "TOON_NO_HAIR_SHIFT_TEXTURE", pointSpot: "TOON_NO_POINT_SPOT", pointDecay: "TOON_NO_POINT_DECAY", pointRange: "TOON_NO_POINT_RANGE", alphaTest: "TOON_NO_ALPHA_TEST", pointLights: "TOON_NO_POINT_LIGHTS", specular: "TOON_NO_SPECULAR", softShadow: "TOON_NO_SOFT_SHADOW", shadowCompare: "TOON_NO_SHADOW_COMPARE" };
-var TOON_DRAW_FEATURE_LIST = ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "shadow", "normalMap", "boxProjection", "maskTexture", "shadeColorTexture", "faceShadowTexture", "hairHighlight", "hairShiftTexture", "alphaTest"];
+var TOON_DRAW_FEATURE_LIST = ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "shadow", "normalMap", "boxProjection", "maskTexture", "shadeColorTexture", "faceShadowTexture", "hairHighlight", "hairShiftTexture", "alphaTest", "shadeGrade", "maximumBrightness"];
+var TOON_ADDED_FEATURE_LIST = ["shadeGrade", "maximumBrightness"];
 var TOON_LIGHT_FEATURE_LIST = ["rampTexture", "shadeStops", "rim", "shadeRim", "intensityLimit", "pointSpot", "pointDecay", "pointRange", "pointLights", "specular", "softShadow", "shadowCompare"];
 var TOON_DRAW_FEATURE_BASE_TEXTURE = 1;
 var TOON_DRAW_FEATURE_EMISSIVE_TEXTURE = 2;
@@ -44692,6 +44715,9 @@ var TOON_DRAW_FEATURE_FACE_SHADOW_TEXTURE = 1024;
 var TOON_DRAW_FEATURE_HAIR_HIGHLIGHT = 2048;
 var TOON_DRAW_FEATURE_HAIR_SHIFT_TEXTURE = 4096;
 var TOON_DRAW_FEATURE_ALPHA_TEST = 8192;
+var TOON_DRAW_FEATURE_SHADE_GRADE = 32768;
+var TOON_DRAW_FEATURE_MAXIMUM_BRIGHTNESS = 65536;
+var TOON_DRAW_FEATURE_ADDED = TOON_DRAW_FEATURE_SHADE_GRADE | TOON_DRAW_FEATURE_MAXIMUM_BRIGHTNESS;
 var TOON_DRAW_FEATURE_MORPH = 1073741824;
 var TOON_DRAW_FEATURE_LOD_FADE = 16384;
 var TOON_LIGHT_FEATURE_RAMP_TEXTURE = 1;
@@ -44768,19 +44794,19 @@ __name(applyShadowFilterFeatureBits, "applyShadowFilterFeatureBits");
 function readQualityFeatureMasks(toonFeatureMask) {
   const value = typeof toonFeatureMask === "number" && System104.Number.isFinite(toonFeatureMask) && toonFeatureMask > 0 ? System104.Math.floor(toonFeatureMask) : 0;
   const masks = Shader.readVariantKeywordMasks(System104.Math.min(value, System104.Number.MAX_SAFE_INTEGER));
-  const drawMask = masks.materialKeywordMask & TOON_DRAW_FEATURE_ALL & ~TOON_QUALITY_KEPT_DRAW_FEATURES;
+  const drawMask = masks.materialKeywordMask & (TOON_DRAW_FEATURE_ALL | TOON_DRAW_FEATURE_ADDED) & ~TOON_QUALITY_KEPT_DRAW_FEATURES;
   const lightMask = masks.sceneKeywordMask & TOON_LIGHT_FEATURE_ALL & ~TOON_QUALITY_KEPT_LIGHT_FEATURES;
   return { drawMask, lightMask };
 }
 __name(readQualityFeatureMasks, "readQualityFeatureMasks");
 function isFullFeatureMask(featureMask, lightFeatureMask) {
-  return TOON_SHADER.isFullKeywordMask(featureMask, lightFeatureMask);
+  return (featureMask & TOON_DRAW_FEATURE_ADDED) === 0 && TOON_SHADER.isFullKeywordMask(featureMask | TOON_DRAW_FEATURE_ADDED, lightFeatureMask);
 }
 __name(isFullFeatureMask, "isFullFeatureMask");
 var TOON_BUILTIN_SAMPLER_LIST = [{ name: "rampTexture", keyword: "rampTexture", requires: null }, { name: "shadowTexture", keyword: "shadow", requires: null }, { name: "localShadowTexture", keyword: "shadow", requires: "pointLights" }, { name: "baseColorTexture", keyword: "baseTexture", requires: null }, { name: "emissiveTexture", keyword: "emissiveTexture", requires: null }, { name: "decalTexture", keyword: "decalTexture", requires: null }, { name: "matcapTexture", keyword: "matcap", requires: null }, { name: "angelRingTexture", keyword: "angelRing", requires: null }, { name: "normalMapTexture", keyword: "normalMap", requires: null }, { name: "surfaceMaskTexture", keyword: "maskTexture", requires: null }, { name: "shadeColorTexture", keyword: "shadeColorTexture", requires: null }, { name: "faceShadowTexture", keyword: "faceShadowTexture", requires: null }, { name: "controlTexture", keyword: "hairShiftTexture", requires: "hairHighlight" }];
 var TOON_SHADER = new Shader({ name: "vanilla/toon", passList: [ShaderPass.forward, ShaderPass.outline, ShaderPass.shadowCaster, ShaderPass.depthNormals], materialKeywordList: TOON_DRAW_FEATURE_LIST, sceneKeywordList: TOON_LIGHT_FEATURE_LIST, reservedMaterialKeywordMask: TOON_DRAW_FEATURE_LOD_FADE | TOON_DRAW_FEATURE_MORPH, keywordOrder: TOON_FEATURE_DEFINE_LIST, samplerList: TOON_BUILTIN_SAMPLER_LIST, composeSources: composeToonShaderSources });
 ShaderLibrary.register(TOON_SHADER);
-var TOON_DRAW_FEATURE_ALL = TOON_SHADER.getFullMaterialKeywordMask();
+var TOON_DRAW_FEATURE_ALL = TOON_SHADER.getFullMaterialKeywordMask() & ~TOON_DRAW_FEATURE_ADDED;
 var TOON_LIGHT_FEATURE_ALL = TOON_SHADER.getFullSceneKeywordMask();
 var TOON_DRAW_FEATURE_BIT_LIST = TOON_DRAW_FEATURE_LIST.map((name) => TOON_SHADER.readMaterialKeywordBit(name));
 var TOON_DRAW_FEATURE_BIT_TABLE = System104.Object.fromEntries(TOON_DRAW_FEATURE_LIST.map((name, index) => [name, TOON_DRAW_FEATURE_BIT_LIST[index]]));
@@ -45631,10 +45657,35 @@ function insertLodFadeDither(fragmentShader) {
   return fragmentShader.slice(0, mainIndex + 1) + TOON_LOD_FADE_GLSL + fragmentShader.slice(mainIndex + 1, bodyIndex) + "	applyLodFade();\n" + fragmentShader.slice(bodyIndex);
 }
 __name(insertLodFadeDither, "insertLodFadeDither");
-function composeToonProgramSources(material, instanceLayout, isAmbientOcclusion = false, colorSpace = readEngineColorSpace(), disabledFeatures = [], isMorphed = false, isLodFaded = false) {
+var TOON_ADDED_FEATURE_GLSL_TABLE = { shadeGrade: { anchor: "		vec3 mask = texture(surfaceMaskTexture, uv).rgb;\n", text: "		vec4 maskTexel = texture(surfaceMaskTexture, uv);\n		vec3 mask = maskTexel.rgb;\n		// \uADF8\uB298 \uACBD\uACC4 \uC62E\uAE40: A \uB97C -1 ~ 1 \uB85C \uD3B4 shadeGradeStrength(normalSettings.w) \uB97C \uACF1\uD574 \uBE5B\uC744 \uBC1B\uB294 \uBAAB\uC5D0 \uB354\uD55C\uB2E4. (0.5 \uB294 \uADF8\uB300\uB85C)\n		surface.shadeOffset += (maskTexel.a * 2.0 - 1.0) * normalSettings.w;\n" }, maximumBrightness: { anchor: "		color = max(albedo * lighting.irradiance * diffuseScale, albedo * surfaceSettings.y) + ", text: "		// \uBC1D\uAE30 \uCC9C\uC7A5: \uD655\uC0B0 \uBAAB\uC744 \uBC14\uD0D5\uC0C9 x maximumBrightness(hairHighlightSettings.w) \uC704\uB85C \uC62C\uB9AC\uC9C0 \uC54A\uB294\uB2E4. (lilToon \uC758 \u660E\u308B\u3055\u306E\u4E0A\u9650)\n		color = min(max(albedo * lighting.irradiance * diffuseScale, albedo * surfaceSettings.y), albedo * hairHighlightSettings.w) + " } };
+function insertAddedFeatures(fragmentBody, enabledFeatures) {
+  let body = fragmentBody;
+  for (const feature of TOON_ADDED_FEATURE_LIST) {
+    if (!enabledFeatures.includes(feature)) {
+      continue;
+    }
+    const glsl = TOON_ADDED_FEATURE_GLSL_TABLE[feature];
+    const anchorIndex = body.indexOf(glsl.anchor);
+    if (anchorIndex < 0 || body.indexOf(glsl.anchor, anchorIndex + 1) >= 0) {
+      throw new System104.Error(`toon fragment shader has no single anchor for the feature: ${feature}`);
+    }
+    body = body.slice(0, anchorIndex) + glsl.text + body.slice(anchorIndex + glsl.anchor.length);
+  }
+  return body;
+}
+__name(insertAddedFeatures, "insertAddedFeatures");
+function composeToonProgramSources(material, instanceLayout, isAmbientOcclusion = false, colorSpace = readEngineColorSpace(), disabledFeatures = [], isMorphed = false, isLodFaded = false, enabledFeatures = []) {
   const featureList = disabledFeatures;
   let fragmentDefines = isAmbientOcclusion ? "#define TOON_AMBIENT_OCCLUSION\n" : "";
+  for (const feature of enabledFeatures) {
+    if (!TOON_ADDED_FEATURE_LIST.includes(feature)) {
+      throw new System104.Error(`unknown toon shader added feature: ${feature}`);
+    }
+  }
   for (const feature of featureList) {
+    if (TOON_ADDED_FEATURE_LIST.includes(feature)) {
+      continue;
+    }
     const defineName = TOON_FEATURE_DEFINE_TABLE[feature];
     if (defineName === void 0) {
       throw new System104.Error(`unknown toon shader feature: ${feature}`);
@@ -45659,7 +45710,9 @@ ${fragmentDefines}`) : SOLID_FRAGMENT_HEAD;
     }
   }
   const readFragment = __name((fragmentShader) => isLodFaded ? insertLodFadeDither(fragmentShader) : fragmentShader, "readFragment");
-  return { solidVertexShader: addColorSpaceDefine(vertexHead + SOLID_VERTEX_BODY, colorSpace), solidFragmentShader: addColorSpaceDefine(readFragment(fragmentHead + uniformChunk + surfaceChunk + lightChunk + SOLID_FRAGMENT_BODY), colorSpace), outlineVertexShader: addColorSpaceDefine(vertexHead + OUTLINE_VERTEX_BODY, colorSpace), outlineFragmentShader: addColorSpaceDefine(readFragment(OUTLINE_FRAGMENT_SHADER), colorSpace), depthVertexShader: addColorSpaceDefine(vertexHead + DEPTH_VERTEX_BODY, colorSpace), depthFragmentShader: addColorSpaceDefine(readFragment(DEPTH_FRAGMENT_SHADER), colorSpace), depthAlphaTestVertexShader: addColorSpaceDefine(vertexHead + DEPTH_ALPHA_TEST_VERTEX_BODY, colorSpace), depthAlphaTestFragmentShader: addColorSpaceDefine(readFragment(DEPTH_ALPHA_TEST_FRAGMENT_SHADER), colorSpace), attributeLocationTable };
+  const addedFeatures = enabledFeatures.filter((feature) => !featureList.includes(feature));
+  const solidFragmentBody = addedFeatures.length > 0 ? insertAddedFeatures(SOLID_FRAGMENT_BODY, addedFeatures) : SOLID_FRAGMENT_BODY;
+  return { solidVertexShader: addColorSpaceDefine(vertexHead + SOLID_VERTEX_BODY, colorSpace), solidFragmentShader: addColorSpaceDefine(readFragment(fragmentHead + uniformChunk + surfaceChunk + lightChunk + solidFragmentBody), colorSpace), outlineVertexShader: addColorSpaceDefine(vertexHead + OUTLINE_VERTEX_BODY, colorSpace), outlineFragmentShader: addColorSpaceDefine(readFragment(OUTLINE_FRAGMENT_SHADER), colorSpace), depthVertexShader: addColorSpaceDefine(vertexHead + DEPTH_VERTEX_BODY, colorSpace), depthFragmentShader: addColorSpaceDefine(readFragment(DEPTH_FRAGMENT_SHADER), colorSpace), depthAlphaTestVertexShader: addColorSpaceDefine(vertexHead + DEPTH_ALPHA_TEST_VERTEX_BODY, colorSpace), depthAlphaTestFragmentShader: addColorSpaceDefine(readFragment(DEPTH_ALPHA_TEST_FRAGMENT_SHADER), colorSpace), attributeLocationTable };
 }
 __name(composeToonProgramSources, "composeToonProgramSources");
 function composeToonShaderSources(request) {
@@ -45669,7 +45722,8 @@ function composeToonShaderSources(request) {
   const isVariant = request.pass === ShaderPass.forward && !TOON_SHADER.isFullKeywordMask(request.materialKeywordMask, request.sceneKeywordMask);
   const disabledFeatures = isVariant ? TOON_SHADER.readDisabledKeywordList(request.materialKeywordMask, request.sceneKeywordMask) : [];
   const colorSpace = request.colorSpace !== void 0 ? request.colorSpace : readEngineColorSpace();
-  const sources = composeToonProgramSources(request.material, request.instanceLayout, request.isAmbientOcclusion, colorSpace, disabledFeatures, request.isMorphed, request.isLodFaded);
+  const enabledFeatures = request.pass === ShaderPass.forward && request.materialKeywordMask >= 0 ? TOON_ADDED_FEATURE_LIST.filter((feature) => (request.materialKeywordMask & TOON_DRAW_FEATURE_BIT_TABLE[feature]) !== 0) : [];
+  const sources = composeToonProgramSources(request.material, request.instanceLayout, request.isAmbientOcclusion, colorSpace, disabledFeatures, request.isMorphed, request.isLodFaded, enabledFeatures);
   switch (request.pass) {
     case ShaderPass.forward: {
       return { vertexShader: sources.solidVertexShader, fragmentShader: sources.solidFragmentShader, attributeLocationTable: sources.attributeLocationTable };
@@ -45702,6 +45756,17 @@ function readOutlineLightColor(sunColor) {
   return intensity < 1 ? sunColor.slice() : [sunColor[0] / intensity, sunColor[1] / intensity, sunColor[2] / intensity];
 }
 __name(readOutlineLightColor, "readOutlineLightColor");
+function readOutlineLightColorWithUsage(sunColor, usageAmount) {
+  if (usageAmount <= 0) {
+    return WHITE_COLOR;
+  }
+  const lightColor = readOutlineLightColor(sunColor);
+  if (usageAmount >= 1) {
+    return lightColor;
+  }
+  return [1 - usageAmount + lightColor[0] * usageAmount, 1 - usageAmount + lightColor[1] * usageAmount, 1 - usageAmount + lightColor[2] * usageAmount];
+}
+__name(readOutlineLightColorWithUsage, "readOutlineLightColorWithUsage");
 function createReflectionMatrix(planePoint, planeNormal) {
   const length = readHypot(planeNormal[0], planeNormal[1], planeNormal[2]);
   const normalX = length > 0 ? planeNormal[0] / length : 0;
@@ -45760,7 +45825,7 @@ var FACE_RIGHT = System104.Object.freeze([1, 0, 0]);
 var HAIR_HIGHLIGHT_SECONDARY_COLOR = System104.Object.freeze([1, 0.9, 0.8]);
 var IDENTITY_ELEMENTS2 = new Matrix4().getElements();
 var INSTANCE_BUFFER_SPHERE2 = [0, 0, 0, 0];
-var TOON_MATERIAL_BLOCK_FEATURE_INDICES = [[24], [25], [26], [28], [20], [42], [44], [46], [48], [50], [59], [63, 67], [74], []];
+var TOON_MATERIAL_BLOCK_FEATURE_INDICES = [[24], [25], [26], [28], [20], [42], [44], [46], [48], [50], [59], [63, 67], [74], [], [47], [75]];
 var EMPTY_OPTIONS = System104.Object.freeze({});
 function writeMaterialBlockValues(values, options) {
   const tintColor = options.tintColor !== void 0 ? options.tintColor : WHITE_COLOR;
@@ -45816,7 +45881,7 @@ function writeMaterialBlockValues(values, options) {
   values[44] = isTextureGiven(options.normalTexture) ? 1 : 0;
   values[45] = options.normalScale !== void 0 ? options.normalScale : 1;
   values[46] = options.boxProjectionScale !== void 0 ? System104.Math.max(0, options.boxProjectionScale) : 0;
-  values[47] = 0;
+  values[47] = readShadeGradeStrength(options);
   values[48] = isTextureGiven(options.maskTexture) ? 1 : 0;
   values[49] = options.minimumBrightness !== void 0 ? System104.Math.max(0, options.minimumBrightness) : 0;
   values[50] = isTextureGiven(options.shadeColorTexture) ? 1 : 0;
@@ -45843,7 +45908,7 @@ function writeMaterialBlockValues(values, options) {
   values[72] = options.hairHighlightFeather !== void 0 ? System104.Math.max(1e-4, options.hairHighlightFeather) : 0.1;
   values[73] = options.hairTangentAxis === "u" ? 1 : 0;
   values[74] = isHairHighlighted ? readHairShiftScale(options) : 0;
-  values[75] = 0;
+  values[75] = readMaximumBrightness(options);
 }
 __name(writeMaterialBlockValues, "writeMaterialBlockValues");
 function writeUnitVector(values, offset, vector, fallback) {
@@ -45878,6 +45943,16 @@ function readHairShiftScale(options) {
   return isTextureGiven(options.hairShiftTexture) ? 1 : 0;
 }
 __name(readHairShiftScale, "readHairShiftScale");
+function readShadeGradeStrength(options) {
+  const shadeGradeStrength = options.shadeGradeStrength;
+  return isTextureGiven(options.maskTexture) && typeof shadeGradeStrength === "number" && System104.Number.isFinite(shadeGradeStrength) && shadeGradeStrength > 0 ? shadeGradeStrength : 0;
+}
+__name(readShadeGradeStrength, "readShadeGradeStrength");
+function readMaximumBrightness(options) {
+  const maximumBrightness = options.maximumBrightness;
+  return typeof maximumBrightness === "number" && System104.Number.isFinite(maximumBrightness) && maximumBrightness > 0 ? maximumBrightness : 0;
+}
+__name(readMaximumBrightness, "readMaximumBrightness");
 var DRAW_STATE_MATERIAL = 0;
 var DRAW_STATE_JOINT_MATRICES = 1;
 var DRAW_STATE_INDEX_START = 2;
@@ -45994,7 +46069,7 @@ function writeDrawState(state, options) {
   state[DRAW_STATE_MORPH_WEIGHTS] = options.morphWeights !== void 0 && options.morphWeights !== null ? options.morphWeights : null;
   state[DRAW_STATE_ALPHA_CUTOFF] = options.alphaCutoff !== void 0 ? options.alphaCutoff : 0;
   state[DRAW_STATE_LOD_FADE] = readLodFade(options.lodFade);
-  state[DRAW_STATE_FEATURE_BITS] = (state[DRAW_STATE_BASE_COLOR_TEXTURE] !== null ? TOON_DRAW_FEATURE_BASE_TEXTURE : 0) | (state[DRAW_STATE_EMISSIVE_TEXTURE] !== null ? TOON_DRAW_FEATURE_EMISSIVE_TEXTURE : 0) | (state[DRAW_STATE_DECAL_TEXTURE] !== null ? TOON_DRAW_FEATURE_DECAL_TEXTURE : 0) | (state[DRAW_STATE_MATCAP_TEXTURE] !== null ? TOON_DRAW_FEATURE_MATCAP : 0) | (state[DRAW_STATE_ANGEL_RING_TEXTURE] !== null ? TOON_DRAW_FEATURE_ANGEL_RING : 0) | (options.receivesShadow !== false ? TOON_DRAW_FEATURE_SHADOW : 0) | (state[DRAW_STATE_NORMAL_TEXTURE] !== null ? TOON_DRAW_FEATURE_NORMAL_MAP : 0) | (state[DRAW_STATE_BOX_PROJECTION_SCALE] > 0 ? TOON_DRAW_FEATURE_BOX_PROJECTION : 0) | (state[DRAW_STATE_MASK_TEXTURE] !== null ? TOON_DRAW_FEATURE_MASK_TEXTURE : 0) | (state[DRAW_STATE_SHADE_COLOR_TEXTURE] !== null ? TOON_DRAW_FEATURE_SHADE_COLOR_TEXTURE : 0) | (state[DRAW_STATE_FACE_SHADOW_TEXTURE] !== null ? TOON_DRAW_FEATURE_FACE_SHADOW_TEXTURE : 0) | (state[DRAW_STATE_IS_HAIR_HIGHLIGHTED] ? TOON_DRAW_FEATURE_HAIR_HIGHLIGHT : 0) | (state[DRAW_STATE_CONTROL_TEXTURE] !== null ? TOON_DRAW_FEATURE_HAIR_SHIFT_TEXTURE : 0) | (state[DRAW_STATE_ALPHA_CUTOFF] > 0 ? TOON_DRAW_FEATURE_ALPHA_TEST : 0) | (state[DRAW_STATE_LOD_FADE] < 1 ? TOON_DRAW_FEATURE_LOD_FADE : 0);
+  state[DRAW_STATE_FEATURE_BITS] = (state[DRAW_STATE_BASE_COLOR_TEXTURE] !== null ? TOON_DRAW_FEATURE_BASE_TEXTURE : 0) | (state[DRAW_STATE_EMISSIVE_TEXTURE] !== null ? TOON_DRAW_FEATURE_EMISSIVE_TEXTURE : 0) | (state[DRAW_STATE_DECAL_TEXTURE] !== null ? TOON_DRAW_FEATURE_DECAL_TEXTURE : 0) | (state[DRAW_STATE_MATCAP_TEXTURE] !== null ? TOON_DRAW_FEATURE_MATCAP : 0) | (state[DRAW_STATE_ANGEL_RING_TEXTURE] !== null ? TOON_DRAW_FEATURE_ANGEL_RING : 0) | (options.receivesShadow !== false ? TOON_DRAW_FEATURE_SHADOW : 0) | (state[DRAW_STATE_NORMAL_TEXTURE] !== null ? TOON_DRAW_FEATURE_NORMAL_MAP : 0) | (state[DRAW_STATE_BOX_PROJECTION_SCALE] > 0 ? TOON_DRAW_FEATURE_BOX_PROJECTION : 0) | (state[DRAW_STATE_MASK_TEXTURE] !== null ? TOON_DRAW_FEATURE_MASK_TEXTURE : 0) | (state[DRAW_STATE_SHADE_COLOR_TEXTURE] !== null ? TOON_DRAW_FEATURE_SHADE_COLOR_TEXTURE : 0) | (state[DRAW_STATE_FACE_SHADOW_TEXTURE] !== null ? TOON_DRAW_FEATURE_FACE_SHADOW_TEXTURE : 0) | (state[DRAW_STATE_IS_HAIR_HIGHLIGHTED] ? TOON_DRAW_FEATURE_HAIR_HIGHLIGHT : 0) | (state[DRAW_STATE_CONTROL_TEXTURE] !== null ? TOON_DRAW_FEATURE_HAIR_SHIFT_TEXTURE : 0) | (state[DRAW_STATE_ALPHA_CUTOFF] > 0 ? TOON_DRAW_FEATURE_ALPHA_TEST : 0) | (state[DRAW_STATE_LOD_FADE] < 1 ? TOON_DRAW_FEATURE_LOD_FADE : 0) | (readShadeGradeStrength(options) > 0 ? TOON_DRAW_FEATURE_SHADE_GRADE : 0) | (readMaximumBrightness(options) > 0 ? TOON_DRAW_FEATURE_MAXIMUM_BRIGHTNESS : 0);
 }
 __name(writeDrawState, "writeDrawState");
 function readLodFade(lodFade) {
@@ -46686,6 +46761,7 @@ var ToonRenderer = class extends Renderer3D {
     }
     entry = programSet.solid;
     const isFallbackReady = programSet.solid !== null;
+    const isFallbackSame = isFallbackReady && (featureMask & TOON_DRAW_FEATURE_ADDED) === 0;
     try {
       const isAmbientOcclusion = programSet.isAmbientOcclusion === true;
       const pendingKey = this.readProgramKey(material, instanceLayout, isAmbientOcclusion, featureMask, lightFeatureMask);
@@ -46697,10 +46773,10 @@ var ToonRenderer = class extends Renderer3D {
         return wideEntry;
       }
       const isAsyncProgramBuild = this.#programCache.isAsyncBuildActive();
-      if (pendingProgram !== void 0 && isAsyncProgramBuild && !pendingProgram.isBuildComplete() && isFallbackReady) {
+      if (pendingProgram !== void 0 && isAsyncProgramBuild && !pendingProgram.isBuildComplete() && isFallbackSame) {
         return isWideReady ? wideEntry : programSet.solid;
       }
-      if (pendingProgram === void 0 && isAsyncProgramBuild && isFallbackReady && this.#programCache.isParallelCompileSupported()) {
+      if (pendingProgram === void 0 && isAsyncProgramBuild && isFallbackSame && this.#programCache.isParallelCompileSupported()) {
         this.#programCache.setPendingBuild(pendingKey, this.startSolidVariant(material, instanceLayout, isAmbientOcclusion, featureMask, lightFeatureMask, true));
         return programSet.solid;
       }
@@ -47222,12 +47298,9 @@ var ToonRenderer = class extends Renderer3D {
     webGL2RenderingContext.uniform2f(shaderProgram.getUniformLocation("rimShape"), rimLight.feather, rimLight.lightMask);
     const shadeRimLight = lightResponse.getShadeRimLight();
     webGL2RenderingContext.uniform4f(shaderProgram.getUniformLocation("shadeRimLight"), shadeRimLight.color[0], shadeRimLight.color[1], shadeRimLight.color[2], isRemoved(TOON_LIGHT_FEATURE_SHADE_RIM) ? 0 : shadeRimLight.power);
-    const lightColorUsage = lightResponse.getLightColorUsage();
-    const readUsage = __name((isUsed) => {
-      return isUsed ? 1 : 0;
-    }, "readUsage");
-    webGL2RenderingContext.uniform4f(shaderProgram.getUniformLocation("lightColorUsage"), readUsage(lightColorUsage.base), readUsage(lightColorUsage.shade), readUsage(lightColorUsage.highlight), readUsage(lightColorUsage.rim));
-    webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("lightColorUsageExtra"), readUsage(lightColorUsage.shadeRim), readUsage(lightColorUsage.matcap), readUsage(lightColorUsage.angelRing));
+    const lightColorUsage = lightResponse.getLightColorUsageAmount();
+    webGL2RenderingContext.uniform4f(shaderProgram.getUniformLocation("lightColorUsage"), lightColorUsage.base, lightColorUsage.shade, lightColorUsage.highlight, lightColorUsage.rim);
+    webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("lightColorUsageExtra"), lightColorUsage.shadeRim, lightColorUsage.matcap, lightColorUsage.angelRing);
     webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("specularLight"), isRemoved(TOON_LIGHT_FEATURE_SPECULAR) ? 0 : specular.strength, specular.exponent, specular.feather);
     webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("specularColor"), specular.color[0], specular.color[1], specular.color[2]);
     webGL2RenderingContext.uniform1f(shaderProgram.getUniformLocation("energyNormalized"), lightResponse.getLightModel().isEnergyNormalized ? 1 : 0);
@@ -47566,7 +47639,7 @@ var ToonRenderer = class extends Renderer3D {
       const outlineLightVersion = outlineLightSet.getVersion();
       if (drawEntry.outlineBlock === null || drawEntry.outlineBlock.buffer === null || drawEntry.outlineColor !== this.#outlineColor || drawEntry.outlineLightSet !== outlineLightSet || drawEntry.outlineLightVersion !== outlineLightVersion) {
         const outlineColor = state[DRAW_STATE_OUTLINE_COLOR] !== null ? state[DRAW_STATE_OUTLINE_COLOR] : this.#outlineColor;
-        const outlineLightColor = outlineLightSet.getLightResponse().getLightColorUsage().outline ? readOutlineLightColor(outlineLightSet.getLightEnvironment().getSunColor()) : WHITE_COLOR;
+        const outlineLightColor = readOutlineLightColorWithUsage(outlineLightSet.getLightEnvironment().getSunColor(), outlineLightSet.getLightResponse().getLightColorUsageAmount().outline);
         const outlineValues = outlineBlocks.values;
         outlineValues[0] = outlineColor[0];
         outlineValues[1] = outlineColor[1];
@@ -47762,6 +47835,9 @@ var ToonRenderer = class extends Renderer3D {
   }
   setLightColorUsage(lightColorUsage) {
     this.#lightSet.setLightColorUsage(lightColorUsage);
+  }
+  setLightColorUsageAmount(lightColorUsageAmount) {
+    this.#lightSet.setLightColorUsageAmount(lightColorUsageAmount);
   }
   setLightIntensityLimited(isLimited) {
     this.#lightSet.setLightIntensityLimited(isLimited);
