@@ -65,6 +65,13 @@ function readLightColorUsageAmount(value) {
 //   해와 점광, 스포트라이트 모두에 선다. 기본 세기 0 이면 없다.
 // - 림 빛(rim): pow(1 - max(dot(N, V), 0), power) 를 0.5 에서 가른 단단한 테(부드러움 0)에서 부드러운 테(1)까지. lightMask 가 1 이면 해를 받는 쪽에만. 바탕색과 상관없이 더한다.
 //   그늘 쪽 림(setShadeRimLight)은 같은 테를 해와 등진 쪽에 (테 - (dot(N, L) x 0.5 + 0.5)) 만큼 더한다. (유니티 툰 셰이더의 Antipodean(Ap) Rim Light)
+// - 림 그늘(setRimShade): 림을 그늘로 쓴다. 프레넬 f = pow(1 - max(dot(N, V), 0), fresnelPower) 를 border 에서 feather 너비로 가른 값 x 세기 x 림 마스크(마스크 텍스처 G 와 그리기의 rimScale)만큼
+//   확산(해, 바탕빛, 채움 빛, 점광)에 림 그늘 색을 곱한다. N 은 모형 노멀과 노멀 맵을 얹은 노멀을 normalStrength 로 섞은 것이다. 기본 세기 0 이면 없다.
+//   lilToon RimShade (https://lilxyzw.github.io/lilToon/ja_JP/color/rimshade.html) "挙動としてはリムライトがそのまま影として動作するようになったもの"
+// - 역광(setBacklight): 해가 뒤에 있을 때 가장자리에 드는 빛을 림에 더한다. (T 는 해 쪽, V 는 카메라 쪽)
+//   범위 값 e = mix(dot(N, -T) x 0.5 + 0.5, 1 - max(dot(N, V), 0), viewInfluence) 를 border 에서 feather 너비로 가르고, mix(1, max(dot(-T, V), 0), directivity) 를 곱한다.
+//   receivesShadow 면 해 그림자를 곱하고, isBackfaceDisabled 면 뒷면(gl_FrontFacing 이 거짓)에서 끈다. 색 x 해 빛 색(림의 빛 색 쓰기) x 림 마스크로 더한다. 기본 색 0 이면 없다.
+//   lilToon 逆光ライト (https://lilxyzw.github.io/lilToon/ja_JP/reflections/backlight.html) "光が後ろから当たった状態（逆光）で特に効果が出るようになっています。" (문서에 셈이 없어 칸 이름과 뜻으로 지은 셈이다)
 // - 빛 색 쓰기(setLightColorUsage): 색마다 빛 색을 곱할지 고른다. 끄면 그 색은 빛의 세기(0.299 R + 0.587 G + 0.114 B)만 받고, 림과 매트캡과 천사 고리와 바깥선은 빛을 받지 않는다. (유니티 툰 셰이더의 Is_LightColor_*, 기본 모두 켬)
 //   참 거짓 말고 0 ~ 1 수도 받아 그 몫만큼 섞는다. (true 는 1, false 는 0 과 같은 화면, lilToon 의 ライトのモノクロ化 를 색마다 둔 꼴)
 //   바탕, 그늘, 하이라이트는 mix(빛의 세기, 빛 색, 몫), 나머지는 mix(흰색, 빛 색, 몫)이다. 흑백 값은 엔진의 세기 가중 그대로다. (lilToon 은 (R + G + B) / 3)
@@ -115,6 +122,13 @@ export class ToonLightResponse {
 	/** @private @type { Array<Array<number>> } */ #specularRampColors; // 반사 램프 칸의 색. (선형 배)
 	/** @private @type { Array<number> } */ #specularRampFeathers; // 반사 램프 칸의 부드러움. (첫 칸은 쓰지 않는다)
 	/** @private @type { boolean } */ #isEnergyNormalized;
+	/** @private @type { Array<number> } */ #rimShadeColor; // 림 그늘 색. (선형 배)
+	/** @private @type { number } */ #rimShadeStrength; // 림 그늘 세기. (0 ~ 1, 0 이면 없음)
+	/** @private @type { number } */ #rimShadeBorder; // 림 그늘이 갈리는 프레넬 값.
+	/** @private @type { number } */ #rimShadeFeather; // 림 그늘 경계의 반 너비. (0 이상)
+	/** @private @type { number } */ #rimShadeFresnelPower; // 림 그늘 프레넬 거듭제곱. (클수록 가늘다)
+	/** @private @type { number } */ #rimShadeNormalStrength; // 림 그늘이 노멀 맵을 따르는 몫. (0 ~ 1)
+	/** @private @type { object } */ #backlight; // 역광. { color, border, feather, directivity, viewInfluence, receivesShadow, isBackfaceDisabled }
 
 	//==============================================================================
 	// 생성. (기본은 반 램버트 0.5 에서 갈리는 두 단계 그늘, 그늘 색은 서늘한 보라)
@@ -146,6 +160,13 @@ export class ToonLightResponse {
 		this.#specularRampColors = [];
 		this.#specularRampFeathers = [];
 		this.#isEnergyNormalized = false;
+		this.#rimShadeColor = [0.5, 0.5, 0.5];
+		this.#rimShadeStrength = 0;
+		this.#rimShadeBorder = 0.5;
+		this.#rimShadeFeather = 0.1;
+		this.#rimShadeFresnelPower = 1;
+		this.#rimShadeNormalStrength = 1;
+		this.#backlight = { color: [0, 0, 0], border: 0.35, feather: 0.05, directivity: 1, viewInfluence: 1, receivesShadow: true, isBackfaceDisabled: true };
 		this.setShade({});
 	}
 
@@ -229,6 +250,87 @@ export class ToonLightResponse {
 	 */
 	getShadeRimLight() {
 		return { color: this.#shadeRimColor, power: this.#shadeRimPower };
+	}
+
+	//==============================================================================
+	// 림 그늘 설정. (림을 그늘로, 가장자리의 확산에 색을 곱한다, 세기가 0 이하면 없음)
+	// - 셈은 mix(1, color, smoothstep(border - feather, border + feather, pow(1 - max(dot(N, V), 0), fresnelPower)) x strength x 림 마스크) 를 확산에 곱한다.
+	//   feather 가 화소 하나 너비(fwidth)보다 작으면 그 너비로 막는다. (림 마스크는 마스크 텍스처 G 와 그리기의 rimScale)
+	//==============================================================================
+	/**
+	 * @param { Array<number> } color - 곱할 선형 색. [r, g, b] (검정에 가까울수록 진한 그늘)
+	 * @param { number } strength - 세기. (0 ~ 1, 0 이면 없음)
+	 * @param { number } [border] - 그늘이 갈리는 프레넬 값. (기본 0.5, 작을수록 넓다)
+	 * @param { number } [feather] - 경계의 반 너비. (기본 0.1, 0 이상)
+	 * @param { number } [fresnelPower] - 프레넬 거듭제곱. (기본 1, 클수록 가늘다, 0.0001 아래는 0.0001)
+	 * @param { number } [normalStrength] - 노멀 맵을 따르는 몫. (기본 1, 0 이면 모형 노멀만, 0 ~ 1)
+	 * @example <caption>가장자리를 푸른 그늘로 어둡게</caption>
+	 * import { ToonLightResponse } from "./vanilla.js";
+	 * const lightResponse = new ToonLightResponse();
+	 * lightResponse.setRimShade([0.35, 0.38, 0.55], 0.8, 0.6, 0.15, 2);
+	 * if (lightResponse.getRimShade().strength !== 0.8 || lightResponse.getRimShade().normalStrength !== 1) {
+	 * 	throw new Error("unexpected rim shade");
+	 * }
+	 */
+	setRimShade(color, strength, border = 0.5, feather = 0.1, fresnelPower = 1, normalStrength = 1) {
+		this.#rimShadeColor = [color[0], color[1], color[2]];
+		this.#rimShadeStrength = System.Math.max(0, System.Math.min(1, strength));
+		this.#rimShadeBorder = border;
+		this.#rimShadeFeather = System.Math.max(0, feather);
+		this.#rimShadeFresnelPower = System.Math.max(0.0001, fresnelPower);
+		this.#rimShadeNormalStrength = System.Math.max(0, System.Math.min(1, normalStrength));
+		this.markChanged();
+	}
+
+	//==============================================================================
+	// 림 그늘 반환. (기본 세기 0 은 없음)
+	//==============================================================================
+	/**
+	 * @returns { object } { color, strength, border, feather, fresnelPower, normalStrength }
+	 */
+	getRimShade() {
+		return { color: this.#rimShadeColor, strength: this.#rimShadeStrength, border: this.#rimShadeBorder, feather: this.#rimShadeFeather, fresnelPower: this.#rimShadeFresnelPower, normalStrength: this.#rimShadeNormalStrength };
+	}
+
+	//==============================================================================
+	// 역광 설정. (해가 뒤에 있을 때 가장자리에 드는 빛, 주지 않은 칸은 기본값, 색이 모두 0 이하면 없음)
+	// - 셈은 smoothstep(border - feather, border + feather, e) x mix(1, max(dot(-T, V), 0), directivity) 에 그림자 받기와 뒷면 끄기를 곱한 몫으로 색 x 해 빛 색을 림에 더한다.
+	//   e = mix(dot(N, -T) x 0.5 + 0.5, 1 - max(dot(N, V), 0), viewInfluence), T 는 해 쪽, V 는 카메라 쪽이다. feather 가 화소 하나 너비보다 작으면 그 너비로 막는다.
+	//==============================================================================
+	/**
+	 * @param { object } backlight - { color (선형 [r, g, b], 기본 [0, 0, 0] 끔), border (기본 0.35), feather (기본 0.05, 0 이상), directivity (해가 뒤에 있는 몫을 따르는 몫, 0 ~ 1, 기본 1),
+	 *   viewInfluence (범위 값이 프레넬을 따르는 몫, 0 ~ 1, 기본 1), receivesShadow (해 그림자를 받는지, 기본 true), isBackfaceDisabled (뒷면에서 끄는지, 기본 true) }
+	 * @example <caption>해가 뒤에 있을 때 가장자리에 서는 따뜻한 역광</caption>
+	 * import { ToonLightResponse } from "./vanilla.js";
+	 * const lightResponse = new ToonLightResponse();
+	 * lightResponse.setBacklight({ color: [0.9, 0.7, 0.45], border: 0.4, feather: 0.08 });
+	 * if (lightResponse.getBacklight().directivity !== 1 || !lightResponse.getBacklight().isBackfaceDisabled) {
+	 * 	throw new Error("unexpected backlight");
+	 * }
+	 */
+	setBacklight(backlight) {
+		const given = backlight !== undefined && backlight !== null ? backlight : {};
+		const color = given.color !== undefined ? given.color : [0, 0, 0];
+		this.#backlight = {
+			color: [color[0], color[1], color[2]],
+			border: given.border !== undefined ? given.border : 0.35,
+			feather: System.Math.max(0, given.feather !== undefined ? given.feather : 0.05),
+			directivity: System.Math.max(0, System.Math.min(1, given.directivity !== undefined ? given.directivity : 1)),
+			viewInfluence: System.Math.max(0, System.Math.min(1, given.viewInfluence !== undefined ? given.viewInfluence : 1)),
+			receivesShadow: given.receivesShadow !== false,
+			isBackfaceDisabled: given.isBackfaceDisabled !== false,
+		};
+		this.markChanged();
+	}
+
+	//==============================================================================
+	// 역광 반환. (기본 색 [0, 0, 0] 은 없음)
+	//==============================================================================
+	/**
+	 * @returns { object } { color, border, feather, directivity, viewInfluence, receivesShadow, isBackfaceDisabled }
+	 */
+	getBacklight() {
+		return this.#backlight;
 	}
 
 	//==============================================================================

@@ -54,6 +54,8 @@ let nextLightSetId = 1;
 //   반사 램프(setSpecularRamp 의 칸이나 램프 텍스처의 반사 줄)가 있으면 0.5 문턱과 색 대신 블린 퐁 값을 램프 좌표로 읽은 색이다. (ToonLightResponse 머리말)
 // - 림 빛(rim): pow(1 - max(dot(N, V), 0), power) 를 0.5 에서 가른 단단한 테(부드러움 0)에서 부드러운 테(1)까지. lightMask 가 1 이면 해를 받는 쪽에만. 바탕색과 상관없이 더한다.
 //   그늘 쪽 림(setShadeRimLight)은 같은 테를 해와 등진 쪽에 (테 - (dot(N, L) x 0.5 + 0.5)) 만큼 더한다. (유니티 툰 셰이더의 Antipodean(Ap) Rim Light)
+// - 림 그늘(setRimShade): 프레넬로 가른 가장자리의 확산에 림 그늘 색을 곱한다. (lilToon 의 RimShade, 기본 세기 0 이면 없다, ToonLightResponse 머리말)
+// - 역광(setBacklight): 해가 뒤에 있을 때 가장자리에 드는 빛을 림에 더한다. (lilToon 의 逆光ライト, 기본 색 0 이면 없다, ToonLightResponse 머리말)
 // - 빛 색 쓰기(setLightColorUsage): 색마다 빛 색을 곱할지 고른다. 끄면 그 색은 빛의 세기(0.299 R + 0.587 G + 0.114 B)만 받고, 림과 매트캡과 천사 고리와 바깥선은 빛을 받지 않는다. (유니티 툰 셰이더의 Is_LightColor_*, 기본 모두 켬)
 //   참 거짓 말고 0 ~ 1 수도 받아 그 몫만큼 빛 색을 섞는다. (true 는 1, false 는 0, lilToon 의 ライトのモノクロ化 를 색마다 둔 꼴, getLightColorUsageAmount 는 늘 수로 준다)
 // - 빛 세기 막기(setLightIntensityLimited): 빛마다 받은 몫을 1 로 막는다. 해와 채움 빛은 채널마다 1 로 자르고, 점광과 스포트라이트는 감쇠까지 곱한 색의 세기가 1 을 넘으면 세기로 나눈다.
@@ -293,6 +295,65 @@ export class ToonLightSet {
 	 */
 	getShadeRimLight() {
 		return this.#lightResponse.getShadeRimLight();
+	}
+
+	//==============================================================================
+	// 림 그늘 설정. (림을 그늘로, 가장자리의 확산에 색을 곱한다, 세기가 0 이하면 없음, ToonLightResponse.setRimShade)
+	//==============================================================================
+	/**
+	 * @param { Array<number> } color - 곱할 선형 색. [r, g, b]
+	 * @param { number } strength - 세기. (0 ~ 1, 0 이면 없음)
+	 * @param { number } [border] - 그늘이 갈리는 프레넬 값. (기본 0.5)
+	 * @param { number } [feather] - 경계의 반 너비. (기본 0.1)
+	 * @param { number } [fresnelPower] - 프레넬 거듭제곱. (기본 1)
+	 * @param { number } [normalStrength] - 노멀 맵을 따르는 몫. (기본 1)
+	 * @example <caption>가장자리를 어둡게 하는 림 그늘</caption>
+	 * import { ToonLightSet } from "./vanilla.js";
+	 * const lightSet = new ToonLightSet();
+	 * lightSet.setRimShade([0.4, 0.4, 0.5], 1, 0.55, 0.1, 1.5, 0.5);
+	 * if (lightSet.getRimShade().fresnelPower !== 1.5) {
+	 * 	throw new Error("unexpected rim shade");
+	 * }
+	 */
+	setRimShade(color, strength, border = 0.5, feather = 0.1, fresnelPower = 1, normalStrength = 1) {
+		this.#lightResponse.setRimShade(color, strength, border, feather, fresnelPower, normalStrength);
+	}
+
+	//==============================================================================
+	// 림 그늘 반환.
+	//==============================================================================
+	/**
+	 * @returns { object } { color, strength, border, feather, fresnelPower, normalStrength }
+	 */
+	getRimShade() {
+		return this.#lightResponse.getRimShade();
+	}
+
+	//==============================================================================
+	// 역광 설정. (해가 뒤에 있을 때 가장자리에 드는 빛, 주지 않은 칸은 기본값, ToonLightResponse.setBacklight)
+	//==============================================================================
+	/**
+	 * @param { object } backlight - { color, border, feather, directivity, viewInfluence, receivesShadow, isBackfaceDisabled }
+	 * @example <caption>그림자를 받지 않는 역광</caption>
+	 * import { ToonLightSet } from "./vanilla.js";
+	 * const lightSet = new ToonLightSet();
+	 * lightSet.setBacklight({ color: [1, 0.8, 0.6], receivesShadow: false });
+	 * if (lightSet.getBacklight().receivesShadow || lightSet.getBacklight().border !== 0.35) {
+	 * 	throw new Error("unexpected backlight");
+	 * }
+	 */
+	setBacklight(backlight) {
+		this.#lightResponse.setBacklight(backlight);
+	}
+
+	//==============================================================================
+	// 역광 반환.
+	//==============================================================================
+	/**
+	 * @returns { object } { color, border, feather, directivity, viewInfluence, receivesShadow, isBackfaceDisabled }
+	 */
+	getBacklight() {
+		return this.#lightResponse.getBacklight();
 	}
 
 	//==============================================================================

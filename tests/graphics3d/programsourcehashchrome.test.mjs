@@ -6,7 +6,7 @@
 // - --compare 에 러스트 판의 표(vanilla-engine tests/assets/programsourcehash.json)를 주면 이름마다 두 엔진의 해시를 견주어 다른 이름을 찍는다. (실패로 치지 않는다)
 // - --dump <폴더> 를 주면 이름마다 정점과 조각 글을 <이름의 / 를 _ 로>.vert, .frag 로 쓴다. (표와 다를 때 글을 견줄 때, 러스트 판 VANILLA_DUMP_PROGRAM_SOURCE 와 같은 꼴)
 // - 떠내는 것:
-//   - GL 없이 소스를 주는 함수: ToonRenderer.readProgramSources(기본, 선형 색 공간, 모서리 어둠, 모프, 알파 시험 그림자, 그리기 낱말 하나씩 끔, 빛 낱말 하나씩 끔, 모두 끔, LOD 교차 페이드 칸의 넷, 더하는 갈래 하나씩 켬(빛 쪽 rampRows, specularRamp 와 그 둘을 선형 색 공간에서 같이, rampRowControl 은 rampRows 와), 인스턴스 꼴, 셰이더 조각 재질),
+//   - GL 없이 소스를 주는 함수: ToonRenderer.readProgramSources(기본, 선형 색 공간, 모서리 어둠, 모프, 알파 시험 그림자, 그리기 낱말 하나씩 끔, 빛 낱말 하나씩 끔, 모두 끔, LOD 교차 페이드 칸의 넷, 더하는 갈래 하나씩 켬(빛 쪽 rampRows, specularRamp 와 그 둘을 선형 색 공간에서 같이, rampRowControl 은 rampRows 와, 그리기 쪽 matcapTransform, matcapNormalTexture, 빛 쪽 rimShade, backlight), 인스턴스 꼴, 셰이더 조각 재질),
 //     ToonScreenOutline.readProgramSources(감마, 선형, 모프), ToonVfx.readProgramSources().
 //   - 헤드리스 크롬(창을 띄우지 않는다)의 WebGL2 에서 지을 때 링크한 프로그램(linkProgram 을 가로채 붙은 셰이더의 소스를 읽는다):
 //     SkinnedModelRenderer, HumanSkinRenderer, BloomEffect, MultiLevelBloomEffect, AmbientOcclusionEffect, SubsurfaceScatteringEffect 생성,
@@ -138,6 +138,15 @@ try {
 			addSources("toon/lighton/" + name, sources.slice(0, 1), TOON_SET_NAMES);
 		}
 		addSources("toon/drawon/rampRowControl", ToonRenderer.readProgramSources(null, null, false, gamma, false, drawFeatureAll | toonShader.readMaterialKeywordBit("rampRowControl"), lightFeatureAll | rampRowsBit).slice(0, 1), TOON_SET_NAMES);
+		// 매트캡 꼴, 매트캡 전용 노멀 맵(그리기 쪽)과 림 그늘, 역광(빛 쪽)도 하나씩 켠 몸. (두 매트캡 갈래는 drawFeatureAll 의 matcap 과 같이)
+		for (const name of ["matcapTransform", "matcapNormalTexture"]) {
+			const sources = ToonRenderer.readProgramSources(null, null, false, gamma, false, drawFeatureAll | toonShader.readMaterialKeywordBit(name), lightFeatureAll);
+			addSources("toon/drawon/" + name, sources.slice(0, 1), TOON_SET_NAMES);
+		}
+		for (const name of ["rimShade", "backlight"]) {
+			const sources = ToonRenderer.readProgramSources(null, null, false, gamma, false, drawFeatureAll, lightFeatureAll | toonShader.readSceneKeywordBit(name));
+			addSources("toon/lighton/" + name, sources.slice(0, 1), TOON_SET_NAMES);
+		}
 		addSources("toon/lighton/rampRowsSpecularRamp", ToonRenderer.readProgramSources(null, null, false, ColorSpace.linear, false, drawFeatureAll, lightFeatureAll | rampRowsBit | toonShader.readSceneKeywordBit("specularRamp")).slice(0, 1), TOON_SET_NAMES);
 		const instanceLayout = new ToonInstanceLayout([{ name: "instanceMatrix", size: 16 }, { name: "instanceTint", size: 4 }, { name: "instanceLineId", size: 1 }, { name: "instanceGlow", size: 2 }]);
 		addSources("toon/instance", ToonRenderer.readProgramSources(null, instanceLayout, false, gamma), TOON_SET_NAMES);
