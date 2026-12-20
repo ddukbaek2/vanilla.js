@@ -1124,16 +1124,17 @@ export class DrawQueue3D {
 	 * @param { object } renderer - ToonRenderer.
 	 * @param { Matrix4 } viewMatrix - 보기 행렬.
 	 * @param { Matrix4 } projectionMatrix - 투영 행렬.
+	 * @param { Array<number> | null } [renderOrigin=null] - 카메라 상대 렌더링의 렌더 원점. [x, y, z] (보기 행렬이 이 점을 뺀 것일 때, 캡슐 가림이 월드 자리를 되찾는 데 쓴다)
 	 * @returns { boolean } 렌더러에 걸었으면 true. (endFrame 뒤에 풀어야 한다)
 	 * @private
 	 */
-	drawAmbientOcclusion(renderer, viewMatrix, projectionMatrix) {
+	drawAmbientOcclusion(renderer, viewMatrix, projectionMatrix, renderOrigin = null) {
 		const postProcess = this.#postProcess;
 		if (postProcess === null || !postProcess.isAmbientOcclusionEnabled()) {
 			return false;
 		}
 		const lineSource = this.readLineSource();
-		const texture = postProcess.drawAmbientOcclusion(lineSource.getLineTarget(), viewMatrix, projectionMatrix);
+		const texture = postProcess.drawAmbientOcclusion(lineSource.getLineTarget(), viewMatrix, projectionMatrix, renderOrigin);
 		if (texture === null) {
 			return false;
 		}
@@ -1643,7 +1644,7 @@ export class DrawQueue3D {
 				const relativeViewMatrix = camera.getRelativeViewMatrix();
 				const projectionMatrix = camera.getProjectionMatrix();
 				this.drawLineIds(renderer, relativeViewMatrix, projectionMatrix, renderOrigin);
-				isAmbientOcclusionApplied = this.drawAmbientOcclusion(renderer, relativeViewMatrix, projectionMatrix);
+				isAmbientOcclusionApplied = this.drawAmbientOcclusion(renderer, relativeViewMatrix, projectionMatrix, renderOrigin);
 				renderer.beginFrameWithCamera(camera);
 				const relativeViewElements = relativeViewMatrix.getElements();
 				this.drawStages(renderer, (position) => {
@@ -1691,7 +1692,7 @@ export class DrawQueue3D {
 				const renderOrigin = relativeView.origin;
 				const relativeViewMatrix = relativeView.viewMatrix;
 				this.drawLineIds(renderer, relativeViewMatrix, projectionMatrix, renderOrigin);
-				isAmbientOcclusionApplied = this.drawAmbientOcclusion(renderer, relativeViewMatrix, projectionMatrix);
+				isAmbientOcclusionApplied = this.drawAmbientOcclusion(renderer, relativeViewMatrix, projectionMatrix, renderOrigin);
 				renderer.beginFrameWithMatrices(viewMatrix, projectionMatrix);
 				const relativeViewElements = relativeViewMatrix.getElements();
 				this.drawStages(renderer, (position) => {

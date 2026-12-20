@@ -65010,13 +65010,13 @@ var DrawQueue3D = class {
     const postProcess = this.#postProcess;
     return postProcess !== null && postProcess.isAmbientOcclusionEnabled() ? postProcess.getAmbientOcclusionPrepass() : null;
   }
-  drawAmbientOcclusion(renderer, viewMatrix, projectionMatrix) {
+  drawAmbientOcclusion(renderer, viewMatrix, projectionMatrix, renderOrigin = null) {
     const postProcess = this.#postProcess;
     if (postProcess === null || !postProcess.isAmbientOcclusionEnabled()) {
       return false;
     }
     const lineSource = this.readLineSource();
-    const texture = postProcess.drawAmbientOcclusion(lineSource.getLineTarget(), viewMatrix, projectionMatrix);
+    const texture = postProcess.drawAmbientOcclusion(lineSource.getLineTarget(), viewMatrix, projectionMatrix, renderOrigin);
     if (texture === null) {
       return false;
     }
@@ -65309,7 +65309,7 @@ var DrawQueue3D = class {
         const relativeViewMatrix = camera.getRelativeViewMatrix();
         const projectionMatrix = camera.getProjectionMatrix();
         this.drawLineIds(renderer, relativeViewMatrix, projectionMatrix, renderOrigin);
-        isAmbientOcclusionApplied = this.drawAmbientOcclusion(renderer, relativeViewMatrix, projectionMatrix);
+        isAmbientOcclusionApplied = this.drawAmbientOcclusion(renderer, relativeViewMatrix, projectionMatrix, renderOrigin);
         renderer.beginFrameWithCamera(camera);
         const relativeViewElements = relativeViewMatrix.getElements();
         this.drawStages(renderer, (position) => {
@@ -65347,7 +65347,7 @@ var DrawQueue3D = class {
         const renderOrigin = relativeView.origin;
         const relativeViewMatrix = relativeView.viewMatrix;
         this.drawLineIds(renderer, relativeViewMatrix, projectionMatrix, renderOrigin);
-        isAmbientOcclusionApplied = this.drawAmbientOcclusion(renderer, relativeViewMatrix, projectionMatrix);
+        isAmbientOcclusionApplied = this.drawAmbientOcclusion(renderer, relativeViewMatrix, projectionMatrix, renderOrigin);
         renderer.beginFrameWithMatrices(viewMatrix, projectionMatrix);
         const relativeViewElements = relativeViewMatrix.getElements();
         this.drawStages(renderer, (position) => {

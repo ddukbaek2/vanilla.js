@@ -146,6 +146,11 @@ try {
 		result.isCapsuleEnabled = postProcess.isAmbientOcclusionEnabled();
 		result.frames.capsule = drawFrame();
 		result.occlusions.capsule = readOcclusion();
+		// 그리기 줄의 카메라 상대 렌더링 길. (렌더 원점이 캡슐 가림까지 넘어가야 같은 자리에 걸린다)
+		renderer.setCameraRelativeRendering(true);
+		drawFrame();
+		result.occlusions.relativeQueue = readOcclusion();
+		renderer.setCameraRelativeRendering(false);
 		postProcess.setAmbientOcclusion(true, 0.5, 0.5, 0.5, 0);
 		result.frames.both = drawFrame();
 		result.occlusions.both = readOcclusion();
@@ -336,6 +341,7 @@ for (const probeName of ["near", "middle", "edge", "far"]) {
 	const product = System.Math.round(occlusions.gtao[index] * occlusions.capsule[index] / 255);
 	check(occlusions.gtao[index] >= 250, "GTAO 만 켠 트인 바닥 " + probeName + " 판 r 이 거의 255 (" + occlusions.gtao[index] + ")");
 	check(System.Math.abs(occlusions.both[index] - product) <= 1, "GTAO 와 캡슐 " + probeName + " 판 r 이 GTAO 와 캡슐의 곱과 1 안 (" + occlusions.both[index] + ", " + product + ")");
+	check(System.Math.abs(occlusions.relativeQueue[index] - occlusions.capsule[index]) <= 1, "그리기 줄 카메라 상대 렌더링 " + probeName + " 판 r 이 월드 보기와 1 안 (" + occlusions.relativeQueue[index] + ", " + occlusions.capsule[index] + ")");
 	check(System.Math.abs(occlusions.relative[index] - occlusions.direct[index]) <= 1, "카메라 상대 렌더링 " + probeName + " 판 r 이 월드 보기와 1 안 (" + occlusions.relative[index] + ", " + occlusions.direct[index] + ")");
 }
 check(readLuminance(frames.both, probes.near.pixel) < readLuminance(frames.off, probes.near.pixel) - 2, "GTAO 와 캡슐도 가까운 바닥이 어두워짐");
