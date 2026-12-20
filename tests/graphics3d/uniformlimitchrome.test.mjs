@@ -8,6 +8,7 @@
 //   몸 조각 셰이더는 머티리얼 텍스처(유니폼 조각의 sampler, 8 개까지)까지 세어, 렌더러의 셈(readToonSolidSamplerCount)이 링크한 프로그램의 활성 샘플러 수와 같은지 보고
 //   한도(TOON_MAXIMUM_SOLID_SAMPLERS 16)를 넘는 조합은 짓지 않는다. (렌더러도 짓지 않고 그 그리기를 건너뛴다)
 //   툰 후처리 합성은 톤매핑 곡선(ToonToneMapping)마다 색 표를 건 것과 뺀 것을 모두 짓는다. 글레어(setGlare)의 뽑기, 줄, 얹기 패스도 짓는다.
+//   모서리 어둠(setAmbientOcclusion)의 세 패스와 캡슐 가림(setCapsuleOcclusion)의 두 패스(GTAO 와 곱한 키우기, 캡슐만)도 짓는다.
 //   뼈 행렬 배열은 유니폼 블록(JointBlock)으로 넘겨 기본 블록에 들지 않는다.
 //   puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
 //==============================================================================
@@ -237,6 +238,12 @@ try {
 		postProcess.setGlare({ isEnabled: true, streakCount: 8, passCount: 4 });
 		postProcess.begin([0, 0, 0]);
 		postProcess.end(null, [0, 0, 16, 16]);
+		// 모서리 어둠 셋과 캡슐 가림 둘. (GTAO 와 캡슐을 곱한 키우기, 캡슐만, 미리 짓기로 짓는다)
+		postProcess.setAmbientOcclusion(true);
+		postProcess.setCapsuleOcclusion({ capsules: [{ start: [0, 0, 0], end: [0, 1, 0], radius: 0.3 }] });
+		await postProcess.prewarm().wait();
+		postProcess.setAmbientOcclusion(false);
+		await postProcess.prewarm().wait();
 		objectList.push(postProcess);
 		const error = gl.getError();
 		return { limits: limits, programList: programList, toonProgramCount: toonProgramCount, objectCount: objectList.length, samplerCheck: samplerCheck, error: error };

@@ -55300,6 +55300,53 @@ void main() {
 	fragmentColor = vec4(1.0 - intensity * (1.0 - visibility), packDepth(depth));
 }
 `;
+var AMBIENT_OCCLUSION_CAPSULE_CHUNK = `
+uniform vec4 capsuleStarts[8];
+uniform vec4 capsuleEnds[8];
+uniform vec2 capsuleParameters;
+float readCapsuleVisibility(vec3 position, vec3 normal) {
+	float visibility = 1.0;
+	int capsuleCount = int(capsuleParameters.x + 0.5);
+	for (int index = 0; index < 8; ++index) {
+		if (index >= capsuleCount) {
+			break;
+		}
+		vec3 start = capsuleStarts[index].xyz;
+		vec3 segment = capsuleEnds[index].xyz - start;
+		float along = clamp(dot(position - start, segment) / max(dot(segment, segment), 0.000001), 0.0, 1.0);
+		vec3 delta = start + segment * along - position;
+		float capsuleDistance = max(length(delta), 0.0001);
+		float radiusRatio = capsuleStarts[index].w / capsuleDistance;
+		float maximumDistance = capsuleEnds[index].w;
+		float occlusion = clamp(dot(normal, delta / capsuleDistance), 0.0, 1.0) * radiusRatio * radiusRatio * (1.0 - smoothstep(maximumDistance * 0.5, maximumDistance, capsuleDistance));
+		visibility *= clamp(1.0 - occlusion * capsuleParameters.y, 0.0, 1.0);
+	}
+	return visibility;
+}
+`;
+var AMBIENT_OCCLUSION_UPSAMPLE_OUTPUT_LINE = "fragmentColor = vec4(1.0 - intensity * (1.0 - visibility), packDepth(depth));";
+var AMBIENT_OCCLUSION_CAPSULE_UPSAMPLE_OUTPUT_LINE = "fragmentColor = vec4((1.0 - intensity * (1.0 - visibility)) * readCapsuleVisibility(position, normal), packDepth(depth));";
+var AMBIENT_OCCLUSION_CAPSULE_UPSAMPLE_FRAGMENT_SHADER = AMBIENT_OCCLUSION_UPSAMPLE_FRAGMENT_SHADER.replace("void main() {", AMBIENT_OCCLUSION_CAPSULE_CHUNK + "void main() {").replace(AMBIENT_OCCLUSION_UPSAMPLE_OUTPUT_LINE, AMBIENT_OCCLUSION_CAPSULE_UPSAMPLE_OUTPUT_LINE);
+var AMBIENT_OCCLUSION_CAPSULE_FRAGMENT_SHADER = AMBIENT_OCCLUSION_COMMON_CHUNK + AMBIENT_OCCLUSION_CAPSULE_CHUNK + `
+vec3 packDepth(float depth) {
+	float value = floor(depth * 16777215.0 + 0.5);
+	float high = floor(value / 65536.0);
+	float middle = floor((value - high * 65536.0) / 256.0);
+	return vec3(high, middle, value - high * 65536.0 - middle * 256.0) / 255.0;
+}
+void main() {
+	ivec2 pixel = ivec2(gl_FragCoord.xy);
+	float depth = readDepth(pixel);
+	if (depth >= 1.0) {
+		fragmentColor = vec4(1.0);
+		return;
+	}
+	fragmentColor = vec4(readCapsuleVisibility(readViewPosition(pixel, depth), readViewNormal(pixel)), packDepth(depth));
+}
+`;
+var CAPSULE_OCCLUSION_MAXIMUM_COUNT = 8;
+var CAPSULE_OCCLUSION_START_VALUES = new System129.Float32Array(CAPSULE_OCCLUSION_MAXIMUM_COUNT * 4);
+var CAPSULE_OCCLUSION_END_VALUES = new System129.Float32Array(CAPSULE_OCCLUSION_MAXIMUM_COUNT * 4);
 function addCompositeDefines(source, defineList) {
   if (defineList.length === 0) {
     return source;
@@ -55562,6 +55609,10 @@ var ToonPostProcess = class _ToonPostProcess {
   #ambientOcclusionPasses;
   #ambientOcclusionTarget;
   #ambientOcclusionPrepass;
+  #capsuleOcclusion;
+  #capsuleOcclusionUpsamplePass;
+  #capsuleOcclusionPass;
+  #qualityAmbientOcclusion;
   #colorSpace;
   #afterPostProcessPassList;
   #afterPostProcessFramebuffer;
@@ -55653,6 +55704,10 @@ var ToonPostProcess = class _ToonPostProcess {
     this.#ambientOcclusionPasses = null;
     this.#ambientOcclusionTarget = null;
     this.#ambientOcclusionPrepass = null;
+    this.#capsuleOcclusion = { capsules: [], strength: 1, maximumDistance: null };
+    this.#capsuleOcclusionUpsamplePass = null;
+    this.#capsuleOcclusionPass = null;
+    this.#qualityAmbientOcclusion = null;
     this.#afterPostProcessPassList = [];
     this.#afterPostProcessFramebuffer = null;
     this.#afterPostProcessColorTexture = null;
@@ -56457,7 +56512,25 @@ var ToonPostProcess = class _ToonPostProcess {
     return this.#ambientOcclusion.directLightingStrength;
   }
   isAmbientOcclusionEnabled() {
-    return this.#ambientOcclusion.isEnabled;
+    return this.#ambientOcclusion.isEnabled || this.isCapsuleOcclusionApplied();
+  }
+  setCapsuleOcclusion(capsuleOcclusion) {
+    const capsuleList = [];
+    const sourceCapsuleList = capsuleOcclusion !== null && capsuleOcclusion !== void 0 && System129.Array.isArray(capsuleOcclusion.capsules) ? capsuleOcclusion.capsules : [];
+    for (const capsule of sourceCapsuleList.slice(0, CAPSULE_OCCLUSION_MAXIMUM_COUNT)) {
+      capsuleList.push({ start: [capsule.start[0], capsule.start[1], capsule.start[2]], end: [capsule.end[0], capsule.end[1], capsule.end[2]], radius: System129.Math.max(0, capsule.radius) });
+    }
+    const strength = capsuleList.length > 0 && capsuleOcclusion.strength !== void 0 ? capsuleOcclusion.strength : 1;
+    const maximumDistance = capsuleList.length > 0 && capsuleOcclusion.maximumDistance !== void 0 && capsuleOcclusion.maximumDistance !== null ? System129.Math.max(1e-4, capsuleOcclusion.maximumDistance) : null;
+    this.#capsuleOcclusion = { capsules: capsuleList, strength: System129.Math.max(0, System129.Math.min(1, strength)), maximumDistance };
+  }
+  getCapsuleOcclusion() {
+    const capsuleOcclusion = this.#capsuleOcclusion;
+    const capsuleList = capsuleOcclusion.capsules.map((capsule) => ({ start: capsule.start.slice(), end: capsule.end.slice(), radius: capsule.radius }));
+    return { capsules: capsuleList, strength: capsuleOcclusion.strength, maximumDistance: capsuleOcclusion.maximumDistance };
+  }
+  isCapsuleOcclusionApplied() {
+    return this.#capsuleOcclusion.capsules.length > 0 && (!this.#qualityFollowingItemSet.has(QualityItem.ambientOcclusion) || this.#qualityAmbientOcclusion !== false);
   }
   getAmbientOcclusionPrepass() {
     if (this.#ambientOcclusionPrepass === null) {
@@ -56468,9 +56541,10 @@ var ToonPostProcess = class _ToonPostProcess {
     }
     return this.#ambientOcclusionPrepass;
   }
-  drawAmbientOcclusion(lineTarget, viewMatrix, projectionMatrix) {
+  drawAmbientOcclusion(lineTarget, viewMatrix, projectionMatrix, renderOrigin = null) {
     const ambientOcclusion = this.#ambientOcclusion;
-    if (!ambientOcclusion.isEnabled || lineTarget === null) {
+    const isCapsuleOcclusionApplied = this.isCapsuleOcclusionApplied();
+    if (!ambientOcclusion.isEnabled && !isCapsuleOcclusionApplied || lineTarget === null) {
       return null;
     }
     const webGL2RenderingContext = this.#webGL2RenderingContext;
@@ -56480,7 +56554,11 @@ var ToonPostProcess = class _ToonPostProcess {
     if (target === null) {
       return null;
     }
-    const passes = this.readAmbientOcclusionPasses();
+    const passes = ambientOcclusion.isEnabled ? this.readAmbientOcclusionPasses() : null;
+    let resultPass = ambientOcclusion.isEnabled ? passes.upsamplePass : null;
+    if (isCapsuleOcclusionApplied) {
+      resultPass = ambientOcclusion.isEnabled ? this.readCapsuleOcclusionUpsamplePass() : this.readCapsuleOcclusionPass();
+    }
     const previousFramebuffer = webGL2RenderingContext.getParameter(webGL2RenderingContext.FRAMEBUFFER_BINDING);
     const previousViewport = webGL2RenderingContext.getParameter(webGL2RenderingContext.VIEWPORT);
     const previousProgram = webGL2RenderingContext.getParameter(webGL2RenderingContext.CURRENT_PROGRAM);
@@ -56518,33 +56596,39 @@ var ToonPostProcess = class _ToonPostProcess {
       webGL2RenderingContext.uniform2f(pass.getUniformLocation("occlusionSize"), target.cellWidth, target.cellHeight);
       webGL2RenderingContext.uniform1f(pass.getUniformLocation("planeTolerance"), ambientOcclusion.radius * 0.1);
     }, "bindCommon");
-    webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, target.occlusionFramebuffer);
-    webGL2RenderingContext.clearBufferfv(webGL2RenderingContext.COLOR, 0, ZERO_CLEAR_FLOAT_VALUE4);
-    webGL2RenderingContext.viewport(0, 0, target.cellWidth, target.cellHeight);
-    const occlusionPass = passes.occlusionPass;
-    bindCommon(occlusionPass, target.blurTexture);
-    webGL2RenderingContext.uniform4f(occlusionPass.getUniformLocation("projectionRow"), projectionElements[3], projectionElements[7], projectionElements[11], projectionElements[15]);
-    webGL2RenderingContext.uniform1f(occlusionPass.getUniformLocation("isPerspective"), System129.Math.abs(projectionElements[11]) > 0.5 ? 1 : 0);
-    webGL2RenderingContext.uniform1f(occlusionPass.getUniformLocation("radius"), ambientOcclusion.radius);
-    webGL2RenderingContext.uniform1f(occlusionPass.getUniformLocation("pixelsPerUnit"), 0.5 * System129.Math.abs(projectionElements[0]) * width);
-    occlusionPass.draw();
-    webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, target.blurFramebuffer);
-    webGL2RenderingContext.clearBufferfv(webGL2RenderingContext.COLOR, 0, ZERO_CLEAR_FLOAT_VALUE4);
-    bindCommon(passes.blurPass, target.occlusionTexture);
-    webGL2RenderingContext.uniform2i(passes.blurPass.getUniformLocation("blurDirection"), 1, 0);
-    passes.blurPass.draw();
-    webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, target.occlusionFramebuffer);
-    webGL2RenderingContext.clearBufferfv(webGL2RenderingContext.COLOR, 0, ZERO_CLEAR_FLOAT_VALUE4);
-    bindCommon(passes.blurPass, target.blurTexture);
-    webGL2RenderingContext.uniform2i(passes.blurPass.getUniformLocation("blurDirection"), 0, 1);
-    passes.blurPass.draw();
+    if (ambientOcclusion.isEnabled) {
+      webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, target.occlusionFramebuffer);
+      webGL2RenderingContext.clearBufferfv(webGL2RenderingContext.COLOR, 0, ZERO_CLEAR_FLOAT_VALUE4);
+      webGL2RenderingContext.viewport(0, 0, target.cellWidth, target.cellHeight);
+      const occlusionPass = passes.occlusionPass;
+      bindCommon(occlusionPass, target.blurTexture);
+      webGL2RenderingContext.uniform4f(occlusionPass.getUniformLocation("projectionRow"), projectionElements[3], projectionElements[7], projectionElements[11], projectionElements[15]);
+      webGL2RenderingContext.uniform1f(occlusionPass.getUniformLocation("isPerspective"), System129.Math.abs(projectionElements[11]) > 0.5 ? 1 : 0);
+      webGL2RenderingContext.uniform1f(occlusionPass.getUniformLocation("radius"), ambientOcclusion.radius);
+      webGL2RenderingContext.uniform1f(occlusionPass.getUniformLocation("pixelsPerUnit"), 0.5 * System129.Math.abs(projectionElements[0]) * width);
+      occlusionPass.draw();
+      webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, target.blurFramebuffer);
+      webGL2RenderingContext.clearBufferfv(webGL2RenderingContext.COLOR, 0, ZERO_CLEAR_FLOAT_VALUE4);
+      bindCommon(passes.blurPass, target.occlusionTexture);
+      webGL2RenderingContext.uniform2i(passes.blurPass.getUniformLocation("blurDirection"), 1, 0);
+      passes.blurPass.draw();
+      webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, target.occlusionFramebuffer);
+      webGL2RenderingContext.clearBufferfv(webGL2RenderingContext.COLOR, 0, ZERO_CLEAR_FLOAT_VALUE4);
+      bindCommon(passes.blurPass, target.blurTexture);
+      webGL2RenderingContext.uniform2i(passes.blurPass.getUniformLocation("blurDirection"), 0, 1);
+      passes.blurPass.draw();
+    }
     webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, target.resultFramebuffer);
     webGL2RenderingContext.clearBufferfv(webGL2RenderingContext.COLOR, 0, ZERO_CLEAR_FLOAT_VALUE4);
     webGL2RenderingContext.viewport(0, 0, width, height);
-    const upsamplePass = passes.upsamplePass;
-    bindCommon(upsamplePass, target.occlusionTexture);
-    webGL2RenderingContext.uniform1f(upsamplePass.getUniformLocation("intensity"), ambientOcclusion.intensity);
-    upsamplePass.draw();
+    bindCommon(resultPass, target.occlusionTexture);
+    if (ambientOcclusion.isEnabled) {
+      webGL2RenderingContext.uniform1f(resultPass.getUniformLocation("intensity"), ambientOcclusion.intensity);
+    }
+    if (isCapsuleOcclusionApplied) {
+      this.applyCapsuleOcclusionUniforms(resultPass, viewMatrix, renderOrigin);
+    }
+    resultPass.draw();
     for (const unit of [2, 1, 0]) {
       webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0 + unit);
       webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, null);
@@ -56567,7 +56651,50 @@ var ToonPostProcess = class _ToonPostProcess {
   }
   getAmbientOcclusionTexture() {
     const target = this.#ambientOcclusionTarget;
-    return this.#ambientOcclusion.isEnabled && target !== null ? target.resultTexture : null;
+    return this.isAmbientOcclusionEnabled() && target !== null ? target.resultTexture : null;
+  }
+  readCapsuleOcclusionUpsamplePass() {
+    if (this.#capsuleOcclusionUpsamplePass === null) {
+      this.#capsuleOcclusionUpsamplePass = new FullscreenPass(this.#webGL2RenderingContext, AMBIENT_OCCLUSION_CAPSULE_UPSAMPLE_FRAGMENT_SHADER);
+    }
+    return this.#capsuleOcclusionUpsamplePass;
+  }
+  readCapsuleOcclusionPass() {
+    if (this.#capsuleOcclusionPass === null) {
+      this.#capsuleOcclusionPass = new FullscreenPass(this.#webGL2RenderingContext, AMBIENT_OCCLUSION_CAPSULE_FRAGMENT_SHADER);
+    }
+    return this.#capsuleOcclusionPass;
+  }
+  applyCapsuleOcclusionUniforms(pass, viewMatrix, renderOrigin) {
+    const webGL2RenderingContext = this.#webGL2RenderingContext;
+    const capsuleOcclusion = this.#capsuleOcclusion;
+    const elements = viewMatrix.getElements();
+    const originX = renderOrigin !== null ? renderOrigin[0] : 0;
+    const originY = renderOrigin !== null ? renderOrigin[1] : 0;
+    const originZ = renderOrigin !== null ? renderOrigin[2] : 0;
+    const startValues = CAPSULE_OCCLUSION_START_VALUES;
+    const endValues = CAPSULE_OCCLUSION_END_VALUES;
+    startValues.fill(0);
+    endValues.fill(0);
+    const writePoint = __name((values, offset, point) => {
+      const x = point[0] - originX;
+      const y = point[1] - originY;
+      const z = point[2] - originZ;
+      values[offset] = elements[0] * x + elements[4] * y + elements[8] * z + elements[12];
+      values[offset + 1] = elements[1] * x + elements[5] * y + elements[9] * z + elements[13];
+      values[offset + 2] = elements[2] * x + elements[6] * y + elements[10] * z + elements[14];
+    }, "writePoint");
+    const capsuleCount = capsuleOcclusion.capsules.length;
+    for (let index = 0; index < capsuleCount; index++) {
+      const capsule = capsuleOcclusion.capsules[index];
+      writePoint(startValues, index * 4, capsule.start);
+      writePoint(endValues, index * 4, capsule.end);
+      startValues[index * 4 + 3] = capsule.radius;
+      endValues[index * 4 + 3] = capsuleOcclusion.maximumDistance !== null ? capsuleOcclusion.maximumDistance : capsule.radius * 4;
+    }
+    webGL2RenderingContext.uniform4fv(pass.getUniformLocation("capsuleStarts"), startValues);
+    webGL2RenderingContext.uniform4fv(pass.getUniformLocation("capsuleEnds"), endValues);
+    webGL2RenderingContext.uniform2f(pass.getUniformLocation("capsuleParameters"), capsuleCount, capsuleOcclusion.strength);
   }
   readAmbientOcclusionPasses() {
     if (this.#ambientOcclusionPasses === null) {
@@ -56677,6 +56804,9 @@ var ToonPostProcess = class _ToonPostProcess {
       const isEnabled = isAmbientOcclusionFollowing ? qualitySettings.getValue(QualityItem.ambientOcclusion) === true : ambientOcclusion.isEnabled;
       const resolutionScale = isAmbientOcclusionResolutionFollowing ? System129.Math.max(0.25, System129.Math.min(1, qualitySettings.getValue(QualityItem.ambientOcclusionResolutionScale))) : ambientOcclusion.resolutionScale;
       this.#ambientOcclusion = { isEnabled, intensity: ambientOcclusion.intensity, radius: ambientOcclusion.radius, resolutionScale, directLightingStrength: ambientOcclusion.directLightingStrength };
+      if (isAmbientOcclusionFollowing) {
+        this.#qualityAmbientOcclusion = isEnabled;
+      }
     }
     if (qualityFollowingItemSet.has(QualityItem.bloomHighPrecision)) {
       this.#bloomEffect.setUseFloatColor(qualitySettings.getValue(QualityItem.bloomHighPrecision) === true && this.#useFloatColor);
@@ -56712,7 +56842,10 @@ var ToonPostProcess = class _ToonPostProcess {
     if (this.#ambientOcclusionPasses === null && this.#ambientOcclusion.isEnabled) {
       unitList.push("ambientOcclusion");
     }
-    if (this.#ambientOcclusionPrepass === null && this.#ambientOcclusion.isEnabled && options.isAmbientOcclusionPrepassDrawn === true) {
+    if (this.isCapsuleOcclusionApplied() && (this.#ambientOcclusion.isEnabled ? this.#capsuleOcclusionUpsamplePass === null : this.#capsuleOcclusionPass === null)) {
+      unitList.push("capsuleOcclusion");
+    }
+    if (this.#ambientOcclusionPrepass === null && this.isAmbientOcclusionEnabled() && options.isAmbientOcclusionPrepassDrawn === true) {
       unitList.push("ambientOcclusionPrepass");
     }
     return new ShaderProgramPrewarm((pendingUnitList) => this.advancePrewarm(pendingUnitList), unitList);
@@ -56759,6 +56892,14 @@ var ToonPostProcess = class _ToonPostProcess {
           }
           case "ambientOcclusion": {
             this.readAmbientOcclusionPasses();
+            break;
+          }
+          case "capsuleOcclusion": {
+            if (this.#ambientOcclusion.isEnabled) {
+              this.readCapsuleOcclusionUpsamplePass();
+            } else {
+              this.readCapsuleOcclusionPass();
+            }
             break;
           }
           case "ambientOcclusionPrepass": {
@@ -56823,6 +56964,13 @@ var ToonPostProcess = class _ToonPostProcess {
       ambientOcclusionPasses.upsamplePass.destroy();
       this.#ambientOcclusionPasses = null;
     }
+    for (const capsuleOcclusionPass of [this.#capsuleOcclusionUpsamplePass, this.#capsuleOcclusionPass]) {
+      if (capsuleOcclusionPass !== null) {
+        capsuleOcclusionPass.destroy();
+      }
+    }
+    this.#capsuleOcclusionUpsamplePass = null;
+    this.#capsuleOcclusionPass = null;
     if (this.#ambientOcclusionPrepass !== null) {
       this.#ambientOcclusionPrepass.destroy();
       this.#ambientOcclusionPrepass = null;

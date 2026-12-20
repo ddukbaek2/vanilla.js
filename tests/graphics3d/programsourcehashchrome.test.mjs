@@ -10,7 +10,7 @@
 //     ToonScreenOutline.readProgramSources(감마, 선형, 모프), ToonVfx.readProgramSources().
 //   - 헤드리스 크롬(창을 띄우지 않는다)의 WebGL2 에서 지을 때 링크한 프로그램(linkProgram 을 가로채 붙은 셰이더의 소스를 읽는다):
 //     SkinnedModelRenderer, HumanSkinRenderer, BloomEffect, MultiLevelBloomEffect, AmbientOcclusionEffect, SubsurfaceScatteringEffect 생성,
-//     ToonPostProcess 생성(감마, 선형)과 톤 매핑 곡선 넷, 색 표, FXAA, 글레어, 후처리 뒤 그리기, 다단 블룸, 블룸 해상도 배율, 모서리 어둠을 켠 프레임.
+//     ToonPostProcess 생성(감마, 선형)과 톤 매핑 곡선 넷, 색 표, FXAA, 글레어, 후처리 뒤 그리기, 다단 블룸, 블룸 해상도 배율, 모서리 어둠을 켠 프레임, 캡슐 가림(GTAO 와 함께, 캡슐만)을 건 프레임.
 //     단계마다 새로 링크한 짝을 해시 차례로 늘어놓아 '단계 이름/번호' 로 적는다. (짓는 차례가 바뀌어도 같은 글이면 같은 표)
 // - 러스트 판 src/graphics3d/programsourcehashtests.rs 가 같은 이름으로 같은 것을 떠낸다.
 // - puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
@@ -228,6 +228,22 @@ try {
 			}
 			occlusionPostProcess.drawAmbientOcclusion(prepass.getLineTarget(), viewMatrix, projectionMatrix);
 			occlusionPostProcess.end(null, viewport);
+		});
+		runStep("toonpostprocess/capsuleocclusion", () => {
+			const capsulePostProcess = new ToonPostProcess(gl, 64, 48, { colorSpace: ColorSpace.gamma, depthBits: 24 });
+			capsulePostProcess.setAmbientOcclusion(true);
+			capsulePostProcess.setCapsuleOcclusion({ capsules: [{ start: [0, 0.2, 0], end: [0, 1, 0], radius: 0.3 }] });
+			const viewMatrix = Matrix4.createLookAt(Vector3.create(2, 3, 3), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0));
+			const projectionMatrix = Matrix4.createOrthographic(-2, 2, -1, 1, 0.1, 20);
+			capsulePostProcess.begin([0, 0, 0]);
+			const prepass = capsulePostProcess.getAmbientOcclusionPrepass();
+			if (prepass.beginLineIds(viewMatrix, projectionMatrix)) {
+				prepass.endLineIds();
+			}
+			capsulePostProcess.drawAmbientOcclusion(prepass.getLineTarget(), viewMatrix, projectionMatrix);
+			capsulePostProcess.setAmbientOcclusion(false);
+			capsulePostProcess.drawAmbientOcclusion(prepass.getLineTarget(), viewMatrix, projectionMatrix);
+			capsulePostProcess.end(null, viewport);
 		});
 		return { table, pairTable, glError: gl.getError() };
 	});

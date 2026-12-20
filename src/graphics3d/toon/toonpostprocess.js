@@ -419,6 +419,62 @@ void main() {
 	fragmentColor = vec4(1.0 - intensity * (1.0 - visibility), packDepth(depth));
 }
 `;
+// 캐릭터 캡슐 가림 셈. (언리얼 Capsule Shadows 의 캡슐 간접 가림 갈래, 캐릭터를 뼈 자리의 캡슐로 보고 둘레 바닥과 벽을 엷게 어둡힌다)
+// - 캡슐마다 선분에서 화소와 가장 가까운 점 c 의 구로 가림을 센다. d = c - p, a = clamp(dot(n, d / |d|), 0, 1) x (r / |d|)^2 x (1 - smoothstep(최대 x 0.5, 최대, |d|)).
+//   보임 = 캡슐마다 clamp(1 - a x 세기, 0, 1) 의 곱. (구 가림 해석식 Quilez 2006 https://iquilezles.org/articles/sphereao/ 를 캡슐로 넓힌 근사라 짐작이다, 셈 원문은 못 찾았다)
+// - 자리와 노멀은 보기 공간이다. (캡슐은 그릴 때 보기 행렬로 옮겨 넘긴다) 유니폼 17 칸: 시작(xyz, w 반지름) 8, 끝(xyz, w 최대 거리) 8, 개수와 세기.
+const AMBIENT_OCCLUSION_CAPSULE_CHUNK = `
+uniform vec4 capsuleStarts[8];
+uniform vec4 capsuleEnds[8];
+uniform vec2 capsuleParameters;
+float readCapsuleVisibility(vec3 position, vec3 normal) {
+	float visibility = 1.0;
+	int capsuleCount = int(capsuleParameters.x + 0.5);
+	for (int index = 0; index < 8; ++index) {
+		if (index >= capsuleCount) {
+			break;
+		}
+		vec3 start = capsuleStarts[index].xyz;
+		vec3 segment = capsuleEnds[index].xyz - start;
+		float along = clamp(dot(position - start, segment) / max(dot(segment, segment), 0.000001), 0.0, 1.0);
+		vec3 delta = start + segment * along - position;
+		float capsuleDistance = max(length(delta), 0.0001);
+		float radiusRatio = capsuleStarts[index].w / capsuleDistance;
+		float maximumDistance = capsuleEnds[index].w;
+		float occlusion = clamp(dot(normal, delta / capsuleDistance), 0.0, 1.0) * radiusRatio * radiusRatio * (1.0 - smoothstep(maximumDistance * 0.5, maximumDistance, capsuleDistance));
+		visibility *= clamp(1.0 - occlusion * capsuleParameters.y, 0.0, 1.0);
+	}
+	return visibility;
+}
+`;
+// 키우기의 마지막 줄과 캡슐 가림을 곱한 줄. (키우기에 캡슐 가림을 얹은 갈래는 키우기 글에서 이 줄만 바꾸고 main 앞에 캡슐 셈을 넣는다, 기본 키우기 글은 그대로)
+const AMBIENT_OCCLUSION_UPSAMPLE_OUTPUT_LINE = "fragmentColor = vec4(1.0 - intensity * (1.0 - visibility), packDepth(depth));";
+const AMBIENT_OCCLUSION_CAPSULE_UPSAMPLE_OUTPUT_LINE = "fragmentColor = vec4((1.0 - intensity * (1.0 - visibility)) * readCapsuleVisibility(position, normal), packDepth(depth));";
+// 키우기에 캡슐 가림을 곱한 것. (GTAO 와 캡슐을 함께 켠 프레임, 결과 = 세기를 건 GTAO 보임 x 캡슐 보임)
+const AMBIENT_OCCLUSION_CAPSULE_UPSAMPLE_FRAGMENT_SHADER = AMBIENT_OCCLUSION_UPSAMPLE_FRAGMENT_SHADER.replace("void main() {", AMBIENT_OCCLUSION_CAPSULE_CHUNK + "void main() {").replace(AMBIENT_OCCLUSION_UPSAMPLE_OUTPUT_LINE, AMBIENT_OCCLUSION_CAPSULE_UPSAMPLE_OUTPUT_LINE);
+// 캡슐 가림만. (GTAO 를 끄고 캡슐만 켠 프레임, 선의 판 해상도로 키우기와 같은 판에 r 캡슐 보임, gba 깊이 24 비트를 쓴다)
+const AMBIENT_OCCLUSION_CAPSULE_FRAGMENT_SHADER = AMBIENT_OCCLUSION_COMMON_CHUNK + AMBIENT_OCCLUSION_CAPSULE_CHUNK + `
+vec3 packDepth(float depth) {
+	float value = floor(depth * 16777215.0 + 0.5);
+	float high = floor(value / 65536.0);
+	float middle = floor((value - high * 65536.0) / 256.0);
+	return vec3(high, middle, value - high * 65536.0 - middle * 256.0) / 255.0;
+}
+void main() {
+	ivec2 pixel = ivec2(gl_FragCoord.xy);
+	float depth = readDepth(pixel);
+	if (depth >= 1.0) {
+		fragmentColor = vec4(1.0);
+		return;
+	}
+	fragmentColor = vec4(readCapsuleVisibility(readViewPosition(pixel, depth), readViewNormal(pixel)), packDepth(depth));
+}
+`;
+// 캡슐 가림 캡슐 수 한도. (셰이더 배열 크기)
+const CAPSULE_OCCLUSION_MAXIMUM_COUNT = 8;
+// 캡슐 가림 유니폼 값을 담는 판. (그릴 때마다 채워 넘긴다, 시작과 끝 vec4 x 8)
+const CAPSULE_OCCLUSION_START_VALUES = new System.Float32Array(CAPSULE_OCCLUSION_MAXIMUM_COUNT * 4);
+const CAPSULE_OCCLUSION_END_VALUES = new System.Float32Array(CAPSULE_OCCLUSION_MAXIMUM_COUNT * 4);
 // 합성 셰이더에 정의 줄 넣기. (#version 다음 줄에 정의마다 한 줄)
 function addCompositeDefines(source, defineList) {
 	if (defineList.length === 0) {
@@ -800,6 +856,8 @@ export function readStripColorLookup(source, options = null) {
 //   노멀과 깊이는 화면 바깥선(ToonScreenOutline)의 선의 판을 다시 쓴다. 바깥선이 없는 장면은 선은 긋지 않고 선의 판만 그리는 getAmbientOcclusionPrepass() 를 쓴다.
 //   ToonDrawQueue.setPostProcess(이것) 이면 큐가 선의 판 뒤, 몸 앞에 drawAmbientOcclusion 을 부르고 렌더러에 결과를 건다. 몸 셰이더는 바탕빛(하늘과 땅 빛)에 곱하고, 직접 빛 몫만큼 해, 채움빛, 점광의 확산과 반사광에도 곱한다. (칸을 고른 뒤라 칸 경계는 그대로, 몫 0 이면 바탕빛에만)
 //   엔진에 있던 AmbientOcclusionEffect 는 원근의 시야각과 가까운, 먼 면으로만 깊이를 풀고 RGB 월드 노멀과 커버리지 알파를 받는 반구 표본 꼴이라 직교 카메라와 선의 판(팔면체 노멀)에 맞지 않아 따로 짓는다.
+// - 캐릭터 캡슐 가림: setCapsuleOcclusion({ capsules, strength, maximumDistance }) 로 월드 캡슐(8 개까지, 게임이 뼈 자리로 프레임마다)을 건다. (기본 없음, 언리얼 Capsule Shadows 의 캡슐 간접 가림 갈래)
+//   모서리 어둠의 키우기 패스가 화소의 자리와 노멀로 캡슐 가림을 곱해 같은 판에 쓴다. 모서리 어둠을 끄고 캡슐만 걸면 같은 판에 캡슐 가림만 쓰는 패스 하나를 그린다. 몸 셰이더는 그대로다.
 // - 렌즈 글레어(별빛 줄): setGlare({ isEnabled, streakCount, passCount, attenuation, strength, rotation }) 로 켠다. (기본 꺼짐)
 //   블룸의 밝은 곳을 1/4 해상도로 줄여 줄마다 Kawase 2003 의 반복 방향 흐림을 걸고 블룸 판에 더하기 섞기로 얹는다. 블룸을 끄면 그리지 않는다. 합성의 샘플러는 그대로다.
 // - 후처리 뒤 그리기: addAfterPostProcessPass(콜백) 로 이번 프레임 end 에서 합성(톤매핑, 블룸, 색 보정)을 마친 화면 위, FXAA 앞에 그린다. (유니티 URP 의 AfterRenderingPostProcessing)
@@ -865,6 +923,10 @@ export class ToonPostProcess {
 	/** @private @type { object | null } */ #ambientOcclusionPasses; // 모서리 어둠의 세 패스. ({ occlusionPass, blurPass, upsamplePass }, 처음 셀 때 짓는다)
 	/** @private @type { object | null } */ #ambientOcclusionTarget; // 모서리 어둠 판. ({ occlusionTexture, blurTexture, resultTexture 와 그 프레임버퍼, width, height, cellWidth, cellHeight })
 	/** @private @type { ToonScreenOutline | null } */ #ambientOcclusionPrepass; // 바깥선이 없는 장면의 노멀과 깊이 미리 그리기. (선은 긋지 않는다)
+	/** @private @type { object } */ #capsuleOcclusion; // 캐릭터 캡슐 가림 설정. ({ capsules: [{ start, end, radius }], strength, maximumDistance }, 캡슐이 없으면 꺼짐)
+	/** @private @type { FullscreenPass | null } */ #capsuleOcclusionUpsamplePass; // 키우기에 캡슐 가림을 곱한 패스. (GTAO 와 캡슐을 함께 켠 프레임, 처음 셀 때 짓는다)
+	/** @private @type { FullscreenPass | null } */ #capsuleOcclusionPass; // 캡슐 가림만 쓰는 패스. (GTAO 를 끄고 캡슐만 켠 프레임, 처음 셀 때 짓는다)
+	/** @private @type { boolean | null } */ #qualityAmbientOcclusion; // 품질 단계가 건 모서리 어둠 켬. (품질 항목 ambientOcclusion 을 따르는 동안 캡슐 가림도 이 값을 따른다, 아직 걸지 않았으면 null)
 	/** @private @type { string } */ #colorSpace; // 색 공간. (ColorSpace, 생성 때 정함, 톤매핑 뒤 화면 색의 곡선, gamma 는 pow 1 / 2.2, linear 는 sRGB 표준 곡선)
 	/** @private @type { Array<Function> } */ #afterPostProcessPassList; // 이번 프레임의 후처리 뒤 그리기. ((webGL2RenderingContext, output) => void, end 가 부르고 비운다)
 	/** @private @type { WebGLFramebuffer | null } */ #afterPostProcessFramebuffer; // 끝 화면 판의 색과 씬 깊이를 붙인 프레임버퍼. (처음 쓸 때 짓고, 붙인 것이 바뀌면 다시 짓는다)
@@ -968,6 +1030,10 @@ export class ToonPostProcess {
 		this.#ambientOcclusionPasses = null;
 		this.#ambientOcclusionTarget = null;
 		this.#ambientOcclusionPrepass = null;
+		this.#capsuleOcclusion = { capsules: [], strength: 1, maximumDistance: null };
+		this.#capsuleOcclusionUpsamplePass = null;
+		this.#capsuleOcclusionPass = null;
+		this.#qualityAmbientOcclusion = null;
 		this.#afterPostProcessPassList = [];
 		this.#afterPostProcessFramebuffer = null;
 		this.#afterPostProcessColorTexture = null;
@@ -2697,13 +2763,83 @@ export class ToonPostProcess {
 	}
 
 	//==============================================================================
-	// 모서리 어둠이 켜졌는지.
+	// 모서리 어둠 판을 셀지. (GTAO 를 켰거나 캡슐 가림이 걸렸으면 true)
+	// - 그리기 줄은 이것으로 선의 판(없으면 미리 그리기), drawAmbientOcclusion, 몸의 모서리 어둠 프로그램을 고른다. GTAO 만의 켬은 getAmbientOcclusion().isEnabled.
 	//==============================================================================
 	/**
-	 * @returns { boolean } setAmbientOcclusion 으로 켰으면 true.
+	 * @returns { boolean } setAmbientOcclusion 으로 켰거나 isCapsuleOcclusionApplied 면 true.
 	 */
 	isAmbientOcclusionEnabled() {
-		return this.#ambientOcclusion.isEnabled;
+		return this.#ambientOcclusion.isEnabled || this.isCapsuleOcclusionApplied();
+	}
+
+	//==============================================================================
+	// 캐릭터 캡슐 가림 설정. (언리얼 Capsule Shadows 의 캡슐 간접 가림 갈래, 기본 없음)
+	// - 캐릭터를 뼈 자리의 캡슐로 보고 둘레 바닥과 벽을 엷게 어둡힌다. 캡슐은 월드 자리이고 게임이 뼈 자리로 프레임마다 다시 건다. (8 개까지, 넘는 것은 버린다)
+	// - 셈: 캡슐마다 선분에서 화소와 가장 가까운 점 c, d = c - p, a = clamp(dot(n, d / |d|), 0, 1) x (r / |d|)^2 x (1 - smoothstep(최대 x 0.5, 최대, |d|)),
+	//   보임 = 캡슐마다 clamp(1 - a x 세기, 0, 1) 의 곱이다. 구 가림 해석식(Quilez 2006 https://iquilezles.org/articles/sphereao/)을 캡슐로 넓힌 근사라 짐작이다. (셈 원문은 못 찾았다)
+	//   최대 거리 밖의 화소는 보임이 정확히 1 이라 화면이 그대로다. 캡슐 표면 자체(노멀이 캡슐 바깥을 보는 곳)는 내적이 0 이라 어둡히지 않는다.
+	// - 자리: 모서리 어둠의 키우기 패스가 화소의 자리(깊이와 역투영)와 노멀(선의 판)로 캡슐 보임을 곱해 모서리 어둠 판에 쓴다. (결과 = 세기를 건 GTAO 보임 x 캡슐 보임)
+	//   GTAO 를 끄고(setAmbientOcclusion(false)) 캡슐만 걸면 같은 판에 캡슐 보임만 쓰는 패스 하나를 그린다. 몸 셰이더는 그대로이고 직접 빛 몫(setAmbientOcclusion, setAmbientOcclusionParameters 의 셋째 인자)을 같이 쓴다.
+	// - 품질 항목 ambientOcclusion 을 따르는 동안은 그 단계가 모서리 어둠을 끄면(낮음, 보통) 캡슐 가림도 끈다. 엔진이 없으면 늘 건다.
+	//   단계와 상관없이 걸려면 setQualityFollowing(QualityItem.ambientOcclusion, false) 나 setAmbientOcclusion 으로 그 항목의 따름을 끈다.
+	// - null 이나 빈 캡슐 목록이면 끈다. 끄면 프로그램과 화면이 그대로다.
+	//==============================================================================
+	/**
+	 * @param { object | null } capsuleOcclusion - 캡슐 가림. (null 이면 끔)
+	 * @param { Array<object> } capsuleOcclusion.capsules - 캡슐 목록. ({ start: [x, y, z], end: [x, y, z], radius } 월드, 8 개까지, 빈 목록이면 끔)
+	 * @param { number } [capsuleOcclusion.strength] - 세기 0 ~ 1. (기본 1)
+	 * @param { number | null } [capsuleOcclusion.maximumDistance] - 가림이 닿는 최대 거리. (월드 길이, 0.0001 이상, 기본 null 이면 캡슐마다 반지름 x 4)
+	 * @example <caption>캐릭터 다리와 몸의 캡슐을 프레임마다 걸기</caption>
+	 * import { ToonPostProcess } from "./vanilla.js";
+	 * const postProcess = new ToonPostProcess(document.createElement("canvas").getContext("webgl2"), 320, 180, { depthBits: 24 });
+	 * postProcess.setCapsuleOcclusion({
+	 * 	capsules: [
+	 * 		{ start: [-0.15, 0.1, 0], end: [-0.15, 0.8, 0], radius: 0.12 },
+	 * 		{ start: [0.15, 0.1, 0], end: [0.15, 0.8, 0], radius: 0.12 },
+	 * 		{ start: [0, 0.9, 0], end: [0, 1.4, 0], radius: 0.25 },
+	 * 	],
+	 * 	strength: 0.8,
+	 * });
+	 * if (!postProcess.isAmbientOcclusionEnabled() || postProcess.getCapsuleOcclusion().capsules.length !== 3) {
+	 * 	throw new Error("capsule occlusion is not applied");
+	 * }
+	 * postProcess.setCapsuleOcclusion(null);
+	 * if (postProcess.isAmbientOcclusionEnabled()) {
+	 * 	throw new Error("capsule occlusion is not cleared");
+	 * }
+	 */
+	setCapsuleOcclusion(capsuleOcclusion) {
+		const capsuleList = [];
+		const sourceCapsuleList = capsuleOcclusion !== null && capsuleOcclusion !== undefined && System.Array.isArray(capsuleOcclusion.capsules) ? capsuleOcclusion.capsules : [];
+		for (const capsule of sourceCapsuleList.slice(0, CAPSULE_OCCLUSION_MAXIMUM_COUNT)) {
+			capsuleList.push({ start: [capsule.start[0], capsule.start[1], capsule.start[2]], end: [capsule.end[0], capsule.end[1], capsule.end[2]], radius: System.Math.max(0, capsule.radius) });
+		}
+		const strength = capsuleList.length > 0 && capsuleOcclusion.strength !== undefined ? capsuleOcclusion.strength : 1;
+		const maximumDistance = capsuleList.length > 0 && capsuleOcclusion.maximumDistance !== undefined && capsuleOcclusion.maximumDistance !== null ? System.Math.max(0.0001, capsuleOcclusion.maximumDistance) : null;
+		this.#capsuleOcclusion = { capsules: capsuleList, strength: System.Math.max(0, System.Math.min(1, strength)), maximumDistance: maximumDistance };
+	}
+
+	//==============================================================================
+	// 캐릭터 캡슐 가림 설정 반환.
+	//==============================================================================
+	/**
+	 * @returns { object } { capsules: [{ start, end, radius }], strength, maximumDistance } (새 객체, 꺼졌으면 빈 목록, maximumDistance 가 null 이면 캡슐마다 반지름 x 4)
+	 */
+	getCapsuleOcclusion() {
+		const capsuleOcclusion = this.#capsuleOcclusion;
+		const capsuleList = capsuleOcclusion.capsules.map((capsule) => ({ start: capsule.start.slice(), end: capsule.end.slice(), radius: capsule.radius }));
+		return { capsules: capsuleList, strength: capsuleOcclusion.strength, maximumDistance: capsuleOcclusion.maximumDistance };
+	}
+
+	//==============================================================================
+	// 캐릭터 캡슐 가림이 이번 프레임에 걸리는지. (캡슐이 있고, 품질 항목 ambientOcclusion 을 따르는 동안은 그 단계가 모서리 어둠을 켰을 때)
+	//==============================================================================
+	/**
+	 * @returns { boolean } 걸리면 true.
+	 */
+	isCapsuleOcclusionApplied() {
+		return this.#capsuleOcclusion.capsules.length > 0 && (!this.#qualityFollowingItemSet.has(QualityItem.ambientOcclusion) || this.#qualityAmbientOcclusion !== false);
 	}
 
 	//==============================================================================
@@ -2726,11 +2862,14 @@ export class ToonPostProcess {
 	// 모서리 어둠 셈하기. (선의 판의 노멀과 깊이로 반 해상도 GTAO → 가로 흐림 → 세로 흐림과 키우기, 꺼졌으면 null)
 	// - 선의 판을 그린 뒤, 몸을 그리기 전에 부른다. 프레임버퍼, 뷰포트, 프로그램, 버텍스 어레이, 고른 유닛은 부르기 전으로 돌린다.
 	// - 결과 텍스처는 선의 판 크기의 RGBA8 이다. (r 세기를 건 보임, gba 깊이 24 비트) ToonRenderer.setAmbientOcclusionTexture 에 준다.
+	// - 캡슐 가림(setCapsuleOcclusion)이 걸렸으면 키우기가 캡슐 보임을 곱하고, GTAO 를 껐으면 캡슐 보임만 쓰는 패스 하나만 그린다.
+	//   캡슐은 월드 자리라 카메라 상대 렌더링이면 선의 판과 같은 렌더 원점을 준다. (viewMatrix 가 그 원점을 뺀 점을 받는 보기일 때)
 	//==============================================================================
 	/**
 	 * @param { object } lineTarget - ToonScreenOutline.getLineTarget() 의 결과. ({ lineTexture, depthTexture, width, height })
 	 * @param { Matrix4 } viewMatrix - 선의 판을 그린 보기 행렬.
 	 * @param { Matrix4 } projectionMatrix - 선의 판을 그린 투영 행렬. (원근이나 직교)
+	 * @param { Array<number> | null } [renderOrigin] - 카메라 상대 렌더링의 렌더 원점. ([x, y, z], 기본 null 이면 월드 원점, 캡슐 자리에서 뺀다, ToonScreenOutline.beginLineIds 와 같은 원점)
 	 * @returns { WebGLTexture | null } 결과 텍스처. (꺼졌거나 판을 짓지 못했으면 null)
 	 * @example <caption>렌더러로 바로 그릴 때 선의 판, 모서리 어둠, 몸 차례로</caption>
 	 * import { ToonRenderer, ToonPostProcess, MeshBuilder, createBoxGeometry, Matrix4, Vector3 } from "./vanilla.js";
@@ -2756,9 +2895,10 @@ export class ToonPostProcess {
 	 * renderer.setAmbientOcclusionTexture(null);
 	 * postProcess.end(null, [0, 0, 300, 150]);
 	 */
-	drawAmbientOcclusion(lineTarget, viewMatrix, projectionMatrix) {
+	drawAmbientOcclusion(lineTarget, viewMatrix, projectionMatrix, renderOrigin = null) {
 		const ambientOcclusion = this.#ambientOcclusion;
-		if (!ambientOcclusion.isEnabled || lineTarget === null) {
+		const isCapsuleOcclusionApplied = this.isCapsuleOcclusionApplied();
+		if ((!ambientOcclusion.isEnabled && !isCapsuleOcclusionApplied) || lineTarget === null) {
 			return null;
 		}
 		const webGL2RenderingContext = this.#webGL2RenderingContext;
@@ -2768,7 +2908,11 @@ export class ToonPostProcess {
 		if (target === null) {
 			return null;
 		}
-		const passes = this.readAmbientOcclusionPasses();
+		const passes = ambientOcclusion.isEnabled ? this.readAmbientOcclusionPasses() : null;
+		let resultPass = ambientOcclusion.isEnabled ? passes.upsamplePass : null;
+		if (isCapsuleOcclusionApplied) {
+			resultPass = ambientOcclusion.isEnabled ? this.readCapsuleOcclusionUpsamplePass() : this.readCapsuleOcclusionPass();
+		}
 		const previousFramebuffer = webGL2RenderingContext.getParameter(webGL2RenderingContext.FRAMEBUFFER_BINDING);
 		const previousViewport = webGL2RenderingContext.getParameter(webGL2RenderingContext.VIEWPORT);
 		const previousProgram = webGL2RenderingContext.getParameter(webGL2RenderingContext.CURRENT_PROGRAM);
@@ -2807,41 +2951,48 @@ export class ToonPostProcess {
 			webGL2RenderingContext.uniform1f(pass.getUniformLocation("planeTolerance"), ambientOcclusion.radius * 0.1);
 		};
 
-		// 1. 반 해상도 GTAO. (빈 칸 유닛 2 에는 결과 판이 아닌 흐림 판을 묶어 둔다)
-		// 세 패스 모두 판을 통째로 덮어쓰므로 앞에 판을 비운다. (타일 GPU 의 판 불러오기를 없앰)
-		webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, target.occlusionFramebuffer);
-		webGL2RenderingContext.clearBufferfv(webGL2RenderingContext.COLOR, 0, ZERO_CLEAR_FLOAT_VALUE);
-		webGL2RenderingContext.viewport(0, 0, target.cellWidth, target.cellHeight);
-		const occlusionPass = passes.occlusionPass;
-		bindCommon(occlusionPass, target.blurTexture);
-		webGL2RenderingContext.uniform4f(occlusionPass.getUniformLocation("projectionRow"), projectionElements[3], projectionElements[7], projectionElements[11], projectionElements[15]);
-		webGL2RenderingContext.uniform1f(occlusionPass.getUniformLocation("isPerspective"), System.Math.abs(projectionElements[11]) > 0.5 ? 1 : 0);
-		webGL2RenderingContext.uniform1f(occlusionPass.getUniformLocation("radius"), ambientOcclusion.radius);
-		webGL2RenderingContext.uniform1f(occlusionPass.getUniformLocation("pixelsPerUnit"), 0.5 * System.Math.abs(projectionElements[0]) * width);
-		occlusionPass.draw();
+		// 1. ~ 3. 은 GTAO 를 켰을 때만. (캡슐만 걸면 4. 의 캡슐 패스 하나다)
+		if (ambientOcclusion.isEnabled) {
+			// 1. 반 해상도 GTAO. (빈 칸 유닛 2 에는 결과 판이 아닌 흐림 판을 묶어 둔다)
+			// 세 패스 모두 판을 통째로 덮어쓰므로 앞에 판을 비운다. (타일 GPU 의 판 불러오기를 없앰)
+			webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, target.occlusionFramebuffer);
+			webGL2RenderingContext.clearBufferfv(webGL2RenderingContext.COLOR, 0, ZERO_CLEAR_FLOAT_VALUE);
+			webGL2RenderingContext.viewport(0, 0, target.cellWidth, target.cellHeight);
+			const occlusionPass = passes.occlusionPass;
+			bindCommon(occlusionPass, target.blurTexture);
+			webGL2RenderingContext.uniform4f(occlusionPass.getUniformLocation("projectionRow"), projectionElements[3], projectionElements[7], projectionElements[11], projectionElements[15]);
+			webGL2RenderingContext.uniform1f(occlusionPass.getUniformLocation("isPerspective"), System.Math.abs(projectionElements[11]) > 0.5 ? 1 : 0);
+			webGL2RenderingContext.uniform1f(occlusionPass.getUniformLocation("radius"), ambientOcclusion.radius);
+			webGL2RenderingContext.uniform1f(occlusionPass.getUniformLocation("pixelsPerUnit"), 0.5 * System.Math.abs(projectionElements[0]) * width);
+			occlusionPass.draw();
 
-		// 2. 가로 흐림. (반 해상도, GTAO 판에서 흐림 판으로)
-		webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, target.blurFramebuffer);
-		webGL2RenderingContext.clearBufferfv(webGL2RenderingContext.COLOR, 0, ZERO_CLEAR_FLOAT_VALUE);
-		bindCommon(passes.blurPass, target.occlusionTexture);
-		webGL2RenderingContext.uniform2i(passes.blurPass.getUniformLocation("blurDirection"), 1, 0);
-		passes.blurPass.draw();
+			// 2. 가로 흐림. (반 해상도, GTAO 판에서 흐림 판으로)
+			webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, target.blurFramebuffer);
+			webGL2RenderingContext.clearBufferfv(webGL2RenderingContext.COLOR, 0, ZERO_CLEAR_FLOAT_VALUE);
+			bindCommon(passes.blurPass, target.occlusionTexture);
+			webGL2RenderingContext.uniform2i(passes.blurPass.getUniformLocation("blurDirection"), 1, 0);
+			passes.blurPass.draw();
 
-		// 3. 세로 흐림. (반 해상도, 흐림 판에서 GTAO 판으로, 판 둘을 돌려 쓴다)
-		webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, target.occlusionFramebuffer);
-		webGL2RenderingContext.clearBufferfv(webGL2RenderingContext.COLOR, 0, ZERO_CLEAR_FLOAT_VALUE);
-		bindCommon(passes.blurPass, target.blurTexture);
-		webGL2RenderingContext.uniform2i(passes.blurPass.getUniformLocation("blurDirection"), 0, 1);
-		passes.blurPass.draw();
+			// 3. 세로 흐림. (반 해상도, 흐림 판에서 GTAO 판으로, 판 둘을 돌려 쓴다)
+			webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, target.occlusionFramebuffer);
+			webGL2RenderingContext.clearBufferfv(webGL2RenderingContext.COLOR, 0, ZERO_CLEAR_FLOAT_VALUE);
+			bindCommon(passes.blurPass, target.blurTexture);
+			webGL2RenderingContext.uniform2i(passes.blurPass.getUniformLocation("blurDirection"), 0, 1);
+			passes.blurPass.draw();
+		}
 
-		// 4. 키우기. (선의 판 해상도, 세기를 건다)
+		// 4. 키우기. (선의 판 해상도, 세기를 건다, 캡슐 가림이 걸렸으면 캡슐 보임을 곱하고 GTAO 를 껐으면 캡슐 보임만)
 		webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, target.resultFramebuffer);
 		webGL2RenderingContext.clearBufferfv(webGL2RenderingContext.COLOR, 0, ZERO_CLEAR_FLOAT_VALUE);
 		webGL2RenderingContext.viewport(0, 0, width, height);
-		const upsamplePass = passes.upsamplePass;
-		bindCommon(upsamplePass, target.occlusionTexture);
-		webGL2RenderingContext.uniform1f(upsamplePass.getUniformLocation("intensity"), ambientOcclusion.intensity);
-		upsamplePass.draw();
+		bindCommon(resultPass, target.occlusionTexture);
+		if (ambientOcclusion.isEnabled) {
+			webGL2RenderingContext.uniform1f(resultPass.getUniformLocation("intensity"), ambientOcclusion.intensity);
+		}
+		if (isCapsuleOcclusionApplied) {
+			this.applyCapsuleOcclusionUniforms(resultPass, viewMatrix, renderOrigin);
+		}
+		resultPass.draw();
 
 		for (const unit of [2, 1, 0]) {
 			webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0 + unit);
@@ -2872,7 +3023,77 @@ export class ToonPostProcess {
 	 */
 	getAmbientOcclusionTexture() {
 		const target = this.#ambientOcclusionTarget;
-		return this.#ambientOcclusion.isEnabled && target !== null ? target.resultTexture : null;
+		return this.isAmbientOcclusionEnabled() && target !== null ? target.resultTexture : null;
+	}
+
+	//==============================================================================
+	// 키우기에 캡슐 가림을 곱한 패스 반환. (처음 부를 때 짓는다)
+	//==============================================================================
+	/**
+	 * @returns { FullscreenPass } 패스.
+	 * @private
+	 */
+	readCapsuleOcclusionUpsamplePass() {
+		if (this.#capsuleOcclusionUpsamplePass === null) {
+			this.#capsuleOcclusionUpsamplePass = new FullscreenPass(this.#webGL2RenderingContext, AMBIENT_OCCLUSION_CAPSULE_UPSAMPLE_FRAGMENT_SHADER);
+		}
+		return this.#capsuleOcclusionUpsamplePass;
+	}
+
+	//==============================================================================
+	// 캡슐 가림만 쓰는 패스 반환. (처음 부를 때 짓는다)
+	//==============================================================================
+	/**
+	 * @returns { FullscreenPass } 패스.
+	 * @private
+	 */
+	readCapsuleOcclusionPass() {
+		if (this.#capsuleOcclusionPass === null) {
+			this.#capsuleOcclusionPass = new FullscreenPass(this.#webGL2RenderingContext, AMBIENT_OCCLUSION_CAPSULE_FRAGMENT_SHADER);
+		}
+		return this.#capsuleOcclusionPass;
+	}
+
+	//==============================================================================
+	// 캡슐 가림 유니폼 걸기. (캡슐을 렌더 원점을 빼고 보기 행렬로 옮겨 보기 공간 자리로, 쓰고 있는 프로그램에)
+	// - 시작 xyz 와 w 반지름, 끝 xyz 와 w 최대 거리(주지 않았으면 반지름 x 4), 개수와 세기.
+	//==============================================================================
+	/**
+	 * @param { FullscreenPass } pass - 캡슐 셈이 든 패스. (useProgram 한 뒤)
+	 * @param { Matrix4 } viewMatrix - 선의 판을 그린 보기 행렬.
+	 * @param { Array<number> | null } renderOrigin - 렌더 원점. (null 이면 월드 원점)
+	 * @private
+	 */
+	applyCapsuleOcclusionUniforms(pass, viewMatrix, renderOrigin) {
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		const capsuleOcclusion = this.#capsuleOcclusion;
+		const elements = viewMatrix.getElements();
+		const originX = renderOrigin !== null ? renderOrigin[0] : 0;
+		const originY = renderOrigin !== null ? renderOrigin[1] : 0;
+		const originZ = renderOrigin !== null ? renderOrigin[2] : 0;
+		const startValues = CAPSULE_OCCLUSION_START_VALUES;
+		const endValues = CAPSULE_OCCLUSION_END_VALUES;
+		startValues.fill(0);
+		endValues.fill(0);
+		const writePoint = (values, offset, point) => {
+			const x = point[0] - originX;
+			const y = point[1] - originY;
+			const z = point[2] - originZ;
+			values[offset] = elements[0] * x + elements[4] * y + elements[8] * z + elements[12];
+			values[offset + 1] = elements[1] * x + elements[5] * y + elements[9] * z + elements[13];
+			values[offset + 2] = elements[2] * x + elements[6] * y + elements[10] * z + elements[14];
+		};
+		const capsuleCount = capsuleOcclusion.capsules.length;
+		for (let index = 0; index < capsuleCount; index++) {
+			const capsule = capsuleOcclusion.capsules[index];
+			writePoint(startValues, index * 4, capsule.start);
+			writePoint(endValues, index * 4, capsule.end);
+			startValues[index * 4 + 3] = capsule.radius;
+			endValues[index * 4 + 3] = capsuleOcclusion.maximumDistance !== null ? capsuleOcclusion.maximumDistance : capsule.radius * 4;
+		}
+		webGL2RenderingContext.uniform4fv(pass.getUniformLocation("capsuleStarts"), startValues);
+		webGL2RenderingContext.uniform4fv(pass.getUniformLocation("capsuleEnds"), endValues);
+		webGL2RenderingContext.uniform2f(pass.getUniformLocation("capsuleParameters"), capsuleCount, capsuleOcclusion.strength);
 	}
 
 	//==============================================================================
@@ -3082,6 +3303,9 @@ export class ToonPostProcess {
 			const isEnabled = isAmbientOcclusionFollowing ? qualitySettings.getValue(QualityItem.ambientOcclusion) === true : ambientOcclusion.isEnabled;
 			const resolutionScale = isAmbientOcclusionResolutionFollowing ? System.Math.max(0.25, System.Math.min(1, qualitySettings.getValue(QualityItem.ambientOcclusionResolutionScale))) : ambientOcclusion.resolutionScale;
 			this.#ambientOcclusion = { isEnabled: isEnabled, intensity: ambientOcclusion.intensity, radius: ambientOcclusion.radius, resolutionScale: resolutionScale, directLightingStrength: ambientOcclusion.directLightingStrength };
+			if (isAmbientOcclusionFollowing) {
+				this.#qualityAmbientOcclusion = isEnabled;
+			}
 		}
 		if (qualityFollowingItemSet.has(QualityItem.bloomHighPrecision)) {
 			this.#bloomEffect.setUseFloatColor(qualitySettings.getValue(QualityItem.bloomHighPrecision) === true && this.#useFloatColor);
@@ -3099,7 +3323,8 @@ export class ToonPostProcess {
 	// 지금 설정이 그릴 때 쓸 프로그램을 그리지 않고 미리 짓기. (유니티 ShaderVariantCollection.WarmUp, 언리얼 PSO 미리 캐시 꼴)
 	// - 처음 쓸 때 짓던 것을 앞당긴다. 품질 단계를 따르는 항목은 지금 품질 값을 먼저 건다. (begin 과 같다) 이미 지은 것과 생성 때 짓는 것(기본 합성, 블룸, 다단 블룸)은 칸에 넣지 않는다.
 	//   칸: 톤매핑 곡선과 색 표에 맞는 합성(composite), FXAA(fxaa, 켰거나 후처리 뒤 그리기가 있을 때), 후처리 뒤 그리기의 옮기기(afterPostProcessCopy, FXAA 를 끄고 후처리 뒤 그리기가 있을 때),
-	//   글레어 셋(glare, 블룸과 함께 켰을 때), 기본 블룸의 넓게 읽는 밝은 곳 뽑기(bloomWideBright, 블룸 해상도 배율이 반보다 작을 때), 모서리 어둠 셋(ambientOcclusion, 켰을 때), 모서리 어둠의 미리 그리기(ambientOcclusionPrepass, 켜고 options 로 줬을 때).
+	//   글레어 셋(glare, 블룸과 함께 켰을 때), 기본 블룸의 넓게 읽는 밝은 곳 뽑기(bloomWideBright, 블룸 해상도 배율이 반보다 작을 때), 모서리 어둠 셋(ambientOcclusion, 켰을 때),
+	//   캡슐 가림 패스(capsuleOcclusion, 캡슐 가림이 걸렸을 때, GTAO 를 켰으면 캡슐을 곱한 키우기, 껐으면 캡슐만 쓰는 패스), 모서리 어둠의 미리 그리기(ambientOcclusionPrepass, GTAO 나 캡슐 가림이 걸리고 options 로 줬을 때).
 	// - 칸은 걸음마다 SHADER_PREWARM_FINISH_PER_STEP 개까지 그 자리에서 짓는다. (전체 화면 패스는 작아 병렬 컴파일에 맡기지 않는다) ShaderProgramPrewarmGroup 에 넣으면 그 update 의 시간 예산 안에서 짓는다.
 	// - 다 짓기 전에 그려도 된다. 아직 안 지은 것은 그릴 때 짓는다. (화면은 같다) 짓다 실패한 칸은 그릴 때 다시 짓고 알린다.
 	//==============================================================================
@@ -3143,7 +3368,10 @@ export class ToonPostProcess {
 		if (this.#ambientOcclusionPasses === null && this.#ambientOcclusion.isEnabled) {
 			unitList.push("ambientOcclusion");
 		}
-		if (this.#ambientOcclusionPrepass === null && this.#ambientOcclusion.isEnabled && options.isAmbientOcclusionPrepassDrawn === true) {
+		if (this.isCapsuleOcclusionApplied() && (this.#ambientOcclusion.isEnabled ? this.#capsuleOcclusionUpsamplePass === null : this.#capsuleOcclusionPass === null)) {
+			unitList.push("capsuleOcclusion");
+		}
+		if (this.#ambientOcclusionPrepass === null && this.isAmbientOcclusionEnabled() && options.isAmbientOcclusionPrepassDrawn === true) {
 			unitList.push("ambientOcclusionPrepass");
 		}
 		return new ShaderProgramPrewarm((pendingUnitList) => this.advancePrewarm(pendingUnitList), unitList);
@@ -3207,6 +3435,15 @@ export class ToonPostProcess {
 					}
 					case "ambientOcclusion": {
 						this.readAmbientOcclusionPasses();
+						break;
+					}
+					case "capsuleOcclusion": {
+						if (this.#ambientOcclusion.isEnabled) {
+							this.readCapsuleOcclusionUpsamplePass();
+						}
+						else {
+							this.readCapsuleOcclusionPass();
+						}
 						break;
 					}
 					case "ambientOcclusionPrepass": {
@@ -3291,6 +3528,13 @@ export class ToonPostProcess {
 			ambientOcclusionPasses.upsamplePass.destroy();
 			this.#ambientOcclusionPasses = null;
 		}
+		for (const capsuleOcclusionPass of [this.#capsuleOcclusionUpsamplePass, this.#capsuleOcclusionPass]) {
+			if (capsuleOcclusionPass !== null) {
+				capsuleOcclusionPass.destroy();
+			}
+		}
+		this.#capsuleOcclusionUpsamplePass = null;
+		this.#capsuleOcclusionPass = null;
 		if (this.#ambientOcclusionPrepass !== null) {
 			this.#ambientOcclusionPrepass.destroy();
 			this.#ambientOcclusionPrepass = null;
