@@ -39374,6 +39374,9 @@ var ShaderPass = System99.Object.freeze({ forward: "forward", outline: "outline"
 var IndirectMode = System99.Object.freeze({ hemisphere: "hemisphere", sphericalHarmonics: "sphericalHarmonics", lightProbe: "lightProbe", lightmap: "lightmap", directionalLightmap: "directionalLightmap" });
 var SHADER_MAXIMUM_SAMPLERS = 16;
 var nextShaderId = 1;
+var SHADER_MATERIAL_KEYWORD_BIT_COUNT = 31;
+var SHADER_SCENE_KEYWORD_BIT_COUNT = 22;
+var SHADER_VARIANT_KEY_SCALE = 4194304;
 var Shader = class extends Object2 {
   static {
     __name(this, "Shader");
@@ -39391,6 +39394,7 @@ var Shader = class extends Object2 {
   #sceneKeywordBitTable;
   #fullMaterialKeywordMask;
   #fullSceneKeywordMask;
+  #reservedMaterialKeywordMask;
   constructor(description) {
     super();
     this.#id = nextShaderId;
@@ -39399,13 +39403,25 @@ var Shader = class extends Object2 {
     this.#passList = System99.Array.isArray(description.passList) ? description.passList.slice() : [];
     this.#materialKeywordList = System99.Array.isArray(description.materialKeywordList) ? description.materialKeywordList.slice() : [];
     this.#sceneKeywordList = System99.Array.isArray(description.sceneKeywordList) ? description.sceneKeywordList.slice() : [];
-    if (this.#materialKeywordList.length > 31 || this.#sceneKeywordList.length > 31) {
-      throw new System99.Error(`Shader ${this.#name}: \uD0A4\uC6CC\uB4DC\uB294 \uAC08\uB798\uB9C8\uB2E4 31 \uAC1C\uAE4C\uC9C0\uB2E4`);
+    const reservedMaterialKeywordMask = typeof description.reservedMaterialKeywordMask === "number" && System99.Number.isInteger(description.reservedMaterialKeywordMask) ? description.reservedMaterialKeywordMask : 0;
+    if (reservedMaterialKeywordMask < 0 || reservedMaterialKeywordMask >= 2 ** SHADER_MATERIAL_KEYWORD_BIT_COUNT) {
+      throw new System99.Error(`Shader ${this.#name}: \uB0A8\uACA8 \uB458 \uC7AC\uC9C8 \uBE44\uD2B8\uB294 \uBE44\uD2B8 0 ~ ${SHADER_MATERIAL_KEYWORD_BIT_COUNT - 1} \uC548\uC774\uB2E4`);
+    }
+    this.#reservedMaterialKeywordMask = reservedMaterialKeywordMask;
+    const materialBitList = [];
+    for (let bitIndex = 0; bitIndex < SHADER_MATERIAL_KEYWORD_BIT_COUNT && materialBitList.length < this.#materialKeywordList.length; ++bitIndex) {
+      const bit = 2 ** bitIndex;
+      if ((reservedMaterialKeywordMask & bit) === 0) {
+        materialBitList.push(bit);
+      }
+    }
+    if (materialBitList.length < this.#materialKeywordList.length || this.#sceneKeywordList.length > SHADER_SCENE_KEYWORD_BIT_COUNT) {
+      throw new System99.Error(`Shader ${this.#name}: \uD0A4\uC6CC\uB4DC\uAC00 \uB0B1\uB9D0\uC5D0 \uB2F4\uAE30\uC9C0 \uC54A\uB294\uB2E4 (\uC7AC\uC9C8 ${this.#materialKeywordList.length} \uAC1C, \uB0A8\uC740 \uBE44\uD2B8 ${materialBitList.length} \uAC1C, \uC7A5\uBA74 ${this.#sceneKeywordList.length} \uAC1C, \uC7A5\uBA74 \uD55C\uB3C4 ${SHADER_SCENE_KEYWORD_BIT_COUNT} \uAC1C)`);
     }
     this.#keywordOrder = System99.Array.isArray(description.keywordOrder) ? description.keywordOrder.slice() : this.#materialKeywordList.concat(this.#sceneKeywordList);
-    this.#materialKeywordBitTable = new System99.Map(this.#materialKeywordList.map((name, index) => [name, 1 << index]));
+    this.#materialKeywordBitTable = new System99.Map(this.#materialKeywordList.map((name, index) => [name, materialBitList[index]]));
     this.#sceneKeywordBitTable = new System99.Map(this.#sceneKeywordList.map((name, index) => [name, 1 << index]));
-    this.#fullMaterialKeywordMask = this.#materialKeywordList.length > 0 ? 2 ** this.#materialKeywordList.length - 1 : 0;
+    this.#fullMaterialKeywordMask = materialBitList.reduce((mask, bit) => mask | bit, 0);
     this.#fullSceneKeywordMask = this.#sceneKeywordList.length > 0 ? 2 ** this.#sceneKeywordList.length - 1 : 0;
     for (const name of this.#keywordOrder) {
       if (!this.#materialKeywordBitTable.has(name) && !this.#sceneKeywordBitTable.has(name)) {
@@ -39476,6 +39492,18 @@ var Shader = class extends Object2 {
   }
   isFullKeywordMask(materialKeywordMask, sceneKeywordMask) {
     return (materialKeywordMask & this.#fullMaterialKeywordMask) === this.#fullMaterialKeywordMask && (sceneKeywordMask & this.#fullSceneKeywordMask) === this.#fullSceneKeywordMask;
+  }
+  getReservedMaterialKeywordMask() {
+    return this.#reservedMaterialKeywordMask;
+  }
+  static readVariantKey(materialKeywordMask, sceneKeywordMask) {
+    return materialKeywordMask * SHADER_VARIANT_KEY_SCALE + sceneKeywordMask;
+  }
+  static readVariantKeywordMasks(variantKey) {
+    if (!System99.Number.isSafeInteger(variantKey) || variantKey < 0) {
+      return { materialKeywordMask: 0, sceneKeywordMask: 0 };
+    }
+    return { materialKeywordMask: System99.Math.floor(variantKey / SHADER_VARIANT_KEY_SCALE), sceneKeywordMask: variantKey % SHADER_VARIANT_KEY_SCALE };
   }
   readDisabledKeywordList(materialKeywordMask, sceneKeywordMask) {
     const disabledList = [];
@@ -41207,6 +41235,7 @@ var Renderer3D = class extends Object2 {
   #frameBlock;
   #frameBlockOffset;
   #frameBlockSerial;
+  #frameTime = 0;
   #isCameraRelativeRendering = false;
   #isRelativePass = false;
   #renderOrigin = ZERO_RENDER_ORIGIN;
@@ -41525,6 +41554,16 @@ var Renderer3D = class extends Object2 {
   }
   markFrameChanged() {
     this.#frameSerial += 1;
+  }
+  setFrameTime(seconds2) {
+    const frameTime = System101.Number.isFinite(seconds2) ? seconds2 : 0;
+    if (frameTime !== this.#frameTime) {
+      this.#frameTime = frameTime;
+      this.markFrameChanged();
+    }
+  }
+  getFrameTime() {
+    return this.#frameTime;
   }
   forgetAllUniformValues() {
     this.#frameBlocks.boundBuffer = null;
@@ -41939,6 +41978,7 @@ var Renderer3D = class extends Object2 {
     }
     values[56] = System101.Math.cos(this.#cameraRoll);
     values[57] = System101.Math.sin(this.#cameraRoll);
+    values[169] = this.#frameTime;
   }
   bindTexture2D(unit, texture) {
     const webGL2RenderingContext = this.getWebGL2RenderingContext();
@@ -42393,6 +42433,14 @@ var Renderer3D = class extends Object2 {
     mesh.vertexDataCopy = null;
   }
 };
+function applyEngineFrameTime(renderer) {
+  const engine = System101.vanillaEngine;
+  if (engine === void 0 || engine === null || typeof engine.getTimeManager !== "function") {
+    return;
+  }
+  renderer.setFrameTime(engine.getTimeManager().getTime());
+}
+__name(applyEngineFrameTime, "applyEngineFrameTime");
 var System102 = globalThis;
 var SHADER_PREWARM_FINISH_PER_STEP = 3;
 var SHADER_PREWARM_TIME_BUDGET = 4;
@@ -44328,7 +44376,7 @@ var NORMAL_TEXTURE_UNIT = 17;
 var MASK_TEXTURE_UNIT = 18;
 var SHADE_COLOR_TEXTURE_UNIT = 19;
 var FACE_SHADOW_TEXTURE_UNIT = 20;
-var HAIR_SHIFT_TEXTURE_UNIT = 21;
+var CONTROL_TEXTURE_UNIT = 21;
 var MORPH_WEIGHT_EPSILON = 1e-4;
 var TOON_MAXIMUM_MATERIAL_TEXTURES = 8;
 var TOON_ATTRIBUTE_LOCATIONS = ATTRIBUTE_LOCATIONS_3D;
@@ -44598,7 +44646,7 @@ var SOLID_FEATURE_CHUNK = `#ifdef TOON_NO_BASE_TEXTURE
 #ifdef TOON_NO_HAIR_SHIFT_TEXTURE
 #define TOON_USES_HAIR_SHIFT_TEXTURE false
 #else
-#define TOON_USES_HAIR_SHIFT_TEXTURE (hairHighlightSettings.z > 0.5)
+#define TOON_USES_HAIR_SHIFT_TEXTURE (hairHighlightSettings.z != 0.0)
 #endif
 #ifdef TOON_NO_POINT_SPOT
 #define TOON_USES_POINT_SPOT false
@@ -44644,7 +44692,6 @@ var TOON_DRAW_FEATURE_FACE_SHADOW_TEXTURE = 1024;
 var TOON_DRAW_FEATURE_HAIR_HIGHLIGHT = 2048;
 var TOON_DRAW_FEATURE_HAIR_SHIFT_TEXTURE = 4096;
 var TOON_DRAW_FEATURE_ALPHA_TEST = 8192;
-var TOON_DRAW_FEATURE_ALL = 16383;
 var TOON_DRAW_FEATURE_MORPH = 1073741824;
 var TOON_DRAW_FEATURE_LOD_FADE = 16384;
 var TOON_LIGHT_FEATURE_RAMP_TEXTURE = 1;
@@ -44661,13 +44708,10 @@ var TOON_LIGHT_FEATURE_SOFT_SHADOW = 1024;
 var TOON_LIGHT_FEATURE_SHADOW_COMPARE = 2048;
 var TOON_LIGHT_FEATURE_POINT_BITS = TOON_LIGHT_FEATURE_POINT_SPOT | TOON_LIGHT_FEATURE_POINT_DECAY | TOON_LIGHT_FEATURE_POINT_RANGE;
 var TOON_LIGHT_FEATURE_SHADOW_BITS = TOON_LIGHT_FEATURE_SOFT_SHADOW | TOON_LIGHT_FEATURE_SHADOW_COMPARE;
-var TOON_LIGHT_FEATURE_ALL = 4095;
 var DEFAULT_SHADOW_FILTER_SETTINGS = readShadowFilterSettings(null, 1, ShadowFilter.pcf3x3);
-var TOON_LIGHT_FEATURE_KEY_SCALE = 65536;
+var TOON_LIGHT_FEATURE_KEY_SCALE = SHADER_VARIANT_KEY_SCALE;
 var TOON_QUALITY_KEPT_DRAW_FEATURES = TOON_DRAW_FEATURE_ALPHA_TEST;
 var TOON_QUALITY_KEPT_LIGHT_FEATURES = TOON_LIGHT_FEATURE_SHADOW_BITS;
-var TOON_DRAW_FEATURE_BIT_TABLE = System104.Object.fromEntries(TOON_DRAW_FEATURE_LIST.map((name, index) => [name, 1 << index]));
-var TOON_LIGHT_FEATURE_BIT_TABLE = System104.Object.fromEntries(TOON_LIGHT_FEATURE_LIST.map((name, index) => [name, 1 << index]));
 function readPointFeatureMask(lightEnvironment) {
   const pointLights = lightEnvironment.getPointLights();
   const pointLightCount = lightEnvironment.getPointLightCount();
@@ -44723,8 +44767,9 @@ function applyShadowFilterFeatureBits(lightFeatureMask, shadowFilter) {
 __name(applyShadowFilterFeatureBits, "applyShadowFilterFeatureBits");
 function readQualityFeatureMasks(toonFeatureMask) {
   const value = typeof toonFeatureMask === "number" && System104.Number.isFinite(toonFeatureMask) && toonFeatureMask > 0 ? System104.Math.floor(toonFeatureMask) : 0;
-  const drawMask = System104.Math.floor(value / TOON_LIGHT_FEATURE_KEY_SCALE) & TOON_DRAW_FEATURE_ALL & ~TOON_QUALITY_KEPT_DRAW_FEATURES;
-  const lightMask = value % TOON_LIGHT_FEATURE_KEY_SCALE & TOON_LIGHT_FEATURE_ALL & ~TOON_QUALITY_KEPT_LIGHT_FEATURES;
+  const masks = Shader.readVariantKeywordMasks(System104.Math.min(value, System104.Number.MAX_SAFE_INTEGER));
+  const drawMask = masks.materialKeywordMask & TOON_DRAW_FEATURE_ALL & ~TOON_QUALITY_KEPT_DRAW_FEATURES;
+  const lightMask = masks.sceneKeywordMask & TOON_LIGHT_FEATURE_ALL & ~TOON_QUALITY_KEPT_LIGHT_FEATURES;
   return { drawMask, lightMask };
 }
 __name(readQualityFeatureMasks, "readQualityFeatureMasks");
@@ -44732,9 +44777,14 @@ function isFullFeatureMask(featureMask, lightFeatureMask) {
   return TOON_SHADER.isFullKeywordMask(featureMask, lightFeatureMask);
 }
 __name(isFullFeatureMask, "isFullFeatureMask");
-var TOON_BUILTIN_SAMPLER_LIST = [{ name: "rampTexture", keyword: "rampTexture", requires: null }, { name: "shadowTexture", keyword: "shadow", requires: null }, { name: "localShadowTexture", keyword: "shadow", requires: "pointLights" }, { name: "baseColorTexture", keyword: "baseTexture", requires: null }, { name: "emissiveTexture", keyword: "emissiveTexture", requires: null }, { name: "decalTexture", keyword: "decalTexture", requires: null }, { name: "matcapTexture", keyword: "matcap", requires: null }, { name: "angelRingTexture", keyword: "angelRing", requires: null }, { name: "normalMapTexture", keyword: "normalMap", requires: null }, { name: "surfaceMaskTexture", keyword: "maskTexture", requires: null }, { name: "shadeColorTexture", keyword: "shadeColorTexture", requires: null }, { name: "faceShadowTexture", keyword: "faceShadowTexture", requires: null }, { name: "hairShiftTexture", keyword: "hairShiftTexture", requires: "hairHighlight" }];
-var TOON_SHADER = new Shader({ name: "vanilla/toon", passList: [ShaderPass.forward, ShaderPass.outline, ShaderPass.shadowCaster, ShaderPass.depthNormals], materialKeywordList: TOON_DRAW_FEATURE_LIST, sceneKeywordList: TOON_LIGHT_FEATURE_LIST, keywordOrder: TOON_FEATURE_DEFINE_LIST, samplerList: TOON_BUILTIN_SAMPLER_LIST, composeSources: composeToonShaderSources });
+var TOON_BUILTIN_SAMPLER_LIST = [{ name: "rampTexture", keyword: "rampTexture", requires: null }, { name: "shadowTexture", keyword: "shadow", requires: null }, { name: "localShadowTexture", keyword: "shadow", requires: "pointLights" }, { name: "baseColorTexture", keyword: "baseTexture", requires: null }, { name: "emissiveTexture", keyword: "emissiveTexture", requires: null }, { name: "decalTexture", keyword: "decalTexture", requires: null }, { name: "matcapTexture", keyword: "matcap", requires: null }, { name: "angelRingTexture", keyword: "angelRing", requires: null }, { name: "normalMapTexture", keyword: "normalMap", requires: null }, { name: "surfaceMaskTexture", keyword: "maskTexture", requires: null }, { name: "shadeColorTexture", keyword: "shadeColorTexture", requires: null }, { name: "faceShadowTexture", keyword: "faceShadowTexture", requires: null }, { name: "controlTexture", keyword: "hairShiftTexture", requires: "hairHighlight" }];
+var TOON_SHADER = new Shader({ name: "vanilla/toon", passList: [ShaderPass.forward, ShaderPass.outline, ShaderPass.shadowCaster, ShaderPass.depthNormals], materialKeywordList: TOON_DRAW_FEATURE_LIST, sceneKeywordList: TOON_LIGHT_FEATURE_LIST, reservedMaterialKeywordMask: TOON_DRAW_FEATURE_LOD_FADE | TOON_DRAW_FEATURE_MORPH, keywordOrder: TOON_FEATURE_DEFINE_LIST, samplerList: TOON_BUILTIN_SAMPLER_LIST, composeSources: composeToonShaderSources });
 ShaderLibrary.register(TOON_SHADER);
+var TOON_DRAW_FEATURE_ALL = TOON_SHADER.getFullMaterialKeywordMask();
+var TOON_LIGHT_FEATURE_ALL = TOON_SHADER.getFullSceneKeywordMask();
+var TOON_DRAW_FEATURE_BIT_LIST = TOON_DRAW_FEATURE_LIST.map((name) => TOON_SHADER.readMaterialKeywordBit(name));
+var TOON_DRAW_FEATURE_BIT_TABLE = System104.Object.fromEntries(TOON_DRAW_FEATURE_LIST.map((name, index) => [name, TOON_DRAW_FEATURE_BIT_LIST[index]]));
+var TOON_LIGHT_FEATURE_BIT_TABLE = System104.Object.fromEntries(TOON_LIGHT_FEATURE_LIST.map((name) => [name, TOON_SHADER.readSceneKeywordBit(name)]));
 var TOON_AMBIENT_OCCLUSION_SAMPLER_NAME = "ambientOcclusionTexture";
 var TOON_MAXIMUM_SOLID_SAMPLERS = SHADER_MAXIMUM_SAMPLERS;
 function readBuiltinSamplerCount(featureMask, lightFeatureMask) {
@@ -44851,7 +44901,7 @@ uniform sampler2D normalMapTexture;
 uniform sampler2D surfaceMaskTexture;
 uniform sampler2D shadeColorTexture;
 uniform sampler2D faceShadowTexture;
-uniform sampler2D hairShiftTexture;
+uniform sampler2D controlTexture;
 #ifdef TOON_NO_SHADOW_COMPARE
 uniform highp sampler2D shadowTexture;
 ${SHADOW_PCSS_GLSL}#else
@@ -45203,7 +45253,7 @@ ToonSurface readSurface() {
 		hairStrandTangent = strandTangent * inversesqrt(max(dot(strandTangent, strandTangent), 1e-12));
 		hairShiftNoise = 0.0;
 		if (TOON_USES_HAIR_SHIFT_TEXTURE) {
-			hairShiftNoise = texture(hairShiftTexture, uv).r - 0.5;
+			hairShiftNoise = (texture(controlTexture, uv).r - 0.5) * hairHighlightSettings.z;
 		}
 	}
 	if (TOON_USES_NORMAL_MAP) {
@@ -45792,7 +45842,7 @@ function writeMaterialBlockValues(values, options) {
   values[71] = options.hairHighlightSecondaryShift !== void 0 ? options.hairHighlightSecondaryShift : -0.1;
   values[72] = options.hairHighlightFeather !== void 0 ? System104.Math.max(1e-4, options.hairHighlightFeather) : 0.1;
   values[73] = options.hairTangentAxis === "u" ? 1 : 0;
-  values[74] = isHairHighlighted && isTextureGiven(options.hairShiftTexture) ? 1 : 0;
+  values[74] = isHairHighlighted ? readHairShiftScale(options) : 0;
   values[75] = 0;
 }
 __name(writeMaterialBlockValues, "writeMaterialBlockValues");
@@ -45813,6 +45863,21 @@ function isTextureGiven(texture) {
   return texture !== void 0 && texture !== null;
 }
 __name(isTextureGiven, "isTextureGiven");
+function readControlTexture(options) {
+  if (isTextureGiven(options.controlTexture)) {
+    return options.controlTexture;
+  }
+  return isTextureGiven(options.hairShiftTexture) ? options.hairShiftTexture : null;
+}
+__name(readControlTexture, "readControlTexture");
+function readHairShiftScale(options) {
+  if (isTextureGiven(options.controlTexture)) {
+    const hairShiftScale = options.hairShiftScale;
+    return typeof hairShiftScale === "number" && System104.Number.isFinite(hairShiftScale) ? hairShiftScale : 0;
+  }
+  return isTextureGiven(options.hairShiftTexture) ? 1 : 0;
+}
+__name(readHairShiftScale, "readHairShiftScale");
 var DRAW_STATE_MATERIAL = 0;
 var DRAW_STATE_JOINT_MATRICES = 1;
 var DRAW_STATE_INDEX_START = 2;
@@ -45848,7 +45913,7 @@ var DRAW_STATE_BOX_PROJECTION_SCALE = 31;
 var DRAW_STATE_MASK_TEXTURE = 32;
 var DRAW_STATE_SHADE_COLOR_TEXTURE = 33;
 var DRAW_STATE_FACE_SHADOW_TEXTURE = 34;
-var DRAW_STATE_HAIR_SHIFT_TEXTURE = 35;
+var DRAW_STATE_CONTROL_TEXTURE = 35;
 var DRAW_STATE_IS_HAIR_HIGHLIGHTED = 36;
 var DRAW_STATE_IS_DRAWN_AFTER_POST_PROCESS = 37;
 var DRAW_STATE_MORPH_WEIGHTS = 38;
@@ -45925,11 +45990,11 @@ function writeDrawState(state, options) {
   state[DRAW_STATE_SHADE_COLOR_TEXTURE] = readTexture(options.shadeColorTexture);
   state[DRAW_STATE_FACE_SHADOW_TEXTURE] = readTexture(options.faceShadowTexture);
   state[DRAW_STATE_IS_HAIR_HIGHLIGHTED] = isHairHighlightGiven(options);
-  state[DRAW_STATE_HAIR_SHIFT_TEXTURE] = state[DRAW_STATE_IS_HAIR_HIGHLIGHTED] ? readTexture(options.hairShiftTexture) : null;
+  state[DRAW_STATE_CONTROL_TEXTURE] = state[DRAW_STATE_IS_HAIR_HIGHLIGHTED] && readHairShiftScale(options) !== 0 ? readTexture(readControlTexture(options)) : null;
   state[DRAW_STATE_MORPH_WEIGHTS] = options.morphWeights !== void 0 && options.morphWeights !== null ? options.morphWeights : null;
   state[DRAW_STATE_ALPHA_CUTOFF] = options.alphaCutoff !== void 0 ? options.alphaCutoff : 0;
   state[DRAW_STATE_LOD_FADE] = readLodFade(options.lodFade);
-  state[DRAW_STATE_FEATURE_BITS] = (state[DRAW_STATE_BASE_COLOR_TEXTURE] !== null ? TOON_DRAW_FEATURE_BASE_TEXTURE : 0) | (state[DRAW_STATE_EMISSIVE_TEXTURE] !== null ? TOON_DRAW_FEATURE_EMISSIVE_TEXTURE : 0) | (state[DRAW_STATE_DECAL_TEXTURE] !== null ? TOON_DRAW_FEATURE_DECAL_TEXTURE : 0) | (state[DRAW_STATE_MATCAP_TEXTURE] !== null ? TOON_DRAW_FEATURE_MATCAP : 0) | (state[DRAW_STATE_ANGEL_RING_TEXTURE] !== null ? TOON_DRAW_FEATURE_ANGEL_RING : 0) | (options.receivesShadow !== false ? TOON_DRAW_FEATURE_SHADOW : 0) | (state[DRAW_STATE_NORMAL_TEXTURE] !== null ? TOON_DRAW_FEATURE_NORMAL_MAP : 0) | (state[DRAW_STATE_BOX_PROJECTION_SCALE] > 0 ? TOON_DRAW_FEATURE_BOX_PROJECTION : 0) | (state[DRAW_STATE_MASK_TEXTURE] !== null ? TOON_DRAW_FEATURE_MASK_TEXTURE : 0) | (state[DRAW_STATE_SHADE_COLOR_TEXTURE] !== null ? TOON_DRAW_FEATURE_SHADE_COLOR_TEXTURE : 0) | (state[DRAW_STATE_FACE_SHADOW_TEXTURE] !== null ? TOON_DRAW_FEATURE_FACE_SHADOW_TEXTURE : 0) | (state[DRAW_STATE_IS_HAIR_HIGHLIGHTED] ? TOON_DRAW_FEATURE_HAIR_HIGHLIGHT : 0) | (state[DRAW_STATE_HAIR_SHIFT_TEXTURE] !== null ? TOON_DRAW_FEATURE_HAIR_SHIFT_TEXTURE : 0) | (state[DRAW_STATE_ALPHA_CUTOFF] > 0 ? TOON_DRAW_FEATURE_ALPHA_TEST : 0) | (state[DRAW_STATE_LOD_FADE] < 1 ? TOON_DRAW_FEATURE_LOD_FADE : 0);
+  state[DRAW_STATE_FEATURE_BITS] = (state[DRAW_STATE_BASE_COLOR_TEXTURE] !== null ? TOON_DRAW_FEATURE_BASE_TEXTURE : 0) | (state[DRAW_STATE_EMISSIVE_TEXTURE] !== null ? TOON_DRAW_FEATURE_EMISSIVE_TEXTURE : 0) | (state[DRAW_STATE_DECAL_TEXTURE] !== null ? TOON_DRAW_FEATURE_DECAL_TEXTURE : 0) | (state[DRAW_STATE_MATCAP_TEXTURE] !== null ? TOON_DRAW_FEATURE_MATCAP : 0) | (state[DRAW_STATE_ANGEL_RING_TEXTURE] !== null ? TOON_DRAW_FEATURE_ANGEL_RING : 0) | (options.receivesShadow !== false ? TOON_DRAW_FEATURE_SHADOW : 0) | (state[DRAW_STATE_NORMAL_TEXTURE] !== null ? TOON_DRAW_FEATURE_NORMAL_MAP : 0) | (state[DRAW_STATE_BOX_PROJECTION_SCALE] > 0 ? TOON_DRAW_FEATURE_BOX_PROJECTION : 0) | (state[DRAW_STATE_MASK_TEXTURE] !== null ? TOON_DRAW_FEATURE_MASK_TEXTURE : 0) | (state[DRAW_STATE_SHADE_COLOR_TEXTURE] !== null ? TOON_DRAW_FEATURE_SHADE_COLOR_TEXTURE : 0) | (state[DRAW_STATE_FACE_SHADOW_TEXTURE] !== null ? TOON_DRAW_FEATURE_FACE_SHADOW_TEXTURE : 0) | (state[DRAW_STATE_IS_HAIR_HIGHLIGHTED] ? TOON_DRAW_FEATURE_HAIR_HIGHLIGHT : 0) | (state[DRAW_STATE_CONTROL_TEXTURE] !== null ? TOON_DRAW_FEATURE_HAIR_SHIFT_TEXTURE : 0) | (state[DRAW_STATE_ALPHA_CUTOFF] > 0 ? TOON_DRAW_FEATURE_ALPHA_TEST : 0) | (state[DRAW_STATE_LOD_FADE] < 1 ? TOON_DRAW_FEATURE_LOD_FADE : 0);
 }
 __name(writeDrawState, "writeDrawState");
 function readLodFade(lodFade) {
@@ -45957,14 +46022,6 @@ function readActiveMorphWeights(mesh, morphWeights) {
   return null;
 }
 __name(readActiveMorphWeights, "readActiveMorphWeights");
-function applyEngineFrameTime(renderer) {
-  const engine = System104.vanillaEngine;
-  if (engine === void 0 || engine === null || typeof engine.getTimeManager !== "function") {
-    return;
-  }
-  renderer.setFrameTime(engine.getTimeManager().getTime());
-}
-__name(applyEngineFrameTime, "applyEngineFrameTime");
 function isMorphedProgramRequest(request) {
   if (request.isMorphed !== void 0) {
     return request.isMorphed === true;
@@ -45991,7 +46048,6 @@ var ToonRenderer = class extends Renderer3D {
   #lightSet;
   #outlineColor;
   #isHdrOutput;
-  #frameTime;
   #featureLightSet = null;
   #featureLightVersion = -1;
   #featureLightMask = 0;
@@ -46053,7 +46109,6 @@ var ToonRenderer = class extends Renderer3D {
     this.#lightSet = new ToonLightSet();
     this.#outlineColor = [0.05, 0.05, 0.08, 1];
     this.#isHdrOutput = false;
-    this.#frameTime = 0;
     this.#shadowInput = null;
     this.#shadowFilter = ShadowFilter.pcf3x3;
     this.#isShadowEnabled = true;
@@ -46102,7 +46157,7 @@ var ToonRenderer = class extends Renderer3D {
     webGL2RenderingContext.uniform1i(solidProgram.getUniformLocation("surfaceMaskTexture"), MASK_TEXTURE_UNIT);
     webGL2RenderingContext.uniform1i(solidProgram.getUniformLocation("shadeColorTexture"), SHADE_COLOR_TEXTURE_UNIT);
     webGL2RenderingContext.uniform1i(solidProgram.getUniformLocation("faceShadowTexture"), FACE_SHADOW_TEXTURE_UNIT);
-    webGL2RenderingContext.uniform1i(solidProgram.getUniformLocation("hairShiftTexture"), HAIR_SHIFT_TEXTURE_UNIT);
+    webGL2RenderingContext.uniform1i(solidProgram.getUniformLocation("controlTexture"), CONTROL_TEXTURE_UNIT);
     if (isAmbientOcclusion) {
       webGL2RenderingContext.uniform1i(solidProgram.getUniformLocation("ambientOcclusionTexture"), AMBIENT_OCCLUSION_TEXTURE_UNIT);
     }
@@ -47101,7 +47156,6 @@ var ToonRenderer = class extends Renderer3D {
     values[62] = ambientOcclusionInput !== null ? ambientOcclusionInput.origin[0] : 0;
     values[63] = ambientOcclusionInput !== null ? ambientOcclusionInput.origin[1] : 0;
     values[168] = ambientOcclusionInput !== null ? ambientOcclusionInput.directLightingStrength : 0;
-    values[169] = this.#frameTime;
     const localShadowInput = this.readActiveLocalShadowInput();
     values.fill(0, 68, 164);
     if (localShadowInput !== null) {
@@ -47281,7 +47335,7 @@ var ToonRenderer = class extends Renderer3D {
     blockCache.bits.set(block.bits);
     const values = blockCache.values;
     for (let featureIndex = 0; featureIndex < TOON_MATERIAL_BLOCK_FEATURE_INDICES.length; ++featureIndex) {
-      if ((removedFeatureMask & 1 << featureIndex) === 0) {
+      if ((removedFeatureMask & TOON_DRAW_FEATURE_BIT_LIST[featureIndex]) === 0) {
         continue;
       }
       for (const index of TOON_MATERIAL_BLOCK_FEATURE_INDICES[featureIndex]) {
@@ -47594,7 +47648,7 @@ var ToonRenderer = class extends Renderer3D {
     this.bindTextureUnit(MASK_TEXTURE_UNIT, state[DRAW_STATE_MASK_TEXTURE]);
     this.bindTextureUnit(SHADE_COLOR_TEXTURE_UNIT, state[DRAW_STATE_SHADE_COLOR_TEXTURE]);
     this.bindTextureUnit(FACE_SHADOW_TEXTURE_UNIT, state[DRAW_STATE_FACE_SHADOW_TEXTURE]);
-    this.bindTextureUnit(HAIR_SHIFT_TEXTURE_UNIT, state[DRAW_STATE_HAIR_SHIFT_TEXTURE]);
+    this.bindTextureUnit(CONTROL_TEXTURE_UNIT, state[DRAW_STATE_CONTROL_TEXTURE]);
     const localShadowInput = this.readActiveLocalShadowInput();
     this.bindTexture2D(LOCAL_SHADOW_TEXTURE_UNIT, localShadowInput !== null ? localShadowInput.depthTexture : this.#emptyShadowTexture);
     if (this.#ambientOcclusionInput !== null) {
@@ -47721,16 +47775,6 @@ var ToonRenderer = class extends Renderer3D {
   setHdrOutput(isHdrOutput) {
     this.#isHdrOutput = isHdrOutput;
     this.markFrameChanged();
-  }
-  setFrameTime(seconds2) {
-    const frameTime = System104.Number.isFinite(seconds2) ? seconds2 : 0;
-    if (frameTime !== this.#frameTime) {
-      this.#frameTime = frameTime;
-      this.markFrameChanged();
-    }
-  }
-  getFrameTime() {
-    return this.#frameTime;
   }
   isHdrOutput() {
     return this.#isHdrOutput;

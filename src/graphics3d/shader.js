@@ -59,12 +59,22 @@ export const IndirectMode = System.Object.freeze({
  */
 export const SHADER_MAXIMUM_SAMPLERS = 16;
 let nextShaderId = 1; // 다음에 지을 셰이더 번호. (프로그램 캐시 열쇠의 셰이더 자리)
+// 키워드 마스크 두 낱말의 크기. (재질 낱말은 비트 0 ~ 30, 장면 낱말은 비트 0 ~ 21)
+// - 두 낱말은 따로 32 비트 정수 연산을 한다. (자바스크립트 비트 연산이 32 비트라 부호 칸 31 은 쓰지 않는다)
+// - 변형 열쇠는 재질 낱말 x SHADER_VARIANT_KEY_SCALE + 장면 낱말이다. 재질 낱말 31 비트에 22 비트를 곱해 2^53 안이라 자바스크립트 수로 정확하다. (Shader.readVariantKey)
+const SHADER_MATERIAL_KEYWORD_BIT_COUNT = 31;
+const SHADER_SCENE_KEYWORD_BIT_COUNT = 22;
+export const SHADER_VARIANT_KEY_SCALE = 4194304; // 2^SHADER_SCENE_KEYWORD_BIT_COUNT.
 
 
 //==============================================================================
 // 셰이더. (셰이딩 모형 하나의 패스와 키워드와 소스 짓기, 유니티 Shader + 키워드 변형, three.js 프로그램 캐시 꼴)
 // - 키워드는 두 갈래다. 재질 키워드는 재질과 그리기 꼴이 정하고(유니티 shader_feature), 장면 키워드는 렌더러가 장면을 보고 정한다(유니티 multi_compile).
 //   키워드 마스크의 비트 i 는 그 갈래 목록의 자리 i 다. -1 은 모든 키워드를 켠 것이다.
+//   재질 낱말에 렌더러가 프로그램 칸을 고르는 비트(툰의 모프, LOD 교차 페이드)를 같이 두면 reservedMaterialKeywordMask 로 남겨 둔다. 재질 키워드는 남긴 비트를 건너뛰고 차례로 비트를 받는다.
+//   (남긴 비트가 없으면 자리 i 가 비트 i 그대로다, readMaterialKeywordBit)
+// - 두 낱말은 따로 든다. 재질 낱말은 비트 31 개(남긴 비트 포함), 장면 낱말은 비트 22 개까지이고 넘으면 지을 때 던진다. (말없이 32 비트를 넘지 않는다)
+//   변형 하나의 열쇠는 두 낱말을 한 수로 엮은 readVariantKey 다. (2^53 안의 정수, readVariantKeywordMasks 로 되푼다)
 // - 샘플러 목록은 키워드가 켜면 셰이더가 쓰는 내장 샘플러다. 재질 텍스처를 더해 SHADER_MAXIMUM_SAMPLERS 를 넘는 조합은 렌더러가 짓지 않는다.
 // - 소스 짓기는 셰이더를 지을 때 받은 함수가 한다. 공통 조각(머리, 프레임 블록, 꼭짓점 꼴, 모프, 뼈대, 인스턴스, 색 공간)과 모형 조각을 패스마다 잇는다.
 // - 간접광 길(IndirectMode)은 장면 키워드 자리다. 셰이더가 갖춘 길만 소스에 들어가고, 나머지는 hemisphere 로 그린다.
@@ -107,6 +117,7 @@ export class Shader extends Object {
 	/** @private @type { Map<string, number> } */ #sceneKeywordBitTable;
 	/** @private @type { number } */ #fullMaterialKeywordMask;
 	/** @private @type { number } */ #fullSceneKeywordMask;
+	/** @private @type { number } */ #reservedMaterialKeywordMask; // 재질 낱말에서 키워드가 받지 않는 비트. (렌더러의 프로그램 칸 비트)
 
 	//==============================================================================
 	// 생성.
@@ -117,8 +128,9 @@ export class Shader extends Object {
 	 * @param { string } description.name - 이름. (ShaderLibrary 에 등록할 이름, 엔진 셰이더는 "vanilla/" 로 시작한다)
 	 * @param { Array<string> } description.passList - 내는 패스. (ShaderPass 의 값)
 	 * @param { Function } description.composeSources - 소스 짓기. ((요청) → { vertexShader, fragmentShader, attributeLocationTable } 이나 null, 요청은 readProgramSources 의 꼴에 키워드 마스크와 간접광 길을 푼 것)
-	 * @param { Array<string> } [description.materialKeywordList] - 재질 키워드 이름. (기본 없음, 31 개까지)
-	 * @param { Array<string> } [description.sceneKeywordList] - 장면 키워드 이름. (기본 없음, 31 개까지)
+	 * @param { Array<string> } [description.materialKeywordList] - 재질 키워드 이름. (기본 없음, reservedMaterialKeywordMask 의 비트와 합쳐 31 개까지)
+	 * @param { Array<string> } [description.sceneKeywordList] - 장면 키워드 이름. (기본 없음, 22 개까지)
+	 * @param { number } [description.reservedMaterialKeywordMask] - 재질 낱말에서 키워드에 주지 않을 비트. (기본 0, 렌더러가 프로그램 칸을 고르는 비트를 재질 낱말에 같이 둘 때, 비트 31 은 쓸 수 없다)
 	 * @param { Array<string> } [description.keywordOrder] - 꺼진 키워드 이름을 내는 차례. (기본은 재질 키워드 뒤 장면 키워드, 두 목록의 이름을 모두 담아야 한다)
 	 * @param { Array<object> } [description.samplerList] - 내장 샘플러. ({ name 셰이더의 샘플러 이름, keyword 켜면 쓰는 키워드, requires 함께 켜져야 하는 키워드나 null }, 기본 없음)
 	 * @param { Array<string> } [description.indirectModeList] - 갖춘 간접광 길. (IndirectMode 의 값, 기본 [hemisphere])
@@ -132,13 +144,26 @@ export class Shader extends Object {
 		this.#passList = System.Array.isArray(description.passList) ? description.passList.slice() : [];
 		this.#materialKeywordList = System.Array.isArray(description.materialKeywordList) ? description.materialKeywordList.slice() : [];
 		this.#sceneKeywordList = System.Array.isArray(description.sceneKeywordList) ? description.sceneKeywordList.slice() : [];
-		if (this.#materialKeywordList.length > 31 || this.#sceneKeywordList.length > 31) {
-			throw new System.Error(`Shader ${this.#name}: 키워드는 갈래마다 31 개까지다`);
+		const reservedMaterialKeywordMask = typeof description.reservedMaterialKeywordMask === "number" && System.Number.isInteger(description.reservedMaterialKeywordMask) ? description.reservedMaterialKeywordMask : 0;
+		if (reservedMaterialKeywordMask < 0 || reservedMaterialKeywordMask >= 2 ** SHADER_MATERIAL_KEYWORD_BIT_COUNT) {
+			throw new System.Error(`Shader ${this.#name}: 남겨 둘 재질 비트는 비트 0 ~ ${SHADER_MATERIAL_KEYWORD_BIT_COUNT - 1} 안이다`);
+		}
+		this.#reservedMaterialKeywordMask = reservedMaterialKeywordMask;
+		// 재질 키워드는 남긴 비트를 건너뛰고 낮은 비트부터 차례로 받는다. (비트가 모자라면 던진다, 32 비트를 넘겨 말없이 겹치지 않게)
+		const materialBitList = [];
+		for (let bitIndex = 0; bitIndex < SHADER_MATERIAL_KEYWORD_BIT_COUNT && materialBitList.length < this.#materialKeywordList.length; ++bitIndex) {
+			const bit = 2 ** bitIndex;
+			if ((reservedMaterialKeywordMask & bit) === 0) {
+				materialBitList.push(bit);
+			}
+		}
+		if (materialBitList.length < this.#materialKeywordList.length || this.#sceneKeywordList.length > SHADER_SCENE_KEYWORD_BIT_COUNT) {
+			throw new System.Error(`Shader ${this.#name}: 키워드가 낱말에 담기지 않는다 (재질 ${this.#materialKeywordList.length} 개, 남은 비트 ${materialBitList.length} 개, 장면 ${this.#sceneKeywordList.length} 개, 장면 한도 ${SHADER_SCENE_KEYWORD_BIT_COUNT} 개)`);
 		}
 		this.#keywordOrder = System.Array.isArray(description.keywordOrder) ? description.keywordOrder.slice() : this.#materialKeywordList.concat(this.#sceneKeywordList);
-		this.#materialKeywordBitTable = new System.Map(this.#materialKeywordList.map((name, index) => [name, 1 << index]));
+		this.#materialKeywordBitTable = new System.Map(this.#materialKeywordList.map((name, index) => [name, materialBitList[index]]));
 		this.#sceneKeywordBitTable = new System.Map(this.#sceneKeywordList.map((name, index) => [name, 1 << index]));
-		this.#fullMaterialKeywordMask = this.#materialKeywordList.length > 0 ? (2 ** this.#materialKeywordList.length) - 1 : 0;
+		this.#fullMaterialKeywordMask = materialBitList.reduce((mask, bit) => mask | bit, 0);
 		this.#fullSceneKeywordMask = this.#sceneKeywordList.length > 0 ? (2 ** this.#sceneKeywordList.length) - 1 : 0;
 		for (const name of this.#keywordOrder) {
 			if (!this.#materialKeywordBitTable.has(name) && !this.#sceneKeywordBitTable.has(name)) {
@@ -205,7 +230,7 @@ export class Shader extends Object {
 	// 재질 키워드 이름 목록 반환.
 	//==============================================================================
 	/**
-	 * @returns { Array<string> } 자리 i 가 마스크 비트 i. (사본)
+	 * @returns { Array<string> } 자리 i 의 비트는 readMaterialKeywordBit. (남긴 비트가 없으면 비트 i, 사본)
 	 */
 	getMaterialKeywordList() {
 		return this.#materialKeywordList.slice();
@@ -321,6 +346,56 @@ export class Shader extends Object {
 	 */
 	isFullKeywordMask(materialKeywordMask, sceneKeywordMask) {
 		return (materialKeywordMask & this.#fullMaterialKeywordMask) === this.#fullMaterialKeywordMask && (sceneKeywordMask & this.#fullSceneKeywordMask) === this.#fullSceneKeywordMask;
+	}
+
+	//==============================================================================
+	// 재질 낱말에서 키워드에 주지 않은 비트 반환. (생성 때 받은 reservedMaterialKeywordMask)
+	//==============================================================================
+	/**
+	 * @returns { number } 남긴 비트. (없으면 0)
+	 */
+	getReservedMaterialKeywordMask() {
+		return this.#reservedMaterialKeywordMask;
+	}
+
+	//==============================================================================
+	// 두 낱말을 변형 하나의 열쇠로 엮기. (재질 낱말 x 4194304 + 장면 낱말, 2^53 안의 정수)
+	// - 두 낱말은 0 이상이다. (-1 같은 '모두 켬' 은 열쇠로 엮지 않는다) 재질 낱말은 비트 31 개, 장면 낱말은 비트 22 개 안이어야 되풀 수 있다.
+	// - 렌더러의 변형 표 열쇠와 품질 항목 toonFeatureMask 의 값이 이 꼴이다.
+	//==============================================================================
+	/**
+	 * @static
+	 * @param { number } materialKeywordMask - 재질 낱말. (0 이상, 비트 31 개 안)
+	 * @param { number } sceneKeywordMask - 장면 낱말. (0 이상, 비트 22 개 안)
+	 * @returns { number } 열쇠.
+	 * @example <caption>툰 몸 변형의 두 낱말을 열쇠로 엮고 되풀기</caption>
+	 * import { Shader, ShaderLibrary } from "./vanilla.js";
+	 * const toonShader = ShaderLibrary.find("vanilla/toon");
+	 * const materialKeywordMask = toonShader.readMaterialKeywordMask(["baseTexture", "shadow"]);
+	 * const sceneKeywordMask = toonShader.readSceneKeywordMask(["rim"]);
+	 * const variantKey = Shader.readVariantKey(materialKeywordMask, sceneKeywordMask);
+	 * const masks = Shader.readVariantKeywordMasks(variantKey);
+	 * if (variantKey !== 33 * 4194304 + 4 || masks.materialKeywordMask !== materialKeywordMask || masks.sceneKeywordMask !== sceneKeywordMask) {
+	 * 	throw new Error("unexpected variant key " + variantKey);
+	 * }
+	 */
+	static readVariantKey(materialKeywordMask, sceneKeywordMask) {
+		return materialKeywordMask * SHADER_VARIANT_KEY_SCALE + sceneKeywordMask;
+	}
+
+	//==============================================================================
+	// 변형 열쇠를 두 낱말로 되풀기. (readVariantKey 의 거꾸로, 0 이상의 정수가 아니면 두 낱말 0)
+	//==============================================================================
+	/**
+	 * @static
+	 * @param { number } variantKey - readVariantKey 의 열쇠.
+	 * @returns { { materialKeywordMask: number, sceneKeywordMask: number } } 두 낱말.
+	 */
+	static readVariantKeywordMasks(variantKey) {
+		if (!System.Number.isSafeInteger(variantKey) || variantKey < 0) {
+			return { materialKeywordMask: 0, sceneKeywordMask: 0 };
+		}
+		return { materialKeywordMask: System.Math.floor(variantKey / SHADER_VARIANT_KEY_SCALE), sceneKeywordMask: variantKey % SHADER_VARIANT_KEY_SCALE };
 	}
 
 	//==============================================================================

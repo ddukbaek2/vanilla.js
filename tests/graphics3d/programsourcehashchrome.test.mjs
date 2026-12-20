@@ -92,7 +92,7 @@ try {
 	await gotoPage(page, "http://127.0.0.1:" + port + "/");
 	sourceTable = await page.evaluate(async () => {
 		const vanilla = await import("/import.js");
-		const { ToonRenderer, ToonScreenOutline, ToonVfx, ToonMaterial, ToonInstanceLayout, ColorSpace, SkinnedModelRenderer, HumanSkinRenderer, BloomEffect, MultiLevelBloomEffect, AmbientOcclusionEffect, SubsurfaceScatteringEffect, ToonPostProcess, Matrix4, Vector3 } = vanilla;
+		const { ShaderLibrary, ToonRenderer, ToonScreenOutline, ToonVfx, ToonMaterial, ToonInstanceLayout, ColorSpace, SkinnedModelRenderer, HumanSkinRenderer, BloomEffect, MultiLevelBloomEffect, AmbientOcclusionEffect, SubsurfaceScatteringEffect, ToonPostProcess, Matrix4, Vector3 } = vanilla;
 		const table = {};
 		// 소스 짝 적기. (이름 → [정점, 조각])
 		const addSources = (prefix, sourceList, nameList) => {
@@ -104,7 +104,10 @@ try {
 		const TOON_SET_NAMES = ["solid", "outline", "depth", "depthalphatest"];
 		const DRAW_FEATURE_NAMES = ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "shadow", "normalMap", "boxProjection", "maskTexture", "shadeColorTexture", "faceShadowTexture", "hairHighlight", "hairShiftTexture", "alphaTest"];
 		const LIGHT_FEATURE_NAMES = ["rampTexture", "shadeStops", "rim", "shadeRim", "intensityLimit", "pointSpot", "pointDecay", "pointRange", "pointLights", "specular"];
-		const drawFeatureAll = (1 << DRAW_FEATURE_NAMES.length) - 1;
+		// 그리기 낱말 비트는 툰 셰이더가 준다. (프로그램 칸 비트 14, 30 을 건너뛰니 자리 i 가 비트 i 라고 셈하지 않는다)
+		const toonShader = ShaderLibrary.find("vanilla/toon");
+		const drawFeatureBitList = DRAW_FEATURE_NAMES.map((name) => toonShader.readMaterialKeywordBit(name));
+		const drawFeatureAll = drawFeatureBitList.reduce((mask, bit) => mask | bit, 0);
 		const lightFeatureAll = (1 << LIGHT_FEATURE_NAMES.length) - 1;
 		// 툰 렌더러. (GL 없이 짓는 소스)
 		const gamma = ColorSpace.gamma;
@@ -114,7 +117,7 @@ try {
 		addSources("toon/morph", ToonRenderer.readProgramSources(null, null, false, gamma, true), TOON_SET_NAMES);
 		addSources("toon/shadowalphatest", ToonRenderer.readProgramSources(null, null, false, gamma, false, drawFeatureAll, lightFeatureAll, true).slice(3), ["depthalphatest"]);
 		for (let index = 0; index < DRAW_FEATURE_NAMES.length; ++index) {
-			const sources = ToonRenderer.readProgramSources(null, null, false, gamma, false, drawFeatureAll & ~(1 << index), lightFeatureAll);
+			const sources = ToonRenderer.readProgramSources(null, null, false, gamma, false, drawFeatureAll & ~drawFeatureBitList[index], lightFeatureAll);
 			addSources("toon/drawoff/" + DRAW_FEATURE_NAMES[index], sources.slice(0, 1), TOON_SET_NAMES);
 		}
 		for (let index = 0; index < LIGHT_FEATURE_NAMES.length; ++index) {

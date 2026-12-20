@@ -1177,6 +1177,7 @@ export class Renderer3D extends Object {
 	/** @private @type { object | null } */ #frameBlock; // 지금 frameSerial 의 프레임 블록이 든 장.
 	/** @private @type { number } */ #frameBlockOffset; // 그 장 안의 칸 자리. (바이트)
 	/** @private @type { number } */ #frameBlockSerial; // #frameBlock 을 고른 frameSerial. (같으면 다시 고르지 않는다)
+	/** @private @type { number } */ #frameTime = 0; // 셰이더 시간 애니메이션이 읽는 프레임 시각. (초, setFrameTime, 프레임 블록의 frameTime)
 	/** @private @type { boolean } */ #isCameraRelativeRendering = false; // 카메라 상대 렌더링을 켰는지. (setCameraRelativeRendering)
 	/** @private @type { boolean } */ #isRelativePass = false; // 지금 패스가 렌더 원점을 뺀 값으로 그리는지.
 	/** @private @type { Array<number> } */ #renderOrigin = ZERO_RENDER_ORIGIN; // 지금 패스의 렌더 원점. ([x, y, z] 64 비트 수, 카메라 상대가 아니면 원점)
@@ -1804,6 +1805,40 @@ export class Renderer3D extends Object {
 	 */
 	markFrameChanged() {
 		this.#frameSerial += 1;
+	}
+
+	//==============================================================================
+	// 프레임 시각 설정. (셰이더의 시간 애니메이션이 읽는 초, 프레임 블록의 frameTime, 기본 0)
+	// - 유니티 셰이더의 _Time, 언리얼 머티리얼의 Time 노드와 같은 뜻이다. ToonDrawQueue 의 그리기와 ToonView3D 는 엔진 시각(TimeManager.getTime)을 스스로 넘긴다.
+	// - 렌더러를 바로 쓰면 그리기 전에 넘긴다. 바뀌면 다음 그리기부터 프레임 블록에 들어간다. 쓰는 기능이 없으면 화면은 그대로다.
+	// - 프레임 블록은 셰이딩 모형이 같이 쓰는 바탕 칸이라 시각도 바탕(Renderer3D)에 둔다. (툰 렌더러도 이 함수를 그대로 쓴다)
+	//==============================================================================
+	/**
+	 * @param { number } seconds - 프레임 시각. (초, 수가 아니면 0)
+	 * @example <caption>엔진 없이 렌더러를 쓸 때 프레임마다 시각 넘기기</caption>
+	 * import { ToonRenderer } from "./vanilla.js";
+	 * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+	 * renderer.setFrameTime(performance.now() / 1000);
+	 * if (renderer.getFrameTime() <= 0) {
+	 * 	throw new Error("frame time is not set");
+	 * }
+	 */
+	setFrameTime(seconds) {
+		const frameTime = System.Number.isFinite(seconds) ? seconds : 0;
+		if (frameTime !== this.#frameTime) {
+			this.#frameTime = frameTime;
+			this.markFrameChanged();
+		}
+	}
+
+	//==============================================================================
+	// 프레임 시각 반환. (setFrameTime 의 값, 기본 0)
+	//==============================================================================
+	/**
+	 * @returns { number } 프레임 시각. (초)
+	 */
+	getFrameTime() {
+		return this.#frameTime;
 	}
 
 	//==============================================================================
@@ -2480,7 +2515,7 @@ export class Renderer3D extends Object {
 	}
 
 	//==============================================================================
-	// 프레임 블록의 값 쓰기. (바탕의 칸: 보기와 투영, 카메라 자리와 방향, 보기 돌림, 카메라 기울임, 나머지 칸은 덮어쓴 렌더러가 쓴다)
+	// 프레임 블록의 값 쓰기. (바탕의 칸: 보기와 투영, 카메라 자리와 방향, 보기 돌림, 카메라 기울임, 프레임 시각, 나머지 칸은 덮어쓴 렌더러가 쓴다)
 	//==============================================================================
 	/**
 	 * @param { Float32Array } values - 쓸 곳. (FRAME_BLOCK_FLOAT_COUNT)
@@ -2505,6 +2540,8 @@ export class Renderer3D extends Object {
 		}
 		values[56] = System.Math.cos(this.#cameraRoll);
 		values[57] = System.Math.sin(this.#cameraRoll);
+		// 프레임 시각. (setFrameTime 의 초, 블록 끝의 std140 채움 자리라 블록 크기는 그대로)
+		values[169] = this.#frameTime;
 	}
 
 	//==============================================================================
@@ -3424,4 +3461,19 @@ export class Renderer3D extends Object {
 		mesh.outlineMorph = null;
 		mesh.vertexDataCopy = null;
 	}
+}
+
+
+//==============================================================================
+// 엔진 시각을 렌더러의 프레임 시각으로 넘기기. (DrawQueue3D 와 ToonView3D 가 그리기 전에 부른다, 엔진이 없으면 렌더러 값 그대로)
+//==============================================================================
+/**
+ * @param { Renderer3D } renderer - 렌더러.
+ */
+export function applyEngineFrameTime(renderer) {
+	const engine = System.vanillaEngine;
+	if (engine === undefined || engine === null || typeof engine.getTimeManager !== "function") {
+		return;
+	}
+	renderer.setFrameTime(engine.getTimeManager().getTime());
 }

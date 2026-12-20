@@ -283,7 +283,7 @@ for (const { caseName, result } of resultList) {
 	check(textureCheck.materialLow.baseLevel === 1 && textureCheck.materialLow.anisotropy === lowAnisotropy, caseName + ": 재질 텍스처가 낮음 단계로 올라감 " + JSON.stringify(textureCheck.materialLow));
 	check(textureCheck.toonLow.baseLevel === 1 && textureCheck.toonLow.anisotropy === lowAnisotropy, caseName + ": 툰 텍스처가 낮음 단계로 올라감 " + JSON.stringify(textureCheck.toonLow));
 	check(textureCheck.toonBeforeFrame.baseLevel === 1, caseName + ": 프레임 입구 전에는 그대로 " + JSON.stringify(textureCheck.toonBeforeFrame));
-	check(textureCheck.featureMask.before === 0 && textureCheck.featureMask.followed === 8 * 65536 && textureCheck.featureMask.after === 0 && textureCheck.featureMask.isFollowingAfter === false, caseName + ": 툰 기능 덜기가 품질 항목 toonFeatureMask 를 따름 " + JSON.stringify(textureCheck.featureMask));
+	check(textureCheck.featureMask.before === 0 && textureCheck.featureMask.followed === 8 * 4194304 && textureCheck.featureMask.after === 0 && textureCheck.featureMask.isFollowingAfter === false, caseName + ": 툰 기능 덜기가 품질 항목 toonFeatureMask 를 따름 " + JSON.stringify(textureCheck.featureMask));
 	check(textureCheck.toonFollowed.baseLevel === 0 && textureCheck.toonFollowed.anisotropy === forcedAnisotropy, caseName + ": 툰 텍스처가 바뀐 값을 따름 " + JSON.stringify(textureCheck.toonFollowed));
 	check(textureCheck.materialKept.baseLevel === 1, caseName + ": createTexture 로 돌려준 재질 텍스처는 부른 쪽 것이라 다시 걸지 않음 " + JSON.stringify(textureCheck.materialKept));
 

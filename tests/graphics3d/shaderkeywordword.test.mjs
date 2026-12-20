@@ -1,0 +1,85 @@
+//==============================================================================
+// 셰이더 키워드 낱말 시험. (node tests/graphics3d/shaderkeywordword.test.mjs)
+// - 러스트 판 짝: src/graphics3d/shader.rs 의 시험 keyword_words. (같은 값을 본다)
+// - 재질 낱말의 남긴 비트(툰의 LOD 교차 페이드 14, 모프 30)를 키워드가 건너뛰는지, 지금 툰 그리기 갈래 14 개가 비트 0 ~ 13 그대로인지 본다.
+// - 재질 낱말 31 비트, 장면 낱말 22 비트가 차면 셰이더를 지을 때 던지는지 본다. (말없이 32 비트를 넘지 않는다)
+// - 두 낱말을 엮은 변형 열쇠(Shader.readVariantKey)가 가장 큰 값(2^53 - 1)까지 되풀리는지, 품질 덜기 값이 같은 꼴인지 본다.
+//==============================================================================
+import { Shader, ShaderLibrary, ShaderPass } from "../../src/graphics3d/shader.js";
+import { ToonRenderer } from "../../src/graphics3d/toon/toonrenderer.js";
+import { check, checkEqual, finish } from "../testcheck.mjs";
+
+const LOD_FADE_BIT = 16384;
+const MORPH_BIT = 1073741824;
+
+// 이름 count 개. (prefix0, prefix1, ...)
+function createNameList(prefix, count) {
+	return Array.from({ length: count }, (value, index) => prefix + index);
+}
+
+// 소스를 내지 않는 셰이더 짓기.
+function createShader(materialCount, sceneCount, reservedMask) {
+	return new Shader({ name: "test/keywordword", passList: [ShaderPass.forward], materialKeywordList: createNameList("material", materialCount), sceneKeywordList: createNameList("scene", sceneCount), reservedMaterialKeywordMask: reservedMask, composeSources: () => null });
+}
+
+// 1. 툰 셰이더: 지금 그리기 갈래는 비트 0 ~ 13 그대로, 남긴 비트는 LOD 교차 페이드와 모프.
+const toonShader = ShaderLibrary.find("vanilla/toon");
+const toonDrawList = toonShader.getMaterialKeywordList();
+checkEqual(toonDrawList.length, 14, "툰 그리기 갈래 수");
+for (let index = 0; index < toonDrawList.length; ++index) {
+	checkEqual(toonShader.readMaterialKeywordBit(toonDrawList[index]), 2 ** index, "툰 그리기 갈래 " + toonDrawList[index] + " 비트");
+}
+checkEqual(toonShader.getFullMaterialKeywordMask(), 16383, "툰 그리기 갈래 모두");
+checkEqual(toonShader.getFullSceneKeywordMask(), 4095, "툰 빛 갈래 모두");
+checkEqual(toonShader.getReservedMaterialKeywordMask(), LOD_FADE_BIT + MORPH_BIT, "툰 남긴 비트");
+
+// 2. 남긴 비트를 건너뛴 자리: 키워드 29 개면 비트 0 ~ 13, 15 ~ 29 를 받는다.
+const wideShader = createShader(29, 22, LOD_FADE_BIT | MORPH_BIT);
+checkEqual(wideShader.readMaterialKeywordBit("material13"), 8192, "열넷째 키워드는 비트 13");
+checkEqual(wideShader.readMaterialKeywordBit("material14"), 32768, "열다섯째 키워드는 남긴 비트 14 를 건너뛰어 비트 15");
+checkEqual(wideShader.readMaterialKeywordBit("material28"), 536870912, "스물아홉째 키워드는 비트 29");
+checkEqual(wideShader.getFullMaterialKeywordMask(), (2 ** 31 - 1) - LOD_FADE_BIT - MORPH_BIT, "키워드 29 개를 모두 켠 낱말");
+checkEqual(wideShader.getFullMaterialKeywordMask() & (LOD_FADE_BIT | MORPH_BIT), 0, "키워드 비트는 남긴 비트와 겹치지 않음");
+checkEqual(wideShader.readSceneKeywordBit("scene21"), 2097152, "스물둘째 장면 키워드는 비트 21");
+checkEqual(wideShader.readDisabledKeywordList(wideShader.getFullMaterialKeywordMask() & ~32768, -1).join(","), "material14", "끈 키워드 하나만 지울 갈래");
+checkEqual(wideShader.readDisabledKeywordList(LOD_FADE_BIT | MORPH_BIT, 0).length, 29 + 22, "남긴 비트만 켠 낱말은 모든 키워드를 지움");
+
+// 3. 낱말에 담기지 않으면 지을 때 던진다.
+const isThrown = (callback) => {
+	try {
+		callback();
+	}
+	catch (error) {
+		return true;
+	}
+	return false;
+};
+check(isThrown(() => createShader(30, 0, LOD_FADE_BIT | MORPH_BIT)), "남긴 비트 둘에 키워드 30 개는 던짐");
+check(!isThrown(() => createShader(31, 0, 0)), "남긴 비트 없이 키워드 31 개는 됨");
+check(isThrown(() => createShader(32, 0, 0)), "키워드 32 개는 던짐");
+check(isThrown(() => createShader(0, 23, 0)), "장면 키워드 23 개는 던짐");
+check(isThrown(() => createShader(1, 0, 2 ** 31)), "비트 31 을 남기면 던짐");
+
+// 4. 변형 열쇠: 두 낱말을 엮고 되푼다. (가장 큰 값은 2^53 - 1)
+const largestKey = Shader.readVariantKey(2 ** 31 - 1, 2 ** 22 - 1);
+checkEqual(largestKey, Number.MAX_SAFE_INTEGER, "가장 큰 변형 열쇠");
+const sampleList = [[0, 0], [1, 0], [0, 1], [16383, 4095], [MORPH_BIT | LOD_FADE_BIT | 16383, 4095], [wideShader.getFullMaterialKeywordMask(), 2 ** 22 - 1], [2 ** 31 - 1, 2 ** 22 - 1], [536870912, 2097152]];
+for (const [materialKeywordMask, sceneKeywordMask] of sampleList) {
+	const masks = Shader.readVariantKeywordMasks(Shader.readVariantKey(materialKeywordMask, sceneKeywordMask));
+	checkEqual(masks.materialKeywordMask, materialKeywordMask, "되푼 재질 낱말 " + materialKeywordMask);
+	checkEqual(masks.sceneKeywordMask, sceneKeywordMask, "되푼 장면 낱말 " + sceneKeywordMask);
+}
+const keySet = new Set();
+for (let materialBit = 0; materialBit < 31; ++materialBit) {
+	for (let sceneBit = 0; sceneBit < 22; ++sceneBit) {
+		keySet.add(Shader.readVariantKey(2 ** materialBit, 2 ** sceneBit));
+	}
+}
+checkEqual(keySet.size, 31 * 22, "비트 하나씩의 열쇠가 모두 다름");
+checkEqual(Shader.readVariantKeywordMasks(-1).materialKeywordMask, 0, "음수 열쇠는 두 낱말 0");
+
+// 5. 품질 덜기 값은 변형 열쇠와 같은 꼴이다.
+checkEqual(ToonRenderer.readFeatureQualityMask(["matcap", "rim"]), Shader.readVariantKey(8, 4), "품질 덜기 값 = 그리기 낱말 x 4194304 + 빛 낱말");
+checkEqual(ToonRenderer.readFeatureQualityMask(["matcap", "rim"]), 8 * 4194304 + 4, "품질 덜기 값의 수");
+
+finish("셰이더 키워드 낱말");

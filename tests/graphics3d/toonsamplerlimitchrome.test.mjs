@@ -4,6 +4,7 @@
 //   기기와 상관없이 짓지 않고 건너뛰며(그림자, 바깥선, 몸 모두) 엔진 오류 길(shaderBuildFailed)로 무엇이 몇 개인지 한 번 알린다.
 // - 넘지 않는 그리기는 그대로 그린다. 모든 갈래를 켠 몸이 한도를 넘는 머티리얼도 그리기가 켠 갈래가 적으면 그 갈래만 지은 몸으로 그린다.
 // - 모서리 어둠 샘플러를 더해야 넘는 그리기는 모서리 어둠 없이 그리고 알린다. prepareMaterial 은 모든 갈래를 켠 몸이 넘으면 false 와 알림이다.
+// - 컨트롤 텍스처(controlTexture, 머리카락 이동을 켠 그리기)도 내장 샘플러로 센다. 옛 꼴 hairShiftTexture 로 그린 넘는 그리기도 같은 셈으로 건너뛴다.
 //   puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
 //==============================================================================
 const System = globalThis;
@@ -140,7 +141,8 @@ try {
 			shadeColorTexture: makeTexture(8, true),
 			faceShadowTexture: makeTexture(9, false),
 			hairHighlightStrength: 1,
-			hairShiftTexture: makeTexture(10, false),
+			controlTexture: makeTexture(10, false),
+			hairShiftScale: 1,
 		};
 		const viewMatrix = Matrix4.createLookAt(Vector3.create(0, 0, 4), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0));
 		const projectionMatrix = Matrix4.createPerspective(0.8, width / height, 0.1, 20);
@@ -177,6 +179,10 @@ try {
 		const overCount = readToonSolidSamplerCount(wide.material);
 		const overFrames = [drawFrame([plainDraw, { matrix: rightMatrix, options: overOptions }]), drawFrame([plainDraw, { matrix: rightMatrix, options: overOptions }])];
 		const overErrors = errorList.slice();
+		// 1-1. 옛 꼴 hairShiftTexture 로 같은 갈래를 켠 넘는 그리기. (같은 열쇠라 다시 알리지 않고 건너뛴다)
+		const legacyOverOptions = Object.assign({}, overOptions, { controlTexture: undefined, hairShiftScale: undefined, hairShiftTexture: makeTexture(13, false) });
+		const legacyOverFrame = drawFrame([plainDraw, { matrix: rightMatrix, options: legacyOverOptions }]);
+		const legacyOverErrorCount = errorList.length;
 		// 2. 넘지 않는 그리기: 같은 머티리얼에 내장 갈래를 적게. (모든 갈래를 켠 몸은 없어도 그린다)
 		const fitOptions = { material: wide.material, textures: wide.textures, lightSet: rampLightSet, baseColorTexture: makeTexture(11, true), normalTexture: makeTexture(12, false) };
 		const fitFrame = drawFrame([plainDraw, { matrix: rightMatrix, options: fitOptions }]);
@@ -215,6 +221,8 @@ try {
 			wideSamplerCount: wide.material.getSamplerCount(),
 			overSkipped: overFrames.map((frame) => countDifferentPixels(frame, reference)),
 			overErrors: overErrors,
+			legacyOverSkipped: countDifferentPixels(legacyOverFrame, reference),
+			legacyOverErrorCount: legacyOverErrorCount,
 			fitDrawn: countDifferentPixels(fitFrame, reference),
 			plainFitDrawn: countDifferentPixels(plainFitFrame, reference),
 			errorCountAfterFit: errorCountAfterFit,
@@ -248,7 +256,8 @@ check(result.wideSamplerCount === 8 && result.overCount === 21, "머티리얼 �
 check(result.overSkipped[0] === 0 && result.overSkipped[1] === 0, "넘는 그리기는 그림자, 바깥선, 몸 모두 건너뜀 (바뀐 화소 " + result.overSkipped.join(", ") + ")");
 check(result.overErrors.length === 1, "넘는 그리기 알림은 한 번 (" + result.overErrors.length + ")");
 check(result.overErrors[0].kind === "shaderBuildFailed" && result.overErrors[0].name.includes("wideProbe"), "알림의 kind 와 머티리얼 이름");
-check(result.overErrors[0].message.includes("21 개") && result.overErrors[0].message.includes("머티리얼 텍스처 8 개") && result.overErrors[0].message.includes("내장 13 개") && result.overErrors[0].message.includes("hairShiftTexture"), "알림 글이 무엇이 몇 개인지 말함 (" + result.overErrors[0].message + ")");
+check(result.overErrors[0].message.includes("21 개") && result.overErrors[0].message.includes("머티리얼 텍스처 8 개") && result.overErrors[0].message.includes("내장 13 개") && result.overErrors[0].message.includes("controlTexture"), "알림 글이 무엇이 몇 개인지 말함 (" + result.overErrors[0].message + ")");
+check(result.legacyOverSkipped === 0 && result.legacyOverErrorCount === 1, "옛 꼴 hairShiftTexture 로 넘는 그리기도 건너뛰고 다시 알리지 않음 (바뀐 화소 " + result.legacyOverSkipped + ", 알림 " + result.legacyOverErrorCount + ")");
 check(result.fitDrawn > 500 && result.plainFitDrawn > 500, "같은 머티리얼도 켠 갈래가 적으면 그림 (" + result.fitDrawn + ", " + result.plainFitDrawn + ")");
 check(result.errorCountAfterFit === 1, "넘지 않는 그리기는 알리지 않음");
 check(result.narrowDrawn > 500 && result.errorCountAfterNarrow === 1, "한도에 꼭 맞는 16 개는 그대로 그림");

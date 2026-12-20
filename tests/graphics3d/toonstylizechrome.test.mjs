@@ -6,6 +6,7 @@
 // - 얼굴 그림자 맵: 해를 머리 둘레로 돌리면(앞 30 도에서 뒤 150 도까지) 판의 밝은 화소가 줄고 그늘 경계가 오른쪽으로 옮겨 간다. 옆(90 도)이면 반쯤 밝다.
 //   해가 오른쪽(+60 도)일 때와 왼쪽(-60 도)일 때 화면이 좌우로 뒤집혀 맞는다.
 // - 머리카락 하이라이트: 띠가 생긴다. hairTangentAxis "v" 면 띠가 가로로, "u" 면 세로로 늘어난다. 둘째 겹만 켜도, 이동 텍스처를 줘도, 이동 값을 바꿔도 화면에 반영된다.
+//   컨트롤 텍스처(controlTexture)의 R 과 hairShiftScale 1 은 hairShiftTexture 와 화소까지 같다. hairShiftScale 을 주지 않으면(0) 이동이 없는 화면과 같고, 0.5 면 둘 다와 다르다.
 // - GL 오류 없음.
 //   견주기는 페이지 안에서 하고 칸마다 다른 화소 수와 셈한 값만 넘긴다.
 //   SCREEN_DUMP_PATH 를 주면 새 꼴을 하나도 주지 않은 그림 둘(노멀 맵, 마스크, 매트캡, 상자 투영, 하이라이트, 림을 쓴 구 셋과 판)을 .rgba 로 남긴다.
@@ -302,6 +303,9 @@ try {
 		frames.hairAxis = readSphereFrame([{ hairHighlightStrength: 1, hairTangentAxis: "v" }, { hairHighlightStrength: 1, hairTangentAxis: "u" }, { hairHighlightSecondaryStrength: 1 }]);
 		frames.hairLayers = readSphereFrame([{ hairHighlightStrength: 1, hairHighlightSecondaryStrength: 1 }, { hairHighlightStrength: 1, hairShiftTexture: shiftTexture, uvTransform: [0, 0, 4, 1] }, { hairHighlightStrength: 1, hairHighlightShift: -0.3 }]);
 		frames.hairShiftReference = readSphereFrame([{ hairHighlightStrength: 1 }, { hairHighlightStrength: 1, uvTransform: [0, 0, 4, 1] }, { hairHighlightStrength: 1 }]);
+		frames.hairControl = readSphereFrame([{ hairHighlightStrength: 1, hairHighlightSecondaryStrength: 1 }, { hairHighlightStrength: 1, controlTexture: shiftTexture, hairShiftScale: 1, uvTransform: [0, 0, 4, 1] }, { hairHighlightStrength: 1, hairHighlightShift: -0.3 }]);
+		frames.hairControlOff = readSphereFrame([{ hairHighlightStrength: 1 }, { hairHighlightStrength: 1, controlTexture: shiftTexture, uvTransform: [0, 0, 4, 1] }, { hairHighlightStrength: 1 }]);
+		frames.hairControlHalf = readSphereFrame([{ hairHighlightStrength: 1, hairHighlightSecondaryStrength: 1 }, { hairHighlightStrength: 1, controlTexture: shiftTexture, hairShiftScale: 0.5, uvTransform: [0, 0, 4, 1] }, { hairHighlightStrength: 1, hairHighlightShift: -0.3 }]);
 		// 6. 얼굴 그림자 맵. (판을 정면에서, 해를 머리 둘레 수평으로 돌린다, 각은 앞에서 오른쪽으로)
 		const readFaceFrame = (degree) => {
 			const radian = degree * Math.PI / 180;
@@ -337,6 +341,9 @@ try {
 			hairShiftTexture: countDifferences(frames.hairShiftReference, frames.hairLayers),
 			hairShiftMoved: readSpread(frames.hairPlain, frames.hairLayers, 2),
 			hairShiftOriginal: readSpread(frames.hairPlain, frames.hairShiftReference, 2),
+			hairControlSame: countDifferences(frames.hairLayers, frames.hairControl),
+			hairControlOff: countDifferences(frames.hairShiftReference, frames.hairControlOff),
+			hairControlHalf: [countDifferences(frames.hairLayers, frames.hairControlHalf)[1], countDifferences(frames.hairShiftReference, frames.hairControlHalf)[1]],
 			faceLightList: faceLightList,
 			faceMirror: readMirrorDifference(frames.faceRight, frames.faceLeft),
 			faceSideMirror: readMirrorDifference(frames.faceSideRight, frames.faceSideLeft),
@@ -388,6 +395,9 @@ check(result.hairSecondary.count > 150, "둘째 겹만 켜도 띠가 생김 (" +
 check(result.hairLayers[0] > 50, "둘째 겹을 더하면 화면이 바뀜 (" + result.hairLayers[0] + ")");
 check(result.hairShiftTexture[1] > 50, "이동 텍스처가 띠를 바꿈 (" + result.hairShiftTexture[1] + ")");
 check(Math.abs(result.hairShiftMoved.meanY - result.hairShiftOriginal.meanY) > 3, "hairHighlightShift 가 띠를 옮김");
+check(result.hairControlSame.every((count) => count === 0), "controlTexture R 과 hairShiftScale 1 은 hairShiftTexture 와 화소까지 같음 (" + result.hairControlSame.join(", ") + ")");
+check(result.hairControlOff.every((count) => count === 0), "hairShiftScale 을 주지 않은 controlTexture 는 이동이 없는 화면과 같음 (" + result.hairControlOff.join(", ") + ")");
+check(result.hairControlHalf[0] > 0 && result.hairControlHalf[1] > 0, "hairShiftScale 0.5 는 배 1 과도, 이동 없음과도 다름 (" + result.hairControlHalf.join(", ") + ")");
 const faceSummary = describeFaceLight(result.faceLightList);
 function describeFaceLight(list) {
 	return list.map((light) => (light.litCount / light.panelCount * 100).toFixed(1) + "% (경계 x " + light.edge + ")").join(", ");
