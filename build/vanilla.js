@@ -42096,6 +42096,7 @@ var SkinnedModel = class _SkinnedModel extends Object2 {
 };
 var System100 = globalThis;
 var TOON_MAXIMUM_BAND_STEPS = 8;
+var TOON_MAXIMUM_SPECULAR_RAMP_STEPS = 4;
 var nextLightResponseId = 1;
 function readLightColorUsageAmount(value) {
   return System100.Number.isNaN(value) ? 0 : System100.Math.min(1, System100.Math.max(0, value));
@@ -42124,6 +42125,11 @@ var ToonLightResponse = class {
   #shadeFeathers;
   #isShadeHalfLambert;
   #rampTexture;
+  #rampRowCount;
+  #hasSpecularRampRows;
+  #specularRampPositions;
+  #specularRampColors;
+  #specularRampFeathers;
   #isEnergyNormalized;
   constructor() {
     this.#id = nextLightResponseId;
@@ -42146,6 +42152,11 @@ var ToonLightResponse = class {
     this.#shadeFeathers = [];
     this.#isShadeHalfLambert = true;
     this.#rampTexture = null;
+    this.#rampRowCount = 1;
+    this.#hasSpecularRampRows = false;
+    this.#specularRampPositions = [];
+    this.#specularRampColors = [];
+    this.#specularRampFeathers = [];
     this.#isEnergyNormalized = false;
     this.setShade({});
   }
@@ -42286,10 +42297,40 @@ var ToonLightResponse = class {
     }
     this.setShadeRamp(positions, colors, feathers, isHalfLambert);
   }
-  setRampTexture(rampTexture, isHalfLambert = true) {
+  setRampTexture(rampTexture, isHalfLambert = true, options = void 0) {
+    const rowCount = options !== void 0 && options !== null ? options.rowCount : void 0;
     this.#rampTexture = rampTexture;
     this.#isShadeHalfLambert = isHalfLambert === true;
+    this.#rampRowCount = typeof rowCount === "number" && System100.Number.isFinite(rowCount) && rowCount >= 1 ? System100.Math.floor(rowCount) : 1;
+    this.#hasSpecularRampRows = options !== void 0 && options !== null && options.hasSpecularRows === true;
     this.markChanged();
+  }
+  getRampTextureOptions() {
+    return { rowCount: this.#rampRowCount, hasSpecularRows: this.#hasSpecularRampRows };
+  }
+  setSpecularRamp(specularRamp) {
+    const positions = specularRamp !== void 0 && specularRamp !== null && specularRamp.positions !== void 0 ? specularRamp.positions : [];
+    const colors = specularRamp !== void 0 && specularRamp !== null && specularRamp.colors !== void 0 ? specularRamp.colors : [];
+    const feathers = specularRamp !== void 0 && specularRamp !== null && specularRamp.feathers !== void 0 ? specularRamp.feathers : [];
+    const stopCount = System100.Math.min(positions.length, colors.length, TOON_MAXIMUM_SPECULAR_RAMP_STEPS);
+    this.#specularRampPositions = [];
+    this.#specularRampColors = [];
+    this.#specularRampFeathers = [];
+    if (stopCount >= 2) {
+      for (let stopIndex = 0; stopIndex < stopCount; ++stopIndex) {
+        const color = colors[stopIndex];
+        this.#specularRampPositions.push(positions[stopIndex]);
+        this.#specularRampColors.push([color[0], color[1], color[2]]);
+        this.#specularRampFeathers.push(feathers[stopIndex] !== void 0 ? System100.Math.max(0, feathers[stopIndex]) : 0);
+      }
+    }
+    this.markChanged();
+  }
+  clearSpecularRamp() {
+    this.setSpecularRamp({ positions: [], colors: [], feathers: [] });
+  }
+  getSpecularRamp() {
+    return { positions: this.#specularRampPositions, colors: this.#specularRampColors, feathers: this.#specularRampFeathers };
   }
   getRampTexture() {
     return this.#rampTexture;
@@ -42439,11 +42480,23 @@ var ToonLightSet = class {
   setBandRamp(thresholds, values, isHalfLambert) {
     this.#lightResponse.setBandRamp(thresholds, values, isHalfLambert);
   }
-  setRampTexture(rampTexture, isHalfLambert = true) {
-    this.#lightResponse.setRampTexture(rampTexture, isHalfLambert);
+  setRampTexture(rampTexture, isHalfLambert = true, options = void 0) {
+    this.#lightResponse.setRampTexture(rampTexture, isHalfLambert, options);
   }
   getRampTexture() {
     return this.#lightResponse.getRampTexture();
+  }
+  getRampTextureOptions() {
+    return this.#lightResponse.getRampTextureOptions();
+  }
+  setSpecularRamp(specularRamp) {
+    this.#lightResponse.setSpecularRamp(specularRamp);
+  }
+  clearSpecularRamp() {
+    this.#lightResponse.clearSpecularRamp();
+  }
+  getSpecularRamp() {
+    return this.#lightResponse.getSpecularRamp();
   }
   setLightModel(lightModel) {
     this.#lightResponse.setLightModel(lightModel);
@@ -42460,6 +42513,10 @@ var nextShaderId = 1;
 var SHADER_MATERIAL_KEYWORD_BIT_COUNT = 31;
 var SHADER_SCENE_KEYWORD_BIT_COUNT = 22;
 var SHADER_VARIANT_KEY_SCALE = 4194304;
+function isSamplerEnabled(sampler, materialKeywordMask, sceneKeywordMask) {
+  return ((materialKeywordMask & sampler.materialBit) !== 0 || (sceneKeywordMask & sampler.sceneBit) !== 0) && (materialKeywordMask & sampler.requiredMaterialBit) === sampler.requiredMaterialBit && (sceneKeywordMask & sampler.requiredSceneBit) === sampler.requiredSceneBit;
+}
+__name(isSamplerEnabled, "isSamplerEnabled");
 var Shader = class extends Object2 {
   static {
     __name(this, "Shader");
@@ -42602,16 +42659,29 @@ var Shader = class extends Object2 {
   readSamplerNameList(materialKeywordMask, sceneKeywordMask) {
     const nameList = [];
     for (const sampler of this.#samplerList) {
-      if (((materialKeywordMask & sampler.materialBit) !== 0 || (sceneKeywordMask & sampler.sceneBit) !== 0) && (materialKeywordMask & sampler.requiredMaterialBit) === sampler.requiredMaterialBit && (sceneKeywordMask & sampler.requiredSceneBit) === sampler.requiredSceneBit) {
+      if (isSamplerEnabled(sampler, materialKeywordMask, sceneKeywordMask) && !nameList.includes(sampler.name)) {
         nameList.push(sampler.name);
       }
     }
     return nameList;
   }
   readSamplerCount(materialKeywordMask, sceneKeywordMask) {
+    const samplerList = this.#samplerList;
     let count = 0;
-    for (const sampler of this.#samplerList) {
-      if (((materialKeywordMask & sampler.materialBit) !== 0 || (sceneKeywordMask & sampler.sceneBit) !== 0) && (materialKeywordMask & sampler.requiredMaterialBit) === sampler.requiredMaterialBit && (sceneKeywordMask & sampler.requiredSceneBit) === sampler.requiredSceneBit) {
+    for (let index = 0; index < samplerList.length; ++index) {
+      const sampler = samplerList[index];
+      if (!isSamplerEnabled(sampler, materialKeywordMask, sceneKeywordMask)) {
+        continue;
+      }
+      let isCounted = false;
+      for (let previousIndex = 0; previousIndex < index; ++previousIndex) {
+        const previous = samplerList[previousIndex];
+        if (previous.name === sampler.name && isSamplerEnabled(previous, materialKeywordMask, sceneKeywordMask)) {
+          isCounted = true;
+          break;
+        }
+      }
+      if (!isCounted) {
         count += 1;
       }
     }
@@ -44882,9 +44952,9 @@ var SOLID_FEATURE_CHUNK = `#ifdef TOON_NO_BASE_TEXTURE
 `;
 var TOON_FEATURE_DEFINE_LIST = ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "rampTexture", "shadeStops", "rim", "shadeRim", "shadow", "intensityLimit", "normalMap", "boxProjection", "maskTexture", "shadeColorTexture", "faceShadowTexture", "hairHighlight", "hairShiftTexture", "pointSpot", "pointDecay", "pointRange", "alphaTest", "pointLights", "specular", "softShadow", "shadowCompare"];
 var TOON_FEATURE_DEFINE_TABLE = { baseTexture: "TOON_NO_BASE_TEXTURE", emissiveTexture: "TOON_NO_EMISSIVE_TEXTURE", decalTexture: "TOON_NO_DECAL_TEXTURE", matcap: "TOON_NO_MATCAP", angelRing: "TOON_NO_ANGEL_RING", rampTexture: "TOON_NO_RAMP_TEXTURE", shadeStops: "TOON_NO_SHADE_STOPS", rim: "TOON_NO_RIM", shadeRim: "TOON_NO_SHADE_RIM", shadow: "TOON_NO_SHADOW", intensityLimit: "TOON_NO_INTENSITY_LIMIT", normalMap: "TOON_NO_NORMAL_MAP", boxProjection: "TOON_NO_BOX_PROJECTION", maskTexture: "TOON_NO_MASK_TEXTURE", shadeColorTexture: "TOON_NO_SHADE_COLOR_TEXTURE", faceShadowTexture: "TOON_NO_FACE_SHADOW_TEXTURE", hairHighlight: "TOON_NO_HAIR_HIGHLIGHT", hairShiftTexture: "TOON_NO_HAIR_SHIFT_TEXTURE", pointSpot: "TOON_NO_POINT_SPOT", pointDecay: "TOON_NO_POINT_DECAY", pointRange: "TOON_NO_POINT_RANGE", alphaTest: "TOON_NO_ALPHA_TEST", pointLights: "TOON_NO_POINT_LIGHTS", specular: "TOON_NO_SPECULAR", softShadow: "TOON_NO_SOFT_SHADOW", shadowCompare: "TOON_NO_SHADOW_COMPARE" };
-var TOON_DRAW_FEATURE_LIST = ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "shadow", "normalMap", "boxProjection", "maskTexture", "shadeColorTexture", "faceShadowTexture", "hairHighlight", "hairShiftTexture", "alphaTest", "shadeGrade", "maximumBrightness", "vertexShade", "sunOverride"];
-var TOON_ADDED_FEATURE_LIST = ["shadeGrade", "maximumBrightness", "vertexShade", "sunOverride"];
-var TOON_LIGHT_FEATURE_LIST = ["rampTexture", "shadeStops", "rim", "shadeRim", "intensityLimit", "pointSpot", "pointDecay", "pointRange", "pointLights", "specular", "softShadow", "shadowCompare"];
+var TOON_DRAW_FEATURE_LIST = ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "shadow", "normalMap", "boxProjection", "maskTexture", "shadeColorTexture", "faceShadowTexture", "hairHighlight", "hairShiftTexture", "alphaTest", "shadeGrade", "maximumBrightness", "vertexShade", "sunOverride", "rampRowControl"];
+var TOON_ADDED_FEATURE_LIST = ["shadeGrade", "maximumBrightness", "vertexShade", "sunOverride", "rampRowControl", "rampRows", "specularRamp"];
+var TOON_LIGHT_FEATURE_LIST = ["rampTexture", "shadeStops", "rim", "shadeRim", "intensityLimit", "pointSpot", "pointDecay", "pointRange", "pointLights", "specular", "softShadow", "shadowCompare", "rampRows", "specularRamp"];
 var TOON_DRAW_FEATURE_BASE_TEXTURE = 1;
 var TOON_DRAW_FEATURE_EMISSIVE_TEXTURE = 2;
 var TOON_DRAW_FEATURE_DECAL_TEXTURE = 4;
@@ -44903,7 +44973,8 @@ var TOON_DRAW_FEATURE_SHADE_GRADE = 32768;
 var TOON_DRAW_FEATURE_MAXIMUM_BRIGHTNESS = 65536;
 var TOON_DRAW_FEATURE_VERTEX_SHADE = 131072;
 var TOON_DRAW_FEATURE_SUN_OVERRIDE = 262144;
-var TOON_DRAW_FEATURE_ADDED = TOON_DRAW_FEATURE_SHADE_GRADE | TOON_DRAW_FEATURE_MAXIMUM_BRIGHTNESS | TOON_DRAW_FEATURE_VERTEX_SHADE | TOON_DRAW_FEATURE_SUN_OVERRIDE;
+var TOON_DRAW_FEATURE_RAMP_ROW_CONTROL = 524288;
+var TOON_DRAW_FEATURE_ADDED = TOON_DRAW_FEATURE_SHADE_GRADE | TOON_DRAW_FEATURE_MAXIMUM_BRIGHTNESS | TOON_DRAW_FEATURE_VERTEX_SHADE | TOON_DRAW_FEATURE_SUN_OVERRIDE | TOON_DRAW_FEATURE_RAMP_ROW_CONTROL;
 var TOON_DRAW_FEATURE_MORPH = 1073741824;
 var TOON_DRAW_FEATURE_LOD_FADE = 16384;
 var TOON_LIGHT_FEATURE_RAMP_TEXTURE = 1;
@@ -44918,12 +44989,23 @@ var TOON_LIGHT_FEATURE_POINT_LIGHTS = 256;
 var TOON_LIGHT_FEATURE_SPECULAR = 512;
 var TOON_LIGHT_FEATURE_SOFT_SHADOW = 1024;
 var TOON_LIGHT_FEATURE_SHADOW_COMPARE = 2048;
+var TOON_LIGHT_FEATURE_RAMP_ROWS = 4096;
+var TOON_LIGHT_FEATURE_SPECULAR_RAMP = 8192;
+var TOON_LIGHT_FEATURE_ADDED = TOON_LIGHT_FEATURE_RAMP_ROWS | TOON_LIGHT_FEATURE_SPECULAR_RAMP;
 var TOON_LIGHT_FEATURE_POINT_BITS = TOON_LIGHT_FEATURE_POINT_SPOT | TOON_LIGHT_FEATURE_POINT_DECAY | TOON_LIGHT_FEATURE_POINT_RANGE;
 var TOON_LIGHT_FEATURE_SHADOW_BITS = TOON_LIGHT_FEATURE_SOFT_SHADOW | TOON_LIGHT_FEATURE_SHADOW_COMPARE;
 var DEFAULT_SHADOW_FILTER_SETTINGS = readShadowFilterSettings(null, 1, ShadowFilter.pcf3x3);
 var TOON_LIGHT_FEATURE_KEY_SCALE = SHADER_VARIANT_KEY_SCALE;
 var TOON_QUALITY_KEPT_DRAW_FEATURES = TOON_DRAW_FEATURE_ALPHA_TEST;
 var TOON_QUALITY_KEPT_LIGHT_FEATURES = TOON_LIGHT_FEATURE_SHADOW_BITS;
+function readRampFeatureMask(lightResponse, hasRampTexture, isSpecular) {
+  const rampTextureOptions = lightResponse.getRampTextureOptions();
+  const hasSpecularRows = hasRampTexture && rampTextureOptions.hasSpecularRows;
+  const isRampRows = hasRampTexture && (rampTextureOptions.rowCount >= 2 || hasSpecularRows);
+  const isSpecularRamp = isSpecular && (lightResponse.getSpecularRamp().positions.length >= 2 || hasSpecularRows);
+  return (isRampRows ? TOON_LIGHT_FEATURE_RAMP_ROWS : 0) | (isSpecularRamp ? TOON_LIGHT_FEATURE_SPECULAR_RAMP : 0);
+}
+__name(readRampFeatureMask, "readRampFeatureMask");
 function readPointFeatureMask(lightEnvironment) {
   const pointLights = lightEnvironment.getPointLights();
   const pointLightCount = lightEnvironment.getPointLightCount();
@@ -44980,20 +45062,29 @@ __name(applyShadowFilterFeatureBits, "applyShadowFilterFeatureBits");
 function readQualityFeatureMasks(toonFeatureMask) {
   const value = typeof toonFeatureMask === "number" && System104.Number.isFinite(toonFeatureMask) && toonFeatureMask > 0 ? System104.Math.floor(toonFeatureMask) : 0;
   const masks = Shader.readVariantKeywordMasks(System104.Math.min(value, System104.Number.MAX_SAFE_INTEGER));
-  const drawMask = masks.materialKeywordMask & (TOON_DRAW_FEATURE_ALL | TOON_DRAW_FEATURE_ADDED) & ~TOON_QUALITY_KEPT_DRAW_FEATURES;
-  const lightMask = masks.sceneKeywordMask & TOON_LIGHT_FEATURE_ALL & ~TOON_QUALITY_KEPT_LIGHT_FEATURES;
+  let drawMask = masks.materialKeywordMask & (TOON_DRAW_FEATURE_ALL | TOON_DRAW_FEATURE_ADDED) & ~TOON_QUALITY_KEPT_DRAW_FEATURES;
+  let lightMask = masks.sceneKeywordMask & (TOON_LIGHT_FEATURE_ALL | TOON_LIGHT_FEATURE_ADDED) & ~TOON_QUALITY_KEPT_LIGHT_FEATURES;
+  if ((lightMask & TOON_LIGHT_FEATURE_RAMP_TEXTURE) !== 0) {
+    lightMask |= TOON_LIGHT_FEATURE_RAMP_ROWS;
+  }
+  if ((lightMask & TOON_LIGHT_FEATURE_SPECULAR) !== 0) {
+    lightMask |= TOON_LIGHT_FEATURE_SPECULAR_RAMP;
+  }
+  if ((lightMask & TOON_LIGHT_FEATURE_RAMP_ROWS) !== 0) {
+    drawMask |= TOON_DRAW_FEATURE_RAMP_ROW_CONTROL;
+  }
   return { drawMask, lightMask };
 }
 __name(readQualityFeatureMasks, "readQualityFeatureMasks");
 function isFullFeatureMask(featureMask, lightFeatureMask) {
-  return (featureMask & TOON_DRAW_FEATURE_ADDED) === 0 && TOON_SHADER.isFullKeywordMask(featureMask | TOON_DRAW_FEATURE_ADDED, lightFeatureMask);
+  return (featureMask & TOON_DRAW_FEATURE_ADDED) === 0 && (lightFeatureMask & TOON_LIGHT_FEATURE_ADDED) === 0 && TOON_SHADER.isFullKeywordMask(featureMask | TOON_DRAW_FEATURE_ADDED, lightFeatureMask | TOON_LIGHT_FEATURE_ADDED);
 }
 __name(isFullFeatureMask, "isFullFeatureMask");
-var TOON_BUILTIN_SAMPLER_LIST = [{ name: "rampTexture", keyword: "rampTexture", requires: null }, { name: "shadowTexture", keyword: "shadow", requires: null }, { name: "localShadowTexture", keyword: "shadow", requires: "pointLights" }, { name: "baseColorTexture", keyword: "baseTexture", requires: null }, { name: "emissiveTexture", keyword: "emissiveTexture", requires: null }, { name: "decalTexture", keyword: "decalTexture", requires: null }, { name: "matcapTexture", keyword: "matcap", requires: null }, { name: "angelRingTexture", keyword: "angelRing", requires: null }, { name: "normalMapTexture", keyword: "normalMap", requires: null }, { name: "surfaceMaskTexture", keyword: "maskTexture", requires: null }, { name: "shadeColorTexture", keyword: "shadeColorTexture", requires: null }, { name: "faceShadowTexture", keyword: "faceShadowTexture", requires: null }, { name: "controlTexture", keyword: "hairShiftTexture", requires: "hairHighlight" }];
+var TOON_BUILTIN_SAMPLER_LIST = [{ name: "rampTexture", keyword: "rampTexture", requires: null }, { name: "shadowTexture", keyword: "shadow", requires: null }, { name: "localShadowTexture", keyword: "shadow", requires: "pointLights" }, { name: "baseColorTexture", keyword: "baseTexture", requires: null }, { name: "emissiveTexture", keyword: "emissiveTexture", requires: null }, { name: "decalTexture", keyword: "decalTexture", requires: null }, { name: "matcapTexture", keyword: "matcap", requires: null }, { name: "angelRingTexture", keyword: "angelRing", requires: null }, { name: "normalMapTexture", keyword: "normalMap", requires: null }, { name: "surfaceMaskTexture", keyword: "maskTexture", requires: null }, { name: "shadeColorTexture", keyword: "shadeColorTexture", requires: null }, { name: "faceShadowTexture", keyword: "faceShadowTexture", requires: null }, { name: "controlTexture", keyword: "hairShiftTexture", requires: "hairHighlight" }, { name: "controlTexture", keyword: "rampRowControl", requires: "rampRows" }];
 var TOON_SHADER = new Shader({ name: "vanilla/toon", passList: [ShaderPass.forward, ShaderPass.outline, ShaderPass.shadowCaster, ShaderPass.depthNormals], materialKeywordList: TOON_DRAW_FEATURE_LIST, sceneKeywordList: TOON_LIGHT_FEATURE_LIST, reservedMaterialKeywordMask: TOON_DRAW_FEATURE_LOD_FADE | TOON_DRAW_FEATURE_MORPH, keywordOrder: TOON_FEATURE_DEFINE_LIST, samplerList: TOON_BUILTIN_SAMPLER_LIST, composeSources: composeToonShaderSources });
 ShaderLibrary.register(TOON_SHADER);
 var TOON_DRAW_FEATURE_ALL = TOON_SHADER.getFullMaterialKeywordMask() & ~TOON_DRAW_FEATURE_ADDED;
-var TOON_LIGHT_FEATURE_ALL = TOON_SHADER.getFullSceneKeywordMask();
+var TOON_LIGHT_FEATURE_ALL = TOON_SHADER.getFullSceneKeywordMask() & ~TOON_LIGHT_FEATURE_ADDED;
 var TOON_DRAW_FEATURE_BIT_LIST = TOON_DRAW_FEATURE_LIST.map((name) => TOON_SHADER.readMaterialKeywordBit(name));
 var TOON_DRAW_FEATURE_BIT_TABLE = System104.Object.fromEntries(TOON_DRAW_FEATURE_LIST.map((name, index) => [name, TOON_DRAW_FEATURE_BIT_LIST[index]]));
 var TOON_LIGHT_FEATURE_BIT_TABLE = System104.Object.fromEntries(TOON_LIGHT_FEATURE_LIST.map((name) => [name, TOON_SHADER.readSceneKeywordBit(name)]));
@@ -45012,9 +45103,21 @@ function readMaterialSamplerCount(material) {
   return material !== null ? material.getSamplerCount() : 0;
 }
 __name(readMaterialSamplerCount, "readMaterialSamplerCount");
-function readToonSolidSamplerCount(material, isAmbientOcclusion = false, disabledFeatures = []) {
+function readToonSolidSamplerCount(material, isAmbientOcclusion = false, disabledFeatures = [], enabledFeatures = []) {
   let featureMask = TOON_DRAW_FEATURE_ALL;
   let lightFeatureMask = TOON_LIGHT_FEATURE_ALL;
+  for (const feature of enabledFeatures) {
+    if (!TOON_ADDED_FEATURE_LIST.includes(feature)) {
+      throw new System104.Error(`unknown toon shader added feature: ${feature}`);
+    }
+  }
+  for (const feature of readActiveAddedFeatures(enabledFeatures, disabledFeatures)) {
+    if (TOON_DRAW_FEATURE_BIT_TABLE[feature] !== void 0) {
+      featureMask |= TOON_DRAW_FEATURE_BIT_TABLE[feature];
+    } else {
+      lightFeatureMask |= TOON_LIGHT_FEATURE_BIT_TABLE[feature];
+    }
+  }
   for (const feature of disabledFeatures) {
     if (TOON_DRAW_FEATURE_BIT_TABLE[feature] !== void 0) {
       featureMask &= ~TOON_DRAW_FEATURE_BIT_TABLE[feature];
@@ -45843,10 +45946,16 @@ function insertLodFadeDither(fragmentShader) {
   return fragmentShader.slice(0, mainIndex + 1) + TOON_LOD_FADE_GLSL + fragmentShader.slice(mainIndex + 1, bodyIndex) + "	applyLodFade();\n" + fragmentShader.slice(bodyIndex);
 }
 __name(insertLodFadeDither, "insertLodFadeDither");
-var TOON_ADDED_FEATURE_GLSL_TABLE = [{ feature: "shadeGrade", anchor: "		vec3 mask = texture(surfaceMaskTexture, uv).rgb;\n", text: "		vec4 maskTexel = texture(surfaceMaskTexture, uv);\n		vec3 mask = maskTexel.rgb;\n		// \uADF8\uB298 \uACBD\uACC4 \uC62E\uAE40: A \uB97C -1 ~ 1 \uB85C \uD3B4 shadeGradeStrength(normalSettings.w) \uB97C \uACF1\uD574 \uBE5B\uC744 \uBC1B\uB294 \uBAAB\uC5D0 \uB354\uD55C\uB2E4. (0.5 \uB294 \uADF8\uB300\uB85C)\n		surface.shadeOffset += (maskTexel.a * 2.0 - 1.0) * normalSettings.w;\n" }, { feature: "maximumBrightness", anchor: "		color = max(albedo * lighting.irradiance * diffuseScale, albedo * surfaceSettings.y) + ", text: "		// \uBC1D\uAE30 \uCC9C\uC7A5: \uD655\uC0B0 \uBAAB\uC744 \uBC14\uD0D5\uC0C9 x maximumBrightness(hairHighlightSettings.w) \uC704\uB85C \uC62C\uB9AC\uC9C0 \uC54A\uB294\uB2E4. (lilToon \uC758 \u660E\u308B\u3055\u306E\u4E0A\u9650)\n		color = min(max(albedo * lighting.irradiance * diffuseScale, albedo * surfaceSettings.y), albedo * hairHighlightSettings.w) + " }, { feature: "vertexShade", anchor: "vec3 shadeColorTexel;\nfloat faceLitAmount;\n", text: "// \uAF2D\uC9D3\uC810 \uADF8\uB298 \uAC12. (x \uBB38\uD131 \uCC44\uB110, y \uBB38\uD131 \uBC30, z \uD655\uC0B0 \uCC44\uB110, w \uD655\uC0B0 \uC138\uAE30, \uCC44\uB110 -1 \uC740 \uC5C6\uC74C, 0 ~ 3 \uC740 \uBB34\uB2AC \uCE78 x ~ w)\nuniform vec4 vertexShadeSettings;\n// \uBB34\uB2AC \uCE78\uC758 \uD55C \uCC44\uB110. (\uCC44\uB110 0 ~ 3)\nfloat readVertexShadeChannel(float channel) {\n	return dot(surfaceDetail, vec4(equal(vec4(channel), vec4(0.0, 1.0, 2.0, 3.0))));\n}\nvec3 shadeColorTexel;\nfloat faceLitAmount;\n" }, { feature: "vertexShade", anchor: "	surface.shadeOffset = shadeOffset;\n", text: "	surface.shadeOffset = shadeOffset;\n	if (vertexShadeSettings.x >= 0.0) {\n		// \uAF2D\uC9D3\uC810 \uADF8\uB298 \uBB38\uD131: \uCC44\uB110\uC744 -1 ~ 1 \uB85C \uD3B4 \uBB38\uD131 \uBC30\uB97C \uACF1\uD574 \uBE5B\uC744 \uBC1B\uB294 \uBAAB\uC5D0 \uB354\uD55C\uB2E4. (0.5 \uB294 \uADF8\uB300\uB85C)\n		surface.shadeOffset += (readVertexShadeChannel(vertexShadeSettings.x) * 2.0 - 1.0) * vertexShadeSettings.y;\n	}\n" }, { feature: "vertexShade", anchor: "	vec3 sunRamp = readShadeRamp(sunCoordinate);\n", text: "	if (vertexShadeSettings.z >= 0.0) {\n		// \uAF2D\uC9D3\uC810 \uD655\uC0B0 \uC138\uAE30: \uD574\uB97C \uBC1B\uB294 \uBAAB(\uADF8\uB9BC\uC790\uB97C \uACF1\uD558\uAE30 \uC804) c \uB97C mix(1, c, k) \uB85C, k = mix(1, \uCC44\uB110, \uD655\uC0B0 \uC138\uAE30). (k \uAC00 0 \uC774\uBA74 \uB298 \uBC1D\uC74C)\n		float diffuseAmount = mix(1.0, readVertexShadeChannel(vertexShadeSettings.z), vertexShadeSettings.w);\n		sunCoordinate = mix(shadow, sunCoordinate, diffuseAmount);\n		sunLevelCosine = mix(shadow, sunLevelCosine, diffuseAmount);\n	}\n	vec3 sunRamp = readShadeRamp(sunCoordinate);\n" }, { feature: "sunOverride", anchor: "vec3 shadeColorTexel;\nfloat faceLitAmount;\n", text: "// \uD574 \uBC29\uD5A5 \uB36E\uAE30. (\uBE5B\uC774 \uB098\uC544\uAC00\uB294 \uC6D4\uB4DC \uBC29\uD5A5, \uB80C\uB354\uB7EC\uAC00 \uADF8\uB9AC\uAE30\uB9C8\uB2E4 \uADF8\uB9AC\uAE30 \uAF34\uB85C \uC148\uD574 \uC62C\uB9B0\uB2E4)\nuniform vec3 sunDirectionOverride;\nvec3 shadeColorTexel;\nfloat faceLitAmount;\n" }, { feature: "sunOverride", anchor: "		vec3 toSun = -normalize(sunDirection);\n", text: "		vec3 toSun = -normalize(sunDirectionOverride);\n" }, { feature: "sunOverride", anchor: "\n	vec3 toSun = -normalize(sunDirection);\n", text: "\n	// \uD574 \uBC29\uD5A5 \uB36E\uAE30: \uD574\uC758 \uD655\uC0B0, \uD558\uC774\uB77C\uC774\uD2B8, \uBA38\uB9AC\uCE74\uB77D \uD558\uC774\uB77C\uC774\uD2B8, \uB9BC \uADF8\uB298\uC774 \uB36E\uC740 \uBC29\uD5A5\uC744 \uC4F4\uB2E4. (\uADF8\uB9BC\uC790 \uB9F5\uC740 \uC9C4\uC9DC \uD574 \uADF8\uB300\uB85C)\n	vec3 toSun = -normalize(sunDirectionOverride);\n" }];
-function insertAddedFeatures(fragmentBody, enabledFeatures) {
+var TOON_ADDED_FEATURE_GLSL_TABLE = [{ feature: "shadeGrade", anchor: "		vec3 mask = texture(surfaceMaskTexture, uv).rgb;\n", text: "		vec4 maskTexel = texture(surfaceMaskTexture, uv);\n		vec3 mask = maskTexel.rgb;\n		// \uADF8\uB298 \uACBD\uACC4 \uC62E\uAE40: A \uB97C -1 ~ 1 \uB85C \uD3B4 shadeGradeStrength(normalSettings.w) \uB97C \uACF1\uD574 \uBE5B\uC744 \uBC1B\uB294 \uBAAB\uC5D0 \uB354\uD55C\uB2E4. (0.5 \uB294 \uADF8\uB300\uB85C)\n		surface.shadeOffset += (maskTexel.a * 2.0 - 1.0) * normalSettings.w;\n" }, { feature: "maximumBrightness", anchor: "		color = max(albedo * lighting.irradiance * diffuseScale, albedo * surfaceSettings.y) + ", text: "		// \uBC1D\uAE30 \uCC9C\uC7A5: \uD655\uC0B0 \uBAAB\uC744 \uBC14\uD0D5\uC0C9 x maximumBrightness(hairHighlightSettings.w) \uC704\uB85C \uC62C\uB9AC\uC9C0 \uC54A\uB294\uB2E4. (lilToon \uC758 \u660E\u308B\u3055\u306E\u4E0A\u9650)\n		color = min(max(albedo * lighting.irradiance * diffuseScale, albedo * surfaceSettings.y), albedo * hairHighlightSettings.w) + " }, { feature: "vertexShade", anchor: "vec3 shadeColorTexel;\nfloat faceLitAmount;\n", text: "// \uAF2D\uC9D3\uC810 \uADF8\uB298 \uAC12. (x \uBB38\uD131 \uCC44\uB110, y \uBB38\uD131 \uBC30, z \uD655\uC0B0 \uCC44\uB110, w \uD655\uC0B0 \uC138\uAE30, \uCC44\uB110 -1 \uC740 \uC5C6\uC74C, 0 ~ 3 \uC740 \uBB34\uB2AC \uCE78 x ~ w)\nuniform vec4 vertexShadeSettings;\n// \uBB34\uB2AC \uCE78\uC758 \uD55C \uCC44\uB110. (\uCC44\uB110 0 ~ 3)\nfloat readVertexShadeChannel(float channel) {\n	return dot(surfaceDetail, vec4(equal(vec4(channel), vec4(0.0, 1.0, 2.0, 3.0))));\n}\nvec3 shadeColorTexel;\nfloat faceLitAmount;\n" }, { feature: "vertexShade", anchor: "	surface.shadeOffset = shadeOffset;\n", text: "	surface.shadeOffset = shadeOffset;\n	if (vertexShadeSettings.x >= 0.0) {\n		// \uAF2D\uC9D3\uC810 \uADF8\uB298 \uBB38\uD131: \uCC44\uB110\uC744 -1 ~ 1 \uB85C \uD3B4 \uBB38\uD131 \uBC30\uB97C \uACF1\uD574 \uBE5B\uC744 \uBC1B\uB294 \uBAAB\uC5D0 \uB354\uD55C\uB2E4. (0.5 \uB294 \uADF8\uB300\uB85C)\n		surface.shadeOffset += (readVertexShadeChannel(vertexShadeSettings.x) * 2.0 - 1.0) * vertexShadeSettings.y;\n	}\n" }, { feature: "vertexShade", anchor: "	vec3 sunRamp = readShadeRamp(sunCoordinate);\n", text: "	if (vertexShadeSettings.z >= 0.0) {\n		// \uAF2D\uC9D3\uC810 \uD655\uC0B0 \uC138\uAE30: \uD574\uB97C \uBC1B\uB294 \uBAAB(\uADF8\uB9BC\uC790\uB97C \uACF1\uD558\uAE30 \uC804) c \uB97C mix(1, c, k) \uB85C, k = mix(1, \uCC44\uB110, \uD655\uC0B0 \uC138\uAE30). (k \uAC00 0 \uC774\uBA74 \uB298 \uBC1D\uC74C)\n		float diffuseAmount = mix(1.0, readVertexShadeChannel(vertexShadeSettings.z), vertexShadeSettings.w);\n		sunCoordinate = mix(shadow, sunCoordinate, diffuseAmount);\n		sunLevelCosine = mix(shadow, sunLevelCosine, diffuseAmount);\n	}\n	vec3 sunRamp = readShadeRamp(sunCoordinate);\n" }, { feature: "sunOverride", anchor: "vec3 shadeColorTexel;\nfloat faceLitAmount;\n", text: "// \uD574 \uBC29\uD5A5 \uB36E\uAE30. (\uBE5B\uC774 \uB098\uC544\uAC00\uB294 \uC6D4\uB4DC \uBC29\uD5A5, \uB80C\uB354\uB7EC\uAC00 \uADF8\uB9AC\uAE30\uB9C8\uB2E4 \uADF8\uB9AC\uAE30 \uAF34\uB85C \uC148\uD574 \uC62C\uB9B0\uB2E4)\nuniform vec3 sunDirectionOverride;\nvec3 shadeColorTexel;\nfloat faceLitAmount;\n" }, { feature: "sunOverride", anchor: "		vec3 toSun = -normalize(sunDirection);\n", text: "		vec3 toSun = -normalize(sunDirectionOverride);\n" }, { feature: "sunOverride", anchor: "\n	vec3 toSun = -normalize(sunDirection);\n", text: "\n	// \uD574 \uBC29\uD5A5 \uB36E\uAE30: \uD574\uC758 \uD655\uC0B0, \uD558\uC774\uB77C\uC774\uD2B8, \uBA38\uB9AC\uCE74\uB77D \uD558\uC774\uB77C\uC774\uD2B8, \uB9BC \uADF8\uB298\uC774 \uB36E\uC740 \uBC29\uD5A5\uC744 \uC4F4\uB2E4. (\uADF8\uB9BC\uC790 \uB9F5\uC740 \uC9C4\uC9DC \uD574 \uADF8\uB300\uB85C)\n	vec3 toSun = -normalize(sunDirectionOverride);\n" }, { feature: "rampRows", anchor: "	surface.uv1 = surfaceUv1;\n", text: "	surface.uv1 = surfaceUv1;\n	// \uB7A8\uD504 \uC904: \uADF8\uB9AC\uAE30\uAC00 \uACE0\uB978 \uD655\uC0B0 \uC904(rampRow)\uC744 \uD655\uC0B0 \uC904 \uC218 \uC548\uC73C\uB85C \uB9C9\uC544 \uADF8 \uC904\uC758 \uAC00\uC6B4\uB370\uB97C \uC77D\uB294\uB2E4. (v = (\uC904 + 0.5) / \uC804\uCCB4 \uC904 \uC218)\n	rampTextureRow = min(rampRow, rampTextureRows.x - 1.0);\n	rampTextureV = (rampTextureRow + 0.5) / rampTextureRows.y;\n" }, { feature: "rampRowControl", anchor: "	rampTextureRow = min(rampRow, rampTextureRows.x - 1.0);\n", text: "	// \uCEE8\uD2B8\uB864 \uD14D\uC2A4\uCC98 G \uB85C \uC904 \uACE0\uB974\uAE30: 0 ~ 1 \uC744 \uD655\uC0B0 \uC904 0 ~ (\uD655\uC0B0 \uC904 \uC218 - 1) \uB85C \uBC18\uC62C\uB9BC\uD55C\uB2E4. (\uD55C \uC7AC\uC9C8\uC5D0 \uC5EC\uB7EC \uC904\uC758 \uB7A8\uD504\uB97C \uC11E\uB294\uB2E4)\n	rampTextureRow = floor(texture(controlTexture, uv).g * (rampTextureRows.x - 1.0) + 0.5);\n" }, { feature: "specularRamp", anchor: "		surface.matcapMask = mask.b;\n", text: "		surface.matcapMask = mask.b;\n		// \uBC18\uC0AC \uB7A8\uD504 \uC88C\uD45C \uC62E\uAE40: A \uB97C -1 ~ 1 \uB85C \uD3B4 specularRampOffsetStrength \uB97C \uACF1\uD55C\uB2E4. (\uC5B8\uB9AC\uC5BC \uD230 \uD504\uB85C\uD544\uC758 specular_ramp_offset_texture, \uADF8\uB298 \uACBD\uACC4 \uC62E\uAE40\uACFC \uAC19\uC740 \uCC44\uB110)\n		specularRampOffset = (texture(surfaceMaskTexture, uv).a * 2.0 - 1.0) * specularRampOffsetStrength;\n" }, { feature: "specularRamp", anchor: "		specularSum += readLightColor(sunLightColor, lightColorUsage.z) * directOcclusion * readToonSpecular(normal, toSun, viewDirection) * sunLevel;\n", text: "		// \uBC18\uC0AC \uB7A8\uD504: \uBE14\uB9B0 \uD401 \uAC12\uC744 \uB7A8\uD504 \uC88C\uD45C\uB85C \uC77D\uC740 \uC0C9\uC774 0.5 \uBB38\uD131\uACFC \uD558\uC774\uB77C\uC774\uD2B8 \uC0C9\uC744 \uB300\uC2E0\uD55C\uB2E4. (\uBD95\uAD343rd \uC758 Specular ramp, \uC5B8\uB9AC\uC5BC \uD230 \uD504\uB85C\uD544\uC758 specular_ramp)\n		float sunBlinn = pow(max(dot(normal, normalize(toSun + viewDirection)), 0.0), specularLight.y);\n		specularSum += readLightColor(sunLightColor, lightColorUsage.z) * directOcclusion * readSpecularRamp(sunBlinn, max(fwidth(sunBlinn), 0.0001)) * sunLevel;\n" }, { feature: "specularRamp", anchor: "readToonSpecularWithWidth(blinn, specularEdgeWidth) * level;\n", text: "readSpecularRamp(blinn, specularEdgeWidth) * level;\n" }, { feature: "specularRamp", anchor: "	lighting.specular = hasSpecular ? specularSum * specularColor * specularLight.x * specularNormalization : vec3(0.0);\n", text: "	// \uBC18\uC0AC \uB7A8\uD504\uB294 \uC0C9\uC744 \uB7A8\uD504\uAC00 \uC815\uD574 \uD558\uC774\uB77C\uC774\uD2B8 \uC0C9\uC744 \uACF1\uD558\uC9C0 \uC54A\uB294\uB2E4.\n	lighting.specular = hasSpecular ? specularSum * specularLight.x * specularNormalization : vec3(0.0);\n" }];
+var TOON_ADDED_FEATURE_HEAD_GLSL_TABLE = [{ feature: "rampRows", anchor: "uniform float rampTextureEnabled;\nuniform sampler2D rampTexture;\n", text: "uniform float rampTextureEnabled;\nuniform sampler2D rampTexture;\n// \uC5EC\uB7EC \uC904 \uB7A8\uD504. (x \uD655\uC0B0 \uC904 \uC218, y \uC804\uCCB4 \uC904 \uC218, \uC904 r \uC740 v = (r + 0.5) / \uC804\uCCB4 \uC904 \uC218, \uBC18\uC0AC \uC904\uC740 \uD655\uC0B0 \uC904 \uC218\uB9CC\uD07C \uC544\uB798)\n#define TOON_RAMP_ROWS\nuniform vec2 rampTextureRows;\n// \uADF8\uB9AC\uAE30\uAC00 \uACE0\uB978 \uD655\uC0B0 \uC904. (0 \uBD80\uD130, \uC170\uC774\uB354\uAC00 \uD655\uC0B0 \uC904 \uC218 - 1 \uB85C \uB9C9\uB294\uB2E4)\nuniform float rampRow;\n// \uC774 \uD654\uC18C\uAC00 \uC77D\uB294 \uD655\uC0B0 \uC904\uACFC \uADF8 v. (readSurface \uAC00 \uC815\uD55C\uB2E4)\nfloat rampTextureRow = 0.0;\nfloat rampTextureV = 0.5;\n" }, { feature: "rampRows", anchor: "vec3 readShadeRamp(float coordinate) {\n	if (TOON_USES_RAMP_TEXTURE) {\n#ifdef VANILLA_COLOR_SPACE_LINEAR\n		return textureLod(rampTexture, vec2(clamp(coordinate, 0.0, 1.0), 0.5), 0.0).rgb;\n#else\n		return toLinear(textureLod(rampTexture, vec2(clamp(coordinate, 0.0, 1.0), 0.5), 0.0).rgb);\n", text: "vec3 readShadeRamp(float coordinate) {\n	if (TOON_USES_RAMP_TEXTURE) {\n#ifdef VANILLA_COLOR_SPACE_LINEAR\n		return textureLod(rampTexture, vec2(clamp(coordinate, 0.0, 1.0), rampTextureV), 0.0).rgb;\n#else\n		return toLinear(textureLod(rampTexture, vec2(clamp(coordinate, 0.0, 1.0), rampTextureV), 0.0).rgb);\n" }, { feature: "rampRows", anchor: "vec3 readShadeRampWithWidth(float coordinate, float edgeWidth) {\n	if (TOON_USES_RAMP_TEXTURE) {\n#ifdef VANILLA_COLOR_SPACE_LINEAR\n		return textureLod(rampTexture, vec2(clamp(coordinate, 0.0, 1.0), 0.5), 0.0).rgb;\n#else\n		return toLinear(textureLod(rampTexture, vec2(clamp(coordinate, 0.0, 1.0), 0.5), 0.0).rgb);\n", text: "vec3 readShadeRampWithWidth(float coordinate, float edgeWidth) {\n	if (TOON_USES_RAMP_TEXTURE) {\n#ifdef VANILLA_COLOR_SPACE_LINEAR\n		return textureLod(rampTexture, vec2(clamp(coordinate, 0.0, 1.0), rampTextureV), 0.0).rgb;\n#else\n		return toLinear(textureLod(rampTexture, vec2(clamp(coordinate, 0.0, 1.0), rampTextureV), 0.0).rgb);\n" }, { feature: "rampRows", anchor: "		bottom = readLuminance(textureLod(rampTexture, vec2(0.0, 0.5), 0.0).rgb);\n		top = readLuminance(textureLod(rampTexture, vec2(1.0, 0.5), 0.0).rgb);\n#else\n		bottom = readLuminance(toLinear(textureLod(rampTexture, vec2(0.0, 0.5), 0.0).rgb));\n		top = readLuminance(toLinear(textureLod(rampTexture, vec2(1.0, 0.5), 0.0).rgb));\n", text: "		bottom = readLuminance(textureLod(rampTexture, vec2(0.0, rampTextureV), 0.0).rgb);\n		top = readLuminance(textureLod(rampTexture, vec2(1.0, rampTextureV), 0.0).rgb);\n#else\n		bottom = readLuminance(toLinear(textureLod(rampTexture, vec2(0.0, rampTextureV), 0.0).rgb));\n		top = readLuminance(toLinear(textureLod(rampTexture, vec2(1.0, rampTextureV), 0.0).rgb));\n" }, { feature: "specularRamp", anchor: "uniform vec3 specularLight;\nuniform vec3 specularColor;\n", text: "uniform vec3 specularLight;\nuniform vec3 specularColor;\n// \uBC18\uC0AC \uB7A8\uD504 \uCE78. (\uCE78\uB9C8\uB2E4 \uC790\uB9AC, \uBD80\uB4DC\uB7EC\uC6C0, \uC120\uD615 \uC0C9, 2 ~ 4 \uCE78, 0 \uC774\uBA74 \uB7A8\uD504 \uD14D\uC2A4\uCC98\uC758 \uBC18\uC0AC \uC904\uC774\uB098 0.5 \uBB38\uD131)\nuniform int specularStopCount;\nuniform float specularStopPositions[4];\nuniform float specularStopFeathers[4];\nuniform vec3 specularStopColors[4];\n// \uBC18\uC0AC \uB7A8\uD504 \uC88C\uD45C \uC62E\uAE40 \uC138\uAE30. (\uADF8\uB9AC\uAE30\uB9C8\uB2E4, \uB9C8\uC2A4\uD06C \uD14D\uC2A4\uCC98 A \uB97C -1 ~ 1 \uB85C \uD3B4 \uACF1\uD55C\uB2E4)\nuniform float specularRampOffsetStrength;\n// \uC774 \uD654\uC18C\uC758 \uBC18\uC0AC \uB7A8\uD504 \uC88C\uD45C \uC62E\uAE40. (readSurface \uAC00 \uC815\uD55C\uB2E4)\nfloat specularRampOffset = 0.0;\n" }, { feature: "specularRamp", anchor: "float readToonSpecularWithWidth(float blinn, float edgeWidth) {\n	return mix(smoothstep(0.5 - edgeWidth, 0.5 + edgeWidth, blinn), blinn, specularLight.z);\n}\n", text: "float readToonSpecularWithWidth(float blinn, float edgeWidth) {\n	return mix(smoothstep(0.5 - edgeWidth, 0.5 + edgeWidth, blinn), blinn, specularLight.z);\n}\n// \uBC18\uC0AC \uB7A8\uD504 \uC77D\uAE30. (\uBE14\uB9B0 \uD401 \uAC12\uACFC \uC88C\uD45C \uC62E\uAE40\uC758 \uD569\uC744 \uB7A8\uD504 \uC88C\uD45C\uB85C, \uB7A8\uD504 \uD14D\uC2A4\uCC98\uC758 \uBC18\uC0AC \uC904\uC774 \uBA3C\uC800, \uB2E4\uC74C\uC740 \uBC18\uC0AC \uB7A8\uD504 \uCE78, \uB458 \uB2E4 \uC5C6\uC73C\uBA74 0.5 \uBB38\uD131 x \uD558\uC774\uB77C\uC774\uD2B8 \uC0C9)\nvec3 readSpecularRamp(float blinn, float edgeWidth) {\n	float coordinate = blinn + specularRampOffset;\n#ifdef TOON_RAMP_ROWS\n	if (TOON_USES_RAMP_TEXTURE && rampTextureRows.y > rampTextureRows.x + 0.5) {\n		vec2 rampUv = vec2(clamp(coordinate, 0.0, 1.0), (rampTextureRows.x + rampTextureRow + 0.5) / rampTextureRows.y);\n#ifdef VANILLA_COLOR_SPACE_LINEAR\n		return textureLod(rampTexture, rampUv, 0.0).rgb;\n#else\n		return toLinear(textureLod(rampTexture, rampUv, 0.0).rgb);\n#endif\n	}\n#endif\n	if (specularStopCount >= 2) {\n		vec3 color = specularStopColors[0];\n		for (int index = 1; index < 4; ++index) {\n			if (index >= specularStopCount) {\n				break;\n			}\n			float feather = max(specularStopFeathers[index], edgeWidth);\n			color = mix(color, specularStopColors[index], clamp((coordinate - specularStopPositions[index] + feather) / feather, 0.0, 1.0));\n		}\n		return color;\n	}\n	return specularColor * mix(smoothstep(0.5 - edgeWidth, 0.5 + edgeWidth, coordinate), coordinate, specularLight.z);\n}\n" }];
+function readActiveAddedFeatures(enabledFeatures, disabledFeatures) {
+  const isRampRowsActive = enabledFeatures.includes("rampRows") && !disabledFeatures.includes("rampRows") && !disabledFeatures.includes("rampTexture");
+  return enabledFeatures.filter((feature) => !disabledFeatures.includes(feature) && (feature !== "rampRows" && feature !== "rampRowControl" || isRampRowsActive));
+}
+__name(readActiveAddedFeatures, "readActiveAddedFeatures");
+function insertAddedFeatures(fragmentBody, enabledFeatures, glslTable = TOON_ADDED_FEATURE_GLSL_TABLE) {
   let body = fragmentBody;
-  for (const glsl of TOON_ADDED_FEATURE_GLSL_TABLE) {
+  for (const glsl of glslTable) {
     if (!enabledFeatures.includes(glsl.feature)) {
       continue;
     }
@@ -45878,8 +45987,10 @@ function composeToonProgramSources(material, instanceLayout, isAmbientOcclusion 
     fragmentDefines += `#define ${defineName}
 `;
   }
-  const fragmentHead = fragmentDefines !== "" ? SOLID_FRAGMENT_HEAD.replace("#version 300 es\n", `#version 300 es
-${fragmentDefines}`) : SOLID_FRAGMENT_HEAD;
+  const addedFeatures = readActiveAddedFeatures(enabledFeatures, featureList);
+  const solidFragmentHead = addedFeatures.length > 0 ? insertAddedFeatures(SOLID_FRAGMENT_HEAD, addedFeatures, TOON_ADDED_FEATURE_HEAD_GLSL_TABLE) : SOLID_FRAGMENT_HEAD;
+  const fragmentHead = fragmentDefines !== "" ? solidFragmentHead.replace("#version 300 es\n", `#version 300 es
+${fragmentDefines}`) : solidFragmentHead;
   const vertexChunk = material !== null && material.getVertexChunk() !== "" ? material.getVertexChunk() : DEFAULT_VERTEX_CHUNK;
   const uniformChunk = material !== null ? material.getUniformChunk() : "";
   const surfaceChunk = material !== null && material.getSurfaceChunk() !== "" ? material.getSurfaceChunk() : DEFAULT_SURFACE_CHUNK;
@@ -45895,7 +46006,6 @@ ${fragmentDefines}`) : SOLID_FRAGMENT_HEAD;
     }
   }
   const readFragment = __name((fragmentShader) => isLodFaded ? insertLodFadeDither(fragmentShader) : fragmentShader, "readFragment");
-  const addedFeatures = enabledFeatures.filter((feature) => !featureList.includes(feature));
   const solidFragmentBody = addedFeatures.length > 0 ? insertAddedFeatures(SOLID_FRAGMENT_BODY, addedFeatures) : SOLID_FRAGMENT_BODY;
   return { solidVertexShader: addColorSpaceDefine(vertexHead + SOLID_VERTEX_BODY, colorSpace), solidFragmentShader: addColorSpaceDefine(readFragment(fragmentHead + uniformChunk + surfaceChunk + lightChunk + solidFragmentBody), colorSpace), outlineVertexShader: addColorSpaceDefine(vertexHead + OUTLINE_VERTEX_BODY, colorSpace), outlineFragmentShader: addColorSpaceDefine(readFragment(OUTLINE_FRAGMENT_SHADER), colorSpace), depthVertexShader: addColorSpaceDefine(vertexHead + DEPTH_VERTEX_BODY, colorSpace), depthFragmentShader: addColorSpaceDefine(readFragment(DEPTH_FRAGMENT_SHADER), colorSpace), depthAlphaTestVertexShader: addColorSpaceDefine(vertexHead + DEPTH_ALPHA_TEST_VERTEX_BODY, colorSpace), depthAlphaTestFragmentShader: addColorSpaceDefine(readFragment(DEPTH_ALPHA_TEST_FRAGMENT_SHADER), colorSpace), attributeLocationTable };
 }
@@ -45907,7 +46017,14 @@ function composeToonShaderSources(request) {
   const isVariant = request.pass === ShaderPass.forward && !TOON_SHADER.isFullKeywordMask(request.materialKeywordMask, request.sceneKeywordMask);
   const disabledFeatures = isVariant ? TOON_SHADER.readDisabledKeywordList(request.materialKeywordMask, request.sceneKeywordMask) : [];
   const colorSpace = request.colorSpace !== void 0 ? request.colorSpace : readEngineColorSpace();
-  const enabledFeatures = request.pass === ShaderPass.forward && request.materialKeywordMask >= 0 ? TOON_ADDED_FEATURE_LIST.filter((feature) => (request.materialKeywordMask & TOON_DRAW_FEATURE_BIT_TABLE[feature]) !== 0) : [];
+  const isAddedFeatureRequested = __name((feature) => {
+    const drawBit = TOON_DRAW_FEATURE_BIT_TABLE[feature];
+    if (drawBit !== void 0) {
+      return (request.materialKeywordMask & drawBit) !== 0;
+    }
+    return request.sceneKeywordMask >= 0 && (request.sceneKeywordMask & TOON_LIGHT_FEATURE_BIT_TABLE[feature]) !== 0;
+  }, "isAddedFeatureRequested");
+  const enabledFeatures = request.pass === ShaderPass.forward && request.materialKeywordMask >= 0 ? TOON_ADDED_FEATURE_LIST.filter(isAddedFeatureRequested) : [];
   const sources = composeToonProgramSources(request.material, request.instanceLayout, request.isAmbientOcclusion, colorSpace, disabledFeatures, request.isMorphed, request.isLodFaded, enabledFeatures);
   switch (request.pass) {
     case ShaderPass.forward: {
@@ -46011,7 +46128,7 @@ var HAIR_HIGHLIGHT_SECONDARY_COLOR = System104.Object.freeze([1, 0.9, 0.8]);
 var IDENTITY_ELEMENTS2 = new Matrix4().getElements();
 var INSTANCE_BUFFER_SPHERE2 = [0, 0, 0, 0];
 var SUN_OVERRIDE_DIRECTION = [0, -1, 0];
-var TOON_MATERIAL_BLOCK_FEATURE_INDICES = [[24], [25], [26], [28], [20], [42], [44], [46], [48], [50], [59], [63, 67], [74], [], [47], [75], [], []];
+var TOON_MATERIAL_BLOCK_FEATURE_INDICES = [[24], [25], [26], [28], [20], [42], [44], [46], [48], [50], [59], [63, 67], [74], [], [47], [75], [], [], []];
 var EMPTY_OPTIONS = System104.Object.freeze({});
 function writeMaterialBlockValues(values, options) {
   const tintColor = options.tintColor !== void 0 ? options.tintColor : WHITE_COLOR;
@@ -46274,7 +46391,9 @@ var DRAW_STATE_VERTEX_DIFFUSE_STRENGTH = 44;
 var DRAW_STATE_SUN_DIRECTION_OVERRIDE = 45;
 var DRAW_STATE_SUN_DIRECTION_SPACE = 46;
 var DRAW_STATE_SUN_DIRECTION_BLEND = 47;
-var DRAW_STATE_COUNT = 48;
+var DRAW_STATE_RAMP_ROW = 48;
+var DRAW_STATE_SPECULAR_RAMP_OFFSET_STRENGTH = 49;
+var DRAW_STATE_COUNT = 50;
 function isSameBatchState(state, other) {
   const isObjectSunOverride = state[DRAW_STATE_SUN_DIRECTION_OVERRIDE] !== null && state[DRAW_STATE_SUN_DIRECTION_SPACE] === ToonSunDirectionSpace.object;
   if (state === other) {
@@ -46346,7 +46465,12 @@ function writeDrawState(state, options) {
   state[DRAW_STATE_SHADE_COLOR_TEXTURE] = readTexture(options.shadeColorTexture);
   state[DRAW_STATE_FACE_SHADOW_TEXTURE] = readTexture(options.faceShadowTexture);
   state[DRAW_STATE_IS_HAIR_HIGHLIGHTED] = isHairHighlightGiven(options);
-  state[DRAW_STATE_CONTROL_TEXTURE] = state[DRAW_STATE_IS_HAIR_HIGHLIGHTED] && readHairShiftScale(options) !== 0 ? readTexture(readControlTexture(options)) : null;
+  const controlTexture = readControlTexture(options);
+  const isHairShifted = controlTexture !== null && state[DRAW_STATE_IS_HAIR_HIGHLIGHTED] && readHairShiftScale(options) !== 0;
+  const isRampRowControlled = options.rampRowFromControl === true && isTextureGiven(options.controlTexture);
+  state[DRAW_STATE_CONTROL_TEXTURE] = isHairShifted || isRampRowControlled ? controlTexture : null;
+  state[DRAW_STATE_RAMP_ROW] = readRampRow(options);
+  state[DRAW_STATE_SPECULAR_RAMP_OFFSET_STRENGTH] = readSpecularRampOffsetStrength(options);
   state[DRAW_STATE_MORPH_WEIGHTS] = options.morphWeights !== void 0 && options.morphWeights !== null ? options.morphWeights : null;
   state[DRAW_STATE_ALPHA_CUTOFF] = options.alphaCutoff !== void 0 ? options.alphaCutoff : 0;
   state[DRAW_STATE_LOD_FADE] = readLodFade(options.lodFade);
@@ -46357,9 +46481,19 @@ function writeDrawState(state, options) {
   state[DRAW_STATE_SUN_DIRECTION_OVERRIDE] = readSunDirectionOverride(options);
   state[DRAW_STATE_SUN_DIRECTION_SPACE] = readSunDirectionSpace(options);
   state[DRAW_STATE_SUN_DIRECTION_BLEND] = options.sunDirectionBlend === ToonSunDirectionBlend.add ? ToonSunDirectionBlend.add : ToonSunDirectionBlend.replace;
-  state[DRAW_STATE_FEATURE_BITS] = (state[DRAW_STATE_BASE_COLOR_TEXTURE] !== null ? TOON_DRAW_FEATURE_BASE_TEXTURE : 0) | (state[DRAW_STATE_EMISSIVE_TEXTURE] !== null ? TOON_DRAW_FEATURE_EMISSIVE_TEXTURE : 0) | (state[DRAW_STATE_DECAL_TEXTURE] !== null ? TOON_DRAW_FEATURE_DECAL_TEXTURE : 0) | (state[DRAW_STATE_MATCAP_TEXTURE] !== null ? TOON_DRAW_FEATURE_MATCAP : 0) | (state[DRAW_STATE_ANGEL_RING_TEXTURE] !== null ? TOON_DRAW_FEATURE_ANGEL_RING : 0) | (options.receivesShadow !== false ? TOON_DRAW_FEATURE_SHADOW : 0) | (state[DRAW_STATE_NORMAL_TEXTURE] !== null ? TOON_DRAW_FEATURE_NORMAL_MAP : 0) | (state[DRAW_STATE_BOX_PROJECTION_SCALE] > 0 ? TOON_DRAW_FEATURE_BOX_PROJECTION : 0) | (state[DRAW_STATE_MASK_TEXTURE] !== null ? TOON_DRAW_FEATURE_MASK_TEXTURE : 0) | (state[DRAW_STATE_SHADE_COLOR_TEXTURE] !== null ? TOON_DRAW_FEATURE_SHADE_COLOR_TEXTURE : 0) | (state[DRAW_STATE_FACE_SHADOW_TEXTURE] !== null ? TOON_DRAW_FEATURE_FACE_SHADOW_TEXTURE : 0) | (state[DRAW_STATE_IS_HAIR_HIGHLIGHTED] ? TOON_DRAW_FEATURE_HAIR_HIGHLIGHT : 0) | (state[DRAW_STATE_CONTROL_TEXTURE] !== null ? TOON_DRAW_FEATURE_HAIR_SHIFT_TEXTURE : 0) | (state[DRAW_STATE_ALPHA_CUTOFF] > 0 ? TOON_DRAW_FEATURE_ALPHA_TEST : 0) | (state[DRAW_STATE_LOD_FADE] < 1 ? TOON_DRAW_FEATURE_LOD_FADE : 0) | (readShadeGradeStrength(options) > 0 ? TOON_DRAW_FEATURE_SHADE_GRADE : 0) | (readMaximumBrightness(options) > 0 ? TOON_DRAW_FEATURE_MAXIMUM_BRIGHTNESS : 0) | (state[DRAW_STATE_VERTEX_SHADE_OFFSET_CHANNEL] >= 0 || state[DRAW_STATE_VERTEX_DIFFUSE_CHANNEL] >= 0 ? TOON_DRAW_FEATURE_VERTEX_SHADE : 0) | (state[DRAW_STATE_SUN_DIRECTION_OVERRIDE] !== null ? TOON_DRAW_FEATURE_SUN_OVERRIDE : 0);
+  state[DRAW_STATE_FEATURE_BITS] = (state[DRAW_STATE_BASE_COLOR_TEXTURE] !== null ? TOON_DRAW_FEATURE_BASE_TEXTURE : 0) | (state[DRAW_STATE_EMISSIVE_TEXTURE] !== null ? TOON_DRAW_FEATURE_EMISSIVE_TEXTURE : 0) | (state[DRAW_STATE_DECAL_TEXTURE] !== null ? TOON_DRAW_FEATURE_DECAL_TEXTURE : 0) | (state[DRAW_STATE_MATCAP_TEXTURE] !== null ? TOON_DRAW_FEATURE_MATCAP : 0) | (state[DRAW_STATE_ANGEL_RING_TEXTURE] !== null ? TOON_DRAW_FEATURE_ANGEL_RING : 0) | (options.receivesShadow !== false ? TOON_DRAW_FEATURE_SHADOW : 0) | (state[DRAW_STATE_NORMAL_TEXTURE] !== null ? TOON_DRAW_FEATURE_NORMAL_MAP : 0) | (state[DRAW_STATE_BOX_PROJECTION_SCALE] > 0 ? TOON_DRAW_FEATURE_BOX_PROJECTION : 0) | (state[DRAW_STATE_MASK_TEXTURE] !== null ? TOON_DRAW_FEATURE_MASK_TEXTURE : 0) | (state[DRAW_STATE_SHADE_COLOR_TEXTURE] !== null ? TOON_DRAW_FEATURE_SHADE_COLOR_TEXTURE : 0) | (state[DRAW_STATE_FACE_SHADOW_TEXTURE] !== null ? TOON_DRAW_FEATURE_FACE_SHADOW_TEXTURE : 0) | (state[DRAW_STATE_IS_HAIR_HIGHLIGHTED] ? TOON_DRAW_FEATURE_HAIR_HIGHLIGHT : 0) | (isHairShifted ? TOON_DRAW_FEATURE_HAIR_SHIFT_TEXTURE : 0) | (state[DRAW_STATE_ALPHA_CUTOFF] > 0 ? TOON_DRAW_FEATURE_ALPHA_TEST : 0) | (state[DRAW_STATE_LOD_FADE] < 1 ? TOON_DRAW_FEATURE_LOD_FADE : 0) | (readShadeGradeStrength(options) > 0 ? TOON_DRAW_FEATURE_SHADE_GRADE : 0) | (readMaximumBrightness(options) > 0 ? TOON_DRAW_FEATURE_MAXIMUM_BRIGHTNESS : 0) | (state[DRAW_STATE_VERTEX_SHADE_OFFSET_CHANNEL] >= 0 || state[DRAW_STATE_VERTEX_DIFFUSE_CHANNEL] >= 0 ? TOON_DRAW_FEATURE_VERTEX_SHADE : 0) | (state[DRAW_STATE_SUN_DIRECTION_OVERRIDE] !== null ? TOON_DRAW_FEATURE_SUN_OVERRIDE : 0) | (isRampRowControlled ? TOON_DRAW_FEATURE_RAMP_ROW_CONTROL : 0);
 }
 __name(writeDrawState, "writeDrawState");
+function readRampRow(options) {
+  const rampRow = options.rampRow;
+  return typeof rampRow === "number" && System104.Number.isFinite(rampRow) && rampRow > 0 ? System104.Math.round(rampRow) : 0;
+}
+__name(readRampRow, "readRampRow");
+function readSpecularRampOffsetStrength(options) {
+  const specularRampOffsetStrength = options.specularRampOffsetStrength;
+  return typeof specularRampOffsetStrength === "number" && System104.Number.isFinite(specularRampOffsetStrength) ? specularRampOffsetStrength : 0;
+}
+__name(readSpecularRampOffsetStrength, "readSpecularRampOffsetStrength");
 function readLodFade(lodFade) {
   if (typeof lodFade !== "number" || !System104.Number.isFinite(lodFade)) {
     return 1;
@@ -46433,6 +46567,9 @@ var ToonRenderer = class extends Renderer3D {
   #shadePositionValues;
   #shadeFeatherValues;
   #shadeColorValues;
+  #specularPositionValues;
+  #specularFeatherValues;
+  #specularColorValues;
   #outlineDistanceScale;
   #outlineFadeDistance;
   #receivedShadowVersion = 0;
@@ -46486,6 +46623,9 @@ var ToonRenderer = class extends Renderer3D {
     this.#shadePositionValues = new System104.Float32Array(TOON_MAXIMUM_BAND_STEPS);
     this.#shadeFeatherValues = new System104.Float32Array(TOON_MAXIMUM_BAND_STEPS);
     this.#shadeColorValues = new System104.Float32Array(TOON_MAXIMUM_BAND_STEPS * 3);
+    this.#specularPositionValues = new System104.Float32Array(TOON_MAXIMUM_SPECULAR_RAMP_STEPS);
+    this.#specularFeatherValues = new System104.Float32Array(TOON_MAXIMUM_SPECULAR_RAMP_STEPS);
+    this.#specularColorValues = new System104.Float32Array(TOON_MAXIMUM_SPECULAR_RAMP_STEPS * 3);
     this.#outlineDistanceScale = [0, 0.5, 4];
     this.#outlineFadeDistance = [0, 0];
     this.#localShadowInput = null;
@@ -46863,7 +47003,7 @@ var ToonRenderer = class extends Renderer3D {
         for (const name of nameList) {
           const bit = TOON_LIGHT_FEATURE_BIT_TABLE[name];
           if (bit === void 0) {
-            throw new System104.Error(`ToonRenderer.prewarmDrawQueue: \uC54C \uC218 \uC5C6\uB294 \uBE5B \uAE30\uB2A5 \uC774\uB984 ${name} (rampTexture, shadeStops, rim, shadeRim, intensityLimit, pointSpot, pointDecay, pointRange, pointLights, specular, softShadow, shadowCompare)`);
+            throw new System104.Error(`ToonRenderer.prewarmDrawQueue: \uC54C \uC218 \uC5C6\uB294 \uBE5B \uAE30\uB2A5 \uC774\uB984 ${name} (rampTexture, shadeStops, rim, shadeRim, intensityLimit, pointSpot, pointDecay, pointRange, pointLights, specular, softShadow, shadowCompare, rampRows, specularRamp)`);
           }
           lightMask |= bit;
         }
@@ -46937,7 +47077,9 @@ var ToonRenderer = class extends Renderer3D {
     }
     const lightEnvironment = lightSet.getLightEnvironment();
     const lightResponse = lightSet.getLightResponse();
-    const lightMask = (lightResponse.getRampTexture() !== null ? TOON_LIGHT_FEATURE_RAMP_TEXTURE : 0) | (lightResponse.getShadeRamp().positions.length >= 2 ? TOON_LIGHT_FEATURE_SHADE_STOPS : 0) | (lightResponse.getRimLight().power > 0 ? TOON_LIGHT_FEATURE_RIM : 0) | (lightResponse.getShadeRimLight().power > 0 ? TOON_LIGHT_FEATURE_SHADE_RIM : 0) | (lightResponse.isLightIntensityLimited() ? TOON_LIGHT_FEATURE_INTENSITY_LIMIT : 0) | readPointFeatureMask(lightEnvironment) | (lightResponse.getSpecular().strength > 0 ? TOON_LIGHT_FEATURE_SPECULAR : 0);
+    const hasRampTexture = lightResponse.getRampTexture() !== null;
+    const isSpecular = lightResponse.getSpecular().strength > 0;
+    const lightMask = (hasRampTexture ? TOON_LIGHT_FEATURE_RAMP_TEXTURE : 0) | (lightResponse.getShadeRamp().positions.length >= 2 ? TOON_LIGHT_FEATURE_SHADE_STOPS : 0) | (lightResponse.getRimLight().power > 0 ? TOON_LIGHT_FEATURE_RIM : 0) | (lightResponse.getShadeRimLight().power > 0 ? TOON_LIGHT_FEATURE_SHADE_RIM : 0) | (lightResponse.isLightIntensityLimited() ? TOON_LIGHT_FEATURE_INTENSITY_LIMIT : 0) | readPointFeatureMask(lightEnvironment) | (isSpecular ? TOON_LIGHT_FEATURE_SPECULAR : 0) | readRampFeatureMask(lightResponse, hasRampTexture, isSpecular);
     this.#featureLightSet = lightSet;
     this.#featureLightVersion = lightSet.getVersion();
     this.#featureLightMask = lightMask;
@@ -47049,7 +47191,7 @@ var ToonRenderer = class extends Renderer3D {
     }
     entry = programSet.solid;
     const isFallbackReady = programSet.solid !== null;
-    const isFallbackSame = isFallbackReady && (featureMask & TOON_DRAW_FEATURE_ADDED) === 0;
+    const isFallbackSame = isFallbackReady && (featureMask & TOON_DRAW_FEATURE_ADDED) === 0 && (lightFeatureMask & TOON_LIGHT_FEATURE_ADDED) === 0;
     try {
       const isAmbientOcclusion = programSet.isAmbientOcclusion === true;
       const pendingKey = this.readProgramKey(material, instanceLayout, isAmbientOcclusion, featureMask, lightFeatureMask);
@@ -47611,6 +47753,30 @@ var ToonRenderer = class extends Renderer3D {
     webGL2RenderingContext.uniform3fv(shaderProgram.getUniformLocation("shadeStopColors"), shadeColorValues);
     webGL2RenderingContext.uniform1f(shaderProgram.getUniformLocation("shadeHalfLambert"), shadeRamp.isHalfLambert ? 1 : 0);
     webGL2RenderingContext.uniform1f(shaderProgram.getUniformLocation("rampTextureEnabled"), lightResponse.getRampTexture() !== null && !isRemoved(TOON_LIGHT_FEATURE_RAMP_TEXTURE) ? 1 : 0);
+    const entryLightFeatureMask = entry.lightFeatureMask !== void 0 ? entry.lightFeatureMask : 0;
+    if ((entryLightFeatureMask & TOON_LIGHT_FEATURE_RAMP_ROWS) !== 0) {
+      const rampTextureOptions = lightResponse.getRampTextureOptions();
+      webGL2RenderingContext.uniform2f(shaderProgram.getUniformLocation("rampTextureRows"), rampTextureOptions.rowCount, rampTextureOptions.rowCount * (rampTextureOptions.hasSpecularRows ? 2 : 1));
+    }
+    if ((entryLightFeatureMask & TOON_LIGHT_FEATURE_SPECULAR_RAMP) !== 0) {
+      const specularRamp = lightResponse.getSpecularRamp();
+      const specularPositionValues = this.#specularPositionValues;
+      const specularFeatherValues = this.#specularFeatherValues;
+      const specularColorValues = this.#specularColorValues;
+      specularPositionValues.fill(0);
+      specularFeatherValues.fill(0);
+      specularColorValues.fill(0);
+      const specularStopCount = specularRamp.positions.length;
+      for (let stopIndex = 0; stopIndex < specularStopCount; ++stopIndex) {
+        specularPositionValues[stopIndex] = specularRamp.positions[stopIndex];
+        specularFeatherValues[stopIndex] = specularRamp.feathers[stopIndex];
+        specularColorValues.set(specularRamp.colors[stopIndex], stopIndex * 3);
+      }
+      webGL2RenderingContext.uniform1i(shaderProgram.getUniformLocation("specularStopCount"), specularStopCount);
+      webGL2RenderingContext.uniform1fv(shaderProgram.getUniformLocation("specularStopPositions"), specularPositionValues);
+      webGL2RenderingContext.uniform1fv(shaderProgram.getUniformLocation("specularStopFeathers"), specularFeatherValues);
+      webGL2RenderingContext.uniform3fv(shaderProgram.getUniformLocation("specularStopColors"), specularColorValues);
+    }
   }
   uploadDrawUniforms(shaderProgram, modelElements, isSkinned, instancedMode, jointMatrices, instanceOrigin = null) {
     this.writeUniformMatrix4(shaderProgram, "modelMatrix", modelElements);
@@ -47997,6 +48163,13 @@ var ToonRenderer = class extends Renderer3D {
       const sunDirection = writeSunOverrideDirection(state[DRAW_STATE_SUN_DIRECTION_OVERRIDE], state[DRAW_STATE_SUN_DIRECTION_SPACE], state[DRAW_STATE_SUN_DIRECTION_BLEND], modelElements, this.readViewRotationElements(), lightSet.getLightEnvironment().getSunDirection(), SUN_OVERRIDE_DIRECTION);
       this.writeUniformFloats(solidProgram, "sunDirectionOverride", 3, sunDirection[0], sunDirection[1], sunDirection[2]);
     }
+    const solidLightFeatureMask = solidEntry.lightFeatureMask !== void 0 ? solidEntry.lightFeatureMask : 0;
+    if ((solidLightFeatureMask & TOON_LIGHT_FEATURE_RAMP_ROWS) !== 0) {
+      this.writeUniformFloats(solidProgram, "rampRow", 1, state[DRAW_STATE_RAMP_ROW]);
+    }
+    if ((solidLightFeatureMask & TOON_LIGHT_FEATURE_SPECULAR_RAMP) !== 0) {
+      this.writeUniformFloats(solidProgram, "specularRampOffsetStrength", 1, state[DRAW_STATE_SPECULAR_RAMP_OFFSET_STRENGTH]);
+    }
     const materialBlock = this.readEntryMaterialBlock(drawEntry, options);
     this.bindMaterialBlock(removedDrawMask !== 0 ? this.readMaskedMaterialBlock(materialBlock, removedDrawMask) : materialBlock);
     const baseColorTexture = state[DRAW_STATE_BASE_COLOR_TEXTURE];
@@ -48092,8 +48265,14 @@ var ToonRenderer = class extends Renderer3D {
   setBandRamp(thresholds, values, isHalfLambert) {
     this.#lightSet.setBandRamp(thresholds, values, isHalfLambert);
   }
-  setRampTexture(rampTexture, isHalfLambert = true) {
-    this.#lightSet.setRampTexture(rampTexture, isHalfLambert);
+  setRampTexture(rampTexture, isHalfLambert = true, options = void 0) {
+    this.#lightSet.setRampTexture(rampTexture, isHalfLambert, options);
+  }
+  setSpecularRamp(specularRamp) {
+    this.#lightSet.setSpecularRamp(specularRamp);
+  }
+  clearSpecularRamp() {
+    this.#lightSet.clearSpecularRamp();
   }
   setLightModel(lightModel) {
     this.#lightSet.setLightModel(lightModel);
@@ -69963,6 +70142,7 @@ export {
   TOON_MAXIMUM_MORPH_TARGETS,
   TOON_MAXIMUM_POINT_LIGHTS,
   TOON_MAXIMUM_SOLID_SAMPLERS,
+  TOON_MAXIMUM_SPECULAR_RAMP_STEPS,
   TOON_MORPH_GLSL,
   SCREEN_OUTLINE_MAXIMUM_LINE_ID as TOON_SCREEN_OUTLINE_MAXIMUM_LINE_ID,
   TOON_VFX_DEFAULT_PARTICLE_CAPACITY,

@@ -46,10 +46,12 @@ let nextLightSetId = 1;
 //   setShade 는 바탕, 1 차 그늘, 2 차 그늘 셋(유니티 툰 셰이더의 Base, 1st Shade, 2nd Shade)으로, setShadeRamp 는 칸을 바로, setBandCount 는 고른 칸으로, setBandRamp 는 회색 칸으로 램프를 짓는다.
 //   setRampTexture 를 주면 칸 대신 그 텍스처의 가로(x 를 u 로, v 는 0.5)를 읽는다. (팀 포트리스 2 의 warp, 원신과 붕괴의 램프 텍스처)
 //   칸이 없으면(clearShadeRamp, setBandCount(0)) 부드러운 램버트다.
+//   setRampTexture 의 셋째 인자 { rowCount, hasSpecularRows } 로 한 장에 확산 램프 여러 줄과 반사 램프 줄을 둔다. (그리기의 rampRow, rampRowFromControl 이 줄을 고른다, ToonLightResponse 머리말)
 // - 빛마다: 해는 램프 색을 통째로 받아 그늘도 해의 색으로 물든다. 채움 빛, 점광, 스포트라이트는 램프의 밝기 단계(바닥 칸이 0, 맨 위 칸이 1)를 받아 등진 면을 밝히지 않는다.
 // - 채움 빛(fill): 그림자를 받지 않는 둘째 방향광. 방향의 뜻은 해와 같다. 기본 색 0 이면 없다.
 // - 하이라이트(정반사): 블린 퐁 pow(max(dot(N, H), 0), exponent) 를 0.5 에서 가른 단단한 점(부드러움 0)에서 그대로의 부드러운 빛(부드러움 1)까지. 색 x 세기 x 빛 색 x 빛을 받는 단계.
 //   해와 점광, 스포트라이트 모두에 선다. 기본 세기 0 이면 없다.
+//   반사 램프(setSpecularRamp 의 칸이나 램프 텍스처의 반사 줄)가 있으면 0.5 문턱과 색 대신 블린 퐁 값을 램프 좌표로 읽은 색이다. (ToonLightResponse 머리말)
 // - 림 빛(rim): pow(1 - max(dot(N, V), 0), power) 를 0.5 에서 가른 단단한 테(부드러움 0)에서 부드러운 테(1)까지. lightMask 가 1 이면 해를 받는 쪽에만. 바탕색과 상관없이 더한다.
 //   그늘 쪽 림(setShadeRimLight)은 같은 테를 해와 등진 쪽에 (테 - (dot(N, L) x 0.5 + 0.5)) 만큼 더한다. (유니티 툰 셰이더의 Antipodean(Ap) Rim Light)
 // - 빛 색 쓰기(setLightColorUsage): 색마다 빛 색을 곱할지 고른다. 끄면 그 색은 빛의 세기(0.299 R + 0.587 G + 0.114 B)만 받고, 림과 매트캡과 천사 고리와 바깥선은 빛을 받지 않는다. (유니티 툰 셰이더의 Is_LightColor_*, 기본 모두 켬)
@@ -603,6 +605,7 @@ export class ToonLightSet {
 	/**
 	 * @param { WebGLTexture | null } rampTexture - 램프 텍스처나 null.
 	 * @param { boolean } [isHalfLambert] - x 를 반 램버트로 셀지. (기본 true)
+	 * @param { object } [options] - { rowCount (확산 줄 수, 기본 1), hasSpecularRows (확산 줄 아래에 반사 줄을 같은 수만큼 두었는지, 기본 false) } (ToonLightResponse.setRampTexture)
 	 * @example <caption>코드로 그린 네 칸 램프 텍스처</caption>
 	 * import { ToonRenderer } from "./vanilla.js";
 	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
@@ -611,8 +614,8 @@ export class ToonLightSet {
 	 * const rampTexture = renderer.createTexture({ width: 4, height: 1, data: data }, { isMipmapped: false, isRepeated: false, isFiltered: false });
 	 * renderer.getLightSet().setRampTexture(rampTexture);
 	 */
-	setRampTexture(rampTexture, isHalfLambert = true) {
-		this.#lightResponse.setRampTexture(rampTexture, isHalfLambert);
+	setRampTexture(rampTexture, isHalfLambert = true, options = undefined) {
+		this.#lightResponse.setRampTexture(rampTexture, isHalfLambert, options);
 	}
 
 	//==============================================================================
@@ -623,6 +626,51 @@ export class ToonLightSet {
 	 */
 	getRampTexture() {
 		return this.#lightResponse.getRampTexture();
+	}
+
+	//==============================================================================
+	// 램프 텍스처의 줄 꼴 반환. (setRampTexture 의 options, 주지 않았으면 줄 하나)
+	//==============================================================================
+	/**
+	 * @returns { object } { rowCount, hasSpecularRows }
+	 */
+	getRampTextureOptions() {
+		return this.#lightResponse.getRampTextureOptions();
+	}
+
+	//==============================================================================
+	// 반사 램프 설정. (칸마다 자리, 선형 색, 부드러움, 칸은 2 ~ TOON_MAXIMUM_SPECULAR_RAMP_STEPS, 둘보다 적으면 비운다, ToonLightResponse.setSpecularRamp)
+	//==============================================================================
+	/**
+	 * @param { object } specularRamp - { positions (칸마다의 자리, 블린 퐁 값), colors (칸마다의 선형 [r, g, b]), feathers (칸마다의 부드러움) }
+	 * @example <caption>두 칸 반사 램프로 하이라이트를 따뜻한 색 띠로</caption>
+	 * import { ToonLightSet } from "./vanilla.js";
+	 * const lightSet = new ToonLightSet();
+	 * lightSet.setSpecular(0.6, 24);
+	 * lightSet.setSpecularRamp({ positions: [0, 0.5], colors: [[0, 0, 0], [1, 0.8, 0.6]], feathers: [0, 0.04] });
+	 * if (lightSet.getSpecularRamp().colors.length !== 2) {
+	 * 	throw new Error("unexpected specular ramp");
+	 * }
+	 */
+	setSpecularRamp(specularRamp) {
+		this.#lightResponse.setSpecularRamp(specularRamp);
+	}
+
+	//==============================================================================
+	// 반사 램프 끄기.
+	//==============================================================================
+	clearSpecularRamp() {
+		this.#lightResponse.clearSpecularRamp();
+	}
+
+	//==============================================================================
+	// 반사 램프 반환. (칸이 비면 없음)
+	//==============================================================================
+	/**
+	 * @returns { object } { positions, colors, feathers }
+	 */
+	getSpecularRamp() {
+		return this.#lightResponse.getSpecularRamp();
 	}
 
 	//==============================================================================

@@ -66,6 +66,18 @@ const SHADER_MATERIAL_KEYWORD_BIT_COUNT = 31;
 const SHADER_SCENE_KEYWORD_BIT_COUNT = 22;
 export const SHADER_VARIANT_KEY_SCALE = 4194304; // 2^SHADER_SCENE_KEYWORD_BIT_COUNT.
 
+//==============================================================================
+// 내장 샘플러 칸 하나를 두 마스크가 켰는지. (그 키워드가 켜지고 requires 키워드도 켜졌으면 참)
+//==============================================================================
+/**
+ * @param { object } sampler - Shader 가 지은 샘플러 칸. ({ name, materialBit, sceneBit, requiredMaterialBit, requiredSceneBit })
+ * @param { number } materialKeywordMask - 재질 키워드 마스크. (-1 이면 모두 켬)
+ * @param { number } sceneKeywordMask - 장면 키워드 마스크. (-1 이면 모두 켬)
+ * @returns { boolean } 켰으면 참.
+ */
+function isSamplerEnabled(sampler, materialKeywordMask, sceneKeywordMask) {
+	return ((materialKeywordMask & sampler.materialBit) !== 0 || (sceneKeywordMask & sampler.sceneBit) !== 0) && (materialKeywordMask & sampler.requiredMaterialBit) === sampler.requiredMaterialBit && (sceneKeywordMask & sampler.requiredSceneBit) === sampler.requiredSceneBit;
+}
 
 //==============================================================================
 // 셰이더. (셰이딩 모형 하나의 패스와 키워드와 소스 짓기, 유니티 Shader + 키워드 변형, three.js 프로그램 캐시 꼴)
@@ -76,6 +88,7 @@ export const SHADER_VARIANT_KEY_SCALE = 4194304; // 2^SHADER_SCENE_KEYWORD_BIT_C
 // - 두 낱말은 따로 든다. 재질 낱말은 비트 31 개(남긴 비트 포함), 장면 낱말은 비트 22 개까지이고 넘으면 지을 때 던진다. (말없이 32 비트를 넘지 않는다)
 //   변형 하나의 열쇠는 두 낱말을 한 수로 엮은 readVariantKey 다. (2^53 안의 정수, readVariantKeywordMasks 로 되푼다)
 // - 샘플러 목록은 키워드가 켜면 셰이더가 쓰는 내장 샘플러다. 재질 텍스처를 더해 SHADER_MAXIMUM_SAMPLERS 를 넘는 조합은 렌더러가 짓지 않는다.
+//   여러 키워드가 쓰는 한 샘플러는 같은 이름의 칸을 키워드마다 두고, 셀 때는 이름마다 한 번 센다. (셰이더에 한 번 선언되니)
 // - 소스 짓기는 셰이더를 지을 때 받은 함수가 한다. 공통 조각(머리, 프레임 블록, 꼭짓점 꼴, 모프, 뼈대, 인스턴스, 색 공간)과 모형 조각을 패스마다 잇는다.
 // - 간접광 길(IndirectMode)은 장면 키워드 자리다. 셰이더가 갖춘 길만 소스에 들어가고, 나머지는 hemisphere 로 그린다.
 // - 셰이더는 ShaderLibrary 에 이름으로 등록해 꺼내 쓴다. 엔진 셰이더는 "vanilla/toon", "vanilla/lit", "vanilla/skin" 이다.
@@ -132,7 +145,7 @@ export class Shader extends Object {
 	 * @param { Array<string> } [description.sceneKeywordList] - 장면 키워드 이름. (기본 없음, 22 개까지)
 	 * @param { number } [description.reservedMaterialKeywordMask] - 재질 낱말에서 키워드에 주지 않을 비트. (기본 0, 렌더러가 프로그램 칸을 고르는 비트를 재질 낱말에 같이 둘 때, 비트 31 은 쓸 수 없다)
 	 * @param { Array<string> } [description.keywordOrder] - 꺼진 키워드 이름을 내는 차례. (기본은 재질 키워드 뒤 장면 키워드, 담지 않은 키워드는 꺼져도 readDisabledKeywordList 에 나오지 않는다. 켤 때만 소스에 글을 더하는 키워드는 빼 둔다)
-	 * @param { Array<object> } [description.samplerList] - 내장 샘플러. ({ name 셰이더의 샘플러 이름, keyword 켜면 쓰는 키워드, requires 함께 켜져야 하는 키워드나 null }, 기본 없음)
+	 * @param { Array<object> } [description.samplerList] - 내장 샘플러. ({ name 셰이더의 샘플러 이름, keyword 켜면 쓰는 키워드, requires 함께 켜져야 하는 키워드나 null }, 기본 없음, 여러 키워드가 쓰는 샘플러는 같은 이름의 칸을 키워드마다 둔다, 셀 때는 이름마다 한 번)
 	 * @param { Array<string> } [description.indirectModeList] - 갖춘 간접광 길. (IndirectMode 의 값, 기본 [hemisphere])
 	 */
 	constructor(description) {
@@ -419,7 +432,8 @@ export class Shader extends Object {
 	}
 
 	//==============================================================================
-	// 두 마스크가 켠 내장 샘플러 이름. (샘플러 목록 차례)
+	// 두 마스크가 켠 내장 샘플러 이름. (샘플러 목록 차례, 같은 이름은 한 번)
+	// - 한 샘플러를 여러 키워드가 쓰면 칸을 키워드마다 두고 이름을 같게 한다. (그 가운데 하나라도 켜지면 셰이더에 한 번 선언된다)
 	//==============================================================================
 	/**
 	 * @param { number } materialKeywordMask - 재질 키워드 마스크. (-1 이면 모두 켬)
@@ -429,7 +443,7 @@ export class Shader extends Object {
 	readSamplerNameList(materialKeywordMask, sceneKeywordMask) {
 		const nameList = [];
 		for (const sampler of this.#samplerList) {
-			if (((materialKeywordMask & sampler.materialBit) !== 0 || (sceneKeywordMask & sampler.sceneBit) !== 0) && (materialKeywordMask & sampler.requiredMaterialBit) === sampler.requiredMaterialBit && (sceneKeywordMask & sampler.requiredSceneBit) === sampler.requiredSceneBit) {
+			if (isSamplerEnabled(sampler, materialKeywordMask, sceneKeywordMask) && !nameList.includes(sampler.name)) {
 				nameList.push(sampler.name);
 			}
 		}
@@ -437,7 +451,7 @@ export class Shader extends Object {
 	}
 
 	//==============================================================================
-	// 두 마스크가 켠 내장 샘플러 수.
+	// 두 마스크가 켠 내장 샘플러 수. (같은 이름은 한 번 센다, readSamplerNameList 의 길이)
 	//==============================================================================
 	/**
 	 * @param { number } materialKeywordMask - 재질 키워드 마스크. (-1 이면 모두 켬)
@@ -445,9 +459,23 @@ export class Shader extends Object {
 	 * @returns { number } 내장 샘플러 수.
 	 */
 	readSamplerCount(materialKeywordMask, sceneKeywordMask) {
+		// 그리기마다 부르니 배열을 짓지 않고 센다. (앞 칸에 같은 이름이 이미 켜졌으면 세지 않는다)
+		const samplerList = this.#samplerList;
 		let count = 0;
-		for (const sampler of this.#samplerList) {
-			if (((materialKeywordMask & sampler.materialBit) !== 0 || (sceneKeywordMask & sampler.sceneBit) !== 0) && (materialKeywordMask & sampler.requiredMaterialBit) === sampler.requiredMaterialBit && (sceneKeywordMask & sampler.requiredSceneBit) === sampler.requiredSceneBit) {
+		for (let index = 0; index < samplerList.length; ++index) {
+			const sampler = samplerList[index];
+			if (!isSamplerEnabled(sampler, materialKeywordMask, sceneKeywordMask)) {
+				continue;
+			}
+			let isCounted = false;
+			for (let previousIndex = 0; previousIndex < index; ++previousIndex) {
+				const previous = samplerList[previousIndex];
+				if (previous.name === sampler.name && isSamplerEnabled(previous, materialKeywordMask, sceneKeywordMask)) {
+					isCounted = true;
+					break;
+				}
+			}
+			if (!isCounted) {
 				count += 1;
 			}
 		}

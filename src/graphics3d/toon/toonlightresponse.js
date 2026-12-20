@@ -23,6 +23,9 @@ const System = globalThis;
 // 그늘 램프 칸 수의 상한. (셰이더의 유니폼 배열 크기)
 export const TOON_MAXIMUM_BAND_STEPS = 8;
 
+// 반사 램프 칸 수의 상한. (셰이더의 유니폼 배열 크기, setSpecularRamp)
+export const TOON_MAXIMUM_SPECULAR_RAMP_STEPS = 4;
+
 // 툰 빛 반응마다 다른 번호를 주는 셈.
 let nextLightResponseId = 1;
 
@@ -48,6 +51,15 @@ function readLightColorUsageAmount(value) {
 //   setShade 는 바탕, 1 차 그늘, 2 차 그늘 셋(유니티 툰 셰이더의 Base, 1st Shade, 2nd Shade)으로, setShadeRamp 는 칸을 바로, setBandCount 는 고른 칸으로, setBandRamp 는 회색 칸으로 램프를 짓는다.
 //   setRampTexture 를 주면 칸 대신 그 텍스처의 가로(x 를 u 로, v 는 0.5)를 읽는다. (팀 포트리스 2 의 warp, 원신과 붕괴의 램프 텍스처)
 //   칸이 없으면(clearShadeRamp, setBandCount(0)) 부드러운 램버트다.
+// - 여러 줄 램프: setRampTexture 의 셋째 인자 { rowCount, hasSpecularRows } 로 한 장에 램프 여러 줄을 둔다. (붕괴3rd 의 Multi-Channel 2D Ramp, "For both diffuse & highlight")
+//   텍스처 줄 수는 rowCount x (반사 줄이 있으면 2) 이고 줄 i 가 확산, rowCount + i 가 반사 램프다. 줄 r 은 v = (r + 0.5) / 전체 줄 수로 읽는다.
+//   그리기의 rampRow 가 줄을 고르고, rampRowFromControl 이면 컨트롤 텍스처 G x (rowCount - 1) 을 반올림한 줄이다. (한 재질에 피부, 옷, 머리카락의 램프를 섞는다)
+//   붕괴3rd (https://docswell.com/s/UnityJapan/KWLQP5-unite-tokyo-20183rd) 23 쪽 "Multi-Channel 2D Ramp", 25 쪽 "For both diffuse & highlight"
+// - 반사 램프: 하이라이트의 블린 퐁 값을 램프 좌표로 읽어 색을 고른다. (붕괴3rd 23 쪽 "Specular ramp", 언리얼 툰 프로필의 specular_ramp "Defines the specular ramp.")
+//   램프는 setSpecularRamp 의 칸(TOON_MAXIMUM_SPECULAR_RAMP_STEPS 까지, 그늘 램프 칸과 같은 셈)이나 램프 텍스처의 반사 줄이다. 둘 다 있으면 텍스처가 먼저다.
+//   반사 = 램프(블린 퐁 + 좌표 옮김).rgb x 세기 x 빛 색 x 빛을 받는 단계다. 0.5 문턱과 하이라이트 색(setSpecular 의 색)을 대신한다. (부드러움은 램프의 칸이 정한다)
+//   좌표 옮김은 그리기의 specularRampOffsetStrength x (마스크 텍스처 A x 2 - 1) 이다. (언리얼 툰 프로필의 specular_ramp_offset_texture, A 는 그늘 경계 옮김과 같은 채널을 세기만 따로 받는다)
+//   언리얼 툰 프로필 (https://dev.epicgames.com/documentation/en-us/unreal-engine/python-api/class/ToonProfileStruct)
 // - 빛마다: 해는 램프 색을 통째로 받아 그늘도 해의 색으로 물든다. 채움 빛, 점광, 스포트라이트는 램프의 밝기 단계(바닥 칸이 0, 맨 위 칸이 1)를 받아 등진 면을 밝히지 않는다.
 // - 하이라이트(정반사): 블린 퐁 pow(max(dot(N, H), 0), exponent) 를 0.5 에서 가른 단단한 점(부드러움 0)에서 그대로의 부드러운 빛(부드러움 1)까지. 색 x 세기 x 빛 색 x 빛을 받는 단계.
 //   해와 점광, 스포트라이트 모두에 선다. 기본 세기 0 이면 없다.
@@ -97,6 +109,11 @@ export class ToonLightResponse {
 	/** @private @type { Array<number> } */ #shadeFeathers; // 램프 칸의 부드러움. (첫 칸은 쓰지 않는다)
 	/** @private @type { boolean } */ #isShadeHalfLambert;
 	/** @private @type { WebGLTexture | null } */ #rampTexture;
+	/** @private @type { number } */ #rampRowCount; // 램프 텍스처의 확산 줄 수. (1 이상)
+	/** @private @type { boolean } */ #hasSpecularRampRows; // 램프 텍스처가 확산 줄 아래에 반사 줄을 같은 수만큼 가졌는지.
+	/** @private @type { Array<number> } */ #specularRampPositions; // 반사 램프 칸의 자리. (첫 칸은 쓰지 않는다)
+	/** @private @type { Array<Array<number>> } */ #specularRampColors; // 반사 램프 칸의 색. (선형 배)
+	/** @private @type { Array<number> } */ #specularRampFeathers; // 반사 램프 칸의 부드러움. (첫 칸은 쓰지 않는다)
 	/** @private @type { boolean } */ #isEnergyNormalized;
 
 	//==============================================================================
@@ -123,6 +140,11 @@ export class ToonLightResponse {
 		this.#shadeFeathers = [];
 		this.#isShadeHalfLambert = true;
 		this.#rampTexture = null;
+		this.#rampRowCount = 1;
+		this.#hasSpecularRampRows = false;
+		this.#specularRampPositions = [];
+		this.#specularRampColors = [];
+		this.#specularRampFeathers = [];
 		this.#isEnergyNormalized = false;
 		this.setShade({});
 	}
@@ -444,15 +466,92 @@ export class ToonLightResponse {
 	//==============================================================================
 	// 램프 텍스처 설정. (칸 대신 텍스처의 가로를 읽는다, null 이면 칸으로, ToonRenderer.createTexture 로 지은 것)
 	// - x 를 u 로 v 0.5 를 읽는다. 왼쪽이 그늘, 오른쪽이 빛. sRGB 로 보고 선형으로 바꾼다. 늘이지 않게 isRepeated: false 로 짓는다.
+	// - options 로 여러 줄을 둔다. 줄 수는 rowCount x (hasSpecularRows 면 2) 이고, 줄 i 가 확산, rowCount + i 가 반사 램프다. (줄 r 은 v = (r + 0.5) / 전체 줄 수)
+	//   줄 사이가 번지지 않게 isFiltered: false 로 짓거나 줄마다 높이를 여러 텍셀로 둔다. 주지 않으면 줄 하나다.
 	//==============================================================================
 	/**
 	 * @param { WebGLTexture | null } rampTexture - 램프 텍스처나 null.
 	 * @param { boolean } [isHalfLambert] - x 를 반 램버트로 셀지. (기본 true)
+	 * @param { object } [options] - { rowCount (확산 줄 수, 기본 1, 1 보다 작거나 수가 아니면 1, 소수는 버림), hasSpecularRows (확산 줄 아래에 반사 줄을 같은 수만큼 두었는지, 기본 false) }
+	 * @example <caption>확산 두 줄과 반사 두 줄을 담은 네 줄 램프 텍스처</caption>
+	 * import { ToonLightResponse } from "./vanilla.js";
+	 * const lightResponse = new ToonLightResponse();
+	 * lightResponse.setRampTexture(null, true, { rowCount: 2, hasSpecularRows: true });
+	 * const rampTextureOptions = lightResponse.getRampTextureOptions();
+	 * if (rampTextureOptions.rowCount !== 2 || rampTextureOptions.hasSpecularRows !== true) {
+	 * 	throw new Error("unexpected ramp texture options");
+	 * }
 	 */
-	setRampTexture(rampTexture, isHalfLambert = true) {
+	setRampTexture(rampTexture, isHalfLambert = true, options = undefined) {
+		const rowCount = options !== undefined && options !== null ? options.rowCount : undefined;
 		this.#rampTexture = rampTexture;
 		this.#isShadeHalfLambert = isHalfLambert === true;
+		this.#rampRowCount = typeof rowCount === "number" && System.Number.isFinite(rowCount) && rowCount >= 1 ? System.Math.floor(rowCount) : 1;
+		this.#hasSpecularRampRows = options !== undefined && options !== null && options.hasSpecularRows === true;
 		this.markChanged();
+	}
+
+	//==============================================================================
+	// 램프 텍스처의 줄 꼴 반환. (setRampTexture 의 options, 주지 않았으면 줄 하나)
+	//==============================================================================
+	/**
+	 * @returns { object } { rowCount, hasSpecularRows }
+	 */
+	getRampTextureOptions() {
+		return { rowCount: this.#rampRowCount, hasSpecularRows: this.#hasSpecularRampRows };
+	}
+
+	//==============================================================================
+	// 반사 램프 설정. (칸마다 자리, 선형 색, 부드러움, 칸은 2 ~ TOON_MAXIMUM_SPECULAR_RAMP_STEPS, 둘보다 적으면 비운다, 그늘 램프 칸과 같은 셈)
+	// - 칸은 자리(블린 퐁 값 0 ~ 1)의 오름차순이다. 첫 칸의 자리와 부드러움은 쓰지 않는다. (블린 퐁이 둘째 칸 밑이면 첫 칸 색, 보통 검정)
+	// - 반사 = 칸 색 x 세기 x 빛 색 x 빛을 받는 단계라 setSpecular 의 색과 부드러움은 쓰지 않는다. 세기와 지수는 그대로 쓴다. (세기가 0 이면 없다)
+	// - 램프 텍스처에 반사 줄이 있으면 그것이 먼저다. (setRampTexture 의 hasSpecularRows)
+	//==============================================================================
+	/**
+	 * @param { object } specularRamp - { positions (칸마다의 자리), colors (칸마다의 선형 [r, g, b]), feathers (칸마다의 부드러움, 없는 칸은 0) }
+	 * @example <caption>검정에서 따뜻한 빛, 흰 점으로 넘어가는 세 칸 반사 램프</caption>
+	 * import { ToonLightResponse, TOON_MAXIMUM_SPECULAR_RAMP_STEPS } from "./vanilla.js";
+	 * const lightResponse = new ToonLightResponse();
+	 * lightResponse.setSpecular(0.8, 32);
+	 * lightResponse.setSpecularRamp({ positions: [0, 0.35, 0.7], colors: [[0, 0, 0], [0.9, 0.6, 0.4], [1, 1, 1]], feathers: [0, 0.05, 0.02] });
+	 * if (lightResponse.getSpecularRamp().positions.length !== 3 || TOON_MAXIMUM_SPECULAR_RAMP_STEPS !== 4) {
+	 * 	throw new Error("unexpected specular ramp");
+	 * }
+	 */
+	setSpecularRamp(specularRamp) {
+		const positions = specularRamp !== undefined && specularRamp !== null && specularRamp.positions !== undefined ? specularRamp.positions : [];
+		const colors = specularRamp !== undefined && specularRamp !== null && specularRamp.colors !== undefined ? specularRamp.colors : [];
+		const feathers = specularRamp !== undefined && specularRamp !== null && specularRamp.feathers !== undefined ? specularRamp.feathers : [];
+		const stopCount = System.Math.min(positions.length, colors.length, TOON_MAXIMUM_SPECULAR_RAMP_STEPS);
+		this.#specularRampPositions = [];
+		this.#specularRampColors = [];
+		this.#specularRampFeathers = [];
+		if (stopCount >= 2) {
+			for (let stopIndex = 0; stopIndex < stopCount; ++stopIndex) {
+				const color = colors[stopIndex];
+				this.#specularRampPositions.push(positions[stopIndex]);
+				this.#specularRampColors.push([color[0], color[1], color[2]]);
+				this.#specularRampFeathers.push(feathers[stopIndex] !== undefined ? System.Math.max(0, feathers[stopIndex]) : 0);
+			}
+		}
+		this.markChanged();
+	}
+
+	//==============================================================================
+	// 반사 램프 끄기. (램프 텍스처의 반사 줄이 없으면 0.5 문턱의 하이라이트)
+	//==============================================================================
+	clearSpecularRamp() {
+		this.setSpecularRamp({ positions: [], colors: [], feathers: [] });
+	}
+
+	//==============================================================================
+	// 반사 램프 반환. (칸이 비면 없음)
+	//==============================================================================
+	/**
+	 * @returns { object } { positions, colors, feathers }
+	 */
+	getSpecularRamp() {
+		return { positions: this.#specularRampPositions, colors: this.#specularRampColors, feathers: this.#specularRampFeathers };
 	}
 
 	//==============================================================================
