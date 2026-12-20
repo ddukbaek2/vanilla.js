@@ -4,7 +4,7 @@
 const System = globalThis;
 import { Object } from "../base/object.js";
 import { ShaderProgram } from "../core/graphic/shaderprogram.js";
-import { MORPH_TARGET_MAXIMUM } from "./skinnedmodel.js";
+import { SkinnedModel, MORPH_TARGET_MAXIMUM } from "./skinnedmodel.js";
 import { JOINT_BLOCK_GLSL, JointBlockBuffer, MORPH_WEIGHT_VECTOR_COUNT } from "./jointblock.js";
 import { writeShiftedModelElements, ZERO_RENDER_ORIGIN } from "./renderer3d.js";
 import { SHADOW_PCSS_GLSL, DEFAULT_SHADOW_LIGHT_ANGULAR_RADIUS, readShadowFilterRadius, readShadowFilterSettings, createShadowDepthSampler } from "./shadowmap.js";
@@ -48,13 +48,13 @@ void applyMorphTargets(inout vec3 position, inout vec3 normal) {
 }
 `;
 
-// 스키닝 버텍스 셰이더. (모프 타깃 → 조인트 4개 가중 혼합, 어트리뷰트 위치 고정)
+// 스키닝 버텍스 셰이더. (모프 타깃 → 조인트 4개 가중 혼합, 어트리뷰트 위치는 엔진 표준 꼭짓점 꼴 ATTRIBUTE_LOCATIONS_3D, UV 는 vertexUv 의 xy)
 const SKINNED_VERTEXSHADER_SOURCE = `#version 300 es
 layout(location = 0) in vec3 vertexPosition;
 layout(location = 1) in vec3 vertexNormal;
-layout(location = 2) in vec2 vertexTextureCoordinate;
-layout(location = 3) in uvec4 vertexJoints;
-layout(location = 4) in vec4 vertexWeights;
+layout(location = 5) in vec4 vertexJoints;
+layout(location = 6) in vec4 vertexWeights;
+layout(location = 12) in vec4 vertexUv;
 uniform mat4 modelMatrix;
 uniform mat4 viewProjectionMatrix;
 uniform mat4 lightViewProjectionMatrix;
@@ -71,14 +71,14 @@ void main() {
 	vec3 morphedNormal = safeNormal;
 	applyMorphTargets(morphedPosition, morphedNormal);
 
-	mat4 skinMatrix = vertexWeights.x * jointMatrices[vertexJoints.x]
-		+ vertexWeights.y * jointMatrices[vertexJoints.y]
-		+ vertexWeights.z * jointMatrices[vertexJoints.z]
-		+ vertexWeights.w * jointMatrices[vertexJoints.w];
+	mat4 skinMatrix = vertexWeights.x * jointMatrices[int(vertexJoints.x)]
+		+ vertexWeights.y * jointMatrices[int(vertexJoints.y)]
+		+ vertexWeights.z * jointMatrices[int(vertexJoints.z)]
+		+ vertexWeights.w * jointMatrices[int(vertexJoints.w)];
 	vec4 skinnedPosition = modelMatrix * skinMatrix * vec4(morphedPosition, 1.0);
 	worldPosition = skinnedPosition.xyz;
 	worldNormal = normalize(mat3(modelMatrix) * mat3(skinMatrix) * normalize(morphedNormal));
-	fragmentTextureCoordinate = vertexTextureCoordinate;
+	fragmentTextureCoordinate = vertexUv.xy;
 	lightSpacePosition = lightViewProjectionMatrix * skinnedPosition;
 	gl_Position = viewProjectionMatrix * skinnedPosition;
 }
@@ -234,11 +234,11 @@ void main() {
 }
 `;
 
-// 깊이 전용 스키닝 버텍스 셰이더. (섀도우 맵 캐스팅, 모프 타깃 포함)
+// 깊이 전용 스키닝 버텍스 셰이더. (섀도우 맵 캐스팅, 모프 타깃 포함, 엔진 표준 꼭짓점 꼴)
 const SKINNED_DEPTH_VERTEXSHADER_SOURCE = `#version 300 es
 layout(location = 0) in vec3 vertexPosition;
-layout(location = 3) in uvec4 vertexJoints;
-layout(location = 4) in vec4 vertexWeights;
+layout(location = 5) in vec4 vertexJoints;
+layout(location = 6) in vec4 vertexWeights;
 uniform mat4 modelMatrix;
 uniform mat4 lightViewProjectionMatrix;
 ${JOINT_BLOCK_GLSL}
@@ -247,10 +247,10 @@ void main() {
 	vec3 morphedPosition = vertexPosition;
 	vec3 morphedNormal = vec3(0.0, 1.0, 0.0);
 	applyMorphTargets(morphedPosition, morphedNormal);
-	mat4 skinMatrix = vertexWeights.x * jointMatrices[vertexJoints.x]
-		+ vertexWeights.y * jointMatrices[vertexJoints.y]
-		+ vertexWeights.z * jointMatrices[vertexJoints.z]
-		+ vertexWeights.w * jointMatrices[vertexJoints.w];
+	mat4 skinMatrix = vertexWeights.x * jointMatrices[int(vertexJoints.x)]
+		+ vertexWeights.y * jointMatrices[int(vertexJoints.y)]
+		+ vertexWeights.z * jointMatrices[int(vertexJoints.z)]
+		+ vertexWeights.w * jointMatrices[int(vertexJoints.w)];
 	gl_Position = lightViewProjectionMatrix * modelMatrix * skinMatrix * vec4(morphedPosition, 1.0);
 }
 `;
@@ -262,11 +262,11 @@ void main() {
 }
 `;
 
-// 와이어프레임 버텍스 셰이더. (모프 + 스키닝을 그대로 따르는 선 출력)
+// 와이어프레임 버텍스 셰이더. (모프 + 스키닝을 그대로 따르는 선 출력, 엔진 표준 꼭짓점 꼴)
 const SKINNED_WIREFRAME_VERTEXSHADER_SOURCE = `#version 300 es
 layout(location = 0) in vec3 vertexPosition;
-layout(location = 3) in uvec4 vertexJoints;
-layout(location = 4) in vec4 vertexWeights;
+layout(location = 5) in vec4 vertexJoints;
+layout(location = 6) in vec4 vertexWeights;
 uniform mat4 modelMatrix;
 uniform mat4 viewProjectionMatrix;
 ${JOINT_BLOCK_GLSL}
@@ -275,10 +275,10 @@ void main() {
 	vec3 morphedPosition = vertexPosition;
 	vec3 morphedNormal = vec3(0.0, 1.0, 0.0);
 	applyMorphTargets(morphedPosition, morphedNormal);
-	mat4 skinMatrix = vertexWeights.x * jointMatrices[vertexJoints.x]
-		+ vertexWeights.y * jointMatrices[vertexJoints.y]
-		+ vertexWeights.z * jointMatrices[vertexJoints.z]
-		+ vertexWeights.w * jointMatrices[vertexJoints.w];
+	mat4 skinMatrix = vertexWeights.x * jointMatrices[int(vertexJoints.x)]
+		+ vertexWeights.y * jointMatrices[int(vertexJoints.y)]
+		+ vertexWeights.z * jointMatrices[int(vertexJoints.z)]
+		+ vertexWeights.w * jointMatrices[int(vertexJoints.w)];
 	gl_Position = viewProjectionMatrix * modelMatrix * skinMatrix * vec4(morphedPosition, 1.0);
 }
 `;
@@ -406,6 +406,7 @@ export class SkinnedModelRenderer extends Object {
 	/** @private @type { number } */ #appliedQualityChangeSerial = -1; // 마지막으로 건 품질 설정의 바뀜 차례 번호. (-1 이면 다음에 건다)
 	/** @private @type { number } */ #lightAngularRadius = DEFAULT_SHADOW_LIGHT_ANGULAR_RADIUS; // PCSS 빛 각반지름. (라디안, setShadowMap 의 넷째 인자)
 	/** @private @type { WebGLSampler | null } */ #shadowDepthSampler = null; // PCSS 변형이 그림자 유닛을 날 깊이로 읽을 때 묶는 샘플러 객체. (처음 쓸 때 짓는다)
+	/** @private @type { WeakMap<ShaderProgram, object | null> } */ #vertexLayoutTable = new System.WeakMap(); // 프로그램마다 읽는 꼭짓점 꼴. (SkinnedModel.readVertexLayout, 표준 꼴이면 null, 처음 그릴 때 읽는다)
 
 	//==============================================================================
 	// 생성.
@@ -414,7 +415,7 @@ export class SkinnedModelRenderer extends Object {
 	 * @constructor
 	 * @param { WebGL2RenderingContext } webGL2RenderingContext WebGL2 렌더링 컨텍스트.
 	 * @param { string | null } fragmentShaderSource 대체 프래그먼트 셰이더 소스. (null 이면 기본 PBR)
-	 * @param { string | null } vertexShaderSource 대체 버텍스 셰이더 소스. (null 이면 기본 스키닝, 같은 어트리뷰트 / 출력 규약을 지켜야 한다)
+	 * @param { string | null } vertexShaderSource 대체 버텍스 셰이더 소스. (null 이면 기본 스키닝, 같은 출력 규약을 지켜야 한다. 어트리뷰트는 이름으로 찾아 붙인다: 엔진 표준 꼭짓점 꼴 ATTRIBUTE_LOCATIONS_3D 의 vertexPosition 0, vertexNormal 1, vertexJoints 5(vec4), vertexWeights 6, vertexUv 12(xy UV, zw 2 번 UV)면 드로어블의 버텍스 어레이로 그대로 그리고, 옛 꼴(vertexTextureCoordinate 2, vertexJoints 3 의 uvec4, vertexWeights 4)이나 다른 자리면 그 자리와 형식에 맞춘 버텍스 어레이를 따로 지어 그린다)
 	 * @param { Shader | null } [shader] 그릴 셰이더. (기본 null 이면 대체 소스가 없을 때 "vanilla/lit", 주면 그 셰이더의 forward 와 shadowCaster 패스로 그리고 대체 소스가 있으면 그것이 먼저다)
 	 * @example <caption>같은 스키닝 경로 위에 다른 프래그먼트 셰이더 세우기</caption>
 	 * import { SkinnedModel, SkinnedModelRenderer } from "./build/vanilla.js";
@@ -556,6 +557,7 @@ export class SkinnedModelRenderer extends Object {
 			webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
 		}
 		const isShadowDepthRead = this.applyShadowFilterUniforms(shaderProgram);
+		const vertexLayout = this.readVertexLayout(shaderProgram);
 
 		const skinList = skinnedModel.getSkinList();
 		const drawableList = skinnedModel.getDrawableList();
@@ -564,7 +566,7 @@ export class SkinnedModelRenderer extends Object {
 			this.uploadJointMatrices(skin.jointMatrixArray);
 			this.applyMorphUniforms(shaderProgram, drawable);
 			drawable.material.apply(shaderProgram);
-			webGL2RenderingContext.bindVertexArray(drawable.vertexArray);
+			webGL2RenderingContext.bindVertexArray(skinnedModel.readDrawableVertexArray(drawable, vertexLayout));
 			if (drawable.isIndexed) {
 				webGL2RenderingContext.drawElements(webGL2RenderingContext.TRIANGLES, drawable.indexCount, drawable.indexComponentType, drawable.indexByteOffset);
 			}
@@ -637,13 +639,14 @@ export class SkinnedModelRenderer extends Object {
 		const modelMatrixLocation = depthShaderProgram.getUniformLocation("modelMatrix");
 		const shiftedModelElements = this.readShiftedModelElements(modelMatrixElements, worldOffset);
 		webGL2RenderingContext.uniformMatrix4fv(modelMatrixLocation, false, shiftedModelElements);
+		const vertexLayout = this.readVertexLayout(depthShaderProgram);
 		const skinList = skinnedModel.getSkinList();
 		const drawableList = skinnedModel.getDrawableList();
 		for (const drawable of drawableList) {
 			const skin = skinList[drawable.skinIndex];
 			this.uploadJointMatrices(skin.jointMatrixArray);
 			this.applyMorphUniforms(depthShaderProgram, drawable);
-			webGL2RenderingContext.bindVertexArray(drawable.vertexArray);
+			webGL2RenderingContext.bindVertexArray(skinnedModel.readDrawableVertexArray(drawable, vertexLayout));
 			if (drawable.isIndexed) {
 				webGL2RenderingContext.drawElements(webGL2RenderingContext.TRIANGLES, drawable.indexCount, drawable.indexComponentType, drawable.indexByteOffset);
 			}
@@ -1183,6 +1186,23 @@ export class SkinnedModelRenderer extends Object {
 	 */
 	getWireframeShaderProgram() {
 		return this.#wireframeShaderProgram;
+	}
+
+	//==============================================================================
+	// 프로그램이 읽는 꼭짓점 꼴. (SkinnedModel.readVertexLayout 을 프로그램마다 한 번 읽어 담아 둔다, 표준 꼴이면 null)
+	//==============================================================================
+	/**
+	 * @param { ShaderProgram } shaderProgram 그릴 프로그램.
+	 * @returns { object | null } 꼴. (SkinnedModel.readDrawableVertexArray 에 넘긴다)
+	 * @private
+	 */
+	readVertexLayout(shaderProgram) {
+		if (this.#vertexLayoutTable.has(shaderProgram)) {
+			return this.#vertexLayoutTable.get(shaderProgram);
+		}
+		const vertexLayout = SkinnedModel.readVertexLayout(shaderProgram);
+		this.#vertexLayoutTable.set(shaderProgram, vertexLayout);
+		return vertexLayout;
 	}
 
 	//==============================================================================

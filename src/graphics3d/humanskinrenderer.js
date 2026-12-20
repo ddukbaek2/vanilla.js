@@ -608,13 +608,13 @@ void main() {
 }
 `;
 
-// 피부 버텍스 셰이더. (기본 스키닝 / 모프 경로 + 머리카락 흔들림, 카드 탄젠트 아틀라스의 가닥 좌표(a)가 클수록(끝) 크게 흔든다)
+// 피부 버텍스 셰이더. (기본 스키닝 / 모프 경로 + 머리카락 흔들림, 카드 탄젠트 아틀라스의 가닥 좌표(a)가 클수록(끝) 크게 흔든다, 엔진 표준 꼭짓점 꼴)
 const SKIN_VERTEXSHADER_SOURCE = `#version 300 es
 layout(location = 0) in vec3 vertexPosition;
 layout(location = 1) in vec3 vertexNormal;
-layout(location = 2) in vec2 vertexTextureCoordinate;
-layout(location = 3) in uvec4 vertexJoints;
-layout(location = 4) in vec4 vertexWeights;
+layout(location = 5) in vec4 vertexJoints;
+layout(location = 6) in vec4 vertexWeights;
+layout(location = 12) in vec4 vertexUv;
 uniform mat4 modelMatrix;
 uniform mat4 viewProjectionMatrix;
 uniform mat4 lightViewProjectionMatrix;
@@ -634,15 +634,15 @@ void main() {
 	vec3 morphedNormal = safeNormal;
 	applyMorphTargets(morphedPosition, morphedNormal);
 
-	mat4 skinMatrix = vertexWeights.x * jointMatrices[vertexJoints.x]
-		+ vertexWeights.y * jointMatrices[vertexJoints.y]
-		+ vertexWeights.z * jointMatrices[vertexJoints.z]
-		+ vertexWeights.w * jointMatrices[vertexJoints.w];
+	mat4 skinMatrix = vertexWeights.x * jointMatrices[int(vertexJoints.x)]
+		+ vertexWeights.y * jointMatrices[int(vertexJoints.y)]
+		+ vertexWeights.z * jointMatrices[int(vertexJoints.z)]
+		+ vertexWeights.w * jointMatrices[int(vertexJoints.w)];
 	vec4 skinnedPosition = modelMatrix * skinMatrix * vec4(morphedPosition, 1.0);
 
 	// 머리카락 흔들림. (hairSway: x 진폭(m), y 시간, z 주파수, 가닥 끝일수록, 낮은 주파수 여러 겹)
 	if (shadingMode == ${SKIN_SHADING_HAIR} && hairSway.x > 0.0) {
-		float strandCoordinate = textureLod(layerNormalTexture, vertexTextureCoordinate, 0.0).a;
+		float strandCoordinate = textureLod(layerNormalTexture, vertexUv.xy, 0.0).a;
 		float tip = strandCoordinate * strandCoordinate;
 		float phase = skinnedPosition.x * 7.0 + skinnedPosition.y * 5.0 + hairSway.y * hairSway.z;
 		vec3 offset = vec3(sin(phase) * 0.6 + sin(phase * 2.3 + 1.7) * 0.25, -abs(sin(phase * 0.7 + 0.4)) * 0.12, cos(phase * 1.3) * 0.35);
@@ -650,18 +650,18 @@ void main() {
 	}
 	worldPosition = skinnedPosition.xyz;
 	worldNormal = normalize(mat3(modelMatrix) * mat3(skinMatrix) * normalize(morphedNormal));
-	fragmentTextureCoordinate = vertexTextureCoordinate;
+	fragmentTextureCoordinate = vertexUv.xy;
 	lightSpacePosition = lightViewProjectionMatrix * skinnedPosition;
 	gl_Position = viewProjectionMatrix * skinnedPosition;
 }
 `;
 
-// 컷아웃 깊이 버텍스 셰이더. (섀도우 맵 캐스팅, 머리카락 / 속눈썹의 투명 영역을 오파시티로 제거하기 위해 UV 를 넘긴다)
+// 컷아웃 깊이 버텍스 셰이더. (섀도우 맵 캐스팅, 머리카락 / 속눈썹의 투명 영역을 오파시티로 제거하기 위해 UV 를 넘긴다, 엔진 표준 꼭짓점 꼴)
 const CUTOUT_DEPTH_VERTEXSHADER_SOURCE = `#version 300 es
 layout(location = 0) in vec3 vertexPosition;
-layout(location = 2) in vec2 vertexTextureCoordinate;
-layout(location = 3) in uvec4 vertexJoints;
-layout(location = 4) in vec4 vertexWeights;
+layout(location = 5) in vec4 vertexJoints;
+layout(location = 6) in vec4 vertexWeights;
+layout(location = 12) in vec4 vertexUv;
 uniform mat4 modelMatrix;
 uniform mat4 lightViewProjectionMatrix;
 ${JOINT_BLOCK_GLSL}
@@ -671,11 +671,11 @@ void main() {
 	vec3 morphedPosition = vertexPosition;
 	vec3 morphedNormal = vec3(0.0, 1.0, 0.0);
 	applyMorphTargets(morphedPosition, morphedNormal);
-	mat4 skinMatrix = vertexWeights.x * jointMatrices[vertexJoints.x]
-		+ vertexWeights.y * jointMatrices[vertexJoints.y]
-		+ vertexWeights.z * jointMatrices[vertexJoints.z]
-		+ vertexWeights.w * jointMatrices[vertexJoints.w];
-	fragmentTextureCoordinate = vertexTextureCoordinate;
+	mat4 skinMatrix = vertexWeights.x * jointMatrices[int(vertexJoints.x)]
+		+ vertexWeights.y * jointMatrices[int(vertexJoints.y)]
+		+ vertexWeights.z * jointMatrices[int(vertexJoints.z)]
+		+ vertexWeights.w * jointMatrices[int(vertexJoints.w)];
+	fragmentTextureCoordinate = vertexUv.xy;
 	gl_Position = lightViewProjectionMatrix * modelMatrix * skinMatrix * vec4(morphedPosition, 1.0);
 }
 `;
