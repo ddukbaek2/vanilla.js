@@ -19,6 +19,7 @@
 - 툰 그리기 꼴에 컨트롤 텍스처 controlTexture(R 채널은 머리카락 하이라이트 이동, 나머지 채널은 뒤 기능의 자리)와 이동 배 hairShiftScale(기본 0 이면 꺼짐)을 더했다. hairShiftTexture 만 주면 이동 배 1 로 그려 화면이 전과 같다.
 - 프레임 시각 setFrameTime, getFrameTime 을 여러 셰이딩 모형이 같이 쓰는 Renderer3D 로 옮겼다. ToonRenderer 에서도 상속으로 그대로 쓴다.
 - 툰 그늘 경계 옮김과 밝기 천장, 빛 색 쓰기 몫: drawMesh 꼴에 shadeGradeStrength(기본 0 이면 끔, maskTexture 의 A 를 (A x 2 - 1) x 세기로 빛을 받는 몫에 더해 그늘 경계를 옮김, 해, 채움 빛, 점광 모두)와 maximumBrightness(기본 0 이면 끔, 확산 몫을 바탕색 x 그 값 위로 올리지 않음, minimumBrightness 와 함께면 둘 사이로 묶음)를 더했다. setLightColorUsage 가 칸마다 참 거짓 말고 0 ~ 1 수도 받아 그 몫만큼 빛 색을 섞고(바깥선 포함, true 는 1, false 는 0), ToonRenderer, ToonLightSet, ToonLightResponse 에 setLightColorUsageAmount 를, ToonLightSet, ToonLightResponse 에 getLightColorUsageAmount 를 더했다. 두 꼴은 켤 때만 몸 셰이더에 셈이 들어가는 갈래(재질 낱말 비트 15, 16)라 주지 않은 그리기는 셰이더 글과 화면이 그대로다. composeToonProgramSources 에 마지막 인자 enabledFeatures 가 늘었다.
+- SkinnedModel 드로어블을 엔진 표준 꼭짓점 꼴(ATTRIBUTE_LOCATIONS_3D, 관절 5, 가중치 6, UV 12 의 xy, 둘째 UV 12 의 zw)로 지어 같은 모형을 어느 셰이딩 모형으로도 그릴 자리를 만들었다. GLB TEXCOORD_1 과 FBX 두 번째 UV 레이어를 메시 서술 secondTextureCoordinates 로 읽는다(라이트맵 UV 자리). 스키닝 PBR 과 사람 피부의 정점 셰이더가 그 꼴을 읽고 화면은 전과 같다. 옛 꼴(0 위치, 1 노멀, 2 UV, 3 관절, 4 가중치)로 쓴 사용자 정점 셰이더는 그 꼴에 맞춘 버텍스 어레이로 그대로 그린다(SkinnedModel.readVertexLayout, readDrawableVertexArray 더함).
 - 툰 기능 덜기: ToonRenderer.setFeatureQualityMask, getFeatureQualityMask, ToonRenderer.readFeatureQualityMask, 품질 항목 toonFeatureMask 를 따름(꺼진 기능은 셰이더에서 빠짐). 프레임 통계 ambientOcclusionSkippedDrawCount.
 - 그림자 품질 항목을 렌더러가 따른다: 해 그림자 판 해상도(ShadowMap), 점광 그림자 아틀라스 해상도(ShadowAtlas), 그림자 받기 켬과 끔(shadowEnabled, localShadowEnabled, 끄면 드리우개 패스를 건너뜀), 점광 한도(pointLightLimit), 해 그림자 거르기(shadowFilter). 실행 중 바꾸면 다음 프레임에 걸리고, 설정 함수를 직접 부른 항목은 그 값을 지킨다.
 - 해 그림자 거르기에 hard(비교 한 번, 유니티 URP 부드러운 그림자 끔과 같음)와 PCSS 16, 32 탭(가린 것 찾기, 빛 크기에 따른 반그림자)을 더했다. 툰, 스킨 PBR, 사람 피부 렌더러가 같은 그림자 셰이더 조각과 같은 치우침 셈을 쓴다. 빛 크기는 setLightAngularRadius, 미리 짓기에 shadowFilterList 옵션. 툰 셰이더 기능 변형 비트 softShadow 1024, shadowCompare 2048. 점광 아틀라스는 3x3 PCF 그대로다.
@@ -60,6 +61,7 @@
 - 카메라 상대 렌더링은 기본 꺼짐이라 바꿀 것이 없다. 큰 좌표 장면은 켜고, 행렬에는 가까운 자리만 두고 큰 자리는 worldOffset 에 준다. 줌마다 앞뒤 거리를 손으로 바꾸던 곳은 Camera3D.fitClipDistances 로 바꿀 수 있다.
 - 엔진 길(screenMsaaPath = ScreenMsaaPath.engine)을 고르면 캔버스를 antialias 없이 지으므로 getContextAttributes().antialias 대신 Graphic.getScreenSampleCount() 를 쓴다. 품질 단계를 따르지 않고 값을 고정하려면 그 객체의 설정 함수를 부르거나 setQualityFollowing(false).
 - 옮기는 법: Experimental.SaveGameManager 같은 옛 자리는 0.4.3 한 판 동안 @deprecated 로 같은 것을 다시 내보내고 다음 판에 뺀다. import { SaveGameManager } from "./build/vanilla.js" 로 바꾼다.
+- SkinnedModel 의 drawable.vertexArray 는 이제 엔진 표준 꼭짓점 꼴이다. 그것을 옛 꼴(0 위치, 1 노멀, 2 UV, 3 관절, 4 가중치) 셰이더로 직접 묶어 그리던 코드는 셰이더를 표준 꼴로 바꾸거나 SkinnedModel.readVertexLayout 과 readDrawableVertexArray 로 그 셰이더에 맞춘 버텍스 어레이를 받는다. SkinnedModelRenderer 생성자로 넘긴 사용자 셰이더는 엔진이 알아서 맞추니 바꿀 것이 없다.
 
 # 0.4.2 (2026-12-09)
 
