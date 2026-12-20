@@ -64149,6 +64149,26 @@ var DRAW_PART_OUTLINE2 = 1;
 var DRAW_PART_BODY2 = 2;
 var DRAW_PART_ALL2 = 3;
 var INSTANCE_BUFFER_SPHERE3 = [0, 0, 0, 0];
+var RENDER_QUEUE_OPAQUE = 2e3;
+var RENDER_QUEUE_ALPHA_TEST = 2450;
+var RENDER_QUEUE_TRANSPARENT = 3e3;
+var SORT_KEY_COUNT = 6;
+var MATERIAL_EXTRA_PASS_LIST = System161.Object.freeze([ShaderPass.outline]);
+function readItemRenderQueue(material, isTransparent, alphaCutoff) {
+  const renderQueue = material !== null ? material.getRenderQueue() : -1;
+  if (renderQueue >= 0) {
+    return renderQueue;
+  }
+  if (isTransparent) {
+    return RENDER_QUEUE_TRANSPARENT;
+  }
+  return alphaCutoff > 0 ? RENDER_QUEUE_ALPHA_TEST : RENDER_QUEUE_OPAQUE;
+}
+__name(readItemRenderQueue, "readItemRenderQueue");
+function readItemShader(renderer, material) {
+  return renderer.getShader();
+}
+__name(readItemShader, "readItemShader");
 function writeCasterRecord(record, item) {
   const state = item.state;
   const material = state[DRAW_STATE_MATERIAL];
@@ -64303,7 +64323,7 @@ function writeRecordValues(values, offset, source, count) {
 }
 __name(writeRecordValues, "writeRecordValues");
 function compareTransparentEntry(entry, other) {
-  return other.averageDepth - entry.averageDepth;
+  return entry.renderQueue - other.renderQueue || other.averageDepth - entry.averageDepth;
 }
 __name(compareTransparentEntry, "compareTransparentEntry");
 function setListLength(list, length) {
@@ -64328,10 +64348,10 @@ function isSameValues(values, other) {
   return true;
 }
 __name(isSameValues, "isSameValues");
-var ToonDrawStage = System161.Object.freeze({ beforeOpaque: "beforeOpaque", afterOpaque: "afterOpaque", afterOutline: "afterOutline", afterTransparent: "afterTransparent", afterPostProcess: "afterPostProcess" });
-var ToonDrawItem = class {
+var DrawStage3D = System161.Object.freeze({ beforeOpaque: "beforeOpaque", afterOpaque: "afterOpaque", afterOutline: "afterOutline", afterTransparent: "afterTransparent", afterPostProcess: "afterPostProcess" });
+var DrawItem3D = class {
   static {
-    __name(this, "ToonDrawItem");
+    __name(this, "DrawItem3D");
   }
   #mesh;
   #modelMatrix;
@@ -64410,9 +64430,9 @@ var ToonDrawItem = class {
     return renderer.readHeldDrawEntry(this.#entry);
   }
 };
-var ToonDrawQueue = class {
+var DrawQueue3D = class {
   static {
-    __name(this, "ToonDrawQueue");
+    __name(this, "DrawQueue3D");
   }
   #itemList;
   #passList;
@@ -64421,7 +64441,7 @@ var ToonDrawQueue = class {
   #opaqueItemList;
   #itemCount;
   #batchMatrixCount;
-  #outlineBatchCount;
+  #extraPassBatchCount;
   #lineMatrixCount;
   #sortKeys;
   #sortOrder;
@@ -64429,7 +64449,7 @@ var ToonDrawQueue = class {
   #opaqueScratch;
   #isResolved;
   #batchMatrices;
-  #outlineBatches;
+  #extraPassBatches;
   #lineIds;
   #lineMatrices;
   #opaqueStorage;
@@ -64457,7 +64477,7 @@ var ToonDrawQueue = class {
     this.#itemList = [];
     this.#itemCount = 0;
     this.#batchMatrixCount = 0;
-    this.#outlineBatchCount = 0;
+    this.#extraPassBatchCount = 0;
     this.#lineMatrixCount = 0;
     this.#passList = [];
     this.#screenOutline = null;
@@ -64469,7 +64489,7 @@ var ToonDrawQueue = class {
     this.#opaqueScratch = [];
     this.#isResolved = false;
     this.#batchMatrices = [];
-    this.#outlineBatches = [];
+    this.#extraPassBatches = [];
     this.#lineIds = [];
     this.#lineMatrices = [];
     this.#opaqueStorage = [];
@@ -64512,6 +64532,10 @@ var ToonDrawQueue = class {
       if (item.isAfterPostProcess) {
         afterPostProcessItemCount += 1;
       }
+      const material = state[DRAW_STATE_MATERIAL];
+      item.shader = readItemShader(renderer, material);
+      item.renderQueue = readItemRenderQueue(material, item.isTransparent, state[DRAW_STATE_ALPHA_CUTOFF]);
+      item.castsShadow = state[DRAW_STATE_CASTS_SHADOW] && (material === null || material.getCastsShadow()) && item.shader.hasPass(ShaderPass.shadowCaster);
       item.materialBlock = null;
       item.mirrorSign = 0;
       if (!item.isTransparent && item.modelMatrix !== null) {
@@ -64520,7 +64544,7 @@ var ToonDrawQueue = class {
         item.mirrorSign = isMirrored >= 0 ? isMirrored : readMatrixDeterminant(item.modelMatrix.getElements()) < 0 ? 1 : 0;
       }
       item.alphaTestBlock = null;
-      if (!item.isTransparent && state[DRAW_STATE_CASTS_SHADOW] && state[DRAW_STATE_ALPHA_CUTOFF] > 0) {
+      if (!item.isTransparent && item.castsShadow && state[DRAW_STATE_ALPHA_CUTOFF] > 0) {
         item.alphaTestBlock = item.materialBlock !== null ? item.materialBlock : renderer.readEntryMaterialBlock(entry, item.options);
       }
     }
@@ -64551,7 +64575,7 @@ var ToonDrawQueue = class {
     const itemCount = this.#itemCount;
     let item = itemList[itemCount];
     if (item === void 0) {
-      item = { mesh: null, modelMatrix: null, instances: null, instanceBuffer: null, instanceCount: 0, options: null, drawItem: null, entry: null, heldEntry: null, heldRenderer: null, state: null, isTransparent: false, isAfterPostProcess: false, materialBlock: null, alphaTestBlock: null, mirrorSign: 0, isStaticCaster: false, depthPosition: { x: 0, y: 0, z: 0 }, depth: 0 };
+      item = { mesh: null, modelMatrix: null, instances: null, instanceBuffer: null, instanceCount: 0, options: null, drawItem: null, entry: null, heldEntry: null, heldRenderer: null, state: null, isTransparent: false, isAfterPostProcess: false, shader: null, renderQueue: 0, castsShadow: false, materialBlock: null, alphaTestBlock: null, mirrorSign: 0, isStaticCaster: false, depthPosition: { x: 0, y: 0, z: 0 }, depth: 0 };
       itemList.push(item);
     }
     item.mesh = mesh;
@@ -64586,7 +64610,7 @@ var ToonDrawQueue = class {
         const instanceLayout = item.instanceBuffer !== null ? item.instanceBuffer.layout : null;
         const lightSet = state[DRAW_STATE_LIGHT_SET] !== null ? state[DRAW_STATE_LIGHT_SET] : renderer.getLightSet();
         const isBodyDrawn = state[DRAW_STATE_IS_BODY_DRAWN];
-        const isShadowAlphaTested = !item.isTransparent && !item.isAfterPostProcess && state[DRAW_STATE_CASTS_SHADOW] && state[DRAW_STATE_ALPHA_CUTOFF] > 0;
+        const isShadowAlphaTested = !item.isTransparent && !item.isAfterPostProcess && item.castsShadow && state[DRAW_STATE_ALPHA_CUTOFF] > 0;
         const mesh = item.mesh;
         const hasMorphTargets = mesh.morph !== void 0 && mesh.morph !== null;
         for (let morphState = 0; morphState < 2; ++morphState) {
@@ -64671,7 +64695,7 @@ var ToonDrawQueue = class {
   }
   addPass(stage, callback) {
     this.#passList.push({ stage, callback });
-    if (stage === ToonDrawStage.afterPostProcess) {
+    if (stage === DrawStage3D.afterPostProcess) {
       this.#hasAfterPostProcessPass = true;
     }
   }
@@ -64694,7 +64718,7 @@ var ToonDrawQueue = class {
     }
   }
   createItem(mesh, modelMatrix, options = {}) {
-    return new ToonDrawItem(mesh, modelMatrix, options);
+    return new DrawItem3D(mesh, modelMatrix, options);
   }
   addItem(drawItem) {
     const mesh = drawItem.getMesh();
@@ -64814,7 +64838,7 @@ var ToonDrawQueue = class {
     let casterCount = 0;
     for (let index = 0; index < opaqueItemList.length; ++index) {
       const item = opaqueItemList[index];
-      if (item.state[DRAW_STATE_CASTS_SHADOW]) {
+      if (item.castsShadow) {
         casterList[casterCount] = item;
         casterCount += 1;
       }
@@ -64857,7 +64881,7 @@ var ToonDrawQueue = class {
     let casterIndex = 0;
     for (let index = 0; index < this.#itemCount; ++index) {
       const item = itemList[index];
-      if (item.isTransparent || item.isAfterPostProcess || !item.state[DRAW_STATE_CASTS_SHADOW]) {
+      if (item.isTransparent || item.isAfterPostProcess || !item.castsShadow) {
         continue;
       }
       if (casterIndex >= recordList.length) {
@@ -65069,7 +65093,7 @@ var ToonDrawQueue = class {
     }
   }
   drawAfterPostProcessItems(renderer, viewElements, renderOrigin) {
-    this.runPasses(renderer, ToonDrawStage.afterPostProcess);
+    this.runPasses(renderer, DrawStage3D.afterPostProcess);
     if (this.#afterPostProcessItemCount === 0) {
       return;
     }
@@ -65112,17 +65136,19 @@ var ToonDrawQueue = class {
       if (entry === null) {
         entry = entryPool[entryCount];
         if (entry === void 0) {
-          entry = { depthSum: 0, itemList: [], itemCount: 0, isDepthPrepassed: false, group: null, averageDepth: 0 };
+          entry = { depthSum: 0, itemList: [], itemCount: 0, isDepthPrepassed: false, group: null, averageDepth: 0, renderQueue: 0 };
           entryPool.push(entry);
         }
         entry.depthSum = 0;
         entry.itemCount = 0;
         entry.isDepthPrepassed = false;
         entry.group = group;
+        entry.renderQueue = item.renderQueue;
         entryList[entryCount] = entry;
         entryCount += 1;
       }
       entry.depthSum += item.depth;
+      entry.renderQueue = System161.Math.min(entry.renderQueue, item.renderQueue);
       entry.itemList[entry.itemCount] = item;
       entry.itemCount += 1;
       entry.isDepthPrepassed = entry.isDepthPrepassed || item.state[DRAW_STATE_IS_DEPTH_PREPASSED];
@@ -65302,10 +65328,10 @@ var ToonDrawQueue = class {
     this.resolveItems(renderer);
     const itemList = this.#itemList;
     const webGL2RenderingContext = renderer.getWebGL2RenderingContext();
-    this.runPasses(renderer, ToonDrawStage.beforeOpaque);
-    const outlineBatches = this.#outlineBatches;
+    this.runPasses(renderer, DrawStage3D.beforeOpaque);
+    const extraPassBatches = this.#extraPassBatches;
     const batchMatrices = this.#batchMatrices;
-    this.#outlineBatchCount = 0;
+    this.#extraPassBatchCount = 0;
     this.#batchMatrixCount = 0;
     const opaqueItemList = this.readOpaqueItemList();
     let itemIndex = 0;
@@ -65331,38 +65357,37 @@ var ToonDrawQueue = class {
       } else {
         renderer.drawMeshBatch(item.mesh, batchMatrices, start, count, item.options, DRAW_PART_BODY2, slotIndex);
       }
-      if (item.state[DRAW_STATE_HAS_OUTLINE] && item.mesh.outlineVertexArray !== null) {
-        const offset = this.#outlineBatchCount;
-        outlineBatches[offset] = item;
-        outlineBatches[offset + 1] = start;
-        outlineBatches[offset + 2] = count;
-        outlineBatches[offset + 3] = slotIndex;
-        this.#outlineBatchCount = offset + 4;
+      if (this.hasExtraPass(item)) {
+        const offset = this.#extraPassBatchCount;
+        extraPassBatches[offset] = item;
+        extraPassBatches[offset + 1] = start;
+        extraPassBatches[offset + 2] = count;
+        extraPassBatches[offset + 3] = slotIndex;
+        this.#extraPassBatchCount = offset + 4;
       }
       if (count > 1) {
         slotIndex += 1;
       }
     }
-    this.runPasses(renderer, ToonDrawStage.afterOpaque);
-    for (let batchIndex = 0; batchIndex < this.#outlineBatchCount; batchIndex += 4) {
-      const item = outlineBatches[batchIndex];
-      const count = outlineBatches[batchIndex + 2];
-      renderer.setDrawEntryHint(item.options, item.entry);
-      if (count === 1) {
-        renderer.drawMeshOutline(item.mesh, item.modelMatrix, item.options);
-      } else {
-        renderer.drawMeshBatch(item.mesh, batchMatrices, outlineBatches[batchIndex + 1], count, item.options, DRAW_PART_OUTLINE2, outlineBatches[batchIndex + 3]);
+    this.runPasses(renderer, DrawStage3D.afterOpaque);
+    for (let passIndex = 0; passIndex < MATERIAL_EXTRA_PASS_LIST.length; ++passIndex) {
+      const pass = MATERIAL_EXTRA_PASS_LIST[passIndex];
+      for (let batchIndex = 0; batchIndex < this.#extraPassBatchCount; batchIndex += 4) {
+        const item = extraPassBatches[batchIndex];
+        if (this.isExtraPassDrawn(item, pass)) {
+          this.drawExtraPass(renderer, pass, item, extraPassBatches[batchIndex + 1], extraPassBatches[batchIndex + 2], extraPassBatches[batchIndex + 3]);
+        }
       }
     }
-    for (let batchIndex = 0; batchIndex < this.#outlineBatchCount; batchIndex += 4) {
-      outlineBatches[batchIndex] = null;
+    for (let batchIndex = 0; batchIndex < this.#extraPassBatchCount; batchIndex += 4) {
+      extraPassBatches[batchIndex] = null;
     }
-    this.#outlineBatchCount = 0;
+    this.#extraPassBatchCount = 0;
     if (this.#screenOutline !== null) {
       this.#screenOutline.drawOutline();
       renderer.applyFrameState();
     }
-    this.runPasses(renderer, ToonDrawStage.afterOutline);
+    this.runPasses(renderer, DrawStage3D.afterOutline);
     const entryList = this.#transparentList;
     const entryPool = this.#transparentPool;
     let entryCount = 0;
@@ -65386,17 +65411,19 @@ var ToonDrawQueue = class {
       if (entry === null) {
         entry = entryPool[entryCount];
         if (entry === void 0) {
-          entry = { depthSum: 0, itemList: [], itemCount: 0, isDepthPrepassed: false, group: null, averageDepth: 0 };
+          entry = { depthSum: 0, itemList: [], itemCount: 0, isDepthPrepassed: false, group: null, averageDepth: 0, renderQueue: 0 };
           entryPool.push(entry);
         }
         entry.depthSum = 0;
         entry.itemCount = 0;
         entry.isDepthPrepassed = false;
         entry.group = group;
+        entry.renderQueue = item.renderQueue;
         entryList[entryCount] = entry;
         entryCount += 1;
       }
       entry.depthSum += item.depth;
+      entry.renderQueue = System161.Math.min(entry.renderQueue, item.renderQueue);
       entry.itemList[entry.itemCount] = item;
       entry.itemCount += 1;
       entry.isDepthPrepassed = entry.isDepthPrepassed || isDepthPrepassed;
@@ -65428,7 +65455,34 @@ var ToonDrawQueue = class {
       }
       webGL2RenderingContext.depthMask(true);
     }
-    this.runPasses(renderer, ToonDrawStage.afterTransparent);
+    this.runPasses(renderer, DrawStage3D.afterTransparent);
+  }
+  hasExtraPass(item) {
+    for (let passIndex = 0; passIndex < MATERIAL_EXTRA_PASS_LIST.length; ++passIndex) {
+      if (this.isExtraPassDrawn(item, MATERIAL_EXTRA_PASS_LIST[passIndex])) {
+        return true;
+      }
+    }
+    return false;
+  }
+  isExtraPassDrawn(item, pass) {
+    if (!item.shader.hasPass(pass)) {
+      return false;
+    }
+    if (pass === ShaderPass.outline) {
+      return item.state[DRAW_STATE_HAS_OUTLINE] && item.mesh.outlineVertexArray !== null;
+    }
+    return false;
+  }
+  drawExtraPass(renderer, pass, item, start, count, slotIndex) {
+    renderer.setDrawEntryHint(item.options, item.entry);
+    if (pass === ShaderPass.outline) {
+      if (count === 1) {
+        renderer.drawMeshOutline(item.mesh, item.modelMatrix, item.options);
+      } else {
+        renderer.drawMeshBatch(item.mesh, this.#batchMatrices, start, count, item.options, DRAW_PART_OUTLINE2, slotIndex);
+      }
+    }
   }
   readOpaqueItemList() {
     if (this.#opaqueItemList !== null) {
@@ -65447,26 +65501,27 @@ var ToonDrawQueue = class {
     setListLength(scratch, count);
     let keys = this.#sortKeys;
     let isSame = count === this.#sortCount;
-    if (keys.length < count * 5) {
-      keys = new System161.Int32Array(count * 5);
+    if (keys.length < count * SORT_KEY_COUNT) {
+      keys = new System161.Int32Array(count * SORT_KEY_COUNT);
       this.#sortKeys = keys;
       this.#sortOrder = new System161.Int32Array(count);
       isSame = false;
     }
     for (let index = 0; index < count; ++index) {
       const item = scratch[index];
-      const alphaTestOrder = item.state[DRAW_STATE_ALPHA_CUTOFF] > 0 ? 1 : 0;
+      const shaderId = readSortId(item.shader);
       const materialId = readSortId(item.state[DRAW_STATE_MATERIAL]);
       const meshId = readSortId(item.mesh);
       const textureId = readSortId(item.state[DRAW_STATE_BASE_COLOR_TEXTURE]);
       const blockId = readSortId(item.materialBlock);
-      const offset = index * 5;
-      if (keys[offset] !== alphaTestOrder || keys[offset + 1] !== materialId || keys[offset + 2] !== meshId || keys[offset + 3] !== textureId || keys[offset + 4] !== blockId) {
-        keys[offset] = alphaTestOrder;
-        keys[offset + 1] = materialId;
-        keys[offset + 2] = meshId;
-        keys[offset + 3] = textureId;
-        keys[offset + 4] = blockId;
+      const offset = index * SORT_KEY_COUNT;
+      if (keys[offset] !== item.renderQueue || keys[offset + 1] !== shaderId || keys[offset + 2] !== materialId || keys[offset + 3] !== meshId || keys[offset + 4] !== textureId || keys[offset + 5] !== blockId) {
+        keys[offset] = item.renderQueue;
+        keys[offset + 1] = shaderId;
+        keys[offset + 2] = materialId;
+        keys[offset + 3] = meshId;
+        keys[offset + 4] = textureId;
+        keys[offset + 5] = blockId;
         isSame = false;
       }
     }
@@ -65478,7 +65533,15 @@ var ToonDrawQueue = class {
       }
       setListLength(indexList, count);
       indexList.sort((index, other) => {
-        return keys[index * 5] - keys[other * 5] || keys[index * 5 + 1] - keys[other * 5 + 1] || keys[index * 5 + 2] - keys[other * 5 + 2] || keys[index * 5 + 3] - keys[other * 5 + 3] || keys[index * 5 + 4] - keys[other * 5 + 4] || index - other;
+        const offset = index * SORT_KEY_COUNT;
+        const otherOffset = other * SORT_KEY_COUNT;
+        for (let keyIndex = 0; keyIndex < SORT_KEY_COUNT; ++keyIndex) {
+          const difference = keys[offset + keyIndex] - keys[otherOffset + keyIndex];
+          if (difference !== 0) {
+            return difference;
+          }
+        }
+        return index - other;
       });
       order.set(indexList);
       this.#sortCount = count;
@@ -68902,6 +68965,9 @@ export {
   DevTools,
   DialogueRunner,
   DialogueScriptParser,
+  DrawItem3D,
+  DrawQueue3D,
+  DrawStage3D,
   DynamicFont,
   Engine,
   EngineConfiguration,
@@ -69115,9 +69181,9 @@ export {
   ToastPhase,
   ToonBlendMode,
   ToonBufferUsage,
-  ToonDrawItem,
-  ToonDrawQueue,
-  ToonDrawStage,
+  DrawItem3D as ToonDrawItem,
+  DrawQueue3D as ToonDrawQueue,
+  DrawStage3D as ToonDrawStage,
   InstanceLayout3D as ToonInstanceLayout,
   ToonLightResponse,
   ToonLightSet,

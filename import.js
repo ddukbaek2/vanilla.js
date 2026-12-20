@@ -246,7 +246,7 @@ export { GamepadKind, readGamepadKind } from "./src/core/gamepadmanager.js";
 export { Camera3D } from "./src/graphics3d/camera3d.js";
 export { LodGroup } from "./src/graphics3d/lodgroup.js";
 export { CameraShake, createOffsetViewMatrix } from "./src/graphics3d/camerashake.js";
-export { ToonDrawQueue } from "./src/graphics3d/toon/toondrawqueue.js";
+export { DrawQueue3D, DrawItem3D, DrawStage3D, DrawQueue3D as ToonDrawQueue, DrawItem3D as ToonDrawItem, DrawStage3D as ToonDrawStage } from "./src/graphics3d/drawqueue3d.js";
 export { ToonView3D } from "./src/graphics3d/toon/toonview3d.js";
 export { GraphicsQualityGovernor, GraphicsQuality } from "./src/misc/graphicsqualitygovernor.js";
 export { FixedStepper } from "./src/misc/fixedstepper.js";
@@ -287,8 +287,6 @@ export { ToonLightSet, TOON_MAXIMUM_POINT_LIGHTS } from "./src/graphics3d/toon/t
 export { ToonLightResponse, TOON_MAXIMUM_BAND_STEPS } from "./src/graphics3d/toon/toonlightresponse.js";
 export { ToonMaterial, ToonBlendMode, ToonMatcapBlend, ToonShadeColorBlend, ToonBufferUsage } from "./src/graphics3d/toon/toonmaterial.js";
 export { ToonProgramKind, TOON_MAXIMUM_MATERIAL_TEXTURES, TOON_MAXIMUM_SOLID_SAMPLERS, TOON_MORPH_GLSL, composeToonProgramSources, readToonSolidSamplerCount, createReflectionMatrix } from "./src/graphics3d/toon/toonrenderer.js";
-export { ToonDrawStage } from "./src/graphics3d/toon/toondrawqueue.js";
-export { ToonDrawItem } from "./src/graphics3d/toon/toondrawqueue.js";
 export { AudioManager } from "./src/core/audiomanager.js";
 export { DevTools } from "./src/misc/devtools.js";
 export { Pane, PaneStyle, PaneTheme } from "./src/web/pane.js";

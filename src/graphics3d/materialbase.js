@@ -58,7 +58,7 @@ let nextMaterialId = 1;
 // 재질 바탕. (모든 셰이딩 모형의 재질이 같이 드는 상태, PBR Material 과 ToonMaterial 이 상속한다)
 // - 그리기 차례(renderQueue), 섞는 방식, 면 버리기, 깊이 시험과 쓰기, 알파 시험 문턱, 재질 키워드, 셰이더 조각, 그림자 드리움과 받음, 간접광 받는 길, 안개 받음, 번호와 바뀜 차례 번호를 든다.
 //   유니티 Material(renderQueue, EnableKeyword), 언리얼 Blend Mode 와 Two Sided, 고도 BaseMaterial3D, three.js Material(side, depthTest, depthWrite, alphaTest) 의 공통 칸과 같은 자리다.
-// - 이 판에서는 값을 담아 두기만 하고 렌더러는 아직 읽지 않는다. 그리기는 지금처럼 렌더러와 그리기 꼴(drawMesh 의 options)이 정한다.
+// - 그리기 줄(DrawQueue3D)이 그리기 차례 값(renderQueue)과 그림자 드리움(castsShadow)을 읽는다. 그 밖의 값은 담아 두기만 하고 렌더러는 아직 읽지 않는다. 그리기는 지금처럼 렌더러와 그리기 꼴(drawMesh 의 options)이 정한다.
 // - 셰이더 조각(uniformChunk, surfaceChunk, lightChunk, vertexChunk)과 이름은 생성 때 받고 바뀌지 않는다. (ToonMaterial 이 몸 셰이더에 끼운다, 렌더러가 번호로 프로그램을 캐시한다)
 // - 값을 바꾸는 함수는 값이 실제로 바뀔 때만 바뀜 차례 번호(getVersion)를 하나 올린다.
 //==============================================================================
