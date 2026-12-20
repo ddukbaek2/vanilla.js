@@ -19,7 +19,7 @@ This file collects the license notices for the third-party code and materials bu
 | Separable SSS | `src/graphics3d/subsurfacescatteringeffect.js` | yes | UI editor |
 | libtiled | `src/experimental/tilemap/tilemap.js` (draft) | no | no |
 | Box2D | `src/experimental/physics2d/`, `src/experimental/spatial/dynamictree.js` (drafts) | no | no |
-| Public domain and CC0 code (MurmurHash3 fmix32, ACES curve fit) | `src/effect/screeneffect.js`, `src/effect/shadersprite.js`, `src/graphics3d/toon/toonvfx.js`, `src/graphics3d/toon/toonpostprocess.js` | yes | wherever these files are bundled (no notice required) |
+| Public domain and CC0 code (MurmurHash3 fmix32, ACES curve fit) | `src/effect/screeneffect.js`, `src/effect/shadersprite.js`, `src/graphics3d/toon/toonvfx.js`, `src/graphics3d/postprocessstack.js` | yes | wherever these files are bundled (no notice required) |
 
 ### Chromium and Blink
 
@@ -289,7 +289,7 @@ SOFTWARE.
 No notice is required for these. They are listed so that the origin of the code is clear.
 
 - `src/effect/screeneffect.js`, `src/effect/shadersprite.js`, `src/graphics3d/toon/toonvfx.js` (hash21, hashPoint): the fmix32 finalizer of MurmurHash3 by Austin Appleby (https://github.com/aappleby/smhasher/blob/master/src/MurmurHash3.cpp): "MurmurHash3 was written by Austin Appleby, and is placed in the public domain. The author hereby disclaims copyright to this source code."
-- `src/effect/screeneffect.js` (tonemap), `src/graphics3d/toon/toonpostprocess.js`: the ACES filmic curve fit by Krzysztof Narkowicz (https://knarkowicz.wordpress.com/2016/01/06/aces-filmic-tone-mapping-curve/): "Fitted curve's HLSL source code (free to use under public domain CC0 or MIT license)". Used under CC0.
+- `src/effect/screeneffect.js` (tonemap), `src/graphics3d/postprocessstack.js`: the ACES filmic curve fit by Krzysztof Narkowicz (https://knarkowicz.wordpress.com/2016/01/06/aces-filmic-tone-mapping-curve/): "Fitted curve's HLSL source code (free to use under public domain CC0 or MIT license)". Used under CC0.
 - The environment BRDF fit of `src/graphics3d/humanskinrenderer.js` and the shader hash above are written for this engine. (The split sum integral is fitted by the engine's own least squares, not taken from another fit)
 
 ### DOSGothic

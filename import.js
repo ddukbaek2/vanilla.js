@@ -167,7 +167,7 @@ export { MeshBuilder, VERTEX_FLOAT_COUNT, SKIN_FLOAT_COUNT, readColorValues, cre
 export { readGlbArrays, readGlbImages, decodeGlbImage, readGlbNodeArrays, readGlbNodeInfos, readAnimationSwing, writeSkinPose, adjustBones, BoneModifyMode } from "./src/graphics3d/toon/glbmeshreader.js";
 export { Renderer3D, InstanceLayout3D, InstanceLayout3D as ToonInstanceLayout, ATTRIBUTE_LOCATIONS_3D, TOON_MAXIMUM_INSTANCE_ATTRIBUTES, TOON_FIRST_INSTANCE_ATTRIBUTE_LOCATION, TOON_INSTANCE_MATRIX_NAME, TOON_INSTANCE_TINT_NAME, TOON_INSTANCE_LINE_ID_NAME, TOON_INSTANCE_LINE_ID_LOCATION, extractFrustumPlanes, readFrameCamera, readMatrixDeterminant, readViewRotation, readCameraRoll, readOutlineVertexData, readUvData } from "./src/graphics3d/renderer3d.js";
 export { ToonRenderer, ToonProgramPrewarm, readInstanceBufferSphere, writeInstanceBufferSphere, isSphereInFrustum, TOON_MAXIMUM_JOINTS, TOON_MAXIMUM_MORPH_TARGETS, TOON_ATTRIBUTE_LOCATIONS, TOON_INSTANCE_FLOAT_COUNT } from "./src/graphics3d/toon/toonrenderer.js";
-export { ToonPostProcess, ToonToneMapping, readCubeColorLookup, readStripColorLookup } from "./src/graphics3d/toon/toonpostprocess.js";
+export { PostProcessStack, ToneMapping, PostProcessStack as ToonPostProcess, ToneMapping as ToonToneMapping, readCubeColorLookup, readStripColorLookup } from "./src/graphics3d/postprocessstack.js";
 export { HumanSkinRenderer, SKIN_SHADING_SKIN, SKIN_SHADING_EYE, SKIN_SHADING_HAIR, SKIN_SHADING_OCCLUSION, SKIN_SHADING_FLUID, SKIN_SHADING_FACIALHAIR, SKIN_TEXTURE_UNIT_DETAILHEIGHT, SKIN_TEXTURE_UNIT_MICRO, SKIN_TEXTURE_UNIT_MASKATLAS, SKIN_TEXTURE_UNIT_LAYERNORMAL, SKIN_TEXTURE_UNIT_LAYERCOLOR, SKIN_TEXTURE_UNIT_AUXILIARY, WRINKLE_CHANNEL_COUNT } from "./src/graphics3d/humanskinrenderer.js";
 export { AmbientOcclusionEffect } from "./src/graphics3d/ambientocclusioneffect.js";
 export { SubsurfaceScatteringEffect } from "./src/graphics3d/subsurfacescatteringeffect.js";
@@ -253,7 +253,7 @@ export { FixedStepper } from "./src/misc/fixedstepper.js";
 export { AssetLoader } from "./src/resource/assetloader.js";
 export { LoadingProgress } from "./src/misc/loadingprogress.js";
 export { BuildInfo } from "./src/misc/buildinfo.js";
-export { ToonScreenOutline, ToonOutlineWidthUnit, TOON_SCREEN_OUTLINE_MAXIMUM_LINE_ID, readJumpFloodSteps } from "./src/graphics3d/toon/toonscreenoutline.js";
+export { ScreenOutline, OutlineWidthUnit, SCREEN_OUTLINE_MAXIMUM_LINE_ID, ScreenOutline as ToonScreenOutline, OutlineWidthUnit as ToonOutlineWidthUnit, SCREEN_OUTLINE_MAXIMUM_LINE_ID as TOON_SCREEN_OUTLINE_MAXIMUM_LINE_ID, readJumpFloodSteps } from "./src/graphics3d/screenoutline.js";
 export { ToonVfx, ToonVfxSlot, ToonVfxLook, ToonVfxShape, ToonVfxDecalMode, TOON_VFX_MAXIMUM_RAMPS, TOON_VFX_DEFAULT_PARTICLE_CAPACITY } from "./src/graphics3d/toon/toonvfx.js";
 export { UIScale } from "./src/ui/uiscale.js";
 export { UIWindow } from "./src/ui/uiwindow.js";

@@ -50,8 +50,8 @@ export const QualityItem = System.Object.freeze({
 	screenSpaceReflection: "screenSpaceReflection", // 툰 후처리 화면 공간 반사. (참, 거짓)
 	screenSpaceReflectionResolutionScale: "screenSpaceReflectionResolutionScale", // 화면 공간 반사 판 해상도 배율. (수, 0.25 ~ 1)
 	screenSpaceReflectionStepCount: "screenSpaceReflectionStepCount", // 화면 공간 반사 광선 걸음 수. (정수, 1 ~ 256)
-	glareStreakCount: "glareStreakCount", // 렌즈 글레어 줄 수. (반올림한 정수, 2 ~ 8, ToonPostProcess.setGlare 의 streakCount 와 같은 범위. 글레어를 켜는 것은 게임 몫)
-	glarePassCount: "glarePassCount", // 렌즈 글레어 줄마다 흐림 패스 수. (반올림한 정수, 1 ~ 4, ToonPostProcess.setGlare 의 passCount 와 같은 범위)
+	glareStreakCount: "glareStreakCount", // 렌즈 글레어 줄 수. (반올림한 정수, 2 ~ 8, PostProcessStack.setGlare 의 streakCount 와 같은 범위. 글레어를 켜는 것은 게임 몫)
+	glarePassCount: "glarePassCount", // 렌즈 글레어 줄마다 흐림 패스 수. (반올림한 정수, 1 ~ 4, PostProcessStack.setGlare 의 passCount 와 같은 범위)
 	viewNormalTarget: "viewNormalTarget", // 보기 노멀 판(MRT)을 쓸 때 지을지. (참, 거짓)
 	frontHairShadowPath: "frontHairShadowPath", // 앞머리 그림자 길. (FrontHairShadowPath)
 	shadowPenetration: "shadowPenetration", // 그림자 꿰뚫음 값을 준 그리기에 걸지. (참, 거짓. 거짓이면 값을 줘도 무시한다)
@@ -302,7 +302,7 @@ function readLimitedSampleCount(sampleCount, maximumSampleCount) {
 }
 
 //==============================================================================
-// 실수 판(RGBA16F)에 그릴 수 있는지. (ToonPostProcess.isFloatColorSupported 와 같은 시험, 묶음을 되돌린다)
+// 실수 판(RGBA16F)에 그릴 수 있는지. (PostProcessStack.isFloatColorSupported 와 같은 시험, 묶음을 되돌린다)
 //==============================================================================
 /**
  * @param { WebGL2RenderingContext } webGL2RenderingContext 알아볼 컨텍스트.

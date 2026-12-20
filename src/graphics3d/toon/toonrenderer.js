@@ -18,6 +18,7 @@ import { Shader, ShaderLibrary, ShaderPass, SHADER_MAXIMUM_SAMPLERS } from "../s
 import { Renderer3D, readHypot, readMatrixDeterminant, readMaximumScale, isSameNumber, createBlockCache, writeInstanceBufferSphere, FRAME_BLOCK_BINDING, ATTRIBUTE_LOCATIONS_3D, MORPH_TEXTURE_UNIT, MATERIAL_BLOCK_BINDING, DRAW_BOUNDS_UNKNOWN, DRAW_BOUNDS_MODEL, DRAW_BOUNDS_INSTANCE_DATA, DRAW_BOUNDS_INSTANCE_BUFFER, LIGHT_UPLOAD_NO_POINT_LIGHTS, LIGHT_UPLOAD_NO_POINT_SPOT, LIGHT_UPLOAD_NO_POINT_DECAY, LIGHT_UPLOAD_NO_POINT_RANGE } from "../renderer3d.js";
 export { readInstanceBufferSphere, writeInstanceBufferSphere } from "../renderer3d.js"; // 옛 자리에서도 같은 함수. (인스턴스 버퍼 경계 구는 Renderer3D 로 옮겼다)
 import { ShaderProgramCache, ShaderProgramPrewarm, SHADER_PREWARM_FINISH_PER_STEP } from "../shaderprogramcache.js";
+import { readDepthNormalsProgramSources } from "../screenoutline.js"; // depthNormals 패스의 소스. (선의 판 프로그램, 소스를 지을 때만 부른다)
 
 
 /**
@@ -643,12 +644,12 @@ const TOON_BUILTIN_SAMPLER_LIST = [
 	{ name: "hairShiftTexture", keyword: "hairShiftTexture", requires: "hairHighlight" },
 ];
 
-// 툰 셰이더. (ShaderLibrary 의 "vanilla/toon", 재질 키워드는 그리기 낱말, 장면 키워드는 빛 낱말, 패스는 몸, 바깥선 껍데기, 그림자 깊이)
+// 툰 셰이더. (ShaderLibrary 의 "vanilla/toon", 재질 키워드는 그리기 낱말, 장면 키워드는 빛 낱말, 패스는 몸, 바깥선 껍데기, 그림자 깊이, 깊이와 노멀)
 // - 꺼진 키워드는 TOON_FEATURE_DEFINE_LIST 차례로 TOON_NO_ 정의가 된다. (composeToonProgramSources 의 disabledFeatures)
 // - shadowCaster 패스의 알파 시험(isAlphaTested)은 alphaCutoff 를 준 그리기의 그림자 깊이다. (유니티 URP ShadowCaster 의 _ALPHATEST_ON)
 const TOON_SHADER = new Shader({
 	name: "vanilla/toon",
-	passList: [ShaderPass.forward, ShaderPass.outline, ShaderPass.shadowCaster],
+	passList: [ShaderPass.forward, ShaderPass.outline, ShaderPass.shadowCaster, ShaderPass.depthNormals],
 	materialKeywordList: TOON_DRAW_FEATURE_LIST,
 	sceneKeywordList: TOON_LIGHT_FEATURE_LIST,
 	keywordOrder: TOON_FEATURE_DEFINE_LIST,
@@ -1659,6 +1660,10 @@ export function composeToonProgramSources(material, instanceLayout, isAmbientOcc
  * @returns { object | null } { vertexShader, fragmentShader, attributeLocationTable } (모르는 패스면 null)
  */
 function composeToonShaderSources(request) {
+	// 깊이와 노멀 판은 재질과 키워드에 상관없는 선의 판 프로그램이다. (ScreenOutline 이 짓는 것, 모프면 모프 선의 판)
+	if (request.pass === ShaderPass.depthNormals) {
+		return readDepthNormalsProgramSources(request.isMorphed);
+	}
 	const isVariant = request.pass === ShaderPass.forward && !TOON_SHADER.isFullKeywordMask(request.materialKeywordMask, request.sceneKeywordMask);
 	const disabledFeatures = isVariant ? TOON_SHADER.readDisabledKeywordList(request.materialKeywordMask, request.sceneKeywordMask) : [];
 	const colorSpace = request.colorSpace !== undefined ? request.colorSpace : readEngineColorSpace();

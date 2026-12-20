@@ -75,7 +75,7 @@ export const TOON_INSTANCE_MATRIX_NAME = "instanceMatrix";
 // 인스턴스 꼴에서 엔진이 곱하는 색으로 읽는 이름. (수 4)
 export const TOON_INSTANCE_TINT_NAME = "instanceTint";
 
-// 인스턴스 꼴에서 화면 공간 바깥선이 인스턴스마다의 선 번호로 읽는 이름. (수 1, 1 ~ TOON_SCREEN_OUTLINE_MAXIMUM_LINE_ID)
+// 인스턴스 꼴에서 화면 공간 바깥선이 인스턴스마다의 선 번호로 읽는 이름. (수 1, 1 ~ SCREEN_OUTLINE_MAXIMUM_LINE_ID)
 export const TOON_INSTANCE_LINE_ID_NAME = "instanceLineId";
 
 // 선 번호 어트리뷰트의 자리. (사용자 어트리뷰트의 마지막 자리, 선의 판 셰이더가 이 자리에서 읽는다)
@@ -940,7 +940,7 @@ export function createMeshInstanceVertexArray(webGL2RenderingContext, mesh, inst
 // - 옛 이름 ToonInstanceLayout 은 이 클래스와 같다. (vanilla.js 가 같은 클래스를 두 이름으로 낸다)
 // - 어트리뷰트마다 { name, size }. 이름이 instanceMatrix(16) 면 모형 행렬, instanceTint(4) 면 곱하는 색으로 엔진이 읽는다.
 //   instanceMatrix 는 아핀 3x4 로 읽고 아래 줄 네 칸(원소 3, 7, 11, 15)은 그 인스턴스의 빛남(sRGB r, g, b 와 선형 세기, vertex.emissive)이다. Matrix4 원소를 그대로 담으면 빛남이 없다.
-// - instanceLineId(1) 는 화면 공간 바깥선의 인스턴스마다 선 번호다. (ToonScreenOutline.drawMeshInstanceBuffer, ToonDrawQueue.addMeshInstanceBuffer)
+// - instanceLineId(1) 는 화면 공간 바깥선의 인스턴스마다 선 번호다. (ScreenOutline.drawMeshInstanceBuffer, ToonDrawQueue.addMeshInstanceBuffer)
 //   사용자 어트리뷰트의 마지막 자리(TOON_INSTANCE_LINE_ID_LOCATION)를 쓰므로 이것이 있으면 사용자 어트리뷰트는 하나 적게 넣는다. 정점 조각도 그 이름으로 읽을 수 있다.
 // - 그 밖의 이름은 사용자 어트리뷰트다. TOON_MAXIMUM_INSTANCE_ATTRIBUTES 개까지, 크기 1 ~ 4. 정점 조각이 그 이름의 in 으로 읽는다. (자리 13 부터)
 // - instanceMatrix 가 없으면 모형 행렬은 단위 행렬이다. 정점 조각이 vertex.modelMatrix 를 지어 넣는다. (자리, 돌림, 크기를 몇 수로만 담을 때)
@@ -2581,11 +2581,11 @@ export class Renderer3D extends Object {
 	/**
 	 * @returns { string } ColorSpace.gamma 나 ColorSpace.linear.
 	 * @example <caption>선형 색 공간 렌더러를 짓고 같은 값으로 후처리와 화면 바깥선 짓기</caption>
-	 * import { ToonRenderer, ToonPostProcess, ToonScreenOutline, ColorSpace } from "./vanilla.js";
+	 * import { ToonRenderer, PostProcessStack, ScreenOutline, ColorSpace } from "./vanilla.js";
 	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
 	 * const renderer = new ToonRenderer(webGL2RenderingContext, { colorSpace: ColorSpace.linear });
-	 * const postProcess = new ToonPostProcess(webGL2RenderingContext, 320, 180, { colorSpace: renderer.getColorSpace() });
-	 * const screenOutline = new ToonScreenOutline(webGL2RenderingContext, { colorSpace: renderer.getColorSpace() });
+	 * const postProcess = new PostProcessStack(webGL2RenderingContext, 320, 180, { colorSpace: renderer.getColorSpace() });
+	 * const screenOutline = new ScreenOutline(webGL2RenderingContext, { colorSpace: renderer.getColorSpace() });
 	 * if (renderer.getColorSpace() !== ColorSpace.linear || postProcess.getColorSpace() !== ColorSpace.linear || screenOutline.getColorSpace() !== ColorSpace.linear) {
 	 * 	throw new Error("color space is not linear");
 	 * }
@@ -2646,7 +2646,7 @@ export class Renderer3D extends Object {
 	 * @param { string } [usage] - ToonBufferUsage 의 값. (기본 static)
 	 * @returns { object } 인스턴스 버퍼. ({ layout, buffer, usage, floatCount, vertexArrays, generation, bounds, data, renderer })
 	 * generation 은 고치거나 지울 때마다 1 씩 는다. (그림자 캐시가 버퍼 바뀜을 안다) bounds 는 버퍼 전체의 경계다. (꼴에 행렬이 있을 때만, 아니면 null)
-	 * data 는 경계를 다시 셀 사본이다. (행렬이 있을 때만, 고치지 않는다) 그리는 길(drawMeshInstanceBuffer, ToonScreenOutline.drawMeshInstanceBuffer, ToonDrawQueue.addMeshInstanceBuffer)이 모두 이 한 GPU 버퍼를 같이 쓰고 다시 올리지 않는다.
+	 * data 는 경계를 다시 셀 사본이다. (행렬이 있을 때만, 고치지 않는다) 그리는 길(drawMeshInstanceBuffer, ScreenOutline.drawMeshInstanceBuffer, ToonDrawQueue.addMeshInstanceBuffer)이 모두 이 한 GPU 버퍼를 같이 쓰고 다시 올리지 않는다.
 	 * @example <caption>나무 아홉 그루의 행렬과 틴트를 한 번 올리기</caption>
 	 * import { ToonRenderer, Matrix4 } from "./vanilla.js";
 	 * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));

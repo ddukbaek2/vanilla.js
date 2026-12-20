@@ -509,7 +509,7 @@ export class ShaderProgramPrewarm {
 //==============================================================================
 // 장면 미리 짓기 묶음. (여러 렌더러와 후처리의 미리 짓기를 모아 프레임 시간 예산 안에서 나눠 짓고 진행률을 묻는다)
 // - 유니티 ShaderVariantCollection.WarmUpProgressively(변형 수만큼씩 나눠 짓고 끝났는지 돌려줌)와 warmedUpVariantCount, variantCount, 언리얼 PSO 미리 캐시의 남은 수와 같은 자리다.
-// - 넣는 것: ShaderProgramPrewarm 과 그 파생. (ToonRenderer.prewarmDrawQueue, ToonPostProcess.prewarm, SkinnedModelRenderer.prewarm 의 결과)
+// - 넣는 것: ShaderProgramPrewarm 과 그 파생. (ToonRenderer.prewarmDrawQueue, PostProcessStack.prewarm, SkinnedModelRenderer.prewarm 의 결과)
 // - update(밀리초) 를 프레임마다 부른다. 넣은 것을 돌아가며 한 걸음씩(SHADER_PREWARM_FINISH_PER_STEP 개까지) 가고, 예산을 다 쓰거나 더 나아갈 것이 없으면(병렬 컴파일을 기다림) 돌아온다.
 //   넣은 것은 스스로 다음 프레임을 부르지 않는다. update 를 부르지 않으려면 wait 가 프레임마다 SHADER_PREWARM_TIME_BUDGET 으로 부른다.
 // - 병렬 컴파일 확장(KHR_parallel_shader_compile)이 있으면 컴파일은 미리 짓기를 부를 때 맡겨져 GPU 쪽에서 돌고, 예산은 끝내기(결과 확인, 칸에 넣기)와 그 자리에서 짓는 것(전체 화면 패스)에 쓴다.
@@ -519,9 +519,9 @@ export class ShaderProgramPrewarm {
 /**
  * @class
  * @example <caption>불러오는 동안 장면의 그리기 줄과 후처리를 미리 짓고 프레임마다 나눠 끝내기</caption>
- * import { ShaderProgramPrewarmGroup, ToonRenderer, ToonPostProcess, ToonDrawQueue, MeshBuilder, createSphereGeometry, Matrix4 } from "./vanilla.js";
+ * import { ShaderProgramPrewarmGroup, ToonRenderer, PostProcessStack, ToonDrawQueue, MeshBuilder, createSphereGeometry, Matrix4 } from "./vanilla.js";
  * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
- * const postProcess = new ToonPostProcess(webGL2RenderingContext, 320, 180);
+ * const postProcess = new PostProcessStack(webGL2RenderingContext, 320, 180);
  * postProcess.setFxaa(true, 0.5);
  * const renderer = new ToonRenderer(webGL2RenderingContext);
  * const builder = new MeshBuilder();
@@ -563,7 +563,7 @@ export class ShaderProgramPrewarmGroup {
 	// 미리 짓기 넣기. (그 뒤로 걸음은 이 묶음이 간다)
 	//==============================================================================
 	/**
-	 * @param { ShaderProgramPrewarm } prewarm - 넣을 미리 짓기. (ToonRenderer.prewarmDrawQueue, ToonPostProcess.prewarm, SkinnedModelRenderer.prewarm 의 결과)
+	 * @param { ShaderProgramPrewarm } prewarm - 넣을 미리 짓기. (ToonRenderer.prewarmDrawQueue, PostProcessStack.prewarm, SkinnedModelRenderer.prewarm 의 결과)
 	 * @returns { ShaderProgramPrewarmGroup } 이 묶음. (이어 부르기)
 	 * @example
 	 * import { ShaderProgramPrewarmGroup, ShaderProgramPrewarm } from "./vanilla.js";

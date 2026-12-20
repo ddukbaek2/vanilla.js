@@ -3,7 +3,7 @@
 //==============================================================================
 const System = globalThis;
 import { ToonBlendMode } from "./toon/toonmaterial.js";
-import { TOON_SCREEN_OUTLINE_MAXIMUM_LINE_ID } from "./toon/toonscreenoutline.js";
+import { SCREEN_OUTLINE_MAXIMUM_LINE_ID } from "./screenoutline.js";
 import { readMatrixDeterminant, ZERO_RENDER_ORIGIN, readRelativeView } from "./renderer3d.js";
 import { writeInstanceBufferSphere, isSameBatchState, DRAW_STATE_JOINT_MATRICES, DRAW_STATE_INDEX_START, DRAW_STATE_INDEX_COUNT, DRAW_STATE_IS_MIRRORED, DRAW_STATE_MATERIAL, DRAW_STATE_IS_TRANSPARENT, DRAW_STATE_HAS_OUTLINE, DRAW_STATE_IS_CULLED, DRAW_STATE_CASTS_SHADOW, DRAW_STATE_LINE_ID, DRAW_STATE_GROUP, DRAW_STATE_IS_DEPTH_PREPASSED, DRAW_STATE_IS_DRAWN_AFTER_POST_PROCESS, DRAW_STATE_BASE_COLOR_TEXTURE, DRAW_STATE_IS_BODY_DRAWN, DRAW_STATE_LIGHT_SET, DRAW_STATE_MORPH_WEIGHTS, DRAW_STATE_ALPHA_CUTOFF, DRAW_STATE_LOD_FADE, EMPTY_OPTIONS, readActiveMorphWeights, applyEngineFrameTime } from "./toon/toonrenderer.js";
 import { ShadowUpdateMode } from "./shadowmap.js";
@@ -14,7 +14,7 @@ import { FrameProfiler } from "../core/graphic/frameprofiler.js";
 
 /**
  * @example <caption>그리기 줄로 그림자, 화면 공간 바깥선, 비치는 것까지 한 프레임</caption>
- * import { ToonRenderer, DrawQueue3D, ToonScreenOutline, MeshBuilder, createSphereGeometry, ShadowMap, Camera3D, Matrix4, Vector3 } from "./vanilla.js";
+ * import { ToonRenderer, DrawQueue3D, ScreenOutline, MeshBuilder, createSphereGeometry, ShadowMap, Camera3D, Matrix4, Vector3 } from "./vanilla.js";
  * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
  * const renderer = new ToonRenderer(webGL2RenderingContext);
  * const builder = new MeshBuilder();
@@ -27,7 +27,7 @@ import { FrameProfiler } from "../core/graphic/frameprofiler.js";
  * camera.setPerspective(0.8, 0.1, 100);
  * camera.lookAt(Vector3.create(0, 2, 5), Vector3.create(0, 0.5, 0), Vector3.create(0, 1, 0));
  * const queue = new DrawQueue3D();
- * queue.setScreenOutline(new ToonScreenOutline(webGL2RenderingContext));
+ * queue.setScreenOutline(new ScreenOutline(webGL2RenderingContext));
  * queue.addMesh(ballMesh, Matrix4.createTranslation(0, 0.5, 0), { lineId: 1 });
  * queue.addMesh(ballMesh, Matrix4.createTranslation(1.2, 0.5, 0), { lineId: 2, alpha: 0.5 });
  * queue.drawShadows(renderer, shadowMap);
@@ -425,7 +425,7 @@ function isSameValues(values, other) {
  * - afterOpaque: 불투명한 몸 뒤, 재질 추가 패스(툰 바깥선 껍데기) 앞.
  * - afterOutline: 재질 추가 패스(툰 바깥선 껍데기)와 화면 공간 바깥선 뒤, 비치는 것 앞.
  * - afterTransparent: 비치는 것 뒤. (효과)
- * - afterPostProcess: 후처리(톤매핑, 블룸, 색 보정) 뒤, FXAA 앞. (setPostProcess 로 맡긴 ToonPostProcess 의 end 가 부른다, 화면 색, 씬 깊이)
+ * - afterPostProcess: 후처리(톤매핑, 블룸, 색 보정) 뒤, FXAA 앞. (setPostProcess 로 맡긴 PostProcessStack 의 end 가 부른다, 화면 색, 씬 깊이)
  *   꼴의 isDrawnAfterPostProcess 로 보낸 모형보다 먼저 부른다. 여기서 깊이를 비우면 그 모형들이 장면에 가리지 않고 늘 위에 보인다.
  * @example <caption>불투명한 것 뒤에 하늘 그리기</caption>
  * import { DrawQueue3D, DrawStage3D } from "./vanilla.js";
@@ -661,7 +661,7 @@ export class DrawItem3D {
 
 //==============================================================================
 // 3D 그리기 줄. (한 프레임에 그릴 모형을 담아 두었다가 ToonRenderer 로 차례를 맞춰 그린다, 재질을 아는 줄, 옛 이름 ToonDrawQueue 는 같은 클래스)
-// - 차례: (그림자: 재질의 ShadowCaster 패스) → (화면 공간 바깥선의 선의 판) → 단계 beforeOpaque → 불투명한 몸 → afterOpaque → 재질 추가 패스(툰 바깥선 껍데기) → 화면 공간 바깥선 → afterOutline
+// - 차례: (그림자: 재질의 ShadowCaster 패스) → (화면 공간 바깥선의 선의 판: 재질의 DepthNormals 패스) → 단계 beforeOpaque → 불투명한 몸 → afterOpaque → 재질 추가 패스(툰 바깥선 껍데기) → 화면 공간 바깥선 → afterOutline
 //   → 비치는 것(그리기 차례 값, 카메라에서 먼 것부터, 깊이는 쓰지 않음) → afterTransparent.
 //   몸을 다 그린 뒤 재질 추가 패스를 패스마다 몰아 그려 프로그램을 덜 바꾸고, 비치는 것은 뒤의 것이 비쳐 보이게 맨 끝에 먼 것부터 섞는다.
 // - 재질 추가 패스: 재질의 셰이더가 내는 추가 패스(ShaderPass.outline)를 불투명한 몸과 같은 묶음으로 그린다. 툰 바깥선 껍데기가 첫 쓰임이다. (꼴의 hasOutline, 모형에 바깥선 껍데기가 있을 때)
@@ -673,10 +673,10 @@ export class DrawItem3D {
 // - 묶음: options.group 이 같은 비치는 것은 한 덩어리로 가운데 깊이(담긴 것의 평균)로 정렬하고 담은 차례로 그린다.
 //   options.isDepthPrepassed 가 묶음 안에 하나라도 있으면 그 덩어리는 깊이만 먼저 그린 뒤 같은 깊이(LEQUAL)인 화소에만 색을 칠한다.
 //   여러 부품이 겹친 홀로그램이 두 겹으로 밝지 않고 한 덩어리로 비친다. 덩어리끼리는 먼 것부터라 서로 비친다.
-// - 화면 공간 바깥선: setScreenOutline(ToonScreenOutline) 을 주면 draw 가 몸 앞에 불투명한 것을 선의 판에 그리고, 바깥선 껍데기 뒤에 섞는다.
+// - 화면 공간 바깥선: setScreenOutline(ScreenOutline) 을 주면 draw 가 몸 앞에 불투명한 것을 선의 판에 그리고, 바깥선 껍데기 뒤에 섞는다.
 //   번호는 options.lineId (주지 않으면 담은 차례 + 1, 인스턴스는 instances[i].lineId, 인스턴스 버퍼는 꼴의 instanceLineId 칸이 먼저), 모형마다 options.hasScreenOutline, options.hasCreaseLine 으로 끄고 켠다.
-//   비치는 것은 선의 판에 그리지 않는다. 화면 사각형(ToonRenderer.setScreenRect)이 있으면 그 사각형을 선의 판의 그리는 영역으로 쓴다.
-// - 모서리 어둠: setPostProcess(ToonPostProcess) 를 주고 후처리에서 setAmbientOcclusion 을 켜면 선의 판 뒤, 몸 앞에 셈해 렌더러에 걸고 endFrame 뒤에 푼다. (바깥선이 없으면 선 없이 선의 판만 그린다)
+//   선의 판에는 셰이더가 DepthNormals 패스(ShaderPass.depthNormals)를 내는 불투명한 것만 그린다. (비치는 것과 후처리 뒤 그리기는 빼고, 지금은 툰 셰이더가 그 패스를 낸다) 화면 사각형(ToonRenderer.setScreenRect)이 있으면 그 사각형을 선의 판의 그리는 영역으로 쓴다.
+// - 모서리 어둠: setPostProcess(PostProcessStack) 를 주고 후처리에서 setAmbientOcclusion 을 켜면 선의 판 뒤, 몸 앞에 셈해 렌더러에 걸고 endFrame 뒤에 푼다. (바깥선이 없으면 선 없이 선의 판만 그린다)
 // - 단계 콜백: addPass(stage, callback) 의 callback(renderer, webGL2RenderingContext) 를 그 자리에서 부른다. 부른 뒤 렌더러가 프레임의 그리기 상태를 다시 건다.
 // - 인스턴스 묶음(addMeshInstanced)은 불투명이면 몸과 바깥선 껍데기를 한 번에 그리고, 비치면 인스턴스 자리의 가운데로 한 덩어리로 정렬한다.
 //   인스턴스마다 걸러 그릴 때마다 올린다. (몸, 그림자, 선의 판이 같은 배열을 따로 올림) 오래 두는 것은 addMeshInstanceBuffer 로 한 번 올린 버퍼를 같이 쓴다.
@@ -690,7 +690,7 @@ export class DrawItem3D {
 //   화면 사각형(ToonRenderer.setScreenRect)은 그 전에 건다. clear 는 담은 모형과 단계 콜백을 모두 비운다. (화면 공간 바깥선은 그대로 둔다)
 // - 담는 것은 행렬과 꼴의 참조다. draw 를 부를 때까지 고치지 않는다. (후처리 뒤 그리기가 있으면 후처리의 end 까지)
 // - 후처리 뒤 그리기: 꼴에 isDrawnAfterPostProcess: true 를 준 모형은 장면(그림자, 선의 판, 모서리 어둠, 몸, 바깥선, 비치는 것)에서 빠지고,
-//   setPostProcess 로 맡긴 ToonPostProcess 의 end 에서 톤매핑, 블룸, 색 보정을 마친 화면 위, FXAA 앞에 그린다. (유니티 URP 의 AfterRenderingPostProcessing 에 Render Objects 로 거르는 꼴)
+//   setPostProcess 로 맡긴 PostProcessStack 의 end 에서 톤매핑, 블룸, 색 보정을 마친 화면 위, FXAA 앞에 그린다. (유니티 URP 의 AfterRenderingPostProcessing 에 Render Objects 로 거르는 꼴)
 //   차례: 단계 afterPostProcess 콜백 → 불투명한 것(담은 차례) → 비치는 것(먼 것부터, 묶음과 깊이 먼저는 장면과 같다). 렌더러는 그동안 화면 색(setHdrOutput(false))을 내고 끝나면 되돌린다.
 //   씬 깊이로 깊이 시험을 해 장면에 가린다. 늘 위에 보이려면 단계 afterPostProcess 에서 깊이를 비운다. 빛 셈은 장면과 같고 톤매핑만 거치지 않는다. 정한 색 그대로 내려면 빛을 받지 않는 부위(MeshBuilder.addPart 의 isUnlit)로 짓는다.
 //   후처리를 맡기지 않으면 같은 프레임의 맨 끝(afterTransparent 뒤)에 그대로 그린다. (URP 도 후처리가 꺼져도 그 자리의 패스는 돈다)
@@ -698,7 +698,7 @@ export class DrawItem3D {
 //==============================================================================
 /**
  * @example <caption>모형마다 바깥선 꼴 정하기</caption>
- * import { ToonRenderer, DrawQueue3D, ToonScreenOutline, MeshBuilder, createBoxGeometry, createFacetedChunkGeometry, Camera3D, Matrix4, Vector3 } from "./vanilla.js";
+ * import { ToonRenderer, DrawQueue3D, ScreenOutline, MeshBuilder, createBoxGeometry, createFacetedChunkGeometry, Camera3D, Matrix4, Vector3 } from "./vanilla.js";
  * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
  * const renderer = new ToonRenderer(webGL2RenderingContext);
  * const floorBuilder = new MeshBuilder();
@@ -711,7 +711,7 @@ export class DrawItem3D {
  * camera.setPerspective(0.8, 0.1, 100);
  * camera.lookAt(Vector3.create(0, 2, 4), Vector3.create(0, 0.4, 0), Vector3.create(0, 1, 0));
  * const queue = new DrawQueue3D();
- * queue.setScreenOutline(new ToonScreenOutline(webGL2RenderingContext));
+ * queue.setScreenOutline(new ScreenOutline(webGL2RenderingContext));
  * queue.addMesh(floorMesh, Matrix4.createIdentity(), { lineId: 1, hasScreenOutline: false });
  * queue.addMesh(gemMesh, Matrix4.createIdentity(), { lineId: 2, hasCreaseLine: false });
  * queue.draw(renderer, camera);
@@ -722,8 +722,8 @@ export class DrawQueue3D {
 	//==============================================================================
 	/** @private @type { Array<object> } */ #itemList; // 담은 칸. ({ mesh, modelMatrix, instances, instanceBuffer, instanceCount, options, isTransparent, depthPosition, depth }, 앞의 #itemCount 칸, 칸은 프레임마다 다시 쓴다)
 	/** @private @type { Array<object> } */ #passList; // { stage, callback }
-	/** @private @type { object | null } */ #screenOutline; // ToonScreenOutline. (없으면 null)
-	/** @private @type { object | null } */ #postProcess; // ToonPostProcess. (모서리 어둠을 몸 앞에 셈한다, 없으면 null)
+	/** @private @type { object | null } */ #screenOutline; // ScreenOutline. (없으면 null)
+	/** @private @type { object | null } */ #postProcess; // PostProcessStack. (모서리 어둠을 몸 앞에 셈한다, 없으면 null)
 	/** @private @type { Array<object> | null } */ #opaqueItemList; // 정렬한 불투명한 것. (담거나 비우면 null, 처음 그릴 때 만든다)
 	/** @private @type { number } */ #itemCount; // 담은 수. (#itemList 의 앞 칸만 쓴다, 뒤 칸은 다시 쓸 칸이다)
 	/** @private @type { number } */ #batchMatrixCount; // #batchMatrices 의 쓴 수. (배열 길이를 줄이지 않아 프레임마다 다시 잡지 않는다)
@@ -809,7 +809,7 @@ export class DrawQueue3D {
 	//==============================================================================
 	// 담은 것마다 꼴 풀기. (렌더러가 꼴 객체마다 기억한 푼 칸을 쓴다, 담은 뒤 처음 그릴 때 한 번)
 	// - 비치는지, 그림자를 드리우는지, 선 번호, 묶음 같은 것을 칸 이름으로 읽지 않고 번호로 읽는다. (렌더러의 readDrawEntry 머리말)
-	// - 재질이 정하는 셰이더, 그리기 차례 값, 그림자 드리우기(꼴의 castsShadow, 재질의 getCastsShadow, 셰이더의 ShadowCaster 패스)도 여기서 한 번 푼다.
+	// - 재질이 정하는 셰이더, 그리기 차례 값, 그림자 드리우기(꼴의 castsShadow, 재질의 getCastsShadow, 셰이더의 ShadowCaster 패스), 선의 판에 그리기(셰이더의 DepthNormals 패스)도 여기서 한 번 푼다.
 	//==============================================================================
 	/**
 	 * @param { object } renderer - ToonRenderer.
@@ -832,11 +832,13 @@ export class DrawQueue3D {
 			if (item.isAfterPostProcess) {
 				afterPostProcessItemCount += 1;
 			}
-			// 재질이 정하는 것. (셰이더, 그리기 차례 값, 재질의 ShadowCaster 패스로 그림자를 드리우는지)
+			// 재질이 정하는 것. (셰이더, 그리기 차례 값, 재질의 ShadowCaster 패스로 그림자를 드리우는지, DepthNormals 패스로 선의 판에 그리는지)
 			const material = state[DRAW_STATE_MATERIAL];
 			item.shader = readItemShader(renderer, material);
 			item.renderQueue = readItemRenderQueue(material, item.isTransparent, state[DRAW_STATE_ALPHA_CUTOFF]);
 			item.castsShadow = state[DRAW_STATE_CASTS_SHADOW] && (material === null || material.getCastsShadow()) && item.shader.hasPass(ShaderPass.shadowCaster);
+			// 선의 판(깊이와 노멀 판)에 그리는지. (불투명하고 후처리 뒤 그리기가 아니며 셰이더가 DepthNormals 패스를 내는 것, 툰이 아닌 셰이더도 그 패스를 내면 그린다)
+			item.drawsDepthNormals = !item.isTransparent && !item.isAfterPostProcess && item.shader.hasPass(ShaderPass.depthNormals);
 			// 자동 인스턴싱의 열쇠. (보통 모형 하나씩인 불투명한 것만, 감기는 0 이나 1)
 			item.materialBlock = null;
 			item.mirrorSign = 0;
@@ -904,7 +906,7 @@ export class DrawQueue3D {
 		const itemCount = this.#itemCount;
 		let item = itemList[itemCount];
 		if (item === undefined) {
-			item = { mesh: null, modelMatrix: null, instances: null, instanceBuffer: null, instanceCount: 0, options: null, drawItem: null, entry: null, heldEntry: null, heldRenderer: null, state: null, isTransparent: false, isAfterPostProcess: false, shader: null, renderQueue: 0, castsShadow: false, materialBlock: null, alphaTestBlock: null, mirrorSign: 0, isStaticCaster: false, depthPosition: { x: 0, y: 0, z: 0 }, depth: 0 };
+			item = { mesh: null, modelMatrix: null, instances: null, instanceBuffer: null, instanceCount: 0, options: null, drawItem: null, entry: null, heldEntry: null, heldRenderer: null, state: null, isTransparent: false, isAfterPostProcess: false, shader: null, renderQueue: 0, castsShadow: false, drawsDepthNormals: false, materialBlock: null, alphaTestBlock: null, mirrorSign: 0, isStaticCaster: false, depthPosition: { x: 0, y: 0, z: 0 }, depth: 0 };
 			itemList.push(item);
 		}
 		item.mesh = mesh;
@@ -934,7 +936,7 @@ export class DrawQueue3D {
 	//==============================================================================
 	/**
 	 * @param { object } renderer - ToonRenderer.
-	 * @returns { object } { isAmbientOcclusion, requests, morphLineSource } (requests 는 { material, instanceLayout, featureMask, lightFeatureMask, isBodyDrawn, isMorphed, isLodFaded, isShadowAlphaTested } 의 배열, isLodFaded 는 꼴의 lodFade 가 1 보다 작아 LOD 교차 페이드 디더 칸을 쓰는지, isShadowAlphaTested 는 alphaCutoff 를 준 그림자 드리우개라 알파 시험 그림자 깊이를 쓰는지, isAmbientOcclusion 은 이 줄이 모서리 어둠을 켠 것, morphLineSource 는 모프 선의 판을 지을 ToonScreenOutline 이나 null)
+	 * @returns { object } { isAmbientOcclusion, requests, morphLineSource } (requests 는 { material, instanceLayout, featureMask, lightFeatureMask, isBodyDrawn, isMorphed, isLodFaded, isShadowAlphaTested } 의 배열, isLodFaded 는 꼴의 lodFade 가 1 보다 작아 LOD 교차 페이드 디더 칸을 쓰는지, isShadowAlphaTested 는 alphaCutoff 를 준 그림자 드리우개라 알파 시험 그림자 깊이를 쓰는지, isAmbientOcclusion 은 이 줄이 모서리 어둠을 켠 것, morphLineSource 는 모프 선의 판을 지을 ScreenOutline 이나 null)
 	 * @private
 	 */
 	readProgramRequests(renderer) {
@@ -971,7 +973,7 @@ export class DrawQueue3D {
 					requests.push({ material: material, instanceLayout: instanceLayout, featureMask: featureMask, lightFeatureMask: lightFeatureMask, isBodyDrawn: isBodyDrawn, isMorphed: isMorphed, isLodFaded: isLodFaded, isShadowAlphaTested: isShadowAlphaTested });
 				}
 				// 선의 판 주인은 모프 모형을 만났을 때만 읽는다. (모서리 어둠의 미리 그리기는 처음 읽을 때 지어지니 모프 없는 장면은 예전 그대로)
-				if (hasMorphTargets && morphLineSource === null && !item.isTransparent && !item.isAfterPostProcess) {
+				if (hasMorphTargets && morphLineSource === null && item.drawsDepthNormals) {
 					morphLineSource = this.readLineSource();
 				}
 			}
@@ -1022,12 +1024,12 @@ export class DrawQueue3D {
 	// 화면 공간 바깥선 맡기기. (draw 가 선의 판을 그리고 바깥선 껍데기 뒤에 섞는다, null 이면 맡기지 않음)
 	//==============================================================================
 	/**
-	 * @param { object | null } screenOutline - ToonScreenOutline 이나 null.
+	 * @param { object | null } screenOutline - ScreenOutline 이나 null.
 	 * @example <caption>그리기 줄에 화면 공간 바깥선 맡기기</caption>
-	 * import { DrawQueue3D, ToonScreenOutline } from "./vanilla.js";
+	 * import { DrawQueue3D, ScreenOutline } from "./vanilla.js";
 	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
 	 * const queue = new DrawQueue3D();
-	 * const outline = new ToonScreenOutline(webGL2RenderingContext);
+	 * const outline = new ScreenOutline(webGL2RenderingContext);
 	 * outline.setWidth(2.5);
 	 * queue.setScreenOutline(outline);
 	 */
@@ -1039,7 +1041,7 @@ export class DrawQueue3D {
 	// 맡긴 화면 공간 바깥선 반환. (없으면 null)
 	//==============================================================================
 	/**
-	 * @returns { object | null } ToonScreenOutline 이나 null.
+	 * @returns { object | null } ScreenOutline 이나 null.
 	 */
 	getScreenOutline() {
 		return this.#screenOutline;
@@ -1050,20 +1052,20 @@ export class DrawQueue3D {
 	// - 화면 공간 바깥선이 있으면 그 선의 판을, 없으면 후처리의 미리 그리기(getAmbientOcclusionPrepass)로 노멀과 깊이만 그린다.
 	//==============================================================================
 	/**
-	 * @param { object | null } postProcess - ToonPostProcess 나 null.
+	 * @param { object | null } postProcess - PostProcessStack 나 null.
 	 * @example <caption>바깥선과 모서리 어둠을 함께</caption>
-	 * import { DrawQueue3D, ToonScreenOutline, ToonPostProcess } from "./vanilla.js";
+	 * import { DrawQueue3D, ScreenOutline, PostProcessStack } from "./vanilla.js";
 	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
-	 * const postProcess = new ToonPostProcess(webGL2RenderingContext, 640, 360, { depthBits: 24 });
+	 * const postProcess = new PostProcessStack(webGL2RenderingContext, 640, 360, { depthBits: 24 });
 	 * postProcess.setAmbientOcclusion(true, 0.5, 0.5, 0.5);
 	 * const queue = new DrawQueue3D();
-	 * queue.setScreenOutline(new ToonScreenOutline(webGL2RenderingContext));
+	 * queue.setScreenOutline(new ScreenOutline(webGL2RenderingContext));
 	 * queue.setPostProcess(postProcess);
 	 * @example <caption>표시만 후처리 뒤 자리로 보내 톤매핑 없이 늘 위에 그리기</caption>
-	 * import { ToonRenderer, DrawQueue3D, DrawStage3D, ToonPostProcess, MeshBuilder, createBoxGeometry, createSphereGeometry, Camera3D, Matrix4, Vector3 } from "./vanilla.js";
+	 * import { ToonRenderer, DrawQueue3D, DrawStage3D, PostProcessStack, MeshBuilder, createBoxGeometry, createSphereGeometry, Camera3D, Matrix4, Vector3 } from "./vanilla.js";
 	 * const canvas = Object.assign(document.createElement("canvas"), { width: 320, height: 180 });
 	 * const webGL2RenderingContext = canvas.getContext("webgl2", { antialias: false });
-	 * const postProcess = new ToonPostProcess(webGL2RenderingContext, canvas.width, canvas.height, { sampleCount: 4 });
+	 * const postProcess = new PostProcessStack(webGL2RenderingContext, canvas.width, canvas.height, { sampleCount: 4 });
 	 * postProcess.setExposure(1.4);
 	 * const renderer = new ToonRenderer(webGL2RenderingContext);
 	 * renderer.setHdrOutput(postProcess.getUseFloatColor());
@@ -1096,7 +1098,7 @@ export class DrawQueue3D {
 	// 맡긴 툰 후처리 반환. (없으면 null)
 	//==============================================================================
 	/**
-	 * @returns { object | null } ToonPostProcess 나 null.
+	 * @returns { object | null } PostProcessStack 나 null.
 	 */
 	getPostProcess() {
 		return this.#postProcess;
@@ -1106,7 +1108,7 @@ export class DrawQueue3D {
 	// 노멀과 깊이를 그릴 선의 판 주인. (화면 공간 바깥선, 없고 모서리 어둠을 켰으면 후처리의 미리 그리기, 둘 다 아니면 null)
 	//==============================================================================
 	/**
-	 * @returns { object | null } ToonScreenOutline 이나 null.
+	 * @returns { object | null } ScreenOutline 이나 null.
 	 * @private
 	 */
 	readLineSource() {
@@ -1282,7 +1284,7 @@ export class DrawQueue3D {
 	 * @param { number } instanceCount - 그릴 인스턴스 수. (버퍼에 든 수를 넘으면 자른다, 0 이하면 담지 않는다)
 	 * @param { object } [options] - addMesh 와 같다.
 	 * @example <caption>같은 모양을 여러 개 놓은 밭을 한 번 올린 버퍼로 그리고 하나만 고치기</caption>
-	 * import { ToonRenderer, DrawQueue3D, ToonScreenOutline, MeshBuilder, createOctahedronGeometry, Camera3D, Matrix4, Vector3 } from "./vanilla.js";
+	 * import { ToonRenderer, DrawQueue3D, ScreenOutline, MeshBuilder, createOctahedronGeometry, Camera3D, Matrix4, Vector3 } from "./vanilla.js";
 	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
 	 * const renderer = new ToonRenderer(webGL2RenderingContext);
 	 * const builder = new MeshBuilder();
@@ -1300,7 +1302,7 @@ export class DrawQueue3D {
 	 * camera.setPerspective(0.8, 0.1, 50);
 	 * camera.lookAt(Vector3.create(0, 5, 6), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0));
 	 * const queue = new DrawQueue3D();
-	 * queue.setScreenOutline(new ToonScreenOutline(webGL2RenderingContext));
+	 * queue.setScreenOutline(new ScreenOutline(webGL2RenderingContext));
 	 * queue.addMeshInstanceBuffer(rockMesh, instanceBuffer, 25);
 	 * queue.draw(renderer, camera);
 	 * const brokenRock = data.slice(12 * floatCount, 13 * floatCount);
@@ -1761,7 +1763,7 @@ export class DrawQueue3D {
 	}
 
 	//==============================================================================
-	// 후처리 뒤 그리기 프레임. (ToonPostProcess.end 가 끝 화면 판과 씬 깊이를 묶고 부른다)
+	// 후처리 뒤 그리기 프레임. (PostProcessStack.end 가 끝 화면 판과 씬 깊이를 묶고 부른다)
 	// - 렌더러를 화면 색 출력(setHdrOutput(false))으로 두고 draw 때의 보기 투영 행렬로 프레임을 열어 보낸 것을 그린 뒤 되돌린다.
 	//==============================================================================
 	/**
@@ -1893,7 +1895,7 @@ export class DrawQueue3D {
 	}
 
 	//==============================================================================
-	// 화면 공간 바깥선의 선의 판 그리기. (맡긴 것이 없으면 아무것도 하지 않음, 불투명한 것만, 화면 사각형이 있으면 그 사각형을 그리는 영역으로)
+	// 화면 공간 바깥선의 선의 판 그리기. (재질의 DepthNormals 패스, 맡긴 것이 없으면 아무것도 하지 않음, 그 패스를 내는 불투명한 것만, 화면 사각형이 있으면 그 사각형을 그리는 영역으로)
 	//==============================================================================
 	/**
 	 * @param { object } renderer - ToonRenderer.
@@ -1928,11 +1930,11 @@ export class DrawQueue3D {
 			const itemList = this.#itemList;
 			for (let itemIndex = 1; itemIndex <= this.#itemCount; ++itemIndex) {
 				const item = itemList[itemIndex - 1];
-				if (item.isTransparent || item.isAfterPostProcess) {
+				if (!item.drawsDepthNormals) {
 					continue;
 				}
 				const stateLineId = item.state[DRAW_STATE_LINE_ID];
-				const lineId = stateLineId !== null ? stateLineId : (itemIndex - 1) % TOON_SCREEN_OUTLINE_MAXIMUM_LINE_ID + 1;
+				const lineId = stateLineId !== null ? stateLineId : (itemIndex - 1) % SCREEN_OUTLINE_MAXIMUM_LINE_ID + 1;
 				if (item.instanceBuffer !== null) {
 					this.flushLineGroups(screenOutline);
 					screenOutline.drawMeshInstanceBuffer(item.mesh, item.instanceBuffer, item.instanceCount, lineId, item.options);
@@ -2015,7 +2017,7 @@ export class DrawQueue3D {
 	// 선의 판 묶음 그리기. (모은 묶음마다 행렬과 번호를 뒤쪽 자리에 이어 옮겨 담아 인스턴스 그리기 한 번, 묶음과 쓴 수를 비운다)
 	//==============================================================================
 	/**
-	 * @param { object } screenOutline - ToonScreenOutline.
+	 * @param { object } screenOutline - ScreenOutline.
 	 * @private
 	 */
 	flushLineGroups(screenOutline) {
