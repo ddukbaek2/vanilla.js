@@ -36079,6 +36079,7 @@ var MaterialBase = class extends Object2 {
   #receivesShadow;
   #receivesIndirect;
   #receivesFog;
+  #samplerCount = -1;
   constructor(chunks = {}) {
     super();
     this.#id = nextMaterialId;
@@ -36111,6 +36112,7 @@ var MaterialBase = class extends Object2 {
     this.#surfaceChunk = source.#surfaceChunk;
     this.#lightChunk = source.#lightChunk;
     this.#vertexChunk = source.#vertexChunk;
+    this.#samplerCount = source.#samplerCount;
     this.#renderQueue = source.#renderQueue;
     this.#blendMode = source.#blendMode;
     this.#cullMode = source.#cullMode;
@@ -36146,6 +36148,12 @@ var MaterialBase = class extends Object2 {
   }
   getVertexChunk() {
     return this.#vertexChunk;
+  }
+  getSamplerCount() {
+    if (this.#samplerCount < 0) {
+      this.#samplerCount = readSamplerCount(this.getUniformChunk());
+    }
+    return this.#samplerCount;
   }
   setRenderQueue(renderQueue) {
     const safeRenderQueue = System90.Number.isFinite(renderQueue) ? System90.Math.max(RENDER_QUEUE_FROM_SHADER, System90.Math.min(RENDER_QUEUE_MAXIMUM, System90.Math.trunc(renderQueue))) : RENDER_QUEUE_FROM_SHADER;
@@ -36278,6 +36286,21 @@ var MaterialBase = class extends Object2 {
     return this.#receivesFog;
   }
 };
+function readSamplerCount(source) {
+  const text = source.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\n]*/g, " ");
+  let count = 0;
+  for (const match of text.matchAll(/\buniform\s+(?:(?:lowp|mediump|highp)\s+)?(\w+)\s+([^;{]+);/g)) {
+    if (!/^[iu]?sampler/.test(match[1])) {
+      continue;
+    }
+    for (const declarator of match[2].split(",")) {
+      const sizeMatch = /\[\s*(\d+)\s*\]/.exec(declarator);
+      count += sizeMatch !== null ? System90.Number(sizeMatch[1]) : 1;
+    }
+  }
+  return count;
+}
+__name(readSamplerCount, "readSamplerCount");
 var System91 = globalThis;
 function readTextureAnisotropy(requestedAnisotropy, anisotropyQuality) {
   if (requestedAnisotropy < 0) {
@@ -39341,34 +39364,11 @@ var ToonMaterial = class extends MaterialBase {
   static {
     __name(this, "ToonMaterial");
   }
-  #samplerCount;
   constructor(chunks = {}) {
     super(chunks);
     this.initializeDefaults(CullMode.back, false);
-    this.#samplerCount = -1;
-  }
-  getSamplerCount() {
-    if (this.#samplerCount < 0) {
-      this.#samplerCount = readSamplerCount(this.getUniformChunk());
-    }
-    return this.#samplerCount;
   }
 };
-function readSamplerCount(source) {
-  const text = source.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\n]*/g, " ");
-  let count = 0;
-  for (const match of text.matchAll(/\buniform\s+(?:(?:lowp|mediump|highp)\s+)?(\w+)\s+([^;{]+);/g)) {
-    if (!/^[iu]?sampler/.test(match[1])) {
-      continue;
-    }
-    for (const declarator of match[2].split(",")) {
-      const sizeMatch = /\[\s*(\d+)\s*\]/.exec(declarator);
-      count += sizeMatch !== null ? System98.Number(sizeMatch[1]) : 1;
-    }
-  }
-  return count;
-}
-__name(readSamplerCount, "readSamplerCount");
 var System99 = globalThis;
 var ShaderPass = System99.Object.freeze({ forward: "forward", outline: "outline", shadowCaster: "shadowCaster", depthNormals: "depthNormals", meta: "meta" });
 var IndirectMode = System99.Object.freeze({ hemisphere: "hemisphere", sphericalHarmonics: "sphericalHarmonics", lightProbe: "lightProbe", lightmap: "lightmap", directionalLightmap: "directionalLightmap" });
@@ -40823,6 +40823,124 @@ function readMaximumScale(elements) {
   return System101.Math.max(scaleX, scaleY, scaleZ);
 }
 __name(readMaximumScale, "readMaximumScale");
+var MATERIAL_BLOCK_BINDING = 0;
+var MATERIAL_BLOCK_ROW_COUNT = 19;
+var MATERIAL_BLOCK_FLOAT_COUNT = MATERIAL_BLOCK_ROW_COUNT * 4;
+var MATERIAL_BLOCK_LIMIT = 1024;
+var DRAW_STATE_MATERIAL_INDEX = 0;
+var DRAW_BOUNDS_UNKNOWN2 = 0;
+var DRAW_BOUNDS_MODEL = 1;
+var DRAW_BOUNDS_INSTANCE_DATA = 2;
+var DRAW_BOUNDS_INSTANCE_BUFFER = 3;
+var LIGHT_UPLOAD_NO_POINT_LIGHTS = 1;
+var LIGHT_UPLOAD_NO_POINT_SPOT = 2;
+var LIGHT_UPLOAD_NO_POINT_DECAY = 4;
+var LIGHT_UPLOAD_NO_POINT_RANGE = 8;
+var POINT_LIGHT_CULL_SCALE = 1.001;
+var POINT_LIGHT_CULL_MARGIN = 1e-3;
+var DRAW_LIGHT_SPHERE = [0, 0, 0, 0];
+function isSameNumber(value, other) {
+  return value === other && (value !== 0 || 1 / value === 1 / other);
+}
+__name(isSameNumber, "isSameNumber");
+function isSameBits(bits, other) {
+  for (let index = 0; index < bits.length; ++index) {
+    if (bits[index] !== other[index]) {
+      return false;
+    }
+  }
+  return true;
+}
+__name(isSameBits, "isSameBits");
+function createBlockCache(binding, floatCount) {
+  const values = new System101.Float32Array(floatCount);
+  return { binding, values, bits: new System101.Uint32Array(values.buffer), table: new System101.Map(), count: 0, boundBlock: null, blocks: [], hand: 0 };
+}
+__name(createBlockCache, "createBlockCache");
+function isNumberArray(value) {
+  return value instanceof System101.Array || value instanceof System101.Float32Array || value instanceof System101.Float64Array;
+}
+__name(isNumberArray, "isNumberArray");
+function writeOptionsSnapshot(entry, options) {
+  const keys = entry.keys;
+  const values = entry.values;
+  const numbers = entry.numbers;
+  keys.length = 0;
+  values.length = 0;
+  numbers.length = 0;
+  for (const key in options) {
+    const value = options[key];
+    keys.push(key);
+    values.push(value);
+    if (isNumberArray(value) && value.length <= 4) {
+      numbers.push(value.length);
+      for (let index = 0; index < value.length; ++index) {
+        numbers.push(value[index]);
+      }
+    }
+  }
+}
+__name(writeOptionsSnapshot, "writeOptionsSnapshot");
+function isSameOptionsSnapshot(entry, options) {
+  const keys = entry.keys;
+  const values = entry.values;
+  const numbers = entry.numbers;
+  let index = 0;
+  let numberIndex = 0;
+  for (const key in options) {
+    if (index >= keys.length || keys[index] !== key) {
+      return false;
+    }
+    const value = options[key];
+    if (value !== values[index]) {
+      return false;
+    }
+    if (isNumberArray(value) && value.length <= 4) {
+      if (numbers[numberIndex] !== value.length) {
+        return false;
+      }
+      numberIndex += 1;
+      for (let elementIndex = 0; elementIndex < value.length; ++elementIndex) {
+        if (!isSameNumber(numbers[numberIndex], value[elementIndex])) {
+          return false;
+        }
+        numberIndex += 1;
+      }
+    }
+    index += 1;
+  }
+  return index === keys.length;
+}
+__name(isSameOptionsSnapshot, "isSameOptionsSnapshot");
+function writeTransformedSphere(sphere, center, radius, elements, offset) {
+  sphere[0] = elements[offset] * center[0] + elements[offset + 4] * center[1] + elements[offset + 8] * center[2] + elements[offset + 12];
+  sphere[1] = elements[offset + 1] * center[0] + elements[offset + 5] * center[1] + elements[offset + 9] * center[2] + elements[offset + 13];
+  sphere[2] = elements[offset + 2] * center[0] + elements[offset + 6] * center[1] + elements[offset + 10] * center[2] + elements[offset + 14];
+  const scaleX = readHypot(elements[offset], elements[offset + 1], elements[offset + 2]);
+  const scaleY = readHypot(elements[offset + 4], elements[offset + 5], elements[offset + 6]);
+  const scaleZ = readHypot(elements[offset + 8], elements[offset + 9], elements[offset + 10]);
+  sphere[3] = radius * System101.Math.max(scaleX, scaleY, scaleZ);
+}
+__name(writeTransformedSphere, "writeTransformedSphere");
+function readInstanceBufferSphere(mesh, instanceBuffer) {
+  const sphere = [0, 0, 0, 0];
+  return writeInstanceBufferSphere(sphere, mesh, instanceBuffer) ? sphere : null;
+}
+__name(readInstanceBufferSphere, "readInstanceBufferSphere");
+function writeInstanceBufferSphere(sphere, mesh, instanceBuffer) {
+  const bounds = instanceBuffer.bounds;
+  if (bounds === null) {
+    return false;
+  }
+  const center = mesh.boundingCenter;
+  const meshReach = readHypot(center[0], center[1], center[2]) + mesh.boundingRadius;
+  sphere[0] = bounds.center[0];
+  sphere[1] = bounds.center[1];
+  sphere[2] = bounds.center[2];
+  sphere[3] = bounds.radius + bounds.scale * meshReach;
+  return true;
+}
+__name(writeInstanceBufferSphere, "writeInstanceBufferSphere");
 function readInstanceBounds(instanceLayout, data) {
   if (!instanceLayout.hasMatrix()) {
     return null;
@@ -41095,6 +41213,23 @@ var Renderer3D = class extends Object2 {
   #colorSpace;
   #textureQualityTracker;
   #jointBlockBuffer;
+  #materialBlocks;
+  #drawEntryOfOptions = new System101.WeakMap();
+  #drawEntryGeneration = 1;
+  #hintOptions = null;
+  #hintEntry = null;
+  #trustSerial = 1;
+  #isTrusting = false;
+  #pointPositionValues = new System101.Float32Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS * 4);
+  #pointColorValues = new System101.Float32Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS * 3);
+  #pointShapeValues = new System101.Float32Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS * 3);
+  #pointSpotValues = new System101.Float32Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS * 4);
+  #pointConeValues = new System101.Float32Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS * 2);
+  #cullLightEnvironment = null;
+  #cullLightVersion = -1;
+  #cullLightOrigin = ZERO_RENDER_ORIGIN;
+  #cullLightBits = 0;
+  #cullLightValues = new System101.Float64Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS * 4);
   constructor(webGL2RenderingContext, options = null) {
     super();
     this.#webGL2RenderingContext = webGL2RenderingContext;
@@ -41122,6 +41257,7 @@ var Renderer3D = class extends Object2 {
     this.#colorSpace = options !== null && options.colorSpace !== void 0 ? readColorSpace(options.colorSpace) : readEngineColorSpace();
     this.#textureQualityTracker = new TextureQualityTracker();
     this.#jointBlockBuffer = new JointBlockBuffer(webGL2RenderingContext);
+    this.#materialBlocks = createBlockCache(MATERIAL_BLOCK_BINDING, MATERIAL_BLOCK_FLOAT_COUNT);
   }
   destroy() {
     const webGL2RenderingContext = this.getWebGL2RenderingContext();
@@ -41132,6 +41268,7 @@ var Renderer3D = class extends Object2 {
     this.#frameBlocks.writePage = null;
     this.#frameBlocks.boundBuffer = null;
     this.#frameBlock = null;
+    this.clearBlockCache(this.#materialBlocks);
     this.#jointBlockBuffer.destroy();
     super.destroy();
   }
@@ -41391,6 +41528,329 @@ var Renderer3D = class extends Object2 {
   }
   forgetAllUniformValues() {
     this.#frameBlocks.boundBuffer = null;
+    this.#materialBlocks.boundBlock = null;
+  }
+  createDrawState() {
+    return new System101.Array(1);
+  }
+  writeDrawEntryState(state, options) {
+    state[DRAW_STATE_MATERIAL_INDEX] = options.material !== void 0 ? options.material : null;
+  }
+  writeMaterialBlock(values, options) {
+    values.fill(0);
+  }
+  readDrawEntry(options) {
+    if (options === this.#hintOptions) {
+      return this.readHeldDrawEntry(this.#hintEntry);
+    }
+    let entry = this.#drawEntryOfOptions.get(options);
+    if (entry === void 0) {
+      entry = this.createDrawEntry();
+      this.#drawEntryOfOptions.set(options, entry);
+      return this.writeKnownDrawEntry(entry, options);
+    }
+    return this.readKnownDrawEntry(entry, options);
+  }
+  readKnownDrawEntry(entry, options) {
+    if (this.#isTrusting && entry.trustSerial === this.#trustSerial) {
+      return entry;
+    }
+    if (isSameOptionsSnapshot(entry, options)) {
+      entry.trustSerial = this.#isTrusting ? this.#trustSerial : 0;
+      return entry;
+    }
+    return this.writeKnownDrawEntry(entry, options);
+  }
+  writeKnownDrawEntry(entry, options) {
+    writeOptionsSnapshot(entry, options);
+    this.writeDrawEntryState(entry.state, options);
+    entry.materialBlock = null;
+    entry.outlineBlock = null;
+    entry.trustSerial = this.#isTrusting ? this.#trustSerial : 0;
+    return entry;
+  }
+  findDrawEntry(options) {
+    const entry = this.#drawEntryOfOptions.get(options);
+    if (entry === void 0) {
+      return null;
+    }
+    if (options === this.#hintOptions) {
+      return this.readHeldDrawEntry(this.#hintEntry);
+    }
+    return this.readKnownDrawEntry(entry, options);
+  }
+  createDrawEntry() {
+    return { keys: [], values: [], numbers: [], state: this.createDrawState(), materialBlock: null, outlineBlock: null, outlineColor: null, outlineLightSet: null, outlineLightVersion: -1, trustSerial: 0, options: null, generation: this.#drawEntryGeneration };
+  }
+  writeHeldDrawEntry(entry, options, isChanged) {
+    if (entry === null) {
+      entry = this.createDrawEntry();
+      isChanged = true;
+    }
+    this.readHeldDrawEntry(entry);
+    if (isChanged || !isSameOptionsSnapshot(entry, options)) {
+      writeOptionsSnapshot(entry, options);
+      this.writeDrawEntryState(entry.state, options);
+      entry.materialBlock = null;
+      entry.outlineBlock = null;
+    }
+    entry.options = options;
+    return entry;
+  }
+  readHeldDrawEntry(entry) {
+    if (entry.generation !== this.#drawEntryGeneration) {
+      entry.materialBlock = null;
+      entry.outlineBlock = null;
+      entry.generation = this.#drawEntryGeneration;
+    }
+    return entry;
+  }
+  setDrawEntryHint(options, entry) {
+    this.#hintOptions = this.#isTrusting ? options : null;
+    this.#hintEntry = this.#isTrusting ? entry : null;
+  }
+  beginTrustedOptions() {
+    this.#trustSerial += 1;
+    this.#isTrusting = true;
+  }
+  endTrustedOptions() {
+    this.#isTrusting = false;
+    this.#hintOptions = null;
+    this.#hintEntry = null;
+  }
+  pauseTrustedOptions(isPaused) {
+    if (isPaused) {
+      this.applyActiveTexture(this.getWebGL2RenderingContext().TEXTURE0);
+    }
+    this.#isTrusting = !isPaused;
+    this.#hintOptions = null;
+    this.#hintEntry = null;
+  }
+  getMaterialBlockCache() {
+    return this.#materialBlocks;
+  }
+  readMaterialBlock(options) {
+    return this.readEntryMaterialBlock(this.readDrawEntry(options), options);
+  }
+  readEntryMaterialBlock(drawEntry, options) {
+    if (drawEntry.materialBlock === null || drawEntry.materialBlock.buffer === null) {
+      this.writeMaterialBlock(this.#materialBlocks.values, options);
+      drawEntry.materialBlock = this.readUniformBlock(this.#materialBlocks);
+    }
+    return drawEntry.materialBlock;
+  }
+  bindMaterialBlock(block) {
+    this.bindBlock(this.#materialBlocks, block);
+  }
+  bindBlock(blockCache, block) {
+    block.isUsed = true;
+    if (block !== blockCache.boundBlock) {
+      const webGL2RenderingContext = this.getWebGL2RenderingContext();
+      webGL2RenderingContext.bindBufferBase(webGL2RenderingContext.UNIFORM_BUFFER, blockCache.binding, block.buffer);
+      blockCache.boundBlock = block;
+    }
+  }
+  readUniformBlock(blockCache) {
+    const bits = blockCache.bits;
+    const hash = readBlockHash(bits);
+    let blockList = blockCache.table.get(hash);
+    if (blockList !== void 0) {
+      for (const block2 of blockList) {
+        if (isSameBits(block2.bits, bits)) {
+          return block2;
+        }
+      }
+    }
+    const webGL2RenderingContext = this.getWebGL2RenderingContext();
+    const blocks = blockCache.blocks;
+    let block = null;
+    if (blocks.length >= MATERIAL_BLOCK_LIMIT) {
+      const victim = this.evictUniformBlock(blockCache);
+      block = { buffer: victim.buffer, bits: bits.slice(), hash, isUsed: true };
+      victim.buffer = null;
+      blocks[blockCache.hand] = block;
+      blockCache.hand = (blockCache.hand + 1) % blocks.length;
+      blockList = blockCache.table.get(hash);
+      webGL2RenderingContext.bindBuffer(webGL2RenderingContext.UNIFORM_BUFFER, block.buffer);
+      webGL2RenderingContext.bufferSubData(webGL2RenderingContext.UNIFORM_BUFFER, 0, bits);
+      webGL2RenderingContext.bindBuffer(webGL2RenderingContext.UNIFORM_BUFFER, null);
+    } else {
+      const buffer = webGL2RenderingContext.createBuffer();
+      webGL2RenderingContext.bindBuffer(webGL2RenderingContext.UNIFORM_BUFFER, buffer);
+      webGL2RenderingContext.bufferData(webGL2RenderingContext.UNIFORM_BUFFER, bits, webGL2RenderingContext.STATIC_DRAW);
+      webGL2RenderingContext.bindBuffer(webGL2RenderingContext.UNIFORM_BUFFER, null);
+      block = { buffer, bits: bits.slice(), hash, isUsed: true };
+      blocks.push(block);
+      blockCache.count += 1;
+    }
+    if (blockList === void 0) {
+      blockList = [];
+      blockCache.table.set(hash, blockList);
+    }
+    blockList.push(block);
+    return block;
+  }
+  evictUniformBlock(blockCache) {
+    const blocks = blockCache.blocks;
+    for (; ; ) {
+      const block = blocks[blockCache.hand];
+      if (block.isUsed) {
+        block.isUsed = false;
+        blockCache.hand = (blockCache.hand + 1) % blocks.length;
+        continue;
+      }
+      const blockList = blockCache.table.get(block.hash);
+      const index = blockList.indexOf(block);
+      blockList[index] = blockList[blockList.length - 1];
+      blockList.pop();
+      if (blockList.length === 0) {
+        blockCache.table.delete(block.hash);
+      }
+      if (blockCache.boundBlock === block) {
+        blockCache.boundBlock = null;
+      }
+      return block;
+    }
+  }
+  clearBlockCache(blockCache) {
+    const webGL2RenderingContext = this.getWebGL2RenderingContext();
+    for (const blockList of blockCache.table.values()) {
+      for (const block of blockList) {
+        webGL2RenderingContext.deleteBuffer(block.buffer);
+        block.buffer = null;
+      }
+    }
+    blockCache.table.clear();
+    blockCache.blocks.length = 0;
+    blockCache.hand = 0;
+    blockCache.count = 0;
+    blockCache.boundBlock = null;
+    this.#drawEntryOfOptions = new System101.WeakMap();
+    this.#drawEntryGeneration += 1;
+  }
+  uploadLightEnvironmentUniforms(shaderProgram, lightEnvironment, removedPointParts = 0) {
+    const webGL2RenderingContext = this.getWebGL2RenderingContext();
+    const renderOrigin = this.getRenderOrigin();
+    const sunDirection = lightEnvironment.getSunDirection();
+    const sunColor = lightEnvironment.getSunColor();
+    const skyColor = lightEnvironment.getSkyColor();
+    const groundColor = lightEnvironment.getGroundColor();
+    const fillLight = lightEnvironment.getFillLight();
+    webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("sunDirection"), sunDirection[0], sunDirection[1], sunDirection[2]);
+    webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("sunColor"), sunColor[0], sunColor[1], sunColor[2]);
+    webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("skyColor"), skyColor[0], skyColor[1], skyColor[2]);
+    webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("groundColor"), groundColor[0], groundColor[1], groundColor[2]);
+    webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("fillDirection"), fillLight.direction[0], fillLight.direction[1], fillLight.direction[2]);
+    webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("fillColor"), fillLight.color[0], fillLight.color[1], fillLight.color[2]);
+    const pointLights = lightEnvironment.getPointLights();
+    const pointLightCount = lightEnvironment.getPointLightCount();
+    const positionValues = this.#pointPositionValues;
+    const colorValues = this.#pointColorValues;
+    const shapeValues = this.#pointShapeValues;
+    const spotValues = this.#pointSpotValues;
+    const coneValues = this.#pointConeValues;
+    positionValues.fill(0);
+    colorValues.fill(0);
+    shapeValues.fill(0);
+    spotValues.fill(0);
+    coneValues.fill(0);
+    const isRangeRemoved = (removedPointParts & LIGHT_UPLOAD_NO_POINT_RANGE) !== 0;
+    const isDecayRemoved = (removedPointParts & LIGHT_UPLOAD_NO_POINT_DECAY) !== 0;
+    const isSpotRemoved = (removedPointParts & LIGHT_UPLOAD_NO_POINT_SPOT) !== 0;
+    for (let lightIndex = 0; lightIndex < pointLightCount; ++lightIndex) {
+      const pointLight = pointLights[lightIndex];
+      positionValues.set([pointLight.position[0] - renderOrigin[0], pointLight.position[1] - renderOrigin[1], pointLight.position[2] - renderOrigin[2], isRangeRemoved ? 0 : pointLight.range], lightIndex * 4);
+      colorValues.set([pointLight.color[0] * pointLight.intensity, pointLight.color[1] * pointLight.intensity, pointLight.color[2] * pointLight.intensity], lightIndex * 3);
+      shapeValues.set([isDecayRemoved ? 0 : pointLight.decay, pointLight.rangeExponent, pointLight.wrap], lightIndex * 3);
+      if (pointLight.direction !== null && !isSpotRemoved) {
+        const outerCosine = System101.Math.cos(pointLight.outerConeAngle);
+        const coneScale = 1 / System101.Math.max(1e-3, System101.Math.cos(System101.Math.min(pointLight.innerConeAngle, pointLight.outerConeAngle)) - outerCosine);
+        spotValues.set([pointLight.direction[0], pointLight.direction[1], pointLight.direction[2], 1], lightIndex * 4);
+        coneValues.set([coneScale, -outerCosine * coneScale], lightIndex * 2);
+      }
+    }
+    webGL2RenderingContext.uniform1i(shaderProgram.getUniformLocation("pointLightCount"), (removedPointParts & LIGHT_UPLOAD_NO_POINT_LIGHTS) !== 0 ? 0 : pointLightCount);
+    webGL2RenderingContext.uniform4fv(shaderProgram.getUniformLocation("pointLightPositions"), positionValues);
+    webGL2RenderingContext.uniform3fv(shaderProgram.getUniformLocation("pointLightColors"), colorValues);
+    webGL2RenderingContext.uniform3fv(shaderProgram.getUniformLocation("pointLightShapes"), shapeValues);
+    webGL2RenderingContext.uniform4fv(shaderProgram.getUniformLocation("pointLightSpots"), spotValues);
+    webGL2RenderingContext.uniform2fv(shaderProgram.getUniformLocation("pointLightCones"), coneValues);
+  }
+  readPointLightCulledMask(lightEnvironment, drawBoundsKind, mesh, modelElements, instanceCount, instanceBuffer, material, isCulled, instanceData, instanceStride, instanceBufferShift) {
+    if (drawBoundsKind === DRAW_BOUNDS_UNKNOWN2 || !isCulled) {
+      return 0;
+    }
+    const renderOrigin = this.getRenderOrigin();
+    if (this.#cullLightEnvironment !== lightEnvironment || this.#cullLightVersion !== lightEnvironment.getVersion() || this.#cullLightOrigin !== renderOrigin) {
+      const pointLights = lightEnvironment.getPointLights();
+      const pointLightCount = lightEnvironment.getPointLightCount();
+      const values = this.#cullLightValues;
+      let bits = 0;
+      for (let lightIndex = 0; lightIndex < pointLightCount; ++lightIndex) {
+        const pointLight = pointLights[lightIndex];
+        if (pointLight.range > 0) {
+          bits |= 1 << lightIndex;
+          values[lightIndex * 4] = pointLight.position[0] - renderOrigin[0];
+          values[lightIndex * 4 + 1] = pointLight.position[1] - renderOrigin[1];
+          values[lightIndex * 4 + 2] = pointLight.position[2] - renderOrigin[2];
+          values[lightIndex * 4 + 3] = pointLight.range;
+        }
+      }
+      this.#cullLightEnvironment = lightEnvironment;
+      this.#cullLightVersion = lightEnvironment.getVersion();
+      this.#cullLightOrigin = renderOrigin;
+      this.#cullLightBits = bits;
+    }
+    const cullableBits = this.#cullLightBits;
+    if (cullableBits === 0) {
+      return 0;
+    }
+    if (material !== null && material.getVertexChunk() !== "") {
+      return 0;
+    }
+    const sphere = DRAW_LIGHT_SPHERE;
+    if (drawBoundsKind === DRAW_BOUNDS_INSTANCE_BUFFER) {
+      if (instanceBuffer === null || !writeInstanceBufferSphere(sphere, mesh, instanceBuffer)) {
+        return 0;
+      }
+      if (instanceBufferShift !== null) {
+        sphere[0] += instanceBufferShift[0];
+        sphere[1] += instanceBufferShift[1];
+        sphere[2] += instanceBufferShift[2];
+      }
+      return this.readSphereCulledMask(sphere, cullableBits, cullableBits);
+    }
+    const center = mesh.boundingCenter;
+    const boundingRadius = mesh.boundingRadius;
+    if (drawBoundsKind === DRAW_BOUNDS_MODEL) {
+      writeTransformedSphere(sphere, center, boundingRadius, modelElements, 0);
+      return this.readSphereCulledMask(sphere, cullableBits, cullableBits);
+    }
+    let culledMask = cullableBits;
+    for (let index = 0; index < instanceCount && culledMask !== 0; ++index) {
+      writeTransformedSphere(sphere, center, boundingRadius, instanceData, index * instanceStride);
+      culledMask = this.readSphereCulledMask(sphere, cullableBits, culledMask);
+    }
+    return culledMask;
+  }
+  readSphereCulledMask(sphere, cullableBits, candidateMask) {
+    const values = this.#cullLightValues;
+    let culledMask = 0;
+    for (let lightIndex = 0; lightIndex < LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS; ++lightIndex) {
+      const bit = 1 << lightIndex;
+      if ((candidateMask & bit) === 0 || (cullableBits & bit) === 0) {
+        continue;
+      }
+      const offset = lightIndex * 4;
+      const reach = (values[offset + 3] + sphere[3]) * POINT_LIGHT_CULL_SCALE + POINT_LIGHT_CULL_MARGIN;
+      const deltaX = values[offset] - sphere[0];
+      const deltaY = values[offset + 1] - sphere[1];
+      const deltaZ = values[offset + 2] - sphere[2];
+      if (deltaX * deltaX + deltaY * deltaY + deltaZ * deltaZ >= reach * reach) {
+        culledMask |= bit;
+      }
+    }
+    return culledMask;
   }
   uploadFrameBlock() {
     const frameBlocks = this.#frameBlocks;
@@ -42608,6 +43068,10 @@ function readWidePointFeatureMask(lightFeatureMask) {
   return lightFeatureMask | TOON_LIGHT_FEATURE_POINT_BITS;
 }
 __name(readWidePointFeatureMask, "readWidePointFeatureMask");
+function readRemovedPointParts(lightFeatureMask) {
+  return ((lightFeatureMask & TOON_LIGHT_FEATURE_POINT_LIGHTS) !== 0 ? LIGHT_UPLOAD_NO_POINT_LIGHTS : 0) | ((lightFeatureMask & TOON_LIGHT_FEATURE_POINT_SPOT) !== 0 ? LIGHT_UPLOAD_NO_POINT_SPOT : 0) | ((lightFeatureMask & TOON_LIGHT_FEATURE_POINT_DECAY) !== 0 ? LIGHT_UPLOAD_NO_POINT_DECAY : 0) | ((lightFeatureMask & TOON_LIGHT_FEATURE_POINT_RANGE) !== 0 ? LIGHT_UPLOAD_NO_POINT_RANGE : 0);
+}
+__name(readRemovedPointParts, "readRemovedPointParts");
 function readPointLightsTwinMask(lightFeatureMask) {
   return lightFeatureMask ^ TOON_LIGHT_FEATURE_POINT_LIGHTS | TOON_LIGHT_FEATURE_POINT_BITS;
 }
@@ -43565,35 +44029,6 @@ function readBitCount(value) {
   return count;
 }
 __name(readBitCount, "readBitCount");
-function writeTransformedSphere(sphere, center, radius, elements, offset) {
-  sphere[0] = elements[offset] * center[0] + elements[offset + 4] * center[1] + elements[offset + 8] * center[2] + elements[offset + 12];
-  sphere[1] = elements[offset + 1] * center[0] + elements[offset + 5] * center[1] + elements[offset + 9] * center[2] + elements[offset + 13];
-  sphere[2] = elements[offset + 2] * center[0] + elements[offset + 6] * center[1] + elements[offset + 10] * center[2] + elements[offset + 14];
-  const scaleX = readHypot(elements[offset], elements[offset + 1], elements[offset + 2]);
-  const scaleY = readHypot(elements[offset + 4], elements[offset + 5], elements[offset + 6]);
-  const scaleZ = readHypot(elements[offset + 8], elements[offset + 9], elements[offset + 10]);
-  sphere[3] = radius * System103.Math.max(scaleX, scaleY, scaleZ);
-}
-__name(writeTransformedSphere, "writeTransformedSphere");
-function readInstanceBufferSphere(mesh, instanceBuffer) {
-  const sphere = [0, 0, 0, 0];
-  return writeInstanceBufferSphere(sphere, mesh, instanceBuffer) ? sphere : null;
-}
-__name(readInstanceBufferSphere, "readInstanceBufferSphere");
-function writeInstanceBufferSphere(sphere, mesh, instanceBuffer) {
-  const bounds = instanceBuffer.bounds;
-  if (bounds === null) {
-    return false;
-  }
-  const center = mesh.boundingCenter;
-  const meshReach = readHypot(center[0], center[1], center[2]) + mesh.boundingRadius;
-  sphere[0] = bounds.center[0];
-  sphere[1] = bounds.center[1];
-  sphere[2] = bounds.center[2];
-  sphere[3] = bounds.radius + bounds.scale * meshReach;
-  return true;
-}
-__name(writeInstanceBufferSphere, "writeInstanceBufferSphere");
 function isSphereInFrustum(frustumPlanes, sphere) {
   for (let planeIndex = 0; planeIndex < frustumPlanes.length; ++planeIndex) {
     const plane = frustumPlanes[planeIndex];
@@ -43604,19 +44039,11 @@ function isSphereInFrustum(frustumPlanes, sphere) {
   return true;
 }
 __name(isSphereInFrustum, "isSphereInFrustum");
-function isSameNumber(value, other) {
-  return value === other && (value !== 0 || 1 / value === 1 / other);
-}
-__name(isSameNumber, "isSameNumber");
 var MATERIAL_BLOCK_NAME = "ToonDrawMaterial";
-var MATERIAL_BLOCK_BINDING = 0;
-var MATERIAL_BLOCK_ROW_COUNT = 19;
-var MATERIAL_BLOCK_FLOAT_COUNT = MATERIAL_BLOCK_ROW_COUNT * 4;
 var OUTLINE_BLOCK_NAME = "ToonDrawOutline";
 var OUTLINE_BLOCK_BINDING = 1;
 var OUTLINE_BLOCK_FLOAT_COUNT = 12;
 var FRAME_BLOCK_NAME = "ToonFrame";
-var MATERIAL_BLOCK_LIMIT = 1024;
 var BATCH_SLOT_MESH_LIMIT = 8;
 var DRAW_PART_OUTLINE = 1;
 var DRAW_PART_BODY = 2;
@@ -43629,13 +44056,7 @@ var FACE_RIGHT = System103.Object.freeze([1, 0, 0]);
 var HAIR_HIGHLIGHT_SECONDARY_COLOR = System103.Object.freeze([1, 0.9, 0.8]);
 var IDENTITY_ELEMENTS = new Matrix4().getElements();
 var INSTANCE_BUFFER_SPHERE = [0, 0, 0, 0];
-var DRAW_BOUNDS_UNKNOWN2 = 0;
-var DRAW_BOUNDS_MODEL = 1;
-var DRAW_BOUNDS_INSTANCE_DATA = 2;
-var DRAW_BOUNDS_INSTANCE_BUFFER = 3;
-var POINT_LIGHT_CULL_SCALE = 1.001;
-var POINT_LIGHT_CULL_MARGIN = 1e-3;
-var DRAW_LIGHT_SPHERE = [0, 0, 0, 0];
+var TOON_MATERIAL_BLOCK_FEATURE_INDICES = [[24], [25], [26], [28], [20], [42], [44], [46], [48], [50], [59], [63, 67], [74], []];
 var EMPTY_OPTIONS = System103.Object.freeze({});
 function writeMaterialBlockValues(values, options) {
   const tintColor = options.tintColor !== void 0 ? options.tintColor : WHITE_COLOR;
@@ -43738,20 +44159,6 @@ function isTextureGiven(texture) {
   return texture !== void 0 && texture !== null;
 }
 __name(isTextureGiven, "isTextureGiven");
-function isSameBits(bits, other) {
-  for (let index = 0; index < bits.length; ++index) {
-    if (bits[index] !== other[index]) {
-      return false;
-    }
-  }
-  return true;
-}
-__name(isSameBits, "isSameBits");
-function createBlockCache(binding, floatCount) {
-  const values = new System103.Float32Array(floatCount);
-  return { binding, values, bits: new System103.Uint32Array(values.buffer), table: new System103.Map(), count: 0, boundBlock: null, blocks: [], hand: 0 };
-}
-__name(createBlockCache, "createBlockCache");
 var DRAW_STATE_MATERIAL = 0;
 var DRAW_STATE_JOINT_MATRICES = 1;
 var DRAW_STATE_INDEX_START = 2;
@@ -43902,61 +44309,6 @@ function isMorphedProgramRequest(request) {
   return request.featureMask >= 0 && (request.featureMask & TOON_DRAW_FEATURE_MORPH) !== 0;
 }
 __name(isMorphedProgramRequest, "isMorphedProgramRequest");
-function isNumberArray(value) {
-  return value instanceof System103.Array || value instanceof System103.Float32Array || value instanceof System103.Float64Array;
-}
-__name(isNumberArray, "isNumberArray");
-function writeOptionsSnapshot(entry, options) {
-  const keys = entry.keys;
-  const values = entry.values;
-  const numbers = entry.numbers;
-  keys.length = 0;
-  values.length = 0;
-  numbers.length = 0;
-  for (const key in options) {
-    const value = options[key];
-    keys.push(key);
-    values.push(value);
-    if (isNumberArray(value) && value.length <= 4) {
-      numbers.push(value.length);
-      for (let index = 0; index < value.length; ++index) {
-        numbers.push(value[index]);
-      }
-    }
-  }
-}
-__name(writeOptionsSnapshot, "writeOptionsSnapshot");
-function isSameOptionsSnapshot(entry, options) {
-  const keys = entry.keys;
-  const values = entry.values;
-  const numbers = entry.numbers;
-  let index = 0;
-  let numberIndex = 0;
-  for (const key in options) {
-    if (index >= keys.length || keys[index] !== key) {
-      return false;
-    }
-    const value = options[key];
-    if (value !== values[index]) {
-      return false;
-    }
-    if (isNumberArray(value) && value.length <= 4) {
-      if (numbers[numberIndex] !== value.length) {
-        return false;
-      }
-      numberIndex += 1;
-      for (let elementIndex = 0; elementIndex < value.length; ++elementIndex) {
-        if (!isSameNumber(numbers[numberIndex], value[elementIndex])) {
-          return false;
-        }
-        numberIndex += 1;
-      }
-    }
-    index += 1;
-  }
-  return index === keys.length;
-}
-__name(isSameOptionsSnapshot, "isSameOptionsSnapshot");
 var ToonRenderer = class extends Renderer3D {
   static {
     __name(this, "ToonRenderer");
@@ -43973,10 +44325,6 @@ var ToonRenderer = class extends Renderer3D {
   #featureLightSet = null;
   #featureLightVersion = -1;
   #featureLightMask = 0;
-  #cullLightSet = null;
-  #cullLightVersion = -1;
-  #cullLightBits = 0;
-  #cullLightValues = new System103.Float64Array(TOON_MAXIMUM_POINT_LIGHTS * 4);
   #drawBoundsKind = DRAW_BOUNDS_UNKNOWN2;
   #shadowInput;
   #shadowFilter;
@@ -43993,11 +44341,6 @@ var ToonRenderer = class extends Renderer3D {
   #shadowDepthSampler;
   #ambientOcclusionInput;
   #instanceData;
-  #pointPositionValues;
-  #pointColorValues;
-  #pointShapeValues;
-  #pointSpotValues;
-  #pointConeValues;
   #shadePositionValues;
   #shadeFeatherValues;
   #shadeColorValues;
@@ -44012,14 +44355,8 @@ var ToonRenderer = class extends Renderer3D {
   #uniformSerial;
   #slotTableProgram;
   #slotTable;
-  #trustSerial;
-  #isTrusting;
-  #drawEntryOfOptions;
-  #drawEntryGeneration;
-  #hintOptions;
-  #hintEntry;
   #batchModelElements;
-  #materialBlocks;
+  #maskedMaterialBlocks = new System103.WeakMap();
   #outlineBlocks;
   #lastProgramKey;
   #morphWeightValues;
@@ -44027,7 +44364,6 @@ var ToonRenderer = class extends Renderer3D {
   #instanceBufferShift = new System103.Float64Array(3);
   #hasInstanceBufferShift = false;
   #isInstanceOriginWritten = false;
-  #cullLightOrigin = ZERO_RENDER_ORIGIN;
   constructor(webGL2RenderingContext, options = null) {
     super(webGL2RenderingContext, options);
     this.#stateCache = WebGLStateCache.attach(webGL2RenderingContext);
@@ -44035,14 +44371,7 @@ var ToonRenderer = class extends Renderer3D {
     this.#uniformSerial = 1;
     this.#slotTableProgram = null;
     this.#slotTable = null;
-    this.#drawEntryOfOptions = new System103.WeakMap();
-    this.#drawEntryGeneration = 1;
-    this.#hintOptions = null;
-    this.#hintEntry = null;
     this.#batchModelElements = new System103.Float32Array(16);
-    this.#trustSerial = 1;
-    this.#isTrusting = false;
-    this.#materialBlocks = createBlockCache(MATERIAL_BLOCK_BINDING, MATERIAL_BLOCK_FLOAT_COUNT);
     this.#outlineBlocks = createBlockCache(OUTLINE_BLOCK_BINDING, OUTLINE_BLOCK_FLOAT_COUNT);
     this.#lastProgramKey = null;
     this.#programSets = /* @__PURE__ */ new Map();
@@ -44066,11 +44395,6 @@ var ToonRenderer = class extends Renderer3D {
     this.#shadowDepthSampler = null;
     this.#ambientOcclusionInput = null;
     this.#instanceData = new System103.Float32Array(TOON_INSTANCE_FLOAT_COUNT * 64);
-    this.#pointPositionValues = new System103.Float32Array(TOON_MAXIMUM_POINT_LIGHTS * 4);
-    this.#pointColorValues = new System103.Float32Array(TOON_MAXIMUM_POINT_LIGHTS * 3);
-    this.#pointShapeValues = new System103.Float32Array(TOON_MAXIMUM_POINT_LIGHTS * 3);
-    this.#pointSpotValues = new System103.Float32Array(TOON_MAXIMUM_POINT_LIGHTS * 4);
-    this.#pointConeValues = new System103.Float32Array(TOON_MAXIMUM_POINT_LIGHTS * 2);
     this.#shadePositionValues = new System103.Float32Array(TOON_MAXIMUM_BAND_STEPS);
     this.#shadeFeatherValues = new System103.Float32Array(TOON_MAXIMUM_BAND_STEPS);
     this.#shadeColorValues = new System103.Float32Array(TOON_MAXIMUM_BAND_STEPS * 3);
@@ -44640,7 +44964,7 @@ var ToonRenderer = class extends Renderer3D {
       }
       solidProgram.finishBuild();
       this.prepareSolidProgram(solidProgram, isAmbientOcclusion);
-      entry = { program: solidProgram, kind: ToonProgramKind.solid, lightSet: null, lightVersion: -1, isShadowDepthRead: (lightFeatureMask & TOON_LIGHT_FEATURE_SHADOW_COMPARE) === 0 };
+      entry = { program: solidProgram, kind: ToonProgramKind.solid, lightSet: null, lightVersion: -1, isShadowDepthRead: (lightFeatureMask & TOON_LIGHT_FEATURE_SHADOW_COMPARE) === 0, featureMask, lightFeatureMask };
     } catch (error) {
       if (isFallbackReady) {
         System103.console.error(`ToonRenderer: \uAE30\uB2A5 \uAC08\uB798 ${featureMask}/${lightFeatureMask} \uC758 \uBAB8 \uC170\uC774\uB354\uB97C \uC9D3\uC9C0 \uBABB\uD574 \uAE30\uBCF8 \uBAB8 \uC170\uC774\uB354\uB85C \uADF8\uB9BD\uB2C8\uB2E4.`, error);
@@ -44795,7 +45119,6 @@ var ToonRenderer = class extends Renderer3D {
     this.#programSets.clear();
     this.#programCache.destroy();
     this.#lastProgramKey = null;
-    this.clearBlockCache(this.#materialBlocks);
     this.clearBlockCache(this.#outlineBlocks);
     webGL2RenderingContext.deleteTexture(this.#emptyShadowTexture);
     if (this.#shadowDepthSampler !== null) {
@@ -44947,16 +45270,6 @@ var ToonRenderer = class extends Renderer3D {
     this.#drawBoundsKind = DRAW_BOUNDS_MODEL;
     const modelElements = this.readShiftedModelElements(modelMatrix.getElements(), options.worldOffset, this.#shiftedModelElements);
     this.drawWithCount(mesh, modelElements, 0, options, null, DRAW_PART_BODY);
-  }
-  readMaterialBlock(options) {
-    return this.readEntryMaterialBlock(this.readDrawEntry(options), options);
-  }
-  readEntryMaterialBlock(drawEntry, options) {
-    if (drawEntry.materialBlock === null || drawEntry.materialBlock.buffer === null) {
-      writeMaterialBlockValues(this.#materialBlocks.values, options);
-      drawEntry.materialBlock = this.readUniformBlock(this.#materialBlocks);
-    }
-    return drawEntry.materialBlock;
   }
   drawMeshBatch(mesh, modelMatrixList, start, count, options, parts, slotIndex) {
     if (mesh === null || count <= 0) {
@@ -45141,46 +45454,39 @@ var ToonRenderer = class extends Renderer3D {
     }
     return shadowInput.filterSettings;
   }
-  uploadLightUniforms(entry, lightSet) {
+  uploadLightUniforms(entry, lightSet, removedLightMask = 0) {
     const renderOrigin = this.getRenderOrigin();
-    if (entry.lightSet === lightSet && entry.lightVersion === lightSet.getVersion() && entry.lightOrigin === renderOrigin) {
+    if (entry.lightSet === lightSet && entry.lightVersion === lightSet.getVersion() && entry.lightOrigin === renderOrigin && entry.lightRemovedMask === removedLightMask) {
       return;
     }
     entry.lightSet = lightSet;
     entry.lightVersion = lightSet.getVersion();
     entry.lightOrigin = renderOrigin;
+    entry.lightRemovedMask = removedLightMask;
     const webGL2RenderingContext = this.getWebGL2RenderingContext();
     const shaderProgram = entry.program;
-    const lightEnvironment = lightSet.getLightEnvironment();
     const lightResponse = lightSet.getLightResponse();
-    const sunDirection = lightEnvironment.getSunDirection();
-    const sunColor = lightEnvironment.getSunColor();
-    const skyColor = lightEnvironment.getSkyColor();
-    const groundColor = lightEnvironment.getGroundColor();
-    const fillLight = lightEnvironment.getFillLight();
     const rimLight = lightResponse.getRimLight();
     const specular = lightResponse.getSpecular();
     const shadeRamp = lightResponse.getShadeRamp();
-    webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("sunDirection"), sunDirection[0], sunDirection[1], sunDirection[2]);
-    webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("sunColor"), sunColor[0], sunColor[1], sunColor[2]);
-    webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("skyColor"), skyColor[0], skyColor[1], skyColor[2]);
-    webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("groundColor"), groundColor[0], groundColor[1], groundColor[2]);
-    webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("fillDirection"), fillLight.direction[0], fillLight.direction[1], fillLight.direction[2]);
-    webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("fillColor"), fillLight.color[0], fillLight.color[1], fillLight.color[2]);
-    webGL2RenderingContext.uniform4f(shaderProgram.getUniformLocation("rimLight"), rimLight.color[0], rimLight.color[1], rimLight.color[2], rimLight.power);
+    const isRemoved = __name((bit) => {
+      return (removedLightMask & bit) !== 0;
+    }, "isRemoved");
+    this.uploadLightEnvironmentUniforms(shaderProgram, lightSet.getLightEnvironment(), readRemovedPointParts(removedLightMask));
+    webGL2RenderingContext.uniform4f(shaderProgram.getUniformLocation("rimLight"), rimLight.color[0], rimLight.color[1], rimLight.color[2], isRemoved(TOON_LIGHT_FEATURE_RIM) ? 0 : rimLight.power);
     webGL2RenderingContext.uniform2f(shaderProgram.getUniformLocation("rimShape"), rimLight.feather, rimLight.lightMask);
     const shadeRimLight = lightResponse.getShadeRimLight();
-    webGL2RenderingContext.uniform4f(shaderProgram.getUniformLocation("shadeRimLight"), shadeRimLight.color[0], shadeRimLight.color[1], shadeRimLight.color[2], shadeRimLight.power);
+    webGL2RenderingContext.uniform4f(shaderProgram.getUniformLocation("shadeRimLight"), shadeRimLight.color[0], shadeRimLight.color[1], shadeRimLight.color[2], isRemoved(TOON_LIGHT_FEATURE_SHADE_RIM) ? 0 : shadeRimLight.power);
     const lightColorUsage = lightResponse.getLightColorUsage();
     const readUsage = __name((isUsed) => {
       return isUsed ? 1 : 0;
     }, "readUsage");
     webGL2RenderingContext.uniform4f(shaderProgram.getUniformLocation("lightColorUsage"), readUsage(lightColorUsage.base), readUsage(lightColorUsage.shade), readUsage(lightColorUsage.highlight), readUsage(lightColorUsage.rim));
     webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("lightColorUsageExtra"), readUsage(lightColorUsage.shadeRim), readUsage(lightColorUsage.matcap), readUsage(lightColorUsage.angelRing));
-    webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("specularLight"), specular.strength, specular.exponent, specular.feather);
+    webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("specularLight"), isRemoved(TOON_LIGHT_FEATURE_SPECULAR) ? 0 : specular.strength, specular.exponent, specular.feather);
     webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("specularColor"), specular.color[0], specular.color[1], specular.color[2]);
     webGL2RenderingContext.uniform1f(shaderProgram.getUniformLocation("energyNormalized"), lightResponse.getLightModel().isEnergyNormalized ? 1 : 0);
-    webGL2RenderingContext.uniform1f(shaderProgram.getUniformLocation("lightIntensityLimit"), lightResponse.isLightIntensityLimited() ? 1 : 0);
+    webGL2RenderingContext.uniform1f(shaderProgram.getUniformLocation("lightIntensityLimit"), lightResponse.isLightIntensityLimited() && !isRemoved(TOON_LIGHT_FEATURE_INTENSITY_LIMIT) ? 1 : 0);
     const shadePositionValues = this.#shadePositionValues;
     const shadeFeatherValues = this.#shadeFeatherValues;
     const shadeColorValues = this.#shadeColorValues;
@@ -45193,122 +45499,12 @@ var ToonRenderer = class extends Renderer3D {
       shadeFeatherValues[stopIndex] = shadeRamp.feathers[stopIndex];
       shadeColorValues.set(shadeRamp.colors[stopIndex], stopIndex * 3);
     }
-    webGL2RenderingContext.uniform1i(shaderProgram.getUniformLocation("shadeStopCount"), shadeStopCount);
+    webGL2RenderingContext.uniform1i(shaderProgram.getUniformLocation("shadeStopCount"), isRemoved(TOON_LIGHT_FEATURE_SHADE_STOPS) ? 0 : shadeStopCount);
     webGL2RenderingContext.uniform1fv(shaderProgram.getUniformLocation("shadeStopPositions"), shadePositionValues);
     webGL2RenderingContext.uniform1fv(shaderProgram.getUniformLocation("shadeStopFeathers"), shadeFeatherValues);
     webGL2RenderingContext.uniform3fv(shaderProgram.getUniformLocation("shadeStopColors"), shadeColorValues);
     webGL2RenderingContext.uniform1f(shaderProgram.getUniformLocation("shadeHalfLambert"), shadeRamp.isHalfLambert ? 1 : 0);
-    webGL2RenderingContext.uniform1f(shaderProgram.getUniformLocation("rampTextureEnabled"), lightResponse.getRampTexture() !== null ? 1 : 0);
-    const pointLights = lightEnvironment.getPointLights();
-    const pointLightCount = lightEnvironment.getPointLightCount();
-    const positionValues = this.#pointPositionValues;
-    const colorValues = this.#pointColorValues;
-    const shapeValues = this.#pointShapeValues;
-    const spotValues = this.#pointSpotValues;
-    const coneValues = this.#pointConeValues;
-    positionValues.fill(0);
-    colorValues.fill(0);
-    shapeValues.fill(0);
-    spotValues.fill(0);
-    coneValues.fill(0);
-    for (let lightIndex = 0; lightIndex < pointLightCount; ++lightIndex) {
-      const pointLight = pointLights[lightIndex];
-      positionValues.set([pointLight.position[0] - renderOrigin[0], pointLight.position[1] - renderOrigin[1], pointLight.position[2] - renderOrigin[2], pointLight.range], lightIndex * 4);
-      colorValues.set([pointLight.color[0] * pointLight.intensity, pointLight.color[1] * pointLight.intensity, pointLight.color[2] * pointLight.intensity], lightIndex * 3);
-      shapeValues.set([pointLight.decay, pointLight.rangeExponent, pointLight.wrap], lightIndex * 3);
-      if (pointLight.direction !== null) {
-        const outerCosine = System103.Math.cos(pointLight.outerConeAngle);
-        const coneScale = 1 / System103.Math.max(1e-3, System103.Math.cos(System103.Math.min(pointLight.innerConeAngle, pointLight.outerConeAngle)) - outerCosine);
-        spotValues.set([pointLight.direction[0], pointLight.direction[1], pointLight.direction[2], 1], lightIndex * 4);
-        coneValues.set([coneScale, -outerCosine * coneScale], lightIndex * 2);
-      }
-    }
-    webGL2RenderingContext.uniform1i(shaderProgram.getUniformLocation("pointLightCount"), pointLightCount);
-    webGL2RenderingContext.uniform4fv(shaderProgram.getUniformLocation("pointLightPositions"), positionValues);
-    webGL2RenderingContext.uniform3fv(shaderProgram.getUniformLocation("pointLightColors"), colorValues);
-    webGL2RenderingContext.uniform3fv(shaderProgram.getUniformLocation("pointLightShapes"), shapeValues);
-    webGL2RenderingContext.uniform4fv(shaderProgram.getUniformLocation("pointLightSpots"), spotValues);
-    webGL2RenderingContext.uniform2fv(shaderProgram.getUniformLocation("pointLightCones"), coneValues);
-  }
-  readPointLightCulledMask(lightSet, drawBoundsKind, mesh, modelElements, instanceCount, instanceBuffer, state) {
-    if (drawBoundsKind === DRAW_BOUNDS_UNKNOWN2 || !state[DRAW_STATE_IS_CULLED]) {
-      return 0;
-    }
-    const renderOrigin = this.getRenderOrigin();
-    if (this.#cullLightSet !== lightSet || this.#cullLightVersion !== lightSet.getVersion() || this.#cullLightOrigin !== renderOrigin) {
-      const lightEnvironment = lightSet.getLightEnvironment();
-      const pointLights = lightEnvironment.getPointLights();
-      const pointLightCount = lightEnvironment.getPointLightCount();
-      const values = this.#cullLightValues;
-      let bits = 0;
-      for (let lightIndex = 0; lightIndex < pointLightCount; ++lightIndex) {
-        const pointLight = pointLights[lightIndex];
-        if (pointLight.range > 0) {
-          bits |= 1 << lightIndex;
-          values[lightIndex * 4] = pointLight.position[0] - renderOrigin[0];
-          values[lightIndex * 4 + 1] = pointLight.position[1] - renderOrigin[1];
-          values[lightIndex * 4 + 2] = pointLight.position[2] - renderOrigin[2];
-          values[lightIndex * 4 + 3] = pointLight.range;
-        }
-      }
-      this.#cullLightSet = lightSet;
-      this.#cullLightVersion = lightSet.getVersion();
-      this.#cullLightOrigin = renderOrigin;
-      this.#cullLightBits = bits;
-    }
-    const cullableBits = this.#cullLightBits;
-    if (cullableBits === 0) {
-      return 0;
-    }
-    const material = state[DRAW_STATE_MATERIAL];
-    if (material !== null && material.getVertexChunk() !== "") {
-      return 0;
-    }
-    const sphere = DRAW_LIGHT_SPHERE;
-    if (drawBoundsKind === DRAW_BOUNDS_INSTANCE_BUFFER) {
-      if (instanceBuffer === null || !writeInstanceBufferSphere(sphere, mesh, instanceBuffer)) {
-        return 0;
-      }
-      if (this.#hasInstanceBufferShift) {
-        const instanceBufferShift = this.#instanceBufferShift;
-        sphere[0] += instanceBufferShift[0];
-        sphere[1] += instanceBufferShift[1];
-        sphere[2] += instanceBufferShift[2];
-      }
-      return this.readSphereCulledMask(sphere, cullableBits, cullableBits);
-    }
-    const center = mesh.boundingCenter;
-    const boundingRadius = mesh.boundingRadius;
-    if (drawBoundsKind === DRAW_BOUNDS_MODEL) {
-      writeTransformedSphere(sphere, center, boundingRadius, modelElements, 0);
-      return this.readSphereCulledMask(sphere, cullableBits, cullableBits);
-    }
-    const instanceData = this.#instanceData;
-    let culledMask = cullableBits;
-    for (let index = 0; index < instanceCount && culledMask !== 0; ++index) {
-      writeTransformedSphere(sphere, center, boundingRadius, instanceData, index * TOON_INSTANCE_FLOAT_COUNT);
-      culledMask = this.readSphereCulledMask(sphere, cullableBits, culledMask);
-    }
-    return culledMask;
-  }
-  readSphereCulledMask(sphere, cullableBits, candidateMask) {
-    const values = this.#cullLightValues;
-    let culledMask = 0;
-    for (let lightIndex = 0; lightIndex < TOON_MAXIMUM_POINT_LIGHTS; ++lightIndex) {
-      const bit = 1 << lightIndex;
-      if ((candidateMask & bit) === 0 || (cullableBits & bit) === 0) {
-        continue;
-      }
-      const offset = lightIndex * 4;
-      const reach = (values[offset + 3] + sphere[3]) * POINT_LIGHT_CULL_SCALE + POINT_LIGHT_CULL_MARGIN;
-      const deltaX = values[offset] - sphere[0];
-      const deltaY = values[offset + 1] - sphere[1];
-      const deltaZ = values[offset + 2] - sphere[2];
-      if (deltaX * deltaX + deltaY * deltaY + deltaZ * deltaZ >= reach * reach) {
-        culledMask |= bit;
-      }
-    }
-    return culledMask;
+    webGL2RenderingContext.uniform1f(shaderProgram.getUniformLocation("rampTextureEnabled"), lightResponse.getRampTexture() !== null && !isRemoved(TOON_LIGHT_FEATURE_RAMP_TEXTURE) ? 1 : 0);
   }
   uploadDrawUniforms(shaderProgram, modelElements, isSkinned, instancedMode, jointMatrices, instanceOrigin = null) {
     this.writeUniformMatrix4(shaderProgram, "modelMatrix", modelElements);
@@ -45361,7 +45557,6 @@ var ToonRenderer = class extends Renderer3D {
   }
   forgetAllUniformValues() {
     this.#uniformSerial += 1;
-    this.#materialBlocks.boundBlock = null;
     this.#outlineBlocks.boundBlock = null;
     super.forgetAllUniformValues();
   }
@@ -45377,178 +45572,34 @@ var ToonRenderer = class extends Renderer3D {
       ambientOcclusionInput.origin = [viewport[0], viewport[1]];
     }
   }
-  readDrawEntry(options) {
-    if (options === this.#hintOptions) {
-      return this.readHeldDrawEntry(this.#hintEntry);
-    }
-    let entry = this.#drawEntryOfOptions.get(options);
-    if (entry === void 0) {
-      entry = this.createDrawEntry();
-      this.#drawEntryOfOptions.set(options, entry);
-      return this.writeKnownDrawEntry(entry, options);
-    }
-    return this.readKnownDrawEntry(entry, options);
+  createDrawState() {
+    return new System103.Array(DRAW_STATE_COUNT);
   }
-  readKnownDrawEntry(entry, options) {
-    if (this.#isTrusting && entry.trustSerial === this.#trustSerial) {
-      return entry;
-    }
-    if (isSameOptionsSnapshot(entry, options)) {
-      entry.trustSerial = this.#isTrusting ? this.#trustSerial : 0;
-      return entry;
-    }
-    return this.writeKnownDrawEntry(entry, options);
+  writeDrawEntryState(state, options) {
+    writeDrawState(state, options);
   }
-  writeKnownDrawEntry(entry, options) {
-    writeOptionsSnapshot(entry, options);
-    writeDrawState(entry.state, options);
-    entry.materialBlock = null;
-    entry.outlineBlock = null;
-    entry.trustSerial = this.#isTrusting ? this.#trustSerial : 0;
-    return entry;
+  writeMaterialBlock(values, options) {
+    writeMaterialBlockValues(values, options);
   }
-  findDrawEntry(options) {
-    const entry = this.#drawEntryOfOptions.get(options);
-    if (entry === void 0) {
-      return null;
+  readMaskedMaterialBlock(block, removedFeatureMask) {
+    const masked = this.#maskedMaterialBlocks.get(block);
+    if (masked !== void 0 && masked.featureMask === removedFeatureMask && masked.block.buffer !== null) {
+      return masked.block;
     }
-    if (options === this.#hintOptions) {
-      return this.readHeldDrawEntry(this.#hintEntry);
-    }
-    return this.readKnownDrawEntry(entry, options);
-  }
-  createDrawEntry() {
-    return { keys: [], values: [], numbers: [], state: new System103.Array(DRAW_STATE_COUNT), materialBlock: null, outlineBlock: null, outlineColor: null, outlineLightSet: null, outlineLightVersion: -1, trustSerial: 0, options: null, generation: this.#drawEntryGeneration };
-  }
-  writeHeldDrawEntry(entry, options, isChanged) {
-    if (entry === null) {
-      entry = this.createDrawEntry();
-      isChanged = true;
-    }
-    this.readHeldDrawEntry(entry);
-    if (isChanged || !isSameOptionsSnapshot(entry, options)) {
-      writeOptionsSnapshot(entry, options);
-      writeDrawState(entry.state, options);
-      entry.materialBlock = null;
-      entry.outlineBlock = null;
-    }
-    entry.options = options;
-    return entry;
-  }
-  readHeldDrawEntry(entry) {
-    if (entry.generation !== this.#drawEntryGeneration) {
-      entry.materialBlock = null;
-      entry.outlineBlock = null;
-      entry.generation = this.#drawEntryGeneration;
-    }
-    return entry;
-  }
-  setDrawEntryHint(options, entry) {
-    this.#hintOptions = this.#isTrusting ? options : null;
-    this.#hintEntry = this.#isTrusting ? entry : null;
-  }
-  beginTrustedOptions() {
-    this.#trustSerial += 1;
-    this.#isTrusting = true;
-  }
-  endTrustedOptions() {
-    this.#isTrusting = false;
-    this.#hintOptions = null;
-    this.#hintEntry = null;
-  }
-  pauseTrustedOptions(isPaused) {
-    if (isPaused) {
-      this.applyActiveTexture(this.getWebGL2RenderingContext().TEXTURE0);
-    }
-    this.#isTrusting = !isPaused;
-    this.#hintOptions = null;
-    this.#hintEntry = null;
-  }
-  bindBlock(blockCache, block) {
-    block.isUsed = true;
-    if (block !== blockCache.boundBlock) {
-      const webGL2RenderingContext = this.getWebGL2RenderingContext();
-      webGL2RenderingContext.bindBufferBase(webGL2RenderingContext.UNIFORM_BUFFER, blockCache.binding, block.buffer);
-      blockCache.boundBlock = block;
-    }
-  }
-  readUniformBlock(blockCache) {
-    const bits = blockCache.bits;
-    const hash = readBlockHash(bits);
-    let blockList = blockCache.table.get(hash);
-    if (blockList !== void 0) {
-      for (const block2 of blockList) {
-        if (isSameBits(block2.bits, bits)) {
-          return block2;
-        }
-      }
-    }
-    const webGL2RenderingContext = this.getWebGL2RenderingContext();
-    const blocks = blockCache.blocks;
-    let block = null;
-    if (blocks.length >= MATERIAL_BLOCK_LIMIT) {
-      const victim = this.evictUniformBlock(blockCache);
-      block = { buffer: victim.buffer, bits: bits.slice(), hash, isUsed: true };
-      victim.buffer = null;
-      blocks[blockCache.hand] = block;
-      blockCache.hand = (blockCache.hand + 1) % blocks.length;
-      blockList = blockCache.table.get(hash);
-      webGL2RenderingContext.bindBuffer(webGL2RenderingContext.UNIFORM_BUFFER, block.buffer);
-      webGL2RenderingContext.bufferSubData(webGL2RenderingContext.UNIFORM_BUFFER, 0, bits);
-      webGL2RenderingContext.bindBuffer(webGL2RenderingContext.UNIFORM_BUFFER, null);
-    } else {
-      const buffer = webGL2RenderingContext.createBuffer();
-      webGL2RenderingContext.bindBuffer(webGL2RenderingContext.UNIFORM_BUFFER, buffer);
-      webGL2RenderingContext.bufferData(webGL2RenderingContext.UNIFORM_BUFFER, bits, webGL2RenderingContext.STATIC_DRAW);
-      webGL2RenderingContext.bindBuffer(webGL2RenderingContext.UNIFORM_BUFFER, null);
-      block = { buffer, bits: bits.slice(), hash, isUsed: true };
-      blocks.push(block);
-      blockCache.count += 1;
-    }
-    if (blockList === void 0) {
-      blockList = [];
-      blockCache.table.set(hash, blockList);
-    }
-    blockList.push(block);
-    return block;
-  }
-  evictUniformBlock(blockCache) {
-    const blocks = blockCache.blocks;
-    for (; ; ) {
-      const block = blocks[blockCache.hand];
-      if (block.isUsed) {
-        block.isUsed = false;
-        blockCache.hand = (blockCache.hand + 1) % blocks.length;
+    const blockCache = this.getMaterialBlockCache();
+    blockCache.bits.set(block.bits);
+    const values = blockCache.values;
+    for (let featureIndex = 0; featureIndex < TOON_MATERIAL_BLOCK_FEATURE_INDICES.length; ++featureIndex) {
+      if ((removedFeatureMask & 1 << featureIndex) === 0) {
         continue;
       }
-      const blockList = blockCache.table.get(block.hash);
-      const index = blockList.indexOf(block);
-      blockList[index] = blockList[blockList.length - 1];
-      blockList.pop();
-      if (blockList.length === 0) {
-        blockCache.table.delete(block.hash);
-      }
-      if (blockCache.boundBlock === block) {
-        blockCache.boundBlock = null;
-      }
-      return block;
-    }
-  }
-  clearBlockCache(blockCache) {
-    const webGL2RenderingContext = this.getWebGL2RenderingContext();
-    for (const blockList of blockCache.table.values()) {
-      for (const block of blockList) {
-        webGL2RenderingContext.deleteBuffer(block.buffer);
-        block.buffer = null;
+      for (const index of TOON_MATERIAL_BLOCK_FEATURE_INDICES[featureIndex]) {
+        values[index] = 0;
       }
     }
-    blockCache.table.clear();
-    blockCache.blocks.length = 0;
-    blockCache.hand = 0;
-    blockCache.count = 0;
-    blockCache.boundBlock = null;
-    this.#drawEntryOfOptions = new System103.WeakMap();
-    this.#drawEntryGeneration += 1;
+    const maskedBlock = this.readUniformBlock(blockCache);
+    this.#maskedMaterialBlocks.set(block, { featureMask: removedFeatureMask, block: maskedBlock });
+    return maskedBlock;
   }
   forgetUniformValues(shaderProgram) {
     const slotTable = this.#uniformSlotTable.get(shaderProgram);
@@ -45721,12 +45772,7 @@ var ToonRenderer = class extends Renderer3D {
         this.uploadMorphUniforms(depthEntry.program, mesh.morph, morphWeights);
       }
       if (isAlphaTested) {
-        const materialBlocks2 = this.#materialBlocks;
-        if (drawEntry.materialBlock === null || drawEntry.materialBlock.buffer === null) {
-          writeMaterialBlockValues(materialBlocks2.values, options);
-          drawEntry.materialBlock = this.readUniformBlock(materialBlocks2);
-        }
-        this.bindBlock(materialBlocks2, drawEntry.materialBlock);
+        this.bindMaterialBlock(this.readEntryMaterialBlock(drawEntry, options));
         this.bindTextureUnit(BASE_COLOR_TEXTURE_UNIT, state[DRAW_STATE_BASE_COLOR_TEXTURE]);
       }
       if (onBeforeDraw !== null) {
@@ -45815,8 +45861,10 @@ var ToonRenderer = class extends Renderer3D {
     const solidProgram = solidEntry.program;
     solidProgram.useProgram();
     this.uploadFrameBlock();
-    this.uploadLightUniforms(solidEntry, lightSet);
-    const pointLightCulledMask = this.readPointLightCulledMask(lightSet, drawBoundsKind, mesh, modelElements, instanceCount, instanceBuffer, state);
+    const removedLightMask = this.#qualityLightFeatureMask & (solidEntry.lightFeatureMask !== void 0 ? solidEntry.lightFeatureMask : TOON_LIGHT_FEATURE_ALL);
+    const removedDrawMask = this.#qualityDrawFeatureMask & (solidEntry.featureMask !== void 0 ? solidEntry.featureMask : TOON_DRAW_FEATURE_ALL);
+    this.uploadLightUniforms(solidEntry, lightSet, removedLightMask);
+    const pointLightCulledMask = this.readPointLightCulledMask(lightSet.getLightEnvironment(), drawBoundsKind, mesh, modelElements, instanceCount, instanceBuffer, material, state[DRAW_STATE_IS_CULLED], this.#instanceData, TOON_INSTANCE_FLOAT_COUNT, this.#hasInstanceBufferShift ? this.#instanceBufferShift : null);
     if (pointLightCulledMask !== 0) {
       this.getFrameStatistics().culledPointLightCount += readBitCount(pointLightCulledMask);
     }
@@ -45825,12 +45873,8 @@ var ToonRenderer = class extends Renderer3D {
     if (isMorphed) {
       this.uploadMorphUniforms(solidProgram, mesh.morph, morphWeights);
     }
-    const materialBlocks = this.#materialBlocks;
-    if (drawEntry.materialBlock === null || drawEntry.materialBlock.buffer === null) {
-      writeMaterialBlockValues(materialBlocks.values, options);
-      drawEntry.materialBlock = this.readUniformBlock(materialBlocks);
-    }
-    this.bindBlock(materialBlocks, drawEntry.materialBlock);
+    const materialBlock = this.readEntryMaterialBlock(drawEntry, options);
+    this.bindMaterialBlock(removedDrawMask !== 0 ? this.readMaskedMaterialBlock(materialBlock, removedDrawMask) : materialBlock);
     const baseColorTexture = state[DRAW_STATE_BASE_COLOR_TEXTURE];
     const emissiveTexture = state[DRAW_STATE_EMISSIVE_TEXTURE];
     const decalTexture = state[DRAW_STATE_DECAL_TEXTURE];

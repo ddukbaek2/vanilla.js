@@ -12,6 +12,7 @@ import { SkinnedModel, MORPH_TARGET_MAXIMUM } from "./skinnedmodel.js";
 import { TextureQualityTracker, applyBoundTextureQuality, readTextureLevelCount, readTextureQuality, readRequestedTextureAnisotropy } from "./texturequality.js";
 import { VERTEX_FLOAT_COUNT, SKIN_FLOAT_COUNT } from "./toon/meshbuilder.js";
 import { ToonBufferUsage } from "./toon/toonmaterial.js";
+import { LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS } from "./lightenvironment.js";
 
 
 /**
@@ -466,6 +467,234 @@ export function readMaximumScale(elements) {
 	const scaleY = readHypot(elements[4], elements[5], elements[6]);
 	const scaleZ = readHypot(elements[8], elements[9], elements[10]);
 	return System.Math.max(scaleX, scaleY, scaleZ);
+}
+
+
+
+//==============================================================================
+// 전역 상수 목록. (재질 블록, 그리기 기억 칸, 장면 빛 올리기, 물체별 빛 목록)
+// - 재질 블록: 몸 프로그램의 재질 값은 std140 유니폼 블록 하나(바인딩 MATERIAL_BLOCK_BINDING, vec4 MATERIAL_BLOCK_ROW_COUNT 칸)에 담는다. (유니티 SRP Batcher 의 UnityPerMaterial 꼴)
+//   값이 같은 블록은 하나만 지어 두고 그리기마다 bindBufferBase 하나로 고른다. 칸의 뜻은 셰이딩 모형의 렌더러가 정한다. (툰은 ToonDrawMaterial)
+//==============================================================================
+export const MATERIAL_BLOCK_BINDING = 0; // 재질 블록의 바인딩 자리.
+export const MATERIAL_BLOCK_ROW_COUNT = 19; // 재질 블록의 vec4 칸 수.
+export const MATERIAL_BLOCK_FLOAT_COUNT = MATERIAL_BLOCK_ROW_COUNT * 4;
+const MATERIAL_BLOCK_LIMIT = 1024; // 블록 갈래마다 기억할 블록 수. (넘으면 오래 안 쓴 블록 하나를 내보내고 그 버퍼에 새 값을 bufferSubData 로 쓴다, 갈래를 통째 지우지 않는다)
+const DRAW_STATE_MATERIAL_INDEX = 0; // 그리기 기억 칸의 푼 칸에서 재질 자리. (셰이딩 모형의 렌더러도 같은 자리에 둔다)
+export const DRAW_BOUNDS_UNKNOWN = 0; // 물체별 빛 목록에 쓸 경계: 모름. (모든 점광을 돈다)
+export const DRAW_BOUNDS_MODEL = 1; // 모형의 경계 구를 모형 행렬로 옮긴 것.
+export const DRAW_BOUNDS_INSTANCE_DATA = 2; // 인스턴스 올리기 칸의 앞 instanceCount 개 행렬마다 모형의 경계 구.
+export const DRAW_BOUNDS_INSTANCE_BUFFER = 3; // 영구 인스턴스 버퍼 전체의 경계 구. (writeInstanceBufferSphere, 꼴에 행렬이 없으면 모름)
+export const LIGHT_UPLOAD_NO_POINT_LIGHTS = 1; // 장면 빛 올리기에서 뺄 점광 갈래: 점광 고리. (점광 수를 0 으로)
+export const LIGHT_UPLOAD_NO_POINT_SPOT = 2; // 스포트라이트 원뿔. (방향의 w 를 0 으로)
+export const LIGHT_UPLOAD_NO_POINT_DECAY = 4; // 거리 줄어듦. (꼴의 x 를 0 으로)
+export const LIGHT_UPLOAD_NO_POINT_RANGE = 8; // 반지름 창. (자리의 w 를 0 으로)
+const POINT_LIGHT_CULL_SCALE = 1.001; // 물체별 빛 목록이 빛을 거를 때 반지름과 경계 구 반지름의 합에 곱할 여유. (float32 로 셈한 화소 자리의 오차를 덮는다)
+const POINT_LIGHT_CULL_MARGIN = 0.001; // 더할 여유. (월드 단위)
+const DRAW_LIGHT_SPHERE = [0, 0, 0, 0]; // 물체별 빛 목록의 경계 구 칸. (다시 쓴다)
+
+//==============================================================================
+// 두 수가 GL 에 같은 값으로 올라가는지. (0 과 -0 을 가르고, NaN 은 늘 다르다고 본다)
+//==============================================================================
+/**
+ * @param { number } value - 기억한 값.
+ * @param { number } other - 새 값.
+ * @returns { boolean } 같으면 참.
+ */
+export function isSameNumber(value, other) {
+	return value === other && (value !== 0 || 1 / value === 1 / other);
+}
+
+//==============================================================================
+// 같은 비트인지. (재질 블록 값 둘, NaN 과 -0 도 비트로 가른다)
+//==============================================================================
+/**
+ * @param { Uint32Array } bits - 앞의 값.
+ * @param { Uint32Array } other - 지금 값.
+ * @returns { boolean } 모두 같으면 참.
+ */
+function isSameBits(bits, other) {
+	for (let index = 0; index < bits.length; ++index) {
+		if (bits[index] !== other[index]) {
+			return false;
+		}
+	}
+	return true;
+}
+
+//==============================================================================
+// 블록 갈래 짓기. (값이 같은 유니폼 블록을 하나씩 기억하는 칸)
+//==============================================================================
+/**
+ * @param { number } binding - 블록의 바인딩 자리.
+ * @param { number } floatCount - 블록의 float 수.
+ * @returns { object } { binding, values Float32Array, bits Uint32Array, table Map<해시, Array<{ buffer, bits, hash, isUsed }>>, count, boundBlock, blocks (지은 차례, 내보낼 것을 고르는 고리), hand }
+ */
+export function createBlockCache(binding, floatCount) {
+	const values = new System.Float32Array(floatCount);
+	return { binding: binding, values: values, bits: new System.Uint32Array(values.buffer), table: new System.Map(), count: 0, boundBlock: null, blocks: [], hand: 0 };
+}
+
+//==============================================================================
+// 수 배열인지. (틴트 같은 칸, 값의 내용까지 견줄 것)
+//==============================================================================
+/**
+ * @param { any } value - 꼴의 칸 값.
+ * @returns { boolean } 배열이나 Float32Array, Float64Array 면 참.
+ */
+function isNumberArray(value) {
+	return value instanceof System.Array || value instanceof System.Float32Array || value instanceof System.Float64Array;
+}
+
+//==============================================================================
+// 꼴 객체의 얕은 사본 쓰기. (칸 이름, 값, 넷 이하의 수 배열(색, 무늬 옮김)의 내용을 for-in 차례로, 이름으로 칸을 찾아 읽지 않는다)
+// - 본 행렬 같은 긴 배열은 참조만 견준다. (그 내용은 그리기마다 올리며 견준다)
+//==============================================================================
+/**
+ * @param { object } entry - 블록 기억 칸. ({ keys, values, numbers })
+ * @param { object } options - 그리기 꼴.
+ */
+function writeOptionsSnapshot(entry, options) {
+	const keys = entry.keys;
+	const values = entry.values;
+	const numbers = entry.numbers;
+	keys.length = 0;
+	values.length = 0;
+	numbers.length = 0;
+	for (const key in options) {
+		const value = options[key];
+		keys.push(key);
+		values.push(value);
+		if (isNumberArray(value) && value.length <= 4) {
+			numbers.push(value.length);
+			for (let index = 0; index < value.length; ++index) {
+				numbers.push(value[index]);
+			}
+		}
+	}
+}
+
+//==============================================================================
+// 꼴 객체가 얕은 사본과 같은지. (칸 이름과 차례, 값의 참조, 수 배열의 내용이 모두 같으면 참, 그 자리에서 고친 틴트 배열도 가린다)
+//==============================================================================
+/**
+ * @param { object } entry - 블록 기억 칸.
+ * @param { object } options - 그리기 꼴.
+ * @returns { boolean } 같으면 참.
+ */
+function isSameOptionsSnapshot(entry, options) {
+	const keys = entry.keys;
+	const values = entry.values;
+	const numbers = entry.numbers;
+	let index = 0;
+	let numberIndex = 0;
+	for (const key in options) {
+		if (index >= keys.length || keys[index] !== key) {
+			return false;
+		}
+		const value = options[key];
+		if (value !== values[index]) {
+			return false;
+		}
+		if (isNumberArray(value) && value.length <= 4) {
+			if (numbers[numberIndex] !== value.length) {
+				return false;
+			}
+			numberIndex += 1;
+			for (let elementIndex = 0; elementIndex < value.length; ++elementIndex) {
+				if (!isSameNumber(numbers[numberIndex], value[elementIndex])) {
+					return false;
+				}
+				numberIndex += 1;
+			}
+		}
+		index += 1;
+	}
+	return index === keys.length;
+}
+
+//==============================================================================
+// 모형 좌표의 경계 구를 아핀 행렬로 옮겨 쓰기. (가운데는 행렬로, 반지름은 가장 큰 크기를 곱한다, isVisible 과 같은 셈)
+//==============================================================================
+/**
+ * @param { Array<number> } sphere - 쓸 칸. ([x, y, z, 반지름])
+ * @param { Array<number> } center - 모형 좌표의 가운데.
+ * @param { number } radius - 모형 좌표의 반지름.
+ * @param { ArrayLike<number> } elements - 행렬의 수를 담은 배열. (열 우선 16 개, 맨 아래 줄은 읽지 않는다)
+ * @param { number } offset - elements 안의 행렬 자리.
+ */
+function writeTransformedSphere(sphere, center, radius, elements, offset) {
+	sphere[0] = elements[offset] * center[0] + elements[offset + 4] * center[1] + elements[offset + 8] * center[2] + elements[offset + 12];
+	sphere[1] = elements[offset + 1] * center[0] + elements[offset + 5] * center[1] + elements[offset + 9] * center[2] + elements[offset + 13];
+	sphere[2] = elements[offset + 2] * center[0] + elements[offset + 6] * center[1] + elements[offset + 10] * center[2] + elements[offset + 14];
+	const scaleX = readHypot(elements[offset], elements[offset + 1], elements[offset + 2]);
+	const scaleY = readHypot(elements[offset + 4], elements[offset + 5], elements[offset + 6]);
+	const scaleZ = readHypot(elements[offset + 8], elements[offset + 9], elements[offset + 10]);
+	sphere[3] = radius * System.Math.max(scaleX, scaleY, scaleZ);
+}
+
+//==============================================================================
+// 모형을 인스턴스 버퍼로 그릴 때의 월드 경계 구. (버퍼의 경계에 모형의 경계 구를 가장 큰 크기로 더한 것, 걸러도 빠지는 화소가 없다)
+//==============================================================================
+/**
+ * @param { object } mesh - ToonRenderer.createMesh 의 결과.
+ * @param { object } instanceBuffer - ToonRenderer.createInstanceBuffer 의 결과.
+ * @returns { Array<number> | null } [x, y, z, 반지름]. (꼴에 행렬이 없어 경계를 모르면 null)
+ * @example <caption>나무 버퍼 전체가 화면에 드는지 보기</caption>
+ * import { ToonRenderer, MeshBuilder, createCylinderGeometry, readInstanceBufferSphere, Matrix4 } from "./vanilla.js";
+ * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+ * const builder = new MeshBuilder();
+ * builder.addPart(createCylinderGeometry(0.02, 0.4, 1, 8), Matrix4.createTranslation(0, 0.5, 0), "#4a8040");
+ * const treeMesh = renderer.createMesh(builder.readArrays());
+ * const instanceLayout = renderer.createInstanceLayout([{ name: "instanceMatrix", size: 16 }]);
+ * const data = new Float32Array(16 * 2);
+ * data.set(Matrix4.createTranslation(-3, 0, 0).getElements(), 0);
+ * data.set(Matrix4.createTranslation(3, 0, 0).getElements(), 16);
+ * const sphere = readInstanceBufferSphere(treeMesh, renderer.createInstanceBuffer(instanceLayout, data));
+ * if (sphere === null || sphere[0] !== 0 || sphere[3] < 3) {
+ * 	throw new Error("bounds failed");
+ * }
+ */
+export function readInstanceBufferSphere(mesh, instanceBuffer) {
+	const sphere = [0, 0, 0, 0];
+	return writeInstanceBufferSphere(sphere, mesh, instanceBuffer) ? sphere : null;
+}
+
+//==============================================================================
+// 인스턴스 버퍼를 모형으로 그릴 때의 경계 구를 주어진 배열에 쓰기. (readInstanceBufferSphere 와 같은 값, 새 배열을 짓지 않는다)
+//==============================================================================
+/**
+ * @param { Array<number> | Float32Array | Float64Array } sphere - 쓸 칸. ([x, y, z, 반지름], 넷 이상)
+ * @param { object } mesh - createMesh 의 결과.
+ * @param { object } instanceBuffer - createInstanceBuffer 의 결과.
+ * @returns { boolean } 행렬이 없어 경계가 없으면 false. (그때는 sphere 를 고치지 않는다)
+ * @example <caption>프레임마다 같은 칸에 경계 구 쓰기</caption>
+ * import { ToonRenderer, MeshBuilder, createBoxGeometry, writeInstanceBufferSphere, Matrix4 } from "./vanilla.js";
+ * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+ * const builder = new MeshBuilder();
+ * builder.addPart(createBoxGeometry(1, 1, 1), Matrix4.createIdentity(), "#808080");
+ * const boxMesh = renderer.createMesh(builder.readArrays());
+ * const instanceLayout = renderer.createInstanceLayout([{ name: "instanceMatrix", size: 16 }]);
+ * const data = new Float32Array(16 * 2);
+ * data.set(Matrix4.createTranslation(-2, 0, 0).getElements(), 0);
+ * data.set(Matrix4.createTranslation(2, 0, 0).getElements(), 16);
+ * const sphere = [0, 0, 0, 0];
+ * if (!writeInstanceBufferSphere(sphere, boxMesh, renderer.createInstanceBuffer(instanceLayout, data)) || sphere[3] < 2) {
+ * 	throw new Error("bounds failed");
+ * }
+ */
+export function writeInstanceBufferSphere(sphere, mesh, instanceBuffer) {
+	const bounds = instanceBuffer.bounds;
+	if (bounds === null) {
+		return false;
+	}
+	const center = mesh.boundingCenter;
+	const meshReach = readHypot(center[0], center[1], center[2]) + mesh.boundingRadius;
+	sphere[0] = bounds.center[0];
+	sphere[1] = bounds.center[1];
+	sphere[2] = bounds.center[2];
+	sphere[3] = bounds.radius + bounds.scale * meshReach;
+	return true;
 }
 
 
@@ -954,6 +1183,23 @@ export class Renderer3D extends Object {
 	/** @private @type { string } */ #colorSpace; // 색 공간. (ColorSpace, 생성 때 정함, 색 텍스처 형식을 가른다, 셰이딩 모형의 렌더러는 프로그램의 정의도 이것으로 가른다)
 	/** @private @type { TextureQualityTracker } */ #textureQualityTracker; // createTexture 로 지은 밉맵 텍스처의 품질(이방성, 해상도 한계) 다시 걸기. (deleteTexture 가 뺀다)
 	/** @private @type { JointBlockBuffer } */ #jointBlockBuffer; // 뼈 행렬 유니폼 블록의 버퍼. (뼈 행렬 96 개는 기본 블록 정점 유니폼 한도를 넘어 블록으로 올린다)
+	/** @private @type { object } */ #materialBlocks; // 재질 블록 갈래. (createBlockCache, 바인딩 MATERIAL_BLOCK_BINDING, 값이 같은 블록은 하나)
+	/** @private @type { WeakMap<object, object> } */ #drawEntryOfOptions = new System.WeakMap(); // 그리기 꼴 객체 → 기억 칸. ({ keys, values, numbers (얕은 사본), state (푼 칸), materialBlock, outlineBlock, ... })
+	/** @private @type { number } */ #drawEntryGeneration = 1; // 블록 갈래를 지운 판 번호. (그리기 줄의 칸과 그리기 항목이 쥔 기억 칸의 블록이 지운 것을 가리키지 않게, clearBlockCache 마다 오른다)
+	/** @private @type { object | null } */ #hintOptions = null; // 그리기 줄이 지금 그리는 담은 칸의 꼴 객체. (readDrawEntry 가 #hintEntry 를 바로 쓴다, 맡긴 판에서만)
+	/** @private @type { object | null } */ #hintEntry = null; // 그 칸이 푼 기억 칸.
+	/** @private @type { number } */ #trustSerial = 1; // 그리기 줄이 꼴을 고치지 않는다고 맡긴 판 번호. (beginTrustedOptions 마다 오른다)
+	/** @private @type { boolean } */ #isTrusting = false; // 지금 맡긴 판인지. (맡긴 판에서 한 번 견준 꼴은 다시 견주지 않는다)
+	/** @private @type { Float32Array } */ #pointPositionValues = new System.Float32Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS * 4); // 점광 유니폼 올리기 칸.
+	/** @private @type { Float32Array } */ #pointColorValues = new System.Float32Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS * 3);
+	/** @private @type { Float32Array } */ #pointShapeValues = new System.Float32Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS * 3);
+	/** @private @type { Float32Array } */ #pointSpotValues = new System.Float32Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS * 4);
+	/** @private @type { Float32Array } */ #pointConeValues = new System.Float32Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS * 2);
+	/** @private @type { LightEnvironment | null } */ #cullLightEnvironment = null; // 물체별 빛 목록에 쓸 점광 자리를 담은 장면 빛과 판 번호. (readPointLightCulledMask)
+	/** @private @type { number } */ #cullLightVersion = -1;
+	/** @private @type { Array<number> } */ #cullLightOrigin = ZERO_RENDER_ORIGIN; // 물체별 빛 목록의 점광 자리를 셈한 렌더 원점.
+	/** @private @type { number } */ #cullLightBits = 0; // 반지름이 있어 거를 수 있는 점광의 비트.
+	/** @private @type { Float64Array } */ #cullLightValues = new System.Float64Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS * 4); // 점광마다 [x, y, z, 반지름]. (반지름이 있는 빛만 채운다)
 
 	//==============================================================================
 	// 생성.
@@ -990,10 +1236,11 @@ export class Renderer3D extends Object {
 		this.#colorSpace = options !== null && options.colorSpace !== undefined ? readColorSpace(options.colorSpace) : readEngineColorSpace();
 		this.#textureQualityTracker = new TextureQualityTracker();
 		this.#jointBlockBuffer = new JointBlockBuffer(webGL2RenderingContext);
+		this.#materialBlocks = createBlockCache(MATERIAL_BLOCK_BINDING, MATERIAL_BLOCK_FLOAT_COUNT);
 	}
 
 	//==============================================================================
-	// 렌더러 지우기. (프레임 블록 버퍼와 뼈 행렬 블록 버퍼, 모형과 인스턴스 버퍼와 텍스처는 따로)
+	// 렌더러 지우기. (프레임 블록 버퍼와 뼈 행렬 블록 버퍼와 재질 블록, 모형과 인스턴스 버퍼와 텍스처는 따로)
 	//==============================================================================
 	destroy() {
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
@@ -1004,6 +1251,7 @@ export class Renderer3D extends Object {
 		this.#frameBlocks.writePage = null;
 		this.#frameBlocks.boundBuffer = null;
 		this.#frameBlock = null;
+		this.clearBlockCache(this.#materialBlocks);
 		this.#jointBlockBuffer.destroy();
 		super.destroy();
 	}
@@ -1560,13 +1808,589 @@ export class Renderer3D extends Object {
 
 	//==============================================================================
 	// 기억한 GL 묶음 잊기. (렌더러 밖의 코드가 유니폼 블록 묶음을 바꿨을 수 있는 때, 프레임과 그림자 판의 시작, applyFrameState, 상태 되돌리기)
-	// - 바탕은 프레임 블록 묶음을 잊는다. 셰이딩 모형의 렌더러가 덮어써 자기 유니폼 기억과 블록 묶음도 잊는다.
+	// - 바탕은 프레임 블록과 재질 블록 묶음을 잊는다. 셰이딩 모형의 렌더러가 덮어써 자기 유니폼 기억과 블록 묶음도 잊는다.
 	//==============================================================================
 	/**
 	 * @private
 	 */
 	forgetAllUniformValues() {
 		this.#frameBlocks.boundBuffer = null;
+		this.#materialBlocks.boundBlock = null;
+	}
+
+	//==============================================================================
+	// 그리기 기억 칸의 푼 칸 짓기. (셰이딩 모형의 렌더러가 덮어써 자기 칸 수로 짓는다, 바탕은 재질 하나)
+	//==============================================================================
+	/**
+	 * @returns { Array<any> } 푼 칸. (0 번이 재질)
+	 * @private
+	 */
+	createDrawState() {
+		return new System.Array(1);
+	}
+
+	//==============================================================================
+	// 그리기 꼴을 푼 칸에 쓰기. (셰이딩 모형의 렌더러가 덮어써 자기 칸을 푼다, 바탕은 재질만)
+	//==============================================================================
+	/**
+	 * @param { Array<any> } state - createDrawState 의 칸.
+	 * @param { object } options - 그리기 꼴. ({ material (MaterialBase 나 null) })
+	 * @private
+	 */
+	writeDrawEntryState(state, options) {
+		state[DRAW_STATE_MATERIAL_INDEX] = options.material !== undefined ? options.material : null;
+	}
+
+	//==============================================================================
+	// 그리기 꼴을 재질 블록 값으로 풀기. (셰이딩 모형의 렌더러가 덮어써 자기 블록 꼴로 쓴다, 바탕은 모두 0)
+	//==============================================================================
+	/**
+	 * @param { Float32Array } values - 쓸 칸. (MATERIAL_BLOCK_FLOAT_COUNT)
+	 * @param { object } options - 그리기 꼴.
+	 * @private
+	 */
+	writeMaterialBlock(values, options) {
+		values.fill(0);
+	}
+
+	//==============================================================================
+	// 그리기 꼴 객체의 푼 칸 읽기. (앞의 그리기와 꼴 객체의 얕은 사본이 같으면 앞서 푼 것을 쓰고, 다르면 다시 푼다)
+	// - 게임이 프레임마다 같은 꼴 객체를 넘기면 칸을 이름으로 찾아 풀지 않는다. (for-in 으로 있는 칸만 견준다, 난독화로 이름 읽기가 비싼 빌드에서도 싸다)
+	// - 꼴 객체의 값을 그 자리에서 고치거나(틴트 같은 넷 이하 수 배열의 수까지) 칸을 더하고 빼면 다르다고 보고 다시 푼다. 재질 블록도 다시 고른다.
+	//   꼴 객체는 평범한 객체다. (클래스의 get 칸은 견주지 못한다) 그리기 줄도 이것으로 꼴을 읽는다.
+	//==============================================================================
+	/**
+	 * @param { object } options - 그리기 꼴.
+	 * @returns { object } { state (createDrawState 의 칸), materialBlock, outlineBlock, ... }
+	 * @private
+	 */
+	readDrawEntry(options) {
+		if (options === this.#hintOptions) {
+			return this.readHeldDrawEntry(this.#hintEntry);
+		}
+		let entry = this.#drawEntryOfOptions.get(options);
+		if (entry === undefined) {
+			entry = this.createDrawEntry();
+			this.#drawEntryOfOptions.set(options, entry);
+			return this.writeKnownDrawEntry(entry, options);
+		}
+		return this.readKnownDrawEntry(entry, options);
+	}
+
+	//==============================================================================
+	// 꼴 객체마다 기억한 칸을 맞추기. (readDrawEntry 의 기억이 있는 갈래, findDrawEntry 가 기억 칸을 이미 찾았을 때 바로 부른다)
+	//==============================================================================
+	/**
+	 * @param { object } entry - 꼴 객체마다 기억한 칸.
+	 * @param { object } options - 그리기 꼴.
+	 * @returns { object } entry.
+	 * @private
+	 */
+	readKnownDrawEntry(entry, options) {
+		if (this.#isTrusting && entry.trustSerial === this.#trustSerial) {
+			return entry;
+		}
+		if (isSameOptionsSnapshot(entry, options)) {
+			entry.trustSerial = this.#isTrusting ? this.#trustSerial : 0;
+			return entry;
+		}
+		return this.writeKnownDrawEntry(entry, options);
+	}
+
+	//==============================================================================
+	// 꼴 객체마다 기억한 칸을 새로 풀기. (값이 달라졌거나 처음 지은 칸, 재질 블록은 다시 고른다)
+	//==============================================================================
+	/**
+	 * @param { object } entry - 꼴 객체마다 기억한 칸.
+	 * @param { object } options - 그리기 꼴.
+	 * @returns { object } entry.
+	 * @private
+	 */
+	writeKnownDrawEntry(entry, options) {
+		writeOptionsSnapshot(entry, options);
+		this.writeDrawEntryState(entry.state, options);
+		entry.materialBlock = null;
+		entry.outlineBlock = null;
+		entry.trustSerial = this.#isTrusting ? this.#trustSerial : 0;
+		return entry;
+	}
+
+	//==============================================================================
+	// 꼴 객체마다 기억한 칸 찾기. (readDrawEntry 와 같은데 기억한 것이 없으면 짓지 않고 null)
+	// - 그리기 줄이 처음 보는 꼴 객체(게임이 프레임마다 새로 짓는 꼴)는 꼴 객체마다 기억하지 않고 담은 칸이 쥔 기억 칸에 푼다. (writeHeldDrawEntry)
+	//==============================================================================
+	/**
+	 * @param { object } options - 그리기 꼴.
+	 * @returns { object | null } 기억 칸이나 null.
+	 * @private
+	 */
+	findDrawEntry(options) {
+		const entry = this.#drawEntryOfOptions.get(options);
+		if (entry === undefined) {
+			return null;
+		}
+		if (options === this.#hintOptions) {
+			return this.readHeldDrawEntry(this.#hintEntry);
+		}
+		return this.readKnownDrawEntry(entry, options);
+	}
+
+	//==============================================================================
+	// 기억 칸 짓기. (readDrawEntry 의 칸과 같은 꼴, 아직 푼 것이 없다)
+	// - materialBlock 은 재질 블록, outlineBlock 과 outline 칸들은 재질 추가 패스(툰의 바깥선 껍데기)가 기억하는 블록과 그 값의 출처다.
+	//==============================================================================
+	/**
+	 * @returns { object } 기억 칸.
+	 * @private
+	 */
+	createDrawEntry() {
+		return { keys: [], values: [], numbers: [], state: this.createDrawState(), materialBlock: null, outlineBlock: null, outlineColor: null, outlineLightSet: null, outlineLightVersion: -1, trustSerial: 0, options: null, generation: this.#drawEntryGeneration };
+	}
+
+	//==============================================================================
+	// 쥔 기억 칸 맞추기. (그리기 줄의 담은 칸과 그리기 항목이 꼴 객체와 상관없이 쥐는 칸, 꼴 객체마다 기억하지 않는다)
+	// - entry 가 null 이면 짓는다. isChanged 면 견주지 않고 다시 푼다. (그리기 항목의 바뀜 표시)
+	//   아니면 얕은 사본과 견주어 다를 때만 다시 푼다. 같으면 푼 칸과 재질 블록을 그대로 쓴다. (게임이 프레임마다 값이 같은 새 꼴 객체를 지어도 할당 없음)
+	//==============================================================================
+	/**
+	 * @param { object | null } entry - 쥔 기억 칸이나 null.
+	 * @param { object } options - 그리기 꼴.
+	 * @param { boolean } isChanged - 꼴이 바뀐 것을 알면 true. (견주지 않는다)
+	 * @returns { object } 기억 칸. (entry 가 null 이면 새 칸)
+	 * @private
+	 */
+	writeHeldDrawEntry(entry, options, isChanged) {
+		if (entry === null) {
+			entry = this.createDrawEntry();
+			isChanged = true;
+		}
+		this.readHeldDrawEntry(entry);
+		if (isChanged || !isSameOptionsSnapshot(entry, options)) {
+			writeOptionsSnapshot(entry, options);
+			this.writeDrawEntryState(entry.state, options);
+			entry.materialBlock = null;
+			entry.outlineBlock = null;
+		}
+		entry.options = options;
+		return entry;
+	}
+
+	//==============================================================================
+	// 쥔 기억 칸 그대로 쓰기. (블록 갈래를 지운 뒤면 블록만 잊는다)
+	//==============================================================================
+	/**
+	 * @param { object } entry - 쥔 기억 칸.
+	 * @returns { object } entry.
+	 * @private
+	 */
+	readHeldDrawEntry(entry) {
+		if (entry.generation !== this.#drawEntryGeneration) {
+			entry.materialBlock = null;
+			entry.outlineBlock = null;
+			entry.generation = this.#drawEntryGeneration;
+		}
+		return entry;
+	}
+
+	//==============================================================================
+	// 그리기 줄이 지금 그리는 칸 알리기. (맡긴 판에서 그 꼴 객체의 readDrawEntry 가 칸의 기억을 바로 쓴다, null 이면 푼다)
+	//==============================================================================
+	/**
+	 * @param { object | null } options - 담은 칸의 꼴 객체.
+	 * @param { object | null } entry - 그 칸이 이번 프레임에 푼 기억 칸.
+	 * @private
+	 */
+	setDrawEntryHint(options, entry) {
+		this.#hintOptions = this.#isTrusting ? options : null;
+		this.#hintEntry = this.#isTrusting ? entry : null;
+	}
+
+	//==============================================================================
+	// 꼴을 고치지 않는 판 맡기 시작과 끝. (그리기 줄이 draw, drawShadows 동안 부른다, 맡긴 판에서는 꼴 객체마다 한 번만 견준다)
+	// - 그리기 줄은 draw 를 부를 때까지 담은 꼴을 고치지 않는다. 단계 콜백을 부르는 동안은 멈춘다(pauseTrustedOptions).
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	beginTrustedOptions() {
+		this.#trustSerial += 1;
+		this.#isTrusting = true;
+	}
+
+	//==============================================================================
+	// 맡긴 판 끝. (그리기 줄이 draw, drawShadows 끝에 try/finally 로 부른다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	endTrustedOptions() {
+		this.#isTrusting = false;
+		this.#hintOptions = null;
+		this.#hintEntry = null;
+	}
+
+	//==============================================================================
+	// 맡긴 판 멈추기와 다시. (단계 콜백이 렌더러로 바로 그리는 동안 멈춘다)
+	//==============================================================================
+	/**
+	 * @param { boolean } isPaused - 멈출지. (false 면 같은 판으로 다시)
+	 * @private
+	 */
+	pauseTrustedOptions(isPaused) {
+		if (isPaused) {
+			// 단계 콜백에는 지금까지처럼 유닛 0 을 고른 채 넘긴다. (그리기는 유닛을 0 으로 되돌리지 않는다)
+			this.applyActiveTexture(this.getWebGL2RenderingContext().TEXTURE0);
+		}
+		this.#isTrusting = !isPaused;
+		this.#hintOptions = null;
+		this.#hintEntry = null;
+	}
+
+	//==============================================================================
+	// 재질 블록 갈래 반환. (createBlockCache 의 칸, 값을 values 에 써서 readUniformBlock 으로 블록을 고른다)
+	//==============================================================================
+	/**
+	 * @returns { object } 재질 블록 갈래.
+	 * @private
+	 */
+	getMaterialBlockCache() {
+		return this.#materialBlocks;
+	}
+
+	//==============================================================================
+	// 꼴의 재질 블록 읽기. (값이 같은 꼴은 같은 블록, 그리기 줄이 정렬과 자동 인스턴싱의 열쇠로 쓴다)
+	//==============================================================================
+	/**
+	 * @param { object } options - 그리기 꼴.
+	 * @returns { object } 재질 블록. (값이 같으면 같은 객체)
+	 * @private
+	 */
+	readMaterialBlock(options) {
+		return this.readEntryMaterialBlock(this.readDrawEntry(options), options);
+	}
+
+	//==============================================================================
+	// 기억 칸의 재질 블록 읽기. (readMaterialBlock 과 같다, 그리기 줄이 이미 푼 기억 칸으로, 내보낸 블록이면 다시 푼다)
+	//==============================================================================
+	/**
+	 * @param { object } drawEntry - readDrawEntry 나 writeHeldDrawEntry 의 결과.
+	 * @param { object } options - 그 칸을 푼 꼴.
+	 * @returns { object } 재질 블록.
+	 * @private
+	 */
+	readEntryMaterialBlock(drawEntry, options) {
+		if (drawEntry.materialBlock === null || drawEntry.materialBlock.buffer === null) {
+			this.writeMaterialBlock(this.#materialBlocks.values, options);
+			drawEntry.materialBlock = this.readUniformBlock(this.#materialBlocks);
+		}
+		return drawEntry.materialBlock;
+	}
+
+	//==============================================================================
+	// 재질 블록 묶기. (바인딩 MATERIAL_BLOCK_BINDING 에 이미 묶였으면 건너뛴다)
+	//==============================================================================
+	/**
+	 * @param { object } block - readEntryMaterialBlock 의 결과.
+	 * @private
+	 */
+	bindMaterialBlock(block) {
+		this.bindBlock(this.#materialBlocks, block);
+	}
+
+	//==============================================================================
+	// 블록 묶기. (그 바인딩 자리에 이미 묶였으면 건너뛴다)
+	//==============================================================================
+	/**
+	 * @param { object } blockCache - createBlockCache 의 결과.
+	 * @param { object } block - readUniformBlock 의 결과.
+	 * @private
+	 */
+	bindBlock(blockCache, block) {
+		block.isUsed = true; // 내보낼 블록 고르기의 쓴 표시. (readUniformBlock)
+		if (block !== blockCache.boundBlock) {
+			const webGL2RenderingContext = this.getWebGL2RenderingContext();
+			webGL2RenderingContext.bindBufferBase(webGL2RenderingContext.UNIFORM_BUFFER, blockCache.binding, block.buffer);
+			blockCache.boundBlock = block;
+		}
+	}
+
+	//==============================================================================
+	// 값이 같은 블록 찾기. (없으면 지어 올린다, MATERIAL_BLOCK_LIMIT 에 닿으면 오래 안 쓴 블록 하나를 내보내고 그 버퍼에 새 값을 쓴다)
+	// - 내보낼 블록은 시계 꼴(second chance)로 고른다: 지은 차례의 고리를 돌며 쓴 표시(bindBlock)가 있으면 지우고 넘어가고, 없으면 그것을 내보낸다.
+	// - 내보낸 블록은 buffer 가 null 이 된다. 그것을 쥔 기억 칸은 다음 그리기에 값을 다시 푼다. (갈래를 통째 지우거나 꼴 기억을 비우지 않는다)
+	//==============================================================================
+	/**
+	 * @param { object } blockCache - createBlockCache 의 결과.
+	 * @returns { object } { buffer, bits, hash, isUsed }
+	 * @private
+	 */
+	readUniformBlock(blockCache) {
+		const bits = blockCache.bits;
+		const hash = readBlockHash(bits);
+		let blockList = blockCache.table.get(hash);
+		if (blockList !== undefined) {
+			for (const block of blockList) {
+				if (isSameBits(block.bits, bits)) {
+					return block;
+				}
+			}
+		}
+		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		const blocks = blockCache.blocks;
+		let block = null;
+		if (blocks.length >= MATERIAL_BLOCK_LIMIT) {
+			const victim = this.evictUniformBlock(blockCache);
+			block = { buffer: victim.buffer, bits: bits.slice(), hash: hash, isUsed: true };
+			victim.buffer = null;
+			blocks[blockCache.hand] = block;
+			blockCache.hand = (blockCache.hand + 1) % blocks.length;
+			blockList = blockCache.table.get(hash);
+			webGL2RenderingContext.bindBuffer(webGL2RenderingContext.UNIFORM_BUFFER, block.buffer);
+			webGL2RenderingContext.bufferSubData(webGL2RenderingContext.UNIFORM_BUFFER, 0, bits);
+			webGL2RenderingContext.bindBuffer(webGL2RenderingContext.UNIFORM_BUFFER, null);
+		}
+		else {
+			const buffer = webGL2RenderingContext.createBuffer();
+			webGL2RenderingContext.bindBuffer(webGL2RenderingContext.UNIFORM_BUFFER, buffer);
+			webGL2RenderingContext.bufferData(webGL2RenderingContext.UNIFORM_BUFFER, bits, webGL2RenderingContext.STATIC_DRAW);
+			webGL2RenderingContext.bindBuffer(webGL2RenderingContext.UNIFORM_BUFFER, null);
+			block = { buffer: buffer, bits: bits.slice(), hash: hash, isUsed: true };
+			blocks.push(block);
+			blockCache.count += 1;
+		}
+		if (blockList === undefined) {
+			blockList = [];
+			blockCache.table.set(hash, blockList);
+		}
+		blockList.push(block);
+		return block;
+	}
+
+	//==============================================================================
+	// 내보낼 블록 고르기. (시계 꼴, 고른 블록은 해시 칸에서 빼고 돌려준다, 버퍼는 지우지 않는다)
+	//==============================================================================
+	/**
+	 * @param { object } blockCache - createBlockCache 의 결과. (blocks 가 MATERIAL_BLOCK_LIMIT 개)
+	 * @returns { object } 내보낼 블록. (blocks[blockCache.hand] 자리)
+	 * @private
+	 */
+	evictUniformBlock(blockCache) {
+		const blocks = blockCache.blocks;
+		for (;;) {
+			const block = blocks[blockCache.hand];
+			if (block.isUsed) {
+				block.isUsed = false;
+				blockCache.hand = (blockCache.hand + 1) % blocks.length;
+				continue;
+			}
+			const blockList = blockCache.table.get(block.hash);
+			const index = blockList.indexOf(block);
+			blockList[index] = blockList[blockList.length - 1];
+			blockList.pop();
+			if (blockList.length === 0) {
+				blockCache.table.delete(block.hash);
+			}
+			if (blockCache.boundBlock === block) {
+				blockCache.boundBlock = null;
+			}
+			return block;
+		}
+	}
+
+	//==============================================================================
+	// 블록 갈래 모두 지우기. (꼴마다 기억한 칸과 쥔 기억 칸의 블록도 잊게 한다)
+	//==============================================================================
+	/**
+	 * @param { object } blockCache - createBlockCache 의 결과.
+	 * @private
+	 */
+	clearBlockCache(blockCache) {
+		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		for (const blockList of blockCache.table.values()) {
+			for (const block of blockList) {
+				webGL2RenderingContext.deleteBuffer(block.buffer);
+				block.buffer = null;
+			}
+		}
+		blockCache.table.clear();
+		blockCache.blocks.length = 0;
+		blockCache.hand = 0;
+		blockCache.count = 0;
+		blockCache.boundBlock = null;
+		this.#drawEntryOfOptions = new System.WeakMap(); // 꼴마다 기억한 블록이 지운 것을 가리키지 않게.
+		this.#drawEntryGeneration += 1; // 쥔 기억 칸도. (readHeldDrawEntry)
+	}
+
+	//==============================================================================
+	// 장면 빛 올리기. (해, 반구 바탕빛, 채움 빛, 점광과 스포트라이트를 지금 프로그램의 유니폼으로, 점광 자리는 렌더 원점을 뺀 값)
+	// - removedPointParts 는 품질 덜기로 셰이더에서 뺀 점광 갈래를, 그 갈래를 지우지 않은 프로그램에서도 기여가 없게 올린다. (LIGHT_UPLOAD_NO_POINT_*)
+	//   그 값은 그 갈래를 지운 프로그램이 읽지 않는 값이라 지운 프로그램과 같은 화면이 된다.
+	//==============================================================================
+	/**
+	 * @param { ShaderProgram } shaderProgram - 올릴 프로그램. (useProgram 한 것)
+	 * @param { LightEnvironment } lightEnvironment - 장면 빛.
+	 * @param { number } [removedPointParts] - 기여를 없앨 점광 갈래. (LIGHT_UPLOAD_NO_POINT_* 의 합, 기본 0)
+	 * @private
+	 */
+	uploadLightEnvironmentUniforms(shaderProgram, lightEnvironment, removedPointParts = 0) {
+		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		const renderOrigin = this.getRenderOrigin();
+		const sunDirection = lightEnvironment.getSunDirection();
+		const sunColor = lightEnvironment.getSunColor();
+		const skyColor = lightEnvironment.getSkyColor();
+		const groundColor = lightEnvironment.getGroundColor();
+		const fillLight = lightEnvironment.getFillLight();
+		webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("sunDirection"), sunDirection[0], sunDirection[1], sunDirection[2]);
+		webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("sunColor"), sunColor[0], sunColor[1], sunColor[2]);
+		webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("skyColor"), skyColor[0], skyColor[1], skyColor[2]);
+		webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("groundColor"), groundColor[0], groundColor[1], groundColor[2]);
+		webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("fillDirection"), fillLight.direction[0], fillLight.direction[1], fillLight.direction[2]);
+		webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("fillColor"), fillLight.color[0], fillLight.color[1], fillLight.color[2]);
+		const pointLights = lightEnvironment.getPointLights();
+		const pointLightCount = lightEnvironment.getPointLightCount();
+		const positionValues = this.#pointPositionValues;
+		const colorValues = this.#pointColorValues;
+		const shapeValues = this.#pointShapeValues;
+		const spotValues = this.#pointSpotValues;
+		const coneValues = this.#pointConeValues;
+		positionValues.fill(0);
+		colorValues.fill(0);
+		shapeValues.fill(0);
+		spotValues.fill(0);
+		coneValues.fill(0);
+		const isRangeRemoved = (removedPointParts & LIGHT_UPLOAD_NO_POINT_RANGE) !== 0;
+		const isDecayRemoved = (removedPointParts & LIGHT_UPLOAD_NO_POINT_DECAY) !== 0;
+		const isSpotRemoved = (removedPointParts & LIGHT_UPLOAD_NO_POINT_SPOT) !== 0;
+		for (let lightIndex = 0; lightIndex < pointLightCount; ++lightIndex) {
+			const pointLight = pointLights[lightIndex];
+			positionValues.set([pointLight.position[0] - renderOrigin[0], pointLight.position[1] - renderOrigin[1], pointLight.position[2] - renderOrigin[2], isRangeRemoved ? 0 : pointLight.range], lightIndex * 4);
+			colorValues.set([pointLight.color[0] * pointLight.intensity, pointLight.color[1] * pointLight.intensity, pointLight.color[2] * pointLight.intensity], lightIndex * 3);
+			shapeValues.set([isDecayRemoved ? 0 : pointLight.decay, pointLight.rangeExponent, pointLight.wrap], lightIndex * 3);
+			if (pointLight.direction !== null && !isSpotRemoved) {
+				const outerCosine = System.Math.cos(pointLight.outerConeAngle);
+				const coneScale = 1 / System.Math.max(0.001, System.Math.cos(System.Math.min(pointLight.innerConeAngle, pointLight.outerConeAngle)) - outerCosine);
+				spotValues.set([pointLight.direction[0], pointLight.direction[1], pointLight.direction[2], 1], lightIndex * 4);
+				coneValues.set([coneScale, -outerCosine * coneScale], lightIndex * 2);
+			}
+		}
+		webGL2RenderingContext.uniform1i(shaderProgram.getUniformLocation("pointLightCount"), (removedPointParts & LIGHT_UPLOAD_NO_POINT_LIGHTS) !== 0 ? 0 : pointLightCount);
+		webGL2RenderingContext.uniform4fv(shaderProgram.getUniformLocation("pointLightPositions"), positionValues);
+		webGL2RenderingContext.uniform3fv(shaderProgram.getUniformLocation("pointLightColors"), colorValues);
+		webGL2RenderingContext.uniform3fv(shaderProgram.getUniformLocation("pointLightShapes"), shapeValues);
+		webGL2RenderingContext.uniform4fv(shaderProgram.getUniformLocation("pointLightSpots"), spotValues);
+		webGL2RenderingContext.uniform2fv(shaderProgram.getUniformLocation("pointLightCones"), coneValues);
+	}
+
+	//==============================================================================
+	// 물체별 빛 목록. (이 그리기의 경계에 반지름이 닿지 않는 점광의 비트, 몸 셰이더가 그 빛을 통째로 건너뛴다)
+	// - 정석: 유니티 URP 포워드가 물체(렌더러)의 경계마다 닿는 추가 빛의 번호 목록(unity_LightData, unity_LightIndices)을 넘기고 셰이더가 그 빛만 도는 것,
+	//   언리얼 포워드 셰이딩이 빛을 미리 걸러 닿는 빛만 셈하는 것과 같다. 여기서는 점광 여덟을 비트 하나로 넘긴다.
+	// - 화면은 그대로다. 반지름이 있는 빛(range > 0)만 거르고, 경계 구의 모든 자리가 반지름 밖일 때만 거른다(여유 POINT_LIGHT_CULL_SCALE, POINT_LIGHT_CULL_MARGIN).
+	//   그 빛은 셰이더의 반지름 밖 건너뛰기(거리 >= 반지름)에 모든 화소가 걸려 기여가 0 이던 빛이다.
+	// - 경계는 화면 거르기(isVisible, isSphereInFrustum)와 같은 것을 쓴다. 경계를 모르면(그림 꼴에 행렬이 없는 인스턴스 버퍼, 정점 조각으로 자리를 옮기는 재질, isCulled 가 false) 거르지 않는다.
+	//==============================================================================
+	/**
+	 * @param { LightEnvironment } lightEnvironment - 이 그리기의 장면 빛.
+	 * @param { number } drawBoundsKind - 경계의 갈래. (DRAW_BOUNDS_*)
+	 * @param { object } mesh - createMesh 의 결과.
+	 * @param { ArrayLike<number> } modelElements - 모형 행렬의 수 16.
+	 * @param { number } instanceCount - 인스턴스 수.
+	 * @param { object | null } instanceBuffer - createInstanceBuffer 의 결과.
+	 * @param { MaterialBase | null } material - 그리기의 재질. (정점 조각이 있으면 거르지 않는다)
+	 * @param { boolean } isCulled - 그리기가 화면 거르기를 받는지. (false 면 거르지 않는다)
+	 * @param { Float32Array } instanceData - 인스턴스 올리기 칸. (DRAW_BOUNDS_INSTANCE_DATA 일 때 앞 instanceCount 개 행렬)
+	 * @param { number } instanceStride - 인스턴스마다 float 수.
+	 * @param { ArrayLike<number> | null } instanceBufferShift - 영구 인스턴스 버퍼 그리기의 월드 옮김. ([x, y, z], 없으면 null)
+	 * @returns { number } 거른 점광의 비트. (비트 i 가 켜지면 i 번 점광을 건너뛴다, 0 이면 모두 돈다)
+	 * @private
+	 */
+	readPointLightCulledMask(lightEnvironment, drawBoundsKind, mesh, modelElements, instanceCount, instanceBuffer, material, isCulled, instanceData, instanceStride, instanceBufferShift) {
+		if (drawBoundsKind === DRAW_BOUNDS_UNKNOWN || !isCulled) {
+			return 0;
+		}
+		const renderOrigin = this.getRenderOrigin();
+		if (this.#cullLightEnvironment !== lightEnvironment || this.#cullLightVersion !== lightEnvironment.getVersion() || this.#cullLightOrigin !== renderOrigin) {
+			const pointLights = lightEnvironment.getPointLights();
+			const pointLightCount = lightEnvironment.getPointLightCount();
+			const values = this.#cullLightValues;
+			let bits = 0;
+			for (let lightIndex = 0; lightIndex < pointLightCount; ++lightIndex) {
+				const pointLight = pointLights[lightIndex];
+				if (pointLight.range > 0) {
+					bits |= 1 << lightIndex;
+					values[lightIndex * 4] = pointLight.position[0] - renderOrigin[0];
+					values[lightIndex * 4 + 1] = pointLight.position[1] - renderOrigin[1];
+					values[lightIndex * 4 + 2] = pointLight.position[2] - renderOrigin[2];
+					values[lightIndex * 4 + 3] = pointLight.range;
+				}
+			}
+			this.#cullLightEnvironment = lightEnvironment;
+			this.#cullLightVersion = lightEnvironment.getVersion();
+			this.#cullLightOrigin = renderOrigin;
+			this.#cullLightBits = bits;
+		}
+		const cullableBits = this.#cullLightBits;
+		if (cullableBits === 0) {
+			return 0;
+		}
+		if (material !== null && material.getVertexChunk() !== "") {
+			return 0;
+		}
+		const sphere = DRAW_LIGHT_SPHERE;
+		if (drawBoundsKind === DRAW_BOUNDS_INSTANCE_BUFFER) {
+			if (instanceBuffer === null || !writeInstanceBufferSphere(sphere, mesh, instanceBuffer)) {
+				return 0;
+			}
+			if (instanceBufferShift !== null) {
+				sphere[0] += instanceBufferShift[0];
+				sphere[1] += instanceBufferShift[1];
+				sphere[2] += instanceBufferShift[2];
+			}
+			return this.readSphereCulledMask(sphere, cullableBits, cullableBits);
+		}
+		const center = mesh.boundingCenter;
+		const boundingRadius = mesh.boundingRadius;
+		if (drawBoundsKind === DRAW_BOUNDS_MODEL) {
+			writeTransformedSphere(sphere, center, boundingRadius, modelElements, 0);
+			return this.readSphereCulledMask(sphere, cullableBits, cullableBits);
+		}
+		// 인스턴스마다 경계 구를 따로 견준다. (모든 인스턴스에서 반지름 밖인 빛만 남긴다, 합친 구 하나보다 덜 놓친다)
+		let culledMask = cullableBits;
+		for (let index = 0; index < instanceCount && culledMask !== 0; ++index) {
+			writeTransformedSphere(sphere, center, boundingRadius, instanceData, index * instanceStride);
+			culledMask = this.readSphereCulledMask(sphere, cullableBits, culledMask);
+		}
+		return culledMask;
+	}
+
+	//==============================================================================
+	// 경계 구 하나에 반지름이 닿지 않는 점광의 비트. (candidateMask 가운데에서만 본다)
+	//==============================================================================
+	/**
+	 * @param { Array<number> } sphere - [x, y, z, 반지름].
+	 * @param { number } cullableBits - 반지름이 있는 점광의 비트.
+	 * @param { number } candidateMask - 아직 걸러질 수 있는 비트.
+	 * @returns { number } candidateMask 가운데 이 구에 닿지 않는 비트.
+	 * @private
+	 */
+	readSphereCulledMask(sphere, cullableBits, candidateMask) {
+		const values = this.#cullLightValues;
+		let culledMask = 0;
+		for (let lightIndex = 0; lightIndex < LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS; ++lightIndex) {
+			const bit = 1 << lightIndex;
+			if ((candidateMask & bit) === 0 || (cullableBits & bit) === 0) {
+				continue;
+			}
+			const offset = lightIndex * 4;
+			const reach = (values[offset + 3] + sphere[3]) * POINT_LIGHT_CULL_SCALE + POINT_LIGHT_CULL_MARGIN;
+			const deltaX = values[offset] - sphere[0];
+			const deltaY = values[offset + 1] - sphere[1];
+			const deltaZ = values[offset + 2] - sphere[2];
+			if (deltaX * deltaX + deltaY * deltaY + deltaZ * deltaZ >= reach * reach) {
+				culledMask |= bit;
+			}
+		}
+		return culledMask;
 	}
 
 	//==============================================================================
