@@ -6525,7 +6525,7 @@ export class Graphic extends Object {
 	}
 
 	//==============================================================================
-	// 이미지 나인패치 출력.
+	// 이미지 나인패치 출력. (그림 전체를 아홉 조각으로)
 	// - setFillColor() Not Supported.
 	//==============================================================================
 	/**
@@ -6536,8 +6536,49 @@ export class Graphic extends Object {
 	 * @param { Rect } nineSlice 나인 슬라이스 경계. (position.x 왼쪽, position.y 위, size.x 오른쪽, size.y 아래 두께, 픽셀)
 	 */
 	drawImageWithNineSlice(image, position, size, nineSlice) {
-		const sw = image.width;
-		const sh = image.height;
+		this.drawImageWithImageRectAndNineSlice(image, position, size, null, nineSlice);
+	}
+
+	//==============================================================================
+	// 그림 조각 안에서 이미지 나인패치 출력. (아틀라스의 한 조각을 아홉 조각으로, 유니티 스프라이트 에디터의 테두리와 같은 뜻)
+	// - 경계 두께는 조각의 가장자리에서 잰다. 조각이 비었으면 그림 전체다. (drawImageWithNineSlice 와 같음)
+	// - setFillColor() Not Supported.
+	//==============================================================================
+	/**
+	 * @static
+	 * @param { HTMLImageElement | HTMLCanvasElement } image 그릴 그림.
+	 * @param { Vector2 } position 그릴 왼쪽 위. (내림한다)
+	 * @param { Vector2 } size 그릴 크기. (올림한다, 경계 두께 합보다 작으면 그 합)
+	 * @param { Rect | null } imageRect 그림 안의 조각. (픽셀, 그림 왼쪽 위 기준, null 이거나 비었으면 그림 전체)
+	 * @param { Rect } nineSlice 나인 슬라이스 경계. (position.x 왼쪽, position.y 위, size.x 오른쪽, size.y 아래 두께, 조각의 픽셀)
+	 * @example <caption>그림의 (200, 0, 200, 200) 조각을 테두리 40 픽셀은 두고 400x120 으로 늘리기</caption>
+	 * import { Engine, EngineConfiguration, Scene, Vector2, Rect, ImageAsset } from "./build/vanilla.js";
+	 *
+	 * class MainScene extends Scene {
+	 * 	async load(engine) {
+	 * 		await super.load(engine);
+	 * 		this.imageAsset = new ImageAsset();
+	 * 		await this.imageAsset.load("examples/assets/spritesheet.png");
+	 * 	}
+	 *
+	 * 	draw(graphic) {
+	 * 		super.draw(graphic);
+	 * 		const image = this.imageAsset.image;
+	 * 		graphic.drawImageWithImageRectAndNineSlice(image, Vector2.create(120, 120), Vector2.create(400, 120), Rect.create(200, 0, 200, 200), Rect.create(40, 40, 40, 40));
+	 * 	}
+	 * }
+	 *
+	 * const engineConfiguration = new EngineConfiguration();
+	 * engineConfiguration.referenceResolutionSize = Vector2.create(640, 360);
+	 * const engine = new Engine(engineConfiguration);
+	 * engine.run(new MainScene());
+	 */
+	drawImageWithImageRectAndNineSlice(image, position, size, imageRect, nineSlice) {
+		const isWholeImage = imageRect === null || imageRect === undefined || imageRect.isZero();
+		const sx = isWholeImage ? 0 : imageRect.position.x;
+		const sy = isWholeImage ? 0 : imageRect.position.y;
+		const sw = isWholeImage ? image.width : imageRect.size.x;
+		const sh = isWholeImage ? image.height : imageRect.size.y;
 		const dx = Math.floor(position.x);
 		const dy = Math.floor(position.y);
 		const left = nineSlice.position.x;
@@ -6560,41 +6601,41 @@ export class Graphic extends Object {
 			const centerDstH = dh - top - bottom;
 
 			// 위쪽.
-			this.drawImageWithSourceAndDestination(image, 0, 0, left, top, dx, dy, left + 1, top + 1);
-			this.drawImageWithSourceAndDestination(image, left, 0, centerSrcW, top, dx + left, dy, centerDstW + 1, top + 1);
-			this.drawImageWithSourceAndDestination(image, sw - right, 0, right, top, dx + dw - right, dy, right, top + 1);
+			this.drawImageWithSourceAndDestination(image, sx, sy, left, top, dx, dy, left + 1, top + 1);
+			this.drawImageWithSourceAndDestination(image, sx + left, sy, centerSrcW, top, dx + left, dy, centerDstW + 1, top + 1);
+			this.drawImageWithSourceAndDestination(image, sx + sw - right, sy, right, top, dx + dw - right, dy, right, top + 1);
 
 			// 가운데쪽.
-			this.drawImageWithSourceAndDestination(image, 0, top, left, centerSrcH, dx, dy + top, left + 1, centerDstH + 1);
-			this.drawImageWithSourceAndDestination(image, left, top, centerSrcW, centerSrcH, dx + left, dy + top, centerDstW + 1, centerDstH + 1);
-			this.drawImageWithSourceAndDestination(image, sw - right, top, right, centerSrcH, dx + dw - right, dy + top, right, centerDstH + 1);
+			this.drawImageWithSourceAndDestination(image, sx, sy + top, left, centerSrcH, dx, dy + top, left + 1, centerDstH + 1);
+			this.drawImageWithSourceAndDestination(image, sx + left, sy + top, centerSrcW, centerSrcH, dx + left, dy + top, centerDstW + 1, centerDstH + 1);
+			this.drawImageWithSourceAndDestination(image, sx + sw - right, sy + top, right, centerSrcH, dx + dw - right, dy + top, right, centerDstH + 1);
 
 			// 아래쪽.
-			this.drawImageWithSourceAndDestination(image, 0, sh - bottom, left, bottom, dx, dy + dh - bottom, left + 1, bottom);
-			this.drawImageWithSourceAndDestination(image, left, sh - bottom, centerSrcW, bottom, dx + left, dy + dh - bottom, centerDstW + 1, bottom);
-			this.drawImageWithSourceAndDestination(image, sw - right, sh - bottom, right, bottom, dx + dw - right, dy + dh - bottom, right, bottom);
+			this.drawImageWithSourceAndDestination(image, sx, sy + sh - bottom, left, bottom, dx, dy + dh - bottom, left + 1, bottom);
+			this.drawImageWithSourceAndDestination(image, sx + left, sy + sh - bottom, centerSrcW, bottom, dx + left, dy + dh - bottom, centerDstW + 1, bottom);
+			this.drawImageWithSourceAndDestination(image, sx + sw - right, sy + sh - bottom, right, bottom, dx + dw - right, dy + dh - bottom, right, bottom);
 		}
 		else if (hasHorizontal) {
 			// 가로만 쪼개기.
 			const centerSrcW = sw - left - right;
 			const centerDstW = dw - left - right;
 
-			this.drawImageWithSourceAndDestination(image, 0, 0, left, sh, dx, dy, left + 1, dh);
-			this.drawImageWithSourceAndDestination(image, left, 0, centerSrcW, sh, dx + left, dy, centerDstW + 1, dh);
-			this.drawImageWithSourceAndDestination(image, sw - right, 0, right, sh, dx + dw - right, dy, right, dh);
+			this.drawImageWithSourceAndDestination(image, sx, sy, left, sh, dx, dy, left + 1, dh);
+			this.drawImageWithSourceAndDestination(image, sx + left, sy, centerSrcW, sh, dx + left, dy, centerDstW + 1, dh);
+			this.drawImageWithSourceAndDestination(image, sx + sw - right, sy, right, sh, dx + dw - right, dy, right, dh);
 		}
 		else if (hasVertical) {
 			// 세로만 쪼개기.
 			const centerSrcH = sh - top - bottom;
 			const centerDstH = dh - top - bottom;
 
-			this.drawImageWithSourceAndDestination(image, 0, 0, sw, top, dx, dy, dw, top + 1);
-			this.drawImageWithSourceAndDestination(image, 0, top, sw, centerSrcH, dx, dy + top, dw, centerDstH + 1);
-			this.drawImageWithSourceAndDestination(image, 0, sh - bottom, sw, bottom, dx, dy + dh - bottom, dw, bottom);
+			this.drawImageWithSourceAndDestination(image, sx, sy, sw, top, dx, dy, dw, top + 1);
+			this.drawImageWithSourceAndDestination(image, sx, sy + top, sw, centerSrcH, dx, dy + top, dw, centerDstH + 1);
+			this.drawImageWithSourceAndDestination(image, sx, sy + sh - bottom, sw, bottom, dx, dy + dh - bottom, dw, bottom);
 		}
 		else {
 			// 쪼개기 없음.
-			this.drawImageWithSourceAndDestination(image, 0, 0, sw, sh, dx, dy, dw, dh);
+			this.drawImageWithSourceAndDestination(image, sx, sy, sw, sh, dx, dy, dw, dh);
 		}
 	}
 

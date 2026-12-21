@@ -14,6 +14,9 @@ import { ColorSpace, readColorSpace, readEngineColorSpace } from "../../core/gra
 //   길티기어 Xrd (GDC 2015, https://gdcvault.com/play/1022031/) 19 쪽 "We used a channel from the Vertex Colors as an offset on the Threshold."
 //   붕괴3rd (https://docswell.com/s/UnityJapan/KWLQP5-unite-tokyo-20183rd) 26 쪽 "Vertex color Mask control diffuse intensity"
 //   무늬 칸을 쓰는 셰이더 조각(머티리얼)으로 그릴 모형에는 detail 을 고르지 않는다. (같은 칸을 두 뜻으로 읽는다)
+// - baseColor 는 COLOR_0 의 RGB 를 재질의 baseColorFactor 에 곱해 꼭짓점 몸 색으로 담는다. (glTF 2.0 명세 3.9.2 의 뜻, 꼭짓점 색은 바탕색에 곱하는 선형 값, https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#metallic-roughness-material)
+//   선형 값끼리 곱한 뒤 색 공간 곡선으로 담는다. A 는 쓰지 않는다. COLOR_0 이 없는 프리미티브는 color 와 같은 배열이다. (구워 둔 꼭짓점 그늘, 꼭짓점 그라데이션)
+//   빛남 세기는 몸 색에 곱하는 값이라 꼭짓점 색이 어두운 자리는 빛남도 같은 비율로 어두워진다.
 //==============================================================================
 /**
  * @readonly
@@ -30,6 +33,7 @@ import { ColorSpace, readColorSpace, readEngineColorSpace } from "../../core/gra
 export const ToonVertexColorUsage = System.Object.freeze({
 	color: "color", // glTF 의 꼭짓점 색 그대로. (무늬 칸에 넣지 않음, 기본)
 	detail: "detail", // COLOR_0 의 RGBA 를 꼭짓점 무늬 칸에.
+	baseColor: "baseColor", // COLOR_0 의 RGB 를 baseColorFactor 에 곱해 꼭짓점 몸 색으로.
 });
 
 
@@ -553,7 +557,7 @@ function readSkinBindScale(json, binaryBuffer, skin) {
  * @param { boolean } [isOutlineRebuilt] 바깥선 껍데기를 몸으로 새로 지으면 GLB 의 껍데기는 담지 않는다.
  * @param { object } [partNode] - 재질 범위의 nodeName 으로 쓸 부품 노드. (visitMeshNodes 가 넘긴 것, 없으면 node)
  * @param { string } [colorSpace] - 색 공간. (ColorSpace, 선형 바탕색을 꼭짓점 sRGB 색으로 바꾸는 곡선, gamma 면 pow 1 / 2.2, linear 면 sRGB 표준 곡선)
- * @param { string } [vertexColorUsage] - 꼭짓점 색의 쓰임. (ToonVertexColorUsage, 기본 color, detail 이면 COLOR_0 의 RGBA 를 무늬 칸에)
+ * @param { string } [vertexColorUsage] - 꼭짓점 색의 쓰임. (ToonVertexColorUsage, 기본 color, detail 이면 COLOR_0 의 RGBA 를 무늬 칸에, baseColor 면 COLOR_0 의 RGB 를 몸 색에 곱함)
  */
 function addPrimitive(builder, json, binaryBuffer, node, primitive, matrix, isOutlineRebuilt = false, partNode = node, colorSpace = ColorSpace.gamma, vertexColorUsage = ToonVertexColorUsage.color) {
 	const mode = primitive.mode !== undefined ? primitive.mode : TRIANGLES_MODE;
@@ -610,12 +614,15 @@ function addPrimitive(builder, json, binaryBuffer, node, primitive, matrix, isOu
 		uvs1 = flatPrimitive.uvs1;
 	}
 	const baseColor = pbrMetallicRoughness.baseColorFactor !== undefined ? pbrMetallicRoughness.baseColorFactor : [1, 1, 1, 1];
-	const color = [0, 1, 2].map((channelIndex) => {
+	const encodeColor = (value) => {
 		if (colorSpace === ColorSpace.linear) {
-			const linear = System.Math.min(1, System.Math.max(0, baseColor[channelIndex]));
+			const linear = System.Math.min(1, System.Math.max(0, value));
 			return linear <= 0.0031308 ? linear * 12.92 : 1.055 * System.Math.pow(linear, 1 / 2.4) - 0.055;
 		}
-		return System.Math.pow(System.Math.max(0, baseColor[channelIndex]), 1 / 2.2);
+		return System.Math.pow(System.Math.max(0, value), 1 / 2.2);
+	};
+	const color = [0, 1, 2].map((channelIndex) => {
+		return encodeColor(baseColor[channelIndex]);
 	});
 	// 빛남은 바탕색에 곱하는 세기로 담는다. (셰이더는 바탕색 x 세기를 더함)
 	let glow = 0;
@@ -633,6 +640,19 @@ function addPrimitive(builder, json, binaryBuffer, node, primitive, matrix, isOu
 		const sourceVertexCount = json.accessors[attributes.POSITION].count;
 		const colorValues = readVertexColorValues(json, binaryBuffer, attributes.COLOR_0, sourceVertexCount);
 		builder.writeVertexDetails(firstVertex, isFlatShaded ? unweldAttribute(colorValues, sourceIndices, 4) : colorValues);
+	}
+	else if (vertexColorUsage === ToonVertexColorUsage.baseColor && attributes.COLOR_0 !== undefined) {
+		// 꼭짓점 색을 바탕색에 곱해 몸 색으로. (선형 값끼리 곱한 뒤 색 공간 곡선, 평평한 노멀로 풀었으면 같은 번호로 푼다)
+		const sourceVertexCount = json.accessors[attributes.POSITION].count;
+		const sourceColorValues = readVertexColorValues(json, binaryBuffer, attributes.COLOR_0, sourceVertexCount);
+		const colorValues = isFlatShaded ? unweldAttribute(sourceColorValues, sourceIndices, 4) : sourceColorValues;
+		const vertexColors = new System.Float64Array(colorValues.length / 4 * 3);
+		for (let vertexIndex = 0; vertexIndex < colorValues.length / 4; ++vertexIndex) {
+			for (let channelIndex = 0; channelIndex < 3; ++channelIndex) {
+				vertexColors[vertexIndex * 3 + channelIndex] = encodeColor(baseColor[channelIndex] * colorValues[vertexIndex * 4 + channelIndex]);
+			}
+		}
+		builder.writeVertexColors(firstVertex, vertexColors);
 	}
 	// 모프 타깃. (몸 꼭짓점과 같은 차례, 평평한 노멀로 풀었으면 델타도 같이 푼다)
 	const morphTargets = readMorphTargets(json, binaryBuffer, node, primitive, isFlatShaded ? sourceIndices : null);
@@ -828,14 +848,23 @@ function readVertexColorAlphas(json, binaryBuffer, accessorIndex, vertexCount) {
 }
 
 //==============================================================================
-// 읽기 꼴의 꼭짓점 색 쓰임. (readOptions.vertexColorUsage 가 detail 이면 detail, 아니면 기본 color)
+// 읽기 꼴의 꼭짓점 색 쓰임. (readOptions.vertexColorUsage 가 detail 이면 detail, baseColor 면 baseColor, 아니면 기본 color)
 //==============================================================================
 /**
  * @param { object | null } readOptions - 읽기 꼴. ({ vertexColorUsage })
  * @returns { string } ToonVertexColorUsage 값.
  */
 function readVertexColorUsage(readOptions) {
-	return readOptions !== null && readOptions !== undefined && readOptions.vertexColorUsage === ToonVertexColorUsage.detail ? ToonVertexColorUsage.detail : ToonVertexColorUsage.color;
+	if (readOptions === null || readOptions === undefined) {
+		return ToonVertexColorUsage.color;
+	}
+	if (readOptions.vertexColorUsage === ToonVertexColorUsage.detail) {
+		return ToonVertexColorUsage.detail;
+	}
+	if (readOptions.vertexColorUsage === ToonVertexColorUsage.baseColor) {
+		return ToonVertexColorUsage.baseColor;
+	}
+	return ToonVertexColorUsage.color;
 }
 
 //==============================================================================
@@ -1025,7 +1054,7 @@ function visitMeshNodes(json, visitEvent) {
  *   lilToon 의 RGBA -> Normal & Width 의 A, 길티기어 Xrd 와 붕괴3rd 의 꼭짓점 색 바깥선 굵기와 같은 뜻이다. 짓기 때 곱하니 셰이더 비용이 없다. GLB 에 미리 그린 껍데기(재질 extras.outline)는 이미 부풀린 것이라 그대로 둔다.
  * @param { string } [colorSpace] - 색 공간. (ColorSpace, 기본은 엔진의 색 공간, 그릴 ToonRenderer 의 getColorSpace 와 같은 값. 선형 baseColorFactor 를 꼭짓점 sRGB 색으로 바꾸는 곡선을 고른다)
  * @param { object | null } [readOptions] - 읽기 꼴. ({ vertexColorUsage }, 기본 null 이면 지금까지와 같은 배열)
- *   vertexColorUsage (ToonVertexColorUsage.color 기본, detail) 가 detail 이면 COLOR_0 의 RGBA 를 꼭짓점 무늬 칸에 담는다. (툰 렌더러의 꼭짓점 그늘 채널이 읽는다, ToonVertexColorUsage 머리말)
+ *   vertexColorUsage (ToonVertexColorUsage.color 기본, detail, baseColor) 가 detail 이면 COLOR_0 의 RGBA 를 꼭짓점 무늬 칸에 담는다. (툰 렌더러의 꼭짓점 그늘 채널이 읽는다, ToonVertexColorUsage 머리말) baseColor 면 COLOR_0 의 RGB 를 바탕색에 곱해 꼭짓점 몸 색으로 담는다.
  * @returns { object } MeshBuilder.readArrays 의 꼴과 skeleton (없으면 null), innerOutlineRanges, innerBodyRanges. (ToonRenderer.createMesh 에 넘긴다)
  * @example <caption>재질 범위마다 따로 칠하기</caption>
  * import { ToonRenderer, readGlbArrays, Camera3D, Matrix4, Vector3 } from "./vanilla.js";

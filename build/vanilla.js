@@ -12646,8 +12646,14 @@ var Graphic = class extends Object2 {
     this.drawVertices(vertexCountOffset / FLOATS_PER_VERTEX, texture, whiteColor);
   }
   drawImageWithNineSlice(image, position, size, nineSlice) {
-    const sw = image.width;
-    const sh = image.height;
+    this.drawImageWithImageRectAndNineSlice(image, position, size, null, nineSlice);
+  }
+  drawImageWithImageRectAndNineSlice(image, position, size, imageRect, nineSlice) {
+    const isWholeImage = imageRect === null || imageRect === void 0 || imageRect.isZero();
+    const sx = isWholeImage ? 0 : imageRect.position.x;
+    const sy = isWholeImage ? 0 : imageRect.position.y;
+    const sw = isWholeImage ? image.width : imageRect.size.x;
+    const sh = isWholeImage ? image.height : imageRect.size.y;
     const dx = floor(position.x);
     const dy = floor(position.y);
     const left = nineSlice.position.x;
@@ -12663,29 +12669,29 @@ var Graphic = class extends Object2 {
       const centerSrcH = sh - top - bottom;
       const centerDstW = dw - left - right;
       const centerDstH = dh - top - bottom;
-      this.drawImageWithSourceAndDestination(image, 0, 0, left, top, dx, dy, left + 1, top + 1);
-      this.drawImageWithSourceAndDestination(image, left, 0, centerSrcW, top, dx + left, dy, centerDstW + 1, top + 1);
-      this.drawImageWithSourceAndDestination(image, sw - right, 0, right, top, dx + dw - right, dy, right, top + 1);
-      this.drawImageWithSourceAndDestination(image, 0, top, left, centerSrcH, dx, dy + top, left + 1, centerDstH + 1);
-      this.drawImageWithSourceAndDestination(image, left, top, centerSrcW, centerSrcH, dx + left, dy + top, centerDstW + 1, centerDstH + 1);
-      this.drawImageWithSourceAndDestination(image, sw - right, top, right, centerSrcH, dx + dw - right, dy + top, right, centerDstH + 1);
-      this.drawImageWithSourceAndDestination(image, 0, sh - bottom, left, bottom, dx, dy + dh - bottom, left + 1, bottom);
-      this.drawImageWithSourceAndDestination(image, left, sh - bottom, centerSrcW, bottom, dx + left, dy + dh - bottom, centerDstW + 1, bottom);
-      this.drawImageWithSourceAndDestination(image, sw - right, sh - bottom, right, bottom, dx + dw - right, dy + dh - bottom, right, bottom);
+      this.drawImageWithSourceAndDestination(image, sx, sy, left, top, dx, dy, left + 1, top + 1);
+      this.drawImageWithSourceAndDestination(image, sx + left, sy, centerSrcW, top, dx + left, dy, centerDstW + 1, top + 1);
+      this.drawImageWithSourceAndDestination(image, sx + sw - right, sy, right, top, dx + dw - right, dy, right, top + 1);
+      this.drawImageWithSourceAndDestination(image, sx, sy + top, left, centerSrcH, dx, dy + top, left + 1, centerDstH + 1);
+      this.drawImageWithSourceAndDestination(image, sx + left, sy + top, centerSrcW, centerSrcH, dx + left, dy + top, centerDstW + 1, centerDstH + 1);
+      this.drawImageWithSourceAndDestination(image, sx + sw - right, sy + top, right, centerSrcH, dx + dw - right, dy + top, right, centerDstH + 1);
+      this.drawImageWithSourceAndDestination(image, sx, sy + sh - bottom, left, bottom, dx, dy + dh - bottom, left + 1, bottom);
+      this.drawImageWithSourceAndDestination(image, sx + left, sy + sh - bottom, centerSrcW, bottom, dx + left, dy + dh - bottom, centerDstW + 1, bottom);
+      this.drawImageWithSourceAndDestination(image, sx + sw - right, sy + sh - bottom, right, bottom, dx + dw - right, dy + dh - bottom, right, bottom);
     } else if (hasHorizontal) {
       const centerSrcW = sw - left - right;
       const centerDstW = dw - left - right;
-      this.drawImageWithSourceAndDestination(image, 0, 0, left, sh, dx, dy, left + 1, dh);
-      this.drawImageWithSourceAndDestination(image, left, 0, centerSrcW, sh, dx + left, dy, centerDstW + 1, dh);
-      this.drawImageWithSourceAndDestination(image, sw - right, 0, right, sh, dx + dw - right, dy, right, dh);
+      this.drawImageWithSourceAndDestination(image, sx, sy, left, sh, dx, dy, left + 1, dh);
+      this.drawImageWithSourceAndDestination(image, sx + left, sy, centerSrcW, sh, dx + left, dy, centerDstW + 1, dh);
+      this.drawImageWithSourceAndDestination(image, sx + sw - right, sy, right, sh, dx + dw - right, dy, right, dh);
     } else if (hasVertical) {
       const centerSrcH = sh - top - bottom;
       const centerDstH = dh - top - bottom;
-      this.drawImageWithSourceAndDestination(image, 0, 0, sw, top, dx, dy, dw, top + 1);
-      this.drawImageWithSourceAndDestination(image, 0, top, sw, centerSrcH, dx, dy + top, dw, centerDstH + 1);
-      this.drawImageWithSourceAndDestination(image, 0, sh - bottom, sw, bottom, dx, dy + dh - bottom, dw, bottom);
+      this.drawImageWithSourceAndDestination(image, sx, sy, sw, top, dx, dy, dw, top + 1);
+      this.drawImageWithSourceAndDestination(image, sx, sy + top, sw, centerSrcH, dx, dy + top, dw, centerDstH + 1);
+      this.drawImageWithSourceAndDestination(image, sx, sy + sh - bottom, sw, bottom, dx, dy + dh - bottom, dw, bottom);
     } else {
-      this.drawImageWithSourceAndDestination(image, 0, 0, sw, sh, dx, dy, dw, dh);
+      this.drawImageWithSourceAndDestination(image, sx, sy, sw, sh, dx, dy, dw, dh);
     }
   }
   setFontString(fontString) {
@@ -20230,7 +20236,7 @@ var Sprite = class _Sprite extends Paint {
       }
       case SpriteDrawMode.sliced: {
         const nineSlice = this.getNineSlice();
-        graphic.drawImageWithNineSlice(image, position, contentSize, nineSlice);
+        graphic.drawImageWithImageRectAndNineSlice(image, position, contentSize, this.getImageRect(), nineSlice);
         break;
       }
       case SpriteDrawMode.tiled: {
@@ -37416,6 +37422,18 @@ var MeshBuilder = class {
       this.#vertices[offset + 3] = details[vertexIndex * 4 + 3];
     }
   }
+  writeVertexColors(firstVertex, colors) {
+    const vertexCount = System94.Math.floor(colors.length / 3);
+    if (!System94.Number.isInteger(firstVertex) || firstVertex < 0 || colors.length % 3 !== 0 || firstVertex + vertexCount > this.getVertexCount()) {
+      throw new System94.Error(`vertex colors are out of range: ${firstVertex}, ${colors.length}`);
+    }
+    for (let vertexIndex = 0; vertexIndex < vertexCount; ++vertexIndex) {
+      const offset = (firstVertex + vertexIndex) * VERTEX_FLOAT_COUNT + 6;
+      this.#vertices[offset] = colors[vertexIndex * 3];
+      this.#vertices[offset + 1] = colors[vertexIndex * 3 + 1];
+      this.#vertices[offset + 2] = colors[vertexIndex * 3 + 2];
+    }
+  }
   getOutlineVertexCount() {
     return this.#outlinePositions.length / 3;
   }
@@ -54471,7 +54489,7 @@ var SkinnedModelRenderer = class extends Object2 {
   }
 };
 var System127 = globalThis;
-var ToonVertexColorUsage = System127.Object.freeze({ color: "color", detail: "detail" });
+var ToonVertexColorUsage = System127.Object.freeze({ color: "color", detail: "detail", baseColor: "baseColor" });
 var GLB_MAGIC = 1179937895;
 var CHUNK_TYPE_JSON = 1313821514;
 var CHUNK_TYPE_BINARY = 5130562;
@@ -54804,12 +54822,15 @@ function addPrimitive(builder, json, binaryBuffer, node, primitive, matrix, isOu
     uvs1 = flatPrimitive.uvs1;
   }
   const baseColor = pbrMetallicRoughness.baseColorFactor !== void 0 ? pbrMetallicRoughness.baseColorFactor : [1, 1, 1, 1];
-  const color = [0, 1, 2].map((channelIndex) => {
+  const encodeColor = __name((value) => {
     if (colorSpace === ColorSpace.linear) {
-      const linear = System127.Math.min(1, System127.Math.max(0, baseColor[channelIndex]));
+      const linear = System127.Math.min(1, System127.Math.max(0, value));
       return linear <= 31308e-7 ? linear * 12.92 : 1.055 * System127.Math.pow(linear, 1 / 2.4) - 0.055;
     }
-    return System127.Math.pow(System127.Math.max(0, baseColor[channelIndex]), 1 / 2.2);
+    return System127.Math.pow(System127.Math.max(0, value), 1 / 2.2);
+  }, "encodeColor");
+  const color = [0, 1, 2].map((channelIndex) => {
+    return encodeColor(baseColor[channelIndex]);
   });
   let glow = 0;
   const emissiveImage = readTextureImage(json, material.emissiveTexture);
@@ -54825,6 +54846,17 @@ function addPrimitive(builder, json, binaryBuffer, node, primitive, matrix, isOu
     const sourceVertexCount = json.accessors[attributes.POSITION].count;
     const colorValues = readVertexColorValues(json, binaryBuffer, attributes.COLOR_0, sourceVertexCount);
     builder.writeVertexDetails(firstVertex, isFlatShaded ? unweldAttribute(colorValues, sourceIndices, 4) : colorValues);
+  } else if (vertexColorUsage === ToonVertexColorUsage.baseColor && attributes.COLOR_0 !== void 0) {
+    const sourceVertexCount = json.accessors[attributes.POSITION].count;
+    const sourceColorValues = readVertexColorValues(json, binaryBuffer, attributes.COLOR_0, sourceVertexCount);
+    const colorValues = isFlatShaded ? unweldAttribute(sourceColorValues, sourceIndices, 4) : sourceColorValues;
+    const vertexColors = new System127.Float64Array(colorValues.length / 4 * 3);
+    for (let vertexIndex = 0; vertexIndex < colorValues.length / 4; ++vertexIndex) {
+      for (let channelIndex = 0; channelIndex < 3; ++channelIndex) {
+        vertexColors[vertexIndex * 3 + channelIndex] = encodeColor(baseColor[channelIndex] * colorValues[vertexIndex * 4 + channelIndex]);
+      }
+    }
+    builder.writeVertexColors(firstVertex, vertexColors);
   }
   const morphTargets = readMorphTargets(json, binaryBuffer, node, primitive, isFlatShaded ? sourceIndices : null);
   if (morphTargets.length > 0) {
@@ -54961,7 +54993,16 @@ function readVertexColorAlphas(json, binaryBuffer, accessorIndex, vertexCount) {
 }
 __name(readVertexColorAlphas, "readVertexColorAlphas");
 function readVertexColorUsage(readOptions) {
-  return readOptions !== null && readOptions !== void 0 && readOptions.vertexColorUsage === ToonVertexColorUsage.detail ? ToonVertexColorUsage.detail : ToonVertexColorUsage.color;
+  if (readOptions === null || readOptions === void 0) {
+    return ToonVertexColorUsage.color;
+  }
+  if (readOptions.vertexColorUsage === ToonVertexColorUsage.detail) {
+    return ToonVertexColorUsage.detail;
+  }
+  if (readOptions.vertexColorUsage === ToonVertexColorUsage.baseColor) {
+    return ToonVertexColorUsage.baseColor;
+  }
+  return ToonVertexColorUsage.color;
 }
 __name(readVertexColorUsage, "readVertexColorUsage");
 function readVertexColorValues(json, binaryBuffer, accessorIndex, vertexCount) {

@@ -4,6 +4,7 @@
 // - vertexColorUsage detail 이면 COLOR_0 의 RGBA 가 꼭짓점 무늬 칸(꼭짓점의 수 11 ~ 14)에 든다. 나머지 수(자리, 노멀, 색, 재질)는 그대로다.
 // - RGB 뿐인 COLOR_0 은 A 가 1, COLOR_0 이 없으면 glTF 의 기본값대로 모두 1, 정규화 정수 색은 c / 255 다.
 // - 노멀이 없어 평평한 노멀로 푼 프리미티브도 색이 삼각형 꼭짓점마다 따라 풀린다. readGlbNodeArrays 도 같은 꼴을 받는다.
+// - vertexColorUsage baseColor 면 COLOR_0 의 RGB 를 baseColorFactor 에 곱해 꼭짓점 몸 색(꼭짓점의 수 6 ~ 8)으로 담는다. 무늬 칸은 0, 나머지 수는 그대로, COLOR_0 이 없으면 color 와 같다.
 // - 러스트 판 tests/glbvertexcolordetail.rs 가 같은 것을 본다.
 //==============================================================================
 import { readGlbArrays, readGlbNodeArrays, ToonVertexColorUsage } from "../../src/graphics3d/toon/glbmeshreader.js";
@@ -177,5 +178,34 @@ checkDetails(readDetails(readGlbArrays(flatGlb, null, undefined, DETAIL_OPTIONS)
 checkDetails(readDetails(readGlbNodeArrays(colorGlb, null, undefined, DETAIL_OPTIONS).hull), COLORS, "readGlbNodeArrays");
 check(isSameArray(readGlbNodeArrays(colorGlb).hull.vertexData, readGlbNodeArrays(colorGlb, null, undefined, { vertexColorUsage: ToonVertexColorUsage.color }).hull.vertexData), "readGlbNodeArrays 의 color 는 그대로");
 checkDetails(readDetails(readGlbArrays(colorGlb, { width: 0.1, addedParts: ["hull"] }, undefined, DETAIL_OPTIONS)), COLORS, "바깥선을 새로 지어도");
+
+// baseColor 면 COLOR_0 의 RGB 를 바탕색에 곱해 몸 색으로. (선형 값끼리 곱한 뒤 감마 곡선, 무늬 칸은 0)
+const BASE_COLOR_OPTIONS = { vertexColorUsage: ToonVertexColorUsage.baseColor };
+const BASE_COLOR_FACTOR = [0.5, 0.25, 1];
+const readBodyColors = (arrays) => {
+	const colors = [];
+	for (let offset = 0; offset < arrays.vertexData.length; offset += VERTEX_FLOAT_COUNT) {
+		colors.push(Array.from(arrays.vertexData.slice(offset + 6, offset + 9)));
+	}
+	return colors;
+};
+const checkBodyColors = (colors, expectedList, message) => {
+	checkEqual(colors.length, expectedList.length, message + " 꼭짓점 수");
+	colors.forEach((color, vertexIndex) => {
+		for (let channel = 0; channel < 3; ++channel) {
+			checkNear(color[channel], expectedList[vertexIndex][channel], 1e-6, message + " 꼭짓점 " + vertexIndex + " 채널 " + channel);
+		}
+	});
+};
+const expectBodyColor = (color) => {
+	return [0, 1, 2].map((channel) => Math.pow(BASE_COLOR_FACTOR[channel] * color[channel], 1 / 2.2));
+};
+const baseColorArrays = readGlbArrays(colorGlb, null, undefined, BASE_COLOR_OPTIONS);
+checkBodyColors(readBodyColors(baseColorArrays), COLORS.map(expectBodyColor), "baseColor 의 몸 색은 바탕색 x COLOR_0");
+checkDetails(readDetails(baseColorArrays), COLORS.map(() => [0, 0, 0, 0]), "baseColor 의 무늬 칸은 0");
+check(isSameArray(baseColorArrays.indexData, colorArrays.indexData), "baseColor 의 색인은 그대로");
+check(isSameArray(readGlbArrays(plainGlb, null, undefined, BASE_COLOR_OPTIONS).vertexData, readGlbArrays(plainGlb).vertexData), "COLOR_0 이 없으면 baseColor 는 color 와 같음");
+checkBodyColors(readBodyColors(readGlbArrays(flatGlb, null, undefined, BASE_COLOR_OPTIONS)), INDICES.map((index) => expectBodyColor(COLORS[index])), "baseColor 평평한 노멀");
+checkBodyColors(readBodyColors(readGlbNodeArrays(colorGlb, null, undefined, BASE_COLOR_OPTIONS).hull), COLORS.map(expectBodyColor), "baseColor readGlbNodeArrays");
 
 finish("glbvertexcolordetail");

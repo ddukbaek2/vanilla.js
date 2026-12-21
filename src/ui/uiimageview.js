@@ -249,7 +249,7 @@ export class UIImageView extends UIView {
 	// 나인패치 영역 설정.
 	//==============================================================================
 	/**
-	 * @param { Rect } nineSlice 나인 슬라이스 테두리 두께. (position.x 왼쪽, position.y 위, size.x 오른쪽, size.y 아래, 그림의 픽셀, sliced 모드에서 그림 전체를 나눈다)
+	 * @param { Rect } nineSlice 나인 슬라이스 테두리 두께. (position.x 왼쪽, position.y 위, size.x 오른쪽, size.y 아래, 그림의 픽셀, sliced 모드에서 그림 영역 조각이 있으면 그 조각을, 없으면 그림 전체를 나눈다)
 	 * @example <caption>늘려도 귀퉁이가 그대로인 판 그리기</caption>
 	 * import { Engine, EngineConfiguration, UIScene, UIImageView, ImageAsset, WorldNode, Pivot, Vector2, Rect } from "./build/vanilla.js";
 	 *

@@ -17,7 +17,7 @@ const geometryKeyContentSize = Vector2.zero(); // writeGeometryKey 가 노드의
 //==============================================================================
 export const SpriteDrawMode = {
 	simple: "simple", // 이미지 영역을 그대로 그린다.
-	sliced: "sliced", // 아홉 조각으로 잘라 모서리는 늘리지 않고 그린다.
+	sliced: "sliced", // 아홉 조각으로 잘라 모서리는 늘리지 않고 그린다. (그림 영역 조각이 있으면 그 조각 안에서, 없으면 그림 전체)
 	tiled: "tiled", // 이미지를 타일처럼 반복해 그린다.
 }
 
@@ -252,8 +252,9 @@ export class Sprite extends Paint {
 					break;
 				}
 			case SpriteDrawMode.sliced: {
+					// 그림 영역 조각이 있으면 그 조각 안에서 아홉 조각. (아틀라스 프레임, 비었으면 그림 전체)
 					const nineSlice = this.getNineSlice();
-					graphic.drawImageWithNineSlice(image, position, contentSize, nineSlice);
+					graphic.drawImageWithImageRectAndNineSlice(image, position, contentSize, this.getImageRect(), nineSlice);
 					break;
 				}
 			case SpriteDrawMode.tiled: {
@@ -428,7 +429,7 @@ export class Sprite extends Paint {
 	// 나인슬라이스 영역 설정.
 	//==============================================================================
 	/**
-	 * @param { Rect } nineSlice 나인 슬라이스 경계. (position.x 왼쪽, position.y 위, size.x 오른쪽, size.y 아래 두께, 픽셀, "sliced" 에서 쓴다)
+	 * @param { Rect } nineSlice 나인 슬라이스 경계. (position.x 왼쪽, position.y 위, size.x 오른쪽, size.y 아래 두께, 픽셀, "sliced" 에서 쓴다, 그림 영역 조각이 있으면 그 조각의 가장자리에서 잰다)
 	 * @example <caption>나인 슬라이스로 늘려 그리기</caption>
 	 * import { Engine, EngineConfiguration, Scene, Vector2, Rect, WorldNode, Sprite, ImageAsset } from "./build/vanilla.js";
 	 *

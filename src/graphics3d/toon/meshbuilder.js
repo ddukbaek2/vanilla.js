@@ -976,6 +976,40 @@ export class MeshBuilder {
 	}
 
 	//==============================================================================
+	// 담은 몸 꼭짓점의 색 쓰기. (firstVertex 부터 colors 의 3 개씩, 꼭짓점마다 다른 몸 색, 구워 둔 꼭짓점 그늘이나 그라데이션)
+	// - getVertexCount 로 부위의 첫 꼭짓점을 읽어 두고 부위를 담은 뒤 그 자리에 쓴다. 자리가 담은 꼭짓점 밖이면 던진다.
+	// - 값은 addTriangles 의 color 와 같은 뜻이다. (바탕 텍스처에 곱하는 몸 색, 0 ~ 1)
+	//==============================================================================
+	/**
+	 * @param { number } firstVertex - 쓸 첫 꼭짓점 번호.
+	 * @param { ArrayLike<number> } colors - 꼭짓점마다 [r, g, b] 를 잇댄 수. (길이가 3 의 배수)
+	 * @example <caption>구의 아래쪽 꼭짓점만 어둡게 (세로 그라데이션)</caption>
+	 * import { MeshBuilder, createSphereGeometry, Matrix4 } from "./vanilla.js";
+	 * const builder = new MeshBuilder();
+	 * const geometry = createSphereGeometry(0.5, 16, 8);
+	 * const firstVertex = builder.getVertexCount();
+	 * builder.addPart(geometry, Matrix4.createIdentity(), "#ffffff");
+	 * const colors = [];
+	 * for (let index = 0; index < geometry.positions.length; index += 3) {
+	 * 	const shade = 0.5 + geometry.positions[index + 1];
+	 * 	colors.push(shade, shade, shade);
+	 * }
+	 * builder.writeVertexColors(firstVertex, colors);
+	 */
+	writeVertexColors(firstVertex, colors) {
+		const vertexCount = System.Math.floor(colors.length / 3);
+		if (!System.Number.isInteger(firstVertex) || firstVertex < 0 || colors.length % 3 !== 0 || firstVertex + vertexCount > this.getVertexCount()) {
+			throw new System.Error(`vertex colors are out of range: ${firstVertex}, ${colors.length}`);
+		}
+		for (let vertexIndex = 0; vertexIndex < vertexCount; ++vertexIndex) {
+			const offset = (firstVertex + vertexIndex) * VERTEX_FLOAT_COUNT + 6;
+			this.#vertices[offset] = colors[vertexIndex * 3];
+			this.#vertices[offset + 1] = colors[vertexIndex * 3 + 1];
+			this.#vertices[offset + 2] = colors[vertexIndex * 3 + 2];
+		}
+	}
+
+	//==============================================================================
 	// 지금까지 담은 바깥선 껍데기의 꼭짓점 수. (addTriangleShell, addOutlineTriangles 앞에 읽어 addOutlineMorphTargets 의 firstOutlineVertex 로 준다)
 	//==============================================================================
 	/**
