@@ -10160,6 +10160,9 @@ var Graphic = class extends Object2 {
     let internalFormat = this.#framebufferFormatTable.get(framebuffer);
     if (internalFormat === void 0) {
       internalFormat = this.readFramebufferFormat(framebuffer);
+      if (internalFormat === this.getWebGL2RenderingContext().RGB8 && !this.isBlitToFormatAllowed(framebuffer, internalFormat)) {
+        internalFormat = this.getWebGL2RenderingContext().RGBA8;
+      }
       this.#framebufferFormatTable.set(framebuffer, internalFormat);
     }
     const viewportWidth = this.#appliedViewportWidth;
@@ -10173,6 +10176,19 @@ var Graphic = class extends Object2 {
       this.#backdropTargetTable.set(internalFormat, backdropTarget);
     }
     return backdropTarget;
+  }
+  isBlitToFormatAllowed(framebuffer, internalFormat) {
+    const webGL2RenderingContext = this.getWebGL2RenderingContext();
+    for (let errorIndex = 0; errorIndex < 8 && webGL2RenderingContext.getError() !== webGL2RenderingContext.NO_ERROR; ++errorIndex) {
+    }
+    const probeTarget = this.createOffscreenTarget(framebuffer, internalFormat, 1, 1);
+    webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.READ_FRAMEBUFFER, framebuffer);
+    webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.DRAW_FRAMEBUFFER, probeTarget.framebuffer);
+    webGL2RenderingContext.blitFramebuffer(0, 0, 1, 1, 0, 0, 1, 1, webGL2RenderingContext.COLOR_BUFFER_BIT, webGL2RenderingContext.NEAREST);
+    const isAllowed = webGL2RenderingContext.getError() === webGL2RenderingContext.NO_ERROR;
+    webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, framebuffer);
+    this.destroyOffscreenTarget(probeTarget);
+    return isAllowed;
   }
   ensureLayerTarget(framebuffer) {
     const webGL2RenderingContext = this.getWebGL2RenderingContext();

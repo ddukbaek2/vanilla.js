@@ -2356,6 +2356,10 @@ export class Graphic extends Object {
 		let internalFormat = this.#framebufferFormatTable.get(framebuffer);
 		if (internalFormat === undefined) {
 			internalFormat = this.readFramebufferFormat(framebuffer);
+			// 알파 없는 기본 프레임버퍼라도 RGB8 칸으로 옮기기를 막는 기기가 있어 처음 한 번 옮겨 보고 막히면 RGBA8 로 떠 온다.
+			if (internalFormat === this.getWebGL2RenderingContext().RGB8 && !this.isBlitToFormatAllowed(framebuffer, internalFormat)) {
+				internalFormat = this.getWebGL2RenderingContext().RGBA8;
+			}
 			this.#framebufferFormatTable.set(framebuffer, internalFormat);
 		}
 		const viewportWidth = this.#appliedViewportWidth;
@@ -2369,6 +2373,32 @@ export class Graphic extends Object {
 			this.#backdropTargetTable.set(internalFormat, backdropTarget);
 		}
 		return backdropTarget;
+	}
+
+	//==============================================================================
+	// 프레임버퍼를 그 형식의 칸으로 blitFramebuffer 할 수 있는지. (1 화소 칸에 옮겨 보고 GL 오류를 읽는다, 형식을 처음 고를 때 한 번)
+	// - 알파 없는 멀티샘플 기본 프레임버퍼(alpha: false, antialias)를 RGB8 칸으로 푸는 옮기기를 맥 인텔 GPU 의 ANGLE Metal(크롬 159, UHD Graphics 630)이
+	//   INVALID_OPERATION 으로 막는다. (RGBA8 칸은 된다) 막히면 칸이 비어 뒤 흐림이 검은 판을 흐렸다.
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { WebGLFramebuffer | null } framebuffer
+	 * @param { number } internalFormat
+	 * @returns { boolean }
+	 */
+	isBlitToFormatAllowed(framebuffer, internalFormat) {
+		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		for (let errorIndex = 0; errorIndex < 8 && webGL2RenderingContext.getError() !== webGL2RenderingContext.NO_ERROR; ++errorIndex) {
+			// 앞서 쌓인 오류를 비운다.
+		}
+		const probeTarget = this.createOffscreenTarget(framebuffer, internalFormat, 1, 1);
+		webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.READ_FRAMEBUFFER, framebuffer);
+		webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.DRAW_FRAMEBUFFER, probeTarget.framebuffer);
+		webGL2RenderingContext.blitFramebuffer(0, 0, 1, 1, 0, 0, 1, 1, webGL2RenderingContext.COLOR_BUFFER_BIT, webGL2RenderingContext.NEAREST);
+		const isAllowed = webGL2RenderingContext.getError() === webGL2RenderingContext.NO_ERROR;
+		webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, framebuffer);
+		this.destroyOffscreenTarget(probeTarget);
+		return isAllowed;
 	}
 
 	//==============================================================================

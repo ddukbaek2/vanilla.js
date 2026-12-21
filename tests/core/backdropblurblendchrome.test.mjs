@@ -290,7 +290,8 @@ try {
 			checkEqual(cornerDifferentCount, 0, `${label} 둥근 꼴 밖의 영역 귀퉁이는 판 없는 화면과 같다`);
 			if (blendMode !== "source-over") {
 				check(bandPixelCount > 50, `${label} 띠 화소 수 (${bandPixelCount})`);
-				check(maximumDeviation <= (shape.color === null || blendMode !== "source-out" ? 1 : 3), `${label} 덮임 비율로 바탕과 이은 값과의 어긋남 (${maximumDeviation})`);
+				// 흐린 판의 source-out 띠는 GPU 의 실수 셈 차이로 덮임이 화소 0.01 ~ 0.02 거리만큼 갈린다. (러스트 판과 같은 한도, 맥 인텔 GPU 에서 255 단계 중 1.25)
+				check(maximumDeviation <= (blendMode === "source-out" ? (shape.color === null ? 2 : 3) : 1), `${label} 덮임 비율로 바탕과 이은 값과의 어긋남 (${maximumDeviation})`);
 			}
 			if (CHANGING_BLEND_MODE_LIST.includes(blendMode)) {
 				check(insideDifferentCount > 500, `${label} 판 안은 그림이 깔려 바뀐다 (${insideDifferentCount})`);
