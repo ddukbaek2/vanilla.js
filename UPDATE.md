@@ -52,6 +52,7 @@
 - 세이브 슬롯(SaveGameManager, SaveGameError, SaveSlotInfo, SaveSlotOptions, calculateCrc32, SaveStorage, LocalSaveStorage, MemorySaveStorage, SaveCloudProvider)을 experimental 에서 misc 로 옮겨 build/vanilla.js 에서 바로 낸다. 이름, 동작, 기록 꼴은 그대로다.
 - GLB 꼭짓점 색 쓰임 ToonVertexColorUsage.baseColor(readGlbArrays, readGlbNodeArrays 의 readOptions.vertexColorUsage). COLOR_0 의 RGB 를 재질 baseColorFactor 에 곱해 꼭짓점 몸 색으로 담는다(glTF 명세의 뜻, 구워 둔 꼭짓점 그늘과 그라데이션). 기본 color 는 그대로다. MeshBuilder.writeVertexColors(firstVertex, colors) 로 꼭짓점마다 몸 색을 쓸 수 있다.
 - Graphic.drawImageWithImageRectAndNineSlice(image, position, size, imageRect, nineSlice): 그림 안 조각(아틀라스 프레임)을 아홉 조각으로 나눠 그린다. 조각이 비면 drawImageWithNineSlice 와 같다.
+- 거리장(SDF) 글자: TextRenderMode(inherit, bitmap, distanceField)와 Graphic.setTextRenderMode, getTextRenderMode, Text 와 UILabel 의 같은 함수를 더했다. distanceField 는 글자 윤곽까지의 거리를 구워 두고 셰이더가 화면 화소 기준으로 가장자리를 세워, 배율, 회전, 소수 자리에 상관없이 가장자리가 화소 하나 폭으로 또렷하다(배율 2.61 에서 두 화소 넘게 번진 가장자리가 55.5% 에서 9.8%). 채움과 바깥선을 다 그리고 이모지는 그림으로 그린다. 기본은 bitmap 이라 화면은 전과 같다. Graphic 에 걸면 방식을 따로 정하지 않은 글자 컴포넌트가 모두 따른다.
 
 ## 고친 것
 

@@ -27,6 +27,21 @@ import * as Math from "../base/math.js";
 //==============================================================================
 // 전역 상수 목록.
 //==============================================================================
+// 거리장 글자를 뜻하는 틴트 알파. (셰이더는 -1.5 보다 작은지로 가른다. -1 은 묶음 셰이더의 정점 색 쿼드)
+const DISTANCE_FIELD_TINT_ALPHA = -2;
+
+// 거리장 글자의 덮인 정도 함수. (기본, 묶음, 셰이더 섞기 프래그먼트 셰이더가 같이 쓴다, 러스트 판과 같은 글)
+// - distanceValue 는 거리장 텍셀 값(윤곽이 0.5), distanceRange 는 0 에서 1 까지의 거리를 텍스처 좌표로 적은 것이다.
+// - 화면 화소 하나가 거리장에서 얼마인지를 텍스처 좌표의 미분으로 셈해(넓이의 제곱근이라 회전해도 같다), 윤곽 둘레 화소 하나 폭으로 가장자리를 세운다.
+const DISTANCE_FIELD_FUNCTION_SOURCE = `float calculateDistanceFieldCoverage(float distanceValue, vec2 distanceRange, vec2 horizontalDelta, vec2 verticalDelta) {
+	vec2 horizontalStep = horizontalDelta / distanceRange;
+	vec2 verticalStep = verticalDelta / distanceRange;
+	float pixelStep = sqrt(abs(horizontalStep.x * verticalStep.y - horizontalStep.y * verticalStep.x));
+	float screenRange = 1.0 / clamp(pixelStep, 0.0001, 1.0);
+	return clamp((distanceValue - 0.5) * screenRange + 0.5, 0.0, 1.0);
+}
+`;
+
 // 버텍스 셰이더. (픽셀 좌표 → 클립 좌표)
 const VERTEXSHADER_SOURCE = `#version 300 es
 in vec2 vertexPosition;
@@ -45,6 +60,7 @@ void main() {
 // - 단색 도형은 1x1 흰색 텍스처를 바인드해 같은 경로로 처리한다.
 // - tintColor 는 이미지 실루엣(알파) 안쪽에만 색을 덮는 틴트. (alpha 0 이면 비활성)
 // - textureLodBias 는 밉맵 단계를 고를 때 더하는 값. (setImageMipmapBias, 음수면 더 큰 단계를 골라 또렷해진다)
+// - tintColor 의 알파가 -2 면 거리장 글자다. (DISTANCE_FIELD_FUNCTION_SOURCE, 빨강과 초록 칸은 거리장이 담는 거리, 틴트는 mainColor 에 미리 곱해 둔다)
 const FRAGMENTSHADER_SOURCE = `#version 300 es
 precision highp float;
 in vec2 fragmentTextureCoordinate;
@@ -54,9 +70,16 @@ uniform vec4 tintColor;
 uniform float globalAlpha;
 uniform float textureLodBias;
 out vec4 outputColor;
+${DISTANCE_FIELD_FUNCTION_SOURCE}
 void main() {
 	vec4 textureColor = texture(mainTexture, fragmentTextureCoordinate, textureLodBias);
+	vec2 horizontalDelta = dFdx(fragmentTextureCoordinate);
+	vec2 verticalDelta = dFdy(fragmentTextureCoordinate);
 	vec3 tintedColor = mix(textureColor.rgb, tintColor.rgb * textureColor.a, tintColor.a);
+	if (tintColor.a < -1.5) {
+		textureColor = vec4(calculateDistanceFieldCoverage(textureColor.a, tintColor.rg, horizontalDelta, verticalDelta));
+		tintedColor = textureColor.rgb;
+	}
 	float finalAlpha = textureColor.a * mainColor.a * globalAlpha;
 	vec3 finalColor = tintedColor * mainColor.rgb * mainColor.a * globalAlpha;
 	outputColor = vec4(finalColor, finalAlpha);
@@ -342,7 +365,7 @@ void main() {
 	fragmentTintColor = vertexTintColor;
 	fragmentTextureSlot = int(vertexSlot.x + 0.5);
 	fragmentClipRect = clipRectList[int(vertexSlot.y + 0.5)];
-	fragmentParticleAlpha = vertexTintColor.a < 0.0 ? vertexTintColor.r : -1.0;
+	fragmentParticleAlpha = vertexTintColor.a < 0.0 && vertexTintColor.a > -1.5 ? vertexTintColor.r : -1.0;
 }
 `;
 
@@ -350,7 +373,8 @@ void main() {
 // 스프라이트 묶어 그리기 프래그먼트 셰이더 글 짓기. (기본 셰이더와 같은 셈. 정점 색은 mainColor.rgb * mainColor.a * globalAlpha 와 mainColor.a * globalAlpha)
 // - 텍스처는 칸 수만큼의 샘플러 배열에 묶고 칸 번호로 고른다. (GLSL ES 3.00 은 샘플러 배열을 상수로만 짚을 수 있어 칸마다 갈래를 둔다, PixiJS 와 같은 꼴)
 // - 자르기는 화소 가운데(gl_FragCoord)를 디바이스 픽셀로 옮겨 사각형 [왼쪽, 오른쪽) x [위, 아래) 밖이면 버린다. (스텐실에 사각형을 그려 자른 것과 화소까지 같다)
-// - 틴트 알파가 음수인 정점은 정점 색 쿼드(drawColoredQuads)다. 정점 색은 곱하지 않은 색 그대로, 틴트 빨강 칸에 전역 알파를 싣고 파티클 셰이더와 같은 식으로 셈한다.
+// - 틴트 알파가 -1 인 정점은 정점 색 쿼드(drawColoredQuads)다. 정점 색은 곱하지 않은 색 그대로, 틴트 빨강 칸에 전역 알파를 싣고 파티클 셰이더와 같은 식으로 셈한다.
+// - 틴트 알파가 -2 인 정점은 거리장 글자다. 틴트 빨강과 초록 칸에 거리장이 담는 거리를 싣는다. (DISTANCE_FIELD_FUNCTION_SOURCE)
 //==============================================================================
 function createBatchFragmentShaderSource(textureSlotCount) {
 	let textureSampleSource = "";
@@ -376,13 +400,20 @@ uniform sampler2D mainTextureList[${textureSlotCount}];
 uniform float textureLodBias;
 uniform float framebufferHeight;
 out vec4 outputColor;
+${DISTANCE_FIELD_FUNCTION_SOURCE}
 void main() {
+	vec2 horizontalDelta = dFdx(fragmentTextureCoordinate);
+	vec2 verticalDelta = dFdy(fragmentTextureCoordinate);
 	vec2 devicePosition = vec2(gl_FragCoord.x, framebufferHeight - gl_FragCoord.y);
 	if (devicePosition.x < fragmentClipRect.x || devicePosition.y < fragmentClipRect.y || devicePosition.x >= fragmentClipRect.z || devicePosition.y >= fragmentClipRect.w) {
 		discard;
 	}
 	vec4 textureColor = vec4(0.0);
-${textureSampleSource}	if (fragmentParticleAlpha >= 0.0) {
+${textureSampleSource}	if (fragmentTintColor.a < -1.5) {
+		outputColor = fragmentColor * calculateDistanceFieldCoverage(textureColor.a, fragmentTintColor.rg, horizontalDelta, verticalDelta);
+		return;
+	}
+	if (fragmentParticleAlpha >= 0.0) {
 		float finalAlpha = textureColor.a * fragmentColor.a * fragmentParticleAlpha;
 		vec3 finalColor = textureColor.rgb * fragmentColor.rgb * fragmentColor.a * fragmentParticleAlpha;
 		outputColor = vec4(finalColor, finalAlpha);
@@ -555,10 +586,17 @@ uniform vec4 tintColor;
 uniform float globalAlpha;
 uniform float textureLodBias;
 out vec4 outputColor;
+${DISTANCE_FIELD_FUNCTION_SOURCE}
 ${BLEND_FUNCTION_SOURCE}
 void main() {
 	vec4 textureColor = texture(mainTexture, fragmentTextureCoordinate, textureLodBias);
+	vec2 horizontalDelta = dFdx(fragmentTextureCoordinate);
+	vec2 verticalDelta = dFdy(fragmentTextureCoordinate);
 	vec3 tintedColor = mix(textureColor.rgb, tintColor.rgb * textureColor.a, tintColor.a);
+	if (tintColor.a < -1.5) {
+		textureColor = vec4(calculateDistanceFieldCoverage(textureColor.a, tintColor.rg, horizontalDelta, verticalDelta));
+		tintedColor = textureColor.rgb;
+	}
 	float finalAlpha = textureColor.a * mainColor.a * globalAlpha;
 	vec3 finalColor = tintedColor * mainColor.rgb * mainColor.a * globalAlpha;
 	outputColor = blendWithBackdrop(vec4(finalColor, finalAlpha));
@@ -755,6 +793,19 @@ function drawGradientVertices(graphic, vertexData, vertexCount, whiteTexture) {
 
 
 //==============================================================================
+// 글자를 그리는 방식. (Graphic.setTextRenderMode, Text.setTextRenderMode, UILabel.setTextRenderMode 의 값)
+// - bitmap 은 화면 배율로 구운 글자 그림을 그대로 찍는다. 운영체제의 글자 다듬기(힌팅, 번짐)가 든 꼴이라 브라우저 글자와 같다.
+// - distanceField 는 글자 윤곽까지의 거리를 구워 두고 셰이더가 화면 화소 기준으로 가장자리를 세운다. (유니티 TextMeshPro 와 같은 방식)
+//   배율, 회전, 소수 자리에 상관없이 가장자리가 화소 하나 폭으로 또렷하고, 크기가 움직이는 글자도 다시 굽는 일이 적다.
+//==============================================================================
+export const TextRenderMode = System.Object.freeze({
+	inherit: "inherit", // 물려받기. (글자 컴포넌트의 처음 값, 그리는 때의 Graphic 방식을 따른다. Graphic 에 주면 바꾸지 않는다)
+	bitmap: "bitmap", // 구운 글자 그림. (Graphic 의 처음 값)
+	distanceField: "distanceField", // 거리장.
+});
+
+
+//==============================================================================
 // 글의 첫 강한 방향. ("ltr" 또는 "rtl", 글자 갈래 문자와 LRM, RLM, ALM 가운데 처음 것, 없으면 "ltr". setTextDirection("auto") 가 쓴다)
 //==============================================================================
 /**
@@ -822,6 +873,7 @@ function createGeometryCache() {
 		globalAlpha: 0,
 		blendMode: "",
 		textDirection: "",
+		textRenderMode: "",
 		isTextBakeScaleMoving: false,
 		hasTint: false,
 		tintRed: 0,
@@ -837,6 +889,7 @@ function createGeometryCache() {
 		endTextAlign: "",
 		endTextBaseline: "",
 		endTextDirection: "",
+		endTextRenderMode: "",
 	};
 }
 
@@ -1088,6 +1141,9 @@ export class Graphic extends Object {
 	/** @private @type { string } */ #textAlign;
 	/** @private @type { string } */ #textBaseline;
 	/** @private @type { string } */ #textDirection;
+	/** @private @type { string } */ #textRenderMode; // 글자를 그리는 방식. (TextRenderMode 의 bitmap 이나 distanceField)
+	/** @private @type { Color } */ #distanceFieldTintColor; // 거리장 글자를 그리는 동안 틴트 자리에 거는 값. (빨강과 초록은 거리장이 담는 거리, 알파는 DISTANCE_FIELD_TINT_ALPHA)
+	/** @private @type { Color } */ #distanceFieldColor; // 거리장 글자의 색. (글자 색에 틴트를 미리 셈한 것)
 	/** @private @type { object[] } */ #clipStack;
 	/** @private @type { object[] } */ #clipEntryPool; // 클립 영역 칸. (클립 깊이마다 하나씩 만들어 두고 고쳐 쓴다)
 	/** @private @type { Float32Array } */ #projectionMatrixArray;
@@ -1343,6 +1399,9 @@ export class Graphic extends Object {
 		this.#fontString = "10px sans-serif";
 		this.#textAlign = "start";
 		this.#textDirection = "inherit";
+		this.#textRenderMode = TextRenderMode.bitmap;
+		this.#distanceFieldTintColor = new Color(0, 0, 0, DISTANCE_FIELD_TINT_ALPHA);
+		this.#distanceFieldColor = new Color(1, 1, 1, 1);
 		this.#textBaseline = "alphabetic";
 		this.#clipStack = [];
 		this.#clipEntryPool = [];
@@ -1697,6 +1756,7 @@ export class Graphic extends Object {
 				textAlign: "",
 				textBaseline: "",
 				textDirection: "",
+				textRenderMode: "",
 			};
 			this.#stateSnapshotPool.push(stateSnapshot);
 		}
@@ -1719,6 +1779,7 @@ export class Graphic extends Object {
 		stateSnapshot.textAlign = this.#textAlign;
 		stateSnapshot.textBaseline = this.#textBaseline;
 		stateSnapshot.textDirection = this.#textDirection;
+		stateSnapshot.textRenderMode = this.#textRenderMode;
 		this.#stateStack.push(stateSnapshot);
 	}
 
@@ -1743,6 +1804,7 @@ export class Graphic extends Object {
 		this.#textAlign = stateSnapshot.textAlign;
 		this.#textBaseline = stateSnapshot.textBaseline;
 		this.#textDirection = stateSnapshot.textDirection;
+		this.#textRenderMode = stateSnapshot.textRenderMode;
 		if (this.#blendMode !== stateSnapshot.blendMode) {
 			this.setBlendMode(stateSnapshot.blendMode);
 		}
@@ -4298,7 +4360,7 @@ export class Graphic extends Object {
 	//==============================================================================
 	// 컴포넌트 그리기. (노드가 컴포넌트마다 부른다, 기하 캐시를 거친다)
 	// - 컴포넌트가 writeGeometryKey 로 입력을 알리지 않거나, 캐시가 꺼졌거나, 묶어 그리지 않는 상태면 draw 를 그대로 부른다.
-	// - 입력과 그리는 상태(배율, 회전, 섞기, 틴트, 글 방향)가 지난번과 같으면:
+	// - 입력과 그리는 상태(배율, 회전, 섞기, 틴트, 글 방향, 글자 그리는 방식)가 지난번과 같으면:
 	//   이동과 투명도도 같으면 캐시한 디바이스 정점을 묶음에 그대로 옮기고, 다르면 캐시한 지역 정점에 지금 행렬과 투명도를 다시 건다.
 	//   (스크롤은 부모의 이동만 바뀌므로 자식 컴포넌트는 draw 없이 행렬 곱만 한다, 글은 픽셀 스냅까지 같게 다시 셈한다)
 	// - 그 밖에는 draw 를 불러 캐시를 다시 적는다. 그리기 중에 자르기, 층, 섞기 바꾸기 등 묶음 밖의 일을 하면 그 컴포넌트는 캐시하지 않는다.
@@ -4332,7 +4394,7 @@ export class Graphic extends Object {
 		const transformMatrix = this.#transformMatrix;
 		const imageTintColor = this.#imageTintColor;
 		let isStateSame = isInputSame && geometryCache.isValid && geometryCache.generation === this.#geometryCacheGeneration;
-		isStateSame = isStateSame && geometryCache.blendMode === this.#blendMode && geometryCache.textDirection === this.#textDirection && geometryCache.isTextBakeScaleMoving === this.#isTextBakeScaleMoving;
+		isStateSame = isStateSame && geometryCache.blendMode === this.#blendMode && geometryCache.textDirection === this.#textDirection && geometryCache.textRenderMode === this.#textRenderMode && geometryCache.isTextBakeScaleMoving === this.#isTextBakeScaleMoving;
 		isStateSame = isStateSame && geometryCache.matrixA === transformMatrix.a && geometryCache.matrixB === transformMatrix.b && geometryCache.matrixC === transformMatrix.c && geometryCache.matrixD === transformMatrix.d;
 		if (isStateSame) {
 			if (imageTintColor === null) {
@@ -4392,6 +4454,7 @@ export class Graphic extends Object {
 		geometryCache.globalAlpha = this.#globalAlpha;
 		geometryCache.blendMode = this.#blendMode;
 		geometryCache.textDirection = this.#textDirection;
+		geometryCache.textRenderMode = this.#textRenderMode;
 		geometryCache.isTextBakeScaleMoving = this.#isTextBakeScaleMoving;
 		geometryCache.hasTint = imageTintColor !== null;
 		if (imageTintColor !== null) {
@@ -4423,6 +4486,7 @@ export class Graphic extends Object {
 		geometryCache.endTextAlign = this.#textAlign;
 		geometryCache.endTextBaseline = this.#textBaseline;
 		geometryCache.endTextDirection = this.#textDirection;
+		geometryCache.endTextRenderMode = this.#textRenderMode;
 		geometryCache.isValid = true;
 	}
 
@@ -4441,6 +4505,7 @@ export class Graphic extends Object {
 		this.#textAlign = geometryCache.endTextAlign;
 		this.#textBaseline = geometryCache.endTextBaseline;
 		this.#textDirection = geometryCache.endTextDirection;
+		this.#textRenderMode = geometryCache.endTextRenderMode;
 	}
 
 	//==============================================================================
@@ -7024,6 +7089,54 @@ export class Graphic extends Object {
 	}
 
 	//==============================================================================
+	// 글자를 그리는 방식 설정. (처음은 TextRenderMode.bitmap, 이 뒤에 그리는 글부터 걸린다)
+	// - 한 번 distanceField 로 바꿔 두면 방식을 따로 정하지 않은(inherit) 글자 컴포넌트가 모두 거리장으로 그린다. pushState, popState 에 든다.
+	// - 거리장은 채움과 바깥선을 다 그린다. 이모지처럼 제 색을 가진 글자는 거리장 방식에서도 그림으로 그린다.
+	// - 이때는 거리장을 쓰지 않고 구운 그림으로 그린다: 글자 안티앨리어싱을 끈 때, 셰이더를 바꿔 끼운 때, 글꼴 글의 크기가 px 이 아닌 때.
+	//==============================================================================
+	/**
+	 * @param { string } textRenderMode TextRenderMode 의 값. (inherit 나 모르는 값이면 바꾸지 않는다)
+	 * @example <caption>모든 글자를 거리장으로 그리기</caption>
+	 * import { Engine, EngineConfiguration, Scene, Text, TextRenderMode, Vector2, WorldNode } from "./build/vanilla.js";
+	 *
+	 * class MainScene extends Scene {
+	 * 	async load(engine) {
+	 * 		await super.load(engine);
+	 * 		const graphic = engine.getGraphic();
+	 * 		graphic.setTextRenderMode(TextRenderMode.distanceField);
+	 * 		const labelNode = new WorldNode();
+	 * 		labelNode.setContentSize(Vector2.create(480, 80));
+	 * 		labelNode.setLocalPosition(Vector2.create(320, 180));
+	 * 		const text = labelNode.addComponent(Text);
+	 * 		text.setFontSize(48);
+	 * 		text.setText("Sharp at any scale");
+	 * 		const root = this.getRoot();
+	 * 		root.addChild(labelNode);
+	 * 	}
+	 * }
+	 *
+	 * const engineConfiguration = new EngineConfiguration();
+	 * engineConfiguration.referenceResolutionSize = Vector2.create(640, 360);
+	 * const engine = new Engine(engineConfiguration);
+	 * engine.run(new MainScene());
+	 */
+	setTextRenderMode(textRenderMode) {
+		if (textRenderMode === TextRenderMode.bitmap || textRenderMode === TextRenderMode.distanceField) {
+			this.#textRenderMode = textRenderMode;
+		}
+	}
+
+	//==============================================================================
+	// 글자를 그리는 방식 반환.
+	//==============================================================================
+	/**
+	 * @returns { string } TextRenderMode.bitmap 이나 TextRenderMode.distanceField.
+	 */
+	getTextRenderMode() {
+		return this.#textRenderMode;
+	}
+
+	//==============================================================================
 	// 텍스트 베이크 스케일 계산. (현재 변환 행렬 기반, 양자화 단위는 setTextBakeScaleStep)
 	//==============================================================================
 	/**
@@ -7117,6 +7230,10 @@ export class Graphic extends Object {
 
 		// 글리프 사각형을 문자열 사각형 자리에 놓아 그린다. (같은 아틀라스 장의 글리프는 한 번에 넘겨 묶음에 들어간다)
 		const drawColor = color ? color : this.getWhiteColor();
+		if (entry.glyphDistanceRanges !== null) {
+			this.writeDistanceFieldTextQuads(entry, quadX, quadY, drawColor);
+			return;
+		}
 		const glyphTextures = entry.glyphTextures;
 		const glyphRects = entry.glyphRects;
 		const maximumFloatCount = VERTEX_CAPACITY * FLOATS_PER_VERTEX - 6 * FLOATS_PER_VERTEX;
@@ -7141,6 +7258,88 @@ export class Graphic extends Object {
 	}
 
 	//==============================================================================
+	// 거리장 글 엔트리의 글리프 쿼드를 그리기. (writeTextEntryQuads 가 자리를 셈한 뒤 부른다)
+	// - 거리장 장의 글리프는 틴트 자리에 거리장이 담는 거리를 걸고, 원래 틴트는 글자 색에 미리 셈해 그린다. (흰 글자에 틴트를 섞은 것과 같은 식)
+	// - 제 색을 가진 글리프(담는 거리가 0)는 그림과 같은 길로 그린다.
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { object } entry
+	 * @param { number } quadX
+	 * @param { number } quadY
+	 * @param { Color } drawColor
+	 */
+	writeDistanceFieldTextQuads(entry, quadX, quadY, drawColor) {
+		const imageTintColor = this.#imageTintColor;
+		const distanceFieldTintColor = this.#distanceFieldTintColor;
+		const distanceFieldColor = this.#distanceFieldColor;
+		const tintAlpha = imageTintColor ? imageTintColor.alpha : 0;
+		distanceFieldColor.red = drawColor.red * (imageTintColor ? 1 + (imageTintColor.red - 1) * tintAlpha : 1);
+		distanceFieldColor.green = drawColor.green * (imageTintColor ? 1 + (imageTintColor.green - 1) * tintAlpha : 1);
+		distanceFieldColor.blue = drawColor.blue * (imageTintColor ? 1 + (imageTintColor.blue - 1) * tintAlpha : 1);
+		distanceFieldColor.alpha = drawColor.alpha;
+
+		const glyphTextures = entry.glyphTextures;
+		const glyphRects = entry.glyphRects;
+		const glyphDistanceRanges = entry.glyphDistanceRanges;
+		const maximumFloatCount = VERTEX_CAPACITY * FLOATS_PER_VERTEX - 6 * FLOATS_PER_VERTEX;
+		try {
+			let glyphIndex = 0;
+			while (glyphIndex < glyphTextures.length) {
+				// 같은 장의 글리프를 한 번에 넘긴다. (장이 같으면 담는 거리도 같다)
+				const texture = glyphTextures[glyphIndex];
+				const rangeX = glyphDistanceRanges[glyphIndex * 2];
+				const rangeY = glyphDistanceRanges[glyphIndex * 2 + 1];
+				let floatCount = 0;
+				while (glyphIndex < glyphTextures.length && glyphTextures[glyphIndex] === texture && floatCount <= maximumFloatCount) {
+					const rectOffset = glyphIndex * 8;
+					floatCount = this.writeQuad(floatCount,
+						quadX + glyphRects[rectOffset], quadY + glyphRects[rectOffset + 1],
+						quadX + glyphRects[rectOffset + 2], quadY + glyphRects[rectOffset + 3],
+						glyphRects[rectOffset + 4], glyphRects[rectOffset + 5], glyphRects[rectOffset + 6], glyphRects[rectOffset + 7]);
+					glyphIndex += 1;
+				}
+				if (rangeX > 0) {
+					distanceFieldTintColor.red = rangeX;
+					distanceFieldTintColor.green = rangeY;
+					this.#imageTintColor = distanceFieldTintColor;
+					this.drawVertices(floatCount / FLOATS_PER_VERTEX, texture, distanceFieldColor);
+				}
+				else {
+					this.#imageTintColor = imageTintColor;
+					this.drawVertices(floatCount / FLOATS_PER_VERTEX, texture, drawColor);
+				}
+			}
+		}
+		finally {
+			this.#imageTintColor = imageTintColor;
+		}
+	}
+
+	//==============================================================================
+	// 지금 글자 그리는 방식으로 글 배치 엔트리 받기. (거리장을 쓸 수 없는 때는 구운 그림으로)
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { string } mode "fill" 또는 "stroke".
+	 * @param { string } text
+	 * @param { number } lineWidth
+	 * @param { string } textDirection
+	 * @returns { object | null }
+	 */
+	findTextEntry(mode, text, lineWidth, textDirection) {
+		const textStringTextureCache = this.getTextStringTextureCache();
+		const fontString = this.getFontString();
+		if (this.#textRenderMode === TextRenderMode.distanceField && this.#shaderProgramOverride === null && textStringTextureCache.isTextAntialiasOn()) {
+			const distanceFieldScale = textStringTextureCache.calculateDistanceFieldScale(fontString, this.#transformMatrix.getMaximumScale());
+			if (distanceFieldScale > 0) {
+				return textStringTextureCache.getEntry(mode, text, fontString, "#ffffff", lineWidth, distanceFieldScale, textDirection, true);
+			}
+		}
+		return textStringTextureCache.getEntry(mode, text, fontString, "#ffffff", lineWidth, this.calculateTextBakeScale(), textDirection);
+	}
+
+	//==============================================================================
 	// 텍스트 채움 출력. (Canvas2D fillText 대응)
 	// - setFillColor() / setFontString() / setTextAlign() / setTextBaseline()
 	//==============================================================================
@@ -7155,12 +7354,9 @@ export class Graphic extends Object {
 		}
 
 		// 글자는 흰색으로 굽고 그릴 때 색을 곱한다. (색이 바뀌어도 다시 굽지 않는다, 틴트 전환 / 색 애니메이션)
-		const textStringTextureCache = this.getTextStringTextureCache();
-		const fontString = this.getFontString();
 		const fillColor = this.getFillColor();
-		const bakeScale = this.calculateTextBakeScale();
 		const textDirection = this.resolveTextDirection(text);
-		const entry = textStringTextureCache.getEntry("fill", text, fontString, "#ffffff", 0, bakeScale, textDirection);
+		const entry = this.findTextEntry("fill", text, 0, textDirection);
 		if (!entry) {
 			return;
 		}
@@ -7183,12 +7379,9 @@ export class Graphic extends Object {
 			return;
 		}
 
-		const textStringTextureCache = this.getTextStringTextureCache();
-		const fontString = this.getFontString();
 		const strokeColor = this.getStrokeColor();
-		const bakeScale = this.calculateTextBakeScale();
 		const textDirection = this.resolveTextDirection(text);
-		const entry = textStringTextureCache.getEntry("stroke", text, fontString, "#ffffff", lineWidth, bakeScale, textDirection);
+		const entry = this.findTextEntry("stroke", text, lineWidth, textDirection);
 		if (!entry) {
 			return;
 		}

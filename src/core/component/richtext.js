@@ -471,7 +471,10 @@ export class RichText extends Text {
 		}
 		const node = this.getNode();
 		const contentSize = node.getContentSize();
+		const previousTextRenderMode = graphic.getTextRenderMode();
+		graphic.setTextRenderMode(this.getTextRenderMode());
 		this.drawSegments(graphic, contentSize);
+		graphic.setTextRenderMode(previousTextRenderMode);
 	}
 
 	//==============================================================================

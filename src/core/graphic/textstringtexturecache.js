@@ -5,6 +5,7 @@ const System = globalThis;
 import { Object } from "../../base/object.js";
 import * as Math from "../../base/math.js";
 import { SYSTEM_FONT_STRING } from "../../base/platform.js";
+import { DISTANCE_FIELD_SAMPLE_SCALE, DISTANCE_FIELD_SPREAD, createDistanceField, selectDistanceFieldFontSize } from "./distancefield.js";
 
 /**
  * @example <caption>Graphic 없이 글 너비 재기</caption>
@@ -34,6 +35,13 @@ const EMOJI_CLUSTER_PATTERN = /\p{Extended_Pictographic}|\p{Regional_Indicator}/
 const BLANK_CHUNK_PATTERN = /^[\u0009\u0020\u00A0\u2000-\u200B\u202F\u205F\u3000]+$/u; // 그릴 잉크가 없는 공백 덩어리. (굽지 않는다, 오검 공백 U+1680 처럼 꼴이 보이는 공백은 넣지 않는다)
 // 글자 안티앨리어싱을 껐을 때 구운 글자의 알파를 0 과 255 로 가르는 문턱값.
 const ALPHA_THRESHOLD = 128;
+
+// 거리장 글자.
+const DISTANCE_FIELD_PADDING = DISTANCE_FIELD_SPREAD * DISTANCE_FIELD_SAMPLE_SCALE; // 거리장이 담는 거리만큼 잉크 둘레에 더하는 여백. (굽는 화소)
+const DISTANCE_FIELD_BAKE_WIDTH = 4096; // 거리장 글리프를 이어 그려 한 번에 읽는 굽기 캔버스의 너비.
+const COLOR_GLYPH_CHANNEL_LIMIT = 224; // 흰색으로 구운 화소의 색 칸이 이보다 어두우면 제 색을 가진 글리프(이모지)로 본다.
+const MAXIMUM_FONT_SIZE_COUNT = 256; // 글꼴 글마다 읽어 둔 글자 크기 수의 상한.
+const FONT_PIXEL_SIZE_PATTERN = /(\d+(?:\.\d+)?)px/; // 글꼴 글의 픽셀 크기. (buildScaledFontString 이 바꾸는 자리)
 
 
 // 글자 하나가 글자 덩어리 하나인 글. (인쇄할 수 있는 아스키, UAX #29 에서 이 글자들 사이는 늘 끊겨 Intl.Segmenter 없이 나눈다)
@@ -196,6 +204,17 @@ function getTextInkPadding(mode, scaledLineWidth) {
 }
 
 //==============================================================================
+// 거리장으로 바꿀 칸의 크기를 텍셀에 맞게 올리기. (DISTANCE_FIELD_SAMPLE_SCALE 의 배수)
+//==============================================================================
+/**
+ * @param { number } size 굽는 화소 수.
+ * @returns { number }
+ */
+function alignDistanceFieldSize(size) {
+	return Math.ceil(size / DISTANCE_FIELD_SAMPLE_SCALE) * DISTANCE_FIELD_SAMPLE_SCALE;
+}
+
+//==============================================================================
 // 글 재기. (캐시를 거친다, 문서가 없으면 null)
 // - 돌려준 TextMetrics 는 캐시가 나눠 쓰므로 고치지 않는다.
 // - 기본 글꼴 이름 default 는 엔진 기본 글꼴 사슬로 잰다. (resolveFontString)
@@ -325,6 +344,9 @@ function hasCharacterInRanges(text, ranges) {
 // - 칸의 맨 위와 맨 아래 한 줄은 문자열 사각형의 가장자리 줄을 되풀이한다. (세로 소수 자리에서 거르기가 아틀라스의 다른 줄을 뽑지 않게)
 // - 오른쪽에서 왼쪽 글(아랍어, 히브리어), 아주 큰 글꼴, Intl.Segmenter 가 없는 곳은 문자열째 한 덩어리로 굽는다. (예전과 같다)
 // - 아틀라스 장이 차면 새 장을 열고, 장 수가 상한이면 가장 오래 안 쓴 장을 비워 다시 쓴다.
+// - 거리장 글자(getEntry 의 isDistanceField, TextRenderMode.distanceField)는 화면 크기에 가까운 정해진 크기로 글자 덩어리를 한 번만 굽고,
+//   윤곽까지의 거리를 제 장에 담는다. 셰이더가 화면 화소 기준으로 가장자리를 다시 세우므로 배율, 회전, 소수 자리와 상관없이 또렷하다.
+//   제 색을 가진 글리프(이모지)는 거리장으로 담지 못해 같은 크기의 그림으로 굽는다.
 //==============================================================================
 export class TextStringTextureCache extends Object {
 	//==============================================================================
@@ -343,6 +365,8 @@ export class TextStringTextureCache extends Object {
 	/** @private @type { CanvasRenderingContext2D } */ #bakeCanvasRenderingContext;
 	/** @private @type { CanvasRenderingContext2D } */ #measurementCanvasRenderingContext;
 	/** @private @type { CanvasRenderingContext2D } */ #layoutCanvasRenderingContext; // 글 배치 재기용. (글꼴을 바꿀 때만 다시 건다)
+	/** @private @type { CanvasRenderingContext2D | null } */ #distanceFieldCanvasRenderingContext; // 거리장 굽기용. (구운 화소를 읽으므로 따로 둔다, 처음 쓸 때 만든다)
+	/** @private @type { Map<string, number> } */ #fontPixelSizes; // 글꼴 글마다 읽어 둔 글자 크기. (픽셀 크기가 없는 글이면 0)
 	/** @private @type { ((texture: WebGLTexture) => void) | null } */ #textureBinder; // 텍스처를 묶는 함수. (주인 Graphic 이 묶은 텍스처를 기억하게 넘긴다, null 이면 바로 묶는다)
 	/** @private @type { (() => void) | null } */ #beforeTextureOverwrite; // 아틀라스 장을 비워 덮어쓰기 전에 부르는 함수. (주인 Graphic 이 쌓아 둔 묶음을 먼저 그린다)
 
@@ -379,6 +403,8 @@ export class TextStringTextureCache extends Object {
 
 		const layoutCanvas = System.document.createElement("canvas");
 		this.#layoutCanvasRenderingContext = layoutCanvas.getContext("2d");
+		this.#distanceFieldCanvasRenderingContext = null;
+		this.#fontPixelSizes = new Map();
 	}
 
 	//==============================================================================
@@ -420,11 +446,39 @@ export class TextStringTextureCache extends Object {
 	}
 
 	//==============================================================================
+	// 거리장 글자를 굽는 배율. (getEntry 의 scale 로 준다)
+	// - 화면 크기(글자 크기 x 변환 배율)보다 크거나 같은 거리장 글자 크기를 골라, 그 크기의 DISTANCE_FIELD_SAMPLE_SCALE 배로 굽는다.
+	//==============================================================================
+	/**
+	 * @param { string } fontString 글꼴 글.
+	 * @param { number } maximumScale 지금 변환의 가장 큰 배율.
+	 * @returns { number } 굽는 배율. (글꼴 글에 픽셀 크기가 없거나 배율이 0 이면 0, 거리장으로 굽지 못한다)
+	 */
+	calculateDistanceFieldScale(fontString, maximumScale) {
+		let fontPixelSize = this.#fontPixelSizes.get(fontString);
+		if (fontPixelSize === undefined) {
+			const fontSizeMatch = fontString.match(FONT_PIXEL_SIZE_PATTERN);
+			fontPixelSize = fontSizeMatch !== null ? System.Number.parseFloat(fontSizeMatch[1]) : 0;
+			if (this.#fontPixelSizes.size >= MAXIMUM_FONT_SIZE_COUNT) {
+				this.#fontPixelSizes.clear();
+			}
+			this.#fontPixelSizes.set(fontString, fontPixelSize);
+		}
+		const deviceFontSize = fontPixelSize * maximumScale;
+		if (!(deviceFontSize > 0)) {
+			return 0;
+		}
+		return (selectDistanceFieldFontSize(deviceFontSize) * DISTANCE_FIELD_SAMPLE_SCALE) / fontPixelSize;
+	}
+
+	//==============================================================================
 	// 글 배치 엔트리 반환. (없으면 배치하고 처음 보는 글리프만 구워 반환)
 	// - mode: "fill" 또는 "stroke".
 	// - textDirection: 문단의 방향. ("ltr" 또는 "rtl", 캔버스의 direction 으로 굽는다)
 	// - 반환 필드는 전부 논리 좌표(스케일 나눔) 기준. 문자열을 통째로 구웠을 때의 사각형(quadWidth, quadHeight, penOffsetX, baselineOffsetY)과
 	//   그 사각형 왼쪽 위 기준의 글리프 사각형(glyphTextures, glyphRects 의 왼, 위, 오른, 아래, u0, v0, u1, v1 여덟 값씩)을 준다.
+	// - isDistanceField: 거리장으로 구울지. (scale 은 calculateDistanceFieldScale 의 값) 엔트리의 glyphDistanceRanges 에 글리프마다 거리장이 담는 거리를
+	//   텍스처 좌표로 적은 (가로, 세로) 두 값씩을 준다. (제 색을 가진 글리프는 0, 0. 거리장이 아닌 엔트리는 null)
 	//==============================================================================
 	/**
 	 * @param { string } mode
@@ -434,9 +488,10 @@ export class TextStringTextureCache extends Object {
 	 * @param { number } lineWidth
 	 * @param { number } scale
 	 * @param { string } textDirection 기본 "ltr".
+	 * @param { boolean } isDistanceField 거리장으로 구울지. (기본 거짓)
 	 * @returns { object | null }
 	 */
-	getEntry(mode, text, fontString, colorString, lineWidth, scale, textDirection = "ltr") {
+	getEntry(mode, text, fontString, colorString, lineWidth, scale, textDirection = "ltr", isDistanceField = false) {
 		if (!text) {
 			return null;
 		}
@@ -451,7 +506,7 @@ export class TextStringTextureCache extends Object {
 		const entryList = this.#entriesByText.get(text);
 		if (entryList !== undefined) {
 			for (const entry of entryList) {
-				if (entry.isNearest !== isNearest || entry.mode !== mode || entry.textDirection !== textDirection || entry.scale !== scale || entry.lineWidth !== lineWidth || entry.colorString !== colorString || entry.fontString !== fontString) {
+				if (entry.isNearest !== isNearest || entry.isDistanceField !== isDistanceField || entry.mode !== mode || entry.textDirection !== textDirection || entry.scale !== scale || entry.lineWidth !== lineWidth || entry.colorString !== colorString || entry.fontString !== fontString) {
 					continue;
 				}
 				// LRU 갱신. (재삽입으로 최신화, 쓴 아틀라스 장도)
@@ -465,14 +520,15 @@ export class TextStringTextureCache extends Object {
 			}
 		}
 
-		const entryKey = `${mode}|${isNearest ? 1 : 0}|${textDirection}|${scale}|${lineWidth}|${colorString}|${fontString}|${text}`;
-		const entry = this.buildEntry(mode, text, fontString, colorString, lineWidth, scale, textDirection);
+		const entryKey = `${mode}|${isDistanceField ? 2 : (isNearest ? 1 : 0)}|${textDirection}|${scale}|${lineWidth}|${colorString}|${fontString}|${text}`;
+		const entry = this.buildEntry(mode, text, fontString, colorString, lineWidth, scale, textDirection, isDistanceField);
 		if (!entry) {
 			return null;
 		}
 
 		entry.entryKey = entryKey;
 		entry.isNearest = isNearest;
+		entry.isDistanceField = isDistanceField;
 		entry.mode = mode;
 		entry.text = text;
 		entry.fontString = fontString;
@@ -539,9 +595,10 @@ export class TextStringTextureCache extends Object {
 	 * @param { number } lineWidth
 	 * @param { number } scale
 	 * @param { string } textDirection 기본 "ltr".
+	 * @param { boolean } isDistanceField 거리장으로 구울지. (기본 거짓)
 	 * @returns { object | null }
 	 */
-	buildEntry(mode, text, fontString, colorString, lineWidth, scale, textDirection = "ltr") {
+	buildEntry(mode, text, fontString, colorString, lineWidth, scale, textDirection = "ltr", isDistanceField = false) {
 		// 확대 배율이 적용된 폰트로 측정. (문자열째 그릴 때의 캔버스 크기와 펜 자리를 예전 굽기와 같게 셈한다, 기본 글꼴 이름 default 는 엔진 기본 글꼴 사슬로 푼다)
 		const scaledFontString = this.buildScaledFontString(resolveFontString(fontString), scale);
 		const layoutCanvasRenderingContext = this.#layoutCanvasRenderingContext;
@@ -573,7 +630,8 @@ export class TextStringTextureCache extends Object {
 		}
 
 		// 잉크 경계 둘레의 여백. (바깥선은 선 굵기의 반을 더한다, 번지는 안티앨리어싱 한 줄과 선형 거르기가 투명을 뽑을 한 줄, getTextInkPadding)
-		const scaledPadding = getTextInkPadding(mode, lineWidth * scale);
+		// 거리장은 담는 거리만큼을 더한다.
+		const scaledPadding = getTextInkPadding(mode, lineWidth * scale) + (isDistanceField ? DISTANCE_FIELD_PADDING : 0);
 
 		// 문자열 사각형의 펜 자리와 너비. (세로는 글리프를 다 찾은 뒤 글꼴 상자와 잉크 가운데 큰 쪽으로 잡는다)
 		const scaledPenX = scaledPadding + actualLeft;
@@ -587,9 +645,10 @@ export class TextStringTextureCache extends Object {
 		this.measureChunkPositions(text, chunks, scaledFontString);
 
 		// 글리프 칸의 가로 여유. (바깥선은 꺾인 모서리가 miterLimit 까지 뻗으므로 넉넉히, 문자열 사각형 밖은 잘린다)
-		const cellPadding = mode === "stroke" ? Math.ceil((lineWidth * scale * STROKE_MITER_LIMIT) / 2) + 2 : scaledPadding + 1;
+		const strokeCellPadding = Math.ceil((lineWidth * scale * STROKE_MITER_LIMIT) / 2) + 2 + (isDistanceField ? DISTANCE_FIELD_PADDING : 0);
+		const cellPadding = mode === "stroke" ? strokeCellPadding : scaledPadding + 1;
 		const isNearest = !this.#isTextAntialiasEnabled;
-		const strikeKey = `${mode}|${lineWidth * scale}|${isNearest ? 1 : 0}|${textDirection}|${scaledFontString}\u0002`;
+		const strikeKey = `${mode}|${lineWidth * scale}|${isDistanceField ? 2 : (isNearest ? 1 : 0)}|${textDirection}|${scaledFontString}\u0002`;
 		const useSerial = this.#useSerial;
 
 		// 글리프 찾기. (없으면 굽기 목록에 모은다)
@@ -599,11 +658,15 @@ export class TextStringTextureCache extends Object {
 			if (BLANK_CHUNK_PATTERN.test(chunk.text)) {
 				continue;
 			}
+			// 거리장은 소수 자리에 놓아도 또렷하므로, 자리마다 따로 굽지 않고 구운 것 하나를 잰 자리에 그대로 놓는다.
 			const startPosition = chunk.positions[0];
-			const anchorX = Math.floor(startPosition);
+			const anchorX = isDistanceField ? startPosition : Math.floor(startPosition);
 			const fractionX = startPosition - anchorX;
 			let positionKey;
-			if (chunk.isExactPosition) {
+			if (isDistanceField) {
+				positionKey = "";
+			}
+			else if (chunk.isExactPosition) {
 				positionKey = "x" + fractionX;
 			}
 			else {
@@ -638,7 +701,17 @@ export class TextStringTextureCache extends Object {
 					atlasPage: null,
 					atlasX: 0,
 					atlasY: 0,
+					atlasWidth: 0,
+					atlasHeight: 0,
 				};
+				if (isDistanceField) {
+					glyph.width = alignDistanceFieldSize(glyph.width);
+					glyph.height = alignDistanceFieldSize(glyph.height);
+				}
+				else {
+					glyph.atlasWidth = glyph.width;
+					glyph.atlasHeight = glyph.height;
+				}
 				missingGlyphList.push(glyph);
 			}
 			else if (glyph.atlasPage !== null) {
@@ -647,7 +720,12 @@ export class TextStringTextureCache extends Object {
 			glyphList.push(glyph, anchorX);
 		}
 		if (missingGlyphList.length > 0) {
-			this.bakeGlyphs(missingGlyphList, mode, colorString, lineWidth * scale, textDirection);
+			if (isDistanceField) {
+				this.bakeDistanceFieldGlyphs(missingGlyphList, mode, colorString, lineWidth * scale, textDirection);
+			}
+			else {
+				this.bakeGlyphs(missingGlyphList, mode, colorString, lineWidth * scale, textDirection);
+			}
 		}
 
 		// 문자열 사각형 세로. (글꼴 상자와 문자열 잉크, 글리프 칸 가운데 가장 큰 쪽, 크롬 fillText 처럼 줄 높이를 넘는 잉크도 자르지 않는다)
@@ -665,6 +743,7 @@ export class TextStringTextureCache extends Object {
 		// 글리프 사각형. (문자열 사각형 왼쪽 위 기준 논리 좌표, 문자열 사각형 밖은 잘라 낸다)
 		const glyphTextures = [];
 		const glyphRects = [];
+		const glyphDistanceRanges = isDistanceField ? [] : null;
 		const atlasPages = [];
 		for (let glyphIndex = 0; glyphIndex < glyphList.length; glyphIndex += 2) {
 			const glyph = glyphList[glyphIndex];
@@ -675,6 +754,25 @@ export class TextStringTextureCache extends Object {
 			}
 			const cellLeft = scaledPenX + anchorX - glyph.originX;
 			const cellTop = scaledBaselineY - glyph.baselineY;
+			if (isDistanceField) {
+				// 거리장 칸은 여백째 그린다. (칸의 텍셀 하나가 굽는 화소 DISTANCE_FIELD_SAMPLE_SCALE 개)
+				const distanceRange = atlasPage.isDistanceField ? DISTANCE_FIELD_SPREAD * 2 : 0;
+				glyphTextures.push(atlasPage.texture);
+				glyphRects.push(
+					cellLeft / scale,
+					cellTop / scale,
+					(cellLeft + glyph.width) / scale,
+					(cellTop + glyph.height) / scale,
+					glyph.atlasX / atlasPage.width,
+					glyph.atlasY / atlasPage.height,
+					(glyph.atlasX + glyph.atlasWidth) / atlasPage.width,
+					(glyph.atlasY + glyph.atlasHeight) / atlasPage.height);
+				glyphDistanceRanges.push(distanceRange / atlasPage.width, distanceRange / atlasPage.height);
+				if (!atlasPages.includes(atlasPage)) {
+					atlasPages.push(atlasPage);
+				}
+				continue;
+			}
 			const clippedLeft = Math.max(cellLeft, 0);
 			const clippedRight = Math.min(cellLeft + glyph.width, bakeWidth);
 			const clippedTop = Math.max(cellTop, 0);
@@ -701,6 +799,7 @@ export class TextStringTextureCache extends Object {
 		const entry = {
 			glyphTextures: glyphTextures,
 			glyphRects: glyphRects,
+			glyphDistanceRanges: glyphDistanceRanges,
 			atlasPages: atlasPages,
 			quadWidth: bakeWidth / scale,
 			quadHeight: bakeHeight / scale,
@@ -826,7 +925,7 @@ export class TextStringTextureCache extends Object {
 		const spans = [];
 		let currentSpan = null;
 		for (const glyph of glyphList) {
-			this.allocateGlyphCell(glyph, isNearest);
+			this.allocateGlyphCell(glyph, isNearest, false);
 			if (glyph.atlasPage === null) {
 				continue;
 			}
@@ -900,23 +999,183 @@ export class TextStringTextureCache extends Object {
 	}
 
 	//==============================================================================
+	// 글리프들을 거리장으로 아틀라스에 굽기. (굽기 캔버스 한 장에 이어 그려 한 번에 읽고, 글리프마다 거리장으로 바꿔 거리장 장에 올린다)
+	// - 제 색을 가진 글리프(이모지)는 거리장 텍셀 크기로 줄인 그림으로 보통 장에 올린다.
+	//==============================================================================
+	/**
+	 * @param { object[] } glyphList
+	 * @param { string } mode
+	 * @param { string } colorString
+	 * @param { number } scaledLineWidth
+	 * @param { string } textDirection
+	 */
+	bakeDistanceFieldGlyphs(glyphList, mode, colorString, scaledLineWidth, textDirection) {
+		const renderingContext = this.getDistanceFieldCanvasRenderingContext();
+		const canvas = renderingContext.canvas;
+		let startIndex = 0;
+		while (startIndex < glyphList.length) {
+			// 캔버스 너비에 드는 만큼 이어 놓는다. (캔버스보다 넓은 글리프는 혼자)
+			let stripWidth = 0;
+			let stripHeight = 0;
+			let endIndex = startIndex;
+			while (endIndex < glyphList.length && (endIndex === startIndex || stripWidth + glyphList[endIndex].width <= DISTANCE_FIELD_BAKE_WIDTH)) {
+				stripWidth += glyphList[endIndex].width;
+				stripHeight = Math.max(stripHeight, glyphList[endIndex].height);
+				endIndex += 1;
+			}
+			// 캔버스 크기 변경은 상태를 초기화하고 비우므로 이후에 폰트를 다시 설정.
+			canvas.width = stripWidth;
+			canvas.height = stripHeight;
+			renderingContext.font = glyphList[startIndex].scaledFontString;
+			renderingContext.direction = textDirection;
+			renderingContext.textAlign = "left";
+			renderingContext.textBaseline = "alphabetic";
+			renderingContext.strokeStyle = colorString;
+			renderingContext.fillStyle = colorString;
+			renderingContext.lineWidth = scaledLineWidth > 0 ? scaledLineWidth : 1;
+			let cellX = 0;
+			for (let glyphIndex = startIndex; glyphIndex < endIndex; ++glyphIndex) {
+				const glyph = glyphList[glyphIndex];
+				renderingContext.save();
+				renderingContext.beginPath();
+				renderingContext.rect(cellX, 0, glyph.width, glyph.height);
+				renderingContext.clip();
+				if (mode === "stroke") {
+					renderingContext.strokeText(glyph.text, cellX + glyph.originX, glyph.baselineY);
+				}
+				else {
+					renderingContext.fillText(glyph.text, cellX + glyph.originX, glyph.baselineY);
+				}
+				renderingContext.restore();
+				cellX += glyph.width;
+			}
+			const pixels = renderingContext.getImageData(0, 0, stripWidth, stripHeight).data;
+			cellX = 0;
+			for (let glyphIndex = startIndex; glyphIndex < endIndex; ++glyphIndex) {
+				const glyph = glyphList[glyphIndex];
+				const cellWidth = glyph.width; // 올리며 잉크 둘레로 잘리므로 그 전의 너비.
+				this.uploadDistanceFieldGlyph(glyph, pixels, stripWidth, cellX);
+				cellX += cellWidth;
+			}
+			startIndex = endIndex;
+		}
+	}
+
+	//==============================================================================
+	// 구운 글리프 하나를 거리장(제 색을 가졌으면 그림)으로 바꿔 아틀라스에 올리기.
+	// - 가로는 잉크 둘레만 남기고 자른다. (바깥선 칸은 꺾인 모서리 몫으로 넓게 잡혀 있다)
+	//==============================================================================
+	/**
+	 * @param { object } glyph
+	 * @param { Uint8ClampedArray } pixels 굽기 캔버스의 화소. (곱하지 않은 RGBA)
+	 * @param { number } stripWidth 굽기 캔버스의 너비.
+	 * @param { number } cellX 굽기 캔버스에서 글리프 칸의 왼쪽.
+	 */
+	uploadDistanceFieldGlyph(glyph, pixels, stripWidth, cellX) {
+		// 잉크의 가로 끝과 제 색을 가졌는지. (흰색으로 구웠으므로 어두운 색 칸이 있으면 제 색이다)
+		let inkLeft = glyph.width;
+		let inkRight = -1;
+		let isColorGlyph = false;
+		for (let positionY = 0; positionY < glyph.height; ++positionY) {
+			let pixelOffset = (positionY * stripWidth + cellX) * 4;
+			for (let positionX = 0; positionX < glyph.width; ++positionX) {
+				const alpha = pixels[pixelOffset + 3];
+				if (alpha > 0) {
+					inkLeft = positionX < inkLeft ? positionX : inkLeft;
+					inkRight = positionX > inkRight ? positionX : inkRight;
+					if (alpha >= ALPHA_THRESHOLD && (pixels[pixelOffset] < COLOR_GLYPH_CHANNEL_LIMIT || pixels[pixelOffset + 1] < COLOR_GLYPH_CHANNEL_LIMIT || pixels[pixelOffset + 2] < COLOR_GLYPH_CHANNEL_LIMIT)) {
+						isColorGlyph = true;
+					}
+				}
+				pixelOffset += 4;
+			}
+		}
+		if (inkRight < 0) {
+			inkLeft = 0;
+			inkRight = 0;
+		}
+		const cropLeft = Math.max(Math.floor((inkLeft - DISTANCE_FIELD_PADDING - 1) / DISTANCE_FIELD_SAMPLE_SCALE) * DISTANCE_FIELD_SAMPLE_SCALE, 0);
+		const cropRight = Math.min(alignDistanceFieldSize(inkRight + 1 + DISTANCE_FIELD_PADDING + 1), glyph.width);
+		const cropWidth = cropRight - cropLeft;
+		glyph.originX -= cropLeft;
+		glyph.width = cropWidth;
+		glyph.atlasWidth = cropWidth / DISTANCE_FIELD_SAMPLE_SCALE;
+		glyph.atlasHeight = glyph.height / DISTANCE_FIELD_SAMPLE_SCALE;
+
+		// 텍셀. (거리장은 네 칸에 같은 값, 그림은 화소 네 개의 평균을 알파를 곱해서)
+		const texelCount = glyph.atlasWidth * glyph.atlasHeight;
+		const texels = new Uint8Array(texelCount * 4);
+		if (isColorGlyph) {
+			for (let row = 0; row < glyph.atlasHeight; ++row) {
+				for (let column = 0; column < glyph.atlasWidth; ++column) {
+					let red = 0;
+					let green = 0;
+					let blue = 0;
+					let alpha = 0;
+					for (let sampleIndex = 0; sampleIndex < 4; ++sampleIndex) {
+						const sampleX = cellX + cropLeft + column * DISTANCE_FIELD_SAMPLE_SCALE + (sampleIndex & 1);
+						const sampleY = row * DISTANCE_FIELD_SAMPLE_SCALE + (sampleIndex >> 1);
+						const pixelOffset = (sampleY * stripWidth + sampleX) * 4;
+						const sampleAlpha = pixels[pixelOffset + 3];
+						red += pixels[pixelOffset] * sampleAlpha;
+						green += pixels[pixelOffset + 1] * sampleAlpha;
+						blue += pixels[pixelOffset + 2] * sampleAlpha;
+						alpha += sampleAlpha;
+					}
+					const texelOffset = (row * glyph.atlasWidth + column) * 4;
+					texels[texelOffset] = Math.round(red / (255 * 4));
+					texels[texelOffset + 1] = Math.round(green / (255 * 4));
+					texels[texelOffset + 2] = Math.round(blue / (255 * 4));
+					texels[texelOffset + 3] = Math.round(alpha / 4);
+				}
+			}
+		}
+		else {
+			const coverage = new Uint8Array(cropWidth * glyph.height);
+			for (let positionY = 0; positionY < glyph.height; ++positionY) {
+				let pixelOffset = (positionY * stripWidth + cellX + cropLeft) * 4 + 3;
+				const rowOffset = positionY * cropWidth;
+				for (let positionX = 0; positionX < cropWidth; ++positionX) {
+					coverage[rowOffset + positionX] = pixels[pixelOffset];
+					pixelOffset += 4;
+				}
+			}
+			const distanceField = createDistanceField(coverage, cropWidth, glyph.height);
+			for (let texelIndex = 0; texelIndex < texelCount; ++texelIndex) {
+				texels.fill(distanceField[texelIndex], texelIndex * 4, texelIndex * 4 + 4);
+			}
+		}
+
+		this.allocateGlyphCell(glyph, false, !isColorGlyph);
+		if (glyph.atlasPage === null) {
+			return;
+		}
+		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		this.bindTexture(glyph.atlasPage.texture);
+		webGL2RenderingContext.texSubImage2D(webGL2RenderingContext.TEXTURE_2D, 0, glyph.atlasX, glyph.atlasY, glyph.atlasWidth, glyph.atlasHeight, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, texels);
+		this.#bakedGlyphCount += 1;
+		this.#uploadCount += 1;
+	}
+
+	//==============================================================================
 	// 글리프 칸 자리 잡기. (가장 나중에 연 장의 같은 높이 줄에 이어 놓고, 없으면 새 줄, 새 장, 장 수가 상한이면 가장 오래 안 쓴 장을 비운다)
 	// - 이번 엔트리가 쓰는 장(lastUseSerial 이 지금 번호)은 비우지 않는다. 그것뿐이면 상한을 넘겨 새 장을 연다.
 	//==============================================================================
 	/**
 	 * @param { object } glyph
 	 * @param { boolean } isNearest
+	 * @param { boolean } isDistanceField 거리장을 담을 칸인지. (거리장은 그림과 다른 장에 놓는다)
 	 */
-	allocateGlyphCell(glyph, isNearest) {
+	allocateGlyphCell(glyph, isNearest, isDistanceField) {
 		const useSerial = this.#useSerial;
 		const atlasPages = this.#atlasPages;
-		const width = glyph.width;
-		const height = glyph.height;
+		const width = glyph.atlasWidth;
+		const height = glyph.atlasHeight;
 
 		// 한 장보다 큰 칸은 제 크기의 장을 따로 연다.
 		if (width > ATLAS_PAGE_SIZE || height > ATLAS_PAGE_SIZE) {
 			this.makeRoomForAtlasPage();
-			const atlasPage = this.createAtlasPage(width, height, isNearest, true);
+			const atlasPage = this.createAtlasPage(width, height, isNearest, true, isDistanceField);
 			this.placeGlyph(glyph, atlasPage, 0, 0);
 			return;
 		}
@@ -924,7 +1183,7 @@ export class TextStringTextureCache extends Object {
 		// 가장 나중에 연 장에만 이어 놓는다. 차면 새 장을 연다. (TextMeshPro 여러 장 아틀라스처럼, 앞 장의 남은 틈을 채우면 한 문자열의 글리프가 여러 장에 흩어져 드로 콜이 나뉜다)
 		for (let atlasPageIndex = atlasPages.length - 1; atlasPageIndex >= 0; --atlasPageIndex) {
 			const atlasPage = atlasPages[atlasPageIndex];
-			if (atlasPage.isNearest !== isNearest || atlasPage.isDedicated) {
+			if (atlasPage.isNearest !== isNearest || atlasPage.isDistanceField !== isDistanceField || atlasPage.isDedicated) {
 				continue;
 			}
 			if (this.tryPlaceGlyph(glyph, atlasPage)) {
@@ -933,7 +1192,7 @@ export class TextStringTextureCache extends Object {
 			break;
 		}
 		this.makeRoomForAtlasPage();
-		const atlasPage = this.createAtlasPage(ATLAS_PAGE_SIZE, ATLAS_PAGE_SIZE, isNearest, false);
+		const atlasPage = this.createAtlasPage(ATLAS_PAGE_SIZE, ATLAS_PAGE_SIZE, isNearest, false, isDistanceField);
 		atlasPage.lastUseSerial = useSerial;
 		this.tryPlaceGlyph(glyph, atlasPage);
 	}
@@ -947,8 +1206,8 @@ export class TextStringTextureCache extends Object {
 	 * @returns { boolean } 놓았으면 참.
 	 */
 	tryPlaceGlyph(glyph, atlasPage) {
-		const width = glyph.width;
-		const height = glyph.height;
+		const width = glyph.atlasWidth;
+		const height = glyph.atlasHeight;
 		for (const shelf of atlasPage.shelves) {
 			if (shelf.height === height && shelf.cursorX + width <= atlasPage.width) {
 				this.placeGlyph(glyph, atlasPage, shelf.cursorX, shelf.y);
@@ -1015,9 +1274,10 @@ export class TextStringTextureCache extends Object {
 	 * @param { number } height
 	 * @param { boolean } isNearest 가까운 텍셀로 뽑을지. (안티앨리어싱을 끈 글자)
 	 * @param { boolean } isDedicated 칸 하나만 담는 장인지.
+	 * @param { boolean } isDistanceField 거리장을 담는 장인지.
 	 * @returns { object }
 	 */
-	createAtlasPage(width, height, isNearest, isDedicated) {
+	createAtlasPage(width, height, isNearest, isDedicated, isDistanceField) {
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
 		const texture = webGL2RenderingContext.createTexture();
 		this.bindTexture(texture);
@@ -1033,6 +1293,7 @@ export class TextStringTextureCache extends Object {
 			height: height,
 			isNearest: isNearest,
 			isDedicated: isDedicated,
+			isDistanceField: isDistanceField,
 			shelves: [],
 			nextShelfY: 0,
 			glyphs: [],
@@ -1264,5 +1525,19 @@ export class TextStringTextureCache extends Object {
 	 */
 	getMeasurementCanvasRenderingContext() {
 		return this.#measurementCanvasRenderingContext;
+	}
+
+	//==============================================================================
+	// 거리장 굽기용 렌더링 컨텍스트 반환. (처음 부를 때 만든다)
+	//==============================================================================
+	/**
+	 * @returns { CanvasRenderingContext2D }
+	 */
+	getDistanceFieldCanvasRenderingContext() {
+		if (this.#distanceFieldCanvasRenderingContext === null) {
+			const canvas = System.document.createElement("canvas");
+			this.#distanceFieldCanvasRenderingContext = canvas.getContext("2d", { willReadFrequently: true });
+		}
+		return this.#distanceFieldCanvasRenderingContext;
 	}
 }
