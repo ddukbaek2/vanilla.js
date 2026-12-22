@@ -6,36 +6,6 @@ import { Matrix4 } from "../../base/matrix4.js";
 import { MeshBuilder } from "./meshbuilder.js";
 import { ColorSpace, readColorSpace, readEngineColorSpace } from "../../core/graphic/colorspace.js";
 
-//==============================================================================
-// GLB 꼭짓점 색(COLOR_0)의 쓰임. (readGlbArrays, readGlbNodeArrays 의 readOptions.vertexColorUsage)
-// - color (기본) 는 glTF 의 꼭짓점 색 그대로의 뜻이다. 엔진은 몸 색을 재질의 baseColorFactor 로 담고 COLOR_0 을 무늬 칸에 넣지 않는다. (지금까지와 같은 배열)
-// - detail 은 COLOR_0 의 RGBA 를 꼭짓점 무늬 칸(vertexDetail 의 x, y, z, w)에 담는다. 몸 색은 COLOR_0 을 곱하지 않은 재질 색이다. (꼭짓점 색을 그늘 손질 값으로 쓰는 툰 모형)
-//   툰 렌더러의 vertexShadeOffsetChannel, vertexDiffuseChannel 이 그 채널을 읽는다. RGB 뿐인 COLOR_0 은 A 가 1, COLOR_0 이 없으면 glTF 의 기본값대로 모두 1 이다.
-//   길티기어 Xrd (GDC 2015, https://gdcvault.com/play/1022031/) 19 쪽 "We used a channel from the Vertex Colors as an offset on the Threshold."
-//   붕괴3rd (https://docswell.com/s/UnityJapan/KWLQP5-unite-tokyo-20183rd) 26 쪽 "Vertex color Mask control diffuse intensity"
-//   무늬 칸을 쓰는 셰이더 조각(머티리얼)으로 그릴 모형에는 detail 을 고르지 않는다. (같은 칸을 두 뜻으로 읽는다)
-// - baseColor 는 COLOR_0 의 RGB 를 재질의 baseColorFactor 에 곱해 꼭짓점 몸 색으로 담는다. (glTF 2.0 명세 3.9.2 의 뜻, 꼭짓점 색은 바탕색에 곱하는 선형 값, https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#metallic-roughness-material)
-//   선형 값끼리 곱한 뒤 색 공간 곡선으로 담는다. A 는 쓰지 않는다. COLOR_0 이 없는 프리미티브는 color 와 같은 배열이다. (구워 둔 꼭짓점 그늘, 꼭짓점 그라데이션)
-//   빛남 세기는 몸 색에 곱하는 값이라 꼭짓점 색이 어두운 자리는 빛남도 같은 비율로 어두워진다.
-//==============================================================================
-/**
- * @readonly
- * @enum { string }
- * @example <caption>꼭짓점 색을 무늬 칸으로 읽어 R 로 그늘 문턱, G 로 해 확산 세기를 손질하기</caption>
- * import { ToonRenderer, ToonVertexColorUsage, ToonVertexDetailChannel, readGlbArrays, Matrix4, Vector3 } from "./vanilla.js";
- * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
- * const arrayBuffer = await (await fetch("examples/ancientmountain/assets/fox.glb")).arrayBuffer();
- * const mesh = renderer.createMesh(readGlbArrays(arrayBuffer, null, renderer.getColorSpace(), { vertexColorUsage: ToonVertexColorUsage.detail }));
- * renderer.beginFrameWithMatrices(Matrix4.createLookAt(Vector3.create(0, 60, 160), Vector3.create(0, 30, 0), Vector3.create(0, 1, 0)), Matrix4.createPerspective(0.8, 1, 1, 1000));
- * renderer.drawMesh(mesh, Matrix4.createIdentity(), { vertexShadeOffsetChannel: ToonVertexDetailChannel.x, vertexDiffuseChannel: ToonVertexDetailChannel.y });
- * renderer.endFrame();
- */
-export const ToonVertexColorUsage = System.Object.freeze({
-	color: "color", // glTF 의 꼭짓점 색 그대로. (무늬 칸에 넣지 않음, 기본)
-	detail: "detail", // COLOR_0 의 RGBA 를 꼭짓점 무늬 칸에.
-	baseColor: "baseColor", // COLOR_0 의 RGB 를 baseColorFactor 에 곱해 꼭짓점 몸 색으로.
-});
-
 
 /**
  * @example <caption>GLB 모형을 읽어 움직임 자세로 그리기</caption>
@@ -83,6 +53,37 @@ export const ToonVertexColorUsage = System.Object.freeze({
 //     이름 없는 메시 노드는 이름 있는 부모 노드의 부품에 든다. (양자화 도구가 되풀이 변환을 맡기는 잎 노드) extensionsRequired 에 읽지 못하는 확장(meshopt 압축 등)이 있으면 오류를 던진다.
 // 엔진의 GLB 읽기는 엔진의 PBR 모형(SkinnedModel) 안에 묶여 있어, 툰 그리기에 쓸 꼭짓점 배열만 여기서 뽑는다.
 //==============================================================================
+
+
+//==============================================================================
+// GLB 꼭짓점 색(COLOR_0)의 쓰임. (readGlbArrays, readGlbNodeArrays 의 readOptions.vertexColorUsage)
+// - color (기본) 는 glTF 의 꼭짓점 색 그대로의 뜻이다. 엔진은 몸 색을 재질의 baseColorFactor 로 담고 COLOR_0 을 무늬 칸에 넣지 않는다. (지금까지와 같은 배열)
+// - detail 은 COLOR_0 의 RGBA 를 꼭짓점 무늬 칸(vertexDetail 의 x, y, z, w)에 담는다. 몸 색은 COLOR_0 을 곱하지 않은 재질 색이다. (꼭짓점 색을 그늘 손질 값으로 쓰는 툰 모형)
+//   툰 렌더러의 vertexShadeOffsetChannel, vertexDiffuseChannel 이 그 채널을 읽는다. RGB 뿐인 COLOR_0 은 A 가 1, COLOR_0 이 없으면 glTF 의 기본값대로 모두 1 이다.
+//   길티기어 Xrd (GDC 2015, https://gdcvault.com/play/1022031/) 19 쪽 "We used a channel from the Vertex Colors as an offset on the Threshold."
+//   붕괴3rd (https://docswell.com/s/UnityJapan/KWLQP5-unite-tokyo-20183rd) 26 쪽 "Vertex color Mask control diffuse intensity"
+//   무늬 칸을 쓰는 셰이더 조각(머티리얼)으로 그릴 모형에는 detail 을 고르지 않는다. (같은 칸을 두 뜻으로 읽는다)
+// - baseColor 는 COLOR_0 의 RGB 를 재질의 baseColorFactor 에 곱해 꼭짓점 몸 색으로 담는다. (glTF 2.0 명세 3.9.2 의 뜻, 꼭짓점 색은 바탕색에 곱하는 선형 값, https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#metallic-roughness-material)
+//   선형 값끼리 곱한 뒤 색 공간 곡선으로 담는다. A 는 쓰지 않는다. COLOR_0 이 없는 프리미티브는 color 와 같은 배열이다. (구워 둔 꼭짓점 그늘, 꼭짓점 그라데이션)
+//   빛남 세기는 몸 색에 곱하는 값이라 꼭짓점 색이 어두운 자리는 빛남도 같은 비율로 어두워진다.
+//==============================================================================
+/**
+ * @readonly
+ * @enum { string }
+ * @example <caption>꼭짓점 색을 무늬 칸으로 읽어 R 로 그늘 문턱, G 로 해 확산 세기를 손질하기</caption>
+ * import { ToonRenderer, ToonVertexColorUsage, ToonVertexDetailChannel, readGlbArrays, Matrix4, Vector3 } from "./vanilla.js";
+ * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+ * const arrayBuffer = await (await fetch("examples/ancientmountain/assets/fox.glb")).arrayBuffer();
+ * const mesh = renderer.createMesh(readGlbArrays(arrayBuffer, null, renderer.getColorSpace(), { vertexColorUsage: ToonVertexColorUsage.detail }));
+ * renderer.beginFrameWithMatrices(Matrix4.createLookAt(Vector3.create(0, 60, 160), Vector3.create(0, 30, 0), Vector3.create(0, 1, 0)), Matrix4.createPerspective(0.8, 1, 1, 1000));
+ * renderer.drawMesh(mesh, Matrix4.createIdentity(), { vertexShadeOffsetChannel: ToonVertexDetailChannel.x, vertexDiffuseChannel: ToonVertexDetailChannel.y });
+ * renderer.endFrame();
+ */
+export const ToonVertexColorUsage = System.Object.freeze({
+	color: "color", // glTF 의 꼭짓점 색 그대로. (무늬 칸에 넣지 않음, 기본)
+	detail: "detail", // COLOR_0 의 RGBA 를 꼭짓점 무늬 칸에.
+	baseColor: "baseColor", // COLOR_0 의 RGB 를 baseColorFactor 에 곱해 꼭짓점 몸 색으로.
+});
 
 // GLB 의 머리와 덩어리 종류.
 const GLB_MAGIC = 0x46546c67;

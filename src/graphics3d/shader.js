@@ -53,8 +53,9 @@ export const IndirectMode = System.Object.freeze({
  * import { ShaderLibrary, SHADER_MAXIMUM_SAMPLERS } from "./vanilla.js";
  * const toonShader = ShaderLibrary.find("vanilla/toon");
  * const builtinCount = toonShader.readSamplerCount(-1, -1);
- * if (SHADER_MAXIMUM_SAMPLERS - builtinCount !== 3) {
- * 	throw new Error("unexpected sampler room " + (SHADER_MAXIMUM_SAMPLERS - builtinCount));
+ * const roomCount = SHADER_MAXIMUM_SAMPLERS - builtinCount;
+ * if (roomCount !== 1) {
+ * 	throw new Error("unexpected sampler room " + roomCount);
  * }
  */
 export const SHADER_MAXIMUM_SAMPLERS = 16;
