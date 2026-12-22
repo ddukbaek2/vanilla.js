@@ -58,7 +58,9 @@ try {
 		window.open = (...argumentList) => { openCallList.push(argumentList); return null; };
 		const openResultList = ["https://vanillapunch.com", "javascript:alert(1)", "file:///etc/passwd", "mailto:a@b.c"].map((address) => Engine.prototype.openUrl.call({}, address));
 		window.open = originalOpen;
-		const fontString = "32px sans-serif";
+		// 캔버스는 Text 가 쓰는 글꼴 문자열(엔진 기본 글꼴 사슬)로 잰다. ("sans-serif" 로 재면 윈도우는 사슬의 Segoe UI 와 sans-serif 의 Arial 이 달라 너비가 다르다)
+		const { buildFontString } = await import("/src/core/component/text.js");
+		const fontString = buildFontString(null, 32, false, false);
 		const context = new OffscreenCanvas(16, 16).getContext("2d");
 		context.font = fontString;
 		const text = "Hello 안녕";

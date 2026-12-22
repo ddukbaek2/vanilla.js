@@ -20,7 +20,7 @@ src/resource/              # Asset 파생 (Image/Audio/Text/Json/Font/Blob/Bunch
 src/effect/                # ParticleSystem, TrailRenderer, ShaderSprite, ScreenEffect, HeatHazeEffect
 src/ui/                    # 두 갈래 UI (Component 계열 UIView / Node 계열 UINode) + 창 쌓기, 모션 + autolayout/
 src/misc/                  # DevTools, NodeLayout, DynamicFont, LanguagePack, UIFont, CameraGestures, FrameProbe,
-                           #     GraphicsQualityGovernor, FixedStepper, LoadingProgress, BuildInfo, VirtualPad, Visual, Indicator 등 부가 기능
+                           #     GraphicsQualityGovernor, FixedStepper, LoadingProgress, BuildInfo, VirtualPad, Visual, Indicator, SaveGameManager(세이브 슬롯) 등 부가 기능
 src/web/                   # DOM 영역 유틸 (Pane, WebSocketClient). 캔버스 밖 세계
 src/game/                  # GameScene (게임용 공통 베이스 씬)
 src/base/collection/       # List, Dictionary, Queue, Stack, Set (러스트 판은 표준 Vec, HashMap 같은 것이 맡는다)

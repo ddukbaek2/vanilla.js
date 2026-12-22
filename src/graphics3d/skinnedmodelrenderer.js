@@ -4,8 +4,13 @@
 const System = globalThis;
 import { Object } from "../base/object.js";
 import { ShaderProgram } from "../core/graphic/shaderprogram.js";
-import { MORPH_TARGET_MAXIMUM } from "./skinnedmodel.js";
+import { SkinnedModel, MORPH_TARGET_MAXIMUM } from "./skinnedmodel.js";
 import { JOINT_BLOCK_GLSL, JointBlockBuffer, MORPH_WEIGHT_VECTOR_COUNT } from "./jointblock.js";
+import { writeShiftedModelElements, ZERO_RENDER_ORIGIN } from "./renderer3d.js";
+import { SHADOW_PCSS_GLSL, DEFAULT_SHADOW_LIGHT_ANGULAR_RADIUS, readShadowFilterRadius, readShadowFilterSettings, createShadowDepthSampler } from "./shadowmap.js";
+import { QualityItem, ShadowFilter, readEngineQualitySettings } from "../core/qualitysettings.js";
+import { Shader, ShaderLibrary, ShaderPass } from "./shader.js";
+import { ShaderProgramPrewarm, SHADER_PREWARM_FINISH_PER_STEP } from "./shaderprogramcache.js";
 
 
 //==============================================================================
@@ -43,13 +48,13 @@ void applyMorphTargets(inout vec3 position, inout vec3 normal) {
 }
 `;
 
-// 스키닝 버텍스 셰이더. (모프 타깃 → 조인트 4개 가중 혼합, 어트리뷰트 위치 고정)
+// 스키닝 버텍스 셰이더. (모프 타깃 → 조인트 4개 가중 혼합, 어트리뷰트 위치는 엔진 표준 꼭짓점 꼴 ATTRIBUTE_LOCATIONS_3D, UV 는 vertexUv 의 xy)
 const SKINNED_VERTEXSHADER_SOURCE = `#version 300 es
 layout(location = 0) in vec3 vertexPosition;
 layout(location = 1) in vec3 vertexNormal;
-layout(location = 2) in vec2 vertexTextureCoordinate;
-layout(location = 3) in uvec4 vertexJoints;
-layout(location = 4) in vec4 vertexWeights;
+layout(location = 5) in vec4 vertexJoints;
+layout(location = 6) in vec4 vertexWeights;
+layout(location = 12) in vec4 vertexUv;
 uniform mat4 modelMatrix;
 uniform mat4 viewProjectionMatrix;
 uniform mat4 lightViewProjectionMatrix;
@@ -60,20 +65,20 @@ out vec2 fragmentTextureCoordinate;
 out vec4 lightSpacePosition;
 ${MORPH_GLSL}
 void main() {
-	// 노멀 미보유 모델 가드. (비활성 어트리뷰트는 영벡터 — 위쪽으로 대체)
+	// 노멀 미보유 모델 가드. (비활성 어트리뷰트는 영벡터, 위쪽으로 대체)
 	vec3 safeNormal = dot(vertexNormal, vertexNormal) < 0.0001 ? vec3(0.0, 1.0, 0.0) : vertexNormal;
 	vec3 morphedPosition = vertexPosition;
 	vec3 morphedNormal = safeNormal;
 	applyMorphTargets(morphedPosition, morphedNormal);
 
-	mat4 skinMatrix = vertexWeights.x * jointMatrices[vertexJoints.x]
-		+ vertexWeights.y * jointMatrices[vertexJoints.y]
-		+ vertexWeights.z * jointMatrices[vertexJoints.z]
-		+ vertexWeights.w * jointMatrices[vertexJoints.w];
+	mat4 skinMatrix = vertexWeights.x * jointMatrices[int(vertexJoints.x)]
+		+ vertexWeights.y * jointMatrices[int(vertexJoints.y)]
+		+ vertexWeights.z * jointMatrices[int(vertexJoints.z)]
+		+ vertexWeights.w * jointMatrices[int(vertexJoints.w)];
 	vec4 skinnedPosition = modelMatrix * skinMatrix * vec4(morphedPosition, 1.0);
 	worldPosition = skinnedPosition.xyz;
 	worldNormal = normalize(mat3(modelMatrix) * mat3(skinMatrix) * normalize(morphedNormal));
-	fragmentTextureCoordinate = vertexTextureCoordinate;
+	fragmentTextureCoordinate = vertexUv.xy;
 	lightSpacePosition = lightViewProjectionMatrix * skinnedPosition;
 	gl_Position = viewProjectionMatrix * skinnedPosition;
 }
@@ -102,7 +107,12 @@ uniform float roughnessFactor;
 uniform vec3 emissiveFactor;
 uniform int useGlossiness;
 uniform int useAlphaCutout;
+#ifdef SHADOW_FILTER_PCSS
+uniform highp sampler2D shadowMapTexture;
+uniform vec4 shadowFilterSettings;
+#else
 uniform highp sampler2DShadow shadowMapTexture;
+#endif
 uniform float shadowStrength;
 uniform float shadowTexelSize;
 uniform vec3 sunDirection;
@@ -110,13 +120,22 @@ uniform vec3 cameraPosition;
 uniform vec3 fogColor;
 uniform vec2 fogRange;
 out vec4 outputColor;
+#ifdef SHADOW_FILTER_PCSS
+${SHADOW_PCSS_GLSL}#endif
 
+// 섀도우. (품질 항목 shadowFilter 를 따른다, 기본 3x3 PCF, SHADOW_FILTER_HARD 는 비교 한 번, SHADOW_FILTER_PCSS 는 PCSS)
+// - 깊이 치우침 0.0018 은 3x3 PCF 의 것이고, hard 는 거르기 반지름의 비(1 / 1.5)를 곱한 0.0012 다. (툰 렌더러의 거르기 반지름과 같은 셈)
 float sampleShadowFactor() {
 	vec3 projected = lightSpacePosition.xyz / lightSpacePosition.w;
 	projected = projected * 0.5 + 0.5;
 	if (projected.x < 0.0 || projected.x > 1.0 || projected.y < 0.0 || projected.y > 1.0 || projected.z > 1.0) {
 		return 1.0;
 	}
+#if defined(SHADOW_FILTER_PCSS)
+	return readPercentageCloserSoftShadow(shadowMapTexture, vec3(projected.xy, projected.z - 0.0018), shadowTexelSize, shadowFilterSettings, gl_FragCoord.xy);
+#elif defined(SHADOW_FILTER_HARD)
+	return texture(shadowMapTexture, vec3(projected.xy, projected.z - 0.0012));
+#else
 	float shadowSum = 0.0;
 	for (int offsetY = -1; offsetY <= 1; ++offsetY) {
 		for (int offsetX = -1; offsetX <= 1; ++offsetX) {
@@ -125,6 +144,7 @@ float sampleShadowFactor() {
 		}
 	}
 	return shadowSum / 9.0;
+#endif
 }
 
 vec3 applyNormalMap(vec3 geometryNormal) {
@@ -147,7 +167,7 @@ vec3 applyNormalMap(vec3 geometryNormal) {
 }
 
 void main() {
-	// 알파 컷아웃. (오파시티 맵 보유 재질 — 머리카락/속눈썹의 투명 영역 제거)
+	// 알파 컷아웃. (오파시티 맵 보유 재질, 머리카락/속눈썹의 투명 영역 제거)
 	if (useAlphaCutout == 1) {
 		float opacity = texture(opacityTexture, fragmentTextureCoordinate).r;
 		if (opacity < 0.5) {
@@ -214,11 +234,11 @@ void main() {
 }
 `;
 
-// 깊이 전용 스키닝 버텍스 셰이더. (섀도우 맵 캐스팅, 모프 타깃 포함)
+// 깊이 전용 스키닝 버텍스 셰이더. (섀도우 맵 캐스팅, 모프 타깃 포함, 엔진 표준 꼭짓점 꼴)
 const SKINNED_DEPTH_VERTEXSHADER_SOURCE = `#version 300 es
 layout(location = 0) in vec3 vertexPosition;
-layout(location = 3) in uvec4 vertexJoints;
-layout(location = 4) in vec4 vertexWeights;
+layout(location = 5) in vec4 vertexJoints;
+layout(location = 6) in vec4 vertexWeights;
 uniform mat4 modelMatrix;
 uniform mat4 lightViewProjectionMatrix;
 ${JOINT_BLOCK_GLSL}
@@ -227,10 +247,10 @@ void main() {
 	vec3 morphedPosition = vertexPosition;
 	vec3 morphedNormal = vec3(0.0, 1.0, 0.0);
 	applyMorphTargets(morphedPosition, morphedNormal);
-	mat4 skinMatrix = vertexWeights.x * jointMatrices[vertexJoints.x]
-		+ vertexWeights.y * jointMatrices[vertexJoints.y]
-		+ vertexWeights.z * jointMatrices[vertexJoints.z]
-		+ vertexWeights.w * jointMatrices[vertexJoints.w];
+	mat4 skinMatrix = vertexWeights.x * jointMatrices[int(vertexJoints.x)]
+		+ vertexWeights.y * jointMatrices[int(vertexJoints.y)]
+		+ vertexWeights.z * jointMatrices[int(vertexJoints.z)]
+		+ vertexWeights.w * jointMatrices[int(vertexJoints.w)];
 	gl_Position = lightViewProjectionMatrix * modelMatrix * skinMatrix * vec4(morphedPosition, 1.0);
 }
 `;
@@ -242,11 +262,11 @@ void main() {
 }
 `;
 
-// 와이어프레임 버텍스 셰이더. (모프 + 스키닝을 그대로 따르는 선 출력)
+// 와이어프레임 버텍스 셰이더. (모프 + 스키닝을 그대로 따르는 선 출력, 엔진 표준 꼭짓점 꼴)
 const SKINNED_WIREFRAME_VERTEXSHADER_SOURCE = `#version 300 es
 layout(location = 0) in vec3 vertexPosition;
-layout(location = 3) in uvec4 vertexJoints;
-layout(location = 4) in vec4 vertexWeights;
+layout(location = 5) in vec4 vertexJoints;
+layout(location = 6) in vec4 vertexWeights;
 uniform mat4 modelMatrix;
 uniform mat4 viewProjectionMatrix;
 ${JOINT_BLOCK_GLSL}
@@ -255,10 +275,10 @@ void main() {
 	vec3 morphedPosition = vertexPosition;
 	vec3 morphedNormal = vec3(0.0, 1.0, 0.0);
 	applyMorphTargets(morphedPosition, morphedNormal);
-	mat4 skinMatrix = vertexWeights.x * jointMatrices[vertexJoints.x]
-		+ vertexWeights.y * jointMatrices[vertexJoints.y]
-		+ vertexWeights.z * jointMatrices[vertexJoints.z]
-		+ vertexWeights.w * jointMatrices[vertexJoints.w];
+	mat4 skinMatrix = vertexWeights.x * jointMatrices[int(vertexJoints.x)]
+		+ vertexWeights.y * jointMatrices[int(vertexJoints.y)]
+		+ vertexWeights.z * jointMatrices[int(vertexJoints.z)]
+		+ vertexWeights.w * jointMatrices[int(vertexJoints.w)];
 	gl_Position = viewProjectionMatrix * modelMatrix * skinMatrix * vec4(morphedPosition, 1.0);
 }
 `;
@@ -275,11 +295,46 @@ void main() {
 
 
 //==============================================================================
+// PBR 셰이더의 패스 하나 소스 짓기. (LIT_SHADER 의 소스 짓기, 키워드 없음, 해 그림자 거르기 변형은 렌더러가 정의를 끼운다)
+//==============================================================================
+/**
+ * @param { object } request - Shader.readProgramSources 가 푼 요청.
+ * @returns { object | null } { vertexShader, fragmentShader, attributeLocationTable } (forward 와 shadowCaster 밖이면 null)
+ */
+function composeLitShaderSources(request) {
+	switch (request.pass) {
+		case ShaderPass.forward: {
+			return { vertexShader: SKINNED_VERTEXSHADER_SOURCE.trim(), fragmentShader: SKINNED_FRAGMENTSHADER_SOURCE.trim(), attributeLocationTable: null };
+		}
+		case ShaderPass.shadowCaster: {
+			return { vertexShader: SKINNED_DEPTH_VERTEXSHADER_SOURCE.trim(), fragmentShader: SKINNED_DEPTH_FRAGMENTSHADER_SOURCE.trim(), attributeLocationTable: null };
+		}
+		default: {
+			return null;
+		}
+	}
+}
+
+// PBR 셰이더. (ShaderLibrary 의 "vanilla/lit", 스키닝과 모프를 받는 메탈릭 러프니스 몸과 그림자 깊이, 키워드 없음)
+// - SkinnedModelRenderer 가 이 셰이더의 소스로 그린다. 셈을 공통 조명 조각과 LitMaterial 로 옮기는 것은 뒤 단계다.
+const LIT_SHADER = new Shader({
+	name: "vanilla/lit",
+	passList: [ShaderPass.forward, ShaderPass.shadowCaster],
+	composeSources: composeLitShaderSources,
+});
+ShaderLibrary.register(LIT_SHADER);
+
+
+//==============================================================================
 // 스킨드 모델 렌더러. (스키닝 PBR 셰이더 템플릿 + 환경 상태 소유, 씬당 하나)
 // - SkinnedModel 은 데이터/포즈만 갖고, 렌더링은 이 객체가 모델 인스턴스를 받아 수행한다.
 // - 환경 상태(섀도우 맵 / 태양 / 안개)는 모델이 아닌 렌더러에 설정한다. 섀도우 맵이 없으면 섀도우 유닛에 1x1 비교 깊이 텍스처를 묶는다.
 // - 프래그먼트 셰이더 소스를 주입하면 같은 스키닝/모프 버텍스 경로 위에 다른 셰이딩 템플릿을 세울 수 있다.
 //   (파생 렌더러는 use() 후 고유 유니폼을 설정하고 draw() 를 호출한다)
+// - 카메라 상대 렌더링: setRenderOrigin(렌더 원점) 뒤의 그리기는 모델 행렬과 카메라 자리에서 그 원점을 64 비트 수로 뺀 값을 올린다. (ToonRenderer.setCameraRelativeRendering 과 같은 꼴)
+//   보기와 투영은 그 원점을 뺀 점을 받는 것(Camera3D.getRelativeViewProjectionMatrix), 그림자 행렬도 같은 원점의 것(ShadowMap.getRelativeLightViewProjectionMatrix)을 준다.
+//   그리기의 worldOffset [x, y, z] 은 모델 행렬 앞에 거는 64 비트 월드 옮김이다. (큰 자리는 행렬 밖에 두어 32 비트 걸음으로 끊기지 않는다)
+//   원점을 주지 않고(null, 기본) worldOffset 도 없으면 예전과 같은 값을 올린다.
 //==============================================================================
 /**
  * @example <caption>GLB 모델 하나를 태양과 안개 아래 그리기</caption>
@@ -324,6 +379,7 @@ export class SkinnedModelRenderer extends Object {
 	// 멤버 변수 목록.
 	//==============================================================================
 	/** @private @type { WebGL2RenderingContext } */ #webGL2RenderingContext;
+	/** @private @type { Shader | null } */ #shader; // 그리는 셰이더. (대체 소스로 그리면 null)
 	/** @private @type { ShaderProgram } */ #shaderProgram;
 	/** @private @type { ShaderProgram } */ #depthShaderProgram;
 	/** @private @type { ShaderProgram } */ #wireframeShaderProgram;
@@ -337,6 +393,20 @@ export class SkinnedModelRenderer extends Object {
 	/** @private @type { number[] } */ #sunDirection;
 	/** @private @type { number[] } */ #fogColor;
 	/** @private @type { number[] } */ #fogRange;
+	/** @private @type { Array<number> } */ #renderOrigin = ZERO_RENDER_ORIGIN; // 렌더 원점. ([x, y, z] 64 비트 수, setRenderOrigin, 카메라 상대가 아니면 [0, 0, 0])
+	/** @private @type { boolean } */ #isRelativePass = false; // 렌더 원점을 뺀 값으로 그리는지.
+	/** @private @type { Float32Array } */ #shiftedModelElements = new System.Float32Array(16); // 렌더 원점과 worldOffset 으로 옮긴 모델 행렬 칸. (다시 쓴다)
+	/** @private @type { string } */ #fragmentShaderSource; // 본 패스 프래그먼트 원본. (그림자 거르기 변형을 지을 때 앞에 정의를 넣는다)
+	/** @private @type { string } */ #vertexShaderSource; // 본 패스 버텍스 원본.
+	/** @private @type { Map<string, ShaderProgram> } */ #filterShaderPrograms = new System.Map(); // 그림자 거르기 변형 프로그램. (SHADOW_FILTER_HARD, SHADOW_FILTER_PCSS 정의, 처음 쓸 때 짓는다)
+	/** @private @type { string } */ #shadowFilter = ShadowFilter.pcf3x3; // 해 그림자 거르기. (ShadowFilter)
+	/** @private @type { boolean } */ #isShadowFilterQualityFollowing = true; // 거르기가 품질 항목 shadowFilter 를 따르는지. (setShadowFilter 를 부르면 끈다)
+	/** @private @type { boolean } */ #isShadowEnabled = true; // 해 그림자를 받는지. (품질 항목 shadowEnabled, 꺼지면 setShadowMap 으로 받은 그림자를 읽지 않는다)
+	/** @private @type { boolean } */ #isShadowEnabledQualityFollowing = true; // 해 그림자 받기가 품질 항목 shadowEnabled 를 따르는지. (setShadowEnabled 를 부르면 끈다)
+	/** @private @type { number } */ #appliedQualityChangeSerial = -1; // 마지막으로 건 품질 설정의 바뀜 차례 번호. (-1 이면 다음에 건다)
+	/** @private @type { number } */ #lightAngularRadius = DEFAULT_SHADOW_LIGHT_ANGULAR_RADIUS; // PCSS 빛 각반지름. (라디안, setShadowMap 의 넷째 인자)
+	/** @private @type { WebGLSampler | null } */ #shadowDepthSampler = null; // PCSS 변형이 그림자 유닛을 날 깊이로 읽을 때 묶는 샘플러 객체. (처음 쓸 때 짓는다)
+	/** @private @type { WeakMap<ShaderProgram, object | null> } */ #vertexLayoutTable = new System.WeakMap(); // 프로그램마다 읽는 꼭짓점 꼴. (SkinnedModel.readVertexLayout, 표준 꼴이면 null, 처음 그릴 때 읽는다)
 
 	//==============================================================================
 	// 생성.
@@ -345,7 +415,8 @@ export class SkinnedModelRenderer extends Object {
 	 * @constructor
 	 * @param { WebGL2RenderingContext } webGL2RenderingContext WebGL2 렌더링 컨텍스트.
 	 * @param { string | null } fragmentShaderSource 대체 프래그먼트 셰이더 소스. (null 이면 기본 PBR)
-	 * @param { string | null } vertexShaderSource 대체 버텍스 셰이더 소스. (null 이면 기본 스키닝, 같은 어트리뷰트 / 출력 규약을 지켜야 한다)
+	 * @param { string | null } vertexShaderSource 대체 버텍스 셰이더 소스. (null 이면 기본 스키닝, 같은 출력 규약을 지켜야 한다. 어트리뷰트는 이름으로 찾아 붙인다: 엔진 표준 꼭짓점 꼴 ATTRIBUTE_LOCATIONS_3D 의 vertexPosition 0, vertexNormal 1, vertexJoints 5(vec4), vertexWeights 6, vertexUv 12(xy UV, zw 2 번 UV)면 드로어블의 버텍스 어레이로 그대로 그리고, 옛 꼴(vertexTextureCoordinate 2, vertexJoints 3 의 uvec4, vertexWeights 4)이나 다른 자리면 그 자리와 형식에 맞춘 버텍스 어레이를 따로 지어 그린다)
+	 * @param { Shader | null } [shader] 그릴 셰이더. (기본 null 이면 대체 소스가 없을 때 "vanilla/lit", 주면 그 셰이더의 forward 와 shadowCaster 패스로 그리고 대체 소스가 있으면 그것이 먼저다)
 	 * @example <caption>같은 스키닝 경로 위에 다른 프래그먼트 셰이더 세우기</caption>
 	 * import { SkinnedModel, SkinnedModelRenderer } from "./build/vanilla.js";
 	 *
@@ -369,14 +440,21 @@ export class SkinnedModelRenderer extends Object {
 	 * const drawableList = skinnedModel.getDrawableList();
 	 * console.log(drawableList.length);
 	 */
-	constructor(webGL2RenderingContext, fragmentShaderSource = null, vertexShaderSource = null) {
+	constructor(webGL2RenderingContext, fragmentShaderSource = null, vertexShaderSource = null, shader = null) {
 		super();
 
-		const resolvedFragmentShaderSource = fragmentShaderSource ? fragmentShaderSource : SKINNED_FRAGMENTSHADER_SOURCE;
-		const resolvedVertexShaderSource = vertexShaderSource ? vertexShaderSource : SKINNED_VERTEXSHADER_SOURCE;
+		const isSourceReplaced = Boolean(fragmentShaderSource) || Boolean(vertexShaderSource);
+		const drawShader = shader !== null ? shader : LIT_SHADER;
+		const forwardSources = drawShader.readProgramSources({ pass: ShaderPass.forward });
+		const shadowCasterSources = drawShader.readProgramSources({ pass: ShaderPass.shadowCaster });
+		const resolvedFragmentShaderSource = fragmentShaderSource ? fragmentShaderSource : forwardSources.fragmentShader;
+		const resolvedVertexShaderSource = vertexShaderSource ? vertexShaderSource : forwardSources.vertexShader;
 		this.#webGL2RenderingContext = webGL2RenderingContext;
-		this.#shaderProgram = new ShaderProgram(webGL2RenderingContext, resolvedVertexShaderSource.trim(), resolvedFragmentShaderSource.trim());
-		this.#depthShaderProgram = new ShaderProgram(webGL2RenderingContext, SKINNED_DEPTH_VERTEXSHADER_SOURCE.trim(), SKINNED_DEPTH_FRAGMENTSHADER_SOURCE.trim());
+		this.#shader = shader !== null || !isSourceReplaced ? drawShader : null;
+		this.#fragmentShaderSource = resolvedFragmentShaderSource.trim();
+		this.#vertexShaderSource = resolvedVertexShaderSource.trim();
+		this.#shaderProgram = new ShaderProgram(webGL2RenderingContext, this.#vertexShaderSource, this.#fragmentShaderSource);
+		this.#depthShaderProgram = new ShaderProgram(webGL2RenderingContext, shadowCasterSources.vertexShader, shadowCasterSources.fragmentShader);
 		this.#wireframeShaderProgram = new ShaderProgram(webGL2RenderingContext, SKINNED_WIREFRAME_VERTEXSHADER_SOURCE.trim(), SKINNED_WIREFRAME_FRAGMENTSHADER_SOURCE.trim());
 		this.#shadowMapTexture = null;
 		this.#jointBlockBuffer = new JointBlockBuffer(webGL2RenderingContext);
@@ -434,19 +512,23 @@ export class SkinnedModelRenderer extends Object {
 	 * @param { number } cameraX 카메라 월드 X.
 	 * @param { number } cameraY 카메라 월드 Y.
 	 * @param { number } cameraZ 카메라 월드 Z.
+	 * @param { Array<number> | null } [worldOffset] 모델 행렬 앞에 거는 64 비트 월드 옮김. ([x, y, z], 기본 null 이면 없음, 머리말의 카메라 상대 렌더링)
 	 */
-	draw(skinnedModel, viewProjectionElements, modelMatrixElements, cameraX, cameraY, cameraZ) {
+	draw(skinnedModel, viewProjectionElements, modelMatrixElements, cameraX, cameraY, cameraZ, worldOffset = null) {
+		this.followQualitySettings();
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
-		const shaderProgram = this.getShaderProgram();
+		const shaderProgram = this.getActiveShaderProgram();
 		shaderProgram.useProgram();
 		const viewProjectionLocation = shaderProgram.getUniformLocation("viewProjectionMatrix");
 		webGL2RenderingContext.uniformMatrix4fv(viewProjectionLocation, false, viewProjectionElements);
 		const modelMatrixLocation = shaderProgram.getUniformLocation("modelMatrix");
-		webGL2RenderingContext.uniformMatrix4fv(modelMatrixLocation, false, modelMatrixElements);
+		const shiftedModelElements = this.readShiftedModelElements(modelMatrixElements, worldOffset);
+		webGL2RenderingContext.uniformMatrix4fv(modelMatrixLocation, false, shiftedModelElements);
 		const sunDirectionLocation = shaderProgram.getUniformLocation("sunDirection");
 		webGL2RenderingContext.uniform3f(sunDirectionLocation, this.#sunDirection[0], this.#sunDirection[1], this.#sunDirection[2]);
 		const cameraPositionLocation = shaderProgram.getUniformLocation("cameraPosition");
-		webGL2RenderingContext.uniform3f(cameraPositionLocation, cameraX, cameraY, cameraZ);
+		const renderOrigin = this.#renderOrigin;
+		webGL2RenderingContext.uniform3f(cameraPositionLocation, cameraX - renderOrigin[0], cameraY - renderOrigin[1], cameraZ - renderOrigin[2]);
 		const fogColorLocation = shaderProgram.getUniformLocation("fogColor");
 		webGL2RenderingContext.uniform3f(fogColorLocation, this.#fogColor[0], this.#fogColor[1], this.#fogColor[2]);
 		const fogRangeLocation = shaderProgram.getUniformLocation("fogRange");
@@ -454,7 +536,7 @@ export class SkinnedModelRenderer extends Object {
 
 		// 섀도우 맵 수신. (섀도우 샘플러 타입 불일치로 드로우가 무효화되지 않도록 강도와 무관하게 항상 바인드)
 		const shadowStrengthLocation = shaderProgram.getUniformLocation("shadowStrength");
-		if (this.#shadowMapTexture && this.#lightViewProjectionElements) {
+		if (this.#isShadowEnabled && this.#shadowMapTexture && this.#lightViewProjectionElements) {
 			const lightViewProjectionLocation = shaderProgram.getUniformLocation("lightViewProjectionMatrix");
 			webGL2RenderingContext.uniformMatrix4fv(lightViewProjectionLocation, false, this.#lightViewProjectionElements);
 			const shadowMapTextureLocation = shaderProgram.getUniformLocation("shadowMapTexture");
@@ -474,6 +556,8 @@ export class SkinnedModelRenderer extends Object {
 			webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, this.#emptyShadowTexture);
 			webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
 		}
+		const isShadowDepthRead = this.applyShadowFilterUniforms(shaderProgram);
+		const vertexLayout = this.readVertexLayout(shaderProgram);
 
 		const skinList = skinnedModel.getSkinList();
 		const drawableList = skinnedModel.getDrawableList();
@@ -481,8 +565,8 @@ export class SkinnedModelRenderer extends Object {
 			const skin = skinList[drawable.skinIndex];
 			this.uploadJointMatrices(skin.jointMatrixArray);
 			this.applyMorphUniforms(shaderProgram, drawable);
-			drawable.material.apply();
-			webGL2RenderingContext.bindVertexArray(drawable.vertexArray);
+			drawable.material.apply(shaderProgram);
+			webGL2RenderingContext.bindVertexArray(skinnedModel.readDrawableVertexArray(drawable, vertexLayout));
 			if (drawable.isIndexed) {
 				webGL2RenderingContext.drawElements(webGL2RenderingContext.TRIANGLES, drawable.indexCount, drawable.indexComponentType, drawable.indexByteOffset);
 			}
@@ -491,6 +575,50 @@ export class SkinnedModelRenderer extends Object {
 			}
 		}
 		webGL2RenderingContext.bindVertexArray(null);
+		if (isShadowDepthRead) {
+			this.bindShadowDepthSampler(false);
+		}
+	}
+
+	//==============================================================================
+	// 그림자 거르기 유니폼 적용. (PCSS 변형이면 거르기 값을 넣고 그림자 유닛에 비교를 끈 샘플러 객체를 묶는다, 그린 뒤 bindShadowDepthSampler(false) 로 푼다)
+	// - 파생 렌더러가 본 패스에서 같이 쓴다. (HumanSkinRenderer.drawPass)
+	//==============================================================================
+	/**
+	 * @param { ShaderProgram } shaderProgram - use 한 본 패스 프로그램. (getActiveShaderProgram)
+	 * @returns { boolean } 샘플러 객체를 묶었으면 true.
+	 * @private
+	 */
+	applyShadowFilterUniforms(shaderProgram) {
+		if (shaderProgram !== this.#filterShaderPrograms.get("SHADOW_FILTER_PCSS")) {
+			return false;
+		}
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		const lightViewProjectionElements = this.#lightViewProjectionElements;
+		const resolution = 1 / System.Math.max(1e-6, this.#shadowTexelSize);
+		const settings = lightViewProjectionElements !== null ? readShadowFilterSettings(lightViewProjectionElements, resolution, this.#shadowFilter, this.#lightAngularRadius) : readShadowFilterSettings(null, 1, ShadowFilter.pcf3x3);
+		webGL2RenderingContext.uniform4f(shaderProgram.getUniformLocation("shadowFilterSettings"), settings[0], settings[1], settings[2], settings[3]);
+		this.bindShadowDepthSampler(true);
+		return true;
+	}
+
+	//==============================================================================
+	// 그림자 유닛(1)의 샘플러 객체 걸기. (PCSS 변형이면 비교를 끈 샘플러 객체, 아니면 풀어 텍스처의 비교 설정으로 읽게)
+	//==============================================================================
+	/**
+	 * @param { boolean } isShadowDepthRead - 그림자를 날 깊이로 읽는 프로그램인지.
+	 * @private
+	 */
+	bindShadowDepthSampler(isShadowDepthRead) {
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		if (!isShadowDepthRead) {
+			webGL2RenderingContext.bindSampler(1, null);
+			return;
+		}
+		if (this.#shadowDepthSampler === null) {
+			this.#shadowDepthSampler = createShadowDepthSampler(webGL2RenderingContext);
+		}
+		webGL2RenderingContext.bindSampler(1, this.#shadowDepthSampler);
 	}
 
 	//==============================================================================
@@ -498,24 +626,27 @@ export class SkinnedModelRenderer extends Object {
 	//==============================================================================
 	/**
 	 * @param { SkinnedModel } skinnedModel 그림자를 드리울 모델.
-	 * @param { Float32Array } lightViewProjectionElements 광원 뷰 투영 행렬 원소. (열 우선 4x4)
+	 * @param { Float32Array } lightViewProjectionElements 광원 뷰 투영 행렬 원소. (열 우선 4x4, 렌더 원점을 정했으면 그 원점을 뺀 점을 받는 것)
 	 * @param { Float32Array } modelMatrixElements 모델 월드 행렬 원소. (열 우선 4x4)
+	 * @param { Array<number> | null } [worldOffset] 모델 행렬 앞에 거는 64 비트 월드 옮김. ([x, y, z], 기본 null 이면 없음)
 	 */
-	drawDepth(skinnedModel, lightViewProjectionElements, modelMatrixElements) {
+	drawDepth(skinnedModel, lightViewProjectionElements, modelMatrixElements, worldOffset = null) {
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
 		const depthShaderProgram = this.getDepthShaderProgram();
 		depthShaderProgram.useProgram();
 		const lightViewProjectionLocation = depthShaderProgram.getUniformLocation("lightViewProjectionMatrix");
 		webGL2RenderingContext.uniformMatrix4fv(lightViewProjectionLocation, false, lightViewProjectionElements);
 		const modelMatrixLocation = depthShaderProgram.getUniformLocation("modelMatrix");
-		webGL2RenderingContext.uniformMatrix4fv(modelMatrixLocation, false, modelMatrixElements);
+		const shiftedModelElements = this.readShiftedModelElements(modelMatrixElements, worldOffset);
+		webGL2RenderingContext.uniformMatrix4fv(modelMatrixLocation, false, shiftedModelElements);
+		const vertexLayout = this.readVertexLayout(depthShaderProgram);
 		const skinList = skinnedModel.getSkinList();
 		const drawableList = skinnedModel.getDrawableList();
 		for (const drawable of drawableList) {
 			const skin = skinList[drawable.skinIndex];
 			this.uploadJointMatrices(skin.jointMatrixArray);
 			this.applyMorphUniforms(depthShaderProgram, drawable);
-			webGL2RenderingContext.bindVertexArray(drawable.vertexArray);
+			webGL2RenderingContext.bindVertexArray(skinnedModel.readDrawableVertexArray(drawable, vertexLayout));
 			if (drawable.isIndexed) {
 				webGL2RenderingContext.drawElements(webGL2RenderingContext.TRIANGLES, drawable.indexCount, drawable.indexComponentType, drawable.indexByteOffset);
 			}
@@ -538,6 +669,7 @@ export class SkinnedModelRenderer extends Object {
 	 * @param { number } green 선 초록. (0 ~ 1)
 	 * @param { number } blue 선 파랑. (0 ~ 1)
 	 * @param { number } alpha 선 알파. (0 ~ 1, 섞기는 호출자가 켠다)
+	 * @param { Array<number> | null } [worldOffset] 모델 행렬 앞에 거는 64 비트 월드 옮김. ([x, y, z], 기본 null 이면 없음)
 	 * @example <caption>본 패스 위에 반투명 선 얹기</caption>
 	 * import { SkinnedModel, SkinnedModelRenderer, Camera3D, Matrix4, Vector3 } from "./build/vanilla.js";
 	 *
@@ -564,14 +696,15 @@ export class SkinnedModelRenderer extends Object {
 	 * webGL2RenderingContext.depthFunc(webGL2RenderingContext.LESS);
 	 * webGL2RenderingContext.disable(webGL2RenderingContext.BLEND);
 	 */
-	drawWireframe(skinnedModel, viewProjectionElements, modelMatrixElements, red, green, blue, alpha) {
+	drawWireframe(skinnedModel, viewProjectionElements, modelMatrixElements, red, green, blue, alpha, worldOffset = null) {
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
 		const wireframeShaderProgram = this.getWireframeShaderProgram();
 		wireframeShaderProgram.useProgram();
 		const viewProjectionLocation = wireframeShaderProgram.getUniformLocation("viewProjectionMatrix");
 		webGL2RenderingContext.uniformMatrix4fv(viewProjectionLocation, false, viewProjectionElements);
 		const modelMatrixLocation = wireframeShaderProgram.getUniformLocation("modelMatrix");
-		webGL2RenderingContext.uniformMatrix4fv(modelMatrixLocation, false, modelMatrixElements);
+		const shiftedModelElements = this.readShiftedModelElements(modelMatrixElements, worldOffset);
+		webGL2RenderingContext.uniformMatrix4fv(modelMatrixLocation, false, shiftedModelElements);
 		const wireframeColorLocation = wireframeShaderProgram.getUniformLocation("wireframeColor");
 		webGL2RenderingContext.uniform4f(wireframeColorLocation, red, green, blue, alpha);
 		const skinList = skinnedModel.getSkinList();
@@ -624,17 +757,344 @@ export class SkinnedModelRenderer extends Object {
 	}
 
 	//==============================================================================
+	// 렌더 원점 정하기. (다음 그리기부터 모델 행렬과 카메라 자리에서 이 원점을 뺀 값을 올린다, null 이면 카메라 상대가 아니다, 기본 null, 머리말)
+	// - 보기와 투영, 그림자 행렬은 같은 원점을 뺀 점을 받는 것을 준다. 원점은 본 패스는 카메라 눈(ToonRenderer.getRenderOrigin), 깊이 패스는 그림자 초점처럼 패스마다 바꿔도 된다.
+	//==============================================================================
+	/**
+	 * @param { Array<number> | null } renderOrigin 렌더 원점. ([x, y, z] 64 비트 수나 null)
+	 * @example <caption>원점에서 백만 떨어진 모델을 카메라 상대로 그리기</caption>
+	 * import { SkinnedModel, SkinnedModelRenderer, Camera3D, Matrix4, Vector3 } from "./build/vanilla.js";
+	 *
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const skinnedModelRenderer = new SkinnedModelRenderer(webGL2RenderingContext);
+	 * const skinnedModel = await SkinnedModel.loadFromUrl(webGL2RenderingContext, "examples/ancientmountain/assets/fox.glb", skinnedModelRenderer);
+	 * skinnedModel.update(0);
+	 * const camera = new Camera3D();
+	 * camera.setPerspective(Math.PI / 3, 1, 2000);
+	 * camera.lookAt(Vector3.create(1000000, 80, 1000220), Vector3.create(1000000, 45, 1000000));
+	 * const eyePosition = camera.getEyePosition();
+	 * skinnedModelRenderer.setRenderOrigin([eyePosition.x, eyePosition.y, eyePosition.z]);
+	 * const viewProjectionElements = camera.getRelativeViewProjectionMatrix().getElements();
+	 * const modelMatrixElements = Matrix4.createIdentity().getElements();
+	 * skinnedModelRenderer.draw(skinnedModel, viewProjectionElements, modelMatrixElements, eyePosition.x, eyePosition.y, eyePosition.z, [1000000, 0, 1000000]);
+	 * console.log(skinnedModelRenderer.getRenderOrigin());
+	 */
+	setRenderOrigin(renderOrigin) {
+		if (renderOrigin === null) {
+			this.#isRelativePass = false;
+			this.#renderOrigin = ZERO_RENDER_ORIGIN;
+			return;
+		}
+		this.#isRelativePass = true;
+		this.#renderOrigin = System.Object.freeze([renderOrigin[0], renderOrigin[1], renderOrigin[2]]);
+	}
+
+	//==============================================================================
+	// 렌더 원점 반환. (카메라 상대가 아니면 [0, 0, 0])
+	//==============================================================================
+	/**
+	 * @returns { Array<number> } [x, y, z] (64 비트 수, 담아 둔 배열, 고치지 않는다)
+	 */
+	getRenderOrigin() {
+		return this.#renderOrigin;
+	}
+
+	//==============================================================================
+	// 그리기의 모델 행렬 수 읽기. (렌더 원점을 정했으면 빼고, worldOffset 이 있으면 더한다, 64 비트 수로 셈해 32 비트 칸에 한 번만 줄인다)
+	// - 둘 다 없으면 받은 수를 그대로 돌려준다. (예전과 같은 길)
+	//==============================================================================
+	/**
+	 * @param { Float32Array } modelMatrixElements 모델 월드 행렬 원소. (열 우선 4x4)
+	 * @param { Array<number> | null | undefined } worldOffset 그리기의 월드 옮김. ([x, y, z] 나 없음)
+	 * @returns { Float32Array } 올릴 모델 행렬 원소. (modelMatrixElements 나 다시 쓰는 칸)
+	 * @private
+	 */
+	readShiftedModelElements(modelMatrixElements, worldOffset) {
+		const hasWorldOffset = worldOffset !== undefined && worldOffset !== null;
+		if (!this.#isRelativePass && !hasWorldOffset) {
+			return modelMatrixElements;
+		}
+		const renderOrigin = this.#renderOrigin;
+		const shiftX = (hasWorldOffset ? worldOffset[0] : 0) - renderOrigin[0];
+		const shiftY = (hasWorldOffset ? worldOffset[1] : 0) - renderOrigin[1];
+		const shiftZ = (hasWorldOffset ? worldOffset[2] : 0) - renderOrigin[2];
+		return writeShiftedModelElements(this.#shiftedModelElements, modelMatrixElements, shiftX, shiftY, shiftZ);
+	}
+
+	//==============================================================================
 	// 섀도우 맵 설정. (본 패스에서 그림자 수신)
 	//==============================================================================
 	/**
 	 * @param { WebGLTexture | null } shadowMapTexture 섀도우 맵 깊이 텍스처. (비교 샘플링, null 이면 그림자를 받지 않는다)
-	 * @param { Float32Array | null } lightViewProjectionElements 광원 뷰 투영 행렬 원소. (null 이면 그림자를 받지 않는다)
+	 * @param { Float32Array | null } lightViewProjectionElements 광원 뷰 투영 행렬 원소. (null 이면 그림자를 받지 않는다, 렌더 원점을 정했으면 그 원점을 뺀 점을 받는 것, ShadowMap.getRelativeLightViewProjectionMatrix)
 	 * @param { number } texelSize 섀도우 맵 한 텍셀의 텍스처 좌표 크기. (1 / 해상도, 표본 간격)
+	 * @param { number } [lightAngularRadius] PCSS 빛 각반지름. (라디안, ShadowMap.getLightAngularRadius, 품질 항목 shadowFilter 가 PCSS 일 때만 쓴다, 기본 DEFAULT_SHADOW_LIGHT_ANGULAR_RADIUS)
 	 */
-	setShadowMap(shadowMapTexture, lightViewProjectionElements, texelSize) {
+	setShadowMap(shadowMapTexture, lightViewProjectionElements, texelSize, lightAngularRadius = DEFAULT_SHADOW_LIGHT_ANGULAR_RADIUS) {
 		this.#shadowMapTexture = shadowMapTexture;
 		this.#lightViewProjectionElements = lightViewProjectionElements;
 		this.#shadowTexelSize = texelSize;
+		this.#lightAngularRadius = lightAngularRadius;
+	}
+
+	//==============================================================================
+	// 해 그림자 거르기 설정. (ShadowFilter, 처음 pcf3x3, ToonRenderer.setShadowFilter 와 같은 값)
+	// - hard 는 비교 한 번, pcf3x3 은 기본 거르기, pcss16 과 pcss32 는 PCSS 다. 치우침 반지름도 같이 따른다. (readShadowFilterRadius)
+	// - 본 패스 원본에 SHADOW_FILTER_HARD, SHADOW_FILTER_PCSS 이름이 있으면 그 정의를 넣은 변형을 처음 쓸 때 짓는다. (기본 PBR, HumanSkinRenderer)
+	//   이름이 없는 대체 원본은 어느 거르기든 그 원본 그대로 그린다. (원본이 거르기를 정한다)
+	// - 부르면 품질 항목 shadowFilter 를 따르지 않고 이 값을 쓴다. (다시 따르게 하려면 setQualityFollowing)
+	//==============================================================================
+	/**
+	 * @param { string } shadowFilter - ShadowFilter. (모르는 값이면 pcf3x3)
+	 * @example <caption>스키닝 모델의 그림자를 PCSS 로</caption>
+	 * import { SkinnedModelRenderer, ShadowFilter } from "./vanilla.js";
+	 * const renderer = new SkinnedModelRenderer(document.createElement("canvas").getContext("webgl2"));
+	 * renderer.setShadowFilter(ShadowFilter.pcss16);
+	 * console.log(renderer.getShadowFilter(), renderer.getActiveShaderProgram() !== renderer.getShaderProgram());
+	 */
+	setShadowFilter(shadowFilter) {
+		this.#isShadowFilterQualityFollowing = false;
+		this.applyShadowFilter(shadowFilter);
+	}
+
+	//==============================================================================
+	// 해 그림자 거르기 걸기. (따름을 건드리지 않는다)
+	//==============================================================================
+	/**
+	 * @param { string } shadowFilter - ShadowFilter.
+	 * @private
+	 */
+	applyShadowFilter(shadowFilter) {
+		this.#shadowFilter = System.Object.values(ShadowFilter).includes(shadowFilter) ? shadowFilter : ShadowFilter.pcf3x3;
+	}
+
+	//==============================================================================
+	// 해 그림자 거르기 반환.
+	//==============================================================================
+	/**
+	 * @returns { string } ShadowFilter.
+	 */
+	getShadowFilter() {
+		return this.#shadowFilter;
+	}
+
+	//==============================================================================
+	// 해 그림자 받기 설정. (끄면 setShadowMap 으로 받은 그림자를 그대로 두고 읽지 않는다, ToonRenderer.setShadowEnabled 와 같은 값)
+	// - 드리우개 패스(drawDepth)는 게임이 돌리니, 끈 동안 건너뛰려면 게임이 isShadowEnabled 를 보고 건너뛴다.
+	// - 부르면 품질 항목 shadowEnabled 를 따르지 않고 이 값을 쓴다. (다시 따르게 하려면 setQualityFollowing)
+	//==============================================================================
+	/**
+	 * @param { boolean } isEnabled - 받을지.
+	 * @example <caption>그림자 받기를 끄고 드리우개 패스도 건너뛰기</caption>
+	 * import { SkinnedModelRenderer } from "./vanilla.js";
+	 * const renderer = new SkinnedModelRenderer(document.createElement("canvas").getContext("webgl2"));
+	 * renderer.setShadowEnabled(false);
+	 * if (renderer.isShadowEnabled()) {
+	 * 	throw new Error("shadow should be off");
+	 * }
+	 */
+	setShadowEnabled(isEnabled) {
+		this.#isShadowEnabledQualityFollowing = false;
+		this.#isShadowEnabled = isEnabled === true;
+	}
+
+	//==============================================================================
+	// 해 그림자를 받는지 반환. (품질 따름은 그리기 입구에서 걸린다, 드리우개 패스 앞에서 부르면 그 자리에서 따른다)
+	//==============================================================================
+	/**
+	 * @returns { boolean } 받으면 true.
+	 */
+	isShadowEnabled() {
+		this.followQualitySettings();
+		return this.#isShadowEnabled;
+	}
+
+	//==============================================================================
+	// 이번 그리기에 쓸 본 패스 프로그램 반환. (해 그림자 거르기의 변형, 원본에 변형 이름이 없거나 pcf3x3 이면 getShaderProgram 과 같다)
+	// - 같은 원본에 정의만 넣은 프로그램이라 유니폼 이름이 같다. 머티리얼은 Material.apply(이 프로그램) 으로 넣는다.
+	//==============================================================================
+	/**
+	 * @returns { ShaderProgram } 본 패스 셰이딩 프로그램.
+	 */
+	getActiveShaderProgram() {
+		const defineName = this.readShadowFilterDefineName();
+		if (defineName === null) {
+			return this.#shaderProgram;
+		}
+		return this.readFilterShaderProgram(defineName);
+	}
+
+	//==============================================================================
+	// 거르기 변형 프로그램 꺼내기. (처음 부를 때 짓는다)
+	//==============================================================================
+	/**
+	 * @param { string } defineName - 변형 정의 이름. (SHADOW_FILTER_HARD, SHADOW_FILTER_PCSS)
+	 * @returns { ShaderProgram } 본 패스 셰이딩 프로그램.
+	 * @private
+	 */
+	readFilterShaderProgram(defineName) {
+		let shaderProgram = this.#filterShaderPrograms.get(defineName);
+		if (shaderProgram === undefined) {
+			const fragmentShaderSource = this.#fragmentShaderSource.replace(/^(#version[^\n]*\n)/, `$1#define ${defineName}\n`);
+			shaderProgram = new ShaderProgram(this.#webGL2RenderingContext, this.#vertexShaderSource, fragmentShaderSource);
+			this.#filterShaderPrograms.set(defineName, shaderProgram);
+		}
+		return shaderProgram;
+	}
+
+	//==============================================================================
+	// 지금 거르기의 변형 정의 이름. (원본에 그 이름이 없거나 pcf3x3 이면 null)
+	//==============================================================================
+	/**
+	 * @param { string } [shadowFilter] - ShadowFilter. (기본은 지금 거르기)
+	 * @returns { string | null } SHADOW_FILTER_HARD, SHADOW_FILTER_PCSS 나 null.
+	 * @private
+	 */
+	readShadowFilterDefineName(shadowFilter = this.#shadowFilter) {
+		let defineName = null;
+		if (shadowFilter === ShadowFilter.hard) {
+			defineName = "SHADOW_FILTER_HARD";
+		}
+		else if (shadowFilter === ShadowFilter.pcss16 || shadowFilter === ShadowFilter.pcss32) {
+			defineName = "SHADOW_FILTER_PCSS";
+		}
+		if (defineName === null || !this.#fragmentShaderSource.includes(defineName)) {
+			return null;
+		}
+		return defineName;
+	}
+
+	//==============================================================================
+	// 그릴 때 쓸 본 패스 변형을 그리지 않고 미리 짓기. (유니티 ShaderVariantCollection.WarmUp 꼴)
+	// - 본 패스, 그림자 깊이, 선은 생성 때 짓는다. 처음 쓸 때 짓는 것은 해 그림자 거르기의 변형(SHADOW_FILTER_HARD, SHADOW_FILTER_PCSS)이라 그것을 앞당긴다.
+	// - 지금 거르기(품질 단계를 따르면 지금 품질 값을 먼저 건다)와 shadowFilterList 의 거르기 가운데 원본에 그 변형이 있고 아직 짓지 않은 것을 칸으로 맡긴다.
+	// - 칸은 걸음마다 SHADER_PREWARM_FINISH_PER_STEP 개까지 그 자리에서 짓는다. ShaderProgramPrewarmGroup 에 넣으면 그 update 의 시간 예산 안에서 짓는다. (HumanSkinRenderer 도 같다)
+	//==============================================================================
+	/**
+	 * @param { Array<string> } [shadowFilterList] - 더 지을 거르기. (ShadowFilter 의 값, 품질 단계를 바꿀 때 쓸 것, 기본 빈 배열)
+	 * @returns { ShaderProgramPrewarm } 미리 짓기의 진행. (isReady, wait, getProgress)
+	 * @example <caption>그림자 품질 단계를 바꿀 때 쓸 PCSS 변형까지 미리 짓기</caption>
+	 * import { SkinnedModelRenderer, ShadowFilter } from "./vanilla.js";
+	 * const renderer = new SkinnedModelRenderer(document.createElement("canvas").getContext("webgl2"));
+	 * renderer.setShadowFilter(ShadowFilter.hard);
+	 * const prewarm = renderer.prewarm([ShadowFilter.pcss16]);
+	 * prewarm.wait().then(() => {
+	 * 	if (!prewarm.isReady() || prewarm.getTotalCount() !== 2) {
+	 * 		throw new Error("skinned prewarm " + prewarm.getTotalCount());
+	 * 	}
+	 * });
+	 */
+	prewarm(shadowFilterList = []) {
+		this.followQualitySettings();
+		const unitList = [];
+		for (const shadowFilter of [this.#shadowFilter, ...shadowFilterList]) {
+			const defineName = this.readShadowFilterDefineName(shadowFilter);
+			if (defineName !== null && !this.#filterShaderPrograms.has(defineName) && !unitList.includes(defineName)) {
+				unitList.push(defineName);
+			}
+		}
+		return new ShaderProgramPrewarm((pendingUnitList) => this.advancePrewarm(pendingUnitList), unitList);
+	}
+
+	//==============================================================================
+	// 미리 짓기 한 걸음. (거르기 변형을 SHADER_PREWARM_FINISH_PER_STEP 개까지 그 자리에서 짓고 뺀다)
+	//==============================================================================
+	/**
+	 * @param { Array<string> } unitList - prewarm 이 맡긴 변형 정의 이름. (끝낸 것은 이 배열에서 뺀다)
+	 * @returns { boolean } 모두 끝났으면 true.
+	 * @private
+	 */
+	advancePrewarm(unitList) {
+		let finishBudget = SHADER_PREWARM_FINISH_PER_STEP;
+		while (finishBudget > 0 && unitList.length > 0) {
+			const defineName = unitList.shift();
+			finishBudget -= 1;
+			try {
+				this.readFilterShaderProgram(defineName);
+			}
+			catch (error) {
+				// 컨텍스트를 잃은 탓 같은 것은 그릴 때 다시 짓고 알린다.
+			}
+		}
+		return unitList.length === 0;
+	}
+
+	//==============================================================================
+	// 그림자 치우침 반지름 반환. (텍셀, 지금 거르기의 readShadowFilterRadius, 파생 렌더러의 셰이더 치우침을 같은 셈으로 맞출 때)
+	//==============================================================================
+	/**
+	 * @returns { number } 반지름. (hard 1, 나머지 1.5)
+	 */
+	getShadowFilterRadius() {
+		return readShadowFilterRadius(this.#shadowFilter);
+	}
+
+	//==============================================================================
+	// 품질 항목을 따를지 설정. (유니티 카메라의 'Use settings from Render Pipeline Asset' 꼴)
+	// - 스키닝 모델 렌더러가 따르는 항목은 shadowEnabled, shadowFilter 둘이다. 다른 항목은 무시한다.
+	// - true 면 다음 그리기 입구에서 품질 설정의 지금 값을 다시 건다. false 면 지금 값을 그대로 둔다. 엔진이 없으면 따르지 않고 지금 값을 쓴다.
+	//==============================================================================
+	/**
+	 * @param { string } item - 품질 항목. (QualityItem.shadowEnabled, QualityItem.shadowFilter)
+	 * @param { boolean } isFollowing - 따를지.
+	 */
+	setQualityFollowing(item, isFollowing) {
+		if (item === QualityItem.shadowFilter) {
+			this.#isShadowFilterQualityFollowing = isFollowing === true;
+		}
+		else if (item === QualityItem.shadowEnabled) {
+			this.#isShadowEnabledQualityFollowing = isFollowing === true;
+		}
+		else {
+			return;
+		}
+		if (isFollowing === true) {
+			this.#appliedQualityChangeSerial = -1;
+		}
+	}
+
+	//==============================================================================
+	// 품질 항목을 따르는지 반환.
+	//==============================================================================
+	/**
+	 * @param { string } item - 품질 항목.
+	 * @returns { boolean } 따르면 true. (스키닝 모델 렌더러가 따르지 않는 항목이면 false)
+	 */
+	isQualityFollowing(item) {
+		if (item === QualityItem.shadowFilter) {
+			return this.#isShadowFilterQualityFollowing;
+		}
+		if (item === QualityItem.shadowEnabled) {
+			return this.#isShadowEnabledQualityFollowing;
+		}
+		return false;
+	}
+
+	//==============================================================================
+	// 품질 설정 따르기. (그리기 입구에서 부른다, 엔진이 있고 바뀜 차례 번호가 달라졌을 때만 건다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	followQualitySettings() {
+		if (!this.#isShadowFilterQualityFollowing && !this.#isShadowEnabledQualityFollowing) {
+			return;
+		}
+		const qualitySettings = readEngineQualitySettings();
+		if (qualitySettings === null) {
+			return;
+		}
+		const changeSerial = qualitySettings.getChangeSerial();
+		if (changeSerial === this.#appliedQualityChangeSerial) {
+			return;
+		}
+		this.#appliedQualityChangeSerial = changeSerial;
+		if (this.#isShadowFilterQualityFollowing) {
+			this.applyShadowFilter(qualitySettings.getValue(QualityItem.shadowFilter));
+		}
+		if (this.#isShadowEnabledQualityFollowing) {
+			this.#isShadowEnabled = qualitySettings.getValue(QualityItem.shadowEnabled) === true;
+		}
 	}
 
 	//==============================================================================
@@ -683,6 +1143,22 @@ export class SkinnedModelRenderer extends Object {
 	}
 
 	//==============================================================================
+	// 그리는 셰이더 반환. (기본은 "vanilla/lit", HumanSkinRenderer 는 "vanilla/skin", 대체 소스로 지었으면 null)
+	//==============================================================================
+	/**
+	 * @returns { Shader | null } 셰이더.
+	 * @example
+	 * import { SkinnedModelRenderer, ShaderLibrary } from "./vanilla.js";
+	 * const renderer = new SkinnedModelRenderer(document.createElement("canvas").getContext("webgl2"));
+	 * if (renderer.getShader() !== ShaderLibrary.find("vanilla/lit")) {
+	 * 	throw new Error("unexpected shader");
+	 * }
+	 */
+	getShader() {
+		return this.#shader;
+	}
+
+	//==============================================================================
 	// 셰이더 프로그램 반환. (스키닝 PBR 템플릿)
 	//==============================================================================
 	/**
@@ -710,6 +1186,23 @@ export class SkinnedModelRenderer extends Object {
 	 */
 	getWireframeShaderProgram() {
 		return this.#wireframeShaderProgram;
+	}
+
+	//==============================================================================
+	// 프로그램이 읽는 꼭짓점 꼴. (SkinnedModel.readVertexLayout 을 프로그램마다 한 번 읽어 담아 둔다, 표준 꼴이면 null)
+	//==============================================================================
+	/**
+	 * @param { ShaderProgram } shaderProgram 그릴 프로그램.
+	 * @returns { object | null } 꼴. (SkinnedModel.readDrawableVertexArray 에 넘긴다)
+	 * @private
+	 */
+	readVertexLayout(shaderProgram) {
+		if (this.#vertexLayoutTable.has(shaderProgram)) {
+			return this.#vertexLayoutTable.get(shaderProgram);
+		}
+		const vertexLayout = SkinnedModel.readVertexLayout(shaderProgram);
+		this.#vertexLayoutTable.set(shaderProgram, vertexLayout);
+		return vertexLayout;
 	}
 
 	//==============================================================================

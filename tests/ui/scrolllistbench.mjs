@@ -3,9 +3,9 @@
 // - 설정 창 같은 엔진만의 장면(UIScrollView 안 줄 120 개, 줄마다 둥근 바탕, 그림 칸, 글 둘, 단추 셋, 한 번에 10 줄쯤 보임)을
 //   헤드리스 크롬에서 그리며 장면 트리 그리기(super.draw)의 CPU 시간을 프레임마다 재어 가운데 값을 찍는다.
 // - 세 길을 견준다. 끔: 하위 트리 거르기를 끔(노드마다 컴포넌트 그리기만 거름), 켬: 엔진 하위 트리 거르기(기본),
-//   게임 거르기: 하위 트리 거르기를 끄고 게임이 보이지 않는 줄을 꺼 버림(광부 키우기의 ScrollCulling 과 같은 일).
+//   게임 거르기: 하위 트리 거르기를 끄고 게임이 보이지 않는 줄을 꺼 버림(게임의 스크롤 거르기 과 같은 일).
 // - 멈춘 구간(프레임 60 ~ 179)과 스크롤 구간(180 ~ 299)을 따로 잰다. 길마다 반복 수(기본 5)만큼 새 페이지로 재어 가운데 값의 가운데 값을 찍는다.
-// - 장면 둘을 잰다. 엔진: 위 장면. 광부 설정 창: 광부 키우기 설정 창(src/ui/settingswindow.js, widgets.js)이 줄마다 붙이는 엔진 컴포넌트를 그대로 단 장면.
+// - 장면 둘을 잰다. 엔진: 위 장면. 게임 설정 창: 한 게임의 설정 창(src/ui/settingswindow.js, widgets.js)이 줄마다 붙이는 엔진 컴포넌트를 그대로 단 장면.
 //   (기준 해상도 1280x720, 줄 높이 56 과 사이 12, 보이는 칸 높이 572, 이름 칸과 조절 칸이 묶음 노드 아래 바로 자식으로 납작하게 놓임,
 //    슬라이더 줄(UISlider 손잡이 반지름 13, 켬 칸 단추와 체크 그림, 누름 자리), 고르기 줄(글 단추 셋과 누름 자리), 언어 단추, 계정 줄, 판 줄, 무리 머리글과 줄을 120 줄만큼 되풀이,
 //    글 단추는 칠, UIButton, ButtonMotion, 글 노드의 UILabel. 게임만의 컴포넌트(GlossSkin, GlossSlider, HitArea)는 넣지 않는다. 게임 거르기는 ScrollCulling 처럼 보이는 칸과 위아래 한 줄 밖의 바로 자식을 끈다)
@@ -147,7 +147,7 @@ class SettingsScene extends Scene {
 			rowNodeList.push(rowNode);
 		}
 	}
-	// 게임 거르기: 보이는 칸 밖의 줄을 꺼 버린다. (광부 키우기의 ScrollCulling 과 같은 일)
+	// 게임 거르기: 보이는 칸 밖의 줄을 꺼 버린다. (게임의 스크롤 거르기 과 같은 일)
 	applyGameScrollCulling() {
 		const scrollOffsetY = -scrollView.getScrollOffset().y;
 		for (let rowIndex = 0; rowIndex < rowNodeList.length; ++rowIndex) {
@@ -182,11 +182,11 @@ class SettingsScene extends Scene {
 		}
 	}
 }
-// 광부 키우기 설정 창 꼴. (settingswindow.js, widgets.js 의 엔진 컴포넌트만, 기준 해상도 1280x720)
-const RIMMINER_ROW_HEIGHT = 56;
-const RIMMINER_ROW_GAP = 12;
-const RIMMINER_VIEWPORT_HEIGHT = (RIMMINER_ROW_HEIGHT + RIMMINER_ROW_GAP) * 8 + RIMMINER_ROW_HEIGHT * 0.5;
-const RIMMINER_KIND_LIST = ["slider", "slider", "segment", "language", "account", "version", "group"];
+// 게임 설정 창 꼴. (settingswindow.js, widgets.js 의 엔진 컴포넌트만, 기준 해상도 1280x720)
+const GAME_SETTINGS_ROW_HEIGHT = 56;
+const GAME_SETTINGS_ROW_GAP = 12;
+const GAME_SETTINGS_VIEWPORT_HEIGHT = (GAME_SETTINGS_ROW_HEIGHT + GAME_SETTINGS_ROW_GAP) * 8 + GAME_SETTINGS_ROW_HEIGHT * 0.5;
+const GAME_SETTINGS_KIND_LIST = ["slider", "slider", "segment", "language", "account", "version", "group"];
 let rowsNode = null;
 function createLabelNode(parentNode, x, y, width, height, text, fontSize, textAlign, isBold) {
 	const node = createBoxNode(parentNode, x, y, width, height);
@@ -213,31 +213,31 @@ function createTextButtonNode(parentNode, x, y, width, height, text) {
 	hitNode.addComponent(UIButton);
 	return node;
 }
-class RimminerSettingsScene extends Scene {
+class GameSettingsScene extends Scene {
 	initialize(engine) {
 		super.initialize(engine);
 		const root = this.getRoot();
 		root.setContentSize(Vector2.create(1280, 720));
-		const scrollNode = createBoxNode(root, 340, 74, 600, RIMMINER_VIEWPORT_HEIGHT);
+		const scrollNode = createBoxNode(root, 340, 74, 600, GAME_SETTINGS_VIEWPORT_HEIGHT);
 		scrollView = scrollNode.addComponent(UIScrollView);
 		scrollView.setBackgroundColor(Color.createFromHEX("#1d1814"));
 		scrollView.setHorizontal(false);
 		rowsNode = createBoxNode(scrollView.getContent(), 0, 0, 600, 1);
 		let rowTop = 0;
 		for (let rowIndex = 0; rowIndex < ROW_COUNT; ++rowIndex) {
-			const kind = RIMMINER_KIND_LIST[rowIndex % RIMMINER_KIND_LIST.length];
+			const kind = GAME_SETTINGS_KIND_LIST[rowIndex % GAME_SETTINGS_KIND_LIST.length];
 			if (kind === "group") {
 				createLabelNode(rowsNode, 16, rowTop, 568, 36.5, "무리 " + rowIndex, 15, TextAlign.left, true);
 				const lineNode = createBoxNode(rowsNode, 16, rowTop + 36.5, 568, 1.5);
 				lineNode.addComponent(Paint).setColor("#5a4a3c");
 				createBoxNode(rowsNode, 16, rowTop, 1, 38);
-				rowTop += 38 + RIMMINER_ROW_GAP;
+				rowTop += 38 + GAME_SETTINGS_ROW_GAP;
 				continue;
 			}
-			createLabelNode(rowsNode, 16, rowTop, 110, RIMMINER_ROW_HEIGHT, "설정 " + rowIndex, 19, TextAlign.left, false);
-			const controlNode = createBoxNode(rowsNode, 138, rowTop, 446, RIMMINER_ROW_HEIGHT);
+			createLabelNode(rowsNode, 16, rowTop, 110, GAME_SETTINGS_ROW_HEIGHT, "설정 " + rowIndex, 19, TextAlign.left, false);
+			const controlNode = createBoxNode(rowsNode, 138, rowTop, 446, GAME_SETTINGS_ROW_HEIGHT);
 			if (kind === "slider") {
-				const sliderNode = createBoxNode(controlNode, 0, (RIMMINER_ROW_HEIGHT - 36) * 0.5, 386, 36);
+				const sliderNode = createBoxNode(controlNode, 0, (GAME_SETTINGS_ROW_HEIGHT - 36) * 0.5, 386, 36);
 				const slider = sliderNode.addComponent(UISlider);
 				slider.setRange(0, 1);
 				slider.setValue((rowIndex % 9) / 8);
@@ -260,22 +260,22 @@ class RimminerSettingsScene extends Scene {
 				createTextButtonNode(controlNode, 0, 6, 446, 44, "한국어");
 			}
 			else if (kind === "account") {
-				createLabelNode(controlNode, 0, 0, 360, RIMMINER_ROW_HEIGHT, "플레이어", 19, TextAlign.left, false);
+				createLabelNode(controlNode, 0, 0, 360, GAME_SETTINGS_ROW_HEIGHT, "플레이어", 19, TextAlign.left, false);
 				createTextButtonNode(controlNode, 370, 6, 76, 44, "로그인");
 			}
 			else {
-				createLabelNode(controlNode, 0, 0, 446, RIMMINER_ROW_HEIGHT, "1.2.0 (" + rowIndex + ")", 19, TextAlign.left, false);
+				createLabelNode(controlNode, 0, 0, 446, GAME_SETTINGS_ROW_HEIGHT, "1.2.0 (" + rowIndex + ")", 19, TextAlign.left, false);
 			}
-			rowTop += RIMMINER_ROW_HEIGHT + RIMMINER_ROW_GAP;
+			rowTop += GAME_SETTINGS_ROW_HEIGHT + GAME_SETTINGS_ROW_GAP;
 		}
 		rowsNode.setContentSize(Vector2.create(600, rowTop));
 		scrollView.setScrollContentSize(Vector2.create(600, rowTop));
 	}
-	// 게임 거르기: 보이는 칸과 위아래 한 줄 밖의 바로 자식을 꺼 버린다. (광부 키우기의 ScrollCulling 과 같은 일)
+	// 게임 거르기: 보이는 칸과 위아래 한 줄 밖의 바로 자식을 꺼 버린다. (게임의 스크롤 거르기 과 같은 일)
 	applyGameScrollCulling() {
-		const margin = RIMMINER_ROW_HEIGHT + RIMMINER_ROW_GAP;
+		const margin = GAME_SETTINGS_ROW_HEIGHT + GAME_SETTINGS_ROW_GAP;
 		const visibleTop = -scrollView.getScrollOffset().y - margin;
-		const visibleBottom = visibleTop + RIMMINER_VIEWPORT_HEIGHT + margin * 2;
+		const visibleBottom = visibleTop + GAME_SETTINGS_VIEWPORT_HEIGHT + margin * 2;
 		for (const childNode of rowsNode.getChildren()) {
 			const childTop = childNode.getLocalPosition().y;
 			const childBottom = childTop + childNode.getContentSize().y;
@@ -308,13 +308,13 @@ class RimminerSettingsScene extends Scene {
 		}
 	}
 }
-const isRimminerScene = sceneName === "rimminer";
+const isGameSettingsScene = sceneName === "gamesettings";
 const engineConfiguration = new EngineConfiguration();
 engineConfiguration.canvasId = "mainCanvas";
-engineConfiguration.referenceResolutionSize = isRimminerScene ? Vector2.create(1280, 720) : Vector2.create(640, 360);
+engineConfiguration.referenceResolutionSize = isGameSettingsScene ? Vector2.create(1280, 720) : Vector2.create(640, 360);
 const engine = new Engine(engineConfiguration);
 engine.getViewManager().setViewScaleMode(ViewScaleMode.stretchShort);
-engine.run(isRimminerScene ? new RimminerSettingsScene() : new SettingsScene());
+engine.run(isGameSettingsScene ? new GameSettingsScene() : new SettingsScene());
 </script>`;
 
 // 페이지를 교차 출처 격리로 내어 performance.now 가 0.1 ms 로 뭉개지지 않게 한다. (격리하지 않으면 크롬이 시각을 거칠게 준다)
@@ -449,15 +449,15 @@ async function measureAllocation(sceneName) {
 
 try {
 	if (process.env.BENCH_ALLOCATION === "1") {
-		for (const sceneName of ["engine", "rimminer"]) {
+		for (const sceneName of ["engine", "gamesettings"]) {
 			await measureAllocation(sceneName);
 		}
 	}
 	else {
 		const modeList = ["off", "on", "game"];
 		const modeNameTable = { off: "끔", on: "켬", game: "게임 거르기" };
-		const sceneNameTable = { engine: "엔진 장면", rimminer: "광부 설정 창 꼴" };
-		for (const sceneName of ["engine", "rimminer"]) {
+		const sceneNameTable = { engine: "엔진 장면", gamesettings: "게임 설정 창 꼴" };
+		for (const sceneName of ["engine", "gamesettings"]) {
 			const resultTable = { off: [], on: [], game: [] };
 			for (let repeatIndex = 0; repeatIndex < repeatCount; ++repeatIndex) {
 				for (const mode of modeList) {

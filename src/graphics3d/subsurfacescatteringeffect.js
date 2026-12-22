@@ -50,7 +50,7 @@ void main() {
 	}
 	float centerDepth = linearizeDepth(texture(depthTexture, fragmentTextureCoordinate).r);
 
-	// 화면 공간 스텝. (산란 폭을 투영 창 거리 / 깊이로 화면 크기에 맞춤, 가로는 화면비 보정 — 근접 시 표본 간격이 벌어져 띠가 지지 않도록 화면 높이 기준 폭을 제한)
+	// 화면 공간 스텝. (산란 폭을 투영 창 거리 / 깊이로 화면 크기에 맞춤, 가로는 화면비 보정, 근접 시 표본 간격이 벌어져 띠가 지지 않도록 화면 높이 기준 폭을 제한)
 	float projectedScale = distanceToProjectionWindow / centerDepth;
 	float projectedWidth = min(scatterWidth * projectedScale, MAXIMUM_PROJECTED_WIDTH);
 	vec2 finalStep = projectedWidth * blurDirection * centerMask / float(${KERNEL_RANGE});

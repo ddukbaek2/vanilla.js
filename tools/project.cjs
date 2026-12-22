@@ -3,13 +3,21 @@
 // 프로젝트 도구. (빌드 / 자산 현황 체크 / 배포 복사)
 //
 // 사용법:
-//   node tools/project.cjs build --script <진입파일> --input <입력디렉토리> --output <출력디렉토리> [-t|--template <빌드템플릿경로>]
+//   node tools/project.cjs build --script <진입파일> --input <입력디렉토리> --output <출력디렉토리> [-t|--template <빌드템플릿경로>] [--drop-names]
+//   node tools/project.cjs create --output <폴더> [--quality low|medium]
 //   node tools/project.cjs check --input <입력디렉토리>
 //   node tools/project.cjs stage --source <소스디렉토리> --destination <대상디렉토리> [--skip <이름1,이름2,...>]
 //
 // 서브커맨드:
 //   build    출력 디렉토리를 비우고 빌드 템플릿(기본은 이 파일 옆의 buildtemplate, -t 나 --template 로 바꿈)과 <입력>/assets 를 <출력>으로 복사한 뒤
 //            진입 파일을 esbuild 로 묶어 <출력>/js/bundle.min.js 에 쓴다. (iife, --minify 에 --keep-names 를 더해 줄여도 클래스와 함수 이름을 지킨다)
+//            --drop-names 를 주면 --keep-names 를 빼 이름을 지키지 않는다. (출시 빌드용, 기본은 지킨다)
+//            esbuild 는 이름 붙은 함수를 만들 때마다 __name(함수, "이름") 으로 Object.defineProperty 를 불러서, 반복 안에서 부를 때마다 함수를 만드는 코드는 만들 때마다 값이 든다.
+//            (이 맥, node 25, 반복 천만 번: 끔 89 ms, 켬 1730 ms, 한 번에 160 ns 쯤) 이름을 빼면 번들이 작아지고 그 값이 없다.
+//            대신 줄인 번들에서 클래스 이름이 한 글자가 되므로, constructor.name 에 기대는 게임 코드가 없을 때만 쓴다. (엔진 자체는 이름에 기대지 않는다: UIDocument 는 등록한 이름, 개발자 도구는 getComponentType 과 nodeType 을 먼저 쓰고 constructor.name 은 보여 주기용 마지막 길)
+//   create   새 게임 프로젝트 폴더를 만든다. (tools/projecttemplate 의 main.js 와 assets 를 <폴더>에 복사하고, 엔진 묶음 build/vanilla.js 를 <폴더>/vanilla.js 로 복사한다)
+//            main.js 에 품질 단계 한 줄이 드러나 있고 --quality 로 처음 값을 고른다. (low 나 medium, 기본 medium) 폴더가 이미 있고 비어 있지 않으면 멈춘다.
+//            만든 폴더는 바로 `build --script main.js --input <폴더> --output <출력>` 으로 지어진다.
 //   check    <입력>/assets/sprites 하위 이미지/아틀라스 자산 현황을 리포트로 출력. (npm 패키지 canvas 가 필요하다)
 //   stage    소스 디렉토리 전체를 대상 디렉토리로 복사. (대상은 먼저 비운다, --skip 에 쉼표로 준 맨 위 이름은 건너뛴다)
 //
@@ -117,8 +125,9 @@ function copyFilesByExtension(src, dest, ext) {
  * @param {string} input
  * @param {string} output
  * @param {string | null} [template] - buildtemplate 디렉토리 경로 override. 미지정 시 본 project.cjs 와 동일 디렉토리의 buildtemplate 을 사용.
+ * @param {boolean} [isNameDropped] - true 면 --keep-names 를 빼 클래스와 함수 이름을 지키지 않는다. (기본 false)
  */
-async function build(script, input, output, template) {
+async function build(script, input, output, template, isNameDropped) {
 	const inputDir = path.resolve(input);
 	const outputDir = path.resolve(output);
 	const templateSrc = template
@@ -168,7 +177,8 @@ async function build(script, input, output, template) {
 
 	fs.mkdirSync(path.dirname(bundleDest), { recursive: true });
 	// 엔진은 실행 중에 클래스 이름(constructor.name)을 읽는 곳이 있어(개발자 도구의 종류 이름, UIDocument 가 등록하지 않은 종류를 적을 때) 줄여도 이름을 지킨다.
-	const esbuildCommand = `esbuild ${entryFile} --bundle --outfile=${bundleDest} --format=iife --minify --keep-names`;
+	const keepNamesOption = isNameDropped ? '' : ' --keep-names';
+	const esbuildCommand = `esbuild ${entryFile} --bundle --outfile=${bundleDest} --format=iife --minify${keepNamesOption}`;
 	console.log(`[3] esbuild 실행 중...`);
 	console.log(`    ${esbuildCommand}`);
 	execSync(esbuildCommand, { stdio: 'inherit' });
@@ -529,6 +539,42 @@ function printReport(imageInfoList, atlasInfoList) {
 
 
 //==============================================================================
+// 새 프로젝트 만들기.
+//==============================================================================
+/**
+ * @param {string} output - 만들 프로젝트 폴더.
+ * @param {string} quality - 처음 품질 단계. (low 나 medium)
+ */
+function create(output, quality) {
+	if (quality !== 'low' && quality !== 'medium') {
+		console.error(`[create] 오류: --quality 는 low 나 medium 이어야 합니다: ${quality}`);
+		process.exit(1);
+	}
+	const outputDir = path.resolve(output);
+	if (fs.existsSync(outputDir) && fs.readdirSync(outputDir).length > 0) {
+		console.error(`[create] 오류: 폴더가 비어 있지 않습니다: ${outputDir}`);
+		process.exit(1);
+	}
+	const engineBundle = path.resolve(__dirname, '..', 'build', 'vanilla.js');
+	if (!fs.existsSync(engineBundle)) {
+		console.error(`[create] 오류: 엔진 묶음이 없습니다: ${engineBundle} (node tools/bundle.cjs 로 먼저 짓습니다)`);
+		process.exit(1);
+	}
+
+	copyDir(path.join(__dirname, 'projecttemplate'), outputDir);
+	fs.copyFileSync(engineBundle, path.join(outputDir, 'vanilla.js'));
+
+	// 품질 단계 줄 고르기.
+	const mainPath = path.join(outputDir, 'main.js');
+	const mainText = fs.readFileSync(mainPath, 'utf-8').replace('QualityLevel.medium;', `QualityLevel.${quality};`);
+	fs.writeFileSync(mainPath, mainText);
+
+	console.log(`프로젝트 생성 완료: ${outputDir} (품질 단계 ${quality})`);
+	console.log(`빌드: node ${path.join(__dirname, 'project.cjs')} build --script main.js --input ${outputDir} --output ${path.join(outputDir, 'build', 'web')}`);
+}
+
+
+//==============================================================================
 // 프로젝트 자산 현황 체크.
 //==============================================================================
 /**
@@ -576,6 +622,8 @@ function parseArgs(argv) {
 	let source = null;
 	let destination = null;
 	let skip = null;
+	let isNameDropped = false;
+	let quality = 'medium';
 
 	for (let i = 1; i < args.length; i++) {
 		if (args[i] === '--script') {
@@ -599,9 +647,15 @@ function parseArgs(argv) {
 		else if (args[i] === '--skip') {
 			skip = args[++i];
 		}
+		else if (args[i] === '--drop-names') {
+			isNameDropped = true;
+		}
+		else if (args[i] === '--quality') {
+			quality = args[++i];
+		}
 	}
 
-	return { subcommand, script, input, output, template, source, destination, skip };
+	return { subcommand, script, input, output, template, source, destination, skip, isNameDropped, quality };
 }
 
 //==============================================================================
@@ -609,7 +663,8 @@ function parseArgs(argv) {
 //==============================================================================
 function printUsage() {
 	console.log('사용법:');
-	console.log('  node tools/project.cjs build --script <진입파일> --input <입력디렉토리> --output <출력디렉토리> [-t|--template <빌드템플릿경로>]');
+	console.log('  node tools/project.cjs build --script <진입파일> --input <입력디렉토리> --output <출력디렉토리> [-t|--template <빌드템플릿경로>] [--drop-names]');
+	console.log('  node tools/project.cjs create --output <폴더> [--quality low|medium]');
 	console.log('  node tools/project.cjs check --input <입력디렉토리>');
 	console.log('  node tools/project.cjs stage --source <소스디렉토리> --destination <대상디렉토리> [--skip <이름1,이름2,...>]');
 }
@@ -617,20 +672,27 @@ function printUsage() {
 //==============================================================================
 // 모듈 export. (상위 프로젝트의 특수화 도구에서 재사용)
 //==============================================================================
-module.exports = { waitUntilUnlocked, removeReadOnlyRecursive, copyDir, copyFilesByExtension, build, stage, check };
+module.exports = { waitUntilUnlocked, removeReadOnlyRecursive, copyDir, copyFilesByExtension, build, create, stage, check };
 
 //==============================================================================
 // CLI 진입점.
 //==============================================================================
 if (require.main === module) {
-	const { subcommand, script, input, output, template, source, destination, skip } = parseArgs(process.argv);
+	const { subcommand, script, input, output, template, source, destination, skip, isNameDropped, quality } = parseArgs(process.argv);
 
 	if (subcommand === 'build') {
 		if (!script || !input || !output) {
 			printUsage();
 			process.exit(1);
 		}
-		build(script, input, output, template);
+		build(script, input, output, template, isNameDropped);
+	}
+	else if (subcommand === 'create') {
+		if (!output) {
+			printUsage();
+			process.exit(1);
+		}
+		create(output, quality);
 	}
 	else if (subcommand === 'check') {
 		if (!input) {

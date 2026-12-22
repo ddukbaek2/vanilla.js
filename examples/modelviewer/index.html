@@ -131,7 +131,7 @@ class ModelViewerScene extends Scene {
 	//==============================================================================
 	async load(engine) {
 		await super.load(engine);
-		// 받기 시간은 엔진 시계로 잰다. (찍기 모드는 불러오는 동안 시계가 서서 실행마다 같은 0.0 초, 그 밖에는 실제 시각을 프레임 단위로)
+		// 받기 시간은 엔진 시계로 잰다. (찍기 모드는 애셋을 받는 동안 시계가 서서 실행마다 같은 값, 그 밖에는 실제 시각을 프레임 단위로)
 		this.#loadStartTime = engine.getTimeManager().getRealtimeSinceStartup();
 		const graphic = engine.getGraphic();
 		if (!graphic) {

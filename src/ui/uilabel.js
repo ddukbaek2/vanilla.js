@@ -5,6 +5,7 @@ const System = globalThis;
 import { Color } from "../base/color.js";
 import { ComponentNode } from "../core/node/componentnode.js";
 import { Text } from "../core/component/text.js";
+import { TextRenderMode } from "../core/graphic.js";
 import { RichText } from "../core/component/richtext.js";
 import { FontAsset } from "../resource/fontasset.js";
 import { UIView } from "./uiview.js";
@@ -810,6 +811,34 @@ export class UILabel extends UIView {
 			return this.#text.getTextDirection();
 		}
 		return "inherit";
+	}
+
+	//==============================================================================
+	// 글자를 그리는 방식 설정. (Text.setTextRenderMode 와 같다)
+	//==============================================================================
+	/**
+	 * @param { string } textRenderMode TextRenderMode 의 값. (처음은 inherit, 그리는 때의 Graphic 방식을 따른다)
+	 */
+	setTextRenderMode(textRenderMode) {
+		if (this.#text) {
+			this.#text.setTextRenderMode(textRenderMode);
+		}
+		if (this.#richText) {
+			this.#richText.setTextRenderMode(textRenderMode);
+		}
+	}
+
+	//==============================================================================
+	// 글자를 그리는 방식 반환.
+	//==============================================================================
+	/**
+	 * @returns { string } TextRenderMode 의 값. (노드에 붙기 전이면 inherit)
+	 */
+	getTextRenderMode() {
+		if (this.#text) {
+			return this.#text.getTextRenderMode();
+		}
+		return TextRenderMode.inherit;
 	}
 
 	//==============================================================================

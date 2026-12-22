@@ -29,7 +29,7 @@ import { Matrix4 } from "../../base/matrix4.js";
 //==============================================================================
 // 3D 모형 짓기. (기본 도형을 코드로 지어 꼭짓점 배열 하나에 담음)
 //
-// 툰 3D(점토 같은 한 색 재질과 바깥선)를 그릴 꼭짓점 배열을 짓는다. 외계행성 광부 키우기의 판 3D 에서 왔다. (three.js 의 기본 도형과 같은 꼴)
+// 툰 3D(점토 같은 한 색 재질과 바깥선)를 그릴 꼭짓점 배열을 짓는다. 한 게임의 판 3D 에서 왔다. (three.js 의 기본 도형과 같은 꼴)
 //   - 도형은 가운데가 원점인 자기 좌표로 짓는다. 부품을 더할 때 자리, 돌림, 크기를 곱해 한 덩어리에 담는다.
 //   - 꼭짓점 하나는 자리 3, 노멀 3, 색 3(sRGB), 재질 2(빛남의 세기, 빛을 받지 않음), 무늬 4(무늬 번호, 무늬 색) 이다. 무늬 번호와 색의 뜻은 그리는 셰이더가 정한다. (0 이면 무늬 없음)
 //   - 텍스처 좌표(UV)는 꼭짓점 배열 밖의 uvData 에 꼭짓점마다 2 씩 따로 담는다. UV 를 준 꼭짓점이 하나라도 있으면 나머지는 0 으로 채운다. (도형의 uvs, addTriangles 의 uvs)
@@ -47,6 +47,8 @@ export const SKIN_FLOAT_COUNT = 8;
 
 // 바깥선의 기본 굵기. (칸 폭 1 에 대한, 판 위의 바깥선은 모두 이 굵기 하나)
 const DEFAULT_OUTLINE_WIDTH = 0.02;
+// addPart 의 기본 무늬 칸. (detail 을 주지 않으면 0, 0, 0, 0)
+const DEFAULT_DETAIL = [0, 0, 0, 0];
 
 // 바깥선을 모서리에서 더 밀 때 쓰는 가장 작은 코사인. (뾰족한 끝이 굵기의 1.18 배보다 튀지 않게, readOutlineOffsets)
 //   0.5(두 배)였을 때 면마다 꺾인 뾰족한 결정의 끝에서 선이 두 배로 뭉쳤다. 더 뾰족한 끝은 그 둘레의 면 쪽 선이 조금 가늘어진다.
@@ -941,6 +943,73 @@ export class MeshBuilder {
 	}
 
 	//==============================================================================
+	// 담은 몸 꼭짓점의 무늬 칸(vertexDetail) 쓰기. (firstVertex 부터 details 의 4 개씩, 꼭짓점마다 다른 값, 툰 렌더러의 꼭짓점 그늘 채널)
+	// - getVertexCount 로 부위의 첫 꼭짓점을 읽어 두고 부위를 담은 뒤 그 자리에 쓴다. 자리가 담은 꼭짓점 밖이면 던진다.
+	//==============================================================================
+	/**
+	 * @param { number } firstVertex - 쓸 첫 꼭짓점 번호.
+	 * @param { ArrayLike<number> } details - 꼭짓점마다 [x, y, z, w] 를 잇댄 수. (길이가 4 의 배수)
+	 * @example <caption>구의 위쪽 꼭짓점만 무늬 칸 x 를 1 로 (꼭짓점 그늘 문턱을 빛 쪽으로)</caption>
+	 * import { MeshBuilder, createSphereGeometry, Matrix4 } from "./vanilla.js";
+	 * const builder = new MeshBuilder();
+	 * const geometry = createSphereGeometry(0.5, 16, 8);
+	 * const firstVertex = builder.getVertexCount();
+	 * builder.addPart(geometry, Matrix4.createIdentity(), "#f0d8c8", { detail: [0.5, 1, 0, 0] });
+	 * const details = [];
+	 * for (let index = 0; index < geometry.positions.length; index += 3) {
+	 * 	details.push(geometry.positions[index + 1] > 0 ? 1 : 0.5, 1, 0, 0);
+	 * }
+	 * builder.writeVertexDetails(firstVertex, details);
+	 */
+	writeVertexDetails(firstVertex, details) {
+		const vertexCount = System.Math.floor(details.length / 4);
+		if (!System.Number.isInteger(firstVertex) || firstVertex < 0 || details.length % 4 !== 0 || firstVertex + vertexCount > this.getVertexCount()) {
+			throw new System.Error(`vertex details are out of range: ${firstVertex}, ${details.length}`);
+		}
+		for (let vertexIndex = 0; vertexIndex < vertexCount; ++vertexIndex) {
+			const offset = (firstVertex + vertexIndex) * VERTEX_FLOAT_COUNT + 11;
+			this.#vertices[offset] = details[vertexIndex * 4];
+			this.#vertices[offset + 1] = details[vertexIndex * 4 + 1];
+			this.#vertices[offset + 2] = details[vertexIndex * 4 + 2];
+			this.#vertices[offset + 3] = details[vertexIndex * 4 + 3];
+		}
+	}
+
+	//==============================================================================
+	// 담은 몸 꼭짓점의 색 쓰기. (firstVertex 부터 colors 의 3 개씩, 꼭짓점마다 다른 몸 색, 구워 둔 꼭짓점 그늘이나 그라데이션)
+	// - getVertexCount 로 부위의 첫 꼭짓점을 읽어 두고 부위를 담은 뒤 그 자리에 쓴다. 자리가 담은 꼭짓점 밖이면 던진다.
+	// - 값은 addTriangles 의 color 와 같은 뜻이다. (바탕 텍스처에 곱하는 몸 색, 0 ~ 1)
+	//==============================================================================
+	/**
+	 * @param { number } firstVertex - 쓸 첫 꼭짓점 번호.
+	 * @param { ArrayLike<number> } colors - 꼭짓점마다 [r, g, b] 를 잇댄 수. (길이가 3 의 배수)
+	 * @example <caption>구의 아래쪽 꼭짓점만 어둡게 (세로 그라데이션)</caption>
+	 * import { MeshBuilder, createSphereGeometry, Matrix4 } from "./vanilla.js";
+	 * const builder = new MeshBuilder();
+	 * const geometry = createSphereGeometry(0.5, 16, 8);
+	 * const firstVertex = builder.getVertexCount();
+	 * builder.addPart(geometry, Matrix4.createIdentity(), "#ffffff");
+	 * const colors = [];
+	 * for (let index = 0; index < geometry.positions.length; index += 3) {
+	 * 	const shade = 0.5 + geometry.positions[index + 1];
+	 * 	colors.push(shade, shade, shade);
+	 * }
+	 * builder.writeVertexColors(firstVertex, colors);
+	 */
+	writeVertexColors(firstVertex, colors) {
+		const vertexCount = System.Math.floor(colors.length / 3);
+		if (!System.Number.isInteger(firstVertex) || firstVertex < 0 || colors.length % 3 !== 0 || firstVertex + vertexCount > this.getVertexCount()) {
+			throw new System.Error(`vertex colors are out of range: ${firstVertex}, ${colors.length}`);
+		}
+		for (let vertexIndex = 0; vertexIndex < vertexCount; ++vertexIndex) {
+			const offset = (firstVertex + vertexIndex) * VERTEX_FLOAT_COUNT + 6;
+			this.#vertices[offset] = colors[vertexIndex * 3];
+			this.#vertices[offset + 1] = colors[vertexIndex * 3 + 1];
+			this.#vertices[offset + 2] = colors[vertexIndex * 3 + 2];
+		}
+	}
+
+	//==============================================================================
 	// 지금까지 담은 바깥선 껍데기의 꼭짓점 수. (addTriangleShell, addOutlineTriangles 앞에 읽어 addOutlineMorphTargets 의 firstOutlineVertex 로 준다)
 	//==============================================================================
 	/**
@@ -1140,7 +1209,8 @@ export class MeshBuilder {
 	 * @param { object } geometry { positions, normals, indices, uvs (없어도 됨), uvs1 (2 번 UV, 없어도 됨) }
 	 * @param { Matrix4 } matrix - 도형에 곱할 자리, 돌림, 크기 행렬.
 	 * @param { string } colorText "#rrggbb"
-	 * @param { object } [options] { glow 빛남(0 ~), isUnlit 빛을 받지 않음, hasOutline 바깥선(기본 있음), outlineWidth 바깥선 굵기, sphereNormalCenter 구면 노멀 중심, sphereNormalBlend 구면 노멀 몫 }
+	 * @param { object } [options] { glow 빛남(0 ~), isUnlit 빛을 받지 않음, hasOutline 바깥선(기본 있음), outlineWidth 바깥선 굵기, sphereNormalCenter 구면 노멀 중심, sphereNormalBlend 구면 노멀 몫, detail 무늬 칸 }
+	 *   detail [x, y, z, w] (기본 [0, 0, 0, 0]) 은 부위의 모든 꼭짓점 무늬 칸(vertexDetail) 값이다. (툰 렌더러의 vertexShadeOffsetChannel, vertexDiffuseChannel 이 읽는 채널, 꼭짓점마다 다른 값은 writeVertexDetails)
 	 *   sphereNormalCenter 는 [x, y, z] 도형 좌표다. (matrix 를 곱하기 전, 도형은 가운데가 원점이라 기본 [0, 0, 0] 이 부위의 가운데) 짓는 때 matrix 로 옮겨, 곱한 뒤의 꼭짓점 자리와 노멀로 blendSphereNormals 를 셈한다.
 	 *   sphereNormalBlend(0 ~ 1, 기본 0)가 0 보다 크면 그 부위의 꼭짓점 노멀만 구 노멀 쪽으로 섞는다. (툰 얼굴과 머리카락의 그늘을 구 하나의 경계처럼 매끈하게, blendSphereNormals)
 	 *   감기 맞추기와 바깥선 껍데기는 원래 노멀로 짓는다. (모양은 그대로, 빛 셈의 노멀만 바뀜) 주지 않거나 0 이면 지은 배열이 바이트까지 그대로다.
@@ -1184,6 +1254,7 @@ export class MeshBuilder {
 		const unlit = options.isUnlit === true ? 1 : 0;
 		const hasOutline = options.hasOutline !== false;
 		const outlineWidth = options.outlineWidth !== undefined ? options.outlineWidth : DEFAULT_OUTLINE_WIDTH;
+		const detail = options.detail !== undefined && options.detail !== null ? options.detail : DEFAULT_DETAIL;
 		const elements = matrix.getElements();
 		const normalMatrix = this.readNormalMatrix(elements);
 		const positions = geometry.positions;
@@ -1202,7 +1273,7 @@ export class MeshBuilder {
 			const unitZ = normalLength > 0 ? normalZ / normalLength : 0;
 			worldPositions.push(transformedPoint.x, transformedPoint.y, transformedPoint.z);
 			worldNormals.push(unitX, unitY, unitZ);
-			this.#vertices.push(transformedPoint.x, transformedPoint.y, transformedPoint.z, unitX, unitY, unitZ, color[0], color[1], color[2], glow, unlit, 0, 0, 0, 0);
+			this.#vertices.push(transformedPoint.x, transformedPoint.y, transformedPoint.z, unitX, unitY, unitZ, color[0], color[1], color[2], glow, unlit, detail[0], detail[1], detail[2], detail[3]);
 		}
 		// 구면 노멀. (몫을 준 부위만, 담은 꼭짓점의 노멀 칸만 바꾼다, 감기와 바깥선은 원래 노멀 worldNormals 로 짓는다)
 		const sphereNormalBlend = options.sphereNormalBlend !== undefined ? options.sphereNormalBlend : 0;

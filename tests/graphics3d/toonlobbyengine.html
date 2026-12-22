@@ -13,7 +13,7 @@ html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
 <canvas id="mainCanvas"></canvas>
 <script type="module">
 //==============================================================================
-// 애버런트 로비 꼴 툰 장면(toonlobbyscene.mjs)을 엔진 루프로 돌리는 재기 페이지. (시험이 아니다, tests/run.mjs 가 돌리지 않는다)
+// 로비 꼴 툰 장면(toonlobbyscene.mjs)을 엔진 루프로 돌리는 재기 페이지. (시험이 아니다, tests/run.mjs 가 돌리지 않는다)
 // - 씬의 tick 이 프레임 번호를 올리고(열이 돈다), draw 가 runExternalPass 안에서 그 번호의 장면을 그린다. 그래서 엔진의 measureGpuThroughput 은 지금 프레임을 그리기만 되풀이한다.
 // - 쿼리: post=0 이면 후처리 없이 캔버스에 바로(기본은 ToonPostProcess RGBA16F, MSAA 4, 블룸 다섯 단), outline=0 이면 화면 바깥선을 끈다.
 // - 재기: NODE_PATH=$(npm root -g) node tools/perftrace.mjs tests/graphics3d/toonlobbyengine.html?outline=0 --throughput 120

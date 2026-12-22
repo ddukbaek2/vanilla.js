@@ -15,11 +15,11 @@ import { JOINT_BLOCK_NAME, JOINT_BLOCK_BINDING } from "../core/graphic/shaderpro
  * import { JOINT_BLOCK_GLSL, JOINT_BLOCK_MAXIMUM } from "./vanilla.js";
  * const vertexShaderSource = `#version 300 es
  * layout(location = 0) in vec3 vertexPosition;
- * layout(location = 3) in uvec4 vertexJoints;
- * layout(location = 4) in vec4 vertexWeights;
+ * layout(location = 5) in vec4 vertexJoints;
+ * layout(location = 6) in vec4 vertexWeights;
  * ${JOINT_BLOCK_GLSL}
  * void main() {
- * 	mat4 skinMatrix = vertexWeights.x * jointMatrices[vertexJoints.x] + vertexWeights.y * jointMatrices[vertexJoints.y];
+ * 	mat4 skinMatrix = vertexWeights.x * jointMatrices[int(vertexJoints.x)] + vertexWeights.y * jointMatrices[int(vertexJoints.y)];
  * 	gl_Position = skinMatrix * vec4(vertexPosition, 1.0);
  * }`;
  * console.log(vertexShaderSource.includes("uniform JointBlock"), JOINT_BLOCK_MAXIMUM);

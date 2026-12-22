@@ -22,6 +22,24 @@ const MOVE_DOWN_KEYS = ["KeyS", "ArrowDown"];
 
 
 //==============================================================================
+// 키 가운데 하나라도 눌렸는지. (프레임마다 부르는 곳에서 함수를 새로 만들지 않으려고 바깥에 둔다)
+//==============================================================================
+/**
+ * @param { object } inputManager - 키 상태를 읽을 입력 관리자.
+ * @param { string[] } keys - KeyboardEvent.code 목록.
+ * @returns { boolean } 하나라도 눌렸으면 true.
+ */
+function isAnyKeyPressed(inputManager, keys) {
+	for (const key of keys) {
+		if (inputManager.isKeyPressed(key)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+
+//==============================================================================
 // 입력 동작.
 // - 동작 이름("confirm", "left" 같은 게임이 정한 글)에 키, 게임패드 단추, 게임패드 축의 한쪽을 묶는다. 한 동작에 여럿을 묶을 수 있고, 하나라도 눌렸으면 눌린 것이다.
 // - 엔진의 InputManager 가 하나 들고(getInputActions) 프레임 첫머리의 tick 에서 update 를 부른다. 게임은 읽기만 한다.
@@ -460,16 +478,8 @@ export class InputActions extends Object {
 		// 이동 키. (대각선도 길이 1)
 		let keyMoveAxis = Vector2.zero();
 		if (!this.#isTyping) {
-			const isAnyKeyPressed = (keys) => {
-				for (const key of keys) {
-					if (inputManager.isKeyPressed(key)) {
-						return true;
-					}
-				}
-				return false;
-			};
-			const directionX = (isAnyKeyPressed(MOVE_RIGHT_KEYS) ? 1 : 0) - (isAnyKeyPressed(MOVE_LEFT_KEYS) ? 1 : 0);
-			const directionY = (isAnyKeyPressed(MOVE_DOWN_KEYS) ? 1 : 0) - (isAnyKeyPressed(MOVE_UP_KEYS) ? 1 : 0);
+			const directionX = (isAnyKeyPressed(inputManager, MOVE_RIGHT_KEYS) ? 1 : 0) - (isAnyKeyPressed(inputManager, MOVE_LEFT_KEYS) ? 1 : 0);
+			const directionY = (isAnyKeyPressed(inputManager, MOVE_DOWN_KEYS) ? 1 : 0) - (isAnyKeyPressed(inputManager, MOVE_UP_KEYS) ? 1 : 0);
 			const keyLength = System.Math.hypot(directionX, directionY);
 			if (keyLength > 0) {
 				keyMoveAxis = Vector2.create(directionX / keyLength, directionY / keyLength);

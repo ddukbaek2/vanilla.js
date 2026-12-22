@@ -16,6 +16,30 @@ const DEFAULT_CONTENT_SIZE = 300; // 붙을 때 노드 내용 크기가 비어 �
 
 
 //==============================================================================
+// 정점 색 쿼드 정점 하나 쓰기. (색은 흰색 불투명, 프레임마다 부르는 곳에서 함수를 새로 만들지 않으려고 바깥에 둔다)
+//==============================================================================
+/**
+ * @param { Float32Array } vertexData - 쓸 정점 값 배열.
+ * @param { number } floatOffset - 쓸 시작 자리.
+ * @param { number } x
+ * @param { number } y
+ * @param { number } u
+ * @param { number } v
+ * @returns { number } 쓴 뒤의 자리.
+ */
+function writeHazeVertex(vertexData, floatOffset, x, y, u, v) {
+	vertexData[floatOffset++] = x;
+	vertexData[floatOffset++] = y;
+	vertexData[floatOffset++] = u;
+	vertexData[floatOffset++] = v;
+	vertexData[floatOffset++] = 1;
+	vertexData[floatOffset++] = 1;
+	vertexData[floatOffset++] = 1;
+	vertexData[floatOffset++] = 1;
+	return floatOffset;
+}
+
+//==============================================================================
 // 아지랑이 효과 컴포넌트.
 // - 붙은 노드가 그려지기 전까지의 캔버스 내용을 노드 영역만큼 가져와서 일렁이는 효과를 줍니다.
 // - 따라서 씬의 가장 마지막(맨 위)에 그려지는 노드에 붙여야 효과가 보입니다. 자식 노드는 효과 위에 그려진다.
@@ -174,16 +198,6 @@ export class HeatHazeEffect extends Component {
 			const rightU = (maximumX - regionX) / regionWidth;
 			const vertexData = graphic.getParticleVertexData(rowCount * 6 * PARTICLE_FLOATS_PER_VERTEX);
 			let floatOffset = 0;
-			const writeVertex = (x, y, u, v) => {
-				vertexData[floatOffset++] = x;
-				vertexData[floatOffset++] = y;
-				vertexData[floatOffset++] = u;
-				vertexData[floatOffset++] = v;
-				vertexData[floatOffset++] = 1;
-				vertexData[floatOffset++] = 1;
-				vertexData[floatOffset++] = 1;
-				vertexData[floatOffset++] = 1;
-			};
 			for (let rowIndex = 0; rowIndex < rowCount; ++rowIndex) {
 				const topY = rowIndex * rowHeight;
 				const bottomY = topY + rowHeight;
@@ -196,12 +210,12 @@ export class HeatHazeEffect extends Component {
 				const bottomV = 1 - (sourceBottomY - regionY) / regionHeight;
 				const leftX = offsetX;
 				const rightX = offsetX + contentSize.x;
-				writeVertex(leftX, topY, leftU, topV);
-				writeVertex(rightX, topY, rightU, topV);
-				writeVertex(leftX, bottomY, leftU, bottomV);
-				writeVertex(leftX, bottomY, leftU, bottomV);
-				writeVertex(rightX, topY, rightU, topV);
-				writeVertex(rightX, bottomY, rightU, bottomV);
+				floatOffset = writeHazeVertex(vertexData, floatOffset, leftX, topY, leftU, topV);
+				floatOffset = writeHazeVertex(vertexData, floatOffset, rightX, topY, rightU, topV);
+				floatOffset = writeHazeVertex(vertexData, floatOffset, leftX, bottomY, leftU, bottomV);
+				floatOffset = writeHazeVertex(vertexData, floatOffset, leftX, bottomY, leftU, bottomV);
+				floatOffset = writeHazeVertex(vertexData, floatOffset, rightX, topY, rightU, topV);
+				floatOffset = writeHazeVertex(vertexData, floatOffset, rightX, bottomY, rightU, bottomV);
 			}
 			graphic.drawColoredQuads(floatOffset / PARTICLE_FLOATS_PER_VERTEX, captureTexture);
 		}

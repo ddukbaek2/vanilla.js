@@ -34,6 +34,11 @@ void main() {
 }
 `;
 
+// 첫 단 해상도 배율의 범위와 기본값. (유니티 URP Bloom 의 Downscale 은 반과 사분의 일)
+const RESOLUTION_SCALE_MINIMUM = 0.25;
+const RESOLUTION_SCALE_MAXIMUM = 1;
+const RESOLUTION_SCALE_DEFAULT = 0.5;
+
 // 반으로 줄이기. (가운데 넷과 네 귀를 섞는 이중 거르개)
 const DOWNSAMPLE_FRAGMENTSHADER_SOURCE = `#version 300 es
 precision highp float;
@@ -70,10 +75,12 @@ void main() {
 
 //==============================================================================
 // 다단 블룸 이펙트. (밝은 몫을 반 크기로 뽑아 반씩 줄여 가며 흐리고, 거꾸로 두 배씩 키우며 위 단에 더한다)
-// - 단 하나는 앞 단의 반 크기다. 첫 단(씬의 반 크기)이 결과다. (getResultTexture)
+// - 단 하나는 앞 단의 반 크기다. 첫 단(씬 x 배율, 기본 반 크기)이 결과다. (getResultTexture)
 // - 뽑기: 원본 네 점의 평균에서 밝기(세 채널 가운데 가장 큰 값)가 문턱을 넘는 몫. 문턱 둘레 무릎 폭만큼은 부드럽게 들어온다. (setThreshold(문턱, 무릎))
 // - 줄이기는 가운데 넷과 네 귀(대각 한 칸)를 섞는 이중 거르개, 키우기는 천막 꼴 아홉 점이다.
 // - 판은 useFloatColor 면 RGBA16F 라 1 을 넘는 밝은 값이 그대로 흐려진다. (HDR 씬에 쓴다, RGBA8 이면 1 에서 잘린다)
+// - 첫 단 크기: setResolutionScale(배율) 이면 첫 단을 씬 x 배율로 짓는다. (0.25 ~ 1, 기본 0.5 반 크기, 유니티 URP Bloom 의 Downscale)
+//   뽑기는 첫 단 화소 하나가 덮는 씬 화소 묶음의 네 귀 쪽을 쌍선형으로 읽어 묶음 전체를 고르게 줄인다. (기본 0.5 는 지금까지와 같은 읽기)
 // - 사용: resize(씬 너비, 높이) → render(씬 텍스처) → getResultTexture() 를 합성 패스에서 세기를 곱해 더한다.
 // - 부수 효과: 깊이 시험과 섞기를 끄고, TEXTURE0 을 활성으로, 프레임버퍼 바인드가 바뀐다. 섞기 함수는 앞의 것으로 돌린다.
 //==============================================================================
@@ -109,13 +116,14 @@ export class MultiLevelBloomEffect extends Object {
 	/** @private @type { FullscreenPass } */ #extractPass;
 	/** @private @type { FullscreenPass } */ #downsamplePass;
 	/** @private @type { FullscreenPass } */ #upsamplePass;
-	/** @private @type { Array<RenderTarget> } */ #levelRenderTargetList; // 단마다의 판. (첫 단이 씬의 반 크기)
+	/** @private @type { Array<RenderTarget> } */ #levelRenderTargetList; // 단마다의 판. (첫 단이 씬 x 배율, 기본 반 크기)
 	/** @private @type { number } */ #levelCount;
 	/** @private @type { boolean } */ #useFloatColor;
 	/** @private @type { number } */ #threshold; // 뽑는 문턱. (밝기)
 	/** @private @type { number } */ #knee; // 문턱 둘레의 부드러운 폭.
 	/** @private @type { number } */ #sceneWidth;
 	/** @private @type { number } */ #sceneHeight;
+	/** @private @type { number } */ #resolutionScale; // 첫 단의 씬에 대한 배율. (0.25 ~ 1, 기본 0.5)
 
 	//==============================================================================
 	// 생성. (단 수, 실수 판인지)
@@ -140,6 +148,7 @@ export class MultiLevelBloomEffect extends Object {
 		this.#knee = 0.25;
 		this.#sceneWidth = 2;
 		this.#sceneHeight = 2;
+		this.#resolutionScale = RESOLUTION_SCALE_DEFAULT;
 		this.createLevels();
 	}
 
@@ -150,11 +159,18 @@ export class MultiLevelBloomEffect extends Object {
 		this.destroyLevels();
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
 		const levelRenderTargetList = [];
+		const resolutionScale = this.#resolutionScale;
 		let levelWidth = this.#sceneWidth;
 		let levelHeight = this.#sceneHeight;
 		for (let levelIndex = 0; levelIndex < this.#levelCount; ++levelIndex) {
-			levelWidth = System.Math.max(1, System.Math.floor(levelWidth / 2));
-			levelHeight = System.Math.max(1, System.Math.floor(levelHeight / 2));
+			if (levelIndex === 0) {
+				levelWidth = System.Math.max(1, System.Math.floor(levelWidth * resolutionScale));
+				levelHeight = System.Math.max(1, System.Math.floor(levelHeight * resolutionScale));
+			}
+			else {
+				levelWidth = System.Math.max(1, System.Math.floor(levelWidth / 2));
+				levelHeight = System.Math.max(1, System.Math.floor(levelHeight / 2));
+			}
 			levelRenderTargetList.push(new RenderTarget(webGL2RenderingContext, levelWidth, levelHeight, false, { useFloatColor: this.#useFloatColor }));
 		}
 		this.#levelRenderTargetList = levelRenderTargetList;
@@ -174,8 +190,8 @@ export class MultiLevelBloomEffect extends Object {
 	// 크기 변경. (씬 해상도 기준, 같으면 그대로)
 	//==============================================================================
 	/**
-	 * @param { number } sceneWidth 씬 가로 크기. (픽셀, 1 밑은 1, 첫 단은 그 반)
-	 * @param { number } sceneHeight 씬 세로 크기. (픽셀, 1 밑은 1, 첫 단은 그 반)
+	 * @param { number } sceneWidth 씬 가로 크기. (픽셀, 1 밑은 1, 첫 단은 그 x 배율, 기본 반)
+	 * @param { number } sceneHeight 씬 세로 크기. (픽셀, 1 밑은 1, 첫 단은 그 x 배율, 기본 반)
 	 */
 	resize(sceneWidth, sceneHeight) {
 		const safeWidth = System.Math.max(1, sceneWidth);
@@ -201,6 +217,41 @@ export class MultiLevelBloomEffect extends Object {
 		}
 		this.#levelCount = safeLevelCount;
 		this.createLevels();
+	}
+
+	//==============================================================================
+	// 첫 단 해상도 배율 설정. (첫 단 = 씬 x 배율, 0.25 ~ 1, 기본 0.5, 유니티 URP Bloom 의 Downscale 반과 사분의 일, 같으면 그대로)
+	// - 사분의 일이면 단마다의 판 화소가 1/4 로 줄어 값이 준다. 같은 단 수면 가장 작은 단이 더 작아 번짐이 넓어진다.
+	//==============================================================================
+	/**
+	 * @param { number } resolutionScale 씬에 대한 첫 단의 배율. (0.25 ~ 1)
+	 * @example <caption>가벼운 기기에서 사분의 일 크기로 시작하기</caption>
+	 * import { MultiLevelBloomEffect } from "./vanilla.js";
+	 * const multiLevelBloomEffect = new MultiLevelBloomEffect(document.createElement("canvas").getContext("webgl2"), 4, true);
+	 * multiLevelBloomEffect.resize(1280, 720);
+	 * multiLevelBloomEffect.setResolutionScale(0.25);
+	 * const firstWidth = multiLevelBloomEffect.getResultRenderTarget().getWidth();
+	 * if (firstWidth !== 320) {
+	 * 	throw new Error("first level width is not 320");
+	 * }
+	 */
+	setResolutionScale(resolutionScale) {
+		const safeResolutionScale = System.Math.max(RESOLUTION_SCALE_MINIMUM, System.Math.min(RESOLUTION_SCALE_MAXIMUM, resolutionScale));
+		if (safeResolutionScale === this.#resolutionScale) {
+			return;
+		}
+		this.#resolutionScale = safeResolutionScale;
+		this.createLevels();
+	}
+
+	//==============================================================================
+	// 첫 단 해상도 배율 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 씬에 대한 첫 단의 배율. (0.25 ~ 1)
+	 */
+	getResolutionScale() {
+		return this.#resolutionScale;
 	}
 
 	//==============================================================================
@@ -260,7 +311,9 @@ export class MultiLevelBloomEffect extends Object {
 		webGL2RenderingContext.clearBufferfv(webGL2RenderingContext.COLOR, 0, ZERO_CLEAR_FLOAT_VALUE);
 		extractPass.useProgram();
 		webGL2RenderingContext.uniform1i(extractPass.getUniformLocation("sourceTexture"), 0);
-		webGL2RenderingContext.uniform2f(extractPass.getUniformLocation("sourceTexel"), 1 / this.#sceneWidth, 1 / this.#sceneHeight);
+		// 뽑기는 씬 화소 ±0.5 걸음의 네 점을 읽는다. 첫 단 화소 하나가 씬 화소 1 / 배율 묶음을 덮으므로 걸음을 0.5 / 배율 배로 벌린다. (기본 0.5 면 1 배라 그대로)
+		const extractTexelScale = 0.5 / this.#resolutionScale;
+		webGL2RenderingContext.uniform2f(extractPass.getUniformLocation("sourceTexel"), (1 / this.#sceneWidth) * extractTexelScale, (1 / this.#sceneHeight) * extractTexelScale);
 		webGL2RenderingContext.uniform1f(extractPass.getUniformLocation("threshold"), this.#threshold);
 		webGL2RenderingContext.uniform1f(extractPass.getUniformLocation("knee"), this.#knee);
 		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, sceneColorTexture);
@@ -310,7 +363,7 @@ export class MultiLevelBloomEffect extends Object {
 	// 결과 텍스처 반환. (render() 이후, 첫 단)
 	//==============================================================================
 	/**
-	 * @returns { WebGLTexture | null } 첫 단(씬의 반 크기)의 컬러 텍스처. (단이 없으면 null)
+	 * @returns { WebGLTexture | null } 첫 단(씬 x 배율, 기본 반 크기)의 컬러 텍스처. (단이 없으면 null)
 	 */
 	getResultTexture() {
 		const levelRenderTargetList = this.#levelRenderTargetList;
@@ -325,7 +378,7 @@ export class MultiLevelBloomEffect extends Object {
 	// 결과 판 반환. (render() 이후, 첫 단, 결과에 다른 빛을 더하기 섞기로 얹을 때 묶는다)
 	//==============================================================================
 	/**
-	 * @returns { RenderTarget | null } 첫 단(씬의 반 크기)의 렌더 타겟. (단이 없으면 null)
+	 * @returns { RenderTarget | null } 첫 단(씬 x 배율, 기본 반 크기)의 렌더 타겟. (단이 없으면 null)
 	 * @example <caption>다단 블룸 결과에 같은 크기의 빛을 더 얹기</caption>
 	 * import { MultiLevelBloomEffect, RenderTarget } from "./vanilla.js";
 	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");

@@ -115,6 +115,8 @@ export class AssetLoader extends Object {
 	 */
 	addImage(path) {
 		const imageAsset = new ImageAsset();
+		// 받기 전에 기다리기 시작해도 이 받기를 기다리게 읽기 차례를 맡겨 둔다. (waitForImageReady, addImageReadyHandler)
+		imageAsset.reserveImageLoad();
 		this.addAsset(imageAsset, path);
 		return imageAsset;
 	}

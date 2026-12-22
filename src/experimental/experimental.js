@@ -29,8 +29,14 @@ export { SpatialAudioPlayer } from "./spatialaudio/spatialaudioplayer.js";
 export { SpatialAudioListener } from "./spatialaudio/spatialaudiolistener.js";
 export { AudioSource2D } from "./spatialaudio/audiosource2d.js";
 export { AudioListener2D } from "./spatialaudio/audiolistener2d.js";
-export { SaveGameManager, SaveGameError, SaveSlotInfo, SaveSlotOptions, calculateCrc32 } from "./savegame/savegamemanager.js";
-export { SaveStorage, LocalSaveStorage, MemorySaveStorage, SaveCloudProvider } from "./savegame/savestorage.js";
+/**
+ * @deprecated 세이브 슬롯은 제자리(src/misc/savegamemanager.js, src/misc/savestorage.js)로 옮겨 import.js 에서 바로 낸다. 이 다시 내보내기는 한 판 동안만 두고 뺀다. (Experimental.SaveGameManager 대신 import { SaveGameManager } from "./build/vanilla.js")
+ */
+export { SaveGameManager, SaveGameError, SaveSlotInfo, SaveSlotOptions, calculateCrc32 } from "../misc/savegamemanager.js";
+/**
+ * @deprecated 세이브 저장소는 제자리(src/misc/savestorage.js)로 옮겨 import.js 에서 바로 낸다. 이 다시 내보내기는 한 판 동안만 두고 뺀다.
+ */
+export { SaveStorage, LocalSaveStorage, MemorySaveStorage, SaveCloudProvider } from "../misc/savestorage.js";
 export * from "./skeleton2d/skeleton2dexports.js";
 export { AABB2D } from "./spatial/aabb2d.js";
 export { DynamicTree } from "./spatial/dynamictree.js";

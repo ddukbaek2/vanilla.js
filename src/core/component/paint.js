@@ -2,6 +2,7 @@
 // 포함 모듈 목록.
 //==============================================================================
 import { Color } from "../../base/color.js";
+import { LinearGradient } from "../../base/lineargradient.js";
 import { Rect } from "../../base/rect.js";
 import { Graphic } from "../graphic.js";
 import { Component } from "../component.js";
@@ -17,6 +18,7 @@ const paintRect = new Rect();
 
 //==============================================================================
 // 내용의 색상과 투명도를 결정하는 컴포넌트.
+// - 선형 그러데이션(setLinearGradient)을 주면 색 대신 그러데이션으로 칠한다. (둥근 크기는 그대로 지킨다)
 //==============================================================================
 /**
  * @example <caption>둥근 판 하나 칠하기</caption>
@@ -47,6 +49,7 @@ export class Paint extends Component {
 	//==============================================================================
 	/** @private @type { Color } */ #color; // 컬러.
 	/** @private @type { number } */ #roundSize; // 라운드 사이즈.
+	/** @private @type { LinearGradient | null } */ #linearGradient; // 선형 그러데이션. (null 이면 색으로 칠한다)
 
 	//==============================================================================
 	// 생성.
@@ -59,6 +62,7 @@ export class Paint extends Component {
 		this.setComponentType("Paint");
 		this.#color = Color.white();
 		this.#roundSize = 0;
+		this.#linearGradient = null;
 	}
 
 	//==============================================================================
@@ -87,7 +91,12 @@ export class Paint extends Component {
 			rectSize.set(contentSize.x, contentSize.y);
 		}
 
-		// 출력.
+		// 출력. (그러데이션이 있으면 색 대신 그러데이션으로 칠한다)
+		const linearGradient = this.#linearGradient;
+		if (linearGradient !== null) {
+			graphic.drawRoundRectWithLinearGradient(rect, this.#roundSize, linearGradient);
+			return;
+		}
 		graphic.setFillColor(color);
 		if (this.#roundSize > 0) {
 			graphic.drawRoundRect(rect, this.#roundSize);
@@ -110,7 +119,7 @@ export class Paint extends Component {
 	}
 
 	//==============================================================================
-	// 그리기 입력을 기하 캐시 열쇠에 적기. (색, 모서리 반지름, 내용 크기)
+	// 그리기 입력을 기하 캐시 열쇠에 적기. (색, 모서리 반지름, 내용 크기, 그러데이션)
 	// - draw 를 덮어쓴 하위 클래스는 무엇을 읽는지 모르므로 false. (그 클래스가 이 함수도 덮어써 알린다)
 	//==============================================================================
 	/**
@@ -142,11 +151,38 @@ export class Paint extends Component {
 		geometryKey.add(this.#roundSize);
 		geometryKey.add(contentSize.x);
 		geometryKey.add(contentSize.y);
+		this.writeLinearGradientGeometryKey(geometryKey);
 		return true;
 	}
 
 	//==============================================================================
-	// 색상 설정.
+	// 선형 그러데이션을 기하 캐시 열쇠에 적기. (그러데이션이 있을 때만 적는다, Sprite 도 쓴다)
+	//==============================================================================
+	/**
+	 * @param { GeometryKey } geometryKey 입력을 적을 열쇠.
+	 */
+	writeLinearGradientGeometryKey(geometryKey) {
+		const linearGradient = this.#linearGradient;
+		if (linearGradient === null) {
+			return;
+		}
+		geometryKey.add(linearGradient);
+		geometryKey.add(linearGradient.getAngle());
+		const colorStopCount = linearGradient.getColorStopCount();
+		geometryKey.add(colorStopCount);
+		for (let colorStopIndex = 0; colorStopIndex < colorStopCount; ++colorStopIndex) {
+			const colorStopColor = linearGradient.getColorStopColor(colorStopIndex);
+			geometryKey.add(linearGradient.getColorStopOffset(colorStopIndex));
+			geometryKey.add(colorStopColor.red);
+			geometryKey.add(colorStopColor.green);
+			geometryKey.add(colorStopColor.blue);
+			geometryKey.add(colorStopColor.alpha);
+		}
+	}
+
+	//==============================================================================
+	// 색상 설정. (한 색으로 칠한다, 그러데이션으로 칠하려면 setLinearGradient)
+	// - 그러데이션을 주면 그러데이션으로 칠하고 이 색은 쓰지 않는다. (setLinearGradient(null) 로 다시 색으로 칠한다)
 	//==============================================================================
 	/**
 	 * @param { Color | string } other 색. (Color 나 "#rrggbb(aa)", "rgb(a)(...)" 글, null 이나 undefined 면 투명, 그 밖의 값은 무시한다)
@@ -191,5 +227,52 @@ export class Paint extends Component {
 	 */
 	getRoundSize() {
 		return this.#roundSize;
+	}
+
+	//==============================================================================
+	// 선형 그러데이션 설정. (주면 색 대신 그러데이션으로 칠한다, 둥근 크기는 그대로 지킨다)
+	// - 그러데이션은 복제하지 않고 그대로 든다. 준 뒤 그러데이션을 고치면 다음 그리기부터 바뀐다.
+	//==============================================================================
+	/**
+	 * @param { LinearGradient | null } linearGradient 칠할 그러데이션. (null 이면 색으로 칠한다, 그 밖의 값은 무시한다)
+	 * @example <caption>위에서 아래로 두 색인 둥근 판</caption>
+	 * import { Engine, EngineConfiguration, Scene, Vector2, WorldNode, Paint, LinearGradient } from "./build/vanilla.js";
+	 *
+	 * class MainScene extends Scene {
+	 * 	async load(engine) {
+	 * 		await super.load(engine);
+	 * 		const node = new WorldNode();
+	 * 		node.setContentSize(Vector2.create(200, 120));
+	 * 		node.setLocalPosition(Vector2.create(320, 180));
+	 * 		const paint = node.addComponent(Paint);
+	 * 		paint.setLinearGradient(LinearGradient.create("#3366ff", "#99ccff"));
+	 * 		paint.setRoundSize(16);
+	 * 		const root = this.getRoot();
+	 * 		root.addChild(node);
+	 * 	}
+	 * }
+	 *
+	 * const engineConfiguration = new EngineConfiguration();
+	 * engineConfiguration.referenceResolutionSize = Vector2.create(640, 360);
+	 * const engine = new Engine(engineConfiguration);
+	 * engine.run(new MainScene());
+	 */
+	setLinearGradient(linearGradient) {
+		if (linearGradient === null || linearGradient === undefined) {
+			this.#linearGradient = null;
+		}
+		else if (linearGradient instanceof LinearGradient) {
+			this.#linearGradient = linearGradient;
+		}
+	}
+
+	//==============================================================================
+	// 선형 그러데이션 반환.
+	//==============================================================================
+	/**
+	 * @returns { LinearGradient | null } 칠하는 그러데이션. (없으면 null)
+	 */
+	getLinearGradient() {
+		return this.#linearGradient;
 	}
 }

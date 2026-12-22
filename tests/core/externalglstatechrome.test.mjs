@@ -1,7 +1,7 @@
 //==============================================================================
 // 게임이 엔진 컨텍스트로 WebGL 을 직접 쓴 뒤의 2D 와 ToonView3D 크롬 시험. (NODE_PATH=$(npm root -g) node tests/core/externalglstatechrome.test.mjs)
 // - 헤드리스 크롬(창을 띄우지 않는다)에서 같은 장면(자르기(Mask) 건 부모 안의 ToonView3D 공, 그 위의 2D)을 세 갈래로 그려 견준다.
-//   base: 게임 WebGL 없음. miner: graphic.flushBatch 뒤 게임이 제 프로그램을 쓰게 하고 유니폼을 쓰고 제 프레임 버퍼에 그린 뒤(광부 키우기의 그림자 지도 꼴) 자르기 안의 ToonView3D.
+//   base: 게임 WebGL 없음. game: graphic.flushBatch 뒤 게임이 제 프로그램을 쓰게 하고 유니폼을 쓰고 제 프레임 버퍼에 그린 뒤(게임의 그림자 지도 꼴) 자르기 안의 ToonView3D.
 //   state: runExternalPass 밖에서 프로그램, 섞기, 뷰포트, 텍스처 유닛, 버텍스 어레이, 정점 버퍼, 깊이 시험, 면 가리기, 가위를 바꿔 두고 2D 와 ToonView3D.
 // - 세 갈래 모두 GL 오류가 0 이고(getError, 크롬 경고), 캔버스 화소가 base 와 바이트까지 같은지 본다. (게임은 제 프레임 버퍼에만 그리고 캔버스를 묶어 돌려준다)
 // - base 의 프레임당 GL 부름 수와 화소 해시를 찍는다. (고치기 전 코드와 견줄 때 쓴다)
@@ -248,11 +248,11 @@ const capture = async (mode) => {
 };
 
 let base = null;
-let miner = null;
+let gameCase = null;
 let state = null;
 try {
 	base = await capture("base");
-	miner = await capture("miner");
+	gameCase = await capture("game");
 	state = await capture("state");
 }
 finally {
@@ -270,9 +270,9 @@ const countDifferentPixels = (left, right) => {
 	}
 	return differentCount;
 };
-console.log("  base 화소 해시 " + hashPixels(base) + ", 프레임당 GL 부름 " + base.frameCallCount + " (miner " + miner.frameCallCount + ", state " + state.frameCallCount + ")");
-console.log("  오류 base " + base.errorList.length + "/" + base.warningList.length + ", miner " + miner.errorList.length + "/" + miner.warningList.length + " " + miner.warningList.slice(0, 2).join(" | ") + ", state " + state.errorList.length + "/" + state.warningList.length + ", 다른 화소 miner " + countDifferentPixels(base, miner) + ", state " + countDifferentPixels(base, state));
-for (const [name, captured] of [["base", base], ["miner", miner], ["state", state]]) {
+console.log("  base 화소 해시 " + hashPixels(base) + ", 프레임당 GL 부름 " + base.frameCallCount + " (game " + gameCase.frameCallCount + ", state " + state.frameCallCount + ")");
+console.log("  오류 base " + base.errorList.length + "/" + base.warningList.length + ", game " + gameCase.errorList.length + "/" + gameCase.warningList.length + " " + gameCase.warningList.slice(0, 2).join(" | ") + ", state " + state.errorList.length + "/" + state.warningList.length + ", 다른 화소 miner " + countDifferentPixels(base, gameCase) + ", state " + countDifferentPixels(base, state));
+for (const [name, captured] of [["base", base], ["game", gameCase], ["state", state]]) {
 	check(captured.errorList.length === 0, name + " 의 GL 오류 0 (" + captured.errorList.join(",") + ")");
 	check(captured.warningList.length === 0, name + " 의 크롬 WebGL 경고 0 (" + captured.warningList.slice(0, 3).join(" | ") + ")");
 }
@@ -282,8 +282,8 @@ const readPixel = (captured, viewX, viewY) => {
 	return captured.pixels.slice(index, index + 4).join(",");
 };
 check(readPixel(base, 190, 150) !== readPixel(base, 30, 280), "base 의 공이 자르기 안에 그려짐 " + readPixel(base, 190, 150));
-const minerDifferentCount = countDifferentPixels(base, miner);
+const gameDifferentCount = countDifferentPixels(base, gameCase);
 const stateDifferentCount = countDifferentPixels(base, state);
-check(minerDifferentCount === 0, "miner 화면이 base 와 같음 (다른 화소 " + minerDifferentCount + ")");
+check(gameDifferentCount === 0, "game 화면이 base 와 같음 (다른 화소 " + gameDifferentCount + ")");
 check(stateDifferentCount === 0, "state 화면이 base 와 같음 (다른 화소 " + stateDifferentCount + ")");
 console.log("바깥 WebGL 뒤 2D 와 ToonView3D 크롬 시험 통과 (" + checkCount + " 검사)");

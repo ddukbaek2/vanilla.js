@@ -1,6 +1,6 @@
 //==============================================================================
 // 툰 인스턴스 그리기 재기. (NODE_PATH=$(npm root -g) node tests/graphics3d/tooninstancebufferbench.mjs [반복 수] [청크 수])
-// - 광부 키우기 mid 꼴 장면(toonminerscene.mjs, 바위 세 종 460 개, 건물 스무 채, 해 그림자 onChange, 화면 공간 바깥선)을 헤드리스 크롬에서 그린다.
+// - 인스턴스 버퍼 mid 꼴 장면(tooninstancescene.mjs, 바위 세 종 460 개, 건물 스무 채, 해 그림자 onChange, 화면 공간 바깥선)을 헤드리스 크롬에서 그린다.
 // - 두 길을 견준다. array: ToonDrawQueue.addMeshInstanced (프레임마다 인스턴스 배열을 걸러 몸, 그림자, 선의 판이 따로 올림),
 //   buffer: addMeshInstanceBuffer (한 번 올린 버퍼를 몸, 껍데기, 그림자, 선의 판이 같이 씀).
 // - 프레임마다 버퍼 올림(bufferData, bufferSubData 를 가로채 셈), 드로 콜, 스크립트 시간(drawFrame 의 CPU 시간, gl.finish 없음)을 잰다.
@@ -85,7 +85,7 @@ try {
 			await page.goto("http://127.0.0.1:" + port + "/");
 			const result = await page.evaluate(async (drawPath, width, height, chunkCount) => {
 				const vanilla = await import("/import.js");
-				const { createMinerScene } = await import("/tests/graphics3d/toonminerscene.mjs");
+				const { createInstanceScene } = await import("/tests/graphics3d/tooninstancescene.mjs");
 				const gl = document.getElementById("canvas").getContext("webgl2", { antialias: false });
 				let uploadCount = 0;
 				for (const name of ["bufferData", "bufferSubData"]) {
@@ -103,7 +103,7 @@ try {
 						return original(...args);
 					};
 				}
-				const scene = createMinerScene(vanilla, gl, width, height, drawPath, chunkCount);
+				const scene = createInstanceScene(vanilla, gl, width, height, drawPath, chunkCount);
 				const timeList = [];
 				let updateTime = 0;
 				const uploadList = [];

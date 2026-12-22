@@ -675,18 +675,30 @@ export class Timeline extends Object {
 		eventList.sort((left, right) => left.time - right.time);
 		const stepSeconds = System.Math.max(1 / 60, time / 600);
 		let currentTime = 0;
-		const advanceTo = (targetTime) => {
-			while (currentTime < targetTime - 0.000001) {
-				const stepDelta = System.Math.min(stepSeconds, targetTime - currentTime);
-				this.simulateParticles(stepDelta);
-				currentTime += stepDelta;
-			}
-		};
 		for (const eventEntry of eventList) {
-			advanceTo(eventEntry.time);
+			currentTime = this.advanceParticlesTo(currentTime, eventEntry.time, stepSeconds);
 			this.dispatchEvent(eventEntry.compiledTrack, eventEntry.key, true);
 		}
-		advanceTo(time);
+		this.advanceParticlesTo(currentTime, time, stepSeconds);
+	}
+
+	//==============================================================================
+	// 파티클을 목표 시각까지 잘게 나눠 돌리기. (다시 돌리기 한 번에 함수를 새로 만들지 않으려고 메서드로 둔다)
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { number } currentTime - 지금까지 돌린 시각. (초)
+	 * @param { number } targetTime - 돌릴 목표 시각. (초)
+	 * @param { number } stepSeconds - 한 걸음의 길이. (초)
+	 * @returns { number } 돌린 뒤의 시각. (초)
+	 */
+	advanceParticlesTo(currentTime, targetTime, stepSeconds) {
+		while (currentTime < targetTime - 0.000001) {
+			const stepDelta = System.Math.min(stepSeconds, targetTime - currentTime);
+			this.simulateParticles(stepDelta);
+			currentTime += stepDelta;
+		}
+		return currentTime;
 	}
 
 	//==============================================================================
@@ -1104,25 +1116,19 @@ export class Timeline extends Object {
 		if (this.#isDirty) {
 			this.compile();
 		}
-		const isInside = (time) => {
-			if (time <= fromTime) {
-				return false;
-			}
-			return time <= toTime;
-		};
 		for (const compiledTrack of this.#compiledTracks) {
 			if (compiledTrack.track.property !== "event" || compiledTrack.track.enabled === false) {
 				continue;
 			}
 			for (const key of compiledTrack.keys) {
-				if (isInside(key.time)) {
+				if (key.time > fromTime && key.time <= toTime) {
 					this.dispatchEvent(compiledTrack, key);
 				}
 			}
 		}
 		if (this.#markerHandler) {
 			for (const marker of this.#compiledMarkers) {
-				if (isInside(marker.time)) {
+				if (marker.time > fromTime && marker.time <= toTime) {
 					this.#markerHandler(marker.name, marker, this);
 				}
 			}

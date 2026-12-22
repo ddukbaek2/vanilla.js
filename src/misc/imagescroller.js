@@ -6,6 +6,10 @@ import { Object } from "../base/object.js";
 import { Vector2 } from "../base/vector2.js";
 import { Rect } from "../base/rect.js";
 import { ImageAsset } from "../resource/imageasset.js";
+import { isDrawableImageSource } from "../core/component/sprite.js";
+
+
+let isUnsupportedImageWarned = false; // 받지 못하는 그림 경고를 이미 냈는지.
 
 
 //==============================================================================
@@ -125,7 +129,7 @@ export class ImageScroller extends Object {
 	// 이미지 설정.
 	//==============================================================================
 	/**
-	 * @param { HTMLImageElement | HTMLCanvasElement | ImageAsset | null } image 바둑판으로 이어 그릴 이미지. (ImageAsset 이면 그 이미지 요소를 쥐고, 그 밖의 그림은 그대로 쥔다, null 이면 그리지 않는다)
+	 * @param { HTMLImageElement | HTMLCanvasElement | OffscreenCanvas | ImageBitmap | ImageAsset | null } image 바둑판으로 이어 그릴 이미지. (ImageAsset 이면 그 이미지 요소를 쥐고, 그릴 수 있는 원천인 HTMLImageElement, HTMLCanvasElement, OffscreenCanvas, ImageBitmap 은 그대로 쥔다, null 이면 그리지 않는다, 그 밖의 꼴은 한 번 경고하고 무시한다)
 	 * @example <caption>읽은 ImageAsset 을 그대로 넘기기</caption>
 	 * import { ImageScroller, ImageAsset } from "./build/vanilla.js";
 	 *
@@ -143,8 +147,13 @@ export class ImageScroller extends Object {
 		else if (image instanceof ImageAsset) {
 			this.#image = image.getImage();
 		}
-		else {
+		else if (isDrawableImageSource(image)) {
 			this.#image = image;
+		}
+		else if (!isUnsupportedImageWarned) {
+			// 받지 못하는 값은 조용히 버리지 않고 한 번 알린다.
+			isUnsupportedImageWarned = true;
+			console.warn("ImageScroller.setImage: 그릴 수 없는 그림이라 무시한다. (ImageAsset, HTMLImageElement, HTMLCanvasElement, OffscreenCanvas, ImageBitmap 만 받는다)");
 		}
 	}
 
@@ -152,7 +161,7 @@ export class ImageScroller extends Object {
 	// 이미지 반환.
 	//==============================================================================
 	/**
-	 * @returns { HTMLImageElement } 이어 그릴 이미지. (없으면 null)
+	 * @returns { HTMLImageElement | HTMLCanvasElement | OffscreenCanvas | ImageBitmap } 이어 그릴 이미지. (없으면 null)
 	 */
 	getImage() {
 		return this.#image;

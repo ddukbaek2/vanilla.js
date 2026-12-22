@@ -3,6 +3,7 @@
 // - 헤드리스 크롬(창을 띄우지 않는다)에서 처음 보는 기능 조합(머티리얼, 인스턴스 꼴, 몸 기능 비트)을 그리는 첫 프레임을 센다.
 // - 미리 짓기 없이는 그 프레임에 프로그램 짓기(compileShader, linkProgram)가 있고, 미리 짓기 뒤에는 0 번이다.
 // - 미리 짓기가 끝나기 전에 그려도 같은 화면이다. 화면 바이트는 세 갈래 모두 같다.
+// - LOD 교차 페이드 디더 변형은 prewarmDrawQueue 의 lodFade: true 를 줄 때만 짓는다.
 //   puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
 //==============================================================================
 const System = globalThis;
@@ -124,12 +125,17 @@ try {
 			const instanceBuffer = renderer.createInstanceBuffer(instanceLayout, instanceData);
 			const rimLightSet = renderer.createLightSet();
 			rimLightSet.setRimLight([0.6, 0.65, 0.8], 2.5, 0, 1);
-			const queue = new ToonDrawQueue();
-			queue.addMesh(mesh, Matrix4.createTranslation(-1.2, 0.8, 0), { castsShadow: false });
-			queue.addMesh(mesh, Matrix4.createTranslation(1.2, 0.8, 0), { castsShadow: false, lightSet: rimLightSet });
-			queue.addMesh(mesh, Matrix4.createTranslation(0, -0.8, 0), { castsShadow: false, material: material });
-			queue.addMeshInstanceBuffer(mesh, instanceBuffer, 1, { castsShadow: false, material: material });
-			return { renderer, queue, material };
+			// extra 는 그리기마다 더할 꼴. (LOD 교차 페이드 시험의 lodFade)
+			const fillQueue = (extra) => {
+				const queue = new ToonDrawQueue();
+				queue.addMesh(mesh, Matrix4.createTranslation(-1.2, 0.8, 0), Object.assign({ castsShadow: false }, extra));
+				queue.addMesh(mesh, Matrix4.createTranslation(1.2, 0.8, 0), Object.assign({ castsShadow: false, lightSet: rimLightSet }, extra));
+				queue.addMesh(mesh, Matrix4.createTranslation(0, -0.8, 0), Object.assign({ castsShadow: false, material: material }, extra));
+				queue.addMeshInstanceBuffer(mesh, instanceBuffer, 1, Object.assign({ castsShadow: false, material: material }, extra));
+				return queue;
+			};
+			const queue = fillQueue({});
+			return { renderer, queue, material, fillQueue };
 		};
 		const drawFrame = (scene) => {
 			gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -252,7 +258,20 @@ try {
 			badNameMessage = error.message;
 		}
 		const lightResult = { syncFrameList, narrowFrameList, listedFrameList, setFrameList, asyncFrameList, asyncSettledFrameList, asyncDefault, badNameMessage };
-		return { lightResult, isParallel, plainFrame, plainSecond, wasReadyAtOnce, prewarmBuilt, warmedFrame, warmedSecond, earlyFrame, earlySecond, earlyReady: earlyPrewarm.isReady(), deletedReady: deletedPrewarm.isReady() };
+		// 6. LOD 교차 페이드 변형은 꼴의 lodFade 를 줄 때만 미리 짓는다. (그리기 줄에는 페이드 없는 그리기만 있고, 다음 프레임부터 lodFade 0.5 로 그린다)
+		const readFadeFrame = async (prewarmOptions) => {
+			const scene = createScene();
+			scene.renderer.setAsyncProgramBuild(false);
+			const fadePrewarm = scene.renderer.prewarmDrawQueue(scene.queue, prewarmOptions);
+			await fadePrewarm.wait();
+			drawFrame(scene);
+			scene.queue = scene.fillQueue({ lodFade: 0.5 });
+			return drawFrame(scene);
+		};
+		const fadeUnwarmedFrame = await readFadeFrame({});
+		const fadeWarmedFrame = await readFadeFrame({ lodFade: true });
+		const fadeResult = { fadeUnwarmedFrame, fadeWarmedFrame };
+		return { lightResult, fadeResult, isParallel, plainFrame, plainSecond, wasReadyAtOnce, prewarmBuilt, warmedFrame, warmedSecond, earlyFrame, earlySecond, earlyReady: earlyPrewarm.isReady(), deletedReady: deletedPrewarm.isReady() };
 	});
 }
 finally {
@@ -293,3 +312,11 @@ check(lightResult.asyncDefault === true, "맡기고 기본 몸으로 그리기�
 check(hashList(lightResult.asyncFrameList) === hashList(lightResult.syncFrameList), "기본 몸으로 그린 프레임이 짓고 그린 화면과 바이트까지 같음");
 check(hashList(lightResult.asyncSettledFrameList) === hashList(lightResult.syncFrameList) && builtList(lightResult.asyncSettledFrameList).every((count) => count === 0), "지어진 뒤 변형으로 바뀌어도 같은 화면, 그때는 더 짓지 않음 (" + JSON.stringify(builtList(lightResult.asyncSettledFrameList)) + ")");
 check(lightResult.badNameMessage.includes("noSuchFeature"), "잘못된 빛 기능 이름은 던짐: " + lightResult.badNameMessage);
+
+// LOD 교차 페이드 변형 미리 짓기.
+const fadeResult = result.fadeResult;
+console.log("  lodFade 0.5 로 바꾼 프레임의 짓기: lodFade 없이 미리 짓기 " + JSON.stringify(fadeResult.fadeUnwarmedFrame.built) + ", lodFade: true 로 미리 짓기 " + JSON.stringify(fadeResult.fadeWarmedFrame.built));
+check(fadeResult.fadeUnwarmedFrame.built.compile > 0, "lodFade 를 주지 않으면 디더 변형은 미리 짓지 않음");
+check(fadeResult.fadeWarmedFrame.built.compile === 0 && fadeResult.fadeWarmedFrame.built.link === 0, "lodFade: true 로 미리 지으면 페이드 프레임에 짓기 0 번");
+check(fadeResult.fadeWarmedFrame.hash === fadeResult.fadeUnwarmedFrame.hash, "미리 지은 디더 변형도 같은 화면");
+console.log("LOD 교차 페이드 미리 짓기 크롬 시험 통과");

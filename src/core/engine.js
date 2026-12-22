@@ -20,6 +20,8 @@ import { SceneManager } from "./scenemanager.js";
 import { AudioManager } from "./audiomanager.js";
 import { FontAsset } from "../resource/fontasset.js";
 import { PointerCursor } from "./pointercursor.js";
+import { FrameProfilerSection, readFrameProfileTextList } from "./graphic/frameprofiler.js";
+import { QualitySettings, QualityLevel, QualityItem, ScreenMsaaPath } from "./qualitysettings.js";
 
 
 // 최대 FPS 제한에서 제 차례보다 일찍 온 프레임도 처리하는 여유. (밀리초) 주사율의 흔들림 때문에 제 차례보다 조금 일찍 온 프레임을 건너뛰지 않게 한다.
@@ -127,18 +129,20 @@ export class EngineConfiguration extends Object {
 	// 캔버스 식별자. 문서에 그 id 의 요소가 없으면 캔버스를 새로 만들어 그 id 를 주고 body 끝에 붙인다.
 	/** @type { string } */ canvasId; // 캔버스 식별자.
 	/** @type { boolean } */ useStatistics; // 정보창 출력 여부.
+	// 끄면 캔버스의 CSS 크기(style 의 width, height)는 게임(페이지)이 정한다. 페이지가 CSS 크기를 주지 않았으면(보이는 크기가 화소 수를 따라가면) 엔진이 처음 읽은 크기를 CSS 크기로 넣어 고정한다. (화소 수를 맞출 때마다 화면 배율만큼 자라지 않게, 러스트 판과 같다)
 	/** @type { boolean } */ autoResizeOnWindowResize; // 윈도우가 리사이즈 될 때 캔버스 사이즈 자동 반영.
 	/** @type { string } */ title; // 이름.
 	// 프레임이 끝난 뒤에도 그린 것을 캔버스에 남길지. 캔버스 위에 후처리를 얹는 프로젝트가 켠다.
 	// (다른 캔버스가 texImage2D 나 drawImage 로 읽으려면 필요하다) 한 번 더 복사하는 만큼 비용이 있다.
 	/** @type { boolean } */ preserveDrawingBuffer;
-	// 캔버스(기본 프레임 버퍼)의 멀티샘플 안티에일리어싱(MSAA)을 켤지. 생성 때 정한다. 켜면(기본) 지금까지와 같다.
+	// 캔버스(기본 프레임 버퍼)의 멀티샘플 안티에일리어싱(MSAA)을 켤지. 켜면(기본) 지금까지와 같다.
 	// 끄면 도형과 3D 의 가장자리가 계단져 보이는 대신 고해상도 모바일에서 프레임마다 드는 리졸브 비용이 빠진다.
-	// (웹은 WebGL 컨텍스트 속성 antialias 로 켬과 끔만 고르고 표본 수는 브라우저가 정한다. 데스크탑은 켜면 표본 4)
-	// 후처리(ToonPostProcess)가 자기 MSAA 판에 그리므로 그걸 쓰는 게임은 캔버스 antialias 를 false 로 짓는다.
+	// false 는 처음 품질 항목 screenMsaaSampleCount 를 0 으로 덮어쓴 것과 같다. (qualityValues 가 준 값이 이긴다, 실행 중에는 품질 설정으로 다시 켤 수 있다)
+	// (screenMsaaPath 가 canvas 면 WebGL 컨텍스트 속성 antialias 로 켬과 끔만 고르고 표본 수는 브라우저가 정한다. engine 이면 엔진 화면 판이 그 표본 수로 맡는다)
+	// 후처리(PostProcessStack)가 자기 MSAA 판에 그리므로 그걸 쓰는 게임은 캔버스 antialias 를 false 로 짓는다.
 	// true 면 캔버스 자체가 MSAA 라 화면에 옮기는 패스와 UI 가 표본마다 섞여 값이 더 든다.
 	// (맥미니 2560x1440 툰 후처리 장면 GPU 처리량 6.89 → 6.49 ms, 끈 판 6.81 → 5.22 ms)
-	// 예: engineConfiguration.antialias = false; (ToonPostProcess 를 쓰는 게임)
+	// 예: engineConfiguration.antialias = false; (PostProcessStack 을 쓰는 게임)
 	/** @type { boolean } */ antialias;
 	// 최대 FPS. 0 이면 제한하지 않는다. (화면 주사율을 따른다) 정하면 그보다 빨리 온 프레임은 건너뛰어
 	// 주사율이 높거나 프레임이 들쭉날쭉한 기기에서도 고른 간격으로 돈다.
@@ -178,6 +182,28 @@ export class EngineConfiguration extends Object {
 	// 켜면 엔진이 처음 짓는 자원까지 센다. 나중에 켜려면 Engine.enableGpuMemoryTracking() 이고 그 뒤에 지은 것부터 센다.
 	// 예: engineConfiguration.trackGpuMemory = true; (프로파일링 때)
 	/** @type { boolean } */ trackGpuMemory;
+	// 프레임 프로파일러(개발용)를 처음부터 켤지. 끄면(기본) 프레임마다 깃발 하나만 보고 지나가 화면과 동작이 그대로다.
+	// 켜면 최근 120 프레임의 프레임 간격, CPU 시간(update, draw 갈래), GPU 시간과 이름 붙은 GPU 범위를 모아 화면 오른쪽 위에 보이고 Engine.readFrameProfile 로 읽는다.
+	// 주소에 ?profile 을 붙여도 켜진다. (?profile=0 은 켜지 않는다) 나중에 켜려면 Engine.setFrameProfilerEnabled(true).
+	// 예: engineConfiguration.useFrameProfiler = true; (기기마다 병목 재기)
+	/** @type { boolean } */ useFrameProfiler;
+	// 처음 품질 단계. (QualityLevel, 기본 QualityLevel.medium 이 지금 엔진의 처음 값이다. 빈 글이면 보통)
+	// 엔진이 이 단계로 품질 설정(Engine.getQualitySettings)을 짓는다. 실행 중에는 품질 설정의 setLevel 로 바꾼다.
+	// (트랙 기본 셋업은 vanilla.js 낮음에서 보통이고, 템플릿이 게임 코드에 이 줄을 드러내 적는다. 게임이 '처음 값은 최고' 를 원하면 처음 실행 때 setLevel 로 고른다)
+	// 예: engineConfiguration.qualityLevel = QualityLevel.low; (모바일 웹)
+	/** @type { string } */ qualityLevel;
+	// 처음 덮어쓸 품질 항목. ({ QualityItem 의 이름: 값 }, 처음 null 이면 없음) 단계 값 위에 항목만 덮어쓴다.
+	// antialias 가 false 면 screenMsaaSampleCount 0 을 덮어쓴 것과 같고, 여기에 screenMsaaSampleCount 를 주면 그 값이 이긴다.
+	// 예: engineConfiguration.qualityValues = { renderScale: 0.75 };
+	/** @type { object | null } */ qualityValues;
+	// 화면 MSAA 길. (ScreenMsaaPath.canvas 가 기본, 생성 때 정한다)
+	// 기본이 canvas 인 까닭: 안드로이드 크롬은 antialias 캔버스를 타일 안에서 싸게 풀지만 엔진 화면 판은 그 길을 못 써 더 비쌀 수 있어(짐작, 안 잼), 실기기로 재기 전에는 캔버스 속성과 동작을 지금과 같게 둔다.
+	// canvas 는 처음 screenMsaaSampleCount 로 캔버스 antialias 를 정하고, 실행 중 바꾸면 다음 실행부터 걸린다. (Graphic.isScreenMsaaRestartPending)
+	// engine 은 캔버스를 antialias 없이 짓고 엔진이 화면 판(멀티샘플 렌더버퍼)에 그려 프레임 끝에 캔버스로 푼다. 실행 중 바꾼 screenMsaaSampleCount 가 다음 프레임부터 걸린다.
+	// 크롬의 antialias 캔버스와 같은 꼴이라 같은 표본 수면 화면이 화소까지 같다. 캔버스를 묶는 bindFramebuffer(null) 은 그대로 화면 판을 묶는다.
+	// 캔버스 컨텍스트 속성 antialias 는 false 라 화면 MSAA 는 Graphic.getScreenSampleCount 로 읽는다. 실행 중 화면 MSAA 를 바꾸는 게임이 고른다.
+	// 예: engineConfiguration.screenMsaaPath = ScreenMsaaPath.engine; (설정 화면에서 MSAA 를 바로 바꾸는 게임)
+	/** @type { string } */ screenMsaaPath;
 
 	//==============================================================================
 	// 생성.
@@ -194,6 +220,7 @@ export class EngineConfiguration extends Object {
 		this.preserveDrawingBuffer = false;
 		this.antialias = true;
 		this.trackGpuMemory = false;
+		this.useFrameProfiler = false;
 		this.maximumFramePerSecond = 0;
 		this.defaultFontUrl = "";
 		this.ignoreVirtualKeyboardResize = false;
@@ -203,6 +230,9 @@ export class EngineConfiguration extends Object {
 		this.minCanvasAspectRatio = 0;
 		this.resumeAudioOnTouchEnd = false;
 		this.colorSpace = ColorSpace.gamma;
+		this.qualityLevel = QualityLevel.medium;
+		this.qualityValues = null;
+		this.screenMsaaPath = ScreenMsaaPath.canvas;
 	}
 }
 
@@ -249,6 +279,9 @@ export class Engine extends Object {
 	/** @private @type { number } */ #frameLimitStartTimestamp; // 최대 FPS 제한에서 프레임 수를 세기 시작한 시각. (밀리초, 아직 없으면 -1)
 	/** @private @type { number } */ #frameLimitFrameCount; // 세기 시작한 뒤 처리한 프레임 수.
 	/** @private @type { number } */ #frameLimitFramePerSecond; // 세고 있는 최대 FPS. (바뀌면 다시 센다)
+	/** @private @type { number } */ #lodBias; // 전역 LOD 배율. (LodGroup 의 화면 높이 비율에 곱한다, 기본 1)
+	/** @private @type { boolean } */ #isLodBiasQualityFollowing; // 전역 LOD 배율이 품질 항목 lodBias 를 따르는지. (처음 따름, setLodBias 를 부르면 끈다)
+	/** @private @type { number } */ #appliedLodBiasQualityChangeSerial; // LOD 배율을 마지막으로 따른 품질 설정의 바뀜 차례 번호.
 	/** @private @type { Rect } */ #statisticsTextRect;
 	/** @private @type { Version } */ #version;
 	/** @private @type { Map<number, Array<Function>> } */ #frameCaptureRequests; // 프레임 번호 → 화면을 받을 함수 목록. (검증용 화면 저장)
@@ -263,6 +296,8 @@ export class Engine extends Object {
 	/** @private @type { Array<Function> } */ #graphicContextEventListeners; // 그래픽 컨텍스트 이벤트 리스너. ((graphicContextEvent) => void)
 	/** @private @type { Array<Function> } */ #pageEventListeners; // 페이지 이벤트 리스너. ((pageEvent) => void)
 	/** @private @type { object | null } */ #gpuThroughputMeasurement; // 재고 있는 GPU 처리량. (없으면 null, measureGpuThroughput)
+	/** @private @type { QualitySettings } */ #qualitySettings; // 품질 설정. (EngineConfiguration 의 qualityLevel, qualityValues 로 짓는다)
+	/** @private @type { number } */ #appliedQualityChangeSerial; // 엔진이 그래픽에 마지막으로 건 품질 설정 바뀜 차례 번호.
 
 	//==============================================================================
 	// 생성.
@@ -290,7 +325,27 @@ export class Engine extends Object {
 		const canvas = this.#platform.getOrAddCanvas(canvasId);
 		
 
-		this.#graphic = new Graphic(canvas, engineConfiguration.preserveDrawingBuffer === true, engineConfiguration.antialias !== false, readColorSpace(engineConfiguration.colorSpace), engineConfiguration.trackGpuMemory === true);
+		// 처음 품질 값. (antialias 를 끈 엔진은 screenMsaaSampleCount 0 을 덮어쓴 것과 같고, qualityValues 가 준 값이 그 위에 이긴다)
+		const initialQualityValues = {};
+		if (engineConfiguration.antialias === false) {
+			initialQualityValues[QualityItem.screenMsaaSampleCount] = 0;
+		}
+		if (engineConfiguration.qualityValues !== null && engineConfiguration.qualityValues !== undefined) {
+			System.Object.assign(initialQualityValues, engineConfiguration.qualityValues);
+		}
+
+		// 화면 MSAA 길. (canvas(기본)면 처음 표본 수로 캔버스 antialias 를 정하고, engine 이면 엔진 화면 판이 맡아 실행 중 바꾼 표본 수가 다음 프레임부터 걸린다)
+		let screenMsaaPath = engineConfiguration.screenMsaaPath;
+		if (screenMsaaPath !== ScreenMsaaPath.engine && screenMsaaPath !== ScreenMsaaPath.canvas) {
+			console.warn("Engine: unknown screenMsaaPath \"" + screenMsaaPath + "\", using \"" + ScreenMsaaPath.canvas + "\".");
+			screenMsaaPath = ScreenMsaaPath.canvas;
+		}
+		let isCanvasAntialias = false;
+		if (screenMsaaPath === ScreenMsaaPath.canvas) {
+			const initialQualitySettings = new QualitySettings(engineConfiguration.qualityLevel, initialQualityValues, null);
+			isCanvasAntialias = initialQualitySettings.getValue(QualityItem.screenMsaaSampleCount) >= 2;
+		}
+		this.#graphic = new Graphic(canvas, engineConfiguration.preserveDrawingBuffer === true, isCanvasAntialias, readColorSpace(engineConfiguration.colorSpace), engineConfiguration.trackGpuMemory === true, screenMsaaPath);
 		this.#sceneManager = new SceneManager(this);
 		this.#timeManager = new TimeManager(this);
 		this.#viewManager = new ViewManager(this);
@@ -309,9 +364,12 @@ export class Engine extends Object {
 		this.#frameLimitStartTimestamp = -1;
 		this.#frameLimitFrameCount = 0;
 		this.#frameLimitFramePerSecond = 0;
+		this.#lodBias = 1;
+		this.#isLodBiasQualityFollowing = true;
+		this.#appliedLodBiasQualityChangeSerial = -1;
 
 		this.#statisticsTextRect = Rect.zero();
-		this.#version = Version.create(0, 4, 2);
+		this.#version = Version.create(0, 4, 3);
 		this.#frameCaptureRequests = new System.Map();
 		this.#isCaptureTimeStepFixed = false;
 		this.#engineFrameCallbacks = [];
@@ -335,6 +393,12 @@ export class Engine extends Object {
 		});
 		this.#gpuThroughputMeasurement = null;
 
+		// 품질 설정. (화면 MSAA 표본 수를 그래픽에 건다, 그 뒤로는 바뀔 때마다 프레임 첫머리에서 건다)
+		const webGL2RenderingContext = this.#graphic.getWebGL2RenderingContext();
+		this.#qualitySettings = new QualitySettings(engineConfiguration.qualityLevel, initialQualityValues, webGL2RenderingContext);
+		this.#graphic.setScreenSampleCount(this.#qualitySettings.getValue(QualityItem.screenMsaaSampleCount));
+		this.#appliedQualityChangeSerial = this.#qualitySettings.getChangeSerial();
+
 		// 현재 엔진 인스턴스 글로벌 등록. (루트 노드 등 컨텍스트 없는 객체에서 ViewManager 등 접근용)
 		System.vanillaEngine = this;
 
@@ -344,6 +408,11 @@ export class Engine extends Object {
 
 		// 주소 쿼리로 건 검증용 화면 저장. (?capture=120,240&captureName=shot_{frame}.png&captureExit=1)
 		this.requestFrameCapturesFromUrl();
+
+		// 프레임 프로파일러. (설정이나 주소 쿼리 ?profile, 꺼져 있으면 아무것도 걸지 않는다)
+		if (engineConfiguration.useFrameProfiler === true || this.isFrameProfilerRequestedByUrl()) {
+			this.setFrameProfilerEnabled(true);
+		}
 	}
 
 	//==============================================================================
@@ -1146,6 +1215,46 @@ export class Engine extends Object {
 	}
 
 	//==============================================================================
+	// 프레임 프로파일 창 그리기. (화면 오른쪽 위 1.4 배, 정보창과 같은 꼴, 시간은 가운데값 / 90 % 값 / 최대값 밀리초)
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { Graphic } graphic 그릴 그래픽.
+	 * @param { FrameProfiler } frameProfiler 켜진 프레임 프로파일러.
+	 */
+	drawFrameProfile(graphic, frameProfiler) {
+		const frameProfile = frameProfiler.readProfile();
+		const textList = readFrameProfileTextList(frameProfile);
+
+		// 캔버스 픽셀 기본 변환에 1.4 배. (정보창과 같다)
+		graphic.setTransform(1, 0, 0, 1, 0, 0);
+		graphic.scale(1.4, 1.4);
+		graphic.setFontString("16px default");
+		graphic.setTextAlign("left");
+		graphic.setTextBaseline("top");
+
+		// 가장 긴 줄로 오른쪽에 붙인다.
+		let textWidth = 0;
+		for (const text of textList) {
+			const metrics = graphic.measureText(text);
+			textWidth = System.Math.max(textWidth, metrics.width);
+		}
+		const viewManager = this.getViewManager();
+		const canvasPixelSize = viewManager.getCanvasPixelSize();
+		const textX = canvasPixelSize.x / 1.4 - 16 - textWidth;
+		const textY = 16;
+
+		// 배경과 글.
+		graphic.setFillColor("rgba(0, 0, 0, 0.6)");
+		graphic.drawRoundRect(Rect.create(textX - 10, textY - 10, textWidth + 20, textList.length * 16 + 20), 12);
+		graphic.setFillColor(Colors.white);
+		for (let textIndex = 0; textIndex < textList.length; ++textIndex) {
+			const text = textList[textIndex];
+			graphic.drawFillText(text, textX, textY + textIndex * 16);
+		}
+	}
+
+	//==============================================================================
 	// 엔진 갱신.
 	//==============================================================================
 	/**
@@ -1186,15 +1295,48 @@ export class Engine extends Object {
 			++this.#frameLimitFrameCount;
 		}
 
+		// 프레임 프로파일러. (켜져 있을 때만 프레임을 시작한다, 꺼져 있으면 null)
+		const graphic = this.getGraphic();
+		const frameProfiler = graphic.beginFrameProfile();
+
+		// 품질 설정의 바뀜 알림. (지난 프레임 뒤로 바꾼 것을 프레임 첫머리에 한 번 모아 부른다, 리스너가 건 렌더 배율 상한도 이 프레임에 맞춘다)
+		const qualitySettings = this.getQualitySettings();
+		qualitySettings.dispatchChanges();
+
+		// 바뀐 화면 MSAA 표본 수를 그래픽에 건다. (engine 길이면 아래 화면 프레임 시작에서 화면 판을 다시 짓는다)
+		const qualityChangeSerial = qualitySettings.getChangeSerial();
+		if (qualityChangeSerial !== this.#appliedQualityChangeSerial) {
+			this.#appliedQualityChangeSerial = qualityChangeSerial;
+			graphic.setScreenSampleCount(qualitySettings.getValue(QualityItem.screenMsaaSampleCount));
+		}
+
+		// 뷰 매니저가 따르는 품질 항목(렌더 배율 상한)을 건다. (바뀜 차례 번호가 달라졌을 때만, 바뀌면 아래에서 캔버스 크기를 맞춘다)
+		this.getViewManager().followQualitySettings(qualitySettings);
+
+		// 그래픽(UI 뒤 흐림)과 엔진(LOD 배율)이 따르는 품질 항목을 건다. (바뀜 차례 번호가 달라졌을 때만)
+		graphic.followQualitySettings(qualitySettings);
+		if (qualityChangeSerial !== this.#appliedLodBiasQualityChangeSerial) {
+			this.#appliedLodBiasQualityChangeSerial = qualityChangeSerial;
+			if (this.#isLodBiasQualityFollowing) {
+				this.#lodBias = qualitySettings.getValue(QualityItem.lodBias);
+			}
+		}
+
 		// 렌더 배율 상한을 바꿨으면 프레임 머리에서 캔버스 크기를 맞춘다. (그리는 중에 바꾸면 그 프레임이 까맣다)
 		if (this.getViewManager().isViewRectPending()) {
 			this.resize();
 		}
 
-		// 렌더러 처리. (컨텍스트를 잃은 동안은 GL 을 부르지 않는다)
-		const graphic = this.getGraphic();
+		// 렌더러 처리. (컨텍스트를 잃은 동안은 GL 을 부르지 않는다, 화면 판을 먼저 묶어 이 프레임의 그리기가 모두 화면 판에 간다)
+		if (frameProfiler !== null) {
+			frameProfiler.switchCpuSection(FrameProfilerSection.draw);
+		}
 		if (!graphic.isContextLost()) {
+			graphic.beginScreenFrame();
 			graphic.applySettings(this);
+		}
+		if (frameProfiler !== null) {
+			frameProfiler.switchCpuSection(FrameProfilerSection.update);
 		}
 
 		// 시간 처리.
@@ -1242,7 +1384,15 @@ export class Engine extends Object {
 		// this.canvasRenderingContext.canvas.style.textRendering = "optimizeLegibility";
 
 		// 씬 갱신과 그리기.
-		this.#tickAndDrawScenes(graphic, timeDelta, !isModalDialogOpen);
+		this.#tickAndDrawScenes(graphic, timeDelta, !isModalDialogOpen, frameProfiler);
+		if (frameProfiler !== null) {
+			frameProfiler.switchCpuSection(FrameProfilerSection.other);
+		}
+
+		// 화면 판을 캔버스로 푼다. (engine 길, 화면 찍기 앞)
+		if (!graphic.isContextLost()) {
+			graphic.endScreenFrame();
+		}
 
 		// 마우스 커서. (켜져 있을 때만 캔버스의 커서를 정한다)
 		const pointerCursor = PointerCursor.getInstance();
@@ -1255,6 +1405,11 @@ export class Engine extends Object {
 		inputManager.clearWheelDelta();
 		inputManager.clearMouseDelta();
 		inputManager.updateFrameSnapshot();
+
+		// 프레임 프로파일 끝. (열린 GPU 범위를 닫고 CPU 시간을 넣는다, 화면 저장은 재지 않는다)
+		if (frameProfiler !== null) {
+			frameProfiler.endFrame();
+		}
 
 		// 검증용 화면 저장. (요청한 프레임이면 그린 캔버스를 PNG 로 넘긴다)
 		this.captureFrameIfRequested();
@@ -1277,8 +1432,9 @@ export class Engine extends Object {
 	 * @param { Graphic } graphic 엔진 그래픽.
 	 * @param { number } timeDelta 이번 프레임 간격. (초)
 	 * @param { boolean } isTickEnabled 거짓이면 씬을 갱신하지 않고 그리기만 한다.
+	 * @param { FrameProfiler | null } [frameProfiler] 켜진 프레임 프로파일러. (CPU 갈래를 바꾸고 정보창을 그린다, 기본 null)
 	 */
-	#tickAndDrawScenes(graphic, timeDelta, isTickEnabled) {
+	#tickAndDrawScenes(graphic, timeDelta, isTickEnabled, frameProfiler = null) {
 		// 컨텍스트를 잃은 동안은 씬만 갱신하고 그리지 않는다. (GL 이 null 을 주어 그리기 길마다 예외를 프레임마다 던지지 않게, 되살아나면 다음 프레임부터 그린다)
 		const isContextLost = graphic.isContextLost();
 
@@ -1296,6 +1452,9 @@ export class Engine extends Object {
 				if (!loadedScene.isLoaded()) {
 					// 로딩 중: 로딩 전용 출력만 호출. 씬의 tick/draw는 호출하지 않음.
 					if (!isContextLost) {
+						if (frameProfiler !== null) {
+							frameProfiler.switchCpuSection(FrameProfilerSection.draw);
+						}
 						viewManager.applyViewRect(graphic);
 						loadedScene.drawOnLoad(graphic);
 					}
@@ -1304,6 +1463,9 @@ export class Engine extends Object {
 
 				// 갱신. (질문 창이 떠 있거나 GPU 처리량을 재는 중이면 멈춘 화면 그대로 그리기만 한다)
 				if (isTickEnabled) {
+					if (frameProfiler !== null) {
+						frameProfiler.switchCpuSection(FrameProfilerSection.update);
+					}
 					loadedScene.tick(timeDelta);
 				}
 
@@ -1312,6 +1474,9 @@ export class Engine extends Object {
 				}
 
 				// 출력. (앞 씬의 그리기와 이 씬의 갱신 사이에 바깥 WebGL 이 바꾼 묶음과 상태는 Graphic 이 그리기 앞에 상태 캐시에 견주어 다시 건다)
+				if (frameProfiler !== null) {
+					frameProfiler.switchCpuSection(FrameProfilerSection.draw);
+				}
 				viewManager.applyViewRect(graphic);
 				loadedScene.preDraw(graphic);
 				loadedScene.draw(graphic);
@@ -1335,10 +1500,20 @@ export class Engine extends Object {
 			return;
 		}
 
-		// 개발 정보 출력.
+		// 개발 정보 출력. (프레임 프로파일러가 켜져 있으면 프로파일 창도 그리고, 정보창의 GPU 시간을 statistics 범위로 잰다)
 		const engineConfiguration = this.getEngineConfiguration();
+		if (frameProfiler !== null) {
+			frameProfiler.switchCpuSection(FrameProfilerSection.draw);
+			graphic.flushBatch();
+			frameProfiler.beginGpuScope("statistics");
+		}
 		if (engineConfiguration.useStatistics) {
 			this.drawStatistics(graphic);
+		}
+		if (frameProfiler !== null) {
+			this.drawFrameProfile(graphic, frameProfiler);
+			graphic.flushBatch();
+			frameProfiler.endGpuScope();
 		}
 
 		// 질문 창. (모든 것 위에, 캔버스 안쪽 CSS 픽셀 좌표)
@@ -1429,13 +1604,18 @@ export class Engine extends Object {
 			if (webGL2RenderingContext.isContextLost()) {
 				throw new System.Error("WebGL2 context lost while measureGpuThroughput.");
 			}
+			graphic.beginScreenFrame();
 			graphic.applySettings(this);
 			const timeDelta = this.getTimeManager().getTimeDelta();
 			const isWarmup = measurement.warmupFrameCount > 0;
 			const chunkFrameCount = isWarmup ? measurement.warmupFrameCount : System.Math.min(GPU_THROUGHPUT_CHUNK_FRAME_COUNT, measurement.frameCount - measurement.measuredFrameCount);
 			const startMilliseconds = System.performance.now();
 			for (let index = 0; index < chunkFrameCount; ++index) {
+				if (index > 0) {
+					graphic.beginScreenFrame();
+				}
 				this.#tickAndDrawScenes(graphic, timeDelta, false);
+				graphic.endScreenFrame();
 			}
 			this.#waitGpuForGpuThroughput(webGL2RenderingContext, measurement.pixel);
 			const chunkMilliseconds = System.performance.now() - startMilliseconds;
@@ -1521,13 +1701,13 @@ export class Engine extends Object {
 	 * engine.setPointerLocked(true);
 	 * engine.addPageEventListener((pageEvent) => {
 	 * 	if (pageEvent === PageEvent.pointerLocked) {
-	 * 		console.log("둘러보기 시작");
+	 * 		console.log("look-around started");
 	 * 	}
 	 * 	else if (pageEvent === PageEvent.pointerUnlocked) {
-	 * 		console.log("멈춤 메뉴");
+	 * 		console.log("pause menu");
 	 * 	}
 	 * });
-	 * console.log(engine.isPointerLocked()); // 사용자 입력 전에는 false
+	 * console.log(engine.isPointerLocked()); // false before user input
 	 */
 	setPointerLocked(locked) {
 		this.#isPointerLockRequested = locked;
@@ -1596,13 +1776,13 @@ export class Engine extends Object {
 	 * });
 	 * engine.addPageEventListener((pageEvent) => {
 	 * 	if (pageEvent === PageEvent.fullscreenEntered) {
-	 * 		console.log("전체 화면");
+	 * 		console.log("fullscreen");
 	 * 	}
 	 * 	else if (pageEvent === PageEvent.fullscreenExited) {
-	 * 		console.log("창");
+	 * 		console.log("windowed");
 	 * 	}
 	 * });
-	 * console.log(engine.getWindowMode()); // 처음에는 "windowed"
+	 * console.log(engine.getWindowMode()); // "windowed" at first
 	 */
 	setWindowMode(windowMode) {
 		const document = System.document;
@@ -1664,7 +1844,7 @@ export class Engine extends Object {
 	 * const engine = new Engine(new EngineConfiguration());
 	 * engine.run(new Scene());
 	 * const isAccepted = engine.setWindowSize(1280, 720);
-	 * console.log(isAccepted); // 웹은 false
+	 * console.log(isAccepted); // always false on the web
 	 */
 	setWindowSize(width, height) {
 		return false;
@@ -1808,6 +1988,41 @@ export class Engine extends Object {
 	}
 
 	//==============================================================================
+	// 품질 설정 반환. (EngineConfiguration 의 qualityLevel, qualityValues 로 지은 것, 엔진마다 하나)
+	// - 단계(QualityLevel)와 항목(QualityItem) 값을 쥔다. 바꾸면 다시 켜지 않고 다음 프레임부터 걸린다.
+	//   화면 MSAA(screenMsaaSampleCount)만 기본 canvas 길에서 다음 실행부터 걸린다. (EngineConfiguration.screenMsaaPath 가 engine 이면 다음 프레임부터)
+	// - 바뀜 알림(addChangeListener)은 엔진이 프레임 첫머리에 한 번 모아 부른다.
+	//==============================================================================
+	/**
+	 * @returns { QualitySettings } 품질 설정.
+	 * @example <caption>처음 실행이면 최고 화질로 맞추고 그 뒤로는 저장한 것을 쓰기</caption>
+	 * import { Engine, EngineConfiguration, Scene, LocalStorage, QualityLevel, QualityItem } from "./build/vanilla.js";
+	 *
+	 * const engineConfiguration = new EngineConfiguration();
+	 * engineConfiguration.qualityLevel = QualityLevel.medium;
+	 * const engine = new Engine(engineConfiguration);
+	 * const qualitySettings = engine.getQualitySettings();
+	 * const savedQuality = LocalStorage.getJson("example.quality", null);
+	 * if (savedQuality === null) {
+	 * 	qualitySettings.setLevel(QualityLevel.ultra);
+	 * 	LocalStorage.setJson("example.quality", qualitySettings.toJson());
+	 * }
+	 * else {
+	 * 	qualitySettings.applyJson(savedQuality);
+	 * }
+	 * qualitySettings.addChangeListener((values, changedItemList) => {
+	 * 	console.log(changedItemList, values.screenMsaaSampleCount);
+	 * });
+	 * qualitySettings.setValue(QualityItem.screenMsaaSampleCount, 2);
+	 * LocalStorage.setJson("example.quality", qualitySettings.toJson());
+	 * engine.run(new Scene());
+	 * LocalStorage.remove("example.quality");
+	 */
+	getQualitySettings() {
+		return this.#qualitySettings;
+	}
+
+	//==============================================================================
 	// 버전 반환.
 	//==============================================================================
 	/**
@@ -1843,6 +2058,81 @@ export class Engine extends Object {
 	getMaximumFramePerSecond() {
 		const engineConfiguration = this.getEngineConfiguration();
 		return engineConfiguration.maximumFramePerSecond;
+	}
+
+	//==============================================================================
+	// 전역 LOD 배율 설정. (유니티 QualitySettings.lodBias, 실행 중에 바꿀 수 있다)
+	// - LodGroup 이 화면 높이 비율에 곱한다. 1 보다 크면 멀리까지 고운 단계를 쓰고, 작으면 가까이서도 거친 단계로 바꾼다.
+	// - 0 보다 크고 유한한 수가 아니면 1 로 둔다.
+	// - 부르면 품질 항목 lodBias 를 따르지 않고 이 값을 쓴다. (다시 따르게 하려면 setQualityFollowing)
+	//==============================================================================
+	/**
+	 * @param { number } lodBias LOD 배율. (기본 1)
+	 * @example <caption>낮은 품질에서 거친 단계로 일찍 바꾸기</caption>
+	 * import { Engine } from "./vanilla.js";
+	 * const engine = Engine.getEngine();
+	 * if (engine !== undefined) {
+	 * 	engine.setLodBias(0.7);
+	 * 	console.log(engine.getLodBias());
+	 * }
+	 */
+	setLodBias(lodBias) {
+		this.#isLodBiasQualityFollowing = false;
+		if (typeof lodBias !== "number" || !System.Number.isFinite(lodBias) || lodBias <= 0) {
+			this.#lodBias = 1;
+			return;
+		}
+		this.#lodBias = lodBias;
+	}
+
+	//==============================================================================
+	// 품질 항목을 따를지 설정. (유니티 카메라의 'Use settings from Render Pipeline Asset' 꼴)
+	// - 엔진이 따르는 항목은 lodBias 하나다. 다른 항목은 무시한다. (화면 MSAA 는 항상 품질 설정을 따른다)
+	// - true 면 다음 프레임 머리에서 품질 설정의 지금 값을 다시 건다. false 면 지금 값을 그대로 둔다.
+	//==============================================================================
+	/**
+	 * @param { string } item 품질 항목. (QualityItem.lodBias)
+	 * @param { boolean } isFollowing 따를지.
+	 * @example <caption>LOD 배율을 게임이 정했다가 다시 품질 단계에 맡기기</caption>
+	 * import { Engine, EngineConfiguration, QualityItem } from "./build/vanilla.js";
+	 *
+	 * const engine = new Engine(new EngineConfiguration());
+	 * engine.setLodBias(0.7);
+	 * engine.setQualityFollowing(QualityItem.lodBias, true);
+	 * console.log(engine.isQualityFollowing(QualityItem.lodBias));
+	 */
+	setQualityFollowing(item, isFollowing) {
+		if (item !== QualityItem.lodBias) {
+			return;
+		}
+		this.#isLodBiasQualityFollowing = isFollowing === true;
+		if (this.#isLodBiasQualityFollowing) {
+			this.#appliedLodBiasQualityChangeSerial = -1;
+		}
+	}
+
+	//==============================================================================
+	// 품질 항목을 따르는지 반환.
+	//==============================================================================
+	/**
+	 * @param { string } item 품질 항목.
+	 * @returns { boolean } 따르면 true. (엔진이 따르지 않는 항목이면 false)
+	 */
+	isQualityFollowing(item) {
+		if (item !== QualityItem.lodBias) {
+			return false;
+		}
+		return this.#isLodBiasQualityFollowing;
+	}
+
+	//==============================================================================
+	// 전역 LOD 배율 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } LOD 배율. (기본 1)
+	 */
+	getLodBias() {
+		return this.#lodBias;
 	}
 
 	//==============================================================================
@@ -2548,6 +2838,107 @@ export class Engine extends Object {
 	}
 
 	//==============================================================================
+	// 프레임 프로파일러 켜고 끄기. (개발용)
+	//==============================================================================
+	/**
+	 * 다음 엔진 프레임 첫머리부터 걸린다. 켜면 화면 오른쪽 위에 프로파일 창을 그리고 window.vanillaFrameProfile 로도 읽게 한다.
+	 * 끄면 GPU 질의를 지우고 모은 값을 버린다. 다시 켜면 처음부터 센다. 처음부터 켜려면 EngineConfiguration.useFrameProfiler 나 주소 쿼리 ?profile.
+	 * @param { boolean } enabled 켤지. (true 일 때만 켠다)
+	 * @example <caption>프레임 프로파일러를 켜고 끄기</caption>
+	 * import { Engine, EngineConfiguration, Scene } from "./build/vanilla.js";
+	 *
+	 * const engine = new Engine(new EngineConfiguration());
+	 * engine.run(new Scene());
+	 * engine.setFrameProfilerEnabled(true);
+	 * console.log(engine.isFrameProfilerEnabled());
+	 * engine.setFrameProfilerEnabled(false);
+	 * console.log(engine.isFrameProfilerEnabled());
+	 */
+	setFrameProfilerEnabled(enabled) {
+		const graphic = this.getGraphic();
+		graphic.setFrameProfilerEnabled(enabled);
+		if (enabled === true) {
+			this.defineFrameProfileWindowValue();
+		}
+	}
+
+	//==============================================================================
+	// 프레임 프로파일러가 켜져 있는지.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 켜 달라고 했으면 true.
+	 */
+	isFrameProfilerEnabled() {
+		const graphic = this.getGraphic();
+		return graphic.isFrameProfilerEnabled();
+	}
+
+	//==============================================================================
+	// 프레임 프로파일 읽기. (개발용)
+	// - 최근 120 프레임의 시간마다 { sampleCount, median, percentile90, maximum } (밀리초, 가운데값은 짝수 개면 가운데 둘의 평균, 90 % 값은 가장 가까운 순위)
+	// - frameTime 은 프레임 시작 사이 간격이라 화면 주사율 칸으로 뭉친다. 병목은 cpuTime(그 갈래 updateTime, drawTime)과 gpuTime 으로 본다.
+	// - gpuTime 은 루트 범위 frame 의 GPU 시간이고, gpuScopeList 는 처음 연 차례의 범위마다 { name, totalTime, selfTime } 이다. (첫째가 frame)
+	//   GPU 값은 2 ~ 4 프레임 늦게 들어온다. 타이머 질의가 없는 기기는 isGpuTimerSupported 가 false, gpuTime 이 null, gpuScopeList 가 빈 목록이다.
+	// - drawCallCount, triangleCount 는 지난 프레임의 2D 와 툰 렌더러 그리기를 더한 것이다.
+	// - 헤드리스에서 잴 때는 rAF 를 세지 말고 주소 쿼리 ?profile 로 켠 뒤 window.vanillaFrameProfile 을 읽거나,
+	//   찍기 모드(?capture=600&captureExit=1)와 함께 써서 찍을 때 콘솔에 남는 "[Engine] 프레임 프로파일 ..." 줄을 읽는다.
+	//==============================================================================
+	/**
+	 * @returns { { frameTime: object, cpuTime: object, updateTime: object, drawTime: object, isGpuTimerSupported: boolean, gpuTime: object | null, gpuScopeList: Array<{ name: string, totalTime: object, selfTime: object }>, drawCallCount: number, triangleCount: number } | null }
+	 * 프레임 프로파일. (꺼져 있거나 켠 뒤 엔진 프레임이 아직 돌지 않았으면 null)
+	 * @example <caption>프레임 프로파일러를 켜고 CPU 와 GPU 가운데값 읽기</caption>
+	 * import { Engine, EngineConfiguration, Scene } from "./build/vanilla.js";
+	 *
+	 * const engineConfiguration = new EngineConfiguration();
+	 * engineConfiguration.useFrameProfiler = true;
+	 * const engine = new Engine(engineConfiguration);
+	 * engine.run(new Scene());
+	 * await engine.waitForNextEngineFrame();
+	 * await engine.waitForNextEngineFrame();
+	 * const frameProfile = engine.readFrameProfile();
+	 * console.log(frameProfile.cpuTime.median, frameProfile.gpuTime !== null ? frameProfile.gpuTime.median : "not supported");
+	 */
+	readFrameProfile() {
+		const graphic = this.getGraphic();
+		return graphic.readFrameProfile();
+	}
+
+	//==============================================================================
+	// window 에 프레임 프로파일 읽는 값 걸기. (window.vanillaFrameProfile, 읽을 때마다 readFrameProfile 을 부른다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	defineFrameProfileWindowValue() {
+		if (!System.window) {
+			return;
+		}
+		System.Object.defineProperty(System.window, "vanillaFrameProfile", {
+			configurable: true,
+			enumerable: false,
+			get: () => {
+				return this.readFrameProfile();
+			},
+		});
+	}
+
+	//==============================================================================
+	// 주소 쿼리가 프레임 프로파일러를 켜는지. (?profile, ?profile=1, 값이 "0" 이면 켜지 않는다)
+	//==============================================================================
+	/**
+	 * @private
+	 * @returns { boolean } 켜면 true.
+	 */
+	isFrameProfilerRequestedByUrl() {
+		if (!System.location || typeof System.URLSearchParams !== "function") {
+			return false;
+		}
+		const searchParameters = new System.URLSearchParams(System.location.search);
+		const profileText = searchParameters.get("profile");
+		return profileText !== null && profileText !== "0";
+	}
+
+	//==============================================================================
 	// 페이지 이벤트 알리기. (가려짐을 적고 리스너에 그 자리에서 넘긴다, 리스너의 예외는 알리고 다음으로 간다)
 	//==============================================================================
 	/**
@@ -2682,6 +3073,12 @@ export class Engine extends Object {
 				anchorElement.remove();
 				const canvas = this.getCanvas();
 				console.log(`[Engine] 화면 저장 ${fileName} (${canvas.width}x${canvas.height})`);
+				// 프레임 프로파일러가 켜져 있으면 찍은 프레임까지의 프로파일 한 줄. (헤드리스에서 rAF 를 세는 대신 읽는다)
+				const frameProfile = this.readFrameProfile();
+				if (frameProfile !== null) {
+					const frameProfileTextList = readFrameProfileTextList(frameProfile);
+					console.log(`[Engine] 프레임 프로파일 ${frameProfileTextList.join(", ")}`);
+				}
 				remainingCount -= 1;
 				if (remainingCount === 0 && isExitAfterLastCapture) {
 					this.exitApplication();

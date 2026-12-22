@@ -16,13 +16,32 @@ import { DecodedImageStore } from "./graphic/decodedimagestore.js";
 import { TextStringTextureCache } from "./graphic/textstringtexturecache.js";
 import { WebGLStateCache } from "./graphic/webglstatecache.js";
 import { GpuMemoryTracker } from "./graphic/gpumemorytracker.js";
+import { FrameProfiler } from "./graphic/frameprofiler.js";
+import { BackdropBlurRenderer, BACKDROP_BLUR_IDENTITY_SIGMA } from "./graphic/backdropblurrenderer.js";
 import { ColorSpace, readColorSpace } from "./graphic/colorspace.js";
+import { ScreenFramebuffer } from "./graphic/screenframebuffer.js";
+import { ScreenMsaaPath, ScreenMsaaResolvePath, QualityItem } from "./qualitysettings.js";
 import * as Math from "../base/math.js";
 
 
 //==============================================================================
 // 전역 상수 목록.
 //==============================================================================
+// 거리장 글자를 뜻하는 틴트 알파. (셰이더는 -1.5 보다 작은지로 가른다. -1 은 묶음 셰이더의 정점 색 쿼드)
+const DISTANCE_FIELD_TINT_ALPHA = -2;
+
+// 거리장 글자의 덮인 정도 함수. (기본, 묶음, 셰이더 섞기 프래그먼트 셰이더가 같이 쓴다, 러스트 판과 같은 글)
+// - distanceValue 는 거리장 텍셀 값(윤곽이 0.5), distanceRange 는 0 에서 1 까지의 거리를 텍스처 좌표로 적은 것이다.
+// - 화면 화소 하나가 거리장에서 얼마인지를 텍스처 좌표의 미분으로 셈해(넓이의 제곱근이라 회전해도 같다), 윤곽 둘레 화소 하나 폭으로 가장자리를 세운다.
+const DISTANCE_FIELD_FUNCTION_SOURCE = `float calculateDistanceFieldCoverage(float distanceValue, vec2 distanceRange, vec2 horizontalDelta, vec2 verticalDelta) {
+	vec2 horizontalStep = horizontalDelta / distanceRange;
+	vec2 verticalStep = verticalDelta / distanceRange;
+	float pixelStep = sqrt(abs(horizontalStep.x * verticalStep.y - horizontalStep.y * verticalStep.x));
+	float screenRange = 1.0 / clamp(pixelStep, 0.0001, 1.0);
+	return clamp((distanceValue - 0.5) * screenRange + 0.5, 0.0, 1.0);
+}
+`;
+
 // 버텍스 셰이더. (픽셀 좌표 → 클립 좌표)
 const VERTEXSHADER_SOURCE = `#version 300 es
 in vec2 vertexPosition;
@@ -41,6 +60,7 @@ void main() {
 // - 단색 도형은 1x1 흰색 텍스처를 바인드해 같은 경로로 처리한다.
 // - tintColor 는 이미지 실루엣(알파) 안쪽에만 색을 덮는 틴트. (alpha 0 이면 비활성)
 // - textureLodBias 는 밉맵 단계를 고를 때 더하는 값. (setImageMipmapBias, 음수면 더 큰 단계를 골라 또렷해진다)
+// - tintColor 의 알파가 -2 면 거리장 글자다. (DISTANCE_FIELD_FUNCTION_SOURCE, 빨강과 초록 칸은 거리장이 담는 거리, 틴트는 mainColor 에 미리 곱해 둔다)
 const FRAGMENTSHADER_SOURCE = `#version 300 es
 precision highp float;
 in vec2 fragmentTextureCoordinate;
@@ -50,9 +70,16 @@ uniform vec4 tintColor;
 uniform float globalAlpha;
 uniform float textureLodBias;
 out vec4 outputColor;
+${DISTANCE_FIELD_FUNCTION_SOURCE}
 void main() {
 	vec4 textureColor = texture(mainTexture, fragmentTextureCoordinate, textureLodBias);
+	vec2 horizontalDelta = dFdx(fragmentTextureCoordinate);
+	vec2 verticalDelta = dFdy(fragmentTextureCoordinate);
 	vec3 tintedColor = mix(textureColor.rgb, tintColor.rgb * textureColor.a, tintColor.a);
+	if (tintColor.a < -1.5) {
+		textureColor = vec4(calculateDistanceFieldCoverage(textureColor.a, tintColor.rg, horizontalDelta, verticalDelta));
+		tintedColor = textureColor.rgb;
+	}
 	float finalAlpha = textureColor.a * mainColor.a * globalAlpha;
 	vec3 finalColor = tintedColor * mainColor.rgb * mainColor.a * globalAlpha;
 	outputColor = vec4(finalColor, finalAlpha);
@@ -101,6 +128,8 @@ const BATCH_CLIP_SLOT_CAPACITY = 32;
 
 // 스프라이트 묶어 그리기의 텍스처 칸 수 상한. (기기의 MAX_TEXTURE_IMAGE_UNITS 와 이 값 가운데 작은 것, PixiJS 와 같은 16)
 const BATCH_TEXTURE_SLOT_LIMIT = 16;
+// 묶음에 남겨 둘 수 있는 UI 뒤 흐림 결과 수. (넘으면 묶음을 먼저 그린다, 결과 칸이 끝없이 늘지 않게)
+const BACKDROP_BLUR_PENDING_RESULT_LIMIT = 16;
 
 // 자르지 않는 칸의 사각형 끝. (디바이스 픽셀, float 로 정확한 2^24)
 const BATCH_UNCLIPPED_EXTENT = 16777216;
@@ -118,6 +147,198 @@ const NODE_VISIBILITY_INSIDE = 2; // 다 안이다. (그 아래 자손은 견주
 function isClipEdgeOnPixelCenter(edge) {
 	const fraction = edge - System.Math.floor(edge);
 	return System.Math.abs(fraction - 0.5) < CLIP_EDGE_EPSILON;
+}
+
+//==============================================================================
+// 묶음 정점 배열의 삼각형이 사각형에 닿는지. (정점은 BATCH_FLOATS_PER_VERTEX 간격, 앞 둘이 화면 화소 자리, 삼각형마다 경계 상자로 본다)
+// - 경계 상자가 사각형과 변만 맞닿으면 닿지 않는다고 본다. (그 삼각형은 사각형 안의 화소 표본을 덮지 않는다)
+// - 셋으로 나누어떨어지지 않는 남은 정점은 닿는다고 본다.
+//==============================================================================
+function isVertexDataOverlappingRect(vertexData, vertexOffset, vertexCount, leftX, topY, rightX, bottomY) {
+	const triangleCount = System.Math.floor(vertexCount / 3);
+	if (triangleCount * 3 !== vertexCount) {
+		return true;
+	}
+	let offset = vertexOffset * BATCH_FLOATS_PER_VERTEX;
+	for (let triangleIndex = 0; triangleIndex < triangleCount; ++triangleIndex) {
+		const firstX = vertexData[offset];
+		const firstY = vertexData[offset + 1];
+		const secondX = vertexData[offset + BATCH_FLOATS_PER_VERTEX];
+		const secondY = vertexData[offset + BATCH_FLOATS_PER_VERTEX + 1];
+		const thirdX = vertexData[offset + BATCH_FLOATS_PER_VERTEX * 2];
+		const thirdY = vertexData[offset + BATCH_FLOATS_PER_VERTEX * 2 + 1];
+		offset += BATCH_FLOATS_PER_VERTEX * 3;
+		const minimumX = System.Math.min(firstX, secondX, thirdX);
+		const maximumX = System.Math.max(firstX, secondX, thirdX);
+		const minimumY = System.Math.min(firstY, secondY, thirdY);
+		const maximumY = System.Math.max(firstY, secondY, thirdY);
+		if (maximumX > leftX && minimumX < rightX && maximumY > topY && minimumY < bottomY) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//==============================================================================
+// 둥근 흐림 판 가리기의 화소 거리. (BackdropBlurRenderer 가 셰이더에서 재는 둥근 네모 덮임과 같은 셈, 덮임은 1 - smoothstep(-0.75, 0.75, 거리))
+//==============================================================================
+/**
+ * @param { Float64Array } maskShapeList 가리기 값 11 개. (localFromPixel 행렬 가로 행 둘, localOffset 둘, 둥근 네모 가운데 둘과 반 크기 둘, 모서리 반지름)
+ * @param { number } pixelX 화소 가운데의 영역 텍셀 가로 자리.
+ * @param { number } pixelY 화소 가운데의 영역 텍셀 세로 자리. (아래 줄이 0)
+ * @returns { number } 화소 거리. (둥근 네모 밖이 양수, BACKDROP_BLUR_COVERAGE_EDGE_DISTANCE 이상이면 덮임 0)
+ */
+function measureRoundRectPixelDistance(maskShapeList, pixelX, pixelY) {
+	const localX = maskShapeList[0] * pixelX + maskShapeList[1] * pixelY + maskShapeList[4];
+	const localY = maskShapeList[2] * pixelX + maskShapeList[3] * pixelY + maskShapeList[5];
+	const centerOffsetX = localX - maskShapeList[6];
+	const centerOffsetY = localY - maskShapeList[7];
+	const radius = maskShapeList[10];
+	const cornerOffsetX = System.Math.abs(centerOffsetX) - (maskShapeList[8] - radius);
+	const cornerOffsetY = System.Math.abs(centerOffsetY) - (maskShapeList[9] - radius);
+	const outsideX = System.Math.max(cornerOffsetX, 0);
+	const outsideY = System.Math.max(cornerOffsetY, 0);
+	const localDistance = System.Math.sqrt(outsideX * outsideX + outsideY * outsideY) + System.Math.min(System.Math.max(cornerOffsetX, cornerOffsetY), 0) - radius;
+	let normalX = 0;
+	let normalY = 1;
+	if (cornerOffsetX > 0 && cornerOffsetY > 0) {
+		const cornerLength = System.Math.sqrt(cornerOffsetX * cornerOffsetX + cornerOffsetY * cornerOffsetY);
+		normalX = cornerOffsetX / cornerLength;
+		normalY = cornerOffsetY / cornerLength;
+	}
+	else if (cornerOffsetX > cornerOffsetY) {
+		normalX = 1;
+		normalY = 0;
+	}
+	if (centerOffsetX < 0) {
+		normalX = -normalX;
+	}
+	if (centerOffsetY < 0) {
+		normalY = -normalY;
+	}
+	const gradientX = maskShapeList[0] * normalX + maskShapeList[2] * normalY;
+	const gradientY = maskShapeList[1] * normalX + maskShapeList[3] * normalY;
+	return localDistance / System.Math.sqrt(gradientX * gradientX + gradientY * gradientY);
+}
+
+//==============================================================================
+// 직선과 축에 맞는 상자의 교차 구간. (직선은 기준 + t x 방향, 구간은 t 로)
+//==============================================================================
+/**
+ * @param { number } baseX 기준 가로.
+ * @param { number } baseY 기준 세로.
+ * @param { number } directionX 방향 가로.
+ * @param { number } directionY 방향 세로.
+ * @param { number } minimumX 상자 왼쪽.
+ * @param { number } minimumY 상자 위쪽.
+ * @param { number } maximumX 상자 오른쪽.
+ * @param { number } maximumY 상자 아래쪽.
+ * @param { Float64Array } intervalList 구간을 담을 배열. ([처음 t, 끝 t])
+ * @returns { boolean } 만나면 참.
+ */
+function intersectLineWithBox(baseX, baseY, directionX, directionY, minimumX, minimumY, maximumX, maximumY, intervalList) {
+	let startT = -System.Infinity;
+	let endT = System.Infinity;
+	if (directionX === 0) {
+		if (baseX < minimumX || baseX > maximumX) {
+			return false;
+		}
+	}
+	else {
+		const firstT = (minimumX - baseX) / directionX;
+		const secondT = (maximumX - baseX) / directionX;
+		startT = System.Math.max(startT, System.Math.min(firstT, secondT));
+		endT = System.Math.min(endT, System.Math.max(firstT, secondT));
+	}
+	if (directionY === 0) {
+		if (baseY < minimumY || baseY > maximumY) {
+			return false;
+		}
+	}
+	else {
+		const firstT = (minimumY - baseY) / directionY;
+		const secondT = (maximumY - baseY) / directionY;
+		startT = System.Math.max(startT, System.Math.min(firstT, secondT));
+		endT = System.Math.min(endT, System.Math.max(firstT, secondT));
+	}
+	if (!(startT <= endT)) {
+		return false;
+	}
+	intervalList[0] = startT;
+	intervalList[1] = endT;
+	return true;
+}
+
+//==============================================================================
+// 둥근 흐림 판이 덮는 화소 구간 찾기. (영역 한 줄에서 가리기 덮임이 0 보다 큰 화소, 곧 화소 거리가 BACKDROP_BLUR_COVERAGE_EDGE_DISTANCE 보다 작은 화소의 처음과 끝)
+// - 둥근 네모를 그 거리만큼 넉넉히 넓힌 꼴(가로로 넓힌 상자, 세로로 넓힌 상자, 귀퉁이 원 넷, 덮임이 0 보다 큰 화소를 모두 품는다)과 줄이 만나는 구간에서 시작해
+//   양 끝에서 안으로 화소마다 거리를 재며 좁힌다. (축에 맞고 축 배율이 같은 판은 거의 좁힐 일이 없다)
+// - 두 엔진이 같은 64 비트 셈으로 같은 구간을 얻는다.
+//==============================================================================
+/**
+ * @param { Float64Array } maskShapeList 가리기 값 11 개. (measureRoundRectPixelDistance)
+ * @param { number } regionWidth 영역 폭. (화소)
+ * @param { number } pixelY 줄 가운데의 영역 텍셀 세로 자리. (아래 줄이 0)
+ * @param { Float64Array } spanList 찾은 구간을 담을 배열. ([처음 화소, 끝 화소 다음], 없으면 둘이 같다)
+ */
+function findRoundRectCoveredSpan(maskShapeList, regionWidth, pixelY, spanList) {
+	const directionX = maskShapeList[0];
+	const directionY = maskShapeList[2];
+	const baseX = maskShapeList[1] * pixelY + maskShapeList[4];
+	const baseY = maskShapeList[3] * pixelY + maskShapeList[5];
+	const centerX = maskShapeList[6];
+	const centerY = maskShapeList[7];
+	const halfWidth = maskShapeList[8];
+	const halfHeight = maskShapeList[9];
+	const radius = maskShapeList[10];
+	const innerHalfWidth = halfWidth - radius;
+	const innerHalfHeight = halfHeight - radius;
+	// 화소 거리 한도를 그리는 좌표로 바꾼 넓힘. (가로 변, 세로 변은 그 축의 배율, 귀퉁이는 배율의 가장 큰 값을 넘는 행렬 크기)
+	const expandX = BACKDROP_BLUR_COVERAGE_EDGE_DISTANCE * System.Math.sqrt(maskShapeList[0] * maskShapeList[0] + maskShapeList[1] * maskShapeList[1]);
+	const expandY = BACKDROP_BLUR_COVERAGE_EDGE_DISTANCE * System.Math.sqrt(maskShapeList[2] * maskShapeList[2] + maskShapeList[3] * maskShapeList[3]);
+	const expandCorner = BACKDROP_BLUR_COVERAGE_EDGE_DISTANCE * System.Math.sqrt(maskShapeList[0] * maskShapeList[0] + maskShapeList[1] * maskShapeList[1] + maskShapeList[2] * maskShapeList[2] + maskShapeList[3] * maskShapeList[3]);
+	const intervalList = ROUND_RECT_SPAN_INTERVAL_LIST;
+	let startT = System.Infinity;
+	let endT = -System.Infinity;
+	if (intersectLineWithBox(baseX, baseY, directionX, directionY, centerX - halfWidth - expandX, centerY - innerHalfHeight, centerX + halfWidth + expandX, centerY + innerHalfHeight, intervalList)) {
+		startT = System.Math.min(startT, intervalList[0]);
+		endT = System.Math.max(endT, intervalList[1]);
+	}
+	if (intersectLineWithBox(baseX, baseY, directionX, directionY, centerX - innerHalfWidth, centerY - halfHeight - expandY, centerX + innerHalfWidth, centerY + halfHeight + expandY, intervalList)) {
+		startT = System.Math.min(startT, intervalList[0]);
+		endT = System.Math.max(endT, intervalList[1]);
+	}
+	const cornerRadius = radius + expandCorner;
+	const directionLengthSquared = directionX * directionX + directionY * directionY;
+	for (let cornerIndex = 0; cornerIndex < 4; ++cornerIndex) {
+		const offsetX = baseX - (cornerIndex % 2 === 0 ? centerX - innerHalfWidth : centerX + innerHalfWidth);
+		const offsetY = baseY - (cornerIndex < 2 ? centerY - innerHalfHeight : centerY + innerHalfHeight);
+		const halfLinear = offsetX * directionX + offsetY * directionY;
+		const constant = offsetX * offsetX + offsetY * offsetY - cornerRadius * cornerRadius;
+		const discriminant = halfLinear * halfLinear - directionLengthSquared * constant;
+		if (discriminant > 0) {
+			const root = System.Math.sqrt(discriminant);
+			startT = System.Math.min(startT, (-halfLinear - root) / directionLengthSquared);
+			endT = System.Math.max(endT, (-halfLinear + root) / directionLengthSquared);
+		}
+	}
+	spanList[0] = 0;
+	spanList[1] = 0;
+	if (!(startT <= endT)) {
+		return;
+	}
+	let firstColumn = System.Math.max(0, System.Math.ceil(startT - 0.5));
+	let lastColumn = System.Math.min(regionWidth - 1, System.Math.floor(endT - 0.5));
+	while (firstColumn <= lastColumn && measureRoundRectPixelDistance(maskShapeList, firstColumn + 0.5, pixelY) >= BACKDROP_BLUR_COVERAGE_EDGE_DISTANCE) {
+		firstColumn += 1;
+	}
+	while (lastColumn >= firstColumn && measureRoundRectPixelDistance(maskShapeList, lastColumn + 0.5, pixelY) >= BACKDROP_BLUR_COVERAGE_EDGE_DISTANCE) {
+		lastColumn -= 1;
+	}
+	if (firstColumn <= lastColumn) {
+		spanList[0] = firstColumn;
+		spanList[1] = lastColumn + 1;
+	}
 }
 
 // 스프라이트 묶어 그리기 버텍스 셰이더. (정점은 쌓을 때 이미 디바이스 픽셀 좌표로 바꿔 둔다)
@@ -144,7 +365,7 @@ void main() {
 	fragmentTintColor = vertexTintColor;
 	fragmentTextureSlot = int(vertexSlot.x + 0.5);
 	fragmentClipRect = clipRectList[int(vertexSlot.y + 0.5)];
-	fragmentParticleAlpha = vertexTintColor.a < 0.0 ? vertexTintColor.r : -1.0;
+	fragmentParticleAlpha = vertexTintColor.a < 0.0 && vertexTintColor.a > -1.5 ? vertexTintColor.r : -1.0;
 }
 `;
 
@@ -152,7 +373,8 @@ void main() {
 // 스프라이트 묶어 그리기 프래그먼트 셰이더 글 짓기. (기본 셰이더와 같은 셈. 정점 색은 mainColor.rgb * mainColor.a * globalAlpha 와 mainColor.a * globalAlpha)
 // - 텍스처는 칸 수만큼의 샘플러 배열에 묶고 칸 번호로 고른다. (GLSL ES 3.00 은 샘플러 배열을 상수로만 짚을 수 있어 칸마다 갈래를 둔다, PixiJS 와 같은 꼴)
 // - 자르기는 화소 가운데(gl_FragCoord)를 디바이스 픽셀로 옮겨 사각형 [왼쪽, 오른쪽) x [위, 아래) 밖이면 버린다. (스텐실에 사각형을 그려 자른 것과 화소까지 같다)
-// - 틴트 알파가 음수인 정점은 정점 색 쿼드(drawColoredQuads)다. 정점 색은 곱하지 않은 색 그대로, 틴트 빨강 칸에 전역 알파를 싣고 파티클 셰이더와 같은 식으로 셈한다.
+// - 틴트 알파가 -1 인 정점은 정점 색 쿼드(drawColoredQuads)다. 정점 색은 곱하지 않은 색 그대로, 틴트 빨강 칸에 전역 알파를 싣고 파티클 셰이더와 같은 식으로 셈한다.
+// - 틴트 알파가 -2 인 정점은 거리장 글자다. 틴트 빨강과 초록 칸에 거리장이 담는 거리를 싣는다. (DISTANCE_FIELD_FUNCTION_SOURCE)
 //==============================================================================
 function createBatchFragmentShaderSource(textureSlotCount) {
 	let textureSampleSource = "";
@@ -178,13 +400,20 @@ uniform sampler2D mainTextureList[${textureSlotCount}];
 uniform float textureLodBias;
 uniform float framebufferHeight;
 out vec4 outputColor;
+${DISTANCE_FIELD_FUNCTION_SOURCE}
 void main() {
+	vec2 horizontalDelta = dFdx(fragmentTextureCoordinate);
+	vec2 verticalDelta = dFdy(fragmentTextureCoordinate);
 	vec2 devicePosition = vec2(gl_FragCoord.x, framebufferHeight - gl_FragCoord.y);
 	if (devicePosition.x < fragmentClipRect.x || devicePosition.y < fragmentClipRect.y || devicePosition.x >= fragmentClipRect.z || devicePosition.y >= fragmentClipRect.w) {
 		discard;
 	}
 	vec4 textureColor = vec4(0.0);
-${textureSampleSource}	if (fragmentParticleAlpha >= 0.0) {
+${textureSampleSource}	if (fragmentTintColor.a < -1.5) {
+		outputColor = fragmentColor * calculateDistanceFieldCoverage(textureColor.a, fragmentTintColor.rg, horizontalDelta, verticalDelta);
+		return;
+	}
+	if (fragmentParticleAlpha >= 0.0) {
 		float finalAlpha = textureColor.a * fragmentColor.a * fragmentParticleAlpha;
 		vec3 finalColor = textureColor.rgb * fragmentColor.rgb * fragmentColor.a * fragmentParticleAlpha;
 		outputColor = vec4(finalColor, finalAlpha);
@@ -357,10 +586,17 @@ uniform vec4 tintColor;
 uniform float globalAlpha;
 uniform float textureLodBias;
 out vec4 outputColor;
+${DISTANCE_FIELD_FUNCTION_SOURCE}
 ${BLEND_FUNCTION_SOURCE}
 void main() {
 	vec4 textureColor = texture(mainTexture, fragmentTextureCoordinate, textureLodBias);
+	vec2 horizontalDelta = dFdx(fragmentTextureCoordinate);
+	vec2 verticalDelta = dFdy(fragmentTextureCoordinate);
 	vec3 tintedColor = mix(textureColor.rgb, tintColor.rgb * textureColor.a, tintColor.a);
+	if (tintColor.a < -1.5) {
+		textureColor = vec4(calculateDistanceFieldCoverage(textureColor.a, tintColor.rg, horizontalDelta, verticalDelta));
+		tintedColor = textureColor.rgb;
+	}
 	float finalAlpha = textureColor.a * mainColor.a * globalAlpha;
 	vec3 finalColor = tintedColor * mainColor.rgb * mainColor.a * globalAlpha;
 	outputColor = blendWithBackdrop(vec4(finalColor, finalAlpha));
@@ -454,6 +690,23 @@ for (let cornerIndex = 0; cornerIndex < 4; ++cornerIndex) {
 
 // 라운드 사각형 경로 좌표를 적어 두고 고쳐 쓰는 칸. (x, y 차례)
 const ROUND_RECT_POSITION_DATA = new System.Float64Array(ROUND_RECT_POSITION_COUNT * 2);
+// 둥근 흐림 판 가리기의 덮임이 0 이 되는 화소 거리. (덮임 1 - smoothstep(-0.75, 0.75, 거리), 이 거리 이상인 화소는 깔지 않는다)
+const BACKDROP_BLUR_COVERAGE_EDGE_DISTANCE = 0.75;
+// 둥근 흐림 판을 떠 온 바탕과 섞어 까는 섞기 모드와 그 번호. (BackdropBlurRenderer.blendRoundRect, 바탕 쪽 계수가 0 이나 원본 알파인 다섯, 그림이 덮은 자리만 바꾼다)
+const BACKDROP_BLUR_COVERAGE_BLEND_MODE_INDEX_TABLE = new System.Map([["source-in", 1], ["destination-in", 2], ["copy", 3], ["source-out", 4], ["destination-atop", 5]]);
+// findRoundRectCoveredSpan 이 고쳐 쓰는 교차 구간.
+const ROUND_RECT_SPAN_INTERVAL_LIST = new System.Float64Array(2);
+
+// 선형 그러데이션 판의 점 수 한도. (둥근 사각형의 점에 색 멈춤 선 둘로 자를 때 늘어나는 둘을 더한 것)
+const GRADIENT_POLYGON_CAPACITY = ROUND_RECT_POSITION_COUNT + 2;
+// 선형 그러데이션 판과 자른 띠를 적어 두고 고쳐 쓰는 칸. (점마다 x, y, 그러데이션 자리)
+const GRADIENT_SOURCE_POLYGON_DATA = new System.Float64Array(GRADIENT_POLYGON_CAPACITY * 3);
+const GRADIENT_LOWER_POLYGON_DATA = new System.Float64Array(GRADIENT_POLYGON_CAPACITY * 3);
+const GRADIENT_BAND_POLYGON_DATA = new System.Float64Array(GRADIENT_POLYGON_CAPACITY * 3);
+// 선형 그러데이션 판을 한 번에 그리는 정점 수 한도. (차면 그때까지 적은 것을 그리고 이어 적는다, 러스트 판과 같은 값)
+const GRADIENT_VERTEX_CHUNK = 6 * 256;
+// 그러데이션 자리가 판 끝과 이만큼 안에서 같으면 그 쪽은 자르지 않는다. (셈의 오차로 너비 0 의 조각을 짓지 않게)
+const GRADIENT_OFFSET_EPSILON = 1e-9;
 
 // 텍스트 베이크 스케일 상한. (과도한 확대 굽기 방지)
 const MAXIMUM_TEXT_BAKE_SCALE = 8;
@@ -463,6 +716,93 @@ const DEFAULT_TEXT_BAKE_SCALE_STEP = 0.25;
 const RIGHT_TO_LEFT_CHARACTER_PATTERN = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF\u{10800}-\u{10FFF}\u{1E800}-\u{1EFFF}]/u;
 // 방향이 강한 글자. (글자 갈래의 문자, 방향 표시 문자 LRM / RLM / ALM)
 const STRONG_DIRECTION_CHARACTER_PATTERN = /[\p{L}\u200E\u200F\u061C]/u;
+
+
+//==============================================================================
+// 볼록 다각형을 그러데이션 자리의 한쪽만 남기고 자르기. (Sutherland-Hodgman, 점마다 x, y, 그러데이션 자리)
+// - 자른 변 위의 새 점은 자리를 경계 값 그대로 둔다. (띠 끝의 색이 멈춤 색과 같게)
+//==============================================================================
+/**
+ * @param { Float64Array } sourceData 자를 다각형. (점마다 x, y, 자리)
+ * @param { number } sourceCount 자를 다각형의 점 수.
+ * @param { Float64Array } targetData 자른 다각형을 적을 칸. (점이 sourceCount + 1 개까지 들어가야 한다)
+ * @param { number } bound 자르는 자리.
+ * @param { boolean } isKeepingAbove 참이면 자리가 bound 이상인 쪽, 거짓이면 이하인 쪽을 남긴다.
+ * @returns { number } 자른 다각형의 점 수.
+ */
+function clipGradientPolygon(sourceData, sourceCount, targetData, bound, isKeepingAbove) {
+	let targetCount = 0;
+	for (let pointIndex = 0; pointIndex < sourceCount; ++pointIndex) {
+		let nextIndex = pointIndex + 1;
+		if (nextIndex === sourceCount) {
+			nextIndex = 0;
+		}
+		const currentX = sourceData[pointIndex * 3];
+		const currentY = sourceData[pointIndex * 3 + 1];
+		const currentOffset = sourceData[pointIndex * 3 + 2];
+		const nextX = sourceData[nextIndex * 3];
+		const nextY = sourceData[nextIndex * 3 + 1];
+		const nextOffset = sourceData[nextIndex * 3 + 2];
+		const isCurrentInside = isKeepingAbove ? currentOffset >= bound : currentOffset <= bound;
+		const isNextInside = isKeepingAbove ? nextOffset >= bound : nextOffset <= bound;
+		if (isCurrentInside) {
+			targetData[targetCount * 3] = currentX;
+			targetData[targetCount * 3 + 1] = currentY;
+			targetData[targetCount * 3 + 2] = currentOffset;
+			targetCount += 1;
+		}
+		if (isCurrentInside !== isNextInside) {
+			const ratio = (bound - currentOffset) / (nextOffset - currentOffset);
+			targetData[targetCount * 3] = currentX + (nextX - currentX) * ratio;
+			targetData[targetCount * 3 + 1] = currentY + (nextY - currentY) * ratio;
+			targetData[targetCount * 3 + 2] = bound;
+			targetCount += 1;
+		}
+	}
+	return targetCount;
+}
+
+
+//==============================================================================
+// 적어 둔 그러데이션 정점 그리기. (정점 수를 쿼드 단위인 6 의 배수로 채워 drawColoredQuads 로 넘긴다)
+// - 삼각형 하나가 남으면 마지막 점을 세 번 적은 넓이 0 의 삼각형을 붙인다. (셰이더 섞기 모드는 6 개씩 묶어 아래를 떠 온다)
+//==============================================================================
+/**
+ * @param { Graphic } graphic 그릴 그래픽.
+ * @param { Float32Array } vertexData getParticleVertexData 로 받은 정점 칸.
+ * @param { number } vertexCount 적은 정점 수. (3 의 배수)
+ * @param { WebGLTexture } whiteTexture 흰 텍스처.
+ */
+function drawGradientVertices(graphic, vertexData, vertexCount, whiteTexture) {
+	if (vertexCount <= 0) {
+		return;
+	}
+	let paddedVertexCount = vertexCount;
+	if (paddedVertexCount % 6 !== 0) {
+		const lastOffset = (vertexCount - 1) * PARTICLE_FLOATS_PER_VERTEX;
+		for (let paddingIndex = 0; paddingIndex < 3; ++paddingIndex) {
+			const targetOffset = paddedVertexCount * PARTICLE_FLOATS_PER_VERTEX;
+			for (let floatIndex = 0; floatIndex < PARTICLE_FLOATS_PER_VERTEX; ++floatIndex) {
+				vertexData[targetOffset + floatIndex] = vertexData[lastOffset + floatIndex];
+			}
+			paddedVertexCount += 1;
+		}
+	}
+	graphic.drawColoredQuads(paddedVertexCount, whiteTexture);
+}
+
+
+//==============================================================================
+// 글자를 그리는 방식. (Graphic.setTextRenderMode, Text.setTextRenderMode, UILabel.setTextRenderMode 의 값)
+// - bitmap 은 화면 배율로 구운 글자 그림을 그대로 찍는다. 운영체제의 글자 다듬기(힌팅, 번짐)가 든 꼴이라 브라우저 글자와 같다.
+// - distanceField 는 글자 윤곽까지의 거리를 구워 두고 셰이더가 화면 화소 기준으로 가장자리를 세운다. (유니티 TextMeshPro 와 같은 방식)
+//   배율, 회전, 소수 자리에 상관없이 가장자리가 화소 하나 폭으로 또렷하고, 크기가 움직이는 글자도 다시 굽는 일이 적다.
+//==============================================================================
+export const TextRenderMode = System.Object.freeze({
+	inherit: "inherit", // 물려받기. (글자 컴포넌트의 처음 값, 그리는 때의 Graphic 방식을 따른다. Graphic 에 주면 바꾸지 않는다)
+	bitmap: "bitmap", // 구운 글자 그림. (Graphic 의 처음 값)
+	distanceField: "distanceField", // 거리장.
+});
 
 
 //==============================================================================
@@ -533,6 +873,7 @@ function createGeometryCache() {
 		globalAlpha: 0,
 		blendMode: "",
 		textDirection: "",
+		textRenderMode: "",
 		isTextBakeScaleMoving: false,
 		hasTint: false,
 		tintRed: 0,
@@ -548,6 +889,7 @@ function createGeometryCache() {
 		endTextAlign: "",
 		endTextBaseline: "",
 		endTextDirection: "",
+		endTextRenderMode: "",
 	};
 }
 
@@ -723,6 +1065,8 @@ export class Graphic extends Object {
 	/** @private @type { boolean } */ #isContextLost; // WebGL 컨텍스트를 잃은 동안 참. (webglcontextlost 로 세우고 되살려 다시 지은 뒤 내린다, 엔진이 이 동안 그리지 않는다)
 	/** @private @type { ((event: string) => void) | null } */ #contextEventCallback; // 잃음과 되살림을 알리는 함수. (엔진이 건다, "lost" 와 "restored")
 	/** @private @type { GpuMemoryTracker | null } */ #gpuMemoryTracker; // GPU 메모리 셈. (텍스처, 렌더버퍼, 버퍼, 켜기 전에는 null 이라 GL 짓기 호출을 가로채지 않는다)
+	/** @private @type { FrameProfiler | null } */ #frameProfiler; // 프레임 프로파일러. (꺼져 있으면 null, 켜고 끄기는 엔진이 다음 프레임 첫머리에 건다)
+	/** @private @type { boolean } */ #isFrameProfilerRequested; // 프레임 프로파일러를 켜 달라고 했는지. (setFrameProfilerEnabled)
 	/** @private @type { ShaderProgram } */ #shaderProgram;
 	/** @private @type { Map<string, ShaderProgram | null> } */ #resolvedShaderProgramTable = new System.Map(); // resolveShaderProgram 이 담아 둔 프로그램. ("묶음\u0000이름" → 프로그램, 실패는 null)
 	/** @private @type { ShaderProgram | null } */ #shaderProgramOverride; // 드로우에 잠시 바꿔 끼우는 프로그램. (ShaderSprite 등)
@@ -770,11 +1114,24 @@ export class Graphic extends Object {
 	/** @private @type { ShaderProgram | null } */ #particleBlendShaderProgram; // 파티클 셰이더 섞기 전용. (지연 생성)
 	/** @private @type { Map<number, object> } */ #backdropTargetTable; // 그릴 영역 아래를 떠 올 칸. (텍스처 형식 → { texture, framebuffer, width, height })
 	/** @private @type { Map<WebGLFramebuffer | null, number> } */ #framebufferFormatTable; // 프레임버퍼마다 색 텍스처 형식. (프레임마다 잊는다)
+	/** @private @type { boolean | null } */ #isCanvasBlitToRgb8Allowed; // 캔버스를 RGB8 칸으로 옮길 수 있는지. (처음 떠 올 때 한 번 옮겨 보고 컨텍스트가 사는 동안 기억한다, null 이면 아직)
 	/** @private @type { object | null } */ #layerTarget; // 바꿔 끼운 셰이더로 먼저 그려 둘 칸. ({ texture, framebuffer, width, height }, 지연 생성)
 	/** @private @type { object[] } */ #opacityLayerStack; // 열린 투명도 층. ({ target, previousFramebuffer, globalAlpha }, beginOpacityLayer 가 쌓는다)
 	/** @private @type { object[] } */ #opacityLayerTargetPool; // 다 쓴 투명도 층 칸. ({ texture, framebuffer, stencilRenderbuffer, width, height }, 다시 쓴다)
 	/** @private @type { object } */ #backdropRect; // 떠 올 영역. ({ x, y, width, height } GL 픽셀, 왼쪽 아래 원점, 고쳐 쓴다)
 	/** @private @type { boolean } */ #isStencilRecording; // 스텐실에 자르기 영역을 적는 중인지. (색을 쓰지 않으므로 섞지 않는다)
+	/** @private @type { boolean } */ #isBackdropBlurEnabled; // UI 뒤 흐림을 그리는지. (setBackdropBlurEnabled, 처음 참)
+	/** @private @type { number } */ #backdropBlurResolutionScale; // UI 뒤 흐림의 해상도 배율. (setBackdropBlurResolutionScale, 처음 1)
+	/** @private @type { BackdropBlurRenderer | null } */ #backdropBlurRenderer; // UI 뒤 흐림 그리개. (지연 생성)
+	/** @private @type { Float64Array } */ #backdropBlurMaskShapeList; // 둥근 판 가리기 값 11 개의 64 비트 값. (깔 화소 구간을 이것으로 잰다, 고쳐 쓴다)
+	/** @private @type { Float32Array } */ #backdropBlurMaskValueList; // 둥근 판 가리기 값 11 개. (BackdropBlurRenderer.blur 의 maskValueList, 고쳐 쓴다)
+	/** @private @type { Float64Array } */ #backdropBlurSpanList; // 둥근 판을 깔 화소 구간. ([처음 화소, 끝 화소 다음], 고쳐 쓴다)
+	/** @private @type { Float32Array } */ #backdropBlurTintValueList; // 둥근 판 바탕 섞기의 틴트 색 넷. (BackdropBlurRenderer.blendRoundRect, 고쳐 쓴다)
+	/** @private @type { number } */ #backdropBlurResultGeneration; // 흐림 결과를 묶음에 넣었을 때의 묶음 번호. (#batchGeneration 과 다르면 그 결과는 이미 그렸다)
+	/** @private @type { number } */ #backdropBlurResultCount; // 그 묶음에 넣은 흐림 결과 칸 번호의 다음 번호.
+	/** @private @type { boolean } */ #isBackdropBlurEnabledQualityFollowing; // UI 뒤 흐림 켜기가 품질 항목 backdropBlurEnabled 를 따르는지. (처음 따름, setBackdropBlurEnabled 를 부르면 끈다)
+	/** @private @type { boolean } */ #isBackdropBlurResolutionScaleQualityFollowing; // UI 뒤 흐림 해상도 배율이 품질 항목 backdropBlurResolutionScale 을 따르는지. (처음 따름, setBackdropBlurResolutionScale 을 부르면 끈다)
+	/** @private @type { number } */ #appliedBackdropBlurQualityChangeSerial; // 마지막으로 따른 품질 설정의 바뀜 차례 번호.
 	/** @private @type { TransformMatrix } */ #identityTransformMatrix; // 덧그림 칸을 옮겨 그릴 때 쓰는 단위 행렬.
 	/** @private @type { object[] } */ #particleGroupRectList; // 셰이더 섞기로 함께 그릴 파티클 쿼드의 영역. (SHADER_BLEND_PARTICLE_GROUP_CAPACITY 칸, 고쳐 쓴다)
 	/** @private @type { Color } */ #fillColor;
@@ -785,6 +1142,9 @@ export class Graphic extends Object {
 	/** @private @type { string } */ #textAlign;
 	/** @private @type { string } */ #textBaseline;
 	/** @private @type { string } */ #textDirection;
+	/** @private @type { string } */ #textRenderMode; // 글자를 그리는 방식. (TextRenderMode 의 bitmap 이나 distanceField)
+	/** @private @type { Color } */ #distanceFieldTintColor; // 거리장 글자를 그리는 동안 틴트 자리에 거는 값. (빨강과 초록은 거리장이 담는 거리, 알파는 DISTANCE_FIELD_TINT_ALPHA)
+	/** @private @type { Color } */ #distanceFieldColor; // 거리장 글자의 색. (글자 색에 틴트를 미리 셈한 것)
 	/** @private @type { object[] } */ #clipStack;
 	/** @private @type { object[] } */ #clipEntryPool; // 클립 영역 칸. (클립 깊이마다 하나씩 만들어 두고 고쳐 쓴다)
 	/** @private @type { Float32Array } */ #projectionMatrixArray;
@@ -851,6 +1211,10 @@ export class Graphic extends Object {
 	/** @private @type { number } */ #lastFrameGeometryRebuildCount; // 지난 프레임에 다시 셈한 컴포넌트 수.
 	/** @private @type { WebGLStateCache } */ #webGLStateCache; // 컨텍스트의 GL 상태 기억. (getParameter, isEnabled 를 GL 에 묻지 않고 답한다, Graphic 은 묶음과 상태를 따로 기억하지 않고 이것에 견준다)
 	/** @private @type { string } */ #colorSpace; // 3D 색 공간. (ColorSpace, 생성 때 정함, 2D 묶음은 어느 값이든 감마 공간에서 합성한다)
+	/** @private @type { string } */ #screenMsaaPath; // 화면 MSAA 길. (ScreenMsaaPath, 생성 때 정함)
+	/** @private @type { ScreenFramebuffer | null } */ #screenFramebuffer; // 엔진 화면 판. (engine 길일 때만, canvas 길이면 null)
+	/** @private @type { number } */ #canvasSampleCount; // 캔버스 기본 프레임 버퍼의 표본 수. (생성 때 읽음, antialias 를 끈 캔버스면 0)
+	/** @private @type { number } */ #requestedScreenSampleCount; // 바라는 화면 표본 수. (setScreenSampleCount, canvas 길에서는 다음 실행부터 걸린다)
 
 	//==============================================================================
 	// 생성.
@@ -862,18 +1226,23 @@ export class Graphic extends Object {
 	 * @param { boolean } [antialias] 캔버스의 멀티샘플 안티에일리어싱을 켤지. (기본 true, false 일 때만 끈다)
 	 * @param { string } [colorSpace] 3D 색 공간. (ColorSpace, 기본 ColorSpace.gamma, 엔진은 EngineConfiguration.colorSpace 를 넘긴다)
 	 * @param { boolean } [trackGpuMemory] GPU 메모리 셈을 처음부터 켤지. (기본 false, 엔진은 EngineConfiguration.trackGpuMemory 를 넘긴다)
+	 * @param { string } [screenMsaaPath] 화면 MSAA 길. (ScreenMsaaPath, 기본 canvas 는 antialias 로 캔버스 MSAA 를 정한다.
+	 * engine 은 캔버스를 antialias 없이 짓고 엔진 화면 판이 MSAA 를 맡아 setScreenSampleCount 가 다음 프레임부터 걸린다, 엔진은 EngineConfiguration.screenMsaaPath 를 넘긴다)
 	 */
-	constructor(canvas, preserveDrawingBuffer, antialias = true, colorSpace = ColorSpace.gamma, trackGpuMemory = false) {
+	constructor(canvas, preserveDrawingBuffer, antialias = true, colorSpace = ColorSpace.gamma, trackGpuMemory = false, screenMsaaPath = ScreenMsaaPath.canvas) {
 		super();
 		this.#colorSpace = readColorSpace(colorSpace);
+		this.#screenMsaaPath = screenMsaaPath === ScreenMsaaPath.engine ? ScreenMsaaPath.engine : ScreenMsaaPath.canvas;
+		const isEngineScreenMsaa = this.#screenMsaaPath === ScreenMsaaPath.engine;
 
 		// preserveDrawingBuffer 를 켜면 프레임이 끝난 뒤에도 그린 것이 캔버스에 남는다.
 		// 캔버스 위에 후처리를 얹는 프로젝트가 그 그림을 읽어 쓴다. (엔진 설정에서 켠다)
 		// antialias 를 끄면 캔버스의 멀티샘플을 쓰지 않는다. (엔진 설정에서 끈다, 고해상도 모바일에서 리졸브 비용을 아낀다)
+		// engine 길이면 캔버스는 늘 antialias 없이 짓고 엔진 화면 판이 MSAA 를 맡는다.
 		const webGL2RenderingContext = canvas.getContext("webgl2", {
 			alpha: false,
 			stencil: true,
-			antialias: antialias !== false,
+			antialias: !isEngineScreenMsaa && antialias !== false,
 			premultipliedAlpha: true,
 			preserveDrawingBuffer: preserveDrawingBuffer === true,
 		}); // WebGL2RenderingContext
@@ -887,8 +1256,15 @@ export class Graphic extends Object {
 		this.#webGLStateCache = WebGLStateCache.attach(webGL2RenderingContext);
 		// GPU 메모리 셈. (개발용이라 기본은 꺼 둔다, 켜면 텍스처, 렌더버퍼, 버퍼를 짓고 크기를 정하는 함수를 가로챈다, 엔진 자원을 짓기 전에 걸어야 엔진 자원도 센다)
 		this.#gpuMemoryTracker = trackGpuMemory === true ? GpuMemoryTracker.attach(webGL2RenderingContext) : null;
+		this.#frameProfiler = null;
+		this.#isFrameProfilerRequested = false;
 		this.#isContextLost = false;
 		this.#contextEventCallback = null;
+
+		// 화면 MSAA. (캔버스 표본 수는 기본 프레임 버퍼가 묶인 지금 읽는다, engine 길이면 엔진 화면 판을 짓는다)
+		this.#canvasSampleCount = webGL2RenderingContext.getParameter(webGL2RenderingContext.SAMPLES) ?? 0;
+		this.#requestedScreenSampleCount = this.#canvasSampleCount;
+		this.#screenFramebuffer = isEngineScreenMsaa ? new ScreenFramebuffer(webGL2RenderingContext, this.#webGLStateCache, preserveDrawingBuffer === true) : null;
 
 		// 컨텍스트를 잃으면 preventDefault 로 되살림을 받고, 그리기를 멈추고, 기하 캐시와 남긴 묶음을 잊는다. (GL 묶음 기억은 상태 캐시가 스스로 잊는다)
 		// 되살아나면 엔진이 짓는 기본 자원(셰이더 프로그램, 버텍스 어레이, 흰 텍스처, 묶어 그리기, 파티클, 섞기 프로그램, 그림 텍스처, 글자 아틀라스)을 다시 짓고 그리기를 잇는다.
@@ -905,6 +1281,9 @@ export class Graphic extends Object {
 		canvas.addEventListener("webglcontextlost", (event) => {
 			event.preventDefault();
 			this.#isContextLost = true;
+			if (this.#screenFramebuffer !== null) {
+				this.#screenFramebuffer.forget();
+			}
 			this.#batchVertexCount = 0;
 			this.#batchTextureCount = 0;
 			this.#isBatchSegmentDeferring = false;
@@ -992,11 +1371,24 @@ export class Graphic extends Object {
 		this.#particleBlendShaderProgram = null;
 		this.#backdropTargetTable = new Map();
 		this.#framebufferFormatTable = new Map();
+		this.#isCanvasBlitToRgb8Allowed = null;
 		this.#layerTarget = null;
 		this.#opacityLayerStack = [];
 		this.#opacityLayerTargetPool = [];
 		this.#backdropRect = { x: 0, y: 0, width: 0, height: 0 };
 		this.#isStencilRecording = false;
+		this.#isBackdropBlurEnabled = true;
+		this.#backdropBlurResolutionScale = 1;
+		this.#backdropBlurRenderer = null;
+		this.#backdropBlurMaskShapeList = new System.Float64Array(11);
+		this.#backdropBlurMaskValueList = new System.Float32Array(11);
+		this.#backdropBlurSpanList = new System.Float64Array(2);
+		this.#backdropBlurTintValueList = new System.Float32Array(4);
+		this.#backdropBlurResultGeneration = -1;
+		this.#backdropBlurResultCount = 0;
+		this.#isBackdropBlurEnabledQualityFollowing = true;
+		this.#isBackdropBlurResolutionScaleQualityFollowing = true;
+		this.#appliedBackdropBlurQualityChangeSerial = -1;
 		this.#identityTransformMatrix = new TransformMatrix();
 		this.#particleGroupRectList = [];
 		for (let rectIndex = 0; rectIndex < SHADER_BLEND_PARTICLE_GROUP_CAPACITY; ++rectIndex) {
@@ -1009,6 +1401,9 @@ export class Graphic extends Object {
 		this.#fontString = "10px sans-serif";
 		this.#textAlign = "start";
 		this.#textDirection = "inherit";
+		this.#textRenderMode = TextRenderMode.bitmap;
+		this.#distanceFieldTintColor = new Color(0, 0, 0, DISTANCE_FIELD_TINT_ALPHA);
+		this.#distanceFieldColor = new Color(1, 1, 1, 1);
 		this.#textBaseline = "alphabetic";
 		this.#clipStack = [];
 		this.#clipEntryPool = [];
@@ -1156,6 +1551,9 @@ export class Graphic extends Object {
 		this.#stateStack.length = 0;
 		this.#isUploadedUniformKnown = false;
 		this.#framebufferFormatTable.clear();
+		if (this.#backdropBlurRenderer !== null) {
+			this.#backdropBlurRenderer.beginFrame();
+		}
 		this.#transformMatrix.setIdentity();
 		this.#globalAlpha = 1.0;
 		this.#imageTintColor = null;
@@ -1360,6 +1758,7 @@ export class Graphic extends Object {
 				textAlign: "",
 				textBaseline: "",
 				textDirection: "",
+				textRenderMode: "",
 			};
 			this.#stateSnapshotPool.push(stateSnapshot);
 		}
@@ -1382,6 +1781,7 @@ export class Graphic extends Object {
 		stateSnapshot.textAlign = this.#textAlign;
 		stateSnapshot.textBaseline = this.#textBaseline;
 		stateSnapshot.textDirection = this.#textDirection;
+		stateSnapshot.textRenderMode = this.#textRenderMode;
 		this.#stateStack.push(stateSnapshot);
 	}
 
@@ -1406,6 +1806,7 @@ export class Graphic extends Object {
 		this.#textAlign = stateSnapshot.textAlign;
 		this.#textBaseline = stateSnapshot.textBaseline;
 		this.#textDirection = stateSnapshot.textDirection;
+		this.#textRenderMode = stateSnapshot.textRenderMode;
 		if (this.#blendMode !== stateSnapshot.blendMode) {
 			this.setBlendMode(stateSnapshot.blendMode);
 		}
@@ -2019,6 +2420,16 @@ export class Graphic extends Object {
 		let internalFormat = this.#framebufferFormatTable.get(framebuffer);
 		if (internalFormat === undefined) {
 			internalFormat = this.readFramebufferFormat(framebuffer);
+			// 알파 없는 캔버스라도 RGB8 칸으로 옮기기를 막는 기기가 있어 처음 한 번 옮겨 보고 막히면 RGBA8 로 떠 온다.
+			// 형식 표는 프레임마다 잊지만 이 답은 캔버스가 바뀌지 않으니 기억한다. (getError 는 GPU 를 기다린다) 엔진 화면 판과 렌더 타겟은 형식이 같은 칸이라 늘 된다.
+			if (internalFormat === this.getWebGL2RenderingContext().RGB8 && framebuffer === null && this.#webGLStateCache.getScreenFramebuffer() === null) {
+				if (this.#isCanvasBlitToRgb8Allowed === null) {
+					this.#isCanvasBlitToRgb8Allowed = this.isBlitToFormatAllowed(framebuffer, internalFormat);
+				}
+				if (!this.#isCanvasBlitToRgb8Allowed) {
+					internalFormat = this.getWebGL2RenderingContext().RGBA8;
+				}
+			}
 			this.#framebufferFormatTable.set(framebuffer, internalFormat);
 		}
 		const viewportWidth = this.#appliedViewportWidth;
@@ -2032,6 +2443,32 @@ export class Graphic extends Object {
 			this.#backdropTargetTable.set(internalFormat, backdropTarget);
 		}
 		return backdropTarget;
+	}
+
+	//==============================================================================
+	// 프레임버퍼를 그 형식의 칸으로 blitFramebuffer 할 수 있는지. (1 화소 칸에 옮겨 보고 GL 오류를 읽는다, 컨텍스트마다 처음 한 번)
+	// - 알파 없는 멀티샘플 기본 프레임버퍼(alpha: false, antialias)를 RGB8 칸으로 푸는 옮기기를 맥 인텔 GPU 의 ANGLE Metal(크롬 159, UHD Graphics 630)이
+	//   INVALID_OPERATION 으로 막는다. (RGBA8 칸은 된다) 막히면 칸이 비어 뒤 흐림이 검은 판을 흐렸다.
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { WebGLFramebuffer | null } framebuffer
+	 * @param { number } internalFormat
+	 * @returns { boolean }
+	 */
+	isBlitToFormatAllowed(framebuffer, internalFormat) {
+		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		for (let errorIndex = 0; errorIndex < 8 && webGL2RenderingContext.getError() !== webGL2RenderingContext.NO_ERROR; ++errorIndex) {
+			// 앞서 쌓인 오류를 비운다.
+		}
+		const probeTarget = this.createOffscreenTarget(framebuffer, internalFormat, 1, 1);
+		webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.READ_FRAMEBUFFER, framebuffer);
+		webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.DRAW_FRAMEBUFFER, probeTarget.framebuffer);
+		webGL2RenderingContext.blitFramebuffer(0, 0, 1, 1, 0, 0, 1, 1, webGL2RenderingContext.COLOR_BUFFER_BIT, webGL2RenderingContext.NEAREST);
+		const isAllowed = webGL2RenderingContext.getError() === webGL2RenderingContext.NO_ERROR;
+		webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, framebuffer);
+		this.destroyOffscreenTarget(probeTarget);
+		return isAllowed;
 	}
 
 	//==============================================================================
@@ -2302,7 +2739,9 @@ export class Graphic extends Object {
 		this.#particleBlendShaderProgram = null;
 		this.#backdropTargetTable.clear();
 		this.#framebufferFormatTable.clear();
+		this.#isCanvasBlitToRgb8Allowed = null;
 		this.#layerTarget = null;
+		this.#backdropBlurRenderer = null;
 		this.#opacityLayerStack = [];
 		this.#opacityLayerTargetPool = [];
 		this.#uniformLocationProgram = null;
@@ -2444,6 +2883,118 @@ export class Graphic extends Object {
 	}
 
 	//==============================================================================
+	// 프레임 프로파일러 켜고 끄기. (개발용, Engine.setFrameProfilerEnabled 와 같다)
+	//==============================================================================
+	/**
+	 * 엔진이 다음 프레임 첫머리에 건다. 끄면 GPU 질의를 지우고 모은 값을 버린다. 다시 켜면 처음부터 센다.
+	 * 꺼져 있으면(기본) 엔진과 렌더러가 깃발 하나만 보고 지나가 프레임에 드는 일이 없다.
+	 * @param { boolean } enabled 켤지. (true 일 때만 켠다)
+	 * @example <caption>프레임 프로파일러 켜기</caption>
+	 * import { Engine, EngineConfiguration, Scene } from "./build/vanilla.js";
+	 *
+	 * const engine = new Engine(new EngineConfiguration());
+	 * engine.run(new Scene());
+	 * engine.getGraphic().setFrameProfilerEnabled(true);
+	 * console.log(engine.getGraphic().isFrameProfilerEnabled());
+	 */
+	setFrameProfilerEnabled(enabled) {
+		this.#isFrameProfilerRequested = enabled === true;
+	}
+
+	//==============================================================================
+	// 프레임 프로파일러가 켜져 있는지.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 켜 달라고 했으면 true. (setFrameProfilerEnabled 의 값, 엔진이 거는 것은 다음 프레임 첫머리)
+	 */
+	isFrameProfilerEnabled() {
+		return this.#isFrameProfilerRequested;
+	}
+
+	//==============================================================================
+	// 프레임 프로파일 시작. (엔진이 프레임 첫머리에 부른다, 켜고 끄기를 걸고 켜져 있으면 프레임을 시작한다)
+	//==============================================================================
+	/**
+	 * @private
+	 * @returns { FrameProfiler | null } 켜져 있으면 프로파일러. (꺼져 있으면 null)
+	 */
+	beginFrameProfile() {
+		if (this.#frameProfiler === null && !this.#isFrameProfilerRequested) {
+			return null;
+		}
+		if (this.#isFrameProfilerRequested && this.#frameProfiler === null) {
+			this.#frameProfiler = FrameProfiler.attach(this.#webGL2RenderingContext);
+		}
+		else if (!this.#isFrameProfilerRequested && this.#frameProfiler !== null) {
+			FrameProfiler.detach(this.#webGL2RenderingContext);
+			this.#frameProfiler = null;
+			return null;
+		}
+		const timestamp = System.performance.now();
+		this.#frameProfiler.beginFrame(timestamp);
+		return this.#frameProfiler;
+	}
+
+	//==============================================================================
+	// 이름 붙은 GPU 범위 열기. (프레임 프로파일러가 켜져 있을 때만 잰다, 꺼져 있으면 깃발 하나만 본다)
+	//==============================================================================
+	/**
+	 * 닫을 때까지 GPU 가 그린 시간을 그 이름으로 모은다. 범위 안에서 범위를 열어도 된다. (안 범위 시간은 바깥 범위 total 에도 든다)
+	 * 열고 닫기는 짝이 맞아야 하고 프레임 안에서 닫는다. (프레임 끝에 열린 범위는 엔진이 닫는다)
+	 * 엔진이 이름을 붙인 범위: frame(엔진 프레임 전체), shadowMap, localShadowMap, toonDrawQueue, postProcess, backdropBlur(UI 뒤 흐림), statistics(정보창).
+	 * @param { string } name 범위 이름.
+	 * @example <caption>게임의 물 그리기를 범위로 재기</caption>
+	 * import { Engine, EngineConfiguration, Scene, Rect, Vector2 } from "./build/vanilla.js";
+	 *
+	 * class MainScene extends Scene {
+	 * 	draw(graphic) {
+	 * 		super.draw(graphic);
+	 * 		graphic.beginGpuScope("water");
+	 * 		graphic.setFillColor("#3080c0");
+	 * 		graphic.drawRect(Rect.create(0, 200, 640, 160));
+	 * 		graphic.flushBatch();
+	 * 		graphic.endGpuScope();
+	 * 	}
+	 * }
+	 *
+	 * const engineConfiguration = new EngineConfiguration();
+	 * engineConfiguration.referenceResolutionSize = Vector2.create(640, 360);
+	 * engineConfiguration.useFrameProfiler = true;
+	 * const engine = new Engine(engineConfiguration);
+	 * engine.run(new MainScene());
+	 */
+	beginGpuScope(name) {
+		if (this.#frameProfiler !== null) {
+			this.#frameProfiler.beginGpuScope(name);
+		}
+	}
+
+	//==============================================================================
+	// 이름 붙은 GPU 범위 닫기. (맨 안쪽 범위를 닫는다)
+	//==============================================================================
+	/**
+	 * 묶어 그리기로 쌓인 것은 범위를 닫기 전에 flushBatch 로 내보내야 그 범위에 든다.
+	 */
+	endGpuScope() {
+		if (this.#frameProfiler !== null) {
+			this.#frameProfiler.endGpuScope();
+		}
+	}
+
+	//==============================================================================
+	// 프레임 프로파일 읽기. (개발용, Engine.readFrameProfile 과 같다)
+	//==============================================================================
+	/**
+	 * @returns { object | null } 프레임 프로파일. (Engine.readFrameProfile 의 꼴, 꺼져 있거나 켠 뒤 엔진 프레임이 아직 돌지 않았으면 null)
+	 */
+	readFrameProfile() {
+		if (this.#frameProfiler === null || !this.#isFrameProfilerRequested) {
+			return null;
+		}
+		return this.#frameProfiler.readProfile();
+	}
+
+	//==============================================================================
 	// 프레임 그리기 통계 시작.
 	// - 엔진이 매 프레임 씬을 그리기 전에 부른다. 지난 프레임의 드로우 콜 / 정점 수를 넘겨 두고 이번 프레임 값을 비운다.
 	// - 2D 경로(drawVertices, drawColoredQuads)만 센다. 3D 렌더러와 화면 효과 패스는 세지 않는다.
@@ -2457,6 +3008,10 @@ export class Graphic extends Object {
 		this.#lastFrameGeometryCacheHitCount = this.#geometryCacheHitCount;
 		this.#lastFrameGeometryRebuildCount = this.#geometryRebuildCount;
 		this.#lastFrameRetainedBatchCount = this.#retainedBatchCount;
+		if (this.#frameProfiler !== null) {
+			const lastFrameTriangleCount = this.getLastFrameTriangleCount();
+			this.#frameProfiler.recordTwoDimensionalDrawCounts(this.#lastFrameDrawCallCount, lastFrameTriangleCount);
+		}
 		this.#drawCallCount = 0;
 		this.#drawVertexCount = 0;
 		this.#culledNodeCount = 0;
@@ -3814,7 +4369,7 @@ export class Graphic extends Object {
 	//==============================================================================
 	// 컴포넌트 그리기. (노드가 컴포넌트마다 부른다, 기하 캐시를 거친다)
 	// - 컴포넌트가 writeGeometryKey 로 입력을 알리지 않거나, 캐시가 꺼졌거나, 묶어 그리지 않는 상태면 draw 를 그대로 부른다.
-	// - 입력과 그리는 상태(배율, 회전, 섞기, 틴트, 글 방향)가 지난번과 같으면:
+	// - 입력과 그리는 상태(배율, 회전, 섞기, 틴트, 글 방향, 글자 그리는 방식)가 지난번과 같으면:
 	//   이동과 투명도도 같으면 캐시한 디바이스 정점을 묶음에 그대로 옮기고, 다르면 캐시한 지역 정점에 지금 행렬과 투명도를 다시 건다.
 	//   (스크롤은 부모의 이동만 바뀌므로 자식 컴포넌트는 draw 없이 행렬 곱만 한다, 글은 픽셀 스냅까지 같게 다시 셈한다)
 	// - 그 밖에는 draw 를 불러 캐시를 다시 적는다. 그리기 중에 자르기, 층, 섞기 바꾸기 등 묶음 밖의 일을 하면 그 컴포넌트는 캐시하지 않는다.
@@ -3848,7 +4403,7 @@ export class Graphic extends Object {
 		const transformMatrix = this.#transformMatrix;
 		const imageTintColor = this.#imageTintColor;
 		let isStateSame = isInputSame && geometryCache.isValid && geometryCache.generation === this.#geometryCacheGeneration;
-		isStateSame = isStateSame && geometryCache.blendMode === this.#blendMode && geometryCache.textDirection === this.#textDirection && geometryCache.isTextBakeScaleMoving === this.#isTextBakeScaleMoving;
+		isStateSame = isStateSame && geometryCache.blendMode === this.#blendMode && geometryCache.textDirection === this.#textDirection && geometryCache.textRenderMode === this.#textRenderMode && geometryCache.isTextBakeScaleMoving === this.#isTextBakeScaleMoving;
 		isStateSame = isStateSame && geometryCache.matrixA === transformMatrix.a && geometryCache.matrixB === transformMatrix.b && geometryCache.matrixC === transformMatrix.c && geometryCache.matrixD === transformMatrix.d;
 		if (isStateSame) {
 			if (imageTintColor === null) {
@@ -3908,6 +4463,7 @@ export class Graphic extends Object {
 		geometryCache.globalAlpha = this.#globalAlpha;
 		geometryCache.blendMode = this.#blendMode;
 		geometryCache.textDirection = this.#textDirection;
+		geometryCache.textRenderMode = this.#textRenderMode;
 		geometryCache.isTextBakeScaleMoving = this.#isTextBakeScaleMoving;
 		geometryCache.hasTint = imageTintColor !== null;
 		if (imageTintColor !== null) {
@@ -3939,6 +4495,7 @@ export class Graphic extends Object {
 		geometryCache.endTextAlign = this.#textAlign;
 		geometryCache.endTextBaseline = this.#textBaseline;
 		geometryCache.endTextDirection = this.#textDirection;
+		geometryCache.endTextRenderMode = this.#textRenderMode;
 		geometryCache.isValid = true;
 	}
 
@@ -3957,6 +4514,7 @@ export class Graphic extends Object {
 		this.#textAlign = geometryCache.endTextAlign;
 		this.#textBaseline = geometryCache.endTextBaseline;
 		this.#textDirection = geometryCache.endTextDirection;
+		this.#textRenderMode = geometryCache.endTextRenderMode;
 	}
 
 	//==============================================================================
@@ -4484,19 +5042,6 @@ export class Graphic extends Object {
 		const quadCount = System.Math.floor(vertexCount / 6);
 		let groupStartQuadIndex = 0;
 		let groupRectCount = 0;
-		const drawGroup = (endQuadIndex) => {
-			if (groupRectCount > 0) {
-				// 떠 올 칸을 처음 만들 때 0 번 유닛을 쓰므로 그림은 떠 온 뒤에 묶는다.
-				this.copyBackdrop(framebuffer, groupRect);
-				this.bindTexture(texture);
-				const groupVertexCount = (endQuadIndex - groupStartQuadIndex) * 6;
-				webGL2RenderingContext.drawArrays(webGL2RenderingContext.TRIANGLES, groupStartQuadIndex * 6, groupVertexCount);
-				this.#drawCallCount += 1;
-				this.#drawVertexCount += groupVertexCount;
-			}
-			groupStartQuadIndex = endQuadIndex;
-			groupRectCount = 0;
-		};
 		for (let quadIndex = 0; quadIndex < quadCount; ++quadIndex) {
 			const isVisible = this.measureBackdropRect(particleVertexData, PARTICLE_FLOATS_PER_VERTEX, quadIndex * 6, 6, quadRect);
 			if (!isVisible) {
@@ -4508,7 +5053,11 @@ export class Graphic extends Object {
 				isOverlapped = quadRect.x < rect.x + rect.width && rect.x < quadRect.x + quadRect.width && quadRect.y < rect.y + rect.height && rect.y < quadRect.y + quadRect.height;
 			}
 			if (isOverlapped) {
-				drawGroup(quadIndex);
+				if (groupRectCount > 0) {
+					this.drawQuadGroup(framebuffer, groupRect, texture, groupStartQuadIndex, quadIndex);
+				}
+				groupStartQuadIndex = quadIndex;
+				groupRectCount = 0;
 			}
 
 			// 영역을 모은다. (모은 영역 전체의 경계 상자를 떠 온다)
@@ -4535,7 +5084,31 @@ export class Graphic extends Object {
 			}
 			groupRectCount += 1;
 		}
-		drawGroup(quadCount);
+		if (groupRectCount > 0) {
+			this.drawQuadGroup(framebuffer, groupRect, texture, groupStartQuadIndex, quadCount);
+		}
+	}
+
+	//==============================================================================
+	// 모은 파티클 쿼드 한 무리를 떠 온 뒤 그리기. (drawColoredQuadGroups 가 무리마다 부른다, 함수를 새로 만들지 않으려고 메서드로 둔다)
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { WebGLFramebuffer | null } framebuffer
+	 * @param { object } groupRect - 무리의 경계 상자.
+	 * @param { WebGLTexture } texture
+	 * @param { number } startQuadIndex - 무리의 첫 쿼드.
+	 * @param { number } endQuadIndex - 무리의 끝 쿼드. (이 쿼드는 넣지 않는다)
+	 */
+	drawQuadGroup(framebuffer, groupRect, texture, startQuadIndex, endQuadIndex) {
+		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		// 떠 올 칸을 처음 만들 때 0 번 유닛을 쓰므로 그림은 떠 온 뒤에 묶는다.
+		this.copyBackdrop(framebuffer, groupRect);
+		this.bindTexture(texture);
+		const groupVertexCount = (endQuadIndex - startQuadIndex) * 6;
+		webGL2RenderingContext.drawArrays(webGL2RenderingContext.TRIANGLES, startQuadIndex * 6, groupVertexCount);
+		this.#drawCallCount += 1;
+		this.#drawVertexCount += groupVertexCount;
 	}
 
 	//==============================================================================
@@ -4881,6 +5454,174 @@ export class Graphic extends Object {
 	}
 
 	//==============================================================================
+	// 선형 그러데이션으로 라운드 사각형 출력. (CSS linear-gradient, Canvas2D createLinearGradient 와 같은 색)
+	// - 그러데이션 선은 사각형 가운데를 지나 각도 쪽으로 놓이고, 길이는 네 귀퉁이가 자리 0 과 1 에 닿는 길이다. (CSS 와 같다)
+	// - 판(drawRoundRect 와 같은 점의 볼록 다각형)을 색 멈춤 자리의 선으로 잘라 띠마다 첫 점 기준 팬으로 나누고, 꼭짓점에 그 자리의 색을 싣는다.
+	//   띠 안에서 색은 자리의 일차 함수라 꼭짓점 색 보간이 화소마다 셈한 색과 같다. (멈춤 사이를 더 나누지 않는다, 멈춤이 0 과 1 의 둘이면 자르지 않는다)
+	// - 정점 색 쿼드(drawColoredQuads)로 그려 스프라이트 묶음에 이어 쌓인다. 채우기 색은 쓰지도 바꾸지도 않는다.
+	//==============================================================================
+	/**
+	 * @param { Rect } rect 칠할 사각형.
+	 * @param { number } roundSize 모서리 반지름. (0 이하면 각진 사각형, 짧은 변의 반을 넘으면 반으로 자른다)
+	 * @param { LinearGradient } linearGradient 칠할 그러데이션. (색 멈춤이 없거나 그러데이션 선의 길이가 0 이면 그리지 않는다)
+	 * @example <caption>위에서 아래로 두 색인 둥근 판</caption>
+	 * import { Engine, EngineConfiguration, Scene, Vector2, Rect, LinearGradient } from "./build/vanilla.js";
+	 *
+	 * const linearGradient = LinearGradient.create("#3366ff", "#99ccff");
+	 *
+	 * class MainScene extends Scene {
+	 * 	draw(graphic) {
+	 * 		super.draw(graphic);
+	 * 		graphic.drawRoundRectWithLinearGradient(Rect.create(220, 120, 200, 120), 16, linearGradient);
+	 * 	}
+	 * }
+	 *
+	 * const engineConfiguration = new EngineConfiguration();
+	 * engineConfiguration.referenceResolutionSize = Vector2.create(640, 360);
+	 * const engine = new Engine(engineConfiguration);
+	 * engine.run(new MainScene());
+	 */
+	drawRoundRectWithLinearGradient(rect, roundSize, linearGradient) {
+		const colorStopCount = linearGradient.getColorStopCount();
+		if (colorStopCount === 0) {
+			return;
+		}
+
+		// 그러데이션 선의 쪽. (CSS 각도, 직각은 셈의 오차 없는 값)
+		const width = rect.size.x;
+		const height = rect.size.y;
+		const angle = linearGradient.getAngle();
+		const normalizedAngle = ((angle % 360) + 360) % 360;
+		let directionX = 0;
+		let directionY = 0;
+		if (normalizedAngle === 0) {
+			directionY = -1;
+		}
+		else if (normalizedAngle === 90) {
+			directionX = 1;
+		}
+		else if (normalizedAngle === 180) {
+			directionY = 1;
+		}
+		else if (normalizedAngle === 270) {
+			directionX = -1;
+		}
+		else {
+			const radian = normalizedAngle * System.Math.PI / 180;
+			directionX = System.Math.sin(radian);
+			directionY = -System.Math.cos(radian);
+		}
+		const gradientLength = System.Math.abs(width * directionX) + System.Math.abs(height * directionY);
+		if (!(gradientLength > 0)) {
+			return;
+		}
+		const centerX = rect.position.x + width * 0.5;
+		const centerY = rect.position.y + height * 0.5;
+
+		// 판의 점과 점마다의 그러데이션 자리. (둥근 사각형은 drawRoundRect 와 같은 점, 아니면 네 귀퉁이)
+		const sourceData = GRADIENT_SOURCE_POLYGON_DATA;
+		let sourceCount = 0;
+		if (roundSize > 0) {
+			this.writeRoundRectPositionData(rect, roundSize);
+			for (let positionIndex = 0; positionIndex < ROUND_RECT_POSITION_COUNT; ++positionIndex) {
+				sourceData[positionIndex * 3] = ROUND_RECT_POSITION_DATA[positionIndex * 2];
+				sourceData[positionIndex * 3 + 1] = ROUND_RECT_POSITION_DATA[positionIndex * 2 + 1];
+			}
+			sourceCount = ROUND_RECT_POSITION_COUNT;
+		}
+		else {
+			const leftX = rect.position.x;
+			const topY = rect.position.y;
+			const rightX = leftX + width;
+			const bottomY = topY + height;
+			sourceData[0] = leftX;
+			sourceData[1] = topY;
+			sourceData[3] = rightX;
+			sourceData[4] = topY;
+			sourceData[6] = rightX;
+			sourceData[7] = bottomY;
+			sourceData[9] = leftX;
+			sourceData[10] = bottomY;
+			sourceCount = 4;
+		}
+		let minimumOffset = System.Infinity;
+		let maximumOffset = -System.Infinity;
+		for (let pointIndex = 0; pointIndex < sourceCount; ++pointIndex) {
+			const pointX = sourceData[pointIndex * 3];
+			const pointY = sourceData[pointIndex * 3 + 1];
+			const offset = ((pointX - centerX) * directionX + (pointY - centerY) * directionY) / gradientLength + 0.5;
+			sourceData[pointIndex * 3 + 2] = offset;
+			minimumOffset = System.Math.min(minimumOffset, offset);
+			maximumOffset = System.Math.max(maximumOffset, offset);
+		}
+
+		// 띠마다 판을 잘라 팬으로 적는다. (첫 띠는 첫 멈춤 앞, 끝 띠는 끝 멈춤 뒤라 한 색, 그 사이 띠는 두 멈춤 사이를 곧게 섞는다)
+		const whiteTexture = this.getWhiteTexture();
+		const vertexData = this.getParticleVertexData(GRADIENT_VERTEX_CHUNK * PARTICLE_FLOATS_PER_VERTEX);
+		let vertexCount = 0;
+		for (let bandIndex = 0; bandIndex <= colorStopCount; ++bandIndex) {
+			const isFirstBand = bandIndex === 0;
+			const isLastBand = bandIndex === colorStopCount;
+			const lowerOffset = isFirstBand ? -System.Infinity : linearGradient.getColorStopOffset(bandIndex - 1);
+			const upperOffset = isLastBand ? System.Infinity : linearGradient.getColorStopOffset(bandIndex);
+			// 판과 겹치지 않거나 너비가 없는 띠는 건너뛴다.
+			if (upperOffset <= lowerOffset || upperOffset <= minimumOffset + GRADIENT_OFFSET_EPSILON || lowerOffset >= maximumOffset - GRADIENT_OFFSET_EPSILON) {
+				continue;
+			}
+			let bandData = sourceData;
+			let bandCount = sourceCount;
+			if (lowerOffset > minimumOffset + GRADIENT_OFFSET_EPSILON) {
+				bandCount = clipGradientPolygon(bandData, bandCount, GRADIENT_LOWER_POLYGON_DATA, lowerOffset, true);
+				bandData = GRADIENT_LOWER_POLYGON_DATA;
+			}
+			if (upperOffset < maximumOffset - GRADIENT_OFFSET_EPSILON) {
+				bandCount = clipGradientPolygon(bandData, bandCount, GRADIENT_BAND_POLYGON_DATA, upperOffset, false);
+				bandData = GRADIENT_BAND_POLYGON_DATA;
+			}
+			if (bandCount < 3) {
+				continue;
+			}
+
+			// 띠 양 끝의 색.
+			const lowerColor = linearGradient.getColorStopColor(isFirstBand ? 0 : bandIndex - 1);
+			const upperColor = linearGradient.getColorStopColor(isLastBand ? colorStopCount - 1 : bandIndex);
+			const isSingleColor = isFirstBand || isLastBand;
+			const bandLength = upperOffset - lowerOffset;
+
+			// 정점 칸이 모자라면 적은 것을 먼저 그린다. (넓이 0 의 삼각형 하나를 붙일 자리를 남긴다)
+			const bandVertexCount = (bandCount - 2) * 3;
+			if (vertexCount + bandVertexCount + 3 > GRADIENT_VERTEX_CHUNK) {
+				drawGradientVertices(this, vertexData, vertexCount, whiteTexture);
+				vertexCount = 0;
+			}
+			for (let triangleIndex = 1; triangleIndex < bandCount - 1; ++triangleIndex) {
+				for (let cornerIndex = 0; cornerIndex < 3; ++cornerIndex) {
+					let pointIndex = 0;
+					if (cornerIndex > 0) {
+						pointIndex = triangleIndex + cornerIndex - 1;
+					}
+					let ratio = 0;
+					if (!isSingleColor) {
+						ratio = (bandData[pointIndex * 3 + 2] - lowerOffset) / bandLength;
+						ratio = System.Math.min(System.Math.max(ratio, 0), 1);
+					}
+					const targetOffset = vertexCount * PARTICLE_FLOATS_PER_VERTEX;
+					vertexData[targetOffset] = bandData[pointIndex * 3];
+					vertexData[targetOffset + 1] = bandData[pointIndex * 3 + 1];
+					vertexData[targetOffset + 2] = 0.5;
+					vertexData[targetOffset + 3] = 0.5;
+					vertexData[targetOffset + 4] = lowerColor.red * (1 - ratio) + upperColor.red * ratio;
+					vertexData[targetOffset + 5] = lowerColor.green * (1 - ratio) + upperColor.green * ratio;
+					vertexData[targetOffset + 6] = lowerColor.blue * (1 - ratio) + upperColor.blue * ratio;
+					vertexData[targetOffset + 7] = lowerColor.alpha * (1 - ratio) + upperColor.alpha * ratio;
+					vertexCount += 1;
+				}
+			}
+		}
+		drawGradientVertices(this, vertexData, vertexCount, whiteTexture);
+	}
+
+	//==============================================================================
 	// 라운드 사각형 외곽선 출력.
 	// - setStrokeColor()
 	//==============================================================================
@@ -4897,6 +5638,514 @@ export class Graphic extends Object {
 		else {
 			this.drawStrokeRect(rect, lineWidth);
 		}
+	}
+
+	//==============================================================================
+	// UI 뒤 흐림 켜기 설정. (품질 설정, 끄면 drawBackdropBlur 가 그리지 않고 BackdropBlur 는 대신 칠할 색을 칠한다)
+	//==============================================================================
+	/**
+	 * @param { boolean } isBackdropBlurEnabled 그리면 참. (처음 참, 언리얼 Slate.ForceBackgroundBlurLowQualityOverride 의 반대)
+	 */
+	setBackdropBlurEnabled(isBackdropBlurEnabled) {
+		this.#isBackdropBlurEnabledQualityFollowing = false;
+		this.#isBackdropBlurEnabled = isBackdropBlurEnabled === true;
+	}
+
+	//==============================================================================
+	// UI 뒤 흐림 켜기 반환.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 그리면 참.
+	 */
+	isBackdropBlurEnabled() {
+		return this.#isBackdropBlurEnabled;
+	}
+
+	//==============================================================================
+	// UI 뒤 흐림의 해상도 배율 설정. (품질 설정, 흐림을 셈할 칸을 화면 화소의 이 배율로 시작한다)
+	// - 큰 시그마는 배율과 관계없이 한 패스의 시그마가 4 텍셀 안에 들 때까지 반씩 줄인다. 배율은 작은 시그마까지 줄여 값을 아낄 때 쓴다. (1 보다 작으면 크롬과 화소가 달라진다)
+	//==============================================================================
+	/**
+	 * @param { number } resolutionScale 해상도 배율. (1 / 16 ~ 1 로 자른다, 유한한 수가 아니거나 0 이하면 무시한다, 처음 1)
+	 */
+	setBackdropBlurResolutionScale(resolutionScale) {
+		if (!System.Number.isFinite(resolutionScale) || resolutionScale <= 0) {
+			return;
+		}
+		this.#isBackdropBlurResolutionScaleQualityFollowing = false;
+		this.#backdropBlurResolutionScale = System.Math.min(System.Math.max(resolutionScale, 1 / 16), 1);
+	}
+
+	//==============================================================================
+	// UI 뒤 흐림 품질 항목을 따를지 설정. (유니티 카메라의 'Use settings from Render Pipeline Asset' 꼴)
+	// - 그래픽이 따르는 항목은 backdropBlurEnabled 와 backdropBlurResolutionScale 둘이다. 다른 항목은 무시한다.
+	// - setBackdropBlurEnabled, setBackdropBlurResolutionScale 을 부르면 그 항목은 따르지 않고 준 값을 쓴다.
+	// - true 면 다음 프레임 머리에서 품질 설정의 지금 값을 다시 건다. false 면 지금 값을 그대로 둔다.
+	//==============================================================================
+	/**
+	 * @param { string } item 품질 항목. (QualityItem.backdropBlurEnabled, QualityItem.backdropBlurResolutionScale)
+	 * @param { boolean } isFollowing 따를지.
+	 * @example <caption>UI 뒤 흐림 켜기를 게임이 정했다가 다시 품질 단계에 맡기기</caption>
+	 * import { Engine, EngineConfiguration, QualityItem } from "./build/vanilla.js";
+	 *
+	 * const engine = new Engine(new EngineConfiguration());
+	 * const graphic = engine.getGraphic();
+	 * graphic.setBackdropBlurEnabled(false);
+	 * graphic.setQualityFollowing(QualityItem.backdropBlurEnabled, true);
+	 * console.log(graphic.isQualityFollowing(QualityItem.backdropBlurEnabled));
+	 */
+	setQualityFollowing(item, isFollowing) {
+		if (item === QualityItem.backdropBlurEnabled) {
+			this.#isBackdropBlurEnabledQualityFollowing = isFollowing === true;
+		}
+		else if (item === QualityItem.backdropBlurResolutionScale) {
+			this.#isBackdropBlurResolutionScaleQualityFollowing = isFollowing === true;
+		}
+		else {
+			return;
+		}
+		if (isFollowing === true) {
+			this.#appliedBackdropBlurQualityChangeSerial = -1;
+		}
+	}
+
+	//==============================================================================
+	// UI 뒤 흐림 품질 항목을 따르는지 반환.
+	//==============================================================================
+	/**
+	 * @param { string } item 품질 항목.
+	 * @returns { boolean } 따르면 true. (그래픽이 따르지 않는 항목이면 false)
+	 */
+	isQualityFollowing(item) {
+		if (item === QualityItem.backdropBlurEnabled) {
+			return this.#isBackdropBlurEnabledQualityFollowing;
+		}
+		if (item === QualityItem.backdropBlurResolutionScale) {
+			return this.#isBackdropBlurResolutionScaleQualityFollowing;
+		}
+		return false;
+	}
+
+	//==============================================================================
+	// 품질 설정 따르기. (엔진이 프레임 머리에 부른다, 바뀜 차례 번호가 달라졌을 때만 따르는 항목을 건다)
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { object } qualitySettings QualitySettings.
+	 */
+	followQualitySettings(qualitySettings) {
+		const changeSerial = qualitySettings.getChangeSerial();
+		if (changeSerial === this.#appliedBackdropBlurQualityChangeSerial) {
+			return;
+		}
+		this.#appliedBackdropBlurQualityChangeSerial = changeSerial;
+		if (this.#isBackdropBlurEnabledQualityFollowing) {
+			this.#isBackdropBlurEnabled = qualitySettings.getValue(QualityItem.backdropBlurEnabled) === true;
+		}
+		if (this.#isBackdropBlurResolutionScaleQualityFollowing) {
+			this.#backdropBlurResolutionScale = qualitySettings.getValue(QualityItem.backdropBlurResolutionScale);
+		}
+	}
+
+	//==============================================================================
+	// UI 뒤 흐림의 해상도 배율 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 해상도 배율.
+	 */
+	getBackdropBlurResolutionScale() {
+		return this.#backdropBlurResolutionScale;
+	}
+
+	//==============================================================================
+	// UI 뒤 흐림 그리기. (사각형 아래의 지금 화면을 흐려 그 꼴로 깐다, CSS backdrop-filter: blur(), 언리얼 UMG Background Blur)
+	// - 사각형의 화면 경계 상자(화소 경계로 넓히고 화면으로 자른 것)를 지금 프레임버퍼에서 떠 오고, 그 밖은 경계에서 거울로 비춰 흐린다. (크롬과 같다)
+	//   흐린 그림은 지금 변환, 전역 투명도, 섞기 모드, 자르기를 지켜 깐다. 각진 판은 사각형 두 삼각형으로 깐다.
+	//   둥근 판은 흐린 칸에 둥근 네모의 해석적 덮임(화소 가운데에서 잰 부호 거리, 가장자리 1.5 화소에 걸쳐 부드럽게)을 곱한 영역 칸을 깐다.
+	//   (삼각형과 멀티샘플로 내는 가장자리는 GPU 와 드라이버마다 표본 자리가 달라 두 엔진과 크롬이 어긋난다, 해석적 덮임은 같은 셈이면 같은 값이다)
+	//   깔 때는 덮임이 0 보다 큰 화소만 화소 경계의 사각형으로 덮는다. (영역 줄마다 그 구간을 CPU 에서 같은 셈으로 찾고, 구간이 같은 줄은 하나로 잇는다)
+	//   덮임 0 인 화소(둥근 꼴 밖의 영역 귀퉁이)는 그림이 덮은 자리가 아니라서 섞기 모드 다섯(source-in 같은, 덮은 자리만 바꾼다)에서도 그대로다.
+	//   그 다섯 모드는 덮임을 원본 알파로 곱해서는 가장자리가 바탕을 지우므로, 떠 온 바탕과 그 모드로 섞은 값을 덮임 비율로 바탕과 이은 칸을 copy 섞기로 깐다.
+	//   (엔진 둥근 네모의 멀티샘플 가장자리, 스키아와 같은 뜻, 다른 모드는 덮임을 원본 알파로 곱한 것이 그와 같다)
+	// - 앞서 그린 것을 흐리고, 깐 그림은 묶음에 이어 쌓인다. 투명도 층(beginOpacityLayer) 안이면 그 층에 그린 것만 흐린다. (CSS 의 Backdrop Root 와 같다)
+	//   묶어 둔 것은 영역에 닿을 때만 먼저 그린다. 닿지 않으면 남겨 두어, 겹치지 않는 판 여럿의 흐림 패스가 화면 그리기를 사이사이 끊지 않는다.
+	// - 시그마는 지금 변환의 축 배율을 곱해 화소로 바꾼다. (돌린 사각형은 경계 상자를 화면 축으로 흐린다)
+	// - 셈과 값: 축마다 배율(4 / 시그마 와 해상도 배율 가운데 작은 것)까지 가운데를 기준으로 반씩 줄여 가로, 세로 가우스로 흐린다. (크롬 스키아와 같은 단계)
+	//   떠 오기 한 번, 줄이기 패스(두 단계를 한 패스로 몬다, 시그마 4 이하는 0, 12 는 1, 40 은 2), 가우스 둘, 그리기 하나다.
+	//   둥근 판은 줄이지 않으면 마지막 가우스가 덮임을 곱하고, 줄였으면 영역 크기로 늘려 읽으며 덮임을 곱하는 가리기 패스 하나가 더 든다.
+	//   섞기 모드 다섯의 둥근 판은 가리기 대신 바탕 섞기 패스 하나가 들고, 그 앞뒤로 묶음을 한 번씩 그린다.
+	//   GPU 범위 이름은 backdropBlur 다. (프레임 프로파일러)
+	//==============================================================================
+	/**
+	 * @param { Rect } rect 깔 사각형. (지금 변환 좌표)
+	 * @param { number } roundSize 모서리 반지름. (0 이하면 각진 사각형, 짧은 변의 반을 넘으면 반으로 자른다)
+	 * @param { number } sigma 흐림 시그마. (지금 변환 좌표, CSS blur() 의 길이와 같은 뜻, 화소로 바꿔 0.03 이하면 그리지 않는다)
+	 * @returns { boolean } 흐린 화면을 깔았으면 참. (꺼졌거나, 화면 밖이거나, 흐림이 없거나, 크기가 없으면 거짓)
+	 * @example <caption>그림 위에 흐린 둥근 판 깔기</caption>
+	 * import { Engine, EngineConfiguration, Scene, Vector2, Rect } from "./build/vanilla.js";
+	 *
+	 * class MainScene extends Scene {
+	 * 	draw(graphic) {
+	 * 		super.draw(graphic);
+	 * 		graphic.setFillColor("#3366ff");
+	 * 		graphic.drawCircle(Vector2.create(320, 180), 120);
+	 * 		graphic.drawBackdropBlur(Rect.create(200, 120, 240, 120), 16, 12);
+	 * 		graphic.setFillColor("rgba(255, 255, 255, 0.3)");
+	 * 		graphic.drawRoundRect(Rect.create(200, 120, 240, 120), 16);
+	 * 	}
+	 * }
+	 *
+	 * const engineConfiguration = new EngineConfiguration();
+	 * engineConfiguration.referenceResolutionSize = Vector2.create(640, 360);
+	 * const engine = new Engine(engineConfiguration);
+	 * engine.run(new MainScene());
+	 */
+	drawBackdropBlur(rect, roundSize, sigma) {
+		if (!this.#isBackdropBlurEnabled || this.#isStencilRecording || !(sigma > 0) || !(rect.size.x > 0) || !(rect.size.y > 0)) {
+			return false;
+		}
+		const transformMatrix = this.#transformMatrix;
+		const matrixA = transformMatrix.a;
+		const matrixB = transformMatrix.b;
+		const matrixC = transformMatrix.c;
+		const matrixD = transformMatrix.d;
+		const matrixE = transformMatrix.e;
+		const matrixF = transformMatrix.f;
+		const sigmaX = sigma * System.Math.hypot(matrixA, matrixB);
+		const sigmaY = sigma * System.Math.hypot(matrixC, matrixD);
+		if (sigmaX <= BACKDROP_BLUR_IDENTITY_SIGMA && sigmaY <= BACKDROP_BLUR_IDENTITY_SIGMA) {
+			return false;
+		}
+
+		// 화면 경계 상자. (네 귀퉁이를 옮겨 화소 경계로 넓히고 화면으로 자른다)
+		const leftX = rect.position.x;
+		const topY = rect.position.y;
+		const rightX = leftX + rect.size.x;
+		const bottomY = topY + rect.size.y;
+		let minimumX = System.Infinity;
+		let minimumY = System.Infinity;
+		let maximumX = -System.Infinity;
+		let maximumY = -System.Infinity;
+		for (let cornerIndex = 0; cornerIndex < 4; ++cornerIndex) {
+			const cornerX = cornerIndex === 0 || cornerIndex === 3 ? leftX : rightX;
+			const cornerY = cornerIndex < 2 ? topY : bottomY;
+			const deviceX = matrixA * cornerX + matrixC * cornerY + matrixE;
+			const deviceY = matrixB * cornerX + matrixD * cornerY + matrixF;
+			minimumX = System.Math.min(minimumX, deviceX);
+			minimumY = System.Math.min(minimumY, deviceY);
+			maximumX = System.Math.max(maximumX, deviceX);
+			maximumY = System.Math.max(maximumY, deviceY);
+		}
+		const viewportWidth = this.#appliedViewportWidth;
+		const viewportHeight = this.#appliedViewportHeight;
+		const regionLeftX = System.Math.max(0, System.Math.floor(minimumX));
+		const regionTopY = System.Math.max(0, System.Math.floor(minimumY));
+		const regionRightX = System.Math.min(viewportWidth, System.Math.ceil(maximumX));
+		const regionBottomY = System.Math.min(viewportHeight, System.Math.ceil(maximumY));
+		if (!(regionRightX > regionLeftX && regionBottomY > regionTopY)) {
+			return false;
+		}
+		const backdropRect = this.#backdropRect;
+		backdropRect.x = regionLeftX;
+		backdropRect.y = viewportHeight - regionBottomY;
+		backdropRect.width = regionRightX - regionLeftX;
+		backdropRect.height = regionBottomY - regionTopY;
+
+		// 둥근 판은 화면 화소에서 그리는 좌표로 되돌리는 역행렬이 있어야 덮임을 잰다. (넓이 없는 변환이면 그리지 않는다)
+		const determinant = matrixA * matrixD - matrixB * matrixC;
+		const isRoundMasked = roundSize > 0;
+		if (isRoundMasked && !(System.Math.abs(determinant) > 0 && System.Number.isFinite(determinant))) {
+			return false;
+		}
+		const maskShapeList = this.#backdropBlurMaskShapeList;
+		if (isRoundMasked) {
+			// 영역 텍셀 p(아래 줄이 0)의 화면 자리는 (영역 왼쪽 + p.x, 영역 아래 - p.y), 그리는 좌표는 역행렬로 되돌린 것이다.
+			const inverseA = matrixD / determinant;
+			const inverseB = -matrixB / determinant;
+			const inverseC = -matrixC / determinant;
+			const inverseD = matrixA / determinant;
+			const offsetX = regionLeftX - matrixE;
+			const offsetY = regionBottomY - matrixF;
+			maskShapeList[0] = inverseA;
+			maskShapeList[1] = -inverseC;
+			maskShapeList[2] = inverseB;
+			maskShapeList[3] = -inverseD;
+			maskShapeList[4] = inverseA * offsetX + inverseC * offsetY;
+			maskShapeList[5] = inverseB * offsetX + inverseD * offsetY;
+			const halfWidth = (rightX - leftX) / 2;
+			const halfHeight = (bottomY - topY) / 2;
+			maskShapeList[6] = leftX + halfWidth;
+			maskShapeList[7] = topY + halfHeight;
+			maskShapeList[8] = halfWidth;
+			maskShapeList[9] = halfHeight;
+			maskShapeList[10] = System.Math.min(roundSize, halfWidth, halfHeight);
+			this.#backdropBlurMaskValueList.set(maskShapeList);
+		}
+
+		// 떠 와서 흐린다. (묶어 둔 것이 영역에 닿으면 먼저 그리고, 닿지 않으면 남겨 둔다)
+		this.breakGeometryRecord();
+		const resultSlot = this.prepareBackdropBlurBatch(regionLeftX, regionTopY, regionRightX, regionBottomY);
+		this.beginGpuScope("backdropBlur");
+		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		const framebuffer = this.getCurrentFramebuffer();
+		this.copyBackdrop(framebuffer, backdropRect);
+		const backdropTarget = this.ensureBackdropTarget(framebuffer);
+		const internalFormat = this.#framebufferFormatTable.get(framebuffer);
+		let isFloatTarget = internalFormat === webGL2RenderingContext.RGBA16F || internalFormat === webGL2RenderingContext.RGBA32F;
+		if (isFloatTarget && webGL2RenderingContext.getExtension("EXT_color_buffer_float") === null) {
+			isFloatTarget = false;
+		}
+		// RGBA32F 칸은 OES_texture_float_linear 가 있어야 쌍선형으로 읽는다.
+		const isSourceFilterable = internalFormat !== webGL2RenderingContext.RGBA32F || webGL2RenderingContext.getExtension("OES_texture_float_linear") !== null;
+		const backdropBlurRenderer = this.ensureBackdropBlurRenderer();
+		// 섞기 모드 다섯이면 둥근 판을 떠 온 바탕과 섞는다. (가리기 대신)
+		const coverageBlendModeIndex = isRoundMasked ? (BACKDROP_BLUR_COVERAGE_BLEND_MODE_INDEX_TABLE.get(this.#blendMode) ?? 0) : 0;
+		let blurredTarget = backdropBlurRenderer.blur(backdropTarget, backdropRect, sigmaX, sigmaY, this.#backdropBlurResolutionScale, isFloatTarget, isSourceFilterable, resultSlot, isRoundMasked && coverageBlendModeIndex === 0 ? this.#backdropBlurMaskValueList : null);
+		if (coverageBlendModeIndex > 0) {
+			const tintValueList = this.#backdropBlurTintValueList;
+			const imageTintColor = this.#imageTintColor;
+			tintValueList[0] = imageTintColor ? imageTintColor.red : 0;
+			tintValueList[1] = imageTintColor ? imageTintColor.green : 0;
+			tintValueList[2] = imageTintColor ? imageTintColor.blue : 0;
+			tintValueList[3] = imageTintColor ? imageTintColor.alpha : 0;
+			blurredTarget = backdropBlurRenderer.blendRoundRect(blurredTarget, backdropTarget, backdropRect, this.#backdropBlurMaskValueList, coverageBlendModeIndex, tintValueList, this.#globalAlpha, isFloatTarget, isSourceFilterable, resultSlot);
+		}
+		this.#drawCallCount += backdropBlurRenderer.getLastPassCount();
+		webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, framebuffer);
+		this.restoreRenderState();
+		this.endGpuScope();
+
+		// 흐린 칸을 깐다. (텍스처 좌표는 정점의 화면 자리를 영역에 댄 것, 아래 줄이 0)
+		const whiteColor = this.getWhiteColor();
+		let offset = 0;
+		if (isRoundMasked) {
+			// 덮임이 0 보다 큰 화소만 화소 경계의 사각형으로 깐다. (영역 줄마다 구간을 찾고, 구간이 같은 줄은 사각형 하나로 잇는다)
+			// 화소 경계의 사각형은 멀티샘플 표본을 모두 덮거나 하나도 덮지 않는다. 정점 배열이 차면 그때까지 깐 것을 넘기고 이어 쓴다.
+			// 바탕과 섞은 칸이면 copy 섞기로, 틴트와 전역 투명도 없이 깔고 되돌린다. (섞기 모드가 바뀌면 묶음을 그리므로 앞뒤로 한 번씩 그린다)
+			const blendMode = this.#blendMode;
+			const globalAlpha = this.#globalAlpha;
+			const imageTintColor = this.#imageTintColor;
+			if (coverageBlendModeIndex > 0) {
+				this.setBlendMode("copy");
+				this.#globalAlpha = 1.0;
+				this.#imageTintColor = null;
+			}
+			const regionWidth = backdropRect.width;
+			const regionHeight = backdropRect.height;
+			const spanList = this.#backdropBlurSpanList;
+			// 축에 맞는 판은 둥근 모서리 사이 줄(그리는 좌표의 세로 자리가 모서리 원 가운데 사이인 줄)의 구간이 모두 같아 한 번만 잰다.
+			const isAxisAligned = maskShapeList[1] === 0 && maskShapeList[2] === 0;
+			const innerHalfHeight = maskShapeList[9] - maskShapeList[10];
+			let isInnerSpanMeasured = false;
+			let innerFirstColumn = 0;
+			let innerEndColumn = 0;
+			let runStartRow = 0;
+			let runFirstColumn = 0;
+			let runEndColumn = 0;
+			for (let rowIndex = 0; rowIndex <= regionHeight; ++rowIndex) {
+				let firstColumn = 0;
+				let endColumn = 0;
+				if (rowIndex < regionHeight) {
+					const pixelY = regionHeight - rowIndex - 0.5;
+					const isInnerRow = isAxisAligned && System.Math.abs(maskShapeList[3] * pixelY + maskShapeList[5] - maskShapeList[7]) < innerHalfHeight;
+					if (isInnerRow && isInnerSpanMeasured) {
+						firstColumn = innerFirstColumn;
+						endColumn = innerEndColumn;
+					}
+					else {
+						findRoundRectCoveredSpan(maskShapeList, regionWidth, pixelY, spanList);
+						firstColumn = spanList[0];
+						endColumn = spanList[1];
+						if (isInnerRow) {
+							isInnerSpanMeasured = true;
+							innerFirstColumn = firstColumn;
+							innerEndColumn = endColumn;
+						}
+					}
+				}
+				if (rowIndex === regionHeight || firstColumn !== runFirstColumn || endColumn !== runEndColumn) {
+					if (runEndColumn > runFirstColumn) {
+						if (offset + 6 * FLOATS_PER_VERTEX > VERTEX_CAPACITY * FLOATS_PER_VERTEX) {
+							this.drawVertices(offset / FLOATS_PER_VERTEX, blurredTarget.texture, whiteColor);
+							offset = 0;
+						}
+						offset = this.writeBackdropBlurDeviceQuad(offset, regionLeftX + runFirstColumn, regionTopY + runStartRow, regionLeftX + runEndColumn, regionTopY + rowIndex, backdropRect);
+					}
+					runStartRow = rowIndex;
+					runFirstColumn = firstColumn;
+					runEndColumn = endColumn;
+				}
+			}
+			this.drawVertices(offset / FLOATS_PER_VERTEX, blurredTarget.texture, whiteColor);
+			if (coverageBlendModeIndex > 0) {
+				this.#globalAlpha = globalAlpha;
+				this.#imageTintColor = imageTintColor;
+				this.setBlendMode(blendMode);
+			}
+		}
+		else {
+			// writeQuad 와 같은 차례.
+			offset = this.writeBackdropBlurVertex(offset, leftX, topY, backdropRect);
+			offset = this.writeBackdropBlurVertex(offset, rightX, topY, backdropRect);
+			offset = this.writeBackdropBlurVertex(offset, leftX, bottomY, backdropRect);
+			offset = this.writeBackdropBlurVertex(offset, leftX, bottomY, backdropRect);
+			offset = this.writeBackdropBlurVertex(offset, rightX, topY, backdropRect);
+			offset = this.writeBackdropBlurVertex(offset, rightX, bottomY, backdropRect);
+			this.drawVertices(offset / FLOATS_PER_VERTEX, blurredTarget.texture, whiteColor);
+		}
+		this.#backdropBlurResultGeneration = this.#batchGeneration;
+		this.#backdropBlurResultCount = resultSlot + 1;
+		return true;
+	}
+
+	//==============================================================================
+	// UI 뒤 흐림 앞의 묶음 정리. (떠 올 영역에 닿는 것이 묶음에 쌓여 있으면 먼저 그리고, 이번 흐림 결과를 담을 칸 번호를 돌려준다)
+	// - 묶음에 쌓인 것이 영역에 닿지 않으면 그리지 않고 남겨 둔다. 영역의 화면 화소는 이미 그려진 그대로라 떠 온 값이 같다.
+	//   그러면 이어지는 여러 흐림이 화면 그리기를 사이사이 끊지 않고, 흐림 패스를 몰아 돌린 뒤 남은 묶음과 흐린 판을 한 번에 그린다.
+	//   (타일 기반 GPU 는 그리던 화면을 끊고 다른 칸에 그렸다 돌아올 때마다 화면을 메모리에 내렸다 다시 올린다, 맥 크롬 판 셋에서 0.1 ms 쯤 줄어듦을 잼)
+	// - 남겨 둔 묶음이 앞 흐림의 결과 칸을 읽으므로 결과 칸 번호를 늘려 다른 칸에 담는다. 남긴 결과가 한도에 이르면 묶음을 먼저 그린다.
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { number } leftX 영역 왼쪽. (화면 화소, 위 줄이 0)
+	 * @param { number } topY 영역 위쪽.
+	 * @param { number } rightX 영역 오른쪽.
+	 * @param { number } bottomY 영역 아래쪽.
+	 * @returns { number } 결과 칸 번호.
+	 */
+	prepareBackdropBlurBatch(leftX, topY, rightX, bottomY) {
+		let pendingResultCount = 0;
+		if (this.#batchVertexCount > 0 && this.#backdropBlurResultGeneration === this.#batchGeneration) {
+			pendingResultCount = this.#backdropBlurResultCount;
+		}
+		if (pendingResultCount >= BACKDROP_BLUR_PENDING_RESULT_LIMIT || this.isBatchOverlappingRect(leftX, topY, rightX, bottomY)) {
+			this.flushBatch();
+			pendingResultCount = 0;
+		}
+		return pendingResultCount;
+	}
+
+	//==============================================================================
+	// 묶음에 쌓인 삼각형이 사각형에 닿는지. (삼각형마다 경계 상자로 본다, 기하 캐시에서 미뤄 둔 조각은 그 정점을 본다)
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { number } leftX 사각형 왼쪽. (화면 화소, 위 줄이 0)
+	 * @param { number } topY 사각형 위쪽.
+	 * @param { number } rightX 사각형 오른쪽.
+	 * @param { number } bottomY 사각형 아래쪽.
+	 * @returns { boolean } 닿는 삼각형이 있으면 참.
+	 */
+	isBatchOverlappingRect(leftX, topY, rightX, bottomY) {
+		const batchVertexCount = this.#batchVertexCount;
+		if (batchVertexCount <= 0) {
+			return false;
+		}
+		const batchVertexData = this.#batchVertexData;
+		const retainedFlush = this.#batchRetainedFlush;
+		if (retainedFlush === null || this.#batchDeferredSegmentCount === 0) {
+			return isVertexDataOverlappingRect(batchVertexData, 0, batchVertexCount, leftX, topY, rightX, bottomY);
+		}
+		let vertexOffset = 0;
+		for (let segmentIndex = 0; segmentIndex < this.#batchSegmentCount; ++segmentIndex) {
+			const vertexCount = retainedFlush.countList[segmentIndex];
+			const subAppend = retainedFlush.segmentList[segmentIndex];
+			let isOverlapping = false;
+			if (subAppend !== null && retainedFlush.deferredList[segmentIndex]) {
+				isOverlapping = isVertexDataOverlappingRect(subAppend.worldVertexData, 0, vertexCount, leftX, topY, rightX, bottomY);
+			}
+			else {
+				isOverlapping = isVertexDataOverlappingRect(batchVertexData, vertexOffset, vertexCount, leftX, topY, rightX, bottomY);
+			}
+			if (isOverlapping) {
+				return true;
+			}
+			vertexOffset += vertexCount;
+		}
+		// 조각이 정점 수를 다 덮지 못했으면 남은 정점은 묶음 배열에 있다.
+		if (vertexOffset < batchVertexCount) {
+			return isVertexDataOverlappingRect(batchVertexData, vertexOffset, batchVertexCount - vertexOffset, leftX, topY, rightX, bottomY);
+		}
+		return false;
+	}
+
+	//==============================================================================
+	// UI 뒤 흐림을 깔 정점 하나 적기. (자리는 지금 변환 좌표, 텍스처 좌표는 그 자리의 화면 화소를 떠 온 영역에 댄 것)
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { number } offset 적기 시작할 자리. (플로트 단위)
+	 * @param { number } positionX 자리 x.
+	 * @param { number } positionY 자리 y.
+	 * @param { object } backdropRect 떠 온 영역. ({ x, y, width, height } GL 픽셀, 왼쪽 아래 원점)
+	 * @returns { number } 적은 뒤의 자리.
+	 */
+	writeBackdropBlurVertex(offset, positionX, positionY, backdropRect) {
+		const vertexData = this.getVertexData();
+		const transformMatrix = this.#transformMatrix;
+		const deviceX = transformMatrix.a * positionX + transformMatrix.c * positionY + transformMatrix.e;
+		const deviceY = transformMatrix.b * positionX + transformMatrix.d * positionY + transformMatrix.f;
+		const regionBottomY = this.#appliedViewportHeight - backdropRect.y;
+		vertexData[offset++] = positionX;
+		vertexData[offset++] = positionY;
+		vertexData[offset++] = (deviceX - backdropRect.x) / backdropRect.width;
+		vertexData[offset++] = (regionBottomY - deviceY) / backdropRect.height;
+		return offset;
+	}
+
+	//==============================================================================
+	// UI 뒤 흐림의 화면 사각형 정점 여섯 쓰기. (화면 화소 경계의 사각형을 그리는 좌표로 되돌려 writeQuad 와 같은 차례로 쓴다, 지금 변환은 역행렬이 있어야 한다)
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { number } offset 정점 배열에서 쓸 자리. (플로트 단위)
+	 * @param { number } leftX 사각형 왼쪽. (화면 화소, 위 줄이 0)
+	 * @param { number } topY 사각형 위쪽.
+	 * @param { number } rightX 사각형 오른쪽.
+	 * @param { number } bottomY 사각형 아래쪽.
+	 * @param { object } backdropRect 떠 온 영역. ({ x, y, width, height } 화소, 아래 줄이 0)
+	 * @returns { number } 다음에 쓸 자리.
+	 */
+	writeBackdropBlurDeviceQuad(offset, leftX, topY, rightX, bottomY, backdropRect) {
+		const transformMatrix = this.#transformMatrix;
+		const determinant = transformMatrix.a * transformMatrix.d - transformMatrix.b * transformMatrix.c;
+		const inverseA = transformMatrix.d / determinant;
+		const inverseB = -transformMatrix.b / determinant;
+		const inverseC = -transformMatrix.c / determinant;
+		const inverseD = transformMatrix.a / determinant;
+		const leftOffsetX = leftX - transformMatrix.e;
+		const rightOffsetX = rightX - transformMatrix.e;
+		const topOffsetY = topY - transformMatrix.f;
+		const bottomOffsetY = bottomY - transformMatrix.f;
+		const topLeftX = inverseA * leftOffsetX + inverseC * topOffsetY;
+		const topLeftY = inverseB * leftOffsetX + inverseD * topOffsetY;
+		const topRightX = inverseA * rightOffsetX + inverseC * topOffsetY;
+		const topRightY = inverseB * rightOffsetX + inverseD * topOffsetY;
+		const bottomLeftX = inverseA * leftOffsetX + inverseC * bottomOffsetY;
+		const bottomLeftY = inverseB * leftOffsetX + inverseD * bottomOffsetY;
+		const bottomRightX = inverseA * rightOffsetX + inverseC * bottomOffsetY;
+		const bottomRightY = inverseB * rightOffsetX + inverseD * bottomOffsetY;
+		offset = this.writeBackdropBlurVertex(offset, topLeftX, topLeftY, backdropRect);
+		offset = this.writeBackdropBlurVertex(offset, topRightX, topRightY, backdropRect);
+		offset = this.writeBackdropBlurVertex(offset, bottomLeftX, bottomLeftY, backdropRect);
+		offset = this.writeBackdropBlurVertex(offset, bottomLeftX, bottomLeftY, backdropRect);
+		offset = this.writeBackdropBlurVertex(offset, topRightX, topRightY, backdropRect);
+		offset = this.writeBackdropBlurVertex(offset, bottomRightX, bottomRightY, backdropRect);
+		return offset;
+	}
+
+	//==============================================================================
+	// UI 뒤 흐림 그리개 반환. (처음 부를 때 짓는다)
+	//==============================================================================
+	/**
+	 * @private
+	 * @returns { BackdropBlurRenderer } UI 뒤 흐림 그리개.
+	 */
+	ensureBackdropBlurRenderer() {
+		if (this.#backdropBlurRenderer === null) {
+			this.#backdropBlurRenderer = new BackdropBlurRenderer(this.getWebGL2RenderingContext());
+		}
+		return this.#backdropBlurRenderer;
 	}
 
 	//==============================================================================
@@ -5380,7 +6629,7 @@ export class Graphic extends Object {
 	}
 
 	//==============================================================================
-	// 이미지 나인패치 출력.
+	// 이미지 나인패치 출력. (그림 전체를 아홉 조각으로)
 	// - setFillColor() Not Supported.
 	//==============================================================================
 	/**
@@ -5391,8 +6640,49 @@ export class Graphic extends Object {
 	 * @param { Rect } nineSlice 나인 슬라이스 경계. (position.x 왼쪽, position.y 위, size.x 오른쪽, size.y 아래 두께, 픽셀)
 	 */
 	drawImageWithNineSlice(image, position, size, nineSlice) {
-		const sw = image.width;
-		const sh = image.height;
+		this.drawImageWithImageRectAndNineSlice(image, position, size, null, nineSlice);
+	}
+
+	//==============================================================================
+	// 그림 조각 안에서 이미지 나인패치 출력. (아틀라스의 한 조각을 아홉 조각으로, 유니티 스프라이트 에디터의 테두리와 같은 뜻)
+	// - 경계 두께는 조각의 가장자리에서 잰다. 조각이 비었으면 그림 전체다. (drawImageWithNineSlice 와 같음)
+	// - setFillColor() Not Supported.
+	//==============================================================================
+	/**
+	 * @static
+	 * @param { HTMLImageElement | HTMLCanvasElement } image 그릴 그림.
+	 * @param { Vector2 } position 그릴 왼쪽 위. (내림한다)
+	 * @param { Vector2 } size 그릴 크기. (올림한다, 경계 두께 합보다 작으면 그 합)
+	 * @param { Rect | null } imageRect 그림 안의 조각. (픽셀, 그림 왼쪽 위 기준, null 이거나 비었으면 그림 전체)
+	 * @param { Rect } nineSlice 나인 슬라이스 경계. (position.x 왼쪽, position.y 위, size.x 오른쪽, size.y 아래 두께, 조각의 픽셀)
+	 * @example <caption>그림의 (200, 0, 200, 200) 조각을 테두리 40 픽셀은 두고 400x120 으로 늘리기</caption>
+	 * import { Engine, EngineConfiguration, Scene, Vector2, Rect, ImageAsset } from "./build/vanilla.js";
+	 *
+	 * class MainScene extends Scene {
+	 * 	async load(engine) {
+	 * 		await super.load(engine);
+	 * 		this.imageAsset = new ImageAsset();
+	 * 		await this.imageAsset.load("examples/assets/spritesheet.png");
+	 * 	}
+	 *
+	 * 	draw(graphic) {
+	 * 		super.draw(graphic);
+	 * 		const image = this.imageAsset.image;
+	 * 		graphic.drawImageWithImageRectAndNineSlice(image, Vector2.create(120, 120), Vector2.create(400, 120), Rect.create(200, 0, 200, 200), Rect.create(40, 40, 40, 40));
+	 * 	}
+	 * }
+	 *
+	 * const engineConfiguration = new EngineConfiguration();
+	 * engineConfiguration.referenceResolutionSize = Vector2.create(640, 360);
+	 * const engine = new Engine(engineConfiguration);
+	 * engine.run(new MainScene());
+	 */
+	drawImageWithImageRectAndNineSlice(image, position, size, imageRect, nineSlice) {
+		const isWholeImage = imageRect === null || imageRect === undefined || imageRect.isZero();
+		const sx = isWholeImage ? 0 : imageRect.position.x;
+		const sy = isWholeImage ? 0 : imageRect.position.y;
+		const sw = isWholeImage ? image.width : imageRect.size.x;
+		const sh = isWholeImage ? image.height : imageRect.size.y;
 		const dx = Math.floor(position.x);
 		const dy = Math.floor(position.y);
 		const left = nineSlice.position.x;
@@ -5415,41 +6705,41 @@ export class Graphic extends Object {
 			const centerDstH = dh - top - bottom;
 
 			// 위쪽.
-			this.drawImageWithSourceAndDestination(image, 0, 0, left, top, dx, dy, left + 1, top + 1);
-			this.drawImageWithSourceAndDestination(image, left, 0, centerSrcW, top, dx + left, dy, centerDstW + 1, top + 1);
-			this.drawImageWithSourceAndDestination(image, sw - right, 0, right, top, dx + dw - right, dy, right, top + 1);
+			this.drawImageWithSourceAndDestination(image, sx, sy, left, top, dx, dy, left + 1, top + 1);
+			this.drawImageWithSourceAndDestination(image, sx + left, sy, centerSrcW, top, dx + left, dy, centerDstW + 1, top + 1);
+			this.drawImageWithSourceAndDestination(image, sx + sw - right, sy, right, top, dx + dw - right, dy, right, top + 1);
 
 			// 가운데쪽.
-			this.drawImageWithSourceAndDestination(image, 0, top, left, centerSrcH, dx, dy + top, left + 1, centerDstH + 1);
-			this.drawImageWithSourceAndDestination(image, left, top, centerSrcW, centerSrcH, dx + left, dy + top, centerDstW + 1, centerDstH + 1);
-			this.drawImageWithSourceAndDestination(image, sw - right, top, right, centerSrcH, dx + dw - right, dy + top, right, centerDstH + 1);
+			this.drawImageWithSourceAndDestination(image, sx, sy + top, left, centerSrcH, dx, dy + top, left + 1, centerDstH + 1);
+			this.drawImageWithSourceAndDestination(image, sx + left, sy + top, centerSrcW, centerSrcH, dx + left, dy + top, centerDstW + 1, centerDstH + 1);
+			this.drawImageWithSourceAndDestination(image, sx + sw - right, sy + top, right, centerSrcH, dx + dw - right, dy + top, right, centerDstH + 1);
 
 			// 아래쪽.
-			this.drawImageWithSourceAndDestination(image, 0, sh - bottom, left, bottom, dx, dy + dh - bottom, left + 1, bottom);
-			this.drawImageWithSourceAndDestination(image, left, sh - bottom, centerSrcW, bottom, dx + left, dy + dh - bottom, centerDstW + 1, bottom);
-			this.drawImageWithSourceAndDestination(image, sw - right, sh - bottom, right, bottom, dx + dw - right, dy + dh - bottom, right, bottom);
+			this.drawImageWithSourceAndDestination(image, sx, sy + sh - bottom, left, bottom, dx, dy + dh - bottom, left + 1, bottom);
+			this.drawImageWithSourceAndDestination(image, sx + left, sy + sh - bottom, centerSrcW, bottom, dx + left, dy + dh - bottom, centerDstW + 1, bottom);
+			this.drawImageWithSourceAndDestination(image, sx + sw - right, sy + sh - bottom, right, bottom, dx + dw - right, dy + dh - bottom, right, bottom);
 		}
 		else if (hasHorizontal) {
 			// 가로만 쪼개기.
 			const centerSrcW = sw - left - right;
 			const centerDstW = dw - left - right;
 
-			this.drawImageWithSourceAndDestination(image, 0, 0, left, sh, dx, dy, left + 1, dh);
-			this.drawImageWithSourceAndDestination(image, left, 0, centerSrcW, sh, dx + left, dy, centerDstW + 1, dh);
-			this.drawImageWithSourceAndDestination(image, sw - right, 0, right, sh, dx + dw - right, dy, right, dh);
+			this.drawImageWithSourceAndDestination(image, sx, sy, left, sh, dx, dy, left + 1, dh);
+			this.drawImageWithSourceAndDestination(image, sx + left, sy, centerSrcW, sh, dx + left, dy, centerDstW + 1, dh);
+			this.drawImageWithSourceAndDestination(image, sx + sw - right, sy, right, sh, dx + dw - right, dy, right, dh);
 		}
 		else if (hasVertical) {
 			// 세로만 쪼개기.
 			const centerSrcH = sh - top - bottom;
 			const centerDstH = dh - top - bottom;
 
-			this.drawImageWithSourceAndDestination(image, 0, 0, sw, top, dx, dy, dw, top + 1);
-			this.drawImageWithSourceAndDestination(image, 0, top, sw, centerSrcH, dx, dy + top, dw, centerDstH + 1);
-			this.drawImageWithSourceAndDestination(image, 0, sh - bottom, sw, bottom, dx, dy + dh - bottom, dw, bottom);
+			this.drawImageWithSourceAndDestination(image, sx, sy, sw, top, dx, dy, dw, top + 1);
+			this.drawImageWithSourceAndDestination(image, sx, sy + top, sw, centerSrcH, dx, dy + top, dw, centerDstH + 1);
+			this.drawImageWithSourceAndDestination(image, sx, sy + sh - bottom, sw, bottom, dx, dy + dh - bottom, dw, bottom);
 		}
 		else {
 			// 쪼개기 없음.
-			this.drawImageWithSourceAndDestination(image, 0, 0, sw, sh, dx, dy, dw, dh);
+			this.drawImageWithSourceAndDestination(image, sx, sy, sw, sh, dx, dy, dw, dh);
 		}
 	}
 
@@ -5808,6 +7098,54 @@ export class Graphic extends Object {
 	}
 
 	//==============================================================================
+	// 글자를 그리는 방식 설정. (처음은 TextRenderMode.bitmap, 이 뒤에 그리는 글부터 걸린다)
+	// - 한 번 distanceField 로 바꿔 두면 방식을 따로 정하지 않은(inherit) 글자 컴포넌트가 모두 거리장으로 그린다. pushState, popState 에 든다.
+	// - 거리장은 채움과 바깥선을 다 그린다. 이모지처럼 제 색을 가진 글자는 거리장 방식에서도 그림으로 그린다.
+	// - 이때는 거리장을 쓰지 않고 구운 그림으로 그린다: 글자 안티앨리어싱을 끈 때, 셰이더를 바꿔 끼운 때, 글꼴 글의 크기가 px 이 아닌 때.
+	//==============================================================================
+	/**
+	 * @param { string } textRenderMode TextRenderMode 의 값. (inherit 나 모르는 값이면 바꾸지 않는다)
+	 * @example <caption>모든 글자를 거리장으로 그리기</caption>
+	 * import { Engine, EngineConfiguration, Scene, Text, TextRenderMode, Vector2, WorldNode } from "./build/vanilla.js";
+	 *
+	 * class MainScene extends Scene {
+	 * 	async load(engine) {
+	 * 		await super.load(engine);
+	 * 		const graphic = engine.getGraphic();
+	 * 		graphic.setTextRenderMode(TextRenderMode.distanceField);
+	 * 		const labelNode = new WorldNode();
+	 * 		labelNode.setContentSize(Vector2.create(480, 80));
+	 * 		labelNode.setLocalPosition(Vector2.create(320, 180));
+	 * 		const text = labelNode.addComponent(Text);
+	 * 		text.setFontSize(48);
+	 * 		text.setText("Sharp at any scale");
+	 * 		const root = this.getRoot();
+	 * 		root.addChild(labelNode);
+	 * 	}
+	 * }
+	 *
+	 * const engineConfiguration = new EngineConfiguration();
+	 * engineConfiguration.referenceResolutionSize = Vector2.create(640, 360);
+	 * const engine = new Engine(engineConfiguration);
+	 * engine.run(new MainScene());
+	 */
+	setTextRenderMode(textRenderMode) {
+		if (textRenderMode === TextRenderMode.bitmap || textRenderMode === TextRenderMode.distanceField) {
+			this.#textRenderMode = textRenderMode;
+		}
+	}
+
+	//==============================================================================
+	// 글자를 그리는 방식 반환.
+	//==============================================================================
+	/**
+	 * @returns { string } TextRenderMode.bitmap 이나 TextRenderMode.distanceField.
+	 */
+	getTextRenderMode() {
+		return this.#textRenderMode;
+	}
+
+	//==============================================================================
 	// 텍스트 베이크 스케일 계산. (현재 변환 행렬 기반, 양자화 단위는 setTextBakeScaleStep)
 	//==============================================================================
 	/**
@@ -5901,6 +7239,10 @@ export class Graphic extends Object {
 
 		// 글리프 사각형을 문자열 사각형 자리에 놓아 그린다. (같은 아틀라스 장의 글리프는 한 번에 넘겨 묶음에 들어간다)
 		const drawColor = color ? color : this.getWhiteColor();
+		if (entry.glyphDistanceRanges !== null) {
+			this.writeDistanceFieldTextQuads(entry, quadX, quadY, drawColor);
+			return;
+		}
 		const glyphTextures = entry.glyphTextures;
 		const glyphRects = entry.glyphRects;
 		const maximumFloatCount = VERTEX_CAPACITY * FLOATS_PER_VERTEX - 6 * FLOATS_PER_VERTEX;
@@ -5925,6 +7267,88 @@ export class Graphic extends Object {
 	}
 
 	//==============================================================================
+	// 거리장 글 엔트리의 글리프 쿼드를 그리기. (writeTextEntryQuads 가 자리를 셈한 뒤 부른다)
+	// - 거리장 장의 글리프는 틴트 자리에 거리장이 담는 거리를 걸고, 원래 틴트는 글자 색에 미리 셈해 그린다. (흰 글자에 틴트를 섞은 것과 같은 식)
+	// - 제 색을 가진 글리프(담는 거리가 0)는 그림과 같은 길로 그린다.
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { object } entry
+	 * @param { number } quadX
+	 * @param { number } quadY
+	 * @param { Color } drawColor
+	 */
+	writeDistanceFieldTextQuads(entry, quadX, quadY, drawColor) {
+		const imageTintColor = this.#imageTintColor;
+		const distanceFieldTintColor = this.#distanceFieldTintColor;
+		const distanceFieldColor = this.#distanceFieldColor;
+		const tintAlpha = imageTintColor ? imageTintColor.alpha : 0;
+		distanceFieldColor.red = drawColor.red * (imageTintColor ? 1 + (imageTintColor.red - 1) * tintAlpha : 1);
+		distanceFieldColor.green = drawColor.green * (imageTintColor ? 1 + (imageTintColor.green - 1) * tintAlpha : 1);
+		distanceFieldColor.blue = drawColor.blue * (imageTintColor ? 1 + (imageTintColor.blue - 1) * tintAlpha : 1);
+		distanceFieldColor.alpha = drawColor.alpha;
+
+		const glyphTextures = entry.glyphTextures;
+		const glyphRects = entry.glyphRects;
+		const glyphDistanceRanges = entry.glyphDistanceRanges;
+		const maximumFloatCount = VERTEX_CAPACITY * FLOATS_PER_VERTEX - 6 * FLOATS_PER_VERTEX;
+		try {
+			let glyphIndex = 0;
+			while (glyphIndex < glyphTextures.length) {
+				// 같은 장의 글리프를 한 번에 넘긴다. (장이 같으면 담는 거리도 같다)
+				const texture = glyphTextures[glyphIndex];
+				const rangeX = glyphDistanceRanges[glyphIndex * 2];
+				const rangeY = glyphDistanceRanges[glyphIndex * 2 + 1];
+				let floatCount = 0;
+				while (glyphIndex < glyphTextures.length && glyphTextures[glyphIndex] === texture && floatCount <= maximumFloatCount) {
+					const rectOffset = glyphIndex * 8;
+					floatCount = this.writeQuad(floatCount,
+						quadX + glyphRects[rectOffset], quadY + glyphRects[rectOffset + 1],
+						quadX + glyphRects[rectOffset + 2], quadY + glyphRects[rectOffset + 3],
+						glyphRects[rectOffset + 4], glyphRects[rectOffset + 5], glyphRects[rectOffset + 6], glyphRects[rectOffset + 7]);
+					glyphIndex += 1;
+				}
+				if (rangeX > 0) {
+					distanceFieldTintColor.red = rangeX;
+					distanceFieldTintColor.green = rangeY;
+					this.#imageTintColor = distanceFieldTintColor;
+					this.drawVertices(floatCount / FLOATS_PER_VERTEX, texture, distanceFieldColor);
+				}
+				else {
+					this.#imageTintColor = imageTintColor;
+					this.drawVertices(floatCount / FLOATS_PER_VERTEX, texture, drawColor);
+				}
+			}
+		}
+		finally {
+			this.#imageTintColor = imageTintColor;
+		}
+	}
+
+	//==============================================================================
+	// 지금 글자 그리는 방식으로 글 배치 엔트리 받기. (거리장을 쓸 수 없는 때는 구운 그림으로)
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { string } mode "fill" 또는 "stroke".
+	 * @param { string } text
+	 * @param { number } lineWidth
+	 * @param { string } textDirection
+	 * @returns { object | null }
+	 */
+	findTextEntry(mode, text, lineWidth, textDirection) {
+		const textStringTextureCache = this.getTextStringTextureCache();
+		const fontString = this.getFontString();
+		if (this.#textRenderMode === TextRenderMode.distanceField && this.#shaderProgramOverride === null && textStringTextureCache.isTextAntialiasOn()) {
+			const distanceFieldScale = textStringTextureCache.calculateDistanceFieldScale(fontString, this.#transformMatrix.getMaximumScale());
+			if (distanceFieldScale > 0) {
+				return textStringTextureCache.getEntry(mode, text, fontString, "#ffffff", lineWidth, distanceFieldScale, textDirection, true);
+			}
+		}
+		return textStringTextureCache.getEntry(mode, text, fontString, "#ffffff", lineWidth, this.calculateTextBakeScale(), textDirection);
+	}
+
+	//==============================================================================
 	// 텍스트 채움 출력. (Canvas2D fillText 대응)
 	// - setFillColor() / setFontString() / setTextAlign() / setTextBaseline()
 	//==============================================================================
@@ -5939,12 +7363,9 @@ export class Graphic extends Object {
 		}
 
 		// 글자는 흰색으로 굽고 그릴 때 색을 곱한다. (색이 바뀌어도 다시 굽지 않는다, 틴트 전환 / 색 애니메이션)
-		const textStringTextureCache = this.getTextStringTextureCache();
-		const fontString = this.getFontString();
 		const fillColor = this.getFillColor();
-		const bakeScale = this.calculateTextBakeScale();
 		const textDirection = this.resolveTextDirection(text);
-		const entry = textStringTextureCache.getEntry("fill", text, fontString, "#ffffff", 0, bakeScale, textDirection);
+		const entry = this.findTextEntry("fill", text, 0, textDirection);
 		if (!entry) {
 			return;
 		}
@@ -5967,12 +7388,9 @@ export class Graphic extends Object {
 			return;
 		}
 
-		const textStringTextureCache = this.getTextStringTextureCache();
-		const fontString = this.getFontString();
 		const strokeColor = this.getStrokeColor();
-		const bakeScale = this.calculateTextBakeScale();
 		const textDirection = this.resolveTextDirection(text);
-		const entry = textStringTextureCache.getEntry("stroke", text, fontString, "#ffffff", lineWidth, bakeScale, textDirection);
+		const entry = this.findTextEntry("stroke", text, lineWidth, textDirection);
 		if (!entry) {
 			return;
 		}
@@ -6210,13 +7628,16 @@ export class Graphic extends Object {
 	}
 
 	//==============================================================================
-	// 기본 프레임버퍼가 멀티샘플인지 반환. (컨텍스트 속성 antialias, 처음 한 번 읽어 둔다)
+	// 기본 프레임버퍼가 멀티샘플인지 반환. (컨텍스트 속성 antialias, 처음 한 번 읽어 둔다, 엔진 화면 판이 있으면 지금 화면 판의 표본 수)
 	//==============================================================================
 	/**
 	 * @private
 	 * @returns { boolean }
 	 */
 	isFramebufferMultisampled() {
+		if (this.#screenFramebuffer !== null) {
+			return this.#screenFramebuffer.getSampleCount() > 1;
+		}
 		if (this.#framebufferSampleState < 0) {
 			const contextAttributes = this.getWebGL2RenderingContext().getContextAttributes();
 			this.#framebufferSampleState = contextAttributes && contextAttributes.antialias === false ? 0 : 1;
@@ -6591,7 +8012,136 @@ export class Graphic extends Object {
 	 * engine.run(new MainScene());
 	 */
 	getCurrentFramebuffer() {
-		return this.#webGLStateCache.getDrawFramebuffer();
+		const framebuffer = this.#webGLStateCache.getDrawFramebuffer();
+		if (framebuffer !== null && framebuffer === this.#webGLStateCache.getScreenFramebuffer()) {
+			return null;
+		}
+		return framebuffer;
+	}
+
+	//==============================================================================
+	// 화면 MSAA 표본 수 걸기. (엔진이 품질 설정 QualityItem.screenMsaaSampleCount 를 바뀔 때마다 이것으로 건다)
+	// - engine 길: 다음 프레임 첫머리(beginScreenFrame)에서 화면 판을 그 표본 수로 다시 짓는다. 2 보다 작으면 판 없이 캔버스에 바로 그린다.
+	// - canvas 길: 캔버스 antialias 는 만들 때 정해져 지금 실행에는 걸리지 않는다. (isScreenMsaaRestartPending 이 참이 되어 다음 실행부터임을 보인다)
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { number } sampleCount 표본 수. (0, 2, 4, 8, 기기 MAX_SAMPLES 로 줄여 짓는다)
+	 */
+	setScreenSampleCount(sampleCount) {
+		const requestedSampleCount = System.Number.isFinite(sampleCount) ? System.Math.max(0, System.Math.floor(sampleCount)) : 0;
+		this.#requestedScreenSampleCount = requestedSampleCount;
+		if (this.#screenFramebuffer !== null) {
+			this.#screenFramebuffer.setRequestedSampleCount(requestedSampleCount);
+		}
+	}
+
+	//==============================================================================
+	// 화면에 실제로 걸린 MSAA 표본 수 반환.
+	// - engine 길: 화면 판의 표본 수. (판이 없으면 0, 첫 프레임 전이면 기기 한도로 줄인 바라는 값)
+	// - canvas 길: 캔버스 기본 프레임 버퍼의 표본 수. (만들 때 정해짐, 크롬은 antialias 면 min(4, MAX_SAMPLES))
+	// - 캔버스 컨텍스트 속성 antialias 는 engine 길에서 늘 false 라 화면 MSAA 를 알려면 이것을 읽는다.
+	//==============================================================================
+	/**
+	 * @returns { number } 표본 수. (멀티샘플이 아니면 0)
+	 * @example <caption>화면 MSAA 표본 수를 보이고 실행 중 바꾸기</caption>
+	 * import { Engine, EngineConfiguration, Scene, QualityItem, ScreenMsaaPath } from "./build/vanilla.js";
+	 *
+	 * class MainScene extends Scene {
+	 * 	draw(graphic) {
+	 * 		super.draw(graphic);
+	 * 		graphic.setFillColor("#ffffff");
+	 * 		graphic.drawFillText("MSAA " + graphic.getScreenSampleCount() + " (" + graphic.getScreenMsaaPath() + ")", 16, 32);
+	 * 	}
+	 * }
+	 *
+	 * const engineConfiguration = new EngineConfiguration();
+	 * engineConfiguration.screenMsaaPath = ScreenMsaaPath.engine;
+	 * const engine = new Engine(engineConfiguration);
+	 * engine.getQualitySettings().setValue(QualityItem.screenMsaaSampleCount, 2);
+	 * engine.run(new MainScene());
+	 */
+	getScreenSampleCount() {
+		const screenFramebuffer = this.#screenFramebuffer;
+		if (screenFramebuffer === null) {
+			return this.#canvasSampleCount;
+		}
+		if (screenFramebuffer.getFramebuffer() !== null || this.#isContextLost) {
+			return screenFramebuffer.getSampleCount();
+		}
+		return screenFramebuffer.readLimitedSampleCount();
+	}
+
+	//==============================================================================
+	// 화면 MSAA 길 반환. (ScreenMsaaPath, 생성 때 정함)
+	//==============================================================================
+	/**
+	 * @returns { string } engine 이나 canvas.
+	 */
+	getScreenMsaaPath() {
+		return this.#screenMsaaPath;
+	}
+
+	//==============================================================================
+	// 화면 판을 캔버스에 푸는 길 반환. (ScreenMsaaResolvePath, 화면 판이 없으면 none)
+	//==============================================================================
+	/**
+	 * @returns { string } none, direct, twoPass.
+	 */
+	getScreenMsaaResolvePath() {
+		const screenFramebuffer = this.#screenFramebuffer;
+		if (screenFramebuffer === null) {
+			return ScreenMsaaResolvePath.none;
+		}
+		return screenFramebuffer.getResolvePath();
+	}
+
+	//==============================================================================
+	// 바라는 화면 MSAA 가 다음 실행부터 걸리는지. (canvas 길에서 켬과 끔이 지금 캔버스와 다를 때 참, engine 길은 늘 거짓)
+	// - canvas 길은 캔버스 antialias 를 켜고 끄는 것만 정하고 표본 수는 브라우저가 정한다.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 다음 실행부터면 참.
+	 */
+	isScreenMsaaRestartPending() {
+		if (this.#screenFramebuffer !== null) {
+			return false;
+		}
+		const isRequestedMultisampled = this.#requestedScreenSampleCount >= 2;
+		const isCanvasMultisampled = this.#canvasSampleCount >= 2;
+		return isRequestedMultisampled !== isCanvasMultisampled;
+	}
+
+	//==============================================================================
+	// 화면 프레임 시작. (엔진이 프레임 첫머리, applySettings 앞에 부른다)
+	// - engine 길이면 화면 판을 지금 그리는 버퍼 크기와 바라는 표본 수에 맞춰 짓고 묶는다. (그 뒤 null 묶음은 화면 판이다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	beginScreenFrame() {
+		const screenFramebuffer = this.#screenFramebuffer;
+		if (screenFramebuffer === null || this.#isContextLost) {
+			return;
+		}
+		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		screenFramebuffer.beginFrame(webGL2RenderingContext.drawingBufferWidth, webGL2RenderingContext.drawingBufferHeight);
+	}
+
+	//==============================================================================
+	// 화면 프레임 끝. (엔진이 씬과 개발 정보를 다 그린 뒤, 화면 찍기 앞에 부른다)
+	// - engine 길이면 화면 판을 캔버스로 푼다.
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	endScreenFrame() {
+		const screenFramebuffer = this.#screenFramebuffer;
+		if (screenFramebuffer === null || this.#isContextLost) {
+			return;
+		}
+		this.flushBatch();
+		screenFramebuffer.present();
 	}
 
 	//==============================================================================

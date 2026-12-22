@@ -6,7 +6,8 @@
 //   소스 짝이 모두 렌더러가 링크한 짝에 있고, 렌더러가 링크한 짝은 모두 readProgramSources 의 기본(전부 켠 몸)과 요청마다의 결과 안에 있다.
 //   (ShaderWarmer 에 넘긴 소스가 렌더러가 짓는 소스와 바이트까지 같아야 브라우저 프로그램 캐시에 걸린다)
 // - 낱말을 주지 않은 readProgramSources 는 예전과 같은 세 개(전부 켠 몸, 바깥선, 그림자 깊이)이고, 알파 시험 그림자를 주면 넷째(알파 시험 그림자 깊이)가 붙는다.
-// - 새 컨텍스트 둘(KHR_parallel_shader_compile 을 쓰는 것과 막은 것)에서 같은 장면을 prewarmDrawQueue 로 미리 지은 뒤 해 그림자와 화면을 그리면 linkProgram 이 0 번이다. (알파 시험 그림자 깊이도 미리 짓는다)
+// - 새 컨텍스트 둘(KHR_parallel_shader_compile 을 쓰는 것과 막은 것)에서 같은 장면을 prewarmDrawQueue 로 미리 지은 뒤 해 그림자와 화면을 그리면 linkProgram 이 0 번이다. (알파 시험 그림자 깊이도 미리 짓는다, 몸마다 점광 고리를 켠 짝도 지어 미리 짓기는 그 수만큼 더 링크한다)
+// - 버리기 문(alphaTest), 점광 고리(pointLights), 반사광(specular) 갈래: alphaCutoff 를 주지 않은 몸, 점광이 없는 몸, 하이라이트가 0 인 몸은 그 갈래를 지운 변형이다.
 //   puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
 //==============================================================================
 import fs from "node:fs";
@@ -113,12 +114,18 @@ try {
 		let missingCount = 0;
 		let variantCount = 0;
 		let alphaTestedCount = 0;
+		let noAlphaTestCount = 0;
+		let noPointLightsCount = 0;
+		let noSpecularCount = 0;
 		const sourceLengthList = [];
 		for (const request of requests) {
 			const sources = ToonRenderer.readProgramSources(request.material, request.instanceLayout, false, undefined, request.isMorphed, request.featureMask, request.lightFeatureMask, request.isShadowAlphaTested);
 			sourceLengthList.push(sources.length);
 			variantCount += sources[0].fragmentShader.includes("#define TOON_NO_") ? 1 : 0;
 			alphaTestedCount += request.isShadowAlphaTested ? 1 : 0;
+			noAlphaTestCount += sources[0].fragmentShader.includes("#define TOON_NO_ALPHA_TEST") ? 1 : 0;
+			noPointLightsCount += sources[0].fragmentShader.includes("#define TOON_NO_POINT_LIGHTS") ? 1 : 0;
+			noSpecularCount += sources[0].fragmentShader.includes("#define TOON_NO_SPECULAR") ? 1 : 0;
 			for (const source of sources) {
 				const pair = pairOf(source);
 				expectedPairSet.add(pair);
@@ -197,6 +204,9 @@ try {
 			requestCount: requests.length,
 			variantCount,
 			alphaTestedCount,
+			noAlphaTestCount,
+			noPointLightsCount,
+			noSpecularCount,
 			sourceLengthList,
 			linkedCount: linkedPairSet.size,
 			missingCount,
@@ -219,6 +229,9 @@ checkEqual(result.error, 0, "GL 오류 없음");
 checkEqual(result.requestCount, 4, "그리기 넷이 서로 다른 요청 넷");
 checkEqual(result.variantCount, 4, "네 요청 모두 기능을 지운 몸 변형");
 checkEqual(result.alphaTestedCount, 1, "알파 시험 그림자 요청은 하나");
+checkEqual(result.noAlphaTestCount, 3, "alphaCutoff 를 주지 않은 셋의 몸은 버리기 문을 뺀 변형 (TOON_NO_ALPHA_TEST)");
+checkEqual(result.noPointLightsCount, 4, "점광이 없는 빛 묶음의 몸은 모두 점광 고리를 뺀 변형 (TOON_NO_POINT_LIGHTS)");
+checkEqual(result.noSpecularCount, 4, "하이라이트 세기 0 인 빛 묶음의 몸은 모두 반사광을 뺀 변형 (TOON_NO_SPECULAR)");
 checkEqual(result.sourceLengthList.join(","), "3,3,3,4", "알파 시험 그림자 요청만 넷째 소스가 붙는다");
 checkEqual(result.missingCount, 0, "readProgramSources 의 소스 짝이 모두 렌더러가 링크한 짝에 있다");
 checkEqual(result.unexpectedCount, 0, "렌더러가 링크한 짝이 모두 readProgramSources 결과 안에 있다");
@@ -229,7 +242,8 @@ checkEqual(result.hasAlphaTestDiscard, true, "넷째는 알파 시험으로 버�
 for (const [name, prewarmResult] of [["병렬 컴파일", result.parallelPrewarm], ["병렬 컴파일 없음", result.blockedPrewarm]]) {
 	checkEqual(prewarmResult.error, 0, name + ": GL 오류 없음");
 	checkEqual(prewarmResult.isReady, true, name + ": 미리 짓기가 끝남");
-	checkEqual(prewarmResult.linkCountBeforeDraw, result.linkedCount, name + ": 미리 짓기가 링크한 수가 그려서 링크한 수와 같다");
+	// 미리 짓기는 몸마다 점광 고리를 켠 짝도 짓는다. (점광이 처음 나타나는 프레임이 끊기지 않게, 요청 넷마다 하나)
+	checkEqual(prewarmResult.linkCountBeforeDraw, result.linkedCount + result.requestCount, name + ": 미리 짓기가 링크한 수가 그려서 링크한 수에 점광 고리 짝 넷을 더한 것과 같다");
 	checkEqual(prewarmResult.drawLinkCount, 0, name + ": 미리 짓기 뒤 그림자와 화면에서 링크 없음");
 }
 console.log("toonprogramsourcevariantchrome: 링크한 짝 " + result.linkedCount + ", 요청 " + result.requestCount);

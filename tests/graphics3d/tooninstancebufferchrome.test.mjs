@@ -1,6 +1,6 @@
 //==============================================================================
 // 툰 인스턴스 버퍼 길의 크롬 시험. (NODE_PATH=$(npm root -g) node tests/graphics3d/tooninstancebufferchrome.test.mjs)
-// - 헤드리스 크롬(창을 띄우지 않는다)에서 광부 mid 꼴 장면(toonminerscene.mjs)을 두 캔버스에 두 길로 그린다.
+// - 헤드리스 크롬(창을 띄우지 않는다)에서 인스턴스 버퍼 mid 꼴 장면(tooninstancescene.mjs)을 두 캔버스에 두 길로 그린다.
 //   array 는 ToonDrawQueue.addMeshInstanced, buffer 는 addMeshInstanceBuffer. 몸, 바깥선 껍데기, 해 그림자(onChange), 선의 판(인스턴스마다 다른 선 번호, setLineColor 색)을 켠다.
 // - 프레임마다 두 길의 화소가 바이트까지 같은지 본다. 바위 하나를 옮기고 틴트와 선 번호를 바꾼 뒤(buffer 는 updateInstanceBufferRange 하나) 다음 프레임에 두 길 모두 바뀌고 같은지 본다.
 // - 그림자 캐시: 구워진 뒤 그대로인 프레임은 그림자 깊이를 그리지 않고, 버퍼를 고친 프레임은 다시 굽는다. (버퍼의 generation)
@@ -65,7 +65,7 @@ try {
 	await gotoPage(page, "http://127.0.0.1:" + port + "/");
 	result = await page.evaluate(async (width, height) => {
 		const vanilla = await import("/import.js");
-		const { createMinerScene } = await import("/tests/graphics3d/toonminerscene.mjs");
+		const { createInstanceScene } = await import("/tests/graphics3d/tooninstancescene.mjs");
 		const { Matrix4 } = vanilla;
 		// 길마다 컨텍스트와 셈.
 		const createSide = (canvasId, path) => {
@@ -87,7 +87,7 @@ try {
 					return original(...args);
 				};
 			}
-			side.scene = createMinerScene(vanilla, gl, width, height, path, 2);
+			side.scene = createInstanceScene(vanilla, gl, width, height, path, 2);
 			// 그림자 깊이를 그린 수는 drawShadows 안에서만 센다.
 			const queue = side.scene.queue;
 			const originalDrawShadows = queue.drawShadows.bind(queue);

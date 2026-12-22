@@ -5,9 +5,11 @@ const System = globalThis;
 import { Component } from "../../core/component.js";
 import { Rect } from "../../base/rect.js";
 import { Camera3D } from "../camera3d.js";
-import { ToonRenderer, applyEngineFrameTime } from "./toonrenderer.js";
+import { ToonRenderer } from "./toonrenderer.js";
+import { applyEngineFrameTime } from "../renderer3d.js";
 import { reportShaderBuildFailure } from "../../core/graphic/shaderprogram.js";
 import { RenderTarget } from "../rendertarget.js";
+import { QualityItem, readEngineQualitySettings } from "../../core/qualitysettings.js";
 
 
 /**
@@ -78,7 +80,10 @@ export class ToonView3D extends Component {
 	/** @private @type { boolean } */ #isDepthCleared;
 	/** @private @type { Rect } */ #screenRect; // 이번 그리기의 화면 사각형. (드로잉 버퍼 픽셀, 왼쪽 위 원점)
 	/** @private @type { number } */ #renderScale; // 3D 를 그리는 판의 배율. (1 이면 화면에 바로, 아니면 그 배율의 판에 그려 선형으로 늘여 얹는다)
+	/** @private @type { boolean } */ #isRenderScaleQualityFollowing; // 렌더 스케일이 품질 항목 renderScale 을 따르는지. (처음 따름, setRenderScale 을 부르면 끈다)
+	/** @private @type { number } */ #appliedQualityChangeSerial; // 마지막으로 건 품질 설정 바뀜 차례 번호. (-1 이면 다음 그리기에서 다시 건다)
 	/** @private @type { RenderTarget | null } */ #renderScaleTarget; // 배율 판. (처음 쓸 때 짓는다)
+	/** @private @type { number } */ #renderScaleSampleCount; // 배율 판을 지을 때 바란 표본 수. (화면 표본 수, 바뀌면 판을 다시 짓는다)
 	/** @private @type { Rect } */ #drawScreenRect; // 그리기 함수에 넘기는 사각형. (배율 판에 그리면 판 전체)
 	/** @private @type { object } */ #output; // 그리기 함수에 넘기는 출력. ({ outputFramebuffer, outputViewport }, 러스트 판 ToonViewOutput)
 
@@ -96,7 +101,10 @@ export class ToonView3D extends Component {
 		this.#isDepthCleared = true;
 		this.#screenRect = Rect.create(0, 0, 0, 0);
 		this.#renderScale = 1;
+		this.#isRenderScaleQualityFollowing = true;
+		this.#appliedQualityChangeSerial = -1;
 		this.#renderScaleTarget = null;
+		this.#renderScaleSampleCount = 0;
 		this.#drawScreenRect = Rect.create(0, 0, 0, 0);
 		this.#output = { outputFramebuffer: null, outputViewport: [0, 0, 0, 0] };
 	}
@@ -107,6 +115,9 @@ export class ToonView3D extends Component {
 	//   투명하게 비운 뒤 그리고, 2D 그리기 길로 source-over 로 얹는다. (2D 자르기를 따르고, 3D 가 덮지 않은 곳은 아래 2D 가 비친다)
 	// - 판은 제 깊이를 쓰므로 setDepthCleared(false) 로 앞의 3D 깊이를 이어 쓰던 것은 배율이 1 일 때만 된다.
 	// - 그리기 함수는 넘겨받은 출력(output)의 프레임 버퍼와 뷰포트로 내야 배율과 상관없이 맞는 자리에 낸다. (ToonPostProcess.end 같은 것)
+	// - 부르면 품질 항목 renderScale 을 따르지 않고 이 값을 쓴다. (다시 따르게 하려면 setQualityFollowing)
+	// - 품질 항목 renderScale 은 카메라 그림 판 하나에 한 번만 걸린다. (유니티 URP 의 renderScale 이 카메라 색 판만 줄이고 그 판 위의 후처리는 다시 줄이지 않는 것과 같다)
+	//   이 뷰의 그리기 함수 안에서 쓰는 ToonPostProcess 는 이미 줄인 screenRect 크기로 짓고 해상도 배율에 renderScale 을 곱하지 않는다. (곱하면 0.8 x 0.8 = 0.64 로 두 번 준다)
 	//==============================================================================
 	/**
 	 * @param { number } renderScale - 배율. (0.05 ~ 4, 1 이면 화면에 바로, 수가 아니면 1)
@@ -119,6 +130,17 @@ export class ToonView3D extends Component {
 	 * const renderScale = view.getRenderScale();
 	 */
 	setRenderScale(renderScale) {
+		this.#isRenderScaleQualityFollowing = false;
+		this.#applyRenderScale(renderScale);
+	}
+
+	//==============================================================================
+	// 렌더 스케일 걸기. (따름을 건드리지 않는다, setRenderScale 과 품질 따름이 같이 쓴다)
+	//==============================================================================
+	/**
+	 * @param { number } renderScale - 배율.
+	 */
+	#applyRenderScale(renderScale) {
 		if (typeof renderScale !== "number" || !System.Number.isFinite(renderScale)) {
 			this.#renderScale = 1;
 			return;
@@ -134,6 +156,69 @@ export class ToonView3D extends Component {
 	 */
 	getRenderScale() {
 		return this.#renderScale;
+	}
+
+	//==============================================================================
+	// 품질 항목을 따를지 설정. (유니티 카메라의 'Use settings from Render Pipeline Asset' 꼴)
+	// - 툰 뷰가 따르는 항목은 renderScale 하나다. 다른 항목은 무시한다.
+	// - true 면 다음 그리기에서 품질 설정의 지금 값을 다시 건다. false 면 지금 값을 그대로 둔다. 엔진이 없으면 따르지 않고 지금 값을 쓴다.
+	//==============================================================================
+	/**
+	 * @param { string } item - 품질 항목. (QualityItem.renderScale)
+	 * @param { boolean } isFollowing - 따를지.
+	 * @example <caption>렌더 스케일을 품질 단계에 다시 맡기기</caption>
+	 * import { WorldNode, ToonView3D, QualityItem } from "./vanilla.js";
+	 * const node = new WorldNode();
+	 * node.setContentSizeXY(320, 240);
+	 * const view = node.addComponent(ToonView3D);
+	 * view.setRenderScale(0.5);
+	 * view.setQualityFollowing(QualityItem.renderScale, true);
+	 * const isFollowing = view.isQualityFollowing(QualityItem.renderScale);
+	 */
+	setQualityFollowing(item, isFollowing) {
+		if (item !== QualityItem.renderScale) {
+			return;
+		}
+		this.#isRenderScaleQualityFollowing = isFollowing === true;
+		if (this.#isRenderScaleQualityFollowing) {
+			this.#appliedQualityChangeSerial = -1;
+		}
+	}
+
+	//==============================================================================
+	// 품질 항목을 따르는지 반환.
+	//==============================================================================
+	/**
+	 * @param { string } item - 품질 항목.
+	 * @returns { boolean } 따르면 true. (툰 뷰가 따르지 않는 항목이면 false)
+	 */
+	isQualityFollowing(item) {
+		if (item !== QualityItem.renderScale) {
+			return false;
+		}
+		return this.#isRenderScaleQualityFollowing;
+	}
+
+	//==============================================================================
+	// 품질 설정 따르기. (그리기 입구에서 부른다, 엔진이 있고 바뀜 차례 번호가 달라졌을 때만 건다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	followQualitySettings() {
+		if (!this.#isRenderScaleQualityFollowing) {
+			return;
+		}
+		const qualitySettings = readEngineQualitySettings();
+		if (qualitySettings === null) {
+			return;
+		}
+		const changeSerial = qualitySettings.getChangeSerial();
+		if (changeSerial === this.#appliedQualityChangeSerial) {
+			return;
+		}
+		this.#appliedQualityChangeSerial = changeSerial;
+		this.#applyRenderScale(qualitySettings.getValue(QualityItem.renderScale));
 	}
 
 	//==============================================================================
@@ -350,6 +435,7 @@ export class ToonView3D extends Component {
 		if (contentSize.x <= 0 || contentSize.y <= 0) {
 			return;
 		}
+		this.followQualitySettings();
 		const renderer = this.readRenderer(graphic);
 		if (renderer === null) {
 			const fallbackDrawCallback = this.#fallbackDrawCallback;
@@ -430,15 +516,20 @@ export class ToonView3D extends Component {
 	 * @param { WebGL2RenderingContext } webGL2RenderingContext - 컨텍스트.
 	 * @param { number } width - 판 너비. (픽셀)
 	 * @param { number } height - 판 높이. (픽셀)
+	 * @param { number } sampleCount - 판 표본 수. (화면 표본 수, Graphic.getScreenSampleCount)
 	 * @returns { RenderTarget | null } 배율 판.
 	 */
-	readRenderScaleTarget(webGL2RenderingContext, width, height) {
+	readRenderScaleTarget(webGL2RenderingContext, width, height, sampleCount) {
 		let target = this.#renderScaleTarget;
+		// 화면 표본 수가 바뀌었으면 판을 다시 짓는다. (품질 설정 screenMsaaSampleCount 를 실행 중 바꾼 때)
+		if (target !== null && this.#renderScaleSampleCount !== sampleCount) {
+			target.destroy();
+			target = null;
+			this.#renderScaleTarget = null;
+		}
 		if (target === null) {
 			try {
-				// 캔버스가 안티에일리어싱이면 판도 멀티샘플로 그린다. (러스트 데스크탑의 캔버스 표본 수 4 와 같게)
-				const contextAttributes = webGL2RenderingContext.getContextAttributes();
-				const sampleCount = contextAttributes && contextAttributes.antialias ? 4 : 0;
+				// 화면이 멀티샘플이면 판도 같은 표본 수의 멀티샘플로 그린다. (러스트 판과 같다)
 				target = new RenderTarget(webGL2RenderingContext, width, height, true, { sampleCount: sampleCount, depthBits: 24 });
 			}
 			catch (error) {
@@ -447,6 +538,7 @@ export class ToonView3D extends Component {
 				return null;
 			}
 			this.#renderScaleTarget = target;
+			this.#renderScaleSampleCount = sampleCount;
 			return target;
 		}
 		if (target.getWidth() !== width || target.getHeight() !== height) {
@@ -473,8 +565,9 @@ export class ToonView3D extends Component {
 		const drawScreenRect = this.#drawScreenRect;
 		const output = this.#output;
 		let colorTexture = null;
+		const screenSampleCount = graphic.getScreenSampleCount();
 		graphic.runExternalPass((webGL2RenderingContext) => {
-			const target = this.readRenderScaleTarget(webGL2RenderingContext, targetWidth, targetHeight);
+			const target = this.readRenderScaleTarget(webGL2RenderingContext, targetWidth, targetHeight, screenSampleCount);
 			if (target === null) {
 				return;
 			}

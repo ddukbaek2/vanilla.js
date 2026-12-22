@@ -1,9 +1,9 @@
 //==============================================================================
-// 광부 꼴 장면의 GPU 메모리 셈. (NODE_PATH=$(npm root -g) node tests/graphics3d/gpumemorybench.mjs [옛 엔진 경로])
+// 인스턴스 버퍼 꼴 장면의 GPU 메모리 셈. (NODE_PATH=$(npm root -g) node tests/graphics3d/gpumemorybench.mjs [옛 엔진 경로])
 // - 헤드리스 크롬에서 엔진의 GPU 메모리 셈(GpuMemoryTracker)으로 텍스처, 렌더버퍼, 버퍼 바이트를 종류별과 주인별로 센다. 시험이 아니다. (tests/run.mjs 가 돌리지 않는다)
-// - 아이폰 SE2 의 그리는 버퍼(750 x 1334, CSS 375 x 667 에 기기 픽셀 배율 2)에, 광부 게임 설정(그림자 2048, 바깥선 판 배율 0.75)으로 센다.
-//   미리 정한 장면: miner (그림자 onChange 와 구운 판), minerevery (그림자 everyFrame), minerpost (miner 에 ToonPostProcess RGBA16F, 멀티샘플 4, 블룸, 배율 0.75 를 더한 견주기 값, 광부 게임은 쓰지 않음)
-// - 옛 엔진 경로(광부 게임의 libs/vanilla.js, 0.3.2 꼴)를 주면 그 엔진의 그림자 지도 2048 에 선 찾기의 판 셋(RGBA8, DEPTH24, RG8, 배율 0.75)을 게임 코드대로 지은 값도 같이 센다.
+// - 아이폰 SE2 의 그리는 버퍼(750 x 1334, CSS 375 x 667 에 기기 픽셀 배율 2)에, 게임 설정(그림자 2048, 바깥선 판 배율 0.75)으로 센다.
+//   미리 정한 장면: instance (그림자 onChange 와 구운 판), instanceevery (그림자 everyFrame), instancepost (instance 에 ToonPostProcess RGBA16F, 멀티샘플 4, 블룸, 배율 0.75 를 더한 견주기 값, 게임은 쓰지 않음)
+// - 옛 엔진 경로(한 게임의 libs/vanilla.js, 0.3.2 꼴)를 주면 그 엔진의 그림자 지도 2048 에 선 찾기의 판 셋(RGBA8, DEPTH24, RG8, 배율 0.75)을 게임 코드대로 지은 값도 같이 센다.
 // - 셈은 형식과 크기로 낸 이름값이다. (드라이버가 맞추는 정렬, 타일 메모리, 멀티샘플 압축은 모른다. 멀티샘플 렌더버퍼는 샘플 수를 곱한다, 캔버스 멀티샘플은 4 로 가정)
 //==============================================================================
 import fs from "node:fs";
@@ -59,7 +59,7 @@ async function measure(sceneName) {
 		const gl = document.getElementById("canvas").getContext("webgl2", { alpha: false, stencil: true, antialias: true, premultipliedAlpha: true });
 		const tracker = vanilla.GpuMemoryTracker.attach(gl);
 		if (sceneName === "old") {
-			// 옛 광부 게임: 옛 엔진의 그림자 지도 2048 과 게임의 선 찾기 판 셋. (게임 코드 readLineTarget 과 같은 형식, 같은 배율)
+			// 옛 게임: 옛 엔진의 그림자 지도 2048 과 게임의 선 찾기 판 셋. (게임 코드 readLineTarget 과 같은 형식, 같은 배율)
 			const { ShadowMap } = await import("/old/src/experimental/graphics/shadowmap.js");
 			const shadowMap = new ShadowMap(gl, 2048);
 			const lineWidth = Math.ceil(width * 0.75);
@@ -71,11 +71,11 @@ async function measure(sceneName) {
 			}
 			return { usage: tracker.readUsage(), note: "옛 엔진 그림자 2048 + 선 판 셋(" + lineWidth + "x" + lineHeight + ")" };
 		}
-		const { createMinerScene } = await import("/tests/graphics3d/toonminerscene.mjs");
-		const options = { shadowResolution: 2048, outlineResolutionScale: 0.75, shadowUpdateMode: sceneName === "minerevery" ? vanilla.ShadowUpdateMode.everyFrame : vanilla.ShadowUpdateMode.onChange };
-		const minerScene = createMinerScene(vanilla, gl, width, height, "buffer", 6, options);
+		const { createInstanceScene } = await import("/tests/graphics3d/tooninstancescene.mjs");
+		const options = { shadowResolution: 2048, outlineResolutionScale: 0.75, shadowUpdateMode: sceneName === "instanceevery" ? vanilla.ShadowUpdateMode.everyFrame : vanilla.ShadowUpdateMode.onChange };
+		const instanceScene = createInstanceScene(vanilla, gl, width, height, "buffer", 6, options);
 		let postProcess = null;
-		if (sceneName === "minerpost") {
+		if (sceneName === "instancepost") {
 			postProcess = new vanilla.ToonPostProcess(gl, width, height, { sampleCount: 4, useFloatColor: true });
 			postProcess.setResolutionScale(0.75);
 			postProcess.setBloom(true, 0.6, 0.9, 1.6);
@@ -84,13 +84,13 @@ async function measure(sceneName) {
 			if (postProcess !== null) {
 				postProcess.begin([0.1, 0.1, 0.1]);
 			}
-			minerScene.drawFrame();
+			instanceScene.drawFrame();
 			if (postProcess !== null) {
 				postProcess.end(null, [0, 0, width, height]);
 			}
 			// 구운 판은 움직이는 것이 없어도 한 번 지어진다.
 			if (frame === 3) {
-				minerScene.shadowMap.requestUpdate?.();
+				instanceScene.shadowMap.requestUpdate?.();
 			}
 		}
 		gl.finish();
@@ -102,9 +102,9 @@ async function measure(sceneName) {
 
 const MEBIBYTE = 1024 * 1024;
 const format = (bytes) => (bytes / MEBIBYTE).toFixed(1).padStart(7) + " MiB";
-const sceneNameList = ["miner", "minerevery", "minerpost", ...(oldEnginePath !== null ? ["old"] : [])];
+const sceneNameList = ["instance", "instanceevery", "instancepost", ...(oldEnginePath !== null ? ["old"] : [])];
 try {
-	console.log("그리는 버퍼 " + WIDTH + " x " + HEIGHT + " (SE2, CSS 375 x 667, 기기 픽셀 배율 2), 광부 설정: 그림자 2048, 바깥선 판 배율 0.75, 캔버스 멀티샘플 4 가정");
+	console.log("그리는 버퍼 " + WIDTH + " x " + HEIGHT + " (SE2, CSS 375 x 667, 기기 픽셀 배율 2), 게임 설정: 그림자 2048, 바깥선 판 배율 0.75, 캔버스 멀티샘플 4 가정");
 	for (const sceneName of sceneNameList) {
 		const { usage, note } = await measure(sceneName);
 		console.log("\n== " + sceneName + " " + note);

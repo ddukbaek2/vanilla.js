@@ -26,6 +26,29 @@ void main() {
 	outputColor = vec4(sceneColor * extractFactor, 1.0);
 }
 `;
+// 넓게 읽는 밝은 영역 추출 패스. (시작 해상도가 반보다 작을 때, 판 화소 하나가 덮는 씬 화소 묶음을 쌍선형 네 번으로 고르게 읽어 평균한 뒤 문턱을 건다)
+// - 한 번 읽기는 쌍선형이라 씬 2 x 2 만 덮어, 1/4 해상도면 4 x 4 묶음 가운데 넷만 읽혀 작은 빛점이 깜빡인다. 네 귀를 sceneTexelOffset 만큼 벌려 읽어 묶음 전체를 덮는다.
+const WIDE_BRIGHTPASS_FRAGMENTSHADER_SOURCE = `#version 300 es
+precision highp float;
+in vec2 fragmentTextureCoordinate;
+uniform sampler2D sceneTexture;
+uniform vec2 thresholdRange;
+uniform vec2 sceneTexelOffset;
+out vec4 outputColor;
+vec3 readScene(vec2 offset) {
+	return texture(sceneTexture, fragmentTextureCoordinate + sceneTexelOffset * offset).rgb;
+}
+void main() {
+	vec3 sceneColor = (readScene(vec2(-1.0, -1.0)) + readScene(vec2(1.0, -1.0)) + readScene(vec2(-1.0, 1.0)) + readScene(vec2(1.0, 1.0))) * 0.25;
+	float brightness = max(max(sceneColor.r, sceneColor.g), sceneColor.b);
+	float extractFactor = smoothstep(thresholdRange.x, thresholdRange.y, brightness);
+	outputColor = vec4(sceneColor * extractFactor, 1.0);
+}
+`;
+// 시작 해상도 배율의 범위와 기본값. (유니티 URP Bloom 의 Downscale 은 반과 사분의 일, 1 은 씬 판 그대로)
+const RESOLUTION_SCALE_MINIMUM = 0.25;
+const RESOLUTION_SCALE_MAXIMUM = 1;
+const RESOLUTION_SCALE_DEFAULT = 0.5;
 
 // 9탭 가우시안 블러 패스. (가로/세로 분리)
 const BLUR_FRAGMENTSHADER_SOURCE = `#version 300 es
@@ -51,6 +74,8 @@ void main() {
 // 블룸 이펙트. (밝은 영역 추출 → 하프 해상도 가우시안 블러 핑퐁)
 // - render() 결과 텍스처를 최종 합성 패스에서 가산하는 방식으로 사용한다.
 // - 주고받는 판은 기본 RGBA8 이라 1 을 넘는 밝은 값이 잘린다. setUseFloatColor(true) 면 RGBA16F 로 지어 HDR 값을 그대로 흐린다.
+// - 시작 해상도: setResolutionScale(배율) 로 주고받는 판을 씬 x 배율로 짓는다. (0.25 ~ 1, 기본 0.5 반 해상도, 유니티 URP Bloom 의 Downscale)
+//   반보다 작으면 밝은 영역 추출이 판 화소 하나가 덮는 씬 화소 묶음을 네 번 읽어 고르게 줄인다. (기본 0.5 는 지금까지와 같은 프로그램과 판 크기)
 //==============================================================================
 /**
  * @example <caption>씬 텍스처에서 블룸을 뽑아 화면에 더하기</caption>
@@ -115,6 +140,10 @@ export class BloomEffect extends Object {
 	/** @private @type { number } */ #thresholdStart;
 	/** @private @type { number } */ #thresholdEnd;
 	/** @private @type { number } */ #iterationCount;
+	/** @private @type { number } */ #resolutionScale; // 주고받는 판의 씬에 대한 배율. (0.25 ~ 1, 기본 0.5)
+	/** @private @type { number } */ #sceneWidth; // resize 로 받은 씬 크기. (0 이면 아직 받지 않음)
+	/** @private @type { number } */ #sceneHeight;
+	/** @private @type { FullscreenPass | null } */ #wideBrightPass; // 넓게 읽는 밝은 영역 추출 패스. (배율이 반보다 작을 때 처음 쓸 때 짓는다)
 
 	//==============================================================================
 	// 생성.
@@ -134,20 +163,65 @@ export class BloomEffect extends Object {
 		this.#thresholdStart = 0.5;
 		this.#thresholdEnd = 0.95;
 		this.#iterationCount = 2;
+		this.#resolutionScale = RESOLUTION_SCALE_DEFAULT;
+		this.#sceneWidth = 0;
+		this.#sceneHeight = 0;
+		this.#wideBrightPass = null;
 	}
 
 	//==============================================================================
-	// 크기 변경. (씬 해상도 기준, 내부는 하프 해상도)
+	// 크기 변경. (씬 해상도 기준, 내부는 씬 x 시작 해상도 배율, 기본 하프 해상도)
 	//==============================================================================
 	/**
-	 * @param { number } sceneWidth 씬 가로 크기. (픽셀, 내부 판은 그 반이고 최소 1)
-	 * @param { number } sceneHeight 씬 세로 크기. (픽셀, 내부 판은 그 반이고 최소 1)
+	 * @param { number } sceneWidth 씬 가로 크기. (픽셀, 내부 판은 그 x 배율을 내림하고 최소 1)
+	 * @param { number } sceneHeight 씬 세로 크기. (픽셀, 내부 판은 그 x 배율을 내림하고 최소 1)
 	 */
 	resize(sceneWidth, sceneHeight) {
-		const halfWidth = System.Math.max(1, sceneWidth >> 1);
-		const halfHeight = System.Math.max(1, sceneHeight >> 1);
-		this.#pingRenderTarget.resize(halfWidth, halfHeight);
-		this.#pongRenderTarget.resize(halfWidth, halfHeight);
+		this.#sceneWidth = sceneWidth;
+		this.#sceneHeight = sceneHeight;
+		const resolutionScale = this.#resolutionScale;
+		const targetWidth = System.Math.max(1, System.Math.floor(sceneWidth * resolutionScale));
+		const targetHeight = System.Math.max(1, System.Math.floor(sceneHeight * resolutionScale));
+		this.#pingRenderTarget.resize(targetWidth, targetHeight);
+		this.#pongRenderTarget.resize(targetWidth, targetHeight);
+	}
+
+	//==============================================================================
+	// 시작 해상도 배율 설정. (주고받는 판 = 씬 x 배율, 0.25 ~ 1, 기본 0.5, 유니티 URP Bloom 의 Downscale 반과 사분의 일)
+	// - 판 화소가 1/4 로 줄어 추출과 흐림 값이 준다. 흐림 걸음은 판 화소라 같은 반복 수면 화면에 견준 번짐이 넓어진다.
+	// - 받은 씬 크기가 있으면 판을 바로 다시 짓는다.
+	//==============================================================================
+	/**
+	 * @param { number } resolutionScale 씬에 대한 배율. (0.25 ~ 1, 기본 0.5)
+	 * @example <caption>가벼운 기기에서 사분의 일 해상도로 시작하기</caption>
+	 * import { BloomEffect } from "./vanilla.js";
+	 * const bloomEffect = new BloomEffect(document.createElement("canvas").getContext("webgl2"));
+	 * bloomEffect.resize(1280, 720);
+	 * bloomEffect.setResolutionScale(0.25);
+	 * const width = bloomEffect.getPingRenderTarget().getWidth();
+	 * if (width !== 320) {
+	 * 	throw new Error("bloom width is not 320");
+	 * }
+	 */
+	setResolutionScale(resolutionScale) {
+		const safeResolutionScale = System.Math.max(RESOLUTION_SCALE_MINIMUM, System.Math.min(RESOLUTION_SCALE_MAXIMUM, resolutionScale));
+		if (safeResolutionScale === this.#resolutionScale) {
+			return;
+		}
+		this.#resolutionScale = safeResolutionScale;
+		if (this.#sceneWidth > 0 && this.#sceneHeight > 0) {
+			this.resize(this.#sceneWidth, this.#sceneHeight);
+		}
+	}
+
+	//==============================================================================
+	// 시작 해상도 배율 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 씬에 대한 배율. (0.25 ~ 1)
+	 */
+	getResolutionScale() {
+		return this.#resolutionScale;
 	}
 
 	//==============================================================================
@@ -169,12 +243,19 @@ export class BloomEffect extends Object {
 		// 밝은 몫 뽑기와 흐림은 판을 통째로 덮어쓰므로 앞에 판을 비운다. (타일 GPU 의 판 불러오기를 없앰)
 		pingRenderTarget.bind();
 		webGL2RenderingContext.clearBufferfv(webGL2RenderingContext.COLOR, 0, ZERO_CLEAR_FLOAT_VALUE);
-		const brightPass = this.getBrightPass();
+		const resolutionScale = this.#resolutionScale;
+		const isWideBrightPass = resolutionScale < RESOLUTION_SCALE_DEFAULT && this.#sceneWidth > 0 && this.#sceneHeight > 0;
+		const brightPass = isWideBrightPass ? this.readWideBrightPass() : this.getBrightPass();
 		brightPass.useProgram();
 		const brightSceneTextureLocation = brightPass.getUniformLocation("sceneTexture");
 		webGL2RenderingContext.uniform1i(brightSceneTextureLocation, 0);
 		const brightThresholdRangeLocation = brightPass.getUniformLocation("thresholdRange");
 		webGL2RenderingContext.uniform2f(brightThresholdRangeLocation, this.#thresholdStart, this.#thresholdEnd);
+		if (isWideBrightPass) {
+			// 판 화소 하나가 덮는 씬 화소 묶음(한 변 1 / 배율)의 네 귀 쪽을 쌍선형으로 읽는다. (묶음 4 면 1 씬 화소, 2 면 0.5 씬 화소 벌림)
+			const offsetTexelCount = 0.25 / resolutionScale;
+			webGL2RenderingContext.uniform2f(brightPass.getUniformLocation("sceneTexelOffset"), offsetTexelCount / this.#sceneWidth, offsetTexelCount / this.#sceneHeight);
+		}
 		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, sceneColorTexture);
 		brightPass.draw();
 
@@ -228,6 +309,20 @@ export class BloomEffect extends Object {
 	setThreshold(thresholdStart, thresholdEnd) {
 		this.#thresholdStart = thresholdStart;
 		this.#thresholdEnd = thresholdEnd;
+	}
+
+	//==============================================================================
+	// 넓게 읽는 밝은 영역 추출 패스 꺼내기. (처음 쓸 때 짓는다)
+	//==============================================================================
+	/**
+	 * @private
+	 * @returns { FullscreenPass } 넓게 읽는 밝은 영역 추출 패스.
+	 */
+	readWideBrightPass() {
+		if (this.#wideBrightPass === null) {
+			this.#wideBrightPass = new FullscreenPass(this.getWebGL2RenderingContext(), WIDE_BRIGHTPASS_FRAGMENTSHADER_SOURCE);
+		}
+		return this.#wideBrightPass;
 	}
 
 	//==============================================================================
@@ -293,6 +388,10 @@ export class BloomEffect extends Object {
 		this.#pongRenderTarget.destroy();
 		this.#brightPass.destroy();
 		this.#blurPass.destroy();
+		if (this.#wideBrightPass !== null) {
+			this.#wideBrightPass.destroy();
+			this.#wideBrightPass = null;
+		}
 	}
 
 	//==============================================================================

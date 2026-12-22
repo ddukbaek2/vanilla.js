@@ -1,0 +1,534 @@
+//==============================================================================
+// 포함 모듈 목록.
+//==============================================================================
+const System = globalThis;
+import { readPointLightShadowNear } from "./shadowmap.js";
+import { QualityItem, readEngineQualitySettings } from "../core/qualitysettings.js";
+
+
+/**
+ * @example <caption>해와 반구 바탕빛, 채움 빛, 스포트라이트 하나를 건 장면 빛</caption>
+ * import { LightEnvironment } from "./vanilla.js";
+ * const lightEnvironment = new LightEnvironment();
+ * lightEnvironment.setLight([-0.4, -1, -0.3], [0.85, 0.82, 0.78], [0.3, 0.33, 0.42], [0.16, 0.15, 0.14]);
+ * lightEnvironment.setFillLight([0.5, -0.2, 0.6], [0.12, 0.14, 0.2]);
+ * lightEnvironment.setPointLights([{ position: [0, 3, 0], color: [1, 0.8, 0.6], intensity: 3, range: 6, direction: [0, -1, 0], innerConeAngle: 0.3, outerConeAngle: 0.6 }]);
+ * if (lightEnvironment.getPointLightCount() !== 1) {
+ * 	throw new Error("unexpected point light count");
+ * }
+ */
+
+
+//==============================================================================
+// 전역 상수 목록.
+//==============================================================================
+// 한 그리기에 받는 점광과 스포트라이트 수의 상한. (셰이더의 유니폼 배열 크기, 모든 셰이딩 모형이 같다)
+export const LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS = 8;
+
+// 장면 빛마다 다른 번호를 주는 셈.
+let nextLightEnvironmentId = 1;
+
+
+//==============================================================================
+// 3 수 벡터 길이를 1 로. (길이 0 이면 아래쪽)
+//==============================================================================
+/**
+ * @param { Array<number> } direction - [x, y, z].
+ * @returns { Array<number> } 길이 1 인 [x, y, z].
+ */
+function normalizeDirection(direction) {
+	const length = System.Math.hypot(direction[0], direction[1], direction[2]);
+	if (length <= 0) {
+		return [0, -1, 0];
+	}
+	return [direction[0] / length, direction[1] / length, direction[2] / length];
+}
+
+
+//==============================================================================
+// 장면 빛. (한 조명 체계, 재질 종류와 상관없이 장면이 드는 빛)
+// - 장면 빛은 장면 것이고 빛에 어떻게 반응할지는 재질 것이다. (툰의 그늘 램프, 림, 하이라이트는 ToonLightResponse)
+//   지금은 ToonLightSet 이 이 장면 빛 하나와 툰 빛 반응 하나를 쥐는 겉이고, 툰 렌더러가 그 겉에서 이것을 꺼내 읽는다.
+// - 해(주광): 방향(sunDirection)은 빛이 나아가는 쪽이다. 면에서 해 쪽을 가리키는 방향의 반대다. (위에서 내리쬐면 [0, -1, 0]) 그림자를 받는다.
+// - 바탕빛: 하늘색과 땅색을 노멀의 위아래(N.y x 0.5 + 0.5)로 섞는다. (반구 빛, IndirectMode.hemisphere)
+// - 채움 빛(fill): 그림자를 받지 않는 둘째 방향광. 방향의 뜻은 해와 같다. 기본 색 0 이면 없다.
+// - 점광과 스포트라이트: LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS 까지. { position, color(선형), intensity, range, decay, rangeExponent, wrap, direction, innerConeAngle, outerConeAngle, castsShadow, shadowNear }
+//   castsShadow 가 true 인 빛은 ShadowAtlas.updateLights 가 그림자 칸을 준다. (점광은 큐브 여섯 면, 스포트라이트는 원근 한 칸, 먼 거리는 range, 가까운 거리는 shadowNear 기본 0.05, 아주 작은 빛은 range 에 견줘 줄인다, readPointLightShadowNear)
+//   감쇠는 창 x 거리 감쇠다. 창은 range 가 0 보다 크면 (1 - (거리 / range)^rangeExponent) 를 0 ~ 1 로 막아 제곱, 0 이면 1. 거리 감쇠는 decay 가 0 보다 크면 1 / max(거리^decay, 0.01), 0 이면 1.
+//   기본(decay 2, rangeExponent 4)은 three.js 와 언리얼, 고도 4 의 점광 꼴이다.
+//   direction(빛이 나아가는 쪽)을 주면 스포트라이트다. 각 감쇠는 glTF KHR_lights_punctual 꼴로 clamp(cos 각 x scale + offset, 0, 1) 의 제곱이다. (innerConeAngle 기본 0, outerConeAngle 기본 π/4, 라디안)
+//   받는 몫은 감싸기(wrap) (dot(N, L) + wrap) / (1 + wrap) 이다. (0 이면 램버트, GPU Gems 1 의 wrap lighting)
+// - 점광 수의 한도: 품질 항목 pointLightLimit 을 따른다. (유니티 URP 의 Per Object Limit, setPointLightLimit 을 부르면 따르지 않는다)
+// - 색은 모두 선형 색이다. (HDR 이면 1 을 넘어도 된다)
+// - 고치면 판 번호(getVersion)가 오른다.
+// - 받는 그림자: 해 그림자 판(ShadowMap)과 점광, 스포트라이트 그림자 아틀라스(ShadowAtlas)를 세기와 함께 쥔다. (setShadowMap, setShadowAtlas)
+//   판과 아틀라스는 쥐기만 한다. (짓고 그리고 지우는 것은 부르는 쪽) 바꾸면 빛 판 번호(getVersion)가 아니라 그림자 판 번호(getShadowVersion)가 오른다. (빛 값을 다시 올리지 않는다)
+//   렌더러는 기본 빛 묶음의 장면 빛에서 프레임마다 하나를 읽는다. (ToonRenderer.setShadow, setLocalShadows 는 이것을 고치는 겉, 그리기마다 준 빛 묶음의 받는 그림자는 읽지 않는다)
+// - 앞으로 간접광(SH 환경광, 라이트 프로브 무리, 라이트맵 목록), 반사(환경맵, 반사 프로브), 안개가 이 장면 빛에 붙는다.
+//==============================================================================
+/**
+ * @example <caption>빛 묶음이 쥔 장면 빛 꺼내 보기</caption>
+ * import { ToonLightSet } from "./vanilla.js";
+ * const lightSet = new ToonLightSet();
+ * lightSet.setSunDirection([0, -1, 0]);
+ * const lightEnvironment = lightSet.getLightEnvironment();
+ * if (lightEnvironment.getSunDirection()[1] !== -1) {
+ * 	throw new Error("unexpected sun direction");
+ * }
+ */
+export class LightEnvironment {
+	//==============================================================================
+	// 멤버 변수 목록.
+	//==============================================================================
+	/** @private @type { number } */ #id;
+	/** @private @type { number } */ #version;
+	/** @private @type { Array<number> } */ #sunDirection;
+	/** @private @type { Array<number> } */ #sunColor;
+	/** @private @type { Array<number> } */ #skyColor;
+	/** @private @type { Array<number> } */ #groundColor;
+	/** @private @type { Array<number> } */ #fillDirection;
+	/** @private @type { Array<number> } */ #fillColor;
+	/** @private @type { Array<object> } */ #pointLights;
+	/** @private @type { number } */ #pointLightLimit;
+	/** @private @type { boolean } */ #isPointLightLimitQualityFollowing; // 점광 수의 한도가 품질 항목 pointLightLimit 을 따르는지. (처음 따름, setPointLightLimit 을 부르면 끈다)
+	/** @private @type { number } */ #appliedQualityChangeSerial; // 마지막으로 건 품질 설정의 바뀜 차례 번호. (-1 이면 다음에 건다)
+	/** @private @type { object | null } */ #shadowMap; // 받을 해 그림자 판. (ShadowMap, 없으면 null)
+	/** @private @type { number } */ #shadowStrength; // 해 그림자 세기.
+	/** @private @type { object | null } */ #shadowAtlas; // 받을 점광과 스포트라이트 그림자 아틀라스. (ShadowAtlas, 없으면 null)
+	/** @private @type { number } */ #shadowAtlasStrength; // 아틀라스 그림자 세기.
+	/** @private @type { number } */ #shadowVersion; // 받는 그림자를 바꿀 때마다 오르는 번호.
+
+	//==============================================================================
+	// 생성. (기본은 비스듬히 내리쬐는 따뜻한 해, 서늘한 하늘과 어두운 땅의 반구 바탕빛)
+	//==============================================================================
+	constructor() {
+		this.#id = nextLightEnvironmentId;
+		nextLightEnvironmentId += 1;
+		this.#version = 0;
+		this.#sunDirection = [-0.4, -1.0, -0.3];
+		this.#sunColor = [0.84, 0.8, 0.74];
+		this.#skyColor = [0.3, 0.33, 0.42];
+		this.#groundColor = [0.17, 0.16, 0.15];
+		this.#fillDirection = [0, -1, 0];
+		this.#fillColor = [0, 0, 0];
+		this.#pointLights = [];
+		this.#pointLightLimit = LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS;
+		this.#isPointLightLimitQualityFollowing = true;
+		this.#appliedQualityChangeSerial = -1;
+		this.#shadowMap = null;
+		this.#shadowStrength = 0.6;
+		this.#shadowAtlas = null;
+		this.#shadowAtlasStrength = 1;
+		this.#shadowVersion = 0;
+	}
+
+	//==============================================================================
+	// 고친 판 올리기.
+	//==============================================================================
+	markChanged() {
+		this.#version += 1;
+	}
+
+	//==============================================================================
+	// 번호 반환. (장면 빛마다 다르다)
+	//==============================================================================
+	/**
+	 * @returns { number } 장면 빛 번호.
+	 */
+	getId() {
+		return this.#id;
+	}
+
+	//==============================================================================
+	// 판 번호 반환. (고칠 때마다 오른다)
+	//==============================================================================
+	/**
+	 * @returns { number } 판 번호.
+	 */
+	getVersion() {
+		return this.#version;
+	}
+
+	//==============================================================================
+	// 해와 바탕빛 설정. (해가 비추는 방향, 해의 색, 하늘색, 땅색, 모두 선형)
+	//==============================================================================
+	/**
+	 * @param { Array<number> } sunDirection - 빛이 나아가는 쪽. [x, y, z]
+	 * @param { Array<number> } sunColor - 해의 선형 색과 세기. [r, g, b]
+	 * @param { Array<number> } skyColor - 위를 보는 면의 바탕빛. [r, g, b]
+	 * @param { Array<number> } groundColor - 아래를 보는 면의 바탕빛. [r, g, b]
+	 * @example <caption>저녁 해와 붉은 하늘</caption>
+	 * import { LightEnvironment } from "./vanilla.js";
+	 * const lightEnvironment = new LightEnvironment();
+	 * lightEnvironment.setLight([-0.8, -0.3, 0.2], [1, 0.62, 0.4], [0.42, 0.3, 0.36], [0.12, 0.1, 0.1]);
+	 * console.log(lightEnvironment.getSunColor(), lightEnvironment.getSkyColor(), lightEnvironment.getGroundColor());
+	 */
+	setLight(sunDirection, sunColor, skyColor, groundColor) {
+		this.#sunDirection = sunDirection.slice();
+		this.#sunColor = sunColor.slice();
+		this.#skyColor = skyColor.slice();
+		this.#groundColor = groundColor.slice();
+		this.markChanged();
+	}
+
+	//==============================================================================
+	// 해가 비추는 방향 설정. (빛이 나아가는 쪽, 면에서 해 쪽 방향이면 부호를 뒤집어 준다)
+	//==============================================================================
+	/**
+	 * @param { Array<number> } sunDirection - [x, y, z]
+	 */
+	setSunDirection(sunDirection) {
+		this.#sunDirection = sunDirection.slice();
+		this.markChanged();
+	}
+
+	//==============================================================================
+	// 해가 비추는 방향 반환. (ShadowMap.updateLightMatrix 에 그대로 넘긴다)
+	//==============================================================================
+	/**
+	 * @returns { Array<number> } [x, y, z]
+	 */
+	getSunDirection() {
+		return this.#sunDirection;
+	}
+
+	//==============================================================================
+	// 해의 색 반환.
+	//==============================================================================
+	/**
+	 * @returns { Array<number> } 선형 [r, g, b].
+	 */
+	getSunColor() {
+		return this.#sunColor;
+	}
+
+	//==============================================================================
+	// 하늘색 반환.
+	//==============================================================================
+	/**
+	 * @returns { Array<number> } 선형 [r, g, b].
+	 */
+	getSkyColor() {
+		return this.#skyColor;
+	}
+
+	//==============================================================================
+	// 땅색 반환.
+	//==============================================================================
+	/**
+	 * @returns { Array<number> } 선형 [r, g, b].
+	 */
+	getGroundColor() {
+		return this.#groundColor;
+	}
+
+	//==============================================================================
+	// 채움 빛 설정. (빛이 나아가는 방향과 선형 색, 색이 0 이면 없음, 그림자를 받지 않음)
+	//==============================================================================
+	/**
+	 * @param { Array<number> } fillDirection - 빛이 나아가는 쪽. [x, y, z]
+	 * @param { Array<number> } fillColor - 선형 [r, g, b].
+	 */
+	setFillLight(fillDirection, fillColor) {
+		this.#fillDirection = normalizeDirection(fillDirection);
+		this.#fillColor = fillColor.slice();
+		this.markChanged();
+	}
+
+	//==============================================================================
+	// 채움 빛 반환.
+	//==============================================================================
+	/**
+	 * @returns { object } { direction, color }
+	 */
+	getFillLight() {
+		return { direction: this.#fillDirection, color: this.#fillColor };
+	}
+
+	//==============================================================================
+	// 점광과 스포트라이트 설정. (LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS 를 넘는 것은 버린다, direction 을 주면 스포트라이트)
+	//==============================================================================
+	/**
+	 * @param { Array<object> } pointLights - { position [x, y, z], color [r, g, b] 선형, intensity (기본 1), range (기본 0 = 끝없음), decay (기본 2), rangeExponent (기본 4), wrap (기본 0),
+	 *   direction [x, y, z] (빛이 나아가는 쪽, 주면 스포트라이트), innerConeAngle (기본 0), outerConeAngle (기본 π/4), castsShadow (기본 false), shadowNear (그림자의 가까운 거리, 기본 0.05 와 range x 0.05 가운데 작은 쪽, 하한은 0.001 과 range x 0.01 가운데 작은 쪽, range 0 은 30 으로 셈) } 의 배열.
+	 * @example <caption>점광 둘과 그림자를 드리우는 스포트라이트 하나</caption>
+	 * import { LightEnvironment } from "./vanilla.js";
+	 * const lightEnvironment = new LightEnvironment();
+	 * lightEnvironment.setPointLights([
+	 * 	{ position: [-2, 1, 0], color: [1, 0.5, 0.3], intensity: 2, range: 4 },
+	 * 	{ position: [2, 1, 0], color: [0.3, 0.5, 1], intensity: 2, range: 4 },
+	 * 	{ position: [0, 4, 0], color: [1, 0.95, 0.85], intensity: 4, range: 8, direction: [0, -1, 0], innerConeAngle: 0.25, outerConeAngle: 0.5, castsShadow: true },
+	 * ]);
+	 * if (lightEnvironment.getPointLights()[2].shadowNear <= 0) {
+	 * 	throw new Error("unexpected shadow near");
+	 * }
+	 */
+	setPointLights(pointLights) {
+		this.#pointLights = pointLights.slice(0, LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS).map((pointLight) => {
+			return {
+				position: pointLight.position.slice(),
+				color: pointLight.color !== undefined ? pointLight.color.slice() : [1, 1, 1],
+				intensity: pointLight.intensity !== undefined ? pointLight.intensity : 1,
+				range: pointLight.range !== undefined ? System.Math.max(0, pointLight.range) : 0,
+				decay: pointLight.decay !== undefined ? System.Math.max(0, pointLight.decay) : 2,
+				rangeExponent: pointLight.rangeExponent !== undefined ? System.Math.max(0.0001, pointLight.rangeExponent) : 4,
+				wrap: pointLight.wrap !== undefined ? System.Math.max(0, pointLight.wrap) : 0,
+				direction: pointLight.direction !== undefined && pointLight.direction !== null ? normalizeDirection(pointLight.direction) : null,
+				innerConeAngle: pointLight.innerConeAngle !== undefined ? System.Math.max(0, pointLight.innerConeAngle) : 0,
+				outerConeAngle: pointLight.outerConeAngle !== undefined ? System.Math.max(0.0001, pointLight.outerConeAngle) : System.Math.PI / 4,
+				castsShadow: pointLight.castsShadow === true,
+				shadowNear: readPointLightShadowNear(pointLight.shadowNear, pointLight.range),
+			};
+		});
+		this.markChanged();
+	}
+
+	//==============================================================================
+	// 점광 반환. (설정한 것 그대로, 한도로 자르기 전)
+	//==============================================================================
+	/**
+	 * @returns { Array<object> } setPointLights 가 채운 꼴의 배열.
+	 */
+	getPointLights() {
+		return this.#pointLights;
+	}
+
+	//==============================================================================
+	// 셰이더에 넣을 점광 수의 한도 설정. (0 ~ LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS, 가벼운 길에서 줄인다)
+	// - 부르면 품질 항목 pointLightLimit 을 따르지 않고 이 값을 쓴다. (다시 따르게 하려면 setQualityFollowing)
+	//==============================================================================
+	/**
+	 * @param { number } pointLightLimit - 한도.
+	 */
+	setPointLightLimit(pointLightLimit) {
+		this.#isPointLightLimitQualityFollowing = false;
+		this.applyPointLightLimit(pointLightLimit);
+		this.markChanged();
+	}
+
+	//==============================================================================
+	// 점광 수의 한도 걸기. (따름을 건드리지 않는다, 값이 바뀌었으면 참)
+	//==============================================================================
+	/**
+	 * @param { number } pointLightLimit - 한도.
+	 * @returns { boolean } 한도가 바뀌었으면 참.
+	 * @private
+	 */
+	applyPointLightLimit(pointLightLimit) {
+		const nextPointLightLimit = System.Math.max(0, System.Math.min(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS, System.Math.floor(pointLightLimit)));
+		const isChanged = nextPointLightLimit !== this.#pointLightLimit;
+		this.#pointLightLimit = nextPointLightLimit;
+		return isChanged;
+	}
+
+	//==============================================================================
+	// 점광 수의 한도 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 한도. (0 ~ LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS)
+	 */
+	getPointLightLimit() {
+		return this.#pointLightLimit;
+	}
+
+	//==============================================================================
+	// 품질 항목을 따를지 설정. (유니티 URP 의 Per Object Limit 를 렌더 파이프라인 애셋에서 받는 꼴)
+	// - 장면 빛이 따르는 항목은 pointLightLimit 하나다. 다른 항목은 무시한다.
+	// - true 면 다음 그리기에서 품질 설정의 지금 값을 다시 건다. false 면 지금 값을 그대로 둔다. 엔진이 없으면 따르지 않고 지금 값을 쓴다.
+	//==============================================================================
+	/**
+	 * @param { string } item - 품질 항목. (QualityItem.pointLightLimit)
+	 * @param { boolean } isFollowing - 따를지.
+	 * @example <caption>점광 수의 한도를 품질 단계에 다시 맡기기</caption>
+	 * import { LightEnvironment, QualityItem } from "./vanilla.js";
+	 * const lightEnvironment = new LightEnvironment();
+	 * lightEnvironment.setPointLightLimit(2);
+	 * lightEnvironment.setQualityFollowing(QualityItem.pointLightLimit, true);
+	 * if (!lightEnvironment.isQualityFollowing(QualityItem.pointLightLimit)) {
+	 * 	throw new Error("unexpected quality following");
+	 * }
+	 */
+	setQualityFollowing(item, isFollowing) {
+		if (item !== QualityItem.pointLightLimit) {
+			return;
+		}
+		this.#isPointLightLimitQualityFollowing = isFollowing === true;
+		if (this.#isPointLightLimitQualityFollowing) {
+			this.#appliedQualityChangeSerial = -1;
+		}
+	}
+
+	//==============================================================================
+	// 품질 항목을 따르는지 반환.
+	//==============================================================================
+	/**
+	 * @param { string } item - 품질 항목.
+	 * @returns { boolean } 따르면 true. (장면 빛이 따르지 않는 항목이면 false)
+	 */
+	isQualityFollowing(item) {
+		if (item !== QualityItem.pointLightLimit) {
+			return false;
+		}
+		return this.#isPointLightLimitQualityFollowing;
+	}
+
+	//==============================================================================
+	// 품질 설정 따르기. (렌더러가 그리기 입구에서 부른다, 엔진이 있고 바뀜 차례 번호가 달라졌을 때만 걸고, 한도가 바뀌었을 때만 판 번호를 올린다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	followQualitySettings() {
+		if (!this.#isPointLightLimitQualityFollowing) {
+			return;
+		}
+		const qualitySettings = readEngineQualitySettings();
+		if (qualitySettings === null) {
+			return;
+		}
+		const changeSerial = qualitySettings.getChangeSerial();
+		if (changeSerial === this.#appliedQualityChangeSerial) {
+			return;
+		}
+		this.#appliedQualityChangeSerial = changeSerial;
+		const pointLightLimit = qualitySettings.getValue(QualityItem.pointLightLimit);
+		if (this.applyPointLightLimit(pointLightLimit)) {
+			this.markChanged();
+		}
+	}
+
+	//==============================================================================
+	// 셰이더에 넣을 점광 수. (설정한 수와 한도 가운데 작은 것)
+	//==============================================================================
+	/**
+	 * @returns { number } 셰이더에 넣을 점광 수.
+	 */
+	getPointLightCount() {
+		return System.Math.min(this.#pointLights.length, this.#pointLightLimit);
+	}
+
+	//==============================================================================
+	// 받을 해 그림자 판 설정. (ShadowMap 이나 null, 세기 0 ~ 1, 그림자 판 번호가 오른다)
+	//==============================================================================
+	/**
+	 * @param { object | null } shadowMap - 받을 ShadowMap. (null 이면 해 그림자를 받지 않는다)
+	 * @param { number } [strength] - 그림자 세기 0 ~ 1. (기본 0.6)
+	 * @example <caption>렌더러의 기본 장면 빛에 해 그림자 판 걸기</caption>
+	 * import { ToonRenderer, ShadowMap, Vector3 } from "./vanilla.js";
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const renderer = new ToonRenderer(webGL2RenderingContext);
+	 * const shadowMap = new ShadowMap(webGL2RenderingContext, 512);
+	 * shadowMap.updateLightMatrix(Vector3.create(0, 0, 0), Vector3.create(-0.3, -1, -0.2), 4, 0.5, 20);
+	 * const lightEnvironment = renderer.getLightSet().getLightEnvironment();
+	 * lightEnvironment.setShadowMap(shadowMap, 0.8);
+	 * if (!lightEnvironment.hasShadowMap() || lightEnvironment.getShadowStrength() !== 0.8) {
+	 * 	throw new Error("unexpected shadow");
+	 * }
+	 * lightEnvironment.setShadowMap(null);
+	 * shadowMap.destroy();
+	 */
+	setShadowMap(shadowMap, strength = 0.6) {
+		this.#shadowMap = shadowMap;
+		this.#shadowStrength = strength;
+		this.#shadowVersion += 1;
+	}
+
+	//==============================================================================
+	// 받을 해 그림자 판 반환. (없으면 null)
+	//==============================================================================
+	/**
+	 * @returns { object | null } ShadowMap 이나 null.
+	 * @private
+	 */
+	getShadowMap() {
+		return this.#shadowMap;
+	}
+
+	//==============================================================================
+	// 해 그림자 판을 받는지.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 받을 판이 있으면 true.
+	 */
+	hasShadowMap() {
+		return this.#shadowMap !== null;
+	}
+
+	//==============================================================================
+	// 해 그림자 세기 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } setShadowMap 의 세기.
+	 */
+	getShadowStrength() {
+		return this.#shadowStrength;
+	}
+
+	//==============================================================================
+	// 받을 점광과 스포트라이트 그림자 아틀라스 설정. (ShadowAtlas 나 null, 세기 0 ~ 1, 그림자 판 번호가 오른다)
+	// - 아틀라스는 이 장면 빛의 점광 목록으로 지은 것이어야 한다. (ShadowAtlas.updateLights(getPointLights()))
+	//==============================================================================
+	/**
+	 * @param { object | null } shadowAtlas - 받을 ShadowAtlas. (null 이면 점광 그림자를 받지 않는다)
+	 * @param { number } [strength] - 그림자 세기 0 ~ 1. (기본 1)
+	 * @example <caption>스포트라이트 그림자 아틀라스를 장면 빛에 걸기</caption>
+	 * import { LightEnvironment, ShadowAtlas } from "./vanilla.js";
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const lightEnvironment = new LightEnvironment();
+	 * lightEnvironment.setPointLights([{ position: [0, 3, 0], color: [1, 0.9, 0.8], intensity: 4, range: 8, direction: [0, -1, 0], innerConeAngle: 0.3, outerConeAngle: 0.6, castsShadow: true }]);
+	 * const shadowAtlas = new ShadowAtlas(webGL2RenderingContext, 1024);
+	 * shadowAtlas.updateLights(lightEnvironment.getPointLights());
+	 * const shadowVersion = lightEnvironment.getShadowVersion();
+	 * lightEnvironment.setShadowAtlas(shadowAtlas, 0.8);
+	 * if (!lightEnvironment.hasShadowAtlas() || lightEnvironment.getShadowVersion() === shadowVersion) {
+	 * 	throw new Error("unexpected shadow atlas");
+	 * }
+	 * lightEnvironment.setShadowAtlas(null);
+	 */
+	setShadowAtlas(shadowAtlas, strength = 1) {
+		this.#shadowAtlas = shadowAtlas;
+		this.#shadowAtlasStrength = strength;
+		this.#shadowVersion += 1;
+	}
+
+	//==============================================================================
+	// 받을 그림자 아틀라스 반환. (없으면 null)
+	//==============================================================================
+	/**
+	 * @returns { object | null } ShadowAtlas 나 null.
+	 * @private
+	 */
+	getShadowAtlas() {
+		return this.#shadowAtlas;
+	}
+
+	//==============================================================================
+	// 점광과 스포트라이트 그림자 아틀라스를 받는지.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 받을 아틀라스가 있으면 true.
+	 */
+	hasShadowAtlas() {
+		return this.#shadowAtlas !== null;
+	}
+
+	//==============================================================================
+	// 아틀라스 그림자 세기 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } setShadowAtlas 의 세기.
+	 */
+	getShadowAtlasStrength() {
+		return this.#shadowAtlasStrength;
+	}
+
+	//==============================================================================
+	// 그림자 판 번호 반환. (setShadowMap, setShadowAtlas 마다 오른다, 빛 판 번호 getVersion 과 따로)
+	//==============================================================================
+	/**
+	 * @returns { number } 그림자 판 번호.
+	 */
+	getShadowVersion() {
+		return this.#shadowVersion;
+	}
+}

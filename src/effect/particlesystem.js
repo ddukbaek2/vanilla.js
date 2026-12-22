@@ -44,6 +44,31 @@ export const ParticleRenderShape = {
 
 
 //==============================================================================
+// 파티클 쿼드 정점 하나 쓰기. (프레임마다 부르는 곳에서 함수를 새로 만들지 않으려고 바깥에 둔다)
+//==============================================================================
+/**
+ * @param { Float32Array } vertexData - 쓸 정점 값 배열.
+ * @param { number } floatOffset - 쓸 시작 자리.
+ * @param { Float32Array } colorChannels - 색 네 칸. (r, g, b, a)
+ * @param { number } x
+ * @param { number } y
+ * @param { number } u
+ * @param { number } v
+ * @returns { number } 쓴 뒤의 자리.
+ */
+function writeParticleVertex(vertexData, floatOffset, colorChannels, x, y, u, v) {
+	vertexData[floatOffset++] = x;
+	vertexData[floatOffset++] = y;
+	vertexData[floatOffset++] = u;
+	vertexData[floatOffset++] = v;
+	vertexData[floatOffset++] = colorChannels[0];
+	vertexData[floatOffset++] = colorChannels[1];
+	vertexData[floatOffset++] = colorChannels[2];
+	vertexData[floatOffset++] = colorChannels[3];
+	return floatOffset;
+}
+
+//==============================================================================
 // 버스트가 이번 시간 구간에 터질 횟수.
 // - 구간은 (previousTime, currentTime] 이다. 재생 뒤 처음이면 [previousTime, currentTime] 이라 0 초의 버스트도 든다.
 // - 루프면 burstTime + duration x k (k = 0, 1, 2, ...) 가 모두 버스트 시각이다. (루프 이음매를 건너는 프레임에서도 터지고, 한 프레임에 여러 주기를 건너면 그 수만큼)
@@ -631,17 +656,6 @@ export class ParticleSystem extends Component {
 		const isRect = this.#renderShape === ParticleRenderShape.rect;
 		let floatOffset = 0;
 
-		const writeVertex = (x, y, u, v) => {
-			vertexData[floatOffset++] = x;
-			vertexData[floatOffset++] = y;
-			vertexData[floatOffset++] = u;
-			vertexData[floatOffset++] = v;
-			vertexData[floatOffset++] = colorChannels[0];
-			vertexData[floatOffset++] = colorChannels[1];
-			vertexData[floatOffset++] = colorChannels[2];
-			vertexData[floatOffset++] = colorChannels[3];
-		};
-
 		for (const particle of this.#particleList) {
 			const lifeRatio = particle.age / particle.lifetime;
 			const sizeScale = this.#sizeOverLifetimeStart + (this.#sizeOverLifetimeEnd - this.#sizeOverLifetimeStart) * lifeRatio;
@@ -665,12 +679,12 @@ export class ParticleSystem extends Component {
 				const halfWidth = drawSize * 0.5;
 				const sideX = -directionY * halfWidth;
 				const sideY = directionX * halfWidth;
-				writeVertex(drawX + sideX, drawY + sideY, 0, 0);
-				writeVertex(drawX - sideX, drawY - sideY, 1, 0);
-				writeVertex(tailX - sideX, tailY - sideY, 1, 1);
-				writeVertex(drawX + sideX, drawY + sideY, 0, 0);
-				writeVertex(tailX - sideX, tailY - sideY, 1, 1);
-				writeVertex(tailX + sideX, tailY + sideY, 0, 1);
+				floatOffset = writeParticleVertex(vertexData, floatOffset, colorChannels, drawX + sideX, drawY + sideY, 0, 0);
+				floatOffset = writeParticleVertex(vertexData, floatOffset, colorChannels, drawX - sideX, drawY - sideY, 1, 0);
+				floatOffset = writeParticleVertex(vertexData, floatOffset, colorChannels, tailX - sideX, tailY - sideY, 1, 1);
+				floatOffset = writeParticleVertex(vertexData, floatOffset, colorChannels, drawX + sideX, drawY + sideY, 0, 0);
+				floatOffset = writeParticleVertex(vertexData, floatOffset, colorChannels, tailX - sideX, tailY - sideY, 1, 1);
+				floatOffset = writeParticleVertex(vertexData, floatOffset, colorChannels, tailX + sideX, tailY + sideY, 0, 1);
 			}
 			else if (isRect && particle.rotation !== 0) {
 
@@ -682,23 +696,23 @@ export class ParticleSystem extends Component {
 				const axisY1 = sinValue * halfSize;
 				const axisX2 = -sinValue * halfSize;
 				const axisY2 = cosValue * halfSize;
-				writeVertex(drawX - axisX1 - axisX2, drawY - axisY1 - axisY2, 0, 0);
-				writeVertex(drawX + axisX1 - axisX2, drawY + axisY1 - axisY2, 1, 0);
-				writeVertex(drawX + axisX1 + axisX2, drawY + axisY1 + axisY2, 1, 1);
-				writeVertex(drawX - axisX1 - axisX2, drawY - axisY1 - axisY2, 0, 0);
-				writeVertex(drawX + axisX1 + axisX2, drawY + axisY1 + axisY2, 1, 1);
-				writeVertex(drawX - axisX1 + axisX2, drawY - axisY1 + axisY2, 0, 1);
+				floatOffset = writeParticleVertex(vertexData, floatOffset, colorChannels, drawX - axisX1 - axisX2, drawY - axisY1 - axisY2, 0, 0);
+				floatOffset = writeParticleVertex(vertexData, floatOffset, colorChannels, drawX + axisX1 - axisX2, drawY + axisY1 - axisY2, 1, 0);
+				floatOffset = writeParticleVertex(vertexData, floatOffset, colorChannels, drawX + axisX1 + axisX2, drawY + axisY1 + axisY2, 1, 1);
+				floatOffset = writeParticleVertex(vertexData, floatOffset, colorChannels, drawX - axisX1 - axisX2, drawY - axisY1 - axisY2, 0, 0);
+				floatOffset = writeParticleVertex(vertexData, floatOffset, colorChannels, drawX + axisX1 + axisX2, drawY + axisY1 + axisY2, 1, 1);
+				floatOffset = writeParticleVertex(vertexData, floatOffset, colorChannels, drawX - axisX1 + axisX2, drawY - axisY1 + axisY2, 0, 1);
 			}
 			else {
 
 				// 축 정렬 쿼드. (circle 은 부드러운 원 텍스처가 모양을 만든다)
 				const halfSize = drawSize * 0.5;
-				writeVertex(drawX - halfSize, drawY - halfSize, 0, 0);
-				writeVertex(drawX + halfSize, drawY - halfSize, 1, 0);
-				writeVertex(drawX + halfSize, drawY + halfSize, 1, 1);
-				writeVertex(drawX - halfSize, drawY - halfSize, 0, 0);
-				writeVertex(drawX + halfSize, drawY + halfSize, 1, 1);
-				writeVertex(drawX - halfSize, drawY + halfSize, 0, 1);
+				floatOffset = writeParticleVertex(vertexData, floatOffset, colorChannels, drawX - halfSize, drawY - halfSize, 0, 0);
+				floatOffset = writeParticleVertex(vertexData, floatOffset, colorChannels, drawX + halfSize, drawY - halfSize, 1, 0);
+				floatOffset = writeParticleVertex(vertexData, floatOffset, colorChannels, drawX + halfSize, drawY + halfSize, 1, 1);
+				floatOffset = writeParticleVertex(vertexData, floatOffset, colorChannels, drawX - halfSize, drawY - halfSize, 0, 0);
+				floatOffset = writeParticleVertex(vertexData, floatOffset, colorChannels, drawX + halfSize, drawY + halfSize, 1, 1);
+				floatOffset = writeParticleVertex(vertexData, floatOffset, colorChannels, drawX - halfSize, drawY + halfSize, 0, 1);
 			}
 		}
 

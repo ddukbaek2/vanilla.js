@@ -1,10 +1,10 @@
 //==============================================================================
-// 광부 키우기 mid 꼴의 툰 장면. (tooninstancebufferbench.mjs 와 tooninstancebufferchrome.test.mjs 가 브라우저에서 같이 쓴다)
+// 인스턴스 버퍼 mid 꼴의 툰 장면. (tooninstancebufferbench.mjs 와 tooninstancebufferchrome.test.mjs 가 브라우저에서 같이 쓴다)
 // - 엔진만으로 짠다. 땅 하나, 바위 모형 세 종의 인스턴스 칸마다(24 x 20 칸 가운데 480 개), 건물 스무 채, 해 그림자(onChange), 화면 공간 바깥선(꺾임 선, 번호마다 색).
-// - 바위는 칸마다 선 번호가 다르다. (광부의 돌과 건물이 놓인 칸마다 번호) 몇 개는 틴트와 빛남이 다르다.
+// - 바위는 칸마다 선 번호가 다르다. (돌과 건물이 놓인 칸마다 번호) 몇 개는 틴트와 빛남이 다르다.
 // - 길은 둘. array: ToonDrawQueue.addMeshInstanced (프레임마다 인스턴스 배열을 올림), buffer: addMeshInstanceBuffer (한 번 올린 버퍼를 같이 씀).
 // - 묶음: chunkCount 를 주면 바위를 x 쪽으로 그만큼 쪼갠 칸 묶음(청크)마다 따로 담는다. (종류 x 청크 수만큼 인스턴스 묶음, 큰 맵을 청크로 나눠 그리는 꼴)
-// - 쓰는 법: const scene = createMinerScene(vanilla, webGL2RenderingContext, width, height, "buffer", 1); scene.drawFrame(); scene.setRock(묶음, 번호, 고칠 것);
+// - 쓰는 법: const scene = createInstanceScene(vanilla, webGL2RenderingContext, width, height, "buffer", 1); scene.drawFrame(); scene.setRock(묶음, 번호, 고칠 것);
 //==============================================================================
 const System = globalThis;
 
@@ -24,10 +24,10 @@ export const MINER_BUILDING_COUNT = 20;
  * @param { number } height - 캔버스 높이.
  * @param { string } path - "array" 나 "buffer".
  * @param { number } [chunkCount] - 바위를 x 쪽으로 쪼갤 청크 수. (기본 1)
- * @param { object } [options] - { shadowResolution (기본 1024, 광부 게임은 2048), outlineResolutionScale (기본 엔진 기본값 1, 광부 게임은 CSS 화소 하나에 1.5 화소라 DPR 2 에서 0.75), shadowUpdateMode (기본 onChange) }
+ * @param { object } [options] - { shadowResolution (기본 1024, 한 게임은 2048), outlineResolutionScale (기본 엔진 기본값 1, 한 게임은 CSS 화소 하나에 1.5 화소라 DPR 2 에서 0.75), shadowUpdateMode (기본 onChange) }
  * @returns { object } { renderer, queue, drawFrame(), setRock(batch, index, change), getBatchCount(), getRockCount(batch), readRock(batch, index) }
  */
-export function createMinerScene(vanilla, webGL2RenderingContext, width, height, path, chunkCount = 1, options = {}) {
+export function createInstanceScene(vanilla, webGL2RenderingContext, width, height, path, chunkCount = 1, options = {}) {
 	const { ToonRenderer, ToonDrawQueue, ToonScreenOutline, MeshBuilder, createBoxGeometry, createOctahedronGeometry, createFacetedChunkGeometry, createRoundedBoxGeometry, createCylinderGeometry, ShadowMap, ShadowUpdateMode, Camera3D, Matrix4, Vector3 } = vanilla;
 	const renderer = new ToonRenderer(webGL2RenderingContext);
 	const createMesh = (geometry, matrix, color, hasOutline) => {

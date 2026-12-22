@@ -6,6 +6,7 @@ import { Object } from "../base/object.js";
 import { Vector2 } from "../base/vector2.js";
 import { Rect } from "../base/rect.js";
 import { Color } from "../base/color.js";
+import { LinearGradient } from "../base/lineargradient.js";
 import { WorldNode } from "../core/node/worldnode.js";
 import { Paint } from "../core/component/paint.js";
 import { Sprite } from "../core/component/sprite.js";
@@ -13,6 +14,8 @@ import { Text } from "../core/component/text.js";
 import { RichText } from "../core/component/richtext.js";
 import { Mask } from "../core/component/mask.js";
 import { Outline } from "../core/component/outline.js";
+import { BoxShadow } from "../core/component/boxshadow.js";
+import { BackdropBlur } from "../core/component/backdropblur.js";
 import { SoftShade } from "../core/component/softshade.js";
 import { ShadowText } from "../core/component/shadowtext.js";
 import { ShadowImage } from "../core/component/shadowimage.js";
@@ -88,6 +91,8 @@ const DEFAULT_COMPONENT_TYPE_TABLE = {
 	RichText: RichText,
 	Mask: Mask,
 	Outline: Outline,
+	BoxShadow: BoxShadow,
+	BackdropBlur: BackdropBlur,
 	SoftShade: SoftShade,
 	ShadowText: ShadowText,
 	UIProgressRing: UIProgressRing,
@@ -218,6 +223,72 @@ function arrayToColor(values) {
 }
 
 //==============================================================================
+// 선형 그러데이션 → 문서 칸. (각도와 [자리, 빨강, 초록, 파랑, 알파] 목록)
+//==============================================================================
+/**
+ * @param { LinearGradient } linearGradient
+ * @returns { object }
+ */
+function linearGradientToData(linearGradient) {
+	const colorStopList = [];
+	const colorStopCount = linearGradient.getColorStopCount();
+	for (let colorStopIndex = 0; colorStopIndex < colorStopCount; ++colorStopIndex) {
+		const colorStopColor = linearGradient.getColorStopColor(colorStopIndex);
+		colorStopList.push([linearGradient.getColorStopOffset(colorStopIndex), colorStopColor.red, colorStopColor.green, colorStopColor.blue, colorStopColor.alpha]);
+	}
+	return { angle: linearGradient.getAngle(), colorStops: colorStopList };
+}
+
+//==============================================================================
+// 문서 칸 → 선형 그러데이션. (꼴이 틀린 멈춤은 건너뛴다)
+//==============================================================================
+/**
+ * @param { object } data
+ * @returns { LinearGradient }
+ */
+function dataToLinearGradient(data) {
+	const linearGradient = new LinearGradient();
+	if (typeof data.angle === "number") {
+		linearGradient.setAngle(data.angle);
+	}
+	if (System.Array.isArray(data.colorStops)) {
+		for (const colorStop of data.colorStops) {
+			if (System.Array.isArray(colorStop) && colorStop.length === 5) {
+				linearGradient.addColorStop(colorStop[0], new Color(colorStop[1], colorStop[2], colorStop[3], colorStop[4]));
+			}
+		}
+	}
+	return linearGradient;
+}
+
+//==============================================================================
+// Paint 의 그러데이션 저장과 복원. (Paint, Sprite 공용, 그러데이션이 있을 때만 linearGradient 칸을 적는다)
+//==============================================================================
+/**
+ * @param { Paint } component
+ * @param { object } componentData 칸을 더할 저장 데이터.
+ */
+function saveLinearGradientProperty(component, componentData) {
+	const linearGradient = component.getLinearGradient();
+	if (linearGradient !== null) {
+		componentData.linearGradient = linearGradientToData(linearGradient);
+	}
+}
+
+//==============================================================================
+// Paint 의 그러데이션 복원. (Paint, Sprite 공용, linearGradient 칸이 없으면 그대로 둔다)
+//==============================================================================
+/**
+ * @param { Paint } component
+ * @param { object } data
+ */
+function loadLinearGradientProperty(component, data) {
+	if (data.linearGradient && typeof data.linearGradient === "object") {
+		component.setLinearGradient(dataToLinearGradient(data.linearGradient));
+	}
+}
+
+//==============================================================================
 // 텍스트 속성 저장. (UILabel / Text 공용, 같은 표현을 공유한다)
 //==============================================================================
 /**
@@ -278,7 +349,9 @@ function loadTextProperties(component, data) {
 const COMPONENT_PROPERTY_TABLE = {
 	Paint: {
 		save(component) {
-			return { color: colorToArray(component.getColor()), roundSize: component.getRoundSize() };
+			const componentData = { color: colorToArray(component.getColor()), roundSize: component.getRoundSize() };
+			saveLinearGradientProperty(component, componentData);
+			return componentData;
 		},
 		load(component, data) {
 			if (data.color) {
@@ -287,12 +360,13 @@ const COMPONENT_PROPERTY_TABLE = {
 			if (data.roundSize !== undefined) {
 				component.setRoundSize(data.roundSize);
 			}
+			loadLinearGradientProperty(component, data);
 		},
 	},
 	Sprite: {
 		save(component) {
 			const nineSlice = component.getNineSlice();
-			return {
+			const componentData = {
 				color: colorToArray(component.getColor()),
 				roundSize: component.getRoundSize(),
 				imagePath: component.getImagePath(),
@@ -300,6 +374,8 @@ const COMPONENT_PROPERTY_TABLE = {
 				spriteDrawMode: component.getSpriteDrawMode(),
 				spriteBlendMode: component.getSpriteBlendMode(),
 			};
+			saveLinearGradientProperty(component, componentData);
+			return componentData;
 		},
 		load(component, data, loadContext) {
 			if (data.color) {
@@ -326,6 +402,7 @@ const COMPONENT_PROPERTY_TABLE = {
 			if (data.spriteBlendMode !== undefined) {
 				component.setSpriteBlendMode(data.spriteBlendMode);
 			}
+			loadLinearGradientProperty(component, data);
 		},
 	},
 	Text: {
@@ -1429,6 +1506,8 @@ export class UIDocument extends Object {
 	registerEditorTypes() {
 		// 표를 함수 안에서 만든다. (uilistview.js 가 이 모듈을 불러 서로 부르므로 모듈을 읽을 때는 아직 클래스가 없을 수 있다)
 		const editorComponentTypeList = [
+			["BackdropBlur", BackdropBlur],
+			["BoxShadow", BoxShadow],
 			["ButtonMotion", ButtonMotion],
 			["HeatHazeEffect", HeatHazeEffect],
 			["Mask", Mask],

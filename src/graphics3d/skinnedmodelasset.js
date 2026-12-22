@@ -52,6 +52,7 @@ export class SkinnedModelAsset extends Object {
 	/** @private @type { object[] } */ #skinList;
 	/** @private @type { object[] } */ #animationList;
 	/** @private @type { number } */ #bufferByteCount;
+	/** @private @type { object[] } */ #layoutVertexArrayList = []; // 표준이 아닌 꼭짓점 꼴의 버텍스 어레이. ({ sourceVertexArray, layoutKey, vertexArray }, SkinnedModel.readDrawableVertexArray 가 처음 쓸 때 짓는다)
 
 	//==============================================================================
 	// 생성. (SkinnedModel.uploadMeshesAndMaterials 가 올린 뒤 짓는다, 참조 수 1)
@@ -279,6 +280,10 @@ export class SkinnedModelAsset extends Object {
 	//==============================================================================
 	#destroyResources() {
 		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		for (const layoutVertexArray of this.#layoutVertexArrayList) {
+			webGL2RenderingContext.deleteVertexArray(layoutVertexArray.vertexArray);
+		}
+		this.#layoutVertexArrayList = [];
 		for (const drawable of this.#drawableList) {
 			webGL2RenderingContext.deleteVertexArray(drawable.vertexArray);
 			for (const vertexBuffer of drawable.vertexBufferList) {
@@ -424,5 +429,36 @@ export class SkinnedModelAsset extends Object {
 	 */
 	getAnimationList() {
 		return this.#animationList;
+	}
+
+	//==============================================================================
+	// 꼭짓점 꼴의 버텍스 어레이 찾기. (원형 드로어블의 표준 꼴 버텍스 어레이와 꼴 열쇠로, 없으면 null)
+	//==============================================================================
+	/**
+	 * @param { WebGLVertexArrayObject } sourceVertexArray 원형 드로어블의 버텍스 어레이. (인스턴스 드로어블도 같은 것)
+	 * @param { string } layoutKey SkinnedModel.readVertexLayout 이 낸 꼴의 key.
+	 * @returns { WebGLVertexArrayObject | null } 지어 둔 버텍스 어레이.
+	 * @private
+	 */
+	findLayoutVertexArray(sourceVertexArray, layoutKey) {
+		for (const layoutVertexArray of this.#layoutVertexArrayList) {
+			if (layoutVertexArray.sourceVertexArray === sourceVertexArray && layoutVertexArray.layoutKey === layoutKey) {
+				return layoutVertexArray.vertexArray;
+			}
+		}
+		return null;
+	}
+
+	//==============================================================================
+	// 꼭짓점 꼴의 버텍스 어레이 맡기기. (마지막 인스턴스가 destroy 할 때 같이 지운다)
+	//==============================================================================
+	/**
+	 * @param { WebGLVertexArrayObject } sourceVertexArray 원형 드로어블의 버텍스 어레이.
+	 * @param { string } layoutKey 꼴의 key.
+	 * @param { WebGLVertexArrayObject } vertexArray 그 꼴로 지은 버텍스 어레이.
+	 * @private
+	 */
+	addLayoutVertexArray(sourceVertexArray, layoutKey, vertexArray) {
+		this.#layoutVertexArrayList.push({ sourceVertexArray: sourceVertexArray, layoutKey: layoutKey, vertexArray: vertexArray });
 	}
 }

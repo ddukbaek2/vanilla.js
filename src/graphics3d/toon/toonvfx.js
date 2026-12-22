@@ -6,6 +6,7 @@ import { ShaderProgram } from "../../core/graphic/shaderprogram.js";
 import { SeededRandom } from "../../base/seededrandom.js";
 import { Vector2 } from "../../base/vector2.js";
 import { Shaker } from "../../misc/shaker.js";
+import { QualityItem, readEngineQualitySettings } from "../../core/qualitysettings.js";
 
 
 /**
@@ -124,6 +125,10 @@ export const TOON_VFX_DEFAULT_PARTICLE_CAPACITY = 3000;
 const PARTICLE_FLOAT_COUNT = 28;
 // 바닥에 멈추지 않는 파티클의 바닥 높이.
 const NO_FLOOR = -100000;
+// 원점. (카메라 상대가 아닌 그리기의 렌더 원점, 파티클 바탕의 처음 값)
+const ZERO_ORIGIN = System.Object.freeze([0, 0, 0]);
+// 파티클 값에서 바닥 높이(look 의 w) 칸.
+const PARTICLE_FLOOR_INDEX = 19;
 // 불덩이 구와 충격파 띠, 회전체(빔, 연기 기둥)의 나눔. (둘레, 가로질러나 윤곽을 따라)
 const FIREBALL_SEGMENTS = [32, 20];
 const BAND_SEGMENTS = [96, 8];
@@ -222,6 +227,7 @@ vec3 readRamp(float ramp, float position) {
 }
 `;
 // 파티클. (네 귀퉁이를 인스턴스마다 펴고, 나이로 자리와 크기를 셈, 줄기는 화면에 비친 속도 쪽으로 늘임)
+// - 자리와 바닥은 파티클 바탕에서 잰 값이고, particleOrigin(바탕 - 렌더 원점)을 마지막에 더한다. (카메라 상대 렌더링, 쓰지 않으면 0)
 const PARTICLE_VERTEX_SHADER = `#version 300 es
 precision highp float;
 in vec2 vertexCorner;
@@ -236,6 +242,7 @@ uniform mat4 viewProjectionMatrix;
 uniform vec3 viewDirection;
 uniform vec3 cameraRight;
 uniform vec3 cameraUp;
+uniform vec3 particleOrigin;
 uniform float time;
 out vec2 cornerCoordinate;
 out float particleProgress;
@@ -278,7 +285,7 @@ void main() {
 		right = (cameraRight * cosine + cameraUp * sine) * size * 0.5;
 		up = (cameraUp * cosine - cameraRight * sine) * size * 0.5;
 	}
-	vec3 worldPosition = position + right * vertexCorner.x + up * vertexCorner.y;
+	vec3 worldPosition = position + right * vertexCorner.x + up * vertexCorner.y + particleOrigin;
 	gl_Position = viewProjectionMatrix * vec4(worldPosition, 1.0);
 	cornerCoordinate = vertexCorner * 0.5 + 0.5;
 	particleProgress = progress;
@@ -1172,7 +1179,7 @@ function readAxisSides(axis) {
 
 
 //==============================================================================
-// 툰 3D GPU 효과의 바탕. (외계행성 광부 키우기와 애버런트가 따로 쓰던 판 안 효과의 범용 부분)
+// 툰 3D GPU 효과의 바탕. (게임 둘이 따로 쓰던 판 안 효과의 범용 부분)
 // - 텍스처: 그림 파일 없이 처음 그릴 때 코드로 짓는 아틀라스 한 장. 왼쪽 반은 연기 플립북 16 칸, 오른쪽 반은 ToonVfxSlot 칸과 색 램프 여덟 줄.
 //   램프 색은 게임이 정한다. (setRamps, 줄마다 흰 심에서 어둠으로 가는 색들, 효과의 ramp 는 줄 번호, -1 이면 램프 없이 color 만)
 // - 파티클: 인스턴스로 그리는 GPU 파티클. 낼 때 한 번 버퍼에 쓰고 자리, 크기, 색은 정점 셰이더가 나이로 셈한다. (끌림, 중력, 바닥에서 멈춤, 속도 쪽으로 늘인 줄기, 색 램프)
@@ -1192,6 +1199,11 @@ function readAxisSides(axis) {
 // - 바닥: setFloorHeightReader((x, z) => 높이) 로 게임이 바닥 높이를 알려 주면 자국, 충격파, 연기 기둥은 그 높이에, isGrounded 파티클은 그 높이에서 멈춘다. (없으면 0)
 // - 시계: update(초) 가 이 바탕의 시계를 나아가게 한다. 판이 멈추면 효과도 멈춘다. queue 로 넘긴 것은 그 프레임에 한 번 그리고 비운다.
 // - 그리기: draw(보기, 투영) 를 툰 모형을 그린 뒤 부른다. 깊이 시험은 켜고 깊이는 쓰지 않으며 미리 곱한 알파로 섞는다. 앞의 상태를 적어 두었다 돌린다.
+// - 카메라 상대 렌더링: draw(보기, 투영, 렌더 원점) 은 효과의 월드 자리에서 렌더 원점을 64 비트 수로 뺀 값을 GPU 에 올린다. (ToonRenderer.setCameraRelativeRendering 과 같이 쓴다)
+//   보기는 그 원점을 뺀 점을 받는 것(Camera3D.getRelativeViewMatrix)을 주고, 원점은 ToonRenderer.getRenderOrigin 을 준다.
+//   GPU 버퍼에 남는 파티클과 빛 점은 파티클 바탕(setParticleOrigin, 64 비트)에서 잰 32 비트 자리로 담고 그릴 때 (바탕 - 렌더 원점) 을 더한다.
+//   원점에서 먼 장면(10^6 넘는 좌표)은 바탕을 장면 가까이로 옮겨야 파티클이 32 비트 걸음으로 끊기지 않는다. (언리얼 5 큰 월드 좌표의 나이아가라 시스템 타일)
+//   렌더 원점을 주지 않고 바탕이 원점이면 예전과 같은 값을 올린다.
 //==============================================================================
 /**
  * @example <caption>매 프레임 상태에서 사건을 다시 내도 열쇠로 한 번만 내기</caption>
@@ -1239,6 +1251,8 @@ export class ToonVfx {
 	/** @private @type { boolean } */ #isParticleDirty; // 버퍼에 올릴 것이 있는지.
 	/** @private @type { number } */ #particleLiveUntil; // 낸 파티클이 다 사라지는 시각.
 	/** @private @type { number } */ #countRatio; // 내는 파티클 수에 곱하는 몫.
+	/** @private @type { boolean } */ #isCountRatioQualityFollowing; // 몫이 품질 항목 particleCountRatio 를 따르는지. (처음 따름, setCountRatio 를 부르면 끈다)
+	/** @private @type { number } */ #appliedQualityChangeSerial; // 마지막으로 건 품질 설정 바뀜 차례 번호. (-1 이면 다음에 낼 때 다시 건다)
 	/** @private @type { object } */ #sphereMesh; // 불덩이 구. ({ vertexArray, indexCount })
 	/** @private @type { object } */ #bandMesh; // 충격파 띠.
 	/** @private @type { object } */ #latheMesh; // 회전체 격자.
@@ -1266,6 +1280,9 @@ export class ToonVfx {
 	/** @private @type { number } */ #time; // 이 바탕의 시계. (초)
 	/** @private @type { SeededRandom } */ #seededRandom;
 	/** @private @type { function } */ #floorHeightReader; // (x, z) → 바닥 높이.
+	/** @private @type { Array<number> } */ #particleOrigin = ZERO_ORIGIN; // 파티클과 빛 점 자리를 재는 바탕. ([x, y, z] 64 비트 수, setParticleOrigin)
+	/** @private @type { Array<number> } */ #renderOrigin = ZERO_ORIGIN; // 지금 그리기의 렌더 원점. ([x, y, z] 64 비트 수, draw 의 셋째 인자, 없으면 원점)
+	/** @private @type { boolean } */ #isParticleOriginWritten = false; // 파티클 셰이더의 particleOrigin 에 0 아닌 값을 쓴 적이 있는지. (쓴 뒤로는 0 으로 되돌린다)
 
 	//==============================================================================
 	// 생성. (셰이더와 메쉬, 파티클 버퍼를 지음, 아틀라스는 처음 그릴 때)
@@ -1292,6 +1309,8 @@ export class ToonVfx {
 		this.#rimColor = [DEFAULT_RIM_COLOR[0], DEFAULT_RIM_COLOR[1], DEFAULT_RIM_COLOR[2]];
 		this.#buffers = [];
 		this.#countRatio = 1;
+		this.#isCountRatioQualityFollowing = true;
+		this.#appliedQualityChangeSerial = -1;
 		const cornerData = new System.Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]);
 		// 파티클: 네 귀퉁이(정점마다)와 인스턴스 값 일곱(인스턴스마다).
 		this.#particleCapacity = System.Math.max(1, System.Math.floor(particleCapacity));
@@ -1547,12 +1566,86 @@ export class ToonVfx {
 
 	//==============================================================================
 	// 내는 파티클 수의 몫 설정. (폰이나 가벼운 길에서 짜임은 그대로 두고 수만 줄임, 0 ~ 1, 내면 적어도 하나)
+	// - 부르면 품질 항목 particleCountRatio 를 따르지 않고 이 값을 쓴다. (다시 따르게 하려면 setQualityFollowing)
 	//==============================================================================
 	/**
 	 * @param { number } countRatio - 내는 파티클 수에 곱하는 몫. (0 ~ 1)
 	 */
 	setCountRatio(countRatio) {
+		this.#isCountRatioQualityFollowing = false;
+		this.#applyCountRatio(countRatio);
+	}
+
+	//==============================================================================
+	// 내는 파티클 수의 몫 걸기. (따름을 건드리지 않는다, setCountRatio 와 품질 따름이 같이 쓴다)
+	//==============================================================================
+	/**
+	 * @param { number } countRatio - 내는 파티클 수에 곱하는 몫.
+	 */
+	#applyCountRatio(countRatio) {
 		this.#countRatio = System.Math.max(0, System.Math.min(1, countRatio));
+	}
+
+	//==============================================================================
+	// 품질 항목을 따를지 설정. (유니티 카메라의 'Use settings from Render Pipeline Asset' 꼴)
+	// - 툰 파티클가 따르는 항목은 particleCountRatio 하나다. 다른 항목은 무시한다.
+	// - true 면 다음 프레임 입구에서 품질 설정의 지금 값을 다시 건다. false 면 지금 값을 그대로 둔다. 엔진이 없으면 따르지 않고 지금 값을 쓴다.
+	//==============================================================================
+	/**
+	 * @param { string } item - 품질 항목. (QualityItem.particleCountRatio)
+	 * @param { boolean } isFollowing - 따를지.
+	 * @example <caption>파티클 수 몫을 품질 단계에 다시 맡기기</caption>
+	 * import { ToonVfx, QualityItem } from "./vanilla.js";
+	 * const canvas = document.createElement("canvas");
+	 * const vfx = new ToonVfx(canvas.getContext("webgl2"));
+	 * vfx.setCountRatio(0.5);
+	 * vfx.setQualityFollowing(QualityItem.particleCountRatio, true);
+	 * const isFollowing = vfx.isQualityFollowing(QualityItem.particleCountRatio);
+	 */
+	setQualityFollowing(item, isFollowing) {
+		if (item !== QualityItem.particleCountRatio) {
+			return;
+		}
+		this.#isCountRatioQualityFollowing = isFollowing === true;
+		if (this.#isCountRatioQualityFollowing) {
+			this.#appliedQualityChangeSerial = -1;
+		}
+	}
+
+	//==============================================================================
+	// 품질 항목을 따르는지 반환.
+	//==============================================================================
+	/**
+	 * @param { string } item - 품질 항목.
+	 * @returns { boolean } 따르면 true. (툰 파티클가 따르지 않는 항목이면 false)
+	 */
+	isQualityFollowing(item) {
+		if (item !== QualityItem.particleCountRatio) {
+			return false;
+		}
+		return this.#isCountRatioQualityFollowing;
+	}
+
+	//==============================================================================
+	// 품질 설정 따르기. (프레임 입구에서 부른다, 엔진이 있고 바뀜 차례 번호가 달라졌을 때만 건다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	followQualitySettings() {
+		if (!this.#isCountRatioQualityFollowing) {
+			return;
+		}
+		const qualitySettings = readEngineQualitySettings();
+		if (qualitySettings === null) {
+			return;
+		}
+		const changeSerial = qualitySettings.getChangeSerial();
+		if (changeSerial === this.#appliedQualityChangeSerial) {
+			return;
+		}
+		this.#appliedQualityChangeSerial = changeSerial;
+		this.#applyCountRatio(qualitySettings.getValue(QualityItem.particleCountRatio));
 	}
 
 	//==============================================================================
@@ -1714,6 +1807,70 @@ export class ToonVfx {
 	}
 
 	//==============================================================================
+	// 파티클 바탕 정하기. (파티클과 빛 점의 자리를 이 바탕에서 잰 32 비트 값으로 담는다, 기본 [0, 0, 0], 카메라 상대 렌더링의 큰 좌표 장면)
+	// - 살아 있는 파티클과 이번 프레임에 넘긴 빛 점은 64 비트 수로 새 바탕에 옮겨 담아 화면 자리가 그대로다. (바꿀 때만, 한 번 버퍼를 다시 올린다)
+	// - 장면 가까이(플레이어 둘레의 큰 칸, 순간 이동한 자리)로 둔다. 바탕에서 먼 파티클은 32 비트 걸음으로 끊긴다.
+	//==============================================================================
+	/**
+	 * @param { Array<number> } particleOrigin - 바탕. ([x, y, z] 64 비트 수)
+	 * @example <caption>원점에서 천만 떨어진 장면의 파티클 바탕</caption>
+	 * import { ToonVfx, ToonVfxLook } from "./vanilla.js";
+	 * const vfx = new ToonVfx(document.createElement("canvas").getContext("webgl2"));
+	 * vfx.setParticleOrigin([10000000, 0, 10000000]);
+	 * vfx.emitParticles({ count: 16, position: [10000000.3, 1, 10000000.7], look: ToonVfxLook.ember, speed: [1, 2], life: 0.8 });
+	 * console.log(vfx.getParticleOrigin());
+	 */
+	setParticleOrigin(particleOrigin) {
+		const previousOrigin = this.#particleOrigin;
+		const shiftX = previousOrigin[0] - particleOrigin[0];
+		const shiftY = previousOrigin[1] - particleOrigin[1];
+		const shiftZ = previousOrigin[2] - particleOrigin[2];
+		if (shiftX === 0 && shiftY === 0 && shiftZ === 0) {
+			return;
+		}
+		this.#particleOrigin = System.Object.freeze([particleOrigin[0], particleOrigin[1], particleOrigin[2]]);
+		this.rebaseParticleValues(this.#particleData, this.#particleUsedCount, shiftX, shiftY, shiftZ);
+		this.rebaseParticleValues(this.#glintData, this.#queuedGlintCount, shiftX, shiftY, shiftZ);
+		if (this.#particleUsedCount > 0) {
+			this.#isParticleDirty = true;
+		}
+	}
+
+	//==============================================================================
+	// 파티클 바탕 반환.
+	//==============================================================================
+	/**
+	 * @returns { Array<number> } [x, y, z] (64 비트 수, 담아 둔 배열, 고치지 않는다)
+	 */
+	getParticleOrigin() {
+		return this.#particleOrigin;
+	}
+
+	//==============================================================================
+	// 파티클 값의 자리와 바닥을 옮겨 담기. (바탕을 바꿀 때, 바닥이 없는 칸은 그대로)
+	//==============================================================================
+	/**
+	 * @param { Float32Array } values - 파티클 값. (PARTICLE_FLOAT_COUNT 씩)
+	 * @param { number } count - 옮길 파티클 수.
+	 * @param { number } shiftX - 더할 x. (옛 바탕 - 새 바탕)
+	 * @param { number } shiftY - 더할 y.
+	 * @param { number } shiftZ - 더할 z.
+	 * @private
+	 */
+	rebaseParticleValues(values, count, shiftX, shiftY, shiftZ) {
+		for (let index = 0; index < count; ++index) {
+			const offset = index * PARTICLE_FLOAT_COUNT;
+			values[offset] = values[offset] + shiftX;
+			values[offset + 1] = values[offset + 1] + shiftY;
+			values[offset + 2] = values[offset + 2] + shiftZ;
+			const floorValue = values[offset + PARTICLE_FLOOR_INDEX];
+			if (floorValue !== NO_FLOOR) {
+				values[offset + PARTICLE_FLOOR_INDEX] = floorValue + shiftY;
+			}
+		}
+	}
+
+	//==============================================================================
 	// 이 바탕의 시계. (초)
 	//==============================================================================
 	/**
@@ -1797,6 +1954,7 @@ export class ToonVfx {
 	 * @private
 	 */
 	readCount(count) {
+		this.followQualitySettings();
 		if (count <= 0) {
 			return 0;
 		}
@@ -1837,9 +1995,6 @@ export class ToonVfx {
 		const age = options.age !== undefined ? options.age : 0;
 		const position = options.position !== undefined ? options.position : [0, 0, 0];
 		const seededRandom = this.#seededRandom;
-		const random = () => {
-			return seededRandom.nextValue();
-		};
 		const count = this.readCount(options.count);
 		const shape = options.shape !== undefined ? options.shape : ToonVfxShape.point;
 		const radius = options.radius !== undefined ? options.radius : 0;
@@ -1849,6 +2004,14 @@ export class ToonVfx {
 		let floor = options.floor !== undefined ? options.floor : NO_FLOOR;
 		if (options.floor === undefined && options.isGrounded === true) {
 			floor = this.readFloorHeight(position[0], position[2]);
+		}
+		// 낸 자리와 바닥은 파티클 바탕에서 잰 값으로 담는다. (64 비트 수로 먼저 빼고 둘레 값을 더한다)
+		const particleOrigin = this.#particleOrigin;
+		const startX = position[0] - particleOrigin[0];
+		const startY = position[1] - particleOrigin[1];
+		const startZ = position[2] - particleOrigin[2];
+		if (floor !== NO_FLOOR) {
+			floor -= particleOrigin[1];
 		}
 		const direction = options.direction !== undefined ? options.direction : [0, 1, 0];
 		const spread = options.spread !== undefined ? options.spread : System.Math.PI;
@@ -1866,7 +2029,7 @@ export class ToonVfx {
 			let headingZ = 0;
 			switch (shape) {
 				case ToonVfxShape.ring: {
-					const angle = (particleIndex + random() * 0.8) / count * System.Math.PI * 2;
+					const angle = (particleIndex + seededRandom.nextValue() * 0.8) / count * System.Math.PI * 2;
 					offsetX = System.Math.cos(angle) * radius;
 					offsetZ = System.Math.sin(angle) * radius;
 					headingX = System.Math.cos(angle);
@@ -1875,8 +2038,8 @@ export class ToonVfx {
 					break;
 				}
 				case ToonVfxShape.disc: {
-					const angle = random() * System.Math.PI * 2;
-					const reach = System.Math.sqrt(random()) * radius;
+					const angle = seededRandom.nextValue() * System.Math.PI * 2;
+					const reach = System.Math.sqrt(seededRandom.nextValue()) * radius;
 					offsetX = System.Math.cos(angle) * reach;
 					offsetZ = System.Math.sin(angle) * reach;
 					headingX = System.Math.cos(angle);
@@ -1886,8 +2049,8 @@ export class ToonVfx {
 				}
 				case ToonVfxShape.cone: {
 					// 고른 쪽을 가운데로 spread 안의 원뿔. (쪽에 수직인 두 축으로 기울임)
-					const tilt = random() * spread;
-					const turn = random() * System.Math.PI * 2;
+					const tilt = seededRandom.nextValue() * spread;
+					const turn = seededRandom.nextValue() * System.Math.PI * 2;
 					const tiltSine = System.Math.sin(tilt);
 					const tiltCosine = System.Math.cos(tilt);
 					const turnCosine = System.Math.cos(turn);
@@ -1895,16 +2058,16 @@ export class ToonVfx {
 					headingX = axisX * tiltCosine + (sides[0][0] * turnCosine + sides[1][0] * turnSine) * tiltSine;
 					headingY = axisY * tiltCosine + (sides[0][1] * turnCosine + sides[1][1] * turnSine) * tiltSine;
 					headingZ = axisZ * tiltCosine + (sides[0][2] * turnCosine + sides[1][2] * turnSine) * tiltSine;
-					const reach = System.Math.sqrt(random()) * radius;
+					const reach = System.Math.sqrt(seededRandom.nextValue()) * radius;
 					offsetX = (sides[0][0] * turnCosine + sides[1][0] * turnSine) * reach;
 					offsetY = (sides[0][1] * turnCosine + sides[1][1] * turnSine) * reach;
 					offsetZ = (sides[0][2] * turnCosine + sides[1][2] * turnSine) * reach;
 					break;
 				}
 				case ToonVfxShape.line: {
-					const along = random() * (options.length !== undefined ? options.length : 1);
-					const turn = random() * System.Math.PI * 2;
-					const reach = System.Math.sqrt(random()) * radius;
+					const along = seededRandom.nextValue() * (options.length !== undefined ? options.length : 1);
+					const turn = seededRandom.nextValue() * System.Math.PI * 2;
+					const reach = System.Math.sqrt(seededRandom.nextValue()) * radius;
 					headingX = axisX;
 					headingY = axisY;
 					headingZ = axisZ;
@@ -1915,13 +2078,13 @@ export class ToonVfx {
 				}
 				default: {
 					// 공 안의 고른 쪽. (point 는 반지름 0)
-					const heightRatio = random() * 2 - 1;
-					const angle = random() * System.Math.PI * 2;
+					const heightRatio = seededRandom.nextValue() * 2 - 1;
+					const angle = seededRandom.nextValue() * System.Math.PI * 2;
 					const ringRatio = System.Math.sqrt(1 - heightRatio * heightRatio);
 					headingX = System.Math.cos(angle) * ringRatio;
 					headingY = heightRatio;
 					headingZ = System.Math.sin(angle) * ringRatio;
-					const reach = System.Math.cbrt(random()) * radius;
+					const reach = System.Math.cbrt(seededRandom.nextValue()) * radius;
 					offsetX = headingX * reach;
 					offsetY = headingY * reach;
 					offsetZ = headingZ * reach;
@@ -1948,12 +2111,12 @@ export class ToonVfx {
 				velocityZ = -offsetZ / life;
 			}
 			this.writeParticle(
-				[position[0] + offsetX, position[1] + offsetY, position[2] + offsetZ, this.#time + delay - age],
+				[startX + offsetX, startY + offsetY, startZ + offsetZ, this.#time + delay - age],
 				[velocityX, velocityY, velocityZ, life],
 				[options.gravity !== undefined ? options.gravity : 0, options.drag !== undefined ? options.drag : 0, size, sizeEnd],
 				[color[0], color[1], color[2], ramp],
 				[look, options.stretch !== undefined ? options.stretch : 0, spin, floor],
-				[options.brightness !== undefined ? options.brightness : 1, options.alpha !== undefined ? options.alpha : 1, random(), options.fadeIn !== undefined ? options.fadeIn : 0],
+				[options.brightness !== undefined ? options.brightness : 1, options.alpha !== undefined ? options.alpha : 1, seededRandom.nextValue(), options.fadeIn !== undefined ? options.fadeIn : 0],
 				[options.sizeCurve !== undefined ? options.sizeCurve : 1, options.rim !== undefined ? options.rim : 0, 0, 0],
 			);
 		}
@@ -2256,16 +2419,13 @@ export class ToonVfx {
 		const seededRandom = new SeededRandom(1);
 		for (let boltIndex = 0; boltIndex < count; ++boltIndex) {
 			seededRandom.setSeed((System.Math.floor(seed * 7919) + kinkStep * 131 + boltIndex * 977) >>> 0);
-			const random = () => {
-				return seededRandom.nextValue();
-			};
-			const phase = boltIndex / count * System.Math.PI * 2 + random() * 0.8;
-			const boltTurns = turns * (0.8 + random() * 0.4) * (random() < 0.5 ? -1 : 1);
+			const phase = boltIndex / count * System.Math.PI * 2 + seededRandom.nextValue() * 0.8;
+			const boltTurns = turns * (0.8 + seededRandom.nextValue() * 0.4) * (seededRandom.nextValue() < 0.5 ? -1 : 1);
 			const points = [];
 			for (let pointIndex = 0; pointIndex < LIGHTNING_POINT_COUNT; ++pointIndex) {
 				const along = pointIndex / (LIGHTNING_POINT_COUNT - 1);
-				const angle = phase + along * boltTurns * System.Math.PI * 2 + (random() - 0.5) * 0.5;
-				const reach = options.radius * (0.75 + random() * 0.5);
+				const angle = phase + along * boltTurns * System.Math.PI * 2 + (seededRandom.nextValue() - 0.5) * 0.5;
+				const reach = options.radius * (0.75 + seededRandom.nextValue() * 0.5);
 				const cosine = System.Math.cos(angle) * reach;
 				const sine = System.Math.sin(angle) * reach;
 				points.push([
@@ -2274,7 +2434,7 @@ export class ToonVfx {
 					start[2] + axis[2] * along + sides[0][2] * cosine + sides[1][2] * sine,
 				]);
 			}
-			this.queueRibbon({ points: points, width: options.width * (0.7 + random() * 0.6), taper: 0.6, color: options.color, ramp: options.ramp, alpha: options.alpha, brightness: options.brightness, grainRepeat: 1.5, flow: time * 6 + boltIndex, glow: options.glow, rim: options.rim });
+			this.queueRibbon({ points: points, width: options.width * (0.7 + seededRandom.nextValue() * 0.6), taper: 0.6, color: options.color, ramp: options.ramp, alpha: options.alpha, brightness: options.brightness, grainRepeat: 1.5, flow: time * 6 + boltIndex, glow: options.glow, rim: options.rim });
 		}
 	}
 
@@ -2299,8 +2459,9 @@ export class ToonVfx {
 		const size = options.size !== undefined ? options.size : 0.2;
 		const color = options.color !== undefined ? options.color : [1, 1, 1];
 		const angle = options.angle !== undefined ? options.angle : 0;
+		const particleOrigin = this.#particleOrigin;
 		const values = [
-			[position[0], position[1], position[2], this.#time],
+			[position[0] - particleOrigin[0], position[1] - particleOrigin[1], position[2] - particleOrigin[2], this.#time],
 			[0, 0, 0, 1000000],
 			[0, 0, size, size],
 			[color[0], color[1], color[2], options.ramp !== undefined ? options.ramp : -1],
@@ -2416,10 +2577,12 @@ export class ToonVfx {
 	//==============================================================================
 	// 그리기. (바닥 자국, 띠, 연기 기둥, 불덩이, 빔, 리본, 파티클, 섬광 차례, 사는 번개는 이번 프레임의 리본으로 넘김, 넘긴 것은 그린 뒤 비움)
 	//   보기 행렬에서 카메라 쪽, 오른쪽, 위쪽, 자리를 읽는다. 투영이 원근이면 빔과 리본은 카메라 자리를 향하고, 직교면 카메라 쪽을 향한다.
+	//   renderOrigin 을 주면 효과의 월드 자리에서 그것을 64 비트 수로 뺀 값을 올린다. (카메라 상대 렌더링, 머리말)
 	//==============================================================================
 	/**
-	 * @param { Matrix4 } viewMatrix - 카메라의 보기 행렬.
+	 * @param { Matrix4 } viewMatrix - 카메라의 보기 행렬. (renderOrigin 을 주면 월드 자리에서 그것을 뺀 점을 받는 보기, Camera3D.getRelativeViewMatrix)
 	 * @param { Matrix4 } projectionMatrix - 투영 행렬. (원근이나 직교)
+	 * @param { Array<number> | null } [renderOrigin] - 렌더 원점. ([x, y, z] 64 비트 수, ToonRenderer.getRenderOrigin, 기본 null 이면 월드 원점이고 카메라 상대가 아니다)
 	 * @example <caption>직교 투영 장면에 효과 그리기</caption>
 	 * import { ToonVfx, ToonVfxLook, Matrix4, Vector3 } from "./vanilla.js";
 	 * const vfx = new ToonVfx(document.createElement("canvas").getContext("webgl2"));
@@ -2429,8 +2592,25 @@ export class ToonVfx {
 	 * vfx.queueBeam({ start: [-2, 0.5, 0], end: [2, 0.5, 0], radius: 0.1, isCore: true, alpha: 1 });
 	 * vfx.update(0.1);
 	 * vfx.draw(viewMatrix, projectionMatrix);
+	 * @example <caption>원점에서 백만 떨어진 곳의 효과를 카메라 상대로 그리기</caption>
+	 * import { ToonRenderer, ToonVfx, ToonVfxLook, Camera3D, Vector3 } from "./vanilla.js";
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const renderer = new ToonRenderer(webGL2RenderingContext);
+	 * const vfx = new ToonVfx(webGL2RenderingContext);
+	 * const camera = new Camera3D();
+	 * camera.setPerspective(0.8, 0.1, 100);
+	 * camera.lookAt(Vector3.create(1000000, 2, 1000005), Vector3.create(1000000, 0.5, 1000000));
+	 * vfx.setParticleOrigin([1000000, 0, 1000000]);
+	 * vfx.emitParticles({ count: 20, position: [1000000, 0.5, 1000000], look: ToonVfxLook.glow, color: [0.4, 0.8, 1], speed: 1, size: 0.4, life: 1 });
+	 * vfx.addFireball({ position: [1000000.5, 0.8, 1000000], radius: 0.6, life: 1 });
+	 * vfx.update(0.1);
+	 * renderer.setCameraRelativeRendering(true);
+	 * renderer.beginFrameWithCamera(camera);
+	 * renderer.endFrame();
+	 * vfx.draw(camera.getRelativeViewMatrix(), camera.getProjectionMatrix(), renderer.getRenderOrigin());
 	 */
-	draw(viewMatrix, projectionMatrix) {
+	draw(viewMatrix, projectionMatrix, renderOrigin = null) {
+		this.#renderOrigin = renderOrigin !== null ? renderOrigin : ZERO_ORIGIN;
 		const isParticleLive = this.#particleUsedCount > 0 && this.#time < this.#particleLiveUntil;
 		for (const lightning of this.#lightnings) {
 			if (lightning.age < 0) {
@@ -2598,8 +2778,9 @@ export class ToonVfx {
 		const decalProgram = this.#decalProgram;
 		const grow = decal.growSeconds > 0 ? 1 - System.Math.pow(1 - System.Math.min(1, System.Math.max(0, decal.age) / decal.growSeconds), 2) : 1;
 		const radius = decal.startRadius + (decal.radius - decal.startRadius) * grow;
-		webGL2RenderingContext.uniform4f(decalProgram.getUniformLocation("decalShape"), decal.x, decal.z, radius, decal.angle);
-		webGL2RenderingContext.uniform1f(decalProgram.getUniformLocation("decalHeight"), decal.floorHeight + DECAL_LIFT);
+		const renderOrigin = this.#renderOrigin;
+		webGL2RenderingContext.uniform4f(decalProgram.getUniformLocation("decalShape"), decal.x - renderOrigin[0], decal.z - renderOrigin[2], radius, decal.angle);
+		webGL2RenderingContext.uniform1f(decalProgram.getUniformLocation("decalHeight"), (decal.floorHeight - renderOrigin[1]) + DECAL_LIFT);
 		webGL2RenderingContext.uniform1f(decalProgram.getUniformLocation("decalSlot"), decal.slot);
 		webGL2RenderingContext.uniform1f(decalProgram.getUniformLocation("decalAlpha"), alpha);
 		webGL2RenderingContext.uniform1f(decalProgram.getUniformLocation("decalHeat"), heat);
@@ -2628,6 +2809,7 @@ export class ToonVfx {
 		const rimColor = this.#rimColor;
 		webGL2RenderingContext.uniform3f(bandProgram.getUniformLocation("rimColor"), rimColor[0], rimColor[1], rimColor[2]);
 		webGL2RenderingContext.bindVertexArray(this.#bandMesh.vertexArray);
+		const renderOrigin = this.#renderOrigin;
 		for (const band of this.#bands) {
 			const activeAge = band.age - band.delay;
 			if (activeAge < 0) {
@@ -2647,13 +2829,16 @@ export class ToonVfx {
 			webGL2RenderingContext.uniform1f(bandProgram.getUniformLocation("bandRim"), band.rim);
 			// 바닥 빛. (띠보다 넓게, 납작하게)
 			webGL2RenderingContext.uniform1f(bandProgram.getUniformLocation("bandFlat"), 1);
-			webGL2RenderingContext.uniform4f(bandProgram.getUniformLocation("bandShape"), band.x, band.z, radius, System.Math.min(radius, width * 2.6));
-			webGL2RenderingContext.uniform2f(bandProgram.getUniformLocation("bandLift"), 0, band.floorHeight + GROUND_GLOW_LIFT);
+			const bandX = band.x - renderOrigin[0];
+			const bandZ = band.z - renderOrigin[2];
+			const floorHeight = band.floorHeight - renderOrigin[1];
+			webGL2RenderingContext.uniform4f(bandProgram.getUniformLocation("bandShape"), bandX, bandZ, radius, System.Math.min(radius, width * 2.6));
+			webGL2RenderingContext.uniform2f(bandProgram.getUniformLocation("bandLift"), 0, floorHeight + GROUND_GLOW_LIFT);
 			webGL2RenderingContext.drawElements(webGL2RenderingContext.TRIANGLES, this.#bandMesh.indexCount, webGL2RenderingContext.UNSIGNED_SHORT, 0);
 			// 말려 오르는 띠.
 			webGL2RenderingContext.uniform1f(bandProgram.getUniformLocation("bandFlat"), 0);
-			webGL2RenderingContext.uniform4f(bandProgram.getUniformLocation("bandShape"), band.x, band.z, radius, width);
-			webGL2RenderingContext.uniform2f(bandProgram.getUniformLocation("bandLift"), band.lift * (1 - progress * 0.5), band.floorHeight + band.height);
+			webGL2RenderingContext.uniform4f(bandProgram.getUniformLocation("bandShape"), bandX, bandZ, radius, width);
+			webGL2RenderingContext.uniform2f(bandProgram.getUniformLocation("bandLift"), band.lift * (1 - progress * 0.5), floorHeight + band.height);
 			webGL2RenderingContext.drawElements(webGL2RenderingContext.TRIANGLES, this.#bandMesh.indexCount, webGL2RenderingContext.UNSIGNED_SHORT, 0);
 		}
 	}
@@ -2675,6 +2860,7 @@ export class ToonVfx {
 		const viewDirection = frame.viewDirection;
 		webGL2RenderingContext.uniform4f(plumeProgram.getUniformLocation("cameraPoint"), viewDirection[0], viewDirection[1], viewDirection[2], 0);
 		webGL2RenderingContext.bindVertexArray(this.#latheMesh.vertexArray);
+		const renderOrigin = this.#renderOrigin;
 		for (const plume of this.#plumes) {
 			if (plume.age < 0) {
 				continue;
@@ -2682,9 +2868,9 @@ export class ToonVfx {
 			const progress = System.Math.min(1, plume.age / plume.life);
 			const alpha = smoothStep(0, 0.08, progress) * (1 - smoothStep(0.6, 1, progress));
 			const heat = System.Math.max(0, 1 - progress * 1.4);
-			webGL2RenderingContext.uniform4f(plumeProgram.getUniformLocation("plumeShape"), plume.x, plume.z, plume.height, plume.capRadius);
+			webGL2RenderingContext.uniform4f(plumeProgram.getUniformLocation("plumeShape"), plume.x - renderOrigin[0], plume.z - renderOrigin[2], plume.height, plume.capRadius);
 			webGL2RenderingContext.uniform4f(plumeProgram.getUniformLocation("plumeMotion"), progress, plume.age, plume.seed, plume.stemRadius);
-			webGL2RenderingContext.uniform1f(plumeProgram.getUniformLocation("plumeBase"), plume.floorHeight);
+			webGL2RenderingContext.uniform1f(plumeProgram.getUniformLocation("plumeBase"), plume.floorHeight - renderOrigin[1]);
 			webGL2RenderingContext.uniform4f(plumeProgram.getUniformLocation("plumeLook"), alpha, heat, plume.ramp, plume.age);
 			webGL2RenderingContext.uniform3f(plumeProgram.getUniformLocation("smokeColor"), plume.smokeColor[0], plume.smokeColor[1], plume.smokeColor[2]);
 			webGL2RenderingContext.drawElements(webGL2RenderingContext.TRIANGLES, this.#latheMesh.indexCount, webGL2RenderingContext.UNSIGNED_SHORT, 0);
@@ -2710,6 +2896,7 @@ export class ToonVfx {
 		const rimColor = this.#rimColor;
 		webGL2RenderingContext.uniform3f(fireballProgram.getUniformLocation("rimColor"), rimColor[0], rimColor[1], rimColor[2]);
 		webGL2RenderingContext.bindVertexArray(this.#sphereMesh.vertexArray);
+		const renderOrigin = this.#renderOrigin;
 		for (const fireball of this.#fireballs) {
 			if (fireball.age < 0) {
 				continue;
@@ -2719,7 +2906,7 @@ export class ToonVfx {
 			const radius = fireball.radius * (0.25 + 0.75 * grow) * (1 + 0.25 * progress);
 			const heat = System.Math.max(0, 1 - System.Math.pow(progress, 1.4) * 1.25);
 			const alpha = 1 - smoothStep(0.55, 1, progress);
-			webGL2RenderingContext.uniform4f(fireballProgram.getUniformLocation("ballCenter"), fireball.x, fireball.y + fireball.rise * progress, fireball.z, radius);
+			webGL2RenderingContext.uniform4f(fireballProgram.getUniformLocation("ballCenter"), fireball.x - renderOrigin[0], (fireball.y - renderOrigin[1]) + fireball.rise * progress, fireball.z - renderOrigin[2], radius);
 			webGL2RenderingContext.uniform1f(fireballProgram.getUniformLocation("ballTime"), fireball.age);
 			webGL2RenderingContext.uniform1f(fireballProgram.getUniformLocation("ballSeed"), fireball.seed);
 			webGL2RenderingContext.uniform1f(fireballProgram.getUniformLocation("ballBoil"), fireball.boil);
@@ -2749,12 +2936,13 @@ export class ToonVfx {
 		const cameraPoint = frame.cameraPoint;
 		webGL2RenderingContext.uniform4f(beamProgram.getUniformLocation("cameraPoint"), cameraPoint[0], cameraPoint[1], cameraPoint[2], cameraPoint[3]);
 		webGL2RenderingContext.bindVertexArray(this.#latheMesh.vertexArray);
+		const renderOrigin = this.#renderOrigin;
 		for (const beam of this.#queuedBeams) {
 			const start = beam.start;
 			const axis = [beam.end[0] - start[0], beam.end[1] - start[1], beam.end[2] - start[2]];
 			const beamLength = System.Math.hypot(axis[0], axis[1], axis[2]);
 			const sides = readAxisSides(axis);
-			webGL2RenderingContext.uniform3f(beamProgram.getUniformLocation("beamStart"), start[0], start[1], start[2]);
+			webGL2RenderingContext.uniform3f(beamProgram.getUniformLocation("beamStart"), start[0] - renderOrigin[0], start[1] - renderOrigin[1], start[2] - renderOrigin[2]);
 			webGL2RenderingContext.uniform3f(beamProgram.getUniformLocation("beamAxis"), axis[0], axis[1], axis[2]);
 			webGL2RenderingContext.uniform3f(beamProgram.getUniformLocation("beamSideA"), sides[0][0], sides[0][1], sides[0][2]);
 			webGL2RenderingContext.uniform3f(beamProgram.getUniformLocation("beamSideB"), sides[1][0], sides[1][1], sides[1][2]);
@@ -2788,6 +2976,7 @@ export class ToonVfx {
 		}
 		const ribbonData = this.#ribbonData;
 		const ribbonLengths = [];
+		const renderOrigin = this.#renderOrigin;
 		let offset = 0;
 		for (const ribbon of ribbons) {
 			const points = ribbon.points;
@@ -2802,13 +2991,16 @@ export class ToonVfx {
 					ribbonLength += System.Math.hypot(point[0] - previous[0], point[1] - previous[1], point[2] - previous[2]);
 				}
 				const tangent = [next[0] - previous[0], next[1] - previous[1], next[2] - previous[2]];
+				const pointX = point[0] - renderOrigin[0];
+				const pointY = point[1] - renderOrigin[1];
+				const pointZ = point[2] - renderOrigin[2];
 				let towardX = cameraPoint[0];
 				let towardY = cameraPoint[1];
 				let towardZ = cameraPoint[2];
 				if (cameraPoint[3] > 0.5) {
-					towardX -= point[0];
-					towardY -= point[1];
-					towardZ -= point[2];
+					towardX -= pointX;
+					towardY -= pointY;
+					towardZ -= pointZ;
 				}
 				let sideX = tangent[1] * towardZ - tangent[2] * towardY;
 				let sideY = tangent[2] * towardX - tangent[0] * towardZ;
@@ -2822,9 +3014,9 @@ export class ToonVfx {
 				sideZ *= halfWidth / sideLength;
 				for (const across of [1, 0]) {
 					const sign = across === 1 ? 1 : -1;
-					ribbonData[offset] = point[0] + sideX * sign;
-					ribbonData[offset + 1] = point[1] + sideY * sign;
-					ribbonData[offset + 2] = point[2] + sideZ * sign;
+					ribbonData[offset] = pointX + sideX * sign;
+					ribbonData[offset + 1] = pointY + sideY * sign;
+					ribbonData[offset + 2] = pointZ + sideZ * sign;
 					ribbonData[offset + 3] = along;
 					ribbonData[offset + 4] = across;
 					offset += RIBBON_FLOAT_COUNT;
@@ -2879,6 +3071,17 @@ export class ToonVfx {
 		const rimColor = this.#rimColor;
 		webGL2RenderingContext.uniform3f(particleProgram.getUniformLocation("rimColor"), rimColor[0], rimColor[1], rimColor[2]);
 		webGL2RenderingContext.uniform1fv(particleProgram.getUniformLocation("lookGains"), this.#lookGains);
+		// 파티클 바탕에서 렌더 원점까지의 옮김. (64 비트 수로 빼고 32 비트로 줄인다, 0 아닌 값을 쓴 적이 없으면 건드리지 않아 예전과 같은 GL 부름)
+		const particleOrigin = this.#particleOrigin;
+		const renderOrigin = this.#renderOrigin;
+		const shiftX = particleOrigin[0] - renderOrigin[0];
+		const shiftY = particleOrigin[1] - renderOrigin[1];
+		const shiftZ = particleOrigin[2] - renderOrigin[2];
+		const hasShift = shiftX !== 0 || shiftY !== 0 || shiftZ !== 0;
+		if (hasShift || this.#isParticleOriginWritten) {
+			webGL2RenderingContext.uniform3f(particleProgram.getUniformLocation("particleOrigin"), shiftX, shiftY, shiftZ);
+			this.#isParticleOriginWritten = hasShift;
+		}
 		if (isParticleLive) {
 			webGL2RenderingContext.bindVertexArray(this.#particleVertexArray);
 			const usedCount = this.#particleUsedCount;

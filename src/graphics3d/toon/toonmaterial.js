@@ -2,6 +2,7 @@
 // 포함 모듈 목록.
 //==============================================================================
 const System = globalThis;
+import { CullMode, MaterialBase } from "../materialbase.js";
 
 
 /**
@@ -35,24 +36,6 @@ const System = globalThis;
 //==============================================================================
 // 전역 상수 목록.
 //==============================================================================
-// 인스턴스 꼴에 넣을 수 있는 사용자 어트리뷰트 수의 상한. (어트리뷰트 자리 13, 14, 15)
-export const TOON_MAXIMUM_INSTANCE_ATTRIBUTES = 3;
-
-// 사용자 인스턴스 어트리뷰트의 첫 자리.
-export const TOON_FIRST_INSTANCE_ATTRIBUTE_LOCATION = 13;
-
-// 인스턴스 꼴에서 엔진이 모형 행렬로 읽는 이름. (수 16)
-export const TOON_INSTANCE_MATRIX_NAME = "instanceMatrix";
-
-// 인스턴스 꼴에서 엔진이 곱하는 색으로 읽는 이름. (수 4)
-export const TOON_INSTANCE_TINT_NAME = "instanceTint";
-
-// 인스턴스 꼴에서 화면 공간 바깥선이 인스턴스마다의 선 번호로 읽는 이름. (수 1, 1 ~ TOON_SCREEN_OUTLINE_MAXIMUM_LINE_ID)
-export const TOON_INSTANCE_LINE_ID_NAME = "instanceLineId";
-
-// 선 번호 어트리뷰트의 자리. (사용자 어트리뷰트의 마지막 자리, 선의 판 셰이더가 이 자리에서 읽는다)
-export const TOON_INSTANCE_LINE_ID_LOCATION = TOON_FIRST_INSTANCE_ATTRIBUTE_LOCATION + TOON_MAXIMUM_INSTANCE_ATTRIBUTES - 1;
-
 /**
  * 섞는 방식. (alpha 는 곧은 알파 SRC_ALPHA, premultiplied 는 미리 곱한 알파 ONE, additive 는 더하기 ONE, ONE)
  * @example <caption>빛나는 고리를 더하기로 섞기</caption>
@@ -111,6 +94,62 @@ export const ToonShadeColorBlend = System.Object.freeze({
 });
 
 /**
+ * 해 방향 덮기(그리기 꼴 sunDirectionOverride)의 방향을 읽는 공간. (object 는 모형 행렬, view 는 카메라, world 는 월드 그대로)
+ * object 는 모형이 돌면 빛도 같이 돌아 모형의 같은 쪽이 늘 밝고, view 는 카메라가 돌아도 화면의 같은 쪽이 밝다. (lilToon 의 オブジェクトの向きに追従, 길티기어 Xrd 의 캐릭터마다 빛 방향)
+ * @example <caption>모형을 돌려도 모형의 왼쪽 위가 밝게</caption>
+ * import { ToonRenderer, ToonSunDirectionSpace, MeshBuilder, createSphereGeometry, Matrix4, Vector3 } from "./vanilla.js";
+ * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+ * const builder = new MeshBuilder();
+ * builder.addPart(createSphereGeometry(0.5, 24, 16), Matrix4.createIdentity(), "#f0d8c8", { hasOutline: true });
+ * const mesh = renderer.createMesh(builder.readArrays());
+ * renderer.beginFrameWithMatrices(Matrix4.createLookAt(Vector3.create(0, 0, 3), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0)), Matrix4.createPerspective(0.8, 1, 0.1, 20));
+ * renderer.drawMesh(mesh, Matrix4.createRotationY(1.2), { sunDirectionOverride: [1, -1, -0.5], sunDirectionSpace: ToonSunDirectionSpace.object });
+ * renderer.endFrame();
+ */
+export const ToonSunDirectionSpace = System.Object.freeze({
+	object: "object", // 모형 행렬의 3x3 을 곱한다. (기본)
+	view: "view", // 보기 회전의 역(전치)을 곱한다. (카메라 공간의 방향)
+	world: "world", // 월드 방향 그대로.
+});
+
+/**
+ * 해 방향 덮기를 장면 해 방향과 합치는 방식. (replace 는 덮은 방향으로 바꿈, add 는 장면 해 방향에 더해 정규화)
+ * replace 는 유니티 툰 셰이더의 내장 빛 방향(_Is_BLD), add 는 lilToon 의 ライト方向のオーバーライド 꼴이다.
+ * @example <caption>장면 해에 위쪽 빛을 조금 더하기</caption>
+ * import { ToonRenderer, ToonSunDirectionSpace, ToonSunDirectionBlend, MeshBuilder, createSphereGeometry, Matrix4, Vector3 } from "./vanilla.js";
+ * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+ * const builder = new MeshBuilder();
+ * builder.addPart(createSphereGeometry(0.5, 24, 16), Matrix4.createIdentity(), "#f0d8c8", { hasOutline: true });
+ * const mesh = renderer.createMesh(builder.readArrays());
+ * renderer.beginFrameWithMatrices(Matrix4.createLookAt(Vector3.create(0, 0, 3), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0)), Matrix4.createPerspective(0.8, 1, 0.1, 20));
+ * renderer.drawMesh(mesh, Matrix4.createIdentity(), { sunDirectionOverride: [0, -0.5, 0], sunDirectionSpace: ToonSunDirectionSpace.world, sunDirectionBlend: ToonSunDirectionBlend.add });
+ * renderer.endFrame();
+ */
+export const ToonSunDirectionBlend = System.Object.freeze({
+	replace: "replace", // 덮은 방향으로 바꾼다. (기본)
+	add: "add", // 장면 해 방향(길이 1)에 덮은 방향(준 길이가 무게)을 더해 정규화한다.
+});
+
+/**
+ * 꼭짓점 무늬 칸(vertexDetail, vec4)의 채널. (그리기 꼴 vertexShadeOffsetChannel, vertexDiffuseChannel 이 고른다)
+ * @example <caption>무늬 칸 x 로 그늘 문턱을 옮기고 y 로 확산 세기를 줄이기</caption>
+ * import { ToonRenderer, ToonVertexDetailChannel, MeshBuilder, createSphereGeometry, Matrix4, Vector3 } from "./vanilla.js";
+ * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+ * const builder = new MeshBuilder();
+ * builder.addPart(createSphereGeometry(0.5, 24, 16), Matrix4.createIdentity(), "#f0d8c8", { detail: [0.7, 0.4, 0, 0] });
+ * const mesh = renderer.createMesh(builder.readArrays());
+ * renderer.beginFrameWithMatrices(Matrix4.createLookAt(Vector3.create(0, 0, 3), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0)), Matrix4.createPerspective(0.8, 1, 0.1, 20));
+ * renderer.drawMesh(mesh, Matrix4.createIdentity(), { vertexShadeOffsetChannel: ToonVertexDetailChannel.x, vertexDiffuseChannel: ToonVertexDetailChannel.y });
+ * renderer.endFrame();
+ */
+export const ToonVertexDetailChannel = System.Object.freeze({
+	x: "x", // 무늬 칸 첫째. (GLB 의 vertexColorUsage detail 이면 COLOR_0 의 R)
+	y: "y", // 둘째. (G)
+	z: "z", // 셋째. (B)
+	w: "w", // 넷째. (A)
+});
+
+/**
  * 인스턴스 버퍼의 쓰임. (static 은 한 번 올리고 오래 그림, dynamic 은 자주 고침)
  * @example <caption>매 프레임 고칠 인스턴스 버퍼 짓기</caption>
  * import { ToonRenderer, ToonBufferUsage, Matrix4 } from "./vanilla.js";
@@ -128,16 +167,12 @@ export const ToonBufferUsage = System.Object.freeze({
 	dynamic: "dynamic", // 자주 고친다. (DYNAMIC_DRAW)
 });
 
-// 머티리얼과 인스턴스 꼴마다 다른 번호를 주는 셈. (렌더러의 프로그램 캐시 열쇠)
-let nextMaterialId = 1;
-let nextInstanceLayoutId = 1;
 
-// 셰이더 이름으로 쓸 수 있는 글자.
-const SHADER_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 
 //==============================================================================
 // 툰 머티리얼. (ToonRenderer 의 몸 셰이더에 끼울 셰이더 조각, 게임마다의 확장 자리)
+// - 번호, 이름, 조각과 재질 상태(그리기 차례, 섞기, 면 버리기, 깊이, 알파 시험 문턱, 키워드, 그림자, 간접광, 안개)는 MaterialBase 에서 받는다. 재질 상태는 이 판에서 렌더러가 아직 읽지 않는다.
 // - 엔진의 표준 기능(텍스처, 빛, 틴트, 섞기)으로 되지 않는 무늬나 연출만 조각으로 넣는다. 조각이 없는 칸은 엔진의 빈 함수가 들어간다.
 // - uniformChunk: 조각 셰이더의 맨 위 칸에 들어간다. 유니폼, 상수, 함수, 정점 조각이 내보낸 in 을 적는다.
 // - surfaceChunk: void applySurface(inout ToonSurface surface) 를 정의한다. 엔진이 꼭짓점 색, 텍스처, 데칼을 셈한 뒤, 틴트와 빛 전에 부른다.
@@ -169,321 +204,18 @@ const SHADER_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
  * 	throw new Error("shader failed: " + material.getName());
  * }
  */
-export class ToonMaterial {
+export class ToonMaterial extends MaterialBase {
 	//==============================================================================
-	// 멤버 변수 목록.
-	//==============================================================================
-	/** @private @type { number } */ #id;
-	/** @private @type { string } */ #name;
-	/** @private @type { string } */ #uniformChunk;
-	/** @private @type { string } */ #surfaceChunk;
-	/** @private @type { string } */ #lightChunk;
-	/** @private @type { string } */ #vertexChunk;
-	/** @private @type { number } */ #samplerCount; // 유니폼 조각의 샘플러 수. (처음 물을 때 센다, -1 이면 아직)
-
-	//==============================================================================
-	// 생성.
+	// 생성. (번호, 이름, 셰이더 조각과 재질 상태, 샘플러 셈은 MaterialBase 가 든다, 면 버리기 처음 값 back, 안개 받음 처음 값 false)
 	//==============================================================================
 	/**
 	 * @constructor
 	 * @param { object } [chunks] - { name, uniformChunk, surfaceChunk, lightChunk, vertexChunk } (없는 칸은 빈 글)
 	 */
 	constructor(chunks = {}) {
-		this.#id = nextMaterialId;
-		nextMaterialId += 1;
-		this.#name = typeof chunks.name === "string" ? chunks.name : "";
-		this.#uniformChunk = typeof chunks.uniformChunk === "string" ? chunks.uniformChunk : "";
-		this.#surfaceChunk = typeof chunks.surfaceChunk === "string" ? chunks.surfaceChunk : "";
-		this.#lightChunk = typeof chunks.lightChunk === "string" ? chunks.lightChunk : "";
-		this.#vertexChunk = typeof chunks.vertexChunk === "string" ? chunks.vertexChunk : "";
-		this.#samplerCount = -1;
-	}
+		super(chunks);
 
-	//==============================================================================
-	// 번호 반환. (머티리얼마다 다르다)
-	//==============================================================================
-	/**
-	 * @returns { number } 머티리얼 번호.
-	 */
-	getId() {
-		return this.#id;
-	}
-
-	//==============================================================================
-	// 이름 반환. (알림 글에 쓴다)
-	//==============================================================================
-	/**
-	 * @returns { string } 이름. (주지 않았으면 빈 글)
-	 */
-	getName() {
-		return this.#name;
-	}
-
-	//==============================================================================
-	// 유니폼 조각 반환.
-	//==============================================================================
-	/**
-	 * @returns { string } 유니폼 조각. (없으면 빈 글)
-	 */
-	getUniformChunk() {
-		return this.#uniformChunk;
-	}
-
-	//==============================================================================
-	// 표면 조각 반환.
-	//==============================================================================
-	/**
-	 * @returns { string } 표면 조각. (없으면 빈 글)
-	 */
-	getSurfaceChunk() {
-		return this.#surfaceChunk;
-	}
-
-	//==============================================================================
-	// 빛 조각 반환.
-	//==============================================================================
-	/**
-	 * @returns { string } 빛 조각. (없으면 빈 글)
-	 */
-	getLightChunk() {
-		return this.#lightChunk;
-	}
-
-	//==============================================================================
-	// 정점 조각 반환.
-	//==============================================================================
-	/**
-	 * @returns { string } 정점 조각. (없으면 빈 글)
-	 */
-	getVertexChunk() {
-		return this.#vertexChunk;
-	}
-
-	//==============================================================================
-	// 유니폼 조각이 선언한 샘플러 수. (몸 조각 셰이더의 샘플러 한도 TOON_MAXIMUM_SOLID_SAMPLERS 를 셀 때 렌더러가 쓴다)
-	// - 주석을 빼고 uniform 선언 가운데 형식이 sampler 인 것(sampler2D, samplerCube, isampler2D 같은 것)을 센다. 배열은 원소 수다.
-	// - 쓰지 않는 선언도 센다. (셰이더 컴파일러가 빼 줄지는 기기마다 달라 어느 기기에서나 같게 센다)
-	//==============================================================================
-	/**
-	 * @returns { number } 샘플러 수. (없으면 0)
-	 * @example
-	 * import { ToonMaterial } from "./vanilla.js";
-	 * const material = new ToonMaterial({ name: "stripes", uniformChunk: "uniform sampler2D stripeTexture;\nuniform sampler2D noiseTextures[2];\nuniform float stripeShift;\n" });
-	 * if (material.getSamplerCount() !== 3) {
-	 * 	throw new Error("sampler count " + material.getSamplerCount());
-	 * }
-	 */
-	getSamplerCount() {
-		if (this.#samplerCount < 0) {
-			this.#samplerCount = readSamplerCount(this.#uniformChunk);
-		}
-		return this.#samplerCount;
+		this.initializeDefaults(CullMode.back, false);
 	}
 }
 
-
-//==============================================================================
-// GLSL 글의 sampler 유니폼 수 세기. (ToonMaterial.getSamplerCount)
-//==============================================================================
-/**
- * @param { string } source - 유니폼 조각.
- * @returns { number } 샘플러 수. (배열은 원소 수, 원소 수를 수로 읽지 못하면 하나)
- */
-function readSamplerCount(source) {
-	const text = source.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\n]*/g, " ");
-	let count = 0;
-	for (const match of text.matchAll(/\buniform\s+(?:(?:lowp|mediump|highp)\s+)?(\w+)\s+([^;{]+);/g)) {
-		if (!/^[iu]?sampler/.test(match[1])) {
-			continue;
-		}
-		for (const declarator of match[2].split(",")) {
-			const sizeMatch = /\[\s*(\d+)\s*\]/.exec(declarator);
-			count += sizeMatch !== null ? System.Number(sizeMatch[1]) : 1;
-		}
-	}
-	return count;
-}
-
-
-//==============================================================================
-// 인스턴스 꼴. (인스턴스 하나의 어트리뷰트 차례, ToonRenderer.createInstanceBuffer 와 drawMeshInstanceBuffer 가 쓴다)
-// - 어트리뷰트마다 { name, size }. 이름이 instanceMatrix(16) 면 모형 행렬, instanceTint(4) 면 곱하는 색으로 엔진이 읽는다.
-//   instanceMatrix 는 아핀 3x4 로 읽고 아래 줄 네 칸(원소 3, 7, 11, 15)은 그 인스턴스의 빛남(sRGB r, g, b 와 선형 세기, vertex.emissive)이다. Matrix4 원소를 그대로 담으면 빛남이 없다.
-// - instanceLineId(1) 는 화면 공간 바깥선의 인스턴스마다 선 번호다. (ToonScreenOutline.drawMeshInstanceBuffer, ToonDrawQueue.addMeshInstanceBuffer)
-//   사용자 어트리뷰트의 마지막 자리(TOON_INSTANCE_LINE_ID_LOCATION)를 쓰므로 이것이 있으면 사용자 어트리뷰트는 하나 적게 넣는다. 정점 조각도 그 이름으로 읽을 수 있다.
-// - 그 밖의 이름은 사용자 어트리뷰트다. TOON_MAXIMUM_INSTANCE_ATTRIBUTES 개까지, 크기 1 ~ 4. 정점 조각이 그 이름의 in 으로 읽는다. (자리 13 부터)
-// - instanceMatrix 가 없으면 모형 행렬은 단위 행렬이다. 정점 조각이 vertex.modelMatrix 를 지어 넣는다. (자리, 돌림, 크기를 몇 수로만 담을 때)
-// - instanceTint 가 없으면 틴트는 1 이다.
-//==============================================================================
-/**
- * @example <caption>행렬 없이 자리와 크기만 담는 꼴</caption>
- * import { ToonRenderer, ToonInstanceLayout, ToonMaterial } from "./vanilla.js";
- * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
- * const instanceLayout = new ToonInstanceLayout([{ name: "instanceOffset", size: 3 }, { name: "instanceScale", size: 1 }, { name: "instanceTint", size: 4 }]);
- * const material = new ToonMaterial({
- * 	name: "scatter",
- * 	vertexChunk: "void applyVertex(inout ToonVertex vertex) { vertex.localPosition = vertex.localPosition * instanceScale + instanceOffset; }",
- * });
- * renderer.prepareMaterial(material, instanceLayout);
- * const data = new Float32Array(instanceLayout.getFloatCount() * 2);
- * data.set([0, 0, 0, 1, 1, 1, 1, 1, 2, 0, 0, 0.5, 1, 0.6, 0.6, 1]);
- * const instanceBuffer = renderer.createInstanceBuffer(instanceLayout, data);
- */
-export class ToonInstanceLayout {
-	//==============================================================================
-	// 멤버 변수 목록.
-	//==============================================================================
-	/** @private @type { number } */ #id;
-	/** @private @type { Array<object> } */ #attributes; // { name, size, offset (수 단위), location (사용자 어트리뷰트와 선 번호만, 아니면 -1) }
-	/** @private @type { number } */ #floatCount;
-	/** @private @type { boolean } */ #hasMatrix;
-	/** @private @type { boolean } */ #hasTint;
-	/** @private @type { boolean } */ #hasLineId;
-
-	//==============================================================================
-	// 생성. (이름이 겹치거나, 크기가 맞지 않거나, 사용자 어트리뷰트가 너무 많으면 던진다)
-	//==============================================================================
-	/**
-	 * @constructor
-	 * @param { Array<object> } attributes - { name, size } 의 배열.
-	 */
-	constructor(attributes) {
-		this.#id = nextInstanceLayoutId;
-		nextInstanceLayoutId += 1;
-		this.#attributes = [];
-		this.#floatCount = 0;
-		this.#hasMatrix = false;
-		this.#hasTint = false;
-		this.#hasLineId = false;
-		const names = new System.Set();
-		let customCount = 0;
-		const hasLineId = attributes.some((attribute) => {
-			return attribute.name === TOON_INSTANCE_LINE_ID_NAME;
-		});
-		const maximumCustomCount = hasLineId ? TOON_MAXIMUM_INSTANCE_ATTRIBUTES - 1 : TOON_MAXIMUM_INSTANCE_ATTRIBUTES;
-		this.#hasLineId = hasLineId;
-		for (const attribute of attributes) {
-			const name = attribute.name;
-			const size = attribute.size;
-			if (typeof name !== "string" || !SHADER_NAME_PATTERN.test(name) || names.has(name)) {
-				throw new System.Error(`인스턴스 어트리뷰트 이름이 맞지 않습니다: ${name}`);
-			}
-			names.add(name);
-			let location = -1;
-			if (name === TOON_INSTANCE_MATRIX_NAME) {
-				if (size !== 16) {
-					throw new System.Error("instanceMatrix 의 크기는 16 입니다.");
-				}
-				this.#hasMatrix = true;
-			}
-			else if (name === TOON_INSTANCE_TINT_NAME) {
-				if (size !== 4) {
-					throw new System.Error("instanceTint 의 크기는 4 입니다.");
-				}
-				this.#hasTint = true;
-			}
-			else if (name === TOON_INSTANCE_LINE_ID_NAME) {
-				if (size !== 1) {
-					throw new System.Error("instanceLineId 의 크기는 1 입니다.");
-				}
-				location = TOON_INSTANCE_LINE_ID_LOCATION;
-			}
-			else {
-				if (!System.Number.isInteger(size) || size < 1 || size > 4) {
-					throw new System.Error(`인스턴스 어트리뷰트 ${name} 의 크기는 1 ~ 4 입니다.`);
-				}
-				if (customCount >= maximumCustomCount) {
-					throw new System.Error(`사용자 인스턴스 어트리뷰트는 ${maximumCustomCount} 개까지입니다. (instanceLineId 가 있으면 하나 적다)`);
-				}
-				location = TOON_FIRST_INSTANCE_ATTRIBUTE_LOCATION + customCount;
-				customCount += 1;
-			}
-			this.#attributes.push({ name: name, size: size, offset: this.#floatCount, location: location });
-			this.#floatCount += size;
-		}
-	}
-
-	//==============================================================================
-	// 번호 반환. (꼴마다 다르다)
-	//==============================================================================
-	/**
-	 * @returns { number } 꼴 번호.
-	 */
-	getId() {
-		return this.#id;
-	}
-
-	//==============================================================================
-	// 어트리뷰트 목록 반환.
-	//==============================================================================
-	/**
-	 * @returns { Array<object> } { name, size, offset, location } 의 배열. (offset 은 수 단위, location 은 사용자 어트리뷰트와 instanceLineId 만, 아니면 -1)
-	 */
-	getAttributes() {
-		return this.#attributes;
-	}
-
-	//==============================================================================
-	// 인스턴스 하나의 수 개수.
-	//==============================================================================
-	/**
-	 * @returns { number } 인스턴스 하나의 수 개수.
-	 */
-	getFloatCount() {
-		return this.#floatCount;
-	}
-
-	//==============================================================================
-	// 모형 행렬이 있는지.
-	//==============================================================================
-	/**
-	 * @returns { boolean } instanceMatrix 가 있으면 true.
-	 */
-	hasMatrix() {
-		return this.#hasMatrix;
-	}
-
-	//==============================================================================
-	// 틴트가 있는지.
-	//==============================================================================
-	/**
-	 * @returns { boolean } instanceTint 가 있으면 true.
-	 */
-	hasTint() {
-		return this.#hasTint;
-	}
-
-	//==============================================================================
-	// 인스턴스마다의 선 번호가 있는지.
-	//==============================================================================
-	/**
-	 * @returns { boolean } instanceLineId 가 있으면 true.
-	 * @example <caption>행렬, 틴트, 선 번호를 담는 꼴</caption>
-	 * import { ToonInstanceLayout } from "./vanilla.js";
-	 * const instanceLayout = new ToonInstanceLayout([{ name: "instanceMatrix", size: 16 }, { name: "instanceTint", size: 4 }, { name: "instanceLineId", size: 1 }]);
-	 * if (!instanceLayout.hasLineId() || instanceLayout.getFloatCount() !== 21) {
-	 * 	throw new Error("line id layout failed");
-	 * }
-	 */
-	hasLineId() {
-		return this.#hasLineId;
-	}
-
-	//==============================================================================
-	// 사용자 어트리뷰트의 셰이더 선언. (in float / vec2 / vec3 / vec4 이름;)
-	//==============================================================================
-	/**
-	 * @returns { string } 사용자 어트리뷰트마다 한 줄인 in 선언. (없으면 빈 글)
-	 */
-	readDeclarationSource() {
-		const typeNames = ["", "float", "vec2", "vec3", "vec4"];
-		let source = "";
-		for (const attribute of this.#attributes) {
-			if (attribute.location < 0) {
-				continue;
-			}
-			source += `in ${typeNames[attribute.size]} ${attribute.name};\n`;
-		}
-		return source;
-	}
-}

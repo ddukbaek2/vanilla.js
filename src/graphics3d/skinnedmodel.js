@@ -8,12 +8,19 @@ import { Quaternion } from "../base/quaternion.js";
 import { FbxLoader } from "./fbxloader.js";
 import { Material } from "./material.js";
 import { SkinnedModelAsset } from "./skinnedmodelasset.js";
+import { ATTRIBUTE_LOCATIONS_3D, readUvData } from "./renderer3d.js";
 import { isResponseSuccess } from "../resource/responsecheck.js";
 
 
 //==============================================================================
 // 전역 상수 목록.
 //==============================================================================
+
+// 스킨 모형 꼭짓점 어트리뷰트 이름. (엔진 표준 꼴의 vertexUv 와 옛 꼴의 vertexTextureCoordinate, 정점 셰이더가 이 이름으로 읽는다)
+const SKINNED_VERTEX_ATTRIBUTE_NAME_LIST = System.Object.freeze(["vertexPosition", "vertexNormal", "vertexUv", "vertexTextureCoordinate", "vertexJoints", "vertexWeights"]);
+
+// 정수 어트리뷰트 타입. (WebGL2 getActiveAttrib 의 type, INT 0x1404, UNSIGNED_INT 0x1405, INT_VEC2 ~ 4 0x8b53 ~ 0x8b55, UNSIGNED_INT_VEC2 ~ 4 0x8dc6 ~ 0x8dc8)
+const INTEGER_ATTRIBUTE_TYPE_LIST = System.Object.freeze([0x1404, 0x1405, 0x8b53, 0x8b54, 0x8b55, 0x8dc6, 0x8dc7, 0x8dc8]);
 
 // GLB 청크 타입.
 const GLB_CHUNKTYPE_JSON = 0x4e4f534a;
@@ -112,6 +119,110 @@ function createInstanceDrawable(templateDrawable) {
 		isMorphTextureShared: templateDrawable.morphTexture !== null,
 		isMorphDirty: false,
 	};
+}
+
+//==============================================================================
+// 메시 서술의 UV 꼭짓점 수. (UV 가 없으면 0, UV 만 있으면 2, 2 번 UV 까지 꼭짓점마다 있으면 UV 와 섞어 4)
+// - 툰 메시 짓기(Renderer3D.createMesh)와 같은 갈래다. 2 번 UV 는 UV 와 함께 꼭짓점 수만큼 있을 때만 싣는다.
+//==============================================================================
+/**
+ * @param { object } meshDescription 중립 메시 서술. (textureCoordinates, secondTextureCoordinates 는 없으면 null 이나 undefined)
+ * @returns { number } 0, 2, 4.
+ */
+function readUvComponentCount(meshDescription) {
+	if (!meshDescription.textureCoordinates) {
+		return 0;
+	}
+	const vertexCount = meshDescription.positions.length / 3;
+	const secondTextureCoordinates = meshDescription.secondTextureCoordinates;
+	const hasSecondUv = Boolean(secondTextureCoordinates) && secondTextureCoordinates.length >= vertexCount * 2 && meshDescription.textureCoordinates.length >= vertexCount * 2;
+	return hasSecondUv ? 4 : 2;
+}
+
+// 엔진 표준 꼭짓점 꼴의 어트리뷰트 목록 담아 두기. (readStandardVertexAttributeList 가 처음 부를 때 짓는다)
+let standardVertexAttributeList = null;
+
+//==============================================================================
+// 엔진 표준 꼭짓점 꼴의 어트리뷰트 목록. (Renderer3D 의 ATTRIBUTE_LOCATIONS_3D 자리, 관절은 실수 vec4)
+// - 처음 부를 때 짓는다. (renderer3d.js 와 서로 가져오는 모듈이라 모듈을 읽는 때에는 그 표를 쓰지 않는다)
+//==============================================================================
+/**
+ * @returns { object[] } { name, location, isInteger } 목록.
+ */
+function readStandardVertexAttributeList() {
+	if (standardVertexAttributeList === null) {
+		standardVertexAttributeList = System.Object.freeze(SKINNED_VERTEX_ATTRIBUTE_NAME_LIST.filter((attributeName) => ATTRIBUTE_LOCATIONS_3D[attributeName] !== undefined).map((attributeName) => {
+			return System.Object.freeze({ name: attributeName, location: ATTRIBUTE_LOCATIONS_3D[attributeName], isInteger: false });
+		}));
+	}
+	return standardVertexAttributeList;
+}
+
+//==============================================================================
+// 드로어블 꼭짓점 버퍼를 지금 묶인 버텍스 어레이의 어트리뷰트로 붙이기. (번호 버퍼도 붙인다)
+// - 버퍼 차례는 위치, 노멀, UV 가 있으면 UV, 관절, 가중치다. (uploadMeshesAndMaterials 가 지은 차례)
+// - UV 는 2 번 UV 가 있으면 (UV, 2 번 UV) 넷을 섞은 버퍼다. vertexUv 는 넷 모두, 옛 이름 vertexTextureCoordinate 는 앞의 둘을 읽는다.
+// - 관절은 u16 버퍼다. 실수 어트리뷰트(vec4)면 정규화 없이 실수로, 정수 어트리뷰트(uvec4)면 정수로 읽는다.
+//==============================================================================
+/**
+ * @param { WebGL2RenderingContext } webGL2RenderingContext
+ * @param { object } drawable 드로어블. (vertexBufferList, meshDescription, indexBuffer)
+ * @param { object[] } attributeList { name, location, isInteger } 목록.
+ */
+function attachDrawableAttributes(webGL2RenderingContext, drawable, attributeList) {
+	const uvComponentCount = readUvComponentCount(drawable.meshDescription);
+	const vertexBufferList = drawable.vertexBufferList;
+	const bufferOffset = uvComponentCount > 0 ? 1 : 0;
+	for (const attribute of attributeList) {
+		const location = attribute.location;
+		switch (attribute.name) {
+			case "vertexPosition": {
+				webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, vertexBufferList[0]);
+				webGL2RenderingContext.enableVertexAttribArray(location);
+				webGL2RenderingContext.vertexAttribPointer(location, 3, webGL2RenderingContext.FLOAT, false, 0, 0);
+				break;
+			}
+			case "vertexNormal": {
+				webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, vertexBufferList[1]);
+				webGL2RenderingContext.enableVertexAttribArray(location);
+				webGL2RenderingContext.vertexAttribPointer(location, 3, webGL2RenderingContext.FLOAT, false, 0, 0);
+				break;
+			}
+			case "vertexUv":
+			case "vertexTextureCoordinate": {
+				if (uvComponentCount > 0) {
+					const componentCount = attribute.name === "vertexUv" ? uvComponentCount : 2;
+					webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, vertexBufferList[2]);
+					webGL2RenderingContext.enableVertexAttribArray(location);
+					webGL2RenderingContext.vertexAttribPointer(location, componentCount, webGL2RenderingContext.FLOAT, false, uvComponentCount * 4, 0);
+				}
+				break;
+			}
+			case "vertexJoints": {
+				webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, vertexBufferList[2 + bufferOffset]);
+				webGL2RenderingContext.enableVertexAttribArray(location);
+				if (attribute.isInteger) {
+					webGL2RenderingContext.vertexAttribIPointer(location, 4, webGL2RenderingContext.UNSIGNED_SHORT, 0, 0);
+				}
+				else {
+					webGL2RenderingContext.vertexAttribPointer(location, 4, webGL2RenderingContext.UNSIGNED_SHORT, false, 0, 0);
+				}
+				break;
+			}
+			case "vertexWeights": {
+				webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, vertexBufferList[3 + bufferOffset]);
+				webGL2RenderingContext.enableVertexAttribArray(location);
+				webGL2RenderingContext.vertexAttribPointer(location, 4, webGL2RenderingContext.FLOAT, false, 0, 0);
+				break;
+			}
+			default: {
+				break;
+			}
+		}
+	}
+	if (drawable.indexBuffer) {
+		webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ELEMENT_ARRAY_BUFFER, drawable.indexBuffer);
+	}
 }
 
 //==============================================================================
@@ -331,12 +442,12 @@ function unweldAttributeArray(values, cornerIndices, componentCount) {
 
 //==============================================================================
 // 노멀이 없는 glTF 프리미티브를 평평한 노멀로 풀기. (glTF 2.0 명세: 노멀이 없으면 삼각형마다 노멀 하나인 평평한 노멀이고, 탄젠트는 무시한다)
-// - 꼭짓점을 번호 차례대로 삼각형마다 따로 풀고 번호 없이 그린다. (위치, 텍스처 좌표, 조인트, 가중치, 모프 타깃의 델타)
+// - 꼭짓점을 번호 차례대로 삼각형마다 따로 풀고 번호 없이 그린다. (위치, 텍스처 좌표, 2 번 텍스처 좌표, 조인트, 가중치, 모프 타깃의 델타)
 // - 삼각형마다 (p1 - p0) x (p2 - p0) 을 길이 1 로 줄여 세 꼭짓점에 준다. (넓이가 0 인 삼각형은 0, 셈은 64 비트 실수로 하고 Float32Array 에 담는다)
 // - 툰 GLB 읽기(glbmeshreader.js 의 createFlatNormals)와 같은 차례, 같은 셈이다.
 //==============================================================================
 /**
- * @param { { positions: Float32Array, textureCoordinates: Float32Array | null, joints: Uint16Array, weights: Float32Array, indices: Uint16Array | Uint32Array | null, morphTargets: object[] } } primitiveArrays 프리미티브의 꼭짓점 배열. (indices 가 null 이면 꼭짓점 셋씩 삼각형)
+ * @param { { positions: Float32Array, textureCoordinates: Float32Array | null, secondTextureCoordinates: Float32Array | null, joints: Uint16Array, weights: Float32Array, indices: Uint16Array | Uint32Array | null, morphTargets: object[] } } primitiveArrays 프리미티브의 꼭짓점 배열. (indices 가 null 이면 꼭짓점 셋씩 삼각형)
  * @returns { object } 같은 칸에 normals 를 더한 것. (indices 는 null, morphTargets 는 델타를 푼 새 목록)
  */
 function createFlatNormalArrays(primitiveArrays) {
@@ -372,6 +483,7 @@ function createFlatNormalArrays(primitiveArrays) {
 		positions: positions,
 		normals: normals,
 		textureCoordinates: primitiveArrays.textureCoordinates !== null ? unweldAttributeArray(primitiveArrays.textureCoordinates, cornerIndices, 2) : null,
+		secondTextureCoordinates: primitiveArrays.secondTextureCoordinates !== null ? unweldAttributeArray(primitiveArrays.secondTextureCoordinates, cornerIndices, 2) : null,
 		joints: unweldAttributeArray(primitiveArrays.joints, cornerIndices, 4),
 		weights: unweldAttributeArray(primitiveArrays.weights, cornerIndices, 4),
 		indices: null,
@@ -913,11 +1025,16 @@ export class SkinnedModel extends Object {
 				const vertexCount = positions.length / 3;
 				const normals = primitive.attributes.NORMAL !== undefined ? readFloatAccessorArray(json, binaryBuffer, primitive.attributes.NORMAL) : null;
 				const textureCoordinates = primitive.attributes.TEXCOORD_0 !== undefined ? readFloatAccessorArray(json, binaryBuffer, primitive.attributes.TEXCOORD_0) : null;
+				// 2 번 UV. (라이트맵 UV, TEXCOORD_0 이 있을 때만 읽는다, glTF 2.0 명세: TEXCOORD_n 번호는 0 부터 이어진다)
+				const secondTextureCoordinates = textureCoordinates !== null && primitive.attributes.TEXCOORD_1 !== undefined ? readFloatAccessorArray(json, binaryBuffer, primitive.attributes.TEXCOORD_1) : null;
 				const primitiveMaterial = primitive.material !== undefined && json.materials ? json.materials[primitive.material] : undefined;
 				if (textureCoordinates !== null && primitiveMaterial) {
 					const pbrMetallicRoughness = primitiveMaterial.pbrMetallicRoughness || {};
 					const transformedTextureInfo = pbrMetallicRoughness.baseColorTexture || primitiveMaterial.normalTexture || primitiveMaterial.emissiveTexture;
 					applyTextureTransform(textureCoordinates, transformedTextureInfo, 0);
+					if (secondTextureCoordinates !== null) {
+						applyTextureTransform(secondTextureCoordinates, transformedTextureInfo, 1);
+					}
 				}
 				let joints = null;
 				let weights = null;
@@ -968,7 +1085,7 @@ export class SkinnedModel extends Object {
 				}
 
 				// 노멀이 없으면 glTF 2.0 명세대로 평평한 노멀이다. (꼭짓점을 삼각형마다 풀어 번호 없이 그린다, 툰 GLB 읽기와 같다)
-				let primitiveArrays = { positions: positions, normals: normals, textureCoordinates: textureCoordinates, joints: joints, weights: weights, indices: indices, morphTargets: morphTargets };
+				let primitiveArrays = { positions: positions, normals: normals, textureCoordinates: textureCoordinates, secondTextureCoordinates: secondTextureCoordinates, joints: joints, weights: weights, indices: indices, morphTargets: morphTargets };
 				if (normals === null) {
 					primitiveArrays = createFlatNormalArrays(primitiveArrays);
 				}
@@ -978,6 +1095,7 @@ export class SkinnedModel extends Object {
 					positions: primitiveArrays.positions,
 					normals: primitiveArrays.normals,
 					textureCoordinates: primitiveArrays.textureCoordinates,
+					secondTextureCoordinates: primitiveArrays.secondTextureCoordinates,
 					joints: primitiveArrays.joints,
 					weights: primitiveArrays.weights,
 					indices: primitiveArrays.indices,
@@ -1207,6 +1325,7 @@ export class SkinnedModel extends Object {
 				positions: geometry.positions,
 				normals: geometry.normals,
 				textureCoordinates: geometry.textureCoordinates,
+				secondTextureCoordinates: geometry.secondTextureCoordinates,
 				joints: cornerJointArray,
 				weights: cornerWeightArray,
 			});
@@ -1217,6 +1336,7 @@ export class SkinnedModel extends Object {
 					positions: subMesh.positions,
 					normals: subMesh.normals,
 					textureCoordinates: subMesh.textureCoordinates,
+					secondTextureCoordinates: subMesh.secondTextureCoordinates,
 					joints: subMesh.joints,
 					weights: subMesh.weights,
 					indices: null,
@@ -1249,7 +1369,7 @@ export class SkinnedModel extends Object {
 	//==============================================================================
 	/**
 	 * @param { Int32Array } materialIndexPerTriangle 삼각형마다 머티리얼 번호. (소유 노드 materialIds 안의 자리)
-	 * @param { { positions: Float32Array, normals: Float32Array, textureCoordinates: Float32Array, joints: Uint16Array, weights: Float32Array } } cornerArrays 코너마다 위치 3, 노멀 3, UV 2, 조인트 4, 가중치 4.
+	 * @param { { positions: Float32Array, normals: Float32Array, textureCoordinates: Float32Array, secondTextureCoordinates: (Float32Array | null | undefined), joints: Uint16Array, weights: Float32Array } } cornerArrays 코너마다 위치 3, 노멀 3, UV 2, 2 번 UV 2(없으면 null), 조인트 4, 가중치 4.
 	 * @returns { object[] } 부분 메시 목록. (localMaterialIndex 와 cornerArrays 와 같은 칸)
 	 * @example <caption>삼각형 셋 가운데 가운데 것만 재질 1 (부분 메시 둘, 삼각형 2개와 1개)</caption>
 	 * import { SkinnedModel } from "./build/vanilla.js";
@@ -1274,13 +1394,17 @@ export class SkinnedModel extends Object {
 		if (localMaterialIndexList.length <= 1) {
 			return [{ localMaterialIndex: localMaterialIndexList.length === 1 ? localMaterialIndexList[0] : 0, ...cornerArrays }];
 		}
-		const componentCountByName = { positions: 3, normals: 3, textureCoordinates: 2, joints: 4, weights: 4 };
+		const componentCountByName = { positions: 3, normals: 3, textureCoordinates: 2, secondTextureCoordinates: 2, joints: 4, weights: 4 };
 		return localMaterialIndexList.map((localMaterialIndex) => {
 			const subCornerCount = triangleCountByMaterial.get(localMaterialIndex) * 3;
 			const subMesh = { localMaterialIndex: localMaterialIndex };
 			for (const arrayName of System.Object.keys(componentCountByName)) {
 				const componentCount = componentCountByName[arrayName];
 				const sourceArray = cornerArrays[arrayName];
+				if (sourceArray === null || sourceArray === undefined) {
+					subMesh[arrayName] = null;
+					continue;
+				}
 				const targetArray = new sourceArray.constructor(subCornerCount * componentCount);
 				const triangleStride = componentCount * 3;
 				let targetOffset = 0;
@@ -1398,22 +1522,31 @@ export class SkinnedModel extends Object {
 			if (!normals) {
 				normals = this.generateSmoothNormals(meshDescription.positions, meshDescription.indices);
 			}
+			// 꼭짓점 버퍼. (셰이더와 상관없이 위치, 노멀, UV 가 있으면 UV, 관절, 가중치 차례로 늘 짓는다)
+			// - 버텍스 어레이는 엔진 표준 꼭짓점 꼴(ATTRIBUTE_LOCATIONS_3D, UV 는 12 의 xy, 2 번 UV 는 12 의 zw, 관절 5, 가중치 6)로 붙인다.
+			//   그래서 표준 꼴을 읽는 프로그램이면 어느 셰이더로도 같은 버텍스 어레이로 그린다. 다른 꼴의 프로그램은 readDrawableVertexArray 가 따로 짓는다.
+			const uvComponentCount = readUvComponentCount(meshDescription);
+			let uvData = null;
+			if (uvComponentCount === 2) {
+				uvData = meshDescription.textureCoordinates;
+			}
+			else if (uvComponentCount === 4) {
+				uvData = readUvData(meshDescription.textureCoordinates, meshDescription.secondTextureCoordinates, meshDescription.positions.length / 3);
+			}
 			const vertexArray = webGL2RenderingContext.createVertexArray();
 			webGL2RenderingContext.bindVertexArray(vertexArray);
 			const vertexBufferList = [];
-			const addVertexBuffer = (vertexBuffer, dataArray) => {
-				if (vertexBuffer !== null) {
-					vertexBufferList.push(vertexBuffer);
-					bufferByteCount += dataArray.byteLength;
+			for (const dataArray of [meshDescription.positions, normals, uvData, meshDescription.joints, meshDescription.weights]) {
+				if (dataArray === null) {
+					continue;
 				}
-			};
-			addVertexBuffer(this.bindFloatAttribute(shaderProgram, "vertexPosition", meshDescription.positions, 3), meshDescription.positions);
-			addVertexBuffer(this.bindFloatAttribute(shaderProgram, "vertexNormal", normals, 3), normals);
-			if (meshDescription.textureCoordinates) {
-				addVertexBuffer(this.bindFloatAttribute(shaderProgram, "vertexTextureCoordinate", meshDescription.textureCoordinates, 2), meshDescription.textureCoordinates);
+				const vertexBuffer = webGL2RenderingContext.createBuffer();
+				webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, vertexBuffer);
+				webGL2RenderingContext.bufferData(webGL2RenderingContext.ARRAY_BUFFER, dataArray, webGL2RenderingContext.STATIC_DRAW);
+				vertexBufferList.push(vertexBuffer);
+				bufferByteCount += dataArray.byteLength;
 			}
-			addVertexBuffer(this.bindIntegerAttribute(shaderProgram, "vertexJoints", meshDescription.joints, 4), meshDescription.joints);
-			addVertexBuffer(this.bindFloatAttribute(shaderProgram, "vertexWeights", meshDescription.weights, 4), meshDescription.weights);
+			attachDrawableAttributes(webGL2RenderingContext, { vertexBufferList: vertexBufferList, meshDescription: meshDescription, indexBuffer: null }, readStandardVertexAttributeList());
 
 			// 인덱스. (없는 메시는 drawArrays 로 출력)
 			let indexCount = 0;
@@ -1862,6 +1995,134 @@ export class SkinnedModel extends Object {
 	}
 
 	//==============================================================================
+	// 프로그램이 읽는 꼭짓점 꼴. (엔진 표준 꼴이면 null, 아니면 이름마다 자리와 정수 어트리뷰트인지)
+	// - 표준 꼴: 이 프로그램이 읽는 스킨 모형 어트리뷰트가 모두 ATTRIBUTE_LOCATIONS_3D 의 자리이고 관절이 실수(vec4)다. 드로어블의 버텍스 어레이로 그대로 그린다.
+	// - 옛 꼴(0 위치, 1 노멀, 2 vertexTextureCoordinate, 3 관절 uvec4, 4 가중치)이나 자리를 정하지 않은 사용자 정점 셰이더는 표준이 아니다.
+	//   그런 프로그램은 readDrawableVertexArray 가 이름으로 찾은 자리와 형식에 맞춘 버텍스 어레이를 따로 지어 같은 버퍼로 그린다.
+	//==============================================================================
+	/**
+	 * @param { ShaderProgram } shaderProgram 링크한 프로그램.
+	 * @returns { object | null } { key, attributeList }. (표준 꼴이면 null, key 는 꼴이 같은 프로그램끼리 같은 글, attributeList 는 { name, location, isInteger } 목록)
+	 * @example <caption>엔진 프로그램은 표준 꼴, 옛 꼴로 쓴 정점 셰이더는 그 자리와 형식</caption>
+	 * import { SkinnedModel, SkinnedModelRenderer, ShaderProgram, JOINT_BLOCK_GLSL } from "./build/vanilla.js";
+	 *
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const renderer = new SkinnedModelRenderer(webGL2RenderingContext);
+	 * console.log(SkinnedModel.readVertexLayout(renderer.getShaderProgram())); // null
+	 * const oldVertexShaderSource = `#version 300 es
+	 * layout(location = 0) in vec3 vertexPosition;
+	 * layout(location = 3) in uvec4 vertexJoints;
+	 * layout(location = 4) in vec4 vertexWeights;
+	 * uniform mat4 viewProjectionMatrix;
+	 * ${JOINT_BLOCK_GLSL}
+	 * void main() {
+	 * 	mat4 skinMatrix = vertexWeights.x * jointMatrices[vertexJoints.x] + vertexWeights.y * jointMatrices[vertexJoints.y];
+	 * 	gl_Position = viewProjectionMatrix * skinMatrix * vec4(vertexPosition, 1.0);
+	 * }`;
+	 * const fragmentShaderSource = `#version 300 es
+	 * precision highp float;
+	 * out vec4 outputColor;
+	 * void main() {
+	 * 	outputColor = vec4(1.0);
+	 * }`;
+	 * const oldProgram = new ShaderProgram(webGL2RenderingContext, oldVertexShaderSource, fragmentShaderSource);
+	 * const vertexLayout = SkinnedModel.readVertexLayout(oldProgram);
+	 * if (vertexLayout.key !== "vertexPosition=0,vertexJoints=3i,vertexWeights=4") {
+	 * 	throw new Error("unexpected layout " + vertexLayout.key);
+	 * }
+	 */
+	static readVertexLayout(shaderProgram) {
+		const webGL2RenderingContext = shaderProgram.getWebGL2RenderingContext();
+		const program = shaderProgram.getProgram();
+		const integerNameSet = new System.Set();
+		const activeAttributeCount = webGL2RenderingContext.getProgramParameter(program, webGL2RenderingContext.ACTIVE_ATTRIBUTES);
+		for (let attributeIndex = 0; attributeIndex < activeAttributeCount; ++attributeIndex) {
+			const activeInfo = webGL2RenderingContext.getActiveAttrib(program, attributeIndex);
+			if (activeInfo && INTEGER_ATTRIBUTE_TYPE_LIST.includes(activeInfo.type)) {
+				integerNameSet.add(activeInfo.name);
+			}
+		}
+		const attributeList = [];
+		let isStandard = true;
+		for (const attributeName of SKINNED_VERTEX_ATTRIBUTE_NAME_LIST) {
+			const location = shaderProgram.getAttributeLocation(attributeName);
+			if (location < 0) {
+				continue;
+			}
+			const isInteger = integerNameSet.has(attributeName);
+			if (ATTRIBUTE_LOCATIONS_3D[attributeName] !== location || isInteger) {
+				isStandard = false;
+			}
+			attributeList.push({ name: attributeName, location: location, isInteger: isInteger });
+		}
+		if (isStandard) {
+			return null;
+		}
+		const key = attributeList.map((attribute) => {
+			return attribute.name + "=" + attribute.location + (attribute.isInteger ? "i" : "");
+		}).join(",");
+		return { key: key, attributeList: attributeList };
+	}
+
+	//==============================================================================
+	// 드로어블을 그릴 버텍스 어레이. (꼴이 null 이면 드로어블의 표준 꼴 버텍스 어레이, 아니면 그 꼴로 지은 것)
+	// - 다른 꼴의 버텍스 어레이는 같은 꼭짓점 버퍼와 번호 버퍼를 그 꼴의 자리에 붙여 처음 쓸 때 짓고 자산이 꼴마다 하나씩 갖는다. (인스턴스끼리 나눠 쓰고 자산을 지울 때 같이 지운다)
+	//==============================================================================
+	/**
+	 * @param { object } drawable 이 모델의 드로어블. (getDrawableList 의 원소)
+	 * @param { object | null } vertexLayout SkinnedModel.readVertexLayout 이 낸 꼴.
+	 * @returns { WebGLVertexArrayObject } 묶어 그릴 버텍스 어레이.
+	 * @example <caption>자기 프로그램으로 드로어블 그리기 (옛 꼴의 정점 셰이더도 그 꼴의 버텍스 어레이로)</caption>
+	 * import { SkinnedModel, SkinnedModelRenderer, ShaderProgram, JOINT_BLOCK_GLSL } from "./build/vanilla.js";
+	 *
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const renderer = new SkinnedModelRenderer(webGL2RenderingContext);
+	 * const skinnedModel = await SkinnedModel.loadFromUrl(webGL2RenderingContext, "examples/ancientmountain/assets/fox.glb", renderer);
+	 * const maskVertexShaderSource = `#version 300 es
+	 * layout(location = 0) in vec3 vertexPosition;
+	 * layout(location = 3) in uvec4 vertexJoints;
+	 * layout(location = 4) in vec4 vertexWeights;
+	 * uniform mat4 viewProjectionMatrix;
+	 * ${JOINT_BLOCK_GLSL}
+	 * void main() {
+	 * 	mat4 skinMatrix = vertexWeights.x * jointMatrices[vertexJoints.x] + vertexWeights.y * jointMatrices[vertexJoints.y] + vertexWeights.z * jointMatrices[vertexJoints.z] + vertexWeights.w * jointMatrices[vertexJoints.w];
+	 * 	gl_Position = viewProjectionMatrix * skinMatrix * vec4(vertexPosition, 1.0);
+	 * }`;
+	 * const maskFragmentShaderSource = `#version 300 es
+	 * precision highp float;
+	 * out vec4 outputColor;
+	 * void main() {
+	 * 	outputColor = vec4(1.0);
+	 * }`;
+	 * const maskProgram = new ShaderProgram(webGL2RenderingContext, maskVertexShaderSource, maskFragmentShaderSource);
+	 * const vertexLayout = SkinnedModel.readVertexLayout(maskProgram);
+	 * maskProgram.useProgram();
+	 * for (const drawable of skinnedModel.getDrawableList()) {
+	 * 	webGL2RenderingContext.bindVertexArray(skinnedModel.readDrawableVertexArray(drawable, vertexLayout));
+	 * 	webGL2RenderingContext.drawElements(webGL2RenderingContext.TRIANGLES, drawable.indexCount, drawable.indexComponentType, drawable.indexByteOffset);
+	 * }
+	 * webGL2RenderingContext.bindVertexArray(null);
+	 * console.log(webGL2RenderingContext.getError()); // 0
+	 */
+	readDrawableVertexArray(drawable, vertexLayout) {
+		const skinnedModelAsset = this.getAsset();
+		if (vertexLayout === null || !skinnedModelAsset) {
+			return drawable.vertexArray;
+		}
+		const foundVertexArray = skinnedModelAsset.findLayoutVertexArray(drawable.vertexArray, vertexLayout.key);
+		if (foundVertexArray !== null) {
+			return foundVertexArray;
+		}
+		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		const vertexArray = webGL2RenderingContext.createVertexArray();
+		webGL2RenderingContext.bindVertexArray(vertexArray);
+		attachDrawableAttributes(webGL2RenderingContext, drawable, vertexLayout.attributeList);
+		webGL2RenderingContext.bindVertexArray(null);
+		skinnedModelAsset.addLayoutVertexArray(drawable.vertexArray, vertexLayout.key, vertexArray);
+		return vertexArray;
+	}
+
+	//==============================================================================
 	// 애니메이션 재생. (크로스페이드)
 	//==============================================================================
 	/**
@@ -2191,7 +2452,7 @@ export class SkinnedModel extends Object {
 	// 드로어블 목록 반환.
 	//==============================================================================
 	/**
-	 * @returns { object[] } 드로어블 목록. (버텍스 어레이, 인덱스, 머티리얼, 스킨 번호, 모프 상태)
+	 * @returns { object[] } 드로어블 목록. (버텍스 어레이, 인덱스, 머티리얼, 스킨 번호, 모프 상태, vertexArray 는 엔진 표준 꼭짓점 꼴 ATTRIBUTE_LOCATIONS_3D 이고 다른 꼴의 프로그램은 readDrawableVertexArray 로 묶는다)
 	 */
 	getDrawableList() {
 		return this.#drawableList;

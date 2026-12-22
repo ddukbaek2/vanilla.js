@@ -7,7 +7,7 @@ import { Rect } from "../../base/rect.js";
 import { Vector2 } from "../../base/vector2.js";
 import { DEFAULT_FONT_FAMILY_STRING } from "../../base/platform.js";
 import { Component } from "../component.js";
-import { Graphic } from "../graphic.js";
+import { Graphic, TextRenderMode } from "../graphic.js";
 import { FontAsset } from "../../resource/fontasset.js";
 import { measureTextMetrics } from "../graphic/textstringtexturecache.js";
 
@@ -311,6 +311,7 @@ export class Text extends Component {
 	/** @private @type { string } */ #textAlign;
 	/** @private @type { string } */ #textBaseline;
 	/** @private @type { string } */ #textDirection; // 문단의 방향. ("inherit" 면 그리는 때의 Graphic 방향을 따른다)
+	/** @private @type { string } */ #textRenderMode; // 글자를 그리는 방식. (TextRenderMode.inherit 면 그리는 때의 Graphic 방식을 따른다)
 	/** @private @type { number } */ #wordWrapWidth; // 0 이면 한 줄. 넘으면 이 폭에서 줄을 바꾼다.
 	/** @private @type { string } */ #wrapMode; // "word": 공백 단위(넘치는 단어는 글자 분할) | "char": 글자 단위.
 	/** @private @type { number } */ #lineSpacing; // 줄 간격 배율.
@@ -370,6 +371,7 @@ export class Text extends Component {
 		this.#textAlign = "center";
 		this.#textBaseline = "middle";
 		this.#textDirection = "inherit";
+		this.#textRenderMode = TextRenderMode.inherit;
 		this.#wordWrapWidth = 0;
 		this.#wrapMode = "word";
 		this.#lineSpacing = 1.25;
@@ -419,15 +421,18 @@ export class Text extends Component {
 		if (this.#textDirection !== "inherit") {
 			graphic.setTextDirection(this.#textDirection);
 		}
+		const previousTextRenderMode = graphic.getTextRenderMode();
+		graphic.setTextRenderMode(this.#textRenderMode);
 		if (this.#wordWrapWidth > 0 || text.indexOf("\n") >= 0) {
 			this.drawWrappedText(graphic, contentSize, text);
-			return;
 		}
-		const visibleText = this.applyVisibleCharacterCount(text);
-		if (!visibleText) {
-			return;
+		else {
+			const visibleText = this.applyVisibleCharacterCount(text);
+			if (visibleText) {
+				this.drawPlainText(graphic, contentSize, visibleText);
+			}
 		}
-		this.drawPlainText(graphic, contentSize, visibleText);
+		graphic.setTextRenderMode(previousTextRenderMode);
 	}
 
 	//==============================================================================
@@ -1025,6 +1030,7 @@ export class Text extends Component {
 		geometryKey.add(this.#textAlign);
 		geometryKey.add(this.#textBaseline);
 		geometryKey.add(this.#textDirection);
+		geometryKey.add(this.#textRenderMode);
 		geometryKey.add(this.#wordWrapWidth);
 		geometryKey.add(this.#wrapMode);
 		geometryKey.add(this.#lineSpacing);
@@ -1755,6 +1761,47 @@ export class Text extends Component {
 	 */
 	getTextDirection() {
 		return this.#textDirection;
+	}
+
+	//==============================================================================
+	// 글자를 그리는 방식 설정. (Graphic.setTextRenderMode 를 이 글자에만 걸기)
+	//==============================================================================
+	/**
+	 * @param { string } textRenderMode TextRenderMode 의 값. (처음은 inherit, 그리는 때의 Graphic 방식을 따른다)
+	 * @example <caption>이 글자만 거리장으로 그리기</caption>
+	 * import { Engine, EngineConfiguration, Scene, Text, TextRenderMode, Vector2, WorldNode } from "./build/vanilla.js";
+	 *
+	 * class MainScene extends Scene {
+	 * 	async load(engine) {
+	 * 		await super.load(engine);
+	 * 		const labelNode = new WorldNode();
+	 * 		labelNode.setContentSize(Vector2.create(320, 64));
+	 * 		labelNode.setLocalPosition(Vector2.create(320, 180));
+	 * 		const text = labelNode.addComponent(Text);
+	 * 		text.setText("Distance field");
+	 * 		text.setTextRenderMode(TextRenderMode.distanceField);
+	 * 		const root = this.getRoot();
+	 * 		root.addChild(labelNode);
+	 * 	}
+	 * }
+	 *
+	 * const engineConfiguration = new EngineConfiguration();
+	 * engineConfiguration.referenceResolutionSize = Vector2.create(640, 360);
+	 * const engine = new Engine(engineConfiguration);
+	 * engine.run(new MainScene());
+	 */
+	setTextRenderMode(textRenderMode) {
+		this.#textRenderMode = textRenderMode;
+	}
+
+	//==============================================================================
+	// 글자를 그리는 방식 반환.
+	//==============================================================================
+	/**
+	 * @returns { string } TextRenderMode 의 값.
+	 */
+	getTextRenderMode() {
+		return this.#textRenderMode;
 	}
 
 	//==============================================================================

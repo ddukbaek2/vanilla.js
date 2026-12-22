@@ -24,6 +24,20 @@ export async function gotoPage(page, url, options) {
 }
 
 //==============================================================================
+// 소프트웨어 렌더러(SwiftShader)로 그리는 크롬인지. (GPU 가 없는 기계, CSS 도 GPU 가 아닌 길로 칠해 흐림의 근사가 다르다)
+//==============================================================================
+export async function readIsSoftwareRenderer(browser) {
+	const page = await browser.newPage();
+	const rendererName = await page.evaluate(() => {
+		const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+		const debugExtension = webGL2RenderingContext.getExtension("WEBGL_debug_renderer_info");
+		return webGL2RenderingContext.getParameter(debugExtension !== null ? debugExtension.UNMASKED_RENDERER_WEBGL : webGL2RenderingContext.RENDERER);
+	});
+	await page.close();
+	return rendererName.includes("SwiftShader");
+}
+
+//==============================================================================
 // 브라우저를 띄운다. (puppeteer.launch 와 같은 인자, 같은 돌려줌)
 // - GPU 가 없는 기계(CI 의 리눅스, 윈도우)의 크롬은 --enable-unsafe-swiftshader 가 있어야 WebGL 을 소프트웨어(SwiftShader)로 돌린다.
 //   없으면 리눅스는 "Automatic fallback to software WebGL has been deprecated" 경고를 내고, 윈도우는 WebGL2 를 못 만든다.

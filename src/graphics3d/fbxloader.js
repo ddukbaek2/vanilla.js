@@ -459,7 +459,7 @@ export class FbxLoader extends Object {
 	//==============================================================================
 	/**
 	 * @param { object } geometryNode
-	 * @returns { object | null } 정점이나 폴리곤 배열이 없으면 null. (블렌드셰이프 Shape 같은)
+	 * @returns { object | null } 정점이나 폴리곤 배열이 없으면 null. (블렌드셰이프 Shape 같은, secondTextureCoordinates 는 UV 레이어가 둘 이상일 때 두 번째 것이고 없으면 null)
 	 */
 	interpretSingleGeometry(geometryNode) {
 		const verticesNode = geometryNode.children.find((child) => child.name === "Vertices");
@@ -505,12 +505,16 @@ export class FbxLoader extends Object {
 
 		const normalReader = this.buildLayerReader(geometryNode, "LayerElementNormal", "Normals", 3);
 		const uvReader = this.buildLayerReader(geometryNode, "LayerElementUV", "UV", 2);
+		// 2 번 UV. (라이트맵 UV, 두 번째 UV 레이어, 파일 차례로 고른다)
+		const hasSecondUv = geometryNode.children.filter((child) => child.name === "LayerElementUV").length > 1;
+		const secondUvReader = hasSecondUv ? this.buildLayerReader(geometryNode, "LayerElementUV", "UV", 2, 1) : null;
 		const materialLayer = this.buildMaterialLayer(geometryNode);
 
 		const triangleCount = cornerVertexIndices.length / 3;
 		const outputPositions = new System.Float32Array(cornerVertexIndices.length * 3);
 		const outputNormals = new System.Float32Array(cornerVertexIndices.length * 3);
 		const outputTextureCoordinates = new System.Float32Array(cornerVertexIndices.length * 2);
+		const outputSecondTextureCoordinates = secondUvReader !== null ? new System.Float32Array(cornerVertexIndices.length * 2) : null;
 		const outputOriginalVertexIndices = new System.Int32Array(cornerVertexIndices.length);
 		const materialIndexPerTriangle = new System.Int32Array(triangleCount);
 
@@ -530,6 +534,12 @@ export class FbxLoader extends Object {
 			const textureCoordinate = uvReader(originalVertexIndex, polygonVertexPosition);
 			outputTextureCoordinates[cornerIndex * 2] = textureCoordinate[0];
 			outputTextureCoordinates[cornerIndex * 2 + 1] = textureCoordinate[1];
+
+			if (secondUvReader !== null) {
+				const secondTextureCoordinate = secondUvReader(originalVertexIndex, polygonVertexPosition);
+				outputSecondTextureCoordinates[cornerIndex * 2] = secondTextureCoordinate[0];
+				outputSecondTextureCoordinates[cornerIndex * 2 + 1] = secondTextureCoordinate[1];
+			}
 		}
 
 		for (let triangleIndex = 0; triangleIndex < triangleCount; ++triangleIndex) {
@@ -540,6 +550,7 @@ export class FbxLoader extends Object {
 			positions: outputPositions,
 			normals: outputNormals,
 			textureCoordinates: outputTextureCoordinates,
+			secondTextureCoordinates: outputSecondTextureCoordinates,
 			originalVertexIndices: outputOriginalVertexIndices,
 			materialIndexPerTriangle: materialIndexPerTriangle,
 			cornerCount: cornerVertexIndices.length,
@@ -556,10 +567,11 @@ export class FbxLoader extends Object {
 	 * @param { string } layerElementName
 	 * @param { string } dataArrayName
 	 * @param { number } componentCount
+	 * @param { number } [layerOrder] 같은 이름의 레이어가 여럿일 때 파일 차례로 몇 번째 것인지. (기본 0, UV 1 은 2 번 UV)
 	 * @returns { function(number, number): number[] }
 	 */
-	buildLayerReader(geometryNode, layerElementName, dataArrayName, componentCount) {
-		const layerNode = geometryNode.children.find((child) => child.name === layerElementName);
+	buildLayerReader(geometryNode, layerElementName, dataArrayName, componentCount, layerOrder = 0) {
+		const layerNode = geometryNode.children.filter((child) => child.name === layerElementName)[layerOrder];
 		if (!layerNode) {
 			return () => {
 				const zeroVector = new System.Array(componentCount).fill(0);

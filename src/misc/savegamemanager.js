@@ -45,9 +45,9 @@ let crc32Table = null;
  * @param { string | Uint8Array } input 셀 글이나 바이트.
  * @returns { number } CRC-32 값. (0 ~ 0xFFFFFFFF)
  * @example <caption>잘 알려진 검사 값</caption>
- * import * as Experimental from "./src/experimental/experimental.js";
+ * import { calculateCrc32 } from "./build/vanilla.js";
  *
- * console.log(Experimental.calculateCrc32("123456789").toString(16));
+ * console.log(calculateCrc32("123456789").toString(16));
  */
 export function calculateCrc32(input) {
 	if (crc32Table === null) {
@@ -74,9 +74,9 @@ export function calculateCrc32(input) {
 //==============================================================================
 /**
  * @example <caption>빈 머리</caption>
- * import * as Experimental from "./src/experimental/experimental.js";
+ * import { SaveSlotInfo } from "./build/vanilla.js";
  *
- * const info = new Experimental.SaveSlotInfo();
+ * const info = new SaveSlotInfo();
  * console.log(info.slotId, info.isCorrupted);
  */
 export class SaveSlotInfo {
@@ -97,9 +97,9 @@ export class SaveSlotInfo {
 //==============================================================================
 /**
  * @example <caption>이름과 놀이 시간을 단 저장 값</caption>
- * import * as Experimental from "./src/experimental/experimental.js";
+ * import { SaveSlotOptions } from "./build/vanilla.js";
  *
- * const options = new Experimental.SaveSlotOptions();
+ * const options = new SaveSlotOptions();
  * options.name = "Chapter 1";
  * options.metadata = { playSeconds: 600 };
  * console.log(options.name, options.previewImage === "");
@@ -233,7 +233,6 @@ function createFailure(error, detail = null) {
 
 //==============================================================================
 // 세이브 슬롯 관리.
-// - 초안: 0.4.0 뒤 기능, API 가 바뀔 수 있다.
 // - 칸(slot)마다 JSON 자료 하나와 머리(이름, 저장 시각, 판, 미리보기 그림, 크기, 게임이 정한 metadata)를 둔다.
 // - 기록 꼴: "VSAVE1 <CRC-32 16진 8자>\n<머리 JSON>\n<자료 JSON>". CRC-32 는 둘째 줄부터 끝까지의 UTF-8 에 대해 셈한다.
 //   러스트 판(vanilla-engine)과 같은 꼴이라 두 엔진이 서로의 세이브를 읽는다. (같은 키를 쓰는 저장소일 때)
@@ -249,16 +248,16 @@ function createFailure(error, detail = null) {
 //==============================================================================
 /**
  * @example <caption>칸에 저장하고 판 옮겨 읽기</caption>
- * import * as Experimental from "./src/experimental/experimental.js";
+ * import { MemorySaveStorage, SaveGameManager, SaveSlotOptions } from "./build/vanilla.js";
  *
- * const saveGameManager = new Experimental.SaveGameManager("example", 2);
- * saveGameManager.setStorage(new Experimental.MemorySaveStorage());
+ * const saveGameManager = new SaveGameManager("example", 2);
+ * saveGameManager.setStorage(new MemorySaveStorage());
  * saveGameManager.addMigration(1, (data) => {
  * 	data.coins = data.gold;
  * 	delete data.gold;
  * 	return data;
  * });
- * const options = new Experimental.SaveSlotOptions();
+ * const options = new SaveSlotOptions();
  * options.name = "Forest Gate";
  * const saveResult = saveGameManager.save("slot1", { coins: 120, level: 3 }, options);
  * const loadResult = saveGameManager.load("slot1");
