@@ -93,6 +93,7 @@ try {
 		};
 		const maximumSampleCount = gl.getParameter(gl.MAX_SAMPLES);
 		outcome.maximumSampleCount = maximumSampleCount;
+		outcome.supportedSampleCountList = Array.from(gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RGBA8, gl.SAMPLES));
 		outcome.isFloatColorSupported = ToonPostProcess.isFloatColorSupported(gl);
 
 		// 엔진이 없으면 따르지 않고 처음 값.
@@ -263,7 +264,8 @@ finally {
 }
 
 // 단계 값. (낮음, 보통, 높음, 최고, src/core/qualitysettings.js 의 표)
-const expectedSampleCount = (sampleCount) => sampleCount <= result.maximumSampleCount ? sampleCount : result.maximumSampleCount;
+// 렌더 타겟은 기기가 받는 표본 수 가운데 요청 밑의 가장 큰 수로 짓고, 없으면 멀티샘플 없이 짓는다. (소프트웨어 렌더러는 4 만 받아 요청 2 는 0 이다)
+const expectedSampleCount = (sampleCount) => Math.max(0, ...result.supportedSampleCountList.filter((supportedSampleCount) => supportedSampleCount <= sampleCount));
 const floatColor = result.isFloatColorSupported;
 const levelExpectedTable = {
 	low: { sampleCount: 0, isFxaaEnabled: false, ambientOcclusion: false, ambientOcclusionResolutionScale: 0.5, bloomFloatColor: false, bloomResolutionScale: 0.5, bloomMaximumIterationCount: 0, useFloatColor: floatColor, glareStreakCount: 4, glarePassCount: 2 },

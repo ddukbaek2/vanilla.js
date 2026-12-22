@@ -12,7 +12,7 @@ import path from "node:path";
 import url from "node:url";
 import { createRequire } from "node:module";
 import { check, checkEqual, finish } from "../testcheck.mjs";
-import { gotoPage, launchBrowser } from "../chromepage.mjs";
+import { gotoPage, launchBrowser, readIsSoftwareRenderer } from "../chromepage.mjs";
 
 const require = createRequire(import.meta.url);
 const puppeteer = require("puppeteer-core");
@@ -222,8 +222,14 @@ try {
 	console.log(`견준 화소 ${comparedPixelCount}, 그림자 화소 ${shadowPixelCount}, 가장 큰 차이 ${maximumDifference}, 평균 ${meanDifference.toFixed(4)}, 2 넘게 다른 화소 ${largeDifferenceCount}`);
 	check(comparedPixelCount > 55000, `견준 화소 수 (${comparedPixelCount})`);
 	check(shadowPixelCount > 15000, `그림자 화소 수 (${shadowPixelCount})`);
-	check(maximumDifference <= 3, `크롬 CSS box-shadow 와의 가장 큰 차이 (${maximumDifference})`);
-	check(meanDifference <= 0.5, `크롬 CSS box-shadow 와의 평균 차이 (${meanDifference})`);
+	// 소프트웨어 렌더러(GPU 가 없는 기계)의 크롬은 CSS 흐림을 GPU 가 아닌 길로 칠해 근사가 다르다. (엔진 그림은 GPU 와 한 단계 안에서 같다) 그때는 CSS 와의 차이를 찍기만 하고 상한은 보지 않는다.
+	if (await readIsSoftwareRenderer(browser)) {
+		console.log("건너뜀: 소프트웨어 렌더러라 크롬 CSS box-shadow 와의 차이 상한은 보지 않음");
+	}
+	else {
+		check(maximumDifference <= 3, `크롬 CSS box-shadow 와의 가장 큰 차이 (${maximumDifference})`);
+		check(meanDifference <= 0.5, `크롬 CSS box-shadow 와의 평균 차이 (${meanDifference})`);
+	}
 
 	// 흐림 없는 그림자의 귀퉁이: 번진 꼴 왼쪽 위(36, 121) 바로 안쪽은 바탕, 모서리에서 떨어진 안쪽은 그림자 색이다.
 	const hardShadowCornerOffset = (121 * WIDTH + 36) * 4;

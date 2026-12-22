@@ -217,6 +217,7 @@ try {
 			appearNoPointSpot: appeared.sourceList.map((source) => has(source, "TOON_NO_POINT_SPOT") ? 1 : 0).join(""),
 			freshNoPointSpot: fresh.sourceList.map((source) => has(source, "TOON_NO_POINT_SPOT") ? 1 : 0).join(""),
 			freshNoPointRange: fresh.sourceList.map((source) => has(source, "TOON_NO_POINT_RANGE") ? 1 : 0).join(""),
+			isParallelCompile: gl.getExtension("KHR_parallel_shader_compile") !== null,
 			error: gl.getError(),
 		};
 	});
@@ -226,9 +227,15 @@ finally {
 	server.close();
 }
 checkEqual(result.error, 0, "GL 오류 없음");
+// 병렬 컴파일 확장이 없는 크롬(GPU 가 없는 기계의 소프트웨어 렌더러)에서는 엔진이 맡기지 않고 그 자리에서 변형을 지어 첫 프레임부터 변형으로 그린다.
+if (!result.isParallelCompile) {
+	console.log("건너뜀: 이 크롬은 KHR_parallel_shader_compile 을 주지 않아 맡기는 렌더러의 첫 프레임은 보지 않음 (소프트웨어 렌더러)");
+}
 for (const [sceneName, sceneResult] of Object.entries(result.sceneResultTable)) {
 	console.log("  " + sceneName + ": 다른 바이트 " + sceneResult.different + ", 그린 화소 " + sceneResult.drawn + ", 몸 그리기 " + sceneResult.baseDrawCount + " (버리기 문 지움 " + sceneResult.noAlphaTest + ", 점광 고리 지움 " + sceneResult.noPointLights + ", 반사광 지움 " + sceneResult.noSpecular + ")");
-	checkEqual(sceneResult.baseVariantCount, 0, sceneName + ": 맡기는 렌더러의 첫 프레임은 모든 갈래를 켠 기본 몸으로 그린다");
+	if (result.isParallelCompile) {
+		checkEqual(sceneResult.baseVariantCount, 0, sceneName + ": 맡기는 렌더러의 첫 프레임은 모든 갈래를 켠 기본 몸으로 그린다");
+	}
 	check(sceneResult.drawn > 2000, sceneName + ": 무엇인가 그렸다 (" + sceneResult.drawn + ")");
 	checkEqual(sceneResult.different, 0, sceneName + ": 변형으로 그린 화면이 기본 몸으로 그린 화면과 바이트까지 같다");
 }

@@ -87,7 +87,8 @@ async function runCase(caseOptions) {
 		const engine = new Engine(engineConfiguration);
 		const graphic = engine.getGraphic();
 		const webGL2RenderingContext = graphic.getWebGL2RenderingContext();
-		const output = { sampleCountList: [], captureList: [], drawBinding: undefined, middlePixel: null, contextAntialias: webGL2RenderingContext.getContextAttributes().antialias, screenMsaaPath: graphic.getScreenMsaaPath(), glErrorList: [] };
+		const supportedSampleCountList = Array.from(webGL2RenderingContext.getInternalformatParameter(webGL2RenderingContext.RENDERBUFFER, webGL2RenderingContext.RGB8, webGL2RenderingContext.SAMPLES));
+		const output = { sampleCountList: [], isTwoSamplesSupported: supportedSampleCountList.includes(2), captureList: [], drawBinding: undefined, middlePixel: null, contextAntialias: webGL2RenderingContext.getContextAttributes().antialias, screenMsaaPath: graphic.getScreenMsaaPath(), glErrorList: [] };
 		let isProbeRequested = false;
 		// 가장자리가 계단지는 바깥 삼각형. (엔진 2D 도형은 셰이더로 가장자리를 부드럽게 그려 MSAA 로 바뀌지 않는다)
 		let triangleProgram = null;
@@ -228,9 +229,11 @@ try {
 	check(engineOffResult.captureList[0] !== engineResult.captureList[0], "MSAA 없는 그림은 MSAA 4 그림과 다르다");
 
 	// 3. 실행 중 바꾸기.
-	check(engineResult.sampleCountList.join(",") === "4,0,2,4", "실행 중 표본 수 4 → 0 → 2 → 4 (" + engineResult.sampleCountList.join(",") + ")");
+	// 표본 2 를 받지 않는 기기(소프트웨어 렌더러는 4 만 받는다)에서는 GL 이 그 위의 수 4 로 짓는다.
+	const twoSampleCount = engineResult.isTwoSamplesSupported ? 2 : 4;
+	check(engineResult.sampleCountList.join(",") === "4,0," + twoSampleCount + ",4", "실행 중 표본 수 4 → 0 → 2 → 4 (" + engineResult.sampleCountList.join(",") + ")");
 	check(engineResult.captureList[1] === engineOffResult.captureList[0], "실행 중 0 으로 바꾸면 antialias false 로 지은 엔진과 같다");
-	check(engineResult.captureList[2] !== engineResult.captureList[1] && engineResult.captureList[2] !== engineResult.captureList[0], "표본 2 는 0, 4 와 다르다");
+	check(engineResult.captureList[2] !== engineResult.captureList[1] && (engineResult.captureList[2] !== engineResult.captureList[0]) === engineResult.isTwoSamplesSupported, "표본 2 는 0, 4 와 다르다 (2 를 받지 않는 기기에서는 4 와 같다)");
 	check(engineResult.captureList[3] === engineResult.captureList[0], "다시 4 로 바꾸면 처음과 같다");
 
 	// 4. 화면 판을 캔버스처럼 보이기.
