@@ -1043,35 +1043,40 @@ float readLocalShadow(int slot, vec3 position, vec3 normal) {
 	vec3 forward = forwardFar.xyz;
 	vec3 up = upTangent.xyz;
 	float tangent = upTangent.w;
-	if (tangent <= 0.0) {
-		vec3 magnitude = abs(toPoint);
-		if (magnitude.x >= magnitude.y && magnitude.x >= magnitude.z) {
-			forward = vec3(toPoint.x >= 0.0 ? 1.0 : -1.0, 0.0, 0.0);
-			up = vec3(0.0, 1.0, 0.0);
-			tile += toPoint.x >= 0.0 ? 0.0 : 1.0;
-		}
-		else if (magnitude.y >= magnitude.z) {
-			forward = vec3(0.0, toPoint.y >= 0.0 ? 1.0 : -1.0, 0.0);
-			up = vec3(0.0, 0.0, 1.0);
-			tile += toPoint.y >= 0.0 ? 2.0 : 3.0;
-		}
-		else {
-			forward = vec3(0.0, 0.0, toPoint.z >= 0.0 ? 1.0 : -1.0);
-			up = vec3(0.0, 1.0, 0.0);
-			tile += toPoint.z >= 0.0 ? 4.0 : 5.0;
-		}
-		tangent = 1.0;
-	}
 	float near = lightPosition.w;
 	float far = forwardFar.w;
 	float tileSize = localShadowAtlas.y;
 	float texel = localShadowAtlas.z;
+	bool isPointLight = tangent <= 0.0;
 	float along = dot(forward, toPoint);
+	if (isPointLight) {
+		vec3 magnitude = abs(toPoint);
+		along = max(magnitude.x, max(magnitude.y, magnitude.z));
+		tangent = 1.0;
+	}
 	if (along <= near || along >= far) {
 		return 1.0;
 	}
 	float slope = 1.0 - clamp(dot(normal, -normalize(toPoint)), 0.0, 1.0);
 	vec3 offsetPoint = toPoint + normal * (2.0 * along * tangent * texel / tileSize) * (1.0 + 3.0 * slope);
+	if (isPointLight) {
+		vec3 magnitude = abs(offsetPoint);
+		if (magnitude.x >= magnitude.y && magnitude.x >= magnitude.z) {
+			forward = vec3(offsetPoint.x >= 0.0 ? 1.0 : -1.0, 0.0, 0.0);
+			up = vec3(0.0, 1.0, 0.0);
+			tile += offsetPoint.x >= 0.0 ? 0.0 : 1.0;
+		}
+		else if (magnitude.y >= magnitude.z) {
+			forward = vec3(0.0, offsetPoint.y >= 0.0 ? 1.0 : -1.0, 0.0);
+			up = vec3(0.0, 0.0, 1.0);
+			tile += offsetPoint.y >= 0.0 ? 2.0 : 3.0;
+		}
+		else {
+			forward = vec3(0.0, 0.0, offsetPoint.z >= 0.0 ? 1.0 : -1.0);
+			up = vec3(0.0, 1.0, 0.0);
+			tile += offsetPoint.z >= 0.0 ? 4.0 : 5.0;
+		}
+	}
 	along = max(dot(forward, offsetPoint), near);
 	vec3 right = cross(forward, up);
 	vec2 projected = vec2(dot(right, offsetPoint), dot(up, offsetPoint)) / (along * tangent);
