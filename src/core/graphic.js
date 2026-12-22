@@ -1114,6 +1114,7 @@ export class Graphic extends Object {
 	/** @private @type { ShaderProgram | null } */ #particleBlendShaderProgram; // 파티클 셰이더 섞기 전용. (지연 생성)
 	/** @private @type { Map<number, object> } */ #backdropTargetTable; // 그릴 영역 아래를 떠 올 칸. (텍스처 형식 → { texture, framebuffer, width, height })
 	/** @private @type { Map<WebGLFramebuffer | null, number> } */ #framebufferFormatTable; // 프레임버퍼마다 색 텍스처 형식. (프레임마다 잊는다)
+	/** @private @type { boolean | null } */ #isCanvasBlitToRgb8Allowed; // 캔버스를 RGB8 칸으로 옮길 수 있는지. (처음 떠 올 때 한 번 옮겨 보고 컨텍스트가 사는 동안 기억한다, null 이면 아직)
 	/** @private @type { object | null } */ #layerTarget; // 바꿔 끼운 셰이더로 먼저 그려 둘 칸. ({ texture, framebuffer, width, height }, 지연 생성)
 	/** @private @type { object[] } */ #opacityLayerStack; // 열린 투명도 층. ({ target, previousFramebuffer, globalAlpha }, beginOpacityLayer 가 쌓는다)
 	/** @private @type { object[] } */ #opacityLayerTargetPool; // 다 쓴 투명도 층 칸. ({ texture, framebuffer, stencilRenderbuffer, width, height }, 다시 쓴다)
@@ -1370,6 +1371,7 @@ export class Graphic extends Object {
 		this.#particleBlendShaderProgram = null;
 		this.#backdropTargetTable = new Map();
 		this.#framebufferFormatTable = new Map();
+		this.#isCanvasBlitToRgb8Allowed = null;
 		this.#layerTarget = null;
 		this.#opacityLayerStack = [];
 		this.#opacityLayerTargetPool = [];
@@ -2418,9 +2420,15 @@ export class Graphic extends Object {
 		let internalFormat = this.#framebufferFormatTable.get(framebuffer);
 		if (internalFormat === undefined) {
 			internalFormat = this.readFramebufferFormat(framebuffer);
-			// 알파 없는 기본 프레임버퍼라도 RGB8 칸으로 옮기기를 막는 기기가 있어 처음 한 번 옮겨 보고 막히면 RGBA8 로 떠 온다.
-			if (internalFormat === this.getWebGL2RenderingContext().RGB8 && !this.isBlitToFormatAllowed(framebuffer, internalFormat)) {
-				internalFormat = this.getWebGL2RenderingContext().RGBA8;
+			// 알파 없는 캔버스라도 RGB8 칸으로 옮기기를 막는 기기가 있어 처음 한 번 옮겨 보고 막히면 RGBA8 로 떠 온다.
+			// 형식 표는 프레임마다 잊지만 이 답은 캔버스가 바뀌지 않으니 기억한다. (getError 는 GPU 를 기다린다) 엔진 화면 판과 렌더 타겟은 형식이 같은 칸이라 늘 된다.
+			if (internalFormat === this.getWebGL2RenderingContext().RGB8 && framebuffer === null && this.#webGLStateCache.getScreenFramebuffer() === null) {
+				if (this.#isCanvasBlitToRgb8Allowed === null) {
+					this.#isCanvasBlitToRgb8Allowed = this.isBlitToFormatAllowed(framebuffer, internalFormat);
+				}
+				if (!this.#isCanvasBlitToRgb8Allowed) {
+					internalFormat = this.getWebGL2RenderingContext().RGBA8;
+				}
 			}
 			this.#framebufferFormatTable.set(framebuffer, internalFormat);
 		}
@@ -2438,7 +2446,7 @@ export class Graphic extends Object {
 	}
 
 	//==============================================================================
-	// 프레임버퍼를 그 형식의 칸으로 blitFramebuffer 할 수 있는지. (1 화소 칸에 옮겨 보고 GL 오류를 읽는다, 형식을 처음 고를 때 한 번)
+	// 프레임버퍼를 그 형식의 칸으로 blitFramebuffer 할 수 있는지. (1 화소 칸에 옮겨 보고 GL 오류를 읽는다, 컨텍스트마다 처음 한 번)
 	// - 알파 없는 멀티샘플 기본 프레임버퍼(alpha: false, antialias)를 RGB8 칸으로 푸는 옮기기를 맥 인텔 GPU 의 ANGLE Metal(크롬 159, UHD Graphics 630)이
 	//   INVALID_OPERATION 으로 막는다. (RGBA8 칸은 된다) 막히면 칸이 비어 뒤 흐림이 검은 판을 흐렸다.
 	//==============================================================================
@@ -2731,6 +2739,7 @@ export class Graphic extends Object {
 		this.#particleBlendShaderProgram = null;
 		this.#backdropTargetTable.clear();
 		this.#framebufferFormatTable.clear();
+		this.#isCanvasBlitToRgb8Allowed = null;
 		this.#layerTarget = null;
 		this.#backdropBlurRenderer = null;
 		this.#opacityLayerStack = [];

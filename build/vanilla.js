@@ -5547,7 +5547,9 @@ uniform highp sampler2D sourceImage;
 out vec4 fragmentColor;
 void main() {
 	vec4 color = texelFetch(sourceImage, ivec2(gl_FragCoord.xy), 0);
-	fragmentColor = vec4(color.rgb * color.a, color.a);
+	// 8 \uBE44\uD2B8 \uC815\uC218\uB85C \uB418\uB3CC\uB824 \uACF1\uD558\uACE0 \uC9C1\uC811 \uBC18\uC62C\uB9BC\uD55C\uB2E4. (\uD310\uC5D0 \uC4F8 \uB54C\uC758 \uBC18\uC62C\uB9BC\uC740 GPU \uB9C8\uB2E4 \uACBD\uACC4 \uAC00\uAE4C\uC774\uC5D0\uC11C \uD55C \uB2E8\uACC4 \uAC08\uB9B0\uB2E4)
+	vec4 bytes = floor(color * 255.0 + 0.5);
+	fragmentColor = vec4(floor(bytes.rgb * bytes.a / 255.0 + 0.5), bytes.a) / 255.0;
 }
 `;
 var PREMULTIPLY_DISABLED_CAPABILITY_NAME_LIST = ["BLEND", "SCISSOR_TEST", "DEPTH_TEST", "STENCIL_TEST", "CULL_FACE", "DITHER", "RASTERIZER_DISCARD", "SAMPLE_ALPHA_TO_COVERAGE", "SAMPLE_COVERAGE", "POLYGON_OFFSET_FILL"];
@@ -9747,6 +9749,7 @@ var Graphic = class extends Object2 {
   #particleBlendShaderProgram;
   #backdropTargetTable;
   #framebufferFormatTable;
+  #isCanvasBlitToRgb8Allowed;
   #layerTarget;
   #opacityLayerStack;
   #opacityLayerTargetPool;
@@ -9956,6 +9959,7 @@ var Graphic = class extends Object2 {
     this.#particleBlendShaderProgram = null;
     this.#backdropTargetTable = /* @__PURE__ */ new Map();
     this.#framebufferFormatTable = /* @__PURE__ */ new Map();
+    this.#isCanvasBlitToRgb8Allowed = null;
     this.#layerTarget = null;
     this.#opacityLayerStack = [];
     this.#opacityLayerTargetPool = [];
@@ -10514,8 +10518,13 @@ var Graphic = class extends Object2 {
     let internalFormat = this.#framebufferFormatTable.get(framebuffer);
     if (internalFormat === void 0) {
       internalFormat = this.readFramebufferFormat(framebuffer);
-      if (internalFormat === this.getWebGL2RenderingContext().RGB8 && !this.isBlitToFormatAllowed(framebuffer, internalFormat)) {
-        internalFormat = this.getWebGL2RenderingContext().RGBA8;
+      if (internalFormat === this.getWebGL2RenderingContext().RGB8 && framebuffer === null && this.#webGLStateCache.getScreenFramebuffer() === null) {
+        if (this.#isCanvasBlitToRgb8Allowed === null) {
+          this.#isCanvasBlitToRgb8Allowed = this.isBlitToFormatAllowed(framebuffer, internalFormat);
+        }
+        if (!this.#isCanvasBlitToRgb8Allowed) {
+          internalFormat = this.getWebGL2RenderingContext().RGBA8;
+        }
       }
       this.#framebufferFormatTable.set(framebuffer, internalFormat);
     }
@@ -10710,6 +10719,7 @@ var Graphic = class extends Object2 {
     this.#particleBlendShaderProgram = null;
     this.#backdropTargetTable.clear();
     this.#framebufferFormatTable.clear();
+    this.#isCanvasBlitToRgb8Allowed = null;
     this.#layerTarget = null;
     this.#backdropBlurRenderer = null;
     this.#opacityLayerStack = [];

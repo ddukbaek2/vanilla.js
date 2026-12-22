@@ -414,5 +414,6 @@ const sideFraction = result.faceSideLight.litCount / result.faceSideLight.panelC
 check(sideFraction > 0.45 && sideFraction < 0.55, "해가 옆(90 도)이면 판이 반쯤 밝음 (" + (sideFraction * 100).toFixed(1) + "%)");
 check(result.facePlainSide.brightest - result.facePlainSide.darkest < 3, "얼굴 맵을 주지 않은 판은 해가 옆이어도 고른 밝기 (" + result.facePlainSide.darkest + " ~ " + result.facePlainSide.brightest + ")");
 console.log("  좌우 거울: 해 +60 도 대 -60 도 다른 화소 " + result.faceMirror.differentCount + " (가장 큰 차 " + result.faceMirror.largestDifference + "), +90 도 대 -90 도 " + result.faceSideMirror.differentCount + " (가장 큰 차 " + result.faceSideMirror.largestDifference + ")");
-check(result.faceMirror.differentCount === 0 && result.faceSideMirror.differentCount === 0, "해가 오른쪽일 때와 왼쪽일 때 화면이 좌우로 뒤집혀 맞음");
+// 실수 셈의 차례가 좌우에서 달라 반올림이 GPU 에 따라 한 단계 갈린다.
+check(result.faceMirror.largestDifference <= 1 && result.faceSideMirror.largestDifference <= 1, "해가 오른쪽일 때와 왼쪽일 때 화면이 좌우로 뒤집혀 맞음");
 console.log("툰 그늘 색 텍스처, 얼굴 그림자 맵, 머리카락 하이라이트 크롬 시험 통과 (" + checkCount + " 검사)");

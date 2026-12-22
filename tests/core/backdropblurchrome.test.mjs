@@ -7,6 +7,7 @@
 // - 허용치: 엔진은 스키아와 같은 단계, 같은 칸 크기로 줄여 흐리지만 셰이더의 무게 셈(쌍선형 두 텍셀 묶기)과 8 비트 칸의 반올림이 조금 달라
 //   줄이는 판에서 1 ~ 2 단계 차이가 난다. (맥 크롬 159 에서 줄이지 않는 시그마 2 는 0, 줄이는 판은 가장 큰 차이 2, 평균 0.32 이하)
 //   판마다 가장 큰 차이와 평균 차이를 따로 본다. (값은 아래 CASE_LIST 의 maximumDifference, meanDifference)
+// - 화면을 떠 올 칸의 형식 확인(getError, GPU 를 기다린다)은 첫 프레임에만 한다. 둘째 프레임부터 다섯째까지 부른 횟수가 늘지 않는다.
 // - 판 밖 화소는 바이트까지 같다. 시그마 0 인 판은 아무것도 깔지 않는다. 품질 설정으로 끄면 대신 칠할 색을 칠한다.
 // - 크롬 경로는 CHROME_PATH 로 바꿀 수 있다. puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
 //==============================================================================
@@ -56,6 +57,13 @@ const parameters = new URLSearchParams(location.search);
 const mode = parameters.get("mode") ?? "blur";
 const CAPTURE_DRAWN_FRAME_COUNT = 5;
 let drawnFrameCount = 0;
+let errorReadCount = 0;
+let firstFrameErrorReadCount = 0;
+const originalGetError = WebGL2RenderingContext.prototype.getError;
+WebGL2RenderingContext.prototype.getError = function () {
+	errorReadCount += 1;
+	return originalGetError.call(this);
+};
 function createBoxNode(parentNode, x, y, width, height) {
 	const node = new WorldNode();
 	parentNode.addChild(node);
@@ -95,12 +103,16 @@ class BlurScene extends Scene {
 	}
 	draw(graphic) {
 		drawnFrameCount += 1;
+		if (drawnFrameCount === 2) {
+			firstFrameErrorReadCount = errorReadCount;
+		}
 		graphic.setBackdropBlurEnabled(mode !== "fallback");
 		if (drawnFrameCount === CAPTURE_DRAWN_FRAME_COUNT) {
 			window.capturePromise = engine.requestFrameCapture(engine.getFrameNumber());
 		}
 		super.draw(graphic);
 		if (drawnFrameCount === CAPTURE_DRAWN_FRAME_COUNT) {
+			window.laterErrorReadCount = errorReadCount - firstFrameErrorReadCount;
 			window.drawCallCount = graphic.getLastFrameDrawCallCount();
 		}
 	}
@@ -200,6 +212,7 @@ async function captureEngineScreen(mode, deviceScaleFactor) {
 	const engineDataUrl = await enginePage.evaluate(() => window.capturePromise);
 	const engineResult = await enginePage.evaluate(decodeImageInPage, engineDataUrl);
 	engineResult.drawCallCount = await enginePage.evaluate(() => window.drawCallCount);
+	engineResult.laterErrorReadCount = await enginePage.evaluate(() => window.laterErrorReadCount);
 	await enginePage.close();
 	checkEqual(errorList.join("\n"), "", "엔진 장면 오류 (" + mode + ")");
 	checkEqual(engineResult.width, WIDTH * deviceScaleFactor, "엔진 화면 폭 (" + mode + ")");
@@ -292,6 +305,7 @@ try {
 		fs.writeFileSync(process.env.SCREEN_DUMP_PATH, Buffer.from(engineResult.pixels));
 	}
 	compareScreens(engineResult, cssResult, 1);
+	checkEqual(engineResult.laterErrorReadCount, 0, "둘째 프레임부터 getError 를 부르지 않는다");
 	console.log(`드로 콜 흐림 ${engineResult.drawCallCount}, 판 없음 ${noneResult.drawCallCount}`);
 
 	// 화소 비율 2. (시그마가 변환 배율만큼 화소로 커진다, 크롬도 기기 화소로 흐린다)

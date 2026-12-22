@@ -22,7 +22,9 @@ uniform highp sampler2D sourceImage;
 out vec4 fragmentColor;
 void main() {
 	vec4 color = texelFetch(sourceImage, ivec2(gl_FragCoord.xy), 0);
-	fragmentColor = vec4(color.rgb * color.a, color.a);
+	// 8 비트 정수로 되돌려 곱하고 직접 반올림한다. (판에 쓸 때의 반올림은 GPU 마다 경계 가까이에서 한 단계 갈린다)
+	vec4 bytes = floor(color * 255.0 + 0.5);
+	fragmentColor = vec4(floor(bytes.rgb * bytes.a / 255.0 + 0.5), bytes.a) / 255.0;
 }
 `;
 // 알파를 곱해 옮기는 동안 끄는 GL 기능. (끝나면 앞 상태로 되돌린다)
