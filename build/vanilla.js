@@ -47442,10 +47442,20 @@ var ToonRenderer = class extends Renderer3D {
       return false;
     }
     if (readMaterialSamplerCount(material) + TOON_FULL_BUILTIN_SAMPLER_COUNT > TOON_MAXIMUM_SOLID_SAMPLERS) {
-      this.reportSamplerLimit(material, TOON_DRAW_FEATURE_ALL, TOON_LIGHT_FEATURE_ALL, false);
+      this.warnFullBodySamplerLimit(material);
       return false;
     }
     return true;
+  }
+  warnFullBodySamplerLimit(material) {
+    const key = `${material !== null ? material.getId() : 0}/full`;
+    if (this.#programCache.isSamplerLimitReported(key)) {
+      return;
+    }
+    const materialSamplerCount = readMaterialSamplerCount(material);
+    const name = material !== null && material.getName() !== "" ? material.getName() : `${material !== null ? material.getId() : 0}`;
+    System105.console.warn(`ToonRenderer: \uBA38\uD2F0\uB9AC\uC5BC ${name} \uC740 \uBAA8\uB4E0 \uAE30\uB2A5\uC744 \uCF20 \uBAB8 \uC170\uC774\uB354\uC758 \uC0D8\uD50C\uB7EC\uAC00 ${materialSamplerCount + TOON_FULL_BUILTIN_SAMPLER_COUNT} \uAC1C\uB85C \uD55C\uB3C4 ${TOON_MAXIMUM_SOLID_SAMPLERS} \uAC1C\uB97C \uB118\uC5B4 \uADF8 \uBAB8\uC744 \uBBF8\uB9AC \uC9D3\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4. \uADF8\uB9AC\uAE30\uB9C8\uB2E4 \uCF20 \uAE30\uB2A5\uB9CC \uB123\uC740 \uBAB8\uC744 \uCC98\uC74C \uADF8\uB9B4 \uB54C \uC9C0\uC5B4 \uADF8\uB9BD\uB2C8\uB2E4. (\uBA38\uD2F0\uB9AC\uC5BC \uD14D\uC2A4\uCC98 ${materialSamplerCount} \uAC1C, \uB0B4\uC7A5 ${TOON_FULL_BUILTIN_SAMPLER_COUNT} \uAC1C)`);
+    this.#programCache.addSamplerLimitReport(key);
   }
   reportSamplerLimit(material, featureMask, lightFeatureMask, isAmbientOcclusionDropped) {
     const key = `${material !== null ? material.getId() : 0}/${featureMask & TOON_DRAW_FEATURE_ALL}/${lightFeatureMask}/${isAmbientOcclusionDropped ? 1 : 0}`;

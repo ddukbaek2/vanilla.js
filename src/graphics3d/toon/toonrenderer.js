@@ -3630,7 +3630,7 @@ export class ToonRenderer extends Renderer3D {
 	 * @param { ToonMaterial | null } material - 미리 지을 머티리얼. (null 이면 기본 프로그램)
 	 * @param { ToonInstanceLayout | null } [instanceLayout] - 함께 쓸 인스턴스 꼴. (기본 null)
 	 * @param { boolean } [isMorphed] - 모프 타깃을 넣은 프로그램 칸(몸, 바깥선, 그림자 깊이)을 지을지. (기본 false, 모프 가중치를 쓸 모형은 참으로도 한 번 부른다)
-	 * @returns { boolean } 짓지 못하면 false. (머티리얼 텍스처와 모든 갈래의 내장 샘플러를 더해 TOON_MAXIMUM_SOLID_SAMPLERS 를 넘어도 false 이고 무엇이 몇 개인지 알린다, 이때 바깥선과 그림자 깊이는 짓고 몸은 그리기마다 켠 갈래만 지어 그린다)
+	 * @returns { boolean } 짓지 못하면 false. (머티리얼 텍스처와 모든 갈래의 내장 샘플러를 더해 TOON_MAXIMUM_SOLID_SAMPLERS 를 넘어도 false 이고 무엇이 몇 개인지 콘솔에 경고한다, 이때 바깥선과 그림자 깊이는 짓고 몸은 그리기마다 켠 갈래만 지어 그린다)
 	 * @example <caption>불러오는 동안 머티리얼 프로그램을 미리 짓기</caption>
 	 * import { ToonRenderer } from "./vanilla.js";
 	 * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
@@ -3657,10 +3657,29 @@ export class ToonRenderer extends Renderer3D {
 			return false;
 		}
 		if (readMaterialSamplerCount(material) + TOON_FULL_BUILTIN_SAMPLER_COUNT > TOON_MAXIMUM_SOLID_SAMPLERS) {
-			this.reportSamplerLimit(material, TOON_DRAW_FEATURE_ALL, TOON_LIGHT_FEATURE_ALL, false);
+			this.warnFullBodySamplerLimit(material);
 			return false;
 		}
 		return true;
+	}
+
+	//==============================================================================
+	// 모든 갈래를 켠 몸이 샘플러 한도를 넘어 미리 짓지 않은 것 경고하기. (머티리얼마다 한 번)
+	// - 그리기는 켠 갈래만 지은 몸으로 되므로 오류가 아니다. (그리기 하나가 켠 갈래로도 넘으면 reportSamplerLimit 이 오류로 알린다)
+	//==============================================================================
+	/**
+	 * @param { ToonMaterial | null } material - 머티리얼.
+	 * @private
+	 */
+	warnFullBodySamplerLimit(material) {
+		const key = `${material !== null ? material.getId() : 0}/full`;
+		if (this.#programCache.isSamplerLimitReported(key)) {
+			return;
+		}
+		const materialSamplerCount = readMaterialSamplerCount(material);
+		const name = material !== null && material.getName() !== "" ? material.getName() : `${material !== null ? material.getId() : 0}`;
+		System.console.warn(`ToonRenderer: 머티리얼 ${name} 은 모든 기능을 켠 몸 셰이더의 샘플러가 ${materialSamplerCount + TOON_FULL_BUILTIN_SAMPLER_COUNT} 개로 한도 ${TOON_MAXIMUM_SOLID_SAMPLERS} 개를 넘어 그 몸을 미리 짓지 않습니다. 그리기마다 켠 기능만 넣은 몸을 처음 그릴 때 지어 그립니다. (머티리얼 텍스처 ${materialSamplerCount} 개, 내장 ${TOON_FULL_BUILTIN_SAMPLER_COUNT} 개)`);
+		this.#programCache.addSamplerLimitReport(key);
 	}
 
 	//==============================================================================

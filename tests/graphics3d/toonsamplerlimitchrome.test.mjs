@@ -3,7 +3,7 @@
 // - 머티리얼 텍스처(유니폼 조각의 sampler)와 그 그리기가 켠 내장 샘플러를 더해 TOON_MAXIMUM_SOLID_SAMPLERS(16)를 넘는 그리기는
 //   기기와 상관없이 짓지 않고 건너뛰며(그림자, 바깥선, 몸 모두) 엔진 오류 길(shaderBuildFailed)로 무엇이 몇 개인지 한 번 알린다.
 // - 넘지 않는 그리기는 그대로 그린다. 모든 갈래를 켠 몸이 한도를 넘는 머티리얼도 그리기가 켠 갈래가 적으면 그 갈래만 지은 몸으로 그린다.
-// - 모서리 어둠 샘플러를 더해야 넘는 그리기는 모서리 어둠 없이 그리고 알린다. prepareMaterial 은 모든 갈래를 켠 몸이 넘으면 false 와 알림이다.
+// - 모서리 어둠 샘플러를 더해야 넘는 그리기는 모서리 어둠 없이 그리고 알린다. prepareMaterial 은 모든 갈래를 켠 몸이 넘으면 false 와 콘솔 경고이고, 그리기는 되므로 오류 길로는 알리지 않는다.
 // - 컨트롤 텍스처(controlTexture, 머리카락 이동을 켠 그리기)도 내장 샘플러로 센다. 옛 꼴 hairShiftTexture 로 그린 넘는 그리기도 같은 셈으로 건너뛴다.
 //   puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
 //==============================================================================
@@ -212,8 +212,13 @@ try {
 		const ambientOcclusionErrors = errorList.slice(errorCountAfterNarrow);
 		// 5. prepareMaterial 과 프로그램 반환.
 		const errorCountBeforePrepare = errorList.length;
+		const prepareWarnings = [];
+		const originalWarn = console.warn;
+		console.warn = (...argumentList) => prepareWarnings.push(argumentList.join(" "));
 		const prepareWide = renderer.prepareMaterial(wide.material);
+		renderer.prepareMaterial(wide.material);
 		const prepareNarrow = renderer.prepareMaterial(narrow.material);
+		console.warn = originalWarn;
 		const prepareErrors = errorList.slice(errorCountBeforePrepare);
 		return {
 			limit: TOON_MAXIMUM_SOLID_SAMPLERS,
@@ -238,6 +243,7 @@ try {
 			prepareWide: prepareWide,
 			prepareNarrow: prepareNarrow,
 			prepareErrors: prepareErrors,
+			prepareWarnings: prepareWarnings,
 			wideSolidProgram: renderer.getSolidProgram(wide.material) !== null,
 			wideOutlineProgram: renderer.getOutlineProgram(wide.material) !== null,
 			error: gl.getError(),
@@ -266,7 +272,8 @@ check(result.ambientOcclusionErrors.length === 1 && result.ambientOcclusionError
 check(result.ambientOcclusionSkippedDrawCount === 1 && result.plainSkippedDrawCount === 0, "프레임 통계의 모서리 어둠 건너뛴 그리기 수 (" + result.ambientOcclusionSkippedDrawCount + ", " + result.plainSkippedDrawCount + ")");
 check(result.reducedSamplerCount === 16 && result.reducedSkippedDrawCount === 0, "품질 덜기로 매트캡을 덜면 모서리 어둠을 건너뛰지 않음 (" + result.reducedSamplerCount + ", " + result.reducedSkippedDrawCount + ")");
 check(result.prepareWide === false && result.prepareNarrow === true, "prepareMaterial 은 모든 갈래를 켠 몸이 넘으면 false (" + result.prepareWide + ", " + result.prepareNarrow + ")");
-check(result.prepareErrors.length === 1 && result.prepareErrors[0].name.includes("wideProbe"), "prepareMaterial 이 넘는 것을 알림");
+check(result.prepareErrors.length === 0, "prepareMaterial 은 그리기가 되므로 오류 길로 알리지 않음 (" + result.prepareErrors.length + ")");
+check(result.prepareWarnings.length === 1 && result.prepareWarnings[0].includes("wideProbe"), "prepareMaterial 이 넘는 것을 한 번 경고 (" + result.prepareWarnings.length + ")");
 check(!result.wideSolidProgram && result.wideOutlineProgram, "모든 갈래를 켠 몸이 넘는 머티리얼은 몸 프로그램 없이 바깥선과 그림자 깊이만 지음");
 check(result.error === 0, "GL 오류 없음 (" + result.error + ")");
 console.log("툰 몸 조각 셰이더 샘플러 한도 크롬 시험 통과 (" + checkCount + " 검사)");
