@@ -5935,6 +5935,7 @@ var ATLAS_PAGE_SIZE = 1024;
 var MAXIMUM_ATLAS_PAGE_COUNT = 8;
 var SUBPIXEL_SLOT_COUNT = 8;
 var MAXIMUM_ATLAS_FONT_SIZE = 256;
+var CHUNK_END_TOLERANCE = 0.5;
 var STROKE_MITER_LIMIT = 10;
 var RIGHT_TO_LEFT_PATTERN = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF\u{10800}-\u{10FFF}\u{1E800}-\u{1EFFF}]/u;
 var JOINING_CLUSTER_PATTERN = /^[\p{L}\p{M}]/u;
@@ -6304,7 +6305,7 @@ var TextStringTextureCache = class extends Object2 {
       return null;
     }
     const chunks = this.splitTextChunks(text, scaledFontString, textDirection);
-    this.measureChunkPositions(text, chunks, scaledFontString);
+    this.measureChunkPositions(text, chunks, scaledFontString, scaledTextMetrics.width);
     const strokeCellPadding = ceil(lineWidth * scale * STROKE_MITER_LIMIT / 2) + 2 + (isDistanceField ? DISTANCE_FIELD_PADDING : 0);
     const cellPadding = mode === "stroke" ? strokeCellPadding : scaledPadding + 1;
     const isNearest = !this.#isTextAntialiasEnabled;
@@ -6440,23 +6441,35 @@ var TextStringTextureCache = class extends Object2 {
     }
     return chunks;
   }
-  measureChunkPositions(text, chunks, scaledFontString) {
+  measureChunkPositions(text, chunks, scaledFontString, textWidth) {
     if (chunks.length === 1 && chunks[0].isWholeText) {
       return;
     }
+    const pairEnd = this.stackChunkPositions(text, chunks, scaledFontString, false);
+    if (abs(pairEnd - textWidth) > CHUNK_END_TOLERANCE) {
+      this.stackChunkPositions(text, chunks, scaledFontString, true);
+    }
+  }
+  stackChunkPositions(text, chunks, scaledFontString, isPrefixMeasured) {
     let previousClusterText = null;
     let previousPosition = 0;
+    let endPosition = 0;
     for (const chunk of chunks) {
       const positions = [];
       let clusterStart = chunk.start;
       for (const clusterEnd of chunk.clusterEnds) {
         const clusterText = text.substring(clusterStart, clusterEnd);
         let position = 0;
+        const clusterWidth = this.measureLayoutText(scaledFontString, clusterText).width;
         if (previousClusterText !== null) {
-          const pairWidth = this.measureLayoutText(scaledFontString, previousClusterText + clusterText).width;
-          const clusterWidth = this.measureLayoutText(scaledFontString, clusterText).width;
-          position = System20.Math.fround(previousPosition + System20.Math.fround(pairWidth - clusterWidth));
+          if (isPrefixMeasured) {
+            position = System20.Math.fround(this.#layoutCanvasRenderingContext.measureText(text.substring(0, clusterEnd)).width - clusterWidth);
+          } else {
+            const pairWidth = this.measureLayoutText(scaledFontString, previousClusterText + clusterText).width;
+            position = System20.Math.fround(previousPosition + System20.Math.fround(pairWidth - clusterWidth));
+          }
         }
+        endPosition = position + clusterWidth;
         positions.push(position);
         previousClusterText = clusterText;
         previousPosition = position;
@@ -6464,6 +6477,7 @@ var TextStringTextureCache = class extends Object2 {
       }
       chunk.positions = positions;
     }
+    return endPosition;
   }
   measureLayoutText(scaledFontString, text) {
     const layoutCanvasRenderingContext = this.#layoutCanvasRenderingContext;
