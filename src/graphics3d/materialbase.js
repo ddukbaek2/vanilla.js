@@ -3,6 +3,7 @@
 //==============================================================================
 const System = globalThis;
 import { Object } from "../base/object.js";
+import { CompareFunction, StencilState, readCompareFunctionIndex } from "./stencilstate.js";
 
 
 //==============================================================================
@@ -58,10 +59,11 @@ let nextMaterialId = 1;
 
 //==============================================================================
 // 재질 바탕. (모든 셰이딩 모형의 재질이 같이 드는 상태, LitMaterial, UnlitMaterial, ToonMaterial 이 상속한다)
-// - 그리기 차례(renderQueue), 섞는 방식, 면 버리기, 깊이 시험과 쓰기, 알파 시험 문턱, 재질 키워드, 셰이더 조각, 그림자 드리움과 받음, 간접광 받는 길, 안개 받음, 번호와 바뀜 차례 번호를 든다.
+// - 그리기 차례(renderQueue), 섞는 방식, 면 버리기, 깊이 시험과 비교와 쓰기, 스텐실, 알파 시험 문턱, 재질 키워드, 셰이더 조각, 그림자 드리움과 받음, 간접광 받는 길, 안개 받음, 번호와 바뀜 차례 번호를 든다.
 //   유니티 Material(renderQueue, EnableKeyword), 언리얼 Blend Mode 와 Two Sided, 고도 BaseMaterial3D, three.js Material(side, depthTest, depthWrite, alphaTest) 의 공통 칸과 같은 자리다.
 // - 그리기 줄(DrawQueue3D)이 그리기 차례 값(renderQueue)과 그림자 드리움(castsShadow)을 읽는다.
 //   셰이더를 든 재질(getShader 가 null 이 아닌 LitMaterial, UnlitMaterial)은 나머지 값(섞는 방식, 면 버리기, 깊이 시험과 쓰기, 알파 시험 문턱, 키워드, 그림자 받음, 안개 받음)도 렌더러가 읽는다. 그리기 꼴이 준 blendMode 와 alphaCutoff 가 재질 값보다 먼저다.
+//   스텐실(setStencilState)과 깊이 비교(setDepthCompare)는 ToonMaterial 도 렌더러가 읽는다. 그리기 꼴의 stencilState, depthCompare, renderQueue, depthWrite 가 재질 값보다 먼저다.
 //   ToonMaterial 의 나머지 값은 담아 두기만 한다. (툰 그리기는 렌더러와 그리기 꼴(drawMesh 의 options)이 정한다)
 // - 셰이더 조각(uniformChunk, surfaceChunk, lightChunk, vertexChunk)과 이름은 생성 때 받고 바뀌지 않는다. (ToonMaterial 이 몸 셰이더에 끼운다, 렌더러가 번호로 프로그램을 캐시한다)
 // - 값을 바꾸는 함수는 값이 실제로 바뀔 때만 바뀜 차례 번호(getVersion)를 하나 올린다.
@@ -96,6 +98,8 @@ export class MaterialBase extends Object {
 	/** @private @type { string } */ #cullMode;
 	/** @private @type { boolean } */ #depthTest;
 	/** @private @type { boolean } */ #depthWrite;
+	/** @private @type { string } */ #depthCompare; // 깊이 비교. (CompareFunction)
+	/** @private @type { StencilState | null } */ #stencilState; // 스텐실 상태. (null 이면 스텐실을 쓰지 않음)
 	/** @private @type { number } */ #alphaCutoff; // 알파 시험 문턱. (0 이면 끔)
 	/** @private @type { Set<string> } */ #keywordSet;
 	/** @private @type { boolean } */ #castsShadow;
@@ -127,6 +131,8 @@ export class MaterialBase extends Object {
 		this.#cullMode = CullMode.back;
 		this.#depthTest = true;
 		this.#depthWrite = true;
+		this.#depthCompare = CompareFunction.lessEqual;
+		this.#stencilState = null;
 		this.#alphaCutoff = 0;
 		this.#keywordSet = new System.Set();
 		this.#castsShadow = true;
@@ -167,6 +173,8 @@ export class MaterialBase extends Object {
 		this.#cullMode = source.#cullMode;
 		this.#depthTest = source.#depthTest;
 		this.#depthWrite = source.#depthWrite;
+		this.#depthCompare = source.#depthCompare;
+		this.#stencilState = source.#stencilState;
 		this.#alphaCutoff = source.#alphaCutoff;
 		this.#keywordSet = new System.Set(source.#keywordSet);
 		this.#castsShadow = source.#castsShadow;
@@ -346,7 +354,7 @@ export class MaterialBase extends Object {
 	//==============================================================================
 	// 그리기 차례 값 설정. (-1 이면 셰이딩 모형과 그리기 꼴이 정함)
 	// - 유니티 Material.renderQueue 와 같은 값이다. 배경 1000, 불투명 2000, 알파 시험 2450, 비치는 것 3000, 겹쳐 그리기 4000 꼴로 쓴다.
-	// - 정수로 자르고 -1 ~ 5000 안으로 넣는다. 수가 아니면 -1 이다.
+	// - 정수로 자르고 -1 ~ 5000 안으로 넣는다. 수가 아니면 -1 이다. 그리기 꼴의 renderQueue 가 재질 값보다 먼저다.
 	//==============================================================================
 	/**
 	 * @param { number } renderQueue - 그리기 차례 값.
@@ -359,7 +367,7 @@ export class MaterialBase extends Object {
 	 * }
 	 */
 	setRenderQueue(renderQueue) {
-		const safeRenderQueue = System.Number.isFinite(renderQueue) ? System.Math.max(RENDER_QUEUE_FROM_SHADER, System.Math.min(RENDER_QUEUE_MAXIMUM, System.Math.trunc(renderQueue))) : RENDER_QUEUE_FROM_SHADER;
+		const safeRenderQueue = readRenderQueueValue(renderQueue);
 		if (safeRenderQueue === this.#renderQueue) {
 			return;
 		}
@@ -488,6 +496,78 @@ export class MaterialBase extends Object {
 	 */
 	getDepthWrite() {
 		return this.#depthWrite;
+	}
+
+	//==============================================================================
+	// 깊이 비교 설정. (처음 lessEqual, CompareFunction 의 값이 아니면 바꾸지 않는다)
+	// - 그리는 화소의 깊이를 판의 깊이와 견준다. greater 는 가려진 자리만, always 는 늘 그린다. (유니티 ZTest)
+	// - 깊이 시험을 끄면(setDepthTest(false)) 보지 않는다. 그림자 깊이 판과 선의 판에는 걸지 않는다.
+	// - ToonMaterial 도 렌더러가 읽는다. 그리기 꼴의 depthCompare 가 먼저다.
+	//==============================================================================
+	/**
+	 * @param { string } depthCompare - 깊이 비교. (CompareFunction)
+	 * @example <caption>가려진 자리에만 비치는 실루엣 재질</caption>
+	 * import { UnlitMaterial, CompareFunction, ToonBlendMode } from "./vanilla.js";
+	 * const material = new UnlitMaterial({ name: "silhouette" });
+	 * material.setBlendMode(ToonBlendMode.alpha);
+	 * material.setDepthCompare(CompareFunction.greater);
+	 * const version = material.getVersion();
+	 * material.setDepthCompare("farther");
+	 * if (material.getDepthCompare() !== CompareFunction.greater || material.getVersion() !== version) {
+	 * 	throw new Error("depth compare " + material.getDepthCompare());
+	 * }
+	 */
+	setDepthCompare(depthCompare) {
+		if (readCompareFunctionIndex(depthCompare) < 0 || depthCompare === this.#depthCompare) {
+			return;
+		}
+		this.#depthCompare = depthCompare;
+		this.markChanged();
+	}
+
+	//==============================================================================
+	// 깊이 비교 반환.
+	//==============================================================================
+	/**
+	 * @returns { string } 깊이 비교. (CompareFunction, 처음 lessEqual)
+	 */
+	getDepthCompare() {
+		return this.#depthCompare;
+	}
+
+	//==============================================================================
+	// 스텐실 상태 설정. (처음 null, null 이면 스텐실을 견주지도 바꾸지도 않는다)
+	// - 몸과 바깥선 껍데기에 같이 걸린다. 그리기 꼴의 stencilState 가 먼저다. 판에 스텐실이 있어야 한다. (StencilState 머리말)
+	// - ToonMaterial 도 렌더러가 읽는다. StencilState 가 아니면 null 로 본다. 유니티 재질의 _StencilRef, _StencilComp 칸과 같은 자리다.
+	//==============================================================================
+	/**
+	 * @param { StencilState | null } stencilState - 스텐실 상태.
+	 * @example <caption>그린 자리에 스텐실 7 을 남기는 재질</caption>
+	 * import { LitMaterial, StencilState, StencilOperation } from "./vanilla.js";
+	 * const material = new LitMaterial({ name: "portal" });
+	 * material.setStencilState(new StencilState({ reference: 7, passOperation: StencilOperation.replace }));
+	 * if (material.getStencilState().reference !== 7) {
+	 * 	throw new Error("stencil reference " + material.getStencilState().reference);
+	 * }
+	 * material.setStencilState(null);
+	 */
+	setStencilState(stencilState) {
+		const safeStencilState = stencilState instanceof StencilState ? stencilState : null;
+		if (safeStencilState === this.#stencilState) {
+			return;
+		}
+		this.#stencilState = safeStencilState;
+		this.markChanged();
+	}
+
+	//==============================================================================
+	// 스텐실 상태 반환.
+	//==============================================================================
+	/**
+	 * @returns { StencilState | null } 스텐실 상태. (처음 null)
+	 */
+	getStencilState() {
+		return this.#stencilState;
 	}
 
 	//==============================================================================
@@ -675,6 +755,17 @@ export class MaterialBase extends Object {
 	}
 }
 
+
+//==============================================================================
+// 그리기 차례 값 맞추기. (정수로 자르고 -1 ~ 5000 안으로, 수가 아니면 -1, 재질의 setRenderQueue 와 그리기 꼴의 renderQueue 가 같이 쓴다)
+//==============================================================================
+/**
+ * @param { any } renderQueue - 받은 값.
+ * @returns { number } 그리기 차례 값. (-1 이면 정하지 않음)
+ */
+export function readRenderQueueValue(renderQueue) {
+	return System.Number.isFinite(renderQueue) ? System.Math.max(RENDER_QUEUE_FROM_SHADER, System.Math.min(RENDER_QUEUE_MAXIMUM, System.Math.trunc(renderQueue))) : RENDER_QUEUE_FROM_SHADER;
+}
 
 //==============================================================================
 // GLSL 글의 sampler 유니폼 수 세기. (MaterialBase.getSamplerCount)

@@ -6,6 +6,7 @@
 //   몸 기능 비트(그리기 낱말과 빛 낱말)를 전부 켠 것과 하나씩 뺀 것, 하나씩만 켠 것, 인스턴스 꼴, 모서리 어둠, 모프 타깃(morph 비트, 세 정점 셰이더와 모프 선의 판), 바깥선, 그림자 깊이, 선의 판, 그림자 맵과 아틀라스, 스키닝 렌더러(뼈 96, 모프 96), 피부 렌더러, 효과를 모두 짓는다.
 //   바깥선 갈래(굵기 텍스처, 색 텍스처, 바탕색 섞기, 디졸브, 꼭짓점 깊이 밀기)는 하나씩 켠 것과 모두 켠 것을 인스턴스 꼴, 모프 타깃과 짓는다.
 //   디졸브 그림자 깊이와 알파 시험 디졸브 그림자 깊이는 인스턴스 꼴, 모프 타깃과, 디졸브 선의 판은 모프 타깃과 짓는다.
+//   가짜 그림자는 알파 시험과 디졸브의 조합을 인스턴스 꼴, 모프 타깃과 LOD 교차 페이드와 짓는다.
 //   정점 셰이더가 쓰는 샘플러 수도 WebGL2 최솟값 MAX_VERTEX_TEXTURE_IMAGE_UNITS 16 안인지 본다.
 //   몸 조각 셰이더는 머티리얼 텍스처(유니폼 조각의 sampler, 8 개까지)까지 세어, 렌더러의 셈(readToonSolidSamplerCount)이 링크한 프로그램의 활성 샘플러 수와 같은지 보고
 //   한도(TOON_MAXIMUM_SOLID_SAMPLERS 16)를 넘는 조합은 짓지 않는다. (렌더러도 짓지 않고 그 그리기를 건너뛴다)
@@ -231,6 +232,15 @@ try {
 				const sources = composeToonProgramSources(null, layout, false, undefined, [], isMorphed, false, [], [], ["dissolve"]);
 				new ShaderProgram(gl, sources.depthVertexShader, sources.depthFragmentShader, sources.attributeLocationTable);
 				new ShaderProgram(gl, sources.depthAlphaTestVertexShader, sources.depthAlphaTestFragmentShader, sources.attributeLocationTable);
+			}
+		}
+		// 가짜 그림자: 알파 시험과 디졸브의 조합에 인스턴스 꼴과 모프 타깃. (알파 시험은 바탕 텍스처, 디졸브는 컨트롤 텍스처가 조각 셰이더의 샘플러)
+		for (const layout of [null, instanceLayout]) {
+			for (const isMorphed of [false, true]) {
+				for (const [isAlphaTested, isDissolved] of [[false, false], [true, false], [false, true], [true, true]]) {
+					const sources = ToonRenderer.readFakeShadowProgramSources(material, layout, undefined, isMorphed, isMorphed, isAlphaTested, isDissolved)[0];
+					new ShaderProgram(gl, sources.vertexShader, sources.fragmentShader, sources.attributeLocationTable);
+				}
 			}
 		}
 		// 디졸브 선의 판: 기본과 모프 타깃.

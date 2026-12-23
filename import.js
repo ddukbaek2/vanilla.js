@@ -178,6 +178,7 @@ export { SubsurfaceScatteringEffect } from "./src/graphics3d/subsurfacescatterin
 export { LitMaterial, LitMaterial as Material } from "./src/graphics3d/litmaterial.js";
 export { UnlitMaterial } from "./src/graphics3d/unlitmaterial.js";
 export { MaterialBase, CullMode, IndirectSource } from "./src/graphics3d/materialbase.js";
+export { CompareFunction, StencilOperation, StencilState } from "./src/graphics3d/stencilstate.js";
 export { TextureStreaming } from "./src/graphics3d/texturestreaming.js";
 export { Shader, ShaderLibrary, ShaderPass, IndirectMode, SHADER_MAXIMUM_SAMPLERS } from "./src/graphics3d/shader.js";
 export { ShaderProgramCache, ShaderProgramPrewarm, ShaderProgramPrewarmGroup, SHADER_PREWARM_FINISH_PER_STEP, SHADER_PREWARM_TIME_BUDGET } from "./src/graphics3d/shaderprogramcache.js";

@@ -52,11 +52,14 @@ function createCanvasFromPremultipliedPixels(width, height, pixels) {
 }
 
 
+const ZERO_STENCIL_VALUE_LIST = new System.Int32Array([0]); // 스텐실을 비울 값.
+
+
 //==============================================================================
 // 렌더 타겟. (오프스크린 프레임버퍼 + 컬러 텍스처 [+ 깊이 렌더버퍼 / 깊이 텍스처])
 // - 포스트 프로세싱 체인의 기본 단위.
 // - 옵션으로 다중 컬러 어태치먼트(MRT) / 반정밀 실수 컬러(HDR) / 깊이 텍스처 / 멀티샘플 / 깊이 비트를 켤 수 있다.
-//   { colorAttachmentCount: 1, useFloatColor: false, useDepthTexture: false, sampleCount: 0, depthBits: 16 }
+//   { colorAttachmentCount: 1, useFloatColor: false, useDepthTexture: false, sampleCount: 0, depthBits: 16, useStencil: false }
 // - sampleCount 가 2 이상이면 멀티샘플(MSAA) 렌더버퍼에 그리고 resolve() 가 컬러 텍스처(와 깊이 텍스처)로 푼다.
 //   색과 깊이 포맷이 모두 받는 수 가운데 청한 수보다 크거나 같은 가장 작은 수로 짓고, 그런 수가 없으면 가장 큰 받는 수로 짓는다. (GL 이 정하는 규칙과 같다, 4 만 받는 기기에서 2 를 청하면 4)
 //   받는 수가 없거나 프레임버퍼가 완성되지 않으면 멀티샘플 없이 짓는다. (getSampleCount)
@@ -64,6 +67,9 @@ function createCanvasFromPremultipliedPixels(width, height, pixels) {
 // - resolve() 는 푼 뒤에도 멀티샘플 색과 깊이를 그대로 둔다. (invalidateFramebuffer 로 버리는 것은 아이패드와 아이폰 사파리에서 프레임마다 수 ~ 수십 ms 가 붙고 이득이 재어지지 않아 하지 않는다, 풀고 나서 이어 그리는 것도 된다)
 //   setMultisampleDiscardedAfterResolve(true) 면 푼 뒤 푼 것(색 어태치먼트, 깊이 텍스처를 쓰면 깊이)을 invalidateFramebuffer 로 버린다. (기본 꺼짐, 기기에서 이득을 잰 뒤에만 켠다)
 // - depthBits 는 깊이 렌더버퍼의 비트 수(16 이나 24)다. 깊이 텍스처는 늘 24 비트다. 멀티샘플이면서 깊이 텍스처를 쓰면 멀티샘플 깊이도 24 비트로 지어 그대로 푼다.
+// - useStencil 은 스텐실 8 비트다. (그리기 꼴이나 재질의 StencilState 를 이 판에 그릴 때 켠다) 켜면 깊이와 스텐실을 한 포맷(DEPTH24_STENCIL8)으로 지어 depthBits 와 상관없이 깊이가 24 비트가 되고, 깊이를 붙이지 않은 판(useDepth false)에는 붙지 않는다.
+//   깊이 텍스처를 같이 켜도 셰이더는 깊이만 읽는다. resolve 는 깊이 텍스처로 풀 때 스텐실도 같이 푼다. render 는 스텐실도 0 으로 비운다. 직접 bind 해 그리면 STENCIL_BUFFER_BIT 도 같이 비운다.
+//   2D 스텐실 자르기 안에서 직접 bind 하면 자르기의 스텐실 시험이 이 판에 걸리니, 그런 자리에서는 render 로 그린다.
 // - 2D 의 그림으로 쓰기: getColorImage 가 색 텍스처를 복사하지 않는 살아 있는 그림(RenderTargetImage)으로 준다. Sprite, UIImageView, Graphic 의 그림 그리기가 받는다.
 //   render 가 2D 그리기 사이에서 이 타깃에 한 번 그리고 푼다. 매 프레임 부르지 않으면 마지막에 그린 것이 그대로 남는다. (유니티 Camera.Render, 언리얼 SceneCapture 의 CaptureScene 자리)
 // - 굽기: readImage 가 지금 픽셀을 보통 2D 그림(캔버스)으로 굽고, bakeImage 는 타깃을 짓고 한 번 그려 굽고 지우는 것까지 한 번에 한다. (유니티 Texture2D.ReadPixels 자리)
@@ -105,6 +111,7 @@ export class RenderTarget extends Object {
 	/** @private @type { number } */ #requestedSampleCount; // 옵션으로 받은 표본 수.
 	/** @private @type { number } */ #sampleCount; // 실제로 지은 표본 수. (0 이면 멀티샘플 없음)
 	/** @private @type { number } */ #depthBits;
+	/** @private @type { boolean } */ #useStencil; // 깊이와 함께 스텐실 8 비트를 붙이는지. (DEPTH24_STENCIL8)
 	/** @private @type { WebGLFramebuffer | null } */ #multisampleFramebuffer;
 	/** @private @type { WebGLRenderbuffer[] } */ #multisampleColorRenderbufferList;
 	/** @private @type { WebGLRenderbuffer | null } */ #multisampleDepthRenderbuffer;
@@ -120,7 +127,7 @@ export class RenderTarget extends Object {
 	 * @param { number } width 가로 크기. (픽셀)
 	 * @param { number } height 세로 크기. (픽셀)
 	 * @param { boolean } useDepth 깊이 어태치먼트를 붙일지.
-	 * @param { object | null } options { colorAttachmentCount = 1, useFloatColor = false, useDepthTexture = false, sampleCount = 0, depthBits = 16 } (null 이면 모두 기본값)
+	 * @param { object | null } options { colorAttachmentCount = 1, useFloatColor = false, useDepthTexture = false, sampleCount = 0, depthBits = 16, useStencil = false } (null 이면 모두 기본값)
 	 * @example <caption>컬러 어태치먼트 둘(MRT)과 실수 컬러</caption>
 	 * import { RenderTarget } from "./build/vanilla.js";
 	 *
@@ -152,7 +159,8 @@ export class RenderTarget extends Object {
 		this.#useDepthTexture = options ? options.useDepthTexture === true : false;
 		this.#requestedSampleCount = options && options.sampleCount ? System.Math.max(0, System.Math.floor(options.sampleCount)) : 0;
 		this.#sampleCount = 0;
-		this.#depthBits = options && options.depthBits === 24 ? 24 : 16;
+		this.#useStencil = useDepth && options !== null && options !== undefined && options.useStencil === true;
+		this.#depthBits = this.#useStencil || (options && options.depthBits === 24) ? 24 : 16;
 		this.#isMultisampleDiscardedAfterResolve = false;
 		this.#colorImageList = [];
 		this.#multisampleFramebuffer = null;
@@ -190,10 +198,11 @@ export class RenderTarget extends Object {
 		const internalFormat = useFloatColor ? webGL2RenderingContext.RGBA16F : webGL2RenderingContext.RGBA8;
 		const componentType = useFloatColor ? webGL2RenderingContext.HALF_FLOAT : webGL2RenderingContext.UNSIGNED_BYTE;
 		const colorAttachmentCount = this.getColorAttachmentCount();
-		const depthRenderbufferFormat = this.getDepthBits() === 24 ? webGL2RenderingContext.DEPTH_COMPONENT24 : webGL2RenderingContext.DEPTH_COMPONENT16;
+		const depthRenderbufferFormat = this.getDepthInternalFormat();
+		const depthAttachmentPoint = this.#useStencil ? webGL2RenderingContext.DEPTH_STENCIL_ATTACHMENT : webGL2RenderingContext.DEPTH_ATTACHMENT;
 
 		// 멀티샘플 프레임버퍼. (컬러 렌더버퍼 개수만큼과 깊이 렌더버퍼, 완성되지 않으면 지우고 멀티샘플 없이)
-		const multisampleDepthFormat = this.getUseDepthTexture() ? webGL2RenderingContext.DEPTH_COMPONENT24 : depthRenderbufferFormat;
+		const multisampleDepthFormat = this.getUseDepthTexture() && !this.#useStencil ? webGL2RenderingContext.DEPTH_COMPONENT24 : depthRenderbufferFormat;
 		const formatList = this.#useDepth ? [internalFormat, multisampleDepthFormat] : [internalFormat];
 		let sampleCount = this.readSupportedSampleCount(this.#requestedSampleCount, formatList);
 		if (sampleCount > 0) {
@@ -218,7 +227,7 @@ export class RenderTarget extends Object {
 				multisampleDepthRenderbuffer = webGL2RenderingContext.createRenderbuffer();
 				webGL2RenderingContext.bindRenderbuffer(webGL2RenderingContext.RENDERBUFFER, multisampleDepthRenderbuffer);
 				webGL2RenderingContext.renderbufferStorageMultisample(webGL2RenderingContext.RENDERBUFFER, sampleCount, multisampleDepthFormat, width, height);
-				webGL2RenderingContext.framebufferRenderbuffer(webGL2RenderingContext.FRAMEBUFFER, webGL2RenderingContext.DEPTH_ATTACHMENT, webGL2RenderingContext.RENDERBUFFER, multisampleDepthRenderbuffer);
+				webGL2RenderingContext.framebufferRenderbuffer(webGL2RenderingContext.FRAMEBUFFER, depthAttachmentPoint, webGL2RenderingContext.RENDERBUFFER, multisampleDepthRenderbuffer);
 			}
 			webGL2RenderingContext.bindRenderbuffer(webGL2RenderingContext.RENDERBUFFER, null);
 			this.#multisampleFramebuffer = multisampleFramebuffer;
@@ -262,18 +271,23 @@ export class RenderTarget extends Object {
 			if (this.getUseDepthTexture()) {
 				depthTexture = webGL2RenderingContext.createTexture();
 				webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, depthTexture);
-				webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, webGL2RenderingContext.DEPTH_COMPONENT24, width, height, 0, webGL2RenderingContext.DEPTH_COMPONENT, webGL2RenderingContext.UNSIGNED_INT, null);
+				if (this.#useStencil) {
+					webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, webGL2RenderingContext.DEPTH24_STENCIL8, width, height, 0, webGL2RenderingContext.DEPTH_STENCIL, webGL2RenderingContext.UNSIGNED_INT_24_8, null);
+				}
+				else {
+					webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, webGL2RenderingContext.DEPTH_COMPONENT24, width, height, 0, webGL2RenderingContext.DEPTH_COMPONENT, webGL2RenderingContext.UNSIGNED_INT, null);
+				}
 				webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MIN_FILTER, webGL2RenderingContext.NEAREST);
 				webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MAG_FILTER, webGL2RenderingContext.NEAREST);
 				webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_WRAP_S, webGL2RenderingContext.CLAMP_TO_EDGE);
 				webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_WRAP_T, webGL2RenderingContext.CLAMP_TO_EDGE);
-				webGL2RenderingContext.framebufferTexture2D(webGL2RenderingContext.FRAMEBUFFER, webGL2RenderingContext.DEPTH_ATTACHMENT, webGL2RenderingContext.TEXTURE_2D, depthTexture, 0);
+				webGL2RenderingContext.framebufferTexture2D(webGL2RenderingContext.FRAMEBUFFER, depthAttachmentPoint, webGL2RenderingContext.TEXTURE_2D, depthTexture, 0);
 			}
 			else {
 				depthRenderbuffer = webGL2RenderingContext.createRenderbuffer();
 				webGL2RenderingContext.bindRenderbuffer(webGL2RenderingContext.RENDERBUFFER, depthRenderbuffer);
 				webGL2RenderingContext.renderbufferStorage(webGL2RenderingContext.RENDERBUFFER, depthRenderbufferFormat, width, height);
-				webGL2RenderingContext.framebufferRenderbuffer(webGL2RenderingContext.FRAMEBUFFER, webGL2RenderingContext.DEPTH_ATTACHMENT, webGL2RenderingContext.RENDERBUFFER, depthRenderbuffer);
+				webGL2RenderingContext.framebufferRenderbuffer(webGL2RenderingContext.FRAMEBUFFER, depthAttachmentPoint, webGL2RenderingContext.RENDERBUFFER, depthRenderbuffer);
 			}
 		}
 
@@ -359,7 +373,7 @@ export class RenderTarget extends Object {
 		}
 		const depthTexture = this.getDepthTexture();
 		if (depthTexture !== null) {
-			webGL2RenderingContext.blitFramebuffer(0, 0, width, height, 0, 0, width, height, webGL2RenderingContext.DEPTH_BUFFER_BIT, webGL2RenderingContext.NEAREST);
+			webGL2RenderingContext.blitFramebuffer(0, 0, width, height, 0, 0, width, height, webGL2RenderingContext.DEPTH_BUFFER_BIT | (this.#useStencil ? webGL2RenderingContext.STENCIL_BUFFER_BIT : 0), webGL2RenderingContext.NEAREST);
 		}
 		if (this.#isMultisampleDiscardedAfterResolve && isAttachmentKept !== true) {
 			// 푼 것만 버린다. 깊이 텍스처 없이 멀티샘플 깊이를 쓰는 길(뒤에서 깊이만 따로 푸는 것)이 있어 깊이는 깊이 텍스처로 풀었을 때만 버린다.
@@ -368,7 +382,7 @@ export class RenderTarget extends Object {
 				attachmentList.push(webGL2RenderingContext.COLOR_ATTACHMENT0 + attachmentIndex);
 			}
 			if (depthTexture !== null) {
-				attachmentList.push(webGL2RenderingContext.DEPTH_ATTACHMENT);
+				attachmentList.push(this.#useStencil ? webGL2RenderingContext.DEPTH_STENCIL_ATTACHMENT : webGL2RenderingContext.DEPTH_ATTACHMENT);
 			}
 			webGL2RenderingContext.invalidateFramebuffer(webGL2RenderingContext.READ_FRAMEBUFFER, attachmentList);
 		}
@@ -424,7 +438,7 @@ export class RenderTarget extends Object {
 	// 2D 그리기 사이에서 이 타깃에 한 번 그리기. (앞의 2D 묶음을 그리고, 타깃을 묶어 비우고, 콜백 뒤 멀티샘플을 풀고 앞의 프레임버퍼로 돌린다)
 	// - 콜백 앞에서 뷰포트를 타깃 전체로 맞추고 2D 자르기의 가위와 스텐실을 끈다. 3D 렌더러를 그대로 부르면 타깃 전체에 그린다. 콜백 안에서 2D(Graphic)는 그리지 않는다.
 	// - 앞에 그린 이 타깃의 그림은 앞 내용으로, 뒤에 그린 그림은 새 내용으로 나온다.
-	// - 비우는 색은 미리 곱한 알파다. 기본 (0, 0, 0, 0) 이면 그리지 않은 곳이 비쳐 2D 위에 그대로 얹힌다. 깊이도 함께 비운다.
+	// - 비우는 색은 미리 곱한 알파다. 기본 (0, 0, 0, 0) 이면 그리지 않은 곳이 비쳐 2D 위에 그대로 얹힌다. 깊이도 함께 비운다. (useStencil 을 켰으면 스텐실도 0 으로)
 	// - PostProcessStack 은 불투명(알파 1)으로 마무리한다. 후처리를 건 채 바탕이 비치는 그림이 필요하면 PostProcessStack.setAlphaOutput(true) 를 켠다.
 	// - 콜백이 던지면 상태를 되돌린 뒤 다시 던진다. 지운 타깃이면 콜백을 부르지 않는다.
 	//==============================================================================
@@ -492,6 +506,9 @@ export class RenderTarget extends Object {
 			if (clearColor !== null) {
 				webGL2RenderingContext.clearColor(clearColor[0], clearColor[1], clearColor[2], clearColor[3]);
 				webGL2RenderingContext.clear(webGL2RenderingContext.COLOR_BUFFER_BIT | webGL2RenderingContext.DEPTH_BUFFER_BIT);
+				if (this.#useStencil) {
+					this.clearStencil();
+				}
 				webGL2RenderingContext.clearColor(previousClearColor[0], previousClearColor[1], previousClearColor[2], previousClearColor[3]);
 			}
 			try {
@@ -786,6 +803,54 @@ export class RenderTarget extends Object {
 	 */
 	getDepthBits() {
 		return this.#depthBits;
+	}
+
+	//==============================================================================
+	// 깊이 어태치먼트의 내부 포맷. (useStencil 이면 DEPTH24_STENCIL8, 아니면 depthBits 의 깊이 포맷)
+	//==============================================================================
+	/**
+	 * @returns { number } 내부 포맷.
+	 * @private
+	 */
+	getDepthInternalFormat() {
+		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		if (this.#useStencil) {
+			return webGL2RenderingContext.DEPTH24_STENCIL8;
+		}
+		return this.getDepthBits() === 24 ? webGL2RenderingContext.DEPTH_COMPONENT24 : webGL2RenderingContext.DEPTH_COMPONENT16;
+	}
+
+	//==============================================================================
+	// 스텐실이 붙었는지 반환.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 생성 옵션 useStencil 로 스텐실 8 비트를 붙였으면 true. (깊이를 붙이지 않은 판은 늘 false)
+	 * @example <caption>스텐실을 붙인 렌더 타겟</caption>
+	 * import { RenderTarget } from "./vanilla.js";
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const renderTarget = new RenderTarget(webGL2RenderingContext, 64, 64, true, { useStencil: true, sampleCount: 4 });
+	 * if (!renderTarget.getUseStencil() || renderTarget.getDepthBits() !== 24) {
+	 * 	throw new Error("stencil is missing");
+	 * }
+	 * renderTarget.destroy();
+	 */
+	getUseStencil() {
+		return this.#useStencil;
+	}
+
+	//==============================================================================
+	// 묶인 판의 스텐실을 0 으로 비우기. (쓰기 마스크를 모두 켠다, 스텐실이 없으면 아무것도 하지 않는다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	clearStencil() {
+		if (!this.#useStencil) {
+			return;
+		}
+		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		webGL2RenderingContext.stencilMask(0xFF);
+		webGL2RenderingContext.clearBufferiv(webGL2RenderingContext.STENCIL, 0, ZERO_STENCIL_VALUE_LIST);
 	}
 
 	//==============================================================================

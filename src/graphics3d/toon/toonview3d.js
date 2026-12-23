@@ -79,6 +79,7 @@ export class ToonView3D extends Component {
 	/** @private @type { Function | null } */ #drawCallback;
 	/** @private @type { Function | null } */ #fallbackDrawCallback; // (graphic, contentSize) => void
 	/** @private @type { boolean } */ #isDepthCleared;
+	/** @private @type { boolean } */ #isStencilEnabled; // 스텐실을 쓰는 장면인지. (기본 false)
 	/** @private @type { Rect } */ #screenRect; // 이번 그리기의 화면 사각형. (드로잉 버퍼 픽셀, 왼쪽 위 원점)
 	/** @private @type { number } */ #renderScale; // 3D 를 그리는 판의 배율. (1 이면 화면에 바로, 아니면 그 배율의 판에 그려 선형으로 늘여 얹는다)
 	/** @private @type { boolean } */ #isRenderScaleQualityFollowing; // 렌더 스케일이 품질 항목 renderScale 을 따르는지. (처음 따름, setRenderScale 을 부르면 끈다)
@@ -101,6 +102,7 @@ export class ToonView3D extends Component {
 		this.#drawCallback = null;
 		this.#fallbackDrawCallback = null;
 		this.#isDepthCleared = true;
+		this.#isStencilEnabled = false;
 		this.#screenRect = Rect.create(0, 0, 0, 0);
 		this.#renderScale = 1;
 		this.#isRenderScaleQualityFollowing = true;
@@ -328,6 +330,43 @@ export class ToonView3D extends Component {
 	}
 
 	//==============================================================================
+	// 스텐실을 쓰는 장면인지 설정. (기본 false, 그리기 함수가 StencilState 를 준 그리기를 하면 켠다)
+	// - 켜면 판에 그려 얹는 때(렌더 스케일이 1 이 아니거나 전역 알파와 틴트를 걸 때)의 판에 스텐실을 붙인다. 화면은 늘 스텐실이 있어 화면에 바로 그릴 때는 달라지는 것이 없다.
+	// - 2D 자르기(스크롤 뷰, 마스크) 안이면 화면의 스텐실이 자르기 것이라, 켠 뷰는 렌더 스케일이 1 이어도 판에 그려 얹는다.
+	//==============================================================================
+	/**
+	 * @param { boolean } isStencilEnabled - 스텐실을 쓰면 true.
+	 * @example <caption>스텐실을 쓰는 3D 뷰</caption>
+	 * import { WorldNode, ToonView3D } from "./vanilla.js";
+	 * const node = new WorldNode();
+	 * node.setContentSizeXY(200, 200);
+	 * const view = node.addComponent(ToonView3D);
+	 * view.setStencilEnabled(true);
+	 * if (!view.isStencilEnabled()) {
+	 * 	throw new Error("stencil is off");
+	 * }
+	 */
+	setStencilEnabled(isStencilEnabled) {
+		const safeStencilEnabled = isStencilEnabled === true;
+		if (safeStencilEnabled === this.#isStencilEnabled) {
+			return;
+		}
+		this.#isStencilEnabled = safeStencilEnabled;
+		// 판의 깊이 꼴이 바뀌니 다음 그리기에서 다시 짓는다.
+		this.#renderScaleSampleCount = -1;
+	}
+
+	//==============================================================================
+	// 스텐실을 쓰는 장면인지 반환.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 스텐실을 쓰면 true.
+	 */
+	isStencilEnabled() {
+		return this.#isStencilEnabled;
+	}
+
+	//==============================================================================
 	// 그리기 전에 깊이를 비우는지 반환.
 	//==============================================================================
 	/**
@@ -499,7 +538,8 @@ export class ToonView3D extends Component {
 		const camera = this.#camera;
 		camera.setAspectRatio(screenWidth / screenHeight);
 		applyEngineFrameTime(renderer); // 셰이더 시간 애니메이션의 프레임 시각. (그리기 함수가 렌더러를 바로 써도 엔진 시각)
-		let isDrawnToTarget = this.#renderScale !== 1;
+		// 2D 자르기 안의 화면 스텐실은 자르기 것이라, 스텐실을 쓰는 장면은 제 스텐실이 있는 판에 그려 얹는다.
+		let isDrawnToTarget = this.#renderScale !== 1 || (this.#isStencilEnabled && graphic.isClipped());
 		if (this.#isAlphaAndTintFollowing) {
 			const globalAlpha = graphic.getGlobalAlpha();
 			const imageTintColor = graphic.getImageTintColor();
@@ -577,7 +617,7 @@ export class ToonView3D extends Component {
 		if (target === null) {
 			try {
 				// 화면이 멀티샘플이면 판도 같은 표본 수의 멀티샘플로 그린다. (러스트 판과 같다)
-				target = new RenderTarget(webGL2RenderingContext, width, height, true, { sampleCount: sampleCount, depthBits: 24 });
+				target = new RenderTarget(webGL2RenderingContext, width, height, true, { sampleCount: sampleCount, depthBits: 24, useStencil: this.#isStencilEnabled });
 			}
 			catch (error) {
 				System.console.error("[ToonView3D] 렌더 스케일 판을 짓지 못해 화면에 바로 그립니다.", error);

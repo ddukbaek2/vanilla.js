@@ -23,7 +23,8 @@ export { readInstanceBufferSphere, writeInstanceBufferSphere } from "../renderer
 import { ShaderProgramCache, ShaderProgramPrewarm, SHADER_PREWARM_FINISH_PER_STEP } from "../shaderprogramcache.js";
 import { readDepthNormalsProgramSources } from "../screenoutline.js"; // depthNormals 패스의 소스. (선의 판 프로그램, 소스를 지을 때만 부른다)
 import "../meshshaders.js"; // LitMaterial 과 UnlitMaterial 의 메시 꼴 셰이더 등록. (이 모듈의 셰이더 조각을 소스를 지을 때 읽는다)
-import { CullMode, IndirectSource } from "../materialbase.js";
+import { CullMode, IndirectSource, readRenderQueueValue } from "../materialbase.js";
+import { COMPARE_FUNCTION_ALWAYS_INDEX, COMPARE_FUNCTION_LESS_EQUAL_INDEX, CompareFunction, StencilOperation, StencilState, readCompareFunctionIndex, readStencilOperationBits, readStencilValueBits, replaceStencilPassOperation } from "../stencilstate.js";
 import { EnvironmentBlockBuffer, ENVIRONMENT_IRRADIANCE_GLSL, ENVIRONMENT_REFLECTION_SAMPLER_NAME, ENVIRONMENT_REFLECTION_TEXTURE_UNIT, isProbeEnvironmentBlockUsed, LIGHT_PROBE_IRRADIANCE_GLSL, LIGHT_PROBE_VALUES_NAME, LIGHTMAP_DIRECTION_GLSL, LIGHTMAP_DIRECTION_SAMPLER_NAME, LIGHTMAP_DIRECTION_TEXTURE_UNIT, LIGHTMAP_PLAIN_GLSL, LIGHTMAP_SAMPLER_NAME, LIGHTMAP_SCALE_OFFSET_NAME, LIGHTMAP_SETTINGS_NAME, LIGHTMAP_TEXTURE_UNIT, readLightmapGlsl, REFLECTION_PROBE_SAMPLER_NAME, REFLECTION_PROBE_TEXTURE_UNIT, REFLECTION_PROBE_VALUES_NAME } from "../environmentlight.js";
 import { REFLECTION_PROBE_FLOAT_COUNT } from "../reflectionprobe.js";
 import { SkyRenderer } from "../skyrenderer.js";
@@ -143,6 +144,7 @@ export const ToonProgramKind = System.Object.freeze({
 	solid: "solid", // 몸.
 	outline: "outline", // 바깥선 껍데기.
 	depth: "depth", // 그림자 깊이.
+	fakeShadow: "fakeShadow", // 가짜 그림자.
 });
 
 // 프레임 블록. (프로그램마다 올리던 프레임 값을 std140 블록 하나로, 패스마다 한 번 올리고 바인딩 2 에 묶는다, 차례와 자리는 writeFrameBlockValues)
@@ -557,7 +559,7 @@ const TOON_OUTLINE_FEATURE_BIT_TABLE = System.Object.freeze({ outlineWidthTextur
 // - 그림자 깊이와 선의 판(depthNormals) 패스는 그리기 낱말의 그 비트만 읽는다. (composeToonShaderSources)
 const TOON_DEPTH_FEATURE_LIST = ["dissolve"];
 const DEPTH_VARIANT_ALPHA_TEST = 1; // 그림자 깊이 칸 번호의 알파 시험 비트. (readDepthVariantEntry)
-const DEPTH_VARIANT_DISSOLVE = 2; // 그림자 깊이 칸 번호의 디졸브 비트.
+export const DEPTH_VARIANT_DISSOLVE = 2; // 그림자 깊이 칸 번호의 디졸브 비트.
 const TOON_LIGHT_FEATURE_RAMP_TEXTURE = 1;
 const TOON_LIGHT_FEATURE_SHADE_STOPS = 2;
 const TOON_LIGHT_FEATURE_RIM = 4;
@@ -798,12 +800,12 @@ const TOON_BUILTIN_SAMPLER_LIST = [
 	{ name: "controlTexture", keyword: "dissolve", requires: null }, // 컨트롤 텍스처 A 로 디졸브 마스크. (같은 유닛, 모드는 유니폼이라 마스크가 아니어도 선언된다)
 ];
 
-// 툰 셰이더. (ShaderLibrary 의 "vanilla/toon", 재질 키워드는 그리기 낱말, 장면 키워드는 빛 낱말, 패스는 몸, 바깥선 껍데기, 그림자 깊이, 깊이와 노멀)
+// 툰 셰이더. (ShaderLibrary 의 "vanilla/toon", 재질 키워드는 그리기 낱말, 장면 키워드는 빛 낱말, 패스는 몸, 바깥선 껍데기, 그림자 깊이, 가짜 그림자, 깊이와 노멀)
 // - 꺼진 키워드는 TOON_FEATURE_DEFINE_LIST 차례로 TOON_NO_ 정의가 된다. (composeToonProgramSources 의 disabledFeatures)
 // - shadowCaster 패스의 알파 시험(isAlphaTested)은 alphaCutoff 를 준 그리기의 그림자 깊이다. (유니티 URP ShadowCaster 의 _ALPHATEST_ON)
 const TOON_SHADER = new Shader({
 	name: "vanilla/toon",
-	passList: [ShaderPass.forward, ShaderPass.outline, ShaderPass.shadowCaster, ShaderPass.depthNormals],
+	passList: [ShaderPass.forward, ShaderPass.outline, ShaderPass.shadowCaster, ShaderPass.fakeShadow, ShaderPass.depthNormals],
 	materialKeywordList: TOON_DRAW_FEATURE_LIST,
 	sceneKeywordList: TOON_LIGHT_FEATURE_LIST,
 	reservedMaterialKeywordMask: TOON_DRAW_FEATURE_LOD_FADE | TOON_DRAW_FEATURE_MORPH,
@@ -1806,6 +1808,32 @@ void main() {
 
 // 그림자 깊이 갈래의 셰이더 글. (켠 갈래만 그림자 깊이와 알파 시험 그림자 깊이의 정점, 조각 셰이더에 넣는다, 끈 깊이는 글이 그대로다)
 // - dissolve 디졸브: 몸과 같은 디졸브 값(toondissolve.js)으로 녹은 자리를 버려 그림자도 같이 녹는다. (알파 시험과 같이 켜면 둘 가운데 하나라도 걸린 화소를 버린다)
+// 가짜 그림자의 셰이더 글. (그림자 깊이와 알파 시험 그림자 깊이의 정점, 조각 셰이더에 넣어 짓는다, 그림자 깊이의 글은 그대로다, composeToonFakeShadowSources)
+// - 정점은 월드 자리를 fakeShadowShift 만큼 옮기고, 조각은 버리지 않은 화소에 fakeShadowColor 를 낸다. (섞기가 바탕색에 곱한다)
+//   모프, 뼈대, 머티리얼 정점 조각, 디졸브, 알파 시험, LOD 교차 페이드 디더는 그림자 깊이와 같은 글이라 같은 자리에서 움직이고 버린다.
+// - lilToon FakeShadow (https://lilxyzw.github.io/lilToon/ja_JP/advanced/fakeshadow.html) "メッシュをライトの反対方向にずらして表示することで擬似的な影を生成"
+const FAKE_SHADOW_POSITION_ANCHOR = "\tgl_Position = viewProjectionMatrix * vertex.modelMatrix * readSkinMatrix() * vec4(vertex.localPosition, 1.0);\n";
+const FAKE_SHADOW_POSITION_GLSL = "\t// 해가 나아가는 쪽으로 민 자리.\n\tvec4 fakeShadowPosition = vertex.modelMatrix * readSkinMatrix() * vec4(vertex.localPosition, 1.0);\n\tfakeShadowPosition.xyz += fakeShadowShift;\n\tgl_Position = viewProjectionMatrix * fakeShadowPosition;\n";
+const FAKE_SHADOW_FRAGMENT_ANCHOR = "precision highp float;\n";
+const FAKE_SHADOW_FRAGMENT_HEAD_GLSL = `precision highp float;
+${FRAME_BLOCK_CHUNK}uniform vec3 fakeShadowColor;
+out vec4 fragmentColor;
+#ifdef VANILLA_COLOR_SPACE_LINEAR
+vec3 toLinear(vec3 color) {
+	vec3 value = max(color, vec3(0.0));
+	return mix(value / 12.92, pow((value + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), value));
+}
+#endif
+`;
+const FAKE_SHADOW_FRAGMENT_END_GLSL = `	// 바탕색에 곱할 색. (선형 색을 담는 판이면 선형으로)
+#ifdef VANILLA_COLOR_SPACE_LINEAR
+	fragmentColor = vec4(hdrOutput > 0.5 ? toLinear(fakeShadowColor) : fakeShadowColor, 1.0);
+#else
+	fragmentColor = vec4(hdrOutput > 0.5 ? pow(fakeShadowColor, vec3(2.2)) : fakeShadowColor, 1.0);
+#endif
+}
+`;
+
 const TOON_DEPTH_VERTEX_GLSL_TABLE = [TOON_DISSOLVE_VERTEX_GLSL];
 const TOON_DEPTH_FRAGMENT_GLSL_TABLE = [
 	{
@@ -2352,12 +2380,35 @@ export function composeToonProgramSources(material, instanceLayout, isAmbientOcc
 }
 
 //==============================================================================
+// 가짜 그림자의 소스 짓기. (그림자 깊이의 두 셰이더에 밀기와 색을 넣는다)
+// - LOD 교차 페이드 디더는 조각 셰이더의 main 앞에 이미 들어 있어 그대로 두고 색만 맨 끝에 넣는다.
+//==============================================================================
+/**
+ * @param { object } sources - composeToonProgramSources 의 결과.
+ * @param { boolean } isAlphaTested - 알파 시험 그림자 깊이에서 짓는지.
+ * @returns { object } { vertexShader, fragmentShader, attributeLocationTable }
+ */
+function composeToonFakeShadowSources(sources, isAlphaTested) {
+	const vertexShader = isAlphaTested ? sources.depthAlphaTestVertexShader : sources.depthVertexShader;
+	const fragmentShader = isAlphaTested ? sources.depthAlphaTestFragmentShader : sources.depthFragmentShader;
+	const mainIndex = vertexShader.lastIndexOf("void main() {\n");
+	if (mainIndex < 0 || !vertexShader.includes(FAKE_SHADOW_POSITION_ANCHOR) || !fragmentShader.includes(FAKE_SHADOW_FRAGMENT_ANCHOR) || !fragmentShader.endsWith("}\n")) {
+		throw new System.Error("toon depth shader has no anchor for the fake shadow");
+	}
+	return {
+		vertexShader: vertexShader.slice(0, mainIndex) + "uniform vec3 fakeShadowShift;\n" + vertexShader.slice(mainIndex).replace(FAKE_SHADOW_POSITION_ANCHOR, () => FAKE_SHADOW_POSITION_GLSL),
+		fragmentShader: fragmentShader.slice(0, -2).replace(FAKE_SHADOW_FRAGMENT_ANCHOR, () => FAKE_SHADOW_FRAGMENT_HEAD_GLSL) + FAKE_SHADOW_FRAGMENT_END_GLSL,
+		attributeLocationTable: sources.attributeLocationTable,
+	};
+}
+
+//==============================================================================
 // 툰 셰이더의 패스 하나 소스 짓기. (TOON_SHADER 의 소스 짓기, Shader.readProgramSources 가 푼 요청)
 // - 몸 패스는 두 마스크가 모든 갈래를 켰으면 기본 몸이고, 아니면 꺼진 갈래를 지운 몸이다. 바깥선과 그림자 깊이는 갈래를 지우지 않는다.
 // - 더하는 갈래(shadeGrade, maximumBrightness, vertexShade, sunOverride, rampRowControl, matcapTransform, matcapNormalTexture, hatching, parallax, emissionAnimation, dissolve, characterShadow, shadowExtinction)는 재질 낱말에, 빛 쪽 더하는 갈래(rampRows, specularRamp, rimShade, backlight, environmentDiffuse, lightProbeDiffuse, lightmapDiffuse, lightmapDirection)는 장면 낱말에 그 비트가 있을 때만 몸에 넣는다.
 //   재질 낱말 -1(모든 키워드)은 기본 몸이라 넣지 않는다. 장면 낱말 -1 이면 빛 쪽 갈래를 넣지 않는다.
 // - 바깥선 패스는 재질 낱말 자리를 바깥선 낱말로 읽는다. (1 굵기 텍스처, 2 색 텍스처, 4 바탕색 섞기, 8 디졸브, 16 꼭짓점 깊이 밀기, -1 이나 0 이면 기본 바깥선)
-// - 그림자 깊이와 깊이와 노멀 판 패스는 재질 낱말의 디졸브 비트만 본다. (-1 이면 기본 깊이)
+// - 그림자 깊이와 깊이와 노멀 판과 가짜 그림자 패스는 재질 낱말의 디졸브 비트만 본다. (-1 이면 기본 깊이)
 //==============================================================================
 /**
  * @param { object } request - Shader.readProgramSources 가 푼 요청. ({ pass, material, instanceLayout, materialKeywordMask, sceneKeywordMask, isMorphed, isLodFaded, isAmbientOcclusion, isAlphaTested, colorSpace, indirectMode })
@@ -2382,7 +2433,7 @@ function composeToonShaderSources(request) {
 	const enabledFeatures = request.pass === ShaderPass.forward && request.materialKeywordMask >= 0 ? TOON_ADDED_FEATURE_LIST.filter(isAddedFeatureRequested) : [];
 	// 바깥선 패스는 재질 낱말 자리에 바깥선 낱말을 받는다. (0 보다 크면 그 비트의 바깥선 갈래를 넣는다)
 	const outlineFeatures = request.pass === ShaderPass.outline && request.materialKeywordMask > 0 ? TOON_OUTLINE_FEATURE_LIST.filter((feature) => (request.materialKeywordMask & TOON_OUTLINE_FEATURE_BIT_TABLE[feature]) !== 0) : [];
-	const depthFeatures = request.pass === ShaderPass.shadowCaster && isDissolved ? TOON_DEPTH_FEATURE_LIST : [];
+	const depthFeatures = (request.pass === ShaderPass.shadowCaster || request.pass === ShaderPass.fakeShadow) && isDissolved ? TOON_DEPTH_FEATURE_LIST : [];
 	const sources = composeToonProgramSources(request.material, request.instanceLayout, request.isAmbientOcclusion, colorSpace, disabledFeatures, request.isMorphed, request.isLodFaded, enabledFeatures, outlineFeatures, depthFeatures);
 	switch (request.pass) {
 		case ShaderPass.forward: {
@@ -2396,6 +2447,9 @@ function composeToonShaderSources(request) {
 				return { vertexShader: sources.depthAlphaTestVertexShader, fragmentShader: sources.depthAlphaTestFragmentShader, attributeLocationTable: sources.attributeLocationTable };
 			}
 			return { vertexShader: sources.depthVertexShader, fragmentShader: sources.depthFragmentShader, attributeLocationTable: sources.attributeLocationTable };
+		}
+		case ShaderPass.fakeShadow: {
+			return composeToonFakeShadowSources(sources, request.isAlphaTested === true);
 		}
 		default: {
 			return null;
@@ -2583,11 +2637,16 @@ const BATCH_SLOT_MESH_LIMIT = 8; // 묶음 자리마다 버텍스 어레이를 �
 const DRAW_PART_OUTLINE = 1; // drawWithCount 가 그릴 것: 바깥선 껍데기.
 const DRAW_PART_BODY = 2; // 몸.
 const DRAW_PART_ALL = 3;
+const DRAW_PART_FAKE_SHADOW = 4; // 가짜 그림자. (drawMeshFakeShadow)
 const WHITE_COLOR = System.Object.freeze([1, 1, 1, 1]);
 const BLACK_COLOR = System.Object.freeze([0, 0, 0]);
 const IDENTITY_UV_TRANSFORM = System.Object.freeze([0, 0, 1, 1]);
 const HATCHING_LEVELS = System.Object.freeze([0.75, 0.5, 0.25, 0]); // 해칭 분포 곡선의 R, G, B, A 자리 기본값. (언리얼 툰 프로필의 분포 곡선)
 const ZERO_SCROLL = System.Object.freeze([0, 0]); // 빛남 UV 흐름 기본값.
+const FAKE_SHADOW_COLOR = System.Object.freeze([0.8, 0.7, 0.75]); // 가짜 그림자가 곱하는 색 기본값. (sRGB)
+const FAKE_SHADOW_OFFSET = 0.02; // 가짜 그림자를 미는 거리 기본값. (월드)
+const FAKE_SHADOW_DIRECTION = System.Object.freeze([0, 0, 0]); // 해가 나아가는 쪽에 더할 방향 기본값.
+const FAKE_SHADOW_SUN_DIRECTION = [0, -1, 0]; // 가짜 그림자가 밀 방향 칸. (그리기마다 다시 쓴다)
 const FACE_FORWARD = System.Object.freeze([0, 0, 1]); // 얼굴 그림자 맵의 머리 앞 기본값. (월드)
 const FACE_RIGHT = System.Object.freeze([1, 0, 0]); // 얼굴 그림자 맵의 머리 오른쪽 기본값. (월드)
 const HAIR_HIGHLIGHT_SECONDARY_COLOR = System.Object.freeze([1, 0.9, 0.8]); // 머리카락 둘째 겹 하이라이트 색 기본값. (sRGB)
@@ -3041,7 +3100,13 @@ const DRAW_STATE_DISSOLVE_NOISE_SCALE = 88;
 export const DRAW_STATE_CASTS_CHARACTER_SHADOW = 89; // castsCharacterShadow 가 true. (캐릭터 그림자 칸에 드리움)
 const DRAW_STATE_RECEIVES_CHARACTER_SHADOW = 90; // receivesCharacterShadow 가 true. (캐릭터 그림자 칸까지 받음)
 const DRAW_STATE_SHADOW_EXTINCTION = 91; // 그림자 꿰뚫음 계수. (1 / 월드 거리, 0 이상, 기본 0 이면 끔, readShadowExtinction)
-const DRAW_STATE_COUNT = 92;
+const DRAW_STATE_STENCIL_OPERATION_BITS = 92; // 스텐실 견주기와 연산. (꼴의 stencilState, 없으면 재질의 것, readStencilOperationBits, 스텐실을 쓰지 않으면 -1)
+const DRAW_STATE_STENCIL_VALUE_BITS = 93; // 스텐실 기준값과 두 마스크. (readStencilValueBits)
+export const DRAW_STATE_DEPTH_COMPARE = 94; // 깊이 비교 번호. (꼴의 depthCompare, 없으면 재질의 것, readCompareFunctionIndex, 기본 lessEqual 3)
+const DRAW_STATE_DEPTH_WRITE = 95; // 꼴의 depthWrite. (1 켬, 0 끔, 주지 않으면 -1)
+export const DRAW_STATE_RENDER_QUEUE = 96; // 꼴의 renderQueue. (0 ~ 5000, 주지 않으면 -1, 재질 값보다 먼저다)
+export const DRAW_STATE_IS_FAKE_SHADOW = 97; // isFakeShadow 가 true. (몸과 바깥선 대신 가짜 그림자를 그린다, 그리기 줄은 비치는 것으로 다룬다)
+const DRAW_STATE_COUNT = 98;
 const DISSOLVE_UNIFORM_VALUES = new System.Float64Array(DISSOLVE_UNIFORM_FLOAT_COUNT); // 디졸브 유니폼 값 칸. (그리기마다 다시 쓴다)
 
 //==============================================================================
@@ -3098,6 +3163,7 @@ function writeDrawState(state, options) {
 	const outlineWidthScale = options.outlineWidthScale;
 	const lineId = options.lineId;
 	const group = options.group;
+	writeRenderState(state, options);
 	state[DRAW_STATE_MATERIAL] = options.material !== undefined ? options.material : null; // Renderer3D.writeDrawEntryState 와 같은 자리.
 	state[DRAW_STATE_JOINT_MATRICES] = options.jointMatrices !== undefined ? options.jointMatrices : null;
 	state[DRAW_STATE_INDEX_START] = options.indexStart !== undefined ? options.indexStart : 0;
@@ -3209,6 +3275,25 @@ function writeDrawState(state, options) {
 }
 
 //==============================================================================
+// 렌더 상태 칸 쓰기. (스텐실, 깊이 비교, 깊이 쓰기, 그리기 차례 값, 그리기 꼴이 먼저고 주지 않은 스텐실과 깊이 비교는 재질의 것)
+// - 재질의 깊이 쓰기는 셰이더를 든 재질만 applyMeshMaterialState 가 건다. 그리기 차례 값의 재질 몫은 그리기 줄이 읽는다. (readItemRenderQueue)
+//==============================================================================
+/**
+ * @param { Array<any> } state - 쓸 칸.
+ * @param { object } options - 그리기 꼴.
+ */
+function writeRenderState(state, options) {
+	const material = options.material !== undefined ? options.material : null;
+	const stencilState = options.stencilState instanceof StencilState ? options.stencilState : (material !== null ? material.getStencilState() : null);
+	const depthCompareIndex = readCompareFunctionIndex(options.depthCompare);
+	state[DRAW_STATE_STENCIL_OPERATION_BITS] = readStencilOperationBits(stencilState);
+	state[DRAW_STATE_STENCIL_VALUE_BITS] = readStencilValueBits(stencilState);
+	state[DRAW_STATE_DEPTH_COMPARE] = depthCompareIndex >= 0 ? depthCompareIndex : (material !== null ? readCompareFunctionIndex(material.getDepthCompare()) : COMPARE_FUNCTION_LESS_EQUAL_INDEX);
+	state[DRAW_STATE_DEPTH_WRITE] = typeof options.depthWrite === "boolean" ? (options.depthWrite ? 1 : 0) : -1;
+	state[DRAW_STATE_RENDER_QUEUE] = readRenderQueueValue(options.renderQueue);
+}
+
+//==============================================================================
 // 셰이더를 든 재질(LitMaterial, UnlitMaterial)이 정하는 푼 칸 쓰기. (writeDrawState 뒤에 부른다)
 // - 그리기 꼴이 준 blendMode 와 alphaCutoff 가 재질 값보다 먼저다. 불투명도가 1 보다 작거나 재질이 섞는 방식을 정했으면 비치는 것이다.
 // - 텍스처는 재질의 것이고 그리기 꼴의 툰 텍스처 칸은 읽지 않는다. (바탕색 텍스처 칸은 그리기 줄의 정렬과 그림자 캐시가 본다) 바깥선 껍데기는 없다.
@@ -3228,6 +3313,61 @@ function writeMeshMaterialState(state, options, material) {
 	state[DRAW_STATE_ALPHA_CUTOFF] = options.alphaCutoff !== undefined && options.alphaCutoff > 0 ? options.alphaCutoff : material.readMeshAlphaCutoff();
 	state[DRAW_STATE_BASE_COLOR_TEXTURE] = baseColorBinding !== undefined ? baseColorBinding[1] : null;
 	state[DRAW_STATE_HAS_OUTLINE] = false;
+}
+
+//==============================================================================
+// 가짜 그림자 프로그램의 갈래. (알파 시험과 디졸브, 그림자 깊이 칸 번호와 같은 비트, 셰이더를 든 재질은 재질 블록이 다르고 디졸브를 읽지 않아 0 이다)
+//==============================================================================
+/**
+ * @param { Array<any> } state - 푼 칸.
+ * @returns { number } DEPTH_VARIANT_ALPHA_TEST 와 DEPTH_VARIANT_DISSOLVE 의 합.
+ */
+export function readFakeShadowVariant(state) {
+	const material = state[DRAW_STATE_MATERIAL];
+	if (material !== null && material.getShader() !== null) {
+		return 0;
+	}
+	return (state[DRAW_STATE_ALPHA_CUTOFF] > 0 ? DEPTH_VARIANT_ALPHA_TEST : 0) | (state[DRAW_STATE_DISSOLVE_AMOUNT] > 0 ? DEPTH_VARIANT_DISSOLVE : 0);
+}
+
+//==============================================================================
+// 가짜 그림자의 스텐실 견주기와 연산. (equal 에 keep 이면 통과 연산을 incrementWrap 으로 바꿔, 그린 자리가 다시 통과하지 않아 겹쳐도 한 번만 어두워진다)
+//==============================================================================
+/**
+ * @param { StencilState | null } stencilState - 꼴의 stencilState.
+ * @returns { number } readStencilOperationBits 의 비트.
+ */
+function readFakeShadowStencilOperationBits(stencilState) {
+	const operationBits = readStencilOperationBits(stencilState);
+	if (stencilState === null || stencilState.compare !== CompareFunction.equal || stencilState.passOperation !== StencilOperation.keep) {
+		return operationBits;
+	}
+	return replaceStencilPassOperation(operationBits, StencilOperation.incrementWrap);
+}
+
+//==============================================================================
+// 가짜 그림자를 밀 월드 옮김 쓰기. (normalize(normalize(해가 나아가는 쪽) + fakeShadowDirection) x fakeShadowOffset, 더한 길이가 0 이면 밀지 않는다)
+//==============================================================================
+/**
+ * @param { object } options - 그리기 꼴.
+ * @param { ArrayLike<number> } sunDirection - 해가 나아가는 쪽. ([x, y, z])
+ * @param { Array<number> } target - 쓸 칸.
+ * @returns { Array<number> } target.
+ */
+function writeFakeShadowShift(options, sunDirection, target) {
+	const direction = readFiniteList(options.fakeShadowDirection, 3, FAKE_SHADOW_DIRECTION);
+	const offset = typeof options.fakeShadowOffset === "number" && System.Number.isFinite(options.fakeShadowOffset) ? options.fakeShadowOffset : FAKE_SHADOW_OFFSET;
+	const sunLength = readHypot(sunDirection[0], sunDirection[1], sunDirection[2]);
+	const sunScale = sunLength > 0 ? 1 / sunLength : 0;
+	const x = sunDirection[0] * sunScale + direction[0];
+	const y = sunDirection[1] * sunScale + direction[1];
+	const z = sunDirection[2] * sunScale + direction[2];
+	const length = readHypot(x, y, z);
+	const scale = length > 0.000001 ? offset / length : 0;
+	target[0] = x * scale;
+	target[1] = y * scale;
+	target[2] = z * scale;
+	return target;
 }
 
 //==============================================================================
@@ -3446,6 +3586,21 @@ function readRequestOutlineFeatureMask(request) {
 //   alphaCutoff 는 불투명도가 그보다 작은 화소를 버린다. (0 이면 끔, glTF MASK)
 //   해 그림자와 점광 그림자의 깊이도 같은 불투명도(alpha, tintColor 와 인스턴스 틴트 알파, 바탕 텍스처 알파)로 버려 그림자가 오린 모양을 따른다. (유니티 URP ShadowCaster 의 _ALPHATEST_ON, 머티리얼 표면 조각이 바꾼 알파는 그림자에 들지 않는다)
 //   blendMode: ToonBlendMode.alpha(기본, 곧은 알파), premultiplied(미리 곱한 알파), additive(더하기). alpha 가 아니면 비치는 것으로 그린다.
+//   stencilState (StencilState, 기본은 재질의 것, 재질도 없으면 스텐실을 쓰지 않음) 는 몸과 바깥선 껍데기에 같이 거는 스텐실이다. 재질의 것을 이 그리기만 끄려면 new StencilState() 를 준다. (늘 통과하고 아무것도 바꾸지 않는다)
+//   depthCompare (CompareFunction, 기본은 재질의 것, 재질도 없으면 lessEqual) 는 깊이 비교다. greater 면 다른 것에 가려진 자리만 그린다.
+//   depthWrite (기본은 불투명하면 true, 비치면 false) 는 깊이를 쓸지다. 비치는 것에 true 를 주면 그 그리기는 깊이를 쓴다.
+//   renderQueue (0 ~ 5000, 기본 -1 이면 재질의 것, 재질도 정하지 않았으면 불투명 2000, 알파 시험 2450, 비침 3000) 는 그리기 줄이 그리는 차례 값이다. 작은 것부터 그린다. 렌더러를 바로 부르면 부른 차례대로라 보지 않는다.
+//   불투명한 것과 비치는 것은 이 값과 상관없이 따로 모아 그린다. 바깥선 껍데기는 불투명한 몸을 다 그린 뒤 같은 차례로 그린다. 스텐실에 기대는 차례(눈썹 다음 머리카락 같은 것)는 이 값으로 정한다.
+//   스텐실, 깊이 비교, 깊이 쓰기는 그림자 깊이 판과 선의 판에 걸지 않는다. 프로브를 찍는 판에는 스텐실이 없어 스텐실만 걸지 않는다. 값이 다른 그리기는 자동 인스턴싱으로 묶지 않는다. 셰이더는 바뀌지 않는다. (유니티 툰 셰이더의 Stencil, lilToon 의 Stencil 자리)
+//   깊이 먼저(isDepthPrepassed)와 같이 주면 깊이만 먼저 그릴 때는 스텐실을 견주기만 하고 색을 칠할 때 한 번 바꾼다. 깊이 비교가 lessEqual 이 아닌 그리기는 깊이를 먼저 그리지 않는다.
+//   isFakeShadow (기본 false) 가 true 면 몸과 바깥선 대신 가짜 그림자를 그린다. (drawMeshFakeShadow 와 같다, 그리기 줄과 인스턴스 그리기에 넘길 때) 머리카락이 얼굴에 드리우는 또렷한 그림자를 그림자 맵 없이 그리는 데 쓴다.
+//   모형을 normalize(해가 나아가는 쪽 + fakeShadowDirection (월드 [x, y, z], 기본 [0, 0, 0])) x fakeShadowOffset (월드 거리, 기본 0.02) 만큼 밀어, 바탕색에 fakeShadowColor ([r, g, b] sRGB, 기본 [0.8, 0.7, 0.75]) 를 곱한다.
+//   해는 그리기의 빛 묶음(lightSet)의 것이고, sunDirectionOverride 를 주면 몸처럼 그것으로 바꾼다. 색은 선형 색을 담는 판이면 선형으로 바꿔 곱한다. 빛, 텍스처 색, 틴트는 읽지 않는다.
+//   그릴 자리는 꼴의 stencilState 로 고른다. (재질의 것은 보지 않는다) 얼굴이 51 을 남기고 머리카락이 0 을 남긴 뒤, 가짜 그림자를 { reference: 51, compare: equal } 로 그리면 얼굴에만 나온다.
+//   compare 가 equal 이고 passOperation 이 keep 이면 엔진이 incrementWrap 으로 바꿔 걸어, 머리카락이 여러 겹이거나 여러 모형의 그림자가 겹쳐도 한 번만 어두워진다. (그린 자리의 스텐실이 1 커진다, keep 밖의 연산을 주면 그대로 쓴다)
+//   depthCompare 의 기본은 always 다. (민 머리카락이 얼굴 속에 묻혀도 나오게, 앞에 다른 것이 있으면 그것이 스텐실을 바꾸게 한다) depthWrite 의 기본은 false 다.
+//   그리기 줄은 비치는 것으로 다뤄 불투명한 것과 바깥선 뒤에 그리고, renderQueue 의 기본은 2500 이라 비치는 것 가운데 먼저다. 그림자를 드리우지 않고 선의 판과 프로브에 들지 않는다.
+//   모프, 뼈대, 머티리얼 정점 조각, 디졸브, alphaCutoff (바탕 텍스처 알파), lodFade 는 몸과 같이 걸린다. LitMaterial 과 UnlitMaterial 을 주면 정점 조각과 cullMode 만 쓰고 알파 시험과 디졸브는 하지 않는다.
 //   softEdge 는 pow(|dot(N, V)|, softEdge) 를 불투명도에 곱해 가장자리를 엷게 한다. (0 이면 끔, 프레넬 꼴)
 //   isMirrored 는 감기를 뒤집어 그린다. 주지 않으면 모형 행렬의 행렬식이 음수일 때 스스로 뒤집는다. 보기 행렬이 거울에 비쳤으면 그것도 더해 뒤집는다.
 //   indexStart, indexCount 는 몸의 꼭짓점 번호 가운데 그 자리만 그린다. (GLB 재질 범위, 숨긴 부분) outlineIndexStart, outlineIndexCount 는 바깥선 껍데기.
@@ -3686,6 +3841,8 @@ export class ToonRenderer extends Renderer3D {
 	/** @private @type { WeakMap<object, object> } */ #maskedMaterialBlocks = new System.WeakMap(); // 재질 블록 → 품질 덜기가 지운 갈래를 끈 블록. ({ featureMask, block }, readMaskedMaterialBlock)
 	/** @private @type { object } */ #outlineBlocks; // 바깥선 껍데기의 블록 갈래.
 	/** @private @type { Map<string, object | null> } */ #meshPrograms = new System.Map(); // 셰이더를 든 재질의 프로그램. (ShaderProgramCache.readProgramKey → 프로그램 칸, 짓지 못했으면 null)
+	/** @private @type { Map<string, object | null> } */ #fakeShadowPrograms = new System.Map(); // 가짜 그림자 프로그램. (ShaderProgramCache.readProgramKey → 프로그램 칸, 처음 쓸 때 짓는다, 짓지 못했으면 null)
+	/** @private @type { object | null } */ #lastFakeShadowProgram = null; // 마지막으로 찾은 가짜 그림자의 요청과 프로그램 칸. (같은 요청이 이어지면 열쇠 글을 짓지 않는다)
 	/** @private @type { object | null } */ #lastMeshProgram = null; // 마지막으로 찾은 것의 요청과 프로그램 칸. (같은 요청이 이어지면 열쇠 글을 짓지 않는다)
 	/** @private @type { WeakMap<object, object> } */ #meshMaterialStates = new System.WeakMap(); // 재질 → 재질 낱말과 텍스처 목록. ({ version, shader, keywordMask, textureList }, 바뀜 차례 번호가 다르면 다시 읽는다)
 	/** @private @type { WeakMap<Shader, object> } */ #meshShaderTables = new System.WeakMap(); // 셰이더 → 장면 키워드 비트와 샘플러 유닛. (readMeshShaderTable)
@@ -3853,6 +4010,33 @@ export class ToonRenderer extends Renderer3D {
 	 */
 	static readOutlineProgramSources(material = null, instanceLayout = null, colorSpace = readEngineColorSpace(), isMorphed = false, isLodFaded = false, outlineFeatureMask = 0) {
 		return [TOON_SHADER.readProgramSources({ pass: ShaderPass.outline, material: material, instanceLayout: instanceLayout, materialKeywordMask: outlineFeatureMask > 0 ? outlineFeatureMask : -1, sceneKeywordMask: 0, isMorphed: isMorphed === true, isLodFaded: isLodFaded === true, colorSpace: colorSpace })];
+	}
+
+	//==============================================================================
+	// 가짜 그림자 프로그램의 소스 반환. (렌더러가 가짜 그림자 그리기에 짓는 것과 같은 소스, ShaderWarmer 로 미리 링크해 둘 것)
+	//==============================================================================
+	/**
+	 * @static
+	 * @param { ToonMaterial | null } [material] - 머티리얼. (기본 null 이면 빈 조각, 정점 조각만 쓴다)
+	 * @param { ToonInstanceLayout | null } [instanceLayout] - 인스턴스 꼴. (기본 null 이면 없음)
+	 * @param { string } [colorSpace] - 색 공간. (ColorSpace, 기본은 엔진의 색 공간, 그릴 렌더러의 getColorSpace 와 같은 값)
+	 * @param { boolean } [isMorphed] - 모프 타깃을 쓰는 그리기인지. (기본 false)
+	 * @param { boolean } [isLodFaded] - LOD 교차 페이드 디더로 그리는 그리기인지. (기본 false)
+	 * @param { boolean } [isAlphaTested] - alphaCutoff 를 준 그리기인지. (기본 false)
+	 * @param { boolean } [isDissolved] - 디졸브를 켠 그리기인지. (기본 false)
+	 * @returns { Array<object> } { vertexShader, fragmentShader, attributeLocationTable } 하나의 배열.
+	 * @example <caption>가짜 그림자 프로그램을 링크해 두기</caption>
+	 * import { ToonRenderer, ShaderWarmer } from "./vanilla.js";
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const sources = ToonRenderer.readFakeShadowProgramSources();
+	 * if (sources.length !== 1 || !sources[0].vertexShader.includes("fakeShadowShift") || !sources[0].fragmentShader.includes("fakeShadowColor")) {
+	 * 	throw new Error("fake shadow sources are wrong");
+	 * }
+	 * const shaderWarmer = new ShaderWarmer(webGL2RenderingContext, sources);
+	 * shaderWarmer.update();
+	 */
+	static readFakeShadowProgramSources(material = null, instanceLayout = null, colorSpace = readEngineColorSpace(), isMorphed = false, isLodFaded = false, isAlphaTested = false, isDissolved = false) {
+		return [TOON_SHADER.readProgramSources({ pass: ShaderPass.fakeShadow, material: material, instanceLayout: instanceLayout, materialKeywordMask: isDissolved ? TOON_DRAW_FEATURE_DISSOLVE : 0, sceneKeywordMask: 0, isMorphed: isMorphed === true, isLodFaded: isLodFaded === true, isAlphaTested: isAlphaTested === true, colorSpace: colorSpace })];
 	}
 
 	//==============================================================================
@@ -4356,6 +4540,9 @@ export class ToonRenderer extends Renderer3D {
 		const meshRequestList = programRequests.meshItemList.flatMap((item) => this.readMeshPrewarmRequests(item, isAmbientOcclusion));
 		const unitList = this.startMeshPrewarm(meshRequestList, this.#programCache.isParallelCompileSupported());
 		if (!this.#programCache.isParallelCompileSupported()) {
+			for (const request of programRequests.fakeShadowRequestList) {
+				this.readFakeShadowEntry(request.material, request.instanceLayout, request.isMorphed, request.isLodFaded, request.shadowVariant);
+			}
 			for (const request of programRequests.requests) {
 				const isMorphed = isMorphedProgramRequest(request);
 				const isLodFaded = isLodFadedProgramRequest(request);
@@ -4482,6 +4669,21 @@ export class ToonRenderer extends Renderer3D {
 				// 위와 같다.
 			}
 		}
+		// 가짜 그림자. (정점 조각, 인스턴스 꼴, 모프, 디더, 갈래마다 하나)
+		for (const request of programRequests.fakeShadowRequestList) {
+			const programRequest = this.createFakeShadowRequest(request.material, request.instanceLayout, request.isMorphed, request.isLodFaded, request.shadowVariant);
+			const key = ShaderProgramCache.readProgramKey(programRequest);
+			if (this.#fakeShadowPrograms.has(key) || this.#programCache.hasPendingBuild(key)) {
+				continue;
+			}
+			try {
+				this.#programCache.setPendingBuild(key, this.#programCache.startProgram(TOON_SHADER, programRequest, true));
+				unitList.push({ fakeShadowRequest: request, key: key });
+			}
+			catch (error) {
+				// 위와 같다.
+			}
+		}
 		if (unitList.length > 0) {
 			// 맡긴 컴파일과 링크 명령을 GPU 프로세스로 보낸다. (그리지 않는 프레임에는 명령이 저절로 흘러가지 않아 병렬 짓기가 시작되지 않을 수 있다)
 			this.#programCache.flush();
@@ -4495,7 +4697,7 @@ export class ToonRenderer extends Renderer3D {
 	/**
 	 * @param { ToonDrawQueue } queue - 변형을 읽을 그리기 줄.
 	 * @param { object } options - prewarmDrawQueue 의 options.
-	 * @returns { object } { isAmbientOcclusion, requests, meshItemList, lineProgramList } (requests 는 ToonDrawQueue.readProgramRequests 와 같은 꼴, lineProgramList 는 지을 모프, 디졸브 선의 판 { lineSource (ToonScreenOutline), isMorphed, isDissolved } 의 배열)
+	 * @returns { object } { isAmbientOcclusion, requests, meshItemList, lineProgramList, fakeShadowRequestList } (fakeShadowRequestList 는 가짜 그림자 프로그램 요청, requests 는 ToonDrawQueue.readProgramRequests 와 같은 꼴, lineProgramList 는 지을 모프, 디졸브 선의 판 { lineSource (ToonScreenOutline), isMorphed, isDissolved } 의 배열)
 	 * @private
 	 */
 	expandPrewarmRequests(queue, options) {
@@ -4505,6 +4707,7 @@ export class ToonRenderer extends Renderer3D {
 		const requests = programRequests.requests;
 		const meshItemList = programRequests.meshItemList;
 		const lineProgramList = programRequests.lineProgramList;
+		const fakeShadowRequestList = programRequests.fakeShadowRequestList;
 		const keySet = new System.Set();
 		const requestKey = (request) => `${request.material !== null ? request.material.getId() : 0}/${request.instanceLayout !== null ? request.instanceLayout.getId() : 0}/${request.featureMask}/${request.lightFeatureMask}/${isMorphedProgramRequest(request) ? 1 : 0}/${readRequestDepthVariant(request)}/${readRequestOutlineFeatureMask(request)}/${isLodFadedProgramRequest(request) ? 1 : 0}`;
 		for (const request of requests) {
@@ -4520,6 +4723,7 @@ export class ToonRenderer extends Renderer3D {
 					}
 				}
 				meshItemList.push(...otherRequests.meshItemList);
+				fakeShadowRequestList.push(...otherRequests.fakeShadowRequestList);
 				for (const request of otherRequests.requests) {
 					const key = requestKey(request);
 					if (!keySet.has(key)) {
@@ -4626,7 +4830,10 @@ export class ToonRenderer extends Renderer3D {
 				}
 			}
 		}
-		return { isAmbientOcclusion: isAmbientOcclusion, requests: requests, meshItemList: meshItemList, lineProgramList: lineProgramList };
+		if (options.lodFade === true) {
+			fakeShadowRequestList.push(...fakeShadowRequestList.filter((request) => !request.isLodFaded).map((request) => System.Object.assign({}, request, { isLodFaded: true })));
+		}
+		return { isAmbientOcclusion: isAmbientOcclusion, requests: requests, meshItemList: meshItemList, lineProgramList: lineProgramList, fakeShadowRequestList: fakeShadowRequestList };
 	}
 
 	//==============================================================================
@@ -4687,6 +4894,21 @@ export class ToonRenderer extends Renderer3D {
 				}
 				if (meshPending !== undefined) {
 					this.readMeshProgramEntry(unit.meshRequest, unit.material);
+					finishBudget -= 1;
+				}
+				unitList.splice(index, 1);
+				continue;
+			}
+			if (unit.fakeShadowRequest !== undefined) {
+				// 가짜 그림자. (컴파일이 끝났으면 끝내 칸에 넣는다, 그릴 때 이미 끝냈거나 재질을 지웠으면 할 것이 없다)
+				const shadowPending = this.#programCache.getPendingBuild(unit.key);
+				if (shadowPending !== undefined && (finishBudget <= 0 || !shadowPending.isBuildComplete())) {
+					index += 1;
+					continue;
+				}
+				if (shadowPending !== undefined) {
+					const request = unit.fakeShadowRequest;
+					this.readFakeShadowEntry(request.material, request.instanceLayout, request.isMorphed, request.isLodFaded, request.shadowVariant);
 					finishBudget -= 1;
 				}
 				unitList.splice(index, 1);
@@ -4788,6 +5010,13 @@ export class ToonRenderer extends Renderer3D {
 			if (key.startsWith(prefix)) {
 				ShaderProgramCache.deletePrograms(entry !== null ? entry.program : null);
 				this.#meshPrograms.delete(key);
+			}
+		}
+		this.#lastFakeShadowProgram = null;
+		for (const [key, entry] of System.Array.from(this.#fakeShadowPrograms.entries())) {
+			if (key.startsWith(prefix)) {
+				ShaderProgramCache.deletePrograms(entry !== null ? entry.program : null);
+				this.#fakeShadowPrograms.delete(key);
 			}
 		}
 	}
@@ -5163,11 +5392,12 @@ export class ToonRenderer extends Renderer3D {
 	 * @param { ShaderProgram } shaderProgram - 지금 쓰는 프로그램.
 	 * @param { Array<any> } state - readDrawEntry 의 푼 칸.
 	 * @param { object } options - 그리기 꼴.
+	 * @param { boolean } [isTransparent] - 남김을 불투명도에 곱하는 그리기인지. (기본은 비치는 그리기인지)
 	 * @private
 	 */
-	uploadDissolveUniforms(shaderProgram, state, options) {
+	uploadDissolveUniforms(shaderProgram, state, options, isTransparent = state[DRAW_STATE_IS_TRANSPARENT]) {
 		const values = DISSOLVE_UNIFORM_VALUES;
-		writeDissolveUniformValues(values, options, state[DRAW_STATE_IS_TRANSPARENT]);
+		writeDissolveUniformValues(values, options, isTransparent);
 		for (let index = 0; index < DISSOLVE_UNIFORM_NAMES.length; ++index) {
 			const offset = index * 4;
 			this.writeUniformFloats(shaderProgram, DISSOLVE_UNIFORM_NAMES[index], 4, values[offset], values[offset + 1], values[offset + 2], values[offset + 3]);
@@ -5349,6 +5579,11 @@ export class ToonRenderer extends Renderer3D {
 		}
 		this.#meshPrograms.clear();
 		this.#lastMeshProgram = null;
+		for (const entry of this.#fakeShadowPrograms.values()) {
+			ShaderProgramCache.deletePrograms(entry !== null ? entry.program : null);
+		}
+		this.#fakeShadowPrograms.clear();
+		this.#lastFakeShadowProgram = null;
 		this.#programCache.destroy();
 		this.#lastProgramKey = null;
 		this.clearBlockCache(this.#outlineBlocks);
@@ -5611,6 +5846,22 @@ export class ToonRenderer extends Renderer3D {
 	 * renderer.endFrame();
 	 * renderer.deleteTexture(controlTexture);
 	 * renderer.deleteMesh(mesh);
+	 * @example <caption>눈썹을 머리카락 위에 그리기 (눈썹이 스텐실에 1 을 남기고, 앞에 있는 머리카락이 1 인 자리를 피한다)</caption>
+	 * import { ToonRenderer, ToonDrawQueue, StencilState, StencilOperation, CompareFunction, MeshBuilder, createBoxGeometry, createSphereGeometry, Matrix4, Vector3 } from "./vanilla.js";
+	 * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2", { stencil: true }));
+	 * const createPart = (geometry, color) => {
+	 * 	const builder = new MeshBuilder();
+	 * 	builder.addPart(geometry, Matrix4.createIdentity(), color);
+	 * 	return renderer.createMesh(builder.readArrays());
+	 * };
+	 * const faceMesh = createPart(createSphereGeometry(1, 32, 20), "#f0c8a0");
+	 * const browMesh = createPart(createBoxGeometry(0.5, 0.08, 0.1), "#503020");
+	 * const hairMesh = createPart(createBoxGeometry(1.6, 0.8, 0.1), "#a06030");
+	 * const queue = new ToonDrawQueue();
+	 * queue.addMesh(faceMesh, Matrix4.createIdentity());
+	 * queue.addMesh(browMesh, Matrix4.createTranslation(0, 0.35, 1), { renderQueue: 2010, stencilState: new StencilState({ reference: 1, passOperation: StencilOperation.replace }) });
+	 * queue.addMesh(hairMesh, Matrix4.createTranslation(0, 0.6, 1.2), { renderQueue: 2020, stencilState: new StencilState({ reference: 1, compare: CompareFunction.notEqual }) });
+	 * queue.drawWithMatrices(renderer, Matrix4.createLookAt(Vector3.create(0, 0, 5), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0)), Matrix4.createPerspective(0.8, 1, 0.1, 20));
 	 * @example <caption>바깥선 넷 (왼쪽은 아래쪽 점을 깊이로 밀어 안쪽 선을 묻음, 가운데는 굵기 텍스처로 위쪽만 선, 오른쪽은 바탕색 섞기와 색 텍스처)</caption>
 	 * import { ToonRenderer, ToonOutlineBaseColorMode, MeshBuilder, createSphereGeometry, Matrix4, Vector3 } from "./vanilla.js";
 	 * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
@@ -5804,11 +6055,69 @@ export class ToonRenderer extends Renderer3D {
 	 * @param { object } [options] - drawMesh 와 같다.
 	 */
 	drawMeshOutline(mesh, modelMatrix, options = EMPTY_OPTIONS) {
-		if (mesh === null || mesh.outlineVertexArray === null || options.hasOutline === false || this.isShadowPass()) {
+		if (mesh === null || mesh.outlineVertexArray === null || options.hasOutline === false || options.isFakeShadow === true || this.isShadowPass()) {
 			return;
 		}
 		const modelElements = this.readShiftedModelElements(modelMatrix.getElements(), options.worldOffset, this.#shiftedModelElements);
 		this.drawWithCount(mesh, modelElements, 0, options, null, DRAW_PART_OUTLINE);
+	}
+
+	//==============================================================================
+	// 모형 하나의 가짜 그림자 그리기. (꼴의 isFakeShadow 를 주지 않아도 그린다, 그림자 패스에서는 그리지 않는다)
+	// - 그리기 줄에 담을 때는 꼴에 isFakeShadow: true 를 준다. 꼴과 셈은 클래스 머리말의 isFakeShadow 줄에 있다.
+	//==============================================================================
+	/**
+	 * @param { object } mesh - createMesh 의 결과. (그림자를 드리울 모형, 흔히 머리카락)
+	 * @param { Matrix4 } modelMatrix - 모형 행렬.
+	 * @param { object } [options] - drawMesh 와 같다. fakeShadowColor, fakeShadowOffset, fakeShadowDirection 과 stencilState, depthCompare 를 본다.
+	 * @example <caption>머리카락이 얼굴에 드리우는 그림자 (얼굴이 51, 머리카락이 0 을 남기고 51 인 자리에만 곱한다)</caption>
+	 * import { ToonRenderer, ToonDrawQueue, StencilState, StencilOperation, CompareFunction, MeshBuilder, createBoxGeometry, createSphereGeometry, Matrix4, Vector3 } from "./vanilla.js";
+	 * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2", { stencil: true }));
+	 * const createPart = (geometry, color) => {
+	 * 	const builder = new MeshBuilder();
+	 * 	builder.addPart(geometry, Matrix4.createIdentity(), color);
+	 * 	return renderer.createMesh(builder.readArrays());
+	 * };
+	 * const faceMesh = createPart(createSphereGeometry(1, 32, 20), "#f0c8a0");
+	 * const hairMesh = createPart(createBoxGeometry(1.6, 0.6, 0.1), "#a06030");
+	 * const hairMatrix = Matrix4.createTranslation(0, 0.6, 1.1);
+	 * renderer.setSunDirection([0.3, -1, -0.4]);
+	 * const queue = new ToonDrawQueue();
+	 * queue.addMesh(faceMesh, Matrix4.createIdentity(), { stencilState: new StencilState({ reference: 51, passOperation: StencilOperation.replace }) });
+	 * queue.addMesh(hairMesh, hairMatrix, { renderQueue: 2010, stencilState: new StencilState({ reference: 0, passOperation: StencilOperation.replace }) });
+	 * queue.addMesh(hairMesh, hairMatrix, { isFakeShadow: true, fakeShadowOffset: 0.12, fakeShadowColor: [0.85, 0.65, 0.65], stencilState: new StencilState({ reference: 51, compare: CompareFunction.equal }) });
+	 * queue.drawWithMatrices(renderer, Matrix4.createLookAt(Vector3.create(0, 0, 5), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0)), Matrix4.createPerspective(0.8, 1, 0.1, 20));
+	 * @example <caption>앞머리 너머로 눈 비치기 (머리카락이 2 를 남기고, 눈을 한 번 더 가려진 자리에만 반투명으로 그린다)</caption>
+	 * import { ToonRenderer, ToonDrawQueue, StencilState, StencilOperation, CompareFunction, MeshBuilder, createBoxGeometry, createSphereGeometry, Matrix4, Vector3 } from "./vanilla.js";
+	 * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2", { stencil: true }));
+	 * const createPart = (geometry, color) => {
+	 * 	const builder = new MeshBuilder();
+	 * 	builder.addPart(geometry, Matrix4.createIdentity(), color);
+	 * 	return renderer.createMesh(builder.readArrays());
+	 * };
+	 * const faceMesh = createPart(createSphereGeometry(1, 32, 20), "#f0c8a0");
+	 * const eyeMesh = createPart(createBoxGeometry(0.3, 0.3, 0.1), "#3050c0");
+	 * const hairMesh = createPart(createBoxGeometry(1.6, 0.6, 0.1), "#a06030");
+	 * const eyeMatrix = Matrix4.createTranslation(0.3, 0.25, 1);
+	 * const queue = new ToonDrawQueue();
+	 * queue.addMesh(faceMesh, Matrix4.createIdentity());
+	 * queue.addMesh(eyeMesh, eyeMatrix);
+	 * queue.addMesh(hairMesh, Matrix4.createTranslation(0, 0.5, 1.2), { stencilState: new StencilState({ reference: 2, passOperation: StencilOperation.replace }) });
+	 * queue.addMesh(eyeMesh, eyeMatrix, { alpha: 0.4, hasOutline: false, depthCompare: CompareFunction.greater, stencilState: new StencilState({ reference: 2, compare: CompareFunction.equal }) });
+	 * queue.drawWithMatrices(renderer, Matrix4.createLookAt(Vector3.create(0, 0, 5), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0)), Matrix4.createPerspective(0.8, 1, 0.1, 20));
+	 */
+	drawMeshFakeShadow(mesh, modelMatrix, options = EMPTY_OPTIONS) {
+		if (mesh === null || this.isShadowPass()) {
+			return;
+		}
+		const modelElements = this.readShiftedModelElements(modelMatrix.getElements(), options.worldOffset, this.#shiftedModelElements);
+		if (options.isCulled !== false && !this.isVisible(mesh, modelElements)) {
+			this.getFrameStatistics().culledObjectCount += 1;
+			return;
+		}
+		this.getFrameStatistics().drawnObjectCount += 1;
+		this.#drawBoundsKind = DRAW_BOUNDS_MODEL;
+		this.drawWithCount(mesh, modelElements, 0, options, null, DRAW_PART_FAKE_SHADOW);
 	}
 
 	//==============================================================================
@@ -6747,6 +7056,13 @@ export class ToonRenderer extends Renderer3D {
 		if (material !== null && material.getShader() !== null) {
 			writeMeshMaterialState(state, options, material);
 		}
+		// 가짜 그림자는 바탕에 곱하는 그리기라 비치는 것으로 다루고 그림자를 드리우지 않는다.
+		state[DRAW_STATE_IS_FAKE_SHADOW] = options.isFakeShadow === true;
+		if (state[DRAW_STATE_IS_FAKE_SHADOW]) {
+			state[DRAW_STATE_IS_TRANSPARENT] = true;
+			state[DRAW_STATE_HAS_OUTLINE] = false;
+			state[DRAW_STATE_CASTS_SHADOW] = false;
+		}
 	}
 
 	//==============================================================================
@@ -6993,11 +7309,16 @@ export class ToonRenderer extends Renderer3D {
 		const isLodFaded = lodFade < 1;
 		// 재질이 든 셰이더. (LitMaterial, UnlitMaterial, null 이면 툰, 몸과 그림자 깊이를 그 셰이더로 그리고 바깥선 껍데기는 없다)
 		const meshShader = material !== null ? material.getShader() : null;
-		if (meshShader !== null && (parts & DRAW_PART_BODY) === 0) {
+		// 가짜 그림자는 제 프로그램 하나로 그린다. (몸 프로그램을 짓지 않는다, 그림자 판과 스텐실이 없는 프로브 판에는 그리지 않는다)
+		const isFakeShadow = (parts & DRAW_PART_FAKE_SHADOW) !== 0 || (state[DRAW_STATE_IS_FAKE_SHADOW] && (parts & DRAW_PART_BODY) !== 0);
+		if (isFakeShadow && (this.isShadowPass() || this.#captureState !== null)) {
 			return;
 		}
-		const programSet = meshShader === null ? this.readProgramSet(material, instanceLayout, isMorphed, isLodFaded) : null;
-		if (programSet === null && meshShader === null) {
+		if (meshShader !== null && (parts & DRAW_PART_BODY) === 0 && !isFakeShadow) {
+			return;
+		}
+		const programSet = meshShader === null && !isFakeShadow ? this.readProgramSet(material, instanceLayout, isMorphed, isLodFaded) : null;
+		if (programSet === null && meshShader === null && !isFakeShadow) {
 			return;
 		}
 		// 몸 조각 셰이더 샘플러 한도. (머티리얼 텍스처와 이 그리기가 켠 내장 샘플러를 더해 넘으면 그림자, 바깥선, 몸 모두 건너뛰고 한 번 알린다, readBodyProgramSet)
@@ -7006,7 +7327,7 @@ export class ToonRenderer extends Renderer3D {
 		let featureMask = 0;
 		let lightFeatureMask = 0;
 		let lightmap = null;
-		if (meshShader !== null) {
+		if (meshShader !== null || isFakeShadow) {
 			lightSet = state[DRAW_STATE_LIGHT_SET] !== null ? state[DRAW_STATE_LIGHT_SET] : this.#lightSet;
 			lightSet.getLightEnvironment().followQualitySettings();
 		}
@@ -7099,6 +7420,12 @@ export class ToonRenderer extends Renderer3D {
 			if (meshShader !== null) {
 				this.releaseMeshMaterialState(material, true);
 			}
+			this.applyFrontFace(webGL2RenderingContext.CCW);
+			return;
+		}
+
+		if (isFakeShadow) {
+			this.drawFakeShadow({ mesh: mesh, modelElements: modelElements, instanceCount: instanceCount, instanceLayout: instanceLayout, instancedMode: instancedMode, instanceOrigin: instanceOrigin, isSkinned: isSkinned, jointMatrices: jointMatrices, morphWeights: morphWeights, lodFade: lodFade, vertexArray: bodyVertexArray, indexStart: indexStart, indexCount: indexCount }, lightSet, drawEntry, options);
 			this.applyFrontFace(webGL2RenderingContext.CCW);
 			return;
 		}
@@ -7208,7 +7535,9 @@ export class ToonRenderer extends Renderer3D {
 			}
 			this.applyCullFace(webGL2RenderingContext.FRONT);
 			this.applyVertexArray(outlineVertexArray);
+			const appliedRenderState = this.applyDrawStateRenderState(state);
 			this.drawElementRange(outlineIndexStart, outlineIndexCount, instanceCount);
+			this.releaseDrawRenderState(appliedRenderState);
 			if (isOutlineColorDefaulted) {
 				webGL2RenderingContext.vertexAttrib4f(TOON_ATTRIBUTE_LOCATIONS.vertexColor, 0, 0, 0, 1);
 			}
@@ -7383,7 +7712,9 @@ export class ToonRenderer extends Renderer3D {
 		if (isShadowDepthRead) {
 			this.bindShadowDepthSampler(true);
 		}
+		const appliedRenderState = this.applyDrawStateRenderState(state);
 		this.drawElementRange(indexStart, indexCount, instanceCount);
+		this.releaseDrawRenderState(appliedRenderState);
 		if (isShadowDepthRead) {
 			this.bindShadowDepthSampler(false);
 		}
@@ -7391,6 +7722,176 @@ export class ToonRenderer extends Renderer3D {
 			webGL2RenderingContext.disable(webGL2RenderingContext.BLEND);
 		}
 		this.applyFrontFace(webGL2RenderingContext.CCW);
+	}
+
+	//==============================================================================
+	// 가짜 그림자 그리기. (drawWithCount 가 버텍스 어레이와 감김을 정한 뒤 부른다, 셈은 클래스 머리말의 isFakeShadow)
+	//==============================================================================
+	/**
+	 * @param { object } meshDraw - 그릴 것. (모형, 행렬, 인스턴스, 뼈대, 모프, 번호 범위)
+	 * @param { ToonLightSet } lightSet - 빛 묶음. (해 방향)
+	 * @param { object } drawEntry - 그리기 기억 칸.
+	 * @param { object } options - 그리기 꼴.
+	 * @private
+	 */
+	drawFakeShadow(meshDraw, lightSet, drawEntry, options) {
+		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		const state = drawEntry.state;
+		const isMorphed = meshDraw.morphWeights !== null;
+		const isLodFaded = meshDraw.lodFade < 1;
+		const shadowVariant = readFakeShadowVariant(state);
+		const isDissolved = (shadowVariant & DEPTH_VARIANT_DISSOLVE) !== 0;
+		const entry = this.readFakeShadowEntry(state[DRAW_STATE_MATERIAL], meshDraw.instanceLayout, isMorphed, isLodFaded, shadowVariant);
+		if (entry === null) {
+			return;
+		}
+		const shaderProgram = entry.program;
+		shaderProgram.useProgram();
+		this.uploadFrameBlock();
+		this.uploadDrawUniforms(shaderProgram, meshDraw.modelElements, meshDraw.isSkinned, meshDraw.instancedMode, meshDraw.jointMatrices, meshDraw.instanceOrigin);
+		if (isMorphed) {
+			this.uploadMorphUniforms(shaderProgram, meshDraw.mesh.morph, meshDraw.morphWeights);
+		}
+		if (isLodFaded) {
+			this.writeUniformFloats(shaderProgram, "lodFade", 1, meshDraw.lodFade);
+		}
+		if ((shadowVariant & DEPTH_VARIANT_ALPHA_TEST) !== 0) {
+			this.bindMaterialBlock(this.readEntryMaterialBlock(drawEntry, options));
+			this.bindTextureUnit(BASE_COLOR_TEXTURE_UNIT, state[DRAW_STATE_BASE_COLOR_TEXTURE]);
+		}
+		if (isDissolved) {
+			// 곱하는 색은 옅어지지 않으니 불투명한 그리기처럼 남김 0.5 에서 끊는다.
+			this.uploadDissolveUniforms(shaderProgram, state, options, false);
+		}
+		const sunDirection = lightSet.getLightEnvironment().getSunDirection();
+		const worldSunDirection = state[DRAW_STATE_SUN_DIRECTION_OVERRIDE] !== null ? writeSunOverrideDirection(state[DRAW_STATE_SUN_DIRECTION_OVERRIDE], state[DRAW_STATE_SUN_DIRECTION_SPACE], state[DRAW_STATE_SUN_DIRECTION_BLEND], meshDraw.modelElements, this.readViewRotationElements(), sunDirection, SUN_OVERRIDE_DIRECTION) : sunDirection;
+		const shift = writeFakeShadowShift(options, worldSunDirection, FAKE_SHADOW_SUN_DIRECTION);
+		const color = readFiniteList(options.fakeShadowColor, 3, FAKE_SHADOW_COLOR);
+		this.writeUniformFloats(shaderProgram, "fakeShadowShift", 3, shift[0], shift[1], shift[2]);
+		this.writeUniformFloats(shaderProgram, "fakeShadowColor", 3, System.Math.max(0, color[0]), System.Math.max(0, color[1]), System.Math.max(0, color[2]));
+		const onBeforeDraw = state[DRAW_STATE_ON_BEFORE_DRAW];
+		if (onBeforeDraw !== null) {
+			this.applyActiveTexture(webGL2RenderingContext.TEXTURE0);
+			onBeforeDraw(shaderProgram, webGL2RenderingContext, ToonProgramKind.fakeShadow);
+			this.forgetUniformValues(shaderProgram);
+		}
+		// 바탕색에 곱한다. (알파는 그대로)
+		webGL2RenderingContext.enable(webGL2RenderingContext.BLEND);
+		webGL2RenderingContext.blendFuncSeparate(webGL2RenderingContext.DST_COLOR, webGL2RenderingContext.ZERO, webGL2RenderingContext.ZERO, webGL2RenderingContext.ONE);
+		// 면 버리기는 몸과 같다. (셰이더를 든 재질은 재질의 것, 툰은 뒷면)
+		const meshMaterial = state[DRAW_STATE_MATERIAL] !== null && state[DRAW_STATE_MATERIAL].getShader() !== null ? state[DRAW_STATE_MATERIAL] : null;
+		if (meshMaterial !== null) {
+			this.applyMeshMaterialState(meshMaterial, true);
+		}
+		else {
+			this.applyCullFace(webGL2RenderingContext.BACK);
+		}
+		this.applyVertexArray(meshDraw.vertexArray);
+		const stencilState = options.stencilState instanceof StencilState ? options.stencilState : null;
+		const depthCompareIndex = readCompareFunctionIndex(options.depthCompare);
+		const appliedRenderState = this.applyDrawRenderState(readFakeShadowStencilOperationBits(stencilState), readStencilValueBits(stencilState), depthCompareIndex >= 0 ? depthCompareIndex : COMPARE_FUNCTION_ALWAYS_INDEX, options.depthWrite === true ? 1 : 0);
+		this.drawElementRange(meshDraw.indexStart, meshDraw.indexCount, meshDraw.instanceCount);
+		this.releaseDrawRenderState(appliedRenderState);
+		if (meshMaterial !== null) {
+			this.releaseMeshMaterialState(meshMaterial, true);
+		}
+		webGL2RenderingContext.disable(webGL2RenderingContext.BLEND);
+	}
+
+	//==============================================================================
+	// 가짜 그림자 프로그램의 짓기 요청. (정점 조각이 없는 재질은 재질 없는 것과 같은 프로그램을 쓴다)
+	//==============================================================================
+	/**
+	 * @param { MaterialBase | null } material - 재질.
+	 * @param { ToonInstanceLayout | null } instanceLayout - 인스턴스 꼴.
+	 * @param { boolean } isMorphed - 모프 타깃을 넣은 프로그램인지.
+	 * @param { boolean } isLodFaded - LOD 교차 페이드 디더를 넣은 프로그램인지.
+	 * @param { number } shadowVariant - 갈래. (DEPTH_VARIANT_ALPHA_TEST 1, DEPTH_VARIANT_DISSOLVE 2 의 합)
+	 * @returns { object } Shader.readProgramSources 의 요청.
+	 * @private
+	 */
+	createFakeShadowRequest(material, instanceLayout, isMorphed, isLodFaded, shadowVariant) {
+		const chunkMaterial = material !== null && material.getVertexChunk() !== "" ? material : null;
+		return System.Object.assign(this.createDepthVariantRequest(chunkMaterial, instanceLayout, isMorphed, isLodFaded, shadowVariant), { shader: TOON_SHADER, pass: ShaderPass.fakeShadow });
+	}
+
+	//==============================================================================
+	// 가짜 그림자 프로그램 칸 반환. (처음 쓸 때 짓는다, 미리 짓기가 맡긴 것이 있으면 그것을 끝내 쓴다, 짓지 못하면 알리고 null 을 기억한다)
+	//==============================================================================
+	/**
+	 * @param { MaterialBase | null } material - 재질. (정점 조각만 쓴다)
+	 * @param { ToonInstanceLayout | null } instanceLayout - 인스턴스 꼴.
+	 * @param { boolean } isMorphed - 모프 타깃을 쓰는 그리기인지.
+	 * @param { boolean } isLodFaded - LOD 교차 페이드 디더로 그리는 그리기인지.
+	 * @param { number } shadowVariant - 갈래. (readFakeShadowVariant)
+	 * @returns { object | null } { program, kind } (짓지 못했으면 null)
+	 * @private
+	 */
+	readFakeShadowEntry(material, instanceLayout, isMorphed, isLodFaded, shadowVariant) {
+		const last = this.#lastFakeShadowProgram;
+		if (last !== null && last.material === material && last.instanceLayout === instanceLayout && last.isMorphed === isMorphed && last.isLodFaded === isLodFaded && last.shadowVariant === shadowVariant) {
+			return last.entry;
+		}
+		const request = this.createFakeShadowRequest(material, instanceLayout, isMorphed, isLodFaded, shadowVariant);
+		const key = ShaderProgramCache.readProgramKey(request);
+		let entry = this.#fakeShadowPrograms.get(key);
+		if (entry === undefined) {
+			entry = null;
+			const webGL2RenderingContext = this.getWebGL2RenderingContext();
+			let shaderProgram = null;
+			try {
+				shaderProgram = this.takePendingBuild(key);
+				if (shaderProgram === null) {
+					shaderProgram = this.#programCache.startProgram(TOON_SHADER, request, false);
+				}
+				shaderProgram.finishBuild();
+				const previousProgram = webGL2RenderingContext.getParameter(webGL2RenderingContext.CURRENT_PROGRAM);
+				shaderProgram.useProgram();
+				for (const [samplerName, unit] of [["baseColorTexture", BASE_COLOR_TEXTURE_UNIT], ["controlTexture", CONTROL_TEXTURE_UNIT]]) {
+					const location = shaderProgram.getUniformLocation(samplerName);
+					if (location !== null) {
+						webGL2RenderingContext.uniform1i(location, unit);
+					}
+				}
+				for (const [blockName, binding] of [[MATERIAL_BLOCK_NAME, MATERIAL_BLOCK_BINDING], [FRAME_BLOCK_NAME, FRAME_BLOCK_BINDING]]) {
+					const blockIndex = webGL2RenderingContext.getUniformBlockIndex(shaderProgram.getProgram(), blockName);
+					if (blockIndex !== webGL2RenderingContext.INVALID_INDEX) {
+						webGL2RenderingContext.uniformBlockBinding(shaderProgram.getProgram(), blockIndex, binding);
+					}
+				}
+				webGL2RenderingContext.useProgram(previousProgram);
+				entry = { program: shaderProgram, kind: ToonProgramKind.fakeShadow };
+			}
+			catch (error) {
+				if (shaderProgram !== null) {
+					shaderProgram.destroy();
+				}
+				const name = material !== null && material.getName() !== "" ? material.getName() : `${material !== null ? material.getId() : 0}`;
+				System.console.error(`ToonRenderer: 머티리얼 ${name} 의 가짜 그림자 셰이더를 짓지 못해 그리기를 건너뜁니다.`, error);
+				// 셰이더 탓이면 게임에 한 번 알리고 기억한다. 컨텍스트를 잃은 탓이면 기억하지 않고 되살린 뒤 다시 짓는다.
+				if (!reportShaderBuildFailure(webGL2RenderingContext, `ToonRenderer.${name}`, error)) {
+					return null;
+				}
+			}
+			this.#fakeShadowPrograms.set(key, entry);
+		}
+		this.#lastFakeShadowProgram = { material: material, instanceLayout: instanceLayout, isMorphed: isMorphed, isLodFaded: isLodFaded, shadowVariant: shadowVariant, entry: entry };
+		return entry;
+	}
+
+	//==============================================================================
+	// 푼 칸의 렌더 상태 걸기. (스텐실, 깊이 비교, 깊이 쓰기, Renderer3D.applyDrawRenderState)
+	// - 프로브를 찍는 판에는 스텐실이 없어 스텐실을 걸지 않는다. 뒷면만 그리는 프로브 패스는 깊이 비교도 그 패스의 것(LESS) 그대로 둔다.
+	//==============================================================================
+	/**
+	 * @param { Array<any> } state - readDrawEntry 의 푼 칸.
+	 * @returns { number } releaseDrawRenderState 에 넘길 비트.
+	 * @private
+	 */
+	applyDrawStateRenderState(state) {
+		const stencilOperationBits = this.#captureState === null ? state[DRAW_STATE_STENCIL_OPERATION_BITS] : -1;
+		const depthCompareIndex = this.#isBackfaceCapture ? COMPARE_FUNCTION_LESS_EQUAL_INDEX : state[DRAW_STATE_DEPTH_COMPARE];
+		return this.applyDrawRenderState(stencilOperationBits, state[DRAW_STATE_STENCIL_VALUE_BITS], depthCompareIndex, state[DRAW_STATE_DEPTH_WRITE]);
 	}
 
 	//==============================================================================
@@ -7882,8 +8383,11 @@ export class ToonRenderer extends Renderer3D {
 			this.forgetUniformValues(shaderProgram);
 		}
 		const isTransparent = state[DRAW_STATE_IS_TRANSPARENT];
-		this.applyMeshMaterialState(material, isTransparent);
-		if (!material.getDepthTest()) {
+		// 그리기 꼴이 준 깊이 쓰기와 깊이 비교는 재질의 깊이 쓰기와 깊이 시험 끔보다 먼저다.
+		const isMaterialDepthWriteSkipped = isTransparent || state[DRAW_STATE_DEPTH_WRITE] >= 0;
+		const isDepthTestDisabled = !material.getDepthTest() && readCompareFunctionIndex(options.depthCompare) < 0;
+		this.applyMeshMaterialState(material, isMaterialDepthWriteSkipped);
+		if (isDepthTestDisabled) {
 			webGL2RenderingContext.disable(webGL2RenderingContext.DEPTH_TEST);
 		}
 		this.applyVertexArray(meshDraw.vertexArray);
@@ -7891,14 +8395,16 @@ export class ToonRenderer extends Renderer3D {
 		if (isShadowDepthRead) {
 			this.bindShadowDepthSampler(true);
 		}
+		const appliedRenderState = this.applyDrawStateRenderState(state);
 		this.drawElementRange(meshDraw.indexStart, meshDraw.indexCount, meshDraw.instanceCount);
+		this.releaseDrawRenderState(appliedRenderState);
 		if (isShadowDepthRead) {
 			this.bindShadowDepthSampler(false);
 		}
-		if (!material.getDepthTest()) {
+		if (isDepthTestDisabled) {
 			webGL2RenderingContext.enable(webGL2RenderingContext.DEPTH_TEST);
 		}
-		this.releaseMeshMaterialState(material, isTransparent);
+		this.releaseMeshMaterialState(material, isMaterialDepthWriteSkipped);
 	}
 
 	//==============================================================================

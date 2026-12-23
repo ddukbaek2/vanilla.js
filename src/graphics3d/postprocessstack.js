@@ -10,6 +10,7 @@ import { Matrix4 } from "../base/matrix4.js";
 import { ScreenOutline } from "./screenoutline.js";
 import { readColorSpace, readEngineColorSpace, addColorSpaceDefine } from "../core/graphic/colorspace.js";
 import { FrameProfiler } from "../core/graphic/frameprofiler.js";
+import { WebGLStateCache } from "../core/graphic/webglstatecache.js";
 import { QualityItem, readEngineQualitySettings } from "../core/qualitysettings.js";
 import { ShaderProgramPrewarm, SHADER_PREWARM_FINISH_PER_STEP } from "./shaderprogramcache.js";
 
@@ -948,6 +949,8 @@ export function readStripColorLookup(source, options = null) {
 // - 생성 옵션: new PostProcessStack(gl, 너비, 높이, { sampleCount, useFloatColor, depthBits, useDepthTexture }) (옵션이 없으면 지금과 같은 RGBA16F, 깊이 16, 멀티샘플 없음)
 //   sampleCount 가 2 이상이면 씬을 멀티샘플(MSAA) 렌더버퍼에 그리고 end 앞에서 텍스처로 푼다. 기기가 받는 수로 맞춘다. (getSampleCount, setSampleCount)
 //   depthBits 24 는 깊이 24 비트. (먼 면이 먼 장면) useDepthTexture 는 씬 깊이를 텍스처로 남긴다. (setLitArea 가 쓴다)
+//   useStencil 은 씬 판에 스텐실 8 비트를 붙인다. (그리기 꼴이나 재질의 StencilState 를 이 판에 그릴 때, 깊이는 24 비트가 된다) begin 이 스텐실도 0 으로 비우고, 후처리 뒤 그리기도 장면의 스텐실을 읽고 쓴다.
+//   2D 스텐실 자르기 안에서 begin 해도 씬 판에는 자르기가 걸리지 않고, end 가 출력에 낼 때 다시 걸린다.
 // - 색 공간: 씬 렌더 타겟에는 선형 색을 쓴다. (ToonRenderer.setHdrOutput(true), ScreenOutline.setHdrOutput(true), ToonVfx 색도 선형으로 본다)
 //   감마를 건 색 g 를 실수 판에 쓰고 합성에서 g^2.2 로 되돌리던 게임은 그 값을 미리 선형으로 바꿔 넘긴다. 색은 c^2.2, 감마 쪽에서 곱하던 밝기 배 k 는 선형 k^2.2 다.
 //   (예: 1.37 은 선형 2, 1.6 은 2.81, 2.08 은 5, 밝기 1.6 에 배 1.6 이면 (1.6 x 1.6)^2.2 = 7.9) 블룸 문턱과 무릎은 선형 밝기다.
@@ -1018,6 +1021,8 @@ export class PostProcessStack {
 	/** @private @type { number } */ #requestedSampleCount;
 	/** @private @type { number } */ #depthBits;
 	/** @private @type { boolean } */ #useDepthTexture;
+	/** @private @type { boolean } */ #useStencil; // 씬 판에 스텐실을 붙이는지.
+	/** @private @type { Array<number> | null } */ #outerStencilState; // begin 에 들어올 때 켜져 있던 스텐실 시험의 상태. (2D 스텐실 자르기, 씬 판에 그리는 동안 끄고 출력에 낼 때 다시 건다, 꺼져 있었으면 null)
 	/** @private @type { number } */ #outputWidth; // resize 로 받은 출력 크기.
 	/** @private @type { number } */ #outputHeight;
 	/** @private @type { number } */ #resolutionScale;
@@ -1083,14 +1088,14 @@ export class PostProcessStack {
 	/** @private @type { object } */ #beforePostProcessOutput; // 후처리 앞 그리기에 넘기는 출력. ({ outputFramebuffer, outputViewport }, 다시 쓴다)
 
 	//==============================================================================
-	// 생성. (화면 픽셀 크기, 옵션 { sampleCount = 0, useFloatColor = true, depthBits = 16, useDepthTexture = false })
+	// 생성. (화면 픽셀 크기, 옵션 { sampleCount = 0, useFloatColor = true, depthBits = 16, useDepthTexture = false, useStencil = false })
 	//==============================================================================
 	/**
 	 * @constructor
 	 * @param { WebGL2RenderingContext } webGL2RenderingContext - 툰 렌더러와 같은 컨텍스트.
 	 * @param { number } width - 출력 너비. (픽셀)
 	 * @param { number } height - 출력 높이. (픽셀)
-	 * @param { object | null } [options] - { sampleCount (기본 0, 0 이 아니면 품질 항목 postProcessMsaaSampleCount 를 따르지 않는다), useFloatColor (기본 true, false 면 품질 항목 hdr 을 따르지 않는다), depthBits (16 이나 24), useDepthTexture (기본 false), colorSpace (ColorSpace, 기본은 엔진의 색 공간, ToonRenderer 와 같은 값) }
+	 * @param { object | null } [options] - { sampleCount (기본 0, 0 이 아니면 품질 항목 postProcessMsaaSampleCount 를 따르지 않는다), useFloatColor (기본 true, false 면 품질 항목 hdr 을 따르지 않는다), depthBits (16 이나 24), useDepthTexture (기본 false), useStencil (기본 false, 켜면 깊이 24 비트와 스텐실 8 비트), colorSpace (ColorSpace, 기본은 엔진의 색 공간, ToonRenderer 와 같은 값) }
 	 */
 	constructor(webGL2RenderingContext, width, height, options = null) {
 		this.#webGL2RenderingContext = webGL2RenderingContext;
@@ -1123,6 +1128,8 @@ export class PostProcessStack {
 		this.#isMultisampleDiscardedAfterResolve = false;
 		this.#depthBits = options !== null && options.depthBits === 24 ? 24 : 16;
 		this.#useDepthTexture = options !== null && options.useDepthTexture === true;
+		this.#useStencil = options !== null && options.useStencil === true;
+		this.#outerStencilState = null;
 		this.#outputWidth = System.Math.max(1, width);
 		this.#outputHeight = System.Math.max(1, height);
 		this.#resolutionScale = 1;
@@ -1240,7 +1247,7 @@ export class PostProcessStack {
 	createSceneRenderTarget() {
 		const sceneWidth = this.readSceneWidth();
 		const sceneHeight = this.readSceneHeight();
-		const options = { colorAttachmentCount: 1, useFloatColor: this.#useFloatColor, useDepthTexture: this.#useDepthTexture, sampleCount: this.#requestedSampleCount, depthBits: this.#depthBits };
+		const options = { colorAttachmentCount: 1, useFloatColor: this.#useFloatColor, useDepthTexture: this.#useDepthTexture, sampleCount: this.#requestedSampleCount, depthBits: this.#depthBits, useStencil: this.#useStencil };
 		const sceneRenderTarget = new RenderTarget(this.#webGL2RenderingContext, sceneWidth, sceneHeight, true, options);
 		if (this.#isMultisampleDiscardedAfterResolve) {
 			sceneRenderTarget.setMultisampleDiscardedAfterResolve(true);
@@ -1385,6 +1392,23 @@ export class PostProcessStack {
 	}
 
 	//==============================================================================
+	// 씬 판에 스텐실이 있는지 반환.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 생성 옵션 useStencil 을 켰으면 true.
+	 * @example <caption>스텐실을 쓰는 장면의 후처리</caption>
+	 * import { PostProcessStack } from "./vanilla.js";
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const postProcess = new PostProcessStack(webGL2RenderingContext, 320, 180, { useStencil: true });
+	 * if (!postProcess.getUseStencil()) {
+	 * 	throw new Error("stencil is missing");
+	 * }
+	 */
+	getUseStencil() {
+		return this.#useStencil;
+	}
+
+	//==============================================================================
 	// 색 공간 반환. (생성 때 정한 값, 톤매핑 뒤 화면 색을 내는 곡선을 가른다)
 	//==============================================================================
 	/**
@@ -1424,6 +1448,15 @@ export class PostProcessStack {
 			webGL2RenderingContext.clearColor(clearColor[0], clearColor[1], clearColor[2], 1);
 		}
 		webGL2RenderingContext.clear(webGL2RenderingContext.COLOR_BUFFER_BIT | webGL2RenderingContext.DEPTH_BUFFER_BIT);
+		if (this.#useStencil) {
+			const outerStencilState = webGL2RenderingContext.isEnabled(webGL2RenderingContext.STENCIL_TEST) ? WebGLStateCache.attach(webGL2RenderingContext).readStencilState() : null;
+			sceneRenderTarget.clearStencil();
+			// 씬 판의 스텐실은 장면의 것이다. (2D 스텐실 자르기의 시험이 씬 판에 걸리지 않게 끄고 end 가 다시 켠다)
+			this.#outerStencilState = outerStencilState;
+			if (outerStencilState !== null) {
+				webGL2RenderingContext.disable(webGL2RenderingContext.STENCIL_TEST);
+			}
+		}
 	}
 
 	//==============================================================================
@@ -1449,6 +1482,7 @@ export class PostProcessStack {
 		FrameProfiler.beginGpuScopeOn(webGL2RenderingContext, "postProcess");
 		const sceneRenderTarget = this.#sceneRenderTarget;
 		sceneRenderTarget.resolve();
+		this.restoreOuterStencil();
 		const sceneTexture = sceneRenderTarget.getColorTexture(0);
 		const isBloomEnabled = this.#isBloomEnabled;
 		const multiLevelBloomEffect = this.#multiLevelBloomEffect;
@@ -1577,6 +1611,22 @@ export class PostProcessStack {
 			webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, null);
 		}
 		FrameProfiler.endGpuScopeOn(webGL2RenderingContext);
+	}
+
+	//==============================================================================
+	// 바깥 스텐실 시험 다시 걸기. (begin 이 끈 2D 스텐실 자르기, 켜져 있지 않았으면 아무것도 하지 않는다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	restoreOuterStencil() {
+		const outerStencilState = this.#outerStencilState;
+		if (outerStencilState === null) {
+			return;
+		}
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		webGL2RenderingContext.enable(webGL2RenderingContext.STENCIL_TEST);
+		WebGLStateCache.attach(webGL2RenderingContext).applyStencilState(outerStencilState);
 	}
 
 	//==============================================================================
@@ -1915,6 +1965,10 @@ export class PostProcessStack {
 		outputViewport[2] = width;
 		outputViewport[3] = height;
 		const passList = this.#afterPostProcessPassList;
+		// 씬의 스텐실이 붙은 판이라 2D 스텐실 자르기의 시험을 잠깐 끈다. (begin 과 같다)
+		if (this.#outerStencilState !== null) {
+			webGL2RenderingContext.disable(webGL2RenderingContext.STENCIL_TEST);
+		}
 		try {
 			for (let passIndex = 0; passIndex < passList.length; ++passIndex) {
 				const callback = passList[passIndex];
@@ -1928,6 +1982,7 @@ export class PostProcessStack {
 			webGL2RenderingContext.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
 			webGL2RenderingContext.disable(webGL2RenderingContext.DEPTH_TEST);
 			webGL2RenderingContext.disable(webGL2RenderingContext.BLEND);
+			this.restoreOuterStencil();
 			if (isScissorTestEnabled) {
 				webGL2RenderingContext.enable(webGL2RenderingContext.SCISSOR_TEST);
 			}
@@ -1978,12 +2033,11 @@ export class PostProcessStack {
 				depthAttachment = sceneRenderTarget.getDepthRenderbuffer();
 			}
 			else {
-				const depthBits = sceneRenderTarget.getDepthBits();
-				const internalFormat = depthBits === 24 ? webGL2RenderingContext.DEPTH_COMPONENT24 : webGL2RenderingContext.DEPTH_COMPONENT16;
-				depthAttachment = this.readAfterPostProcessDepthRenderbuffer(width, height, internalFormat);
+				depthAttachment = this.readAfterPostProcessDepthRenderbuffer(width, height, sceneRenderTarget.getDepthInternalFormat());
 				isDepthResolved = true;
 			}
 		}
+		const depthAttachmentPoint = this.#useStencil ? webGL2RenderingContext.DEPTH_STENCIL_ATTACHMENT : webGL2RenderingContext.DEPTH_ATTACHMENT;
 		let framebuffer = this.#afterPostProcessFramebuffer;
 		if (framebuffer === null || this.#afterPostProcessColorTexture !== colorTexture || this.#afterPostProcessDepthAttachment !== depthAttachment) {
 			if (framebuffer !== null) {
@@ -1993,10 +2047,10 @@ export class PostProcessStack {
 			webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, framebuffer);
 			webGL2RenderingContext.framebufferTexture2D(webGL2RenderingContext.FRAMEBUFFER, webGL2RenderingContext.COLOR_ATTACHMENT0, webGL2RenderingContext.TEXTURE_2D, colorTexture, 0);
 			if (depthTexture !== null) {
-				webGL2RenderingContext.framebufferTexture2D(webGL2RenderingContext.FRAMEBUFFER, webGL2RenderingContext.DEPTH_ATTACHMENT, webGL2RenderingContext.TEXTURE_2D, depthTexture, 0);
+				webGL2RenderingContext.framebufferTexture2D(webGL2RenderingContext.FRAMEBUFFER, depthAttachmentPoint, webGL2RenderingContext.TEXTURE_2D, depthTexture, 0);
 			}
 			else {
-				webGL2RenderingContext.framebufferRenderbuffer(webGL2RenderingContext.FRAMEBUFFER, webGL2RenderingContext.DEPTH_ATTACHMENT, webGL2RenderingContext.RENDERBUFFER, depthAttachment);
+				webGL2RenderingContext.framebufferRenderbuffer(webGL2RenderingContext.FRAMEBUFFER, depthAttachmentPoint, webGL2RenderingContext.RENDERBUFFER, depthAttachment);
 			}
 			this.#afterPostProcessFramebuffer = framebuffer;
 			this.#afterPostProcessColorTexture = colorTexture;
@@ -2006,7 +2060,7 @@ export class PostProcessStack {
 			const multisampleFramebuffer = sceneRenderTarget.getFramebuffer();
 			webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.READ_FRAMEBUFFER, multisampleFramebuffer);
 			webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.DRAW_FRAMEBUFFER, framebuffer);
-			webGL2RenderingContext.blitFramebuffer(0, 0, width, height, 0, 0, width, height, webGL2RenderingContext.DEPTH_BUFFER_BIT, webGL2RenderingContext.NEAREST);
+			webGL2RenderingContext.blitFramebuffer(0, 0, width, height, 0, 0, width, height, webGL2RenderingContext.DEPTH_BUFFER_BIT | (this.#useStencil ? webGL2RenderingContext.STENCIL_BUFFER_BIT : 0), webGL2RenderingContext.NEAREST);
 		}
 		webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, framebuffer);
 		return framebuffer;
@@ -2018,7 +2072,7 @@ export class PostProcessStack {
 	/**
 	 * @param { number } width - 너비. (픽셀)
 	 * @param { number } height - 높이. (픽셀)
-	 * @param { number } internalFormat - 깊이 포맷. (씬 판의 멀티샘플 깊이와 같은 DEPTH_COMPONENT16 이나 DEPTH_COMPONENT24)
+	 * @param { number } internalFormat - 깊이 포맷. (씬 판의 멀티샘플 깊이와 같은 DEPTH_COMPONENT16, DEPTH_COMPONENT24, DEPTH24_STENCIL8)
 	 * @returns { WebGLRenderbuffer } 깊이 렌더버퍼.
 	 */
 	readAfterPostProcessDepthRenderbuffer(width, height, internalFormat) {

@@ -15,6 +15,7 @@ import { TextureQualityTracker, applyBoundTextureQuality, readTextureLevelCount,
 import { VERTEX_FLOAT_COUNT, SKIN_FLOAT_COUNT } from "./toon/meshbuilder.js";
 import { ToonBufferUsage } from "./toon/toonmaterial.js";
 import { BAKED_FILL_BIT, BAKED_SUN_BIT, LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS } from "./lightenvironment.js";
+import { COMPARE_FUNCTION_LESS_EQUAL_INDEX, isStencilWriting, readCompareFunctionGlValue, readStencilGlValue } from "./stencilstate.js";
 
 
 /**
@@ -493,6 +494,11 @@ export const LIGHT_UPLOAD_NO_POINT_DECAY = 4; // 거리 줄어듦. (꼴의 x 를
 export const LIGHT_UPLOAD_NO_POINT_RANGE = 8; // 반지름 창. (자리의 w 를 0 으로)
 const POINT_LIGHT_CULL_SCALE = 1.001; // 물체별 빛 목록이 빛을 거를 때 반지름과 경계 구 반지름의 합에 곱할 여유. (float32 로 셈한 화소 자리의 오차를 덮는다)
 const POINT_LIGHT_CULL_MARGIN = 0.001; // 더할 여유. (월드 단위)
+const DRAW_RENDER_STATE_STENCIL = 1; // 그리기마다 건 렌더 상태: 스텐실. (applyDrawRenderState 가 돌려주는 비트)
+const DRAW_RENDER_STATE_DEPTH_COMPARE = 2; // 깊이 비교.
+const DRAW_RENDER_STATE_DEPTH_WRITE_ON = 4; // 깊이 쓰기를 켰다. (풀 때 끈다)
+const DRAW_RENDER_STATE_DEPTH_WRITE_OFF = 8; // 깊이 쓰기를 껐다. (풀 때 켠다)
+const STENCIL_VALUE_MASK = 255;
 const DRAW_LIGHT_SPHERE = [0, 0, 0, 0]; // 물체별 빛 목록의 경계 구 칸. (다시 쓴다)
 const POINT_POSITION_VALUES = new System.Float32Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS * 4); // 점광 유니폼 올리기 칸. (uploadLightEnvironment 가 다시 쓴다)
 const POINT_COLOR_VALUES = new System.Float32Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS * 3);
@@ -501,7 +507,7 @@ const POINT_SPOT_VALUES = new System.Float32Array(LIGHT_ENVIRONMENT_MAXIMUM_POIN
 const POINT_CONE_VALUES = new System.Float32Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS * 2);
 
 //==============================================================================
-// 기억 칸의 재질이 든 바뀜 차례 번호. (셰이더를 든 재질만, 그 재질의 값이 푼 칸과 재질 블록에 들어 있어 바뀌면 다시 푼다, 툰과 재질 없는 그리기는 0)
+// 기억 칸의 재질이 든 바뀜 차례 번호. (재질 값이 푼 칸(툰도 스텐실과 깊이 비교)과 재질 블록에 들어 있어 바뀌면 다시 푼다, 재질 없는 그리기는 0)
 //==============================================================================
 /**
  * @param { object } entry - 기억 칸.
@@ -509,7 +515,7 @@ const POINT_CONE_VALUES = new System.Float32Array(LIGHT_ENVIRONMENT_MAXIMUM_POIN
  */
 function readEntryMaterialVersion(entry) {
 	const material = entry.state[DRAW_STATE_MATERIAL_INDEX];
-	return material !== undefined && material !== null && material.getShader() !== null ? material.getVersion() : 0;
+	return material !== undefined && material !== null ? material.getVersion() : 0;
 }
 
 //==============================================================================
@@ -1301,6 +1307,9 @@ export class Renderer3D extends Object {
 	/** @private @type { boolean } */ #isTrusting = false; // 지금 맡긴 판인지. (맡긴 판에서 한 번 견준 꼴은 다시 견주지 않는다)
 	/** @private @type { LightEnvironment | null } */ #cullLightEnvironment = null; // 물체별 빛 목록에 쓸 점광 자리를 담은 장면 빛과 판 번호. (readPointLightCulledMask)
 	/** @private @type { number } */ #cullLightVersion = -1;
+	/** @private @type { boolean } */ #isDepthPrepass = false; // 그리기 줄의 깊이 먼저 그리기 중인지. (스텐실은 견주기만 하고 깊이 쓰기는 그리기 줄이 정한다)
+	/** @private @type { boolean } */ #isStencilMissingReported = false; // 스텐실이 없는 판에 그린 것을 알렸는지.
+	/** @private @type { boolean } */ #isStencilClipReported = false; // 2D 스텐실 자르기 안에서 그린 것을 알렸는지.
 	/** @private @type { Array<number> } */ #cullLightOrigin = ZERO_RENDER_ORIGIN; // 물체별 빛 목록의 점광 자리를 셈한 렌더 원점.
 	/** @private @type { number } */ #cullLightBits = 0; // 반지름이 있어 거를 수 있는 점광의 비트.
 	/** @private @type { Float64Array } */ #cullLightValues = new System.Float64Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS * 4); // 점광마다 [x, y, z, 반지름]. (반지름이 있는 빛만 채운다)
@@ -1473,6 +1482,137 @@ export class Renderer3D extends Object {
 		webGL2RenderingContext.cullFace(webGL2RenderingContext.BACK);
 		webGL2RenderingContext.frontFace(webGL2RenderingContext.CCW);
 		webGL2RenderingContext.colorMask(true, true, true, true);
+	}
+
+	//==============================================================================
+	// 그리기 하나의 스텐실, 깊이 비교, 깊이 쓰기 걸기. (그리기 바로 앞에 부르고, 그린 뒤 releaseDrawRenderState 로 푼다)
+	// - 상태 캐시가 이미 그렇다고 기억하는 것은 다시 걸지 않는다. 모두 처음 값인 그리기는 GL 을 부르지 않는다.
+	// - 깊이 먼저 그리기(setDepthPrepass) 동안은 스텐실을 견주기만 하고(쓰기 마스크 0) 깊이 쓰기는 건드리지 않는다. 색을 칠하는 그리기가 스텐실을 한 번만 바꾸게.
+	// - 스텐실이 없는 판이나 2D 스텐실 자르기 안이면 스텐실을 걸지 않고 한 번 알린다.
+	//==============================================================================
+	/**
+	 * @param { number } stencilOperationBits - 스텐실 견주기와 연산. (readStencilOperationBits, -1 이면 스텐실을 켜지 않음)
+	 * @param { number } stencilValueBits - 스텐실 기준값과 두 마스크. (readStencilValueBits)
+	 * @param { number } depthCompareIndex - 깊이 비교 번호. (readCompareFunctionIndex)
+	 * @param { number } depthWrite - 깊이 쓰기. (1 켬, 0 끔, -1 이면 지금 그대로)
+	 * @returns { number } 건 것의 비트. (releaseDrawRenderState 에 그대로 넘긴다, 0 이면 건 것이 없다)
+	 * @private
+	 */
+	applyDrawRenderState(stencilOperationBits, stencilValueBits, depthCompareIndex, depthWrite) {
+		if (stencilOperationBits < 0 && depthCompareIndex === COMPARE_FUNCTION_LESS_EQUAL_INDEX && depthWrite < 0) {
+			return 0;
+		}
+		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		const stateCache = this.#stateCache;
+		let appliedBits = 0;
+		if (stencilOperationBits >= 0 && this.isStencilDrawable()) {
+			const reference = stencilValueBits & STENCIL_VALUE_MASK;
+			const readMask = (stencilValueBits >> 8) & STENCIL_VALUE_MASK;
+			const writeMask = this.#isDepthPrepass ? 0 : (stencilValueBits >> 16) & STENCIL_VALUE_MASK;
+			const compare = readStencilGlValue(stencilOperationBits, 0);
+			const failOperation = readStencilGlValue(stencilOperationBits, 1);
+			const depthFailOperation = readStencilGlValue(stencilOperationBits, 2);
+			const passOperation = readStencilGlValue(stencilOperationBits, 3);
+			if (!stateCache.isCapabilitySet(webGL2RenderingContext.STENCIL_TEST, true)) {
+				webGL2RenderingContext.enable(webGL2RenderingContext.STENCIL_TEST);
+			}
+			if (!stateCache.isStencilFunction(compare, reference, readMask)) {
+				webGL2RenderingContext.stencilFunc(compare, reference, readMask);
+			}
+			if (!stateCache.isStencilOperation(failOperation, depthFailOperation, passOperation)) {
+				webGL2RenderingContext.stencilOp(failOperation, depthFailOperation, passOperation);
+			}
+			if (!stateCache.isStencilMask(writeMask)) {
+				webGL2RenderingContext.stencilMask(writeMask);
+			}
+			if (writeMask !== 0 && isStencilWriting(stencilOperationBits, stencilValueBits)) {
+				stateCache.markStencilWritten();
+			}
+			appliedBits |= DRAW_RENDER_STATE_STENCIL;
+		}
+		if (depthCompareIndex !== COMPARE_FUNCTION_LESS_EQUAL_INDEX) {
+			webGL2RenderingContext.depthFunc(readCompareFunctionGlValue(depthCompareIndex));
+			appliedBits |= DRAW_RENDER_STATE_DEPTH_COMPARE;
+		}
+		if (depthWrite >= 0 && !this.#isDepthPrepass) {
+			const isDepthWritten = webGL2RenderingContext.getParameter(webGL2RenderingContext.DEPTH_WRITEMASK);
+			if (depthWrite === 1 && !isDepthWritten) {
+				webGL2RenderingContext.depthMask(true);
+				appliedBits |= DRAW_RENDER_STATE_DEPTH_WRITE_ON;
+			}
+			else if (depthWrite === 0 && isDepthWritten) {
+				webGL2RenderingContext.depthMask(false);
+				appliedBits |= DRAW_RENDER_STATE_DEPTH_WRITE_OFF;
+			}
+		}
+		return appliedBits;
+	}
+
+	//==============================================================================
+	// 그리기 하나의 렌더 상태 풀기. (프레임의 그리기 상태로, 스텐실은 끄고 쓰기 마스크를 모두 켠다, 비우기가 마스크를 따른다)
+	//==============================================================================
+	/**
+	 * @param { number } appliedBits - applyDrawRenderState 가 돌려준 비트.
+	 * @private
+	 */
+	releaseDrawRenderState(appliedBits) {
+		if (appliedBits === 0) {
+			return;
+		}
+		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		if ((appliedBits & DRAW_RENDER_STATE_STENCIL) !== 0) {
+			webGL2RenderingContext.disable(webGL2RenderingContext.STENCIL_TEST);
+			if (!this.#stateCache.isStencilMask(STENCIL_VALUE_MASK)) {
+				webGL2RenderingContext.stencilMask(STENCIL_VALUE_MASK);
+			}
+		}
+		if ((appliedBits & DRAW_RENDER_STATE_DEPTH_COMPARE) !== 0) {
+			webGL2RenderingContext.depthFunc(webGL2RenderingContext.LEQUAL);
+		}
+		if ((appliedBits & DRAW_RENDER_STATE_DEPTH_WRITE_ON) !== 0) {
+			webGL2RenderingContext.depthMask(false);
+		}
+		if ((appliedBits & DRAW_RENDER_STATE_DEPTH_WRITE_OFF) !== 0) {
+			webGL2RenderingContext.depthMask(true);
+		}
+	}
+
+	//==============================================================================
+	// 지금 그리는 판에 스텐실을 쓸 수 있는지. (쓸 수 없으면 렌더러마다 까닭 하나에 한 번 알린다)
+	//==============================================================================
+	/**
+	 * @returns { boolean } 쓸 수 있으면 true.
+	 * @private
+	 */
+	isStencilDrawable() {
+		if (!this.#stateCache.hasStencilAttachment()) {
+			if (!this.#isStencilMissingReported) {
+				this.#isStencilMissingReported = true;
+				System.console.warn("Renderer3D: 스텐실이 없는 판에 스텐실을 준 그리기를 했습니다. 스텐실 없이 그립니다. (RenderTarget, PostProcessStack 은 생성 옵션 useStencil, ToonView3D 는 setStencilEnabled(true), 직접 지은 컨텍스트는 stencil: true)");
+			}
+			return false;
+		}
+		// 렌더러는 그리기마다 스텐실을 풀므로, 켜져 있으면 바깥(2D 스텐실 자르기)이 켠 것이다.
+		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		if (webGL2RenderingContext.isEnabled(webGL2RenderingContext.STENCIL_TEST)) {
+			if (!this.#isStencilClipReported) {
+				this.#isStencilClipReported = true;
+				System.console.warn("Renderer3D: 2D 스텐실 자르기 안에서 스텐실을 준 그리기를 했습니다. 판의 스텐실은 자르기 것이라 스텐실 없이 그립니다. (useStencil 을 켠 RenderTarget 이나 PostProcessStack 에 그려 얹습니다)");
+			}
+			return false;
+		}
+		return true;
+	}
+
+	//==============================================================================
+	// 깊이 먼저 그리기 알리기. (그리기 줄이 깊이만 먼저 그리는 동안 켠다, applyDrawRenderState 머리말)
+	//==============================================================================
+	/**
+	 * @param { boolean } isDepthPrepass - 깊이 먼저 그리기 중인지.
+	 * @private
+	 */
+	setDepthPrepass(isDepthPrepass) {
+		this.#isDepthPrepass = isDepthPrepass;
 	}
 
 	//==============================================================================

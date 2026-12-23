@@ -658,6 +658,7 @@ const MULTIPLY_SHADER_BLEND_MODE_INDEX = 14;
 
 // 덧그림 칸을 비우는 색. (투명한 검정)
 const TRANSPARENT_CLEAR_VALUE_LIST = new Float32Array([0, 0, 0, 0]);
+const ZERO_STENCIL_VALUE_LIST = new System.Int32Array([0]); // 스텐실을 비울 값.
 
 // 셰이더 섞기로 파티클을 그릴 때 한 번에 그리는 쿼드 수 상한. (서로 겹치지 않는 쿼드끼리 한 번 떠 와 함께 그린다, 겹침을 따질 때 견주는 수)
 const SHADER_BLEND_PARTICLE_GROUP_CAPACITY = 32;
@@ -1693,6 +1694,7 @@ export class Graphic extends Object {
 		this.#shaderClipSlot = 0;
 		webGL2RenderingContext.clearStencil(0);
 		webGL2RenderingContext.clear(webGL2RenderingContext.STENCIL_BUFFER_BIT);
+		this.#webGLStateCache.takeStencilWritten();
 	}
 
 	//==============================================================================
@@ -8087,6 +8089,7 @@ export class Graphic extends Object {
 
 		// 클리핑 전에 쌓인 것을 먼저 그린다. (스텐실 상태가 바뀌기 전)
 		this.flushBatch();
+		this.clearWrittenStencil();
 		const previousStencilClipDepth = this.#stencilClipDepth;
 		this.#stencilClipDepth += 1;
 		if (previousStencilClipDepth === 0) {
@@ -8109,6 +8112,16 @@ export class Graphic extends Object {
 		webGL2RenderingContext.colorMask(true, true, true, true);
 		webGL2RenderingContext.stencilOp(webGL2RenderingContext.KEEP, webGL2RenderingContext.KEEP, webGL2RenderingContext.KEEP);
 		webGL2RenderingContext.stencilFunc(webGL2RenderingContext.EQUAL, this.#stencilClipDepth, 0xFF);
+	}
+
+	//==============================================================================
+	// 자르기가 걸려 있는지 반환. (beginClipRect 나 beginClipRoundRect 와 endClipRect 사이)
+	//==============================================================================
+	/**
+	 * @returns { boolean } 걸린 자르기가 하나라도 있으면 참.
+	 */
+	isClipped() {
+		return this.#clipStack.length > 0;
 	}
 
 	//==============================================================================
@@ -8208,6 +8221,9 @@ export class Graphic extends Object {
 			return 0;
 		}
 		this.flushBatch();
+		if (isWriting) {
+			this.clearWrittenStencil();
+		}
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
 		const isShaderClipActive = this.#isShaderClipActive;
 		this.#isShaderClipActive = false;
@@ -8878,7 +8894,31 @@ export class Graphic extends Object {
 	}
 
 	//==============================================================================
-	// 깊이 버퍼 비우기. (2D 그리기 사이에 3D 를 끼우기 전에)
+	// 3D 가 쓴 스텐실 비우기. (스텐실 자르기가 걸리지 않은 때 자르기를 적기 앞과 깊이를 비울 때, 3D 가 쓴 값이 없으면 아무것도 하지 않는다)
+	// - 3D 렌더러는 스텐실에 쓴 판을 상태 캐시에 적어 둔다. (WebGLStateCache.markStencilWritten) 자르기는 0 에서 하나씩 더해 적으므로 남은 값이 있으면 어긋난다.
+	// - 스텐실 자르기 안에서는 3D 가 스텐실을 쓰지 않으니 비울 것이 없다. (Renderer3D.isStencilDrawable)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	clearWrittenStencil() {
+		if (this.#stencilClipDepth !== 0 || !this.#webGLStateCache.takeStencilWritten()) {
+			return;
+		}
+		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		const isScissorTestEnabled = webGL2RenderingContext.isEnabled(webGL2RenderingContext.SCISSOR_TEST);
+		if (isScissorTestEnabled) {
+			webGL2RenderingContext.disable(webGL2RenderingContext.SCISSOR_TEST);
+		}
+		webGL2RenderingContext.stencilMask(0xFF);
+		webGL2RenderingContext.clearBufferiv(webGL2RenderingContext.STENCIL, 0, ZERO_STENCIL_VALUE_LIST);
+		if (isScissorTestEnabled) {
+			webGL2RenderingContext.enable(webGL2RenderingContext.SCISSOR_TEST);
+		}
+	}
+
+	//==============================================================================
+	// 깊이 버퍼 비우기. (2D 그리기 사이에 3D 를 끼우기 전에, 앞의 3D 가 쓴 스텐실이 있으면 그것도 비운다)
 	// - 자르기(beginClipRect, 스텐실)를 건 뒤 그리는 도중에 깊이를 비우면 갤럭시 폴드3(Adreno 660)의 드라이버가 3D 를 하나도 그리지 못한 일이 있다.
 	//   자르기 안에 3D 를 그릴 노드는 beginClipRect 앞에서 이것을 부르고, runExternalPass 에는 clearDepth: false 를 준다.
 	//==============================================================================
@@ -8887,11 +8927,13 @@ export class Graphic extends Object {
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
 		webGL2RenderingContext.depthMask(true);
 		webGL2RenderingContext.clear(webGL2RenderingContext.DEPTH_BUFFER_BIT);
+		this.clearWrittenStencil();
 	}
 
 	//==============================================================================
 	// 2D 그리기 사이에 WebGL 패스 끼우기. (앞의 2D 묶음을 그리고, 깊이를 비운 뒤 callback, 끝나면 restoreRenderState)
 	// - callback 은 WebGL2 컨텍스트를 받아 프로그램, 버텍스 어레이, 뷰포트, 섞기, 깊이, 면 가리기를 마음대로 바꿔도 된다. (스텐실 자르기는 그대로 걸려 있고, 스텐실 상태는 되돌리지 않으므로 바꾸지 않는다)
+	// - 3D 렌더러의 스텐실(StencilState)은 렌더러가 그리기마다 풀고, 쓴 값은 다음 2D 스텐실 자르기나 다음 3D 의 깊이 비우기가 비운다. 스텐실 자르기가 걸려 있으면 렌더러가 스텐실을 쓰지 않는다.
 	// - callback 이 던지면 상태를 되돌린 뒤 다시 던진다.
 	// - 이 함수 밖에서 같은 컨텍스트로 WebGL 을 써도 다음 2D 그리기가 프로그램, 버텍스 어레이, 텍스처 유닛, 섞기, 깊이, 면 가리기, 가위, 뷰포트를 상태 캐시에 견주어 다시 건다.
 	//   남는 약속은 둘이다. 2D 는 지금 묶인 프레임 버퍼에 그리므로 게임 프레임 버퍼를 묶었으면 들어올 때 것으로 돌려 두고, 스텐실 상태는 바꾸지 않는다.

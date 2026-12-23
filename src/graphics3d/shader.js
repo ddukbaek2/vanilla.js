@@ -23,6 +23,7 @@ export const ShaderPass = System.Object.freeze({
 	forward: "forward", // 화면에 그리는 몸. (유니티 UniversalForward)
 	outline: "outline", // 재질이 고르는 추가 패스. (툰 바깥선 껍데기, 유니티 툰 셰이더의 Outline 패스)
 	shadowCaster: "shadowCaster", // 그림자 판에 드리우는 깊이. (유니티 ShadowCaster, 알파 시험은 요청의 isAlphaTested)
+	fakeShadow: "fakeShadow", // 가짜 그림자. (모형을 해가 나아가는 쪽으로 밀어 한 색으로 곱한다, 머리카락이 얼굴에 드리우는 그림자, lilToon 의 FakeShadow 셰이더)
 	depthNormals: "depthNormals", // 깊이와 노멀 판. (화면 공간 바깥선과 모서리 어둠이 읽는 판, 유니티 DepthNormals)
 	meta: "meta", // 라이트맵 굽기 패스. (재질의 알베도와 빛남을 라이트맵 UV 공간에 그린다, 유니티 Meta)
 });

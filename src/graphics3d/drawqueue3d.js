@@ -5,10 +5,11 @@ const System = globalThis;
 import { ToonBlendMode } from "./toon/toonmaterial.js";
 import { SCREEN_OUTLINE_MAXIMUM_LINE_ID } from "./screenoutline.js";
 import { readMatrixDeterminant, ZERO_RENDER_ORIGIN, readRelativeView, applyEngineFrameTime } from "./renderer3d.js";
-import { writeInstanceBufferSphere, isSameBatchState, DRAW_STATE_JOINT_MATRICES, DRAW_STATE_INDEX_START, DRAW_STATE_INDEX_COUNT, DRAW_STATE_IS_MIRRORED, DRAW_STATE_MATERIAL, DRAW_STATE_IS_TRANSPARENT, DRAW_STATE_HAS_OUTLINE, DRAW_STATE_IS_CULLED, DRAW_STATE_CASTS_CHARACTER_SHADOW, DRAW_STATE_CASTS_SHADOW, DRAW_STATE_LINE_ID, DRAW_STATE_GROUP, DRAW_STATE_IS_DEPTH_PREPASSED, DRAW_STATE_IS_DRAWN_AFTER_POST_PROCESS, DRAW_STATE_BASE_COLOR_TEXTURE, DRAW_STATE_IS_BODY_DRAWN, DRAW_STATE_LIGHT_SET, DRAW_STATE_MORPH_WEIGHTS, DRAW_STATE_ALPHA_CUTOFF, DRAW_STATE_LOD_FADE, DRAW_STATE_DISSOLVE_MODE, DRAW_STATE_DISSOLVE_AMOUNT, EMPTY_OPTIONS, readActiveMorphWeights } from "./toon/toonrenderer.js";
+import { writeInstanceBufferSphere, isSameBatchState, DRAW_STATE_JOINT_MATRICES, DRAW_STATE_INDEX_START, DRAW_STATE_INDEX_COUNT, DRAW_STATE_IS_MIRRORED, DRAW_STATE_MATERIAL, DRAW_STATE_IS_TRANSPARENT, DRAW_STATE_HAS_OUTLINE, DRAW_STATE_IS_CULLED, DRAW_STATE_CASTS_CHARACTER_SHADOW, DRAW_STATE_CASTS_SHADOW, DRAW_STATE_LINE_ID, DRAW_STATE_GROUP, DRAW_STATE_IS_DEPTH_PREPASSED, DRAW_STATE_IS_DRAWN_AFTER_POST_PROCESS, DRAW_STATE_BASE_COLOR_TEXTURE, DRAW_STATE_IS_BODY_DRAWN, DRAW_STATE_LIGHT_SET, DRAW_STATE_MORPH_WEIGHTS, DRAW_STATE_ALPHA_CUTOFF, DRAW_STATE_LOD_FADE, DRAW_STATE_DISSOLVE_MODE, DRAW_STATE_DISSOLVE_AMOUNT, EMPTY_OPTIONS, readActiveMorphWeights, DRAW_STATE_DEPTH_COMPARE, DRAW_STATE_RENDER_QUEUE, DRAW_STATE_IS_FAKE_SHADOW, readFakeShadowVariant, DEPTH_VARIANT_DISSOLVE } from "./toon/toonrenderer.js";
 import { ShadowUpdateMode } from "./shadowmap.js";
 import { DISSOLVE_SHAPE_FLOAT_COUNT, readDissolveMaskTexture, writeDissolveShapeValues } from "./toon/toondissolve.js";
 import { ShaderPass } from "./shader.js";
+import { COMPARE_FUNCTION_LESS_EQUAL_INDEX, readCompareFunctionIndex } from "./stencilstate.js";
 import { Matrix4 } from "../base/matrix4.js";
 import { FrameProfiler } from "../core/graphic/frameprofiler.js";
 
@@ -77,25 +78,33 @@ const DISSOLVE_SHAPE_VALUES = new System.Float64Array(DISSOLVE_SHAPE_FLOAT_COUNT
 // 재질이 그리기 차례 값(MaterialBase.getRenderQueue)을 정하지 않았을 때의 값. (유니티 렌더 큐 Geometry, AlphaTest, Transparent)
 const RENDER_QUEUE_OPAQUE = 2000; // 불투명한 것.
 const RENDER_QUEUE_ALPHA_TEST = 2450; // 그리기 꼴에 alphaCutoff 를 주거나 디졸브를 켠 불투명한 것. (버리기 문이 있는 몸, 순 불투명한 것 뒤)
+const RENDER_QUEUE_FAKE_SHADOW = 2500; // 가짜 그림자. (불투명한 것 뒤, 비치는 것 앞, 유니티 렌더 큐 GeometryLast)
 const RENDER_QUEUE_TRANSPARENT = 3000; // 비치는 것.
+const HIDDEN_DEPTH_COMPARE_INDEX_LIST = ["never", "greater", "notEqual", "greaterEqual"].map(readCompareFunctionIndex); // 보이는 앞면을 그리지 않는 깊이 비교. (선의 판에서 뺀다)
 const SORT_KEY_COUNT = 6; // 불투명한 것 하나의 정렬 열쇠 수. (그리기 차례 값, 셰이더, 재질, 모형, 바탕색 텍스처, 재질 블록)
 // 재질 추가 패스. (불투명한 몸을 다 그리고 단계 afterOpaque 뒤에 이 차례로 패스마다 몸과 같은 묶음을 그린다, 유니티 URP 가 LightMode 패스마다 그리는 꼴, 툰 바깥선 껍데기가 첫 쓰임)
 const MATERIAL_EXTRA_PASS_LIST = System.Object.freeze([ShaderPass.outline]);
 
 
 //==============================================================================
-// 그리기 하나의 그리기 차례 값 읽기. (재질이 정한 값, 없으면 그리기 꼴의 갈래로)
-// - 재질의 setRenderQueue 로 정한 값(0 ~ 5000)이 먼저다. 정하지 않았으면(-1) 비치는 것 3000, 알파 시험이나 디졸브 2450, 불투명한 것 2000 이다.
+// 그리기 하나의 그리기 차례 값 읽기. (그리기 꼴이 정한 값, 없으면 재질이 정한 값, 그것도 없으면 그리기 꼴의 갈래로)
+// - 그리기 꼴의 renderQueue 와 재질의 setRenderQueue 로 정한 값(0 ~ 5000)이 먼저다. 둘 다 정하지 않았으면(-1) 비치는 것 3000, 알파 시험이나 디졸브 2450, 불투명한 것 2000 이다.
+// - 가짜 그림자(isFakeShadow)는 그리기 꼴이 정한 값, 없으면 2500 이다. (재질의 값은 그 재질로 그리는 몸의 것이라 보지 않는다)
 // - 불투명한 것과 비치는 것을 가르는 것은 그대로 그리기 꼴이다. (값은 각 목록 안의 차례만 정한다, 불투명한 것은 값, 셰이더, 재질, 모형, 텍스처 차례, 비치는 것은 값 다음에 먼 것부터)
 //==============================================================================
 /**
+ * @param { number } drawRenderQueue - 그리기 꼴이 정한 값. (-1 이면 정하지 않음)
  * @param { object | null } material - 그리기 꼴의 재질. (MaterialBase 를 상속한 것이나 null)
  * @param { boolean } isTransparent - 비치는 것인지.
  * @param { boolean } isDiscarding - 몸에 버리기 문이 있는지. (꼴의 alphaCutoff 가 0 보다 크거나 디졸브를 켠 것)
+ * @param { boolean } isFakeShadow - 가짜 그림자인지.
  * @returns { number } 그리기 차례 값.
  */
-function readItemRenderQueue(material, isTransparent, isDiscarding) {
-	const renderQueue = material !== null ? material.getRenderQueue() : -1;
+function readItemRenderQueue(drawRenderQueue, material, isTransparent, isDiscarding, isFakeShadow) {
+	if (isFakeShadow) {
+		return drawRenderQueue >= 0 ? drawRenderQueue : RENDER_QUEUE_FAKE_SHADOW;
+	}
+	const renderQueue = drawRenderQueue >= 0 ? drawRenderQueue : (material !== null ? material.getRenderQueue() : -1);
 	if (renderQueue >= 0) {
 		return renderQueue;
 	}
@@ -678,9 +687,11 @@ export class DrawItem3D {
 //   몸을 다 그린 뒤 재질 추가 패스를 패스마다 몰아 그려 프로그램을 덜 바꾸고, 비치는 것은 뒤의 것이 비쳐 보이게 맨 끝에 먼 것부터 섞는다.
 // - 재질: 꼴의 material 이 LitMaterial, UnlitMaterial 이면 그 셰이더로, ToonMaterial 이거나 없으면 툰으로 그린다. 한 줄에 섞어 담아도 같은 빛 묶음의 장면 빛과 그림자를 받고, 같은 그림자 판에 드리우고, 같은 선의 판과 후처리를 지난다.
 // - 재질 추가 패스: 재질의 셰이더가 내는 추가 패스(ShaderPass.outline)를 불투명한 몸과 같은 묶음으로 그린다. 툰 바깥선 껍데기가 첫 쓰임이다. (꼴의 hasOutline, 모형에 바깥선 껍데기가 있을 때)
-// - 불투명한 것(몸, 재질 추가 패스, 그림자 깊이)은 그리기 차례 값(재질의 getRenderQueue, 정하지 않았으면 불투명 2000, 알파 시험 2450), 셰이더, 재질, 모형, 바탕색 텍스처로 정렬해 그린다. (같은 것끼리는 담은 차례, 유니티 SRP Batcher 처럼 상태를 덜 바꾼다)
+// - 불투명한 것(몸, 재질 추가 패스, 그림자 깊이)은 그리기 차례 값(꼴의 renderQueue, 재질의 getRenderQueue, 정하지 않았으면 불투명 2000, 알파 시험 2450), 셰이더, 재질, 모형, 바탕색 텍스처로 정렬해 그린다. (같은 것끼리는 담은 차례, 유니티 SRP Batcher 처럼 상태를 덜 바꾼다)
 //   깊이 시험(LEQUAL)으로 가장 가까운 것이 남으므로 화면은 담은 차례와 같다. 깊이가 꼭 같은 면(겹친 평면)만 나중에 그린 것이 이겨 차례가 드러난다.
 //   그런 것은 한 모형으로 합치거나 깊이를 띄운다. 비치는 것은 지금처럼 먼 것부터 담은 차례로 그린다.
+//   스텐실(꼴의 stencilState)에 기대는 그리기는 그리는 차례가 화면을 바꾸니 renderQueue 로 차례를 정한다. 스텐실과 깊이 비교 값이 다른 것은 자동 인스턴싱으로 묶지 않는다.
+//   가짜 그림자(isFakeShadow)는 비치는 것으로 다루고 그리기 차례 값이 2500 이라 비치는 것 가운데 먼저 그린다. 그림자를 드리우지 않고 선의 판에 들지 않는다.
 //   알파 시험(alphaCutoff 를 준 것)과 디졸브를 켠 것은 순 불투명한 것을 다 그린 뒤에 같은 열쇠 차례로 그린다. (유니티 렌더 큐 AlphaTest 2450 이 Geometry 2000 다음인 꼴)
 // - 비치는 것: 그릴 때의 alpha 나 tintColor 의 알파가 1 보다 작거나 blendMode 가 alpha 가 아닌 것. 바깥선 껍데기도 함께(hasOutline) 그린다.
 // - 묶음: options.group 이 같은 비치는 것은 한 덩어리로 가운데 깊이(담긴 것의 평균)로 정렬하고 담은 차례로 그린다.
@@ -851,12 +862,13 @@ export class DrawQueue3D {
 			// 재질이 정하는 것. (셰이더, 그리기 차례 값, 재질의 ShadowCaster 패스로 그림자를 드리우는지, DepthNormals 패스로 선의 판에 그리는지)
 			const material = state[DRAW_STATE_MATERIAL];
 			item.shader = readItemShader(renderer, material);
-			item.renderQueue = readItemRenderQueue(material, item.isTransparent, state[DRAW_STATE_ALPHA_CUTOFF] > 0 || state[DRAW_STATE_DISSOLVE_AMOUNT] > 0);
-			const isShadowPassAvailable = (material === null || material.getCastsShadow()) && item.shader.hasPass(ShaderPass.shadowCaster);
+			item.renderQueue = readItemRenderQueue(state[DRAW_STATE_RENDER_QUEUE], material, item.isTransparent, state[DRAW_STATE_ALPHA_CUTOFF] > 0 || state[DRAW_STATE_DISSOLVE_AMOUNT] > 0, state[DRAW_STATE_IS_FAKE_SHADOW]);
+			const isShadowPassAvailable = !state[DRAW_STATE_IS_FAKE_SHADOW] && (material === null || material.getCastsShadow()) && item.shader.hasPass(ShaderPass.shadowCaster);
 			item.castsShadow = state[DRAW_STATE_CASTS_SHADOW] && isShadowPassAvailable;
 			item.castsCharacterShadow = state[DRAW_STATE_CASTS_CHARACTER_SHADOW] && isShadowPassAvailable;
 			// 선의 판(깊이와 노멀 판)에 그리는지. (불투명하고 후처리 뒤 그리기가 아니며 셰이더가 DepthNormals 패스를 내는 것, 툰이 아닌 셰이더도 그 패스를 내면 그린다)
-			item.drawsDepthNormals = !item.isTransparent && !item.isAfterPostProcess && item.shader.hasPass(ShaderPass.depthNormals);
+			// 가려진 자리만 그리는 깊이 비교를 준 것은 뺀다. (선의 판은 LEQUAL 이라 화면에 없는 자리에 선이 생긴다)
+			item.drawsDepthNormals = !item.isTransparent && !item.isAfterPostProcess && item.shader.hasPass(ShaderPass.depthNormals) && !HIDDEN_DEPTH_COMPARE_INDEX_LIST.includes(state[DRAW_STATE_DEPTH_COMPARE]);
 			// 자동 인스턴싱의 열쇠. (보통 모형 하나씩인 불투명한 것만, 감기는 0 이나 1)
 			item.materialBlock = null;
 			item.mirrorSign = 0;
@@ -956,7 +968,7 @@ export class DrawQueue3D {
 	/**
 	 * @param { object } renderer - ToonRenderer.
 	 * @param { boolean } [isDissolvePaired] - dissolveMode 를 주지 않은 것도 디졸브를 넣은 변형을 담을지. (기본 false, prewarmDrawQueue 의 dissolve)
-	 * @returns { object } { isAmbientOcclusion, requests, meshItemList, lineProgramList } (requests 는 { material, instanceLayout, featureMask, lightFeatureMask, isBodyDrawn, isMorphed, isLodFaded, isShadowAlphaTested, isShadowDissolved, outlineFeatureMask } 의 배열, isShadowDissolved 는 디졸브 그림자 깊이를 쓰는지, outlineFeatureMask 는 바깥선 낱말(0 이면 기본 바깥선이나 바깥선 없음), isLodFaded 는 꼴의 lodFade 가 1 보다 작아 LOD 교차 페이드 디더 칸을 쓰는지, isShadowAlphaTested 는 alphaCutoff 를 준 그림자 드리우개라 알파 시험 그림자 깊이를 쓰는지, isAmbientOcclusion 은 이 줄이 모서리 어둠을 켠 것, lineProgramList 는 지을 모프, 디졸브 선의 판 { lineSource (ScreenOutline), isMorphed, isDissolved } 의 배열)
+	 * @returns { object } { isAmbientOcclusion, requests, meshItemList, lineProgramList, fakeShadowRequestList } (fakeShadowRequestList 는 가짜 그림자 프로그램 요청, requests 는 { material, instanceLayout, featureMask, lightFeatureMask, isBodyDrawn, isMorphed, isLodFaded, isShadowAlphaTested, isShadowDissolved, outlineFeatureMask } 의 배열, isShadowDissolved 는 디졸브 그림자 깊이를 쓰는지, outlineFeatureMask 는 바깥선 낱말(0 이면 기본 바깥선이나 바깥선 없음), isLodFaded 는 꼴의 lodFade 가 1 보다 작아 LOD 교차 페이드 디더 칸을 쓰는지, isShadowAlphaTested 는 alphaCutoff 를 준 그림자 드리우개라 알파 시험 그림자 깊이를 쓰는지, isAmbientOcclusion 은 이 줄이 모서리 어둠을 켠 것, lineProgramList 는 지을 모프, 디졸브 선의 판 { lineSource (ScreenOutline), isMorphed, isDissolved } 의 배열)
 	 * @private
 	 */
 	readProgramRequests(renderer, isDissolvePaired = false) {
@@ -968,6 +980,7 @@ export class DrawQueue3D {
 			const itemList = this.#itemList;
 			const meshItemList = [];
 			const lineProgramList = [];
+			const fakeShadowRequestList = [];
 			const addLineProgram = (isMorphed, isDissolved) => {
 				if (!lineProgramList.some((lineProgram) => lineProgram.isMorphed === isMorphed && lineProgram.isDissolved === isDissolved)) {
 					lineProgramList.push({ lineSource: this.readLineSource(), isMorphed: isMorphed, isDissolved: isDissolved });
@@ -987,6 +1000,16 @@ export class DrawQueue3D {
 				const isLodFaded = state[DRAW_STATE_LOD_FADE] < 1;
 				// 셰이더를 든 재질(LitMaterial, UnlitMaterial)은 렌더러가 담은 것에서 요청을 짓는다. (툰 몸 갈래와 상관없다)
 				const isMeshMaterial = material !== null && material.getShader() !== null;
+				// 가짜 그림자는 제 프로그램만 쓴다. (모프 타깃이 있으면 넣은 것과 뺀 것, 디졸브도 켤 수 있으면 둘 다)
+				if (state[DRAW_STATE_IS_FAKE_SHADOW]) {
+					const shadowVariant = readFakeShadowVariant(state) & ~DEPTH_VARIANT_DISSOLVE;
+					for (const isMorphed of hasMorphTargets ? [false, true] : [false]) {
+						for (const dissolveVariant of !isMeshMaterial && (isDissolvePaired || state[DRAW_STATE_DISSOLVE_MODE] !== 0) ? [0, DEPTH_VARIANT_DISSOLVE] : [0]) {
+							fakeShadowRequestList.push({ material: material, instanceLayout: instanceLayout, isMorphed: isMorphed, isLodFaded: isLodFaded, shadowVariant: shadowVariant | dissolveVariant });
+						}
+					}
+					continue;
+				}
 				if (isMeshMaterial) {
 					meshItemList.push(item);
 				}
@@ -1023,7 +1046,7 @@ export class DrawQueue3D {
 				}
 			}
 			const postProcess = this.#postProcess;
-			return { isAmbientOcclusion: postProcess !== null && postProcess.isAmbientOcclusionEnabled(), requests: requests, meshItemList: meshItemList, lineProgramList: lineProgramList.filter((lineProgram) => lineProgram.lineSource !== null) };
+			return { isAmbientOcclusion: postProcess !== null && postProcess.isAmbientOcclusionEnabled(), requests: requests, meshItemList: meshItemList, lineProgramList: lineProgramList.filter((lineProgram) => lineProgram.lineSource !== null), fakeShadowRequestList: fakeShadowRequestList };
 		}
 		finally {
 			renderer.endTrustedOptions();
@@ -1978,14 +2001,7 @@ export class DrawQueue3D {
 		webGL2RenderingContext.depthMask(false);
 		for (const entry of entryList) {
 			if (entry.isDepthPrepassed) {
-				webGL2RenderingContext.colorMask(false, false, false, false);
-				webGL2RenderingContext.depthMask(true);
-				for (let index = 0; index < entry.itemCount; ++index) {
-					const item = entry.itemList[index];
-					this.drawItem(renderer, item, item.options);
-				}
-				webGL2RenderingContext.colorMask(true, true, true, true);
-				webGL2RenderingContext.depthMask(false);
+				this.drawDepthPrepass(renderer, entry);
 			}
 			for (let index = 0; index < entry.itemCount; ++index) {
 				const item = entry.itemList[index];
@@ -2323,14 +2339,7 @@ export class DrawQueue3D {
 			webGL2RenderingContext.depthMask(false);
 			for (const entry of entryList) {
 				if (entry.isDepthPrepassed) {
-					webGL2RenderingContext.colorMask(false, false, false, false);
-					webGL2RenderingContext.depthMask(true);
-					for (let index = 0; index < entry.itemCount; ++index) {
-						const item = entry.itemList[index];
-						this.drawItem(renderer, item, item.options);
-					}
-					webGL2RenderingContext.colorMask(true, true, true, true);
-					webGL2RenderingContext.depthMask(false);
+					this.drawDepthPrepass(renderer, entry);
 				}
 				for (let index = 0; index < entry.itemCount; ++index) {
 					const item = entry.itemList[index];
@@ -2342,6 +2351,31 @@ export class DrawQueue3D {
 			webGL2RenderingContext.depthMask(true);
 		}
 		this.runPasses(renderer, DrawStage3D.afterTransparent);
+	}
+
+	//==============================================================================
+	// 비치는 것 덩어리의 깊이만 먼저 그리기. (색 쓰기를 끄고 깊이를 쓴 뒤 비치는 것의 상태(색 켬, 깊이 쓰기 끔)로 돌린다)
+	// - 스텐실은 견주기만 한다. (색을 칠할 때 한 번만 바뀌게) 깊이 비교가 lessEqual 이 아닌 것은 먼저 그린 제 깊이가 제 색을 막으니 건너뛰고, 가짜 그림자도 건너뛴다.
+	//==============================================================================
+	/**
+	 * @param { object } renderer - ToonRenderer.
+	 * @param { object } entry - 비치는 것 덩어리.
+	 * @private
+	 */
+	drawDepthPrepass(renderer, entry) {
+		const webGL2RenderingContext = renderer.getWebGL2RenderingContext();
+		webGL2RenderingContext.colorMask(false, false, false, false);
+		webGL2RenderingContext.depthMask(true);
+		renderer.setDepthPrepass(true);
+		for (let index = 0; index < entry.itemCount; ++index) {
+			const item = entry.itemList[index];
+			if (item.state[DRAW_STATE_DEPTH_COMPARE] === COMPARE_FUNCTION_LESS_EQUAL_INDEX && !item.state[DRAW_STATE_IS_FAKE_SHADOW]) {
+				this.drawItem(renderer, item, item.options);
+			}
+		}
+		renderer.setDepthPrepass(false);
+		webGL2RenderingContext.colorMask(true, true, true, true);
+		webGL2RenderingContext.depthMask(false);
 	}
 
 	//==============================================================================
