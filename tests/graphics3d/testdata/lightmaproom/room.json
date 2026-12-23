@@ -1,0 +1,40 @@
+{
+	"settings": { "texelsPerUnit": 5, "maximumSize": 512, "padding": 3, "sampleCount": 1024, "bounceCount": 6, "seed": 1, "probeSampleCount": 4096 },
+	"skyColor": [0.08, 0.09, 0.12],
+	"lights": [
+		{ "position": [-2.1, 2.6, 0.4], "color": [1.0, 0.9, 0.75], "intensity": 2.2 },
+		{ "position": [2.1, 2.6, 0.4], "color": [0.85, 0.93, 1.0], "intensity": 2.2 }
+	],
+	"objects": [
+		{ "name": "floor", "minimum": [-4.4, -0.4, -2.4], "maximum": [4.4, 0.0, 2.0], "color": [0.8, 0.8, 0.8] },
+		{ "name": "ceiling", "minimum": [-4.4, 3.0, -2.4], "maximum": [4.4, 3.4, 2.0], "color": [0.8, 0.8, 0.8] },
+		{ "name": "back", "minimum": [-4.4, 0.0, -2.4], "maximum": [4.4, 3.0, -2.0], "color": [0.8, 0.8, 0.8] },
+		{ "name": "left", "minimum": [-4.4, 0.0, -2.0], "maximum": [-4.0, 3.0, 2.0], "color": [0.8, 0.08, 0.06] },
+		{ "name": "right", "minimum": [4.0, 0.0, -2.0], "maximum": [4.4, 3.0, 2.0], "color": [0.06, 0.12, 0.8] },
+		{ "name": "middle", "minimum": [-0.2, 0.0, -2.0], "maximum": [0.2, 3.0, 2.0], "color": [0.8, 0.8, 0.8] },
+		{ "name": "block", "minimum": [-2.7, 0.0, -1.3], "maximum": [-1.7, 1.4, -0.3], "color": [0.8, 0.8, 0.8] },
+		{ "name": "ball", "center": [2.2, 0.8, -0.8], "radius": 0.8, "color": [0.8, 0.8, 0.8] }
+	],
+	"lightProbes": { "minimum": [-3.0, 0.5, -1.0], "maximum": [3.0, 2.5, 1.0], "spacing": 1.0, "blockedThreshold": 0.25 },
+	"camera": { "position": [0.0, 1.6, 8.6], "target": [0.0, 1.45, 0.0], "fieldOfView": 0.62, "nearDistance": 0.1, "farDistance": 50.0, "width": 480, "height": 200 },
+	"points": [
+		{ "object": "floor", "position": [-3.4, 0.0, 0.6], "normal": [0.0, 1.0, 0.0] },
+		{ "object": "floor", "position": [-2.2, 0.0, 1.0], "normal": [0.0, 1.0, 0.0] },
+		{ "object": "floor", "position": [-1.0, 0.0, 0.6], "normal": [0.0, 1.0, 0.0] },
+		{ "object": "floor", "position": [1.0, 0.0, 0.8], "normal": [0.0, 1.0, 0.0] },
+		{ "object": "floor", "position": [2.2, 0.0, 1.2], "normal": [0.0, 1.0, 0.0] },
+		{ "object": "floor", "position": [3.4, 0.0, 0.6], "normal": [0.0, 1.0, 0.0] },
+		{ "object": "back", "position": [-3.4, 1.8, -2.0], "normal": [0.0, 0.0, 1.0] },
+		{ "object": "back", "position": [-2.2, 2.3, -2.0], "normal": [0.0, 0.0, 1.0] },
+		{ "object": "back", "position": [-0.9, 1.2, -2.0], "normal": [0.0, 0.0, 1.0] },
+		{ "object": "back", "position": [0.8, 1.4, -2.0], "normal": [0.0, 0.0, 1.0] },
+		{ "object": "back", "position": [2.2, 2.3, -2.0], "normal": [0.0, 0.0, 1.0] },
+		{ "object": "back", "position": [3.4, 1.2, -2.0], "normal": [0.0, 0.0, 1.0] },
+		{ "object": "left", "position": [-4.0, 1.5, 0.5], "normal": [1.0, 0.0, 0.0] },
+		{ "object": "left", "position": [-4.0, 0.8, -0.8], "normal": [1.0, 0.0, 0.0] },
+		{ "object": "right", "position": [4.0, 1.5, 0.5], "normal": [-1.0, 0.0, 0.0] },
+		{ "object": "right", "position": [4.0, 0.8, -0.8], "normal": [-1.0, 0.0, 0.0] },
+		{ "object": "block", "position": [-2.2, 0.8, -0.3], "normal": [0.0, 0.0, 1.0] },
+		{ "object": "ball", "position": [2.2, 0.8, 0.0], "normal": [0.0, 0.0, 1.0] }
+	]
+}
