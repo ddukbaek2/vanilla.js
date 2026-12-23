@@ -107,6 +107,7 @@ uniform float roughnessFactor;
 uniform vec3 emissiveFactor;
 uniform int useGlossiness;
 uniform int useAlphaCutout;
+uniform bool isNormalMapTwoChannel;
 #ifdef SHADOW_FILTER_PCSS
 uniform highp sampler2D shadowMapTexture;
 uniform vec4 shadowFilterSettings;
@@ -149,6 +150,10 @@ float sampleShadowFactor() {
 
 vec3 applyNormalMap(vec3 geometryNormal) {
 	vec3 tangentNormal = texture(normalTexture, fragmentTextureCoordinate).xyz * 2.0 - 1.0;
+	// 두 채널(BC5) 노멀 맵이면 xy 에서 z 를 되살린다.
+	if (isNormalMapTwoChannel) {
+		tangentNormal.z = sqrt(max(0.0, 1.0 - dot(tangentNormal.xy, tangentNormal.xy)));
+	}
 	vec3 positionDx = dFdx(worldPosition);
 	vec3 positionDy = dFdy(worldPosition);
 	vec2 textureDx = dFdx(fragmentTextureCoordinate);

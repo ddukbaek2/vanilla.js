@@ -5,6 +5,7 @@ const System = globalThis;
 import { Matrix4 } from "../../base/matrix4.js";
 import { ShaderProgram, reportShaderBuildFailure } from "../../core/graphic/shaderprogram.js";
 import { WebGLStateCache } from "../../core/graphic/webglstatecache.js";
+import { isTwoChannelTexture } from "../../core/graphic/compressedtexture.js";
 import { FrameProfiler } from "../../core/graphic/frameprofiler.js";
 import { JOINT_BLOCK_GLSL, JOINT_BLOCK_MAXIMUM, MORPH_WEIGHT_VECTOR_COUNT } from "../jointblock.js";
 import { MORPH_TARGET_MAXIMUM } from "../skinnedmodel.js";
@@ -1302,7 +1303,11 @@ ToonSurface readSurface() {
 	if (TOON_USES_NORMAL_MAP) {
 		// 노멀 맵: 접선 틀을 화면 미분으로 셈한다. (readTangentFrame)
 		// normalSettings.y(normalScale) 는 맵 노멀의 xy 배다. (glTF normalTexture.scale, 유니티 노멀 맵 세기와 같은 셈)
+		// normalSettings.x 가 2 면 두 채널(BC5) 맵이라 xy 에서 z 를 되살린다.
 		vec3 mapNormal = texture(normalMapTexture, uv).xyz * 2.0 - 1.0;
+		if (normalSettings.x > 1.5) {
+			mapNormal.z = sqrt(max(0.0, 1.0 - dot(mapNormal.xy, mapNormal.xy)));
+		}
 		surface.normal = normalize(readTangentFrame(surface.normal, uv) * vec3(mapNormal.xy * normalSettings.y, mapNormal.z));
 	}
 	surface.glow = surfaceMaterial.x;
@@ -1816,7 +1821,7 @@ const TOON_ADDED_FEATURE_GLSL_TABLE = [
 	{
 		feature: "matcapNormalTexture",
 		anchor: "\tif (TOON_USES_MATCAP) {\n\t\tvec3 viewNormal = normalize(viewRotation * surface.normal);\n",
-		text: "\tif (TOON_USES_MATCAP) {\n\t\t// 매트캡 전용 노멀 맵: 모형 노멀에 그 맵의 노멀(xy 배 matcapNormalScale, UV 는 matcapNormalUvTransform 으로 옮김)을 얹은 노멀로 매트캡을 읽는다. (표면 노멀 맵과 따로)\n\t\tvec2 matcapNormalUv = surfaceUv * matcapNormalUvTransform.zw + matcapNormalUvTransform.xy;\n\t\tvec3 matcapMapNormal = texture(matcapNormalTexture, matcapNormalUv).xyz * 2.0 - 1.0;\n\t\tvec3 matcapNormal = normalize(readTangentFrame(normalize(worldNormal), matcapNormalUv) * vec3(matcapMapNormal.xy * matcapNormalScale, matcapMapNormal.z));\n\t\tvec3 viewNormal = normalize(viewRotation * matcapNormal);\n",
+		text: "\tif (TOON_USES_MATCAP) {\n\t\t// 매트캡 전용 노멀 맵: 모형 노멀에 그 맵의 노멀(xy 배 matcapNormalScale, UV 는 matcapNormalUvTransform 으로 옮김)을 얹은 노멀로 매트캡을 읽는다. (표면 노멀 맵과 따로)\n\t\tvec2 matcapNormalUv = surfaceUv * matcapNormalUvTransform.zw + matcapNormalUvTransform.xy;\n\t\tvec3 matcapMapNormal = texture(matcapNormalTexture, matcapNormalUv).xyz * 2.0 - 1.0;\n\t\t// 두 채널(BC5) 맵이면 xy 에서 z 를 되살린다.\n\t\tif (isMatcapNormalTwoChannel > 0.5) {\n\t\t\tmatcapMapNormal.z = sqrt(max(0.0, 1.0 - dot(matcapMapNormal.xy, matcapMapNormal.xy)));\n\t\t}\n\t\tvec3 matcapNormal = normalize(readTangentFrame(normalize(worldNormal), matcapNormalUv) * vec3(matcapMapNormal.xy * matcapNormalScale, matcapMapNormal.z));\n\t\tvec3 viewNormal = normalize(viewRotation * matcapNormal);\n",
 	},
 	{
 		feature: "hatching",
@@ -1908,7 +1913,7 @@ const TOON_ADDED_FEATURE_HEAD_GLSL_TABLE = [
 	{
 		feature: "matcapNormalTexture",
 		anchor: "uniform sampler2D matcapTexture;\n",
-		text: "uniform sampler2D matcapTexture;\n// 매트캡 전용 노멀 맵과 그 xy 배, UV 옮김. (u, v, u 배, v 배)\nuniform sampler2D matcapNormalTexture;\nuniform float matcapNormalScale;\nuniform vec4 matcapNormalUvTransform;\n",
+		text: "uniform sampler2D matcapTexture;\n// 매트캡 전용 노멀 맵과 그 xy 배, UV 옮김. (u, v, u 배, v 배)\nuniform sampler2D matcapNormalTexture;\nuniform float matcapNormalScale;\nuniform vec4 matcapNormalUvTransform;\nuniform float isMatcapNormalTwoChannel;\n",
 	},
 	{
 		feature: "hatching",
@@ -2343,7 +2348,7 @@ function writeMaterialBlockValues(values, options) {
 	values[41] = options.blendMode !== undefined && options.blendMode !== ToonBlendMode.alpha ? 1 : 0;
 	values[42] = options.receivesShadow !== false ? 1 : 0;
 	values[43] = options.shadeOffset !== undefined ? options.shadeOffset : 0;
-	values[44] = isTextureGiven(options.normalTexture) ? 1 : 0;
+	values[44] = isTextureGiven(options.normalTexture) ? (isTwoChannelTexture(options.normalTexture) ? 2 : 1) : 0;
 	values[45] = options.normalScale !== undefined ? options.normalScale : 1;
 	values[46] = options.boxProjectionScale !== undefined ? System.Math.max(0, options.boxProjectionScale) : 0;
 	values[47] = readShadeGradeStrength(options);
@@ -3028,7 +3033,7 @@ function isLodFadedProgramRequest(request) {
 //   lightSet(ToonLightSet) 은 그 그리기의 빛 묶음이다.
 //   receivesShadow (기본 true) 가 false 면 해의 그림자를 보지 않는다. shadeOffset 은 빛을 받는 몫에 더해 그늘 경계를 옮긴다. (길티기어 Xrd 의 꼭짓점 색 문턱, 유니티 툰 셰이더의 Shading Grade Map 꼴)
 //   specularScale, rimScale (기본 1) 은 그 그리기의 하이라이트와 림 배다. (0 이면 없음, 재질마다의 세기)
-//   normalTexture 는 접선 공간 노멀 맵이다. (RGB = 노멀 x 0.5 + 0.5, 접선 틀은 화면 미분으로 셈하니 모형에 접선 어트리뷰트가 없어도 된다) normalTexture 는 색 자료가 아니니 createTexture 의 isColorData 를 false 로 짓는다. normalScale (기본 1) 은 맵 노멀의 xy 배다. (0 이면 모형 노멀 그대로, glTF normalTexture.scale 과 같은 셈)
+//   normalTexture 는 접선 공간 노멀 맵이다. (RGB = 노멀 x 0.5 + 0.5, 접선 틀은 화면 미분으로 셈하니 모형에 접선 어트리뷰트가 없어도 된다) normalTexture 는 색 자료가 아니니 createTexture 의 isColorData 를 false 로 짓는다. createCompressedTexture 로 지은 BC5(빨강과 초록)면 xy 에서 z 를 되살린다. normalScale (기본 1) 은 맵 노멀의 xy 배다. (0 이면 모형 노멀 그대로, glTF normalTexture.scale 과 같은 셈)
 //   boxProjectionScale (기본 0 이면 끔) 를 주면 바탕색과 노멀 맵을 모형 좌표의 상자 투영(면 노멀이 가장 큰 축의 나머지 두 좌표 x 값)으로 읽는다. UV 없는 모형용. (유니티 Triplanar, 언리얼 WorldAlignedTexture)
 //   minimumBrightness (기본 0) 는 빛을 받는 몸 색의 밝기 바닥이다. 확산 몫을 바탕색 x 그 값 아래로 내리지 않아 그늘이 새까맣게 가라앉지 않는다. (lilToon 의 明るさの下限, 유니티 툰 셰이더의 최소 밝기와 같은 뜻) 하이라이트, 림, 빛남은 그 위에 그대로 더한다. 0 이면 화면이 그대로다.
 //   maximumBrightness (기본 0 이면 끔) 는 그 천장이다. 확산 몫을 바탕색 x 그 값 위로 올리지 않아 센 빛에 하얗게 날지 않는다. (채널마다, 확산 = 바탕색 x clamp(빛, minimumBrightness, maximumBrightness), lilToon 의 明るさの上限)
@@ -3134,6 +3139,7 @@ function isLodFadedProgramRequest(request) {
 // - drawMeshOutline 은 바깥선 껍데기만 그린다. (ToonDrawQueue 가 불투명한 몸을 다 그린 뒤 바깥선을 몰아 그릴 때, 그린 수는 세지 않는다)
 // - 텍스처: createTexture(그림이나 { width, height, data }, { isMipmapped, isRepeated, isFiltered, isColorData }) 로 RGBA 텍스처를 짓는다. UV (0, 0) 이 그림의 왼쪽 위다. (glTF 와 같음)
 //   그림 파일의 바이트나 주소는 createTextureAsync 로 주 스레드 밖에서 풀고 큰 그림은 여러 프레임에 나눠 올린다.
+//   GPU 압축 텍스처(KTX2 의 BC, ASTC, ETC2)는 createCompressedTexture 로 풀지 않고 올린다. (createTextureAsync 도 KTX2 바이트를 받는다)
 // - 색 공간: 생성의 options.colorSpace(기본은 엔진의 EngineConfiguration.colorSpace, 엔진이 없으면 gamma)로 정하고 바뀌지 않는다. (getColorSpace)
 //   gamma(기본): 넘기는 색(꼭짓점 색, 틴트, 빛남 색, 데칼 색, 바깥선 색)과 색 텍스처는 sRGB 이고 바탕색, 틴트, 데칼은 sRGB 로 곱하고 섞은 뒤 pow(색, 2.2) 로 선형으로 바꿔 빛을 셈한다.
 //     화면에 낼 때 pow(1 / 2.2) 를 건다. (HDR 출력이면 선형 그대로)
@@ -5967,6 +5973,7 @@ export class ToonRenderer extends Renderer3D {
 			const matcapNormalUvTransform = state[DRAW_STATE_MATCAP_NORMAL_UV_TRANSFORM];
 			this.writeUniformFloats(solidProgram, "matcapNormalScale", 1, state[DRAW_STATE_MATCAP_NORMAL_SCALE]);
 			this.writeUniformFloats(solidProgram, "matcapNormalUvTransform", 4, matcapNormalUvTransform[0], matcapNormalUvTransform[1], matcapNormalUvTransform[2], matcapNormalUvTransform[3]);
+			this.writeUniformFloats(solidProgram, "isMatcapNormalTwoChannel", 1, isTwoChannelTexture(state[DRAW_STATE_MATCAP_NORMAL_TEXTURE]) ? 1 : 0);
 		}
 		// 해칭, 시차, 빛남 애니메이션도 그 갈래를 켠 몸만 올린다. (시간 색은 속도가 0 이면 흰색으로 올려 곱이 1 이 된다)
 		if ((featureMask & TOON_DRAW_FEATURE_HATCHING) !== 0) {

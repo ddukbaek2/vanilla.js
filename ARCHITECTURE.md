@@ -118,6 +118,7 @@ Engine
 ├── Graphic ──────────────── WebGL2 컨텍스트 + 2D 렌더 파이프라인 소유
 │   ├── ShaderProgram (2D 내장 셰이더, 묶음, 파티클, 블렌드 섞기 셰이더)
 │   ├── ImageTextureCache ── WeakMap<image, texture> (원본 GC 시 함께 수거)
+│   │   └── CompressedTexture ── KTX2 를 읽은 GPU 압축 텍스처 (getImage 의 CompressedImage 로 2D 의 그림이 되고, Renderer3D.createCompressedTexture 로 3D 텍스처가 된다)
 │   ├── TextStringTextureCache ── 문자열 → 텍스처 LRU (상한 512) + 오프스크린 2D 캔버스, 글 재기 캐시 (2048)
 │   └── VAO/VBO/스크래치 버퍼/1x1 흰색 텍스처, 블렌드 섞기용 바탕 칸
 ├── SceneManager ─────────── 로드된 Scene 목록 보관 (Scene 생성은 호출자 몫)

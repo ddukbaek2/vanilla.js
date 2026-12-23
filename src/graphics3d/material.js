@@ -2,6 +2,7 @@
 // 포함 모듈 목록.
 //==============================================================================
 const System = globalThis;
+import { CompressedTexture, isTwoChannelTexture } from "../core/graphic/compressedtexture.js";
 import { CullMode, MaterialBase } from "./materialbase.js";
 import { isResponseSuccess } from "../resource/responsecheck.js";
 import { TextureQualityTracker, applyBoundTextureQuality, readTextureLevelCount, readTextureQuality } from "./texturequality.js";
@@ -192,6 +193,8 @@ export class Material extends MaterialBase {
 	// - anisotropy: 이방성 필터 단계. (확장 미지원 시 무시)
 	// - 품질 항목 textureAnisotropy(텍스처마다, 끔, 강제)와 textureMipmapLimit(TEXTURE_BASE_LEVEL)을 올릴 때의 값으로 건다. 돌려준 텍스처는 부른 쪽 것이라 뒤에 품질이 바뀌어도 다시 걸지 않는다.
 	//   (기본 슬롯 텍스처는 머티리얼이 들고 있어 apply 에서 다시 건다)
+	// - 바이트가 KTX2(GPU 압축 텍스처)면 풀지 않고 압축 꼴 그대로 올린다. (밉맵은 파일에 든 단계만, isColorData 면 sRGB 압축 형식, 곧은 알파만)
+	//   압축 꼴은 뒤집을 수 없어, flipY 는 아래 줄부터 든 파일(KTXorientation ru)에만 켤 수 있다. 노멀 맵은 BC5(빨강과 초록)도 된다.
 	// - 그림을 다 푼 뒤에 텍스처를 짓는다. (풀지 못하면 텍스처를 남기지 않고, 기다리는 동안 다른 텍스처가 묶여도 이 텍스처에 올린다)
 	//==============================================================================
 	/**
@@ -229,6 +232,9 @@ export class Material extends MaterialBase {
 			webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, webGL2RenderingContext.RGBA8, 1, 1, 0, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, new System.Uint8Array(fallbackColor));
 			return { glTexture: fallbackTexture, byteCount: 4, levelCount: 1, requestedAnisotropy: 0, qualityChangeSerial: -1 };
 		}
+		if (!hasSource && CompressedTexture.isCompressedTextureBytes(imageDescription.bytes)) {
+			return await this.#createCompressedTextureWithByteCount(imageDescription);
+		}
 		let imageSource = imageDescription.source;
 		if (!hasSource) {
 			const blobOptions = imageDescription.mimeType ? { type: imageDescription.mimeType } : {};
@@ -258,6 +264,38 @@ export class Material extends MaterialBase {
 	}
 
 	//==============================================================================
+	// KTX2 바이트의 텍스처 생성. (압축 꼴 그대로, GPU 바이트 수는 압축된 크기)
+	//==============================================================================
+	async #createCompressedTextureWithByteCount(imageDescription) {
+		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		const compressedTexture = await CompressedTexture.createFromBytes(imageDescription.bytes);
+		compressedTexture.checkSurfaceAlpha();
+		if (imageDescription.flipY && !compressedTexture.isBottomUp()) {
+			throw new System.Error("Material: 압축 텍스처는 뒤집을 수 없다 (flipY 를 쓰려면 ktx create --convert-texcoord-origin bottom-left 로 아래 줄부터 든 파일을 만든다)");
+		}
+		const levelCount = compressedTexture.getLevelCount();
+		const requestedAnisotropy = imageDescription.anisotropy ? imageDescription.anisotropy : 0;
+		const textureQuality = readTextureQuality();
+		const glTexture = webGL2RenderingContext.createTexture();
+		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, glTexture);
+		try {
+			compressedTexture.uploadToBoundTexture(webGL2RenderingContext, imageDescription.isColorData === true);
+		}
+		catch (error) {
+			webGL2RenderingContext.deleteTexture(glTexture);
+			throw error;
+		}
+		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MIN_FILTER, levelCount > 1 ? webGL2RenderingContext.LINEAR_MIPMAP_LINEAR : webGL2RenderingContext.LINEAR);
+		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MAG_FILTER, webGL2RenderingContext.LINEAR);
+		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_WRAP_S, webGL2RenderingContext.REPEAT);
+		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_WRAP_T, webGL2RenderingContext.REPEAT);
+		if (levelCount > 1) {
+			applyBoundTextureQuality(webGL2RenderingContext, requestedAnisotropy, levelCount, textureQuality.anisotropyQuality, textureQuality.mipmapLimit, false);
+		}
+		return { glTexture: glTexture, byteCount: compressedTexture.getByteCount(), levelCount: levelCount, requestedAnisotropy: requestedAnisotropy, qualityChangeSerial: textureQuality.changeSerial };
+	}
+
+	//==============================================================================
 	// URL 로부터 이미지 서술 로드. (정적, 외부 텍스처 파일을 중립 이미지 서술로)
 	// - options: { flipY, isColorData, anisotropy }
 	//==============================================================================
@@ -282,7 +320,7 @@ export class Material extends MaterialBase {
 	// - options: { flipY, isColorData, anisotropy }
 	//==============================================================================
 	/**
-	 * @param { Uint8Array } bytes 이미지 파일 바이트.
+	 * @param { Uint8Array } bytes 이미지 파일 바이트. (브라우저가 푸는 꼴이나 KTX2)
 	 * @param { string | null } mimeType 이미지 MIME 꼴. (null 이면 꼴 없이 Blob 을 짓는다)
 	 * @param { object | null } options { flipY = false, isColorData = false, anisotropy = 0 } (null 이면 모두 기본값)
 	 * @returns { object } 이미지 서술. ({ bytes, mimeType, flipY, isColorData, anisotropy })
@@ -361,6 +399,8 @@ export class Material extends MaterialBase {
 		const useAlphaCutout = this.getUseAlphaCutout();
 		const useAlphaCutoutLocation = shaderProgram.getUniformLocation("useAlphaCutout");
 		webGL2RenderingContext.uniform1i(useAlphaCutoutLocation, useAlphaCutout ? 1 : 0);
+		const isNormalMapTwoChannelLocation = shaderProgram.getUniformLocation("isNormalMapTwoChannel");
+		webGL2RenderingContext.uniform1i(isNormalMapTwoChannelLocation, isTwoChannelTexture(this.#normalTexture) ? 1 : 0);
 		const subsurfaceFactor = this.getSubsurfaceFactor();
 		const subsurfaceFactorLocation = shaderProgram.getUniformLocation("subsurfaceFactor");
 		webGL2RenderingContext.uniform1f(subsurfaceFactorLocation, subsurfaceFactor);

@@ -10,6 +10,9 @@
 - 렌더 타깃을 2D 의 그림으로 쓴다. RenderTarget.getColorImage 가 색 텍스처를 복사하지 않는 살아 있는 그림(RenderTargetImage)을 주고, Sprite, UIImageView, ImageScroller, Animation 과 Graphic.drawImage 형제들이 보통 그림처럼 받는다. 틴트, 전역 알파, 자르기, 섞기, 조각, 나인 슬라이스, 묶어 그리기가 같게 걸린다. RenderTarget.render 가 2D 그리기 사이에서 타깃에 한 번 그리고 푼다(매 프레임 부르지 않으면 마지막 그림이 남는다). 크기를 바꾸면 그림 크기도 따라가고, 지우면 그리지 않는다. 밉맵은 쓰지 않는다.
 - 3D 를 한 번 그려 2D 그림으로 굽는다. RenderTarget.readImage 가 지금 픽셀을 캔버스로 굽고, readPixels 가 바이트를 주며, RenderTarget.bakeImage(graphic, 너비, 높이, 콜백)가 타깃을 짓고 그리고 굽고 지우는 것까지 한 번에 한다. 알파보다 밝은 색(더하기 섞기의 빛)은 알파를 올려 남긴다. 픽셀을 읽는 동안 GPU 를 기다리므로 씬을 불러올 때 쓴다.
 - ToonView3D.setAlphaAndTintFollowing(기본 false): 켜면 3D 뷰가 노드와 부모의 투명도, 이미지 틴트를 따라 UI 와 함께 사라지고 물든다. 알파가 1 이고 틴트가 없는 동안은 전처럼 화면에 바로 그린다.
+- GPU 압축 텍스처: 크로노스 KTX2 파일을 풀지 않고 GPU 압축 꼴 그대로 올려 GPU 메모리를 RGBA8 의 4 분의 1 에서 16 분의 1 로 줄인다. CompressedTexture.createFromBytes 가 읽고, 받는 꼴(CompressedTextureFormat)은 BC1, BC3, BC4, BC5, BC7, ETC2, ASTC 4x4 ~ 8x8 이다. 기기마다 받는 꼴이 달라 CompressedTexture.selectFormat 이 게임이 준비한 꼴 가운데 받는 첫 번째를 고른다. 2D 는 getImage 의 그림(CompressedImage)을 Sprite, UIImageView, Graphic.drawImage 형제들에 보통 그림처럼 주고, 3D 는 Renderer3D.createCompressedTexture 로 짓는다. createTextureAsync 와 Material 의 이미지 서술에 KTX2 바이트를 주어도 된다. 밉맵은 파일에 든 단계를 쓴다. 색 공간은 보통 텍스처와 같이 isColorData 와 엔진의 색 공간을 따른다. 초압축은 zlib 만 받고 Basis Universal 과 Zstandard 는 까닭을 알리며 거절한다. 파일 만드는 명령은 tools/TOOLS.md 에 있다.
+- 노멀 맵과 매트캡 노멀 맵이 두 채널(BC5) 압축 텍스처를 받는다. 셰이더가 xy 에서 z 를 되살린다. 세 채널 노멀 맵의 셈은 전과 같다.
+- GPU 메모리 셈(GpuMemoryTracker)이 압축 텍스처를 블록 수로 센다.
 
 ## 고친 것
 

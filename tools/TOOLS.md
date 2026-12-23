@@ -93,3 +93,28 @@ node tools/perftrace.mjs --attach <http://127.0.0.1:9222 또는 ws://...> [--tar
 - 렌더러 메인 스레드 바쁜 시간, 그 안의 명령 버퍼 기다림, GPU 프로세스 메인 스레드 바쁜 시간, rAF 콜백 시간, 프레임 간격을 프레임마다 재어 가운데 값, 평균, p95 로 찍는다. 뜻과 셈은 파일 머리 주석.
 - --throughput 은 트레이스 뒤에 페이지의 전역 엔진(Engine.getEngine())으로 Engine.measureGpuThroughput(프레임 수)를 불러 '(6) GPU 처리량'(씬 갱신 없이 그리기만 잇달아 하고 1 화소 readPixels 로 GPU 를 기다린 프레임당 ms, 30 프레임 덩이의 가운데, 평균, p95)을 더 찍는다. (3) 은 GPU 프로세스가 명령을 푸는 CPU 시간이라 GPU 가 그리는 양을 보려면 (6) 을 본다. 엔진이 없거나 그 함수가 없는 판이면 '모름'.
 - 로비 꼴 툰 장면을 엔진 루프로 돌리는 재기 페이지: tests/graphics3d/toonlobbyengine.html (?post=0 후처리 없이, ?outline=0 바깥선 끔).
+
+## GPU 압축 텍스처(KTX2) 파일을 만드는 명령. (크로노스 ktx 도구)
+엔진은 압축 파일을 만들지 않는다. 크로노스의 ktx 도구(KTX-Software, https://github.com/KhronosGroup/KTX-Software/releases )로 만들어 게임 애셋에 넣는다. 아래 명령은 4.4.2 로 만들어 엔진이 읽는 것을 확인했다.
+```bash
+# 3D 재질의 색. (PC 는 BC7, 모바일은 ASTC 와 ETC2, 밉맵까지)
+ktx create --format R8G8B8A8_SRGB --generate-mipmap --encode uastc rock.png rock.uastc.ktx2
+ktx transcode --target bc7 --zlib 9 rock.uastc.ktx2 rock.bc7.ktx2
+ktx transcode --target etc-rgba --zlib 9 rock.uastc.ktx2 rock.etc2Rgba8.ktx2
+ktx transcode --target bc1 --zlib 9 rock.uastc.ktx2 rock.bc1Rgb.ktx2
+ktx create --format ASTC_6x6_SRGB_BLOCK --generate-mipmap --zlib 9 rock.png rock.astc6x6.ktx2
+# 노멀 맵. (두 채널 BC5, 색이 아니라 자료)
+ktx create --format R8G8B8_UNORM --assign-tf linear --normal-mode --generate-mipmap --encode uastc normal.png normal.uastc.ktx2
+ktx transcode --target bc5 --zlib 9 normal.uastc.ktx2 normal.bc5.ktx2
+# 2D 그림. (panel.premultiplied.png 는 알파를 미리 곱한 그림)
+ktx create --format R8G8B8A8_SRGB --encode uastc panel.premultiplied.png panel.uastc.ktx2
+ktx transcode --target bc7 --zlib 9 panel.uastc.ktx2 panel.bc7.ktx2
+ktx create --format ASTC_4x4_SRGB_BLOCK --zlib 9 panel.premultiplied.png panel.astc4x4.ktx2
+```
+- 파일 이름에 CompressedTextureFormat 의 글을 쓰면 CompressedTexture.selectFormat 이 고른 꼴로 바로 주소를 짓는다. 하나도 받지 않는 기기를 위해 PNG 도 둔다.
+- 크로노스의 문서 페이지는 배포판보다 앞선 판의 옵션을 적는다. 4.4.2 의 --encode 는 basis-lz 와 uastc 뿐이다. 쓰는 판의 `ktx create --help` 를 본다.
+- 초압축은 --zlib 만 쓴다. --zstd 와 transcode 하지 않은 uastc, basis-lz 파일은 엔진이 까닭을 알리며 거절한다. 게임을 배포할 때 전송 압축(gzip, brotli)이 걸리면 --zlib 을 빼도 된다.
+- BC 꼴은 너비와 높이가 4 의 배수여야 한다. 밉맵을 쓸 것은 만들 때 --generate-mipmap 을 준다. (GPU 가 압축 꼴의 밉맵을 짓지 못한다)
+- 2D 그림은 알파를 미리 곱한 것이어야 한다. 화소마다 저장된 바이트에 그대로 색 x 알파 / 255 를 한다. (엔진의 2D 는 화면 색 그대로 합성한다) 4.4.2 는 곱하는 옵션도 표시도 없으니 곱한 PNG 를 준비하고, 게임에서 CompressedTexture.setAlphaPremultiplied(true) 를 부른 뒤 getImage 로 그림을 받는다. 불투명한 그림은 곱할 것이 없고 부르기만 한다.
+- 아래 줄부터 둔 텍스처가 필요하면(Material 의 flipY) ktx create 에 --convert-texcoord-origin bottom-left 를 준다.
+- 아틀라스와 글자가 든 그림은 4x4 블록의 경계에서 색이 번질 수 있다. BC7 이나 ASTC 4x4 를 쓰고 조각 사이를 4 화소 넘게 띄운다.

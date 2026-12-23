@@ -7,6 +7,7 @@ import { Rect } from "../../base/rect.js";
 import * as Math from "../../base/math.js";
 import { ImageAsset } from "../../resource/imageasset.js";
 import { Graphic } from "../graphic.js";
+import { CompressedImage } from "../graphic/compressedimage.js";
 import { RenderTargetImage } from "../graphic/rendertargetimage.js";
 import { Paint } from "./paint.js";
 import { Color } from "../../base/color.js";
@@ -70,7 +71,7 @@ const spriteContentSize = Vector2.zero(); // 노드의 내용 크기.
 let isUnsupportedImageWarned = false; // 받지 못하는 그림 경고를 이미 냈는지.
 
 //==============================================================================
-// 그릴 수 있는 그림 원천인지. (HTMLImageElement, HTMLCanvasElement, OffscreenCanvas, ImageBitmap, 텍스처 캐시가 올리는 꼴과 올리지 않고 그대로 쓰는 RenderTargetImage)
+// 그릴 수 있는 그림 원천인지. (HTMLImageElement, HTMLCanvasElement, OffscreenCanvas, ImageBitmap, CompressedImage, 텍스처 캐시가 올리는 꼴과 올리지 않고 그대로 쓰는 RenderTargetImage)
 // - 그림을 받는 2D 컴포넌트(Sprite, ShadowImage, ImageScroller)가 같이 쓴다.
 //==============================================================================
 /**
@@ -90,7 +91,7 @@ export function isDrawableImageSource(image) {
 	if (typeof ImageBitmap !== "undefined" && image instanceof ImageBitmap) {
 		return true;
 	}
-	if (image instanceof RenderTargetImage) {
+	if (image instanceof RenderTargetImage || image instanceof CompressedImage) {
 		return true;
 	}
 	return false;
@@ -532,7 +533,7 @@ export class Sprite extends Paint {
 	// 이미지 설정.
 	//==============================================================================
 	/**
-	 * @param { HTMLImageElement | HTMLCanvasElement | OffscreenCanvas | ImageBitmap | RenderTargetImage | ImageAsset } image 그림. (그릴 수 있는 원천인 HTMLImageElement, HTMLCanvasElement, OffscreenCanvas, ImageBitmap, RenderTargetImage(RenderTarget.getColorImage)나 ImageAsset, null 이나 undefined 면 비운다, 그 밖의 꼴은 한 번 경고하고 무시한다)
+	 * @param { HTMLImageElement | HTMLCanvasElement | OffscreenCanvas | ImageBitmap | RenderTargetImage | CompressedImage | ImageAsset } image 그림. (그릴 수 있는 원천인 HTMLImageElement, HTMLCanvasElement, OffscreenCanvas, ImageBitmap, RenderTargetImage(RenderTarget.getColorImage), CompressedImage(CompressedTexture.getImage)나 ImageAsset, null 이나 undefined 면 비운다, 그 밖의 꼴은 한 번 경고하고 무시한다)
 	 * @example <caption>캔버스에 그린 것을 스프라이트로</caption>
 	 * import { Engine, EngineConfiguration, Scene, Vector2, WorldNode, Sprite } from "./build/vanilla.js";
 	 *
@@ -573,7 +574,7 @@ export class Sprite extends Paint {
 		else if (!isUnsupportedImageWarned) {
 			// 받지 못하는 값은 조용히 버리지 않고 한 번 알린다.
 			isUnsupportedImageWarned = true;
-			console.warn("Sprite.setImage: 그릴 수 없는 그림이라 무시한다. (ImageAsset, HTMLImageElement, HTMLCanvasElement, OffscreenCanvas, ImageBitmap, RenderTargetImage 만 받는다)");
+			console.warn("Sprite.setImage: 그릴 수 없는 그림이라 무시한다. (ImageAsset, HTMLImageElement, HTMLCanvasElement, OffscreenCanvas, ImageBitmap, RenderTargetImage, CompressedImage 만 받는다)");
 		}
 	}
 
@@ -581,7 +582,7 @@ export class Sprite extends Paint {
 	// 이미지 반환.
 	//==============================================================================
 	/**
-	 * @returns { HTMLImageElement | HTMLCanvasElement | OffscreenCanvas | ImageBitmap | RenderTargetImage } 그림. (없으면 null)
+	 * @returns { HTMLImageElement | HTMLCanvasElement | OffscreenCanvas | ImageBitmap | RenderTargetImage | CompressedImage } 그림. (없으면 null)
 	 */
 	getImage() {
 		return this.#image;

@@ -67,6 +67,7 @@ uniform sampler2D auxiliaryTexture;
 uniform vec3 baseColorFactor;
 uniform float roughnessFactor;
 uniform int useAlphaCutout;
+uniform bool isNormalMapTwoChannel;
 uniform float subsurfaceFactor;
 uniform int shadingMode;
 uniform int passMode;
@@ -285,6 +286,10 @@ void shadeSkin(vec2 textureCoordinate, vec3 geometryNormal, vec3 viewDirection, 
 	float roughnessMap = texture(metallicRoughnessTexture, textureCoordinate).g;
 	float occlusion = texture(occlusionTexture, textureCoordinate).r;
 	vec3 tangentNormal = texture(normalTexture, textureCoordinate).xyz * 2.0 - 1.0;
+	// 두 채널(BC5) 노멀 맵이면 xy 에서 z 를 되살린다.
+	if (isNormalMapTwoChannel) {
+		tangentNormal.z = sqrt(max(0.0, 1.0 - dot(tangentNormal.xy, tangentNormal.xy)));
+	}
 	tangentNormal.xy *= normalStrength;
 	tangentNormal = normalize(tangentNormal);
 

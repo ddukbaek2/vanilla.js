@@ -5,6 +5,7 @@ const System = globalThis;
 import { Object } from "../base/object.js";
 import { Matrix4 } from "../base/matrix4.js";
 import { WebGLStateCache } from "../core/graphic/webglstatecache.js";
+import { CompressedTexture } from "../core/graphic/compressedtexture.js";
 import { ColorSpace, readColorSpace, readEngineColorSpace } from "../core/graphic/colorspace.js";
 import { isResponseSuccess } from "../resource/responsecheck.js";
 import { JointBlockBuffer } from "./jointblock.js";
@@ -2886,6 +2887,66 @@ export class Renderer3D extends Object {
 	}
 
 	//==============================================================================
+	// 압축 텍스처 짓기. (KTX2 를 읽은 CompressedTexture 를 GPU 압축 꼴 그대로 올린다, GPU 메모리가 RGBA8 의 4 분의 1 에서 16 분의 1 이다)
+	// - 색 공간, 되풀이, 이방성, 품질 항목은 createTexture 와 같다. 선형 색 공간의 색 텍스처는 sRGB 압축 형식으로 올린다. (BC4 와 BC5 는 sRGB 형식이 없어 isColorData: false 로 준다)
+	// - 밉맵은 파일에 든 단계만 쓴다. (GPU 가 압축 꼴의 밉맵을 짓지 못한다) 한 단계뿐이면 isMipmapped 여도 밉맵 없이 읽는다.
+	// - 올리는 줄 차례는 파일 그대로다. (첫 줄이 V 0, createTexture 와 같다)
+	// - 노멀 맵은 BC5(빨강과 초록)도 된다. 셰이더가 xy 에서 z 를 되살린다. (normalTexture, matcapNormalTexture 자리)
+	//==============================================================================
+	/**
+	 * @param { CompressedTexture } compressedTexture - 읽은 압축 텍스처. (CompressedTexture.createFromBytes, 곧은 알파)
+	 * @param { object } [options] - createTexture 의 꼴. ({ isMipmapped, isRepeated, isFiltered, isColorData, anisotropy })
+	 * @returns { WebGLTexture } 지은 텍스처. (기기가 받지 않는 꼴이나 미리 곱한 알파면 까닭을 담아 던진다, deleteTexture 로 지운다)
+	 * @example <caption>기기가 받는 꼴의 파일로 바탕색 텍스처 짓기</caption>
+	 * import { ToonRenderer, CompressedTexture, CompressedTextureFormat } from "./vanilla.js";
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const renderer = new ToonRenderer(webGL2RenderingContext);
+	 * const format = CompressedTexture.selectFormat(webGL2RenderingContext, [CompressedTextureFormat.bc7, CompressedTextureFormat.astc6x6, CompressedTextureFormat.bc1Rgb]);
+	 * const response = await fetch(`assets/rock.${format}.ktx2`);
+	 * if (format !== null && response.ok) {
+	 * 	const compressedTexture = await CompressedTexture.createFromBytes(new Uint8Array(await response.arrayBuffer()));
+	 * 	const baseColorTexture = renderer.createCompressedTexture(compressedTexture, { anisotropy: 4 });
+	 * 	renderer.deleteTexture(baseColorTexture);
+	 * }
+	 */
+	createCompressedTexture(compressedTexture, options = {}) {
+		compressedTexture.checkSurfaceAlpha();
+		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		const levelCount = compressedTexture.getLevelCount();
+		const isMipmapped = options.isMipmapped !== false && levelCount > 1;
+		const isFiltered = options.isFiltered !== false;
+		const wrap = options.isRepeated !== false ? webGL2RenderingContext.REPEAT : webGL2RenderingContext.CLAMP_TO_EDGE;
+		const magnifyFilter = isFiltered ? webGL2RenderingContext.LINEAR : webGL2RenderingContext.NEAREST;
+		let minifyFilter = magnifyFilter;
+		const texture = webGL2RenderingContext.createTexture();
+		webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0 + TEXTURE_UPLOAD_UNIT);
+		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, texture);
+		try {
+			compressedTexture.uploadToBoundTexture(webGL2RenderingContext, this.#colorSpace === ColorSpace.linear && options.isColorData !== false);
+			if (isMipmapped) {
+				minifyFilter = isFiltered ? webGL2RenderingContext.LINEAR_MIPMAP_LINEAR : webGL2RenderingContext.NEAREST_MIPMAP_NEAREST;
+				const requestedAnisotropy = readRequestedTextureAnisotropy(isFiltered, options.anisotropy);
+				const textureQuality = readTextureQuality();
+				applyBoundTextureQuality(webGL2RenderingContext, requestedAnisotropy, levelCount, textureQuality.anisotropyQuality, textureQuality.mipmapLimit, false);
+				this.#textureQualityTracker.add(texture, requestedAnisotropy, levelCount, textureQuality.changeSerial);
+			}
+			webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MIN_FILTER, minifyFilter);
+			webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MAG_FILTER, magnifyFilter);
+			webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_WRAP_S, wrap);
+			webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_WRAP_T, wrap);
+		}
+		catch (error) {
+			webGL2RenderingContext.deleteTexture(texture);
+			throw error;
+		}
+		finally {
+			webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, null);
+			webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
+		}
+		return texture;
+	}
+
+	//==============================================================================
 	// 텍스처를 비동기로 짓기. (그림 파일의 바이트나 주소를 받아 주 스레드 밖에서 풀고, 큰 그림은 여러 프레임에 나눠 올린다, 유니티 비동기 텍스처 올리기의 자리)
 	// - 바이트(Blob, ArrayBuffer, Uint8Array 같은 ArrayBufferView)나 주소(글)를 받는다. 주소면 fetch 로 받는다.
 	// - createImageBitmap 으로 푼다. (크롬은 Blob 을 일꾼 스레드에서 푼다, createTexture 에 그림 요소를 넘기면 texImage2D 가 주 스레드에서 다시 푼다)
@@ -2893,10 +2954,11 @@ export class Renderer3D extends Object {
 	//   그래서 박힌 색 프로필이 없는 그림은 그 그림 요소를 createTexture 에 넘긴 것과 화소까지 같다.
 	// - 너비 x 높이 x 4 바이트가 uploadBytesPerFrame 을 넘으면 줄 띠로 나눠 프레임(requestAnimationFrame)마다 하나씩 texSubImage2D 로 올린다. (WebGL2 의 UNPACK_SKIP_ROWS 로 그림 안의 띠를 고른다)
 	//   밉맵은 다 올린 뒤 generateMipmap 한 번으로 짓는다. (WebGL 의 밉맵 짓기는 한 부름이라 나눌 수 없다, 층마다 손으로 줄이면 거르기가 달라 화소가 바뀐다)
+	// - KTX2 바이트(GPU 압축 텍스처)면 createCompressedTexture 로 올린다. (풀지 않고 옮기기만 해 나누지 않는다)
 	// - 다 올려야 풀린다. 올릴 때마다 createTexture 처럼 제 유닛에 묶었다 풀고 유닛 0 을 고른 채 둔다. (그사이 그리기는 이 텍스처를 쓰지 않는다)
 	//==============================================================================
 	/**
-	 * @param { Blob | ArrayBuffer | ArrayBufferView | string } source - 그림 파일의 바이트나 주소. (png, jpeg, webp, gif, avif 같은 브라우저가 푸는 꼴)
+	 * @param { Blob | ArrayBuffer | ArrayBufferView | string } source - 그림 파일의 바이트나 주소. (png, jpeg, webp, gif, avif 같은 브라우저가 푸는 꼴과 KTX2)
 	 * @param { object } [options] - createTexture 의 꼴 { isMipmapped, isRepeated, isFiltered, isColorData } 에 더해 { uploadBytesPerFrame (기본 4194304, 한 프레임에 올릴 바이트, 0 이하나 Infinity 면 나누지 않는다) }
 	 * @returns { Promise<WebGLTexture> } 다 올린 RGBA 텍스처로 풀리는 프로미스. (주소를 받지 못하거나 그림을 풀지 못하면 거부된다)
 	 * @example <caption>그림 파일을 뒤에서 풀어 바탕색 텍스처로 쓰기</caption>
@@ -2920,6 +2982,9 @@ export class Renderer3D extends Object {
 		}
 		else {
 			blob = new System.Blob([source]);
+		}
+		if (CompressedTexture.isCompressedTextureBytes(new System.Uint8Array(await blob.slice(0, 12).arrayBuffer()))) {
+			return this.createCompressedTexture(await CompressedTexture.createFromBytes(new System.Uint8Array(await blob.arrayBuffer())), options);
 		}
 		const imageBitmap = await System.createImageBitmap(blob, ASYNC_TEXTURE_BITMAP_OPTIONS);
 		try {
