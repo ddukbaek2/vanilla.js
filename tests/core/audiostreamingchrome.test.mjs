@@ -93,6 +93,11 @@ try {
 		};
 		const audioContext = new AudioContext();
 		await audioContext.resume();
+		// 컨텍스트 시계가 실제로 흐르기 시작한 뒤에 시험을 시작한다. (resume 이 끝나도 렌더 스레드가 늦게 돌 수 있다)
+		const clockStartTime = audioContext.currentTime;
+		while (audioContext.currentTime - clockStartTime < 0.2) {
+			await sleep(10);
+		}
 		const analyser = audioContext.createAnalyser();
 		analyser.fftSize = 2048;
 		const tapNode = audioContext.createGain();
@@ -109,6 +114,21 @@ try {
 				}
 			}
 			return peak;
+		};
+		// 분석기에 소리 표본이 실제로 들어올 때까지 상태를 보고 기다린다. (컨텍스트 시계가 흘러도 미디어 요소나 렌더 스레드가 늦으면 표본은 한동안 0 이다, 기계가 바쁠 때)
+		// 정해진 시간을 늘리는 것이 아니라 표본이 들어온 때 바로 넘어간다. 오래 안 들어오면 읽는 쪽 진폭 검사가 그대로 실패한다.
+		const waitForSignal = async (analyserNode) => {
+			const samples = new Float32Array(analyserNode.fftSize);
+			const giveUpTime = performance.now() + 10000;
+			while (performance.now() < giveUpTime) {
+				analyserNode.getFloatTimeDomainData(samples);
+				for (const sample of samples) {
+					if (Math.abs(sample) > 0.05) {
+						return;
+					}
+				}
+				await sleep(10);
+			}
 		};
 		const loadAsset = async (loadType, seconds) => {
 			const audioAsset = new AudioAsset();
@@ -135,6 +155,7 @@ try {
 			record.playingAfterPlay = player.isPlaying();
 			record.timeAfterPlay = player.getTime();
 			record.contextElapsedAfterPlay = audioContext.currentTime - playContextStart;
+			await waitForSignal(analyser);
 			record.peakFull = await readPeak(analyser);
 			player.setVolume(0.5);
 			await sleep(60);
@@ -159,6 +180,7 @@ try {
 			record.playingAfterEnd = player.isPlaying();
 			player.play(true);
 			await sleep(1000);
+			await waitForSignal(analyser);
 			record.playingLoop = player.isPlaying();
 			record.timeLoop = player.getTime();
 			record.peakLoop = await readPeak(analyser);
@@ -194,6 +216,7 @@ try {
 			mixedPlayer.setTime(0);
 			mixedPlayer.play(false);
 			await sleep(200);
+			await waitForSignal(analyser);
 			mixedPeakList.push(await readPeak(analyser));
 			mixedPlayer.stop();
 			await sleep(60);
@@ -240,6 +263,7 @@ try {
 		soundSystem.playMusic("music", 0);
 		soundSystem.update();
 		await sleep(400);
+		await waitForSignal(musicAnalyser);
 		const musicPeak = await readPeak(musicAnalyser);
 		soundSystem.playMusic("", 0.1);
 		soundSystem.update();
@@ -248,6 +272,7 @@ try {
 		soundSystem.playMusic("music", 0, true);
 		soundSystem.update();
 		await sleep(300);
+		await waitForSignal(musicAnalyser);
 		const musicPeakResumed = await readPeak(musicAnalyser);
 		soundSystem.playMusic("", 0);
 		soundSystem.update();
