@@ -53,4 +53,5 @@ export { WorldDefinition3D, ContactEvent3D, ContactHitEvent3D, SensorEvent3D, Ra
 export { PhysicsDebugLine3D, PhysicsDebugContact3D, PhysicsDebugDraw3D } from "./physics3d/physicsdebugdraw3d.js";
 export { CharacterCollision3D, CharacterHit3D, CharacterController3D } from "./physics3d/charactercontroller3d.js";
 export * from "./animation3d/animation3dexports.js";
+export * from "./navigation3d/navigation3dexports.js";
 export {};
