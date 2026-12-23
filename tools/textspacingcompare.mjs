@@ -12,8 +12,8 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import { launchBrowser } from "../tests/chromepage.mjs";
 
-// 맥의 글꼴과 크롬에 청할 굵기. (덤프에는 엔진이 청할 굵기 400 을 적는다. 크롬 159 는 굵기를 OS/2 표로 읽어 보통 얼굴 W3 가 300 이고, 엔진은 CoreText 굵기로 읽어 W3 가 400 이다)
-const SYSTEM_FONT_LIST = [["Hiragino Sans", 300], ["Hiragino Mincho ProN", 400], ["PingFang SC", 400], ["PingFang TC", 400], ["Songti SC", 400], ["YuGothic", 400]];
+// 맥의 글꼴과 청할 굵기. (크롬 158 부터와 엔진 모두 굵기를 글꼴 파일의 OS/2 표로 읽어 Hiragino Sans 의 400 은 W4 다)
+const SYSTEM_FONT_LIST = [["Hiragino Sans", 400], ["Hiragino Mincho ProN", 400], ["PingFang SC", 400], ["PingFang TC", 400], ["Songti SC", 400], ["YuGothic", 400]];
 const SIZE_LIST = [16];
 const ALL_SIZE_LIST = [11, 16, 23.5, 40];
 
