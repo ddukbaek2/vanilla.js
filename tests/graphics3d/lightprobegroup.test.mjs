@@ -63,7 +63,11 @@ if (process.argv.includes("--write")) {
 	console.log("자료를 다시 씀: " + dataPath);
 }
 const sharedText = fs.readFileSync(dataPath, "utf8");
-checkEqual(sharedText.trim(), shared.toJsonText(), "두 엔진이 같이 읽는 자료");
+// 자료 파일과 지금 셈한 계수는 0 가까운 셈 찌꺼기(1e-16 쯤)가 수학 함수의 구현마다 달라 글자로 견주지 않고 칸마다 견준다. (글자 같음은 위의 쓰고 다시 쓰기가 본다)
+const sharedData = JSON.parse(sharedText);
+const computedData = JSON.parse(shared.toJsonText());
+checkEqual(JSON.stringify({ ...sharedData, coefficients: null }), JSON.stringify({ ...computedData, coefficients: null }), "두 엔진이 같이 읽는 자료의 격자와 막힘");
+check(sharedData.coefficients.length === computedData.coefficients.length && sharedData.coefficients.every((value, order) => Math.abs(value - computedData.coefficients[order]) <= 1e-12 * Math.max(1, Math.abs(value))), "두 엔진이 같이 읽는 자료의 계수가 셈과 같다(1e-12 안)");
 const loaded = LightProbeGroup.createFromJsonText(sharedText).readHarmonics([0.5, 0.5, 0]).readIrradiance([0.48, 0.6, 0.64]);
 [0.693262, 0.470154, 0.844462].forEach((value, channel) => checkNear(loaded[channel], value, 0.0005, "자료에서 섞은 바탕빛 " + "rgb"[channel]));
 for (const [name, text] of [["꼴 이름", "{\"kind\":\"other\"}"], ["빈 자료", "null"], ["계수의 수", JSON.stringify({ ...JSON.parse(sharedText), counts: [2, 2, 2] })]]) {

@@ -41409,7 +41409,7 @@ var LOCAL_SHADOW_GLSL = `float readLocalShadow(int slot, vec3 position, vec3 nor
 	along = max(dot(forward, offsetPoint), near);
 	vec3 right = cross(forward, up);
 	vec2 projected = vec2(dot(right, offsetPoint), dot(up, offsetPoint)) / (along * tangent);
-	if (abs(projected.x) > 1.0 || abs(projected.y) > 1.0) {
+	if (!isPointLight && (abs(projected.x) > 1.0 || abs(projected.y) > 1.0)) {
 		return 1.0;
 	}
 	float depth = ((far + near) / (far - near) - 2.0 * far * near / ((far - near) * along)) * 0.5 + 0.5 - 0.0005;

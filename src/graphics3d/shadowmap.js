@@ -97,6 +97,7 @@ float readPercentageCloserSoftShadow(highp sampler2D depthTexture, vec3 projecte
  * 점광과 스포트라이트 그림자 받기 셰이더 조각. (readLocalShadow(칸 번호, 월드 자리, 월드 노멀) 는 받는 몫 0 ~ 1, 툰 몸과 Lit 이 같은 글을 쓴다)
  * - 부르는 셰이더가 localShadowTexture(sampler2DShadow)와 칸 자리(localShadowAtlas, localShadowPositions, localShadowForwards, localShadowUps, localShadowTiles)를 먼저 선언한다. (렌더러의 프레임 블록이나 유니폼, 값은 ShadowAtlas.getLights)
  * - 점광은 큐브 여섯 면 가운데 노멀 쪽으로 민 자리의 가장 큰 축의 면을 고르고, 스포트라이트는 원근 한 칸이다. 거르기는 3x3 PCF 다.
+ * - 칸 밖이면 그림자 없음은 스포트라이트만이다. 점광은 고른 면이 늘 맞고, 두 축이 같은 면 모서리에서 나눈 값이 GPU 에 따라 1 을 아주 조금 넘어 빛이 새므로 보지 않는다. (읽는 자리는 칸 안으로 막는다)
  */
 export const LOCAL_SHADOW_GLSL = `float readLocalShadow(int slot, vec3 position, vec3 normal) {
 	vec4 lightPosition = localShadowPositions[slot];
@@ -144,7 +145,7 @@ export const LOCAL_SHADOW_GLSL = `float readLocalShadow(int slot, vec3 position,
 	along = max(dot(forward, offsetPoint), near);
 	vec3 right = cross(forward, up);
 	vec2 projected = vec2(dot(right, offsetPoint), dot(up, offsetPoint)) / (along * tangent);
-	if (abs(projected.x) > 1.0 || abs(projected.y) > 1.0) {
+	if (!isPointLight && (abs(projected.x) > 1.0 || abs(projected.y) > 1.0)) {
 		return 1.0;
 	}
 	float depth = ((far + near) / (far - near) - 2.0 * far * near / ((far - near) * along)) * 0.5 + 0.5 - 0.0005;
