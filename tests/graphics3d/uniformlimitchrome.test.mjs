@@ -61,7 +61,8 @@ const chromePathList = [
 ];
 const executablePath = chromePathList.find((chromePath) => fs.existsSync(chromePath));
 check(executablePath !== undefined, "크롬을 찾지 못함 (CHROME_PATH)");
-const browser = await launchBrowser(puppeteer, { executablePath, headless: true });
+// 프로그램 수백 개를 한 번에 지어, 바쁜 기계에서는 퍼펫티어의 응답 한도 180 초를 넘는다.
+const browser = await launchBrowser(puppeteer, { protocolTimeout: 900000, executablePath, headless: true });
 let result = null;
 try {
 	const page = await browser.newPage();
