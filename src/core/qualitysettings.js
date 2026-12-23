@@ -3,6 +3,7 @@
 //==============================================================================
 const System = globalThis;
 import { Object } from "../base/object.js";
+import { chooseSampleCount, readSupportedSampleCountList } from "./graphic/samplecount.js";
 
 
 //==============================================================================
@@ -297,25 +298,6 @@ function readStepValue(stepList, value) {
 }
 
 //==============================================================================
-// 기기 한도 안의 MSAA 표본 수. (표본 수를 기기 MAX_SAMPLES 아래로 줄여 0, 2, 4, 8 가운데 그 값 이하인 가장 큰 것)
-//==============================================================================
-/**
- * @param { number } sampleCount 항목 값.
- * @param { number } maximumSampleCount 기기 MAX_SAMPLES.
- * @returns { number } 걸리는 표본 수.
- */
-function readLimitedSampleCount(sampleCount, maximumSampleCount) {
-	const limitedSampleCount = System.Math.min(sampleCount, maximumSampleCount);
-	let effectiveSampleCount = 0;
-	for (const step of SAMPLE_COUNT_STEP_LIST) {
-		if (step <= limitedSampleCount) {
-			effectiveSampleCount = step;
-		}
-	}
-	return effectiveSampleCount;
-}
-
-//==============================================================================
 // 실수 판(RGBA16F)에 그릴 수 있는지. (PostProcessStack.isFloatColorSupported 와 같은 시험, 묶음을 되돌린다)
 //==============================================================================
 /**
@@ -424,6 +406,8 @@ export class QualitySettings extends Object {
 	/** @private @type { number } */ #nextListenerId; // 다음 리스너 번호. (1 부터)
 	/** @private @type { WebGL2RenderingContext | null } */ #webGL2RenderingContext; // 기기 한도를 읽을 컨텍스트. (없으면 null)
 	/** @private @type { object | null } */ #deviceLimits; // 읽어 둔 기기 한도. (아직 못 읽었으면 null)
+	/** @private @type { Array<number> } */ #screenSampleCountList; // 화면 판의 포맷이 받는 표본 수. (기기 한도와 같이 읽는다)
+	/** @private @type { Array<number> } */ #postProcessSampleCountList; // 후처리 씬 판의 포맷이 받는 표본 수. (기기 한도와 같이 읽는다)
 
 	//==============================================================================
 	// 생성.
@@ -453,6 +437,8 @@ export class QualitySettings extends Object {
 		this.#nextListenerId = 1;
 		this.#webGL2RenderingContext = webGL2RenderingContext ?? null;
 		this.#deviceLimits = null;
+		this.#screenSampleCountList = [];
+		this.#postProcessSampleCountList = [];
 		if (values !== null && values !== undefined) {
 			if (isJsonObject(values)) {
 				for (const item of System.Object.keys(values)) {
@@ -727,6 +713,9 @@ export class QualitySettings extends Object {
 			maximumAnisotropy = webGL2RenderingContext.getParameter(anisotropicExtension.MAX_TEXTURE_MAX_ANISOTROPY_EXT);
 		}
 		const isFloatColorSupported = readFloatColorSupport(webGL2RenderingContext);
+		const postProcessColorFormat = isFloatColorSupported ? webGL2RenderingContext.RGBA16F : webGL2RenderingContext.RGBA8;
+		this.#screenSampleCountList = readSupportedSampleCountList(webGL2RenderingContext, [webGL2RenderingContext.RGB8, webGL2RenderingContext.DEPTH24_STENCIL8]);
+		this.#postProcessSampleCountList = readSupportedSampleCountList(webGL2RenderingContext, [postProcessColorFormat, webGL2RenderingContext.DEPTH_COMPONENT24]);
 		this.#deviceLimits = System.Object.freeze({
 			maximumSampleCount: maximumSampleCount,
 			maximumAnisotropy: maximumAnisotropy,
@@ -738,7 +727,7 @@ export class QualitySettings extends Object {
 
 	//==============================================================================
 	// 기기 한도로 줄인 실제 값 반환. (기기 한도를 모르면 지금 값 그대로)
-	// - MSAA 표본 수: MAX_SAMPLES 아래의 0, 2, 4, 8 가운데 가장 큰 것.
+	// - MSAA 표본 수: 그 판의 포맷이 받는 수 가운데 값보다 크거나 같은 가장 작은 것, 없으면 가장 큰 것. (4 만 받는 기기에서 2 는 4)
 	// - 이방성: 2 이상이면 기기 상한 아래로. (상한이 2 보다 작으면 1)
 	// - 그림자 맵 한 변: MAX_TEXTURE_SIZE 아래로.
 	// - hdr, bloomHighPrecision: 실수 판을 못 쓰는 기기면 거짓.
@@ -767,9 +756,11 @@ export class QualitySettings extends Object {
 			return value;
 		}
 		switch (item) {
-			case QualityItem.screenMsaaSampleCount:
+			case QualityItem.screenMsaaSampleCount: {
+				return chooseSampleCount(value, this.#screenSampleCountList);
+			}
 			case QualityItem.postProcessMsaaSampleCount: {
-				return readLimitedSampleCount(value, deviceLimits.maximumSampleCount);
+				return chooseSampleCount(value, this.#postProcessSampleCountList);
 			}
 			case QualityItem.textureAnisotropy: {
 				if (value < 2) {

@@ -353,8 +353,12 @@ const levelList = [QualityLevel.low, QualityLevel.medium, QualityLevel.high, Qua
 	checkEqual(noContextSettings.readEffectiveValue(QualityItem.screenMsaaSampleCount), 8, "컨텍스트 없으면 값 그대로");
 
 	const fakeContext = {
-		MAX_SAMPLES: 1, MAX_TEXTURE_SIZE: 2, FRAMEBUFFER_BINDING: 3, TEXTURE_BINDING_2D: 4, TEXTURE_2D: 5, RGBA16F: 6, RGBA: 7, HALF_FLOAT: 8, FRAMEBUFFER: 9, COLOR_ATTACHMENT0: 10, FRAMEBUFFER_COMPLETE: 11,
+		MAX_SAMPLES: 1, MAX_TEXTURE_SIZE: 2, FRAMEBUFFER_BINDING: 3, TEXTURE_BINDING_2D: 4, TEXTURE_2D: 5, RGBA16F: 6, RGBA: 7, HALF_FLOAT: 8, FRAMEBUFFER: 9, COLOR_ATTACHMENT0: 10, FRAMEBUFFER_COMPLETE: 11, RENDERBUFFER: 12, SAMPLES: 13, RGB8: 14, RGBA8: 15, DEPTH24_STENCIL8: 16, DEPTH_COMPONENT24: 17,
 		parameterCount: 0,
+		getInternalformatParameter() {
+			this.parameterCount++;
+			return new Int32Array([4, 2]);
+		},
 		isContextLost() {
 			return false;
 		},

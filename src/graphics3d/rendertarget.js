@@ -4,6 +4,7 @@
 const System = globalThis;
 import { Object } from "../base/object.js";
 import { RenderTargetImage } from "../core/graphic/rendertargetimage.js";
+import { chooseSampleCount, readSupportedSampleCountList } from "../core/graphic/samplecount.js";
 
 
 //==============================================================================
@@ -57,7 +58,8 @@ function createCanvasFromPremultipliedPixels(width, height, pixels) {
 // - 옵션으로 다중 컬러 어태치먼트(MRT) / 반정밀 실수 컬러(HDR) / 깊이 텍스처 / 멀티샘플 / 깊이 비트를 켤 수 있다.
 //   { colorAttachmentCount: 1, useFloatColor: false, useDepthTexture: false, sampleCount: 0, depthBits: 16 }
 // - sampleCount 가 2 이상이면 멀티샘플(MSAA) 렌더버퍼에 그리고 resolve() 가 컬러 텍스처(와 깊이 텍스처)로 푼다.
-//   기기가 받는 수(MAX_SAMPLES, 포맷마다 받는 표본 수)를 넘으면 그 밑의 가장 큰 수로 줄이고, 못 받거나 프레임버퍼가 완성되지 않으면 멀티샘플 없이 짓는다. (getSampleCount)
+//   색과 깊이 포맷이 모두 받는 수 가운데 청한 수보다 크거나 같은 가장 작은 수로 짓고, 그런 수가 없으면 가장 큰 받는 수로 짓는다. (GL 이 정하는 규칙과 같다, 4 만 받는 기기에서 2 를 청하면 4)
+//   받는 수가 없거나 프레임버퍼가 완성되지 않으면 멀티샘플 없이 짓는다. (getSampleCount)
 //   멀티샘플이면 getFramebuffer 는 그리는 멀티샘플 프레임버퍼, getResolveFramebuffer 는 텍스처가 붙은 프레임버퍼다. 텍스처를 읽기 전에 resolve() 를 부른다.
 // - resolve() 는 푼 뒤에도 멀티샘플 색과 깊이를 그대로 둔다. (invalidateFramebuffer 로 버리는 것은 아이패드와 아이폰 사파리에서 프레임마다 수 ~ 수십 ms 가 붙고 이득이 재어지지 않아 하지 않는다, 풀고 나서 이어 그리는 것도 된다)
 //   setMultisampleDiscardedAfterResolve(true) 면 푼 뒤 푼 것(색 어태치먼트, 깊이 텍스처를 쓰면 깊이)을 invalidateFramebuffer 로 버린다. (기본 꺼짐, 기기에서 이득을 잰 뒤에만 켠다)
@@ -286,33 +288,19 @@ export class RenderTarget extends Object {
 	}
 
 	//==============================================================================
-	// 기기가 받는 표본 수. (요청 수를 MAX_SAMPLES 와 포맷마다 받는 표본 수 밑의 가장 큰 수로, 2 밑이면 0)
+	// 기기가 받는 표본 수. (포맷이 모두 받는 수 가운데 요청 수보다 크거나 같은 가장 작은 수, 없으면 가장 큰 수, 요청이 2 밑이면 0)
 	//==============================================================================
 	/**
 	 * @param { number } requestedSampleCount 요청한 표본 수.
-	 * @param { Array<number> } internalFormatList 렌더버퍼 내부 포맷 목록. (모든 포맷이 받는 수로 줄인다)
-	 * @returns { number } 기기가 받는 표본 수. (2 밑이면 0)
+	 * @param { Array<number> } internalFormatList 렌더버퍼 내부 포맷 목록. (모든 포맷이 받는 수에서 고른다)
+	 * @returns { number } 지을 표본 수. (요청이 2 밑이거나 받는 수가 없으면 0)
 	 */
 	readSupportedSampleCount(requestedSampleCount, internalFormatList) {
 		if (requestedSampleCount < 2) {
 			return 0;
 		}
-		const webGL2RenderingContext = this.getWebGL2RenderingContext();
-		const maximumSampleCount = webGL2RenderingContext.getParameter(webGL2RenderingContext.MAX_SAMPLES);
-		let sampleCount = System.Math.min(requestedSampleCount, maximumSampleCount);
-		for (const internalFormat of internalFormatList) {
-			const supportedSampleCountList = webGL2RenderingContext.getInternalformatParameter(webGL2RenderingContext.RENDERBUFFER, internalFormat, webGL2RenderingContext.SAMPLES);
-			let bestSampleCount = 0;
-			if (supportedSampleCountList) {
-				for (const supportedSampleCount of supportedSampleCountList) {
-					if (supportedSampleCount <= sampleCount && supportedSampleCount > bestSampleCount) {
-						bestSampleCount = supportedSampleCount;
-					}
-				}
-			}
-			sampleCount = bestSampleCount;
-		}
-		return sampleCount >= 2 ? sampleCount : 0;
+		const supportedSampleCountList = readSupportedSampleCountList(this.getWebGL2RenderingContext(), internalFormatList);
+		return chooseSampleCount(requestedSampleCount, supportedSampleCountList);
 	}
 
 	//==============================================================================

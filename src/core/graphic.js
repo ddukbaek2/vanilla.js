@@ -8510,7 +8510,7 @@ export class Graphic extends Object {
 	//==============================================================================
 	/**
 	 * @private
-	 * @param { number } sampleCount 표본 수. (0, 2, 4, 8, 기기 MAX_SAMPLES 로 줄여 짓는다)
+	 * @param { number } sampleCount 표본 수. (0, 2, 4, 8, 기기가 받는 수로 맞춰 짓는다)
 	 */
 	setScreenSampleCount(sampleCount) {
 		const requestedSampleCount = System.Number.isFinite(sampleCount) ? System.Math.max(0, System.Math.floor(sampleCount)) : 0;
@@ -8522,7 +8522,7 @@ export class Graphic extends Object {
 
 	//==============================================================================
 	// 화면에 실제로 걸린 MSAA 표본 수 반환.
-	// - engine 길: 화면 판의 표본 수. (판이 없으면 0, 첫 프레임 전이면 기기 한도로 줄인 바라는 값)
+	// - engine 길: 화면 판의 표본 수. (판이 없으면 0, 첫 프레임 전이면 기기가 받는 수로 맞춘 바라는 값)
 	// - canvas 길: 캔버스 기본 프레임 버퍼의 표본 수. (만들 때 정해짐, 크롬은 antialias 면 min(4, MAX_SAMPLES))
 	// - 캔버스 컨텍스트 속성 antialias 는 engine 길에서 늘 false 라 화면 MSAA 를 알려면 이것을 읽는다.
 	//==============================================================================

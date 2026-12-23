@@ -827,7 +827,7 @@ export function readStripColorLookup(source, options = null) {
 // - 사용: ToonRenderer.setHdrOutput(true) 뒤 begin(바탕 선형 색) → ToonRenderer 로 그리기 → end(낼 프레임버퍼, 뷰포트)
 //   end 는 (멀티샘플이면 풀고) 블룸을 셈하고 톤매핑한 색을 낼 프레임버퍼(null 이면 화면)에 그린다.
 // - 생성 옵션: new PostProcessStack(gl, 너비, 높이, { sampleCount, useFloatColor, depthBits, useDepthTexture }) (옵션이 없으면 지금과 같은 RGBA16F, 깊이 16, 멀티샘플 없음)
-//   sampleCount 가 2 이상이면 씬을 멀티샘플(MSAA) 렌더버퍼에 그리고 end 앞에서 텍스처로 푼다. 기기가 받는 수로 줄인다. (getSampleCount, setSampleCount)
+//   sampleCount 가 2 이상이면 씬을 멀티샘플(MSAA) 렌더버퍼에 그리고 end 앞에서 텍스처로 푼다. 기기가 받는 수로 맞춘다. (getSampleCount, setSampleCount)
 //   depthBits 24 는 깊이 24 비트. (먼 면이 먼 장면) useDepthTexture 는 씬 깊이를 텍스처로 남긴다. (setLitArea 가 쓴다)
 // - 색 공간: 씬 렌더 타겟에는 선형 색을 쓴다. (ToonRenderer.setHdrOutput(true), ScreenOutline.setHdrOutput(true), ToonVfx 색도 선형으로 본다)
 //   감마를 건 색 g 를 실수 판에 쓰고 합성에서 g^2.2 로 되돌리던 게임은 그 값을 미리 선형으로 바꿔 넘긴다. 색은 c^2.2, 감마 쪽에서 곱하던 밝기 배 k 는 선형 k^2.2 다.
@@ -1239,7 +1239,7 @@ export class PostProcessStack {
 	// 실제로 쓰는 멀티샘플 표본 수 반환. (0 이면 없음)
 	//==============================================================================
 	/**
-	 * @returns { number } 씬 판이 실제로 쓰는 표본 수. (기기가 받는 수로 줄인 것, 0 이면 없음)
+	 * @returns { number } 씬 판이 실제로 쓰는 표본 수. (기기가 받는 수로 맞춘 것, 0 이면 없음)
 	 */
 	getSampleCount() {
 		return this.#sceneRenderTarget.getSampleCount();
