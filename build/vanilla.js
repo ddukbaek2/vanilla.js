@@ -41408,6 +41408,9 @@ var DEFAULT_SHADOW_NORMAL_BIAS = 1;
 var DEFAULT_SHADOW_MAP_RESOLUTION = 2048;
 var DEFAULT_SHADOW_ATLAS_RESOLUTION = 2048;
 var DEFAULT_SHADOW_ATLAS_TILE_RESOLUTION = 1024;
+var DEFAULT_CHARACTER_SHADOW_RESOLUTION = 1024;
+var CHARACTER_SHADOW_RESOLUTION_MINIMUM = 16;
+var CHARACTER_SHADOW_DEPTH_SCALE = 8;
 var SHADOW_FILTER_HARD_RADIUS = 1;
 var SHADOW_FILTER_SOFT_RADIUS = 1.5;
 var DEFAULT_SHADOW_LIGHT_ANGULAR_RADIUS = 0.02;
@@ -41525,12 +41528,12 @@ var POINT_LIGHT_SHADOW_DEFAULT_NEAR = 0.05;
 var POINT_LIGHT_SHADOW_DEFAULT_FAR = 30;
 var ZERO_POSITION = System106.Object.freeze([0, 0, 0]);
 var ShadowUpdateMode = System106.Object.freeze({ everyFrame: "everyFrame", onChange: "onChange", interval: "interval" });
-function createDepthTarget(webGL2RenderingContext, resolution) {
+function createDepthTarget(webGL2RenderingContext, width, height = width) {
   const previousTexture = webGL2RenderingContext.getParameter(webGL2RenderingContext.TEXTURE_BINDING_2D);
   const previousFramebuffer = webGL2RenderingContext.getParameter(webGL2RenderingContext.FRAMEBUFFER_BINDING);
   const depthTexture = webGL2RenderingContext.createTexture();
   webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, depthTexture);
-  webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, webGL2RenderingContext.DEPTH_COMPONENT24, resolution, resolution, 0, webGL2RenderingContext.DEPTH_COMPONENT, webGL2RenderingContext.UNSIGNED_INT, null);
+  webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, webGL2RenderingContext.DEPTH_COMPONENT24, width, height, 0, webGL2RenderingContext.DEPTH_COMPONENT, webGL2RenderingContext.UNSIGNED_INT, null);
   webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MIN_FILTER, webGL2RenderingContext.LINEAR);
   webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MAG_FILTER, webGL2RenderingContext.LINEAR);
   webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_WRAP_S, webGL2RenderingContext.CLAMP_TO_EDGE);
@@ -41548,12 +41551,13 @@ function createDepthTarget(webGL2RenderingContext, resolution) {
 }
 __name(createDepthTarget, "createDepthTarget");
 function createShadowCache(resolution) {
-  return { resolution, updateMode: ShadowUpdateMode.onChange, updateInterval: 1, isUpdateRequested: true, frameCount: 0, renderTarget: "live", cacheTarget: null, lightKey: null, casterRecords: [], hasCache: false, isDepthCurrent: false };
+  return { resolution, originX: 0, isRegion: false, updateMode: ShadowUpdateMode.onChange, updateInterval: 1, isUpdateRequested: true, frameCount: 0, renderTarget: "live", cacheTarget: null, lightKey: null, casterRecords: [], hasCache: false, isDepthCurrent: false };
 }
 __name(createShadowCache, "createShadowCache");
 function bindShadowTarget(webGL2RenderingContext, shadowCache, framebuffer) {
   const renderTarget = shadowCache.renderTarget;
   const resolution = shadowCache.resolution;
+  const originX = shadowCache.originX;
   shadowCache.renderTarget = "live";
   shadowCache.isDepthCurrent = false;
   if (renderTarget === "cache" && shadowCache.cacheTarget === null) {
@@ -41563,14 +41567,23 @@ function bindShadowTarget(webGL2RenderingContext, shadowCache, framebuffer) {
   if (renderTarget === "copy" && shadowCache.cacheTarget !== null) {
     webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.READ_FRAMEBUFFER, shadowCache.cacheTarget.framebuffer);
     webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.DRAW_FRAMEBUFFER, framebuffer);
-    webGL2RenderingContext.blitFramebuffer(0, 0, resolution, resolution, 0, 0, resolution, resolution, webGL2RenderingContext.DEPTH_BUFFER_BIT, webGL2RenderingContext.NEAREST);
+    webGL2RenderingContext.blitFramebuffer(0, 0, resolution, resolution, originX, 0, originX + resolution, resolution, webGL2RenderingContext.DEPTH_BUFFER_BIT, webGL2RenderingContext.NEAREST);
   }
   webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, renderTarget === "cache" ? shadowCache.cacheTarget.framebuffer : framebuffer);
-  webGL2RenderingContext.viewport(0, 0, resolution, resolution);
+  webGL2RenderingContext.viewport(renderTarget === "cache" ? 0 : originX, 0, resolution, resolution);
   webGL2RenderingContext.enable(webGL2RenderingContext.DEPTH_TEST);
   webGL2RenderingContext.depthMask(true);
   if (renderTarget !== "copy" || shadowCache.cacheTarget === null) {
-    webGL2RenderingContext.clear(webGL2RenderingContext.DEPTH_BUFFER_BIT);
+    if (shadowCache.isRegion && renderTarget !== "cache") {
+      const scissorBox = webGL2RenderingContext.getParameter(webGL2RenderingContext.SCISSOR_BOX);
+      webGL2RenderingContext.enable(webGL2RenderingContext.SCISSOR_TEST);
+      webGL2RenderingContext.scissor(originX, 0, resolution, resolution);
+      webGL2RenderingContext.clear(webGL2RenderingContext.DEPTH_BUFFER_BIT);
+      webGL2RenderingContext.scissor(scissorBox[0], scissorBox[1], scissorBox[2], scissorBox[3]);
+      webGL2RenderingContext.disable(webGL2RenderingContext.SCISSOR_TEST);
+    } else {
+      webGL2RenderingContext.clear(webGL2RenderingContext.DEPTH_BUFFER_BIT);
+    }
   }
 }
 __name(bindShadowTarget, "bindShadowTarget");
@@ -41653,6 +41666,51 @@ function createRelativeLightViewProjectionMatrix(lightBasis, renderOrigin) {
   return viewProjectionMatrix;
 }
 __name(createRelativeLightViewProjectionMatrix, "createRelativeLightViewProjectionMatrix");
+function createDirectionalLightMatrix(focusPosition, lightDirection, eyeDistance, extent, nearDistance, farDistance, resolution) {
+  const normalizedDirection = lightDirection.normalize();
+  const upDirection = System106.Math.abs(normalizedDirection.y) > 0.99 ? Vector3.create(0, 0, 1) : Vector3.up();
+  const eyeOffset = normalizedDirection.multiply(-eyeDistance);
+  const eyePosition = focusPosition.add(eyeOffset);
+  const viewMatrix = Matrix4.createLookAt(eyePosition, focusPosition, upDirection);
+  const worldUnitsPerTexel = extent * 2 / resolution;
+  const viewElements = viewMatrix.getElements();
+  viewElements[12] = System106.Math.round(viewElements[12] / worldUnitsPerTexel) * worldUnitsPerTexel;
+  viewElements[13] = System106.Math.round(viewElements[13] / worldUnitsPerTexel) * worldUnitsPerTexel;
+  const orthographicMatrix = Matrix4.createOrthographic(-extent, extent, -extent, extent, nearDistance, farDistance);
+  const lightViewProjectionMatrix = orthographicMatrix.clone();
+  lightViewProjectionMatrix.multiply(viewMatrix);
+  return { lightViewProjectionMatrix, lightBasis: createLightBasis(orthographicMatrix, viewMatrix, { position: eyePosition, unitsPerTexel: worldUnitsPerTexel }, [focusPosition.x, focusPosition.y, focusPosition.z]) };
+}
+__name(createDirectionalLightMatrix, "createDirectionalLightMatrix");
+function readEnclosingSphere(boundsList) {
+  const minimum = [System106.Number.POSITIVE_INFINITY, System106.Number.POSITIVE_INFINITY, System106.Number.POSITIVE_INFINITY];
+  const maximum = [System106.Number.NEGATIVE_INFINITY, System106.Number.NEGATIVE_INFINITY, System106.Number.NEGATIVE_INFINITY];
+  for (const bounds of boundsList) {
+    for (let axis = 0; axis < 3; ++axis) {
+      minimum[axis] = System106.Math.min(minimum[axis], bounds.center[axis] - bounds.radius);
+      maximum[axis] = System106.Math.max(maximum[axis], bounds.center[axis] + bounds.radius);
+    }
+  }
+  const center = [(minimum[0] + maximum[0]) * 0.5, (minimum[1] + maximum[1]) * 0.5, (minimum[2] + maximum[2]) * 0.5];
+  let radius = 0;
+  for (const bounds of boundsList) {
+    const offsetX = bounds.center[0] - center[0];
+    const offsetY = bounds.center[1] - center[1];
+    const offsetZ = bounds.center[2] - center[2];
+    radius = System106.Math.max(radius, System106.Math.sqrt(offsetX * offsetX + offsetY * offsetY + offsetZ * offsetZ) + bounds.radius);
+  }
+  radius = System106.Math.max(radius, 1e-3);
+  if (boundsList.length > 1) {
+    let octave = 1e-3;
+    while (octave * 2 <= radius) {
+      octave *= 2;
+    }
+    const step = octave / 8;
+    radius = System106.Math.ceil(radius / step) * step;
+  }
+  return { center, radius };
+}
+__name(readEnclosingSphere, "readEnclosingSphere");
 function readPointLightShadowNear(shadowNear, range) {
   const shadowRange = range !== void 0 && range > 0 ? range : POINT_LIGHT_SHADOW_DEFAULT_FAR;
   if (shadowNear === void 0) {
@@ -41723,6 +41781,14 @@ var ShadowMap = class extends Object2 {
   #lightAngularRadius;
   #isResolutionQualityFollowing;
   #appliedQualityChangeSerial;
+  #isCharacterShadowEnabled;
+  #characterRequestedResolution;
+  #characterResolution;
+  #isCharacterResolutionQualityFollowing;
+  #appliedCharacterQualityChangeSerial;
+  #characterShadowCache;
+  #characterLightViewProjectionMatrix;
+  #characterLightBasis;
   constructor(webGL2RenderingContext, resolution = void 0) {
     super();
     this.#isResolutionQualityFollowing = resolution === void 0;
@@ -41744,11 +41810,17 @@ var ShadowMap = class extends Object2 {
     this.#normalBias = DEFAULT_SHADOW_NORMAL_BIAS;
     this.#focusStep = 0;
     this.#lightBasis = createLightBasis(Matrix4.createIdentity(), Matrix4.createIdentity(), null, [0, 0, 0]);
+    this.#isCharacterShadowEnabled = false;
+    this.#characterRequestedResolution = DEFAULT_CHARACTER_SHADOW_RESOLUTION;
+    this.#characterResolution = 0;
+    this.#isCharacterResolutionQualityFollowing = true;
+    this.#appliedCharacterQualityChangeSerial = -1;
+    this.#characterShadowCache = createShadowCache(0);
+    this.#characterLightViewProjectionMatrix = Matrix4.createIdentity();
+    this.#characterLightBasis = this.#lightBasis;
   }
   updateLightMatrix(focusPosition, lightDirection, extent, nearDistance, farDistance) {
-    const normalizedDirection = lightDirection.normalize();
     const eyeDistance = (nearDistance + farDistance) * 0.5;
-    const upDirection = System106.Math.abs(normalizedDirection.y) > 0.99 ? Vector3.create(0, 0, 1) : Vector3.up();
     const focusStep = this.#focusStep;
     if (focusStep > 0) {
       focusPosition = Vector3.create(System106.Math.round(focusPosition.x / focusStep) * focusStep, System106.Math.round(focusPosition.y / focusStep) * focusStep, System106.Math.round(focusPosition.z / focusStep) * focusStep);
@@ -41756,18 +41828,36 @@ var ShadowMap = class extends Object2 {
       farDistance += focusStep;
       nearDistance = System106.Math.max(nearDistance - focusStep, nearDistance * 0.1);
     }
-    const eyeOffset = normalizedDirection.multiply(-eyeDistance);
-    const eyePosition = focusPosition.add(eyeOffset);
-    const viewMatrix = Matrix4.createLookAt(eyePosition, focusPosition, upDirection);
-    const worldUnitsPerTexel = extent * 2 / this.getResolution();
-    const viewElements = viewMatrix.getElements();
-    viewElements[12] = System106.Math.round(viewElements[12] / worldUnitsPerTexel) * worldUnitsPerTexel;
-    viewElements[13] = System106.Math.round(viewElements[13] / worldUnitsPerTexel) * worldUnitsPerTexel;
-    const orthographicMatrix = Matrix4.createOrthographic(-extent, extent, -extent, extent, nearDistance, farDistance);
-    const lightViewProjectionMatrix = orthographicMatrix.clone();
-    lightViewProjectionMatrix.multiply(viewMatrix);
-    this.#lightViewProjectionMatrix = lightViewProjectionMatrix;
-    this.#lightBasis = createLightBasis(orthographicMatrix, viewMatrix, { position: eyePosition, unitsPerTexel: worldUnitsPerTexel }, [focusPosition.x, focusPosition.y, focusPosition.z]);
+    const lightMatrix = createDirectionalLightMatrix(focusPosition, lightDirection, eyeDistance, extent, nearDistance, farDistance, this.getResolution());
+    this.#lightViewProjectionMatrix = lightMatrix.lightViewProjectionMatrix;
+    this.#lightBasis = lightMatrix.lightBasis;
+  }
+  updateCharacterLightMatrix(focusPosition, lightDirection, extent, nearDistance, farDistance) {
+    const resolution = this.#characterResolution > 0 ? this.#characterResolution : DEFAULT_CHARACTER_SHADOW_RESOLUTION;
+    const lightMatrix = createDirectionalLightMatrix(focusPosition, lightDirection, (nearDistance + farDistance) * 0.5, extent, nearDistance, farDistance, resolution);
+    this.#characterLightViewProjectionMatrix = lightMatrix.lightViewProjectionMatrix;
+    this.#characterLightBasis = lightMatrix.lightBasis;
+  }
+  fitCharacterLightMatrix(boundsList, lightDirection, margin = 0.1) {
+    if (boundsList.length === 0) {
+      return;
+    }
+    const sphere = readEnclosingSphere(boundsList);
+    const extent = sphere.radius * (1 + System106.Math.max(0, margin));
+    const nearDistance = extent * 0.1;
+    this.updateCharacterLightMatrix(Vector3.create(sphere.center[0], sphere.center[1], sphere.center[2]), lightDirection, extent, nearDistance, nearDistance + extent * 2 * CHARACTER_SHADOW_DEPTH_SCALE);
+  }
+  getCharacterLightViewProjectionMatrix() {
+    return this.#characterLightViewProjectionMatrix;
+  }
+  getRelativeCharacterLightViewProjectionMatrix(renderOrigin) {
+    return createRelativeLightViewProjectionMatrix(this.#characterLightBasis, renderOrigin);
+  }
+  getCharacterFocusPosition() {
+    return this.#characterLightBasis.focusPosition;
+  }
+  getCharacterLightBasis() {
+    return this.#characterLightBasis;
   }
   getFocusPosition() {
     return this.#lightBasis.focusPosition;
@@ -41782,28 +41872,76 @@ var ShadowMap = class extends Object2 {
     this.followQualitySettings();
     bindShadowTarget(this.getWebGL2RenderingContext(), this.#shadowCache, this.getFramebuffer());
   }
+  beginCharacterRender() {
+    this.followQualitySettings();
+    if (this.#characterResolution <= 0) {
+      return false;
+    }
+    bindShadowTarget(this.getWebGL2RenderingContext(), this.#characterShadowCache, this.getFramebuffer());
+    return true;
+  }
+  setCharacterShadowEnabled(isEnabled) {
+    this.#isCharacterShadowEnabled = isEnabled === true;
+    this.#appliedCharacterQualityChangeSerial = -1;
+    this.followQualitySettings();
+    this.applyResolution(this.#resolution);
+  }
+  isCharacterShadowEnabled() {
+    return this.#isCharacterShadowEnabled;
+  }
+  setCharacterResolution(resolution) {
+    this.#isCharacterResolutionQualityFollowing = false;
+    this.#characterRequestedResolution = typeof resolution === "number" && System106.Number.isFinite(resolution) ? System106.Math.max(0, System106.Math.floor(resolution)) : DEFAULT_CHARACTER_SHADOW_RESOLUTION;
+    this.applyResolution(this.#resolution);
+  }
+  getCharacterResolution() {
+    return this.#characterResolution;
+  }
+  readShadowRegions() {
+    const width = this.#resolution + this.#characterResolution;
+    const height = System106.Math.max(this.#resolution, this.#characterResolution);
+    return [0, 0, this.#resolution / width, this.#resolution / height, this.#resolution / width, 0, this.#characterResolution / width, this.#characterResolution / height];
+  }
+  readCharacterRegionResolution(resolution) {
+    if (!this.#isCharacterShadowEnabled || this.#characterRequestedResolution < CHARACTER_SHADOW_RESOLUTION_MINIMUM) {
+      return 0;
+    }
+    const webGL2RenderingContext = this.getWebGL2RenderingContext();
+    const limitedResolution = System106.Math.min(this.#characterRequestedResolution, webGL2RenderingContext.getParameter(webGL2RenderingContext.MAX_TEXTURE_SIZE) - resolution);
+    return limitedResolution >= CHARACTER_SHADOW_RESOLUTION_MINIMUM ? limitedResolution : 0;
+  }
   setResolution(resolution) {
     this.#isResolutionQualityFollowing = false;
     this.applyResolution(resolution);
   }
   applyResolution(resolution) {
     const nextResolution = System106.Math.max(1, System106.Math.floor(typeof resolution === "number" && System106.Number.isFinite(resolution) ? resolution : DEFAULT_SHADOW_MAP_RESOLUTION));
-    if (nextResolution === this.#resolution) {
+    const nextCharacterResolution = this.readCharacterRegionResolution(nextResolution);
+    if (nextResolution === this.#resolution && nextCharacterResolution === this.#characterResolution) {
       return;
     }
     const webGL2RenderingContext = this.getWebGL2RenderingContext();
     webGL2RenderingContext.deleteFramebuffer(this.#framebuffer);
     webGL2RenderingContext.deleteTexture(this.#depthTexture);
-    const shadowCache = this.#shadowCache;
-    deleteShadowCache(webGL2RenderingContext, shadowCache);
-    const depthTarget = createDepthTarget(webGL2RenderingContext, nextResolution);
+    const depthTarget = createDepthTarget(webGL2RenderingContext, nextResolution + nextCharacterResolution, System106.Math.max(nextResolution, nextCharacterResolution));
     this.#framebuffer = depthTarget.framebuffer;
     this.#depthTexture = depthTarget.depthTexture;
     this.#resolution = nextResolution;
-    shadowCache.resolution = nextResolution;
-    shadowCache.isUpdateRequested = true;
+    this.#characterResolution = nextCharacterResolution;
+    for (const [shadowCache, regionResolution, originX] of [[this.#shadowCache, nextResolution, 0], [this.#characterShadowCache, nextCharacterResolution, nextResolution]]) {
+      deleteShadowCache(webGL2RenderingContext, shadowCache);
+      shadowCache.resolution = regionResolution;
+      shadowCache.originX = originX;
+      shadowCache.isRegion = nextCharacterResolution > 0;
+      shadowCache.isUpdateRequested = true;
+    }
   }
   setQualityFollowing(item, isFollowing) {
+    if (item === QualityItem.characterShadowResolution) {
+      this.#isCharacterResolutionQualityFollowing = isFollowing === true;
+      this.#appliedCharacterQualityChangeSerial = -1;
+      return;
+    }
     if (item !== QualityItem.shadowResolution) {
       return;
     }
@@ -41813,13 +41951,17 @@ var ShadowMap = class extends Object2 {
     }
   }
   isQualityFollowing(item) {
+    if (item === QualityItem.characterShadowResolution) {
+      return this.#isCharacterResolutionQualityFollowing;
+    }
     if (item !== QualityItem.shadowResolution) {
       return false;
     }
     return this.#isResolutionQualityFollowing;
   }
   followQualitySettings() {
-    if (!this.#isResolutionQualityFollowing) {
+    const isCharacterFollowing = this.#isCharacterShadowEnabled && this.#isCharacterResolutionQualityFollowing;
+    if (!this.#isResolutionQualityFollowing && !isCharacterFollowing) {
       return;
     }
     const qualitySettings = readEngineQualitySettings();
@@ -41827,11 +41969,19 @@ var ShadowMap = class extends Object2 {
       return;
     }
     const changeSerial = qualitySettings.getChangeSerial();
-    if (changeSerial === this.#appliedQualityChangeSerial) {
+    const isResolutionDue = this.#isResolutionQualityFollowing && changeSerial !== this.#appliedQualityChangeSerial;
+    const isCharacterDue = isCharacterFollowing && changeSerial !== this.#appliedCharacterQualityChangeSerial;
+    if (!isResolutionDue && !isCharacterDue) {
       return;
     }
-    this.#appliedQualityChangeSerial = changeSerial;
-    this.applyResolution(readQualityShadowResolution(qualitySettings, QualityItem.shadowResolution));
+    if (isCharacterDue) {
+      this.#appliedCharacterQualityChangeSerial = changeSerial;
+      this.#characterRequestedResolution = System106.Math.max(0, System106.Math.floor(qualitySettings.readEffectiveValue(QualityItem.characterShadowResolution)));
+    }
+    if (isResolutionDue) {
+      this.#appliedQualityChangeSerial = changeSerial;
+    }
+    this.applyResolution(isResolutionDue ? readQualityShadowResolution(qualitySettings, QualityItem.shadowResolution) : this.#resolution);
   }
   setLightAngularRadius(lightAngularRadius) {
     this.#lightAngularRadius = typeof lightAngularRadius === "number" && System106.Number.isFinite(lightAngularRadius) ? System106.Math.max(0, System106.Math.min(0.5, lightAngularRadius)) : DEFAULT_SHADOW_LIGHT_ANGULAR_RADIUS;
@@ -41840,11 +41990,12 @@ var ShadowMap = class extends Object2 {
     return this.#lightAngularRadius;
   }
   setUpdateMode(updateMode, updateInterval = 1) {
-    const shadowCache = this.#shadowCache;
-    shadowCache.updateMode = updateMode;
-    shadowCache.updateInterval = System106.Math.max(1, System106.Math.floor(updateInterval));
-    shadowCache.frameCount = 0;
-    shadowCache.isUpdateRequested = true;
+    for (const shadowCache of [this.#shadowCache, this.#characterShadowCache]) {
+      shadowCache.updateMode = updateMode;
+      shadowCache.updateInterval = System106.Math.max(1, System106.Math.floor(updateInterval));
+      shadowCache.frameCount = 0;
+      shadowCache.isUpdateRequested = true;
+    }
   }
   getUpdateMode() {
     return this.#shadowCache.updateMode;
@@ -41854,9 +42005,13 @@ var ShadowMap = class extends Object2 {
   }
   requestUpdate() {
     this.#shadowCache.isUpdateRequested = true;
+    this.#characterShadowCache.isUpdateRequested = true;
   }
   getShadowCache() {
     return this.#shadowCache;
+  }
+  getCharacterShadowCache() {
+    return this.#characterShadowCache;
   }
   getWebGL2RenderingContext() {
     return this.#webGL2RenderingContext;
@@ -41894,6 +42049,7 @@ var ShadowMap = class extends Object2 {
     webGL2RenderingContext.deleteFramebuffer(this.#framebuffer);
     webGL2RenderingContext.deleteTexture(this.#depthTexture);
     deleteShadowCache(webGL2RenderingContext, this.#shadowCache);
+    deleteShadowCache(webGL2RenderingContext, this.#characterShadowCache);
   }
 };
 var ShadowAtlas = class extends Object2 {
@@ -43732,12 +43888,23 @@ var Renderer3D = class extends Object2 {
     this.#isScissorApplied = false;
   }
   beginShadowPass(shadowMap) {
+    this.beginSunShadowPass(shadowMap, false);
+  }
+  beginCharacterShadowPass(shadowMap) {
+    shadowMap.followQualitySettings();
+    if (shadowMap.getCharacterResolution() <= 0) {
+      return false;
+    }
+    this.beginSunShadowPass(shadowMap, true);
+    return true;
+  }
+  beginSunShadowPass(shadowMap, isCharacter) {
     const webGL2RenderingContext = this.getWebGL2RenderingContext();
     this.saveState();
-    let lightViewProjectionMatrix = shadowMap.getLightViewProjectionMatrix();
+    let lightViewProjectionMatrix = isCharacter ? shadowMap.getCharacterLightViewProjectionMatrix() : shadowMap.getLightViewProjectionMatrix();
     if (this.#isCameraRelativeRendering) {
-      const focusPosition = shadowMap.getFocusPosition();
-      lightViewProjectionMatrix = shadowMap.getRelativeLightViewProjectionMatrix(focusPosition);
+      const focusPosition = isCharacter ? shadowMap.getCharacterFocusPosition() : shadowMap.getFocusPosition();
+      lightViewProjectionMatrix = isCharacter ? shadowMap.getRelativeCharacterLightViewProjectionMatrix(focusPosition) : shadowMap.getRelativeLightViewProjectionMatrix(focusPosition);
       this.applyRenderOrigin(focusPosition);
     } else {
       this.applyRenderOrigin(null);
@@ -43748,7 +43915,11 @@ var Renderer3D = class extends Object2 {
     this.#isFrameMirrored = false;
     this.#frameSerial += 1;
     this.forgetAllUniformValues();
-    shadowMap.beginRender();
+    if (isCharacter) {
+      shadowMap.beginCharacterRender();
+    } else {
+      shadowMap.beginRender();
+    }
     webGL2RenderingContext.disable(webGL2RenderingContext.BLEND);
     webGL2RenderingContext.depthFunc(webGL2RenderingContext.LEQUAL);
     webGL2RenderingContext.enable(webGL2RenderingContext.CULL_FACE);
@@ -46738,6 +46909,157 @@ var ToonLightSet = class {
     return this.#lightResponse.getLightModel();
   }
 };
+var CHARACTER_SHADOW_VERTEX_HEAD_ANCHOR = "out vec4 lightSpacePosition;\n";
+var CHARACTER_SHADOW_VERTEX_HEAD_GLSL = `out vec4 lightSpacePosition;
+// \uCE90\uB9AD\uD130 \uADF8\uB9BC\uC790 \uCE78. (\uBE5B \uBCF4\uAE30 \uD22C\uC601 \uD589\uB82C, \uCE58\uC6B0\uCE68\uC740 x \uAE4A\uC774, y \uB178\uBA40 \uC6D4\uB4DC \uAC70\uB9AC, z \uAE30\uC6B8\uAE30 \uAE4A\uC774, w \uAE30\uC6B8\uAE30 \uC0C1\uD55C)
+uniform mat4 characterLightViewProjectionMatrix;
+uniform vec4 characterShadowBias;
+out vec4 characterLightSpacePosition;
+`;
+var CHARACTER_SHADOW_VERTEX_BODY_ANCHOR = "	lightSpacePosition.z -= 2.0 * (shadowBias.x + shadowBias.z * shadowSlope) * lightSpacePosition.w;\n";
+var CHARACTER_SHADOW_VERTEX_BODY_GLSL = `	lightSpacePosition.z -= 2.0 * (shadowBias.x + shadowBias.z * shadowSlope) * lightSpacePosition.w;
+	// \uCE90\uB9AD\uD130 \uCE78\uC758 \uC790\uB9AC\uC640 \uCE58\uC6B0\uCE68. (\uC7A5\uBA74 \uCE78\uACFC \uAC19\uC740 \uC148\uC744 \uADF8 \uCE78\uC758 \uD589\uB82C\uACFC \uD14D\uC140 \uD06C\uAE30\uB85C)
+	vec3 characterLightDirection = normalize(vec3(characterLightViewProjectionMatrix[0][2], characterLightViewProjectionMatrix[1][2], characterLightViewProjectionMatrix[2][2]));
+	float characterShadowCosine = clamp(abs(dot(worldNormal, characterLightDirection)), 0.0001, 1.0);
+	float characterShadowSlope = min(sqrt(1.0 - characterShadowCosine * characterShadowCosine) / characterShadowCosine, characterShadowBias.w);
+	characterLightSpacePosition = characterLightViewProjectionMatrix * vec4(position.xyz + worldNormal * characterShadowBias.y, 1.0);
+	characterLightSpacePosition.z -= 2.0 * (characterShadowBias.x + characterShadowBias.z * characterShadowSlope) * characterLightSpacePosition.w;
+`;
+var CHARACTER_SHADOW_DEFINE_GLSL = "#define TOON_CHARACTER_SHADOW\n";
+var SHADOW_EXTINCTION_DEFINE_GLSL = "#define TOON_SHADOW_EXTINCTION\n";
+var SHADOW_REGION_GLSL = `#ifdef TOON_CHARACTER_SHADOW
+// \uCE90\uB9AD\uD130 \uADF8\uB9BC\uC790 \uCE78. (\uB450 \uCE78\uC758 \uD14D\uC2A4\uCC98 \uC548 \uC790\uB9AC\uB294 xy \uC62E\uAE40, zw \uBC30, \uACE0\uB974\uAE30\uB294 x \uCE90\uB9AD\uD130 \uCE78\uC744 \uBC1B\uC73C\uBA74 1, y \uCE90\uB9AD\uD130 \uCE78\uC758 \uD14D\uC140 \uD558\uB098, \uAC70\uB974\uAE30 \uAC12\uC740 shadowFilterSettings \uC640 \uAC19\uC740 \uAF34)
+in vec4 characterLightSpacePosition;
+uniform vec4 sceneShadowRegion;
+uniform vec4 characterShadowRegion;
+uniform vec2 characterShadowSettings;
+uniform vec4 characterShadowFilterSettings;
+#endif
+#ifdef TOON_SHADOW_EXTINCTION
+// \uADF8\uB9BC\uC790 \uAFF0\uB6AB\uC74C. (\uAE4A\uC774 1 \uC758 \uC6D4\uB4DC \uAC70\uB9AC x k, x \uC7A5\uBA74 \uCE78, y \uCE90\uB9AD\uD130 \uCE78)
+uniform vec2 shadowExtinctionScale;
+#ifdef TOON_CHARACTER_SHADOW
+uniform mat4 characterLightViewProjectionMatrix;
+#endif
+// \uBC1B\uB294 \uBA74\uC758 \uAE4A\uC774. (\uCE58\uC6B0\uCE68\uC744 \uAC78\uAE30 \uC804, 0 ~ 1)
+float readShadowReceiverDepth(mat4 lightMatrix) {
+	return dot(vec4(lightMatrix[0][2], lightMatrix[1][2], lightMatrix[2][2], lightMatrix[3][2]), vec4(worldPosition, 1.0)) * 0.5 + 0.5;
+}
+#endif
+// \uCE78 \uC548 \uC790\uB9AC(0 ~ 1)\uB97C \uADF8\uB9BC\uC790 \uD14D\uC2A4\uCC98\uC758 \uC790\uB9AC\uB85C. (\uCE78\uC758 \uBC14\uAE65 \uD14D\uC140 \uAC00\uC6B4\uB370\uAE4C\uC9C0\uB85C \uB9C9\uC544 \uC606 \uCE78\uC744 \uC77D\uC9C0 \uC54A\uB294\uB2E4, \uCE78\uC774 \uD558\uB098\uC778 \uD310\uC740 \uADF8\uB300\uB85C)
+vec2 readShadowRegionCoordinate(vec2 coordinate, vec4 region, float texelSize) {
+#ifdef TOON_CHARACTER_SHADOW
+	return region.xy + clamp(coordinate, vec2(0.5 * texelSize), vec2(1.0 - 0.5 * texelSize)) * region.zw;
+#else
+	return coordinate;
+#endif
+}
+#if defined(TOON_NO_SHADOW_COMPARE) || defined(TOON_SHADOW_EXTINCTION)
+// \uB0A0 \uAE4A\uC774 \uD558\uB098\uC758 \uBC1B\uB294 \uBAAB. (\uAC00\uB9AC\uC9C0 \uC54A\uC73C\uBA74 1, \uAC00\uB9AC\uBA74 \uAFF0\uB6AB\uC74C exp(-k x \uB450\uAED8), \uAFF0\uB6AB\uC74C \uAC08\uB798\uAC00 \uC5C6\uC73C\uBA74 0)
+float readShadowDepthLight(float depth, float compareDepth, float receiverDepth, float extinctionScale) {
+	if (compareDepth <= depth) {
+		return 1.0;
+	}
+#ifdef TOON_SHADOW_EXTINCTION
+	return exp(-extinctionScale * max(receiverDepth - depth, 0.0));
+#else
+	return 0.0;
+#endif
+}
+#endif
+// \uCE78 \uD558\uB098\uC758 \uBC1B\uB294 \uBAAB. (\uCE78 \uBC16\uC774\uBA74 1)
+float readShadowRegion(vec4 regionPosition, vec4 region, float texelSize, vec4 filterSettings, float receiverDepth, float extinctionScale) {
+	vec3 projected = regionPosition.xyz / regionPosition.w * 0.5 + 0.5;
+	if (projected.x < 0.0 || projected.x > 1.0 || projected.y < 0.0 || projected.y > 1.0 || projected.z > 1.0) {
+		return 1.0;
+	}
+	float lit = 0.0;
+#if defined(TOON_NO_SHADOW_COMPARE)
+	// PCSS. (readPercentageCloserSoftShadow \uC640 \uAC19\uC740 \uC138 \uAC78\uC74C)
+	int sampleCount = int(filterSettings.y);
+	float rotation = readShadowRotationNoise(gl_FragCoord.xy) * 6.28318531;
+	float searchRadius = clamp(projected.z * filterSettings.z, 1.0, filterSettings.w) * texelSize;
+	float blockerDepthSum = 0.0;
+	float blockerCount = 0.0;
+	for (int sampleIndex = 0; sampleIndex < 32; ++sampleIndex) {
+		if (sampleIndex >= sampleCount) {
+			break;
+		}
+		float depth = texture(shadowTexture, readShadowRegionCoordinate(projected.xy + readShadowVogelOffset(sampleIndex, sampleCount, rotation) * searchRadius, region, texelSize)).r;
+		if (depth < projected.z) {
+			blockerDepthSum += depth;
+			blockerCount += 1.0;
+		}
+	}
+	if (blockerCount < 0.5) {
+		return 1.0;
+	}
+	float blockerDepth = blockerDepthSum / blockerCount;
+	float filterRadius = clamp((projected.z - blockerDepth) * filterSettings.z, 1.0, filterSettings.w) * texelSize;
+	for (int sampleIndex = 0; sampleIndex < 32; ++sampleIndex) {
+		if (sampleIndex >= sampleCount) {
+			break;
+		}
+		float depth = texture(shadowTexture, readShadowRegionCoordinate(projected.xy + readShadowVogelOffset(sampleIndex, sampleCount, rotation) * filterRadius, region, texelSize)).r;
+		lit += readShadowDepthLight(depth, projected.z, receiverDepth, extinctionScale);
+	}
+	return lit / float(max(sampleCount, 1));
+#elif defined(TOON_SHADOW_EXTINCTION)
+	// \uB0A0 \uAE4A\uC774\uB85C \uD558\uB4DC\uC6E8\uC5B4 \uC30D\uC120\uD615 \uBE44\uAD50\uC640 \uAC19\uC740 \uBB34\uAC8C\uB97C \uAC74\uB2E4. (hard \uB294 2x2, 3x3 PCF \uB294 \uC30D\uC120\uD615 \uBE44\uAD50 \uC544\uD649\uC744 \uD569\uCE5C 4x4)
+	vec2 texelPosition = projected.xy / texelSize - 0.5;
+	vec2 baseTexel = floor(texelPosition);
+	vec2 fraction = texelPosition - baseTexel;
+	int firstOffset = TOON_USES_SOFT_SHADOW ? -1 : 0;
+	int lastOffset = TOON_USES_SOFT_SHADOW ? 2 : 1;
+	for (int offsetY = firstOffset; offsetY <= lastOffset; ++offsetY) {
+		float weightY = offsetY == firstOffset ? 1.0 - fraction.y : (offsetY == lastOffset ? fraction.y : 1.0);
+		for (int offsetX = firstOffset; offsetX <= lastOffset; ++offsetX) {
+			float weightX = offsetX == firstOffset ? 1.0 - fraction.x : (offsetX == lastOffset ? fraction.x : 1.0);
+			float depth = texture(shadowTexture, readShadowRegionCoordinate((baseTexel + vec2(float(offsetX), float(offsetY)) + 0.5) * texelSize, region, texelSize)).r;
+			lit += weightX * weightY * readShadowDepthLight(depth, projected.z, receiverDepth, extinctionScale);
+		}
+	}
+	return TOON_USES_SOFT_SHADOW ? lit / 9.0 : lit;
+#else
+	if (!TOON_USES_SOFT_SHADOW) {
+		return texture(shadowTexture, vec3(readShadowRegionCoordinate(projected.xy, region, texelSize), projected.z));
+	}
+	for (int offsetY = -1; offsetY <= 1; ++offsetY) {
+		for (int offsetX = -1; offsetX <= 1; ++offsetX) {
+			lit += texture(shadowTexture, vec3(readShadowRegionCoordinate(projected.xy + vec2(float(offsetX), float(offsetY)) * texelSize, region, texelSize), projected.z));
+		}
+	}
+	return lit / 9.0;
+#endif
+}
+float readShadow() {
+	if (shadowEnabled < 0.5) {
+		return 1.0;
+	}
+	vec4 region = vec4(0.0, 0.0, 1.0, 1.0);
+	float receiverDepth = 0.0;
+	float extinctionScale = 0.0;
+#ifdef TOON_CHARACTER_SHADOW
+	region = sceneShadowRegion;
+#endif
+#ifdef TOON_SHADOW_EXTINCTION
+	receiverDepth = readShadowReceiverDepth(lightViewProjectionMatrix);
+	extinctionScale = shadowExtinctionScale.x;
+#endif
+	float lit = readShadowRegion(lightSpacePosition, region, shadowTexelSize, shadowFilterSettings, receiverDepth, extinctionScale);
+#ifdef TOON_CHARACTER_SHADOW
+	// \uCE90\uB9AD\uD130 \uCE78. (\uB450 \uCE78 \uAC00\uC6B4\uB370 \uB354 \uC5B4\uB450\uC6B4 \uCABD, \uACB9\uCE5C \uC790\uB9AC\uAC00 \uB450 \uBC88 \uC5B4\uB450\uC6CC\uC9C0\uC9C0 \uC54A\uB294\uB2E4)
+	if (characterShadowSettings.x > 0.5) {
+#ifdef TOON_SHADOW_EXTINCTION
+		receiverDepth = readShadowReceiverDepth(characterLightViewProjectionMatrix);
+		extinctionScale = shadowExtinctionScale.y;
+#endif
+		lit = min(lit, readShadowRegion(characterLightSpacePosition, characterShadowRegion, characterShadowSettings.y, characterShadowFilterSettings, receiverDepth, extinctionScale));
+	}
+#endif
+	return mix(1.0, lit, shadowStrength);
+}
+`;
 var System112 = globalThis;
 var DISSOLVE_MODE_MASK = 1;
 var DISSOLVE_MODE_UV = 2;
@@ -49690,10 +50012,10 @@ ShaderLibrary.register(LIT_SHADER);
 var System116 = globalThis;
 var LIT_MATERIAL_KEYWORD_LIST = ["baseTexture", "metallicRoughnessTexture", "normalMap", "occlusionTexture", "emissiveTexture", "glossinessTexture", "specularTexture", "opacityTexture", "alphaTest"];
 var UNLIT_MATERIAL_KEYWORD_LIST = ["baseTexture", "alphaTest"];
-var LIT_SCENE_KEYWORD_LIST = ["shadow", "softShadow", "shadowCompare", "pointLights", "localShadow", "fillLight", "fog", "environmentReflection", "reflectionProbe", "reflectionProbeBlending", "reflectionProbeBoxProjection", "lightmap", "lightmapDirection", "lightmapBicubic"];
-var LIT_EXPLICIT_KEYWORD_LIST = ["environmentReflection", "reflectionProbe", "reflectionProbeBlending", "reflectionProbeBoxProjection", "lightmap", "lightmapDirection", "lightmapBicubic"];
+var LIT_SCENE_KEYWORD_LIST = ["shadow", "softShadow", "shadowCompare", "pointLights", "localShadow", "fillLight", "fog", "environmentReflection", "reflectionProbe", "reflectionProbeBlending", "reflectionProbeBoxProjection", "lightmap", "lightmapDirection", "lightmapBicubic", "characterShadow"];
+var LIT_EXPLICIT_KEYWORD_LIST = ["environmentReflection", "reflectionProbe", "reflectionProbeBlending", "reflectionProbeBoxProjection", "lightmap", "lightmapDirection", "lightmapBicubic", "characterShadow"];
 var UNLIT_SCENE_KEYWORD_LIST = ["fog"];
-var KEYWORD_DEFINE_TABLE = { baseTexture: "MESH_BASE_TEXTURE", metallicRoughnessTexture: "MESH_METALLIC_ROUGHNESS_TEXTURE", normalMap: "MESH_NORMAL_MAP", occlusionTexture: "MESH_OCCLUSION_TEXTURE", emissiveTexture: "MESH_EMISSIVE_TEXTURE", glossinessTexture: "MESH_GLOSSINESS_TEXTURE", specularTexture: "MESH_SPECULAR_TEXTURE", opacityTexture: "MESH_OPACITY_TEXTURE", alphaTest: "MESH_ALPHA_TEST", shadow: "MESH_SHADOW", softShadow: "MESH_SOFT_SHADOW", shadowCompare: "MESH_SHADOW_COMPARE", pointLights: "LIT_POINT_LIGHTS", localShadow: "LIT_LOCAL_SHADOW", fillLight: "LIT_FILL_LIGHT", fog: "MESH_FOG", environmentReflection: "MESH_ENVIRONMENT_REFLECTION", reflectionProbe: "MESH_REFLECTION_PROBE", reflectionProbeBlending: "MESH_REFLECTION_PROBE_BLENDING", reflectionProbeBoxProjection: "REFLECTION_PROBE_BOX_PROJECTION", lightmap: "MESH_LIGHTMAP", lightmapDirection: "MESH_LIGHTMAP_DIRECTION", lightmapBicubic: "MESH_LIGHTMAP_BICUBIC" };
+var KEYWORD_DEFINE_TABLE = { baseTexture: "MESH_BASE_TEXTURE", metallicRoughnessTexture: "MESH_METALLIC_ROUGHNESS_TEXTURE", normalMap: "MESH_NORMAL_MAP", occlusionTexture: "MESH_OCCLUSION_TEXTURE", emissiveTexture: "MESH_EMISSIVE_TEXTURE", glossinessTexture: "MESH_GLOSSINESS_TEXTURE", specularTexture: "MESH_SPECULAR_TEXTURE", opacityTexture: "MESH_OPACITY_TEXTURE", alphaTest: "MESH_ALPHA_TEST", shadow: "MESH_SHADOW", softShadow: "MESH_SOFT_SHADOW", shadowCompare: "MESH_SHADOW_COMPARE", pointLights: "LIT_POINT_LIGHTS", localShadow: "LIT_LOCAL_SHADOW", fillLight: "LIT_FILL_LIGHT", fog: "MESH_FOG", environmentReflection: "MESH_ENVIRONMENT_REFLECTION", reflectionProbe: "MESH_REFLECTION_PROBE", reflectionProbeBlending: "MESH_REFLECTION_PROBE_BLENDING", reflectionProbeBoxProjection: "REFLECTION_PROBE_BOX_PROJECTION", lightmap: "MESH_LIGHTMAP", lightmapDirection: "MESH_LIGHTMAP_DIRECTION", lightmapBicubic: "MESH_LIGHTMAP_BICUBIC", characterShadow: "TOON_CHARACTER_SHADOW" };
 var LIT_SAMPLER_LIST = [{ name: "baseColorTexture", keyword: "baseTexture", requires: null }, { name: "metallicRoughnessTexture", keyword: "metallicRoughnessTexture", requires: null }, { name: "normalMapTexture", keyword: "normalMap", requires: null }, { name: "occlusionTexture", keyword: "occlusionTexture", requires: null }, { name: "emissiveTexture", keyword: "emissiveTexture", requires: null }, { name: "glossinessTexture", keyword: "glossinessTexture", requires: null }, { name: "specularTexture", keyword: "specularTexture", requires: null }, { name: "opacityTexture", keyword: "opacityTexture", requires: null }, { name: "shadowTexture", keyword: "shadow", requires: null }, { name: "localShadowTexture", keyword: "localShadow", requires: "pointLights" }, { name: ENVIRONMENT_REFLECTION_SAMPLER_NAME, keyword: "environmentReflection", requires: null }, { name: REFLECTION_PROBE_SAMPLER_NAME, keyword: "reflectionProbe", requires: null }, { name: LIGHTMAP_SAMPLER_NAME, keyword: "lightmap", requires: null }, { name: LIGHTMAP_DIRECTION_SAMPLER_NAME, keyword: "lightmapDirection", requires: "lightmap" }];
 var UNLIT_SAMPLER_LIST = [{ name: "baseColorTexture", keyword: "baseTexture", requires: null }];
 var MATERIAL_BLOCK_CHUNK = `layout(std140) uniform MeshDrawMaterial {
@@ -49982,7 +50304,7 @@ function composeMeshShaderSources(request, shader, isLit) {
   }
   const readFragment = __name((fragmentShader2) => addColorSpaceDefine(request.isLodFaded ? insertLodFadeDither(fragmentShader2) : fragmentShader2, colorSpace), "readFragment");
   const disabledKeywordList = shader.readDisabledKeywordList(request.materialKeywordMask, request.sceneKeywordMask);
-  const [isReflection, isReflectionProbe, isBlending, , isLightmap, isLightmapDirectional, isLightmapBicubic] = LIT_EXPLICIT_KEYWORD_LIST.map((name) => {
+  const [isReflection, isReflectionProbe, isBlending, , isLightmap, isLightmapDirectional, isLightmapBicubic, isCharacterShadow] = LIT_EXPLICIT_KEYWORD_LIST.map((name) => {
     const isEnabled = isLit && request.sceneKeywordMask >= 0 && (request.sceneKeywordMask & shader.readSceneKeywordBit(name)) !== 0;
     if (!isEnabled) {
       disabledKeywordList.push(name);
@@ -50007,12 +50329,13 @@ function composeMeshShaderSources(request, shader, isLit) {
   fragmentShader += FRAME_BLOCK_CHUNK + FRAGMENT_INPUT_CHUNK + MATERIAL_BLOCK_CHUNK + MATERIAL_TEXTURE_CHUNK + COLOR_SPACE_CHUNK + VIEW_DIRECTION_CHUNK + SURFACE_LIGHT_GLSL;
   if (isLit) {
     const lightChunk = material !== null && material.getLightChunk() !== "" ? material.getLightChunk() : DEFAULT_LIGHT_CHUNK;
-    fragmentShader += TANGENT_NORMAL_GLSL + LIT_UNIFORM_CHUNK + "#ifdef MESH_SHADOW\n" + SUN_SHADOW_CHUNK + "#endif\n" + AMBIENT_OCCLUSION_CHUNK + LIT_MODEL_GLSL + ADDITIONAL_LIGHTING_GLSL + readLitLightingChunk(isHarmonics, isReflection, probeFeatures);
+    fragmentShader += TANGENT_NORMAL_GLSL + LIT_UNIFORM_CHUNK + "#ifdef MESH_SHADOW\n" + (isCharacterShadow ? SHADOW_REGION_GLSL : SUN_SHADOW_CHUNK) + "#endif\n" + AMBIENT_OCCLUSION_CHUNK + LIT_MODEL_GLSL + ADDITIONAL_LIGHTING_GLSL + readLitLightingChunk(isHarmonics, isReflection, probeFeatures);
     fragmentShader += uniformChunk + SURFACE_CHUNK + surfaceChunk + lightChunk + FRAGMENT_MAIN_HEAD_CHUNK + LIT_MAIN_CHUNK + FRAGMENT_MAIN_TAIL_CHUNK;
   } else {
     fragmentShader += uniformChunk + SURFACE_CHUNK + surfaceChunk + FRAGMENT_MAIN_HEAD_CHUNK + UNLIT_MAIN_CHUNK + FRAGMENT_MAIN_TAIL_CHUNK;
   }
-  return { vertexShader: addColorSpaceDefine(vertexHead + SOLID_VERTEX_BODY, colorSpace), fragmentShader: readFragment(fragmentShader), attributeLocationTable };
+  const vertexBody = isCharacterShadow ? replaceShaderAnchor(replaceShaderAnchor(SOLID_VERTEX_BODY, CHARACTER_SHADOW_VERTEX_HEAD_ANCHOR, CHARACTER_SHADOW_VERTEX_HEAD_GLSL), CHARACTER_SHADOW_VERTEX_BODY_ANCHOR, CHARACTER_SHADOW_VERTEX_BODY_GLSL) : SOLID_VERTEX_BODY;
+  return { vertexShader: addColorSpaceDefine(vertexHead + vertexBody, colorSpace), fragmentShader: readFragment(fragmentShader), attributeLocationTable };
 }
 __name(composeMeshShaderSources, "composeMeshShaderSources");
 var LIT_MESH_SHADER = new Shader({ name: "vanilla/litMesh", passList: [ShaderPass.forward, ShaderPass.shadowCaster, ShaderPass.depthNormals], materialKeywordList: LIT_MATERIAL_KEYWORD_LIST, sceneKeywordList: LIT_SCENE_KEYWORD_LIST, samplerList: LIT_SAMPLER_LIST, indirectModeList: [IndirectMode.hemisphere, IndirectMode.sphericalHarmonics, IndirectMode.lightProbe, IndirectMode.lightmap, IndirectMode.directionalLightmap], composeSources: __name((request) => composeMeshShaderSources(request, LIT_MESH_SHADER, true), "composeSources") });
@@ -51953,8 +52276,8 @@ var SOLID_FEATURE_CHUNK = `#ifdef TOON_NO_BASE_TEXTURE
 `;
 var TOON_FEATURE_DEFINE_LIST = ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "rampTexture", "shadeStops", "rim", "shadeRim", "shadow", "intensityLimit", "normalMap", "boxProjection", "maskTexture", "shadeColorTexture", "faceShadowTexture", "hairHighlight", "hairShiftTexture", "pointSpot", "pointDecay", "pointRange", "alphaTest", "pointLights", "specular", "softShadow", "shadowCompare"];
 var TOON_FEATURE_DEFINE_TABLE = { baseTexture: "TOON_NO_BASE_TEXTURE", emissiveTexture: "TOON_NO_EMISSIVE_TEXTURE", decalTexture: "TOON_NO_DECAL_TEXTURE", matcap: "TOON_NO_MATCAP", angelRing: "TOON_NO_ANGEL_RING", rampTexture: "TOON_NO_RAMP_TEXTURE", shadeStops: "TOON_NO_SHADE_STOPS", rim: "TOON_NO_RIM", shadeRim: "TOON_NO_SHADE_RIM", shadow: "TOON_NO_SHADOW", intensityLimit: "TOON_NO_INTENSITY_LIMIT", normalMap: "TOON_NO_NORMAL_MAP", boxProjection: "TOON_NO_BOX_PROJECTION", maskTexture: "TOON_NO_MASK_TEXTURE", shadeColorTexture: "TOON_NO_SHADE_COLOR_TEXTURE", faceShadowTexture: "TOON_NO_FACE_SHADOW_TEXTURE", hairHighlight: "TOON_NO_HAIR_HIGHLIGHT", hairShiftTexture: "TOON_NO_HAIR_SHIFT_TEXTURE", pointSpot: "TOON_NO_POINT_SPOT", pointDecay: "TOON_NO_POINT_DECAY", pointRange: "TOON_NO_POINT_RANGE", alphaTest: "TOON_NO_ALPHA_TEST", pointLights: "TOON_NO_POINT_LIGHTS", specular: "TOON_NO_SPECULAR", softShadow: "TOON_NO_SOFT_SHADOW", shadowCompare: "TOON_NO_SHADOW_COMPARE" };
-var TOON_DRAW_FEATURE_LIST = ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "shadow", "normalMap", "boxProjection", "maskTexture", "shadeColorTexture", "faceShadowTexture", "hairHighlight", "hairShiftTexture", "alphaTest", "shadeGrade", "maximumBrightness", "vertexShade", "sunOverride", "rampRowControl", "matcapTransform", "matcapNormalTexture", "hatching", "parallax", "emissionAnimation", "dissolve"];
-var TOON_ADDED_FEATURE_LIST = ["shadeGrade", "maximumBrightness", "vertexShade", "sunOverride", "rampRowControl", "matcapTransform", "matcapNormalTexture", "hatching", "parallax", "emissionAnimation", "dissolve", "rampRows", "specularRamp", "rimShade", "backlight", "environmentDiffuse", "lightProbeDiffuse", "lightmapDiffuse", "lightmapDirection"];
+var TOON_DRAW_FEATURE_LIST = ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "shadow", "normalMap", "boxProjection", "maskTexture", "shadeColorTexture", "faceShadowTexture", "hairHighlight", "hairShiftTexture", "alphaTest", "shadeGrade", "maximumBrightness", "vertexShade", "sunOverride", "rampRowControl", "matcapTransform", "matcapNormalTexture", "hatching", "parallax", "emissionAnimation", "dissolve", "characterShadow", "shadowExtinction"];
+var TOON_ADDED_FEATURE_LIST = ["shadeGrade", "maximumBrightness", "vertexShade", "sunOverride", "rampRowControl", "matcapTransform", "matcapNormalTexture", "hatching", "parallax", "emissionAnimation", "dissolve", "characterShadow", "shadowExtinction", "rampRows", "specularRamp", "rimShade", "backlight", "environmentDiffuse", "lightProbeDiffuse", "lightmapDiffuse", "lightmapDirection"];
 var TOON_LIGHT_FEATURE_LIST = ["rampTexture", "shadeStops", "rim", "shadeRim", "intensityLimit", "pointSpot", "pointDecay", "pointRange", "pointLights", "specular", "softShadow", "shadowCompare", "rampRows", "specularRamp", "rimShade", "backlight", "environmentDiffuse", "lightProbeDiffuse", "lightmapDiffuse", "lightmapDirection"];
 var TOON_DRAW_FEATURE_BASE_TEXTURE = 1;
 var TOON_DRAW_FEATURE_EMISSIVE_TEXTURE = 2;
@@ -51981,7 +52304,9 @@ var TOON_DRAW_FEATURE_HATCHING = 4194304;
 var TOON_DRAW_FEATURE_PARALLAX = 8388608;
 var TOON_DRAW_FEATURE_EMISSION_ANIMATION = 16777216;
 var TOON_DRAW_FEATURE_DISSOLVE = 33554432;
-var TOON_DRAW_FEATURE_ADDED = TOON_DRAW_FEATURE_SHADE_GRADE | TOON_DRAW_FEATURE_MAXIMUM_BRIGHTNESS | TOON_DRAW_FEATURE_VERTEX_SHADE | TOON_DRAW_FEATURE_SUN_OVERRIDE | TOON_DRAW_FEATURE_RAMP_ROW_CONTROL | TOON_DRAW_FEATURE_MATCAP_TRANSFORM | TOON_DRAW_FEATURE_MATCAP_NORMAL_TEXTURE | TOON_DRAW_FEATURE_HATCHING | TOON_DRAW_FEATURE_PARALLAX | TOON_DRAW_FEATURE_EMISSION_ANIMATION | TOON_DRAW_FEATURE_DISSOLVE;
+var TOON_DRAW_FEATURE_CHARACTER_SHADOW = 67108864;
+var TOON_DRAW_FEATURE_SHADOW_EXTINCTION = 134217728;
+var TOON_DRAW_FEATURE_ADDED = TOON_DRAW_FEATURE_SHADE_GRADE | TOON_DRAW_FEATURE_MAXIMUM_BRIGHTNESS | TOON_DRAW_FEATURE_VERTEX_SHADE | TOON_DRAW_FEATURE_SUN_OVERRIDE | TOON_DRAW_FEATURE_RAMP_ROW_CONTROL | TOON_DRAW_FEATURE_MATCAP_TRANSFORM | TOON_DRAW_FEATURE_MATCAP_NORMAL_TEXTURE | TOON_DRAW_FEATURE_HATCHING | TOON_DRAW_FEATURE_PARALLAX | TOON_DRAW_FEATURE_EMISSION_ANIMATION | TOON_DRAW_FEATURE_DISSOLVE | TOON_DRAW_FEATURE_CHARACTER_SHADOW | TOON_DRAW_FEATURE_SHADOW_EXTINCTION;
 var TOON_DRAW_FEATURE_MORPH = 1073741824;
 var TOON_DRAW_FEATURE_LOD_FADE = 16384;
 var TOON_OUTLINE_FEATURE_LIST = ["outlineWidthTexture", "outlineColorTexture", "outlineBaseColor", "dissolve", "outlineVertexDepth"];
@@ -52019,7 +52344,7 @@ var TOON_LIGHT_FEATURE_POINT_BITS = TOON_LIGHT_FEATURE_POINT_SPOT | TOON_LIGHT_F
 var TOON_LIGHT_FEATURE_SHADOW_BITS = TOON_LIGHT_FEATURE_SOFT_SHADOW | TOON_LIGHT_FEATURE_SHADOW_COMPARE;
 var DEFAULT_SHADOW_FILTER_SETTINGS = readShadowFilterSettings(null, 1, ShadowFilter.pcf3x3);
 var TOON_LIGHT_FEATURE_KEY_SCALE = SHADER_VARIANT_KEY_SCALE;
-var TOON_QUALITY_KEPT_DRAW_FEATURES = TOON_DRAW_FEATURE_ALPHA_TEST | TOON_DRAW_FEATURE_DISSOLVE;
+var TOON_QUALITY_KEPT_DRAW_FEATURES = TOON_DRAW_FEATURE_ALPHA_TEST | TOON_DRAW_FEATURE_DISSOLVE | TOON_DRAW_FEATURE_CHARACTER_SHADOW;
 var TOON_QUALITY_KEPT_LIGHT_FEATURES = TOON_LIGHT_FEATURE_SHADOW_BITS;
 function readRampFeatureMask(lightResponse, hasRampTexture, isSpecular) {
   const rampTextureOptions = lightResponse.getRampTextureOptions();
@@ -52950,13 +53275,16 @@ function insertLodFadeDither(fragmentShader) {
 }
 __name(insertLodFadeDither, "insertLodFadeDither");
 var TOON_ADDED_FEATURE_GLSL_TABLE = [{ feature: "shadeGrade", anchor: "		vec3 mask = texture(surfaceMaskTexture, uv).rgb;\n", text: "		vec4 maskTexel = texture(surfaceMaskTexture, uv);\n		vec3 mask = maskTexel.rgb;\n		// \uADF8\uB298 \uACBD\uACC4 \uC62E\uAE40: A \uB97C -1 ~ 1 \uB85C \uD3B4 shadeGradeStrength(normalSettings.w) \uB97C \uACF1\uD574 \uBE5B\uC744 \uBC1B\uB294 \uBAAB\uC5D0 \uB354\uD55C\uB2E4. (0.5 \uB294 \uADF8\uB300\uB85C)\n		surface.shadeOffset += (maskTexel.a * 2.0 - 1.0) * normalSettings.w;\n" }, { feature: "maximumBrightness", anchor: "		color = max(albedo * lighting.irradiance * diffuseScale, albedo * surfaceSettings.y) + ", text: "		// \uBC1D\uAE30 \uCC9C\uC7A5: \uD655\uC0B0 \uBAAB\uC744 \uBC14\uD0D5\uC0C9 x maximumBrightness(hairHighlightSettings.w) \uC704\uB85C \uC62C\uB9AC\uC9C0 \uC54A\uB294\uB2E4. (lilToon \uC758 \u660E\u308B\u3055\u306E\u4E0A\u9650)\n		color = min(max(albedo * lighting.irradiance * diffuseScale, albedo * surfaceSettings.y), albedo * hairHighlightSettings.w) + " }, { feature: "vertexShade", anchor: "vec3 shadeColorTexel;\nfloat faceLitAmount;\n", text: "// \uAF2D\uC9D3\uC810 \uADF8\uB298 \uAC12. (x \uBB38\uD131 \uCC44\uB110, y \uBB38\uD131 \uBC30, z \uD655\uC0B0 \uCC44\uB110, w \uD655\uC0B0 \uC138\uAE30, \uCC44\uB110 -1 \uC740 \uC5C6\uC74C, 0 ~ 3 \uC740 \uBB34\uB2AC \uCE78 x ~ w)\nuniform vec4 vertexShadeSettings;\n// \uBB34\uB2AC \uCE78\uC758 \uD55C \uCC44\uB110. (\uCC44\uB110 0 ~ 3)\nfloat readVertexShadeChannel(float channel) {\n	return dot(surfaceDetail, vec4(equal(vec4(channel), vec4(0.0, 1.0, 2.0, 3.0))));\n}\nvec3 shadeColorTexel;\nfloat faceLitAmount;\n" }, { feature: "vertexShade", anchor: "	surface.shadeOffset = shadeOffset;\n", text: "	surface.shadeOffset = shadeOffset;\n	if (vertexShadeSettings.x >= 0.0) {\n		// \uAF2D\uC9D3\uC810 \uADF8\uB298 \uBB38\uD131: \uCC44\uB110\uC744 -1 ~ 1 \uB85C \uD3B4 \uBB38\uD131 \uBC30\uB97C \uACF1\uD574 \uBE5B\uC744 \uBC1B\uB294 \uBAAB\uC5D0 \uB354\uD55C\uB2E4. (0.5 \uB294 \uADF8\uB300\uB85C)\n		surface.shadeOffset += (readVertexShadeChannel(vertexShadeSettings.x) * 2.0 - 1.0) * vertexShadeSettings.y;\n	}\n" }, { feature: "vertexShade", anchor: "	vec3 sunRamp = readShadeRamp(sunCoordinate);\n", text: "	if (vertexShadeSettings.z >= 0.0) {\n		// \uAF2D\uC9D3\uC810 \uD655\uC0B0 \uC138\uAE30: \uD574\uB97C \uBC1B\uB294 \uBAAB(\uADF8\uB9BC\uC790\uB97C \uACF1\uD558\uAE30 \uC804) c \uB97C mix(1, c, k) \uB85C, k = mix(1, \uCC44\uB110, \uD655\uC0B0 \uC138\uAE30). (k \uAC00 0 \uC774\uBA74 \uB298 \uBC1D\uC74C)\n		float diffuseAmount = mix(1.0, readVertexShadeChannel(vertexShadeSettings.z), vertexShadeSettings.w);\n		sunCoordinate = mix(shadow, sunCoordinate, diffuseAmount);\n		sunLevelCosine = mix(shadow, sunLevelCosine, diffuseAmount);\n	}\n	vec3 sunRamp = readShadeRamp(sunCoordinate);\n" }, { feature: "sunOverride", anchor: "vec3 shadeColorTexel;\nfloat faceLitAmount;\n", text: "// \uD574 \uBC29\uD5A5 \uB36E\uAE30. (\uBE5B\uC774 \uB098\uC544\uAC00\uB294 \uC6D4\uB4DC \uBC29\uD5A5, \uB80C\uB354\uB7EC\uAC00 \uADF8\uB9AC\uAE30\uB9C8\uB2E4 \uADF8\uB9AC\uAE30 \uAF34\uB85C \uC148\uD574 \uC62C\uB9B0\uB2E4)\nuniform vec3 sunDirectionOverride;\nvec3 shadeColorTexel;\nfloat faceLitAmount;\n" }, { feature: "sunOverride", anchor: "		vec3 toSun = -normalize(sunDirection);\n", text: "		vec3 toSun = -normalize(sunDirectionOverride);\n" }, { feature: "sunOverride", anchor: "\n	vec3 toSun = -normalize(sunDirection);\n", text: "\n	// \uD574 \uBC29\uD5A5 \uB36E\uAE30: \uD574\uC758 \uD655\uC0B0, \uD558\uC774\uB77C\uC774\uD2B8, \uBA38\uB9AC\uCE74\uB77D \uD558\uC774\uB77C\uC774\uD2B8, \uB9BC \uADF8\uB298\uC774 \uB36E\uC740 \uBC29\uD5A5\uC744 \uC4F4\uB2E4. (\uADF8\uB9BC\uC790 \uB9F5\uC740 \uC9C4\uC9DC \uD574 \uADF8\uB300\uB85C)\n	vec3 toSun = -normalize(sunDirectionOverride);\n" }, { feature: "rampRows", anchor: "	surface.uv1 = surfaceUv1;\n", text: "	surface.uv1 = surfaceUv1;\n	// \uB7A8\uD504 \uC904: \uADF8\uB9AC\uAE30\uAC00 \uACE0\uB978 \uD655\uC0B0 \uC904(rampRow)\uC744 \uD655\uC0B0 \uC904 \uC218 \uC548\uC73C\uB85C \uB9C9\uC544 \uADF8 \uC904\uC758 \uAC00\uC6B4\uB370\uB97C \uC77D\uB294\uB2E4. (v = (\uC904 + 0.5) / \uC804\uCCB4 \uC904 \uC218)\n	rampTextureRow = min(rampRow, rampTextureRows.x - 1.0);\n	rampTextureV = (rampTextureRow + 0.5) / rampTextureRows.y;\n" }, { feature: "rampRowControl", anchor: "	rampTextureRow = min(rampRow, rampTextureRows.x - 1.0);\n", text: "	// \uCEE8\uD2B8\uB864 \uD14D\uC2A4\uCC98 G \uB85C \uC904 \uACE0\uB974\uAE30: 0 ~ 1 \uC744 \uD655\uC0B0 \uC904 0 ~ (\uD655\uC0B0 \uC904 \uC218 - 1) \uB85C \uBC18\uC62C\uB9BC\uD55C\uB2E4. (\uD55C \uC7AC\uC9C8\uC5D0 \uC5EC\uB7EC \uC904\uC758 \uB7A8\uD504\uB97C \uC11E\uB294\uB2E4)\n	rampTextureRow = floor(texture(controlTexture, uv).g * (rampTextureRows.x - 1.0) + 0.5);\n" }, { feature: "specularRamp", anchor: "		surface.matcapMask = mask.b;\n", text: "		surface.matcapMask = mask.b;\n		// \uBC18\uC0AC \uB7A8\uD504 \uC88C\uD45C \uC62E\uAE40: A \uB97C -1 ~ 1 \uB85C \uD3B4 specularRampOffsetStrength \uB97C \uACF1\uD55C\uB2E4. (\uC5B8\uB9AC\uC5BC \uD230 \uD504\uB85C\uD544\uC758 specular_ramp_offset_texture, \uADF8\uB298 \uACBD\uACC4 \uC62E\uAE40\uACFC \uAC19\uC740 \uCC44\uB110)\n		specularRampOffset = (texture(surfaceMaskTexture, uv).a * 2.0 - 1.0) * specularRampOffsetStrength;\n" }, { feature: "specularRamp", anchor: "		specularSum += readLightColor(sunLightColor, lightColorUsage.z) * directOcclusion * readToonSpecular(normal, toSun, viewDirection) * sunLevel;\n", text: "		// \uBC18\uC0AC \uB7A8\uD504: \uBE14\uB9B0 \uD401 \uAC12\uC744 \uB7A8\uD504 \uC88C\uD45C\uB85C \uC77D\uC740 \uC0C9\uC774 0.5 \uBB38\uD131\uACFC \uD558\uC774\uB77C\uC774\uD2B8 \uC0C9\uC744 \uB300\uC2E0\uD55C\uB2E4. (\uBD95\uAD343rd \uC758 Specular ramp, \uC5B8\uB9AC\uC5BC \uD230 \uD504\uB85C\uD544\uC758 specular_ramp)\n		float sunBlinn = pow(max(dot(normal, normalize(toSun + viewDirection)), 0.0), specularLight.y);\n		specularSum += readLightColor(sunLightColor, lightColorUsage.z) * directOcclusion * readSpecularRamp(sunBlinn, max(fwidth(sunBlinn), 0.0001)) * sunLevel;\n" }, { feature: "specularRamp", anchor: "readToonSpecularWithWidth(blinn, specularEdgeWidth) * level;\n", text: "readSpecularRamp(blinn, specularEdgeWidth) * level;\n" }, { feature: "specularRamp", anchor: "	lighting.specular = hasSpecular ? specularSum * specularColor * specularLight.x * specularNormalization : vec3(0.0);\n", text: "	// \uBC18\uC0AC \uB7A8\uD504\uB294 \uC0C9\uC744 \uB7A8\uD504\uAC00 \uC815\uD574 \uD558\uC774\uB77C\uC774\uD2B8 \uC0C9\uC744 \uACF1\uD558\uC9C0 \uC54A\uB294\uB2E4.\n	lighting.specular = hasSpecular ? specularSum * specularLight.x * specularNormalization : vec3(0.0);\n" }, { feature: "matcapTransform", anchor: "#ifdef VANILLA_COLOR_SPACE_LINEAR\n		vec3 matcap = texture(matcapTexture, vec2(viewNormal.x * 0.5 + 0.5, 0.5 - viewNormal.y * 0.5)).rgb * mix(vec3(1.0), sunLightColor, lightColorUsageExtra.y);\n#else\n		vec3 matcap = toLinear(texture(matcapTexture, vec2(viewNormal.x * 0.5 + 0.5, 0.5 - viewNormal.y * 0.5)).rgb) * mix(vec3(1.0), sunLightColor, lightColorUsageExtra.y);\n#endif\n		float matcapAmount = matcapSettings.y * surface.matcapMask;\n", text: "		// \uB9E4\uD2B8\uCEA1 \uAF34: \uBCF4\uAE30 \uB178\uBA40\uC758 UV \uC790\uB9AC(\uAC00\uC6B4\uB370 0, v \uB294 \uC544\uB798\uB85C)\uB97C \uAE30\uC6B8\uC784 \uACE0\uC815\uC774\uBA74 \uCE74\uBA54\uB77C \uAE30\uC6B8\uC784\uB9CC\uD07C \uB418\uB3CC\uB824 \uB3CC\uB9AC\uACE0(\uCC9C\uC0AC \uACE0\uB9AC\uC640 \uAC19\uC740 cameraRoll), matcapUvRotation \uB9CC\uD07C \uB3CC\uB9AC\uACE0, UV \uBC30\uB85C \uB098\uB220 \uC77D\uB294\uB2E4.\n		// \uD750\uB9BC\uC740 \uBC09 \uB2E8\uACC4(textureLod, \uBC09\uC774 \uC5C6\uB294 \uD14D\uC2A4\uCC98\uB294 0 \uB2E8\uACC4)\uB2E4. \uB9C8\uC2A4\uD06C \uBC18\uC804\uC774\uBA74 1 - \uB9E4\uD2B8\uCEA1 \uB9C8\uC2A4\uD06C\uB2E4. (\uC720\uB2C8\uD2F0 \uD230 \uC170\uC774\uB354\uC758 MatCap)\n		vec2 matcapOffset = vec2(viewNormal.x, -viewNormal.y) * 0.5;\n		if (matcapOptions.x > 0.5) {\n			matcapOffset = vec2(matcapOffset.x * cameraRoll.x - matcapOffset.y * cameraRoll.y, matcapOffset.x * cameraRoll.y + matcapOffset.y * cameraRoll.x);\n		}\n		matcapOffset = vec2(matcapOffset.x * matcapShape.z - matcapOffset.y * matcapShape.w, matcapOffset.x * matcapShape.w + matcapOffset.y * matcapShape.z);\n		vec2 matcapUv = matcapOffset * matcapShape.y + 0.5;\n#ifdef VANILLA_COLOR_SPACE_LINEAR\n		vec3 matcap = textureLod(matcapTexture, matcapUv, matcapShape.x).rgb * mix(vec3(1.0), sunLightColor, lightColorUsageExtra.y);\n#else\n		vec3 matcap = toLinear(textureLod(matcapTexture, matcapUv, matcapShape.x).rgb) * mix(vec3(1.0), sunLightColor, lightColorUsageExtra.y);\n#endif\n		float matcapAmount = matcapSettings.y * (matcapOptions.y > 0.5 ? 1.0 - surface.matcapMask : surface.matcapMask);\n" }, { feature: "matcapNormalTexture", anchor: "	if (TOON_USES_MATCAP) {\n		vec3 viewNormal = normalize(viewRotation * surface.normal);\n", text: "	if (TOON_USES_MATCAP) {\n		// \uB9E4\uD2B8\uCEA1 \uC804\uC6A9 \uB178\uBA40 \uB9F5: \uBAA8\uD615 \uB178\uBA40\uC5D0 \uADF8 \uB9F5\uC758 \uB178\uBA40(xy \uBC30 matcapNormalScale, UV \uB294 matcapNormalUvTransform \uC73C\uB85C \uC62E\uAE40)\uC744 \uC5B9\uC740 \uB178\uBA40\uB85C \uB9E4\uD2B8\uCEA1\uC744 \uC77D\uB294\uB2E4. (\uD45C\uBA74 \uB178\uBA40 \uB9F5\uACFC \uB530\uB85C)\n		vec2 matcapNormalUv = surfaceUv * matcapNormalUvTransform.zw + matcapNormalUvTransform.xy;\n		vec3 matcapMapNormal = texture(matcapNormalTexture, matcapNormalUv).xyz * 2.0 - 1.0;\n		// \uB450 \uCC44\uB110(BC5) \uB9F5\uC774\uBA74 xy \uC5D0\uC11C z \uB97C \uB418\uC0B4\uB9B0\uB2E4.\n		if (isMatcapNormalTwoChannel > 0.5) {\n			matcapMapNormal.z = sqrt(max(0.0, 1.0 - dot(matcapMapNormal.xy, matcapMapNormal.xy)));\n		}\n		vec3 matcapNormal = normalize(readTangentFrame(normalize(worldNormal), matcapNormalUv) * vec3(matcapMapNormal.xy * matcapNormalScale, matcapMapNormal.z));\n		vec3 viewNormal = normalize(viewRotation * matcapNormal);\n" }, { feature: "hatching", anchor: "	surface.glow = surfaceMaterial.x;\n", text: "	// \uD574\uCE6D \uBB34\uB2AC: \uBA54\uC778 UV(\uC0C1\uC790 \uD22C\uC601\uC774\uBA74 \uC0C1\uC790 UV, \uC2DC\uCC28\uBA74 \uC62E\uAE34 UV) x hatchingScale \uB85C \uC77D\uB294\uB2E4. (\uBAA8\uB4E0 \uD654\uC18C\uAC00 \uD568\uAED8 \uB3C4\uB294 \uD45C\uBA74 \uC148\uC5D0\uC11C \uC77D\uC5B4 \uD654\uBA74 \uBBF8\uBD84\uC774 \uBC14\uB974\uB2E4)\n	hatchingTexel = texture(hatchingTexture, uv * hatchingSettings.x);\n	surface.glow = surfaceMaterial.x;\n" }, { feature: "hatching", anchor: "	vec3 sunRamp = readShadeRamp(sunCoordinate);\n", text: "	// \uD574\uCE6D: \uD574\uB97C \uBC1B\uB294 \uBAAB(\uADF8\uB9BC\uC790, \uC5BC\uAD74 \uADF8\uB9BC\uC790 \uB9F5, \uAF2D\uC9D3\uC810 \uADF8\uB298 \uB4A4)\uC744 \uBB34\uB2AC\uC758 \uBD84\uD3EC \uACE1\uC120\uC73C\uB85C \uC77D\uC740 \uAC12\uACFC \uC138\uAE30\uB85C \uC11E\uC5B4 \uB7A8\uD504 \uC88C\uD45C\uB85C \uC4F4\uB2E4. (\uCC44\uC6C0 \uBE5B\uACFC \uC810\uAD11\uC740 \uADF8\uB300\uB85C)\n	sunCoordinate = mix(sunCoordinate, readHatchingPattern(sunCoordinate), hatchingSettings.y);\n	vec3 sunRamp = readShadeRamp(sunCoordinate);\n" }, { feature: "parallax", anchor: "	if (TOON_USES_BASE_TEXTURE) {\n", text: "	// \uC2DC\uCC28: \uBAA8\uD615 \uB178\uBA40\uC758 \uC811\uC120 \uD2C0\uB85C \uC2DC\uC120\uC744 \uC811\uC120 \uACF5\uAC04\uC5D0 \uC62E\uACA8 \uADF8 xy \uC5D0 (\uB192\uC774 - \uAE30\uC900 \uB192\uC774) x \uBC30\uB97C \uACF1\uD55C \uB9CC\uD07C \uBA54\uC778 UV \uB97C \uC62E\uAE34\uB2E4. (\uB192\uC774\uB294 1 \uC774\uB098 \uCEE8\uD2B8\uB864 \uD14D\uC2A4\uCC98 B, \uAE30\uC6B8\uC778 \uC2DC\uC120\uC5D0\uC11C \uD280\uC9C0 \uC54A\uAC8C z \uB85C \uB098\uB204\uC9C0 \uC54A\uB294\uB2E4)\n	vec3 parallaxView = readViewDirection() * readTangentFrame(normalize(worldNormal), uv);\n	float parallaxHeight = 1.0;\n	if (parallaxSettings.z > 0.5) {\n		parallaxHeight = texture(controlTexture, uv).b;\n	}\n	uv += parallaxView.xy * (parallaxHeight - parallaxSettings.y) * parallaxSettings.x;\n	if (TOON_USES_BASE_TEXTURE) {\n" }, { feature: "emissionAnimation", anchor: "	vec3 emission = toLinear(emissiveColor.rgb) * emissiveColor.a;\n", text: "	vec3 emission = toLinear(emissiveColor.rgb) * emissiveColor.a;\n	// \uBE5B\uB0A8 \uC560\uB2C8\uBA54\uC774\uC158: \uBE5B\uB0A8 \uD14D\uC2A4\uCC98 UV \uB97C \uAC00\uC6B4\uB370 \uB458\uB808\uB85C \uB3CC\uB9AC\uACE0 \uD750\uB974\uAC8C \uD55C\uB2E4. (\uC655\uBCF5\uC774\uBA74 \uC2DC\uAC04\uC744 0 \uC5D0\uC11C 1 \uB85C \uAC14\uB2E4 0 \uC73C\uB85C \uC811\uB294\uB2E4)\n	float emissionTime = emissionAnimation.w > 0.5 ? 1.0 - abs(fract(frameTime * 0.5) * 2.0 - 1.0) : frameTime;\n	float emissionAngle = emissionTime * emissionAnimation.z;\n	vec2 emissionOffset = uv - 0.5;\n	vec2 emissionUv = vec2(emissionOffset.x * cos(emissionAngle) - emissionOffset.y * sin(emissionAngle), emissionOffset.x * sin(emissionAngle) + emissionOffset.y * cos(emissionAngle)) + 0.5 + emissionTime * emissionAnimation.xy;\n	// \uC2DC\uAC04 \uC0C9\uACFC \uC2DC\uC810 \uC0C9\uC744 \uBE5B\uB0A8 \uC0C9\uC5D0 \uACF1\uD55C\uB2E4. (\uC2DC\uC810 \uC0C9\uC740 \uAC00\uC7A5\uC790\uB9AC\uC77C\uC218\uB85D, \uB178\uBA40 \uB9F5 \uC55E\uC758 \uBAA8\uD615 \uB178\uBA40\uB85C \uC13C\uB2E4)\n	emission *= mix(vec3(1.0), toLinear(emissionColorShift.rgb), 0.5 + 0.5 * sin(frameTime * emissionColorShift.a));\n	emission *= mix(vec3(1.0), toLinear(emissionViewShift.rgb), (1.0 - clamp(dot(normalize(worldNormal), readViewDirection()), 0.0, 1.0)) * emissionViewShift.a);\n" }, { feature: "emissionAnimation", anchor: "		emission *= texture(emissiveTexture, uv).rgb;\n", text: "		emission *= texture(emissiveTexture, emissionUv).rgb;\n" }, { feature: "emissionAnimation", anchor: "		emission *= toLinear(texture(emissiveTexture, uv).rgb);\n", text: "		emission *= toLinear(texture(emissiveTexture, emissionUv).rgb);\n" }, { feature: "dissolve", anchor: "	vec3 emission = surface.emission + albedo * surface.glow * glowScale;\n", text: "	// \uB514\uC878\uBE0C: \uB179\uC740 \uC790\uB9AC\uB97C \uBC84\uB9AC\uACE0(\uBE44\uCE58\uB294 \uADF8\uB9AC\uAE30\uB294 \uBD88\uD22C\uBA85\uB3C4\uC5D0 \uB0A8\uAE40\uC744 \uACF1\uD568), \uACBD\uACC4 \uD3ED \uC548\uC758 \uBC14\uD0D5\uC0C9\uC744 \uB514\uC878\uBE0C \uC0C9 \uCABD\uC73C\uB85C \uC11E\uACE0 \uBE5B\uB0A8\uC744 \uB354\uD55C\uB2E4.\n	float dissolveValue = readDissolveValue();\n	surface.alpha *= applyDissolve(dissolveValue);\n	float dissolveEdge = readDissolveEdge(dissolveValue);\n	vec3 dissolveEdgeColor = toLinear(dissolveColor.rgb);\n	albedo = mix(albedo, dissolveEdgeColor, dissolveEdge);\n	vec3 emission = surface.emission + albedo * surface.glow * glowScale + dissolveEdgeColor * (dissolveColor.a * dissolveEdge);\n" }, { feature: "rimShade", anchor: "	lighting.irradiance = irradiance;\n", text: "	// \uB9BC \uADF8\uB298: \uAC00\uC7A5\uC790\uB9AC(\uD504\uB808\uB12C)\uB97C \uB9BC \uADF8\uB298 \uC0C9\uC73C\uB85C \uACF1\uD574 \uD655\uC0B0(\uBC14\uD0D5\uBE5B, \uCC44\uC6C0 \uBE5B, \uC810\uAD11 \uD3EC\uD568)\uC744 \uADF8\uB298\uCC98\uB7FC \uC5B4\uB461\uAC8C \uD55C\uB2E4. (\uB178\uBA40\uC740 \uBAA8\uD615 \uB178\uBA40\uACFC \uD45C\uBA74 \uB178\uBA40\uC744 \uB178\uBA40 \uB9F5 \uC138\uAE30\uB85C \uC11E\uACE0, \uB9BC \uB9C8\uC2A4\uD06C\uAC00 \uACF1\uD574\uC9C4\uB2E4)\n	vec3 rimShadeNormal = normalize(mix(normalize(worldNormal), normal, rimShadeShape.w));\n	float rimShadeTerm = pow(1.0 - clamp(dot(rimShadeNormal, viewDirection), 0.0, 1.0), rimShadeShape.z);\n	float rimShadeFeather = max(rimShadeShape.y, max(fwidth(rimShadeTerm), 0.0001));\n	irradiance *= mix(vec3(1.0), rimShadeColor.rgb, smoothstep(rimShadeShape.x - rimShadeFeather, rimShadeShape.x + rimShadeFeather, rimShadeTerm) * rimShadeColor.a * surface.rimMask);\n	lighting.irradiance = irradiance;\n" }, { feature: "backlight", anchor: "	lighting.shadow = shadow;\n", text: "	// \uC5ED\uAD11: \uD574\uAC00 \uB4A4\uC5D0 \uC788\uC744 \uB54C \uAC00\uC7A5\uC790\uB9AC\uC5D0 \uB4DC\uB294 \uBE5B\uC744 \uB9BC\uC5D0 \uB354\uD55C\uB2E4. (\uB9BC\uC758 \uBE5B \uC0C9 \uC4F0\uAE30\uC640 \uB9BC \uB9C8\uC2A4\uD06C\uB97C \uAC19\uC774 \uC4F4\uB2E4)\n	// \uBC94\uC704 \uAC12\uC740 \uD574 \uBC18\uB300\uCABD \uBC18 \uB7A8\uBC84\uD2B8\uC640 \uD504\uB808\uB12C\uC744 \uC2DC\uC120 \uBC29\uD5A5\uC758 \uC601\uD5A5\uB3C4\uB85C \uC11E\uC740 \uAC83, \uC9C0\uD5A5\uC131\uC740 \uD574\uC5D0\uC11C \uC624\uB294 \uBE5B\uC774 \uCE74\uBA54\uB77C \uCABD\uC73C\uB85C \uD5A5\uD558\uB294 \uBAAB\uC744 \uACF1\uD558\uB294 \uBAAB\uC774\uB2E4.\n	float backlightBehind = clamp(dot(-toSun, viewDirection), 0.0, 1.0);\n	float backlightTerm = mix(dot(normal, -toSun) * 0.5 + 0.5, 1.0 - clamp(dot(normal, viewDirection), 0.0, 1.0), backlightShape.w);\n	float backlightFeather = max(backlightShape.y, max(fwidth(backlightTerm), 0.0001));\n	float backlightAmount = smoothstep(backlightShape.x - backlightFeather, backlightShape.x + backlightFeather, backlightTerm) * mix(1.0, backlightBehind, backlightShape.z) * mix(1.0, shadow, backlightOptions.x);\n	if (!gl_FrontFacing && backlightOptions.y > 0.5) {\n		backlightAmount = 0.0;\n	}\n	lighting.rim += backlightColor * mix(vec3(1.0), sunLightColor, lightColorUsage.w) * backlightAmount;\n	lighting.shadow = shadow;\n" }, { feature: "lightProbeDiffuse", anchor: "	vec3 irradiance = sunLight + mix(groundColor, skyColor, normal.y * 0.5 + 0.5) * ambientOcclusion;\n", text: "	// \uB77C\uC774\uD2B8 \uD504\uB85C\uBE0C \uBC14\uD0D5\uBE5B: \uD558\uB298\uACFC \uB545 \uBC18\uAD6C \uB300\uC2E0 \uBB3C\uCCB4 \uC790\uB9AC\uC758 \uD504\uB85C\uBE0C\uB97C \uBC1B\uB294\uB2E4. (\uD504\uB85C\uBE0C\uC758 \uBE5B\uC740 \uBC29\uC0AC \uD718\uB3C4\uB77C \uB4A4\uC758 \xF7\u03C0 \uB97C \uBBF8\uB9AC \uB418\uB3CC\uB9B0\uB2E4)\n	vec3 irradiance = sunLight + readLightProbeIrradiance(normal) * (energyNormalized > 0.5 ? 3.14159265 : 1.0) * ambientOcclusion;\n" }, { feature: "lightProbeDiffuse", anchor: "	vec3 irradiance = sunLight + mix(groundColor, skyColor, normal.y * 0.5 + 0.5);\n", text: "	vec3 irradiance = sunLight + readLightProbeIrradiance(normal) * (energyNormalized > 0.5 ? 3.14159265 : 1.0);\n" }, { feature: "lightmapDiffuse", anchor: "	vec3 irradiance = sunLight + mix(groundColor, skyColor, normal.y * 0.5 + 0.5) * ambientOcclusion;\n", text: "	// \uB77C\uC774\uD2B8\uB9F5 \uBC14\uD0D5\uBE5B: \uD558\uB298\uACFC \uB545 \uBC18\uAD6C \uB300\uC2E0 \uAD6C\uC6B4 \uBE5B\uC744 \uBC1B\uB294\uB2E4. (\uAD6C\uC6B4 \uBE5B\uC740 \uBC29\uC0AC \uD718\uB3C4\uB77C \uB4A4\uC758 \xF7\u03C0 \uB97C \uBBF8\uB9AC \uB418\uB3CC\uB9B0\uB2E4)\n	vec3 irradiance = sunLight + readLightmapIrradiance(surface.uv1, normal, normalize(worldNormal)) * (energyNormalized > 0.5 ? 3.14159265 : 1.0) * ambientOcclusion;\n" }, { feature: "lightmapDiffuse", anchor: "	vec3 irradiance = sunLight + mix(groundColor, skyColor, normal.y * 0.5 + 0.5);\n", text: "	vec3 irradiance = sunLight + readLightmapIrradiance(surface.uv1, normal, normalize(worldNormal)) * (energyNormalized > 0.5 ? 3.14159265 : 1.0);\n" }, { feature: "environmentDiffuse", anchor: "	vec3 irradiance = sunLight + mix(groundColor, skyColor, normal.y * 0.5 + 0.5) * ambientOcclusion;\n", text: "	// \uD658\uACBD \uBC14\uD0D5\uBE5B: \uD558\uB298\uACFC \uB545 \uBC18\uAD6C \uB300\uC2E0 \uD658\uACBD\uC758 \uAD6C\uBA74 \uC870\uD654 \uD568\uC218\uB97C \uBC1B\uB294\uB2E4. (\uD658\uACBD\uC758 \uBE5B\uC740 \uBC29\uC0AC \uD718\uB3C4\uB77C \uB4A4\uC758 \xF7\u03C0 \uB97C \uBBF8\uB9AC \uB418\uB3CC\uB9B0\uB2E4)\n	vec3 irradiance = sunLight + readEnvironmentIrradiance(normal) * (energyNormalized > 0.5 ? 3.14159265 : 1.0) * ambientOcclusion;\n" }, { feature: "environmentDiffuse", anchor: "	vec3 irradiance = sunLight + mix(groundColor, skyColor, normal.y * 0.5 + 0.5);\n", text: "	vec3 irradiance = sunLight + readEnvironmentIrradiance(normal) * (energyNormalized > 0.5 ? 3.14159265 : 1.0);\n" }];
-var TOON_ADDED_FEATURE_HEAD_GLSL_TABLE = [{ feature: "rampRows", anchor: "uniform float rampTextureEnabled;\nuniform sampler2D rampTexture;\n", text: "uniform float rampTextureEnabled;\nuniform sampler2D rampTexture;\n// \uC5EC\uB7EC \uC904 \uB7A8\uD504. (x \uD655\uC0B0 \uC904 \uC218, y \uC804\uCCB4 \uC904 \uC218, \uC904 r \uC740 v = (r + 0.5) / \uC804\uCCB4 \uC904 \uC218, \uBC18\uC0AC \uC904\uC740 \uD655\uC0B0 \uC904 \uC218\uB9CC\uD07C \uC544\uB798)\n#define TOON_RAMP_ROWS\nuniform vec2 rampTextureRows;\n// \uADF8\uB9AC\uAE30\uAC00 \uACE0\uB978 \uD655\uC0B0 \uC904. (0 \uBD80\uD130, \uC170\uC774\uB354\uAC00 \uD655\uC0B0 \uC904 \uC218 - 1 \uB85C \uB9C9\uB294\uB2E4)\nuniform float rampRow;\n// \uC774 \uD654\uC18C\uAC00 \uC77D\uB294 \uD655\uC0B0 \uC904\uACFC \uADF8 v. (readSurface \uAC00 \uC815\uD55C\uB2E4)\nfloat rampTextureRow = 0.0;\nfloat rampTextureV = 0.5;\n" }, { feature: "rampRows", anchor: "vec3 readShadeRamp(float coordinate) {\n	if (TOON_USES_RAMP_TEXTURE) {\n#ifdef VANILLA_COLOR_SPACE_LINEAR\n		return textureLod(rampTexture, vec2(clamp(coordinate, 0.0, 1.0), 0.5), 0.0).rgb;\n#else\n		return toLinear(textureLod(rampTexture, vec2(clamp(coordinate, 0.0, 1.0), 0.5), 0.0).rgb);\n", text: "vec3 readShadeRamp(float coordinate) {\n	if (TOON_USES_RAMP_TEXTURE) {\n#ifdef VANILLA_COLOR_SPACE_LINEAR\n		return textureLod(rampTexture, vec2(clamp(coordinate, 0.0, 1.0), rampTextureV), 0.0).rgb;\n#else\n		return toLinear(textureLod(rampTexture, vec2(clamp(coordinate, 0.0, 1.0), rampTextureV), 0.0).rgb);\n" }, { feature: "rampRows", anchor: "vec3 readShadeRampWithWidth(float coordinate, float edgeWidth) {\n	if (TOON_USES_RAMP_TEXTURE) {\n#ifdef VANILLA_COLOR_SPACE_LINEAR\n		return textureLod(rampTexture, vec2(clamp(coordinate, 0.0, 1.0), 0.5), 0.0).rgb;\n#else\n		return toLinear(textureLod(rampTexture, vec2(clamp(coordinate, 0.0, 1.0), 0.5), 0.0).rgb);\n", text: "vec3 readShadeRampWithWidth(float coordinate, float edgeWidth) {\n	if (TOON_USES_RAMP_TEXTURE) {\n#ifdef VANILLA_COLOR_SPACE_LINEAR\n		return textureLod(rampTexture, vec2(clamp(coordinate, 0.0, 1.0), rampTextureV), 0.0).rgb;\n#else\n		return toLinear(textureLod(rampTexture, vec2(clamp(coordinate, 0.0, 1.0), rampTextureV), 0.0).rgb);\n" }, { feature: "rampRows", anchor: "		bottom = readLuminance(textureLod(rampTexture, vec2(0.0, 0.5), 0.0).rgb);\n		top = readLuminance(textureLod(rampTexture, vec2(1.0, 0.5), 0.0).rgb);\n#else\n		bottom = readLuminance(toLinear(textureLod(rampTexture, vec2(0.0, 0.5), 0.0).rgb));\n		top = readLuminance(toLinear(textureLod(rampTexture, vec2(1.0, 0.5), 0.0).rgb));\n", text: "		bottom = readLuminance(textureLod(rampTexture, vec2(0.0, rampTextureV), 0.0).rgb);\n		top = readLuminance(textureLod(rampTexture, vec2(1.0, rampTextureV), 0.0).rgb);\n#else\n		bottom = readLuminance(toLinear(textureLod(rampTexture, vec2(0.0, rampTextureV), 0.0).rgb));\n		top = readLuminance(toLinear(textureLod(rampTexture, vec2(1.0, rampTextureV), 0.0).rgb));\n" }, { feature: "specularRamp", anchor: "uniform vec3 specularLight;\nuniform vec3 specularColor;\n", text: "uniform vec3 specularLight;\nuniform vec3 specularColor;\n// \uBC18\uC0AC \uB7A8\uD504 \uCE78. (\uCE78\uB9C8\uB2E4 \uC790\uB9AC, \uBD80\uB4DC\uB7EC\uC6C0, \uC120\uD615 \uC0C9, 2 ~ 4 \uCE78, 0 \uC774\uBA74 \uB7A8\uD504 \uD14D\uC2A4\uCC98\uC758 \uBC18\uC0AC \uC904\uC774\uB098 0.5 \uBB38\uD131)\nuniform int specularStopCount;\nuniform float specularStopPositions[4];\nuniform float specularStopFeathers[4];\nuniform vec3 specularStopColors[4];\n// \uBC18\uC0AC \uB7A8\uD504 \uC88C\uD45C \uC62E\uAE40 \uC138\uAE30. (\uADF8\uB9AC\uAE30\uB9C8\uB2E4, \uB9C8\uC2A4\uD06C \uD14D\uC2A4\uCC98 A \uB97C -1 ~ 1 \uB85C \uD3B4 \uACF1\uD55C\uB2E4)\nuniform float specularRampOffsetStrength;\n// \uC774 \uD654\uC18C\uC758 \uBC18\uC0AC \uB7A8\uD504 \uC88C\uD45C \uC62E\uAE40. (readSurface \uAC00 \uC815\uD55C\uB2E4)\nfloat specularRampOffset = 0.0;\n" }, { feature: "specularRamp", anchor: "float readToonSpecularWithWidth(float blinn, float edgeWidth) {\n	return mix(smoothstep(0.5 - edgeWidth, 0.5 + edgeWidth, blinn), blinn, specularLight.z);\n}\n", text: "float readToonSpecularWithWidth(float blinn, float edgeWidth) {\n	return mix(smoothstep(0.5 - edgeWidth, 0.5 + edgeWidth, blinn), blinn, specularLight.z);\n}\n// \uBC18\uC0AC \uB7A8\uD504 \uC77D\uAE30. (\uBE14\uB9B0 \uD401 \uAC12\uACFC \uC88C\uD45C \uC62E\uAE40\uC758 \uD569\uC744 \uB7A8\uD504 \uC88C\uD45C\uB85C, \uB7A8\uD504 \uD14D\uC2A4\uCC98\uC758 \uBC18\uC0AC \uC904\uC774 \uBA3C\uC800, \uB2E4\uC74C\uC740 \uBC18\uC0AC \uB7A8\uD504 \uCE78, \uB458 \uB2E4 \uC5C6\uC73C\uBA74 0.5 \uBB38\uD131 x \uD558\uC774\uB77C\uC774\uD2B8 \uC0C9)\nvec3 readSpecularRamp(float blinn, float edgeWidth) {\n	float coordinate = blinn + specularRampOffset;\n#ifdef TOON_RAMP_ROWS\n	if (TOON_USES_RAMP_TEXTURE && rampTextureRows.y > rampTextureRows.x + 0.5) {\n		vec2 rampUv = vec2(clamp(coordinate, 0.0, 1.0), (rampTextureRows.x + rampTextureRow + 0.5) / rampTextureRows.y);\n#ifdef VANILLA_COLOR_SPACE_LINEAR\n		return textureLod(rampTexture, rampUv, 0.0).rgb;\n#else\n		return toLinear(textureLod(rampTexture, rampUv, 0.0).rgb);\n#endif\n	}\n#endif\n	if (specularStopCount >= 2) {\n		vec3 color = specularStopColors[0];\n		for (int index = 1; index < 4; ++index) {\n			if (index >= specularStopCount) {\n				break;\n			}\n			float feather = max(specularStopFeathers[index], edgeWidth);\n			color = mix(color, specularStopColors[index], clamp((coordinate - specularStopPositions[index] + feather) / feather, 0.0, 1.0));\n		}\n		return color;\n	}\n	return specularColor * mix(smoothstep(0.5 - edgeWidth, 0.5 + edgeWidth, coordinate), coordinate, specularLight.z);\n}\n" }, { feature: "matcapTransform", anchor: "uniform sampler2D matcapTexture;\n", text: "uniform sampler2D matcapTexture;\n// \uB9E4\uD2B8\uCEA1 \uAF34. (x \uD750\uB9BC \uBC09 \uB2E8\uACC4, y 1 / UV \uBC30, z \uC640 w \uB294 UV \uB3CC\uB9BC\uC758 cos \uC640 sin)\nuniform vec4 matcapShape;\n// \uB9E4\uD2B8\uCEA1 \uACE0\uB974\uAE30. (x \uAE30\uC6B8\uC784 \uACE0\uC815, y \uB9C8\uC2A4\uD06C \uBC18\uC804, \uCF1C\uBA74 1)\nuniform vec2 matcapOptions;\n" }, { feature: "matcapNormalTexture", anchor: "uniform sampler2D matcapTexture;\n", text: "uniform sampler2D matcapTexture;\n// \uB9E4\uD2B8\uCEA1 \uC804\uC6A9 \uB178\uBA40 \uB9F5\uACFC \uADF8 xy \uBC30, UV \uC62E\uAE40. (u, v, u \uBC30, v \uBC30)\nuniform sampler2D matcapNormalTexture;\nuniform float matcapNormalScale;\nuniform vec4 matcapNormalUvTransform;\nuniform float isMatcapNormalTwoChannel;\n" }, { feature: "hatching", anchor: "uniform sampler2D controlTexture;\n", text: "uniform sampler2D controlTexture;\n// \uD574\uCE6D \uBB34\uB2AC \uD14D\uC2A4\uCC98\uC640 \uBD84\uD3EC \uACE1\uC120. (levels \uB294 R, G, B, A \uC758 \uBC1B\uB294 \uBAAB \uC790\uB9AC, settings \uB294 x UV \uBC30, y \uC138\uAE30)\nuniform sampler2D hatchingTexture;\nuniform vec4 hatchingLevels;\nuniform vec2 hatchingSettings;\n// \uC774 \uD654\uC18C\uC758 \uD574\uCE6D \uBB34\uB2AC \uD14D\uC140. (readSurface \uAC00 \uC815\uD55C\uB2E4)\nvec4 hatchingTexel = vec4(1.0);\n// \uD574\uCE6D \uBB34\uB2AC \uAC12. (\uBC1B\uB294 \uBAAB 1 \uC774\uC0C1\uC740 \uD770\uC0C9 1, \uBD84\uD3EC \uACE1\uC120\uC758 \uB124 \uC790\uB9AC\uC5D0\uC11C R, G, B, A, \uC0AC\uC774\uB294 \uC120\uD615\uC73C\uB85C \uC11E\uACE0 A \uC790\uB9AC \uC544\uB798\uB294 A)\nfloat readHatchingPattern(float coordinate) {\n	if (coordinate >= 1.0) {\n		return 1.0;\n	}\n	if (coordinate >= hatchingLevels.x) {\n		return mix(hatchingTexel.r, 1.0, clamp((coordinate - hatchingLevels.x) / max(1.0 - hatchingLevels.x, 0.00001), 0.0, 1.0));\n	}\n	if (coordinate >= hatchingLevels.y) {\n		return mix(hatchingTexel.g, hatchingTexel.r, clamp((coordinate - hatchingLevels.y) / max(hatchingLevels.x - hatchingLevels.y, 0.00001), 0.0, 1.0));\n	}\n	if (coordinate >= hatchingLevels.z) {\n		return mix(hatchingTexel.b, hatchingTexel.g, clamp((coordinate - hatchingLevels.z) / max(hatchingLevels.y - hatchingLevels.z, 0.00001), 0.0, 1.0));\n	}\n	if (coordinate >= hatchingLevels.w) {\n		return mix(hatchingTexel.a, hatchingTexel.b, clamp((coordinate - hatchingLevels.w) / max(hatchingLevels.z - hatchingLevels.w, 0.00001), 0.0, 1.0));\n	}\n	return hatchingTexel.a;\n}\n" }, { feature: "parallax", anchor: "uniform sampler2D controlTexture;\n", text: "uniform sampler2D controlTexture;\n// \uC2DC\uCC28. (x \uBC30, y \uAE30\uC900 \uB192\uC774, z \uB192\uC774\uB97C \uCEE8\uD2B8\uB864 \uD14D\uC2A4\uCC98 B \uC5D0\uC11C \uC77D\uC73C\uBA74 1)\nuniform vec3 parallaxSettings;\n" }, { feature: "emissionAnimation", anchor: "uniform sampler2D emissiveTexture;\n", text: "uniform sampler2D emissiveTexture;\n// \uBE5B\uB0A8 \uC560\uB2C8\uBA54\uC774\uC158. (x, y \uCD08\uB2F9 UV \uD750\uB984, z \uCD08\uB2F9 \uB3CC\uB9BC \uB77C\uB514\uC548, w \uC655\uBCF5\uC774\uBA74 1)\nuniform vec4 emissionAnimation;\n// \uC2DC\uAC04 \uC0C9 \uBC14\uAFC8. (rgb sRGB \uC0C9, a \uCD08\uB2F9 \uB77C\uB514\uC548, \uB044\uBA74 \uD770\uC0C9)\nuniform vec4 emissionColorShift;\n// \uC2DC\uC810 \uC0C9 \uBC14\uAFC8. (rgb sRGB \uC0C9, a \uBAAB)\nuniform vec4 emissionViewShift;\n" }, { feature: "dissolve", anchor: "uniform sampler2D controlTexture;\n", text: "uniform sampler2D controlTexture;\n" + DISSOLVE_FRAGMENT_GLSL }, { feature: "rimShade", anchor: "uniform vec4 shadeRimLight;\n", text: "uniform vec4 shadeRimLight;\n// \uB9BC \uADF8\uB298. (rgb \uC120\uD615 \uC0C9, a \uC138\uAE30)\nuniform vec4 rimShadeColor;\n// \uB9BC \uADF8\uB298 \uAF34. (x \uBC94\uC704, y \uD750\uB9BC, z \uD504\uB808\uB12C \uAC70\uB4ED\uC81C\uACF1, w \uB178\uBA40 \uB9F5 \uC138\uAE30)\nuniform vec4 rimShadeShape;\n" }, { feature: "backlight", anchor: "uniform vec4 shadeRimLight;\n", text: "uniform vec4 shadeRimLight;\n// \uC5ED\uAD11 \uC0C9. (\uC120\uD615)\nuniform vec3 backlightColor;\n// \uC5ED\uAD11 \uAF34. (x \uBC94\uC704, y \uD750\uB9BC, z \uC9C0\uD5A5\uC131, w \uC2DC\uC120 \uBC29\uD5A5\uC758 \uC601\uD5A5\uB3C4)\nuniform vec4 backlightShape;\n// \uC5ED\uAD11 \uACE0\uB974\uAE30. (x \uADF8\uB9BC\uC790 \uBC1B\uAE30, y \uB4B7\uBA74\uC5D0\uC11C \uB054, \uCF1C\uBA74 1)\nuniform vec2 backlightOptions;\n" }, { feature: "lightProbeDiffuse", anchor: "uniform vec3 skyColor;\nuniform vec3 groundColor;\n", text: "uniform vec3 skyColor;\nuniform vec3 groundColor;\n" + LIGHT_PROBE_IRRADIANCE_GLSL }, { feature: "lightmapDiffuse", anchor: "uniform vec3 skyColor;\nuniform vec3 groundColor;\n", text: "uniform vec3 skyColor;\nuniform vec3 groundColor;\n" + readLightmapGlsl(false, false) }, { feature: "lightmapDirection", anchor: LIGHTMAP_PLAIN_GLSL, text: LIGHTMAP_DIRECTION_GLSL }, { feature: "environmentDiffuse", anchor: "uniform vec3 skyColor;\nuniform vec3 groundColor;\n", text: "uniform vec3 skyColor;\nuniform vec3 groundColor;\n" + ENVIRONMENT_IRRADIANCE_GLSL }];
+var TOON_SHADOW_REGION_FEATURE = "shadowRegion";
+var TOON_CHARACTER_SHADOW_VERTEX_GLSL_TABLE = [{ feature: "characterShadow", anchor: CHARACTER_SHADOW_VERTEX_HEAD_ANCHOR, text: CHARACTER_SHADOW_VERTEX_HEAD_GLSL }, { feature: "characterShadow", anchor: CHARACTER_SHADOW_VERTEX_BODY_ANCHOR, text: CHARACTER_SHADOW_VERTEX_BODY_GLSL }];
+var TOON_ADDED_FEATURE_HEAD_GLSL_TABLE = [{ feature: "rampRows", anchor: "uniform float rampTextureEnabled;\nuniform sampler2D rampTexture;\n", text: "uniform float rampTextureEnabled;\nuniform sampler2D rampTexture;\n// \uC5EC\uB7EC \uC904 \uB7A8\uD504. (x \uD655\uC0B0 \uC904 \uC218, y \uC804\uCCB4 \uC904 \uC218, \uC904 r \uC740 v = (r + 0.5) / \uC804\uCCB4 \uC904 \uC218, \uBC18\uC0AC \uC904\uC740 \uD655\uC0B0 \uC904 \uC218\uB9CC\uD07C \uC544\uB798)\n#define TOON_RAMP_ROWS\nuniform vec2 rampTextureRows;\n// \uADF8\uB9AC\uAE30\uAC00 \uACE0\uB978 \uD655\uC0B0 \uC904. (0 \uBD80\uD130, \uC170\uC774\uB354\uAC00 \uD655\uC0B0 \uC904 \uC218 - 1 \uB85C \uB9C9\uB294\uB2E4)\nuniform float rampRow;\n// \uC774 \uD654\uC18C\uAC00 \uC77D\uB294 \uD655\uC0B0 \uC904\uACFC \uADF8 v. (readSurface \uAC00 \uC815\uD55C\uB2E4)\nfloat rampTextureRow = 0.0;\nfloat rampTextureV = 0.5;\n" }, { feature: "rampRows", anchor: "vec3 readShadeRamp(float coordinate) {\n	if (TOON_USES_RAMP_TEXTURE) {\n#ifdef VANILLA_COLOR_SPACE_LINEAR\n		return textureLod(rampTexture, vec2(clamp(coordinate, 0.0, 1.0), 0.5), 0.0).rgb;\n#else\n		return toLinear(textureLod(rampTexture, vec2(clamp(coordinate, 0.0, 1.0), 0.5), 0.0).rgb);\n", text: "vec3 readShadeRamp(float coordinate) {\n	if (TOON_USES_RAMP_TEXTURE) {\n#ifdef VANILLA_COLOR_SPACE_LINEAR\n		return textureLod(rampTexture, vec2(clamp(coordinate, 0.0, 1.0), rampTextureV), 0.0).rgb;\n#else\n		return toLinear(textureLod(rampTexture, vec2(clamp(coordinate, 0.0, 1.0), rampTextureV), 0.0).rgb);\n" }, { feature: "rampRows", anchor: "vec3 readShadeRampWithWidth(float coordinate, float edgeWidth) {\n	if (TOON_USES_RAMP_TEXTURE) {\n#ifdef VANILLA_COLOR_SPACE_LINEAR\n		return textureLod(rampTexture, vec2(clamp(coordinate, 0.0, 1.0), 0.5), 0.0).rgb;\n#else\n		return toLinear(textureLod(rampTexture, vec2(clamp(coordinate, 0.0, 1.0), 0.5), 0.0).rgb);\n", text: "vec3 readShadeRampWithWidth(float coordinate, float edgeWidth) {\n	if (TOON_USES_RAMP_TEXTURE) {\n#ifdef VANILLA_COLOR_SPACE_LINEAR\n		return textureLod(rampTexture, vec2(clamp(coordinate, 0.0, 1.0), rampTextureV), 0.0).rgb;\n#else\n		return toLinear(textureLod(rampTexture, vec2(clamp(coordinate, 0.0, 1.0), rampTextureV), 0.0).rgb);\n" }, { feature: "rampRows", anchor: "		bottom = readLuminance(textureLod(rampTexture, vec2(0.0, 0.5), 0.0).rgb);\n		top = readLuminance(textureLod(rampTexture, vec2(1.0, 0.5), 0.0).rgb);\n#else\n		bottom = readLuminance(toLinear(textureLod(rampTexture, vec2(0.0, 0.5), 0.0).rgb));\n		top = readLuminance(toLinear(textureLod(rampTexture, vec2(1.0, 0.5), 0.0).rgb));\n", text: "		bottom = readLuminance(textureLod(rampTexture, vec2(0.0, rampTextureV), 0.0).rgb);\n		top = readLuminance(textureLod(rampTexture, vec2(1.0, rampTextureV), 0.0).rgb);\n#else\n		bottom = readLuminance(toLinear(textureLod(rampTexture, vec2(0.0, rampTextureV), 0.0).rgb));\n		top = readLuminance(toLinear(textureLod(rampTexture, vec2(1.0, rampTextureV), 0.0).rgb));\n" }, { feature: "specularRamp", anchor: "uniform vec3 specularLight;\nuniform vec3 specularColor;\n", text: "uniform vec3 specularLight;\nuniform vec3 specularColor;\n// \uBC18\uC0AC \uB7A8\uD504 \uCE78. (\uCE78\uB9C8\uB2E4 \uC790\uB9AC, \uBD80\uB4DC\uB7EC\uC6C0, \uC120\uD615 \uC0C9, 2 ~ 4 \uCE78, 0 \uC774\uBA74 \uB7A8\uD504 \uD14D\uC2A4\uCC98\uC758 \uBC18\uC0AC \uC904\uC774\uB098 0.5 \uBB38\uD131)\nuniform int specularStopCount;\nuniform float specularStopPositions[4];\nuniform float specularStopFeathers[4];\nuniform vec3 specularStopColors[4];\n// \uBC18\uC0AC \uB7A8\uD504 \uC88C\uD45C \uC62E\uAE40 \uC138\uAE30. (\uADF8\uB9AC\uAE30\uB9C8\uB2E4, \uB9C8\uC2A4\uD06C \uD14D\uC2A4\uCC98 A \uB97C -1 ~ 1 \uB85C \uD3B4 \uACF1\uD55C\uB2E4)\nuniform float specularRampOffsetStrength;\n// \uC774 \uD654\uC18C\uC758 \uBC18\uC0AC \uB7A8\uD504 \uC88C\uD45C \uC62E\uAE40. (readSurface \uAC00 \uC815\uD55C\uB2E4)\nfloat specularRampOffset = 0.0;\n" }, { feature: "specularRamp", anchor: "float readToonSpecularWithWidth(float blinn, float edgeWidth) {\n	return mix(smoothstep(0.5 - edgeWidth, 0.5 + edgeWidth, blinn), blinn, specularLight.z);\n}\n", text: "float readToonSpecularWithWidth(float blinn, float edgeWidth) {\n	return mix(smoothstep(0.5 - edgeWidth, 0.5 + edgeWidth, blinn), blinn, specularLight.z);\n}\n// \uBC18\uC0AC \uB7A8\uD504 \uC77D\uAE30. (\uBE14\uB9B0 \uD401 \uAC12\uACFC \uC88C\uD45C \uC62E\uAE40\uC758 \uD569\uC744 \uB7A8\uD504 \uC88C\uD45C\uB85C, \uB7A8\uD504 \uD14D\uC2A4\uCC98\uC758 \uBC18\uC0AC \uC904\uC774 \uBA3C\uC800, \uB2E4\uC74C\uC740 \uBC18\uC0AC \uB7A8\uD504 \uCE78, \uB458 \uB2E4 \uC5C6\uC73C\uBA74 0.5 \uBB38\uD131 x \uD558\uC774\uB77C\uC774\uD2B8 \uC0C9)\nvec3 readSpecularRamp(float blinn, float edgeWidth) {\n	float coordinate = blinn + specularRampOffset;\n#ifdef TOON_RAMP_ROWS\n	if (TOON_USES_RAMP_TEXTURE && rampTextureRows.y > rampTextureRows.x + 0.5) {\n		vec2 rampUv = vec2(clamp(coordinate, 0.0, 1.0), (rampTextureRows.x + rampTextureRow + 0.5) / rampTextureRows.y);\n#ifdef VANILLA_COLOR_SPACE_LINEAR\n		return textureLod(rampTexture, rampUv, 0.0).rgb;\n#else\n		return toLinear(textureLod(rampTexture, rampUv, 0.0).rgb);\n#endif\n	}\n#endif\n	if (specularStopCount >= 2) {\n		vec3 color = specularStopColors[0];\n		for (int index = 1; index < 4; ++index) {\n			if (index >= specularStopCount) {\n				break;\n			}\n			float feather = max(specularStopFeathers[index], edgeWidth);\n			color = mix(color, specularStopColors[index], clamp((coordinate - specularStopPositions[index] + feather) / feather, 0.0, 1.0));\n		}\n		return color;\n	}\n	return specularColor * mix(smoothstep(0.5 - edgeWidth, 0.5 + edgeWidth, coordinate), coordinate, specularLight.z);\n}\n" }, { feature: "matcapTransform", anchor: "uniform sampler2D matcapTexture;\n", text: "uniform sampler2D matcapTexture;\n// \uB9E4\uD2B8\uCEA1 \uAF34. (x \uD750\uB9BC \uBC09 \uB2E8\uACC4, y 1 / UV \uBC30, z \uC640 w \uB294 UV \uB3CC\uB9BC\uC758 cos \uC640 sin)\nuniform vec4 matcapShape;\n// \uB9E4\uD2B8\uCEA1 \uACE0\uB974\uAE30. (x \uAE30\uC6B8\uC784 \uACE0\uC815, y \uB9C8\uC2A4\uD06C \uBC18\uC804, \uCF1C\uBA74 1)\nuniform vec2 matcapOptions;\n" }, { feature: "matcapNormalTexture", anchor: "uniform sampler2D matcapTexture;\n", text: "uniform sampler2D matcapTexture;\n// \uB9E4\uD2B8\uCEA1 \uC804\uC6A9 \uB178\uBA40 \uB9F5\uACFC \uADF8 xy \uBC30, UV \uC62E\uAE40. (u, v, u \uBC30, v \uBC30)\nuniform sampler2D matcapNormalTexture;\nuniform float matcapNormalScale;\nuniform vec4 matcapNormalUvTransform;\nuniform float isMatcapNormalTwoChannel;\n" }, { feature: "hatching", anchor: "uniform sampler2D controlTexture;\n", text: "uniform sampler2D controlTexture;\n// \uD574\uCE6D \uBB34\uB2AC \uD14D\uC2A4\uCC98\uC640 \uBD84\uD3EC \uACE1\uC120. (levels \uB294 R, G, B, A \uC758 \uBC1B\uB294 \uBAAB \uC790\uB9AC, settings \uB294 x UV \uBC30, y \uC138\uAE30)\nuniform sampler2D hatchingTexture;\nuniform vec4 hatchingLevels;\nuniform vec2 hatchingSettings;\n// \uC774 \uD654\uC18C\uC758 \uD574\uCE6D \uBB34\uB2AC \uD14D\uC140. (readSurface \uAC00 \uC815\uD55C\uB2E4)\nvec4 hatchingTexel = vec4(1.0);\n// \uD574\uCE6D \uBB34\uB2AC \uAC12. (\uBC1B\uB294 \uBAAB 1 \uC774\uC0C1\uC740 \uD770\uC0C9 1, \uBD84\uD3EC \uACE1\uC120\uC758 \uB124 \uC790\uB9AC\uC5D0\uC11C R, G, B, A, \uC0AC\uC774\uB294 \uC120\uD615\uC73C\uB85C \uC11E\uACE0 A \uC790\uB9AC \uC544\uB798\uB294 A)\nfloat readHatchingPattern(float coordinate) {\n	if (coordinate >= 1.0) {\n		return 1.0;\n	}\n	if (coordinate >= hatchingLevels.x) {\n		return mix(hatchingTexel.r, 1.0, clamp((coordinate - hatchingLevels.x) / max(1.0 - hatchingLevels.x, 0.00001), 0.0, 1.0));\n	}\n	if (coordinate >= hatchingLevels.y) {\n		return mix(hatchingTexel.g, hatchingTexel.r, clamp((coordinate - hatchingLevels.y) / max(hatchingLevels.x - hatchingLevels.y, 0.00001), 0.0, 1.0));\n	}\n	if (coordinate >= hatchingLevels.z) {\n		return mix(hatchingTexel.b, hatchingTexel.g, clamp((coordinate - hatchingLevels.z) / max(hatchingLevels.y - hatchingLevels.z, 0.00001), 0.0, 1.0));\n	}\n	if (coordinate >= hatchingLevels.w) {\n		return mix(hatchingTexel.a, hatchingTexel.b, clamp((coordinate - hatchingLevels.w) / max(hatchingLevels.z - hatchingLevels.w, 0.00001), 0.0, 1.0));\n	}\n	return hatchingTexel.a;\n}\n" }, { feature: "parallax", anchor: "uniform sampler2D controlTexture;\n", text: "uniform sampler2D controlTexture;\n// \uC2DC\uCC28. (x \uBC30, y \uAE30\uC900 \uB192\uC774, z \uB192\uC774\uB97C \uCEE8\uD2B8\uB864 \uD14D\uC2A4\uCC98 B \uC5D0\uC11C \uC77D\uC73C\uBA74 1)\nuniform vec3 parallaxSettings;\n" }, { feature: "emissionAnimation", anchor: "uniform sampler2D emissiveTexture;\n", text: "uniform sampler2D emissiveTexture;\n// \uBE5B\uB0A8 \uC560\uB2C8\uBA54\uC774\uC158. (x, y \uCD08\uB2F9 UV \uD750\uB984, z \uCD08\uB2F9 \uB3CC\uB9BC \uB77C\uB514\uC548, w \uC655\uBCF5\uC774\uBA74 1)\nuniform vec4 emissionAnimation;\n// \uC2DC\uAC04 \uC0C9 \uBC14\uAFC8. (rgb sRGB \uC0C9, a \uCD08\uB2F9 \uB77C\uB514\uC548, \uB044\uBA74 \uD770\uC0C9)\nuniform vec4 emissionColorShift;\n// \uC2DC\uC810 \uC0C9 \uBC14\uAFC8. (rgb sRGB \uC0C9, a \uBAAB)\nuniform vec4 emissionViewShift;\n" }, { feature: "dissolve", anchor: "uniform sampler2D controlTexture;\n", text: "uniform sampler2D controlTexture;\n" + DISSOLVE_FRAGMENT_GLSL }, { feature: "characterShadow", anchor: "in vec4 lightSpacePosition;\n", text: CHARACTER_SHADOW_DEFINE_GLSL + "in vec4 lightSpacePosition;\n" }, { feature: "shadowExtinction", anchor: "in vec4 lightSpacePosition;\n", text: SHADOW_EXTINCTION_DEFINE_GLSL + "in vec4 lightSpacePosition;\n" }, { feature: "shadowExtinction", anchor: "uniform sampler2DShadow shadowTexture;\n", text: "uniform highp sampler2D shadowTexture;\n" }, { feature: TOON_SHADOW_REGION_FEATURE, anchor: SUN_SHADOW_CHUNK, text: SHADOW_REGION_GLSL }, { feature: "rimShade", anchor: "uniform vec4 shadeRimLight;\n", text: "uniform vec4 shadeRimLight;\n// \uB9BC \uADF8\uB298. (rgb \uC120\uD615 \uC0C9, a \uC138\uAE30)\nuniform vec4 rimShadeColor;\n// \uB9BC \uADF8\uB298 \uAF34. (x \uBC94\uC704, y \uD750\uB9BC, z \uD504\uB808\uB12C \uAC70\uB4ED\uC81C\uACF1, w \uB178\uBA40 \uB9F5 \uC138\uAE30)\nuniform vec4 rimShadeShape;\n" }, { feature: "backlight", anchor: "uniform vec4 shadeRimLight;\n", text: "uniform vec4 shadeRimLight;\n// \uC5ED\uAD11 \uC0C9. (\uC120\uD615)\nuniform vec3 backlightColor;\n// \uC5ED\uAD11 \uAF34. (x \uBC94\uC704, y \uD750\uB9BC, z \uC9C0\uD5A5\uC131, w \uC2DC\uC120 \uBC29\uD5A5\uC758 \uC601\uD5A5\uB3C4)\nuniform vec4 backlightShape;\n// \uC5ED\uAD11 \uACE0\uB974\uAE30. (x \uADF8\uB9BC\uC790 \uBC1B\uAE30, y \uB4B7\uBA74\uC5D0\uC11C \uB054, \uCF1C\uBA74 1)\nuniform vec2 backlightOptions;\n" }, { feature: "lightProbeDiffuse", anchor: "uniform vec3 skyColor;\nuniform vec3 groundColor;\n", text: "uniform vec3 skyColor;\nuniform vec3 groundColor;\n" + LIGHT_PROBE_IRRADIANCE_GLSL }, { feature: "lightmapDiffuse", anchor: "uniform vec3 skyColor;\nuniform vec3 groundColor;\n", text: "uniform vec3 skyColor;\nuniform vec3 groundColor;\n" + readLightmapGlsl(false, false) }, { feature: "lightmapDirection", anchor: LIGHTMAP_PLAIN_GLSL, text: LIGHTMAP_DIRECTION_GLSL }, { feature: "environmentDiffuse", anchor: "uniform vec3 skyColor;\nuniform vec3 groundColor;\n", text: "uniform vec3 skyColor;\nuniform vec3 groundColor;\n" + ENVIRONMENT_IRRADIANCE_GLSL }];
 function readActiveAddedFeatures(enabledFeatures, disabledFeatures) {
   const isRampRowsActive = enabledFeatures.includes("rampRows") && !disabledFeatures.includes("rampRows") && !disabledFeatures.includes("rampTexture");
   const isMatcapActive = !disabledFeatures.includes("matcap");
+  const isShadowActive = !disabledFeatures.includes("shadow");
   const isLightmapActive = enabledFeatures.includes("lightmapDiffuse") && !disabledFeatures.includes("lightmapDiffuse");
   const isLightProbeActive = enabledFeatures.includes("lightProbeDiffuse") && !disabledFeatures.includes("lightProbeDiffuse");
-  return enabledFeatures.filter((feature) => !disabledFeatures.includes(feature) && (feature !== "environmentDiffuse" || !isLightProbeActive && !isLightmapActive) && (feature !== "lightProbeDiffuse" || !isLightmapActive) && (feature !== "lightmapDirection" || isLightmapActive) && (feature !== "rampRows" && feature !== "rampRowControl" || isRampRowsActive) && (feature !== "matcapTransform" && feature !== "matcapNormalTexture" || isMatcapActive));
+  return enabledFeatures.filter((feature) => !disabledFeatures.includes(feature) && (feature !== "environmentDiffuse" || !isLightProbeActive && !isLightmapActive) && (feature !== "lightProbeDiffuse" || !isLightmapActive) && (feature !== "lightmapDirection" || isLightmapActive) && (feature !== "rampRows" && feature !== "rampRowControl" || isRampRowsActive) && (feature !== "matcapTransform" && feature !== "matcapNormalTexture" || isMatcapActive) && (feature !== "characterShadow" && feature !== "shadowExtinction" || isShadowActive));
 }
 __name(readActiveAddedFeatures, "readActiveAddedFeatures");
 function insertAddedFeatures(fragmentBody, enabledFeatures, glslTable = TOON_ADDED_FEATURE_GLSL_TABLE) {
@@ -53015,7 +53343,8 @@ function composeToonProgramSources(material, instanceLayout, isAmbientOcclusion 
 `;
   }
   const addedFeatures = readActiveAddedFeatures(enabledFeatures, featureList);
-  const solidFragmentHead = addedFeatures.length > 0 ? insertAddedFeatures(SOLID_FRAGMENT_HEAD, addedFeatures, TOON_ADDED_FEATURE_HEAD_GLSL_TABLE) : SOLID_FRAGMENT_HEAD;
+  const headFeatures = addedFeatures.includes("characterShadow") || addedFeatures.includes("shadowExtinction") ? addedFeatures.concat(TOON_SHADOW_REGION_FEATURE) : addedFeatures;
+  const solidFragmentHead = addedFeatures.length > 0 ? insertAddedFeatures(SOLID_FRAGMENT_HEAD, headFeatures, TOON_ADDED_FEATURE_HEAD_GLSL_TABLE) : SOLID_FRAGMENT_HEAD;
   const fragmentHead = fragmentDefines !== "" ? solidFragmentHead.replace("#version 300 es\n", `#version 300 es
 ${fragmentDefines}`) : solidFragmentHead;
   const vertexChunk = material !== null && material.getVertexChunk() !== "" ? material.getVertexChunk() : DEFAULT_VERTEX_CHUNK;
@@ -53035,7 +53364,8 @@ ${fragmentDefines}`) : solidFragmentHead;
   const readFragment = __name((fragmentShader) => isLodFaded ? insertLodFadeDither(fragmentShader) : fragmentShader, "readFragment");
   const solidFragmentBody = addedFeatures.length > 0 ? insertAddedFeatures(SOLID_FRAGMENT_BODY, addedFeatures) : SOLID_FRAGMENT_BODY;
   const outlineSources = insertOutlineFeatures(OUTLINE_VERTEX_BODY, OUTLINE_FRAGMENT_SHADER, TOON_OUTLINE_FEATURE_LIST.filter((feature) => outlineFeatures.includes(feature)));
-  const solidVertexBody = addedFeatures.includes("dissolve") ? insertAddedFeatures(SOLID_VERTEX_BODY, addedFeatures, [TOON_DISSOLVE_VERTEX_GLSL]) : SOLID_VERTEX_BODY;
+  const dissolveVertexBody = addedFeatures.includes("dissolve") ? insertAddedFeatures(SOLID_VERTEX_BODY, addedFeatures, [TOON_DISSOLVE_VERTEX_GLSL]) : SOLID_VERTEX_BODY;
+  const solidVertexBody = addedFeatures.includes("characterShadow") ? insertAddedFeatures(dissolveVertexBody, addedFeatures, TOON_CHARACTER_SHADOW_VERTEX_GLSL_TABLE) : dissolveVertexBody;
   const readDepthVertexBody = __name((vertexBody) => insertAddedFeatures(vertexBody, depthFeatures, TOON_DEPTH_VERTEX_GLSL_TABLE), "readDepthVertexBody");
   const readDepthFragment = __name((fragmentShader) => insertAddedFeatures(fragmentShader, depthFeatures, TOON_DEPTH_FRAGMENT_GLSL_TABLE), "readDepthFragment");
   return { solidVertexShader: addColorSpaceDefine(vertexHead + solidVertexBody, colorSpace), solidFragmentShader: addColorSpaceDefine(readFragment(fragmentHead + uniformChunk + surfaceChunk + lightChunk + solidFragmentBody), colorSpace), outlineVertexShader: addColorSpaceDefine(vertexHead + outlineSources.vertexBody, colorSpace), outlineFragmentShader: addColorSpaceDefine(readFragment(outlineSources.fragmentShader), colorSpace), depthVertexShader: addColorSpaceDefine(vertexHead + readDepthVertexBody(DEPTH_VERTEX_BODY), colorSpace), depthFragmentShader: addColorSpaceDefine(readFragment(readDepthFragment(DEPTH_FRAGMENT_SHADER)), colorSpace), depthAlphaTestVertexShader: addColorSpaceDefine(vertexHead + readDepthVertexBody(DEPTH_ALPHA_TEST_VERTEX_BODY2), colorSpace), depthAlphaTestFragmentShader: addColorSpaceDefine(readFragment(readDepthFragment(DEPTH_ALPHA_TEST_FRAGMENT_SHADER)), colorSpace), attributeLocationTable };
@@ -53087,6 +53417,11 @@ function readShadowBias(lightViewProjectionMatrix, resolution, depthBias, normal
   return [depthBias * filterRadius * texelWorldSize * depthScale, normalBias * filterRadius * texelWorldSize, SHADOW_SLOPE_BIAS * texelWorldSize * depthScale, SHADOW_MAXIMUM_SLOPE];
 }
 __name(readShadowBias, "readShadowBias");
+function readShadowDepthRange(lightViewProjectionMatrix) {
+  const elements = lightViewProjectionMatrix.getElements();
+  return 1 / System123.Math.max(readHypot(elements[2], elements[6], elements[10]) * 0.5, 1e-6);
+}
+__name(readShadowDepthRange, "readShadowDepthRange");
 function readOutlineLightColor(sunColor) {
   const intensity = 0.299 * sunColor[0] + 0.587 * sunColor[1] + 0.114 * sunColor[2];
   return intensity < 1 ? sunColor.slice() : [sunColor[0] / intensity, sunColor[1] / intensity, sunColor[2] / intensity];
@@ -53171,7 +53506,7 @@ var DEFAULT_LIGHTMAP_SCALE_OFFSET = System123.Object.freeze([1, 1, 0, 0]);
 var BAKED_POINT_LIGHT_MASK = 255;
 var PROBE_BATCH_KEY_SCALE = 1048576;
 var SUN_OVERRIDE_DIRECTION = [0, -1, 0];
-var TOON_MATERIAL_BLOCK_FEATURE_INDICES = [[24], [25], [26], [28], [20], [42], [44], [46], [48], [50], [59], [63, 67], [74], [], [47], [75], [], [], [], [], [], [], [], [], []];
+var TOON_MATERIAL_BLOCK_FEATURE_INDICES = [[24], [25], [26], [28], [20], [42], [44], [46], [48], [50], [59], [63, 67], [74], [], [47], [75], [], [], [], [], [], [], [], [], [], [], []];
 var EMPTY_OPTIONS = System123.Object.freeze({});
 function writeMaterialBlockValues(values, options) {
   const tintColor = options.tintColor !== void 0 ? options.tintColor : WHITE_COLOR;
@@ -53475,7 +53810,10 @@ var DRAW_STATE_DISSOLVE_ORIGIN = 85;
 var DRAW_STATE_DISSOLVE_DIRECTION = 86;
 var DRAW_STATE_DISSOLVE_NOISE_STRENGTH = 87;
 var DRAW_STATE_DISSOLVE_NOISE_SCALE = 88;
-var DRAW_STATE_COUNT = 89;
+var DRAW_STATE_CASTS_CHARACTER_SHADOW = 89;
+var DRAW_STATE_RECEIVES_CHARACTER_SHADOW = 90;
+var DRAW_STATE_SHADOW_EXTINCTION = 91;
+var DRAW_STATE_COUNT = 92;
 var DISSOLVE_UNIFORM_VALUES2 = new System123.Float64Array(DISSOLVE_UNIFORM_FLOAT_COUNT);
 function isSameBatchState(state, other) {
   const isObjectSunOverride = state[DRAW_STATE_SUN_DIRECTION_OVERRIDE] !== null && state[DRAW_STATE_SUN_DIRECTION_SPACE] === ToonSunDirectionSpace.object;
@@ -53486,7 +53824,7 @@ function isSameBatchState(state, other) {
     return false;
   }
   for (let index = 0; index < DRAW_STATE_COUNT; ++index) {
-    if (index === DRAW_STATE_LINE_ID || index === DRAW_STATE_GROUP || index === DRAW_STATE_IS_DEPTH_PREPASSED || index === DRAW_STATE_CASTS_SHADOW || index === DRAW_STATE_IS_CULLED) {
+    if (index === DRAW_STATE_LINE_ID || index === DRAW_STATE_GROUP || index === DRAW_STATE_IS_DEPTH_PREPASSED || index === DRAW_STATE_CASTS_SHADOW || index === DRAW_STATE_CASTS_CHARACTER_SHADOW || index === DRAW_STATE_IS_CULLED) {
       continue;
     }
     if (state[index] !== other[index]) {
@@ -53548,6 +53886,9 @@ function writeDrawState(state, options) {
   state[DRAW_STATE_PREMULTIPLIED_OUTPUT] = blendMode !== ToonBlendMode.alpha ? 1 : 0;
   state[DRAW_STATE_IS_CULLED] = options.isCulled !== false;
   state[DRAW_STATE_CASTS_SHADOW] = options.castsShadow !== false;
+  state[DRAW_STATE_CASTS_CHARACTER_SHADOW] = options.castsCharacterShadow === true;
+  state[DRAW_STATE_RECEIVES_CHARACTER_SHADOW] = options.receivesCharacterShadow === true;
+  state[DRAW_STATE_SHADOW_EXTINCTION] = readShadowExtinction(options);
   state[DRAW_STATE_LINE_ID] = typeof lineId === "number" ? lineId : null;
   state[DRAW_STATE_GROUP] = group !== void 0 && group !== null ? group : null;
   state[DRAW_STATE_IS_DEPTH_PREPASSED] = options.isDepthPrepassed === true;
@@ -53614,7 +53955,7 @@ function writeDrawState(state, options) {
   state[DRAW_STATE_SUN_DIRECTION_OVERRIDE] = readSunDirectionOverride(options);
   state[DRAW_STATE_SUN_DIRECTION_SPACE] = readSunDirectionSpace(options);
   state[DRAW_STATE_SUN_DIRECTION_BLEND] = options.sunDirectionBlend === ToonSunDirectionBlend.add ? ToonSunDirectionBlend.add : ToonSunDirectionBlend.replace;
-  state[DRAW_STATE_FEATURE_BITS] = (state[DRAW_STATE_BASE_COLOR_TEXTURE] !== null ? TOON_DRAW_FEATURE_BASE_TEXTURE : 0) | (state[DRAW_STATE_EMISSIVE_TEXTURE] !== null ? TOON_DRAW_FEATURE_EMISSIVE_TEXTURE : 0) | (state[DRAW_STATE_DECAL_TEXTURE] !== null ? TOON_DRAW_FEATURE_DECAL_TEXTURE : 0) | (state[DRAW_STATE_MATCAP_TEXTURE] !== null ? TOON_DRAW_FEATURE_MATCAP : 0) | (state[DRAW_STATE_ANGEL_RING_TEXTURE] !== null ? TOON_DRAW_FEATURE_ANGEL_RING : 0) | (options.receivesShadow !== false ? TOON_DRAW_FEATURE_SHADOW : 0) | (state[DRAW_STATE_NORMAL_TEXTURE] !== null ? TOON_DRAW_FEATURE_NORMAL_MAP : 0) | (state[DRAW_STATE_BOX_PROJECTION_SCALE] > 0 ? TOON_DRAW_FEATURE_BOX_PROJECTION : 0) | (state[DRAW_STATE_MASK_TEXTURE] !== null ? TOON_DRAW_FEATURE_MASK_TEXTURE : 0) | (state[DRAW_STATE_SHADE_COLOR_TEXTURE] !== null ? TOON_DRAW_FEATURE_SHADE_COLOR_TEXTURE : 0) | (state[DRAW_STATE_FACE_SHADOW_TEXTURE] !== null ? TOON_DRAW_FEATURE_FACE_SHADOW_TEXTURE : 0) | (state[DRAW_STATE_IS_HAIR_HIGHLIGHTED] ? TOON_DRAW_FEATURE_HAIR_HIGHLIGHT : 0) | (isHairShifted ? TOON_DRAW_FEATURE_HAIR_SHIFT_TEXTURE : 0) | (state[DRAW_STATE_ALPHA_CUTOFF] > 0 ? TOON_DRAW_FEATURE_ALPHA_TEST : 0) | (state[DRAW_STATE_LOD_FADE] < 1 ? TOON_DRAW_FEATURE_LOD_FADE : 0) | (readShadeGradeStrength(options) > 0 ? TOON_DRAW_FEATURE_SHADE_GRADE : 0) | (readMaximumBrightness(options) > 0 ? TOON_DRAW_FEATURE_MAXIMUM_BRIGHTNESS : 0) | (state[DRAW_STATE_VERTEX_SHADE_OFFSET_CHANNEL] >= 0 || state[DRAW_STATE_VERTEX_DIFFUSE_CHANNEL] >= 0 ? TOON_DRAW_FEATURE_VERTEX_SHADE : 0) | (state[DRAW_STATE_SUN_DIRECTION_OVERRIDE] !== null ? TOON_DRAW_FEATURE_SUN_OVERRIDE : 0) | (isRampRowControlled ? TOON_DRAW_FEATURE_RAMP_ROW_CONTROL : 0) | (isMatcapTransformed ? TOON_DRAW_FEATURE_MATCAP_TRANSFORM : 0) | (state[DRAW_STATE_MATCAP_NORMAL_TEXTURE] !== null ? TOON_DRAW_FEATURE_MATCAP_NORMAL_TEXTURE : 0) | (state[DRAW_STATE_HATCHING_TEXTURE] !== null ? TOON_DRAW_FEATURE_HATCHING : 0) | (state[DRAW_STATE_PARALLAX_SCALE] !== 0 ? TOON_DRAW_FEATURE_PARALLAX : 0) | (isEmissionAnimated ? TOON_DRAW_FEATURE_EMISSION_ANIMATION : 0) | (state[DRAW_STATE_DISSOLVE_AMOUNT] > 0 ? TOON_DRAW_FEATURE_DISSOLVE : 0);
+  state[DRAW_STATE_FEATURE_BITS] = (state[DRAW_STATE_BASE_COLOR_TEXTURE] !== null ? TOON_DRAW_FEATURE_BASE_TEXTURE : 0) | (state[DRAW_STATE_EMISSIVE_TEXTURE] !== null ? TOON_DRAW_FEATURE_EMISSIVE_TEXTURE : 0) | (state[DRAW_STATE_DECAL_TEXTURE] !== null ? TOON_DRAW_FEATURE_DECAL_TEXTURE : 0) | (state[DRAW_STATE_MATCAP_TEXTURE] !== null ? TOON_DRAW_FEATURE_MATCAP : 0) | (state[DRAW_STATE_ANGEL_RING_TEXTURE] !== null ? TOON_DRAW_FEATURE_ANGEL_RING : 0) | (options.receivesShadow !== false ? TOON_DRAW_FEATURE_SHADOW : 0) | (state[DRAW_STATE_NORMAL_TEXTURE] !== null ? TOON_DRAW_FEATURE_NORMAL_MAP : 0) | (state[DRAW_STATE_BOX_PROJECTION_SCALE] > 0 ? TOON_DRAW_FEATURE_BOX_PROJECTION : 0) | (state[DRAW_STATE_MASK_TEXTURE] !== null ? TOON_DRAW_FEATURE_MASK_TEXTURE : 0) | (state[DRAW_STATE_SHADE_COLOR_TEXTURE] !== null ? TOON_DRAW_FEATURE_SHADE_COLOR_TEXTURE : 0) | (state[DRAW_STATE_FACE_SHADOW_TEXTURE] !== null ? TOON_DRAW_FEATURE_FACE_SHADOW_TEXTURE : 0) | (state[DRAW_STATE_IS_HAIR_HIGHLIGHTED] ? TOON_DRAW_FEATURE_HAIR_HIGHLIGHT : 0) | (isHairShifted ? TOON_DRAW_FEATURE_HAIR_SHIFT_TEXTURE : 0) | (state[DRAW_STATE_ALPHA_CUTOFF] > 0 ? TOON_DRAW_FEATURE_ALPHA_TEST : 0) | (state[DRAW_STATE_LOD_FADE] < 1 ? TOON_DRAW_FEATURE_LOD_FADE : 0) | (readShadeGradeStrength(options) > 0 ? TOON_DRAW_FEATURE_SHADE_GRADE : 0) | (readMaximumBrightness(options) > 0 ? TOON_DRAW_FEATURE_MAXIMUM_BRIGHTNESS : 0) | (state[DRAW_STATE_VERTEX_SHADE_OFFSET_CHANNEL] >= 0 || state[DRAW_STATE_VERTEX_DIFFUSE_CHANNEL] >= 0 ? TOON_DRAW_FEATURE_VERTEX_SHADE : 0) | (state[DRAW_STATE_SUN_DIRECTION_OVERRIDE] !== null ? TOON_DRAW_FEATURE_SUN_OVERRIDE : 0) | (isRampRowControlled ? TOON_DRAW_FEATURE_RAMP_ROW_CONTROL : 0) | (isMatcapTransformed ? TOON_DRAW_FEATURE_MATCAP_TRANSFORM : 0) | (state[DRAW_STATE_MATCAP_NORMAL_TEXTURE] !== null ? TOON_DRAW_FEATURE_MATCAP_NORMAL_TEXTURE : 0) | (state[DRAW_STATE_HATCHING_TEXTURE] !== null ? TOON_DRAW_FEATURE_HATCHING : 0) | (state[DRAW_STATE_PARALLAX_SCALE] !== 0 ? TOON_DRAW_FEATURE_PARALLAX : 0) | (isEmissionAnimated ? TOON_DRAW_FEATURE_EMISSION_ANIMATION : 0) | (state[DRAW_STATE_DISSOLVE_AMOUNT] > 0 ? TOON_DRAW_FEATURE_DISSOLVE : 0) | (state[DRAW_STATE_SHADOW_EXTINCTION] > 0 ? TOON_DRAW_FEATURE_SHADOW_EXTINCTION : 0);
 }
 __name(writeDrawState, "writeDrawState");
 function writeMeshMaterialState(state, options, material) {
@@ -53649,6 +53990,11 @@ function readHatchingStrength(options) {
   return typeof hatchingStrength === "number" && System123.Number.isFinite(hatchingStrength) ? System123.Math.max(0, System123.Math.min(1, hatchingStrength)) : 1;
 }
 __name(readHatchingStrength, "readHatchingStrength");
+function readShadowExtinction(options) {
+  const shadowExtinction = options.shadowExtinction;
+  return typeof shadowExtinction === "number" && System123.Number.isFinite(shadowExtinction) ? System123.Math.max(0, shadowExtinction) : 0;
+}
+__name(readShadowExtinction, "readShadowExtinction");
 function readParallaxScale(options) {
   const parallaxScale = options.parallaxScale;
   return typeof parallaxScale === "number" && System123.Number.isFinite(parallaxScale) ? parallaxScale : 0;
@@ -53738,6 +54084,8 @@ var ToonRenderer = class extends Renderer3D {
   #shadowFilter;
   #isShadowEnabled;
   #isLocalShadowEnabled;
+  #isShadowExtinctionEnabled;
+  #isShadowExtinctionQualityFollowing;
   #isShadowFilterQualityFollowing;
   #isShadowEnabledQualityFollowing;
   #isLocalShadowEnabledQualityFollowing;
@@ -53810,6 +54158,8 @@ var ToonRenderer = class extends Renderer3D {
     this.#shadowFilter = ShadowFilter.pcf3x3;
     this.#isShadowEnabled = true;
     this.#isLocalShadowEnabled = true;
+    this.#isShadowExtinctionEnabled = true;
+    this.#isShadowExtinctionQualityFollowing = true;
     this.#isShadowFilterQualityFollowing = true;
     this.#isShadowEnabledQualityFollowing = true;
     this.#isLocalShadowEnabledQualityFollowing = true;
@@ -54277,6 +54627,21 @@ var ToonRenderer = class extends Renderer3D {
         }
       }
     }
+    if (options.characterShadow === true) {
+      const pairCount = requests.length;
+      for (let index = 0; index < pairCount; ++index) {
+        const request = requests[index];
+        if (request.featureMask < 0 || (request.featureMask & TOON_DRAW_FEATURE_SHADOW) === 0 || (request.featureMask & TOON_DRAW_FEATURE_CHARACTER_SHADOW) !== 0) {
+          continue;
+        }
+        const paired = System123.Object.assign({}, request, { featureMask: request.featureMask | TOON_DRAW_FEATURE_CHARACTER_SHADOW });
+        const key = requestKey(paired);
+        if (!keySet.has(key)) {
+          keySet.add(key);
+          requests.push(paired);
+        }
+      }
+    }
     const expandedCount = requests.length;
     for (let index = 0; index < expandedCount; ++index) {
       const request = requests[index];
@@ -54434,8 +54799,15 @@ var ToonRenderer = class extends Renderer3D {
       }
     }
   }
-  readFeatureMask(state, isMorphed = false) {
-    return state[DRAW_STATE_FEATURE_BITS] & ~this.#qualityDrawFeatureMask | (isMorphed ? TOON_DRAW_FEATURE_MORPH : 0);
+  readFeatureMask(state, isMorphed = false, isShadowReceived = this.readActiveShadowInput() !== null) {
+    const featureMask = state[DRAW_STATE_FEATURE_BITS] & ~this.#qualityDrawFeatureMask | (isMorphed ? TOON_DRAW_FEATURE_MORPH : 0);
+    if ((featureMask & TOON_DRAW_FEATURE_SHADOW) === 0 || !isShadowReceived) {
+      return featureMask & ~TOON_DRAW_FEATURE_SHADOW_EXTINCTION;
+    }
+    const shadowMask = this.#isShadowExtinctionEnabled ? featureMask : featureMask & ~TOON_DRAW_FEATURE_SHADOW_EXTINCTION;
+    const shadowInput = this.readActiveShadowInput();
+    const isCharacterShadow = shadowInput !== null ? shadowInput.characterInput !== null : state[DRAW_STATE_RECEIVES_CHARACTER_SHADOW];
+    return isCharacterShadow ? shadowMask | TOON_DRAW_FEATURE_CHARACTER_SHADOW : shadowMask;
   }
   readSolidVariant(programSet, material, instanceLayout, featureMask, lightFeatureMask) {
     if (isFullFeatureMask(featureMask, lightFeatureMask) || programSet.isShared === true) {
@@ -54478,7 +54850,7 @@ var ToonRenderer = class extends Renderer3D {
       }
       solidProgram.finishBuild();
       this.prepareSolidProgram(solidProgram, isAmbientOcclusion);
-      entry = { program: solidProgram, kind: ToonProgramKind.solid, lightSet: null, lightVersion: -1, isShadowDepthRead: (lightFeatureMask & TOON_LIGHT_FEATURE_SHADOW_COMPARE) === 0, featureMask, lightFeatureMask };
+      entry = { program: solidProgram, kind: ToonProgramKind.solid, lightSet: null, lightVersion: -1, isShadowDepthRead: (lightFeatureMask & TOON_LIGHT_FEATURE_SHADOW_COMPARE) === 0 || (featureMask & TOON_DRAW_FEATURE_SHADOW_EXTINCTION) !== 0, featureMask, lightFeatureMask };
     } catch (error) {
       if (isFallbackReady) {
         System123.console.error(`ToonRenderer: \uAE30\uB2A5 \uAC08\uB798 ${featureMask}/${lightFeatureMask} \uC758 \uBAB8 \uC170\uC774\uB354\uB97C \uC9D3\uC9C0 \uBABB\uD574 \uAE30\uBCF8 \uBAB8 \uC170\uC774\uB354\uB85C \uADF8\uB9BD\uB2C8\uB2E4.`, error);
@@ -55074,6 +55446,39 @@ var ToonRenderer = class extends Renderer3D {
     }
     return shadowInput.filterSettings;
   }
+  readCharacterLightElements(characterInput) {
+    if (!this.isRelativePass()) {
+      return characterInput.lightViewProjectionMatrix.getElements();
+    }
+    const renderOrigin = this.getRenderOrigin();
+    const relativeOrigin = characterInput.relativeOrigin;
+    if (relativeOrigin === null || relativeOrigin[0] !== renderOrigin[0] || relativeOrigin[1] !== renderOrigin[1] || relativeOrigin[2] !== renderOrigin[2]) {
+      characterInput.relativeElements = createRelativeLightViewProjectionMatrix(characterInput.lightBasis, renderOrigin).getElements();
+      characterInput.relativeOrigin = [renderOrigin[0], renderOrigin[1], renderOrigin[2]];
+    }
+    return characterInput.relativeElements;
+  }
+  uploadShadowRegionUniforms(shaderProgram, isCharacterReceived, shadowExtinction) {
+    const shadowInput = this.readActiveShadowInput();
+    if (shadowInput === null) {
+      return;
+    }
+    const characterInput = shadowInput.characterInput;
+    if (characterInput !== null) {
+      const regions = characterInput.regions;
+      const bias = this.readShadowInputBias(characterInput);
+      const filterSettings = this.readShadowInputFilterSettings(characterInput);
+      this.writeUniformMatrix4(shaderProgram, "characterLightViewProjectionMatrix", this.readCharacterLightElements(characterInput));
+      this.writeUniformFloats(shaderProgram, "characterShadowBias", 4, bias[0], bias[1], bias[2], bias[3]);
+      this.writeUniformFloats(shaderProgram, "sceneShadowRegion", 4, regions[0], regions[1], regions[2], regions[3]);
+      this.writeUniformFloats(shaderProgram, "characterShadowRegion", 4, regions[4], regions[5], regions[6], regions[7]);
+      this.writeUniformFloats(shaderProgram, "characterShadowSettings", 2, isCharacterReceived ? 1 : 0, 1 / characterInput.resolution);
+      this.writeUniformFloats(shaderProgram, "characterShadowFilterSettings", 4, filterSettings[0], filterSettings[1], filterSettings[2], filterSettings[3]);
+    }
+    if (shadowExtinction > 0) {
+      this.writeUniformFloats(shaderProgram, "shadowExtinctionScale", 2, shadowExtinction * shadowInput.depthRange, characterInput !== null ? shadowExtinction * characterInput.depthRange : 0);
+    }
+  }
   uploadLightUniforms(entry, lightSet, removedLightMask = 0, bakedLightMask = 0) {
     const renderOrigin = this.getRenderOrigin();
     if (entry.lightSet === lightSet && entry.lightVersion === lightSet.getVersion() && entry.lightOrigin === renderOrigin && entry.lightRemovedMask === removedLightMask && entry.lightBakedMask === bakedLightMask) {
@@ -55336,7 +55741,7 @@ var ToonRenderer = class extends Renderer3D {
       return mask;
     }
     if ((bakedLightMask & BAKED_SUN_BIT) !== 0) {
-      mask &= ~(table.shadow | table.softShadow | table.shadowCompare);
+      mask &= ~(table.shadow | table.softShadow | table.shadowCompare | table.characterShadow);
     }
     if ((bakedLightMask & BAKED_FILL_BIT) !== 0) {
       mask &= ~table.fillLight;
@@ -55868,6 +56273,9 @@ var ToonRenderer = class extends Renderer3D {
     if (isDissolved) {
       this.uploadDissolveUniforms(solidProgram, state, options);
     }
+    if ((featureMask & (TOON_DRAW_FEATURE_CHARACTER_SHADOW | TOON_DRAW_FEATURE_SHADOW_EXTINCTION)) !== 0) {
+      this.uploadShadowRegionUniforms(solidProgram, state[DRAW_STATE_RECEIVES_CHARACTER_SHADOW], state[DRAW_STATE_SHADOW_EXTINCTION]);
+    }
     const materialBlock = this.readEntryMaterialBlock(drawEntry, options);
     this.bindMaterialBlock(removedDrawMask !== 0 ? this.readMaskedMaterialBlock(materialBlock, removedDrawMask) : materialBlock);
     const baseColorTexture = state[DRAW_STATE_BASE_COLOR_TEXTURE];
@@ -55934,7 +56342,7 @@ var ToonRenderer = class extends Renderer3D {
     let table = this.#meshShaderTables.get(shader);
     if (table === void 0) {
       table = { alphaTest: shader.readMaterialKeywordBit("alphaTest"), samplerUnitTable: new System123.Map([["shadowTexture", SHADOW_TEXTURE_UNIT], ["localShadowTexture", LOCAL_SHADOW_TEXTURE_UNIT], [TOON_AMBIENT_OCCLUSION_SAMPLER_NAME, AMBIENT_OCCLUSION_TEXTURE_UNIT], [ENVIRONMENT_REFLECTION_SAMPLER_NAME, ENVIRONMENT_REFLECTION_TEXTURE_UNIT], [REFLECTION_PROBE_SAMPLER_NAME, REFLECTION_PROBE_TEXTURE_UNIT], [LIGHTMAP_SAMPLER_NAME, LIGHTMAP_TEXTURE_UNIT], [LIGHTMAP_DIRECTION_SAMPLER_NAME, LIGHTMAP_DIRECTION_TEXTURE_UNIT]]) };
-      for (const name of ["shadow", "softShadow", "shadowCompare", "pointLights", "localShadow", "fillLight", "fog", "environmentReflection", "reflectionProbe", "reflectionProbeBlending", "reflectionProbeBoxProjection", "lightmap", "lightmapDirection", "lightmapBicubic"]) {
+      for (const name of ["shadow", "softShadow", "shadowCompare", "pointLights", "localShadow", "fillLight", "fog", "environmentReflection", "reflectionProbe", "reflectionProbeBlending", "reflectionProbeBoxProjection", "lightmap", "lightmapDirection", "lightmapBicubic", "characterShadow"]) {
         table[name] = shader.readSceneKeywordBit(name);
       }
       let unitIndex = 0;
@@ -55965,6 +56373,7 @@ var ToonRenderer = class extends Renderer3D {
       sceneKeywordMask |= table.shadow;
       sceneKeywordMask |= this.#shadowFilter !== ShadowFilter.hard ? table.softShadow : 0;
       sceneKeywordMask |= this.#shadowFilter !== ShadowFilter.pcss16 && this.#shadowFilter !== ShadowFilter.pcss32 ? table.shadowCompare : 0;
+      sceneKeywordMask |= this.readActiveShadowInput().characterInput !== null ? table.characterShadow : 0;
     }
     if (lightEnvironment.getPointLightCount() > 0) {
       sceneKeywordMask |= table.pointLights;
@@ -56206,6 +56615,9 @@ var ToonRenderer = class extends Renderer3D {
     if (isShadowReceived) {
       this.bindTexture2D(SHADOW_TEXTURE_UNIT, this.readActiveShadowInput().depthTexture);
     }
+    if ((sceneKeywordMask & table.characterShadow) !== 0) {
+      this.uploadShadowRegionUniforms(shaderProgram, state[DRAW_STATE_RECEIVES_CHARACTER_SHADOW], 0);
+    }
     if ((sceneKeywordMask & table.localShadow) !== 0) {
       this.bindTexture2D(LOCAL_SHADOW_TEXTURE_UNIT, this.readActiveLocalShadowInput().depthTexture);
     }
@@ -56292,7 +56704,7 @@ var ToonRenderer = class extends Renderer3D {
     const sceneKeywordMaskList = [sceneKeywordMask];
     if (this.#isShadowEnabled && item.options.receivesShadow !== false && material.getReceivesShadow() && (sceneKeywordMask & table.shadow) === 0 && table.shadow !== 0) {
       const isPcss = this.#shadowFilter === ShadowFilter.pcss16 || this.#shadowFilter === ShadowFilter.pcss32;
-      sceneKeywordMaskList.push(sceneKeywordMask | table.shadow | (this.#shadowFilter !== ShadowFilter.hard ? table.softShadow : 0) | (isPcss ? 0 : table.shadowCompare));
+      sceneKeywordMaskList.push(sceneKeywordMask | table.shadow | (this.#shadowFilter !== ShadowFilter.hard ? table.softShadow : 0) | (isPcss ? 0 : table.shadowCompare) | (state[DRAW_STATE_RECEIVES_CHARACTER_SHADOW] ? table.characterShadow : 0));
     }
     if (table.reflectionProbe !== 0 && lightEnvironment.getReflectionProbes() !== null && lightEnvironment.isReflectionEnabled()) {
       const isBlending = lightEnvironment.isReflectionProbeBlending();
@@ -56313,7 +56725,7 @@ var ToonRenderer = class extends Renderer3D {
         }
       }
       const isDefaultDepth = !isAlphaTested && instanceLayout === null && !isMorphed && !isLodFaded && material.getVertexChunk() === "" && shader.getName().startsWith("vanilla/");
-      if (item.castsShadow && !item.isTransparent && !isDefaultDepth) {
+      if ((item.castsShadow || item.castsCharacterShadow) && !item.isTransparent && !isDefaultDepth) {
         const alphaKeywordMask = shader.readMaterialKeywordBit("baseTexture") | shader.readMaterialKeywordBit("opacityTexture");
         requestList.push({ request: this.createMeshProgramRequest(shader, material, instanceLayout, ShaderPass.shadowCaster, isMorphed, isLodFaded, isAlphaTested, false, isAlphaTested ? materialKeywordMask & alphaKeywordMask : 0, 0), material });
       }
@@ -56466,7 +56878,12 @@ var ToonRenderer = class extends Renderer3D {
     const normalBias = shadowMap.getNormalBias();
     const biasRadius = readShadowFilterRadius(this.#shadowFilter);
     const lightAngularRadius = typeof shadowMap.getLightAngularRadius === "function" ? shadowMap.getLightAngularRadius() : void 0;
-    this.#shadowInput = { shadowMap, depthTexture: shadowMap.getDepthTexture(), lightViewProjectionMatrix, lightBasis: shadowMap.getLightBasis(), resolution, strength, depthBias, normalBias, bias: readShadowBias(lightViewProjectionMatrix, resolution, depthBias, normalBias, biasRadius), biasRadius, lightAngularRadius, filterSettings: null, filterSettingsFilter: null };
+    this.#shadowInput = { shadowMap, depthTexture: shadowMap.getDepthTexture(), lightViewProjectionMatrix, lightBasis: shadowMap.getLightBasis(), resolution, strength, depthBias, normalBias, bias: readShadowBias(lightViewProjectionMatrix, resolution, depthBias, normalBias, biasRadius), biasRadius, lightAngularRadius, filterSettings: null, filterSettingsFilter: null, depthRange: readShadowDepthRange(lightViewProjectionMatrix), characterInput: null };
+    const characterResolution = typeof shadowMap.getCharacterResolution === "function" ? shadowMap.getCharacterResolution() : 0;
+    if (characterResolution > 0) {
+      const characterMatrix = shadowMap.getCharacterLightViewProjectionMatrix();
+      this.#shadowInput.characterInput = { lightViewProjectionMatrix: characterMatrix, lightBasis: shadowMap.getCharacterLightBasis(), resolution: characterResolution, depthBias, normalBias, bias: readShadowBias(characterMatrix, characterResolution, depthBias, normalBias, biasRadius), biasRadius, lightAngularRadius, filterSettings: null, filterSettingsFilter: null, depthRange: readShadowDepthRange(characterMatrix), regions: shadowMap.readShadowRegions(), relativeElements: null, relativeOrigin: null };
+    }
   }
   setShadowFilter(shadowFilter) {
     this.#isShadowFilterQualityFollowing = false;
@@ -56510,6 +56927,13 @@ var ToonRenderer = class extends Renderer3D {
   }
   isLocalShadowEnabled() {
     return this.#isLocalShadowEnabled;
+  }
+  setShadowExtinctionEnabled(isEnabled) {
+    this.#isShadowExtinctionQualityFollowing = false;
+    this.#isShadowExtinctionEnabled = isEnabled === true;
+  }
+  isShadowExtinctionEnabled() {
+    return this.#isShadowExtinctionEnabled;
   }
   setFeatureQualityMask(featureMask) {
     this.#isFeatureMaskQualityFollowing = false;
@@ -56558,6 +56982,10 @@ var ToonRenderer = class extends Renderer3D {
         this.#isLocalShadowEnabledQualityFollowing = isFollowingValue;
         break;
       }
+      case QualityItem.shadowPenetration: {
+        this.#isShadowExtinctionQualityFollowing = isFollowingValue;
+        break;
+      }
       case QualityItem.toonFeatureMask: {
         this.#isFeatureMaskQualityFollowing = isFollowingValue;
         break;
@@ -56585,6 +57013,9 @@ var ToonRenderer = class extends Renderer3D {
       case QualityItem.localShadowEnabled: {
         return this.#isLocalShadowEnabledQualityFollowing;
       }
+      case QualityItem.shadowPenetration: {
+        return this.#isShadowExtinctionQualityFollowing;
+      }
       case QualityItem.toonFeatureMask: {
         return this.#isFeatureMaskQualityFollowing;
       }
@@ -56598,7 +57029,7 @@ var ToonRenderer = class extends Renderer3D {
   }
   followQualitySettings() {
     this.#lightSet.followQualitySettings();
-    if (!this.#isShadowEnabledQualityFollowing && !this.#isShadowFilterQualityFollowing && !this.#isLocalShadowEnabledQualityFollowing && !this.#isFeatureMaskQualityFollowing) {
+    if (!this.#isShadowEnabledQualityFollowing && !this.#isShadowFilterQualityFollowing && !this.#isLocalShadowEnabledQualityFollowing && !this.#isShadowExtinctionQualityFollowing && !this.#isFeatureMaskQualityFollowing) {
       return;
     }
     const qualitySettings = readEngineQualitySettings();
@@ -56618,6 +57049,9 @@ var ToonRenderer = class extends Renderer3D {
     }
     if (this.#isLocalShadowEnabledQualityFollowing) {
       this.applyLocalShadowEnabled(qualitySettings.getValue(QualityItem.localShadowEnabled) === true);
+    }
+    if (this.#isShadowExtinctionQualityFollowing) {
+      this.#isShadowExtinctionEnabled = qualitySettings.getValue(QualityItem.shadowPenetration) === true;
     }
     if (this.#isFeatureMaskQualityFollowing) {
       this.applyFeatureQualityMask(qualitySettings.getValue(QualityItem.toonFeatureMask));
@@ -74878,7 +75312,9 @@ var DrawQueue3D = class {
       const material = state[DRAW_STATE_MATERIAL];
       item.shader = readItemShader(renderer, material);
       item.renderQueue = readItemRenderQueue(material, item.isTransparent, state[DRAW_STATE_ALPHA_CUTOFF] > 0 || state[DRAW_STATE_DISSOLVE_AMOUNT] > 0);
-      item.castsShadow = state[DRAW_STATE_CASTS_SHADOW] && (material === null || material.getCastsShadow()) && item.shader.hasPass(ShaderPass.shadowCaster);
+      const isShadowPassAvailable = (material === null || material.getCastsShadow()) && item.shader.hasPass(ShaderPass.shadowCaster);
+      item.castsShadow = state[DRAW_STATE_CASTS_SHADOW] && isShadowPassAvailable;
+      item.castsCharacterShadow = state[DRAW_STATE_CASTS_CHARACTER_SHADOW] && isShadowPassAvailable;
       item.drawsDepthNormals = !item.isTransparent && !item.isAfterPostProcess && item.shader.hasPass(ShaderPass.depthNormals);
       item.materialBlock = null;
       item.mirrorSign = 0;
@@ -74888,7 +75324,7 @@ var DrawQueue3D = class {
         item.mirrorSign = isMirrored >= 0 ? isMirrored : readMatrixDeterminant(item.modelMatrix.getElements()) < 0 ? 1 : 0;
       }
       item.alphaTestBlock = null;
-      if (!item.isTransparent && item.castsShadow && state[DRAW_STATE_ALPHA_CUTOFF] > 0) {
+      if (!item.isTransparent && (item.castsShadow || item.castsCharacterShadow) && state[DRAW_STATE_ALPHA_CUTOFF] > 0) {
         item.alphaTestBlock = item.materialBlock !== null ? item.materialBlock : renderer.readEntryMaterialBlock(entry, item.options);
       }
     }
@@ -74919,7 +75355,7 @@ var DrawQueue3D = class {
     const itemCount = this.#itemCount;
     let item = itemList[itemCount];
     if (item === void 0) {
-      item = { mesh: null, modelMatrix: null, instances: null, instanceBuffer: null, instanceCount: 0, options: null, drawItem: null, entry: null, heldEntry: null, heldRenderer: null, state: null, isTransparent: false, isAfterPostProcess: false, shader: null, renderQueue: 0, castsShadow: false, drawsDepthNormals: false, materialBlock: null, alphaTestBlock: null, mirrorSign: 0, isStaticCaster: false, depthPosition: { x: 0, y: 0, z: 0 }, depth: 0 };
+      item = { mesh: null, modelMatrix: null, instances: null, instanceBuffer: null, instanceCount: 0, options: null, drawItem: null, entry: null, heldEntry: null, heldRenderer: null, state: null, isTransparent: false, isAfterPostProcess: false, shader: null, renderQueue: 0, castsShadow: false, castsCharacterShadow: false, drawsDepthNormals: false, materialBlock: null, alphaTestBlock: null, mirrorSign: 0, isStaticCaster: false, depthPosition: { x: 0, y: 0, z: 0 }, depth: 0 };
       itemList.push(item);
     }
     item.mesh = mesh;
@@ -74960,7 +75396,8 @@ var DrawQueue3D = class {
         const instanceLayout = item.instanceBuffer !== null ? item.instanceBuffer.layout : null;
         const lightSet = state[DRAW_STATE_LIGHT_SET] !== null ? state[DRAW_STATE_LIGHT_SET] : renderer.getLightSet();
         const isBodyDrawn = state[DRAW_STATE_IS_BODY_DRAWN];
-        const isShadowAlphaTested = !item.isTransparent && !item.isAfterPostProcess && item.castsShadow && state[DRAW_STATE_ALPHA_CUTOFF] > 0;
+        const isShadowCaster = !item.isTransparent && !item.isAfterPostProcess && (item.castsShadow || item.castsCharacterShadow);
+        const isShadowAlphaTested = isShadowCaster && state[DRAW_STATE_ALPHA_CUTOFF] > 0;
         const mesh = item.mesh;
         const hasMorphTargets = mesh.morph !== void 0 && mesh.morph !== null;
         const isLodFaded = state[DRAW_STATE_LOD_FADE] < 1;
@@ -74969,7 +75406,6 @@ var DrawQueue3D = class {
           meshItemList.push(item);
         }
         const dissolveStateCount = !isMeshMaterial && (isDissolvePaired || state[DRAW_STATE_DISSOLVE_MODE] !== 0) ? 2 : 1;
-        const isShadowCaster = !item.isTransparent && !item.isAfterPostProcess && item.castsShadow;
         const hasOutline = state[DRAW_STATE_HAS_OUTLINE] && mesh.outlineVertexArray !== null;
         for (let variantState = 0; variantState < 2 * dissolveStateCount && !isMeshMaterial; ++variantState) {
           const isMorphed = variantState % 2 === 1;
@@ -74978,7 +75414,7 @@ var DrawQueue3D = class {
             continue;
           }
           const isShadowDissolved = isDissolved && isShadowCaster;
-          const variantMasks = renderer.applyDissolveFeatureBits(isBodyDrawn ? renderer.readFeatureMask(state, isMorphed) : -1, renderer.readOutlineFeatureMask(state, mesh), isDissolved, hasOutline);
+          const variantMasks = renderer.applyDissolveFeatureBits(isBodyDrawn ? renderer.readFeatureMask(state, isMorphed, renderer.isShadowEnabled()) : -1, renderer.readOutlineFeatureMask(state, mesh), isDissolved, hasOutline);
           const featureMask = variantMasks.featureMask;
           const outlineFeatureMask = variantMasks.outlineFeatureMask;
           const lightFeatureMask = isBodyDrawn ? renderer.readShadowFeatureMask(featureMask, renderer.readLightFeatureMask(lightSet, instanceLayout === null ? lightSet.getLightEnvironment().readLightmap(item.options.lightmapIndex) : null), renderer.isShadowEnabled()) : 0;
@@ -75160,7 +75596,14 @@ var DrawQueue3D = class {
     writeSplitValues(lightKey, 18, isCameraRelative ? shadowMap.getLightBasis().translation : ZERO_RENDER_ORIGIN);
     renderer.beginTrustedOptions();
     try {
-      this.drawShadowCasters(renderer, shadowMap.getShadowCache(), lightKey, shadowMap, null);
+      this.drawShadowCasters(renderer, shadowMap.getShadowCache(), lightKey, shadowMap, null, false);
+      if (shadowMap.getCharacterResolution() > 0) {
+        lightKey.set(shadowMap.getCharacterLightViewProjectionMatrix().getElements());
+        lightKey[16] = shadowMap.getCharacterResolution();
+        lightKey[17] = isCameraRelative ? 1 : 0;
+        writeSplitValues(lightKey, 18, isCameraRelative ? shadowMap.getCharacterLightBasis().translation : ZERO_RENDER_ORIGIN);
+        this.drawShadowCasters(renderer, shadowMap.getCharacterShadowCache(), lightKey, shadowMap, null, true);
+      }
     } finally {
       renderer.endTrustedOptions();
       FrameProfiler.endGpuScopeOn(webGL2RenderingContext);
@@ -75193,20 +75636,20 @@ var DrawQueue3D = class {
     FrameProfiler.beginGpuScopeOn(webGL2RenderingContext, "localShadowMap");
     renderer.beginTrustedOptions();
     try {
-      this.drawShadowCasters(renderer, shadowAtlas.getShadowCache(), lightKey, null, shadowAtlas);
+      this.drawShadowCasters(renderer, shadowAtlas.getShadowCache(), lightKey, null, shadowAtlas, false);
     } finally {
       renderer.endTrustedOptions();
       FrameProfiler.endGpuScopeOn(webGL2RenderingContext);
     }
   }
-  drawShadowCasters(renderer, shadowCache, lightKey, shadowMap, shadowAtlas) {
+  drawShadowCasters(renderer, shadowCache, lightKey, shadowMap, shadowAtlas, isCharacter) {
     this.resolveItems(renderer);
     const casterList = this.#casterList;
     const opaqueItemList = this.readOpaqueItemList();
     let casterCount = 0;
     for (let index = 0; index < opaqueItemList.length; ++index) {
       const item = opaqueItemList[index];
-      if (item.castsShadow) {
+      if (isCharacter ? item.castsCharacterShadow : item.castsShadow) {
         casterList[casterCount] = item;
         casterCount += 1;
       }
@@ -75217,7 +75660,7 @@ var DrawQueue3D = class {
       shadowCache.casterRecords.length = 0;
       shadowCache.lightKey = null;
       shadowCache.hasCache = false;
-      this.drawShadowPass(renderer, shadowCache, "live", casterList, shadowMap, shadowAtlas);
+      this.drawShadowPass(renderer, shadowCache, "live", casterList, shadowMap, shadowAtlas, isCharacter);
       return;
     }
     if (updateMode === ShadowUpdateMode.interval) {
@@ -75226,7 +75669,7 @@ var DrawQueue3D = class {
       if (isDue) {
         shadowCache.isUpdateRequested = false;
         shadowCache.hasCache = false;
-        this.drawShadowPass(renderer, shadowCache, "live", casterList, shadowMap, shadowAtlas);
+        this.drawShadowPass(renderer, shadowCache, "live", casterList, shadowMap, shadowAtlas, isCharacter);
       }
       return;
     }
@@ -75249,7 +75692,7 @@ var DrawQueue3D = class {
     let casterIndex = 0;
     for (let index = 0; index < this.#itemCount; ++index) {
       const item = itemList[index];
-      if (item.isTransparent || item.isAfterPostProcess || !item.castsShadow) {
+      if (item.isTransparent || item.isAfterPostProcess || !(isCharacter ? item.castsCharacterShadow : item.castsShadow)) {
         continue;
       }
       if (casterIndex >= recordList.length) {
@@ -75290,26 +75733,26 @@ var DrawQueue3D = class {
     setListLength(dynamicList, dynamicCount);
     if (isLightChanged) {
       shadowCache.hasCache = false;
-      this.drawShadowPass(renderer, shadowCache, "live", casterList, shadowMap, shadowAtlas);
+      this.drawShadowPass(renderer, shadowCache, "live", casterList, shadowMap, shadowAtlas, isCharacter);
       return;
     }
     if (isCacheStale || !shadowCache.hasCache && staticList.length > 0) {
       shadowCache.hasCache = staticList.length > 0;
       if (shadowCache.hasCache) {
-        this.drawShadowPass(renderer, shadowCache, "cache", staticList, shadowMap, shadowAtlas);
+        this.drawShadowPass(renderer, shadowCache, "cache", staticList, shadowMap, shadowAtlas, isCharacter);
       }
       shadowCache.isDepthCurrent = false;
     }
     if (dynamicList.length > 0) {
-      this.drawShadowPass(renderer, shadowCache, shadowCache.hasCache ? "copy" : "live", dynamicList, shadowMap, shadowAtlas);
+      this.drawShadowPass(renderer, shadowCache, shadowCache.hasCache ? "copy" : "live", dynamicList, shadowMap, shadowAtlas, isCharacter);
       return;
     }
     if (!shadowCache.isDepthCurrent) {
-      this.drawShadowPass(renderer, shadowCache, shadowCache.hasCache ? "copy" : "live", dynamicList, shadowMap, shadowAtlas);
+      this.drawShadowPass(renderer, shadowCache, shadowCache.hasCache ? "copy" : "live", dynamicList, shadowMap, shadowAtlas, isCharacter);
       shadowCache.isDepthCurrent = true;
     }
   }
-  drawShadowPass(renderer, shadowCache, renderTarget, itemList, shadowMap, shadowAtlas) {
+  drawShadowPass(renderer, shadowCache, renderTarget, itemList, shadowMap, shadowAtlas, isCharacter) {
     shadowCache.renderTarget = renderTarget;
     if (shadowAtlas !== null) {
       renderer.beginShadowAtlasPass(shadowAtlas);
@@ -75319,7 +75762,11 @@ var DrawQueue3D = class {
         this.drawCasterList(renderer, itemList);
       }
     } else {
-      renderer.beginShadowPass(shadowMap);
+      if (isCharacter) {
+        renderer.beginCharacterShadowPass(shadowMap);
+      } else {
+        renderer.beginShadowPass(shadowMap);
+      }
       this.drawCasterList(renderer, itemList);
     }
     renderer.endShadowPass();
