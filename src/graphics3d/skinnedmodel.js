@@ -2284,6 +2284,51 @@ export class SkinnedModel extends Object {
 				this.sampleAnimation(currentAnimation, this.#currentTime, 1);
 			}
 		}
+		this.#updateMatrices();
+	}
+
+	//==============================================================================
+	// 바깥에서 셈한 자세 걸기. (update 대신 부른다, 클립 시간은 흐르지 않고 월드/조인트 행렬까지 계산한다)
+	//==============================================================================
+	/**
+	 * @param { ArrayLike<number> } poseValues 노드마다 열 칸(이동 x y z, 회전 x y z w, 배율 x y z)을 노드 번호 차례로 이은 자세. (부모 기준, 모자란 노드는 기본 포즈, 조인트 회전 오프셋은 이 뒤에 곱한다)
+	 * @example <caption>첫 노드를 옆으로 1 옮긴 자세 걸기</caption>
+	 * import { SkinnedModel } from "./build/vanilla.js";
+	 *
+	 * const response = await fetch("examples/ancientmountain/assets/fox.glb");
+	 * const arrayBuffer = await response.arrayBuffer();
+	 * const glbChunks = SkinnedModel.readGlbChunks(arrayBuffer);
+	 * const skinnedModel = SkinnedModel.createWithoutShaderProgram();
+	 * skinnedModel.interpretContent(glbChunks.json, glbChunks.binaryBuffer);
+	 * const poseValues = [];
+	 * for (const node of skinnedModel.getNodeList()) {
+	 * 	const rotation = node.baseRotation;
+	 * 	poseValues.push(...node.baseTranslation, rotation.x, rotation.y, rotation.z, rotation.w, ...node.baseScale);
+	 * }
+	 * poseValues[0] += 1;
+	 * skinnedModel.applyPose(poseValues);
+	 * console.log(skinnedModel.getNodeList()[0].worldMatrix.getElements()[12]);
+	 */
+	applyPose(poseValues) {
+		const nodeList = this.getNodeList();
+		for (let nodeIndex = 0; nodeIndex < nodeList.length; ++nodeIndex) {
+			const node = nodeList[nodeIndex];
+			const offset = nodeIndex * 10;
+			const hasPose = offset + 10 <= poseValues.length;
+			for (let componentIndex = 0; componentIndex < 3; ++componentIndex) {
+				node.currentTranslation[componentIndex] = hasPose ? poseValues[offset + componentIndex] : node.baseTranslation[componentIndex];
+				node.currentScale[componentIndex] = hasPose ? poseValues[offset + 7 + componentIndex] : node.baseScale[componentIndex];
+			}
+			node.currentRotation = hasPose ? Quaternion.create(poseValues[offset + 3], poseValues[offset + 4], poseValues[offset + 5], poseValues[offset + 6]) : node.baseRotation;
+		}
+		this.#updateMatrices();
+	}
+
+	//==============================================================================
+	// 지금 노드 포즈로 행렬 갱신. (조인트 회전 오프셋 → 월드 행렬 → 조인트 행렬 → 모프 타깃 업로드)
+	//==============================================================================
+	#updateMatrices() {
+		const nodeList = this.getNodeList();
 
 		// 3. 조인트 회전 오프셋. (절차 포즈 가공)
 		for (const [nodeIndex, offsetRotation] of this.#jointRotationOffsets) {

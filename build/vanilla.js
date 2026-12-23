@@ -45404,6 +45404,24 @@ var SkinnedModel = class _SkinnedModel extends Object2 {
         this.sampleAnimation(currentAnimation, this.#currentTime, 1);
       }
     }
+    this.#updateMatrices();
+  }
+  applyPose(poseValues) {
+    const nodeList = this.getNodeList();
+    for (let nodeIndex = 0; nodeIndex < nodeList.length; ++nodeIndex) {
+      const node = nodeList[nodeIndex];
+      const offset = nodeIndex * 10;
+      const hasPose = offset + 10 <= poseValues.length;
+      for (let componentIndex = 0; componentIndex < 3; ++componentIndex) {
+        node.currentTranslation[componentIndex] = hasPose ? poseValues[offset + componentIndex] : node.baseTranslation[componentIndex];
+        node.currentScale[componentIndex] = hasPose ? poseValues[offset + 7 + componentIndex] : node.baseScale[componentIndex];
+      }
+      node.currentRotation = hasPose ? Quaternion.create(poseValues[offset + 3], poseValues[offset + 4], poseValues[offset + 5], poseValues[offset + 6]) : node.baseRotation;
+    }
+    this.#updateMatrices();
+  }
+  #updateMatrices() {
+    const nodeList = this.getNodeList();
     for (const [nodeIndex, offsetRotation] of this.#jointRotationOffsets) {
       const node = nodeList[nodeIndex];
       if (node) {

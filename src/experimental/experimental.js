@@ -52,4 +52,5 @@ export { JointType3D, DistanceJointDefinition3D, BallJointDefinition3D, HingeJoi
 export { WorldDefinition3D, ContactEvent3D, ContactHitEvent3D, SensorEvent3D, RayResult3D, ShapeCastResult3D, ClosestPointResult3D, PhysicsWorld3D } from "./physics3d/physicsworld3d.js";
 export { PhysicsDebugLine3D, PhysicsDebugContact3D, PhysicsDebugDraw3D } from "./physics3d/physicsdebugdraw3d.js";
 export { CharacterCollision3D, CharacterHit3D, CharacterController3D } from "./physics3d/charactercontroller3d.js";
+export * from "./animation3d/animation3dexports.js";
 export {};
