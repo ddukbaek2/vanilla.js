@@ -3,6 +3,7 @@
 // - Graphic.drawImageWithImageRectAndNineSlice 는 조각의 왼쪽 위만큼 원본 자리를 옮겨 아홉 조각을 나눈다. 그릴 자리와 크기는 그림 전체로 나눌 때와 같다.
 // - 조각이 null 이거나 비었으면 drawImageWithNineSlice 와 같은 원본 사각형 아홉을 넘긴다. (옛 함수는 새 함수를 비운 조각으로 부른다)
 // - 가로만, 세로만, 쪼개기 없음 갈래도 조각 안에서 나눈다.
+// - 이웃한 조각은 겹치지 않는다. (비치는 그림의 이음매가 두 번 칠해지지 않게)
 // - 러스트 판 짝: src/core/graphic.rs 의 draw_image_with_image_rect_and_nine_slice 와 그 안쪽 시험 nine_slice_image_rect_tests.
 //==============================================================================
 import { Rect } from "../../src/base/rect.js";
@@ -74,7 +75,17 @@ for (const [name, nineSlice] of sliceList) {
 // 가로세로 쪼개기의 첫 조각과 끝 조각 자리. (512x512 그림의 (256, 0, 128, 64) 조각, 두께 16)
 const cornerCalls = readCalls(atlasImage, position, size, frameRect, Rect.create(16, 16, 16, 16));
 checkEqual(cornerCalls.length, 9, "아홉 조각");
-checkEqual(cornerCalls[0], "256,0,16,16,10,20,17,17", "왼쪽 위 조각");
+checkEqual(cornerCalls[0], "256,0,16,16,10,20,16,16", "왼쪽 위 조각");
 checkEqual(cornerCalls[8], "368,48,16,16,394,68,16,16", "오른쪽 아래 조각");
+
+// 이웃한 조각은 겹치지 않고 경계를 나눠 갖는다. (그린 넓이의 합이 판의 넓이와 같다, 넓이 없는 조각은 넘기지 않는다)
+for (const [nineSlice, pieceCount] of [[Rect.create(16, 16, 16, 16), 9], [Rect.create(16, 0, 8, 0), 3], [Rect.create(0, 12, 0, 20), 3], [Rect.create(0, 0, 20, 20), 4], [Rect.create(0, 0, 0, 0), 1]]) {
+	const pieces = readWholeCalls(frameImage, position, size, nineSlice).map((call) => call.split(",").map(Number));
+	checkEqual(pieces.length, pieceCount, "조각 수");
+	checkEqual(pieces.reduce((sum, piece) => sum + piece[6] * piece[7], 0), 400 * 64, "그린 넓이의 합");
+	checkEqual(pieces.reduce((sum, piece) => sum + piece[2] * piece[3], 0), 128 * 64, "원본 넓이의 합");
+}
+// 판이 경계 두께의 합과 같으면 가운데 조각은 넓이가 없어 빠진다.
+checkEqual(readWholeCalls(frameImage, position, Vector2.create(32, 32), Rect.create(16, 16, 16, 16)).length, 4, "가운데 없는 판");
 
 finish("nineslicerect");

@@ -668,11 +668,19 @@ const BATCH_RETAINED_RANGE_LIMIT = 4; // 남긴 묶음 하나를 고쳐 올리�
 // 스크래치 버텍스 버퍼 용량. (버텍스 수)
 const VERTEX_CAPACITY = 4096;
 
-// 라운드 사각형 / 원의 코너 아크 분할 수.
+// 라운드 사각형의 코너 아크 분할 수. (화면에서 반지름이 작은 모서리, 큰 모서리는 readCornerSegmentCount 가 늘린다)
 const CORNER_SEGMENT_COUNT = 8;
+const CORNER_MAXIMUM_SEGMENT_COUNT = 64; // 코너 아크 분할 수 한도.
+const CORNER_SEGMENT_TOLERANCE = 0.15; // 코너 아크의 현과 호 사이에 받아들이는 가장 먼 거리. (화면 픽셀, 이보다 벌어지면 더 나눈다)
+
+// 폴리라인의 꺾인 곳에서 두 선분이 꼭짓점을 나눠 갖는 각도 한도. (꺾임 앞뒤 방향의 내적, 0 이면 90 도까지. 셈의 오차만큼 넘겨 잡는다)
+const POLYLINE_MITER_MINIMUM_COSINE = -1e-6;
+// 폴리라인에서 이 거리(제곱)보다 가까운 이웃 점은 한 점으로 본다. (라운드 사각형의 이웃 모서리가 맞닿을 때의 셈 오차)
+const POLYLINE_MINIMUM_SQUARED_DISTANCE = 1e-12;
 
 // 라운드 사각형 경로의 점 수. (코너 4개, 코너마다 분할 수 + 1)
 const ROUND_RECT_POSITION_COUNT = 4 * (CORNER_SEGMENT_COUNT + 1);
+const ROUND_RECT_MAXIMUM_POSITION_COUNT = 4 * (CORNER_MAXIMUM_SEGMENT_COUNT + 1);
 
 // 라운드 사각형 경로의 점마다 단위 원의 cos / sin. (우상 → 우하 → 좌하 → 좌상 코너, 각도가 늘 같으므로 처음에 한 번만 구한다)
 const ROUND_RECT_COSINE_TABLE = new System.Float64Array(ROUND_RECT_POSITION_COUNT);
@@ -688,8 +696,112 @@ for (let cornerIndex = 0; cornerIndex < 4; ++cornerIndex) {
 	}
 }
 
+//==============================================================================
+// 라운드 사각형 코너 아크의 분할 수. (현과 호 사이가 CORNER_SEGMENT_TOLERANCE 픽셀을 넘지 않게, 8 ~ 64)
+// - 화면에서 반지름이 31 픽셀쯤까지는 8 이라 작은 모서리는 늘 같은 점이다.
+//==============================================================================
+/**
+ * @param { number } deviceRadius 화면에서의 모서리 반지름. (픽셀)
+ * @returns { number } 분할 수.
+ */
+function readCornerSegmentCount(deviceRadius) {
+	if (!(deviceRadius > CORNER_SEGMENT_TOLERANCE)) {
+		return CORNER_SEGMENT_COUNT;
+	}
+	const halfStepRadian = Math.acos(1 - CORNER_SEGMENT_TOLERANCE / deviceRadius);
+	const segmentCount = Math.ceil((Math.PI / 4) / halfStepRadian);
+	return Math.min(Math.max(segmentCount, CORNER_SEGMENT_COUNT), CORNER_MAXIMUM_SEGMENT_COUNT);
+}
+
+// writePolylineMiter 가 고쳐 쓰는 꺾인 곳의 벌어짐. (x, y)
+const POLYLINE_MITER_DATA = new System.Float64Array(2);
+
+//==============================================================================
+// 폴리라인의 두 점이 한 점으로 볼 만큼 가까운지.
+//==============================================================================
+/**
+ * @param { Vector2 } firstPosition 점.
+ * @param { Vector2 } secondPosition 견줄 점.
+ * @returns { boolean } 가까우면 참.
+ */
+function isNearPosition(firstPosition, secondPosition) {
+	const deltaX = secondPosition.x - firstPosition.x;
+	const deltaY = secondPosition.y - firstPosition.y;
+	return deltaX * deltaX + deltaY * deltaY <= POLYLINE_MINIMUM_SQUARED_DISTANCE;
+}
+
+//==============================================================================
+// 폴리라인에서 겹친 이웃 점을 하나로 줄인 목록. (겹친 점이 없으면 받은 목록 그대로)
+//==============================================================================
+/**
+ * @param { Vector2[] } positions 선이 지날 점 목록.
+ * @param { boolean } isClosed 참이면 마지막 점과 첫 점이 겹칠 때 마지막 점도 뺀다.
+ * @returns { Vector2[] } 이웃한 점이 모두 떨어진 목록.
+ */
+function compactPolylinePositions(positions, isClosed) {
+	const positionCount = positions.length;
+	let isNearFound = isClosed && isNearPosition(positions[positionCount - 1], positions[0]);
+	for (let positionIndex = 1; positionIndex < positionCount && !isNearFound; ++positionIndex) {
+		isNearFound = isNearPosition(positions[positionIndex - 1], positions[positionIndex]);
+	}
+	if (!isNearFound) {
+		return positions;
+	}
+	const points = [positions[0]];
+	for (let positionIndex = 1; positionIndex < positionCount; ++positionIndex) {
+		if (!isNearPosition(points[points.length - 1], positions[positionIndex])) {
+			points.push(positions[positionIndex]);
+		}
+	}
+	while (isClosed && points.length > 1 && isNearPosition(points[points.length - 1], points[0])) {
+		points.pop();
+	}
+	return points;
+}
+
+//==============================================================================
+// 폴리라인의 꺾인 곳에서 두 선분이 나눠 갖는 꼭짓점의 벌어짐을 POLYLINE_MITER_DATA 에 적는다. (Canvas2D lineJoin miter 와 같은 자리)
+// - 이웃한 두 쿼드가 같은 꼭짓점을 써서 틈도 겹침도 없다. (비치는 색의 이음매가 짙어지지 않는다)
+// - 90 도 넘게 꺾이거나 선분이 짧아 안쪽 꼭짓점이 선분의 반을 넘으면 적지 않고 false 다. (그때는 두 선분을 반두께만큼 늘여 메운다)
+//==============================================================================
+/**
+ * @param { Vector2 } previousPosition 앞 점.
+ * @param { Vector2 } position 꺾인 점.
+ * @param { Vector2 } nextPosition 뒤 점.
+ * @param { number } halfSize 선 굵기의 반.
+ * @returns { boolean } 적었으면 참.
+ */
+function writePolylineMiter(previousPosition, position, nextPosition, halfSize) {
+	const previousX = position.x - previousPosition.x;
+	const previousY = position.y - previousPosition.y;
+	const nextX = nextPosition.x - position.x;
+	const nextY = nextPosition.y - position.y;
+	const previousLength = Math.sqrt(previousX * previousX + previousY * previousY);
+	const nextLength = Math.sqrt(nextX * nextX + nextY * nextY);
+	if (!(previousLength > 0) || !(nextLength > 0)) {
+		return false;
+	}
+	const previousDirectionX = previousX / previousLength;
+	const previousDirectionY = previousY / previousLength;
+	const nextDirectionX = nextX / nextLength;
+	const nextDirectionY = nextY / nextLength;
+	const cosine = previousDirectionX * nextDirectionX + previousDirectionY * nextDirectionY;
+	if (cosine < POLYLINE_MITER_MINIMUM_COSINE) {
+		return false;
+	}
+	const sine = previousDirectionX * nextDirectionY - previousDirectionY * nextDirectionX;
+	const innerLength = halfSize * Math.abs(sine) / (1 + cosine);
+	if (innerLength > Math.min(previousLength, nextLength) * 0.5 * (1 + 1e-6)) {
+		return false;
+	}
+	const scale = halfSize / (1 + cosine);
+	POLYLINE_MITER_DATA[0] = -(previousDirectionY + nextDirectionY) * scale;
+	POLYLINE_MITER_DATA[1] = (previousDirectionX + nextDirectionX) * scale;
+	return true;
+}
+
 // 라운드 사각형 경로 좌표를 적어 두고 고쳐 쓰는 칸. (x, y 차례)
-const ROUND_RECT_POSITION_DATA = new System.Float64Array(ROUND_RECT_POSITION_COUNT * 2);
+const ROUND_RECT_POSITION_DATA = new System.Float64Array(ROUND_RECT_MAXIMUM_POSITION_COUNT * 2);
 // 둥근 흐림 판 가리기의 덮임이 0 이 되는 화소 거리. (덮임 1 - smoothstep(-0.75, 0.75, 거리), 이 거리 이상인 화소는 깔지 않는다)
 const BACKDROP_BLUR_COVERAGE_EDGE_DISTANCE = 0.75;
 // 둥근 흐림 판을 떠 온 바탕과 섞어 까는 섞기 모드와 그 번호. (BackdropBlurRenderer.blendRoundRect, 바탕 쪽 계수가 0 이나 원본 알파인 다섯, 그림이 덮은 자리만 바꾼다)
@@ -698,7 +810,7 @@ const BACKDROP_BLUR_COVERAGE_BLEND_MODE_INDEX_TABLE = new System.Map([["source-i
 const ROUND_RECT_SPAN_INTERVAL_LIST = new System.Float64Array(2);
 
 // 선형 그러데이션 판의 점 수 한도. (둥근 사각형의 점에 색 멈춤 선 둘로 자를 때 늘어나는 둘을 더한 것)
-const GRADIENT_POLYGON_CAPACITY = ROUND_RECT_POSITION_COUNT + 2;
+const GRADIENT_POLYGON_CAPACITY = ROUND_RECT_MAXIMUM_POSITION_COUNT + 2;
 // 선형 그러데이션 판과 자른 띠를 적어 두고 고쳐 쓰는 칸. (점마다 x, y, 그러데이션 자리)
 const GRADIENT_SOURCE_POLYGON_DATA = new System.Float64Array(GRADIENT_POLYGON_CAPACITY * 3);
 const GRADIENT_LOWER_POLYGON_DATA = new System.Float64Array(GRADIENT_POLYGON_CAPACITY * 3);
@@ -5179,7 +5291,8 @@ export class Graphic extends Object {
 
 	//==============================================================================
 	// 폴리라인 출력. (세그먼트별 두께 확장 쿼드)
-	// - 내부 조인트는 반두께 연장으로 이음새를 메운다.
+	// - 꺾인 곳은 이웃한 두 쿼드가 꼭짓점을 나눠 가져 틈도 겹침도 없다. (비치는 색의 이음매가 짙어지지 않는다, writePolylineMiter)
+	//   90 도 넘게 꺾이거나 굵기에 견줘 선분이 짧은 곳만 반두께 연장으로 이음새를 메운다. (그 자리는 겹친다)
 	// - 정점 버퍼가 차면 쌓인 것을 그리고 비운 뒤 이어 적는다. (점이 많아도 선분을 버리지 않는다)
 	//==============================================================================
 	/**
@@ -5196,29 +5309,49 @@ export class Graphic extends Object {
 		const strokeColor = this.getStrokeColor();
 		const whiteTexture = this.getWhiteTexture();
 		const vertexData = this.getVertexData();
-		const segmentCount = isClosed ? positions.length : positions.length - 1;
+		const points = compactPolylinePositions(positions, isClosed);
+		const pointCount = points.length;
+		if (pointCount < 2) {
+			return;
+		}
+		// 두 점의 닫힌 선은 같은 자리를 오가므로 양 끝을 늘인 선분 하나로 그린다.
+		const segmentCount = isClosed && pointCount > 2 ? pointCount : pointCount - 1;
 		let offset = 0;
 		let vertexCount = 0;
 		for (let segmentIndex = 0; segmentIndex < segmentCount; ++segmentIndex) {
-			const startPosition = positions[segmentIndex];
-			const endPosition = positions[(segmentIndex + 1) % positions.length];
+			const startPosition = points[segmentIndex];
+			const endPosition = points[(segmentIndex + 1) % pointCount];
 			const deltaX = endPosition.x - startPosition.x;
 			const deltaY = endPosition.y - startPosition.y;
 			const length = Math.sqrt(deltaX * deltaX + deltaY * deltaY);
-			if (length <= 0) {
-				continue;
-			}
-
 			const directionX = deltaX / length;
 			const directionY = deltaY / length;
-			const normalX = -directionY * halfSize;
-			const normalY = directionX * halfSize;
 
-			// 내부 조인트 이음새 메움. (열린 선의 양 끝은 연장하지 않음)
-			const hasStartJoint = isClosed || segmentIndex > 0;
-			const hasEndJoint = isClosed || segmentIndex < segmentCount - 1;
-			const startExtension = hasStartJoint ? halfSize : 0;
-			const endExtension = hasEndJoint ? halfSize : 0;
+			// 양 끝에서 선 가운데로부터 벌어지는 거리와 선 방향으로 늘이는 길이. (꺾인 곳은 이웃 선분과 같은 꼭짓점을 쓰고, 많이 꺾이면 반두께만큼 늘여 메운다)
+			let startOffsetX = -directionY * halfSize;
+			let startOffsetY = directionX * halfSize;
+			let endOffsetX = startOffsetX;
+			let endOffsetY = startOffsetY;
+			let startExtension = 0;
+			let endExtension = 0;
+			if (isClosed || segmentIndex > 0) {
+				if (writePolylineMiter(points[(segmentIndex + pointCount - 1) % pointCount], startPosition, endPosition, halfSize)) {
+					startOffsetX = POLYLINE_MITER_DATA[0];
+					startOffsetY = POLYLINE_MITER_DATA[1];
+				}
+				else {
+					startExtension = halfSize;
+				}
+			}
+			if (isClosed || segmentIndex < segmentCount - 1) {
+				if (writePolylineMiter(startPosition, endPosition, points[(segmentIndex + 2) % pointCount], halfSize)) {
+					endOffsetX = POLYLINE_MITER_DATA[0];
+					endOffsetY = POLYLINE_MITER_DATA[1];
+				}
+				else {
+					endExtension = halfSize;
+				}
+			}
 			const extendedStartX = startPosition.x - directionX * startExtension;
 			const extendedStartY = startPosition.y - directionY * startExtension;
 			const extendedEndX = endPosition.x + directionX * endExtension;
@@ -5230,28 +5363,28 @@ export class Graphic extends Object {
 				offset = 0;
 				vertexCount = 0;
 			}
-			vertexData[offset++] = extendedStartX + normalX;
-			vertexData[offset++] = extendedStartY + normalY;
+			vertexData[offset++] = extendedStartX + startOffsetX;
+			vertexData[offset++] = extendedStartY + startOffsetY;
 			vertexData[offset++] = 0.5;
 			vertexData[offset++] = 0.5;
-			vertexData[offset++] = extendedEndX + normalX;
-			vertexData[offset++] = extendedEndY + normalY;
+			vertexData[offset++] = extendedEndX + endOffsetX;
+			vertexData[offset++] = extendedEndY + endOffsetY;
 			vertexData[offset++] = 0.5;
 			vertexData[offset++] = 0.5;
-			vertexData[offset++] = extendedStartX - normalX;
-			vertexData[offset++] = extendedStartY - normalY;
+			vertexData[offset++] = extendedStartX - startOffsetX;
+			vertexData[offset++] = extendedStartY - startOffsetY;
 			vertexData[offset++] = 0.5;
 			vertexData[offset++] = 0.5;
-			vertexData[offset++] = extendedStartX - normalX;
-			vertexData[offset++] = extendedStartY - normalY;
+			vertexData[offset++] = extendedStartX - startOffsetX;
+			vertexData[offset++] = extendedStartY - startOffsetY;
 			vertexData[offset++] = 0.5;
 			vertexData[offset++] = 0.5;
-			vertexData[offset++] = extendedEndX + normalX;
-			vertexData[offset++] = extendedEndY + normalY;
+			vertexData[offset++] = extendedEndX + endOffsetX;
+			vertexData[offset++] = extendedEndY + endOffsetY;
 			vertexData[offset++] = 0.5;
 			vertexData[offset++] = 0.5;
-			vertexData[offset++] = extendedEndX - normalX;
-			vertexData[offset++] = extendedEndY - normalY;
+			vertexData[offset++] = extendedEndX - endOffsetX;
+			vertexData[offset++] = extendedEndY - endOffsetY;
 			vertexData[offset++] = 0.5;
 			vertexData[offset++] = 0.5;
 			vertexCount += 6;
@@ -5308,9 +5441,9 @@ export class Graphic extends Object {
 	 * @returns { Vector2[] } 경로의 점 목록. (새 배열)
 	 */
 	buildRoundRectPositions(rect, roundSize) {
-		this.writeRoundRectPositionData(rect, roundSize);
+		const positionCount = this.writeRoundRectPositionData(rect, roundSize, CORNER_SEGMENT_COUNT);
 		const positions = [];
-		for (let positionIndex = 0; positionIndex < ROUND_RECT_POSITION_COUNT; ++positionIndex) {
+		for (let positionIndex = 0; positionIndex < positionCount; ++positionIndex) {
 			const positionX = ROUND_RECT_POSITION_DATA[positionIndex * 2];
 			const positionY = ROUND_RECT_POSITION_DATA[positionIndex * 2 + 1];
 			positions.push(Vector2.create(positionX, positionY));
@@ -5320,18 +5453,25 @@ export class Graphic extends Object {
 
 	//==============================================================================
 	// 라운드 사각형 경로 좌표를 ROUND_RECT_POSITION_DATA 에 적는다. (시계 방향, 볼록 다각형, x, y 차례)
-	// - 점마다의 cos / sin 은 처음에 구해 둔 표를 쓴다.
+	// - 분할 수가 처음 값(8)이면 점마다의 cos / sin 은 처음에 구해 둔 표를 쓴다.
 	//==============================================================================
 	/**
+	 * @private
 	 * @param { Rect } rect 사각형.
 	 * @param { number } roundSize 모서리 반지름. (짧은 변의 반을 넘으면 반으로 자른다)
+	 * @param { number } [cornerSegmentCount] 코너마다의 분할 수. (주지 않으면 화면에서의 반지름을 따른다, readCornerSegmentCount)
+	 * @returns { number } 적은 점 수. (코너 4 개 x (분할 수 + 1))
 	 */
-	writeRoundRectPositionData(rect, roundSize) {
+	writeRoundRectPositionData(rect, roundSize, cornerSegmentCount = undefined) {
 		const leftX = rect.position.x;
 		const topY = rect.position.y;
 		const rightX = leftX + rect.size.x;
 		const bottomY = topY + rect.size.y;
 		const clampedRoundSize = Math.min(roundSize, Math.min(Math.abs(rect.size.x), Math.abs(rect.size.y)) / 2);
+		if (cornerSegmentCount === undefined) {
+			cornerSegmentCount = readCornerSegmentCount(clampedRoundSize * this.#transformMatrix.getMaximumScale());
+		}
+		const isTableUsed = cornerSegmentCount === CORNER_SEGMENT_COUNT;
 
 		// 코너 중심 4개. (우상 → 우하 → 좌하 → 좌상)
 		const rightCenterX = rightX - clampedRoundSize;
@@ -5347,12 +5487,24 @@ export class Graphic extends Object {
 			if (cornerIndex === 1 || cornerIndex === 2) {
 				centerY = bottomCenterY;
 			}
-			for (let segmentIndex = 0; segmentIndex <= CORNER_SEGMENT_COUNT; ++segmentIndex) {
-				const positionIndex = cornerIndex * (CORNER_SEGMENT_COUNT + 1) + segmentIndex;
-				ROUND_RECT_POSITION_DATA[positionIndex * 2] = centerX + ROUND_RECT_COSINE_TABLE[positionIndex] * clampedRoundSize;
-				ROUND_RECT_POSITION_DATA[positionIndex * 2 + 1] = centerY + ROUND_RECT_SINE_TABLE[positionIndex] * clampedRoundSize;
+			for (let segmentIndex = 0; segmentIndex <= cornerSegmentCount; ++segmentIndex) {
+				const positionIndex = cornerIndex * (cornerSegmentCount + 1) + segmentIndex;
+				let cosine = 0;
+				let sine = 0;
+				if (isTableUsed) {
+					cosine = ROUND_RECT_COSINE_TABLE[positionIndex];
+					sine = ROUND_RECT_SINE_TABLE[positionIndex];
+				}
+				else {
+					const radian = ROUND_RECT_CORNER_START_RADIAN_LIST[cornerIndex] + (Math.PI / 2) * (segmentIndex / cornerSegmentCount);
+					cosine = Math.cos(radian);
+					sine = Math.sin(radian);
+				}
+				ROUND_RECT_POSITION_DATA[positionIndex * 2] = centerX + cosine * clampedRoundSize;
+				ROUND_RECT_POSITION_DATA[positionIndex * 2 + 1] = centerY + sine * clampedRoundSize;
 			}
 		}
+		return 4 * (cornerSegmentCount + 1);
 	}
 
 	//==============================================================================
@@ -5410,9 +5562,9 @@ export class Graphic extends Object {
 	drawRoundRect(rect, roundSize) {
 		if (roundSize > 0) {
 			// 점 배열을 만들지 않고 적어 둔 좌표로 바로 그린다.
-			this.writeRoundRectPositionData(rect, roundSize);
+			const positionCount = this.writeRoundRectPositionData(rect, roundSize);
 			const fillColor = this.getFillColor();
-			this.drawRoundRectPositionData(fillColor);
+			this.drawRoundRectPositionData(fillColor, positionCount);
 		}
 		else {
 			this.drawRect(rect);
@@ -5423,15 +5575,17 @@ export class Graphic extends Object {
 	// ROUND_RECT_POSITION_DATA 에 적힌 라운드 사각형 채움 출력. (첫 점 기준 팬 분할, drawConvexPolygon 과 같은 삼각형)
 	//==============================================================================
 	/**
+	 * @private
 	 * @param { Color } color 칠할 색.
+	 * @param { number } positionCount 적힌 점 수. (writeRoundRectPositionData 의 돌려줌)
 	 */
-	drawRoundRectPositionData(color) {
+	drawRoundRectPositionData(color, positionCount) {
 		const vertexData = this.getVertexData();
 		let offset = 0;
 		let vertexCount = 0;
 		const firstX = ROUND_RECT_POSITION_DATA[0];
 		const firstY = ROUND_RECT_POSITION_DATA[1];
-		for (let positionIndex = 1; positionIndex < ROUND_RECT_POSITION_COUNT - 1; ++positionIndex) {
+		for (let positionIndex = 1; positionIndex < positionCount - 1; ++positionIndex) {
 			if ((vertexCount + 3) * FLOATS_PER_VERTEX > vertexData.length) {
 				break;
 			}
@@ -5522,12 +5676,11 @@ export class Graphic extends Object {
 		const sourceData = GRADIENT_SOURCE_POLYGON_DATA;
 		let sourceCount = 0;
 		if (roundSize > 0) {
-			this.writeRoundRectPositionData(rect, roundSize);
-			for (let positionIndex = 0; positionIndex < ROUND_RECT_POSITION_COUNT; ++positionIndex) {
+			sourceCount = this.writeRoundRectPositionData(rect, roundSize);
+			for (let positionIndex = 0; positionIndex < sourceCount; ++positionIndex) {
 				sourceData[positionIndex * 3] = ROUND_RECT_POSITION_DATA[positionIndex * 2];
 				sourceData[positionIndex * 3 + 1] = ROUND_RECT_POSITION_DATA[positionIndex * 2 + 1];
 			}
-			sourceCount = ROUND_RECT_POSITION_COUNT;
 		}
 		else {
 			const leftX = rect.position.x;
@@ -5632,7 +5785,11 @@ export class Graphic extends Object {
 	 */
 	drawStrokeRoundRect(rect, roundSize, lineWidth = 1) {
 		if (roundSize > 0) {
-			const positions = this.buildRoundRectPositions(rect, roundSize);
+			const positionCount = this.writeRoundRectPositionData(rect, roundSize);
+			const positions = [];
+			for (let positionIndex = 0; positionIndex < positionCount; ++positionIndex) {
+				positions.push(Vector2.create(ROUND_RECT_POSITION_DATA[positionIndex * 2], ROUND_RECT_POSITION_DATA[positionIndex * 2 + 1]));
+			}
 			this.drawLineLoop(positions, lineWidth);
 		}
 		else {
@@ -6697,49 +6854,22 @@ export class Graphic extends Object {
 		const hasHorizontal = left > 0 || right > 0;
 		const hasVertical = top > 0 || bottom > 0;
 
-		if (hasHorizontal && hasVertical) {
-			// 가로세로 다 쪼개기.
-			const centerSrcW = sw - left - right;
-			const centerSrcH = sh - top - bottom;
-			const centerDstW = dw - left - right;
-			const centerDstH = dh - top - bottom;
-
-			// 위쪽.
-			this.drawImageWithSourceAndDestination(image, sx, sy, left, top, dx, dy, left + 1, top + 1);
-			this.drawImageWithSourceAndDestination(image, sx + left, sy, centerSrcW, top, dx + left, dy, centerDstW + 1, top + 1);
-			this.drawImageWithSourceAndDestination(image, sx + sw - right, sy, right, top, dx + dw - right, dy, right, top + 1);
-
-			// 가운데쪽.
-			this.drawImageWithSourceAndDestination(image, sx, sy + top, left, centerSrcH, dx, dy + top, left + 1, centerDstH + 1);
-			this.drawImageWithSourceAndDestination(image, sx + left, sy + top, centerSrcW, centerSrcH, dx + left, dy + top, centerDstW + 1, centerDstH + 1);
-			this.drawImageWithSourceAndDestination(image, sx + sw - right, sy + top, right, centerSrcH, dx + dw - right, dy + top, right, centerDstH + 1);
-
-			// 아래쪽.
-			this.drawImageWithSourceAndDestination(image, sx, sy + sh - bottom, left, bottom, dx, dy + dh - bottom, left + 1, bottom);
-			this.drawImageWithSourceAndDestination(image, sx + left, sy + sh - bottom, centerSrcW, bottom, dx + left, dy + dh - bottom, centerDstW + 1, bottom);
-			this.drawImageWithSourceAndDestination(image, sx + sw - right, sy + sh - bottom, right, bottom, dx + dw - right, dy + dh - bottom, right, bottom);
-		}
-		else if (hasHorizontal) {
-			// 가로만 쪼개기.
-			const centerSrcW = sw - left - right;
-			const centerDstW = dw - left - right;
-
-			this.drawImageWithSourceAndDestination(image, sx, sy, left, sh, dx, dy, left + 1, dh);
-			this.drawImageWithSourceAndDestination(image, sx + left, sy, centerSrcW, sh, dx + left, dy, centerDstW + 1, dh);
-			this.drawImageWithSourceAndDestination(image, sx + sw - right, sy, right, sh, dx + dw - right, dy, right, dh);
-		}
-		else if (hasVertical) {
-			// 세로만 쪼개기.
-			const centerSrcH = sh - top - bottom;
-			const centerDstH = dh - top - bottom;
-
-			this.drawImageWithSourceAndDestination(image, sx, sy, sw, top, dx, dy, dw, top + 1);
-			this.drawImageWithSourceAndDestination(image, sx, sy + top, sw, centerSrcH, dx, dy + top, dw, centerDstH + 1);
-			this.drawImageWithSourceAndDestination(image, sx, sy + sh - bottom, sw, bottom, dx, dy + dh - bottom, dw, bottom);
-		}
-		else {
-			// 쪼개기 없음.
-			this.drawImageWithSourceAndDestination(image, sx, sy, sw, sh, dx, dy, dw, dh);
+		// 이웃한 조각은 같은 경계를 나눠 갖는다. (겹치면 비치는 그림의 이음매가 두 번 칠해진다)
+		const sourceXList = hasHorizontal ? [sx, sx + left, sx + sw - right, sx + sw] : [sx, sx + sw];
+		const sourceYList = hasVertical ? [sy, sy + top, sy + sh - bottom, sy + sh] : [sy, sy + sh];
+		const destinationXList = hasHorizontal ? [dx, dx + left, dx + dw - right, dx + dw] : [dx, dx + dw];
+		const destinationYList = hasVertical ? [dy, dy + top, dy + dh - bottom, dy + dh] : [dy, dy + dh];
+		for (let rowIndex = 0; rowIndex < destinationYList.length - 1; ++rowIndex) {
+			const sourceHeight = sourceYList[rowIndex + 1] - sourceYList[rowIndex];
+			const destinationHeight = destinationYList[rowIndex + 1] - destinationYList[rowIndex];
+			for (let columnIndex = 0; columnIndex < destinationXList.length - 1; ++columnIndex) {
+				const sourceWidth = sourceXList[columnIndex + 1] - sourceXList[columnIndex];
+				const destinationWidth = destinationXList[columnIndex + 1] - destinationXList[columnIndex];
+				if (!(sourceWidth > 0 && sourceHeight > 0 && destinationWidth > 0 && destinationHeight > 0)) {
+					continue;
+				}
+				this.drawImageWithSourceAndDestination(image, sourceXList[columnIndex], sourceYList[rowIndex], sourceWidth, sourceHeight, destinationXList[columnIndex], destinationYList[rowIndex], destinationWidth, destinationHeight);
+			}
 		}
 	}
 

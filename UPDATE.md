@@ -1,5 +1,18 @@
 # 업데이트 기록
 
+# 0.4.4 (다음 판)
+
+## 고친 것
+
+- 나인 슬라이스(Graphic.drawImageWithNineSlice, drawImageWithImageRectAndNineSlice, Sprite 의 sliced, UIImageView)가 이웃한 조각을 1 화소씩 겹쳐 그려, 비치는 그림의 이음매가 두 번 칠해지던 것을 고쳤다. 이웃한 조각이 같은 경계를 나눠 갖는다. 화면 배율이 어중간해도 틈이 없고, 넓이 없는 조각은 그리지 않는다.
+- 비치는 색으로 그린 테두리와 이어진 선(Outline, drawStrokeRect, drawStrokeRoundRect, drawStrokeCircle, drawLine, drawLineLoop)의 꺾인 곳이 겹쳐 칠해져 점이 찍히던 것을 고쳤다. 꺾인 곳은 두 선분이 꼭짓점을 나눠 갖는다(Canvas2D lineJoin 의 miter 와 같은 자리). 90 도 넘게 꺾이거나 굵기에 견줘 선분이 짧은 곳은 전처럼 늘여 메운다. 비스듬히 꺾인 열린 선의 바깥 귀퉁이는 튀어나온 네모 대신 뾰족한 귀퉁이가 된다.
+- 둥근 사각형의 모서리가 반지름이 커도 8 조각이라 각져 보이던 것을 고쳤다. 화면에서의 반지름을 따라 호와의 차이가 0.15 화소를 넘지 않게 64 조각까지 나눈다. 화면에서 반지름 31 화소쯤까지는 8 조각 그대로라 전과 같은 점이다. 공개 함수 buildRoundRectPositions 의 점 수(36)는 그대로다.
+- 열린 선(drawLine)의 첫 점이나 끝 점이 이웃 점과 겹치면 그 끝이 굵기의 반만큼 튀어나오던 것을 고쳤다. 둥근 UIProgressRing 의 채운 몫이 시작과 끝에서 조금 길게 그려지던 것이 이 탓이고, 이제 위 가운데에서 바로 시작해 채운 몫에서 끝난다.
+
+## 옮기는 법
+
+- 엔진의 이름은 진입점(build/vanilla.js 나 import.js)에서 불러온다. 옛 이름은 진입점에서만 지키고, src/ 안의 파일 자리는 판마다 옮겨질 수 있다. 0.4.3 에서 ToonInstanceLayout(지금 이름 InstanceLayout3D)과 TOON_INSTANCE_ 상수들, extractFrustumPlanes, readFrameCamera, readCameraRoll, readMatrixDeterminant 가 src/graphics3d/toon/ 에서 src/graphics3d/renderer3d.js 로 옮겨졌다.
+
 # 0.4.3 (2026-12-23)
 
 ## 새 기능과 바뀐 것

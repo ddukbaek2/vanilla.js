@@ -9524,7 +9524,12 @@ var BATCH_RETAINED_MERGE_GAP_VERTEX_COUNT = 256;
 var BATCH_RETAINED_RANGE_LIMIT = 4;
 var VERTEX_CAPACITY = 4096;
 var CORNER_SEGMENT_COUNT = 8;
+var CORNER_MAXIMUM_SEGMENT_COUNT = 64;
+var CORNER_SEGMENT_TOLERANCE = 0.15;
+var POLYLINE_MITER_MINIMUM_COSINE = -1e-6;
+var POLYLINE_MINIMUM_SQUARED_DISTANCE = 1e-12;
 var ROUND_RECT_POSITION_COUNT = 4 * (CORNER_SEGMENT_COUNT + 1);
+var ROUND_RECT_MAXIMUM_POSITION_COUNT = 4 * (CORNER_MAXIMUM_SEGMENT_COUNT + 1);
 var ROUND_RECT_COSINE_TABLE = new System27.Float64Array(ROUND_RECT_POSITION_COUNT);
 var ROUND_RECT_SINE_TABLE = new System27.Float64Array(ROUND_RECT_POSITION_COUNT);
 var ROUND_RECT_CORNER_START_RADIAN_LIST = [-PI / 2, 0, PI / 2, PI];
@@ -9537,11 +9542,77 @@ for (let cornerIndex = 0; cornerIndex < 4; ++cornerIndex) {
     ROUND_RECT_SINE_TABLE[positionIndex] = sin(radian);
   }
 }
-var ROUND_RECT_POSITION_DATA = new System27.Float64Array(ROUND_RECT_POSITION_COUNT * 2);
+function readCornerSegmentCount(deviceRadius) {
+  if (!(deviceRadius > CORNER_SEGMENT_TOLERANCE)) {
+    return CORNER_SEGMENT_COUNT;
+  }
+  const halfStepRadian = acos(1 - CORNER_SEGMENT_TOLERANCE / deviceRadius);
+  const segmentCount = ceil(PI / 4 / halfStepRadian);
+  return min(max(segmentCount, CORNER_SEGMENT_COUNT), CORNER_MAXIMUM_SEGMENT_COUNT);
+}
+__name(readCornerSegmentCount, "readCornerSegmentCount");
+var POLYLINE_MITER_DATA = new System27.Float64Array(2);
+function isNearPosition(firstPosition, secondPosition) {
+  const deltaX = secondPosition.x - firstPosition.x;
+  const deltaY = secondPosition.y - firstPosition.y;
+  return deltaX * deltaX + deltaY * deltaY <= POLYLINE_MINIMUM_SQUARED_DISTANCE;
+}
+__name(isNearPosition, "isNearPosition");
+function compactPolylinePositions(positions, isClosed) {
+  const positionCount = positions.length;
+  let isNearFound = isClosed && isNearPosition(positions[positionCount - 1], positions[0]);
+  for (let positionIndex = 1; positionIndex < positionCount && !isNearFound; ++positionIndex) {
+    isNearFound = isNearPosition(positions[positionIndex - 1], positions[positionIndex]);
+  }
+  if (!isNearFound) {
+    return positions;
+  }
+  const points = [positions[0]];
+  for (let positionIndex = 1; positionIndex < positionCount; ++positionIndex) {
+    if (!isNearPosition(points[points.length - 1], positions[positionIndex])) {
+      points.push(positions[positionIndex]);
+    }
+  }
+  while (isClosed && points.length > 1 && isNearPosition(points[points.length - 1], points[0])) {
+    points.pop();
+  }
+  return points;
+}
+__name(compactPolylinePositions, "compactPolylinePositions");
+function writePolylineMiter(previousPosition, position, nextPosition, halfSize) {
+  const previousX = position.x - previousPosition.x;
+  const previousY = position.y - previousPosition.y;
+  const nextX = nextPosition.x - position.x;
+  const nextY = nextPosition.y - position.y;
+  const previousLength = sqrt(previousX * previousX + previousY * previousY);
+  const nextLength = sqrt(nextX * nextX + nextY * nextY);
+  if (!(previousLength > 0) || !(nextLength > 0)) {
+    return false;
+  }
+  const previousDirectionX = previousX / previousLength;
+  const previousDirectionY = previousY / previousLength;
+  const nextDirectionX = nextX / nextLength;
+  const nextDirectionY = nextY / nextLength;
+  const cosine = previousDirectionX * nextDirectionX + previousDirectionY * nextDirectionY;
+  if (cosine < POLYLINE_MITER_MINIMUM_COSINE) {
+    return false;
+  }
+  const sine = previousDirectionX * nextDirectionY - previousDirectionY * nextDirectionX;
+  const innerLength = halfSize * abs(sine) / (1 + cosine);
+  if (innerLength > min(previousLength, nextLength) * 0.5 * (1 + 1e-6)) {
+    return false;
+  }
+  const scale = halfSize / (1 + cosine);
+  POLYLINE_MITER_DATA[0] = -(previousDirectionY + nextDirectionY) * scale;
+  POLYLINE_MITER_DATA[1] = (previousDirectionX + nextDirectionX) * scale;
+  return true;
+}
+__name(writePolylineMiter, "writePolylineMiter");
+var ROUND_RECT_POSITION_DATA = new System27.Float64Array(ROUND_RECT_MAXIMUM_POSITION_COUNT * 2);
 var BACKDROP_BLUR_COVERAGE_EDGE_DISTANCE = 0.75;
 var BACKDROP_BLUR_COVERAGE_BLEND_MODE_INDEX_TABLE = new System27.Map([["source-in", 1], ["destination-in", 2], ["copy", 3], ["source-out", 4], ["destination-atop", 5]]);
 var ROUND_RECT_SPAN_INTERVAL_LIST = new System27.Float64Array(2);
-var GRADIENT_POLYGON_CAPACITY = ROUND_RECT_POSITION_COUNT + 2;
+var GRADIENT_POLYGON_CAPACITY = ROUND_RECT_MAXIMUM_POSITION_COUNT + 2;
 var GRADIENT_SOURCE_POLYGON_DATA = new System27.Float64Array(GRADIENT_POLYGON_CAPACITY * 3);
 var GRADIENT_LOWER_POLYGON_DATA = new System27.Float64Array(GRADIENT_POLYGON_CAPACITY * 3);
 var GRADIENT_BAND_POLYGON_DATA = new System27.Float64Array(GRADIENT_POLYGON_CAPACITY * 3);
@@ -12185,26 +12256,44 @@ var Graphic = class extends Object2 {
     const strokeColor = this.getStrokeColor();
     const whiteTexture = this.getWhiteTexture();
     const vertexData = this.getVertexData();
-    const segmentCount = isClosed ? positions.length : positions.length - 1;
+    const points = compactPolylinePositions(positions, isClosed);
+    const pointCount = points.length;
+    if (pointCount < 2) {
+      return;
+    }
+    const segmentCount = isClosed && pointCount > 2 ? pointCount : pointCount - 1;
     let offset = 0;
     let vertexCount = 0;
     for (let segmentIndex = 0; segmentIndex < segmentCount; ++segmentIndex) {
-      const startPosition = positions[segmentIndex];
-      const endPosition = positions[(segmentIndex + 1) % positions.length];
+      const startPosition = points[segmentIndex];
+      const endPosition = points[(segmentIndex + 1) % pointCount];
       const deltaX = endPosition.x - startPosition.x;
       const deltaY = endPosition.y - startPosition.y;
       const length = sqrt(deltaX * deltaX + deltaY * deltaY);
-      if (length <= 0) {
-        continue;
-      }
       const directionX = deltaX / length;
       const directionY = deltaY / length;
-      const normalX = -directionY * halfSize;
-      const normalY = directionX * halfSize;
-      const hasStartJoint = isClosed || segmentIndex > 0;
-      const hasEndJoint = isClosed || segmentIndex < segmentCount - 1;
-      const startExtension = hasStartJoint ? halfSize : 0;
-      const endExtension = hasEndJoint ? halfSize : 0;
+      let startOffsetX = -directionY * halfSize;
+      let startOffsetY = directionX * halfSize;
+      let endOffsetX = startOffsetX;
+      let endOffsetY = startOffsetY;
+      let startExtension = 0;
+      let endExtension = 0;
+      if (isClosed || segmentIndex > 0) {
+        if (writePolylineMiter(points[(segmentIndex + pointCount - 1) % pointCount], startPosition, endPosition, halfSize)) {
+          startOffsetX = POLYLINE_MITER_DATA[0];
+          startOffsetY = POLYLINE_MITER_DATA[1];
+        } else {
+          startExtension = halfSize;
+        }
+      }
+      if (isClosed || segmentIndex < segmentCount - 1) {
+        if (writePolylineMiter(startPosition, endPosition, points[(segmentIndex + 2) % pointCount], halfSize)) {
+          endOffsetX = POLYLINE_MITER_DATA[0];
+          endOffsetY = POLYLINE_MITER_DATA[1];
+        } else {
+          endExtension = halfSize;
+        }
+      }
       const extendedStartX = startPosition.x - directionX * startExtension;
       const extendedStartY = startPosition.y - directionY * startExtension;
       const extendedEndX = endPosition.x + directionX * endExtension;
@@ -12214,28 +12303,28 @@ var Graphic = class extends Object2 {
         offset = 0;
         vertexCount = 0;
       }
-      vertexData[offset++] = extendedStartX + normalX;
-      vertexData[offset++] = extendedStartY + normalY;
+      vertexData[offset++] = extendedStartX + startOffsetX;
+      vertexData[offset++] = extendedStartY + startOffsetY;
       vertexData[offset++] = 0.5;
       vertexData[offset++] = 0.5;
-      vertexData[offset++] = extendedEndX + normalX;
-      vertexData[offset++] = extendedEndY + normalY;
+      vertexData[offset++] = extendedEndX + endOffsetX;
+      vertexData[offset++] = extendedEndY + endOffsetY;
       vertexData[offset++] = 0.5;
       vertexData[offset++] = 0.5;
-      vertexData[offset++] = extendedStartX - normalX;
-      vertexData[offset++] = extendedStartY - normalY;
+      vertexData[offset++] = extendedStartX - startOffsetX;
+      vertexData[offset++] = extendedStartY - startOffsetY;
       vertexData[offset++] = 0.5;
       vertexData[offset++] = 0.5;
-      vertexData[offset++] = extendedStartX - normalX;
-      vertexData[offset++] = extendedStartY - normalY;
+      vertexData[offset++] = extendedStartX - startOffsetX;
+      vertexData[offset++] = extendedStartY - startOffsetY;
       vertexData[offset++] = 0.5;
       vertexData[offset++] = 0.5;
-      vertexData[offset++] = extendedEndX + normalX;
-      vertexData[offset++] = extendedEndY + normalY;
+      vertexData[offset++] = extendedEndX + endOffsetX;
+      vertexData[offset++] = extendedEndY + endOffsetY;
       vertexData[offset++] = 0.5;
       vertexData[offset++] = 0.5;
-      vertexData[offset++] = extendedEndX - normalX;
-      vertexData[offset++] = extendedEndY - normalY;
+      vertexData[offset++] = extendedEndX - endOffsetX;
+      vertexData[offset++] = extendedEndY - endOffsetY;
       vertexData[offset++] = 0.5;
       vertexData[offset++] = 0.5;
       vertexCount += 6;
@@ -12260,21 +12349,25 @@ var Graphic = class extends Object2 {
     this.drawLineLoop(positions, lineWidth);
   }
   buildRoundRectPositions(rect, roundSize) {
-    this.writeRoundRectPositionData(rect, roundSize);
+    const positionCount = this.writeRoundRectPositionData(rect, roundSize, CORNER_SEGMENT_COUNT);
     const positions = [];
-    for (let positionIndex = 0; positionIndex < ROUND_RECT_POSITION_COUNT; ++positionIndex) {
+    for (let positionIndex = 0; positionIndex < positionCount; ++positionIndex) {
       const positionX = ROUND_RECT_POSITION_DATA[positionIndex * 2];
       const positionY = ROUND_RECT_POSITION_DATA[positionIndex * 2 + 1];
       positions.push(Vector2.create(positionX, positionY));
     }
     return positions;
   }
-  writeRoundRectPositionData(rect, roundSize) {
+  writeRoundRectPositionData(rect, roundSize, cornerSegmentCount = void 0) {
     const leftX = rect.position.x;
     const topY = rect.position.y;
     const rightX = leftX + rect.size.x;
     const bottomY = topY + rect.size.y;
     const clampedRoundSize = min(roundSize, min(abs(rect.size.x), abs(rect.size.y)) / 2);
+    if (cornerSegmentCount === void 0) {
+      cornerSegmentCount = readCornerSegmentCount(clampedRoundSize * this.#transformMatrix.getMaximumScale());
+    }
+    const isTableUsed = cornerSegmentCount === CORNER_SEGMENT_COUNT;
     const rightCenterX = rightX - clampedRoundSize;
     const leftCenterX = leftX + clampedRoundSize;
     const topCenterY = topY + clampedRoundSize;
@@ -12288,12 +12381,23 @@ var Graphic = class extends Object2 {
       if (cornerIndex === 1 || cornerIndex === 2) {
         centerY = bottomCenterY;
       }
-      for (let segmentIndex = 0; segmentIndex <= CORNER_SEGMENT_COUNT; ++segmentIndex) {
-        const positionIndex = cornerIndex * (CORNER_SEGMENT_COUNT + 1) + segmentIndex;
-        ROUND_RECT_POSITION_DATA[positionIndex * 2] = centerX + ROUND_RECT_COSINE_TABLE[positionIndex] * clampedRoundSize;
-        ROUND_RECT_POSITION_DATA[positionIndex * 2 + 1] = centerY + ROUND_RECT_SINE_TABLE[positionIndex] * clampedRoundSize;
+      for (let segmentIndex = 0; segmentIndex <= cornerSegmentCount; ++segmentIndex) {
+        const positionIndex = cornerIndex * (cornerSegmentCount + 1) + segmentIndex;
+        let cosine = 0;
+        let sine = 0;
+        if (isTableUsed) {
+          cosine = ROUND_RECT_COSINE_TABLE[positionIndex];
+          sine = ROUND_RECT_SINE_TABLE[positionIndex];
+        } else {
+          const radian = ROUND_RECT_CORNER_START_RADIAN_LIST[cornerIndex] + PI / 2 * (segmentIndex / cornerSegmentCount);
+          cosine = cos(radian);
+          sine = sin(radian);
+        }
+        ROUND_RECT_POSITION_DATA[positionIndex * 2] = centerX + cosine * clampedRoundSize;
+        ROUND_RECT_POSITION_DATA[positionIndex * 2 + 1] = centerY + sine * clampedRoundSize;
       }
     }
+    return 4 * (cornerSegmentCount + 1);
   }
   drawConvexPolygon(positions, color) {
     if (!positions || positions.length < 3) {
@@ -12330,20 +12434,20 @@ var Graphic = class extends Object2 {
   }
   drawRoundRect(rect, roundSize) {
     if (roundSize > 0) {
-      this.writeRoundRectPositionData(rect, roundSize);
+      const positionCount = this.writeRoundRectPositionData(rect, roundSize);
       const fillColor = this.getFillColor();
-      this.drawRoundRectPositionData(fillColor);
+      this.drawRoundRectPositionData(fillColor, positionCount);
     } else {
       this.drawRect(rect);
     }
   }
-  drawRoundRectPositionData(color) {
+  drawRoundRectPositionData(color, positionCount) {
     const vertexData = this.getVertexData();
     let offset = 0;
     let vertexCount = 0;
     const firstX = ROUND_RECT_POSITION_DATA[0];
     const firstY = ROUND_RECT_POSITION_DATA[1];
-    for (let positionIndex = 1; positionIndex < ROUND_RECT_POSITION_COUNT - 1; ++positionIndex) {
+    for (let positionIndex = 1; positionIndex < positionCount - 1; ++positionIndex) {
       if ((vertexCount + 3) * FLOATS_PER_VERTEX > vertexData.length) {
         break;
       }
@@ -12396,12 +12500,11 @@ var Graphic = class extends Object2 {
     const sourceData = GRADIENT_SOURCE_POLYGON_DATA;
     let sourceCount = 0;
     if (roundSize > 0) {
-      this.writeRoundRectPositionData(rect, roundSize);
-      for (let positionIndex = 0; positionIndex < ROUND_RECT_POSITION_COUNT; ++positionIndex) {
+      sourceCount = this.writeRoundRectPositionData(rect, roundSize);
+      for (let positionIndex = 0; positionIndex < sourceCount; ++positionIndex) {
         sourceData[positionIndex * 3] = ROUND_RECT_POSITION_DATA[positionIndex * 2];
         sourceData[positionIndex * 3 + 1] = ROUND_RECT_POSITION_DATA[positionIndex * 2 + 1];
       }
-      sourceCount = ROUND_RECT_POSITION_COUNT;
     } else {
       const leftX = rect.position.x;
       const topY = rect.position.y;
@@ -12488,7 +12591,11 @@ var Graphic = class extends Object2 {
   }
   drawStrokeRoundRect(rect, roundSize, lineWidth = 1) {
     if (roundSize > 0) {
-      const positions = this.buildRoundRectPositions(rect, roundSize);
+      const positionCount = this.writeRoundRectPositionData(rect, roundSize);
+      const positions = [];
+      for (let positionIndex = 0; positionIndex < positionCount; ++positionIndex) {
+        positions.push(Vector2.create(ROUND_RECT_POSITION_DATA[positionIndex * 2], ROUND_RECT_POSITION_DATA[positionIndex * 2 + 1]));
+      }
       this.drawLineLoop(positions, lineWidth);
     } else {
       this.drawStrokeRect(rect, lineWidth);
@@ -13047,34 +13154,21 @@ var Graphic = class extends Object2 {
     const dh = max(ceil(size.y), top + bottom);
     const hasHorizontal = left > 0 || right > 0;
     const hasVertical = top > 0 || bottom > 0;
-    if (hasHorizontal && hasVertical) {
-      const centerSrcW = sw - left - right;
-      const centerSrcH = sh - top - bottom;
-      const centerDstW = dw - left - right;
-      const centerDstH = dh - top - bottom;
-      this.drawImageWithSourceAndDestination(image, sx, sy, left, top, dx, dy, left + 1, top + 1);
-      this.drawImageWithSourceAndDestination(image, sx + left, sy, centerSrcW, top, dx + left, dy, centerDstW + 1, top + 1);
-      this.drawImageWithSourceAndDestination(image, sx + sw - right, sy, right, top, dx + dw - right, dy, right, top + 1);
-      this.drawImageWithSourceAndDestination(image, sx, sy + top, left, centerSrcH, dx, dy + top, left + 1, centerDstH + 1);
-      this.drawImageWithSourceAndDestination(image, sx + left, sy + top, centerSrcW, centerSrcH, dx + left, dy + top, centerDstW + 1, centerDstH + 1);
-      this.drawImageWithSourceAndDestination(image, sx + sw - right, sy + top, right, centerSrcH, dx + dw - right, dy + top, right, centerDstH + 1);
-      this.drawImageWithSourceAndDestination(image, sx, sy + sh - bottom, left, bottom, dx, dy + dh - bottom, left + 1, bottom);
-      this.drawImageWithSourceAndDestination(image, sx + left, sy + sh - bottom, centerSrcW, bottom, dx + left, dy + dh - bottom, centerDstW + 1, bottom);
-      this.drawImageWithSourceAndDestination(image, sx + sw - right, sy + sh - bottom, right, bottom, dx + dw - right, dy + dh - bottom, right, bottom);
-    } else if (hasHorizontal) {
-      const centerSrcW = sw - left - right;
-      const centerDstW = dw - left - right;
-      this.drawImageWithSourceAndDestination(image, sx, sy, left, sh, dx, dy, left + 1, dh);
-      this.drawImageWithSourceAndDestination(image, sx + left, sy, centerSrcW, sh, dx + left, dy, centerDstW + 1, dh);
-      this.drawImageWithSourceAndDestination(image, sx + sw - right, sy, right, sh, dx + dw - right, dy, right, dh);
-    } else if (hasVertical) {
-      const centerSrcH = sh - top - bottom;
-      const centerDstH = dh - top - bottom;
-      this.drawImageWithSourceAndDestination(image, sx, sy, sw, top, dx, dy, dw, top + 1);
-      this.drawImageWithSourceAndDestination(image, sx, sy + top, sw, centerSrcH, dx, dy + top, dw, centerDstH + 1);
-      this.drawImageWithSourceAndDestination(image, sx, sy + sh - bottom, sw, bottom, dx, dy + dh - bottom, dw, bottom);
-    } else {
-      this.drawImageWithSourceAndDestination(image, sx, sy, sw, sh, dx, dy, dw, dh);
+    const sourceXList = hasHorizontal ? [sx, sx + left, sx + sw - right, sx + sw] : [sx, sx + sw];
+    const sourceYList = hasVertical ? [sy, sy + top, sy + sh - bottom, sy + sh] : [sy, sy + sh];
+    const destinationXList = hasHorizontal ? [dx, dx + left, dx + dw - right, dx + dw] : [dx, dx + dw];
+    const destinationYList = hasVertical ? [dy, dy + top, dy + dh - bottom, dy + dh] : [dy, dy + dh];
+    for (let rowIndex = 0; rowIndex < destinationYList.length - 1; ++rowIndex) {
+      const sourceHeight = sourceYList[rowIndex + 1] - sourceYList[rowIndex];
+      const destinationHeight = destinationYList[rowIndex + 1] - destinationYList[rowIndex];
+      for (let columnIndex = 0; columnIndex < destinationXList.length - 1; ++columnIndex) {
+        const sourceWidth = sourceXList[columnIndex + 1] - sourceXList[columnIndex];
+        const destinationWidth = destinationXList[columnIndex + 1] - destinationXList[columnIndex];
+        if (!(sourceWidth > 0 && sourceHeight > 0 && destinationWidth > 0 && destinationHeight > 0)) {
+          continue;
+        }
+        this.drawImageWithSourceAndDestination(image, sourceXList[columnIndex], sourceYList[rowIndex], sourceWidth, sourceHeight, destinationXList[columnIndex], destinationYList[rowIndex], destinationWidth, destinationHeight);
+      }
     }
   }
   setFontString(fontString) {
