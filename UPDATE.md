@@ -15,6 +15,8 @@
 - GPU 압축 텍스처: 크로노스 KTX2 파일을 풀지 않고 GPU 압축 꼴 그대로 올려 GPU 메모리를 RGBA8 의 4 분의 1 에서 16 분의 1 로 줄인다. CompressedTexture.createFromBytes 가 읽고, 받는 꼴(CompressedTextureFormat)은 BC1, BC3, BC4, BC5, BC7, ETC2, ASTC 4x4 ~ 8x8 이다. 기기마다 받는 꼴이 달라 CompressedTexture.selectFormat 이 게임이 준비한 꼴 가운데 받는 첫 번째를 고른다. 2D 는 getImage 의 그림(CompressedImage)을 Sprite, UIImageView, Graphic.drawImage 형제들에 보통 그림처럼 주고, 3D 는 Renderer3D.createCompressedTexture 로 짓는다. createTextureAsync 와 Material 의 이미지 서술에 KTX2 바이트를 주어도 된다. 밉맵은 파일에 든 단계를 쓴다. 색 공간은 보통 텍스처와 같이 isColorData 와 엔진의 색 공간을 따른다. 초압축은 zlib 만 받고 Basis Universal 과 Zstandard 는 까닭을 알리며 거절한다. 파일 만드는 명령은 tools/TOOLS.md 에 있다.
 - 노멀 맵과 매트캡 노멀 맵이 두 채널(BC5) 압축 텍스처를 받는다. 셰이더가 xy 에서 z 를 되살린다. 세 채널 노멀 맵의 셈은 전과 같다.
 - GPU 메모리 셈(GpuMemoryTracker)이 압축 텍스처를 블록 수로 센다.
+- 3D 강체 물리(초안, Experimental): PhysicsWorld3D 에 정적, 운동학, 동적 몸과 공, 캡슐, 상자, 볼록 다면체(ConvexHull3D.makeHull 이 점에서 껍질을 짓는다), 삼각형 메시, 높이판을 넣고 돌린다. 합친 몸, 마찰, 반발, 충돌 거르기, 센서, 축 잠금, 섬째 잠자기, 빠른 몸의 연속 충돌, 닿음과 세게 부딪힘과 센서 사건, 광선과 모양 쓸기와 겹침과 가장 가까운 점 질의가 든다. 이음매는 거리, 공, 경첩, 미닫이, 고정, 바퀴 여섯이고 모터, 용수철, 한도를 고른다. CharacterController3D 는 정한 이동으로 걷는 캡슐이라 벽을 따라 미끄러지고, 계단을 오르내리고, 비탈 한도를 지키고, 땅과 움직이는 발판에 붙는다. PhysicsDebugDraw3D 는 모양과 이음매와 접점을 선분 목록으로 준다. 외부 의존 없이 직접 짠 셈이고 러스트 판과 결과가 비트까지 같다.
+- AABB3D, DynamicTree3D(초안, Experimental): 3D 상자와, 겹친 상자와 광선과 쓸어 가는 상자로 빠르게 찾는 동적 나무. 3D 물리의 넓은 단계이고 게임의 찾기에도 따로 쓴다.
 
 ## 고친 것
 

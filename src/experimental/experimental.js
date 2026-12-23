@@ -41,4 +41,15 @@ export { JointType2D, DistanceJointDefinition2D, RevoluteJointDefinition2D, Weld
 export { WorldDefinition2D, ContactEvent2D, SensorEvent2D, RayResult2D, PhysicsWorld2D } from "./physics2d/physicsworld2d.js";
 export { PhysicsDebugDraw2D } from "./physics2d/physicsdebugdraw2d.js";
 export { RigidBody2D } from "./physics2d/rigidbody2d.js";
+export { AABB3D } from "./spatial/aabb3d.js";
+export { DynamicTree3D } from "./spatial/dynamictree3d.js";
+export { PhysicsMath3D, InertiaTensor3D } from "./physics3d/physicsmath3d.js";
+export { ShapeType3D, Sphere3D, Capsule3D, Box3D, ConvexHull3D, TriangleMesh3D, HeightField3D, PHYSICS3D_MAXIMUM_HULL_VERTICES } from "./physics3d/geometry3d.js";
+export { BodyId3D, ShapeId3D, JointId3D } from "./physics3d/physicsid3d.js";
+export { BodyType3D, MotionLock3D, BodyDefinition3D, Body3D } from "./physics3d/body3d.js";
+export { CollisionFilter3D, QueryFilter3D, ShapeDefinition3D, Shape3D } from "./physics3d/shape3d.js";
+export { JointType3D, DistanceJointDefinition3D, BallJointDefinition3D, HingeJointDefinition3D, SliderJointDefinition3D, WeldJointDefinition3D, WheelJointDefinition3D, Joint3D } from "./physics3d/joint3d.js";
+export { WorldDefinition3D, ContactEvent3D, ContactHitEvent3D, SensorEvent3D, RayResult3D, ShapeCastResult3D, ClosestPointResult3D, PhysicsWorld3D } from "./physics3d/physicsworld3d.js";
+export { PhysicsDebugLine3D, PhysicsDebugContact3D, PhysicsDebugDraw3D } from "./physics3d/physicsdebugdraw3d.js";
+export { CharacterCollision3D, CharacterHit3D, CharacterController3D } from "./physics3d/charactercontroller3d.js";
 export {};
