@@ -130,6 +130,7 @@ export class ToonLightResponse {
 	/** @private @type { number } */ #rimShadeNormalStrength; // 림 그늘이 노멀 맵을 따르는 몫. (0 ~ 1)
 	/** @private @type { boolean } */ #isEnvironmentDiffuse; // 바탕빛을 장면 빛의 환경맵으로 받을지. (기본 false, 하늘과 땅 반구)
 	/** @private @type { boolean } */ #isLightProbeDiffuse; // 바탕빛을 라이트 프로브로 받을지.
+	/** @private @type { boolean } */ #isLightmapDiffuse; // 바탕빛을 라이트맵으로 받을지.
 	/** @private @type { object } */ #backlight; // 역광. { color, border, feather, directivity, viewInfluence, receivesShadow, isBackfaceDisabled }
 
 	//==============================================================================
@@ -170,6 +171,7 @@ export class ToonLightResponse {
 		this.#rimShadeNormalStrength = 1;
 		this.#isEnvironmentDiffuse = false;
 		this.#isLightProbeDiffuse = false;
+		this.#isLightmapDiffuse = false;
 		this.#backlight = { color: [0, 0, 0], border: 0.35, feather: 0.05, directivity: 1, viewInfluence: 1, receivesShadow: true, isBackfaceDisabled: true };
 		this.setShade({});
 	}
@@ -396,6 +398,38 @@ export class ToonLightResponse {
 	 */
 	isLightProbeDiffuse() {
 		return this.#isLightProbeDiffuse;
+	}
+
+	//==============================================================================
+	// 바탕빛을 라이트맵으로 받을지 설정. (켜면 라이트맵 자리를 가진 그리기가 하늘과 땅 반구나 환경맵이나 프로브 대신 라이트맵을 바탕빛 자리에 더한다)
+	// - 그리기 꼴의 lightmapIndex 가 없거나 장면 빛에 그 라이트맵이 없으면(LightEnvironment.setLightmaps) 다른 고름 그대로다.
+	// - 띠 그늘은 직접 빛에서 난다. 그래서 툰 장면의 해는 굽지 않거나 간접만 굽는다. (LightBakeMode.mixed) 직접까지 구운 해는 이 그리기에서 빠져 띠도 사라진다.
+	//==============================================================================
+	/**
+	 * @param { boolean } isEnabled - 라이트맵으로 받을지.
+	 * @example <caption>툰 배경이 구운 간접광 받기</caption>
+	 * import { ToonRenderer, Lightmap } from "./vanilla.js";
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const renderer = new ToonRenderer(webGL2RenderingContext);
+	 * renderer.getLightSet().getLightEnvironment().setLightmaps([Lightmap.createFromPixels(webGL2RenderingContext, 1, 1, new Float32Array([0.4, 0.35, 0.3, 1]))]);
+	 * renderer.getLightSet().getLightResponse().setLightmapDiffuse(true);
+	 * if (!renderer.getLightSet().getLightResponse().isLightmapDiffuse()) {
+	 * 	throw new Error("unexpected light response");
+	 * }
+	 */
+	setLightmapDiffuse(isEnabled) {
+		this.#isLightmapDiffuse = isEnabled === true;
+		this.markChanged();
+	}
+
+	//==============================================================================
+	// 바탕빛을 라이트맵으로 받는지 반환.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 받으면 true. (처음 false)
+	 */
+	isLightmapDiffuse() {
+		return this.#isLightmapDiffuse;
 	}
 
 	//==============================================================================

@@ -32,6 +32,7 @@ const ALPHA_FULL = 2; // 0 ~ 1.
 
 //==============================================================================
 // GPU 압축 텍스처의 꼴. (값은 파일 이름에 쓰기 좋은 글이고 러스트 판 CompressedTextureFormat::get_name 과 같다)
+// - rgba16Float 만 누르지 않은 꼴이다. (굽는 도구가 내는 HDR 라이트맵을 같은 파일 꼴로 읽으려고 든다, 확장 없이 모든 기기가 받고 색으로 읽지 않는다)
 // - BC 는 데스크탑과 콘솔, ASTC 와 ETC2 는 모바일 GPU 의 꼴이다. 화소마다 비트는 괄호 안의 수다. (RGBA8 은 32)
 //==============================================================================
 /**
@@ -60,6 +61,7 @@ export const CompressedTextureFormat = System.Object.freeze({
 	astc8x5: "astc8x5", // ASTC LDR 8x5. (3.2)
 	astc8x6: "astc8x6", // ASTC LDR 8x6. (2.67)
 	astc8x8: "astc8x8", // ASTC LDR 8x8. (2)
+	rgba16Float: "rgba16Float", // 누르지 않은 반 정밀도 실수 넷. 라이트맵 같은 HDR 자료. (64)
 });
 
 //==============================================================================
@@ -91,6 +93,7 @@ const EXTENSION_RGTC = "EXT_texture_compression_rgtc";
 const EXTENSION_BPTC = "EXT_texture_compression_bptc";
 const EXTENSION_ETC = "WEBGL_compressed_texture_etc";
 const EXTENSION_ASTC = "WEBGL_compressed_texture_astc";
+const EXTENSION_NONE = ""; // 확장이 필요 없는 꼴. (누르지 않은 실수)
 
 // 꼴의 표. (VkFormat 은 Vulkan 1.0 의 값, GL 내부 형식은 위 WebGL 확장의 값)
 const FORMAT_INFO_TABLE = new System.Map([
@@ -111,6 +114,7 @@ const FORMAT_INFO_TABLE = new System.Map([
 	[CompressedTextureFormat.astc8x5, createFormatInfo(EXTENSION_ASTC, 167, 168, 0x93B5, 0x93D5, 8, 5, 16, 4, ALPHA_FULL)],
 	[CompressedTextureFormat.astc8x6, createFormatInfo(EXTENSION_ASTC, 169, 170, 0x93B6, 0x93D6, 8, 6, 16, 4, ALPHA_FULL)],
 	[CompressedTextureFormat.astc8x8, createFormatInfo(EXTENSION_ASTC, 171, 172, 0x93B7, 0x93D7, 8, 8, 16, 4, ALPHA_FULL)],
+	[CompressedTextureFormat.rgba16Float, createFormatInfo(EXTENSION_NONE, 97, 0, 0x881A, 0, 1, 1, 8, 4, ALPHA_FULL)],
 ]);
 
 // 두 채널(BC5)로 올린 텍스처. (노멀 맵으로 읽을 때 z 를 되살릴지 가린다)
@@ -141,7 +145,7 @@ function computeLevelByteCount(formatInfo, width, height) {
  */
 export function readCompressedLevelByteCount(internalFormat, width, height) {
 	for (const formatInfo of FORMAT_INFO_TABLE.values()) {
-		if (formatInfo.internalFormat === internalFormat || (formatInfo.colorInternalFormat !== 0 && formatInfo.colorInternalFormat === internalFormat)) {
+		if ((formatInfo.extensionName !== EXTENSION_NONE && formatInfo.internalFormat === internalFormat) || (formatInfo.colorInternalFormat !== 0 && formatInfo.colorInternalFormat === internalFormat)) {
 			return computeLevelByteCount(formatInfo, width, height);
 		}
 	}
@@ -413,7 +417,7 @@ export class CompressedTexture extends Object {
 		if (width === 0 || height === 0) {
 			throw new System.Error(`CompressedTexture: 크기가 틀렸다 (${width} x ${height})`);
 		}
-		if (formatInfo.extensionName !== EXTENSION_ETC && formatInfo.extensionName !== EXTENSION_ASTC && (width % 4 !== 0 || height % 4 !== 0)) {
+		if (formatInfo.blockWidth > 1 && formatInfo.extensionName !== EXTENSION_ETC && formatInfo.extensionName !== EXTENSION_ASTC && (width % 4 !== 0 || height % 4 !== 0)) {
 			throw new System.Error(`CompressedTexture: BC 는 너비와 높이가 4 의 배수여야 한다 (${width} x ${height})`);
 		}
 		const maximumLevelCount = System.Math.floor(System.Math.log2(System.Math.max(width, height))) + 1;
@@ -472,6 +476,9 @@ export class CompressedTexture extends Object {
 		if (formatInfo === undefined) {
 			return false;
 		}
+		if (formatInfo.extensionName === EXTENSION_NONE) {
+			return true;
+		}
 		const extension = webGL2RenderingContext.getExtension(formatInfo.extensionName);
 		if (!extension) {
 			return false;
@@ -525,6 +532,16 @@ export class CompressedTexture extends Object {
 	 */
 	getHeight() {
 		return this.#height;
+	}
+
+	//==============================================================================
+	// 누르지 않은 꼴인지. (rgba16Float, 압축 텍스처 부르기가 아니라 보통 텍스처로 올린다)
+	//==============================================================================
+	/**
+	 * @returns { boolean } 누르지 않은 꼴이면 참.
+	 */
+	isUncompressed() {
+		return FORMAT_INFO_TABLE.get(this.#format).extensionName === EXTENSION_NONE;
 	}
 
 	//==============================================================================
@@ -652,7 +669,16 @@ export class CompressedTexture extends Object {
 		const { internalFormat, isTwoChannel } = this.readUploadFormat(webGL2RenderingContext, isColorData);
 		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MAX_LEVEL, this.#levelBytesList.length - 1);
 		this.#levelBytesList.forEach((levelBytes, level) => {
-			webGL2RenderingContext.compressedTexImage2D(webGL2RenderingContext.TEXTURE_2D, level, internalFormat, System.Math.max(1, this.#width >>> level), System.Math.max(1, this.#height >>> level), 0, levelBytes);
+			const levelWidth = System.Math.max(1, this.#width >>> level);
+			const levelHeight = System.Math.max(1, this.#height >>> level);
+			if (this.isUncompressed()) {
+				// 반 정밀도 실수는 2 바이트 자리에 맞춘 배열로 올린다. (파일 안의 자리가 홀수면 베낀다)
+				const isAligned = levelBytes.byteOffset % 2 === 0;
+				const halfFloats = new System.Uint16Array(isAligned ? levelBytes.buffer : levelBytes.slice().buffer, isAligned ? levelBytes.byteOffset : 0, levelBytes.byteLength / 2);
+				webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, level, internalFormat, levelWidth, levelHeight, 0, webGL2RenderingContext.RGBA, webGL2RenderingContext.HALF_FLOAT, halfFloats);
+				return;
+			}
+			webGL2RenderingContext.compressedTexImage2D(webGL2RenderingContext.TEXTURE_2D, level, internalFormat, levelWidth, levelHeight, 0, levelBytes);
 		});
 		if (isTwoChannel) {
 			markTwoChannelTexture(webGL2RenderingContext.getParameter(webGL2RenderingContext.TEXTURE_BINDING_2D));
@@ -681,7 +707,7 @@ export class CompressedTexture extends Object {
 		if (this.#width > maximumTextureSize || this.#height > maximumTextureSize) {
 			throw new System.Error(`CompressedTexture: 기기의 텍스처 한도보다 크다 (${this.#width} x ${this.#height}, 한도 ${maximumTextureSize})`);
 		}
-		const isBlockSized = formatInfo.extensionName !== EXTENSION_ETC && formatInfo.extensionName !== EXTENSION_ASTC;
+		const isBlockSized = formatInfo.blockWidth > 1 && formatInfo.extensionName !== EXTENSION_ETC && formatInfo.extensionName !== EXTENSION_ASTC;
 		return { internalFormat: internalFormat, blockWidth: formatInfo.blockWidth, blockHeight: formatInfo.blockHeight, blockByteCount: formatInfo.blockByteCount, sizeStep: isBlockSized ? 4 : 1, isTwoChannel: formatInfo.channelCount === 2 };
 	}
 }

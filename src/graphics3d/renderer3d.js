@@ -14,7 +14,7 @@ import { TextureStreaming } from "./texturestreaming.js";
 import { TextureQualityTracker, applyBoundTextureQuality, readTextureLevelCount, readTextureQuality, readRequestedTextureAnisotropy } from "./texturequality.js";
 import { VERTEX_FLOAT_COUNT, SKIN_FLOAT_COUNT } from "./toon/meshbuilder.js";
 import { ToonBufferUsage } from "./toon/toonmaterial.js";
-import { LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS } from "./lightenvironment.js";
+import { BAKED_FILL_BIT, BAKED_SUN_BIT, LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS } from "./lightenvironment.js";
 
 
 /**
@@ -580,6 +580,24 @@ export function uploadLightEnvironment(webGL2RenderingContext, shaderProgram, li
 	webGL2RenderingContext.uniform3fv(shaderProgram.getUniformLocation("pointLightShapes"), shapeValues);
 	webGL2RenderingContext.uniform4fv(shaderProgram.getUniformLocation("pointLightSpots"), spotValues);
 	webGL2RenderingContext.uniform2fv(shaderProgram.getUniformLocation("pointLightCones"), coneValues);
+}
+
+//==============================================================================
+// 직접까지 구운 해와 채움 빛의 색을 0 으로 올리기. (구운 것을 받는 그리기가 같은 빛을 실시간으로 또 더하지 않게, uploadLightEnvironment 뒤에 부른다)
+// - 점광은 그리기마다의 빛 목록(pointLightCulledMask)에서 뺀다.
+//==============================================================================
+/**
+ * @param { WebGL2RenderingContext } webGL2RenderingContext - 렌더링 컨텍스트.
+ * @param { ShaderProgram } shaderProgram - 올릴 프로그램. (지금 쓰는 것)
+ * @param { number } bakedLightMask - 구운 빛의 비트. (LightEnvironment.readBakedLightMask, 0 이면 아무것도 하지 않는다)
+ */
+export function clearBakedLightUniforms(webGL2RenderingContext, shaderProgram, bakedLightMask) {
+	if ((bakedLightMask & BAKED_SUN_BIT) !== 0) {
+		webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("sunColor"), 0, 0, 0);
+	}
+	if ((bakedLightMask & BAKED_FILL_BIT) !== 0) {
+		webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("fillColor"), 0, 0, 0);
+	}
 }
 
 //==============================================================================

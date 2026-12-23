@@ -25,12 +25,17 @@ export const FORMAT_TABLE = {
 	astc8x8: [171, 172, 162, 8, 8, 16],
 };
 
+// 누르지 않은 꼴. (굽는 도구가 내는 HDR 라이트맵, 같은 칸)
+export const UNCOMPRESSED_FORMAT_TABLE = {
+	rgba16Float: [97, 0, 1, 1, 1, 8],
+};
+
 //==============================================================================
 // KTX2 파일 하나. (단계는 작은 것부터 16 바이트에 맞춰 둔다)
 // - fields 로 머리의 32 비트 칸을 바꾼다. ({ 바이트 자리: 값 }, 틀린 파일을 지을 때)
 //==============================================================================
 export function buildKtx2(format, width, height, levelBytesList, options = {}) {
-	const formatValues = FORMAT_TABLE[format];
+	const formatValues = FORMAT_TABLE[format] ?? UNCOMPRESSED_FORMAT_TABLE[format];
 	const isColorData = options.isColorData === true;
 	const keyValueBytes = [];
 	for (const [key, value] of Object.entries(options.keyValues ?? {})) {

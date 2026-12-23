@@ -6,10 +6,10 @@ import { Object } from "../base/object.js";
 import { ShaderProgram } from "../core/graphic/shaderprogram.js";
 import { SkinnedModel, MORPH_TARGET_MAXIMUM } from "./skinnedmodel.js";
 import { JOINT_BLOCK_GLSL, JointBlockBuffer, MORPH_WEIGHT_VECTOR_COUNT } from "./jointblock.js";
-import { EnvironmentBlockBuffer, ENVIRONMENT_REFLECTION_SAMPLER_NAME, ENVIRONMENT_REFLECTION_TEXTURE_UNIT, isProbeEnvironmentBlockUsed, LIGHT_PROBE_VALUES_NAME, REFLECTION_PROBE_SAMPLER_NAME, REFLECTION_PROBE_TEXTURE_UNIT, REFLECTION_PROBE_VALUES_NAME } from "./environmentlight.js";
-import { insertSkinnedEnvironment, isSkinnedEnvironmentSupported, LIT_SHADER, MORPH_GLSL } from "./litshader.js";
-import { LightEnvironment, LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS } from "./lightenvironment.js";
-import { uploadLightEnvironment, writeShiftedModelElements, ZERO_RENDER_ORIGIN } from "./renderer3d.js";
+import { EnvironmentBlockBuffer, ENVIRONMENT_REFLECTION_SAMPLER_NAME, ENVIRONMENT_REFLECTION_TEXTURE_UNIT, isProbeEnvironmentBlockUsed, LIGHT_PROBE_VALUES_NAME, LIGHTMAP_DIRECTION_SAMPLER_NAME, LIGHTMAP_DIRECTION_TEXTURE_UNIT, LIGHTMAP_SAMPLER_NAME, LIGHTMAP_SCALE_OFFSET_NAME, LIGHTMAP_SETTINGS_NAME, LIGHTMAP_TEXTURE_UNIT, REFLECTION_PROBE_SAMPLER_NAME, REFLECTION_PROBE_TEXTURE_UNIT, REFLECTION_PROBE_VALUES_NAME } from "./environmentlight.js";
+import { insertSkinnedEnvironment, insertSkinnedLightmapUv, isSkinnedEnvironmentSupported, isSkinnedLightmapSupported, LIT_SHADER, MORPH_GLSL } from "./litshader.js";
+import { BAKED_FILL_BIT, BAKED_SUN_BIT, LightEnvironment, LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS } from "./lightenvironment.js";
+import { clearBakedLightUniforms, uploadLightEnvironment, writeShiftedModelElements, ZERO_RENDER_ORIGIN } from "./renderer3d.js";
 import { REFLECTION_PROBE_FLOAT_COUNT } from "./reflectionprobe.js";
 import { DEFAULT_SHADOW_LIGHT_ANGULAR_RADIUS, SHADOW_ATLAS_MAXIMUM_LIGHTS, readShadowFilterRadius, readShadowFilterSettings, createShadowDepthSampler } from "./shadowmap.js";
 import { QualityItem, ShadowFilter, readEngineQualitySettings } from "../core/qualitysettings.js";
@@ -40,6 +40,9 @@ const LOCAL_SHADOW_DEFINE_NAME = "LIT_LOCAL_SHADOW";
 const ENVIRONMENT_DIFFUSE_DEFINE_NAME = "LIT_ENVIRONMENT_DIFFUSE"; // 환경 바탕빛을 넣은 변형. (정의와 함께 간접광의 글을 바꾼다, insertSkinnedEnvironment)
 const ENVIRONMENT_REFLECTION_DEFINE_NAME = "LIT_ENVIRONMENT_REFLECTION"; // 환경 반사를 넣은 변형.
 const LIGHT_PROBE_DEFINE_NAME = "LIT_LIGHT_PROBE"; // 라이트 프로브의 바탕빛을 넣은 변형.
+const LIGHTMAP_DEFINE_NAME = "LIT_LIGHTMAP"; // 라이트맵의 바탕빛을 넣은 변형. (정점 셰이더도 두 번째 UV 를 넘긴다)
+const LIGHTMAP_DIRECTION_DEFINE_NAME = "LIT_LIGHTMAP_DIRECTION"; // 방향 라이트맵을 넣은 변형.
+const LIGHTMAP_BICUBIC_DEFINE_NAME = "LIT_LIGHTMAP_BICUBIC"; // 라이트맵을 쌍삼차로 읽는 변형.
 const REFLECTION_PROBE_DEFINE_NAME = "LIT_REFLECTION_PROBE"; // 반사 프로브를 넣은 변형.
 const REFLECTION_PROBE_BLENDING_DEFINE_NAME = "LIT_BLENDED_REFLECTION_PROBE"; // 반사 프로브 둘 섞기를 넣은 변형.
 const REFLECTION_PROBE_BOX_PROJECTION_DEFINE_NAME = "REFLECTION_PROBE_BOX_PROJECTION"; // 상자 투영을 넣은 변형. (environmentlight.js 의 조각이 읽는 정의)
@@ -92,6 +95,7 @@ void main() {
 //   채움 빛과 점광은 있을 때만 셰이더에 들어간다. (처음 그릴 때 그 변형을 짓는다) 해 그림자는 지금처럼 setShadowMap 으로 준다.
 //   환경맵(LightEnvironment.setEnvironmentMap)을 주면 바탕빛과 반사를 받는다. 짓기는 draw 가 시작할 때 한다. (나눠 짓는 걸음은 draw 마다 나간다) 배경 하늘은 그리지 않는다. (ToonRenderer.drawSky)
 //   라이트 프로브(LightEnvironment.setLightProbes)를 주면 바탕빛을 모델 자리의 프로브에서 받고, 반사 프로브(setReflectionProbes)를 주면 모델이 든 구역의 프로브를 비춘다. 고르는 자리는 지금 자세의 뼈들을 두르는 구이고, setProbeAnchor 로 정할 수도 있다.
+//   라이트맵(LightEnvironment.setLightmaps)은 setLightmap 으로 자리를 준 뒤의 draw 가 두 번째 UV(TEXCOORD_1)로 받는다. (멈춰 있는 배경 모델, 모델 하나가 라이트맵 자리 하나다)
 // - 프래그먼트 셰이더 소스를 주입하면 같은 스키닝/모프 버텍스 경로 위에 다른 셰이딩 템플릿을 세울 수 있다.
 //   (파생 렌더러는 use() 후 고유 유니폼을 설정하고 draw() 를 호출한다)
 // - 카메라 상대 렌더링: setRenderOrigin(렌더 원점) 뒤의 그리기는 모델 행렬과 카메라 자리에서 그 원점을 64 비트 수로 뺀 값을 올린다. (ToonRenderer.setCameraRelativeRendering 과 같은 꼴)
@@ -164,6 +168,10 @@ export class SkinnedModelRenderer extends Object {
 	/** @private @type { boolean } */ #isLitLightRead; // 본 패스 프래그먼트가 엔진 PBR 의 장면 빛 유니폼을 읽는지. (해의 색 sunRadiance 를 선언한 것, 정점 셰이더만 바꾼 렌더러와 SKINNED_FRAGMENTSHADER_SOURCE 를 넘긴 것도 읽는다)
 	/** @private @type { boolean } */ #isEnvironmentSupported; // 본 패스 원본이 환경 바탕빛과 반사를 넣을 자리를 갖췄는지. (엔진 PBR 의 간접광 글)
 	/** @private @type { EnvironmentBlockBuffer | null } */ #environmentBlockBuffer; // 환경광 블록과 반사 큐브맵의 묶음. (환경맵을 받는 그리기가 처음 생길 때 짓는다)
+	/** @private @type { number } */ #lightmapIndex = -1; // 받을 라이트맵의 자리. (-1 이면 받지 않는다)
+	/** @private @type { Array<number> } */ #lightmapScaleOffset = [1, 1, 0, 0]; // 그 라이트맵 안의 자리.
+	/** @private @type { boolean } */ #isLightmapSupported; // 본 패스의 두 소스가 라이트맵을 넣을 자리를 갖췄는지.
+	/** @private @type { Lightmap | null } */ #drawLightmap = null; // 지금 그리기가 받는 라이트맵. (draw 안에서만)
 	/** @private @type { Array<number> | null } */ #probeAnchor = null; // 프로브를 고를 월드 자리. (없으면 뼈들을 두르는 구)
 	/** @private @type { ReflectionProbeGroup | null } */ #drawReflectionProbes = null; // 지금 그리기가 비추는 반사 프로브 무리. (draw 안에서만)
 	/** @private @type { LightProbeGroup | null } */ #drawLightProbes = null; // 지금 그리기가 받는 라이트 프로브 무리. (draw 안에서만)
@@ -229,6 +237,7 @@ export class SkinnedModelRenderer extends Object {
 		this.#vertexShaderSource = resolvedVertexShaderSource.trim();
 		this.#isLitLightRead = this.#fragmentShaderSource.includes(LIT_LIGHT_DECLARATION);
 		this.#isEnvironmentSupported = isSkinnedEnvironmentSupported(this.#fragmentShaderSource);
+		this.#isLightmapSupported = isSkinnedLightmapSupported(this.#vertexShaderSource, this.#fragmentShaderSource);
 		this.#environmentBlockBuffer = null;
 		this.#lightDefineNameSet = new System.Set([FILL_LIGHT_DEFINE_NAME, POINT_LIGHTS_DEFINE_NAME].filter((defineName) => this.#fragmentShaderSource.includes(defineName)));
 		this.#shaderProgram = new ShaderProgram(webGL2RenderingContext, this.#vertexShaderSource, this.#fragmentShaderSource);
@@ -310,6 +319,7 @@ export class SkinnedModelRenderer extends Object {
 		this.applyLightEnvironmentUniforms(shaderProgram);
 		this.#drawReflectionProbes = null;
 		this.#drawLightProbes = null;
+		this.#drawLightmap = null;
 		const cameraPositionLocation = shaderProgram.getUniformLocation("cameraPosition");
 		const renderOrigin = this.#renderOrigin;
 		webGL2RenderingContext.uniform3f(cameraPositionLocation, cameraX - renderOrigin[0], cameraY - renderOrigin[1], cameraZ - renderOrigin[2]);
@@ -365,6 +375,18 @@ export class SkinnedModelRenderer extends Object {
 	}
 
 	//==============================================================================
+	// 받을 라이트맵의 자리 정하기. (다음 draw 부터, 모델마다 부른다)
+	//==============================================================================
+	/**
+	 * @param { number } lightmapIndex - 장면 빛의 라이트맵 목록(LightEnvironment.setLightmaps)의 자리. (-1 이면 받지 않는다, 처음 값)
+	 * @param { Array<number> } [lightmapScaleOffset] - 그 안의 자리 [u 배, v 배, u 옮김, v 옮김]. (기본 [1, 1, 0, 0], LightmapBake.readDrawOptions 의 값)
+	 */
+	setLightmap(lightmapIndex, lightmapScaleOffset = [1, 1, 0, 0]) {
+		this.#lightmapIndex = lightmapIndex;
+		this.#lightmapScaleOffset = lightmapScaleOffset.slice();
+	}
+
+	//==============================================================================
 	// 프로브를 고를 월드 자리 정하기. (다음 draw 부터, 여러 모델로 나뉜 캐릭터가 같은 프로브를 받게, 유니티 Anchor Override)
 	//==============================================================================
 	/**
@@ -387,12 +409,14 @@ export class SkinnedModelRenderer extends Object {
 		const lightEnvironment = this.#lightEnvironment;
 		this.#drawReflectionProbes = null;
 		this.#drawLightProbes = null;
+		this.#drawLightmap = null;
 		if (!this.#isEnvironmentSupported) {
 			return;
 		}
 		lightEnvironment.followQualitySettings();
+		this.#drawLightmap = this.#isLightmapSupported ? lightEnvironment.readLightmap(this.#lightmapIndex) : null;
 		const reflectionProbes = lightEnvironment.readActiveReflectionProbes();
-		this.#drawLightProbes = lightEnvironment.readActiveLightProbes();
+		this.#drawLightProbes = this.#drawLightmap === null ? lightEnvironment.readActiveLightProbes() : null;
 		if (reflectionProbes === null && this.#drawLightProbes === null) {
 			return;
 		}
@@ -793,18 +817,29 @@ export class SkinnedModelRenderer extends Object {
 		if (shadowFilterDefineName !== null) {
 			defineNameList.push(shadowFilterDefineName);
 		}
+		const bakedLightMask = this.readReceivedBakedLightMask();
 		const fillColor = lightEnvironment.getFillLight().color;
-		if ((fillColor[0] !== 0 || fillColor[1] !== 0 || fillColor[2] !== 0) && this.#lightDefineNameSet.has(FILL_LIGHT_DEFINE_NAME)) {
+		if ((bakedLightMask & BAKED_FILL_BIT) === 0 && (fillColor[0] !== 0 || fillColor[1] !== 0 || fillColor[2] !== 0) && this.#lightDefineNameSet.has(FILL_LIGHT_DEFINE_NAME)) {
 			defineNameList.push(FILL_LIGHT_DEFINE_NAME);
 		}
-		if (lightEnvironment.getPointLightCount() > 0 && this.#lightDefineNameSet.has(POINT_LIGHTS_DEFINE_NAME)) {
+		const pointLightBits = (1 << lightEnvironment.getPointLightCount()) - 1;
+		if ((bakedLightMask & pointLightBits) !== pointLightBits && this.#lightDefineNameSet.has(POINT_LIGHTS_DEFINE_NAME)) {
 			defineNameList.push(POINT_LIGHTS_DEFINE_NAME);
 			if (lightEnvironment.hasShadowAtlas()) {
 				defineNameList.push(LOCAL_SHADOW_DEFINE_NAME);
 			}
 		}
 		if (this.#isEnvironmentSupported) {
-			if (this.#drawLightProbes !== null) {
+			if (this.#drawLightmap !== null) {
+				defineNameList.push(LIGHTMAP_DEFINE_NAME);
+				if (lightEnvironment.isLightmapDirectional() && this.#drawLightmap.getDirectionTexture() !== null) {
+					defineNameList.push(LIGHTMAP_DIRECTION_DEFINE_NAME);
+				}
+				if (lightEnvironment.isLightmapBicubic()) {
+					defineNameList.push(LIGHTMAP_BICUBIC_DEFINE_NAME);
+				}
+			}
+			else if (this.#drawLightProbes !== null) {
 				defineNameList.push(LIGHT_PROBE_DEFINE_NAME);
 			}
 			else if (lightEnvironment.readActiveIndirectMode() === IndirectMode.sphericalHarmonics) {
@@ -828,6 +863,18 @@ export class SkinnedModelRenderer extends Object {
 	}
 
 	//==============================================================================
+	// 이번 그리기가 구운 것으로 이미 받은 빛의 비트. (라이트맵이나 직접까지 구운 라이트 프로브를 받을 때, 아니면 0)
+	//==============================================================================
+	/**
+	 * @returns { number } LightEnvironment.readBakedLightMask 의 비트.
+	 * @private
+	 */
+	readReceivedBakedLightMask() {
+		const isBakedReceived = this.#drawLightmap !== null || (this.#drawLightProbes !== null && this.#drawLightProbes.hasBakedLights());
+		return isBakedReceived ? this.#lightEnvironment.readBakedLightMask() : 0;
+	}
+
+	//==============================================================================
 	// 장면 빛의 유니폼 적용. (해의 방향은 면에서 해 쪽으로 모든 셰이더에, 색과 바탕빛과 추가 빛은 엔진 PBR 의 빛 유니폼을 선언한 프래그먼트에만)
 	// - 그 밖의 대체 소스와 셰이더에는 해의 방향만 넣는다. (게임이 같은 이름의 유니폼을 스스로 채울 수 있어 건드리지 않는다)
 	//==============================================================================
@@ -841,7 +888,10 @@ export class SkinnedModelRenderer extends Object {
 		if (this.#isLitLightRead) {
 			uploadLightEnvironment(webGL2RenderingContext, shaderProgram, lightEnvironment, this.#renderOrigin);
 			// 해의 색은 π 를 곱해 넘긴다. (확산이 바탕색 x 해 색 x N.L 이 되는 꼴, 32 비트로 먼저 곱해 셰이더 상수로 접히던 값과 같다)
-			const sunColor = lightEnvironment.getSunColor();
+			const bakedLightMask = this.readReceivedBakedLightMask();
+			clearBakedLightUniforms(webGL2RenderingContext, shaderProgram, bakedLightMask);
+			webGL2RenderingContext.uniform1i(shaderProgram.getUniformLocation("pointLightCulledMask"), bakedLightMask & 255);
+			const sunColor = (bakedLightMask & BAKED_SUN_BIT) !== 0 ? [0, 0, 0] : lightEnvironment.getSunColor();
 			webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("sunRadiance"), System.Math.fround(sunColor[0]) * LIGHT_COLOR_SCALE, System.Math.fround(sunColor[1]) * LIGHT_COLOR_SCALE, System.Math.fround(sunColor[2]) * LIGHT_COLOR_SCALE);
 			if (shaderProgram.getUniformLocation("localShadowTexture") !== null) {
 				this.applyLocalShadowUniforms(shaderProgram, lightEnvironment);
@@ -850,7 +900,11 @@ export class SkinnedModelRenderer extends Object {
 			const isBlending = lightEnvironment.isReflectionProbeBlending();
 			const isReflection = lightEnvironment.isReflectionActive() && (!isReflectionProbe || isBlending);
 			const isLightProbe = this.#drawLightProbes !== null;
-			const isHarmonics = !isLightProbe && lightEnvironment.readActiveIndirectMode() === IndirectMode.sphericalHarmonics;
+			const isLightmap = this.#drawLightmap !== null;
+			if (isLightmap) {
+				this.applyLightmapUniforms(shaderProgram, lightEnvironment);
+			}
+			const isHarmonics = !isLightProbe && !isLightmap && lightEnvironment.readActiveIndirectMode() === IndirectMode.sphericalHarmonics;
 			if (isLightProbe) {
 				this.#drawLightProbes.writeIrradianceVectors(this.#lightProbeValues, this.#probeSphere, lightEnvironment.readBaseIrradianceVectors(1));
 				this.#lightProbeValues[3] = lightEnvironment.getReflectionIntensity();
@@ -864,7 +918,7 @@ export class SkinnedModelRenderer extends Object {
 				webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D_ARRAY, this.#drawReflectionProbes.getTexture());
 				webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
 			}
-			if (this.#isEnvironmentSupported && (isReflectionProbe || isLightProbe ? isProbeEnvironmentBlockUsed(isHarmonics, isReflection, { isLightProbe: isLightProbe, isReflectionProbe: isReflectionProbe, isBlending: isReflectionProbe && isBlending }) : isReflection || isHarmonics)) {
+			if (this.#isEnvironmentSupported && (isReflectionProbe || isLightProbe || isLightmap ? isProbeEnvironmentBlockUsed(isHarmonics, isReflection, { isLightProbe: isLightProbe, isReflectionProbe: isReflectionProbe, isBlending: isReflectionProbe && isBlending, isLightmap: isLightmap }) : isReflection || isHarmonics)) {
 				if (this.#environmentBlockBuffer === null) {
 					this.#environmentBlockBuffer = new EnvironmentBlockBuffer(webGL2RenderingContext);
 				}
@@ -875,6 +929,31 @@ export class SkinnedModelRenderer extends Object {
 		}
 		const sunDirection = lightEnvironment.getSunDirection();
 		webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("sunDirection"), -sunDirection[0], -sunDirection[1], -sunDirection[2]);
+	}
+
+	//==============================================================================
+	// 라이트맵의 유니폼 적용. (텍스처 둘과 그 안의 자리)
+	//==============================================================================
+	/**
+	 * @param { ShaderProgram } shaderProgram - 지금 쓰는 본 패스 프로그램. (라이트맵을 넣은 변형)
+	 * @param { LightEnvironment } lightEnvironment - 장면 빛.
+	 * @private
+	 */
+	applyLightmapUniforms(shaderProgram, lightEnvironment) {
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		const lightmap = this.#drawLightmap;
+		webGL2RenderingContext.uniform4fv(shaderProgram.getUniformLocation(LIGHTMAP_SCALE_OFFSET_NAME), this.#lightmapScaleOffset);
+		webGL2RenderingContext.uniform2f(shaderProgram.getUniformLocation(LIGHTMAP_SETTINGS_NAME), lightmap.getRgbmRange(), lightEnvironment.getReflectionIntensity());
+		webGL2RenderingContext.uniform1i(shaderProgram.getUniformLocation(LIGHTMAP_SAMPLER_NAME), LIGHTMAP_TEXTURE_UNIT);
+		webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0 + LIGHTMAP_TEXTURE_UNIT);
+		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, lightmap.getColorTexture());
+		const directionLocation = shaderProgram.getUniformLocation(LIGHTMAP_DIRECTION_SAMPLER_NAME);
+		if (directionLocation !== null) {
+			webGL2RenderingContext.uniform1i(directionLocation, LIGHTMAP_DIRECTION_TEXTURE_UNIT);
+			webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0 + LIGHTMAP_DIRECTION_TEXTURE_UNIT);
+			webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, lightmap.getDirectionTexture());
+		}
+		webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
 	}
 
 	//==============================================================================
@@ -936,10 +1015,11 @@ export class SkinnedModelRenderer extends Object {
 			const isReflection = variantName.includes(ENVIRONMENT_REFLECTION_DEFINE_NAME);
 			const isReflectionProbe = variantName.includes(REFLECTION_PROBE_DEFINE_NAME);
 			const isLightProbe = variantName.includes(LIGHT_PROBE_DEFINE_NAME);
-			const probeFeatures = isReflectionProbe || isLightProbe ? { isLightProbe: isLightProbe, isReflectionProbe: isReflectionProbe, isBlending: variantName.includes(REFLECTION_PROBE_BLENDING_DEFINE_NAME) } : null;
+			const isLightmap = variantName.includes(LIGHTMAP_DEFINE_NAME);
+			const probeFeatures = isReflectionProbe || isLightProbe || isLightmap ? { isLightProbe: isLightProbe, isReflectionProbe: isReflectionProbe, isBlending: variantName.includes(REFLECTION_PROBE_BLENDING_DEFINE_NAME), isLightmap: isLightmap, isLightmapDirectional: variantName.includes(LIGHTMAP_DIRECTION_DEFINE_NAME), isLightmapBicubic: variantName.includes(LIGHTMAP_BICUBIC_DEFINE_NAME) } : null;
 			const baseSource = isHarmonics || isReflection || probeFeatures !== null ? insertSkinnedEnvironment(this.#fragmentShaderSource, isHarmonics, isReflection, probeFeatures) : this.#fragmentShaderSource;
 			const fragmentShaderSource = baseSource.replace(/^(#version[^\n]*\n)/, `$1${defineText}`);
-			shaderProgram = new ShaderProgram(this.#webGL2RenderingContext, this.#vertexShaderSource, fragmentShaderSource);
+			shaderProgram = new ShaderProgram(this.#webGL2RenderingContext, isLightmap ? insertSkinnedLightmapUv(this.#vertexShaderSource) : this.#vertexShaderSource, fragmentShaderSource);
 			this.#filterShaderPrograms.set(variantName, shaderProgram);
 		}
 		return shaderProgram;
@@ -991,7 +1071,8 @@ export class SkinnedModelRenderer extends Object {
 		this.followQualitySettings();
 		const unitList = [];
 		// 프로브를 건 장면이면 프로브를 받는 변형도. (찍기 전이면 찍은 뒤의 것으로 본다)
-		this.#drawLightProbes = this.#isEnvironmentSupported ? this.#lightEnvironment.getLightProbes() : null;
+		this.#drawLightmap = this.#isLightmapSupported ? this.#lightEnvironment.readLightmap(this.#lightmapIndex) : null;
+		this.#drawLightProbes = this.#isEnvironmentSupported && this.#drawLightmap === null ? this.#lightEnvironment.getLightProbes() : null;
 		const reflectionProbes = this.#isEnvironmentSupported && this.#lightEnvironment.isReflectionEnabled() ? this.#lightEnvironment.getReflectionProbes() : null;
 		for (const drawReflectionProbes of reflectionProbes !== null ? [null, reflectionProbes] : [null]) {
 			this.#drawReflectionProbes = drawReflectionProbes;
@@ -1004,6 +1085,7 @@ export class SkinnedModelRenderer extends Object {
 		}
 		this.#drawReflectionProbes = null;
 		this.#drawLightProbes = null;
+		this.#drawLightmap = null;
 		return new ShaderProgramPrewarm((pendingUnitList) => this.advancePrewarm(pendingUnitList), unitList);
 	}
 

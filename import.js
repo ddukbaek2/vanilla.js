@@ -181,12 +181,14 @@ export { MaterialBase, CullMode, IndirectSource } from "./src/graphics3d/materia
 export { TextureStreaming } from "./src/graphics3d/texturestreaming.js";
 export { Shader, ShaderLibrary, ShaderPass, IndirectMode, SHADER_MAXIMUM_SAMPLERS } from "./src/graphics3d/shader.js";
 export { ShaderProgramCache, ShaderProgramPrewarm, ShaderProgramPrewarmGroup, SHADER_PREWARM_FINISH_PER_STEP, SHADER_PREWARM_TIME_BUDGET } from "./src/graphics3d/shaderprogramcache.js";
-export { LightEnvironment, LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS } from "./src/graphics3d/lightenvironment.js";
+export { LightEnvironment, LightBakeMode, LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS } from "./src/graphics3d/lightenvironment.js";
 export { HdrImage } from "./src/graphics3d/hdrimage.js";
 export { SphericalHarmonics, SPHERICAL_HARMONICS_COEFFICIENT_COUNT } from "./src/graphics3d/sphericalharmonics.js";
 export { ProceduralSky } from "./src/graphics3d/proceduralsky.js";
 export { EnvironmentMap, EnvironmentSource } from "./src/graphics3d/environmentmap.js";
 export { LightProbeGroup } from "./src/graphics3d/lightprobegroup.js";
+export { Lightmap, LightmapBake } from "./src/graphics3d/lightmap.js";
+export { LightBakeScene } from "./src/graphics3d/lightbakescene.js";
 export { ProbeCaptureView } from "./src/graphics3d/probecapture.js";
 export { ReflectionProbe, ReflectionProbeGroup, ReflectionProbeRefresh } from "./src/graphics3d/reflectionprobe.js";
 export { ShadowMap, ShadowAtlas, ShadowUpdateMode, SHADOW_ATLAS_MAXIMUM_LIGHTS, DEFAULT_SHADOW_LIGHT_ANGULAR_RADIUS, SHADOW_PCSS_GLSL, readShadowFilterRadius, readShadowFilterSettings, createShadowDepthSampler } from "./src/graphics3d/shadowmap.js";

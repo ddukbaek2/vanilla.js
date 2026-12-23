@@ -8,9 +8,9 @@
 // - 떠내는 것:
 //   - GL 없이 소스를 주는 함수: ToonRenderer.readProgramSources(기본, 선형 색 공간, 모서리 어둠, 모프, 알파 시험 그림자, 그리기 낱말 하나씩 끔, 빛 낱말 하나씩 끔, 모두 끔, LOD 교차 페이드 칸의 넷, 더하는 갈래 하나씩 켬(빛 쪽 rampRows, specularRamp 와 그 둘을 선형 색 공간에서 같이, rampRowControl 은 rampRows 와, 그리기 쪽 matcapTransform, matcapNormalTexture, hatching, parallax, emissionAnimation, 빛 쪽 rimShade, backlight), 인스턴스 꼴, 셰이더 조각 재질),
 //     ToonScreenOutline.readProgramSources(감마, 선형, 모프), ToonVfx.readProgramSources().
-//     SkyRenderer.readProgramSources(원본 꼴 넷, 선형), 셰이더를 든 재질의 메시 꼴 "vanilla/litMesh"(빈 것, 모두 켠 것, 키워드 하나씩, 환경 바탕빛과 반사, 라이트 프로브와 반사 프로브, PCSS, 선형, 모서리 어둠, 모프, 디더, 인스턴스 꼴, 그림자 깊이, 재질 조각)와 "vanilla/unlit".
+//     SkyRenderer.readProgramSources(원본 꼴 넷, 선형), 셰이더를 든 재질의 메시 꼴 "vanilla/litMesh"(빈 것, 모두 켠 것, 키워드 하나씩, 환경 바탕빛과 반사, 라이트 프로브와 반사 프로브, 라이트맵, PCSS, 선형, 모서리 어둠, 모프, 디더, 인스턴스 꼴, 그림자 깊이, 재질 조각)와 "vanilla/unlit".
 //   - 헤드리스 크롬(창을 띄우지 않는다)의 WebGL2 에서 지을 때 링크한 프로그램(linkProgram 을 가로채 붙은 셰이더의 소스를 읽는다):
-//     SkinnedModelRenderer(기본과 추가 빛 변형과 환경 변형과 프로브 변형), EnvironmentMap 과 ReflectionProbeGroup 짓기, HumanSkinRenderer, BloomEffect, MultiLevelBloomEffect, AmbientOcclusionEffect, SubsurfaceScatteringEffect 생성,
+//     SkinnedModelRenderer(기본과 추가 빛 변형과 환경 변형과 프로브 변형과 라이트맵 변형), EnvironmentMap 과 ReflectionProbeGroup 짓기, HumanSkinRenderer, BloomEffect, MultiLevelBloomEffect, AmbientOcclusionEffect, SubsurfaceScatteringEffect 생성,
 //     ToonPostProcess 생성(감마, 선형)과 톤 매핑 곡선 넷, 색 표, FXAA, 글레어, 후처리 뒤 그리기, 다단 블룸, 블룸 해상도 배율, 모서리 어둠을 켠 프레임, 캡슐 가림(GTAO 와 함께, 캡슐만)을 건 프레임.
 //     단계마다 새로 링크한 짝을 해시 차례로 늘어놓아 '단계 이름/번호' 로 적는다. (짓는 차례가 바뀌어도 같은 글이면 같은 표)
 // - 러스트 판 src/graphics3d/programsourcehashtests.rs 가 같은 이름으로 같은 것을 떠낸다.
@@ -148,6 +148,10 @@ try {
 			const sources = ToonRenderer.readProgramSources(null, null, false, gamma, false, drawFeatureAll, lightFeatureAll | toonShader.readSceneKeywordBit(name));
 			addSources("toon/lighton/" + name, sources.slice(0, 1), TOON_SET_NAMES);
 		}
+		for (const [name, nameList] of [["lightmapDiffuse", ["lightmapDiffuse"]], ["lightmapDirection", ["lightmapDiffuse", "lightmapDirection"]]]) {
+			const sources = ToonRenderer.readProgramSources(null, null, false, gamma, false, drawFeatureAll, lightFeatureAll | toonShader.readSceneKeywordMask(nameList));
+			addSources("toon/lighton/" + name, sources.slice(0, 1), TOON_SET_NAMES);
+		}
 		addSources("toon/lighton/rampRowsSpecularRamp", ToonRenderer.readProgramSources(null, null, false, ColorSpace.linear, false, drawFeatureAll, lightFeatureAll | rampRowsBit | toonShader.readSceneKeywordBit("specularRamp")).slice(0, 1), TOON_SET_NAMES);
 		const instanceLayout = new ToonInstanceLayout([{ name: "instanceMatrix", size: 16 }, { name: "instanceTint", size: 4 }, { name: "instanceLineId", size: 1 }, { name: "instanceGlow", size: 2 }]);
 		addSources("toon/instance", ToonRenderer.readProgramSources(null, instanceLayout, false, gamma), TOON_SET_NAMES);
@@ -173,13 +177,16 @@ try {
 			addMeshSource("litmesh/materialon/" + name, litShader, [name], []);
 		}
 		for (const name of litShader.getSceneKeywordList()) {
-			addMeshSource("litmesh/sceneon/" + name, litShader, [], name === "localShadow" ? ["pointLights", name] : (name.startsWith("reflectionProbeB") ? ["reflectionProbe", name] : [name]));
+			addMeshSource("litmesh/sceneon/" + name, litShader, [], name === "localShadow" ? ["pointLights", name] : (name.startsWith("reflectionProbeB") ? ["reflectionProbe", name] : (name.startsWith("lightmap") && name !== "lightmap" ? ["lightmap", name] : [name])));
 		}
 		addMeshSource("litmesh/environment/harmonics", litShader, [], [], { indirectMode: "sphericalHarmonics" });
 		addMeshSource("litmesh/environment/harmonicsreflection", litShader, ["baseTexture"], ["environmentReflection"], { indirectMode: "sphericalHarmonics" });
 		addMeshSource("litmesh/probe/lightprobe", litShader, [], [], { indirectMode: "lightProbe" });
 		addMeshSource("litmesh/probe/lightprobereflection", litShader, [], ["reflectionProbe", "reflectionProbeBlending", "reflectionProbeBoxProjection"], { indirectMode: "lightProbe" });
 		addMeshSource("litmesh/probe/environmentreflection", litShader, ["baseTexture"], ["environmentReflection", "reflectionProbe", "reflectionProbeBlending", "reflectionProbeBoxProjection"], { indirectMode: "sphericalHarmonics" });
+		addMeshSource("litmesh/lightmap/all", litShader, ["baseTexture"], ["environmentReflection", "reflectionProbe", "reflectionProbeBlending", "reflectionProbeBoxProjection", "lightmap", "lightmapDirection", "lightmapBicubic"], { indirectMode: "directionalLightmap" });
+		addMeshSource("litmesh/lightmap/environmentreflection", litShader, [], ["environmentReflection", "lightmap"], { indirectMode: "lightmap" });
+		addMeshSource("litmesh/lightmap/reflectionprobe", litShader, [], ["reflectionProbe", "reflectionProbeBlending", "lightmap"], { indirectMode: "lightmap" });
 		addMeshSource("litmesh/pcss", litShader, ["baseTexture"], ["shadow", "softShadow"]);
 		addMeshSource("litmesh/linear", litShader, ["baseTexture", "emissiveTexture"], [], { colorSpace: ColorSpace.linear });
 		addMeshSource("litmesh/ambientocclusion", litShader, [], [], { isAmbientOcclusion: true });
@@ -292,6 +299,18 @@ try {
 			lightEnvironment.setReflectionProbes(null);
 			lightEnvironment.setReflectionEnabled(false);
 			lightEnvironment.setLightProbes(new vanilla.LightProbeGroup({ minimum: [0, 0, 0], maximum: [1, 1, 1], spacing: 1 }));
+			renderer.prewarm();
+		});
+		// 라이트맵을 받는 스킨 모형 꼴의 변형. (색만, 방향과 쌍삼차까지)
+		runStep("skinnedmodelrenderer/lightmap", () => {
+			const renderer = new SkinnedModelRenderer(gl);
+			const lightEnvironment = renderer.getLightEnvironment();
+			lightEnvironment.setLightmaps([vanilla.Lightmap.createFromPixels(gl, 1, 1, new Float32Array(4)), vanilla.Lightmap.createFromPixels(gl, 1, 1, new Float32Array(4), new Uint8Array([128, 128, 128, 255]))]);
+			linkedPairList = [];
+			renderer.setLightmap(0);
+			renderer.prewarm();
+			lightEnvironment.setLightmapBicubic(true);
+			renderer.setLightmap(1);
 			renderer.prewarm();
 		});
 		runStep("humanskinrenderer", () => new HumanSkinRenderer(gl));

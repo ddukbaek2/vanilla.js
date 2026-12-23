@@ -38,6 +38,9 @@ export const QualityItem = System.Object.freeze({
 	environmentReflectionResolution: "environmentReflectionResolution", // 환경 반사 큐브 한 변. (정수 픽셀, 16 ~ 1024, 2 의 거듭제곱으로 내린다)
 	reflectionProbeBlending: "reflectionProbeBlending", // 반사 프로브를 화소마다 섞을지. (참, 거짓. 거짓이면 물체 가운데가 든 프로브 하나만 비춘다)
 	reflectionProbeBoxProjection: "reflectionProbeBoxProjection", // 반사 프로브의 상자 투영. (참, 거짓. 거짓이면 비친 벽이 물체의 자리를 따라 움직이지 않는다)
+	lightmapHdr: "lightmapHdr", // 라이트맵을 반 정밀도 실수 파일로 읽을지. (참, 거짓. 거짓이면 RGBM 그림을 읽어 메모리가 반이다, 읽을 때의 값을 쓴다)
+	lightmapDirectional: "lightmapDirectional", // 방향 라이트맵을 읽을지. (참, 거짓. 거짓이면 노멀 맵이 구운 빛에 걸리지 않는다)
+	lightmapBicubic: "lightmapBicubic", // 라이트맵을 쌍삼차로 읽을지. (참, 거짓)
 	ambientOcclusion: "ambientOcclusion", // 툰 후처리 모서리 어둠(GTAO). (참, 거짓)
 	ambientOcclusionResolutionScale: "ambientOcclusionResolutionScale", // 모서리 어둠 판 해상도 배율. (수, 0.25 ~ 1)
 	capsuleAmbientOcclusion: "capsuleAmbientOcclusion", // 캐릭터 캡슐 모서리 어둠. (참, 거짓)
@@ -153,6 +156,9 @@ const QUALITY_ITEM_DESCRIPTION_LIST = System.Object.freeze([
 	{ item: QualityItem.environmentReflectionResolution, kind: VALUE_KIND_INTEGER, minimum: 16, maximum: 1024, levelValueList: [64, 128, 256, 256] },
 	{ item: QualityItem.reflectionProbeBlending, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, true, true, true] },
 	{ item: QualityItem.reflectionProbeBoxProjection, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, true, true, true] },
+	{ item: QualityItem.lightmapHdr, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, true, true, true] },
+	{ item: QualityItem.lightmapDirectional, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, true, true, true] },
+	{ item: QualityItem.lightmapBicubic, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, false, true, true] },
 	{ item: QualityItem.ambientOcclusion, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, false, true, true] },
 	{ item: QualityItem.ambientOcclusionResolutionScale, kind: VALUE_KIND_NUMBER, minimum: 0.25, maximum: 1, levelValueList: [0.5, 0.5, 0.5, 1] },
 	{ item: QualityItem.capsuleAmbientOcclusion, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, false, true, true] },

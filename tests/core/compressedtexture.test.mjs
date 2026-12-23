@@ -8,7 +8,7 @@
 import { CompressedTexture, CompressedTextureFormat } from "../../src/core/graphic/compressedtexture.js";
 import { CompressedImage } from "../../src/core/graphic/compressedimage.js";
 import { check, checkEqual, finish } from "../testcheck.mjs";
-import { buildKtx2, buildSolidLevels, FORMAT_TABLE } from "./compressedtexturefiles.mjs";
+import { buildKtx2, buildSolidLevels, FORMAT_TABLE, UNCOMPRESSED_FORMAT_TABLE } from "./compressedtexturefiles.mjs";
 
 const RED = [255, 0, 0, 255];
 const COLOR_LIST = [RED, [0, 255, 0, 255], [0, 0, 255, 255], [255, 255, 255, 255], RED];
@@ -28,7 +28,7 @@ async function checkRejected(bytes, messagePart, name) {
 }
 
 // 꼴의 이름과 수.
-checkEqual(Object.keys(CompressedTextureFormat).join(","), Object.keys(FORMAT_TABLE).join(","), "꼴 목록");
+checkEqual(Object.keys(CompressedTextureFormat).join(","), [...Object.keys(FORMAT_TABLE), ...Object.keys(UNCOMPRESSED_FORMAT_TABLE)].join(","), "꼴 목록");
 check(Object.entries(CompressedTextureFormat).every(([name, value]) => name === value), "꼴의 값은 이름과 같다");
 
 // 단계 다섯의 BC1.
@@ -77,6 +77,11 @@ const premultiplied = await CompressedTexture.createFromBytes(buildKtx2("bc7", 4
 check(premultiplied.isAlphaPremultiplied() && readImageError(premultiplied) === "", "미리 곱한 알파 표시");
 check(readImageError(texture) === "", "알파가 없는 꼴은 표시와 상관없다");
 const identitySwizzle = await CompressedTexture.createFromBytes(buildKtx2("bc4", 4, 4, buildSolidLevels("bc4", 4, 4, [RED]), { keyValues: { KTXswizzle: "r001" } }));
+// 누르지 않은 반 정밀도 실수. (BC 의 4 배수 규칙이 없고, 블록이 화소 하나다)
+const halfFloats = new Uint16Array(3 * 2 * 4).map((value, index) => 0x3C00 + index);
+const floatTexture = await CompressedTexture.createFromBytes(buildKtx2("rgba16Float", 3, 2, [new Uint8Array(halfFloats.buffer)]));
+check(floatTexture.isUncompressed() && !texture.isUncompressed() && floatTexture.getWidth() === 3 && floatTexture.getByteCount() === 48 && !floatTexture.isColorData(), "반 정밀도 실수 꼴");
+check(CompressedTexture.isFormatSupported(null, "rgba16Float"), "반 정밀도 실수는 확장 없이 받는다");
 checkEqual(identitySwizzle.getFormat(), "bc4", "없는 채널만 적은 KTXswizzle 은 그대로다");
 
 // 자른 파일. (모든 길이)

@@ -85,7 +85,7 @@ async function runPageTest() {
 	const clearPixels = drawFrame(() => {});
 
 	// 받는 꼴과 받지 않는 꼴.
-	const formatList = Object.values(CompressedTextureFormat);
+	const formatList = Object.values(CompressedTextureFormat).filter((format) => format !== CompressedTextureFormat.rgba16Float); // 누르지 않은 실수 꼴은 lightmapbakechrome.test.mjs 가 본다.
 	const supportedList = formatList.filter((format) => CompressedTexture.isFormatSupported(gl, format));
 	const unsupportedList = formatList.filter((format) => !supportedList.includes(format));
 	check(supportedList.includes("bc1Rgb") && supportedList.includes("bc3") || supportedList.includes("astc4x4") || supportedList.includes("etc2Rgba8"), "한 갈래는 받는다");
