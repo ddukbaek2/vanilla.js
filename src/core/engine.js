@@ -295,6 +295,8 @@ export class Engine extends Object {
 	/** @private @type { boolean } */ #isPointerLocked; // 포인터가 실제로 잠겨 있는지. (pointerlockchange 로 안다)
 	/** @private @type { boolean } */ #isPointerLockRequested; // 게임이 잠금을 바라는지. (거절되면 다음 사용자 입력에서 다시 건다, 풀리면 거짓)
 	/** @private @type { boolean } */ #isFullscreen; // 전체 화면인지. (fullscreenchange 로 안다)
+	/** @private @type { boolean } */ #isWindowModeChanging; // 전체 화면 요청이나 나가기가 아직 끝나지 않았는지.
+	/** @private @type { string | null } */ #requestedWindowMode; // 바뀌는 동안 마지막으로 부른 창 방식. (없으면 null, 끝나면 그것으로 맞춘다)
 	/** @private @type { Array<Function> } */ #graphicErrorListeners; // 그래픽 오류 리스너. (({ kind, name, error }) => void)
 	/** @private @type { Array<Function> } */ #graphicContextEventListeners; // 그래픽 컨텍스트 이벤트 리스너. ((graphicContextEvent) => void)
 	/** @private @type { Array<Function> } */ #pageEventListeners; // 페이지 이벤트 리스너. ((pageEvent) => void)
@@ -383,6 +385,8 @@ export class Engine extends Object {
 		this.#isPointerLocked = false;
 		this.#isPointerLockRequested = false;
 		this.#isFullscreen = false;
+		this.#isWindowModeChanging = false;
+		this.#requestedWindowMode = null;
 		this.#pageEventListeners = [];
 		this.#graphicContextEventListeners = [];
 		this.#graphicErrorListeners = [];
@@ -1773,6 +1777,7 @@ export class Engine extends Object {
 	//   캔버스 밖의 엔진 DOM(글자 입력칸)이 어긋난다. 문서 전체면 창 크기만 모니터 크기로 바뀌고 배치는 창과 같은 길로 맞춘다.
 	// - 브라우저는 사용자 동작(누름, 키) 처리기 안에서 부른 전체 화면만 받는다. 그 밖에서 부르면 거절되고 아무것도 바뀌지 않는다. (다시 걸지 않는다)
 	// - 전체 화면에서 나오는 것(windowed)은 사용자 동작이 없어도 된다. 사용자는 Esc 로도 나온다.
+	// - 브라우저가 바꾸는 동안 다시 부르면 바뀐 뒤에 마지막으로 부른 것으로 맞춘다.
 	// - 실제로 바뀌면 페이지 이벤트 fullscreenEntered, fullscreenExited 로 알린다. (addPageEventListener)
 	// - 브라우저 자체의 전체 화면(F11)은 페이지가 알 수 없어 창으로 본다.
 	//==============================================================================
@@ -1800,6 +1805,10 @@ export class Engine extends Object {
 	 * console.log(engine.getWindowMode()); // "windowed" at first
 	 */
 	setWindowMode(windowMode) {
+		if (this.#isWindowModeChanging) {
+			this.#requestedWindowMode = windowMode;
+			return;
+		}
 		const document = System.document;
 		if (windowMode === WindowMode.fullscreen) {
 			if (this.#readFullscreen()) {
@@ -1810,11 +1819,7 @@ export class Engine extends Object {
 				return;
 			}
 			try {
-				const result = documentElement.requestFullscreen();
-				if (result && typeof result.catch === "function") {
-					result.catch(() => {
-					});
-				}
+				this.#waitWindowModeChange(documentElement.requestFullscreen());
 			}
 			catch (error) {
 			}
@@ -1824,14 +1829,32 @@ export class Engine extends Object {
 			return;
 		}
 		try {
-			const result = document.exitFullscreen();
-			if (result && typeof result.catch === "function") {
-				result.catch(() => {
-				});
-			}
+			this.#waitWindowModeChange(document.exitFullscreen());
 		}
 		catch (error) {
 		}
+	}
+
+	//==============================================================================
+	// 창 방식이 바뀌기를 기다리기. (받아들여지든 거절되든 끝나면, 그동안 마지막으로 부른 창 방식으로 맞춘다)
+	//==============================================================================
+	/**
+	 * @param { Promise<void> | undefined } result requestFullscreen 이나 exitFullscreen 이 돌려준 약속. (안 주는 옛 브라우저는 기다리지 않는다)
+	 */
+	#waitWindowModeChange(result) {
+		if (!result || typeof result.then !== "function") {
+			return;
+		}
+		this.#isWindowModeChanging = true;
+		const finishChange = () => {
+			this.#isWindowModeChanging = false;
+			const requestedWindowMode = this.#requestedWindowMode;
+			this.#requestedWindowMode = null;
+			if (requestedWindowMode !== null) {
+				this.setWindowMode(requestedWindowMode);
+			}
+		};
+		result.then(finishChange, finishChange);
 	}
 
 	//==============================================================================

@@ -119,11 +119,19 @@ try {
 		output.dispatchedList = receivedList.splice(0);
 
 		// 건 전체 화면은 받아들여졌든 거절됐든 실제 상태와 맞아야 한다. (퍼펫티어 evaluate 는 사용자 동작으로 쳐져 받아들여질 수 있다)
+		// 바쁜 기계에서는 전환이 늦으므로 정해진 시간이 아니라 상태를 보고 기다린다. (안 되면 10 초 뒤 그대로 지나가 아래 검사가 실패한다)
+		window.waitUntil = async (readCondition) => {
+			const giveUpTime = performance.now() + 10000;
+			while (!readCondition() && performance.now() < giveUpTime) {
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			}
+		};
 		engine.setWindowMode(WindowMode.fullscreen);
 		await new Promise((resolve) => setTimeout(resolve, 300));
+		await window.waitUntil(() => (engine.getWindowMode() === WindowMode.fullscreen) === (document.fullscreenElement !== null));
 		output.evaluateConsistent = (engine.getWindowMode() === WindowMode.fullscreen) === (document.fullscreenElement !== null);
 		engine.setWindowMode(WindowMode.windowed);
-		await new Promise((resolve) => setTimeout(resolve, 300));
+		await window.waitUntil(() => engine.getWindowMode() === WindowMode.windowed && document.fullscreenElement === null);
 		// 창일 때 창으로 바꾸는 것은 아무 일도 없다.
 		engine.setWindowMode(WindowMode.windowed);
 		await new Promise((resolve) => setTimeout(resolve, 100));
@@ -142,30 +150,39 @@ try {
 			if (keyboardEvent.code === "KeyF") {
 				engine.setWindowMode(WindowMode.fullscreen);
 			}
+			// 전체 화면이 되기 전에 창으로 되돌린다. (빠르게 두 번 누른 것과 같다)
+			if (keyboardEvent.code === "KeyG") {
+				engine.setWindowMode(WindowMode.fullscreen);
+				engine.setWindowMode(WindowMode.windowed);
+			}
 		});
 		return output;
 	});
 
-	const readState = async () => await page.evaluate(async () => {
-		await new Promise((resolve) => setTimeout(resolve, 300));
+	const readState = async (eventCount) => await page.evaluate(async (eventCount) => {
 		const engine = window.vanillaEngine;
+		await window.waitUntil(() => window.vanillaWindowModeEvents.length >= eventCount);
+		await new Promise((resolve) => setTimeout(resolve, 100));
 		return { isFullscreen: document.fullscreenElement === document.documentElement, mode: engine.getWindowMode(), eventList: window.vanillaWindowModeEvents.slice() };
-	});
+	}, eventCount);
 	// 1. F 키로 들어가고, 2. 페이지가 엔진 밖에서 나오고(사용자의 Esc 와 같은 fullscreenchange), 3. 다시 F 키로 들어가고, 4. setWindowMode(windowed) 로 나온다.
 	await page.keyboard.press("KeyF");
-	stepList.push(await readState());
+	stepList.push(await readState(result.eventCountBeforeKeys + 1));
 	await page.evaluate(async () => {
 		if (document.fullscreenElement) {
 			await document.exitFullscreen();
 		}
 	});
-	stepList.push(await readState());
+	stepList.push(await readState(result.eventCountBeforeKeys + 2));
 	await page.keyboard.press("KeyF");
-	stepList.push(await readState());
+	stepList.push(await readState(result.eventCountBeforeKeys + 3));
 	await page.evaluate(() => {
 		window.vanillaEngine.setWindowMode(window.vanillaWindowMode.windowed);
 	});
-	stepList.push(await readState());
+	stepList.push(await readState(result.eventCountBeforeKeys + 4));
+	// 5. 전체 화면이 되기 전에 창으로 바꾸면 마지막에 부른 창으로 끝난다.
+	await page.keyboard.press("KeyG");
+	stepList.push(await readState(result.eventCountBeforeKeys + 6));
 }
 finally {
 	await browser.close();
@@ -196,9 +213,11 @@ if (isFullscreenAccepted) {
 	checkEqual(readNewEvents(stepList[1]), "fullscreenEntered,fullscreenExited", "엔진 밖에서 나온 것도 fullscreenExited 로 알림");
 	checkEqual(readNewEvents(stepList[2]), "fullscreenEntered,fullscreenExited,fullscreenEntered", "다시 들어감");
 	checkEqual(readNewEvents(stepList[3]), "fullscreenEntered,fullscreenExited,fullscreenEntered,fullscreenExited", "setWindowMode(windowed) 는 fullscreenExited 를 알림");
+	checkEqual(stepList[4].eventList.slice(base + 4).join(","), "fullscreenEntered,fullscreenExited", "전체 화면이 되기 전에 창으로 바꾸면 들어갔다가 바로 나옴");
 }
 else {
 	console.log("헤드리스 크롬이 전체 화면을 받지 않아 들어간 뒤 알림은 건너뜀");
 }
 checkEqual(stepList[3].isFullscreen, false, "setWindowMode(windowed) 뒤 문서의 전체 화면도 없음");
+checkEqual(stepList[4].isFullscreen, false, "전체 화면이 되기 전에 부른 창이 이김");
 finish("창 방식, 창 크기, 모니터 크기, 캔버스 비 하한 (크롬)");
