@@ -5,11 +5,12 @@ const System = globalThis;
 import { Object } from "../base/object.js";
 import { Rect } from "../base/rect.js";
 import { Frame } from "./frame.js";
+import { RenderTargetImage } from "./graphic/rendertargetimage.js";
 // import { AnimationClip } from "./animationclip.js";
 
 
 //==============================================================================
-// 시트로 쓸 수 있는 그림인지 본다. (이미지, 캔버스, OffscreenCanvas, ImageBitmap, 그 꼴이 없는 환경이면 그 꼴은 거짓)
+// 시트로 쓸 수 있는 그림인지 본다. (이미지, 캔버스, OffscreenCanvas, ImageBitmap, RenderTargetImage, 그 꼴이 없는 환경이면 그 꼴은 거짓)
 //==============================================================================
 /**
  * @param { any } image 볼 값.
@@ -22,7 +23,8 @@ function isDrawableSheetSource(image) {
 	return (typeof HTMLImageElement !== "undefined" && image instanceof HTMLImageElement) ||
 		(typeof HTMLCanvasElement !== "undefined" && image instanceof HTMLCanvasElement) ||
 		(typeof OffscreenCanvas !== "undefined" && image instanceof OffscreenCanvas) ||
-		(typeof ImageBitmap !== "undefined" && image instanceof ImageBitmap);
+		(typeof ImageBitmap !== "undefined" && image instanceof ImageBitmap) ||
+		image instanceof RenderTargetImage;
 }
 
 //==============================================================================

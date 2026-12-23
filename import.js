@@ -159,6 +159,7 @@ export { FullscreenPass } from "./src/core/fullscreenpass.js";
 // 3D 그래픽스 목록. (src/graphics3d, 툰 3D 는 src/graphics3d/toon)
 //==============================================================================
 export { RenderTarget } from "./src/graphics3d/rendertarget.js";
+export { RenderTargetImage } from "./src/core/graphic/rendertargetimage.js";
 export { BloomEffect } from "./src/graphics3d/bloomeffect.js";
 export { SkinnedModel, MORPH_TARGET_MAXIMUM } from "./src/graphics3d/skinnedmodel.js";
 export { SkinnedModelAsset } from "./src/graphics3d/skinnedmodelasset.js";

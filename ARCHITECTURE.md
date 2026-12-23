@@ -200,7 +200,7 @@ UIWindowLayer (노드) ── UIWindow[] (맨 위 창만 보임, UIScale 만큼 
 │   └── animationList ── 클립 (채널 = 노드 인덱스 + 시간/값 커브)
 ├── Camera3D ── 원근/직교, 보기와 투영 행렬, 월드 점을 화면 사각형 자리로 (렌더러와 2D 표시가 같이 쓴다)
 ├── ShadowMap ── 깊이 텍스처 + 직교 광원 행렬 (텍셀 스냅)
-├── RenderTarget ── 오프스크린 FBO (포스트 프로세싱 기본 단위, 멀티샘플과 깊이 비트 옵션)
+├── RenderTarget ── 오프스크린 FBO (포스트 프로세싱 기본 단위, 멀티샘플과 깊이 비트 옵션, getColorImage 의 RenderTargetImage 로 2D 의 그림이 되고 readImage 와 bakeImage 로 굽는다)
 ├── FullscreenPass ── 풀스크린 삼각형 패스
 └── BloomEffect, MultiLevelBloomEffect ── 밝은 영역 추출 → 블러(다단은 반씩 줄이고 천막 꼴로 키움) → 합성 체인
 

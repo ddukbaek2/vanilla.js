@@ -54,6 +54,7 @@ import { QualityItem, readEngineQualitySettings } from "../../core/qualitysettin
 //   (그래야 렌더 스케일, 투명도 층과 상관없이 맞는 자리에 낸다)
 //   후처리 뒤 그리기(ToonPostProcess.addAfterPostProcessPass, ToonDrawQueue 꼴의 isDrawnAfterPostProcess)는 그 end 안에서 끝 화면 판에 그리고 FXAA 와 함께 output 에 내므로
 //   렌더 스케일(setRenderScale), 후처리의 해상도 배율과 상관없이 같은 자리에 맞는다. (2D 자르기의 가위는 판에 걸지 않고 output 에 낼 때 다시 건다)
+// - 전역 알파(노드와 부모의 투명도를 곱한 값)와 이미지 틴트는 기본으로 걸지 않는다. setAlphaAndTintFollowing(true) 면 UI 와 함께 사라지고 물든다.
 //==============================================================================
 /**
  * @example <caption>3D 점 위에 2D 표시를 띄울 자리 셈하기</caption>
@@ -82,8 +83,9 @@ export class ToonView3D extends Component {
 	/** @private @type { number } */ #renderScale; // 3D 를 그리는 판의 배율. (1 이면 화면에 바로, 아니면 그 배율의 판에 그려 선형으로 늘여 얹는다)
 	/** @private @type { boolean } */ #isRenderScaleQualityFollowing; // 렌더 스케일이 품질 항목 renderScale 을 따르는지. (처음 따름, setRenderScale 을 부르면 끈다)
 	/** @private @type { number } */ #appliedQualityChangeSerial; // 마지막으로 건 품질 설정 바뀜 차례 번호. (-1 이면 다음 그리기에서 다시 건다)
-	/** @private @type { RenderTarget | null } */ #renderScaleTarget; // 배율 판. (처음 쓸 때 짓는다)
+	/** @private @type { RenderTarget | null } */ #renderScaleTarget; // 배율 판. (처음 쓸 때 짓는다, 전역 알파와 틴트를 걸 때도 쓴다)
 	/** @private @type { number } */ #renderScaleSampleCount; // 배율 판을 지을 때 바란 표본 수. (화면 표본 수, 바뀌면 판을 다시 짓는다)
+	/** @private @type { boolean } */ #isAlphaAndTintFollowing; // 전역 알파와 이미지 틴트를 따르는지. (기본 false)
 	/** @private @type { Rect } */ #drawScreenRect; // 그리기 함수에 넘기는 사각형. (배율 판에 그리면 판 전체)
 	/** @private @type { object } */ #output; // 그리기 함수에 넘기는 출력. ({ outputFramebuffer, outputViewport }, 러스트 판 ToonViewOutput)
 
@@ -105,6 +107,7 @@ export class ToonView3D extends Component {
 		this.#appliedQualityChangeSerial = -1;
 		this.#renderScaleTarget = null;
 		this.#renderScaleSampleCount = 0;
+		this.#isAlphaAndTintFollowing = false;
 		this.#drawScreenRect = Rect.create(0, 0, 0, 0);
 		this.#output = { outputFramebuffer: null, outputViewport: [0, 0, 0, 0] };
 	}
@@ -197,6 +200,42 @@ export class ToonView3D extends Component {
 			return false;
 		}
 		return this.#isRenderScaleQualityFollowing;
+	}
+
+	//==============================================================================
+	// Graphic 의 전역 알파와 이미지 틴트를 따를지 설정. (기본 false, 3D 를 화면에 바로 그려 둘 다 걸지 않는다)
+	// - true 면 노드와 부모의 투명도(WorldNode.setLocalOpacity)에 따라 3D 도 2D 그림처럼 함께 사라지고, 그릴 때 걸려 있는 이미지 틴트(Graphic.setImageTintColor)가 걸린다.
+	// - 전역 알파가 1 이고 틴트가 없는 동안은 켜도 지금처럼 화면에 바로 그린다. (더 드는 것이 없다)
+	//   알파가 1 보다 작거나 틴트가 있으면 화면 크기의 판(깊이 포함, 화면과 같은 표본 수)에 투명하게 비운 뒤 그리고 한 장으로 얹는다. (겹친 3D 끼리 비치지 않는다)
+	// - 판은 제 깊이를 쓰므로 setDepthCleared(false) 로 앞의 3D 깊이를 이어 쓰던 것은 알파가 1 일 때만 된다.
+	// - 대체 그리기 함수(setFallbackDrawCallback)의 2D 는 이 설정과 상관없이 전역 알파를 따른다.
+	//==============================================================================
+	/**
+	 * @param { boolean } isFollowing - 따를지.
+	 * @example <caption>UI 판과 함께 사라지는 3D 뷰</caption>
+	 * import { WorldNode, ToonView3D } from "./vanilla.js";
+	 * const panelNode = new WorldNode();
+	 * panelNode.setContentSizeXY(320, 240);
+	 * const viewNode = new WorldNode();
+	 * viewNode.setContentSizeXY(320, 240);
+	 * panelNode.addChild(viewNode);
+	 * const view = viewNode.addComponent(ToonView3D);
+	 * view.setAlphaAndTintFollowing(true);
+	 * panelNode.setLocalOpacity(0.5);
+	 * const isFollowing = view.isAlphaAndTintFollowing();
+	 */
+	setAlphaAndTintFollowing(isFollowing) {
+		this.#isAlphaAndTintFollowing = isFollowing === true;
+	}
+
+	//==============================================================================
+	// Graphic 의 전역 알파와 이미지 틴트를 따르는지 반환.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 따르면 true. (처음 false)
+	 */
+	isAlphaAndTintFollowing() {
+		return this.#isAlphaAndTintFollowing;
 	}
 
 	//==============================================================================
@@ -460,8 +499,16 @@ export class ToonView3D extends Component {
 		const camera = this.#camera;
 		camera.setAspectRatio(screenWidth / screenHeight);
 		applyEngineFrameTime(renderer); // 셰이더 시간 애니메이션의 프레임 시각. (그리기 함수가 렌더러를 바로 써도 엔진 시각)
-		if (this.#renderScale !== 1) {
-			this.drawWithRenderScale(graphic, renderer, drawCallback);
+		let isDrawnToTarget = this.#renderScale !== 1;
+		if (this.#isAlphaAndTintFollowing) {
+			const globalAlpha = graphic.getGlobalAlpha();
+			const imageTintColor = graphic.getImageTintColor();
+			if (globalAlpha <= 0) {
+				return;
+			}
+			isDrawnToTarget = isDrawnToTarget || globalAlpha < 1 || (imageTintColor !== null && imageTintColor.alpha > 0);
+		}
+		if (isDrawnToTarget && this.drawWithRenderScale(graphic, renderer, drawCallback)) {
 			return;
 		}
 		const drawScreenRect = this.#drawScreenRect;
@@ -548,76 +595,75 @@ export class ToonView3D extends Component {
 	}
 
 	//==============================================================================
-	// 배율 판에 그려 늘여 얹기.
+	// 판에 그려 얹기. (렌더 스케일이 1 이 아니거나, 전역 알파와 틴트를 걸 때)
+	// - 배율이 1 이 아니면 판 전체를 화면 사각형에 늘여 얹는다.
+	// - 배율이 1 이면 판을 화면 화소에 맞춰 놓고 그 안의 제자리에 그려, 화면에 바로 그린 것과 화소가 같은 자리다. (움직이는 동안 판 크기가 바뀌지 않게 소수 자리 몫의 한 줄을 더 둔다)
 	//==============================================================================
 	/**
 	 * @private
 	 * @param { object } graphic - Graphic
 	 * @param { ToonRenderer } renderer - 렌더러.
 	 * @param { Function } drawCallback - 그리기 함수.
+	 * @returns { boolean } 얹었으면 true. (판을 짓지 못했으면 false, 화면에 바로 그린다)
 	 */
 	drawWithRenderScale(graphic, renderer, drawCallback) {
 		const screenRect = this.#screenRect;
 		const camera = this.#camera;
 		const renderScale = this.#renderScale;
-		const targetWidth = System.Math.max(1, System.Math.round(screenRect.size.x * renderScale));
-		const targetHeight = System.Math.max(1, System.Math.round(screenRect.size.y * renderScale));
+		let compositeX = screenRect.position.x;
+		let compositeY = screenRect.position.y;
+		let compositeWidth = screenRect.size.x;
+		let compositeHeight = screenRect.size.y;
+		let targetWidth = System.Math.max(1, System.Math.round(compositeWidth * renderScale));
+		let targetHeight = System.Math.max(1, System.Math.round(compositeHeight * renderScale));
+		let drawX = 0;
+		let drawY = 0;
+		let drawWidth = targetWidth;
+		let drawHeight = targetHeight;
+		if (renderScale === 1) {
+			compositeX = System.Math.floor(screenRect.position.x);
+			compositeY = System.Math.floor(screenRect.position.y);
+			targetWidth = System.Math.ceil(screenRect.size.x) + 1;
+			targetHeight = System.Math.ceil(screenRect.size.y) + 1;
+			compositeWidth = targetWidth;
+			compositeHeight = targetHeight;
+			drawX = screenRect.position.x - compositeX;
+			drawY = screenRect.position.y - compositeY;
+			drawWidth = screenRect.size.x;
+			drawHeight = screenRect.size.y;
+		}
 		const drawScreenRect = this.#drawScreenRect;
 		const output = this.#output;
-		let colorTexture = null;
-		const screenSampleCount = graphic.getScreenSampleCount();
-		graphic.runExternalPass((webGL2RenderingContext) => {
-			const target = this.readRenderScaleTarget(webGL2RenderingContext, targetWidth, targetHeight, screenSampleCount);
-			if (target === null) {
-				return;
-			}
-			const outputFramebuffer = graphic.getCurrentFramebuffer();
-			// 2D 자르기의 스텐실과 가위는 화면 것이라 판에는 걸지 않는다. (얹을 때 2D 길이 자른다)
-			const isStencilTestEnabled = webGL2RenderingContext.isEnabled(webGL2RenderingContext.STENCIL_TEST);
-			const isScissorTestEnabled = webGL2RenderingContext.isEnabled(webGL2RenderingContext.SCISSOR_TEST);
-			const clearColor = webGL2RenderingContext.getParameter(webGL2RenderingContext.COLOR_CLEAR_VALUE);
-			const colorWriteMask = webGL2RenderingContext.getParameter(webGL2RenderingContext.COLOR_WRITEMASK);
-			webGL2RenderingContext.disable(webGL2RenderingContext.STENCIL_TEST);
-			webGL2RenderingContext.disable(webGL2RenderingContext.SCISSOR_TEST);
-			target.bind();
-			webGL2RenderingContext.colorMask(true, true, true, true);
-			webGL2RenderingContext.depthMask(true);
-			webGL2RenderingContext.clearColor(0, 0, 0, 0);
-			webGL2RenderingContext.clear(webGL2RenderingContext.COLOR_BUFFER_BIT | webGL2RenderingContext.DEPTH_BUFFER_BIT);
-			webGL2RenderingContext.clearColor(clearColor[0], clearColor[1], clearColor[2], clearColor[3]);
-			this.#writeOutput(graphic, 0, 0, targetWidth, targetHeight);
-			renderer.setScreenRect(0, 0, targetWidth, targetHeight);
+		// 판을 다시 짓거나 크기를 바꾸기 전에, 지난번 판을 쓰는 앞의 2D 묶음을 먼저 그린다.
+		graphic.flushBatch();
+		const target = this.readRenderScaleTarget(graphic.getWebGL2RenderingContext(), targetWidth, targetHeight, graphic.getScreenSampleCount());
+		if (target === null) {
+			return false;
+		}
+		target.render(graphic, (webGL2RenderingContext) => {
+			this.#writeOutput(graphic, drawX, drawY, drawWidth, drawHeight);
+			renderer.setScreenRect(drawX, drawY, drawWidth, drawHeight);
 			try {
 				drawCallback(renderer, camera, drawScreenRect, webGL2RenderingContext, output);
 			}
 			finally {
 				renderer.clearScreenRect();
-				target.resolve();
-				webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, outputFramebuffer);
-				webGL2RenderingContext.colorMask(colorWriteMask[0], colorWriteMask[1], colorWriteMask[2], colorWriteMask[3]);
-				if (isStencilTestEnabled) {
-					webGL2RenderingContext.enable(webGL2RenderingContext.STENCIL_TEST);
-				}
-				if (isScissorTestEnabled) {
-					webGL2RenderingContext.enable(webGL2RenderingContext.SCISSOR_TEST);
-				}
 			}
-			colorTexture = target.getColorTexture();
-		}, { clearDepth: false });
-		if (colorTexture === null) {
-			return;
-		}
+		});
 
-		// 판을 화면 사각형에 단위 행렬, 흰색, 틴트 없이 source-over 로 얹는다. (판은 미리 곱한 알파, 텍스처는 아래가 0 행, 선형 거르기)
-		// 3D 를 화면에 바로 그릴 때처럼 전역 알파는 걸지 않는다.
+		// 판을 단위 행렬, 흰색으로 source-over 로 얹는다. (판은 미리 곱한 알파, 텍스처는 아래가 0 행, 선형 거르기)
+		// 따르지 않으면 3D 를 화면에 바로 그릴 때처럼 전역 알파와 틴트는 걸지 않는다.
 		graphic.pushState();
 		graphic.resetTransform();
-		graphic.setGlobalAlpha(1);
-		graphic.setImageTintColor(null);
+		if (!this.#isAlphaAndTintFollowing) {
+			graphic.setGlobalAlpha(1);
+			graphic.setImageTintColor(null);
+		}
 		graphic.setBlendMode("source-over");
-		const floatCount = graphic.writeQuad(0, screenRect.position.x, screenRect.position.y, screenRect.position.x + screenRect.size.x, screenRect.position.y + screenRect.size.y, 0, 1, 1, 0);
-		graphic.drawVertices(floatCount / 4, colorTexture, graphic.getWhiteColor());
+		const floatCount = graphic.writeQuad(0, compositeX, compositeY, compositeX + compositeWidth, compositeY + compositeHeight, 0, 1, 1, 0);
+		graphic.drawVertices(floatCount / 4, target.getColorTexture(), graphic.getWhiteColor());
 		graphic.popState();
+		return true;
 	}
 
 	//==============================================================================

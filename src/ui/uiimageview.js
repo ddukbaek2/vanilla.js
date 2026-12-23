@@ -112,10 +112,10 @@ export class UIImageView extends UIView {
 	}
 
 	//==============================================================================
-	// 이미지 설정. (HTMLImageElement / OffscreenCanvas / ImageAsset 모두 허용)
+	// 이미지 설정. (HTMLImageElement / OffscreenCanvas / RenderTargetImage / ImageAsset 모두 허용)
 	//==============================================================================
 	/**
-	 * @param { HTMLImageElement | OffscreenCanvas | ImageAsset | null } image 그릴 그림. (ImageAsset 이면 그 image, null 이면 비운다, 노드에 붙기 전이면 무시한다)
+	 * @param { HTMLImageElement | OffscreenCanvas | RenderTargetImage | ImageAsset | null } image 그릴 그림. (ImageAsset 이면 그 image, null 이면 비운다, 노드에 붙기 전이면 무시한다)
 	 */
 	setImage(image) {
 		if (!this.#sprite) {
@@ -133,7 +133,7 @@ export class UIImageView extends UIView {
 	// 이미지 반환.
 	//==============================================================================
 	/**
-	 * @returns { HTMLImageElement | OffscreenCanvas | null } 지금 그림. (없거나 노드에 붙기 전이면 null)
+	 * @returns { HTMLImageElement | OffscreenCanvas | RenderTargetImage | null } 지금 그림. (없거나 노드에 붙기 전이면 null)
 	 */
 	getImage() {
 		return this.#sprite ? this.#sprite.getImage() : null;

@@ -3,6 +3,7 @@
 //==============================================================================
 import { Object } from "../../base/object.js";
 import { DecodedImageStore } from "./decodedimagestore.js";
+import { RenderTargetImage } from "./rendertargetimage.js";
 
 
 //==============================================================================
@@ -38,6 +39,7 @@ const PREMULTIPLY_DISABLED_CAPABILITY_NAME_LIST = ["BLEND", "SCISSOR_TEST", "DEP
 // - ImageAsset 이 미리 풀어 둔 ImageBitmap 이 있으면 그것을 올리고 닫는다. (DecodedImageStore, 그림 요소를 다시 풀지 않는다)
 //   미리 푼 그림은 미리 곱한 알파, sRGB, 뒤집지 않음으로 지어 그림 요소를 올린 결과와 화소까지 같다.
 //   알파를 곱하지 않고 푼 그림(알파 WebP)은 곧게 올린 뒤 GPU 로 정확히 반올림해 곱해 옮긴다. (WebGL 은 ImageBitmap 에 UNPACK_PREMULTIPLY_ALPHA_WEBGL 을 걸지 않는다)
+// - 렌더 타깃 그림(RenderTargetImage)은 올리지 않고 타깃의 지금 텍스처를 그대로 준다. (아래 줄이 0 행이라 그리는 쪽이 V 를 뒤집는다, 밉맵은 쓰지 않는다)
 //==============================================================================
 export class ImageTextureCache extends Object {
 	//==============================================================================
@@ -73,7 +75,7 @@ export class ImageTextureCache extends Object {
 	// - 밉맵은 스무딩이 켜졌을 때만 쓴다. 처음 필요할 때 한 번 만든다.
 	//==============================================================================
 	/**
-	 * @param { HTMLImageElement | HTMLCanvasElement | OffscreenCanvas } image
+	 * @param { HTMLImageElement | HTMLCanvasElement | OffscreenCanvas | ImageBitmap | RenderTargetImage } image
 	 * @param { boolean } isSmoothingEnabled
 	 * @param { boolean } isMipmapEnabled 줄여 그릴 때 밉맵을 쓸지. (기본 false)
 	 * @returns { WebGLTexture | null }
@@ -89,6 +91,9 @@ export class ImageTextureCache extends Object {
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
 		let entry = this.#entries.get(image);
 		if (!entry) {
+			if (image instanceof RenderTargetImage) {
+				return this.getRenderTargetTexture(image, isSmoothingEnabled);
+			}
 			const texture = webGL2RenderingContext.createTexture();
 			this.bindTexture(texture);
 			// 미리 푼 그림이 있으면 그것을 올린다. (ImageBitmap 은 UNPACK 설정을 보지 않고 지을 때의 설정을 따른다)
@@ -132,6 +137,41 @@ export class ImageTextureCache extends Object {
 		}
 
 		return entry.texture;
+	}
+
+	//==============================================================================
+	// 렌더 타깃 그림의 텍스처 반환. (올리지 않고 타깃의 지금 텍스처를 준다, 스무딩이 바뀌었으면 거르기만 다시 건다)
+	// - 다른 컨텍스트의 타깃, 지운 타깃, 컨텍스트를 잃기 전에 지은 타깃이면 null 이다.
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { RenderTargetImage } renderTargetImage 렌더 타깃 그림.
+	 * @param { boolean } isSmoothingEnabled 스무딩을 쓸지.
+	 * @returns { WebGLTexture | null } 텍스처. (그릴 수 없으면 null)
+	 */
+	getRenderTargetTexture(renderTargetImage, isSmoothingEnabled) {
+		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		const texture = renderTargetImage.getTexture();
+		if (texture === null || renderTargetImage.getRenderTarget().getWebGL2RenderingContext() !== webGL2RenderingContext) {
+			return null;
+		}
+		let entry = this.#entries.get(texture);
+		if (!entry) {
+			// 렌더 타깃의 텍스처는 LINEAR 로 짓는다. 쓸 수 있는 텍스처인지는 처음 한 번만 묻는다.
+			entry = { isUsable: webGL2RenderingContext.isTexture(texture), isSmoothingApplied: true };
+			this.#entries.set(texture, entry);
+		}
+		if (!entry.isUsable) {
+			return null;
+		}
+		if (entry.isSmoothingApplied !== isSmoothingEnabled) {
+			const filter = isSmoothingEnabled ? webGL2RenderingContext.LINEAR : webGL2RenderingContext.NEAREST;
+			this.bindTexture(texture);
+			webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MIN_FILTER, filter);
+			webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MAG_FILTER, filter);
+			entry.isSmoothingApplied = isSmoothingEnabled;
+		}
+		return texture;
 	}
 
 	//==============================================================================

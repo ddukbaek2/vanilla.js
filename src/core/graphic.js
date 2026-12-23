@@ -12,6 +12,7 @@ import { TransformNode } from "./node/transformnode.js";
 import { TransformMatrix } from "../base/transformmatrix.js";
 import { ShaderProgram, reportShaderBuildFailure } from "./graphic/shaderprogram.js";
 import { ImageTextureCache } from "./graphic/imagetexturecache.js";
+import { RenderTargetImage } from "./graphic/rendertargetimage.js";
 import { DecodedImageStore } from "./graphic/decodedimagestore.js";
 import { TextStringTextureCache } from "./graphic/textstringtexturecache.js";
 import { WebGLStateCache } from "./graphic/webglstatecache.js";
@@ -1087,9 +1088,13 @@ export class GeometryKey extends Object {
 	// 값 하나 적기. (숫자, 문자열, 참거짓, 객체 참조, null)
 	//==============================================================================
 	/**
-	 * @param { * } value 그리기가 읽는 값. (객체는 참조로 견주므로, 안의 값이 바뀔 수 있는 Color 같은 것은 칸을 따로 적는다)
+	 * @param { * } value 그리기가 읽는 값. (객체는 참조로 견주므로, 안의 값이 바뀔 수 있는 Color 같은 것은 칸을 따로 적는다, 렌더 타깃 그림은 지금 텍스처도 함께 적는다)
 	 */
 	add(value) {
+		if (typeof value === "object" && value instanceof RenderTargetImage) {
+			// 같은 그림이라도 타깃을 다시 지으면 텍스처가 바뀐다.
+			this.add(value.getTexture());
+		}
 		const valueIndex = this.#valueCount;
 		const valueList = this.#valueList;
 		if (valueIndex >= valueList.length) {
@@ -6619,7 +6624,7 @@ export class Graphic extends Object {
 	// - setFillColor() Not Supported.
 	//==============================================================================
 	/**
-	 * @param { HTMLImageElement | HTMLCanvasElement } image 그릴 그림. (null 이나 undefined 면 오류를 던진다)
+	 * @param { HTMLImageElement | HTMLCanvasElement | OffscreenCanvas | ImageBitmap | RenderTargetImage } image 그릴 그림. (null 이나 undefined 면 오류를 던진다)
 	 * @param { Vector2 } position 그릴 왼쪽 위.
 	 * @param { Vector2 } contentSize 그릴 크기. (음수면 뒤집힌다)
 	 */
@@ -6638,7 +6643,7 @@ export class Graphic extends Object {
 	// - setFillColor() Not Supported.
 	//==============================================================================
 	/**
-	 * @param { HTMLImageElement | HTMLCanvasElement } image 그릴 그림. (null 이나 undefined 면 오류를 던진다)
+	 * @param { HTMLImageElement | HTMLCanvasElement | OffscreenCanvas | ImageBitmap | RenderTargetImage } image 그릴 그림. (null 이나 undefined 면 오류를 던진다)
 	 * @param { Vector2 } position 그릴 왼쪽 위.
 	 * @param { Vector2 } contentSize 그릴 크기. (음수면 뒤집힌다)
 	 * @param { Rect } imageRect 그림 안에서 그릴 영역. (픽셀, null 이거나 비었으면 그림 전체)
@@ -6665,7 +6670,7 @@ export class Graphic extends Object {
 	// 이미지의 소스 영역을 지정 영역에 출력. (Canvas2D drawImage 9인자 대응)
 	//==============================================================================
 	/**
-	 * @param { HTMLImageElement | HTMLCanvasElement } image 그릴 그림. (아직 불러오지 않아 크기가 0 이면 그리지 않는다)
+	 * @param { HTMLImageElement | HTMLCanvasElement | OffscreenCanvas | ImageBitmap | RenderTargetImage } image 그릴 그림. (아직 불러오지 않아 크기가 0 이면 그리지 않는다)
 	 * @param { number } sourceX 그림 안의 왼쪽. (픽셀)
 	 * @param { number } sourceY 그림 안의 위. (픽셀)
 	 * @param { number } sourceWidth 그림 안의 너비. (픽셀)
@@ -6708,9 +6713,14 @@ export class Graphic extends Object {
 		const imageWidth = image.width;
 		const imageHeight = image.height;
 		const leftU = sourceX / imageWidth;
-		const topV = sourceY / imageHeight;
+		let topV = sourceY / imageHeight;
 		const rightU = (sourceX + sourceWidth) / imageWidth;
-		const bottomV = (sourceY + sourceHeight) / imageHeight;
+		let bottomV = (sourceY + sourceHeight) / imageHeight;
+		if (image instanceof RenderTargetImage) {
+			// 렌더 타깃의 텍스처는 아래 줄이 0 행이다.
+			topV = (imageHeight - sourceY) / imageHeight;
+			bottomV = (imageHeight - sourceY - sourceHeight) / imageHeight;
+		}
 		const vertexCountOffset = this.writeQuad(0,
 			destinationX, destinationY,
 			destinationX + destinationWidth, destinationY + destinationHeight,
@@ -6725,7 +6735,7 @@ export class Graphic extends Object {
 	//==============================================================================
 	/**
 	 * @static
-	 * @param { HTMLImageElement | HTMLCanvasElement } image 그릴 그림.
+	 * @param { HTMLImageElement | HTMLCanvasElement | OffscreenCanvas | ImageBitmap | RenderTargetImage } image 그릴 그림.
 	 * @param { Vector2 } position 그릴 왼쪽 위. (내림한다)
 	 * @param { Vector2 } size 그릴 크기. (올림한다, 경계 두께 합보다 작으면 그 합)
 	 * @param { Rect } nineSlice 나인 슬라이스 경계. (position.x 왼쪽, position.y 위, size.x 오른쪽, size.y 아래 두께, 픽셀)
@@ -6741,7 +6751,7 @@ export class Graphic extends Object {
 	//==============================================================================
 	/**
 	 * @static
-	 * @param { HTMLImageElement | HTMLCanvasElement } image 그릴 그림.
+	 * @param { HTMLImageElement | HTMLCanvasElement | OffscreenCanvas | ImageBitmap | RenderTargetImage } image 그릴 그림.
 	 * @param { Vector2 } position 그릴 왼쪽 위. (내림한다)
 	 * @param { Vector2 } size 그릴 크기. (올림한다, 경계 두께 합보다 작으면 그 합)
 	 * @param { Rect | null } imageRect 그림 안의 조각. (픽셀, 그림 왼쪽 위 기준, null 이거나 비었으면 그림 전체)
