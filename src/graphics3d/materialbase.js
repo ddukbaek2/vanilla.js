@@ -22,15 +22,15 @@ import { Object } from "../base/object.js";
 export const CullMode = System.Object.freeze({
 	back: "back", // 뒷면을 버린다. (툰 재질의 처음 값)
 	front: "front", // 앞면을 버린다. (뒷면만 그린다)
-	off: "off", // 버리지 않고 양면을 그린다. (PBR 재질 Material 의 처음 값)
+	off: "off", // 버리지 않고 양면을 그린다. (서술로 지은 LitMaterial 의 처음 값)
 });
 
 /**
  * 간접광(바탕빛)을 받는 길. (auto 는 렌더러가 정함, hemisphere 는 하늘과 땅 반구, probe 는 라이트 프로브, lightmap 은 구운 라이트맵)
  * 유니티 MeshRenderer 의 Receive Global Illumination(Light Probes, Lightmaps) 자리다. 반구 밖의 길은 렌더러가 그 길을 갖춘 판부터 읽는다.
  * @example <caption>정적 배경 재질이 라이트맵을 받게 하기</caption>
- * import { Material, IndirectSource } from "./vanilla.js";
- * const material = new Material(document.createElement("canvas").getContext("webgl2"), null);
+ * import { LitMaterial, IndirectSource } from "./vanilla.js";
+ * const material = new LitMaterial({ name: "wall" });
  * material.setReceivesIndirect(IndirectSource.lightmap);
  * if (material.getReceivesIndirect() !== IndirectSource.lightmap) {
  * 	throw new Error("indirect " + material.getReceivesIndirect());
@@ -55,10 +55,12 @@ let nextMaterialId = 1;
 
 
 //==============================================================================
-// 재질 바탕. (모든 셰이딩 모형의 재질이 같이 드는 상태, PBR Material 과 ToonMaterial 이 상속한다)
+// 재질 바탕. (모든 셰이딩 모형의 재질이 같이 드는 상태, LitMaterial, UnlitMaterial, ToonMaterial 이 상속한다)
 // - 그리기 차례(renderQueue), 섞는 방식, 면 버리기, 깊이 시험과 쓰기, 알파 시험 문턱, 재질 키워드, 셰이더 조각, 그림자 드리움과 받음, 간접광 받는 길, 안개 받음, 번호와 바뀜 차례 번호를 든다.
 //   유니티 Material(renderQueue, EnableKeyword), 언리얼 Blend Mode 와 Two Sided, 고도 BaseMaterial3D, three.js Material(side, depthTest, depthWrite, alphaTest) 의 공통 칸과 같은 자리다.
-// - 그리기 줄(DrawQueue3D)이 그리기 차례 값(renderQueue)과 그림자 드리움(castsShadow)을 읽는다. 그 밖의 값은 담아 두기만 하고 렌더러는 아직 읽지 않는다. 그리기는 지금처럼 렌더러와 그리기 꼴(drawMesh 의 options)이 정한다.
+// - 그리기 줄(DrawQueue3D)이 그리기 차례 값(renderQueue)과 그림자 드리움(castsShadow)을 읽는다.
+//   셰이더를 든 재질(getShader 가 null 이 아닌 LitMaterial, UnlitMaterial)은 나머지 값(섞는 방식, 면 버리기, 깊이 시험과 쓰기, 알파 시험 문턱, 키워드, 그림자 받음, 안개 받음)도 렌더러가 읽는다. 그리기 꼴이 준 blendMode 와 alphaCutoff 가 재질 값보다 먼저다.
+//   ToonMaterial 의 나머지 값은 담아 두기만 한다. (툰 그리기는 렌더러와 그리기 꼴(drawMesh 의 options)이 정한다)
 // - 셰이더 조각(uniformChunk, surfaceChunk, lightChunk, vertexChunk)과 이름은 생성 때 받고 바뀌지 않는다. (ToonMaterial 이 몸 셰이더에 끼운다, 렌더러가 번호로 프로그램을 캐시한다)
 // - 값을 바꾸는 함수는 값이 실제로 바뀔 때만 바뀜 차례 번호(getVersion)를 하나 올린다.
 //==============================================================================
@@ -261,6 +263,64 @@ export class MaterialBase extends Object {
 	}
 
 	//==============================================================================
+	// 재질이 든 셰이더 반환. (null 이면 렌더러의 셰이더로 그린다, ToonMaterial 과 재질 없는 그리기는 툰)
+	// - 셰이딩 모형을 새로 짓는 재질은 이것을 덮어써 자기 Shader 를 준다. (LitMaterial, UnlitMaterial 을 상속하면 그 셰이더와 값을 그대로 받는다)
+	//==============================================================================
+	/**
+	 * @returns { Shader | null } 셰이더.
+	 * @example
+	 * import { LitMaterial, ToonMaterial } from "./vanilla.js";
+	 * if (new LitMaterial().getShader().getName() !== "vanilla/litMesh" || new ToonMaterial().getShader() !== null) {
+	 * 	throw new Error("unexpected shader");
+	 * }
+	 */
+	getShader() {
+		return null;
+	}
+
+	//==============================================================================
+	// 불투명도 반환. (그리기 꼴의 alpha 에 곱한다, 셰이더를 든 재질이 덮어쓴다)
+	//==============================================================================
+	/**
+	 * @returns { number } 불투명도. (0 ~ 1, 바탕은 늘 1)
+	 */
+	getOpacity() {
+		return 1;
+	}
+
+	//==============================================================================
+	// 메시 꼴 그리기의 알파 시험 문턱. (그리기 꼴이 alphaCutoff 를 주지 않았을 때, 셰이더를 든 재질이 덮어쓸 수 있다)
+	//==============================================================================
+	/**
+	 * @returns { number } 알파 시험 문턱. (0 이면 끔)
+	 * @private
+	 */
+	readMeshAlphaCutoff() {
+		return this.getAlphaCutoff();
+	}
+
+	//==============================================================================
+	// 메시 꼴 그리기가 묶을 텍스처 목록. (셰이더를 든 재질이 덮어쓴다, 셰이더의 내장 샘플러가 아닌 이름은 유니폼 조각이 선언한 것으로 보고 빈 유닛에 묶는다)
+	//==============================================================================
+	/**
+	 * @returns { Array<Array<any>> } [유니폼 이름, 텍스처] 의 목록.
+	 * @private
+	 */
+	readMeshTextureList() {
+		return [];
+	}
+
+	//==============================================================================
+	// 메시 꼴 재질 블록의 재질 칸 쓰기. (셰이더를 든 재질이 덮어쓴다, 자리는 meshshaders.js 의 MeshDrawMaterial)
+	//==============================================================================
+	/**
+	 * @param { Float32Array } values - 재질 블록 값.
+	 * @private
+	 */
+	writeMeshMaterialBlock(values) {
+	}
+
+	//==============================================================================
 	// 유니폼 조각이 선언한 샘플러 수. (렌더러가 몸 조각 셰이더의 샘플러 한도를 셀 때 쓴다, 툰은 TOON_MAXIMUM_SOLID_SAMPLERS)
 	// - 주석을 빼고 uniform 선언 가운데 형식이 sampler 인 것(sampler2D, samplerCube, isampler2D 같은 것)을 센다. 배열은 원소 수다.
 	// - 쓰지 않는 선언도 센다. (셰이더 컴파일러가 빼 줄지는 기기마다 달라 어느 기기에서나 같게 센다)
@@ -361,7 +421,7 @@ export class MaterialBase extends Object {
 	// 면 버리기 반환.
 	//==============================================================================
 	/**
-	 * @returns { string } 면 버리기. (CullMode, 처음 값은 ToonMaterial 이 back, Material 이 off)
+	 * @returns { string } 면 버리기. (CullMode, 처음 값은 back, 서술로 지은 LitMaterial 은 off)
 	 */
 	getCullMode() {
 		return this.#cullMode;
@@ -595,7 +655,7 @@ export class MaterialBase extends Object {
 	// 안개 받음 반환.
 	//==============================================================================
 	/**
-	 * @returns { boolean } 안개를 받는지. (처음 값은 Material 이 true, ToonMaterial 이 false)
+	 * @returns { boolean } 안개를 받는지. (처음 값은 LitMaterial 과 UnlitMaterial 이 true, ToonMaterial 이 false)
 	 */
 	getReceivesFog() {
 		return this.#receivesFog;

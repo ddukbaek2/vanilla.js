@@ -7,6 +7,7 @@
 //   정점 셰이더가 쓰는 샘플러 수도 WebGL2 최솟값 MAX_VERTEX_TEXTURE_IMAGE_UNITS 16 안인지 본다.
 //   몸 조각 셰이더는 머티리얼 텍스처(유니폼 조각의 sampler, 8 개까지)까지 세어, 렌더러의 셈(readToonSolidSamplerCount)이 링크한 프로그램의 활성 샘플러 수와 같은지 보고
 //   한도(TOON_MAXIMUM_SOLID_SAMPLERS 16)를 넘는 조합은 짓지 않는다. (렌더러도 짓지 않고 그 그리기를 건너뛴다)
+//   셰이더를 든 재질의 메시 꼴("vanilla/litMesh", "vanilla/unlit")은 재질과 장면 키워드를 모두 켠 몸을 그림자 거르기 셋, 모프, 인스턴스 꼴, 모서리 어둠마다 짓고, 스킨 모형 렌더러는 채움 빛, 점광, 점광 그림자를 더한 변형도 짓는다.
 //   툰 후처리 합성은 톤매핑 곡선(ToonToneMapping)마다 색 표를 건 것과 뺀 것을 모두 짓는다. 글레어(setGlare)의 뽑기, 줄, 얹기 패스도 짓는다.
 //   모서리 어둠(setAmbientOcclusion)의 세 패스와 캡슐 가림(setCapsuleOcclusion)의 두 패스(GTAO 와 곱한 키우기, 캡슐만)도 짓는다.
 //   뼈 행렬 배열은 유니폼 블록(JointBlock)으로 넘겨 기본 블록에 들지 않는다.
@@ -145,7 +146,7 @@ try {
 			programList.push({ linked: gl.getProgramParameter(program, gl.LINK_STATUS), vertexRows: Math.ceil(vertexRows), fragmentRows: Math.ceil(fragmentRows), fragmentSamplers: fragmentSamplers, vertexSamplers: vertexSamplers, biggest: biggest, hasJointBlock: gl.getUniformBlockIndex(program, "JointBlock") !== gl.INVALID_INDEX, expectedSolidSamplers: expectedSolidSamplers, isToonComposite: fragmentSource.includes("uniform float vignetteStrength;"), isToonGlare: fragmentSource.includes("uniform vec3 thresholdSettings;") || fragmentSource.includes("uniform vec4 sampleWeights;") || fragmentSource.includes("uniform float glareStrength;") });
 		};
 		const engine = await import("/import.js");
-		const { ToonRenderer, ToonMaterial, ToonInstanceLayout, ToonScreenOutline, ToonVfx, ToonPostProcess, ToonToneMapping, ShadowMap, ShadowAtlas, SkinnedModelRenderer, HumanSkinRenderer, AmbientOcclusionEffect, SubsurfaceScatteringEffect, BloomEffect, MultiLevelBloomEffect, composeToonProgramSources, readToonSolidSamplerCount, TOON_MAXIMUM_SOLID_SAMPLERS, TOON_MAXIMUM_MATERIAL_TEXTURES, ShaderProgram } = engine;
+		const { ToonRenderer, ToonMaterial, ToonInstanceLayout, ToonScreenOutline, ToonVfx, ToonPostProcess, ToonToneMapping, ShadowMap, ShadowAtlas, SkinnedModelRenderer, HumanSkinRenderer, AmbientOcclusionEffect, SubsurfaceScatteringEffect, BloomEffect, MultiLevelBloomEffect, composeToonProgramSources, readToonSolidSamplerCount, TOON_MAXIMUM_SOLID_SAMPLERS, TOON_MAXIMUM_MATERIAL_TEXTURES, ShaderProgram, ShaderLibrary, ShadowFilter } = engine;
 		// 몸 기능 갈래 이름. (그리기 낱말 다음 빛 낱말, 엔진의 TOON_DRAW_FEATURE_LIST 와 TOON_LIGHT_FEATURE_LIST 차례)
 		const drawFeatureNameList = ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "shadow", "normalMap", "boxProjection", "maskTexture", "shadeColorTexture", "faceShadowTexture", "hairHighlight", "hairShiftTexture", "alphaTest", "shadeGrade", "maximumBrightness", "vertexShade", "sunOverride", "rampRowControl", "matcapTransform", "matcapNormalTexture", "hatching", "parallax", "emissionAnimation"];
 		const lightFeatureNameList = ["rampTexture", "shadeStops", "rim", "shadeRim", "intensityLimit", "pointSpot", "pointDecay", "pointRange", "pointLights", "specular", "softShadow", "shadowCompare", "rampRows", "specularRamp", "rimShade", "backlight"];
@@ -224,6 +225,28 @@ try {
 			morphScreenOutline.endLineIds();
 		}
 		const objectList = [renderer, new ToonScreenOutline(gl), new ToonVfx(gl), new ShadowMap(gl, 256), new ShadowAtlas(gl, 256, 128), new SkinnedModelRenderer(gl), new HumanSkinRenderer(gl), new AmbientOcclusionEffect(gl), new SubsurfaceScatteringEffect(gl), new BloomEffect(gl), new MultiLevelBloomEffect(gl)];
+		// 셰이더를 든 재질의 메시 꼴과 빛을 더한 스킨 모형.
+		const meshProgramStart = programList.length;
+		for (const shaderName of ["vanilla/litMesh", "vanilla/unlit"]) {
+			const shader = ShaderLibrary.find(shaderName);
+			for (const disabledKeyword of [null, "softShadow", "shadowCompare"]) {
+				const sceneKeywordMask = shader.readSceneKeywordMask(shader.getSceneKeywordList().filter((keyword) => keyword !== disabledKeyword));
+				for (const request of [{}, { isMorphed: true }, { instanceLayout: instanceLayout }, { isMorphed: true, isLodFaded: true, isAmbientOcclusion: true }]) {
+					const sources = shader.readProgramSources(Object.assign({ pass: "forward", sceneKeywordMask: sceneKeywordMask }, request));
+					objectList.push(new ShaderProgram(gl, sources.vertexShader, sources.fragmentShader, sources.attributeLocationTable));
+				}
+			}
+		}
+		const meshProgramCount = programList.length - meshProgramStart;
+		const worstMeshSamplers = programList.slice(meshProgramStart).reduce((worst, program) => Math.max(worst, program.fragmentSamplers), 0);
+		const litSkinnedRenderer = new SkinnedModelRenderer(gl);
+		litSkinnedRenderer.getLightEnvironment().setFillLight([0.4, -0.2, 0.7], [0.1, 0.12, 0.18]);
+		litSkinnedRenderer.getLightEnvironment().setPointLights([{ position: [0, 1, 0], range: 4, castsShadow: true }]);
+		litSkinnedRenderer.getLightEnvironment().setShadowAtlas(new ShadowAtlas(gl, 256, 64), 1);
+		const litSkinnedStart = programList.length;
+		await litSkinnedRenderer.prewarm([ShadowFilter.hard, ShadowFilter.pcss16]).wait();
+		const litSkinnedProgramCount = programList.length - litSkinnedStart;
+		objectList.push(litSkinnedRenderer);
 		// 툰 후처리 합성 갈래. (곡선마다 색 표를 건 것과 뺀 것, 합성은 처음 쓸 때 지어 한 프레임씩 그린다)
 		const postProcess = new ToonPostProcess(gl, 16, 16);
 		const colorLookupTexture = postProcess.createColorLookupTexture({ size: 2, data: [0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0, 0, 0, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1] });
@@ -249,7 +272,7 @@ try {
 		await postProcess.prewarm().wait();
 		objectList.push(postProcess);
 		const error = gl.getError();
-		return { limits: limits, programList: programList, toonProgramCount: toonProgramCount, objectCount: objectList.length, samplerCheck: samplerCheck, error: error };
+		return { limits: limits, programList: programList, toonProgramCount: toonProgramCount, objectCount: objectList.length, samplerCheck: samplerCheck, meshProgramCount: meshProgramCount, worstMeshSamplers: worstMeshSamplers, litSkinnedProgramCount: litSkinnedProgramCount, error: error };
 	});
 }
 finally {
@@ -285,6 +308,9 @@ for (const program of result.programList) {
 check(result.samplerCheck.mismatch.length === 0, "머티리얼 텍스처가 없으면 모든 조합이 한도 안 (" + result.samplerCheck.mismatch.join("; ") + ")");
 check(result.samplerCheck.skipped > 0 && solidSamplerCheckCount === result.samplerCheck.built, "머티리얼 텍스처 8 개를 쓰면 한도를 넘는 조합이 있고 짓지 않음 (지음 " + result.samplerCheck.built + ", 넘어 안 지음 " + result.samplerCheck.skipped + ")");
 check(jointProgramCount >= 40, "뼈 행렬 블록(JointBlock)을 쓰는 프로그램 수 (" + jointProgramCount + ")");
+check(result.meshProgramCount === 24, "셰이더를 든 재질의 메시 꼴 프로그램 24 개 (" + result.meshProgramCount + ")");
+check(result.worstMeshSamplers === 11, "모두 켠 메시 꼴 Lit 의 조각 샘플러 11 개 (텍스처 8, 해 그림자, 점광 그림자, 모서리 어둠, " + result.worstMeshSamplers + ")");
+check(result.litSkinnedProgramCount === 3, "빛을 더한 스킨 모형 변형 3 개 (그림자 거르기 셋, " + result.litSkinnedProgramCount + ")");
 let worstVertexSamplers = 0;
 let morphProgramCount = 0;
 for (const program of result.programList) {

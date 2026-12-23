@@ -64,7 +64,8 @@ function normalizeDirection(direction) {
 // - 받는 그림자: 해 그림자 판(ShadowMap)과 점광, 스포트라이트 그림자 아틀라스(ShadowAtlas)를 세기와 함께 쥔다. (setShadowMap, setShadowAtlas)
 //   판과 아틀라스는 쥐기만 한다. (짓고 그리고 지우는 것은 부르는 쪽) 바꾸면 빛 판 번호(getVersion)가 아니라 그림자 판 번호(getShadowVersion)가 오른다. (빛 값을 다시 올리지 않는다)
 //   렌더러는 기본 빛 묶음의 장면 빛에서 프레임마다 하나를 읽는다. (ToonRenderer.setShadow, setLocalShadows 는 이것을 고치는 겉, 그리기마다 준 빛 묶음의 받는 그림자는 읽지 않는다)
-// - 앞으로 간접광(SH 환경광, 라이트 프로브 무리, 라이트맵 목록), 반사(환경맵, 반사 프로브), 안개가 이 장면 빛에 붙는다.
+// - 안개(setFog): 카메라에서의 거리로 색을 섞는다. 안개를 받는 재질(MaterialBase.getReceivesFog)이 메시 꼴 셰이더를 든 것(LitMaterial, UnlitMaterial)이면 받는다. 기본은 없다.
+// - 앞으로 간접광(SH 환경광, 라이트 프로브 무리, 라이트맵 목록), 반사(환경맵, 반사 프로브)가 이 장면 빛에 붙는다.
 //==============================================================================
 /**
  * @example <caption>빛 묶음이 쥔 장면 빛 꺼내 보기</caption>
@@ -97,6 +98,7 @@ export class LightEnvironment {
 	/** @private @type { object | null } */ #shadowAtlas; // 받을 점광과 스포트라이트 그림자 아틀라스. (ShadowAtlas, 없으면 null)
 	/** @private @type { number } */ #shadowAtlasStrength; // 아틀라스 그림자 세기.
 	/** @private @type { number } */ #shadowVersion; // 받는 그림자를 바꿀 때마다 오르는 번호.
+	/** @private @type { object | null } */ #fog; // 거리 안개. ({ color, startDistance, endDistance }, 없으면 null)
 
 	//==============================================================================
 	// 생성. (기본은 비스듬히 내리쬐는 따뜻한 해, 서늘한 하늘과 어두운 땅의 반구 바탕빛)
@@ -120,6 +122,7 @@ export class LightEnvironment {
 		this.#shadowAtlas = null;
 		this.#shadowAtlasStrength = 1;
 		this.#shadowVersion = 0;
+		this.#fog = null;
 	}
 
 	//==============================================================================
@@ -405,6 +408,45 @@ export class LightEnvironment {
 	 */
 	getPointLightCount() {
 		return System.Math.min(this.#pointLights.length, this.#pointLightLimit);
+	}
+
+	//==============================================================================
+	// 거리 안개 설정. (카메라에서 startDistance 부터 endDistance 까지 부드럽게 안개 색으로, 원근 카메라에서만)
+	// - 안개를 받는 LitMaterial, UnlitMaterial 이 받는다. ToonMaterial 과 재질 없는 툰 그리기는 받지 않는다. SkinnedModelRenderer 는 자기 안개(setFogColor, setFogRange)를 쓴다.
+	//==============================================================================
+	/**
+	 * @param { Array<number> } color - 안개 색. (선형)
+	 * @param { number } startDistance - 안개가 시작하는 거리.
+	 * @param { number } endDistance - 안개에 다 묻히는 거리.
+	 * @example <caption>먼 소품이 하늘색에 묻히게</caption>
+	 * import { LightEnvironment } from "./vanilla.js";
+	 * const lightEnvironment = new LightEnvironment();
+	 * lightEnvironment.setFog([0.62, 0.72, 0.86], 25, 80);
+	 * if (lightEnvironment.getFog().endDistance !== 80) {
+	 * 	throw new Error("fog not stored");
+	 * }
+	 */
+	setFog(color, startDistance, endDistance) {
+		this.#fog = { color: color.slice(), startDistance: startDistance, endDistance: endDistance };
+		this.markChanged();
+	}
+
+	//==============================================================================
+	// 거리 안개 끄기.
+	//==============================================================================
+	clearFog() {
+		this.#fog = null;
+		this.markChanged();
+	}
+
+	//==============================================================================
+	// 거리 안개 반환. (없으면 null)
+	//==============================================================================
+	/**
+	 * @returns { object | null } { color, startDistance, endDistance }.
+	 */
+	getFog() {
+		return this.#fog;
 	}
 
 	//==============================================================================

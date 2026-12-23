@@ -493,6 +493,93 @@ export const LIGHT_UPLOAD_NO_POINT_RANGE = 8; // 반지름 창. (자리의 w 를
 const POINT_LIGHT_CULL_SCALE = 1.001; // 물체별 빛 목록이 빛을 거를 때 반지름과 경계 구 반지름의 합에 곱할 여유. (float32 로 셈한 화소 자리의 오차를 덮는다)
 const POINT_LIGHT_CULL_MARGIN = 0.001; // 더할 여유. (월드 단위)
 const DRAW_LIGHT_SPHERE = [0, 0, 0, 0]; // 물체별 빛 목록의 경계 구 칸. (다시 쓴다)
+const POINT_POSITION_VALUES = new System.Float32Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS * 4); // 점광 유니폼 올리기 칸. (uploadLightEnvironment 가 다시 쓴다)
+const POINT_COLOR_VALUES = new System.Float32Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS * 3);
+const POINT_SHAPE_VALUES = new System.Float32Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS * 3);
+const POINT_SPOT_VALUES = new System.Float32Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS * 4);
+const POINT_CONE_VALUES = new System.Float32Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS * 2);
+
+//==============================================================================
+// 기억 칸의 재질이 든 바뀜 차례 번호. (셰이더를 든 재질만, 그 재질의 값이 푼 칸과 재질 블록에 들어 있어 바뀌면 다시 푼다, 툰과 재질 없는 그리기는 0)
+//==============================================================================
+/**
+ * @param { object } entry - 기억 칸.
+ * @returns { number } 바뀜 차례 번호.
+ */
+function readEntryMaterialVersion(entry) {
+	const material = entry.state[DRAW_STATE_MATERIAL_INDEX];
+	return material !== undefined && material !== null && material.getShader() !== null ? material.getVersion() : 0;
+}
+
+//==============================================================================
+// 기억 칸을 푼 뒤로 재질 값이 그대로인지.
+//==============================================================================
+/**
+ * @param { object } entry - 기억 칸.
+ * @returns { boolean } 그대로면 true.
+ */
+function isEntryMaterialCurrent(entry) {
+	return entry.materialVersion === readEntryMaterialVersion(entry);
+}
+
+//==============================================================================
+// 장면 빛 올리기. (해, 반구 바탕빛, 채움 빛, 점광과 스포트라이트를 지금 쓰는 프로그램의 유니폼으로, 점광 자리는 렌더 원점을 뺀 값)
+// - Renderer3D.uploadLightEnvironmentUniforms 와 SkinnedModelRenderer 가 같이 쓴다. (같은 이름의 유니폼, 셰이더가 쓰지 않는 것은 자리가 없어 넘어간다)
+// - removedPointParts 는 품질 덜기로 셰이더에서 뺀 점광 갈래를, 그 갈래를 지우지 않은 프로그램에서도 기여가 없게 올린다. (LIGHT_UPLOAD_NO_POINT_*)
+//==============================================================================
+/**
+ * @param { WebGL2RenderingContext } webGL2RenderingContext - 렌더링 컨텍스트.
+ * @param { ShaderProgram } shaderProgram - 올릴 프로그램. (지금 쓰는 것)
+ * @param { LightEnvironment } lightEnvironment - 장면 빛.
+ * @param { Array<number> } renderOrigin - 렌더 원점. ([x, y, z], 카메라 상대가 아니면 0)
+ * @param { number } [removedPointParts] - 뺄 점광 갈래. (LIGHT_UPLOAD_NO_POINT_* 비트, 기본 0)
+ */
+export function uploadLightEnvironment(webGL2RenderingContext, shaderProgram, lightEnvironment, renderOrigin, removedPointParts = 0) {
+	const sunDirection = lightEnvironment.getSunDirection();
+	const sunColor = lightEnvironment.getSunColor();
+	const skyColor = lightEnvironment.getSkyColor();
+	const groundColor = lightEnvironment.getGroundColor();
+	const fillLight = lightEnvironment.getFillLight();
+	webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("sunDirection"), sunDirection[0], sunDirection[1], sunDirection[2]);
+	webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("sunColor"), sunColor[0], sunColor[1], sunColor[2]);
+	webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("skyColor"), skyColor[0], skyColor[1], skyColor[2]);
+	webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("groundColor"), groundColor[0], groundColor[1], groundColor[2]);
+	webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("fillDirection"), fillLight.direction[0], fillLight.direction[1], fillLight.direction[2]);
+	webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("fillColor"), fillLight.color[0], fillLight.color[1], fillLight.color[2]);
+	const pointLights = lightEnvironment.getPointLights();
+	const pointLightCount = lightEnvironment.getPointLightCount();
+	const positionValues = POINT_POSITION_VALUES;
+	const colorValues = POINT_COLOR_VALUES;
+	const shapeValues = POINT_SHAPE_VALUES;
+	const spotValues = POINT_SPOT_VALUES;
+	const coneValues = POINT_CONE_VALUES;
+	positionValues.fill(0);
+	colorValues.fill(0);
+	shapeValues.fill(0);
+	spotValues.fill(0);
+	coneValues.fill(0);
+	const isRangeRemoved = (removedPointParts & LIGHT_UPLOAD_NO_POINT_RANGE) !== 0;
+	const isDecayRemoved = (removedPointParts & LIGHT_UPLOAD_NO_POINT_DECAY) !== 0;
+	const isSpotRemoved = (removedPointParts & LIGHT_UPLOAD_NO_POINT_SPOT) !== 0;
+	for (let lightIndex = 0; lightIndex < pointLightCount; ++lightIndex) {
+		const pointLight = pointLights[lightIndex];
+		positionValues.set([pointLight.position[0] - renderOrigin[0], pointLight.position[1] - renderOrigin[1], pointLight.position[2] - renderOrigin[2], isRangeRemoved ? 0 : pointLight.range], lightIndex * 4);
+		colorValues.set([pointLight.color[0] * pointLight.intensity, pointLight.color[1] * pointLight.intensity, pointLight.color[2] * pointLight.intensity], lightIndex * 3);
+		shapeValues.set([isDecayRemoved ? 0 : pointLight.decay, pointLight.rangeExponent, pointLight.wrap], lightIndex * 3);
+		if (pointLight.direction !== null && !isSpotRemoved) {
+			const outerCosine = System.Math.cos(pointLight.outerConeAngle);
+			const coneScale = 1 / System.Math.max(0.001, System.Math.cos(System.Math.min(pointLight.innerConeAngle, pointLight.outerConeAngle)) - outerCosine);
+			spotValues.set([pointLight.direction[0], pointLight.direction[1], pointLight.direction[2], 1], lightIndex * 4);
+			coneValues.set([coneScale, -outerCosine * coneScale], lightIndex * 2);
+		}
+	}
+	webGL2RenderingContext.uniform1i(shaderProgram.getUniformLocation("pointLightCount"), (removedPointParts & LIGHT_UPLOAD_NO_POINT_LIGHTS) !== 0 ? 0 : pointLightCount);
+	webGL2RenderingContext.uniform4fv(shaderProgram.getUniformLocation("pointLightPositions"), positionValues);
+	webGL2RenderingContext.uniform3fv(shaderProgram.getUniformLocation("pointLightColors"), colorValues);
+	webGL2RenderingContext.uniform3fv(shaderProgram.getUniformLocation("pointLightShapes"), shapeValues);
+	webGL2RenderingContext.uniform4fv(shaderProgram.getUniformLocation("pointLightSpots"), spotValues);
+	webGL2RenderingContext.uniform2fv(shaderProgram.getUniformLocation("pointLightCones"), coneValues);
+}
 
 //==============================================================================
 // 두 수가 GL 에 같은 값으로 올라가는지. (0 과 -0 을 가르고, NaN 은 늘 다르다고 본다)
@@ -1192,11 +1279,6 @@ export class Renderer3D extends Object {
 	/** @private @type { object | null } */ #hintEntry = null; // 그 칸이 푼 기억 칸.
 	/** @private @type { number } */ #trustSerial = 1; // 그리기 줄이 꼴을 고치지 않는다고 맡긴 판 번호. (beginTrustedOptions 마다 오른다)
 	/** @private @type { boolean } */ #isTrusting = false; // 지금 맡긴 판인지. (맡긴 판에서 한 번 견준 꼴은 다시 견주지 않는다)
-	/** @private @type { Float32Array } */ #pointPositionValues = new System.Float32Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS * 4); // 점광 유니폼 올리기 칸.
-	/** @private @type { Float32Array } */ #pointColorValues = new System.Float32Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS * 3);
-	/** @private @type { Float32Array } */ #pointShapeValues = new System.Float32Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS * 3);
-	/** @private @type { Float32Array } */ #pointSpotValues = new System.Float32Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS * 4);
-	/** @private @type { Float32Array } */ #pointConeValues = new System.Float32Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS * 2);
 	/** @private @type { LightEnvironment | null } */ #cullLightEnvironment = null; // 물체별 빛 목록에 쓸 점광 자리를 담은 장면 빛과 판 번호. (readPointLightCulledMask)
 	/** @private @type { number } */ #cullLightVersion = -1;
 	/** @private @type { Array<number> } */ #cullLightOrigin = ZERO_RENDER_ORIGIN; // 물체별 빛 목록의 점광 자리를 셈한 렌더 원점.
@@ -1937,7 +2019,7 @@ export class Renderer3D extends Object {
 		if (this.#isTrusting && entry.trustSerial === this.#trustSerial) {
 			return entry;
 		}
-		if (isSameOptionsSnapshot(entry, options)) {
+		if (isSameOptionsSnapshot(entry, options) && isEntryMaterialCurrent(entry)) {
 			entry.trustSerial = this.#isTrusting ? this.#trustSerial : 0;
 			return entry;
 		}
@@ -1956,6 +2038,7 @@ export class Renderer3D extends Object {
 	writeKnownDrawEntry(entry, options) {
 		writeOptionsSnapshot(entry, options);
 		this.writeDrawEntryState(entry.state, options);
+		entry.materialVersion = readEntryMaterialVersion(entry);
 		entry.materialBlock = null;
 		entry.outlineBlock = null;
 		entry.trustSerial = this.#isTrusting ? this.#trustSerial : 0;
@@ -1984,14 +2067,14 @@ export class Renderer3D extends Object {
 
 	//==============================================================================
 	// 기억 칸 짓기. (readDrawEntry 의 칸과 같은 꼴, 아직 푼 것이 없다)
-	// - materialBlock 은 재질 블록, outlineBlock 과 outline 칸들은 재질 추가 패스(툰의 바깥선 껍데기)가 기억하는 블록과 그 값의 출처다.
+	// - materialVersion 은 푼 때의 재질 바뀜 차례 번호(셰이더를 든 재질만, 아니면 0), materialBlock 은 재질 블록, outlineBlock 과 outline 칸들은 재질 추가 패스(툰의 바깥선 껍데기)가 기억하는 블록과 그 값의 출처다.
 	//==============================================================================
 	/**
 	 * @returns { object } 기억 칸.
 	 * @private
 	 */
 	createDrawEntry() {
-		return { keys: [], values: [], numbers: [], state: this.createDrawState(), materialBlock: null, outlineBlock: null, outlineColor: null, outlineLightSet: null, outlineLightVersion: -1, trustSerial: 0, options: null, generation: this.#drawEntryGeneration };
+		return { keys: [], values: [], numbers: [], state: this.createDrawState(), materialVersion: 0, materialBlock: null, outlineBlock: null, outlineColor: null, outlineLightSet: null, outlineLightVersion: -1, trustSerial: 0, options: null, generation: this.#drawEntryGeneration };
 	}
 
 	//==============================================================================
@@ -2012,9 +2095,10 @@ export class Renderer3D extends Object {
 			isChanged = true;
 		}
 		this.readHeldDrawEntry(entry);
-		if (isChanged || !isSameOptionsSnapshot(entry, options)) {
+		if (isChanged || !isSameOptionsSnapshot(entry, options) || !isEntryMaterialCurrent(entry)) {
 			writeOptionsSnapshot(entry, options);
 			this.writeDrawEntryState(entry.state, options);
+			entry.materialVersion = readEntryMaterialVersion(entry);
 			entry.materialBlock = null;
 			entry.outlineBlock = null;
 		}
@@ -2031,6 +2115,13 @@ export class Renderer3D extends Object {
 	 * @private
 	 */
 	readHeldDrawEntry(entry) {
+		if (entry.options !== null && !isEntryMaterialCurrent(entry)) {
+			// 재질 값이 바뀌었다. (그리기 항목은 꼴이 그대로면 다시 풀지 않으니 여기서 재질이 정하는 칸을 맞춘다)
+			this.writeDrawEntryState(entry.state, entry.options);
+			entry.materialVersion = readEntryMaterialVersion(entry);
+			entry.materialBlock = null;
+			entry.outlineBlock = null;
+		}
 		if (entry.generation !== this.#drawEntryGeneration) {
 			entry.materialBlock = null;
 			entry.outlineBlock = null;
@@ -2280,52 +2371,7 @@ export class Renderer3D extends Object {
 	 * @private
 	 */
 	uploadLightEnvironmentUniforms(shaderProgram, lightEnvironment, removedPointParts = 0) {
-		const webGL2RenderingContext = this.getWebGL2RenderingContext();
-		const renderOrigin = this.getRenderOrigin();
-		const sunDirection = lightEnvironment.getSunDirection();
-		const sunColor = lightEnvironment.getSunColor();
-		const skyColor = lightEnvironment.getSkyColor();
-		const groundColor = lightEnvironment.getGroundColor();
-		const fillLight = lightEnvironment.getFillLight();
-		webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("sunDirection"), sunDirection[0], sunDirection[1], sunDirection[2]);
-		webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("sunColor"), sunColor[0], sunColor[1], sunColor[2]);
-		webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("skyColor"), skyColor[0], skyColor[1], skyColor[2]);
-		webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("groundColor"), groundColor[0], groundColor[1], groundColor[2]);
-		webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("fillDirection"), fillLight.direction[0], fillLight.direction[1], fillLight.direction[2]);
-		webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("fillColor"), fillLight.color[0], fillLight.color[1], fillLight.color[2]);
-		const pointLights = lightEnvironment.getPointLights();
-		const pointLightCount = lightEnvironment.getPointLightCount();
-		const positionValues = this.#pointPositionValues;
-		const colorValues = this.#pointColorValues;
-		const shapeValues = this.#pointShapeValues;
-		const spotValues = this.#pointSpotValues;
-		const coneValues = this.#pointConeValues;
-		positionValues.fill(0);
-		colorValues.fill(0);
-		shapeValues.fill(0);
-		spotValues.fill(0);
-		coneValues.fill(0);
-		const isRangeRemoved = (removedPointParts & LIGHT_UPLOAD_NO_POINT_RANGE) !== 0;
-		const isDecayRemoved = (removedPointParts & LIGHT_UPLOAD_NO_POINT_DECAY) !== 0;
-		const isSpotRemoved = (removedPointParts & LIGHT_UPLOAD_NO_POINT_SPOT) !== 0;
-		for (let lightIndex = 0; lightIndex < pointLightCount; ++lightIndex) {
-			const pointLight = pointLights[lightIndex];
-			positionValues.set([pointLight.position[0] - renderOrigin[0], pointLight.position[1] - renderOrigin[1], pointLight.position[2] - renderOrigin[2], isRangeRemoved ? 0 : pointLight.range], lightIndex * 4);
-			colorValues.set([pointLight.color[0] * pointLight.intensity, pointLight.color[1] * pointLight.intensity, pointLight.color[2] * pointLight.intensity], lightIndex * 3);
-			shapeValues.set([isDecayRemoved ? 0 : pointLight.decay, pointLight.rangeExponent, pointLight.wrap], lightIndex * 3);
-			if (pointLight.direction !== null && !isSpotRemoved) {
-				const outerCosine = System.Math.cos(pointLight.outerConeAngle);
-				const coneScale = 1 / System.Math.max(0.001, System.Math.cos(System.Math.min(pointLight.innerConeAngle, pointLight.outerConeAngle)) - outerCosine);
-				spotValues.set([pointLight.direction[0], pointLight.direction[1], pointLight.direction[2], 1], lightIndex * 4);
-				coneValues.set([coneScale, -outerCosine * coneScale], lightIndex * 2);
-			}
-		}
-		webGL2RenderingContext.uniform1i(shaderProgram.getUniformLocation("pointLightCount"), (removedPointParts & LIGHT_UPLOAD_NO_POINT_LIGHTS) !== 0 ? 0 : pointLightCount);
-		webGL2RenderingContext.uniform4fv(shaderProgram.getUniformLocation("pointLightPositions"), positionValues);
-		webGL2RenderingContext.uniform3fv(shaderProgram.getUniformLocation("pointLightColors"), colorValues);
-		webGL2RenderingContext.uniform3fv(shaderProgram.getUniformLocation("pointLightShapes"), shapeValues);
-		webGL2RenderingContext.uniform4fv(shaderProgram.getUniformLocation("pointLightSpots"), spotValues);
-		webGL2RenderingContext.uniform2fv(shaderProgram.getUniformLocation("pointLightCones"), coneValues);
+		uploadLightEnvironment(this.getWebGL2RenderingContext(), shaderProgram, lightEnvironment, this.getRenderOrigin(), removedPointParts);
 	}
 
 	//==============================================================================

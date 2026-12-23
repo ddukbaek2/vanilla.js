@@ -105,7 +105,7 @@ function readItemRenderQueue(material, isTransparent, alphaCutoff) {
 
 //==============================================================================
 // 그리기 하나가 쓰는 셰이더 읽기. (렌더러가 그 재질을 그리는 Shader)
-// - 지금은 렌더러가 셰이더를 정한다. (ToonRenderer 는 재질과 상관없이 "vanilla/toon") 재질이 셰이더를 들게 되면 재질의 셰이더가 된다.
+// - 재질이 셰이더를 들었으면(LitMaterial 의 "vanilla/litMesh", UnlitMaterial 의 "vanilla/unlit") 그것이고, 아니면 렌더러의 셰이더(ToonRenderer 는 "vanilla/toon")다.
 //==============================================================================
 /**
  * @param { object } renderer - ToonRenderer.
@@ -113,7 +113,8 @@ function readItemRenderQueue(material, isTransparent, alphaCutoff) {
  * @returns { object } Shader.
  */
 function readItemShader(renderer, material) {
-	return renderer.getShader();
+	const materialShader = material !== null ? material.getShader() : null;
+	return materialShader !== null ? materialShader : renderer.getShader();
 }
 
 
@@ -664,6 +665,7 @@ export class DrawItem3D {
 // - 차례: (그림자: 재질의 ShadowCaster 패스) → (화면 공간 바깥선의 선의 판: 재질의 DepthNormals 패스) → 단계 beforeOpaque → 불투명한 몸 → afterOpaque → 재질 추가 패스(툰 바깥선 껍데기) → 화면 공간 바깥선 → afterOutline
 //   → 비치는 것(그리기 차례 값, 카메라에서 먼 것부터, 깊이는 쓰지 않음) → afterTransparent.
 //   몸을 다 그린 뒤 재질 추가 패스를 패스마다 몰아 그려 프로그램을 덜 바꾸고, 비치는 것은 뒤의 것이 비쳐 보이게 맨 끝에 먼 것부터 섞는다.
+// - 재질: 꼴의 material 이 LitMaterial, UnlitMaterial 이면 그 셰이더로, ToonMaterial 이거나 없으면 툰으로 그린다. 한 줄에 섞어 담아도 같은 빛 묶음의 장면 빛과 그림자를 받고, 같은 그림자 판에 드리우고, 같은 선의 판과 후처리를 지난다.
 // - 재질 추가 패스: 재질의 셰이더가 내는 추가 패스(ShaderPass.outline)를 불투명한 몸과 같은 묶음으로 그린다. 툰 바깥선 껍데기가 첫 쓰임이다. (꼴의 hasOutline, 모형에 바깥선 껍데기가 있을 때)
 // - 불투명한 것(몸, 재질 추가 패스, 그림자 깊이)은 그리기 차례 값(재질의 getRenderQueue, 정하지 않았으면 불투명 2000, 알파 시험 2450), 셰이더, 재질, 모형, 바탕색 텍스처로 정렬해 그린다. (같은 것끼리는 담은 차례, 유니티 SRP Batcher 처럼 상태를 덜 바꾼다)
 //   깊이 시험(LEQUAL)으로 가장 가까운 것이 남으므로 화면은 담은 차례와 같다. 깊이가 꼭 같은 면(겹친 평면)만 나중에 그린 것이 이겨 차례가 드러난다.
@@ -946,6 +948,7 @@ export class DrawQueue3D {
 			const requests = [];
 			const keySet = new System.Set();
 			const itemList = this.#itemList;
+			const meshItemList = [];
 			let morphLineSource = null;
 			for (let index = 0; index < this.#itemCount; ++index) {
 				const item = itemList[index];
@@ -958,7 +961,12 @@ export class DrawQueue3D {
 				const mesh = item.mesh;
 				const hasMorphTargets = mesh.morph !== undefined && mesh.morph !== null; // 모프 타깃 텍스처가 없으면 가중치와 상관없이 모프 없이 그린다. (readActiveMorphWeights)
 				const isLodFaded = state[DRAW_STATE_LOD_FADE] < 1;
-				for (let morphState = 0; morphState < 2; ++morphState) {
+				// 셰이더를 든 재질(LitMaterial, UnlitMaterial)은 렌더러가 담은 것에서 요청을 짓는다. (툰 몸 갈래와 상관없다)
+				const isMeshMaterial = material !== null && material.getShader() !== null;
+				if (isMeshMaterial) {
+					meshItemList.push(item);
+				}
+				for (let morphState = 0; morphState < 2 && !isMeshMaterial; ++morphState) {
 					const isMorphed = morphState === 1;
 					if (isMorphed && !hasMorphTargets) {
 						continue;
@@ -978,7 +986,7 @@ export class DrawQueue3D {
 				}
 			}
 			const postProcess = this.#postProcess;
-			return { isAmbientOcclusion: postProcess !== null && postProcess.isAmbientOcclusionEnabled(), requests: requests, morphLineSource: morphLineSource };
+			return { isAmbientOcclusion: postProcess !== null && postProcess.isAmbientOcclusionEnabled(), requests: requests, meshItemList: meshItemList, morphLineSource: morphLineSource };
 		}
 		finally {
 			renderer.endTrustedOptions();
@@ -1164,7 +1172,7 @@ export class DrawQueue3D {
 	/**
 	 * @param { object | null } mesh - ToonRenderer.createMesh 의 결과.
 	 * @param { Matrix4 } modelMatrix - 모형 행렬. (draw 때까지 고치지 않는다)
-	 * @param { object } [options] - ToonRenderer.drawMesh 의 꼴과 castsShadow (기본 true), group, isDepthPrepassed, lineId, hasScreenOutline (기본 true), hasCreaseLine (기본 true), isDrawnAfterPostProcess (기본 false, 후처리 뒤 그리기 자리로 보낸다).
+	 * @param { object } [options] - ToonRenderer.drawMesh 의 꼴(material 은 ToonMaterial, LitMaterial, UnlitMaterial)과 castsShadow (기본 true), group, isDepthPrepassed, lineId, hasScreenOutline (기본 true), hasCreaseLine (기본 true), isDrawnAfterPostProcess (기본 false, 후처리 뒤 그리기 자리로 보낸다).
 	 */
 	addMesh(mesh, modelMatrix, options = EMPTY_OPTIONS) {
 		if (mesh === null || mesh === undefined) {
@@ -1616,7 +1624,7 @@ export class DrawQueue3D {
 	 */
 	isCasterChanged(record, item) {
 		const drawItem = item.drawItem;
-		if (drawItem !== null && record.drawItem === drawItem && record.changeSerial === drawItem.getChangeSerial() && item.state[DRAW_STATE_JOINT_MATRICES] === null) {
+		if (drawItem !== null && record.drawItem === drawItem && record.changeSerial === drawItem.getChangeSerial() && item.state[DRAW_STATE_JOINT_MATRICES] === null && record.alphaTestBlock === item.alphaTestBlock) {
 			return false;
 		}
 		const isChanged = writeCasterRecord(record, item);

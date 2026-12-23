@@ -175,7 +175,8 @@ export { PostProcessStack, ToneMapping, PostProcessStack as ToonPostProcess, Ton
 export { HumanSkinRenderer, SKIN_SHADING_SKIN, SKIN_SHADING_EYE, SKIN_SHADING_HAIR, SKIN_SHADING_OCCLUSION, SKIN_SHADING_FLUID, SKIN_SHADING_FACIALHAIR, SKIN_TEXTURE_UNIT_DETAILHEIGHT, SKIN_TEXTURE_UNIT_MICRO, SKIN_TEXTURE_UNIT_MASKATLAS, SKIN_TEXTURE_UNIT_LAYERNORMAL, SKIN_TEXTURE_UNIT_LAYERCOLOR, SKIN_TEXTURE_UNIT_AUXILIARY, WRINKLE_CHANNEL_COUNT } from "./src/graphics3d/humanskinrenderer.js";
 export { AmbientOcclusionEffect } from "./src/graphics3d/ambientocclusioneffect.js";
 export { SubsurfaceScatteringEffect } from "./src/graphics3d/subsurfacescatteringeffect.js";
-export { Material } from "./src/graphics3d/material.js";
+export { LitMaterial, LitMaterial as Material } from "./src/graphics3d/litmaterial.js";
+export { UnlitMaterial } from "./src/graphics3d/unlitmaterial.js";
 export { MaterialBase, CullMode, IndirectSource } from "./src/graphics3d/materialbase.js";
 export { Shader, ShaderLibrary, ShaderPass, IndirectMode, SHADER_MAXIMUM_SAMPLERS } from "./src/graphics3d/shader.js";
 export { ShaderProgramCache, ShaderProgramPrewarm, ShaderProgramPrewarmGroup, SHADER_PREWARM_FINISH_PER_STEP, SHADER_PREWARM_TIME_BUDGET } from "./src/graphics3d/shaderprogramcache.js";

@@ -8,8 +8,9 @@
 // - 떠내는 것:
 //   - GL 없이 소스를 주는 함수: ToonRenderer.readProgramSources(기본, 선형 색 공간, 모서리 어둠, 모프, 알파 시험 그림자, 그리기 낱말 하나씩 끔, 빛 낱말 하나씩 끔, 모두 끔, LOD 교차 페이드 칸의 넷, 더하는 갈래 하나씩 켬(빛 쪽 rampRows, specularRamp 와 그 둘을 선형 색 공간에서 같이, rampRowControl 은 rampRows 와, 그리기 쪽 matcapTransform, matcapNormalTexture, hatching, parallax, emissionAnimation, 빛 쪽 rimShade, backlight), 인스턴스 꼴, 셰이더 조각 재질),
 //     ToonScreenOutline.readProgramSources(감마, 선형, 모프), ToonVfx.readProgramSources().
+//     셰이더를 든 재질의 메시 꼴 "vanilla/litMesh"(빈 것, 모두 켠 것, 키워드 하나씩, PCSS, 선형, 모서리 어둠, 모프, 디더, 인스턴스 꼴, 그림자 깊이, 재질 조각)와 "vanilla/unlit".
 //   - 헤드리스 크롬(창을 띄우지 않는다)의 WebGL2 에서 지을 때 링크한 프로그램(linkProgram 을 가로채 붙은 셰이더의 소스를 읽는다):
-//     SkinnedModelRenderer, HumanSkinRenderer, BloomEffect, MultiLevelBloomEffect, AmbientOcclusionEffect, SubsurfaceScatteringEffect 생성,
+//     SkinnedModelRenderer(기본과 추가 빛 변형), HumanSkinRenderer, BloomEffect, MultiLevelBloomEffect, AmbientOcclusionEffect, SubsurfaceScatteringEffect 생성,
 //     ToonPostProcess 생성(감마, 선형)과 톤 매핑 곡선 넷, 색 표, FXAA, 글레어, 후처리 뒤 그리기, 다단 블룸, 블룸 해상도 배율, 모서리 어둠을 켠 프레임, 캡슐 가림(GTAO 와 함께, 캡슐만)을 건 프레임.
 //     단계마다 새로 링크한 짝을 해시 차례로 늘어놓아 '단계 이름/번호' 로 적는다. (짓는 차례가 바뀌어도 같은 글이면 같은 표)
 // - 러스트 판 src/graphics3d/programsourcehashtests.rs 가 같은 이름으로 같은 것을 떠낸다.
@@ -92,7 +93,7 @@ try {
 	await gotoPage(page, "http://127.0.0.1:" + port + "/");
 	sourceTable = await page.evaluate(async () => {
 		const vanilla = await import("/import.js");
-		const { ShaderLibrary, ToonRenderer, ToonScreenOutline, ToonVfx, ToonMaterial, ToonInstanceLayout, ColorSpace, SkinnedModelRenderer, HumanSkinRenderer, BloomEffect, MultiLevelBloomEffect, AmbientOcclusionEffect, SubsurfaceScatteringEffect, ToonPostProcess, Matrix4, Vector3 } = vanilla;
+		const { LitMaterial, ShadowAtlas, ShadowFilter, ShaderLibrary, ToonRenderer, ToonScreenOutline, ToonVfx, ToonMaterial, ToonInstanceLayout, ColorSpace, SkinnedModelRenderer, HumanSkinRenderer, BloomEffect, MultiLevelBloomEffect, AmbientOcclusionEffect, SubsurfaceScatteringEffect, ToonPostProcess, Matrix4, Vector3 } = vanilla;
 		const table = {};
 		// 소스 짝 적기. (이름 → [정점, 조각])
 		const addSources = (prefix, sourceList, nameList) => {
@@ -158,6 +159,42 @@ try {
 			vertexChunk: "void applyVertex(inout ToonVertex vertex) { vertex.localPosition.x += vertex.localPosition.y * 0.2; }",
 		});
 		addSources("toon/material", ToonRenderer.readProgramSources(material, null, false, gamma), TOON_SET_NAMES);
+		// 셰이더를 든 재질의 메시 꼴. (Lit 은 빈 것, 모두 켠 것, 키워드 하나씩 켠 것과 칸마다, Unlit 은 빈 것과 모두 켠 것)
+		const litShader = ShaderLibrary.find("vanilla/litMesh");
+		const unlitShader = ShaderLibrary.find("vanilla/unlit");
+		const addMeshSource = (name, shader, materialNameList, sceneNameList, request = {}) => {
+			const resolvedRequest = Object.assign({ pass: "forward", colorSpace: gamma, materialKeywordMask: materialNameList !== null ? shader.readMaterialKeywordMask(materialNameList) : -1, sceneKeywordMask: sceneNameList !== null ? shader.readSceneKeywordMask(sceneNameList) : -1 }, request);
+			const sources = shader.readProgramSources(resolvedRequest);
+			table[name] = [sources.vertexShader, sources.fragmentShader];
+		};
+		addMeshSource("litmesh/none", litShader, [], []);
+		addMeshSource("litmesh/all", litShader, null, null);
+		for (const name of litShader.getMaterialKeywordList()) {
+			addMeshSource("litmesh/materialon/" + name, litShader, [name], []);
+		}
+		for (const name of litShader.getSceneKeywordList()) {
+			addMeshSource("litmesh/sceneon/" + name, litShader, [], name === "localShadow" ? ["pointLights", name] : [name]);
+		}
+		addMeshSource("litmesh/pcss", litShader, ["baseTexture"], ["shadow", "softShadow"]);
+		addMeshSource("litmesh/linear", litShader, ["baseTexture", "emissiveTexture"], [], { colorSpace: ColorSpace.linear });
+		addMeshSource("litmesh/ambientocclusion", litShader, [], [], { isAmbientOcclusion: true });
+		addMeshSource("litmesh/morph", litShader, [], [], { isMorphed: true });
+		addMeshSource("litmesh/lodfade", litShader, [], [], { isLodFaded: true });
+		addMeshSource("litmesh/instance", litShader, [], [], { instanceLayout: instanceLayout });
+		addMeshSource("litmesh/depth", litShader, [], [], { pass: "shadowCaster", instanceLayout: instanceLayout });
+		addMeshSource("litmesh/depthalphatest", litShader, ["baseTexture", "opacityTexture"], [], { pass: "shadowCaster", isAlphaTested: true });
+		addMeshSource("litmesh/depthnormals", litShader, [], [], { pass: "depthNormals" });
+		const litMaterial = new LitMaterial({
+			name: "hashprobelit",
+			uniformChunk: "uniform float probeShift;\n",
+			surfaceChunk: "void applySurface(inout Surface surface) { surface.baseColor *= 0.5 + probeShift; }",
+			lightChunk: "void applyLight(Surface surface, inout Lighting lighting) { lighting.indirect *= 2.0; }",
+			vertexChunk: "void applyVertex(inout ToonVertex vertex) { vertex.localPosition.x += vertex.localPosition.y * 0.2; }",
+		});
+		addMeshSource("litmesh/material", litShader, [], [], { material: litMaterial });
+		addMeshSource("unlit/none", unlitShader, [], []);
+		addMeshSource("unlit/all", unlitShader, null, null);
+		addMeshSource("unlit/linear", unlitShader, ["baseTexture"], [], { colorSpace: ColorSpace.linear });
 		// 화면 바깥선과 효과. (GL 없이 짓는 소스)
 		addSources("screenoutline/gamma", ToonScreenOutline.readProgramSources(gamma, false));
 		addSources("screenoutline/linear", ToonScreenOutline.readProgramSources(ColorSpace.linear, false));
@@ -194,6 +231,18 @@ try {
 			postProcess.end(null, viewport);
 		};
 		runStep("skinnedmodelrenderer", () => new SkinnedModelRenderer(gl));
+		// 장면 빛에 채움 빛과 점광을 둔 스킨 모형 꼴의 변형. (그림자 거르기 셋, 점광 그림자는 아틀라스를 받을 때)
+		runStep("skinnedmodelrenderer/lights", () => {
+			const renderer = new SkinnedModelRenderer(gl);
+			const lightEnvironment = renderer.getLightEnvironment();
+			lightEnvironment.setFillLight([0.4, -0.2, 0.7], [0.1, 0.12, 0.18]);
+			lightEnvironment.setPointLights([{ position: [0, 1, 0], range: 4, castsShadow: true }]);
+			linkedPairList = [];
+			renderer.prewarm([ShadowFilter.hard, ShadowFilter.pcss16]);
+			lightEnvironment.setFillLight([0, -1, 0], [0, 0, 0]);
+			lightEnvironment.setShadowAtlas(new ShadowAtlas(gl, 256), 1);
+			renderer.prewarm();
+		});
 		runStep("humanskinrenderer", () => new HumanSkinRenderer(gl));
 		runStep("bloomeffect", () => new BloomEffect(gl));
 		runStep("multilevelbloomeffect", () => new MultiLevelBloomEffect(gl, 5, true));

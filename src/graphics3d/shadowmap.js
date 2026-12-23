@@ -93,6 +93,76 @@ float readPercentageCloserSoftShadow(highp sampler2D depthTexture, vec3 projecte
 }
 `;
 
+/**
+ * 점광과 스포트라이트 그림자 받기 셰이더 조각. (readLocalShadow(칸 번호, 월드 자리, 월드 노멀) 는 받는 몫 0 ~ 1, 툰 몸과 Lit 이 같은 글을 쓴다)
+ * - 부르는 셰이더가 localShadowTexture(sampler2DShadow)와 칸 자리(localShadowAtlas, localShadowPositions, localShadowForwards, localShadowUps, localShadowTiles)를 먼저 선언한다. (렌더러의 프레임 블록이나 유니폼, 값은 ShadowAtlas.getLights)
+ * - 점광은 큐브 여섯 면 가운데 노멀 쪽으로 민 자리의 가장 큰 축의 면을 고르고, 스포트라이트는 원근 한 칸이다. 거르기는 3x3 PCF 다.
+ */
+export const LOCAL_SHADOW_GLSL = `float readLocalShadow(int slot, vec3 position, vec3 normal) {
+	vec4 lightPosition = localShadowPositions[slot];
+	vec4 forwardFar = localShadowForwards[slot];
+	vec4 upTangent = localShadowUps[slot];
+	float tile = localShadowTiles[slot];
+	vec3 toPoint = position - lightPosition.xyz;
+	vec3 forward = forwardFar.xyz;
+	vec3 up = upTangent.xyz;
+	float tangent = upTangent.w;
+	float near = lightPosition.w;
+	float far = forwardFar.w;
+	float tileSize = localShadowAtlas.y;
+	float texel = localShadowAtlas.z;
+	bool isPointLight = tangent <= 0.0;
+	float along = dot(forward, toPoint);
+	if (isPointLight) {
+		vec3 magnitude = abs(toPoint);
+		along = max(magnitude.x, max(magnitude.y, magnitude.z));
+		tangent = 1.0;
+	}
+	if (along <= near || along >= far) {
+		return 1.0;
+	}
+	float slope = 1.0 - clamp(dot(normal, -normalize(toPoint)), 0.0, 1.0);
+	vec3 offsetPoint = toPoint + normal * (2.0 * along * tangent * texel / tileSize) * (1.0 + 3.0 * slope);
+	if (isPointLight) {
+		vec3 magnitude = abs(offsetPoint);
+		if (magnitude.x >= magnitude.y && magnitude.x >= magnitude.z) {
+			forward = vec3(offsetPoint.x >= 0.0 ? 1.0 : -1.0, 0.0, 0.0);
+			up = vec3(0.0, 1.0, 0.0);
+			tile += offsetPoint.x >= 0.0 ? 0.0 : 1.0;
+		}
+		else if (magnitude.y >= magnitude.z) {
+			forward = vec3(0.0, offsetPoint.y >= 0.0 ? 1.0 : -1.0, 0.0);
+			up = vec3(0.0, 0.0, 1.0);
+			tile += offsetPoint.y >= 0.0 ? 2.0 : 3.0;
+		}
+		else {
+			forward = vec3(0.0, 0.0, offsetPoint.z >= 0.0 ? 1.0 : -1.0);
+			up = vec3(0.0, 1.0, 0.0);
+			tile += offsetPoint.z >= 0.0 ? 4.0 : 5.0;
+		}
+	}
+	along = max(dot(forward, offsetPoint), near);
+	vec3 right = cross(forward, up);
+	vec2 projected = vec2(dot(right, offsetPoint), dot(up, offsetPoint)) / (along * tangent);
+	if (abs(projected.x) > 1.0 || abs(projected.y) > 1.0) {
+		return 1.0;
+	}
+	float depth = ((far + near) / (far - near) - 2.0 * far * near / ((far - near) * along)) * 0.5 + 0.5 - 0.0005;
+	float grid = localShadowAtlas.x;
+	vec2 origin = vec2(mod(tile, grid), floor(tile / grid)) * tileSize;
+	vec2 center = origin + (projected * 0.5 + 0.5) * tileSize;
+	vec2 low = origin + vec2(texel * 1.5);
+	vec2 high = origin + vec2(tileSize - texel * 1.5);
+	float lit = 0.0;
+	for (int offsetY = -1; offsetY <= 1; ++offsetY) {
+		for (int offsetX = -1; offsetX <= 1; ++offsetX) {
+			lit += texture(localShadowTexture, vec3(clamp(center + vec2(float(offsetX), float(offsetY)) * texel, low, high), depth));
+		}
+	}
+	return mix(1.0, lit / 9.0, localShadowAtlas.w);
+}
+`;
+
 // 점광 큐브 여섯 면의 앞쪽과 위쪽. (+x, -x, +y, -y, +z, -z 차례, 오른쪽은 앞쪽 x 위쪽, 셰이더의 면 고르기와 같다)
 const CUBE_FACE_FORWARDS = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
 const CUBE_FACE_UPS = [[0, 1, 0], [0, 1, 0], [0, 0, 1], [0, 0, 1], [0, 1, 0], [0, 1, 0]];

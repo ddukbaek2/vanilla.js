@@ -92,7 +92,7 @@ function isSamplerEnabled(sampler, materialKeywordMask, sceneKeywordMask) {
 //   여러 키워드가 쓰는 한 샘플러는 같은 이름의 칸을 키워드마다 두고, 셀 때는 이름마다 한 번 센다. (셰이더에 한 번 선언되니)
 // - 소스 짓기는 셰이더를 지을 때 받은 함수가 한다. 공통 조각(머리, 프레임 블록, 꼭짓점 꼴, 모프, 뼈대, 인스턴스, 색 공간)과 모형 조각을 패스마다 잇는다.
 // - 간접광 길(IndirectMode)은 장면 키워드 자리다. 셰이더가 갖춘 길만 소스에 들어가고, 나머지는 hemisphere 로 그린다.
-// - 셰이더는 ShaderLibrary 에 이름으로 등록해 꺼내 쓴다. 엔진 셰이더는 "vanilla/toon", "vanilla/lit", "vanilla/skin" 이다.
+// - 셰이더는 ShaderLibrary 에 이름으로 등록해 꺼내 쓴다. 엔진 셰이더는 "vanilla/toon", "vanilla/lit"(스킨 모형의 PBR), "vanilla/skin", "vanilla/litMesh"(LitMaterial 의 메시 꼴), "vanilla/unlit"(UnlitMaterial) 이다.
 //==============================================================================
 /**
  * @class

@@ -6,7 +6,7 @@ import { Object } from "../base/object.js";
 import { Matrix4 } from "../base/matrix4.js";
 import { Quaternion } from "../base/quaternion.js";
 import { FbxLoader } from "./fbxloader.js";
-import { Material } from "./material.js";
+import { LitMaterial } from "./litmaterial.js";
 import { SkinnedModelAsset } from "./skinnedmodelasset.js";
 import { ATTRIBUTE_LOCATIONS_3D, readUvData } from "./renderer3d.js";
 import { isResponseSuccess } from "../resource/responsecheck.js";
@@ -979,7 +979,7 @@ export class SkinnedModel extends Object {
 
 		// 중립 머티리얼 서술 구성. (glTF metallic-roughness → 그대로 매핑)
 		const materialDescriptionList = (json.materials || []).map((material) => {
-			const description = Material.createDefaultDescription();
+			const description = LitMaterial.createDefaultDescription();
 			const pbrMetallicRoughness = material.pbrMetallicRoughness;
 			if (pbrMetallicRoughness) {
 				if (pbrMetallicRoughness.baseColorFactor) {
@@ -1234,7 +1234,7 @@ export class SkinnedModel extends Object {
 		const materialIdList = System.Array.from(sceneData.materialById.keys());
 		const materialDescriptionList = materialIdList.map((materialId) => {
 			const fbxMaterial = sceneData.materialById.get(materialId);
-			const description = Material.createDefaultDescription();
+			const description = LitMaterial.createDefaultDescription();
 			description.baseColorFactor = fbxMaterial.diffuseColor.slice(0, 3);
 			description.baseColorImage = createFbxImageDescription(fbxMaterial.diffuseTextureId);
 			description.normalImage = createFbxImageDescription(fbxMaterial.normalTextureId);
@@ -1508,11 +1508,11 @@ export class SkinnedModel extends Object {
 		this.destroy();
 		const materialList = [];
 		for (const materialDescription of materialDescriptionList) {
-			const material = await Material.createFromDescription(webGL2RenderingContext, shaderProgram, materialDescription);
+			const material = await LitMaterial.createFromDescription(webGL2RenderingContext, shaderProgram, materialDescription);
 			materialList.push(material);
 		}
-		const defaultDescription = Material.createDefaultDescription();
-		const defaultMaterial = await Material.createFromDescription(webGL2RenderingContext, shaderProgram, defaultDescription);
+		const defaultDescription = LitMaterial.createDefaultDescription();
+		const defaultMaterial = await LitMaterial.createFromDescription(webGL2RenderingContext, shaderProgram, defaultDescription);
 		const assetMaterialList = materialList.concat([defaultMaterial]);
 
 		let bufferByteCount = 0;
