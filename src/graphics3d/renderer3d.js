@@ -3073,6 +3073,9 @@ export class Renderer3D extends Object {
 			bodyIndexBuffer: null,
 			outlineBuffer: null,
 			outlineSkinBuffer: null,
+			outlineColorBuffer: null, // 바깥선 껍데기의 꼭짓점 색. (꼭짓점마다 sRGB 3, vertexColor 자리, 배열에 outlineColorData 가 있을 때만)
+			outlineDepthBuffer: null, // 바깥선 껍데기의 꼭짓점 깊이 밀기. (꼭짓점마다 월드 길이 1, vertexMaterial 자리의 x, 배열에 outlineDepthData 가 있을 때만)
+			outlineUvBuffer: null, // 바깥선 껍데기의 텍스처 좌표. (꼭짓점마다 2, vertexUv 자리의 x, y, 배열에 outlineUvData 가 있을 때만)
 			outlineIndexBuffer: null,
 			morph: null, // 몸의 모프 타깃 텍스처. ({ texture, textureWidth, rowsPerTarget, firstVertex, vertexCount, targetCount }, 모프 타깃이 없으면 null)
 			outlineMorph: null, // 바깥선 껍데기의 모프 타깃 텍스처. (같은 꼴, 타깃 차례는 몸과 같다, 없으면 null)
@@ -3107,6 +3110,26 @@ export class Renderer3D extends Object {
 			if (isSkinned && outlineSkinData !== undefined && outlineSkinData.length > 0) {
 				mesh.outlineSkinBuffer = this.createArrayBuffer(outlineSkinData, webGL2RenderingContext.STATIC_DRAW);
 				buffers.push(mesh.outlineSkinBuffer);
+			}
+			// 바깥선 껍데기의 꼭짓점 색, 깊이 밀기, 텍스처 좌표. (껍데기 꼭짓점 수만큼 있는 것만 올린다, 없으면 그 어트리뷰트는 기본값 0)
+			const outlineVertexCount = System.Math.floor(arrays.outlineVertexData.length / 3);
+			const readOutlineData = (data, size) => {
+				return data !== undefined && data !== null && outlineVertexCount > 0 && data.length >= outlineVertexCount * size ? data : null;
+			};
+			const outlineColorData = readOutlineData(arrays.outlineColorData, 3);
+			if (outlineColorData !== null) {
+				mesh.outlineColorBuffer = this.createArrayBuffer(outlineColorData, webGL2RenderingContext.STATIC_DRAW);
+				buffers.push(mesh.outlineColorBuffer);
+			}
+			const outlineDepthData = readOutlineData(arrays.outlineDepthData, 1);
+			if (outlineDepthData !== null) {
+				mesh.outlineDepthBuffer = this.createArrayBuffer(outlineDepthData, webGL2RenderingContext.STATIC_DRAW);
+				buffers.push(mesh.outlineDepthBuffer);
+			}
+			const outlineUvData = readOutlineData(arrays.outlineUvData, 2);
+			if (outlineUvData !== null) {
+				mesh.outlineUvBuffer = this.createArrayBuffer(outlineUvData, webGL2RenderingContext.STATIC_DRAW);
+				buffers.push(mesh.outlineUvBuffer);
 			}
 			mesh.outlineVertexArray = webGL2RenderingContext.createVertexArray();
 			webGL2RenderingContext.bindVertexArray(mesh.outlineVertexArray);
@@ -3341,6 +3364,7 @@ export class Renderer3D extends Object {
 
 	//==============================================================================
 	// 바깥선 껍데기의 자리, 뼈대 어트리뷰트와 번호 버퍼를 지금 묶인 버텍스 어레이에 붙이기.
+	// - 껍데기의 꼭짓점 색(vertexColor), 깊이 밀기(vertexMaterial 의 x), 텍스처 좌표(vertexUv 의 x, y)는 그 버퍼가 있는 모형만 붙인다. (없으면 어트리뷰트 기본값 0)
 	//==============================================================================
 	/**
 	 * @param { object } mesh - createMesh 가 짓는 모형. (껍데기가 있는 것)
@@ -3356,6 +3380,17 @@ export class Renderer3D extends Object {
 		if (mesh.outlineSkinBuffer !== null) {
 			this.attachSkinAttributes(mesh.outlineSkinBuffer);
 		}
+		const attachOutlineData = (buffer, location, size) => {
+			if (buffer === undefined || buffer === null) {
+				return;
+			}
+			webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, buffer);
+			webGL2RenderingContext.enableVertexAttribArray(location);
+			webGL2RenderingContext.vertexAttribPointer(location, size, webGL2RenderingContext.FLOAT, false, size * 4, 0);
+		};
+		attachOutlineData(mesh.outlineColorBuffer, ATTRIBUTE_LOCATIONS_3D.vertexColor, 3);
+		attachOutlineData(mesh.outlineDepthBuffer, ATTRIBUTE_LOCATIONS_3D.vertexMaterial, 1);
+		attachOutlineData(mesh.outlineUvBuffer, ATTRIBUTE_LOCATIONS_3D.vertexUv, 2);
 		webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ELEMENT_ARRAY_BUFFER, mesh.outlineIndexBuffer);
 	}
 
