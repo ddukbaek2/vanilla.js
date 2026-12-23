@@ -5,6 +5,8 @@
 //   배율이 어중간해도 이음매에 틈(어두운 화소)과 겹침(밝은 화소)이 없다.
 //   테두리 배율을 주어도 같고, Sprite 의 테두리는 두께에 배율을 곱한 너비로 그려진다. (내용 크기가 그 합보다 작으면 그리지 않는다)
 // - 테두리: 비치는 흰 선으로 사각형, 둥근 사각형, 원, 열린 꺾은선을 그리면 한 번 섞인 값보다 밝은 화소가 없다.
+//   90 도 넘게 꺾인 선, 깎아 이은 선(miterLimit 10 넘음), 굵기에 견줘 선분이 짧은 선도 같고, 칠한 넓이가 크롬 Canvas2D 의 같은 선(lineJoin miter)과 1.5% 안에서 같다.
+//   UILineChart 의 그리는 사각형은 많이 꺾인 봉우리의 뾰족한 끝까지 덮는다.
 // - 둥근 모서리: 반지름 150 의 둥근 판(원)의 채운 넓이가 이상적인 원의 넓이와 0.15% 안에서 같다. (모서리마다 8 조각이면 0.64% 작다)
 // - 작은 둥근 모서리(반지름 30)는 분할 수가 8 그대로라 점이 전과 같다.
 //   puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
@@ -59,7 +61,7 @@ try {
 	await page.setViewport({ width: 400, height: 320, deviceScaleFactor: 1 });
 	await gotoPage(page, `http://127.0.0.1:${port}/`);
 	result = await page.evaluate(async () => {
-		const { Engine, EngineConfiguration, Pivot, Rect, Scene, Sprite, Vector2, WorldNode } = await import("/import.js");
+		const { Engine, EngineConfiguration, Pivot, Rect, Scene, Sprite, UILineChart, Vector2, WorldNode } = await import("/import.js");
 		let frame = 0;
 		let drawPhase = null;
 		class MainScene extends Scene {
@@ -192,12 +194,75 @@ try {
 			});
 			outcome.strokeTable[name] = { maximum: readMaximum(values), count: values.reduce((count, value) => count + (value > 0 ? 1 : 0), 0) };
 		}
+		// 많이 꺾이거나 선분이 짧은 비치는 선. (엔진과 크롬 Canvas2D 의 칠한 넓이, 한 번 섞인 값 128 이 화소 하나)
+		const referenceCanvas = document.createElement("canvas");
+		referenceCanvas.width = width;
+		referenceCanvas.height = height;
+		const referenceContext = referenceCanvas.getContext("2d", { willReadFrequently: true });
+		const starPositions = Array.from({ length: 10 }, (_, index) => Vector2.create(200 + Math.cos(index / 5 * Math.PI) * (index % 2 === 0 ? 130 : 50), 160 + Math.sin(index / 5 * Math.PI) * (index % 2 === 0 ? 130 : 50)));
+		const chartPositions = Array.from({ length: 24 }, (_, index) => Vector2.create(20 + index * 15, 40 + index * 37 % 41 * 6));
+		const toPositions = (pointList) => pointList.map(([x, y]) => Vector2.create(x, y));
+		const sharpTable = {
+			"뾰족한 꺾은선": [toPositions([[40, 280], [120, 60], [160, 280], [240, 60], [262, 280], [300, 60], [308, 280]]), 10, false],
+			"깎아 이은 선": [toPositions([[40, 40], [340, 60], [40, 80]]), 10, false],
+			"별": [starPositions, 12, true],
+			"차트": [chartPositions, 3, false],
+			"긴 선 사이의 짧은 선": [toPositions([[40, 40], [140, 40], [146, 44], [148, 52], [148, 200], [154, 206], [300, 240]]), 20, false],
+			"굵기가 변보다 큰 사각형": [toPositions([[100, 100], [160, 100], [160, 116], [100, 116]]), 28, true],
+			"굵기가 반지름보다 큰 원": [Array.from({ length: 24 }, (_, index) => Vector2.create(200 + Math.cos(index / 12 * Math.PI) * 10, 160 + Math.sin(index / 12 * Math.PI) * 10)), 30, true],
+		};
+		outcome.sharpTable = {};
+		for (const [name, [positions, size, isClosed]] of Object.entries(sharpTable)) {
+			const values = await capture((target) => {
+				target.setStrokeColor("rgba(255, 255, 255, 0.5)");
+				if (isClosed) {
+					target.drawLineLoop(positions, size);
+				}
+				else {
+					target.drawLine(positions, size);
+				}
+			});
+			referenceContext.fillStyle = "#000000";
+			referenceContext.fillRect(0, 0, width, height);
+			referenceContext.strokeStyle = "rgba(255, 255, 255, 0.5)";
+			referenceContext.lineWidth = size;
+			referenceContext.beginPath();
+			for (const position of positions) {
+				referenceContext.lineTo(position.x, position.y);
+			}
+			if (isClosed) {
+				referenceContext.closePath();
+			}
+			referenceContext.stroke();
+			const referencePixels = referenceContext.getImageData(0, 0, width, height).data;
+			let referenceSum = 0;
+			for (let offset = 0; offset < referencePixels.length; offset += 4) {
+				referenceSum += referencePixels[offset];
+			}
+			outcome.sharpTable[name] = { maximum: readMaximum(values), area: values.reduce((sum, value) => sum + value, 0) / 128, referenceArea: referenceSum / 128 };
+		}
 		// 큰 둥근 모서리의 채운 넓이. (안티에일리어싱의 덮인 몫까지 더한다)
 		const circleValues = await capture((target) => {
 			target.setFillColor("#ffffff");
 			target.drawRoundRect(Rect.create(50, 10, 300, 300), 150);
 		});
 		outcome.circleArea = circleValues.reduce((sum, value) => sum + value / 255, 0);
+		// 선 차트의 그리는 사각형. (범위를 정하면 봉우리의 뾰족한 끝까지, 스스로 잡으면 선 두께의 5 배까지)
+		outcome.chartRectList = [];
+		for (const isRangeFixed of [true, false]) {
+			const chartNode = new WorldNode();
+			chartNode.setContentSize(Vector2.create(160, 60));
+			const lineChart = chartNode.addComponent(UILineChart);
+			lineChart.setMaxSampleCount(5);
+			lineChart.setLineWidth(4);
+			if (isRangeFixed) {
+				lineChart.setValueRange(0, 1);
+			}
+			lineChart.setValueList([0.1, 3, 0.2, 0.3, 0.4]);
+			const chartRect = Rect.zero();
+			lineChart.calculateDrawnRect(chartRect);
+			outcome.chartRectList.push([chartRect.position.x, chartRect.position.y, chartRect.size.x, chartRect.size.y]);
+		}
 		outcome.smallPositionCount = graphic.buildRoundRectPositions(Rect.create(0, 0, 100, 100), 30).length;
 		outcome.error = webGL2RenderingContext.getError();
 		return outcome;
@@ -224,7 +289,14 @@ for (const [name, stroke] of Object.entries(result.strokeTable)) {
 	check(stroke.count > 100, name + " 이 그려짐: " + stroke.count);
 	check(stroke.maximum <= 129, name + " 에 두 번 섞인 화소가 없음: " + stroke.maximum);
 }
+for (const [name, sharp] of Object.entries(result.sharpTable)) {
+	check(sharp.maximum <= 129, name + " 에 두 번 섞인 화소가 없음: " + sharp.maximum);
+	check(Math.abs(sharp.area - sharp.referenceArea) / sharp.referenceArea < 0.015, name + " 의 넓이가 Canvas2D 와 같음: " + sharp.area + " / " + sharp.referenceArea);
+}
 const idealArea = Math.PI * 150 * 150;
 check(Math.abs(result.circleArea - idealArea) / idealArea < 0.0015, "큰 둥근 판의 넓이가 원과 같음: " + result.circleArea + " / " + idealArea);
+for (const [index, expectedRect] of [[-5, -123.224, 170, 188.224], [-21, -21, 202, 102]].entries()) {
+	check(expectedRect.every((value, valueIndex) => Math.abs(value - result.chartRectList[index][valueIndex]) < 0.001), "선 차트의 그리는 사각형 " + index + ": " + result.chartRectList[index].join(", "));
+}
 checkEqual(result.smallPositionCount, 36, "공개 함수 buildRoundRectPositions 의 점 수는 그대로");
 finish("translucentseamchrome");

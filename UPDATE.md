@@ -11,7 +11,7 @@
 ## 고친 것
 
 - 나인 슬라이스(Graphic.drawImageWithNineSlice, drawImageWithImageRectAndNineSlice, Sprite 의 sliced, UIImageView)가 이웃한 조각을 1 화소씩 겹쳐 그려, 비치는 그림의 이음매가 두 번 칠해지던 것을 고쳤다. 이웃한 조각이 같은 경계를 나눠 갖는다. 화면 배율이 어중간해도 틈이 없고, 넓이 없는 조각은 그리지 않는다.
-- 비치는 색으로 그린 테두리와 이어진 선(Outline, drawStrokeRect, drawStrokeRoundRect, drawStrokeCircle, drawLine, drawLineLoop)의 꺾인 곳이 겹쳐 칠해져 점이 찍히던 것을 고쳤다. 꺾인 곳은 두 선분이 꼭짓점을 나눠 갖는다(Canvas2D lineJoin 의 miter 와 같은 자리). 90 도 넘게 꺾이거나 굵기에 견줘 선분이 짧은 곳은 전처럼 늘여 메운다. 비스듬히 꺾인 열린 선의 바깥 귀퉁이는 튀어나온 네모 대신 뾰족한 귀퉁이가 된다.
+- 비치는 색으로 그린 테두리와 이어진 선(Outline, drawStrokeRect, drawStrokeRoundRect, drawStrokeCircle, drawLine, drawLineLoop)의 꺾인 곳이 겹쳐 칠해져 점이 찍히던 것을 고쳤다. 꺾인 곳은 Canvas2D 의 lineJoin miter 처럼 잇는다. 두 선분이 꼭짓점을 나눠 갖고 바깥 귀퉁이는 뾰족하며, 168.5 도를 넘게 꺾이면(miterLimit 10) 깎아 잇는다. 굵기에 견줘 선분이 짧은 곳(굵기가 모서리 반지름이나 변보다 큰 테두리, 굵기가 반지름보다 큰 원, 짧은 선분이 낀 선)도 겹치지 않는다. 90 도 넘게 꺾인 곳의 바깥은 굵기의 반만큼 튀어나온 네모 대신 뾰족한 귀퉁이가 되어, UILineChart 의 봉우리도 뾰족해진다(그리는 사각형 calculateDrawnRect 도 그 끝까지 본다). 겹친 채 남는 것은 셋이고, 이때도 칠하는 자리는 Canvas2D 와 같다: 선분이 (굵기의 반) x tan(꺾인 각의 반) 보다 짧은 채 거의 되돌아가는 곳, 굵기보다 짧은 선분들이 이쪽저쪽으로 꺾인 곳, 이웃하지 않은 선분이 가로지르는 곳.
 - 둥근 사각형의 모서리가 반지름이 커도 8 조각이라 각져 보이던 것을 고쳤다. 화면에서의 반지름을 따라 호와의 차이가 0.15 화소를 넘지 않게 64 조각까지 나눈다. 화면에서 반지름 31 화소쯤까지는 8 조각 그대로라 전과 같은 점이다. 공개 함수 buildRoundRectPositions 의 점 수(36)는 그대로다.
 - 열린 선(drawLine)의 첫 점이나 끝 점이 이웃 점과 겹치면 그 끝이 굵기의 반만큼 튀어나오던 것을 고쳤다. 둥근 UIProgressRing 의 채운 몫이 시작과 끝에서 조금 길게 그려지던 것이 이 탓이고, 이제 위 가운데에서 바로 시작해 채운 몫에서 끝난다.
 - 예제 uishowcase 의 엔진 판 글자(왼쪽 레일의 'vanilla.js, 0.4.0', 설정 화면 정보의 '0.4.0')가 자산에 박혀 판이 올라도 0.4.0 으로 남던 것을, 실행할 때 엔진이 내보내는 판 이름(getVersionString)으로 채우게 고쳤다.

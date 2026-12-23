@@ -20,6 +20,7 @@ import { FrameProfiler } from "./graphic/frameprofiler.js";
 import { BackdropBlurRenderer, BACKDROP_BLUR_IDENTITY_SIGMA } from "./graphic/backdropblurrenderer.js";
 import { ColorSpace, readColorSpace } from "./graphic/colorspace.js";
 import { ScreenFramebuffer } from "./graphic/screenframebuffer.js";
+import { PolylineStroke } from "./graphic/polylinestroke.js";
 import { ScreenMsaaPath, ScreenMsaaResolvePath, QualityItem } from "./qualitysettings.js";
 import * as Math from "../base/math.js";
 
@@ -678,8 +679,6 @@ const CORNER_SEGMENT_COUNT = 8;
 const CORNER_MAXIMUM_SEGMENT_COUNT = 64; // 코너 아크 분할 수 한도.
 const CORNER_SEGMENT_TOLERANCE = 0.15; // 코너 아크의 현과 호 사이에 받아들이는 가장 먼 거리. (화면 픽셀, 이보다 벌어지면 더 나눈다)
 
-// 폴리라인의 꺾인 곳에서 두 선분이 꼭짓점을 나눠 갖는 각도 한도. (꺾임 앞뒤 방향의 내적, 0 이면 90 도까지. 셈의 오차만큼 넘겨 잡는다)
-const POLYLINE_MITER_MINIMUM_COSINE = -1e-6;
 // 폴리라인에서 이 거리(제곱)보다 가까운 이웃 점은 한 점으로 본다. (라운드 사각형의 이웃 모서리가 맞닿을 때의 셈 오차)
 const POLYLINE_MINIMUM_SQUARED_DISTANCE = 1e-12;
 
@@ -718,8 +717,8 @@ function readCornerSegmentCount(deviceRadius) {
 	return Math.min(Math.max(segmentCount, CORNER_SEGMENT_COUNT), CORNER_MAXIMUM_SEGMENT_COUNT);
 }
 
-// writePolylineMiter 가 고쳐 쓰는 꺾인 곳의 벌어짐. (x, y)
-const POLYLINE_MITER_DATA = new System.Float64Array(2);
+// drawPolyline 이 선마다 고쳐 쓰는 정점 짓기.
+const POLYLINE_STROKE = new PolylineStroke();
 
 //==============================================================================
 // 폴리라인의 두 점이 한 점으로 볼 만큼 가까운지.
@@ -762,47 +761,6 @@ function compactPolylinePositions(positions, isClosed) {
 		points.pop();
 	}
 	return points;
-}
-
-//==============================================================================
-// 폴리라인의 꺾인 곳에서 두 선분이 나눠 갖는 꼭짓점의 벌어짐을 POLYLINE_MITER_DATA 에 적는다. (Canvas2D lineJoin miter 와 같은 자리)
-// - 이웃한 두 쿼드가 같은 꼭짓점을 써서 틈도 겹침도 없다. (비치는 색의 이음매가 짙어지지 않는다)
-// - 90 도 넘게 꺾이거나 선분이 짧아 안쪽 꼭짓점이 선분의 반을 넘으면 적지 않고 false 다. (그때는 두 선분을 반두께만큼 늘여 메운다)
-//==============================================================================
-/**
- * @param { Vector2 } previousPosition 앞 점.
- * @param { Vector2 } position 꺾인 점.
- * @param { Vector2 } nextPosition 뒤 점.
- * @param { number } halfSize 선 굵기의 반.
- * @returns { boolean } 적었으면 참.
- */
-function writePolylineMiter(previousPosition, position, nextPosition, halfSize) {
-	const previousX = position.x - previousPosition.x;
-	const previousY = position.y - previousPosition.y;
-	const nextX = nextPosition.x - position.x;
-	const nextY = nextPosition.y - position.y;
-	const previousLength = Math.sqrt(previousX * previousX + previousY * previousY);
-	const nextLength = Math.sqrt(nextX * nextX + nextY * nextY);
-	if (!(previousLength > 0) || !(nextLength > 0)) {
-		return false;
-	}
-	const previousDirectionX = previousX / previousLength;
-	const previousDirectionY = previousY / previousLength;
-	const nextDirectionX = nextX / nextLength;
-	const nextDirectionY = nextY / nextLength;
-	const cosine = previousDirectionX * nextDirectionX + previousDirectionY * nextDirectionY;
-	if (cosine < POLYLINE_MITER_MINIMUM_COSINE) {
-		return false;
-	}
-	const sine = previousDirectionX * nextDirectionY - previousDirectionY * nextDirectionX;
-	const innerLength = halfSize * Math.abs(sine) / (1 + cosine);
-	if (innerLength > Math.min(previousLength, nextLength) * 0.5 * (1 + 1e-6)) {
-		return false;
-	}
-	const scale = halfSize / (1 + cosine);
-	POLYLINE_MITER_DATA[0] = -(previousDirectionY + nextDirectionY) * scale;
-	POLYLINE_MITER_DATA[1] = (previousDirectionX + nextDirectionX) * scale;
-	return true;
 }
 
 //==============================================================================
@@ -5340,8 +5298,8 @@ export class Graphic extends Object {
 
 	//==============================================================================
 	// 폴리라인 출력. (세그먼트별 두께 확장 쿼드)
-	// - 꺾인 곳은 이웃한 두 쿼드가 꼭짓점을 나눠 가져 틈도 겹침도 없다. (비치는 색의 이음매가 짙어지지 않는다, writePolylineMiter)
-	//   90 도 넘게 꺾이거나 굵기에 견줘 선분이 짧은 곳만 반두께 연장으로 이음새를 메운다. (그 자리는 겹친다)
+	// - 꺾인 곳은 Canvas2D 의 lineJoin miter 처럼 잇고(miterLimit 10 을 넘으면 깎아 잇는다), 이웃한 두 쿼드가 꼭짓점을 나눠 가져 틈도 겹침도 없다. (비치는 색의 이음매가 짙어지지 않는다, PolylineStroke)
+	//   굵기에 견줘 선분이 짧은 채 거의 되돌아가는 곳과, 이웃하지 않은 선분이 가로지르는 곳은 겹친다.
 	// - 정점 버퍼가 차면 쌓인 것을 그리고 비운 뒤 이어 적는다. (점이 많아도 선분을 버리지 않는다)
 	//==============================================================================
 	/**
@@ -5354,92 +5312,19 @@ export class Graphic extends Object {
 			return;
 		}
 
-		const halfSize = size / 2;
 		const strokeColor = this.getStrokeColor();
 		const whiteTexture = this.getWhiteTexture();
 		const vertexData = this.getVertexData();
 		const points = compactPolylinePositions(positions, isClosed);
-		const pointCount = points.length;
-		if (pointCount < 2) {
+		if (points.length < 2) {
 			return;
 		}
-		// 두 점의 닫힌 선은 같은 자리를 오가므로 양 끝을 늘인 선분 하나로 그린다.
-		const segmentCount = isClosed && pointCount > 2 ? pointCount : pointCount - 1;
-		let offset = 0;
-		let vertexCount = 0;
-		for (let segmentIndex = 0; segmentIndex < segmentCount; ++segmentIndex) {
-			const startPosition = points[segmentIndex];
-			const endPosition = points[(segmentIndex + 1) % pointCount];
-			const deltaX = endPosition.x - startPosition.x;
-			const deltaY = endPosition.y - startPosition.y;
-			const length = Math.sqrt(deltaX * deltaX + deltaY * deltaY);
-			const directionX = deltaX / length;
-			const directionY = deltaY / length;
-
-			// 양 끝에서 선 가운데로부터 벌어지는 거리와 선 방향으로 늘이는 길이. (꺾인 곳은 이웃 선분과 같은 꼭짓점을 쓰고, 많이 꺾이면 반두께만큼 늘여 메운다)
-			let startOffsetX = -directionY * halfSize;
-			let startOffsetY = directionX * halfSize;
-			let endOffsetX = startOffsetX;
-			let endOffsetY = startOffsetY;
-			let startExtension = 0;
-			let endExtension = 0;
-			if (isClosed || segmentIndex > 0) {
-				if (writePolylineMiter(points[(segmentIndex + pointCount - 1) % pointCount], startPosition, endPosition, halfSize)) {
-					startOffsetX = POLYLINE_MITER_DATA[0];
-					startOffsetY = POLYLINE_MITER_DATA[1];
-				}
-				else {
-					startExtension = halfSize;
-				}
-			}
-			if (isClosed || segmentIndex < segmentCount - 1) {
-				if (writePolylineMiter(startPosition, endPosition, points[(segmentIndex + 2) % pointCount], halfSize)) {
-					endOffsetX = POLYLINE_MITER_DATA[0];
-					endOffsetY = POLYLINE_MITER_DATA[1];
-				}
-				else {
-					endExtension = halfSize;
-				}
-			}
-			const extendedStartX = startPosition.x - directionX * startExtension;
-			const extendedStartY = startPosition.y - directionY * startExtension;
-			const extendedEndX = endPosition.x + directionX * endExtension;
-			const extendedEndY = endPosition.y + directionY * endExtension;
-
-			// 쿼드(삼각형 2개) 기록.
-			if ((vertexCount + 6) * FLOATS_PER_VERTEX > vertexData.length) {
-				this.drawVertices(vertexCount, whiteTexture, strokeColor);
-				offset = 0;
-				vertexCount = 0;
-			}
-			vertexData[offset++] = extendedStartX + startOffsetX;
-			vertexData[offset++] = extendedStartY + startOffsetY;
-			vertexData[offset++] = 0.5;
-			vertexData[offset++] = 0.5;
-			vertexData[offset++] = extendedEndX + endOffsetX;
-			vertexData[offset++] = extendedEndY + endOffsetY;
-			vertexData[offset++] = 0.5;
-			vertexData[offset++] = 0.5;
-			vertexData[offset++] = extendedStartX - startOffsetX;
-			vertexData[offset++] = extendedStartY - startOffsetY;
-			vertexData[offset++] = 0.5;
-			vertexData[offset++] = 0.5;
-			vertexData[offset++] = extendedStartX - startOffsetX;
-			vertexData[offset++] = extendedStartY - startOffsetY;
-			vertexData[offset++] = 0.5;
-			vertexData[offset++] = 0.5;
-			vertexData[offset++] = extendedEndX + endOffsetX;
-			vertexData[offset++] = extendedEndY + endOffsetY;
-			vertexData[offset++] = 0.5;
-			vertexData[offset++] = 0.5;
-			vertexData[offset++] = extendedEndX - endOffsetX;
-			vertexData[offset++] = extendedEndY - endOffsetY;
-			vertexData[offset++] = 0.5;
-			vertexData[offset++] = 0.5;
-			vertexCount += 6;
+		const segmentCount = POLYLINE_STROKE.build(points, size / 2, isClosed);
+		let segmentIndex = 0;
+		while (segmentIndex < segmentCount) {
+			segmentIndex = POLYLINE_STROKE.writeVertices(vertexData, segmentIndex);
+			this.drawVertices(POLYLINE_STROKE.getVertexCount(), whiteTexture, strokeColor);
 		}
-
-		this.drawVertices(vertexCount, whiteTexture, strokeColor);
 	}
 
 	//==============================================================================
