@@ -6,6 +6,7 @@ import { ShaderProgram } from "../core/graphic/shaderprogram.js";
 import { JOINT_BLOCK_GLSL, JointBlockBuffer, MORPH_WEIGHT_VECTOR_COUNT } from "./jointblock.js";
 import { extractFrustumPlanes, readMatrixDeterminant, readHypot, writeShiftedModelElements, createMeshInstanceVertexArray, ZERO_RENDER_ORIGIN, TOON_INSTANCE_MATRIX_NAME, TOON_INSTANCE_LINE_ID_LOCATION } from "./renderer3d.js";
 import { TOON_ATTRIBUTE_LOCATIONS, TOON_INSTANCE_FLOAT_COUNT, TOON_MORPH_GLSL, writeInstanceBufferSphere, isSphereInFrustum, readActiveMorphWeights } from "./toon/toonrenderer.js";
+import { DISSOLVE_FRAGMENT_GLSL, DISSOLVE_SAMPLER_GLSL, DISSOLVE_UNIFORM_FLOAT_COUNT, DISSOLVE_UNIFORM_NAMES, DISSOLVE_VERTEX_BODY_GLSL, DISSOLVE_VERTEX_HEAD_GLSL, readDissolveAmount, readDissolveMaskTexture, writeDissolveUniformValues } from "./toon/toondissolve.js";
 import { readColorSpace, readEngineColorSpace, addColorSpaceDefine } from "../core/graphic/colorspace.js";
 import { QualityItem, readEngineQualitySettings } from "../core/qualitysettings.js";
 
@@ -77,6 +78,11 @@ const COMPOSITE_LINE_TEXTURE_UNIT = 6;
 const COMPOSITE_DEPTH_TEXTURE_UNIT = 7;
 // 모프 타깃 텍스처 유닛. (선의 판 정점 셰이더, ToonRenderer 의 모프 유닛과 같은 22)
 const LINE_MORPH_TEXTURE_UNIT = 22;
+// 디졸브 마스크로 읽는 컨트롤 텍스처 유닛. (디졸브 선의 판만 쓴다, 툰 렌더러의 컨트롤 텍스처와 같은 유닛)
+const LINE_CONTROL_TEXTURE_UNIT = 21;
+const LINE_VARIANT_MORPH = 1; // 선의 판 변형 번호의 모프 비트. (readLineVariant)
+const LINE_VARIANT_DISSOLVE = 2; // 선의 판 변형 번호의 디졸브 비트.
+const DISSOLVE_UNIFORM_VALUES = new System.Float64Array(DISSOLVE_UNIFORM_FLOAT_COUNT); // 디졸브 유니폼 값 칸. (그리기마다 다시 쓴다)
 
 // 가는 선 길의 가장 큰 굵기. (그리는 영역 픽셀, 2 x sqrt(4.5) - 1 = 약 3.24)
 // - 덮는 몫이 0 보다 크려면 거리가 굵기 / 2 + 0.5 보다 작아야 한다. 이 굵기까지는 덮는 토막이 모두 화소 하나 거리(0.5, 0.71)나 두 칸 사이(1.5, 1.58)에 있고,
@@ -102,12 +108,14 @@ function convertOutlineWidthToPixels(width, pixelsPerUnit) {
 // 선의 판에 노멀과 선 번호를 그리는 정점 셰이더 짓기. (툰 렌더러의 몸 버텍스 어레이를 그대로 쓴다)
 // - instanceLineIds: 0 이면 공통 번호, 1 이면 틴트 칸의 x (drawMeshInstanced 가 담은 것), 2 면 인스턴스 버퍼의 instanceLineId (drawMeshInstanceBuffer).
 // - isMorphed 면 모프 타깃(TOON_MORPH_GLSL)을 뼈대보다 먼저 건다. (툰 몸과 같은 자리, 같은 노멀, 모서리 어둠이 읽는 판도 이것) 아니면 모프를 넣기 전과 글이 바이트까지 같다.
+// - isDissolved 면 디졸브가 읽는 모형의 처음 자리와 텍스처 좌표를 조각 셰이더에 넘긴다. (toondissolve.js, 툰 몸과 같은 값) 아니면 글이 그대로다.
 //==============================================================================
 /**
  * @param { boolean } isMorphed - 모프 타깃을 걸지.
+ * @param { boolean } [isDissolved] - 디졸브를 넣을지. (기본 false)
  * @returns { string } 선의 판 정점 셰이더.
  */
-function composeLineVertexShader(isMorphed) {
+function composeLineVertexShader(isMorphed, isDissolved = false) {
 	const positionName = isMorphed ? "morphedPosition" : "vertexPosition";
 	const normalName = isMorphed ? "morphedNormal" : "vertexNormal";
 	const morphChunk = isMorphed ? TOON_MORPH_GLSL : "";
@@ -123,7 +131,7 @@ in vec4 instanceMatrix2;
 in vec4 instanceMatrix3;
 in vec4 instanceTint;
 in float instanceLineId;
-${JOINT_BLOCK_GLSL}
+${isDissolved ? "in vec4 vertexUv;\n" + DISSOLVE_VERTEX_HEAD_GLSL : ""}${JOINT_BLOCK_GLSL}
 uniform float skinned;
 uniform float instanced;
 uniform float instanceLineIds;
@@ -140,7 +148,7 @@ ${morphChunk}mat4 readSkinMatrix() {
 	return jointMatrices[int(vertexJoints.x)] * vertexWeights.x + jointMatrices[int(vertexJoints.y)] * vertexWeights.y + jointMatrices[int(vertexJoints.z)] * vertexWeights.z + jointMatrices[int(vertexJoints.w)] * vertexWeights.w;
 }
 void main() {
-${morphLines}	mat4 skinMatrix = readSkinMatrix();
+${isDissolved ? DISSOLVE_VERTEX_BODY_GLSL : ""}${morphLines}	mat4 skinMatrix = readSkinMatrix();
 	mat4 objectMatrix = instanced > 0.5 ? mat4(vec4(instanceMatrix0.xyz, 0.0), vec4(instanceMatrix1.xyz, 0.0), vec4(instanceMatrix2.xyz, 0.0), vec4(instanceMatrix3.xyz + instanceOrigin, 1.0)) : modelMatrix;
 	worldNormal = transpose(inverse(mat3(objectMatrix) * mat3(skinMatrix))) * ${normalName};
 	surfaceLineId = instanced < 0.5 || instanceLineIds < 0.5 ? lineId : (instanceLineIds < 1.5 ? instanceTint.x : instanceLineId);
@@ -170,16 +178,28 @@ void main() {
 `;
 
 //==============================================================================
+// 선의 판 조각 셰이더 짓기. (isDissolved 면 툰 몸이 녹은 자리를 버린다, 아니면 글이 그대로다)
+//==============================================================================
+/**
+ * @param { boolean } isDissolved - 디졸브를 넣을지.
+ * @returns { string } 선의 판 조각 셰이더.
+ */
+function composeLineFragmentShader(isDissolved) {
+	return isDissolved ? LINE_FRAGMENT_SHADER.replace("void main() {\n", () => DISSOLVE_SAMPLER_GLSL + DISSOLVE_FRAGMENT_GLSL + "void main() {\n\tapplyDissolve(readDissolveValue());\n") : LINE_FRAGMENT_SHADER;
+}
+
+//==============================================================================
 // DepthNormals 패스의 소스 읽기. (선의 판에 노멀, 선 번호, 깊이를 그리는 프로그램, 셰이더가 ShaderPass.depthNormals 로 낸다)
 // - 재질의 셰이더가 이 패스를 내면 그리기 줄이 그 그리기를 선의 판에 그린다. (화면 공간 바깥선과 모서리 어둠이 읽는 판, 유니티 URP 의 DepthNormals 패스)
-// - 지금 엔진 셰이더 가운데 vanilla/toon 이 이 소스를 그 패스로 낸다. 이 객체가 짓는 선의 판 프로그램(모프면 모프 선의 판 프로그램)과 글이 바이트까지 같다.
+// - 지금 엔진 셰이더 가운데 vanilla/toon 이 이 소스를 그 패스로 낸다. 이 객체가 짓는 선의 판 프로그램(모프면 모프, 디졸브면 디졸브 선의 판 프로그램)과 글이 바이트까지 같다.
 //==============================================================================
 /**
  * @param { boolean } [isMorphed] - 모프 타깃을 거는 정점 셰이더인지. (기본 false)
+ * @param { boolean } [isDissolved] - 디졸브를 넣은 셰이더인지. (기본 false)
  * @returns { object } { vertexShader, fragmentShader, attributeLocationTable }
  */
-export function readDepthNormalsProgramSources(isMorphed = false) {
-	return { vertexShader: isMorphed ? composeLineVertexShader(true) : LINE_VERTEX_SHADER, fragmentShader: LINE_FRAGMENT_SHADER, attributeLocationTable: System.Object.assign({ instanceLineId: TOON_INSTANCE_LINE_ID_LOCATION }, TOON_ATTRIBUTE_LOCATIONS) };
+export function readDepthNormalsProgramSources(isMorphed = false, isDissolved = false) {
+	return { vertexShader: isMorphed || isDissolved ? composeLineVertexShader(isMorphed, isDissolved) : LINE_VERTEX_SHADER, fragmentShader: composeLineFragmentShader(isDissolved), attributeLocationTable: System.Object.assign({ instanceLineId: TOON_INSTANCE_LINE_ID_LOCATION }, TOON_ATTRIBUTE_LOCATIONS) };
 }
 
 // 화면을 덮는 세모 하나.
@@ -711,10 +731,10 @@ export class ScreenOutline {
 	//==============================================================================
 	/** @private @type { WebGL2RenderingContext } */ #webGL2RenderingContext;
 	/** @private @type { ShaderProgram } */ #lineProgram;
-	/** @private @type { ShaderProgram | null } */ #lineMorphProgram = null; // 모프 타깃을 거는 선의 판 프로그램. (처음 모프 그리기 때 짓는다)
-	/** @private @type { ShaderProgram | null } */ #pendingLineMorphProgram = null; // 미리 짓기가 컴파일을 맡겨 둔 모프 선의 판 프로그램. (ToonRenderer.prewarmDrawQueue, 처음 모프 그리기나 미리 짓기 걸음이 끝내 쓴다)
-	/** @private @type { Float32Array } */ #lineMorphUniformValues = new System.Float32Array([System.NaN, System.NaN, System.NaN, System.NaN]); // 모프 선의 판에 올린 instanced, instanceLineIds, skinned, lineFlags.
-	/** @private @type { boolean } */ #isLineMorphFrameDirty = true; // 모프 선의 판에 이번 프레임 보기와 투영을 아직 안 올렸는지.
+	/** @private @type { Array<object | null> } */ #lineVariants = [null, null, null, null]; // 모프나 디졸브를 넣은 선의 판 프로그램. (자리는 LINE_VARIANT_MORPH 와 LINE_VARIANT_DISSOLVE 의 합, 0 은 쓰지 않는다, { program, uniformValues, isFrameDirty, instanceOrigin }, 처음 그런 그리기 때 짓는다)
+	/** @private @type { Array<ShaderProgram | null> } */ #pendingLinePrograms = [null, null, null, null]; // 미리 짓기가 컴파일을 맡겨 둔 선의 판 프로그램. (같은 자리, ToonRenderer.prewarmDrawQueue, 처음 그런 그리기나 미리 짓기 걸음이 끝내 쓴다)
+	/** @private @type { WebGLTexture | null } */ #whiteTexture = null; // 디졸브 마스크를 주지 않은 그리기의 흰 텍스처. (처음 그런 그리기 때 짓는다)
+	/** @private @type { object | null } */ #textureStreaming = null; // 디졸브 마스크 텍스처의 지금 단계를 읽을 텍스처 스트리밍. (그리기 줄이 선의 판을 그리기 앞에 준다, null 이면 준 텍스처 그대로)
 	/** @private @type { Float32Array } */ #lineMorphWeightValues = new System.Float32Array(MORPH_WEIGHT_VECTOR_COUNT * 4); // 모프 가중치를 vec4 칸에 맞춰 채우는 자리.
 	/** @private @type { ShaderProgram } */ #seedProgram;
 	/** @private @type { ShaderProgram } */ #seedGatherProgram;
@@ -744,7 +764,6 @@ export class ScreenOutline {
 	/** @private @type { Array<number> | null } */ #renderOrigin = null; // 이번 프레임의 렌더 원점. (카메라 상대 렌더링, null 이면 월드 원점)
 	/** @private @type { Float32Array } */ #shiftedModelElements = new System.Float32Array(16); // 렌더 원점과 worldOffset 으로 옮긴 모형 행렬 칸. (다시 쓴다)
 	/** @private @type { Float64Array } */ #lineInstanceOrigin = new System.Float64Array(3); // 선의 판 프로그램에 올린 instanceOrigin. (GL 처음 값 0)
-	/** @private @type { Float64Array } */ #lineMorphInstanceOrigin = new System.Float64Array(3); // 모프 선의 판 프로그램에 올린 instanceOrigin.
 	/** @private @type { object | null } */ #savedState; // beginLineIds 앞의 그리기 상태.
 	/** @private @type { Float32Array } */ #instanceData;
 	/** @private @type { Array<object> } */ #batchSlots; // 자동 인스턴싱 묶음 자리. ({ buffer, values, count, vertexArrays }, 그리기 줄이 프레임마다 같은 차례로 주고 값이 같으면 다시 올리지 않는다)
@@ -847,6 +866,24 @@ export class ScreenOutline {
 			sourceList.push({ vertexShader: composeLineVertexShader(true), fragmentShader: LINE_FRAGMENT_SHADER, attributeLocationTable: System.Object.assign({ instanceLineId: TOON_INSTANCE_LINE_ID_LOCATION }, TOON_ATTRIBUTE_LOCATIONS) });
 		}
 		return sourceList;
+	}
+
+	//==============================================================================
+	// 디졸브 선의 판 셰이더 소스 반환. (디졸브를 켠 그리기를 선의 판에 그리는 프로그램, ShaderWarmer 로 미리 링크할 때, readProgramSources 의 첫째나 모프 선의 판의 디졸브 짝)
+	//==============================================================================
+	/**
+	 * @static
+	 * @param { boolean } [isMorphed] - 모프 타깃을 거는 선의 판인지. (기본 false)
+	 * @returns { Array<object> } { vertexShader, fragmentShader, attributeLocationTable } 하나의 배열.
+	 * @example <caption>디졸브를 쓰는 장면의 선의 판을 미리 링크할 목록에 넣기</caption>
+	 * import { ScreenOutline } from "./vanilla.js";
+	 * const sources = ScreenOutline.readProgramSources().concat(ScreenOutline.readDissolveProgramSources());
+	 * if (sources.length !== 10 || !sources[9].fragmentShader.includes("discard")) {
+	 * 	throw new Error("dissolve line source is missing");
+	 * }
+	 */
+	static readDissolveProgramSources(isMorphed = false) {
+		return [readDepthNormalsProgramSources(isMorphed === true, true)];
 	}
 
 	//==============================================================================
@@ -1279,8 +1316,12 @@ export class ScreenOutline {
 		lineProgram.useProgram();
 		webGL2RenderingContext.uniformMatrix4fv(lineProgram.getUniformLocation("viewProjectionMatrix"), false, this.#frame.viewProjectionElements);
 		this.#lineUniformValues.fill(System.NaN);
-		this.#lineMorphUniformValues.fill(System.NaN);
-		this.#isLineMorphFrameDirty = true;
+		for (const lineVariant of this.#lineVariants) {
+			if (lineVariant !== null) {
+				lineVariant.uniformValues.fill(System.NaN);
+				lineVariant.isFrameDirty = true;
+			}
+		}
 		return true;
 	}
 
@@ -1412,7 +1453,7 @@ export class ScreenOutline {
 	 * @param { object | null } mesh - ToonRenderer.createMesh 의 결과.
 	 * @param { Matrix4 } modelMatrix - 모형 행렬.
 	 * @param { number } lineId - 1 ~ SCREEN_OUTLINE_MAXIMUM_LINE_ID. (0 은 빈 곳이라 쓰지 않는다, 같은 번호끼리 맞닿은 곳은 긋지 않는다)
-	 * @param { object } [options] - { jointMatrices Float32Array, isCulled (기본 true), indexStart, indexCount (몸 번호 버퍼의 일부만), isMirrored (주지 않으면 행렬식으로), hasScreenOutline (기본 true, false 면 선은 내지 않고 가리기만), hasCreaseLine (기본 true) }
+	 * @param { object } [options] - { jointMatrices Float32Array, isCulled (기본 true), indexStart, indexCount (몸 번호 버퍼의 일부만), isMirrored (주지 않으면 행렬식으로), hasScreenOutline (기본 true, false 면 선은 내지 않고 가리기만), hasCreaseLine (기본 true), 디졸브 꼴 dissolveMode, dissolveAmount, dissolveFeather, dissolveOrigin, dissolveDirection, dissolveNoiseStrength, dissolveNoiseScale 와 마스크의 controlTexture, uvTransform, boxProjectionScale (ToonRenderer.drawMesh 와 같은 값이면 몸이 녹은 자리에 선이 남지 않는다) }
 	 * @example <caption>바닥은 선 없이 가리기만, 결정은 꺾임 선 없이</caption>
 	 * import { ToonRenderer, ScreenOutline, MeshBuilder, createBoxGeometry, createOctahedronGeometry, Matrix4, Vector3 } from "./vanilla.js";
 	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
@@ -1607,24 +1648,31 @@ export class ScreenOutline {
 	 */
 	drawWithCount(mesh, modelElements, instanceCount, lineId, lineIdSource, isMirrored, options, vertexArray, instanceOrigin = null) {
 		const webGL2RenderingContext = this.#webGL2RenderingContext;
-		// 모프 가중치를 쓰는 그리기는 모프 선의 판 프로그램으로 그리고 끝에 기본 선의 판 프로그램으로 돌린다. (툰 몸과 같은 가림, readActiveMorphWeights)
+		// 모프 가중치나 디졸브를 쓰는 그리기는 그 갈래를 넣은 선의 판 프로그램으로 그리고 끝에 기본 선의 판 프로그램으로 돌린다. (툰 몸과 같은 가림, readActiveMorphWeights, readDissolveAmount)
 		const morphWeights = readActiveMorphWeights(mesh, options.morphWeights);
 		const isMorphed = morphWeights !== null;
-		const lineProgram = isMorphed ? this.readLineMorphProgram() : this.#lineProgram;
-		if (isMorphed) {
+		const isDissolved = readDissolveAmount(options) > 0;
+		const lineVariant = isMorphed || isDissolved ? this.readLineVariant(isMorphed, isDissolved) : null;
+		const lineProgram = lineVariant !== null ? lineVariant.program : this.#lineProgram;
+		if (lineVariant !== null) {
 			lineProgram.useProgram();
-			if (this.#isLineMorphFrameDirty) {
+			if (lineVariant.isFrameDirty) {
 				webGL2RenderingContext.uniformMatrix4fv(lineProgram.getUniformLocation("viewProjectionMatrix"), false, this.#frame.viewProjectionElements);
-				this.#isLineMorphFrameDirty = false;
+				lineVariant.isFrameDirty = false;
 			}
-			this.uploadLineMorphUniforms(lineProgram, mesh.morph, morphWeights);
+			if (isMorphed) {
+				this.uploadLineMorphUniforms(lineProgram, mesh.morph, morphWeights);
+			}
+			if (isDissolved) {
+				this.uploadLineDissolveUniforms(lineProgram, options);
+			}
 		}
 		const jointMatrices = options.jointMatrices !== undefined ? options.jointMatrices : null;
 		const isSkinned = mesh.isSkinned && jointMatrices !== null;
 		const lineFlags = (options.hasCreaseLine !== false ? 1 : 0) + (options.hasScreenOutline !== false ? 2 : 0);
 		webGL2RenderingContext.uniformMatrix4fv(lineProgram.getUniformLocation("modelMatrix"), false, modelElements);
 		// 그리기마다 거의 같은 넷은 바뀔 때만 올린다. (beginLineIds 가 잊는다)
-		const lineUniformValues = isMorphed ? this.#lineMorphUniformValues : this.#lineUniformValues;
+		const lineUniformValues = lineVariant !== null ? lineVariant.uniformValues : this.#lineUniformValues;
 		const instancedValue = instanceCount > 0 ? 1 : 0;
 		const skinnedValue = isSkinned ? 1 : 0;
 		if (lineUniformValues[0] !== instancedValue) {
@@ -1643,7 +1691,7 @@ export class ScreenOutline {
 		// 인스턴스 행렬의 옮김. (올린 값과 다를 때만, 쓰지 않으면 GL 부름이 예전과 같다)
 		if (instanceCount > 0) {
 			const origin = instanceOrigin !== null ? instanceOrigin : ZERO_RENDER_ORIGIN;
-			const writtenOrigin = isMorphed ? this.#lineMorphInstanceOrigin : this.#lineInstanceOrigin;
+			const writtenOrigin = lineVariant !== null ? lineVariant.instanceOrigin : this.#lineInstanceOrigin;
 			if (writtenOrigin[0] !== origin[0] || writtenOrigin[1] !== origin[1] || writtenOrigin[2] !== origin[2]) {
 				writtenOrigin[0] = origin[0];
 				writtenOrigin[1] = origin[1];
@@ -1661,7 +1709,7 @@ export class ScreenOutline {
 		const indexStart = options.indexStart !== undefined ? System.Math.max(0, options.indexStart) : 0;
 		const indexCount = options.indexCount !== undefined ? System.Math.min(options.indexCount, mesh.bodyIndexCount - indexStart) : mesh.bodyIndexCount - indexStart;
 		if (indexCount <= 0) {
-			if (isMorphed) {
+			if (lineVariant !== null) {
 				this.#lineProgram.useProgram();
 			}
 			return;
@@ -1679,40 +1727,69 @@ export class ScreenOutline {
 		if (isMirrored) {
 			webGL2RenderingContext.frontFace(webGL2RenderingContext.CCW);
 		}
-		if (isMorphed) {
+		if (lineVariant !== null) {
 			this.#lineProgram.useProgram();
 		}
 	}
 
 	//==============================================================================
-	// 모프 선의 판 프로그램 반환. (없으면 짓는다, 샘플러는 모프 유닛)
+	// 모프나 디졸브를 넣은 선의 판 프로그램 칸 반환. (없으면 짓는다, 샘플러는 모프 유닛과 컨트롤 텍스처 유닛)
 	//==============================================================================
 	/**
-	 * @returns { ShaderProgram } 모프 타깃을 거는 선의 판 프로그램.
+	 * @param { boolean } isMorphed - 모프 타깃을 거는지.
+	 * @param { boolean } isDissolved - 디졸브를 넣는지.
+	 * @returns { object } 선의 판 프로그램 칸. ({ program, uniformValues, isFrameDirty, instanceOrigin })
 	 * @private
 	 */
-	readLineMorphProgram() {
-		if (this.#lineMorphProgram !== null) {
-			return this.#lineMorphProgram;
+	readLineVariant(isMorphed, isDissolved) {
+		const variantIndex = (isMorphed ? LINE_VARIANT_MORPH : 0) + (isDissolved ? LINE_VARIANT_DISSOLVE : 0);
+		if (this.#lineVariants[variantIndex] !== null) {
+			return this.#lineVariants[variantIndex];
 		}
 		const webGL2RenderingContext = this.#webGL2RenderingContext;
 		// 미리 짓기가 컴파일을 맡겨 둔 것이 있으면 그것을 끝내 쓴다. (아직 안 끝났으면 여기서 기다린다, 동작은 그 자리에서 짓는 것과 같다)
-		let lineMorphProgram = this.#pendingLineMorphProgram;
-		if (lineMorphProgram !== null) {
-			this.#pendingLineMorphProgram = null;
-			lineMorphProgram.finishBuild();
+		let lineProgram = this.#pendingLinePrograms[variantIndex];
+		if (lineProgram !== null) {
+			this.#pendingLinePrograms[variantIndex] = null;
+			lineProgram.finishBuild();
 		}
 		else {
-			lineMorphProgram = new ShaderProgram(webGL2RenderingContext, composeLineVertexShader(true), LINE_FRAGMENT_SHADER, System.Object.assign({ instanceLineId: TOON_INSTANCE_LINE_ID_LOCATION }, TOON_ATTRIBUTE_LOCATIONS));
+			const sources = readDepthNormalsProgramSources(isMorphed, isDissolved);
+			lineProgram = new ShaderProgram(webGL2RenderingContext, sources.vertexShader, sources.fragmentShader, sources.attributeLocationTable);
 		}
 		const previousProgram = webGL2RenderingContext.getParameter(webGL2RenderingContext.CURRENT_PROGRAM);
-		lineMorphProgram.useProgram();
-		webGL2RenderingContext.uniform1i(lineMorphProgram.getUniformLocation("morphTexture"), LINE_MORPH_TEXTURE_UNIT);
+		lineProgram.useProgram();
+		if (isMorphed) {
+			webGL2RenderingContext.uniform1i(lineProgram.getUniformLocation("morphTexture"), LINE_MORPH_TEXTURE_UNIT);
+		}
+		if (isDissolved) {
+			webGL2RenderingContext.uniform1i(lineProgram.getUniformLocation("controlTexture"), LINE_CONTROL_TEXTURE_UNIT);
+		}
 		webGL2RenderingContext.useProgram(previousProgram);
-		this.#lineMorphProgram = lineMorphProgram;
-		this.#lineMorphInstanceOrigin.fill(0); // 새 프로그램의 유니폼은 0 이다.
-		this.#isLineMorphFrameDirty = true;
-		return lineMorphProgram;
+		// 새 프로그램의 유니폼은 0 이다. (instanceOrigin 은 0, instanced, instanceLineIds, skinned, lineFlags 는 모르는 값으로 두어 다시 올린다)
+		const lineVariant = { program: lineProgram, uniformValues: new System.Float32Array([System.NaN, System.NaN, System.NaN, System.NaN]), isFrameDirty: true, instanceOrigin: new System.Float64Array(3) };
+		this.#lineVariants[variantIndex] = lineVariant;
+		return lineVariant;
+	}
+
+	//==============================================================================
+	// 모프나 디졸브를 넣은 선의 판 프로그램 미리 짓기. (짓지 못하면 알리고 false)
+	//==============================================================================
+	/**
+	 * @param { boolean } isMorphed - 모프 타깃을 거는지.
+	 * @param { boolean } isDissolved - 디졸브를 넣는지.
+	 * @returns { boolean } 짓지 못하면 false.
+	 * @private
+	 */
+	prepareLineProgram(isMorphed, isDissolved) {
+		try {
+			this.readLineVariant(isMorphed, isDissolved);
+		}
+		catch (error) {
+			System.console.error(`ScreenOutline: ${isMorphed ? "모프 " : ""}${isDissolved ? "디졸브 " : ""}선의 판 셰이더를 짓지 못했습니다.`, error);
+			return false;
+		}
+		return true;
 	}
 
 	//==============================================================================
@@ -1730,53 +1807,134 @@ export class ScreenOutline {
 	 * screenOutline.destroy();
 	 */
 	prepareMorphProgram() {
-		try {
-			this.readLineMorphProgram();
-		}
-		catch (error) {
-			System.console.error("ScreenOutline: 모프 선의 판 셰이더를 짓지 못했습니다.", error);
-			return false;
-		}
-		return true;
+		return this.prepareLineProgram(true, false);
 	}
 
 	//==============================================================================
-	// 모프 선의 판 프로그램의 컴파일 맡기기. (ToonRenderer.prewarmDrawQueue 가 부른다, 이미 지었거나 맡겼으면 하지 않는다)
+	// 디졸브 선의 판 프로그램 미리 짓기. (처음 디졸브 그리기의 멈춤을 피할 때, 짓지 못하면 false)
+	// - 그리기 줄의 미리 짓기(ToonRenderer.prewarmDrawQueue)는 선의 판에 dissolveMode 를 준 것이 담겼으면 이것을 맡아 짓는다. 그리기 줄 없이 그리는 게임이 부른다.
 	//==============================================================================
 	/**
+	 * @param { boolean } [isMorphed] - 모프 타깃을 거는 디졸브 선의 판인지. (기본 false, 모프 가중치를 쓸 모형은 참으로도 한 번 부른다)
+	 * @returns { boolean } 짓지 못하면 false.
+	 * @example <caption>녹아 사라질 모형을 불러온 뒤 디졸브 선의 판을 미리 짓기</caption>
+	 * import { ScreenOutline } from "./vanilla.js";
+	 * const screenOutline = new ScreenOutline(document.createElement("canvas").getContext("webgl2"));
+	 * if (!screenOutline.prepareDissolveProgram()) {
+	 * 	throw new Error("dissolve line program is not ready");
+	 * }
+	 * screenOutline.destroy();
+	 */
+	prepareDissolveProgram(isMorphed = false) {
+		return this.prepareLineProgram(isMorphed === true, true);
+	}
+
+	//==============================================================================
+	// 모프나 디졸브를 넣은 선의 판 프로그램의 컴파일 맡기기. (ToonRenderer.prewarmDrawQueue 가 부른다, 이미 지었거나 맡겼으면 하지 않는다)
+	//==============================================================================
+	/**
+	 * @param { boolean } isMorphed - 모프 타깃을 거는지.
+	 * @param { boolean } isDissolved - 디졸브를 넣는지.
 	 * @returns { boolean } 새로 맡겼으면 true.
 	 * @private
 	 */
-	startLineMorphProgramBuild() {
-		if (this.#lineMorphProgram !== null || this.#pendingLineMorphProgram !== null) {
+	startLineProgramBuild(isMorphed, isDissolved) {
+		const variantIndex = (isMorphed ? LINE_VARIANT_MORPH : 0) + (isDissolved ? LINE_VARIANT_DISSOLVE : 0);
+		if (this.#lineVariants[variantIndex] !== null || this.#pendingLinePrograms[variantIndex] !== null) {
 			return false;
 		}
-		this.#pendingLineMorphProgram = new ShaderProgram(this.#webGL2RenderingContext, composeLineVertexShader(true), LINE_FRAGMENT_SHADER, System.Object.assign({ instanceLineId: TOON_INSTANCE_LINE_ID_LOCATION }, TOON_ATTRIBUTE_LOCATIONS), true);
+		const sources = readDepthNormalsProgramSources(isMorphed, isDissolved);
+		this.#pendingLinePrograms[variantIndex] = new ShaderProgram(this.#webGL2RenderingContext, sources.vertexShader, sources.fragmentShader, sources.attributeLocationTable, true);
 		return true;
 	}
 
 	//==============================================================================
-	// 맡긴 모프 선의 판 프로그램의 컴파일이 끝났는지. (맡긴 것이 없으면 true, 물을 뿐 주 스레드를 막지 않는다)
+	// 맡긴 선의 판 프로그램의 컴파일이 끝났는지. (맡긴 것이 없으면 true, 물을 뿐 주 스레드를 막지 않는다)
 	//==============================================================================
 	/**
+	 * @param { boolean } isMorphed - 모프 타깃을 거는지.
+	 * @param { boolean } isDissolved - 디졸브를 넣는지.
 	 * @returns { boolean } 끝났으면 true.
 	 * @private
 	 */
-	isLineMorphProgramBuildComplete() {
-		return this.#pendingLineMorphProgram === null || this.#pendingLineMorphProgram.isBuildComplete();
+	isLineProgramBuildComplete(isMorphed, isDissolved) {
+		const pendingProgram = this.#pendingLinePrograms[(isMorphed ? LINE_VARIANT_MORPH : 0) + (isDissolved ? LINE_VARIANT_DISSOLVE : 0)];
+		return pendingProgram === null || pendingProgram.isBuildComplete();
 	}
 
 	//==============================================================================
-	// 맡긴 모프 선의 판 프로그램 끝내기. (맡긴 것이 없으면 하지 않는다, 짓지 못하면 알리고 그릴 때 다시 짓는다)
+	// 맡긴 선의 판 프로그램 끝내기. (맡긴 것이 없으면 하지 않는다, 짓지 못하면 알리고 그릴 때 다시 짓는다)
 	//==============================================================================
 	/**
+	 * @param { boolean } isMorphed - 모프 타깃을 거는지.
+	 * @param { boolean } isDissolved - 디졸브를 넣는지.
 	 * @private
 	 */
-	finishLineMorphProgramBuild() {
-		if (this.#pendingLineMorphProgram === null) {
+	finishLineProgramBuild(isMorphed, isDissolved) {
+		if (this.#pendingLinePrograms[(isMorphed ? LINE_VARIANT_MORPH : 0) + (isDissolved ? LINE_VARIANT_DISSOLVE : 0)] === null) {
 			return;
 		}
-		this.prepareMorphProgram();
+		this.prepareLineProgram(isMorphed, isDissolved);
+	}
+
+	//==============================================================================
+	// 디졸브 마스크의 스트리밍 텍스처를 읽을 텍스처 스트리밍 정하기. (그리기 줄이 선의 판을 그리기 앞에 부른다)
+	//==============================================================================
+	/**
+	 * @param { TextureStreaming | null } textureStreaming - 그리는 렌더러의 텍스처 스트리밍. (null 이면 준 텍스처 그대로)
+	 * @private
+	 */
+	setTextureStreaming(textureStreaming) {
+		this.#textureStreaming = textureStreaming;
+	}
+
+	//==============================================================================
+	// 디졸브 유니폼 올리기와 마스크 텍스처 묶기. (그 프로그램을 use 한 뒤, ToonRenderer.uploadDissolveUniforms 와 같은 값, 마스크를 주지 않은 그리기는 흰 텍스처)
+	//==============================================================================
+	/**
+	 * @param { ShaderProgram } lineProgram - 디졸브 선의 판 프로그램.
+	 * @param { object } options - 그리기 꼴.
+	 * @private
+	 */
+	uploadLineDissolveUniforms(lineProgram, options) {
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		const values = DISSOLVE_UNIFORM_VALUES;
+		writeDissolveUniformValues(values, options, false);
+		for (let index = 0; index < DISSOLVE_UNIFORM_NAMES.length; ++index) {
+			const offset = index * 4;
+			webGL2RenderingContext.uniform4f(lineProgram.getUniformLocation(DISSOLVE_UNIFORM_NAMES[index]), values[offset], values[offset + 1], values[offset + 2], values[offset + 3]);
+		}
+		let texture = readDissolveMaskTexture(options);
+		if (texture === null) {
+			if (this.#whiteTexture === null) {
+				this.#whiteTexture = this.createWhiteTexture();
+			}
+			texture = this.#whiteTexture;
+		}
+		else if (this.#textureStreaming !== null) {
+			texture = this.#textureStreaming.getCurrentTexture(texture);
+		}
+		webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0 + LINE_CONTROL_TEXTURE_UNIT);
+		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, texture);
+		webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
+	}
+
+	//==============================================================================
+	// 1 x 1 흰 텍스처 짓기. (디졸브 선의 판의 마스크를 주지 않은 그리기)
+	//==============================================================================
+	/**
+	 * @returns { WebGLTexture } 흰 텍스처.
+	 * @private
+	 */
+	createWhiteTexture() {
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		const texture = webGL2RenderingContext.createTexture();
+		webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0 + LINE_CONTROL_TEXTURE_UNIT);
+		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, texture);
+		webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, webGL2RenderingContext.RGBA8, 1, 1, 0, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, new System.Uint8Array([255, 255, 255, 255]));
+		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MIN_FILTER, webGL2RenderingContext.NEAREST);
+		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MAG_FILTER, webGL2RenderingContext.NEAREST);
+		return texture;
 	}
 
 	//==============================================================================
@@ -2508,13 +2666,19 @@ export class ScreenOutline {
 		}
 		this.#batchSlots.length = 0;
 		this.#lineProgram.destroy();
-		if (this.#lineMorphProgram !== null) {
-			this.#lineMorphProgram.destroy();
-			this.#lineMorphProgram = null;
+		for (let variantIndex = 0; variantIndex < this.#lineVariants.length; ++variantIndex) {
+			if (this.#lineVariants[variantIndex] !== null) {
+				this.#lineVariants[variantIndex].program.destroy();
+				this.#lineVariants[variantIndex] = null;
+			}
+			if (this.#pendingLinePrograms[variantIndex] !== null) {
+				this.#pendingLinePrograms[variantIndex].destroy();
+				this.#pendingLinePrograms[variantIndex] = null;
+			}
 		}
-		if (this.#pendingLineMorphProgram !== null) {
-			this.#pendingLineMorphProgram.destroy();
-			this.#pendingLineMorphProgram = null;
+		if (this.#whiteTexture !== null) {
+			webGL2RenderingContext.deleteTexture(this.#whiteTexture);
+			this.#whiteTexture = null;
 		}
 		this.#seedProgram.destroy();
 		this.#seedGatherProgram.destroy();

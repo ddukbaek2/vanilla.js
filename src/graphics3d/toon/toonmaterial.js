@@ -114,6 +114,27 @@ export const ToonOutlineBaseColorMode = System.Object.freeze({
 });
 
 /**
+ * 디졸브가 녹는 차례를 읽는 곳. (그리기 꼴 dissolveMode, 진행은 dissolveAmount, 값이 진행보다 작은 곳부터 녹는다)
+ * mask 는 컨트롤 텍스처(controlTexture)의 A, uv 는 텍스처 좌표를 dissolveOrigin 에서 dissolveDirection 쪽으로 잰 몫, position 은 모형의 처음 자리(모프와 뼈대를 걸기 전)로 잰 몫이다.
+ * lilToon Dissolve (https://lilxyzw.github.io/lilToon/ja_JP/advanced/dissolve.html) "出現・退場アニメーションや変身エフェクト、部分的に溶ける表現"
+ * @example <caption>아래부터 위로 반쯤 녹은 모형</caption>
+ * import { ToonRenderer, ToonDissolveMode, MeshBuilder, createSphereGeometry, Matrix4, Vector3 } from "./vanilla.js";
+ * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+ * const builder = new MeshBuilder();
+ * builder.addPart(createSphereGeometry(0.5, 24, 16), Matrix4.createIdentity(), "#e08060");
+ * const mesh = renderer.createMesh(builder.readArrays());
+ * renderer.beginFrameWithMatrices(Matrix4.createLookAt(Vector3.create(0, 0, 3), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0)), Matrix4.createPerspective(0.8, 1, 0.1, 20));
+ * renderer.drawMesh(mesh, Matrix4.createIdentity(), { dissolveMode: ToonDissolveMode.position, dissolveAmount: 0.5, dissolveOrigin: [0, -0.5, 0], dissolveDirection: [0, 1, 0], dissolveNoiseStrength: 0.2 });
+ * renderer.endFrame();
+ */
+export const ToonDissolveMode = System.Object.freeze({
+	none: "none", // 끔. (기본)
+	mask: "mask", // 컨트롤 텍스처의 A.
+	uv: "uv", // 텍스처 좌표.
+	position: "position", // 모형의 처음 자리.
+});
+
+/**
  * 해 방향 덮기(그리기 꼴 sunDirectionOverride)의 방향을 읽는 공간. (object 는 모형 행렬, view 는 카메라, world 는 월드 그대로)
  * object 는 모형이 돌면 빛도 같이 돌아 모형의 같은 쪽이 늘 밝고, view 는 카메라가 돌아도 화면의 같은 쪽이 밝다. (lilToon 의 オブジェクトの向きに追従, 길티기어 Xrd 의 캐릭터마다 빛 방향)
  * @example <caption>모형을 돌려도 모형의 왼쪽 위가 밝게</caption>

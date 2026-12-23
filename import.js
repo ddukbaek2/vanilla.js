@@ -301,7 +301,7 @@ export { measureTextWithoutGraphic } from "./src/core/graphic/textstringtexturec
 // 툰 3D 확장 자리와 빛. (빛 묶음, 머티리얼 셰이더 조각, 인스턴스 꼴과 영구 버퍼, 섞는 방식, 그리기 단계, 평면 거울 행렬)
 export { ToonLightSet, TOON_MAXIMUM_POINT_LIGHTS } from "./src/graphics3d/toon/toonlightset.js";
 export { ToonLightResponse, TOON_MAXIMUM_BAND_STEPS, TOON_MAXIMUM_SPECULAR_RAMP_STEPS } from "./src/graphics3d/toon/toonlightresponse.js";
-export { ToonMaterial, ToonBlendMode, ToonMatcapBlend, ToonShadeColorBlend, ToonOutlineBaseColorMode, ToonBufferUsage, ToonSunDirectionSpace, ToonSunDirectionBlend, ToonVertexDetailChannel } from "./src/graphics3d/toon/toonmaterial.js";
+export { ToonMaterial, ToonBlendMode, ToonDissolveMode, ToonMatcapBlend, ToonShadeColorBlend, ToonOutlineBaseColorMode, ToonBufferUsage, ToonSunDirectionSpace, ToonSunDirectionBlend, ToonVertexDetailChannel } from "./src/graphics3d/toon/toonmaterial.js";
 export { ToonProgramKind, TOON_MAXIMUM_MATERIAL_TEXTURES, TOON_MAXIMUM_SOLID_SAMPLERS, TOON_MORPH_GLSL, composeToonProgramSources, readToonSolidSamplerCount, createReflectionMatrix } from "./src/graphics3d/toon/toonrenderer.js";
 export { AudioManager } from "./src/core/audiomanager.js";
 export { DevTools } from "./src/misc/devtools.js";

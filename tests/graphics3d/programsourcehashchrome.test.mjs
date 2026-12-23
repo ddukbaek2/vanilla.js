@@ -6,9 +6,9 @@
 // - --compare 에 러스트 판의 표(vanilla-engine tests/assets/programsourcehash.json)를 주면 이름마다 두 엔진의 해시를 견주어 다른 이름을 찍는다. (실패로 치지 않는다)
 // - --dump <폴더> 를 주면 이름마다 정점과 조각 글을 <이름의 / 를 _ 로>.vert, .frag 로 쓴다. (표와 다를 때 글을 견줄 때, 러스트 판 VANILLA_DUMP_PROGRAM_SOURCE 와 같은 꼴)
 // - 떠내는 것:
-//   - GL 없이 소스를 주는 함수: ToonRenderer.readProgramSources(기본, 선형 색 공간, 모서리 어둠, 모프, 알파 시험 그림자, 그리기 낱말 하나씩 끔, 빛 낱말 하나씩 끔, 모두 끔, LOD 교차 페이드 칸의 넷, 더하는 갈래 하나씩 켬(빛 쪽 rampRows, specularRamp 와 그 둘을 선형 색 공간에서 같이, rampRowControl 은 rampRows 와, 그리기 쪽 matcapTransform, matcapNormalTexture, hatching, parallax, emissionAnimation, 빛 쪽 rimShade, backlight), 인스턴스 꼴, 셰이더 조각 재질),
+//   - GL 없이 소스를 주는 함수: ToonRenderer.readProgramSources(기본, 선형 색 공간, 모서리 어둠, 모프, 알파 시험 그림자, 그리기 낱말 하나씩 끔, 빛 낱말 하나씩 끔, 모두 끔, LOD 교차 페이드 칸의 넷, 더하는 갈래 하나씩 켬(빛 쪽 rampRows, specularRamp 와 그 둘을 선형 색 공간에서 같이, rampRowControl 은 rampRows 와, 그리기 쪽 matcapTransform, matcapNormalTexture, hatching, parallax, emissionAnimation, 빛 쪽 rimShade, backlight), 디졸브(몸, 바깥선, 그림자 깊이 둘 모두, 선형과 모프와 LOD 교차 페이드, 셰이더 조각 재질), 인스턴스 꼴, 셰이더 조각 재질),
 //     ToonRenderer.readOutlineProgramSources(바깥선 갈래 하나씩 켬, 모두 켬, 선형, 모프와 LOD 교차 페이드, 셰이더 조각 재질),
-//     ToonScreenOutline.readProgramSources(감마, 선형, 모프), ToonVfx.readProgramSources().
+//     ToonScreenOutline.readProgramSources(감마, 선형, 모프)와 readDissolveProgramSources(기본, 모프), ToonVfx.readProgramSources().
 //     SkyRenderer.readProgramSources(원본 꼴 넷, 선형), 셰이더를 든 재질의 메시 꼴 "vanilla/litMesh"(빈 것, 모두 켠 것, 키워드 하나씩, 환경 바탕빛과 반사, 라이트 프로브와 반사 프로브, 라이트맵, PCSS, 선형, 모서리 어둠, 모프, 디더, 인스턴스 꼴, 그림자 깊이, 재질 조각)와 "vanilla/unlit".
 //   - 헤드리스 크롬(창을 띄우지 않는다)의 WebGL2 에서 지을 때 링크한 프로그램(linkProgram 을 가로채 붙은 셰이더의 소스를 읽는다):
 //     SkinnedModelRenderer(기본과 추가 빛 변형과 환경 변형과 프로브 변형과 라이트맵 변형), EnvironmentMap 과 ReflectionProbeGroup 짓기, HumanSkinRenderer, BloomEffect, MultiLevelBloomEffect, AmbientOcclusionEffect, SubsurfaceScatteringEffect 생성,
@@ -175,6 +175,12 @@ try {
 		addSources("toon/outlineon/alllinear", ToonRenderer.readOutlineProgramSources(null, null, ColorSpace.linear, false, false, outlineFeatureAll), ["outline"]);
 		addSources("toon/outlineon/allmorphlodfade", ToonRenderer.readOutlineProgramSources(null, null, gamma, true, true, outlineFeatureAll), ["outline"]);
 		addSources("toon/outlineon/allmaterial", ToonRenderer.readOutlineProgramSources(material, null, gamma, false, false, outlineFeatureAll), ["outline"]);
+		// 디졸브. (그리기 낱말 하나가 몸, 바깥선, 그림자 깊이, 알파 시험 그림자 깊이를 모두 바꾼다, 바깥선은 다른 갈래와 모두 켠 것까지, 바깥선 낱말 비트 8)
+		const dissolveBit = toonShader.readMaterialKeywordBit("dissolve");
+		addSources("toon/dissolve", ToonRenderer.readProgramSources(null, null, false, gamma, false, drawFeatureAll | dissolveBit, lightFeatureAll, true), TOON_SET_NAMES);
+		addSources("toon/dissolvelinear", ToonRenderer.readProgramSources(null, null, false, ColorSpace.linear, true, drawFeatureAll | 16384 | dissolveBit, lightFeatureAll, true), TOON_SET_NAMES);
+		addSources("toon/dissolvematerial", ToonRenderer.readProgramSources(material, null, false, gamma, false, drawFeatureAll | dissolveBit, lightFeatureAll, true), TOON_SET_NAMES);
+		addSources("toon/outlineon/alldissolve", ToonRenderer.readOutlineProgramSources(null, null, gamma, false, false, outlineFeatureAll | 8), ["outline"]);
 		// 셰이더를 든 재질의 메시 꼴. (Lit 은 빈 것, 모두 켠 것, 키워드 하나씩 켠 것과 칸마다, Unlit 은 빈 것과 모두 켠 것)
 		const litShader = ShaderLibrary.find("vanilla/litMesh");
 		const unlitShader = ShaderLibrary.find("vanilla/unlit");
@@ -223,6 +229,7 @@ try {
 		addSources("screenoutline/gamma", ToonScreenOutline.readProgramSources(gamma, false));
 		addSources("screenoutline/linear", ToonScreenOutline.readProgramSources(ColorSpace.linear, false));
 		addSources("screenoutline/morph", ToonScreenOutline.readProgramSources(gamma, true).slice(9), ["9"]);
+		addSources("screenoutline/dissolve", ToonScreenOutline.readDissolveProgramSources(false).concat(ToonScreenOutline.readDissolveProgramSources(true)), ["line", "morph"]);
 		addSources("vfx", ToonVfx.readProgramSources());
 		// 배경 하늘. (원본 꼴마다, 선형 색 공간은 절차 하늘만)
 		const { SkyRenderer } = await import("/src/graphics3d/skyrenderer.js");

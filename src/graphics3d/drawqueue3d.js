@@ -5,8 +5,9 @@ const System = globalThis;
 import { ToonBlendMode } from "./toon/toonmaterial.js";
 import { SCREEN_OUTLINE_MAXIMUM_LINE_ID } from "./screenoutline.js";
 import { readMatrixDeterminant, ZERO_RENDER_ORIGIN, readRelativeView, applyEngineFrameTime } from "./renderer3d.js";
-import { writeInstanceBufferSphere, isSameBatchState, DRAW_STATE_JOINT_MATRICES, DRAW_STATE_INDEX_START, DRAW_STATE_INDEX_COUNT, DRAW_STATE_IS_MIRRORED, DRAW_STATE_MATERIAL, DRAW_STATE_IS_TRANSPARENT, DRAW_STATE_HAS_OUTLINE, DRAW_STATE_IS_CULLED, DRAW_STATE_CASTS_SHADOW, DRAW_STATE_LINE_ID, DRAW_STATE_GROUP, DRAW_STATE_IS_DEPTH_PREPASSED, DRAW_STATE_IS_DRAWN_AFTER_POST_PROCESS, DRAW_STATE_BASE_COLOR_TEXTURE, DRAW_STATE_IS_BODY_DRAWN, DRAW_STATE_LIGHT_SET, DRAW_STATE_MORPH_WEIGHTS, DRAW_STATE_ALPHA_CUTOFF, DRAW_STATE_LOD_FADE, EMPTY_OPTIONS, readActiveMorphWeights } from "./toon/toonrenderer.js";
+import { writeInstanceBufferSphere, isSameBatchState, DRAW_STATE_JOINT_MATRICES, DRAW_STATE_INDEX_START, DRAW_STATE_INDEX_COUNT, DRAW_STATE_IS_MIRRORED, DRAW_STATE_MATERIAL, DRAW_STATE_IS_TRANSPARENT, DRAW_STATE_HAS_OUTLINE, DRAW_STATE_IS_CULLED, DRAW_STATE_CASTS_SHADOW, DRAW_STATE_LINE_ID, DRAW_STATE_GROUP, DRAW_STATE_IS_DEPTH_PREPASSED, DRAW_STATE_IS_DRAWN_AFTER_POST_PROCESS, DRAW_STATE_BASE_COLOR_TEXTURE, DRAW_STATE_IS_BODY_DRAWN, DRAW_STATE_LIGHT_SET, DRAW_STATE_MORPH_WEIGHTS, DRAW_STATE_ALPHA_CUTOFF, DRAW_STATE_LOD_FADE, DRAW_STATE_DISSOLVE_MODE, DRAW_STATE_DISSOLVE_AMOUNT, EMPTY_OPTIONS, readActiveMorphWeights } from "./toon/toonrenderer.js";
 import { ShadowUpdateMode } from "./shadowmap.js";
+import { DISSOLVE_SHAPE_FLOAT_COUNT, readDissolveMaskTexture, writeDissolveShapeValues } from "./toon/toondissolve.js";
 import { ShaderPass } from "./shader.js";
 import { Matrix4 } from "../base/matrix4.js";
 import { FrameProfiler } from "../core/graphic/frameprofiler.js";
@@ -72,9 +73,10 @@ const DRAW_PART_OUTLINE = 1; // drawMeshBatch 가 그릴 것: 바깥선 껍데�
 const DRAW_PART_BODY = 2; // 몸.
 const DRAW_PART_ALL = 3; // 둘 다. (그림자 패스면 깊이)
 const INSTANCE_BUFFER_SPHERE = [0, 0, 0, 0]; // addMeshInstanceBuffer 의 경계 구 칸. (다시 쓴다)
+const DISSOLVE_SHAPE_VALUES = new System.Float64Array(DISSOLVE_SHAPE_FLOAT_COUNT); // 드리우개 기록에 넣을 디졸브 값 칸. (다시 쓴다)
 // 재질이 그리기 차례 값(MaterialBase.getRenderQueue)을 정하지 않았을 때의 값. (유니티 렌더 큐 Geometry, AlphaTest, Transparent)
 const RENDER_QUEUE_OPAQUE = 2000; // 불투명한 것.
-const RENDER_QUEUE_ALPHA_TEST = 2450; // 그리기 꼴에 alphaCutoff 를 준 불투명한 것. (순 불투명한 것 뒤)
+const RENDER_QUEUE_ALPHA_TEST = 2450; // 그리기 꼴에 alphaCutoff 를 주거나 디졸브를 켠 불투명한 것. (버리기 문이 있는 몸, 순 불투명한 것 뒤)
 const RENDER_QUEUE_TRANSPARENT = 3000; // 비치는 것.
 const SORT_KEY_COUNT = 6; // 불투명한 것 하나의 정렬 열쇠 수. (그리기 차례 값, 셰이더, 재질, 모형, 바탕색 텍스처, 재질 블록)
 // 재질 추가 패스. (불투명한 몸을 다 그리고 단계 afterOpaque 뒤에 이 차례로 패스마다 몸과 같은 묶음을 그린다, 유니티 URP 가 LightMode 패스마다 그리는 꼴, 툰 바깥선 껍데기가 첫 쓰임)
@@ -83,16 +85,16 @@ const MATERIAL_EXTRA_PASS_LIST = System.Object.freeze([ShaderPass.outline]);
 
 //==============================================================================
 // 그리기 하나의 그리기 차례 값 읽기. (재질이 정한 값, 없으면 그리기 꼴의 갈래로)
-// - 재질의 setRenderQueue 로 정한 값(0 ~ 5000)이 먼저다. 정하지 않았으면(-1) 비치는 것 3000, 알파 시험 2450, 불투명한 것 2000 이다.
+// - 재질의 setRenderQueue 로 정한 값(0 ~ 5000)이 먼저다. 정하지 않았으면(-1) 비치는 것 3000, 알파 시험이나 디졸브 2450, 불투명한 것 2000 이다.
 // - 불투명한 것과 비치는 것을 가르는 것은 그대로 그리기 꼴이다. (값은 각 목록 안의 차례만 정한다, 불투명한 것은 값, 셰이더, 재질, 모형, 텍스처 차례, 비치는 것은 값 다음에 먼 것부터)
 //==============================================================================
 /**
  * @param { object | null } material - 그리기 꼴의 재질. (MaterialBase 를 상속한 것이나 null)
  * @param { boolean } isTransparent - 비치는 것인지.
- * @param { number } alphaCutoff - 그리기 꼴의 alphaCutoff. (0 이면 끔)
+ * @param { boolean } isDiscarding - 몸에 버리기 문이 있는지. (꼴의 alphaCutoff 가 0 보다 크거나 디졸브를 켠 것)
  * @returns { number } 그리기 차례 값.
  */
-function readItemRenderQueue(material, isTransparent, alphaCutoff) {
+function readItemRenderQueue(material, isTransparent, isDiscarding) {
 	const renderQueue = material !== null ? material.getRenderQueue() : -1;
 	if (renderQueue >= 0) {
 		return renderQueue;
@@ -100,7 +102,7 @@ function readItemRenderQueue(material, isTransparent, alphaCutoff) {
 	if (isTransparent) {
 		return RENDER_QUEUE_TRANSPARENT;
 	}
-	return alphaCutoff > 0 ? RENDER_QUEUE_ALPHA_TEST : RENDER_QUEUE_OPAQUE;
+	return isDiscarding ? RENDER_QUEUE_ALPHA_TEST : RENDER_QUEUE_OPAQUE;
 }
 
 //==============================================================================
@@ -120,7 +122,7 @@ function readItemShader(renderer, material) {
 
 //==============================================================================
 // 드리우개 기록 쓰기. (그림자 깊이에 닿는 값을 기록과 견주고 새 값으로 바꾼다, 다르면 true)
-// - 모형, 재질, 모형 행렬이나 인스턴스 행렬, 관절 행렬, 모프 가중치, 번호 버퍼의 범위, 화면 밖 거르기, 뒤집기, LOD 교차 페이드 값. (틴트, 색, 바깥선 같은 것은 깊이에 닿지 않는다)
+// - 모형, 재질, 모형 행렬이나 인스턴스 행렬, 관절 행렬, 모프 가중치, 번호 버퍼의 범위, 화면 밖 거르기, 뒤집기, LOD 교차 페이드 값, 디졸브의 녹는 자리를 정하는 값. (틴트, 색, 바깥선 같은 것은 깊이에 닿지 않는다)
 //==============================================================================
 /**
  * @param { object } record - { mesh, material, values Float32Array, stableFrameCount, isStatic }
@@ -138,15 +140,19 @@ function writeCasterRecord(record, item) {
 	const alphaTestBlock = item.alphaTestBlock;
 	const alphaTestTexture = alphaTestBlock !== null ? state[DRAW_STATE_BASE_COLOR_TEXTURE] : null;
 	const tintCount = alphaTestBlock !== null && item.instances !== null ? matrixCount : 0;
-	const valueCount = 8 + matrixCount * 16 + tintCount + (instanceBuffer !== null ? 1 : 0) + (jointMatrices !== null ? jointMatrices.length : 0) + (morphWeights !== null ? morphWeights.length : 0);
+	// 디졸브를 켠 드리우개는 녹은 자리가 그림자 모양이다. (모드, 진행, 부드러움, 원점, 방향, 잡음, 마스크의 텍스처 좌표 옮김, 마스크 텍스처)
+	const isDissolved = state[DRAW_STATE_DISSOLVE_AMOUNT] > 0;
+	const dissolveTexture = isDissolved ? readDissolveMaskTexture(item.options) : null;
+	const valueCount = 8 + matrixCount * 16 + tintCount + (instanceBuffer !== null ? 1 : 0) + (jointMatrices !== null ? jointMatrices.length : 0) + (morphWeights !== null ? morphWeights.length : 0) + (isDissolved ? DISSOLVE_SHAPE_FLOAT_COUNT : 0);
 	const generation = instanceBuffer !== null ? instanceBuffer.generation : -1;
-	let isChanged = record.mesh !== item.mesh || record.material !== material || record.instanceBuffer !== instanceBuffer || record.generation !== generation || record.alphaTestBlock !== alphaTestBlock || record.alphaTestTexture !== alphaTestTexture;
+	let isChanged = record.mesh !== item.mesh || record.material !== material || record.instanceBuffer !== instanceBuffer || record.generation !== generation || record.alphaTestBlock !== alphaTestBlock || record.alphaTestTexture !== alphaTestTexture || record.dissolveTexture !== dissolveTexture;
 	record.mesh = item.mesh;
 	record.material = material;
 	record.instanceBuffer = instanceBuffer;
 	record.generation = generation;
 	record.alphaTestBlock = alphaTestBlock;
 	record.alphaTestTexture = alphaTestTexture;
+	record.dissolveTexture = dissolveTexture;
 	if (record.values.length !== valueCount) {
 		record.values = new System.Float32Array(valueCount);
 		isChanged = true;
@@ -192,6 +198,11 @@ function writeCasterRecord(record, item) {
 	}
 	// LOD 교차 페이드 값. (디더가 그림자 깊이의 모양을 바꾼다)
 	isChanged = writeRecordValue(values, index, state[DRAW_STATE_LOD_FADE]) || isChanged;
+	index += 1;
+	if (isDissolved) {
+		writeDissolveShapeValues(DISSOLVE_SHAPE_VALUES, item.options);
+		isChanged = writeRecordValues(values, index, DISSOLVE_SHAPE_VALUES, DISSOLVE_SHAPE_FLOAT_COUNT) || isChanged;
+	}
 	isChanged = writeCasterWorldOffsets(record, item) || isChanged;
 	return isChanged;
 }
@@ -670,7 +681,7 @@ export class DrawItem3D {
 // - 불투명한 것(몸, 재질 추가 패스, 그림자 깊이)은 그리기 차례 값(재질의 getRenderQueue, 정하지 않았으면 불투명 2000, 알파 시험 2450), 셰이더, 재질, 모형, 바탕색 텍스처로 정렬해 그린다. (같은 것끼리는 담은 차례, 유니티 SRP Batcher 처럼 상태를 덜 바꾼다)
 //   깊이 시험(LEQUAL)으로 가장 가까운 것이 남으므로 화면은 담은 차례와 같다. 깊이가 꼭 같은 면(겹친 평면)만 나중에 그린 것이 이겨 차례가 드러난다.
 //   그런 것은 한 모형으로 합치거나 깊이를 띄운다. 비치는 것은 지금처럼 먼 것부터 담은 차례로 그린다.
-//   알파 시험(alphaCutoff 를 준 것)은 순 불투명한 것을 다 그린 뒤에 같은 열쇠 차례로 그린다. (유니티 렌더 큐 AlphaTest 2450 이 Geometry 2000 다음인 꼴)
+//   알파 시험(alphaCutoff 를 준 것)과 디졸브를 켠 것은 순 불투명한 것을 다 그린 뒤에 같은 열쇠 차례로 그린다. (유니티 렌더 큐 AlphaTest 2450 이 Geometry 2000 다음인 꼴)
 // - 비치는 것: 그릴 때의 alpha 나 tintColor 의 알파가 1 보다 작거나 blendMode 가 alpha 가 아닌 것. 바깥선 껍데기도 함께(hasOutline) 그린다.
 // - 묶음: options.group 이 같은 비치는 것은 한 덩어리로 가운데 깊이(담긴 것의 평균)로 정렬하고 담은 차례로 그린다.
 //   options.isDepthPrepassed 가 묶음 안에 하나라도 있으면 그 덩어리는 깊이만 먼저 그린 뒤 같은 깊이(LEQUAL)인 화소에만 색을 칠한다.
@@ -838,7 +849,7 @@ export class DrawQueue3D {
 			// 재질이 정하는 것. (셰이더, 그리기 차례 값, 재질의 ShadowCaster 패스로 그림자를 드리우는지, DepthNormals 패스로 선의 판에 그리는지)
 			const material = state[DRAW_STATE_MATERIAL];
 			item.shader = readItemShader(renderer, material);
-			item.renderQueue = readItemRenderQueue(material, item.isTransparent, state[DRAW_STATE_ALPHA_CUTOFF]);
+			item.renderQueue = readItemRenderQueue(material, item.isTransparent, state[DRAW_STATE_ALPHA_CUTOFF] > 0 || state[DRAW_STATE_DISSOLVE_AMOUNT] > 0);
 			item.castsShadow = state[DRAW_STATE_CASTS_SHADOW] && (material === null || material.getCastsShadow()) && item.shader.hasPass(ShaderPass.shadowCaster);
 			// 선의 판(깊이와 노멀 판)에 그리는지. (불투명하고 후처리 뒤 그리기가 아니며 셰이더가 DepthNormals 패스를 내는 것, 툰이 아닌 셰이더도 그 패스를 내면 그린다)
 			item.drawsDepthNormals = !item.isTransparent && !item.isAfterPostProcess && item.shader.hasPass(ShaderPass.depthNormals);
@@ -935,14 +946,16 @@ export class DrawQueue3D {
 	// - 같은 변형은 한 번만 담는다. (머티리얼, 인스턴스 꼴, 몸 기능 비트, 모프가 같은 것)
 	// - 모프 타깃이 있는 모형은 지금 가중치와 상관없이 모프를 넣은 변형과 뺀 변형을 둘 다 담는다. (가중치가 장면 중간에 0 에서 바뀌거나 0 으로 돌아가도 프로그램을 짓지 않게, readActiveMorphWeights)
 	//   몸을 그리지 않는 것(바깥선 껍데기나 그림자만)도 모프를 넣은 프로그램 칸(몸, 바깥선, 그림자 깊이)을 짓게 isMorphed 로 가른다.
-	// - 선의 판(화면 공간 바깥선이나 모서리 어둠의 미리 그리기)에 그려질 불투명한 모형에 모프 타깃이 있으면 그 선의 판 주인을 morphLineSource 로 준다. (모프 선의 판 프로그램을 미리 짓는다)
+	// - dissolveMode 를 준 것은 지금 진행과 상관없이 디졸브를 넣은 변형과 뺀 변형을 둘 다 담는다. (진행이 0 에서 오르거나 0 으로 돌아가는 프레임에 프로그램을 짓지 않게)
+	// - 선의 판(화면 공간 바깥선이나 모서리 어둠의 미리 그리기)에 그려질 불투명한 모형에 모프 타깃이나 디졸브가 있으면 그 선의 판 주인을 lineProgramList 에 담는다. (모프, 디졸브 선의 판 프로그램을 미리 짓는다)
 	//==============================================================================
 	/**
 	 * @param { object } renderer - ToonRenderer.
-	 * @returns { object } { isAmbientOcclusion, requests, morphLineSource } (requests 는 { material, instanceLayout, featureMask, lightFeatureMask, isBodyDrawn, isMorphed, isLodFaded, isShadowAlphaTested } 의 배열, isLodFaded 는 꼴의 lodFade 가 1 보다 작아 LOD 교차 페이드 디더 칸을 쓰는지, isShadowAlphaTested 는 alphaCutoff 를 준 그림자 드리우개라 알파 시험 그림자 깊이를 쓰는지, isAmbientOcclusion 은 이 줄이 모서리 어둠을 켠 것, morphLineSource 는 모프 선의 판을 지을 ScreenOutline 이나 null)
+	 * @param { boolean } [isDissolvePaired] - dissolveMode 를 주지 않은 것도 디졸브를 넣은 변형을 담을지. (기본 false, prewarmDrawQueue 의 dissolve)
+	 * @returns { object } { isAmbientOcclusion, requests, meshItemList, lineProgramList } (requests 는 { material, instanceLayout, featureMask, lightFeatureMask, isBodyDrawn, isMorphed, isLodFaded, isShadowAlphaTested, isShadowDissolved, outlineFeatureMask } 의 배열, isShadowDissolved 는 디졸브 그림자 깊이를 쓰는지, outlineFeatureMask 는 바깥선 낱말(0 이면 기본 바깥선이나 바깥선 없음), isLodFaded 는 꼴의 lodFade 가 1 보다 작아 LOD 교차 페이드 디더 칸을 쓰는지, isShadowAlphaTested 는 alphaCutoff 를 준 그림자 드리우개라 알파 시험 그림자 깊이를 쓰는지, isAmbientOcclusion 은 이 줄이 모서리 어둠을 켠 것, lineProgramList 는 지을 모프, 디졸브 선의 판 { lineSource (ScreenOutline), isMorphed, isDissolved } 의 배열)
 	 * @private
 	 */
-	readProgramRequests(renderer) {
+	readProgramRequests(renderer, isDissolvePaired = false) {
 		renderer.beginTrustedOptions();
 		try {
 			this.resolveItems(renderer);
@@ -950,7 +963,12 @@ export class DrawQueue3D {
 			const keySet = new System.Set();
 			const itemList = this.#itemList;
 			const meshItemList = [];
-			let morphLineSource = null;
+			const lineProgramList = [];
+			const addLineProgram = (isMorphed, isDissolved) => {
+				if (!lineProgramList.some((lineProgram) => lineProgram.isMorphed === isMorphed && lineProgram.isDissolved === isDissolved)) {
+					lineProgramList.push({ lineSource: this.readLineSource(), isMorphed: isMorphed, isDissolved: isDissolved });
+				}
+			};
 			for (let index = 0; index < this.#itemCount; ++index) {
 				const item = itemList[index];
 				const state = item.state;
@@ -967,27 +985,41 @@ export class DrawQueue3D {
 				if (isMeshMaterial) {
 					meshItemList.push(item);
 				}
-				for (let morphState = 0; morphState < 2 && !isMeshMaterial; ++morphState) {
-					const isMorphed = morphState === 1;
+				// 디졸브를 넣은 것과 뺀 것. (dissolveMode 를 준 것이나 짝을 지으라고 한 때만 둘, 아니면 뺀 것 하나)
+				const dissolveStateCount = !isMeshMaterial && (isDissolvePaired || state[DRAW_STATE_DISSOLVE_MODE] !== 0) ? 2 : 1;
+				const isShadowCaster = !item.isTransparent && !item.isAfterPostProcess && item.castsShadow;
+				const hasOutline = state[DRAW_STATE_HAS_OUTLINE] && mesh.outlineVertexArray !== null;
+				for (let variantState = 0; variantState < 2 * dissolveStateCount && !isMeshMaterial; ++variantState) {
+					const isMorphed = variantState % 2 === 1;
+					const isDissolved = variantState >= 2;
 					if (isMorphed && !hasMorphTargets) {
 						continue;
 					}
-					const featureMask = isBodyDrawn ? renderer.readFeatureMask(state, isMorphed) : -1;
+					const isShadowDissolved = isDissolved && isShadowCaster;
+					const variantMasks = renderer.applyDissolveFeatureBits(isBodyDrawn ? renderer.readFeatureMask(state, isMorphed) : -1, renderer.readOutlineFeatureMask(state, mesh), isDissolved, hasOutline);
+					const featureMask = variantMasks.featureMask;
+					const outlineFeatureMask = variantMasks.outlineFeatureMask;
 					const lightFeatureMask = isBodyDrawn ? renderer.readShadowFeatureMask(featureMask, renderer.readLightFeatureMask(lightSet, instanceLayout === null ? lightSet.getLightEnvironment().readLightmap(item.options.lightmapIndex) : null), renderer.isShadowEnabled()) : 0;
-					const key = `${material !== null ? material.getId() : 0}/${instanceLayout !== null ? instanceLayout.getId() : 0}/${featureMask}/${lightFeatureMask}/${isMorphed ? 1 : 0}/${isShadowAlphaTested ? 1 : 0}/${isLodFaded ? 1 : 0}`;
+					const key = `${material !== null ? material.getId() : 0}/${instanceLayout !== null ? instanceLayout.getId() : 0}/${featureMask}/${lightFeatureMask}/${isMorphed ? 1 : 0}/${isShadowAlphaTested ? 1 : 0}/${isShadowDissolved ? 1 : 0}/${outlineFeatureMask}/${isLodFaded ? 1 : 0}`;
 					if (keySet.has(key)) {
 						continue;
 					}
 					keySet.add(key);
-					requests.push({ material: material, instanceLayout: instanceLayout, featureMask: featureMask, lightFeatureMask: lightFeatureMask, isBodyDrawn: isBodyDrawn, isMorphed: isMorphed, isLodFaded: isLodFaded, isShadowAlphaTested: isShadowAlphaTested });
+					requests.push({ material: material, instanceLayout: instanceLayout, featureMask: featureMask, lightFeatureMask: lightFeatureMask, isBodyDrawn: isBodyDrawn, isMorphed: isMorphed, isLodFaded: isLodFaded, isShadowAlphaTested: isShadowAlphaTested, isShadowDissolved: isShadowDissolved, outlineFeatureMask: outlineFeatureMask });
 				}
-				// 선의 판 주인은 모프 모형을 만났을 때만 읽는다. (모서리 어둠의 미리 그리기는 처음 읽을 때 지어지니 모프 없는 장면은 예전 그대로)
-				if (hasMorphTargets && morphLineSource === null && item.drawsDepthNormals) {
-					morphLineSource = this.readLineSource();
+				// 선의 판 주인은 모프 모형이나 디졸브를 만났을 때만 읽는다. (모서리 어둠의 미리 그리기는 처음 읽을 때 지어지니 둘 다 없는 장면은 예전 그대로)
+				if (item.drawsDepthNormals && hasMorphTargets) {
+					addLineProgram(true, false);
+				}
+				if (item.drawsDepthNormals && dissolveStateCount === 2) {
+					addLineProgram(false, true);
+					if (hasMorphTargets) {
+						addLineProgram(true, true);
+					}
 				}
 			}
 			const postProcess = this.#postProcess;
-			return { isAmbientOcclusion: postProcess !== null && postProcess.isAmbientOcclusionEnabled(), requests: requests, meshItemList: meshItemList, morphLineSource: morphLineSource };
+			return { isAmbientOcclusion: postProcess !== null && postProcess.isAmbientOcclusionEnabled(), requests: requests, meshItemList: meshItemList, lineProgramList: lineProgramList.filter((lineProgram) => lineProgram.lineSource !== null) };
 		}
 		finally {
 			renderer.endTrustedOptions();
@@ -1524,7 +1556,7 @@ export class DrawQueue3D {
 				continue;
 			}
 			if (casterIndex >= recordList.length) {
-				recordList.push({ mesh: null, material: undefined, instanceBuffer: null, generation: -1, alphaTestBlock: null, alphaTestTexture: null, values: new System.Float32Array(0), stableFrameCount: 0, isStatic: false, drawItem: null, changeSerial: -1 });
+				recordList.push({ mesh: null, material: undefined, instanceBuffer: null, generation: -1, alphaTestBlock: null, alphaTestTexture: null, dissolveTexture: null, values: new System.Float32Array(0), stableFrameCount: 0, isStatic: false, drawItem: null, changeSerial: -1 });
 			}
 			const record = recordList[casterIndex];
 			casterIndex += 1;
@@ -1969,6 +2001,7 @@ export class DrawQueue3D {
 			const bottom = System.Math.floor(viewport[3] - screenRect.y - screenRect.height);
 			webGL2RenderingContext.viewport(viewport[0] + left, viewport[1] + bottom, System.Math.max(1, System.Math.round(screenRect.width)), System.Math.max(1, System.Math.round(screenRect.height)));
 		}
+		screenOutline.setTextureStreaming(renderer.readActiveTextureStreaming()); // 디졸브 마스크가 스트리밍 텍스처면 몸과 같은 단계를 읽게.
 		if (screenOutline.beginLineIds(viewMatrix, projectionMatrix, renderOrigin)) {
 			// 자동 인스턴싱: 보통 모형은 담은 차례로 거르고 초점 거리에 더한 뒤(acceptMesh), 같은 모형과 선 꼴인 것을 모아 인스턴스 그리기 한 번으로.
 			// (번호는 인스턴스마다, 깊이가 같은 곳이 아니면 그리는 차례와 상관없이 같은 판)
@@ -1997,8 +2030,8 @@ export class DrawQueue3D {
 					screenOutline.drawMeshInstanced(item.mesh, item.instances, lineId, item.options);
 					continue;
 				}
-				// 뼈대와 모프 가중치를 준 것은 하나씩 그린다. (몸의 자동 인스턴싱과 같은 가름, isSameBatchState, 묶으면 첫 모형의 뼈대나 가중치로 모두 그린다)
-				if (item.state[DRAW_STATE_JOINT_MATRICES] !== null || item.state[DRAW_STATE_MORPH_WEIGHTS] !== null) {
+				// 뼈대와 모프 가중치를 준 것, 디졸브를 켠 것은 하나씩 그린다. (몸의 자동 인스턴싱과 같은 가름, isSameBatchState, 묶으면 첫 모형의 뼈대나 가중치, 디졸브 값으로 모두 그린다)
+				if (item.state[DRAW_STATE_JOINT_MATRICES] !== null || item.state[DRAW_STATE_MORPH_WEIGHTS] !== null || item.state[DRAW_STATE_DISSOLVE_AMOUNT] > 0) {
 					this.flushLineGroups(screenOutline);
 					screenOutline.drawMesh(item.mesh, item.modelMatrix, lineId, item.options);
 					continue;
@@ -2355,7 +2388,7 @@ export class DrawQueue3D {
 
 	//==============================================================================
 	// 정렬한 불투명한 것 읽기. (그리기 차례 값, 셰이더, 재질, 모형, 바탕색 텍스처의 차례, 같으면 담은 차례, 담은 것이 그대로면 앞서 만든 것을 쓴다)
-	// - 그리기 차례 값은 재질이 정한 값, 정하지 않았으면 불투명한 것 2000, 알파 시험(alphaCutoff 를 준 것) 2450 이다. (readItemRenderQueue)
+	// - 그리기 차례 값은 재질이 정한 값, 정하지 않았으면 불투명한 것 2000, 알파 시험(alphaCutoff 를 준 것)과 디졸브를 켠 것 2450 이다. (readItemRenderQueue)
 	//   그래서 알파 시험은 순 불투명한 것을 다 그린 뒤에 같은 열쇠 차례로 그린다. (유니티 렌더 큐 AlphaTest 2450 이 Geometry 2000 다음인 꼴, 버리기 문이 있는 몸이 앞을 가려 이른 깊이 시험을 놓치지 않게)
 	//==============================================================================
 	/**
