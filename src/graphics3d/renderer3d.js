@@ -2470,6 +2470,63 @@ export class Renderer3D extends Object {
 	}
 
 	//==============================================================================
+	// 이 그리기의 월드 경계 구 쓰기. (물체마다 닿는 프로브를 고를 때, 물체별 빛 목록과 같은 경계이고 렌더 원점을 되돌려 더한 월드 자리다)
+	// - 인스턴스를 여럿 담은 그리기는 모두를 두르는 구다. 자동 인스턴싱(isFirstOnly)은 같은 프로브를 고르는 것끼리 묶이므로 첫 인스턴스만 본다.
+	// - 꼴의 probeAnchor 를 주면 가운데가 그 자리다. (여러 모형으로 나뉜 캐릭터가 한 자리의 프로브를 같이 받게, 유니티 Anchor Override)
+	//==============================================================================
+	/**
+	 * @param { Array<number> } sphere - 쓸 칸. ([x, y, z, 반지름])
+	 * @param { object } meshDraw - { mesh, modelElements, instanceCount, instanceBuffer, drawBoundsKind }.
+	 * @param { Array<number> | null | undefined } probeAnchor - 꼴의 probeAnchor. ([x, y, z] 월드)
+	 * @param { Float32Array } instanceData - 인스턴스 올리기 칸.
+	 * @param { number } instanceStride - 인스턴스마다 float 수.
+	 * @param { ArrayLike<number> | null } instanceBufferShift - 영구 인스턴스 버퍼 그리기의 월드 옮김.
+	 * @param { boolean } isFirstOnly - 첫 인스턴스만 볼지.
+	 * @private
+	 */
+	writeDrawSphere(sphere, meshDraw, probeAnchor, instanceData, instanceStride, instanceBufferShift, isFirstOnly) {
+		const mesh = meshDraw.mesh;
+		const isInstanceData = meshDraw.drawBoundsKind === DRAW_BOUNDS_INSTANCE_DATA;
+		if (meshDraw.drawBoundsKind === DRAW_BOUNDS_INSTANCE_BUFFER && meshDraw.instanceBuffer !== null && writeInstanceBufferSphere(sphere, mesh, meshDraw.instanceBuffer)) {
+			if (instanceBufferShift !== null) {
+				sphere[0] += instanceBufferShift[0];
+				sphere[1] += instanceBufferShift[1];
+				sphere[2] += instanceBufferShift[2];
+			}
+		}
+		else {
+			writeTransformedSphere(sphere, mesh.boundingCenter, mesh.boundingRadius, isInstanceData ? instanceData : meshDraw.modelElements, 0);
+		}
+		if (isInstanceData && !isFirstOnly && meshDraw.instanceCount > 1) {
+			const minimum = [sphere[0], sphere[1], sphere[2]];
+			const maximum = [sphere[0], sphere[1], sphere[2]];
+			let radius = sphere[3];
+			for (let index = 1; index < meshDraw.instanceCount; ++index) {
+				writeTransformedSphere(sphere, mesh.boundingCenter, mesh.boundingRadius, instanceData, index * instanceStride);
+				for (let axis = 0; axis < 3; ++axis) {
+					minimum[axis] = System.Math.min(minimum[axis], sphere[axis]);
+					maximum[axis] = System.Math.max(maximum[axis], sphere[axis]);
+				}
+				radius = System.Math.max(radius, sphere[3]);
+			}
+			for (let axis = 0; axis < 3; ++axis) {
+				sphere[axis] = (minimum[axis] + maximum[axis]) * 0.5;
+			}
+			sphere[3] = radius + readHypot(maximum[0] - minimum[0], maximum[1] - minimum[1], maximum[2] - minimum[2]) * 0.5;
+		}
+		if (probeAnchor !== undefined && probeAnchor !== null) {
+			sphere[0] = probeAnchor[0];
+			sphere[1] = probeAnchor[1];
+			sphere[2] = probeAnchor[2];
+			return;
+		}
+		const renderOrigin = this.getRenderOrigin();
+		sphere[0] += renderOrigin[0];
+		sphere[1] += renderOrigin[1];
+		sphere[2] += renderOrigin[2];
+	}
+
+	//==============================================================================
 	// 경계 구 하나에 반지름이 닿지 않는 점광의 비트. (candidateMask 가운데에서만 본다)
 	//==============================================================================
 	/**

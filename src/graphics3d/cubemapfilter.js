@@ -90,7 +90,7 @@ const SKY_FRAGMENTSHADER_SOURCE = `${FACE_DIRECTION_GLSL}${PROCEDURAL_SKY_GLSL}v
 `;
 
 // GGX 거르기. (표본 방향과 밉은 CPU 가 한 번 셈해 넘긴다, filterSamples 의 xyz 는 노멀이 +z 인 틀의 빛 방향, w 는 읽을 밉)
-const FILTER_FRAGMENTSHADER_SOURCE = `${FACE_DIRECTION_GLSL}uniform samplerCube sourceTexture;
+const FILTER_BODY_GLSL = `uniform samplerCube sourceTexture;
 uniform vec4 filterSamples[${CUBE_MAP_FILTER_SAMPLE_COUNT}];
 uniform int filterSampleCount;
 void main() {
@@ -109,11 +109,42 @@ void main() {
 	fragmentColor = vec4(colorSum / weightSum, 1.0);
 }
 `;
+const FILTER_FRAGMENTSHADER_SOURCE = `${FACE_DIRECTION_GLSL}${FILTER_BODY_GLSL}`;
+
+// 팔면체 판의 자리 → 방향. (둘레의 한 텍셀은 판을 넘어 접힌 자리의 방향이라 쌍선형이 이음매 없이 이어진다, 위(+y)가 판의 가운데다)
+const OCTAHEDRAL_DIRECTION_GLSL = `#version 300 es
+precision highp float;
+precision highp samplerCube;
+in vec2 facePosition;
+uniform float octahedralSize;
+out vec4 fragmentColor;
+vec3 readFaceDirection() {
+	vec2 position = facePosition * octahedralSize / (octahedralSize - 2.0);
+	if (abs(position.x) > 1.0) {
+		position = vec2(sign(position.x) * 2.0 - position.x, -position.y);
+	}
+	if (abs(position.y) > 1.0) {
+		position = vec2(-position.x, sign(position.y) * 2.0 - position.y);
+	}
+	vec3 direction = vec3(position.x, 1.0 - abs(position.x) - abs(position.y), position.y);
+	if (direction.y < 0.0) {
+		direction.xz = (1.0 - abs(direction.zx)) * vec2(direction.x >= 0.0 ? 1.0 : -1.0, direction.z >= 0.0 ? 1.0 : -1.0);
+	}
+	return normalize(direction);
+}
+`;
+const OCTAHEDRAL_COPY_FRAGMENTSHADER_SOURCE = `${OCTAHEDRAL_DIRECTION_GLSL}uniform samplerCube sourceTexture;
+void main() {
+	fragmentColor = vec4(textureLod(sourceTexture, readFaceDirection(), 0.0).rgb, 1.0);
+}
+`;
+const OCTAHEDRAL_FILTER_FRAGMENTSHADER_SOURCE = `${OCTAHEDRAL_DIRECTION_GLSL}${FILTER_BODY_GLSL}`;
 
 
 //==============================================================================
 // 큐브맵 그리기와 거르기. (정거 원통 그림이나 큐브나 절차 하늘을 큐브의 면에 그리고, 거칠기마다 GGX 로 거른 밉을 짓는다)
-// - 환경맵(EnvironmentMap)이 쓴다. 한 자리에서 찍은 큐브(반사 프로브)도 같은 거르기를 쓸 수 있게 환경맵과 나눠 두었다.
+// - 환경맵(EnvironmentMap)과 한 자리에서 찍은 큐브(ReflectionProbeGroup)가 같이 쓴다.
+// - 반사 프로브는 여럿을 2D 배열 텍스처 하나의 층에 모은다. 층마다 거른 큐브를 팔면체 판으로 편다. (drawOctahedral, 샘플러 하나로 프로브 둘을 섞는다, 유니티 URP 의 반사 프로브 아틀라스도 팔면체 판이다)
 // - 거르기는 분할 합의 앞쪽(보는 쪽과 노멀과 반사 방향이 같다고 보고 GGX 로만 모은 빛)이다. 표본마다 확률 밀도에 맞는 밉을 읽어(걸러진 중요도 표본) 표본 128 개로 고르게 낸다.
 //   칼리스 2013 "Real Shading in Unreal Engine 4", 크르지바네크와 콜베르트 2008 "Real-time Shading with Filtered Importance Sampling"
 // - 그리는 함수는 beginPass 와 endPass 사이에서만 부른다. 앞의 GL 상태(프레임버퍼, 뷰포트, 프로그램, 정점 배열, 유닛 0 의 묶음, 깊이 시험, 섞기, 면 버리기, 가위, 색 쓰기)를 endPass 가 돌려놓는다.
@@ -244,6 +275,31 @@ export class CubeMapFilter {
 		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_CUBE_MAP, webGL2RenderingContext.TEXTURE_MAG_FILTER, webGL2RenderingContext.LINEAR);
 		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_CUBE_MAP, webGL2RenderingContext.TEXTURE_WRAP_S, webGL2RenderingContext.CLAMP_TO_EDGE);
 		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_CUBE_MAP, webGL2RenderingContext.TEXTURE_WRAP_T, webGL2RenderingContext.CLAMP_TO_EDGE);
+		return texture;
+	}
+
+	//==============================================================================
+	// 빈 팔면체 배열 텍스처 짓기. (층마다 거른 큐브 하나, 밉 하나 안은 쌍선형이고 밉 사이는 셰이더가 섞는다, 둘레의 한 텍셀 몫이 밉마다 다르다)
+	//==============================================================================
+	/**
+	 * @param { number } size - 밉 0 의 한 변.
+	 * @param { number } levelCount - 밉 수.
+	 * @param { number } layerCount - 층 수.
+	 * @param { boolean } isFloat - RGBA16F 면 true, 아니면 SRGB8_ALPHA8.
+	 * @returns { WebGLTexture } 배열 텍스처.
+	 */
+	createOctahedralTexture(size, levelCount, layerCount, isFloat) {
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		const target = webGL2RenderingContext.TEXTURE_2D_ARRAY;
+		const previousTexture = webGL2RenderingContext.getParameter(webGL2RenderingContext.TEXTURE_BINDING_2D_ARRAY);
+		const texture = webGL2RenderingContext.createTexture();
+		webGL2RenderingContext.bindTexture(target, texture);
+		webGL2RenderingContext.texStorage3D(target, levelCount, isFloat ? webGL2RenderingContext.RGBA16F : webGL2RenderingContext.SRGB8_ALPHA8, size, size, layerCount);
+		webGL2RenderingContext.texParameteri(target, webGL2RenderingContext.TEXTURE_MIN_FILTER, webGL2RenderingContext.LINEAR_MIPMAP_NEAREST);
+		webGL2RenderingContext.texParameteri(target, webGL2RenderingContext.TEXTURE_MAG_FILTER, webGL2RenderingContext.LINEAR);
+		webGL2RenderingContext.texParameteri(target, webGL2RenderingContext.TEXTURE_WRAP_S, webGL2RenderingContext.CLAMP_TO_EDGE);
+		webGL2RenderingContext.texParameteri(target, webGL2RenderingContext.TEXTURE_WRAP_T, webGL2RenderingContext.CLAMP_TO_EDGE);
+		webGL2RenderingContext.bindTexture(target, previousTexture);
 		return texture;
 	}
 
@@ -399,6 +455,30 @@ export class CubeMapFilter {
 		webGL2RenderingContext.uniform4fv(shaderProgram.getUniformLocation("filterSamples"), filterSamples);
 		webGL2RenderingContext.uniform1i(shaderProgram.getUniformLocation("filterSampleCount"), filterSamples.length / 4);
 		this.#drawFace(shaderProgram, target);
+	}
+
+	//==============================================================================
+	// 거른 큐브를 팔면체 층에 그리기. (밉 하나에 한 번)
+	//==============================================================================
+	/**
+	 * @param { WebGLTexture } sourceTexture - 거를 큐브. (밉이 끝까지 있는 것)
+	 * @param { Float32Array | null } filterSamples - createFilterSamples 의 값. (null 이면 거르지 않고 옮긴다)
+	 * @param { object } target - { texture, size, level, layer } 그릴 곳. (createOctahedralTexture 의 텍스처, size 는 밉 0 의 한 변)
+	 */
+	drawOctahedral(sourceTexture, filterSamples, target) {
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		const shaderProgram = filterSamples === null ? this.#useProgram("octahedralCopy", OCTAHEDRAL_COPY_FRAGMENTSHADER_SOURCE) : this.#useProgram("octahedralFilter", OCTAHEDRAL_FILTER_FRAGMENTSHADER_SOURCE);
+		const size = System.Math.max(1, target.size >> target.level);
+		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_CUBE_MAP, sourceTexture);
+		webGL2RenderingContext.uniform1i(shaderProgram.getUniformLocation("sourceTexture"), 0);
+		webGL2RenderingContext.uniform1f(shaderProgram.getUniformLocation("octahedralSize"), size);
+		if (filterSamples !== null) {
+			webGL2RenderingContext.uniform4fv(shaderProgram.getUniformLocation("filterSamples"), filterSamples);
+			webGL2RenderingContext.uniform1i(shaderProgram.getUniformLocation("filterSampleCount"), filterSamples.length / 4);
+		}
+		webGL2RenderingContext.framebufferTextureLayer(webGL2RenderingContext.FRAMEBUFFER, webGL2RenderingContext.COLOR_ATTACHMENT0, target.texture, target.level, target.layer);
+		webGL2RenderingContext.viewport(0, 0, size, size);
+		webGL2RenderingContext.drawArrays(webGL2RenderingContext.TRIANGLES, 0, 3);
 	}
 
 	//==============================================================================

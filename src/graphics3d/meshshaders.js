@@ -3,7 +3,7 @@
 //==============================================================================
 const System = globalThis;
 import { addColorSpaceDefine, readEngineColorSpace } from "../core/graphic/colorspace.js";
-import { ENVIRONMENT_REFLECTION_SAMPLER_NAME, readEnvironmentIndirectGlsl, replaceShaderAnchor } from "./environmentlight.js";
+import { ENVIRONMENT_REFLECTION_SAMPLER_NAME, readEnvironmentIndirectGlsl, REFLECTION_PROBE_SAMPLER_NAME, replaceShaderAnchor } from "./environmentlight.js";
 import { ADDITIONAL_LIGHTING_GLSL, LIT_MODEL_GLSL, SURFACE_LIGHT_GLSL, TANGENT_NORMAL_GLSL } from "./litshader.js";
 import { ATTRIBUTE_LOCATIONS_3D } from "./renderer3d.js";
 import { IndirectMode, Shader, ShaderLibrary, ShaderPass } from "./shader.js";
@@ -16,9 +16,10 @@ import { AMBIENT_OCCLUSION_CHUNK, COLOR_SPACE_CHUNK, DEFAULT_VERTEX_CHUNK, DEPTH
 // - 정점 셰이더는 툰 몸과 같은 글이다. (꼭짓점 꼴, 인스턴싱, 뼈대, 모프, 재질 정점 조각, 해 그림자 자리) 그래서 같은 모형을 어느 재질로 그려도 자리와 깊이가 같다.
 // - 조각 셰이더는 공통 머리(프레임 블록, 재질 블록 MeshDrawMaterial, 색 공간, 표면 읽기, 안개)에 모형의 셈을 잇는다. Lit 은 litshader.js 의 PBR 셈과 추가 빛, 툰과 같은 그림자 받기를 쓴다.
 // - 갈래는 켠 키워드의 정의만 넣는다. (쓰지 않는 텍스처와 빛은 프로그램에 없다, 유니티 shader_feature 와 multi_compile 꼴)
-//   장면 키워드: shadow(해 그림자), softShadow 와 shadowCompare(거르기, 툰과 같은 뜻), pointLights, localShadow(점광 그림자, pointLights 와 같이), fillLight, fog, environmentReflection(환경 반사).
-// - 간접광은 Indirect 하나로 받는다. Lit 은 반구(IndirectMode.hemisphere)와 환경의 구면 조화 함수(sphericalHarmonics)를 갖췄고, 다른 길은 readIndirect 의 글만 늘린다.
-//   환경 바탕빛과 반사는 그 길을 고르거나 키워드를 켠 요청에서만 readIndirect 를 바꿔 넣는다. (environmentlight.js, 켜지 않은 몸의 글은 그대로다, 장면 낱말 -1 은 반사를 켜지 않는다)
+//   장면 키워드: shadow(해 그림자), softShadow 와 shadowCompare(거르기, 툰과 같은 뜻), pointLights, localShadow(점광 그림자, pointLights 와 같이), fillLight, fog, environmentReflection(환경 반사),
+//   reflectionProbe(반사 프로브), reflectionProbeBlending(둘 섞기와 구역 끝에서 옅어지기), reflectionProbeBoxProjection(상자 투영, 둘 다 reflectionProbe 와 같이).
+// - 간접광은 Indirect 하나로 받는다. Lit 은 반구(IndirectMode.hemisphere), 환경의 구면 조화 함수(sphericalHarmonics), 물체 자리의 라이트 프로브(lightProbe)를 갖췄고, 다른 길은 readIndirect 의 글만 늘린다.
+//   환경 바탕빛과 반사는 그 길을 고르거나 키워드를 켠 요청에서만 readIndirect 를 바꿔 넣는다. (environmentlight.js, 켜지 않은 몸의 글은 그대로다, 장면 낱말 -1 은 반사와 프로브를 켜지 않는다)
 // - 재질의 셰이더 조각: uniformChunk 는 유니폼과 함수, vertexChunk 는 void applyVertex(inout ToonVertex vertex)(툰과 같다),
 //   surfaceChunk 는 void applySurface(inout Surface surface)(틴트와 빛 전, baseColor 는 선형), lightChunk 는 void applyLight(Surface surface, inout Lighting lighting)(Lit 만, 빛을 모은 뒤 합치기 전)를 정의한다.
 //   Surface { vec3 baseColor, float alpha, vec3 emission, vec3 normal, vec3 geometryNormal, vec3 localPosition, vec3 worldPosition, vec3 viewDirection, vec2 uv, vec2 uv1, float metallic, float roughness, float occlusion, vec3 specularTint }
@@ -32,7 +33,8 @@ import { AMBIENT_OCCLUSION_CHUNK, COLOR_SPACE_CHUNK, DEFAULT_VERTEX_CHUNK, DEPTH
 // 재질 키워드 → 정의 이름. (차례가 소스의 정의 차례)
 const LIT_MATERIAL_KEYWORD_LIST = ["baseTexture", "metallicRoughnessTexture", "normalMap", "occlusionTexture", "emissiveTexture", "glossinessTexture", "specularTexture", "opacityTexture", "alphaTest"];
 const UNLIT_MATERIAL_KEYWORD_LIST = ["baseTexture", "alphaTest"];
-const LIT_SCENE_KEYWORD_LIST = ["shadow", "softShadow", "shadowCompare", "pointLights", "localShadow", "fillLight", "fog", "environmentReflection"];
+const LIT_SCENE_KEYWORD_LIST = ["shadow", "softShadow", "shadowCompare", "pointLights", "localShadow", "fillLight", "fog", "environmentReflection", "reflectionProbe", "reflectionProbeBlending", "reflectionProbeBoxProjection"];
+const LIT_EXPLICIT_KEYWORD_LIST = ["environmentReflection", "reflectionProbe", "reflectionProbeBlending", "reflectionProbeBoxProjection"]; // 장면 낱말에 그 비트를 적었을 때만 켜는 키워드. (-1 은 켜지 않는다)
 const UNLIT_SCENE_KEYWORD_LIST = ["fog"];
 const KEYWORD_DEFINE_TABLE = {
 	baseTexture: "MESH_BASE_TEXTURE",
@@ -52,6 +54,9 @@ const KEYWORD_DEFINE_TABLE = {
 	fillLight: "LIT_FILL_LIGHT",
 	fog: "MESH_FOG",
 	environmentReflection: "MESH_ENVIRONMENT_REFLECTION",
+	reflectionProbe: "MESH_REFLECTION_PROBE",
+	reflectionProbeBlending: "MESH_REFLECTION_PROBE_BLENDING",
+	reflectionProbeBoxProjection: "REFLECTION_PROBE_BOX_PROJECTION",
 };
 
 // 키워드가 켜면 쓰는 내장 샘플러. (모서리 어둠은 요청의 isAmbientOcclusion 이 켠다)
@@ -67,6 +72,7 @@ const LIT_SAMPLER_LIST = [
 	{ name: "shadowTexture", keyword: "shadow", requires: null },
 	{ name: "localShadowTexture", keyword: "localShadow", requires: "pointLights" },
 	{ name: ENVIRONMENT_REFLECTION_SAMPLER_NAME, keyword: "environmentReflection", requires: null },
+	{ name: REFLECTION_PROBE_SAMPLER_NAME, keyword: "reflectionProbe", requires: null },
 ];
 const UNLIT_SAMPLER_LIST = [
 	{ name: "baseColorTexture", keyword: "baseTexture", requires: null },
@@ -272,18 +278,19 @@ const LIT_ENVIRONMENT_INDIRECT_CHUNK = `Indirect readIndirect(Surface surface, f
 `;
 
 //==============================================================================
-// Lit 의 빛 조각 고르기. (환경 바탕빛과 반사를 모두 켜지 않았으면 LIT_LIGHTING_CHUNK 그대로)
+// Lit 의 빛 조각 고르기. (환경 바탕빛과 반사와 프로브를 모두 켜지 않았으면 LIT_LIGHTING_CHUNK 그대로)
 //==============================================================================
 /**
  * @param { boolean } isHarmonics - 환경의 구면 조화 함수를 바탕빛으로 받을지.
  * @param { boolean } isReflection - 환경 반사를 받을지.
+ * @param { object | null } probeFeatures - 받을 프로브. (readEnvironmentIndirectGlsl 의 꼴, 없으면 null)
  * @returns { string } GLSL.
  */
-function readLitLightingChunk(isHarmonics, isReflection) {
-	if (!isHarmonics && !isReflection) {
+function readLitLightingChunk(isHarmonics, isReflection, probeFeatures) {
+	if (!isHarmonics && !isReflection && probeFeatures === null) {
 		return LIT_LIGHTING_CHUNK;
 	}
-	const lightingChunk = replaceShaderAnchor(LIT_LIGHTING_CHUNK, LIT_INDIRECT_ANCHOR, readEnvironmentIndirectGlsl(isHarmonics, isReflection) + LIT_ENVIRONMENT_INDIRECT_CHUNK);
+	const lightingChunk = replaceShaderAnchor(LIT_LIGHTING_CHUNK, LIT_INDIRECT_ANCHOR, readEnvironmentIndirectGlsl(isHarmonics, isReflection, probeFeatures) + LIT_ENVIRONMENT_INDIRECT_CHUNK);
 	return replaceShaderAnchor(lightingChunk, LIT_INDIRECT_SCALE_ANCHOR, ";\n	return lighting;");
 }
 
@@ -399,12 +406,17 @@ function composeMeshShaderSources(request, shader, isLit) {
 	}
 	const readFragment = (fragmentShader) => addColorSpaceDefine(request.isLodFaded ? insertLodFadeDither(fragmentShader) : fragmentShader, colorSpace);
 	const disabledKeywordList = shader.readDisabledKeywordList(request.materialKeywordMask, request.sceneKeywordMask);
-	// 환경 반사는 장면 낱말에 그 비트가 있을 때만 켠다. (모두 켬을 뜻하는 -1 은 켜지 않는다)
-	const isReflection = isLit && request.sceneKeywordMask >= 0 && (request.sceneKeywordMask & shader.readSceneKeywordBit("environmentReflection")) !== 0;
+	// 환경 반사와 프로브는 장면 낱말에 그 비트가 있을 때만 켠다. (모두 켬을 뜻하는 -1 은 켜지 않는다)
+	const [isReflection, isReflectionProbe, isBlending] = LIT_EXPLICIT_KEYWORD_LIST.map((name) => {
+		const isEnabled = isLit && request.sceneKeywordMask >= 0 && (request.sceneKeywordMask & shader.readSceneKeywordBit(name)) !== 0;
+		if (!isEnabled) {
+			disabledKeywordList.push(name);
+		}
+		return isEnabled;
+	});
 	const isHarmonics = isLit && request.indirectMode === IndirectMode.sphericalHarmonics;
-	if (!isReflection) {
-		disabledKeywordList.push("environmentReflection");
-	}
+	const isLightProbe = isLit && request.indirectMode === IndirectMode.lightProbe;
+	const probeFeatures = isReflectionProbe || isLightProbe ? { isLightProbe: isLightProbe, isReflectionProbe: isReflectionProbe, isBlending: isBlending } : null;
 	const defineList = shader.getMaterialKeywordList().concat(shader.getSceneKeywordList()).filter((name) => !disabledKeywordList.includes(name)).map((name) => `#define ${KEYWORD_DEFINE_TABLE[name]}\n`);
 	if (request.pass === ShaderPass.shadowCaster) {
 		if (!request.isAlphaTested) {
@@ -419,7 +431,7 @@ function composeMeshShaderSources(request, shader, isLit) {
 	fragmentShader += FRAME_BLOCK_CHUNK + FRAGMENT_INPUT_CHUNK + MATERIAL_BLOCK_CHUNK + MATERIAL_TEXTURE_CHUNK + COLOR_SPACE_CHUNK + VIEW_DIRECTION_CHUNK + SURFACE_LIGHT_GLSL;
 	if (isLit) {
 		const lightChunk = material !== null && material.getLightChunk() !== "" ? material.getLightChunk() : DEFAULT_LIGHT_CHUNK;
-		fragmentShader += TANGENT_NORMAL_GLSL + LIT_UNIFORM_CHUNK + "#ifdef MESH_SHADOW\n" + SUN_SHADOW_CHUNK + "#endif\n" + AMBIENT_OCCLUSION_CHUNK + LIT_MODEL_GLSL + ADDITIONAL_LIGHTING_GLSL + readLitLightingChunk(isHarmonics, isReflection);
+		fragmentShader += TANGENT_NORMAL_GLSL + LIT_UNIFORM_CHUNK + "#ifdef MESH_SHADOW\n" + SUN_SHADOW_CHUNK + "#endif\n" + AMBIENT_OCCLUSION_CHUNK + LIT_MODEL_GLSL + ADDITIONAL_LIGHTING_GLSL + readLitLightingChunk(isHarmonics, isReflection, probeFeatures);
 		fragmentShader += uniformChunk + SURFACE_CHUNK + surfaceChunk + lightChunk + FRAGMENT_MAIN_HEAD_CHUNK + LIT_MAIN_CHUNK + FRAGMENT_MAIN_TAIL_CHUNK;
 	}
 	else {
@@ -435,7 +447,7 @@ const LIT_MESH_SHADER = new Shader({
 	materialKeywordList: LIT_MATERIAL_KEYWORD_LIST,
 	sceneKeywordList: LIT_SCENE_KEYWORD_LIST,
 	samplerList: LIT_SAMPLER_LIST,
-	indirectModeList: [IndirectMode.hemisphere, IndirectMode.sphericalHarmonics],
+	indirectModeList: [IndirectMode.hemisphere, IndirectMode.sphericalHarmonics, IndirectMode.lightProbe],
 	composeSources: (request) => composeMeshShaderSources(request, LIT_MESH_SHADER, true),
 });
 ShaderLibrary.register(LIT_MESH_SHADER);

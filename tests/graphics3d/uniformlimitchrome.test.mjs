@@ -150,7 +150,7 @@ try {
 		const { ToonRenderer, ToonMaterial, ToonInstanceLayout, ToonScreenOutline, ToonVfx, ToonPostProcess, ToonToneMapping, ShadowMap, ShadowAtlas, SkinnedModelRenderer, HumanSkinRenderer, AmbientOcclusionEffect, SubsurfaceScatteringEffect, BloomEffect, MultiLevelBloomEffect, composeToonProgramSources, readToonSolidSamplerCount, TOON_MAXIMUM_SOLID_SAMPLERS, TOON_MAXIMUM_MATERIAL_TEXTURES, ShaderProgram, ShaderLibrary, ShadowFilter } = engine;
 		// 몸 기능 갈래 이름. (그리기 낱말 다음 빛 낱말, 엔진의 TOON_DRAW_FEATURE_LIST 와 TOON_LIGHT_FEATURE_LIST 차례)
 		const drawFeatureNameList = ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "shadow", "normalMap", "boxProjection", "maskTexture", "shadeColorTexture", "faceShadowTexture", "hairHighlight", "hairShiftTexture", "alphaTest", "shadeGrade", "maximumBrightness", "vertexShade", "sunOverride", "rampRowControl", "matcapTransform", "matcapNormalTexture", "hatching", "parallax", "emissionAnimation"];
-		const lightFeatureNameList = ["rampTexture", "shadeStops", "rim", "shadeRim", "intensityLimit", "pointSpot", "pointDecay", "pointRange", "pointLights", "specular", "softShadow", "shadowCompare", "rampRows", "specularRamp", "rimShade", "backlight", "environmentDiffuse"];
+		const lightFeatureNameList = ["rampTexture", "shadeStops", "rim", "shadeRim", "intensityLimit", "pointSpot", "pointDecay", "pointRange", "pointLights", "specular", "softShadow", "shadowCompare", "rampRows", "specularRamp", "rimShade", "backlight", "environmentDiffuse", "lightProbeDiffuse"];
 		const featureNameList = drawFeatureNameList.concat(lightFeatureNameList);
 		const instanceLayout = new ToonInstanceLayout([{ name: "instanceMatrix", size: 16 }, { name: "instanceTint", size: 4 }, { name: "instanceLineId", size: 1 }]);
 		const material = new ToonMaterial({ name: "probe", surfaceChunk: "void applySurface(inout ToonSurface surface) { surface.baseColor *= 0.8; }" });
@@ -163,7 +163,7 @@ try {
 		});
 		const samplerCheck = { built: 0, skipped: 0, mismatch: [] };
 		// 더하는 갈래(켤 때만 몸 글에 들어가는 것)는 지울 갈래에 없으면 켠다. (다른 갈래와 같은 뜻: 목록에 없는 갈래는 켠 것, rampRows 와 rampRowControl, 두 매트캡 갈래는 기대는 갈래가 지워지면 엔진이 넣지 않는다)
-		const addedFeatureNameList = ["shadeGrade", "maximumBrightness", "vertexShade", "sunOverride", "rampRowControl", "matcapTransform", "matcapNormalTexture", "hatching", "parallax", "emissionAnimation", "rampRows", "specularRamp", "rimShade", "backlight", "environmentDiffuse"];
+		const addedFeatureNameList = ["shadeGrade", "maximumBrightness", "vertexShade", "sunOverride", "rampRowControl", "matcapTransform", "matcapNormalTexture", "hatching", "parallax", "emissionAnimation", "rampRows", "specularRamp", "rimShade", "backlight", "environmentDiffuse", "lightProbeDiffuse"];
 		const buildSources = (sourceMaterial, layout, isAmbientOcclusion, disabledFeatures, isMorphed) => {
 			const enabledFeatures = addedFeatureNameList.filter((name) => !disabledFeatures.includes(name));
 			const sources = composeToonProgramSources(sourceMaterial, layout, isAmbientOcclusion, undefined, disabledFeatures, isMorphed, false, enabledFeatures);
@@ -232,7 +232,7 @@ try {
 			const shader = ShaderLibrary.find(shaderName);
 			for (const disabledKeyword of [null, "softShadow", "shadowCompare"]) {
 				const sceneKeywordMask = shader.readSceneKeywordMask(shader.getSceneKeywordList().filter((keyword) => keyword !== disabledKeyword));
-				for (const request of [{}, { isMorphed: true }, { instanceLayout: instanceLayout }, { isMorphed: true, isLodFaded: true, isAmbientOcclusion: true }]) {
+				for (const request of [{}, { isMorphed: true }, { instanceLayout: instanceLayout }, { isMorphed: true, isLodFaded: true, isAmbientOcclusion: true }, { indirectMode: "lightProbe" }]) {
 					const sources = shader.readProgramSources(Object.assign({ pass: "forward", sceneKeywordMask: sceneKeywordMask, indirectMode: "sphericalHarmonics" }, request));
 					objectList.push(new ShaderProgram(gl, sources.vertexShader, sources.fragmentShader, sources.attributeLocationTable));
 				}
@@ -309,8 +309,8 @@ for (const program of result.programList) {
 check(result.samplerCheck.mismatch.length === 0, "머티리얼 텍스처가 없으면 모든 조합이 한도 안 (" + result.samplerCheck.mismatch.join("; ") + ")");
 check(result.samplerCheck.skipped > 0 && solidSamplerCheckCount === result.samplerCheck.built, "머티리얼 텍스처 8 개를 쓰면 한도를 넘는 조합이 있고 짓지 않음 (지음 " + result.samplerCheck.built + ", 넘어 안 지음 " + result.samplerCheck.skipped + ")");
 check(jointProgramCount >= 40, "뼈 행렬 블록(JointBlock)을 쓰는 프로그램 수 (" + jointProgramCount + ")");
-check(result.meshProgramCount === 24, "셰이더를 든 재질의 메시 꼴 프로그램 24 개 (" + result.meshProgramCount + ")");
-check(result.worstMeshSamplers === 12, "모두 켠 메시 꼴 Lit 의 조각 샘플러 12 개 (텍스처 8, 해 그림자, 점광 그림자, 모서리 어둠, 환경 반사, " + result.worstMeshSamplers + ")");
+check(result.meshProgramCount === 30, "셰이더를 든 재질의 메시 꼴 프로그램 30 개 (" + result.meshProgramCount + ")");
+check(result.worstMeshSamplers === 13, "모두 켠 메시 꼴 Lit 의 조각 샘플러 13 개 (텍스처 8, 해 그림자, 점광 그림자, 모서리 어둠, 환경 반사, 반사 프로브, " + result.worstMeshSamplers + ")");
 check(result.litSkinnedProgramCount === 3, "빛을 더한 스킨 모형 변형 3 개 (그림자 거르기 셋, " + result.litSkinnedProgramCount + ")");
 let worstVertexSamplers = 0;
 let morphProgramCount = 0;

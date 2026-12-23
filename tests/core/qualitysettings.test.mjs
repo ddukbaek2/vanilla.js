@@ -33,6 +33,8 @@ const expectedLevelTable = {
 	pointLightLimit: [4, 8, 8, 8],
 	environmentReflection: [false, true, true, true],
 	environmentReflectionResolution: [64, 128, 256, 256],
+	reflectionProbeBlending: [false, true, true, true],
+	reflectionProbeBoxProjection: [false, true, true, true],
 	ambientOcclusion: [false, false, true, true],
 	ambientOcclusionResolutionScale: [0.5, 0.5, 0.5, 1],
 	capsuleAmbientOcclusion: [false, false, true, true],

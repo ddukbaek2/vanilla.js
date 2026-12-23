@@ -129,6 +129,7 @@ export class ToonLightResponse {
 	/** @private @type { number } */ #rimShadeFresnelPower; // 림 그늘 프레넬 거듭제곱. (클수록 가늘다)
 	/** @private @type { number } */ #rimShadeNormalStrength; // 림 그늘이 노멀 맵을 따르는 몫. (0 ~ 1)
 	/** @private @type { boolean } */ #isEnvironmentDiffuse; // 바탕빛을 장면 빛의 환경맵으로 받을지. (기본 false, 하늘과 땅 반구)
+	/** @private @type { boolean } */ #isLightProbeDiffuse; // 바탕빛을 라이트 프로브로 받을지.
 	/** @private @type { object } */ #backlight; // 역광. { color, border, feather, directivity, viewInfluence, receivesShadow, isBackfaceDisabled }
 
 	//==============================================================================
@@ -168,6 +169,7 @@ export class ToonLightResponse {
 		this.#rimShadeFresnelPower = 1;
 		this.#rimShadeNormalStrength = 1;
 		this.#isEnvironmentDiffuse = false;
+		this.#isLightProbeDiffuse = false;
 		this.#backlight = { color: [0, 0, 0], border: 0.35, feather: 0.05, directivity: 1, viewInfluence: 1, receivesShadow: true, isBackfaceDisabled: true };
 		this.setShade({});
 	}
@@ -364,6 +366,36 @@ export class ToonLightResponse {
 	 */
 	isEnvironmentDiffuse() {
 		return this.#isEnvironmentDiffuse;
+	}
+
+	//==============================================================================
+	// 바탕빛을 라이트 프로브로 받을지 설정. (켜면 하늘과 땅 반구나 환경맵 대신 물체 자리의 라이트 프로브를 바탕빛 자리에 더한다)
+	// - 장면 빛에 라이트 프로브가 없으면(LightEnvironment.setLightProbes) setEnvironmentDiffuse 가 고른 것 그대로다. 그늘 램프, 림, 하이라이트는 바뀌지 않는다.
+	//==============================================================================
+	/**
+	 * @param { boolean } isEnabled - 라이트 프로브로 받을지.
+	 * @example <caption>툰 캐릭터도 방마다 다른 바탕빛 받기</caption>
+	 * import { ToonRenderer, LightProbeGroup } from "./vanilla.js";
+	 * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+	 * renderer.getLightSet().getLightEnvironment().setLightProbes(new LightProbeGroup({ minimum: [-2, 0, -2], maximum: [2, 2, 2], spacing: 1 }));
+	 * renderer.getLightSet().getLightResponse().setLightProbeDiffuse(true);
+	 * if (!renderer.getLightSet().getLightResponse().isLightProbeDiffuse()) {
+	 * 	throw new Error("unexpected light response");
+	 * }
+	 */
+	setLightProbeDiffuse(isEnabled) {
+		this.#isLightProbeDiffuse = isEnabled === true;
+		this.markChanged();
+	}
+
+	//==============================================================================
+	// 바탕빛을 라이트 프로브로 받는지 반환.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 받으면 true. (처음 false)
+	 */
+	isLightProbeDiffuse() {
+		return this.#isLightProbeDiffuse;
 	}
 
 	//==============================================================================

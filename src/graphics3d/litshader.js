@@ -440,12 +440,13 @@ export function isSkinnedEnvironmentSupported(fragmentShaderSource) {
  * @param { string } fragmentShaderSource - 프래그먼트 소스. (isSkinnedEnvironmentSupported 가 참인 것)
  * @param { boolean } isHarmonics - 환경의 구면 조화 함수를 바탕빛으로 받을지.
  * @param { boolean } isReflection - 환경 반사를 받을지.
+ * @param { object | null } [probeFeatures] - 받을 프로브. (readEnvironmentIndirectGlsl 의 꼴, 없으면 null)
  * @returns { string } 넣은 소스.
  * @private
  */
-export function insertSkinnedEnvironment(fragmentShaderSource, isHarmonics, isReflection) {
+export function insertSkinnedEnvironment(fragmentShaderSource, isHarmonics, isReflection, probeFeatures = null) {
 	const source = replaceShaderAnchor(fragmentShaderSource, SKINNED_INDIRECT_ANCHOR, SKINNED_ENVIRONMENT_INDIRECT_GLSL);
-	return replaceShaderAnchor(source, SKINNED_FUNCTION_ANCHOR, readEnvironmentIndirectGlsl(isHarmonics, isReflection) + SKINNED_FUNCTION_ANCHOR);
+	return replaceShaderAnchor(source, SKINNED_FUNCTION_ANCHOR, readEnvironmentIndirectGlsl(isHarmonics, isReflection, probeFeatures) + SKINNED_FUNCTION_ANCHOR);
 }
 
 // 깊이 전용 스키닝 버텍스 셰이더. (섀도우 맵 캐스팅, 모프 타깃 포함, 엔진 표준 꼭짓점 꼴)

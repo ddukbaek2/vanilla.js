@@ -4,6 +4,7 @@
 const System = globalThis;
 import { IndirectMode } from "./shader.js";
 import { readPointLightShadowNear } from "./shadowmap.js";
+import { rotateIrradianceVectors } from "./sphericalharmonics.js";
 import { QualityItem, readEngineQualitySettings } from "../core/qualitysettings.js";
 
 
@@ -74,7 +75,11 @@ function normalizeDirection(direction) {
 // - 배경 하늘(setSkyVisible): 환경을 배경으로 그린다. 불투명한 것 다음, 비치는 것 앞에 가장 먼 깊이로 그린다. (DrawQueue3D 가 저절로, 바로 그릴 때는 ToonRenderer.drawSky)
 //   흐림(setSkyBlur)은 0 이면 원본 그대로 또렷하고 1 이면 가장 거친 반사만큼 흐리다.
 // - 환경의 값을 고치면 빛 판 번호가 아니라 환경 판 번호(getEnvironmentVersion)가 오른다.
-// - 앞으로 라이트 프로브 무리, 라이트맵 목록, 반사 프로브가 이 장면 빛에 붙는다.
+// - 반사 프로브(setReflectionProbes): 상자 구역 안의 물체가 비추는 그 자리의 둘레다. (ReflectionProbeGroup) 구역 밖과 두 프로브가 남긴 몫은 환경이고, 환경맵이 없으면 하늘과 땅 반구다.
+//   반사를 끄면(품질 낮음의 environmentReflection) 프로브도 비추지 않는다. 화소마다 섞기와 상자 투영은 품질 항목 reflectionProbeBlending, reflectionProbeBoxProjection 을 따른다. (setReflectionProbeBlending, setReflectionProbeBoxProjection 을 부르면 따르지 않는다)
+// - 라이트 프로브(setLightProbes): 격자에 담은 자리마다의 바탕빛이다. (LightProbeGroup) 있으면 LitMaterial 의 바탕빛이 환경이나 반구 대신 물체 자리의 프로브가 된다. 재질의 IndirectSource 가 hemisphere 나 environment 면 받지 않는다.
+//   툰은 빛 반응에서 고른 것(ToonLightResponse.setLightProbeDiffuse)만 받는다.
+// - 앞으로 라이트맵 목록이 이 장면 빛에 붙는다.
 //==============================================================================
 /**
  * @example <caption>빛 묶음이 쥔 장면 빛 꺼내 보기</caption>
@@ -115,6 +120,14 @@ export class LightEnvironment {
 	/** @private @type { number } */ #reflectionIntensity; // 환경 반사의 세기.
 	/** @private @type { boolean } */ #isReflectionEnabled; // 환경 반사를 읽을지.
 	/** @private @type { boolean } */ #isReflectionQualityFollowing; // 환경 반사가 품질 항목 environmentReflection 을 따르는지. (처음 따름, setReflectionEnabled 를 부르면 끈다)
+	/** @private @type { ReflectionProbeGroup | null } */ #reflectionProbes; // 받을 반사 프로브 무리. (없으면 null)
+	/** @private @type { boolean } */ #isReflectionProbeBlending; // 반사 프로브를 화소마다 섞을지.
+	/** @private @type { boolean } */ #isReflectionProbeBlendingQualityFollowing; // 섞기가 품질 항목을 따르는지.
+	/** @private @type { boolean } */ #isReflectionProbeBoxProjection; // 반사 프로브의 상자 투영을 받을지.
+	/** @private @type { boolean } */ #isReflectionProbeBoxProjectionQualityFollowing; // 상자 투영이 품질 항목을 따르는지.
+	/** @private @type { LightProbeGroup | null } */ #lightProbes; // 받을 라이트 프로브 무리. (없으면 null)
+	/** @private @type { Float64Array } */ #baseIrradianceVectors; // 장면의 바탕빛을 확산 벡터로 옮긴 것. (라이트 프로브가 없는 자리의 빛)
+	/** @private @type { Array<number> } */ #baseIrradianceKey; // 그것을 셈한 때의 판 번호와 배.
 	/** @private @type { boolean } */ #isSkyVisible; // 환경을 배경으로 그릴지.
 	/** @private @type { number } */ #skyBlur; // 배경 하늘의 흐림. (0 ~ 1)
 	/** @private @type { number } */ #environmentVersion; // 환경의 값을 바꿀 때마다 오르는 번호.
@@ -149,6 +162,14 @@ export class LightEnvironment {
 		this.#reflectionIntensity = 1;
 		this.#isReflectionEnabled = true;
 		this.#isReflectionQualityFollowing = true;
+		this.#reflectionProbes = null;
+		this.#isReflectionProbeBlending = true;
+		this.#isReflectionProbeBlendingQualityFollowing = true;
+		this.#isReflectionProbeBoxProjection = true;
+		this.#isReflectionProbeBoxProjectionQualityFollowing = true;
+		this.#lightProbes = null;
+		this.#baseIrradianceVectors = new System.Float64Array(36);
+		this.#baseIrradianceKey = [-1, -1, -1, 0];
 		this.#isSkyVisible = false;
 		this.#skyBlur = 0;
 		this.#environmentVersion = 0;
@@ -365,11 +386,11 @@ export class LightEnvironment {
 
 	//==============================================================================
 	// 품질 항목을 따를지 설정. (유니티 URP 의 Per Object Limit 를 렌더 파이프라인 애셋에서 받는 꼴)
-	// - 장면 빛이 따르는 항목은 pointLightLimit 과 environmentReflection 이다. 다른 항목은 무시한다.
+	// - 장면 빛이 따르는 항목은 pointLightLimit, environmentReflection, reflectionProbeBlending, reflectionProbeBoxProjection 이다. 다른 항목은 무시한다.
 	// - true 면 다음 그리기에서 품질 설정의 지금 값을 다시 건다. false 면 지금 값을 그대로 둔다. 엔진이 없으면 따르지 않고 지금 값을 쓴다.
 	//==============================================================================
 	/**
-	 * @param { string } item - 품질 항목. (QualityItem.pointLightLimit, QualityItem.environmentReflection)
+	 * @param { string } item - 품질 항목. (QualityItem.pointLightLimit, environmentReflection, reflectionProbeBlending, reflectionProbeBoxProjection)
 	 * @param { boolean } isFollowing - 따를지.
 	 * @example <caption>점광 수의 한도를 품질 단계에 다시 맡기기</caption>
 	 * import { LightEnvironment, QualityItem } from "./vanilla.js";
@@ -386,6 +407,12 @@ export class LightEnvironment {
 		}
 		else if (item === QualityItem.environmentReflection) {
 			this.#isReflectionQualityFollowing = isFollowing === true;
+		}
+		else if (item === QualityItem.reflectionProbeBlending) {
+			this.#isReflectionProbeBlendingQualityFollowing = isFollowing === true;
+		}
+		else if (item === QualityItem.reflectionProbeBoxProjection) {
+			this.#isReflectionProbeBoxProjectionQualityFollowing = isFollowing === true;
 		}
 		else {
 			return;
@@ -406,6 +433,12 @@ export class LightEnvironment {
 		if (item === QualityItem.environmentReflection) {
 			return this.#isReflectionQualityFollowing;
 		}
+		if (item === QualityItem.reflectionProbeBlending) {
+			return this.#isReflectionProbeBlendingQualityFollowing;
+		}
+		if (item === QualityItem.reflectionProbeBoxProjection) {
+			return this.#isReflectionProbeBoxProjectionQualityFollowing;
+		}
 		return item === QualityItem.pointLightLimit && this.#isPointLightLimitQualityFollowing;
 	}
 
@@ -416,7 +449,7 @@ export class LightEnvironment {
 	 * @private
 	 */
 	followQualitySettings() {
-		if (!this.#isPointLightLimitQualityFollowing && !this.#isReflectionQualityFollowing) {
+		if (!this.#isPointLightLimitQualityFollowing && !this.#isReflectionQualityFollowing && !this.#isReflectionProbeBlendingQualityFollowing && !this.#isReflectionProbeBoxProjectionQualityFollowing) {
 			return;
 		}
 		const qualitySettings = readEngineQualitySettings();
@@ -433,6 +466,12 @@ export class LightEnvironment {
 		}
 		if (this.#isReflectionQualityFollowing) {
 			this.#isReflectionEnabled = qualitySettings.getValue(QualityItem.environmentReflection);
+		}
+		if (this.#isReflectionProbeBlendingQualityFollowing) {
+			this.#isReflectionProbeBlending = qualitySettings.getValue(QualityItem.reflectionProbeBlending);
+		}
+		if (this.#isReflectionProbeBoxProjectionQualityFollowing) {
+			this.#isReflectionProbeBoxProjection = qualitySettings.getValue(QualityItem.reflectionProbeBoxProjection);
 		}
 	}
 
@@ -647,6 +686,176 @@ export class LightEnvironment {
 	 */
 	isReflectionActive() {
 		return this.#isReflectionEnabled && this.#environmentMap !== null && this.#environmentMap.getReflectionTexture() !== null;
+	}
+
+	//==============================================================================
+	// 받을 반사 프로브 무리 설정. (무리는 부르는 쪽이 짓고 찍고 지운다)
+	//==============================================================================
+	/**
+	 * @param { ReflectionProbeGroup | null } reflectionProbes - 받을 무리. (null 이면 환경만 비춘다)
+	 * @example <caption>반사 프로브를 걸고 화소마다 섞기 끄기</caption>
+	 * import { LightEnvironment, ReflectionProbeGroup } from "./vanilla.js";
+	 * const lightEnvironment = new LightEnvironment();
+	 * const probeGroup = new ReflectionProbeGroup(document.createElement("canvas").getContext("webgl2"));
+	 * lightEnvironment.setReflectionProbes(probeGroup);
+	 * lightEnvironment.setReflectionProbeBlending(false);
+	 * if (lightEnvironment.getReflectionProbes() !== probeGroup || lightEnvironment.isReflectionProbeBlending()) {
+	 * 	throw new Error("unexpected reflection probes");
+	 * }
+	 */
+	setReflectionProbes(reflectionProbes) {
+		this.#reflectionProbes = reflectionProbes;
+		this.#environmentVersion += 1;
+	}
+
+	//==============================================================================
+	// 받을 반사 프로브 무리 반환.
+	//==============================================================================
+	/**
+	 * @returns { ReflectionProbeGroup | null } 무리. (없으면 null)
+	 */
+	getReflectionProbes() {
+		return this.#reflectionProbes;
+	}
+
+	//==============================================================================
+	// 지금 그리기가 비출 반사 프로브 무리. (반사가 켜졌고 찍은 프로브가 있으면, 그 무리를 찍는 동안에는 null)
+	//==============================================================================
+	/**
+	 * @returns { ReflectionProbeGroup | null } 무리.
+	 * @private
+	 */
+	readActiveReflectionProbes() {
+		return this.#isReflectionEnabled && this.#reflectionProbes !== null && this.#reflectionProbes.isReceivable() ? this.#reflectionProbes : null;
+	}
+
+	//==============================================================================
+	// 반사 프로브를 화소마다 섞을지 설정. (부르면 품질 항목 reflectionProbeBlending 을 따르지 않는다)
+	//==============================================================================
+	/**
+	 * @param { boolean } isBlending - 섞을지. (false 면 물체 가운데가 든 프로브 하나만 온전히 비춘다)
+	 */
+	setReflectionProbeBlending(isBlending) {
+		this.#isReflectionProbeBlendingQualityFollowing = false;
+		this.#isReflectionProbeBlending = isBlending === true;
+	}
+
+	//==============================================================================
+	// 반사 프로브를 화소마다 섞는지 반환.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 섞으면 true. (품질을 따르면 마지막으로 건 값)
+	 */
+	isReflectionProbeBlending() {
+		return this.#isReflectionProbeBlending;
+	}
+
+	//==============================================================================
+	// 반사 프로브의 상자 투영을 받을지 설정. (부르면 품질 항목 reflectionProbeBoxProjection 을 따르지 않는다)
+	//==============================================================================
+	/**
+	 * @param { boolean } isEnabled - 받을지. (true 여도 투영을 끈 프로브는 투영하지 않는다)
+	 */
+	setReflectionProbeBoxProjection(isEnabled) {
+		this.#isReflectionProbeBoxProjectionQualityFollowing = false;
+		this.#isReflectionProbeBoxProjection = isEnabled === true;
+	}
+
+	//==============================================================================
+	// 반사 프로브의 상자 투영을 받는지 반환.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 받으면 true. (품질을 따르면 마지막으로 건 값)
+	 */
+	isReflectionProbeBoxProjection() {
+		return this.#isReflectionProbeBoxProjection;
+	}
+
+	//==============================================================================
+	// 받을 라이트 프로브 무리 설정. (무리는 부르는 쪽이 짓고 찍고 지운다)
+	//==============================================================================
+	/**
+	 * @param { LightProbeGroup | null } lightProbes - 받을 무리. (null 이면 환경이나 반구를 받는다)
+	 * @example <caption>방의 라이트 프로브 걸기</caption>
+	 * import { LightEnvironment, LightProbeGroup } from "./vanilla.js";
+	 * const lightEnvironment = new LightEnvironment();
+	 * const lightProbes = new LightProbeGroup({ minimum: [-2, 0, -2], maximum: [2, 2, 2], spacing: 1 });
+	 * lightEnvironment.setLightProbes(lightProbes);
+	 * if (lightEnvironment.getLightProbes() !== lightProbes) {
+	 * 	throw new Error("unexpected light probes");
+	 * }
+	 */
+	setLightProbes(lightProbes) {
+		this.#lightProbes = lightProbes;
+		this.#environmentVersion += 1;
+	}
+
+	//==============================================================================
+	// 받을 라이트 프로브 무리 반환.
+	//==============================================================================
+	/**
+	 * @returns { LightProbeGroup | null } 무리. (없으면 null)
+	 */
+	getLightProbes() {
+		return this.#lightProbes;
+	}
+
+	//==============================================================================
+	// 지금 그리기가 받을 라이트 프로브 무리. (값이 든 프로브가 있으면, 그 무리를 찍는 동안에는 null)
+	//==============================================================================
+	/**
+	 * @returns { LightProbeGroup | null } 무리.
+	 * @private
+	 */
+	readActiveLightProbes() {
+		return this.#lightProbes !== null && this.#lightProbes.isReceivable() ? this.#lightProbes : null;
+	}
+
+	//==============================================================================
+	// 장면의 바탕빛을 월드 방향의 확산 벡터 아홉으로 읽기. (라이트 프로브의 격자 밖과 막힌 자리가 받는 빛, 환경맵의 바탕빛에 돌림과 노출을 건 것이나 반구)
+	//==============================================================================
+	/**
+	 * @param { number } hemisphereScale - 반구에 곱할 배. (빛 꼴이 ÷π 면 1 / π)
+	 * @returns { Float64Array } vec4 아홉. (고치지 않는다, w 는 0)
+	 * @private
+	 */
+	readBaseIrradianceVectors(hemisphereScale) {
+		const environmentMap = this.readActiveIndirectMode() === IndirectMode.sphericalHarmonics ? this.#environmentMap : null;
+		const mapVersion = environmentMap !== null ? environmentMap.getVersion() : -2;
+		const key = this.#baseIrradianceKey;
+		if (key[0] === this.#environmentVersion && key[1] === mapVersion && key[2] === this.#version && key[3] === hemisphereScale) {
+			return this.#baseIrradianceVectors;
+		}
+		key[0] = this.#environmentVersion;
+		key[1] = mapVersion;
+		key[2] = this.#version;
+		key[3] = hemisphereScale;
+		if (environmentMap !== null) {
+			environmentMap.getSphericalHarmonics().writeIrradianceVectors(this.#baseIrradianceVectors, this.#environmentExposure);
+			rotateIrradianceVectors(this.#baseIrradianceVectors, this.#environmentRotation);
+		}
+		else {
+			this.writeAmbientIrradianceVectors(this.#baseIrradianceVectors, hemisphereScale);
+		}
+		return this.#baseIrradianceVectors;
+	}
+
+	//==============================================================================
+	// 환경맵이 없을 때의 바탕빛을 확산 벡터 아홉으로 쓰기. (하늘과 땅 반구는 노멀의 y 에 곧은 식이라 앞의 두 벡터로 꼭 맞는다)
+	//==============================================================================
+	/**
+	 * @param { Float32Array | Float64Array } values - 쓸 곳. (vec4 아홉, w 는 고치지 않는다)
+	 * @param { number } scale - 곱할 배.
+	 * @private
+	 */
+	writeAmbientIrradianceVectors(values, scale) {
+		for (let channel = 0; channel < 3; ++channel) {
+			values[channel] = (this.#skyColor[channel] + this.#groundColor[channel]) * 0.5 * scale;
+			values[4 + channel] = (this.#skyColor[channel] - this.#groundColor[channel]) * 0.5 * scale;
+			for (let index = 2; index < 9; ++index) {
+				values[index * 4 + channel] = 0;
+			}
+		}
 	}
 
 	//==============================================================================

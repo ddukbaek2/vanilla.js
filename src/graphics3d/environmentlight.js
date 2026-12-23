@@ -27,6 +27,14 @@ export const ENVIRONMENT_REFLECTION_TEXTURE_UNIT = 25;
 // 환경 반사 큐브맵의 샘플러 이름.
 export const ENVIRONMENT_REFLECTION_SAMPLER_NAME = "environmentReflectionTexture";
 
+// 반사 프로브 배열 텍스처의 유닛과 샘플러와 값의 이름. (2D 배열 텍스처만 묶는 유닛, 프로브 둘이 샘플러 하나를 나눠 쓴다)
+export const REFLECTION_PROBE_TEXTURE_UNIT = 26;
+export const REFLECTION_PROBE_SAMPLER_NAME = "reflectionProbeTexture";
+export const REFLECTION_PROBE_VALUES_NAME = "reflectionProbes[0]";
+
+// 물체 자리의 라이트 프로브 값 이름. (vec4 아홉, 그리기마다)
+export const LIGHT_PROBE_VALUES_NAME = "lightProbeIrradiance[0]";
+
 // 블록 버퍼를 쥐는 장면 빛 수의 상한. (넘으면 가장 오래된 것을 지운다)
 const BLOCK_BUFFER_MAXIMUM = 16;
 
@@ -55,6 +63,57 @@ vec3 readEnvironmentReflection(vec3 direction, float roughness) {
 	float blend = clamp((roughness - 0.045) / 0.955, 0.0, 1.0);
 	float level = blend * (1.7 - 0.7 * blend) * environmentSettings.y;
 	return textureLod(${ENVIRONMENT_REFLECTION_SAMPLER_NAME}, readEnvironmentDirection(direction), level).rgb * environmentSettings.x;
+}
+`;
+
+// 물체 자리의 라이트 프로브. (격자에서 섞은 확산 벡터 아홉, 월드 방향 그대로, 첫 벡터의 w 는 반사 세기)
+export const LIGHT_PROBE_IRRADIANCE_GLSL = `uniform vec4 lightProbeIrradiance[9];
+vec3 readLightProbeIrradiance(vec3 normal) {
+	vec3 irradiance = lightProbeIrradiance[0].rgb + lightProbeIrradiance[1].rgb * normal.y + lightProbeIrradiance[2].rgb * normal.z + lightProbeIrradiance[3].rgb * normal.x;
+	irradiance += lightProbeIrradiance[4].rgb * (normal.x * normal.y) + lightProbeIrradiance[5].rgb * (normal.y * normal.z) + lightProbeIrradiance[6].rgb * (3.0 * normal.z * normal.z - 1.0);
+	irradiance += lightProbeIrradiance[7].rgb * (normal.x * normal.z) + lightProbeIrradiance[8].rgb * (normal.x * normal.x - normal.y * normal.y);
+	return max(irradiance, vec3(0.0));
+}
+`;
+
+// 반사 프로브 읽기. (프로브 하나에 vec4 다섯: 구역의 작은 구석과 1 / 섞는 거리, 큰 구석과 층, 투영 상자의 작은 구석과 투영 여부, 큰 구석과 세기, 찍은 자리와 끝 밉)
+// - 층은 팔면체 판이다. (위가 가운데, 둘레의 한 텍셀은 접힌 자리라 밉마다 안쪽만 쓴다) 밉 사이는 두 번 읽어 섞는다. 거칠기 → 밉은 환경 반사와 같은 셈이다.
+// - 상자 투영(REFLECTION_PROBE_BOX_PROJECTION 정의)은 비친 방향이 투영 상자의 벽에 닿는 자리를 찍은 자리에서 본 방향으로 바꾼다. 화소가 상자 밖이면 닿는 거리를 0 아래로 내리지 않는다.
+// - 섞기는 구역의 끝에서 안쪽으로 짙어지는 몫이다. 뒤의 프로브는 앞의 프로브가 남긴 몫까지만 받고, 둘이 남긴 몫이 환경이다.
+const REFLECTION_PROBE_GLSL = `uniform highp sampler2DArray reflectionProbeTexture;
+uniform vec4 reflectionProbes[10];
+vec3 readReflectionProbeLayer(vec3 direction, float layer, float level, float lastLevel) {
+	vec3 octahedron = direction / (abs(direction.x) + abs(direction.y) + abs(direction.z));
+	vec2 position = octahedron.xz;
+	if (octahedron.y < 0.0) {
+		position = (1.0 - abs(octahedron.zx)) * vec2(octahedron.x >= 0.0 ? 1.0 : -1.0, octahedron.z >= 0.0 ? 1.0 : -1.0);
+	}
+	position = position * 0.5 + 0.5;
+	float lowerLevel = floor(level);
+	float upperLevel = min(lowerLevel + 1.0, lastLevel);
+	vec2 levelSize = float(textureSize(reflectionProbeTexture, 0).x) * exp2(-vec2(lowerLevel, upperLevel));
+	vec3 lowerColor = textureLod(reflectionProbeTexture, vec3((position * (levelSize.x - 2.0) + 1.0) / levelSize.x, layer), lowerLevel).rgb;
+	vec3 upperColor = textureLod(reflectionProbeTexture, vec3((position * (levelSize.y - 2.0) + 1.0) / levelSize.y, layer), upperLevel).rgb;
+	return mix(lowerColor, upperColor, level - lowerLevel);
+}
+vec3 readReflectionProbe(int offset, vec3 direction, vec3 position, float roughness) {
+	vec3 probeDirection = direction;
+#ifdef REFLECTION_PROBE_BOX_PROJECTION
+	if (reflectionProbes[offset + 2].w > 0.5) {
+		vec3 safeDirection = mix(direction, vec3(0.000001), lessThan(abs(direction), vec3(0.000001)));
+		vec3 firstPlanes = (reflectionProbes[offset + 2].xyz - position) / safeDirection;
+		vec3 secondPlanes = (reflectionProbes[offset + 3].xyz - position) / safeDirection;
+		vec3 farPlanes = max(firstPlanes, secondPlanes);
+		probeDirection = position + direction * max(min(farPlanes.x, min(farPlanes.y, farPlanes.z)), 0.0) - reflectionProbes[offset + 4].xyz;
+	}
+#endif
+	float blend = clamp((roughness - 0.045) / 0.955, 0.0, 1.0);
+	float lastLevel = reflectionProbes[offset + 4].w;
+	return readReflectionProbeLayer(probeDirection, reflectionProbes[offset + 1].w, blend * (1.7 - 0.7 * blend) * lastLevel, lastLevel) * reflectionProbes[offset + 3].w;
+}
+float readReflectionProbeWeight(int offset, vec3 position) {
+	vec3 inside = min(position - reflectionProbes[offset].xyz, reflectionProbes[offset + 1].xyz - position);
+	return clamp(min(inside.x, min(inside.y, inside.z)) * reflectionProbes[offset].w, 0.0, 1.0);
 }
 `;
 
@@ -95,20 +154,87 @@ Indirect composeEnvironmentIndirect(Surface surface, vec3 irradiance, vec3 radia
 // Lit 의 환경 간접광 조각 짓기. (환경광 길과 반사를 고른 만큼만 넣는다)
 // - readEnvironmentIndirect(surface, hemisphere, 확산 가림, 반사 가림)를 정의한다. hemisphere 는 하늘과 땅 반구의 바탕빛이고, 환경광 길이 반구일 때만 읽는다.
 // - 반사를 끄면 반사 방향의 확산 빛으로 대신한다. (품질 낮음, 유니티가 반사를 끄면 바탕빛 색 하나로 대신하는 자리)
+// - 라이트 프로브면 확산 바탕빛을 물체 자리의 프로브에서 받는다. 반사 프로브를 섞으면 두 프로브가 남긴 몫만 환경에서 받고, 섞지 않으면 프로브 하나만 비춘다.
 //==============================================================================
 /**
  * @param { boolean } isHarmonics - 확산 바탕빛을 구면 조화 함수로 받을지. (아니면 반구)
  * @param { boolean } isReflection - 거른 큐브맵의 반사를 받을지.
+ * @param { object | null } [probeFeatures] - 프로브. ({ isLightProbe, isReflectionProbe, isBlending }, 없으면 null)
  * @returns { string } GLSL. (SURFACE_LIGHT_GLSL 뒤에 둔다)
  */
-export function readEnvironmentIndirectGlsl(isHarmonics, isReflection) {
-	const irradiance = isHarmonics ? "readEnvironmentIrradiance(surface.normal)" : "hemisphere";
-	const radiance = isReflection ? "readEnvironmentReflection(reflection, surface.roughness)" : "readEnvironmentIrradiance(reflection) * environmentSettings.z";
-	return `${ENVIRONMENT_IRRADIANCE_GLSL}${isReflection ? ENVIRONMENT_REFLECTION_GLSL : ""}${ENVIRONMENT_INDIRECT_GLSL}Indirect readEnvironmentIndirect(Surface surface, vec3 hemisphere, float diffuseVisibility, float specularVisibility) {
+export function readEnvironmentIndirectGlsl(isHarmonics, isReflection, probeFeatures = null) {
+	if (probeFeatures === null) {
+		const irradiance = isHarmonics ? "readEnvironmentIrradiance(surface.normal)" : "hemisphere";
+		const radiance = isReflection ? "readEnvironmentReflection(reflection, surface.roughness)" : "readEnvironmentIrradiance(reflection) * environmentSettings.z";
+		return `${ENVIRONMENT_IRRADIANCE_GLSL}${isReflection ? ENVIRONMENT_REFLECTION_GLSL : ""}${ENVIRONMENT_INDIRECT_GLSL}Indirect readEnvironmentIndirect(Surface surface, vec3 hemisphere, float diffuseVisibility, float specularVisibility) {
 	vec3 reflection = reflect(-surface.viewDirection, surface.normal);
 	return composeEnvironmentIndirect(surface, ${irradiance}, ${radiance}, diffuseVisibility, specularVisibility);
 }
 `;
+	}
+	const { isLightProbe, isReflectionProbe, isBlending } = probeFeatures;
+	const isEnvironmentReflection = isReflection && (!isReflectionProbe || isBlending);
+	let glsl = "";
+	if (isProbeEnvironmentBlockUsed(isHarmonics, isReflection, probeFeatures)) {
+		glsl += ENVIRONMENT_IRRADIANCE_GLSL + (isEnvironmentReflection ? ENVIRONMENT_REFLECTION_GLSL : "");
+	}
+	if (isLightProbe) {
+		glsl += LIGHT_PROBE_IRRADIANCE_GLSL;
+	}
+	if (isReflectionProbe) {
+		glsl += REFLECTION_PROBE_GLSL;
+	}
+	const irradiance = isLightProbe ? "readLightProbeIrradiance(surface.normal)" : (isHarmonics ? "readEnvironmentIrradiance(surface.normal)" : "hemisphere");
+	let environmentRadiance = "readEnvironmentIrradiance(reflection) * environmentSettings.z";
+	if (isEnvironmentReflection) {
+		environmentRadiance = "readEnvironmentReflection(reflection, surface.roughness)";
+	}
+	else if (isLightProbe) {
+		environmentRadiance = "readLightProbeIrradiance(reflection) * lightProbeIrradiance[0].w";
+	}
+	let radiance = environmentRadiance;
+	if (isReflectionProbe) {
+		radiance = isBlending ? "readBlendedReflection(surface, reflection)" : "readReflectionProbe(0, reflection, surface.worldPosition, surface.roughness)";
+	}
+	if (isReflectionProbe && isBlending) {
+		glsl += `vec3 readBlendedReflection(Surface surface, vec3 reflection) {
+	float firstWeight = readReflectionProbeWeight(0, surface.worldPosition);
+	float secondWeight = min(readReflectionProbeWeight(5, surface.worldPosition), 1.0 - firstWeight);
+	float environmentWeight = 1.0 - firstWeight - secondWeight;
+	vec3 radiance = vec3(0.0);
+	if (firstWeight > 0.0) {
+		radiance += readReflectionProbe(0, reflection, surface.worldPosition, surface.roughness) * firstWeight;
+	}
+	if (secondWeight > 0.0) {
+		radiance += readReflectionProbe(5, reflection, surface.worldPosition, surface.roughness) * secondWeight;
+	}
+	if (environmentWeight > 0.0) {
+		radiance += ${environmentRadiance} * environmentWeight;
+	}
+	return radiance;
+}
+`;
+	}
+	return `${glsl}${ENVIRONMENT_INDIRECT_GLSL}Indirect readEnvironmentIndirect(Surface surface, vec3 hemisphere, float diffuseVisibility, float specularVisibility) {
+	vec3 reflection = reflect(-surface.viewDirection, surface.normal);
+	return composeEnvironmentIndirect(surface, ${irradiance}, ${radiance}, diffuseVisibility, specularVisibility);
+}
+`;
+}
+
+//==============================================================================
+// 프로브를 받는 그리기가 환경광 블록도 읽는지. (글과 묶기가 같은 셈을 본다)
+//==============================================================================
+/**
+ * @param { boolean } isHarmonics - 확산 바탕빛을 환경의 구면 조화 함수로 받는지.
+ * @param { boolean } isReflection - 환경 반사 큐브맵을 읽을 수 있는지.
+ * @param { object } probeFeatures - { isLightProbe, isReflectionProbe, isBlending }.
+ * @returns { boolean } 읽으면 true.
+ */
+export function isProbeEnvironmentBlockUsed(isHarmonics, isReflection, probeFeatures) {
+	const { isLightProbe, isReflectionProbe, isBlending } = probeFeatures;
+	const isEnvironmentRadiance = !isReflectionProbe || isBlending;
+	return (isHarmonics && !isLightProbe) || (isEnvironmentRadiance && (isReflection || !isLightProbe));
 }
 
 //==============================================================================
@@ -182,12 +308,14 @@ export class EnvironmentBlockBuffer {
 
 	//==============================================================================
 	// 장면 빛의 환경광 블록 묶기. (값이 바뀌었으면 먼저 올린다, 반사를 받으면 큐브맵도 묶는다)
+	// - 환경맵이 없는 장면 빛(반사 프로브가 남긴 몫을 받을 때)은 하늘과 땅 반구를 환경으로 올린다.
 	//==============================================================================
 	/**
-	 * @param { LightEnvironment } lightEnvironment - 환경맵을 받은 장면 빛.
+	 * @param { LightEnvironment } lightEnvironment - 장면 빛.
 	 * @param { boolean } isReflection - 반사 큐브맵도 묶을지.
+	 * @param { number } [hemisphereScale] - 반구 바탕빛에 곱할 배. (빛 꼴이 ÷π 면 1 / π, 환경맵이 없을 때만 쓴다)
 	 */
-	bind(lightEnvironment, isReflection) {
+	bind(lightEnvironment, isReflection, hemisphereScale = 1) {
 		const webGL2RenderingContext = this.#webGL2RenderingContext;
 		const environmentMap = lightEnvironment.getEnvironmentMap();
 		let entry = this.#bufferTable.get(lightEnvironment.getId());
@@ -198,13 +326,29 @@ export class EnvironmentBlockBuffer {
 				this.#bufferTable.delete(oldestId);
 				this.#boundBuffer = null;
 			}
-			entry = { buffer: webGL2RenderingContext.createBuffer(), environmentVersion: -1, environmentMap: null, mapVersion: -1 };
+			entry = { buffer: webGL2RenderingContext.createBuffer(), environmentVersion: -1, environmentMap: null, mapVersion: -1, lightVersion: -1, hemisphereScale: 0 };
 			webGL2RenderingContext.bindBuffer(webGL2RenderingContext.UNIFORM_BUFFER, entry.buffer);
 			webGL2RenderingContext.bufferData(webGL2RenderingContext.UNIFORM_BUFFER, ENVIRONMENT_BLOCK_FLOAT_COUNT * 4, webGL2RenderingContext.DYNAMIC_DRAW);
 			webGL2RenderingContext.bindBuffer(webGL2RenderingContext.UNIFORM_BUFFER, null);
 			this.#bufferTable.set(lightEnvironment.getId(), entry);
 		}
-		if (entry.environmentVersion !== lightEnvironment.getEnvironmentVersion() || entry.environmentMap !== environmentMap || entry.mapVersion !== environmentMap.getVersion()) {
+		if (environmentMap === null || environmentMap.getSphericalHarmonics() === null) {
+			if (entry.environmentVersion !== lightEnvironment.getEnvironmentVersion() || entry.mapVersion !== -2 || entry.lightVersion !== lightEnvironment.getVersion() || entry.hemisphereScale !== hemisphereScale) {
+				entry.environmentVersion = lightEnvironment.getEnvironmentVersion();
+				entry.environmentMap = null;
+				entry.mapVersion = -2;
+				entry.lightVersion = lightEnvironment.getVersion();
+				entry.hemisphereScale = hemisphereScale;
+				const values = this.#values;
+				values.fill(0);
+				lightEnvironment.writeAmbientIrradianceVectors(values, hemisphereScale);
+				values[36] = 1;
+				values[40] = lightEnvironment.getReflectionIntensity();
+				values[42] = lightEnvironment.getReflectionIntensity();
+				this.#upload(entry.buffer);
+			}
+		}
+		else if (entry.environmentVersion !== lightEnvironment.getEnvironmentVersion() || entry.environmentMap !== environmentMap || entry.mapVersion !== environmentMap.getVersion()) {
 			entry.environmentVersion = lightEnvironment.getEnvironmentVersion();
 			entry.environmentMap = environmentMap;
 			entry.mapVersion = environmentMap.getVersion();
@@ -217,9 +361,7 @@ export class EnvironmentBlockBuffer {
 			values[40] = lightEnvironment.getReflectionIntensity() * exposure;
 			values[41] = environmentMap.getReflectionLevelCount() - 1;
 			values[42] = lightEnvironment.getReflectionIntensity();
-			webGL2RenderingContext.bindBuffer(webGL2RenderingContext.UNIFORM_BUFFER, entry.buffer);
-			webGL2RenderingContext.bufferSubData(webGL2RenderingContext.UNIFORM_BUFFER, 0, values);
-			webGL2RenderingContext.bindBuffer(webGL2RenderingContext.UNIFORM_BUFFER, null);
+			this.#upload(entry.buffer);
 		}
 		if (this.#boundBuffer !== entry.buffer) {
 			webGL2RenderingContext.bindBufferBase(webGL2RenderingContext.UNIFORM_BUFFER, ENVIRONMENT_BLOCK_BINDING, entry.buffer);
@@ -232,5 +374,18 @@ export class EnvironmentBlockBuffer {
 			webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_CUBE_MAP, this.#boundTexture);
 			webGL2RenderingContext.activeTexture(activeTexture);
 		}
+	}
+
+	//==============================================================================
+	// 지금 값을 버퍼에 올리기.
+	//==============================================================================
+	/**
+	 * @param { WebGLBuffer } buffer - 올릴 버퍼.
+	 */
+	#upload(buffer) {
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		webGL2RenderingContext.bindBuffer(webGL2RenderingContext.UNIFORM_BUFFER, buffer);
+		webGL2RenderingContext.bufferSubData(webGL2RenderingContext.UNIFORM_BUFFER, 0, this.#values);
+		webGL2RenderingContext.bindBuffer(webGL2RenderingContext.UNIFORM_BUFFER, null);
 	}
 }

@@ -186,6 +186,9 @@ export { HdrImage } from "./src/graphics3d/hdrimage.js";
 export { SphericalHarmonics, SPHERICAL_HARMONICS_COEFFICIENT_COUNT } from "./src/graphics3d/sphericalharmonics.js";
 export { ProceduralSky } from "./src/graphics3d/proceduralsky.js";
 export { EnvironmentMap, EnvironmentSource } from "./src/graphics3d/environmentmap.js";
+export { LightProbeGroup } from "./src/graphics3d/lightprobegroup.js";
+export { ProbeCaptureView } from "./src/graphics3d/probecapture.js";
+export { ReflectionProbe, ReflectionProbeGroup, ReflectionProbeRefresh } from "./src/graphics3d/reflectionprobe.js";
 export { ShadowMap, ShadowAtlas, ShadowUpdateMode, SHADOW_ATLAS_MAXIMUM_LIGHTS, DEFAULT_SHADOW_LIGHT_ANGULAR_RADIUS, SHADOW_PCSS_GLSL, readShadowFilterRadius, readShadowFilterSettings, createShadowDepthSampler } from "./src/graphics3d/shadowmap.js";
 
 

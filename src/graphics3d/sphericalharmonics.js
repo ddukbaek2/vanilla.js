@@ -26,6 +26,9 @@ const BASIS_SCALE_LIST = [
 // 코사인 반구로 모은 뒤 π 로 나눈 배. (차수 0, 1, 2 가 1, 2/3, 1/4, 라마무르티와 한라한 2001 의 A_l / π)
 const COSINE_SCALE_LIST = [1, 2 / 3, 2 / 3, 2 / 3, 0.25, 0.25, 0.25, 0.25, 0.25];
 
+// 계수에서 셰이더가 읽는 확산 벡터로 가는 배. (writeIrradianceVectors 와 라이트 프로브가 같이 쓴다)
+export const IRRADIANCE_VECTOR_SCALE_LIST = BASIS_SCALE_LIST.map((value, index) => value * COSINE_SCALE_LIST[index]);
+
 // 기저를 셈하는 칸. (부를 때마다 짓지 않는다)
 const BASIS_VALUES = new System.Float64Array(SPHERICAL_HARMONICS_COEFFICIENT_COUNT);
 
@@ -319,5 +322,32 @@ export function readCubeFaceDirection(face, horizontal, vertical) {
 		default: {
 			return [-s, -t, -inverseLength];
 		}
+	}
+}
+
+//==============================================================================
+// 확산 벡터 아홉을 세로축 둘레로 돌리기. (환경의 돌림을 월드 방향의 벡터로 옮긴다, 셰이더 readEnvironmentDirection 으로 돌려 읽는 것과 같은 값)
+//==============================================================================
+/**
+ * @param { Float32Array | Float64Array } values - 고칠 벡터. (vec4 아홉, w 는 고치지 않는다)
+ * @param { number } rotation - 환경의 가로 돌림. (라디안)
+ * @private
+ */
+export function rotateIrradianceVectors(values, rotation) {
+	const cosine = System.Math.cos(rotation);
+	const sine = System.Math.sin(rotation);
+	for (let channel = 0; channel < 3; ++channel) {
+		// 환경 공간의 x' = x cos - z sin, z' = x sin + z cos 를 기저마다 풀어 같은 기저로 다시 모은다.
+		const [, , z, x, xy, yz, zz, xz, xxyy] = System.Array.from({ length: 9 }, (value, index) => values[index * 4 + channel]);
+		const squareX = 3 * zz * sine * sine + xz * cosine * sine + xxyy * cosine * cosine; // x^2 의 몫.
+		const squareZ = 3 * zz * cosine * cosine - xz * cosine * sine + xxyy * sine * sine; // z^2 의 몫.
+		values[8 + channel] = z * cosine - x * sine;
+		values[12 + channel] = z * sine + x * cosine;
+		values[16 + channel] = xy * cosine + yz * sine;
+		values[20 + channel] = yz * cosine - xy * sine;
+		values[28 + channel] = 6 * zz * sine * cosine + xz * (cosine * cosine - sine * sine) - 2 * xxyy * cosine * sine;
+		// x^2 = 1/3 - A/6 + D/2, y^2 = 1/3 - A/6 - D/2, z^2 = 1/3 + A/3 (A = 3z^2 - 1, D = x^2 - y^2). 상수의 몫은 서로 지워진다.
+		values[24 + channel] = (2 * squareZ - squareX + xxyy) / 6;
+		values[32 + channel] = (squareX + xxyy) / 2;
 	}
 }

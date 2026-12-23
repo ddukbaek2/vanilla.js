@@ -728,6 +728,7 @@ export class DrawQueue3D {
 	/** @private @type { object | null } */ #postProcess; // PostProcessStack. (모서리 어둠을 몸 앞에 셈한다, 없으면 null)
 	/** @private @type { Array<object> | null } */ #opaqueItemList; // 정렬한 불투명한 것. (담거나 비우면 null, 처음 그릴 때 만든다)
 	/** @private @type { number } */ #itemCount; // 담은 수. (#itemList 의 앞 칸만 쓴다, 뒤 칸은 다시 쓸 칸이다)
+	/** @private @type { boolean } */ #isPassSkipped = false; // 단계 콜백을 건너뛸지. (막힌 프로브를 가리는 뒷면 패스)
 	/** @private @type { number } */ #batchMatrixCount; // #batchMatrices 의 쓴 수. (배열 길이를 줄이지 않아 프레임마다 다시 잡지 않는다)
 	/** @private @type { number } */ #extraPassBatchCount; // #extraPassBatches 의 쓴 수.
 	/** @private @type { number } */ #lineMatrixCount; // #lineMatrices, #lineIds 의 쓴 수.
@@ -1732,6 +1733,49 @@ export class DrawQueue3D {
 	}
 
 	//==============================================================================
+	// 프로브가 찍는 보기로 담은 것 그리기. (ReflectionProbeGroup.update 와 LightProbeGroup.update 의 콜백 안에서 부른다)
+	// - 렌더러가 이미 연 프레임에 그린다. (beginFrame 과 endFrame 을 부르지 않는다) 화면 공간 바깥선, 모서리 어둠, 후처리와 후처리 뒤 그리기는 화면의 것이라 하지 않는다.
+	// - 단계 콜백(addPass)은 부른다. 막힌 프로브를 가리는 뒷면 패스에서는 콜백과 비치는 것과 하늘을 건너뛴다.
+	//==============================================================================
+	/**
+	 * @param { object } renderer - 콜백이 받은 ToonRenderer.
+	 * @param { ProbeCaptureView } view - 콜백이 받은 보기.
+	 * @example <caption>배경만 담은 줄로 반사 프로브 찍기</caption>
+	 * import { ToonRenderer, DrawQueue3D, ReflectionProbeGroup, MeshBuilder, createBoxGeometry, Matrix4 } from "./vanilla.js";
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const renderer = new ToonRenderer(webGL2RenderingContext);
+	 * const builder = new MeshBuilder();
+	 * builder.addPart(createBoxGeometry(1, 1, 1), Matrix4.createIdentity(), "#c0a080", { hasOutline: false });
+	 * const mesh = renderer.createMesh(builder.readArrays());
+	 * const staticQueue = new DrawQueue3D();
+	 * staticQueue.addMesh(mesh, Matrix4.createTranslation(0, 0, -3), {});
+	 * const probeGroup = new ReflectionProbeGroup(webGL2RenderingContext, { resolution: 16 });
+	 * probeGroup.addProbe({ position: [0, 0, 0], minimum: [-4, -4, -4], maximum: [4, 4, 4] });
+	 * if (!probeGroup.update(renderer, (captureRenderer, view) => staticQueue.drawProbeView(captureRenderer, view))) {
+	 * 	throw new Error("the probe should be captured");
+	 * }
+	 */
+	drawProbeView(renderer, view) {
+		applyEngineFrameTime(renderer);
+		const elements = view.viewMatrix.getElements();
+		const eyePosition = view.position;
+		const screenOutline = this.#screenOutline;
+		this.#screenOutline = null;
+		this.#isPassSkipped = view.isBackface;
+		renderer.beginTrustedOptions();
+		try {
+			this.drawStages(renderer, (position) => {
+				return -(elements[2] * (position.x - eyePosition[0]) + elements[6] * (position.y - eyePosition[1]) + elements[10] * (position.z - eyePosition[2]));
+			});
+		}
+		finally {
+			renderer.endTrustedOptions();
+			this.#isPassSkipped = false;
+			this.#screenOutline = screenOutline;
+		}
+	}
+
+	//==============================================================================
 	// 후처리 뒤 그리기 맡기기. (draw 가 단계를 다 그린 뒤 부른다, 보낸 모형도 단계 콜백도 없으면 아무것도 하지 않음)
 	// - 후처리를 맡겼으면 보기와 보기 투영 행렬을 복사해 두고 후처리의 addAfterPostProcessPass 에 넣는다. (end 가 drawAfterPostProcessFrame 을 부른다)
 	// - 맡기지 않았으면 이 프레임의 맨 끝에 바로 그린다.
@@ -2071,6 +2115,9 @@ export class DrawQueue3D {
 	 * @param { string } stage - DrawStage3D.
 	 */
 	runPasses(renderer, stage) {
+		if (this.#isPassSkipped) {
+			return;
+		}
 		let isRun = false;
 		for (const pass of this.#passList) {
 			if (pass.stage !== stage) {
@@ -2403,9 +2450,14 @@ export class DrawQueue3D {
 		if (item.materialBlock === null) {
 			return itemIndex;
 		}
+		let probeKey = null; // 받는 프로브의 열쇠. (묶을 것이 처음 나올 때 읽는다, 0 은 프로브를 받지 않는 그리기라 견주지 않고, 0 보다 작으면 묶지 않는다)
 		while (itemIndex < itemList.length) {
 			const other = itemList[itemIndex];
 			if (!isBatchableItem(item, other)) {
+				break;
+			}
+			probeKey = probeKey === null ? renderer.readProbeBatchKey(item) : probeKey;
+			if (probeKey < 0 || (probeKey !== 0 && renderer.readProbeBatchKey(other) !== probeKey)) {
 				break;
 			}
 			itemIndex += 1;
