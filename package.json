@@ -1,3 +1,3 @@
 {
-	"sideEffects": ["./import.js"]
+	"sideEffects": ["./import.js", "./src/graphics3d/meshshaders.js"]
 }

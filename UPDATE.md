@@ -42,6 +42,7 @@
 - LightBakeScene 과 LightmapBake: 앞의 것은 isLightmapStatic 을 켠 물체와 장면 빛을 모아 굽는 도구에 줄 자료를 쓰고, 뒤의 것은 구운 폴더를 읽어 라이트맵 목록, 물체마다의 자리(readDrawOptions), 펼친 UV 를 입힌 모형 배열(readMeshArrays), 구운 라이트 프로브를 준다. 게임이 넓힌 재질은 MaterialBase.readLightBakeMaterial 을 덮어써 굽기에 쓸 색과 빛남을 준다.
 - 품질 항목 셋: lightmapHdr(낮음은 끔, 구운 결과를 읽을 때 실수 파일 대신 RGBM 그림을 읽어 메모리가 반), lightmapDirectional(낮음은 끔), lightmapBicubic(높음부터 켬, LitMaterial 과 SkinnedModelRenderer 의 라이트맵을 쌍삼차로 읽는다). 셰이더의 샘플러가 한도 16 을 넘으면 환경 반사, 방향 라이트맵, 반사 프로브 차례로 던다. 라이트맵의 색은 구운 직접 빛까지 담아 덜지 않는다.
 - KTX2 읽기가 누르지 않은 반 정밀도 실수(CompressedTextureFormat.rgba16Float)도 받는다. LightProbeGroup 의 자료에 굽는 도구가 hasBakedLights 를 적으면 hasBakedLights() 가 참이다.
+- 툰 바깥선 갈래 넷. 그리기 꼴 outlineVertexDepthScale(기본 1)은 껍데기 점마다의 깊이 밀기에 곱해 outlineOffsetZ 에 더한다. 안쪽 선을 몸 뒤로 묻고 바깥 윤곽만 남기는 꼭짓점 깊이 밀기다. 깊이 밀기는 MeshBuilder.addPart 의 outlineDepthOffsets, addTriangleShell 의 끝 인자 vertexData({ colors, uvs, depthOffsets }), readGlbArrays 와 readGlbNodeArrays 의 outlineOptions.outlineDepthFromVertexColor(ToonVertexColorChannel 의 r, g, b, 기본 null)와 outlineDepthScale(기본 1)로 담는다. outlineWidthTexture 는 R 을 굵기 배에 곱하고(0 이면 선이 없다), outlineColorTexture 는 rgb 를 선 색에 곱한다. outlineBaseColorBlend(0 ~ 1, 기본 0)는 몸의 바탕색(껍데기 꼭짓점 색 x 바탕색 텍스처 x 틴트)을 선 색에 섞는다. outlineBaseColorMode 가 ToonOutlineBaseColorMode.multiply(기본)면 선 색 x mix(1, 바탕, 몫)이고, replace 면 mix(선 색, 바탕 x outlineBaseColorScale, 몫)이다(outlineBaseColorScale 기본 1). MeshBuilder 와 GLB 읽기는 껍데기 점마다 부품 색과 UV 를 담는다(readArrays 의 outlineColorData, outlineUvData, outlineDepthData). 그래서 MeshBuilder 로 지은 모형은 껍데기 점마다 색 버퍼를 12 바이트 더 올린다. 켠 갈래만 바깥선 셰이더에 들어가므로 끈 그리기의 프로그램과 화면은 전과 같다. 미리 지을 소스는 composeToonProgramSources 의 끝 인자 outlineFeatures 나 ToonRenderer.readOutlineProgramSources 로 얻는다.
 
 ## 고친 것
 
@@ -61,6 +62,7 @@
 - PBR 재질의 이름이 Material 에서 LitMaterial 로 바뀌었다. 0.4.4 에서 Material 은 LitMaterial 과 같은 클래스라 옛 코드가 그대로 돈다(new Material(gl, 셰이더 프로그램), createFromDescription, setTexture, createInstance). 다음 판부터 Material 은 모든 재질의 바탕(지금의 MaterialBase) 이름이 되니, PBR 재질을 짓는 코드는 LitMaterial 로 바꿔 둔다.
 - Experimental.SaveGameManager, SaveGameError, SaveSlotInfo, SaveSlotOptions, calculateCrc32, SaveStorage, LocalSaveStorage, MemorySaveStorage, SaveCloudProvider 는 0.4.3 한 판 동안 둔 다시 내보내기를 뺐다. import { SaveGameManager } from "./build/vanilla.js" 처럼 진입점(build/vanilla.js 나 import.js)에서 불러온다.
 - 엔진의 이름은 진입점(build/vanilla.js 나 import.js)에서 불러온다. 옛 이름은 진입점에서만 지키고, src/ 안의 파일 자리는 판마다 옮겨질 수 있다. 0.4.3 에서 ToonInstanceLayout(지금 이름 InstanceLayout3D)과 TOON_INSTANCE_ 상수들, extractFrustumPlanes, readFrameCamera, readCameraRoll, readMatrixDeterminant 가 src/graphics3d/toon/ 에서 src/graphics3d/renderer3d.js 로 옮겨졌다.
+- MeshBuilder.readArrays 와 GLB 읽기가 돌려주는 배열에 outlineColorData, outlineUvData, outlineDepthData 가 늘었다(없으면 빈 배열). MeshBuilder 로 지은 모형은 껍데기 점마다 색(점마다 12 바이트)을 GPU 에 더 올린다. 배열을 직접 짓던 코드는 그대로 돈다(세 배열이 없으면 지금 바깥선 그대로).
 
 # 0.4.3 (2026-12-23)
 

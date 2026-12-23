@@ -4,6 +4,7 @@
 // - 엔진이 짓는 프로그램마다 기본 블록 유니폼을 vec4 칸으로 세어(mat4 4 칸, 배열은 원소마다 한 칸 이상) 한도 안인지 본다.
 //   조각 셰이더가 쓰는 샘플러 수도 WebGL2 최솟값 MAX_TEXTURE_IMAGE_UNITS 16 안인지 본다. (텍스처 유닛 번호가 아니라 한 프로그램이 쓰는 수)
 //   몸 기능 비트(그리기 낱말과 빛 낱말)를 전부 켠 것과 하나씩 뺀 것, 하나씩만 켠 것, 인스턴스 꼴, 모서리 어둠, 모프 타깃(morph 비트, 세 정점 셰이더와 모프 선의 판), 바깥선, 그림자 깊이, 선의 판, 그림자 맵과 아틀라스, 스키닝 렌더러(뼈 96, 모프 96), 피부 렌더러, 효과를 모두 짓는다.
+//   바깥선 갈래(굵기 텍스처, 색 텍스처, 바탕색 섞기, 꼭짓점 깊이 밀기)는 하나씩 켠 것과 모두 켠 것을 인스턴스 꼴, 모프 타깃과 짓는다.
 //   정점 셰이더가 쓰는 샘플러 수도 WebGL2 최솟값 MAX_VERTEX_TEXTURE_IMAGE_UNITS 16 안인지 본다.
 //   몸 조각 셰이더는 머티리얼 텍스처(유니폼 조각의 sampler, 8 개까지)까지 세어, 렌더러의 셈(readToonSolidSamplerCount)이 링크한 프로그램의 활성 샘플러 수와 같은지 보고
 //   한도(TOON_MAXIMUM_SOLID_SAMPLERS 16)를 넘는 조합은 짓지 않는다. (렌더러도 짓지 않고 그 그리기를 건너뛴다)
@@ -209,6 +210,18 @@ try {
 				for (const disabledFeatures of samplerFeatureSetList) {
 					buildSources(sourceMaterial, null, isAmbientOcclusion, disabledFeatures, false);
 				}
+			}
+		}
+		// 바깥선 갈래: 하나씩 켠 것과, 모두 켠 것의 인스턴스 꼴과 모프 타깃 조합. (굵기 텍스처는 바깥선 정점 셰이더의 샘플러, 색 텍스처와 바탕색은 조각 셰이더의 샘플러)
+		const outlineFeatureNameList = ["outlineWidthTexture", "outlineColorTexture", "outlineBaseColor", "outlineVertexDepth"];
+		for (const name of outlineFeatureNameList) {
+			const sources = composeToonProgramSources(null, null, false, undefined, [], false, false, [], [name]);
+			new ShaderProgram(gl, sources.outlineVertexShader, sources.outlineFragmentShader, sources.attributeLocationTable);
+		}
+		for (const layout of [null, instanceLayout]) {
+			for (const isMorphed of [false, true]) {
+				const sources = composeToonProgramSources(null, layout, false, undefined, [], isMorphed, false, [], outlineFeatureNameList);
+				new ShaderProgram(gl, sources.outlineVertexShader, sources.outlineFragmentShader, sources.attributeLocationTable);
 			}
 		}
 		const renderer = new ToonRenderer(gl); // 기본 프로그램 칸(몸, 바깥선, 깊이)

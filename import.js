@@ -168,7 +168,7 @@ export { SkinnedModelAsset } from "./src/graphics3d/skinnedmodelasset.js";
 export { SkinnedModelRenderer, MORPH_GLSL } from "./src/graphics3d/skinnedmodelrenderer.js";
 export { JOINT_BLOCK_GLSL, JOINT_BLOCK_MAXIMUM } from "./src/graphics3d/jointblock.js";
 export { MeshBuilder, VERTEX_FLOAT_COUNT, SKIN_FLOAT_COUNT, readColorValues, createPartMatrix, createBoxGeometry, createRoundedBoxGeometry, createCylinderGeometry, createSphereGeometry, createLatheGeometry, createCapsuleGeometry, createTorusGeometry, createOctahedronGeometry, createFacetedChunkGeometry, blendSphereNormals } from "./src/graphics3d/toon/meshbuilder.js";
-export { readGlbArrays, readGlbImages, decodeGlbImage, readGlbNodeArrays, readGlbNodeInfos, readAnimationSwing, writeSkinPose, adjustBones, BoneModifyMode, ToonVertexColorUsage } from "./src/graphics3d/toon/glbmeshreader.js";
+export { readGlbArrays, readGlbImages, decodeGlbImage, readGlbNodeArrays, readGlbNodeInfos, readAnimationSwing, writeSkinPose, adjustBones, BoneModifyMode, ToonVertexColorUsage, ToonVertexColorChannel } from "./src/graphics3d/toon/glbmeshreader.js";
 export { Renderer3D, InstanceLayout3D, InstanceLayout3D as ToonInstanceLayout, ATTRIBUTE_LOCATIONS_3D, TOON_MAXIMUM_INSTANCE_ATTRIBUTES, TOON_FIRST_INSTANCE_ATTRIBUTE_LOCATION, TOON_INSTANCE_MATRIX_NAME, TOON_INSTANCE_TINT_NAME, TOON_INSTANCE_LINE_ID_NAME, TOON_INSTANCE_LINE_ID_LOCATION, extractFrustumPlanes, readFrameCamera, readMatrixDeterminant, readViewRotation, readCameraRoll, readOutlineVertexData, readUvData } from "./src/graphics3d/renderer3d.js";
 export { ToonRenderer, ToonProgramPrewarm, readInstanceBufferSphere, writeInstanceBufferSphere, isSphereInFrustum, TOON_MAXIMUM_JOINTS, TOON_MAXIMUM_MORPH_TARGETS, TOON_ATTRIBUTE_LOCATIONS, TOON_INSTANCE_FLOAT_COUNT } from "./src/graphics3d/toon/toonrenderer.js";
 export { PostProcessStack, ToneMapping, PostProcessStack as ToonPostProcess, ToneMapping as ToonToneMapping, readCubeColorLookup, readStripColorLookup } from "./src/graphics3d/postprocessstack.js";
@@ -301,7 +301,7 @@ export { measureTextWithoutGraphic } from "./src/core/graphic/textstringtexturec
 // 툰 3D 확장 자리와 빛. (빛 묶음, 머티리얼 셰이더 조각, 인스턴스 꼴과 영구 버퍼, 섞는 방식, 그리기 단계, 평면 거울 행렬)
 export { ToonLightSet, TOON_MAXIMUM_POINT_LIGHTS } from "./src/graphics3d/toon/toonlightset.js";
 export { ToonLightResponse, TOON_MAXIMUM_BAND_STEPS, TOON_MAXIMUM_SPECULAR_RAMP_STEPS } from "./src/graphics3d/toon/toonlightresponse.js";
-export { ToonMaterial, ToonBlendMode, ToonMatcapBlend, ToonShadeColorBlend, ToonBufferUsage, ToonSunDirectionSpace, ToonSunDirectionBlend, ToonVertexDetailChannel } from "./src/graphics3d/toon/toonmaterial.js";
+export { ToonMaterial, ToonBlendMode, ToonMatcapBlend, ToonShadeColorBlend, ToonOutlineBaseColorMode, ToonBufferUsage, ToonSunDirectionSpace, ToonSunDirectionBlend, ToonVertexDetailChannel } from "./src/graphics3d/toon/toonmaterial.js";
 export { ToonProgramKind, TOON_MAXIMUM_MATERIAL_TEXTURES, TOON_MAXIMUM_SOLID_SAMPLERS, TOON_MORPH_GLSL, composeToonProgramSources, readToonSolidSamplerCount, createReflectionMatrix } from "./src/graphics3d/toon/toonrenderer.js";
 export { AudioManager } from "./src/core/audiomanager.js";
 export { DevTools } from "./src/misc/devtools.js";

@@ -94,6 +94,26 @@ export const ToonShadeColorBlend = System.Object.freeze({
 });
 
 /**
+ * 바깥선 껍데기에 바탕색을 섞는 방식. (그리기 꼴 outlineBaseColorMode, 몫은 outlineBaseColorBlend, 바탕색은 껍데기의 꼭짓점 색 x 바탕 텍스처 x 틴트)
+ * multiply 는 바깥선 색에 mix(1, 바탕색, 몫) 을 곱한다. (유니티 툰 셰이더의 Blend Base Color to Outline, 바탕색이 어두운 자리는 선도 어둡다)
+ * replace 는 바깥선 색을 바탕색 x outlineBaseColorScale 쪽으로 몫만큼 섞는다. (바탕색을 어둡게 한 색 선, 배 0.42 같은 값)
+ * https://docs.unity3d.com/Packages/com.unity.toonshader@0.16/manual/Outline.html "Outline color can be set directly or blended with the character's base colors."
+ * @example <caption>바탕색을 0.42 배로 어둡게 한 색 선</caption>
+ * import { ToonRenderer, ToonOutlineBaseColorMode, MeshBuilder, createSphereGeometry, Matrix4, Vector3 } from "./vanilla.js";
+ * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+ * const builder = new MeshBuilder();
+ * builder.addPart(createSphereGeometry(0.5, 24, 16), Matrix4.createIdentity(), "#e08060", { outlineWidth: 0.03 });
+ * const mesh = renderer.createMesh(builder.readArrays());
+ * renderer.beginFrameWithMatrices(Matrix4.createLookAt(Vector3.create(0, 0, 3), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0)), Matrix4.createPerspective(0.8, 1, 0.1, 20));
+ * renderer.drawMesh(mesh, Matrix4.createIdentity(), { outlineBaseColorBlend: 1, outlineBaseColorMode: ToonOutlineBaseColorMode.replace, outlineBaseColorScale: 0.42 });
+ * renderer.endFrame();
+ */
+export const ToonOutlineBaseColorMode = System.Object.freeze({
+	multiply: "multiply", // 바깥선 색에 mix(1, 바탕색, 몫) 을 곱한다. (기본)
+	replace: "replace", // 바깥선 색을 바탕색 x 배 쪽으로 몫만큼 섞는다.
+});
+
+/**
  * 해 방향 덮기(그리기 꼴 sunDirectionOverride)의 방향을 읽는 공간. (object 는 모형 행렬, view 는 카메라, world 는 월드 그대로)
  * object 는 모형이 돌면 빛도 같이 돌아 모형의 같은 쪽이 늘 밝고, view 는 카메라가 돌아도 화면의 같은 쪽이 밝다. (lilToon 의 オブジェクトの向きに追従, 길티기어 Xrd 의 캐릭터마다 빛 방향)
  * @example <caption>모형을 돌려도 모형의 왼쪽 위가 밝게</caption>
