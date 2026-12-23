@@ -1,6 +1,6 @@
 //==============================================================================
 // 플랫폼 서비스 자리의 크롬 시험. (NODE_PATH=$(npm root -g) node tests/core/platformservicechrome.test.mjs)
-// - 러스트 판 짝: src/platform/service/mod.rs 의 engine_replaces_and_removes_platform_service. (끼우고 빼는 차례가 같다)
+// - 러스트 판 짝: src/platform/service/mod.rs 의 engine_replaces_and_removes_platform_service 와 user_change_reaches_page_event_listener. (끼우고 빼는 차례와 사용자 바뀜 알림이 같다)
 // - 헤드리스 크롬(창을 띄우지 않는다)에서 돌린다.
 //==============================================================================
 import fs from "node:fs";
@@ -61,7 +61,7 @@ try {
 	});
 	await gotoPage(page, "http://127.0.0.1:" + port + "/");
 	result = await page.evaluate(async () => {
-		const { Engine, EngineConfiguration, UIScene, Vector2, PlatformService, PlatformServiceError, PlatformServiceErrorKind, PlatformSignInMode, PlatformUser, MemorySaveStorage, SaveGameManager } = await import("/import.js");
+		const { Engine, EngineConfiguration, UIScene, Vector2, PlatformService, PlatformServiceError, PlatformServiceErrorKind, PlatformSignInMode, PlatformUser, MemorySaveStorage, SaveGameManager, PageEvent, PlatformType } = await import("/import.js");
 		const output = {};
 		const waitFrames = (count) => new Promise((resolve) => {
 			let left = count;
@@ -93,6 +93,7 @@ try {
 				this.initializePromise = initializePromise;
 				this.updateCount = 0;
 				this.isUpdateFailing = false;
+				this.isUserChanged = false;
 			}
 
 			getName() {
@@ -112,6 +113,12 @@ try {
 				if (this.isUpdateFailing) {
 					throw new Error("update failed on purpose");
 				}
+			}
+
+			takeUserChanged() {
+				const isUserChanged = this.isUserChanged;
+				this.isUserChanged = false;
+				return isUserChanged;
 			}
 
 			shutdown() {
@@ -139,6 +146,22 @@ try {
 		output.afterFailure = engine.getPlatformService();
 		const third = new RecordingPlatformService("third", true);
 		await engine.setPlatformService(third);
+
+		// 사용자가 바뀌면 다음 프레임에 한 번만 알리고, 리스너가 서비스를 꺼내 쓴다.
+		const userChangeList = [];
+		const pageEventListener = (pageEvent) => {
+			userChangeList.push(pageEvent + " " + engine.getPlatformService().getName());
+		};
+		engine.addPageEventListener(pageEventListener);
+		await waitFrames(3);
+		output.beforeUserChangeCount = userChangeList.length;
+		third.isUserChanged = true;
+		await waitFrames(5);
+		engine.removePageEventListener(pageEventListener);
+		output.userChangeText = userChangeList.join(", ");
+		output.isUserChangeNamed = PageEvent.userChanged === "userChanged";
+		output.isDefaultUserChanged = new PlatformService().takeUserChanged();
+		output.consolePlatformName = PlatformType.console;
 
 		// 갱신에서 던진 오류가 엔진 루프를 멈추지 않는다.
 		const originalError = console.error;
@@ -206,6 +229,10 @@ checkEqual(result.firstName, "first", "끼운 서비스를 꺼냄");
 check(result.firstUpdateCount >= 3, "프레임마다 갱신 " + result.firstUpdateCount);
 check(result.secondError !== null && result.secondError.isPlatformServiceError && result.secondError.kind === "notAvailable", "시작 실패는 그 오류로 거절");
 checkEqual(result.afterFailure, null, "시작에 실패한 서비스는 끼우지 않음");
+checkEqual(result.beforeUserChangeCount, 0, "바뀌지 않으면 알리지 않음");
+checkEqual(result.userChangeText, "userChanged third", "사용자가 바뀌면 한 번 알림");
+check(result.isUserChangeNamed && !result.isDefaultUserChanged, "PageEvent.userChanged 와 takeUserChanged 의 기본값");
+checkEqual(result.consolePlatformName, "Console", "게임기의 플랫폼 이름");
 check(result.frameAdvance >= 3, "갱신 오류가 엔진을 멈추지 않음 " + result.frameAdvance);
 checkEqual(result.callList.join(", "), "first initialize, first shutdown, second initialize, third initialize, third shutdown", "끼우고 빼는 차례");
 checkEqual(result.slowError?.kind, "cancelled", "기다리는 동안 빼면 cancelled");

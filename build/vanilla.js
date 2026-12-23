@@ -1892,7 +1892,7 @@ var OBB = class _OBB extends Object2 {
 var System9 = globalThis;
 var SYSTEM_FONT_STRING = '-apple-system, "Segoe UI", Roboto, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif';
 var DEFAULT_FONT_FAMILY_STRING = '"default", ' + SYSTEM_FONT_STRING;
-var PlatformType = { windows: "Windows", macOS: "macOS", android: "Android", steamDeck: "SteamDeck", iPadOS: "iPadOS", iOS: "iOS", linux: "Linux", unknown: "Unknown" };
+var PlatformType = { windows: "Windows", macOS: "macOS", android: "Android", steamDeck: "SteamDeck", iPadOS: "iPadOS", iOS: "iOS", linux: "Linux", console: "Console", unknown: "Unknown" };
 var BrowserType = { chrome: "Chrome", edge: "Edge", firefox: "Firefox", internetExplorer: "Internet Explorer", safari: "Safari", unknown: "Unknown" };
 var Platform = class extends Object2 {
   static {
@@ -19046,6 +19046,9 @@ var PlatformService = class {
   getSignedInUser() {
     return null;
   }
+  takeUserChanged() {
+    return false;
+  }
   async setAchievementProgress(achievementId, progressPercent) {
     throw new PlatformServiceError(PlatformServiceErrorKind.notSupported, 0, "setAchievementProgress");
   }
@@ -19064,7 +19067,7 @@ var CAPTURE_RANDOM_SEED = 20260101;
 var CAPTURE_LOCAL_TIME_EPOCH_MILLISECONDS = 17672688e5;
 var GPU_THROUGHPUT_WARMUP_FRAME_COUNT = 10;
 var GPU_THROUGHPUT_CHUNK_FRAME_COUNT = 30;
-var PageEvent = System47.Object.freeze({ hidden: "hidden", visible: "visible", blurred: "blurred", focused: "focused", pointerDown: "pointerDown", pointerLocked: "pointerLocked", pointerUnlocked: "pointerUnlocked", fullscreenEntered: "fullscreenEntered", fullscreenExited: "fullscreenExited" });
+var PageEvent = System47.Object.freeze({ hidden: "hidden", visible: "visible", blurred: "blurred", focused: "focused", pointerDown: "pointerDown", pointerLocked: "pointerLocked", pointerUnlocked: "pointerUnlocked", fullscreenEntered: "fullscreenEntered", fullscreenExited: "fullscreenExited", userChanged: "userChanged" });
 var WindowMode = System47.Object.freeze({ windowed: "windowed", fullscreen: "fullscreen" });
 var GraphicContextEvent = System47.Object.freeze({ lost: "lost", restored: "restored" });
 var GraphicErrorKind = System47.Object.freeze({ shaderBuildFailed: "shaderBuildFailed" });
@@ -19872,10 +19875,15 @@ var Engine = class extends Object2 {
       this.#tickModalDialog(graphic, timeDelta);
     }
     if (this.#platformService !== null) {
+      let isUserChanged = false;
       try {
         this.#platformService.update();
+        isUserChanged = this.#platformService.takeUserChanged();
       } catch (error) {
         console.error(error);
+      }
+      if (isUserChanged) {
+        this.dispatchPageEvent(PageEvent.userChanged);
       }
     }
     this.#tickAndDrawScenes(graphic, timeDelta, !isModalDialogOpen, frameProfiler);

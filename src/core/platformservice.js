@@ -188,6 +188,28 @@ export class PlatformService {
 	}
 
 	//==============================================================================
+	// 로그인한 사용자가 게임 밖에서 바뀌었는지 꺼내기. (엔진이 프레임마다 update 뒤에 부르고, 참이면 페이지 이벤트 userChanged 를 알린다)
+	// - 기기에서 로그아웃하거나 다른 사용자로 바뀐 것만 참이다. 게임이 부른 signIn 으로 로그인한 것은 그 약속이 알리므로 들지 않는다.
+	// - 꺼내면 지운다. (바뀔 때마다 한 번만 참)
+	//==============================================================================
+	/**
+	 * @virtual
+	 * @returns { boolean } 지난 부름 뒤에 바뀌었으면 true.
+	 * @example <caption>로그아웃하면 처음 화면으로 돌아가기</caption>
+	 * import { Engine, EngineConfiguration, PageEvent } from "./build/vanilla.js";
+	 *
+	 * const engine = new Engine(new EngineConfiguration());
+	 * engine.addPageEventListener((pageEvent) => {
+	 * 	if (pageEvent === PageEvent.userChanged && engine.getPlatformService().getSignedInUser() === null) {
+	 * 		console.log("back to title");
+	 * 	}
+	 * });
+	 */
+	takeUserChanged() {
+		return false;
+	}
+
+	//==============================================================================
 	// 도전 과제의 진행도 정하기. (이미 그만큼 채운 도전 과제면 성공으로 끝난다)
 	//==============================================================================
 	/**

@@ -67,6 +67,7 @@ export const PageEvent = System.Object.freeze({
 	pointerUnlocked: "pointerUnlocked", // 포인터 잠금이 풀림. (setPointerLocked(false), 사용자가 Esc 로 풂, 창이 포커스를 잃음)
 	fullscreenEntered: "fullscreenEntered", // 전체 화면이 됨. (setWindowMode(WindowMode.fullscreen) 가 받아들여짐, fullscreenchange)
 	fullscreenExited: "fullscreenExited", // 전체 화면에서 나옴. (setWindowMode(WindowMode.windowed), 사용자가 Esc 로 나감, fullscreenchange)
+	userChanged: "userChanged", // 플랫폼 서비스에 로그인한 사용자가 게임 밖에서 바뀜. (로그아웃, 다른 사용자로 바뀜, PlatformService.takeUserChanged. 지금 사용자는 PlatformService.getSignedInUser)
 });
 
 
@@ -1394,11 +1395,16 @@ export class Engine extends Object {
 
 		// 플랫폼 서비스. (출시처 SDK 의 오류가 엔진 루프를 멈추지 않게 한다)
 		if (this.#platformService !== null) {
+			let isUserChanged = false;
 			try {
 				this.#platformService.update();
+				isUserChanged = this.#platformService.takeUserChanged();
 			}
 			catch (error) {
 				console.error(error);
+			}
+			if (isUserChanged) {
+				this.dispatchPageEvent(PageEvent.userChanged);
 			}
 		}
 

@@ -30,6 +30,7 @@ export const PlatformType = { //System.Object.freeze({
 	iPadOS: "iPadOS",       // iPadOS 추가
 	iOS: "iOS", // 아이폰, 아이팟.
 	linux: "Linux", // 리눅스.
+	console: "Console", // 게임기. (러스트 판의 바깥 플랫폼 갈래가 이 값이다, 웹은 이 값을 내지 않는다)
 	unknown: "Unknown" // 알 수 없음.
 };
 // });
