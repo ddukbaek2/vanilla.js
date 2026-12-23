@@ -16,6 +16,7 @@
 
 ## 옮기는 법
 
+- Experimental.SaveGameManager, SaveGameError, SaveSlotInfo, SaveSlotOptions, calculateCrc32, SaveStorage, LocalSaveStorage, MemorySaveStorage, SaveCloudProvider 는 0.4.3 한 판 동안 둔 다시 내보내기를 뺐다. import { SaveGameManager } from "./build/vanilla.js" 처럼 진입점(build/vanilla.js 나 import.js)에서 불러온다.
 - 엔진의 이름은 진입점(build/vanilla.js 나 import.js)에서 불러온다. 옛 이름은 진입점에서만 지키고, src/ 안의 파일 자리는 판마다 옮겨질 수 있다. 0.4.3 에서 ToonInstanceLayout(지금 이름 InstanceLayout3D)과 TOON_INSTANCE_ 상수들, extractFrustumPlanes, readFrameCamera, readCameraRoll, readMatrixDeterminant 가 src/graphics3d/toon/ 에서 src/graphics3d/renderer3d.js 로 옮겨졌다.
 
 # 0.4.3 (2026-12-23)

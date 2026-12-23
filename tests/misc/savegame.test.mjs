@@ -2,7 +2,7 @@
 // 세이브 슬롯 시험. (node tests/misc/savegame.test.mjs)
 // - 칸 쓰기와 읽기, 판 옮기기 사슬, 원자적 쓰기 끊김 흉내, 체크섬, 내보내기와 들여오기, 자동 저장, 클라우드 자리. (러스트 판 시험과 같은 값)
 // - 기록 꼴이 러스트 판(vanilla-engine)과 글자까지 같은지 본다. (ORIGINAL_RECORD_TEXT 는 두 저장소의 시험에 같이 있다)
-// - 옛 자리(src/experimental/experimental.js 의 Experimental 이름 공간)가 한 판 동안 같은 것을 다시 내보내는지 본다.
+// - 옛 자리(src/experimental/experimental.js 의 Experimental 이름 공간)에서 세이브 이름이 빠졌는지 본다.
 //==============================================================================
 import * as Vanilla from "../../import.js";
 import * as Experimental from "../../src/experimental/experimental.js";
@@ -239,12 +239,12 @@ function replaceRecordHeader(recordText, fromText, toText) {
 	check(!cloud.textBySlot.has("cloud"), "클라우드 지우기");
 }
 
-// 옛 자리: Experimental 이름 공간이 한 판 동안 같은 것을 다시 내보낸다.
+// 옛 자리: Experimental 이름 공간은 세이브 이름을 더 이상 내보내지 않는다. (제자리는 import.js)
 {
 	const movedTable = { SaveGameManager, SaveGameError, SaveSlotInfo, SaveSlotOptions, SaveStorage, LocalSaveStorage, MemorySaveStorage, SaveCloudProvider, calculateCrc32 };
 	for (const [name, value] of Object.entries(movedTable)) {
 		check(value !== undefined, "import.js 가 " + name + " 을 냄");
-		check(Experimental[name] === value, "Experimental." + name + " 이 같은 것을 다시 냄");
+		check(Experimental[name] === undefined, "Experimental." + name + " 은 빠짐");
 	}
 }
 console.log(`세이브 슬롯 시험 ${checkCount} 개 통과`);
