@@ -29,7 +29,7 @@ src/graphics3d/            # 3D (WebGL2): FbxLoader, SkinnedModel, LitMaterial, 
                            #     ShadowMap, RenderTarget, BloomEffect, MultiLevelBloomEffect,
                            #     AmbientOcclusionEffect, SubsurfaceScatteringEffect (FullscreenPass 는 core),
                            #     LightEnvironment, EnvironmentMap(HdrImage, SphericalHarmonics, ProceduralSky, cubemapfilter, skyrenderer),
-                           #     ReflectionProbeGroup, LightProbeGroup(probecapture)
+                           #     ReflectionProbeGroup, LightProbeGroup(probecapture), Lightmap 과 LightmapBake(구운 빛), LightBakeScene(굽는 도구에 줄 자료)
 src/graphics3d/toon/       # 툰 3D: MeshBuilder, glbmeshreader, ToonRenderer, ToonLightSet, ToonMaterial,
                            #     ToonDrawQueue, ToonScreenOutline, ToonVfx, ToonPostProcess, ToonView3D
 src/experimental/          # 0.4.0 뒤 기능의 초안 (import.js 와 묶음에 들지 않고 experimental.js 를 직접 불러온다, API 가 바뀔 수 있다)

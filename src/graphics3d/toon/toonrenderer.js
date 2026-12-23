@@ -6463,11 +6463,11 @@ export class ToonRenderer extends Renderer3D {
 		const isBakedReceived = (receivedLightMask & TOON_LIGHT_FEATURE_LIGHTMAP_DIFFUSE) !== 0 || ((receivedLightMask & TOON_LIGHT_FEATURE_LIGHT_PROBE_DIFFUSE) !== 0 && lightSet.getLightEnvironment().getLightProbes().hasBakedLights());
 		const bakedLightMask = isBakedReceived ? lightSet.getLightEnvironment().readBakedLightMask() : 0;
 		this.uploadLightUniforms(solidEntry, lightSet, removedLightMask, bakedLightMask);
-		const pointLightCulledMask = (bakedLightMask & BAKED_POINT_LIGHT_MASK) | this.readPointLightCulledMask(lightSet.getLightEnvironment(), drawBoundsKind, mesh, modelElements, instanceCount, instanceBuffer, material, state[DRAW_STATE_IS_CULLED], this.#instanceData, TOON_INSTANCE_FLOAT_COUNT, this.#hasInstanceBufferShift ? this.#instanceBufferShift : null);
+		const pointLightCulledMask = this.readPointLightCulledMask(lightSet.getLightEnvironment(), drawBoundsKind, mesh, modelElements, instanceCount, instanceBuffer, material, state[DRAW_STATE_IS_CULLED], this.#instanceData, TOON_INSTANCE_FLOAT_COUNT, this.#hasInstanceBufferShift ? this.#instanceBufferShift : null);
 		if (pointLightCulledMask !== 0) {
 			this.getFrameStatistics().culledPointLightCount += readBitCount(pointLightCulledMask);
 		}
-		this.writeUniform1i(solidProgram, "pointLightCulledMask", pointLightCulledMask);
+		this.writeUniform1i(solidProgram, "pointLightCulledMask", pointLightCulledMask | (bakedLightMask & BAKED_POINT_LIGHT_MASK));
 		this.uploadDrawUniforms(solidProgram, modelElements, isSkinned, instancedMode, jointMatrices, instanceOrigin);
 		if (isMorphed) {
 			this.uploadMorphUniforms(solidProgram, mesh.morph, morphWeights);
@@ -6746,16 +6746,23 @@ export class ToonRenderer extends Renderer3D {
 	 * @param { number } materialKeywordMask - 재질 낱말.
 	 * @param { LightEnvironment } lightEnvironment - 장면 빛.
 	 * @param { boolean } isShadowReceived - 그리기 꼴이 그림자를 받는지.
+	 * @param { Lightmap | null } [lightmap] - 그리기가 받을 라이트맵. (없으면 null)
 	 * @returns { object } { sceneKeywordMask, indirectMode }.
 	 * @private
 	 */
-	readMeshPlannedScene(shader, material, materialKeywordMask, lightEnvironment, isShadowReceived) {
+	readMeshPlannedScene(shader, material, materialKeywordMask, lightEnvironment, isShadowReceived, lightmap = null) {
 		let sceneKeywordMask = this.readMeshSceneKeywordMask(shader, material, lightEnvironment, isShadowReceived);
-		let indirectMode = this.readMeshIndirectMode(shader, material, lightEnvironment, true);
+		let indirectMode = this.readMeshIndirectMode(shader, material, lightEnvironment, true, lightmap);
+		const isLightmap = indirectMode === IndirectMode.lightmap || indirectMode === IndirectMode.directionalLightmap;
 		if (lightEnvironment === this.#lightSet.getLightEnvironment() && lightEnvironment.getEnvironmentMap() !== null) {
 			lightEnvironment.followQualitySettings();
 			sceneKeywordMask |= lightEnvironment.isReflectionEnabled() ? this.readMeshShaderTable(shader).environmentReflection : 0;
-			indirectMode = material.getReceivesIndirect() === IndirectSource.hemisphere || indirectMode === IndirectMode.lightProbe ? indirectMode : shader.readIndirectMode(lightEnvironment.getIndirectMode());
+			indirectMode = material.getReceivesIndirect() === IndirectSource.hemisphere || indirectMode === IndirectMode.lightProbe || isLightmap ? indirectMode : shader.readIndirectMode(lightEnvironment.getIndirectMode());
+		}
+		if (isLightmap) {
+			const table = this.readMeshShaderTable(shader);
+			sceneKeywordMask = this.limitMeshReflection(shader, material, materialKeywordMask, this.applyBakedKeywords(table, lightEnvironment, sceneKeywordMask, indirectMode, lightEnvironment.readBakedLightMask()));
+			return { sceneKeywordMask: sceneKeywordMask, indirectMode: (sceneKeywordMask & table.lightmapDirection) !== 0 ? IndirectMode.directionalLightmap : IndirectMode.lightmap };
 		}
 		return { sceneKeywordMask: this.limitMeshReflection(shader, material, materialKeywordMask, sceneKeywordMask), indirectMode: indirectMode };
 	}
@@ -7025,11 +7032,11 @@ export class ToonRenderer extends Renderer3D {
 		this.uploadFrameBlock();
 		this.uploadMeshLightUniforms(entry, lightSet, bakedLightMask);
 		if ((sceneKeywordMask & table.pointLights) !== 0) {
-			const pointLightCulledMask = (bakedLightMask & BAKED_POINT_LIGHT_MASK) | this.readPointLightCulledMask(lightEnvironment, meshDraw.drawBoundsKind, meshDraw.mesh, meshDraw.modelElements, meshDraw.instanceCount, meshDraw.instanceBuffer, material, state[DRAW_STATE_IS_CULLED], this.#instanceData, TOON_INSTANCE_FLOAT_COUNT, this.#hasInstanceBufferShift ? this.#instanceBufferShift : null);
+			const pointLightCulledMask = this.readPointLightCulledMask(lightEnvironment, meshDraw.drawBoundsKind, meshDraw.mesh, meshDraw.modelElements, meshDraw.instanceCount, meshDraw.instanceBuffer, material, state[DRAW_STATE_IS_CULLED], this.#instanceData, TOON_INSTANCE_FLOAT_COUNT, this.#hasInstanceBufferShift ? this.#instanceBufferShift : null);
 			if (pointLightCulledMask !== 0) {
 				this.getFrameStatistics().culledPointLightCount += readBitCount(pointLightCulledMask);
 			}
-			this.writeUniform1i(shaderProgram, "pointLightCulledMask", pointLightCulledMask);
+			this.writeUniform1i(shaderProgram, "pointLightCulledMask", pointLightCulledMask | (bakedLightMask & BAKED_POINT_LIGHT_MASK));
 		}
 		this.uploadDrawUniforms(shaderProgram, meshDraw.modelElements, meshDraw.isSkinned, meshDraw.instancedMode, meshDraw.jointMatrices, meshDraw.instanceOrigin);
 		if (isMorphed) {
@@ -7147,7 +7154,7 @@ export class ToonRenderer extends Renderer3D {
 		const isAlphaTested = state[DRAW_STATE_ALPHA_CUTOFF] > 0;
 		const isLodFaded = state[DRAW_STATE_LOD_FADE] < 1;
 		const materialKeywordMask = this.readMeshMaterialState(shader, material).keywordMask | (isAlphaTested ? table.alphaTest : 0);
-		const { sceneKeywordMask, indirectMode } = this.readMeshPlannedScene(shader, material, materialKeywordMask, lightEnvironment, item.options.receivesShadow !== false);
+		const { sceneKeywordMask, indirectMode } = this.readMeshPlannedScene(shader, material, materialKeywordMask, lightEnvironment, item.options.receivesShadow !== false, instanceLayout === null ? lightEnvironment.readLightmap(item.options.lightmapIndex) : null);
 		const sceneKeywordMaskList = [sceneKeywordMask];
 		if (this.#isShadowEnabled && item.options.receivesShadow !== false && material.getReceivesShadow() && (sceneKeywordMask & table.shadow) === 0 && table.shadow !== 0) {
 			const isPcss = this.#shadowFilter === ShadowFilter.pcss16 || this.#shadowFilter === ShadowFilter.pcss32;

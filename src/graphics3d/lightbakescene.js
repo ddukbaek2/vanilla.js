@@ -5,9 +5,7 @@ const System = globalThis;
 import { Object } from "../base/object.js";
 import { ColorSpace, readEngineColorSpace } from "../core/graphic/colorspace.js";
 import { LightBakeMode } from "./lightenvironment.js";
-import { LitMaterial } from "./litmaterial.js";
 import { CullMode } from "./materialbase.js";
-import { UnlitMaterial } from "./unlitmaterial.js";
 import { VERTEX_FLOAT_COUNT } from "./toon/meshbuilder.js";
 
 
@@ -184,14 +182,13 @@ export class LightBakeScene extends Object {
 	 * @returns { number } 재질 목록의 자리.
 	 */
 	#addMaterial(material, options) {
-		const isLit = material instanceof LitMaterial;
-		const isUnlit = material instanceof UnlitMaterial;
+		const bakeMaterial = material !== null ? material.readLightBakeMaterial() : { baseColor: [1, 1, 1], emissive: [0, 0, 0], metallic: 0, roughness: 1, model: "lambert" };
 		const description = {
-			baseColor: isLit ? readJsonNumbers(material.getBaseColorFactor()) : [1, 1, 1],
-			emissive: isLit || isUnlit ? readJsonNumbers(material.getEmissiveFactor()) : [0, 0, 0],
-			metallic: isLit ? material.getMetallicFactor() : 0,
-			roughness: isLit ? material.getRoughnessFactor() : 1,
-			model: isLit ? "lit" : (isUnlit ? "unlit" : "lambert"),
+			baseColor: readJsonNumbers(bakeMaterial.baseColor),
+			emissive: readJsonNumbers(bakeMaterial.emissive),
+			metallic: bakeMaterial.metallic,
+			roughness: bakeMaterial.roughness,
+			model: bakeMaterial.model,
 			isDoubleSided: options.isDoubleSided !== undefined ? options.isDoubleSided === true : material !== null && material.getCullMode() === CullMode.off,
 			...(options.baseColorTextureFile !== undefined ? { baseColorTexture: options.baseColorTextureFile } : {}),
 			...(options.emissiveTextureFile !== undefined ? { emissiveTexture: options.emissiveTextureFile } : {}),
@@ -289,7 +286,12 @@ export class LightBakeScene extends Object {
 	 * @param { object | null } lightProbes - { minimum, maximum, spacing, blockedThreshold }. (LightProbeGroup 의 생성과 같은 뜻, null 이면 굽지 않는다)
 	 */
 	setLightProbes(lightProbes) {
-		this.#lightProbes = lightProbes !== null ? { ...lightProbes } : null;
+		if (lightProbes === null) {
+			this.#lightProbes = null;
+			return;
+		}
+		const spacing = System.Array.isArray(lightProbes.spacing) ? lightProbes.spacing.slice() : [lightProbes.spacing, lightProbes.spacing, lightProbes.spacing];
+		this.#lightProbes = { minimum: lightProbes.minimum.slice(), maximum: lightProbes.maximum.slice(), spacing: spacing, blockedThreshold: lightProbes.blockedThreshold !== undefined ? lightProbes.blockedThreshold : 0.25 };
 	}
 
 	//==============================================================================

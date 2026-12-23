@@ -973,7 +973,7 @@ export class DrawQueue3D {
 						continue;
 					}
 					const featureMask = isBodyDrawn ? renderer.readFeatureMask(state, isMorphed) : -1;
-					const lightFeatureMask = isBodyDrawn ? renderer.readShadowFeatureMask(featureMask, renderer.readLightFeatureMask(lightSet), renderer.isShadowEnabled()) : 0;
+					const lightFeatureMask = isBodyDrawn ? renderer.readShadowFeatureMask(featureMask, renderer.readLightFeatureMask(lightSet, instanceLayout === null ? lightSet.getLightEnvironment().readLightmap(item.options.lightmapIndex) : null), renderer.isShadowEnabled()) : 0;
 					const key = `${material !== null ? material.getId() : 0}/${instanceLayout !== null ? instanceLayout.getId() : 0}/${featureMask}/${lightFeatureMask}/${isMorphed ? 1 : 0}/${isShadowAlphaTested ? 1 : 0}/${isLodFaded ? 1 : 0}`;
 					if (keySet.has(key)) {
 						continue;

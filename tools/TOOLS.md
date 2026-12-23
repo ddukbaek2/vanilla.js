@@ -94,6 +94,19 @@ node tools/perftrace.mjs --attach <http://127.0.0.1:9222 또는 ws://...> [--tar
 - --throughput 은 트레이스 뒤에 페이지의 전역 엔진(Engine.getEngine())으로 Engine.measureGpuThroughput(프레임 수)를 불러 '(6) GPU 처리량'(씬 갱신 없이 그리기만 잇달아 하고 1 화소 readPixels 로 GPU 를 기다린 프레임당 ms, 30 프레임 덩이의 가운데, 평균, p95)을 더 찍는다. (3) 은 GPU 프로세스가 명령을 푸는 CPU 시간이라 GPU 가 그리는 양을 보려면 (6) 을 본다. 엔진이 없거나 그 함수가 없는 판이면 '모름'.
 - 로비 꼴 툰 장면을 엔진 루프로 돌리는 재기 페이지: tests/graphics3d/toonlobbyengine.html (?post=0 후처리 없이, ?outline=0 바깥선 끔).
 
+## 라이트맵과 라이트 프로브를 굽는 도구. (셈은 러스트 저장소 vanilla-engine 의 명령줄 도구가 한다)
+```bash
+node tools/lightbaker.mjs <장면.json> --out <낼 폴더> [--threads <수>] [--samples <수>] [--bounces <수>] [--points <자리.json>] [--quiet] [--baker <실행 파일>]
+```
+- 도구를 찾는 차례: --baker 나 환경 변수 VANILLA_LIGHTBAKER 의 실행 파일, 없으면 러스트 저장소(환경 변수 VANILLA_ENGINE_PATH, 기본은 이 저장소 옆의 vanilla-engine)에서 cargo 로 지어 부른다.
+- 장면 자료는 두 엔진의 LightBakeScene 이 쓴다. (정적 물체의 모형 배열이나 .glb 파일, 재질의 바탕색과 빛남, 빛, 하늘, 라이트 프로브 격자, 설정) 결과 폴더는 두 엔진의 LightmapBake 가 읽는다.
+- 나오는 파일: lightmap.json(물체마다의 자리와 펼친 UV), lightmap<번호>.ktx2(RGBA16F), lightmap<번호>.png(RGBM, 낮은 품질 단계용), lightmap<번호>_direction.png(방향), lightprobes.json(LightProbeGroup 의 자료), <모형>.lightmap.glb(두 번째 UV 가 없던 .glb 에 TEXCOORD_1 을 넣은 것)
+- 설정(처음 값): texelsPerUnit 월드 1 마다의 텍셀 수(16), maximumSize 아틀라스 한 변의 상한(1024), padding 조각 사이의 텍셀(4), sampleCount 텍셀마다의 표본(256), bounceCount 튕기는 수(4), seed 씨앗(1), isDenoised 잡음 거르기(참), isDirectional 방향 라이트맵(참), probeSampleCount 프로브마다의 표본(4096).
+- --samples 와 --bounces 는 자료의 설정 대신 쓴다. (빠르게 미리 볼 때) --threads 는 스레드 수이고 몇으로 해도 결과가 바이트까지 같다. --points 는 확인용으로, 자리 목록마다 라이트맵을 거치지 않은 답을 points.json 에 쓴다.
+- 벽을 사이에 두고 밝기가 크게 다른 두 방을 한 바닥이 가로지르면 벽 두께가 텍셀 둘보다 두꺼워야 빛이 새지 않는다. (얇으면 texelsPerUnit 을 올리거나 방마다 바닥을 나눈다)
+- 면은 감기의 앞면만 빛을 튕긴다. 뒷면은 검은 면이고, 양면으로 구우려면 재질의 면 버리기를 끈다. 알파 시험으로 뚫린 자리도 막힌 것으로 본다.
+- .glb 는 뼈대와 모프가 없는 노드를 모두 합쳐 물체 하나로 굽는다. 파일에 TEXCOORD_1 이 있으면 그것을 쓰니, 파일 안의 모든 모형이 0 ~ 1 의 자리를 나눠 가져야 한다. (겹치면 알린다) 빛나는 작은 면이나 해가 또렷한 .hdr 하늘은 표본 수를 올린다.
+
 ## GPU 압축 텍스처(KTX2) 파일을 만드는 명령. (크로노스 ktx 도구)
 엔진은 압축 파일을 만들지 않는다. 크로노스의 ktx 도구(KTX-Software, https://github.com/KhronosGroup/KTX-Software/releases )로 만들어 게임 애셋에 넣는다. 아래 명령은 4.4.2 로 만들어 엔진이 읽는 것을 확인했다.
 ```bash
