@@ -3,6 +3,7 @@
 // - 러스트 판 짝: src/core/graphic.rs 의 gl_tests 안 translucent_seam_ 시험들. (같은 장면, 같은 문턱)
 // - 나인 슬라이스: 알파 0.5 의 흰 그림을 늘려 그리면 안쪽 화소가 모두 한 번 섞인 값이다. (조각이 겹치면 이음매 한 줄이 두 번 섞여 밝다)
 //   배율이 어중간해도 이음매에 틈(어두운 화소)과 겹침(밝은 화소)이 없다.
+//   테두리 배율을 주어도 같고, Sprite 의 테두리는 두께에 배율을 곱한 너비로 그려진다. (내용 크기가 그 합보다 작으면 그리지 않는다)
 // - 테두리: 비치는 흰 선으로 사각형, 둥근 사각형, 원, 열린 꺾은선을 그리면 한 번 섞인 값보다 밝은 화소가 없다.
 // - 둥근 모서리: 반지름 150 의 둥근 판(원)의 채운 넓이가 이상적인 원의 넓이와 0.15% 안에서 같다. (모서리마다 8 조각이면 0.64% 작다)
 // - 작은 둥근 모서리(반지름 30)는 분할 수가 8 그대로라 점이 전과 같다.
@@ -58,7 +59,7 @@ try {
 	await page.setViewport({ width: 400, height: 320, deviceScaleFactor: 1 });
 	await gotoPage(page, `http://127.0.0.1:${port}/`);
 	result = await page.evaluate(async () => {
-		const { Engine, EngineConfiguration, Rect, Scene, Vector2 } = await import("/import.js");
+		const { Engine, EngineConfiguration, Pivot, Rect, Scene, Sprite, Vector2, WorldNode } = await import("/import.js");
 		let frame = 0;
 		let drawPhase = null;
 		class MainScene extends Scene {
@@ -112,7 +113,7 @@ try {
 		const sourceContext = sourceCanvas.getContext("2d");
 		sourceContext.fillStyle = "rgba(255, 255, 255, 0.5)";
 		sourceContext.fillRect(0, 0, 60, 60);
-		const outcome = { width: width, height: height, nineSliceList: [], strokeTable: {} };
+		const outcome = { width: width, height: height, nineSliceList: [], scaledNineSliceList: [], strokeTable: {} };
 		// 나인 슬라이스. (배율 1 과 어중간한 배율, 안쪽 화소의 가장 작은 값과 가장 큰 값)
 		for (const [scale, nineSlice] of [[1, Rect.create(20, 20, 20, 20)], [1.37, Rect.create(20, 20, 20, 20)], [0.83, Rect.create(12, 7, 9, 15)], [1, Rect.create(20, 0, 20, 0)], [1.37, Rect.create(0, 20, 0, 20)], [1, Rect.create(0, 0, 20, 20)]]) {
 			const values = await capture((target) => {
@@ -130,6 +131,50 @@ try {
 			}
 			outcome.nineSliceList.push([minimum, maximum]);
 		}
+		// 테두리 배율을 준 나인 슬라이스. (화면 배율과 테두리 배율이 모두 어중간해도 이음매가 없다)
+		for (const [scale, nineSliceScale] of [[1, 0.5], [1, 0.37], [1.37, 0.61], [0.83, 1.73], [1, 0]]) {
+			const values = await capture((target) => {
+				target.scale(scale, scale);
+				target.drawImageWithImageRectAndNineSliceScale(sourceCanvas, Vector2.create(20, 20), Vector2.create(200, 120), null, Rect.create(20, 17, 13, 20), nineSliceScale);
+			});
+			let minimum = 255;
+			let maximum = 0;
+			for (let row = Math.ceil(20 * scale) + 1; row < Math.floor(140 * scale) - 1; ++row) {
+				for (let column = Math.ceil(20 * scale) + 1; column < Math.floor(220 * scale) - 1; ++column) {
+					const value = values[row * width + column];
+					minimum = Math.min(minimum, value);
+					maximum = Math.max(maximum, value);
+				}
+			}
+			outcome.scaledNineSliceList.push([minimum, maximum]);
+		}
+		// Sprite 의 테두리 배율. (두께 20 의 테두리 안에 너비 10 의 흰 줄이 있는 그림, 화면의 흰 줄 너비가 10 에 배율을 곱한 값이다)
+		const borderCanvas = document.createElement("canvas");
+		borderCanvas.width = 60;
+		borderCanvas.height = 60;
+		const borderContext = borderCanvas.getContext("2d");
+		borderContext.fillStyle = "#000000";
+		borderContext.fillRect(0, 0, 60, 60);
+		borderContext.fillStyle = "#ffffff";
+		borderContext.fillRect(0, 0, 10, 60);
+		const readBorderWidth = async (contentWidth, nineSliceScale) => {
+			const panelNode = new WorldNode();
+			panelNode.setPivot(Pivot.topLeft);
+			panelNode.setContentSize(Vector2.create(contentWidth, 120));
+			const sprite = panelNode.addComponent(Sprite);
+			sprite.setImage(borderCanvas);
+			sprite.setSpriteDrawMode("sliced");
+			sprite.setNineSlice(Rect.create(20, 20, 20, 20));
+			if (nineSliceScale !== null) {
+				sprite.setNineSliceScale(nineSliceScale);
+			}
+			const values = await capture((target) => {
+				target.translate(20, 20);
+				sprite.draw(target);
+			});
+			return values.subarray(80 * width, 81 * width).reduce((sum, value) => sum + value / 255, 0);
+		};
+		outcome.spriteBorderWidthList = [await readBorderWidth(200, null), await readBorderWidth(200, 0.5), await readBorderWidth(200, 2), await readBorderWidth(30, 1), await readBorderWidth(30, 0.5)];
 		// 비치는 선. (화면에서 가장 밝은 값)
 		const strokeTable = {
 			"곧은 선": (target) => target.drawLine([Vector2.create(20, 40), Vector2.create(300, 40)], 8),
@@ -166,6 +211,14 @@ console.log("translucentseamchrome " + JSON.stringify(result));
 checkEqual(result.error, 0, "GL 오류 없음");
 for (const [index, [minimum, maximum]] of result.nineSliceList.entries()) {
 	check(minimum >= 127 && maximum <= 129, "나인 슬라이스 " + index + " 안쪽이 한 번 섞인 값: " + minimum + " ~ " + maximum);
+}
+for (const [index, [minimum, maximum]] of result.scaledNineSliceList.entries()) {
+	check(minimum >= 127 && maximum <= 129, "테두리 배율을 준 나인 슬라이스 " + index + " 안쪽이 한 번 섞인 값: " + minimum + " ~ " + maximum);
+}
+// 배율 없음 10, 0.5 는 5, 2 는 20 픽셀. 너비 30 의 판은 배율 1 이면 두께의 합 40 보다 작아 그리지 않고 0.5 면 그린다.
+for (const [index, expectedWidth] of [10, 5, 20, 0, 5].entries()) {
+	const borderWidth = result.spriteBorderWidthList[index];
+	check(Math.abs(borderWidth - expectedWidth) <= 0.25, "Sprite 테두리 너비 " + index + ": " + borderWidth + " / " + expectedWidth);
 }
 for (const [name, stroke] of Object.entries(result.strokeTable)) {
 	check(stroke.count > 100, name + " 이 그려짐: " + stroke.count);

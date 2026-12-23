@@ -4,6 +4,8 @@
 // - 조각이 null 이거나 비었으면 drawImageWithNineSlice 와 같은 원본 사각형 아홉을 넘긴다. (옛 함수는 새 함수를 비운 조각으로 부른다)
 // - 가로만, 세로만, 쪼개기 없음 갈래도 조각 안에서 나눈다.
 // - 이웃한 조각은 겹치지 않는다. (비치는 그림의 이음매가 두 번 칠해지지 않게)
+// - 테두리 배율(drawImageWithImageRectAndNineSliceScale)은 그릴 두께에만 걸리고 원본 사각형은 그대로다. 어떤 배율에서도 이웃한 조각의 경계가 정확히 같은 수다.
+//   배율 1 과 유한하지 않은 배율은 배율 없는 함수와 같고, 0 이하는 테두리 없이 가운데만 늘린다.
 // - 러스트 판 짝: src/core/graphic.rs 의 draw_image_with_image_rect_and_nine_slice 와 그 안쪽 시험 nine_slice_image_rect_tests.
 //==============================================================================
 import { Rect } from "../../src/base/rect.js";
@@ -21,6 +23,7 @@ function createRecorder() {
 			callList.push([sourceX, sourceY, sourceWidth, sourceHeight, destinationX, destinationY, destinationWidth, destinationHeight].join(","));
 		},
 		drawImageWithImageRectAndNineSlice: Graphic.prototype.drawImageWithImageRectAndNineSlice,
+		drawImageWithImageRectAndNineSliceScale: Graphic.prototype.drawImageWithImageRectAndNineSliceScale,
 	};
 	return { recorder: recorder, callList: callList };
 }
@@ -41,6 +44,15 @@ function readWholeCalls(image, position, size, nineSlice) {
 	const { recorder, callList } = createRecorder();
 	Graphic.prototype.drawImageWithNineSlice.call(recorder, image, position, size, nineSlice);
 	return callList;
+}
+
+//==============================================================================
+// 테두리 배율을 주어 그려 넘긴 사각형 목록. (수의 배열)
+//==============================================================================
+function readScaledPieces(image, position, size, nineSlice, nineSliceScale) {
+	const { recorder, callList } = createRecorder();
+	Graphic.prototype.drawImageWithImageRectAndNineSliceScale.call(recorder, image, position, size, null, nineSlice, nineSliceScale);
+	return callList.map((call) => call.split(",").map(Number));
 }
 
 const atlasImage = { width: 512, height: 512 };
@@ -87,5 +99,50 @@ for (const [nineSlice, pieceCount] of [[Rect.create(16, 16, 16, 16), 9], [Rect.c
 }
 // 판이 경계 두께의 합과 같으면 가운데 조각은 넓이가 없어 빠진다.
 checkEqual(readWholeCalls(frameImage, position, Vector2.create(32, 32), Rect.create(16, 16, 16, 16)).length, 4, "가운데 없는 판");
+
+// 테두리 배율. (그릴 두께만 바뀌고 원본 사각형은 그대로)
+const cornerSlice = Rect.create(16, 12, 8, 20);
+const halfPieces = readScaledPieces(frameImage, position, size, cornerSlice, 0.5);
+checkEqual(halfPieces.length, 9, "배율 0.5 의 조각 수");
+checkEqual(halfPieces[0].join(","), "0,0,16,12,10,20,8,6", "배율 0.5 의 왼쪽 위 조각");
+checkEqual(halfPieces[8].join(","), "120,44,8,20,406,74,4,10", "배율 0.5 의 오른쪽 아래 조각");
+const doublePieces = readScaledPieces(frameImage, position, size, cornerSlice, 2);
+checkEqual(doublePieces[0].join(","), "0,0,16,12,10,20,32,24", "배율 2 의 왼쪽 위 조각");
+checkEqual(doublePieces.length, 6, "배율 2 는 위아래 두께의 합(64)이 판의 높이와 같아 가운데 줄이 빠진다");
+// 판이 배율을 곱한 두께의 합보다 작으면 그 합으로 늘린다.
+const minimumPieces = readScaledPieces(frameImage, position, Vector2.create(10, 10), cornerSlice, 0.5);
+checkEqual(minimumPieces.map((piece) => piece.slice(4).join(",")).join(" | "), "10,20,8,6 | 18,20,4,6 | 10,26,8,10 | 18,26,4,10", "배율을 곱한 두께의 합보다 작은 판");
+// 배율 1 과 유한하지 않은 배율은 배율 없는 함수와 같다. (정수가 아닌 두께도)
+for (const nineSlice of [cornerSlice, Rect.create(16.3, 12.7, 8.1, 20.9), Rect.create(0, 0, 0, 0)]) {
+	const plainPieces = readWholeCalls(frameImage, position, size, nineSlice).join(" | ");
+	for (const nineSliceScale of [1, NaN, Infinity, -Infinity, undefined]) {
+		checkEqual(readScaledPieces(frameImage, position, size, nineSlice, nineSliceScale).map((piece) => piece.join(",")).join(" | "), plainPieces, "배율 " + nineSliceScale + " 은 배율 없는 함수와 같음");
+	}
+}
+// 0 이하는 테두리가 없어지고 가운데 조각이 판 전체를 채운다.
+for (const nineSliceScale of [0, -0.5]) {
+	checkEqual(readScaledPieces(frameImage, position, size, cornerSlice, nineSliceScale).map((piece) => piece.join(",")).join(" | "), "16,12,104,32,10,20,400,64", "배율 " + nineSliceScale);
+}
+// 어떤 배율에서도 한 조각의 끝이 다음 조각의 처음과 정확히 같은 수이고, 판을 빈틈없이 채운다.
+let sharedEdgeCount = 0;
+for (let step = 1; step <= 400; ++step) {
+	const nineSliceScale = step * 0.00731;
+	const pieces = readScaledPieces(frameImage, Vector2.create(-1234.5 + step * 7.3, step * 3.1), Vector2.create(401.2, 97.7), Rect.create(16.3, 12, 8, 20.7), nineSliceScale);
+	checkEqual(pieces.length, 9, "배율 " + nineSliceScale + " 의 조각 수");
+	for (let rowIndex = 0; rowIndex < 3; ++rowIndex) {
+		for (let columnIndex = 0; columnIndex < 3; ++columnIndex) {
+			const piece = pieces[rowIndex * 3 + columnIndex];
+			if (columnIndex < 2) {
+				sharedEdgeCount += piece[4] + piece[6] === pieces[rowIndex * 3 + columnIndex + 1][4] ? 1 : 0;
+			}
+			if (rowIndex < 2) {
+				sharedEdgeCount += piece[5] + piece[7] === pieces[(rowIndex + 1) * 3 + columnIndex][5] ? 1 : 0;
+			}
+		}
+	}
+	checkEqual(pieces[2][4] + pieces[2][6] - pieces[0][4], 402, "배율 " + nineSliceScale + " 의 판 너비");
+	checkEqual(pieces[6][5] + pieces[6][7] - pieces[0][5], 98, "배율 " + nineSliceScale + " 의 판 높이");
+}
+checkEqual(sharedEdgeCount, 400 * 12, "이웃한 조각이 나눠 갖는 경계의 수");
 
 finish("nineslicerect");

@@ -1,6 +1,7 @@
 //==============================================================================
 // 포함 모듈 목록.
 //==============================================================================
+const System = globalThis;
 import { Vector2 } from "../../base/vector2.js";
 import { Rect } from "../../base/rect.js";
 import * as Math from "../../base/math.js";
@@ -133,6 +134,7 @@ export class Sprite extends Paint {
 	/** @private @type { string } */ #spriteDrawMode;
 	/** @private @type { string } */ #spriteBlendMode;
 	/** @private @type { Rect } */ #nineSlice;
+	/** @private @type { number } */ #nineSliceScale; // 나인 슬라이스 테두리의 그릴 배율.
 
 	//==============================================================================
 	// 생성.
@@ -151,6 +153,7 @@ export class Sprite extends Paint {
 		this.#spriteDrawMode = SpriteDrawMode.simple;
 		this.#spriteBlendMode = SpriteBlendMode.normal;
 		this.#nineSlice = Rect.zero();
+		this.#nineSliceScale = 1;
 		super.setColor(Color.transparent());
 	}
 
@@ -210,13 +213,14 @@ export class Sprite extends Paint {
 		const spriteBlendMode = this.getSpriteBlendMode();
 		const spriteDrawMode = this.getSpriteDrawMode();
 
-		// 슬라이스드 모드에서 컨텐츠 크기가 나인슬라이스 경계 합보다 작으면 출력 안 함.
+		// 슬라이스드 모드에서 컨텐츠 크기가 배율을 곱한 나인슬라이스 경계 합보다 작으면 출력 안 함.
 		if (spriteDrawMode === SpriteDrawMode.sliced) {
 			const nineSlice = this.getNineSlice();
-			const left = nineSlice.position.x;
-			const top = nineSlice.position.y;
-			const right = nineSlice.size.x;
-			const bottom = nineSlice.size.y;
+			const nineSliceScale = this.getNineSliceScale();
+			const left = nineSlice.position.x * nineSliceScale;
+			const top = nineSlice.position.y * nineSliceScale;
+			const right = nineSlice.size.x * nineSliceScale;
+			const bottom = nineSlice.size.y * nineSliceScale;
 			if (contentSize.x < left + right || contentSize.y < top + bottom) {
 				return;
 			}
@@ -254,7 +258,7 @@ export class Sprite extends Paint {
 			case SpriteDrawMode.sliced: {
 					// 그림 영역 조각이 있으면 그 조각 안에서 아홉 조각. (아틀라스 프레임, 비었으면 그림 전체)
 					const nineSlice = this.getNineSlice();
-					graphic.drawImageWithImageRectAndNineSlice(image, position, contentSize, this.getImageRect(), nineSlice);
+					graphic.drawImageWithImageRectAndNineSliceScale(image, position, contentSize, this.getImageRect(), nineSlice, this.getNineSliceScale());
 					break;
 				}
 			case SpriteDrawMode.tiled: {
@@ -319,7 +323,7 @@ export class Sprite extends Paint {
 	}
 
 	//==============================================================================
-	// 그리기 입력을 기하 캐시 열쇠에 적기. (그림과 그 크기, 색, 뒤집기, 그리기 꼴, 섞기, 그림 사각형, 나인 슬라이스, 모서리 반지름, 내용 크기, 그러데이션)
+	// 그리기 입력을 기하 캐시 열쇠에 적기. (그림과 그 크기, 색, 뒤집기, 그리기 꼴, 섞기, 그림 사각형, 나인 슬라이스와 그 배율, 모서리 반지름, 내용 크기, 그러데이션)
 	// - 그림 크기도 적어, 받는 중이던 그림이 다 받아지면 다시 셈한다.
 	// - draw 를 덮어쓴 하위 클래스는 무엇을 읽는지 모르므로 false. (그 클래스가 이 함수도 덮어써 알린다)
 	//==============================================================================
@@ -371,6 +375,7 @@ export class Sprite extends Paint {
 			geometryKey.add(nineSlice.size.x);
 			geometryKey.add(nineSlice.size.y);
 		}
+		geometryKey.add(this.getNineSliceScale());
 		const contentSize = geometryKeyContentSize;
 		if (typeof node.copyContentSizeTo === "function") {
 			node.copyContentSizeTo(contentSize);
@@ -467,6 +472,56 @@ export class Sprite extends Paint {
 	 */
 	getNineSlice() {
 		return this.#nineSlice;
+	}
+
+	//==============================================================================
+	// 나인슬라이스 테두리 배율 설정. (고해상도로 만든 판 그림의 테두리를 화면에서 줄이거나 늘린다)
+	// - 테두리의 그릴 두께는 그림에서의 두께에 배율을 곱한 값이다. (유니티 Image 의 pixelsPerUnitMultiplier 와는 역수)
+	// - 내용 크기가 배율을 곱한 두께의 합보다 작으면 그리지 않는다.
+	//==============================================================================
+	/**
+	 * @param { number } nineSliceScale 테두리 배율. ("sliced" 에서 쓴다, 1 이면 그림의 픽셀 그대로, 0.5 면 반 두께, 0 이하는 0 이고 테두리 없이 가운데만 늘려 그린다, 유한한 수가 아니면 무시한다, 처음 1)
+	 * @example <caption>두 배 크기로 만든 판 그림의 테두리를 반으로 줄여 그리기</caption>
+	 * import { Engine, EngineConfiguration, Scene, Vector2, Rect, WorldNode, Sprite, ImageAsset } from "./build/vanilla.js";
+	 *
+	 * class MainScene extends Scene {
+	 * 	async load(engine) {
+	 * 		await super.load(engine);
+	 * 		const imageAsset = new ImageAsset();
+	 * 		await imageAsset.load("assets/icons/icon.png");
+	 * 		const panelNode = new WorldNode();
+	 * 		panelNode.setContentSize(Vector2.create(300, 120));
+	 * 		panelNode.setLocalPosition(Vector2.create(320, 180));
+	 * 		const sprite = panelNode.addComponent(Sprite);
+	 * 		sprite.setImage(imageAsset);
+	 * 		sprite.setSpriteDrawMode("sliced");
+	 * 		sprite.setNineSlice(Rect.create(40, 40, 40, 40));
+	 * 		sprite.setNineSliceScale(0.5);
+	 * 		const root = this.getRoot();
+	 * 		root.addChild(panelNode);
+	 * 	}
+	 * }
+	 *
+	 * const engineConfiguration = new EngineConfiguration();
+	 * engineConfiguration.referenceResolutionSize = Vector2.create(640, 360);
+	 * const engine = new Engine(engineConfiguration);
+	 * engine.run(new MainScene());
+	 */
+	setNineSliceScale(nineSliceScale) {
+		if (!System.Number.isFinite(nineSliceScale)) {
+			return;
+		}
+		this.#nineSliceScale = Math.max(nineSliceScale, 0);
+	}
+
+	//==============================================================================
+	// 나인슬라이스 테두리 배율 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 테두리 배율. (처음 1)
+	 */
+	getNineSliceScale() {
+		return this.#nineSliceScale;
 	}
 
 	//==============================================================================

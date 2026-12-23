@@ -295,6 +295,58 @@ export class UIImageView extends UIView {
 			this.#sprite.setNineSlice(nineSlice);
 		}
 	}
+
+	//==============================================================================
+	// 나인패치 테두리 배율 설정. (고해상도로 만든 판 그림의 테두리를 화면에서 줄이거나 늘린다)
+	//==============================================================================
+	/**
+	 * @param { number } nineSliceScale 테두리 배율. (sliced 모드에서 쓴다, 1 이면 그림의 픽셀 그대로, 0.5 면 반 두께, 0 이하는 0 이고 테두리 없이 가운데만 늘려 그린다, 유한한 수가 아니면 무시한다, 처음 1)
+	 * @example <caption>늘려도 귀퉁이가 그대로인 판의 테두리를 반 두께로 그리기</caption>
+	 * import { Engine, EngineConfiguration, UIScene, UIImageView, ImageAsset, WorldNode, Pivot, Vector2, Rect } from "./build/vanilla.js";
+	 *
+	 * class MainScene extends UIScene {
+	 * 	constructor() {
+	 * 		super();
+	 * 		this.setLoadingMinDurationMs(0);
+	 * 		this.imageAsset = null;
+	 * 	}
+	 *
+	 * 	async loadAssets() {
+	 * 		await super.loadAssets();
+	 * 		const imageAsset = new ImageAsset();
+	 * 		await imageAsset.load("assets/icons/icon.png");
+	 * 		this.imageAsset = imageAsset;
+	 * 	}
+	 *
+	 * 	initialize(engine) {
+	 * 		super.initialize(engine);
+	 * 		const panelNode = new WorldNode();
+	 * 		panelNode.setPivot(Pivot.topLeft);
+	 * 		panelNode.setAnchor(Pivot.topLeft);
+	 * 		panelNode.setLocalPosition(Vector2.create(40, 40));
+	 * 		panelNode.setContentSize(Vector2.create(400, 160));
+	 * 		const imageView = panelNode.addComponent(UIImageView);
+	 * 		imageView.setImage(this.imageAsset);
+	 * 		imageView.setDrawMode("sliced");
+	 * 		imageView.setNineSlice(Rect.create(64, 64, 64, 64));
+	 * 		imageView.setNineSliceScale(0.5);
+	 * 		const root = this.getRoot();
+	 * 		root.addChild(panelNode);
+	 * 	}
+	 * }
+	 *
+	 * const engineConfiguration = new EngineConfiguration();
+	 * engineConfiguration.canvasId = "mainCanvas";
+	 * engineConfiguration.referenceResolutionSize = Vector2.create(640, 360);
+	 * engineConfiguration.autoResizeOnWindowResize = true;
+	 * const engine = new Engine(engineConfiguration);
+	 * engine.run(new MainScene());
+	 */
+	setNineSliceScale(nineSliceScale) {
+		if (this.#sprite && typeof this.#sprite.setNineSliceScale === "function") {
+			this.#sprite.setNineSliceScale(nineSliceScale);
+		}
+	}
 }
 
 

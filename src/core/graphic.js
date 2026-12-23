@@ -805,6 +805,23 @@ function writePolylineMiter(previousPosition, position, nextPosition, halfSize) 
 	return true;
 }
 
+//==============================================================================
+// 나인 슬라이스 테두리의 그릴 두께. (그림의 두께에 배율을 곱한 값)
+// - 곱한 값을 32 비트 소수로 줄인다. 정수인 판 자리에 더하고 빼도 셈 오차가 없어, 이웃한 조각의 경계가 어떤 배율에서도 정확히 같은 수가 된다.
+// - 배율이 1 이면 받은 두께 그대로다.
+//==============================================================================
+/**
+ * @param { number } thickness 그림에서의 테두리 두께. (픽셀)
+ * @param { number } nineSliceScale 테두리 배율.
+ * @returns { number } 그릴 두께.
+ */
+function scaleNineSliceThickness(thickness, nineSliceScale) {
+	if (nineSliceScale === 1) {
+		return thickness;
+	}
+	return System.Math.fround(thickness * nineSliceScale);
+}
+
 // 라운드 사각형 경로 좌표를 적어 두고 고쳐 쓰는 칸. (x, y 차례)
 const ROUND_RECT_POSITION_DATA = new System.Float64Array(ROUND_RECT_MAXIMUM_POSITION_COUNT * 2);
 // 둥근 흐림 판 가리기의 덮임이 0 이 되는 화소 거리. (덮임 1 - smoothstep(-0.75, 0.75, 거리), 이 거리 이상인 화소는 깔지 않는다)
@@ -6867,6 +6884,46 @@ export class Graphic extends Object {
 	 * engine.run(new MainScene());
 	 */
 	drawImageWithImageRectAndNineSlice(image, position, size, imageRect, nineSlice) {
+		this.drawImageWithImageRectAndNineSliceScale(image, position, size, imageRect, nineSlice, 1);
+	}
+
+	//==============================================================================
+	// 테두리 배율을 주어 그림 조각 안에서 이미지 나인패치 출력. (고해상도로 만든 판 그림의 테두리를 화면에서 줄이거나 늘린다)
+	// - 테두리의 그릴 두께는 그림에서의 두께에 배율을 곱한 값이다. 배율 1 은 drawImageWithImageRectAndNineSlice 와 같다.
+	//   (CSS 의 border-image-width 를 border-image-slice 의 몇 배로 둔 것과 같고, 유니티 Image 의 pixelsPerUnitMultiplier 와는 역수다)
+	// - 이웃한 조각은 어떤 배율에서도 같은 경계를 나눠 가져 틈도 겹침도 없다.
+	// - setFillColor() Not Supported.
+	//==============================================================================
+	/**
+	 * @param { HTMLImageElement | HTMLCanvasElement } image 그릴 그림.
+	 * @param { Vector2 } position 그릴 왼쪽 위. (내림한다)
+	 * @param { Vector2 } size 그릴 크기. (올림한다, 배율을 곱한 경계 두께 합보다 작으면 그 합)
+	 * @param { Rect | null } imageRect 그림 안의 조각. (픽셀, 그림 왼쪽 위 기준, null 이거나 비었으면 그림 전체)
+	 * @param { Rect } nineSlice 나인 슬라이스 경계. (position.x 왼쪽, position.y 위, size.x 오른쪽, size.y 아래 두께, 조각의 픽셀)
+	 * @param { number } nineSliceScale 테두리 배율. (1 이면 그림의 픽셀 그대로, 0.5 면 반 두께, 0 이하면 테두리 없이 가운데만 늘려 그린다, 유한한 수가 아니면 1)
+	 * @example <caption>그림의 (200, 0, 200, 200) 조각을 테두리 40 픽셀을 20 픽셀로 줄여 400x120 으로 늘리기</caption>
+	 * import { Engine, EngineConfiguration, Scene, Vector2, Rect, ImageAsset } from "./build/vanilla.js";
+	 *
+	 * class MainScene extends Scene {
+	 * 	async load(engine) {
+	 * 		await super.load(engine);
+	 * 		this.imageAsset = new ImageAsset();
+	 * 		await this.imageAsset.load("examples/assets/spritesheet.png");
+	 * 	}
+	 *
+	 * 	draw(graphic) {
+	 * 		super.draw(graphic);
+	 * 		const image = this.imageAsset.image;
+	 * 		graphic.drawImageWithImageRectAndNineSliceScale(image, Vector2.create(120, 120), Vector2.create(400, 120), Rect.create(200, 0, 200, 200), Rect.create(40, 40, 40, 40), 0.5);
+	 * 	}
+	 * }
+	 *
+	 * const engineConfiguration = new EngineConfiguration();
+	 * engineConfiguration.referenceResolutionSize = Vector2.create(640, 360);
+	 * const engine = new Engine(engineConfiguration);
+	 * engine.run(new MainScene());
+	 */
+	drawImageWithImageRectAndNineSliceScale(image, position, size, imageRect, nineSlice, nineSliceScale) {
 		const isWholeImage = imageRect === null || imageRect === undefined || imageRect.isZero();
 		const sx = isWholeImage ? 0 : imageRect.position.x;
 		const sy = isWholeImage ? 0 : imageRect.position.y;
@@ -6879,9 +6936,16 @@ export class Graphic extends Object {
 		const right = nineSlice.size.x;
 		const bottom = nineSlice.size.y;
 
+		// 테두리의 그릴 두께.
+		const borderScale = System.Number.isFinite(nineSliceScale) ? Math.max(nineSliceScale, 0) : 1;
+		const drawnLeft = scaleNineSliceThickness(left, borderScale);
+		const drawnTop = scaleNineSliceThickness(top, borderScale);
+		const drawnRight = scaleNineSliceThickness(right, borderScale);
+		const drawnBottom = scaleNineSliceThickness(bottom, borderScale);
+
 		// 최소 사이즈 제한 적용.
-		const dw = Math.max(Math.ceil(size.x), left + right);
-		const dh = Math.max(Math.ceil(size.y), top + bottom);
+		const dw = Math.max(Math.ceil(size.x), drawnLeft + drawnRight);
+		const dh = Math.max(Math.ceil(size.y), drawnTop + drawnBottom);
 
 		const hasHorizontal = left > 0 || right > 0;
 		const hasVertical = top > 0 || bottom > 0;
@@ -6889,8 +6953,8 @@ export class Graphic extends Object {
 		// 이웃한 조각은 같은 경계를 나눠 갖는다. (겹치면 비치는 그림의 이음매가 두 번 칠해진다)
 		const sourceXList = hasHorizontal ? [sx, sx + left, sx + sw - right, sx + sw] : [sx, sx + sw];
 		const sourceYList = hasVertical ? [sy, sy + top, sy + sh - bottom, sy + sh] : [sy, sy + sh];
-		const destinationXList = hasHorizontal ? [dx, dx + left, dx + dw - right, dx + dw] : [dx, dx + dw];
-		const destinationYList = hasVertical ? [dy, dy + top, dy + dh - bottom, dy + dh] : [dy, dy + dh];
+		const destinationXList = hasHorizontal ? [dx, dx + drawnLeft, dx + dw - drawnRight, dx + dw] : [dx, dx + dw];
+		const destinationYList = hasVertical ? [dy, dy + drawnTop, dy + dh - drawnBottom, dy + dh] : [dy, dy + dh];
 		for (let rowIndex = 0; rowIndex < destinationYList.length - 1; ++rowIndex) {
 			const sourceHeight = sourceYList[rowIndex + 1] - sourceYList[rowIndex];
 			const destinationHeight = destinationYList[rowIndex + 1] - destinationYList[rowIndex];
