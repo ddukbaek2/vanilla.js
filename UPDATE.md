@@ -5,6 +5,7 @@
 ## 새 기능
 
 - 플랫폼 서비스: 출시처와 기기의 계정, 도전 과제, 클라우드 세이브를 PlatformService 하나로 쓴다. Engine.setPlatformService, removePlatformService, getPlatformService 로 끼우고 꺼낸다. 하지 않는 일은 PlatformServiceError(kind 는 PlatformServiceErrorKind.notSupported)로 거절한다. 출시처 SDK 를 부르는 하위 클래스는 게임이나 플랫폼 묶음이 짓는다.
+- 거리장 글자(TextRenderMode.distanceField)의 획 굵기와 가장자리 부드러움을 조절한다. Graphic, Text, RichText, UILabel 에 setTextWeight, getTextWeight, setTextSoftness, getTextSoftness 를 더했다. 값은 글자 크기에 대한 비율이라 크기와 화면 배율이 달라도 같은 느낌이다(굵기 0.05 면 획이 글자 크기의 5% 만큼 굵어지고 음수면 가늘어진다, 부드러움 0.05 면 가장자리가 그만큼 더 번진다). Graphic 의 처음 값은 0 이라 화면은 전과 같고, 컴포넌트의 처음 값은 null 이라 Graphic 값을 따른다. 바깥선은 글자와 같이 밖으로 나가 보이는 폭이 그대로다. 정점에 싣는 값이라 글자마다 달라도 한 묶음으로 나가고, 값을 움직여도 다시 굽지 않는다. 거리장이 담는 거리를 넘는 값은 한계에서 멈추고(굵기를 먼저 걸고 남은 거리만 부드럽게), 구운 글자(bitmap)에는 걸리지 않는다.
 
 ## 고친 것
 

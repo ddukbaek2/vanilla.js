@@ -455,6 +455,23 @@ export class TextStringTextureCache extends Object {
 	 * @returns { number } 굽는 배율. (글꼴 글에 픽셀 크기가 없거나 배율이 0 이면 0, 거리장으로 굽지 못한다)
 	 */
 	calculateDistanceFieldScale(fontString, maximumScale) {
+		const fontPixelSize = this.readFontPixelSize(fontString);
+		const deviceFontSize = fontPixelSize * maximumScale;
+		if (!(deviceFontSize > 0)) {
+			return 0;
+		}
+		return (selectDistanceFieldFontSize(deviceFontSize) * DISTANCE_FIELD_SAMPLE_SCALE) / fontPixelSize;
+	}
+
+	//==============================================================================
+	// 글꼴 글의 글자 크기 읽기. (한 번 읽은 글꼴 글은 기억한다)
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { string } fontString 글꼴 글.
+	 * @returns { number } 글자 크기. (픽셀, 글꼴 글에 픽셀 크기가 없으면 0)
+	 */
+	readFontPixelSize(fontString) {
 		let fontPixelSize = this.#fontPixelSizes.get(fontString);
 		if (fontPixelSize === undefined) {
 			const fontSizeMatch = fontString.match(FONT_PIXEL_SIZE_PATTERN);
@@ -464,11 +481,7 @@ export class TextStringTextureCache extends Object {
 			}
 			this.#fontPixelSizes.set(fontString, fontPixelSize);
 		}
-		const deviceFontSize = fontPixelSize * maximumScale;
-		if (!(deviceFontSize > 0)) {
-			return 0;
-		}
-		return (selectDistanceFieldFontSize(deviceFontSize) * DISTANCE_FIELD_SAMPLE_SCALE) / fontPixelSize;
+		return fontPixelSize;
 	}
 
 	//==============================================================================
@@ -479,6 +492,7 @@ export class TextStringTextureCache extends Object {
 	//   그 사각형 왼쪽 위 기준의 글리프 사각형(glyphTextures, glyphRects 의 왼, 위, 오른, 아래, u0, v0, u1, v1 여덟 값씩)을 준다.
 	// - isDistanceField: 거리장으로 구울지. (scale 은 calculateDistanceFieldScale 의 값) 엔트리의 glyphDistanceRanges 에 글리프마다 거리장이 담는 거리를
 	//   텍스처 좌표로 적은 (가로, 세로) 두 값씩을 준다. (제 색을 가진 글리프는 0, 0. 거리장이 아닌 엔트리는 null)
+	//   fontDistanceRange 는 글자 크기만큼의 거리를 거리장 값으로 적은 것이다. (글자 크기에 대한 비율로 적은 굵기와 부드러움을 거리장 값으로 바꿀 때 곱한다, 거리장이 아니면 0)
 	//==============================================================================
 	/**
 	 * @param { string } mode
@@ -800,6 +814,7 @@ export class TextStringTextureCache extends Object {
 			glyphTextures: glyphTextures,
 			glyphRects: glyphRects,
 			glyphDistanceRanges: glyphDistanceRanges,
+			fontDistanceRange: isDistanceField ? (this.readFontPixelSize(fontString) * scale) / (DISTANCE_FIELD_SAMPLE_SCALE * DISTANCE_FIELD_SPREAD * 2) : 0,
 			atlasPages: atlasPages,
 			quadWidth: bakeWidth / scale,
 			quadHeight: bakeHeight / scale,

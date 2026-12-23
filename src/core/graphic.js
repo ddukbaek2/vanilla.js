@@ -27,18 +27,23 @@ import * as Math from "../base/math.js";
 //==============================================================================
 // 전역 상수 목록.
 //==============================================================================
-// 거리장 글자를 뜻하는 틴트 알파. (셰이더는 -1.5 보다 작은지로 가른다. -1 은 묶음 셰이더의 정점 색 쿼드)
+// 거리장 글자를 뜻하는 틴트 알파. (셰이더는 -1.5 보다 작은지로 가른다. -1 은 묶음 셰이더의 정점 색 쿼드. 가장자리를 더 부드럽게 하는 폭은 여기서 뺀다)
 const DISTANCE_FIELD_TINT_ALPHA = -2;
 
 // 거리장 글자의 덮인 정도 함수. (기본, 묶음, 셰이더 섞기 프래그먼트 셰이더가 같이 쓴다, 러스트 판과 같은 글)
-// - distanceValue 는 거리장 텍셀 값(윤곽이 0.5), distanceRange 는 0 에서 1 까지의 거리를 텍스처 좌표로 적은 것이다.
-// - 화면 화소 하나가 거리장에서 얼마인지를 텍스처 좌표의 미분으로 셈해(넓이의 제곱근이라 회전해도 같다), 윤곽 둘레 화소 하나 폭으로 가장자리를 세운다.
-const DISTANCE_FIELD_FUNCTION_SOURCE = `float calculateDistanceFieldCoverage(float distanceValue, vec2 distanceRange, vec2 horizontalDelta, vec2 verticalDelta) {
-	vec2 horizontalStep = horizontalDelta / distanceRange;
-	vec2 verticalStep = verticalDelta / distanceRange;
-	float pixelStep = sqrt(abs(horizontalStep.x * verticalStep.y - horizontalStep.y * verticalStep.x));
-	float screenRange = 1.0 / clamp(pixelStep, 0.0001, 1.0);
-	return clamp((distanceValue - 0.5) * screenRange + 0.5, 0.0, 1.0);
+// - distanceValue 는 거리장 텍셀 값(윤곽이 0.5), distanceParameter 는 틴트 자리에 실은 네 값이다. (writeDistanceFieldTextQuads)
+//   빨강과 초록은 0 에서 1 까지의 거리를 텍스처 좌표로 적은 것, 파랑은 가장자리를 바깥으로 옮기는 거리, 알파는 -2 에서 부드러운 폭을 뺀 것. (둘 다 거리장 값)
+// - 화면 화소 하나가 거리장에서 얼마인지를 텍스처 좌표의 미분으로 셈해(넓이의 제곱근이라 회전해도 같다), 옮긴 윤곽 둘레 화소 하나와 부드러운 폭으로 가장자리를 세운다.
+// - 가장자리 폭의 바깥 끝이 거리장이 담는 거리를 넘으면 칸이 네모로 드러난다. 그래서 옮기는 거리를 먼저 그 안으로 자르고, 부드러운 폭은 남은 거리까지만 쓴다.
+const DISTANCE_FIELD_FUNCTION_SOURCE = `float calculateDistanceFieldCoverage(float distanceValue, vec4 distanceParameter, vec2 horizontalDelta, vec2 verticalDelta) {
+	vec2 horizontalStep = horizontalDelta / distanceParameter.rg;
+	vec2 verticalStep = verticalDelta / distanceParameter.rg;
+	float pixelStep = clamp(sqrt(abs(horizontalStep.x * verticalStep.y - horizontalStep.y * verticalStep.x)), 0.0001, 1.0);
+	float offsetLimit = 0.5 - pixelStep * 0.5;
+	float edgeOffset = clamp(distanceParameter.b, -offsetLimit, offsetLimit);
+	float softness = max(-2.0 - distanceParameter.a, 0.0);
+	float screenRange = 1.0 / min(pixelStep + softness, 1.0 - abs(edgeOffset) * 2.0);
+	return clamp((distanceValue - 0.5 + edgeOffset) * screenRange + 0.5, 0.0, 1.0);
 }
 `;
 
@@ -60,7 +65,7 @@ void main() {
 // - 단색 도형은 1x1 흰색 텍스처를 바인드해 같은 경로로 처리한다.
 // - tintColor 는 이미지 실루엣(알파) 안쪽에만 색을 덮는 틴트. (alpha 0 이면 비활성)
 // - textureLodBias 는 밉맵 단계를 고를 때 더하는 값. (setImageMipmapBias, 음수면 더 큰 단계를 골라 또렷해진다)
-// - tintColor 의 알파가 -2 면 거리장 글자다. (DISTANCE_FIELD_FUNCTION_SOURCE, 빨강과 초록 칸은 거리장이 담는 거리, 틴트는 mainColor 에 미리 곱해 둔다)
+// - tintColor 의 알파가 -2 이하면 거리장 글자다. (네 칸의 뜻은 DISTANCE_FIELD_FUNCTION_SOURCE, 틴트는 mainColor 에 미리 곱해 둔다)
 const FRAGMENTSHADER_SOURCE = `#version 300 es
 precision highp float;
 in vec2 fragmentTextureCoordinate;
@@ -77,7 +82,7 @@ void main() {
 	vec2 verticalDelta = dFdy(fragmentTextureCoordinate);
 	vec3 tintedColor = mix(textureColor.rgb, tintColor.rgb * textureColor.a, tintColor.a);
 	if (tintColor.a < -1.5) {
-		textureColor = vec4(calculateDistanceFieldCoverage(textureColor.a, tintColor.rg, horizontalDelta, verticalDelta));
+		textureColor = vec4(calculateDistanceFieldCoverage(textureColor.a, tintColor, horizontalDelta, verticalDelta));
 		tintedColor = textureColor.rgb;
 	}
 	float finalAlpha = textureColor.a * mainColor.a * globalAlpha;
@@ -374,7 +379,7 @@ void main() {
 // - 텍스처는 칸 수만큼의 샘플러 배열에 묶고 칸 번호로 고른다. (GLSL ES 3.00 은 샘플러 배열을 상수로만 짚을 수 있어 칸마다 갈래를 둔다, PixiJS 와 같은 꼴)
 // - 자르기는 화소 가운데(gl_FragCoord)를 디바이스 픽셀로 옮겨 사각형 [왼쪽, 오른쪽) x [위, 아래) 밖이면 버린다. (스텐실에 사각형을 그려 자른 것과 화소까지 같다)
 // - 틴트 알파가 -1 인 정점은 정점 색 쿼드(drawColoredQuads)다. 정점 색은 곱하지 않은 색 그대로, 틴트 빨강 칸에 전역 알파를 싣고 파티클 셰이더와 같은 식으로 셈한다.
-// - 틴트 알파가 -2 인 정점은 거리장 글자다. 틴트 빨강과 초록 칸에 거리장이 담는 거리를 싣는다. (DISTANCE_FIELD_FUNCTION_SOURCE)
+// - 틴트 알파가 -2 이하인 정점은 거리장 글자다. 틴트 네 칸에 거리장이 담는 거리와 굵기, 부드러움을 싣는다. (DISTANCE_FIELD_FUNCTION_SOURCE)
 //==============================================================================
 function createBatchFragmentShaderSource(textureSlotCount) {
 	let textureSampleSource = "";
@@ -410,7 +415,7 @@ void main() {
 	}
 	vec4 textureColor = vec4(0.0);
 ${textureSampleSource}	if (fragmentTintColor.a < -1.5) {
-		outputColor = fragmentColor * calculateDistanceFieldCoverage(textureColor.a, fragmentTintColor.rg, horizontalDelta, verticalDelta);
+		outputColor = fragmentColor * calculateDistanceFieldCoverage(textureColor.a, fragmentTintColor, horizontalDelta, verticalDelta);
 		return;
 	}
 	if (fragmentParticleAlpha >= 0.0) {
@@ -594,7 +599,7 @@ void main() {
 	vec2 verticalDelta = dFdy(fragmentTextureCoordinate);
 	vec3 tintedColor = mix(textureColor.rgb, tintColor.rgb * textureColor.a, tintColor.a);
 	if (tintColor.a < -1.5) {
-		textureColor = vec4(calculateDistanceFieldCoverage(textureColor.a, tintColor.rg, horizontalDelta, verticalDelta));
+		textureColor = vec4(calculateDistanceFieldCoverage(textureColor.a, tintColor, horizontalDelta, verticalDelta));
 		tintedColor = textureColor.rgb;
 	}
 	float finalAlpha = textureColor.a * mainColor.a * globalAlpha;
@@ -986,6 +991,8 @@ function createGeometryCache() {
 		blendMode: "",
 		textDirection: "",
 		textRenderMode: "",
+		textWeight: 0,
+		textSoftness: 0,
 		isTextBakeScaleMoving: false,
 		hasTint: false,
 		tintRed: 0,
@@ -1002,6 +1009,8 @@ function createGeometryCache() {
 		endTextBaseline: "",
 		endTextDirection: "",
 		endTextRenderMode: "",
+		endTextWeight: 0,
+		endTextSoftness: 0,
 	};
 }
 
@@ -1033,6 +1042,8 @@ function acquireGeometryCommand(geometryCache, commandType) {
 			textDirection: "",
 			textAlign: "",
 			textBaseline: "",
+			textWeight: 0,
+			textSoftness: 0,
 			subAppendList: [],
 			subAppendCount: 0,
 		};
@@ -1255,7 +1266,9 @@ export class Graphic extends Object {
 	/** @private @type { string } */ #textBaseline;
 	/** @private @type { string } */ #textDirection;
 	/** @private @type { string } */ #textRenderMode; // 글자를 그리는 방식. (TextRenderMode 의 bitmap 이나 distanceField)
-	/** @private @type { Color } */ #distanceFieldTintColor; // 거리장 글자를 그리는 동안 틴트 자리에 거는 값. (빨강과 초록은 거리장이 담는 거리, 알파는 DISTANCE_FIELD_TINT_ALPHA)
+	/** @private @type { number } */ #textWeight; // 거리장 글자의 획 굵기에 더하는 폭. (글자 크기에 대한 비율, 0 이면 글꼴 그대로)
+	/** @private @type { number } */ #textSoftness; // 거리장 글자의 가장자리 폭에 더하는 폭. (글자 크기에 대한 비율, 0 이면 화소 하나 폭)
+	/** @private @type { Color } */ #distanceFieldTintColor; // 거리장 글자를 그리는 동안 틴트 자리에 거는 값. (네 칸의 뜻은 DISTANCE_FIELD_FUNCTION_SOURCE)
 	/** @private @type { Color } */ #distanceFieldColor; // 거리장 글자의 색. (글자 색에 틴트를 미리 셈한 것)
 	/** @private @type { object[] } */ #clipStack;
 	/** @private @type { object[] } */ #clipEntryPool; // 클립 영역 칸. (클립 깊이마다 하나씩 만들어 두고 고쳐 쓴다)
@@ -1514,6 +1527,8 @@ export class Graphic extends Object {
 		this.#textAlign = "start";
 		this.#textDirection = "inherit";
 		this.#textRenderMode = TextRenderMode.bitmap;
+		this.#textWeight = 0;
+		this.#textSoftness = 0;
 		this.#distanceFieldTintColor = new Color(0, 0, 0, DISTANCE_FIELD_TINT_ALPHA);
 		this.#distanceFieldColor = new Color(1, 1, 1, 1);
 		this.#textBaseline = "alphabetic";
@@ -1871,6 +1886,8 @@ export class Graphic extends Object {
 				textBaseline: "",
 				textDirection: "",
 				textRenderMode: "",
+				textWeight: 0,
+				textSoftness: 0,
 			};
 			this.#stateSnapshotPool.push(stateSnapshot);
 		}
@@ -1894,6 +1911,8 @@ export class Graphic extends Object {
 		stateSnapshot.textBaseline = this.#textBaseline;
 		stateSnapshot.textDirection = this.#textDirection;
 		stateSnapshot.textRenderMode = this.#textRenderMode;
+		stateSnapshot.textWeight = this.#textWeight;
+		stateSnapshot.textSoftness = this.#textSoftness;
 		this.#stateStack.push(stateSnapshot);
 	}
 
@@ -1919,6 +1938,8 @@ export class Graphic extends Object {
 		this.#textBaseline = stateSnapshot.textBaseline;
 		this.#textDirection = stateSnapshot.textDirection;
 		this.#textRenderMode = stateSnapshot.textRenderMode;
+		this.#textWeight = stateSnapshot.textWeight;
+		this.#textSoftness = stateSnapshot.textSoftness;
 		if (this.#blendMode !== stateSnapshot.blendMode) {
 			this.setBlendMode(stateSnapshot.blendMode);
 		}
@@ -4516,6 +4537,7 @@ export class Graphic extends Object {
 		const imageTintColor = this.#imageTintColor;
 		let isStateSame = isInputSame && geometryCache.isValid && geometryCache.generation === this.#geometryCacheGeneration;
 		isStateSame = isStateSame && geometryCache.blendMode === this.#blendMode && geometryCache.textDirection === this.#textDirection && geometryCache.textRenderMode === this.#textRenderMode && geometryCache.isTextBakeScaleMoving === this.#isTextBakeScaleMoving;
+		isStateSame = isStateSame && geometryCache.textWeight === this.#textWeight && geometryCache.textSoftness === this.#textSoftness;
 		isStateSame = isStateSame && geometryCache.matrixA === transformMatrix.a && geometryCache.matrixB === transformMatrix.b && geometryCache.matrixC === transformMatrix.c && geometryCache.matrixD === transformMatrix.d;
 		if (isStateSame) {
 			if (imageTintColor === null) {
@@ -4576,6 +4598,8 @@ export class Graphic extends Object {
 		geometryCache.blendMode = this.#blendMode;
 		geometryCache.textDirection = this.#textDirection;
 		geometryCache.textRenderMode = this.#textRenderMode;
+		geometryCache.textWeight = this.#textWeight;
+		geometryCache.textSoftness = this.#textSoftness;
 		geometryCache.isTextBakeScaleMoving = this.#isTextBakeScaleMoving;
 		geometryCache.hasTint = imageTintColor !== null;
 		if (imageTintColor !== null) {
@@ -4608,6 +4632,8 @@ export class Graphic extends Object {
 		geometryCache.endTextBaseline = this.#textBaseline;
 		geometryCache.endTextDirection = this.#textDirection;
 		geometryCache.endTextRenderMode = this.#textRenderMode;
+		geometryCache.endTextWeight = this.#textWeight;
+		geometryCache.endTextSoftness = this.#textSoftness;
 		geometryCache.isValid = true;
 	}
 
@@ -4627,6 +4653,8 @@ export class Graphic extends Object {
 		this.#textBaseline = geometryCache.endTextBaseline;
 		this.#textDirection = geometryCache.endTextDirection;
 		this.#textRenderMode = geometryCache.endTextRenderMode;
+		this.#textWeight = geometryCache.endTextWeight;
+		this.#textSoftness = geometryCache.endTextSoftness;
 	}
 
 	//==============================================================================
@@ -4664,6 +4692,8 @@ export class Graphic extends Object {
 		geometryCommand.textDirection = textDirection;
 		geometryCommand.textAlign = this.#textAlign;
 		geometryCommand.textBaseline = this.#textBaseline;
+		geometryCommand.textWeight = this.#textWeight;
+		geometryCommand.textSoftness = this.#textSoftness;
 		geometryCommand.tintColor = this.#imageTintColor ? this.#imageTintColor.clone() : null;
 		this.checkGeometryTranslatable(geometryCache);
 		return geometryCommand;
@@ -4871,6 +4901,8 @@ export class Graphic extends Object {
 				else {
 					this.#textAlign = geometryCommand.textAlign;
 					this.#textBaseline = geometryCommand.textBaseline;
+					this.#textWeight = geometryCommand.textWeight;
+					this.#textSoftness = geometryCommand.textSoftness;
 					this.writeTextEntryQuads(geometryCommand.entry, geometryCommand.positionX, geometryCommand.positionY, geometryCommand.color, geometryCommand.textDirection);
 				}
 			}
@@ -7276,6 +7308,112 @@ export class Graphic extends Object {
 	}
 
 	//==============================================================================
+	// 거리장 글자의 획 굵기 설정. (처음은 0, 이 뒤에 그리는 글부터 걸린다, 유니티 TextMeshPro 의 Face Dilate 자리)
+	// - 값은 획 굵기에 더하는 폭을 글자 크기에 대한 비율로 적은 것이다. 0.05 면 글자 크기의 5% 만큼 굵어지고(양옆이 반씩), 음수면 가늘어진다.
+	//   비율이라 글자 크기와 화면 배율이 달라도 같은 느낌이다. 보통 굵기와 굵은 글꼴의 차이가 0.05 쯤이다.
+	// - 거리장으로 그리는 글자에만 걸린다. TextRenderMode.bitmap 의 글자와 이모지처럼 제 색을 가진 글자는 그대로다.
+	// - 글자 사이와 줄바꿈은 바뀌지 않고 획만 바뀐다. 다시 굽지 않으므로 값을 프레임마다 움직여도 된다.
+	// - 바깥선(drawStrokeText)도 양옆으로 반씩 굵어진다. 글자 아래에 바깥선을 깐 글자는 바깥선이 글자와 함께 밖으로 나가 보이는 바깥선 폭이 그대로다.
+	//   음수로 바깥선 굵기의 반보다 많이 줄이면 글자와 바깥선 사이가 벌어진다.
+	// - 거리장이 담는 거리를 넘는 굵기는 한계에서 멈춘다. 굵기(부호 뺀 값)와 부드러움(setTextSoftness)을 더한 값의 한계는 화면에 그려지는 글자 크기가
+	//   16 픽셀이면 0.31, 32 픽셀이면 0.16, 64 픽셀이면 0.078, 128 픽셀이면 0.039 다. 0.036 까지는 어느 크기에서나 그대로 걸린다. (24 픽셀은 0.2, 48 픽셀은 0.1, 96 픽셀은 0.05)
+	// - pushState, popState 에 든다. 값을 따로 정하지 않은(null) 글자 컴포넌트가 이 값을 따른다.
+	//==============================================================================
+	/**
+	 * @param { number } textWeight 획 굵기에 더하는 폭. (글자 크기에 대한 비율, 유한한 수가 아니면 바꾸지 않는다)
+	 * @example <caption>거리장 글자를 조금 굵게 그리기</caption>
+	 * import { Engine, EngineConfiguration, Scene, Text, TextRenderMode, Vector2, WorldNode } from "./build/vanilla.js";
+	 *
+	 * class MainScene extends Scene {
+	 * 	async load(engine) {
+	 * 		await super.load(engine);
+	 * 		const graphic = engine.getGraphic();
+	 * 		graphic.setTextRenderMode(TextRenderMode.distanceField);
+	 * 		graphic.setTextWeight(0.03);
+	 * 		const labelNode = new WorldNode();
+	 * 		labelNode.setContentSize(Vector2.create(480, 80));
+	 * 		labelNode.setLocalPosition(Vector2.create(320, 180));
+	 * 		const text = labelNode.addComponent(Text);
+	 * 		text.setFontSize(32);
+	 * 		text.setText("A little heavier");
+	 * 		const root = this.getRoot();
+	 * 		root.addChild(labelNode);
+	 * 	}
+	 * }
+	 *
+	 * const engineConfiguration = new EngineConfiguration();
+	 * engineConfiguration.referenceResolutionSize = Vector2.create(640, 360);
+	 * const engine = new Engine(engineConfiguration);
+	 * engine.run(new MainScene());
+	 */
+	setTextWeight(textWeight) {
+		if (System.Number.isFinite(textWeight)) {
+			this.#textWeight = textWeight;
+		}
+	}
+
+	//==============================================================================
+	// 거리장 글자의 획 굵기 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 획 굵기에 더하는 폭. (글자 크기에 대한 비율)
+	 */
+	getTextWeight() {
+		return this.#textWeight;
+	}
+
+	//==============================================================================
+	// 거리장 글자의 가장자리 부드러움 설정. (처음은 0, 이 뒤에 그리는 글부터 걸린다, 유니티 TextMeshPro 의 Softness 자리)
+	// - 값은 가장자리가 비쳤다가 차오르는 폭에 더하는 폭을 글자 크기에 대한 비율로 적은 것이다. 0 이면 화면 화소 하나 폭으로 또렷하고,
+	//   0.05 면 글자 크기의 5% 만큼 더 넓게 번진다. 가장자리의 가운데(반쯤 비치는 자리)는 움직이지 않아 획 굵기는 그대로다.
+	// - 폭이 획 굵기를 넘으면 획의 한가운데도 다 차지 않아 옅어진다.
+	// - 거리장으로 그리는 글자에만 걸리고 바깥선(drawStrokeText)에도 걸린다. 다시 굽지 않으므로 값을 프레임마다 움직여도 된다.
+	// - 거리장이 담는 거리를 넘는 폭은 한계에서 멈춘다. 굵기를 먼저 걸고 남은 거리까지만 부드러워진다. (한계는 setTextWeight 에 적은 값)
+	// - pushState, popState 에 든다. 값을 따로 정하지 않은(null) 글자 컴포넌트가 이 값을 따른다.
+	//==============================================================================
+	/**
+	 * @param { number } textSoftness 가장자리 폭에 더하는 폭. (글자 크기에 대한 비율, 음수는 0 으로, 유한한 수가 아니면 바꾸지 않는다)
+	 * @example <caption>부드러운 그림자를 깔고 또렷한 글자를 얹기</caption>
+	 * import { Engine, EngineConfiguration, Scene, TextRenderMode, Vector2 } from "./build/vanilla.js";
+	 *
+	 * class MainScene extends Scene {
+	 * 	draw(graphic) {
+	 * 		super.draw(graphic);
+	 * 		graphic.pushState();
+	 * 		graphic.setTextRenderMode(TextRenderMode.distanceField);
+	 * 		graphic.setFontString("bold 40px default");
+	 * 		graphic.setTextSoftness(0.08);
+	 * 		graphic.setFillColor("#3060c0");
+	 * 		graphic.drawFillText("Soft shadow", 63, 183);
+	 * 		graphic.setTextSoftness(0);
+	 * 		graphic.setFillColor("#ffffff");
+	 * 		graphic.drawFillText("Soft shadow", 60, 180);
+	 * 		graphic.popState();
+	 * 	}
+	 * }
+	 *
+	 * const engineConfiguration = new EngineConfiguration();
+	 * engineConfiguration.referenceResolutionSize = Vector2.create(640, 360);
+	 * const engine = new Engine(engineConfiguration);
+	 * engine.run(new MainScene());
+	 */
+	setTextSoftness(textSoftness) {
+		if (System.Number.isFinite(textSoftness)) {
+			this.#textSoftness = Math.max(textSoftness, 0);
+		}
+	}
+
+	//==============================================================================
+	// 거리장 글자의 가장자리 부드러움 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 가장자리 폭에 더하는 폭. (글자 크기에 대한 비율)
+	 */
+	getTextSoftness() {
+		return this.#textSoftness;
+	}
+
+	//==============================================================================
 	// 텍스트 베이크 스케일 계산. (현재 변환 행렬 기반, 양자화 단위는 setTextBakeScaleStep)
 	//==============================================================================
 	/**
@@ -7398,7 +7536,8 @@ export class Graphic extends Object {
 
 	//==============================================================================
 	// 거리장 글 엔트리의 글리프 쿼드를 그리기. (writeTextEntryQuads 가 자리를 셈한 뒤 부른다)
-	// - 거리장 장의 글리프는 틴트 자리에 거리장이 담는 거리를 걸고, 원래 틴트는 글자 색에 미리 셈해 그린다. (흰 글자에 틴트를 섞은 것과 같은 식)
+	// - 거리장 장의 글리프는 틴트 자리에 거리장이 담는 거리와 굵기, 부드러움을 걸고, 원래 틴트는 글자 색에 미리 셈해 그린다. (흰 글자에 틴트를 섞은 것과 같은 식)
+	// - 굵기와 부드러움은 정점에 싣는 값이라 글자마다 달라도 한 묶음으로 나가고, 바뀌어도 다시 굽지 않는다. 굵기는 획의 양옆이 반씩 나눠 가진다.
 	// - 제 색을 가진 글리프(담는 거리가 0)는 그림과 같은 길로 그린다.
 	//==============================================================================
 	/**
@@ -7417,6 +7556,8 @@ export class Graphic extends Object {
 		distanceFieldColor.green = drawColor.green * (imageTintColor ? 1 + (imageTintColor.green - 1) * tintAlpha : 1);
 		distanceFieldColor.blue = drawColor.blue * (imageTintColor ? 1 + (imageTintColor.blue - 1) * tintAlpha : 1);
 		distanceFieldColor.alpha = drawColor.alpha;
+		distanceFieldTintColor.blue = this.#textWeight * 0.5 * entry.fontDistanceRange;
+		distanceFieldTintColor.alpha = DISTANCE_FIELD_TINT_ALPHA - this.#textSoftness * entry.fontDistanceRange;
 
 		const glyphTextures = entry.glyphTextures;
 		const glyphRects = entry.glyphRects;
