@@ -37,6 +37,7 @@ function readJsonNumbers(values) {
 // - 물체는 isLightmapStatic 을 켠 것만 든다. (그리기 꼴을 그대로 주면 된다) 들지 않은 물체는 빛을 막지도 튕기지도 않는다.
 // - 모형은 MeshBuilder.readArrays 의 배열이나 glTF 파일(.glb)이다. 두 번째 UV 가 없으면 도구가 펼친다.
 // - 재질은 LitMaterial 의 바탕색, 금속, 거칠기, 빛남을 읽는다. 툰은 바탕색을 그대로 튕긴다. 텍스처는 GPU 에서 되읽지 않으니 파일 이름으로 준다. (baseColorTextureFile, emissiveTextureFile)
+// - 매끈하게 이어진 면을 라이트맵 UV 조각 둘이 나눠 가진 모서리는 도구가 밝기를 맞춘다. 물체마다 stitchesLightmapSeams 로 끈다. (유니티의 Stitch Seams)
 // - 빛은 LightEnvironment 에서 읽는다. LightBakeMode.realtime 인 빛은 굽지 않는다. 환경맵은 구면 조화 함수로 옮기고, 또렷한 하늘을 구우려면 .hdr 파일 이름을 준다. (setEnvironmentFile)
 // - 빛의 단위는 장면 빛과 같다. 빛 꼴이 ÷π(energyNormalized)면 setEnergyNormalized 를 켠다.
 // - 자료의 파일 이름은 자료 파일이 든 폴더에서의 자리다.
@@ -146,7 +147,7 @@ export class LightBakeScene extends Object {
 	 * @param { string } meshName - addMesh 나 addMeshFile 의 이름.
 	 * @param { Matrix4 } modelMatrix - 모형 행렬. (월드)
 	 * @param { object } [options] - 그리기 꼴. (isLightmapStatic, material, worldOffset 을 읽는다) 굽기에만 쓰는 칸은
-	 *   lightmapScale(텍셀 수의 배, 기본 1), receivesLightmap(라이트맵 자리를 받을지, 거짓이면 막고 튕기기만 한다, 기본 참), baseColorTextureFile 과 emissiveTextureFile(그림 파일), isDoubleSided(뒷면도 면인지, 기본은 재질의 면 버리기를 끈 것)이다.
+	 *   lightmapScale(텍셀 수의 배, 기본 1), receivesLightmap(라이트맵 자리를 받을지, 거짓이면 막고 튕기기만 한다, 기본 참), stitchesLightmapSeams(매끈하게 이어진 면을 UV 조각 둘이 나눠 가진 모서리의 밝기를 맞출지, 유니티의 Stitch Seams, 기본 참), baseColorTextureFile 과 emissiveTextureFile(그림 파일), isDoubleSided(뒷면도 면인지, 기본은 재질의 면 버리기를 끈 것)이다.
 	 * @returns { boolean } 들었으면 true.
 	 */
 	addObject(name, meshName, modelMatrix, options = {}) {
@@ -169,6 +170,7 @@ export class LightBakeScene extends Object {
 			...(isFileMaterial ? {} : { material: this.#addMaterial(material, options) }),
 			lightmapScale: options.lightmapScale !== undefined ? options.lightmapScale : 1,
 			receivesLightmap: options.receivesLightmap !== false,
+			stitchesLightmapSeams: options.stitchesLightmapSeams !== false,
 		});
 		return true;
 	}

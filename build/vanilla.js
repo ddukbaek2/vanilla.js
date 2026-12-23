@@ -68030,7 +68030,7 @@ var LightBakeScene = class extends Object2 {
     const material = options.material !== void 0 ? options.material : null;
     const mesh = this.#meshes.find((entry) => entry.name === meshName);
     const isFileMaterial = mesh !== void 0 && mesh.file !== void 0 && material === null;
-    this.#objects.push({ name, mesh: meshName, matrix: elements.map((value) => System154.Number(value.toPrecision(15))), ...isFileMaterial ? {} : { material: this.#addMaterial(material, options) }, lightmapScale: options.lightmapScale !== void 0 ? options.lightmapScale : 1, receivesLightmap: options.receivesLightmap !== false });
+    this.#objects.push({ name, mesh: meshName, matrix: elements.map((value) => System154.Number(value.toPrecision(15))), ...isFileMaterial ? {} : { material: this.#addMaterial(material, options) }, lightmapScale: options.lightmapScale !== void 0 ? options.lightmapScale : 1, receivesLightmap: options.receivesLightmap !== false, stitchesLightmapSeams: options.stitchesLightmapSeams !== false });
     return true;
   }
   #addMaterial(material, options) {
