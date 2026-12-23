@@ -52,9 +52,9 @@ export const IndirectMode = System.Object.freeze({
  * @example <caption>재질 텍스처를 몇 개까지 더할 수 있는지 세기</caption>
  * import { ShaderLibrary, SHADER_MAXIMUM_SAMPLERS } from "./vanilla.js";
  * const toonShader = ShaderLibrary.find("vanilla/toon");
- * const builtinCount = toonShader.readSamplerCount(-1, -1);
+ * const builtinCount = toonShader.readSamplerCount(toonShader.readMaterialKeywordMask(["baseTexture", "normalMap", "shadow"]), toonShader.readSceneKeywordMask(["pointLights"]));
  * const roomCount = SHADER_MAXIMUM_SAMPLERS - builtinCount;
- * if (roomCount !== 1) {
+ * if (roomCount !== 12) {
  * 	throw new Error("unexpected sampler room " + roomCount);
  * }
  */

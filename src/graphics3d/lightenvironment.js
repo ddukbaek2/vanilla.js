@@ -27,6 +27,29 @@ import { QualityItem, readEngineQualitySettings } from "../core/qualitysettings.
 // 한 그리기에 받는 점광과 스포트라이트 수의 상한. (셰이더의 유니폼 배열 크기, 모든 셰이딩 모형이 같다)
 export const LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS = 8;
 
+/**
+ * 빛의 굽기 꼴. (라이트맵과 라이트 프로브를 굽는 도구가 무엇을 굽고, 구운 것을 받는 그리기가 무엇을 빼는지 정한다)
+ * - realtime 은 굽지 않는다. (움직이거나 켜고 끄는 빛, 유니티 Realtime, 언리얼 Movable)
+ * - mixed 는 튕긴 빛만 굽는다. 직접 빛과 그림자는 실시간이다. (유니티 Mixed 의 Baked Indirect, 언리얼 Stationary, 고도 Dynamic)
+ * - baked 는 직접 빛까지 굽는다. 구운 것을 받는 그리기에는 실시간으로 더하지 않는다. (유니티 Baked, 언리얼 Static)
+ * @example <caption>방 안의 등을 통째로 굽기</caption>
+ * import { LightEnvironment, LightBakeMode } from "./vanilla.js";
+ * const lightEnvironment = new LightEnvironment();
+ * lightEnvironment.setPointLights([{ position: [0, 2.5, 0], color: [1, 0.9, 0.7], intensity: 2, bakeMode: LightBakeMode.baked }]);
+ * if (lightEnvironment.getPointLights()[0].bakeMode !== LightBakeMode.baked) {
+ * 	throw new Error("unexpected bake mode");
+ * }
+ */
+export const LightBakeMode = System.Object.freeze({
+	realtime: "realtime", // 굽지 않는다. (처음 값)
+	mixed: "mixed", // 튕긴 빛만 굽는다.
+	baked: "baked", // 직접 빛까지 굽는다.
+});
+
+// 직접 빛까지 구운 빛의 비트 가운데 해와 채움 빛의 자리. (점광은 비트 0 ~ 7)
+export const BAKED_SUN_BIT = 256;
+export const BAKED_FILL_BIT = 512;
+
 // 장면 빛마다 다른 번호를 주는 셈.
 let nextLightEnvironmentId = 1;
 
@@ -79,7 +102,11 @@ function normalizeDirection(direction) {
 //   반사를 끄면(품질 낮음의 environmentReflection) 프로브도 비추지 않는다. 화소마다 섞기와 상자 투영은 품질 항목 reflectionProbeBlending, reflectionProbeBoxProjection 을 따른다. (setReflectionProbeBlending, setReflectionProbeBoxProjection 을 부르면 따르지 않는다)
 // - 라이트 프로브(setLightProbes): 격자에 담은 자리마다의 바탕빛이다. (LightProbeGroup) 있으면 LitMaterial 의 바탕빛이 환경이나 반구 대신 물체 자리의 프로브가 된다. 재질의 IndirectSource 가 hemisphere 나 environment 면 받지 않는다.
 //   툰은 빛 반응에서 고른 것(ToonLightResponse.setLightProbeDiffuse)만 받는다.
-// - 앞으로 라이트맵 목록이 이 장면 빛에 붙는다.
+// - 라이트맵(setLightmaps): 굽는 도구(tools/lightbaker)가 낸 구운 빛의 목록이다. (Lightmap) 그리기 꼴의 lightmapIndex 가 목록의 자리, lightmapScaleOffset 이 그 안의 자리이고, 두 번째 UV 로 읽는다.
+//   LitMaterial 은 바탕빛이 반구나 환경이나 프로브 대신 라이트맵이 된다. 재질의 IndirectSource 가 auto 나 lightmap 일 때다. 툰은 빛 반응에서 고른 것(ToonLightResponse.setLightmapDiffuse)만 받는다.
+//   방향 라이트맵과 쌍삼차 읽기는 품질 항목 lightmapDirectional, lightmapBicubic 을 따른다. (setLightmapDirectional, setLightmapBicubic 을 부르면 따르지 않는다)
+// - 빛마다의 굽기 꼴(LightBakeMode): realtime 은 굽지 않는 빛, mixed 는 간접만 굽고 직접은 실시간인 빛, baked 는 직접까지 구운 빛이다. (해는 setSunBakeMode, 채움 빛은 setFillBakeMode, 점광은 bakeMode 칸)
+//   baked 인 빛은 구운 것을 받는 그리기(라이트맵이나 라이트 프로브)에서 빠진다. (라이트맵과 프로브에 이미 들어 있어 두 번 더하지 않는다) 구운 것을 받지 않는 그리기는 실시간으로 비춘다.
 //==============================================================================
 /**
  * @example <caption>빛 묶음이 쥔 장면 빛 꺼내 보기</caption>
@@ -126,6 +153,13 @@ export class LightEnvironment {
 	/** @private @type { boolean } */ #isReflectionProbeBoxProjection; // 반사 프로브의 상자 투영을 받을지.
 	/** @private @type { boolean } */ #isReflectionProbeBoxProjectionQualityFollowing; // 상자 투영이 품질 항목을 따르는지.
 	/** @private @type { LightProbeGroup | null } */ #lightProbes; // 받을 라이트 프로브 무리. (없으면 null)
+	/** @private @type { Array<Lightmap> } */ #lightmaps; // 받을 라이트맵 목록. (그리기 꼴의 lightmapIndex 가 자리)
+	/** @private @type { boolean } */ #isLightmapDirectional; // 방향 라이트맵을 읽을지.
+	/** @private @type { boolean } */ #isLightmapDirectionalQualityFollowing; // 그것이 품질 항목을 따르는지.
+	/** @private @type { boolean } */ #isLightmapBicubic; // 라이트맵을 쌍삼차로 읽을지.
+	/** @private @type { boolean } */ #isLightmapBicubicQualityFollowing; // 그것이 품질 항목을 따르는지.
+	/** @private @type { string } */ #sunBakeMode; // 해의 굽기 꼴. (LightBakeMode)
+	/** @private @type { string } */ #fillBakeMode; // 채움 빛의 굽기 꼴. (LightBakeMode)
 	/** @private @type { Float64Array } */ #baseIrradianceVectors; // 장면의 바탕빛을 확산 벡터로 옮긴 것. (라이트 프로브가 없는 자리의 빛)
 	/** @private @type { Array<number> } */ #baseIrradianceKey; // 그것을 셈한 때의 판 번호와 배.
 	/** @private @type { boolean } */ #isSkyVisible; // 환경을 배경으로 그릴지.
@@ -168,6 +202,13 @@ export class LightEnvironment {
 		this.#isReflectionProbeBoxProjection = true;
 		this.#isReflectionProbeBoxProjectionQualityFollowing = true;
 		this.#lightProbes = null;
+		this.#lightmaps = [];
+		this.#isLightmapDirectional = true;
+		this.#isLightmapDirectionalQualityFollowing = true;
+		this.#isLightmapBicubic = false;
+		this.#isLightmapBicubicQualityFollowing = true;
+		this.#sunBakeMode = LightBakeMode.realtime;
+		this.#fillBakeMode = LightBakeMode.realtime;
 		this.#baseIrradianceVectors = new System.Float64Array(36);
 		this.#baseIrradianceKey = [-1, -1, -1, 0];
 		this.#isSkyVisible = false;
@@ -303,7 +344,7 @@ export class LightEnvironment {
 	//==============================================================================
 	/**
 	 * @param { Array<object> } pointLights - { position [x, y, z], color [r, g, b] 선형, intensity (기본 1), range (기본 0 = 끝없음), decay (기본 2), rangeExponent (기본 4), wrap (기본 0),
-	 *   direction [x, y, z] (빛이 나아가는 쪽, 주면 스포트라이트), innerConeAngle (기본 0), outerConeAngle (기본 π/4), castsShadow (기본 false), shadowNear (그림자의 가까운 거리, 기본 0.05 와 range x 0.05 가운데 작은 쪽, 하한은 0.001 과 range x 0.01 가운데 작은 쪽, range 0 은 30 으로 셈) } 의 배열.
+	 *   direction [x, y, z] (빛이 나아가는 쪽, 주면 스포트라이트), innerConeAngle (기본 0), outerConeAngle (기본 π/4), bakeMode (LightBakeMode, 기본 realtime), castsShadow (기본 false), shadowNear (그림자의 가까운 거리, 기본 0.05 와 range x 0.05 가운데 작은 쪽, 하한은 0.001 과 range x 0.01 가운데 작은 쪽, range 0 은 30 으로 셈) } 의 배열.
 	 * @example <caption>점광 둘과 그림자를 드리우는 스포트라이트 하나</caption>
 	 * import { LightEnvironment } from "./vanilla.js";
 	 * const lightEnvironment = new LightEnvironment();
@@ -327,6 +368,7 @@ export class LightEnvironment {
 				rangeExponent: pointLight.rangeExponent !== undefined ? System.Math.max(0.0001, pointLight.rangeExponent) : 4,
 				wrap: pointLight.wrap !== undefined ? System.Math.max(0, pointLight.wrap) : 0,
 				direction: pointLight.direction !== undefined && pointLight.direction !== null ? normalizeDirection(pointLight.direction) : null,
+				bakeMode: pointLight.bakeMode !== undefined ? pointLight.bakeMode : LightBakeMode.realtime,
 				innerConeAngle: pointLight.innerConeAngle !== undefined ? System.Math.max(0, pointLight.innerConeAngle) : 0,
 				outerConeAngle: pointLight.outerConeAngle !== undefined ? System.Math.max(0.0001, pointLight.outerConeAngle) : System.Math.PI / 4,
 				castsShadow: pointLight.castsShadow === true,
@@ -386,11 +428,11 @@ export class LightEnvironment {
 
 	//==============================================================================
 	// 품질 항목을 따를지 설정. (유니티 URP 의 Per Object Limit 를 렌더 파이프라인 애셋에서 받는 꼴)
-	// - 장면 빛이 따르는 항목은 pointLightLimit, environmentReflection, reflectionProbeBlending, reflectionProbeBoxProjection 이다. 다른 항목은 무시한다.
+	// - 장면 빛이 따르는 항목은 pointLightLimit, environmentReflection, reflectionProbeBlending, reflectionProbeBoxProjection, lightmapDirectional, lightmapBicubic 이다. 다른 항목은 무시한다.
 	// - true 면 다음 그리기에서 품질 설정의 지금 값을 다시 건다. false 면 지금 값을 그대로 둔다. 엔진이 없으면 따르지 않고 지금 값을 쓴다.
 	//==============================================================================
 	/**
-	 * @param { string } item - 품질 항목. (QualityItem.pointLightLimit, environmentReflection, reflectionProbeBlending, reflectionProbeBoxProjection)
+	 * @param { string } item - 품질 항목. (QualityItem.pointLightLimit, environmentReflection, reflectionProbeBlending, reflectionProbeBoxProjection, lightmapDirectional, lightmapBicubic)
 	 * @param { boolean } isFollowing - 따를지.
 	 * @example <caption>점광 수의 한도를 품질 단계에 다시 맡기기</caption>
 	 * import { LightEnvironment, QualityItem } from "./vanilla.js";
@@ -413,6 +455,12 @@ export class LightEnvironment {
 		}
 		else if (item === QualityItem.reflectionProbeBoxProjection) {
 			this.#isReflectionProbeBoxProjectionQualityFollowing = isFollowing === true;
+		}
+		else if (item === QualityItem.lightmapDirectional) {
+			this.#isLightmapDirectionalQualityFollowing = isFollowing === true;
+		}
+		else if (item === QualityItem.lightmapBicubic) {
+			this.#isLightmapBicubicQualityFollowing = isFollowing === true;
 		}
 		else {
 			return;
@@ -439,6 +487,12 @@ export class LightEnvironment {
 		if (item === QualityItem.reflectionProbeBoxProjection) {
 			return this.#isReflectionProbeBoxProjectionQualityFollowing;
 		}
+		if (item === QualityItem.lightmapDirectional) {
+			return this.#isLightmapDirectionalQualityFollowing;
+		}
+		if (item === QualityItem.lightmapBicubic) {
+			return this.#isLightmapBicubicQualityFollowing;
+		}
 		return item === QualityItem.pointLightLimit && this.#isPointLightLimitQualityFollowing;
 	}
 
@@ -449,7 +503,7 @@ export class LightEnvironment {
 	 * @private
 	 */
 	followQualitySettings() {
-		if (!this.#isPointLightLimitQualityFollowing && !this.#isReflectionQualityFollowing && !this.#isReflectionProbeBlendingQualityFollowing && !this.#isReflectionProbeBoxProjectionQualityFollowing) {
+		if (!this.#isPointLightLimitQualityFollowing && !this.#isReflectionQualityFollowing && !this.#isReflectionProbeBlendingQualityFollowing && !this.#isReflectionProbeBoxProjectionQualityFollowing && !this.#isLightmapDirectionalQualityFollowing && !this.#isLightmapBicubicQualityFollowing) {
 			return;
 		}
 		const qualitySettings = readEngineQualitySettings();
@@ -472,6 +526,12 @@ export class LightEnvironment {
 		}
 		if (this.#isReflectionProbeBoxProjectionQualityFollowing) {
 			this.#isReflectionProbeBoxProjection = qualitySettings.getValue(QualityItem.reflectionProbeBoxProjection);
+		}
+		if (this.#isLightmapDirectionalQualityFollowing) {
+			this.#isLightmapDirectional = qualitySettings.getValue(QualityItem.lightmapDirectional);
+		}
+		if (this.#isLightmapBicubicQualityFollowing) {
+			this.#isLightmapBicubic = qualitySettings.getValue(QualityItem.lightmapBicubic);
 		}
 	}
 
@@ -809,6 +869,157 @@ export class LightEnvironment {
 	 */
 	readActiveLightProbes() {
 		return this.#lightProbes !== null && this.#lightProbes.isReceivable() ? this.#lightProbes : null;
+	}
+
+	//==============================================================================
+	// 받을 라이트맵 목록 설정. (텍스처는 부르는 쪽이 짓고 지운다, LightmapBake.getLightmaps 를 그대로 준다)
+	//==============================================================================
+	/**
+	 * @param { Array<Lightmap> } lightmaps - 라이트맵. (그리기 꼴의 lightmapIndex 가 이 배열의 자리, 빈 배열이면 받지 않는다)
+	 * @example <caption>구운 빛 걸기</caption>
+	 * import { LightEnvironment, Lightmap } from "./vanilla.js";
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const lightmap = Lightmap.createFromPixels(webGL2RenderingContext, 1, 1, new Float32Array([0.5, 0.4, 0.3, 1]));
+	 * const lightEnvironment = new LightEnvironment();
+	 * lightEnvironment.setLightmaps([lightmap]);
+	 * if (lightEnvironment.getLightmaps().length !== 1) {
+	 * 	throw new Error("unexpected lightmap count");
+	 * }
+	 */
+	setLightmaps(lightmaps) {
+		this.#lightmaps = lightmaps.slice();
+		this.#environmentVersion += 1;
+	}
+
+	//==============================================================================
+	// 받을 라이트맵 목록 반환.
+	//==============================================================================
+	/**
+	 * @returns { Array<Lightmap> } 목록. (고치지 않는다)
+	 */
+	getLightmaps() {
+		return this.#lightmaps;
+	}
+
+	//==============================================================================
+	// 그리기 꼴의 자리로 라이트맵 찾기.
+	//==============================================================================
+	/**
+	 * @param { number | null | undefined } lightmapIndex - 그리기 꼴의 lightmapIndex.
+	 * @returns { Lightmap | null } 라이트맵. (주지 않았거나 목록에 없으면 null)
+	 * @private
+	 */
+	readLightmap(lightmapIndex) {
+		if (lightmapIndex === undefined || lightmapIndex === null || lightmapIndex < 0 || lightmapIndex >= this.#lightmaps.length) {
+			return null;
+		}
+		return this.#lightmaps[lightmapIndex];
+	}
+
+	//==============================================================================
+	// 방향 라이트맵을 읽을지 설정. (부르면 품질 항목 lightmapDirectional 을 따르지 않는다)
+	//==============================================================================
+	/**
+	 * @param { boolean } isEnabled - 읽을지. (true 여도 방향 라이트맵이 없는 것은 색만 읽는다)
+	 */
+	setLightmapDirectional(isEnabled) {
+		this.#isLightmapDirectionalQualityFollowing = false;
+		this.#isLightmapDirectional = isEnabled === true;
+	}
+
+	//==============================================================================
+	// 방향 라이트맵을 읽는지 반환.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 읽으면 true. (품질을 따르면 마지막으로 건 값)
+	 */
+	isLightmapDirectional() {
+		return this.#isLightmapDirectional;
+	}
+
+	//==============================================================================
+	// 라이트맵을 쌍삼차로 읽을지 설정. (부르면 품질 항목 lightmapBicubic 을 따르지 않는다)
+	//==============================================================================
+	/**
+	 * @param { boolean } isEnabled - 쌍삼차로 읽을지. (텍셀이 큰 라이트맵의 계단과 마름모 무늬를 지운다)
+	 */
+	setLightmapBicubic(isEnabled) {
+		this.#isLightmapBicubicQualityFollowing = false;
+		this.#isLightmapBicubic = isEnabled === true;
+	}
+
+	//==============================================================================
+	// 라이트맵을 쌍삼차로 읽는지 반환.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 쌍삼차면 true. (품질을 따르면 마지막으로 건 값)
+	 */
+	isLightmapBicubic() {
+		return this.#isLightmapBicubic;
+	}
+
+	//==============================================================================
+	// 해의 굽기 꼴 설정.
+	//==============================================================================
+	/**
+	 * @param { string } bakeMode - LightBakeMode.
+	 * @example <caption>해의 간접광만 굽기</caption>
+	 * import { LightEnvironment, LightBakeMode } from "./vanilla.js";
+	 * const lightEnvironment = new LightEnvironment();
+	 * lightEnvironment.setSunBakeMode(LightBakeMode.mixed);
+	 * if (lightEnvironment.getSunBakeMode() !== LightBakeMode.mixed) {
+	 * 	throw new Error("unexpected bake mode");
+	 * }
+	 */
+	setSunBakeMode(bakeMode) {
+		this.#sunBakeMode = bakeMode;
+		this.markChanged();
+	}
+
+	//==============================================================================
+	// 해의 굽기 꼴 반환.
+	//==============================================================================
+	/**
+	 * @returns { string } LightBakeMode. (처음 realtime)
+	 */
+	getSunBakeMode() {
+		return this.#sunBakeMode;
+	}
+
+	//==============================================================================
+	// 채움 빛의 굽기 꼴 설정.
+	//==============================================================================
+	/**
+	 * @param { string } bakeMode - LightBakeMode.
+	 */
+	setFillBakeMode(bakeMode) {
+		this.#fillBakeMode = bakeMode;
+		this.markChanged();
+	}
+
+	//==============================================================================
+	// 채움 빛의 굽기 꼴 반환.
+	//==============================================================================
+	/**
+	 * @returns { string } LightBakeMode. (처음 realtime)
+	 */
+	getFillBakeMode() {
+		return this.#fillBakeMode;
+	}
+
+	//==============================================================================
+	// 직접 빛까지 구운 빛의 비트. (구운 것을 받는 그리기가 뺄 빛, 비트 0 ~ 7 은 점광, 비트 8 은 해, 비트 9 는 채움 빛)
+	//==============================================================================
+	/**
+	 * @returns { number } 비트. (모두 실시간이나 혼합이면 0)
+	 * @private
+	 */
+	readBakedLightMask() {
+		let mask = (this.#sunBakeMode === LightBakeMode.baked ? BAKED_SUN_BIT : 0) | (this.#fillBakeMode === LightBakeMode.baked ? BAKED_FILL_BIT : 0);
+		for (let index = 0; index < this.#pointLights.length; ++index) {
+			mask |= this.#pointLights[index].bakeMode === LightBakeMode.baked ? 1 << index : 0;
+		}
+		return mask;
 	}
 
 	//==============================================================================

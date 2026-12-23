@@ -421,6 +421,14 @@ const SKINNED_ENVIRONMENT_INDIRECT_GLSL = `	Indirect indirect = readEnvironmentI
 `;
 const SKINNED_FUNCTION_ANCHOR = "// 섀도우. (품질 항목 shadowFilter 를 따른다,";
 
+// 라이트맵을 켠 스킨 모형 꼴이 바꾸는 자리. (두 번째 UV 를 꼭짓점 칸 vertexUv 의 zw 에서 넘긴다)
+const SKINNED_LIGHTMAP_INDIRECT_GLSL = `	Indirect indirect = readEnvironmentIndirect(surface, vec3(0.0), 1.0, 1.0);
+`;
+const SKINNED_UV_INPUT_ANCHOR = "in vec2 fragmentTextureCoordinate;\n";
+const SKINNED_SECOND_UV_ANCHOR = "	surface.uv1 = fragmentTextureCoordinate;\n";
+const SKINNED_UV_OUTPUT_ANCHOR = "out vec2 fragmentTextureCoordinate;\n";
+const SKINNED_UV_WRITE_ANCHOR = "	fragmentTextureCoordinate = vertexUv.xy;\n";
+
 //==============================================================================
 // 스킨 모형 꼴의 프래그먼트가 환경을 받을 수 있는지. (엔진 PBR 의 간접광 자리를 그대로 가진 소스, 게임이 바꾼 소스는 받지 않는다)
 //==============================================================================
@@ -445,8 +453,41 @@ export function isSkinnedEnvironmentSupported(fragmentShaderSource) {
  * @private
  */
 export function insertSkinnedEnvironment(fragmentShaderSource, isHarmonics, isReflection, probeFeatures = null) {
+	if (probeFeatures !== null && probeFeatures.isLightmap === true) {
+		// 라이트맵: 두 번째 UV 를 받고, 구운 빛은 가림을 이미 담아 해 그림자로 줄이지 않는다.
+		let lightmapSource = replaceShaderAnchor(fragmentShaderSource, SKINNED_INDIRECT_ANCHOR, SKINNED_LIGHTMAP_INDIRECT_GLSL);
+		lightmapSource = replaceShaderAnchor(lightmapSource, SKINNED_UV_INPUT_ANCHOR, `${SKINNED_UV_INPUT_ANCHOR}in vec2 lightmapTextureCoordinate;\n`);
+		lightmapSource = replaceShaderAnchor(lightmapSource, SKINNED_SECOND_UV_ANCHOR, "	surface.uv1 = lightmapTextureCoordinate;\n");
+		return replaceShaderAnchor(lightmapSource, SKINNED_FUNCTION_ANCHOR, readEnvironmentIndirectGlsl(isHarmonics, isReflection, probeFeatures) + SKINNED_FUNCTION_ANCHOR);
+	}
 	const source = replaceShaderAnchor(fragmentShaderSource, SKINNED_INDIRECT_ANCHOR, SKINNED_ENVIRONMENT_INDIRECT_GLSL);
 	return replaceShaderAnchor(source, SKINNED_FUNCTION_ANCHOR, readEnvironmentIndirectGlsl(isHarmonics, isReflection, probeFeatures) + SKINNED_FUNCTION_ANCHOR);
+}
+
+//==============================================================================
+// 스킨 모형 꼴의 두 소스가 라이트맵을 받을 수 있는지. (엔진 정점 셰이더의 UV 자리를 그대로 가진 소스, 게임이 바꾼 정점 셰이더는 받지 않는다)
+//==============================================================================
+/**
+ * @param { string } vertexShaderSource - 정점 소스.
+ * @param { string } fragmentShaderSource - 프래그먼트 소스.
+ * @returns { boolean } 받을 수 있으면 true.
+ * @private
+ */
+export function isSkinnedLightmapSupported(vertexShaderSource, fragmentShaderSource) {
+	return isSkinnedEnvironmentSupported(fragmentShaderSource) && fragmentShaderSource.includes(SKINNED_UV_INPUT_ANCHOR) && fragmentShaderSource.includes(SKINNED_SECOND_UV_ANCHOR) && vertexShaderSource.includes(SKINNED_UV_OUTPUT_ANCHOR) && vertexShaderSource.includes(SKINNED_UV_WRITE_ANCHOR);
+}
+
+//==============================================================================
+// 스킨 모형 꼴의 정점 셰이더에 두 번째 UV 넣기. (라이트맵을 받는 변형, isSkinnedLightmapSupported 가 참인 소스)
+//==============================================================================
+/**
+ * @param { string } vertexShaderSource - 정점 소스.
+ * @returns { string } 넣은 소스.
+ * @private
+ */
+export function insertSkinnedLightmapUv(vertexShaderSource) {
+	const source = replaceShaderAnchor(vertexShaderSource, SKINNED_UV_OUTPUT_ANCHOR, `${SKINNED_UV_OUTPUT_ANCHOR}out vec2 lightmapTextureCoordinate;\n`);
+	return replaceShaderAnchor(source, SKINNED_UV_WRITE_ANCHOR, `${SKINNED_UV_WRITE_ANCHOR}	lightmapTextureCoordinate = vertexUv.zw;\n`);
 }
 
 // 깊이 전용 스키닝 버텍스 셰이더. (섀도우 맵 캐스팅, 모프 타깃 포함, 엔진 표준 꼭짓점 꼴)

@@ -27,7 +27,7 @@ export const CullMode = System.Object.freeze({
 
 /**
  * 간접광(바탕빛)을 받는 길. (auto 는 렌더러가 정함, hemisphere 는 하늘과 땅 반구, environment 는 환경맵, probe 는 라이트 프로브, lightmap 은 구운 라이트맵)
- * auto 는 장면 빛에 라이트 프로브가 있으면 그것을, 없으면 환경맵을, 그것도 없으면 반구를 받는다. environment 는 라이트 프로브를 건너뛴다. (격자가 닿지 않는 먼 배경, 유니티 Light Probes Off)
+ * auto 는 그리기가 라이트맵 자리(꼴의 lightmapIndex)를 가졌으면 라이트맵을, 아니면 장면 빛의 라이트 프로브를, 없으면 환경맵을, 그것도 없으면 반구를 받는다. lightmap 도 같고, probe 는 라이트맵을 건너뛴다. environment 는 라이트 프로브를 건너뛴다. (격자가 닿지 않는 먼 배경, 유니티 Light Probes Off)
  * 유니티 MeshRenderer 의 Receive Global Illumination(Light Probes, Lightmaps) 자리다. 반구 밖의 길은 렌더러가 그 길을 갖춘 판부터 읽는다.
  * @example <caption>정적 배경 재질이 라이트맵을 받게 하기</caption>
  * import { LitMaterial, IndirectSource } from "./vanilla.js";
@@ -417,6 +417,17 @@ export class MaterialBase extends Object {
 		}
 		this.#cullMode = cullMode;
 		this.markChanged();
+	}
+
+	//==============================================================================
+	// 굽는 도구가 쓸 재질 값 읽기. (LightBakeScene 이 부른다, 처음은 바탕색 흰색을 그대로 튕기는 면이다)
+	// - 게임이 넓힌 재질은 이 함수를 덮어써 조각이 바꾸는 색과 빛남을 굽기에도 전한다. (유니티 셰이더의 Meta 패스 자리)
+	//==============================================================================
+	/**
+	 * @returns { object } { baseColor 선형 [r, g, b], emissive 선형 [r, g, b], metallic, roughness, model ("lit" 은 금속과 거칠기로 튕길 몫을 셈하고, "lambert" 는 바탕색을 그대로 튕기고, "unlit" 은 튕기지 않고 빛남만 낸다) }
+	 */
+	readLightBakeMaterial() {
+		return { baseColor: [1, 1, 1], emissive: [0, 0, 0], metallic: 0, roughness: 1, model: "lambert" };
 	}
 
 	//==============================================================================

@@ -52,7 +52,7 @@ const BLENDED_COEFFICIENTS = new System.Float64Array(PROBE_FLOAT_COUNT);
 //   얇은 벽은 두께가 있는 상자이고 프로브가 그 속이나 뒷면 쪽에 있을 때 걸러진다. 벽을 사이에 둔 두 방은 간격을 벽 두께에 맞추거나 방마다 다른 장면 빛에 무리를 나눠 건다.
 // - 찍기(update): 반사 프로브와 같은 여섯 방향 찍기를 작은 판(한 변 32)으로 한다. 걸음 하나는 면 하나다. 찍는 동안에는 이 무리를 받지 않으므로 빛은 한 번 튕긴 것까지 담긴다. (장면의 바탕빛은 받는다)
 // - 자료: toJsonText 와 createFromJsonText 로 쓰고 읽는다. 러스트 판과 굽는 도구가 같은 꼴을 쓴다.
-//   { kind: "lightProbeGroup", version: 1, minimum: [x, y, z], spacing: [x, y, z], counts: [x, y, z], coefficients: 프로브마다 27 수(SphericalHarmonics.getCoefficients 차례), blocked: 막히거나 빈 프로브의 번호 }
+//   { kind: "lightProbeGroup", version: 1, minimum: [x, y, z], spacing: [x, y, z], counts: [x, y, z], coefficients: 프로브마다 27 수(SphericalHarmonics.getCoefficients 차례), blocked: 막히거나 빈 프로브의 번호, hasBakedLights: 직접까지 구운 빛이 들었으면 true(없으면 칸이 없다) }
 //   번호는 x 가 가장 빨리 도는 차례다. (x + 가로 수 x (y + 세로 수 x z))
 //==============================================================================
 /**
@@ -95,6 +95,7 @@ export class LightProbeGroup extends Object {
 	/** @private @type { number } */ #captureStep; // 그 프로브의 다음 걸음. (앞면 여섯, 뒷면 여섯)
 	/** @private @type { SphericalHarmonics | null } */ #capturedHarmonics; // 찍는 중인 프로브의 앞면에서 셈한 빛.
 	/** @private @type { ProbeCaptureTarget | null } */ #captureTarget;
+	/** @private @type { boolean } */ #hasBakedLights = false; // 직접까지 구운 빛(LightBakeMode.baked)이 계수에 들었는지. (굽는 도구가 낸 자료)
 	/** @private @type { boolean } */ #isCapturing; // 콜백이 그리는 중인지. (그동안 이 무리를 받지 않는다)
 
 	//==============================================================================
@@ -391,9 +392,21 @@ export class LightProbeGroup extends Object {
 	}
 
 	//==============================================================================
+	// 직접까지 구운 빛이 계수에 들었는지 반환. (굽는 도구가 낸 자료면 true, 그러면 이 무리를 받는 그리기는 LightBakeMode.baked 인 빛을 실시간으로 더하지 않는다)
+	// - 실행 중에 찍은 프로브는 둘레의 면이 되비춘 빛만 담아 false 다. (빛 자체는 화면에 그려지지 않는다)
+	//==============================================================================
+	/**
+	 * @returns { boolean } 들었으면 true.
+	 */
+	hasBakedLights() {
+		return this.#hasBakedLights;
+	}
+
+	//==============================================================================
 	// 모두 다시 찍어 달라고 하기. (다음 update 부터, 다시 찍는 동안에는 앞의 값을 받고 찍은 것부터 바뀐다)
 	//==============================================================================
 	requestCapture() {
+		this.#hasBakedLights = false;
 		this.#captureIndex = 0;
 		this.#captureStep = 0;
 		this.#capturedHarmonics = null;
@@ -538,6 +551,7 @@ export class LightProbeGroup extends Object {
 			counts: this.#counts,
 			coefficients: System.Array.from(this.#coefficients, (value) => System.Number(value.toPrecision(JSON_SIGNIFICANT_DIGIT_COUNT))),
 			blocked: blockedList,
+			...(this.#hasBakedLights ? { hasBakedLights: true } : {}),
 		});
 	}
 
@@ -569,6 +583,7 @@ export class LightProbeGroup extends Object {
 		}
 		group.#validCount = group.#stateList.reduce((count, state) => count + (state === PROBE_VALID ? 1 : 0), 0);
 		group.#captureIndex = probeCount;
+		group.#hasBakedLights = data.hasBakedLights === true;
 		return group;
 	}
 

@@ -491,6 +491,10 @@ export class TextureStreaming extends Object {
 	 * @returns { WebGLTexture | null } 텍스처. (단계가 하나거나 작아서 나눌 것이 없으면 null)
 	 */
 	createCompressedTexture(compressedTexture, options, colorSpace) {
+		// 누르지 않은 실수 꼴은 단계를 압축 부르기로 나눠 올리지 못한다. (한 번에 올린다)
+		if (compressedTexture.isUncompressed()) {
+			return null;
+		}
 		const width = compressedTexture.getWidth();
 		const height = compressedTexture.getHeight();
 		const levelCount = compressedTexture.getLevelCount();

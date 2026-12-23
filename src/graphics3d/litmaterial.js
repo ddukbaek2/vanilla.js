@@ -611,6 +611,17 @@ export class LitMaterial extends MaterialBase {
 	}
 
 	//==============================================================================
+	// 굽는 도구가 쓸 재질 값 읽기. (LightBakeScene 이 부른다, 이 재질의 인자 값, 텍스처는 파일 이름으로 따로 준다)
+	// - 게임이 넓힌 재질은 이 함수를 덮어써 조각이 바꾸는 색과 빛남을 굽기에도 전한다. (유니티 셰이더의 Meta 패스 자리)
+	//==============================================================================
+	/**
+	 * @returns { object } { baseColor 선형 [r, g, b], emissive 선형 [r, g, b], metallic, roughness, model ("lit" 은 금속과 거칠기로 튕길 몫을 셈하고, "lambert" 는 바탕색을 그대로 튕기고, "unlit" 은 튕기지 않고 빛남만 낸다) }
+	 */
+	readLightBakeMaterial() {
+		return { baseColor: this.#baseColorFactor.slice(), emissive: this.#emissiveFactor.slice(), metallic: this.#metallicFactor, roughness: this.#roughnessFactor, model: "lit" };
+	}
+
+	//==============================================================================
 	// 글로시니스 경로 사용 여부 반환.
 	//==============================================================================
 	/**
