@@ -5,7 +5,7 @@ const System = globalThis;
 import { ToonBlendMode } from "./toon/toonmaterial.js";
 import { SCREEN_OUTLINE_MAXIMUM_LINE_ID } from "./screenoutline.js";
 import { readMatrixDeterminant, ZERO_RENDER_ORIGIN, readRelativeView, applyEngineFrameTime } from "./renderer3d.js";
-import { writeInstanceBufferSphere, isSameBatchState, DRAW_STATE_JOINT_MATRICES, DRAW_STATE_INDEX_START, DRAW_STATE_INDEX_COUNT, DRAW_STATE_IS_MIRRORED, DRAW_STATE_MATERIAL, DRAW_STATE_IS_TRANSPARENT, DRAW_STATE_HAS_OUTLINE, DRAW_STATE_IS_CULLED, DRAW_STATE_CASTS_SHADOW, DRAW_STATE_LINE_ID, DRAW_STATE_GROUP, DRAW_STATE_IS_DEPTH_PREPASSED, DRAW_STATE_IS_DRAWN_AFTER_POST_PROCESS, DRAW_STATE_BASE_COLOR_TEXTURE, DRAW_STATE_IS_BODY_DRAWN, DRAW_STATE_LIGHT_SET, DRAW_STATE_MORPH_WEIGHTS, DRAW_STATE_ALPHA_CUTOFF, DRAW_STATE_LOD_FADE, DRAW_STATE_DISSOLVE_MODE, DRAW_STATE_DISSOLVE_AMOUNT, EMPTY_OPTIONS, readActiveMorphWeights } from "./toon/toonrenderer.js";
+import { writeInstanceBufferSphere, isSameBatchState, DRAW_STATE_JOINT_MATRICES, DRAW_STATE_INDEX_START, DRAW_STATE_INDEX_COUNT, DRAW_STATE_IS_MIRRORED, DRAW_STATE_MATERIAL, DRAW_STATE_IS_TRANSPARENT, DRAW_STATE_HAS_OUTLINE, DRAW_STATE_IS_CULLED, DRAW_STATE_CASTS_CHARACTER_SHADOW, DRAW_STATE_CASTS_SHADOW, DRAW_STATE_LINE_ID, DRAW_STATE_GROUP, DRAW_STATE_IS_DEPTH_PREPASSED, DRAW_STATE_IS_DRAWN_AFTER_POST_PROCESS, DRAW_STATE_BASE_COLOR_TEXTURE, DRAW_STATE_IS_BODY_DRAWN, DRAW_STATE_LIGHT_SET, DRAW_STATE_MORPH_WEIGHTS, DRAW_STATE_ALPHA_CUTOFF, DRAW_STATE_LOD_FADE, DRAW_STATE_DISSOLVE_MODE, DRAW_STATE_DISSOLVE_AMOUNT, EMPTY_OPTIONS, readActiveMorphWeights } from "./toon/toonrenderer.js";
 import { ShadowUpdateMode } from "./shadowmap.js";
 import { DISSOLVE_SHAPE_FLOAT_COUNT, readDissolveMaskTexture, writeDissolveShapeValues } from "./toon/toondissolve.js";
 import { ShaderPass } from "./shader.js";
@@ -463,7 +463,7 @@ export const DrawStage3D = System.Object.freeze({
 //   setOption(이름, 값) 이나 setOptions(새 꼴) 은 스스로 표시한다. 꼴 객체의 값(틴트 배열의 수까지)을 그 자리에서 고쳤으면 markDirty() 를 부른다.
 // - 모형 행렬은 복사해 쥔다. 바꾸면 setModelMatrix 로 넘긴다. (그 자리에서 고친 행렬도 다시 넘긴다, 쥔 행렬을 고치지 않는다)
 //   바뀐 것(모형, 행렬, 꼴)이 없는 항목은 그림자 캐시(ShadowUpdateMode.onChange)도 견주지 않는다. (뼈대 행렬이 있으면 견준다)
-// - addMesh 와 화면이 같다. 꼴은 addMesh 의 꼴과 같다. (ToonRenderer.drawMesh 의 꼴과 castsShadow, group, isDepthPrepassed, lineId, hasScreenOutline, hasCreaseLine, isDrawnAfterPostProcess)
+// - addMesh 와 화면이 같다. 꼴은 addMesh 의 꼴과 같다. (ToonRenderer.drawMesh 의 꼴과 castsShadow, castsCharacterShadow, group, isDepthPrepassed, lineId, hasScreenOutline, hasCreaseLine, isDrawnAfterPostProcess)
 // - 옛 이름 ToonDrawItem 은 같은 클래스다.
 //==============================================================================
 /**
@@ -697,6 +697,8 @@ export class DrawItem3D {
 // - 그림자: drawShadows(renderer, shadowMap) 가 재질의 ShadowCaster 패스로 해의 그림자 깊이를 그린다. draw 보다 먼저 부른다.
 //   드리우는 것은 불투명하고 꼴의 castsShadow 가 false 가 아니고 재질의 getCastsShadow 가 true 이며 셰이더가 ShadowCaster 패스를 내는 것이다.
 //   그림자 판의 setUpdateMode(ShadowUpdateMode) 를 따른다. 기본 onChange 는 빛과 드리우개가 그대로면 다시 그리지 않고, 오래 그대로인 것은 구워 두고 움직이는 것만 덧그린다. (화면은 매 프레임 그린 것과 같다)
+//   판이 캐릭터 칸을 켰으면(ShadowMap.setCharacterShadowEnabled) 꼴의 castsCharacterShadow 를 켠 것을 캐릭터 칸에도 그린다. 칸마다 드리우개와 구운 판을 따로 견주어, 캐릭터만 움직이면 장면 칸은 다시 그리지 않는다.
+//   castsShadow 와 castsCharacterShadow 는 서로 상관없다. 캐릭터를 castsShadow: false, castsCharacterShadow: true 로 담으면 캐릭터 칸에만 드리운다. (receivesCharacterShadow 를 켠 그리기만 받는다)
 //   점광과 스포트라이트 그림자는 drawLocalShadows(renderer, shadowAtlas) 가 아틀라스의 칸마다 같은 것을 그린다. (렌더러에 setLocalShadows 로 건다)
 // - 사용: 매 프레임 clear() → addMesh / addMeshInstanced / addMeshInstanceBuffer / addPass → (drawShadows) → draw(renderer, camera) 나 drawWithMatrices(renderer, 보기 행렬, 투영 행렬)
 //   draw 는 renderer.beginFrameWithCamera(camera) 와 endFrame 을 스스로 부른다. drawWithMatrices 는 beginFrameWithMatrices 를 부른다. (직교 원 행렬 카메라)
@@ -850,7 +852,9 @@ export class DrawQueue3D {
 			const material = state[DRAW_STATE_MATERIAL];
 			item.shader = readItemShader(renderer, material);
 			item.renderQueue = readItemRenderQueue(material, item.isTransparent, state[DRAW_STATE_ALPHA_CUTOFF] > 0 || state[DRAW_STATE_DISSOLVE_AMOUNT] > 0);
-			item.castsShadow = state[DRAW_STATE_CASTS_SHADOW] && (material === null || material.getCastsShadow()) && item.shader.hasPass(ShaderPass.shadowCaster);
+			const isShadowPassAvailable = (material === null || material.getCastsShadow()) && item.shader.hasPass(ShaderPass.shadowCaster);
+			item.castsShadow = state[DRAW_STATE_CASTS_SHADOW] && isShadowPassAvailable;
+			item.castsCharacterShadow = state[DRAW_STATE_CASTS_CHARACTER_SHADOW] && isShadowPassAvailable;
 			// 선의 판(깊이와 노멀 판)에 그리는지. (불투명하고 후처리 뒤 그리기가 아니며 셰이더가 DepthNormals 패스를 내는 것, 툰이 아닌 셰이더도 그 패스를 내면 그린다)
 			item.drawsDepthNormals = !item.isTransparent && !item.isAfterPostProcess && item.shader.hasPass(ShaderPass.depthNormals);
 			// 자동 인스턴싱의 열쇠. (보통 모형 하나씩인 불투명한 것만, 감기는 0 이나 1)
@@ -863,7 +867,7 @@ export class DrawQueue3D {
 			}
 			// 알파 시험 그림자 드리우개의 재질 블록. (불투명도와 alphaCutoff 가 그림자 모양을 바꾸니 그림자 캐시가 블록이 바뀐 것을 본다, writeCasterRecord)
 			item.alphaTestBlock = null;
-			if (!item.isTransparent && item.castsShadow && state[DRAW_STATE_ALPHA_CUTOFF] > 0) {
+			if (!item.isTransparent && (item.castsShadow || item.castsCharacterShadow) && state[DRAW_STATE_ALPHA_CUTOFF] > 0) {
 				item.alphaTestBlock = item.materialBlock !== null ? item.materialBlock : renderer.readEntryMaterialBlock(entry, item.options);
 			}
 		}
@@ -920,7 +924,7 @@ export class DrawQueue3D {
 		const itemCount = this.#itemCount;
 		let item = itemList[itemCount];
 		if (item === undefined) {
-			item = { mesh: null, modelMatrix: null, instances: null, instanceBuffer: null, instanceCount: 0, options: null, drawItem: null, entry: null, heldEntry: null, heldRenderer: null, state: null, isTransparent: false, isAfterPostProcess: false, shader: null, renderQueue: 0, castsShadow: false, drawsDepthNormals: false, materialBlock: null, alphaTestBlock: null, mirrorSign: 0, isStaticCaster: false, depthPosition: { x: 0, y: 0, z: 0 }, depth: 0 };
+			item = { mesh: null, modelMatrix: null, instances: null, instanceBuffer: null, instanceCount: 0, options: null, drawItem: null, entry: null, heldEntry: null, heldRenderer: null, state: null, isTransparent: false, isAfterPostProcess: false, shader: null, renderQueue: 0, castsShadow: false, castsCharacterShadow: false, drawsDepthNormals: false, materialBlock: null, alphaTestBlock: null, mirrorSign: 0, isStaticCaster: false, depthPosition: { x: 0, y: 0, z: 0 }, depth: 0 };
 			itemList.push(item);
 		}
 		item.mesh = mesh;
@@ -976,7 +980,8 @@ export class DrawQueue3D {
 				const instanceLayout = item.instanceBuffer !== null ? item.instanceBuffer.layout : null;
 				const lightSet = state[DRAW_STATE_LIGHT_SET] !== null ? state[DRAW_STATE_LIGHT_SET] : renderer.getLightSet();
 				const isBodyDrawn = state[DRAW_STATE_IS_BODY_DRAWN];
-				const isShadowAlphaTested = !item.isTransparent && !item.isAfterPostProcess && item.castsShadow && state[DRAW_STATE_ALPHA_CUTOFF] > 0; // 알파 시험 그림자 깊이를 쓰는 드리우개. (drawShadowCasters 가 고르는 것과 같은 조건)
+				const isShadowCaster = !item.isTransparent && !item.isAfterPostProcess && (item.castsShadow || item.castsCharacterShadow);
+				const isShadowAlphaTested = isShadowCaster && state[DRAW_STATE_ALPHA_CUTOFF] > 0; // 알파 시험 그림자 깊이를 쓰는 드리우개. (drawShadowCasters 가 고르는 것과 같은 조건)
 				const mesh = item.mesh;
 				const hasMorphTargets = mesh.morph !== undefined && mesh.morph !== null; // 모프 타깃 텍스처가 없으면 가중치와 상관없이 모프 없이 그린다. (readActiveMorphWeights)
 				const isLodFaded = state[DRAW_STATE_LOD_FADE] < 1;
@@ -987,7 +992,6 @@ export class DrawQueue3D {
 				}
 				// 디졸브를 넣은 것과 뺀 것. (dissolveMode 를 준 것이나 짝을 지으라고 한 때만 둘, 아니면 뺀 것 하나)
 				const dissolveStateCount = !isMeshMaterial && (isDissolvePaired || state[DRAW_STATE_DISSOLVE_MODE] !== 0) ? 2 : 1;
-				const isShadowCaster = !item.isTransparent && !item.isAfterPostProcess && item.castsShadow;
 				const hasOutline = state[DRAW_STATE_HAS_OUTLINE] && mesh.outlineVertexArray !== null;
 				for (let variantState = 0; variantState < 2 * dissolveStateCount && !isMeshMaterial; ++variantState) {
 					const isMorphed = variantState % 2 === 1;
@@ -996,7 +1000,7 @@ export class DrawQueue3D {
 						continue;
 					}
 					const isShadowDissolved = isDissolved && isShadowCaster;
-					const variantMasks = renderer.applyDissolveFeatureBits(isBodyDrawn ? renderer.readFeatureMask(state, isMorphed) : -1, renderer.readOutlineFeatureMask(state, mesh), isDissolved, hasOutline);
+					const variantMasks = renderer.applyDissolveFeatureBits(isBodyDrawn ? renderer.readFeatureMask(state, isMorphed, renderer.isShadowEnabled()) : -1, renderer.readOutlineFeatureMask(state, mesh), isDissolved, hasOutline);
 					const featureMask = variantMasks.featureMask;
 					const outlineFeatureMask = variantMasks.outlineFeatureMask;
 					const lightFeatureMask = isBodyDrawn ? renderer.readShadowFeatureMask(featureMask, renderer.readLightFeatureMask(lightSet, instanceLayout === null ? lightSet.getLightEnvironment().readLightmap(item.options.lightmapIndex) : null), renderer.isShadowEnabled()) : 0;
@@ -1205,7 +1209,7 @@ export class DrawQueue3D {
 	/**
 	 * @param { object | null } mesh - ToonRenderer.createMesh 의 결과.
 	 * @param { Matrix4 } modelMatrix - 모형 행렬. (draw 때까지 고치지 않는다)
-	 * @param { object } [options] - ToonRenderer.drawMesh 의 꼴(material 은 ToonMaterial, LitMaterial, UnlitMaterial)과 castsShadow (기본 true), group, isDepthPrepassed, lineId, hasScreenOutline (기본 true), hasCreaseLine (기본 true), isDrawnAfterPostProcess (기본 false, 후처리 뒤 그리기 자리로 보낸다).
+	 * @param { object } [options] - ToonRenderer.drawMesh 의 꼴(material 은 ToonMaterial, LitMaterial, UnlitMaterial)과 castsShadow (기본 true), castsCharacterShadow (기본 false, 캐릭터 그림자 칸에도 드리움), group, isDepthPrepassed, lineId, hasScreenOutline (기본 true), hasCreaseLine (기본 true), isDrawnAfterPostProcess (기본 false, 후처리 뒤 그리기 자리로 보낸다).
 	 */
 	addMesh(mesh, modelMatrix, options = EMPTY_OPTIONS) {
 		if (mesh === null || mesh === undefined) {
@@ -1385,6 +1389,7 @@ export class DrawQueue3D {
 
 	//==============================================================================
 	// 그림자 깊이 그리기. (재질의 ShadowCaster 패스로 드리우는 불투명한 것만, 앞의 프레임버퍼와 뷰포트는 되돌린다)
+	// - 판에 캐릭터 칸이 있으면 castsCharacterShadow 를 켠 것을 그 칸에도 그린다. (칸마다 바뀐 것을 따로 견준다)
 	//==============================================================================
 	/**
 	 * @param { object } renderer - ToonRenderer.
@@ -1409,7 +1414,14 @@ export class DrawQueue3D {
 		writeSplitValues(lightKey, 18, isCameraRelative ? shadowMap.getLightBasis().translation : ZERO_RENDER_ORIGIN);
 		renderer.beginTrustedOptions();
 		try {
-			this.drawShadowCasters(renderer, shadowMap.getShadowCache(), lightKey, shadowMap, null);
+			this.drawShadowCasters(renderer, shadowMap.getShadowCache(), lightKey, shadowMap, null, false);
+			if (shadowMap.getCharacterResolution() > 0) {
+				lightKey.set(shadowMap.getCharacterLightViewProjectionMatrix().getElements());
+				lightKey[16] = shadowMap.getCharacterResolution();
+				lightKey[17] = isCameraRelative ? 1 : 0;
+				writeSplitValues(lightKey, 18, isCameraRelative ? shadowMap.getCharacterLightBasis().translation : ZERO_RENDER_ORIGIN);
+				this.drawShadowCasters(renderer, shadowMap.getCharacterShadowCache(), lightKey, shadowMap, null, true);
+			}
 		}
 		finally {
 			renderer.endTrustedOptions();
@@ -1471,7 +1483,7 @@ export class DrawQueue3D {
 		FrameProfiler.beginGpuScopeOn(webGL2RenderingContext, "localShadowMap");
 		renderer.beginTrustedOptions();
 		try {
-			this.drawShadowCasters(renderer, shadowAtlas.getShadowCache(), lightKey, null, shadowAtlas);
+			this.drawShadowCasters(renderer, shadowAtlas.getShadowCache(), lightKey, null, shadowAtlas, false);
 		}
 		finally {
 			renderer.endTrustedOptions();
@@ -1496,16 +1508,17 @@ export class DrawQueue3D {
 	 * @param { Float32Array } lightKey - 빛 행렬과 판의 꼴. (다르면 다시 굽는다)
 	 * @param { object | null } shadowMap - 해 그림자의 ShadowMap. (아니면 null)
 	 * @param { object | null } shadowAtlas - 점광과 스포트라이트 그림자의 ShadowAtlas. (아니면 null, 칸마다 그린다)
+	 * @param { boolean } isCharacter - 해 그림자 판의 캐릭터 칸이면 true. (castsCharacterShadow 를 켠 것만 그린다)
 	 * @private
 	 */
-	drawShadowCasters(renderer, shadowCache, lightKey, shadowMap, shadowAtlas) {
+	drawShadowCasters(renderer, shadowCache, lightKey, shadowMap, shadowAtlas, isCharacter) {
 		this.resolveItems(renderer);
 		const casterList = this.#casterList;
 		const opaqueItemList = this.readOpaqueItemList();
 		let casterCount = 0;
 		for (let index = 0; index < opaqueItemList.length; ++index) {
 			const item = opaqueItemList[index];
-			if (item.castsShadow) {
+			if (isCharacter ? item.castsCharacterShadow : item.castsShadow) {
 				casterList[casterCount] = item;
 				casterCount += 1;
 			}
@@ -1516,7 +1529,7 @@ export class DrawQueue3D {
 			shadowCache.casterRecords.length = 0;
 			shadowCache.lightKey = null;
 			shadowCache.hasCache = false;
-			this.drawShadowPass(renderer, shadowCache, "live", casterList, shadowMap, shadowAtlas);
+			this.drawShadowPass(renderer, shadowCache, "live", casterList, shadowMap, shadowAtlas, isCharacter);
 			return;
 		}
 		if (updateMode === ShadowUpdateMode.interval) {
@@ -1525,7 +1538,7 @@ export class DrawQueue3D {
 			if (isDue) {
 				shadowCache.isUpdateRequested = false;
 				shadowCache.hasCache = false;
-				this.drawShadowPass(renderer, shadowCache, "live", casterList, shadowMap, shadowAtlas);
+				this.drawShadowPass(renderer, shadowCache, "live", casterList, shadowMap, shadowAtlas, isCharacter);
 			}
 			return;
 		}
@@ -1552,7 +1565,7 @@ export class DrawQueue3D {
 		let casterIndex = 0;
 		for (let index = 0; index < this.#itemCount; ++index) {
 			const item = itemList[index];
-			if (item.isTransparent || item.isAfterPostProcess || !item.castsShadow) {
+			if (item.isTransparent || item.isAfterPostProcess || !(isCharacter ? item.castsCharacterShadow : item.castsShadow)) {
 				continue;
 			}
 			if (casterIndex >= recordList.length) {
@@ -1597,22 +1610,22 @@ export class DrawQueue3D {
 		if (isLightChanged) {
 			// 빛이 바뀐 프레임은 전부를 판에 바로 그린다. (빛이 매 프레임 움직여도 굽고 옮기는 몫이 더 들지 않게, 구운 판은 빛이 멈춘 다음 프레임에 굽는다)
 			shadowCache.hasCache = false;
-			this.drawShadowPass(renderer, shadowCache, "live", casterList, shadowMap, shadowAtlas);
+			this.drawShadowPass(renderer, shadowCache, "live", casterList, shadowMap, shadowAtlas, isCharacter);
 			return;
 		}
 		if (isCacheStale || (!shadowCache.hasCache && staticList.length > 0)) {
 			shadowCache.hasCache = staticList.length > 0;
 			if (shadowCache.hasCache) {
-				this.drawShadowPass(renderer, shadowCache, "cache", staticList, shadowMap, shadowAtlas);
+				this.drawShadowPass(renderer, shadowCache, "cache", staticList, shadowMap, shadowAtlas, isCharacter);
 			}
 			shadowCache.isDepthCurrent = false;
 		}
 		if (dynamicList.length > 0) {
-			this.drawShadowPass(renderer, shadowCache, shadowCache.hasCache ? "copy" : "live", dynamicList, shadowMap, shadowAtlas);
+			this.drawShadowPass(renderer, shadowCache, shadowCache.hasCache ? "copy" : "live", dynamicList, shadowMap, shadowAtlas, isCharacter);
 			return;
 		}
 		if (!shadowCache.isDepthCurrent) {
-			this.drawShadowPass(renderer, shadowCache, shadowCache.hasCache ? "copy" : "live", dynamicList, shadowMap, shadowAtlas);
+			this.drawShadowPass(renderer, shadowCache, shadowCache.hasCache ? "copy" : "live", dynamicList, shadowMap, shadowAtlas, isCharacter);
 			shadowCache.isDepthCurrent = true;
 		}
 	}
@@ -1627,9 +1640,10 @@ export class DrawQueue3D {
 	 * @param { Array<object> } itemList - 그릴 드리우개.
 	 * @param { object | null } shadowMap - 해 그림자의 ShadowMap.
 	 * @param { object | null } shadowAtlas - 점광과 스포트라이트 그림자의 ShadowAtlas.
+	 * @param { boolean } isCharacter - 해 그림자 판의 캐릭터 칸이면 true.
 	 * @private
 	 */
-	drawShadowPass(renderer, shadowCache, renderTarget, itemList, shadowMap, shadowAtlas) {
+	drawShadowPass(renderer, shadowCache, renderTarget, itemList, shadowMap, shadowAtlas, isCharacter) {
 		shadowCache.renderTarget = renderTarget;
 		if (shadowAtlas !== null) {
 			renderer.beginShadowAtlasPass(shadowAtlas);
@@ -1640,7 +1654,12 @@ export class DrawQueue3D {
 			}
 		}
 		else {
-			renderer.beginShadowPass(shadowMap);
+			if (isCharacter) {
+				renderer.beginCharacterShadowPass(shadowMap);
+			}
+			else {
+				renderer.beginShadowPass(shadowMap);
+			}
 			this.drawCasterList(renderer, itemList);
 		}
 		renderer.endShadowPass();

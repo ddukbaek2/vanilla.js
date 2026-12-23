@@ -23,6 +23,13 @@ const DEFAULT_SHADOW_MAP_RESOLUTION = 2048;
 const DEFAULT_SHADOW_ATLAS_RESOLUTION = 2048;
 const DEFAULT_SHADOW_ATLAS_TILE_RESOLUTION = 1024;
 
+// 캐릭터 그림자 칸의 처음 해상도와 가장 작은 해상도. (품질 항목 characterShadowResolution 을 따르는데 엔진이 없을 때, 높음 단계와 같다, 이보다 작아지면 칸을 두지 않는다)
+const DEFAULT_CHARACTER_SHADOW_RESOLUTION = 1024;
+const CHARACTER_SHADOW_RESOLUTION_MINIMUM = 16;
+
+// 캐릭터 칸을 맞추는 도우미(fitCharacterLightMatrix)가 덮는 너비에 곱해 앞뒤로 덮는 깊이의 배수. (깊이가 24 비트라 넓혀도 정밀도가 남고, 캐릭터 아래 땅까지 받는다)
+const CHARACTER_SHADOW_DEPTH_SCALE = 8;
+
 // 해 그림자 거르기의 치우침 반지름. (텍셀, ShadowMap.setBias 의 텍셀 단위 치우침에 곱한다, readShadowFilterRadius)
 // - 거르기가 받는 자리에서 멀리 읽을수록 치우침도 키운다. 유니티 URP ShadowUtils.GetShadowBias 는 부드러운 그림자일 때만 깊이와 노멀 치우침에
 //   커널 반지름(Low 3x3 1.5, Medium 5x5 2.5, High 7x7 3.5)을 곱하고, 부드러운 그림자를 끄면 곱하지 않는다. (1 배)
@@ -204,15 +211,16 @@ export const ShadowUpdateMode = System.Object.freeze({
 //==============================================================================
 /**
  * @param { WebGL2RenderingContext } webGL2RenderingContext - 렌더링 컨텍스트.
- * @param { number } resolution - 한 변의 크기. (픽셀)
+ * @param { number } width - 너비. (픽셀)
+ * @param { number } [height] - 높이. (픽셀, 주지 않으면 너비와 같은 정사각형)
  * @returns { object } { framebuffer, depthTexture }
  */
-function createDepthTarget(webGL2RenderingContext, resolution) {
+function createDepthTarget(webGL2RenderingContext, width, height = width) {
 	const previousTexture = webGL2RenderingContext.getParameter(webGL2RenderingContext.TEXTURE_BINDING_2D);
 	const previousFramebuffer = webGL2RenderingContext.getParameter(webGL2RenderingContext.FRAMEBUFFER_BINDING);
 	const depthTexture = webGL2RenderingContext.createTexture();
 	webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, depthTexture);
-	webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, webGL2RenderingContext.DEPTH_COMPONENT24, resolution, resolution, 0, webGL2RenderingContext.DEPTH_COMPONENT, webGL2RenderingContext.UNSIGNED_INT, null);
+	webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, webGL2RenderingContext.DEPTH_COMPONENT24, width, height, 0, webGL2RenderingContext.DEPTH_COMPONENT, webGL2RenderingContext.UNSIGNED_INT, null);
 	webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MIN_FILTER, webGL2RenderingContext.LINEAR);
 	webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MAG_FILTER, webGL2RenderingContext.LINEAR);
 	webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_WRAP_S, webGL2RenderingContext.CLAMP_TO_EDGE);
@@ -234,18 +242,20 @@ function createDepthTarget(webGL2RenderingContext, resolution) {
 // 그림자 깊이 캐시 짓기. (ShadowMap 과 ShadowAtlas 가 하나씩 갖는다, 갱신 방식, 움직이지 않는 드리우개를 구운 판, ToonDrawQueue 가 드리우개를 견준 기록)
 // - 유니티 HDRP 의 빛마다의 그림자 갱신 방식(매 프레임, 요청할 때)과 언리얼의 캐시된 그림자 맵(움직이지 않는 것을 구워 두고 움직이는 것만 매 프레임 덧그린다) 꼴이다.
 // - renderTarget 은 다음 beginRender 가 그릴 곳이다. live (판을 비움), cache (구운 판을 비움), copy (구운 판을 판에 옮겨 그 위에 덧그림). beginRender 가 쓰고 live 로 되돌린다.
+// - 캐릭터 칸을 켠 ShadowMap 은 칸마다 캐시를 하나씩 갖는다. isRegion 이면 판의 칸(originX 부터 resolution 만큼)만 비우고 옮기고 그려 옆 칸을 건드리지 않는다. 구운 판은 칸 크기로 따로 짓는다.
 //==============================================================================
 /**
  * @param { number } resolution - 한 변의 크기. (픽셀)
- * @returns { object } { resolution, updateMode, updateInterval, isUpdateRequested, frameCount, renderTarget, cacheTarget, lightKey, casterRecords, hasCache, isDepthCurrent }
+ * @returns { object } { resolution, originX, isRegion, updateMode, updateInterval, isUpdateRequested, frameCount, renderTarget, cacheTarget, lightKey, casterRecords, hasCache, isDepthCurrent }
  */
 function createShadowCache(resolution) {
-	return { resolution: resolution, updateMode: ShadowUpdateMode.onChange, updateInterval: 1, isUpdateRequested: true, frameCount: 0, renderTarget: "live", cacheTarget: null, lightKey: null, casterRecords: [], hasCache: false, isDepthCurrent: false };
+	return { resolution: resolution, originX: 0, isRegion: false, updateMode: ShadowUpdateMode.onChange, updateInterval: 1, isUpdateRequested: true, frameCount: 0, renderTarget: "live", cacheTarget: null, lightKey: null, casterRecords: [], hasCache: false, isDepthCurrent: false };
 }
 
 //==============================================================================
 // 그림자 깊이 판 묶기. (캐시의 renderTarget 대로 판이나 구운 판을 묶고 비우거나, 구운 판을 판에 옮긴다, 뷰포트는 판 전체)
 // - 가위 시험을 끈다. (2D 자르기 안의 바깥 패스에서 불려도 판 전체를 비우고 옮기고 그린다, 해 그림자 판과 점광 판이 같다)
+// - 칸을 나눈 판(isRegion)은 그 칸만 가위로 잘라 비우고 가위 상자를 앞의 값으로 돌린다.
 //==============================================================================
 /**
  * @param { WebGL2RenderingContext } webGL2RenderingContext - 렌더링 컨텍스트.
@@ -255,6 +265,7 @@ function createShadowCache(resolution) {
 function bindShadowTarget(webGL2RenderingContext, shadowCache, framebuffer) {
 	const renderTarget = shadowCache.renderTarget;
 	const resolution = shadowCache.resolution;
+	const originX = shadowCache.originX;
 	shadowCache.renderTarget = "live";
 	shadowCache.isDepthCurrent = false;
 	if (renderTarget === "cache" && shadowCache.cacheTarget === null) {
@@ -265,14 +276,25 @@ function bindShadowTarget(webGL2RenderingContext, shadowCache, framebuffer) {
 	if (renderTarget === "copy" && shadowCache.cacheTarget !== null) {
 		webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.READ_FRAMEBUFFER, shadowCache.cacheTarget.framebuffer);
 		webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.DRAW_FRAMEBUFFER, framebuffer);
-		webGL2RenderingContext.blitFramebuffer(0, 0, resolution, resolution, 0, 0, resolution, resolution, webGL2RenderingContext.DEPTH_BUFFER_BIT, webGL2RenderingContext.NEAREST);
+		webGL2RenderingContext.blitFramebuffer(0, 0, resolution, resolution, originX, 0, originX + resolution, resolution, webGL2RenderingContext.DEPTH_BUFFER_BIT, webGL2RenderingContext.NEAREST);
 	}
 	webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, renderTarget === "cache" ? shadowCache.cacheTarget.framebuffer : framebuffer);
-	webGL2RenderingContext.viewport(0, 0, resolution, resolution);
+	webGL2RenderingContext.viewport(renderTarget === "cache" ? 0 : originX, 0, resolution, resolution);
 	webGL2RenderingContext.enable(webGL2RenderingContext.DEPTH_TEST);
 	webGL2RenderingContext.depthMask(true);
 	if (renderTarget !== "copy" || shadowCache.cacheTarget === null) {
-		webGL2RenderingContext.clear(webGL2RenderingContext.DEPTH_BUFFER_BIT);
+		if (shadowCache.isRegion && renderTarget !== "cache") {
+			// 칸 하나만 비운다. (옆 칸의 깊이는 그대로)
+			const scissorBox = webGL2RenderingContext.getParameter(webGL2RenderingContext.SCISSOR_BOX);
+			webGL2RenderingContext.enable(webGL2RenderingContext.SCISSOR_TEST);
+			webGL2RenderingContext.scissor(originX, 0, resolution, resolution);
+			webGL2RenderingContext.clear(webGL2RenderingContext.DEPTH_BUFFER_BIT);
+			webGL2RenderingContext.scissor(scissorBox[0], scissorBox[1], scissorBox[2], scissorBox[3]);
+			webGL2RenderingContext.disable(webGL2RenderingContext.SCISSOR_TEST);
+		}
+		else {
+			webGL2RenderingContext.clear(webGL2RenderingContext.DEPTH_BUFFER_BIT);
+		}
 	}
 }
 
@@ -389,6 +411,74 @@ export function createRelativeLightViewProjectionMatrix(lightBasis, renderOrigin
 	const viewProjectionMatrix = lightBasis.projectionMatrix.clone();
 	viewProjectionMatrix.multiply(viewMatrix);
 	return viewProjectionMatrix;
+}
+
+//==============================================================================
+// 해 그림자 칸의 광원 행렬과 바탕 짓기. (초점을 가운데에 둔 직교 투영과 텍셀 맞춤, 장면 칸과 캐릭터 칸이 같은 셈)
+//==============================================================================
+/**
+ * @param { Vector3 } focusPosition - 덮을 가운데 월드 자리.
+ * @param { Vector3 } lightDirection - 빛이 나아가는 방향.
+ * @param { number } eyeDistance - 광원 눈이 초점에서 빛 반대쪽으로 떨어진 거리.
+ * @param { number } extent - 초점 기준 절반 커버 범위.
+ * @param { number } nearDistance - 광원 직교 투영의 가까운 거리.
+ * @param { number } farDistance - 광원 직교 투영의 먼 거리.
+ * @param { number } resolution - 칸 한 변의 텍셀 수.
+ * @returns { object } { lightViewProjectionMatrix, lightBasis (createLightBasis 의 결과) }
+ */
+function createDirectionalLightMatrix(focusPosition, lightDirection, eyeDistance, extent, nearDistance, farDistance, resolution) {
+	const normalizedDirection = lightDirection.normalize();
+	const upDirection = System.Math.abs(normalizedDirection.y) > 0.99 ? Vector3.create(0, 0, 1) : Vector3.up();
+	const eyeOffset = normalizedDirection.multiply(-eyeDistance);
+	const eyePosition = focusPosition.add(eyeOffset);
+	const viewMatrix = Matrix4.createLookAt(eyePosition, focusPosition, upDirection);
+
+	// 텍셀 스냅. (광원 공간 이동 성분을 텍셀 크기로 양자화, 떨림 방지)
+	const worldUnitsPerTexel = (extent * 2) / resolution;
+	const viewElements = viewMatrix.getElements();
+	viewElements[12] = System.Math.round(viewElements[12] / worldUnitsPerTexel) * worldUnitsPerTexel;
+	viewElements[13] = System.Math.round(viewElements[13] / worldUnitsPerTexel) * worldUnitsPerTexel;
+
+	const orthographicMatrix = Matrix4.createOrthographic(-extent, extent, -extent, extent, nearDistance, farDistance);
+	const lightViewProjectionMatrix = orthographicMatrix.clone();
+	lightViewProjectionMatrix.multiply(viewMatrix);
+	return { lightViewProjectionMatrix: lightViewProjectionMatrix, lightBasis: createLightBasis(orthographicMatrix, viewMatrix, { position: eyePosition, unitsPerTexel: worldUnitsPerTexel }, [focusPosition.x, focusPosition.y, focusPosition.z]) };
+}
+
+//==============================================================================
+// 구 여럿을 덮는 구 하나. (모두를 덮는 상자의 가운데에서 가장 먼 구의 끝까지, 구가 둘 이상이면 반지름을 두 배마다 여덟 걸음으로 올려 캐릭터가 움직여도 텍셀 크기가 떨리지 않게)
+//==============================================================================
+/**
+ * @param { Array<object> } boundsList - 구 목록. ({ center [x, y, z], radius }, 하나 이상)
+ * @returns { object } { center [x, y, z], radius }
+ */
+function readEnclosingSphere(boundsList) {
+	const minimum = [System.Number.POSITIVE_INFINITY, System.Number.POSITIVE_INFINITY, System.Number.POSITIVE_INFINITY];
+	const maximum = [System.Number.NEGATIVE_INFINITY, System.Number.NEGATIVE_INFINITY, System.Number.NEGATIVE_INFINITY];
+	for (const bounds of boundsList) {
+		for (let axis = 0; axis < 3; ++axis) {
+			minimum[axis] = System.Math.min(minimum[axis], bounds.center[axis] - bounds.radius);
+			maximum[axis] = System.Math.max(maximum[axis], bounds.center[axis] + bounds.radius);
+		}
+	}
+	const center = [(minimum[0] + maximum[0]) * 0.5, (minimum[1] + maximum[1]) * 0.5, (minimum[2] + maximum[2]) * 0.5];
+	let radius = 0;
+	for (const bounds of boundsList) {
+		const offsetX = bounds.center[0] - center[0];
+		const offsetY = bounds.center[1] - center[1];
+		const offsetZ = bounds.center[2] - center[2];
+		radius = System.Math.max(radius, System.Math.sqrt(offsetX * offsetX + offsetY * offsetY + offsetZ * offsetZ) + bounds.radius);
+	}
+	radius = System.Math.max(radius, 0.001);
+	if (boundsList.length > 1) {
+		let octave = 0.001;
+		while (octave * 2 <= radius) {
+			octave *= 2;
+		}
+		const step = octave / 8;
+		radius = System.Math.ceil(radius / step) * step;
+	}
+	return { center: center, radius: radius };
 }
 
 //==============================================================================
@@ -516,6 +606,12 @@ function readQualityShadowResolution(qualitySettings, item) {
 // - beginRender() 로 깊이 패스를 시작하고, 결과 텍스처를 본 패스에서 샘플링한다.
 // - 광원 행렬은 텍셀 단위로 스냅해 이동 시 그림자 가장자리 떨림을 줄인다.
 // - 지을 때 앞의 텍스처와 프레임버퍼 묶음을 돌린다. (모형을 지은 뒤에 지어도 깊이 텍스처가 텍스처 유닛에 남아 그리기가 INVALID_OPERATION 이 되지 않게)
+// - 캐릭터 그림자 칸(setCharacterShadowEnabled, 처음 꺼짐): 캐릭터만 담는 촘촘한 칸을 장면 칸 오른쪽에 붙인다. 장면 전체를 덮는 칸은 텍셀 하나가 커서 캐릭터의 그림자가 계단지는데, 캐릭터 둘레만 덮는 칸은 같은 해상도로 훨씬 촘촘하다.
+//   언리얼 프리미티브의 cast_inset_shadow (https://dev.epicgames.com/documentation/en-us/unreal-engine/python-api/class/PrimitiveComponent, 물체마다의 그림자로 해상도를 올린다) 와 같은 자리의 기능이다. 깊이 텍스처 하나에 같이 두어 받는 셰이더의 샘플러가 늘지 않는다.
+//   칸마다 빛 행렬(updateLightMatrix, updateCharacterLightMatrix 나 fitCharacterLightMatrix)과 드리우개, 구운 판이 따로라 한 칸이 바뀌어도 다른 칸은 다시 그리지 않는다. (갱신 방식은 같이 쓴다)
+//   드리우기는 그리기 꼴 castsCharacterShadow, 받기는 receivesCharacterShadow 다. (DrawQueue3D.drawShadows 가 두 칸을 그린다, 줄 없이는 Renderer3D.beginCharacterShadowPass)
+//   칸 크기는 품질 항목 characterShadowResolution 을 따른다. (낮음과 보통은 0 이라 칸이 없다, setCharacterResolution 으로 정하면 그 값)
+//   칸을 켠 판은 ToonRenderer 로 그리는 툰과 LitMaterial 이 받는다. 깊이 텍스처를 직접 넘겨받는 SkinnedModelRenderer 는 텍스처 전체를 한 칸으로 읽으므로 칸을 켜지 않은 판을 넘긴다.
 //==============================================================================
 /**
  * @example <caption>깊이 패스로 그림자를 굽고 본 패스에서 받기</caption>
@@ -582,6 +678,14 @@ export class ShadowMap extends Object {
 	/** @private @type { number } */ #lightAngularRadius; // PCSS 빛 각반지름. (라디안)
 	/** @private @type { boolean } */ #isResolutionQualityFollowing; // 해상도가 품질 항목 shadowResolution 을 따르는지. (해상도를 주지 않고 지으면 따름, setResolution 을 부르면 끈다)
 	/** @private @type { number } */ #appliedQualityChangeSerial; // 마지막으로 건 품질 설정의 바뀜 차례 번호. (-1 이면 다음에 건다)
+	/** @private @type { boolean } */ #isCharacterShadowEnabled; // 캐릭터 칸을 쓸지. (처음 거짓)
+	/** @private @type { number } */ #characterRequestedResolution; // 바라는 캐릭터 칸 한 변. (0 이면 칸 없음)
+	/** @private @type { number } */ #characterResolution; // 지금 판에 있는 캐릭터 칸 한 변. (0 이면 칸 없음)
+	/** @private @type { boolean } */ #isCharacterResolutionQualityFollowing; // 캐릭터 칸이 품질 항목 characterShadowResolution 을 따르는지. (처음 참, setCharacterResolution 을 부르면 끈다)
+	/** @private @type { number } */ #appliedCharacterQualityChangeSerial; // 캐릭터 칸에 마지막으로 건 품질 설정의 바뀜 차례 번호. (-1 이면 다음에 건다)
+	/** @private @type { object } */ #characterShadowCache; // 캐릭터 칸의 갱신 방식과 구운 판.
+	/** @private @type { Matrix4 } */ #characterLightViewProjectionMatrix; // 캐릭터 칸의 빛 행렬.
+	/** @private @type { object } */ #characterLightBasis; // 64 비트로 든 캐릭터 칸 빛 행렬의 바탕.
 
 	//==============================================================================
 	// 생성.
@@ -614,6 +718,14 @@ export class ShadowMap extends Object {
 		this.#normalBias = DEFAULT_SHADOW_NORMAL_BIAS;
 		this.#focusStep = 0;
 		this.#lightBasis = createLightBasis(Matrix4.createIdentity(), Matrix4.createIdentity(), null, [0, 0, 0]);
+		this.#isCharacterShadowEnabled = false;
+		this.#characterRequestedResolution = DEFAULT_CHARACTER_SHADOW_RESOLUTION;
+		this.#characterResolution = 0;
+		this.#isCharacterResolutionQualityFollowing = true;
+		this.#appliedCharacterQualityChangeSerial = -1;
+		this.#characterShadowCache = createShadowCache(0);
+		this.#characterLightViewProjectionMatrix = Matrix4.createIdentity();
+		this.#characterLightBasis = this.#lightBasis;
 	}
 
 	//==============================================================================
@@ -640,9 +752,7 @@ export class ShadowMap extends Object {
 	 * shadowMap.destroy();
 	 */
 	updateLightMatrix(focusPosition, lightDirection, extent, nearDistance, farDistance) {
-		const normalizedDirection = lightDirection.normalize();
 		const eyeDistance = (nearDistance + farDistance) * 0.5;
-		const upDirection = System.Math.abs(normalizedDirection.y) > 0.99 ? Vector3.create(0, 0, 1) : Vector3.up();
 
 		// 초점 끊어 옮기기. (focusStep > 0 일 때만, 초점을 월드 칸의 배수로 옮겨 칸 안에서는 행렬을 그대로 둔다. 어긋남은 축마다 칸의 절반이라 빛 공간으로는 칸의 0.87 배 안, 덮는 너비와 깊이에 칸만큼 여유)
 		const focusStep = this.#focusStep;
@@ -655,21 +765,114 @@ export class ShadowMap extends Object {
 			farDistance += focusStep;
 			nearDistance = System.Math.max(nearDistance - focusStep, nearDistance * 0.1);
 		}
-		const eyeOffset = normalizedDirection.multiply(-eyeDistance);
-		const eyePosition = focusPosition.add(eyeOffset);
-		const viewMatrix = Matrix4.createLookAt(eyePosition, focusPosition, upDirection);
+		const lightMatrix = createDirectionalLightMatrix(focusPosition, lightDirection, eyeDistance, extent, nearDistance, farDistance, this.getResolution());
+		this.#lightViewProjectionMatrix = lightMatrix.lightViewProjectionMatrix;
+		this.#lightBasis = lightMatrix.lightBasis;
+	}
 
-		// 텍셀 스냅. (광원 공간 이동 성분을 텍셀 크기로 양자화, 떨림 방지)
-		const worldUnitsPerTexel = (extent * 2) / this.getResolution();
-		const viewElements = viewMatrix.getElements();
-		viewElements[12] = System.Math.round(viewElements[12] / worldUnitsPerTexel) * worldUnitsPerTexel;
-		viewElements[13] = System.Math.round(viewElements[13] / worldUnitsPerTexel) * worldUnitsPerTexel;
+	//==============================================================================
+	// 캐릭터 칸의 광원 행렬 갱신. (updateLightMatrix 와 같은 셈을 캐릭터 칸의 텍셀 크기로, 초점 끊어 옮기기 setFocusStep 은 걸지 않는다)
+	// - 빛 방향은 장면 칸과 달라도 된다. (얼굴에 그림자가 예쁘게 지게 카메라를 따라 돌린 빛으로 드리우는 연출)
+	// - 캐릭터 둘레에 저절로 맞추려면 fitCharacterLightMatrix 를 쓴다.
+	//==============================================================================
+	/**
+	 * @param { Vector3 } focusPosition - 덮을 가운데 월드 자리. (캐릭터의 가운데)
+	 * @param { Vector3 } lightDirection - 빛이 나아가는 방향.
+	 * @param { number } extent - 초점 기준 절반 커버 범위. (작을수록 텍셀이 촘촘하다)
+	 * @param { number } nearDistance - 광원 직교 투영의 가까운 거리. (월드 단위)
+	 * @param { number } farDistance - 광원 직교 투영의 먼 거리. (월드 단위, 광원 눈은 초점에서 빛 반대쪽으로 (가까운 거리 + 먼 거리) / 2 만큼 떨어진다)
+	 * @example <caption>장면은 40 미터, 캐릭터는 1.2 미터 둘레를 덮기</caption>
+	 * import { ShadowMap, Vector3 } from "./vanilla.js";
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const shadowMap = new ShadowMap(webGL2RenderingContext, 2048);
+	 * shadowMap.setCharacterShadowEnabled(true);
+	 * shadowMap.setCharacterResolution(1024);
+	 * const sunDirection = Vector3.create(-0.4, -1, -0.3);
+	 * shadowMap.updateLightMatrix(Vector3.create(0, 0, 0), sunDirection, 40, 0.5, 200);
+	 * shadowMap.updateCharacterLightMatrix(Vector3.create(2, 0.9, 1), sunDirection, 1.2, 0.1, 20);
+	 * console.log(shadowMap.getCharacterFocusPosition());
+	 * shadowMap.destroy();
+	 */
+	updateCharacterLightMatrix(focusPosition, lightDirection, extent, nearDistance, farDistance) {
+		const resolution = this.#characterResolution > 0 ? this.#characterResolution : DEFAULT_CHARACTER_SHADOW_RESOLUTION;
+		const lightMatrix = createDirectionalLightMatrix(focusPosition, lightDirection, (nearDistance + farDistance) * 0.5, extent, nearDistance, farDistance, resolution);
+		this.#characterLightViewProjectionMatrix = lightMatrix.lightViewProjectionMatrix;
+		this.#characterLightBasis = lightMatrix.lightBasis;
+	}
 
-		const orthographicMatrix = Matrix4.createOrthographic(-extent, extent, -extent, extent, nearDistance, farDistance);
-		const lightViewProjectionMatrix = orthographicMatrix.clone();
-		lightViewProjectionMatrix.multiply(viewMatrix);
-		this.#lightViewProjectionMatrix = lightViewProjectionMatrix;
-		this.#lightBasis = createLightBasis(orthographicMatrix, viewMatrix, { position: eyePosition, unitsPerTexel: worldUnitsPerTexel }, [focusPosition.x, focusPosition.y, focusPosition.z]);
+	//==============================================================================
+	// 캐릭터 칸을 캐릭터 둘레에 맞추기. (주어진 구들을 모두 덮는 둘레와 앞뒤 깊이로 updateCharacterLightMatrix 를 부른다, 프레임마다 캐릭터 자리로 부른다)
+	// - 구 하나는 캐릭터 하나의 가운데와 반지름이다. (키 1.8 이면 허리 자리와 1 쯤) 칸에 드리울 것(castsCharacterShadow)을 모두 덮게 준다. 밖으로 나간 몫은 그림자가 잘린다.
+	// - 여럿을 주면 모두를 덮는다. 멀리 떨어질수록 텍셀이 커지니 주인공처럼 크게 보이는 것만 준다.
+	// - 깊이는 덮는 너비의 8 배씩 앞뒤로 둔다. 그보다 멀리 떨어진 받는 면(아주 높이 뛴 캐릭터 아래의 땅)은 이 칸의 그림자를 받지 않는다.
+	// - 렌더러는 setShadow 를 부른 때의 행렬로 받는다. 칸을 옮긴 프레임은 ToonRenderer.setShadow 를 다시 부른다. (updateLightMatrix 와 같다)
+	//==============================================================================
+	/**
+	 * @param { Array<object> } boundsList - 덮을 구 목록. ({ center [x, y, z] 월드 자리, radius 반지름 }, 비었으면 아무것도 하지 않는다)
+	 * @param { Vector3 } lightDirection - 빛이 나아가는 방향.
+	 * @param { number } [margin] - 반지름에 더할 여유의 비율. (0 이상, 기본 0.1 은 한 할)
+	 * @example <caption>주인공과 상대를 같이 덮기</caption>
+	 * import { ShadowMap, Vector3 } from "./vanilla.js";
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const shadowMap = new ShadowMap(webGL2RenderingContext, 2048);
+	 * shadowMap.setCharacterShadowEnabled(true);
+	 * shadowMap.fitCharacterLightMatrix([{ center: [0, 0.9, 0], radius: 1 }, { center: [1.5, 0.9, 0.4], radius: 1 }], Vector3.create(-0.4, -1, -0.3));
+	 * const clipPoint = shadowMap.getCharacterLightViewProjectionMatrix().transformPoint(0, 0.9, 0);
+	 * if (Math.abs(clipPoint.x) > 1 || Math.abs(clipPoint.y) > 1) {
+	 * 	throw new Error("the character is outside of the region");
+	 * }
+	 * shadowMap.destroy();
+	 */
+	fitCharacterLightMatrix(boundsList, lightDirection, margin = 0.1) {
+		if (boundsList.length === 0) {
+			return;
+		}
+		const sphere = readEnclosingSphere(boundsList);
+		const extent = sphere.radius * (1 + System.Math.max(0, margin));
+		const nearDistance = extent * 0.1;
+		this.updateCharacterLightMatrix(Vector3.create(sphere.center[0], sphere.center[1], sphere.center[2]), lightDirection, extent, nearDistance, nearDistance + extent * 2 * CHARACTER_SHADOW_DEPTH_SCALE);
+	}
+
+	//==============================================================================
+	// 캐릭터 칸의 광원 뷰 투영 행렬 반환.
+	//==============================================================================
+	/**
+	 * @returns { Matrix4 } 캐릭터 칸의 광원 뷰 투영 행렬. (updateCharacterLightMatrix 전에는 단위 행렬, 칸 안을 -1 ~ 1 로 잰다)
+	 */
+	getCharacterLightViewProjectionMatrix() {
+		return this.#characterLightViewProjectionMatrix;
+	}
+
+	//==============================================================================
+	// 캐릭터 칸의 카메라 상대 광원 뷰 투영 행렬 반환. (getRelativeLightViewProjectionMatrix 와 같은 꼴)
+	//==============================================================================
+	/**
+	 * @param { Array<number> } renderOrigin - 원점으로 삼을 월드 자리. [x, y, z] (64 비트 수)
+	 * @returns { Matrix4 } 카메라 상대 행렬. (새 행렬)
+	 */
+	getRelativeCharacterLightViewProjectionMatrix(renderOrigin) {
+		return createRelativeLightViewProjectionMatrix(this.#characterLightBasis, renderOrigin);
+	}
+
+	//==============================================================================
+	// 캐릭터 칸의 초점 자리 반환. (마지막 updateCharacterLightMatrix 의 초점, 64 비트 수)
+	//==============================================================================
+	/**
+	 * @returns { Array<number> } [x, y, z] (담아 둔 배열, 고치지 않는다)
+	 */
+	getCharacterFocusPosition() {
+		return this.#characterLightBasis.focusPosition;
+	}
+
+	//==============================================================================
+	// 64 비트로 든 캐릭터 칸 광원 행렬의 바탕 반환. (ToonRenderer.setShadow 가 그때의 것을 쥔다)
+	//==============================================================================
+	/**
+	 * @returns { object } createLightBasis 의 결과. (고치지 않는다)
+	 * @private
+	 */
+	getCharacterLightBasis() {
+		return this.#characterLightBasis;
 	}
 
 	//==============================================================================
@@ -725,6 +928,135 @@ export class ShadowMap extends Object {
 	}
 
 	//==============================================================================
+	// 캐릭터 칸의 깊이 패스 시작. (beginRender 와 같은 일을 캐릭터 칸에만, 장면 칸의 깊이는 그대로, 칸이 없으면 아무것도 하지 않는다)
+	//==============================================================================
+	/**
+	 * @returns { boolean } 시작했으면 true. (캐릭터 칸이 없으면 false)
+	 */
+	beginCharacterRender() {
+		this.followQualitySettings();
+		if (this.#characterResolution <= 0) {
+			return false;
+		}
+		bindShadowTarget(this.getWebGL2RenderingContext(), this.#characterShadowCache, this.getFramebuffer());
+		return true;
+	}
+
+	//==============================================================================
+	// 캐릭터 그림자 칸 켜고 끄기. (처음 꺼짐, 켜면 판을 다시 지어 장면 칸 오른쪽에 캐릭터 칸을 붙인다)
+	// - 칸 한 변은 품질 항목 characterShadowResolution 을 따른다. (낮음과 보통은 0 이라 켜도 칸이 없다, 높음 1024, 최고 2048, 엔진이 없으면 1024)
+	//   단계와 상관없이 쓰려면 setCharacterResolution 으로 정한다. 칸이 없는 동안 receivesCharacterShadow 는 장면 칸만 받는다.
+	// - 켜고 끄면 깊이 텍스처가 새것이 된다. ToonRenderer 는 다음 beginFrame 에서 새 텍스처로 바꿔 든다.
+	//==============================================================================
+	/**
+	 * @param { boolean } isEnabled - 켤지.
+	 * @example <caption>캐릭터만 촘촘한 칸에 드리우고 받기</caption>
+	 * import { ToonRenderer, DrawQueue3D, MeshBuilder, createBoxGeometry, createSphereGeometry, ShadowMap, Camera3D, Matrix4, Vector3 } from "./vanilla.js";
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const renderer = new ToonRenderer(webGL2RenderingContext);
+	 * const groundBuilder = new MeshBuilder();
+	 * groundBuilder.addPart(createBoxGeometry(20, 0.2, 20), Matrix4.createTranslation(0, -0.1, 0), "#a0b0a0", { hasOutline: false });
+	 * const ground = renderer.createMesh(groundBuilder.readArrays());
+	 * const characterBuilder = new MeshBuilder();
+	 * characterBuilder.addPart(createSphereGeometry(0.5, 24, 16), Matrix4.createTranslation(0, 0.8, 0), "#e0c0a0", { hasOutline: false });
+	 * const character = renderer.createMesh(characterBuilder.readArrays());
+	 * const sunDirection = Vector3.create(-0.4, -1, -0.3);
+	 * const shadowMap = new ShadowMap(webGL2RenderingContext, 1024);
+	 * shadowMap.setCharacterShadowEnabled(true);
+	 * shadowMap.setCharacterResolution(1024);
+	 * shadowMap.updateLightMatrix(Vector3.create(0, 0, 0), sunDirection, 14, 0.5, 60);
+	 * shadowMap.fitCharacterLightMatrix([{ center: [0, 0.8, 0], radius: 0.5 }], sunDirection);
+	 * renderer.setShadow(shadowMap, 0.8);
+	 * const queue = new DrawQueue3D();
+	 * queue.addMesh(ground, Matrix4.createIdentity(), { receivesCharacterShadow: true });
+	 * queue.addMesh(character, Matrix4.createIdentity(), { castsShadow: false, castsCharacterShadow: true, receivesCharacterShadow: true });
+	 * const camera = new Camera3D();
+	 * camera.setPerspective(0.9, 0.1, 50);
+	 * camera.lookAt(Vector3.create(0, 2, 4), Vector3.create(0, 0.5, 0), Vector3.create(0, 1, 0));
+	 * queue.drawShadows(renderer, shadowMap);
+	 * queue.draw(renderer, camera);
+	 * console.log(shadowMap.isCharacterShadowEnabled(), shadowMap.getCharacterResolution());
+	 * shadowMap.destroy();
+	 */
+	setCharacterShadowEnabled(isEnabled) {
+		this.#isCharacterShadowEnabled = isEnabled === true;
+		this.#appliedCharacterQualityChangeSerial = -1;
+		this.followQualitySettings();
+		this.applyResolution(this.#resolution);
+	}
+
+	//==============================================================================
+	// 캐릭터 그림자 칸을 켰는지 반환. (칸 크기가 0 이면 켜도 칸이 없다, getCharacterResolution)
+	//==============================================================================
+	/**
+	 * @returns { boolean } 켰으면 true.
+	 */
+	isCharacterShadowEnabled() {
+		return this.#isCharacterShadowEnabled;
+	}
+
+	//==============================================================================
+	// 캐릭터 칸 해상도 정하기. (부르면 품질 항목 characterShadowResolution 을 따르지 않고 이 값을 쓴다, 다시 따르게 하려면 setQualityFollowing)
+	// - 16 보다 작으면 칸을 두지 않는다. 장면 칸과 나란히 두므로 두 칸의 합이 기기의 텍스처 한도를 넘으면 한도까지 줄인다.
+	//==============================================================================
+	/**
+	 * @param { number } resolution - 캐릭터 칸 한 변의 크기. (픽셀, 소수는 버린다, 0 이면 칸 없음)
+	 * @example <caption>품질 단계와 상관없이 캐릭터 칸 512</caption>
+	 * import { ShadowMap } from "./vanilla.js";
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const shadowMap = new ShadowMap(webGL2RenderingContext, 1024);
+	 * shadowMap.setCharacterShadowEnabled(true);
+	 * shadowMap.setCharacterResolution(512);
+	 * console.log(shadowMap.getResolution(), shadowMap.getCharacterResolution());
+	 * shadowMap.destroy();
+	 */
+	setCharacterResolution(resolution) {
+		this.#isCharacterResolutionQualityFollowing = false;
+		this.#characterRequestedResolution = typeof resolution === "number" && System.Number.isFinite(resolution) ? System.Math.max(0, System.Math.floor(resolution)) : DEFAULT_CHARACTER_SHADOW_RESOLUTION;
+		this.applyResolution(this.#resolution);
+	}
+
+	//==============================================================================
+	// 지금 판에 있는 캐릭터 칸의 해상도 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 캐릭터 칸 한 변의 크기. (픽셀, 칸이 없으면 0)
+	 */
+	getCharacterResolution() {
+		return this.#characterResolution;
+	}
+
+	//==============================================================================
+	// 두 칸의 텍스처 안 자리. (ToonRenderer 가 셰이더의 sceneShadowRegion, characterShadowRegion 으로 올린다)
+	//==============================================================================
+	/**
+	 * @returns { Array<number> } 장면 칸과 캐릭터 칸의 [옮김 x, 옮김 y, 배 x, 배 y] 여덟 수. (텍스처 0 ~ 1)
+	 * @private
+	 */
+	readShadowRegions() {
+		const width = this.#resolution + this.#characterResolution;
+		const height = System.Math.max(this.#resolution, this.#characterResolution);
+		return [0, 0, this.#resolution / width, this.#resolution / height, this.#resolution / width, 0, this.#characterResolution / width, this.#characterResolution / height];
+	}
+
+	//==============================================================================
+	// 켜기와 바라는 크기, 기기 한도로 정한 캐릭터 칸 한 변.
+	//==============================================================================
+	/**
+	 * @param { number } resolution - 장면 칸 한 변.
+	 * @returns { number } 캐릭터 칸 한 변. (0 이면 칸 없음)
+	 * @private
+	 */
+	readCharacterRegionResolution(resolution) {
+		if (!this.#isCharacterShadowEnabled || this.#characterRequestedResolution < CHARACTER_SHADOW_RESOLUTION_MINIMUM) {
+			return 0;
+		}
+		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		const limitedResolution = System.Math.min(this.#characterRequestedResolution, webGL2RenderingContext.getParameter(webGL2RenderingContext.MAX_TEXTURE_SIZE) - resolution);
+		return limitedResolution >= CHARACTER_SHADOW_RESOLUTION_MINIMUM ? limitedResolution : 0;
+	}
+
+	//==============================================================================
 	// 해상도 바꾸기. (깊이 판과 구운 판을 지운 뒤 새 크기로 다시 짓고, 다음 그리기에서 전부 다시 그린다, 갱신 방식은 그대로)
 	// - 부르면 품질 항목 shadowResolution 을 따르지 않고 이 값을 쓴다. (다시 따르게 하려면 setQualityFollowing)
 	// - 깊이 텍스처가 새것이 된다. ToonRenderer 는 다음 beginFrame 에서 setShadow 로 받은 맵의 새 텍스처로 바꿔 든다. 텍스처를 직접 넘긴 곳(SkinnedModelRenderer.setShadowMap)은 다시 넘긴다.
@@ -753,29 +1085,35 @@ export class ShadowMap extends Object {
 	 */
 	applyResolution(resolution) {
 		const nextResolution = System.Math.max(1, System.Math.floor(typeof resolution === "number" && System.Number.isFinite(resolution) ? resolution : DEFAULT_SHADOW_MAP_RESOLUTION));
-		if (nextResolution === this.#resolution) {
+		const nextCharacterResolution = this.readCharacterRegionResolution(nextResolution);
+		if (nextResolution === this.#resolution && nextCharacterResolution === this.#characterResolution) {
 			return;
 		}
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
 		webGL2RenderingContext.deleteFramebuffer(this.#framebuffer);
 		webGL2RenderingContext.deleteTexture(this.#depthTexture);
-		const shadowCache = this.#shadowCache;
-		deleteShadowCache(webGL2RenderingContext, shadowCache);
-		const depthTarget = createDepthTarget(webGL2RenderingContext, nextResolution);
+		// 칸을 나눈 판은 장면 칸 오른쪽에 캐릭터 칸을 붙인다. (칸이 하나면 전과 같은 정사각형)
+		const depthTarget = createDepthTarget(webGL2RenderingContext, nextResolution + nextCharacterResolution, System.Math.max(nextResolution, nextCharacterResolution));
 		this.#framebuffer = depthTarget.framebuffer;
 		this.#depthTexture = depthTarget.depthTexture;
 		this.#resolution = nextResolution;
-		shadowCache.resolution = nextResolution;
-		shadowCache.isUpdateRequested = true;
+		this.#characterResolution = nextCharacterResolution;
+		for (const [shadowCache, regionResolution, originX] of [[this.#shadowCache, nextResolution, 0], [this.#characterShadowCache, nextCharacterResolution, nextResolution]]) {
+			deleteShadowCache(webGL2RenderingContext, shadowCache);
+			shadowCache.resolution = regionResolution;
+			shadowCache.originX = originX;
+			shadowCache.isRegion = nextCharacterResolution > 0;
+			shadowCache.isUpdateRequested = true;
+		}
 	}
 
 	//==============================================================================
 	// 품질 항목을 따를지 설정. (유니티 빛의 'Use settings from Render Pipeline Asset' 꼴)
-	// - 해 그림자 맵이 따르는 항목은 shadowResolution 하나다. 다른 항목은 무시한다.
+	// - 해 그림자 맵이 따르는 항목은 shadowResolution 과 characterShadowResolution(캐릭터 칸) 둘이다. 다른 항목은 무시한다.
 	// - true 면 다음 그리기 입구에서 품질 설정의 지금 값을 다시 건다. false 면 지금 값을 그대로 둔다. 엔진이 없으면 따르지 않고 지금 값을 쓴다.
 	//==============================================================================
 	/**
-	 * @param { string } item - 품질 항목. (QualityItem.shadowResolution)
+	 * @param { string } item - 품질 항목. (QualityItem.shadowResolution, characterShadowResolution)
 	 * @param { boolean } isFollowing - 따를지.
 	 * @example <caption>해상도를 품질 단계에 다시 맡기기</caption>
 	 * import { ShadowMap, QualityItem } from "./vanilla.js";
@@ -786,6 +1124,11 @@ export class ShadowMap extends Object {
 	 * shadowMap.destroy();
 	 */
 	setQualityFollowing(item, isFollowing) {
+		if (item === QualityItem.characterShadowResolution) {
+			this.#isCharacterResolutionQualityFollowing = isFollowing === true;
+			this.#appliedCharacterQualityChangeSerial = -1;
+			return;
+		}
 		if (item !== QualityItem.shadowResolution) {
 			return;
 		}
@@ -803,6 +1146,9 @@ export class ShadowMap extends Object {
 	 * @returns { boolean } 따르면 true. (해 그림자 맵이 따르지 않는 항목이면 false)
 	 */
 	isQualityFollowing(item) {
+		if (item === QualityItem.characterShadowResolution) {
+			return this.#isCharacterResolutionQualityFollowing;
+		}
 		if (item !== QualityItem.shadowResolution) {
 			return false;
 		}
@@ -816,7 +1162,8 @@ export class ShadowMap extends Object {
 	 * @private
 	 */
 	followQualitySettings() {
-		if (!this.#isResolutionQualityFollowing) {
+		const isCharacterFollowing = this.#isCharacterShadowEnabled && this.#isCharacterResolutionQualityFollowing;
+		if (!this.#isResolutionQualityFollowing && !isCharacterFollowing) {
 			return;
 		}
 		const qualitySettings = readEngineQualitySettings();
@@ -824,11 +1171,19 @@ export class ShadowMap extends Object {
 			return;
 		}
 		const changeSerial = qualitySettings.getChangeSerial();
-		if (changeSerial === this.#appliedQualityChangeSerial) {
+		const isResolutionDue = this.#isResolutionQualityFollowing && changeSerial !== this.#appliedQualityChangeSerial;
+		const isCharacterDue = isCharacterFollowing && changeSerial !== this.#appliedCharacterQualityChangeSerial;
+		if (!isResolutionDue && !isCharacterDue) {
 			return;
 		}
-		this.#appliedQualityChangeSerial = changeSerial;
-		this.applyResolution(readQualityShadowResolution(qualitySettings, QualityItem.shadowResolution));
+		if (isCharacterDue) {
+			this.#appliedCharacterQualityChangeSerial = changeSerial;
+			this.#characterRequestedResolution = System.Math.max(0, System.Math.floor(qualitySettings.readEffectiveValue(QualityItem.characterShadowResolution)));
+		}
+		if (isResolutionDue) {
+			this.#appliedQualityChangeSerial = changeSerial;
+		}
+		this.applyResolution(isResolutionDue ? readQualityShadowResolution(qualitySettings, QualityItem.shadowResolution) : this.#resolution);
 	}
 
 	//==============================================================================
@@ -875,11 +1230,12 @@ export class ShadowMap extends Object {
 	 * shadowTarget.destroy();
 	 */
 	setUpdateMode(updateMode, updateInterval = 1) {
-		const shadowCache = this.#shadowCache;
-		shadowCache.updateMode = updateMode;
-		shadowCache.updateInterval = System.Math.max(1, System.Math.floor(updateInterval));
-		shadowCache.frameCount = 0;
-		shadowCache.isUpdateRequested = true;
+		for (const shadowCache of [this.#shadowCache, this.#characterShadowCache]) {
+			shadowCache.updateMode = updateMode;
+			shadowCache.updateInterval = System.Math.max(1, System.Math.floor(updateInterval));
+			shadowCache.frameCount = 0;
+			shadowCache.isUpdateRequested = true;
+		}
 	}
 
 	//==============================================================================
@@ -907,6 +1263,7 @@ export class ShadowMap extends Object {
 	//==============================================================================
 	requestUpdate() {
 		this.#shadowCache.isUpdateRequested = true;
+		this.#characterShadowCache.isUpdateRequested = true;
 	}
 
 	//==============================================================================
@@ -918,6 +1275,17 @@ export class ShadowMap extends Object {
 	 */
 	getShadowCache() {
 		return this.#shadowCache;
+	}
+
+	//==============================================================================
+	// 캐릭터 칸의 그림자 깊이 캐시 반환. (DrawQueue3D 가 쓴다, 장면 칸과 따로라 한 칸이 바뀌어도 다른 칸을 다시 그리지 않는다)
+	//==============================================================================
+	/**
+	 * @returns { object } 캐시.
+	 * @private
+	 */
+	getCharacterShadowCache() {
+		return this.#characterShadowCache;
 	}
 
 	//==============================================================================
@@ -944,7 +1312,7 @@ export class ShadowMap extends Object {
 	// 깊이 텍스처 반환.
 	//==============================================================================
 	/**
-	 * @returns { WebGLTexture } 비교 샘플링(sampler2DShadow)용 깊이 텍스처. (DEPTH_COMPONENT24)
+	 * @returns { WebGLTexture } 비교 샘플링(sampler2DShadow)용 깊이 텍스처. (DEPTH_COMPONENT24, 캐릭터 칸이 있으면 왼쪽 아래가 장면 칸이고 그 오른쪽이 캐릭터 칸이다)
 	 */
 	getDepthTexture() {
 		return this.#depthTexture;
@@ -954,7 +1322,7 @@ export class ShadowMap extends Object {
 	// 해상도 반환.
 	//==============================================================================
 	/**
-	 * @returns { number } 깊이 텍스처 한 변의 크기. (픽셀)
+	 * @returns { number } 깊이 텍스처 한 변의 크기. (픽셀, 캐릭터 칸이 있으면 장면 칸 한 변)
 	 */
 	getResolution() {
 		return this.#resolution;
@@ -1054,6 +1422,7 @@ export class ShadowMap extends Object {
 		webGL2RenderingContext.deleteFramebuffer(this.#framebuffer);
 		webGL2RenderingContext.deleteTexture(this.#depthTexture);
 		deleteShadowCache(webGL2RenderingContext, this.#shadowCache);
+		deleteShadowCache(webGL2RenderingContext, this.#characterShadowCache);
 	}
 }
 

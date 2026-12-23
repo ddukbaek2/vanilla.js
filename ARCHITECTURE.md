@@ -217,7 +217,7 @@ UIWindowLayer (노드) ── UIWindow[] (맨 위 창만 보임, UIScale 만큼 
 ├── ToonDrawQueue ── 한 프레임에 그릴 모형을 담아 불투명, 바깥선, 비치는 것 차례로 + 단계 콜백
 ├── ToonScreenOutline ── 같은 모형을 한 번 더 그려 노멀, 선 번호, 깊이로 화면 공간 바깥선 (경계 잡기, 점프 플러딩, 거리로 섞기)
 ├── ToonVfx ── 코드로 짓는 아틀라스와 인스턴스 GPU 효과 (파티클, 불덩이, 충격파, 자국, 기둥, 빔, 리본, 번개, 빛 점)
-├── (ShadowMap, ShadowAtlas) ── 해 그림자 한 장, 점광과 스포트라이트 그림자 아틀라스 (점광은 큐브 여섯 칸, 스포트라이트는 원근 한 칸)
+├── (ShadowMap, ShadowAtlas) ── 해 그림자 한 장 (캐릭터 칸을 켜면 같은 텍스처의 장면 칸 오른쪽에 캐릭터 칸), 점광과 스포트라이트 그림자 아틀라스 (점광은 큐브 여섯 칸, 스포트라이트는 원근 한 칸)
 ├── ToonPostProcess ── RenderTarget(멀티샘플, 실수 판) + BloomEffect 또는 MultiLevelBloomEffect + 톤매핑과 색 보정
 └── ToonView3D (Component) ── 노드 사각형 안에 runExternalPass 로 툰 3D 를 그린다 (렌더러는 여러 노드가 나눠 쓸 수 있다)
 ```

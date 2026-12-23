@@ -1233,7 +1233,7 @@ export class InstanceLayout3D {
 //   앞의 GL 상태를 적어 두었다가 끝에서 돌린다. (깊이를 비우는 것은 부르는 쪽이 정한다)
 // - 화면 사각형: 뷰포트 안의 사각형에만 그린다. (투영을 사각형으로 옮기고 가위를 켠다, 노드 안에 그리는 3D 뷰)
 // - 카메라 상대: 켜면 렌더 원점(눈의 자리)을 뺀 값으로 GPU 에 올린다. (언리얼 5 의 큰 세계 좌표, 유니티 HDRP 의 카메라 상대 렌더링과 같은 꼴)
-// - 그림자 깊이 패스: ShadowMap 과 ShadowAtlas 의 칸마다 빛의 보기와 투영으로 같은 프레임 체계를 돈다.
+// - 그림자 깊이 패스: ShadowMap 과 그 캐릭터 칸, ShadowAtlas 의 칸마다 빛의 보기와 투영으로 같은 프레임 체계를 돈다.
 // - 프레임 블록: 패스마다 값을 한 번 써서 유니폼 블록 고리의 칸에 올린다. (값이 같은 칸은 다시 쓴다) 바탕은 보기와 투영, 카메라, 보기 돌림, 카메라 기울임을 쓰고,
 //   셰이딩 모형의 렌더러가 writeFrameBlockValues 를 덮어써 나머지 칸(그림자, 모서리 어둠, 바깥선 같은)을 더 쓴다.
 // - 프레임 통계: 그린 수, 거른 수, 드로우콜을 프레임마다 센다.
@@ -1797,12 +1797,62 @@ export class Renderer3D extends Object {
 	 * renderer.endFrame();
 	 */
 	beginShadowPass(shadowMap) {
+		this.beginSunShadowPass(shadowMap, false);
+	}
+
+	//==============================================================================
+	// 캐릭터 그림자 칸의 깊이 패스 시작. (beginShadowPass 와 같은 일을 캐릭터 칸에만, 장면 칸의 깊이는 그대로, 끝은 endShadowPass)
+	// - 이 패스에서 drawMesh 로 그린 것만 캐릭터 칸에 드리운다. 그리기 줄은 DrawQueue3D.drawShadows 가 castsCharacterShadow 를 켠 것으로 이 패스를 부른다.
+	//==============================================================================
+	/**
+	 * @param { object } shadowMap - ShadowMap. (setCharacterShadowEnabled 로 칸을 켜고 updateCharacterLightMatrix 나 fitCharacterLightMatrix 로 빛 행렬을 정해 둔다)
+	 * @returns { boolean } 시작했으면 true. (캐릭터 칸이 없으면 아무것도 하지 않고 false, 그때는 endShadowPass 를 부르지 않는다)
+	 * @example <caption>줄 없이 캐릭터 칸에 드리우고 받기</caption>
+	 * import { ToonRenderer, MeshBuilder, createSphereGeometry, ShadowMap, Matrix4, Vector3 } from "./vanilla.js";
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const renderer = new ToonRenderer(webGL2RenderingContext);
+	 * const builder = new MeshBuilder();
+	 * builder.addPart(createSphereGeometry(0.5, 24, 16), Matrix4.createTranslation(0, 0.5, 0), "#e0b080", { hasOutline: false });
+	 * const mesh = renderer.createMesh(builder.readArrays());
+	 * const shadowMap = new ShadowMap(webGL2RenderingContext, 1024);
+	 * shadowMap.setCharacterShadowEnabled(true);
+	 * shadowMap.setCharacterResolution(512);
+	 * const sunDirection = renderer.getSunDirection();
+	 * shadowMap.fitCharacterLightMatrix([{ center: [0, 0.5, 0], radius: 0.5 }], Vector3.create(sunDirection[0], sunDirection[1], sunDirection[2]));
+	 * if (renderer.beginCharacterShadowPass(shadowMap)) {
+	 * 	renderer.drawMesh(mesh, Matrix4.createIdentity());
+	 * 	renderer.endShadowPass();
+	 * }
+	 * renderer.setShadow(shadowMap, 0.7);
+	 * renderer.beginFrameWithMatrices(Matrix4.createLookAt(Vector3.create(2, 2, 3), Vector3.create(0, 0.5, 0), Vector3.create(0, 1, 0)), Matrix4.createPerspective(0.8, 1, 0.1, 30));
+	 * renderer.drawMesh(mesh, Matrix4.createIdentity(), { receivesCharacterShadow: true });
+	 * renderer.endFrame();
+	 * shadowMap.destroy();
+	 */
+	beginCharacterShadowPass(shadowMap) {
+		shadowMap.followQualitySettings();
+		if (shadowMap.getCharacterResolution() <= 0) {
+			return false;
+		}
+		this.beginSunShadowPass(shadowMap, true);
+		return true;
+	}
+
+	//==============================================================================
+	// 해 그림자 판의 칸 하나의 깊이 패스 시작. (beginShadowPass 와 beginCharacterShadowPass 가 같이 쓴다)
+	//==============================================================================
+	/**
+	 * @param { object } shadowMap - ShadowMap.
+	 * @param { boolean } isCharacter - 캐릭터 칸이면 true, 장면 칸이면 false.
+	 * @private
+	 */
+	beginSunShadowPass(shadowMap, isCharacter) {
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
 		this.saveState();
-		let lightViewProjectionMatrix = shadowMap.getLightViewProjectionMatrix();
+		let lightViewProjectionMatrix = isCharacter ? shadowMap.getCharacterLightViewProjectionMatrix() : shadowMap.getLightViewProjectionMatrix();
 		if (this.#isCameraRelativeRendering) {
-			const focusPosition = shadowMap.getFocusPosition();
-			lightViewProjectionMatrix = shadowMap.getRelativeLightViewProjectionMatrix(focusPosition);
+			const focusPosition = isCharacter ? shadowMap.getCharacterFocusPosition() : shadowMap.getFocusPosition();
+			lightViewProjectionMatrix = isCharacter ? shadowMap.getRelativeCharacterLightViewProjectionMatrix(focusPosition) : shadowMap.getRelativeLightViewProjectionMatrix(focusPosition);
 			this.applyRenderOrigin(focusPosition);
 		}
 		else {
@@ -1814,7 +1864,12 @@ export class Renderer3D extends Object {
 		this.#isFrameMirrored = false;
 		this.#frameSerial += 1;
 		this.forgetAllUniformValues();
-		shadowMap.beginRender();
+		if (isCharacter) {
+			shadowMap.beginCharacterRender();
+		}
+		else {
+			shadowMap.beginRender();
+		}
 		webGL2RenderingContext.disable(webGL2RenderingContext.BLEND);
 		webGL2RenderingContext.depthFunc(webGL2RenderingContext.LEQUAL);
 		webGL2RenderingContext.enable(webGL2RenderingContext.CULL_FACE);

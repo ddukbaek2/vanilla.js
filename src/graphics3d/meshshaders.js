@@ -8,6 +8,7 @@ import { ADDITIONAL_LIGHTING_GLSL, LIT_MODEL_GLSL, SURFACE_LIGHT_GLSL, TANGENT_N
 import { ATTRIBUTE_LOCATIONS_3D } from "./renderer3d.js";
 import { IndirectMode, Shader, ShaderLibrary, ShaderPass } from "./shader.js";
 import { SHADOW_PCSS_GLSL } from "./shadowmap.js";
+import { CHARACTER_SHADOW_VERTEX_BODY_ANCHOR, CHARACTER_SHADOW_VERTEX_BODY_GLSL, CHARACTER_SHADOW_VERTEX_HEAD_ANCHOR, CHARACTER_SHADOW_VERTEX_HEAD_GLSL, SHADOW_REGION_GLSL } from "./shadowregion.js";
 import { AMBIENT_OCCLUSION_CHUNK, COLOR_SPACE_CHUNK, DEFAULT_VERTEX_CHUNK, DEPTH_FRAGMENT_SHADER, DEPTH_VERTEX_BODY, FRAME_BLOCK_CHUNK, insertLodFadeDither, MORPH_VERTEX_STRUCT_CHUNK, SOLID_VERTEX_BODY, SUN_SHADOW_CHUNK, TOON_MORPH_GLSL, VERTEX_COMMON_CHUNK, VERTEX_HEAD_CHUNK, VERTEX_STRUCT_CHUNK, VIEW_DIRECTION_CHUNK } from "./toon/toonrenderer.js";
 
 
@@ -18,7 +19,8 @@ import { AMBIENT_OCCLUSION_CHUNK, COLOR_SPACE_CHUNK, DEFAULT_VERTEX_CHUNK, DEPTH
 // - 갈래는 켠 키워드의 정의만 넣는다. (쓰지 않는 텍스처와 빛은 프로그램에 없다, 유니티 shader_feature 와 multi_compile 꼴)
 //   장면 키워드: shadow(해 그림자), softShadow 와 shadowCompare(거르기, 툰과 같은 뜻), pointLights, localShadow(점광 그림자, pointLights 와 같이), fillLight, fog, environmentReflection(환경 반사),
 //   reflectionProbe(반사 프로브), reflectionProbeBlending(둘 섞기와 구역 끝에서 옅어지기), reflectionProbeBoxProjection(상자 투영, 둘 다 reflectionProbe 와 같이),
-//   lightmap(라이트맵), lightmapDirection(방향 라이트맵), lightmapBicubic(쌍삼차 읽기, 둘 다 lightmap 과 같이).
+//   lightmap(라이트맵), lightmapDirection(방향 라이트맵), lightmapBicubic(쌍삼차 읽기, 둘 다 lightmap 과 같이),
+//   characterShadow(캐릭터 칸이 있는 해 그림자 판 받기, shadow 와 같이, 툰 몸과 같은 글 shadowregion.js).
 // - 간접광은 Indirect 하나로 받는다. Lit 은 반구(IndirectMode.hemisphere), 환경의 구면 조화 함수(sphericalHarmonics), 물체 자리의 라이트 프로브(lightProbe), 두 번째 UV 의 라이트맵(lightmap, directionalLightmap)을 갖췄고, 다른 길은 readIndirect 의 글만 늘린다.
 //   환경 바탕빛과 반사는 그 길을 고르거나 키워드를 켠 요청에서만 readIndirect 를 바꿔 넣는다. (environmentlight.js, 켜지 않은 몸의 글은 그대로다, 장면 낱말 -1 은 반사와 프로브를 켜지 않는다)
 // - 재질의 셰이더 조각: uniformChunk 는 유니폼과 함수, vertexChunk 는 void applyVertex(inout ToonVertex vertex)(툰과 같다),
@@ -34,8 +36,8 @@ import { AMBIENT_OCCLUSION_CHUNK, COLOR_SPACE_CHUNK, DEFAULT_VERTEX_CHUNK, DEPTH
 // 재질 키워드 → 정의 이름. (차례가 소스의 정의 차례)
 const LIT_MATERIAL_KEYWORD_LIST = ["baseTexture", "metallicRoughnessTexture", "normalMap", "occlusionTexture", "emissiveTexture", "glossinessTexture", "specularTexture", "opacityTexture", "alphaTest"];
 const UNLIT_MATERIAL_KEYWORD_LIST = ["baseTexture", "alphaTest"];
-const LIT_SCENE_KEYWORD_LIST = ["shadow", "softShadow", "shadowCompare", "pointLights", "localShadow", "fillLight", "fog", "environmentReflection", "reflectionProbe", "reflectionProbeBlending", "reflectionProbeBoxProjection", "lightmap", "lightmapDirection", "lightmapBicubic"];
-const LIT_EXPLICIT_KEYWORD_LIST = ["environmentReflection", "reflectionProbe", "reflectionProbeBlending", "reflectionProbeBoxProjection", "lightmap", "lightmapDirection", "lightmapBicubic"]; // 장면 낱말에 그 비트를 적었을 때만 켜는 키워드. (-1 은 켜지 않는다)
+const LIT_SCENE_KEYWORD_LIST = ["shadow", "softShadow", "shadowCompare", "pointLights", "localShadow", "fillLight", "fog", "environmentReflection", "reflectionProbe", "reflectionProbeBlending", "reflectionProbeBoxProjection", "lightmap", "lightmapDirection", "lightmapBicubic", "characterShadow"];
+const LIT_EXPLICIT_KEYWORD_LIST = ["environmentReflection", "reflectionProbe", "reflectionProbeBlending", "reflectionProbeBoxProjection", "lightmap", "lightmapDirection", "lightmapBicubic", "characterShadow"]; // 장면 낱말에 그 비트를 적었을 때만 켜는 키워드. (-1 은 켜지 않는다)
 const UNLIT_SCENE_KEYWORD_LIST = ["fog"];
 const KEYWORD_DEFINE_TABLE = {
 	baseTexture: "MESH_BASE_TEXTURE",
@@ -61,6 +63,7 @@ const KEYWORD_DEFINE_TABLE = {
 	lightmap: "MESH_LIGHTMAP",
 	lightmapDirection: "MESH_LIGHTMAP_DIRECTION",
 	lightmapBicubic: "MESH_LIGHTMAP_BICUBIC",
+	characterShadow: "TOON_CHARACTER_SHADOW",
 };
 
 // 키워드가 켜면 쓰는 내장 샘플러. (모서리 어둠은 요청의 isAmbientOcclusion 이 켠다)
@@ -413,7 +416,7 @@ function composeMeshShaderSources(request, shader, isLit) {
 	const readFragment = (fragmentShader) => addColorSpaceDefine(request.isLodFaded ? insertLodFadeDither(fragmentShader) : fragmentShader, colorSpace);
 	const disabledKeywordList = shader.readDisabledKeywordList(request.materialKeywordMask, request.sceneKeywordMask);
 	// 환경 반사와 프로브는 장면 낱말에 그 비트가 있을 때만 켠다. (모두 켬을 뜻하는 -1 은 켜지 않는다)
-	const [isReflection, isReflectionProbe, isBlending, , isLightmap, isLightmapDirectional, isLightmapBicubic] = LIT_EXPLICIT_KEYWORD_LIST.map((name) => {
+	const [isReflection, isReflectionProbe, isBlending, , isLightmap, isLightmapDirectional, isLightmapBicubic, isCharacterShadow] = LIT_EXPLICIT_KEYWORD_LIST.map((name) => {
 		const isEnabled = isLit && request.sceneKeywordMask >= 0 && (request.sceneKeywordMask & shader.readSceneKeywordBit(name)) !== 0;
 		if (!isEnabled) {
 			disabledKeywordList.push(name);
@@ -437,13 +440,14 @@ function composeMeshShaderSources(request, shader, isLit) {
 	fragmentShader += FRAME_BLOCK_CHUNK + FRAGMENT_INPUT_CHUNK + MATERIAL_BLOCK_CHUNK + MATERIAL_TEXTURE_CHUNK + COLOR_SPACE_CHUNK + VIEW_DIRECTION_CHUNK + SURFACE_LIGHT_GLSL;
 	if (isLit) {
 		const lightChunk = material !== null && material.getLightChunk() !== "" ? material.getLightChunk() : DEFAULT_LIGHT_CHUNK;
-		fragmentShader += TANGENT_NORMAL_GLSL + LIT_UNIFORM_CHUNK + "#ifdef MESH_SHADOW\n" + SUN_SHADOW_CHUNK + "#endif\n" + AMBIENT_OCCLUSION_CHUNK + LIT_MODEL_GLSL + ADDITIONAL_LIGHTING_GLSL + readLitLightingChunk(isHarmonics, isReflection, probeFeatures);
+		fragmentShader += TANGENT_NORMAL_GLSL + LIT_UNIFORM_CHUNK + "#ifdef MESH_SHADOW\n" + (isCharacterShadow ? SHADOW_REGION_GLSL : SUN_SHADOW_CHUNK) + "#endif\n" + AMBIENT_OCCLUSION_CHUNK + LIT_MODEL_GLSL + ADDITIONAL_LIGHTING_GLSL + readLitLightingChunk(isHarmonics, isReflection, probeFeatures);
 		fragmentShader += uniformChunk + SURFACE_CHUNK + surfaceChunk + lightChunk + FRAGMENT_MAIN_HEAD_CHUNK + LIT_MAIN_CHUNK + FRAGMENT_MAIN_TAIL_CHUNK;
 	}
 	else {
 		fragmentShader += uniformChunk + SURFACE_CHUNK + surfaceChunk + FRAGMENT_MAIN_HEAD_CHUNK + UNLIT_MAIN_CHUNK + FRAGMENT_MAIN_TAIL_CHUNK;
 	}
-	return { vertexShader: addColorSpaceDefine(vertexHead + SOLID_VERTEX_BODY, colorSpace), fragmentShader: readFragment(fragmentShader), attributeLocationTable: attributeLocationTable };
+	const vertexBody = isCharacterShadow ? replaceShaderAnchor(replaceShaderAnchor(SOLID_VERTEX_BODY, CHARACTER_SHADOW_VERTEX_HEAD_ANCHOR, CHARACTER_SHADOW_VERTEX_HEAD_GLSL), CHARACTER_SHADOW_VERTEX_BODY_ANCHOR, CHARACTER_SHADOW_VERTEX_BODY_GLSL) : SOLID_VERTEX_BODY;
+	return { vertexShader: addColorSpaceDefine(vertexHead + vertexBody, colorSpace), fragmentShader: readFragment(fragmentShader), attributeLocationTable: attributeLocationTable };
 }
 
 // 메시 꼴 Lit 셰이더. (ShaderLibrary 의 "vanilla/litMesh", LitMaterial 이 쓴다)

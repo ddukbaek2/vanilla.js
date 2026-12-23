@@ -5,6 +5,7 @@
 //   주거나 setResolution 을 부르면 따르지 않으며 setQualityFollowing 으로 다시 따른다.
 // - ToonRenderer: shadowFilter 가 몸 프로그램 열쇠를 바꾸고(hard 는 TOON_NO_SOFT_SHADOW, PCSS 는 TOON_NO_SHADOW_COMPARE, pcf3x3 은 둘 다 없음),
 //   shadowEnabled, localShadowEnabled 가 꺼지면 ToonDrawQueue 가 드리우개 패스를 건너뛰고, pointLightLimit 이 빛 묶음 한도가 된다. 설정 함수를 부르면 그 항목만 따르지 않는다.
+// - 캐릭터 그림자 칸은 characterShadowResolution(낮음과 보통은 0 이라 칸이 없음)을, 그림자 꿰뚫음은 shadowPenetration 을 따르고, 설정 함수를 부르면 따르지 않는다.
 // - PCSS 몸을 그린 뒤 그림자 유닛의 샘플러 객체가 풀려 있고 GL 오류가 없는지 본다.
 // - SkinnedModelRenderer, HumanSkinRenderer: 거르기마다 다른 본 패스 프로그램(정의 SHADOW_FILTER_HARD, SHADOW_FILTER_PCSS)이 링크되고,
 //   변형 이름이 없는 대체 원본은 어느 거르기든 처음 프로그램 그대로이며, shadowEnabled 를 따른다.
@@ -235,6 +236,40 @@ try {
 		qualitySettings.setLevel(QualityLevel.ultra);
 		outcome.skinnedKept = { filter: skinned.getShadowFilter(), isFilterFollowing: skinned.isQualityFollowing(QualityItem.shadowFilter), isEnabledFollowing: skinned.isQualityFollowing(QualityItem.shadowEnabled), isHumanFilterFollowing: human.isQualityFollowing(QualityItem.shadowFilter), isHumanSampleCountFollowing: human.isQualityFollowing(QualityItem.skinShadowSampleCount) };
 		readError("skinned");
+
+		// 캐릭터 그림자 칸과 그림자 꿰뚫음. (칸을 켠 판과 새 렌더러)
+		qualitySettings.setLevel(QualityLevel.medium);
+		const characterMap = new ShadowMap(gl, 256);
+		const beforeEnabled = characterMap.getCharacterResolution();
+		characterMap.setCharacterShadowEnabled(true);
+		const characterRenderer = new ToonRenderer(gl);
+		const readCharacter = () => {
+			characterRenderer.setShadow(characterMap, 0.8);
+			queue.drawShadows(characterRenderer, characterMap);
+			characterMap.followQualitySettings(); // 낮음은 해 그림자를 꺼 줄이 패스를 건너뛰니 바로 따르게 한다.
+			return { resolution: characterMap.getResolution(), characterResolution: characterMap.getCharacterResolution(), isExtinctionEnabled: characterRenderer.isShadowExtinctionEnabled() };
+		};
+		outcome.character = { beforeEnabled: beforeEnabled, isFollowing: characterMap.isQualityFollowing(QualityItem.characterShadowResolution) && characterRenderer.isQualityFollowing(QualityItem.shadowPenetration), levelList: [] };
+		for (const level of [QualityLevel.low, QualityLevel.medium, QualityLevel.high, QualityLevel.ultra]) {
+			qualitySettings.setLevel(level);
+			outcome.character.levelList.push(readCharacter());
+		}
+		characterMap.setCharacterResolution(512);
+		characterRenderer.setShadowExtinctionEnabled(true);
+		qualitySettings.setLevel(QualityLevel.low);
+		outcome.character.kept = readCharacter();
+		outcome.character.isKeptFollowing = characterMap.isQualityFollowing(QualityItem.characterShadowResolution) || characterRenderer.isQualityFollowing(QualityItem.shadowPenetration);
+		characterMap.setQualityFollowing(QualityItem.characterShadowResolution, true);
+		characterRenderer.setQualityFollowing(QualityItem.shadowPenetration, true);
+		outcome.character.refollowed = readCharacter();
+		characterMap.setCharacterResolution(8);
+		outcome.character.tooSmall = characterMap.getCharacterResolution();
+		characterMap.setCharacterResolution(100000);
+		outcome.character.limited = characterMap.getCharacterResolution() + characterMap.getResolution() <= gl.getParameter(gl.MAX_TEXTURE_SIZE) && characterMap.getCharacterResolution() > 0;
+		characterMap.setCharacterShadowEnabled(false);
+		outcome.character.disabled = characterMap.getCharacterResolution();
+		characterMap.destroy();
+		readError("character");
 		delete globalThis.vanillaEngine;
 		return outcome;
 	});
@@ -287,6 +322,17 @@ for (const [index, expected] of expectedLevelList.entries()) {
 		checkEqual(actual.frame.localShadowDraws, 0, expected.level + " 점광 그림자 드리우개 패스를 건너뜀");
 	}
 }
+checkEqual(result.character.beforeEnabled, 0, "캐릭터 칸은 처음 꺼짐");
+checkEqual(result.character.isFollowing, true, "캐릭터 칸과 꿰뚫음은 처음에 품질 항목을 따름");
+checkEqual(result.character.levelList.map((entry) => entry.characterResolution).join(","), "0,0,1024,2048", "단계마다의 캐릭터 칸 해상도");
+checkEqual(result.character.levelList.map((entry) => entry.isExtinctionEnabled).join(","), "false,true,true,true", "단계마다의 그림자 꿰뚫음");
+checkEqual(result.character.levelList.map((entry) => entry.resolution).join(","), "256,256,256,256", "캐릭터 칸이 바뀌어도 장면 칸은 그대로");
+checkEqual(result.character.kept.characterResolution + "," + result.character.kept.isExtinctionEnabled, "512,true", "설정 함수로 정한 값은 단계를 따르지 않음");
+checkEqual(result.character.isKeptFollowing, false, "설정 함수는 따름을 끔");
+checkEqual(result.character.refollowed.characterResolution + "," + result.character.refollowed.isExtinctionEnabled, "0,false", "다시 따르면 낮음의 값");
+checkEqual(result.character.tooSmall, 0, "16 보다 작은 칸은 두지 않음");
+checkEqual(result.character.limited, true, "두 칸의 합은 기기 텍스처 한도 안");
+checkEqual(result.character.disabled, 0, "끄면 칸이 없음");
 checkEqual(result.lowHard.noSoftShadow, true, "낮음에 해 그림자를 켜면 hard 몸 (TOON_NO_SOFT_SHADOW)");
 checkEqual(result.lowHard.noShadowCompare, false, "hard 몸은 비교 샘플러");
 check(result.lowHard.shadowDraws > 0, "낮음에 해 그림자를 켜면 드리우개를 그림");

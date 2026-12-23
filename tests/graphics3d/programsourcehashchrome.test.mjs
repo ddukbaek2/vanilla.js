@@ -6,7 +6,7 @@
 // - --compare 에 러스트 판의 표(vanilla-engine tests/assets/programsourcehash.json)를 주면 이름마다 두 엔진의 해시를 견주어 다른 이름을 찍는다. (실패로 치지 않는다)
 // - --dump <폴더> 를 주면 이름마다 정점과 조각 글을 <이름의 / 를 _ 로>.vert, .frag 로 쓴다. (표와 다를 때 글을 견줄 때, 러스트 판 VANILLA_DUMP_PROGRAM_SOURCE 와 같은 꼴)
 // - 떠내는 것:
-//   - GL 없이 소스를 주는 함수: ToonRenderer.readProgramSources(기본, 선형 색 공간, 모서리 어둠, 모프, 알파 시험 그림자, 그리기 낱말 하나씩 끔, 빛 낱말 하나씩 끔, 모두 끔, LOD 교차 페이드 칸의 넷, 더하는 갈래 하나씩 켬(빛 쪽 rampRows, specularRamp 와 그 둘을 선형 색 공간에서 같이, rampRowControl 은 rampRows 와, 그리기 쪽 matcapTransform, matcapNormalTexture, hatching, parallax, emissionAnimation, 빛 쪽 rimShade, backlight), 디졸브(몸, 바깥선, 그림자 깊이 둘 모두, 선형과 모프와 LOD 교차 페이드, 셰이더 조각 재질), 인스턴스 꼴, 셰이더 조각 재질),
+//   - GL 없이 소스를 주는 함수: ToonRenderer.readProgramSources(기본, 선형 색 공간, 모서리 어둠, 모프, 알파 시험 그림자, 그리기 낱말 하나씩 끔, 빛 낱말 하나씩 끔, 모두 끔, LOD 교차 페이드 칸의 넷, 더하는 갈래 하나씩 켬(빛 쪽 rampRows, specularRamp 와 그 둘을 선형 색 공간에서 같이, rampRowControl 은 rampRows 와, 그리기 쪽 matcapTransform, matcapNormalTexture, hatching, parallax, emissionAnimation, 빛 쪽 rimShade, backlight), 디졸브(몸, 바깥선, 그림자 깊이 둘 모두, 선형과 모프와 LOD 교차 페이드, 셰이더 조각 재질), 캐릭터 그림자 칸과 그림자 꿰뚫음(하나씩, 같이, 거르기 셋), 인스턴스 꼴, 셰이더 조각 재질),
 //     ToonRenderer.readOutlineProgramSources(바깥선 갈래 하나씩 켬, 모두 켬, 선형, 모프와 LOD 교차 페이드, 셰이더 조각 재질),
 //     ToonScreenOutline.readProgramSources(감마, 선형, 모프)와 readDissolveProgramSources(기본, 모프), ToonVfx.readProgramSources().
 //     SkyRenderer.readProgramSources(원본 꼴 넷, 선형), 셰이더를 든 재질의 메시 꼴 "vanilla/litMesh"(빈 것, 모두 켠 것, 키워드 하나씩, 환경 바탕빛과 반사, 라이트 프로브와 반사 프로브, 라이트맵, PCSS, 선형, 모서리 어둠, 모프, 디더, 인스턴스 꼴, 그림자 깊이, 재질 조각)와 "vanilla/unlit".
@@ -181,6 +181,20 @@ try {
 		addSources("toon/dissolvelinear", ToonRenderer.readProgramSources(null, null, false, ColorSpace.linear, true, drawFeatureAll | 16384 | dissolveBit, lightFeatureAll, true), TOON_SET_NAMES);
 		addSources("toon/dissolvematerial", ToonRenderer.readProgramSources(material, null, false, gamma, false, drawFeatureAll | dissolveBit, lightFeatureAll, true), TOON_SET_NAMES);
 		addSources("toon/outlineon/alldissolve", ToonRenderer.readOutlineProgramSources(null, null, gamma, false, false, outlineFeatureAll | 8), ["outline"]);
+		// 캐릭터 그림자 칸과 그림자 꿰뚫음. (하나씩 켠 몸, 같이 켠 몸을 거르기 셋으로, 빛 낱말의 softShadow 와 shadowCompare 가 거르기다)
+		const characterShadowBit = toonShader.readMaterialKeywordBit("characterShadow");
+		const shadowExtinctionBit = toonShader.readMaterialKeywordBit("shadowExtinction");
+		const softShadowBit = toonShader.readSceneKeywordBit("softShadow");
+		const shadowCompareBit = toonShader.readSceneKeywordBit("shadowCompare");
+		for (const [name, drawMask, lightMask] of [
+			["characterShadow", characterShadowBit, softShadowBit | shadowCompareBit],
+			["shadowExtinction", shadowExtinctionBit, softShadowBit | shadowCompareBit],
+			["characterShadowExtinction", characterShadowBit | shadowExtinctionBit, softShadowBit | shadowCompareBit],
+			["characterShadowExtinctionHard", characterShadowBit | shadowExtinctionBit, shadowCompareBit],
+			["characterShadowExtinctionPcss", characterShadowBit | shadowExtinctionBit, softShadowBit],
+		]) {
+			addSources("toon/drawon/" + name, ToonRenderer.readProgramSources(null, null, false, gamma, false, drawFeatureAll | drawMask, lightFeatureAll | lightMask).slice(0, 1), TOON_SET_NAMES);
+		}
 		// 셰이더를 든 재질의 메시 꼴. (Lit 은 빈 것, 모두 켠 것, 키워드 하나씩 켠 것과 칸마다, Unlit 은 빈 것과 모두 켠 것)
 		const litShader = ShaderLibrary.find("vanilla/litMesh");
 		const unlitShader = ShaderLibrary.find("vanilla/unlit");
@@ -195,7 +209,7 @@ try {
 			addMeshSource("litmesh/materialon/" + name, litShader, [name], []);
 		}
 		for (const name of litShader.getSceneKeywordList()) {
-			addMeshSource("litmesh/sceneon/" + name, litShader, [], name === "localShadow" ? ["pointLights", name] : (name.startsWith("reflectionProbeB") ? ["reflectionProbe", name] : (name.startsWith("lightmap") && name !== "lightmap" ? ["lightmap", name] : [name])));
+			addMeshSource("litmesh/sceneon/" + name, litShader, [], name === "localShadow" ? ["pointLights", name] : (name.startsWith("reflectionProbeB") ? ["reflectionProbe", name] : (name.startsWith("lightmap") && name !== "lightmap" ? ["lightmap", name] : (name === "characterShadow" ? ["shadow", "softShadow", "shadowCompare", name] : [name]))));
 		}
 		addMeshSource("litmesh/environment/harmonics", litShader, [], [], { indirectMode: "sphericalHarmonics" });
 		addMeshSource("litmesh/environment/harmonicsreflection", litShader, ["baseTexture"], ["environmentReflection"], { indirectMode: "sphericalHarmonics" });
