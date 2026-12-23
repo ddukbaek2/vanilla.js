@@ -14,6 +14,7 @@ import { ShaderProgram, reportShaderBuildFailure } from "./graphic/shaderprogram
 import { ImageTextureCache } from "./graphic/imagetexturecache.js";
 import { RenderTargetImage } from "./graphic/rendertargetimage.js";
 import { DecodedImageStore } from "./graphic/decodedimagestore.js";
+import { DynamicAtlas, readAtlasMinimumScale, readAtlasPadding } from "./graphic/dynamicatlas.js";
 import { TextStringTextureCache } from "./graphic/textstringtexturecache.js";
 import { WebGLStateCache } from "./graphic/webglstatecache.js";
 import { GpuMemoryTracker } from "./graphic/gpumemorytracker.js";
@@ -29,6 +30,8 @@ import * as Math from "../base/math.js";
 //==============================================================================
 // 전역 상수 목록.
 //==============================================================================
+const DYNAMIC_ATLAS_SWEEP_FRAME_COUNT = 600; // 실행 중 아틀라스가 사라진 그림의 자리를 놓는 프레임 간격.
+
 // 거리장 글자를 뜻하는 틴트 알파. (셰이더는 -1.5 보다 작은지로 가른다. -1 은 묶음 셰이더의 정점 색 쿼드. 가장자리를 더 부드럽게 하는 폭은 여기서 뺀다)
 const DISTANCE_FIELD_TINT_ALPHA = -2;
 
@@ -1022,11 +1025,13 @@ function acquireGeometryCommand(geometryCache, commandType) {
 			textSoftness: 0,
 			subAppendList: [],
 			subAppendCount: 0,
+			atlasEntry: null,
 		};
 		commandList.push(geometryCommand);
 	}
 	geometryCommand.type = commandType;
 	geometryCommand.entry = null;
+	geometryCommand.atlasEntry = null;
 	geometryCommand.subAppendCount = 0;
 	geometryCache.commandCount = commandIndex + 1;
 	return geometryCommand;
@@ -1164,6 +1169,11 @@ export class Graphic extends Object {
 	/** @private @type { boolean } */ #isImageSmoothingEnabled;
 	/** @private @type { boolean } */ #isImageMipmapEnabled;
 	/** @private @type { number } */ #imageMipmapBias;
+	/** @private @type { boolean } */ #isDynamicAtlasEnabled;
+	/** @private @type { number } */ #dynamicAtlasPageSize;
+	/** @private @type { number } */ #dynamicAtlasMaximumImageSize;
+	/** @private @type { DynamicAtlas | null } */ #dynamicAtlas; // 실행 중 아틀라스. (켜고 처음 모을 때 짓는다)
+	/** @private @type { object | null } */ #dynamicAtlasDrawEntry; // 지금 그리는 그림의 아틀라스 자리. (기하 캐시가 다시 그릴 때 쓴 것으로 적으려고 함께 적는다)
 	/** @private @type { string } */ #imageSmoothingQuality;
 	/** @private @type { boolean } */ #isContextLost; // WebGL 컨텍스트를 잃은 동안 참. (webglcontextlost 로 세우고 되살려 다시 지은 뒤 내린다, 엔진이 이 동안 그리지 않는다)
 	/** @private @type { ((event: string) => void) | null } */ #contextEventCallback; // 잃음과 되살림을 알리는 함수. (엔진이 건다, "lost" 와 "restored")
@@ -1412,6 +1422,11 @@ export class Graphic extends Object {
 		this.#isImageSmoothingEnabled = true;
 		this.#isImageMipmapEnabled = false;
 		this.#imageMipmapBias = 0;
+		this.#isDynamicAtlasEnabled = false;
+		this.#dynamicAtlasPageSize = 2048;
+		this.#dynamicAtlasMaximumImageSize = 256;
+		this.#dynamicAtlas = null;
+		this.#dynamicAtlasDrawEntry = null;
 		this.#imageSmoothingQuality = "high";
 
 		// 셰이더 프로그램, 버텍스 어레이와 버퍼, 흰 텍스처. (컨텍스트를 되살릴 때 같은 길로 다시 짓는다)
@@ -1724,6 +1739,179 @@ export class Graphic extends Object {
 	 */
 	isImageMipmapEnabled() {
 		return this.#isImageMipmapEnabled;
+	}
+
+	//==============================================================================
+	// 실행 중 아틀라스 켜고 끄기. (기본 false, 코코스의 Dynamic Atlas, 유니티 UI Toolkit 의 동적 아틀라스와 같은 자리)
+	// - 켜면 따로따로 읽은 작은 그림들을 텍스처 몇 장에 모아, 그림이 바뀔 때마다 끊기던 그리기 묶음을 잇는다. 화면은 끈 것과 같다. (늘려 그릴 때 보간의 끝자리만 다를 수 있다)
+	// - 그림 그리기(drawImage 와 그 형제들, Sprite, UIImageView, 나인 슬라이스)가 처음 그릴 때 저절로 모은다. 파티클과 타일맵처럼 텍스처를 직접 받는 곳은 그대로다.
+	// - 모으지 않는 것: 스무딩을 끈 그리기, 이미지 밉맵을 켠 그리기, 캔버스, 렌더 타깃 그림, 압축 그림, 한도(setDynamicAtlasMaximumImageSize)보다 큰 그림,
+	//   그림 밖까지 나간 조각, 아주 작게 줄인 그리기, 바꿔 끼운 셰이더. 이것들은 지금처럼 제 텍스처로 그린다.
+	// - 자리가 모자라면 사라진 그림과 한동안 그리지 않은 그림을 놓고, 그래도 모자라면 새 장을 짓는다. (많아야 4 장, 그 뒤로는 모으지 않는다)
+	// - 끄면 모은 텍스처를 모두 지운다.
+	//==============================================================================
+	/**
+	 * @param { boolean } isDynamicAtlasEnabled 켤지. (true 일 때만 켠다)
+	 * @example <caption>작은 그림을 모아 그리고 그리기 호출 수 보기</caption>
+	 * import { Engine, EngineConfiguration, Scene, ImageAsset, Vector2 } from "./build/vanilla.js";
+	 *
+	 * class MainScene extends Scene {
+	 * 	async load(engine) {
+	 * 		await super.load(engine);
+	 * 		engine.getGraphic().setDynamicAtlasMaximumImageSize(1024);
+	 * 		engine.getGraphic().setDynamicAtlasEnabled(true);
+	 * 		this.imageAsset = new ImageAsset();
+	 * 		await this.imageAsset.load("examples/assets/spritesheet.png");
+	 * 	}
+	 *
+	 * 	draw(graphic) {
+	 * 		super.draw(graphic);
+	 * 		graphic.drawImage(this.imageAsset.getImage(), Vector2.create(170, 30), Vector2.create(300, 300));
+	 * 		console.log(graphic.getDynamicAtlasImageCount(), graphic.getLastFrameDrawCallCount());
+	 * 	}
+	 * }
+	 *
+	 * const engineConfiguration = new EngineConfiguration();
+	 * engineConfiguration.referenceResolutionSize = Vector2.create(640, 360);
+	 * const engine = new Engine(engineConfiguration);
+	 * engine.run(new MainScene());
+	 */
+	setDynamicAtlasEnabled(isDynamicAtlasEnabled) {
+		const isEnabled = isDynamicAtlasEnabled === true;
+		if (this.#isDynamicAtlasEnabled === isEnabled) {
+			return;
+		}
+		this.#isDynamicAtlasEnabled = isEnabled;
+		this.destroyDynamicAtlas();
+		this.#geometryCacheGeneration += 1;
+	}
+
+	//==============================================================================
+	// 실행 중 아틀라스를 켰는지.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 켰으면 참.
+	 */
+	isDynamicAtlasEnabled() {
+		return this.#isDynamicAtlasEnabled;
+	}
+
+	//==============================================================================
+	// 실행 중 아틀라스 한 장의 크기 설정. (기본 2048, RGBA8 한 장이 16 MiB)
+	// - 64 보다 작으면 64 로, 기기 한도보다 크면 한도로 자른다. 이미 모은 것이 있으면 지우고 새 크기로 다시 모은다.
+	//==============================================================================
+	/**
+	 * @param { number } pageSize 한 변의 화소 수. (정수로 내린다, 유한한 수가 아니면 무시한다)
+	 */
+	setDynamicAtlasPageSize(pageSize) {
+		if (!System.Number.isFinite(pageSize)) {
+			return;
+		}
+		this.#dynamicAtlasPageSize = System.Math.max(64, System.Math.floor(pageSize));
+		this.destroyDynamicAtlas();
+	}
+
+	//==============================================================================
+	// 실행 중 아틀라스 한 장의 크기 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 한 변의 화소 수. (설정한 값, 기기 한도로 자르기 전)
+	 */
+	getDynamicAtlasPageSize() {
+		return this.#dynamicAtlasPageSize;
+	}
+
+	//==============================================================================
+	// 실행 중 아틀라스가 모을 그림의 가장 큰 크기 설정. (기본 256, 너비와 높이가 모두 이 안이어야 모은다)
+	//==============================================================================
+	/**
+	 * @param { number } maximumImageSize 긴 쪽의 화소 수. (정수로 내린다, 유한한 수가 아니면 무시한다, 이미 모은 그림은 그대로 둔다)
+	 */
+	setDynamicAtlasMaximumImageSize(maximumImageSize) {
+		if (!System.Number.isFinite(maximumImageSize)) {
+			return;
+		}
+		this.#dynamicAtlasMaximumImageSize = System.Math.max(0, System.Math.floor(maximumImageSize));
+		this.#geometryCacheGeneration += 1;
+	}
+
+	//==============================================================================
+	// 실행 중 아틀라스가 모을 그림의 가장 큰 크기 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 긴 쪽의 화소 수.
+	 */
+	getDynamicAtlasMaximumImageSize() {
+		return this.#dynamicAtlasMaximumImageSize;
+	}
+
+	//==============================================================================
+	// 실행 중 아틀라스의 장 수 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 장 수. (꺼졌거나 아직 모은 것이 없으면 0)
+	 */
+	getDynamicAtlasPageCount() {
+		return this.#dynamicAtlas !== null ? this.#dynamicAtlas.getPageCount() : 0;
+	}
+
+	//==============================================================================
+	// 실행 중 아틀라스가 모은 그림 수 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 그림 수. (꺼졌거나 아직 모은 것이 없으면 0)
+	 */
+	getDynamicAtlasImageCount() {
+		return this.#dynamicAtlas !== null ? this.#dynamicAtlas.getImageCount() : 0;
+	}
+
+	//==============================================================================
+	// 실행 중 아틀라스 지우기. (쌓인 묶음을 먼저 그린다, 켜져 있으면 다음에 그릴 때 다시 모은다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	destroyDynamicAtlas() {
+		if (this.#dynamicAtlas === null) {
+			return;
+		}
+		this.#dynamicAtlas.destroy();
+		this.#dynamicAtlas = null;
+	}
+
+	//==============================================================================
+	// 지금 상태로 그리는 그림을 실행 중 아틀라스에서 그려도 되는지. (스무딩을 켜고 밉맵을 끄고 묶어 그리는 보통 그리기만)
+	//==============================================================================
+	/**
+	 * @private
+	 * @returns { boolean }
+	 */
+	isDynamicAtlasDrawable() {
+		return this.#isDynamicAtlasEnabled && this.#isImageSmoothingEnabled && !this.#isImageMipmapEnabled && this.#isBatchingEnabled && this.#shaderProgramOverride === null;
+	}
+
+	//==============================================================================
+	// 그림의 아틀라스 자리 반환. (없으면 모은다)
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { object } image 그림. (DynamicAtlas.isAtlasImage 가 참인 것)
+	 * @returns { object | null } 자리. (자리가 없으면 null)
+	 */
+	readDynamicAtlasEntry(image) {
+		if (this.#dynamicAtlas === null) {
+			const textureBinder = (texture) => {
+				this.bindTexture(texture);
+			};
+			const releaseCallback = () => {
+				// 놓은 자리를 읽는 정점이 쌓여 있을 수 있어 먼저 그리고, 옛 자리를 적은 기하 캐시를 잊는다.
+				this.flushBatch();
+				this.#geometryCacheGeneration += 1;
+			};
+			this.#dynamicAtlas = new DynamicAtlas(this.getWebGL2RenderingContext(), this.#dynamicAtlasPageSize, textureBinder, releaseCallback);
+		}
+		const atlasEntry = this.#dynamicAtlas.findEntry(image, this.#drawFrameNumber);
+		return atlasEntry !== null ? atlasEntry : this.#dynamicAtlas.insert(image, this.#drawFrameNumber, this.getImageTextureCache());
 	}
 
 	//==============================================================================
@@ -2865,6 +3053,7 @@ export class Graphic extends Object {
 			this.bindTexture(texture);
 		};
 		this.#imageTextureCache = new ImageTextureCache(webGL2RenderingContext, textureBinder);
+		this.#dynamicAtlas = null;
 		const beforeTextureOverwrite = () => {
 			this.flushBatch();
 		};
@@ -3133,6 +3322,9 @@ export class Graphic extends Object {
 		this.#geometryRebuildCount = 0;
 		this.#retainedBatchCount = 0;
 		this.#batchFlushIndex = 0;
+		if (this.#dynamicAtlas !== null && this.#drawFrameNumber % DYNAMIC_ATLAS_SWEEP_FRAME_COUNT === 0) {
+			this.#dynamicAtlas.sweep();
+		}
 	}
 
 	//==============================================================================
@@ -4722,6 +4914,7 @@ export class Graphic extends Object {
 			geometryCommand.isLinearPositionValid = false;
 			geometryCommand.color = color.clone();
 			geometryCommand.tintColor = this.#imageTintColor ? this.#imageTintColor.clone() : null;
+			geometryCommand.atlasEntry = this.#dynamicAtlasDrawEntry;
 			this.checkGeometryTranslatable(geometryCache);
 		}
 
@@ -4796,6 +4989,9 @@ export class Graphic extends Object {
 		const commandList = geometryCache.commandList;
 		for (let commandIndex = 0; commandIndex < geometryCache.commandCount; ++commandIndex) {
 			const geometryCommand = commandList[commandIndex];
+			if (geometryCommand.atlasEntry !== null) {
+				geometryCommand.atlasEntry.lastUsedFrame = this.#drawFrameNumber;
+			}
 			const subAppendList = geometryCommand.subAppendList;
 			for (let subAppendIndex = 0; subAppendIndex < geometryCommand.subAppendCount; ++subAppendIndex) {
 				const subAppend = subAppendList[subAppendIndex];
@@ -4864,6 +5060,9 @@ export class Graphic extends Object {
 		try {
 			for (let commandIndex = 0; commandIndex < geometryCache.commandCount; ++commandIndex) {
 				const geometryCommand = commandList[commandIndex];
+				if (geometryCommand.atlasEntry !== null) {
+					geometryCommand.atlasEntry.lastUsedFrame = this.#drawFrameNumber;
+				}
 				if (isCapturing) {
 					geometryCommand.subAppendCount = 0;
 					this.#geometryCaptureTarget = geometryCommand;
@@ -6562,6 +6761,9 @@ export class Graphic extends Object {
 		}
 		// 텍스처를 묶기 전에 쌓아 둔 묶음을 먼저 그린다. (묶은 텍스처 기억이 바뀐다)
 		this.flushBatch();
+		if (this.isDynamicAtlasDrawable() && DynamicAtlas.isAtlasImage(image, this.#dynamicAtlasMaximumImageSize) && this.readDynamicAtlasEntry(image) !== null) {
+			return true;
+		}
 		const imageTextureCache = this.getImageTextureCache();
 		const texture = imageTextureCache.getTexture(image, this.isImageSmoothingEnabled(), this.isImageMipmapEnabled());
 		return texture !== null;
@@ -6702,6 +6904,9 @@ export class Graphic extends Object {
 	 * engine.run(new MainScene());
 	 */
 	drawImageWithSourceAndDestination(image, sourceX, sourceY, sourceWidth, sourceHeight, destinationX, destinationY, destinationWidth, destinationHeight) {
+		if (this.#isDynamicAtlasEnabled && this.drawDynamicAtlasImage(image, sourceX, sourceY, sourceWidth, sourceHeight, destinationX, destinationY, destinationWidth, destinationHeight)) {
+			return;
+		}
 		const imageTextureCache = this.getImageTextureCache();
 		const isImageSmoothingEnabled = this.isImageSmoothingEnabled();
 		const isImageMipmapEnabled = this.isImageMipmapEnabled();
@@ -6727,6 +6932,55 @@ export class Graphic extends Object {
 			leftU, topV, rightU, bottomV);
 		const whiteColor = this.getWhiteColor();
 		this.drawVertices(vertexCountOffset / FLOATS_PER_VERTEX, texture, whiteColor);
+	}
+
+	//==============================================================================
+	// 그림을 실행 중 아틀라스에서 그리기. (모을 수 없는 그림이나 그리기면 아무것도 하지 않고 거짓)
+	// - 조각이 그림 안에 있어야 한다. (밖은 가장자리 붙임으로 늘어나는데 아틀라스의 둘레는 몇 화소뿐이다)
+	// - 많이 줄여 그리면 멀티샘플 화면의 가장자리 화소가 둘레 밖을 읽으므로 제 텍스처로 그린다. (readAtlasMinimumScale)
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { object } image 그릴 그림.
+	 * @param { number } sourceX 그림 안의 왼쪽.
+	 * @param { number } sourceY 그림 안의 위.
+	 * @param { number } sourceWidth 그림 안의 너비.
+	 * @param { number } sourceHeight 그림 안의 높이.
+	 * @param { number } destinationX 그릴 왼쪽.
+	 * @param { number } destinationY 그릴 위.
+	 * @param { number } destinationWidth 그릴 너비.
+	 * @param { number } destinationHeight 그릴 높이.
+	 * @returns { boolean } 그렸으면 참.
+	 */
+	drawDynamicAtlasImage(image, sourceX, sourceY, sourceWidth, sourceHeight, destinationX, destinationY, destinationWidth, destinationHeight) {
+		if (image === null || image === undefined || !this.isDynamicAtlasDrawable() || !DynamicAtlas.isAtlasImage(image, this.#dynamicAtlasMaximumImageSize)) {
+			return false;
+		}
+		const imageWidth = image.width;
+		const imageHeight = image.height;
+		if (!(sourceX >= 0 && sourceY >= 0 && sourceWidth > 0 && sourceHeight > 0 && sourceX + sourceWidth <= imageWidth && sourceY + sourceHeight <= imageHeight)) {
+			return false;
+		}
+		const transformMatrix = this.#transformMatrix;
+		const horizontalScale = System.Math.sqrt(transformMatrix.a * transformMatrix.a + transformMatrix.b * transformMatrix.b) * System.Math.abs(destinationWidth) / sourceWidth;
+		const verticalScale = System.Math.sqrt(transformMatrix.c * transformMatrix.c + transformMatrix.d * transformMatrix.d) * System.Math.abs(destinationHeight) / sourceHeight;
+		const minimumScale = readAtlasMinimumScale(readAtlasPadding(imageWidth, imageHeight));
+		if (!(horizontalScale >= minimumScale && verticalScale >= minimumScale)) {
+			return false;
+		}
+		const atlasEntry = this.readDynamicAtlasEntry(image);
+		if (atlasEntry === null) {
+			return false;
+		}
+		const pageSize = this.#dynamicAtlas.getPageSize();
+		const vertexCountOffset = this.writeQuad(0,
+			destinationX, destinationY,
+			destinationX + destinationWidth, destinationY + destinationHeight,
+			(atlasEntry.x + sourceX) / pageSize, (atlasEntry.y + sourceY) / pageSize, (atlasEntry.x + sourceX + sourceWidth) / pageSize, (atlasEntry.y + sourceY + sourceHeight) / pageSize);
+		this.#dynamicAtlasDrawEntry = atlasEntry;
+		this.drawVertices(vertexCountOffset / FLOATS_PER_VERTEX, atlasEntry.texture, this.getWhiteColor());
+		this.#dynamicAtlasDrawEntry = null;
+		return true;
 	}
 
 	//==============================================================================

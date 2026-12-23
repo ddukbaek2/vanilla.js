@@ -10,6 +10,7 @@ import { ColorSpace, readColorSpace, readEngineColorSpace } from "../core/graphi
 import { isResponseSuccess } from "../resource/responsecheck.js";
 import { JointBlockBuffer } from "./jointblock.js";
 import { SkinnedModel, MORPH_TARGET_MAXIMUM } from "./skinnedmodel.js";
+import { TextureStreaming } from "./texturestreaming.js";
 import { TextureQualityTracker, applyBoundTextureQuality, readTextureLevelCount, readTextureQuality, readRequestedTextureAnisotropy } from "./texturequality.js";
 import { VERTEX_FLOAT_COUNT, SKIN_FLOAT_COUNT } from "./toon/meshbuilder.js";
 import { ToonBufferUsage } from "./toon/toonmaterial.js";
@@ -1271,6 +1272,7 @@ export class Renderer3D extends Object {
 	/** @private @type { Array<number> } */ #renderOrigin = ZERO_RENDER_ORIGIN; // 지금 패스의 렌더 원점. ([x, y, z] 64 비트 수, 카메라 상대가 아니면 원점)
 	/** @private @type { string } */ #colorSpace; // 색 공간. (ColorSpace, 생성 때 정함, 색 텍스처 형식을 가른다, 셰이딩 모형의 렌더러는 프로그램의 정의도 이것으로 가른다)
 	/** @private @type { TextureQualityTracker } */ #textureQualityTracker; // createTexture 로 지은 밉맵 텍스처의 품질(이방성, 해상도 한계) 다시 걸기. (deleteTexture 가 뺀다)
+	/** @private @type { TextureStreaming | null } */ #textureStreaming; // 텍스처 스트리밍. (처음 쓸 때 짓는다, null 이면 아무 일도 하지 않는다)
 	/** @private @type { JointBlockBuffer } */ #jointBlockBuffer; // 뼈 행렬 유니폼 블록의 버퍼. (뼈 행렬 96 개는 기본 블록 정점 유니폼 한도를 넘어 블록으로 올린다)
 	/** @private @type { object } */ #materialBlocks; // 재질 블록 갈래. (createBlockCache, 바인딩 MATERIAL_BLOCK_BINDING, 값이 같은 블록은 하나)
 	/** @private @type { WeakMap<object, object> } */ #drawEntryOfOptions = new System.WeakMap(); // 그리기 꼴 객체 → 기억 칸. ({ keys, values, numbers (얕은 사본), state (푼 칸), materialBlock, outlineBlock, ... })
@@ -1319,6 +1321,7 @@ export class Renderer3D extends Object {
 		this.#frameBlockSerial = 0;
 		this.#colorSpace = options !== null && options.colorSpace !== undefined ? readColorSpace(options.colorSpace) : readEngineColorSpace();
 		this.#textureQualityTracker = new TextureQualityTracker();
+		this.#textureStreaming = null;
 		this.#jointBlockBuffer = new JointBlockBuffer(webGL2RenderingContext);
 		this.#materialBlocks = createBlockCache(MATERIAL_BLOCK_BINDING, MATERIAL_BLOCK_FLOAT_COUNT);
 	}
@@ -1337,6 +1340,10 @@ export class Renderer3D extends Object {
 		this.#frameBlock = null;
 		this.clearBlockCache(this.#materialBlocks);
 		this.#jointBlockBuffer.destroy();
+		if (this.#textureStreaming !== null) {
+			this.#textureStreaming.destroy();
+			this.#textureStreaming = null;
+		}
 		super.destroy();
 	}
 
@@ -1459,6 +1466,9 @@ export class Renderer3D extends Object {
 	 */
 	beginFrame(viewProjectionMatrix, renderOrigin = null) {
 		this.applyTextureQuality();
+		if (this.#textureStreaming !== null) {
+			this.#textureStreaming.update();
+		}
 		this.applyRenderOrigin(renderOrigin);
 		const elements = viewProjectionMatrix.getElements();
 		this.#viewProjectionElements.set(elements);
@@ -1475,6 +1485,9 @@ export class Renderer3D extends Object {
 		this.#frameNumber += 1;
 		this.saveState();
 		this.applyScreenRect();
+		if (this.#textureStreaming !== null) {
+			this.#textureStreaming.setFrameView(this.#viewProjectionElements, this.#savedState.viewport[3]);
+		}
 		this.applyFrameState();
 	}
 
@@ -2700,6 +2713,51 @@ export class Renderer3D extends Object {
 	}
 
 	//==============================================================================
+	// 텍스처 스트리밍 반환. (createTexture 의 옵션 isStreamed 로 지은 텍스처의 예산, 우선 순위, 지금 단계, 부를 때마다 같은 객체)
+	//==============================================================================
+	/**
+	 * @returns { TextureStreaming } 텍스처 스트리밍.
+	 * @example <caption>예산과 프레임마다 올릴 바이트 정하기</caption>
+	 * import { ToonRenderer } from "./vanilla.js";
+	 * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+	 * const textureStreaming = renderer.getTextureStreaming();
+	 * textureStreaming.setMemoryBudget(128 * 1024 * 1024);
+	 * textureStreaming.setUploadBytesPerFrame(2 * 1024 * 1024);
+	 * if (renderer.getTextureStreaming() !== textureStreaming || textureStreaming.getTextureCount() !== 0) {
+	 * 	throw new Error("unexpected streaming");
+	 * }
+	 */
+	getTextureStreaming() {
+		if (this.#textureStreaming === null) {
+			this.#textureStreaming = new TextureStreaming(this.#webGL2RenderingContext);
+		}
+		return this.#textureStreaming;
+	}
+
+	//==============================================================================
+	// 묶을 텍스처 반환. (스트리밍 텍스처면 지금 든 단계의 텍스처로 바꾼다, 셰이딩 모형의 렌더러가 재질의 텍스처를 묶을 때 부른다)
+	//==============================================================================
+	/**
+	 * @param { WebGLTexture } texture - 그리기 꼴의 텍스처.
+	 * @returns { WebGLTexture } 묶을 텍스처.
+	 * @private
+	 */
+	resolveStreamedTexture(texture) {
+		return this.#textureStreaming !== null ? this.#textureStreaming.resolveTexture(texture) : texture;
+	}
+
+	//==============================================================================
+	// 스트리밍 텍스처가 있는 텍스처 스트리밍 반환. (셰이딩 모형의 렌더러가 그리기마다 지금 그리는 것을 알릴 때 본다)
+	//==============================================================================
+	/**
+	 * @returns { TextureStreaming | null } 텍스처 스트리밍. (스트리밍 텍스처가 없으면 null)
+	 * @private
+	 */
+	readActiveTextureStreaming() {
+		return this.#textureStreaming !== null && this.#textureStreaming.getTextureCount() > 0 ? this.#textureStreaming : null;
+	}
+
+	//==============================================================================
 	// 뼈 행렬 올리기. (뼈 행렬 유니폼 블록, 셰이딩 모형의 렌더러가 스킨 모형을 그릴 때 부른다)
 	//==============================================================================
 	/**
@@ -2861,10 +2919,11 @@ export class Renderer3D extends Object {
 	// - 밉맵 텍스처는 품질 항목 textureAnisotropy(강제일 때, 가까운 화소 거르기는 빼고)와 textureMipmapLimit(TEXTURE_BASE_LEVEL)를 따른다. 올릴 때 걸고, 바뀌면 다음 beginFrame 에서 다시 건다.
 	// - 이방성: options.anisotropy(2 ~ 16, 기본 0 걸지 않음)는 이 텍스처의 이방성이다. (밉맵 텍스처만, 바닥과 길처럼 비스듬히 보는 텍스처에 준다)
 	//   품질 항목 textureAnisotropy 가 0(텍스처마다)이면 이 값을 쓰고, 1(끔)이나 2 ~ 16(강제)이면 품질 값이 이긴다. (유니티 Anisotropic Textures 의 Per Texture, Forced On 과 같음)
+	// - 스트리밍: options.isStreamed(기본 false)를 켜면 작은 밉 단계만 올려 바로 돌려주고, 크게 보이는 만큼 큰 단계를 프레임마다 나눠 올린다. (밉맵 텍스처만, 긴 쪽 64 이하면 보통 텍스처, TextureStreaming)
 	//==============================================================================
 	/**
 	 * @param { object } source - ImageBitmap, 캔버스, 이미지, ImageData 나 { width, height, data }.
-	 * @param { object } [options] - { isMipmapped (기본 true), isRepeated (기본 true, false 면 가장자리 붙임), isFiltered (기본 true, false 면 가까운 화소), isColorData (기본 true 면 색, false 면 노멀이나 마스크 같은 자료, 선형 색 공간에서만 가른다), anisotropy (기본 0 걸지 않음, 2 ~ 16 이면 이 텍스처의 이방성, 기기 한도로 자른다) }
+	 * @param { object } [options] - { isMipmapped (기본 true), isRepeated (기본 true, false 면 가장자리 붙임), isFiltered (기본 true, false 면 가까운 화소), isColorData (기본 true 면 색, false 면 노멀이나 마스크 같은 자료, 선형 색 공간에서만 가른다), anisotropy (기본 0 걸지 않음, 2 ~ 16 이면 이 텍스처의 이방성, 기기 한도로 자른다), isStreamed (기본 false, true 면 밉 단계를 화면 크기만큼만 나눠 올린다) }
 	 * @returns { WebGLTexture } 지은 RGBA 텍스처.
 	 * @example <caption>캔버스에 그린 무늬를 바탕색 텍스처로 쓰기</caption>
 	 * import { ToonRenderer, MeshBuilder, createBoxGeometry, Matrix4, Vector3 } from "./vanilla.js";
@@ -2889,6 +2948,12 @@ export class Renderer3D extends Object {
 	createTexture(source, options = {}) {
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
 		const isMipmapped = options.isMipmapped !== false;
+		if (options.isStreamed === true && isMipmapped) {
+			const streamedTexture = this.getTextureStreaming().createTexture(source, options, this.#colorSpace);
+			if (streamedTexture !== null) {
+				return streamedTexture;
+			}
+		}
 		const isRepeated = options.isRepeated !== false;
 		const isFiltered = options.isFiltered !== false;
 		// 선형 색 공간의 색 텍스처는 sRGB 형식으로 올려 GPU 가 선형으로 풀어 읽게 한다. (감마 색 공간은 지금까지처럼 RGBA)
@@ -2941,7 +3006,7 @@ export class Renderer3D extends Object {
 	//==============================================================================
 	/**
 	 * @param { CompressedTexture } compressedTexture - 읽은 압축 텍스처. (CompressedTexture.createFromBytes, 곧은 알파)
-	 * @param { object } [options] - createTexture 의 꼴. ({ isMipmapped, isRepeated, isFiltered, isColorData, anisotropy })
+	 * @param { object } [options] - createTexture 의 꼴. ({ isMipmapped, isRepeated, isFiltered, isColorData, anisotropy, isStreamed })
 	 * @returns { WebGLTexture } 지은 텍스처. (기기가 받지 않는 꼴이나 미리 곱한 알파면 까닭을 담아 던진다, deleteTexture 로 지운다)
 	 * @example <caption>기기가 받는 꼴의 파일로 바탕색 텍스처 짓기</caption>
 	 * import { ToonRenderer, CompressedTexture, CompressedTextureFormat } from "./vanilla.js";
@@ -2960,6 +3025,12 @@ export class Renderer3D extends Object {
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
 		const levelCount = compressedTexture.getLevelCount();
 		const isMipmapped = options.isMipmapped !== false && levelCount > 1;
+		if (options.isStreamed === true && isMipmapped) {
+			const streamedTexture = this.getTextureStreaming().createCompressedTexture(compressedTexture, options, this.#colorSpace);
+			if (streamedTexture !== null) {
+				return streamedTexture;
+			}
+		}
 		const isFiltered = options.isFiltered !== false;
 		const wrap = options.isRepeated !== false ? webGL2RenderingContext.REPEAT : webGL2RenderingContext.CLAMP_TO_EDGE;
 		const magnifyFilter = isFiltered ? webGL2RenderingContext.LINEAR : webGL2RenderingContext.NEAREST;
@@ -3001,11 +3072,12 @@ export class Renderer3D extends Object {
 	// - 너비 x 높이 x 4 바이트가 uploadBytesPerFrame 을 넘으면 줄 띠로 나눠 프레임(requestAnimationFrame)마다 하나씩 texSubImage2D 로 올린다. (WebGL2 의 UNPACK_SKIP_ROWS 로 그림 안의 띠를 고른다)
 	//   밉맵은 다 올린 뒤 generateMipmap 한 번으로 짓는다. (WebGL 의 밉맵 짓기는 한 부름이라 나눌 수 없다, 층마다 손으로 줄이면 거르기가 달라 화소가 바뀐다)
 	// - KTX2 바이트(GPU 압축 텍스처)면 createCompressedTexture 로 올린다. (풀지 않고 옮기기만 해 나누지 않는다)
+	// - 옵션 isStreamed 면 나눠 올리지 않고 createTexture 로 짓는다. (작은 단계만 올려 바로 풀리고, 큰 단계는 그린 뒤에 나눠 올라간다)
 	// - 다 올려야 풀린다. 올릴 때마다 createTexture 처럼 제 유닛에 묶었다 풀고 유닛 0 을 고른 채 둔다. (그사이 그리기는 이 텍스처를 쓰지 않는다)
 	//==============================================================================
 	/**
 	 * @param { Blob | ArrayBuffer | ArrayBufferView | string } source - 그림 파일의 바이트나 주소. (png, jpeg, webp, gif, avif 같은 브라우저가 푸는 꼴과 KTX2)
-	 * @param { object } [options] - createTexture 의 꼴 { isMipmapped, isRepeated, isFiltered, isColorData } 에 더해 { uploadBytesPerFrame (기본 4194304, 한 프레임에 올릴 바이트, 0 이하나 Infinity 면 나누지 않는다) }
+	 * @param { object } [options] - createTexture 의 꼴 { isMipmapped, isRepeated, isFiltered, isColorData, anisotropy, isStreamed } 에 더해 { uploadBytesPerFrame (기본 4194304, 한 프레임에 올릴 바이트, 0 이하나 Infinity 면 나누지 않는다) }
 	 * @returns { Promise<WebGLTexture> } 다 올린 RGBA 텍스처로 풀리는 프로미스. (주소를 받지 못하거나 그림을 풀지 못하면 거부된다)
 	 * @example <caption>그림 파일을 뒤에서 풀어 바탕색 텍스처로 쓰기</caption>
 	 * import { ToonRenderer } from "./vanilla.js";
@@ -3037,7 +3109,7 @@ export class Renderer3D extends Object {
 			const width = imageBitmap.width;
 			const height = imageBitmap.height;
 			const uploadBytesPerFrame = typeof options.uploadBytesPerFrame === "number" ? options.uploadBytesPerFrame : ASYNC_TEXTURE_UPLOAD_BYTES_PER_FRAME;
-			const isSplit = uploadBytesPerFrame > 0 && System.Number.isFinite(uploadBytesPerFrame) && width * height * 4 > uploadBytesPerFrame;
+			const isSplit = options.isStreamed !== true && uploadBytesPerFrame > 0 && System.Number.isFinite(uploadBytesPerFrame) && width * height * 4 > uploadBytesPerFrame;
 			if (!isSplit) {
 				return this.createTexture(imageBitmap, options);
 			}
@@ -3123,6 +3195,9 @@ export class Renderer3D extends Object {
 	 */
 	deleteTexture(texture) {
 		if (texture === null) {
+			return;
+		}
+		if (this.#textureStreaming !== null && this.#textureStreaming.deleteTexture(texture)) {
 			return;
 		}
 		this.#textureQualityTracker.remove(texture);

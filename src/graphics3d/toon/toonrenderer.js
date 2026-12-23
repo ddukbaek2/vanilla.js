@@ -5414,7 +5414,7 @@ export class ToonRenderer extends Renderer3D {
 	 * @private
 	 */
 	bindTextureUnit(unit, texture) {
-		this.bindTexture2D(unit, texture !== undefined && texture !== null ? texture : this.#whiteTexture);
+		this.bindTexture2D(unit, texture !== undefined && texture !== null ? this.resolveStreamedTexture(texture) : this.#whiteTexture);
 	}
 
 	//==============================================================================
@@ -5785,6 +5785,10 @@ export class ToonRenderer extends Renderer3D {
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
 		const drawBoundsKind = this.#drawBoundsKind;
 		this.#drawBoundsKind = DRAW_BOUNDS_UNKNOWN;
+		const textureStreaming = this.readActiveTextureStreaming();
+		if (textureStreaming !== null) {
+			textureStreaming.setDraw(this.isShadowPass(), drawBoundsKind, mesh, modelElements, instanceCount, instanceBuffer, this.#instanceData, TOON_INSTANCE_FLOAT_COUNT, this.#hasInstanceBufferShift ? this.#instanceBufferShift : null, options.uvTransform);
+		}
 		const drawEntry = this.readDrawEntry(options);
 		const state = drawEntry.state;
 		const material = state[DRAW_STATE_MATERIAL];

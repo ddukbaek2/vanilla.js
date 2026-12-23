@@ -119,6 +119,8 @@ Engine
 │   ├── ShaderProgram (2D 내장 셰이더, 묶음, 파티클, 블렌드 섞기 셰이더)
 │   ├── ImageTextureCache ── WeakMap<image, texture> (원본 GC 시 함께 수거)
 │   │   └── CompressedTexture ── KTX2 를 읽은 GPU 압축 텍스처 (getImage 의 CompressedImage 로 2D 의 그림이 되고, Renderer3D.createCompressedTexture 로 3D 텍스처가 된다)
+│   │   └── DynamicAtlas ── 작은 그림을 텍스처 몇 장에 모은다 (Graphic.setDynamicAtlasEnabled 를 켰을 때, 그림은 ImageTextureCache 로 올려 GPU 로 옮긴다)
+│   │   └── TextureStreaming(graphics3d) ── isStreamed 로 지은 3D 텍스처의 밉 단계를 화면 크기와 예산에 맞춰 나눠 올린다 (Renderer3D.getTextureStreaming)
 │   ├── TextStringTextureCache ── 문자열 → 텍스처 LRU (상한 512) + 오프스크린 2D 캔버스, 글 재기 캐시 (2048)
 │   └── VAO/VBO/스크래치 버퍼/1x1 흰색 텍스처, 블렌드 섞기용 바탕 칸
 ├── SceneManager ─────────── 로드된 Scene 목록 보관 (Scene 생성은 호출자 몫)

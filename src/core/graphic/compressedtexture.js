@@ -160,6 +160,16 @@ export function isTwoChannelTexture(texture) {
 }
 
 //==============================================================================
+// 두 채널(BC5) 텍스처로 적기. (단계를 나눠 올리는 텍스처 스트리밍이 쓴다)
+//==============================================================================
+/**
+ * @param { WebGLTexture } texture 두 채널로 올린 텍스처.
+ */
+export function markTwoChannelTexture(texture) {
+	twoChannelTextureSet.add(texture);
+}
+
+//==============================================================================
 // zlib 풀기. (브라우저의 DecompressionStream, deflate 가 RFC 1950 의 zlib 꼴이다)
 // - 표에 적힌 크기를 넘으면 바로 멈춘다.
 //==============================================================================
@@ -639,6 +649,26 @@ export class CompressedTexture extends Object {
 	 * }
 	 */
 	uploadToBoundTexture(webGL2RenderingContext, isColorData) {
+		const { internalFormat, isTwoChannel } = this.readUploadFormat(webGL2RenderingContext, isColorData);
+		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MAX_LEVEL, this.#levelBytesList.length - 1);
+		this.#levelBytesList.forEach((levelBytes, level) => {
+			webGL2RenderingContext.compressedTexImage2D(webGL2RenderingContext.TEXTURE_2D, level, internalFormat, System.Math.max(1, this.#width >>> level), System.Math.max(1, this.#height >>> level), 0, levelBytes);
+		});
+		if (isTwoChannel) {
+			markTwoChannelTexture(webGL2RenderingContext.getParameter(webGL2RenderingContext.TEXTURE_BINDING_2D));
+		}
+	}
+
+	//==============================================================================
+	// 올릴 GL 형식과 블록의 꼴 읽기. (기기가 받지 않거나, 색으로 읽을 수 없거나, 기기 한도보다 크면 던진다)
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { WebGL2RenderingContext } webGL2RenderingContext 올릴 컨텍스트.
+	 * @param { boolean } isColorData 참이면 sRGB 형식.
+	 * @returns { { internalFormat: number, blockWidth: number, blockHeight: number, blockByteCount: number, sizeStep: number, isTwoChannel: boolean } } 형식. (sizeStep 은 맨 위 단계의 너비와 높이가 이 배수여야 하는 수)
+	 */
+	readUploadFormat(webGL2RenderingContext, isColorData) {
 		const formatInfo = FORMAT_INFO_TABLE.get(this.#format);
 		if (!CompressedTexture.isFormatSupported(webGL2RenderingContext, this.#format)) {
 			throw new System.Error(`CompressedTexture: 이 기기가 받지 않는 꼴이다 (${this.#format}, CompressedTexture.selectFormat 으로 받는 꼴을 고른다)`);
@@ -651,12 +681,7 @@ export class CompressedTexture extends Object {
 		if (this.#width > maximumTextureSize || this.#height > maximumTextureSize) {
 			throw new System.Error(`CompressedTexture: 기기의 텍스처 한도보다 크다 (${this.#width} x ${this.#height}, 한도 ${maximumTextureSize})`);
 		}
-		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MAX_LEVEL, this.#levelBytesList.length - 1);
-		this.#levelBytesList.forEach((levelBytes, level) => {
-			webGL2RenderingContext.compressedTexImage2D(webGL2RenderingContext.TEXTURE_2D, level, internalFormat, System.Math.max(1, this.#width >>> level), System.Math.max(1, this.#height >>> level), 0, levelBytes);
-		});
-		if (formatInfo.channelCount === 2) {
-			twoChannelTextureSet.add(webGL2RenderingContext.getParameter(webGL2RenderingContext.TEXTURE_BINDING_2D));
-		}
+		const isBlockSized = formatInfo.extensionName !== EXTENSION_ETC && formatInfo.extensionName !== EXTENSION_ASTC;
+		return { internalFormat: internalFormat, blockWidth: formatInfo.blockWidth, blockHeight: formatInfo.blockHeight, blockByteCount: formatInfo.blockByteCount, sizeStep: isBlockSized ? 4 : 1, isTwoChannel: formatInfo.channelCount === 2 };
 	}
 }
