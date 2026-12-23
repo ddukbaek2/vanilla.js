@@ -376,7 +376,7 @@ function buildSettings() {
 	});
 
 	const aboutRows = [
-		{ name: "Version", value: "0.4.0-experimental" },
+		{ name: "Version", value: "" },
 		{ name: "Renderer", value: "WebGL2" },
 		{ name: "UI", value: "uiasset + UIListView" },
 		{ name: "Audio", value: "BeepPlayer (synthesized)" },
@@ -499,7 +499,7 @@ function buildNavigation() {
 			textNode("BrandCaption", 23, 50, 156, 14, "CONSOLE", 9, color(COLOR_TEXT_FAINT)),
 			hairline("BrandHairline", 14, 86, RAIL_WIDTH - 28, 1),
 			...navigationNodes,
-			textNode("RailVersion", 22, DOCUMENT_HEIGHT - 36, 156, 14, "vanilla.js, 0.4.0", 9, color(COLOR_TEXT_FAINT)),
+			textNode("RailVersion", 22, DOCUMENT_HEIGHT - 36, 156, 14, "vanilla.js, ", 9, color(COLOR_TEXT_FAINT)),
 		],
 	});
 	writeDocument("navigation.uiasset.json", rootNode);
