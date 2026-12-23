@@ -5535,6 +5535,30 @@ var DecodedImageStore = class _DecodedImageStore {
     });
   }
 };
+var RenderTargetImage = class extends Object2 {
+  static {
+    __name(this, "RenderTargetImage");
+  }
+  #renderTarget;
+  #attachmentIndex;
+  constructor(renderTarget, attachmentIndex) {
+    super();
+    this.#renderTarget = renderTarget;
+    this.#attachmentIndex = attachmentIndex;
+  }
+  get width() {
+    return this.#renderTarget.getWidth();
+  }
+  get height() {
+    return this.#renderTarget.getHeight();
+  }
+  getRenderTarget() {
+    return this.#renderTarget;
+  }
+  getTexture() {
+    return this.#renderTarget.getColorTexture(this.#attachmentIndex);
+  }
+};
 var PREMULTIPLY_VERTEX_SHADER_SOURCE = `#version 300 es
 void main() {
 	vec2 position = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
@@ -5580,6 +5604,9 @@ var ImageTextureCache = class extends Object2 {
     const webGL2RenderingContext = this.getWebGL2RenderingContext();
     let entry = this.#entries.get(image);
     if (!entry) {
+      if (image instanceof RenderTargetImage) {
+        return this.getRenderTargetTexture(image, isSmoothingEnabled);
+      }
       const texture = webGL2RenderingContext.createTexture();
       this.bindTexture(texture);
       const decodedImage = DecodedImageStore.take(image, webGL2RenderingContext);
@@ -5616,6 +5643,29 @@ var ImageTextureCache = class extends Object2 {
       entry.isMipmapApplied = isMipmapEnabled;
     }
     return entry.texture;
+  }
+  getRenderTargetTexture(renderTargetImage, isSmoothingEnabled) {
+    const webGL2RenderingContext = this.getWebGL2RenderingContext();
+    const texture = renderTargetImage.getTexture();
+    if (texture === null || renderTargetImage.getRenderTarget().getWebGL2RenderingContext() !== webGL2RenderingContext) {
+      return null;
+    }
+    let entry = this.#entries.get(texture);
+    if (!entry) {
+      entry = { isUsable: webGL2RenderingContext.isTexture(texture), isSmoothingApplied: true };
+      this.#entries.set(texture, entry);
+    }
+    if (!entry.isUsable) {
+      return null;
+    }
+    if (entry.isSmoothingApplied !== isSmoothingEnabled) {
+      const filter = isSmoothingEnabled ? webGL2RenderingContext.LINEAR : webGL2RenderingContext.NEAREST;
+      this.bindTexture(texture);
+      webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MIN_FILTER, filter);
+      webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MAG_FILTER, filter);
+      entry.isSmoothingApplied = isSmoothingEnabled;
+    }
+    return texture;
   }
   uploadPremultipliedImage(texture, straightImage) {
     const program = this.getPremultiplyProgram();
@@ -10107,6 +10157,9 @@ var GeometryKey = class extends Object2 {
     this.#isChanged = false;
   }
   add(value) {
+    if (typeof value === "object" && value instanceof RenderTargetImage) {
+      this.add(value.getTexture());
+    }
     const valueIndex = this.#valueCount;
     const valueList = this.#valueList;
     if (valueIndex >= valueList.length) {
@@ -13452,9 +13505,13 @@ var Graphic = class extends Object2 {
     const imageWidth = image.width;
     const imageHeight = image.height;
     const leftU = sourceX / imageWidth;
-    const topV = sourceY / imageHeight;
+    let topV = sourceY / imageHeight;
     const rightU = (sourceX + sourceWidth) / imageWidth;
-    const bottomV = (sourceY + sourceHeight) / imageHeight;
+    let bottomV = (sourceY + sourceHeight) / imageHeight;
+    if (image instanceof RenderTargetImage) {
+      topV = (imageHeight - sourceY) / imageHeight;
+      bottomV = (imageHeight - sourceY - sourceHeight) / imageHeight;
+    }
     const vertexCountOffset = this.writeQuad(0, destinationX, destinationY, destinationX + destinationWidth, destinationY + destinationHeight, leftU, topV, rightU, bottomV);
     const whiteColor = this.getWhiteColor();
     this.drawVertices(vertexCountOffset / FLOATS_PER_VERTEX2, texture, whiteColor);
@@ -21423,6 +21480,9 @@ function isDrawableImageSource(image) {
   if (typeof ImageBitmap !== "undefined" && image instanceof ImageBitmap) {
     return true;
   }
+  if (image instanceof RenderTargetImage) {
+    return true;
+  }
   return false;
 }
 __name(isDrawableImageSource, "isDrawableImageSource");
@@ -21644,7 +21704,7 @@ var Sprite = class _Sprite extends Paint {
       this.#image = image;
     } else if (!isUnsupportedImageWarned) {
       isUnsupportedImageWarned = true;
-      console.warn("Sprite.setImage: \uADF8\uB9B4 \uC218 \uC5C6\uB294 \uADF8\uB9BC\uC774\uB77C \uBB34\uC2DC\uD55C\uB2E4. (ImageAsset, HTMLImageElement, HTMLCanvasElement, OffscreenCanvas, ImageBitmap \uB9CC \uBC1B\uB294\uB2E4)");
+      console.warn("Sprite.setImage: \uADF8\uB9B4 \uC218 \uC5C6\uB294 \uADF8\uB9BC\uC774\uB77C \uBB34\uC2DC\uD55C\uB2E4. (ImageAsset, HTMLImageElement, HTMLCanvasElement, OffscreenCanvas, ImageBitmap, RenderTargetImage \uB9CC \uBC1B\uB294\uB2E4)");
     }
   }
   getImage() {
@@ -28330,7 +28390,7 @@ function isDrawableSheetSource(image) {
   if (image === null || image === void 0) {
     return false;
   }
-  return typeof HTMLImageElement !== "undefined" && image instanceof HTMLImageElement || typeof HTMLCanvasElement !== "undefined" && image instanceof HTMLCanvasElement || typeof OffscreenCanvas !== "undefined" && image instanceof OffscreenCanvas || typeof ImageBitmap !== "undefined" && image instanceof ImageBitmap;
+  return typeof HTMLImageElement !== "undefined" && image instanceof HTMLImageElement || typeof HTMLCanvasElement !== "undefined" && image instanceof HTMLCanvasElement || typeof OffscreenCanvas !== "undefined" && image instanceof OffscreenCanvas || typeof ImageBitmap !== "undefined" && image instanceof ImageBitmap || image instanceof RenderTargetImage;
 }
 __name(isDrawableSheetSource, "isDrawableSheetSource");
 var Animation = class extends Object2 {
@@ -29453,10 +29513,10 @@ var ShadowImage = class extends Component {
     return scaledCanvas;
   }
   setImage(image, imageRect = null) {
-    if (image !== null && image !== void 0 && !isDrawableImageSource(image)) {
+    if (image !== null && image !== void 0 && (!isDrawableImageSource(image) || image instanceof RenderTargetImage)) {
       if (!isUnsupportedImageWarned2) {
         isUnsupportedImageWarned2 = true;
-        console.warn("ShadowImage.setImage: \uADF8\uB9B4 \uC218 \uC5C6\uB294 \uADF8\uB9BC\uC774\uB77C \uBB34\uC2DC\uD55C\uB2E4. (HTMLImageElement, HTMLCanvasElement, OffscreenCanvas, ImageBitmap \uB9CC \uBC1B\uB294\uB2E4)");
+        console.warn("ShadowImage.setImage: \uADF8\uB9B4 \uC218 \uC5C6\uB294 \uADF8\uB9BC\uC774\uB77C \uBB34\uC2DC\uD55C\uB2E4. (HTMLImageElement, HTMLCanvasElement, OffscreenCanvas, ImageBitmap \uB9CC \uBC1B\uB294\uB2E4, \uB80C\uB354 \uD0C0\uAE43\uC740 RenderTarget.readImage \uB85C \uAD6C\uC6B4 \uADF8\uB9BC\uC744 \uC900\uB2E4)");
       }
       return;
     }
@@ -49978,7 +50038,39 @@ var ToonProgramPrewarm = class extends ShaderProgramPrewarm {
   }
 };
 var System110 = globalThis;
-var RenderTarget = class extends Object2 {
+function createCanvasFromPremultipliedPixels(width, height, pixels) {
+  const straightPixels = new System110.Uint8ClampedArray(pixels.length);
+  for (let offset = 0; offset < pixels.length; offset += 4) {
+    const red = pixels[offset];
+    const green = pixels[offset + 1];
+    const blue = pixels[offset + 2];
+    const alpha = System110.Math.max(pixels[offset + 3], red, green, blue);
+    if (alpha === 0) {
+      continue;
+    }
+    straightPixels[offset] = System110.Math.floor((red * 510 + alpha) / (alpha * 2));
+    straightPixels[offset + 1] = System110.Math.floor((green * 510 + alpha) / (alpha * 2));
+    straightPixels[offset + 2] = System110.Math.floor((blue * 510 + alpha) / (alpha * 2));
+    straightPixels[offset + 3] = alpha;
+  }
+  let canvas = null;
+  if (System110.document === void 0) {
+    canvas = new System110.OffscreenCanvas(width, height);
+  } else {
+    canvas = System110.document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+  }
+  const canvasRenderingContext = canvas.getContext("2d", { willReadFrequently: true });
+  if (canvasRenderingContext === null) {
+    return null;
+  }
+  const imageData = new System110.ImageData(straightPixels, width, height);
+  canvasRenderingContext.putImageData(imageData, 0, 0);
+  return canvas;
+}
+__name(createCanvasFromPremultipliedPixels, "createCanvasFromPremultipliedPixels");
+var RenderTarget = class _RenderTarget extends Object2 {
   static {
     __name(this, "RenderTarget");
   }
@@ -50000,6 +50092,7 @@ var RenderTarget = class extends Object2 {
   #multisampleColorRenderbufferList;
   #multisampleDepthRenderbuffer;
   #isMultisampleDiscardedAfterResolve;
+  #colorImageList;
   constructor(webGL2RenderingContext, width, height, useDepth, options = null) {
     super();
     this.#webGL2RenderingContext = webGL2RenderingContext;
@@ -50017,6 +50110,7 @@ var RenderTarget = class extends Object2 {
     this.#sampleCount = 0;
     this.#depthBits = options && options.depthBits === 24 ? 24 : 16;
     this.#isMultisampleDiscardedAfterResolve = false;
+    this.#colorImageList = [];
     this.#multisampleFramebuffer = null;
     this.#multisampleColorRenderbufferList = [];
     this.#multisampleDepthRenderbuffer = null;
@@ -50033,6 +50127,7 @@ var RenderTarget = class extends Object2 {
     }
     this.destroy();
     const webGL2RenderingContext = this.getWebGL2RenderingContext();
+    const previousFramebuffer = webGL2RenderingContext.getParameter(webGL2RenderingContext.FRAMEBUFFER_BINDING);
     const useFloatColor = this.getUseFloatColor();
     const internalFormat = useFloatColor ? webGL2RenderingContext.RGBA16F : webGL2RenderingContext.RGBA8;
     const componentType = useFloatColor ? webGL2RenderingContext.HALF_FLOAT : webGL2RenderingContext.UNSIGNED_BYTE;
@@ -50115,7 +50210,7 @@ var RenderTarget = class extends Object2 {
         webGL2RenderingContext.framebufferRenderbuffer(webGL2RenderingContext.FRAMEBUFFER, webGL2RenderingContext.DEPTH_ATTACHMENT, webGL2RenderingContext.RENDERBUFFER, depthRenderbuffer);
       }
     }
-    webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, null);
+    webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, previousFramebuffer);
     this.#framebuffer = framebuffer;
     this.#colorTextureList = colorTextureList;
     this.#depthRenderbuffer = depthRenderbuffer;
@@ -50204,6 +50299,102 @@ var RenderTarget = class extends Object2 {
     const height = this.getHeight();
     webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, framebuffer);
     webGL2RenderingContext.viewport(0, 0, width, height);
+  }
+  render(graphic, drawCallback, clearColor = [0, 0, 0, 0]) {
+    return graphic.runExternalPass((webGL2RenderingContext) => {
+      if (this.getFramebuffer() === null) {
+        return null;
+      }
+      const previousFramebuffer = webGL2RenderingContext.getParameter(webGL2RenderingContext.FRAMEBUFFER_BINDING);
+      const isStencilTestEnabled = webGL2RenderingContext.isEnabled(webGL2RenderingContext.STENCIL_TEST);
+      const isScissorTestEnabled = webGL2RenderingContext.isEnabled(webGL2RenderingContext.SCISSOR_TEST);
+      const previousClearColor = webGL2RenderingContext.getParameter(webGL2RenderingContext.COLOR_CLEAR_VALUE);
+      const colorWriteMask = webGL2RenderingContext.getParameter(webGL2RenderingContext.COLOR_WRITEMASK);
+      webGL2RenderingContext.disable(webGL2RenderingContext.STENCIL_TEST);
+      webGL2RenderingContext.disable(webGL2RenderingContext.SCISSOR_TEST);
+      this.bind();
+      webGL2RenderingContext.colorMask(true, true, true, true);
+      webGL2RenderingContext.depthMask(true);
+      if (clearColor !== null) {
+        webGL2RenderingContext.clearColor(clearColor[0], clearColor[1], clearColor[2], clearColor[3]);
+        webGL2RenderingContext.clear(webGL2RenderingContext.COLOR_BUFFER_BIT | webGL2RenderingContext.DEPTH_BUFFER_BIT);
+        webGL2RenderingContext.clearColor(previousClearColor[0], previousClearColor[1], previousClearColor[2], previousClearColor[3]);
+      }
+      try {
+        return drawCallback(webGL2RenderingContext);
+      } finally {
+        this.resolve();
+        webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, previousFramebuffer);
+        webGL2RenderingContext.colorMask(colorWriteMask[0], colorWriteMask[1], colorWriteMask[2], colorWriteMask[3]);
+        if (isStencilTestEnabled) {
+          webGL2RenderingContext.enable(webGL2RenderingContext.STENCIL_TEST);
+        }
+        if (isScissorTestEnabled) {
+          webGL2RenderingContext.enable(webGL2RenderingContext.SCISSOR_TEST);
+        }
+      }
+    }, { clearDepth: false });
+  }
+  getColorImage(attachmentIndex = 0) {
+    if (!(attachmentIndex >= 0 && attachmentIndex < this.getColorAttachmentCount())) {
+      return null;
+    }
+    let colorImage = this.#colorImageList[attachmentIndex];
+    if (colorImage === void 0) {
+      colorImage = new RenderTargetImage(this, attachmentIndex);
+      this.#colorImageList[attachmentIndex] = colorImage;
+    }
+    return colorImage;
+  }
+  readPixels(attachmentIndex = 0) {
+    const webGL2RenderingContext = this.getWebGL2RenderingContext();
+    const framebuffer = this.getResolveFramebuffer();
+    if (framebuffer === null || this.getColorTexture(attachmentIndex) === null) {
+      return { width: 0, height: 0, pixels: new System110.Uint8Array(0) };
+    }
+    const width = this.getWidth();
+    const height = this.getHeight();
+    const rowValueCount = width * 4;
+    const useFloatColor = this.getUseFloatColor();
+    const bottomUpValues = useFloatColor ? new System110.Float32Array(rowValueCount * height) : new System110.Uint8Array(rowValueCount * height);
+    const previousFramebuffer = webGL2RenderingContext.getParameter(webGL2RenderingContext.FRAMEBUFFER_BINDING);
+    webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, framebuffer);
+    webGL2RenderingContext.readBuffer(webGL2RenderingContext.COLOR_ATTACHMENT0 + attachmentIndex);
+    webGL2RenderingContext.pixelStorei(webGL2RenderingContext.PACK_ALIGNMENT, 1);
+    webGL2RenderingContext.readPixels(0, 0, width, height, webGL2RenderingContext.RGBA, useFloatColor ? webGL2RenderingContext.FLOAT : webGL2RenderingContext.UNSIGNED_BYTE, bottomUpValues);
+    webGL2RenderingContext.readBuffer(webGL2RenderingContext.COLOR_ATTACHMENT0);
+    webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, previousFramebuffer);
+    const pixels = new System110.Uint8Array(rowValueCount * height);
+    for (let rowIndex = 0; rowIndex < height; ++rowIndex) {
+      const sourceStart = (height - 1 - rowIndex) * rowValueCount;
+      const destinationStart = rowIndex * rowValueCount;
+      if (useFloatColor) {
+        for (let valueIndex = 0; valueIndex < rowValueCount; ++valueIndex) {
+          const value = System110.Math.max(0, System110.Math.min(1, bottomUpValues[sourceStart + valueIndex]));
+          pixels[destinationStart + valueIndex] = System110.Math.floor(value * 255 + 0.5);
+        }
+      } else {
+        pixels.set(bottomUpValues.subarray(sourceStart, sourceStart + rowValueCount), destinationStart);
+      }
+    }
+    return { width, height, pixels };
+  }
+  readImage(attachmentIndex = 0) {
+    const { width, height, pixels } = this.readPixels(attachmentIndex);
+    if (width === 0 || height === 0) {
+      return null;
+    }
+    return createCanvasFromPremultipliedPixels(width, height, pixels);
+  }
+  static bakeImage(graphic, width, height, drawCallback, options = null) {
+    const targetOptions = options === null ? { sampleCount: graphic.getScreenSampleCount(), depthBits: 24 } : options;
+    const renderTarget = new _RenderTarget(graphic.getWebGL2RenderingContext(), width, height, true, targetOptions);
+    try {
+      renderTarget.render(graphic, drawCallback);
+      return renderTarget.readImage();
+    } finally {
+      renderTarget.destroy();
+    }
   }
   destroy() {
     const webGL2RenderingContext = this.getWebGL2RenderingContext();
@@ -50301,6 +50492,7 @@ var ToonView3D = class extends Component {
   #appliedQualityChangeSerial;
   #renderScaleTarget;
   #renderScaleSampleCount;
+  #isAlphaAndTintFollowing;
   #drawScreenRect;
   #output;
   constructor() {
@@ -50318,6 +50510,7 @@ var ToonView3D = class extends Component {
     this.#appliedQualityChangeSerial = -1;
     this.#renderScaleTarget = null;
     this.#renderScaleSampleCount = 0;
+    this.#isAlphaAndTintFollowing = false;
     this.#drawScreenRect = Rect.create(0, 0, 0, 0);
     this.#output = { outputFramebuffer: null, outputViewport: [0, 0, 0, 0] };
   }
@@ -50349,6 +50542,12 @@ var ToonView3D = class extends Component {
       return false;
     }
     return this.#isRenderScaleQualityFollowing;
+  }
+  setAlphaAndTintFollowing(isFollowing) {
+    this.#isAlphaAndTintFollowing = isFollowing === true;
+  }
+  isAlphaAndTintFollowing() {
+    return this.#isAlphaAndTintFollowing;
   }
   followQualitySettings() {
     if (!this.#isRenderScaleQualityFollowing) {
@@ -50466,8 +50665,16 @@ var ToonView3D = class extends Component {
     const camera = this.#camera;
     camera.setAspectRatio(screenWidth / screenHeight);
     applyEngineFrameTime(renderer);
-    if (this.#renderScale !== 1) {
-      this.drawWithRenderScale(graphic, renderer, drawCallback);
+    let isDrawnToTarget = this.#renderScale !== 1;
+    if (this.#isAlphaAndTintFollowing) {
+      const globalAlpha = graphic.getGlobalAlpha();
+      const imageTintColor = graphic.getImageTintColor();
+      if (globalAlpha <= 0) {
+        return;
+      }
+      isDrawnToTarget = isDrawnToTarget || globalAlpha < 1 || imageTintColor !== null && imageTintColor.alpha > 0;
+    }
+    if (isDrawnToTarget && this.drawWithRenderScale(graphic, renderer, drawCallback)) {
       return;
     }
     const drawScreenRect = this.#drawScreenRect;
@@ -50527,59 +50734,55 @@ var ToonView3D = class extends Component {
     const screenRect = this.#screenRect;
     const camera = this.#camera;
     const renderScale = this.#renderScale;
-    const targetWidth = System111.Math.max(1, System111.Math.round(screenRect.size.x * renderScale));
-    const targetHeight = System111.Math.max(1, System111.Math.round(screenRect.size.y * renderScale));
+    let compositeX = screenRect.position.x;
+    let compositeY = screenRect.position.y;
+    let compositeWidth = screenRect.size.x;
+    let compositeHeight = screenRect.size.y;
+    let targetWidth = System111.Math.max(1, System111.Math.round(compositeWidth * renderScale));
+    let targetHeight = System111.Math.max(1, System111.Math.round(compositeHeight * renderScale));
+    let drawX = 0;
+    let drawY = 0;
+    let drawWidth = targetWidth;
+    let drawHeight = targetHeight;
+    if (renderScale === 1) {
+      compositeX = System111.Math.floor(screenRect.position.x);
+      compositeY = System111.Math.floor(screenRect.position.y);
+      targetWidth = System111.Math.ceil(screenRect.size.x) + 1;
+      targetHeight = System111.Math.ceil(screenRect.size.y) + 1;
+      compositeWidth = targetWidth;
+      compositeHeight = targetHeight;
+      drawX = screenRect.position.x - compositeX;
+      drawY = screenRect.position.y - compositeY;
+      drawWidth = screenRect.size.x;
+      drawHeight = screenRect.size.y;
+    }
     const drawScreenRect = this.#drawScreenRect;
     const output = this.#output;
-    let colorTexture = null;
-    const screenSampleCount = graphic.getScreenSampleCount();
-    graphic.runExternalPass((webGL2RenderingContext) => {
-      const target = this.readRenderScaleTarget(webGL2RenderingContext, targetWidth, targetHeight, screenSampleCount);
-      if (target === null) {
-        return;
-      }
-      const outputFramebuffer = graphic.getCurrentFramebuffer();
-      const isStencilTestEnabled = webGL2RenderingContext.isEnabled(webGL2RenderingContext.STENCIL_TEST);
-      const isScissorTestEnabled = webGL2RenderingContext.isEnabled(webGL2RenderingContext.SCISSOR_TEST);
-      const clearColor = webGL2RenderingContext.getParameter(webGL2RenderingContext.COLOR_CLEAR_VALUE);
-      const colorWriteMask = webGL2RenderingContext.getParameter(webGL2RenderingContext.COLOR_WRITEMASK);
-      webGL2RenderingContext.disable(webGL2RenderingContext.STENCIL_TEST);
-      webGL2RenderingContext.disable(webGL2RenderingContext.SCISSOR_TEST);
-      target.bind();
-      webGL2RenderingContext.colorMask(true, true, true, true);
-      webGL2RenderingContext.depthMask(true);
-      webGL2RenderingContext.clearColor(0, 0, 0, 0);
-      webGL2RenderingContext.clear(webGL2RenderingContext.COLOR_BUFFER_BIT | webGL2RenderingContext.DEPTH_BUFFER_BIT);
-      webGL2RenderingContext.clearColor(clearColor[0], clearColor[1], clearColor[2], clearColor[3]);
-      this.#writeOutput(graphic, 0, 0, targetWidth, targetHeight);
-      renderer.setScreenRect(0, 0, targetWidth, targetHeight);
+    graphic.flushBatch();
+    const target = this.readRenderScaleTarget(graphic.getWebGL2RenderingContext(), targetWidth, targetHeight, graphic.getScreenSampleCount());
+    if (target === null) {
+      return false;
+    }
+    target.render(graphic, (webGL2RenderingContext) => {
+      this.#writeOutput(graphic, drawX, drawY, drawWidth, drawHeight);
+      renderer.setScreenRect(drawX, drawY, drawWidth, drawHeight);
       try {
         drawCallback(renderer, camera, drawScreenRect, webGL2RenderingContext, output);
       } finally {
         renderer.clearScreenRect();
-        target.resolve();
-        webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, outputFramebuffer);
-        webGL2RenderingContext.colorMask(colorWriteMask[0], colorWriteMask[1], colorWriteMask[2], colorWriteMask[3]);
-        if (isStencilTestEnabled) {
-          webGL2RenderingContext.enable(webGL2RenderingContext.STENCIL_TEST);
-        }
-        if (isScissorTestEnabled) {
-          webGL2RenderingContext.enable(webGL2RenderingContext.SCISSOR_TEST);
-        }
       }
-      colorTexture = target.getColorTexture();
-    }, { clearDepth: false });
-    if (colorTexture === null) {
-      return;
-    }
+    });
     graphic.pushState();
     graphic.resetTransform();
-    graphic.setGlobalAlpha(1);
-    graphic.setImageTintColor(null);
+    if (!this.#isAlphaAndTintFollowing) {
+      graphic.setGlobalAlpha(1);
+      graphic.setImageTintColor(null);
+    }
     graphic.setBlendMode("source-over");
-    const floatCount = graphic.writeQuad(0, screenRect.position.x, screenRect.position.y, screenRect.position.x + screenRect.size.x, screenRect.position.y + screenRect.size.y, 0, 1, 1, 0);
-    graphic.drawVertices(floatCount / 4, colorTexture, graphic.getWhiteColor());
+    const floatCount = graphic.writeQuad(0, compositeX, compositeY, compositeX + compositeWidth, compositeY + compositeHeight, 0, 1, 1, 0);
+    graphic.drawVertices(floatCount / 4, target.getColorTexture(), graphic.getWhiteColor());
     graphic.popState();
+    return true;
   }
   detach(node) {
     super.detach(node);
@@ -53547,7 +53750,7 @@ var ImageScroller = class extends Object2 {
       this.#image = image;
     } else if (!isUnsupportedImageWarned3) {
       isUnsupportedImageWarned3 = true;
-      console.warn("ImageScroller.setImage: \uADF8\uB9B4 \uC218 \uC5C6\uB294 \uADF8\uB9BC\uC774\uB77C \uBB34\uC2DC\uD55C\uB2E4. (ImageAsset, HTMLImageElement, HTMLCanvasElement, OffscreenCanvas, ImageBitmap \uB9CC \uBC1B\uB294\uB2E4)");
+      console.warn("ImageScroller.setImage: \uADF8\uB9B4 \uC218 \uC5C6\uB294 \uADF8\uB9BC\uC774\uB77C \uBB34\uC2DC\uD55C\uB2E4. (ImageAsset, HTMLImageElement, HTMLCanvasElement, OffscreenCanvas, ImageBitmap, RenderTargetImage \uB9CC \uBC1B\uB294\uB2E4)");
     }
   }
   getImage() {
@@ -71437,6 +71640,7 @@ export {
   Rect,
   reflection_exports as Reflection,
   RenderTarget,
+  RenderTargetImage,
   Renderer3D,
   RepeatTimer,
   RichText,
