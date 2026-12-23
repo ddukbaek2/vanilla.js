@@ -238,9 +238,10 @@ export class Lightmap extends Object {
 //==============================================================================
 // 구운 결과. (굽는 도구 tools/lightbaker 가 낸 폴더 하나, 라이트맵 목록과 물체마다의 자리와 라이트 프로브)
 // - 자료의 꼴: { kind: "lightmapBake", version: 1, lightmaps: [{ width, height, color, colorRgbm, rgbmRange, direction }], objects: [{ name, mesh, lightmapIndex, lightmapScaleOffset }],
-//   meshes: [{ name, sourceVertices, uv1, indices }], lightProbes: 파일 이름이나 null }
+//   meshes: [{ name, sourceVertices, uv1, indices } 나 { name, file }], lightProbes: 파일 이름이나 null }
 // - 물체의 이름으로 그리기 꼴을 받는다. (readDrawOptions) 라이트맵을 받지 않는 물체면 빈 꼴이다.
 // - 두 번째 UV 가 없던 모형은 도구가 펼친다. 펼치면 조각의 경계에서 꼭짓점이 갈라지니 readMeshArrays 로 옮긴 배열을 모형으로 올린다. (세모의 차례는 그대로라 materialRanges 도 그대로다)
+//   glTF 파일로 구운 모형은 도구가 TEXCOORD_1 을 넣은 파일을 새로 쓴다. readMeshFileName 이 그 이름을 주고, 원래 파일 대신 그것을 읽는다.
 // - 색 파일은 품질 항목 lightmapHdr 을 따라 고른다. (참이면 KTX2, 거짓이면 RGBM 그림, 옵션 isHdr 로 정할 수도 있다)
 //==============================================================================
 /**
@@ -390,6 +391,9 @@ export class LightmapBake extends Object {
 		if (entry === undefined) {
 			return arrays;
 		}
+		if (entry.file !== undefined) {
+			throw new System.Error(`LightmapBake: 모형 ${meshName} 은 파일로 구웠다. readMeshFileName 의 파일(${entry.file})을 읽는다.`);
+		}
 		const sourceVertices = entry.sourceVertices;
 		const vertexCount = sourceVertices.length;
 		const sourceVertexCount = arrays.vertexData.length / VERTEX_FLOAT_COUNT;
@@ -418,5 +422,17 @@ export class LightmapBake extends Object {
 			uvData: uvData !== null ? uvData : new System.Float32Array(vertexCount * 2),
 			uv1Data: new System.Float32Array(entry.uv1),
 		};
+	}
+
+	//==============================================================================
+	// 도구가 두 번째 UV 를 넣어 새로 쓴 glTF 파일의 이름 읽기. (원래 파일 대신 이것을 SkinnedModel 로 읽는다)
+	//==============================================================================
+	/**
+	 * @param { string } meshName - 구울 때의 모형 이름. (LightBakeScene.addMeshFile 의 이름)
+	 * @returns { string | null } 구운 폴더 안의 파일 이름. (파일이 이미 두 번째 UV 를 가졌거나 배열로 구운 모형이면 null)
+	 */
+	readMeshFileName(meshName) {
+		const entry = this.#meshTable.get(meshName);
+		return entry !== undefined && entry.file !== undefined ? entry.file : null;
 	}
 }
