@@ -2,6 +2,7 @@
 // 포함 모듈 목록.
 //==============================================================================
 const System = globalThis;
+import { readEnvironmentIndirectGlsl, replaceShaderAnchor } from "./environmentlight.js";
 import { JOINT_BLOCK_GLSL, MORPH_WEIGHT_VECTOR_COUNT } from "./jointblock.js";
 import { LOCAL_SHADOW_GLSL, SHADOW_PCSS_GLSL } from "./shadowmap.js";
 import { Shader, ShaderLibrary, ShaderPass } from "./shader.js";
@@ -409,6 +410,43 @@ void main() {
 	outputColor = vec4(color, 1.0);
 }
 `;
+
+// 환경 바탕빛이나 반사를 켠 스킨 모형 꼴의 간접광. (바탕빛은 해 그림자 안에서 0.6 배 그대로, 반사는 줄이지 않는다)
+const SKINNED_INDIRECT_ANCHOR = `	Indirect indirect;
+	indirect.diffuse = mix(groundColor, skyColor, surface.normal.y * 0.5 + 0.5);
+	indirect.specular = vec3(0.0);
+	indirect.visibility = 0.6 + 0.4 * shadowFactor;
+`;
+const SKINNED_ENVIRONMENT_INDIRECT_GLSL = `	Indirect indirect = readEnvironmentIndirect(surface, mix(groundColor, skyColor, surface.normal.y * 0.5 + 0.5), 0.6 + 0.4 * shadowFactor, 1.0);
+`;
+const SKINNED_FUNCTION_ANCHOR = "// 섀도우. (품질 항목 shadowFilter 를 따른다,";
+
+//==============================================================================
+// 스킨 모형 꼴의 프래그먼트가 환경을 받을 수 있는지. (엔진 PBR 의 간접광 자리를 그대로 가진 소스, 게임이 바꾼 소스는 받지 않는다)
+//==============================================================================
+/**
+ * @param { string } fragmentShaderSource - 프래그먼트 소스.
+ * @returns { boolean } 받을 수 있으면 true.
+ * @private
+ */
+export function isSkinnedEnvironmentSupported(fragmentShaderSource) {
+	return fragmentShaderSource.includes(SKINNED_INDIRECT_ANCHOR) && fragmentShaderSource.includes(SKINNED_FUNCTION_ANCHOR);
+}
+
+//==============================================================================
+// 스킨 모형 꼴의 프래그먼트에 환경 바탕빛과 반사 넣기.
+//==============================================================================
+/**
+ * @param { string } fragmentShaderSource - 프래그먼트 소스. (isSkinnedEnvironmentSupported 가 참인 것)
+ * @param { boolean } isHarmonics - 환경의 구면 조화 함수를 바탕빛으로 받을지.
+ * @param { boolean } isReflection - 환경 반사를 받을지.
+ * @returns { string } 넣은 소스.
+ * @private
+ */
+export function insertSkinnedEnvironment(fragmentShaderSource, isHarmonics, isReflection) {
+	const source = replaceShaderAnchor(fragmentShaderSource, SKINNED_INDIRECT_ANCHOR, SKINNED_ENVIRONMENT_INDIRECT_GLSL);
+	return replaceShaderAnchor(source, SKINNED_FUNCTION_ANCHOR, readEnvironmentIndirectGlsl(isHarmonics, isReflection) + SKINNED_FUNCTION_ANCHOR);
+}
 
 // 깊이 전용 스키닝 버텍스 셰이더. (섀도우 맵 캐스팅, 모프 타깃 포함, 엔진 표준 꼭짓점 꼴)
 const SKINNED_DEPTH_VERTEXSHADER_SOURCE = `#version 300 es

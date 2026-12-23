@@ -31,6 +31,8 @@ const expectedLevelTable = {
 	localShadowTileResolution: [512, 1024, 1024, 2048],
 	characterShadowResolution: [0, 0, 1024, 2048],
 	pointLightLimit: [4, 8, 8, 8],
+	environmentReflection: [false, true, true, true],
+	environmentReflectionResolution: [64, 128, 256, 256],
 	ambientOcclusion: [false, false, true, true],
 	ambientOcclusionResolutionScale: [0.5, 0.5, 0.5, 1],
 	capsuleAmbientOcclusion: [false, false, true, true],

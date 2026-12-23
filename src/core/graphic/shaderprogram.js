@@ -10,9 +10,12 @@ import { WebGLStateCache } from "./webglstatecache.js";
 // 엔진이 이름으로 정한 유니폼 블록의 바인딩 자리. (링크한 프로그램에 이 이름의 블록이 있으면 이 자리에 묶는다)
 // - 뼈 행렬 같은 큰 배열은 기본 블록 유니폼 한도(WebGL2 가 보장하는 최솟값 MAX_VERTEX_UNIFORM_VECTORS 256 칸)에 들지 않아 유니폼 블록으로 넘긴다.
 //   (툰 재질 블록 0, 바깥선 블록 1, 프레임 블록 2 는 툰 렌더러가 따로 묶는다)
+// - 환경광 블록은 환경맵을 받는 셰이더의 확산 바탕빛과 반사 설정이다. (graphics3d/environmentlight.js)
 //==============================================================================
 export const JOINT_BLOCK_NAME = "JointBlock";
 export const JOINT_BLOCK_BINDING = 3;
+export const ENVIRONMENT_BLOCK_NAME = "EnvironmentLight";
+export const ENVIRONMENT_BLOCK_BINDING = 4;
 
 //==============================================================================
 // 링크가 끝났다는 것을 아직 모르는 채 지우기를 미룬 프로그램. (컨텍스트 → 프로그램 배열, ShaderProgram.deleteProgramAfterLink)
@@ -204,9 +207,11 @@ export class ShaderProgram extends Object {
 	 */
 	bindKnownBlocks() {
 		const webGL2RenderingContext = this.#webGL2RenderingContext;
-		const blockIndex = webGL2RenderingContext.getUniformBlockIndex(this.#program, JOINT_BLOCK_NAME);
-		if (blockIndex !== webGL2RenderingContext.INVALID_INDEX) {
-			webGL2RenderingContext.uniformBlockBinding(this.#program, blockIndex, JOINT_BLOCK_BINDING);
+		for (const [blockName, blockBinding] of [[JOINT_BLOCK_NAME, JOINT_BLOCK_BINDING], [ENVIRONMENT_BLOCK_NAME, ENVIRONMENT_BLOCK_BINDING]]) {
+			const blockIndex = webGL2RenderingContext.getUniformBlockIndex(this.#program, blockName);
+			if (blockIndex !== webGL2RenderingContext.INVALID_INDEX) {
+				webGL2RenderingContext.uniformBlockBinding(this.#program, blockIndex, blockBinding);
+			}
 		}
 	}
 

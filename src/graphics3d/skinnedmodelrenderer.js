@@ -6,12 +6,13 @@ import { Object } from "../base/object.js";
 import { ShaderProgram } from "../core/graphic/shaderprogram.js";
 import { SkinnedModel, MORPH_TARGET_MAXIMUM } from "./skinnedmodel.js";
 import { JOINT_BLOCK_GLSL, JointBlockBuffer, MORPH_WEIGHT_VECTOR_COUNT } from "./jointblock.js";
-import { LIT_SHADER, MORPH_GLSL } from "./litshader.js";
+import { EnvironmentBlockBuffer, ENVIRONMENT_REFLECTION_SAMPLER_NAME, ENVIRONMENT_REFLECTION_TEXTURE_UNIT } from "./environmentlight.js";
+import { insertSkinnedEnvironment, isSkinnedEnvironmentSupported, LIT_SHADER, MORPH_GLSL } from "./litshader.js";
 import { LightEnvironment, LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS } from "./lightenvironment.js";
 import { uploadLightEnvironment, writeShiftedModelElements, ZERO_RENDER_ORIGIN } from "./renderer3d.js";
 import { DEFAULT_SHADOW_LIGHT_ANGULAR_RADIUS, SHADOW_ATLAS_MAXIMUM_LIGHTS, readShadowFilterRadius, readShadowFilterSettings, createShadowDepthSampler } from "./shadowmap.js";
 import { QualityItem, ShadowFilter, readEngineQualitySettings } from "../core/qualitysettings.js";
-import { Shader, ShaderPass } from "./shader.js";
+import { IndirectMode, Shader, ShaderPass } from "./shader.js";
 import { ShaderProgramPrewarm, SHADER_PREWARM_FINISH_PER_STEP } from "./shaderprogramcache.js";
 export { MORPH_GLSL } from "./litshader.js"; // 모프 타깃 GLSL. (옛 자리에서도 같은 글)
 
@@ -35,6 +36,8 @@ const LIT_LIGHT_DECLARATION = "uniform vec3 sunRadiance;"; // 엔진 PBR 의 장
 const FILL_LIGHT_DEFINE_NAME = "LIT_FILL_LIGHT";
 const POINT_LIGHTS_DEFINE_NAME = "LIT_POINT_LIGHTS";
 const LOCAL_SHADOW_DEFINE_NAME = "LIT_LOCAL_SHADOW";
+const ENVIRONMENT_DIFFUSE_DEFINE_NAME = "LIT_ENVIRONMENT_DIFFUSE"; // 환경 바탕빛을 넣은 변형. (정의와 함께 간접광의 글을 바꾼다, insertSkinnedEnvironment)
+const ENVIRONMENT_REFLECTION_DEFINE_NAME = "LIT_ENVIRONMENT_REFLECTION"; // 환경 반사를 넣은 변형.
 
 // 점광 그림자 유니폼 올리기 칸. (applyLocalShadowUniforms 가 다시 쓴다)
 const LOCAL_SHADOW_POSITION_VALUES = new System.Float32Array(SHADOW_ATLAS_MAXIMUM_LIGHTS * 4);
@@ -82,6 +85,7 @@ void main() {
 // - 장면 빛은 getLightEnvironment 의 LightEnvironment 다. 해의 색, 하늘과 땅의 바탕빛, 채움 빛, 점광과 스포트라이트(8 개까지), 그 그림자 아틀라스(setShadowAtlas)를 여기서 정한다.
 //   기본 PBR 셰이더("vanilla/lit")가 읽는다. 대체 소스와 사람 피부 셰이더는 해의 방향(sunDirection)만 받는다.
 //   채움 빛과 점광은 있을 때만 셰이더에 들어간다. (처음 그릴 때 그 변형을 짓는다) 해 그림자는 지금처럼 setShadowMap 으로 준다.
+//   환경맵(LightEnvironment.setEnvironmentMap)을 주면 바탕빛과 반사를 받는다. 짓기는 draw 가 시작할 때 한다. (나눠 짓는 걸음은 draw 마다 나간다) 배경 하늘은 그리지 않는다. (ToonRenderer.drawSky)
 // - 프래그먼트 셰이더 소스를 주입하면 같은 스키닝/모프 버텍스 경로 위에 다른 셰이딩 템플릿을 세울 수 있다.
 //   (파생 렌더러는 use() 후 고유 유니폼을 설정하고 draw() 를 호출한다)
 // - 카메라 상대 렌더링: setRenderOrigin(렌더 원점) 뒤의 그리기는 모델 행렬과 카메라 자리에서 그 원점을 64 비트 수로 뺀 값을 올린다. (ToonRenderer.setCameraRelativeRendering 과 같은 꼴)
@@ -152,6 +156,8 @@ export class SkinnedModelRenderer extends Object {
 	/** @private @type { string } */ #fragmentShaderSource; // 본 패스 프래그먼트 원본. (그림자 거르기 변형을 지을 때 앞에 정의를 넣는다)
 	/** @private @type { string } */ #vertexShaderSource; // 본 패스 버텍스 원본.
 	/** @private @type { boolean } */ #isLitLightRead; // 본 패스 프래그먼트가 엔진 PBR 의 장면 빛 유니폼을 읽는지. (해의 색 sunRadiance 를 선언한 것, 정점 셰이더만 바꾼 렌더러와 SKINNED_FRAGMENTSHADER_SOURCE 를 넘긴 것도 읽는다)
+	/** @private @type { boolean } */ #isEnvironmentSupported; // 본 패스 원본이 환경 바탕빛과 반사를 넣을 자리를 갖췄는지. (엔진 PBR 의 간접광 글)
+	/** @private @type { EnvironmentBlockBuffer | null } */ #environmentBlockBuffer; // 환경광 블록과 반사 큐브맵의 묶음. (환경맵을 받는 그리기가 처음 생길 때 짓는다)
 	/** @private @type { Set<string> } */ #lightDefineNameSet; // 본 패스 원본이 갖춘 추가 빛의 정의 이름. (LIT_FILL_LIGHT, LIT_POINT_LIGHTS)
 	/** @private @type { Map<string, ShaderProgram> } */ #filterShaderPrograms = new System.Map(); // 본 패스의 변형 프로그램. (넣은 정의 이름을 쉼표로 이은 글 → 프로그램, 그림자 거르기 SHADOW_FILTER_HARD, SHADOW_FILTER_PCSS 와 추가 빛 LIT_*, 처음 쓸 때 짓는다)
 	/** @private @type { string } */ #shadowFilter = ShadowFilter.pcf3x3; // 해 그림자 거르기. (ShadowFilter)
@@ -209,6 +215,8 @@ export class SkinnedModelRenderer extends Object {
 		this.#fragmentShaderSource = resolvedFragmentShaderSource.trim();
 		this.#vertexShaderSource = resolvedVertexShaderSource.trim();
 		this.#isLitLightRead = this.#fragmentShaderSource.includes(LIT_LIGHT_DECLARATION);
+		this.#isEnvironmentSupported = isSkinnedEnvironmentSupported(this.#fragmentShaderSource);
+		this.#environmentBlockBuffer = null;
 		this.#lightDefineNameSet = new System.Set([FILL_LIGHT_DEFINE_NAME, POINT_LIGHTS_DEFINE_NAME].filter((defineName) => this.#fragmentShaderSource.includes(defineName)));
 		this.#shaderProgram = new ShaderProgram(webGL2RenderingContext, this.#vertexShaderSource, this.#fragmentShaderSource);
 		this.#depthShaderProgram = new ShaderProgram(webGL2RenderingContext, shadowCasterSources.vertexShader, shadowCasterSources.fragmentShader);
@@ -274,6 +282,9 @@ export class SkinnedModelRenderer extends Object {
 	 */
 	draw(skinnedModel, viewProjectionElements, modelMatrixElements, cameraX, cameraY, cameraZ, worldOffset = null) {
 		this.followQualitySettings();
+		if (this.#isEnvironmentSupported) {
+			this.#lightEnvironment.prepareEnvironment();
+		}
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
 		const shaderProgram = this.getActiveShaderProgram();
 		shaderProgram.useProgram();
@@ -709,6 +720,14 @@ export class SkinnedModelRenderer extends Object {
 				defineNameList.push(LOCAL_SHADOW_DEFINE_NAME);
 			}
 		}
+		if (this.#isEnvironmentSupported) {
+			if (lightEnvironment.readActiveIndirectMode() === IndirectMode.sphericalHarmonics) {
+				defineNameList.push(ENVIRONMENT_DIFFUSE_DEFINE_NAME);
+			}
+			if (lightEnvironment.isReflectionActive()) {
+				defineNameList.push(ENVIRONMENT_REFLECTION_DEFINE_NAME);
+			}
+		}
 		return defineNameList.join(",");
 	}
 
@@ -730,6 +749,15 @@ export class SkinnedModelRenderer extends Object {
 			webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("sunRadiance"), System.Math.fround(sunColor[0]) * LIGHT_COLOR_SCALE, System.Math.fround(sunColor[1]) * LIGHT_COLOR_SCALE, System.Math.fround(sunColor[2]) * LIGHT_COLOR_SCALE);
 			if (shaderProgram.getUniformLocation("localShadowTexture") !== null) {
 				this.applyLocalShadowUniforms(shaderProgram, lightEnvironment);
+			}
+			const isReflection = lightEnvironment.isReflectionActive();
+			if (this.#isEnvironmentSupported && (isReflection || lightEnvironment.readActiveIndirectMode() === IndirectMode.sphericalHarmonics)) {
+				if (this.#environmentBlockBuffer === null) {
+					this.#environmentBlockBuffer = new EnvironmentBlockBuffer(webGL2RenderingContext);
+				}
+				this.#environmentBlockBuffer.forgetBinding();
+				this.#environmentBlockBuffer.bind(lightEnvironment, isReflection);
+				webGL2RenderingContext.uniform1i(shaderProgram.getUniformLocation(ENVIRONMENT_REFLECTION_SAMPLER_NAME), ENVIRONMENT_REFLECTION_TEXTURE_UNIT);
 			}
 		}
 		const sunDirection = lightEnvironment.getSunDirection();
@@ -791,7 +819,10 @@ export class SkinnedModelRenderer extends Object {
 		let shaderProgram = this.#filterShaderPrograms.get(variantName);
 		if (shaderProgram === undefined) {
 			const defineText = variantName.split(",").map((defineName) => `#define ${defineName}\n`).join("");
-			const fragmentShaderSource = this.#fragmentShaderSource.replace(/^(#version[^\n]*\n)/, `$1${defineText}`);
+			const isHarmonics = variantName.includes(ENVIRONMENT_DIFFUSE_DEFINE_NAME);
+			const isReflection = variantName.includes(ENVIRONMENT_REFLECTION_DEFINE_NAME);
+			const baseSource = isHarmonics || isReflection ? insertSkinnedEnvironment(this.#fragmentShaderSource, isHarmonics, isReflection) : this.#fragmentShaderSource;
+			const fragmentShaderSource = baseSource.replace(/^(#version[^\n]*\n)/, `$1${defineText}`);
 			shaderProgram = new ShaderProgram(this.#webGL2RenderingContext, this.#vertexShaderSource, fragmentShaderSource);
 			this.#filterShaderPrograms.set(variantName, shaderProgram);
 		}

@@ -80,6 +80,7 @@ function computeMipmapByteCount(width, height) {
 //   new LitMaterial(webGL2RenderingContext, shaderProgram) 은 옛 생성자다. (팩터가 모두 1 이고 양면, 0.4.3 의 Material 그대로)
 // - 텍스처를 주면 그 재질 키워드(baseTexture, normalMap, metallicRoughnessTexture, occlusionTexture, emissiveTexture, glossinessTexture, specularTexture, opacityTexture)를 스스로 켠다. 메시 꼴 셰이더는 켠 것만 읽는다.
 // - FBX 의 스펙큘러/글로스 맵은 glossiness 경로로 러프니스를 근사한다.
+// - 장면 빛에 환경맵이 있으면(LightEnvironment.setEnvironmentMap) 바탕빛과 반사를 환경에서 받는다. 금속은 환경맵이 있어야 둘레를 비추고, 없으면 바탕색에 하늘과 땅 반구만 곱한 색이다.
 // - 재질 상태(그리기 차례, 섞기, 면 버리기, 깊이, 알파 시험 문턱, 키워드, 그림자, 간접광, 안개)는 MaterialBase 에서 받고 메시 꼴 그리기가 모두 읽는다. 스킨 모형 렌더러는 읽지 않는다. (양면, 불투명으로 그린다)
 //   면 버리기 처음 값은 값으로 지으면 back, 서술과 옛 생성자로 지으면 off 다.
 //==============================================================================

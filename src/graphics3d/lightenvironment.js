@@ -2,6 +2,7 @@
 // 포함 모듈 목록.
 //==============================================================================
 const System = globalThis;
+import { IndirectMode } from "./shader.js";
 import { readPointLightShadowNear } from "./shadowmap.js";
 import { QualityItem, readEngineQualitySettings } from "../core/qualitysettings.js";
 
@@ -65,7 +66,15 @@ function normalizeDirection(direction) {
 //   판과 아틀라스는 쥐기만 한다. (짓고 그리고 지우는 것은 부르는 쪽) 바꾸면 빛 판 번호(getVersion)가 아니라 그림자 판 번호(getShadowVersion)가 오른다. (빛 값을 다시 올리지 않는다)
 //   렌더러는 기본 빛 묶음의 장면 빛에서 프레임마다 하나를 읽는다. (ToonRenderer.setShadow, setLocalShadows 는 이것을 고치는 겉, 그리기마다 준 빛 묶음의 받는 그림자는 읽지 않는다)
 // - 안개(setFog): 카메라에서의 거리로 색을 섞는다. 안개를 받는 재질(MaterialBase.getReceivesFog)이 메시 꼴 셰이더를 든 것(LitMaterial, UnlitMaterial)이면 받는다. 기본은 없다.
-// - 앞으로 간접광(SH 환경광, 라이트 프로브 무리, 라이트맵 목록), 반사(환경맵, 반사 프로브)가 이 장면 빛에 붙는다.
+// - 환경(setEnvironmentMap): 장면을 둘러싼 빛이다. (EnvironmentMap, .hdr 그림이나 여섯 장이나 절차 하늘) 받으면 LitMaterial 의 바탕빛이 하늘과 땅 반구 대신 환경의 구면 조화 함수가 되고, 거칠기마다 거른 환경을 비춘다.
+//   돌림(setEnvironmentRotation, 가로 각), 노출(setEnvironmentExposure), 반사 세기(setReflectionIntensity)는 장면 빛의 값이다. 노출은 바탕빛과 반사와 배경 하늘에 같이 걸린다.
+//   반사는 품질 항목 environmentReflection 을 따른다. (setReflectionEnabled 를 부르면 따르지 않는다) 끄거나 아직 짓는 중이면 반사 방향의 바탕빛으로 대신한다.
+//   툰은 빛 반응에서 고른 것(ToonLightResponse.setEnvironmentDiffuse)만 바탕빛으로 받는다. 재질이 간접광 받는 길을 hemisphere 로 정하면(MaterialBase.setReceivesIndirect) 그 재질의 바탕빛은 반구 그대로다.
+//   환경맵은 렌더러의 기본 빛 묶음이 받은 것을 프레임 시작에 짓는다. 그리기마다 준 빛 묶음의 환경맵은 EnvironmentMap.build 나 update 로 먼저 짓는다.
+// - 배경 하늘(setSkyVisible): 환경을 배경으로 그린다. 불투명한 것 다음, 비치는 것 앞에 가장 먼 깊이로 그린다. (DrawQueue3D 가 저절로, 바로 그릴 때는 ToonRenderer.drawSky)
+//   흐림(setSkyBlur)은 0 이면 원본 그대로 또렷하고 1 이면 가장 거친 반사만큼 흐리다.
+// - 환경의 값을 고치면 빛 판 번호가 아니라 환경 판 번호(getEnvironmentVersion)가 오른다.
+// - 앞으로 라이트 프로브 무리, 라이트맵 목록, 반사 프로브가 이 장면 빛에 붙는다.
 //==============================================================================
 /**
  * @example <caption>빛 묶음이 쥔 장면 빛 꺼내 보기</caption>
@@ -99,6 +108,16 @@ export class LightEnvironment {
 	/** @private @type { number } */ #shadowAtlasStrength; // 아틀라스 그림자 세기.
 	/** @private @type { number } */ #shadowVersion; // 받는 그림자를 바꿀 때마다 오르는 번호.
 	/** @private @type { object | null } */ #fog; // 거리 안개. ({ color, startDistance, endDistance }, 없으면 null)
+	/** @private @type { EnvironmentMap | null } */ #environmentMap; // 받을 환경맵. (없으면 null)
+	/** @private @type { string } */ #indirectMode; // 환경맵이 있을 때의 바탕빛 길. (IndirectMode, sphericalHarmonics 나 hemisphere)
+	/** @private @type { number } */ #environmentRotation; // 환경의 가로 돌림. (라디안, 위에서 보아 시계 반대쪽)
+	/** @private @type { number } */ #environmentExposure; // 환경의 밝기 배.
+	/** @private @type { number } */ #reflectionIntensity; // 환경 반사의 세기.
+	/** @private @type { boolean } */ #isReflectionEnabled; // 환경 반사를 읽을지.
+	/** @private @type { boolean } */ #isReflectionQualityFollowing; // 환경 반사가 품질 항목 environmentReflection 을 따르는지. (처음 따름, setReflectionEnabled 를 부르면 끈다)
+	/** @private @type { boolean } */ #isSkyVisible; // 환경을 배경으로 그릴지.
+	/** @private @type { number } */ #skyBlur; // 배경 하늘의 흐림. (0 ~ 1)
+	/** @private @type { number } */ #environmentVersion; // 환경의 값을 바꿀 때마다 오르는 번호.
 
 	//==============================================================================
 	// 생성. (기본은 비스듬히 내리쬐는 따뜻한 해, 서늘한 하늘과 어두운 땅의 반구 바탕빛)
@@ -123,6 +142,16 @@ export class LightEnvironment {
 		this.#shadowAtlasStrength = 1;
 		this.#shadowVersion = 0;
 		this.#fog = null;
+		this.#environmentMap = null;
+		this.#indirectMode = IndirectMode.sphericalHarmonics;
+		this.#environmentRotation = 0;
+		this.#environmentExposure = 1;
+		this.#reflectionIntensity = 1;
+		this.#isReflectionEnabled = true;
+		this.#isReflectionQualityFollowing = true;
+		this.#isSkyVisible = false;
+		this.#skyBlur = 0;
+		this.#environmentVersion = 0;
 	}
 
 	//==============================================================================
@@ -336,11 +365,11 @@ export class LightEnvironment {
 
 	//==============================================================================
 	// 품질 항목을 따를지 설정. (유니티 URP 의 Per Object Limit 를 렌더 파이프라인 애셋에서 받는 꼴)
-	// - 장면 빛이 따르는 항목은 pointLightLimit 하나다. 다른 항목은 무시한다.
+	// - 장면 빛이 따르는 항목은 pointLightLimit 과 environmentReflection 이다. 다른 항목은 무시한다.
 	// - true 면 다음 그리기에서 품질 설정의 지금 값을 다시 건다. false 면 지금 값을 그대로 둔다. 엔진이 없으면 따르지 않고 지금 값을 쓴다.
 	//==============================================================================
 	/**
-	 * @param { string } item - 품질 항목. (QualityItem.pointLightLimit)
+	 * @param { string } item - 품질 항목. (QualityItem.pointLightLimit, QualityItem.environmentReflection)
 	 * @param { boolean } isFollowing - 따를지.
 	 * @example <caption>점광 수의 한도를 품질 단계에 다시 맡기기</caption>
 	 * import { LightEnvironment, QualityItem } from "./vanilla.js";
@@ -352,11 +381,16 @@ export class LightEnvironment {
 	 * }
 	 */
 	setQualityFollowing(item, isFollowing) {
-		if (item !== QualityItem.pointLightLimit) {
+		if (item === QualityItem.pointLightLimit) {
+			this.#isPointLightLimitQualityFollowing = isFollowing === true;
+		}
+		else if (item === QualityItem.environmentReflection) {
+			this.#isReflectionQualityFollowing = isFollowing === true;
+		}
+		else {
 			return;
 		}
-		this.#isPointLightLimitQualityFollowing = isFollowing === true;
-		if (this.#isPointLightLimitQualityFollowing) {
+		if (isFollowing === true) {
 			this.#appliedQualityChangeSerial = -1;
 		}
 	}
@@ -369,10 +403,10 @@ export class LightEnvironment {
 	 * @returns { boolean } 따르면 true. (장면 빛이 따르지 않는 항목이면 false)
 	 */
 	isQualityFollowing(item) {
-		if (item !== QualityItem.pointLightLimit) {
-			return false;
+		if (item === QualityItem.environmentReflection) {
+			return this.#isReflectionQualityFollowing;
 		}
-		return this.#isPointLightLimitQualityFollowing;
+		return item === QualityItem.pointLightLimit && this.#isPointLightLimitQualityFollowing;
 	}
 
 	//==============================================================================
@@ -382,7 +416,7 @@ export class LightEnvironment {
 	 * @private
 	 */
 	followQualitySettings() {
-		if (!this.#isPointLightLimitQualityFollowing) {
+		if (!this.#isPointLightLimitQualityFollowing && !this.#isReflectionQualityFollowing) {
 			return;
 		}
 		const qualitySettings = readEngineQualitySettings();
@@ -394,9 +428,11 @@ export class LightEnvironment {
 			return;
 		}
 		this.#appliedQualityChangeSerial = changeSerial;
-		const pointLightLimit = qualitySettings.getValue(QualityItem.pointLightLimit);
-		if (this.applyPointLightLimit(pointLightLimit)) {
+		if (this.#isPointLightLimitQualityFollowing && this.applyPointLightLimit(qualitySettings.getValue(QualityItem.pointLightLimit))) {
 			this.markChanged();
+		}
+		if (this.#isReflectionQualityFollowing) {
+			this.#isReflectionEnabled = qualitySettings.getValue(QualityItem.environmentReflection);
 		}
 	}
 
@@ -447,6 +483,234 @@ export class LightEnvironment {
 	 */
 	getFog() {
 		return this.#fog;
+	}
+
+	//==============================================================================
+	// 받을 환경맵 설정. (EnvironmentMap 이나 null, 환경맵은 부르는 쪽이 짓고 지운다)
+	//==============================================================================
+	/**
+	 * @param { EnvironmentMap | null } environmentMap - 받을 환경맵. (null 이면 하늘과 땅 반구만 받는다)
+	 * @example <caption>환경을 반 바퀴 돌리고 어둡게 받기</caption>
+	 * import { ToonRenderer, EnvironmentMap, ProceduralSky } from "./vanilla.js";
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const renderer = new ToonRenderer(webGL2RenderingContext);
+	 * const lightEnvironment = renderer.getLightSet().getLightEnvironment();
+	 * const environmentVersion = lightEnvironment.getEnvironmentVersion();
+	 * lightEnvironment.setEnvironmentMap(EnvironmentMap.createFromSky(webGL2RenderingContext, new ProceduralSky()));
+	 * lightEnvironment.setEnvironmentRotation(Math.PI);
+	 * lightEnvironment.setEnvironmentExposure(0.5);
+	 * lightEnvironment.setReflectionIntensity(0.8);
+	 * if (lightEnvironment.getEnvironmentVersion() === environmentVersion || lightEnvironment.getEnvironmentExposure() !== 0.5) {
+	 * 	throw new Error("unexpected environment");
+	 * }
+	 */
+	setEnvironmentMap(environmentMap) {
+		this.#environmentMap = environmentMap;
+		this.#environmentVersion += 1;
+	}
+
+	//==============================================================================
+	// 받을 환경맵 반환.
+	//==============================================================================
+	/**
+	 * @returns { EnvironmentMap | null } 환경맵. (없으면 null)
+	 */
+	getEnvironmentMap() {
+		return this.#environmentMap;
+	}
+
+	//==============================================================================
+	// 환경맵이 있을 때의 바탕빛 길 설정. (환경의 구면 조화 함수나 하늘과 땅 반구, 반구로 두면 환경맵은 반사와 배경만 맡는다)
+	//==============================================================================
+	/**
+	 * @param { string } indirectMode - IndirectMode.sphericalHarmonics 나 IndirectMode.hemisphere. (다른 값은 무시한다)
+	 */
+	setIndirectMode(indirectMode) {
+		if (indirectMode !== IndirectMode.sphericalHarmonics && indirectMode !== IndirectMode.hemisphere) {
+			return;
+		}
+		this.#indirectMode = indirectMode;
+		this.#environmentVersion += 1;
+	}
+
+	//==============================================================================
+	// 환경맵이 있을 때의 바탕빛 길 반환.
+	//==============================================================================
+	/**
+	 * @returns { string } IndirectMode. (처음 sphericalHarmonics)
+	 */
+	getIndirectMode() {
+		return this.#indirectMode;
+	}
+
+	//==============================================================================
+	// 지금 그리기가 받을 바탕빛 길. (환경맵이 없거나 아직 셈하지 않았으면 반구)
+	//==============================================================================
+	/**
+	 * @returns { string } IndirectMode.
+	 * @private
+	 */
+	readActiveIndirectMode() {
+		return this.#environmentMap !== null && this.#environmentMap.getSphericalHarmonics() !== null ? this.#indirectMode : IndirectMode.hemisphere;
+	}
+
+	//==============================================================================
+	// 환경의 가로 돌림 설정. (위에서 보아 시계 반대쪽, 바탕빛과 반사와 배경이 같이 돈다)
+	//==============================================================================
+	/**
+	 * @param { number } rotation - 각. (라디안)
+	 */
+	setEnvironmentRotation(rotation) {
+		this.#environmentRotation = System.Number.isFinite(rotation) ? rotation : 0;
+		this.#environmentVersion += 1;
+	}
+
+	//==============================================================================
+	// 환경의 가로 돌림 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 각. (라디안, 처음 0)
+	 */
+	getEnvironmentRotation() {
+		return this.#environmentRotation;
+	}
+
+	//==============================================================================
+	// 환경의 노출 설정. (밝기 배, 바탕빛과 반사와 배경에 같이 곱한다)
+	//==============================================================================
+	/**
+	 * @param { number } exposure - 배. (0 이상, 1 이 원본 그대로)
+	 */
+	setEnvironmentExposure(exposure) {
+		this.#environmentExposure = System.Number.isFinite(exposure) ? System.Math.max(0, exposure) : 1;
+		this.#environmentVersion += 1;
+	}
+
+	//==============================================================================
+	// 환경의 노출 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 배. (처음 1)
+	 */
+	getEnvironmentExposure() {
+		return this.#environmentExposure;
+	}
+
+	//==============================================================================
+	// 환경 반사의 세기 설정. (반사에만 곱한다, 유니티 Reflections 의 Intensity Multiplier)
+	//==============================================================================
+	/**
+	 * @param { number } intensity - 세기. (0 이상, 1 이 환경 그대로)
+	 */
+	setReflectionIntensity(intensity) {
+		this.#reflectionIntensity = System.Number.isFinite(intensity) ? System.Math.max(0, intensity) : 1;
+		this.#environmentVersion += 1;
+	}
+
+	//==============================================================================
+	// 환경 반사의 세기 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 세기. (처음 1)
+	 */
+	getReflectionIntensity() {
+		return this.#reflectionIntensity;
+	}
+
+	//==============================================================================
+	// 환경 반사를 읽을지 설정. (부르면 품질 항목 environmentReflection 을 따르지 않는다, setQualityFollowing 으로 다시 따른다)
+	//==============================================================================
+	/**
+	 * @param { boolean } isEnabled - 읽을지. (끄면 반사 방향의 바탕빛으로 대신한다)
+	 */
+	setReflectionEnabled(isEnabled) {
+		this.#isReflectionQualityFollowing = false;
+		this.#isReflectionEnabled = isEnabled === true;
+	}
+
+	//==============================================================================
+	// 환경 반사를 읽는지 반환.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 읽으면 true. (품질을 따르면 마지막으로 건 값)
+	 */
+	isReflectionEnabled() {
+		return this.#isReflectionEnabled;
+	}
+
+	//==============================================================================
+	// 지금 그리기가 반사 큐브맵을 읽을지. (켜졌고 지은 반사가 있으면)
+	//==============================================================================
+	/**
+	 * @returns { boolean } 읽으면 true.
+	 * @private
+	 */
+	isReflectionActive() {
+		return this.#isReflectionEnabled && this.#environmentMap !== null && this.#environmentMap.getReflectionTexture() !== null;
+	}
+
+	//==============================================================================
+	// 환경을 배경으로 그릴지 설정. (환경맵이 없으면 그리지 않는다)
+	//==============================================================================
+	/**
+	 * @param { boolean } isVisible - 그릴지.
+	 */
+	setSkyVisible(isVisible) {
+		this.#isSkyVisible = isVisible === true;
+	}
+
+	//==============================================================================
+	// 환경을 배경으로 그리는지 반환.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 그리면 true. (처음 false)
+	 */
+	isSkyVisible() {
+		return this.#isSkyVisible;
+	}
+
+	//==============================================================================
+	// 배경 하늘의 흐림 설정. (0 은 원본 그대로, 1 은 거칠기 1 의 반사만큼, 사이는 그 거칠기의 반사)
+	//==============================================================================
+	/**
+	 * @param { number } blur - 흐림. (0 ~ 1)
+	 */
+	setSkyBlur(blur) {
+		this.#skyBlur = System.Number.isFinite(blur) ? System.Math.max(0, System.Math.min(1, blur)) : 0;
+	}
+
+	//==============================================================================
+	// 배경 하늘의 흐림 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 흐림. (처음 0)
+	 */
+	getSkyBlur() {
+		return this.#skyBlur;
+	}
+
+	//==============================================================================
+	// 환경 판 번호 반환. (환경맵, 바탕빛 길, 돌림, 노출, 반사 세기를 고칠 때마다 오른다)
+	//==============================================================================
+	/**
+	 * @returns { number } 환경 판 번호.
+	 */
+	getEnvironmentVersion() {
+		return this.#environmentVersion;
+	}
+
+	//==============================================================================
+	// 프레임 시작의 환경 짓기. (렌더러가 부른다, 품질을 먼저 따르고 환경맵이 있으면 짓는다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	prepareEnvironment() {
+		if (this.#environmentMap === null) {
+			return;
+		}
+		this.followQualitySettings();
+		this.#environmentMap.prepareFrame(this);
 	}
 
 	//==============================================================================

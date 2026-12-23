@@ -1,0 +1,236 @@
+//==============================================================================
+// 포함 모듈 목록.
+//==============================================================================
+const System = globalThis;
+import { ENVIRONMENT_BLOCK_BINDING, ENVIRONMENT_BLOCK_NAME } from "../core/graphic/shaderprogram.js";
+
+
+//==============================================================================
+// 환경광과 환경 반사의 셰이더 조각과 유니폼 블록.
+// - 환경광 블록(EnvironmentLight)은 구면 조화 함수의 벡터 아홉, 환경의 돌림, 반사의 세기와 밉 수를 담는다. 확산 바탕빛은 텍스처 없이 이 블록만으로 난다. (샘플러를 쓰지 않는다)
+// - 반사는 거칠기마다 거른 큐브맵 하나(environmentReflectionTexture)를 읽는다. 환경 BRDF 는 표 텍스처 대신 근사식이라 샘플러는 하나만 는다.
+// - 여러 번 튕김 보정을 늘 건다. GGX 한 번 튕김만 세면 거친 금속이 빛을 잃는다(거칠기 1 에서 반 남짓만 남는다). 잃은 몫을 바탕빛으로 되돌리면 흰 환경에서 흰 금속과 흰 비금속이 거칠기와 상관없이 환경과 같은 밝기다.
+//   페르난데스 아게라 2019 "A Multiple-Scattering Microfacet Model for Real-Time Image-based Lighting" (JCGT 8-1)
+// - 환경의 빛은 방사 휘도라 화면의 하늘과 같은 단위다. 빛 꼴이 ÷π(energyNormalized)여도 바뀌지 않는다. (하늘과 땅 반구는 해와 같은 단위라 ÷π 를 받는다)
+//==============================================================================
+
+
+//==============================================================================
+// 전역 상수 목록.
+//==============================================================================
+// 환경광 블록의 실수 수. (vec4 열하나: 확산 벡터 아홉, 돌림, 반사)
+export const ENVIRONMENT_BLOCK_FLOAT_COUNT = 44;
+
+// 환경 반사 큐브맵의 텍스처 유닛. (큐브맵만 묶는 유닛이라 2D 샘플러와 겹치지 않는다, 재질의 2D 텍스처는 24 까지 쓴다)
+export const ENVIRONMENT_REFLECTION_TEXTURE_UNIT = 25;
+
+// 환경 반사 큐브맵의 샘플러 이름.
+export const ENVIRONMENT_REFLECTION_SAMPLER_NAME = "environmentReflectionTexture";
+
+// 블록 버퍼를 쥐는 장면 빛 수의 상한. (넘으면 가장 오래된 것을 지운다)
+const BLOCK_BUFFER_MAXIMUM = 16;
+
+// 환경광 블록과 확산 바탕빛 읽기. (툰과 Lit 이 같이 쓴다)
+// - environmentOrientation 은 x 가 cos, y 가 sin 이고 월드 방향을 환경 공간으로 돌린다. environmentSettings 는 x 반사의 배(세기 x 노출), y 끝 밉, z 반사 세기다.
+export const ENVIRONMENT_IRRADIANCE_GLSL = `layout(std140) uniform ${ENVIRONMENT_BLOCK_NAME} {
+	vec4 environmentIrradiance[9];
+	vec4 environmentOrientation;
+	vec4 environmentSettings;
+};
+vec3 readEnvironmentDirection(vec3 direction) {
+	return vec3(direction.x * environmentOrientation.x - direction.z * environmentOrientation.y, direction.y, direction.x * environmentOrientation.y + direction.z * environmentOrientation.x);
+}
+vec3 readEnvironmentIrradiance(vec3 normal) {
+	vec3 direction = readEnvironmentDirection(normal);
+	vec3 irradiance = environmentIrradiance[0].rgb + environmentIrradiance[1].rgb * direction.y + environmentIrradiance[2].rgb * direction.z + environmentIrradiance[3].rgb * direction.x;
+	irradiance += environmentIrradiance[4].rgb * (direction.x * direction.y) + environmentIrradiance[5].rgb * (direction.y * direction.z) + environmentIrradiance[6].rgb * (3.0 * direction.z * direction.z - 1.0);
+	irradiance += environmentIrradiance[7].rgb * (direction.x * direction.z) + environmentIrradiance[8].rgb * (direction.x * direction.x - direction.y * direction.y);
+	return max(irradiance, vec3(0.0));
+}
+`;
+
+// 거른 큐브맵 읽기. (거칠기 → 밉은 CubeMapFilter.readLevelRoughness 의 거꾸로)
+const ENVIRONMENT_REFLECTION_GLSL = `uniform highp samplerCube ${ENVIRONMENT_REFLECTION_SAMPLER_NAME};
+vec3 readEnvironmentReflection(vec3 direction, float roughness) {
+	float blend = clamp((roughness - 0.045) / 0.955, 0.0, 1.0);
+	float level = blend * (1.7 - 0.7 * blend) * environmentSettings.y;
+	return textureLod(${ENVIRONMENT_REFLECTION_SAMPLER_NAME}, readEnvironmentDirection(direction), level).rgb * environmentSettings.x;
+}
+`;
+
+// 환경 BRDF 와 간접광 합치기. (Lit 모형)
+// - 근사식은 사람 피부 셰이더의 environmentBrdf 와 같은 맞춤(GGX, Smith k = alpha / 2, Schlick, 거칠기 41 x N.V 41 칸의 최소 제곱)이고, 고리와 배열 없이 풀어 적었다. x 는 F0 에 곱할 크기, y 는 치우침이다.
+// - 확산은 금속이 아닌 몫 가운데 반사(여러 번 튕김까지)로 나가지 않은 것이다.
+const ENVIRONMENT_INDIRECT_GLSL = `vec2 readEnvironmentBrdf(float roughness, float normalDotView) {
+	float r = clamp(roughness, 0.0, 1.0);
+	float grazing = 1.0 - normalDotView;
+	float grazingSquared = grazing * grazing;
+	float fresnelTerm = grazingSquared * grazingSquared * grazing;
+	vec2 result = vec2(1.01699, 0.255199) + r * (vec2(-0.462087, -7.48498) + r * (vec2(-4.78649, 49.5645) + r * (vec2(10.9375, -116.779) + r * (vec2(-13.0907, 111.03) + r * vec2(8.23938, -37.5437)))));
+	result += normalDotView * (vec2(-0.0482927, -0.647375) + r * (vec2(1.36293, 19.0528) + r * (vec2(8.33234, -127.332) + r * (vec2(-24.4386, 306.515) + r * (vec2(23.2876, -301.688) + r * vec2(-10.5187, 105.404))))));
+	result += normalDotView * normalDotView * (vec2(0.0336012, 0.39846) + r * (vec2(-0.970407, -11.7169) + r * (vec2(-3.42552, 78.5122) + r * (vec2(14.9976, -190.809) + r * (vec2(-17.5714, 190.983) + r * vec2(7.66053, -67.8913))))));
+	result += fresnelTerm * (vec2(-1.07537, 0.263929) + r * (vec2(2.77434, 20.7049) + r * (vec2(-12.4562, -128.3) + r * (vec2(31.4601, 269.923) + r * (vec2(-31.45, -244.066) + r * vec2(11.1884, 81.3211))))));
+	result += fresnelTerm * fresnelTerm * (vec2(0.133159, 0.773071) + r * (vec2(-5.46128, -19.3793) + r * (vec2(30.5112, 86.5221) + r * (vec2(-65.0372, -162.018) + r * (vec2(60.8288, 140.409) + r * vec2(-21.0635, -46.3276))))));
+	result += exp(-normalDotView / (0.03 + 0.5 * r * r)) * (vec2(-0.110087, -0.368092) + r * (vec2(3.88285, 1.32691) + r * (vec2(-4.01684, 8.47847) + r * (vec2(-3.5935, -23.211) + r * (vec2(9.59612, 23.5474) + r * vec2(-7.3835, -8.63813))))));
+	return max(result, vec2(0.0));
+}
+Indirect composeEnvironmentIndirect(Surface surface, vec3 irradiance, vec3 radiance, float diffuseVisibility, float specularVisibility) {
+	Indirect indirect;
+	vec2 brdf = readEnvironmentBrdf(surface.roughness, clamp(dot(surface.normal, surface.viewDirection), 0.0, 1.0));
+	float reflectedAmount = min(brdf.x + brdf.y, 1.0);
+	vec3 fresnelBase = mix(vec3(0.04) * surface.specularTint, surface.baseColor, surface.metallic);
+	vec3 singleScatter = min(fresnelBase * brdf.x + brdf.y, vec3(1.0));
+	vec3 averageFresnel = fresnelBase + (vec3(1.0) - fresnelBase) / 21.0;
+	vec3 multipleScatter = singleScatter * averageFresnel * (1.0 - reflectedAmount) / (vec3(1.0) - averageFresnel * (1.0 - reflectedAmount));
+	vec3 specularShare = singleScatter + multipleScatter;
+	indirect.specular = (radiance * singleScatter + irradiance * multipleScatter) * specularVisibility;
+	indirect.diffuse = irradiance * ((1.0 - surface.metallic) * (1.0 - clamp(max(specularShare.r, max(specularShare.g, specularShare.b)), 0.0, 1.0)));
+	indirect.visibility = diffuseVisibility;
+	return indirect;
+}
+`;
+
+
+//==============================================================================
+// Lit 의 환경 간접광 조각 짓기. (환경광 길과 반사를 고른 만큼만 넣는다)
+// - readEnvironmentIndirect(surface, hemisphere, 확산 가림, 반사 가림)를 정의한다. hemisphere 는 하늘과 땅 반구의 바탕빛이고, 환경광 길이 반구일 때만 읽는다.
+// - 반사를 끄면 반사 방향의 확산 빛으로 대신한다. (품질 낮음, 유니티가 반사를 끄면 바탕빛 색 하나로 대신하는 자리)
+//==============================================================================
+/**
+ * @param { boolean } isHarmonics - 확산 바탕빛을 구면 조화 함수로 받을지. (아니면 반구)
+ * @param { boolean } isReflection - 거른 큐브맵의 반사를 받을지.
+ * @returns { string } GLSL. (SURFACE_LIGHT_GLSL 뒤에 둔다)
+ */
+export function readEnvironmentIndirectGlsl(isHarmonics, isReflection) {
+	const irradiance = isHarmonics ? "readEnvironmentIrradiance(surface.normal)" : "hemisphere";
+	const radiance = isReflection ? "readEnvironmentReflection(reflection, surface.roughness)" : "readEnvironmentIrradiance(reflection) * environmentSettings.z";
+	return `${ENVIRONMENT_IRRADIANCE_GLSL}${isReflection ? ENVIRONMENT_REFLECTION_GLSL : ""}${ENVIRONMENT_INDIRECT_GLSL}Indirect readEnvironmentIndirect(Surface surface, vec3 hemisphere, float diffuseVisibility, float specularVisibility) {
+	vec3 reflection = reflect(-surface.viewDirection, surface.normal);
+	return composeEnvironmentIndirect(surface, ${irradiance}, ${radiance}, diffuseVisibility, specularVisibility);
+}
+`;
+}
+
+//==============================================================================
+// 셰이더 글의 한 자리 바꾸기. (자리가 하나가 아니면 던진다, 켠 변형만 부른다)
+//==============================================================================
+/**
+ * @param { string } source - 셰이더 글.
+ * @param { string } anchor - 바꿀 글.
+ * @param { string } text - 넣을 글.
+ * @returns { string } 바꾼 글.
+ */
+export function replaceShaderAnchor(source, anchor, text) {
+	const anchorIndex = source.indexOf(anchor);
+	if (anchorIndex < 0 || source.indexOf(anchor, anchorIndex + 1) >= 0) {
+		throw new System.Error(`environment shader has no single anchor: ${anchor}`);
+	}
+	return source.slice(0, anchorIndex) + text + source.slice(anchorIndex + anchor.length);
+}
+
+
+//==============================================================================
+// 환경광 블록의 버퍼. (장면 빛마다 버퍼 하나, 값이 바뀌었을 때만 올린다)
+// - 바인딩 자리는 ENVIRONMENT_BLOCK_BINDING 이고 ShaderProgram 이 링크 뒤에 이름으로 묶는다.
+//==============================================================================
+/**
+ * @private
+ */
+export class EnvironmentBlockBuffer {
+	//==============================================================================
+	// 멤버 변수 목록.
+	//==============================================================================
+	/** @private @type { WebGL2RenderingContext } */ #webGL2RenderingContext;
+	/** @private @type { Map<number, object> } */ #bufferTable; // 장면 빛 번호 → { buffer, environmentVersion, environmentMap, mapVersion }.
+	/** @private @type { WebGLBuffer | null } */ #boundBuffer; // 지금 바인딩 자리에 묶은 버퍼. (forgetBinding 이 잊는다)
+	/** @private @type { WebGLTexture | null } */ #boundTexture; // 지금 반사 유닛에 묶은 큐브맵.
+	/** @private @type { Float32Array } */ #values;
+
+	//==============================================================================
+	// 생성.
+	//==============================================================================
+	/**
+	 * @constructor
+	 * @param { WebGL2RenderingContext } webGL2RenderingContext - 렌더링 컨텍스트.
+	 */
+	constructor(webGL2RenderingContext) {
+		this.#webGL2RenderingContext = webGL2RenderingContext;
+		this.#bufferTable = new System.Map();
+		this.#boundBuffer = null;
+		this.#boundTexture = null;
+		this.#values = new System.Float32Array(ENVIRONMENT_BLOCK_FLOAT_COUNT);
+	}
+
+	//==============================================================================
+	// 지우기.
+	//==============================================================================
+	destroy() {
+		for (const entry of this.#bufferTable.values()) {
+			this.#webGL2RenderingContext.deleteBuffer(entry.buffer);
+		}
+		this.#bufferTable.clear();
+		this.forgetBinding();
+	}
+
+	//==============================================================================
+	// 묶음 잊기. (프레임 시작과 단계 콜백 뒤, 다른 코드가 같은 자리에 묶었을 수 있다)
+	//==============================================================================
+	forgetBinding() {
+		this.#boundBuffer = null;
+		this.#boundTexture = null;
+	}
+
+	//==============================================================================
+	// 장면 빛의 환경광 블록 묶기. (값이 바뀌었으면 먼저 올린다, 반사를 받으면 큐브맵도 묶는다)
+	//==============================================================================
+	/**
+	 * @param { LightEnvironment } lightEnvironment - 환경맵을 받은 장면 빛.
+	 * @param { boolean } isReflection - 반사 큐브맵도 묶을지.
+	 */
+	bind(lightEnvironment, isReflection) {
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		const environmentMap = lightEnvironment.getEnvironmentMap();
+		let entry = this.#bufferTable.get(lightEnvironment.getId());
+		if (entry === undefined) {
+			if (this.#bufferTable.size >= BLOCK_BUFFER_MAXIMUM) {
+				const [oldestId, oldestEntry] = this.#bufferTable.entries().next().value;
+				webGL2RenderingContext.deleteBuffer(oldestEntry.buffer);
+				this.#bufferTable.delete(oldestId);
+				this.#boundBuffer = null;
+			}
+			entry = { buffer: webGL2RenderingContext.createBuffer(), environmentVersion: -1, environmentMap: null, mapVersion: -1 };
+			webGL2RenderingContext.bindBuffer(webGL2RenderingContext.UNIFORM_BUFFER, entry.buffer);
+			webGL2RenderingContext.bufferData(webGL2RenderingContext.UNIFORM_BUFFER, ENVIRONMENT_BLOCK_FLOAT_COUNT * 4, webGL2RenderingContext.DYNAMIC_DRAW);
+			webGL2RenderingContext.bindBuffer(webGL2RenderingContext.UNIFORM_BUFFER, null);
+			this.#bufferTable.set(lightEnvironment.getId(), entry);
+		}
+		if (entry.environmentVersion !== lightEnvironment.getEnvironmentVersion() || entry.environmentMap !== environmentMap || entry.mapVersion !== environmentMap.getVersion()) {
+			entry.environmentVersion = lightEnvironment.getEnvironmentVersion();
+			entry.environmentMap = environmentMap;
+			entry.mapVersion = environmentMap.getVersion();
+			const values = this.#values;
+			const exposure = lightEnvironment.getEnvironmentExposure();
+			const rotation = lightEnvironment.getEnvironmentRotation();
+			environmentMap.getSphericalHarmonics().writeIrradianceVectors(values, exposure);
+			values[36] = System.Math.cos(rotation);
+			values[37] = System.Math.sin(rotation);
+			values[40] = lightEnvironment.getReflectionIntensity() * exposure;
+			values[41] = environmentMap.getReflectionLevelCount() - 1;
+			values[42] = lightEnvironment.getReflectionIntensity();
+			webGL2RenderingContext.bindBuffer(webGL2RenderingContext.UNIFORM_BUFFER, entry.buffer);
+			webGL2RenderingContext.bufferSubData(webGL2RenderingContext.UNIFORM_BUFFER, 0, values);
+			webGL2RenderingContext.bindBuffer(webGL2RenderingContext.UNIFORM_BUFFER, null);
+		}
+		if (this.#boundBuffer !== entry.buffer) {
+			webGL2RenderingContext.bindBufferBase(webGL2RenderingContext.UNIFORM_BUFFER, ENVIRONMENT_BLOCK_BINDING, entry.buffer);
+			this.#boundBuffer = entry.buffer;
+		}
+		if (isReflection && this.#boundTexture !== environmentMap.getReflectionTexture()) {
+			this.#boundTexture = environmentMap.getReflectionTexture();
+			const activeTexture = webGL2RenderingContext.getParameter(webGL2RenderingContext.ACTIVE_TEXTURE);
+			webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0 + ENVIRONMENT_REFLECTION_TEXTURE_UNIT);
+			webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_CUBE_MAP, this.#boundTexture);
+			webGL2RenderingContext.activeTexture(activeTexture);
+		}
+	}
+}

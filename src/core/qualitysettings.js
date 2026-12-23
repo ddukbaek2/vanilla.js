@@ -34,6 +34,8 @@ export const QualityItem = System.Object.freeze({
 	localShadowTileResolution: "localShadowTileResolution", // 점광 그림자 아틀라스 칸 한 변. (정수 픽셀, 16 ~ 16384)
 	characterShadowResolution: "characterShadowResolution", // 캐릭터 그림자 맵 칸 한 변. (정수 픽셀, 0 이면 끔, 16 ~ 16384)
 	pointLightLimit: "pointLightLimit", // 툰 점광 수. (정수, 0 ~ 8)
+	environmentReflection: "environmentReflection", // 환경맵의 반사를 읽을지. (참, 거짓. 거짓이면 반사 큐브를 짓지 않고 환경의 확산 빛으로 대신한다. 환경맵을 거는 것은 게임 몫)
+	environmentReflectionResolution: "environmentReflectionResolution", // 환경 반사 큐브 한 변. (정수 픽셀, 16 ~ 1024, 2 의 거듭제곱으로 내린다)
 	ambientOcclusion: "ambientOcclusion", // 툰 후처리 모서리 어둠(GTAO). (참, 거짓)
 	ambientOcclusionResolutionScale: "ambientOcclusionResolutionScale", // 모서리 어둠 판 해상도 배율. (수, 0.25 ~ 1)
 	capsuleAmbientOcclusion: "capsuleAmbientOcclusion", // 캐릭터 캡슐 모서리 어둠. (참, 거짓)
@@ -145,6 +147,8 @@ const QUALITY_ITEM_DESCRIPTION_LIST = System.Object.freeze([
 	{ item: QualityItem.localShadowTileResolution, kind: VALUE_KIND_INTEGER, minimum: SHADOW_RESOLUTION_MINIMUM, maximum: SHADOW_RESOLUTION_MAXIMUM, levelValueList: [512, 1024, 1024, 2048] },
 	{ item: QualityItem.characterShadowResolution, kind: VALUE_KIND_INTEGER, minimum: 0, maximum: SHADOW_RESOLUTION_MAXIMUM, levelValueList: [0, 0, 1024, 2048] },
 	{ item: QualityItem.pointLightLimit, kind: VALUE_KIND_INTEGER, minimum: 0, maximum: POINT_LIGHT_LIMIT_MAXIMUM, levelValueList: [4, 8, 8, 8] },
+	{ item: QualityItem.environmentReflection, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, true, true, true] },
+	{ item: QualityItem.environmentReflectionResolution, kind: VALUE_KIND_INTEGER, minimum: 16, maximum: 1024, levelValueList: [64, 128, 256, 256] },
 	{ item: QualityItem.ambientOcclusion, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, false, true, true] },
 	{ item: QualityItem.ambientOcclusionResolutionScale, kind: VALUE_KIND_NUMBER, minimum: 0.25, maximum: 1, levelValueList: [0.5, 0.5, 0.5, 1] },
 	{ item: QualityItem.capsuleAmbientOcclusion, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, false, true, true] },

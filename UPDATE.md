@@ -24,6 +24,10 @@
 - LightEnvironment 에 거리 안개를 둔다. setFog(색, 시작, 끝), clearFog, getFog. 메시에 쓴 LitMaterial 과 UnlitMaterial 이 받는다(재질의 setReceivesFog(false) 로 뺀다). 툰은 받지 않는다.
 - 3D 뼈대 애니메이션의 상위 기능 초안(Experimental, src/experimental/animation3d, API 가 바뀔 수 있다): 뼈대와 자세(Skeleton3D, Pose3D, PoseMask3D), 클립(AnimationClip3D, 사건, 더하기 클립), 블렌드 트리(BlendTree3D: 1 차원, 2 차원, 직접), 상태 기계와 층과 마스크와 뿌리 옮김(Animator3D, AnimatorLayer3D, AnimationState3D, AnimationTransition3D), 역운동학(TwoBoneIk3D, LookAtIk3D, ChainIk3D), 스프링 본(SpringBoneSystem3D, SpringBoneChain3D, SpringBoneCollider3D, VRM 1.0 의 VRMC_springBone 을 읽는다). 셈한 자세는 Pose3D.applyTo 로 SkinnedModel 에 건다.
 - SkinnedModel.applyPose: 바깥에서 셈한 노드 자세를 걸고 행렬까지 계산한다. update 와 playAnimation 의 재생은 전과 같다.
+- 환경맵: 장면을 둘러싼 빛을 LitMaterial 이 받는다. EnvironmentMap 을 래디언스 .hdr(HdrImage.decode 가 RGBE 를 직접 푼다), 보통 그림의 정거 원통, 안에서 본 여섯 장, 절차 하늘 가운데 하나로 지어 LightEnvironment.setEnvironmentMap 에 준다. 바탕빛은 구면 조화 함수(SphericalHarmonics, L2)라 텍스처를 쓰지 않고, 반사는 거칠기마다 GGX 로 거른 큐브맵이다. 거친 금속이 빛을 잃지 않게 여러 번 튕긴 빛까지 센다. 돌림(setEnvironmentRotation), 노출(setEnvironmentExposure), 반사 세기(setReflectionIntensity)는 장면 빛의 값이다. 렌더러가 프레임을 시작할 때 짓고, setUpdateStepCount 로 여러 프레임에 나눠 짓는다. 메시와 SkinnedModelRenderer 의 스킨 모형이 같이 받는다. 툰은 ToonLightResponse.setEnvironmentDiffuse(true) 로 고른 것만 바탕빛으로 받는다. 환경맵을 주지 않은 장면의 화면은 전과 같다.
+- 배경 하늘: LightEnvironment.setSkyVisible(true) 면 환경맵을 배경으로 그린다. 흐림은 setSkyBlur(0 ~ 1). DrawQueue3D 는 불투명한 것 다음, 비치는 것 앞에 저절로 그리고, 바로 그릴 때는 ToonRenderer.drawSky 를 부른다.
+- 절차 하늘 ProceduralSky: 그림 파일 없이 해 방향과 색 몇으로 짓는 하늘이다. 장면 빛의 해를 따라 해 원반이 놓이고, 해가 낮아지면 노을로 물든다. EnvironmentMap.createFromSky 로 배경, 바탕빛, 반사에 같이 쓴다.
+- 품질 항목 둘: environmentReflection(낮음은 끔)은 환경 반사를 읽을지, environmentReflectionResolution(64, 128, 256, 256)은 반사 큐브 한 변이다. 끄면 반사 방향의 바탕빛으로 대신한다.
 
 ## 고친 것
 

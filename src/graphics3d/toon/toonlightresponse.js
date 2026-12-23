@@ -128,6 +128,7 @@ export class ToonLightResponse {
 	/** @private @type { number } */ #rimShadeFeather; // 림 그늘 경계의 반 너비. (0 이상)
 	/** @private @type { number } */ #rimShadeFresnelPower; // 림 그늘 프레넬 거듭제곱. (클수록 가늘다)
 	/** @private @type { number } */ #rimShadeNormalStrength; // 림 그늘이 노멀 맵을 따르는 몫. (0 ~ 1)
+	/** @private @type { boolean } */ #isEnvironmentDiffuse; // 바탕빛을 장면 빛의 환경맵으로 받을지. (기본 false, 하늘과 땅 반구)
 	/** @private @type { object } */ #backlight; // 역광. { color, border, feather, directivity, viewInfluence, receivesShadow, isBackfaceDisabled }
 
 	//==============================================================================
@@ -166,6 +167,7 @@ export class ToonLightResponse {
 		this.#rimShadeFeather = 0.1;
 		this.#rimShadeFresnelPower = 1;
 		this.#rimShadeNormalStrength = 1;
+		this.#isEnvironmentDiffuse = false;
 		this.#backlight = { color: [0, 0, 0], border: 0.35, feather: 0.05, directivity: 1, viewInfluence: 1, receivesShadow: true, isBackfaceDisabled: true };
 		this.setShade({});
 	}
@@ -331,6 +333,37 @@ export class ToonLightResponse {
 	 */
 	getBacklight() {
 		return this.#backlight;
+	}
+
+	//==============================================================================
+	// 바탕빛을 환경맵으로 받을지 설정. (켜면 하늘과 땅 반구 대신 장면 빛의 환경맵(구면 조화 함수)을 바탕빛 자리에 더한다)
+	// - 장면 빛에 환경맵이 없으면(LightEnvironment.setEnvironmentMap) 반구 그대로다. 그늘 램프, 림, 하이라이트는 바뀌지 않는다. 환경 반사는 받지 않는다. (매트캡 자리)
+	//==============================================================================
+	/**
+	 * @param { boolean } isEnabled - 환경맵으로 받을지.
+	 * @example <caption>툰 캐릭터도 PBR 소품과 같은 하늘의 바탕빛 받기</caption>
+	 * import { ToonRenderer, EnvironmentMap, ProceduralSky } from "./vanilla.js";
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const renderer = new ToonRenderer(webGL2RenderingContext);
+	 * renderer.getLightSet().getLightEnvironment().setEnvironmentMap(EnvironmentMap.createFromSky(webGL2RenderingContext, new ProceduralSky()));
+	 * renderer.getLightSet().getLightResponse().setEnvironmentDiffuse(true);
+	 * if (!renderer.getLightSet().getLightResponse().isEnvironmentDiffuse()) {
+	 * 	throw new Error("unexpected light response");
+	 * }
+	 */
+	setEnvironmentDiffuse(isEnabled) {
+		this.#isEnvironmentDiffuse = isEnabled === true;
+		this.markChanged();
+	}
+
+	//==============================================================================
+	// 바탕빛을 환경맵으로 받는지 반환.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 받으면 true. (처음 false)
+	 */
+	isEnvironmentDiffuse() {
+		return this.#isEnvironmentDiffuse;
 	}
 
 	//==============================================================================

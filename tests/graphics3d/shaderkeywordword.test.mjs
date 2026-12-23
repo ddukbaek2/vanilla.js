@@ -2,7 +2,7 @@
 // 셰이더 키워드 낱말 시험. (node tests/graphics3d/shaderkeywordword.test.mjs)
 // - 러스트 판 짝: src/graphics3d/shader.rs 의 시험 keyword_words. (같은 값을 본다)
 // - 재질 낱말의 남긴 비트(툰의 LOD 교차 페이드 14, 모프 30)를 키워드가 건너뛰는지, 지금 툰 그리기 갈래 24 개가 비트 0 ~ 13, 15 ~ 24 인지 본다. (더하는 갈래 shadeGrade, maximumBrightness, vertexShade, sunOverride, rampRowControl, matcapTransform, matcapNormalTexture, hatching, parallax, emissionAnimation 이 14 를 건너뜀)
-// - 툰 빛 갈래 16 개가 비트 0 ~ 15 인지(더하는 갈래 rampRows 12, specularRamp 13, rimShade 14, backlight 15), 같은 이름의 샘플러 칸(컨트롤 텍스처)을 한 번만 세는지 본다.
+// - 툰 빛 갈래 17 개가 비트 0 ~ 16 인지(더하는 갈래 rampRows 12, specularRamp 13, rimShade 14, backlight 15, environmentDiffuse 16), 같은 이름의 샘플러 칸(컨트롤 텍스처)을 한 번만 세는지 본다.
 // - 재질 낱말 31 비트, 장면 낱말 22 비트가 차면 셰이더를 지을 때 던지는지 본다. (말없이 32 비트를 넘지 않는다)
 // - 두 낱말을 엮은 변형 열쇠(Shader.readVariantKey)가 가장 큰 값(2^53 - 1)까지 되풀리는지, 품질 덜기 값이 같은 꼴인지 본다.
 //==============================================================================
@@ -42,12 +42,13 @@ checkEqual(toonShader.readMaterialKeywordBit("hatching"), 4194304, "툰 hatching
 checkEqual(toonShader.readMaterialKeywordBit("parallax"), 8388608, "툰 parallax 비트 23");
 checkEqual(toonShader.readMaterialKeywordBit("emissionAnimation"), 16777216, "툰 emissionAnimation 비트 24");
 checkEqual(toonShader.getFullMaterialKeywordMask(), 16383 + 32768 + 65536 + 131072 + 262144 + 524288 + 1048576 + 2097152 + 4194304 + 8388608 + 16777216, "툰 그리기 갈래 모두");
-checkEqual(toonShader.getSceneKeywordList().slice(12).join(","), "rampRows,specularRamp,rimShade,backlight", "툰 빛 더하는 갈래 이름");
+checkEqual(toonShader.getSceneKeywordList().slice(12).join(","), "rampRows,specularRamp,rimShade,backlight,environmentDiffuse", "툰 빛 더하는 갈래 이름");
 checkEqual(toonShader.readSceneKeywordBit("rampRows"), 4096, "툰 rampRows 빛 비트 12");
 checkEqual(toonShader.readSceneKeywordBit("specularRamp"), 8192, "툰 specularRamp 빛 비트 13");
 checkEqual(toonShader.readSceneKeywordBit("rimShade"), 16384, "툰 rimShade 빛 비트 14");
 checkEqual(toonShader.readSceneKeywordBit("backlight"), 32768, "툰 backlight 빛 비트 15");
-checkEqual(toonShader.getFullSceneKeywordMask(), 65535, "툰 빛 갈래 모두");
+checkEqual(toonShader.readSceneKeywordBit("environmentDiffuse"), 65536, "툰 environmentDiffuse 빛 비트 16");
+checkEqual(toonShader.getFullSceneKeywordMask(), 131071, "툰 빛 갈래 모두");
 // 같은 이름의 샘플러 칸은 한 번 센다. (컨트롤 텍스처를 머리카락 이동과 램프 줄 고르기가 같이 쓴다)
 checkEqual(toonShader.readSamplerCount(-1, -1), 15, "툰 내장 샘플러 수 (모두 켬, 매트캡 전용 노멀 맵과 해칭 무늬까지, 시차는 컨트롤 텍스처를 같이 씀)");
 checkEqual(toonShader.readSamplerNameList(-1, -1).filter((name) => name === "controlTexture").length, 1, "컨트롤 텍스처는 이름 목록에 한 번");

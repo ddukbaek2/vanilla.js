@@ -422,8 +422,8 @@ function isSameValues(values, other) {
 //==============================================================================
 /**
  * 그리기 줄의 단계. (addPass 의 콜백을 부를 자리, 옛 이름 ToonDrawStage 는 같은 객체)
- * - beforeOpaque: 불투명한 몸 앞. (평면 거울에 비친 모습, 하늘)
- * - afterOpaque: 불투명한 몸 뒤, 재질 추가 패스(툰 바깥선 껍데기) 앞.
+ * - beforeOpaque: 불투명한 몸 앞. (평면 거울에 비친 모습)
+ * - afterOpaque: 불투명한 몸 뒤, 배경 하늘(LightEnvironment.setSkyVisible)과 재질 추가 패스(툰 바깥선 껍데기) 앞.
  * - afterOutline: 재질 추가 패스(툰 바깥선 껍데기)와 화면 공간 바깥선 뒤, 비치는 것 앞.
  * - afterTransparent: 비치는 것 뒤. (효과)
  * - afterPostProcess: 후처리(톤매핑, 블룸, 색 보정) 뒤, FXAA 앞. (setPostProcess 로 맡긴 PostProcessStack 의 end 가 부른다, 화면 색, 씬 깊이)
@@ -662,7 +662,7 @@ export class DrawItem3D {
 
 //==============================================================================
 // 3D 그리기 줄. (한 프레임에 그릴 모형을 담아 두었다가 ToonRenderer 로 차례를 맞춰 그린다, 재질을 아는 줄, 옛 이름 ToonDrawQueue 는 같은 클래스)
-// - 차례: (그림자: 재질의 ShadowCaster 패스) → (화면 공간 바깥선의 선의 판: 재질의 DepthNormals 패스) → 단계 beforeOpaque → 불투명한 몸 → afterOpaque → 재질 추가 패스(툰 바깥선 껍데기) → 화면 공간 바깥선 → afterOutline
+// - 차례: (그림자: 재질의 ShadowCaster 패스) → (화면 공간 바깥선의 선의 판: 재질의 DepthNormals 패스) → 단계 beforeOpaque → 불투명한 몸 → afterOpaque → 배경 하늘 → 재질 추가 패스(툰 바깥선 껍데기) → 화면 공간 바깥선 → afterOutline
 //   → 비치는 것(그리기 차례 값, 카메라에서 먼 것부터, 깊이는 쓰지 않음) → afterTransparent.
 //   몸을 다 그린 뒤 재질 추가 패스를 패스마다 몰아 그려 프로그램을 덜 바꾸고, 비치는 것은 뒤의 것이 비쳐 보이게 맨 끝에 먼 것부터 섞는다.
 // - 재질: 꼴의 material 이 LitMaterial, UnlitMaterial 이면 그 셰이더로, ToonMaterial 이거나 없으면 툰으로 그린다. 한 줄에 섞어 담아도 같은 빛 묶음의 장면 빛과 그림자를 받고, 같은 그림자 판에 드리우고, 같은 선의 판과 후처리를 지난다.
@@ -2150,6 +2150,8 @@ export class DrawQueue3D {
 			}
 		}
 		this.runPasses(renderer, DrawStage3D.afterOpaque);
+		// 배경 하늘. (빈 화소만 칠한다, 화면 공간 바깥선이 하늘 위에 그어지게 그 앞에)
+		renderer.drawSky();
 
 		// 2. 불투명한 것의 재질 추가 패스(툰 바깥선 껍데기)와 화면 공간 바깥선. (재질 추가 패스는 패스마다 몸과 같은 묶음)
 		for (let passIndex = 0; passIndex < MATERIAL_EXTRA_PASS_LIST.length; ++passIndex) {
