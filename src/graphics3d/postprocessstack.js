@@ -152,6 +152,42 @@ void main() {
 }
 `;
 
+// 합성 셰이더에서 알파를 나르는 꼴을 지을 때 바꾸는 자리. (main 의 앞 세 줄, 빛의 합, 마지막 줄)
+const COMPOSITE_MAIN_HEAD = `void main() {
+	vec3 scene = texture(sceneTexture, fragmentTextureCoordinate).rgb;
+	vec3 bloom = texture(bloomTexture, fragmentTextureCoordinate).rgb;
+`;
+const COMPOSITE_LIGHT_SUM = "scene + bloom * bloomStrength";
+const COMPOSITE_MAIN_TAIL = `	fragmentColor = vec4(clamp(color, 0.0, 1.0), 1.0);
+}
+`;
+// 알파를 나르는 합성의 main. (씬 판은 미리 곱한 선형 색과 덮은 몫(알파)이다, 톤매핑부터 가장자리 어둡게까지가 shadeDisplay)
+// - 덮은 몫이 1 인 화소는 불투명 합성과 같은 셈이라 같은 색이다.
+// - 그 밖은 덮은 몫과 빈 몫을 따로 화면 색으로 바꿔 몫대로 더한다. 덮은 쪽 색은 알파로 나눠 곧은 색으로 돌린 뒤 셈하고 다시 곱하므로 가장자리에 검은 테도 흰 테도 없다.
+// - 더해진 빛(블룸, 글레어, 알파보다 밝은 몫인 더하기 섞기의 빛)은 두 몫에 같이 더한다. 빈 곳에서는 빛이 화면 색을 밝힌 만큼만 남기고 알파는 올리지 않아, 얹을 때 바탕에 더해지는 빛이 된다.
+//   (유니티 URP 의 UberPost 도 알파 0 인 곳에 블룸 색을 남기고 알파는 씬의 것을 그대로 낸다)
+// - 빛이 없는 빈 곳은 색 보정(대비, 안개빛)을 켜도 0 이다.
+const COMPOSITE_ALPHA_MAIN = `void main() {
+	vec4 scene = texture(sceneTexture, fragmentTextureCoordinate);
+	vec3 bloom = texture(bloomTexture, fragmentTextureCoordinate).rgb;
+	float alpha = clamp(scene.a, 0.0, 1.0);
+	vec3 color;
+	if (alpha >= 1.0) {
+		color = shadeDisplay(scene.rgb + bloom * bloomStrength);
+	}
+	else {
+		vec3 addedLight = max(scene.rgb - alpha, vec3(0.0)) + bloom * bloomStrength;
+		color = max(shadeDisplay(addedLight) - shadeDisplay(vec3(0.0)), vec3(0.0)) * (1.0 - alpha);
+		if (alpha > 0.0) {
+			color += shadeDisplay(min(scene.rgb / alpha, vec3(1.0)) + addedLight) * alpha;
+		}
+	}
+	fragmentColor = vec4(color, alpha);
+}
+`;
+// 알파를 나르는 합성 셰이더. (setAlphaOutput, 합성 셰이더의 main 을 shadeDisplay 함수로 바꾸고 위의 main 을 잇는다)
+const COMPOSITE_ALPHA_FRAGMENT_SHADER = COMPOSITE_FRAGMENT_SHADER.replace(COMPOSITE_MAIN_HEAD, "vec3 shadeDisplay(vec3 light) {\n").replaceAll(COMPOSITE_LIGHT_SUM, "light").replace(COMPOSITE_MAIN_TAIL, "\treturn clamp(color, 0.0, 1.0);\n}\n" + COMPOSITE_ALPHA_MAIN);
+
 // FXAA 와 대비 적응 샤픈 셰이더. (예제 toonshading 의 FXAA_FRAGMENTSHADER_SOURCE 를 그대로 옮김, 톤매핑과 색 곡선을 마친 화면 색에 건다)
 // - FXAA 는 휘도 대비로 끝 방향을 찾아 그 방향으로 두 번 섞는다. (NVIDIA FXAA 의 가벼운 꼴, 방향 줄임 1/8, 최소 1/128, 최대 8 텍셀)
 // - sharpenStrength 가 0 보다 크면 FXAA 뒤에 이웃 넷의 대비에 맞춰 날을 세운다. (AMD FidelityFX CAS 와 같은 뜻의 대비 적응 샤픈)
@@ -212,6 +248,76 @@ void main() {
 }
 `;
 
+// 알파를 나르는 FXAA 셰이더. (setAlphaOutput, 위의 FXAA 와 같은 셈을 미리 곱한 색과 알파 네 칸에 건다)
+// - 색만 섞으면 가장자리의 색과 알파가 어긋나 테가 생기므로 알파도 같은 자리에서 같은 몫으로 섞는다. 둘레가 모두 불투명한 화소는 불투명 FXAA 와 같은 색이다.
+// - 빈 몫의 밝기는 둘레의 덮은 색이 어두우면 흰 쪽(1), 밝으면 검은 쪽(0)으로 본다. (검은 바깥선도 흰 물체도 빈 바탕과의 계단을 찾게)
+// - 샤픈은 자기와 이웃 넷이 모두 불투명한 화소에만 건다. (비치는 화소의 색만 날을 세우면 알파와 어긋난다)
+const FXAA_ALPHA_FRAGMENT_SHADER = `#version 300 es
+precision highp float;
+in vec2 fragmentTextureCoordinate;
+uniform sampler2D sourceTexture;
+uniform vec2 texelSize;
+uniform float sharpenStrength;
+out vec4 fragmentColor;
+
+float luminance(vec3 color) {
+	return dot(color, vec3(0.299, 0.587, 0.114));
+}
+
+float luminanceOver(vec4 color, float emptyLuminance) {
+	return luminance(color.rgb) + (1.0 - color.a) * emptyLuminance;
+}
+
+vec3 sharpen(vec4 color, vec2 coordinate) {
+	vec4 north = texture(sourceTexture, coordinate + vec2(0.0, -1.0) * texelSize);
+	vec4 south = texture(sourceTexture, coordinate + vec2(0.0, 1.0) * texelSize);
+	vec4 west = texture(sourceTexture, coordinate + vec2(-1.0, 0.0) * texelSize);
+	vec4 east = texture(sourceTexture, coordinate + vec2(1.0, 0.0) * texelSize);
+	if (min(color.a, min(min(north.a, south.a), min(west.a, east.a))) < 1.0) {
+		return color.rgb;
+	}
+	vec3 minimumColor = min(color.rgb, min(min(north.rgb, south.rgb), min(west.rgb, east.rgb)));
+	vec3 maximumColor = max(color.rgb, max(max(north.rgb, south.rgb), max(west.rgb, east.rgb)));
+	vec3 contrast = min(minimumColor, 1.0 - maximumColor) / max(maximumColor, vec3(0.001));
+	vec3 weight = sqrt(clamp(contrast, 0.0, 1.0)) * sharpenStrength;
+	vec3 sharpened = (color.rgb + (north.rgb + south.rgb + west.rgb + east.rgb) * weight) / (1.0 + 4.0 * weight);
+	return mix(color.rgb, color.rgb * 2.0 - sharpened, weight);
+}
+
+void main() {
+	vec4 colorNorthWest = texture(sourceTexture, fragmentTextureCoordinate + vec2(-1.0, -1.0) * texelSize);
+	vec4 colorNorthEast = texture(sourceTexture, fragmentTextureCoordinate + vec2(1.0, -1.0) * texelSize);
+	vec4 colorSouthWest = texture(sourceTexture, fragmentTextureCoordinate + vec2(-1.0, 1.0) * texelSize);
+	vec4 colorSouthEast = texture(sourceTexture, fragmentTextureCoordinate + vec2(1.0, 1.0) * texelSize);
+	vec4 colorCenter = texture(sourceTexture, fragmentTextureCoordinate);
+	vec4 colorSum = colorNorthWest + colorNorthEast + colorSouthWest + colorSouthEast + colorCenter;
+	float emptyLuminance = luminance(colorSum.rgb) < 0.5 * colorSum.a ? 1.0 : 0.0;
+	float lumaNorthWest = luminanceOver(colorNorthWest, emptyLuminance);
+	float lumaNorthEast = luminanceOver(colorNorthEast, emptyLuminance);
+	float lumaSouthWest = luminanceOver(colorSouthWest, emptyLuminance);
+	float lumaSouthEast = luminanceOver(colorSouthEast, emptyLuminance);
+	float lumaCenter = luminanceOver(colorCenter, emptyLuminance);
+	float lumaMinimum = min(lumaCenter, min(min(lumaNorthWest, lumaNorthEast), min(lumaSouthWest, lumaSouthEast)));
+	float lumaMaximum = max(lumaCenter, max(max(lumaNorthWest, lumaNorthEast), max(lumaSouthWest, lumaSouthEast)));
+
+	vec2 direction;
+	direction.x = -((lumaNorthWest + lumaNorthEast) - (lumaSouthWest + lumaSouthEast));
+	direction.y = ((lumaNorthWest + lumaSouthWest) - (lumaNorthEast + lumaSouthEast));
+	float directionReduce = max((lumaNorthWest + lumaNorthEast + lumaSouthWest + lumaSouthEast) * (0.25 * 0.125), 1.0 / 128.0);
+	float reciprocalDirectionMinimum = 1.0 / (min(abs(direction.x), abs(direction.y)) + directionReduce);
+	direction = min(vec2(8.0), max(vec2(-8.0), direction * reciprocalDirectionMinimum)) * texelSize;
+
+	vec4 colorA = 0.5 * (texture(sourceTexture, fragmentTextureCoordinate + direction * (1.0 / 3.0 - 0.5)) + texture(sourceTexture, fragmentTextureCoordinate + direction * (2.0 / 3.0 - 0.5)));
+	vec4 colorB = colorA * 0.5 + 0.25 * (texture(sourceTexture, fragmentTextureCoordinate + direction * -0.5) + texture(sourceTexture, fragmentTextureCoordinate + direction * 0.5));
+	float lumaB = luminanceOver(colorB, emptyLuminance);
+	vec4 color = (lumaB < lumaMinimum || lumaB > lumaMaximum) ? colorA : colorB;
+	if (sharpenStrength > 0.0) {
+		color.rgb = sharpen(color, fragmentTextureCoordinate);
+	}
+	fragmentColor = color;
+}
+`;
+
 // 후처리 뒤 그리기 자리의 마지막 옮기기 셰이더. (FXAA 를 끈 때, 끝 화면 판을 출력 뷰포트로 선형 거르기로 옮긴다, 알파는 합성처럼 1)
 const AFTER_POST_PROCESS_COPY_FRAGMENT_SHADER = `#version 300 es
 precision highp float;
@@ -220,6 +326,17 @@ uniform sampler2D sourceTexture;
 out vec4 fragmentColor;
 void main() {
 	fragmentColor = vec4(texture(sourceTexture, fragmentTextureCoordinate).rgb, 1.0);
+}
+`;
+
+// 알파를 나르는 마지막 옮기기 셰이더. (setAlphaOutput, 끝 화면 판의 미리 곱한 색과 알파를 그대로)
+const AFTER_POST_PROCESS_COPY_ALPHA_FRAGMENT_SHADER = `#version 300 es
+precision highp float;
+in vec2 fragmentTextureCoordinate;
+uniform sampler2D sourceTexture;
+out vec4 fragmentColor;
+void main() {
+	fragmentColor = texture(sourceTexture, fragmentTextureCoordinate);
 }
 `;
 
@@ -488,6 +605,8 @@ function addCompositeDefines(source, defineList) {
 	return source.slice(0, lineEnd + 1) + defineText + source.slice(lineEnd + 1);
 }
 
+// 알파를 나르는 합성의 정의. (합성 프로그램 표에서 불투명 합성과 가르는 이름, 셰이더 글은 COMPOSITE_ALPHA_FRAGMENT_SHADER)
+const ALPHA_OUTPUT_DEFINE = "TOON_ALPHA_OUTPUT";
 // 색 표의 텍스처 유닛. (합성은 씬 0, 블룸 1, 깊이 2 를 쓴다)
 const COLOR_LOOKUP_TEXTURE_UNIT = 3;
 // 색 표 크기 한도. (Adobe Cube LUT Specification 1.0 의 3D 표 N 은 2 ~ 256)
@@ -865,6 +984,8 @@ export function readStripColorLookup(source, options = null) {
 //   씬 깊이를 붙여 장면에 가리게도, 깊이 시험을 꺼 늘 위에 보이게도 그린다. ToonDrawQueue 는 꼴의 afterPostProcess 와 단계 ToonDrawStage.afterPostProcess 로 이 자리에 보낸다.
 // - 후처리 앞 그리기: addBeforePostProcessPass(콜백) 로 이번 프레임 end 에서 블룸과 톤매핑에 들어가기 앞, 씬 판(멀티샘플이면 멀티샘플 판, 씬 깊이)에 그린다. (유니티 URP 의 BeforeRenderingPostProcessing)
 //   그린 것은 블룸, 톤매핑, 색 보정을 같이 받는다. 장면을 다 그린 뒤 그리기를 맡긴 다른 객체(그리기 줄 같은 것)가 end 를 부르는 길에서 쓴다.
+// - 알파 출력: setAlphaOutput(true, 바탕 알파) 면 장면이 덮은 몫(알파)을 끝까지 날라 바탕이 비치게 낸다. (기본 꺼짐, 끄면 알파 1 로 마무리한다, 유니티 URP 의 Alpha Processing, 언리얼의 Alpha Output)
+//   3D 아이콘 굽기(RenderTarget.bakeImage)와 바탕이 비치는 3D 뷰에 후처리를 쓸 때 켠다. 켠 것만 다른 합성, FXAA, 옮기기 프로그램을 쓴다.
 // - 품질 단계: 엔진이 있으면 품질 항목 postProcessMsaaSampleCount, fxaa, ambientOcclusion, ambientOcclusionResolutionScale, bloomHighPrecision,
 //   bloomResolutionScale, bloomMaximumIterationCount, glareStreakCount, glarePassCount 를 begin 에서 따르고, hdr 은 생성 때 읽는다. (QualitySettings, 바뀜 차례 번호가 달라졌을 때만 건다)
 //   그 항목의 설정 함수(setSampleCount, setFxaa, setAmbientOcclusion, setBloomFloatColor, setBloomResolutionScale, setBloomMaximumIterationCount, setGlare 의 줄 수와 패스 수)를 부르거나
@@ -937,6 +1058,10 @@ export class PostProcessStack {
 	/** @private @type { Array<number> } */ #afterPostProcessDepthFormat; // 푼 깊이 렌더버퍼의 [너비, 높이, 내부 포맷].
 	/** @private @type { FullscreenPass | null } */ #afterPostProcessCopyPass; // FXAA 를 끈 때 끝 화면 판을 출력에 옮기는 패스. (처음 쓸 때 짓는다)
 	/** @private @type { object } */ #afterPostProcessOutput; // 후처리 뒤 그리기에 넘기는 출력. ({ outputFramebuffer, outputViewport }, ToonView3D 의 출력과 같은 꼴, 다시 쓴다)
+	/** @private @type { boolean } */ #isAlphaOutputEnabled; // 장면의 알파를 끝까지 나르는지. (기본 false, 알파 1 로 마무리)
+	/** @private @type { number } */ #backgroundAlpha; // 알파를 나를 때 begin 이 비우는 바탕의 알파. (0 ~ 1)
+	/** @private @type { FullscreenPass | null } */ #fxaaAlphaPass; // 알파를 나르는 FXAA 패스. (처음 쓸 때 짓는다)
+	/** @private @type { FullscreenPass | null } */ #afterPostProcessCopyAlphaPass; // 알파를 나르는 옮기기 패스. (처음 쓸 때 짓는다)
 	/** @private @type { Map<string, FullscreenPass> } */ #compositePassTable; // 기본(aces, 색 표 없음) 밖의 합성 프로그램. (정의 묶음 이름 → 패스, 처음 쓸 때 짓는다)
 	/** @private @type { string } */ #toneMapping; // 톤매핑 곡선. (ToneMapping)
 	/** @private @type { number } */ #whitePoint; // hable, reinhard 의 흰 점. (노출을 곱한 선형 값)
@@ -1042,6 +1167,10 @@ export class PostProcessStack {
 		this.#afterPostProcessDepthRenderbuffer = null;
 		this.#afterPostProcessDepthFormat = [0, 0, 0];
 		this.#afterPostProcessCopyPass = null;
+		this.#isAlphaOutputEnabled = false;
+		this.#backgroundAlpha = 0;
+		this.#fxaaAlphaPass = null;
+		this.#afterPostProcessCopyAlphaPass = null;
 		this.#afterPostProcessOutput = { outputFramebuffer: null, outputViewport: [0, 0, 0, 0] };
 		this.#compositePassTable = new System.Map();
 		this.#toneMapping = ToneMapping.aces;
@@ -1278,7 +1407,7 @@ export class PostProcessStack {
 	// - 품질 단계를 따르는 항목은 여기서 건다. (바뀜 차례 번호가 달라졌을 때만, 표본 수가 바뀌면 씬 판을 다시 짓는다)
 	//==============================================================================
 	/**
-	 * @param { Array<number> } clearColor - [r, g, b] 바탕 색. (HDR 길은 선형 색, LDR 길은 화면 색)
+	 * @param { Array<number> } clearColor - [r, g, b] 바탕 색. (HDR 길은 선형 색, LDR 길은 화면 색, setAlphaOutput 을 켰으면 바탕 알파를 곱해 비운다)
 	 */
 	begin(clearColor) {
 		this.followQualitySettings();
@@ -1287,7 +1416,13 @@ export class PostProcessStack {
 		sceneRenderTarget.bind();
 		webGL2RenderingContext.viewport(0, 0, sceneRenderTarget.getWidth(), sceneRenderTarget.getHeight());
 		webGL2RenderingContext.depthMask(true);
-		webGL2RenderingContext.clearColor(clearColor[0], clearColor[1], clearColor[2], 1);
+		if (this.#isAlphaOutputEnabled) {
+			const backgroundAlpha = this.#backgroundAlpha;
+			webGL2RenderingContext.clearColor(clearColor[0] * backgroundAlpha, clearColor[1] * backgroundAlpha, clearColor[2] * backgroundAlpha, backgroundAlpha);
+		}
+		else {
+			webGL2RenderingContext.clearColor(clearColor[0], clearColor[1], clearColor[2], 1);
+		}
 		webGL2RenderingContext.clear(webGL2RenderingContext.COLOR_BUFFER_BIT | webGL2RenderingContext.DEPTH_BUFFER_BIT);
 	}
 
@@ -1412,7 +1547,12 @@ export class PostProcessStack {
 			webGL2RenderingContext.uniform3f(compositePass.getUniformLocation("colorLookupOffset"), colorLookupOffset[0], colorLookupOffset[1], colorLookupOffset[2]);
 		}
 		webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
-		compositePass.draw();
+		if (isAfterPostProcessDrawn || isFxaaEnabled) {
+			compositePass.draw();
+		}
+		else {
+			this.drawOutputPass(compositePass);
+		}
 		webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE2);
 		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, null);
 		if (isColorLookupApplied) {
@@ -1425,7 +1565,7 @@ export class PostProcessStack {
 		}
 		else if (isFxaaEnabled) {
 			const finishRenderTarget = this.#finishRenderTarget;
-			const fxaaPass = this.#fxaaPass;
+			const fxaaPass = this.readFxaaPass();
 			webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, outputFramebuffer);
 			webGL2RenderingContext.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
 			fxaaPass.useProgram();
@@ -1433,7 +1573,7 @@ export class PostProcessStack {
 			webGL2RenderingContext.uniform1i(fxaaPass.getUniformLocation("sourceTexture"), 0);
 			webGL2RenderingContext.uniform2f(fxaaPass.getUniformLocation("texelSize"), 1 / finishRenderTarget.getWidth(), 1 / finishRenderTarget.getHeight());
 			webGL2RenderingContext.uniform1f(fxaaPass.getUniformLocation("sharpenStrength"), this.#sharpenStrength);
-			fxaaPass.draw();
+			this.drawOutputPass(fxaaPass);
 			webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, null);
 		}
 		FrameProfiler.endGpuScopeOn(webGL2RenderingContext);
@@ -1462,17 +1602,149 @@ export class PostProcessStack {
 	}
 
 	//==============================================================================
-	// FXAA 패스 꺼내기. (처음 부를 때 짓는다, 끝 화면 판을 읽는 마지막 패스)
+	// 출력에 쓰는 마지막 패스 그리기. (묶인 프로그램과 텍스처로, 알파를 나르면 미리 곱한 알파로 얹는다)
+	// - 알파를 나르지 않으면 섞기 없이 덮어쓴다.
+	// - 알파를 나르면 ONE, ONE_MINUS_SRC_ALPHA 로 섞고 섞기 함수를 앞의 것으로 돌린 뒤 섞기를 끈다. 비운 판에는 그대로 써지고, 이미 그린 것이 있는 화면에는 바탕이 비친다.
+	//==============================================================================
+	/**
+	 * @param { FullscreenPass } pass - 그릴 패스.
+	 * @private
+	 */
+	drawOutputPass(pass) {
+		if (!this.#isAlphaOutputEnabled) {
+			pass.draw();
+			return;
+		}
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		const blendSourceRGB = webGL2RenderingContext.getParameter(webGL2RenderingContext.BLEND_SRC_RGB);
+		const blendDestinationRGB = webGL2RenderingContext.getParameter(webGL2RenderingContext.BLEND_DST_RGB);
+		const blendSourceAlpha = webGL2RenderingContext.getParameter(webGL2RenderingContext.BLEND_SRC_ALPHA);
+		const blendDestinationAlpha = webGL2RenderingContext.getParameter(webGL2RenderingContext.BLEND_DST_ALPHA);
+		webGL2RenderingContext.enable(webGL2RenderingContext.BLEND);
+		webGL2RenderingContext.blendFunc(webGL2RenderingContext.ONE, webGL2RenderingContext.ONE_MINUS_SRC_ALPHA);
+		pass.draw();
+		webGL2RenderingContext.disable(webGL2RenderingContext.BLEND);
+		webGL2RenderingContext.blendFuncSeparate(blendSourceRGB, blendDestinationRGB, blendSourceAlpha, blendDestinationAlpha);
+	}
+
+	//==============================================================================
+	// FXAA 패스 꺼내기. (처음 부를 때 짓는다, 끝 화면 판을 읽는 마지막 패스, 알파를 나르면 그 꼴)
 	//==============================================================================
 	/**
 	 * @returns { FullscreenPass } FXAA 패스.
 	 * @private
 	 */
 	readFxaaPass() {
+		if (this.#isAlphaOutputEnabled) {
+			if (this.#fxaaAlphaPass === null) {
+				this.#fxaaAlphaPass = new FullscreenPass(this.#webGL2RenderingContext, FXAA_ALPHA_FRAGMENT_SHADER);
+			}
+			return this.#fxaaAlphaPass;
+		}
 		if (this.#fxaaPass === null) {
 			this.#fxaaPass = new FullscreenPass(this.#webGL2RenderingContext, FXAA_FRAGMENT_SHADER);
 		}
 		return this.#fxaaPass;
+	}
+
+	//==============================================================================
+	// 옮기기 패스 꺼내기. (처음 부를 때 짓는다, FXAA 를 끈 후처리 뒤 그리기의 마지막 패스, 알파를 나르면 그 꼴)
+	//==============================================================================
+	/**
+	 * @returns { FullscreenPass } 옮기기 패스.
+	 * @private
+	 */
+	readAfterPostProcessCopyPass() {
+		if (this.#isAlphaOutputEnabled) {
+			if (this.#afterPostProcessCopyAlphaPass === null) {
+				this.#afterPostProcessCopyAlphaPass = new FullscreenPass(this.#webGL2RenderingContext, AFTER_POST_PROCESS_COPY_ALPHA_FRAGMENT_SHADER);
+			}
+			return this.#afterPostProcessCopyAlphaPass;
+		}
+		if (this.#afterPostProcessCopyPass === null) {
+			this.#afterPostProcessCopyPass = new FullscreenPass(this.#webGL2RenderingContext, AFTER_POST_PROCESS_COPY_FRAGMENT_SHADER);
+		}
+		return this.#afterPostProcessCopyPass;
+	}
+
+	//==============================================================================
+	// 알파 출력 설정. (장면이 덮은 몫을 끝까지 날라 바탕이 비치게 낸다, 처음은 꺼짐)
+	// - 끄면(기본) 알파 1 로 출력을 덮어쓴다. 유니티 URP 의 Alpha Processing(UniversalRenderPipelineAsset.allowPostProcessAlphaOutput), 언리얼의 Alpha Output 과 같은 자리다.
+	// - 켜면 begin 이 바탕을 바탕 색 x 바탕 알파와 바탕 알파로 비우고, end 가 미리 곱한 알파의 색을 낸다. 출력에는 ONE, ONE_MINUS_SRC_ALPHA 로 얹는다.
+	//   투명하게 비운 판(RenderTarget.render, bakeImage, 렌더 스케일을 쓰는 ToonView3D)에는 그대로 써지고, 화면에 바로 내면 앞에 그린 2D 가 비친다.
+	// - 물체가 다 덮은 화소는 끈 때와 같은 색이다. 가장자리는 덮은 색을 알파로 나눠 톤매핑과 색 보정을 하고 다시 곱해 검은 테가 없다.
+	// - 블룸과 글레어, 더하기로 섞은 빛은 빈 곳에도 색을 남기지만 알파는 올리지 않는다. 얹으면 바탕에 더해지는 빛이 된다. (유니티 URP 와 같다)
+	//   보통 2D 그림으로 구우면(RenderTarget.readImage) 알파보다 밝은 색을 담지 못해 그 화소의 알파가 색만큼 오른다.
+	// - 색 보정, 가장자리 어둡게, 색 표는 덮은 색과 빛에만 걸린다. 빛이 없는 빈 곳은 알파도 색도 0 이다.
+	// - 켜면 합성이 화소마다 색 셈을 세 번까지 하고(가장자리와 빈 곳), 합성과 FXAA 와 옮기기는 이 꼴의 프로그램을 처음 쓸 때 짓는다. (prewarm 이 이 상태를 본다)
+	//==============================================================================
+	/**
+	 * @param { boolean } isAlphaOutputEnabled - 장면의 알파를 나르면 true.
+	 * @param { number } [backgroundAlpha] - 바탕의 알파. (0 ~ 1, 기본 0 은 다 비침, 1 은 begin 의 바탕 색 그대로)
+	 * @example <caption>블룸과 톤매핑을 건 3D 아이콘을 바탕이 비치게 굽기</caption>
+	 * import { Engine, EngineConfiguration, Scene, Vector2, Vector3, Matrix4, WorldNode, Sprite, RenderTarget, PostProcessStack, Camera3D, ToonRenderer, MeshBuilder, createSphereGeometry } from "./build/vanilla.js";
+	 *
+	 * class MainScene extends Scene {
+	 * 	async load(engine) {
+	 * 		await super.load(engine);
+	 * 		const graphic = engine.getGraphic();
+	 * 		const webGL2RenderingContext = graphic.getWebGL2RenderingContext();
+	 * 		const postProcess = new PostProcessStack(webGL2RenderingContext, 128, 128, { sampleCount: 4 });
+	 * 		postProcess.setAlphaOutput(true);
+	 * 		const renderer = new ToonRenderer(webGL2RenderingContext);
+	 * 		renderer.setHdrOutput(postProcess.getUseFloatColor());
+	 * 		const builder = new MeshBuilder();
+	 * 		builder.addPart(createSphereGeometry(0.8, 32, 20), Matrix4.createIdentity(), "#f0b080");
+	 * 		const mesh = renderer.createMesh(builder.readArrays());
+	 * 		const camera = new Camera3D();
+	 * 		camera.setPerspective(0.8, 0.1, 100);
+	 * 		camera.setAspectRatio(1);
+	 * 		camera.lookAt(Vector3.create(0, 0, 3), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0));
+	 * 		const iconImage = RenderTarget.bakeImage(graphic, 128, 128, () => {
+	 * 			const outputFramebuffer = webGL2RenderingContext.getParameter(webGL2RenderingContext.FRAMEBUFFER_BINDING);
+	 * 			postProcess.begin([0, 0, 0]);
+	 * 			renderer.beginFrameWithCamera(camera);
+	 * 			renderer.drawMesh(mesh, Matrix4.createIdentity());
+	 * 			renderer.endFrame();
+	 * 			postProcess.end(outputFramebuffer, [0, 0, 128, 128]);
+	 * 		}, { depthBits: 16 });
+	 * 		postProcess.destroy();
+	 * 		const iconNode = new WorldNode();
+	 * 		iconNode.setContentSize(Vector2.create(128, 128));
+	 * 		iconNode.setLocalPosition(Vector2.create(320, 180));
+	 * 		iconNode.addComponent(Sprite).setImage(iconImage);
+	 * 		this.getRoot().addChild(iconNode);
+	 * 	}
+	 * }
+	 *
+	 * const engineConfiguration = new EngineConfiguration();
+	 * engineConfiguration.referenceResolutionSize = Vector2.create(640, 360);
+	 * const engine = new Engine(engineConfiguration);
+	 * engine.run(new MainScene());
+	 */
+	setAlphaOutput(isAlphaOutputEnabled, backgroundAlpha = 0) {
+		this.#isAlphaOutputEnabled = isAlphaOutputEnabled === true;
+		this.#backgroundAlpha = System.Math.min(1, System.Math.max(0, backgroundAlpha));
+	}
+
+	//==============================================================================
+	// 알파 출력을 켰는지 반환.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 장면의 알파를 나르면 true. (기본 false)
+	 */
+	isAlphaOutputEnabled() {
+		return this.#isAlphaOutputEnabled;
+	}
+
+	//==============================================================================
+	// 알파 출력의 바탕 알파 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 바탕의 알파. (0 ~ 1, 기본 0, 알파 출력을 켰을 때만 쓴다)
+	 */
+	getBackgroundAlpha() {
+		return this.#backgroundAlpha;
 	}
 
 	//==============================================================================
@@ -1663,23 +1935,20 @@ export class PostProcessStack {
 		const finishTexture = finishRenderTarget.getColorTexture(0);
 		webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
 		if (this.#isFxaaEnabled) {
-			const fxaaPass = this.#fxaaPass;
+			const fxaaPass = this.readFxaaPass();
 			fxaaPass.useProgram();
 			webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, finishTexture);
 			webGL2RenderingContext.uniform1i(fxaaPass.getUniformLocation("sourceTexture"), 0);
 			webGL2RenderingContext.uniform2f(fxaaPass.getUniformLocation("texelSize"), 1 / width, 1 / height);
 			webGL2RenderingContext.uniform1f(fxaaPass.getUniformLocation("sharpenStrength"), this.#sharpenStrength);
-			fxaaPass.draw();
+			this.drawOutputPass(fxaaPass);
 		}
 		else {
-			if (this.#afterPostProcessCopyPass === null) {
-				this.#afterPostProcessCopyPass = new FullscreenPass(webGL2RenderingContext, AFTER_POST_PROCESS_COPY_FRAGMENT_SHADER);
-			}
-			const copyPass = this.#afterPostProcessCopyPass;
+			const copyPass = this.readAfterPostProcessCopyPass();
 			copyPass.useProgram();
 			webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, finishTexture);
 			webGL2RenderingContext.uniform1i(copyPass.getUniformLocation("sourceTexture"), 0);
-			copyPass.draw();
+			this.drawOutputPass(copyPass);
 		}
 		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, null);
 	}
@@ -2577,7 +2846,7 @@ export class PostProcessStack {
 	}
 
 	//==============================================================================
-	// 이번 합성 프로그램 꺼내기. (톤매핑 곡선과 색 표에 맞는 것, 기본은 생성 때 지은 것, 다른 것은 처음 쓸 때 짓는다)
+	// 이번 합성 프로그램 꺼내기. (톤매핑 곡선과 색 표와 알파 출력에 맞는 것, 기본은 생성 때 지은 것, 다른 것은 처음 쓸 때 짓는다)
 	// - LDR 길은 톤매핑을 하지 않아 곡선을 가르지 않는다.
 	//==============================================================================
 	/**
@@ -2593,13 +2862,17 @@ export class PostProcessStack {
 		if (this.isColorLookupApplied()) {
 			defineList.push("TOON_COLOR_LOOKUP");
 		}
+		if (this.#isAlphaOutputEnabled) {
+			defineList.push(ALPHA_OUTPUT_DEFINE);
+		}
 		if (defineList.length === 0) {
 			return this.#compositePass;
 		}
 		const passKey = defineList.join(" ");
 		let compositePass = this.#compositePassTable.get(passKey);
 		if (compositePass === undefined) {
-			compositePass = new FullscreenPass(this.#webGL2RenderingContext, addColorSpaceDefine(addCompositeDefines(COMPOSITE_FRAGMENT_SHADER, defineList), this.#colorSpace));
+			const compositeSource = this.#isAlphaOutputEnabled ? COMPOSITE_ALPHA_FRAGMENT_SHADER : COMPOSITE_FRAGMENT_SHADER;
+			compositePass = new FullscreenPass(this.#webGL2RenderingContext, addColorSpaceDefine(addCompositeDefines(compositeSource, defineList), this.#colorSpace));
 			this.#compositePassTable.set(passKey, compositePass);
 		}
 		return compositePass;
@@ -3354,10 +3627,11 @@ export class PostProcessStack {
 		if (compositePassKey !== null && !this.#compositePassTable.has(compositePassKey)) {
 			unitList.push("composite");
 		}
-		if (this.#fxaaPass === null && (this.#isFxaaEnabled || isAfterPostProcessDrawn)) {
+		const isAlphaOutputEnabled = this.#isAlphaOutputEnabled;
+		if ((isAlphaOutputEnabled ? this.#fxaaAlphaPass : this.#fxaaPass) === null && (this.#isFxaaEnabled || isAfterPostProcessDrawn)) {
 			unitList.push("fxaa");
 		}
-		if (this.#afterPostProcessCopyPass === null && isAfterPostProcessDrawn && !this.#isFxaaEnabled) {
+		if ((isAlphaOutputEnabled ? this.#afterPostProcessCopyAlphaPass : this.#afterPostProcessCopyPass) === null && isAfterPostProcessDrawn && !this.#isFxaaEnabled) {
 			unitList.push("afterPostProcessCopy");
 		}
 		if (this.#glarePasses === null && this.isGlareDrawn()) {
@@ -3394,6 +3668,9 @@ export class PostProcessStack {
 		if (this.isColorLookupApplied()) {
 			defineList.push("TOON_COLOR_LOOKUP");
 		}
+		if (this.#isAlphaOutputEnabled) {
+			defineList.push(ALPHA_OUTPUT_DEFINE);
+		}
 		return defineList.length > 0 ? defineList.join(" ") : null;
 	}
 
@@ -3421,9 +3698,7 @@ export class PostProcessStack {
 						break;
 					}
 					case "afterPostProcessCopy": {
-						if (this.#afterPostProcessCopyPass === null) {
-							this.#afterPostProcessCopyPass = new FullscreenPass(this.#webGL2RenderingContext, AFTER_POST_PROCESS_COPY_FRAGMENT_SHADER);
-						}
+						this.readAfterPostProcessCopyPass();
 						break;
 					}
 					case "glare": {
@@ -3501,6 +3776,10 @@ export class PostProcessStack {
 			this.#fxaaPass.destroy();
 			this.#fxaaPass = null;
 		}
+		if (this.#fxaaAlphaPass !== null) {
+			this.#fxaaAlphaPass.destroy();
+			this.#fxaaAlphaPass = null;
+		}
 		if (this.#finishRenderTarget !== null) {
 			this.#finishRenderTarget.destroy();
 			this.#finishRenderTarget = null;
@@ -3519,6 +3798,10 @@ export class PostProcessStack {
 		if (this.#afterPostProcessCopyPass !== null) {
 			this.#afterPostProcessCopyPass.destroy();
 			this.#afterPostProcessCopyPass = null;
+		}
+		if (this.#afterPostProcessCopyAlphaPass !== null) {
+			this.#afterPostProcessCopyAlphaPass.destroy();
+			this.#afterPostProcessCopyAlphaPass = null;
 		}
 		this.#afterPostProcessPassList.length = 0;
 		this.deleteAmbientOcclusionTarget();
