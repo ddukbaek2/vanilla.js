@@ -38,6 +38,7 @@ export { Node } from "./src/base/node.js";
 //==============================================================================
 export { EngineConfiguration, Engine } from "./src/core/engine.js";
 export { ModalDialogKind, ModalDialogResult, ModalDialogHandle } from "./src/core/modaldialog.js";
+export { PlatformService, PlatformServiceError, PlatformServiceErrorKind, PlatformSignInMode, PlatformUser } from "./src/core/platformservice.js";
 export { Asset, AssetType } from "./src/core/asset.js";
 export { TimeManager } from "./src/core/timemanager.js";
 export { ViewScaleMode, ViewManager } from "./src/core/viewmanager.js";

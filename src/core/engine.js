@@ -22,6 +22,7 @@ import { FontAsset } from "../resource/fontasset.js";
 import { PointerCursor } from "./pointercursor.js";
 import { FrameProfilerSection, readFrameProfileTextList } from "./graphic/frameprofiler.js";
 import { QualitySettings, QualityLevel, QualityItem, ScreenMsaaPath } from "./qualitysettings.js";
+import { PlatformService, PlatformServiceError, PlatformServiceErrorKind } from "./platformservice.js";
 
 
 // 최대 FPS 제한에서 제 차례보다 일찍 온 프레임도 처리하는 여유. (밀리초) 주사율의 흔들림 때문에 제 차례보다 조금 일찍 온 프레임을 건너뛰지 않게 한다.
@@ -288,6 +289,8 @@ export class Engine extends Object {
 	/** @private @type { boolean } */ #isCaptureTimeStepFixed; // 찍기 모드라 시간을 프레임마다 1/60 초씩 보내는지. (주소 쿼리 capture)
 	/** @private @type { Array<() => boolean> } */ #engineFrameCallbacks; // 엔진 프레임마다 시간을 올린 바로 뒤 부를 함수 목록. (참을 돌려주면 뺀다, 찍기 모드의 로딩 기다림)
 	/** @private @type { boolean } */ #isExitRequested; // 종료를 요청했는지.
+	/** @private @type { PlatformService | null } */ #platformService; // 플랫폼 서비스. (끼우지 않았으면 null)
+	/** @private @type { number } */ #platformServiceSerial; // 플랫폼 서비스를 끼우거나 뺀 차례 번호. (시작을 기다리는 동안 바뀌었는지 본다)
 	/** @private @type { boolean } */ #isPageHidden; // 페이지가 가려져 있는지.
 	/** @private @type { boolean } */ #isPointerLocked; // 포인터가 실제로 잠겨 있는지. (pointerlockchange 로 안다)
 	/** @private @type { boolean } */ #isPointerLockRequested; // 게임이 잠금을 바라는지. (거절되면 다음 사용자 입력에서 다시 건다, 풀리면 거짓)
@@ -374,6 +377,8 @@ export class Engine extends Object {
 		this.#isCaptureTimeStepFixed = false;
 		this.#engineFrameCallbacks = [];
 		this.#isExitRequested = false;
+		this.#platformService = null;
+		this.#platformServiceSerial = 0;
 		this.#isPageHidden = System.document.visibilityState === "hidden";
 		this.#isPointerLocked = false;
 		this.#isPointerLockRequested = false;
@@ -1383,6 +1388,16 @@ export class Engine extends Object {
     	// this.CanvasContext.imageSmoothingQuality = "high";
 		// this.canvasRenderingContext.canvas.style.textRendering = "optimizeLegibility";
 
+		// 플랫폼 서비스. (출시처 SDK 의 오류가 엔진 루프를 멈추지 않게 한다)
+		if (this.#platformService !== null) {
+			try {
+				this.#platformService.update();
+			}
+			catch (error) {
+				console.error(error);
+			}
+		}
+
 		// 씬 갱신과 그리기.
 		this.#tickAndDrawScenes(graphic, timeDelta, !isModalDialogOpen, frameProfiler);
 		if (frameProfiler !== null) {
@@ -2168,6 +2183,61 @@ export class Engine extends Object {
 		catch (closeError) {
 			// 브라우저가 거부하면 할 수 있는 것이 없다.
 		}
+	}
+
+	//==============================================================================
+	// 플랫폼 서비스 끼우기. (출시처와 기기의 계정, 도전 과제, 클라우드 세이브. 러스트 판 Engine::set_platform_service 와 같다)
+	// - 앞에 끼운 것이 있으면 먼저 끝낸다. 시작에 실패하면 끼우지 않고, 게임은 플랫폼 서비스 없이 그대로 돈다.
+	// - 시작을 기다리는 동안 다른 것을 끼우거나 빼면 이것은 끝내고 cancelled 로 거절한다.
+	//==============================================================================
+	/**
+	 * @param { PlatformService } platformService 끼울 플랫폼 서비스.
+	 * @returns { Promise<void> } 시작했으면 풀린다. 못 했으면 PlatformService.initialize 의 오류로 거절한다.
+	 * @example <caption>직접 지은 플랫폼 서비스 끼우기</caption>
+	 * import { Engine, EngineConfiguration, PlatformService } from "./build/vanilla.js";
+	 *
+	 * class PortalPlatformService extends PlatformService {
+	 * 	getName() {
+	 * 		return "portal";
+	 * 	}
+	 * }
+	 *
+	 * const engine = new Engine(new EngineConfiguration());
+	 * engine.setPlatformService(new PortalPlatformService()).then(() => {
+	 * 	console.log(engine.getPlatformService().getName());
+	 * });
+	 */
+	async setPlatformService(platformService) {
+		this.removePlatformService();
+		const platformServiceSerial = this.#platformServiceSerial;
+		await platformService.initialize();
+		if (platformServiceSerial !== this.#platformServiceSerial) {
+			platformService.shutdown();
+			throw new PlatformServiceError(PlatformServiceErrorKind.cancelled, 0, "setPlatformService");
+		}
+		this.#platformService = platformService;
+	}
+
+	//==============================================================================
+	// 플랫폼 서비스 빼기. (끝내고 버린다, 끼운 것이 없으면 아무것도 하지 않는다)
+	//==============================================================================
+	removePlatformService() {
+		++this.#platformServiceSerial;
+		const platformService = this.#platformService;
+		this.#platformService = null;
+		if (platformService !== null) {
+			platformService.shutdown();
+		}
+	}
+
+	//==============================================================================
+	// 플랫폼 서비스 반환. (러스트 판 Engine::with_platform_service 자리)
+	//==============================================================================
+	/**
+	 * @returns { PlatformService | null } 끼운 플랫폼 서비스. (없으면 null)
+	 */
+	getPlatformService() {
+		return this.#platformService;
 	}
 
 	//==============================================================================

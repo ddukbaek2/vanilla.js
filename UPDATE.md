@@ -2,6 +2,10 @@
 
 # 0.4.4 (다음 판)
 
+## 새 기능
+
+- 플랫폼 서비스: 출시처와 기기의 계정, 도전 과제, 클라우드 세이브를 PlatformService 하나로 쓴다. Engine.setPlatformService, removePlatformService, getPlatformService 로 끼우고 꺼낸다. 하지 않는 일은 PlatformServiceError(kind 는 PlatformServiceErrorKind.notSupported)로 거절한다. 출시처 SDK 를 부르는 하위 클래스는 게임이나 플랫폼 묶음이 짓는다.
+
 ## 고친 것
 
 - 나인 슬라이스(Graphic.drawImageWithNineSlice, drawImageWithImageRectAndNineSlice, Sprite 의 sliced, UIImageView)가 이웃한 조각을 1 화소씩 겹쳐 그려, 비치는 그림의 이음매가 두 번 칠해지던 것을 고쳤다. 이웃한 조각이 같은 경계를 나눠 갖는다. 화면 배율이 어중간해도 틈이 없고, 넓이 없는 조각은 그리지 않는다.
