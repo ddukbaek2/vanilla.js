@@ -49,6 +49,8 @@ const MANIFOLD_TANGENT_MASS = 20;
 const MANIFOLD_TWIST_MASS = 23;
 const MANIFOLD_TANGENT_IMPULSE = 24;
 const MANIFOLD_TWIST_IMPULSE = 26;
+const MANIFOLD_ROLLING_RESISTANCE = 27;
+const MANIFOLD_ROLLING_IMPULSE = 28;
 const MANIFOLD_POINTS = 32;
 // 접점의 칸. (팔 A 3, 팔 B 3, 팔 x 법선 A 3, B 3, 그것에 역관성을 곱한 A 3, B 3)
 const POINT_STRIDE = 24;
@@ -88,6 +90,9 @@ export class Manifold3D extends Object {
 		this.frictionY = 0;
 		this.frictionZ = 0;
 		this.twistImpulse = 0;
+		this.rollingX = 0; // 구름 저항의 각 충격. (월드)
+		this.rollingY = 0;
+		this.rollingZ = 0;
 		this.approachSpeed = 0; // 지난 걸음에 다가오던 속력.
 		this.hitImpulse = 0; // 지난 걸음의 가장 큰 법선 충격.
 	}
@@ -445,6 +450,7 @@ function rotateSolverBody(bodies, offset, vectorX, vectorY, vectorZ) {
  * @param { Manifold3D } manifold
  * @param { number } friction
  * @param { number } restitution
+ * @param { number } rollingResistance 구름 저항의 길이. (계수 x 반지름, 0 이면 없음)
  * @param { Softness } softness
  * @param { BodyData3D } bodyA
  * @param { BodyData3D } bodyB
@@ -452,7 +458,7 @@ function rotateSolverBody(bodies, offset, vectorX, vectorY, vectorZ) {
  * @param { number } offsetA
  * @param { number } offsetB
  */
-export function prepareManifold(constraints, base, manifold, friction, restitution, softness, bodyA, bodyB, bodies, offsetA, offsetB) {
+export function prepareManifold(constraints, base, manifold, friction, restitution, rollingResistance, softness, bodyA, bodyB, bodies, offsetA, offsetB) {
 	const normalX = manifold.normalX;
 	const normalY = manifold.normalY;
 	const normalZ = manifold.normalZ;
@@ -589,6 +595,10 @@ export function prepareManifold(constraints, base, manifold, friction, restituti
 	constraints[base + MANIFOLD_TANGENT_IMPULSE] = manifold.frictionX * tangent1X + manifold.frictionY * tangent1Y + manifold.frictionZ * tangent1Z;
 	constraints[base + MANIFOLD_TANGENT_IMPULSE + 1] = manifold.frictionX * tangent2X + manifold.frictionY * tangent2Y + manifold.frictionZ * tangent2Z;
 	constraints[base + MANIFOLD_TWIST_IMPULSE] = manifold.pointCount > 1 ? manifold.twistImpulse : 0;
+	constraints[base + MANIFOLD_ROLLING_RESISTANCE] = rollingResistance;
+	constraints[base + MANIFOLD_ROLLING_IMPULSE] = rollingResistance > 0 ? manifold.rollingX : 0;
+	constraints[base + MANIFOLD_ROLLING_IMPULSE + 1] = rollingResistance > 0 ? manifold.rollingY : 0;
+	constraints[base + MANIFOLD_ROLLING_IMPULSE + 2] = rollingResistance > 0 ? manifold.rollingZ : 0;
 }
 
 //==============================================================================
@@ -725,6 +735,106 @@ export function warmStartManifold(constraints, base, pointCount, bodies, offsetA
 		crossBY + (anchorBZ * frictionX - anchorBX * frictionZ) + twistImpulse * normalY,
 		crossBZ + (anchorBX * frictionY - anchorBY * frictionX) + twistImpulse * normalZ
 	);
+	if (constraints[base + MANIFOLD_ROLLING_RESISTANCE] > 0) {
+		applySolverAngularImpulse(bodies, offsetA, offsetB, constraints[base + MANIFOLD_ROLLING_IMPULSE], constraints[base + MANIFOLD_ROLLING_IMPULSE + 1], constraints[base + MANIFOLD_ROLLING_IMPULSE + 2]);
+	}
+}
+
+//==============================================================================
+// 두 몸에 각 충격만 주기. (A 에는 거꾸로)
+//==============================================================================
+/**
+ * @param { Float64Array } bodies
+ * @param { number } offsetA
+ * @param { number } offsetB
+ * @param { number } angularX 각 충격.
+ * @param { number } angularY
+ * @param { number } angularZ
+ */
+function applySolverAngularImpulse(bodies, offsetA, offsetB, angularX, angularY, angularZ) {
+	const inertiaA = offsetA + BODY_INVERSE_INERTIA;
+	const inertiaB = offsetB + BODY_INVERSE_INERTIA;
+	bodies[offsetA + 3] -= bodies[inertiaA] * angularX + bodies[inertiaA + 3] * angularY + bodies[inertiaA + 4] * angularZ;
+	bodies[offsetA + 4] -= bodies[inertiaA + 3] * angularX + bodies[inertiaA + 1] * angularY + bodies[inertiaA + 5] * angularZ;
+	bodies[offsetA + 5] -= bodies[inertiaA + 4] * angularX + bodies[inertiaA + 5] * angularY + bodies[inertiaA + 2] * angularZ;
+	bodies[offsetB + 3] += bodies[inertiaB] * angularX + bodies[inertiaB + 3] * angularY + bodies[inertiaB + 4] * angularZ;
+	bodies[offsetB + 4] += bodies[inertiaB + 3] * angularX + bodies[inertiaB + 1] * angularY + bodies[inertiaB + 5] * angularZ;
+	bodies[offsetB + 5] += bodies[inertiaB + 4] * angularX + bodies[inertiaB + 5] * angularY + bodies[inertiaB + 2] * angularZ;
+}
+
+//==============================================================================
+// 구름 저항 풀기. (두 몸의 각속도 차이를 없애되 각 충격의 크기를 저항 x 누르는 충격으로 자른다)
+// - 밀어내기를 푼 뒤에 푼다. (먼저 풀면 겹침을 밀어내는 몫까지 누르는 충격으로 세어 저항이 속력에 따라 커진다)
+// - 각속도 차이를 없애는 각 충격은 두 역관성의 합을 거꾸로 푼 것이다. 회전축을 잠가 거꾸로 풀 수 없으면 도는 방향의 유효 관성으로 푼다.
+//==============================================================================
+/**
+ * @param { Float64Array } constraints
+ * @param { number } base
+ * @param { number } pointCount
+ * @param { Float64Array } bodies
+ * @param { number } offsetA
+ * @param { number } offsetB
+ */
+function solveRollingResistance(constraints, base, pointCount, bodies, offsetA, offsetB) {
+	let totalImpulse = 0;
+	for (let index = 0; index < pointCount; ++index) {
+		totalImpulse += constraints[base + MANIFOLD_POINTS + index * POINT_STRIDE + POINT_IMPULSE];
+	}
+	const inertiaA = offsetA + BODY_INVERSE_INERTIA;
+	const inertiaB = offsetB + BODY_INVERSE_INERTIA;
+	const inverseXX = bodies[inertiaA] + bodies[inertiaB];
+	const inverseYY = bodies[inertiaA + 1] + bodies[inertiaB + 1];
+	const inverseZZ = bodies[inertiaA + 2] + bodies[inertiaB + 2];
+	const inverseXY = bodies[inertiaA + 3] + bodies[inertiaB + 3];
+	const inverseXZ = bodies[inertiaA + 4] + bodies[inertiaB + 4];
+	const inverseYZ = bodies[inertiaA + 5] + bodies[inertiaB + 5];
+	const velocityX = bodies[offsetB + 3] - bodies[offsetA + 3];
+	const velocityY = bodies[offsetB + 4] - bodies[offsetA + 4];
+	const velocityZ = bodies[offsetB + 5] - bodies[offsetA + 5];
+	const cofactorXX = inverseYY * inverseZZ - inverseYZ * inverseYZ;
+	const cofactorXY = inverseXZ * inverseYZ - inverseXY * inverseZZ;
+	const cofactorXZ = inverseXY * inverseYZ - inverseXZ * inverseYY;
+	const determinant = inverseXX * cofactorXX + inverseXY * cofactorXY + inverseXZ * cofactorXZ;
+	let stopX = 0;
+	let stopY = 0;
+	let stopZ = 0;
+	if (determinant > 0) {
+		const cofactorYY = inverseXX * inverseZZ - inverseXZ * inverseXZ;
+		const cofactorYZ = inverseXY * inverseXZ - inverseXX * inverseYZ;
+		const cofactorZZ = inverseXX * inverseYY - inverseXY * inverseXY;
+		const inverseDeterminant = 1 / determinant;
+		stopX = inverseDeterminant * (cofactorXX * velocityX + cofactorXY * velocityY + cofactorXZ * velocityZ);
+		stopY = inverseDeterminant * (cofactorXY * velocityX + cofactorYY * velocityY + cofactorYZ * velocityZ);
+		stopZ = inverseDeterminant * (cofactorXZ * velocityX + cofactorYZ * velocityY + cofactorZZ * velocityZ);
+	}
+	else {
+		const changeX = inverseXX * velocityX + inverseXY * velocityY + inverseXZ * velocityZ;
+		const changeY = inverseXY * velocityX + inverseYY * velocityY + inverseYZ * velocityZ;
+		const changeZ = inverseXZ * velocityX + inverseYZ * velocityY + inverseZZ * velocityZ;
+		const denominator = velocityX * changeX + velocityY * changeY + velocityZ * changeZ;
+		const scale = denominator > 0 ? (velocityX * velocityX + velocityY * velocityY + velocityZ * velocityZ) / denominator : 0;
+		stopX = scale * velocityX;
+		stopY = scale * velocityY;
+		stopZ = scale * velocityZ;
+	}
+	const oldX = constraints[base + MANIFOLD_ROLLING_IMPULSE];
+	const oldY = constraints[base + MANIFOLD_ROLLING_IMPULSE + 1];
+	const oldZ = constraints[base + MANIFOLD_ROLLING_IMPULSE + 2];
+	let newX = oldX - stopX;
+	let newY = oldY - stopY;
+	let newZ = oldZ - stopZ;
+	const maximumImpulse = constraints[base + MANIFOLD_ROLLING_RESISTANCE] * totalImpulse;
+	const lengthSquared = newX * newX + newY * newY + newZ * newZ;
+	if (lengthSquared > maximumImpulse * maximumImpulse) {
+		const ratio = maximumImpulse / System.Math.sqrt(lengthSquared);
+		newX = newX * ratio;
+		newY = newY * ratio;
+		newZ = newZ * ratio;
+	}
+	constraints[base + MANIFOLD_ROLLING_IMPULSE] = newX;
+	constraints[base + MANIFOLD_ROLLING_IMPULSE + 1] = newY;
+	constraints[base + MANIFOLD_ROLLING_IMPULSE + 2] = newZ;
+	applySolverAngularImpulse(bodies, offsetA, offsetB, newX - oldX, newY - oldY, newZ - oldZ);
 }
 
 //==============================================================================
@@ -929,6 +1039,9 @@ export function solveManifold(constraints, base, pointCount, bodies, offsetA, of
 	bodies[offsetB + 3] = angularBX;
 	bodies[offsetB + 4] = angularBY;
 	bodies[offsetB + 5] = angularBZ;
+	if (constraints[base + MANIFOLD_ROLLING_RESISTANCE] > 0) {
+		solveRollingResistance(constraints, base, pointCount, bodies, offsetA, offsetB);
+	}
 }
 
 //==============================================================================
@@ -999,6 +1112,9 @@ export function storeManifoldImpulses(constraints, base, manifold) {
 	manifold.frictionY = tangentImpulse1 * constraints[base + MANIFOLD_TANGENT1 + 1] + tangentImpulse2 * constraints[base + MANIFOLD_TANGENT2 + 1];
 	manifold.frictionZ = tangentImpulse1 * constraints[base + MANIFOLD_TANGENT1 + 2] + tangentImpulse2 * constraints[base + MANIFOLD_TANGENT2 + 2];
 	manifold.twistImpulse = constraints[base + MANIFOLD_TWIST_IMPULSE];
+	manifold.rollingX = constraints[base + MANIFOLD_ROLLING_IMPULSE];
+	manifold.rollingY = constraints[base + MANIFOLD_ROLLING_IMPULSE + 1];
+	manifold.rollingZ = constraints[base + MANIFOLD_ROLLING_IMPULSE + 2];
 	manifold.approachSpeed = 0;
 	manifold.hitImpulse = 0;
 	for (let index = 0; index < manifold.pointCount; ++index) {

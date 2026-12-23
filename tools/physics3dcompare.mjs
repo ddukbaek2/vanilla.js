@@ -5,6 +5,7 @@
 //         node tools/physics3dcompare.mjs --check <파일>       파일과 견준다. 다르면 첫 다른 줄을 찍고 끝 코드 1.
 // - 장면: 물결치는 메시 땅과 높이판, 상자 벽, 공과 캡슐과 다면체 비, 합친 몸, 관성이 다른 몸, 센서, 운동학 발판, 총알과 얇은 벽, 축 잠금,
 //   이음매 여섯 가지(사슬, 용수철 추, 문, 서랍, 고정, 수레), 걷고 뛰는 캐릭터 넷, 충격과 순간 이동과 없애기.
+//   마지막에 구름 저항이 다른 공과 캡슐이 평지, 비탈, 메시를 구르는 작은 장면을 하나 더 돌린다.
 //   400 걸음(1/60 초, 하위 걸음 4) 동안 걸음마다 사건 수를 적고, 50 걸음마다 질의(광선, 쓸기, 겹침, 가장 가까운 점)와 접점 수를 적고,
 //   끝에 다면체 자료와 몸마다 자리, 돌림, 속도, 확인용 선분의 합을 f64 비트(16 진수)로 적는다.
 // - 러스트 쪽은 src/experimental/physics3d/tests.rs 의 같은 장면이 이 파일과 견준다. (cargo test)
@@ -377,7 +378,69 @@ export function runComparisonScene() {
 	lineList.push("lines " + debugLineList.length + " " + toBits(sumX) + " " + toBits(sumY) + " " + toBits(sumZ));
 	const tree = world.getBroadPhaseTree();
 	lineList.push("tree " + tree.getProxyCount() + " " + tree.getHeight() + " " + toBits(tree.getAreaRatio()));
+	runRollingScene(lineList);
 	return lineList.join("\n") + "\n";
+}
+
+//==============================================================================
+// 구름 저항 장면. (저항이 다른 공과 캡슐이 평지와 비탈과 물결치는 메시를 구르고, 하나는 회전축을 잠근다)
+//==============================================================================
+function runRollingScene(lineList) {
+	const world = new E.PhysicsWorld3D(new E.WorldDefinition3D(1));
+	const groundId = world.createBody(new E.BodyDefinition3D());
+	world.createShape(groundId, new E.ShapeDefinition3D(), E.Box3D.makeOffsetBox(12, 0.5, 12, Vector3.create(0, -0.5, 0), Quaternion.identity()));
+	const rampDefinition = new E.BodyDefinition3D();
+	rampDefinition.position = Vector3.create(16, 1, 0);
+	rampDefinition.rotation = E.PhysicsMath3D.computeRotation(Vector3.create(0, 0, 1), 0.2);
+	const rampId = world.createBody(rampDefinition);
+	const rampShapeDefinition = new E.ShapeDefinition3D();
+	rampShapeDefinition.rollingResistance = 0.05;
+	world.createShape(rampId, rampShapeDefinition, E.Box3D.makeBox(5, 0.5, 12));
+	const positions = [];
+	const indices = [];
+	for (let row = 0; row <= 12; ++row) {
+		for (let column = 0; column <= 12; ++column) {
+			positions.push(column - 24, 0.25 * ((row * 5 + column * 3) % 4) / 4, row * 2 - 12);
+			if (row < 12 && column < 12) {
+				const first = row * 13 + column;
+				indices.push(first, first + 13, first + 14, first, first + 14, first + 1);
+			}
+		}
+	}
+	world.createShape(groundId, new E.ShapeDefinition3D(), E.TriangleMesh3D.create(positions, indices));
+	const bodyIdList = [];
+	for (let index = 0; index < 24; ++index) {
+		const shapeDefinition = new E.ShapeDefinition3D();
+		shapeDefinition.rollingResistance = [0, 0.02, 0.08, 0.3][index % 4];
+		const radius = 0.25 + 0.05 * (index % 3);
+		const isCapsule = index % 5 === 2;
+		const position = Vector3.create([-18, -2, 15][index % 3] + 0.3 * (index % 7), [1, radius, 2.4][index % 3], index - 11.5);
+		const geometry = isCapsule ? E.Capsule3D.create(Vector3.create(0, 0, -0.3), Vector3.create(0, 0.1, 0.3), radius) : E.Sphere3D.create(Vector3.create(0, 0, 0), radius);
+		const bodyDefinition = new E.BodyDefinition3D();
+		bodyDefinition.type = E.BodyType3D.dynamic;
+		bodyDefinition.position = position;
+		bodyDefinition.linearVelocity = Vector3.create(1.5 - 0.2 * (index % 6), 0, 0.3 * (index % 4));
+		bodyDefinition.angularVelocity = Vector3.create(0.5 * (index % 3), 2 - 0.4 * (index % 5), -3);
+		if (index % 8 === 5) {
+			bodyDefinition.motionLocks = E.MotionLock3D.rotationX | E.MotionLock3D.rotationY;
+		}
+		const bodyId = world.createBody(bodyDefinition);
+		world.createShape(bodyId, shapeDefinition, geometry);
+		bodyIdList.push(bodyId);
+	}
+	for (let stepIndex = 0; stepIndex < 300; ++stepIndex) {
+		world.step(1 / 60, 4);
+		if (stepIndex === 150) {
+			world.getShape(world.getBody(bodyIdList[1]).getShapeIds()[0]).setRollingResistance(0.5);
+		}
+		if (stepIndex % 100 !== 99) {
+			continue;
+		}
+		for (const bodyId of bodyIdList) {
+			const body = world.getBody(bodyId);
+			lineList.push("roll " + stepIndex + " " + bodyId.getIndex() + " " + vectorBits(body.getPosition()) + " " + vectorBits(body.getLinearVelocity()) + " " + vectorBits(body.getAngularVelocity()) + " " + (body.isAwake() ? 1 : 0));
+		}
+	}
 }
 
 //==============================================================================

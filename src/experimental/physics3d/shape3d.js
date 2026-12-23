@@ -152,6 +152,7 @@ export class ShapeDefinition3D extends Object {
 	/** @type { number } */ density; // 밀도. (부피당 질량, 기본 1)
 	/** @type { number } */ friction; // 마찰 계수. (기본 0.6, 두 모양의 값은 곱의 제곱근으로 섞는다)
 	/** @type { number } */ restitution; // 반발 계수. (기본 0, 두 모양의 값은 큰 쪽을 쓴다)
+	/** @type { number } */ rollingResistance; // 구름 저항. (보통 0 ~ 1, 기본 0 이면 구르는 공과 캡슐이 평지에서 멈추지 않는다. 두 모양의 값은 큰 쪽을 쓰고, 버티는 돌림힘의 한도는 이 값 x 두 모양의 반지름 가운데 큰 것 x 누르는 힘이다. 반지름은 공과 캡슐만 있다)
 	/** @type { CollisionFilter3D } */ filter; // 충돌 거르기.
 	/** @type { boolean } */ isSensor; // 센서인지. (부딪히지 않고 겹침 사건만 낸다, 기본 거짓)
 	/** @type { boolean } */ enableSensorEvents; // 센서에 들어가고 나갈 때 사건을 낼지. (기본 참)
@@ -160,7 +161,7 @@ export class ShapeDefinition3D extends Object {
 	/** @type { any } */ userData; // 사용자 값.
 
 	//==============================================================================
-	// 생성. (밀도 1, 마찰 0.6, 반발 0)
+	// 생성. (밀도 1, 마찰 0.6, 반발 0, 구름 저항 0)
 	//==============================================================================
 	/**
 	 * @constructor
@@ -170,6 +171,7 @@ export class ShapeDefinition3D extends Object {
 		this.density = 1;
 		this.friction = 0.6;
 		this.restitution = 0;
+		this.rollingResistance = 0;
 		this.filter = new CollisionFilter3D();
 		this.isSensor = false;
 		this.enableSensorEvents = true;
@@ -206,6 +208,7 @@ export class ShapeData3D extends Object {
 		this.density = 1;
 		this.friction = 0.6;
 		this.restitution = 0;
+		this.rollingResistance = 0;
 		this.categoryBits = 1;
 		this.maskBits = 0xffffffff;
 		this.groupIndex = 0;
@@ -369,6 +372,46 @@ export class Shape3D extends Object {
 	getRestitution() {
 		const data = this.getData();
 		return data.restitution;
+	}
+
+	//==============================================================================
+	// 구름 저항 설정. (다음 걸음부터)
+	//==============================================================================
+	/**
+	 * @param { number } rollingResistance 구름 저항. (0 이상, 보통 0 ~ 1, 공과 캡슐이 닿은 짝에만 걸린다)
+	 * @example <caption>평지에서 멈추는 공</caption>
+	 * import { Vector3, Quaternion } from "./import.js";
+	 * import * as Experimental from "./src/experimental/experimental.js";
+	 *
+	 * const world = new Experimental.PhysicsWorld3D(new Experimental.WorldDefinition3D(1));
+	 * const groundId = world.createBody(new Experimental.BodyDefinition3D());
+	 * world.createShape(groundId, new Experimental.ShapeDefinition3D(), Experimental.Box3D.makeOffsetBox(20, 0.5, 20, Vector3.create(0, -0.5, 0), Quaternion.identity()));
+	 * const bodyDefinition = new Experimental.BodyDefinition3D();
+	 * bodyDefinition.type = Experimental.BodyType3D.dynamic;
+	 * bodyDefinition.position = Vector3.create(0, 0.5, 0);
+	 * bodyDefinition.linearVelocity = Vector3.create(2, 0, 0);
+	 * const ballId = world.createBody(bodyDefinition);
+	 * const shapeId = world.createShape(ballId, new Experimental.ShapeDefinition3D(), Experimental.Sphere3D.create(Vector3.zero(), 0.5));
+	 * world.getShape(shapeId).setRollingResistance(0.1);
+	 * for (let stepIndex = 0; stepIndex < 300; ++stepIndex) {
+	 * 	world.step(1 / 60, 4);
+	 * }
+	 * console.log(world.getBody(ballId).getLinearVelocity().length() < 0.001);
+	 */
+	setRollingResistance(rollingResistance) {
+		const data = this.getData();
+		data.rollingResistance = System.Math.max(0, rollingResistance);
+	}
+
+	//==============================================================================
+	// 구름 저항 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 구름 저항.
+	 */
+	getRollingResistance() {
+		const data = this.getData();
+		return data.rollingResistance;
 	}
 
 	//==============================================================================

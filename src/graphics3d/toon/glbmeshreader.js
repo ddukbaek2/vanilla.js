@@ -3,6 +3,7 @@
 //==============================================================================
 const System = globalThis;
 import { Matrix4 } from "../../base/matrix4.js";
+import { CUBIC_SPLINE_GROUP_COUNT, sampleCubicSpline } from "../cubicspline.js";
 import { MeshBuilder } from "./meshbuilder.js";
 import { ColorSpace, readColorSpace, readEngineColorSpace } from "../../core/graphic/colorspace.js";
 
@@ -962,7 +963,7 @@ function readSkeleton(json, binaryBuffer) {
 			const times = readFloatAccessor(json, binaryBuffer, sampler.input);
 			const values = readFloatAccessor(json, binaryBuffer, sampler.output);
 			duration = System.Math.max(duration, times[times.length - 1]);
-			channels.push({ nodeIndex: channel.target.node, path: channel.target.path, times: times, values: values, isStep: sampler.interpolation === "STEP" });
+			channels.push({ nodeIndex: channel.target.node, path: channel.target.path, times: times, values: values, isStep: sampler.interpolation === "STEP", isCubicSpline: sampler.interpolation === "CUBICSPLINE" });
 		}
 		const extras = animation.extras !== undefined && animation.extras !== null ? animation.extras : {};
 		animations[animation.name] = { duration: duration, channels: channels, extras: extras };
@@ -1374,10 +1375,10 @@ export function readGlbNodeInfos(arrayBuffer) {
 }
 
 //==============================================================================
-// 움직임의 한 갈래를 그 시각에서 읽기. (LINEAR 는 사이를 섞고 돌림은 사원수를 정규화해 섞음, STEP 은 앞 키)
+// 움직임의 한 갈래를 그 시각에서 읽기. (LINEAR 는 사이를 섞고 돌림은 사원수를 정규화해 섞음, STEP 은 앞 키, CUBICSPLINE 은 접선을 쓰는 에르미트)
 //==============================================================================
 /**
- * @param { object } channel { times, values, path, isStep }
+ * @param { object } channel { times, values, path, isStep, isCubicSpline }
  * @param { number } time - 움직임 안의 시각. (초)
  * @returns { Array<number> } 그 시각의 값. (돌림은 사원수 4, 자리와 크기는 3)
  */
@@ -1385,12 +1386,15 @@ function sampleChannel(channel, time) {
 	const times = channel.times;
 	const componentCount = channel.path === "rotation" ? 4 : 3;
 	const values = channel.values;
+	// CUBICSPLINE 은 키마다 들어오는 접선, 값, 나가는 접선이다. (값은 둘째 묶음)
+	const keyStride = channel.isCubicSpline ? componentCount * CUBIC_SPLINE_GROUP_COUNT : componentCount;
+	const valueOffset = channel.isCubicSpline ? componentCount : 0;
 	if (time <= times[0] || times.length === 1) {
-		return System.Array.from(values.slice(0, componentCount));
+		return System.Array.from(values.slice(valueOffset, valueOffset + componentCount));
 	}
 	const lastIndex = times.length - 1;
 	if (time >= times[lastIndex]) {
-		return System.Array.from(values.slice(lastIndex * componentCount, lastIndex * componentCount + componentCount));
+		return System.Array.from(values.slice(lastIndex * keyStride + valueOffset, lastIndex * keyStride + valueOffset + componentCount));
 	}
 	let keyIndex = 0;
 	while (keyIndex < lastIndex - 1 && times[keyIndex + 1] <= time) {
@@ -1403,6 +1407,13 @@ function sampleChannel(channel, time) {
 	}
 	const ratio = (time - times[keyIndex]) / (times[keyIndex + 1] - times[keyIndex]);
 	const result = [];
+	if (channel.isCubicSpline) {
+		for (let componentIndex = 0; componentIndex < componentCount; ++componentIndex) {
+			result.push(sampleCubicSpline(values, keyIndex, keyIndex + 1, componentCount, componentIndex, times[keyIndex + 1] - times[keyIndex], ratio));
+		}
+		const length = componentCount === 4 ? System.Math.hypot(result[0], result[1], result[2], result[3]) : 0;
+		return length > 0 ? result.map((value) => value / length) : result;
+	}
 	// 사원수는 가까운 쪽으로 섞는다. (q 와 -q 는 같은 돌림)
 	let sign = 1;
 	if (componentCount === 4) {
@@ -1533,7 +1544,8 @@ export function readAnimationSwing(skeleton, animationName, nodeIndex) {
 			continue;
 		}
 		const values = channel.values;
-		for (let offset = 0; offset + 4 <= values.length; offset += 4) {
+		const keyStride = channel.isCubicSpline ? 4 * CUBIC_SPLINE_GROUP_COUNT : 4;
+		for (let offset = channel.isCubicSpline ? 4 : 0; offset + 4 <= values.length; offset += keyStride) {
 			let dot = 0;
 			for (let componentIndex = 0; componentIndex < 4; ++componentIndex) {
 				dot += values[offset + componentIndex] * restRotation[componentIndex];

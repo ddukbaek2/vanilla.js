@@ -5,6 +5,7 @@ const System = globalThis;
 import { Object } from "../base/object.js";
 import { Matrix4 } from "../base/matrix4.js";
 import { Quaternion } from "../base/quaternion.js";
+import { CUBIC_SPLINE_GROUP_COUNT, sampleCubicSpline } from "./cubicspline.js";
 import { FbxLoader } from "./fbxloader.js";
 import { LitMaterial } from "./litmaterial.js";
 import { SkinnedModelAsset } from "./skinnedmodelasset.js";
@@ -69,6 +70,9 @@ const MORPH_TEXTURE_WIDTH = 2048;
 
 // glTF 애니메이션 채널 경로. (이 밖의 경로는 버린다)
 const ANIMATION_PATH_SET = new System.Set(["translation", "rotation", "scale", "weights"]);
+
+// glTF 애니메이션 보간 종류. (적히지 않았거나 이 밖의 것은 명세의 기본값 LINEAR 로 본다)
+const ANIMATION_INTERPOLATION_SET = new System.Set(["LINEAR", "STEP", "CUBICSPLINE"]);
 
 // 드로어블당 모프 타깃 최대 개수. (셰이더 유니폼 배열 크기와 일치)
 export const MORPH_TARGET_MAXIMUM = 96;
@@ -274,10 +278,10 @@ function convertFbxAnimationChannels(sceneData, fbxAnimation, resolveNodeIndex) 
 				quaternionValues[keyIndex * 4 + 2] = rotationQuaternion.z;
 				quaternionValues[keyIndex * 4 + 3] = rotationQuaternion.w;
 			}
-			channels.push({ nodeIndex: targetNodeIndex, path: fbxChannel.path, times: fbxChannel.times, values: quaternionValues, cursor: 0 });
+			channels.push({ nodeIndex: targetNodeIndex, path: fbxChannel.path, times: fbxChannel.times, values: quaternionValues, interpolation: "LINEAR", cursor: 0 });
 		}
 		else {
-			channels.push({ nodeIndex: targetNodeIndex, path: fbxChannel.path, times: fbxChannel.times, values: fbxChannel.values, cursor: 0 });
+			channels.push({ nodeIndex: targetNodeIndex, path: fbxChannel.path, times: fbxChannel.times, values: fbxChannel.values, interpolation: "LINEAR", cursor: 0 });
 		}
 	}
 	return channels;
@@ -1129,6 +1133,7 @@ export class SkinnedModel extends Object {
 					path: target.path,
 					times: times,
 					values: values,
+					interpolation: ANIMATION_INTERPOLATION_SET.has(sampler.interpolation) ? sampler.interpolation : "LINEAR",
 					cursor: 0,
 				});
 			}
@@ -2168,6 +2173,7 @@ export class SkinnedModel extends Object {
 
 	//==============================================================================
 	// 애니메이션 샘플링. (현재 노드 포즈에 가중 블렌딩)
+	// - 키 사이는 채널의 interpolation 대로다. LINEAR 는 선형(회전은 구면 선형), STEP 은 앞 키의 값, CUBICSPLINE 은 접선을 쓰는 에르미트(회전은 셈한 뒤 정규화)다.
 	//==============================================================================
 	/**
 	 * @param { object } animation 애니메이션 클립. ({ name, duration, channels })
@@ -2192,10 +2198,20 @@ export class SkinnedModel extends Object {
 			while (channel.cursor < keyCount - 2 && times[channel.cursor + 1] < loopedTime) {
 				channel.cursor += 1;
 			}
-			const frameIndex = channel.cursor;
-			const nextIndex = System.Math.min(frameIndex + 1, keyCount - 1);
+			let frameIndex = channel.cursor;
+			let nextIndex = System.Math.min(frameIndex + 1, keyCount - 1);
 			const spanDuration = times[nextIndex] - times[frameIndex];
-			const factor = spanDuration > 0 ? System.Math.max(0, System.Math.min(1, (loopedTime - times[frameIndex]) / spanDuration)) : 0;
+			let factor = spanDuration > 0 ? System.Math.max(0, System.Math.min(1, (loopedTime - times[frameIndex]) / spanDuration)) : 0;
+			if (channel.interpolation === "STEP") {
+				// 다음 키의 시각부터는 다음 키, 그 앞은 앞 키의 값 그대로.
+				frameIndex = loopedTime >= times[nextIndex] ? nextIndex : frameIndex;
+				nextIndex = frameIndex;
+				factor = 0;
+			}
+			if (channel.interpolation === "CUBICSPLINE") {
+				this.#applyCubicSplineChannel(channel, node, frameIndex, nextIndex, spanDuration, factor, blendWeight);
+				continue;
+			}
 
 			if (channel.path === "rotation") {
 				const baseOffset = frameIndex * 4;
@@ -2236,6 +2252,48 @@ export class SkinnedModel extends Object {
 						const sampledValue = fromValue + (toValue - fromValue) * factor;
 						drawable.morphWeights[targetIndex] = drawable.morphWeights[targetIndex] + (sampledValue - drawable.morphWeights[targetIndex]) * blendWeight;
 					}
+				}
+			}
+		}
+	}
+
+	//==============================================================================
+	// CUBICSPLINE 채널 하나를 지금 포즈에 섞기. (키 값이 모자란 채널은 건너뛴다)
+	//==============================================================================
+	#applyCubicSplineChannel(channel, node, frameIndex, nextIndex, spanDuration, factor, blendWeight) {
+		const values = channel.values;
+		const keyLimit = (nextIndex + 1) * CUBIC_SPLINE_GROUP_COUNT;
+		if (channel.path === "rotation") {
+			if (keyLimit * 4 > values.length) {
+				return;
+			}
+			const sampledRotation = Quaternion.create(
+				sampleCubicSpline(values, frameIndex, nextIndex, 4, 0, spanDuration, factor),
+				sampleCubicSpline(values, frameIndex, nextIndex, 4, 1, spanDuration, factor),
+				sampleCubicSpline(values, frameIndex, nextIndex, 4, 2, spanDuration, factor),
+				sampleCubicSpline(values, frameIndex, nextIndex, 4, 3, spanDuration, factor)
+			).normalize();
+			node.currentRotation = blendWeight >= 1 ? sampledRotation : Quaternion.slerp(node.currentRotation, sampledRotation, blendWeight);
+		}
+		else if (channel.path === "translation" || channel.path === "scale") {
+			if (keyLimit * 3 > values.length) {
+				return;
+			}
+			const targetArray = channel.path === "translation" ? node.currentTranslation : node.currentScale;
+			for (let componentIndex = 0; componentIndex < 3; ++componentIndex) {
+				const sampledValue = sampleCubicSpline(values, frameIndex, nextIndex, 3, componentIndex, spanDuration, factor);
+				targetArray[componentIndex] = targetArray[componentIndex] + (sampledValue - targetArray[componentIndex]) * blendWeight;
+			}
+		}
+		else if (channel.path === "weights") {
+			for (const drawable of this.#drawableList) {
+				const targetCount = drawable.morphWeights.length;
+				if (drawable.nodeIndex !== channel.nodeIndex || keyLimit * targetCount > values.length) {
+					continue;
+				}
+				for (let targetIndex = 0; targetIndex < targetCount; ++targetIndex) {
+					const sampledValue = sampleCubicSpline(values, frameIndex, nextIndex, targetCount, targetIndex, spanDuration, factor);
+					drawable.morphWeights[targetIndex] = drawable.morphWeights[targetIndex] + (sampledValue - drawable.morphWeights[targetIndex]) * blendWeight;
 				}
 			}
 		}
@@ -2507,7 +2565,7 @@ export class SkinnedModel extends Object {
 	// 애니메이션 클립 목록 반환.
 	//==============================================================================
 	/**
-	 * @returns { object[] } 애니메이션 클립 목록. ({ name, duration, channels })
+	 * @returns { object[] } 애니메이션 클립 목록. ({ name, duration, channels }, 채널은 { nodeIndex, path, times, values, interpolation, cursor }, interpolation 은 glTF 의 "LINEAR", "STEP", "CUBICSPLINE" 이고 CUBICSPLINE 의 values 는 키마다 들어오는 접선, 값, 나가는 접선)
 	 */
 	getAnimationList() {
 		return this.#animationList;

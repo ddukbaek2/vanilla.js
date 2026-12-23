@@ -901,6 +901,7 @@ export class PhysicsWorld3D extends Object {
 		data.density = System.Math.max(0, shapeDefinition.density);
 		data.friction = System.Math.max(0, shapeDefinition.friction);
 		data.restitution = System.Math.max(0, shapeDefinition.restitution);
+		data.rollingResistance = System.Math.max(0, shapeDefinition.rollingResistance);
 		data.categoryBits = shapeDefinition.filter.categoryBits >>> 0;
 		data.maskBits = shapeDefinition.filter.maskBits >>> 0;
 		data.groupIndex = shapeDefinition.filter.groupIndex;
@@ -2197,6 +2198,7 @@ export class PhysicsWorld3D extends Object {
 			const shapeB = state.shapeDataList[contact.shapeIndexB];
 			const friction = System.Math.sqrt(shapeA.friction * shapeB.friction);
 			const restitution = System.Math.max(shapeA.restitution, shapeB.restitution);
+			const rollingResistance = calculateRollingResistance(shapeA, shapeB);
 			const softness = bodyA.inverseMass === 0 || bodyB.inverseMass === 0 ? context.staticSoftness : context.contactSoftness;
 			const offsetA = (bodyA.solverIndex + 1) * BODY_STRIDE;
 			const offsetB = (bodyB.solverIndex + 1) * BODY_STRIDE;
@@ -2206,7 +2208,7 @@ export class PhysicsWorld3D extends Object {
 				state.constraintBodies[constraint * 2] = offsetA;
 				state.constraintBodies[constraint * 2 + 1] = offsetB;
 				state.constraintPointCounts[constraint] = manifold.pointCount;
-				prepareManifold(state.constraints, constraint * MANIFOLD_STRIDE, manifold, friction, restitution, softness, bodyA, bodyB, state.solverBodies, offsetA, offsetB);
+				prepareManifold(state.constraints, constraint * MANIFOLD_STRIDE, manifold, friction, restitution, rollingResistance, softness, bodyA, bodyB, state.solverBodies, offsetA, offsetB);
 			}
 		}
 	}
@@ -3014,6 +3016,24 @@ function placeSweptBody(data, sweep, fraction) {
 }
 
 //==============================================================================
+// 두 모양의 구름 저항 길이. (두 계수 가운데 큰 것 x 두 반지름 가운데 큰 것, 안에서 쓴다. 반지름은 공과 캡슐만 있고, 이 길이에 누르는 힘을 곱한 것이 버티는 돌림힘의 한도다)
+//==============================================================================
+/**
+ * @param { ShapeData3D } shapeA
+ * @param { ShapeData3D } shapeB
+ * @returns { number }
+ */
+function calculateRollingResistance(shapeA, shapeB) {
+	const rollingResistance = System.Math.max(shapeA.rollingResistance, shapeB.rollingResistance);
+	if (!(rollingResistance > 0)) {
+		return 0;
+	}
+	const radiusA = shapeA.type === ShapeType3D.sphere || shapeA.type === ShapeType3D.capsule ? shapeA.worldShape.radius : 0;
+	const radiusB = shapeB.type === ShapeType3D.sphere || shapeB.type === ShapeType3D.capsule ? shapeB.worldShape.radius : 0;
+	return rollingResistance * System.Math.max(radiusA, radiusB);
+}
+
+//==============================================================================
 // 닿음에 매니폴드 하나 더하고 고른 접점을 적기. (안에서 쓴다)
 //==============================================================================
 /**
@@ -3041,6 +3061,9 @@ function appendManifold(contact, bodyB, normalX, normalY, normalZ, points, base,
 	manifold.frictionY = 0;
 	manifold.frictionZ = 0;
 	manifold.twistImpulse = 0;
+	manifold.rollingX = 0;
+	manifold.rollingY = 0;
+	manifold.rollingZ = 0;
 	for (let index = 0; index < count; ++index) {
 		const source = base + selected[index] * CONTACT_POINT_STRIDE;
 		manifold.points[index * 3] = points[source];
@@ -3142,6 +3165,9 @@ function matchManifold(manifold, oldManifolds, oldManifoldCount, maximumDistance
 	manifold.frictionY = old.frictionY;
 	manifold.frictionZ = old.frictionZ;
 	manifold.twistImpulse = old.twistImpulse;
+	manifold.rollingX = old.rollingX;
+	manifold.rollingY = old.rollingY;
+	manifold.rollingZ = old.rollingZ;
 	let usedBits = 0;
 	let unmatchedBits = 0;
 	for (let index = 0; index < manifold.pointCount; ++index) {

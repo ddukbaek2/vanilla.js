@@ -443,6 +443,71 @@ test("meshroll", () => {
 	check(isOutList.filter((isOut) => isOut).length <= 3, "땅 밖으로 나간 몸 " + isOutList.filter((isOut) => isOut).length);
 });
 
+// 구름 저항: 구르는 공은 저항 x 중력 / 1.4 로 느려져 멈추고, 기본(0)은 멈추지 않는다.
+test("rolling", () => {
+	const speed = 2;
+	const radius = 0.5;
+	const resistance = 0.05;
+	const rollBall = (shape, groundShape, stepCount) => {
+		const world = createWorld();
+		createGround(world, groundShape);
+		const ball = createBody(world, E.BodyType3D.dynamic, vector(0, radius, 0), E.Sphere3D.create(vector(0, 0, 0), radius), { linearVelocity: vector(speed, 0, 0), angularVelocity: vector(0, 0, -speed / radius), shape });
+		for (let index = 0; index < stepCount; ++index) {
+			world.step(STEP, 4);
+		}
+		return ball.body;
+	};
+	const freeBall = rollBall({}, {}, 600);
+	check(freeBall.getLinearVelocity().x > 1.98 && freeBall.isAwake(), "저항이 없으면 계속 구름 " + freeBall.getLinearVelocity().x);
+	const deceleration = resistance * 10 / 1.4;
+	const slowBall = rollBall({ rollingResistance: resistance }, {}, 180);
+	checkNear(slowBall.getLinearVelocity().x, speed - deceleration * 3, 0.02, "느려진 속력");
+	checkNear(slowBall.getAngularVelocity().z, -slowBall.getLinearVelocity().x / radius, 0.01, "미끄러지지 않고 구름");
+	for (const body of [rollBall({ rollingResistance: resistance }, {}, 600), rollBall({}, { rollingResistance: resistance }, 600)]) {
+		checkNear(body.getPosition().x, speed * speed / (2 * deceleration), 0.05, "멈춘 자리");
+		check(body.getLinearVelocity().length() === 0 && !body.isAwake(), "멈춰 잠듦");
+	}
+
+	// 비탈: 저항이 비탈의 기울기(tan)보다 크면 공이 서고, 작으면 굴러 내려간다.
+	const slopeAngle = 0.15;
+	for (const [slopeResistance, isStill] of [[0.2, true], [0.1, false]]) {
+		const world = createWorld();
+		createBody(world, E.BodyType3D.static, vector(0, 0, 0), E.Box3D.makeBox(20, 0.5, 20), { rotation: Quaternion.createFromEuler(0, 0, slopeAngle) });
+		const ball = createBody(world, E.BodyType3D.dynamic, vector(-Math.sin(slopeAngle), Math.cos(slopeAngle), 0), E.Sphere3D.create(vector(0, 0, 0), radius), { shape: { rollingResistance: slopeResistance } });
+		for (let index = 0; index < 180; ++index) {
+			world.step(STEP, 4);
+		}
+		check(isStill ? Math.abs(ball.body.getPosition().x + Math.sin(slopeAngle)) < 0.01 : ball.body.getPosition().x < -0.5, "비탈 " + slopeResistance + " " + ball.body.getPosition().x);
+	}
+
+	// 캡슐, 제자리 돌기, 회전축을 잠근 공도 멈춘다. 상자에는 걸리지 않는다.
+	const world = createWorld();
+	createGround(world);
+	const shape = { rollingResistance: 0.1 };
+	const capsule = createBody(world, E.BodyType3D.dynamic, vector(0, 0.3, 0), E.Capsule3D.create(vector(0, 0, -0.5), vector(0, 0, 0.5), 0.3), { linearVelocity: vector(1.5, 0, 0), angularVelocity: vector(0, 0, -5), shape });
+	const spinner = createBody(world, E.BodyType3D.dynamic, vector(0, 0.5, 5), E.Sphere3D.create(vector(0, 0, 0), 0.5), { angularVelocity: vector(0, 6, 0), shape });
+	const planar = createBody(world, E.BodyType3D.dynamic, vector(0, 0.5, -5), E.Sphere3D.create(vector(0, 0, 0), 0.5), { linearVelocity: vector(1.5, 0, 0), angularVelocity: vector(0, 0, -3), motionLocks: E.MotionLock3D.rotationX | E.MotionLock3D.rotationY, shape });
+	for (let index = 0; index < 420; ++index) {
+		world.step(STEP, 4);
+	}
+	for (const [name, body] of [["캡슐", capsule.body], ["제자리 돌기", spinner.body], ["축 잠금", planar.body]]) {
+		check(body.getLinearVelocity().length() === 0 && body.getAngularVelocity().length() === 0, name + " 멈춤 " + body.getLinearVelocity().length() + " " + body.getAngularVelocity().length());
+	}
+	const slideBox = (boxShape) => {
+		const boxWorld = createWorld();
+		createGround(boxWorld);
+		const box = createBody(boxWorld, E.BodyType3D.dynamic, vector(0, 0.5, 0), E.Box3D.makeBox(0.5, 0.5, 0.5), { linearVelocity: vector(3, 0, 0), shape: boxShape });
+		for (let index = 0; index < 60; ++index) {
+			boxWorld.step(STEP, 4);
+		}
+		return toArray(box.body.getPosition());
+	};
+	check(slideBox({}).every((value, index) => Object.is(value, slideBox(shape)[index])), "상자는 그대로");
+	const shapeData = world.getShape(capsule.shapeId);
+	shapeData.setRollingResistance(-1);
+	check(shapeData.getRollingResistance() === 0, "음수는 0");
+});
+
 // 광선, 모양 쓸기, 겹침, 가장 가까운 점의 답이 식으로 구한 값과 같다.
 test("queries", () => {
 	const world = createWorld();

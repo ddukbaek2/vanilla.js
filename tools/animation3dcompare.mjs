@@ -8,9 +8,10 @@
 // - 장면: 정해진 난수로 지은 관절 열넷의 뼈대와 클립 넷. 바탕 층(2 차원 블렌드 트리와 클립, 조건과 종료 시각 전이, 끼어들기), 마스크를 쓴 상체 층, 더하기 층,
 //   뿌리 옮김, 사건, 두 뼈 IK, 보기 IK, 한도가 있는 사슬 IK, 공과 캡슐이 있는 스프링 본. 간격이 고르지 않은 240 프레임을 돌리고,
 //   프레임마다 사건을, 12 프레임마다 자세와 뿌리 옮김을 f64 비트(16 진수)로 적는다.
+//   그 뒤에 glTF 의 세 보간(LINEAR, STEP, CUBICSPLINE)을 코드로 지은 GLB 하나로 돌려, SkinnedModel 의 재생과 AnimationClip3D(더하기 클립과 모프 가중치까지)의 값을 적는다.
 // - 러스트 쪽은 src/experimental/animation3d/tests.rs 의 같은 장면이 이 파일과 견준다. (cargo test)
 //==============================================================================
-import { Vector3, Quaternion, AnimationConditionMode } from "../import.js";
+import { SkinnedModel, Vector3, Quaternion, AnimationConditionMode } from "../import.js";
 import * as Experimental from "../src/experimental/experimental.js";
 
 const System = globalThis;
@@ -68,6 +69,118 @@ function createRandomClip(skeleton, name, duration, keyCount) {
 		channelList.push({ nodeIndex: jointIndex, path: "translation", times: times, values: translationValues });
 	}
 	return new E.AnimationClip3D(skeleton, name, duration, channelList);
+}
+
+//==============================================================================
+// 세 보간을 담은 GLB 짓기. (노드 셋: 0 Root, 1 Mover, 2 모프 타깃 둘인 Face, 클립 Linear, Step, Cubic 은 같은 키 시각과 같은 키 값)
+// - 키 시각은 0.25, 0.75, 2 다. (첫 키가 0 이 아니고 간격이 다르다)
+// - Cubic 의 출력은 키마다 들어오는 접선, 값, 나가는 접선이고, 쓰지 않는 첫 키의 들어오는 접선과 끝 키의 나가는 접선에는 9 를 넣는다.
+//==============================================================================
+export function createInterpolationGlb() {
+	const times = [0.25, 0.75, 2];
+	const curveList = [
+		{ node: 1, path: "translation", type: "VEC3", values: [[0, 1, 0], [1, 2, -1], [4, -2, 3]], inTangents: [[9, 9, 9], [-1, 4, 0.5], [0.5, 1, -2]], outTangents: [[2, 0, 1], [3, -2, 0], [9, 9, 9]] },
+		{ node: 1, path: "rotation", type: "VEC4", values: [[0, 0, 0, 1], [0, 0, 0.6, 0.8], [0, 0.8, 0, -0.6]], inTangents: [[9, 9, 9, 9], [0.5, 0, 1, -1], [0, 0.25, -0.5, 1]], outTangents: [[0, 1, 0.5, 0], [-0.5, 0.75, 0, 0.25], [9, 9, 9, 9]] },
+		{ node: 1, path: "scale", type: "VEC3", values: [[1, 1, 1], [2, 0.5, 1], [1, 3, 2]], inTangents: [[9, 9, 9], [1, -1, 0.5], [0, 2, 1]], outTangents: [[1, 0, -0.5], [-2, 1, 0], [9, 9, 9]] },
+		{ node: 2, path: "weights", type: "SCALAR", values: [[0, 1], [0.5, 0.25], [1, 0]], inTangents: [[9, 9], [2, -1], [0, 0.5]], outTangents: [[0, -2], [1, 0.75], [9, 9]] },
+	];
+	const accessorList = [];
+	const bufferViewList = [];
+	const floatList = [];
+	const addAccessor = (values, type, componentCount) => {
+		bufferViewList.push({ buffer: 0, byteOffset: floatList.length * 4, byteLength: values.length * 4 });
+		accessorList.push({ bufferView: bufferViewList.length - 1, componentType: 5126, count: values.length / componentCount, type: type });
+		floatList.push(...values);
+		return accessorList.length - 1;
+	};
+	const positionIndex = addAccessor([0, 0, 0, 1, 0, 0, 0, 1, 0], "VEC3", 3);
+	const firstTargetIndex = addAccessor([0, 0, 1, 0, 0, 1, 0, 0, 1], "VEC3", 3);
+	const secondTargetIndex = addAccessor([0, 1, 0, 0, 1, 0, 0, 1, 0], "VEC3", 3);
+	const timeIndex = addAccessor(times, "SCALAR", 1);
+	const componentCountTable = { SCALAR: 1, VEC3: 3, VEC4: 4 };
+	const animationList = [["Linear", "LINEAR"], ["Step", "STEP"], ["Cubic", "CUBICSPLINE"]].map(([name, interpolation]) => {
+		const samplers = [];
+		const channels = [];
+		for (const curve of curveList) {
+			const values = [];
+			for (let keyIndex = 0; keyIndex < times.length; ++keyIndex) {
+				if (interpolation === "CUBICSPLINE") {
+					values.push(...curve.inTangents[keyIndex], ...curve.values[keyIndex], ...curve.outTangents[keyIndex]);
+				}
+				else {
+					values.push(...curve.values[keyIndex]);
+				}
+			}
+			samplers.push({ input: timeIndex, output: addAccessor(values, curve.type, componentCountTable[curve.type]), interpolation: interpolation });
+			channels.push({ sampler: samplers.length - 1, target: { node: curve.node, path: curve.path } });
+		}
+		return { name: name, samplers: samplers, channels: channels };
+	});
+	const binaryBytes = new System.Uint8Array(new System.Float32Array(floatList).buffer);
+	const json = {
+		asset: { version: "2.0" },
+		scenes: [{ nodes: [0] }],
+		nodes: [{ name: "Root", children: [1, 2] }, { name: "Mover", translation: [0, 1, 0] }, { name: "Face", mesh: 0 }],
+		meshes: [{ weights: [0.25, 0.5], primitives: [{ attributes: { POSITION: positionIndex }, targets: [{ POSITION: firstTargetIndex }, { POSITION: secondTargetIndex }] }] }],
+		skins: [{ joints: [0, 1] }],
+		accessors: accessorList,
+		bufferViews: bufferViewList,
+		buffers: [{ byteLength: binaryBytes.length }],
+		animations: animationList,
+	};
+	let jsonText = JSON.stringify(json);
+	while (jsonText.length % 4 !== 0) {
+		jsonText += " ";
+	}
+	const jsonBytes = new TextEncoder().encode(jsonText);
+	const glbBytes = new System.Uint8Array(28 + jsonBytes.length + binaryBytes.length);
+	const dataView = new System.DataView(glbBytes.buffer);
+	dataView.setUint32(0, 0x46546c67, true);
+	dataView.setUint32(4, 2, true);
+	dataView.setUint32(8, glbBytes.length, true);
+	dataView.setUint32(12, jsonBytes.length, true);
+	dataView.setUint32(16, 0x4e4f534a, true);
+	glbBytes.set(jsonBytes, 20);
+	dataView.setUint32(20 + jsonBytes.length, binaryBytes.length, true);
+	dataView.setUint32(24 + jsonBytes.length, 0x004e4942, true);
+	glbBytes.set(binaryBytes, 28 + jsonBytes.length);
+	return { arrayBuffer: glbBytes.buffer, times: times, curveList: curveList };
+}
+
+//==============================================================================
+// 세 보간의 값을 줄로 적기. (모델의 재생, 정규화 시간으로 푼 클립, 첫 키와의 차이를 담은 더하기 클립)
+//==============================================================================
+function dumpInterpolations(lineList) {
+	const glbChunks = SkinnedModel.readGlbChunks(createInterpolationGlb().arrayBuffer);
+	const skinnedModel = SkinnedModel.createWithoutShaderProgram();
+	skinnedModel.interpretContent(glbChunks.json, glbChunks.binaryBuffer);
+	const skeleton = new E.Skeleton3D(skinnedModel.getNodeList().map((node, nodeIndex) => ({
+		name: node.name,
+		parentIndex: nodeIndex === 0 ? null : 0,
+		translation: Vector3.create(node.baseTranslation[0], node.baseTranslation[1], node.baseTranslation[2]),
+		rotation: node.baseRotation,
+		scale: Vector3.create(node.baseScale[0], node.baseScale[1], node.baseScale[2]),
+	})), [{ jointIndex: 2, weights: [0.25, 0.5] }]);
+	const pose = new E.Pose3D(skeleton);
+	for (const animationName of ["Linear", "Step", "Cubic"]) {
+		const clip = E.AnimationClip3D.createFromModel(skeleton, skinnedModel, animationName);
+		clip.setLoop(false);
+		const additiveClip = clip.getAdditiveClip();
+		skinnedModel.playAnimation(animationName, 0);
+		for (let stepIndex = 0; stepIndex <= 32; ++stepIndex) {
+			skinnedModel.update(stepIndex === 0 ? 0 : 0.0625);
+			const node = skinnedModel.getNodeList()[1];
+			const nodeValues = [...node.currentTranslation, node.currentRotation.x, node.currentRotation.y, node.currentRotation.z, node.currentRotation.w, ...node.currentScale];
+			if (animationName !== "Linear") {
+				// 모델의 LINEAR 회전은 Quaternion.slerp 라 끝자리를 견주지 않는다. (러스트의 그 함수는 운영체제의 삼각 함수를 쓴다)
+				lineList.push(`model ${animationName} ${stepIndex} ${nodeValues.map(toBits).join(" ")}`);
+			}
+			clip.sample(stepIndex / 32, pose);
+			lineList.push(`clip ${animationName} ${stepIndex} ${[...pose.getValues().subarray(10, 20), ...pose.getMorphWeights()].map(toBits).join(" ")}`);
+			additiveClip.sample(stepIndex / 32, pose);
+			lineList.push(`additive ${animationName} ${stepIndex} ${[...pose.getValues().subarray(10, 20), ...pose.getMorphWeights()].map(toBits).join(" ")}`);
+		}
+	}
 }
 
 //==============================================================================
@@ -203,6 +316,7 @@ export function runScene() {
 			}
 		}
 	}
+	dumpInterpolations(lineList);
 	return lineList.join("\n") + "\n";
 }
 

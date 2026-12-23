@@ -37459,6 +37459,19 @@ var JointBlockBuffer = class extends System95.Object {
     }
   }
 };
+var CUBIC_SPLINE_GROUP_COUNT = 3;
+function sampleCubicSpline(values, keyIndex, nextKeyIndex, componentCount, componentIndex, spanDuration, factor) {
+  const keyOffset = keyIndex * componentCount * CUBIC_SPLINE_GROUP_COUNT + componentIndex;
+  const nextKeyOffset = nextKeyIndex * componentCount * CUBIC_SPLINE_GROUP_COUNT + componentIndex;
+  const fromValue = values[keyOffset + componentCount];
+  const fromTangent = values[keyOffset + componentCount * 2] * spanDuration;
+  const toTangent = values[nextKeyOffset] * spanDuration;
+  const toValue = values[nextKeyOffset + componentCount];
+  const squaredFactor = factor * factor;
+  const cubedFactor = squaredFactor * factor;
+  return fromValue * (2 * cubedFactor - 3 * squaredFactor + 1) + fromTangent * (cubedFactor - 2 * squaredFactor + factor) + toValue * (3 * squaredFactor - 2 * cubedFactor) + toTangent * (cubedFactor - squaredFactor);
+}
+__name(sampleCubicSpline, "sampleCubicSpline");
 var System96 = globalThis;
 var FBX_TIME_UNIT = 46186158e3;
 function readExactInteger(bigValue) {
@@ -44216,6 +44229,7 @@ var SUPPORTED_EXTENSION_LIST = ["KHR_mesh_quantization", "KHR_texture_transform"
 var UNSUPPORTED_EXTENSION_MESSAGE_TABLE = { EXT_meshopt_compression: "SkinnedModel: required extension EXT_meshopt_compression (meshopt compression) is not supported yet. (KHR_mesh_quantization without compression is supported)", KHR_draco_mesh_compression: "SkinnedModel: required extension KHR_draco_mesh_compression (Draco compression) is not supported. (KHR_mesh_quantization without compression is supported)" };
 var MORPH_TEXTURE_WIDTH = 2048;
 var ANIMATION_PATH_SET = new System108.Set(["translation", "rotation", "scale", "weights"]);
+var ANIMATION_INTERPOLATION_SET = new System108.Set(["LINEAR", "STEP", "CUBICSPLINE"]);
 var MORPH_TARGET_MAXIMUM = 96;
 var pendingAssetLoadTable = new System108.Map();
 function createInstanceNode(templateNode) {
@@ -44335,9 +44349,9 @@ function convertFbxAnimationChannels(sceneData, fbxAnimation, resolveNodeIndex) 
         quaternionValues[keyIndex * 4 + 2] = rotationQuaternion.z;
         quaternionValues[keyIndex * 4 + 3] = rotationQuaternion.w;
       }
-      channels.push({ nodeIndex: targetNodeIndex, path: fbxChannel.path, times: fbxChannel.times, values: quaternionValues, cursor: 0 });
+      channels.push({ nodeIndex: targetNodeIndex, path: fbxChannel.path, times: fbxChannel.times, values: quaternionValues, interpolation: "LINEAR", cursor: 0 });
     } else {
-      channels.push({ nodeIndex: targetNodeIndex, path: fbxChannel.path, times: fbxChannel.times, values: fbxChannel.values, cursor: 0 });
+      channels.push({ nodeIndex: targetNodeIndex, path: fbxChannel.path, times: fbxChannel.times, values: fbxChannel.values, interpolation: "LINEAR", cursor: 0 });
     }
   }
   return channels;
@@ -44819,7 +44833,7 @@ var SkinnedModel = class _SkinnedModel extends Object2 {
         if (target.node === void 0 || !ANIMATION_PATH_SET.has(target.path)) {
           continue;
         }
-        channels.push({ nodeIndex: target.node, path: target.path, times, values, cursor: 0 });
+        channels.push({ nodeIndex: target.node, path: target.path, times, values, interpolation: ANIMATION_INTERPOLATION_SET.has(sampler.interpolation) ? sampler.interpolation : "LINEAR", cursor: 0 });
       }
       return { name: animation.name || "", duration, channels };
     });
@@ -45432,10 +45446,19 @@ var SkinnedModel = class _SkinnedModel extends Object2 {
       while (channel.cursor < keyCount - 2 && times[channel.cursor + 1] < loopedTime) {
         channel.cursor += 1;
       }
-      const frameIndex = channel.cursor;
-      const nextIndex = System108.Math.min(frameIndex + 1, keyCount - 1);
+      let frameIndex = channel.cursor;
+      let nextIndex = System108.Math.min(frameIndex + 1, keyCount - 1);
       const spanDuration = times[nextIndex] - times[frameIndex];
-      const factor = spanDuration > 0 ? System108.Math.max(0, System108.Math.min(1, (loopedTime - times[frameIndex]) / spanDuration)) : 0;
+      let factor = spanDuration > 0 ? System108.Math.max(0, System108.Math.min(1, (loopedTime - times[frameIndex]) / spanDuration)) : 0;
+      if (channel.interpolation === "STEP") {
+        frameIndex = loopedTime >= times[nextIndex] ? nextIndex : frameIndex;
+        nextIndex = frameIndex;
+        factor = 0;
+      }
+      if (channel.interpolation === "CUBICSPLINE") {
+        this.#applyCubicSplineChannel(channel, node, frameIndex, nextIndex, spanDuration, factor, blendWeight);
+        continue;
+      }
       if (channel.path === "rotation") {
         const baseOffset = frameIndex * 4;
         const nextOffset = nextIndex * 4;
@@ -45471,6 +45494,37 @@ var SkinnedModel = class _SkinnedModel extends Object2 {
             const sampledValue = fromValue + (toValue - fromValue) * factor;
             drawable.morphWeights[targetIndex] = drawable.morphWeights[targetIndex] + (sampledValue - drawable.morphWeights[targetIndex]) * blendWeight;
           }
+        }
+      }
+    }
+  }
+  #applyCubicSplineChannel(channel, node, frameIndex, nextIndex, spanDuration, factor, blendWeight) {
+    const values = channel.values;
+    const keyLimit = (nextIndex + 1) * CUBIC_SPLINE_GROUP_COUNT;
+    if (channel.path === "rotation") {
+      if (keyLimit * 4 > values.length) {
+        return;
+      }
+      const sampledRotation = Quaternion.create(sampleCubicSpline(values, frameIndex, nextIndex, 4, 0, spanDuration, factor), sampleCubicSpline(values, frameIndex, nextIndex, 4, 1, spanDuration, factor), sampleCubicSpline(values, frameIndex, nextIndex, 4, 2, spanDuration, factor), sampleCubicSpline(values, frameIndex, nextIndex, 4, 3, spanDuration, factor)).normalize();
+      node.currentRotation = blendWeight >= 1 ? sampledRotation : Quaternion.slerp(node.currentRotation, sampledRotation, blendWeight);
+    } else if (channel.path === "translation" || channel.path === "scale") {
+      if (keyLimit * 3 > values.length) {
+        return;
+      }
+      const targetArray = channel.path === "translation" ? node.currentTranslation : node.currentScale;
+      for (let componentIndex = 0; componentIndex < 3; ++componentIndex) {
+        const sampledValue = sampleCubicSpline(values, frameIndex, nextIndex, 3, componentIndex, spanDuration, factor);
+        targetArray[componentIndex] = targetArray[componentIndex] + (sampledValue - targetArray[componentIndex]) * blendWeight;
+      }
+    } else if (channel.path === "weights") {
+      for (const drawable of this.#drawableList) {
+        const targetCount = drawable.morphWeights.length;
+        if (drawable.nodeIndex !== channel.nodeIndex || keyLimit * targetCount > values.length) {
+          continue;
+        }
+        for (let targetIndex = 0; targetIndex < targetCount; ++targetIndex) {
+          const sampledValue = sampleCubicSpline(values, frameIndex, nextIndex, targetCount, targetIndex, spanDuration, factor);
+          drawable.morphWeights[targetIndex] = drawable.morphWeights[targetIndex] + (sampledValue - drawable.morphWeights[targetIndex]) * blendWeight;
         }
       }
     }
@@ -60521,7 +60575,7 @@ function readSkeleton(json, binaryBuffer) {
       const times = readFloatAccessor(json, binaryBuffer, sampler.input);
       const values = readFloatAccessor(json, binaryBuffer, sampler.output);
       duration = System141.Math.max(duration, times[times.length - 1]);
-      channels.push({ nodeIndex: channel.target.node, path: channel.target.path, times, values, isStep: sampler.interpolation === "STEP" });
+      channels.push({ nodeIndex: channel.target.node, path: channel.target.path, times, values, isStep: sampler.interpolation === "STEP", isCubicSpline: sampler.interpolation === "CUBICSPLINE" });
     }
     const extras = animation.extras !== void 0 && animation.extras !== null ? animation.extras : {};
     animations[animation.name] = { duration, channels, extras };
@@ -60788,12 +60842,14 @@ function sampleChannel(channel, time) {
   const times = channel.times;
   const componentCount = channel.path === "rotation" ? 4 : 3;
   const values = channel.values;
+  const keyStride = channel.isCubicSpline ? componentCount * CUBIC_SPLINE_GROUP_COUNT : componentCount;
+  const valueOffset = channel.isCubicSpline ? componentCount : 0;
   if (time <= times[0] || times.length === 1) {
-    return System141.Array.from(values.slice(0, componentCount));
+    return System141.Array.from(values.slice(valueOffset, valueOffset + componentCount));
   }
   const lastIndex = times.length - 1;
   if (time >= times[lastIndex]) {
-    return System141.Array.from(values.slice(lastIndex * componentCount, lastIndex * componentCount + componentCount));
+    return System141.Array.from(values.slice(lastIndex * keyStride + valueOffset, lastIndex * keyStride + valueOffset + componentCount));
   }
   let keyIndex = 0;
   while (keyIndex < lastIndex - 1 && times[keyIndex + 1] <= time) {
@@ -60806,6 +60862,13 @@ function sampleChannel(channel, time) {
   }
   const ratio = (time - times[keyIndex]) / (times[keyIndex + 1] - times[keyIndex]);
   const result = [];
+  if (channel.isCubicSpline) {
+    for (let componentIndex = 0; componentIndex < componentCount; ++componentIndex) {
+      result.push(sampleCubicSpline(values, keyIndex, keyIndex + 1, componentCount, componentIndex, times[keyIndex + 1] - times[keyIndex], ratio));
+    }
+    const length = componentCount === 4 ? System141.Math.hypot(result[0], result[1], result[2], result[3]) : 0;
+    return length > 0 ? result.map((value) => value / length) : result;
+  }
   let sign = 1;
   if (componentCount === 4) {
     let dot = 0;
@@ -60895,7 +60958,8 @@ function readAnimationSwing(skeleton, animationName, nodeIndex) {
       continue;
     }
     const values = channel.values;
-    for (let offset = 0; offset + 4 <= values.length; offset += 4) {
+    const keyStride = channel.isCubicSpline ? 4 * CUBIC_SPLINE_GROUP_COUNT : 4;
+    for (let offset = channel.isCubicSpline ? 4 : 0; offset + 4 <= values.length; offset += keyStride) {
       let dot = 0;
       for (let componentIndex = 0; componentIndex < 4; ++componentIndex) {
         dot += values[offset + componentIndex] * restRotation[componentIndex];

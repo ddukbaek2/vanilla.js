@@ -10,6 +10,7 @@
 //==============================================================================
 const System = globalThis;
 import { Object } from "../../base/object.js";
+import { CUBIC_SPLINE_GROUP_COUNT, sampleCubicSpline } from "../../graphics3d/cubicspline.js";
 import { POSE3D_JOINT_VALUE_COUNT } from "./skeleton3d.js";
 import { multiplyConjugateQuaternion, normalizeQuaternion, slerpQuaternion } from "./posemath3d.js";
 
@@ -87,7 +88,7 @@ export class AnimationClipEvent3D extends Object {
 //==============================================================================
 // 3D 애니메이션 클립.
 // - 시각은 정규화 시간(1 이 한 바퀴)으로 준다. 되풀이하면(기본) 소수부만 쓰고, 아니면 0 ~ 1 로 자른다.
-// - 키 사이는 SkinnedModel 의 재생과 같다. (이동과 크기는 선형, 회전은 구면 선형) 트랙이 없는 관절은 뼈대의 처음 자세다.
+// - 키 사이는 SkinnedModel 의 재생과 같다. (LINEAR 는 이동과 크기가 선형이고 회전이 구면 선형, STEP 은 앞 키의 값, CUBICSPLINE 은 접선을 쓰는 에르미트이고 회전은 셈한 뒤 정규화) 트랙이 없는 관절은 뼈대의 처음 자세다.
 // - 발을 맞추는 시작 어긋남(setCycleOffset): 왼발로 시작하는 클립과 오른발로 시작하는 클립을 섞을 때 한쪽을 반 바퀴 민다.
 //==============================================================================
 /**
@@ -115,7 +116,7 @@ export class AnimationClip3D extends Object {
 	/** @private @type { number } */ #cycleOffset;
 	/** @private @type { boolean } */ #isAdditive;
 	/** @private @type { ArrayLike<number>[] } */ #timeTableList; // 서로 다른 키 시각 배열. (트랙들이 나눠 쓴다)
-	/** @private @type { { jointIndex: number, kind: number, timeTableIndex: number, componentCount: number, slotIndex: number, values: ArrayLike<number> }[] } */ #trackList; // 시각 배열 차례로 모은 트랙.
+	/** @private @type { { jointIndex: number, kind: number, timeTableIndex: number, componentCount: number, slotIndex: number, values: ArrayLike<number>, interpolation: string }[] } */ #trackList; // 시각 배열 차례로 모은 트랙.
 	/** @private @type { Int32Array } */ #trackLookup; // 관절마다 이동, 회전, 크기 트랙의 번호. (없으면 -1)
 	/** @private @type { AnimationClipEvent3D[] } */ #eventList; // 시각 차례.
 	/** @private @type { AnimationClip3D | null } */ #additiveClip; // 제 첫 자세를 기준으로 바꾼 더하기 클립. (처음 쓸 때 짓는다)
@@ -128,7 +129,7 @@ export class AnimationClip3D extends Object {
 	 * @param { Skeleton3D } skeleton 뼈대.
 	 * @param { string } name 클립 이름.
 	 * @param { number } duration 길이. (초)
-	 * @param { { nodeIndex: number, path: string, times: ArrayLike<number>, values: ArrayLike<number> }[] } channelList 채널 목록. (SkinnedModel.getAnimationList 의 channels 와 같은 꼴, path 는 translation, rotation, scale, weights. 배열을 베끼지 않는다. 같은 관절의 같은 path 가 여럿이면 마지막 것)
+	 * @param { { nodeIndex: number, path: string, times: ArrayLike<number>, values: ArrayLike<number>, interpolation?: string }[] } channelList 채널 목록. (SkinnedModel.getAnimationList 의 channels 와 같은 꼴, path 는 translation, rotation, scale, weights. interpolation 은 glTF 의 "LINEAR"(기본), "STEP", "CUBICSPLINE" 이고 CUBICSPLINE 의 values 는 키마다 들어오는 접선, 값, 나가는 접선. 배열을 베끼지 않는다. 같은 관절의 같은 path 가 여럿이면 마지막 것)
 	 */
 	constructor(skeleton, name, duration, channelList) {
 		super();
@@ -169,10 +170,12 @@ export class AnimationClip3D extends Object {
 				slotIndex = morphSlotList.findIndex((morphSlot) => morphSlot.jointIndex === channel.nodeIndex);
 				componentCount = slotIndex >= 0 ? morphSlotList[slotIndex].count : 0;
 			}
-			if (componentCount === 0 || channel.values.length < channel.times.length * componentCount) {
+			const interpolation = channel.interpolation === "STEP" || channel.interpolation === "CUBICSPLINE" ? channel.interpolation : "LINEAR";
+			const groupCount = interpolation === "CUBICSPLINE" ? CUBIC_SPLINE_GROUP_COUNT : 1;
+			if (componentCount === 0 || channel.values.length < channel.times.length * componentCount * groupCount) {
 				continue;
 			}
-			const track = { jointIndex: channel.nodeIndex, kind: kind, timeTableIndex: this.#findTimeTable(channel.times), componentCount: componentCount, slotIndex: slotIndex, values: channel.values };
+			const track = { jointIndex: channel.nodeIndex, kind: kind, timeTableIndex: this.#findTimeTable(channel.times), componentCount: componentCount, slotIndex: slotIndex, values: channel.values, interpolation: interpolation };
 			const sameTrackIndex = trackList.findIndex((other) => other.jointIndex === track.jointIndex && other.kind === track.kind);
 			if (sameTrackIndex >= 0) {
 				trackList[sameTrackIndex] = track;
@@ -422,11 +425,11 @@ export class AnimationClip3D extends Object {
 				ratio = AnimationClip3D.#calculateKeyRatio(times, keyIndex, nextKeyIndex, time);
 			}
 			if (track.kind === TRACK_MORPH) {
-				AnimationClip3D.#writeTrack(track, keyIndex, nextKeyIndex, ratio, morphWeights, morphSlotList[track.slotIndex].offset);
+				AnimationClip3D.#writeTrack(track, this.#timeTableList[timeTableIndex], time, keyIndex, nextKeyIndex, ratio, morphWeights, morphSlotList[track.slotIndex].offset);
 				pose.setMorphDriven(track.slotIndex, true);
 			}
 			else {
-				AnimationClip3D.#writeTrack(track, keyIndex, nextKeyIndex, ratio, values, track.jointIndex * POSE3D_JOINT_VALUE_COUNT + track.kind);
+				AnimationClip3D.#writeTrack(track, this.#timeTableList[timeTableIndex], time, keyIndex, nextKeyIndex, ratio, values, track.jointIndex * POSE3D_JOINT_VALUE_COUNT + track.kind);
 			}
 		}
 	}
@@ -457,7 +460,7 @@ export class AnimationClip3D extends Object {
 			const keyIndex = AnimationClip3D.#findKeyIndex(times, time);
 			const nextKeyIndex = System.Math.min(keyIndex + 1, times.length - 1);
 			const ratio = AnimationClip3D.#calculateKeyRatio(times, keyIndex, nextKeyIndex, time);
-			AnimationClip3D.#writeTrack(track, keyIndex, nextKeyIndex, ratio, out, outOffset + track.kind);
+			AnimationClip3D.#writeTrack(track, times, time, keyIndex, nextKeyIndex, ratio, out, outOffset + track.kind);
 		}
 	}
 
@@ -493,9 +496,25 @@ export class AnimationClip3D extends Object {
 	//==============================================================================
 	// 트랙 하나를 두 키 사이에서 풀어 적기.
 	//==============================================================================
-	static #writeTrack(track, keyIndex, nextKeyIndex, ratio, out, outOffset) {
+	static #writeTrack(track, times, time, keyIndex, nextKeyIndex, ratio, out, outOffset) {
 		const values = track.values;
 		const componentCount = track.componentCount;
+		if (track.interpolation === "CUBICSPLINE") {
+			const spanDuration = times[nextKeyIndex] - times[keyIndex];
+			for (let componentIndex = 0; componentIndex < componentCount; ++componentIndex) {
+				out[outOffset + componentIndex] = sampleCubicSpline(values, keyIndex, nextKeyIndex, componentCount, componentIndex, spanDuration, ratio);
+			}
+			if (track.kind === TRACK_ROTATION) {
+				normalizeQuaternion(out, outOffset);
+			}
+			return;
+		}
+		if (track.interpolation === "STEP") {
+			// 다음 키의 시각부터는 다음 키, 그 앞은 앞 키의 값 그대로.
+			keyIndex = time >= times[nextKeyIndex] ? nextKeyIndex : keyIndex;
+			nextKeyIndex = keyIndex;
+			ratio = 0;
+		}
 		const keyOffset = keyIndex * componentCount;
 		const nextKeyOffset = nextKeyIndex * componentCount;
 		if (track.kind === TRACK_ROTATION) {
@@ -532,10 +551,18 @@ export class AnimationClip3D extends Object {
 			else {
 				referenceClip.sampleJoint(referenceRatio, track.jointIndex, referenceValues, 0);
 			}
+			const isCubicSpline = track.interpolation === "CUBICSPLINE";
 			for (let valueOffset = 0; valueOffset + track.componentCount <= values.length; valueOffset += track.componentCount) {
+				// CUBICSPLINE 의 접선은 값의 기울기다. (기준을 빼는 이동과 가중치는 그대로, 곱으로 바뀌는 돌림과 크기는 값과 같이 바뀐다)
+				const isTangent = isCubicSpline && (valueOffset / track.componentCount) % CUBIC_SPLINE_GROUP_COUNT !== 1;
 				if (track.kind === TRACK_ROTATION) {
 					multiplyConjugateQuaternion(values, valueOffset, referenceValues, TRACK_ROTATION, values, valueOffset);
-					normalizeQuaternion(values, valueOffset);
+					if (!isCubicSpline) {
+						normalizeQuaternion(values, valueOffset);
+					}
+					continue;
+				}
+				if (isTangent && track.kind !== TRACK_SCALE) {
 					continue;
 				}
 				for (let componentIndex = 0; componentIndex < track.componentCount; ++componentIndex) {
@@ -547,11 +574,12 @@ export class AnimationClip3D extends Object {
 					}
 					else {
 						const referenceScale = referenceValues[TRACK_SCALE + componentIndex];
-						values[valueOffset + componentIndex] = referenceScale !== 0 ? values[valueOffset + componentIndex] / referenceScale : 1;
+						const zeroScaleValue = isTangent ? 0 : 1;
+						values[valueOffset + componentIndex] = referenceScale !== 0 ? values[valueOffset + componentIndex] / referenceScale : zeroScaleValue;
 					}
 				}
 			}
-			channelList.push({ nodeIndex: track.jointIndex, path: pathNameTable[track.kind], times: this.#timeTableList[track.timeTableIndex], values: values });
+			channelList.push({ nodeIndex: track.jointIndex, path: pathNameTable[track.kind], times: this.#timeTableList[track.timeTableIndex], values: values, interpolation: track.interpolation });
 		}
 		const additiveClip = new AnimationClip3D(this.#skeleton, this.#name, this.#duration, channelList);
 		additiveClip.#isAdditive = true;
@@ -576,7 +604,7 @@ export class AnimationClip3D extends Object {
 			const keyIndex = AnimationClip3D.#findKeyIndex(times, time);
 			const nextKeyIndex = System.Math.min(keyIndex + 1, times.length - 1);
 			const ratio = AnimationClip3D.#calculateKeyRatio(times, keyIndex, nextKeyIndex, time);
-			AnimationClip3D.#writeTrack(track, keyIndex, nextKeyIndex, ratio, morphWeights, 0);
+			AnimationClip3D.#writeTrack(track, times, time, keyIndex, nextKeyIndex, ratio, morphWeights, 0);
 		}
 		return morphWeights;
 	}

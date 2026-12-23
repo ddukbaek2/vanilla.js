@@ -30,6 +30,7 @@
 - 배경 하늘: LightEnvironment.setSkyVisible(true) 면 환경맵을 배경으로 그린다. 흐림은 setSkyBlur(0 ~ 1). DrawQueue3D 는 불투명한 것 다음, 비치는 것 앞에 저절로 그리고, 바로 그릴 때는 ToonRenderer.drawSky 를 부른다.
 - 절차 하늘 ProceduralSky: 그림 파일 없이 해 방향과 색 몇으로 짓는 하늘이다. 장면 빛의 해를 따라 해 원반이 놓이고, 해가 낮아지면 노을로 물든다. EnvironmentMap.createFromSky 로 배경, 바탕빛, 반사에 같이 쓴다.
 - 품질 항목 둘: environmentReflection(낮음은 끔)은 환경 반사를 읽을지, environmentReflectionResolution(64, 128, 256, 256)은 반사 큐브 한 변이다. 끄면 반사 방향의 바탕빛으로 대신한다.
+- 구름 저항(초안, Experimental, 2D 와 3D 물리): ShapeDefinition3D, ShapeDefinition2D, ChainDefinition2D 의 rollingResistance(기본 0)와 Shape3D, Shape2D 의 setRollingResistance, getRollingResistance. 기본에서는 전과 비트까지 같아 평지에서 구르는 공과 캡슐이 멈추지 않고, 값을 주면 저항 x 반지름 x 누르는 힘만큼의 돌림힘으로 버텨 느려지다 멈춰 잠든다(균질한 공은 1 초에 저항 x 중력 / 1.4 씩). 두 모양의 값은 큰 쪽을 쓰고, 비탈에서는 기울기(tan)보다 큰 값이면 공이 선다. 3D 는 공과 캡슐, 2D 는 원과 캡슐과 모서리가 둥근 다각형에 걸린다.
 
 ## 고친 것
 
@@ -41,6 +42,7 @@
 - 전체 화면으로 바뀌는 도중에 setWindowMode 로 창을 부르면(빠르게 두 번 누른 것 같은) 무시되고 전체 화면으로 남던 것을 고쳤다. 바뀐 뒤에 마지막으로 부른 창 방식으로 맞춘다.
 - RenderTarget 을 짓거나 크기를 바꾸면 그리던 프레임버퍼 대신 화면이 묶여, 투명도 층(setOpacityLayer, Graphic.beginOpacityLayer) 안에서 크기를 바꾼 프레임에 층이 화면으로 새던 것을 고쳤다. 들어올 때 묶여 있던 프레임버퍼로 돌린다. 렌더 스케일을 쓰는 ToonView3D 가 투명도 층 안에서 처음 그려지는 프레임도 이것으로 맞다.
 - 이어진 전각 부호("）。" 같은)가 든 일본어와 중국어 글에서 글꼴에 따라 뒤 글자들이 반 칸 밀리고 마지막 글자가 잘리던 것을 고쳤다. 크롬은 이어진 전각 부호를 반 칸 줄이는데 두 글자만 재면 줄이지 않는 글꼴이 있어 글자 자리와 글 전체 너비가 어긋났다. 어긋나는 글만 글자 자리를 앞에서부터 다시 잰다.
+- glTF 애니메이션의 보간 종류 STEP 과 CUBICSPLINE 을 모두 LINEAR 로 재생하던 것을 고쳤다. STEP 은 다음 키까지 앞 키의 값을 지키고, CUBICSPLINE 은 키마다의 접선으로 잇고 회전은 셈한 뒤 정규화한다(glTF 2.0 명세 부록 C). 이동, 회전, 크기, 모프 가중치에 모두 걸린다. CUBICSPLINE 은 출력이 키마다 셋이라 값 자체를 잘못 읽고 있었다. SkinnedModel 의 재생(채널에 interpolation 칸), 툰의 GLB 읽기(writeSkinPose, readAnimationSwing), 초안 AnimationClip3D 가 같게 걸린다. LINEAR 클립의 결과는 비트까지 전과 같다.
 
 ## 옮기는 법
 

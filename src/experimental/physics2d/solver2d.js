@@ -132,6 +132,9 @@ export class Contact extends Object {
 		this.manifold = new Manifold();
 		this.friction = 0;
 		this.restitution = 0;
+		this.rollingResistance = 0; // 구름 저항의 길이. (계수 x 반지름, 0 이면 없음)
+		this.rollingMass = 0;
+		this.rollingImpulse = 0;
 		this.softness = new Softness();
 		this.solverIndexA = -1;
 		this.solverIndexB = -1;
@@ -165,6 +168,11 @@ export function prepareContact(contact, bodyDataA, bodyDataB, solverBodyList, co
 	contact.inverseMassB = inverseMassB;
 	contact.inverseInertiaA = inverseInertiaA;
 	contact.inverseInertiaB = inverseInertiaB;
+	const rollingMassInverse = inverseInertiaA + inverseInertiaB;
+	contact.rollingMass = rollingMassInverse > 0 ? 1 / rollingMassInverse : 0;
+	if (!(contact.rollingResistance > 0)) {
+		contact.rollingImpulse = 0;
+	}
 	contact.softness = (inverseMassA === 0 || inverseMassB === 0) ? context.staticSoftness : context.contactSoftness;
 
 	const manifold = contact.manifold;
@@ -239,6 +247,10 @@ export function warmStartContact(contact, solverBodyList) {
 		angularVelocityB += inverseInertiaB * (manifoldPoint.anchorBX * impulseY - manifoldPoint.anchorBY * impulseX);
 		velocityBX += inverseMassB * impulseX;
 		velocityBY += inverseMassB * impulseY;
+	}
+	if (contact.rollingResistance > 0) {
+		angularVelocityA -= inverseInertiaA * contact.rollingImpulse;
+		angularVelocityB += inverseInertiaB * contact.rollingImpulse;
 	}
 	if (contact.solverIndexA >= 0) {
 		solverBodyA.linearVelocityX = velocityAX;
@@ -356,6 +368,20 @@ export function solveContact(contact, solverBodyList, context, useBias) {
 		velocityBX += inverseMassB * impulseX;
 		velocityBY += inverseMassB * impulseY;
 		angularVelocityB += inverseInertiaB * (anchorBX * impulseY - anchorBY * impulseX);
+	}
+
+	// 구름 저항. (두 몸의 각속도 차이를 없애되 각 충격을 저항 x 누르는 충격으로 자른다)
+	if (contact.rollingResistance > 0) {
+		let totalImpulse = 0;
+		for (let pointIndex = 0; pointIndex < manifold.pointCount; ++pointIndex) {
+			totalImpulse += manifold.points[pointIndex].normalImpulse;
+		}
+		const maximumImpulse = contact.rollingResistance * totalImpulse;
+		const oldImpulse = contact.rollingImpulse;
+		contact.rollingImpulse = System.Math.max(-maximumImpulse, System.Math.min(oldImpulse - contact.rollingMass * (angularVelocityB - angularVelocityA), maximumImpulse));
+		const impulse = contact.rollingImpulse - oldImpulse;
+		angularVelocityA -= inverseInertiaA * impulse;
+		angularVelocityB += inverseInertiaB * impulse;
 	}
 
 	if (contact.solverIndexA >= 0) {

@@ -116,4 +116,39 @@ check(Math.abs(E.PhysicsMath2D.unwindAngle(-7) - (-7 + 2 * Math.PI)) < 1e-15, "�
 	check(shapeHits.length === 1 && shapeHits[0].equals(circleId), "모양 겹침");
 }
 
+// 구름 저항: 구르는 원은 저항 x 중력 / 1.5 로 느려져 멈추고, 기본(0)은 멈추지 않는다.
+{
+	const speed = 2;
+	const radius = 0.5;
+	const resistance = 0.05;
+	const deceleration = resistance * 10 / 1.5;
+	const rollBall = (ballResistance, groundResistance, stepCount) => {
+		const world = new E.PhysicsWorld2D(new E.WorldDefinition2D(1));
+		const groundId = world.createBody(new E.BodyDefinition2D());
+		const groundDefinition = new E.ShapeDefinition2D();
+		groundDefinition.rollingResistance = groundResistance;
+		world.createShape(groundId, groundDefinition, E.Segment2D.create(Vector2.create(-40, 0), Vector2.create(40, 0)));
+		const ballId = createDynamicBody(world, 0, -radius, 0);
+		const ball = world.getBody(ballId);
+		ball.setLinearVelocity(Vector2.create(speed, 0));
+		ball.setAngularVelocity(speed / radius);
+		const shapeId = world.createShape(ballId, new E.ShapeDefinition2D(), E.Circle2D.create(Vector2.zero(), radius));
+		world.getShape(shapeId).setRollingResistance(ballResistance);
+		check(world.getShape(shapeId).getRollingResistance() === ballResistance, "구름 저항 값");
+		for (let stepIndex = 0; stepIndex < stepCount; ++stepIndex) {
+			world.step(1 / 60, 4);
+		}
+		return ball;
+	};
+	const freeBall = rollBall(0, 0, 600);
+	check(freeBall.getLinearVelocity().x > 1.98 && freeBall.isAwake(), "저항이 없으면 계속 구름 " + freeBall.getLinearVelocity().x);
+	const slowBall = rollBall(resistance, 0, 180);
+	check(Math.abs(slowBall.getLinearVelocity().x - (speed - deceleration * 3)) < 0.02, "느려진 속력 " + slowBall.getLinearVelocity().x);
+	check(Math.abs(slowBall.getAngularVelocity() - slowBall.getLinearVelocity().x / radius) < 0.05, "미끄러지지 않고 구름 " + slowBall.getAngularVelocity());
+	for (const ball of [rollBall(resistance, 0, 600), rollBall(0, resistance, 600)]) {
+		check(Math.abs(ball.getPosition().x - speed * speed / (2 * deceleration)) < 0.05, "멈춘 자리 " + ball.getPosition().x);
+		check(ball.getLinearVelocity().length() === 0 && !ball.isAwake(), "멈춰 잠듦");
+	}
+}
+
 console.log(`2D 물리 시험 ${checkCount} 개 통과`);
