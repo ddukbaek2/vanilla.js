@@ -3,6 +3,7 @@
 //==============================================================================
 const System = globalThis;
 import { Object } from "../base/object.js";
+import { runWithFileColors } from "../core/graphic/browsergraphiclimit.js";
 import { ColorSpace } from "../core/graphic/colorspace.js";
 import { markTwoChannelTexture } from "../core/graphic/compressedtexture.js";
 import { applyBoundTextureQuality, readRequestedTextureAnisotropy, readTextureLevelCount, readTextureQuality } from "./texturequality.js";
@@ -1109,7 +1110,7 @@ export class TextureStreaming extends Object {
 		this.runUpload(() => {
 			const texture = webGL2RenderingContext.createTexture();
 			webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, texture);
-			webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, webGL2RenderingContext.RGBA8, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, source);
+			runWithFileColors(webGL2RenderingContext, source, () => webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, webGL2RenderingContext.RGBA8, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, source));
 			const framebuffer = webGL2RenderingContext.createFramebuffer();
 			webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, framebuffer);
 			webGL2RenderingContext.framebufferTexture2D(webGL2RenderingContext.FRAMEBUFFER, webGL2RenderingContext.COLOR_ATTACHMENT0, webGL2RenderingContext.TEXTURE_2D, texture, 0);

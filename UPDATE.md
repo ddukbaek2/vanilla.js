@@ -88,6 +88,9 @@
 - 빛을 옮기고 그림자 깊이를 다시 그리지 않은 프레임(ShadowUpdateMode.interval 의 사이 프레임, 드리우기를 건너뛴 프레임, 그린 뒤에 드리우는 차례)에 받는 쪽이 새 빛 행렬로 옛 깊이를 읽어 그림자가 어긋나던 것을 고쳤다. 받는 쪽은 깊이를 마지막으로 그린 때의 행렬로 읽는다. 카메라 상대 렌더링과 점광, 스포트라이트도 같다. 점광 목록에서 차례만 밀리면 맞는 빛에 바로 붙고, 드리우는 빛의 수나 종류가 바뀌면 interval 이어도 다음 그리기에서 다시 그린다.
 - 주소로 읽은 스킨 모형의 자산을 SkinnedModelAsset.register 로 다른 이름에 다시 넣으면, 그 셰이더 프로그램의 자산이 하나뿐일 때 새 이름으로 찾지 못하던 것을 고쳤다.
 - 장면 빛이 돌려주는 방향(LightEnvironment.getSunDirection 의 배열)을 ShadowMap.updateLightMatrix 에 넘기면 'normalize is not a function' 으로 던지고, 카메라에 배열을, 장면 빛이나 절차 하늘에 Vector3 를 주면 던지거나 말없이 빈 값(NaN)이나 아래쪽으로 바뀌던 것을 고쳤다.
+- 디졸브와 LOD 교차 페이드가 일부 안드로이드 GPU(Adreno 660 에서 확인)에서 화소를 버리지 않아, 녹은 자리가 경계 색으로 남고 LOD 를 바꾸는 물체가 비치지 않고 통째로 겹쳐 그려지던 것. 그 드라이버는 유니폼으로 가른 조건 안의 버리기 문을 빠뜨린다. 셰이더가 조건을 가르지 않게 고쳤고, 다른 기기의 화면은 그대로다. (LOD 교차 페이드는 앞 판에도 있던 결함)
+- 아이폰과 아이패드에서 그림자 가장자리가 그림자 텍셀의 계단으로 각지던 것. 애플 모바일 GPU 는 24 비트 깊이를 비교 거르기로 거르지 않는다. 그런 기기에서만 해 그림자와 점광, 스포트라이트 그림자의 깊이를 16 비트로 지어 다른 기기와 같은 부드러운 가장자리가 나온다. 그림자 판의 GPU 메모리도 절반이다.
+- 사파리에서 알파가 있는 그림의 색이 알파가 작은 텍셀에서 뭉개지던 것. 사파리의 createImageBitmap 은 premultiplyAlpha 를 none 으로 주어도 알파를 곱했다가 되나눈다. RGBM 라이트맵의 어두운 곳, 알파에 자료를 담은 텍스처, 잎과 머리카락의 가장자리가 파일의 색 그대로 나온다. (createTextureAsync, decodeGlbImage, Lightmap, LitMaterial 의 바이트 서술, 알파 WebP)
 
 ## 옮기는 법
 
@@ -97,6 +100,7 @@
 - 0.4.3 에서 담아 두기만 하던 재질의 setDepthWrite(false)와 setRenderQueue 를 스킨 모형 렌더러(SkinnedModelRenderer, HumanSkinRenderer)가 따른다. 스킨 모형의 재질에 이 값을 적어 둔 게임은 값을 확인한다. 적지 않았으면 전과 같다.
 - MeshBuilder.readArrays 와 GLB 읽기가 돌려주는 배열에 outlineColorData, outlineUvData, outlineDepthData 가 늘었다(없으면 빈 배열). 색(점마다 12 바이트)은 바탕색 섞기(outlineBaseColorBlend)를 켠 그리기가 그 모형을 처음 그릴 때만 GPU 에 올라가서, 쓰지 않는 모형은 비용이 없다. 텍스처 좌표(점마다 8 바이트)는 UV 가 있는 껍데기면 늘 올린다. 배열을 직접 짓던 코드는 그대로 돈다(세 배열이 없으면 지금 바깥선 그대로).
 - 그림자 깊이를 렌더러의 그리기 줄이나 그림자 패스 없이 직접 그리는 코드는 ShadowMap.updateLightMatrix 와 ShadowAtlas.updateLights 를 beginRender 앞에서 부른다. 받는 렌더러가 beginRender 를 부른 때의 빛으로 그 깊이를 읽는다. 문서와 예제의 차례가 원래 이렇고, 그 차례면 바꿀 것이 없다.
+- decodeGlbImage 는 사파리에서 알파가 있는 그림을 ImageBitmap 대신 그림 요소(HTMLImageElement)로 돌려준다. createTexture 에 넘기고 width, height, close 를 쓰는 코드는 그대로 돈다. ImageBitmap 만 받는 다른 API 에 넘기던 코드는 확인한다.
 
 # 0.4.3 (2026-12-23)
 

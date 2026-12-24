@@ -1923,7 +1923,9 @@ void applyLodFade() {
 	int crossed = cell.x ^ cell.y;
 	int ditherIndex = ((crossed & 1) << 3) | ((cell.y & 1) << 2) | (crossed & 2) | ((cell.y >> 1) & 1);
 	float threshold = (float(ditherIndex) + 0.5) / 16.0;
-	if (lodFade >= 0.0 ? threshold >= lodFade : threshold < -lodFade) {
+	// 조건을 유니폼으로 가르지 않는다. (그 안의 버리기 문을 빠뜨리는 드라이버가 있다, 갤럭시 폴드3 의 Adreno 660)
+	bool isAppearing = lodFade >= 0.0;
+	if ((isAppearing && threshold >= lodFade) || (!isAppearing && threshold < -lodFade)) {
 		discard;
 	}
 }

@@ -3,6 +3,7 @@
 //==============================================================================
 const System = globalThis;
 import { Object } from "../base/object.js";
+import { decodeStraightImage, runWithFileColors } from "../core/graphic/browsergraphiclimit.js";
 import { CompressedTexture, CompressedTextureFormat } from "../core/graphic/compressedtexture.js";
 import { QualityItem, readEngineQualitySettings } from "../core/qualitysettings.js";
 import { LightProbeGroup } from "./lightprobegroup.js";
@@ -159,10 +160,10 @@ export class Lightmap extends Object {
 		if (compressedTexture !== null && compressedTexture.getFormat() !== CompressedTextureFormat.rgba16Float) {
 			throw new System.Error(`Lightmap: 라이트맵의 KTX2 는 반 정밀도 실수(rgba16Float)여야 한다. (${compressedTexture.getFormat()})`);
 		}
-		const colorBitmap = isHdr ? null : await System.createImageBitmap(new System.Blob([colorBytes]), BITMAP_OPTIONS);
-		const directionBitmap = directionBytes === null ? null : await System.createImageBitmap(new System.Blob([directionBytes]), BITMAP_OPTIONS);
+		const colorBitmap = isHdr ? null : await decodeStraightImage(new System.Blob([colorBytes]), BITMAP_OPTIONS);
+		const directionBitmap = directionBytes === null ? null : await decodeStraightImage(new System.Blob([directionBytes]), BITMAP_OPTIONS);
 		const uploadBitmap = (bitmap) => {
-			webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, webGL2RenderingContext.RGBA8, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, bitmap);
+			runWithFileColors(webGL2RenderingContext, bitmap, () => webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, webGL2RenderingContext.RGBA8, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, bitmap));
 			bitmap.close();
 		};
 		const width = isHdr ? compressedTexture.getWidth() : colorBitmap.width;

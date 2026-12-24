@@ -2,6 +2,7 @@
 // 포함 모듈 목록.
 //==============================================================================
 const System = globalThis;
+import { decodeStraightImage, runWithFileColors } from "../core/graphic/browsergraphiclimit.js";
 import { CompressedTexture, isTwoChannelTexture } from "../core/graphic/compressedtexture.js";
 import { CullMode, MaterialBase } from "./materialbase.js";
 import { isResponseSuccess } from "../resource/responsecheck.js";
@@ -484,11 +485,11 @@ export class LitMaterial extends MaterialBase {
 		if (imageDescription.flipY) {
 			bitmapOptions.imageOrientation = "flipY";
 		}
-		const imageBitmap = await System.createImageBitmap(imageSource, bitmapOptions);
+		const imageBitmap = await decodeStraightImage(imageSource, bitmapOptions);
 		const glTexture = webGL2RenderingContext.createTexture();
 		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, glTexture);
 		const internalFormat = imageDescription.isColorData ? webGL2RenderingContext.SRGB8_ALPHA8 : webGL2RenderingContext.RGBA8;
-		webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, internalFormat, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, imageBitmap);
+		runWithFileColors(webGL2RenderingContext, imageBitmap, () => webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, internalFormat, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, imageBitmap), System.Boolean(imageDescription.flipY));
 		webGL2RenderingContext.generateMipmap(webGL2RenderingContext.TEXTURE_2D);
 		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MIN_FILTER, webGL2RenderingContext.LINEAR_MIPMAP_LINEAR);
 		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MAG_FILTER, webGL2RenderingContext.LINEAR);

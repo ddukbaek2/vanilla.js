@@ -5,6 +5,7 @@ const System = globalThis;
 import { Object } from "../base/object.js";
 import { Matrix4 } from "../base/matrix4.js";
 import { Vector3 } from "../base/vector3.js";
+import { readFilterableDepthBits } from "../core/graphic/browsergraphiclimit.js";
 import { QualityItem, ShadowFilter, readEngineQualitySettings } from "../core/qualitysettings.js";
 
 
@@ -212,21 +213,25 @@ export const ShadowUpdateMode = System.Object.freeze({
 
 
 //==============================================================================
-// 깊이 판 짓기. (하드웨어 비교 샘플링 sampler2DShadow 의 DEPTH_COMPONENT24 텍스처와 컬러 없는 프레임버퍼, 앞의 텍스처와 프레임버퍼 묶음은 돌린다)
+// 깊이 판 짓기. (하드웨어 비교 샘플링 sampler2DShadow 의 깊이 텍스처와 컬러 없는 프레임버퍼, 앞의 텍스처와 프레임버퍼 묶음은 돌린다)
+// - 깊이는 24 비트다. 빛에서 본 깊이는 24 비트를 비교 거르기(2x2 PCF)로 거르지 못하는 기기(애플 모바일 GPU)에서 16 비트로 짓는다. 거르지 않으면 그림자 가장자리가 텍셀 계단으로 각진다. (readFilterableDepthBits)
+//   해 그림자는 직교 깊이라 40 m 범위의 한 칸이 0.6 mm 이고, 점광과 스포트라이트는 치우침 0.0005 가 한 칸의 33 배라 16 비트로 넉넉하다.
 // - 깊이 텍스처를 묶은 채로 두면, 그 유닛을 읽는 프로그램이 이 프레임버퍼에 그릴 때 WebGL 이 되먹임 고리로 보고 INVALID_OPERATION 을 낸다.
 //==============================================================================
 /**
  * @param { WebGL2RenderingContext } webGL2RenderingContext - 렌더링 컨텍스트.
  * @param { number } width - 너비. (픽셀)
  * @param { number } [height] - 높이. (픽셀, 주지 않으면 너비와 같은 정사각형)
+ * @param { number } [depthBits] - 깊이 비트 수. (24 나 16, 주지 않으면 비교 거르기가 되는 것)
  * @returns { object } { framebuffer, depthTexture }
  */
-export function createDepthTarget(webGL2RenderingContext, width, height = width) {
+export function createDepthTarget(webGL2RenderingContext, width, height = width, depthBits = readFilterableDepthBits(webGL2RenderingContext)) {
 	const previousTexture = webGL2RenderingContext.getParameter(webGL2RenderingContext.TEXTURE_BINDING_2D);
 	const previousFramebuffer = webGL2RenderingContext.getParameter(webGL2RenderingContext.FRAMEBUFFER_BINDING);
 	const depthTexture = webGL2RenderingContext.createTexture();
 	webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, depthTexture);
-	webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, webGL2RenderingContext.DEPTH_COMPONENT24, width, height, 0, webGL2RenderingContext.DEPTH_COMPONENT, webGL2RenderingContext.UNSIGNED_INT, null);
+	const depthFormat = depthBits === 16 ? webGL2RenderingContext.DEPTH_COMPONENT16 : webGL2RenderingContext.DEPTH_COMPONENT24;
+	webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, depthFormat, width, height, 0, webGL2RenderingContext.DEPTH_COMPONENT, webGL2RenderingContext.UNSIGNED_INT, null);
 	webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MIN_FILTER, webGL2RenderingContext.LINEAR);
 	webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MAG_FILTER, webGL2RenderingContext.LINEAR);
 	webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_WRAP_S, webGL2RenderingContext.CLAMP_TO_EDGE);
@@ -695,7 +700,7 @@ export function readShadowDepthRange(elements) {
 
 //==============================================================================
 // 날 깊이 읽기 샘플러 객체 짓기. (비교를 끄고 가장 가까운 텍셀, PCSS 가 비교 깊이 텍스처를 sampler2D 로 읽을 때 그 유닛에 묶는다)
-// - 깊이 형식(DEPTH_COMPONENT24)은 비교를 끄면 선형 거르기를 받지 않아 NEAREST 다. (OpenGL ES 3.0 3.8.13, 거르기를 받지 않는 형식에 LINEAR 면 불완전 텍스처)
+// - 깊이 형식(DEPTH_COMPONENT24, DEPTH_COMPONENT16)은 비교를 끄면 선형 거르기를 받지 않아 NEAREST 다. (OpenGL ES 3.0 3.8.13, 거르기를 받지 않는 형식에 LINEAR 면 불완전 텍스처)
 // - 샘플러 객체는 텍스처의 비교 설정을 덮어쓴다. 쓴 뒤 bindSampler(유닛, null) 로 풀어 다른 프로그램의 비교 읽기를 지킨다.
 //==============================================================================
 /**
@@ -1523,7 +1528,7 @@ export class ShadowMap extends Object {
 	// 깊이 텍스처 반환.
 	//==============================================================================
 	/**
-	 * @returns { WebGLTexture } 비교 샘플링(sampler2DShadow)용 깊이 텍스처. (DEPTH_COMPONENT24, 캐릭터 칸이 있으면 왼쪽 아래가 장면 칸이고 그 오른쪽이 캐릭터 칸이다)
+	 * @returns { WebGLTexture } 비교 샘플링(sampler2DShadow)용 깊이 텍스처. (DEPTH_COMPONENT24, 24 비트를 비교 거르기로 거르지 못하는 기기는 DEPTH_COMPONENT16, 캐릭터 칸이 있으면 왼쪽 아래가 장면 칸이고 그 오른쪽이 캐릭터 칸이다)
 	 */
 	getDepthTexture() {
 		return this.#depthTexture;

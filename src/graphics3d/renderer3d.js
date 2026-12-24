@@ -4,6 +4,7 @@
 const System = globalThis;
 import { Object } from "../base/object.js";
 import { Matrix4 } from "../base/matrix4.js";
+import { decodeStraightImage, isFileColorElement, runWithFileColors } from "../core/graphic/browsergraphiclimit.js";
 import { WebGLStateCache } from "../core/graphic/webglstatecache.js";
 import { CompressedTexture } from "../core/graphic/compressedtexture.js";
 import { ColorSpace, readColorSpace, readEngineColorSpace } from "../core/graphic/colorspace.js";
@@ -3352,7 +3353,7 @@ export class Renderer3D extends Object {
 			webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, internalFormat, source.width, source.height, 0, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, new System.Uint8Array(source.data.buffer, source.data.byteOffset, source.data.byteLength));
 		}
 		else {
-			webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, internalFormat, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, source);
+			runWithFileColors(webGL2RenderingContext, source, () => webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, internalFormat, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, source));
 		}
 		const wrap = isRepeated ? webGL2RenderingContext.REPEAT : webGL2RenderingContext.CLAMP_TO_EDGE;
 		const magnifyFilter = isFiltered ? webGL2RenderingContext.LINEAR : webGL2RenderingContext.NEAREST;
@@ -3484,12 +3485,13 @@ export class Renderer3D extends Object {
 		if (CompressedTexture.isCompressedTextureBytes(new System.Uint8Array(await blob.slice(0, 12).arrayBuffer()))) {
 			return this.createCompressedTexture(await CompressedTexture.createFromBytes(new System.Uint8Array(await blob.arrayBuffer())), options);
 		}
-		const imageBitmap = await System.createImageBitmap(blob, ASYNC_TEXTURE_BITMAP_OPTIONS);
+		const imageBitmap = await decodeStraightImage(blob, ASYNC_TEXTURE_BITMAP_OPTIONS);
 		try {
 			const width = imageBitmap.width;
 			const height = imageBitmap.height;
 			const uploadBytesPerFrame = typeof options.uploadBytesPerFrame === "number" ? options.uploadBytesPerFrame : ASYNC_TEXTURE_UPLOAD_BYTES_PER_FRAME;
-			const isSplit = options.isStreamed !== true && uploadBytesPerFrame > 0 && System.Number.isFinite(uploadBytesPerFrame) && width * height * 4 > uploadBytesPerFrame;
+			// 그림 요소는 띠마다 통째로 다시 풀리므로 나누지 않는다.
+			const isSplit = options.isStreamed !== true && !isFileColorElement(imageBitmap) && uploadBytesPerFrame > 0 && System.Number.isFinite(uploadBytesPerFrame) && width * height * 4 > uploadBytesPerFrame;
 			if (!isSplit) {
 				return this.createTexture(imageBitmap, options);
 			}

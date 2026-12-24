@@ -104,7 +104,9 @@ float readDissolveValue() {
 float applyDissolve(float value) {
 	float feather = max(dissolveSettings.w, 0.00001);
 	float kept = dissolveSettings.y >= 1.0 ? 0.0 : smoothstep(dissolveSettings.y - feather, dissolveSettings.y + feather, value);
-	if (dissolveOptions.y > 0.5 ? kept <= 0.0 : kept < 0.5) {
+	// 문턱을 먼저 고른다. (유니폼으로 가른 조건 안의 버리기 문을 통째로 빠뜨리는 드라이버가 있다, 갤럭시 폴드3 의 Adreno 660)
+	float discardLimit = dissolveOptions.y > 0.5 ? 0.0 : 0.5;
+	if (kept <= 0.0 || kept < discardLimit) {
 		discard;
 	}
 	return dissolveOptions.y > 0.5 ? kept : 1.0;

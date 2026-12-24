@@ -5,6 +5,7 @@ const System = globalThis;
 import { Matrix4 } from "../../base/matrix4.js";
 import { CUBIC_SPLINE_GROUP_COUNT, sampleCubicSpline } from "../cubicspline.js";
 import { MeshBuilder } from "./meshbuilder.js";
+import { decodeStraightImage } from "../../core/graphic/browsergraphiclimit.js";
 import { ColorSpace, readColorSpace, readEngineColorSpace } from "../../core/graphic/colorspace.js";
 
 //==============================================================================
@@ -1252,7 +1253,7 @@ export function readGlbImages(arrayBuffer) {
 //==============================================================================
 /**
  * @param { object } image { mimeType, data }
- * @returns { Promise<ImageBitmap> } 풀어 낸 그림. (ToonRenderer.createTexture 에 넘긴다)
+ * @returns { Promise<ImageBitmap | HTMLImageElement> } 풀어 낸 그림. (ToonRenderer.createTexture 에 넘긴다, 사파리에서 알파가 있는 그림은 색이 뭉개지지 않게 그림 요소다)
  * @example <caption>첫 그림 하나를 풀어 텍스처로</caption>
  * import { ToonRenderer, readGlbImages, decodeGlbImage } from "./vanilla.js";
  * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
@@ -1265,7 +1266,7 @@ export function readGlbImages(arrayBuffer) {
  */
 export function decodeGlbImage(image) {
 	const blob = new System.Blob([image.data], { type: image.mimeType });
-	return System.createImageBitmap(blob, { premultiplyAlpha: "none", colorSpaceConversion: "none" });
+	return decodeStraightImage(blob, { premultiplyAlpha: "none", colorSpaceConversion: "none" });
 }
 
 //==============================================================================

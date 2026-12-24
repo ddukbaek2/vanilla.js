@@ -110,7 +110,7 @@ export class HairShadowTarget {
 			return;
 		}
 		this.destroy();
-		this.#depthTarget = createDepthTarget(this.#webGL2RenderingContext, width, height);
+		this.#depthTarget = createDepthTarget(this.#webGL2RenderingContext, width, height, 24);
 		this.#width = width;
 		this.#height = height;
 	}
