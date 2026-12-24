@@ -271,12 +271,12 @@ async function runPageTest() {
 			let emptyCount = 0;
 			for (let index = 0; index < alphaPixels.length; index += 4) {
 				const brightest = Math.max(alphaPixels[index], alphaPixels[index + 1], alphaPixels[index + 2]);
+				// 빛나는 상자는 밝기가 1 을 넘어 가장자리에도 빛이 남으므로 뺀다. (소프트웨어 렌더러는 상자 옆 화소 하나에 1 이 남는다)
+				const isLamp = (index >> 2) % SIZE > 56 && (index >> 2) / SIZE > 56;
 				if (alphaPixels[index + 3] === 0) {
 					++emptyCount;
-					isEmptyBlack = isEmptyBlack && brightest === 0;
+					isEmptyBlack = isEmptyBlack && brightest <= (isLamp ? 1 : 0);
 				}
-				// 빛나는 상자는 밝기가 1 을 넘어 가장자리에도 빛이 남으므로 뺀다.
-				const isLamp = (index >> 2) % SIZE > 56 && (index >> 2) / SIZE > 56;
 				isPremultiplied = isPremultiplied && (isLamp || brightest <= alphaPixels[index + 3] + 1);
 			}
 			check(emptyCount > 4000 && isEmptyBlack, caseName + "빛이 없으면 빈 곳은 색도 0 (" + emptyCount + ")");

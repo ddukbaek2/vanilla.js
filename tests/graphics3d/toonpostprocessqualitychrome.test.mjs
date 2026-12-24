@@ -264,8 +264,11 @@ finally {
 }
 
 // 단계 값. (낮음, 보통, 높음, 최고, src/core/qualitysettings.js 의 표)
-// 렌더 타겟은 기기가 받는 표본 수 가운데 요청 밑의 가장 큰 수로 짓고, 없으면 멀티샘플 없이 짓는다. (소프트웨어 렌더러는 4 만 받아 요청 2 는 0 이다)
-const expectedSampleCount = (sampleCount) => Math.max(0, ...result.supportedSampleCountList.filter((supportedSampleCount) => supportedSampleCount <= sampleCount));
+// 렌더 타겟은 기기가 받는 표본 수 가운데 요청 이상의 가장 작은 수로 짓고, 없으면 가장 큰 수로 짓는다. (core/graphic/samplecount.js, 소프트웨어 렌더러는 4 만 받아 요청 2 도 4 다)
+const expectedSampleCount = (sampleCount) => {
+	const enoughList = result.supportedSampleCountList.filter((supportedSampleCount) => supportedSampleCount >= sampleCount);
+	return enoughList.length > 0 ? Math.min(...enoughList) : Math.max(0, ...result.supportedSampleCountList);
+};
 const floatColor = result.isFloatColorSupported;
 const levelExpectedTable = {
 	low: { sampleCount: 0, isFxaaEnabled: false, ambientOcclusion: false, ambientOcclusionResolutionScale: 0.5, bloomFloatColor: false, bloomResolutionScale: 0.5, bloomMaximumIterationCount: 0, useFloatColor: floatColor, glareStreakCount: 4, glarePassCount: 2 },
