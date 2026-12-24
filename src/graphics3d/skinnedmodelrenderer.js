@@ -201,7 +201,7 @@ export class SkinnedModelRenderer extends Object {
 	/** @private @type { ShaderProgram } */ #depthShaderProgram;
 	/** @private @type { ShaderProgram } */ #wireframeShaderProgram;
 	/** @private @type { WebGLTexture | null } */ #shadowMapTexture; // setShadowMap 으로 받은 깊이 텍스처. (텍스처 전체가 칸 하나)
-	/** @private @type { object | null } */ #receivedShadow = null; // setShadow 로 받은 판. (판과 그때의 행렬, 칸 자리, readReceivedShadow, 없으면 null)
+	/** @private @type { object | null } */ #receivedShadow = null; // setShadow 로 받은 판. (판과 깊이를 마지막으로 그린 때의 행렬, 치우침, 칸 자리, writeReceivedShadow, 없으면 null)
 	/** @private @type { boolean } */ #receivesCharacterShadow = false; // 캐릭터 칸까지 받을지.
 	/** @private @type { object | null | undefined } */ #drawShadowInput = undefined; // 지금 그리기가 받는 해 그림자. (readShadowInput, 받지 않으면 null, 그리는 때가 아니면 undefined)
 	/** @private @type { DrawRenderState | null } */ #drawRenderState = null; // 재질의 스텐실과 깊이 상태 걸기. (처음 쓸 때 짓는다)
@@ -483,7 +483,7 @@ export class SkinnedModelRenderer extends Object {
 
 	//==============================================================================
 	// 이번 그리기가 받을 해 그림자. (setShadow 나 setShadowMap 으로 받은 것, 받지 않으면 null)
-	// - setShadow 의 행렬은 부른 때의 것이다. 판의 해상도가 바뀌어 깊이 텍스처가 새것이면 그 자리에서 다시 읽는다. 렌더 원점을 정했으면 그 원점을 뺀 점을 받는 행렬로 짓는다.
+	// - setShadow 로 받은 판의 값(빛 행렬, 치우침, 해상도, 칸)이 바뀌었으면 그 자리에서 다시 읽는다. 행렬은 깊이를 마지막으로 그린 때의 것이다. 렌더 원점을 정했으면 그 원점을 뺀 점을 받는 행렬로 짓는다.
 	// - 캐릭터 칸을 받을 수 없는 셰이더에는 장면 칸의 자리로 옮긴 행렬을 준다. (readRegionLightElements)
 	//==============================================================================
 	/**
@@ -501,10 +501,10 @@ export class SkinnedModelRenderer extends Object {
 			const elements = this.#lightViewProjectionElements;
 			return { depthTexture: this.#shadowMapTexture, lightElements: elements, sourceElements: elements, texelSize: this.#shadowTexelSize, resolution: 1 / System.Math.max(1e-6, this.#shadowTexelSize), lightAngularRadius: this.#lightAngularRadius, depthRange: readShadowDepthRange(elements), regions: null, characterInput: null };
 		}
-		if (this.#receivedShadow.depthTexture !== this.#receivedShadow.shadowMap.getDepthTexture()) {
-			this.#receivedShadow = this.readReceivedShadow(this.#receivedShadow.shadowMap);
-		}
 		const receivedShadow = this.#receivedShadow;
+		if (receivedShadow.receivedVersion !== receivedShadow.shadowMap.getReceivedVersion()) {
+			this.writeReceivedShadow(receivedShadow);
+		}
 		const readLightElements = (lightViewProjectionMatrix, lightBasis) => {
 			return (this.#isRelativePass ? createRelativeLightViewProjectionMatrix(lightBasis, this.#renderOrigin) : lightViewProjectionMatrix).getElements();
 		};
@@ -531,28 +531,31 @@ export class SkinnedModelRenderer extends Object {
 	}
 
 	//==============================================================================
-	// 받은 판의 지금 값 쥐기. (setShadow 와 판의 깊이 텍스처가 새것이 된 그리기)
+	// 받은 판의 값 쥐기. (setShadow 와 판의 받는 값 번호가 바뀐 그리기, 있던 객체를 다시 쓴다)
+	// - 두 칸의 행렬과 바탕은 깊이를 마지막으로 그린 때의 것이다. (ShadowMap.getReceivedLight, getReceivedCharacterLight)
 	//==============================================================================
 	/**
-	 * @param { ShadowMap } shadowMap - 받을 판.
-	 * @returns { object } 판과 두 칸의 행렬, 해상도, 치우침, 칸 자리.
+	 * @param { object } receivedShadow - 쓸 객체. (shadowMap 을 든 것, 두 칸의 행렬, 해상도, 치우침, 칸 자리를 채운다)
 	 * @private
 	 */
-	readReceivedShadow(shadowMap) {
-		return {
-			shadowMap: shadowMap,
-			depthTexture: shadowMap.getDepthTexture(),
-			resolution: shadowMap.getResolution(),
-			lightViewProjectionMatrix: shadowMap.getLightViewProjectionMatrix(),
-			lightBasis: shadowMap.getLightBasis(),
-			lightAngularRadius: shadowMap.getLightAngularRadius(),
-			depthBias: shadowMap.getDepthBias(),
-			normalBias: shadowMap.getNormalBias(),
-			regions: shadowMap.readShadowRegions(),
-			characterResolution: shadowMap.getCharacterResolution(),
-			characterLightViewProjectionMatrix: shadowMap.getCharacterLightViewProjectionMatrix(),
-			characterLightBasis: shadowMap.getCharacterLightBasis(),
-		};
+	writeReceivedShadow(receivedShadow) {
+		const shadowMap = receivedShadow.shadowMap;
+		const receivedLight = shadowMap.getReceivedLight();
+		const receivedCharacterLight = shadowMap.getReceivedCharacterLight();
+		if (receivedShadow.depthTexture !== shadowMap.getDepthTexture()) {
+			receivedShadow.depthTexture = shadowMap.getDepthTexture();
+			receivedShadow.regions = shadowMap.readShadowRegions(); // 칸 자리는 깊이 텍스처를 다시 지을 때만 바뀐다.
+		}
+		receivedShadow.receivedVersion = shadowMap.getReceivedVersion();
+		receivedShadow.resolution = shadowMap.getResolution();
+		receivedShadow.lightViewProjectionMatrix = receivedLight.lightViewProjectionMatrix;
+		receivedShadow.lightBasis = receivedLight.lightBasis;
+		receivedShadow.lightAngularRadius = shadowMap.getLightAngularRadius();
+		receivedShadow.depthBias = shadowMap.getDepthBias();
+		receivedShadow.normalBias = shadowMap.getNormalBias();
+		receivedShadow.characterResolution = shadowMap.getCharacterResolution();
+		receivedShadow.characterLightViewProjectionMatrix = receivedCharacterLight.lightViewProjectionMatrix;
+		receivedShadow.characterLightBasis = receivedCharacterLight.lightBasis;
 	}
 
 	//==============================================================================
@@ -943,7 +946,8 @@ export class SkinnedModelRenderer extends Object {
 
 	//==============================================================================
 	// 받을 그림자 설정. (ShadowMap 객체로, ToonRenderer.setShadow 와 같은 꼴, setShadowMap 과 setShadowStrength 를 대신한다)
-	// - 행렬, 해상도, 치우침, 빛 각반지름, 칸 자리를 판에서 읽는다. 행렬은 부른 때의 것이라 판의 빛 행렬을 옮긴 프레임은 다시 부른다. 해상도가 바뀌어 깊이 텍스처가 새것이 되면 다음 그리기가 스스로 바꿔 든다.
+	// - 행렬, 해상도, 치우침, 빛 각반지름, 칸 자리를 판에서 읽는다. 한 번만 걸면 된다. 판의 빛 행렬(ShadowMap.updateLightMatrix)이나 다른 값을 바꾸면 다음 그리기가 스스로 따라간다.
+	//   빛 행렬은 깊이를 마지막으로 그린 때(ShadowMap.beginRender)의 것으로 읽는다. 빛을 옮기고 깊이를 다시 그리지 않은 프레임에도 그림자가 어긋나지 않는다.
 	// - 캐릭터 칸을 켠 판(ShadowMap.setCharacterShadowEnabled)은 이 함수로 준다. 장면 칸은 칸을 켜지 않은 판과 같은 자리에 그림자가 진다. 캐릭터 칸은 setReceivesCharacterShadow(true) 뒤의 그리기가 받는다.
 	// - setRenderOrigin 으로 렌더 원점을 정했으면 그 원점을 뺀 점을 받는 행렬을 스스로 짓는다.
 	//==============================================================================
@@ -978,7 +982,10 @@ export class SkinnedModelRenderer extends Object {
 	 */
 	setShadow(shadowMap, strength = 0.6) {
 		this.setShadowMap(null, null, this.#shadowTexelSize);
-		this.#receivedShadow = shadowMap !== null ? this.readReceivedShadow(shadowMap) : null;
+		if (shadowMap !== null) {
+			this.#receivedShadow = { shadowMap: shadowMap, depthTexture: null, regions: null };
+			this.writeReceivedShadow(this.#receivedShadow);
+		}
 		this.setShadowStrength(strength);
 	}
 
@@ -1197,7 +1204,7 @@ export class SkinnedModelRenderer extends Object {
 			}
 		}
 		// 캐릭터 칸이 있는 판은 받지 않는 그리기도 칸 자리로 읽는다. (툰과 같다)
-		if (this.#isCharacterShadowSupported && this.#isShadowEnabled && this.#receivedShadow !== null && this.#receivedShadow.characterResolution > 0) {
+		if (this.#isCharacterShadowSupported && this.#isShadowEnabled && this.#receivedShadow !== null && this.#receivedShadow.shadowMap.getCharacterResolution() > 0) {
 			defineNameList.push(CHARACTER_SHADOW_DEFINE_NAME);
 		}
 		if (isShadowExtinction && this.#shadowRegion !== null) {
@@ -1303,6 +1310,7 @@ export class SkinnedModelRenderer extends Object {
 	//==============================================================================
 	// 점광과 스포트라이트 그림자의 유니폼 적용. (장면 빛이 받는 아틀라스의 칸 자리와 깊이 텍스처)
 	// - 칸 자리의 뜻은 툰 렌더러의 프레임 블록과 같다. (localShadowAtlas 는 격자 수, 칸 크기, 텍셀 크기, 세기, 점광마다 pointLightShadowSlots 는 칸 번호 + 1)
+	// - 빛의 자리와 칸 나눔은 깊이를 마지막으로 그린 때의 것이다. (ShadowAtlas.getReceivedLayout)
 	//==============================================================================
 	/**
 	 * @param { ShaderProgram } shaderProgram - 지금 쓰는 본 패스 프로그램.
@@ -1312,6 +1320,7 @@ export class SkinnedModelRenderer extends Object {
 	applyLocalShadowUniforms(shaderProgram, lightEnvironment) {
 		const webGL2RenderingContext = this.#webGL2RenderingContext;
 		const shadowAtlas = lightEnvironment.getShadowAtlas();
+		const receivedLayout = shadowAtlas.getReceivedLayout();
 		const renderOrigin = this.#renderOrigin;
 		const resolution = shadowAtlas.getResolution();
 		const positionValues = LOCAL_SHADOW_POSITION_VALUES;
@@ -1322,7 +1331,7 @@ export class SkinnedModelRenderer extends Object {
 		for (const values of [positionValues, forwardValues, upValues, tileValues, slotValues]) {
 			values.fill(0);
 		}
-		shadowAtlas.getLights().forEach((light, slot) => {
+		receivedLayout.lights.forEach((light, slot) => {
 			if (light.lightIndex < LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS) {
 				slotValues[light.lightIndex] = slot + 1;
 			}
@@ -1331,7 +1340,7 @@ export class SkinnedModelRenderer extends Object {
 			upValues.set([light.up[0], light.up[1], light.up[2], light.tangent], slot * 4);
 			tileValues[slot] = light.firstTile;
 		});
-		webGL2RenderingContext.uniform4f(shaderProgram.getUniformLocation("localShadowAtlas"), shadowAtlas.getGridSize(), shadowAtlas.getTileSize() / resolution, 1 / resolution, System.Math.max(0, System.Math.min(1, lightEnvironment.getShadowAtlasStrength())));
+		webGL2RenderingContext.uniform4f(shaderProgram.getUniformLocation("localShadowAtlas"), receivedLayout.gridSize, receivedLayout.tileSize / resolution, 1 / resolution, System.Math.max(0, System.Math.min(1, lightEnvironment.getShadowAtlasStrength())));
 		webGL2RenderingContext.uniform4fv(shaderProgram.getUniformLocation("localShadowPositions[0]"), positionValues);
 		webGL2RenderingContext.uniform4fv(shaderProgram.getUniformLocation("localShadowForwards[0]"), forwardValues);
 		webGL2RenderingContext.uniform4fv(shaderProgram.getUniformLocation("localShadowUps[0]"), upValues);

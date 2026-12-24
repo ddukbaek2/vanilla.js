@@ -12,7 +12,7 @@ import { MORPH_TARGET_MAXIMUM } from "../skinnedmodel.js";
 import { ColorSpace, readEngineColorSpace, addColorSpaceDefine } from "../../core/graphic/colorspace.js";
 import { ToonLightSet, TOON_MAXIMUM_POINT_LIGHTS } from "./toonlightset.js";
 import { TOON_MAXIMUM_BAND_STEPS, TOON_MAXIMUM_SPECULAR_RAMP_STEPS } from "./toonlightresponse.js";
-import { createRelativeLightViewProjectionMatrix, readShadowBias, readShadowDepthRange, readShadowFilterRadius, readShadowFilterSettings, createShadowDepthSampler, SHADOW_PCSS_GLSL, LOCAL_SHADOW_GLSL } from "../shadowmap.js";
+import { createRelativeLightViewProjectionMatrix, writeShadowBias, readShadowDepthRange, readShadowFilterRadius, readShadowFilterSettings, writeShadowFilterSettings, createShadowDepthSampler, SHADOW_PCSS_GLSL, LOCAL_SHADOW_GLSL } from "../shadowmap.js";
 export { readShadowBias } from "../shadowmap.js"; // 옛 자리에서도 같은 함수.
 import { CHARACTER_SHADOW_DEFINE_GLSL, CHARACTER_SHADOW_VERTEX_BODY_ANCHOR, CHARACTER_SHADOW_VERTEX_BODY_GLSL, CHARACTER_SHADOW_VERTEX_HEAD_ANCHOR, CHARACTER_SHADOW_VERTEX_HEAD_GLSL, SHADOW_EXTINCTION_DEFINE_GLSL, SHADOW_REGION_GLSL } from "../shadowregion.js";
 import { QualityItem, ShadowFilter, readEngineQualitySettings } from "../../core/qualitysettings.js";
@@ -2695,6 +2695,37 @@ function readBitCount(value) {
 }
 
 //==============================================================================
+// 받을 해 그림자의 칸 하나 짓기. (장면 칸과 캐릭터 칸이 같은 꼴, 값은 writeShadowRegionInput 이 채운다)
+//==============================================================================
+/**
+ * @returns { object } { lightViewProjectionMatrix, lightBasis, resolution, depthBias, normalBias, bias, biasRadius, lightAngularRadius, filterSettings, filterSettingsFilter, depthRange }
+ */
+function createShadowRegionInput() {
+	return { lightViewProjectionMatrix: null, lightBasis: null, resolution: 0, depthBias: 0, normalBias: 0, bias: [0, 0, 0, 0], biasRadius: 0, lightAngularRadius: undefined, filterSettings: [0, 0, 0, 0], filterSettingsFilter: null, depthRange: 0 };
+}
+
+//==============================================================================
+// 받을 해 그림자의 칸 하나에 판의 값 쓰기. (치우침과 거르기 값은 비워 두어 다음에 읽을 때 다시 셈한다, readShadowInputBias, readShadowInputFilterSettings)
+//==============================================================================
+/**
+ * @param { object } regionInput - createShadowRegionInput 의 칸.
+ * @param { object } shadowMap - ShadowMap.
+ * @param { object } receivedLight - 그 칸의 받는 빛. (ShadowMap.getReceivedLight, getReceivedCharacterLight)
+ * @param { number } resolution - 그 칸 한 변의 텍셀 수.
+ */
+function writeShadowRegionInput(regionInput, shadowMap, receivedLight, resolution) {
+	regionInput.lightViewProjectionMatrix = receivedLight.lightViewProjectionMatrix;
+	regionInput.lightBasis = receivedLight.lightBasis;
+	regionInput.resolution = resolution;
+	regionInput.depthBias = shadowMap.getDepthBias();
+	regionInput.normalBias = shadowMap.getNormalBias();
+	regionInput.biasRadius = 0;
+	regionInput.lightAngularRadius = shadowMap.getLightAngularRadius();
+	regionInput.filterSettingsFilter = null;
+	regionInput.depthRange = readShadowDepthRange(receivedLight.lightViewProjectionMatrix.getElements());
+}
+
+//==============================================================================
 // 구가 절두체 안에 드는지. (extractFrustumPlanes 의 면 여섯)
 //==============================================================================
 /**
@@ -3955,7 +3986,7 @@ export class ToonRenderer extends Renderer3D {
 	/** @private @type { number } */ #featureLightVersion = -1;
 	/** @private @type { number } */ #featureLightMask = 0;
 	/** @private @type { number } */ #drawBoundsKind = DRAW_BOUNDS_UNKNOWN; // 다음 drawWithCount 가 물체별 빛 목록에 쓸 경계. (DRAW_BOUNDS_*, 부르는 쪽이 정하고 drawWithCount 가 읽자마자 모름으로 되돌린다)
-	/** @private @type { object | null } */ #shadowInput; // 받을 그림자. ({ shadowMap, depthTexture, lightViewProjectionMatrix, lightBasis, resolution, strength, depthBias, normalBias, bias, biasRadius, lightAngularRadius })
+	/** @private @type { object | null } */ #shadowInput; // 받을 그림자. (applyShadowInput 이 짓고 writeShadowInputValues 가 판의 값으로 채운다)
 	/** @private @type { string } */ #shadowFilter; // 해 그림자 거르기. (ShadowFilter, 처음 pcf3x3)
 	/** @private @type { boolean } */ #isShadowEnabled; // 해 그림자를 받는지. (품질 항목 shadowEnabled, 꺼지면 setShadow 로 받은 그림자를 읽지 않는다)
 	/** @private @type { boolean } */ #isLocalShadowEnabled; // 점광과 스포트라이트 그림자를 받는지. (품질 항목 localShadowEnabled)
@@ -3981,7 +4012,7 @@ export class ToonRenderer extends Renderer3D {
 	/** @private @type { Array<number> } */ #outlineDistanceScale; // 껍데기 바깥선의 거리 배. ([기준 거리 (0 이면 끔), 가장 작은 배, 가장 큰 배])
 	/** @private @type { Array<number> } */ #outlineFadeDistance; // 껍데기 바깥선이 사라지는 거리. ([가까운 거리 (지은 굵기), 먼 거리 (0), 먼 거리가 가까운 거리 이하면 끔])
 	/** @private @type { number } */ #receivedShadowVersion = 0; // 마지막으로 받은 기본 장면 빛의 그림자 판 번호. (LightEnvironment.getShadowVersion)
-	/** @private @type { object | null } */ #localShadowInput; // 받을 점광과 스포트라이트 그림자. ({ depthTexture, lights, gridSize, tileSize, texelSize, strength })
+	/** @private @type { object | null } */ #localShadowInput; // 받을 점광과 스포트라이트 그림자. ({ shadowAtlas, receivedVersion, depthTexture, lights, gridSize, tileSize, texelSize, strength })
 	/** @private @type { Array<object> } */ #batchSlots; // 자동 인스턴싱 묶음 자리. ({ buffer, values, count, vertexArrays }, 그리기 줄이 프레임마다 같은 차례로 고르고 값이 같으면 다시 올리지 않는다)
 	/** @private @type { Array<object> } */ #shadowBatchSlots; // 그림자 패스의 묶음 자리.
 	/** @private @type { WebGLStateCache } */ #stateCache; // 컨텍스트의 GL 상태 기억. (같은 프로그램, 텍스처, 버텍스 어레이, 감김을 다시 걸지 않을 때 묻는다)
@@ -4718,6 +4749,7 @@ export class ToonRenderer extends Renderer3D {
 	 */
 	prewarmDrawQueue(queue, options = {}) {
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		this.refreshShadowInputs(); // 건 뒤에 캐릭터 칸을 켠 판도 그 칸을 받는 변형으로 짓는다.
 		const programRequests = this.expandPrewarmRequests(queue, options);
 		const isAmbientOcclusion = programRequests.isAmbientOcclusion || this.#ambientOcclusionInput !== null;
 		const isAmbientOcclusionColored = programRequests.isAmbientOcclusionColored || this.isAmbientOcclusionColored();
@@ -6662,7 +6694,7 @@ export class ToonRenderer extends Renderer3D {
 	readShadowInputBias(shadowInput) {
 		const biasRadius = readShadowFilterRadius(this.#shadowFilter);
 		if (shadowInput.biasRadius !== biasRadius) {
-			shadowInput.bias = readShadowBias(shadowInput.lightViewProjectionMatrix, shadowInput.resolution, shadowInput.depthBias, shadowInput.normalBias, biasRadius);
+			writeShadowBias(shadowInput.bias, shadowInput.lightViewProjectionMatrix, shadowInput.resolution, shadowInput.depthBias, shadowInput.normalBias, biasRadius);
 			shadowInput.biasRadius = biasRadius;
 		}
 		return shadowInput.bias;
@@ -6678,7 +6710,7 @@ export class ToonRenderer extends Renderer3D {
 	 */
 	readShadowInputFilterSettings(shadowInput) {
 		if (shadowInput.filterSettingsFilter !== this.#shadowFilter) {
-			shadowInput.filterSettings = readShadowFilterSettings(shadowInput.lightViewProjectionMatrix.getElements(), shadowInput.resolution, this.#shadowFilter, shadowInput.lightAngularRadius);
+			writeShadowFilterSettings(shadowInput.filterSettings, shadowInput.lightViewProjectionMatrix.getElements(), shadowInput.resolution, this.#shadowFilter, shadowInput.lightAngularRadius);
 			shadowInput.filterSettingsFilter = this.#shadowFilter;
 		}
 		return shadowInput.filterSettings;
@@ -9378,6 +9410,7 @@ export class ToonRenderer extends Renderer3D {
 	//==============================================================================
 	// 받을 점광과 스포트라이트 그림자 설정. (ShadowAtlas 나 null, 세기 0 ~ 1, 아틀라스는 기본 빛 묶음의 점광 목록으로 지은 것)
 	// - 기본 빛 묶음의 장면 빛에 건다. (LightEnvironment.setShadowAtlas 와 같다, 장면 빛에 바로 걸어도 다음 beginFrame 이 읽는다)
+	// - 한 번만 걸면 된다. ShadowAtlas.updateLights 로 빛을 옮기거나 칸 나눔과 해상도를 바꾸면 beginFrame 이 따라간다. (빛의 자리는 깊이를 마지막으로 그린 때의 것)
 	//==============================================================================
 	/**
 	 * @param { object | null } shadowAtlas - ShadowAtlas 나 null.
@@ -9413,8 +9446,27 @@ export class ToonRenderer extends Renderer3D {
 			this.#localShadowInput = null;
 			return;
 		}
+		this.#localShadowInput = { shadowAtlas: shadowAtlas, receivedVersion: 0, depthTexture: null, lights: null, gridSize: 1, tileSize: 1, texelSize: 1, strength: System.Math.max(0, System.Math.min(1, strength)) };
+		this.writeLocalShadowInputValues(this.#localShadowInput);
+	}
+
+	//==============================================================================
+	// 받을 점광 그림자 입력에 아틀라스의 값 쓰기. (빛과 칸 나눔은 깊이를 마지막으로 그린 때의 것, 받을 때와 아틀라스의 값이 바뀐 beginFrame)
+	//==============================================================================
+	/**
+	 * @param { object } localShadowInput - setLocalShadows 의 입력.
+	 * @private
+	 */
+	writeLocalShadowInputValues(localShadowInput) {
+		const shadowAtlas = localShadowInput.shadowAtlas;
+		const receivedLayout = shadowAtlas.getReceivedLayout();
 		const resolution = shadowAtlas.getResolution();
-		this.#localShadowInput = { shadowAtlas: shadowAtlas, depthTexture: shadowAtlas.getDepthTexture(), lights: shadowAtlas.getLights(), gridSize: shadowAtlas.getGridSize(), tileSize: shadowAtlas.getTileSize() / resolution, texelSize: 1 / resolution, strength: System.Math.max(0, System.Math.min(1, strength)) };
+		localShadowInput.receivedVersion = shadowAtlas.getReceivedVersion();
+		localShadowInput.depthTexture = shadowAtlas.getDepthTexture();
+		localShadowInput.lights = receivedLayout.lights;
+		localShadowInput.gridSize = receivedLayout.gridSize;
+		localShadowInput.tileSize = receivedLayout.tileSize / resolution;
+		localShadowInput.texelSize = 1 / resolution;
 	}
 
 	//==============================================================================
@@ -9516,6 +9568,8 @@ export class ToonRenderer extends Renderer3D {
 	//==============================================================================
 	// 받을 그림자 설정. (ShadowMap 이나 null, 세기 0 ~ 1)
 	// - 기본 빛 묶음의 장면 빛에 건다. (LightEnvironment.setShadowMap 과 같다, 장면 빛에 바로 걸어도 다음 beginFrame 이 읽는다)
+	// - 한 번만 걸면 된다. ShadowMap 의 빛 행렬(updateLightMatrix, updateCharacterLightMatrix, fitCharacterLightMatrix), 치우침, 빛 각반지름, 해상도, 캐릭터 칸을 바꾸면 beginFrame 이 따라간다.
+	//   빛 행렬은 깊이를 마지막으로 그린 때의 것으로 읽는다. 빛을 옮기고 깊이를 다시 그리지 않은 프레임에도 그림자가 어긋나지 않는다.
 	//==============================================================================
 	/**
 	 * @param { object | null } shadowMap - 받을 ShadowMap. (null 이면 그림자를 받지 않는다)
@@ -9534,6 +9588,29 @@ export class ToonRenderer extends Renderer3D {
 	 * renderer.drawMesh(mesh, Matrix4.createTranslation(0, 1, 0), { receivesShadow: false });
 	 * renderer.endFrame();
 	 * renderer.setShadow(null);
+	 * @example <caption>한 번만 걸고 프레임마다 해를 돌리기</caption>
+	 * import { ToonRenderer, DrawQueue3D, MeshBuilder, createBoxGeometry, ShadowMap, Camera3D, Matrix4, Vector3 } from "./vanilla.js";
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const renderer = new ToonRenderer(webGL2RenderingContext);
+	 * const builder = new MeshBuilder();
+	 * builder.addPart(createBoxGeometry(6, 0.2, 6), Matrix4.createTranslation(0, -0.1, 0), "#a0b0a0", { hasOutline: false });
+	 * builder.addPart(createBoxGeometry(0.6, 1.2, 0.6), Matrix4.createTranslation(0, 0.6, 0), "#e0b080", { hasOutline: false });
+	 * const mesh = renderer.createMesh(builder.readArrays());
+	 * const camera = new Camera3D();
+	 * camera.setPerspective(0.8, 0.1, 50);
+	 * camera.lookAt(Vector3.create(0, 5, 6), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0));
+	 * const shadowMap = new ShadowMap(webGL2RenderingContext, 1024);
+	 * renderer.setShadow(shadowMap, 0.8);
+	 * const queue = new DrawQueue3D();
+	 * for (let frameIndex = 0; frameIndex < 3; ++frameIndex) {
+	 * 	const angle = frameIndex * 0.3;
+	 * 	shadowMap.updateLightMatrix(Vector3.create(0, 0, 0), Vector3.create(Math.sin(angle), -1, -Math.cos(angle)), 5, 0.5, 30);
+	 * 	queue.clear();
+	 * 	queue.addMesh(mesh, Matrix4.createIdentity());
+	 * 	queue.drawShadows(renderer, shadowMap);
+	 * 	queue.draw(renderer, camera);
+	 * }
+	 * shadowMap.destroy();
 	 */
 	setShadow(shadowMap, strength = 0.6) {
 		const lightEnvironment = this.#lightSet.getLightEnvironment();
@@ -9543,7 +9620,7 @@ export class ToonRenderer extends Renderer3D {
 	}
 
 	//==============================================================================
-	// 받을 해 그림자 입력 짓기. (setShadow 와 장면 빛의 판이 바뀐 beginFrame, 판이 해상도를 바꾼 beginFrame)
+	// 받을 해 그림자 입력 짓기. (setShadow 와 장면 빛의 판이 바뀐 beginFrame)
 	//==============================================================================
 	/**
 	 * @param { object | null } shadowMap - ShadowMap 이나 null.
@@ -9556,18 +9633,38 @@ export class ToonRenderer extends Renderer3D {
 			this.#shadowInput = null;
 			return;
 		}
-		const lightViewProjectionMatrix = shadowMap.getLightViewProjectionMatrix();
-		const resolution = shadowMap.getResolution();
-		const depthBias = shadowMap.getDepthBias();
-		const normalBias = shadowMap.getNormalBias();
-		const biasRadius = readShadowFilterRadius(this.#shadowFilter);
-		const lightAngularRadius = typeof shadowMap.getLightAngularRadius === "function" ? shadowMap.getLightAngularRadius() : undefined;
-		this.#shadowInput = { shadowMap: shadowMap, depthTexture: shadowMap.getDepthTexture(), lightViewProjectionMatrix: lightViewProjectionMatrix, lightBasis: shadowMap.getLightBasis(), resolution: resolution, strength: strength, depthBias: depthBias, normalBias: normalBias, bias: readShadowBias(lightViewProjectionMatrix, resolution, depthBias, normalBias, biasRadius), biasRadius: biasRadius, lightAngularRadius: lightAngularRadius, filterSettings: null, filterSettingsFilter: null, depthRange: readShadowDepthRange(lightViewProjectionMatrix.getElements()), characterInput: null };
+		this.#shadowInput = { shadowMap: shadowMap, receivedVersion: 0, depthTexture: null, strength: strength, characterInput: null, ...createShadowRegionInput() };
+		this.writeShadowInputValues(this.#shadowInput);
+	}
+
+	//==============================================================================
+	// 받을 해 그림자 입력에 판의 값 쓰기. (받을 때와 판의 값이 바뀐 beginFrame, 있던 객체를 다시 쓴다)
+	// - 빛 행렬과 바탕은 깊이를 마지막으로 그린 때의 것이다. (ShadowMap.getReceivedLight) 치우침과 거르기 값은 다음에 읽을 때 셈한다.
+	//==============================================================================
+	/**
+	 * @param { object } shadowInput - setShadow 의 입력.
+	 * @private
+	 */
+	writeShadowInputValues(shadowInput) {
+		const shadowMap = shadowInput.shadowMap;
+		const isDepthTextureChanged = shadowInput.depthTexture !== shadowMap.getDepthTexture();
+		shadowInput.receivedVersion = shadowMap.getReceivedVersion();
+		shadowInput.depthTexture = shadowMap.getDepthTexture();
+		writeShadowRegionInput(shadowInput, shadowMap, shadowMap.getReceivedLight(), shadowMap.getResolution());
 		// 캐릭터 칸. (칸이 있는 판만, 장면 칸과 같은 꼴로 그 칸의 행렬과 텍셀 크기를 쥔다)
-		const characterResolution = typeof shadowMap.getCharacterResolution === "function" ? shadowMap.getCharacterResolution() : 0;
-		if (characterResolution > 0) {
-			const characterMatrix = shadowMap.getCharacterLightViewProjectionMatrix();
-			this.#shadowInput.characterInput = { lightViewProjectionMatrix: characterMatrix, lightBasis: shadowMap.getCharacterLightBasis(), resolution: characterResolution, depthBias: depthBias, normalBias: normalBias, bias: readShadowBias(characterMatrix, characterResolution, depthBias, normalBias, biasRadius), biasRadius: biasRadius, lightAngularRadius: lightAngularRadius, filterSettings: null, filterSettingsFilter: null, depthRange: readShadowDepthRange(characterMatrix.getElements()), regions: shadowMap.readShadowRegions(), relativeElements: null, relativeOrigin: null };
+		const characterResolution = shadowMap.getCharacterResolution();
+		if (characterResolution <= 0) {
+			shadowInput.characterInput = null;
+			return;
+		}
+		if (shadowInput.characterInput === null) {
+			shadowInput.characterInput = { regions: null, relativeElements: null, relativeOrigin: null, ...createShadowRegionInput() };
+		}
+		const characterInput = shadowInput.characterInput;
+		writeShadowRegionInput(characterInput, shadowMap, shadowMap.getReceivedCharacterLight(), characterResolution);
+		characterInput.relativeOrigin = null;
+		if (isDepthTextureChanged) {
+			characterInput.regions = shadowMap.readShadowRegions(); // 칸 자리는 깊이 텍스처를 다시 지을 때만 바뀐다.
 		}
 	}
 
@@ -9934,7 +10031,8 @@ export class ToonRenderer extends Renderer3D {
 	}
 
 	//==============================================================================
-	// 받은 그림자 판이 해상도를 바꿨으면 새 텍스처로 다시 받기. (beginFrame 이 부른다, 기본 빛 묶음의 장면 빛이 받는 그림자를 바꿨으면 그것을 먼저 받는다, ShadowMap.setResolution, ShadowAtlas.setResolution 이나 품질 따름으로 판을 다시 지었을 때, 아틀라스는 칸 나눔이 바뀌었을 때도)
+	// 받은 그림자 판의 값이 바뀌었으면 따라가기. (beginFrame 이 부른다, 기본 빛 묶음의 장면 빛이 받는 그림자를 바꿨으면 그것을 먼저 받는다)
+	// - 판과 아틀라스의 받는 값 번호(getReceivedVersion)를 견준다. 바뀐 것이 없으면 아무것도 하지 않는다.
 	//==============================================================================
 	/**
 	 * @private
@@ -9947,12 +10045,14 @@ export class ToonRenderer extends Renderer3D {
 			this.applyLocalShadowInput(lightEnvironment.getShadowAtlas(), lightEnvironment.getShadowAtlasStrength());
 		}
 		const shadowInput = this.#shadowInput;
-		if (shadowInput !== null && shadowInput.depthTexture !== shadowInput.shadowMap.getDepthTexture()) {
-			this.applyShadowInput(shadowInput.shadowMap, shadowInput.strength);
+		if (shadowInput !== null && shadowInput.receivedVersion !== shadowInput.shadowMap.getReceivedVersion()) {
+			this.writeShadowInputValues(shadowInput);
+			this.markFrameChanged();
 		}
 		const localShadowInput = this.#localShadowInput;
-		if (localShadowInput !== null && (localShadowInput.depthTexture !== localShadowInput.shadowAtlas.getDepthTexture() || localShadowInput.gridSize !== localShadowInput.shadowAtlas.getGridSize() || localShadowInput.tileSize !== localShadowInput.shadowAtlas.getTileSize() / localShadowInput.shadowAtlas.getResolution())) {
-			this.applyLocalShadowInput(localShadowInput.shadowAtlas, localShadowInput.strength);
+		if (localShadowInput !== null && localShadowInput.receivedVersion !== localShadowInput.shadowAtlas.getReceivedVersion()) {
+			this.writeLocalShadowInputValues(localShadowInput);
+			this.markFrameChanged();
 		}
 	}
 
