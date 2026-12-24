@@ -248,6 +248,11 @@ try {
 			const sources = ToonScreenOutline.readDissolveProgramSources(isMorphed)[0];
 			new ShaderProgram(gl, sources.vertexShader, sources.fragmentShader, sources.attributeLocationTable);
 		}
+		// 양면과 알파 시험 선의 판: 모프 타깃과 디졸브의 조합까지.
+		for (let variantIndex = 4; variantIndex < 16; ++variantIndex) {
+			const sources = ToonScreenOutline.readSurfaceProgramSources((variantIndex & 4) !== 0, (variantIndex & 8) !== 0, (variantIndex & 1) !== 0, (variantIndex & 2) !== 0)[0];
+			new ShaderProgram(gl, sources.vertexShader, sources.fragmentShader, sources.attributeLocationTable);
+		}
 		const renderer = new ToonRenderer(gl); // 기본 프로그램 칸(몸, 바깥선, 깊이)
 		const toonProgramCount = programList.length;
 		// 모프 선의 판. (처음 모프 그리기 때 짓는 프로그램, 화면 바깥선의 drawMesh 에 모프 가중치를 주어 짓게 한다)

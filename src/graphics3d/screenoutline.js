@@ -4,6 +4,7 @@
 const System = globalThis;
 import { ShaderProgram } from "../core/graphic/shaderprogram.js";
 import { JOINT_BLOCK_GLSL, JointBlockBuffer, MORPH_WEIGHT_VECTOR_COUNT } from "./jointblock.js";
+import { CullMode } from "./materialbase.js";
 import { extractFrustumPlanes, readMatrixDeterminant, readHypot, writeShiftedModelElements, createMeshInstanceVertexArray, drawTriangleRange, ZERO_RENDER_ORIGIN, TOON_INSTANCE_MATRIX_NAME, TOON_INSTANCE_LINE_ID_LOCATION } from "./renderer3d.js";
 import { TOON_ATTRIBUTE_LOCATIONS, TOON_INSTANCE_FLOAT_COUNT, TOON_MORPH_GLSL, writeInstanceBufferSphere, isSphereInFrustum, readActiveMorphWeights } from "./toon/toonrenderer.js";
 import { DISSOLVE_FRAGMENT_GLSL, DISSOLVE_SAMPLER_GLSL, DISSOLVE_UNIFORM_FLOAT_COUNT, DISSOLVE_UNIFORM_NAMES, DISSOLVE_VERTEX_BODY_GLSL, DISSOLVE_VERTEX_HEAD_GLSL, readDissolveAmount, readDissolveMaskTexture, writeDissolveUniformValues } from "./toon/toondissolve.js";
@@ -80,8 +81,24 @@ const COMPOSITE_DEPTH_TEXTURE_UNIT = 7;
 const LINE_MORPH_TEXTURE_UNIT = 22;
 // 디졸브 마스크로 읽는 컨트롤 텍스처 유닛. (디졸브 선의 판만 쓴다, 툰 렌더러의 컨트롤 텍스처와 같은 유닛)
 const LINE_CONTROL_TEXTURE_UNIT = 21;
-const LINE_VARIANT_MORPH = 1; // 선의 판 변형 번호의 모프 비트. (readLineVariant)
-const LINE_VARIANT_DISSOLVE = 2; // 선의 판 변형 번호의 디졸브 비트.
+// 알파 시험이 읽는 텍스처의 유닛. (알파 시험 선의 판만 쓴다, 툰 렌더러의 바탕 텍스처와 얼굴 그림자 맵과 같은 유닛)
+const LINE_BASE_COLOR_TEXTURE_UNIT = 4;
+const LINE_OPACITY_TEXTURE_UNIT = 20;
+export const LINE_VARIANT_MORPH = 1; // 선의 판 변형 번호의 모프 비트. (readLineVariant)
+export const LINE_VARIANT_DISSOLVE = 2; // 선의 판 변형 번호의 디졸브 비트.
+export const LINE_VARIANT_DOUBLE_SIDED = 4; // 선의 판 변형 번호의 양면 비트. (뒷면을 그리는 재질, 노멀을 보이는 쪽으로 뒤집는다)
+export const LINE_VARIANT_ALPHA_TEST = 8; // 선의 판 변형 번호의 알파 시험 비트. (몸이 버리는 화소를 선의 판에서도 버린다)
+const LINE_VARIANT_COUNT = 16; // 변형 번호의 수. (네 비트의 합)
+// 갈래를 넣은 선의 판 프로그램이 읽는 텍스처의 유닛. (샘플러 이름, 유닛, 그 샘플러를 넣는 갈래)
+const LINE_SAMPLER_UNIT_LIST = System.Object.freeze([
+	["morphTexture", LINE_MORPH_TEXTURE_UNIT, LINE_VARIANT_MORPH],
+	["controlTexture", LINE_CONTROL_TEXTURE_UNIT, LINE_VARIANT_DISSOLVE],
+	["baseColorTexture", LINE_BASE_COLOR_TEXTURE_UNIT, LINE_VARIANT_ALPHA_TEST],
+	["opacityTexture", LINE_OPACITY_TEXTURE_UNIT, LINE_VARIANT_ALPHA_TEST],
+]);
+const ALPHA_TEST_VALUES = new System.Float64Array(4); // 알파 시험 유니폼 값 칸. (문턱, 불투명도, 상자 투영 배, 꼭짓점 색의 알파를 곱할지, 그리기마다 다시 쓴다)
+const WHITE_COLOR = System.Object.freeze([1, 1, 1, 1]);
+const IDENTITY_UV_TRANSFORM = System.Object.freeze([0, 0, 1, 1]);
 const DISSOLVE_UNIFORM_VALUES = new System.Float64Array(DISSOLVE_UNIFORM_FLOAT_COUNT); // 디졸브 유니폼 값 칸. (그리기마다 다시 쓴다)
 
 // 가는 선 길의 가장 큰 굵기. (그리는 영역 픽셀, 2 x sqrt(4.5) - 1 = 약 3.24)
@@ -104,22 +121,50 @@ function convertOutlineWidthToPixels(width, pixelsPerUnit) {
 	return width > 0 ? System.Math.max(1, width * pixelsPerUnit) : 0;
 }
 
+// 알파 시험 선의 판의 정점 셰이더 선언. (main 앞에 두고, 값은 composeLineVertexShader 가 main 안에서 쓴다)
+const ALPHA_TEST_SETTINGS_GLSL = "// 알파 시험. (x 문턱, y 불투명도와 틴트 알파를 곱한 것, z 바탕 텍스처의 상자 투영 배, 0 이면 끔, w 꼭짓점 색의 알파를 곱할지)\nuniform vec4 alphaTestSettings;\n";
+const ALPHA_TEST_VERTEX_HEAD_GLSL = "in vec4 vertexColor;\n" + ALPHA_TEST_SETTINGS_GLSL + "out vec2 alphaTestUv;\nout vec3 alphaTestPosition;\nout float alphaTestTint;\n";
+
+// 알파 시험 선의 판의 조각 셰이더 글. (툰과 메시 셰이더의 알파 시험 그림자 깊이와 같은 불투명도: 불투명도 x 틴트 알파 x 바탕 텍스처 알파 x 오파시티 맵, 주지 않은 텍스처는 흰 텍스처)
+// - 텍스처는 버리기 앞에서 읽는다. (버린 뒤의 미분은 정해지지 않는다)
+const ALPHA_TEST_FRAGMENT_GLSL = `in vec2 alphaTestUv;
+in vec3 alphaTestPosition;
+in float alphaTestTint;
+uniform sampler2D baseColorTexture;
+uniform sampler2D opacityTexture;
+${ALPHA_TEST_SETTINGS_GLSL}// 바탕 텍스처의 텍스처 좌표 옮김. (몸의 uvTransform)
+uniform vec4 alphaTestUvTransform;
+float readAlphaTestOpacity() {
+	vec2 uv = alphaTestUv * alphaTestUvTransform.zw + alphaTestUvTransform.xy;
+	if (alphaTestSettings.z > 0.0) {
+		vec3 localFace = abs(cross(dFdx(alphaTestPosition), dFdy(alphaTestPosition)));
+		localFace += vec3(0.002, 0.001, 0.0) * (localFace.x + localFace.y + localFace.z);
+		vec2 boxUv = localFace.x >= localFace.y && localFace.x >= localFace.z ? alphaTestPosition.zy : (localFace.y >= localFace.z ? alphaTestPosition.xz : alphaTestPosition.xy);
+		uv = boxUv * alphaTestSettings.z * alphaTestUvTransform.zw + alphaTestUvTransform.xy;
+	}
+	return alphaTestSettings.y * alphaTestTint * texture(baseColorTexture, uv).a * texture(opacityTexture, uv).r;
+}
+`;
+
 //==============================================================================
 // 선의 판에 노멀과 선 번호를 그리는 정점 셰이더 짓기. (툰 렌더러의 몸 버텍스 어레이를 그대로 쓴다)
 // - instanceLineIds: 0 이면 공통 번호, 1 이면 틴트 칸의 x (drawMeshInstanced 가 담은 것), 2 면 인스턴스 버퍼의 instanceLineId (drawMeshInstanceBuffer).
 // - isMorphed 면 모프 타깃(TOON_MORPH_GLSL)을 뼈대보다 먼저 건다. (툰 몸과 같은 자리, 같은 노멀, 모서리 어둠이 읽는 판도 이것) 아니면 모프를 넣기 전과 글이 바이트까지 같다.
 // - isDissolved 면 디졸브가 읽는 모형의 처음 자리와 텍스처 좌표를 조각 셰이더에 넘긴다. (toondissolve.js, 툰 몸과 같은 값) 아니면 글이 그대로다.
+// - isAlphaTested 면 알파 시험이 읽는 텍스처 좌표, 모형 자리(상자 투영), 틴트 알파를 넘긴다. (알파 시험 그림자 깊이와 같은 값) 아니면 글이 그대로다.
 //==============================================================================
 /**
  * @param { boolean } isMorphed - 모프 타깃을 걸지.
  * @param { boolean } [isDissolved] - 디졸브를 넣을지. (기본 false)
+ * @param { boolean } [isAlphaTested] - 알파 시험을 넣을지. (기본 false)
  * @returns { string } 선의 판 정점 셰이더.
  */
-function composeLineVertexShader(isMorphed, isDissolved = false) {
+function composeLineVertexShader(isMorphed, isDissolved = false, isAlphaTested = false) {
 	const positionName = isMorphed ? "morphedPosition" : "vertexPosition";
 	const normalName = isMorphed ? "morphedNormal" : "vertexNormal";
 	const morphChunk = isMorphed ? TOON_MORPH_GLSL : "";
 	const morphLines = isMorphed ? "\tvec3 morphedPosition = vertexPosition;\n\tvec3 morphedNormal = vertexNormal;\n\tapplyMorphTargets(morphedPosition, morphedNormal);\n" : "";
+	const alphaTestLines = isAlphaTested ? `\talphaTestUv = vertexUv.xy;\n\talphaTestPosition = ${positionName};\n\talphaTestTint = (instanced < 0.5 ? 1.0 : instanceTint.a) * mix(1.0, vertexColor.a, alphaTestSettings.w);\n` : "";
 	return `#version 300 es
 in vec3 vertexPosition;
 in vec3 vertexNormal;
@@ -131,7 +176,7 @@ in vec4 instanceMatrix2;
 in vec4 instanceMatrix3;
 in vec4 instanceTint;
 in float instanceLineId;
-${isDissolved ? "in vec4 vertexUv;\n" + DISSOLVE_VERTEX_HEAD_GLSL : ""}${JOINT_BLOCK_GLSL}
+${isDissolved || isAlphaTested ? "in vec4 vertexUv;\n" : ""}${isDissolved ? DISSOLVE_VERTEX_HEAD_GLSL : ""}${isAlphaTested ? ALPHA_TEST_VERTEX_HEAD_GLSL : ""}${JOINT_BLOCK_GLSL}
 uniform float skinned;
 uniform float instanced;
 uniform float instanceLineIds;
@@ -148,7 +193,7 @@ ${morphChunk}mat4 readSkinMatrix() {
 	return jointMatrices[int(vertexJoints.x)] * vertexWeights.x + jointMatrices[int(vertexJoints.y)] * vertexWeights.y + jointMatrices[int(vertexJoints.z)] * vertexWeights.z + jointMatrices[int(vertexJoints.w)] * vertexWeights.w;
 }
 void main() {
-${isDissolved ? DISSOLVE_VERTEX_BODY_GLSL : ""}${morphLines}	mat4 skinMatrix = readSkinMatrix();
+${isDissolved ? DISSOLVE_VERTEX_BODY_GLSL : ""}${morphLines}${alphaTestLines}	mat4 skinMatrix = readSkinMatrix();
 	mat4 objectMatrix = instanced > 0.5 ? mat4(vec4(instanceMatrix0.xyz, 0.0), vec4(instanceMatrix1.xyz, 0.0), vec4(instanceMatrix2.xyz, 0.0), vec4(instanceMatrix3.xyz + instanceOrigin, 1.0)) : modelMatrix;
 	worldNormal = transpose(inverse(mat3(objectMatrix) * mat3(skinMatrix))) * ${normalName};
 	surfaceLineId = instanced < 0.5 || instanceLineIds < 0.5 ? lineId : (instanceLineIds < 1.5 ? instanceTint.x : instanceLineId);
@@ -178,28 +223,70 @@ void main() {
 `;
 
 //==============================================================================
-// 선의 판 조각 셰이더 짓기. (isDissolved 면 툰 몸이 녹은 자리를 버린다, 아니면 글이 그대로다)
+// 선의 판 조각 셰이더 짓기. (갈래를 켜지 않으면 글이 그대로다)
+// - isDissolved 면 몸이 녹은 자리를, isAlphaTested 면 몸이 알파 문턱으로 뚫은 자리를 버린다.
+// - isDoubleSided 면 뒷면의 노멀을 보이는 쪽으로 뒤집는다. (몸의 readSurface 와 같다)
 //==============================================================================
 /**
  * @param { boolean } isDissolved - 디졸브를 넣을지.
+ * @param { boolean } [isDoubleSided] - 뒷면의 노멀을 뒤집을지. (기본 false)
+ * @param { boolean } [isAlphaTested] - 알파 시험을 넣을지. (기본 false)
  * @returns { string } 선의 판 조각 셰이더.
  */
-function composeLineFragmentShader(isDissolved) {
-	return isDissolved ? LINE_FRAGMENT_SHADER.replace("void main() {\n", () => DISSOLVE_SAMPLER_GLSL + DISSOLVE_FRAGMENT_GLSL + "void main() {\n\tapplyDissolve(readDissolveValue());\n") : LINE_FRAGMENT_SHADER;
+function composeLineFragmentShader(isDissolved, isDoubleSided = false, isAlphaTested = false) {
+	let fragmentShader = LINE_FRAGMENT_SHADER;
+	if (isDissolved || isAlphaTested) {
+		const headText = (isAlphaTested ? ALPHA_TEST_FRAGMENT_GLSL : "") + (isDissolved ? DISSOLVE_SAMPLER_GLSL + DISSOLVE_FRAGMENT_GLSL : "");
+		const mainText = (isAlphaTested ? "\tfloat alphaTestOpacity = readAlphaTestOpacity();\n" : "") + (isDissolved ? "\tapplyDissolve(readDissolveValue());\n" : "") + (isAlphaTested ? "\tif (alphaTestOpacity < alphaTestSettings.x) {\n\t\tdiscard;\n\t}\n" : "");
+		fragmentShader = fragmentShader.replace("void main() {\n", () => headText + "void main() {\n" + mainText);
+	}
+	return isDoubleSided ? fragmentShader.replace("normalize(worldNormal)", "normalize(gl_FrontFacing ? worldNormal : -worldNormal)") : fragmentShader;
 }
 
 //==============================================================================
 // DepthNormals 패스의 소스 읽기. (선의 판에 노멀, 선 번호, 깊이를 그리는 프로그램, 셰이더가 ShaderPass.depthNormals 로 낸다)
 // - 재질의 셰이더가 이 패스를 내면 그리기 줄이 그 그리기를 선의 판에 그린다. (화면 공간 바깥선과 모서리 어둠이 읽는 판, 유니티 URP 의 DepthNormals 패스)
-// - 지금 엔진 셰이더 가운데 vanilla/toon 이 이 소스를 그 패스로 낸다. 이 객체가 짓는 선의 판 프로그램(모프면 모프, 디졸브면 디졸브 선의 판 프로그램)과 글이 바이트까지 같다.
+// - 엔진 셰이더 셋(vanilla/toon, vanilla/litMesh, vanilla/unlit)이 이 소스를 그 패스로 낸다. 이 객체가 짓는 선의 판 프로그램(모프, 디졸브, 양면, 알파 시험을 켠 것도)과 글이 바이트까지 같다.
 //==============================================================================
 /**
  * @param { boolean } [isMorphed] - 모프 타깃을 거는 정점 셰이더인지. (기본 false)
  * @param { boolean } [isDissolved] - 디졸브를 넣은 셰이더인지. (기본 false)
+ * @param { boolean } [isDoubleSided] - 뒷면의 노멀을 보이는 쪽으로 뒤집는 셰이더인지. (기본 false, 뒷면을 그리는 재질)
+ * @param { boolean } [isAlphaTested] - 알파 시험을 넣은 셰이더인지. (기본 false)
  * @returns { object } { vertexShader, fragmentShader, attributeLocationTable }
  */
-export function readDepthNormalsProgramSources(isMorphed = false, isDissolved = false) {
-	return { vertexShader: isMorphed || isDissolved ? composeLineVertexShader(isMorphed, isDissolved) : LINE_VERTEX_SHADER, fragmentShader: composeLineFragmentShader(isDissolved), attributeLocationTable: System.Object.assign({ instanceLineId: TOON_INSTANCE_LINE_ID_LOCATION }, TOON_ATTRIBUTE_LOCATIONS) };
+export function readDepthNormalsProgramSources(isMorphed = false, isDissolved = false, isDoubleSided = false, isAlphaTested = false) {
+	return { vertexShader: isMorphed || isDissolved || isAlphaTested ? composeLineVertexShader(isMorphed, isDissolved, isAlphaTested) : LINE_VERTEX_SHADER, fragmentShader: composeLineFragmentShader(isDissolved, isDoubleSided, isAlphaTested), attributeLocationTable: System.Object.assign({ instanceLineId: TOON_INSTANCE_LINE_ID_LOCATION }, TOON_ATTRIBUTE_LOCATIONS) };
+}
+
+//==============================================================================
+// 변형 번호의 선의 판 소스. (readDepthNormalsProgramSources 를 비트로 부른다)
+//==============================================================================
+/**
+ * @param { number } variantIndex - 변형 번호. (LINE_VARIANT_ 비트의 합)
+ * @returns { object } { vertexShader, fragmentShader, attributeLocationTable }
+ */
+function readLineVariantSources(variantIndex) {
+	return readDepthNormalsProgramSources((variantIndex & LINE_VARIANT_MORPH) !== 0, (variantIndex & LINE_VARIANT_DISSOLVE) !== 0, (variantIndex & LINE_VARIANT_DOUBLE_SIDED) !== 0, (variantIndex & LINE_VARIANT_ALPHA_TEST) !== 0);
+}
+
+//==============================================================================
+// 그리기 꼴이 고르는 선의 판의 양면과 알파 시험 비트. (몸이 뒷면을 그리거나 화소를 버리는 것과 같은 조건, 그리기 줄의 묶기와 미리 짓기도 읽는다)
+// - 양면은 셰이더를 든 재질(LitMaterial, UnlitMaterial)의 면 버리기가 back 이 아닐 때다. 툰 몸은 재질의 면 버리기를 읽지 않고 늘 앞면만 그려 선의 판도 앞면만 그린다.
+// - 알파 시험은 그리기 꼴의 alphaCutoff 나, 주지 않았으면 셰이더를 든 재질의 문턱이 0 보다 클 때다.
+//==============================================================================
+/**
+ * @param { object } options - 그리기 꼴.
+ * @returns { number } LINE_VARIANT_DOUBLE_SIDED 와 LINE_VARIANT_ALPHA_TEST 의 합.
+ * @private
+ */
+export function readLineSurfaceVariant(options) {
+	const material = options.material;
+	const isCutoffGiven = options.alphaCutoff > 0;
+	if (material === undefined || material === null || material.getShader() === null) {
+		return isCutoffGiven ? LINE_VARIANT_ALPHA_TEST : 0;
+	}
+	return (material.getCullMode() !== CullMode.back ? LINE_VARIANT_DOUBLE_SIDED : 0) | (isCutoffGiven || material.readMeshAlphaCutoff() > 0 ? LINE_VARIANT_ALPHA_TEST : 0);
 }
 
 // 화면을 덮는 세모 하나.
@@ -731,8 +818,8 @@ export class ScreenOutline {
 	//==============================================================================
 	/** @private @type { WebGL2RenderingContext } */ #webGL2RenderingContext;
 	/** @private @type { ShaderProgram } */ #lineProgram;
-	/** @private @type { Array<object | null> } */ #lineVariants = [null, null, null, null]; // 모프나 디졸브를 넣은 선의 판 프로그램. (자리는 LINE_VARIANT_MORPH 와 LINE_VARIANT_DISSOLVE 의 합, 0 은 쓰지 않는다, { program, uniformValues, isFrameDirty, instanceOrigin }, 처음 그런 그리기 때 짓는다)
-	/** @private @type { Array<ShaderProgram | null> } */ #pendingLinePrograms = [null, null, null, null]; // 미리 짓기가 컴파일을 맡겨 둔 선의 판 프로그램. (같은 자리, ToonRenderer.prewarmDrawQueue, 처음 그런 그리기나 미리 짓기 걸음이 끝내 쓴다)
+	/** @private @type { Array<object | null> } */ #lineVariants = new System.Array(LINE_VARIANT_COUNT).fill(null); // 모프, 디졸브, 양면, 알파 시험을 넣은 선의 판 프로그램. (자리는 LINE_VARIANT_ 비트의 합, 0 은 쓰지 않는다, { program, uniformValues, isFrameDirty, instanceOrigin }, 처음 그런 그리기 때 짓는다)
+	/** @private @type { Array<ShaderProgram | null> } */ #pendingLinePrograms = new System.Array(LINE_VARIANT_COUNT).fill(null); // 미리 짓기가 컴파일을 맡겨 둔 선의 판 프로그램. (같은 자리, ToonRenderer.prewarmDrawQueue, 처음 그런 그리기나 미리 짓기 걸음이 끝내 쓴다)
 	/** @private @type { WebGLTexture | null } */ #whiteTexture = null; // 디졸브 마스크를 주지 않은 그리기의 흰 텍스처. (처음 그런 그리기 때 짓는다)
 	/** @private @type { object | null } */ #textureStreaming = null; // 디졸브 마스크 텍스처의 지금 단계를 읽을 텍스처 스트리밍. (그리기 줄이 선의 판을 그리기 앞에 준다, null 이면 준 텍스처 그대로)
 	/** @private @type { Float32Array } */ #lineMorphWeightValues = new System.Float32Array(MORPH_WEIGHT_VECTOR_COUNT * 4); // 모프 가중치를 vec4 칸에 맞춰 채우는 자리.
@@ -773,7 +860,9 @@ export class ScreenOutline {
 	/** @private @type { Array<number> } */ #lineWidths; // 이번 프레임의 바깥 선과 꺾임 선 굵기. (그리는 영역 픽셀)
 	/** @private @type { Uint8Array } */ #lineColorTable; // 번호마다의 선 색. (번호 x 4 자리의 sRGB 와 알파 바이트, 알파 0 은 표에 없음)
 	/** @private @type { number } */ #lineColorCount; // 표에 넣은 번호 수. (0 이면 섞을 때 표를 보지 않는다)
-	/** @private @type { JointBlockBuffer } */ #jointBlockBuffer; // 뼈 행렬 유니폼 블록의 버퍼.
+	/** @private @type { JointBlockBuffer } */ #jointBlockBuffer; // 뼈 행렬 유니폼 블록의 버퍼. (렌더러의 버퍼를 빌리지 않는 그리기)
+	/** @private @type { object | null } */ #jointBlockRenderer = null; // 스킨 모형의 뼈 행렬 버퍼를 빌릴 렌더러. (그리기 줄이 선의 판을 그리는 동안만, setJointBlockRenderer)
+	/** @private @type { WeakMap<object, { version: number, baseColorTexture: (WebGLTexture | null), opacityTexture: (WebGLTexture | null) }> } */ #alphaTextureTable = new System.WeakMap(); // 셰이더를 든 재질마다의 알파 시험 텍스처. (바뀜 차례 번호가 같으면 다시 읽지 않는다)
 	/** @private @type { WebGLTexture | null } */ #lineColorTexture; // 번호 색 표 텍스처. (처음 넣을 때 짓는다)
 	/** @private @type { boolean } */ #isLineColorTableDirty; // 표를 텍스처에 다시 올릴지.
 	/** @private @type { Uint32Array } */ #lineColorWords; // #lineColorTable 을 4 바이트씩 본 것. (올린 표와 견줄 때)
@@ -884,6 +973,27 @@ export class ScreenOutline {
 	 */
 	static readDissolveProgramSources(isMorphed = false) {
 		return [readDepthNormalsProgramSources(isMorphed === true, true)];
+	}
+
+	//==============================================================================
+	// 양면이나 알파 시험을 넣은 선의 판 셰이더 소스 반환. (뒷면을 그리는 재질이나 알파 문턱을 준 그리기를 선의 판에 그리는 프로그램, ShaderWarmer 로 미리 링크할 때)
+	//==============================================================================
+	/**
+	 * @static
+	 * @param { boolean } isDoubleSided - 뒷면을 그리는 재질(면 버리기가 back 이 아닌 LitMaterial, UnlitMaterial)인지.
+	 * @param { boolean } isAlphaTested - 알파 문턱(alphaCutoff)을 준 그리기인지.
+	 * @param { boolean } [isMorphed] - 모프 타깃도 거는지. (기본 false)
+	 * @param { boolean } [isDissolved] - 디졸브도 넣는지. (기본 false)
+	 * @returns { Array<object> } { vertexShader, fragmentShader, attributeLocationTable } 하나의 배열.
+	 * @example <caption>양면 나뭇잎을 쓰는 장면의 선의 판을 미리 링크할 목록에 넣기</caption>
+	 * import { ScreenOutline } from "./vanilla.js";
+	 * const sources = ScreenOutline.readProgramSources().concat(ScreenOutline.readSurfaceProgramSources(true, true));
+	 * if (sources.length !== 10 || !sources[9].fragmentShader.includes("gl_FrontFacing") || !sources[9].fragmentShader.includes("discard")) {
+	 * 	throw new Error("surface line source is missing");
+	 * }
+	 */
+	static readSurfaceProgramSources(isDoubleSided, isAlphaTested, isMorphed = false, isDissolved = false) {
+		return [readDepthNormalsProgramSources(isMorphed === true, isDissolved === true, isDoubleSided === true, isAlphaTested === true)];
 	}
 
 	//==============================================================================
@@ -1453,7 +1563,7 @@ export class ScreenOutline {
 	 * @param { object | null } mesh - ToonRenderer.createMesh 의 결과.
 	 * @param { Matrix4 } modelMatrix - 모형 행렬.
 	 * @param { number } lineId - 1 ~ SCREEN_OUTLINE_MAXIMUM_LINE_ID. (0 은 빈 곳이라 쓰지 않는다, 같은 번호끼리 맞닿은 곳은 긋지 않는다)
-	 * @param { object } [options] - { jointMatrices Float32Array, isCulled (기본 true), indexStart, indexCount (몸 번호 버퍼의 일부만), isMirrored (주지 않으면 행렬식으로), hasScreenOutline (기본 true, false 면 선은 내지 않고 가리기만), hasCreaseLine (기본 true), 디졸브 꼴 dissolveMode, dissolveAmount, dissolveFeather, dissolveOrigin, dissolveDirection, dissolveNoiseStrength, dissolveNoiseScale 와 마스크의 controlTexture, uvTransform, boxProjectionScale (ToonRenderer.drawMesh 와 같은 값이면 몸이 녹은 자리에 선이 남지 않는다) }
+	 * @param { object } [options] - { jointMatrices Float32Array, isCulled (기본 true), indexStart, indexCount (몸 번호 버퍼의 일부만), isMirrored (주지 않으면 행렬식으로), hasScreenOutline (기본 true, false 면 선은 내지 않고 가리기만), hasCreaseLine (기본 true), 디졸브 꼴 dissolveMode, dissolveAmount, dissolveFeather, dissolveOrigin, dissolveDirection, dissolveNoiseStrength, dissolveNoiseScale 와 마스크의 controlTexture, uvTransform, boxProjectionScale (ToonRenderer.drawMesh 와 같은 값이면 몸이 녹은 자리에 선이 남지 않는다), 재질과 알파 시험의 material, alphaCutoff, alpha, tintColor, baseColorTexture, uvTransform, boxProjectionScale (ToonRenderer.drawMesh 와 같은 값이면 양면 재질의 뒷면을 그리고 알파 문턱으로 뚫린 구멍을 뚫는다) }
 	 * @example <caption>바닥은 선 없이 가리기만, 결정은 꺾임 선 없이</caption>
 	 * import { ToonRenderer, ScreenOutline, MeshBuilder, createBoxGeometry, createOctahedronGeometry, Matrix4, Vector3 } from "./vanilla.js";
 	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
@@ -1533,7 +1643,7 @@ export class ScreenOutline {
 			instanceData[offset + 16] = typeof instance.lineId === "number" ? instance.lineId : lineId;
 			instanceData[offset + 17] = 0;
 			instanceData[offset + 18] = 0;
-			instanceData[offset + 19] = 1;
+			instanceData[offset + 19] = instance.tintColor !== undefined ? instance.tintColor[3] : 1; // 알파 시험이 읽는 틴트 알파.
 			instanceCount += 1;
 		}
 		if (instanceCount === 0) {
@@ -1648,11 +1758,13 @@ export class ScreenOutline {
 	 */
 	drawWithCount(mesh, modelElements, instanceCount, lineId, lineIdSource, isMirrored, options, vertexArray, instanceOrigin = null) {
 		const webGL2RenderingContext = this.#webGL2RenderingContext;
-		// 모프 가중치나 디졸브를 쓰는 그리기는 그 갈래를 넣은 선의 판 프로그램으로 그리고 끝에 기본 선의 판 프로그램으로 돌린다. (툰 몸과 같은 가림, readActiveMorphWeights, readDissolveAmount)
+		// 모프 가중치, 디졸브, 양면, 알파 시험을 쓰는 그리기는 그 갈래를 넣은 선의 판 프로그램으로 그리고 끝에 기본 선의 판 프로그램으로 돌린다. (몸과 같은 가림, readActiveMorphWeights, readDissolveAmount, readLineSurfaceVariant)
 		const morphWeights = readActiveMorphWeights(mesh, options.morphWeights);
 		const isMorphed = morphWeights !== null;
 		const isDissolved = readDissolveAmount(options) > 0;
-		const lineVariant = isMorphed || isDissolved ? this.readLineVariant(isMorphed, isDissolved) : null;
+		const surfaceVariant = readLineSurfaceVariant(options);
+		const variantIndex = (isMorphed ? LINE_VARIANT_MORPH : 0) | (isDissolved ? LINE_VARIANT_DISSOLVE : 0) | surfaceVariant;
+		const lineVariant = variantIndex !== 0 ? this.readLineVariant(variantIndex) : null;
 		const lineProgram = lineVariant !== null ? lineVariant.program : this.#lineProgram;
 		if (lineVariant !== null) {
 			lineProgram.useProgram();
@@ -1665,6 +1777,9 @@ export class ScreenOutline {
 			}
 			if (isDissolved) {
 				this.uploadLineDissolveUniforms(lineProgram, options);
+			}
+			if ((surfaceVariant & LINE_VARIANT_ALPHA_TEST) !== 0) {
+				this.uploadLineAlphaTestUniforms(lineProgram, mesh, options);
 			}
 		}
 		const jointMatrices = options.jointMatrices !== undefined ? options.jointMatrices : null;
@@ -1704,7 +1819,13 @@ export class ScreenOutline {
 			webGL2RenderingContext.uniform1f(lineProgram.getUniformLocation("lineFlags"), lineFlags);
 		}
 		if (isSkinned) {
-			this.#jointBlockBuffer.upload(jointMatrices);
+			// 스킨 모형의 드로어블은 몸과 그림자가 쓰는 렌더러의 모형마다 버퍼를 같이 쓴다. (그 프레임에 이미 올렸으면 묶기만 한다)
+			if (this.#jointBlockRenderer !== null && mesh.vertexBuffer === null) {
+				this.#jointBlockRenderer.uploadDrawableJointMatrices(jointMatrices);
+			}
+			else {
+				this.#jointBlockBuffer.upload(jointMatrices);
+			}
 		}
 		const indexStart = options.indexStart !== undefined ? System.Math.max(0, options.indexStart) : 0;
 		const indexCount = options.indexCount !== undefined ? System.Math.min(options.indexCount, mesh.bodyIndexCount - indexStart) : mesh.bodyIndexCount - indexStart;
@@ -1717,8 +1838,22 @@ export class ScreenOutline {
 		if (isMirrored) {
 			webGL2RenderingContext.frontFace(webGL2RenderingContext.CW);
 		}
+		// 몸이 뒷면을 그리는 재질은 선의 판에도 뒷면을 그린다. (면 버리기 off 는 양면, front 는 뒷면만)
+		const cullMode = (surfaceVariant & LINE_VARIANT_DOUBLE_SIDED) !== 0 ? options.material.getCullMode() : CullMode.back;
+		if (cullMode === CullMode.off) {
+			webGL2RenderingContext.disable(webGL2RenderingContext.CULL_FACE);
+		}
+		else if (cullMode === CullMode.front) {
+			webGL2RenderingContext.cullFace(webGL2RenderingContext.FRONT);
+		}
 		webGL2RenderingContext.bindVertexArray(vertexArray);
 		drawTriangleRange(webGL2RenderingContext, mesh.bodyIndexComponentType, indexStart, indexCount, instanceCount);
+		if (cullMode === CullMode.off) {
+			webGL2RenderingContext.enable(webGL2RenderingContext.CULL_FACE);
+		}
+		else if (cullMode === CullMode.front) {
+			webGL2RenderingContext.cullFace(webGL2RenderingContext.BACK);
+		}
 		if (isMirrored) {
 			webGL2RenderingContext.frontFace(webGL2RenderingContext.CCW);
 		}
@@ -1728,16 +1863,14 @@ export class ScreenOutline {
 	}
 
 	//==============================================================================
-	// 모프나 디졸브를 넣은 선의 판 프로그램 칸 반환. (없으면 짓는다, 샘플러는 모프 유닛과 컨트롤 텍스처 유닛)
+	// 갈래를 넣은 선의 판 프로그램 칸 반환. (없으면 짓는다, 샘플러는 모프, 컨트롤, 바탕, 오파시티 텍스처 유닛)
 	//==============================================================================
 	/**
-	 * @param { boolean } isMorphed - 모프 타깃을 거는지.
-	 * @param { boolean } isDissolved - 디졸브를 넣는지.
+	 * @param { number } variantIndex - 변형 번호. (LINE_VARIANT_ 비트의 합)
 	 * @returns { object } 선의 판 프로그램 칸. ({ program, uniformValues, isFrameDirty, instanceOrigin })
 	 * @private
 	 */
-	readLineVariant(isMorphed, isDissolved) {
-		const variantIndex = (isMorphed ? LINE_VARIANT_MORPH : 0) + (isDissolved ? LINE_VARIANT_DISSOLVE : 0);
+	readLineVariant(variantIndex) {
 		if (this.#lineVariants[variantIndex] !== null) {
 			return this.#lineVariants[variantIndex];
 		}
@@ -1749,16 +1882,15 @@ export class ScreenOutline {
 			lineProgram.finishBuild();
 		}
 		else {
-			const sources = readDepthNormalsProgramSources(isMorphed, isDissolved);
+			const sources = readLineVariantSources(variantIndex);
 			lineProgram = new ShaderProgram(webGL2RenderingContext, sources.vertexShader, sources.fragmentShader, sources.attributeLocationTable);
 		}
 		const previousProgram = webGL2RenderingContext.getParameter(webGL2RenderingContext.CURRENT_PROGRAM);
 		lineProgram.useProgram();
-		if (isMorphed) {
-			webGL2RenderingContext.uniform1i(lineProgram.getUniformLocation("morphTexture"), LINE_MORPH_TEXTURE_UNIT);
-		}
-		if (isDissolved) {
-			webGL2RenderingContext.uniform1i(lineProgram.getUniformLocation("controlTexture"), LINE_CONTROL_TEXTURE_UNIT);
+		for (const [samplerName, unit, variantBit] of LINE_SAMPLER_UNIT_LIST) {
+			if ((variantIndex & variantBit) !== 0) {
+				webGL2RenderingContext.uniform1i(lineProgram.getUniformLocation(samplerName), unit);
+			}
 		}
 		webGL2RenderingContext.useProgram(previousProgram);
 		// 새 프로그램의 유니폼은 0 이다. (instanceOrigin 은 0, instanced, instanceLineIds, skinned, lineFlags 는 모르는 값으로 두어 다시 올린다)
@@ -1768,20 +1900,20 @@ export class ScreenOutline {
 	}
 
 	//==============================================================================
-	// 모프나 디졸브를 넣은 선의 판 프로그램 미리 짓기. (짓지 못하면 알리고 false)
+	// 갈래를 넣은 선의 판 프로그램 미리 짓기. (짓지 못하면 알리고 false)
 	//==============================================================================
 	/**
-	 * @param { boolean } isMorphed - 모프 타깃을 거는지.
-	 * @param { boolean } isDissolved - 디졸브를 넣는지.
+	 * @param { number } variantIndex - 변형 번호. (LINE_VARIANT_ 비트의 합)
 	 * @returns { boolean } 짓지 못하면 false.
 	 * @private
 	 */
-	prepareLineProgram(isMorphed, isDissolved) {
+	prepareLineProgram(variantIndex) {
 		try {
-			this.readLineVariant(isMorphed, isDissolved);
+			this.readLineVariant(variantIndex);
 		}
 		catch (error) {
-			System.console.error(`ScreenOutline: ${isMorphed ? "모프 " : ""}${isDissolved ? "디졸브 " : ""}선의 판 셰이더를 짓지 못했습니다.`, error);
+			const variantNames = [[LINE_VARIANT_MORPH, "모프 "], [LINE_VARIANT_DISSOLVE, "디졸브 "], [LINE_VARIANT_DOUBLE_SIDED, "양면 "], [LINE_VARIANT_ALPHA_TEST, "알파 시험 "]].map(([variantBit, name]) => (variantIndex & variantBit) !== 0 ? name : "").join("");
+			System.console.error(`ScreenOutline: ${variantNames}선의 판 셰이더를 짓지 못했습니다.`, error);
 			return false;
 		}
 		return true;
@@ -1802,7 +1934,7 @@ export class ScreenOutline {
 	 * screenOutline.destroy();
 	 */
 	prepareMorphProgram() {
-		return this.prepareLineProgram(true, false);
+		return this.prepareLineProgram(LINE_VARIANT_MORPH);
 	}
 
 	//==============================================================================
@@ -1821,24 +1953,45 @@ export class ScreenOutline {
 	 * screenOutline.destroy();
 	 */
 	prepareDissolveProgram(isMorphed = false) {
-		return this.prepareLineProgram(isMorphed === true, true);
+		return this.prepareLineProgram(LINE_VARIANT_DISSOLVE | (isMorphed === true ? LINE_VARIANT_MORPH : 0));
 	}
 
 	//==============================================================================
-	// 모프나 디졸브를 넣은 선의 판 프로그램의 컴파일 맡기기. (ToonRenderer.prewarmDrawQueue 가 부른다, 이미 지었거나 맡겼으면 하지 않는다)
+	// 양면이나 알파 시험을 넣은 선의 판 프로그램 미리 짓기. (처음 그런 그리기의 멈춤을 피할 때, 짓지 못하면 false)
+	// - 그리기 줄의 미리 짓기(ToonRenderer.prewarmDrawQueue)는 선의 판에 그런 것이 담겼으면 이것을 맡아 짓는다. 그리기 줄 없이 그리는 게임이 부른다.
 	//==============================================================================
 	/**
-	 * @param { boolean } isMorphed - 모프 타깃을 거는지.
-	 * @param { boolean } isDissolved - 디졸브를 넣는지.
+	 * @param { boolean } isDoubleSided - 뒷면을 그리는 재질인지.
+	 * @param { boolean } isAlphaTested - 알파 문턱을 준 그리기인지.
+	 * @param { boolean } [isMorphed] - 모프 타깃도 거는지. (기본 false)
+	 * @param { boolean } [isDissolved] - 디졸브도 넣는지. (기본 false)
+	 * @returns { boolean } 짓지 못하면 false. (넷 다 거짓이면 늘 지어져 있는 기본 선의 판이라 true)
+	 * @example <caption>양면 나뭇잎을 불러온 뒤 선의 판을 미리 짓기</caption>
+	 * import { ScreenOutline } from "./vanilla.js";
+	 * const screenOutline = new ScreenOutline(document.createElement("canvas").getContext("webgl2"));
+	 * if (!screenOutline.prepareSurfaceProgram(true, true)) {
+	 * 	throw new Error("surface line program is not ready");
+	 * }
+	 * screenOutline.destroy();
+	 */
+	prepareSurfaceProgram(isDoubleSided, isAlphaTested, isMorphed = false, isDissolved = false) {
+		const variantIndex = (isDoubleSided === true ? LINE_VARIANT_DOUBLE_SIDED : 0) | (isAlphaTested === true ? LINE_VARIANT_ALPHA_TEST : 0) | (isMorphed === true ? LINE_VARIANT_MORPH : 0) | (isDissolved === true ? LINE_VARIANT_DISSOLVE : 0);
+		return variantIndex === 0 || this.prepareLineProgram(variantIndex);
+	}
+
+	//==============================================================================
+	// 갈래를 넣은 선의 판 프로그램의 컴파일 맡기기. (ToonRenderer.prewarmDrawQueue 가 부른다, 이미 지었거나 맡겼으면 하지 않는다)
+	//==============================================================================
+	/**
+	 * @param { number } variantIndex - 변형 번호. (LINE_VARIANT_ 비트의 합)
 	 * @returns { boolean } 새로 맡겼으면 true.
 	 * @private
 	 */
-	startLineProgramBuild(isMorphed, isDissolved) {
-		const variantIndex = (isMorphed ? LINE_VARIANT_MORPH : 0) + (isDissolved ? LINE_VARIANT_DISSOLVE : 0);
+	startLineProgramBuild(variantIndex) {
 		if (this.#lineVariants[variantIndex] !== null || this.#pendingLinePrograms[variantIndex] !== null) {
 			return false;
 		}
-		const sources = readDepthNormalsProgramSources(isMorphed, isDissolved);
+		const sources = readLineVariantSources(variantIndex);
 		this.#pendingLinePrograms[variantIndex] = new ShaderProgram(this.#webGL2RenderingContext, sources.vertexShader, sources.fragmentShader, sources.attributeLocationTable, true);
 		return true;
 	}
@@ -1847,13 +2000,12 @@ export class ScreenOutline {
 	// 맡긴 선의 판 프로그램의 컴파일이 끝났는지. (맡긴 것이 없으면 true, 물을 뿐 주 스레드를 막지 않는다)
 	//==============================================================================
 	/**
-	 * @param { boolean } isMorphed - 모프 타깃을 거는지.
-	 * @param { boolean } isDissolved - 디졸브를 넣는지.
+	 * @param { number } variantIndex - 변형 번호. (LINE_VARIANT_ 비트의 합)
 	 * @returns { boolean } 끝났으면 true.
 	 * @private
 	 */
-	isLineProgramBuildComplete(isMorphed, isDissolved) {
-		const pendingProgram = this.#pendingLinePrograms[(isMorphed ? LINE_VARIANT_MORPH : 0) + (isDissolved ? LINE_VARIANT_DISSOLVE : 0)];
+	isLineProgramBuildComplete(variantIndex) {
+		const pendingProgram = this.#pendingLinePrograms[variantIndex];
 		return pendingProgram === null || pendingProgram.isBuildComplete();
 	}
 
@@ -1861,19 +2013,31 @@ export class ScreenOutline {
 	// 맡긴 선의 판 프로그램 끝내기. (맡긴 것이 없으면 하지 않는다, 짓지 못하면 알리고 그릴 때 다시 짓는다)
 	//==============================================================================
 	/**
-	 * @param { boolean } isMorphed - 모프 타깃을 거는지.
-	 * @param { boolean } isDissolved - 디졸브를 넣는지.
+	 * @param { number } variantIndex - 변형 번호. (LINE_VARIANT_ 비트의 합)
 	 * @private
 	 */
-	finishLineProgramBuild(isMorphed, isDissolved) {
-		if (this.#pendingLinePrograms[(isMorphed ? LINE_VARIANT_MORPH : 0) + (isDissolved ? LINE_VARIANT_DISSOLVE : 0)] === null) {
+	finishLineProgramBuild(variantIndex) {
+		if (this.#pendingLinePrograms[variantIndex] === null) {
 			return;
 		}
-		this.prepareLineProgram(isMorphed, isDissolved);
+		this.prepareLineProgram(variantIndex);
 	}
 
 	//==============================================================================
-	// 디졸브 마스크의 스트리밍 텍스처를 읽을 텍스처 스트리밍 정하기. (그리기 줄이 선의 판을 그리기 앞에 부른다)
+	// 스킨 모형의 뼈 행렬 버퍼를 빌릴 렌더러 정하기. (그리기 줄이 선의 판을 그리기 앞에 주고 끝나면 null 로 뺀다)
+	// - 스킨 모형(SkinnedModel)의 드로어블은 몸, 그림자, 깊이 먼저 그리기가 쓰는 렌더러의 모형마다 버퍼를 같이 쓴다. 그래서 선의 판을 켜도 뼈 행렬은 자세가 바뀐 프레임에 한 번만 올린다.
+	// - 주지 않으면(줄 없이 이 객체만으로 그릴 때) 이 객체의 버퍼 하나에 올린다.
+	//==============================================================================
+	/**
+	 * @param { object | null } renderer - 같은 컨텍스트의 렌더러. (uploadDrawableJointMatrices 를 가진 것)
+	 * @private
+	 */
+	setJointBlockRenderer(renderer) {
+		this.#jointBlockRenderer = renderer;
+	}
+
+	//==============================================================================
+	// 디졸브 마스크와 알파 시험의 스트리밍 텍스처를 읽을 텍스처 스트리밍 정하기. (그리기 줄이 선의 판을 그리기 앞에 부른다)
 	//==============================================================================
 	/**
 	 * @param { TextureStreaming | null } textureStreaming - 그리는 렌더러의 텍스처 스트리밍. (null 이면 준 텍스처 그대로)
@@ -1899,23 +2063,97 @@ export class ScreenOutline {
 			const offset = index * 4;
 			webGL2RenderingContext.uniform4f(lineProgram.getUniformLocation(DISSOLVE_UNIFORM_NAMES[index]), values[offset], values[offset + 1], values[offset + 2], values[offset + 3]);
 		}
-		let texture = readDissolveMaskTexture(options);
-		if (texture === null) {
+		this.bindLineTexture(LINE_CONTROL_TEXTURE_UNIT, readDissolveMaskTexture(options));
+	}
+
+	//==============================================================================
+	// 선의 판이 읽을 텍스처 묶기. (null 이면 흰 텍스처, 스트리밍 텍스처면 몸이 읽는 단계의 것)
+	//==============================================================================
+	/**
+	 * @param { number } unit - 텍스처 유닛.
+	 * @param { WebGLTexture | null } texture - 묶을 텍스처.
+	 * @private
+	 */
+	bindLineTexture(unit, texture) {
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		let boundTexture = texture;
+		if (boundTexture === null) {
 			if (this.#whiteTexture === null) {
 				this.#whiteTexture = this.createWhiteTexture();
 			}
-			texture = this.#whiteTexture;
+			boundTexture = this.#whiteTexture;
 		}
 		else if (this.#textureStreaming !== null) {
-			texture = this.#textureStreaming.getCurrentTexture(texture);
+			boundTexture = this.#textureStreaming.getCurrentTexture(boundTexture);
 		}
-		webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0 + LINE_CONTROL_TEXTURE_UNIT);
-		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, texture);
+		webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0 + unit);
+		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, boundTexture);
 		webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
 	}
 
 	//==============================================================================
-	// 1 x 1 흰 텍스처 짓기. (디졸브 선의 판의 마스크를 주지 않은 그리기)
+	// 알파 시험 유니폼 올리기와 텍스처 묶기. (그 프로그램을 use 한 뒤, 값은 몸의 재질 블록과 같다)
+	// - 툰은 그리기 꼴의 바탕 텍스처와 상자 투영, 셰이더를 든 재질은 재질의 불투명도, 바탕 텍스처, 오파시티 맵이다. 머티리얼 표면 조각이 바꾼 알파는 들지 않는다. (알파 시험 그림자 깊이와 같다)
+	//==============================================================================
+	/**
+	 * @param { ShaderProgram } lineProgram - 알파 시험 선의 판 프로그램.
+	 * @param { object } mesh - 그릴 모형.
+	 * @param { object } options - 그리기 꼴.
+	 * @private
+	 */
+	uploadLineAlphaTestUniforms(lineProgram, mesh, options) {
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		const material = options.material !== undefined ? options.material : null;
+		const isMeshMaterial = material !== null && material.getShader() !== null;
+		const tintColor = options.tintColor !== undefined ? options.tintColor : WHITE_COLOR;
+		const uvTransform = options.uvTransform !== undefined ? options.uvTransform : IDENTITY_UV_TRANSFORM;
+		const values = ALPHA_TEST_VALUES;
+		values[0] = options.alphaCutoff > 0 ? options.alphaCutoff : material.readMeshAlphaCutoff();
+		values[1] = (options.alpha !== undefined ? options.alpha : 1) * tintColor[3];
+		values[2] = 0;
+		values[3] = 0;
+		let baseColorTexture = null;
+		let opacityTexture = null;
+		if (isMeshMaterial) {
+			const alphaTextures = this.readMaterialAlphaTextures(material);
+			values[1] *= material.getOpacity();
+			baseColorTexture = alphaTextures.baseColorTexture;
+			opacityTexture = alphaTextures.opacityTexture;
+		}
+		else if (options.baseColorTexture !== undefined && options.baseColorTexture !== null) {
+			values[2] = options.boxProjectionScale !== undefined ? System.Math.max(0, options.boxProjectionScale) : 0;
+			baseColorTexture = options.baseColorTexture;
+		}
+		webGL2RenderingContext.uniform4f(lineProgram.getUniformLocation("alphaTestSettings"), values[0], values[1], values[2], values[3]);
+		webGL2RenderingContext.uniform4f(lineProgram.getUniformLocation("alphaTestUvTransform"), uvTransform[0], uvTransform[1], uvTransform[2], uvTransform[3]);
+		this.bindLineTexture(LINE_BASE_COLOR_TEXTURE_UNIT, baseColorTexture);
+		this.bindLineTexture(LINE_OPACITY_TEXTURE_UNIT, opacityTexture);
+	}
+
+	//==============================================================================
+	// 셰이더를 든 재질의 알파 시험 텍스처. (바탕색 텍스처와 오파시티 맵, 켜지 않은 슬롯은 null, 재질이 바뀌지 않으면 기억한 것)
+	//==============================================================================
+	/**
+	 * @param { MaterialBase } material - 재질.
+	 * @returns { { version: number, baseColorTexture: (WebGLTexture | null), opacityTexture: (WebGLTexture | null) } } 텍스처.
+	 * @private
+	 */
+	readMaterialAlphaTextures(material) {
+		let alphaTextures = this.#alphaTextureTable.get(material);
+		if (alphaTextures === undefined || alphaTextures.version !== material.getVersion()) {
+			alphaTextures = { version: material.getVersion(), baseColorTexture: null, opacityTexture: null };
+			for (const [uniformName, texture] of material.readMeshTextureList()) {
+				if (uniformName === "baseColorTexture" || uniformName === "opacityTexture") {
+					alphaTextures[uniformName] = texture;
+				}
+			}
+			this.#alphaTextureTable.set(material, alphaTextures);
+		}
+		return alphaTextures;
+	}
+
+	//==============================================================================
+	// 1 x 1 흰 텍스처 짓기. (디졸브 선의 판의 마스크나 알파 시험 선의 판의 텍스처를 주지 않은 그리기)
 	//==============================================================================
 	/**
 	 * @returns { WebGLTexture } 흰 텍스처.

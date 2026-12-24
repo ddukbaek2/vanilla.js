@@ -3,7 +3,7 @@
 //==============================================================================
 const System = globalThis;
 import { ToonBlendMode } from "./toon/toonmaterial.js";
-import { SCREEN_OUTLINE_MAXIMUM_LINE_ID } from "./screenoutline.js";
+import { SCREEN_OUTLINE_MAXIMUM_LINE_ID, LINE_VARIANT_ALPHA_TEST, LINE_VARIANT_DISSOLVE, LINE_VARIANT_MORPH, readLineSurfaceVariant } from "./screenoutline.js";
 import { readMatrixDeterminant, ZERO_RENDER_ORIGIN, readRelativeView, applyEngineFrameTime } from "./renderer3d.js";
 import { writeInstanceBufferSphere, isAmbientOcclusionColorUsed, isSameBatchState, DRAW_STATE_JOINT_MATRICES, DRAW_STATE_INDEX_START, DRAW_STATE_INDEX_COUNT, DRAW_STATE_IS_MIRRORED, DRAW_STATE_MATERIAL, DRAW_STATE_IS_TRANSPARENT, DRAW_STATE_HAS_OUTLINE, DRAW_STATE_IS_CULLED, DRAW_STATE_CASTS_CHARACTER_SHADOW, DRAW_STATE_CASTS_SHADOW, DRAW_STATE_LINE_ID, DRAW_STATE_GROUP, DRAW_STATE_IS_DEPTH_PREPASSED, DRAW_STATE_IS_DRAWN_AFTER_POST_PROCESS, DRAW_STATE_BASE_COLOR_TEXTURE, DRAW_STATE_IS_BODY_DRAWN, DRAW_STATE_LIGHT_SET, DRAW_STATE_MORPH_WEIGHTS, DRAW_STATE_ALPHA_CUTOFF, DRAW_STATE_LOD_FADE, DRAW_STATE_DISSOLVE_MODE, DRAW_STATE_DISSOLVE_AMOUNT, EMPTY_OPTIONS, readActiveMorphWeights, DRAW_STATE_DEPTH_COMPARE, DRAW_STATE_RENDER_QUEUE, DRAW_STATE_IS_FAKE_SHADOW, readFakeShadowVariant, DEPTH_VARIANT_DISSOLVE, EMPTY_DRAWABLE_OPTIONS_LIST } from "./toon/toonrenderer.js";
 import { readItemRenderQueue } from "./materialbase.js";
@@ -669,7 +669,7 @@ export class DrawItem3D {
 //   여러 부품이 겹친 홀로그램이 두 겹으로 밝지 않고 한 덩어리로 비친다. 덩어리끼리는 먼 것부터라 서로 비친다.
 // - 화면 공간 바깥선: setScreenOutline(ScreenOutline) 을 주면 draw 가 몸 앞에 불투명한 것을 선의 판에 그리고, 바깥선 껍데기 뒤에 섞는다.
 //   번호는 options.lineId (주지 않으면 담은 차례 + 1, 인스턴스는 instances[i].lineId, 인스턴스 버퍼는 꼴의 instanceLineId 칸이 먼저), 모형마다 options.hasScreenOutline, options.hasCreaseLine 으로 끄고 켠다.
-//   선의 판에는 셰이더가 DepthNormals 패스(ShaderPass.depthNormals)를 내는 불투명한 것만 그린다. (비치는 것과 후처리 뒤 그리기는 빼고, 지금은 툰 셰이더가 그 패스를 낸다) 화면 사각형(ToonRenderer.setScreenRect)이 있으면 그 사각형을 선의 판의 그리는 영역으로 쓴다.
+//   선의 판에는 셰이더가 DepthNormals 패스(ShaderPass.depthNormals)를 내는 불투명한 것만 그린다. (비치는 것과 후처리 뒤 그리기는 뺀다) 양면 재질의 뒷면과 알파 문턱으로 뚫린 구멍은 몸과 같다. 화면 사각형(ToonRenderer.setScreenRect)이 있으면 그 사각형을 선의 판의 그리는 영역으로 쓴다.
 // - 모서리 어둠: setPostProcess(PostProcessStack) 를 주고 후처리에서 setAmbientOcclusion 을 켜면 선의 판 뒤, 몸 앞에 셈해 렌더러에 걸고 endFrame 뒤에 푼다. (바깥선이 없으면 선 없이 선의 판만 그린다)
 // - 깊이 림: 후처리에서 setDepthRim 을 켜면 불투명한 몸과 하늘 뒤, 바깥선 앞에 그린다. 그리기마다의 세기는 꼴 depthRimStrength(0 ~ 1, 기본 1)다. (선 번호에 거는 값이라 같은 lineId 를 나눠 쓰는 그리기는 세기도 나눠 쓴다)
 // - 화면 공간 반사: 후처리에서 setScreenReflection 을 켜면 불투명한 몸과 하늘 뒤, 깊이 림 앞에 그린다. 그리기마다의 세기는 꼴 screenReflection(0 ~ 1)이고, 주지 않으면 LitMaterial 은 금속과 거칠기로 정하고 그 밖은 0 이다. 반사하는 것이 없으면 아무것도 하지 않는다. (선 번호에 거는 것은 깊이 림과 같다)
@@ -950,12 +950,12 @@ export class DrawQueue3D {
 	// - 모프 타깃이 있는 모형은 지금 가중치와 상관없이 모프를 넣은 변형과 뺀 변형을 둘 다 담는다. (가중치가 장면 중간에 0 에서 바뀌거나 0 으로 돌아가도 프로그램을 짓지 않게, readActiveMorphWeights)
 	//   몸을 그리지 않는 것(바깥선 껍데기나 그림자만)도 모프를 넣은 프로그램 칸(몸, 바깥선, 그림자 깊이)을 짓게 isMorphed 로 가른다.
 	// - dissolveMode 를 준 것은 지금 진행과 상관없이 디졸브를 넣은 변형과 뺀 변형을 둘 다 담는다. (진행이 0 에서 오르거나 0 으로 돌아가는 프레임에 프로그램을 짓지 않게)
-	// - 선의 판(화면 공간 바깥선이나 모서리 어둠의 미리 그리기)에 그려질 불투명한 모형에 모프 타깃이나 디졸브가 있으면 그 선의 판 주인을 lineProgramList 에 담는다. (모프, 디졸브 선의 판 프로그램을 미리 짓는다)
+	// - 선의 판(화면 공간 바깥선이나 모서리 어둠의 미리 그리기)에 그려질 불투명한 것이 모프 타깃, 디졸브, 양면 재질, 알파 시험을 쓰면 그 선의 판 주인과 변형 번호를 lineProgramList 에 담는다. (그 갈래를 넣은 선의 판 프로그램을 미리 짓는다)
 	//==============================================================================
 	/**
 	 * @param { object } renderer - ToonRenderer.
 	 * @param { boolean } [isDissolvePaired] - dissolveMode 를 주지 않은 것도 디졸브를 넣은 변형을 담을지. (기본 false, prewarmDrawQueue 의 dissolve)
-	 * @returns { object } { isAmbientOcclusion, isAmbientOcclusionColored, requests, meshItemList, lineProgramList, fakeShadowRequestList } (fakeShadowRequestList 는 가짜 그림자 프로그램 요청, requests 는 { material, instanceLayout, featureMask, lightFeatureMask, isBodyDrawn, isMorphed, isLodFaded, isShadowAlphaTested, isShadowDissolved, outlineFeatureMask } 의 배열, isShadowDissolved 는 디졸브 그림자 깊이를 쓰는지, outlineFeatureMask 는 바깥선 낱말(0 이면 기본 바깥선이나 바깥선 없음), isLodFaded 는 꼴의 lodFade 가 1 보다 작아 LOD 교차 페이드 디더 칸을 쓰는지, isShadowAlphaTested 는 alphaCutoff 를 준 그림자 드리우개라 알파 시험 그림자 깊이를 쓰는지, isAmbientOcclusion 은 이 줄이 모서리 어둠을 켠 것, isAmbientOcclusionColored 는 거기에 색이나 다중 반사를 건 것, lineProgramList 는 지을 모프, 디졸브 선의 판 { lineSource (ScreenOutline), isMorphed, isDissolved } 의 배열)
+	 * @returns { object } { isAmbientOcclusion, isAmbientOcclusionColored, requests, meshItemList, lineProgramList, fakeShadowRequestList } (fakeShadowRequestList 는 가짜 그림자 프로그램 요청, requests 는 { material, instanceLayout, featureMask, lightFeatureMask, isBodyDrawn, isMorphed, isLodFaded, isShadowAlphaTested, isShadowDissolved, outlineFeatureMask } 의 배열, isShadowDissolved 는 디졸브 그림자 깊이를 쓰는지, outlineFeatureMask 는 바깥선 낱말(0 이면 기본 바깥선이나 바깥선 없음), isLodFaded 는 꼴의 lodFade 가 1 보다 작아 LOD 교차 페이드 디더 칸을 쓰는지, isShadowAlphaTested 는 alphaCutoff 를 준 그림자 드리우개라 알파 시험 그림자 깊이를 쓰는지, isAmbientOcclusion 은 이 줄이 모서리 어둠을 켠 것, isAmbientOcclusionColored 는 거기에 색이나 다중 반사를 건 것, lineProgramList 는 지을 선의 판 { lineSource (ScreenOutline), variantIndex (모프, 디졸브, 양면, 알파 시험 비트의 합) } 의 배열)
 	 * @private
 	 */
 	readProgramRequests(renderer, isDissolvePaired = false) {
@@ -972,9 +972,9 @@ export class DrawQueue3D {
 			const postProcess = this.#postProcess;
 			const isAmbientOcclusion = postProcess !== null && postProcess.isAmbientOcclusionEnabled();
 			const isAmbientOcclusionColored = isAmbientOcclusion && isAmbientOcclusionColorUsed(postProcess.getAmbientOcclusionColor(), postProcess.isAmbientOcclusionMultiBounce());
-			const addLineProgram = (isMorphed, isDissolved) => {
-				if (!lineProgramList.some((lineProgram) => lineProgram.isMorphed === isMorphed && lineProgram.isDissolved === isDissolved)) {
-					lineProgramList.push({ lineSource: this.readLineSource(), isMorphed: isMorphed, isDissolved: isDissolved });
+			const addLineProgram = (variantIndex) => {
+				if (variantIndex !== 0 && !lineProgramList.some((lineProgram) => lineProgram.variantIndex === variantIndex)) {
+					lineProgramList.push({ lineSource: this.readLineSource(), variantIndex: variantIndex });
 				}
 			};
 			for (let index = 0; index < this.#itemCount; ++index) {
@@ -1025,14 +1025,13 @@ export class DrawQueue3D {
 					keySet.add(key);
 					requests.push({ material: material, instanceLayout: instanceLayout, featureMask: featureMask, lightFeatureMask: lightFeatureMask, isBodyDrawn: isBodyDrawn, isMorphed: isMorphed, isLodFaded: isLodFaded, isShadowAlphaTested: isShadowAlphaTested, isShadowDissolved: isShadowDissolved, outlineFeatureMask: outlineFeatureMask });
 				}
-				// 선의 판 주인은 모프 모형이나 디졸브를 만났을 때만 읽는다. (모서리 어둠의 미리 그리기는 처음 읽을 때 지어지니 둘 다 없는 장면은 예전 그대로)
-				if (item.drawsDepthNormals && hasMorphTargets) {
-					addLineProgram(true, false);
-				}
-				if (item.drawsDepthNormals && dissolveStateCount === 2) {
-					addLineProgram(false, true);
-					if (hasMorphTargets) {
-						addLineProgram(true, true);
+				// 선의 판 주인은 갈래를 쓰는 것(모프 모형, 디졸브, 양면 재질, 알파 시험)을 만났을 때만 읽는다. (모서리 어둠의 미리 그리기는 처음 읽을 때 지어지니 모두 없는 장면은 예전 그대로)
+				if (item.drawsDepthNormals) {
+					const surfaceVariant = readLineSurfaceVariant(item.options);
+					for (const morphVariant of hasMorphTargets ? [0, LINE_VARIANT_MORPH] : [0]) {
+						for (const dissolveVariant of dissolveStateCount === 2 ? [0, LINE_VARIANT_DISSOLVE] : [0]) {
+							addLineProgram(surfaceVariant | morphVariant | dissolveVariant);
+						}
 					}
 				}
 			}
@@ -2468,7 +2467,8 @@ export class DrawQueue3D {
 		const viewport = this.applyLineViewport(renderer);
 		const isDepthRimEnabled = this.prepareDepthRim(viewMatrix, projectionMatrix);
 		const isScreenReflectionDrawn = this.prepareScreenReflection(viewMatrix, projectionMatrix);
-		screenOutline.setTextureStreaming(renderer.readActiveTextureStreaming()); // 디졸브 마스크가 스트리밍 텍스처면 몸과 같은 단계를 읽게.
+		screenOutline.setTextureStreaming(renderer.readActiveTextureStreaming()); // 디졸브 마스크와 알파 시험의 텍스처가 스트리밍 텍스처면 몸과 같은 단계를 읽게.
+		screenOutline.setJointBlockRenderer(renderer); // 스킨 모형의 뼈 행렬은 렌더러의 모형마다 버퍼를 같이 쓴다. (몸과 그림자가 이미 올렸으면 묶기만 한다)
 		if (screenOutline.beginLineIds(viewMatrix, projectionMatrix, renderOrigin)) {
 			// 자동 인스턴싱: 보통 모형은 담은 차례로 거르고 초점 거리에 더한 뒤(acceptMesh), 같은 모형과 선 꼴인 것을 모아 인스턴스 그리기 한 번으로.
 			// (번호는 인스턴스마다, 깊이가 같은 곳이 아니면 그리는 차례와 상관없이 같은 판)
@@ -2514,6 +2514,13 @@ export class DrawQueue3D {
 					continue;
 				}
 				const lineFlags = (options.hasCreaseLine !== false ? 1 : 0) + (options.hasScreenOutline !== false ? 2 : 0);
+				// 양면 재질은 면 버리기가 같은 것끼리, 알파 시험은 재질 블록(문턱, 불투명도, UV)과 재질과 바탕 텍스처까지 같은 것끼리 묶는다. (둘 다 쓰지 않으면 모두 null)
+				const surfaceVariant = readLineSurfaceVariant(options);
+				const lineCullMode = surfaceVariant !== 0 && item.state[DRAW_STATE_MATERIAL] !== null ? item.state[DRAW_STATE_MATERIAL].getCullMode() : null;
+				const isAlphaTested = (surfaceVariant & LINE_VARIANT_ALPHA_TEST) !== 0;
+				const alphaTestBlock = isAlphaTested ? item.materialBlock : null;
+				const alphaTestMaterial = isAlphaTested ? item.state[DRAW_STATE_MATERIAL] : null;
+				const alphaTestTexture = isAlphaTested ? item.state[DRAW_STATE_BASE_COLOR_TEXTURE] : null;
 				const indexStart = options.indexStart;
 				const indexCount = options.indexCount;
 				const isMirrored = item.mirrorSign === 1;
@@ -2532,7 +2539,7 @@ export class DrawQueue3D {
 				let group = null;
 				for (let groupIndex = meshGroups.firstIndex; groupIndex >= 0; groupIndex = groupPool[groupIndex].nextIndex) {
 					const candidate = groupPool[groupIndex];
-					if (candidate.lineFlags === lineFlags && candidate.isMirrored === isMirrored && candidate.indexStart === indexStart && candidate.indexCount === indexCount && isSameWorldOffset(candidate.item.options.worldOffset, options.worldOffset)) {
+					if (candidate.lineFlags === lineFlags && candidate.isMirrored === isMirrored && candidate.indexStart === indexStart && candidate.indexCount === indexCount && candidate.surfaceVariant === surfaceVariant && candidate.cullMode === lineCullMode && candidate.alphaTestBlock === alphaTestBlock && candidate.alphaTestMaterial === alphaTestMaterial && candidate.alphaTestTexture === alphaTestTexture && isSameWorldOffset(candidate.item.options.worldOffset, options.worldOffset)) {
 						group = candidate;
 						break;
 					}
@@ -2541,7 +2548,7 @@ export class DrawQueue3D {
 					const groupIndex = this.#lineGroupCount;
 					group = groupPool[groupIndex];
 					if (group === undefined) {
-						group = { item: null, lineFlags: 0, isMirrored: false, indexStart: undefined, indexCount: undefined, itemIndexList: [], itemIndexCount: 0, nextIndex: -1 };
+						group = { item: null, lineFlags: 0, isMirrored: false, indexStart: undefined, indexCount: undefined, surfaceVariant: 0, cullMode: null, alphaTestBlock: null, alphaTestMaterial: null, alphaTestTexture: null, itemIndexList: [], itemIndexCount: 0, nextIndex: -1 };
 						groupPool.push(group);
 					}
 					group.item = item;
@@ -2549,6 +2556,11 @@ export class DrawQueue3D {
 					group.isMirrored = isMirrored;
 					group.indexStart = indexStart;
 					group.indexCount = indexCount;
+					group.surfaceVariant = surfaceVariant;
+					group.cullMode = lineCullMode;
+					group.alphaTestBlock = alphaTestBlock;
+					group.alphaTestMaterial = alphaTestMaterial;
+					group.alphaTestTexture = alphaTestTexture;
 					group.itemIndexCount = 0;
 					group.nextIndex = -1;
 					this.#lineGroupCount = groupIndex + 1;
@@ -2568,6 +2580,7 @@ export class DrawQueue3D {
 			this.flushLineGroups(screenOutline);
 			screenOutline.endLineIds();
 		}
+		screenOutline.setJointBlockRenderer(null);
 		webGL2RenderingContext.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
 	}
 
@@ -2592,6 +2605,9 @@ export class DrawQueue3D {
 			screenOutline.drawMeshBatch(group.item.mesh, lineMatrices, lineIds, start, this.#lineMatrixCount - start, group.item.options, this.#lineBatchSlotCount, group.isMirrored);
 			this.#lineBatchSlotCount += 1;
 			group.item = null;
+			group.alphaTestBlock = null;
+			group.alphaTestMaterial = null;
+			group.alphaTestTexture = null;
 		}
 		this.#lineGroupCount = 0;
 		this.#lineGroupSerial += 1;

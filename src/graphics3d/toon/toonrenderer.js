@@ -2471,7 +2471,7 @@ function composeToonShaderSources(request) {
 	const isDissolved = request.materialKeywordMask >= 0 && (request.materialKeywordMask & TOON_DRAW_FEATURE_DISSOLVE) !== 0;
 	// 깊이와 노멀 판은 재질과 다른 키워드에 상관없는 선의 판 프로그램이다. (ScreenOutline 이 짓는 것, 모프면 모프 선의 판, 디졸브면 디졸브 선의 판)
 	if (request.pass === ShaderPass.depthNormals) {
-		return readDepthNormalsProgramSources(request.isMorphed, isDissolved);
+		return readDepthNormalsProgramSources(request.isMorphed, isDissolved, false, request.isAlphaTested === true);
 	}
 	const isVariant = request.pass === ShaderPass.forward && !TOON_SHADER.isFullKeywordMask(request.materialKeywordMask, request.sceneKeywordMask);
 	const disabledFeatures = isVariant ? TOON_SHADER.readDisabledKeywordList(request.materialKeywordMask, request.sceneKeywordMask) : [];
@@ -4597,7 +4597,7 @@ export class ToonRenderer extends Renderer3D {
 				}
 			}
 			for (const lineProgram of programRequests.lineProgramList) {
-				lineProgram.lineSource.prepareLineProgram(lineProgram.isMorphed, lineProgram.isDissolved);
+				lineProgram.lineSource.prepareLineProgram(lineProgram.variantIndex);
 			}
 			return new ToonProgramPrewarm(this, unitList);
 		}
@@ -4625,10 +4625,10 @@ export class ToonRenderer extends Renderer3D {
 				startSet(request.material, request.instanceLayout, true, isMorphed, isLodFaded);
 			}
 		}
-		// 화면 공간 바깥선(또는 모서리 어둠의 미리 그리기)의 모프, 디졸브 선의 판. (선의 판 주인과 꼴마다 하나)
+		// 화면 공간 바깥선(또는 모서리 어둠의 미리 그리기)의 모프, 디졸브, 양면, 알파 시험 선의 판. (선의 판 주인과 꼴마다 하나)
 		for (const lineProgram of programRequests.lineProgramList) {
 			try {
-				if (lineProgram.lineSource.startLineProgramBuild(lineProgram.isMorphed, lineProgram.isDissolved)) {
+				if (lineProgram.lineSource.startLineProgramBuild(lineProgram.variantIndex)) {
 					unitList.push({ lineProgram: lineProgram });
 				}
 			}
@@ -4730,7 +4730,7 @@ export class ToonRenderer extends Renderer3D {
 	/**
 	 * @param { ToonDrawQueue } queue - 변형을 읽을 그리기 줄.
 	 * @param { object } options - prewarmDrawQueue 의 options.
-	 * @returns { object } { isAmbientOcclusion, isAmbientOcclusionColored, requests, meshItemList, lineProgramList, fakeShadowRequestList } (fakeShadowRequestList 는 가짜 그림자 프로그램 요청, requests 는 ToonDrawQueue.readProgramRequests 와 같은 꼴, lineProgramList 는 지을 모프, 디졸브 선의 판 { lineSource (ToonScreenOutline), isMorphed, isDissolved } 의 배열)
+	 * @returns { object } { isAmbientOcclusion, isAmbientOcclusionColored, requests, meshItemList, lineProgramList, fakeShadowRequestList } (fakeShadowRequestList 는 가짜 그림자 프로그램 요청, requests 는 ToonDrawQueue.readProgramRequests 와 같은 꼴, lineProgramList 는 지을 선의 판 { lineSource (ToonScreenOutline), variantIndex (모프, 디졸브, 양면, 알파 시험 비트의 합) } 의 배열)
 	 * @private
 	 */
 	expandPrewarmRequests(queue, options) {
@@ -4753,7 +4753,7 @@ export class ToonRenderer extends Renderer3D {
 				isAmbientOcclusion = isAmbientOcclusion || otherRequests.isAmbientOcclusion;
 				isAmbientOcclusionColored = isAmbientOcclusionColored || otherRequests.isAmbientOcclusionColored;
 				for (const lineProgram of otherRequests.lineProgramList) {
-					if (!lineProgramList.some((other) => other.lineSource === lineProgram.lineSource && other.isMorphed === lineProgram.isMorphed && other.isDissolved === lineProgram.isDissolved)) {
+					if (!lineProgramList.some((other) => other.lineSource === lineProgram.lineSource && other.variantIndex === lineProgram.variantIndex)) {
 						lineProgramList.push(lineProgram);
 					}
 				}
@@ -4910,10 +4910,10 @@ export class ToonRenderer extends Renderer3D {
 		for (let index = 0; index < unitList.length;) {
 			const unit = unitList[index];
 			if (unit.lineProgram !== undefined) {
-				// 모프, 디졸브 선의 판. (컴파일이 끝났으면 끝내 쓸 프로그램으로 둔다, 그릴 때 이미 끝냈으면 할 것이 없다)
+				// 갈래를 넣은 선의 판. (컴파일이 끝났으면 끝내 쓸 프로그램으로 둔다, 그릴 때 이미 끝냈으면 할 것이 없다)
 				const lineProgram = unit.lineProgram;
-				if (finishBudget > 0 && lineProgram.lineSource.isLineProgramBuildComplete(lineProgram.isMorphed, lineProgram.isDissolved)) {
-					lineProgram.lineSource.finishLineProgramBuild(lineProgram.isMorphed, lineProgram.isDissolved);
+				if (finishBudget > 0 && lineProgram.lineSource.isLineProgramBuildComplete(lineProgram.variantIndex)) {
+					lineProgram.lineSource.finishLineProgramBuild(lineProgram.variantIndex);
 					finishBudget -= 1;
 					unitList.splice(index, 1);
 				}

@@ -518,7 +518,7 @@ export class Shader extends Object {
 	 * @param { boolean } [request.isMorphed] - 정점 셰이더에 모프 타깃을 넣을지. (기본 false)
 	 * @param { boolean } [request.isLodFaded] - 조각 셰이더에 LOD 교차 페이드 디더를 넣을지. (기본 false, 셰이더가 받는 경우만, vanilla/toon)
 	 * @param { boolean } [request.isAmbientOcclusion] - 모서리 어둠 텍스처를 받는 몸인지. (기본 false)
-	 * @param { boolean } [request.isAlphaTested] - shadowCaster 패스가 알파 시험을 하는지. (기본 false)
+	 * @param { boolean } [request.isAlphaTested] - shadowCaster 와 depthNormals 패스가 알파 시험을 하는지. (기본 false)
 	 * @param { string } [request.colorSpace] - 색 공간. (ColorSpace, 기본은 셰이더가 엔진의 색 공간을 쓴다)
 	 * @param { string } [request.indirectMode] - 간접광 길. (IndirectMode, 기본 hemisphere, 갖추지 않은 길은 hemisphere)
 	 * @returns { object | null } { vertexShader, fragmentShader, attributeLocationTable } (패스를 내지 않으면 null)

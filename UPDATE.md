@@ -76,6 +76,8 @@
 - glTF 애니메이션의 보간 종류 STEP 과 CUBICSPLINE 을 모두 LINEAR 로 재생하던 것을 고쳤다. STEP 은 다음 키까지 앞 키의 값을 지키고, CUBICSPLINE 은 키마다의 접선으로 잇고 회전은 셈한 뒤 정규화한다(glTF 2.0 명세 부록 C). 이동, 회전, 크기, 모프 가중치에 모두 걸린다. CUBICSPLINE 은 출력이 키마다 셋이라 값 자체를 잘못 읽고 있었다. SkinnedModel 의 재생(채널에 interpolation 칸), 툰의 GLB 읽기(writeSkinPose, readAnimationSwing), 초안 AnimationClip3D 가 같게 걸린다. LINEAR 클립의 결과는 비트까지 전과 같다.
 - 점광 그림자 안에서 큐브 두 면이 만나는 모서리 줄을 따라 GPU 에 따라 밝은 점이 새던 것을 고쳤다. 두 축의 길이가 같은 자리에서 면 좌표를 나눈 값이 1 을 아주 조금 넘으면 칸 밖으로 보고 그림자 없음을 돌려주었다. 칸 밖 판정은 스포트라이트에만 건다.
 - 받는 수에 없는 멀티샘플 표본 수를 청했을 때의 고르기를 고쳤다. RenderTarget 은 청한 수 밑의 가장 큰 받는 수를 골라, 4 만 받는 기기에서 2 를 청하면 멀티샘플 없이 지어졌다. 이제 청한 수보다 크거나 같은 받는 수 가운데 가장 작은 것, 없으면 가장 큰 것으로 짓는다(WebGL 의 renderbufferStorageMultisample 이 정하는 규칙과 같다). 화면 판(ScreenMsaaPath.engine), 후처리의 씬 판, QualitySettings.readEffectiveValue 도 같은 고르기를 쓴다. 그런 기기에서 화면 판을 프레임마다 다시 짓던 것도 없어졌다.
+- 깊이와 노멀의 판(화면 공간 바깥선, 모서리 어둠, 깊이 림, 화면 공간 반사가 읽는 판)이 몸과 같은 화소에 그려진다. 양면 재질(면 버리기가 off 나 front 인 LitMaterial, UnlitMaterial)의 뒷면이 이 판에 빠져 선과 어둠과 테와 반사를 받지 못하던 것, 알파 문턱(그리기 꼴의 alphaCutoff, 재질의 setAlphaCutoff, 오파시티 맵)으로 뚫린 구멍이 이 판에서는 메워져 네모난 선과 어둠이 남던 것을 고쳤다. 뒷면의 노멀은 보이는 쪽으로 뒤집는다. 알파는 몸의 그림자처럼 불투명도, 틴트, 바탕 텍스처, 오파시티 맵, 인스턴스 틴트의 알파로 본다. 그런 그리기에 이 효과들을 켠 장면은 화면이 바뀐다. 쓰지 않는 그리기의 프로그램과 화면은 전과 같다. 미리 짓기(ToonRenderer.prewarmDrawQueue)가 이 판의 프로그램도 짓는다. 그리기 줄 없이 그리는 게임은 ScreenOutline.drawMesh 에 몸과 같은 꼴(material, alphaCutoff, baseColorTexture 같은 것)을 주고, ScreenOutline.prepareSurfaceProgram(양면인지, 알파 시험인지, 모프 = false, 디졸브 = false)과 readSurfaceProgramSources(같은 인자)로 미리 짓는다.
+- 화면 공간 바깥선이나 모서리 어둠을 켠 줄이 스킨 모형의 뼈 행렬을 몸과 따로 한 번 더 올리던 것을 고쳤다. 몸과 그림자가 쓰는 모형마다의 버퍼를 같이 써서, 자세가 바뀐 프레임에 모형마다 한 번만 올린다.
 
 ## 옮기는 법
 
