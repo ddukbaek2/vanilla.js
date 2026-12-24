@@ -19,7 +19,7 @@ import { QualityItem, ShadowFilter, readEngineQualitySettings } from "../../core
 import { ToonMaterial, ToonBlendMode, ToonMatcapBlend, ToonShadeColorBlend, ToonSunDirectionSpace, ToonSunDirectionBlend, ToonVertexDetailChannel, ToonOutlineBaseColorMode } from "./toonmaterial.js";
 import { DISSOLVE_FRAGMENT_GLSL, DISSOLVE_SAMPLER_GLSL, DISSOLVE_UNIFORM_FLOAT_COUNT, DISSOLVE_UNIFORM_NAMES, DISSOLVE_VERTEX_BODY_GLSL, DISSOLVE_VERTEX_HEAD_GLSL, readDissolveAmount, readDissolveMaskTexture, readDissolveModeIndex, writeDissolveUniformValues } from "./toondissolve.js";
 import { IndirectMode, Shader, ShaderLibrary, ShaderPass, SHADER_MAXIMUM_SAMPLERS, SHADER_VARIANT_KEY_SCALE } from "../shader.js";
-import { Renderer3D, drawTriangleRange, readHypot, readMatrixDeterminant, readMaximumScale, isSameNumber, createBlockCache, writeInstanceBufferSphere, FRAME_BLOCK_BINDING, ATTRIBUTE_LOCATIONS_3D, MORPH_TEXTURE_UNIT, MATERIAL_BLOCK_BINDING, uploadLightEnvironment, clearBakedLightUniforms, DRAW_BOUNDS_UNKNOWN, DRAW_BOUNDS_MODEL, DRAW_BOUNDS_INSTANCE_DATA, DRAW_BOUNDS_INSTANCE_BUFFER, LIGHT_UPLOAD_NO_POINT_LIGHTS, LIGHT_UPLOAD_NO_POINT_SPOT, LIGHT_UPLOAD_NO_POINT_DECAY, LIGHT_UPLOAD_NO_POINT_RANGE } from "../renderer3d.js";
+import { Renderer3D, drawTriangleRange, isMirroredMesh, readHypot, readMaximumScale, isSameNumber, createBlockCache, writeInstanceBufferSphere, FRAME_BLOCK_BINDING, ATTRIBUTE_LOCATIONS_3D, MORPH_TEXTURE_UNIT, MATERIAL_BLOCK_BINDING, uploadLightEnvironment, clearBakedLightUniforms, DRAW_BOUNDS_UNKNOWN, DRAW_BOUNDS_MODEL, DRAW_BOUNDS_INSTANCE_DATA, DRAW_BOUNDS_INSTANCE_BUFFER, LIGHT_UPLOAD_NO_POINT_LIGHTS, LIGHT_UPLOAD_NO_POINT_SPOT, LIGHT_UPLOAD_NO_POINT_DECAY, LIGHT_UPLOAD_NO_POINT_RANGE } from "../renderer3d.js";
 export { readInstanceBufferSphere, writeInstanceBufferSphere } from "../renderer3d.js"; // 옛 자리에서도 같은 함수. (인스턴스 버퍼 경계 구는 Renderer3D 로 옮겼다)
 import { ShaderProgramCache, ShaderProgramPrewarm, SHADER_PREWARM_FINISH_PER_STEP } from "../shaderprogramcache.js";
 import { readDepthNormalsProgramSources } from "../screenoutline.js"; // depthNormals 패스의 소스. (선의 판 프로그램, 소스를 지을 때만 부른다)
@@ -4380,8 +4380,7 @@ export class ToonRenderer extends Renderer3D {
 		if (material !== null && material.getShader() !== null) {
 			// 셰이더를 든 재질은 지금 장면(기본 빛 묶음, 받는 그림자)이 켜는 변형 하나를 짓는다.
 			const shader = material.getShader();
-			const alphaTestMask = material.readMeshAlphaCutoff() > 0 ? this.readMeshShaderTable(shader).alphaTest : 0;
-			const materialKeywordMask = this.readMeshMaterialState(shader, material).keywordMask | alphaTestMask;
+			const materialKeywordMask = this.readMeshDrawKeywordMask(shader, material, material.readMeshAlphaCutoff() > 0, ToonBlendMode.alpha, false);
 			const { sceneKeywordMask, indirectMode } = this.readMeshPlannedScene(shader, material, materialKeywordMask, this.#lightSet.getLightEnvironment(), true, material.readMeshShadowExtinction() > 0);
 			const isAmbientOcclusion = this.readMeshAmbientOcclusion(shader, material, materialKeywordMask, sceneKeywordMask, this.#ambientOcclusionInput !== null);
 			return isAmbientOcclusion !== null && this.readMeshProgramEntry(this.createMeshProgramRequest(shader, material, instanceLayout, ShaderPass.forward, isMorphed === true, false, false, isAmbientOcclusion, materialKeywordMask, sceneKeywordMask, indirectMode), material) !== null;
@@ -7219,7 +7218,7 @@ export class ToonRenderer extends Renderer3D {
 		if (material !== undefined && material !== null && material.getShader() !== null) {
 			// 셰이더를 든 재질: 그리기 꼴의 공통 칸(틴트, 빛남, UV 옮김, 색 배, 소프트 엣지)은 그대로 두고 나머지를 재질이 쓴다.
 			const blendMode = options.blendMode !== undefined ? options.blendMode : material.getBlendMode();
-			values[31] *= material.getOpacity();
+			values[31] *= material.readMeshOpacity();
 			values[40] = options.alphaCutoff !== undefined && options.alphaCutoff > 0 ? options.alphaCutoff : material.readMeshAlphaCutoff();
 			values[41] = blendMode !== null && blendMode !== ToonBlendMode.alpha ? 1 : 0;
 			material.writeMeshMaterialBlock(values);
@@ -7505,7 +7504,7 @@ export class ToonRenderer extends Renderer3D {
 		const indexCount = state[DRAW_STATE_INDEX_COUNT] > 0 ? System.Math.min(state[DRAW_STATE_INDEX_COUNT], mesh.bodyIndexCount - indexStart) : mesh.bodyIndexCount - indexStart;
 		const outlineIndexStart = System.Math.max(0, System.Math.min(mesh.outlineIndexCount, state[DRAW_STATE_OUTLINE_INDEX_START]));
 		const outlineIndexCount = state[DRAW_STATE_OUTLINE_INDEX_COUNT] > 0 ? System.Math.min(state[DRAW_STATE_OUTLINE_INDEX_COUNT], mesh.outlineIndexCount - outlineIndexStart) : mesh.outlineIndexCount - outlineIndexStart;
-		const isMirroredDraw = state[DRAW_STATE_IS_MIRRORED] >= 0 ? state[DRAW_STATE_IS_MIRRORED] === 1 : readMatrixDeterminant(modelElements) < 0;
+		const isMirroredDraw = state[DRAW_STATE_IS_MIRRORED] >= 0 ? state[DRAW_STATE_IS_MIRRORED] === 1 : isMirroredMesh(mesh, modelElements);
 		const isMirrored = isMirroredDraw !== this.isFrameMirrored();
 		this.applyFrontFace(isMirrored ? webGL2RenderingContext.CW : webGL2RenderingContext.CCW);
 		const onBeforeDraw = state[DRAW_STATE_ON_BEFORE_DRAW];
@@ -7517,7 +7516,7 @@ export class ToonRenderer extends Renderer3D {
 		if (this.isShadowPass()) {
 			const isAlphaTested = state[DRAW_STATE_ALPHA_CUTOFF] > 0;
 			const depthVariant = (isAlphaTested ? DEPTH_VARIANT_ALPHA_TEST : 0) | (isDissolved ? DEPTH_VARIANT_DISSOLVE : 0);
-			const depthEntry = meshShader !== null ? this.readMeshDepthEntry(meshShader, material, instanceLayout, isMorphed, isLodFaded, isAlphaTested) : (depthVariant !== 0 ? this.readDepthVariantEntry(programSet, material, instanceLayout, isMorphed, isLodFaded, depthVariant) : programSet.depth);
+			const depthEntry = meshShader !== null ? this.readMeshDepthEntry(meshShader, material, instanceLayout, isMorphed, isLodFaded, isAlphaTested, mesh.hasVertexColor === true) : (depthVariant !== 0 ? this.readDepthVariantEntry(programSet, material, instanceLayout, isMorphed, isLodFaded, depthVariant) : programSet.depth);
 			if (depthEntry === null) {
 				this.applyFrontFace(webGL2RenderingContext.CCW);
 				return;
@@ -8040,13 +8039,13 @@ export class ToonRenderer extends Renderer3D {
 	//==============================================================================
 	/**
 	 * @param { Shader } shader - 재질이 든 셰이더.
-	 * @returns { object } { shadow, softShadow, shadowCompare, pointLights, localShadow, fillLight, fog, environmentReflection, reflectionProbe, reflectionProbeBlending, reflectionProbeBoxProjection, lightmap, lightmapDirection, lightmapBicubic, characterShadow, shadowExtinction, ambientOcclusionColor, reflectionShare, alphaTest, encodedColorTexture, samplerUnitTable }.
+	 * @returns { object } { shadow, softShadow, shadowCompare, pointLights, localShadow, fillLight, fog, environmentReflection, reflectionProbe, reflectionProbeBlending, reflectionProbeBoxProjection, lightmap, lightmapDirection, lightmapBicubic, characterShadow, shadowExtinction, ambientOcclusionColor, reflectionShare, alphaTest, encodedColorTexture, vertexColor, opaqueAlpha, baseTexture, samplerUnitTable }.
 	 * @private
 	 */
 	readMeshShaderTable(shader) {
 		let table = this.#meshShaderTables.get(shader);
 		if (table === undefined) {
-			table = { alphaTest: shader.readMaterialKeywordBit("alphaTest"), encodedColorTexture: shader.readMaterialKeywordBit("encodedColorTexture"), samplerUnitTable: new System.Map([["shadowTexture", SHADOW_TEXTURE_UNIT], ["localShadowTexture", LOCAL_SHADOW_TEXTURE_UNIT], [TOON_AMBIENT_OCCLUSION_SAMPLER_NAME, AMBIENT_OCCLUSION_TEXTURE_UNIT], [ENVIRONMENT_REFLECTION_SAMPLER_NAME, ENVIRONMENT_REFLECTION_TEXTURE_UNIT], [REFLECTION_PROBE_SAMPLER_NAME, REFLECTION_PROBE_TEXTURE_UNIT], [LIGHTMAP_SAMPLER_NAME, LIGHTMAP_TEXTURE_UNIT], [LIGHTMAP_DIRECTION_SAMPLER_NAME, LIGHTMAP_DIRECTION_TEXTURE_UNIT]]) };
+			table = { alphaTest: shader.readMaterialKeywordBit("alphaTest"), encodedColorTexture: shader.readMaterialKeywordBit("encodedColorTexture"), vertexColor: shader.readMaterialKeywordBit("vertexColor"), opaqueAlpha: shader.readMaterialKeywordBit("opaqueAlpha"), baseTexture: shader.readMaterialKeywordBit("baseTexture"), samplerUnitTable: new System.Map([["shadowTexture", SHADOW_TEXTURE_UNIT], ["localShadowTexture", LOCAL_SHADOW_TEXTURE_UNIT], [TOON_AMBIENT_OCCLUSION_SAMPLER_NAME, AMBIENT_OCCLUSION_TEXTURE_UNIT], [ENVIRONMENT_REFLECTION_SAMPLER_NAME, ENVIRONMENT_REFLECTION_TEXTURE_UNIT], [REFLECTION_PROBE_SAMPLER_NAME, REFLECTION_PROBE_TEXTURE_UNIT], [LIGHTMAP_SAMPLER_NAME, LIGHTMAP_TEXTURE_UNIT], [LIGHTMAP_DIRECTION_SAMPLER_NAME, LIGHTMAP_DIRECTION_TEXTURE_UNIT]]) };
 			for (const name of ["shadow", "softShadow", "shadowCompare", "pointLights", "localShadow", "fillLight", "fog", "environmentReflection", "reflectionProbe", "reflectionProbeBlending", "reflectionProbeBoxProjection", "lightmap", "lightmapDirection", "lightmapBicubic", "characterShadow", "shadowExtinction", "ambientOcclusionColor", "reflectionShare"]) {
 				table[name] = shader.readSceneKeywordBit(name);
 			}
@@ -8075,13 +8074,37 @@ export class ToonRenderer extends Renderer3D {
 		let materialState = this.#meshMaterialStates.get(material);
 		if (materialState === undefined || materialState.version !== material.getVersion() || materialState.shader !== shader) {
 			const table = this.readMeshShaderTable(shader);
-			let keywordMask = material.readKeywordList().reduce((mask, name) => mask | shader.readMaterialKeywordBit(name), 0) & ~(table.alphaTest | table.encodedColorTexture);
+			let keywordMask = material.readKeywordList().reduce((mask, name) => mask | shader.readMaterialKeywordBit(name), 0) & ~(table.alphaTest | table.encodedColorTexture | table.vertexColor | table.opaqueAlpha);
 			// 값 그대로 올린 sRGB 색 텍스처는 선형 색 공간에서만 따로 푼다. (감마 색 공간의 셰이더는 원래 푼다)
 			keywordMask |= this.getColorSpace() === ColorSpace.linear && material.hasMeshEncodedColorTexture() ? table.encodedColorTexture : 0;
 			materialState = { version: material.getVersion(), shader: shader, keywordMask: keywordMask, textureList: material.readMeshTextureList() };
 			this.#meshMaterialStates.set(material, materialState);
 		}
 		return materialState;
+	}
+
+	//==============================================================================
+	// 셰이더를 든 재질의 그리기 하나의 재질 낱말. (재질이 켠 키워드에 알파 시험, 모형의 꼭짓점 색, 알파 읽지 않기를 더한다, 미리 짓기도 이것으로 짓는다)
+	// - 알파 읽지 않기는 모형 파일이 불투명으로 정한 재질의 불투명한 몸에만 건다. 그리기 꼴이나 재질이 알파 문턱이나 섞는 방식을 정하면 그 알파를 읽는다.
+	//==============================================================================
+	/**
+	 * @param { Shader } shader - 재질이 든 셰이더.
+	 * @param { MaterialBase } material - 재질.
+	 * @param { boolean } isAlphaTested - 알파 시험을 하는 그리기인지. (그리기 꼴이나 재질의 문턱)
+	 * @param { string } blendMode - 그리기 꼴의 섞는 방식. (ToonBlendMode)
+	 * @param { boolean } hasVertexColor - 모형 파일의 꼭짓점 색을 가진 모형인지.
+	 * @returns { number } 재질 낱말.
+	 * @private
+	 */
+	readMeshDrawKeywordMask(shader, material, isAlphaTested, blendMode, hasVertexColor) {
+		const table = this.readMeshShaderTable(shader);
+		const keywordMask = this.readMeshMaterialState(shader, material).keywordMask | (hasVertexColor ? table.vertexColor : 0);
+		if (isAlphaTested) {
+			return keywordMask | table.alphaTest;
+		}
+		const isBlended = material.getBlendMode() !== null || blendMode !== ToonBlendMode.alpha;
+		const hasAlpha = (keywordMask & (table.baseTexture | table.vertexColor)) !== 0;
+		return hasAlpha && !isBlended && material.isMeshAlphaIgnored() ? keywordMask | table.opaqueAlpha : keywordMask;
 	}
 
 	//==============================================================================
@@ -8302,15 +8325,17 @@ export class ToonRenderer extends Renderer3D {
 	 * @param { boolean } isMorphed - 모프를 거는지.
 	 * @param { boolean } isLodFaded - LOD 교차 페이드 디더를 넣는지.
 	 * @param { boolean } isAlphaTested - 알파 시험 그림자 깊이인지.
+	 * @param { boolean } hasVertexColor - 모형 파일의 꼭짓점 색을 가진 모형인지. (알파 시험이 그 알파도 읽는다)
 	 * @returns { object | null } 프로그램 칸.
 	 * @private
 	 */
-	readMeshDepthEntry(shader, material, instanceLayout, isMorphed, isLodFaded, isAlphaTested) {
+	readMeshDepthEntry(shader, material, instanceLayout, isMorphed, isLodFaded, isAlphaTested, hasVertexColor) {
 		if (!isAlphaTested && instanceLayout === null && !isMorphed && !isLodFaded && material.getVertexChunk() === "" && shader.getName().startsWith("vanilla/")) {
 			return this.#defaultProgramSet.depth;
 		}
-		const alphaKeywordMask = shader.readMaterialKeywordBit("baseTexture") | shader.readMaterialKeywordBit("opacityTexture");
-		const materialKeywordMask = isAlphaTested ? this.readMeshMaterialState(shader, material).keywordMask & alphaKeywordMask : 0;
+		const table = this.readMeshShaderTable(shader);
+		const alphaKeywordMask = table.baseTexture | shader.readMaterialKeywordBit("opacityTexture");
+		const materialKeywordMask = isAlphaTested ? (this.readMeshMaterialState(shader, material).keywordMask & alphaKeywordMask) | (hasVertexColor ? table.vertexColor : 0) : 0;
 		return this.readMeshProgramEntry(this.createMeshProgramRequest(shader, material, instanceLayout, ShaderPass.shadowCaster, isMorphed, isLodFaded, isAlphaTested, false, materialKeywordMask, 0), material);
 	}
 
@@ -8441,7 +8466,7 @@ export class ToonRenderer extends Renderer3D {
 		const table = this.readMeshShaderTable(shader);
 		const isMorphed = meshDraw.morphWeights !== null;
 		const isLodFaded = meshDraw.lodFade < 1;
-		const materialKeywordMask = this.readMeshMaterialState(shader, material).keywordMask | (state[DRAW_STATE_ALPHA_CUTOFF] > 0 ? table.alphaTest : 0);
+		const materialKeywordMask = this.readMeshDrawKeywordMask(shader, material, state[DRAW_STATE_ALPHA_CUTOFF] > 0, state[DRAW_STATE_BLEND_MODE], meshDraw.mesh.hasVertexColor === true);
 		let sceneKeywordMask = this.readMeshSceneKeywordMask(shader, material, lightEnvironment, options.receivesShadow !== false, state[DRAW_STATE_SHADOW_EXTINCTION] > 0);
 		const lightmap = meshDraw.instanceCount > 0 ? null : lightEnvironment.readLightmap(options.lightmapIndex);
 		let indirectMode = this.readMeshIndirectMode(shader, material, lightEnvironment, false, lightmap);
@@ -8616,7 +8641,7 @@ export class ToonRenderer extends Renderer3D {
 		const lightEnvironment = (state[DRAW_STATE_LIGHT_SET] !== null ? state[DRAW_STATE_LIGHT_SET] : this.#lightSet).getLightEnvironment();
 		const isAlphaTested = state[DRAW_STATE_ALPHA_CUTOFF] > 0;
 		const isLodFaded = state[DRAW_STATE_LOD_FADE] < 1;
-		const materialKeywordMask = this.readMeshMaterialState(shader, material).keywordMask | (isAlphaTested ? table.alphaTest : 0);
+		const materialKeywordMask = this.readMeshDrawKeywordMask(shader, material, isAlphaTested, state[DRAW_STATE_BLEND_MODE], item.mesh.hasVertexColor === true);
 		const plannedScene = this.readMeshPlannedScene(shader, material, materialKeywordMask, lightEnvironment, item.options.receivesShadow !== false, state[DRAW_STATE_SHADOW_EXTINCTION] > 0, instanceLayout === null ? lightEnvironment.readLightmap(item.options.lightmapIndex) : null);
 		const indirectMode = plannedScene.indirectMode;
 		const sceneKeywordMask = plannedScene.sceneKeywordMask | (isAmbientOcclusionColored ? table.ambientOcclusionColor : 0) | (item.isReflectionShare ? table.reflectionShare : 0);
@@ -8646,7 +8671,7 @@ export class ToonRenderer extends Renderer3D {
 			}
 			const isDefaultDepth = !isAlphaTested && instanceLayout === null && !isMorphed && !isLodFaded && material.getVertexChunk() === "" && shader.getName().startsWith("vanilla/");
 			if ((item.castsShadow || item.castsCharacterShadow) && !item.isTransparent && !isDefaultDepth) {
-				const alphaKeywordMask = shader.readMaterialKeywordBit("baseTexture") | shader.readMaterialKeywordBit("opacityTexture");
+				const alphaKeywordMask = table.baseTexture | shader.readMaterialKeywordBit("opacityTexture") | table.vertexColor;
 				requestList.push({ request: this.createMeshProgramRequest(shader, material, instanceLayout, ShaderPass.shadowCaster, isMorphed, isLodFaded, isAlphaTested, false, isAlphaTested ? materialKeywordMask & alphaKeywordMask : 0, 0), material: material });
 			}
 		}

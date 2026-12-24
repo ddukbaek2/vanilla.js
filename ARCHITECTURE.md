@@ -295,6 +295,7 @@ mannequin_female.glb ──> parseBinary ──> glTF JSON+BIN
 | 부르는 것 | `DrawQueue3D.addSkinnedModel`(줄에 담기), `ToonRenderer.drawSkinnedModel`(바로 그리기) | `SkinnedModelRenderer.draw`, `drawDepth`, `HumanSkinRenderer` |
 | 재질 | 드로어블마다 LitMaterial(처음은 모형 파일의 것), UnlitMaterial, ToonMaterial | 드로어블의 LitMaterial 과 렌더러의 프래그먼트 셰이더 |
 | 빛과 화면 | 장면의 다른 모형과 같은 LightEnvironment, 그림자, 선의 판, 모서리 어둠, 후처리, 색 공간, 스텐실, 카메라 상대 | 렌더러가 따로 쥔 장면 빛, 그림자, 안개. 선형 값을 그대로 낸다 |
+| 모형 파일의 면과 알파(doubleSided, alphaMode, alphaCutoff), 꼭짓점 색 COLOR_0 | glTF 2.0 의 뜻대로 따른다. FBX 는 불투명도만 읽고 양면 | 읽지 않는다(양면, 불투명) |
 | 컬링 | 지금 자세의 경계 구로 드로어블마다 | 부르는 쪽 |
 | 쓰는 때 | 보통의 캐릭터와 움직이는 물체 모두 | 전용 셰이더로 그리는 사람 피부, 눈, 머리카락(HumanSkinRenderer)과 이미 그 화면에 맞춘 게임 |
 

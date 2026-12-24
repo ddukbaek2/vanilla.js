@@ -82,7 +82,8 @@ function computeMipmapByteCount(width, height) {
 // - FBX 의 스펙큘러/글로스 맵은 glossiness 경로로 러프니스를 근사한다.
 // - 장면 빛에 환경맵이 있으면(LightEnvironment.setEnvironmentMap) 바탕빛과 반사를 환경에서 받는다. 금속은 환경맵이 있어야 둘레를 비추고, 없으면 바탕색에 하늘과 땅 반구만 곱한 색이다.
 // - 재질 상태(그리기 차례, 섞기, 면 버리기, 깊이, 알파 시험 문턱, 키워드, 그림자, 간접광, 안개)는 MaterialBase 에서 받고 메시 꼴 그리기가 모두 읽는다. 스킨 모형 렌더러는 그리기 차례, 스텐실, 깊이 비교, 깊이 쓰기 끔만 읽는다. (양면, 불투명으로 그린다)
-//   면 버리기 처음 값은 값으로 지으면 back, 서술과 옛 생성자로 지으면 off 다.
+//   면 버리기 처음 값은 값으로 지으면 back, 옛 생성자로 지으면 off 다. 서술로 지으면 서술의 isDoubleSided 대로다. (createDefaultDescription 의 처음 값은 참이라 off)
+// - 모형 파일의 재질(SkinnedModel)은 glTF 2.0 의 doubleSided, alphaMode, alphaCutoff, 바탕색의 알파대로 짓는다. (createFromDescription) 메시 꼴이 따르고 스킨 모형 렌더러는 전처럼 양면, 불투명으로 그린다.
 //==============================================================================
 /**
  * @example <caption>금속 공과 거친 바닥을 해 아래 그리기</caption>
@@ -150,6 +151,8 @@ export class LitMaterial extends MaterialBase {
 	/** @private @type { boolean } */ #isEmissiveTextureLinear; // 빛남 텍스처가 선형으로 읽히는지.
 	/** @private @type { boolean } */ #isBaseColorTextureEncoded; // 바탕색 텍스처가 sRGB 값을 그대로 담은 것인지. (GPU 가 풀지 않아 메시 꼴이 어느 색 공간에서나 푼다, markEncodedColorTextures)
 	/** @private @type { boolean } */ #isEmissiveTextureEncoded; // 빛남 텍스처가 sRGB 값을 그대로 담은 것인지.
+	/** @private @type { boolean } */ #isAlphaIgnored; // 메시 꼴이 바탕색 텍스처와 꼭짓점 색의 알파를 읽지 않는지. (서술의 alphaMode 가 OPAQUE)
+	/** @private @type { number } */ #maskOpacity; // 메시 꼴의 불투명도에 더 곱하는 값. (서술의 alphaMode 가 MASK 일 때의 바탕색 알파, 비치는 것으로 만들지 않고 문턱하고만 견준다)
 	/** @private @type { number } */ #textureByteCount; // 이 머티리얼이 지은 기본 슬롯 텍스처의 GPU 바이트 수. (밉맵 포함)
 	/** @private @type { TextureQualityTracker } */ #textureQualityTracker; // 기본 슬롯 그림 텍스처의 품질(이방성, 해상도 한계) 다시 걸기. (createInstance 사본과 같이 쓴다)
 
@@ -195,6 +198,8 @@ export class LitMaterial extends MaterialBase {
 		this.#isEmissiveTextureLinear = false;
 		this.#isBaseColorTextureEncoded = false;
 		this.#isEmissiveTextureEncoded = false;
+		this.#isAlphaIgnored = false;
+		this.#maskOpacity = 1;
 		this.#textureByteCount = 0;
 		this.#textureQualityTracker = new TextureQualityTracker();
 		if (!isContextGiven) {
@@ -256,6 +261,7 @@ export class LitMaterial extends MaterialBase {
 	//==============================================================================
 	/**
 	 * @returns { object } 기본 서술. ({ baseColorFactor, metallicFactor, roughnessFactor, emissiveFactor } 와 이미지 칸 8 개, 흰색, 메탈릭 0, 러프니스 1, 이미지는 모두 null)
+	 *   면과 알파 칸은 opacity 1 (바탕색의 알파), alphaMode null ("OPAQUE" 알파를 읽지 않음, "MASK" 문턱으로 버림, "BLEND" 비침, null 이면 opacity 가 1 보다 작을 때 비침), alphaCutoff 0.5 (MASK 의 문턱), isDoubleSided true 다. glTF 2.0 의 뜻이고 메시 꼴 그리기만 읽는다.
 	 */
 	static createDefaultDescription() {
 		const description = {
@@ -271,6 +277,10 @@ export class LitMaterial extends MaterialBase {
 			emissiveImage: null,
 			specularImage: null,
 			opacityImage: null,
+			opacity: 1,
+			alphaMode: null,
+			alphaCutoff: 0.5,
+			isDoubleSided: true,
 		};
 		return description;
 	}
@@ -293,6 +303,7 @@ export class LitMaterial extends MaterialBase {
 		material.#emissiveFactor = description.emissiveFactor.slice();
 		material.#useGlossiness = description.glossinessImage !== null;
 		material.#useAlphaCutout = description.opacityImage !== null;
+		material.#applySurfaceDescription(description);
 		try {
 			material.#baseColorTexture = await material.#createOwnedTexture(description.baseColorImage, [255, 255, 255, 255]);
 			material.#normalTexture = await material.#createOwnedTexture(description.normalImage, [128, 128, 255, 255]);
@@ -309,6 +320,44 @@ export class LitMaterial extends MaterialBase {
 			throw error;
 		}
 		return material;
+	}
+
+	//==============================================================================
+	// 서술의 면과 알파 칸 걸기. (isDoubleSided, alphaMode, alphaCutoff, opacity, 없는 칸은 createDefaultDescription 의 처음 값, glTF 2.0 의 뜻)
+	// - https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#alpha-coverage , #double-sided , #reference-material
+	// - OPAQUE 는 알파를 읽지 않는다. MASK 는 알파(바탕색의 알파 x 텍스처의 알파 x 꼭짓점 색의 알파)가 문턱 이상이면 불투명, 아니면 버린다. 문턱 0 은 모두 남으니 OPAQUE 와 같고 1 을 넘으면 모두 버린다. BLEND 는 비치는 것이다.
+	// - alphaMode 가 null 이면 엔진의 규칙이다. (불투명도가 1 보다 작으면 비치는 것)
+	// - 모두 메시 꼴만 읽는 값이다. 스킨 모형 렌더러는 깊이 쓰기 끔과 그리기 차례도 읽으므로 그 둘은 걸지 않는다. (옛 화면 그대로)
+	//==============================================================================
+	#applySurfaceDescription(description) {
+		const opacity = description.opacity !== undefined ? description.opacity : 1;
+		const alphaCutoff = description.alphaCutoff !== undefined ? description.alphaCutoff : 0.5;
+		this.setCullMode(description.isDoubleSided === false ? CullMode.back : CullMode.off);
+		switch (description.alphaMode) {
+			case "OPAQUE": {
+				this.#isAlphaIgnored = true;
+				break;
+			}
+			case "MASK": {
+				if (alphaCutoff <= 0) {
+					this.#isAlphaIgnored = true;
+				}
+				else {
+					this.setAlphaCutoff(alphaCutoff);
+					this.#maskOpacity = alphaCutoff > 1 ? 0 : opacity;
+				}
+				break;
+			}
+			case "BLEND": {
+				this.setOpacity(opacity);
+				this.setBlendMode("alpha");
+				break;
+			}
+			default: {
+				this.setOpacity(opacity);
+				break;
+			}
+		}
 	}
 
 	//==============================================================================
@@ -926,6 +975,31 @@ export class LitMaterial extends MaterialBase {
 	}
 
 	//==============================================================================
+	// 메시 꼴 그리기의 재질 블록에 곱할 불투명도. (서술의 alphaMode 가 MASK 면 바탕색의 알파까지)
+	//==============================================================================
+	/**
+	 * @override
+	 * @returns { number } 불투명도.
+	 * @private
+	 */
+	readMeshOpacity() {
+		return this.#opacity * this.#maskOpacity;
+	}
+
+	//==============================================================================
+	// 메시 꼴 그리기가 바탕색 텍스처와 꼭짓점 색의 알파를 읽지 않는지. (서술의 alphaMode 가 OPAQUE)
+	// - 게임이 섞는 방식이나 알파 문턱을 정하면 그 알파를 읽는다. (렌더러의 readMeshDrawKeywordMask)
+	//==============================================================================
+	/**
+	 * @override
+	 * @returns { boolean } 읽지 않으면 true.
+	 * @private
+	 */
+	isMeshAlphaIgnored() {
+		return this.#isAlphaIgnored;
+	}
+
+	//==============================================================================
 	// 메시 꼴 그리기의 알파 시험 문턱. (정한 문턱, 정하지 않았고 오파시티 맵이 있으면 0.5)
 	//==============================================================================
 	/**
@@ -1021,6 +1095,8 @@ export class LitMaterial extends MaterialBase {
 		material.#isEmissiveTextureLinear = this.#isEmissiveTextureLinear;
 		material.#isBaseColorTextureEncoded = this.#isBaseColorTextureEncoded;
 		material.#isEmissiveTextureEncoded = this.#isEmissiveTextureEncoded;
+		material.#isAlphaIgnored = this.#isAlphaIgnored;
+		material.#maskOpacity = this.#maskOpacity;
 		material.#textureByteCount = 0;
 		material.#textureQualityTracker = this.#textureQualityTracker;
 		return material;

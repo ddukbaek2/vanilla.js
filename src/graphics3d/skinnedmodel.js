@@ -9,7 +9,8 @@ import { CUBIC_SPLINE_GROUP_COUNT, sampleCubicSpline } from "./cubicspline.js";
 import { FbxLoader } from "./fbxloader.js";
 import { LitMaterial } from "./litmaterial.js";
 import { SkinnedModelAsset } from "./skinnedmodelasset.js";
-import { attachConstantAttributes, CONSTANT_ATTRIBUTE_BYTE_COUNT, createConstantAttributeBuffer, createDrawableMesh, readJointBounds, readMorphReach, syncDrawableMesh, writeModelBounds, writePoseBounds } from "./skinnedmodelmesh.js";
+import { readEngineColorSpace } from "../core/graphic/colorspace.js";
+import { attachConstantAttributes, attachVertexColors, CONSTANT_ATTRIBUTE_BYTE_COUNT, createConstantAttributeBuffer, createDrawableMesh, encodeVertexColors, readJointBounds, readMorphReach, readVertexColors, syncDrawableMesh, writeModelBounds, writePoseBounds } from "./skinnedmodelmesh.js";
 import { ATTRIBUTE_LOCATIONS_3D, readUvData } from "./renderer3d.js";
 import { isResponseSuccess } from "../resource/responsecheck.js";
 
@@ -168,7 +169,7 @@ function readStandardVertexAttributeList() {
 
 //==============================================================================
 // 드로어블 꼭짓점 버퍼를 지금 묶인 버텍스 어레이의 어트리뷰트로 붙이기. (번호 버퍼도 붙인다)
-// - 버퍼 차례는 위치, 노멀, UV 가 있으면 UV, 관절, 가중치다. (uploadMeshesAndMaterials 가 지은 차례)
+// - 버퍼 차례는 위치, 노멀, UV 가 있으면 UV, 관절, 가중치, 꼭짓점 색이 있으면 색이다. (uploadMeshesAndMaterials 가 지은 차례, 색은 공통 길만 읽어 attachVertexColors 가 붙인다)
 // - UV 는 2 번 UV 가 있으면 (UV, 2 번 UV) 넷을 섞은 버퍼다. vertexUv 는 넷 모두, 옛 이름 vertexTextureCoordinate 는 앞의 둘을 읽는다.
 // - 관절은 u16 버퍼다. 실수 어트리뷰트(vec4)면 정규화 없이 실수로, 정수 어트리뷰트(uvec4)면 정수로 읽는다.
 //==============================================================================
@@ -407,6 +408,34 @@ export function readFloatAccessorArray(json, binaryBuffer, accessorIndex) {
 }
 
 //==============================================================================
+// 꼭짓점 색 COLOR_0 의 선형 RGBA. (꼭짓점마다 넷, VEC3 이면 A 가 1, 정수 색은 늘 정규화로 읽고, 모든 칸을 0 ~ 1 로 자른다)
+// - glTF 2.0 의 뜻이다. (https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#meshes-overview "All components of each COLOR_0 accessor element MUST be clamped to [0.0, 1.0] range.")
+//==============================================================================
+/**
+ * @param { object } json glTF JSON.
+ * @param { ArrayBuffer } binaryBuffer GLB 의 BIN 청크.
+ * @param { number | undefined } accessorIndex COLOR_0 접근자 번호.
+ * @returns { Float32Array | null } 꼭짓점마다 넷. (없으면 null)
+ */
+function readVertexColorArray(json, binaryBuffer, accessorIndex) {
+	if (accessorIndex === undefined) {
+		return null;
+	}
+	const accessor = json.accessors[accessorIndex];
+	const sourceArray = readAccessorArray(json, binaryBuffer, accessorIndex);
+	const componentCount = TYPE_COMPONENT_COUNT_TABLE[accessor.type];
+	const divisor = NORMALIZED_DIVISOR_TABLE[accessor.componentType];
+	const vertexColors = new System.Float32Array(accessor.count * 4).fill(1);
+	for (let vertexIndex = 0; vertexIndex < accessor.count; ++vertexIndex) {
+		for (let componentIndex = 0; componentIndex < System.Math.min(4, componentCount); ++componentIndex) {
+			const value = sourceArray[vertexIndex * componentCount + componentIndex];
+			vertexColors[vertexIndex * 4 + componentIndex] = System.Math.max(0, System.Math.min(1, divisor !== undefined ? value / divisor : value));
+		}
+	}
+	return vertexColors;
+}
+
+//==============================================================================
 // 텍스처 정보의 KHR_texture_transform 을 텍스처 좌표에 구워 넣기. (변환이 없거나 다른 좌표 묶음의 것이면 그대로 둔다)
 // - 명세의 차례대로 크기, 돌림(시계 반대, 라디안), 자리를 건다. uv' = offset + R(rotation) x (scale x uv)
 //   R 은 명세의 GLSL mat3(cos, sin, 0, -sin, cos, 0, 0, 0, 1) 이다. (열 차례)
@@ -461,12 +490,12 @@ function unweldAttributeArray(values, cornerIndices, componentCount) {
 
 //==============================================================================
 // 노멀이 없는 glTF 프리미티브를 평평한 노멀로 풀기. (glTF 2.0 명세: 노멀이 없으면 삼각형마다 노멀 하나인 평평한 노멀이고, 탄젠트는 무시한다)
-// - 꼭짓점을 번호 차례대로 삼각형마다 따로 풀고 번호 없이 그린다. (위치, 텍스처 좌표, 2 번 텍스처 좌표, 조인트, 가중치, 모프 타깃의 델타)
+// - 꼭짓점을 번호 차례대로 삼각형마다 따로 풀고 번호 없이 그린다. (위치, 텍스처 좌표, 2 번 텍스처 좌표, 색, 조인트, 가중치, 모프 타깃의 델타)
 // - 삼각형마다 (p1 - p0) x (p2 - p0) 을 길이 1 로 줄여 세 꼭짓점에 준다. (넓이가 0 인 삼각형은 0, 셈은 64 비트 실수로 하고 Float32Array 에 담는다)
 // - 툰 GLB 읽기(glbmeshreader.js 의 createFlatNormals)와 같은 차례, 같은 셈이다.
 //==============================================================================
 /**
- * @param { { positions: Float32Array, textureCoordinates: Float32Array | null, secondTextureCoordinates: Float32Array | null, joints: Uint16Array, weights: Float32Array, indices: Uint16Array | Uint32Array | null, morphTargets: object[] } } primitiveArrays 프리미티브의 꼭짓점 배열. (indices 가 null 이면 꼭짓점 셋씩 삼각형)
+ * @param { { positions: Float32Array, textureCoordinates: Float32Array | null, secondTextureCoordinates: Float32Array | null, vertexColors: Float32Array | null, joints: Uint16Array, weights: Float32Array, indices: Uint16Array | Uint32Array | null, morphTargets: object[] } } primitiveArrays 프리미티브의 꼭짓점 배열. (indices 가 null 이면 꼭짓점 셋씩 삼각형)
  * @returns { object } 같은 칸에 normals 를 더한 것. (indices 는 null, morphTargets 는 델타를 푼 새 목록)
  */
 function createFlatNormalArrays(primitiveArrays) {
@@ -503,6 +532,7 @@ function createFlatNormalArrays(primitiveArrays) {
 		normals: normals,
 		textureCoordinates: primitiveArrays.textureCoordinates !== null ? unweldAttributeArray(primitiveArrays.textureCoordinates, cornerIndices, 2) : null,
 		secondTextureCoordinates: primitiveArrays.secondTextureCoordinates !== null ? unweldAttributeArray(primitiveArrays.secondTextureCoordinates, cornerIndices, 2) : null,
+		vertexColors: primitiveArrays.vertexColors !== null ? unweldAttributeArray(primitiveArrays.vertexColors, cornerIndices, 4) : null,
 		joints: unweldAttributeArray(primitiveArrays.joints, cornerIndices, 4),
 		weights: unweldAttributeArray(primitiveArrays.weights, cornerIndices, 4),
 		indices: null,
@@ -608,6 +638,7 @@ export class SkinnedModel extends Object {
 	/** @private @type { Map<number, Quaternion> } */ #jointRotationOffsets;
 	/** @private @type { SkinnedModelAsset | null } */ #asset; // 나눠 쓰는 자산. (올리기 전이나 destroy 뒤에는 null)
 	/** @private @type { Material[] } */ #instanceMaterialList; // getMaterial 로 갈라진 이 인스턴스의 머티리얼. (destroy 가 지운다)
+	/** @private @type { boolean } */ #isDefaultMaterialDoubleSided = true; // 재질을 주지 않은 메시의 기본 재질이 양면인지. (glTF 를 읽으면 명세의 처음 값대로 거짓)
 	/** @private @type { object } */ #modelBounds; // 지금 자세의 모형 전체 경계 구. ({ boundingCenter, boundingRadius }, 드로어블의 공통 길 모형이 모두 같은 객체를 쥔다)
 
 	//==============================================================================
@@ -1002,6 +1033,7 @@ export class SkinnedModel extends Object {
 			return { bytes: imageBytes, mimeType: image.mimeType, flipY: false };
 		}
 
+		this.#isDefaultMaterialDoubleSided = false; // 재질을 주지 않은 프리미티브의 기본 재질도 명세의 처음 값이다. (한 면)
 		// 중립 머티리얼 서술 구성. (glTF metallic-roughness → 그대로 매핑)
 		const materialDescriptionList = (json.materials || []).map((material) => {
 			const description = LitMaterial.createDefaultDescription();
@@ -1009,6 +1041,7 @@ export class SkinnedModel extends Object {
 			if (pbrMetallicRoughness) {
 				if (pbrMetallicRoughness.baseColorFactor) {
 					description.baseColorFactor = pbrMetallicRoughness.baseColorFactor.slice(0, 3);
+					description.opacity = pbrMetallicRoughness.baseColorFactor.length > 3 ? pbrMetallicRoughness.baseColorFactor[3] : 1;
 				}
 				description.metallicFactor = pbrMetallicRoughness.metallicFactor !== undefined ? pbrMetallicRoughness.metallicFactor : 1;
 				description.roughnessFactor = pbrMetallicRoughness.roughnessFactor !== undefined ? pbrMetallicRoughness.roughnessFactor : 1;
@@ -1021,6 +1054,10 @@ export class SkinnedModel extends Object {
 			if (material.emissiveFactor) {
 				description.emissiveFactor = material.emissiveFactor.slice(0, 3);
 			}
+			// 면과 알파. (처음 값은 명세대로 한 면, OPAQUE, 문턱 0.5, 공통 길만 따른다)
+			description.isDoubleSided = material.doubleSided === true;
+			description.alphaMode = typeof material.alphaMode === "string" ? material.alphaMode : "OPAQUE";
+			description.alphaCutoff = typeof material.alphaCutoff === "number" ? material.alphaCutoff : 0.5;
 			return description;
 		});
 
@@ -1052,6 +1089,7 @@ export class SkinnedModel extends Object {
 				const textureCoordinates = primitive.attributes.TEXCOORD_0 !== undefined ? readFloatAccessorArray(json, binaryBuffer, primitive.attributes.TEXCOORD_0) : null;
 				// 2 번 UV. (라이트맵 UV, TEXCOORD_0 이 있을 때만 읽는다, glTF 2.0 명세: TEXCOORD_n 번호는 0 부터 이어진다)
 				const secondTextureCoordinates = textureCoordinates !== null && primitive.attributes.TEXCOORD_1 !== undefined ? readFloatAccessorArray(json, binaryBuffer, primitive.attributes.TEXCOORD_1) : null;
+				const vertexColors = readVertexColorArray(json, binaryBuffer, primitive.attributes.COLOR_0);
 				const primitiveMaterial = primitive.material !== undefined && json.materials ? json.materials[primitive.material] : undefined;
 				if (textureCoordinates !== null && primitiveMaterial) {
 					const pbrMetallicRoughness = primitiveMaterial.pbrMetallicRoughness || {};
@@ -1110,7 +1148,7 @@ export class SkinnedModel extends Object {
 				}
 
 				// 노멀이 없으면 glTF 2.0 명세대로 평평한 노멀이다. (꼭짓점을 삼각형마다 풀어 번호 없이 그린다, 툰 GLB 읽기와 같다)
-				let primitiveArrays = { positions: positions, normals: normals, textureCoordinates: textureCoordinates, secondTextureCoordinates: secondTextureCoordinates, joints: joints, weights: weights, indices: indices, morphTargets: morphTargets };
+				let primitiveArrays = { positions: positions, normals: normals, textureCoordinates: textureCoordinates, secondTextureCoordinates: secondTextureCoordinates, vertexColors: vertexColors, joints: joints, weights: weights, indices: indices, morphTargets: morphTargets };
 				if (normals === null) {
 					primitiveArrays = createFlatNormalArrays(primitiveArrays);
 				}
@@ -1121,6 +1159,7 @@ export class SkinnedModel extends Object {
 					normals: primitiveArrays.normals,
 					textureCoordinates: primitiveArrays.textureCoordinates,
 					secondTextureCoordinates: primitiveArrays.secondTextureCoordinates,
+					vertexColors: primitiveArrays.vertexColors,
 					joints: primitiveArrays.joints,
 					weights: primitiveArrays.weights,
 					indices: primitiveArrays.indices,
@@ -1256,12 +1295,15 @@ export class SkinnedModel extends Object {
 			return { bytes: video.contentBytes, mimeType: null, flipY: true };
 		}
 
+		this.#isDefaultMaterialDoubleSided = true;
 		// 중립 머티리얼 서술 구성. (FBX phong → 비금속 + 스펙큘러/글로스 근사 경로)
+		// - 불투명도가 1 보다 작은 재질은 공통 길에서 비치는 것이다. 면은 양면 그대로다. (FBX 의 면 버리기 Culling 은 재질이 아니라 모형 노드의 칸이라 읽지 않는다)
 		const materialIdList = System.Array.from(sceneData.materialById.keys());
 		const materialDescriptionList = materialIdList.map((materialId) => {
 			const fbxMaterial = sceneData.materialById.get(materialId);
 			const description = LitMaterial.createDefaultDescription();
 			description.baseColorFactor = fbxMaterial.diffuseColor.slice(0, 3);
+			description.opacity = fbxMaterial.opacity;
 			description.baseColorImage = createFbxImageDescription(fbxMaterial.diffuseTextureId);
 			description.normalImage = createFbxImageDescription(fbxMaterial.normalTextureId);
 			description.specularImage = createFbxImageDescription(fbxMaterial.specularTextureId);
@@ -1540,6 +1582,7 @@ export class SkinnedModel extends Object {
 			materialList.push(material);
 		}
 		const defaultDescription = LitMaterial.createDefaultDescription();
+		defaultDescription.isDoubleSided = this.#isDefaultMaterialDoubleSided;
 		const defaultMaterial = await LitMaterial.createFromDescription(webGL2RenderingContext, shaderProgram, defaultDescription);
 		const assetMaterialList = materialList.concat([defaultMaterial]);
 
@@ -1552,7 +1595,7 @@ export class SkinnedModel extends Object {
 			if (!normals) {
 				normals = this.generateSmoothNormals(meshDescription.positions, meshDescription.indices);
 			}
-			// 꼭짓점 버퍼. (셰이더와 상관없이 위치, 노멀, UV 가 있으면 UV, 관절, 가중치 차례로 늘 짓는다)
+			// 꼭짓점 버퍼. (셰이더와 상관없이 위치, 노멀, UV 가 있으면 UV, 관절, 가중치, 파일의 꼭짓점 색이 있으면 색 차례로 늘 짓는다)
 			// - 버텍스 어레이는 엔진 표준 꼭짓점 꼴(ATTRIBUTE_LOCATIONS_3D, UV 는 12 의 xy, 2 번 UV 는 12 의 zw, 관절 5, 가중치 6)로 붙인다.
 			//   그래서 표준 꼴을 읽는 프로그램이면 어느 셰이더로도 같은 버텍스 어레이로 그린다. 다른 꼴의 프로그램은 readDrawableVertexArray 가 따로 짓는다.
 			const uvComponentCount = readUvComponentCount(meshDescription);
@@ -1566,7 +1609,9 @@ export class SkinnedModel extends Object {
 			const vertexArray = webGL2RenderingContext.createVertexArray();
 			webGL2RenderingContext.bindVertexArray(vertexArray);
 			const vertexBufferList = [];
-			for (const dataArray of [meshDescription.positions, normals, uvData, meshDescription.joints, meshDescription.weights]) {
+			const vertexColors = readVertexColors(meshDescription);
+			const colorData = vertexColors !== null ? encodeVertexColors(vertexColors, readEngineColorSpace()) : null;
+			for (const dataArray of [meshDescription.positions, normals, uvData, meshDescription.joints, meshDescription.weights, colorData]) {
 				if (dataArray === null) {
 					continue;
 				}
@@ -1578,6 +1623,9 @@ export class SkinnedModel extends Object {
 			}
 			attachDrawableAttributes(webGL2RenderingContext, { vertexBufferList: vertexBufferList, meshDescription: meshDescription, indexBuffer: null }, readStandardVertexAttributeList());
 			attachConstantAttributes(webGL2RenderingContext, constantAttributeBuffer);
+			if (colorData !== null) {
+				attachVertexColors(webGL2RenderingContext, vertexBufferList[vertexBufferList.length - 1]);
+			}
 
 			// 인덱스. (없는 메시는 drawArrays 로 출력)
 			let indexCount = 0;

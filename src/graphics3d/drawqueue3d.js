@@ -4,7 +4,7 @@
 const System = globalThis;
 import { ToonBlendMode } from "./toon/toonmaterial.js";
 import { SCREEN_OUTLINE_MAXIMUM_LINE_ID, LINE_VARIANT_ALPHA_TEST, LINE_VARIANT_DISSOLVE, LINE_VARIANT_MORPH, readLineSurfaceVariant } from "./screenoutline.js";
-import { readMatrixDeterminant, ZERO_RENDER_ORIGIN, readRelativeView, applyEngineFrameTime } from "./renderer3d.js";
+import { isMirroredMesh, ZERO_RENDER_ORIGIN, readRelativeView, applyEngineFrameTime } from "./renderer3d.js";
 import { writeInstanceBufferSphere, isAmbientOcclusionColorUsed, isSameBatchState, DRAW_STATE_JOINT_MATRICES, DRAW_STATE_INDEX_START, DRAW_STATE_INDEX_COUNT, DRAW_STATE_IS_MIRRORED, DRAW_STATE_MATERIAL, DRAW_STATE_IS_TRANSPARENT, DRAW_STATE_HAS_OUTLINE, DRAW_STATE_IS_CULLED, DRAW_STATE_CASTS_CHARACTER_SHADOW, DRAW_STATE_CASTS_SHADOW, DRAW_STATE_LINE_ID, DRAW_STATE_GROUP, DRAW_STATE_IS_DEPTH_PREPASSED, DRAW_STATE_IS_DRAWN_AFTER_POST_PROCESS, DRAW_STATE_BASE_COLOR_TEXTURE, DRAW_STATE_IS_BODY_DRAWN, DRAW_STATE_LIGHT_SET, DRAW_STATE_MORPH_WEIGHTS, DRAW_STATE_ALPHA_CUTOFF, DRAW_STATE_LOD_FADE, DRAW_STATE_DISSOLVE_MODE, DRAW_STATE_DISSOLVE_AMOUNT, EMPTY_OPTIONS, readActiveMorphWeights, DRAW_STATE_DEPTH_COMPARE, DRAW_STATE_RENDER_QUEUE, DRAW_STATE_IS_FAKE_SHADOW, readFakeShadowVariant, DEPTH_VARIANT_DISSOLVE, EMPTY_DRAWABLE_OPTIONS_LIST } from "./toon/toonrenderer.js";
 import { readItemRenderQueue } from "./materialbase.js";
 import { findDrawableOptions, writeSkinnedDrawOptions } from "./skinnedmodelmesh.js";
@@ -860,7 +860,7 @@ export class DrawQueue3D {
 			if (!item.isTransparent && item.modelMatrix !== null) {
 				item.materialBlock = renderer.readEntryMaterialBlock(entry, item.options);
 				const isMirrored = state[DRAW_STATE_IS_MIRRORED];
-				item.mirrorSign = isMirrored >= 0 ? isMirrored : (readMatrixDeterminant(item.modelMatrix.getElements()) < 0 ? 1 : 0);
+				item.mirrorSign = isMirrored >= 0 ? isMirrored : (isMirroredMesh(item.mesh, item.modelMatrix.getElements()) ? 1 : 0);
 			}
 			// 알파 시험 그림자 드리우개의 재질 블록. (불투명도와 alphaCutoff 가 그림자 모양을 바꾸니 그림자 캐시가 블록이 바뀐 것을 본다, writeCasterRecord)
 			item.alphaTestBlock = null;

@@ -228,6 +228,20 @@ export function readMatrixDeterminant(elements) {
 	return elements[0] * (elements[5] * elements[10] - elements[6] * elements[9]) - elements[1] * (elements[4] * elements[10] - elements[6] * elements[8]) + elements[2] * (elements[4] * elements[9] - elements[5] * elements[8]);
 }
 
+//==============================================================================
+// 모형을 감기를 뒤집어 그릴지. (모형 행렬이나 스킨 모형의 지금 자세 가운데 하나만 거울이면 true, 그리기 꼴이 isMirrored 를 주지 않았을 때)
+// - glTF 2.0: 노드의 전역 변환의 행렬식이 음수면 감기가 뒤집힌다. 스킨 모형은 노드의 변환이 관절 행렬에 들어 있어 모형이 따로 알린다. (writePoseBounds 의 isPoseMirrored)
+//==============================================================================
+/**
+ * @param { object } mesh - 그릴 모형.
+ * @param { ArrayLike<number> } modelElements - 모형 행렬의 수 16.
+ * @returns { boolean } 뒤집어 그리면 true.
+ * @private
+ */
+export function isMirroredMesh(mesh, modelElements) {
+	return (readMatrixDeterminant(modelElements) < 0) !== (mesh.isPoseMirrored === true);
+}
+
 
 //==============================================================================
 // 보기와 투영 행렬에서 카메라 읽기. (원근이면 눈의 자리, 직교면 보는 방향, 행렬이 거울에 비친 것인지)

@@ -2,13 +2,16 @@
 // 포함 모듈 목록.
 //==============================================================================
 const System = globalThis;
+import { ColorSpace } from "../core/graphic/colorspace.js";
 import { ATTRIBUTE_LOCATIONS_3D } from "./renderer3d.js";
 
 
 //==============================================================================
 // 스킨 모형의 드로어블을 공통 그리기 길(Renderer3D, DrawQueue3D)의 모형으로 보이기.
 // - 드로어블마다 Renderer3D.createMesh 의 결과와 같은 꼴의 모형 하나를 짓는다. 꼭짓점과 번호 버퍼는 자산이 올린 것을 그대로 쓰고 다시 올리지 않는다.
-//   스킨 모형의 꼭짓점에 없는 칸(색, 재질, 무늬, 인스턴스 행렬과 틴트)은 값 하나짜리 버퍼를 인스턴스 어트리뷰트로 붙여 채운다.
+//   스킨 모형의 꼭짓점에 없는 칸(재질, 무늬, 인스턴스 행렬과 틴트, 파일에 없으면 색)은 값 하나짜리 버퍼를 인스턴스 어트리뷰트로 붙여 채운다.
+// - 파일의 꼭짓점 색(glTF COLOR_0)은 바탕색에 곱하는 선형 값이다. 엔진의 꼭짓점 색 칸은 sRGB 라 엔진의 색 공간 곡선으로 바꿔 꼭짓점마다 4 바이트로 올린다. (encodeVertexColors)
+//   툰, Lit, Unlit 이 모두 바탕색에 곱하고, 알파는 Lit 과 Unlit 만 읽는다. (재질 키워드 vertexColor)
 // - 경계 구는 지금 자세의 것이다. 관절마다 그 관절을 따르는 꼭짓점의 바인드 자세 구를 한 번 셈해 두고(readJointBounds), 자세가 바뀔 때마다 관절 행렬로 옮긴 구들을 두른다(writePoseBounds).
 //   스킨 꼭짓점은 관절마다 옮긴 자리의 가중 평균이라 옮긴 구들을 두른 구 안에 늘 든다.
 // - 그리기 꼴은 모형 전체의 꼴 위에 드로어블마다의 꼴을 덮고 재질과 관절 행렬을 채운 것이다. (writeSkinnedDrawOptions)
@@ -83,6 +86,47 @@ export function attachConstantAttributes(webGL2RenderingContext, buffer) {
 		webGL2RenderingContext.vertexAttribDivisor(location, 1);
 		offset += size;
 	}
+}
+
+//==============================================================================
+// 선형 꼭짓점 색을 엔진의 꼭짓점 색 칸 값으로 바꾸기. (rgb 는 sRGB, a 는 그대로, 0 ~ 255 로 반올림, 툰 GLB 읽기가 바탕색을 꼭짓점 색으로 담는 곡선과 같다)
+//==============================================================================
+/**
+ * @param { ArrayLike<number> } vertexColors - 꼭짓점마다 선형 [r, g, b, a]. (0 ~ 1)
+ * @param { string } colorSpace - 색 공간. (ColorSpace, 감마면 pow 1 / 2.2, 선형이면 sRGB 표준 곡선, 셰이더가 푸는 곡선의 역)
+ * @returns { Uint8Array } 꼭짓점마다 4 바이트.
+ * @private
+ */
+export function encodeVertexColors(vertexColors, colorSpace) {
+	const bytes = new System.Uint8Array(vertexColors.length);
+	for (let index = 0; index < vertexColors.length; ++index) {
+		let value = System.Math.max(0, System.Math.min(1, vertexColors[index]));
+		if (index % 4 !== 3) {
+			if (colorSpace === ColorSpace.linear) {
+				value = value <= 0.0031308 ? value * 12.92 : 1.055 * System.Math.pow(value, 1 / 2.4) - 0.055;
+			}
+			else {
+				value = System.Math.pow(value, 1 / 2.2);
+			}
+		}
+		bytes[index] = System.Math.floor(value * 255 + 0.5);
+	}
+	return bytes;
+}
+
+//==============================================================================
+// 꼭짓점 색 버퍼를 지금 묶인 버텍스 어레이에 붙이기. (값 하나짜리 버퍼의 흰색 대신, 꼭짓점마다 하나씩 읽는다)
+//==============================================================================
+/**
+ * @param { WebGL2RenderingContext } webGL2RenderingContext - GL 컨텍스트.
+ * @param { WebGLBuffer } buffer - encodeVertexColors 의 바이트를 올린 버퍼.
+ * @private
+ */
+export function attachVertexColors(webGL2RenderingContext, buffer) {
+	webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, buffer);
+	webGL2RenderingContext.enableVertexAttribArray(ATTRIBUTE_LOCATIONS_3D.vertexColor);
+	webGL2RenderingContext.vertexAttribPointer(ATTRIBUTE_LOCATIONS_3D.vertexColor, 4, webGL2RenderingContext.UNSIGNED_BYTE, true, 0, 0);
+	webGL2RenderingContext.vertexAttribDivisor(ATTRIBUTE_LOCATIONS_3D.vertexColor, 0);
 }
 
 //==============================================================================
@@ -180,6 +224,19 @@ export function readMorphReach(morphTargetList, vertexCount) {
 }
 
 //==============================================================================
+// 메시 서술의 꼭짓점 색. (꼭짓점마다 다 있을 때만, 없거나 모자라면 null)
+//==============================================================================
+/**
+ * @param { object } meshDescription - 중립 메시 서술.
+ * @returns { ArrayLike<number> | null } 꼭짓점마다 선형 [r, g, b, a].
+ * @private
+ */
+export function readVertexColors(meshDescription) {
+	const vertexColors = meshDescription.vertexColors;
+	return vertexColors !== undefined && vertexColors !== null && vertexColors.length > 0 && vertexColors.length === meshDescription.positions.length / 3 * 4 ? vertexColors : null;
+}
+
+//==============================================================================
 // 드로어블의 공통 길 모형 짓기. (인스턴스마다, Renderer3D.createMesh 의 결과와 같은 칸, 버퍼와 버텍스 어레이는 자산의 것이라 지우지 않는다)
 //==============================================================================
 /**
@@ -201,6 +258,8 @@ export function createDrawableMesh(drawable, constantAttributeBuffer, uvComponen
 		isSkinned: true,
 		hasUv: uvComponentCount > 0,
 		hasSecondUv: uvComponentCount === 4,
+		hasVertexColor: readVertexColors(drawable.meshDescription) !== null, // 파일의 꼭짓점 색을 가졌는지. (Lit 과 Unlit 이 재질 키워드 vertexColor 로 받는다)
+		isPoseMirrored: false, // 지금 자세의 관절 행렬이 거울인지. (writePoseBounds)
 		boundingCenter: [0, 0, 0],
 		boundingRadius: 0,
 		vertexBuffer: null, // 섞어 담은 몸 꼭짓점 버퍼가 없다. (인스턴스로 묶지 않는다)
@@ -247,6 +306,7 @@ export function syncDrawableMesh(drawable) {
 
 //==============================================================================
 // 지금 자세의 경계 구를 공통 길 모형에 쓰기. (관절마다의 바인드 자세 구를 관절 행렬로 옮겨 두른다, 모프가 옮길 수 있는 길이만큼 넓힌다)
+// - 첫 관절의 행렬이 거울(행렬식이 음수)인지도 적는다. 음수 크기의 노드로 뒤집은 부품은 감기를 뒤집어 그려야 앞면이 보이고 노멀이 바깥을 본다. (isMirroredMesh)
 //==============================================================================
 /**
  * @param { object } mesh - createDrawableMesh 의 결과.
@@ -299,6 +359,9 @@ export function writePoseBounds(mesh, jointBounds, jointMatrixArray, morphReach)
 		const x = m0 * centerX + m4 * centerY + m8 * centerZ + jointMatrixArray[matrixOffset + 12];
 		const y = m1 * centerX + m5 * centerY + m9 * centerZ + jointMatrixArray[matrixOffset + 13];
 		const z = m2 * centerX + m6 * centerY + m10 * centerZ + jointMatrixArray[matrixOffset + 14];
+		if (sphereCount === 0) {
+			mesh.isPoseMirrored = m0 * (m5 * m10 - m6 * m9) - m4 * (m1 * m10 - m2 * m9) + m8 * (m1 * m6 - m2 * m5) < 0;
+		}
 		// 행렬이 길이를 늘리는 가장 큰 배. (열끼리의 안쪽 곱으로 잡은 위쪽 한계, 돌림과 배율이면 가장 긴 열의 길이와 같고 기울면 그보다 크다)
 		const dotXY = System.Math.abs(m0 * m4 + m1 * m5 + m2 * m6);
 		const dotXZ = System.Math.abs(m0 * m8 + m1 * m9 + m2 * m10);

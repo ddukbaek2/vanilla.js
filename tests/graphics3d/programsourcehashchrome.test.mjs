@@ -241,6 +241,7 @@ try {
 		addMeshSource("litmesh/pcss", litShader, ["baseTexture"], ["shadow", "softShadow"]);
 		addMeshSource("litmesh/linear", litShader, ["baseTexture", "emissiveTexture"], [], { colorSpace: ColorSpace.linear });
 		addMeshSource("litmesh/linearencoded", litShader, ["baseTexture", "emissiveTexture", "encodedColorTexture"], [], { colorSpace: ColorSpace.linear });
+		addMeshSource("litmesh/vertexcolor", litShader, ["baseTexture", "vertexColor", "opaqueAlpha"], [], { colorSpace: ColorSpace.linear });
 		addMeshSource("litmesh/ambientocclusion", litShader, [], [], { isAmbientOcclusion: true });
 		addMeshSource("litmesh/ambientocclusioncolor", litShader, [], ["ambientOcclusionColor"], { isAmbientOcclusion: true });
 		addMeshSource("litmesh/ambientocclusioncolor/environmentreflection", litShader, ["baseTexture"], ["environmentReflection", "ambientOcclusionColor"], { indirectMode: "sphericalHarmonics", isAmbientOcclusion: true });
@@ -249,6 +250,7 @@ try {
 		addMeshSource("litmesh/instance", litShader, [], [], { instanceLayout: instanceLayout });
 		addMeshSource("litmesh/depth", litShader, [], [], { pass: "shadowCaster", instanceLayout: instanceLayout });
 		addMeshSource("litmesh/depthalphatest", litShader, ["baseTexture", "opacityTexture"], [], { pass: "shadowCaster", isAlphaTested: true });
+		addMeshSource("litmesh/depthalphatest/vertexcolor", litShader, ["baseTexture", "vertexColor"], [], { pass: "shadowCaster", isAlphaTested: true });
 		addMeshSource("litmesh/depthnormals", litShader, [], [], { pass: "depthNormals" });
 		const litMaterial = new LitMaterial({
 			name: "hashprobelit",
@@ -261,6 +263,7 @@ try {
 		addMeshSource("unlit/none", unlitShader, [], []);
 		addMeshSource("unlit/all", unlitShader, null, null);
 		addMeshSource("unlit/linear", unlitShader, ["baseTexture"], [], { colorSpace: ColorSpace.linear });
+		addMeshSource("unlit/vertexcolor", unlitShader, ["baseTexture", "vertexColor"], []);
 		// 화면 바깥선과 효과. (GL 없이 짓는 소스)
 		addSources("screenoutline/gamma", ToonScreenOutline.readProgramSources(gamma, false));
 		addSources("screenoutline/linear", ToonScreenOutline.readProgramSources(ColorSpace.linear, false));

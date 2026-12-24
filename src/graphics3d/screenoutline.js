@@ -5,7 +5,7 @@ const System = globalThis;
 import { ShaderProgram } from "../core/graphic/shaderprogram.js";
 import { JOINT_BLOCK_GLSL, JointBlockBuffer, MORPH_WEIGHT_VECTOR_COUNT } from "./jointblock.js";
 import { CullMode } from "./materialbase.js";
-import { extractFrustumPlanes, readMatrixDeterminant, readHypot, writeShiftedModelElements, createMeshInstanceVertexArray, drawTriangleRange, ZERO_RENDER_ORIGIN, TOON_INSTANCE_MATRIX_NAME, TOON_INSTANCE_LINE_ID_LOCATION } from "./renderer3d.js";
+import { extractFrustumPlanes, isMirroredMesh, readHypot, writeShiftedModelElements, createMeshInstanceVertexArray, drawTriangleRange, ZERO_RENDER_ORIGIN, TOON_INSTANCE_MATRIX_NAME, TOON_INSTANCE_LINE_ID_LOCATION } from "./renderer3d.js";
 import { TOON_ATTRIBUTE_LOCATIONS, TOON_INSTANCE_FLOAT_COUNT, TOON_MORPH_GLSL, writeInstanceBufferSphere, isSphereInFrustum, readActiveMorphWeights } from "./toon/toonrenderer.js";
 import { DISSOLVE_FRAGMENT_GLSL, DISSOLVE_SAMPLER_GLSL, DISSOLVE_UNIFORM_FLOAT_COUNT, DISSOLVE_UNIFORM_NAMES, DISSOLVE_VERTEX_BODY_GLSL, DISSOLVE_VERTEX_HEAD_GLSL, readDissolveAmount, readDissolveMaskTexture, writeDissolveUniformValues } from "./toon/toondissolve.js";
 import { readColorSpace, readEngineColorSpace, addColorSpaceDefine } from "../core/graphic/colorspace.js";
@@ -1592,7 +1592,7 @@ export class ScreenOutline {
 			return;
 		}
 		this.addDrawnDistance(mesh, modelElements);
-		const isMirrored = options.isMirrored !== undefined ? options.isMirrored : readMatrixDeterminant(modelElements) < 0;
+		const isMirrored = options.isMirrored !== undefined ? options.isMirrored : isMirroredMesh(mesh, modelElements);
 		this.drawWithCount(mesh, modelElements, 0, lineId, 0, isMirrored, options, mesh.bodyVertexArray);
 	}
 
@@ -2116,7 +2116,8 @@ export class ScreenOutline {
 		let opacityTexture = null;
 		if (isMeshMaterial) {
 			const alphaTextures = this.readMaterialAlphaTextures(material);
-			values[1] *= material.getOpacity();
+			values[1] *= material.readMeshOpacity();
+			values[3] = mesh.hasVertexColor === true ? 1 : 0;
 			baseColorTexture = alphaTextures.baseColorTexture;
 			opacityTexture = alphaTextures.opacityTexture;
 		}

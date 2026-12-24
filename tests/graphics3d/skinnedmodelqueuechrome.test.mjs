@@ -267,6 +267,7 @@ try {
 		const lightEnvironment = lightSet.getLightEnvironment();
 		const materialList = model.getDrawableList().map((drawable) => drawable.material);
 		const [clothMaterial, metalMaterial, grayMaterial] = materialList;
+		materialList.forEach((material) => material.setCullMode(CullMode.off)); // 파일에 doubleSided 가 없어 한 면이다. 뒤를 보는 판까지 보게 양면으로 둔다. (파일의 재질 칸은 skinnedmodelmaterialchrome 이 본다)
 
 		// 1. 재질.
 		bindTarget();
