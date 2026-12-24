@@ -67,6 +67,9 @@ export const ATTRIBUTE_LOCATIONS_3D = System.Object.freeze({
 // 기본 인스턴스 하나의 수 개수. (행렬 16, 틴트 4, 모형마다 두는 한 인스턴스 버퍼의 꼴, ToonRenderer 의 TOON_INSTANCE_FLOAT_COUNT 와 같다)
 const DEFAULT_INSTANCE_FLOAT_COUNT = 20;
 
+// 모형 하나가 껍데기 꼭짓점 색을 붙였다고 기억할 버텍스 어레이 수. (넘으면 비우고 다시 붙인다)
+const OUTLINE_COLOR_VERTEX_ARRAY_LIMIT = 64;
+
 // 인스턴스 꼴에 넣을 수 있는 사용자 어트리뷰트 수의 상한. (어트리뷰트 자리 13, 14, 15)
 export const TOON_MAXIMUM_INSTANCE_ATTRIBUTES = 3;
 
@@ -917,6 +920,72 @@ function readMorphExtent(morphTargets) {
 		extent += System.Math.sqrt(longestSquare);
 	}
 	return extent;
+}
+
+
+//==============================================================================
+// 바깥선 껍데기의 꼭짓점 색을 올리기 전까지 들고 있을 꼴로 줄이기. (안쪽용)
+// - 부품 색은 껍데기 하나의 모든 점에 같아서, 같은 색이 이어진 묶음마다 색 하나와 점 수로 담는다. (묶음마다 16 바이트)
+// - 점마다 색이 달라 묶음이 더 크면 색을 그대로 베낀다. (점마다 12 바이트, vertexCounts 는 null)
+// - 받은 배열은 붙들지 않는다. (부른 쪽이 나중에 고쳐도 걸리지 않는다)
+//==============================================================================
+/**
+ * @param { Float32Array } outlineColorData - 껍데기 점마다 sRGB 색 셋.
+ * @param { number } vertexCount - 껍데기 점 수. (1 이상)
+ * @returns { object } { vertexCount, colors, vertexCounts } (colors 는 묶음마다 셋, vertexCounts 는 묶음마다 점 수나 null)
+ */
+function packOutlineColors(outlineColorData, vertexCount) {
+	const floatCount = vertexCount * 3;
+	const isRunStart = (offset) => {
+		return offset === 0 || outlineColorData[offset] !== outlineColorData[offset - 3] || outlineColorData[offset + 1] !== outlineColorData[offset - 2] || outlineColorData[offset + 2] !== outlineColorData[offset - 1];
+	};
+	let runCount = 0;
+	for (let offset = 0; offset < floatCount; offset += 3) {
+		runCount += isRunStart(offset) ? 1 : 0;
+	}
+	if (runCount * 4 >= floatCount) {
+		return { vertexCount: vertexCount, colors: outlineColorData.slice(0, floatCount), vertexCounts: null };
+	}
+	const colors = new System.Float32Array(runCount * 3);
+	const vertexCounts = new System.Uint32Array(runCount);
+	let runIndex = -1;
+	for (let offset = 0; offset < floatCount; offset += 3) {
+		if (isRunStart(offset)) {
+			++runIndex;
+			colors[runIndex * 3] = outlineColorData[offset];
+			colors[runIndex * 3 + 1] = outlineColorData[offset + 1];
+			colors[runIndex * 3 + 2] = outlineColorData[offset + 2];
+		}
+		++vertexCounts[runIndex];
+	}
+	return { vertexCount: vertexCount, colors: colors, vertexCounts: vertexCounts };
+}
+
+
+//==============================================================================
+// 줄여 둔 껍데기 꼭짓점 색을 점마다 셋으로 풀기. (안쪽용, packOutlineColors 에 준 값과 비트까지 같다)
+//==============================================================================
+/**
+ * @param { object } outlineColorSource - packOutlineColors 의 결과.
+ * @returns { Float32Array } 껍데기 점마다 sRGB 색 셋.
+ */
+function unpackOutlineColors(outlineColorSource) {
+	const colors = outlineColorSource.colors;
+	const vertexCounts = outlineColorSource.vertexCounts;
+	if (vertexCounts === null) {
+		return colors;
+	}
+	const outlineColorData = new System.Float32Array(outlineColorSource.vertexCount * 3);
+	let offset = 0;
+	for (let runIndex = 0; runIndex < vertexCounts.length; ++runIndex) {
+		for (let vertexIndex = 0; vertexIndex < vertexCounts[runIndex]; ++vertexIndex) {
+			outlineColorData[offset] = colors[runIndex * 3];
+			outlineColorData[offset + 1] = colors[runIndex * 3 + 1];
+			outlineColorData[offset + 2] = colors[runIndex * 3 + 2];
+			offset += 3;
+		}
+	}
+	return outlineColorData;
 }
 
 
@@ -3570,7 +3639,9 @@ export class Renderer3D extends Object {
 			bodyIndexBuffer: null,
 			outlineBuffer: null,
 			outlineSkinBuffer: null,
-			outlineColorBuffer: null, // 바깥선 껍데기의 꼭짓점 색. (꼭짓점마다 sRGB 3, vertexColor 자리, 배열에 outlineColorData 가 있을 때만)
+			outlineColorBuffer: null, // 바깥선 껍데기의 꼭짓점 색. (꼭짓점마다 sRGB 3, vertexColor 자리, 바탕색을 섞는 바깥선을 처음 그릴 때 applyOutlineColor 가 올린다)
+			outlineColorSource: null, // 아직 올리지 않은 껍데기 꼭짓점 색. (packOutlineColors 의 꼴, 배열에 outlineColorData 가 있을 때만, 올리면 null)
+			outlineColorVertexArrays: [], // 껍데기 꼭짓점 색을 붙인 버텍스 어레이. (applyOutlineColor 가 담는다)
 			outlineDepthBuffer: null, // 바깥선 껍데기의 꼭짓점 깊이 밀기. (꼭짓점마다 월드 길이 1, vertexMaterial 자리의 x, 배열에 outlineDepthData 가 있을 때만)
 			outlineUvBuffer: null, // 바깥선 껍데기의 텍스처 좌표. (꼭짓점마다 2, vertexUv 자리의 x, y, 배열에 outlineUvData 가 있을 때만)
 			outlineIndexBuffer: null,
@@ -3611,14 +3682,14 @@ export class Renderer3D extends Object {
 				buffers.push(mesh.outlineSkinBuffer);
 			}
 			// 바깥선 껍데기의 꼭짓점 색, 깊이 밀기, 텍스처 좌표. (껍데기 꼭짓점 수만큼 있는 것만 올린다, 없으면 그 어트리뷰트는 기본값, 꼭짓점 색이 없는 모형은 툰 렌더러가 바탕색 섞기 때 흰색 기본값을 건다)
+			// 꼭짓점 색은 바탕색을 섞는 바깥선만 읽는다. 여기서는 올리지 않고 줄여 들고 있다가 그 바깥선을 처음 그릴 때 올린다. (applyOutlineColor)
 			const outlineVertexCount = System.Math.floor(arrays.outlineVertexData.length / 3);
 			const readOutlineData = (data, size) => {
 				return data !== undefined && data !== null && outlineVertexCount > 0 && data.length >= outlineVertexCount * size ? data : null;
 			};
 			const outlineColorData = readOutlineData(arrays.outlineColorData, 3);
 			if (outlineColorData !== null) {
-				mesh.outlineColorBuffer = this.createArrayBuffer(outlineColorData, webGL2RenderingContext.STATIC_DRAW);
-				buffers.push(mesh.outlineColorBuffer);
+				mesh.outlineColorSource = packOutlineColors(outlineColorData, outlineVertexCount);
 			}
 			const outlineDepthData = readOutlineData(arrays.outlineDepthData, 1);
 			if (outlineDepthData !== null) {
@@ -3863,7 +3934,7 @@ export class Renderer3D extends Object {
 
 	//==============================================================================
 	// 바깥선 껍데기의 자리, 뼈대 어트리뷰트와 번호 버퍼를 지금 묶인 버텍스 어레이에 붙이기.
-	// - 껍데기의 꼭짓점 색(vertexColor), 깊이 밀기(vertexMaterial 의 x), 텍스처 좌표(vertexUv 의 x, y)는 그 버퍼가 있는 모형만 붙인다. (없으면 어트리뷰트 기본값)
+	// - 껍데기의 꼭짓점 색(vertexColor), 깊이 밀기(vertexMaterial 의 x), 텍스처 좌표(vertexUv 의 x, y)는 그 버퍼가 있는 모형만 붙인다. (없으면 어트리뷰트 기본값, 꼭짓점 색 버퍼는 applyOutlineColor 가 올린 뒤에만 있다)
 	//==============================================================================
 	/**
 	 * @param { object } mesh - createMesh 가 짓는 모형. (껍데기가 있는 것)
@@ -3891,6 +3962,37 @@ export class Renderer3D extends Object {
 		attachOutlineData(mesh.outlineDepthBuffer, ATTRIBUTE_LOCATIONS_3D.vertexMaterial, 1);
 		attachOutlineData(mesh.outlineUvBuffer, ATTRIBUTE_LOCATIONS_3D.vertexUv, 2);
 		webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ELEMENT_ARRAY_BUFFER, mesh.outlineIndexBuffer);
+	}
+
+	//==============================================================================
+	// 바깥선 껍데기의 꼭짓점 색을 지금 묶인 버텍스 어레이에서 읽게 하기. (바탕색을 섞는 바깥선을 그리기 바로 앞에 부른다)
+	// - 처음 부를 때 createMesh 가 들고 있던 색을 GPU 에 올린다. 부르지 않는 모형은 색 버퍼가 없다.
+	// - 버퍼를 올리기 전에 지은 버텍스 어레이에는 색 어트리뷰트가 없어서 버텍스 어레이마다 한 번 붙인다.
+	// - 꼭짓점 색이 없는 모형은 아무것도 하지 않는다. (부르는 쪽이 흰색 기본값을 건다)
+	//==============================================================================
+	/**
+	 * @param { object } mesh - createMesh 가 지은 모형. (껍데기가 있는 것)
+	 * @param { WebGLVertexArrayObject } vertexArray - 지금 묶인 바깥선 버텍스 어레이.
+	 * @private
+	 */
+	applyOutlineColor(mesh, vertexArray) {
+		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		if (mesh.outlineColorSource !== undefined && mesh.outlineColorSource !== null) {
+			mesh.outlineColorBuffer = this.createArrayBuffer(unpackOutlineColors(mesh.outlineColorSource), webGL2RenderingContext.STATIC_DRAW);
+			mesh.buffers.push(mesh.outlineColorBuffer);
+			mesh.outlineColorSource = null;
+		}
+		if (mesh.outlineColorBuffer === undefined || mesh.outlineColorBuffer === null || mesh.outlineColorVertexArrays.includes(vertexArray)) {
+			return;
+		}
+		webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, mesh.outlineColorBuffer);
+		webGL2RenderingContext.enableVertexAttribArray(ATTRIBUTE_LOCATIONS_3D.vertexColor);
+		webGL2RenderingContext.vertexAttribPointer(ATTRIBUTE_LOCATIONS_3D.vertexColor, 3, webGL2RenderingContext.FLOAT, false, 12, 0);
+		// 지운 버텍스 어레이가 쌓이지 않게 한도에서 비운다. (다시 붙여도 같은 버퍼라 그림은 그대로다)
+		if (mesh.outlineColorVertexArrays.length >= OUTLINE_COLOR_VERTEX_ARRAY_LIMIT) {
+			mesh.outlineColorVertexArrays.length = 0;
+		}
+		mesh.outlineColorVertexArrays.push(vertexArray);
 	}
 
 	//==============================================================================
@@ -4005,6 +4107,7 @@ export class Renderer3D extends Object {
 		mesh.morph = null;
 		mesh.outlineMorph = null;
 		mesh.vertexDataCopy = null;
+		mesh.outlineColorSource = null;
 	}
 }
 

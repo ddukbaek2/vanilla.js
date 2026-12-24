@@ -270,6 +270,8 @@ export function createDrawableMesh(drawable, constantAttributeBuffer, uvComponen
 		outlineBuffer: null,
 		outlineSkinBuffer: null,
 		outlineColorBuffer: null,
+		outlineColorSource: null,
+		outlineColorVertexArrays: [],
 		outlineDepthBuffer: null,
 		outlineUvBuffer: null,
 		outlineIndexBuffer: null,

@@ -8,6 +8,8 @@
 //   선형 색 공간 렌더러의 multiply 는 선형 값으로 곱하고 sRGB 로 돌린 값이다.
 // - 꼭짓점 깊이 밀기: 큰 구 앞의 작은 구 껍데기만 0.5 밀면 큰 구 몸 위의 안쪽 선은 사라지고(탐침이 바깥선 없는 그리기의 몸 화소) 바탕 위의 바깥 선은 남는다.
 //   MeshBuilder 의 outlineDepthOffsets 로 지은 모형과 GLB(tests/graphics3d/testdata/outlinedepthprobe.glb, 작은 구의 COLOR_0 R 1)를 outlineDepthFromVertexColor "r", outlineDepthScale 0.5 로 읽은 모형은 깊이 밀기 배열과 화소가 같다.
+// - 껍데기 꼭짓점 색의 GPU 버퍼(점마다 12 바이트)는 바탕색을 섞는 바깥선을 처음 그릴 때만 올라간다. 섞지 않고 그린 동안에는 없고, 한 번 올린 뒤에는 늘지 않고, 모형을 지우면 함께 지워진다.
+//   색을 올리기 전에 인스턴스 버퍼로 그린 적이 있는 모형도 같은 색으로 그리고, 색이 다른 두 부품을 한 모형으로 지은 것과 따로 지은 것의 화소가 같다(채널마다 1 까지). 점마다 색이 다른 껍데기는 줄여 들고 있던 것과 그대로 들고 있던 것의 화소가 같다.
 // - GL 오류가 없다. 탐침 화소는 러스트 판 tests/toonoutlinefeatures.rs 와 같은 값이다.
 //   puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
 //==============================================================================
@@ -65,7 +67,7 @@ try {
 	const page = await browser.newPage();
 	await gotoPage(page, "http://127.0.0.1:" + port + "/");
 	result = await page.evaluate(async () => {
-		const { ToonRenderer, ToonOutlineBaseColorMode, ToonVertexColorChannel, MeshBuilder, ColorSpace, readGlbArrays, createSphereGeometry, Matrix4, Vector3 } = await import("/import.js");
+		const { ToonRenderer, ToonOutlineBaseColorMode, ToonVertexColorChannel, MeshBuilder, GpuMemoryTracker, ColorSpace, readGlbArrays, createSphereGeometry, Matrix4, Vector3 } = await import("/import.js");
 		const width = 480;
 		const height = 200;
 		const viewMatrix = Matrix4.createLookAt(Vector3.create(0, 0, 4.4), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0));
@@ -125,7 +127,13 @@ try {
 			context.clear(context.COLOR_BUFFER_BIT | context.DEPTH_BUFFER_BIT);
 			targetScene.renderer.beginFrameWithMatrices(viewMatrix, projectionMatrix);
 			for (const draw of drawList) {
-				targetScene.renderer.drawMesh(draw.mesh, Matrix4.createTranslation(draw.x, 0, 0), Object.assign({ rimScale: 0 }, draw.options));
+				const options = Object.assign({ rimScale: 0 }, draw.options);
+				if (draw.instanceBuffer !== undefined) {
+					targetScene.renderer.drawMeshInstanceBuffer(draw.mesh, draw.instanceBuffer, 1, options);
+				}
+				else {
+					targetScene.renderer.drawMesh(draw.mesh, Matrix4.createTranslation(draw.x, 0, 0), options);
+				}
 			}
 			targetScene.renderer.endFrame();
 			const pixels = new Uint8Array(width * height * 4);
@@ -139,10 +147,11 @@ try {
 		const readPairFrame = (mesh, options) => {
 			return readFrame(scene, [{ mesh: mesh, x: 0, options: options }]);
 		};
-		const countDifferences = (first, second) => {
+		// 다른 화소 수. (tolerance 를 주면 채널 하나라도 그보다 크게 다른 화소)
+		const countDifferences = (first, second, tolerance = 0) => {
 			let count = 0;
 			for (let index = 0; index < first.length; index += 4) {
-				if (first[index] !== second[index] || first[index + 1] !== second[index + 1] || first[index + 2] !== second[index + 2]) {
+				if (Math.abs(first[index] - second[index]) > tolerance || Math.abs(first[index + 1] - second[index + 1]) > tolerance || Math.abs(first[index + 2] - second[index + 2]) > tolerance) {
 					count++;
 				}
 			}
@@ -171,6 +180,53 @@ try {
 		frames.pairDepth = readPairFrame(pairMesh, {});
 		frames.pairBody = readPairFrame(pairMesh, { hasOutline: false });
 		frames.glbDepth = readPairFrame(glbMesh, {});
+		// 껍데기 꼭짓점 색 올리기. (왼쪽 칸 회색 구와 오른쪽 칸 주황 구를 한 모형으로, 인스턴스 버퍼로 먼저 섞지 않고 그린 뒤 섞는다)
+		const gpuMemoryTracker = GpuMemoryTracker.attach(scene.webGL2RenderingContext);
+		const readBufferBytes = () => gpuMemoryTracker.readUsage().kindTable.buffer.bytes;
+		const createPartArrays = (partOptionList) => {
+			const builder = new MeshBuilder();
+			for (const partOptions of partOptionList) {
+				builder.addPart(createSphereGeometry(0.5, 32, 16), Matrix4.createTranslation(partOptions.x, 0, 0), partOptions.color, { outlineWidth: 0.08 });
+			}
+			return builder.readArrays();
+		};
+		const leftPart = { x: -1.6, color: "#808080" };
+		const rightPart = { x: 1.6, color: "#ff8000" };
+		const leftMesh = renderer.createMesh(createPartArrays([leftPart]));
+		const rightMesh = renderer.createMesh(createPartArrays([rightPart]));
+		const blendOptions = { outlineBaseColorBlend: 1 };
+		const byteList = [readBufferBytes()];
+		const colorArrays = createPartArrays([leftPart, rightPart]);
+		const colorMesh = renderer.createMesh(colorArrays);
+		const instanceBuffer = renderer.createInstanceBuffer(renderer.createInstanceLayout([{ name: "instanceMatrix", size: 16 }, { name: "instanceTint", size: 4 }]), new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 1, 1, 1]));
+		frames.colorPlain = readFrame(scene, [{ mesh: colorMesh, x: 0, options: {} }]);
+		frames.colorPlainInstance = readFrame(scene, [{ mesh: colorMesh, x: 0, options: {}, instanceBuffer: instanceBuffer }]);
+		byteList.push(readBufferBytes());
+		frames.colorInstance = readFrame(scene, [{ mesh: colorMesh, x: 0, options: blendOptions, instanceBuffer: instanceBuffer }]);
+		byteList.push(readBufferBytes());
+		frames.color = readFrame(scene, [{ mesh: colorMesh, x: 0, options: blendOptions }]);
+		byteList.push(readBufferBytes());
+		renderer.deleteInstanceBuffer(instanceBuffer);
+		renderer.deleteMesh(colorMesh);
+		byteList.push(readBufferBytes());
+		frames.colorParts = readFrame(scene, [{ mesh: leftMesh, x: 0, options: blendOptions }, { mesh: rightMesh, x: 0, options: blendOptions }]);
+		// 점마다 색이 다른 껍데기. (화면 밖의 큰 단색 껍데기를 앞에 더하면 색을 줄여 들고 있는 꼴이 된다)
+		const createVertexColorMesh = (hasFarPart) => {
+			const builder = new MeshBuilder();
+			if (hasFarPart) {
+				builder.addPart(createSphereGeometry(0.5, 64, 32), Matrix4.createTranslation(0, 0, 100), "#204060", { outlineWidth: 0.08 });
+			}
+			const geometry = createSphereGeometry(0.5, 32, 16);
+			const colors = [];
+			for (let pointIndex = 0; pointIndex < geometry.positions.length; pointIndex += 3) {
+				colors.push(geometry.positions[pointIndex] + 0.5, geometry.positions[pointIndex + 1] + 0.5, geometry.positions[pointIndex + 2] + 0.5);
+			}
+			builder.addTriangles(geometry.positions, geometry.normals, geometry.indices, Matrix4.createIdentity(), [0.5, 0.5, 0.5], 0, false, null, null);
+			builder.addTriangleShell(geometry.positions, geometry.normals, geometry.indices, Matrix4.createIdentity(), 0.08, null, null, null, { colors: colors });
+			return renderer.createMesh(builder.readArrays());
+		};
+		frames.vertexColor = readFrame(scene, [{ mesh: createVertexColorMesh(false), x: 0, options: blendOptions }]);
+		frames.vertexColorPacked = readFrame(scene, [{ mesh: createVertexColorMesh(true), x: 0, options: blendOptions }]);
 		const innerProbe = [264, 104];
 		const outerProbe = [314, 104];
 		const error = scene.webGL2RenderingContext.getError();
@@ -196,6 +252,11 @@ try {
 			pairPlainProbes: [readPixel(frames.pairPlain, innerProbe[0], innerProbe[1]), readPixel(frames.pairPlain, outerProbe[0], outerProbe[1])],
 			pairDepthProbes: [readPixel(frames.pairDepth, innerProbe[0], innerProbe[1]), readPixel(frames.pairDepth, outerProbe[0], outerProbe[1])],
 			pairBodyProbe: readPixel(frames.pairBody, innerProbe[0], innerProbe[1]),
+			colorByteList: byteList.map((bytes) => bytes - byteList[0]),
+			colorVertexCount: colorArrays.outlineVertexData.length / 3,
+			colorProbes: readProbes(frames.color),
+			colorDifferences: [countDifferences(frames.colorPlain, frames.colorPlainInstance), countDifferences(frames.color, frames.colorInstance), countDifferences(frames.color, frames.colorParts, 1), countDifferences(frames.vertexColor, frames.vertexColorPacked)],
+			vertexColorProbe: readPixel(frames.vertexColor, probeXList[1], 140),
 		};
 	});
 }
@@ -247,4 +308,15 @@ checkPixel(result.pairDepthProbes[0], result.pairBodyProbe, "깊이 밀기로 �
 checkPixel(result.pairDepthProbes[1], lineBytes, "깊이 밀기에도 바탕 위의 바깥 선은 남음");
 check(result.depthDataLength[0] > 0 && result.depthDataLength[0] === result.depthDataLength[1] && result.depthDataDifference === 0, "GLB 의 꼭짓점 색 깊이 밀기 배열이 MeshBuilder 의 것과 같음 (" + result.depthDataLength.join(", ") + ", 다른 값 " + result.depthDataDifference + ")");
 check(result.glbDifference === 0, "GLB 로 지은 모형과 MeshBuilder 로 지은 모형의 화소가 같음 (" + result.glbDifference + " 화소 다름)");
+const [, plainBytes, instanceBlendBytes, blendBytes, deletedBytes] = result.colorByteList;
+check(instanceBlendBytes - plainBytes === result.colorVertexCount * 12, "바탕색을 처음 섞을 때 껍데기 점마다 12 바이트를 올림 (" + (instanceBlendBytes - plainBytes) + " 바이트, 점 " + result.colorVertexCount + " 개)");
+check(blendBytes === instanceBlendBytes, "껍데기 꼭짓점 색은 한 번만 올림 (" + instanceBlendBytes + ", " + blendBytes + ")");
+check(deletedBytes === 0, "모형과 인스턴스 버퍼를 지우면 껍데기 꼭짓점 색 버퍼도 지워짐 (" + deletedBytes + " 바이트 남음)");
+checkPixel(result.colorProbes[0], lineColor.map((value) => toByte(value * gray)), "두 색 모형의 회색 부품");
+checkPixel(result.colorProbes[2], lineColor.map((value, index) => toByte(value * baseTexel[index])), "두 색 모형의 주황 부품");
+check(result.colorDifferences[0] === 0, "인스턴스 버퍼로 그린 것과 화소가 같음 (" + result.colorDifferences[0] + " 화소 다름)");
+check(result.colorDifferences[1] === 0, "색을 올리기 전에 지은 버텍스 어레이로도 같은 색 (" + result.colorDifferences[1] + " 화소 다름)");
+check(result.colorDifferences[2] === 0, "두 색 부품을 따로 지은 것과 화소가 같음 (" + result.colorDifferences[2] + " 화소 다름)");
+check(result.colorDifferences[3] === 0, "점마다 다른 색을 줄여 들고 있던 것과 그대로 들고 있던 것의 화소가 같음 (" + result.colorDifferences[3] + " 화소 다름)");
+checkPixel(result.vertexColorProbe, [26, 101, 61], "점마다 다른 색 껍데기의 탐침");
 console.log("toonoutlinefeatureschrome 통과 (" + checkCount + " 건 확인)");

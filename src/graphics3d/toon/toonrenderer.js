@@ -7847,8 +7847,9 @@ export class ToonRenderer extends Renderer3D {
 				this.bindTextureUnit(OUTLINE_COLOR_TEXTURE_UNIT, state[DRAW_STATE_OUTLINE_COLOR_TEXTURE]);
 			}
 			// 껍데기 꼭짓점 색이 없는 모형의 바탕색 섞기는 흰색으로 읽게. (그 어트리뷰트가 꺼진 버텍스 어레이에만 걸리는 기본값, 그린 뒤 처음 값 검정으로 돌린다)
-			const isOutlineColorDefaulted = (outlineFeatureMask & TOON_OUTLINE_FEATURE_BASE_COLOR) !== 0 && (mesh.outlineColorBuffer === undefined || mesh.outlineColorBuffer === null);
-			if ((outlineFeatureMask & TOON_OUTLINE_FEATURE_BASE_COLOR) !== 0) {
+			const isBaseColorBlended = (outlineFeatureMask & TOON_OUTLINE_FEATURE_BASE_COLOR) !== 0;
+			const isOutlineColorDefaulted = isBaseColorBlended && (mesh.outlineColorBuffer === undefined || mesh.outlineColorBuffer === null) && (mesh.outlineColorSource === undefined || mesh.outlineColorSource === null);
+			if (isBaseColorBlended) {
 				this.bindTextureUnit(BASE_COLOR_TEXTURE_UNIT, state[DRAW_STATE_BASE_COLOR_TEXTURE]);
 			}
 			if (isOutlineColorDefaulted) {
@@ -7860,6 +7861,9 @@ export class ToonRenderer extends Renderer3D {
 			}
 			this.applyCullFace(webGL2RenderingContext.FRONT);
 			this.applyVertexArray(outlineVertexArray);
+			if (isBaseColorBlended) {
+				this.applyOutlineColor(mesh, outlineVertexArray);
+			}
 			const appliedRenderState = this.applyDrawStateRenderState(state);
 			this.drawElementRange(outlineIndexStart, outlineIndexCount, instanceCount, webGL2RenderingContext.UNSIGNED_INT);
 			this.releaseDrawRenderState(appliedRenderState);
