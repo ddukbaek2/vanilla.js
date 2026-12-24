@@ -2194,7 +2194,12 @@ export class SkinnedModel extends Object {
 	 * maskProgram.useProgram();
 	 * for (const drawable of skinnedModel.getDrawableList()) {
 	 * 	webGL2RenderingContext.bindVertexArray(skinnedModel.readDrawableVertexArray(drawable, vertexLayout));
-	 * 	webGL2RenderingContext.drawElements(webGL2RenderingContext.TRIANGLES, drawable.indexCount, drawable.indexComponentType, drawable.indexByteOffset);
+	 * 	if (drawable.isIndexed) {
+	 * 		webGL2RenderingContext.drawElements(webGL2RenderingContext.TRIANGLES, drawable.indexCount, drawable.indexComponentType, drawable.indexByteOffset);
+	 * 	}
+	 * 	else {
+	 * 		webGL2RenderingContext.drawArrays(webGL2RenderingContext.TRIANGLES, 0, drawable.vertexCount);
+	 * 	}
 	 * }
 	 * webGL2RenderingContext.bindVertexArray(null);
 	 * console.log(webGL2RenderingContext.getError()); // 0

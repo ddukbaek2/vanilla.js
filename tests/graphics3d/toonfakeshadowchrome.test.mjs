@@ -240,7 +240,12 @@ try {
 		// 머티리얼 정점 조각.
 		const swayMaterial = renderer.createMaterial({ name: "sway", vertexChunk: "void applyVertex(inout ToonVertex vertex) { vertex.localPosition.y -= 0.25; }" });
 		output.chunkDifference = measure(drawShadowOf({ material: swayMaterial }), liftedPixels).count;
-		// 셰이더를 든 재질. (정점 조각과 cullMode 와 디졸브만 본다, 알파 시험은 걸리지 않는다)
+		// LitMaterial 의 알파 시험. (재질의 바탕색 텍스처로 왼쪽 반을 버린다) 디졸브 0.15 와 같이 켜면 아래 0.15 도 녹는다.
+		const cutMaterial = new LitMaterial({ name: "cutLit", baseColorTexture: cutTexture });
+		cutMaterial.setAlphaCutoff(0.5);
+		output.litAlphaTest = measure(drawShadowOf({ material: cutMaterial }));
+		output.litAlphaDissolve = measure(drawShadowOf(Object.assign({ material: cutMaterial }, dissolve(0.15))));
+		// 셰이더를 든 재질. (정점 조각과 cullMode 와 알파 시험은 재질의 것이고 디졸브는 그리기 꼴의 것이다, 꼴의 툰 텍스처는 걸리지 않는다)
 		const litMaterial = new LitMaterial({ name: "swayLit", vertexChunk: "void applyVertex(inout ToonVertex vertex) { vertex.localPosition.y -= 0.25; }" });
 		const litOptions = { material: litMaterial, alphaCutoff: 0.5, baseColorTexture: cutTexture };
 		output.litDifference = measure(drawShadowOf(litOptions), liftedPixels).count;
@@ -393,13 +398,15 @@ checkColor(result.hdr.linear, [toLinear(0.8) * 255, toLinear(0.8) * toLinear(0.7
 checkArea(result.lifted, 80, 240, 76, 120, "0.25 내린 모형의 그림자");
 checkEqual(result.morphDifference + "/" + result.skinDifference + "/" + result.chunkDifference, "0/0/0", "모프, 뼈대, 정점 조각으로 옮긴 모형의 그림자가 행렬로 옮긴 것과 같음");
 checkArea(result.alphaTest, 160, 240, 96, 120, "알파 시험으로 왼쪽 반을 버린 그림자");
+checkArea(result.litAlphaTest, 160, 240, 96, 120, "LitMaterial 의 알파 시험으로 왼쪽 반을 버린 그림자");
+checkArea(result.litAlphaDissolve, 160, 240, 108, 120, "LitMaterial 의 알파 시험과 디졸브를 함께 켠 그림자");
 checkArea(result.dissolve[0], 80, 240, 96, 120, "디졸브 0");
 checkArea(result.dissolve[1], 80, 240, 108, 120, "디졸브 0.15 는 아래 0.15 가 녹음");
 checkEqual(result.dissolve[2].count, 0, "디졸브 0.8 은 보이는 자리가 다 녹음");
 checkNear(result.lodFade.count, 1920, 100, "LOD 교차 페이드 0.5 는 반");
 checkNear(result.instanced.count, 1920, 200, "인스턴스 둘의 그림자");
 checkNear([result.instanced.left, result.instanced.right], [80, 239], 1, "인스턴스 둘의 양 끝");
-checkEqual(result.litDifference + "/" + result.litFrontCount + "/" + result.litFrontMirroredDifference, "0/0/0", "셰이더를 든 재질은 정점 조각과 면 버리기가 걸리고 알파 시험은 걸리지 않음");
+checkEqual(result.litDifference + "/" + result.litFrontCount + "/" + result.litFrontMirroredDifference, "0/0/0", "셰이더를 든 재질은 정점 조각과 면 버리기가 걸리고 꼴의 툰 텍스처는 알파 시험에 걸리지 않음");
 checkEqual(result.litDissolveDifference, 0, "셰이더를 든 재질의 디졸브는 툰과 같은 자리가 녹음");
 checkNear(result.relativeDifference, 0, 200, "카메라 상대 렌더링으로 먼 월드에 옮긴 장면이 같음");
 // 6. 그리기 줄.

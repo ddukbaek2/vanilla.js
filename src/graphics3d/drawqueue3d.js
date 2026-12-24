@@ -5,7 +5,7 @@ const System = globalThis;
 import { ToonBlendMode } from "./toon/toonmaterial.js";
 import { SCREEN_OUTLINE_MAXIMUM_LINE_ID, LINE_VARIANT_ALPHA_TEST, LINE_VARIANT_DISSOLVE, LINE_VARIANT_MORPH, readLineSurfaceVariant } from "./screenoutline.js";
 import { isMirroredMesh, ZERO_RENDER_ORIGIN, readRelativeView, applyEngineFrameTime } from "./renderer3d.js";
-import { writeInstanceBufferSphere, isAmbientOcclusionColorUsed, isSameBatchState, DRAW_STATE_JOINT_MATRICES, DRAW_STATE_INDEX_START, DRAW_STATE_INDEX_COUNT, DRAW_STATE_IS_MIRRORED, DRAW_STATE_MATERIAL, DRAW_STATE_IS_TRANSPARENT, DRAW_STATE_HAS_OUTLINE, DRAW_STATE_IS_CULLED, DRAW_STATE_CASTS_CHARACTER_SHADOW, DRAW_STATE_CASTS_SHADOW, DRAW_STATE_LINE_ID, DRAW_STATE_GROUP, DRAW_STATE_IS_DEPTH_PREPASSED, DRAW_STATE_IS_DRAWN_AFTER_POST_PROCESS, DRAW_STATE_BASE_COLOR_TEXTURE, DRAW_STATE_IS_BODY_DRAWN, DRAW_STATE_LIGHT_SET, DRAW_STATE_MORPH_WEIGHTS, DRAW_STATE_ALPHA_CUTOFF, DRAW_STATE_LOD_FADE, DRAW_STATE_DISSOLVE_MODE, DRAW_STATE_DISSOLVE_AMOUNT, EMPTY_OPTIONS, readActiveMorphWeights, DRAW_STATE_DEPTH_COMPARE, DRAW_STATE_RENDER_QUEUE, DRAW_STATE_IS_FAKE_SHADOW, readFakeShadowVariant, DEPTH_VARIANT_DISSOLVE, EMPTY_DRAWABLE_OPTIONS_LIST } from "./toon/toonrenderer.js";
+import { writeInstanceBufferSphere, isAmbientOcclusionColorUsed, isSameBatchState, DRAW_STATE_JOINT_MATRICES, DRAW_STATE_INDEX_START, DRAW_STATE_INDEX_COUNT, DRAW_STATE_IS_MIRRORED, DRAW_STATE_MATERIAL, DRAW_STATE_IS_TRANSPARENT, DRAW_STATE_HAS_OUTLINE, DRAW_STATE_IS_CULLED, DRAW_STATE_CASTS_CHARACTER_SHADOW, DRAW_STATE_CASTS_SHADOW, DRAW_STATE_LINE_ID, DRAW_STATE_GROUP, DRAW_STATE_IS_DEPTH_PREPASSED, DRAW_STATE_IS_DRAWN_AFTER_POST_PROCESS, DRAW_STATE_BASE_COLOR_TEXTURE, DRAW_STATE_IS_BODY_DRAWN, DRAW_STATE_LIGHT_SET, DRAW_STATE_MORPH_WEIGHTS, DRAW_STATE_ALPHA_CUTOFF, DRAW_STATE_LOD_FADE, DRAW_STATE_DISSOLVE_MODE, DRAW_STATE_DISSOLVE_AMOUNT, EMPTY_OPTIONS, readActiveMorphWeights, DRAW_STATE_DEPTH_COMPARE, DRAW_STATE_RENDER_QUEUE, DRAW_STATE_IS_FAKE_SHADOW, readFakeShadowVariant, DEPTH_VARIANT_DISSOLVE, EMPTY_DRAWABLE_OPTIONS_LIST, DRAW_STATE_IS_HAIR_SHADOW_CASTER, DRAW_STATE_RECEIVES_HAIR_SHADOW, HAIR_SHADOW_DRAW_CAST, HAIR_SHADOW_DRAW_COVER, HAIR_SHADOW_DRAW_MARK } from "./toon/toonrenderer.js";
 import { readItemRenderQueue } from "./materialbase.js";
 import { findDrawableOptions, writeSkinnedDrawOptions } from "./skinnedmodelmesh.js";
 import { ShadowUpdateMode } from "./shadowmap.js";
@@ -13,8 +13,11 @@ import { DISSOLVE_SHAPE_FLOAT_COUNT, isDissolvableMaterial, readDissolveMaskText
 import { ShaderPass } from "./shader.js";
 import { COMPARE_FUNCTION_LESS_EQUAL_INDEX, readCompareFunctionIndex } from "./stencilstate.js";
 import { readDrawReflector } from "./screenreflection.js";
+import { HAIR_SHADOW_STENCIL_BIT, readHairShadowSettings, readHairShadowShift } from "./hairshadow.js";
 import { Matrix4 } from "../base/matrix4.js";
 import { FrameProfiler } from "../core/graphic/frameprofiler.js";
+import { WebGLStateCache } from "../core/graphic/webglstatecache.js";
+import { FrontHairShadowPath, QualityItem, readEngineQualitySettings } from "../core/qualitysettings.js";
 
 
 /**
@@ -442,7 +445,7 @@ export const DrawStage3D = System.Object.freeze({
 //   setOption(이름, 값) 이나 setOptions(새 꼴) 은 스스로 표시한다. 꼴 객체의 값(틴트 배열의 수까지)을 그 자리에서 고쳤으면 markDirty() 를 부른다.
 // - 모형 행렬은 복사해 쥔다. 바꾸면 setModelMatrix 로 넘긴다. (그 자리에서 고친 행렬도 다시 넘긴다, 쥔 행렬을 고치지 않는다)
 //   바뀐 것(모형, 행렬, 꼴)이 없는 항목은 그림자 캐시(ShadowUpdateMode.onChange)도 견주지 않는다. (뼈대 행렬이 있으면 견준다)
-// - addMesh 와 화면이 같다. 꼴은 addMesh 의 꼴과 같다. (ToonRenderer.drawMesh 의 꼴과 castsShadow, castsCharacterShadow, group, isDepthPrepassed, lineId, hasScreenOutline, hasCreaseLine, depthRimStrength, screenReflection, isDrawnAfterPostProcess)
+// - addMesh 와 화면이 같다. 꼴은 addMesh 의 꼴과 같다. (ToonRenderer.drawMesh 의 꼴과 castsShadow, castsCharacterShadow, group, isDepthPrepassed, lineId, hasScreenOutline, hasCreaseLine, depthRimStrength, screenReflection, isHairShadowCaster, receivesHairShadow, isDrawnAfterPostProcess)
 // - 옛 이름 ToonDrawItem 은 같은 클래스다.
 //==============================================================================
 /**
@@ -652,7 +655,7 @@ export class DrawItem3D {
 
 //==============================================================================
 // 3D 그리기 줄. (한 프레임에 그릴 모형을 담아 두었다가 ToonRenderer 로 차례를 맞춰 그린다, 재질을 아는 줄, 옛 이름 ToonDrawQueue 는 같은 클래스)
-// - 차례: (그림자: 재질의 ShadowCaster 패스) → (화면 공간 바깥선의 선의 판: 재질의 DepthNormals 패스) → 단계 beforeOpaque → 불투명한 몸 → afterOpaque → 배경 하늘 → 재질 추가 패스(툰 바깥선 껍데기) → 화면 공간 바깥선 → afterOutline
+// - 차례: (그림자: 재질의 ShadowCaster 패스) → (앞머리 그림자의 머리카락 깊이 판) → (화면 공간 바깥선의 선의 판: 재질의 DepthNormals 패스) → 단계 beforeOpaque → 불투명한 몸 → 앞머리 그림자 → afterOpaque → 배경 하늘 → 재질 추가 패스(툰 바깥선 껍데기) → 화면 공간 바깥선 → afterOutline
 //   → 비치는 것(그리기 차례 값, 카메라에서 먼 것부터, 깊이는 쓰지 않음) → afterTransparent.
 //   몸을 다 그린 뒤 재질 추가 패스를 패스마다 몰아 그려 프로그램을 덜 바꾸고, 비치는 것은 뒤의 것이 비쳐 보이게 맨 끝에 먼 것부터 섞는다.
 // - 재질: 꼴의 material 이 LitMaterial, UnlitMaterial 이면 그 셰이더로, ToonMaterial 이거나 없으면 툰으로 그린다. 한 줄에 섞어 담아도 같은 빛 묶음의 장면 빛과 그림자를 받고, 같은 그림자 판에 드리우고, 같은 선의 판과 후처리를 지난다.
@@ -673,6 +676,7 @@ export class DrawItem3D {
 // - 모서리 어둠: setPostProcess(PostProcessStack) 를 주고 후처리에서 setAmbientOcclusion 을 켜면 선의 판 뒤, 몸 앞에 셈해 렌더러에 걸고 endFrame 뒤에 푼다. (바깥선이 없으면 선 없이 선의 판만 그린다)
 // - 깊이 림: 후처리에서 setDepthRim 을 켜면 불투명한 몸과 하늘 뒤, 바깥선 앞에 그린다. 그리기마다의 세기는 꼴 depthRimStrength(0 ~ 1, 기본 1)다. (선 번호에 거는 값이라 같은 lineId 를 나눠 쓰는 그리기는 세기도 나눠 쓴다)
 // - 화면 공간 반사: 후처리에서 setScreenReflection 을 켜면 불투명한 몸과 하늘 뒤, 깊이 림 앞에 그린다. 그리기마다의 세기는 꼴 screenReflection(0 ~ 1)이고, 주지 않으면 LitMaterial 은 금속과 거칠기로 정하고 그 밖은 0 이다. 반사하는 것이 없으면 아무것도 하지 않는다. (선 번호에 거는 것은 깊이 림과 같다)
+// - 앞머리 그림자: 머리카락에 꼴 isHairShadowCaster: true, 얼굴에 receivesHairShadow: true 를 주면 머리카락이 얼굴에 드리우는 또렷한 그림자를 그린다. 품질 단계에 따라 화면 공간 길이나 메시 길로 그리고, 거리와 색과 길은 setHairShadow 로 바꾼다.
 // - 단계 콜백: addPass(stage, callback) 의 callback(renderer, webGL2RenderingContext) 를 그 자리에서 부른다. 부른 뒤 렌더러가 프레임의 그리기 상태를 다시 건다.
 // - 인스턴스 묶음(addMeshInstanced)은 불투명이면 몸과 바깥선 껍데기를 한 번에 그리고, 비치면 인스턴스 자리의 가운데로 한 덩어리로 정렬한다.
 //   인스턴스마다 걸러 그릴 때마다 올린다. (몸, 그림자, 선의 판이 같은 배열을 따로 올림) 오래 두는 것은 addMeshInstanceBuffer 로 한 번 올린 버퍼를 같이 쓴다.
@@ -769,6 +773,10 @@ export class DrawQueue3D {
 	/** @private @type { Matrix4 | null } */ #screenReflectionProjectionMatrix = null; // 그 프레임의 투영 행렬.
 	/** @private @type { boolean } */ #isReflectorFound = false; // 담은 것 가운데 반사하는 것이 있는지. (readReflectors 가 본다)
 	/** @private @type { boolean } */ #isReflectionShareFound = false; // 담은 것 가운데 환경 반사의 몫을 알파에 적는 것이 있는지.
+	/** @private @type { object } */ #hairShadow = readHairShadowSettings(null); // 앞머리 그림자 설정. ({ offset, color, strength, softness, resolutionScale, lightDirection, path })
+	/** @private @type { boolean } */ #isHairShadowFound = false; // 담은 것 가운데 드리우는 것과 받는 것이 모두 있는지. (꼴을 풀 때 본다)
+	/** @private @type { object | null } */ #hairShadowFrame = null; // 이번 프레임에 그릴 앞머리 그림자. (prepareHairShadow 가 넣고, 그린 뒤 null, { path, rect, offset, clipShift })
+	/** @private @type { Array<object> } */ #hairCasterList = []; // 머리카락 깊이 판에 그릴 것. (다시 쓴다)
 
 	//==============================================================================
 	// 생성.
@@ -833,6 +841,8 @@ export class DrawQueue3D {
 		}
 		const itemList = this.#itemList;
 		let afterPostProcessItemCount = 0;
+		let isHairCasterFound = false;
+		let isHairReceiverFound = false;
 		for (let index = 0; index < this.#itemCount; ++index) {
 			const item = itemList[index];
 			const entry = this.readItemEntry(renderer, item);
@@ -854,6 +864,12 @@ export class DrawQueue3D {
 			// 선의 판(깊이와 노멀 판)에 그리는지. (불투명하고 후처리 뒤 그리기가 아니며 셰이더가 DepthNormals 패스를 내는 것, 툰이 아닌 셰이더도 그 패스를 내면 그린다)
 			// 가려진 자리만 그리는 깊이 비교를 준 것은 뺀다. (선의 판은 LEQUAL 이라 화면에 없는 자리에 선이 생긴다)
 			item.drawsDepthNormals = !item.isTransparent && !item.isAfterPostProcess && item.shader.hasPass(ShaderPass.depthNormals) && !HIDDEN_DEPTH_COMPARE_INDEX_LIST.includes(state[DRAW_STATE_DEPTH_COMPARE]);
+			// 앞머리 그림자를 드리우는지와 받는지. (불투명하고 후처리 뒤 그리기가 아닌 것만, 받는 것은 몸이 화면에 그려지는 것)
+			const isHairShadowDrawable = !item.isTransparent && !item.isAfterPostProcess;
+			item.castsHairShadow = state[DRAW_STATE_IS_HAIR_SHADOW_CASTER] && isHairShadowDrawable;
+			item.receivesHairShadow = state[DRAW_STATE_RECEIVES_HAIR_SHADOW] && isHairShadowDrawable && state[DRAW_STATE_IS_BODY_DRAWN] && !HIDDEN_DEPTH_COMPARE_INDEX_LIST.includes(state[DRAW_STATE_DEPTH_COMPARE]);
+			isHairCasterFound = isHairCasterFound || item.castsHairShadow;
+			isHairReceiverFound = isHairReceiverFound || item.receivesHairShadow;
 			// 자동 인스턴싱의 열쇠. (보통 모형 하나씩인 불투명한 것만, 감기는 0 이나 1)
 			item.materialBlock = null;
 			item.mirrorSign = 0;
@@ -869,6 +885,7 @@ export class DrawQueue3D {
 			}
 		}
 		this.#afterPostProcessItemCount = afterPostProcessItemCount;
+		this.#isHairShadowFound = isHairCasterFound && isHairReceiverFound;
 		this.#isResolved = true;
 		this.#opaqueItemList = null;
 	}
@@ -921,7 +938,7 @@ export class DrawQueue3D {
 		const itemCount = this.#itemCount;
 		let item = itemList[itemCount];
 		if (item === undefined) {
-			item = { mesh: null, modelMatrix: null, instances: null, instanceBuffer: null, instanceCount: 0, options: null, drawItem: null, entry: null, heldEntry: null, heldRenderer: null, state: null, isTransparent: false, isAfterPostProcess: false, shader: null, renderQueue: 0, castsShadow: false, castsCharacterShadow: false, drawsDepthNormals: false, reflector: null, isReflectionShare: false, materialBlock: null, alphaTestBlock: null, mirrorSign: 0, isStaticCaster: false, depthPosition: { x: 0, y: 0, z: 0 }, depth: 0 };
+			item = { mesh: null, modelMatrix: null, instances: null, instanceBuffer: null, instanceCount: 0, options: null, drawItem: null, entry: null, heldEntry: null, heldRenderer: null, state: null, isTransparent: false, isAfterPostProcess: false, shader: null, renderQueue: 0, castsShadow: false, castsCharacterShadow: false, drawsDepthNormals: false, castsHairShadow: false, receivesHairShadow: false, isHairDepthDrawn: false, reflector: null, isReflectionShare: false, materialBlock: null, alphaTestBlock: null, mirrorSign: 0, isStaticCaster: false, depthPosition: { x: 0, y: 0, z: 0 }, depth: 0 };
 			itemList.push(item);
 		}
 		item.mesh = mesh;
@@ -955,7 +972,7 @@ export class DrawQueue3D {
 	/**
 	 * @param { object } renderer - ToonRenderer.
 	 * @param { boolean } [isDissolvePaired] - dissolveMode 를 주지 않은 것도 디졸브를 넣은 변형을 담을지. (기본 false, prewarmDrawQueue 의 dissolve)
-	 * @returns { object } { isAmbientOcclusion, isAmbientOcclusionColored, requests, meshItemList, lineProgramList, fakeShadowRequestList } (fakeShadowRequestList 는 가짜 그림자 프로그램 요청, requests 는 { material, instanceLayout, featureMask, lightFeatureMask, isBodyDrawn, isMorphed, isLodFaded, isShadowAlphaTested, isShadowDissolved, outlineFeatureMask } 의 배열, isShadowDissolved 는 디졸브 그림자 깊이를 쓰는지, outlineFeatureMask 는 바깥선 낱말(0 이면 기본 바깥선이나 바깥선 없음), isLodFaded 는 꼴의 lodFade 가 1 보다 작아 LOD 교차 페이드 디더 칸을 쓰는지, isShadowAlphaTested 는 alphaCutoff 를 준 그림자 드리우개라 알파 시험 그림자 깊이를 쓰는지, isAmbientOcclusion 은 이 줄이 모서리 어둠을 켠 것, isAmbientOcclusionColored 는 거기에 색이나 다중 반사를 건 것, lineProgramList 는 지을 선의 판 { lineSource (ScreenOutline), variantIndex (모프, 디졸브, 양면, 알파 시험 비트의 합) } 의 배열)
+	 * @returns { object } { isAmbientOcclusion, isAmbientOcclusionColored, requests, meshItemList, lineProgramList, fakeShadowRequestList } (fakeShadowRequestList 는 가짜 그림자와 앞머리 그림자 프로그램 요청, requests 는 { material, instanceLayout, featureMask, lightFeatureMask, isBodyDrawn, isMorphed, isLodFaded, isShadowAlphaTested, isShadowDissolved, outlineFeatureMask } 의 배열, isShadowDissolved 는 디졸브 그림자 깊이를 쓰는지, outlineFeatureMask 는 바깥선 낱말(0 이면 기본 바깥선이나 바깥선 없음), isLodFaded 는 꼴의 lodFade 가 1 보다 작아 LOD 교차 페이드 디더 칸을 쓰는지, isShadowAlphaTested 는 alphaCutoff 를 준 그림자 드리우개라 알파 시험 그림자 깊이를 쓰는지, isAmbientOcclusion 은 이 줄이 모서리 어둠을 켠 것, isAmbientOcclusionColored 는 거기에 색이나 다중 반사를 건 것, lineProgramList 는 지을 선의 판 { lineSource (ScreenOutline), variantIndex (모프, 디졸브, 양면, 알파 시험 비트의 합) } 의 배열)
 	 * @private
 	 */
 	readProgramRequests(renderer, isDissolvePaired = false) {
@@ -972,6 +989,8 @@ export class DrawQueue3D {
 			const postProcess = this.#postProcess;
 			const isAmbientOcclusion = postProcess !== null && postProcess.isAmbientOcclusionEnabled();
 			const isAmbientOcclusionColored = isAmbientOcclusion && isAmbientOcclusionColorUsed(postProcess.getAmbientOcclusionColor(), postProcess.isAmbientOcclusionMultiBounce());
+			// 앞머리 그림자의 길. (맡긴 후처리가 있으면 그 판에 스텐실이 있는지로 가른다, 그리지 않으면 null)
+			const hairShadowPath = this.isHairShadowDrawn() ? this.readHairShadowPath(postProcess !== null ? postProcess.getUseStencil() : WebGLStateCache.attach(renderer.getWebGL2RenderingContext()).hasStencilAttachment()) : null;
 			const addLineProgram = (variantIndex) => {
 				if (variantIndex !== 0 && !lineProgramList.some((lineProgram) => lineProgram.variantIndex === variantIndex)) {
 					lineProgramList.push({ lineSource: this.readLineSource(), variantIndex: variantIndex });
@@ -984,7 +1003,8 @@ export class DrawQueue3D {
 				const instanceLayout = item.instanceBuffer !== null ? item.instanceBuffer.layout : null;
 				const lightSet = state[DRAW_STATE_LIGHT_SET] !== null ? state[DRAW_STATE_LIGHT_SET] : renderer.getLightSet();
 				const isBodyDrawn = state[DRAW_STATE_IS_BODY_DRAWN];
-				const isShadowCaster = !item.isTransparent && !item.isAfterPostProcess && (item.castsShadow || item.castsCharacterShadow);
+				item.isHairDepthDrawn = item.castsHairShadow && hairShadowPath === FrontHairShadowPath.screenSpace;
+				const isShadowCaster = !item.isTransparent && !item.isAfterPostProcess && (item.castsShadow || item.castsCharacterShadow || item.isHairDepthDrawn);
 				const isShadowAlphaTested = isShadowCaster && state[DRAW_STATE_ALPHA_CUTOFF] > 0; // 알파 시험 그림자 깊이를 쓰는 드리우개. (drawShadowCasters 가 고르는 것과 같은 조건)
 				const mesh = item.mesh;
 				const hasMorphTargets = mesh.morph !== undefined && mesh.morph !== null; // 모프 타깃 텍스처가 없으면 가중치와 상관없이 모프 없이 그린다. (readActiveMorphWeights)
@@ -993,15 +1013,24 @@ export class DrawQueue3D {
 				const isMeshMaterial = material !== null && material.getShader() !== null;
 				// 디졸브를 넣은 것과 뺀 것. (dissolveMode 를 준 것이나 짝을 지으라고 한 때만 둘, 아니면 뺀 것 하나)
 				const dissolveStateCount = (isDissolvePaired && isDissolvableMaterial(material)) || state[DRAW_STATE_DISSOLVE_MODE] !== 0 ? 2 : 1;
-				// 가짜 그림자는 제 프로그램만 쓴다. (모프 타깃이 있으면 넣은 것과 뺀 것, 디졸브도 켤 수 있으면 둘 다)
-				if (state[DRAW_STATE_IS_FAKE_SHADOW]) {
+				// 가짜 그림자와 앞머리 그림자의 프로그램. (모프 타깃이 있으면 넣은 것과 뺀 것, 디졸브도 켤 수 있으면 둘 다)
+				const addFakeShadowRequests = (pass) => {
 					const shadowVariant = readFakeShadowVariant(state) & ~DEPTH_VARIANT_DISSOLVE;
 					for (const isMorphed of hasMorphTargets ? [false, true] : [false]) {
 						for (const dissolveVariant of dissolveStateCount === 2 ? [0, DEPTH_VARIANT_DISSOLVE] : [0]) {
-							fakeShadowRequestList.push({ material: material, instanceLayout: instanceLayout, isMorphed: isMorphed, isLodFaded: isLodFaded, shadowVariant: shadowVariant | dissolveVariant });
+							fakeShadowRequestList.push({ material: material, instanceLayout: instanceLayout, isMorphed: isMorphed, isLodFaded: isLodFaded, shadowVariant: shadowVariant | dissolveVariant, pass: pass, hasVertexColor: mesh.hasVertexColor === true });
 						}
 					}
+				};
+				if (state[DRAW_STATE_IS_FAKE_SHADOW]) {
+					addFakeShadowRequests(ShaderPass.fakeShadow);
 					continue;
+				}
+				if (hairShadowPath === FrontHairShadowPath.mesh && (item.castsHairShadow || item.receivesHairShadow)) {
+					addFakeShadowRequests(ShaderPass.fakeShadow);
+				}
+				else if (hairShadowPath === FrontHairShadowPath.screenSpace && item.receivesHairShadow) {
+					addFakeShadowRequests(ShaderPass.hairShadow);
 				}
 				for (let dissolveState = 0; dissolveState < dissolveStateCount && isMeshMaterial; ++dissolveState) {
 					meshItemList.push({ item: item, isDissolved: dissolveState === 1 });
@@ -1163,6 +1192,193 @@ export class DrawQueue3D {
 	}
 
 	//==============================================================================
+	// 앞머리 그림자 설정. (머리카락이 얼굴에 드리우는 또렷한 그림자, 그리기 꼴로 표시한 것에만 그린다)
+	// - 머리카락에 isHairShadowCaster: true, 얼굴에 receivesHairShadow: true 를 주면 처음 값으로 그린다. 이 함수는 값을 바꿀 때만 부른다. 드리우는 것과 받는 것이 한 줄에 다 있어야 그린다.
+	// - 머리카락 실루엣을 화면에서 해가 나아가는 쪽으로 offset 픽셀 밀어, 그 자리에서 머리카락이 얼굴보다 앞이면 얼굴에 color 를 곱한다. 카메라와의 거리와 상관없이 화면에서 같은 거리라, 얼굴이 작게 보이는 먼 장면은 offset 을 줄인다.
+	//   해가 시선과 나란하면 화면에서 쪽이 없어 그림자가 머리카락에 가려진다. 해는 그리는 렌더러의 해고, lightDirection 을 주면 그것이다.
+	// - 길은 둘이고, path 를 주지 않으면 품질 항목 frontHairShadowPath 를 따른다. (낮음과 보통은 mesh, 높음부터 screenSpace, 엔진이 없으면 mesh)
+	//   screenSpace: 머리카락만 화면 보기로 깊이 판에 그리고, 얼굴을 한 번 더 덮어 그리며 그 판을 다섯 번 견준다. 가장자리가 softness 픽셀 부드럽다. 비용은 머리카락의 깊이와 얼굴을 한 번씩 더 그리는 것과 깊이 판 하나다.
+	//   mesh: 얼굴의 보이는 화소를 스텐실에 적고, 머리카락 모형을 화면에서 밀어 그 화소에만 곱한다. 가장자리가 또렷하고(softness 와 resolutionScale 을 쓰지 않는다) 깊이 판이 없다. 얼굴과 머리카락을 한 번씩 더 그린다.
+	//   자리와 색은 두 길이 같다. 가짜 그림자(isFakeShadow)는 월드 거리로 밀고 스텐실을 게임이 정하는 것이고, 이것은 화면 거리로 밀고 그리기 줄이 다 한다.
+	// - mesh 길은 판의 스텐실 맨 위 비트(128)를 쓰고 그린 뒤 0 으로 비운다. 게임의 스텐실은 아래 일곱 비트를 쓴다. 판에 스텐실이 없거나 2D 스텐실 자르기 안이면 screenSpace 로 그린다.
+	// - 불투명한 몸을 다 그린 뒤, 단계 afterOpaque 와 하늘과 화면 공간 반사와 바깥선 앞에 그린다. 비치는 것과 후처리 뒤 그리기는 드리우지도 받지도 않는다. 받는 것이 드리우기도 하면 제 몸에도 진다.
+	// - 스킨 모형은 addSkinnedModel 의 드로어블마다의 꼴로 표시한다. 뼈대, 모프, 디졸브, alphaCutoff, lodFade 는 몸과 같이 걸리고, 받는 그리기의 스텐실 견주기도 따른다. (견주고 바꾸는 스텐실은 견주지 않는다)
+	// - 프로브가 찍는 보기에는 그리지 않는다. 표시한 것이 없으면 화면과 비용이 그대로다.
+	//==============================================================================
+	/**
+	 * @param { object | null } options - 앞머리 그림자. (null 이면 모두 처음 값, 빠진 칸도 처음 값)
+	 * @param { number } [options.offset] - 화면에서 미는 거리. (출력 픽셀, 기본 8, 후처리의 setResolutionScale 을 따라 준다)
+	 * @param { Array<number> } [options.color] - [r, g, b] 얼굴에 곱할 색. (sRGB, 기본 [0.8, 0.7, 0.75])
+	 * @param { number } [options.strength] - 색을 섞는 몫 0 ~ 1. (기본 1, 0 이면 그리지 않음)
+	 * @param { number } [options.softness] - 화면 공간 길의 탭이 퍼지는 거리. (출력 픽셀, 기본 2, 0 이면 또렷하다)
+	 * @param { number } [options.resolutionScale] - 머리카락 깊이 판의 해상도 배율. (0.25 ~ 1, 그리는 영역에 대한 몫, 기본 1)
+	 * @param { Array<number> | null } [options.lightDirection] - [x, y, z] 빛이 비추는 방향. (월드, 기본 null 이면 그리는 렌더러의 해)
+	 * @param { string | null } [options.path] - FrontHairShadowPath. (기본 null 이면 품질 항목을 따른다)
+	 * @example <caption>앞머리가 얼굴에 드리우는 그림자</caption>
+	 * import { ToonRenderer, DrawQueue3D, FrontHairShadowPath, MeshBuilder, createBoxGeometry, createSphereGeometry, Matrix4, Vector3 } from "./vanilla.js";
+	 * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+	 * const createPart = (geometry, color) => {
+	 * 	const builder = new MeshBuilder();
+	 * 	builder.addPart(geometry, Matrix4.createIdentity(), color);
+	 * 	return renderer.createMesh(builder.readArrays());
+	 * };
+	 * const faceMesh = createPart(createSphereGeometry(1, 32, 20), "#f0c8a0");
+	 * const hairMesh = createPart(createBoxGeometry(1.6, 0.6, 0.1), "#a06030");
+	 * renderer.setSunDirection([0.3, -1, -0.4]);
+	 * const queue = new DrawQueue3D();
+	 * queue.setHairShadow({ offset: 12, color: [0.85, 0.65, 0.65], path: FrontHairShadowPath.screenSpace });
+	 * queue.addMesh(faceMesh, Matrix4.createIdentity(), { receivesHairShadow: true });
+	 * queue.addMesh(hairMesh, Matrix4.createTranslation(0, 0.6, 1.1), { isHairShadowCaster: true });
+	 * queue.drawWithMatrices(renderer, Matrix4.createLookAt(Vector3.create(0, 0, 5), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0)), Matrix4.createPerspective(0.8, 2, 0.1, 20));
+	 * if (queue.getHairShadow().offset !== 12 || queue.getHairShadow().softness !== 2) {
+	 * 	throw new Error("hair shadow settings are wrong");
+	 * }
+	 */
+	setHairShadow(options) {
+		this.#hairShadow = readHairShadowSettings(options);
+	}
+
+	//==============================================================================
+	// 앞머리 그림자 설정 반환.
+	//==============================================================================
+	/**
+	 * @returns { object } { offset, color, strength, softness, resolutionScale, lightDirection, path } (새 객체, 다듬은 값)
+	 */
+	getHairShadow() {
+		const hairShadow = this.#hairShadow;
+		return System.Object.assign({}, hairShadow, { color: hairShadow.color.slice(), lightDirection: hairShadow.lightDirection !== null ? hairShadow.lightDirection.slice() : null });
+	}
+
+	//==============================================================================
+	// 앞머리 그림자를 그릴 줄인지. (드리우는 것과 받는 것이 다 있고 세기가 0 보다 클 때, 꼴을 푼 뒤에)
+	//==============================================================================
+	/**
+	 * @returns { boolean } 그리면 true.
+	 * @private
+	 */
+	isHairShadowDrawn() {
+		return this.#isHairShadowFound && this.#hairShadow.strength > 0;
+	}
+
+	//==============================================================================
+	// 앞머리 그림자의 길 고르기. (게임이 정한 길, 아니면 품질 항목, 엔진이 없으면 메시, 메시 길을 쓸 수 없는 판이면 화면 공간)
+	//==============================================================================
+	/**
+	 * @param { boolean } isStencilUsable - 그리는 판에 스텐실을 쓸 수 있는지.
+	 * @returns { string } FrontHairShadowPath.
+	 * @private
+	 */
+	readHairShadowPath(isStencilUsable) {
+		const qualitySettings = readEngineQualitySettings();
+		const qualityPath = qualitySettings !== null ? qualitySettings.getValue(QualityItem.frontHairShadowPath) : FrontHairShadowPath.mesh;
+		const path = this.#hairShadow.path !== null ? this.#hairShadow.path : qualityPath;
+		return path === FrontHairShadowPath.mesh && !isStencilUsable ? FrontHairShadowPath.screenSpace : path;
+	}
+
+	//==============================================================================
+	// 앞머리 그림자 그리기 준비. (길과 미는 거리를 정하고, 화면 공간 길이면 머리카락 깊이 판을 그린다, 렌더러의 프레임을 열기 앞에)
+	//==============================================================================
+	/**
+	 * @param { object } renderer - ToonRenderer.
+	 * @param { Matrix4 } viewMatrix - 이어질 프레임의 보기 행렬.
+	 * @param { Matrix4 } projectionMatrix - 투영 행렬.
+	 * @param { Array<number> | null } [renderOrigin=null] - 카메라 상대 렌더링의 렌더 원점. (보기 행렬이 이 점을 뺀 것일 때)
+	 * @private
+	 */
+	prepareHairShadow(renderer, viewMatrix, projectionMatrix, renderOrigin = null) {
+		this.#hairShadowFrame = null;
+		this.resolveItems(renderer);
+		if (!this.isHairShadowDrawn()) {
+			return;
+		}
+		const webGL2RenderingContext = renderer.getWebGL2RenderingContext();
+		const hairShadow = this.#hairShadow;
+		const isStencilUsable = WebGLStateCache.attach(webGL2RenderingContext).hasStencilAttachment() && !webGL2RenderingContext.isEnabled(webGL2RenderingContext.STENCIL_TEST);
+		const path = this.readHairShadowPath(isStencilUsable);
+		// 거리는 출력 픽셀이라 후처리의 해상도 배율을 곱한다. (깊이 림의 폭과 같다)
+		const pixelScale = this.#postProcess !== null ? this.#postProcess.getResolutionScale() : 1;
+		const lightDirection = hairShadow.lightDirection !== null ? hairShadow.lightDirection : renderer.getLightSet().getLightEnvironment().getSunDirection();
+		const offset = readHairShadowShift(viewMatrix.getElements(), lightDirection, hairShadow.offset * pixelScale);
+		const viewport = webGL2RenderingContext.getParameter(webGL2RenderingContext.VIEWPORT);
+		const screenRect = renderer.getScreenRect();
+		const rectX = screenRect !== null ? viewport[0] + screenRect.x : viewport[0];
+		const rectY = screenRect !== null ? viewport[1] + viewport[3] - screenRect.y - screenRect.height : viewport[1];
+		const rectWidth = System.Math.max(1, screenRect !== null ? screenRect.width : viewport[2]);
+		const rectHeight = System.Math.max(1, screenRect !== null ? screenRect.height : viewport[3]);
+		if (path === FrontHairShadowPath.screenSpace) {
+			const casterList = this.#hairCasterList;
+			let casterCount = 0;
+			for (const item of this.readOpaqueItemList()) {
+				if (item.castsHairShadow) {
+					casterList[casterCount] = item;
+					casterCount += 1;
+				}
+			}
+			setListLength(casterList, casterCount);
+			const depthTarget = renderer.readHairShadowTarget();
+			depthTarget.resize(System.Math.max(1, System.Math.ceil(rectWidth * hairShadow.resolutionScale)), System.Math.max(1, System.Math.ceil(rectHeight * hairShadow.resolutionScale)));
+			const viewProjectionMatrix = projectionMatrix.clone();
+			viewProjectionMatrix.multiply(viewMatrix);
+			const isScissorEnabled = webGL2RenderingContext.isEnabled(webGL2RenderingContext.SCISSOR_TEST);
+			renderer.beginViewDepthPass(depthTarget, viewProjectionMatrix, renderOrigin);
+			this.drawCasterList(renderer, casterList);
+			renderer.endShadowPass();
+			if (isScissorEnabled) {
+				webGL2RenderingContext.enable(webGL2RenderingContext.SCISSOR_TEST);
+			}
+		}
+		this.#hairShadowFrame = {
+			path: path,
+			color: hairShadow.color.map((value) => 1 + (value - 1) * hairShadow.strength),
+			rect: [rectX, rectY, 1 / rectWidth, 1 / rectHeight],
+			offset: offset,
+			softness: hairShadow.softness * pixelScale,
+			clipShift: [2 * offset[0] / System.Math.max(1, viewport[2]), 2 * offset[1] / System.Math.max(1, viewport[3])],
+		};
+	}
+
+	//==============================================================================
+	// 앞머리 그림자 그리기. (불투명한 몸 뒤, prepareHairShadow 가 준비한 프레임만)
+	// - 화면 공간 길은 받는 것을 한 번 더 그려 덮는다. 메시 길은 받는 것의 보이는 화소에 스텐실의 맨 위 비트를 적고, 드리우는 것을 화면에서 밀어 그 화소에만 곱한 뒤, 남은 비트를 비운다.
+	//==============================================================================
+	/**
+	 * @param { object } renderer - ToonRenderer.
+	 * @private
+	 */
+	drawHairShadow(renderer) {
+		const frame = this.#hairShadowFrame;
+		if (frame === null) {
+			return;
+		}
+		this.#hairShadowFrame = null;
+		const drawParts = (kind, isDrawn) => {
+			renderer.beginHairShadowDraws({ kind: kind, color: frame.color, rect: frame.rect, offset: frame.offset, softness: frame.softness, clipShift: frame.clipShift });
+			for (const item of this.readOpaqueItemList()) {
+				if (isDrawn(item)) {
+					this.drawItem(renderer, item, item.options);
+				}
+			}
+			renderer.endHairShadowDraws();
+		};
+		const isReceiver = (item) => item.receivesHairShadow;
+		if (frame.path === FrontHairShadowPath.screenSpace) {
+			drawParts(HAIR_SHADOW_DRAW_COVER, isReceiver);
+		}
+		else {
+			const webGL2RenderingContext = renderer.getWebGL2RenderingContext();
+			drawParts(HAIR_SHADOW_DRAW_MARK, isReceiver);
+			drawParts(HAIR_SHADOW_DRAW_CAST, (item) => item.castsHairShadow);
+			const clearValue = webGL2RenderingContext.getParameter(webGL2RenderingContext.STENCIL_CLEAR_VALUE);
+			webGL2RenderingContext.stencilMask(HAIR_SHADOW_STENCIL_BIT);
+			webGL2RenderingContext.clearStencil(0);
+			webGL2RenderingContext.clear(webGL2RenderingContext.STENCIL_BUFFER_BIT);
+			webGL2RenderingContext.clearStencil(clearValue);
+			webGL2RenderingContext.stencilMask(255);
+		}
+		renderer.applyFrameState();
+	}
+
+	//==============================================================================
 	// 노멀과 깊이를 그릴 선의 판 주인. (화면 공간 바깥선, 없고 모서리 어둠이나 깊이 림이나 반사하는 것이 있는 화면 공간 반사를 켰으면 후처리의 미리 그리기, 모두 아니면 null)
 	//==============================================================================
 	/**
@@ -1269,7 +1485,7 @@ export class DrawQueue3D {
 	/**
 	 * @param { object | null } mesh - ToonRenderer.createMesh 의 결과.
 	 * @param { Matrix4 } modelMatrix - 모형 행렬. (draw 때까지 고치지 않는다)
-	 * @param { object } [options] - ToonRenderer.drawMesh 의 꼴(material 은 ToonMaterial, LitMaterial, UnlitMaterial)과 castsShadow (기본 true), castsCharacterShadow (기본 false, 캐릭터 그림자 칸에도 드리움), group, isDepthPrepassed, lineId, hasScreenOutline (기본 true), hasCreaseLine (기본 true), depthRimStrength (기본 1, 0 ~ 1, 깊이 림의 세기, PostProcessStack.setDepthRim), screenReflection (0 ~ 1, 화면 공간 반사를 섞는 몫, 주지 않으면 LitMaterial 은 금속과 거칠기로 정하고 그 밖은 0, PostProcessStack.setScreenReflection), isDrawnAfterPostProcess (기본 false, 후처리 뒤 그리기 자리로 보낸다).
+	 * @param { object } [options] - ToonRenderer.drawMesh 의 꼴(material 은 ToonMaterial, LitMaterial, UnlitMaterial)과 castsShadow (기본 true), castsCharacterShadow (기본 false, 캐릭터 그림자 칸에도 드리움), group, isDepthPrepassed, lineId, hasScreenOutline (기본 true), hasCreaseLine (기본 true), depthRimStrength (기본 1, 0 ~ 1, 깊이 림의 세기, PostProcessStack.setDepthRim), screenReflection (0 ~ 1, 화면 공간 반사를 섞는 몫, 주지 않으면 LitMaterial 은 금속과 거칠기로 정하고 그 밖은 0, PostProcessStack.setScreenReflection), isHairShadowCaster (기본 false, 앞머리 그림자를 드리운다), receivesHairShadow (기본 false, 앞머리 그림자를 받는다, setHairShadow), isDrawnAfterPostProcess (기본 false, 후처리 뒤 그리기 자리로 보낸다).
 	 */
 	addMesh(mesh, modelMatrix, options = EMPTY_OPTIONS) {
 		if (mesh === null || mesh === undefined) {
@@ -1869,6 +2085,7 @@ export class DrawQueue3D {
 				const renderOrigin = [eyePosition.x, eyePosition.y, eyePosition.z];
 				const relativeViewMatrix = camera.getRelativeViewMatrix();
 				const projectionMatrix = camera.getProjectionMatrix();
+				this.prepareHairShadow(renderer, relativeViewMatrix, projectionMatrix, renderOrigin);
 				this.drawLineIds(renderer, relativeViewMatrix, projectionMatrix, renderOrigin);
 				isAmbientOcclusionApplied = this.drawAmbientOcclusion(renderer, relativeViewMatrix, projectionMatrix, renderOrigin);
 				renderer.beginFrameWithCamera(camera);
@@ -1880,6 +2097,7 @@ export class DrawQueue3D {
 				renderer.endFrame();
 				return;
 			}
+			this.prepareHairShadow(renderer, camera.getViewMatrix(), camera.getProjectionMatrix());
 			this.drawLineIds(renderer, camera.getViewMatrix(), camera.getProjectionMatrix());
 			isAmbientOcclusionApplied = this.drawAmbientOcclusion(renderer, camera.getViewMatrix(), camera.getProjectionMatrix());
 			renderer.beginFrameWithCamera(camera);
@@ -1917,6 +2135,7 @@ export class DrawQueue3D {
 				const relativeView = readRelativeView(viewMatrix);
 				const renderOrigin = relativeView.origin;
 				const relativeViewMatrix = relativeView.viewMatrix;
+				this.prepareHairShadow(renderer, relativeViewMatrix, projectionMatrix, renderOrigin);
 				this.drawLineIds(renderer, relativeViewMatrix, projectionMatrix, renderOrigin);
 				isAmbientOcclusionApplied = this.drawAmbientOcclusion(renderer, relativeViewMatrix, projectionMatrix, renderOrigin);
 				renderer.beginFrameWithMatrices(viewMatrix, projectionMatrix);
@@ -1928,6 +2147,7 @@ export class DrawQueue3D {
 				renderer.endFrame();
 				return;
 			}
+			this.prepareHairShadow(renderer, viewMatrix, projectionMatrix);
 			this.drawLineIds(renderer, viewMatrix, projectionMatrix);
 			isAmbientOcclusionApplied = this.drawAmbientOcclusion(renderer, viewMatrix, projectionMatrix);
 			renderer.beginFrameWithMatrices(viewMatrix, projectionMatrix);
@@ -1978,6 +2198,7 @@ export class DrawQueue3D {
 		this.#screenOutline = null;
 		this.releaseDepthRim();
 		this.releaseScreenReflection();
+		this.#hairShadowFrame = null;
 		this.#isPassSkipped = view.isBackface;
 		renderer.beginTrustedOptions();
 		try {
@@ -2726,6 +2947,8 @@ export class DrawQueue3D {
 		if (isReflectionShareFrame) {
 			renderer.setReflectionShareWritten(false);
 		}
+		// 앞머리 그림자. (보이는 얼굴 화소에만 곱한다, 하늘과 바깥선과 비치는 것 앞에)
+		this.drawHairShadow(renderer);
 		this.runPasses(renderer, DrawStage3D.afterOpaque);
 		// 배경 하늘. (빈 화소만 칠한다, 화면 공간 바깥선이 하늘 위에 그어지게 그 앞에)
 		renderer.drawSky();

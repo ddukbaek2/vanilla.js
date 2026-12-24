@@ -8,7 +8,7 @@
 // - 떠내는 것:
 //   - GL 없이 소스를 주는 함수: ToonRenderer.readProgramSources(기본, 선형 색 공간, 모서리 어둠, 모프, 알파 시험 그림자, 그리기 낱말 하나씩 끔, 빛 낱말 하나씩 끔, 모두 끔, LOD 교차 페이드 칸의 넷, 더하는 갈래 하나씩 켬(빛 쪽 rampRows, specularRamp 와 그 둘을 선형 색 공간에서 같이, rampRowControl 은 rampRows 와, 그리기 쪽 matcapTransform, matcapNormalTexture, hatching, parallax, emissionAnimation, 빛 쪽 rimShade, backlight), 디졸브(몸, 바깥선, 그림자 깊이 둘 모두, 선형과 모프와 LOD 교차 페이드, 셰이더 조각 재질), 캐릭터 그림자 칸과 그림자 꿰뚫음(하나씩, 같이, 거르기 셋), 인스턴스 꼴, 셰이더 조각 재질),
 //     ToonRenderer.readOutlineProgramSources(바깥선 갈래 하나씩 켬, 모두 켬, 선형, 모프와 LOD 교차 페이드, 셰이더 조각 재질),
-//     ToonRenderer.readFakeShadowProgramSources(기본, 선형, 알파 시험, 디졸브, 둘 다 켠 모프와 LOD 교차 페이드, 인스턴스 꼴, 셰이더 조각 재질),
+//     ToonRenderer.readFakeShadowProgramSources 와 readHairShadowProgramSources(기본, 선형, 알파 시험, 디졸브, 둘 다 켠 모프와 LOD 교차 페이드, 인스턴스 꼴, 셰이더 조각 재질, LitMaterial 의 알파 시험과 디졸브),
 //     ToonScreenOutline.readProgramSources(감마, 선형, 모프)와 readDissolveProgramSources(기본, 모프), readSurfaceProgramSources(양면, 알파 시험, 모프나 디졸브와 같이), ToonVfx.readProgramSources().
 //     SkyRenderer.readProgramSources(원본 꼴 넷, 선형), 셰이더를 든 재질의 메시 꼴 "vanilla/litMesh"(빈 것, 모두 켠 것, 키워드 하나씩, 환경 바탕빛과 반사, 화면 공간 반사가 바꿀 몫, 라이트 프로브와 반사 프로브, 라이트맵, PCSS, 선형, 모서리 어둠, 모프, 디더, 인스턴스 꼴, 그림자 깊이, 재질 조각)와 "vanilla/unlit".
 //   - 헤드리스 크롬(창을 띄우지 않는다)의 WebGL2 에서 지을 때 링크한 프로그램(linkProgram 을 가로채 붙은 셰이더의 소스를 읽는다):
@@ -209,6 +209,21 @@ try {
 		addSources("toon/fakeshadow", ToonRenderer.readFakeShadowProgramSources(null, null, ColorSpace.linear, true, true, true, true), ["all"]);
 		addSources("toon/fakeshadow", ToonRenderer.readFakeShadowProgramSources(null, instanceLayout, gamma), ["instance"]);
 		addSources("toon/fakeshadow", ToonRenderer.readFakeShadowProgramSources(material, null, gamma), ["material"]);
+		// LitMaterial 의 알파 시험. (바탕색 텍스처가 없는 것과 있는 것, 텍스처는 글을 가르는 데만 쓴다)
+		const cutMaterial = new LitMaterial({ baseColorTexture: {} });
+		addSources("toon/fakeshadow", ToonRenderer.readFakeShadowProgramSources(new LitMaterial(), null, gamma, false, false, true), ["lit"]);
+		addSources("toon/fakeshadow", ToonRenderer.readFakeShadowProgramSources(cutMaterial, null, gamma, false, false, true), ["littexture"]);
+		addSources("toon/hairshadow", ToonRenderer.readHairShadowProgramSources(null, null, gamma), ["default"]);
+		addSources("toon/hairshadow", ToonRenderer.readHairShadowProgramSources(null, null, ColorSpace.linear), ["linear"]);
+		addSources("toon/hairshadow", ToonRenderer.readHairShadowProgramSources(null, null, gamma, false, false, true), ["alphatest"]);
+		addSources("toon/hairshadow", ToonRenderer.readHairShadowProgramSources(null, null, gamma, false, false, false, true), ["dissolve"]);
+		addSources("toon/hairshadow", ToonRenderer.readHairShadowProgramSources(null, null, ColorSpace.linear, true, true, true, true), ["all"]);
+		addSources("toon/hairshadow", ToonRenderer.readHairShadowProgramSources(null, instanceLayout, gamma), ["instance"]);
+		addSources("toon/hairshadow", ToonRenderer.readHairShadowProgramSources(material, null, gamma), ["material"]);
+		addSources("toon/hairshadow", ToonRenderer.readHairShadowProgramSources(cutMaterial, null, gamma, false, false, true), ["littexture"]);
+		// LitMaterial 의 알파 시험과 디졸브를 함께.
+		addSources("toon/fakeshadow", ToonRenderer.readFakeShadowProgramSources(cutMaterial, null, gamma, false, false, true, true), ["litdissolve"]);
+		addSources("toon/hairshadow", ToonRenderer.readHairShadowProgramSources(cutMaterial, null, gamma, false, false, true, true), ["litdissolve"]);
 		// 셰이더를 든 재질의 메시 꼴. (Lit 은 빈 것, 모두 켠 것, 키워드 하나씩 켠 것과 칸마다, Unlit 은 빈 것과 모두 켠 것)
 		const litShader = ShaderLibrary.find("vanilla/litMesh");
 		const unlitShader = ShaderLibrary.find("vanilla/unlit");
@@ -506,6 +521,8 @@ try {
 			if (prepass.beginLineIds(viewMatrix, projectionMatrix)) {
 				prepass.endLineIds();
 			}
+			reflectionPostProcess.drawScreenReflection(prepass.getLineTarget(), viewMatrix, projectionMatrix);
+			reflectionPostProcess.setScreenReflection({ isEnabled: true, resolutionScale: 1 });
 			reflectionPostProcess.drawScreenReflection(prepass.getLineTarget(), viewMatrix, projectionMatrix);
 			reflectionPostProcess.end(null, viewport);
 		});

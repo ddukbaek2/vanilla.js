@@ -3749,13 +3749,15 @@ export class PostProcessStack {
 	// - LDR 길(useFloatColor 가 거짓)은 화면 색끼리 섞는다.
 	// - 엔진이 있으면 품질 항목 screenSpaceReflection 이 거짓인 단계(낮음, 보통)에서는 켜도 그리지 않는다. 단계와 상관없이 그리려면 setQualityFollowing(QualityItem.screenSpaceReflection, false).
 	//   판 해상도 배율과 걸음 수도 품질 항목 screenSpaceReflectionResolutionScale, screenSpaceReflectionStepCount 를 따른다. 그 칸을 주면 그 항목은 따르지 않고 준 값을 쓴다.
-	// - 비용: 씬 판 풀기 한 번(멀티샘플일 때), 줄인 판의 반사하는 칸마다 걸음 수까지 깊이 읽기, 온 해상도 섞기 패스 하나. 거친 LitMaterial 이 있으면 씬을 반으로 줄인 밉이 더 든다.
+	// - 멀티샘플 씬 판이면 물체의 윤곽에서 한 화소에 반사하는 면과 물체가 함께 든다. 그 화소도 반사하는 면이 덮은 몫만큼 반사가 섞여, 물체가 바닥에 닿는 선에 원래 하늘 반사가 줄로 남지 않는다.
+	// - 비용: 씬 판 풀기 한 번(멀티샘플일 때), 줄인 판의 반사하는 칸마다 걸음 수까지 깊이 읽기, 온 해상도에서 맞은 자리를 다시 찾는 패스 하나(반사가 맞은 화소마다 판 읽기 스무 번 남짓, 배율 1 이면 없다)와 섞기 패스 하나.
+	//   재질로 반사하는 LitMaterial 이 있으면 섞기가 하나, 멀티샘플이면 하나 더 는다. 거친 LitMaterial 이 있으면 씬을 반으로 줄인 밉이 더 든다. 비친 색의 판은 선의 판과 같은 크기다.
 	//   반사하는 그리기가 없으면 아무것도 하지 않는다. 끄면 화면과 비용이 그대로다.
 	//==============================================================================
 	/**
 	 * @param { object | null } options - 화면 공간 반사. (null 이면 끔, 빠진 칸은 기본값)
 	 * @param { boolean } [options.isEnabled] - 켤지. (기본 false)
-	 * @param { number } [options.resolutionScale] - 광선을 걷는 판의 해상도 배율. (0.25 ~ 1, 선의 판에 대한 몫, 기본 0.5)
+	 * @param { number } [options.resolutionScale] - 광선을 걷는 판의 해상도 배율. (0.25 ~ 1, 선의 판에 대한 몫, 기본 0.5, 줄여도 비친 윤곽과 색은 온 해상도의 화소마다 다시 찾는다)
 	 * @param { number } [options.maximumSteps] - 광선마다의 걸음 수. (1 ~ 256, 기본 48, 적으면 얇은 것을 건너뛴다)
 	 * @param { number } [options.thickness] - 맞은 것으로 볼 면 뒤의 깊이. (월드 길이, 기본 0.1)
 	 * @param { number } [options.maximumDistance] - 광선의 길이. (월드 길이, 기본 10, 0 이면 그리지 않음)
@@ -3933,7 +3935,7 @@ export class PostProcessStack {
 	// 화면 공간 반사 그리기. (지금 묶인 씬 판과 뷰포트에 섞는다, 꺼졌거나 반사하는 번호가 없으면 아무것도 하지 않는다, setScreenReflection 머리말)
 	// - begin 뒤 불투명한 몸과 하늘을 다 그리고, 깊이 림과 바깥선과 비치는 것 앞에 부른다. 그리기 줄에 맡겼으면(DrawQueue3D.setPostProcess) 줄이 부른다.
 	// - 지금까지 그린 씬을 읽어야 해서 멀티샘플 씬 판이면 여기서 한 번 푼다. 이어 그려도 된다.
-	// - 프레임버퍼, 뷰포트, 프로그램, 버텍스 어레이, 고른 유닛, 섞기, 깊이, 면 버리기, 가위 상태는 부르기 전으로 돌린다. 유닛 0 ~ 4 의 2D 텍스처 묶음은 푼다.
+	// - 프레임버퍼, 뷰포트, 프로그램, 버텍스 어레이, 고른 유닛, 섞기, 깊이, 면 버리기, 가위 상태는 부르기 전으로 돌린다. 유닛 0 ~ 5 의 2D 텍스처 묶음은 푼다.
 	//==============================================================================
 	/**
 	 * @param { object | null } lineTarget - ScreenOutline.getLineTarget() 의 결과. ({ lineTexture, depthTexture, width, height }, null 이면 그리지 않고 한 번 알린다)
@@ -4461,7 +4463,7 @@ export class PostProcessStack {
 	// - 처음 쓸 때 짓던 것을 앞당긴다. 품질 단계를 따르는 항목은 지금 품질 값을 먼저 건다. (begin 과 같다) 이미 지은 것과 생성 때 짓는 것(기본 합성, 블룸, 다단 블룸)은 칸에 넣지 않는다.
 	//   칸: 톤매핑 곡선과 색 표에 맞는 합성(composite), FXAA(fxaa, 켰거나 후처리 뒤 그리기가 있을 때), 후처리 뒤 그리기의 옮기기(afterPostProcessCopy, FXAA 를 끄고 후처리 뒤 그리기가 있을 때),
 	//   글레어 셋(glare, 블룸과 함께 켰을 때), 기본 블룸의 넓게 읽는 밝은 곳 뽑기(bloomWideBright, 블룸 해상도 배율이 반보다 작을 때), 모서리 어둠 셋(ambientOcclusion, 켰을 때),
-	//   캡슐 가림 패스(capsuleOcclusion, 캡슐 가림이 걸렸을 때, GTAO 를 켰으면 캡슐을 곱한 키우기, 껐으면 캡슐만 쓰는 패스), 깊이 림(depthRim, 켰을 때), 화면 공간 반사 둘(screenReflection, 켰을 때), 모서리 어둠과 깊이 림과 화면 공간 반사의 미리 그리기(ambientOcclusionPrepass, GTAO 나 캡슐 가림이나 깊이 림이나 화면 공간 반사가 걸리고 options 로 줬을 때).
+	//   캡슐 가림 패스(capsuleOcclusion, 캡슐 가림이 걸렸을 때, GTAO 를 켰으면 캡슐을 곱한 키우기, 껐으면 캡슐만 쓰는 패스), 깊이 림(depthRim, 켰을 때), 화면 공간 반사(screenReflection, 켰을 때, 배율이 1 보다 작으면 셋, 1 이면 둘), 모서리 어둠과 깊이 림과 화면 공간 반사의 미리 그리기(ambientOcclusionPrepass, GTAO 나 캡슐 가림이나 깊이 림이나 화면 공간 반사가 걸리고 options 로 줬을 때).
 	// - 칸은 걸음마다 SHADER_PREWARM_FINISH_PER_STEP 개까지 그 자리에서 짓는다. (전체 화면 패스는 작아 병렬 컴파일에 맡기지 않는다) ShaderProgramPrewarmGroup 에 넣으면 그 update 의 시간 예산 안에서 짓는다.
 	// - 다 짓기 전에 그려도 된다. 아직 안 지은 것은 그릴 때 짓는다. (화면은 같다) 짓다 실패한 칸은 그릴 때 다시 짓고 알린다.
 	//==============================================================================
@@ -4512,7 +4514,7 @@ export class PostProcessStack {
 		if (this.#depthRimPass === null && this.isDepthRimEnabled()) {
 			unitList.push("depthRim");
 		}
-		if (this.isScreenReflectionEnabled() && !this.readScreenReflectionEffect().isBuilt()) {
+		if (this.isScreenReflectionEnabled() && !this.readScreenReflectionEffect().isBuilt(this.#screenReflection.resolutionScale < 1)) {
 			unitList.push("screenReflection");
 		}
 		if (this.#ambientOcclusionPrepass === null && (this.isAmbientOcclusionEnabled() || this.isDepthRimEnabled() || this.isScreenReflectionEnabled()) && options.isAmbientOcclusionPrepassDrawn === true) {
@@ -4596,7 +4598,7 @@ export class PostProcessStack {
 						break;
 					}
 					case "screenReflection": {
-						this.readScreenReflectionEffect().readPasses();
+						this.readScreenReflectionEffect().readPasses(this.#screenReflection.resolutionScale < 1);
 						break;
 					}
 					case "ambientOcclusionPrepass": {

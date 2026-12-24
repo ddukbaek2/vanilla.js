@@ -234,12 +234,19 @@ try {
 				new ShaderProgram(gl, sources.depthAlphaTestVertexShader, sources.depthAlphaTestFragmentShader, sources.attributeLocationTable);
 			}
 		}
-		// 가짜 그림자: 알파 시험과 디졸브의 조합에 인스턴스 꼴과 모프 타깃. (알파 시험은 바탕 텍스처, 디졸브는 컨트롤 텍스처가 조각 셰이더의 샘플러)
+		// 가짜 그림자와 화면 공간 앞머리 그림자: 알파 시험과 디졸브의 조합에 인스턴스 꼴과 모프 타깃, LitMaterial 의 알파 시험(디졸브와 함께도). (알파 시험은 바탕 텍스처, 디졸브는 컨트롤 텍스처, 앞머리 그림자는 머리카락 깊이 판이 조각 셰이더의 샘플러)
+		const cutMaterial = new engine.LitMaterial({ baseColorTexture: {}, opacityTexture: {} });
 		for (const layout of [null, instanceLayout]) {
 			for (const isMorphed of [false, true]) {
 				for (const [isAlphaTested, isDissolved] of [[false, false], [true, false], [false, true], [true, true]]) {
-					const sources = ToonRenderer.readFakeShadowProgramSources(material, layout, undefined, isMorphed, isMorphed, isAlphaTested, isDissolved)[0];
-					new ShaderProgram(gl, sources.vertexShader, sources.fragmentShader, sources.attributeLocationTable);
+					for (const sources of [ToonRenderer.readFakeShadowProgramSources(material, layout, undefined, isMorphed, isMorphed, isAlphaTested, isDissolved)[0], ToonRenderer.readHairShadowProgramSources(material, layout, undefined, isMorphed, isMorphed, isAlphaTested, isDissolved)[0]]) {
+						new ShaderProgram(gl, sources.vertexShader, sources.fragmentShader, sources.attributeLocationTable);
+					}
+				}
+				for (const isDissolved of [false, true]) {
+					for (const sources of [ToonRenderer.readFakeShadowProgramSources(cutMaterial, layout, undefined, isMorphed, isMorphed, true, isDissolved)[0], ToonRenderer.readHairShadowProgramSources(cutMaterial, layout, undefined, isMorphed, isMorphed, true, isDissolved)[0]]) {
+						new ShaderProgram(gl, sources.vertexShader, sources.fragmentShader, sources.attributeLocationTable);
+					}
 				}
 			}
 		}
@@ -332,8 +339,10 @@ try {
 		// 깊이 림. (판의 노멀과 깊이, 선 번호마다의 세기 표)
 		postProcess.setDepthRim({ isEnabled: true });
 		await postProcess.prewarm().wait();
-		// 화면 공간 반사. (광선 걷기와 섞기, 판의 노멀과 깊이, 반사 표, 씬과 흐린 씬)
+		// 화면 공간 반사. (줄인 판의 광선 걷기와 되찾기, 온 해상도의 광선 걷기, 섞기, 판의 노멀과 깊이, 반사 표, 씬과 흐린 씬)
 		postProcess.setScreenReflection({ isEnabled: true });
+		await postProcess.prewarm().wait();
+		postProcess.setScreenReflection({ isEnabled: true, resolutionScale: 1 });
 		await postProcess.prewarm().wait();
 		objectList.push(postProcess);
 		const error = gl.getError();

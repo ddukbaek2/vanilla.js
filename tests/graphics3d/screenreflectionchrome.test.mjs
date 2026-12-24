@@ -554,6 +554,62 @@ async function runPageTest() {
 		postProcess.destroy();
 	}
 
+	// 닿은 선과 비친 윤곽. (비스듬히 돌린 상자, 상자가 바닥에 닿는 선과 비친 모서리가 화소 사이를 지난다)
+	{
+		const turnedMatrix = Matrix4.createTranslation(0, 0.5, -0.5);
+		turnedMatrix.multiply(Matrix4.createRotationY(0.35));
+		const turnedItem = [boxMesh, turnedMatrix, {}];
+		const lightEnvironment = renderer.getLightSet().getLightEnvironment();
+		const face = Object.assign(document.createElement("canvas"), { width: 4, height: 4 });
+		const context = face.getContext("2d");
+		context.fillStyle = "rgb(200, 200, 200)";
+		context.fillRect(0, 0, 4, 4);
+		const skyMap = EnvironmentMap.createFromCubeImages(gl, [face, face, face, face, face, face], { resolution: 32 });
+		const whiteMesh = createMesh(createBoxGeometry(1, 1, 1), "#ffffff", false);
+		const drawTurned = (sampleCount, resolutionScale, floorItem) => {
+			const postProcess = createPostProcess({ sampleCount: sampleCount });
+			postProcess.setScreenReflection({ ...MIRROR, resolutionScale: resolutionScale });
+			const pixels = drawFrame(postProcess, [floorItem, turnedItem]);
+			postProcess.destroy();
+			return pixels;
+		};
+		// 위아래 두 화소 떨어진 색의 사이를 벗어난 만큼의 가장 큰 값. (상자의 두 모퉁이 사이 아랫변 둘레, 두 면이 섞인 화소는 사이에 있다)
+		const readLineExcess = (pixels) => {
+			let largest = 0;
+			for (let y = 26; y < 40; ++y) {
+				for (let x = 50; x < 80; ++x) {
+					const color = readPixel(pixels, x, y);
+					const above = readPixel(pixels, x, y + 2);
+					const below = readPixel(pixels, x, y - 2);
+					for (let channel = 0; channel < 3; ++channel) {
+						largest = Math.max(largest, color[channel] - Math.max(above[channel], below[channel]), Math.min(above[channel], below[channel]) - color[channel]);
+					}
+				}
+			}
+			return largest;
+		};
+		lightEnvironment.setEnvironmentMap(skyMap);
+		renderer.setLight([0, 0, -1], [0, 0, 0], [0, 0, 0], [0, 0, 0]);
+		const steelItem = [whiteMesh, floorMatrix, { material: new LitMaterial({ baseColorFactor: [0.8, 0.8, 0.8], metallicFactor: 1, roughnessFactor: 0 }) }];
+		const glossItem = [whiteMesh, floorMatrix, { material: new LitMaterial({ baseColorFactor: [0.2, 0.2, 0.2], metallicFactor: 0, roughnessFactor: 0 }) }];
+		for (const [name, floorItem, limit] of [["세기 0.5", [floorMesh, floorMatrix, { screenReflection: 0.5 }], 8], ["세기 1", [floorMesh, floorMatrix, { screenReflection: 1 }], 8], ["금속", steelItem, 8], ["비금속", glossItem, 8]]) {
+			for (const resolutionScale of [1, 0.5]) {
+				const excessList = [drawTurned(4, resolutionScale, floorItem), drawTurned(0, resolutionScale, floorItem)].map(readLineExcess);
+				measureList.push("닿은 선이 둘레 색을 벗어난 값 (" + name + ", 배율 " + resolutionScale + ", 멀티샘플 4 와 0): " + excessList);
+				check(excessList.every((excess) => excess <= limit), "닿은 선에 다른 색 줄이 없음 (" + name + ", 배율 " + resolutionScale + ", " + excessList + ")");
+			}
+		}
+		lightEnvironment.setEnvironmentMap(null);
+		// 비친 윤곽. (줄인 판에서 걸어도 온 해상도로 걸은 것과 화소마다 같은 자리)
+		const mirrorItem = [floorMesh, floorMatrix, { screenReflection: 1 }];
+		const fullPixels = drawTurned(0, 1, mirrorItem);
+		for (const [resolutionScale, limit] of [[0.5, 24], [0.25, 24]]) {
+			const count = readDifferentCount(fullPixels, drawTurned(0, resolutionScale, mirrorItem), 24);
+			measureList.push("온 해상도와 다른 화소 (배율 " + resolutionScale + "): " + count);
+			check(count <= limit, "비친 윤곽이 칸이 아니라 화소를 따름 (배율 " + resolutionScale + ", 온 해상도와 다른 화소 " + count + ")");
+		}
+	}
+
 	// 미리 짓기. (후처리와 그리기 줄을 미리 지으면 첫 프레임에 새로 링크하는 프로그램이 없다, 환경 반사의 몫을 적는 Lit 갈래까지)
 	{
 		const prewarmRenderer = new ToonRenderer(gl);

@@ -221,7 +221,7 @@ export const ShadowUpdateMode = System.Object.freeze({
  * @param { number } [height] - 높이. (픽셀, 주지 않으면 너비와 같은 정사각형)
  * @returns { object } { framebuffer, depthTexture }
  */
-function createDepthTarget(webGL2RenderingContext, width, height = width) {
+export function createDepthTarget(webGL2RenderingContext, width, height = width) {
 	const previousTexture = webGL2RenderingContext.getParameter(webGL2RenderingContext.TEXTURE_BINDING_2D);
 	const previousFramebuffer = webGL2RenderingContext.getParameter(webGL2RenderingContext.FRAMEBUFFER_BINDING);
 	const depthTexture = webGL2RenderingContext.createTexture();

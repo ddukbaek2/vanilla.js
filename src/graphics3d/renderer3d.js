@@ -1313,6 +1313,7 @@ export class Renderer3D extends Object {
 	/** @private @type { WebGL2RenderingContext } */ #webGL2RenderingContext;
 	/** @private @type { WebGLStateCache } */ #stateCache; // 컨텍스트의 GL 상태 기억. (같은 텍스처 묶음과 고른 유닛을 다시 걸지 않을 때 묻는다)
 	/** @private @type { Float32Array } */ #viewProjectionElements; // 이번 패스의 보기와 투영. (화면 사각형을 걸면 그 사각형으로 옮긴 것)
+	/** @private @type { Float32Array } */ #unshiftedViewProjectionElements = new System.Float32Array(16); // applyClipShift 가 옮기기 전의 것. (releaseClipShift 가 되돌린다)
 	/** @private @type { Array<Array<number>> } */ #frustumPlanes; // 절두체의 면 여섯.
 	/** @private @type { Array<number> } */ #cameraPosition; // 눈의 자리. ([x, y, z, 1] 원근, [0, 0, 0, 0] 직교)
 	/** @private @type { Array<number> } */ #cameraForward; // 보는 방향.
@@ -2048,6 +2049,60 @@ export class Renderer3D extends Object {
 		this.#frustumPlanes = extractFrustumPlanes(viewProjectionMatrix);
 		this.#frameSerial += 1;
 		shadowAtlas.beginTile(tileIndex);
+	}
+
+	//==============================================================================
+	// 화면 보기의 깊이 패스 시작. (그리기 줄이 앞머리 그림자의 깊이 판을 그릴 때, drawMesh 가 그림자 판처럼 깊이만 그린다, 끝은 endShadowPass)
+	// - 보기와 렌더 원점은 이어질 beginFrame 과 같은 것을 준다. 거울에 비친 보기면 감기를 뒤집는 것도 같다.
+	//==============================================================================
+	/**
+	 * @param { HairShadowTarget } depthTarget - 깊이를 그릴 판. (크기를 맞춘 것)
+	 * @param { Matrix4 } viewProjectionMatrix - 투영 x 보기.
+	 * @param { Array<number> | null } renderOrigin - 카메라 상대 렌더링의 렌더 원점. (아니면 null)
+	 * @private
+	 */
+	beginViewDepthPass(depthTarget, viewProjectionMatrix, renderOrigin) {
+		this.saveState();
+		this.applyRenderOrigin(renderOrigin);
+		const elements = viewProjectionMatrix.getElements();
+		this.#viewProjectionElements.set(elements);
+		this.#frustumPlanes = extractFrustumPlanes(viewProjectionMatrix);
+		this.#isShadowPass = true;
+		this.#isFrameMirrored = readFrameCamera(elements).isMirrored;
+		this.#frameSerial += 1;
+		this.forgetAllUniformValues();
+		depthTarget.beginRender();
+		this.applyShadowPassState();
+	}
+
+	//==============================================================================
+	// 프레임 안에서 그리는 자리를 화면에서 옮기기. (다음 그리기부터 releaseClipShift 까지, 깊이는 그대로)
+	//==============================================================================
+	/**
+	 * @param { number } x - 오른쪽으로 옮길 몫. (뷰포트 너비가 2)
+	 * @param { number } y - 위쪽으로 옮길 몫. (뷰포트 높이가 2)
+	 * @private
+	 */
+	applyClipShift(x, y) {
+		const elements = this.#viewProjectionElements;
+		this.#unshiftedViewProjectionElements.set(elements);
+		for (let columnIndex = 0; columnIndex < 4; ++columnIndex) {
+			const clipW = elements[columnIndex * 4 + 3];
+			elements[columnIndex * 4] += clipW * x;
+			elements[columnIndex * 4 + 1] += clipW * y;
+		}
+		this.markFrameChanged();
+	}
+
+	//==============================================================================
+	// 옮긴 자리 돌리기.
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	releaseClipShift() {
+		this.#viewProjectionElements.set(this.#unshiftedViewProjectionElements);
+		this.markFrameChanged();
 	}
 
 	//==============================================================================
