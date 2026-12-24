@@ -43678,6 +43678,7 @@ var FRAME_RING_LATENCY = 8;
 var ZERO_RENDER_ORIGIN = System111.Object.freeze([0, 0, 0]);
 var ATTRIBUTE_LOCATIONS_3D = System111.Object.freeze({ vertexPosition: 0, vertexNormal: 1, vertexColor: 2, vertexMaterial: 3, vertexDetail: 4, vertexJoints: 5, vertexWeights: 6, instanceMatrix0: 7, instanceMatrix1: 8, instanceMatrix2: 9, instanceMatrix3: 10, instanceTint: 11, vertexUv: 12 });
 var DEFAULT_INSTANCE_FLOAT_COUNT = 20;
+var OUTLINE_COLOR_VERTEX_ARRAY_LIMIT = 64;
 var TOON_MAXIMUM_INSTANCE_ATTRIBUTES = 3;
 var TOON_FIRST_INSTANCE_ATTRIBUTE_LOCATION = 13;
 var TOON_INSTANCE_MATRIX_NAME = "instanceMatrix";
@@ -44150,6 +44151,52 @@ function readMorphExtent(morphTargets) {
   return extent;
 }
 __name(readMorphExtent, "readMorphExtent");
+function packOutlineColors(outlineColorData, vertexCount) {
+  const floatCount = vertexCount * 3;
+  const isRunStart = __name((offset) => {
+    return offset === 0 || outlineColorData[offset] !== outlineColorData[offset - 3] || outlineColorData[offset + 1] !== outlineColorData[offset - 2] || outlineColorData[offset + 2] !== outlineColorData[offset - 1];
+  }, "isRunStart");
+  let runCount = 0;
+  for (let offset = 0; offset < floatCount; offset += 3) {
+    runCount += isRunStart(offset) ? 1 : 0;
+  }
+  if (runCount * 4 >= floatCount) {
+    return { vertexCount, colors: outlineColorData.slice(0, floatCount), vertexCounts: null };
+  }
+  const colors = new System111.Float32Array(runCount * 3);
+  const vertexCounts = new System111.Uint32Array(runCount);
+  let runIndex = -1;
+  for (let offset = 0; offset < floatCount; offset += 3) {
+    if (isRunStart(offset)) {
+      ++runIndex;
+      colors[runIndex * 3] = outlineColorData[offset];
+      colors[runIndex * 3 + 1] = outlineColorData[offset + 1];
+      colors[runIndex * 3 + 2] = outlineColorData[offset + 2];
+    }
+    ++vertexCounts[runIndex];
+  }
+  return { vertexCount, colors, vertexCounts };
+}
+__name(packOutlineColors, "packOutlineColors");
+function unpackOutlineColors(outlineColorSource) {
+  const colors = outlineColorSource.colors;
+  const vertexCounts = outlineColorSource.vertexCounts;
+  if (vertexCounts === null) {
+    return colors;
+  }
+  const outlineColorData = new System111.Float32Array(outlineColorSource.vertexCount * 3);
+  let offset = 0;
+  for (let runIndex = 0; runIndex < vertexCounts.length; ++runIndex) {
+    for (let vertexIndex = 0; vertexIndex < vertexCounts[runIndex]; ++vertexIndex) {
+      outlineColorData[offset] = colors[runIndex * 3];
+      outlineColorData[offset + 1] = colors[runIndex * 3 + 1];
+      outlineColorData[offset + 2] = colors[runIndex * 3 + 2];
+      offset += 3;
+    }
+  }
+  return outlineColorData;
+}
+__name(unpackOutlineColors, "unpackOutlineColors");
 function readUvData(uvData, uv1Data, vertexCount) {
   if (uv1Data === null) {
     return uvData.length === vertexCount * 2 ? uvData : uvData.subarray(0, vertexCount * 2);
@@ -45488,7 +45535,7 @@ var Renderer3D = class extends Object2 {
     defaultInstance.set(Matrix4.createIdentity().getElements(), 0);
     defaultInstance.set([1, 1, 1, 1], 16);
     const instanceBuffer = this.createArrayBuffer(defaultInstance, webGL2RenderingContext.DYNAMIC_DRAW);
-    const mesh = { bodyVertexArray: null, bodyIndexCount: arrays.indexData.length, outlineVertexArray: null, outlineIndexCount: 0, instanceBuffer, buffers, isSkinned, hasUv, hasSecondUv, boundingCenter: boundingSphere.center, boundingRadius, vertexBuffer: null, vertexDataCopy: null, skinBuffer: null, uvBuffer: null, bodyIndexBuffer: null, outlineBuffer: null, outlineSkinBuffer: null, outlineColorBuffer: null, outlineDepthBuffer: null, outlineUvBuffer: null, outlineIndexBuffer: null, morph: null, outlineMorph: null, morphTargetNames: [], morphWeights: new System111.Float32Array(0), bodyIndexComponentType: webGL2RenderingContext.UNSIGNED_INT, probeBounds: null };
+    const mesh = { bodyVertexArray: null, bodyIndexCount: arrays.indexData.length, outlineVertexArray: null, outlineIndexCount: 0, instanceBuffer, buffers, isSkinned, hasUv, hasSecondUv, boundingCenter: boundingSphere.center, boundingRadius, vertexBuffer: null, vertexDataCopy: null, skinBuffer: null, uvBuffer: null, bodyIndexBuffer: null, outlineBuffer: null, outlineSkinBuffer: null, outlineColorBuffer: null, outlineColorSource: null, outlineColorVertexArrays: [], outlineDepthBuffer: null, outlineUvBuffer: null, outlineIndexBuffer: null, morph: null, outlineMorph: null, morphTargetNames: [], morphWeights: new System111.Float32Array(0), bodyIndexComponentType: webGL2RenderingContext.UNSIGNED_INT, probeBounds: null };
     mesh.vertexBuffer = this.createArrayBuffer(arrays.vertexData, webGL2RenderingContext.STATIC_DRAW);
     buffers.push(mesh.vertexBuffer);
     if (isSkinned) {
@@ -45520,8 +45567,7 @@ var Renderer3D = class extends Object2 {
       }, "readOutlineData");
       const outlineColorData = readOutlineData(arrays.outlineColorData, 3);
       if (outlineColorData !== null) {
-        mesh.outlineColorBuffer = this.createArrayBuffer(outlineColorData, webGL2RenderingContext.STATIC_DRAW);
-        buffers.push(mesh.outlineColorBuffer);
+        mesh.outlineColorSource = packOutlineColors(outlineColorData, outlineVertexCount);
       }
       const outlineDepthData = readOutlineData(arrays.outlineDepthData, 1);
       if (outlineDepthData !== null) {
@@ -45664,6 +45710,24 @@ var Renderer3D = class extends Object2 {
     attachOutlineData(mesh.outlineUvBuffer, ATTRIBUTE_LOCATIONS_3D.vertexUv, 2);
     webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ELEMENT_ARRAY_BUFFER, mesh.outlineIndexBuffer);
   }
+  applyOutlineColor(mesh, vertexArray) {
+    const webGL2RenderingContext = this.getWebGL2RenderingContext();
+    if (mesh.outlineColorSource !== void 0 && mesh.outlineColorSource !== null) {
+      mesh.outlineColorBuffer = this.createArrayBuffer(unpackOutlineColors(mesh.outlineColorSource), webGL2RenderingContext.STATIC_DRAW);
+      mesh.buffers.push(mesh.outlineColorBuffer);
+      mesh.outlineColorSource = null;
+    }
+    if (mesh.outlineColorBuffer === void 0 || mesh.outlineColorBuffer === null || mesh.outlineColorVertexArrays.includes(vertexArray)) {
+      return;
+    }
+    webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, mesh.outlineColorBuffer);
+    webGL2RenderingContext.enableVertexAttribArray(ATTRIBUTE_LOCATIONS_3D.vertexColor);
+    webGL2RenderingContext.vertexAttribPointer(ATTRIBUTE_LOCATIONS_3D.vertexColor, 3, webGL2RenderingContext.FLOAT, false, 12, 0);
+    if (mesh.outlineColorVertexArrays.length >= OUTLINE_COLOR_VERTEX_ARRAY_LIMIT) {
+      mesh.outlineColorVertexArrays.length = 0;
+    }
+    mesh.outlineColorVertexArrays.push(vertexArray);
+  }
   attachSkinAttributes(skinBuffer) {
     attachSkinAttributes(this.getWebGL2RenderingContext(), skinBuffer);
   }
@@ -45733,6 +45797,7 @@ var Renderer3D = class extends Object2 {
     mesh.morph = null;
     mesh.outlineMorph = null;
     mesh.vertexDataCopy = null;
+    mesh.outlineColorSource = null;
   }
 };
 function applyEngineFrameTime(renderer) {
@@ -45879,7 +45944,7 @@ function readVertexColors(meshDescription) {
 }
 __name(readVertexColors, "readVertexColors");
 function createDrawableMesh(drawable, constantAttributeBuffer, uvComponentCount, probeBounds) {
-  return { bodyVertexArray: drawable.vertexArray, bodyIndexCount: drawable.isIndexed ? drawable.indexCount : drawable.vertexCount, outlineVertexArray: null, outlineIndexCount: 0, instanceBuffer: constantAttributeBuffer, buffers: [], isSkinned: true, hasUv: uvComponentCount > 0, hasSecondUv: uvComponentCount === 4, hasVertexColor: readVertexColors(drawable.meshDescription) !== null, isPoseMirrored: false, boundingCenter: [0, 0, 0], boundingRadius: 0, vertexBuffer: null, vertexDataCopy: null, skinBuffer: null, uvBuffer: null, bodyIndexBuffer: drawable.indexBuffer, outlineBuffer: null, outlineSkinBuffer: null, outlineColorBuffer: null, outlineDepthBuffer: null, outlineUvBuffer: null, outlineIndexBuffer: null, morph: null, outlineMorph: null, morphTargetNames: [], morphWeights: drawable.morphWeights, bodyIndexComponentType: drawable.isIndexed ? drawable.indexComponentType : 0, probeBounds };
+  return { bodyVertexArray: drawable.vertexArray, bodyIndexCount: drawable.isIndexed ? drawable.indexCount : drawable.vertexCount, outlineVertexArray: null, outlineIndexCount: 0, instanceBuffer: constantAttributeBuffer, buffers: [], isSkinned: true, hasUv: uvComponentCount > 0, hasSecondUv: uvComponentCount === 4, hasVertexColor: readVertexColors(drawable.meshDescription) !== null, isPoseMirrored: false, boundingCenter: [0, 0, 0], boundingRadius: 0, vertexBuffer: null, vertexDataCopy: null, skinBuffer: null, uvBuffer: null, bodyIndexBuffer: drawable.indexBuffer, outlineBuffer: null, outlineSkinBuffer: null, outlineColorBuffer: null, outlineColorSource: null, outlineColorVertexArrays: [], outlineDepthBuffer: null, outlineUvBuffer: null, outlineIndexBuffer: null, morph: null, outlineMorph: null, morphTargetNames: [], morphWeights: drawable.morphWeights, bodyIndexComponentType: drawable.isIndexed ? drawable.indexComponentType : 0, probeBounds };
 }
 __name(createDrawableMesh, "createDrawableMesh");
 function syncDrawableMesh(drawable) {
@@ -57999,8 +58064,9 @@ var ToonRenderer = class extends Renderer3D {
       if ((outlineFeatureMask & TOON_OUTLINE_FEATURE_COLOR_TEXTURE) !== 0) {
         this.bindTextureUnit(OUTLINE_COLOR_TEXTURE_UNIT, state[DRAW_STATE_OUTLINE_COLOR_TEXTURE]);
       }
-      const isOutlineColorDefaulted = (outlineFeatureMask & TOON_OUTLINE_FEATURE_BASE_COLOR) !== 0 && (mesh.outlineColorBuffer === void 0 || mesh.outlineColorBuffer === null);
-      if ((outlineFeatureMask & TOON_OUTLINE_FEATURE_BASE_COLOR) !== 0) {
+      const isBaseColorBlended = (outlineFeatureMask & TOON_OUTLINE_FEATURE_BASE_COLOR) !== 0;
+      const isOutlineColorDefaulted = isBaseColorBlended && (mesh.outlineColorBuffer === void 0 || mesh.outlineColorBuffer === null) && (mesh.outlineColorSource === void 0 || mesh.outlineColorSource === null);
+      if (isBaseColorBlended) {
         this.bindTextureUnit(BASE_COLOR_TEXTURE_UNIT, state[DRAW_STATE_BASE_COLOR_TEXTURE]);
       }
       if (isOutlineColorDefaulted) {
@@ -58012,6 +58078,9 @@ var ToonRenderer = class extends Renderer3D {
       }
       this.applyCullFace(webGL2RenderingContext.FRONT);
       this.applyVertexArray(outlineVertexArray);
+      if (isBaseColorBlended) {
+        this.applyOutlineColor(mesh, outlineVertexArray);
+      }
       const appliedRenderState2 = this.applyDrawStateRenderState(state);
       this.drawElementRange(outlineIndexStart, outlineIndexCount, instanceCount, webGL2RenderingContext.UNSIGNED_INT);
       this.releaseDrawRenderState(appliedRenderState2);
