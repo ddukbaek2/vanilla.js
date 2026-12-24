@@ -164,7 +164,7 @@ export class ToonLightSet {
 	// 해와 바탕빛 설정. (해가 비추는 방향, 해의 색, 하늘색, 땅색, 모두 선형)
 	//==============================================================================
 	/**
-	 * @param { Array<number> } sunDirection - 빛이 나아가는 쪽. [x, y, z]
+	 * @param { Array<number> | Vector3 } sunDirection - 빛이 나아가는 쪽. ([x, y, z] 나 Vector3)
 	 * @param { Array<number> } sunColor - 해의 선형 색과 세기. [r, g, b]
 	 * @param { Array<number> } skyColor - 위를 보는 면의 바탕빛. [r, g, b]
 	 * @param { Array<number> } groundColor - 아래를 보는 면의 바탕빛. [r, g, b]
@@ -177,7 +177,7 @@ export class ToonLightSet {
 	// 해가 비추는 방향 설정. (빛이 나아가는 쪽, 면에서 해 쪽 방향이면 부호를 뒤집어 준다)
 	//==============================================================================
 	/**
-	 * @param { Array<number> } sunDirection - [x, y, z]
+	 * @param { Array<number> | Vector3 } sunDirection - [x, y, z] 나 Vector3. (SkinnedModelRenderer.setSunDirection(x, y, z)은 반대로 면에서 해 쪽이라 부호를 뒤집는다)
 	 */
 	setSunDirection(sunDirection) {
 		this.#lightEnvironment.setSunDirection(sunDirection);
@@ -227,7 +227,7 @@ export class ToonLightSet {
 	// 채움 빛 설정. (빛이 나아가는 방향과 선형 색, 색이 0 이면 없음, 그림자를 받지 않음)
 	//==============================================================================
 	/**
-	 * @param { Array<number> } fillDirection - 빛이 나아가는 쪽. [x, y, z]
+	 * @param { Array<number> | Vector3 } fillDirection - 빛이 나아가는 쪽. ([x, y, z] 나 Vector3)
 	 * @param { Array<number> } fillColor - 선형 [r, g, b].
 	 */
 	setFillLight(fillDirection, fillColor) {

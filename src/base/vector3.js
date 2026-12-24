@@ -419,6 +419,46 @@ export class Vector3 extends Object {
 	}
 
 	//==============================================================================
+	// [x, y, z] 배열로. (빛 방향이나 월드 자리를 배열로 받는 3D 함수에 넘길 때)
+	//==============================================================================
+	/**
+	 * @returns { Array<number> } 새 배열 [x, y, z].
+	 */
+	toArray() {
+		return [this.x, this.y, this.z];
+	}
+
+	//==============================================================================
+	// 값에서 벡터 꺼내기. (정적, 자리와 방향을 벡터와 배열 둘 다로 받는 함수가 쓴다)
+	//==============================================================================
+	/**
+	 * @param { Vector3 | Array<number> } value 벡터나 [x, y, z] 배열.
+	 * @returns { Vector3 } Vector3 면 그것, 배열이면 새 벡터. (둘 다 아니거나 수 셋이 없는 배열이면 오류를 던진다)
+	 * @example <caption>장면 빛의 방향(배열)을 벡터로, 벡터를 배열로</caption>
+	 * import { LightEnvironment, Vector3 } from "./build/vanilla.js";
+	 *
+	 * const lightEnvironment = new LightEnvironment();
+	 * lightEnvironment.setSunDirection([-0.4, -1, -0.3]);
+	 * const sunDirection = Vector3.from(lightEnvironment.getSunDirection());
+	 * console.log(sunDirection.y, sunDirection.toArray().join(", "));
+	 * console.log(Vector3.from(sunDirection) === sunDirection);
+	 */
+	static from(value) {
+		if (value instanceof Vector3) {
+			return value;
+		}
+		if (value !== null && typeof value === "object") {
+			if (typeof value[0] === "number" && typeof value[1] === "number" && typeof value[2] === "number") {
+				return Vector3.create(value[0], value[1], value[2]);
+			}
+			if ("x" in value && "y" in value && "z" in value) {
+				return Vector3.create(value.x, value.y, value.z);
+			}
+		}
+		throw new System.TypeError("Vector3: expected a Vector3 or an [x, y, z] array.");
+	}
+
+	//==============================================================================
 	// 생성. (정적)
 	//==============================================================================
 	/**

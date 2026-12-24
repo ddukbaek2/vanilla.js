@@ -3,6 +3,7 @@
 //==============================================================================
 const System = globalThis;
 import { Object } from "../base/object.js";
+import { Vector3 } from "../base/vector3.js";
 import { ColorSpace, readEngineColorSpace } from "../core/graphic/colorspace.js";
 import { LightBakeMode } from "./lightenvironment.js";
 import { CullMode } from "./materialbase.js";
@@ -292,8 +293,8 @@ export class LightBakeScene extends Object {
 			this.#lightProbes = null;
 			return;
 		}
-		const spacing = System.Array.isArray(lightProbes.spacing) ? lightProbes.spacing.slice() : [lightProbes.spacing, lightProbes.spacing, lightProbes.spacing];
-		this.#lightProbes = { minimum: lightProbes.minimum.slice(), maximum: lightProbes.maximum.slice(), spacing: spacing, blockedThreshold: lightProbes.blockedThreshold !== undefined ? lightProbes.blockedThreshold : 0.25 };
+		const spacing = typeof lightProbes.spacing === "number" ? [lightProbes.spacing, lightProbes.spacing, lightProbes.spacing] : Vector3.from(lightProbes.spacing).toArray();
+		this.#lightProbes = { minimum: Vector3.from(lightProbes.minimum).toArray(), maximum: Vector3.from(lightProbes.maximum).toArray(), spacing: spacing, blockedThreshold: lightProbes.blockedThreshold !== undefined ? lightProbes.blockedThreshold : 0.25 };
 	}
 
 	//==============================================================================

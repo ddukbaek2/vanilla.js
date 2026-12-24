@@ -3,6 +3,7 @@
 //==============================================================================
 const System = globalThis;
 import { Object } from "../base/object.js";
+import { Vector3 } from "../base/vector3.js";
 import { ShaderProgram } from "../core/graphic/shaderprogram.js";
 import { SkinnedModel, MORPH_TARGET_MAXIMUM } from "./skinnedmodel.js";
 import { JOINT_BLOCK_GLSL, JointBlockBuffer, MORPH_WEIGHT_VECTOR_COUNT } from "./jointblock.js";
@@ -620,10 +621,10 @@ export class SkinnedModelRenderer extends Object {
 	// 프로브를 고를 월드 자리 정하기. (다음 draw 부터, 여러 모델로 나뉜 캐릭터가 같은 프로브를 받게, 유니티 Anchor Override)
 	//==============================================================================
 	/**
-	 * @param { Array<number> | null } probeAnchor - [x, y, z] 월드. (null 이면 모델의 뼈들을 두르는 구, 처음 값)
+	 * @param { Array<number> | Vector3 | null } probeAnchor - 월드 자리. ([x, y, z] 나 Vector3, null 이면 모델의 뼈들을 두르는 구, 처음 값)
 	 */
 	setProbeAnchor(probeAnchor) {
-		this.#probeAnchor = probeAnchor !== null ? [probeAnchor[0], probeAnchor[1], probeAnchor[2]] : null;
+		this.#probeAnchor = probeAnchor !== null ? Vector3.from(probeAnchor).toArray() : null;
 	}
 
 	//==============================================================================
@@ -1570,7 +1571,9 @@ export class SkinnedModelRenderer extends Object {
 	}
 
 	//==============================================================================
-	// 태양 방향 설정.
+	// 태양 방향 설정. (면에서 해 쪽)
+	// - 이름이 같은 LightEnvironment, ToonRenderer, ToonLightSet, ProceduralSky 의 setSunDirection([x, y, z])은 반대로 빛이 나아가는 쪽을 받는다.
+	//   바꾸는 법: skinnedModelRenderer.setSunDirection(-x, -y, -z) 와 lightEnvironment.setSunDirection([x, y, z]) 가 같은 해다.
 	//==============================================================================
 	/**
 	 * @param { number } x 표면에서 태양을 향하는 방향 X. (셰이더가 정규화한다, 기본 (0, 1, 0))

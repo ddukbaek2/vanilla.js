@@ -2,6 +2,7 @@
 // 포함 모듈 목록.
 //==============================================================================
 const System = globalThis;
+import { Vector3 } from "../base/vector3.js";
 
 
 //==============================================================================
@@ -127,13 +128,16 @@ export class ProceduralSky {
 
 	//==============================================================================
 	// 해가 비추는 방향 설정. (빛이 나아가는 쪽, 부르면 장면 빛의 해를 따르지 않는다)
+	// - 이름이 같은 SkinnedModelRenderer.setSunDirection(x, y, z)은 반대로 면에서 해 쪽을 받는다.
+	//   바꾸는 법: sky.setSunDirection([-x, -y, -z]) 와 skinnedModelRenderer.setSunDirection(x, y, z) 가 같은 해다.
 	//==============================================================================
 	/**
-	 * @param { Array<number> } sunDirection - [x, y, z]. (길이는 1 로 맞춘다)
+	 * @param { Array<number> | Vector3 } sunDirection - [x, y, z] 나 Vector3. (길이는 1 로 맞춘다)
 	 */
 	setSunDirection(sunDirection) {
+		const direction = Vector3.from(sunDirection).toArray();
 		this.#isSunFollowing = false;
-		this.applySunDirection(sunDirection);
+		this.applySunDirection(direction);
 	}
 
 	//==============================================================================
@@ -329,7 +333,7 @@ export class ProceduralSky {
 	// 그 방향의 하늘 색 읽기. (셰이더 readProceduralSky 와 같은 셈)
 	//==============================================================================
 	/**
-	 * @param { Array<number> } direction - 단위 방향. [x, y, z]
+	 * @param { Array<number> | Vector3 } direction - 단위 방향. ([x, y, z] 나 Vector3)
 	 * @param { boolean } [isSunDiscIncluded] - 해 원반을 넣을지. (기본 false, 환경광과 반사의 재료와 같은 색)
 	 * @returns { Array<number> } 선형 [r, g, b].
 	 * @example <caption>안개 색을 하늘 지평선에 맞추기</caption>
@@ -342,6 +346,9 @@ export class ProceduralSky {
 	 * }
 	 */
 	readRadiance(direction, isSunDiscIncluded = false) {
+		if (direction instanceof Vector3) {
+			direction = direction.toArray();
+		}
 		const toSun = [-this.#sunDirection[0], -this.#sunDirection[1], -this.#sunDirection[2]];
 		const day = 0.015 + 0.985 * readSmoothStep(-0.16, 0.14, toSun[1]);
 		const low = 1 - readSmoothStep(0.02, 0.38, toSun[1]);

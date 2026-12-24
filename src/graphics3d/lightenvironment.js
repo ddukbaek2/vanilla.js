@@ -6,6 +6,7 @@ import { IndirectMode } from "./shader.js";
 import { readPointLightShadowNear } from "./shadowmap.js";
 import { rotateIrradianceVectors } from "./sphericalharmonics.js";
 import { QualityItem, readEngineQualitySettings } from "../core/qualitysettings.js";
+import { Vector3 } from "../base/vector3.js";
 
 
 /**
@@ -247,7 +248,7 @@ export class LightEnvironment {
 	// 해와 바탕빛 설정. (해가 비추는 방향, 해의 색, 하늘색, 땅색, 모두 선형)
 	//==============================================================================
 	/**
-	 * @param { Array<number> } sunDirection - 빛이 나아가는 쪽. [x, y, z]
+	 * @param { Array<number> | Vector3 } sunDirection - 빛이 나아가는 쪽. ([x, y, z] 나 Vector3)
 	 * @param { Array<number> } sunColor - 해의 선형 색과 세기. [r, g, b]
 	 * @param { Array<number> } skyColor - 위를 보는 면의 바탕빛. [r, g, b]
 	 * @param { Array<number> } groundColor - 아래를 보는 면의 바탕빛. [r, g, b]
@@ -258,7 +259,7 @@ export class LightEnvironment {
 	 * console.log(lightEnvironment.getSunColor(), lightEnvironment.getSkyColor(), lightEnvironment.getGroundColor());
 	 */
 	setLight(sunDirection, sunColor, skyColor, groundColor) {
-		this.#sunDirection = sunDirection.slice();
+		this.#sunDirection = Vector3.from(sunDirection).toArray();
 		this.#sunColor = sunColor.slice();
 		this.#skyColor = skyColor.slice();
 		this.#groundColor = groundColor.slice();
@@ -267,12 +268,14 @@ export class LightEnvironment {
 
 	//==============================================================================
 	// 해가 비추는 방향 설정. (빛이 나아가는 쪽, 면에서 해 쪽 방향이면 부호를 뒤집어 준다)
+	// - 이름이 같은 SkinnedModelRenderer.setSunDirection(x, y, z)은 반대로 면에서 해 쪽을 받는다.
+	//   바꾸는 법: lightEnvironment.setSunDirection([-x, -y, -z]) 와 skinnedModelRenderer.setSunDirection(x, y, z) 가 같은 해다.
 	//==============================================================================
 	/**
-	 * @param { Array<number> } sunDirection - [x, y, z]
+	 * @param { Array<number> | Vector3 } sunDirection - [x, y, z] 나 Vector3.
 	 */
 	setSunDirection(sunDirection) {
-		this.#sunDirection = sunDirection.slice();
+		this.#sunDirection = Vector3.from(sunDirection).toArray();
 		this.markChanged();
 	}
 
@@ -320,11 +323,11 @@ export class LightEnvironment {
 	// 채움 빛 설정. (빛이 나아가는 방향과 선형 색, 색이 0 이면 없음, 그림자를 받지 않음)
 	//==============================================================================
 	/**
-	 * @param { Array<number> } fillDirection - 빛이 나아가는 쪽. [x, y, z]
+	 * @param { Array<number> | Vector3 } fillDirection - 빛이 나아가는 쪽. ([x, y, z] 나 Vector3)
 	 * @param { Array<number> } fillColor - 선형 [r, g, b].
 	 */
 	setFillLight(fillDirection, fillColor) {
-		this.#fillDirection = normalizeDirection(fillDirection);
+		this.#fillDirection = normalizeDirection(Vector3.from(fillDirection).toArray());
 		this.#fillColor = fillColor.slice();
 		this.markChanged();
 	}
@@ -360,14 +363,14 @@ export class LightEnvironment {
 	setPointLights(pointLights) {
 		this.#pointLights = pointLights.slice(0, LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS).map((pointLight) => {
 			return {
-				position: pointLight.position.slice(),
+				position: Vector3.from(pointLight.position).toArray(),
 				color: pointLight.color !== undefined ? pointLight.color.slice() : [1, 1, 1],
 				intensity: pointLight.intensity !== undefined ? pointLight.intensity : 1,
 				range: pointLight.range !== undefined ? System.Math.max(0, pointLight.range) : 0,
 				decay: pointLight.decay !== undefined ? System.Math.max(0, pointLight.decay) : 2,
 				rangeExponent: pointLight.rangeExponent !== undefined ? System.Math.max(0.0001, pointLight.rangeExponent) : 4,
 				wrap: pointLight.wrap !== undefined ? System.Math.max(0, pointLight.wrap) : 0,
-				direction: pointLight.direction !== undefined && pointLight.direction !== null ? normalizeDirection(pointLight.direction) : null,
+				direction: pointLight.direction !== undefined && pointLight.direction !== null ? normalizeDirection(Vector3.from(pointLight.direction).toArray()) : null,
 				bakeMode: pointLight.bakeMode !== undefined ? pointLight.bakeMode : LightBakeMode.realtime,
 				innerConeAngle: pointLight.innerConeAngle !== undefined ? System.Math.max(0, pointLight.innerConeAngle) : 0,
 				outerConeAngle: pointLight.outerConeAngle !== undefined ? System.Math.max(0.0001, pointLight.outerConeAngle) : System.Math.PI / 4,

@@ -1524,10 +1524,10 @@ export class DrawQueue3D {
 	 * @param { object } [options] - 모형 전체에 거는 addMesh 의 꼴. (jointMatrices 와 morphWeights 는 모형의 것이라 읽지 않는다)
 	 * @param { Array<{ drawable: (number | string), options: object }> } [drawableOptionsList] - 드로어블마다의 꼴. (기본 없음)
 	 * @example <caption>스킨 모형을 툰 땅과 같은 빛과 그림자와 바깥선으로 그리기</caption>
-	 * import { ToonRenderer, DrawQueue3D, ScreenOutline, MeshBuilder, createBoxGeometry, ShadowMap, SkinnedModel, SkinnedModelRenderer, ToonMaterial, Camera3D, Matrix4, Vector3 } from "./vanilla.js";
+	 * import { ToonRenderer, DrawQueue3D, ScreenOutline, MeshBuilder, createBoxGeometry, ShadowMap, SkinnedModel, ToonMaterial, Camera3D, Matrix4, Vector3 } from "./vanilla.js";
 	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
 	 * const renderer = new ToonRenderer(webGL2RenderingContext);
-	 * const skinnedModel = await SkinnedModel.loadFromUrl(webGL2RenderingContext, "examples/ancientmountain/assets/fox.glb", new SkinnedModelRenderer(webGL2RenderingContext));
+	 * const skinnedModel = await SkinnedModel.loadFromUrl(webGL2RenderingContext, "examples/ancientmountain/assets/fox.glb");
 	 * const secondModel = skinnedModel.createInstance();
 	 * const groundBuilder = new MeshBuilder();
 	 * groundBuilder.addPart(createBoxGeometry(400, 2, 400), Matrix4.createTranslation(0, -1, 0), "#a0b0a0", { hasOutline: false });

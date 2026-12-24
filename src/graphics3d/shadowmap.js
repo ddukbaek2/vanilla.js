@@ -867,8 +867,8 @@ export class ShadowMap extends Object {
 	// - 깊이를 그리기(DrawQueue3D.drawShadows, Renderer3D.beginShadowPass, beginRender) 전에 부른다.
 	//==============================================================================
 	/**
-	 * @param { Vector3 } focusPosition 그림자를 덮을 가운데 월드 자리.
-	 * @param { Vector3 } lightDirection 빛이 나아가는 방향.
+	 * @param { Vector3 | Array<number> } focusPosition 그림자를 덮을 가운데 월드 자리. (Vector3 나 [x, y, z])
+	 * @param { Vector3 | Array<number> } lightDirection 빛이 나아가는 방향. (Vector3 나 [x, y, z], LightEnvironment.getSunDirection 의 값을 그대로 넘긴다)
 	 * @param { number } extent 초점 기준 절반 커버 범위.
 	 * @param { number } nearDistance 광원 직교 투영의 가까운 거리. (월드 단위)
 	 * @param { number } farDistance 광원 직교 투영의 먼 거리. (월드 단위, 광원 눈은 초점에서 빛 반대쪽으로 (가까운 거리 + 먼 거리) / 2 만큼 떨어진다)
@@ -887,6 +887,7 @@ export class ShadowMap extends Object {
 	 * shadowMap.destroy();
 	 */
 	updateLightMatrix(focusPosition, lightDirection, extent, nearDistance, farDistance) {
+		focusPosition = Vector3.from(focusPosition);
 		const eyeDistance = (nearDistance + farDistance) * 0.5;
 
 		// 초점 끊어 옮기기. (focusStep > 0 일 때만, 초점을 월드 칸의 배수로 옮겨 칸 안에서는 행렬을 그대로 둔다. 어긋남은 축마다 칸의 절반이라 빛 공간으로는 칸의 0.87 배 안, 덮는 너비와 깊이에 칸만큼 여유)
@@ -900,7 +901,7 @@ export class ShadowMap extends Object {
 			farDistance += focusStep;
 			nearDistance = System.Math.max(nearDistance - focusStep, nearDistance * 0.1);
 		}
-		const lightMatrix = createDirectionalLightMatrix(focusPosition, lightDirection, eyeDistance, extent, nearDistance, farDistance, this.getResolution());
+		const lightMatrix = createDirectionalLightMatrix(focusPosition, Vector3.from(lightDirection), eyeDistance, extent, nearDistance, farDistance, this.getResolution());
 		this.#lightViewProjectionMatrix = lightMatrix.lightViewProjectionMatrix;
 		this.#lightBasis = lightMatrix.lightBasis;
 		if (!this.#receivedLight.isDrawn) {
@@ -914,8 +915,8 @@ export class ShadowMap extends Object {
 	// - 캐릭터 둘레에 저절로 맞추려면 fitCharacterLightMatrix 를 쓴다.
 	//==============================================================================
 	/**
-	 * @param { Vector3 } focusPosition - 덮을 가운데 월드 자리. (캐릭터의 가운데)
-	 * @param { Vector3 } lightDirection - 빛이 나아가는 방향.
+	 * @param { Vector3 | Array<number> } focusPosition - 덮을 가운데 월드 자리. (캐릭터의 가운데, Vector3 나 [x, y, z])
+	 * @param { Vector3 | Array<number> } lightDirection - 빛이 나아가는 방향. (Vector3 나 [x, y, z])
 	 * @param { number } extent - 초점 기준 절반 커버 범위. (작을수록 텍셀이 촘촘하다)
 	 * @param { number } nearDistance - 광원 직교 투영의 가까운 거리. (월드 단위)
 	 * @param { number } farDistance - 광원 직교 투영의 먼 거리. (월드 단위, 광원 눈은 초점에서 빛 반대쪽으로 (가까운 거리 + 먼 거리) / 2 만큼 떨어진다)
@@ -933,7 +934,7 @@ export class ShadowMap extends Object {
 	 */
 	updateCharacterLightMatrix(focusPosition, lightDirection, extent, nearDistance, farDistance) {
 		const resolution = this.#characterResolution > 0 ? this.#characterResolution : DEFAULT_CHARACTER_SHADOW_RESOLUTION;
-		const lightMatrix = createDirectionalLightMatrix(focusPosition, lightDirection, (nearDistance + farDistance) * 0.5, extent, nearDistance, farDistance, resolution);
+		const lightMatrix = createDirectionalLightMatrix(Vector3.from(focusPosition), Vector3.from(lightDirection), (nearDistance + farDistance) * 0.5, extent, nearDistance, farDistance, resolution);
 		this.#characterLightViewProjectionMatrix = lightMatrix.lightViewProjectionMatrix;
 		this.#characterLightBasis = lightMatrix.lightBasis;
 		if (!this.#receivedCharacterLight.isDrawn) {
@@ -949,8 +950,8 @@ export class ShadowMap extends Object {
 	// - 이 판을 받는 렌더러는 다시 걸지 않아도 된다. 옮긴 칸에 깊이를 그린 다음 프레임부터 스스로 따라간다. (updateLightMatrix 와 같다)
 	//==============================================================================
 	/**
-	 * @param { Array<object> } boundsList - 덮을 구 목록. ({ center [x, y, z] 월드 자리, radius 반지름 }, 비었으면 아무것도 하지 않는다)
-	 * @param { Vector3 } lightDirection - 빛이 나아가는 방향.
+	 * @param { Array<object> } boundsList - 덮을 구 목록. ({ center 월드 자리([x, y, z] 나 Vector3), radius 반지름 }, 비었으면 아무것도 하지 않는다)
+	 * @param { Vector3 | Array<number> } lightDirection - 빛이 나아가는 방향. (Vector3 나 [x, y, z])
 	 * @param { number } [margin] - 반지름에 더할 여유의 비율. (0 이상, 기본 0.1 은 한 할)
 	 * @example <caption>주인공과 상대를 같이 덮기</caption>
 	 * import { ShadowMap, Vector3 } from "./vanilla.js";
@@ -968,7 +969,9 @@ export class ShadowMap extends Object {
 		if (boundsList.length === 0) {
 			return;
 		}
-		const sphere = readEnclosingSphere(boundsList);
+		const sphere = readEnclosingSphere(boundsList.map((bounds) => {
+			return { center: Vector3.from(bounds.center).toArray(), radius: bounds.radius };
+		}));
 		const extent = sphere.radius * (1 + System.Math.max(0, margin));
 		const nearDistance = extent * 0.1;
 		this.updateCharacterLightMatrix(Vector3.create(sphere.center[0], sphere.center[1], sphere.center[2]), lightDirection, extent, nearDistance, nearDistance + extent * 2 * CHARACTER_SHADOW_DEPTH_SCALE);

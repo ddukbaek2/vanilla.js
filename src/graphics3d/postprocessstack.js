@@ -7,6 +7,7 @@ import { BloomEffect } from "./bloomeffect.js";
 import { MultiLevelBloomEffect } from "./multilevelbloomeffect.js";
 import { FullscreenPass } from "../core/fullscreenpass.js";
 import { Matrix4 } from "../base/matrix4.js";
+import { Vector3 } from "../base/vector3.js";
 import { SCREEN_OUTLINE_MAXIMUM_LINE_ID, ScreenOutline } from "./screenoutline.js";
 import { readColorSpace, readEngineColorSpace, addColorSpaceDefine } from "../core/graphic/colorspace.js";
 import { FrameProfiler } from "../core/graphic/frameprofiler.js";
@@ -2767,7 +2768,7 @@ export class PostProcessStack {
 	// - 카메라가 움직이면 프레임마다 다시 준다. 아무것도 그리지 않은 바탕은 먼 면의 자리로 셈한다.
 	//==============================================================================
 	/**
-	 * @param { Array<number> } center [x, y, z]
+	 * @param { Array<number> | Vector3 } center - 밝힌 자리의 가운데. (월드, [x, y, z] 나 Vector3)
 	 * @param { number } innerRadius - 밝기 1 인 수평 반지름. (월드 길이)
 	 * @param { number } outerRadius - 이 밖은 setBrightness 의 밝기인 수평 반지름. (월드 길이)
 	 * @param { Matrix4 } inverseViewProjectionMatrix - 이번 프레임 보기와 투영의 역행렬.
@@ -2784,7 +2785,7 @@ export class PostProcessStack {
 	setLitArea(center, innerRadius, outerRadius, inverseViewProjectionMatrix) {
 		const safeOuterRadius = System.Math.max(0.0001, outerRadius);
 		this.#litArea = {
-			center: [center[0], center[1], center[2]],
+			center: Vector3.from(center).toArray(),
 			innerRadius: System.Math.max(0, System.Math.min(innerRadius, safeOuterRadius)),
 			outerRadius: safeOuterRadius,
 			inverseViewProjectionElements: System.Float32Array.from(inverseViewProjectionMatrix.getElements()),

@@ -4,6 +4,7 @@
 const System = globalThis;
 import { Object } from "../base/object.js";
 import { Matrix4 } from "../base/matrix4.js";
+import { Vector3 } from "../base/vector3.js";
 import { QualityItem, readEngineQualitySettings } from "../core/qualitysettings.js";
 import { CubeMapFilter } from "./cubemapfilter.js";
 import { ProbeCaptureTarget, ProbeCaptureView } from "./probecapture.js";
@@ -68,11 +69,13 @@ function readProbeResolution(resolution) {
 // 상자의 두 구석을 작은 쪽과 큰 쪽으로 맞추기.
 //==============================================================================
 /**
- * @param { Array<number> } first - 한 구석.
- * @param { Array<number> } second - 맞은편 구석.
+ * @param { Array<number> | Vector3 } first - 한 구석.
+ * @param { Array<number> | Vector3 } second - 맞은편 구석.
  * @returns { Array<Array<number>> } [작은 구석, 큰 구석].
  */
 function readOrderedBox(first, second) {
+	first = Vector3.from(first).toArray();
+	second = Vector3.from(second).toArray();
 	return [[0, 1, 2].map((axis) => System.Math.min(first[axis], second[axis])), [0, 1, 2].map((axis) => System.Math.max(first[axis], second[axis]))];
 }
 
@@ -80,7 +83,7 @@ function readOrderedBox(first, second) {
 //==============================================================================
 // 반사 프로브 하나. (장면의 한 자리에서 찍은 둘레, 상자 구역 안의 물체가 비춘다, 유니티 Reflection Probe, 언리얼 Box Reflection Capture 자리)
 // - ReflectionProbeGroup.addProbe 로 짓는다. 값은 setOptions 로 일부만 고친다.
-//   position 찍는 자리, minimum 과 maximum 구역 상자의 두 구석(월드, 축에 나란한 상자),
+//   position 찍는 자리, minimum 과 maximum 구역 상자의 두 구석(월드, 축에 나란한 상자, 자리는 모두 [x, y, z] 나 Vector3),
 //   blendDistance 구역의 끝에서 안쪽으로 옅어지는 거리(기본 1, 0 이면 끝에서 바로 바뀐다),
 //   priority 우선 순위(기본 0, 큰 것이 앞선다, 같으면 작은 상자가 앞선다), intensity 세기(기본 1),
 //   isBoxProjected 상자 투영(기본 true, 비친 모습이 벽에 붙는다), projectionMinimum 과 projectionMaximum 투영할 상자(기본은 구역 상자 그대로),
@@ -153,7 +156,7 @@ export class ReflectionProbe extends Object {
 	setOptions(options) {
 		const previous = this.#options;
 		const next = { ...previous, ...options };
-		next.position = [next.position[0], next.position[1], next.position[2]];
+		next.position = Vector3.from(next.position).toArray();
 		[next.minimum, next.maximum] = readOrderedBox(next.minimum, next.maximum);
 		if (next.projectionMinimum !== null && next.projectionMaximum !== null) {
 			[next.projectionMinimum, next.projectionMaximum] = readOrderedBox(next.projectionMinimum, next.projectionMaximum);

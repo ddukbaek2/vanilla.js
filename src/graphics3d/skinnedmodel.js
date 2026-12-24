@@ -8,7 +8,7 @@ import { Quaternion } from "../base/quaternion.js";
 import { CUBIC_SPLINE_GROUP_COUNT, sampleCubicSpline } from "./cubicspline.js";
 import { FbxLoader } from "./fbxloader.js";
 import { LitMaterial } from "./litmaterial.js";
-import { SkinnedModelAsset } from "./skinnedmodelasset.js";
+import { readContextLossCount, SkinnedModelAsset } from "./skinnedmodelasset.js";
 import { readEngineColorSpace } from "../core/graphic/colorspace.js";
 import { attachConstantAttributes, attachVertexColors, CONSTANT_ATTRIBUTE_BYTE_COUNT, createConstantAttributeBuffer, createDrawableMesh, encodeVertexColors, readJointBounds, readMorphReach, readVertexColors, syncDrawableMesh, writeModelBounds, writePoseBounds } from "./skinnedmodelmesh.js";
 import { ATTRIBUTE_LOCATIONS_3D, readUvData } from "./renderer3d.js";
@@ -83,13 +83,49 @@ export const MORPH_TARGET_MAXIMUM = 96;
 //==============================================================================
 // 전역 변수 목록.
 //==============================================================================
-// 받는 중인 자산. (셰이더 프로그램 → 자산 키 → 첫 모델 프로미스, 같은 파일을 함께 받으면 한 번만 풀고 올린다)
-const pendingAssetLoadTable = new System.Map();
+// 받는 중인 자산. ({ webGL2RenderingContext, assetKey, shaderProgram, promise }, 같은 파일을 함께 받으면 한 번만 풀고 올린다)
+const pendingAssetLoadSet = new System.Set();
 
 
 //==============================================================================
 // 전역 함수 목록.
 //==============================================================================
+//==============================================================================
+// 렌더러가 빌려 주는 셰이더 프로그램 읽기. (렌더러 없이 읽으면 null)
+//==============================================================================
+/**
+ * @param { SkinnedModelRenderer | null } skinnedModelRenderer 읽기 함수가 받은 렌더러.
+ * @returns { ShaderProgram | null } 렌더러의 셰이더 프로그램.
+ */
+function readRendererShaderProgram(skinnedModelRenderer) {
+	return skinnedModelRenderer !== null ? skinnedModelRenderer.getShaderProgram() : null;
+}
+
+//==============================================================================
+// 나눠 쓸 수 있는 받는 중인 자산 찾기. (같은 셰이더 프로그램으로 받는 것이 먼저, 렌더러 없이 받을 때는 어느 렌더러로 받는 것이든, 렌더러로 받을 때는 렌더러 없이 받는 것도)
+//==============================================================================
+/**
+ * @param { WebGL2RenderingContext } webGL2RenderingContext WebGL2 렌더링 컨텍스트.
+ * @param { string } assetKey 정규화한 자산 키.
+ * @param { ShaderProgram | null } shaderProgram 받으려는 셰이더 프로그램. (렌더러 없이 받으면 null)
+ * @returns { Promise<SkinnedModel> | null } 첫 모델 프로미스. (없으면 null)
+ */
+function findPendingAssetLoad(webGL2RenderingContext, assetKey, shaderProgram) {
+	let foundPromise = null;
+	for (const pendingLoad of pendingAssetLoadSet) {
+		if (pendingLoad.assetKey !== assetKey || pendingLoad.webGL2RenderingContext !== webGL2RenderingContext) {
+			continue;
+		}
+		if (pendingLoad.shaderProgram === shaderProgram) {
+			return pendingLoad.promise;
+		}
+		if (foundPromise === null && (shaderProgram === null || pendingLoad.shaderProgram === null)) {
+			foundPromise = pendingLoad.promise;
+		}
+	}
+	return foundPromise;
+}
+
 //==============================================================================
 // 인스턴스 노드 만들기. (원형 노드를 베끼고 포즈 칸은 따로, 이름, 자식, 바인드 값은 나눠 쓴다)
 //==============================================================================
@@ -570,6 +606,8 @@ function checkRequiredExtensions(json) {
 // - 렌더링은 렌더러가 담당한다. (모델은 렌더 기능을 갖지 않는다) 그리는 길은 둘이다.
 //   공통 길: ToonRenderer.drawSkinnedModel 과 DrawQueue3D.addSkinnedModel. 모형 파일의 재질(LitMaterial)이나 드로어블마다 준 재질(LitMaterial, UnlitMaterial, ToonMaterial)로, 다른 모형과 같은 빛, 그림자, 선, 후처리를 받는다. 새로 짓는 화면은 이 길을 쓴다.
 //   전용 길: SkinnedModelRenderer 와 HumanSkinRenderer. 예전 화면을 그대로 내는 렌더러와 사람 피부 렌더러다.
+// - 읽기(loadFromUrl, loadFromBytes, loadFromFbxUrl, loadFromFbxBytes)에는 렌더러가 없어도 된다. 렌더러 없이 읽은 모델도 두 길 모두로 그리고, 화면은 렌더러를 주고 읽은 것과 같다.
+//   렌더러를 주면 그 셰이더 프로그램이 머티리얼의 참조 셰이더가 된다. (LitMaterial.apply 를 인자 없이 부르거나 getShaderProgram 을 읽는 코드가 쓴다)
 // - 경계 구(getBoundingSphere)는 update 나 applyPose 로 셈한 지금 자세의 것이다. 공통 길이 화면 밖을 거르고 점광과 프로브를 고르는 데 쓴다.
 //==============================================================================
 /**
@@ -647,7 +685,7 @@ export class SkinnedModel extends Object {
 	/**
 	 * @constructor
 	 * @param { WebGL2RenderingContext } webGL2RenderingContext WebGL2 렌더링 컨텍스트. (null 이면 GL 업로드를 하지 않는 모델)
-	 * @param { ShaderProgram } shaderProgram 어트리뷰트 위치와 머티리얼에 쓸 셰이더 프로그램. (보통 렌더러의 getShaderProgram, null 이면 업로드하지 않는다)
+	 * @param { ShaderProgram | null } shaderProgram 머티리얼이 참조할 셰이더 프로그램. (렌더러의 getShaderProgram, null 이면 렌더러 없이 올린다)
 	 */
 	constructor(webGL2RenderingContext, shaderProgram) {
 		super();
@@ -673,11 +711,13 @@ export class SkinnedModel extends Object {
 	}
 
 	//==============================================================================
-	// 셰이더 없이 생성. (정적, 해석과 포즈 계산만 하는 모델, uploadMeshesAndMaterials 는 던진다)
-	// - 애니메이션 원본 모델이나 단위 시험처럼 GL 없이 interpretContent / interpretFbxContent 와 update 만 쓴다.
+	// 셰이더 없이 생성. (정적)
+	// - 렌더링 컨텍스트를 주지 않으면 해석과 포즈 계산만 하는 모델이다. 애니메이션 원본 모델이나 단위 시험처럼 GL 없이 interpretContent / interpretFbxContent 와 update 만 쓴다. (uploadMeshesAndMaterials 는 던진다)
+	// - 렌더링 컨텍스트를 주면 parseBinary, parseFbxContent, uploadMeshesAndMaterials 로 렌더러 없이 올린다. 읽은 서술을 고쳐 올릴 때 쓴다.
 	//==============================================================================
 	/**
-	 * @returns { SkinnedModel } GL 과 셰이더가 없는 모델.
+	 * @param { WebGL2RenderingContext | null } [webGL2RenderingContext] 올릴 렌더링 컨텍스트. (기본 null 이면 올리지 않는 모델)
+	 * @returns { SkinnedModel } 셰이더가 없는 모델.
 	 * @example <caption>GL 없이 GLB 를 해석하고 포즈만 셈하기</caption>
 	 * import { SkinnedModel } from "./build/vanilla.js";
 	 *
@@ -691,8 +731,8 @@ export class SkinnedModel extends Object {
 	 * const nodeList = skinnedModel.getNodeList();
 	 * console.log(interpretation.meshDescriptionList.length, nodeList.length);
 	 */
-	static createWithoutShaderProgram() {
-		return new SkinnedModel(null, null);
+	static createWithoutShaderProgram(webGL2RenderingContext = null) {
+		return new SkinnedModel(webGL2RenderingContext, null);
 	}
 
 	//==============================================================================
@@ -701,13 +741,30 @@ export class SkinnedModel extends Object {
 	/**
 	 * @param { WebGL2RenderingContext } webGL2RenderingContext WebGL2 렌더링 컨텍스트.
 	 * @param { string } url GLB 파일 주소.
-	 * @param { SkinnedModelRenderer } skinnedModelRenderer 셰이더 프로그램을 빌려 올 렌더러.
+	 * @param { SkinnedModelRenderer | null } [skinnedModelRenderer] 셰이더 프로그램을 빌려 올 렌더러. (기본 null 이면 렌더러 없이 읽는다, 어느 길로 그려도 화면은 같다)
 	 * @returns { Promise<SkinnedModel> } GL 리소스까지 올린 모델. (응답이 실패하거나 GLB 가 아니면 오류를 던진다)
 	 * - 자산 캐시를 쓴다. 같은 셰이더 프로그램으로 같은 주소(SkinnedModelAsset.normalizeKey)를 이미 받았으면 받지도 풀지도 않고
 	 *   그 자산을 나눠 쓰는 새 인스턴스를 돌려준다. 함께 받는 중이면 끝나기를 기다려 나눠 쓴다.
+	 *   렌더러 없이 읽은 자산과 렌더러를 주고 읽은 자산도 나눠 쓴다. (SkinnedModelAsset.find)
+	 * @example <caption>렌더러 없이 읽어 툰 렌더러로 그리기</caption>
+	 * import { Camera3D, Matrix4, SkinnedModel, ToonRenderer, Vector3 } from "./build/vanilla.js";
+	 *
+	 * const canvas = Object.assign(document.createElement("canvas"), { width: 640, height: 360 });
+	 * const webGL2RenderingContext = canvas.getContext("webgl2");
+	 * const renderer = new ToonRenderer(webGL2RenderingContext);
+	 * const skinnedModel = await SkinnedModel.loadFromUrl(webGL2RenderingContext, "examples/ancientmountain/assets/fox.glb");
+	 * skinnedModel.playAnimation("Walk", 0);
+	 * skinnedModel.update(0.4);
+	 * const camera = new Camera3D();
+	 * camera.setPerspective(Math.PI / 3, 1, 2000);
+	 * camera.setAspectRatio(canvas.width / canvas.height);
+	 * camera.lookAt(Vector3.create(0, 80, 220), Vector3.create(0, 45, 0));
+	 * renderer.beginFrameWithMatrices(camera.getViewMatrix(), camera.getProjectionMatrix());
+	 * renderer.drawSkinnedModel(skinnedModel, Matrix4.createIdentity());
+	 * renderer.endFrame();
 	 */
-	static async loadFromUrl(webGL2RenderingContext, url, skinnedModelRenderer) {
-		const model = await SkinnedModel.#loadCachedAsset(url, skinnedModelRenderer, async () => {
+	static async loadFromUrl(webGL2RenderingContext, url, skinnedModelRenderer = null) {
+		const model = await SkinnedModel.#loadCachedAsset(webGL2RenderingContext, url, readRendererShaderProgram(skinnedModelRenderer), async () => {
 			const response = await System.fetch(url);
 			if (!isResponseSuccess(response, url)) {
 				throw new Error(`SkinnedModel load failed: ${url}`);
@@ -720,44 +777,36 @@ export class SkinnedModel extends Object {
 	}
 
 	//==============================================================================
-	// 자산 캐시를 거쳐 짓기. (캐시에 있으면 인스턴스, 받는 중이면 기다려 인스턴스, 없으면 지어 캐시에 넣는다)
+	// 자산 캐시를 거쳐 짓기. (캐시에 있으면 인스턴스, 받는 중이면 기다려 인스턴스, 없으면 지어 캐시에 넣는다, 렌더러 없이 받으면 shaderProgram 이 null)
 	//==============================================================================
-	static async #loadCachedAsset(url, skinnedModelRenderer, createModel) {
-		const shaderProgram = skinnedModelRenderer.getShaderProgram();
+	static async #loadCachedAsset(webGL2RenderingContext, url, shaderProgram, createModel) {
 		const assetKey = SkinnedModelAsset.normalizeKey(url);
-		const cachedAsset = SkinnedModelAsset.find(assetKey, shaderProgram);
+		const cachedAsset = SkinnedModelAsset.find(assetKey, shaderProgram, webGL2RenderingContext);
 		if (cachedAsset) {
 			return SkinnedModel.createFromAsset(cachedAsset);
 		}
-		let pendingTable = pendingAssetLoadTable.get(shaderProgram);
-		if (!pendingTable) {
-			pendingTable = new System.Map();
-			pendingAssetLoadTable.set(shaderProgram, pendingTable);
-		}
-		const pendingPromise = pendingTable.get(assetKey);
-		if (pendingPromise) {
+		const pendingPromise = findPendingAssetLoad(webGL2RenderingContext, assetKey, shaderProgram);
+		if (pendingPromise !== null) {
 			await pendingPromise;
-			const loadedAsset = SkinnedModelAsset.find(assetKey, shaderProgram);
+			const loadedAsset = SkinnedModelAsset.find(assetKey, shaderProgram, webGL2RenderingContext);
 			if (loadedAsset) {
 				return SkinnedModel.createFromAsset(loadedAsset);
 			}
-			// 기다리는 사이 첫 모델이 지워졌다. (다시 받는다)
-			return SkinnedModel.#loadCachedAsset(url, skinnedModelRenderer, createModel);
+			// 기다리는 사이 첫 모델이 지워졌거나 다른 렌더러가 자산을 가져갔다. (다시 받는다)
+			return SkinnedModel.#loadCachedAsset(webGL2RenderingContext, url, shaderProgram, createModel);
 		}
 		const loadPromise = createModel().then((model) => {
 			SkinnedModelAsset.register(assetKey, model.getAsset());
 			return model;
 		});
-		pendingTable.set(assetKey, loadPromise);
+		const pendingLoad = { webGL2RenderingContext: webGL2RenderingContext, assetKey: assetKey, shaderProgram: shaderProgram, promise: loadPromise };
+		pendingAssetLoadSet.add(pendingLoad);
 		try {
 			const model = await loadPromise;
 			return model;
 		}
 		finally {
-			pendingTable.delete(assetKey);
-			if (pendingTable.size === 0) {
-				pendingAssetLoadTable.delete(shaderProgram);
-			}
+			pendingAssetLoadSet.delete(pendingLoad);
 		}
 	}
 
@@ -797,12 +846,11 @@ export class SkinnedModel extends Object {
 	/**
 	 * @returns { SkinnedModel } 새 인스턴스. (노드는 자산을 올릴 때의 원형에서 베끼고 재생 상태는 처음부터, 올리기 전이면 오류를 던진다)
 	 * @example <caption>여우 하나를 받아 열 마리 띄우기</caption>
-	 * import { SkinnedModel, SkinnedModelRenderer } from "./build/vanilla.js";
+	 * import { SkinnedModel } from "./build/vanilla.js";
 	 *
 	 * const canvas = document.createElement("canvas");
 	 * const webGL2RenderingContext = canvas.getContext("webgl2");
-	 * const skinnedModelRenderer = new SkinnedModelRenderer(webGL2RenderingContext);
-	 * const sourceModel = await SkinnedModel.loadFromUrl(webGL2RenderingContext, "examples/ancientmountain/assets/fox.glb", skinnedModelRenderer);
+	 * const sourceModel = await SkinnedModel.loadFromUrl(webGL2RenderingContext, "examples/ancientmountain/assets/fox.glb");
 	 * const modelList = [sourceModel];
 	 * for (let modelIndex = 1; modelIndex < 10; ++modelIndex) {
 	 * 	const instanceModel = sourceModel.createInstance();
@@ -841,24 +889,22 @@ export class SkinnedModel extends Object {
 	/**
 	 * @param { WebGL2RenderingContext } webGL2RenderingContext WebGL2 렌더링 컨텍스트.
 	 * @param { ArrayBuffer } arrayBuffer GLB 파일 바이트.
-	 * @param { SkinnedModelRenderer } skinnedModelRenderer 셰이더 프로그램을 빌려 올 렌더러.
+	 * @param { SkinnedModelRenderer | null } [skinnedModelRenderer] 셰이더 프로그램을 빌려 올 렌더러. (기본 null 이면 렌더러 없이 읽는다)
 	 * @returns { Promise<SkinnedModel> } GL 리소스까지 올린 모델. (GLB 가 아니면 오류를 던진다)
 	 * @example <caption>이미 받은 바이트로 모델 짓기</caption>
-	 * import { SkinnedModel, SkinnedModelRenderer } from "./build/vanilla.js";
+	 * import { SkinnedModel } from "./build/vanilla.js";
 	 *
 	 * const canvas = document.createElement("canvas");
 	 * const webGL2RenderingContext = canvas.getContext("webgl2");
-	 * const skinnedModelRenderer = new SkinnedModelRenderer(webGL2RenderingContext);
 	 * const response = await fetch("examples/ancientmountain/assets/fox.glb");
 	 * const arrayBuffer = await response.arrayBuffer();
-	 * const skinnedModel = await SkinnedModel.loadFromBytes(webGL2RenderingContext, arrayBuffer, skinnedModelRenderer);
+	 * const skinnedModel = await SkinnedModel.loadFromBytes(webGL2RenderingContext, arrayBuffer);
 	 * const drawableList = skinnedModel.getDrawableList();
 	 * console.log(drawableList.length);
 	 * skinnedModel.destroy();
 	 */
-	static async loadFromBytes(webGL2RenderingContext, arrayBuffer, skinnedModelRenderer) {
-		const shaderProgram = skinnedModelRenderer.getShaderProgram();
-		const model = new SkinnedModel(webGL2RenderingContext, shaderProgram);
+	static async loadFromBytes(webGL2RenderingContext, arrayBuffer, skinnedModelRenderer = null) {
+		const model = new SkinnedModel(webGL2RenderingContext, readRendererShaderProgram(skinnedModelRenderer));
 		await model.parseBinary(arrayBuffer);
 		return model;
 	}
@@ -869,13 +915,13 @@ export class SkinnedModel extends Object {
 	/**
 	 * @param { WebGL2RenderingContext } webGL2RenderingContext WebGL2 렌더링 컨텍스트.
 	 * @param { string } url 바이너리 FBX 파일 주소.
-	 * @param { SkinnedModelRenderer } skinnedModelRenderer 셰이더 프로그램을 빌려 올 렌더러.
+	 * @param { SkinnedModelRenderer | null } [skinnedModelRenderer] 셰이더 프로그램을 빌려 올 렌더러. (기본 null 이면 렌더러 없이 읽는다)
 	 * @returns { Promise<SkinnedModel> } GL 리소스까지 올린 모델. (loadFromUrl 처럼 자산 캐시를 쓴다)
 	 */
-	static async loadFromFbxUrl(webGL2RenderingContext, url, skinnedModelRenderer) {
-		const model = await SkinnedModel.#loadCachedAsset(url, skinnedModelRenderer, async () => {
+	static async loadFromFbxUrl(webGL2RenderingContext, url, skinnedModelRenderer = null) {
+		const shaderProgram = readRendererShaderProgram(skinnedModelRenderer);
+		const model = await SkinnedModel.#loadCachedAsset(webGL2RenderingContext, url, shaderProgram, async () => {
 			const sceneData = await FbxLoader.loadFromUrl(url);
-			const shaderProgram = skinnedModelRenderer.getShaderProgram();
 			const loadedModel = new SkinnedModel(webGL2RenderingContext, shaderProgram);
 			await loadedModel.parseFbxContent(sceneData);
 			return loadedModel;
@@ -889,13 +935,12 @@ export class SkinnedModel extends Object {
 	/**
 	 * @param { WebGL2RenderingContext } webGL2RenderingContext WebGL2 렌더링 컨텍스트.
 	 * @param { ArrayBuffer } arrayBuffer 바이너리 FBX 파일 바이트.
-	 * @param { SkinnedModelRenderer } skinnedModelRenderer 셰이더 프로그램을 빌려 올 렌더러.
+	 * @param { SkinnedModelRenderer | null } [skinnedModelRenderer] 셰이더 프로그램을 빌려 올 렌더러. (기본 null 이면 렌더러 없이 읽는다)
 	 * @returns { Promise<SkinnedModel> } GL 리소스까지 올린 모델.
 	 */
-	static async loadFromFbxBytes(webGL2RenderingContext, arrayBuffer, skinnedModelRenderer) {
+	static async loadFromFbxBytes(webGL2RenderingContext, arrayBuffer, skinnedModelRenderer = null) {
 		const sceneData = await new FbxLoader().parse(arrayBuffer);
-		const shaderProgram = skinnedModelRenderer.getShaderProgram();
-		const model = new SkinnedModel(webGL2RenderingContext, shaderProgram);
+		const model = new SkinnedModel(webGL2RenderingContext, readRendererShaderProgram(skinnedModelRenderer));
 		await model.parseFbxContent(sceneData);
 		return model;
 	}
@@ -1570,9 +1615,10 @@ export class SkinnedModel extends Object {
 	async uploadMeshesAndMaterials(meshDescriptionList, materialDescriptionList) {
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
 		const shaderProgram = this.getShaderProgram();
-		if (!webGL2RenderingContext || !shaderProgram) {
-			throw new Error("SkinnedModel: no shader program to upload with.");
+		if (!webGL2RenderingContext) {
+			throw new Error("SkinnedModel: no rendering context to upload with.");
 		}
+		const contextLossCount = readContextLossCount(webGL2RenderingContext);
 		this.destroy();
 		const materialList = [];
 		for (const materialDescription of materialDescriptionList) {
@@ -1694,6 +1740,7 @@ export class SkinnedModel extends Object {
 			animationList: this.#animationList,
 			bufferByteCount: bufferByteCount,
 			constantAttributeBuffer: constantAttributeBuffer,
+			contextLossCount: contextLossCount,
 		});
 		this.#attachAsset(skinnedModelAsset);
 	}
@@ -1859,12 +1906,11 @@ export class SkinnedModel extends Object {
 	 * @param { Float32Array } positionDeltas 정점마다 위치 델타 x, y, z. (길이가 정점 수 x 3 이 아니면 오류를 던진다)
 	 * @param { Float32Array | null } normalDeltas 정점마다 노멀 델타 x, y, z. (null 이면 노멀은 그대로)
 	 * @example <caption>코드로 모프 타깃을 만들어 반만 걸기</caption>
-	 * import { SkinnedModel, SkinnedModelRenderer } from "./build/vanilla.js";
+	 * import { SkinnedModel } from "./build/vanilla.js";
 	 *
 	 * const canvas = document.createElement("canvas");
 	 * const webGL2RenderingContext = canvas.getContext("webgl2");
-	 * const skinnedModelRenderer = new SkinnedModelRenderer(webGL2RenderingContext);
-	 * const skinnedModel = await SkinnedModel.loadFromUrl(webGL2RenderingContext, "examples/ancientmountain/assets/fox.glb", skinnedModelRenderer);
+	 * const skinnedModel = await SkinnedModel.loadFromUrl(webGL2RenderingContext, "examples/ancientmountain/assets/fox.glb");
 	 * const drawableList = skinnedModel.getDrawableList();
 	 * const vertexCount = drawableList[0].vertexCount;
 	 * const positionDeltas = new Float32Array(vertexCount * 3);
@@ -1956,12 +2002,11 @@ export class SkinnedModel extends Object {
 	 * @param { number } drawableIndex 드로어블 번호. (없으면 오류를 던진다)
 	 * @returns { Material } 이 인스턴스만 쓰는 머티리얼.
 	 * @example <caption>여러 마리 가운데 한 마리만 붉게</caption>
-	 * import { SkinnedModel, SkinnedModelRenderer } from "./build/vanilla.js";
+	 * import { SkinnedModel } from "./build/vanilla.js";
 	 *
 	 * const canvas = document.createElement("canvas");
 	 * const webGL2RenderingContext = canvas.getContext("webgl2");
-	 * const skinnedModelRenderer = new SkinnedModelRenderer(webGL2RenderingContext);
-	 * const blueFox = await SkinnedModel.loadFromUrl(webGL2RenderingContext, "examples/ancientmountain/assets/fox.glb", skinnedModelRenderer);
+	 * const blueFox = await SkinnedModel.loadFromUrl(webGL2RenderingContext, "examples/ancientmountain/assets/fox.glb");
 	 * const redFox = blueFox.createInstance();
 	 * redFox.getMaterial(0).setBaseColorFactor([1, 0.3, 0.3]);
 	 * console.log(blueFox.getSharedMaterial(0).getBaseColorFactor().join(", "), redFox.getSharedMaterial(0).getBaseColorFactor().join(", "));
@@ -2608,7 +2653,7 @@ export class SkinnedModel extends Object {
 	// 렌더링 컨텍스트 반환.
 	//==============================================================================
 	/**
-	 * @returns { WebGL2RenderingContext } 렌더링 컨텍스트. (셰이더 없이 지었으면 null)
+	 * @returns { WebGL2RenderingContext | null } 렌더링 컨텍스트. (컨텍스트 없이 지었으면 null)
 	 */
 	getWebGL2RenderingContext() {
 		return this.#webGL2RenderingContext;
@@ -2618,7 +2663,7 @@ export class SkinnedModel extends Object {
 	// 셰이더 프로그램 반환.
 	//==============================================================================
 	/**
-	 * @returns { ShaderProgram } 셰이더 프로그램. (셰이더 없이 지었으면 null)
+	 * @returns { ShaderProgram | null } 빌린 셰이더 프로그램. (렌더러 없이 읽었거나 셰이더 없이 지었으면 null, 렌더러가 먼저 올린 자산을 나눠 쓰면 그 렌더러의 것)
 	 */
 	getShaderProgram() {
 		return this.#shaderProgram;
@@ -2675,11 +2720,11 @@ export class SkinnedModel extends Object {
 	 * @param { number } drawableIndex 드로어블 번호. (없으면 오류를 던진다)
 	 * @returns { object } 공통 길의 모형. (ToonRenderer.createMesh 의 결과와 같은 꼴, 부를 때마다 같은 객체)
 	 * @example <caption>드로어블 하나만 자기 재질로 줄에 담기</caption>
-	 * import { SkinnedModel, SkinnedModelRenderer, ToonRenderer, DrawQueue3D, UnlitMaterial, Matrix4, Vector3 } from "./build/vanilla.js";
+	 * import { SkinnedModel, ToonRenderer, DrawQueue3D, UnlitMaterial, Matrix4, Vector3 } from "./build/vanilla.js";
 	 *
 	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
 	 * const renderer = new ToonRenderer(webGL2RenderingContext);
-	 * const skinnedModel = await SkinnedModel.loadFromUrl(webGL2RenderingContext, "examples/ancientmountain/assets/fox.glb", new SkinnedModelRenderer(webGL2RenderingContext));
+	 * const skinnedModel = await SkinnedModel.loadFromUrl(webGL2RenderingContext, "examples/ancientmountain/assets/fox.glb");
 	 * skinnedModel.update(0);
 	 * const drawable = skinnedModel.getDrawableList()[0];
 	 * const jointMatrices = skinnedModel.getSkinList()[drawable.skinIndex].jointMatrixArray;
@@ -2706,10 +2751,10 @@ export class SkinnedModel extends Object {
 	/**
 	 * @returns { { center: number[], radius: number } } 가운데 [x, y, z] 와 반지름. (올리기 전이나 자세를 셈하기 전이면 모두 0, 부를 때마다 새 객체)
 	 * @example <caption>자세가 바뀐 모형을 캐릭터 그림자 칸에 맞추기</caption>
-	 * import { SkinnedModel, SkinnedModelRenderer, ShadowMap, Vector3 } from "./build/vanilla.js";
+	 * import { SkinnedModel, ShadowMap, Vector3 } from "./build/vanilla.js";
 	 *
 	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
-	 * const skinnedModel = await SkinnedModel.loadFromUrl(webGL2RenderingContext, "examples/ancientmountain/assets/fox.glb", new SkinnedModelRenderer(webGL2RenderingContext));
+	 * const skinnedModel = await SkinnedModel.loadFromUrl(webGL2RenderingContext, "examples/ancientmountain/assets/fox.glb");
 	 * skinnedModel.playAnimation("Run", 0);
 	 * skinnedModel.update(0.3);
 	 * const boundingSphere = skinnedModel.getBoundingSphere();

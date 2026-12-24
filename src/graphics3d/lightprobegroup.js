@@ -4,6 +4,7 @@
 const System = globalThis;
 import { Object } from "../base/object.js";
 import { Matrix4 } from "../base/matrix4.js";
+import { Vector3 } from "../base/vector3.js";
 import { ProbeCaptureTarget, ProbeCaptureView } from "./probecapture.js";
 import { IRRADIANCE_VECTOR_SCALE_LIST, SphericalHarmonics, SPHERICAL_HARMONICS_COEFFICIENT_COUNT } from "./sphericalharmonics.js";
 import { createSphereGeometry, MeshBuilder } from "./toon/meshbuilder.js";
@@ -104,15 +105,17 @@ export class LightProbeGroup extends Object {
 	/**
 	 * @constructor
 	 * @param { object } options - 격자와 받는 법. (격자의 간격은 상자에 맞아떨어지게 조금 줄인다)
-	 *   minimum, maximum 격자 상자의 두 구석, spacing 간격(수 하나나 [x, y, z]), intensity 세기(기본 1), fadeDistance 격자 밖에서 옅어지는 거리(기본 Infinity),
+	 *   minimum, maximum 격자 상자의 두 구석([x, y, z] 나 Vector3), spacing 간격(수 하나나 [x, y, z] 나 Vector3), intensity 세기(기본 1), fadeDistance 격자 밖에서 옅어지는 거리(기본 Infinity),
 	 *   blockedThreshold 막힌 것으로 보는 뒷면의 몫(기본 0.25), captureResolution 찍는 면 한 변(기본 32), nearDistance 와 farDistance 찍기의 가까운 평면(기본 0.05)과 먼 평면(기본 1000).
 	 */
 	constructor(options) {
 		super();
 
-		const spacing = System.Array.isArray(options.spacing) ? options.spacing : [options.spacing, options.spacing, options.spacing];
-		this.#minimum = [0, 1, 2].map((axis) => System.Math.min(options.minimum[axis], options.maximum[axis]));
-		const extent = [0, 1, 2].map((axis) => System.Math.abs(options.maximum[axis] - options.minimum[axis]));
+		const spacing = typeof options.spacing === "number" ? [options.spacing, options.spacing, options.spacing] : Vector3.from(options.spacing).toArray();
+		const minimum = Vector3.from(options.minimum).toArray();
+		const maximum = Vector3.from(options.maximum).toArray();
+		this.#minimum = [0, 1, 2].map((axis) => System.Math.min(minimum[axis], maximum[axis]));
+		const extent = [0, 1, 2].map((axis) => System.Math.abs(maximum[axis] - minimum[axis]));
 		this.#counts = [0, 1, 2].map((axis) => (extent[axis] > 0 ? System.Math.ceil(extent[axis] / System.Math.max(0.0001, spacing[axis]) - 0.000001) + 1 : 1));
 		this.#spacing = [0, 1, 2].map((axis) => (this.#counts[axis] > 1 ? extent[axis] / (this.#counts[axis] - 1) : 1));
 		const probeCount = this.#counts[0] * this.#counts[1] * this.#counts[2];
@@ -286,11 +289,11 @@ export class LightProbeGroup extends Object {
 	// 그 자리의 빛 읽기. (두르는 프로브 여덟을 3 선형으로 섞는다, 격자 밖은 가장 가까운 격자 끝)
 	//==============================================================================
 	/**
-	 * @param { Array<number> } position - 월드 자리. [x, y, z]
+	 * @param { Array<number> | Vector3 } position - 월드 자리. ([x, y, z] 나 Vector3)
 	 * @returns { SphericalHarmonics | null } 섞은 빛. (세기를 곱하기 전, 두르는 프로브가 모두 비었거나 막혔으면 null)
 	 */
 	readHarmonics(position) {
-		if (this.#blendProbes(position) === 0) {
+		if (this.#blendProbes(Vector3.from(position).toArray()) === 0) {
 			return null;
 		}
 		const harmonics = new SphericalHarmonics();

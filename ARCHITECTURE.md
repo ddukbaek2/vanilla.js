@@ -198,7 +198,7 @@ UIWindowLayer (노드) ── UIWindow[] (맨 위 창만 보임, UIScale 만큼 
 │   ├── skinList (jointNodeIndices + inverseBindMatrices + jointMatrixArray)
 │   ├── drawableList ── { VAO, 인덱스, skinIndex, material(참조), mesh(공통 길의 모형, getDrawableMesh) }
 │   ├── Material[] ── 드로어블이 참조하는 인스턴스
-│   │   ├── ShaderProgram (참조, 렌더러의 템플릿)
+│   │   ├── ShaderProgram (참조, 렌더러를 주고 읽었을 때 그 렌더러의 템플릿, 렌더러 없이 읽으면 없음)
 │   │   ├── PBR 팩터 (baseColor/metallic/roughness/emissive)
 │   │   └── GL 텍스처 7종 (baseColor/normal/metallicRoughness/glossiness/
 │   │                      occlusion/emissive/specular, 없으면 1x1 대체)
@@ -292,6 +292,7 @@ mannequin_female.glb ──> parseBinary ──> glTF JSON+BIN
 
 | | 공통 길 | 전용 길 |
 |---|---|---|
+| 읽기 | `SkinnedModel.loadFromUrl(gl, url)` 처럼 렌더러 없이 (`loadFromBytes`, `loadFromFbxUrl`, `loadFromFbxBytes` 도 같다) | 렌더러를 주어도 되고 없어도 된다. 주면 그 셰이더 프로그램이 머티리얼의 참조 셰이더가 된다 |
 | 부르는 것 | `DrawQueue3D.addSkinnedModel`(줄에 담기), `ToonRenderer.drawSkinnedModel`(바로 그리기) | `SkinnedModelRenderer.draw`, `drawDepth`, `HumanSkinRenderer` |
 | 재질 | 드로어블마다 LitMaterial(처음은 모형 파일의 것), UnlitMaterial, ToonMaterial | 드로어블의 LitMaterial 과 렌더러의 프래그먼트 셰이더 |
 | 빛과 화면 | 장면의 다른 모형과 같은 LightEnvironment, 그림자, 선의 판, 모서리 어둠, 후처리, 색 공간, 스텐실, 카메라 상대 | 렌더러가 따로 쥔 장면 빛, 그림자, 안개. 선형 값을 그대로 낸다 |

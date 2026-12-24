@@ -3,6 +3,7 @@
 //==============================================================================
 const System = globalThis;
 import { Matrix4 } from "../../base/matrix4.js";
+import { Vector3 } from "../../base/vector3.js";
 import { ShaderProgram, reportShaderBuildFailure } from "../../core/graphic/shaderprogram.js";
 import { WebGLStateCache } from "../../core/graphic/webglstatecache.js";
 import { isTwoChannelTexture } from "../../core/graphic/compressedtexture.js";
@@ -2638,8 +2639,8 @@ function readOutlineLightColorWithUsage(sunColor, usageAmount) {
 // - 비친 행렬로 그리면 감기가 뒤집힌다. ToonRenderer 는 모형 행렬의 행렬식이 음수면 스스로 앞면을 뒤집는다. (options.isMirrored 로 정할 수도 있다)
 //==============================================================================
 /**
- * @param { Array<number> } planePoint - 평면 위 한 점. ([x, y, z])
- * @param { Array<number> } planeNormal - 평면의 노멀. ([x, y, z], 길이는 상관없다)
+ * @param { Array<number> | Vector3 } planePoint - 평면 위 한 점. ([x, y, z] 나 Vector3)
+ * @param { Array<number> | Vector3 } planeNormal - 평면의 노멀. ([x, y, z] 나 Vector3, 길이는 상관없다)
  * @returns { Matrix4 } 평면에 비친 행렬.
  * @example <caption>바닥 거울에 비친 모습을 어둡게 그리기</caption>
  * import { ToonRenderer, MeshBuilder, createSphereGeometry, createReflectionMatrix, Matrix4, Vector3 } from "./vanilla.js";
@@ -2656,6 +2657,8 @@ function readOutlineLightColorWithUsage(sunColor, usageAmount) {
  * renderer.endFrame();
  */
 export function createReflectionMatrix(planePoint, planeNormal) {
+	planePoint = Vector3.from(planePoint).toArray();
+	planeNormal = Vector3.from(planeNormal).toArray();
 	const length = readHypot(planeNormal[0], planeNormal[1], planeNormal[2]);
 	const normalX = length > 0 ? planeNormal[0] / length : 0;
 	const normalY = length > 0 ? planeNormal[1] / length : 1;
@@ -6159,10 +6162,10 @@ export class ToonRenderer extends Renderer3D {
 	 * @param { object } [options] - 모형 전체에 거는 drawMesh 의 꼴. (jointMatrices 와 morphWeights 는 모형의 것이라 읽지 않는다)
 	 * @param { Array<{ drawable: (number | string), options: object }> } [drawableOptionsList] - 드로어블마다의 꼴. (기본 없음)
 	 * @example <caption>모형 파일의 재질 그대로, 붉은 틴트로, 한 드로어블만 빛을 받지 않는 재질로</caption>
-	 * import { ToonRenderer, SkinnedModel, SkinnedModelRenderer, UnlitMaterial, Matrix4, Vector3 } from "./vanilla.js";
+	 * import { ToonRenderer, SkinnedModel, UnlitMaterial, Matrix4, Vector3 } from "./vanilla.js";
 	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
 	 * const renderer = new ToonRenderer(webGL2RenderingContext);
-	 * const skinnedModel = await SkinnedModel.loadFromUrl(webGL2RenderingContext, "examples/ancientmountain/assets/fox.glb", new SkinnedModelRenderer(webGL2RenderingContext));
+	 * const skinnedModel = await SkinnedModel.loadFromUrl(webGL2RenderingContext, "examples/ancientmountain/assets/fox.glb");
 	 * skinnedModel.playAnimation("Walk", 0);
 	 * skinnedModel.update(0.2);
 	 * renderer.beginFrameWithMatrices(Matrix4.createLookAt(Vector3.create(150, 100, 250), Vector3.create(0, 40, 0), Vector3.create(0, 1, 0)), Matrix4.createPerspective(0.9, 2, 1, 1000));
@@ -9066,7 +9069,7 @@ export class ToonRenderer extends Renderer3D {
 	// 빛 설정. (해가 비추는 방향, 해의 색, 하늘색, 땅색, 모두 선형 색 0 ~, HDR 이면 1 을 넘어도 된다, 기본 빛 묶음)
 	//==============================================================================
 	/**
-	 * @param { Array<number> } sunDirection - 해가 비추는 방향. ([x, y, z], 빛이 나아가는 쪽)
+	 * @param { Array<number> | Vector3 } sunDirection - 해가 비추는 방향. ([x, y, z] 나 Vector3, 빛이 나아가는 쪽)
 	 * @param { Array<number> } sunColor - 해의 선형 색.
 	 * @param { Array<number> } skyColor - 위에서 오는 바탕빛의 선형 색.
 	 * @param { Array<number> } groundColor - 아래에서 오는 바탕빛의 선형 색.
@@ -9079,7 +9082,7 @@ export class ToonRenderer extends Renderer3D {
 	// 해가 비추는 방향 설정. (빛이 나아가는 쪽, ToonLightSet 머리말)
 	//==============================================================================
 	/**
-	 * @param { Array<number> } sunDirection - 빛이 나아가는 방향. ([x, y, z])
+	 * @param { Array<number> | Vector3 } sunDirection - 빛이 나아가는 방향. ([x, y, z] 나 Vector3, SkinnedModelRenderer.setSunDirection(x, y, z)은 반대로 면에서 해 쪽이라 부호를 뒤집는다)
 	 */
 	setSunDirection(sunDirection) {
 		this.#lightSet.setSunDirection(sunDirection);
@@ -9099,7 +9102,7 @@ export class ToonRenderer extends Renderer3D {
 	// 채움 빛 설정. (빛이 나아가는 방향과 선형 색)
 	//==============================================================================
 	/**
-	 * @param { Array<number> } fillDirection - 빛이 나아가는 방향. ([x, y, z])
+	 * @param { Array<number> | Vector3 } fillDirection - 빛이 나아가는 방향. ([x, y, z] 나 Vector3)
 	 * @param { Array<number> } fillColor - 선형 색. (0 이면 없음)
 	 */
 	setFillLight(fillDirection, fillColor) {

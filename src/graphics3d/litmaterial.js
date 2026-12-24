@@ -104,18 +104,16 @@ function computeMipmapByteCount(width, height) {
  */
 /**
  * @example <caption>외부 텍스처로 머티리얼을 지어 모델에 입히기</caption>
- * import { LitMaterial, SkinnedModel, SkinnedModelRenderer } from "./build/vanilla.js";
+ * import { LitMaterial, SkinnedModel } from "./build/vanilla.js";
  *
  * const canvas = document.createElement("canvas");
  * const webGL2RenderingContext = canvas.getContext("webgl2");
- * const skinnedModelRenderer = new SkinnedModelRenderer(webGL2RenderingContext);
- * const shaderProgram = skinnedModelRenderer.getShaderProgram();
  * const description = LitMaterial.createDefaultDescription();
  * description.baseColorFactor = [1.0, 0.8, 0.6];
  * description.roughnessFactor = 0.7;
  * description.baseColorImage = await LitMaterial.loadImageDescription("assets/icons/icon.png", { isColorData: true, anisotropy: 4 });
- * const material = await LitMaterial.createFromDescription(webGL2RenderingContext, shaderProgram, description);
- * const skinnedModel = await SkinnedModel.loadFromUrl(webGL2RenderingContext, "examples/ancientmountain/assets/fox.glb", skinnedModelRenderer);
+ * const material = await LitMaterial.createFromDescription(webGL2RenderingContext, null, description);
+ * const skinnedModel = await SkinnedModel.loadFromUrl(webGL2RenderingContext, "examples/ancientmountain/assets/fox.glb");
  * skinnedModel.setMaterial(0, material);
  * const textureBindings = material.getTextureBindings();
  * console.log(textureBindings.length);
@@ -125,7 +123,7 @@ export class LitMaterial extends MaterialBase {
 	// 멤버 변수 목록.
 	//==============================================================================
 	/** @private @type { WebGL2RenderingContext } */ #webGL2RenderingContext;
-	/** @private @type { ShaderProgram } */ #shaderProgram;
+	/** @private @type { ShaderProgram | null } */ #shaderProgram; // 참조 셰이더 프로그램. (값으로 지었거나 렌더러 없이 지었으면 null)
 	/** @private @type { number[] } */ #baseColorFactor;
 	/** @private @type { number } */ #metallicFactor;
 	/** @private @type { number } */ #roughnessFactor;
@@ -291,7 +289,7 @@ export class LitMaterial extends MaterialBase {
 	//==============================================================================
 	/**
 	 * @param { WebGL2RenderingContext } webGL2RenderingContext WebGL2 렌더링 컨텍스트.
-	 * @param { ShaderProgram } shaderProgram 참조할 셰이더 프로그램.
+	 * @param { ShaderProgram | null } shaderProgram 참조할 셰이더 프로그램. (null 이면 렌더러 없이 짓는다, 메시 꼴 그리기와 SkinnedModelRenderer 는 참조 셰이더를 읽지 않는다)
 	 * @param { object } description 중립 머티리얼 서술. (createDefaultDescription 꼴, 이미지 칸이 null 이면 1x1 단색 텍스처)
 	 * @returns { Promise<LitMaterial> } 텍스처까지 올린 머티리얼. (이미지를 풀지 못하면 거절된다)
 	 */
@@ -617,9 +615,12 @@ export class LitMaterial extends MaterialBase {
 	// - 셰이더를 주면 그 셰이더에 넣는다. (렌더러가 같은 원본으로 지은 그림자 거르기 변형을 쓸 때, SkinnedModelRenderer.getActiveShaderProgram)
 	//==============================================================================
 	/**
-	 * @param { ShaderProgram } [shaderProgram] 유니폼을 넣을 셰이더 프로그램. (use 한 것, 기본은 참조 셰이더)
+	 * @param { ShaderProgram } [shaderProgram] 유니폼을 넣을 셰이더 프로그램. (use 한 것, 기본은 참조 셰이더, 참조 셰이더가 없는데 주지 않으면 오류를 던진다)
 	 */
 	apply(shaderProgram = this.getShaderProgram()) {
+		if (shaderProgram === null) {
+			throw new Error("LitMaterial: no reference shader program (pass the program in use).");
+		}
 		const webGL2RenderingContext = this.#webGL2RenderingContext !== null ? this.#webGL2RenderingContext : shaderProgram.getWebGL2RenderingContext();
 		this.#textureQualityTracker.applyIfChanged(webGL2RenderingContext);
 		const baseColorFactor = this.getBaseColorFactor();
@@ -661,10 +662,23 @@ export class LitMaterial extends MaterialBase {
 	// 참조 셰이더 프로그램 반환. (머티리얼 템플릿의 셰이더)
 	//==============================================================================
 	/**
-	 * @returns { ShaderProgram } 참조 셰이더 프로그램.
+	 * @returns { ShaderProgram | null } 참조 셰이더 프로그램. (값으로 지었거나 렌더러 없이 지었으면 null)
 	 */
 	getShaderProgram() {
 		return this.#shaderProgram;
+	}
+
+	//==============================================================================
+	// 참조 셰이더 프로그램 붙이기. (없을 때만, 렌더러 없이 읽은 자산을 렌더러가 찾아 쓸 때 SkinnedModelAsset 이 부른다)
+	//==============================================================================
+	/**
+	 * @param { ShaderProgram } shaderProgram 붙일 셰이더 프로그램.
+	 * @private
+	 */
+	adoptShaderProgram(shaderProgram) {
+		if (this.#shaderProgram === null) {
+			this.#shaderProgram = shaderProgram;
+		}
 	}
 
 	//==============================================================================
