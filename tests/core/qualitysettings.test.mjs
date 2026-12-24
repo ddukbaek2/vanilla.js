@@ -41,6 +41,7 @@ const expectedLevelTable = {
 	ambientOcclusion: [false, false, true, true],
 	ambientOcclusionResolutionScale: [0.5, 0.5, 0.5, 1],
 	capsuleAmbientOcclusion: [false, false, true, true],
+	depthRim: [false, true, true, true],
 	bloomHighPrecision: [false, false, true, true],
 	bloomResolutionScale: [0.5, 0.5, 0.5, 0.5],
 	bloomMaximumIterationCount: [0, 0, 0, 0],

@@ -3664,7 +3664,7 @@ function readRequestOutlineFeatureMask(request) {
 //   lodFade (-1 ~ 1, 기본 1) 는 LOD 교차 페이드 값이다. (LodGroup.getLevelFade 의 값을 그대로 준다, 1 보다 작으면 몸, 바깥선 껍데기, 그림자 깊이를 4x4 순서 디더로 지운다)
 //   0 이상이면 디더 문턱이 lodFade 보다 작은 화소를, 음수면 문턱이 -lodFade 이상인 화소를 남긴다. 같은 크기의 x 와 -x 는 서로 엇갈린 화소를 남겨 두 단계가 겹치거나 비지 않는다.
 //   인스턴스마다가 아니라 그리기마다의 값이다. (인스턴스 꼴은 그대로, 값이 다른 그리기는 자동 인스턴싱으로 묶지 않는다, 화면 공간 바깥선의 선의 판은 디더 없이 그린다)
-//   lineId, hasScreenOutline, hasCreaseLine 은 ToonDrawQueue 가 화면 공간 바깥선에 넘기는 값이다. (렌더러는 읽지 않는다)
+//   lineId, hasScreenOutline, hasCreaseLine 은 ToonDrawQueue 가 화면 공간 바깥선에, depthRimStrength 는 후처리의 깊이 림(PostProcessStack.setDepthRim)에 넘기는 값이다. (렌더러는 읽지 않는다)
 //   worldOffset [x, y, z] 는 모형 행렬 앞에 거는 64 비트 월드 옮김이다. (월드 = 옮김 x 모형 행렬, 큰 좌표의 자리를 32 비트 행렬 밖에 든다, drawMeshInstanced 는 인스턴스마다 instance.worldOffset 도 받는다)
 //   행렬에는 그 옮김에서 가까운 자리만 두고 큰 자리는 worldOffset 에 준다. (언리얼 5 큰 월드 좌표의 타일 자리와 상대 행렬 꼴) 영구 인스턴스 버퍼는 버퍼의 자리 전체에 건다.
 //   lightmapIndex 는 장면 빛의 라이트맵 목록(LightEnvironment.setLightmaps)의 자리이고 lightmapScaleOffset [u 배, v 배, u 옮김, v 옮김] 은 그 안의 자리다. (없으면 받지 않는다, 기본 [1, 1, 0, 0], 굽는 도구가 물체마다 정한 값을 LightmapBake.readDrawOptions 가 준다, 유니티 lightmapIndex 와 lightmapScaleOffset)

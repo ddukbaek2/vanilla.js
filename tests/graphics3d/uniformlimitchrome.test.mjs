@@ -323,6 +323,9 @@ try {
 		await postProcess.prewarm().wait();
 		postProcess.setAmbientOcclusion(false);
 		await postProcess.prewarm().wait();
+		// 깊이 림. (판의 노멀과 깊이, 선 번호마다의 세기 표)
+		postProcess.setDepthRim({ isEnabled: true });
+		await postProcess.prewarm().wait();
 		objectList.push(postProcess);
 		const error = gl.getError();
 		return { limits: limits, programList: programList, toonProgramCount: toonProgramCount, objectCount: objectList.length, samplerCheck: samplerCheck, meshProgramCount: meshProgramCount, worstMeshSamplers: worstMeshSamplers, litSkinnedProgramCount: litSkinnedProgramCount, regionSkinnedProgramCount: regionSkinnedProgramCount, error: error };

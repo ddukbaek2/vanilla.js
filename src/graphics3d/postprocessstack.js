@@ -7,7 +7,7 @@ import { BloomEffect } from "./bloomeffect.js";
 import { MultiLevelBloomEffect } from "./multilevelbloomeffect.js";
 import { FullscreenPass } from "../core/fullscreenpass.js";
 import { Matrix4 } from "../base/matrix4.js";
-import { ScreenOutline } from "./screenoutline.js";
+import { SCREEN_OUTLINE_MAXIMUM_LINE_ID, ScreenOutline } from "./screenoutline.js";
 import { readColorSpace, readEngineColorSpace, addColorSpaceDefine } from "../core/graphic/colorspace.js";
 import { FrameProfiler } from "../core/graphic/frameprofiler.js";
 import { WebGLStateCache } from "../core/graphic/webglstatecache.js";
@@ -593,6 +593,106 @@ const CAPSULE_OCCLUSION_MAXIMUM_COUNT = 8;
 // 캡슐 가림 유니폼 값을 담는 판. (그릴 때마다 채워 넘긴다, 시작과 끝 vec4 x 8)
 const CAPSULE_OCCLUSION_START_VALUES = new System.Float32Array(CAPSULE_OCCLUSION_MAXIMUM_COUNT * 4);
 const CAPSULE_OCCLUSION_END_VALUES = new System.Float32Array(CAPSULE_OCCLUSION_MAXIMUM_COUNT * 4);
+// 깊이 림 기본값. (setDepthRim 에서 빠진 칸)
+const DEPTH_RIM_DEFAULT_SETTINGS = System.Object.freeze({ isEnabled: false, width: 2, threshold: 0.1, strength: 1, lightDirectionAmount: 0 });
+// 깊이 림 문턱의 아래 끝. (월드 길이, 0 이면 smoothstep 의 두 끝이 같아진다)
+const DEPTH_RIM_MINIMUM_THRESHOLD = 0.0001;
+// 선 번호마다의 세기 표의 너비. (선 번호 0 ~ SCREEN_OUTLINE_MAXIMUM_LINE_ID 를 128 x 128 칸에 하나씩, 화면 바깥선의 번호 색 표와 같은 자리)
+const LINE_STRENGTH_TABLE_WIDTH = 128;
+// 깊이 림 설정 다듬기. (빠진 칸과 수가 아닌 칸은 기본값, 폭과 세기는 0 이상, 해 쪽 몫은 0 ~ 1)
+function readDepthRimSettings(options) {
+	const source = options !== null && options !== undefined ? options : {};
+	const readNumber = (name) => {
+		const value = source[name];
+		return typeof value === "number" && System.Number.isFinite(value) ? value : DEPTH_RIM_DEFAULT_SETTINGS[name];
+	};
+	const readVector = (value, defaultValue) => (value !== undefined && value !== null ? [value[0], value[1], value[2]] : defaultValue);
+	return {
+		isEnabled: typeof source.isEnabled === "boolean" ? source.isEnabled : DEPTH_RIM_DEFAULT_SETTINGS.isEnabled,
+		width: System.Math.max(0, readNumber("width")),
+		threshold: System.Math.max(DEPTH_RIM_MINIMUM_THRESHOLD, readNumber("threshold")),
+		color: readVector(source.color, [1, 1, 1]),
+		strength: System.Math.max(0, readNumber("strength")),
+		lightDirectionAmount: System.Math.max(0, System.Math.min(1, readNumber("lightDirectionAmount"))),
+		lightDirection: readVector(source.lightDirection, null),
+	};
+}
+// 깊이 림 셰이더. (몸을 다 그린 씬 판에 더하기 섞기로 그리는 전체 화면 패스, setDepthRim 머리말의 셈)
+// - 화소에서 보기 노멀이 화면에서 기운 쪽으로 폭만큼 간 자리의 깊이가 문턱보다 더 멀면 테다. 빈 곳(깊이 1)은 끝없이 먼 것으로 본다.
+//   옮김은 n.xy / max(|n.xy|, FACING_LIMIT) x 폭이다. n.xy 를 그대로 곱하면 둥근 물체가 화면에서 작을수록 테가 얇아지고, 늘 길이 1 로 맞추면 정면을 보는 평평한 면에 쪽이 없는 테가 선다.
+// - 떨어진 정도는 보기 깊이의 차와, 가려진 쪽 화소의 접평면에서 잰 거리 가운데 작은 쪽이다. 접평면 거리는 비스듬히 보는 바닥이나 둥근 면처럼 이어진 면을 걸러 낸다.
+//   (화면 바깥선이 가려진 실루엣을 잡는 셈과 같다, 노멀 8 비트 팔면체의 각 오차 x 두 자리 사이 거리를 두 배 빼 먼 바닥에 잔 테가 서지 않는다)
+// - 깊이는 문턱만큼 앞으로 당겨 쓰고 깊이 시험(LEQUAL)을 켠다. 선의 판에 없는 것이 앞에 있으면 테가 그려지지 않는다.
+const DEPTH_RIM_FRAGMENT_SHADER = `#version 300 es
+precision highp float;
+precision highp int;
+in vec2 fragmentTextureCoordinate;
+uniform highp sampler2D lineTexture;
+uniform highp sampler2D depthTexture;
+uniform highp sampler2D lineStrengthTexture;
+uniform float lineStrengthEnabled;
+uniform mat4 inverseProjectionMatrix;
+uniform mat3 viewRotation;
+uniform vec4 projectionDepthRow;
+uniform vec4 projectionRow;
+uniform vec2 rimOffset;
+uniform float rimThreshold;
+uniform vec4 rimColor;
+uniform vec2 rimLightDirection;
+out vec4 fragmentColor;
+const float NORMAL_ERROR = 0.033;
+const float FACING_LIMIT = 0.5;
+vec3 readViewPosition(ivec2 pixel, float depth, vec2 size) {
+	vec2 point = (vec2(pixel) + 0.5) / size;
+	vec4 position = inverseProjectionMatrix * vec4(point * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+	return position.xyz / position.w;
+}
+vec3 readViewNormal(vec2 encoded) {
+	vec2 folded = encoded * 2.0 - 1.0;
+	vec3 normal = vec3(folded.x, 1.0 - abs(folded.x) - abs(folded.y), folded.y);
+	float fold = max(-normal.y, 0.0);
+	normal.x += normal.x >= 0.0 ? -fold : fold;
+	normal.z += normal.z >= 0.0 ? -fold : fold;
+	return normalize(viewRotation * normal);
+}
+void main() {
+	ivec2 lastPixel = textureSize(lineTexture, 0) - 1;
+	vec2 size = vec2(lastPixel + 1);
+	ivec2 pixel = clamp(ivec2(fragmentTextureCoordinate * size), ivec2(0), lastPixel);
+	float depth = texelFetch(depthTexture, pixel, 0).r;
+	if (depth >= 1.0) {
+		discard;
+	}
+	vec4 line = texelFetch(lineTexture, pixel, 0);
+	float strength = 1.0;
+	if (lineStrengthEnabled > 0.5) {
+		int id = int(line.b * 255.0 + 0.5) + (int(line.a * 255.0 + 0.5) & 63) * 256;
+		strength = texelFetch(lineStrengthTexture, ivec2(id % ${LINE_STRENGTH_TABLE_WIDTH}, id / ${LINE_STRENGTH_TABLE_WIDTH}), 0).r;
+	}
+	vec3 normal = readViewNormal(line.rg);
+	vec3 position = readViewPosition(pixel, depth, size);
+	vec2 side = normal.xy / max(length(normal.xy), FACING_LIMIT);
+	ivec2 sidePixel = clamp(ivec2(floor(vec2(pixel) + 0.5 + side * rimOffset)), ivec2(0), lastPixel);
+	float sideDepth = texelFetch(depthTexture, sidePixel, 0).r;
+	float separation = 1.0e9;
+	if (sideDepth < 1.0) {
+		vec3 offset = position - readViewPosition(sidePixel, sideDepth, size);
+		vec3 sideNormal = readViewNormal(texelFetch(lineTexture, sidePixel, 0).rg);
+		separation = min(offset.z, abs(dot(offset, sideNormal)) - NORMAL_ERROR * length(offset));
+	}
+	float rim = smoothstep(rimThreshold, rimThreshold * 1.5, separation);
+	float light = mix(1.0, smoothstep(0.0, 0.3, dot(normal.xy, rimLightDirection)), rimColor.w);
+	float amount = rim * light * strength;
+	if (amount <= 0.0) {
+		discard;
+	}
+	vec4 nearPosition = vec4(position.xy, position.z + rimThreshold, 1.0);
+	float nearW = dot(projectionRow, nearPosition);
+	gl_FragDepth = nearW > 0.0 ? clamp(dot(projectionDepthRow, nearPosition) / nearW * 0.5 + 0.5, 0.0, 1.0) : 0.0;
+	fragmentColor = vec4(rimColor.rgb * amount, 0.0);
+}
+`;
+
 // 합성 셰이더에 정의 줄 넣기. (#version 다음 줄에 정의마다 한 줄)
 function addCompositeDefines(source, defineList) {
 	if (defineList.length === 0) {
@@ -685,7 +785,7 @@ void main() {
 }
 `;
 // 품질 단계를 따르는 항목. (처음은 모두 따른다, 설정 함수를 부르거나 생성 옵션으로 주면 그 항목은 따르지 않는다. hdr 은 생성 때만 읽는다)
-const QUALITY_FOLLOWING_ITEM_LIST = System.Object.freeze([QualityItem.postProcessMsaaSampleCount, QualityItem.fxaa, QualityItem.ambientOcclusion, QualityItem.ambientOcclusionResolutionScale, QualityItem.bloomHighPrecision, QualityItem.bloomResolutionScale, QualityItem.bloomMaximumIterationCount, QualityItem.hdr, QualityItem.glareStreakCount, QualityItem.glarePassCount]);
+const QUALITY_FOLLOWING_ITEM_LIST = System.Object.freeze([QualityItem.postProcessMsaaSampleCount, QualityItem.fxaa, QualityItem.ambientOcclusion, QualityItem.ambientOcclusionResolutionScale, QualityItem.depthRim, QualityItem.bloomHighPrecision, QualityItem.bloomResolutionScale, QualityItem.bloomMaximumIterationCount, QualityItem.hdr, QualityItem.glareStreakCount, QualityItem.glarePassCount]);
 // 블룸 시작 해상도 배율의 범위와 기본값. (BloomEffect, MultiLevelBloomEffect 의 setResolutionScale 과 같은 범위, 기본은 반 해상도)
 const BLOOM_RESOLUTION_SCALE_MINIMUM = 0.25;
 const BLOOM_RESOLUTION_SCALE_MAXIMUM = 1;
@@ -981,6 +1081,8 @@ export function readStripColorLookup(source, options = null) {
 //   엔진에 있던 AmbientOcclusionEffect 는 원근의 시야각과 가까운, 먼 면으로만 깊이를 풀고 RGB 월드 노멀과 커버리지 알파를 받는 반구 표본 꼴이라 직교 카메라와 선의 판(팔면체 노멀)에 맞지 않아 따로 짓는다.
 // - 캐릭터 캡슐 가림: setCapsuleOcclusion({ capsules, strength, maximumDistance }) 로 월드 캡슐(8 개까지, 게임이 뼈 자리로 프레임마다)을 건다. (기본 없음, 언리얼 Capsule Shadows 의 캡슐 간접 가림 갈래)
 //   모서리 어둠의 키우기 패스가 화소의 자리와 노멀로 캡슐 가림을 곱해 같은 판에 쓴다. 모서리 어둠을 끄고 캡슐만 걸면 같은 판에 캡슐 가림만 쓰는 패스 하나를 그린다. 몸 셰이더는 그대로다.
+// - 깊이 림: setDepthRim({ isEnabled, width, threshold, color, strength, lightDirectionAmount, lightDirection }) 로 윤곽 안쪽에 화면에서 일정한 폭의 밝은 테를 깊이 차로 그린다. (기본 꺼짐)
+//   노멀과 깊이는 모서리 어둠처럼 선의 판을 읽는다. ToonDrawQueue.setPostProcess(이것) 이면 큐가 불투명한 것 뒤, 바깥선과 비치는 것 앞에 drawDepthRim 을 부른다. 합성 프로그램은 그대로다.
 // - 렌즈 글레어(별빛 줄): setGlare({ isEnabled, streakCount, passCount, attenuation, strength, rotation }) 로 켠다. (기본 꺼짐)
 //   블룸의 밝은 곳을 1/4 해상도로 줄여 줄마다 Kawase 2003 의 반복 방향 흐림을 걸고 블룸 판에 더하기 섞기로 얹는다. 블룸을 끄면 그리지 않는다. 합성의 샘플러는 그대로다.
 // - 후처리 뒤 그리기: addAfterPostProcessPass(콜백) 로 이번 프레임 end 에서 합성(톤매핑, 블룸, 색 보정)을 마친 화면 위, FXAA 앞에 그린다. (유니티 URP 의 AfterRenderingPostProcessing)
@@ -989,7 +1091,7 @@ export function readStripColorLookup(source, options = null) {
 //   그린 것은 블룸, 톤매핑, 색 보정을 같이 받는다. 장면을 다 그린 뒤 그리기를 맡긴 다른 객체(그리기 줄 같은 것)가 end 를 부르는 길에서 쓴다.
 // - 알파 출력: setAlphaOutput(true, 바탕 알파) 면 장면이 덮은 몫(알파)을 끝까지 날라 바탕이 비치게 낸다. (기본 꺼짐, 끄면 알파 1 로 마무리한다, 유니티 URP 의 Alpha Processing, 언리얼의 Alpha Output)
 //   3D 아이콘 굽기(RenderTarget.bakeImage)와 바탕이 비치는 3D 뷰에 후처리를 쓸 때 켠다. 켠 것만 다른 합성, FXAA, 옮기기 프로그램을 쓴다.
-// - 품질 단계: 엔진이 있으면 품질 항목 postProcessMsaaSampleCount, fxaa, ambientOcclusion, ambientOcclusionResolutionScale, bloomHighPrecision,
+// - 품질 단계: 엔진이 있으면 품질 항목 postProcessMsaaSampleCount, fxaa, ambientOcclusion, ambientOcclusionResolutionScale, depthRim, bloomHighPrecision,
 //   bloomResolutionScale, bloomMaximumIterationCount, glareStreakCount, glarePassCount 를 begin 에서 따르고, hdr 은 생성 때 읽는다. (QualitySettings, 바뀜 차례 번호가 달라졌을 때만 건다)
 //   그 항목의 설정 함수(setSampleCount, setFxaa, setAmbientOcclusion, setBloomFloatColor, setBloomResolutionScale, setBloomMaximumIterationCount, setGlare 의 줄 수와 패스 수)를 부르거나
 //   생성 옵션으로 sampleCount 를 0 아닌 값으로, useFloatColor 를 false 로 주면 그 항목은 따르지 않는다. 다시 따르게 하려면 setQualityFollowing.
@@ -1053,6 +1155,16 @@ export class PostProcessStack {
 	/** @private @type { object } */ #capsuleOcclusion; // 캐릭터 캡슐 가림 설정. ({ capsules: [{ start, end, radius }], strength, maximumDistance }, 캡슐이 없으면 꺼짐)
 	/** @private @type { FullscreenPass | null } */ #capsuleOcclusionUpsamplePass; // 키우기에 캡슐 가림을 곱한 패스. (GTAO 와 캡슐을 함께 켠 프레임, 처음 셀 때 짓는다)
 	/** @private @type { FullscreenPass | null } */ #capsuleOcclusionPass; // 캡슐 가림만 쓰는 패스. (GTAO 를 끄고 캡슐만 켠 프레임, 처음 셀 때 짓는다)
+	/** @private @type { object } */ #depthRim; // 깊이 림 설정. ({ isEnabled, width, threshold, color, strength, lightDirectionAmount, lightDirection })
+	/** @private @type { FullscreenPass | null } */ #depthRimPass; // 깊이 림 패스. (처음 그릴 때 짓는다)
+	/** @private @type { Uint8Array | null } */ #depthRimStrengthTable; // 선 번호마다의 깊이 림 세기. (0 ~ 255, 처음 줄 때 짓는다)
+	/** @private @type { number } */ #depthRimStrengthCount; // 세기가 1 이 아닌 번호 수. (0 이면 표를 읽지 않는다)
+	/** @private @type { boolean } */ #isDepthRimStrengthDirty; // 표가 바뀌어 올릴지 견줘 볼 때.
+	/** @private @type { Uint32Array | null } */ #uploadedDepthRimStrengthWords; // 텍스처에 올린 표.
+	/** @private @type { WebGLTexture | null } */ #depthRimStrengthTexture; // 표의 텍스처. (R8, 128 x 128)
+	/** @private @type { boolean | null } */ #qualityDepthRim; // 품질 단계가 깊이 림을 그리게 하는지. (아직 걸지 않았으면 null)
+	/** @private @type { boolean } */ #isDepthRimDrawn; // 이번 프레임에 깊이 림을 그렸는지. (begin 이 끈다)
+	/** @private @type { boolean } */ #isDepthRimTargetReported; // 깊이 림의 판이 없는 것을 알렸는지.
 	/** @private @type { boolean | null } */ #qualityAmbientOcclusion; // 품질 단계가 건 모서리 어둠 켬. (품질 항목 ambientOcclusion 을 따르는 동안 캡슐 가림도 이 값을 따른다, 아직 걸지 않았으면 null)
 	/** @private @type { string } */ #colorSpace; // 색 공간. (ColorSpace, 생성 때 정함, 톤매핑 뒤 화면 색의 곡선, gamma 는 pow 1 / 2.2, linear 는 sRGB 표준 곡선)
 	/** @private @type { Array<Function> } */ #afterPostProcessPassList; // 이번 프레임의 후처리 뒤 그리기. ((webGL2RenderingContext, output) => void, end 가 부르고 비운다)
@@ -1167,6 +1279,16 @@ export class PostProcessStack {
 		this.#capsuleOcclusionUpsamplePass = null;
 		this.#capsuleOcclusionPass = null;
 		this.#qualityAmbientOcclusion = null;
+		this.#depthRim = readDepthRimSettings(null);
+		this.#depthRimPass = null;
+		this.#depthRimStrengthTable = null;
+		this.#depthRimStrengthCount = 0;
+		this.#isDepthRimStrengthDirty = false;
+		this.#uploadedDepthRimStrengthWords = null;
+		this.#depthRimStrengthTexture = null;
+		this.#qualityDepthRim = null;
+		this.#isDepthRimDrawn = false;
+		this.#isDepthRimTargetReported = false;
 		this.#afterPostProcessPassList = [];
 		this.#afterPostProcessFramebuffer = null;
 		this.#afterPostProcessColorTexture = null;
@@ -1435,6 +1557,7 @@ export class PostProcessStack {
 	 */
 	begin(clearColor) {
 		this.followQualitySettings();
+		this.#isDepthRimDrawn = false;
 		const webGL2RenderingContext = this.#webGL2RenderingContext;
 		const sceneRenderTarget = this.#sceneRenderTarget;
 		sceneRenderTarget.bind();
@@ -1478,6 +1601,9 @@ export class PostProcessStack {
 		const webGL2RenderingContext = this.#webGL2RenderingContext;
 		if (this.#beforePostProcessPassList.length > 0) {
 			this.drawBeforePostProcess();
+		}
+		if (!this.#isDepthRimDrawn && this.isDepthRimEnabled()) {
+			this.warnMissingDepthRimTarget();
 		}
 		FrameProfiler.beginGpuScopeOn(webGL2RenderingContext, "postProcess");
 		const sceneRenderTarget = this.#sceneRenderTarget;
@@ -3171,10 +3297,357 @@ export class PostProcessStack {
 	}
 
 	//==============================================================================
-	// 바깥선이 없는 장면의 노멀과 깊이 미리 그리기 반환. (선은 긋지 않는 ScreenOutline, 처음 부를 때 짓는다)
+	// 깊이 림 설정. (캐릭터 윤곽 안쪽에 화면에서 일정한 폭의 밝은 테, 기본 꺼짐)
+	// - 화소에서 보기 노멀이 화면에서 기운 쪽으로 폭(픽셀)만큼 간 자리의 깊이가 문턱보다 더 멀면 그 화소가 테다. 물체의 크기나 카메라와의 거리가 달라도 폭이 같다. 정면을 보는 평평한 면에는 테가 없다.
+	//   몸 셰이더의 림(ToonLightResponse.setRimLight)은 노멀과 시선의 각으로 정해 면이 평평할수록 넓어지고, 이것은 깊이로 정해 폭이 고르다.
+	// - 셈: 옮긴 자리 = 화소 + n.xy / max(|n.xy|, 0.5) x 폭, 떨어진 정도 = min(깊이(옮긴 자리) - 깊이(화소), 옮긴 자리의 접평면에서 화소까지의 거리), 림 = smoothstep(문턱, 문턱 x 1.5, 떨어진 정도),
+	//   빛 몫 = mix(1, smoothstep(0, 0.3, dot(보기 노멀 xy, 화면에 내린 빛 쪽)), lightDirectionAmount), 씬 += 색 x 세기 x 림 x 빛 몫 x 그리기의 depthRimStrength.
+	//   접평면 거리는 이어진 면을 거른다. 깊이 차만 보면 비스듬히 보는 먼 바닥이 통째로 테가 되고, 둥근 면을 가까이서 보면 테가 넓어진다.
+	// - 노멀과 깊이는 재질의 DepthNormals 패스가 그리는 선의 판(ScreenOutline 의 판)이다. 화면 바깥선이나 모서리 어둠과 같이 쓰면 그 판을 다시 쓰고, 없으면 그리기 줄이 getAmbientOcclusionPrepass 로 그 판만 그린다.
+	//   그 판이 없으면(그리기 줄에 맡기지도 drawDepthRim 을 부르지도 않으면) 그리지 않고 한 번 알린다. 그 판에 없는 것(비치는 것, SkinnedModel 처럼 콜백이 그린 것)에는 테가 생기지 않고, 테를 셀 때 빈 곳으로 본다.
+	// - 그리는 자리: 불투명한 몸과 하늘 뒤, 바깥선과 비치는 것 앞에 씬 판에 더하기 섞기로 그린다. 바깥선 위에는 테가 서지 않고, 앞에 있는 비치는 것과 판에 없는 불투명한 것에 가린다. 톤매핑 앞이라 밝은 테는 블룸을 받는다.
+	// - 폭은 출력 픽셀이다. 해상도 배율(setResolutionScale)을 낮춰도 화면에서 같은 폭이고, 선의 판에서 한 화소 밑으로는 내리지 않는다.
+	// - 그리기마다의 세기는 그리기 줄에 담을 때 꼴 depthRimStrength(0 ~ 1, 기본 1)로 준다. 배경은 0 으로 둔다. 그리기 줄 없이 그리면 setDepthRimLineStrength 로 선 번호에 준다.
+	// - 알파 출력(setAlphaOutput)을 켰으면 덮은 몫만큼만 더하고 알파는 바꾸지 않는다.
+	// - 엔진이 있으면 품질 항목 depthRim 이 거짓인 단계(낮음)에서는 켜도 그리지 않는다. 단계와 상관없이 그리려면 setQualityFollowing(QualityItem.depthRim, false).
+	// - 비용: 전체 화면 패스 하나, 화소마다 판 읽기 넷까지. 바깥선도 모서리 어둠도 없는 장면이면 DepthNormals 패스가 더 든다. 끄면 화면과 비용이 그대로다.
 	//==============================================================================
 	/**
-	 * @returns { ScreenOutline } 선의 판만 그리는 화면 바깥선. (beginLineIds, drawMesh, endLineIds 로 그리고 getLineTarget 을 drawAmbientOcclusion 에 준다)
+	 * @param { object | null } options - 깊이 림. (null 이면 끔, 빠진 칸은 기본값)
+	 * @param { boolean } [options.isEnabled] - 켤지. (기본 false)
+	 * @param { number } [options.width] - 테의 폭. (출력 픽셀, 기본 2, 0 이면 그리지 않음)
+	 * @param { number } [options.threshold] - 테로 볼 깊이 차. (월드 길이, 기본 0.1)
+	 * @param { Array<number> } [options.color] - [r, g, b] 더할 색. (HDR 길은 선형 색, LDR 길은 화면 색, 기본 [1, 1, 1])
+	 * @param { number } [options.strength] - 색에 곱할 세기. (0 이상, 기본 1, 0 이면 그리지 않음)
+	 * @param { number } [options.lightDirectionAmount] - 빛 쪽에만 테를 남기는 몫 0 ~ 1. (기본 0 이면 둘레 모두, 1 이면 빛 쪽만)
+	 * @param { Array<number> | null } [options.lightDirection] - [x, y, z] 빛이 비추는 방향. (월드, LightEnvironment.setSunDirection 과 같은 뜻, 기본 null 이면 그리는 렌더러의 해)
+	 * @example <caption>캐릭터의 해 쪽 윤곽에만 테 두르기</caption>
+	 * import { ToonRenderer, PostProcessStack, DrawQueue3D, MeshBuilder, createBoxGeometry, createSphereGeometry, Camera3D, Matrix4, Vector3 } from "./vanilla.js";
+	 * const canvas = Object.assign(document.createElement("canvas"), { width: 320, height: 180 });
+	 * const webGL2RenderingContext = canvas.getContext("webgl2");
+	 * const postProcess = new PostProcessStack(webGL2RenderingContext, canvas.width, canvas.height, { depthBits: 24 });
+	 * postProcess.setDepthRim({ isEnabled: true, width: 3, threshold: 0.1, color: [1, 0.9, 0.7], strength: 0.8, lightDirectionAmount: 1 });
+	 * const renderer = new ToonRenderer(webGL2RenderingContext);
+	 * renderer.setHdrOutput(postProcess.getUseFloatColor());
+	 * const floorBuilder = new MeshBuilder();
+	 * floorBuilder.addPart(createBoxGeometry(6, 0.2, 6), Matrix4.createTranslation(0, -0.6, 0), "#708090", { hasOutline: false });
+	 * const floorMesh = renderer.createMesh(floorBuilder.readArrays());
+	 * const headBuilder = new MeshBuilder();
+	 * headBuilder.addPart(createSphereGeometry(0.5, 32, 20), Matrix4.createIdentity(), "#e0b8a0", { hasOutline: false });
+	 * const headMesh = renderer.createMesh(headBuilder.readArrays());
+	 * const camera = new Camera3D();
+	 * camera.setPerspective(0.8, 0.1, 50);
+	 * camera.setAspectRatio(canvas.width / canvas.height);
+	 * camera.lookAt(Vector3.create(0, 0.6, 3), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0));
+	 * const queue = new DrawQueue3D();
+	 * queue.setPostProcess(postProcess);
+	 * queue.addMesh(floorMesh, Matrix4.createIdentity(), { depthRimStrength: 0 });
+	 * queue.addMesh(headMesh, Matrix4.createIdentity());
+	 * postProcess.begin([0.05, 0.05, 0.08]);
+	 * queue.draw(renderer, camera);
+	 * postProcess.end(null, [0, 0, canvas.width, canvas.height]);
+	 * if (!postProcess.isDepthRimEnabled() || postProcess.getDepthRim().width !== 3) {
+	 * 	throw new Error("depth rim is not enabled");
+	 * }
+	 */
+	setDepthRim(options) {
+		this.#depthRim = readDepthRimSettings(options);
+	}
+
+	//==============================================================================
+	// 깊이 림 설정 반환.
+	//==============================================================================
+	/**
+	 * @returns { object } { isEnabled, width, threshold, color, strength, lightDirectionAmount, lightDirection } (새 객체, 다듬은 값)
+	 */
+	getDepthRim() {
+		const depthRim = this.#depthRim;
+		return { isEnabled: depthRim.isEnabled, width: depthRim.width, threshold: depthRim.threshold, color: depthRim.color.slice(), strength: depthRim.strength, lightDirectionAmount: depthRim.lightDirectionAmount, lightDirection: depthRim.lightDirection !== null ? depthRim.lightDirection.slice() : null };
+	}
+
+	//==============================================================================
+	// 깊이 림을 그릴지. (켰고 폭과 세기가 0 보다 크며, 품질 항목 depthRim 을 따르는 동안은 그 단계가 거짓이 아닐 때)
+	// - 그리기 줄은 이것으로 선의 판을 그릴지와 drawDepthRim 을 부를지를 고른다.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 그리면 true.
+	 */
+	isDepthRimEnabled() {
+		const depthRim = this.#depthRim;
+		return depthRim.isEnabled && depthRim.width > 0 && depthRim.strength > 0 && (!this.#qualityFollowingItemSet.has(QualityItem.depthRim) || this.#qualityDepthRim !== false);
+	}
+
+	//==============================================================================
+	// 선 번호 하나의 깊이 림 세기 설정. (0 ~ 1, 8 비트로 담는다, 처음은 모든 번호가 1)
+	// - 그리기 줄은 그리기 꼴의 depthRimStrength 를 그 그리기의 선 번호(lineId, 없으면 담은 차례)에 걸고 그린 뒤 되돌린다. 같은 번호를 나눠 쓰는 그리기는 세기도 나눠 쓴다. (나중에 담은 것)
+	// - 그리기 줄 없이 선의 판을 그리는 게임과, 인스턴스 버퍼의 instanceLineId 칸으로 번호를 주는 그리기는 이것으로 번호에 바로 준다.
+	// - 표는 선 번호 전부를 덮는 128 x 128 찾기 텍스처다. (화면 바깥선의 setLineColor 와 같은 꼴, 모두 1 이면 읽지 않는다)
+	//==============================================================================
+	/**
+	 * @param { number } lineId - 1 ~ SCREEN_OUTLINE_MAXIMUM_LINE_ID. (범위 밖이면 하지 않는다)
+	 * @param { number } strength - 세기 0 ~ 1.
+	 * @example <caption>그리기 줄 없이 바닥의 테 끄기</caption>
+	 * import { ToonRenderer, PostProcessStack, MeshBuilder, createBoxGeometry, Matrix4, Vector3 } from "./vanilla.js";
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const postProcess = new PostProcessStack(webGL2RenderingContext, 300, 150, { depthBits: 24 });
+	 * postProcess.setDepthRim({ isEnabled: true });
+	 * const floorLineId = 1;
+	 * const boxLineId = 2;
+	 * postProcess.setDepthRimLineStrength(floorLineId, 0);
+	 * const renderer = new ToonRenderer(webGL2RenderingContext);
+	 * renderer.setHdrOutput(postProcess.getUseFloatColor());
+	 * const builder = new MeshBuilder();
+	 * builder.addPart(createBoxGeometry(1, 1, 1), Matrix4.createIdentity(), "#c0a080", { hasOutline: false });
+	 * const mesh = renderer.createMesh(builder.readArrays());
+	 * const floorMatrix = Matrix4.createTranslation(0, -1, 0);
+	 * const boxMatrix = Matrix4.createIdentity();
+	 * const viewMatrix = Matrix4.createLookAt(Vector3.create(2, 2, 3), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0));
+	 * const projectionMatrix = Matrix4.createPerspective(0.8, 2, 0.1, 50);
+	 * postProcess.begin([0, 0, 0]);
+	 * const prepass = postProcess.getAmbientOcclusionPrepass();
+	 * if (prepass.beginLineIds(viewMatrix, projectionMatrix)) {
+	 * 	prepass.drawMesh(mesh, floorMatrix, floorLineId);
+	 * 	prepass.drawMesh(mesh, boxMatrix, boxLineId);
+	 * 	prepass.endLineIds();
+	 * }
+	 * renderer.beginFrameWithMatrices(viewMatrix, projectionMatrix);
+	 * renderer.drawMesh(mesh, floorMatrix);
+	 * renderer.drawMesh(mesh, boxMatrix);
+	 * renderer.endFrame();
+	 * const isDrawn = postProcess.drawDepthRim(prepass.getLineTarget(), viewMatrix, projectionMatrix, renderer.getLightSet().getLightEnvironment().getSunDirection());
+	 * postProcess.end(null, [0, 0, 300, 150]);
+	 * if (!isDrawn || postProcess.getDepthRimLineStrength(floorLineId) !== 0 || postProcess.getDepthRimLineStrength(boxLineId) !== 1) {
+	 * 	throw new Error("depth rim is not drawn");
+	 * }
+	 */
+	setDepthRimLineStrength(lineId, strength) {
+		if (!System.Number.isInteger(lineId) || lineId < 1 || lineId > SCREEN_OUTLINE_MAXIMUM_LINE_ID) {
+			return;
+		}
+		if (this.#depthRimStrengthTable === null) {
+			this.#depthRimStrengthTable = new System.Uint8Array(LINE_STRENGTH_TABLE_WIDTH * LINE_STRENGTH_TABLE_WIDTH).fill(255);
+		}
+		const table = this.#depthRimStrengthTable;
+		const value = System.Math.round(System.Math.max(0, System.Math.min(1, strength)) * 255);
+		const previousValue = table[lineId];
+		if (previousValue === value) {
+			return;
+		}
+		if (previousValue === 255) {
+			this.#depthRimStrengthCount += 1;
+		}
+		else if (value === 255) {
+			this.#depthRimStrengthCount -= 1;
+		}
+		table[lineId] = value;
+		this.#isDepthRimStrengthDirty = true;
+	}
+
+	//==============================================================================
+	// 선 번호 하나의 깊이 림 세기 반환.
+	//==============================================================================
+	/**
+	 * @param { number } lineId - 선 번호.
+	 * @returns { number } 세기 0 ~ 1. (8 비트로 담은 값, 준 적 없거나 범위 밖이면 1)
+	 */
+	getDepthRimLineStrength(lineId) {
+		const table = this.#depthRimStrengthTable;
+		return table !== null && lineId >= 1 && lineId <= SCREEN_OUTLINE_MAXIMUM_LINE_ID ? table[lineId] / 255 : 1;
+	}
+
+	//==============================================================================
+	// 선 번호마다의 깊이 림 세기 비우기. (모든 번호가 1 로 돌아간다)
+	//==============================================================================
+	clearDepthRimLineStrengths() {
+		if (this.#depthRimStrengthCount === 0) {
+			return;
+		}
+		this.#depthRimStrengthTable.fill(255);
+		this.#depthRimStrengthCount = 0;
+		this.#isDepthRimStrengthDirty = true;
+	}
+
+	//==============================================================================
+	// 깊이 림 그리기. (지금 묶인 씬 판과 뷰포트에 더하기 섞기로, 꺼졌으면 아무것도 하지 않는다, setDepthRim 머리말)
+	// - begin 뒤 불투명한 몸을 다 그리고, 바깥선(ScreenOutline.drawOutline)과 비치는 것 앞에 부른다. 그리기 줄에 맡겼으면(DrawQueue3D.setPostProcess) 줄이 부른다.
+	// - 프로그램, 버텍스 어레이, 고른 유닛, 섞기, 깊이, 면 버리기, 가위 상태는 부르기 전으로 돌린다. 유닛 0 ~ 2 의 2D 텍스처 묶음은 푼다.
+	//==============================================================================
+	/**
+	 * @param { object | null } lineTarget - ScreenOutline.getLineTarget() 의 결과. ({ lineTexture, depthTexture, width, height }, null 이면 그리지 않고 한 번 알린다)
+	 * @param { Matrix4 } viewMatrix - 선의 판을 그린 보기 행렬.
+	 * @param { Matrix4 } projectionMatrix - 선의 판을 그린 투영 행렬. (원근이나 직교)
+	 * @param { Array<number> | null } [sunDirection] - [x, y, z] 해가 비추는 방향. (설정의 lightDirection 이 없을 때 쓴다, 기본 null 이면 둘 다 없을 때 빛 쪽을 가리지 않는다)
+	 * @returns { boolean } 그렸으면 true.
+	 */
+	drawDepthRim(lineTarget, viewMatrix, projectionMatrix, sunDirection = null) {
+		if (!this.isDepthRimEnabled()) {
+			return false;
+		}
+		if (lineTarget === null || lineTarget === undefined) {
+			this.warnMissingDepthRimTarget();
+			return false;
+		}
+		this.#isDepthRimDrawn = true;
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		const depthRim = this.#depthRim;
+		const viewport = webGL2RenderingContext.getParameter(webGL2RenderingContext.VIEWPORT);
+		const previousProgram = webGL2RenderingContext.getParameter(webGL2RenderingContext.CURRENT_PROGRAM);
+		const previousVertexArray = webGL2RenderingContext.getParameter(webGL2RenderingContext.VERTEX_ARRAY_BINDING);
+		const previousActiveTexture = webGL2RenderingContext.getParameter(webGL2RenderingContext.ACTIVE_TEXTURE);
+		const previousDepthMask = webGL2RenderingContext.getParameter(webGL2RenderingContext.DEPTH_WRITEMASK);
+		const previousDepthFunction = webGL2RenderingContext.getParameter(webGL2RenderingContext.DEPTH_FUNC);
+		const previousBlendFunction = [webGL2RenderingContext.BLEND_SRC_RGB, webGL2RenderingContext.BLEND_DST_RGB, webGL2RenderingContext.BLEND_SRC_ALPHA, webGL2RenderingContext.BLEND_DST_ALPHA].map((name) => webGL2RenderingContext.getParameter(name));
+		const capabilityList = [webGL2RenderingContext.DEPTH_TEST, webGL2RenderingContext.BLEND, webGL2RenderingContext.CULL_FACE].map((capability) => [capability, webGL2RenderingContext.isEnabled(capability)]);
+		const pass = this.readDepthRimPass();
+		const isLineStrengthEnabled = this.#depthRimStrengthCount > 0;
+		if (isLineStrengthEnabled) {
+			this.uploadDepthRimStrengthTable();
+		}
+		pass.useProgram();
+		const textureList = [["lineTexture", lineTarget.lineTexture], ["depthTexture", lineTarget.depthTexture], ["lineStrengthTexture", isLineStrengthEnabled ? this.#depthRimStrengthTexture : null]];
+		for (let unit = 0; unit < textureList.length; ++unit) {
+			webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0 + unit);
+			webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, textureList[unit][1]);
+			webGL2RenderingContext.uniform1i(pass.getUniformLocation(textureList[unit][0]), unit);
+		}
+		const viewElements = viewMatrix.getElements();
+		const projectionElements = projectionMatrix.getElements();
+		webGL2RenderingContext.uniform1f(pass.getUniformLocation("lineStrengthEnabled"), isLineStrengthEnabled ? 1 : 0);
+		webGL2RenderingContext.uniformMatrix4fv(pass.getUniformLocation("inverseProjectionMatrix"), false, Matrix4.createInverse(projectionMatrix).getElements());
+		webGL2RenderingContext.uniformMatrix3fv(pass.getUniformLocation("viewRotation"), false, [viewElements[0], viewElements[1], viewElements[2], viewElements[4], viewElements[5], viewElements[6], viewElements[8], viewElements[9], viewElements[10]]);
+		webGL2RenderingContext.uniform4f(pass.getUniformLocation("projectionDepthRow"), projectionElements[2], projectionElements[6], projectionElements[10], projectionElements[14]);
+		webGL2RenderingContext.uniform4f(pass.getUniformLocation("projectionRow"), projectionElements[3], projectionElements[7], projectionElements[11], projectionElements[15]);
+		// 폭은 출력 픽셀이라 해상도 배율과 선의 판의 몫을 곱해 선의 판 화소로 바꾼다. (한 화소 밑으로는 내리지 않는다)
+		const sceneWidth = depthRim.width * this.#resolutionScale;
+		webGL2RenderingContext.uniform2f(pass.getUniformLocation("rimOffset"), System.Math.max(1, sceneWidth * lineTarget.width / System.Math.max(1, viewport[2])), System.Math.max(1, sceneWidth * lineTarget.height / System.Math.max(1, viewport[3])));
+		webGL2RenderingContext.uniform1f(pass.getUniformLocation("rimThreshold"), depthRim.threshold);
+		// 빛 쪽(비추는 방향의 반대)을 보기 회전으로 돌려 화면에 내린다. (빛이 시선과 나란하면 화면에서 쪽이 없어 0)
+		const lightDirection = depthRim.lightDirection !== null ? depthRim.lightDirection : sunDirection;
+		let screenX = 0;
+		let screenY = 0;
+		if (lightDirection !== null) {
+			const viewX = -(viewElements[0] * lightDirection[0] + viewElements[4] * lightDirection[1] + viewElements[8] * lightDirection[2]);
+			const viewY = -(viewElements[1] * lightDirection[0] + viewElements[5] * lightDirection[1] + viewElements[9] * lightDirection[2]);
+			const screenLength = System.Math.sqrt(viewX * viewX + viewY * viewY);
+			if (screenLength > 0.000001) {
+				screenX = viewX / screenLength;
+				screenY = viewY / screenLength;
+			}
+		}
+		webGL2RenderingContext.uniform2f(pass.getUniformLocation("rimLightDirection"), screenX, screenY);
+		webGL2RenderingContext.uniform4f(pass.getUniformLocation("rimColor"), depthRim.color[0] * depthRim.strength, depthRim.color[1] * depthRim.strength, depthRim.color[2] * depthRim.strength, lightDirection !== null ? depthRim.lightDirectionAmount : 0);
+		webGL2RenderingContext.enable(webGL2RenderingContext.DEPTH_TEST);
+		webGL2RenderingContext.depthFunc(webGL2RenderingContext.LEQUAL);
+		webGL2RenderingContext.depthMask(false);
+		webGL2RenderingContext.disable(webGL2RenderingContext.CULL_FACE);
+		webGL2RenderingContext.enable(webGL2RenderingContext.BLEND);
+		// 알파를 나르면 덮은 몫을 곱해 더한다. (빈 곳과 멀티샘플 가장자리의 빈 표본에는 더하지 않는다) 알파는 늘 그대로다.
+		webGL2RenderingContext.blendFuncSeparate(this.#isAlphaOutputEnabled ? webGL2RenderingContext.DST_ALPHA : webGL2RenderingContext.ONE, webGL2RenderingContext.ONE, webGL2RenderingContext.ZERO, webGL2RenderingContext.ONE);
+		pass.draw();
+		for (let unit = textureList.length - 1; unit >= 0; --unit) {
+			webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0 + unit);
+			webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, null);
+		}
+		webGL2RenderingContext.blendFuncSeparate(previousBlendFunction[0], previousBlendFunction[1], previousBlendFunction[2], previousBlendFunction[3]);
+		webGL2RenderingContext.depthMask(previousDepthMask);
+		webGL2RenderingContext.depthFunc(previousDepthFunction);
+		for (const [capability, isEnabled] of capabilityList) {
+			if (isEnabled) {
+				webGL2RenderingContext.enable(capability);
+			}
+			else {
+				webGL2RenderingContext.disable(capability);
+			}
+		}
+		webGL2RenderingContext.useProgram(previousProgram);
+		webGL2RenderingContext.bindVertexArray(previousVertexArray);
+		webGL2RenderingContext.activeTexture(previousActiveTexture);
+		return true;
+	}
+
+	//==============================================================================
+	// 깊이 림 패스 반환. (처음 부를 때 짓는다)
+	//==============================================================================
+	/**
+	 * @returns { FullscreenPass } 패스.
+	 * @private
+	 */
+	readDepthRimPass() {
+		if (this.#depthRimPass === null) {
+			this.#depthRimPass = new FullscreenPass(this.#webGL2RenderingContext, DEPTH_RIM_FRAGMENT_SHADER);
+		}
+		return this.#depthRimPass;
+	}
+
+	//==============================================================================
+	// 선 번호마다의 깊이 림 세기를 텍스처에 올리기. (처음이면 짓고, 올린 것과 다를 때만 통째로 16 KB 를 올린다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	uploadDepthRimStrengthTable() {
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		if (this.#depthRimStrengthTexture === null) {
+			this.#depthRimStrengthTexture = webGL2RenderingContext.createTexture();
+			this.#uploadedDepthRimStrengthWords = null;
+			this.#isDepthRimStrengthDirty = true;
+		}
+		if (!this.#isDepthRimStrengthDirty) {
+			return;
+		}
+		this.#isDepthRimStrengthDirty = false;
+		// 그리기 줄이 프레임마다 걸고 되돌려도 값이 같으면 올리지 않는다.
+		const table = this.#depthRimStrengthTable;
+		const words = new System.Uint32Array(table.buffer); // 4 바이트씩 견준다.
+		const uploadedWords = this.#uploadedDepthRimStrengthWords;
+		if (uploadedWords !== null) {
+			let changedIndex = 0;
+			while (changedIndex < words.length && words[changedIndex] === uploadedWords[changedIndex]) {
+				changedIndex += 1;
+			}
+			if (changedIndex === words.length) {
+				return;
+			}
+		}
+		this.#uploadedDepthRimStrengthWords = words.slice();
+		const isFlipped = webGL2RenderingContext.getParameter(webGL2RenderingContext.UNPACK_FLIP_Y_WEBGL);
+		const isPremultiplied = webGL2RenderingContext.getParameter(webGL2RenderingContext.UNPACK_PREMULTIPLY_ALPHA_WEBGL);
+		const unpackAlignment = webGL2RenderingContext.getParameter(webGL2RenderingContext.UNPACK_ALIGNMENT);
+		webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_FLIP_Y_WEBGL, false);
+		webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+		webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_ALIGNMENT, 4);
+		webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE2);
+		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, this.#depthRimStrengthTexture);
+		webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, webGL2RenderingContext.R8, LINE_STRENGTH_TABLE_WIDTH, LINE_STRENGTH_TABLE_WIDTH, 0, webGL2RenderingContext.RED, webGL2RenderingContext.UNSIGNED_BYTE, table);
+		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MIN_FILTER, webGL2RenderingContext.NEAREST);
+		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MAG_FILTER, webGL2RenderingContext.NEAREST);
+		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_WRAP_S, webGL2RenderingContext.CLAMP_TO_EDGE);
+		webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_WRAP_T, webGL2RenderingContext.CLAMP_TO_EDGE);
+		webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_FLIP_Y_WEBGL, isFlipped);
+		webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_PREMULTIPLY_ALPHA_WEBGL, isPremultiplied);
+		webGL2RenderingContext.pixelStorei(webGL2RenderingContext.UNPACK_ALIGNMENT, unpackAlignment);
+	}
+
+	//==============================================================================
+	// 깊이 림을 켰는데 선의 판이 없는 것 알리기. (한 번)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	warnMissingDepthRimTarget() {
+		if (this.#isDepthRimTargetReported) {
+			return;
+		}
+		this.#isDepthRimTargetReported = true;
+		System.console.warn("PostProcessStack: 깊이 림을 켰지만 노멀과 깊이의 판(선의 판)이 없어 그리지 않습니다. (DrawQueue3D.setPostProcess 로 그리기 줄에 맡기거나, 선의 판을 그린 뒤 drawDepthRim 을 부릅니다)");
+	}
+
+	//==============================================================================
+	// 바깥선이 없는 장면의 노멀과 깊이 미리 그리기 반환. (선은 긋지 않는 ScreenOutline, 처음 부를 때 짓는다)
+	// - 모서리 어둠과 깊이 림이 같이 읽는다.
+	//==============================================================================
+	/**
+	 * @returns { ScreenOutline } 선의 판만 그리는 화면 바깥선. (beginLineIds, drawMesh, endLineIds 로 그리고 getLineTarget 을 drawAmbientOcclusion 이나 drawDepthRim 에 준다)
 	 */
 	getAmbientOcclusionPrepass() {
 		if (this.#ambientOcclusionPrepass === null) {
@@ -3549,7 +4022,7 @@ export class PostProcessStack {
 
 	//==============================================================================
 	// 품질 항목을 따를지 설정. (유니티 카메라의 'Use settings from Render Pipeline Asset' 꼴)
-	// - 따르는 항목: postProcessMsaaSampleCount, fxaa, ambientOcclusion, ambientOcclusionResolutionScale, bloomHighPrecision, bloomResolutionScale, bloomMaximumIterationCount, hdr, glareStreakCount, glarePassCount. 다른 항목은 무시한다.
+	// - 따르는 항목: postProcessMsaaSampleCount, fxaa, ambientOcclusion, ambientOcclusionResolutionScale, depthRim (거짓이면 깊이 림을 켜도 그리지 않는다), bloomHighPrecision, bloomResolutionScale, bloomMaximumIterationCount, hdr, glareStreakCount, glarePassCount. 다른 항목은 무시한다.
 	// - true 면 다음 begin 에서 품질 설정의 지금 값을 다시 건다. false 면 지금 값을 그대로 둔다. 엔진이 없으면 따르지 않고 지금 값을 쓴다.
 	// - hdr 은 생성 때만 읽는다. (실행 중에 바꿔도 지금 씬 판은 그대로, 다음에 짓는 후처리부터 걸린다)
 	//==============================================================================
@@ -3635,6 +4108,9 @@ export class PostProcessStack {
 				this.#qualityAmbientOcclusion = isEnabled;
 			}
 		}
+		if (qualityFollowingItemSet.has(QualityItem.depthRim)) {
+			this.#qualityDepthRim = qualitySettings.getValue(QualityItem.depthRim) === true;
+		}
 		if (qualityFollowingItemSet.has(QualityItem.bloomHighPrecision)) {
 			this.#bloomEffect.setUseFloatColor(qualitySettings.getValue(QualityItem.bloomHighPrecision) === true && this.#useFloatColor);
 		}
@@ -3652,14 +4128,14 @@ export class PostProcessStack {
 	// - 처음 쓸 때 짓던 것을 앞당긴다. 품질 단계를 따르는 항목은 지금 품질 값을 먼저 건다. (begin 과 같다) 이미 지은 것과 생성 때 짓는 것(기본 합성, 블룸, 다단 블룸)은 칸에 넣지 않는다.
 	//   칸: 톤매핑 곡선과 색 표에 맞는 합성(composite), FXAA(fxaa, 켰거나 후처리 뒤 그리기가 있을 때), 후처리 뒤 그리기의 옮기기(afterPostProcessCopy, FXAA 를 끄고 후처리 뒤 그리기가 있을 때),
 	//   글레어 셋(glare, 블룸과 함께 켰을 때), 기본 블룸의 넓게 읽는 밝은 곳 뽑기(bloomWideBright, 블룸 해상도 배율이 반보다 작을 때), 모서리 어둠 셋(ambientOcclusion, 켰을 때),
-	//   캡슐 가림 패스(capsuleOcclusion, 캡슐 가림이 걸렸을 때, GTAO 를 켰으면 캡슐을 곱한 키우기, 껐으면 캡슐만 쓰는 패스), 모서리 어둠의 미리 그리기(ambientOcclusionPrepass, GTAO 나 캡슐 가림이 걸리고 options 로 줬을 때).
+	//   캡슐 가림 패스(capsuleOcclusion, 캡슐 가림이 걸렸을 때, GTAO 를 켰으면 캡슐을 곱한 키우기, 껐으면 캡슐만 쓰는 패스), 깊이 림(depthRim, 켰을 때), 모서리 어둠과 깊이 림의 미리 그리기(ambientOcclusionPrepass, GTAO 나 캡슐 가림이나 깊이 림이 걸리고 options 로 줬을 때).
 	// - 칸은 걸음마다 SHADER_PREWARM_FINISH_PER_STEP 개까지 그 자리에서 짓는다. (전체 화면 패스는 작아 병렬 컴파일에 맡기지 않는다) ShaderProgramPrewarmGroup 에 넣으면 그 update 의 시간 예산 안에서 짓는다.
 	// - 다 짓기 전에 그려도 된다. 아직 안 지은 것은 그릴 때 짓는다. (화면은 같다) 짓다 실패한 칸은 그릴 때 다시 짓고 알린다.
 	//==============================================================================
 	/**
 	 * @param { object } [options] - 지금 상태로는 알 수 없는 것. (기본 빈 객체)
 	 * @param { boolean } [options.isAfterPostProcessDrawn] - 후처리 뒤 그리기(addAfterPostProcessPass, ToonDrawQueue 의 isDrawnAfterPostProcess)를 쓸 장면인지. (기본 false, 지금 넣어 둔 것이 있으면 참으로 본다)
-	 * @param { boolean } [options.isAmbientOcclusionPrepassDrawn] - 모서리 어둠을 바깥선 없이(getAmbientOcclusionPrepass) 셀 장면인지. (기본 false, ToonDrawQueue 가 setScreenOutline 없이 모서리 어둠을 켜면 쓴다)
+	 * @param { boolean } [options.isAmbientOcclusionPrepassDrawn] - 모서리 어둠이나 깊이 림을 바깥선 없이(getAmbientOcclusionPrepass) 셀 장면인지. (기본 false, ToonDrawQueue 가 setScreenOutline 없이 그 둘을 켜면 쓴다)
 	 * @returns { ShaderProgramPrewarm } 미리 짓기의 진행. (isReady, wait, getProgress)
 	 * @example <caption>FXAA 와 글레어를 켠 후처리를 첫 프레임 앞에 미리 짓기</caption>
 	 * import { PostProcessStack } from "./vanilla.js";
@@ -3700,7 +4176,10 @@ export class PostProcessStack {
 		if (this.isCapsuleOcclusionApplied() && (this.#ambientOcclusion.isEnabled ? this.#capsuleOcclusionUpsamplePass === null : this.#capsuleOcclusionPass === null)) {
 			unitList.push("capsuleOcclusion");
 		}
-		if (this.#ambientOcclusionPrepass === null && this.isAmbientOcclusionEnabled() && options.isAmbientOcclusionPrepassDrawn === true) {
+		if (this.#depthRimPass === null && this.isDepthRimEnabled()) {
+			unitList.push("depthRim");
+		}
+		if (this.#ambientOcclusionPrepass === null && (this.isAmbientOcclusionEnabled() || this.isDepthRimEnabled()) && options.isAmbientOcclusionPrepassDrawn === true) {
 			unitList.push("ambientOcclusionPrepass");
 		}
 		return new ShaderProgramPrewarm((pendingUnitList) => this.advancePrewarm(pendingUnitList), unitList);
@@ -3774,6 +4253,10 @@ export class PostProcessStack {
 						else {
 							this.readCapsuleOcclusionPass();
 						}
+						break;
+					}
+					case "depthRim": {
+						this.readDepthRimPass();
 						break;
 					}
 					case "ambientOcclusionPrepass": {
@@ -3873,6 +4356,14 @@ export class PostProcessStack {
 		}
 		this.#capsuleOcclusionUpsamplePass = null;
 		this.#capsuleOcclusionPass = null;
+		if (this.#depthRimPass !== null) {
+			this.#depthRimPass.destroy();
+			this.#depthRimPass = null;
+		}
+		if (this.#depthRimStrengthTexture !== null) {
+			webGL2RenderingContext.deleteTexture(this.#depthRimStrengthTexture);
+			this.#depthRimStrengthTexture = null;
+		}
 		if (this.#ambientOcclusionPrepass !== null) {
 			this.#ambientOcclusionPrepass.destroy();
 			this.#ambientOcclusionPrepass = null;

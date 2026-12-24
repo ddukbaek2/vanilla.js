@@ -472,7 +472,7 @@ export const DrawStage3D = System.Object.freeze({
 //   setOption(이름, 값) 이나 setOptions(새 꼴) 은 스스로 표시한다. 꼴 객체의 값(틴트 배열의 수까지)을 그 자리에서 고쳤으면 markDirty() 를 부른다.
 // - 모형 행렬은 복사해 쥔다. 바꾸면 setModelMatrix 로 넘긴다. (그 자리에서 고친 행렬도 다시 넘긴다, 쥔 행렬을 고치지 않는다)
 //   바뀐 것(모형, 행렬, 꼴)이 없는 항목은 그림자 캐시(ShadowUpdateMode.onChange)도 견주지 않는다. (뼈대 행렬이 있으면 견준다)
-// - addMesh 와 화면이 같다. 꼴은 addMesh 의 꼴과 같다. (ToonRenderer.drawMesh 의 꼴과 castsShadow, castsCharacterShadow, group, isDepthPrepassed, lineId, hasScreenOutline, hasCreaseLine, isDrawnAfterPostProcess)
+// - addMesh 와 화면이 같다. 꼴은 addMesh 의 꼴과 같다. (ToonRenderer.drawMesh 의 꼴과 castsShadow, castsCharacterShadow, group, isDepthPrepassed, lineId, hasScreenOutline, hasCreaseLine, depthRimStrength, isDrawnAfterPostProcess)
 // - 옛 이름 ToonDrawItem 은 같은 클래스다.
 //==============================================================================
 /**
@@ -701,6 +701,7 @@ export class DrawItem3D {
 //   번호는 options.lineId (주지 않으면 담은 차례 + 1, 인스턴스는 instances[i].lineId, 인스턴스 버퍼는 꼴의 instanceLineId 칸이 먼저), 모형마다 options.hasScreenOutline, options.hasCreaseLine 으로 끄고 켠다.
 //   선의 판에는 셰이더가 DepthNormals 패스(ShaderPass.depthNormals)를 내는 불투명한 것만 그린다. (비치는 것과 후처리 뒤 그리기는 빼고, 지금은 툰 셰이더가 그 패스를 낸다) 화면 사각형(ToonRenderer.setScreenRect)이 있으면 그 사각형을 선의 판의 그리는 영역으로 쓴다.
 // - 모서리 어둠: setPostProcess(PostProcessStack) 를 주고 후처리에서 setAmbientOcclusion 을 켜면 선의 판 뒤, 몸 앞에 셈해 렌더러에 걸고 endFrame 뒤에 푼다. (바깥선이 없으면 선 없이 선의 판만 그린다)
+// - 깊이 림: 후처리에서 setDepthRim 을 켜면 불투명한 몸과 하늘 뒤, 바깥선 앞에 그린다. 그리기마다의 세기는 꼴 depthRimStrength(0 ~ 1, 기본 1)다. (선 번호에 거는 값이라 같은 lineId 를 나눠 쓰는 그리기는 세기도 나눠 쓴다)
 // - 단계 콜백: addPass(stage, callback) 의 callback(renderer, webGL2RenderingContext) 를 그 자리에서 부른다. 부른 뒤 렌더러가 프레임의 그리기 상태를 다시 건다.
 // - 인스턴스 묶음(addMeshInstanced)은 불투명이면 몸과 바깥선 껍데기를 한 번에 그리고, 비치면 인스턴스 자리의 가운데로 한 덩어리로 정렬한다.
 //   인스턴스마다 걸러 그릴 때마다 올린다. (몸, 그림자, 선의 판이 같은 배열을 따로 올림) 오래 두는 것은 addMeshInstanceBuffer 로 한 번 올린 버퍼를 같이 쓴다.
@@ -788,6 +789,10 @@ export class DrawQueue3D {
 	/** @private @type { Matrix4 } */ #afterPostProcessViewProjectionMatrix; // 그 프레임의 보기 투영 행렬 사본. (씬과 같은 깊이를 내게 같은 행렬)
 	/** @private @type { Array<number> | null } */ #afterPostProcessRenderOrigin = null; // 그 프레임의 렌더 원점. (카메라 상대가 아니면 null)
 	/** @private @type { Function } */ #afterPostProcessCallback; // 후처리에 넣는 콜백. (한 번 짓는다)
+	/** @private @type { Matrix4 | null } */ #depthRimViewMatrix = null; // 깊이 림을 그릴 프레임의 선의 판 보기 행렬. (drawLineIds 가 넣고, 그린 뒤 null)
+	/** @private @type { Matrix4 | null } */ #depthRimProjectionMatrix = null; // 그 프레임의 투영 행렬.
+	/** @private @type { Array<number> } */ #depthRimLineStrengths = []; // 이번 프레임에 세기를 건 선 번호와 걸기 전 세기를 둘씩. (그린 뒤 되돌린다)
+	/** @private @type { Set<number> } */ #depthRimLodFadeSet = new System.Set(); // 담은 것의 LOD 교차 페이드 값. (짝이 있는지 볼 때)
 
 	//==============================================================================
 	// 생성.
@@ -1120,7 +1125,7 @@ export class DrawQueue3D {
 	}
 
 	//==============================================================================
-	// 툰 후처리 맡기기. (모서리 어둠을 켰으면 draw 가 선의 판 뒤, 몸 앞에 셈해 렌더러에 걸고 endFrame 뒤에 푼다, null 이면 맡기지 않음)
+	// 툰 후처리 맡기기. (모서리 어둠을 켰으면 draw 가 선의 판 뒤, 몸 앞에 셈해 렌더러에 걸고 endFrame 뒤에 푼다, 깊이 림을 켰으면 불투명한 것 뒤, 바깥선 앞에 그린다, null 이면 맡기지 않음)
 	// - 화면 공간 바깥선이 있으면 그 선의 판을, 없으면 후처리의 미리 그리기(getAmbientOcclusionPrepass)로 노멀과 깊이만 그린다.
 	//==============================================================================
 	/**
@@ -1177,7 +1182,7 @@ export class DrawQueue3D {
 	}
 
 	//==============================================================================
-	// 노멀과 깊이를 그릴 선의 판 주인. (화면 공간 바깥선, 없고 모서리 어둠을 켰으면 후처리의 미리 그리기, 둘 다 아니면 null)
+	// 노멀과 깊이를 그릴 선의 판 주인. (화면 공간 바깥선, 없고 모서리 어둠이나 깊이 림을 켰으면 후처리의 미리 그리기, 둘 다 아니면 null)
 	//==============================================================================
 	/**
 	 * @returns { object | null } ScreenOutline 이나 null.
@@ -1188,7 +1193,7 @@ export class DrawQueue3D {
 			return this.#screenOutline;
 		}
 		const postProcess = this.#postProcess;
-		return postProcess !== null && postProcess.isAmbientOcclusionEnabled() ? postProcess.getAmbientOcclusionPrepass() : null;
+		return postProcess !== null && (postProcess.isAmbientOcclusionEnabled() || postProcess.isDepthRimEnabled()) ? postProcess.getAmbientOcclusionPrepass() : null;
 	}
 
 	//==============================================================================
@@ -1282,7 +1287,7 @@ export class DrawQueue3D {
 	/**
 	 * @param { object | null } mesh - ToonRenderer.createMesh 의 결과.
 	 * @param { Matrix4 } modelMatrix - 모형 행렬. (draw 때까지 고치지 않는다)
-	 * @param { object } [options] - ToonRenderer.drawMesh 의 꼴(material 은 ToonMaterial, LitMaterial, UnlitMaterial)과 castsShadow (기본 true), castsCharacterShadow (기본 false, 캐릭터 그림자 칸에도 드리움), group, isDepthPrepassed, lineId, hasScreenOutline (기본 true), hasCreaseLine (기본 true), isDrawnAfterPostProcess (기본 false, 후처리 뒤 그리기 자리로 보낸다).
+	 * @param { object } [options] - ToonRenderer.drawMesh 의 꼴(material 은 ToonMaterial, LitMaterial, UnlitMaterial)과 castsShadow (기본 true), castsCharacterShadow (기본 false, 캐릭터 그림자 칸에도 드리움), group, isDepthPrepassed, lineId, hasScreenOutline (기본 true), hasCreaseLine (기본 true), depthRimStrength (기본 1, 0 ~ 1, 깊이 림의 세기, PostProcessStack.setDepthRim), isDrawnAfterPostProcess (기본 false, 후처리 뒤 그리기 자리로 보낸다).
 	 */
 	addMesh(mesh, modelMatrix, options = EMPTY_OPTIONS) {
 		if (mesh === null || mesh === undefined) {
@@ -1919,6 +1924,7 @@ export class DrawQueue3D {
 		const eyePosition = view.position;
 		const screenOutline = this.#screenOutline;
 		this.#screenOutline = null;
+		this.releaseDepthRim();
 		this.#isPassSkipped = view.isBackface;
 		renderer.beginTrustedOptions();
 		try {
@@ -2098,6 +2104,130 @@ export class DrawQueue3D {
 	}
 
 	//==============================================================================
+	// 선의 판을 그리는 영역으로 뷰포트 맞추기. (화면 사각형이 있으면 그 사각형, 없으면 그대로)
+	//==============================================================================
+	/**
+	 * @param { object } renderer - ToonRenderer.
+	 * @returns { Int32Array } 부르기 전의 뷰포트. (부르는 쪽이 되돌린다)
+	 * @private
+	 */
+	applyLineViewport(renderer) {
+		const webGL2RenderingContext = renderer.getWebGL2RenderingContext();
+		const screenRect = renderer.getScreenRect();
+		const viewport = webGL2RenderingContext.getParameter(webGL2RenderingContext.VIEWPORT);
+		if (screenRect !== null) {
+			const left = System.Math.floor(screenRect.x);
+			const bottom = System.Math.floor(viewport[3] - screenRect.y - screenRect.height);
+			webGL2RenderingContext.viewport(viewport[0] + left, viewport[1] + bottom, System.Math.max(1, System.Math.round(screenRect.width)), System.Math.max(1, System.Math.round(screenRect.height)));
+		}
+		return viewport;
+	}
+
+	//==============================================================================
+	// 깊이 림 그리기 준비. (선의 판의 보기와 투영을 적고, LOD 교차 페이드 값을 모은다, 꺼졌으면 적지 않는다)
+	//==============================================================================
+	/**
+	 * @param { Matrix4 } viewMatrix - 선의 판을 그리는 보기 행렬.
+	 * @param { Matrix4 } projectionMatrix - 투영 행렬.
+	 * @returns { boolean } 깊이 림을 그릴 프레임이면 true. (그리기마다 applyDepthRimStrength 를 부른다)
+	 * @private
+	 */
+	prepareDepthRim(viewMatrix, projectionMatrix) {
+		this.releaseDepthRim();
+		const postProcess = this.#postProcess;
+		if (postProcess === null || !postProcess.isDepthRimEnabled()) {
+			return false;
+		}
+		this.#depthRimViewMatrix = viewMatrix;
+		this.#depthRimProjectionMatrix = projectionMatrix;
+		for (let index = 0; index < this.#itemCount; ++index) {
+			const lodFade = this.#itemList[index].state[DRAW_STATE_LOD_FADE];
+			if (lodFade < 1) {
+				this.#depthRimLodFadeSet.add(lodFade);
+			}
+		}
+		return true;
+	}
+
+	//==============================================================================
+	// 그리기 하나의 깊이 림 세기를 선 번호에 걸기. (꼴의 depthRimStrength, 1 이면 걸지 않는다, 앞의 세기를 적어 그린 뒤 되돌린다)
+	// - 인스턴스마다 번호가 있으면 그 번호마다 건다. 인스턴스 버퍼의 instanceLineId 칸은 GPU 에 있어 읽지 못한다. (PostProcessStack.setDepthRimLineStrength 로 준다)
+	// - LOD 교차 페이드로 혼자 나타나거나 사라지는 것은 보이는 몫을 곱한다. (선의 판은 디더를 하지 않는다) 두 단계가 서로 바뀌는 것(부호만 다른 짝이 있는 것)은 둘을 합쳐 다 덮으니 그대로다.
+	//==============================================================================
+	/**
+	 * @param { object } item - 담은 것.
+	 * @param { number } lineId - 이 그리기의 선 번호.
+	 * @private
+	 */
+	applyDepthRimStrength(item, lineId) {
+		const depthRimStrength = item.options.depthRimStrength;
+		let strength = typeof depthRimStrength === "number" ? depthRimStrength : 1;
+		const lodFade = item.state[DRAW_STATE_LOD_FADE];
+		if (lodFade < 1 && !this.#depthRimLodFadeSet.has(-lodFade)) {
+			strength *= lodFade >= 0 ? lodFade : 1 + lodFade;
+		}
+		if (strength === 1) {
+			return;
+		}
+		const postProcess = this.#postProcess;
+		const lineStrengths = this.#depthRimLineStrengths;
+		const applyLineStrength = (id) => {
+			lineStrengths.push(id, postProcess.getDepthRimLineStrength(id));
+			postProcess.setDepthRimLineStrength(id, strength);
+		};
+		if (item.instances === null) {
+			applyLineStrength(lineId);
+			return;
+		}
+		let isLineIdUsed = false;
+		for (const instance of item.instances) {
+			if (typeof instance.lineId === "number") {
+				applyLineStrength(instance.lineId);
+			}
+			else if (!isLineIdUsed) {
+				isLineIdUsed = true;
+				applyLineStrength(lineId);
+			}
+		}
+	}
+
+	//==============================================================================
+	// 깊이 림 그리기. (불투명한 것과 하늘 뒤, 바깥선 앞, drawLineIds 가 준비한 프레임만, 프로브가 찍는 보기에서는 하지 않는다)
+	//==============================================================================
+	/**
+	 * @param { object } renderer - ToonRenderer.
+	 * @private
+	 */
+	drawDepthRim(renderer) {
+		if (this.#depthRimViewMatrix === null) {
+			return;
+		}
+		const viewport = this.applyLineViewport(renderer);
+		this.#postProcess.drawDepthRim(this.readLineSource().getLineTarget(), this.#depthRimViewMatrix, this.#depthRimProjectionMatrix, renderer.getLightSet().getLightEnvironment().getSunDirection());
+		renderer.getWebGL2RenderingContext().viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+		this.releaseDepthRim();
+		renderer.applyFrameState();
+	}
+
+	//==============================================================================
+	// 깊이 림 준비 풀기. (선 번호에 건 세기를 되돌리고 적어 둔 행렬을 놓는다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	releaseDepthRim() {
+		const postProcess = this.#postProcess;
+		const lineStrengths = this.#depthRimLineStrengths;
+		for (let index = lineStrengths.length - 2; index >= 0 && postProcess !== null; index -= 2) {
+			postProcess.setDepthRimLineStrength(lineStrengths[index], lineStrengths[index + 1]);
+		}
+		lineStrengths.length = 0;
+		this.#depthRimLodFadeSet.clear();
+		this.#depthRimViewMatrix = null;
+		this.#depthRimProjectionMatrix = null;
+	}
+
+	//==============================================================================
 	// 화면 공간 바깥선의 선의 판 그리기. (재질의 DepthNormals 패스, 맡긴 것이 없으면 아무것도 하지 않음, 그 패스를 내는 불투명한 것만, 화면 사각형이 있으면 그 사각형을 그리는 영역으로)
 	//==============================================================================
 	/**
@@ -2113,13 +2243,8 @@ export class DrawQueue3D {
 			return;
 		}
 		const webGL2RenderingContext = renderer.getWebGL2RenderingContext();
-		const screenRect = renderer.getScreenRect();
-		const viewport = webGL2RenderingContext.getParameter(webGL2RenderingContext.VIEWPORT);
-		if (screenRect !== null) {
-			const left = System.Math.floor(screenRect.x);
-			const bottom = System.Math.floor(viewport[3] - screenRect.y - screenRect.height);
-			webGL2RenderingContext.viewport(viewport[0] + left, viewport[1] + bottom, System.Math.max(1, System.Math.round(screenRect.width)), System.Math.max(1, System.Math.round(screenRect.height)));
-		}
+		const viewport = this.applyLineViewport(renderer);
+		const isDepthRimEnabled = this.prepareDepthRim(viewMatrix, projectionMatrix);
 		screenOutline.setTextureStreaming(renderer.readActiveTextureStreaming()); // 디졸브 마스크가 스트리밍 텍스처면 몸과 같은 단계를 읽게.
 		if (screenOutline.beginLineIds(viewMatrix, projectionMatrix, renderOrigin)) {
 			// 자동 인스턴싱: 보통 모형은 담은 차례로 거르고 초점 거리에 더한 뒤(acceptMesh), 같은 모형과 선 꼴인 것을 모아 인스턴스 그리기 한 번으로.
@@ -2139,6 +2264,9 @@ export class DrawQueue3D {
 				}
 				const stateLineId = item.state[DRAW_STATE_LINE_ID];
 				const lineId = stateLineId !== null ? stateLineId : (itemIndex - 1) % SCREEN_OUTLINE_MAXIMUM_LINE_ID + 1;
+				if (isDepthRimEnabled) {
+					this.applyDepthRimStrength(item, lineId);
+				}
 				if (item.instanceBuffer !== null) {
 					this.flushLineGroups(screenOutline);
 					screenOutline.drawMeshInstanceBuffer(item.mesh, item.instanceBuffer, item.instanceCount, lineId, item.options);
@@ -2351,6 +2479,8 @@ export class DrawQueue3D {
 		this.runPasses(renderer, DrawStage3D.afterOpaque);
 		// 배경 하늘. (빈 화소만 칠한다, 화면 공간 바깥선이 하늘 위에 그어지게 그 앞에)
 		renderer.drawSky();
+		// 깊이 림. (바깥선과 비치는 것이 위에 덮이게 그 앞에)
+		this.drawDepthRim(renderer);
 
 		// 2. 불투명한 것의 재질 추가 패스(툰 바깥선 껍데기)와 화면 공간 바깥선. (재질 추가 패스는 패스마다 몸과 같은 묶음)
 		for (let passIndex = 0; passIndex < MATERIAL_EXTRA_PASS_LIST.length; ++passIndex) {
