@@ -326,6 +326,9 @@ try {
 		// 깊이 림. (판의 노멀과 깊이, 선 번호마다의 세기 표)
 		postProcess.setDepthRim({ isEnabled: true });
 		await postProcess.prewarm().wait();
+		// 화면 공간 반사. (광선 걷기와 섞기, 판의 노멀과 깊이, 반사 표, 씬과 흐린 씬)
+		postProcess.setScreenReflection({ isEnabled: true });
+		await postProcess.prewarm().wait();
 		objectList.push(postProcess);
 		const error = gl.getError();
 		return { limits: limits, programList: programList, toonProgramCount: toonProgramCount, objectCount: objectList.length, samplerCheck: samplerCheck, meshProgramCount: meshProgramCount, worstMeshSamplers: worstMeshSamplers, litSkinnedProgramCount: litSkinnedProgramCount, regionSkinnedProgramCount: regionSkinnedProgramCount, error: error };

@@ -10,6 +10,7 @@ import { ShadowUpdateMode } from "./shadowmap.js";
 import { DISSOLVE_SHAPE_FLOAT_COUNT, readDissolveMaskTexture, writeDissolveShapeValues } from "./toon/toondissolve.js";
 import { ShaderPass } from "./shader.js";
 import { COMPARE_FUNCTION_LESS_EQUAL_INDEX, readCompareFunctionIndex } from "./stencilstate.js";
+import { readDrawReflector } from "./screenreflection.js";
 import { Matrix4 } from "../base/matrix4.js";
 import { FrameProfiler } from "../core/graphic/frameprofiler.js";
 
@@ -412,7 +413,7 @@ function setListLength(list, length) {
  * @returns { boolean } 묶을 수 있으면 true.
  */
 function isBatchableItem(item, other) {
-	return other.mesh === item.mesh && other.modelMatrix !== null && other.instances === null && other.instanceBuffer === null && other.materialBlock === item.materialBlock && other.mirrorSign === item.mirrorSign && isSameBatchState(item.state, other.state) && isSameWorldOffset(item.options.worldOffset, other.options.worldOffset);
+	return other.mesh === item.mesh && other.modelMatrix !== null && other.instances === null && other.instanceBuffer === null && other.materialBlock === item.materialBlock && other.mirrorSign === item.mirrorSign && other.isReflectionShare === item.isReflectionShare && isSameBatchState(item.state, other.state) && isSameWorldOffset(item.options.worldOffset, other.options.worldOffset);
 }
 
 
@@ -472,7 +473,7 @@ export const DrawStage3D = System.Object.freeze({
 //   setOption(이름, 값) 이나 setOptions(새 꼴) 은 스스로 표시한다. 꼴 객체의 값(틴트 배열의 수까지)을 그 자리에서 고쳤으면 markDirty() 를 부른다.
 // - 모형 행렬은 복사해 쥔다. 바꾸면 setModelMatrix 로 넘긴다. (그 자리에서 고친 행렬도 다시 넘긴다, 쥔 행렬을 고치지 않는다)
 //   바뀐 것(모형, 행렬, 꼴)이 없는 항목은 그림자 캐시(ShadowUpdateMode.onChange)도 견주지 않는다. (뼈대 행렬이 있으면 견준다)
-// - addMesh 와 화면이 같다. 꼴은 addMesh 의 꼴과 같다. (ToonRenderer.drawMesh 의 꼴과 castsShadow, castsCharacterShadow, group, isDepthPrepassed, lineId, hasScreenOutline, hasCreaseLine, depthRimStrength, isDrawnAfterPostProcess)
+// - addMesh 와 화면이 같다. 꼴은 addMesh 의 꼴과 같다. (ToonRenderer.drawMesh 의 꼴과 castsShadow, castsCharacterShadow, group, isDepthPrepassed, lineId, hasScreenOutline, hasCreaseLine, depthRimStrength, screenReflection, isDrawnAfterPostProcess)
 // - 옛 이름 ToonDrawItem 은 같은 클래스다.
 //==============================================================================
 /**
@@ -702,6 +703,7 @@ export class DrawItem3D {
 //   선의 판에는 셰이더가 DepthNormals 패스(ShaderPass.depthNormals)를 내는 불투명한 것만 그린다. (비치는 것과 후처리 뒤 그리기는 빼고, 지금은 툰 셰이더가 그 패스를 낸다) 화면 사각형(ToonRenderer.setScreenRect)이 있으면 그 사각형을 선의 판의 그리는 영역으로 쓴다.
 // - 모서리 어둠: setPostProcess(PostProcessStack) 를 주고 후처리에서 setAmbientOcclusion 을 켜면 선의 판 뒤, 몸 앞에 셈해 렌더러에 걸고 endFrame 뒤에 푼다. (바깥선이 없으면 선 없이 선의 판만 그린다)
 // - 깊이 림: 후처리에서 setDepthRim 을 켜면 불투명한 몸과 하늘 뒤, 바깥선 앞에 그린다. 그리기마다의 세기는 꼴 depthRimStrength(0 ~ 1, 기본 1)다. (선 번호에 거는 값이라 같은 lineId 를 나눠 쓰는 그리기는 세기도 나눠 쓴다)
+// - 화면 공간 반사: 후처리에서 setScreenReflection 을 켜면 불투명한 몸과 하늘 뒤, 깊이 림 앞에 그린다. 그리기마다의 세기는 꼴 screenReflection(0 ~ 1)이고, 주지 않으면 LitMaterial 은 금속과 거칠기로 정하고 그 밖은 0 이다. 반사하는 것이 없으면 아무것도 하지 않는다. (선 번호에 거는 것은 깊이 림과 같다)
 // - 단계 콜백: addPass(stage, callback) 의 callback(renderer, webGL2RenderingContext) 를 그 자리에서 부른다. 부른 뒤 렌더러가 프레임의 그리기 상태를 다시 건다.
 // - 인스턴스 묶음(addMeshInstanced)은 불투명이면 몸과 바깥선 껍데기를 한 번에 그리고, 비치면 인스턴스 자리의 가운데로 한 덩어리로 정렬한다.
 //   인스턴스마다 걸러 그릴 때마다 올린다. (몸, 그림자, 선의 판이 같은 배열을 따로 올림) 오래 두는 것은 addMeshInstanceBuffer 로 한 번 올린 버퍼를 같이 쓴다.
@@ -792,7 +794,11 @@ export class DrawQueue3D {
 	/** @private @type { Matrix4 | null } */ #depthRimViewMatrix = null; // 깊이 림을 그릴 프레임의 선의 판 보기 행렬. (drawLineIds 가 넣고, 그린 뒤 null)
 	/** @private @type { Matrix4 | null } */ #depthRimProjectionMatrix = null; // 그 프레임의 투영 행렬.
 	/** @private @type { Array<number> } */ #depthRimLineStrengths = []; // 이번 프레임에 세기를 건 선 번호와 걸기 전 세기를 둘씩. (그린 뒤 되돌린다)
-	/** @private @type { Set<number> } */ #depthRimLodFadeSet = new System.Set(); // 담은 것의 LOD 교차 페이드 값. (짝이 있는지 볼 때)
+	/** @private @type { Set<number> } */ #lodFadeSet = new System.Set(); // 담은 것의 LOD 교차 페이드 값. (깊이 림과 화면 공간 반사가 짝이 있는지 볼 때)
+	/** @private @type { Matrix4 | null } */ #screenReflectionViewMatrix = null; // 화면 공간 반사를 그릴 프레임의 선의 판 보기 행렬. (drawLineIds 가 넣고, 그린 뒤 null)
+	/** @private @type { Matrix4 | null } */ #screenReflectionProjectionMatrix = null; // 그 프레임의 투영 행렬.
+	/** @private @type { boolean } */ #isReflectorFound = false; // 담은 것 가운데 반사하는 것이 있는지. (readReflectors 가 본다)
+	/** @private @type { boolean } */ #isReflectionShareFound = false; // 담은 것 가운데 환경 반사의 몫을 알파에 적는 것이 있는지.
 
 	//==============================================================================
 	// 생성.
@@ -944,7 +950,7 @@ export class DrawQueue3D {
 		const itemCount = this.#itemCount;
 		let item = itemList[itemCount];
 		if (item === undefined) {
-			item = { mesh: null, modelMatrix: null, instances: null, instanceBuffer: null, instanceCount: 0, options: null, drawItem: null, entry: null, heldEntry: null, heldRenderer: null, state: null, isTransparent: false, isAfterPostProcess: false, shader: null, renderQueue: 0, castsShadow: false, castsCharacterShadow: false, drawsDepthNormals: false, materialBlock: null, alphaTestBlock: null, mirrorSign: 0, isStaticCaster: false, depthPosition: { x: 0, y: 0, z: 0 }, depth: 0 };
+			item = { mesh: null, modelMatrix: null, instances: null, instanceBuffer: null, instanceCount: 0, options: null, drawItem: null, entry: null, heldEntry: null, heldRenderer: null, state: null, isTransparent: false, isAfterPostProcess: false, shader: null, renderQueue: 0, castsShadow: false, castsCharacterShadow: false, drawsDepthNormals: false, reflector: null, isReflectionShare: false, materialBlock: null, alphaTestBlock: null, mirrorSign: 0, isStaticCaster: false, depthPosition: { x: 0, y: 0, z: 0 }, depth: 0 };
 			itemList.push(item);
 		}
 		item.mesh = mesh;
@@ -958,6 +964,8 @@ export class DrawQueue3D {
 		item.state = null;
 		item.isTransparent = false;
 		item.isAfterPostProcess = false;
+		item.reflector = null;
+		item.isReflectionShare = false;
 		item.depth = 0;
 		this.#opaqueItemList = null;
 		this.#isResolved = false;
@@ -983,6 +991,7 @@ export class DrawQueue3D {
 		renderer.beginTrustedOptions();
 		try {
 			this.resolveItems(renderer);
+			this.readReflectors();
 			const requests = [];
 			const keySet = new System.Set();
 			const itemList = this.#itemList;
@@ -1127,7 +1136,7 @@ export class DrawQueue3D {
 	}
 
 	//==============================================================================
-	// 툰 후처리 맡기기. (모서리 어둠을 켰으면 draw 가 선의 판 뒤, 몸 앞에 셈해 렌더러에 걸고 endFrame 뒤에 푼다, 깊이 림을 켰으면 불투명한 것 뒤, 바깥선 앞에 그린다, null 이면 맡기지 않음)
+	// 툰 후처리 맡기기. (모서리 어둠을 켰으면 draw 가 선의 판 뒤, 몸 앞에 셈해 렌더러에 걸고 endFrame 뒤에 푼다, 깊이 림과 화면 공간 반사를 켰으면 불투명한 것 뒤, 바깥선 앞에 그린다, null 이면 맡기지 않음)
 	// - 화면 공간 바깥선이 있으면 그 선의 판을, 없으면 후처리의 미리 그리기(getAmbientOcclusionPrepass)로 노멀과 깊이만 그린다.
 	//==============================================================================
 	/**
@@ -1184,7 +1193,7 @@ export class DrawQueue3D {
 	}
 
 	//==============================================================================
-	// 노멀과 깊이를 그릴 선의 판 주인. (화면 공간 바깥선, 없고 모서리 어둠이나 깊이 림을 켰으면 후처리의 미리 그리기, 둘 다 아니면 null)
+	// 노멀과 깊이를 그릴 선의 판 주인. (화면 공간 바깥선, 없고 모서리 어둠이나 깊이 림이나 반사하는 것이 있는 화면 공간 반사를 켰으면 후처리의 미리 그리기, 모두 아니면 null)
 	//==============================================================================
 	/**
 	 * @returns { object | null } ScreenOutline 이나 null.
@@ -1195,7 +1204,7 @@ export class DrawQueue3D {
 			return this.#screenOutline;
 		}
 		const postProcess = this.#postProcess;
-		return postProcess !== null && (postProcess.isAmbientOcclusionEnabled() || postProcess.isDepthRimEnabled()) ? postProcess.getAmbientOcclusionPrepass() : null;
+		return postProcess !== null && (postProcess.isAmbientOcclusionEnabled() || postProcess.isDepthRimEnabled() || this.isScreenReflectionDrawn()) ? postProcess.getAmbientOcclusionPrepass() : null;
 	}
 
 	//==============================================================================
@@ -1290,7 +1299,7 @@ export class DrawQueue3D {
 	/**
 	 * @param { object | null } mesh - ToonRenderer.createMesh 의 결과.
 	 * @param { Matrix4 } modelMatrix - 모형 행렬. (draw 때까지 고치지 않는다)
-	 * @param { object } [options] - ToonRenderer.drawMesh 의 꼴(material 은 ToonMaterial, LitMaterial, UnlitMaterial)과 castsShadow (기본 true), castsCharacterShadow (기본 false, 캐릭터 그림자 칸에도 드리움), group, isDepthPrepassed, lineId, hasScreenOutline (기본 true), hasCreaseLine (기본 true), depthRimStrength (기본 1, 0 ~ 1, 깊이 림의 세기, PostProcessStack.setDepthRim), isDrawnAfterPostProcess (기본 false, 후처리 뒤 그리기 자리로 보낸다).
+	 * @param { object } [options] - ToonRenderer.drawMesh 의 꼴(material 은 ToonMaterial, LitMaterial, UnlitMaterial)과 castsShadow (기본 true), castsCharacterShadow (기본 false, 캐릭터 그림자 칸에도 드리움), group, isDepthPrepassed, lineId, hasScreenOutline (기본 true), hasCreaseLine (기본 true), depthRimStrength (기본 1, 0 ~ 1, 깊이 림의 세기, PostProcessStack.setDepthRim), screenReflection (0 ~ 1, 화면 공간 반사를 섞는 몫, 주지 않으면 LitMaterial 은 금속과 거칠기로 정하고 그 밖은 0, PostProcessStack.setScreenReflection), isDrawnAfterPostProcess (기본 false, 후처리 뒤 그리기 자리로 보낸다).
 	 */
 	addMesh(mesh, modelMatrix, options = EMPTY_OPTIONS) {
 		if (mesh === null || mesh === undefined) {
@@ -1928,6 +1937,7 @@ export class DrawQueue3D {
 		const screenOutline = this.#screenOutline;
 		this.#screenOutline = null;
 		this.releaseDepthRim();
+		this.releaseScreenReflection();
 		this.#isPassSkipped = view.isBackface;
 		renderer.beginTrustedOptions();
 		try {
@@ -2143,13 +2153,67 @@ export class DrawQueue3D {
 		}
 		this.#depthRimViewMatrix = viewMatrix;
 		this.#depthRimProjectionMatrix = projectionMatrix;
+		this.collectLodFades();
+		return true;
+	}
+
+	//==============================================================================
+	// 담은 것의 LOD 교차 페이드 값 모으기. (readLodFadeShare 가 짝이 있는지 본다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	collectLodFades() {
+		this.#lodFadeSet.clear();
 		for (let index = 0; index < this.#itemCount; ++index) {
 			const lodFade = this.#itemList[index].state[DRAW_STATE_LOD_FADE];
 			if (lodFade < 1) {
-				this.#depthRimLodFadeSet.add(lodFade);
+				this.#lodFadeSet.add(lodFade);
 			}
 		}
-		return true;
+	}
+
+	//==============================================================================
+	// LOD 교차 페이드로 보이는 몫 읽기. (선의 판은 디더를 하지 않는다)
+	// - 혼자 나타나거나 사라지는 것은 보이는 몫이다. 두 단계가 서로 바뀌는 것(부호만 다른 짝이 있는 것)은 둘을 합쳐 다 덮으니 1 이다.
+	//==============================================================================
+	/**
+	 * @param { object } item - 담은 것.
+	 * @returns { number } 0 ~ 1.
+	 * @private
+	 */
+	readLodFadeShare(item) {
+		const lodFade = item.state[DRAW_STATE_LOD_FADE];
+		if (lodFade < 1 && !this.#lodFadeSet.has(-lodFade)) {
+			return lodFade >= 0 ? lodFade : 1 + lodFade;
+		}
+		return 1;
+	}
+
+	//==============================================================================
+	// 그리기 하나가 쓰는 선 번호마다 부르기. (인스턴스마다 번호가 있으면 그 번호마다, 없는 것은 그리기의 번호로 한 번)
+	//==============================================================================
+	/**
+	 * @param { object } item - 담은 것.
+	 * @param { number } lineId - 이 그리기의 선 번호.
+	 * @param { Function } callback - (선 번호) => void
+	 * @private
+	 */
+	visitLineIds(item, lineId, callback) {
+		if (item.instances === null) {
+			callback(lineId);
+			return;
+		}
+		let isLineIdUsed = false;
+		for (const instance of item.instances) {
+			if (typeof instance.lineId === "number") {
+				callback(instance.lineId);
+			}
+			else if (!isLineIdUsed) {
+				isLineIdUsed = true;
+				callback(lineId);
+			}
+		}
 	}
 
 	//==============================================================================
@@ -2164,34 +2228,16 @@ export class DrawQueue3D {
 	 */
 	applyDepthRimStrength(item, lineId) {
 		const depthRimStrength = item.options.depthRimStrength;
-		let strength = typeof depthRimStrength === "number" ? depthRimStrength : 1;
-		const lodFade = item.state[DRAW_STATE_LOD_FADE];
-		if (lodFade < 1 && !this.#depthRimLodFadeSet.has(-lodFade)) {
-			strength *= lodFade >= 0 ? lodFade : 1 + lodFade;
-		}
+		const strength = (typeof depthRimStrength === "number" ? depthRimStrength : 1) * this.readLodFadeShare(item);
 		if (strength === 1) {
 			return;
 		}
 		const postProcess = this.#postProcess;
 		const lineStrengths = this.#depthRimLineStrengths;
-		const applyLineStrength = (id) => {
+		this.visitLineIds(item, lineId, (id) => {
 			lineStrengths.push(id, postProcess.getDepthRimLineStrength(id));
 			postProcess.setDepthRimLineStrength(id, strength);
-		};
-		if (item.instances === null) {
-			applyLineStrength(lineId);
-			return;
-		}
-		let isLineIdUsed = false;
-		for (const instance of item.instances) {
-			if (typeof instance.lineId === "number") {
-				applyLineStrength(instance.lineId);
-			}
-			else if (!isLineIdUsed) {
-				isLineIdUsed = true;
-				applyLineStrength(lineId);
-			}
-		}
+		});
 	}
 
 	//==============================================================================
@@ -2225,9 +2271,139 @@ export class DrawQueue3D {
 			postProcess.setDepthRimLineStrength(lineStrengths[index], lineStrengths[index + 1]);
 		}
 		lineStrengths.length = 0;
-		this.#depthRimLodFadeSet.clear();
 		this.#depthRimViewMatrix = null;
 		this.#depthRimProjectionMatrix = null;
+	}
+
+	//==============================================================================
+	// 화면 공간 반사를 그릴 줄인지. (후처리가 켰고, 담은 것이나 후처리의 선 번호 표에 반사하는 것이 있을 때)
+	// - 담은 것은 drawLineIds 가 프레임마다 한 번 본다. (readReflectors, 켰을 때만)
+	//==============================================================================
+	/**
+	 * @returns { boolean } 그리면 true.
+	 * @private
+	 */
+	isScreenReflectionDrawn() {
+		if (this.#screenReflectionViewMatrix !== null) {
+			return true;
+		}
+		const postProcess = this.#postProcess;
+		if (postProcess === null || !postProcess.isScreenReflectionEnabled()) {
+			return false;
+		}
+		return this.#isReflectorFound || postProcess.readScreenReflectionEffect().getLineCount() > 0;
+	}
+
+	//==============================================================================
+	// 담은 것마다 반사 꼴 읽기. (꼴의 screenReflection 이나 재질의 금속과 거칠기, 꺼졌으면 앞의 것을 지우기만 한다)
+	// - 재질로 정한 Lit 은 몸이 환경 반사의 몫을 알파에 적고 섞기가 그것을 바꾼다. (바꾸기 길) 알파가 덮은 몫인 알파 출력과, 그 키워드가 없는 셰이더는 덮기 길이다.
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	readReflectors() {
+		const postProcess = this.#postProcess;
+		const isEnabled = postProcess !== null && postProcess.isScreenReflectionEnabled();
+		if (!isEnabled && !this.#isReflectorFound) {
+			return;
+		}
+		const maximumRoughness = isEnabled ? postProcess.getScreenReflection().maximumRoughness : 0;
+		const isAlphaFree = isEnabled && !postProcess.isAlphaOutputEnabled();
+		this.#isReflectorFound = false;
+		this.#isReflectionShareFound = false;
+		for (let index = 0; index < this.#itemCount; ++index) {
+			const item = this.#itemList[index];
+			const reflector = isEnabled && item.drawsDepthNormals ? readDrawReflector(item.options, item.state[DRAW_STATE_MATERIAL], maximumRoughness) : null;
+			item.reflector = reflector;
+			item.isReflectionShare = reflector !== null && reflector.fade > 0 && isAlphaFree && item.shader.readSceneKeywordBit("reflectionShare") !== 0;
+			if (item.isReflectionShare) {
+				reflector.isExchanged = true;
+				reflector.coverage = reflector.fade;
+			}
+			this.#isReflectorFound = this.#isReflectorFound || reflector !== null;
+			this.#isReflectionShareFound = this.#isReflectionShareFound || item.isReflectionShare;
+		}
+	}
+
+	//==============================================================================
+	// 화면 공간 반사 그리기 준비. (선의 판의 보기와 투영을 적고, LOD 교차 페이드 값을 모은다, 그리지 않을 줄이면 적지 않는다)
+	//==============================================================================
+	/**
+	 * @param { Matrix4 } viewMatrix - 선의 판을 그리는 보기 행렬.
+	 * @param { Matrix4 } projectionMatrix - 투영 행렬.
+	 * @returns { boolean } 그릴 프레임이면 true. (그리기마다 applyScreenReflection 을 부른다)
+	 * @private
+	 */
+	prepareScreenReflection(viewMatrix, projectionMatrix) {
+		if (!this.isScreenReflectionDrawn()) {
+			return false;
+		}
+		this.#screenReflectionViewMatrix = viewMatrix;
+		this.#screenReflectionProjectionMatrix = projectionMatrix;
+		this.collectLodFades();
+		return true;
+	}
+
+	//==============================================================================
+	// 그리기 하나의 반사 꼴을 선 번호에 걸기. (꼴의 screenReflection 이나 재질의 값, 앞의 값은 효과가 적어 두고 그린 뒤 되돌린다)
+	// - 값을 주지 않고 재질도 반사하지 않는 그리기는 걸지 않는다. (게임이 setScreenReflectionLineStrength 로 준 번호가 남는다) 0 을 준 그리기는 지운다.
+	// - LOD 교차 페이드로 혼자 나타나거나 사라지는 것은 보이는 몫을 곱한다.
+	//==============================================================================
+	/**
+	 * @param { object } item - 담은 것.
+	 * @param { number } lineId - 이 그리기의 선 번호.
+	 * @private
+	 */
+	applyScreenReflection(item, lineId) {
+		const reflector = item.reflector;
+		if (reflector === null && typeof item.options.screenReflection !== "number") {
+			return;
+		}
+		const share = reflector !== null ? this.readLodFadeShare(item) : 1;
+		if (share !== 1) {
+			reflector.reflectance = reflector.reflectance.map((value) => value * share);
+			reflector.coverage *= share;
+			reflector.grazing *= share;
+		}
+		const effect = this.#postProcess.readScreenReflectionEffect();
+		this.visitLineIds(item, lineId, (id) => {
+			effect.holdLineReflector(id, reflector);
+		});
+	}
+
+	//==============================================================================
+	// 화면 공간 반사 그리기. (불투명한 것과 하늘 뒤, 깊이 림과 바깥선 앞, drawLineIds 가 준비한 프레임만, 프로브가 찍는 보기에서는 하지 않는다)
+	//==============================================================================
+	/**
+	 * @param { object } renderer - ToonRenderer.
+	 * @private
+	 */
+	drawScreenReflection(renderer) {
+		if (this.#screenReflectionViewMatrix === null) {
+			return;
+		}
+		const viewport = this.applyLineViewport(renderer);
+		this.#postProcess.drawScreenReflection(this.readLineSource().getLineTarget(), this.#screenReflectionViewMatrix, this.#screenReflectionProjectionMatrix);
+		renderer.getWebGL2RenderingContext().viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+		this.releaseScreenReflection();
+		renderer.applyFrameState();
+	}
+
+	//==============================================================================
+	// 화면 공간 반사 준비 풀기. (선 번호에 건 값을 되돌리고 적어 둔 행렬을 놓는다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	releaseScreenReflection() {
+		if (this.#screenReflectionViewMatrix === null) {
+			return;
+		}
+		if (this.#postProcess !== null) {
+			this.#postProcess.readScreenReflectionEffect().releaseHeldLines();
+		}
+		this.#screenReflectionViewMatrix = null;
+		this.#screenReflectionProjectionMatrix = null;
 	}
 
 	//==============================================================================
@@ -2241,6 +2417,8 @@ export class DrawQueue3D {
 	 */
 	drawLineIds(renderer, viewMatrix, projectionMatrix, renderOrigin = null) {
 		this.resolveItems(renderer);
+		this.releaseScreenReflection();
+		this.readReflectors();
 		const screenOutline = this.readLineSource();
 		if (screenOutline === null) {
 			return;
@@ -2248,6 +2426,7 @@ export class DrawQueue3D {
 		const webGL2RenderingContext = renderer.getWebGL2RenderingContext();
 		const viewport = this.applyLineViewport(renderer);
 		const isDepthRimEnabled = this.prepareDepthRim(viewMatrix, projectionMatrix);
+		const isScreenReflectionDrawn = this.prepareScreenReflection(viewMatrix, projectionMatrix);
 		screenOutline.setTextureStreaming(renderer.readActiveTextureStreaming()); // 디졸브 마스크가 스트리밍 텍스처면 몸과 같은 단계를 읽게.
 		if (screenOutline.beginLineIds(viewMatrix, projectionMatrix, renderOrigin)) {
 			// 자동 인스턴싱: 보통 모형은 담은 차례로 거르고 초점 거리에 더한 뒤(acceptMesh), 같은 모형과 선 꼴인 것을 모아 인스턴스 그리기 한 번으로.
@@ -2269,6 +2448,9 @@ export class DrawQueue3D {
 				const lineId = stateLineId !== null ? stateLineId : (itemIndex - 1) % SCREEN_OUTLINE_MAXIMUM_LINE_ID + 1;
 				if (isDepthRimEnabled) {
 					this.applyDepthRimStrength(item, lineId);
+				}
+				if (isScreenReflectionDrawn) {
+					this.applyScreenReflection(item, lineId);
 				}
 				if (item.instanceBuffer !== null) {
 					this.flushLineGroups(screenOutline);
@@ -2441,11 +2623,16 @@ export class DrawQueue3D {
 		this.#extraPassBatchCount = 0;
 		this.#batchMatrixCount = 0;
 		const opaqueItemList = this.readOpaqueItemList();
+		// 화면 공간 반사를 그릴 프레임이면 재질로 반사하는 Lit 의 몸이 환경 반사의 몫을 알파에 적는다. (프로브가 찍는 보기에서는 적지 않는다)
+		const isReflectionShareFrame = this.#isReflectionShareFound && this.#screenReflectionViewMatrix !== null;
 		let itemIndex = 0;
 		let slotIndex = 0;
 		while (itemIndex < opaqueItemList.length) {
 			const item = opaqueItemList[itemIndex];
 			itemIndex += 1;
+			if (isReflectionShareFrame) {
+				renderer.setReflectionShareWritten(item.isReflectionShare);
+			}
 			if (item.instances !== null || item.instanceBuffer !== null) {
 				this.drawItem(renderer, item, item.options);
 				continue;
@@ -2479,9 +2666,14 @@ export class DrawQueue3D {
 				slotIndex += 1;
 			}
 		}
+		if (isReflectionShareFrame) {
+			renderer.setReflectionShareWritten(false);
+		}
 		this.runPasses(renderer, DrawStage3D.afterOpaque);
 		// 배경 하늘. (빈 화소만 칠한다, 화면 공간 바깥선이 하늘 위에 그어지게 그 앞에)
 		renderer.drawSky();
+		// 화면 공간 반사. (깊이 림이 반사에 덮이지 않고, 바깥선과 비치는 것이 위에 덮이게 그 앞에)
+		this.drawScreenReflection(renderer);
 		// 깊이 림. (바깥선과 비치는 것이 위에 덮이게 그 앞에)
 		this.drawDepthRim(renderer);
 

@@ -115,6 +115,7 @@ try {
 			postProcess.setColorLookup(postProcess.createColorLookupTexture(colorLookup), 0.5);
 			postProcess.setAmbientOcclusion(true, 0.5, 0.5, 0.5);
 			postProcess.setDepthRim({ isEnabled: true });
+			postProcess.setScreenReflection({ isEnabled: true });
 			const renderer = new ToonRenderer(gl);
 			renderer.setHdrOutput(postProcess.getUseFloatColor());
 			renderer.setFeatureQualityMask(ToonRenderer.readFeatureQualityMask(["normalMap", "specular", "rim"]));

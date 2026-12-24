@@ -3724,7 +3724,7 @@ function readRequestOutlineFeatureMask(request) {
 //   lodFade (-1 ~ 1, 기본 1) 는 LOD 교차 페이드 값이다. (LodGroup.getLevelFade 의 값을 그대로 준다, 1 보다 작으면 몸, 바깥선 껍데기, 그림자 깊이를 4x4 순서 디더로 지운다)
 //   0 이상이면 디더 문턱이 lodFade 보다 작은 화소를, 음수면 문턱이 -lodFade 이상인 화소를 남긴다. 같은 크기의 x 와 -x 는 서로 엇갈린 화소를 남겨 두 단계가 겹치거나 비지 않는다.
 //   인스턴스마다가 아니라 그리기마다의 값이다. (인스턴스 꼴은 그대로, 값이 다른 그리기는 자동 인스턴싱으로 묶지 않는다, 화면 공간 바깥선의 선의 판은 디더 없이 그린다)
-//   lineId, hasScreenOutline, hasCreaseLine 은 ToonDrawQueue 가 화면 공간 바깥선에, depthRimStrength 는 후처리의 깊이 림(PostProcessStack.setDepthRim)에 넘기는 값이다. (렌더러는 읽지 않는다)
+//   lineId, hasScreenOutline, hasCreaseLine 은 ToonDrawQueue 가 화면 공간 바깥선에, depthRimStrength 는 후처리의 깊이 림(PostProcessStack.setDepthRim)에, screenReflection 은 화면 공간 반사(PostProcessStack.setScreenReflection)에 넘기는 값이다. (렌더러는 읽지 않는다)
 //   worldOffset [x, y, z] 는 모형 행렬 앞에 거는 64 비트 월드 옮김이다. (월드 = 옮김 x 모형 행렬, 큰 좌표의 자리를 32 비트 행렬 밖에 든다, drawMeshInstanced 는 인스턴스마다 instance.worldOffset 도 받는다)
 //   행렬에는 그 옮김에서 가까운 자리만 두고 큰 자리는 worldOffset 에 준다. (언리얼 5 큰 월드 좌표의 타일 자리와 상대 행렬 꼴) 영구 인스턴스 버퍼는 버퍼의 자리 전체에 건다.
 //   lightmapIndex 는 장면 빛의 라이트맵 목록(LightEnvironment.setLightmaps)의 자리이고 lightmapScaleOffset [u 배, v 배, u 옮김, v 옮김] 은 그 안의 자리다. (없으면 받지 않는다, 기본 [1, 1, 0, 0], 굽는 도구가 물체마다 정한 값을 LightmapBake.readDrawOptions 가 준다, 유니티 lightmapIndex 와 lightmapScaleOffset)
@@ -3878,6 +3878,7 @@ export class ToonRenderer extends Renderer3D {
 	/** @private @type { boolean } */ #isProbeBatch = false; // 다음 drawWithCount 가 자동 인스턴싱 묶음인지. (같은 프로브를 고르는 것끼리 묶여 첫 인스턴스만 본다)
 	/** @private @type { Array<number> } */ #ambientOcclusionColor = [0, 0, 0]; // 모서리 어둠의 색. (선형, 기본 검정, 텍스처를 풀면 처음 값)
 	/** @private @type { boolean } */ #isAmbientOcclusionMultiBounce = false; // 모서리 어둠이 바탕색으로 물드는지. (다중 반사)
+	/** @private @type { boolean } */ #isReflectionShareWritten = false; // 셰이더를 든 재질의 몸이 화면 공간 반사가 바꿀 몫을 알파에 적는지. (그리기 줄이 반사하는 불투명한 그리기마다 켜고 끈다)
 	/** @private @type { object | null } */ #captureState = null; // 프로브를 찍는 프레임이 끝나면 되돌릴 값. ({ isHdrOutput, ambientOcclusionInput, screenRect })
 	/** @private @type { boolean } */ #isBackfaceCapture = false; // 막힌 프로브를 가리려고 뒷면만 그리는 프레임인지.
 	/** @private @type { object | null } */ #lastProgramKey; // 마지막으로 찾은 프로그램 셋의 머티리얼과 인스턴스 꼴. ({ material, instanceLayout, programSet })
@@ -7935,14 +7936,14 @@ export class ToonRenderer extends Renderer3D {
 	//==============================================================================
 	/**
 	 * @param { Shader } shader - 재질이 든 셰이더.
-	 * @returns { object } { shadow, softShadow, shadowCompare, pointLights, localShadow, fillLight, fog, environmentReflection, reflectionProbe, reflectionProbeBlending, reflectionProbeBoxProjection, lightmap, lightmapDirection, lightmapBicubic, characterShadow, shadowExtinction, ambientOcclusionColor, alphaTest, samplerUnitTable }.
+	 * @returns { object } { shadow, softShadow, shadowCompare, pointLights, localShadow, fillLight, fog, environmentReflection, reflectionProbe, reflectionProbeBlending, reflectionProbeBoxProjection, lightmap, lightmapDirection, lightmapBicubic, characterShadow, shadowExtinction, ambientOcclusionColor, reflectionShare, alphaTest, samplerUnitTable }.
 	 * @private
 	 */
 	readMeshShaderTable(shader) {
 		let table = this.#meshShaderTables.get(shader);
 		if (table === undefined) {
 			table = { alphaTest: shader.readMaterialKeywordBit("alphaTest"), samplerUnitTable: new System.Map([["shadowTexture", SHADOW_TEXTURE_UNIT], ["localShadowTexture", LOCAL_SHADOW_TEXTURE_UNIT], [TOON_AMBIENT_OCCLUSION_SAMPLER_NAME, AMBIENT_OCCLUSION_TEXTURE_UNIT], [ENVIRONMENT_REFLECTION_SAMPLER_NAME, ENVIRONMENT_REFLECTION_TEXTURE_UNIT], [REFLECTION_PROBE_SAMPLER_NAME, REFLECTION_PROBE_TEXTURE_UNIT], [LIGHTMAP_SAMPLER_NAME, LIGHTMAP_TEXTURE_UNIT], [LIGHTMAP_DIRECTION_SAMPLER_NAME, LIGHTMAP_DIRECTION_TEXTURE_UNIT]]) };
-			for (const name of ["shadow", "softShadow", "shadowCompare", "pointLights", "localShadow", "fillLight", "fog", "environmentReflection", "reflectionProbe", "reflectionProbeBlending", "reflectionProbeBoxProjection", "lightmap", "lightmapDirection", "lightmapBicubic", "characterShadow", "shadowExtinction", "ambientOcclusionColor"]) {
+			for (const name of ["shadow", "softShadow", "shadowCompare", "pointLights", "localShadow", "fillLight", "fog", "environmentReflection", "reflectionProbe", "reflectionProbeBlending", "reflectionProbeBoxProjection", "lightmap", "lightmapDirection", "lightmapBicubic", "characterShadow", "shadowExtinction", "ambientOcclusionColor", "reflectionShare"]) {
 				table[name] = shader.readSceneKeywordBit(name);
 			}
 			let unitIndex = 0;
@@ -8350,6 +8351,9 @@ export class ToonRenderer extends Renderer3D {
 			sceneKeywordMask = this.addReflectionProbeKeywords(table, lightEnvironment, reflectionProbes, sceneKeywordMask);
 		}
 		sceneKeywordMask = this.limitMeshReflection(shader, material, materialKeywordMask, sceneKeywordMask);
+		if (this.#isReflectionShareWritten) {
+			sceneKeywordMask |= table.reflectionShare;
+		}
 		if (indirectMode === IndirectMode.directionalLightmap && (sceneKeywordMask & table.lightmapDirection) === 0) {
 			indirectMode = IndirectMode.lightmap;
 		}
@@ -8507,7 +8511,7 @@ export class ToonRenderer extends Renderer3D {
 		const materialKeywordMask = this.readMeshMaterialState(shader, material).keywordMask | (isAlphaTested ? table.alphaTest : 0);
 		const plannedScene = this.readMeshPlannedScene(shader, material, materialKeywordMask, lightEnvironment, item.options.receivesShadow !== false, state[DRAW_STATE_SHADOW_EXTINCTION] > 0, instanceLayout === null ? lightEnvironment.readLightmap(item.options.lightmapIndex) : null);
 		const indirectMode = plannedScene.indirectMode;
-		const sceneKeywordMask = plannedScene.sceneKeywordMask | (isAmbientOcclusionColored ? table.ambientOcclusionColor : 0);
+		const sceneKeywordMask = plannedScene.sceneKeywordMask | (isAmbientOcclusionColored ? table.ambientOcclusionColor : 0) | (item.isReflectionShare ? table.reflectionShare : 0);
 		const sceneKeywordMaskList = [sceneKeywordMask];
 		if (this.#isShadowEnabled && item.options.receivesShadow !== false && material.getReceivesShadow() && (sceneKeywordMask & table.shadow) === 0 && table.shadow !== 0) {
 			const isPcss = this.#shadowFilter === ShadowFilter.pcss16 || this.#shadowFilter === ShadowFilter.pcss32;
@@ -9669,6 +9673,19 @@ export class ToonRenderer extends Renderer3D {
 	uploadAmbientOcclusionColor(shaderProgram) {
 		const color = this.#ambientOcclusionColor;
 		this.writeUniformFloats(shaderProgram, "ambientOcclusionColor", 4, color[0], color[1], color[2], this.#isAmbientOcclusionMultiBounce ? 1 : 0);
+	}
+
+	//==============================================================================
+	// 셰이더를 든 재질의 몸이 화면 공간 반사가 바꿀 몫을 적을지 설정. (그리기 줄이 부른다, 불투명한 그리기에만 켠다)
+	// - 켜면 이 화소의 밝기 가운데 간접 반사의 몫을 1 에서 뺀 값을 색 대신 알파에 적는다. 화면 공간 반사가 그 몫을 비친 색으로 바꾸고 알파를 1 로 돌린다.
+	// - 그 키워드(reflectionShare)를 갖춘 셰이더만 적는다. 처음은 꺼짐이고, 끄면 프로그램과 화면이 그대로다.
+	//==============================================================================
+	/**
+	 * @param { boolean } isWritten - 적으면 true.
+	 * @private
+	 */
+	setReflectionShareWritten(isWritten) {
+		this.#isReflectionShareWritten = isWritten;
 	}
 
 	//==============================================================================

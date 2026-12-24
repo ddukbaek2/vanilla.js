@@ -56,7 +56,7 @@ export const QualityItem = System.Object.freeze({
 	textureMipmapLimit: "textureMipmapLimit", // 텍스처 해상도 한계. (정수, 0 온 해상도, 1 반, 2 사분의 일, 3 팔분의 일)
 	toonFeatureMask: "toonFeatureMask", // 툰 렌더러에서 덜어 낼 기능 비트. (0 이상 정수, 0 이면 덜지 않음)
 	skinShadowSampleCount: "skinShadowSampleCount", // 사람 피부 그림자 표본 수. (정수, 1 ~ 24)
-	screenSpaceReflection: "screenSpaceReflection", // 툰 후처리 화면 공간 반사. (참, 거짓)
+	screenSpaceReflection: "screenSpaceReflection", // 후처리 화면 공간 반사를 켠 장면에 그릴지. (참, 거짓. 거짓이면 켜도 그리지 않는다. 화면 공간 반사를 켜는 것은 게임 몫)
 	screenSpaceReflectionResolutionScale: "screenSpaceReflectionResolutionScale", // 화면 공간 반사 판 해상도 배율. (수, 0.25 ~ 1)
 	screenSpaceReflectionStepCount: "screenSpaceReflectionStepCount", // 화면 공간 반사 광선 걸음 수. (정수, 1 ~ 256)
 	glareStreakCount: "glareStreakCount", // 렌즈 글레어 줄 수. (반올림한 정수, 2 ~ 8, PostProcessStack.setGlare 의 streakCount 와 같은 범위. 글레어를 켜는 것은 게임 몫)

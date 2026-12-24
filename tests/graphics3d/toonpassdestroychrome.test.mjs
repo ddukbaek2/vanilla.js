@@ -166,6 +166,19 @@ try {
 				postProcess.end(null, [0, 0, width, height]);
 				postProcess.destroy();
 			});
+			runCase("screenReflection", () => {
+				const postProcess = new ToonPostProcess(webGL2RenderingContext, width, height, { depthBits: 24 });
+				postProcess.setScreenReflection({ isEnabled: true });
+				postProcess.setScreenReflectionLineStrength(1, 0.5, 0.4);
+				const prepass = postProcess.getAmbientOcclusionPrepass();
+				prepass.beginLineIds(camera.getViewMatrix(), camera.getProjectionMatrix());
+				prepass.drawMesh(mesh, Matrix4.createRotationY(0.37), 1);
+				prepass.endLineIds();
+				postProcess.begin([0.1, 0.1, 0.1]);
+				postProcess.drawScreenReflection(prepass.getLineTarget(), camera.getViewMatrix(), camera.getProjectionMatrix());
+				postProcess.end(null, [0, 0, width, height]);
+				postProcess.destroy();
+			});
 			runCase("bloomEffect", () => {
 				const postProcess = new ToonPostProcess(webGL2RenderingContext, width, height);
 				drawPostProcessFrame(postProcess, false);

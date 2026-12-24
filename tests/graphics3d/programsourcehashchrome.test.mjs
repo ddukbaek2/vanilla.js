@@ -10,10 +10,10 @@
 //     ToonRenderer.readOutlineProgramSources(바깥선 갈래 하나씩 켬, 모두 켬, 선형, 모프와 LOD 교차 페이드, 셰이더 조각 재질),
 //     ToonRenderer.readFakeShadowProgramSources(기본, 선형, 알파 시험, 디졸브, 둘 다 켠 모프와 LOD 교차 페이드, 인스턴스 꼴, 셰이더 조각 재질),
 //     ToonScreenOutline.readProgramSources(감마, 선형, 모프)와 readDissolveProgramSources(기본, 모프), ToonVfx.readProgramSources().
-//     SkyRenderer.readProgramSources(원본 꼴 넷, 선형), 셰이더를 든 재질의 메시 꼴 "vanilla/litMesh"(빈 것, 모두 켠 것, 키워드 하나씩, 환경 바탕빛과 반사, 라이트 프로브와 반사 프로브, 라이트맵, PCSS, 선형, 모서리 어둠, 모프, 디더, 인스턴스 꼴, 그림자 깊이, 재질 조각)와 "vanilla/unlit".
+//     SkyRenderer.readProgramSources(원본 꼴 넷, 선형), 셰이더를 든 재질의 메시 꼴 "vanilla/litMesh"(빈 것, 모두 켠 것, 키워드 하나씩, 환경 바탕빛과 반사, 화면 공간 반사가 바꿀 몫, 라이트 프로브와 반사 프로브, 라이트맵, PCSS, 선형, 모서리 어둠, 모프, 디더, 인스턴스 꼴, 그림자 깊이, 재질 조각)와 "vanilla/unlit".
 //   - 헤드리스 크롬(창을 띄우지 않는다)의 WebGL2 에서 지을 때 링크한 프로그램(linkProgram 을 가로채 붙은 셰이더의 소스를 읽는다):
 //     SkinnedModelRenderer(기본과 추가 빛 변형과 환경 변형과 프로브 변형과 라이트맵 변형), EnvironmentMap 과 ReflectionProbeGroup 짓기, HumanSkinRenderer, BloomEffect, MultiLevelBloomEffect, AmbientOcclusionEffect, SubsurfaceScatteringEffect 생성,
-//     ToonPostProcess 생성(감마, 선형)과 톤 매핑 곡선 넷, 색 표, FXAA, 글레어, 후처리 뒤 그리기, 알파 출력, 다단 블룸, 블룸 해상도 배율, 모서리 어둠을 켠 프레임, 캡슐 가림(GTAO 와 함께, 캡슐만)을 건 프레임, 깊이 림을 켠 프레임.
+//     ToonPostProcess 생성(감마, 선형)과 톤 매핑 곡선 넷, 색 표, FXAA, 글레어, 후처리 뒤 그리기, 알파 출력, 다단 블룸, 블룸 해상도 배율, 모서리 어둠을 켠 프레임, 캡슐 가림(GTAO 와 함께, 캡슐만)을 건 프레임, 깊이 림을 켠 프레임, 화면 공간 반사를 켠 프레임.
 //     단계마다 새로 링크한 짝을 해시 차례로 늘어놓아 '단계 이름/번호' 로 적는다. (짓는 차례가 바뀌어도 같은 글이면 같은 표)
 // - 러스트 판 src/graphics3d/programsourcehashtests.rs 가 같은 이름으로 같은 것을 떠낸다.
 // - puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
@@ -227,6 +227,9 @@ try {
 		}
 		addMeshSource("litmesh/environment/harmonics", litShader, [], [], { indirectMode: "sphericalHarmonics" });
 		addMeshSource("litmesh/environment/harmonicsreflection", litShader, ["baseTexture"], ["environmentReflection"], { indirectMode: "sphericalHarmonics" });
+		addMeshSource("litmesh/reflectionshare/fog", litShader, [], ["fog", "reflectionShare"]);
+		addMeshSource("litmesh/reflectionshare/environmentreflection", litShader, ["baseTexture"], ["fog", "environmentReflection", "reflectionShare"], { indirectMode: "sphericalHarmonics" });
+		addMeshSource("litmesh/reflectionshare/lightmap", litShader, [], ["lightmap", "reflectionShare"], { indirectMode: "lightmap" });
 		addMeshSource("litmesh/probe/lightprobe", litShader, [], [], { indirectMode: "lightProbe" });
 		addMeshSource("litmesh/probe/lightprobereflection", litShader, [], ["reflectionProbe", "reflectionProbeBlending", "reflectionProbeBoxProjection"], { indirectMode: "lightProbe" });
 		addMeshSource("litmesh/probe/environmentreflection", litShader, ["baseTexture"], ["environmentReflection", "reflectionProbe", "reflectionProbeBlending", "reflectionProbeBoxProjection"], { indirectMode: "sphericalHarmonics" });
@@ -480,6 +483,20 @@ try {
 			}
 			rimPostProcess.drawDepthRim(prepass.getLineTarget(), viewMatrix, projectionMatrix);
 			rimPostProcess.end(null, viewport);
+		});
+		runStep("toonpostprocess/screenreflection", () => {
+			const reflectionPostProcess = new ToonPostProcess(gl, 64, 48, { colorSpace: ColorSpace.gamma, depthBits: 24 });
+			reflectionPostProcess.setScreenReflection({ isEnabled: true });
+			reflectionPostProcess.setScreenReflectionLineStrength(1, 1);
+			const viewMatrix = Matrix4.createLookAt(Vector3.create(2, 3, 3), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0));
+			const projectionMatrix = Matrix4.createOrthographic(-2, 2, -1, 1, 0.1, 20);
+			reflectionPostProcess.begin([0, 0, 0]);
+			const prepass = reflectionPostProcess.getAmbientOcclusionPrepass();
+			if (prepass.beginLineIds(viewMatrix, projectionMatrix)) {
+				prepass.endLineIds();
+			}
+			reflectionPostProcess.drawScreenReflection(prepass.getLineTarget(), viewMatrix, projectionMatrix);
+			reflectionPostProcess.end(null, viewport);
 		});
 		return { table, pairTable, glError: gl.getError() };
 	});

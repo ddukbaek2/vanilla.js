@@ -14,6 +14,7 @@ import { WebGLStateCache } from "../core/graphic/webglstatecache.js";
 import { QualityItem, readEngineQualitySettings } from "../core/qualitysettings.js";
 import { ShaderProgramPrewarm, SHADER_PREWARM_FINISH_PER_STEP } from "./shaderprogramcache.js";
 import { readAmbientOcclusionColorValue } from "./toon/toonrenderer.js";
+import { ScreenReflectionEffect, createStrengthReflector, readScreenReflectionSettings } from "./screenreflection.js";
 
 
 /**
@@ -786,7 +787,7 @@ void main() {
 }
 `;
 // 품질 단계를 따르는 항목. (처음은 모두 따른다, 설정 함수를 부르거나 생성 옵션으로 주면 그 항목은 따르지 않는다. hdr 은 생성 때만 읽는다)
-const QUALITY_FOLLOWING_ITEM_LIST = System.Object.freeze([QualityItem.postProcessMsaaSampleCount, QualityItem.fxaa, QualityItem.ambientOcclusion, QualityItem.ambientOcclusionResolutionScale, QualityItem.depthRim, QualityItem.bloomHighPrecision, QualityItem.bloomResolutionScale, QualityItem.bloomMaximumIterationCount, QualityItem.hdr, QualityItem.glareStreakCount, QualityItem.glarePassCount]);
+const QUALITY_FOLLOWING_ITEM_LIST = System.Object.freeze([QualityItem.postProcessMsaaSampleCount, QualityItem.fxaa, QualityItem.ambientOcclusion, QualityItem.ambientOcclusionResolutionScale, QualityItem.depthRim, QualityItem.screenSpaceReflection, QualityItem.screenSpaceReflectionResolutionScale, QualityItem.screenSpaceReflectionStepCount, QualityItem.bloomHighPrecision, QualityItem.bloomResolutionScale, QualityItem.bloomMaximumIterationCount, QualityItem.hdr, QualityItem.glareStreakCount, QualityItem.glarePassCount]);
 // 블룸 시작 해상도 배율의 범위와 기본값. (BloomEffect, MultiLevelBloomEffect 의 setResolutionScale 과 같은 범위, 기본은 반 해상도)
 const BLOOM_RESOLUTION_SCALE_MINIMUM = 0.25;
 const BLOOM_RESOLUTION_SCALE_MAXIMUM = 1;
@@ -1085,6 +1086,8 @@ export function readStripColorLookup(source, options = null) {
 //   모서리 어둠의 키우기 패스가 화소의 자리와 노멀로 캡슐 가림을 곱해 같은 판에 쓴다. 모서리 어둠을 끄고 캡슐만 걸면 같은 판에 캡슐 가림만 쓰는 패스 하나를 그린다. 몸 셰이더는 그대로다.
 // - 깊이 림: setDepthRim({ isEnabled, width, threshold, color, strength, lightDirectionAmount, lightDirection }) 로 윤곽 안쪽에 화면에서 일정한 폭의 밝은 테를 깊이 차로 그린다. (기본 꺼짐)
 //   노멀과 깊이는 모서리 어둠처럼 선의 판을 읽는다. ToonDrawQueue.setPostProcess(이것) 이면 큐가 불투명한 것 뒤, 바깥선과 비치는 것 앞에 drawDepthRim 을 부른다. 합성 프로그램은 그대로다.
+// - 화면 공간 반사: setScreenReflection({ isEnabled, resolutionScale, maximumSteps, thickness, maximumDistance, quantizeSteps, edgeFade, maximumRoughness }) 로 화면에 보이는 불투명한 것을 바닥이나 금속에 비춘다. (기본 꺼짐)
+//   그리기 꼴 screenReflection 이나 LitMaterial 의 금속과 거칠기가 섞는 몫을 정한다. DrawQueue3D.setPostProcess(이것) 이면 줄이 불투명한 것과 하늘 뒤, 깊이 림과 바깥선과 비치는 것 앞에 drawScreenReflection 을 부른다. 합성 프로그램은 그대로다.
 // - 렌즈 글레어(별빛 줄): setGlare({ isEnabled, streakCount, passCount, attenuation, strength, rotation }) 로 켠다. (기본 꺼짐)
 //   블룸의 밝은 곳을 1/4 해상도로 줄여 줄마다 Kawase 2003 의 반복 방향 흐림을 걸고 블룸 판에 더하기 섞기로 얹는다. 블룸을 끄면 그리지 않는다. 합성의 샘플러는 그대로다.
 // - 후처리 뒤 그리기: addAfterPostProcessPass(콜백) 로 이번 프레임 end 에서 합성(톤매핑, 블룸, 색 보정)을 마친 화면 위, FXAA 앞에 그린다. (유니티 URP 의 AfterRenderingPostProcessing)
@@ -1093,7 +1096,7 @@ export function readStripColorLookup(source, options = null) {
 //   그린 것은 블룸, 톤매핑, 색 보정을 같이 받는다. 장면을 다 그린 뒤 그리기를 맡긴 다른 객체(그리기 줄 같은 것)가 end 를 부르는 길에서 쓴다.
 // - 알파 출력: setAlphaOutput(true, 바탕 알파) 면 장면이 덮은 몫(알파)을 끝까지 날라 바탕이 비치게 낸다. (기본 꺼짐, 끄면 알파 1 로 마무리한다, 유니티 URP 의 Alpha Processing, 언리얼의 Alpha Output)
 //   3D 아이콘 굽기(RenderTarget.bakeImage)와 바탕이 비치는 3D 뷰에 후처리를 쓸 때 켠다. 켠 것만 다른 합성, FXAA, 옮기기 프로그램을 쓴다.
-// - 품질 단계: 엔진이 있으면 품질 항목 postProcessMsaaSampleCount, fxaa, ambientOcclusion, ambientOcclusionResolutionScale, depthRim, bloomHighPrecision,
+// - 품질 단계: 엔진이 있으면 품질 항목 postProcessMsaaSampleCount, fxaa, ambientOcclusion, ambientOcclusionResolutionScale, depthRim, screenSpaceReflection, screenSpaceReflectionResolutionScale, screenSpaceReflectionStepCount, bloomHighPrecision,
 //   bloomResolutionScale, bloomMaximumIterationCount, glareStreakCount, glarePassCount 를 begin 에서 따르고, hdr 은 생성 때 읽는다. (QualitySettings, 바뀜 차례 번호가 달라졌을 때만 건다)
 //   그 항목의 설정 함수(setSampleCount, setFxaa, setAmbientOcclusion, setBloomFloatColor, setBloomResolutionScale, setBloomMaximumIterationCount, setGlare 의 줄 수와 패스 수)를 부르거나
 //   생성 옵션으로 sampleCount 를 0 아닌 값으로, useFloatColor 를 false 로 주면 그 항목은 따르지 않는다. 다시 따르게 하려면 setQualityFollowing.
@@ -1169,6 +1172,11 @@ export class PostProcessStack {
 	/** @private @type { boolean | null } */ #qualityDepthRim; // 품질 단계가 깊이 림을 그리게 하는지. (아직 걸지 않았으면 null)
 	/** @private @type { boolean } */ #isDepthRimDrawn; // 이번 프레임에 깊이 림을 그렸는지. (begin 이 끈다)
 	/** @private @type { boolean } */ #isDepthRimTargetReported; // 깊이 림의 판이 없는 것을 알렸는지.
+	/** @private @type { object } */ #screenReflection; // 화면 공간 반사 설정. ({ isEnabled, resolutionScale, maximumSteps, thickness, maximumDistance, quantizeSteps, edgeFade, maximumRoughness })
+	/** @private @type { ScreenReflectionEffect | null } */ #screenReflectionEffect; // 화면 공간 반사의 패스와 판과 선 번호마다의 반사 표. (처음 쓸 때 짓는다)
+	/** @private @type { boolean | null } */ #qualityScreenReflection; // 품질 단계가 화면 공간 반사를 그리게 하는지. (아직 걸지 않았으면 null)
+	/** @private @type { boolean } */ #isScreenReflectionDrawn; // 이번 프레임에 화면 공간 반사를 그렸는지. (begin 이 끈다)
+	/** @private @type { boolean } */ #isScreenReflectionTargetReported; // 화면 공간 반사의 판이 없는 것을 알렸는지.
 	/** @private @type { boolean | null } */ #qualityAmbientOcclusion; // 품질 단계가 건 모서리 어둠 켬. (품질 항목 ambientOcclusion 을 따르는 동안 캡슐 가림도 이 값을 따른다, 아직 걸지 않았으면 null)
 	/** @private @type { string } */ #colorSpace; // 색 공간. (ColorSpace, 생성 때 정함, 톤매핑 뒤 화면 색의 곡선, gamma 는 pow 1 / 2.2, linear 는 sRGB 표준 곡선)
 	/** @private @type { Array<Function> } */ #afterPostProcessPassList; // 이번 프레임의 후처리 뒤 그리기. ((webGL2RenderingContext, output) => void, end 가 부르고 비운다)
@@ -1295,6 +1303,11 @@ export class PostProcessStack {
 		this.#qualityDepthRim = null;
 		this.#isDepthRimDrawn = false;
 		this.#isDepthRimTargetReported = false;
+		this.#screenReflection = readScreenReflectionSettings(null);
+		this.#screenReflectionEffect = null;
+		this.#qualityScreenReflection = null;
+		this.#isScreenReflectionDrawn = false;
+		this.#isScreenReflectionTargetReported = false;
 		this.#afterPostProcessPassList = [];
 		this.#afterPostProcessFramebuffer = null;
 		this.#afterPostProcessColorTexture = null;
@@ -1564,6 +1577,7 @@ export class PostProcessStack {
 	begin(clearColor) {
 		this.followQualitySettings();
 		this.#isDepthRimDrawn = false;
+		this.#isScreenReflectionDrawn = false;
 		const webGL2RenderingContext = this.#webGL2RenderingContext;
 		const sceneRenderTarget = this.#sceneRenderTarget;
 		sceneRenderTarget.bind();
@@ -1610,6 +1624,9 @@ export class PostProcessStack {
 		}
 		if (!this.#isDepthRimDrawn && this.isDepthRimEnabled()) {
 			this.warnMissingDepthRimTarget();
+		}
+		if (!this.#isScreenReflectionDrawn && this.isScreenReflectionEnabled() && this.#screenReflectionEffect !== null && this.#screenReflectionEffect.getLineCount() > 0) {
+			this.warnMissingScreenReflectionTarget();
 		}
 		FrameProfiler.beginGpuScopeOn(webGL2RenderingContext, "postProcess");
 		const sceneRenderTarget = this.#sceneRenderTarget;
@@ -3712,11 +3729,254 @@ export class PostProcessStack {
 	}
 
 	//==============================================================================
-	// 바깥선이 없는 장면의 노멀과 깊이 미리 그리기 반환. (선은 긋지 않는 ScreenOutline, 처음 부를 때 짓는다)
-	// - 모서리 어둠과 깊이 림이 같이 읽는다.
+	// 화면 공간 반사 설정. (화면에 보이는 것을 바닥이나 물이나 금속에 비춘다, 기본 꺼짐)
+	// - 화소마다 보기 광선을 노멀로 튕겨 화면을 걷고, 광선이 넘어 들어간 면의 화면 색을 가져와 반사하는 면에 섞는다. 화면에 보이는 불투명한 것만 비친다. 화면 밖, 가려진 뒤쪽, 하늘은 비치지 않고 그 자리는 몸이 그린 그대로다. (환경 반사나 반사 프로브가 있으면 그것이 남는다)
+	// - 셈은 McGuire, Mara 2014 "Efficient GPU Screen-Space Ray Tracing"(JCGT 3(4), https://jcgt.org/published/0003/04/04/) 의 화면 선분 걷기다. 광선을 화면의 네 변과 가까운 면에서 자르고, 남은 길이를 maximumSteps 걸음 안에 끝까지 걷는다. (길면 보폭이 는다) 면을 넘은 걸음은 반씩 나눠 한 화소까지 좁힌다.
+	//   면을 넘은 깊이가 thickness 보다 크면 그 뒤로 지나간 것으로 보고 계속 간다. 맞은 자리가 화면 끝에서 edgeFade 안이면 옅어지고, 거리가 maximumDistance 의 반을 넘으면 옅어져 끝에서 사라진다.
+	// - 무엇이 반사하는지는 그리기마다다. 그리기 꼴 screenReflection(0 ~ 1)은 섞는 몫이고, 준 값 그대로 보는 각과 상관없이 섞는다. 주지 않으면 툰과 빛을 받지 않는 재질은 0 이고,
+	//   LitMaterial 은 금속과 거칠기로 정한다. 정면 반사율은 비금속 0.04, 금속은 바탕색이고 비스듬히 볼수록 오른다. 거칠기가 maximumRoughness 의 반부터 옅어져 그 값에서 사라진다. (유니티, 언리얼도 거칠기로 정한다)
+	//   LitMaterial 은 거칠기만큼 비친 그림도 흐리다. 닿은 곳은 또렷하고 멀수록 흐리다. 그리기마다의 표에 담는 값이라 재질의 팩터만 읽는다. 텍스처와 꼭짓점 색은 읽지 못하니, 거칠기 텍스처를 쓰는 재질은 screenReflection 으로 준다.
+	// - 세기를 준 그리기는 덮는다. 씬 = 씬 x (1 - 세기 x 맞은 몫) + 비친 색 x 세기 x 맞은 몫. (유니티 URP 화면 공간 반사의 afterOpaque 와 같은 자리와 섞기)
+	//   재질로 정한 LitMaterial 은 바꾼다. 씬 = 씬 - 환경 반사 x 맞은 몫 + 비친 색 x 반사율 x 맞은 몫. 몸이 이미 더한 환경 반사와 반사 프로브가 비친 자리에서 빠지고 확산 빛은 남아, 두 번 비치지 않는다.
+	//   그리기 줄이 그리는 동안 그 몸은 이 화소의 밝기 가운데 환경 반사의 몫을 씬 판의 알파에 적고, 섞기가 그 몫을 지운 뒤 알파를 1 로 돌린다. 몫은 밝기 하나라 하늘빛의 색이 아주 진하면 확산 빛의 색이 조금 옮겨 간다.
+	//   알파가 덮은 몫인 알파 출력(setAlphaOutput)에서는 LitMaterial 도 덮는다. 금속은 다 바뀌고, 비금속은 환경 반사가 반사율만큼만 지워져 비친 것과 하늘이 옅게 겹친다. (정면에서 0.96 이 남고 비스듬할수록 사라진다)
+	//   두 길 모두 비친 색이 제 안개를 들고 온 만큼 그 자리의 안개를 지우니 안개가 두 번 걸리지 않는다.
+	// - quantizeSteps 를 주면 비친 색의 밝기를 그 계단 수로 끊는다. (밝기 x 계단 수를 반올림해 나눈다, 툰 장면의 칸 진 반사)
+	// - 그리는 자리: 불투명한 몸과 하늘 뒤, 깊이 림과 바깥선과 비치는 것 앞이다. 그래서 반사에는 바깥선과 비치는 것이 비치지 않고, 반사하는 면 앞의 비치는 것은 반사 위에 덮인다. 톤매핑 앞이라 밝은 반사는 블룸을 받는다.
+	// - 노멀과 깊이는 재질의 DepthNormals 패스가 그리는 선의 판(ScreenOutline 의 판)이다. 화면 바깥선, 모서리 어둠, 깊이 림과 같이 쓰면 그 판을 다시 쓰고, 없으면 그리기 줄이 getAmbientOcclusionPrepass 로 그 판만 그린다.
+	//   그 판에 없는 것(비치는 것, SkinnedModel 처럼 콜백이 그린 것)은 광선이 지나가니 비치지 않는다. 노멀 맵은 그 판에 들지 않아 반사는 모형의 노멀을 따른다.
+	// - 알파 출력(setAlphaOutput)을 켰으면 덮은 몫만큼만 섞고 알파는 바꾸지 않는다. 빈 곳에는 반사가 생기지 않는다.
+	// - LDR 길(useFloatColor 가 거짓)은 화면 색끼리 섞는다.
+	// - 엔진이 있으면 품질 항목 screenSpaceReflection 이 거짓인 단계(낮음, 보통)에서는 켜도 그리지 않는다. 단계와 상관없이 그리려면 setQualityFollowing(QualityItem.screenSpaceReflection, false).
+	//   판 해상도 배율과 걸음 수도 품질 항목 screenSpaceReflectionResolutionScale, screenSpaceReflectionStepCount 를 따른다. 그 칸을 주면 그 항목은 따르지 않고 준 값을 쓴다.
+	// - 비용: 씬 판 풀기 한 번(멀티샘플일 때), 줄인 판의 반사하는 칸마다 걸음 수까지 깊이 읽기, 온 해상도 섞기 패스 하나. 거친 LitMaterial 이 있으면 씬을 반으로 줄인 밉이 더 든다.
+	//   반사하는 그리기가 없으면 아무것도 하지 않는다. 끄면 화면과 비용이 그대로다.
 	//==============================================================================
 	/**
-	 * @returns { ScreenOutline } 선의 판만 그리는 화면 바깥선. (beginLineIds, drawMesh, endLineIds 로 그리고 getLineTarget 을 drawAmbientOcclusion 이나 drawDepthRim 에 준다)
+	 * @param { object | null } options - 화면 공간 반사. (null 이면 끔, 빠진 칸은 기본값)
+	 * @param { boolean } [options.isEnabled] - 켤지. (기본 false)
+	 * @param { number } [options.resolutionScale] - 광선을 걷는 판의 해상도 배율. (0.25 ~ 1, 선의 판에 대한 몫, 기본 0.5)
+	 * @param { number } [options.maximumSteps] - 광선마다의 걸음 수. (1 ~ 256, 기본 48, 적으면 얇은 것을 건너뛴다)
+	 * @param { number } [options.thickness] - 맞은 것으로 볼 면 뒤의 깊이. (월드 길이, 기본 0.1)
+	 * @param { number } [options.maximumDistance] - 광선의 길이. (월드 길이, 기본 10, 0 이면 그리지 않음)
+	 * @param { number } [options.quantizeSteps] - 비친 색의 밝기 계단 수. (0 ~ 256, 기본 0 이면 끊지 않음)
+	 * @param { number } [options.edgeFade] - 화면 끝에서 옅어지는 폭. (화면 크기에 대한 몫 0 ~ 0.5, 기본 0.1, 0 이면 옅어지지 않음)
+	 * @param { number } [options.maximumRoughness] - 재질의 반사가 사라지는 거칠기. (0 ~ 1, 기본 0.6, screenReflection 을 준 그리기에는 걸지 않는다)
+	 * @example <caption>바닥에 상자 비추기</caption>
+	 * import { ToonRenderer, PostProcessStack, DrawQueue3D, MeshBuilder, createBoxGeometry, Camera3D, Matrix4, Vector3 } from "./vanilla.js";
+	 * const canvas = Object.assign(document.createElement("canvas"), { width: 320, height: 180 });
+	 * const webGL2RenderingContext = canvas.getContext("webgl2");
+	 * const postProcess = new PostProcessStack(webGL2RenderingContext, canvas.width, canvas.height, { depthBits: 24 });
+	 * postProcess.setScreenReflection({ isEnabled: true, maximumDistance: 6 });
+	 * const renderer = new ToonRenderer(webGL2RenderingContext);
+	 * renderer.setHdrOutput(postProcess.getUseFloatColor());
+	 * const floorBuilder = new MeshBuilder();
+	 * floorBuilder.addPart(createBoxGeometry(6, 0.2, 6), Matrix4.createTranslation(0, -0.1, 0), "#405060", { hasOutline: false });
+	 * const floorMesh = renderer.createMesh(floorBuilder.readArrays());
+	 * const boxBuilder = new MeshBuilder();
+	 * boxBuilder.addPart(createBoxGeometry(1, 1, 1), Matrix4.createTranslation(0, 0.5, 0), "#e08040", { hasOutline: false });
+	 * const boxMesh = renderer.createMesh(boxBuilder.readArrays());
+	 * const camera = new Camera3D();
+	 * camera.setPerspective(0.8, 0.1, 50);
+	 * camera.setAspectRatio(canvas.width / canvas.height);
+	 * camera.lookAt(Vector3.create(0, 1.2, 4), Vector3.create(0, 0.3, 0), Vector3.create(0, 1, 0));
+	 * const queue = new DrawQueue3D();
+	 * queue.setPostProcess(postProcess);
+	 * queue.addMesh(floorMesh, Matrix4.createIdentity(), { screenReflection: 0.5 });
+	 * queue.addMesh(boxMesh, Matrix4.createIdentity());
+	 * postProcess.begin([0.05, 0.05, 0.08]);
+	 * queue.draw(renderer, camera);
+	 * postProcess.end(null, [0, 0, canvas.width, canvas.height]);
+	 * if (!postProcess.isScreenReflectionEnabled() || postProcess.getScreenReflection().maximumDistance !== 6) {
+	 * 	throw new Error("screen reflection is not enabled");
+	 * }
+	 */
+	setScreenReflection(options) {
+		this.#screenReflection = readScreenReflectionSettings(options);
+		const isNumberGiven = (name) => options !== null && options !== undefined && typeof options[name] === "number" && System.Number.isFinite(options[name]);
+		const qualityFollowingItemSet = this.#qualityFollowingItemSet;
+		if (isNumberGiven("resolutionScale")) {
+			qualityFollowingItemSet.delete(QualityItem.screenSpaceReflectionResolutionScale);
+		}
+		if (isNumberGiven("maximumSteps")) {
+			qualityFollowingItemSet.delete(QualityItem.screenSpaceReflectionStepCount);
+		}
+		// 주지 않은 칸이 품질을 따르면 기본값 대신 지금 품질 값을 바로 건다.
+		const qualitySettings = readEngineQualitySettings();
+		if (qualitySettings !== null) {
+			this.applyScreenReflectionQuality(qualitySettings);
+		}
+	}
+
+	//==============================================================================
+	// 화면 공간 반사의 판 해상도 배율과 걸음 수에 품질 값 걸기. (따르는 칸만)
+	//==============================================================================
+	/**
+	 * @param { QualitySettings } qualitySettings - 엔진의 품질 설정.
+	 * @private
+	 */
+	applyScreenReflectionQuality(qualitySettings) {
+		const qualityFollowingItemSet = this.#qualityFollowingItemSet;
+		const screenReflection = this.#screenReflection;
+		if (qualityFollowingItemSet.has(QualityItem.screenSpaceReflectionResolutionScale)) {
+			screenReflection.resolutionScale = qualitySettings.getValue(QualityItem.screenSpaceReflectionResolutionScale);
+		}
+		if (qualityFollowingItemSet.has(QualityItem.screenSpaceReflectionStepCount)) {
+			screenReflection.maximumSteps = qualitySettings.getValue(QualityItem.screenSpaceReflectionStepCount);
+		}
+	}
+
+	//==============================================================================
+	// 화면 공간 반사 설정 반환.
+	//==============================================================================
+	/**
+	 * @returns { object } { isEnabled, resolutionScale, maximumSteps, thickness, maximumDistance, quantizeSteps, edgeFade, maximumRoughness } (새 객체, 다듬은 값)
+	 */
+	getScreenReflection() {
+		return System.Object.assign({}, this.#screenReflection);
+	}
+
+	//==============================================================================
+	// 화면 공간 반사를 그릴지. (켰고 광선의 길이가 0 보다 크며, 품질 항목 screenSpaceReflection 을 따르는 동안은 그 단계가 거짓이 아닐 때)
+	// - 그리기 줄은 이것과 반사하는 그리기가 있는지로 선의 판을 그릴지와 drawScreenReflection 을 부를지를 고른다.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 그리면 true.
+	 */
+	isScreenReflectionEnabled() {
+		const screenReflection = this.#screenReflection;
+		return screenReflection.isEnabled && screenReflection.maximumDistance > 0 && (!this.#qualityFollowingItemSet.has(QualityItem.screenSpaceReflection) || this.#qualityScreenReflection !== false);
+	}
+
+	//==============================================================================
+	// 화면 공간 반사의 패스와 표 꺼내기. (처음 부를 때 짓는다, 셰이더는 그릴 때나 prewarm 이 짓는다)
+	//==============================================================================
+	/**
+	 * @returns { ScreenReflectionEffect } 효과.
+	 * @private
+	 */
+	readScreenReflectionEffect() {
+		if (this.#screenReflectionEffect === null) {
+			this.#screenReflectionEffect = new ScreenReflectionEffect(this.#webGL2RenderingContext);
+		}
+		return this.#screenReflectionEffect;
+	}
+
+	//==============================================================================
+	// 선 번호 하나의 반사 세기 설정. (0 ~ 1, 8 비트로 담는다, 처음은 모든 번호가 0)
+	// - 그리기 줄은 그리기 꼴의 screenReflection 이나 재질의 값을 그 그리기의 선 번호(lineId, 없으면 담은 차례)에 걸고 그린 뒤 되돌린다. 같은 번호를 나눠 쓰는 그리기는 값도 나눠 쓴다. (나중에 담은 것)
+	// - 그리기 줄 없이 선의 판을 그리는 게임과, 인스턴스 버퍼의 instanceLineId 칸으로 번호를 주는 그리기는 이것으로 번호에 바로 준다.
+	//==============================================================================
+	/**
+	 * @param { number } lineId - 1 ~ SCREEN_OUTLINE_MAXIMUM_LINE_ID. (범위 밖이면 하지 않는다)
+	 * @param { number } strength - 세기 0 ~ 1. (보는 각과 상관없이 섞는 몫, 0 이면 반사하지 않는다)
+	 * @param { number } [roughness] - 비친 그림을 흐리는 거칠기 0 ~ 1. (기본 0 이면 또렷하다)
+	 * @example <caption>그리기 줄 없이 바닥에 비추기</caption>
+	 * import { ToonRenderer, PostProcessStack, MeshBuilder, createBoxGeometry, Matrix4, Vector3 } from "./vanilla.js";
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const postProcess = new PostProcessStack(webGL2RenderingContext, 300, 150, { depthBits: 24 });
+	 * postProcess.setScreenReflection({ isEnabled: true });
+	 * const floorLineId = 1;
+	 * const boxLineId = 2;
+	 * postProcess.setScreenReflectionLineStrength(floorLineId, 1);
+	 * const renderer = new ToonRenderer(webGL2RenderingContext);
+	 * renderer.setHdrOutput(postProcess.getUseFloatColor());
+	 * const builder = new MeshBuilder();
+	 * builder.addPart(createBoxGeometry(1, 1, 1), Matrix4.createIdentity(), "#c0a080", { hasOutline: false });
+	 * const mesh = renderer.createMesh(builder.readArrays());
+	 * const floorMatrix = Matrix4.createTranslation(0, -1, 0);
+	 * const boxMatrix = Matrix4.createIdentity();
+	 * const viewMatrix = Matrix4.createLookAt(Vector3.create(2, 2, 3), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0));
+	 * const projectionMatrix = Matrix4.createPerspective(0.8, 2, 0.1, 50);
+	 * postProcess.begin([0, 0, 0]);
+	 * const prepass = postProcess.getAmbientOcclusionPrepass();
+	 * if (prepass.beginLineIds(viewMatrix, projectionMatrix)) {
+	 * 	prepass.drawMesh(mesh, floorMatrix, floorLineId);
+	 * 	prepass.drawMesh(mesh, boxMatrix, boxLineId);
+	 * 	prepass.endLineIds();
+	 * }
+	 * renderer.beginFrameWithMatrices(viewMatrix, projectionMatrix);
+	 * renderer.drawMesh(mesh, floorMatrix);
+	 * renderer.drawMesh(mesh, boxMatrix);
+	 * renderer.endFrame();
+	 * const isDrawn = postProcess.drawScreenReflection(prepass.getLineTarget(), viewMatrix, projectionMatrix);
+	 * postProcess.end(null, [0, 0, 300, 150]);
+	 * if (!isDrawn || postProcess.getScreenReflectionLineStrength(floorLineId) !== 1 || postProcess.getScreenReflectionLineStrength(boxLineId) !== 0) {
+	 * 	throw new Error("screen reflection is not drawn");
+	 * }
+	 */
+	setScreenReflectionLineStrength(lineId, strength, roughness = 0) {
+		this.readScreenReflectionEffect().setLineReflector(lineId, strength > 0 ? createStrengthReflector(System.Math.min(1, strength), roughness) : null);
+	}
+
+	//==============================================================================
+	// 선 번호 하나의 반사 세기 반환.
+	//==============================================================================
+	/**
+	 * @param { number } lineId - 선 번호.
+	 * @returns { number } 세기 0 ~ 1. (8 비트로 담은 값, 준 적 없거나 범위 밖이면 0)
+	 */
+	getScreenReflectionLineStrength(lineId) {
+		return this.#screenReflectionEffect !== null ? this.#screenReflectionEffect.getLineStrength(lineId) : 0;
+	}
+
+	//==============================================================================
+	// 선 번호마다의 반사 세기 비우기. (모든 번호가 0 으로 돌아간다)
+	//==============================================================================
+	clearScreenReflectionLineStrengths() {
+		if (this.#screenReflectionEffect !== null) {
+			this.#screenReflectionEffect.clearLines();
+		}
+	}
+
+	//==============================================================================
+	// 화면 공간 반사 그리기. (지금 묶인 씬 판과 뷰포트에 섞는다, 꺼졌거나 반사하는 번호가 없으면 아무것도 하지 않는다, setScreenReflection 머리말)
+	// - begin 뒤 불투명한 몸과 하늘을 다 그리고, 깊이 림과 바깥선과 비치는 것 앞에 부른다. 그리기 줄에 맡겼으면(DrawQueue3D.setPostProcess) 줄이 부른다.
+	// - 지금까지 그린 씬을 읽어야 해서 멀티샘플 씬 판이면 여기서 한 번 푼다. 이어 그려도 된다.
+	// - 프레임버퍼, 뷰포트, 프로그램, 버텍스 어레이, 고른 유닛, 섞기, 깊이, 면 버리기, 가위 상태는 부르기 전으로 돌린다. 유닛 0 ~ 4 의 2D 텍스처 묶음은 푼다.
+	//==============================================================================
+	/**
+	 * @param { object | null } lineTarget - ScreenOutline.getLineTarget() 의 결과. ({ lineTexture, depthTexture, width, height }, null 이면 그리지 않고 한 번 알린다)
+	 * @param { Matrix4 } viewMatrix - 선의 판을 그린 보기 행렬.
+	 * @param { Matrix4 } projectionMatrix - 선의 판을 그린 투영 행렬. (원근이나 직교)
+	 * @returns { boolean } 그렸으면 true.
+	 */
+	drawScreenReflection(lineTarget, viewMatrix, projectionMatrix) {
+		if (!this.isScreenReflectionEnabled()) {
+			return false;
+		}
+		const effect = this.readScreenReflectionEffect();
+		const isReflectorFound = effect.getLineCount() > 0;
+		if (lineTarget === null || lineTarget === undefined) {
+			if (isReflectorFound) {
+				this.warnMissingScreenReflectionTarget();
+			}
+			return false;
+		}
+		this.#isScreenReflectionDrawn = true;
+		return isReflectorFound && effect.draw(lineTarget, viewMatrix, projectionMatrix, this.#sceneRenderTarget, this.#screenReflection, this.#isAlphaOutputEnabled);
+	}
+
+	//==============================================================================
+	// 화면 공간 반사를 켰는데 선의 판이 없는 것 알리기. (한 번)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	warnMissingScreenReflectionTarget() {
+		if (this.#isScreenReflectionTargetReported) {
+			return;
+		}
+		this.#isScreenReflectionTargetReported = true;
+		System.console.warn("PostProcessStack: 화면 공간 반사를 켰지만 노멀과 깊이의 판(선의 판)이 없어 그리지 않습니다. (DrawQueue3D.setPostProcess 로 그리기 줄에 맡기거나, 선의 판을 그린 뒤 drawScreenReflection 을 부릅니다)");
+	}
+
+	//==============================================================================
+	// 바깥선이 없는 장면의 노멀과 깊이 미리 그리기 반환. (선은 긋지 않는 ScreenOutline, 처음 부를 때 짓는다)
+	// - 모서리 어둠과 깊이 림과 화면 공간 반사가 같이 읽는다.
+	//==============================================================================
+	/**
+	 * @returns { ScreenOutline } 선의 판만 그리는 화면 바깥선. (beginLineIds, drawMesh, endLineIds 로 그리고 getLineTarget 을 drawAmbientOcclusion, drawDepthRim, drawScreenReflection 에 준다)
 	 */
 	getAmbientOcclusionPrepass() {
 		if (this.#ambientOcclusionPrepass === null) {
@@ -4091,7 +4351,7 @@ export class PostProcessStack {
 
 	//==============================================================================
 	// 품질 항목을 따를지 설정. (유니티 카메라의 'Use settings from Render Pipeline Asset' 꼴)
-	// - 따르는 항목: postProcessMsaaSampleCount, fxaa, ambientOcclusion, ambientOcclusionResolutionScale, depthRim (거짓이면 깊이 림을 켜도 그리지 않는다), bloomHighPrecision, bloomResolutionScale, bloomMaximumIterationCount, hdr, glareStreakCount, glarePassCount. 다른 항목은 무시한다.
+	// - 따르는 항목: postProcessMsaaSampleCount, fxaa, ambientOcclusion, ambientOcclusionResolutionScale, depthRim (거짓이면 깊이 림을 켜도 그리지 않는다), screenSpaceReflection (거짓이면 화면 공간 반사를 켜도 그리지 않는다), screenSpaceReflectionResolutionScale, screenSpaceReflectionStepCount, bloomHighPrecision, bloomResolutionScale, bloomMaximumIterationCount, hdr, glareStreakCount, glarePassCount. 다른 항목은 무시한다.
 	// - true 면 다음 begin 에서 품질 설정의 지금 값을 다시 건다. false 면 지금 값을 그대로 둔다. 엔진이 없으면 따르지 않고 지금 값을 쓴다.
 	// - hdr 은 생성 때만 읽는다. (실행 중에 바꿔도 지금 씬 판은 그대로, 다음에 짓는 후처리부터 걸린다)
 	//==============================================================================
@@ -4180,6 +4440,10 @@ export class PostProcessStack {
 		if (qualityFollowingItemSet.has(QualityItem.depthRim)) {
 			this.#qualityDepthRim = qualitySettings.getValue(QualityItem.depthRim) === true;
 		}
+		if (qualityFollowingItemSet.has(QualityItem.screenSpaceReflection)) {
+			this.#qualityScreenReflection = qualitySettings.getValue(QualityItem.screenSpaceReflection) === true;
+		}
+		this.applyScreenReflectionQuality(qualitySettings);
 		if (qualityFollowingItemSet.has(QualityItem.bloomHighPrecision)) {
 			this.#bloomEffect.setUseFloatColor(qualitySettings.getValue(QualityItem.bloomHighPrecision) === true && this.#useFloatColor);
 		}
@@ -4197,14 +4461,14 @@ export class PostProcessStack {
 	// - 처음 쓸 때 짓던 것을 앞당긴다. 품질 단계를 따르는 항목은 지금 품질 값을 먼저 건다. (begin 과 같다) 이미 지은 것과 생성 때 짓는 것(기본 합성, 블룸, 다단 블룸)은 칸에 넣지 않는다.
 	//   칸: 톤매핑 곡선과 색 표에 맞는 합성(composite), FXAA(fxaa, 켰거나 후처리 뒤 그리기가 있을 때), 후처리 뒤 그리기의 옮기기(afterPostProcessCopy, FXAA 를 끄고 후처리 뒤 그리기가 있을 때),
 	//   글레어 셋(glare, 블룸과 함께 켰을 때), 기본 블룸의 넓게 읽는 밝은 곳 뽑기(bloomWideBright, 블룸 해상도 배율이 반보다 작을 때), 모서리 어둠 셋(ambientOcclusion, 켰을 때),
-	//   캡슐 가림 패스(capsuleOcclusion, 캡슐 가림이 걸렸을 때, GTAO 를 켰으면 캡슐을 곱한 키우기, 껐으면 캡슐만 쓰는 패스), 깊이 림(depthRim, 켰을 때), 모서리 어둠과 깊이 림의 미리 그리기(ambientOcclusionPrepass, GTAO 나 캡슐 가림이나 깊이 림이 걸리고 options 로 줬을 때).
+	//   캡슐 가림 패스(capsuleOcclusion, 캡슐 가림이 걸렸을 때, GTAO 를 켰으면 캡슐을 곱한 키우기, 껐으면 캡슐만 쓰는 패스), 깊이 림(depthRim, 켰을 때), 화면 공간 반사 둘(screenReflection, 켰을 때), 모서리 어둠과 깊이 림과 화면 공간 반사의 미리 그리기(ambientOcclusionPrepass, GTAO 나 캡슐 가림이나 깊이 림이나 화면 공간 반사가 걸리고 options 로 줬을 때).
 	// - 칸은 걸음마다 SHADER_PREWARM_FINISH_PER_STEP 개까지 그 자리에서 짓는다. (전체 화면 패스는 작아 병렬 컴파일에 맡기지 않는다) ShaderProgramPrewarmGroup 에 넣으면 그 update 의 시간 예산 안에서 짓는다.
 	// - 다 짓기 전에 그려도 된다. 아직 안 지은 것은 그릴 때 짓는다. (화면은 같다) 짓다 실패한 칸은 그릴 때 다시 짓고 알린다.
 	//==============================================================================
 	/**
 	 * @param { object } [options] - 지금 상태로는 알 수 없는 것. (기본 빈 객체)
 	 * @param { boolean } [options.isAfterPostProcessDrawn] - 후처리 뒤 그리기(addAfterPostProcessPass, ToonDrawQueue 의 isDrawnAfterPostProcess)를 쓸 장면인지. (기본 false, 지금 넣어 둔 것이 있으면 참으로 본다)
-	 * @param { boolean } [options.isAmbientOcclusionPrepassDrawn] - 모서리 어둠이나 깊이 림을 바깥선 없이(getAmbientOcclusionPrepass) 셀 장면인지. (기본 false, ToonDrawQueue 가 setScreenOutline 없이 그 둘을 켜면 쓴다)
+	 * @param { boolean } [options.isAmbientOcclusionPrepassDrawn] - 모서리 어둠이나 깊이 림이나 화면 공간 반사를 바깥선 없이(getAmbientOcclusionPrepass) 셀 장면인지. (기본 false, ToonDrawQueue 가 setScreenOutline 없이 그것을 켜면 쓴다)
 	 * @returns { ShaderProgramPrewarm } 미리 짓기의 진행. (isReady, wait, getProgress)
 	 * @example <caption>FXAA 와 글레어를 켠 후처리를 첫 프레임 앞에 미리 짓기</caption>
 	 * import { PostProcessStack } from "./vanilla.js";
@@ -4248,7 +4512,10 @@ export class PostProcessStack {
 		if (this.#depthRimPass === null && this.isDepthRimEnabled()) {
 			unitList.push("depthRim");
 		}
-		if (this.#ambientOcclusionPrepass === null && (this.isAmbientOcclusionEnabled() || this.isDepthRimEnabled()) && options.isAmbientOcclusionPrepassDrawn === true) {
+		if (this.isScreenReflectionEnabled() && !this.readScreenReflectionEffect().isBuilt()) {
+			unitList.push("screenReflection");
+		}
+		if (this.#ambientOcclusionPrepass === null && (this.isAmbientOcclusionEnabled() || this.isDepthRimEnabled() || this.isScreenReflectionEnabled()) && options.isAmbientOcclusionPrepassDrawn === true) {
 			unitList.push("ambientOcclusionPrepass");
 		}
 		return new ShaderProgramPrewarm((pendingUnitList) => this.advancePrewarm(pendingUnitList), unitList);
@@ -4326,6 +4593,10 @@ export class PostProcessStack {
 					}
 					case "depthRim": {
 						this.readDepthRimPass();
+						break;
+					}
+					case "screenReflection": {
+						this.readScreenReflectionEffect().readPasses();
 						break;
 					}
 					case "ambientOcclusionPrepass": {
@@ -4432,6 +4703,10 @@ export class PostProcessStack {
 		if (this.#depthRimStrengthTexture !== null) {
 			webGL2RenderingContext.deleteTexture(this.#depthRimStrengthTexture);
 			this.#depthRimStrengthTexture = null;
+		}
+		if (this.#screenReflectionEffect !== null) {
+			this.#screenReflectionEffect.destroy();
+			this.#screenReflectionEffect = null;
 		}
 		if (this.#ambientOcclusionPrepass !== null) {
 			this.#ambientOcclusionPrepass.destroy();

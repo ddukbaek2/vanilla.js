@@ -21,7 +21,8 @@ import { AMBIENT_OCCLUSION_CHUNK, AMBIENT_OCCLUSION_COLOR_GLSL, COLOR_SPACE_CHUN
 //   reflectionProbe(반사 프로브), reflectionProbeBlending(둘 섞기와 구역 끝에서 옅어지기), reflectionProbeBoxProjection(상자 투영, 둘 다 reflectionProbe 와 같이),
 //   lightmap(라이트맵), lightmapDirection(방향 라이트맵), lightmapBicubic(쌍삼차 읽기, 둘 다 lightmap 과 같이),
 //   characterShadow(캐릭터 칸이 있는 해 그림자 판 받기)와 shadowExtinction(그림자 꿰뚫음, 둘 다 shadow 와 같이, 툰 몸과 같은 글 shadowregion.js),
-//   ambientOcclusionColor(모서리 어둠의 색, 모서리 어둠을 받는 몸에만, 툰 몸과 같은 글 AMBIENT_OCCLUSION_COLOR_GLSL).
+//   ambientOcclusionColor(모서리 어둠의 색, 모서리 어둠을 받는 몸에만, 툰 몸과 같은 글 AMBIENT_OCCLUSION_COLOR_GLSL),
+//   reflectionShare(화면 공간 반사가 바꿀 몫, 이 화소의 밝기 가운데 간접 반사의 몫을 1 에서 뺀 값을 알파에 적는다, 불투명한 몸에만).
 // - 간접광은 Indirect 하나로 받는다. Lit 은 반구(IndirectMode.hemisphere), 환경의 구면 조화 함수(sphericalHarmonics), 물체 자리의 라이트 프로브(lightProbe), 두 번째 UV 의 라이트맵(lightmap, directionalLightmap)을 갖췄고, 다른 길은 readIndirect 의 글만 늘린다.
 //   환경 바탕빛과 반사는 그 길을 고르거나 키워드를 켠 요청에서만 readIndirect 를 바꿔 넣는다. (environmentlight.js, 켜지 않은 몸의 글은 그대로다, 장면 낱말 -1 은 반사와 프로브를 켜지 않는다)
 // - 재질의 셰이더 조각: uniformChunk 는 유니폼과 함수, vertexChunk 는 void applyVertex(inout ToonVertex vertex)(툰과 같다),
@@ -37,8 +38,8 @@ import { AMBIENT_OCCLUSION_CHUNK, AMBIENT_OCCLUSION_COLOR_GLSL, COLOR_SPACE_CHUN
 // 재질 키워드 → 정의 이름. (차례가 소스의 정의 차례)
 const LIT_MATERIAL_KEYWORD_LIST = ["baseTexture", "metallicRoughnessTexture", "normalMap", "occlusionTexture", "emissiveTexture", "glossinessTexture", "specularTexture", "opacityTexture", "alphaTest"];
 const UNLIT_MATERIAL_KEYWORD_LIST = ["baseTexture", "alphaTest"];
-const LIT_SCENE_KEYWORD_LIST = ["shadow", "softShadow", "shadowCompare", "pointLights", "localShadow", "fillLight", "fog", "environmentReflection", "reflectionProbe", "reflectionProbeBlending", "reflectionProbeBoxProjection", "lightmap", "lightmapDirection", "lightmapBicubic", "characterShadow", "shadowExtinction", "ambientOcclusionColor"];
-const LIT_EXPLICIT_KEYWORD_LIST = ["environmentReflection", "reflectionProbe", "reflectionProbeBlending", "reflectionProbeBoxProjection", "lightmap", "lightmapDirection", "lightmapBicubic", "characterShadow", "shadowExtinction", "ambientOcclusionColor"]; // 장면 낱말에 그 비트를 적었을 때만 켜는 키워드. (-1 은 켜지 않는다)
+const LIT_SCENE_KEYWORD_LIST = ["shadow", "softShadow", "shadowCompare", "pointLights", "localShadow", "fillLight", "fog", "environmentReflection", "reflectionProbe", "reflectionProbeBlending", "reflectionProbeBoxProjection", "lightmap", "lightmapDirection", "lightmapBicubic", "characterShadow", "shadowExtinction", "ambientOcclusionColor", "reflectionShare"];
+const LIT_EXPLICIT_KEYWORD_LIST = ["environmentReflection", "reflectionProbe", "reflectionProbeBlending", "reflectionProbeBoxProjection", "lightmap", "lightmapDirection", "lightmapBicubic", "characterShadow", "shadowExtinction", "ambientOcclusionColor", "reflectionShare"]; // 장면 낱말에 그 비트를 적었을 때만 켜는 키워드. (-1 은 켜지 않는다)
 const UNLIT_SCENE_KEYWORD_LIST = ["fog"];
 const KEYWORD_DEFINE_TABLE = {
 	baseTexture: "MESH_BASE_TEXTURE",
@@ -67,6 +68,7 @@ const KEYWORD_DEFINE_TABLE = {
 	characterShadow: "TOON_CHARACTER_SHADOW",
 	shadowExtinction: "TOON_SHADOW_EXTINCTION",
 	ambientOcclusionColor: "TOON_AMBIENT_OCCLUSION_COLOR",
+	reflectionShare: "MESH_REFLECTION_SHARE",
 };
 
 // 키워드가 켜면 쓰는 내장 샘플러. (모서리 어둠은 요청의 isAmbientOcclusion 이 켠다)
@@ -323,6 +325,33 @@ function insertLitOcclusionColor(lightingChunk) {
 	return replaceShaderAnchor(replaceShaderAnchor(lightingChunk, LIT_OCCLUSION_DIRECT_ANCHOR, LIT_OCCLUSION_DIRECT_GLSL), LIT_OCCLUSION_INDIRECT_ANCHOR, LIT_OCCLUSION_INDIRECT_GLSL);
 }
 
+// 화면 공간 반사가 바꿀 몫을 적는 몸. (이 화소의 밝기 가운데 간접 반사의 몫을 1 에서 뺀 값을 알파에 적는다, screenreflection.js 의 섞기가 그 몫을 지우고 비친 색을 놓는다)
+// - 환경 반사, 반사 프로브, 라이트맵의 반사는 간접광의 specular 다. 반구 바탕빛만 받는 몸은 specular 가 없고 금속의 바탕빛이 반사를 대신하고 있어 그것을 센다.
+// - 안개를 받으면 안개빛 가운데 반사율만큼도 바꿀 몫이다. (비친 색이 제 안개를 들고 와 그 자리에 놓인다) 반사율은 섞기 셰이더와 같은 슐릭 식이다.
+const LIT_REFLECTED_LIGHT_ANCHOR = "vec3 evaluateIndirect(Surface surface, Indirect indirect) {\n";
+const LIT_REFLECTED_LIGHT_GLSL = "vec3 reflectedLight = vec3(0.0);\nvec3 evaluateIndirect(Surface surface, Indirect indirect) {\n	reflectedLight = indirect.specular * surface.occlusion;\n";
+const LIT_REFLECTION_SHARE_FOG_ANCHOR = "#ifdef MESH_FOG\n	color = applyFog(color, surface.worldPosition);\n#endif\n";
+const LIT_REFLECTION_SHARE_FOG_GLSL = `#ifdef MESH_FOG
+	vec3 reflectanceBase = mix(vec3(0.04) * surface.specularTint, surface.baseColor, surface.metallic);
+	vec3 reflectance = reflectanceBase + (max(vec3(1.0 - surface.roughness), reflectanceBase) - reflectanceBase) * pow(1.0 - clamp(dot(surface.normal, surface.viewDirection), 0.0, 1.0), 5.0);
+	reflectedColor = applyFog(reflectedColor, surface.worldPosition) - applyFog(vec3(0.0), surface.worldPosition) * (1.0 - reflectance);
+`;
+const LIT_REFLECTION_SHARE_OUTPUT_ANCHOR = "	fragmentColor = vec4(outputColor, opacity);\n";
+const LIT_REFLECTION_SHARE_OUTPUT_GLSL = "	const vec3 luminanceWeight = vec3(0.2126, 0.7152, 0.0722);\n	fragmentColor = vec4(outputColor, 1.0 - clamp(dot(reflectedColor, luminanceWeight) / max(dot(color, luminanceWeight), 0.00001), 0.0, 1.0));\n";
+
+//==============================================================================
+// 몸의 main 뒷부분에 화면 공간 반사가 바꿀 몫 넣기.
+//==============================================================================
+/**
+ * @param { boolean } isHemisphere - 반구 바탕빛만 받는 몸인지.
+ * @returns { string } GLSL.
+ */
+function readReflectionShareTail(isHemisphere) {
+	const reflectedColor = `	vec3 reflectedColor = ${isHemisphere ? "lighting.indirect * surface.metallic" : "reflectedLight"};\n`;
+	const tailChunk = replaceShaderAnchor(FRAGMENT_MAIN_TAIL_CHUNK, LIT_REFLECTION_SHARE_FOG_ANCHOR, reflectedColor + LIT_REFLECTION_SHARE_FOG_GLSL + LIT_REFLECTION_SHARE_FOG_ANCHOR.slice("#ifdef MESH_FOG\n".length));
+	return replaceShaderAnchor(tailChunk, LIT_REFLECTION_SHARE_OUTPUT_ANCHOR, LIT_REFLECTION_SHARE_OUTPUT_GLSL);
+}
+
 // 재질에 조각이 없을 때의 빈 함수.
 const DEFAULT_SURFACE_CHUNK = `void applySurface(inout Surface surface) {
 }
@@ -435,8 +464,8 @@ function composeMeshShaderSources(request, shader, isLit) {
 	}
 	const readFragment = (fragmentShader) => addColorSpaceDefine(request.isLodFaded ? insertLodFadeDither(fragmentShader) : fragmentShader, colorSpace);
 	const disabledKeywordList = shader.readDisabledKeywordList(request.materialKeywordMask, request.sceneKeywordMask);
-	// 환경 반사와 프로브는 장면 낱말에 그 비트가 있을 때만 켠다. (모두 켬을 뜻하는 -1 은 켜지 않는다) 모서리 어둠의 색은 모서리 어둠을 받는 몸에만 켠다.
-	const [isReflection, isReflectionProbe, isBlending, , isLightmap, isLightmapDirectional, isLightmapBicubic, isCharacterShadow, isShadowExtinction, isOcclusionColor] = LIT_EXPLICIT_KEYWORD_LIST.map((name) => {
+	// 환경 반사와 프로브와 화면 공간 반사가 바꿀 몫은 장면 낱말에 그 비트가 있을 때만 켠다. (모두 켬을 뜻하는 -1 은 켜지 않는다) 모서리 어둠의 색은 모서리 어둠을 받는 몸에만 켠다.
+	const [isReflection, isReflectionProbe, isBlending, , isLightmap, isLightmapDirectional, isLightmapBicubic, isCharacterShadow, isShadowExtinction, isOcclusionColor, isReflectionShare] = LIT_EXPLICIT_KEYWORD_LIST.map((name) => {
 		const isEnabled = isLit && request.sceneKeywordMask >= 0 && (request.sceneKeywordMask & shader.readSceneKeywordBit(name)) !== 0 && (name !== "ambientOcclusionColor" || request.isAmbientOcclusion === true);
 		if (!isEnabled) {
 			disabledKeywordList.push(name);
@@ -462,8 +491,8 @@ function composeMeshShaderSources(request, shader, isLit) {
 		const lightChunk = material !== null && material.getLightChunk() !== "" ? material.getLightChunk() : DEFAULT_LIGHT_CHUNK;
 		const plainLightingChunk = readLitLightingChunk(isHarmonics, isReflection, probeFeatures);
 		const lightingChunk = isOcclusionColor ? insertLitOcclusionColor(plainLightingChunk) : plainLightingChunk;
-		fragmentShader += TANGENT_NORMAL_GLSL + (isShadowExtinction ? replaceShaderAnchor(LIT_UNIFORM_CHUNK, "uniform sampler2DShadow shadowTexture;\n", "uniform highp sampler2D shadowTexture;\n") : LIT_UNIFORM_CHUNK) + "#ifdef MESH_SHADOW\n" + (isCharacterShadow || isShadowExtinction ? SHADOW_REGION_GLSL : SUN_SHADOW_CHUNK) + "#endif\n" + AMBIENT_OCCLUSION_CHUNK + (isOcclusionColor ? AMBIENT_OCCLUSION_COLOR_GLSL : "") + LIT_MODEL_GLSL + ADDITIONAL_LIGHTING_GLSL + lightingChunk;
-		fragmentShader += uniformChunk + SURFACE_CHUNK + surfaceChunk + lightChunk + FRAGMENT_MAIN_HEAD_CHUNK + LIT_MAIN_CHUNK + FRAGMENT_MAIN_TAIL_CHUNK;
+		fragmentShader += TANGENT_NORMAL_GLSL + (isShadowExtinction ? replaceShaderAnchor(LIT_UNIFORM_CHUNK, "uniform sampler2DShadow shadowTexture;\n", "uniform highp sampler2D shadowTexture;\n") : LIT_UNIFORM_CHUNK) + "#ifdef MESH_SHADOW\n" + (isCharacterShadow || isShadowExtinction ? SHADOW_REGION_GLSL : SUN_SHADOW_CHUNK) + "#endif\n" + AMBIENT_OCCLUSION_CHUNK + (isOcclusionColor ? AMBIENT_OCCLUSION_COLOR_GLSL : "") + (isReflectionShare ? replaceShaderAnchor(LIT_MODEL_GLSL, LIT_REFLECTED_LIGHT_ANCHOR, LIT_REFLECTED_LIGHT_GLSL) : LIT_MODEL_GLSL) + ADDITIONAL_LIGHTING_GLSL + lightingChunk;
+		fragmentShader += uniformChunk + SURFACE_CHUNK + surfaceChunk + lightChunk + FRAGMENT_MAIN_HEAD_CHUNK + LIT_MAIN_CHUNK + (isReflectionShare ? readReflectionShareTail(!isHarmonics && !isReflection && probeFeatures === null) : FRAGMENT_MAIN_TAIL_CHUNK);
 	}
 	else {
 		fragmentShader += uniformChunk + SURFACE_CHUNK + surfaceChunk + FRAGMENT_MAIN_HEAD_CHUNK + UNLIT_MAIN_CHUNK + FRAGMENT_MAIN_TAIL_CHUNK;
