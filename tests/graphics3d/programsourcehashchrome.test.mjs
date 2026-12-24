@@ -154,6 +154,11 @@ try {
 			const sources = ToonRenderer.readProgramSources(null, null, false, gamma, false, drawFeatureAll, lightFeatureAll | toonShader.readSceneKeywordMask(nameList));
 			addSources("toon/lighton/" + name, sources.slice(0, 1), TOON_SET_NAMES);
 		}
+		// 모서리 어둠의 색. (모서리 어둠 몸에만 들어간다, 기본, 환경 바탕빛과 선형 색 공간, 라이트맵과 같이)
+		const occlusionColorBit = toonShader.readSceneKeywordBit("ambientOcclusionColor");
+		addSources("toon/ambientocclusioncolor", ToonRenderer.readProgramSources(null, null, true, gamma, false, drawFeatureAll, lightFeatureAll | occlusionColorBit).slice(0, 1), TOON_SET_NAMES);
+		addSources("toon/ambientocclusioncolor/environment", ToonRenderer.readProgramSources(null, null, true, ColorSpace.linear, false, drawFeatureAll, lightFeatureAll | occlusionColorBit | toonShader.readSceneKeywordBit("environmentDiffuse")).slice(0, 1), TOON_SET_NAMES);
+		addSources("toon/ambientocclusioncolor/lightmap", ToonRenderer.readProgramSources(null, null, true, gamma, false, drawFeatureAll, lightFeatureAll | occlusionColorBit | toonShader.readSceneKeywordBit("lightmapDiffuse")).slice(0, 1), TOON_SET_NAMES);
 		addSources("toon/lighton/rampRowsSpecularRamp", ToonRenderer.readProgramSources(null, null, false, ColorSpace.linear, false, drawFeatureAll, lightFeatureAll | rampRowsBit | toonShader.readSceneKeywordBit("specularRamp")).slice(0, 1), TOON_SET_NAMES);
 		const instanceLayout = new ToonInstanceLayout([{ name: "instanceMatrix", size: 16 }, { name: "instanceTint", size: 4 }, { name: "instanceLineId", size: 1 }, { name: "instanceGlow", size: 2 }]);
 		addSources("toon/instance", ToonRenderer.readProgramSources(null, instanceLayout, false, gamma), TOON_SET_NAMES);
@@ -233,6 +238,8 @@ try {
 		addMeshSource("litmesh/pcss", litShader, ["baseTexture"], ["shadow", "softShadow"]);
 		addMeshSource("litmesh/linear", litShader, ["baseTexture", "emissiveTexture"], [], { colorSpace: ColorSpace.linear });
 		addMeshSource("litmesh/ambientocclusion", litShader, [], [], { isAmbientOcclusion: true });
+		addMeshSource("litmesh/ambientocclusioncolor", litShader, [], ["ambientOcclusionColor"], { isAmbientOcclusion: true });
+		addMeshSource("litmesh/ambientocclusioncolor/environmentreflection", litShader, ["baseTexture"], ["environmentReflection", "ambientOcclusionColor"], { indirectMode: "sphericalHarmonics", isAmbientOcclusion: true });
 		addMeshSource("litmesh/morph", litShader, [], [], { isMorphed: true });
 		addMeshSource("litmesh/lodfade", litShader, [], [], { isLodFaded: true });
 		addMeshSource("litmesh/instance", litShader, [], [], { instanceLayout: instanceLayout });

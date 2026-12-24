@@ -492,6 +492,7 @@ const SOLID_FEATURE_CHUNK = `#ifdef TOON_NO_BASE_TEXTURE
 //   lightmapDiffuse 는 바탕빛을 두 번째 UV 의 라이트맵으로 받는 것이다. (ToonLightResponse.setLightmapDiffuse, 그리기 꼴의 lightmapIndex 가 장면 빛의 라이트맵을 가리킬 때만, 빛 낱말, 샘플러 하나, 다른 바탕빛 갈래와 같이 켜지 않는다)
 //   lightmapDirection 은 방향 라이트맵이다. (lightmapDiffuse 와 같이 켤 때만, 샘플러 하나 더)
 //   environmentDiffuse 는 바탕빛을 하늘과 땅 반구 대신 장면 빛의 환경맵(구면 조화 함수)으로 받는 것이다. (ToonLightResponse.setEnvironmentDiffuse, 장면 빛에 환경맵이 있을 때만, 빛 낱말, 샘플러를 쓰지 않는다)
+//   ambientOcclusionColor 는 모서리 어둠의 색(setAmbientOcclusionColor 의 색이나 다중 반사)이다. 모서리 어둠을 받는 몸에만 글이 들어간다. (빛 낱말, 렌더러에 건 값이 정하고 빛 묶음과 상관없다)
 //   matcapTransform 은 매트캡 흐림, UV 배와 돌림, 기울임 고정, 마스크 반전(matcapBlur, matcapUvScale, matcapUvRotation, isMatcapRollStabilized, isMatcapMaskInverted),
 //   matcapNormalTexture 는 매트캡 전용 노멀 맵(matcapNormalTexture)이다. 두 갈래는 매트캡 갈래(matcap)가 켜진 몸에만 글이 들어간다. (그리기 낱말)
 //   hatching 은 해칭 무늬(hatchingTexture), parallax 는 시차(parallaxScale), emissionAnimation 은 빛남 애니메이션(emissionScroll, emissionRotationSpeed, emissionColorShiftSpeed, emissionViewShiftAmount)이다. (그리기 낱말, 기대는 갈래 없음)
@@ -501,8 +502,8 @@ const SOLID_FEATURE_CHUNK = `#ifdef TOON_NO_BASE_TEXTURE
 const TOON_FEATURE_DEFINE_LIST = ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "rampTexture", "shadeStops", "rim", "shadeRim", "shadow", "intensityLimit", "normalMap", "boxProjection", "maskTexture", "shadeColorTexture", "faceShadowTexture", "hairHighlight", "hairShiftTexture", "pointSpot", "pointDecay", "pointRange", "alphaTest", "pointLights", "specular", "softShadow", "shadowCompare"];
 const TOON_FEATURE_DEFINE_TABLE = { baseTexture: "TOON_NO_BASE_TEXTURE", emissiveTexture: "TOON_NO_EMISSIVE_TEXTURE", decalTexture: "TOON_NO_DECAL_TEXTURE", matcap: "TOON_NO_MATCAP", angelRing: "TOON_NO_ANGEL_RING", rampTexture: "TOON_NO_RAMP_TEXTURE", shadeStops: "TOON_NO_SHADE_STOPS", rim: "TOON_NO_RIM", shadeRim: "TOON_NO_SHADE_RIM", shadow: "TOON_NO_SHADOW", intensityLimit: "TOON_NO_INTENSITY_LIMIT", normalMap: "TOON_NO_NORMAL_MAP", boxProjection: "TOON_NO_BOX_PROJECTION", maskTexture: "TOON_NO_MASK_TEXTURE", shadeColorTexture: "TOON_NO_SHADE_COLOR_TEXTURE", faceShadowTexture: "TOON_NO_FACE_SHADOW_TEXTURE", hairHighlight: "TOON_NO_HAIR_HIGHLIGHT", hairShiftTexture: "TOON_NO_HAIR_SHIFT_TEXTURE", pointSpot: "TOON_NO_POINT_SPOT", pointDecay: "TOON_NO_POINT_DECAY", pointRange: "TOON_NO_POINT_RANGE", alphaTest: "TOON_NO_ALPHA_TEST", pointLights: "TOON_NO_POINT_LIGHTS", specular: "TOON_NO_SPECULAR", softShadow: "TOON_NO_SOFT_SHADOW", shadowCompare: "TOON_NO_SHADOW_COMPARE" };
 const TOON_DRAW_FEATURE_LIST = ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "shadow", "normalMap", "boxProjection", "maskTexture", "shadeColorTexture", "faceShadowTexture", "hairHighlight", "hairShiftTexture", "alphaTest", "shadeGrade", "maximumBrightness", "vertexShade", "sunOverride", "rampRowControl", "matcapTransform", "matcapNormalTexture", "hatching", "parallax", "emissionAnimation", "dissolve", "characterShadow", "shadowExtinction"];
-const TOON_ADDED_FEATURE_LIST = ["shadeGrade", "maximumBrightness", "vertexShade", "sunOverride", "rampRowControl", "matcapTransform", "matcapNormalTexture", "hatching", "parallax", "emissionAnimation", "dissolve", "characterShadow", "shadowExtinction", "rampRows", "specularRamp", "rimShade", "backlight", "environmentDiffuse", "lightProbeDiffuse", "lightmapDiffuse", "lightmapDirection"]; // 더하는 갈래. (켤 때만 몸 글에 들어간다, 그리기 갈래는 TOON_DRAW_FEATURE_LIST 의 끝, 빛 갈래는 TOON_LIGHT_FEATURE_LIST 의 끝)
-const TOON_LIGHT_FEATURE_LIST = ["rampTexture", "shadeStops", "rim", "shadeRim", "intensityLimit", "pointSpot", "pointDecay", "pointRange", "pointLights", "specular", "softShadow", "shadowCompare", "rampRows", "specularRamp", "rimShade", "backlight", "environmentDiffuse", "lightProbeDiffuse", "lightmapDiffuse", "lightmapDirection"];
+const TOON_ADDED_FEATURE_LIST = ["shadeGrade", "maximumBrightness", "vertexShade", "sunOverride", "rampRowControl", "matcapTransform", "matcapNormalTexture", "hatching", "parallax", "emissionAnimation", "dissolve", "characterShadow", "shadowExtinction", "rampRows", "specularRamp", "rimShade", "backlight", "environmentDiffuse", "lightProbeDiffuse", "lightmapDiffuse", "lightmapDirection", "ambientOcclusionColor"]; // 더하는 갈래. (켤 때만 몸 글에 들어간다, 그리기 갈래는 TOON_DRAW_FEATURE_LIST 의 끝, 빛 갈래는 TOON_LIGHT_FEATURE_LIST 의 끝)
+const TOON_LIGHT_FEATURE_LIST = ["rampTexture", "shadeStops", "rim", "shadeRim", "intensityLimit", "pointSpot", "pointDecay", "pointRange", "pointLights", "specular", "softShadow", "shadowCompare", "rampRows", "specularRamp", "rimShade", "backlight", "environmentDiffuse", "lightProbeDiffuse", "lightmapDiffuse", "lightmapDirection", "ambientOcclusionColor"];
 const TOON_DRAW_FEATURE_BASE_TEXTURE = 1;
 const TOON_DRAW_FEATURE_EMISSIVE_TEXTURE = 2;
 const TOON_DRAW_FEATURE_DECAL_TEXTURE = 4;
@@ -572,7 +573,8 @@ const TOON_LIGHT_FEATURE_ENVIRONMENT_DIFFUSE = 65536;
 const TOON_LIGHT_FEATURE_LIGHT_PROBE_DIFFUSE = 131072;
 const TOON_LIGHT_FEATURE_LIGHTMAP_DIFFUSE = 262144;
 const TOON_LIGHT_FEATURE_LIGHTMAP_DIRECTION = 524288;
-const TOON_LIGHT_FEATURE_ADDED = TOON_LIGHT_FEATURE_RAMP_ROWS | TOON_LIGHT_FEATURE_SPECULAR_RAMP | TOON_LIGHT_FEATURE_RIM_SHADE | TOON_LIGHT_FEATURE_BACKLIGHT | TOON_LIGHT_FEATURE_ENVIRONMENT_DIFFUSE | TOON_LIGHT_FEATURE_LIGHT_PROBE_DIFFUSE | TOON_LIGHT_FEATURE_LIGHTMAP_DIFFUSE | TOON_LIGHT_FEATURE_LIGHTMAP_DIRECTION; // 빛 낱말의 더하는 갈래 비트. (기본 몸에 없는 갈래)
+const TOON_LIGHT_FEATURE_AMBIENT_OCCLUSION_COLOR = 1048576; // 비트 20. (빛 묶음이 아니라 렌더러에 건 모서리 어둠의 색이 정한다, readLightFeatureMask)
+const TOON_LIGHT_FEATURE_ADDED = TOON_LIGHT_FEATURE_RAMP_ROWS | TOON_LIGHT_FEATURE_SPECULAR_RAMP | TOON_LIGHT_FEATURE_RIM_SHADE | TOON_LIGHT_FEATURE_BACKLIGHT | TOON_LIGHT_FEATURE_ENVIRONMENT_DIFFUSE | TOON_LIGHT_FEATURE_LIGHT_PROBE_DIFFUSE | TOON_LIGHT_FEATURE_LIGHTMAP_DIFFUSE | TOON_LIGHT_FEATURE_LIGHTMAP_DIRECTION | TOON_LIGHT_FEATURE_AMBIENT_OCCLUSION_COLOR; // 빛 낱말의 더하는 갈래 비트. (기본 몸에 없는 갈래)
 const TOON_LIGHT_FEATURE_POINT_BITS = TOON_LIGHT_FEATURE_POINT_SPOT | TOON_LIGHT_FEATURE_POINT_DECAY | TOON_LIGHT_FEATURE_POINT_RANGE;
 const TOON_LIGHT_FEATURE_SHADOW_BITS = TOON_LIGHT_FEATURE_SOFT_SHADOW | TOON_LIGHT_FEATURE_SHADOW_COMPARE; // 해 그림자 거르기 두 비트. (pcf3x3 이 둘 다 켠 것)
 const DEFAULT_SHADOW_FILTER_SETTINGS = readShadowFilterSettings(null, 1, ShadowFilter.pcf3x3); // 받을 그림자가 없을 때의 거르기 값. (3x3 PCF)
@@ -598,6 +600,29 @@ function readRampFeatureMask(lightResponse, hasRampTexture, isSpecular) {
 	const isRampRows = hasRampTexture && (rampTextureOptions.rowCount >= 2 || hasSpecularRows);
 	const isSpecularRamp = isSpecular && (lightResponse.getSpecularRamp().positions.length >= 2 || hasSpecularRows);
 	return (isRampRows ? TOON_LIGHT_FEATURE_RAMP_ROWS : 0) | (isSpecularRamp ? TOON_LIGHT_FEATURE_SPECULAR_RAMP : 0);
+}
+
+//==============================================================================
+// 모서리 어둠의 색 다듬기. (채널마다 0 ~ 1)
+//==============================================================================
+/**
+ * @param { Array<number> } color - [r, g, b] 선형 색.
+ * @returns { Array<number> } 다듬은 색. (새 배열)
+ */
+export function readAmbientOcclusionColorValue(color) {
+	return [0, 1, 2].map((channel) => System.Math.max(0, System.Math.min(1, color[channel])));
+}
+
+//==============================================================================
+// 모서리 어둠의 색 갈래를 켤 값인지. (검정에 다중 반사 끔이면 지금 몸 그대로)
+//==============================================================================
+/**
+ * @param { Array<number> } color - 모서리 어둠의 색.
+ * @param { boolean } isMultiBounce - 다중 반사인지.
+ * @returns { boolean } 켤 값이면 true.
+ */
+export function isAmbientOcclusionColorUsed(color, isMultiBounce) {
+	return isMultiBounce || color[0] > 0 || color[1] > 0 || color[2] > 0;
 }
 
 //==============================================================================
@@ -1018,6 +1043,25 @@ export const AMBIENT_OCCLUSION_CHUNK = `float readAmbientOcclusion() {
 #else
 	return 1.0;
 #endif
+}
+`;
+
+// - AMBIENT_OCCLUSION_COLOR_GLSL: 보임(1 이면 트임)을 바탕빛에 곱할 색으로 바꾸기. (색을 건 몸에만 넣는다, 툰과 Lit 이 같은 글)
+//   고정 색이면 mix(색, 1, 보임) 이다. (가린 곳이 검정 대신 그 색이 된다, 붕괴3rd 의 'Anime style AO', https://docswell.com/s/UnityJapan/KWLQP5-unite-tokyo-20183rd 47 쪽 "HVS color shift")
+//   w 가 1 이면 다중 반사 G(A, ρ) = a A³ - b A² + c A, a = 2.0404 ρ - 0.3324, b = 4.7951 ρ - 0.6417, c = 2.7552 ρ + 0.6903 과 보임 가운데 큰 쪽이다. (ρ 는 바탕색)
+//   밝은 바탕색은 가린 곳에서도 빛이 다시 튀어 덜 어둡고 제 색으로 물든다. (Jimenez, Wu, Pesce, Jarabo 2016 "Practical Realtime Strategies for Accurate Indirect Occlusion" 식 33, 모서리 어둠의 셈과 같은 논문)
+//   보임이 1 이면 둘 다 정확히 1 이다. (식은 1 에서 0.9996 ~ 1.0001 이라 1 로 자른다)
+export const AMBIENT_OCCLUSION_COLOR_GLSL = `// 모서리 어둠의 색. (rgb 선형 색, w 1 이면 다중 반사)
+uniform vec4 ambientOcclusionColor;
+vec3 readAmbientOcclusionColor(float visibility, vec3 albedo) {
+	if (ambientOcclusionColor.w > 0.5) {
+		vec3 reflectance = clamp(albedo, 0.0, 1.0);
+		vec3 cubicTerm = 2.0404 * reflectance - 0.3324;
+		vec3 squareTerm = 4.7951 * reflectance - 0.6417;
+		vec3 linearTerm = 2.7552 * reflectance + 0.6903;
+		return min(max(vec3(visibility), ((visibility * cubicTerm - squareTerm) * visibility + linearTerm) * visibility), vec3(1.0));
+	}
+	return mix(ambientOcclusionColor.rgb, vec3(1.0), visibility);
 }
 `;
 
@@ -2069,6 +2113,16 @@ const TOON_ADDED_FEATURE_GLSL_TABLE = [
 		anchor: "\tvec3 irradiance = sunLight + mix(groundColor, skyColor, normal.y * 0.5 + 0.5);\n",
 		text: "\tvec3 irradiance = sunLight + readEnvironmentIrradiance(normal) * (energyNormalized > 0.5 ? 3.14159265 : 1.0);\n",
 	},
+	{
+		feature: "ambientOcclusionColor",
+		anchor: "\tfloat ambientOcclusion = readAmbientOcclusion();\n\tfloat directOcclusion = 1.0 - ambientOcclusionDirectLightingStrength * (1.0 - ambientOcclusion);\n",
+		text: "\t// 모서리 어둠의 색: 보임 하나 대신 채널마다의 보임을 바탕빛과 직접 빛에 곱한다. (고정 색이나 바탕색으로 물드는 다중 반사)\n\tvec3 ambientOcclusion = readAmbientOcclusionColor(readAmbientOcclusion(), occlusionAlbedo);\n\tvec3 directOcclusion = 1.0 - ambientOcclusionDirectLightingStrength * (1.0 - ambientOcclusion);\n",
+	},
+	{
+		feature: "ambientOcclusionColor",
+		anchor: "\t\tToonLighting lighting = readLighting(surface);\n",
+		text: "\t\tocclusionAlbedo = albedo;\n\t\tToonLighting lighting = readLighting(surface);\n",
+	},
 ];
 
 // 더하는 갈래의 몸 조각 셰이더 머리 글. (켠 갈래만 SOLID_FRAGMENT_HEAD 의 닻 글을 바꿔 넣는다, 본문 표 TOON_ADDED_FEATURE_GLSL_TABLE 과 같은 꼴, 러스트 판 표와 같은 차례)
@@ -2200,6 +2254,11 @@ const TOON_ADDED_FEATURE_HEAD_GLSL_TABLE = [
 		anchor: "uniform vec3 skyColor;\nuniform vec3 groundColor;\n",
 		text: "uniform vec3 skyColor;\nuniform vec3 groundColor;\n" + ENVIRONMENT_IRRADIANCE_GLSL,
 	},
+	{
+		feature: "ambientOcclusionColor",
+		anchor: "float readAmbientOcclusion() {\n",
+		text: AMBIENT_OCCLUSION_COLOR_GLSL + "// 이 화소의 바탕색. (선형, 틴트 뒤, 다중 반사가 읽는다)\nvec3 occlusionAlbedo = vec3(0.0);\nfloat readAmbientOcclusion() {\n",
+	},
 ];
 
 //==============================================================================
@@ -2208,6 +2267,7 @@ const TOON_ADDED_FEATURE_HEAD_GLSL_TABLE = [
 // - matcapTransform 과 matcapNormalTexture 는 매트캡 갈래(matcap)를 지우지 않은 몸에만 넣는다.
 // - characterShadow 와 shadowExtinction 은 그림자 갈래(shadow)를 지우지 않은 몸에만 넣는다.
 // - lightmapDiffuse, lightProbeDiffuse, environmentDiffuse 는 같은 바탕빛 자리라 함께 켜면 앞의 것만 넣는다. lightmapDirection 은 lightmapDiffuse 가 들어가는 몸에만 넣는다.
+// - ambientOcclusionColor 는 모서리 어둠 몸에만 넣는다. (composeToonProgramSources 가 가른다)
 //==============================================================================
 /**
  * @param { Array<string> } enabledFeatures - 켤 더하는 갈래 이름.
@@ -2280,7 +2340,7 @@ function insertOutlineFeatures(vertexBody, fragmentShader, outlineFeatures) {
  * @param { Array<string> } [disabledFeatures] - 몸 조각 셰이더에서 컴파일 때 지울 기능 갈래. (baseTexture, emissiveTexture, decalTexture, matcap, angelRing, rampTexture, shadeStops, rim, shadeRim, shadow, intensityLimit, normalMap, boxProjection, maskTexture, shadeColorTexture, faceShadowTexture, hairHighlight, hairShiftTexture, pointSpot, pointDecay, pointRange, alphaTest, pointLights, specular 가운데, 기본은 없음, 지운 갈래를 그리기 때 켜면 그 갈래는 그려지지 않는다. 렌더러는 그리기가 쓰지 않는 갈래를 스스로 알아 넘긴다)
  * @param { boolean } [isMorphed] - 세 정점 셰이더에 모프 타깃(TOON_MORPH_GLSL)을 넣을지. (기본 false 면 소스가 모프를 넣기 전과 바이트까지 같다, 렌더러는 모프 가중치를 쓰는 그리기만 참으로 짓는다)
  * @param { boolean } [isLodFaded] - 조각 셰이더 넷(몸, 바깥선, 그림자 깊이, 알파 시험 그림자 깊이)에 LOD 교차 페이드 디더를 넣을지. (기본 false 면 소스가 디더를 넣기 전과 바이트까지 같다, 렌더러는 꼴의 lodFade 가 1 보다 작은 그리기만 참으로 짓는다)
- * @param { Array<string> } [enabledFeatures] - 몸 조각 셰이더에 넣을 더하는 갈래. (shadeGrade, maximumBrightness, vertexShade, sunOverride, rampRowControl, matcapTransform, matcapNormalTexture, hatching, parallax, emissionAnimation, dissolve, characterShadow, shadowExtinction, rampRows, specularRamp, rimShade, backlight, environmentDiffuse, lightProbeDiffuse, lightmapDiffuse, lightmapDirection 가운데, 기본은 없음, 없으면 소스가 갈래를 더하기 전과 바이트까지 같다, 렌더러는 그 갈래의 꼴을 켠 그리기만 넣는다, disabledFeatures 에도 있으면 넣지 않는다, rampRows 는 rampTexture 를 지우지 않을 때만, rampRowControl 은 rampRows 가 들어갈 때만, matcapTransform 과 matcapNormalTexture 는 matcap 을, characterShadow 와 shadowExtinction 은 shadow 를 지우지 않을 때만 넣는다)
+ * @param { Array<string> } [enabledFeatures] - 몸 조각 셰이더에 넣을 더하는 갈래. (shadeGrade, maximumBrightness, vertexShade, sunOverride, rampRowControl, matcapTransform, matcapNormalTexture, hatching, parallax, emissionAnimation, dissolve, characterShadow, shadowExtinction, rampRows, specularRamp, rimShade, backlight, environmentDiffuse, lightProbeDiffuse, lightmapDiffuse, lightmapDirection, ambientOcclusionColor 가운데, 기본은 없음, 없으면 소스가 갈래를 더하기 전과 바이트까지 같다, 렌더러는 그 갈래의 꼴을 켠 그리기만 넣는다, disabledFeatures 에도 있으면 넣지 않는다, rampRows 는 rampTexture 를 지우지 않을 때만, rampRowControl 은 rampRows 가 들어갈 때만, matcapTransform 과 matcapNormalTexture 는 matcap 을, characterShadow 와 shadowExtinction 은 shadow 를 지우지 않을 때만, ambientOcclusionColor 는 isAmbientOcclusion 이 참일 때만 넣는다)
  * @param { Array<string> } [outlineFeatures] - 바깥선 셰이더에 넣을 바깥선 갈래. (outlineWidthTexture, outlineColorTexture, outlineBaseColor, dissolve, outlineVertexDepth 가운데, 기본은 없음, 없으면 바깥선 소스가 바이트까지 그대로다, 렌더러는 그 꼴을 켠 그리기만 넣는다, 몸과 그림자 깊이 소스는 바뀌지 않는다)
  * @param { Array<string> } [depthFeatures] - 그림자 깊이 셰이더 둘에 넣을 갈래. (dissolve, 기본은 없음, 없으면 그림자 깊이 소스가 바이트까지 그대로다, 렌더러는 디졸브를 켠 그리기만 넣는다)
  * @returns { object } 세 프로그램의 소스와 어트리뷰트 자리. ({ solidVertexShader, solidFragmentShader, outlineVertexShader, outlineFragmentShader, depthVertexShader, depthFragmentShader, depthAlphaTestVertexShader, depthAlphaTestFragmentShader, attributeLocationTable }, depthAlphaTest 둘은 alphaCutoff 를 준 그리기의 그림자 깊이)
@@ -2328,7 +2388,7 @@ export function composeToonProgramSources(material, instanceLayout, isAmbientOcc
 		fragmentDefines += `#define ${defineName}\n`;
 	}
 	// 더하는 갈래는 켠 것만 몸 머리와 본문에 넣는다. (없으면 머리와 본문 그대로)
-	const addedFeatures = readActiveAddedFeatures(enabledFeatures, featureList);
+	const addedFeatures = readActiveAddedFeatures(enabledFeatures, featureList).filter((feature) => feature !== "ambientOcclusionColor" || isAmbientOcclusion);
 	const headFeatures = addedFeatures.includes("characterShadow") || addedFeatures.includes("shadowExtinction") ? addedFeatures.concat(TOON_SHADOW_REGION_FEATURE) : addedFeatures;
 	const solidFragmentHead = addedFeatures.length > 0 ? insertAddedFeatures(SOLID_FRAGMENT_HEAD, headFeatures, TOON_ADDED_FEATURE_HEAD_GLSL_TABLE) : SOLID_FRAGMENT_HEAD;
 	const fragmentHead = fragmentDefines !== "" ? solidFragmentHead.replace("#version 300 es\n", `#version 300 es\n${fragmentDefines}`) : solidFragmentHead;
@@ -2397,7 +2457,7 @@ function composeToonFakeShadowSources(sources, isAlphaTested) {
 //==============================================================================
 // 툰 셰이더의 패스 하나 소스 짓기. (TOON_SHADER 의 소스 짓기, Shader.readProgramSources 가 푼 요청)
 // - 몸 패스는 두 마스크가 모든 갈래를 켰으면 기본 몸이고, 아니면 꺼진 갈래를 지운 몸이다. 바깥선과 그림자 깊이는 갈래를 지우지 않는다.
-// - 더하는 갈래(shadeGrade, maximumBrightness, vertexShade, sunOverride, rampRowControl, matcapTransform, matcapNormalTexture, hatching, parallax, emissionAnimation, dissolve, characterShadow, shadowExtinction)는 재질 낱말에, 빛 쪽 더하는 갈래(rampRows, specularRamp, rimShade, backlight, environmentDiffuse, lightProbeDiffuse, lightmapDiffuse, lightmapDirection)는 장면 낱말에 그 비트가 있을 때만 몸에 넣는다.
+// - 더하는 갈래(shadeGrade, maximumBrightness, vertexShade, sunOverride, rampRowControl, matcapTransform, matcapNormalTexture, hatching, parallax, emissionAnimation, dissolve, characterShadow, shadowExtinction)는 재질 낱말에, 빛 쪽 더하는 갈래(rampRows, specularRamp, rimShade, backlight, environmentDiffuse, lightProbeDiffuse, lightmapDiffuse, lightmapDirection, ambientOcclusionColor)는 장면 낱말에 그 비트가 있을 때만 몸에 넣는다.
 //   재질 낱말 -1(모든 키워드)은 기본 몸이라 넣지 않는다. 장면 낱말 -1 이면 빛 쪽 갈래를 넣지 않는다.
 // - 바깥선 패스는 재질 낱말 자리를 바깥선 낱말로 읽는다. (1 굵기 텍스처, 2 색 텍스처, 4 바탕색 섞기, 8 디졸브, 16 꼭짓점 깊이 밀기, -1 이나 0 이면 기본 바깥선)
 // - 그림자 깊이와 깊이와 노멀 판과 가짜 그림자 패스는 재질 낱말의 디졸브 비트만 본다. (-1 이면 기본 깊이)
@@ -3816,6 +3876,8 @@ export class ToonRenderer extends Renderer3D {
 	/** @private @type { Float32Array } */ #lightProbeValues = new System.Float32Array(36); // 물체 자리의 라이트 프로브 값. (다시 쓴다)
 	/** @private @type { WebGLTexture | null } */ #boundReflectionProbeTexture = null; // 지금 프로브 유닛에 묶은 배열 텍스처.
 	/** @private @type { boolean } */ #isProbeBatch = false; // 다음 drawWithCount 가 자동 인스턴싱 묶음인지. (같은 프로브를 고르는 것끼리 묶여 첫 인스턴스만 본다)
+	/** @private @type { Array<number> } */ #ambientOcclusionColor = [0, 0, 0]; // 모서리 어둠의 색. (선형, 기본 검정, 텍스처를 풀면 처음 값)
+	/** @private @type { boolean } */ #isAmbientOcclusionMultiBounce = false; // 모서리 어둠이 바탕색으로 물드는지. (다중 반사)
 	/** @private @type { object | null } */ #captureState = null; // 프로브를 찍는 프레임이 끝나면 되돌릴 값. ({ isHdrOutput, ambientOcclusionInput, screenRect })
 	/** @private @type { boolean } */ #isBackfaceCapture = false; // 막힌 프로브를 가리려고 뒷면만 그리는 프레임인지.
 	/** @private @type { object | null } */ #lastProgramKey; // 마지막으로 찾은 프로그램 셋의 머티리얼과 인스턴스 꼴. ({ material, instanceLayout, programSet })
@@ -3897,8 +3959,8 @@ export class ToonRenderer extends Renderer3D {
 	 *   67108864 는 characterShadow (캐릭터 칸이 있는 그림자 판을 받는 그리기), 134217728 은 shadowExtinction (0 보다 큰 shadowExtinction 을 준 그리기) 이다. 둘 다 shadow 를 켠 때만 들어간다.
 	 *   (켤 때만 몸 소스에 셈을 더하는 갈래, 꼴의 shadeGradeStrength 와 maskTexture, maximumBrightness, vertexShadeOffsetChannel 이나 vertexDiffuseChannel, sunDirectionOverride, rampRowFromControl 과 controlTexture,
 	 *   matcapTexture 와 기본값이 아닌 matcapBlur, matcapUvScale, matcapUvRotation, isMatcapRollStabilized, isMatcapMaskInverted, matcapTexture 와 matcapNormalTexture 를 준 그리기, hatchingTexture, 0 이 아닌 parallaxScale, 빛남 흐름, 돌림, 시간 색, 시점 색을 준 그리기, 두 매트캡 갈래는 matcap 과 같이 켤 때만 들어간다)
-	 * @param { number } [lightFeatureMask] - 몸의 빛 낱말. (기본 0, featureMask 가 0 이상일 때만 본다, 비트 i 는 rampTexture, shadeStops, rim, shadeRim, intensityLimit, pointSpot, pointDecay, pointRange, pointLights, specular, softShadow, shadowCompare, rampRows, specularRamp, rimShade, backlight, environmentDiffuse, lightProbeDiffuse, lightmapDiffuse, lightmapDirection 차례, pointLights 는 셰이더에 넘기는 점광이 있을 때, specular 는 하이라이트 세기가 0 보다 클 때)
-	 *   4096 은 rampRows, 8192 는 specularRamp, 16384 는 rimShade, 32768 은 backlight, 65536 은 environmentDiffuse, 131072 는 lightProbeDiffuse, 262144 는 lightmapDiffuse, 524288 은 lightmapDirection 이다. (켤 때만 몸 소스에 셈을 더하는 갈래, 확산 줄이 둘 이상이거나 반사 줄이 있는 램프 텍스처, 반사 램프 칸이나 반사 줄이 있는 빛 묶음,
+	 * @param { number } [lightFeatureMask] - 몸의 빛 낱말. (기본 0, featureMask 가 0 이상일 때만 본다, 비트 i 는 rampTexture, shadeStops, rim, shadeRim, intensityLimit, pointSpot, pointDecay, pointRange, pointLights, specular, softShadow, shadowCompare, rampRows, specularRamp, rimShade, backlight, environmentDiffuse, lightProbeDiffuse, lightmapDiffuse, lightmapDirection, ambientOcclusionColor 차례, pointLights 는 셰이더에 넘기는 점광이 있을 때, specular 는 하이라이트 세기가 0 보다 클 때)
+	 *   4096 은 rampRows, 8192 는 specularRamp, 16384 는 rimShade, 32768 은 backlight, 65536 은 environmentDiffuse, 131072 는 lightProbeDiffuse, 262144 는 lightmapDiffuse, 524288 은 lightmapDirection, 1048576 은 ambientOcclusionColor (모서리 어둠의 색을 건 프레임, isAmbientOcclusion 이 참일 때만 들어간다) 이다. (켤 때만 몸 소스에 셈을 더하는 갈래, 확산 줄이 둘 이상이거나 반사 줄이 있는 램프 텍스처, 반사 램프 칸이나 반사 줄이 있는 빛 묶음,
 	 *   림 그늘 세기가 0 보다 크거나 역광 색이 있는 빛 묶음, rampRows 는 rampTexture 와, rampRowControl 은 rampRows 와 같이 켤 때만 들어간다)
 	 * @param { boolean } [isShadowAlphaTested] - alphaCutoff 를 준 그리기가 그림자를 드리우는지. (기본 false, 참이면 넷째로 알파 시험 그림자 깊이 프로그램을 붙인다)
 	 * @returns { Array<object> } { vertexShader, fragmentShader, attributeLocationTable } 의 배열. (몸, 바깥선, 그림자 깊이, isShadowAlphaTested 면 알파 시험 그림자 깊이까지)
@@ -4466,7 +4528,7 @@ export class ToonRenderer extends Renderer3D {
 	 * @param { boolean } [options.dissolve] - 디졸브로 그릴 변형도 짓는다. (기본 false, 장면 중간에 dissolveMode 를 줄 그리기가 있을 때, 담은 것마다 디졸브를 넣은 몸, 바깥선, 그림자 깊이와 선의 판을 더 짓는다, dissolveMode 를 이미 준 그리기는 진행이 0 이어도 주지 않아도 짓는다)
 	 * @param { boolean } [options.characterShadow] - 캐릭터 칸이 있는 그림자 판을 받는 변형도 짓는다. (기본 false, 장면 중간에 그 칸을 켜거나 품질 단계를 바꿔 칸이 생길 때, 칸이 있는 판을 이미 건 뒤의 미리 짓기와 receivesCharacterShadow 를 준 그리기는 주지 않아도 짓는다, 툰 그리기만)
 	 * @param { boolean } [options.lodFade] - LOD 교차 페이드 디더로 그릴 변형도 짓는다. (기본 false, LodGroup 의 교차 페이드로 장면 중간에 lodFade 를 줄 그리기가 있을 때, 담은 것마다 디더 칸의 몸, 바깥선, 그림자 깊이를 더 짓는다)
-	 * @param { Array<Array<string>> } [options.lightFeatureList] - 더 맞춰 볼 빛 묶음 쪽 기능 조합. (조합마다 "rampTexture", "shadeStops", "rim", "shadeRim", "intensityLimit", "pointSpot", "pointDecay", "pointRange", "pointLights", "specular", "rampRows", "specularRamp", "rimShade", "backlight", "environmentDiffuse", "lightProbeDiffuse", "lightmapDiffuse", "lightmapDirection" 중 그 빛 묶음에 더 켜질 것의 이름, 이미 켜진 것에 더해 맞춰 본다. pointSpot, pointDecay, pointRange 는 점광 가운데 스포트라이트, 거리 감쇠, 반지름을 쓰는 빛이 생길 때, specular 는 하이라이트 세기를 0 보다 크게 할 때. 점광이 나타나거나 사라질 때의 짝(pointLights)은 주지 않아도 늘 짓는다)
+	 * @param { Array<Array<string>> } [options.lightFeatureList] - 더 맞춰 볼 빛 묶음 쪽 기능 조합. (조합마다 "rampTexture", "shadeStops", "rim", "shadeRim", "intensityLimit", "pointSpot", "pointDecay", "pointRange", "pointLights", "specular", "rampRows", "specularRamp", "rimShade", "backlight", "environmentDiffuse", "lightProbeDiffuse", "lightmapDiffuse", "lightmapDirection", "ambientOcclusionColor" 중 그 빛 묶음에 더 켜질 것의 이름, 이미 켜진 것에 더해 맞춰 본다. pointSpot, pointDecay, pointRange 는 점광 가운데 스포트라이트, 거리 감쇠, 반지름을 쓰는 빛이 생길 때, specular 는 하이라이트 세기를 0 보다 크게 할 때. 점광이 나타나거나 사라질 때의 짝(pointLights)은 주지 않아도 늘 짓는다)
 	 * @returns { ToonProgramPrewarm } 미리 짓기의 진행. (isReady, wait)
 	 * @example <caption>장면을 담은 뒤 첫 프레임 앞에 변형을 미리 짓기</caption>
 	 * import { ToonRenderer, ToonDrawQueue, MeshBuilder, createSphereGeometry, Matrix4 } from "./vanilla.js";
@@ -4501,7 +4563,8 @@ export class ToonRenderer extends Renderer3D {
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
 		const programRequests = this.expandPrewarmRequests(queue, options);
 		const isAmbientOcclusion = programRequests.isAmbientOcclusion || this.#ambientOcclusionInput !== null;
-		const meshRequestList = programRequests.meshItemList.flatMap((item) => this.readMeshPrewarmRequests(item, isAmbientOcclusion));
+		const isAmbientOcclusionColored = programRequests.isAmbientOcclusionColored || this.isAmbientOcclusionColored();
+		const meshRequestList = programRequests.meshItemList.flatMap((item) => this.readMeshPrewarmRequests(item, isAmbientOcclusion, isAmbientOcclusionColored));
 		const unitList = this.startMeshPrewarm(meshRequestList, this.#programCache.isParallelCompileSupported());
 		if (!this.#programCache.isParallelCompileSupported()) {
 			for (const request of programRequests.fakeShadowRequestList) {
@@ -4661,13 +4724,14 @@ export class ToonRenderer extends Renderer3D {
 	/**
 	 * @param { ToonDrawQueue } queue - 변형을 읽을 그리기 줄.
 	 * @param { object } options - prewarmDrawQueue 의 options.
-	 * @returns { object } { isAmbientOcclusion, requests, meshItemList, lineProgramList, fakeShadowRequestList } (fakeShadowRequestList 는 가짜 그림자 프로그램 요청, requests 는 ToonDrawQueue.readProgramRequests 와 같은 꼴, lineProgramList 는 지을 모프, 디졸브 선의 판 { lineSource (ToonScreenOutline), isMorphed, isDissolved } 의 배열)
+	 * @returns { object } { isAmbientOcclusion, isAmbientOcclusionColored, requests, meshItemList, lineProgramList, fakeShadowRequestList } (fakeShadowRequestList 는 가짜 그림자 프로그램 요청, requests 는 ToonDrawQueue.readProgramRequests 와 같은 꼴, lineProgramList 는 지을 모프, 디졸브 선의 판 { lineSource (ToonScreenOutline), isMorphed, isDissolved } 의 배열)
 	 * @private
 	 */
 	expandPrewarmRequests(queue, options) {
 		const isDissolvePaired = options.dissolve === true;
 		const programRequests = queue.readProgramRequests(this, isDissolvePaired);
 		let isAmbientOcclusion = programRequests.isAmbientOcclusion;
+		let isAmbientOcclusionColored = programRequests.isAmbientOcclusionColored;
 		const requests = programRequests.requests;
 		const meshItemList = programRequests.meshItemList;
 		const lineProgramList = programRequests.lineProgramList;
@@ -4681,6 +4745,7 @@ export class ToonRenderer extends Renderer3D {
 			for (const otherQueue of options.queueList) {
 				const otherRequests = otherQueue.readProgramRequests(this, isDissolvePaired);
 				isAmbientOcclusion = isAmbientOcclusion || otherRequests.isAmbientOcclusion;
+				isAmbientOcclusionColored = isAmbientOcclusionColored || otherRequests.isAmbientOcclusionColored;
 				for (const lineProgram of otherRequests.lineProgramList) {
 					if (!lineProgramList.some((other) => other.lineSource === lineProgram.lineSource && other.isMorphed === lineProgram.isMorphed && other.isDissolved === lineProgram.isDissolved)) {
 						lineProgramList.push(lineProgram);
@@ -4701,7 +4766,7 @@ export class ToonRenderer extends Renderer3D {
 		const addedMaskList = []; // 요청이 이미 가진 빛 낱말에 더해 맞춰 볼 것. (lightFeatureList)
 		if (options.lightSetList !== undefined) {
 			for (const lightSet of options.lightSetList) {
-				lightMaskList.push(this.readLightFeatureMask(lightSet) & ~TOON_LIGHT_FEATURE_SHADOW_BITS);
+				lightMaskList.push(this.readLightFeatureMask(lightSet) & ~(TOON_LIGHT_FEATURE_SHADOW_BITS | TOON_LIGHT_FEATURE_AMBIENT_OCCLUSION_COLOR));
 			}
 		}
 		if (options.lightFeatureList !== undefined) {
@@ -4710,7 +4775,7 @@ export class ToonRenderer extends Renderer3D {
 				for (const name of nameList) {
 					const bit = TOON_LIGHT_FEATURE_BIT_TABLE[name];
 					if (bit === undefined) {
-						throw new System.Error(`ToonRenderer.prewarmDrawQueue: 알 수 없는 빛 기능 이름 ${name} (rampTexture, shadeStops, rim, shadeRim, intensityLimit, pointSpot, pointDecay, pointRange, pointLights, specular, softShadow, shadowCompare, rampRows, specularRamp, rimShade, backlight, environmentDiffuse, lightProbeDiffuse, lightmapDiffuse, lightmapDirection)`);
+						throw new System.Error(`ToonRenderer.prewarmDrawQueue: 알 수 없는 빛 기능 이름 ${name} (rampTexture, shadeStops, rim, shadeRim, intensityLimit, pointSpot, pointDecay, pointRange, pointLights, specular, softShadow, shadowCompare, rampRows, specularRamp, rimShade, backlight, environmentDiffuse, lightProbeDiffuse, lightmapDiffuse, lightmapDirection, ambientOcclusionColor)`);
 					}
 					lightMask |= bit;
 				}
@@ -4725,7 +4790,7 @@ export class ToonRenderer extends Renderer3D {
 			}
 			const lightFeatureMaskList = [];
 			for (const lightMask of lightMaskList) {
-				lightFeatureMaskList.push(lightMask | (request.lightFeatureMask & TOON_LIGHT_FEATURE_SHADOW_BITS));
+				lightFeatureMaskList.push(lightMask | (request.lightFeatureMask & (TOON_LIGHT_FEATURE_SHADOW_BITS | TOON_LIGHT_FEATURE_AMBIENT_OCCLUSION_COLOR))); // 그림자 거르기와 모서리 어둠의 색은 빛 묶음이 정하지 않는다.
 			}
 			for (const addedMask of addedMaskList) {
 				lightFeatureMaskList.push(request.lightFeatureMask | addedMask);
@@ -4797,7 +4862,7 @@ export class ToonRenderer extends Renderer3D {
 		if (options.lodFade === true) {
 			fakeShadowRequestList.push(...fakeShadowRequestList.filter((request) => !request.isLodFaded).map((request) => System.Object.assign({}, request, { isLodFaded: true })));
 		}
-		return { isAmbientOcclusion: isAmbientOcclusion, requests: requests, meshItemList: meshItemList, lineProgramList: lineProgramList, fakeShadowRequestList: fakeShadowRequestList };
+		return { isAmbientOcclusion: isAmbientOcclusion, isAmbientOcclusionColored: isAmbientOcclusionColored, requests: requests, meshItemList: meshItemList, lineProgramList: lineProgramList, fakeShadowRequestList: fakeShadowRequestList };
 	}
 
 	//==============================================================================
@@ -4806,12 +4871,14 @@ export class ToonRenderer extends Renderer3D {
 	/**
 	 * @param { ToonLightSet } lightSet - 빛 묶음.
 	 * @param { Lightmap | null } [lightmap] - 그리기가 받을 라이트맵. (없으면 null)
+	 * @param { boolean } [isAmbientOcclusionColored] - 모서리 어둠의 색을 받는 프레임인지. (기본은 지금 건 것, 미리 짓기는 후처리의 설정)
 	 * @returns { number } 빛 낱말. (TOON_LIGHT_FEATURE_LIST 의 자리 i 가 비트 i)
 	 * @private
 	 */
-	readLightFeatureMask(lightSet, lightmap = null) {
+	readLightFeatureMask(lightSet, lightmap = null, isAmbientOcclusionColored = this.isAmbientOcclusionColored()) {
+		const occlusionMask = isAmbientOcclusionColored ? TOON_LIGHT_FEATURE_AMBIENT_OCCLUSION_COLOR : 0;
 		if (this.#featureLightSet === lightSet && this.#featureLightVersion === lightSet.getVersion()) {
-			return this.#featureLightMask | readEnvironmentFeatureMask(lightSet, lightmap);
+			return this.#featureLightMask | readEnvironmentFeatureMask(lightSet, lightmap) | occlusionMask;
 		}
 		const lightEnvironment = lightSet.getLightEnvironment();
 		const lightResponse = lightSet.getLightResponse();
@@ -4821,7 +4888,7 @@ export class ToonRenderer extends Renderer3D {
 		this.#featureLightSet = lightSet;
 		this.#featureLightVersion = lightSet.getVersion();
 		this.#featureLightMask = lightMask;
-		return lightMask | readEnvironmentFeatureMask(lightSet, lightmap);
+		return lightMask | readEnvironmentFeatureMask(lightSet, lightmap) | occlusionMask;
 	}
 
 	//==============================================================================
@@ -7577,6 +7644,9 @@ export class ToonRenderer extends Renderer3D {
 		if ((solidLightFeatureMask & TOON_LIGHT_FEATURE_ENVIRONMENT_DIFFUSE) !== 0) {
 			this.bindEnvironment(lightSet.getLightEnvironment(), false);
 		}
+		if ((solidLightFeatureMask & TOON_LIGHT_FEATURE_AMBIENT_OCCLUSION_COLOR) !== 0) {
+			this.uploadAmbientOcclusionColor(solidProgram);
+		}
 		if ((solidLightFeatureMask & TOON_LIGHT_FEATURE_RAMP_ROWS) !== 0) {
 			this.writeUniformFloats(solidProgram, "rampRow", 1, state[DRAW_STATE_RAMP_ROW]);
 		}
@@ -7865,14 +7935,14 @@ export class ToonRenderer extends Renderer3D {
 	//==============================================================================
 	/**
 	 * @param { Shader } shader - 재질이 든 셰이더.
-	 * @returns { object } { shadow, softShadow, shadowCompare, pointLights, localShadow, fillLight, fog, environmentReflection, reflectionProbe, reflectionProbeBlending, reflectionProbeBoxProjection, lightmap, lightmapDirection, lightmapBicubic, characterShadow, shadowExtinction, alphaTest, samplerUnitTable }.
+	 * @returns { object } { shadow, softShadow, shadowCompare, pointLights, localShadow, fillLight, fog, environmentReflection, reflectionProbe, reflectionProbeBlending, reflectionProbeBoxProjection, lightmap, lightmapDirection, lightmapBicubic, characterShadow, shadowExtinction, ambientOcclusionColor, alphaTest, samplerUnitTable }.
 	 * @private
 	 */
 	readMeshShaderTable(shader) {
 		let table = this.#meshShaderTables.get(shader);
 		if (table === undefined) {
 			table = { alphaTest: shader.readMaterialKeywordBit("alphaTest"), samplerUnitTable: new System.Map([["shadowTexture", SHADOW_TEXTURE_UNIT], ["localShadowTexture", LOCAL_SHADOW_TEXTURE_UNIT], [TOON_AMBIENT_OCCLUSION_SAMPLER_NAME, AMBIENT_OCCLUSION_TEXTURE_UNIT], [ENVIRONMENT_REFLECTION_SAMPLER_NAME, ENVIRONMENT_REFLECTION_TEXTURE_UNIT], [REFLECTION_PROBE_SAMPLER_NAME, REFLECTION_PROBE_TEXTURE_UNIT], [LIGHTMAP_SAMPLER_NAME, LIGHTMAP_TEXTURE_UNIT], [LIGHTMAP_DIRECTION_SAMPLER_NAME, LIGHTMAP_DIRECTION_TEXTURE_UNIT]]) };
-			for (const name of ["shadow", "softShadow", "shadowCompare", "pointLights", "localShadow", "fillLight", "fog", "environmentReflection", "reflectionProbe", "reflectionProbeBlending", "reflectionProbeBoxProjection", "lightmap", "lightmapDirection", "lightmapBicubic", "characterShadow", "shadowExtinction"]) {
+			for (const name of ["shadow", "softShadow", "shadowCompare", "pointLights", "localShadow", "fillLight", "fog", "environmentReflection", "reflectionProbe", "reflectionProbeBlending", "reflectionProbeBoxProjection", "lightmap", "lightmapDirection", "lightmapBicubic", "characterShadow", "shadowExtinction", "ambientOcclusionColor"]) {
 				table[name] = shader.readSceneKeywordBit(name);
 			}
 			let unitIndex = 0;
@@ -7943,6 +8013,9 @@ export class ToonRenderer extends Renderer3D {
 		}
 		if (lightEnvironment.isReflectionActive()) {
 			sceneKeywordMask |= table.environmentReflection;
+		}
+		if (this.isAmbientOcclusionColored()) {
+			sceneKeywordMask |= table.ambientOcclusionColor;
 		}
 		return sceneKeywordMask;
 	}
@@ -8320,6 +8393,9 @@ export class ToonRenderer extends Renderer3D {
 		if (isShadowExtinction || (sceneKeywordMask & table.characterShadow) !== 0) {
 			this.uploadShadowRegionUniforms(shaderProgram, state[DRAW_STATE_RECEIVES_CHARACTER_SHADOW], isShadowExtinction ? state[DRAW_STATE_SHADOW_EXTINCTION] : 0);
 		}
+		if ((sceneKeywordMask & table.ambientOcclusionColor) !== 0) {
+			this.uploadAmbientOcclusionColor(shaderProgram);
+		}
 		if ((sceneKeywordMask & table.localShadow) !== 0) {
 			this.bindTexture2D(LOCAL_SHADOW_TEXTURE_UNIT, this.readActiveLocalShadowInput().depthTexture);
 		}
@@ -8415,10 +8491,11 @@ export class ToonRenderer extends Renderer3D {
 	/**
 	 * @param { object } item - 그리기 줄이 담은 것. (꼴을 푼 것)
 	 * @param { boolean } isAmbientOcclusion - 모서리 어둠 몸도 지을지.
+	 * @param { boolean } isAmbientOcclusionColored - 모서리 어둠의 색을 받을지.
 	 * @returns { Array<object> } { request, material } 의 목록.
 	 * @private
 	 */
-	readMeshPrewarmRequests(item, isAmbientOcclusion) {
+	readMeshPrewarmRequests(item, isAmbientOcclusion, isAmbientOcclusionColored) {
 		const state = item.state;
 		const material = state[DRAW_STATE_MATERIAL];
 		const shader = material.getShader();
@@ -8428,7 +8505,9 @@ export class ToonRenderer extends Renderer3D {
 		const isAlphaTested = state[DRAW_STATE_ALPHA_CUTOFF] > 0;
 		const isLodFaded = state[DRAW_STATE_LOD_FADE] < 1;
 		const materialKeywordMask = this.readMeshMaterialState(shader, material).keywordMask | (isAlphaTested ? table.alphaTest : 0);
-		const { sceneKeywordMask, indirectMode } = this.readMeshPlannedScene(shader, material, materialKeywordMask, lightEnvironment, item.options.receivesShadow !== false, state[DRAW_STATE_SHADOW_EXTINCTION] > 0, instanceLayout === null ? lightEnvironment.readLightmap(item.options.lightmapIndex) : null);
+		const plannedScene = this.readMeshPlannedScene(shader, material, materialKeywordMask, lightEnvironment, item.options.receivesShadow !== false, state[DRAW_STATE_SHADOW_EXTINCTION] > 0, instanceLayout === null ? lightEnvironment.readLightmap(item.options.lightmapIndex) : null);
+		const indirectMode = plannedScene.indirectMode;
+		const sceneKeywordMask = plannedScene.sceneKeywordMask | (isAmbientOcclusionColored ? table.ambientOcclusionColor : 0);
 		const sceneKeywordMaskList = [sceneKeywordMask];
 		if (this.#isShadowEnabled && item.options.receivesShadow !== false && material.getReceivesShadow() && (sceneKeywordMask & table.shadow) === 0 && table.shadow !== 0) {
 			const isPcss = this.#shadowFilter === ShadowFilter.pcss16 || this.#shadowFilter === ShadowFilter.pcss32;
@@ -9255,7 +9334,7 @@ export class ToonRenderer extends Renderer3D {
 	//==============================================================================
 	/**
 	 * @static
-	 * @param { Array<string> } featureNameList - 기능 이름. (그리기 낱말: baseTexture, emissiveTexture, decalTexture, matcap, angelRing, shadow, normalMap, boxProjection, maskTexture, shadeColorTexture, faceShadowTexture, hairHighlight, hairShiftTexture, shadeGrade, maximumBrightness, vertexShade, sunOverride, rampRowControl, matcapTransform, matcapNormalTexture, hatching, parallax, emissionAnimation, 빛 낱말: rampTexture, shadeStops, rim, shadeRim, intensityLimit, pointSpot, pointDecay, pointRange, pointLights, specular, rampRows, specularRamp, rimShade, backlight, environmentDiffuse, lightProbeDiffuse, lightmapDiffuse, lightmapDirection)
+	 * @param { Array<string> } featureNameList - 기능 이름. (그리기 낱말: baseTexture, emissiveTexture, decalTexture, matcap, angelRing, shadow, normalMap, boxProjection, maskTexture, shadeColorTexture, faceShadowTexture, hairHighlight, hairShiftTexture, shadeGrade, maximumBrightness, vertexShade, sunOverride, rampRowControl, matcapTransform, matcapNormalTexture, hatching, parallax, emissionAnimation, 빛 낱말: rampTexture, shadeStops, rim, shadeRim, intensityLimit, pointSpot, pointDecay, pointRange, pointLights, specular, rampRows, specularRamp, rimShade, backlight, environmentDiffuse, lightProbeDiffuse, lightmapDiffuse, lightmapDirection, ambientOcclusionColor)
 	 * @returns { number } 덜어 낼 기능 비트. (모르는 이름이면 던진다)
 	 * @example <caption>품질 설정에 툰 노멀 맵과 하이라이트 덜기 걸기</caption>
 	 * import { ToonRenderer } from "./vanilla.js";
@@ -9513,6 +9592,83 @@ export class ToonRenderer extends Renderer3D {
 		this.markFrameChanged();
 		this.#lastProgramKey = null;
 		this.#ambientOcclusionInput = texture !== null && texture !== undefined ? { texture: texture, origin: [0, 0], directLightingStrength: System.Math.max(0, System.Math.min(1, directLightingStrength)) } : null;
+		if (this.#ambientOcclusionInput === null) {
+			this.#ambientOcclusionColor = [0, 0, 0];
+			this.#isAmbientOcclusionMultiBounce = false;
+		}
+	}
+
+	//==============================================================================
+	// 모서리 어둠의 색 설정. (PostProcessStack.setAmbientOcclusionColor, setAmbientOcclusionMultiBounce 의 값, 그리기 줄이 걸고 푼다)
+	// - 바탕빛에 곱하는 보임 A 를 색 o 로 바꾼다. 고정 색이면 o = mix(색, 1, A), 다중 반사면 바탕색 ρ 로 o = max(A, G(A, ρ)) 다. (둘 다 주면 다중 반사)
+	//   직접 빛 몫(setAmbientOcclusionTexture 의 둘째 인자)이 있으면 직접 빛에는 1 - 몫 x (1 - o) 를 곱한다. 트인 곳(A 가 1)은 그대로다.
+	// - 모서리 어둠을 읽는 몸(툰 몸과 LitMaterial)에 모두 걸린다. LitMaterial 의 간접 반사광에는 지금처럼 보임 A 를 곱한다.
+	// - 검정에 다중 반사 끔(처음 값)이면 프로그램과 화면이 그대로다. 아니면 그 셈을 넣은 몸 변형으로 그린다. (빛 기능 비트 ambientOcclusionColor)
+	// - setAmbientOcclusionTexture(null) 이면 처음 값으로 돌아간다.
+	//==============================================================================
+	/**
+	 * @param { Array<number> } color - [r, g, b] 다 가린 곳의 색. (선형, 0 ~ 1)
+	 * @param { boolean } [isMultiBounce] - 바탕색으로 물드는 다중 반사로 셈할지. (기본 false)
+	 * @example <caption>가린 곳을 푸른 보랏빛으로</caption>
+	 * import { ToonRenderer } from "./vanilla.js";
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const renderer = new ToonRenderer(webGL2RenderingContext);
+	 * const texture = webGL2RenderingContext.createTexture();
+	 * webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, texture);
+	 * webGL2RenderingContext.texStorage2D(webGL2RenderingContext.TEXTURE_2D, 1, webGL2RenderingContext.RGBA8, 300, 150);
+	 * renderer.setAmbientOcclusionTexture(texture);
+	 * renderer.setAmbientOcclusionColor([0.2, 0.15, 0.35]);
+	 * if (renderer.getAmbientOcclusionColor()[2] !== 0.35 || renderer.isAmbientOcclusionMultiBounce()) {
+	 * 	throw new Error("ambient occlusion color is not set");
+	 * }
+	 * renderer.setAmbientOcclusionTexture(null);
+	 */
+	setAmbientOcclusionColor(color, isMultiBounce = false) {
+		this.#ambientOcclusionColor = readAmbientOcclusionColorValue(color);
+		this.#isAmbientOcclusionMultiBounce = isMultiBounce === true;
+	}
+
+	//==============================================================================
+	// 모서리 어둠의 색 반환. (걸지 않았으면 검정)
+	//==============================================================================
+	/**
+	 * @returns { Array<number> } [r, g, b] 선형 색. (새 배열)
+	 */
+	getAmbientOcclusionColor() {
+		return this.#ambientOcclusionColor.slice();
+	}
+
+	//==============================================================================
+	// 모서리 어둠이 바탕색으로 물드는지 반환. (다중 반사)
+	//==============================================================================
+	/**
+	 * @returns { boolean } setAmbientOcclusionColor 의 둘째 인자.
+	 */
+	isAmbientOcclusionMultiBounce() {
+		return this.#isAmbientOcclusionMultiBounce;
+	}
+
+	//==============================================================================
+	// 이 프레임의 몸이 모서리 어둠의 색을 받는지. (텍스처를 걸었고 색이 검정이 아니거나 다중 반사일 때)
+	//==============================================================================
+	/**
+	 * @returns { boolean } 받으면 true.
+	 * @private
+	 */
+	isAmbientOcclusionColored() {
+		return this.#ambientOcclusionInput !== null && isAmbientOcclusionColorUsed(this.#ambientOcclusionColor, this.#isAmbientOcclusionMultiBounce);
+	}
+
+	//==============================================================================
+	// 모서리 어둠의 색 올리기. (그 갈래를 넣은 몸만, 같은 값이면 건너뛴다)
+	//==============================================================================
+	/**
+	 * @param { ShaderProgram } shaderProgram - 지금 쓰는 몸 프로그램.
+	 * @private
+	 */
+	uploadAmbientOcclusionColor(shaderProgram) {
+		const color = this.#ambientOcclusionColor;
+		this.writeUniformFloats(shaderProgram, "ambientOcclusionColor", 4, color[0], color[1], color[2], this.#isAmbientOcclusionMultiBounce ? 1 : 0);
 	}
 
 	//==============================================================================

@@ -5,7 +5,7 @@ const System = globalThis;
 import { ToonBlendMode } from "./toon/toonmaterial.js";
 import { SCREEN_OUTLINE_MAXIMUM_LINE_ID } from "./screenoutline.js";
 import { readMatrixDeterminant, ZERO_RENDER_ORIGIN, readRelativeView, applyEngineFrameTime } from "./renderer3d.js";
-import { writeInstanceBufferSphere, isSameBatchState, DRAW_STATE_JOINT_MATRICES, DRAW_STATE_INDEX_START, DRAW_STATE_INDEX_COUNT, DRAW_STATE_IS_MIRRORED, DRAW_STATE_MATERIAL, DRAW_STATE_IS_TRANSPARENT, DRAW_STATE_HAS_OUTLINE, DRAW_STATE_IS_CULLED, DRAW_STATE_CASTS_CHARACTER_SHADOW, DRAW_STATE_CASTS_SHADOW, DRAW_STATE_LINE_ID, DRAW_STATE_GROUP, DRAW_STATE_IS_DEPTH_PREPASSED, DRAW_STATE_IS_DRAWN_AFTER_POST_PROCESS, DRAW_STATE_BASE_COLOR_TEXTURE, DRAW_STATE_IS_BODY_DRAWN, DRAW_STATE_LIGHT_SET, DRAW_STATE_MORPH_WEIGHTS, DRAW_STATE_ALPHA_CUTOFF, DRAW_STATE_LOD_FADE, DRAW_STATE_DISSOLVE_MODE, DRAW_STATE_DISSOLVE_AMOUNT, EMPTY_OPTIONS, readActiveMorphWeights, DRAW_STATE_DEPTH_COMPARE, DRAW_STATE_RENDER_QUEUE, DRAW_STATE_IS_FAKE_SHADOW, readFakeShadowVariant, DEPTH_VARIANT_DISSOLVE } from "./toon/toonrenderer.js";
+import { writeInstanceBufferSphere, isAmbientOcclusionColorUsed, isSameBatchState, DRAW_STATE_JOINT_MATRICES, DRAW_STATE_INDEX_START, DRAW_STATE_INDEX_COUNT, DRAW_STATE_IS_MIRRORED, DRAW_STATE_MATERIAL, DRAW_STATE_IS_TRANSPARENT, DRAW_STATE_HAS_OUTLINE, DRAW_STATE_IS_CULLED, DRAW_STATE_CASTS_CHARACTER_SHADOW, DRAW_STATE_CASTS_SHADOW, DRAW_STATE_LINE_ID, DRAW_STATE_GROUP, DRAW_STATE_IS_DEPTH_PREPASSED, DRAW_STATE_IS_DRAWN_AFTER_POST_PROCESS, DRAW_STATE_BASE_COLOR_TEXTURE, DRAW_STATE_IS_BODY_DRAWN, DRAW_STATE_LIGHT_SET, DRAW_STATE_MORPH_WEIGHTS, DRAW_STATE_ALPHA_CUTOFF, DRAW_STATE_LOD_FADE, DRAW_STATE_DISSOLVE_MODE, DRAW_STATE_DISSOLVE_AMOUNT, EMPTY_OPTIONS, readActiveMorphWeights, DRAW_STATE_DEPTH_COMPARE, DRAW_STATE_RENDER_QUEUE, DRAW_STATE_IS_FAKE_SHADOW, readFakeShadowVariant, DEPTH_VARIANT_DISSOLVE } from "./toon/toonrenderer.js";
 import { ShadowUpdateMode } from "./shadowmap.js";
 import { DISSOLVE_SHAPE_FLOAT_COUNT, readDissolveMaskTexture, writeDissolveShapeValues } from "./toon/toondissolve.js";
 import { ShaderPass } from "./shader.js";
@@ -976,7 +976,7 @@ export class DrawQueue3D {
 	/**
 	 * @param { object } renderer - ToonRenderer.
 	 * @param { boolean } [isDissolvePaired] - dissolveMode 를 주지 않은 것도 디졸브를 넣은 변형을 담을지. (기본 false, prewarmDrawQueue 의 dissolve)
-	 * @returns { object } { isAmbientOcclusion, requests, meshItemList, lineProgramList, fakeShadowRequestList } (fakeShadowRequestList 는 가짜 그림자 프로그램 요청, requests 는 { material, instanceLayout, featureMask, lightFeatureMask, isBodyDrawn, isMorphed, isLodFaded, isShadowAlphaTested, isShadowDissolved, outlineFeatureMask } 의 배열, isShadowDissolved 는 디졸브 그림자 깊이를 쓰는지, outlineFeatureMask 는 바깥선 낱말(0 이면 기본 바깥선이나 바깥선 없음), isLodFaded 는 꼴의 lodFade 가 1 보다 작아 LOD 교차 페이드 디더 칸을 쓰는지, isShadowAlphaTested 는 alphaCutoff 를 준 그림자 드리우개라 알파 시험 그림자 깊이를 쓰는지, isAmbientOcclusion 은 이 줄이 모서리 어둠을 켠 것, lineProgramList 는 지을 모프, 디졸브 선의 판 { lineSource (ScreenOutline), isMorphed, isDissolved } 의 배열)
+	 * @returns { object } { isAmbientOcclusion, isAmbientOcclusionColored, requests, meshItemList, lineProgramList, fakeShadowRequestList } (fakeShadowRequestList 는 가짜 그림자 프로그램 요청, requests 는 { material, instanceLayout, featureMask, lightFeatureMask, isBodyDrawn, isMorphed, isLodFaded, isShadowAlphaTested, isShadowDissolved, outlineFeatureMask } 의 배열, isShadowDissolved 는 디졸브 그림자 깊이를 쓰는지, outlineFeatureMask 는 바깥선 낱말(0 이면 기본 바깥선이나 바깥선 없음), isLodFaded 는 꼴의 lodFade 가 1 보다 작아 LOD 교차 페이드 디더 칸을 쓰는지, isShadowAlphaTested 는 alphaCutoff 를 준 그림자 드리우개라 알파 시험 그림자 깊이를 쓰는지, isAmbientOcclusion 은 이 줄이 모서리 어둠을 켠 것, isAmbientOcclusionColored 는 거기에 색이나 다중 반사를 건 것, lineProgramList 는 지을 모프, 디졸브 선의 판 { lineSource (ScreenOutline), isMorphed, isDissolved } 의 배열)
 	 * @private
 	 */
 	readProgramRequests(renderer, isDissolvePaired = false) {
@@ -989,6 +989,9 @@ export class DrawQueue3D {
 			const meshItemList = [];
 			const lineProgramList = [];
 			const fakeShadowRequestList = [];
+			const postProcess = this.#postProcess;
+			const isAmbientOcclusion = postProcess !== null && postProcess.isAmbientOcclusionEnabled();
+			const isAmbientOcclusionColored = isAmbientOcclusion && isAmbientOcclusionColorUsed(postProcess.getAmbientOcclusionColor(), postProcess.isAmbientOcclusionMultiBounce());
 			const addLineProgram = (isMorphed, isDissolved) => {
 				if (!lineProgramList.some((lineProgram) => lineProgram.isMorphed === isMorphed && lineProgram.isDissolved === isDissolved)) {
 					lineProgramList.push({ lineSource: this.readLineSource(), isMorphed: isMorphed, isDissolved: isDissolved });
@@ -1034,7 +1037,7 @@ export class DrawQueue3D {
 					const variantMasks = renderer.applyDissolveFeatureBits(isBodyDrawn ? renderer.readFeatureMask(state, isMorphed, renderer.isShadowEnabled()) : -1, renderer.readOutlineFeatureMask(state, mesh), isDissolved, hasOutline);
 					const featureMask = variantMasks.featureMask;
 					const outlineFeatureMask = variantMasks.outlineFeatureMask;
-					const lightFeatureMask = isBodyDrawn ? renderer.readShadowFeatureMask(featureMask, renderer.readLightFeatureMask(lightSet, instanceLayout === null ? lightSet.getLightEnvironment().readLightmap(item.options.lightmapIndex) : null), renderer.isShadowEnabled()) : 0;
+					const lightFeatureMask = isBodyDrawn ? renderer.readShadowFeatureMask(featureMask, renderer.readLightFeatureMask(lightSet, instanceLayout === null ? lightSet.getLightEnvironment().readLightmap(item.options.lightmapIndex) : null, isAmbientOcclusionColored || renderer.isAmbientOcclusionColored()), renderer.isShadowEnabled()) : 0;
 					const key = `${material !== null ? material.getId() : 0}/${instanceLayout !== null ? instanceLayout.getId() : 0}/${featureMask}/${lightFeatureMask}/${isMorphed ? 1 : 0}/${isShadowAlphaTested ? 1 : 0}/${isShadowDissolved ? 1 : 0}/${outlineFeatureMask}/${isLodFaded ? 1 : 0}`;
 					if (keySet.has(key)) {
 						continue;
@@ -1053,8 +1056,7 @@ export class DrawQueue3D {
 					}
 				}
 			}
-			const postProcess = this.#postProcess;
-			return { isAmbientOcclusion: postProcess !== null && postProcess.isAmbientOcclusionEnabled(), requests: requests, meshItemList: meshItemList, lineProgramList: lineProgramList.filter((lineProgram) => lineProgram.lineSource !== null), fakeShadowRequestList: fakeShadowRequestList };
+			return { isAmbientOcclusion: isAmbientOcclusion, isAmbientOcclusionColored: isAmbientOcclusionColored, requests: requests, meshItemList: meshItemList, lineProgramList: lineProgramList.filter((lineProgram) => lineProgram.lineSource !== null), fakeShadowRequestList: fakeShadowRequestList };
 		}
 		finally {
 			renderer.endTrustedOptions();
@@ -1218,6 +1220,7 @@ export class DrawQueue3D {
 			return false;
 		}
 		renderer.setAmbientOcclusionTexture(texture, postProcess.getAmbientOcclusionDirectLightingStrength());
+		renderer.setAmbientOcclusionColor(postProcess.getAmbientOcclusionColor(), postProcess.isAmbientOcclusionMultiBounce());
 		return true;
 	}
 

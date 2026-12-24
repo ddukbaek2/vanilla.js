@@ -13,6 +13,7 @@ import { FrameProfiler } from "../core/graphic/frameprofiler.js";
 import { WebGLStateCache } from "../core/graphic/webglstatecache.js";
 import { QualityItem, readEngineQualitySettings } from "../core/qualitysettings.js";
 import { ShaderProgramPrewarm, SHADER_PREWARM_FINISH_PER_STEP } from "./shaderprogramcache.js";
+import { readAmbientOcclusionColorValue } from "./toon/toonrenderer.js";
 
 
 /**
@@ -1079,6 +1080,7 @@ export function readStripColorLookup(source, options = null) {
 //   노멀과 깊이는 화면 바깥선(ScreenOutline)의 선의 판을 다시 쓴다. 바깥선이 없는 장면은 선은 긋지 않고 선의 판만 그리는 getAmbientOcclusionPrepass() 를 쓴다.
 //   ToonDrawQueue.setPostProcess(이것) 이면 큐가 선의 판 뒤, 몸 앞에 drawAmbientOcclusion 을 부르고 렌더러에 결과를 건다. 몸 셰이더는 바탕빛(하늘과 땅 빛)에 곱하고, 직접 빛 몫만큼 해, 채움빛, 점광의 확산과 반사광에도 곱한다. (칸을 고른 뒤라 칸 경계는 그대로, 몫 0 이면 바탕빛에만)
 //   엔진에 있던 AmbientOcclusionEffect 는 원근의 시야각과 가까운, 먼 면으로만 깊이를 풀고 RGB 월드 노멀과 커버리지 알파를 받는 반구 표본 꼴이라 직교 카메라와 선의 판(팔면체 노멀)에 맞지 않아 따로 짓는다.
+//   setAmbientOcclusionColor(선형 색)는 다 가린 곳의 색(기본 검정), setAmbientOcclusionMultiBounce(true)는 바탕색으로 물드는 다중 반사다. 처음 값이면 몸 프로그램이 그대로다.
 // - 캐릭터 캡슐 가림: setCapsuleOcclusion({ capsules, strength, maximumDistance }) 로 월드 캡슐(8 개까지, 게임이 뼈 자리로 프레임마다)을 건다. (기본 없음, 언리얼 Capsule Shadows 의 캡슐 간접 가림 갈래)
 //   모서리 어둠의 키우기 패스가 화소의 자리와 노멀로 캡슐 가림을 곱해 같은 판에 쓴다. 모서리 어둠을 끄고 캡슐만 걸면 같은 판에 캡슐 가림만 쓰는 패스 하나를 그린다. 몸 셰이더는 그대로다.
 // - 깊이 림: setDepthRim({ isEnabled, width, threshold, color, strength, lightDirectionAmount, lightDirection }) 로 윤곽 안쪽에 화면에서 일정한 폭의 밝은 테를 깊이 차로 그린다. (기본 꺼짐)
@@ -1149,6 +1151,8 @@ export class PostProcessStack {
 	/** @private @type { FullscreenPass | null } */ #fxaaPass; // FXAA 패스. (처음 켤 때 짓는다)
 	/** @private @type { RenderTarget | null } */ #finishRenderTarget; // FXAA 가 읽는 합성 결과 판. (출력 크기 RGBA8, 처음 켤 때 짓는다)
 	/** @private @type { object } */ #ambientOcclusion; // 모서리 어둠 설정. ({ isEnabled, intensity, radius, resolutionScale, directLightingStrength })
+	/** @private @type { Array<number> } */ #ambientOcclusionColor; // 모서리 어둠의 색. (선형, 기본 검정)
+	/** @private @type { boolean } */ #isAmbientOcclusionMultiBounce; // 모서리 어둠이 바탕색으로 물드는지.
 	/** @private @type { object | null } */ #ambientOcclusionPasses; // 모서리 어둠의 세 패스. ({ occlusionPass, blurPass, upsamplePass }, 처음 셀 때 짓는다)
 	/** @private @type { object | null } */ #ambientOcclusionTarget; // 모서리 어둠 판. ({ occlusionTexture, blurTexture, resultTexture 와 그 프레임버퍼, width, height, cellWidth, cellHeight })
 	/** @private @type { ScreenOutline | null } */ #ambientOcclusionPrepass; // 바깥선이 없는 장면의 노멀과 깊이 미리 그리기. (선은 긋지 않는다)
@@ -1272,6 +1276,8 @@ export class PostProcessStack {
 		this.#fxaaPass = null;
 		this.#finishRenderTarget = null;
 		this.#ambientOcclusion = { isEnabled: false, intensity: 0.5, radius: 0.5, resolutionScale: 0.5, directLightingStrength: 0 };
+		this.#ambientOcclusionColor = [0, 0, 0];
+		this.#isAmbientOcclusionMultiBounce = false;
 		this.#ambientOcclusionPasses = null;
 		this.#ambientOcclusionTarget = null;
 		this.#ambientOcclusionPrepass = null;
@@ -3214,6 +3220,69 @@ export class PostProcessStack {
 	 */
 	getAmbientOcclusionDirectLightingStrength() {
 		return this.#ambientOcclusion.directLightingStrength;
+	}
+
+	//==============================================================================
+	// 모서리 어둠의 색 설정. (다 가린 곳의 색, 기본 검정, 애니메이션 채색처럼 가린 곳을 그늘 색으로 물들인다)
+	// - 몸이 바탕빛에 곱하는 값이 보임 A 대신 mix(색, 1, A) 가 된다. 검정이면 A 그대로다. 직접 빛 몫이 있으면 직접 빛에는 1 - 몫 x (1 - 그 값) 을 곱한다.
+	// - 모서리 어둠과 캡슐 가림이 같은 판을 쓰므로 둘 다에 걸린다. 그리기 줄(DrawQueue3D.setPostProcess)이 렌더러에 걸고 푼다. 그리기 줄 없이 그리면 ToonRenderer.setAmbientOcclusionColor 로 건다.
+	// - 다중 반사(setAmbientOcclusionMultiBounce)를 켜면 그것이 먼저다. 검정에 다중 반사 끔이면 프로그램과 화면이 그대로다.
+	//==============================================================================
+	/**
+	 * @param { Array<number> } color - [r, g, b] 선형 색. (채널마다 0 ~ 1 로 자른다)
+	 * @example <caption>발밑의 어둠을 보랏빛으로</caption>
+	 * import { PostProcessStack } from "./vanilla.js";
+	 * const postProcess = new PostProcessStack(document.createElement("canvas").getContext("webgl2"), 320, 180, { depthBits: 24 });
+	 * postProcess.setAmbientOcclusion(true, 0.8, 0.5);
+	 * postProcess.setAmbientOcclusionColor([0.2, 0.12, 0.3]);
+	 * if (postProcess.getAmbientOcclusionColor()[0] !== 0.2) {
+	 * 	throw new Error("ambient occlusion color is not set");
+	 * }
+	 */
+	setAmbientOcclusionColor(color) {
+		this.#ambientOcclusionColor = readAmbientOcclusionColorValue(color);
+	}
+
+	//==============================================================================
+	// 모서리 어둠의 색 반환.
+	//==============================================================================
+	/**
+	 * @returns { Array<number> } [r, g, b] 선형 색. (새 배열)
+	 */
+	getAmbientOcclusionColor() {
+		return this.#ambientOcclusionColor.slice();
+	}
+
+	//==============================================================================
+	// 모서리 어둠의 다중 반사 설정. (기본 꺼짐, 가린 곳에서 다시 튀는 빛을 바탕색으로 셈한다)
+	// - 몸이 바탕빛에 곱하는 값이 max(A, G(A, ρ)) 가 된다. G(A, ρ) = a A³ - b A² + c A, a = 2.0404 ρ - 0.3324, b = 4.7951 ρ - 0.6417, c = 2.7552 ρ + 0.6903 이고 ρ 는 화소의 바탕색이다.
+	//   (모서리 어둠과 같은 논문, Jimenez 외 2016 식 33, https://www.activision.com/cdn/research/Practical_Real_Time_Strategies_for_Accurate_Indirect_Occlusion_NEW%20VERSION_COLOR.pdf)
+	//   밝은 바탕색은 덜 어두워지고 색이 진한 바탕은 가린 곳이 제 색으로 물든다. 어두운 바탕색은 거의 그대로다.
+	// - 켜면 setAmbientOcclusionColor 의 색은 쓰지 않는다.
+	//==============================================================================
+	/**
+	 * @param { boolean } isEnabled - 켤지.
+	 * @example <caption>밝은 벽이 만나는 모서리를 덜 탁하게</caption>
+	 * import { PostProcessStack } from "./vanilla.js";
+	 * const postProcess = new PostProcessStack(document.createElement("canvas").getContext("webgl2"), 320, 180, { depthBits: 24 });
+	 * postProcess.setAmbientOcclusion(true, 0.8, 0.5);
+	 * postProcess.setAmbientOcclusionMultiBounce(true);
+	 * if (!postProcess.isAmbientOcclusionMultiBounce()) {
+	 * 	throw new Error("multi bounce is not enabled");
+	 * }
+	 */
+	setAmbientOcclusionMultiBounce(isEnabled) {
+		this.#isAmbientOcclusionMultiBounce = isEnabled === true;
+	}
+
+	//==============================================================================
+	// 모서리 어둠의 다중 반사를 켰는지 반환.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 켰으면 true.
+	 */
+	isAmbientOcclusionMultiBounce() {
+		return this.#isAmbientOcclusionMultiBounce;
 	}
 
 	//==============================================================================
