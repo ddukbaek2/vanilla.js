@@ -64,6 +64,7 @@ let nextMaterialId = 1;
 // - 그리기 줄(DrawQueue3D)이 그리기 차례 값(renderQueue)과 그림자 드리움(castsShadow)을 읽는다.
 //   셰이더를 든 재질(getShader 가 null 이 아닌 LitMaterial, UnlitMaterial)은 나머지 값(섞는 방식, 면 버리기, 깊이 시험과 쓰기, 알파 시험 문턱, 키워드, 그림자 받음, 안개 받음)도 렌더러가 읽는다. 그리기 꼴이 준 blendMode 와 alphaCutoff 가 재질 값보다 먼저다.
 //   스텐실(setStencilState)과 깊이 비교(setDepthCompare)는 ToonMaterial 도 렌더러가 읽는다. 그리기 꼴의 stencilState, depthCompare, renderQueue, depthWrite 가 재질 값보다 먼저다.
+//   스킨 모형 렌더러(SkinnedModelRenderer, HumanSkinRenderer)는 그리기 차례(모델 안의 차례), 스텐실, 깊이 비교, 깊이 쓰기 끔을 읽는다.
 //   ToonMaterial 의 나머지 값은 담아 두기만 한다. (툰 그리기는 렌더러와 그리기 꼴(drawMesh 의 options)이 정한다)
 // - 셰이더 조각(uniformChunk, surfaceChunk, lightChunk, vertexChunk)과 이름은 생성 때 받고 바뀌지 않는다. (ToonMaterial 이 몸 셰이더에 끼운다, 렌더러가 번호로 프로그램을 캐시한다)
 // - 값을 바꾸는 함수는 값이 실제로 바뀔 때만 바뀜 차례 번호(getVersion)를 하나 올린다.
@@ -307,6 +308,17 @@ export class MaterialBase extends Object {
 	 */
 	readMeshAlphaCutoff() {
 		return this.getAlphaCutoff();
+	}
+
+	//==============================================================================
+	// 메시 꼴 그리기의 그림자 꿰뚫음 계수. (그리기 꼴이 shadowExtinction 을 주지 않았을 때, 값을 가진 재질이 덮어쓴다, LitMaterial)
+	//==============================================================================
+	/**
+	 * @returns { number } 계수. (1 / 월드 거리, 0 이면 끔)
+	 * @private
+	 */
+	readMeshShadowExtinction() {
+		return 0;
 	}
 
 	//==============================================================================

@@ -711,6 +711,7 @@ export class DrawItem3D {
 //   판이 캐릭터 칸을 켰으면(ShadowMap.setCharacterShadowEnabled) 꼴의 castsCharacterShadow 를 켠 것을 캐릭터 칸에도 그린다. 칸마다 드리우개와 구운 판을 따로 견주어, 캐릭터만 움직이면 장면 칸은 다시 그리지 않는다.
 //   castsShadow 와 castsCharacterShadow 는 서로 상관없다. 캐릭터를 castsShadow: false, castsCharacterShadow: true 로 담으면 캐릭터 칸에만 드리운다. (receivesCharacterShadow 를 켠 그리기만 받는다)
 //   점광과 스포트라이트 그림자는 drawLocalShadows(renderer, shadowAtlas) 가 아틀라스의 칸마다 같은 것을 그린다. (렌더러에 setLocalShadows 로 건다)
+//   이 줄에 담지 않는 모형(SkinnedModelRenderer, HumanSkinRenderer 로 그리는 SkinnedModel)은 addShadowCaster 의 콜백에서 drawDepth 로 같은 판에 드리운다. 본 그리기는 addPass 의 콜백에서 그 렌더러의 draw 를 부른다.
 // - 사용: 매 프레임 clear() → addMesh / addMeshInstanced / addMeshInstanceBuffer / addPass → (drawShadows) → draw(renderer, camera) 나 drawWithMatrices(renderer, 보기 행렬, 투영 행렬)
 //   draw 는 renderer.beginFrameWithCamera(camera) 와 endFrame 을 스스로 부른다. drawWithMatrices 는 beginFrameWithMatrices 를 부른다. (직교 원 행렬 카메라)
 //   화면 사각형(ToonRenderer.setScreenRect)은 그 전에 건다. clear 는 담은 모형과 단계 콜백을 모두 비운다. (화면 공간 바깥선은 그대로 둔다)
@@ -748,6 +749,7 @@ export class DrawQueue3D {
 	//==============================================================================
 	/** @private @type { Array<object> } */ #itemList; // 담은 칸. ({ mesh, modelMatrix, instances, instanceBuffer, instanceCount, options, isTransparent, depthPosition, depth }, 앞의 #itemCount 칸, 칸은 프레임마다 다시 쓴다)
 	/** @private @type { Array<object> } */ #passList; // { stage, callback }
+	/** @private @type { Array<object> } */ #outerCasterList; // 줄 밖 드리우개. ({ castsShadow, castsCharacterShadow, callback }, addShadowCaster)
 	/** @private @type { object | null } */ #screenOutline; // ScreenOutline. (없으면 null)
 	/** @private @type { object | null } */ #postProcess; // PostProcessStack. (모서리 어둠을 몸 앞에 셈한다, 없으면 null)
 	/** @private @type { Array<object> | null } */ #opaqueItemList; // 정렬한 불투명한 것. (담거나 비우면 null, 처음 그릴 때 만든다)
@@ -797,6 +799,7 @@ export class DrawQueue3D {
 		this.#extraPassBatchCount = 0;
 		this.#lineMatrixCount = 0;
 		this.#passList = [];
+		this.#outerCasterList = [];
 		this.#screenOutline = null;
 		this.#postProcess = null;
 		this.#opaqueItemList = null;
@@ -1054,7 +1057,7 @@ export class DrawQueue3D {
 	}
 
 	//==============================================================================
-	// 비우기. (프레임마다 담기 전에, 단계 콜백도 비운다, 화면 공간 바깥선은 그대로)
+	// 비우기. (프레임마다 담기 전에, 단계 콜백과 줄 밖 드리우개도 비운다, 화면 공간 바깥선은 그대로)
 	//==============================================================================
 	clear() {
 		const itemList = this.#itemList;
@@ -1073,6 +1076,7 @@ export class DrawQueue3D {
 		}
 		this.#itemCount = 0;
 		this.#passList.length = 0;
+		this.#outerCasterList.length = 0;
 		this.#opaqueItemList = null;
 		this.#afterPostProcessItemCount = 0;
 		this.#hasAfterPostProcessPass = false;
@@ -1224,6 +1228,52 @@ export class DrawQueue3D {
 		if (stage === DrawStage3D.afterPostProcess) {
 			this.#hasAfterPostProcessPass = true;
 		}
+	}
+
+	//==============================================================================
+	// 줄 밖 드리우개 담기. (이 줄에 담지 않는 모형을 drawShadows, drawLocalShadows 의 판에 같이 드리운다, SkinnedModelRenderer.drawDepth 처럼 자기 셰이더로 깊이를 그리는 것)
+	// - 줄의 드리우개를 그린 뒤 그 판에 이어 그린다. 판마다(해의 장면 칸, 캐릭터 칸, 점광 아틀라스의 칸마다) 콜백을 한 번 부른다.
+	// - 바뀔 때만 그리는 판(ShadowUpdateMode.onChange)에서도 프레임마다 부른다. (줄은 콜백이 무엇을 그리는지 모르니 늘 움직이는 것으로 본다, 구워 둔 드리우개는 다시 그리지 않고 그 위에 덧그린다)
+	// - 콜백은 깊이 시험과 쓰기가 켜지고 섞기와 면 가리기가 꺼진 상태로 받는다. 부른 뒤 렌더러가 그림자 패스의 상태를 다시 건다.
+	//==============================================================================
+	/**
+	 * @param { Function } callback - (renderer, webGL2RenderingContext, lightViewProjectionElements) 를 받는다. (행렬은 그 칸의 빛 보기와 투영, 카메라 상대 렌더링이면 renderer.getRenderOrigin() 을 뺀 점을 받는 것)
+	 * @param { object } [options] - { castsShadow (기본 true, 해의 장면 칸과 점광 아틀라스에 드리움), castsCharacterShadow (기본 false, 캐릭터 그림자 칸에 드리움) }
+	 * @example <caption>툰 땅과 스킨 PBR 캐릭터가 같은 그림자 판에 드리우기</caption>
+	 * import { ToonRenderer, DrawQueue3D, DrawStage3D, MeshBuilder, createBoxGeometry, ShadowMap, SkinnedModel, SkinnedModelRenderer, Camera3D, Matrix4, Vector3 } from "./vanilla.js";
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const renderer = new ToonRenderer(webGL2RenderingContext);
+	 * const skinnedModelRenderer = new SkinnedModelRenderer(webGL2RenderingContext);
+	 * const skinnedModel = await SkinnedModel.loadFromUrl(webGL2RenderingContext, "examples/ancientmountain/assets/fox.glb", skinnedModelRenderer);
+	 * skinnedModel.update(0);
+	 * const groundBuilder = new MeshBuilder();
+	 * groundBuilder.addPart(createBoxGeometry(400, 2, 400), Matrix4.createTranslation(0, -1, 0), "#a0b0a0", { hasOutline: false });
+	 * const ground = renderer.createMesh(groundBuilder.readArrays());
+	 * const sunDirection = Vector3.create(-0.4, -1, -0.3);
+	 * const shadowMap = new ShadowMap(webGL2RenderingContext, 1024);
+	 * shadowMap.setCharacterShadowEnabled(true);
+	 * shadowMap.updateLightMatrix(Vector3.create(0, 0, 0), sunDirection, 200, 1, 800);
+	 * shadowMap.fitCharacterLightMatrix([{ center: [0, 40, 0], radius: 80 }], sunDirection);
+	 * renderer.setShadow(shadowMap, 0.8);
+	 * skinnedModelRenderer.setShadow(shadowMap, 0.8);
+	 * skinnedModelRenderer.setReceivesCharacterShadow(true);
+	 * const camera = new Camera3D();
+	 * camera.setPerspective(0.9, 1, 2000);
+	 * camera.lookAt(Vector3.create(0, 120, 260), Vector3.create(0, 40, 0), Vector3.create(0, 1, 0));
+	 * const modelMatrixElements = Matrix4.createIdentity().getElements();
+	 * const queue = new DrawQueue3D();
+	 * queue.addMesh(ground, Matrix4.createIdentity(), { receivesCharacterShadow: true });
+	 * queue.addShadowCaster((passRenderer, passContext, lightViewProjectionElements) => {
+	 * 	skinnedModelRenderer.drawDepth(skinnedModel, lightViewProjectionElements, modelMatrixElements);
+	 * }, { castsShadow: false, castsCharacterShadow: true });
+	 * queue.addPass(DrawStage3D.afterOpaque, () => {
+	 * 	skinnedModelRenderer.draw(skinnedModel, camera.getViewProjectionMatrix().getElements(), modelMatrixElements, 0, 120, 260);
+	 * });
+	 * queue.drawShadows(renderer, shadowMap);
+	 * queue.draw(renderer, camera);
+	 */
+	addShadowCaster(callback, options = EMPTY_OPTIONS) {
+		this.#outerCasterList.push({ castsShadow: options.castsShadow !== false, castsCharacterShadow: options.castsCharacterShadow === true, callback: callback });
 	}
 
 	//==============================================================================
@@ -1643,7 +1693,7 @@ export class DrawQueue3D {
 			}
 			shadowCache.isDepthCurrent = false;
 		}
-		if (dynamicList.length > 0) {
+		if (dynamicList.length > 0 || this.#outerCasterList.some((caster) => isCharacter ? caster.castsCharacterShadow : caster.castsShadow)) {
 			this.drawShadowPass(renderer, shadowCache, shadowCache.hasCache ? "copy" : "live", dynamicList, shadowMap, shadowAtlas, isCharacter);
 			return;
 		}
@@ -1674,6 +1724,7 @@ export class DrawQueue3D {
 			for (let tileIndex = 0; tileIndex < tileCount; ++tileIndex) {
 				renderer.setShadowAtlasTile(shadowAtlas, tileIndex);
 				this.drawCasterList(renderer, itemList);
+				this.drawOuterCasters(renderer, renderTarget, isCharacter);
 			}
 		}
 		else {
@@ -1684,8 +1735,41 @@ export class DrawQueue3D {
 				renderer.beginShadowPass(shadowMap);
 			}
 			this.drawCasterList(renderer, itemList);
+			this.drawOuterCasters(renderer, renderTarget, isCharacter);
 		}
 		renderer.endShadowPass();
+	}
+
+	//==============================================================================
+	// 줄 밖 드리우개 그리기. (지금 묶은 판의 칸에, 움직이지 않는 것만 굽는 판에는 그리지 않는다)
+	//==============================================================================
+	/**
+	 * @param { object } renderer - ToonRenderer. (그림자 패스 중)
+	 * @param { string } renderTarget - "live", "cache", "copy".
+	 * @param { boolean } isCharacter - 해 그림자 판의 캐릭터 칸이면 true.
+	 * @private
+	 */
+	drawOuterCasters(renderer, renderTarget, isCharacter) {
+		if (this.#outerCasterList.length === 0 || renderTarget === "cache") {
+			return;
+		}
+		const webGL2RenderingContext = renderer.getWebGL2RenderingContext();
+		renderer.pauseTrustedOptions(true);
+		try {
+			webGL2RenderingContext.disable(webGL2RenderingContext.CULL_FACE);
+			for (const caster of this.#outerCasterList) {
+				if (isCharacter ? caster.castsCharacterShadow : caster.castsShadow) {
+					caster.callback(renderer, webGL2RenderingContext, renderer.getPassViewProjectionElements());
+				}
+			}
+		}
+		finally {
+			renderer.pauseTrustedOptions(false);
+			webGL2RenderingContext.enable(webGL2RenderingContext.DEPTH_TEST);
+			webGL2RenderingContext.depthMask(true);
+			renderer.applyShadowPassState();
+			renderer.forgetAllUniformValues();
+		}
 	}
 
 	//==============================================================================

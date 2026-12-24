@@ -37,6 +37,12 @@ const CHARACTER_SHADOW_DEPTH_SCALE = 8;
 const SHADOW_FILTER_HARD_RADIUS = 1;
 const SHADOW_FILTER_SOFT_RADIUS = 1.5;
 
+// 해 그림자의 기울기 비례 치우침의 텍셀 배수와 기울기 상한. (readShadowBias)
+// - 기울기 비례 치우침은 텍셀 하나 안에서 면의 깊이가 바뀌는 몫(텍셀 크기 x tan(빛과 노멀 사이 각))에 2.5 를 곱한다. (URP 가 HDRP 기본값과 같다고 적은 slope scale 2.5)
+// - 기울기는 10(약 84 도)에서 자른다. (빛과 거의 나란한 면에서 치우침이 끝없이 커지지 않게, 언리얼의 MaxSlopeDepthBias 와 같은 자리)
+const SHADOW_SLOPE_BIAS = 2.5;
+const SHADOW_MAXIMUM_SLOPE = 10;
+
 /**
  * PCSS 빛의 처음 각반지름. (라디안, 0.4.1 설계 C D1 의 기본값, ShadowMap.setLightAngularRadius)
  * - 해는 평행광이라 빛의 크기를 각도로 받는다. 반그림자 폭 = (받는 깊이 - 가린 깊이) x tan(각반지름). (유니티 HDRP 방향광의 Angular Diameter 와 같은 뜻, 그 값의 반)
@@ -570,6 +576,38 @@ export function readShadowFilterSettings(lightViewProjectionElements, resolution
 }
 
 //==============================================================================
+// 해 그림자 치우침 셈하기. (ShadowMap 의 텍셀 단위 치우침을 셰이더가 쓰는 깊이와 월드 거리로)
+// - 텍셀 하나의 월드 크기는 2 / (빛 행렬 첫 줄의 길이 x 해상도), 월드 1 의 깊이(0 ~ 1)는 셋째 줄의 길이 / 2. (직교 빛 행렬, 보기 부분은 강체)
+//   유니티 URP 가 방향광의 텍셀 크기를 2 / 투영 m00 / 해상도로 셈하는 것과 같다.
+//==============================================================================
+/**
+ * @param { Matrix4 } lightViewProjectionMatrix - 빛 보기 투영 행렬.
+ * @param { number } resolution - 그림자 판 한 변의 텍셀 수.
+ * @param { number } depthBias - 깊이 치우침. (텍셀 단위)
+ * @param { number } normalBias - 노멀 치우침. (텍셀 단위)
+ * @param { number } [filterRadius] - 거르기 반지름. (텍셀, 기본 1.5 는 3x3 PCF, readShadowFilterRadius)
+ * @returns { Array<number> } [깊이 치우침 (0 ~ 1 깊이), 노멀 치우침 (월드 거리), 기울기 1 의 치우침 (0 ~ 1 깊이), 기울기 상한]
+ */
+export function readShadowBias(lightViewProjectionMatrix, resolution, depthBias, normalBias, filterRadius = SHADOW_FILTER_SOFT_RADIUS) {
+	const elements = lightViewProjectionMatrix.getElements();
+	const widthScale = System.Math.hypot(elements[0], elements[4], elements[8]);
+	const depthScale = System.Math.hypot(elements[2], elements[6], elements[10]) * 0.5;
+	const texelWorldSize = 2 / (System.Math.max(widthScale, 1e-6) * System.Math.max(1, resolution));
+	return [depthBias * filterRadius * texelWorldSize * depthScale, normalBias * filterRadius * texelWorldSize, SHADOW_SLOPE_BIAS * texelWorldSize * depthScale, SHADOW_MAXIMUM_SLOPE];
+}
+
+//==============================================================================
+// 그림자 칸의 깊이 1 이 담는 월드 거리. (직교 빛 행렬 셋째 줄의 길이에서, 그림자 꿰뚫음이 깊이 차이를 두께로 바꾼다)
+//==============================================================================
+/**
+ * @param { Float32Array } elements - 빛 보기 투영 행렬 칸. (열 우선 4x4)
+ * @returns { number } 깊이 0 ~ 1 의 월드 거리.
+ */
+export function readShadowDepthRange(elements) {
+	return 1 / System.Math.max(System.Math.hypot(elements[2], elements[6], elements[10]) * 0.5, 1e-6);
+}
+
+//==============================================================================
 // 날 깊이 읽기 샘플러 객체 짓기. (비교를 끄고 가장 가까운 텍셀, PCSS 가 비교 깊이 텍스처를 sampler2D 로 읽을 때 그 유닛에 묶는다)
 // - 깊이 형식(DEPTH_COMPONENT24)은 비교를 끄면 선형 거르기를 받지 않아 NEAREST 다. (OpenGL ES 3.0 3.8.13, 거르기를 받지 않는 형식에 LINEAR 면 불완전 텍스처)
 // - 샘플러 객체는 텍스처의 비교 설정을 덮어쓴다. 쓴 뒤 bindSampler(유닛, null) 로 풀어 다른 프로그램의 비교 읽기를 지킨다.
@@ -611,7 +649,7 @@ function readQualityShadowResolution(qualitySettings, item) {
 //   칸마다 빛 행렬(updateLightMatrix, updateCharacterLightMatrix 나 fitCharacterLightMatrix)과 드리우개, 구운 판이 따로라 한 칸이 바뀌어도 다른 칸은 다시 그리지 않는다. (갱신 방식은 같이 쓴다)
 //   드리우기는 그리기 꼴 castsCharacterShadow, 받기는 receivesCharacterShadow 다. (DrawQueue3D.drawShadows 가 두 칸을 그린다, 줄 없이는 Renderer3D.beginCharacterShadowPass)
 //   칸 크기는 품질 항목 characterShadowResolution 을 따른다. (낮음과 보통은 0 이라 칸이 없다, setCharacterResolution 으로 정하면 그 값)
-//   칸을 켠 판은 ToonRenderer 로 그리는 툰과 LitMaterial 이 받는다. 깊이 텍스처를 직접 넘겨받는 SkinnedModelRenderer 는 텍스처 전체를 한 칸으로 읽으므로 칸을 켜지 않은 판을 넘긴다.
+//   칸을 켠 판은 ToonRenderer 로 그리는 툰과 LitMaterial, SkinnedModelRenderer 와 HumanSkinRenderer 가 setShadow(이 객체)로 받는다. 깊이 텍스처를 직접 넘기는 SkinnedModelRenderer.setShadowMap 은 텍스처 전체를 한 칸으로 읽으므로 칸을 켜지 않은 판에만 쓴다.
 //==============================================================================
 /**
  * @example <caption>깊이 패스로 그림자를 굽고 본 패스에서 받기</caption>

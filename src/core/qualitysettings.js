@@ -62,7 +62,7 @@ export const QualityItem = System.Object.freeze({
 	glarePassCount: "glarePassCount", // 렌즈 글레어 줄마다 흐림 패스 수. (반올림한 정수, 1 ~ 4, PostProcessStack.setGlare 의 passCount 와 같은 범위)
 	viewNormalTarget: "viewNormalTarget", // 보기 노멀 판(MRT)을 쓸 때 지을지. (참, 거짓)
 	frontHairShadowPath: "frontHairShadowPath", // 앞머리 그림자 길. (FrontHairShadowPath)
-	shadowPenetration: "shadowPenetration", // 그림자 꿰뚫음 값(그리기 꼴 shadowExtinction)을 준 그리기에 걸지. (참, 거짓. 거짓이면 값을 줘도 무시한다)
+	shadowPenetration: "shadowPenetration", // 그림자 꿰뚫음 값(그리기 꼴 shadowExtinction, LitMaterial.setShadowExtinction)을 준 그리기에 걸지. (참, 거짓. 거짓이면 값을 줘도 무시한다)
 	lodBias: "lodBias", // 전역 LOD 배율. (수, 0.1 ~ 8, Engine.setLodBias 와 같은 뜻, 유니티 QualitySettings.lodBias)
 	backdropBlurEnabled: "backdropBlurEnabled", // UI 뒤 흐림을 그릴지. (참, 거짓, Graphic.setBackdropBlurEnabled 와 같은 뜻)
 	backdropBlurResolutionScale: "backdropBlurResolutionScale", // UI 뒤 흐림 해상도 배율. (수, 1 / 16 ~ 1, Graphic.setBackdropBlurResolutionScale 과 같은 뜻)

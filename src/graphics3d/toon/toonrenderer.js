@@ -12,7 +12,8 @@ import { MORPH_TARGET_MAXIMUM } from "../skinnedmodel.js";
 import { readEngineColorSpace, addColorSpaceDefine } from "../../core/graphic/colorspace.js";
 import { ToonLightSet, TOON_MAXIMUM_POINT_LIGHTS } from "./toonlightset.js";
 import { TOON_MAXIMUM_BAND_STEPS, TOON_MAXIMUM_SPECULAR_RAMP_STEPS } from "./toonlightresponse.js";
-import { createRelativeLightViewProjectionMatrix, readShadowFilterRadius, readShadowFilterSettings, createShadowDepthSampler, SHADOW_PCSS_GLSL, LOCAL_SHADOW_GLSL } from "../shadowmap.js";
+import { createRelativeLightViewProjectionMatrix, readShadowBias, readShadowDepthRange, readShadowFilterRadius, readShadowFilterSettings, createShadowDepthSampler, SHADOW_PCSS_GLSL, LOCAL_SHADOW_GLSL } from "../shadowmap.js";
+export { readShadowBias } from "../shadowmap.js"; // 옛 자리에서도 같은 함수.
 import { CHARACTER_SHADOW_DEFINE_GLSL, CHARACTER_SHADOW_VERTEX_BODY_ANCHOR, CHARACTER_SHADOW_VERTEX_BODY_GLSL, CHARACTER_SHADOW_VERTEX_HEAD_ANCHOR, CHARACTER_SHADOW_VERTEX_HEAD_GLSL, SHADOW_EXTINCTION_DEFINE_GLSL, SHADOW_REGION_GLSL } from "../shadowregion.js";
 import { QualityItem, ShadowFilter, readEngineQualitySettings } from "../../core/qualitysettings.js";
 import { ToonMaterial, ToonBlendMode, ToonMatcapBlend, ToonShadeColorBlend, ToonSunDirectionSpace, ToonSunDirectionBlend, ToonVertexDetailChannel, ToonOutlineBaseColorMode } from "./toonmaterial.js";
@@ -69,15 +70,6 @@ export const TOON_MAXIMUM_MORPH_TARGETS = MORPH_TARGET_MAXIMUM;
 // - 행렬은 아핀 3x4 로 읽는다. 아래 줄 네 칸(원소 3, 7, 11, 15)은 인스턴스 빛남(sRGB r, g, b 와 선형 세기)이다. (Godot MultiMesh, 유니티 BatchRendererGroup 의 3x4 행렬 꼴)
 //   Matrix4 원소를 그대로 담으면 아래 줄이 0, 0, 0, 1 이라 빛남이 없다.
 export const TOON_INSTANCE_FLOAT_COUNT = 20;
-
-// 해 그림자 치우침. (ShadowMap.setBias 의 텍셀 단위 값에 곱하는 PCF 반지름, 기울기 비례 치우침의 텍셀 배수, 기울기 상한)
-// - 3x3 PCF 는 가운데에서 1.5 텍셀까지 읽으므로 깊이와 노멀 치우침에 1.5 를 곱한다. (유니티 URP ShadowUtils 의 soft shadow kernel radius, Low 3x3 이 1.5)
-//   품질 항목 shadowFilter 가 hard 면 1 이다. (readShadowFilterRadius, URP 는 부드러운 그림자를 끄면 곱하지 않는다)
-// - 기울기 비례 치우침은 텍셀 하나 안에서 면의 깊이가 바뀌는 몫(텍셀 크기 x tan(빛과 노멀 사이 각))에 2.5 를 곱한다. (URP 가 HDRP 기본값과 같다고 적은 slope scale 2.5)
-// - 기울기는 10(약 84 도)에서 자른다. (빛과 거의 나란한 면에서 치우침이 끝없이 커지지 않게, 언리얼의 MaxSlopeDepthBias 와 같은 자리)
-const SHADOW_FILTER_RADIUS = 1.5;
-const SHADOW_SLOPE_BIAS = 2.5;
-const SHADOW_MAXIMUM_SLOPE = 10;
 
 // 텍스처 유닛. (점광 그림자 아틀라스 0, 램프, 매트캡, 해 그림자, 바탕색, 빛남, 데칼, 천사 고리, 머티리얼 텍스처는 8 부터 15 까지)
 // - 유닛 0 은 엔진 2D 가 기억하는 유닛이라 beginFrame 이 묶음을 적어 두고 endFrame 이 돌린다.
@@ -2459,39 +2451,6 @@ function composeToonShaderSources(request) {
 
 
 //==============================================================================
-// 해 그림자 치우침 셈하기. (ShadowMap 의 텍셀 단위 치우침을 셰이더가 쓰는 깊이와 월드 거리로)
-// - 텍셀 하나의 월드 크기는 2 / (빛 행렬 첫 줄의 길이 x 해상도), 월드 1 의 깊이(0 ~ 1)는 셋째 줄의 길이 / 2. (직교 빛 행렬, 보기 부분은 강체)
-//   유니티 URP 가 방향광의 텍셀 크기를 2 / 투영 m00 / 해상도로 셈하는 것과 같다.
-//==============================================================================
-/**
- * @param { Matrix4 } lightViewProjectionMatrix - 빛 보기 투영 행렬.
- * @param { number } resolution - 그림자 판 한 변의 텍셀 수.
- * @param { number } depthBias - 깊이 치우침. (텍셀 단위)
- * @param { number } normalBias - 노멀 치우침. (텍셀 단위)
- * @param { number } [filterRadius] - 거르기 반지름. (텍셀, 기본 1.5 는 3x3 PCF, readShadowFilterRadius)
- * @returns { Array<number> } [깊이 치우침 (0 ~ 1 깊이), 노멀 치우침 (월드 거리), 기울기 1 의 치우침 (0 ~ 1 깊이), 기울기 상한]
- */
-export function readShadowBias(lightViewProjectionMatrix, resolution, depthBias, normalBias, filterRadius = SHADOW_FILTER_RADIUS) {
-	const elements = lightViewProjectionMatrix.getElements();
-	const widthScale = readHypot(elements[0], elements[4], elements[8]);
-	const depthScale = readHypot(elements[2], elements[6], elements[10]) * 0.5;
-	const texelWorldSize = 2 / (System.Math.max(widthScale, 1e-6) * System.Math.max(1, resolution));
-	return [depthBias * filterRadius * texelWorldSize * depthScale, normalBias * filterRadius * texelWorldSize, SHADOW_SLOPE_BIAS * texelWorldSize * depthScale, SHADOW_MAXIMUM_SLOPE];
-}
-
-//==============================================================================
-// 그림자 칸의 깊이 1 이 담는 월드 거리. (직교 빛 행렬 셋째 줄의 길이에서, 그림자 꿰뚫음이 깊이 차이를 두께로 바꾼다)
-//==============================================================================
-/**
- * @param { Matrix4 } lightViewProjectionMatrix - 빛 보기 투영 행렬.
- * @returns { number } 깊이 0 ~ 1 의 월드 거리.
- */
-function readShadowDepthRange(lightViewProjectionMatrix) {
-	const elements = lightViewProjectionMatrix.getElements();
-	return 1 / System.Math.max(readHypot(elements[2], elements[6], elements[10]) * 0.5, 1e-6);
-}
-
-//==============================================================================
 // 껍데기 바깥선에 곱할 해의 색 읽기. (유니티 툰 셰이더 바깥선과 같이 세기가 1 이상이면 세기로 나눈다, 세기는 0.299 R + 0.587 G + 0.114 B)
 //==============================================================================
 /**
@@ -3202,7 +3161,7 @@ function writeDrawState(state, options) {
 	state[DRAW_STATE_CASTS_SHADOW] = options.castsShadow !== false;
 	state[DRAW_STATE_CASTS_CHARACTER_SHADOW] = options.castsCharacterShadow === true;
 	state[DRAW_STATE_RECEIVES_CHARACTER_SHADOW] = options.receivesCharacterShadow === true;
-	state[DRAW_STATE_SHADOW_EXTINCTION] = readShadowExtinction(options);
+	state[DRAW_STATE_SHADOW_EXTINCTION] = readShadowExtinction(options, state[DRAW_STATE_MATERIAL]);
 	state[DRAW_STATE_LINE_ID] = typeof lineId === "number" ? lineId : null;
 	state[DRAW_STATE_GROUP] = group !== undefined && group !== null ? group : null;
 	state[DRAW_STATE_IS_DEPTH_PREPASSED] = options.isDepthPrepassed === true;
@@ -3419,15 +3378,19 @@ function readHatchingStrength(options) {
 }
 
 //==============================================================================
-// 그리기 꼴의 그림자 꿰뚫음 계수. (1 / 월드 거리, 음수와 수가 아닌 값은 0 이고 끔)
+// 그리기의 그림자 꿰뚫음 계수. (1 / 월드 거리, 그리기 꼴의 값이 0 보다 크면 그것, 아니면 재질의 것(LitMaterial.setShadowExtinction), 음수와 수가 아닌 값은 0 이고 끔)
 //==============================================================================
 /**
  * @param { object } options - 그리기 꼴.
+ * @param { MaterialBase | null } material - 그리기 꼴의 재질.
  * @returns { number } 계수. (0 이상)
  */
-function readShadowExtinction(options) {
+function readShadowExtinction(options, material) {
 	const shadowExtinction = options.shadowExtinction;
-	return typeof shadowExtinction === "number" && System.Number.isFinite(shadowExtinction) ? System.Math.max(0, shadowExtinction) : 0;
+	if (typeof shadowExtinction === "number" && System.Number.isFinite(shadowExtinction) && shadowExtinction > 0) {
+		return shadowExtinction;
+	}
+	return material !== null ? material.readMeshShadowExtinction() : 0;
 }
 
 //==============================================================================
@@ -3614,7 +3577,8 @@ function readRequestOutlineFeatureMask(request) {
 //   언리얼 프리미티브의 cast_inset_shadow (https://dev.epicgames.com/documentation/en-us/unreal-engine/python-api/class/PrimitiveComponent) 와 같은 자리의 기능이다. "Whether this component should create a per-object shadow that gives higher effective shadow resolution."
 //   shadowExtinction (1 / 월드 거리, 0 이상, 기본 0 이면 끔) 은 그림자 꿰뚫음이다. 해 그림자가 가린 것의 두께에 따라 옅어져 귀나 손가락처럼 얇은 곳의 그림자가 부드럽게 비친다. 받는 몫은 exp(-shadowExtinction x 두께) 다.
 //   두께는 빛 쪽 겉면에서 받는 면까지의 월드 거리다. (그림자 판에서 읽으니 텍셀의 반쯤까지 어긋날 수 있다) 1 이면 1 만큼 지난 자리가 36%, 10 이면 0.1 만큼 지난 자리가 36% 빛을 받는다. 0 은 다 비치는 것이 아니라 셈을 끈 것(가리면 0)이다.
-//   거르기 셋(ShadowFilter)과 캐릭터 칸에 모두 걸리고, 점광과 스포트라이트 그림자에는 걸지 않는다. 켠 그리기만 갈래 shadowExtinction 을 넣은 몸 변형으로 그린다. (품질 항목 shadowPenetration 이 거짓이면 무시한다, setShadowExtinctionEnabled, 툰 그리기만)
+//   거르기 셋(ShadowFilter)과 캐릭터 칸에 모두 걸리고, 점광과 스포트라이트 그림자에는 걸지 않는다. 켠 그리기만 갈래 shadowExtinction 을 넣은 몸 변형으로 그린다. (품질 항목 shadowPenetration 이 거짓이면 무시한다, setShadowExtinctionEnabled)
+//   LitMaterial 그리기에도 걸린다. 이 값이 0 이면 재질의 값(LitMaterial.setShadowExtinction)을 쓴다.
 //   언리얼 툰 프로필 shadow_extinction_coefficient (https://dev.epicgames.com/documentation/en-us/unreal-engine/python-api/class/ToonProfileStruct)
 //   "A value of 1 means that exp(-1)=36% of the energy will remain after 1 meter."
 //   specularScale, rimScale (기본 1) 은 그 그리기의 하이라이트와 림 배다. (0 이면 없음, 재질마다의 세기)
@@ -3725,7 +3689,7 @@ function readRequestOutlineFeatureMask(request) {
 // - GPU 인스턴싱: drawMeshInstanced 로 같은 모형 여럿을 인스턴스마다 행렬과 틴트로 한 번에 그린다. (몸과 바깥선 모두, 그릴 때마다 걸러서 올림)
 // - 셰이더를 든 재질(LitMaterial, UnlitMaterial)을 material 에 주면 툰 대신 그 재질의 셰이더로 몸과 그림자 깊이를 그린다. (바깥선 껍데기는 없다)
 //   빛 묶음의 장면 빛(해, 반구, 채움 빛, 점광과 스포트라이트, 안개)과 해 그림자, 점광 그림자, 모서리 어둠을 툰과 같이 받고, 그림자도 같이 드리운다. 툰 빛 반응(그늘 띠, 램프, 림, 매트캡)과 툰 텍스처 칸은 읽지 않는다.
-//   그리기 꼴의 tintColor, tintAmount, emissiveColor, alpha, uvTransform, colorScale, softEdge, blendMode, alphaCutoff, textures, lightSet, jointMatrices, morphWeights, lodFade, receivesShadow, receivesCharacterShadow 는 그대로 걸린다.
+//   그리기 꼴의 tintColor, tintAmount, emissiveColor, alpha, uvTransform, colorScale, softEdge, blendMode, alphaCutoff, textures, lightSet, jointMatrices, morphWeights, lodFade, receivesShadow, receivesCharacterShadow, shadowExtinction 은 그대로 걸린다.
 //   오래 두는 인스턴스는 createInstanceLayout 과 createInstanceBuffer 로 영구 버퍼를 짓고 drawMeshInstanceBuffer 로 그린다. (버퍼 전체의 경계로 통째 거름, 머티리얼 정점 조각이 사용자 어트리뷰트를 읽음)
 //   고칠 때는 updateInstanceBuffer(전체) 나 updateInstanceBufferRange(일부, bufferSubData). 몸, 바깥선 껍데기, 그림자, 화면 공간 바깥선의 선의 판이 같은 GPU 버퍼를 같이 쓴다.
 // - 화면 밖 거르기: 모형의 경계 구를 보기와 투영의 절두체에 대어 밖이면 그리지 않는다. (인스턴스는 하나씩 걸러 남은 것만 올린다)
@@ -4350,7 +4314,7 @@ export class ToonRenderer extends Renderer3D {
 			const shader = material.getShader();
 			const alphaTestMask = material.readMeshAlphaCutoff() > 0 ? this.readMeshShaderTable(shader).alphaTest : 0;
 			const materialKeywordMask = this.readMeshMaterialState(shader, material).keywordMask | alphaTestMask;
-			const { sceneKeywordMask, indirectMode } = this.readMeshPlannedScene(shader, material, materialKeywordMask, this.#lightSet.getLightEnvironment(), true);
+			const { sceneKeywordMask, indirectMode } = this.readMeshPlannedScene(shader, material, materialKeywordMask, this.#lightSet.getLightEnvironment(), true, material.readMeshShadowExtinction() > 0);
 			const isAmbientOcclusion = this.readMeshAmbientOcclusion(shader, material, materialKeywordMask, sceneKeywordMask, this.#ambientOcclusionInput !== null);
 			return isAmbientOcclusion !== null && this.readMeshProgramEntry(this.createMeshProgramRequest(shader, material, instanceLayout, ShaderPass.forward, isMorphed === true, false, false, isAmbientOcclusion, materialKeywordMask, sceneKeywordMask, indirectMode), material) !== null;
 		}
@@ -7901,14 +7865,14 @@ export class ToonRenderer extends Renderer3D {
 	//==============================================================================
 	/**
 	 * @param { Shader } shader - 재질이 든 셰이더.
-	 * @returns { object } { shadow, softShadow, shadowCompare, pointLights, localShadow, fillLight, fog, environmentReflection, reflectionProbe, reflectionProbeBlending, reflectionProbeBoxProjection, lightmap, lightmapDirection, lightmapBicubic, characterShadow, alphaTest, samplerUnitTable }.
+	 * @returns { object } { shadow, softShadow, shadowCompare, pointLights, localShadow, fillLight, fog, environmentReflection, reflectionProbe, reflectionProbeBlending, reflectionProbeBoxProjection, lightmap, lightmapDirection, lightmapBicubic, characterShadow, shadowExtinction, alphaTest, samplerUnitTable }.
 	 * @private
 	 */
 	readMeshShaderTable(shader) {
 		let table = this.#meshShaderTables.get(shader);
 		if (table === undefined) {
 			table = { alphaTest: shader.readMaterialKeywordBit("alphaTest"), samplerUnitTable: new System.Map([["shadowTexture", SHADOW_TEXTURE_UNIT], ["localShadowTexture", LOCAL_SHADOW_TEXTURE_UNIT], [TOON_AMBIENT_OCCLUSION_SAMPLER_NAME, AMBIENT_OCCLUSION_TEXTURE_UNIT], [ENVIRONMENT_REFLECTION_SAMPLER_NAME, ENVIRONMENT_REFLECTION_TEXTURE_UNIT], [REFLECTION_PROBE_SAMPLER_NAME, REFLECTION_PROBE_TEXTURE_UNIT], [LIGHTMAP_SAMPLER_NAME, LIGHTMAP_TEXTURE_UNIT], [LIGHTMAP_DIRECTION_SAMPLER_NAME, LIGHTMAP_DIRECTION_TEXTURE_UNIT]]) };
-			for (const name of ["shadow", "softShadow", "shadowCompare", "pointLights", "localShadow", "fillLight", "fog", "environmentReflection", "reflectionProbe", "reflectionProbeBlending", "reflectionProbeBoxProjection", "lightmap", "lightmapDirection", "lightmapBicubic", "characterShadow"]) {
+			for (const name of ["shadow", "softShadow", "shadowCompare", "pointLights", "localShadow", "fillLight", "fog", "environmentReflection", "reflectionProbe", "reflectionProbeBlending", "reflectionProbeBoxProjection", "lightmap", "lightmapDirection", "lightmapBicubic", "characterShadow", "shadowExtinction"]) {
 				table[name] = shader.readSceneKeywordBit(name);
 			}
 			let unitIndex = 0;
@@ -7951,10 +7915,11 @@ export class ToonRenderer extends Renderer3D {
 	 * @param { MaterialBase } material - 재질.
 	 * @param { LightEnvironment } lightEnvironment - 장면 빛.
 	 * @param { boolean } isShadowReceived - 그리기 꼴이 그림자를 받는지.
+	 * @param { boolean } isShadowExtinction - 그림자 꿰뚫음 계수가 0 보다 큰 그리기인지.
 	 * @returns { number } 장면 낱말.
 	 * @private
 	 */
-	readMeshSceneKeywordMask(shader, material, lightEnvironment, isShadowReceived) {
+	readMeshSceneKeywordMask(shader, material, lightEnvironment, isShadowReceived, isShadowExtinction) {
 		const table = this.readMeshShaderTable(shader);
 		let sceneKeywordMask = 0;
 		const receivesShadow = isShadowReceived && material.getReceivesShadow();
@@ -7963,6 +7928,7 @@ export class ToonRenderer extends Renderer3D {
 			sceneKeywordMask |= this.#shadowFilter !== ShadowFilter.hard ? table.softShadow : 0;
 			sceneKeywordMask |= this.#shadowFilter !== ShadowFilter.pcss16 && this.#shadowFilter !== ShadowFilter.pcss32 ? table.shadowCompare : 0;
 			sceneKeywordMask |= this.readActiveShadowInput().characterInput !== null ? table.characterShadow : 0; // 캐릭터 칸이 있는 판은 받는 몸이 모두 칸 자리로 읽는다. (툰과 같다)
+			sceneKeywordMask |= isShadowExtinction && this.#isShadowExtinctionEnabled ? table.shadowExtinction : 0;
 		}
 		if (lightEnvironment.getPointLightCount() > 0) {
 			sceneKeywordMask |= table.pointLights;
@@ -8044,12 +8010,13 @@ export class ToonRenderer extends Renderer3D {
 	 * @param { number } materialKeywordMask - 재질 낱말.
 	 * @param { LightEnvironment } lightEnvironment - 장면 빛.
 	 * @param { boolean } isShadowReceived - 그리기 꼴이 그림자를 받는지.
+	 * @param { boolean } isShadowExtinction - 그림자 꿰뚫음 계수가 0 보다 큰 그리기인지.
 	 * @param { Lightmap | null } [lightmap] - 그리기가 받을 라이트맵. (없으면 null)
 	 * @returns { object } { sceneKeywordMask, indirectMode }.
 	 * @private
 	 */
-	readMeshPlannedScene(shader, material, materialKeywordMask, lightEnvironment, isShadowReceived, lightmap = null) {
-		let sceneKeywordMask = this.readMeshSceneKeywordMask(shader, material, lightEnvironment, isShadowReceived);
+	readMeshPlannedScene(shader, material, materialKeywordMask, lightEnvironment, isShadowReceived, isShadowExtinction, lightmap = null) {
+		let sceneKeywordMask = this.readMeshSceneKeywordMask(shader, material, lightEnvironment, isShadowReceived, isShadowExtinction);
 		let indirectMode = this.readMeshIndirectMode(shader, material, lightEnvironment, true, lightmap);
 		const isLightmap = indirectMode === IndirectMode.lightmap || indirectMode === IndirectMode.directionalLightmap;
 		if (lightEnvironment === this.#lightSet.getLightEnvironment() && lightEnvironment.getEnvironmentMap() !== null) {
@@ -8294,7 +8261,7 @@ export class ToonRenderer extends Renderer3D {
 		const isMorphed = meshDraw.morphWeights !== null;
 		const isLodFaded = meshDraw.lodFade < 1;
 		const materialKeywordMask = this.readMeshMaterialState(shader, material).keywordMask | (state[DRAW_STATE_ALPHA_CUTOFF] > 0 ? table.alphaTest : 0);
-		let sceneKeywordMask = this.readMeshSceneKeywordMask(shader, material, lightEnvironment, options.receivesShadow !== false);
+		let sceneKeywordMask = this.readMeshSceneKeywordMask(shader, material, lightEnvironment, options.receivesShadow !== false, state[DRAW_STATE_SHADOW_EXTINCTION] > 0);
 		const lightmap = meshDraw.instanceCount > 0 ? null : lightEnvironment.readLightmap(options.lightmapIndex);
 		let indirectMode = this.readMeshIndirectMode(shader, material, lightEnvironment, false, lightmap);
 		const isLightmap = indirectMode === IndirectMode.lightmap || indirectMode === IndirectMode.directionalLightmap;
@@ -8349,8 +8316,9 @@ export class ToonRenderer extends Renderer3D {
 		if (isShadowReceived) {
 			this.bindTexture2D(SHADOW_TEXTURE_UNIT, this.readActiveShadowInput().depthTexture);
 		}
-		if ((sceneKeywordMask & table.characterShadow) !== 0) {
-			this.uploadShadowRegionUniforms(shaderProgram, state[DRAW_STATE_RECEIVES_CHARACTER_SHADOW], 0);
+		const isShadowExtinction = (sceneKeywordMask & table.shadowExtinction) !== 0;
+		if (isShadowExtinction || (sceneKeywordMask & table.characterShadow) !== 0) {
+			this.uploadShadowRegionUniforms(shaderProgram, state[DRAW_STATE_RECEIVES_CHARACTER_SHADOW], isShadowExtinction ? state[DRAW_STATE_SHADOW_EXTINCTION] : 0);
 		}
 		if ((sceneKeywordMask & table.localShadow) !== 0) {
 			this.bindTexture2D(LOCAL_SHADOW_TEXTURE_UNIT, this.readActiveLocalShadowInput().depthTexture);
@@ -8391,7 +8359,7 @@ export class ToonRenderer extends Renderer3D {
 			webGL2RenderingContext.disable(webGL2RenderingContext.DEPTH_TEST);
 		}
 		this.applyVertexArray(meshDraw.vertexArray);
-		const isShadowDepthRead = isShadowReceived && (sceneKeywordMask & table.shadowCompare) === 0;
+		const isShadowDepthRead = isShadowReceived && (isShadowExtinction || (sceneKeywordMask & table.shadowCompare) === 0);
 		if (isShadowDepthRead) {
 			this.bindShadowDepthSampler(true);
 		}
@@ -8460,11 +8428,11 @@ export class ToonRenderer extends Renderer3D {
 		const isAlphaTested = state[DRAW_STATE_ALPHA_CUTOFF] > 0;
 		const isLodFaded = state[DRAW_STATE_LOD_FADE] < 1;
 		const materialKeywordMask = this.readMeshMaterialState(shader, material).keywordMask | (isAlphaTested ? table.alphaTest : 0);
-		const { sceneKeywordMask, indirectMode } = this.readMeshPlannedScene(shader, material, materialKeywordMask, lightEnvironment, item.options.receivesShadow !== false, instanceLayout === null ? lightEnvironment.readLightmap(item.options.lightmapIndex) : null);
+		const { sceneKeywordMask, indirectMode } = this.readMeshPlannedScene(shader, material, materialKeywordMask, lightEnvironment, item.options.receivesShadow !== false, state[DRAW_STATE_SHADOW_EXTINCTION] > 0, instanceLayout === null ? lightEnvironment.readLightmap(item.options.lightmapIndex) : null);
 		const sceneKeywordMaskList = [sceneKeywordMask];
 		if (this.#isShadowEnabled && item.options.receivesShadow !== false && material.getReceivesShadow() && (sceneKeywordMask & table.shadow) === 0 && table.shadow !== 0) {
 			const isPcss = this.#shadowFilter === ShadowFilter.pcss16 || this.#shadowFilter === ShadowFilter.pcss32;
-			sceneKeywordMaskList.push(sceneKeywordMask | table.shadow | (this.#shadowFilter !== ShadowFilter.hard ? table.softShadow : 0) | (isPcss ? 0 : table.shadowCompare) | (state[DRAW_STATE_RECEIVES_CHARACTER_SHADOW] ? table.characterShadow : 0));
+			sceneKeywordMaskList.push(sceneKeywordMask | table.shadow | (this.#shadowFilter !== ShadowFilter.hard ? table.softShadow : 0) | (isPcss ? 0 : table.shadowCompare) | (state[DRAW_STATE_RECEIVES_CHARACTER_SHADOW] ? table.characterShadow : 0) | (state[DRAW_STATE_SHADOW_EXTINCTION] > 0 && this.#isShadowExtinctionEnabled ? table.shadowExtinction : 0));
 		}
 		// 반사 프로브를 건 장면이면 프로브를 비추는 몸도. (물체가 구역에 들 때 끊기지 않게, 찍기 전이면 찍은 뒤의 것으로 본다)
 		if (table.reflectionProbe !== 0 && lightEnvironment.getReflectionProbes() !== null && lightEnvironment.isReflectionEnabled()) {
@@ -9061,12 +9029,12 @@ export class ToonRenderer extends Renderer3D {
 		const normalBias = shadowMap.getNormalBias();
 		const biasRadius = readShadowFilterRadius(this.#shadowFilter);
 		const lightAngularRadius = typeof shadowMap.getLightAngularRadius === "function" ? shadowMap.getLightAngularRadius() : undefined;
-		this.#shadowInput = { shadowMap: shadowMap, depthTexture: shadowMap.getDepthTexture(), lightViewProjectionMatrix: lightViewProjectionMatrix, lightBasis: shadowMap.getLightBasis(), resolution: resolution, strength: strength, depthBias: depthBias, normalBias: normalBias, bias: readShadowBias(lightViewProjectionMatrix, resolution, depthBias, normalBias, biasRadius), biasRadius: biasRadius, lightAngularRadius: lightAngularRadius, filterSettings: null, filterSettingsFilter: null, depthRange: readShadowDepthRange(lightViewProjectionMatrix), characterInput: null };
+		this.#shadowInput = { shadowMap: shadowMap, depthTexture: shadowMap.getDepthTexture(), lightViewProjectionMatrix: lightViewProjectionMatrix, lightBasis: shadowMap.getLightBasis(), resolution: resolution, strength: strength, depthBias: depthBias, normalBias: normalBias, bias: readShadowBias(lightViewProjectionMatrix, resolution, depthBias, normalBias, biasRadius), biasRadius: biasRadius, lightAngularRadius: lightAngularRadius, filterSettings: null, filterSettingsFilter: null, depthRange: readShadowDepthRange(lightViewProjectionMatrix.getElements()), characterInput: null };
 		// 캐릭터 칸. (칸이 있는 판만, 장면 칸과 같은 꼴로 그 칸의 행렬과 텍셀 크기를 쥔다)
 		const characterResolution = typeof shadowMap.getCharacterResolution === "function" ? shadowMap.getCharacterResolution() : 0;
 		if (characterResolution > 0) {
 			const characterMatrix = shadowMap.getCharacterLightViewProjectionMatrix();
-			this.#shadowInput.characterInput = { lightViewProjectionMatrix: characterMatrix, lightBasis: shadowMap.getCharacterLightBasis(), resolution: characterResolution, depthBias: depthBias, normalBias: normalBias, bias: readShadowBias(characterMatrix, characterResolution, depthBias, normalBias, biasRadius), biasRadius: biasRadius, lightAngularRadius: lightAngularRadius, filterSettings: null, filterSettingsFilter: null, depthRange: readShadowDepthRange(characterMatrix), regions: shadowMap.readShadowRegions(), relativeElements: null, relativeOrigin: null };
+			this.#shadowInput.characterInput = { lightViewProjectionMatrix: characterMatrix, lightBasis: shadowMap.getCharacterLightBasis(), resolution: characterResolution, depthBias: depthBias, normalBias: normalBias, bias: readShadowBias(characterMatrix, characterResolution, depthBias, normalBias, biasRadius), biasRadius: biasRadius, lightAngularRadius: lightAngularRadius, filterSettings: null, filterSettingsFilter: null, depthRange: readShadowDepthRange(characterMatrix.getElements()), regions: shadowMap.readShadowRegions(), relativeElements: null, relativeOrigin: null };
 		}
 	}
 

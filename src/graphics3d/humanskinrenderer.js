@@ -2,11 +2,12 @@
 // 포함 모듈 목록.
 //==============================================================================
 const System = globalThis;
-import { SkinnedModelRenderer, MORPH_GLSL } from "./skinnedmodelrenderer.js";
+import { SkinnedModelRenderer, MORPH_GLSL, SKINNED_RENDER_QUEUE_ALPHA_TEST, SKINNED_RENDER_QUEUE_OPAQUE, SKINNED_RENDER_QUEUE_TRANSPARENT } from "./skinnedmodelrenderer.js";
 import { JOINT_BLOCK_GLSL } from "./jointblock.js";
 import { ShaderProgram } from "../core/graphic/shaderprogram.js";
 import { QualityItem, readEngineQualitySettings } from "../core/qualitysettings.js";
 import { SHADOW_PCSS_GLSL } from "./shadowmap.js";
+import { composeSkinnedShadowRegionGlsl, registerSkinnedShadowRegion } from "./shadowregion.js";
 import { Shader, ShaderLibrary, ShaderPass } from "./shader.js";
 
 
@@ -36,6 +37,73 @@ export const WRINKLE_CHANNEL_COUNT = 64;
 
 // 섀도우 포아송 표본 최대치. (회전 노이즈로 흩어 부드러운 반영, 실제 표본 수는 shadowSampleCount 유니폼)
 const SHADOW_SAMPLE_COUNT = 24;
+
+// 해 그림자 받기. (칸이 하나인 판, 캐릭터 칸이 있는 판이나 그림자 꿰뚫음은 insertSkinnedShadowRegion 이 이 함수를 SKIN_SHADOW_REGION_FACTOR_GLSL 로 바꾼다)
+const SKIN_SHADOW_FACTOR_GLSL = `float sampleShadowFactor(float normalDotLight) {
+	vec3 projected = lightSpacePosition.xyz / lightSpacePosition.w;
+	projected = projected * 0.5 + 0.5;
+	if (projected.x < 0.0 || projected.x > 1.0 || projected.y < 0.0 || projected.y > 1.0 || projected.z > 1.0) {
+		return 1.0;
+	}
+	float bias = 0.0012 + 0.0035 * (1.0 - normalDotLight);
+#if defined(SHADOW_FILTER_PCSS)
+	return readPercentageCloserSoftShadow(shadowMapTexture, vec3(projected.xy, projected.z - bias), shadowTexelSize, shadowFilterSettings, gl_FragCoord.xy);
+#elif defined(SHADOW_FILTER_HARD)
+	return texture(shadowMapTexture, vec3(projected.xy, projected.z - bias * (1.0 / 1.5)));
+#else
+	float angle = interleavedGradientNoise(gl_FragCoord.xy) * 2.0 * PI;
+	float cosine = cos(angle);
+	float sine = sin(angle);
+	mat2 rotation = mat2(cosine, sine, -sine, cosine);
+	float radius = shadowTexelSize * shadowSoftness;
+	float shadowSum = 0.0;
+	for (int sampleIndex = 0; sampleIndex < ${SHADOW_SAMPLE_COUNT}; ++sampleIndex) {
+		if (sampleIndex >= shadowSampleCount) {
+			break;
+		}
+		vec2 tapOffset = rotation * POISSON_DISK[sampleIndex] * radius;
+		shadowSum += texture(shadowMapTexture, vec3(projected.xy + tapOffset, projected.z - bias));
+	}
+	return shadowSum / float(max(shadowSampleCount, 1));
+#endif
+}
+`;
+// - 두 칸 모두 회전 포아송 PCF 다. (SHADOW_FILTER_HARD 와 SHADOW_FILTER_PCSS 는 메시 꼴과 같은 readShadowRegion, 그림자 꿰뚫음은 표본마다 날 깊이 하나로 셈한다)
+const SKIN_SHADOW_REGION_FACTOR_GLSL = composeSkinnedShadowRegionGlsl("float sampleShadowFactor(float normalDotLight)", `	// 장면 칸의 치우침은 칸을 켜지 않은 판과 같은 셈이다.
+	float bias = 0.0012 + 0.0035 * (1.0 - normalDotLight);
+#ifdef SHADOW_FILTER_HARD
+	bias *= 1.0 / 1.5;
+#endif
+`, "readSkinShadowRegion", `float readSkinShadowRegion(vec4 regionPosition, vec4 region, float texelSize, vec4 filterSettings, float receiverDepth, float extinctionScale) {
+#if defined(SHADOW_FILTER_PCSS) || defined(SHADOW_FILTER_HARD)
+	return readShadowRegion(regionPosition, region, texelSize, filterSettings, receiverDepth, extinctionScale);
+#else
+	vec3 projected = regionPosition.xyz / regionPosition.w * 0.5 + 0.5;
+	if (projected.x < 0.0 || projected.x > 1.0 || projected.y < 0.0 || projected.y > 1.0 || projected.z > 1.0) {
+		return 1.0;
+	}
+	float angle = interleavedGradientNoise(gl_FragCoord.xy) * 2.0 * PI;
+	float cosine = cos(angle);
+	float sine = sin(angle);
+	mat2 rotation = mat2(cosine, sine, -sine, cosine);
+	float radius = texelSize * shadowSoftness;
+	float shadowSum = 0.0;
+	for (int sampleIndex = 0; sampleIndex < ${SHADOW_SAMPLE_COUNT}; ++sampleIndex) {
+		if (sampleIndex >= shadowSampleCount) {
+			break;
+		}
+		vec2 coordinate = readShadowRegionCoordinate(projected.xy + rotation * POISSON_DISK[sampleIndex] * radius, region, texelSize);
+#ifdef TOON_SHADOW_EXTINCTION
+		shadowSum += readShadowDepthLight(texture(shadowMapTexture, coordinate).r, projected.z, receiverDepth, extinctionScale);
+#else
+		shadowSum += texture(shadowMapTexture, vec3(coordinate, projected.z));
+#endif
+	}
+	return shadowSum / float(max(shadowSampleCount, 1));
+#endif
+}
+`);
+registerSkinnedShadowRegion(SKIN_SHADOW_FACTOR_GLSL, SKIN_SHADOW_REGION_FACTOR_GLSL);
 
 // 인체 피부 프래그먼트 셰이더. (선형 HDR, 화면 공간 SSS 를 위해 조도 / 알베도 / 스펙큘러를 분리 출력)
 // - 조명: 방향광 3개(0번은 섀도우 맵 수신) + 3색 반구 앰비언트 + 조명 방향의 소프트박스 반사 환경.
@@ -135,35 +203,7 @@ ${SHADOW_PCSS_GLSL}#endif
 
 // 섀도우. (회전 포아송 PCF, 비교 샘플러, 경사 비례 바이어스)
 // - 품질 항목 shadowFilter 를 따른다. (SkinnedModelRenderer 의 그림자 거르기 설정) 기본 3x3 PCF 는 이 회전 포아송 PCF, SHADOW_FILTER_HARD 는 비교 한 번(치우침에 거르기 반지름의 비 1 / 1.5), SHADOW_FILTER_PCSS 는 PCSS 다.
-float sampleShadowFactor(float normalDotLight) {
-	vec3 projected = lightSpacePosition.xyz / lightSpacePosition.w;
-	projected = projected * 0.5 + 0.5;
-	if (projected.x < 0.0 || projected.x > 1.0 || projected.y < 0.0 || projected.y > 1.0 || projected.z > 1.0) {
-		return 1.0;
-	}
-	float bias = 0.0012 + 0.0035 * (1.0 - normalDotLight);
-#if defined(SHADOW_FILTER_PCSS)
-	return readPercentageCloserSoftShadow(shadowMapTexture, vec3(projected.xy, projected.z - bias), shadowTexelSize, shadowFilterSettings, gl_FragCoord.xy);
-#elif defined(SHADOW_FILTER_HARD)
-	return texture(shadowMapTexture, vec3(projected.xy, projected.z - bias * (1.0 / 1.5)));
-#else
-	float angle = interleavedGradientNoise(gl_FragCoord.xy) * 2.0 * PI;
-	float cosine = cos(angle);
-	float sine = sin(angle);
-	mat2 rotation = mat2(cosine, sine, -sine, cosine);
-	float radius = shadowTexelSize * shadowSoftness;
-	float shadowSum = 0.0;
-	for (int sampleIndex = 0; sampleIndex < ${SHADOW_SAMPLE_COUNT}; ++sampleIndex) {
-		if (sampleIndex >= shadowSampleCount) {
-			break;
-		}
-		vec2 tapOffset = rotation * POISSON_DISK[sampleIndex] * radius;
-		shadowSum += texture(shadowMapTexture, vec3(projected.xy + tapOffset, projected.z - bias));
-	}
-	return shadowSum / float(max(shadowSampleCount, 1));
-#endif
-}
-
+${SKIN_SHADOW_FACTOR_GLSL}
 // 화면 공간 미분 코탄젠트 프레임. (탄젠트 어트리뷰트 불필요)
 mat3 computeTangentFrame(vec3 geometryNormal) {
 	vec3 positionDx = dFdx(worldPosition);
@@ -739,6 +779,8 @@ ShaderLibrary.register(SKIN_SHADER);
 // - 머티리얼마다 셰이딩 모드를 등록한다(setMaterialShading). 불투명 패스(draw)는 피부 / 눈 / 머리카락 컷아웃,
 //   블렌드 패스(drawBlended)는 머리카락 프린지 / 차폐 / 유체를 그린다 (호출자가 블렌드 상태를 잡는다).
 // - 환경 상태: 조명 3개(0번 = 키 라이트, 섀도우 수신) / 3색 반구 앰비언트 / 노멀, 디테일, 러프니스, 스펙큘러, 주름, 마이크로, 눈, 머리카락 파라미터.
+// - 캐릭터 그림자 칸(setShadow, setReceivesCharacterShadow), 그림자 꿰뚫음(LitMaterial.setShadowExtinction), 재질의 스텐실과 깊이 비교와 깊이 쓰기와 그리기 차례 값은 SkinnedModelRenderer 와 같다.
+//   그리기 차례 값은 패스 안의 차례다. (정하지 않은 것은 불투명 패스 2000, 컷아웃과 머리카락 2450, 블렌드 패스 3000)
 //==============================================================================
 /**
  * @example <caption>불투명 패스와 블렌드 패스를 MRT 렌더 타겟에 그리기</caption>
@@ -795,10 +837,6 @@ export class HumanSkinRenderer extends SkinnedModelRenderer {
 	//==============================================================================
 	/** @private @type { ShaderProgram } */ #cutoutDepthShaderProgram;
 	/** @private @type { Map<Material, number> } */ #materialShadingModes;
-	/** @private @type { WebGLTexture | null } */ #shadowMapTexture;
-	/** @private @type { Float32Array | null } */ #lightViewProjectionElements;
-	/** @private @type { number } */ #shadowStrength;
-	/** @private @type { number } */ #shadowTexelSize;
 	/** @private @type { number } */ #shadowSoftness;
 	/** @private @type { number } */ #shadowSampleCount;
 	/** @private @type { boolean } */ #isShadowSampleCountQualityFollowing; // 그림자 표본 수가 품질 항목 skinShadowSampleCount 를 따르는지. (처음 따름, setShadowSampleCount 를 부르면 끈다)
@@ -847,10 +885,6 @@ export class HumanSkinRenderer extends SkinnedModelRenderer {
 		const cutoutDepthSources = SKIN_SHADER.readProgramSources({ pass: ShaderPass.shadowCaster, isAlphaTested: true });
 		this.#cutoutDepthShaderProgram = new ShaderProgram(webGL2RenderingContext, cutoutDepthSources.vertexShader, cutoutDepthSources.fragmentShader);
 		this.#materialShadingModes = new System.Map();
-		this.#shadowMapTexture = null;
-		this.#lightViewProjectionElements = null;
-		this.#shadowStrength = 0;
-		this.#shadowTexelSize = 1 / 2048;
 		this.#shadowSoftness = 2.5;
 		this.#shadowSampleCount = 12;
 		this.#isShadowSampleCountQualityFollowing = true;
@@ -941,57 +975,31 @@ export class HumanSkinRenderer extends SkinnedModelRenderer {
 	drawPass(skinnedModel, viewProjectionElements, modelMatrixElements, cameraX, cameraY, cameraZ, passMode, worldOffset = null) {
 		this.followQualitySettings();
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
-		const shaderProgram = this.getActiveShaderProgram();
-		shaderProgram.useProgram();
-		const viewProjectionLocation = shaderProgram.getUniformLocation("viewProjectionMatrix");
-		webGL2RenderingContext.uniformMatrix4fv(viewProjectionLocation, false, viewProjectionElements);
-		const modelMatrixLocation = shaderProgram.getUniformLocation("modelMatrix");
 		const shiftedModelElements = this.readShiftedModelElements(modelMatrixElements, worldOffset);
-		webGL2RenderingContext.uniformMatrix4fv(modelMatrixLocation, false, shiftedModelElements);
-		const cameraPositionLocation = shaderProgram.getUniformLocation("cameraPosition");
 		const renderOrigin = this.getRenderOrigin();
-		webGL2RenderingContext.uniform3f(cameraPositionLocation, cameraX - renderOrigin[0], cameraY - renderOrigin[1], cameraZ - renderOrigin[2]);
-		this.applyEnvironmentUniforms(shaderProgram);
-		this.applyShadowUniforms(shaderProgram);
-		const isShadowDepthRead = this.applyShadowFilterUniforms(shaderProgram);
-		const passModeLocation = shaderProgram.getUniformLocation("passMode");
-		webGL2RenderingContext.uniform1i(passModeLocation, passMode);
-		const hairSwayLocation = shaderProgram.getUniformLocation("hairSway");
-		webGL2RenderingContext.uniform4f(hairSwayLocation, this.#hairSway[0], this.#hairSway[1], this.#hairSway[2], 0);
-		const shadingModeLocation = shaderProgram.getUniformLocation("shadingMode");
-
-		const skinList = skinnedModel.getSkinList();
-		const drawableList = skinnedModel.getDrawableList();
-		for (const drawable of drawableList) {
+		const isHairMode = (shadingMode) => shadingMode === SKIN_SHADING_HAIR || shadingMode === SKIN_SHADING_FACIALHAIR;
+		const drawableList = skinnedModel.getDrawableList().filter((drawable) => {
 			const shadingMode = this.getMaterialShadingMode(drawable.material);
-			const isOverlay = shadingMode === SKIN_SHADING_OCCLUSION || shadingMode === SKIN_SHADING_FLUID;
-			const isHair = shadingMode === SKIN_SHADING_HAIR || shadingMode === SKIN_SHADING_FACIALHAIR;
-			if (passMode === 0 && isOverlay) {
-				continue;
+			if (shadingMode === SKIN_SHADING_OCCLUSION || shadingMode === SKIN_SHADING_FLUID) {
+				return passMode === 1;
 			}
-			if (passMode === 1 && !isOverlay && !isHair) {
-				continue;
+			return passMode === 0 || (isHairMode(shadingMode) && this.#useHairFringe);
+		});
+		this.drawDrawables(skinnedModel, drawableList, (drawable) => {
+			if (passMode === 1) {
+				return SKINNED_RENDER_QUEUE_TRANSPARENT;
 			}
-			if (passMode === 1 && isHair && !this.#useHairFringe) {
-				continue;
-			}
-			const skin = skinList[drawable.skinIndex];
-			this.uploadJointMatrices(skin.jointMatrixArray);
-			this.applyMorphUniforms(shaderProgram, drawable);
-			webGL2RenderingContext.uniform1i(shadingModeLocation, shadingMode);
-			drawable.material.apply(shaderProgram);
-			webGL2RenderingContext.bindVertexArray(drawable.vertexArray);
-			if (drawable.isIndexed) {
-				webGL2RenderingContext.drawElements(webGL2RenderingContext.TRIANGLES, drawable.indexCount, drawable.indexComponentType, drawable.indexByteOffset);
-			}
-			else {
-				webGL2RenderingContext.drawArrays(webGL2RenderingContext.TRIANGLES, 0, drawable.vertexCount);
-			}
-		}
-		webGL2RenderingContext.bindVertexArray(null);
-		if (isShadowDepthRead) {
-			this.bindShadowDepthSampler(false);
-		}
+			return drawable.material.getUseAlphaCutout() || isHairMode(this.getMaterialShadingMode(drawable.material)) ? SKINNED_RENDER_QUEUE_ALPHA_TEST : SKINNED_RENDER_QUEUE_OPAQUE;
+		}, (shaderProgram) => {
+			webGL2RenderingContext.uniformMatrix4fv(shaderProgram.getUniformLocation("viewProjectionMatrix"), false, viewProjectionElements);
+			webGL2RenderingContext.uniformMatrix4fv(shaderProgram.getUniformLocation("modelMatrix"), false, shiftedModelElements);
+			webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("cameraPosition"), cameraX - renderOrigin[0], cameraY - renderOrigin[1], cameraZ - renderOrigin[2]);
+			this.applyEnvironmentUniforms(shaderProgram);
+			webGL2RenderingContext.uniform1i(shaderProgram.getUniformLocation("passMode"), passMode);
+			webGL2RenderingContext.uniform4f(shaderProgram.getUniformLocation("hairSway"), this.#hairSway[0], this.#hairSway[1], this.#hairSway[2], 0);
+		}, (shaderProgram, drawable) => {
+			webGL2RenderingContext.uniform1i(shaderProgram.getUniformLocation("shadingMode"), this.getMaterialShadingMode(drawable.material));
+		});
 	}
 
 	//==============================================================================
@@ -1125,40 +1133,32 @@ export class HumanSkinRenderer extends SkinnedModelRenderer {
 	}
 
 	//==============================================================================
-	// 섀도우 유니폼 적용. (섀도우 샘플러 타입 불일치로 드로우가 무효화되지 않도록 강도와 무관하게 항상 바인드)
+	// 섀도우 유니폼 적용. (applyShadowMapUniforms 와 같다)
 	//==============================================================================
 	/**
 	 * @param { ShaderProgram } shaderProgram 유니폼을 넣을 셰이더 프로그램. (use 한 뒤)
 	 */
 	applyShadowUniforms(shaderProgram) {
-		const webGL2RenderingContext = this.getWebGL2RenderingContext();
-		const shadowMapTextureLocation = shaderProgram.getUniformLocation("shadowMapTexture");
-		webGL2RenderingContext.uniform1i(shadowMapTextureLocation, 1);
-		const shadowStrengthLocation = shaderProgram.getUniformLocation("shadowStrength");
-		const shadowSoftnessLocation = shaderProgram.getUniformLocation("shadowSoftness");
-		webGL2RenderingContext.uniform1f(shadowSoftnessLocation, this.#shadowSoftness);
-		const shadowSampleCountLocation = shaderProgram.getUniformLocation("shadowSampleCount");
-		webGL2RenderingContext.uniform1i(shadowSampleCountLocation, this.#shadowSampleCount);
-		if (this.isShadowEnabled() && this.#shadowMapTexture && this.#lightViewProjectionElements) {
-			const lightViewProjectionLocation = shaderProgram.getUniformLocation("lightViewProjectionMatrix");
-			webGL2RenderingContext.uniformMatrix4fv(lightViewProjectionLocation, false, this.#lightViewProjectionElements);
-			const shadowTexelSizeLocation = shaderProgram.getUniformLocation("shadowTexelSize");
-			webGL2RenderingContext.uniform1f(shadowTexelSizeLocation, this.#shadowTexelSize);
-			webGL2RenderingContext.uniform1f(shadowStrengthLocation, this.#shadowStrength);
-			webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE1);
-			webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, this.#shadowMapTexture);
-			webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
-		}
-		else {
-			webGL2RenderingContext.uniform1f(shadowStrengthLocation, 0);
-			webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE1);
-			webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, this.getEmptyShadowTexture());
-			webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
-		}
+		this.applyShadowMapUniforms(shaderProgram);
 	}
 
 	//==============================================================================
-	// 섀도우 맵 설정. (본 패스에서 그림자 수신, 기반 렌더러에도 전달)
+	// 해 그림자 받기의 유니폼 적용. (포아송 반경과 표본 수를 더 넣는다)
+	//==============================================================================
+	/**
+	 * @override
+	 * @param { ShaderProgram } shaderProgram - 지금 쓰는 본 패스 프로그램.
+	 * @private
+	 */
+	applyShadowMapUniforms(shaderProgram) {
+		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		webGL2RenderingContext.uniform1f(shaderProgram.getUniformLocation("shadowSoftness"), this.#shadowSoftness);
+		webGL2RenderingContext.uniform1i(shaderProgram.getUniformLocation("shadowSampleCount"), this.#shadowSampleCount);
+		super.applyShadowMapUniforms(shaderProgram);
+	}
+
+	//==============================================================================
+	// 섀도우 맵 설정. (본 패스에서 그림자 수신, SkinnedModelRenderer.setShadowMap 과 같다, ShadowMap 객체로는 setShadow)
 	//==============================================================================
 	/**
 	 * @override
@@ -1169,9 +1169,6 @@ export class HumanSkinRenderer extends SkinnedModelRenderer {
 	 */
 	setShadowMap(shadowMapTexture, lightViewProjectionElements, texelSize, lightAngularRadius = undefined) {
 		super.setShadowMap(shadowMapTexture, lightViewProjectionElements, texelSize, lightAngularRadius);
-		this.#shadowMapTexture = shadowMapTexture;
-		this.#lightViewProjectionElements = lightViewProjectionElements;
-		this.#shadowTexelSize = texelSize;
 	}
 
 	//==============================================================================
@@ -1183,7 +1180,6 @@ export class HumanSkinRenderer extends SkinnedModelRenderer {
 	 */
 	setShadowStrength(shadowStrength) {
 		super.setShadowStrength(shadowStrength);
-		this.#shadowStrength = shadowStrength;
 	}
 
 	//==============================================================================
@@ -1230,7 +1226,7 @@ export class HumanSkinRenderer extends SkinnedModelRenderer {
 
 	//==============================================================================
 	// 품질 항목을 따를지 설정. (유니티 카메라의 'Use settings from Render Pipeline Asset' 꼴)
-	// - 사람 피부 렌더러가 따르는 항목은 skinShadowSampleCount 와 기반 렌더러의 shadowEnabled, shadowFilter 다. 다른 항목은 무시한다.
+	// - 사람 피부 렌더러가 따르는 항목은 skinShadowSampleCount 와 기반 렌더러의 shadowEnabled, shadowFilter, shadowPenetration 이다. 다른 항목은 무시한다.
 	// - true 면 다음 프레임 입구에서 품질 설정의 지금 값을 다시 건다. false 면 지금 값을 그대로 둔다. 엔진이 없으면 따르지 않고 지금 값을 쓴다.
 	//==============================================================================
 	/**

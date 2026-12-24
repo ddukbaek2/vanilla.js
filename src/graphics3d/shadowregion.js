@@ -1,6 +1,14 @@
 //==============================================================================
-// 해 그림자 받기의 갈래 셰이더 글. (캐릭터 그림자 칸과 그림자 꿰뚫음, 툰 몸과 메시 꼴 Lit 이 같이 쓴다)
+// 포함 모듈 목록.
+//==============================================================================
+const System = globalThis;
+import { replaceShaderAnchor } from "./environmentlight.js";
+
+
+//==============================================================================
+// 해 그림자 받기의 갈래 셰이더 글. (캐릭터 그림자 칸과 그림자 꿰뚫음, 툰 몸과 메시 꼴 Lit 과 스킨 모형 꼴(SkinnedModelRenderer, HumanSkinRenderer)이 같이 쓴다)
 // - 두 갈래 가운데 하나라도 켠 몸은 해 그림자 받기 함수(SUN_SHADOW_CHUNK 의 readShadow)를 이 글의 readShadow 로 바꿔 넣는다. 끈 몸의 글은 그대로다.
+//   스킨 모형 꼴은 자기 받기 함수(sampleShadowFactor)를 insertSkinnedShadowRegion 이 같은 셈(readShadowRegion)을 부르는 것으로 바꾼다.
 // - 캐릭터 칸(TOON_CHARACTER_SHADOW): 캐릭터만 담는 촘촘한 그림자 칸이 해 그림자와 같은 깊이 텍스처 안에 있다. (ShadowMap.setCharacterShadowEnabled, 샘플러가 늘지 않는다)
 //   그 판을 받는 몸은 칸 자리(sceneShadowRegion, characterShadowRegion)로 옮겨 읽는다. 읽는 자리를 칸의 바깥 텍셀 가운데까지로 막아, 거르기가 칸 경계에서 옆 칸의 깊이를 읽지 않는다.
 //   받는 그리기(receivesCharacterShadow)는 장면 칸과 캐릭터 칸을 모두 읽어 더 어두운 쪽을 쓴다. (겹친 자리가 두 번 어두워지지 않는다)
@@ -25,21 +33,21 @@ uniform vec4 characterShadowBias;
 out vec4 characterLightSpacePosition;
 `;
 export const CHARACTER_SHADOW_VERTEX_BODY_ANCHOR = "\tlightSpacePosition.z -= 2.0 * (shadowBias.x + shadowBias.z * shadowSlope) * lightSpacePosition.w;\n";
-export const CHARACTER_SHADOW_VERTEX_BODY_GLSL = `	lightSpacePosition.z -= 2.0 * (shadowBias.x + shadowBias.z * shadowSlope) * lightSpacePosition.w;
-	// 캐릭터 칸의 자리와 치우침. (장면 칸과 같은 셈을 그 칸의 행렬과 텍셀 크기로)
+const CHARACTER_SHADOW_VERTEX_WRITE_GLSL = `	// 캐릭터 칸의 자리와 치우침. (장면 칸과 같은 셈을 그 칸의 행렬과 텍셀 크기로)
 	vec3 characterLightDirection = normalize(vec3(characterLightViewProjectionMatrix[0][2], characterLightViewProjectionMatrix[1][2], characterLightViewProjectionMatrix[2][2]));
 	float characterShadowCosine = clamp(abs(dot(worldNormal, characterLightDirection)), 0.0001, 1.0);
 	float characterShadowSlope = min(sqrt(1.0 - characterShadowCosine * characterShadowCosine) / characterShadowCosine, characterShadowBias.w);
 	characterLightSpacePosition = characterLightViewProjectionMatrix * vec4(position.xyz + worldNormal * characterShadowBias.y, 1.0);
 	characterLightSpacePosition.z -= 2.0 * (characterShadowBias.x + characterShadowBias.z * characterShadowSlope) * characterLightSpacePosition.w;
 `;
+export const CHARACTER_SHADOW_VERTEX_BODY_GLSL = CHARACTER_SHADOW_VERTEX_BODY_ANCHOR + CHARACTER_SHADOW_VERTEX_WRITE_GLSL;
 
 // 갈래 정의. (받기 함수보다 앞에 둔다)
 export const CHARACTER_SHADOW_DEFINE_GLSL = "#define TOON_CHARACTER_SHADOW\n";
 export const SHADOW_EXTINCTION_DEFINE_GLSL = "#define TOON_SHADOW_EXTINCTION\n";
 
-// 해 그림자 받기. (SUN_SHADOW_CHUNK 를 대신한다, readShadow, PCSS 갈래는 SHADOW_PCSS_GLSL 의 돌림 잡음과 원판 자리를 쓴다)
-export const SHADOW_REGION_GLSL = `#ifdef TOON_CHARACTER_SHADOW
+// 칸 하나의 받는 몫 셈. (readShadowRegion, PCSS 갈래는 SHADOW_PCSS_GLSL 의 돌림 잡음과 원판 자리를 쓴다)
+const SHADOW_REGION_SAMPLE_GLSL = `#ifdef TOON_CHARACTER_SHADOW
 // 캐릭터 그림자 칸. (두 칸의 텍스처 안 자리는 xy 옮김, zw 배, 고르기는 x 캐릭터 칸을 받으면 1, y 캐릭터 칸의 텍셀 하나, 거르기 값은 shadowFilterSettings 와 같은 꼴)
 in vec4 characterLightSpacePosition;
 uniform vec4 sceneShadowRegion;
@@ -144,7 +152,10 @@ float readShadowRegion(vec4 regionPosition, vec4 region, float texelSize, vec4 f
 	return lit / 9.0;
 #endif
 }
-float readShadow() {
+`;
+
+// 해 그림자 받기. (SUN_SHADOW_CHUNK 를 대신한다, readShadow)
+export const SHADOW_REGION_GLSL = SHADOW_REGION_SAMPLE_GLSL + `float readShadow() {
 	if (shadowEnabled < 0.5) {
 		return 1.0;
 	}
@@ -172,3 +183,158 @@ float readShadow() {
 	return mix(1.0, lit, shadowStrength);
 }
 `;
+
+// 스킨 모형 꼴이 바꾸는 자리. (정점은 빛 자리를 쓴 줄 뒤, 조각은 비교 샘플러 선언)
+const SKINNED_LIGHT_SPACE_ANCHOR = "\tlightSpacePosition = lightViewProjectionMatrix * skinnedPosition;\n";
+const SKINNED_SHADOW_SAMPLER_ANCHOR = "uniform highp sampler2DShadow shadowMapTexture;\n";
+
+// 스킨 모형 꼴의 이름을 칸 셈의 이름으로 잇는 정의. (거르기 갈래는 SHADOW_FILTER_HARD, SHADOW_FILTER_PCSS 다)
+const SKINNED_SHADOW_REGION_HEAD_GLSL = `#define shadowTexture shadowMapTexture
+#ifdef SHADOW_FILTER_PCSS
+#define TOON_NO_SHADOW_COMPARE
+#endif
+#ifdef SHADOW_FILTER_HARD
+#define TOON_USES_SOFT_SHADOW false
+#else
+#define TOON_USES_SOFT_SHADOW true
+#endif
+#ifdef TOON_SHADOW_EXTINCTION
+uniform mat4 lightViewProjectionMatrix;
+#endif
+`;
+
+// 스킨 모형 꼴의 조각 셰이더가 갖춘 받기 함수와 그것을 대신할 글. (registerSkinnedShadowRegion, 엔진 셰이더 "vanilla/lit" 과 "vanilla/skin" 이 하나씩 넣는다)
+const SKINNED_SHADOW_REGION_LIST = [];
+
+
+//==============================================================================
+// 스킨 모형 꼴의 받기 함수 등록. (엔진 셰이더의 모듈이 불러올 때 한 번)
+//==============================================================================
+/**
+ * @param { string } shadowFactorGlsl - 셰이더에 든 받기 함수의 글.
+ * @param { string } regionGlsl - 칸이나 꿰뚫음을 받을 때 대신할 글. (composeSkinnedShadowRegionGlsl)
+ * @private
+ */
+export function registerSkinnedShadowRegion(shadowFactorGlsl, regionGlsl) {
+	SKINNED_SHADOW_REGION_LIST.push({ shadowFactorGlsl: shadowFactorGlsl, regionGlsl: regionGlsl });
+}
+
+//==============================================================================
+// 조각 소스가 갖춘 받기 함수 찾기. (엔진 셰이더의 글을 그대로 가진 소스만, 게임이 바꾼 소스는 null)
+//==============================================================================
+/**
+ * @param { string } fragmentShaderSource - 조각 소스.
+ * @returns { object | null } { shadowFactorGlsl, regionGlsl }.
+ * @private
+ */
+export function findSkinnedShadowRegion(fragmentShaderSource) {
+	const region = SKINNED_SHADOW_REGION_LIST.find((candidate) => fragmentShaderSource.includes(candidate.shadowFactorGlsl) && fragmentShaderSource.includes(SKINNED_SHADOW_SAMPLER_ANCHOR));
+	return region !== undefined ? region : null;
+}
+
+//==============================================================================
+// 스킨 모형 꼴의 해 그림자 받기 글. (sampleShadowFactor 를 대신한다, 장면 칸과 캐릭터 칸 가운데 더 어두운 쪽)
+// - 장면 칸의 치우침은 칸을 켜지 않은 판의 것(biasGlsl)이라 그림자가 같은 자리에 진다. 캐릭터 칸의 치우침은 메시 꼴과 같다. (정점 셰이더가 텍셀 크기와 기울기로 건다)
+//==============================================================================
+/**
+ * @param { string } signature - 받기 함수의 머리. (바꿀 함수와 같은 이름과 인자)
+ * @param { string } biasGlsl - 장면 칸의 치우침 줄. (float bias 를 정한다, 0 ~ 1 깊이)
+ * @param { string } regionFunctionName - 칸 하나의 받는 몫 함수 이름. (readShadowRegion 이나 regionFunctionGlsl 이 정한 것)
+ * @param { string } regionFunctionGlsl - 그 함수의 글. (readShadowRegion 이면 빈 글)
+ * @returns { string } 넣을 글.
+ * @private
+ */
+export function composeSkinnedShadowRegionGlsl(signature, biasGlsl, regionFunctionName, regionFunctionGlsl) {
+	return SKINNED_SHADOW_REGION_HEAD_GLSL + SHADOW_REGION_SAMPLE_GLSL + regionFunctionGlsl + `${signature} {
+	vec4 region = vec4(0.0, 0.0, 1.0, 1.0);
+	vec4 filterSettings = vec4(0.0);
+	float receiverDepth = 0.0;
+	float extinctionScale = 0.0;
+#ifdef TOON_CHARACTER_SHADOW
+	region = sceneShadowRegion;
+#endif
+#ifdef SHADOW_FILTER_PCSS
+	filterSettings = shadowFilterSettings;
+#endif
+#ifdef TOON_SHADOW_EXTINCTION
+	receiverDepth = readShadowReceiverDepth(lightViewProjectionMatrix);
+	extinctionScale = shadowExtinctionScale.x;
+#endif
+${biasGlsl}	float lit = 1.0;
+	if (lightSpacePosition.z <= lightSpacePosition.w) {
+		lit = ${regionFunctionName}(vec4(lightSpacePosition.xy, lightSpacePosition.z - 2.0 * bias * lightSpacePosition.w, lightSpacePosition.w), region, shadowTexelSize, filterSettings, receiverDepth, extinctionScale);
+	}
+#ifdef TOON_CHARACTER_SHADOW
+	// 캐릭터 칸. (두 칸 가운데 더 어두운 쪽, 겹친 자리가 두 번 어두워지지 않는다)
+	if (characterShadowSettings.x > 0.5) {
+#ifdef TOON_SHADOW_EXTINCTION
+		receiverDepth = readShadowReceiverDepth(characterLightViewProjectionMatrix);
+		extinctionScale = shadowExtinctionScale.y;
+#endif
+		lit = min(lit, ${regionFunctionName}(characterLightSpacePosition, characterShadowRegion, characterShadowSettings.y, characterShadowFilterSettings, receiverDepth, extinctionScale));
+	}
+#endif
+	return lit;
+}
+`;
+}
+
+//==============================================================================
+// 스킨 모형 꼴의 정점 셰이더가 캐릭터 칸을 받을 수 있는지. (엔진 정점 셰이더의 빛 자리를 그대로 가진 소스)
+//==============================================================================
+/**
+ * @param { string } vertexShaderSource - 정점 소스.
+ * @returns { boolean } 받을 수 있으면 true.
+ * @private
+ */
+export function isSkinnedCharacterShadowSupported(vertexShaderSource) {
+	return vertexShaderSource.includes(CHARACTER_SHADOW_VERTEX_HEAD_ANCHOR) && vertexShaderSource.includes(SKINNED_LIGHT_SPACE_ANCHOR);
+}
+
+//==============================================================================
+// 스킨 모형 꼴의 정점 셰이더에 캐릭터 칸의 자리와 치우침 넣기.
+//==============================================================================
+/**
+ * @param { string } vertexShaderSource - 정점 소스. (isSkinnedCharacterShadowSupported 가 참인 것)
+ * @returns { string } 넣은 소스.
+ * @private
+ */
+export function insertSkinnedCharacterShadow(vertexShaderSource) {
+	const source = replaceShaderAnchor(vertexShaderSource, CHARACTER_SHADOW_VERTEX_HEAD_ANCHOR, CHARACTER_SHADOW_VERTEX_HEAD_GLSL);
+	return replaceShaderAnchor(source, SKINNED_LIGHT_SPACE_ANCHOR, SKINNED_LIGHT_SPACE_ANCHOR + "\tvec3 position = skinnedPosition.xyz;\n" + CHARACTER_SHADOW_VERTEX_WRITE_GLSL);
+}
+
+//==============================================================================
+// 스킨 모형 꼴의 조각 셰이더의 받기 함수를 칸을 읽는 것으로 바꾸기. (그림자 꿰뚫음을 켜면 비교 샘플러 선언도 날 깊이 샘플러로)
+//==============================================================================
+/**
+ * @param { string } fragmentShaderSource - 조각 소스.
+ * @param { object } region - findSkinnedShadowRegion 의 결과.
+ * @param { boolean } isShadowExtinction - 그림자 꿰뚫음을 넣는지.
+ * @returns { string } 바꾼 소스.
+ * @private
+ */
+export function insertSkinnedShadowRegion(fragmentShaderSource, region, isShadowExtinction) {
+	const source = replaceShaderAnchor(fragmentShaderSource, region.shadowFactorGlsl, region.regionGlsl);
+	return isShadowExtinction ? replaceShaderAnchor(source, SKINNED_SHADOW_SAMPLER_ANCHOR, "uniform highp sampler2D shadowMapTexture;\n") : source;
+}
+
+//==============================================================================
+// 칸 하나를 텍스처 전체로 읽는 셰이더에 줄 빛 행렬. (판의 칸 자리로 옮긴 행렬, 칸을 모르는 대체 소스가 장면 칸을 바르게 읽게)
+// - 칸 밖의 자리는 옆 칸을 읽을 수 있다. (셰이더의 밖 판정은 텍스처 전체의 0 ~ 1 이다)
+//==============================================================================
+/**
+ * @param { Float32Array } lightViewProjectionElements - 빛 행렬 원소. (열 우선 4x4)
+ * @param { Array<number> } regions - ShadowMap.readShadowRegions 의 값. (앞의 넷이 장면 칸)
+ * @returns { Float32Array } 옮긴 행렬 원소. (새 배열)
+ * @private
+ */
+export function readRegionLightElements(lightViewProjectionElements, regions) {
+	const elements = new System.Float32Array(lightViewProjectionElements);
+	for (let column = 0; column < 4; ++column) {
+		const weight = elements[column * 4 + 3];
+		elements[column * 4] = elements[column * 4] * regions[2] + weight * (2 * regions[0] + regions[2] - 1);
+		elements[column * 4 + 1] = elements[column * 4 + 1] * regions[3] + weight * (2 * regions[1] + regions[3] - 1);
+	}
+	return elements;
+}

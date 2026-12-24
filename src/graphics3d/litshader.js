@@ -5,6 +5,7 @@ const System = globalThis;
 import { readEnvironmentIndirectGlsl, replaceShaderAnchor } from "./environmentlight.js";
 import { JOINT_BLOCK_GLSL, MORPH_WEIGHT_VECTOR_COUNT } from "./jointblock.js";
 import { LOCAL_SHADOW_GLSL, SHADOW_PCSS_GLSL } from "./shadowmap.js";
+import { composeSkinnedShadowRegionGlsl, registerSkinnedShadowRegion } from "./shadowregion.js";
 import { Shader, ShaderLibrary, ShaderPass } from "./shader.js";
 
 
@@ -262,6 +263,38 @@ void main() {
 }
 `;
 
+// 해 그림자 받기. (칸이 하나인 판, 캐릭터 칸이 있는 판이나 그림자 꿰뚫음은 insertSkinnedShadowRegion 이 이 함수를 SKINNED_SHADOW_REGION_FACTOR_GLSL 로 바꾼다)
+const SKINNED_SHADOW_FACTOR_GLSL = `float sampleShadowFactor() {
+	vec3 projected = lightSpacePosition.xyz / lightSpacePosition.w;
+	projected = projected * 0.5 + 0.5;
+	if (projected.x < 0.0 || projected.x > 1.0 || projected.y < 0.0 || projected.y > 1.0 || projected.z > 1.0) {
+		return 1.0;
+	}
+#if defined(SHADOW_FILTER_PCSS)
+	return readPercentageCloserSoftShadow(shadowMapTexture, vec3(projected.xy, projected.z - 0.0018), shadowTexelSize, shadowFilterSettings, gl_FragCoord.xy);
+#elif defined(SHADOW_FILTER_HARD)
+	return texture(shadowMapTexture, vec3(projected.xy, projected.z - 0.0012));
+#else
+	float shadowSum = 0.0;
+	for (int offsetY = -1; offsetY <= 1; ++offsetY) {
+		for (int offsetX = -1; offsetX <= 1; ++offsetX) {
+			vec2 tapOffset = vec2(float(offsetX), float(offsetY)) * shadowTexelSize;
+			shadowSum += texture(shadowMapTexture, vec3(projected.xy + tapOffset, projected.z - 0.0018));
+		}
+	}
+	return shadowSum / 9.0;
+#endif
+}
+`;
+const SKINNED_SHADOW_REGION_FACTOR_GLSL = composeSkinnedShadowRegionGlsl("float sampleShadowFactor()", `	// 장면 칸의 치우침은 칸을 켜지 않은 판과 같은 상수다.
+#ifdef SHADOW_FILTER_HARD
+	float bias = 0.0012;
+#else
+	float bias = 0.0018;
+#endif
+`, "readShadowRegion", "");
+registerSkinnedShadowRegion(SKINNED_SHADOW_FACTOR_GLSL, SKINNED_SHADOW_REGION_FACTOR_GLSL);
+
 // 스키닝 프래그먼트 셰이더. (metallic-roughness PBR + 장면 빛(LightEnvironment) + 섀도우 맵 + 거리 안개)
 // - 노멀 매핑은 화면 공간 미분 기반 코탄젠트 프레임 사용. (탄젠트 어트리뷰트 불필요)
 // - FBX 스펙큘러/글로스 경로: useGlossiness=1 이면 러프니스 = 1 - 글로스, 스펙큘러 맵은 F0 변조.
@@ -317,28 +350,7 @@ ${SHADOW_PCSS_GLSL}#endif
 ${SURFACE_LIGHT_GLSL}${TANGENT_NORMAL_GLSL}${LIT_MODEL_GLSL}${ADDITIONAL_LIGHTING_GLSL}
 // 섀도우. (품질 항목 shadowFilter 를 따른다, 기본 3x3 PCF, SHADOW_FILTER_HARD 는 비교 한 번, SHADOW_FILTER_PCSS 는 PCSS)
 // - 깊이 치우침 0.0018 은 3x3 PCF 의 것이고, hard 는 거르기 반지름의 비(1 / 1.5)를 곱한 0.0012 다. (툰 렌더러의 거르기 반지름과 같은 셈)
-float sampleShadowFactor() {
-	vec3 projected = lightSpacePosition.xyz / lightSpacePosition.w;
-	projected = projected * 0.5 + 0.5;
-	if (projected.x < 0.0 || projected.x > 1.0 || projected.y < 0.0 || projected.y > 1.0 || projected.z > 1.0) {
-		return 1.0;
-	}
-#if defined(SHADOW_FILTER_PCSS)
-	return readPercentageCloserSoftShadow(shadowMapTexture, vec3(projected.xy, projected.z - 0.0018), shadowTexelSize, shadowFilterSettings, gl_FragCoord.xy);
-#elif defined(SHADOW_FILTER_HARD)
-	return texture(shadowMapTexture, vec3(projected.xy, projected.z - 0.0012));
-#else
-	float shadowSum = 0.0;
-	for (int offsetY = -1; offsetY <= 1; ++offsetY) {
-		for (int offsetX = -1; offsetX <= 1; ++offsetX) {
-			vec2 tapOffset = vec2(float(offsetX), float(offsetY)) * shadowTexelSize;
-			shadowSum += texture(shadowMapTexture, vec3(projected.xy + tapOffset, projected.z - 0.0018));
-		}
-	}
-	return shadowSum / 9.0;
-#endif
-}
-
+${SKINNED_SHADOW_FACTOR_GLSL}
 Surface readSurface() {
 	Surface surface;
 	surface.baseColor = texture(baseColorTexture, fragmentTextureCoordinate).rgb * baseColorFactor;

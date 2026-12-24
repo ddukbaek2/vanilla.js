@@ -218,7 +218,7 @@ try {
 			addMeshSource("litmesh/materialon/" + name, litShader, [name], []);
 		}
 		for (const name of litShader.getSceneKeywordList()) {
-			addMeshSource("litmesh/sceneon/" + name, litShader, [], name === "localShadow" ? ["pointLights", name] : (name.startsWith("reflectionProbeB") ? ["reflectionProbe", name] : (name.startsWith("lightmap") && name !== "lightmap" ? ["lightmap", name] : (name === "characterShadow" ? ["shadow", "softShadow", "shadowCompare", name] : [name]))));
+			addMeshSource("litmesh/sceneon/" + name, litShader, [], name === "localShadow" ? ["pointLights", name] : (name.startsWith("reflectionProbeB") ? ["reflectionProbe", name] : (name.startsWith("lightmap") && name !== "lightmap" ? ["lightmap", name] : (name === "characterShadow" || name === "shadowExtinction" ? ["shadow", "softShadow", "shadowCompare", name] : [name]))));
 		}
 		addMeshSource("litmesh/environment/harmonics", litShader, [], [], { indirectMode: "sphericalHarmonics" });
 		addMeshSource("litmesh/environment/harmonicsreflection", litShader, ["baseTexture"], ["environmentReflection"], { indirectMode: "sphericalHarmonics" });
@@ -228,6 +228,8 @@ try {
 		addMeshSource("litmesh/lightmap/all", litShader, ["baseTexture"], ["environmentReflection", "reflectionProbe", "reflectionProbeBlending", "reflectionProbeBoxProjection", "lightmap", "lightmapDirection", "lightmapBicubic"], { indirectMode: "directionalLightmap" });
 		addMeshSource("litmesh/lightmap/environmentreflection", litShader, [], ["environmentReflection", "lightmap"], { indirectMode: "lightmap" });
 		addMeshSource("litmesh/lightmap/reflectionprobe", litShader, [], ["reflectionProbe", "reflectionProbeBlending", "lightmap"], { indirectMode: "lightmap" });
+		addMeshSource("litmesh/shadowregion/characterextinctionhard", litShader, [], ["shadow", "shadowCompare", "characterShadow", "shadowExtinction"]);
+		addMeshSource("litmesh/shadowregion/characterextinctionpcss", litShader, [], ["shadow", "softShadow", "characterShadow", "shadowExtinction"]);
 		addMeshSource("litmesh/pcss", litShader, ["baseTexture"], ["shadow", "softShadow"]);
 		addMeshSource("litmesh/linear", litShader, ["baseTexture", "emissiveTexture"], [], { colorSpace: ColorSpace.linear });
 		addMeshSource("litmesh/ambientocclusion", litShader, [], [], { isAmbientOcclusion: true });
@@ -355,6 +357,24 @@ try {
 			renderer.setLightmap(1);
 			renderer.prewarm();
 		});
+		// 캐릭터 칸이 있는 해 그림자 판과 그림자 꿰뚫음의 변형. (거르기 셋마다 캐릭터 칸, 꿰뚫음, 둘 다, 스킨 모형 꼴과 사람 피부)
+		for (const [stepName, rendererClass] of [["skinnedmodelrenderer/shadowregion", SkinnedModelRenderer], ["humanskinrenderer/shadowregion", HumanSkinRenderer]]) {
+			runStep(stepName, () => {
+				const renderer = new rendererClass(gl);
+				const shadowMap = new vanilla.ShadowMap(gl, 64);
+				shadowMap.setCharacterShadowEnabled(true);
+				shadowMap.setCharacterResolution(64);
+				linkedPairList = [];
+				for (const shadowFilter of [ShadowFilter.pcf3x3, ShadowFilter.hard, ShadowFilter.pcss16]) {
+					renderer.setShadowFilter(shadowFilter);
+					renderer.setShadow(null);
+					renderer.readDrawShaderProgram(true);
+					renderer.setShadow(shadowMap);
+					renderer.readDrawShaderProgram(false);
+					renderer.readDrawShaderProgram(true);
+				}
+			});
+		}
 		runStep("humanskinrenderer", () => new HumanSkinRenderer(gl));
 		runStep("bloomeffect", () => new BloomEffect(gl));
 		runStep("multilevelbloomeffect", () => new MultiLevelBloomEffect(gl, 5, true));

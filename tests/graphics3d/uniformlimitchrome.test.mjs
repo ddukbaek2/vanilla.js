@@ -10,7 +10,7 @@
 //   정점 셰이더가 쓰는 샘플러 수도 WebGL2 최솟값 MAX_VERTEX_TEXTURE_IMAGE_UNITS 16 안인지 본다.
 //   몸 조각 셰이더는 머티리얼 텍스처(유니폼 조각의 sampler, 8 개까지)까지 세어, 렌더러의 셈(readToonSolidSamplerCount)이 링크한 프로그램의 활성 샘플러 수와 같은지 보고
 //   한도(TOON_MAXIMUM_SOLID_SAMPLERS 16)를 넘는 조합은 짓지 않는다. (렌더러도 짓지 않고 그 그리기를 건너뛴다)
-//   셰이더를 든 재질의 메시 꼴("vanilla/litMesh", "vanilla/unlit")은 재질과 장면 키워드를 모두 켠 몸을 그림자 거르기 셋, 모프, 인스턴스 꼴, 모서리 어둠마다 짓고, 스킨 모형 렌더러는 채움 빛, 점광, 점광 그림자를 더한 변형도 짓는다.
+//   셰이더를 든 재질의 메시 꼴("vanilla/litMesh", "vanilla/unlit")은 재질과 장면 키워드를 모두 켠 몸을 그림자 거르기 셋, 모프, 인스턴스 꼴, 모서리 어둠마다 짓고, 스킨 모형 렌더러는 채움 빛, 점광, 점광 그림자를 더한 변형도 짓는다. 스킨 모형과 사람 피부의 캐릭터 그림자 칸과 그림자 꿰뚫음을 같이 켠 변형도 거르기 셋으로 짓는다.
 //   툰 후처리 합성은 톤매핑 곡선(ToonToneMapping)마다 색 표를 건 것과 뺀 것을 모두 짓는다. 글레어(setGlare)의 뽑기, 줄, 얹기 패스도 짓는다.
 //   모서리 어둠(setAmbientOcclusion)의 세 패스와 캡슐 가림(setCapsuleOcclusion)의 두 패스(GTAO 와 곱한 키우기, 캡슐만)도 짓는다.
 //   뼈 행렬 배열은 유니폼 블록(JointBlock)으로 넘겨 기본 블록에 들지 않는다.
@@ -285,6 +285,21 @@ try {
 		await litSkinnedRenderer.prewarm([ShadowFilter.hard, ShadowFilter.pcss16]).wait();
 		const litSkinnedProgramCount = programList.length - litSkinnedStart;
 		objectList.push(litSkinnedRenderer);
+		// 캐릭터 칸이 있는 해 그림자 판과 그림자 꿰뚫음을 같이 받는 변형. (거르기 셋, 스킨 모형은 채움 빛과 점광과 점광 그림자까지, 사람 피부는 그대로)
+		const regionShadowMap = new ShadowMap(gl, 64);
+		regionShadowMap.setCharacterShadowEnabled(true);
+		regionShadowMap.setCharacterResolution(64);
+		const regionSkinRenderer = new HumanSkinRenderer(gl);
+		const regionSkinnedStart = programList.length;
+		for (const regionRenderer of [litSkinnedRenderer, regionSkinRenderer]) {
+			regionRenderer.setShadow(regionShadowMap);
+			for (const shadowFilter of [ShadowFilter.hard, ShadowFilter.pcf3x3, ShadowFilter.pcss16]) {
+				regionRenderer.setShadowFilter(shadowFilter);
+				regionRenderer.readDrawShaderProgram(true);
+			}
+		}
+		const regionSkinnedProgramCount = programList.length - regionSkinnedStart;
+		objectList.push(regionSkinRenderer, regionShadowMap);
 		// 툰 후처리 합성 갈래. (곡선마다 색 표를 건 것과 뺀 것, 합성은 처음 쓸 때 지어 한 프레임씩 그린다)
 		const postProcess = new ToonPostProcess(gl, 16, 16);
 		const colorLookupTexture = postProcess.createColorLookupTexture({ size: 2, data: [0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0, 0, 0, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1] });
@@ -310,7 +325,7 @@ try {
 		await postProcess.prewarm().wait();
 		objectList.push(postProcess);
 		const error = gl.getError();
-		return { limits: limits, programList: programList, toonProgramCount: toonProgramCount, objectCount: objectList.length, samplerCheck: samplerCheck, meshProgramCount: meshProgramCount, worstMeshSamplers: worstMeshSamplers, litSkinnedProgramCount: litSkinnedProgramCount, error: error };
+		return { limits: limits, programList: programList, toonProgramCount: toonProgramCount, objectCount: objectList.length, samplerCheck: samplerCheck, meshProgramCount: meshProgramCount, worstMeshSamplers: worstMeshSamplers, litSkinnedProgramCount: litSkinnedProgramCount, regionSkinnedProgramCount: regionSkinnedProgramCount, error: error };
 	});
 }
 finally {
@@ -349,6 +364,7 @@ check(jointProgramCount >= 40, "뼈 행렬 블록(JointBlock)을 쓰는 프로�
 check(result.meshProgramCount === 30, "셰이더를 든 재질의 메시 꼴 프로그램 30 개 (" + result.meshProgramCount + ")");
 check(result.worstMeshSamplers === 15, "모두 켠 메시 꼴 Lit 의 조각 샘플러 15 개 (텍스처 8, 해 그림자, 점광 그림자, 모서리 어둠, 환경 반사, 반사 프로브, 라이트맵 둘, " + result.worstMeshSamplers + ")");
 check(result.litSkinnedProgramCount === 3, "빛을 더한 스킨 모형 변형 3 개 (그림자 거르기 셋, " + result.litSkinnedProgramCount + ")");
+check(result.regionSkinnedProgramCount === 6, "캐릭터 칸과 그림자 꿰뚫음을 받는 스킨 모형과 사람 피부 변형 6 개 (" + result.regionSkinnedProgramCount + ")");
 let worstVertexSamplers = 0;
 let morphProgramCount = 0;
 for (const program of result.programList) {

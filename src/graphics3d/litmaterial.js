@@ -81,7 +81,7 @@ function computeMipmapByteCount(width, height) {
 // - 텍스처를 주면 그 재질 키워드(baseTexture, normalMap, metallicRoughnessTexture, occlusionTexture, emissiveTexture, glossinessTexture, specularTexture, opacityTexture)를 스스로 켠다. 메시 꼴 셰이더는 켠 것만 읽는다.
 // - FBX 의 스펙큘러/글로스 맵은 glossiness 경로로 러프니스를 근사한다.
 // - 장면 빛에 환경맵이 있으면(LightEnvironment.setEnvironmentMap) 바탕빛과 반사를 환경에서 받는다. 금속은 환경맵이 있어야 둘레를 비추고, 없으면 바탕색에 하늘과 땅 반구만 곱한 색이다.
-// - 재질 상태(그리기 차례, 섞기, 면 버리기, 깊이, 알파 시험 문턱, 키워드, 그림자, 간접광, 안개)는 MaterialBase 에서 받고 메시 꼴 그리기가 모두 읽는다. 스킨 모형 렌더러는 읽지 않는다. (양면, 불투명으로 그린다)
+// - 재질 상태(그리기 차례, 섞기, 면 버리기, 깊이, 알파 시험 문턱, 키워드, 그림자, 간접광, 안개)는 MaterialBase 에서 받고 메시 꼴 그리기가 모두 읽는다. 스킨 모형 렌더러는 그리기 차례, 스텐실, 깊이 비교, 깊이 쓰기 끔만 읽는다. (양면, 불투명으로 그린다)
 //   면 버리기 처음 값은 값으로 지으면 back, 서술과 옛 생성자로 지으면 off 다.
 //==============================================================================
 /**
@@ -145,6 +145,7 @@ export class LitMaterial extends MaterialBase {
 	/** @private @type { boolean } */ #isFallbackTextured; // 비운 슬롯에 1x1 텍스처를 묶을지. (값으로 지은 것만, 옛 생성자는 0.4.3 처럼 비운 채 묶는다)
 	/** @private @type { number } */ #opacity; // 불투명도. (메시 꼴)
 	/** @private @type { number } */ #normalScale; // 노멀 맵의 xy 배. (메시 꼴)
+	/** @private @type { number } */ #shadowExtinction; // 그림자 꿰뚫음 계수. (1 / 월드 거리, 0 이면 끔)
 	/** @private @type { boolean } */ #isBaseColorTextureLinear; // 바탕색 텍스처가 선형으로 읽히는지. (서술로 지은 것, 메시 꼴이 감마 색 공간에서 풀지 가른다)
 	/** @private @type { boolean } */ #isEmissiveTextureLinear; // 빛남 텍스처가 선형으로 읽히는지.
 	/** @private @type { number } */ #textureByteCount; // 이 머티리얼이 지은 기본 슬롯 텍스처의 GPU 바이트 수. (밉맵 포함)
@@ -155,7 +156,7 @@ export class LitMaterial extends MaterialBase {
 	//==============================================================================
 	/**
 	 * @constructor
-	 * @param { object } [options] 재질 값. ({ name, baseColorFactor = [1, 1, 1] (선형), opacity = 1, metallicFactor = 0, roughnessFactor = 1, emissiveFactor = [0, 0, 0] (선형), normalScale = 1,
+	 * @param { object } [options] 재질 값. ({ name, baseColorFactor = [1, 1, 1] (선형), opacity = 1, metallicFactor = 0, roughnessFactor = 1, emissiveFactor = [0, 0, 0] (선형), normalScale = 1, shadowExtinction = 0,
 	 *   baseColorTexture, normalTexture, metallicRoughnessTexture (G 거칠기, B 금속), occlusionTexture (R), emissiveTexture, cullMode = CullMode.back, uniformChunk, surfaceChunk, lightChunk, vertexChunk })
 	 *   옛 생성자면 WebGL2RenderingContext 다. (유니폼을 넣을 셰이더 프로그램을 둘째로 받는다, 팩터는 모두 1, 면 버리기 off)
 	 * @param { ShaderProgram | null } [shaderProgram] 옛 생성자의 참조 셰이더 프로그램. (머티리얼 템플릿)
@@ -187,6 +188,7 @@ export class LitMaterial extends MaterialBase {
 		this.#isFallbackTextured = !isContextGiven;
 		this.#opacity = 1;
 		this.#normalScale = 1;
+		this.#shadowExtinction = 0;
 		this.#isBaseColorTextureLinear = false;
 		this.#isEmissiveTextureLinear = false;
 		this.#textureByteCount = 0;
@@ -221,6 +223,9 @@ export class LitMaterial extends MaterialBase {
 		}
 		if (options.normalScale !== undefined) {
 			this.setNormalScale(options.normalScale);
+		}
+		if (options.shadowExtinction !== undefined) {
+			this.setShadowExtinction(options.shadowExtinction);
 		}
 		if (options.baseColorTexture !== undefined) {
 			this.setBaseColorTexture(options.baseColorTexture);
@@ -733,6 +738,53 @@ export class LitMaterial extends MaterialBase {
 	}
 
 	//==============================================================================
+	// 그림자 꿰뚫음 설정. (해 그림자가 가린 것의 두께에 따라 옅어진다, 받는 몫은 exp(-계수 x 두께), 귀나 손가락처럼 얇은 곳의 그림자가 부드럽게 비친다)
+	// - 메시 꼴과 스킨 모형 렌더러(SkinnedModelRenderer, HumanSkinRenderer)가 모두 읽는다. 메시 꼴은 그리기 꼴의 shadowExtinction 이 0 보다 크면 그 값이 먼저다. 툰의 그리기 꼴 shadowExtinction 과 같은 셈이다.
+	// - 해 그림자의 거르기 셋과 캐릭터 칸에 걸리고, 점광과 스포트라이트 그림자에는 걸지 않는다. 품질 항목 shadowPenetration 이 거짓이면 값을 줘도 보통 그림자다.
+	// - 언리얼은 툰 프로필(shadow_extinction_coefficient), 유니티 HDRP 는 확산 프로필(Transmission)처럼 재질이 드는 값이라 재질에 둔다.
+	//==============================================================================
+	/**
+	 * @param { number } shadowExtinction 꿰뚫음 계수. (1 / 월드 거리, 0 이면 끔, 처음 0, 음수와 수가 아닌 값은 0)
+	 * @example <caption>얇은 곳이 비치는 피부 재질</caption>
+	 * import { LitMaterial } from "./vanilla.js";
+	 * const material = new LitMaterial({ name: "ear", baseColorFactor: [0.9, 0.65, 0.55] });
+	 * material.setShadowExtinction(40);
+	 * if (material.getShadowExtinction() !== 40) {
+	 * 	throw new Error("shadow extinction " + material.getShadowExtinction());
+	 * }
+	 */
+	setShadowExtinction(shadowExtinction) {
+		const safeShadowExtinction = typeof shadowExtinction === "number" && System.Number.isFinite(shadowExtinction) ? System.Math.max(0, shadowExtinction) : 0;
+		if (safeShadowExtinction === this.#shadowExtinction) {
+			return;
+		}
+		this.#shadowExtinction = safeShadowExtinction;
+		this.markChanged();
+	}
+
+	//==============================================================================
+	// 그림자 꿰뚫음 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 꿰뚫음 계수. (1 / 월드 거리, 0 이면 끔)
+	 */
+	getShadowExtinction() {
+		return this.#shadowExtinction;
+	}
+
+	//==============================================================================
+	// 메시 꼴 그리기의 그림자 꿰뚫음 계수.
+	//==============================================================================
+	/**
+	 * @override
+	 * @returns { number } 계수.
+	 * @private
+	 */
+	readMeshShadowExtinction() {
+		return this.#shadowExtinction;
+	}
+
+	//==============================================================================
 	// 바탕색 텍스처 설정. (null 이면 뺀다, 넣은 텍스처는 넣은 쪽 것이라 destroy 가 지우지 않는다)
 	// - 메시 꼴은 렌더러의 createTexture(..., { isColorData: true }) 로 지은 텍스처를 받는다. (색 공간이 감마면 셰이더가, 선형이면 GPU 가 선형으로 푼다)
 	// - 스킨 모형 렌더러는 읽은 값을 그대로 선형으로 본다. (createFromDescription 이 지은 텍스처처럼 SRGB8_ALPHA8 로 올린 것을 준다)
@@ -918,6 +970,7 @@ export class LitMaterial extends MaterialBase {
 		material.#isFallbackTextured = this.#isFallbackTextured;
 		material.#opacity = this.#opacity;
 		material.#normalScale = this.#normalScale;
+		material.#shadowExtinction = this.#shadowExtinction;
 		material.#isBaseColorTextureLinear = this.#isBaseColorTextureLinear;
 		material.#isEmissiveTextureLinear = this.#isEmissiveTextureLinear;
 		material.#textureByteCount = 0;
