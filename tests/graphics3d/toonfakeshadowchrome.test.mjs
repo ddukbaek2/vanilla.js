@@ -240,10 +240,11 @@ try {
 		// 머티리얼 정점 조각.
 		const swayMaterial = renderer.createMaterial({ name: "sway", vertexChunk: "void applyVertex(inout ToonVertex vertex) { vertex.localPosition.y -= 0.25; }" });
 		output.chunkDifference = measure(drawShadowOf({ material: swayMaterial }), liftedPixels).count;
-		// 셰이더를 든 재질. (정점 조각과 cullMode 만 본다, 디졸브와 알파 시험은 몸처럼 걸리지 않는다)
+		// 셰이더를 든 재질. (정점 조각과 cullMode 와 디졸브만 본다, 알파 시험은 걸리지 않는다)
 		const litMaterial = new LitMaterial({ name: "swayLit", vertexChunk: "void applyVertex(inout ToonVertex vertex) { vertex.localPosition.y -= 0.25; }" });
-		const litOptions = Object.assign({ material: litMaterial, alphaCutoff: 0.5, baseColorTexture: cutTexture }, dissolve(0.8));
+		const litOptions = { material: litMaterial, alphaCutoff: 0.5, baseColorTexture: cutTexture };
 		output.litDifference = measure(drawShadowOf(litOptions), liftedPixels).count;
+		output.litDissolveDifference = measure(drawShadowOf(Object.assign({ material: new LitMaterial({ name: "plainLit" }) }, dissolve(0.15))), drawShadowOf(dissolve(0.15))).count;
 		litMaterial.setCullMode(CullMode.front);
 		output.litFrontCount = measure(drawShadowOf(litOptions)).count;
 		output.litFrontMirroredDifference = measure(drawShadowOf(Object.assign({ isMirrored: true }, litOptions)), liftedPixels).count;
@@ -398,7 +399,8 @@ checkEqual(result.dissolve[2].count, 0, "디졸브 0.8 은 보이는 자리가 �
 checkNear(result.lodFade.count, 1920, 100, "LOD 교차 페이드 0.5 는 반");
 checkNear(result.instanced.count, 1920, 200, "인스턴스 둘의 그림자");
 checkNear([result.instanced.left, result.instanced.right], [80, 239], 1, "인스턴스 둘의 양 끝");
-checkEqual(result.litDifference + "/" + result.litFrontCount + "/" + result.litFrontMirroredDifference, "0/0/0", "셰이더를 든 재질은 정점 조각과 면 버리기만 걸림");
+checkEqual(result.litDifference + "/" + result.litFrontCount + "/" + result.litFrontMirroredDifference, "0/0/0", "셰이더를 든 재질은 정점 조각과 면 버리기가 걸리고 알파 시험은 걸리지 않음");
+checkEqual(result.litDissolveDifference, 0, "셰이더를 든 재질의 디졸브는 툰과 같은 자리가 녹음");
 checkNear(result.relativeDifference, 0, 200, "카메라 상대 렌더링으로 먼 월드에 옮긴 장면이 같음");
 // 6. 그리기 줄.
 checkEqual(result.queueDifference, 0, "먼저 담아도 불투명한 것 뒤에 그려 같은 화면");

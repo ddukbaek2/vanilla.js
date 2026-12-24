@@ -1,5 +1,5 @@
 //==============================================================================
-// 툰 디졸브. (안쪽용, 녹아 사라지거나 나타나는 그리기의 셰이더 조각과 유니폼 값, 몸, 바깥선 껍데기, 그림자 깊이, 선의 판 네 프로그램이 같은 글과 같은 값을 쓴다)
+// 툰 디졸브. (안쪽용, 녹아 사라지거나 나타나는 그리기의 셰이더 조각과 유니폼 값, 몸, 바깥선 껍데기, 그림자 깊이, 선의 판 네 프로그램이 같은 글과 같은 값을 쓴다, 메시 꼴 Lit 과 Unlit 의 몸과 그림자 깊이도 같다)
 // - 디졸브 값 v 는 그리기 꼴 dissolveMode 대로 읽는다. mask 는 컨트롤 텍스처 A, uv 는 dot(uv - 원점, 방향) / dot(방향, 방향), position 은 모형 자리로 같은 셈이다.
 //   여기에 (값 잡음 - 0.5) x 잡음 세기를 더한다. 잡음 자리는 mask 와 uv 면 그 텍스처 좌표, position 이면 모형 자리에 잡음 배를 곱한 것이다.
 // - 남김 k = smoothstep(진행 - 부드러움, 진행 + 부드러움, v). 불투명한 그리기와 그림자 깊이, 선의 판은 k < 0.5 면 버리고, 비치는 그리기의 몸과 바깥선은 불투명도에 k 를 곱한다. (k 가 0 인 화소는 버린다, 깊이 먼저 그리기가 녹은 자리에 깊이를 남기지 않게)
@@ -153,7 +153,19 @@ function readFiniteNumbers(list, count, defaultList) {
 }
 
 //==============================================================================
-// 디졸브 모드 번호. (끔 0, 마스크 1, 텍스처 좌표 2, 모형 자리 3, 셰이더를 든 재질(LitMaterial, UnlitMaterial)의 그리기는 툰이 아니라 0)
+// 디졸브를 받는 재질인지. (툰 재질과 재질 없는 그리기는 늘, 셰이더를 든 재질은 그 셰이더가 재질 키워드 dissolve 를 갖췄을 때, LitMaterial 과 UnlitMaterial 이 갖췄다)
+//==============================================================================
+/**
+ * @param { MaterialBase | null | undefined } material - 재질.
+ * @returns { boolean } 받으면 true.
+ */
+export function isDissolvableMaterial(material) {
+	const shader = material !== undefined && material !== null ? material.getShader() : null;
+	return shader === null || shader.readMaterialKeywordBit("dissolve") !== 0;
+}
+
+//==============================================================================
+// 디졸브 모드 번호. (끔 0, 마스크 1, 텍스처 좌표 2, 모형 자리 3, 디졸브를 갖추지 않은 셰이더의 재질이면 0)
 //==============================================================================
 /**
  * @param { object } options - 그리기 꼴.
@@ -161,11 +173,7 @@ function readFiniteNumbers(list, count, defaultList) {
  */
 export function readDissolveModeIndex(options) {
 	const dissolveMode = options.dissolveMode;
-	if (dissolveMode === undefined || dissolveMode === null || dissolveMode === ToonDissolveMode.none) {
-		return 0;
-	}
-	const material = options.material;
-	if (material !== undefined && material !== null && material.getShader() !== null) {
+	if (dissolveMode === undefined || dissolveMode === null || dissolveMode === ToonDissolveMode.none || !isDissolvableMaterial(options.material)) {
 		return 0;
 	}
 	switch (dissolveMode) {

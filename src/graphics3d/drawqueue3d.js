@@ -9,7 +9,7 @@ import { writeInstanceBufferSphere, isAmbientOcclusionColorUsed, isSameBatchStat
 import { readItemRenderQueue } from "./materialbase.js";
 import { findDrawableOptions, writeSkinnedDrawOptions } from "./skinnedmodelmesh.js";
 import { ShadowUpdateMode } from "./shadowmap.js";
-import { DISSOLVE_SHAPE_FLOAT_COUNT, readDissolveMaskTexture, writeDissolveShapeValues } from "./toon/toondissolve.js";
+import { DISSOLVE_SHAPE_FLOAT_COUNT, isDissolvableMaterial, readDissolveMaskTexture, writeDissolveShapeValues } from "./toon/toondissolve.js";
 import { ShaderPass } from "./shader.js";
 import { COMPARE_FUNCTION_LESS_EQUAL_INDEX, readCompareFunctionIndex } from "./stencilstate.js";
 import { readDrawReflector } from "./screenreflection.js";
@@ -991,21 +991,21 @@ export class DrawQueue3D {
 				const isLodFaded = state[DRAW_STATE_LOD_FADE] < 1;
 				// 셰이더를 든 재질(LitMaterial, UnlitMaterial)은 렌더러가 담은 것에서 요청을 짓는다. (툰 몸 갈래와 상관없다)
 				const isMeshMaterial = material !== null && material.getShader() !== null;
+				// 디졸브를 넣은 것과 뺀 것. (dissolveMode 를 준 것이나 짝을 지으라고 한 때만 둘, 아니면 뺀 것 하나)
+				const dissolveStateCount = (isDissolvePaired && isDissolvableMaterial(material)) || state[DRAW_STATE_DISSOLVE_MODE] !== 0 ? 2 : 1;
 				// 가짜 그림자는 제 프로그램만 쓴다. (모프 타깃이 있으면 넣은 것과 뺀 것, 디졸브도 켤 수 있으면 둘 다)
 				if (state[DRAW_STATE_IS_FAKE_SHADOW]) {
 					const shadowVariant = readFakeShadowVariant(state) & ~DEPTH_VARIANT_DISSOLVE;
 					for (const isMorphed of hasMorphTargets ? [false, true] : [false]) {
-						for (const dissolveVariant of !isMeshMaterial && (isDissolvePaired || state[DRAW_STATE_DISSOLVE_MODE] !== 0) ? [0, DEPTH_VARIANT_DISSOLVE] : [0]) {
+						for (const dissolveVariant of dissolveStateCount === 2 ? [0, DEPTH_VARIANT_DISSOLVE] : [0]) {
 							fakeShadowRequestList.push({ material: material, instanceLayout: instanceLayout, isMorphed: isMorphed, isLodFaded: isLodFaded, shadowVariant: shadowVariant | dissolveVariant });
 						}
 					}
 					continue;
 				}
-				if (isMeshMaterial) {
-					meshItemList.push(item);
+				for (let dissolveState = 0; dissolveState < dissolveStateCount && isMeshMaterial; ++dissolveState) {
+					meshItemList.push({ item: item, isDissolved: dissolveState === 1 });
 				}
-				// 디졸브를 넣은 것과 뺀 것. (dissolveMode 를 준 것이나 짝을 지으라고 한 때만 둘, 아니면 뺀 것 하나)
-				const dissolveStateCount = !isMeshMaterial && (isDissolvePaired || state[DRAW_STATE_DISSOLVE_MODE] !== 0) ? 2 : 1;
 				const hasOutline = state[DRAW_STATE_HAS_OUTLINE] && mesh.outlineVertexArray !== null;
 				for (let variantState = 0; variantState < 2 * dissolveStateCount && !isMeshMaterial; ++variantState) {
 					const isMorphed = variantState % 2 === 1;

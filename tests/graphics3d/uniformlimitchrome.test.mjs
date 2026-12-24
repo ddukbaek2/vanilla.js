@@ -272,7 +272,7 @@ try {
 		const meshProgramStart = programList.length;
 		for (const shaderName of ["vanilla/litMesh", "vanilla/unlit"]) {
 			const shader = ShaderLibrary.find(shaderName);
-			const materialKeywordMask = shader.readMaterialKeywordMask(shader.getMaterialKeywordList()); // 낱말에 적어야 켜지는 것까지 모두. (꼭짓점 색, 알파 무시, 선형으로 옮길 텍스처)
+			const materialKeywordMask = shader.readMaterialKeywordMask(shader.getMaterialKeywordList()); // 낱말에 적어야 켜지는 것까지 모두. (꼭짓점 색, 알파 무시, 선형으로 옮길 텍스처, 디졸브)
 			for (const disabledKeyword of [null, "softShadow", "shadowCompare"]) {
 				const sceneKeywordMask = shader.readSceneKeywordMask(shader.getSceneKeywordList().filter((keyword) => keyword !== disabledKeyword));
 				for (const request of [{}, { isMorphed: true }, { instanceLayout: instanceLayout }, { isMorphed: true, isLodFaded: true, isAmbientOcclusion: true }, { indirectMode: "lightProbe" }, { materialKeywordMask: materialKeywordMask, isMorphed: true, isLodFaded: true, isAmbientOcclusion: true, colorSpace: "linear" }]) {
@@ -374,7 +374,7 @@ check(result.samplerCheck.mismatch.length === 0, "머티리얼 텍스처가 없�
 check(result.samplerCheck.skipped > 0 && solidSamplerCheckCount === result.samplerCheck.built, "머티리얼 텍스처 8 개를 쓰면 한도를 넘는 조합이 있고 짓지 않음 (지음 " + result.samplerCheck.built + ", 넘어 안 지음 " + result.samplerCheck.skipped + ")");
 check(jointProgramCount >= 40, "뼈 행렬 블록(JointBlock)을 쓰는 프로그램 수 (" + jointProgramCount + ")");
 check(result.meshProgramCount === 36, "셰이더를 든 재질의 메시 꼴 프로그램 36 개 (" + result.meshProgramCount + ")");
-check(result.worstMeshSamplers === 15, "모두 켠 메시 꼴 Lit 의 조각 샘플러 15 개 (텍스처 8, 해 그림자, 점광 그림자, 모서리 어둠, 환경 반사, 반사 프로브, 라이트맵 둘, " + result.worstMeshSamplers + ")");
+check(result.worstMeshSamplers === 16, "모두 켠 메시 꼴 Lit 의 조각 샘플러 16 개 (텍스처 8, 디졸브 마스크, 해 그림자, 점광 그림자, 모서리 어둠, 환경 반사, 반사 프로브, 라이트맵 둘, " + result.worstMeshSamplers + ")");
 check(result.litSkinnedProgramCount === 3, "빛을 더한 스킨 모형 변형 3 개 (그림자 거르기 셋, " + result.litSkinnedProgramCount + ")");
 check(result.regionSkinnedProgramCount === 6, "캐릭터 칸과 그림자 꿰뚫음을 받는 스킨 모형과 사람 피부 변형 6 개 (" + result.regionSkinnedProgramCount + ")");
 let worstVertexSamplers = 0;

@@ -9,7 +9,8 @@ import { ATTRIBUTE_LOCATIONS_3D } from "./renderer3d.js";
 import { IndirectMode, Shader, ShaderLibrary, ShaderPass } from "./shader.js";
 import { SHADOW_PCSS_GLSL } from "./shadowmap.js";
 import { CHARACTER_SHADOW_VERTEX_BODY_ANCHOR, CHARACTER_SHADOW_VERTEX_BODY_GLSL, CHARACTER_SHADOW_VERTEX_HEAD_ANCHOR, CHARACTER_SHADOW_VERTEX_HEAD_GLSL, SHADOW_REGION_GLSL } from "./shadowregion.js";
-import { AMBIENT_OCCLUSION_CHUNK, AMBIENT_OCCLUSION_COLOR_GLSL, COLOR_SPACE_CHUNK, DEFAULT_VERTEX_CHUNK, DEPTH_FRAGMENT_SHADER, DEPTH_VERTEX_BODY, FRAME_BLOCK_CHUNK, insertLodFadeDither, MORPH_VERTEX_STRUCT_CHUNK, SOLID_VERTEX_BODY, SUN_SHADOW_CHUNK, TOON_MORPH_GLSL, VERTEX_COMMON_CHUNK, VERTEX_HEAD_CHUNK, VERTEX_STRUCT_CHUNK, VIEW_DIRECTION_CHUNK } from "./toon/toonrenderer.js";
+import { DISSOLVE_FRAGMENT_GLSL, DISSOLVE_SAMPLER_GLSL } from "./toon/toondissolve.js";
+import { AMBIENT_OCCLUSION_CHUNK, AMBIENT_OCCLUSION_COLOR_GLSL, COLOR_SPACE_CHUNK, DEFAULT_VERTEX_CHUNK, DEPTH_FRAGMENT_SHADER, DEPTH_VERTEX_BODY, FRAME_BLOCK_CHUNK, insertLodFadeDither, MORPH_VERTEX_STRUCT_CHUNK, SOLID_VERTEX_BODY, SUN_SHADOW_CHUNK, TOON_DISSOLVE_VERTEX_GLSL, TOON_MORPH_GLSL, VERTEX_COMMON_CHUNK, VERTEX_HEAD_CHUNK, VERTEX_STRUCT_CHUNK, VIEW_DIRECTION_CHUNK } from "./toon/toonrenderer.js";
 
 
 //==============================================================================
@@ -36,9 +37,9 @@ import { AMBIENT_OCCLUSION_CHUNK, AMBIENT_OCCLUSION_COLOR_GLSL, COLOR_SPACE_CHUN
 // 전역 상수 목록.
 //==============================================================================
 // 재질 키워드 → 정의 이름. (차례가 소스의 정의 차례)
-const LIT_MATERIAL_KEYWORD_LIST = ["baseTexture", "metallicRoughnessTexture", "normalMap", "occlusionTexture", "emissiveTexture", "glossinessTexture", "specularTexture", "opacityTexture", "alphaTest", "encodedColorTexture", "vertexColor", "opaqueAlpha"];
-const UNLIT_MATERIAL_KEYWORD_LIST = ["baseTexture", "alphaTest", "vertexColor"];
-const EXPLICIT_MATERIAL_KEYWORD_LIST = ["encodedColorTexture", "vertexColor", "opaqueAlpha"]; // 재질 낱말에 그 비트를 적었을 때만 켜는 키워드. (모두 켬을 뜻하는 -1 은 켜지 않는다)
+const LIT_MATERIAL_KEYWORD_LIST = ["baseTexture", "metallicRoughnessTexture", "normalMap", "occlusionTexture", "emissiveTexture", "glossinessTexture", "specularTexture", "opacityTexture", "alphaTest", "encodedColorTexture", "vertexColor", "opaqueAlpha", "dissolve"];
+const UNLIT_MATERIAL_KEYWORD_LIST = ["baseTexture", "alphaTest", "vertexColor", "dissolve"];
+const EXPLICIT_MATERIAL_KEYWORD_LIST = ["encodedColorTexture", "vertexColor", "opaqueAlpha", "dissolve"]; // 재질 낱말에 그 비트를 적었을 때만 켜는 키워드. (모두 켬을 뜻하는 -1 은 켜지 않는다)
 const LIT_SCENE_KEYWORD_LIST = ["shadow", "softShadow", "shadowCompare", "pointLights", "localShadow", "fillLight", "fog", "environmentReflection", "reflectionProbe", "reflectionProbeBlending", "reflectionProbeBoxProjection", "lightmap", "lightmapDirection", "lightmapBicubic", "characterShadow", "shadowExtinction", "ambientOcclusionColor", "reflectionShare"];
 const LIT_EXPLICIT_KEYWORD_LIST = ["environmentReflection", "reflectionProbe", "reflectionProbeBlending", "reflectionProbeBoxProjection", "lightmap", "lightmapDirection", "lightmapBicubic", "characterShadow", "shadowExtinction", "ambientOcclusionColor", "reflectionShare"]; // 장면 낱말에 그 비트를 적었을 때만 켜는 키워드. (-1 은 켜지 않는다)
 const UNLIT_SCENE_KEYWORD_LIST = ["fog"];
@@ -55,6 +56,7 @@ const KEYWORD_DEFINE_TABLE = {
 	encodedColorTexture: "MESH_ENCODED_COLOR_TEXTURE",
 	vertexColor: "MESH_VERTEX_COLOR",
 	opaqueAlpha: "MESH_OPAQUE_ALPHA",
+	dissolve: "MESH_DISSOLVE",
 	shadow: "MESH_SHADOW",
 	softShadow: "MESH_SOFT_SHADOW",
 	shadowCompare: "MESH_SHADOW_COMPARE",
@@ -91,9 +93,11 @@ const LIT_SAMPLER_LIST = [
 	{ name: REFLECTION_PROBE_SAMPLER_NAME, keyword: "reflectionProbe", requires: null },
 	{ name: LIGHTMAP_SAMPLER_NAME, keyword: "lightmap", requires: null },
 	{ name: LIGHTMAP_DIRECTION_SAMPLER_NAME, keyword: "lightmapDirection", requires: "lightmap" },
+	{ name: "controlTexture", keyword: "dissolve", requires: null }, // 디졸브 마스크. (컨트롤 텍스처 A, 모드는 유니폼이라 마스크가 아니어도 선언된다)
 ];
 const UNLIT_SAMPLER_LIST = [
 	{ name: "baseColorTexture", keyword: "baseTexture", requires: null },
+	{ name: "controlTexture", keyword: "dissolve", requires: null }, // 디졸브 마스크. (컨트롤 텍스처 A, 모드는 유니폼이라 마스크가 아니어도 선언된다)
 ];
 
 // 재질 블록. (바인딩 MATERIAL_BLOCK_BINDING, 툰 재질 블록과 같은 버퍼 꼴이라 그리기 꼴이 정하는 칸(틴트, 빛남, UV 옮김, 틴트 섞기, 알파, 색 배, 소프트 엣지, 알파 시험, 미리 곱한 출력)은 같은 자리다)
@@ -255,6 +259,19 @@ const VERTEX_COLOR_SURFACE_GLSL = "surface.baseColor = surfaceColor * ";
 
 // 바탕색 텍스처의 알파를 읽지 않는 글. (재질 키워드 opaqueAlpha, 모형 파일이 불투명으로 정한 재질)
 const OPAQUE_ALPHA_ANCHOR = "	surface.alpha *= baseColorTexel.a;\n";
+
+// 디졸브를 받는 글. (재질 키워드 dissolve, 툰 몸과 같은 조각 toondissolve.js, 그리기 꼴이 디졸브를 켠 그리기만 렌더러가 켠다)
+// - 차례는 툰 몸과 같다. 알파 시험은 디졸브를 곱하기 앞의 불투명도로 보고, 경계 색은 틴트 뒤에 바탕색에 섞고 빛남에 더한다.
+const DISSOLVE_SURFACE_ANCHOR = "	surface.baseColor = tintAmount < 0.0 ? surface.baseColor * tintLinear : mix(surface.baseColor, tintLinear, tintAmount);\n";
+const DISSOLVE_SURFACE_GLSL = `	float dissolveValue = readDissolveValue();
+	surface.alpha *= applyDissolve(dissolveValue);
+	float dissolveEdge = readDissolveEdge(dissolveValue);
+	vec3 dissolveEdgeColor = toLinear(dissolveColor.rgb);
+	surface.baseColor = mix(surface.baseColor, dissolveEdgeColor, dissolveEdge);
+	surface.emission += dissolveEdgeColor * (dissolveColor.a * dissolveEdge);
+`;
+const DISSOLVE_DEPTH_ANCHOR = "void main() {\n";
+const DISSOLVE_DEPTH_GLSL = DISSOLVE_SAMPLER_GLSL + DISSOLVE_FRAGMENT_GLSL + "void main() {\n	applyDissolve(readDissolveValue());\n";
 
 // Lit 의 빛. (장면 빛의 단위는 툰과 같다: 빛 꼴이 ÷π(energyNormalized)가 아니면 색에 π 를 곱해 확산이 바탕색 x 색 x N.L 이 되게 한다)
 // - 해 그림자와 모서리 어둠은 툰 몸과 같은 글과 같은 뜻이다. 모서리 어둠은 간접광에, 그 직접 빛 몫은 직접 빛에 곱한다.
@@ -482,8 +499,9 @@ function composeMeshShaderSources(request, shader, isLit) {
 	const instanceLayout = request.instanceLayout;
 	const colorSpace = request.colorSpace !== undefined ? request.colorSpace : readEngineColorSpace();
 	const vertexChunk = material !== null && material.getVertexChunk() !== "" ? material.getVertexChunk() : DEFAULT_VERTEX_CHUNK;
-	// 값 그대로 올린 색 텍스처의 풀기, 꼭짓점 색, 알파 읽지 않기는 재질 낱말에 그 비트가 있을 때만 켠다. (모두 켬을 뜻하는 -1 은 켜지 않는다)
-	const [isEncodedColorTexture, isVertexColor, isOpaqueAlpha] = EXPLICIT_MATERIAL_KEYWORD_LIST.map((name) => request.materialKeywordMask >= 0 && (request.materialKeywordMask & shader.readMaterialKeywordBit(name)) !== 0);
+	// 값 그대로 올린 색 텍스처의 풀기, 꼭짓점 색, 알파 읽지 않기, 디졸브는 재질 낱말에 그 비트가 있을 때만 켠다. (모두 켬을 뜻하는 -1 은 켜지 않는다)
+	const explicitMaterialKeywords = EXPLICIT_MATERIAL_KEYWORD_LIST.map((name) => request.materialKeywordMask >= 0 && (request.materialKeywordMask & shader.readMaterialKeywordBit(name)) !== 0);
+	const [isEncodedColorTexture, isVertexColor, isOpaqueAlpha, isDissolved] = explicitMaterialKeywords;
 	const vertexHeadChunk = isVertexColor ? replaceShaderAnchor(VERTEX_HEAD_CHUNK, VERTEX_COLOR_HEAD_ANCHOR, VERTEX_COLOR_HEAD_GLSL) : VERTEX_HEAD_CHUNK;
 	let vertexStructChunk = request.isMorphed ? MORPH_VERTEX_STRUCT_CHUNK : VERTEX_STRUCT_CHUNK;
 	if (isVertexColor) {
@@ -509,7 +527,7 @@ function composeMeshShaderSources(request, shader, isLit) {
 		}
 		return isEnabled;
 	});
-	disabledKeywordList.push(...EXPLICIT_MATERIAL_KEYWORD_LIST.filter((name, index) => ![isEncodedColorTexture, isVertexColor, isOpaqueAlpha][index]));
+	disabledKeywordList.push(...EXPLICIT_MATERIAL_KEYWORD_LIST.filter((name, index) => !explicitMaterialKeywords[index]));
 	let surfaceReadChunk = isEncodedColorTexture ? replaceShaderAnchor(SURFACE_CHUNK, ENCODED_COLOR_TEXEL_ANCHOR, ENCODED_COLOR_TEXEL_GLSL) : SURFACE_CHUNK;
 	surfaceReadChunk = isVertexColor ? replaceShaderAnchor(surfaceReadChunk, VERTEX_COLOR_SURFACE_ANCHOR, VERTEX_COLOR_SURFACE_GLSL) : surfaceReadChunk;
 	surfaceReadChunk = isOpaqueAlpha ? replaceShaderAnchor(surfaceReadChunk, OPAQUE_ALPHA_ANCHOR, "") : surfaceReadChunk;
@@ -517,28 +535,32 @@ function composeMeshShaderSources(request, shader, isLit) {
 	const isLightProbe = isLit && !isLightmap && request.indirectMode === IndirectMode.lightProbe;
 	const probeFeatures = isReflectionProbe || isLightProbe || isLightmap ? { isLightProbe: isLightProbe, isReflectionProbe: isReflectionProbe, isBlending: isBlending, isLightmap: isLightmap, isLightmapDirectional: isLightmapDirectional, isLightmapBicubic: isLightmapBicubic } : null;
 	const defineList = shader.getMaterialKeywordList().concat(shader.getSceneKeywordList()).filter((name) => !disabledKeywordList.includes(name)).map((name) => `#define ${KEYWORD_DEFINE_TABLE[name]}\n`);
+	// 디졸브: 정점 셰이더는 모형의 처음 자리와 텍스처 좌표를 넘기고, 그림자 깊이는 녹은 자리를 버린다. (툰과 같은 글)
+	const readVertexBody = (body) => isDissolved ? replaceShaderAnchor(body, TOON_DISSOLVE_VERTEX_GLSL.anchor, TOON_DISSOLVE_VERTEX_GLSL.text) : body;
+	const readDepthFragment = (body) => readFragment(isDissolved ? replaceShaderAnchor(body, DISSOLVE_DEPTH_ANCHOR, DISSOLVE_DEPTH_GLSL) : body);
 	if (request.pass === ShaderPass.shadowCaster) {
 		if (!request.isAlphaTested) {
-			return { vertexShader: addColorSpaceDefine(vertexHead + DEPTH_VERTEX_BODY, colorSpace), fragmentShader: readFragment(DEPTH_FRAGMENT_SHADER), attributeLocationTable: attributeLocationTable };
+			return { vertexShader: addColorSpaceDefine(vertexHead + readVertexBody(DEPTH_VERTEX_BODY), colorSpace), fragmentShader: readDepthFragment(DEPTH_FRAGMENT_SHADER), attributeLocationTable: attributeLocationTable };
 		}
 		const depthDefines = defineList.filter((define) => define.includes("MESH_BASE_TEXTURE") || define.includes("MESH_OPACITY_TEXTURE")).join("");
-		return { vertexShader: addColorSpaceDefine(vertexHead + DEPTH_ALPHA_TEST_VERTEX_BODY, colorSpace), fragmentShader: readFragment("#version 300 es\n" + depthDefines + DEPTH_ALPHA_TEST_FRAGMENT_CHUNK), attributeLocationTable: attributeLocationTable };
+		return { vertexShader: addColorSpaceDefine(vertexHead + readVertexBody(DEPTH_ALPHA_TEST_VERTEX_BODY), colorSpace), fragmentShader: readDepthFragment("#version 300 es\n" + depthDefines + DEPTH_ALPHA_TEST_FRAGMENT_CHUNK), attributeLocationTable: attributeLocationTable };
 	}
 	const uniformChunk = material !== null ? material.getUniformChunk() : "";
 	const surfaceChunk = material !== null && material.getSurfaceChunk() !== "" ? material.getSurfaceChunk() : DEFAULT_SURFACE_CHUNK;
 	let fragmentShader = "#version 300 es\n" + (request.isAmbientOcclusion && isLit ? "#define TOON_AMBIENT_OCCLUSION\n" : "") + defineList.join("") + "precision highp float;\nprecision highp sampler2DShadow;\n";
 	fragmentShader += FRAME_BLOCK_CHUNK + FRAGMENT_INPUT_CHUNK + MATERIAL_BLOCK_CHUNK + MATERIAL_TEXTURE_CHUNK + COLOR_SPACE_CHUNK + VIEW_DIRECTION_CHUNK + SURFACE_LIGHT_GLSL;
+	const mainHeadChunk = isDissolved ? DISSOLVE_SAMPLER_GLSL + DISSOLVE_FRAGMENT_GLSL + replaceShaderAnchor(FRAGMENT_MAIN_HEAD_CHUNK, DISSOLVE_SURFACE_ANCHOR, DISSOLVE_SURFACE_ANCHOR + DISSOLVE_SURFACE_GLSL) : FRAGMENT_MAIN_HEAD_CHUNK;
 	if (isLit) {
 		const lightChunk = material !== null && material.getLightChunk() !== "" ? material.getLightChunk() : DEFAULT_LIGHT_CHUNK;
 		const plainLightingChunk = readLitLightingChunk(isHarmonics, isReflection, probeFeatures);
 		const lightingChunk = isOcclusionColor ? insertLitOcclusionColor(plainLightingChunk) : plainLightingChunk;
 		fragmentShader += TANGENT_NORMAL_GLSL + (isShadowExtinction ? replaceShaderAnchor(LIT_UNIFORM_CHUNK, "uniform sampler2DShadow shadowTexture;\n", "uniform highp sampler2D shadowTexture;\n") : LIT_UNIFORM_CHUNK) + "#ifdef MESH_SHADOW\n" + (isCharacterShadow || isShadowExtinction ? SHADOW_REGION_GLSL : SUN_SHADOW_CHUNK) + "#endif\n" + AMBIENT_OCCLUSION_CHUNK + (isOcclusionColor ? AMBIENT_OCCLUSION_COLOR_GLSL : "") + (isReflectionShare ? replaceShaderAnchor(LIT_MODEL_GLSL, LIT_REFLECTED_LIGHT_ANCHOR, LIT_REFLECTED_LIGHT_GLSL) : LIT_MODEL_GLSL) + ADDITIONAL_LIGHTING_GLSL + lightingChunk;
-		fragmentShader += uniformChunk + surfaceReadChunk + surfaceChunk + lightChunk + FRAGMENT_MAIN_HEAD_CHUNK + LIT_MAIN_CHUNK + (isReflectionShare ? readReflectionShareTail(!isHarmonics && !isReflection && probeFeatures === null) : FRAGMENT_MAIN_TAIL_CHUNK);
+		fragmentShader += uniformChunk + surfaceReadChunk + surfaceChunk + lightChunk + mainHeadChunk + LIT_MAIN_CHUNK + (isReflectionShare ? readReflectionShareTail(!isHarmonics && !isReflection && probeFeatures === null) : FRAGMENT_MAIN_TAIL_CHUNK);
 	}
 	else {
-		fragmentShader += uniformChunk + surfaceReadChunk + surfaceChunk + FRAGMENT_MAIN_HEAD_CHUNK + UNLIT_MAIN_CHUNK + FRAGMENT_MAIN_TAIL_CHUNK;
+		fragmentShader += uniformChunk + surfaceReadChunk + surfaceChunk + mainHeadChunk + UNLIT_MAIN_CHUNK + FRAGMENT_MAIN_TAIL_CHUNK;
 	}
-	const solidVertexBody = isVertexColor ? COLOR_SPACE_CHUNK + replaceShaderAnchor(SOLID_VERTEX_BODY, VERTEX_COLOR_OUTPUT_ANCHOR, VERTEX_COLOR_OUTPUT_GLSL) : SOLID_VERTEX_BODY;
+	const solidVertexBody = readVertexBody(isVertexColor ? COLOR_SPACE_CHUNK + replaceShaderAnchor(SOLID_VERTEX_BODY, VERTEX_COLOR_OUTPUT_ANCHOR, VERTEX_COLOR_OUTPUT_GLSL) : SOLID_VERTEX_BODY);
 	const vertexBody = isCharacterShadow ? replaceShaderAnchor(replaceShaderAnchor(solidVertexBody, CHARACTER_SHADOW_VERTEX_HEAD_ANCHOR, CHARACTER_SHADOW_VERTEX_HEAD_GLSL), CHARACTER_SHADOW_VERTEX_BODY_ANCHOR, CHARACTER_SHADOW_VERTEX_BODY_GLSL) : solidVertexBody;
 	return { vertexShader: addColorSpaceDefine(vertexHead + vertexBody, colorSpace), fragmentShader: readFragment(fragmentShader), attributeLocationTable: attributeLocationTable };
 }

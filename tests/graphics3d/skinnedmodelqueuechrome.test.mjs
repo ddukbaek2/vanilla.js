@@ -5,6 +5,7 @@
 //   그래서 보통 모형이 받는 것을 스킨 모형도 받는다. 갈래를 끈 화면과 다른 화소 수로 그 갈래가 정말 걸렸는지도 본다.
 //   갈래: 재질 셋(파일의 Lit, Unlit, 툰), 드로어블마다의 재질(번호, 이름), 면 버리기, 비침과 더하기, 알파 문턱과 그 그림자, 디졸브, LOD 페이드, 안개, 라이트맵, 라이트 프로브, 환경광과 환경 반사, 반사 프로브,
 //   해 그림자(PCF, PCSS), 점광과 그 그림자, 캐릭터 그림자 칸, 그림자 꿰뚫음, 스텐실, 카메라 상대, 틴트와 빛남과 색 배와 UV 옮김, 재질 셰이더 조각, 모프, 화면 공간 바깥선, 모서리 어둠, 깊이 림, HDR 후처리, 가짜 그림자.
+// - 기능끼리 같이: 거울 바닥 위에서 화면 공간 반사, 깊이 림, 모서리 어둠, 화면 공간 바깥선, 캐릭터 그림자, 디졸브를 함께 켜도 저마다 걸리고, 모두 녹으면 몸, 비친 모습, 선, 어둠, 그림자가 하나도 남지 않는다.
 // - 색 공간: 파일의 sRGB 188 회색이 바탕빛 1 에서 감마와 선형 색 공간 모두 188 로 나온다.
 // - 선 번호: 주지 않으면 드로어블이 한 번호를 같이 쓰고, 드로어블마다 주면 갈린다. 프로브: 주지 않으면 드로어블이 모두 모형 전체의 가운데에서 고른다.
 // - 바로 그리기: drawSkinnedModel 의 화면이 줄에 담아 그린 화면과 같고, 그림자 패스에서 비치는 드로어블과 드리우지 않는 재질을 건너뛴다.
@@ -211,10 +212,10 @@ try {
 			const bakedMeshList = scene.bakedMeshList !== undefined ? scene.bakedMeshList : stage.bakedMeshList;
 			const matrix = scene.modelMatrix !== undefined ? scene.modelMatrix : modelMatrix;
 			queue.addMesh(stage.floorMesh, scene.floorMatrix !== undefined ? scene.floorMatrix : Matrix4.createIdentity(), Object.assign({ lineId: 1 }, scene.floorOptions));
-			if (isSkinned) {
+			if (isSkinned && scene.isModelHidden !== true) {
 				queue.addSkinnedModel(drawnModel, matrix, options, drawableOptionsList);
 			}
-			else {
+			else if (scene.isModelHidden !== true) {
 				const boundingSphere = drawnModel.getBoundingSphere();
 				const center = matrix.transformPoint(...boundingSphere.center);
 				drawnModel.getDrawableList().forEach((drawable, drawableIndex) => {
@@ -394,7 +395,7 @@ try {
 		const dissolveOptions = { dissolveMode: ToonDissolveMode.uv, dissolveAmount: 0.5, dissolveOrigin: [0, 0], dissolveDirection: [1, 0] };
 		const toonPixels = drawScene({ options: { material: toonMaterial } }, true);
 		addCase("디졸브 (툰)", { options: Object.assign({ material: toonMaterial }, dissolveOptions) }, toonPixels);
-		outcome.litDissolveCount = countDifferent(plainPixels, drawScene({ options: dissolveOptions }, true), 0);
+		addCase("디졸브", { options: dissolveOptions }, plainPixels);
 		addCase("가짜 그림자", { options: { material: toonMaterial, isFakeShadow: true, fakeShadowOffset: 0.25, fakeShadowColor: [0.5, 0.25, 0.25] } }, emptyPixels);
 		const writeStencil = new StencilState({ reference: 5, passOperation: StencilOperation.replace });
 		addCase("스텐실", { floorOptions: { renderQueue: 2100, stencilState: new StencilState({ reference: 5, compare: CompareFunction.equal }) }, options: { renderQueue: 1900, stencilState: writeStencil } }, plainPixels);
@@ -438,6 +439,46 @@ try {
 		postProcess.setAmbientOcclusion(false);
 		postProcess.setDepthRim({ isEnabled: true, color: [1, 1, 1], strength: 1, width: 4 });
 		addCase("깊이 림", { postProcess }, hdrPixels);
+
+		// 기능끼리 같이. (거울 바닥에 비치는 스킨 모형에 화면 공간 반사, 깊이 림, 모서리 어둠, 화면 공간 바깥선, 캐릭터 그림자, 디졸브를 함께, 재질은 드로어블마다 파일의 Lit, Unlit, 툰)
+		{
+			const mirrorMaterial = new LitMaterial({ name: "mirror", baseColorFactor: [0.05, 0.05, 0.1], roughnessFactor: 0 });
+			const greenOutline = new ScreenOutline(gl);
+			greenOutline.setColor([0, 1, 0, 1]);
+			const enableEffects = (disabledName) => {
+				postProcess.setAmbientOcclusion(disabledName !== "모서리 어둠", 1, 0.5);
+				postProcess.setDepthRim({ isEnabled: disabledName !== "깊이 림", color: [1, 1, 1], strength: 1, width: 4 });
+				postProcess.setScreenReflection({ isEnabled: disabledName !== "화면 공간 반사", resolutionScale: 1, maximumSteps: 64 });
+				renderer.setShadow(disabledName !== "캐릭터 그림자" ? characterMap : null, 1);
+			};
+			const createScene = (dissolveAmount, disabledName = null) => {
+				const options = { castsShadow: false, castsCharacterShadow: true, receivesCharacterShadow: true, dissolveMode: ToonDissolveMode.uv, dissolveAmount: disabledName === "디졸브" ? 0 : dissolveAmount, dissolveNoiseStrength: 0.5, dissolveNoiseScale: 6, dissolveColor: [1, 0.25, 0] };
+				return {
+					postProcess,
+					shadowMap: characterMap,
+					screenOutline: disabledName !== "화면 공간 바깥선" ? greenOutline : undefined,
+					floorOptions: { material: mirrorMaterial, screenReflection: 1, receivesCharacterShadow: true },
+					options,
+					drawableOptionsList: [{ drawable: "Badge", options: { material: toonMaterial, hasOutline: false } }, { drawable: "BackPlate", options: { material: unlitMaterial } }],
+				};
+			};
+			const drawCombined = (dissolveAmount, disabledName = null) => {
+				enableEffects(disabledName);
+				return drawScene(createScene(dissolveAmount, disabledName), true);
+			};
+			enableEffects(null);
+			addCase("기능끼리 같이", createScene(0), hdrPixels);
+			const combinedPixels = addCase("기능끼리 같이, 디졸브 0.5", createScene(0.5), hdrPixels);
+			// 기능마다 끈 화면과 다른 화소. (함께 켜도 저마다 걸린다)
+			const effectList = ["화면 공간 반사", "깊이 림", "모서리 어둠", "화면 공간 바깥선", "디졸브", "캐릭터 그림자"].map((name) => [name, countDifferent(combinedPixels, drawCombined(0.5, name), 2)]);
+			// 거울에 비친 화소. (화면 공간 반사를 끈 화면과 다른 화소, 녹은 만큼 준다) 모두 녹으면 모형을 담지 않은 화면과 같다. (몸, 비친 모습, 선, 어둠, 림, 그림자가 남지 않는다)
+			const mirroredList = [0, 0.5, 1].map((amount) => countDifferent(drawCombined(amount), drawCombined(amount, "화면 공간 반사"), 2));
+			const goneCount = countDifferent(drawCombined(1), drawScene(Object.assign(createScene(0), { isModelHidden: true }), true), 0);
+			outcome.combined = { effectList, mirroredList, goneCount };
+			postProcess.setAmbientOcclusion(false);
+			postProcess.setScreenReflection(null);
+			renderer.setShadow(null);
+		}
 		postProcess.setDepthRim(null);
 		renderer.setHdrOutput(false);
 
@@ -633,7 +674,12 @@ check(result.isNameSame, "번호와 이름으로 준 드로어블의 꼴이 같�
 check(result.isMergeSame, "드로어블마다의 꼴은 준 칸만 덮고 뒤 것이 이김");
 check(result.cutoutShadowCount > 50, "알파 문턱의 구멍이 그림자에도: " + result.cutoutShadowCount);
 check(result.probe.isModelCenter && result.probe.movedCount > 1000, "프로브는 모형 전체의 가운데에서 고름: " + JSON.stringify(result.probe));
-check(result.litDissolveCount === 0, "메시 꼴 재질은 디졸브를 읽지 않음: " + result.litDissolveCount);
+console.log(`기능끼리 같이: 끈 화면과 다른 화소 ${result.combined.effectList.map((entry) => entry.join(" ")).join(", ")}, 거울에 비친 화소 (디졸브 0, 0.5, 1) ${result.combined.mirroredList.join("/")}, 모두 녹은 화면과 모형 없는 화면의 다른 화소 ${result.combined.goneCount}`);
+for (const [name, count] of result.combined.effectList) {
+	check(count > 50, `기능끼리 같이: ${name} 이 걸림 (${count})`);
+}
+check(result.combined.mirroredList[0] > 1000 && result.combined.mirroredList[1] > 100 && result.combined.mirroredList[1] < result.combined.mirroredList[0] && result.combined.mirroredList[2] === 0, "스킨 모형이 거울 바닥에 비치고 녹은 만큼 줄어듦: " + result.combined.mirroredList);
+check(result.combined.goneCount === 0, "모두 녹으면 몸, 비친 모습, 선의 판, 그림자가 남지 않음: " + result.combined.goneCount);
 check(result.optionMorphCount === 0, "꼴의 모프 가중치는 읽지 않고 모형의 것으로 그림: " + result.optionMorphCount);
 check(result.chunkCount > 1000, "재질 셰이더 조각: " + result.chunkCount);
 check(result.lineSplitCount > 20, "드로어블마다 준 선 번호: " + result.lineSplitCount);
