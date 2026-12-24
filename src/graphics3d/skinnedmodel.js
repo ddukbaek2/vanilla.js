@@ -9,6 +9,7 @@ import { CUBIC_SPLINE_GROUP_COUNT, sampleCubicSpline } from "./cubicspline.js";
 import { FbxLoader } from "./fbxloader.js";
 import { LitMaterial } from "./litmaterial.js";
 import { SkinnedModelAsset } from "./skinnedmodelasset.js";
+import { attachConstantAttributes, CONSTANT_ATTRIBUTE_BYTE_COUNT, createConstantAttributeBuffer, createDrawableMesh, readJointBounds, readMorphReach, syncDrawableMesh, writeModelBounds, writePoseBounds } from "./skinnedmodelmesh.js";
 import { ATTRIBUTE_LOCATIONS_3D, readUvData } from "./renderer3d.js";
 import { isResponseSuccess } from "../resource/responsecheck.js";
 
@@ -111,10 +112,10 @@ function createInstanceSkin(templateSkin) {
 }
 
 //==============================================================================
-// 인스턴스 드로어블 만들기. (버퍼, 버텍스 어레이, 메시 서술, 모프 타깃, 머티리얼 원형은 나눠 쓰고 모프 가중치와 와이어프레임 버퍼는 따로)
+// 인스턴스 드로어블 만들기. (버퍼, 버텍스 어레이, 메시 서술, 모프 타깃, 머티리얼 원형은 나눠 쓰고 모프 가중치와 와이어프레임 버퍼와 공통 길의 모형은 따로)
 //==============================================================================
-function createInstanceDrawable(templateDrawable) {
-	return {
+function createInstanceDrawable(templateDrawable, constantAttributeBuffer, probeBounds) {
+	const drawable = {
 		...templateDrawable,
 		wireframeIndexBuffer: null,
 		wireframeIndexCount: 0,
@@ -123,6 +124,9 @@ function createInstanceDrawable(templateDrawable) {
 		isMorphTextureShared: templateDrawable.morphTexture !== null,
 		isMorphDirty: false,
 	};
+	drawable.mesh = createDrawableMesh(drawable, constantAttributeBuffer, readUvComponentCount(drawable.meshDescription), probeBounds);
+	syncDrawableMesh(drawable);
+	return drawable;
 }
 
 //==============================================================================
@@ -227,6 +231,17 @@ function attachDrawableAttributes(webGL2RenderingContext, drawable, attributeLis
 	if (drawable.indexBuffer) {
 		webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ELEMENT_ARRAY_BUFFER, drawable.indexBuffer);
 	}
+}
+
+//==============================================================================
+// 값 그대로 올린 색 그림인지. (그림이 있고 isColorData 를 켜지 않은 것, 파일의 sRGB 값이 RGBA8 텍스처에 그대로 든다)
+//==============================================================================
+/**
+ * @param { object | null } imageDescription 이미지 서술.
+ * @returns { boolean } 셰이더가 풀어야 하면 true.
+ */
+function isEncodedColorImage(imageDescription) {
+	return Boolean(imageDescription) && imageDescription.isColorData !== true;
 }
 
 //==============================================================================
@@ -522,7 +537,10 @@ function checkRequiredExtensions(json) {
 // - GLB(바이너리 glTF)와 바이너리 FBX 를 공통 중립 스키마로 해석해 GL 리소스를 구성한다.
 // - 스킨 없는 정적 메시는 합성 스킨(조인트 1개)으로, 모프 타깃은 실수 텍스처로 올려 같은 스키닝 경로로 그린다.
 // - 애니메이션 크로스페이드와 조인트 회전 오프셋(절차 포즈 가공), 모프 가중치(glTF weights / 프로그램)를 지원한다.
-// - 렌더링은 SkinnedModelRenderer 가 담당한다. (모델은 렌더 기능을 갖지 않는다)
+// - 렌더링은 렌더러가 담당한다. (모델은 렌더 기능을 갖지 않는다) 그리는 길은 둘이다.
+//   공통 길: ToonRenderer.drawSkinnedModel 과 DrawQueue3D.addSkinnedModel. 모형 파일의 재질(LitMaterial)이나 드로어블마다 준 재질(LitMaterial, UnlitMaterial, ToonMaterial)로, 다른 모형과 같은 빛, 그림자, 선, 후처리를 받는다. 새로 짓는 화면은 이 길을 쓴다.
+//   전용 길: SkinnedModelRenderer 와 HumanSkinRenderer. 예전 화면을 그대로 내는 렌더러와 사람 피부 렌더러다.
+// - 경계 구(getBoundingSphere)는 update 나 applyPose 로 셈한 지금 자세의 것이다. 공통 길이 화면 밖을 거르고 점광과 프로브를 고르는 데 쓴다.
 //==============================================================================
 /**
  * @example <caption>GLB 모델을 불러와 걷는 애니메이션 돌리기</caption>
@@ -590,6 +608,7 @@ export class SkinnedModel extends Object {
 	/** @private @type { Map<number, Quaternion> } */ #jointRotationOffsets;
 	/** @private @type { SkinnedModelAsset | null } */ #asset; // 나눠 쓰는 자산. (올리기 전이나 destroy 뒤에는 null)
 	/** @private @type { Material[] } */ #instanceMaterialList; // getMaterial 로 갈라진 이 인스턴스의 머티리얼. (destroy 가 지운다)
+	/** @private @type { object } */ #modelBounds; // 지금 자세의 모형 전체 경계 구. ({ boundingCenter, boundingRadius }, 드로어블의 공통 길 모형이 모두 같은 객체를 쥔다)
 
 	//==============================================================================
 	// 생성.
@@ -619,6 +638,7 @@ export class SkinnedModel extends Object {
 		this.#jointRotationOffsets = new System.Map();
 		this.#asset = null;
 		this.#instanceMaterialList = [];
+		this.#modelBounds = { boundingCenter: [0, 0, 0], boundingRadius: 0 };
 	}
 
 	//==============================================================================
@@ -732,7 +752,8 @@ export class SkinnedModel extends Object {
 		this.#nodeList = skinnedModelAsset.getNodeList().map(createInstanceNode);
 		this.#rootNodeIndices = skinnedModelAsset.getRootNodeIndices().slice();
 		this.#skinList = skinnedModelAsset.getSkinList().map(createInstanceSkin);
-		this.#drawableList = skinnedModelAsset.getDrawableList().map(createInstanceDrawable);
+		this.#modelBounds = { boundingCenter: [0, 0, 0], boundingRadius: 0 };
+		this.#drawableList = skinnedModelAsset.getDrawableList().map((templateDrawable) => createInstanceDrawable(templateDrawable, skinnedModelAsset.getConstantAttributeBuffer(), this.#modelBounds));
 		this.#animationList = skinnedModelAsset.getAnimationList();
 		// 해석할 때처럼 첫 클립을 돌린다.
 		this.#currentAnimation = this.#animationList.length > 0 ? this.#animationList[0] : null;
@@ -1514,13 +1535,17 @@ export class SkinnedModel extends Object {
 		const materialList = [];
 		for (const materialDescription of materialDescriptionList) {
 			const material = await LitMaterial.createFromDescription(webGL2RenderingContext, shaderProgram, materialDescription);
+			// 모형 파일의 바탕색과 빛남 그림은 sRGB 다. 값 그대로 올린 것(isColorData 를 켜지 않은 것)은 공통 길의 셰이더가 푼다. (전용 길은 값 그대로 읽는다)
+			material.markEncodedColorTextures(isEncodedColorImage(materialDescription.baseColorImage), isEncodedColorImage(materialDescription.emissiveImage));
 			materialList.push(material);
 		}
 		const defaultDescription = LitMaterial.createDefaultDescription();
 		const defaultMaterial = await LitMaterial.createFromDescription(webGL2RenderingContext, shaderProgram, defaultDescription);
 		const assetMaterialList = materialList.concat([defaultMaterial]);
 
-		let bufferByteCount = 0;
+		// 공통 길의 셰이더가 읽지만 스킨 모형의 꼭짓점에 없는 어트리뷰트의 값. (드로어블이 모두 같이 쓰는 작은 버퍼 하나)
+		const constantAttributeBuffer = createConstantAttributeBuffer(webGL2RenderingContext);
+		let bufferByteCount = CONSTANT_ATTRIBUTE_BYTE_COUNT;
 		const templateDrawableList = [];
 		for (const meshDescription of meshDescriptionList) {
 			let normals = meshDescription.normals;
@@ -1552,6 +1577,7 @@ export class SkinnedModel extends Object {
 				bufferByteCount += dataArray.byteLength;
 			}
 			attachDrawableAttributes(webGL2RenderingContext, { vertexBufferList: vertexBufferList, meshDescription: meshDescription, indexBuffer: null }, readStandardVertexAttributeList());
+			attachConstantAttributes(webGL2RenderingContext, constantAttributeBuffer);
 
 			// 인덱스. (없는 메시는 drawArrays 로 출력)
 			let indexCount = 0;
@@ -1594,6 +1620,9 @@ export class SkinnedModel extends Object {
 				morphTextureWidth: 0,
 				isMorphTextureShared: false,
 				isMorphDirty: morphTargetList.length > 0,
+				jointBounds: readJointBounds(meshDescription),
+				morphReach: readMorphReach(morphTargetList, meshDescription.positions.length / 3),
+				mesh: null,
 			});
 		}
 
@@ -1616,6 +1645,7 @@ export class SkinnedModel extends Object {
 			skinList: this.#skinList.map(createInstanceSkin),
 			animationList: this.#animationList,
 			bufferByteCount: bufferByteCount,
+			constantAttributeBuffer: constantAttributeBuffer,
 		});
 		this.#attachAsset(skinnedModelAsset);
 	}
@@ -1705,6 +1735,7 @@ export class SkinnedModel extends Object {
 				drawable.morphTexture = null;
 			}
 			drawable.isMorphDirty = false;
+			this.#syncDrawable(drawable);
 			return;
 		}
 		const morphTexelData = SkinnedModel.buildMorphTexelData(drawable.morphTargetList, vertexCount);
@@ -1725,6 +1756,16 @@ export class SkinnedModel extends Object {
 		drawable.morphRowsPerTarget = rowsPerTarget;
 		drawable.morphTextureWidth = textureWidth;
 		drawable.isMorphDirty = false;
+		this.#syncDrawable(drawable);
+	}
+
+	//==============================================================================
+	// 드로어블의 공통 길 모형을 모프 상태에 맞추기. (자산의 원형 드로어블은 모형이 없다)
+	//==============================================================================
+	#syncDrawable(drawable) {
+		if (drawable.mesh) {
+			syncDrawableMesh(drawable);
+		}
 	}
 
 	//==============================================================================
@@ -1804,6 +1845,7 @@ export class SkinnedModel extends Object {
 		const morphWeights = new System.Float32Array(drawable.morphTargetList.length);
 		morphWeights.set(drawable.morphWeights);
 		drawable.morphWeights = morphWeights;
+		drawable.morphReach = readMorphReach(drawable.morphTargetList, drawable.vertexCount);
 		drawable.isMorphDirty = true;
 	}
 
@@ -2383,7 +2425,7 @@ export class SkinnedModel extends Object {
 	}
 
 	//==============================================================================
-	// 지금 노드 포즈로 행렬 갱신. (조인트 회전 오프셋 → 월드 행렬 → 조인트 행렬 → 모프 타깃 업로드)
+	// 지금 노드 포즈로 행렬 갱신. (조인트 회전 오프셋 → 월드 행렬 → 조인트 행렬 → 모프 타깃 업로드 → 경계 구)
 	//==============================================================================
 	#updateMatrices() {
 		const nodeList = this.getNodeList();
@@ -2442,6 +2484,14 @@ export class SkinnedModel extends Object {
 			if (drawable.isMorphDirty) {
 				this.uploadMorphTargets(drawable);
 			}
+		}
+
+		// 7. 지금 자세의 경계 구. (드로어블마다, 모형 전체)
+		if (this.#drawableList.length > 0) {
+			for (const drawable of this.#drawableList) {
+				writePoseBounds(drawable.mesh, drawable.jointBounds, this.#skinList[drawable.skinIndex].jointMatrixArray, drawable.morphReach);
+			}
+			writeModelBounds(this.#modelBounds, this.#drawableList);
 		}
 	}
 
@@ -2559,6 +2609,66 @@ export class SkinnedModel extends Object {
 	 */
 	getDrawableList() {
 		return this.#drawableList;
+	}
+
+	//==============================================================================
+	// 드로어블의 공통 길 모형 반환. (ToonRenderer.drawMesh, DrawQueue3D.addMesh, LodGroup.setBoundsFromMesh 에 넘기는 모형, 유니티 SkinnedMeshRenderer.sharedMesh 자리)
+	// - 꼭짓점과 번호 버퍼는 이 모델의 것을 그대로 쓴다. 관절 행렬은 그리기 꼴의 jointMatrices 로 넘긴다. (getSkinList()[드로어블의 skinIndex].jointMatrixArray)
+	//   모프 가중치는 setMorphWeight 로 정한 것이 바로 걸리고, 경계 구는 update 나 applyPose 가 지금 자세로 바꾼다.
+	// - 이 모델의 것이라 ToonRenderer.deleteMesh 로 지우지 않는다. 인스턴스 여럿으로 묶어 그리지(drawMeshInstanced, addMeshInstanceBuffer) 못한다.
+	// - 모형 전체를 그릴 때는 addSkinnedModel 이나 drawSkinnedModel 이 이것을 드로어블마다 부른다.
+	//==============================================================================
+	/**
+	 * @param { number } drawableIndex 드로어블 번호. (없으면 오류를 던진다)
+	 * @returns { object } 공통 길의 모형. (ToonRenderer.createMesh 의 결과와 같은 꼴, 부를 때마다 같은 객체)
+	 * @example <caption>드로어블 하나만 자기 재질로 줄에 담기</caption>
+	 * import { SkinnedModel, SkinnedModelRenderer, ToonRenderer, DrawQueue3D, UnlitMaterial, Matrix4, Vector3 } from "./build/vanilla.js";
+	 *
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const renderer = new ToonRenderer(webGL2RenderingContext);
+	 * const skinnedModel = await SkinnedModel.loadFromUrl(webGL2RenderingContext, "examples/ancientmountain/assets/fox.glb", new SkinnedModelRenderer(webGL2RenderingContext));
+	 * skinnedModel.update(0);
+	 * const drawable = skinnedModel.getDrawableList()[0];
+	 * const jointMatrices = skinnedModel.getSkinList()[drawable.skinIndex].jointMatrixArray;
+	 * const queue = new DrawQueue3D();
+	 * queue.addMesh(skinnedModel.getDrawableMesh(0), Matrix4.createIdentity(), { material: new UnlitMaterial({ baseColorFactor: [1, 0.5, 0.2] }), jointMatrices: jointMatrices });
+	 * queue.drawWithMatrices(renderer, Matrix4.createLookAt(Vector3.create(0, 60, 250), Vector3.create(0, 40, 0), Vector3.create(0, 1, 0)), Matrix4.createPerspective(0.9, 1, 1, 1000));
+	 * if (renderer.getFrameStatistics().drawnObjectCount !== 1) {
+	 * 	throw new Error("nothing drawn");
+	 * }
+	 */
+	getDrawableMesh(drawableIndex) {
+		const drawable = this.#drawableList[drawableIndex];
+		if (!drawable) {
+			throw new Error(`SkinnedModel: drawable ${drawableIndex} not found.`);
+		}
+		return drawable.mesh;
+	}
+
+	//==============================================================================
+	// 지금 자세의 모형 전체 경계 구 반환. (모형 좌표, update 나 applyPose 가 바꾼다)
+	// - 관절마다 그 관절을 따르는 꼭짓점의 구를 관절 행렬로 옮겨 두른 것이라 스킨 꼭짓점이 모두 안에 든다. 모프는 가중치 1 까지 옮길 수 있는 길이만큼 넓힌다.
+	// - LodGroup.setReferencePoint 와 setSize, ShadowMap.fitCharacterLightMatrix 에 넘길 때는 모형 행렬로 옮긴다.
+	//==============================================================================
+	/**
+	 * @returns { { center: number[], radius: number } } 가운데 [x, y, z] 와 반지름. (올리기 전이나 자세를 셈하기 전이면 모두 0, 부를 때마다 새 객체)
+	 * @example <caption>자세가 바뀐 모형을 캐릭터 그림자 칸에 맞추기</caption>
+	 * import { SkinnedModel, SkinnedModelRenderer, ShadowMap, Vector3 } from "./build/vanilla.js";
+	 *
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const skinnedModel = await SkinnedModel.loadFromUrl(webGL2RenderingContext, "examples/ancientmountain/assets/fox.glb", new SkinnedModelRenderer(webGL2RenderingContext));
+	 * skinnedModel.playAnimation("Run", 0);
+	 * skinnedModel.update(0.3);
+	 * const boundingSphere = skinnedModel.getBoundingSphere();
+	 * const shadowMap = new ShadowMap(webGL2RenderingContext, 512);
+	 * shadowMap.setCharacterShadowEnabled(true);
+	 * shadowMap.fitCharacterLightMatrix([boundingSphere], Vector3.create(-0.4, -1, -0.3));
+	 * if (!(boundingSphere.radius > 50)) {
+	 * 	throw new Error("unexpected radius " + boundingSphere.radius);
+	 * }
+	 */
+	getBoundingSphere() {
+		return { center: this.#modelBounds.boundingCenter.slice(), radius: this.#modelBounds.boundingRadius };
 	}
 
 	//==============================================================================

@@ -148,6 +148,8 @@ export class LitMaterial extends MaterialBase {
 	/** @private @type { number } */ #shadowExtinction; // 그림자 꿰뚫음 계수. (1 / 월드 거리, 0 이면 끔)
 	/** @private @type { boolean } */ #isBaseColorTextureLinear; // 바탕색 텍스처가 선형으로 읽히는지. (서술로 지은 것, 메시 꼴이 감마 색 공간에서 풀지 가른다)
 	/** @private @type { boolean } */ #isEmissiveTextureLinear; // 빛남 텍스처가 선형으로 읽히는지.
+	/** @private @type { boolean } */ #isBaseColorTextureEncoded; // 바탕색 텍스처가 sRGB 값을 그대로 담은 것인지. (GPU 가 풀지 않아 메시 꼴이 어느 색 공간에서나 푼다, markEncodedColorTextures)
+	/** @private @type { boolean } */ #isEmissiveTextureEncoded; // 빛남 텍스처가 sRGB 값을 그대로 담은 것인지.
 	/** @private @type { number } */ #textureByteCount; // 이 머티리얼이 지은 기본 슬롯 텍스처의 GPU 바이트 수. (밉맵 포함)
 	/** @private @type { TextureQualityTracker } */ #textureQualityTracker; // 기본 슬롯 그림 텍스처의 품질(이방성, 해상도 한계) 다시 걸기. (createInstance 사본과 같이 쓴다)
 
@@ -191,6 +193,8 @@ export class LitMaterial extends MaterialBase {
 		this.#shadowExtinction = 0;
 		this.#isBaseColorTextureLinear = false;
 		this.#isEmissiveTextureLinear = false;
+		this.#isBaseColorTextureEncoded = false;
+		this.#isEmissiveTextureEncoded = false;
 		this.#textureByteCount = 0;
 		this.#textureQualityTracker = new TextureQualityTracker();
 		if (!isContextGiven) {
@@ -365,6 +369,45 @@ export class LitMaterial extends MaterialBase {
 		}
 		this.#isBaseColorTextureLinear = true;
 		this.#isEmissiveTextureLinear = true;
+	}
+
+	//==============================================================================
+	// 색 텍스처가 sRGB 값을 그대로 담은 것이라고 표시하기. (SkinnedModel 이 모형 파일의 그림으로 지은 재질에 부른다)
+	// - 스킨 모형 렌더러는 값 그대로 읽으니 화면이 그대로다. 메시 꼴 셰이더는 감마 색 공간에서는 원래 있는 풀기로, 선형 색 공간에서는 encodedColorTexture 갈래로 푼다.
+	//==============================================================================
+	/**
+	 * @param { boolean } isBaseColorEncoded 바탕색 텍스처가 그런지.
+	 * @param { boolean } isEmissiveEncoded 빛남 텍스처가 그런지.
+	 * @private
+	 */
+	markEncodedColorTextures(isBaseColorEncoded, isEmissiveEncoded) {
+		this.#isBaseColorTextureEncoded = isBaseColorEncoded;
+		this.#isEmissiveTextureEncoded = isEmissiveEncoded;
+		this.markChanged();
+	}
+
+	//==============================================================================
+	// 메시 꼴이 선형 색 공간에서도 풀어야 할 색 텍스처가 있는지.
+	//==============================================================================
+	/**
+	 * @override
+	 * @returns { boolean } 있으면 true.
+	 * @private
+	 */
+	hasMeshEncodedColorTexture() {
+		return this.#isBaseColorTextureEncoded || this.#isEmissiveTextureEncoded;
+	}
+
+	//==============================================================================
+	// 기본 슬롯 텍스처의 품질 다시 걸기. (이방성과 밉 한계, 품질 설정이 바뀌었을 때만, 메시 꼴 그리기 앞에 렌더러가 부른다)
+	//==============================================================================
+	/**
+	 * @override
+	 * @param { WebGL2RenderingContext } webGL2RenderingContext GL 컨텍스트.
+	 * @private
+	 */
+	applyMeshTextureQuality(webGL2RenderingContext) {
+		this.#textureQualityTracker.applyIfChanged(webGL2RenderingContext);
 	}
 
 	//==============================================================================
@@ -804,6 +847,7 @@ export class LitMaterial extends MaterialBase {
 	setBaseColorTexture(baseColorTexture) {
 		this.#baseColorTexture = baseColorTexture;
 		this.#isBaseColorTextureLinear = false;
+		this.#isBaseColorTextureEncoded = false;
 		this.applyTextureKeyword("baseTexture", baseColorTexture);
 	}
 
@@ -849,6 +893,7 @@ export class LitMaterial extends MaterialBase {
 	setEmissiveTexture(emissiveTexture) {
 		this.#emissiveTexture = emissiveTexture;
 		this.#isEmissiveTextureLinear = false;
+		this.#isEmissiveTextureEncoded = false;
 		this.applyTextureKeyword("emissiveTexture", emissiveTexture);
 	}
 
@@ -936,8 +981,9 @@ export class LitMaterial extends MaterialBase {
 		values[19] = isTwoChannelTexture(this.#normalTexture) ? 1 : 0;
 		values[20] = this.#metallicFactor;
 		values[21] = this.#roughnessFactor;
-		values[22] = this.#isBaseColorTextureLinear ? 0 : 1;
-		values[23] = this.#isEmissiveTextureLinear ? 0 : 1;
+		// 텍스처 풀기. (0 선형으로 읽힘, 1 감마 색 공간에서만 셰이더가 품, 2 어느 색 공간에서나 셰이더가 품)
+		values[22] = this.#isBaseColorTextureEncoded ? 2 : (this.#isBaseColorTextureLinear ? 0 : 1);
+		values[23] = this.#isEmissiveTextureEncoded ? 2 : (this.#isEmissiveTextureLinear ? 0 : 1);
 	}
 
 	//==============================================================================
@@ -973,6 +1019,8 @@ export class LitMaterial extends MaterialBase {
 		material.#shadowExtinction = this.#shadowExtinction;
 		material.#isBaseColorTextureLinear = this.#isBaseColorTextureLinear;
 		material.#isEmissiveTextureLinear = this.#isEmissiveTextureLinear;
+		material.#isBaseColorTextureEncoded = this.#isBaseColorTextureEncoded;
+		material.#isEmissiveTextureEncoded = this.#isEmissiveTextureEncoded;
 		material.#textureByteCount = 0;
 		material.#textureQualityTracker = this.#textureQualityTracker;
 		return material;

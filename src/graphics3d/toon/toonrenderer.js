@@ -9,7 +9,7 @@ import { isTwoChannelTexture } from "../../core/graphic/compressedtexture.js";
 import { FrameProfiler } from "../../core/graphic/frameprofiler.js";
 import { JOINT_BLOCK_GLSL, JOINT_BLOCK_MAXIMUM, MORPH_WEIGHT_VECTOR_COUNT } from "../jointblock.js";
 import { MORPH_TARGET_MAXIMUM } from "../skinnedmodel.js";
-import { readEngineColorSpace, addColorSpaceDefine } from "../../core/graphic/colorspace.js";
+import { ColorSpace, readEngineColorSpace, addColorSpaceDefine } from "../../core/graphic/colorspace.js";
 import { ToonLightSet, TOON_MAXIMUM_POINT_LIGHTS } from "./toonlightset.js";
 import { TOON_MAXIMUM_BAND_STEPS, TOON_MAXIMUM_SPECULAR_RAMP_STEPS } from "./toonlightresponse.js";
 import { createRelativeLightViewProjectionMatrix, readShadowBias, readShadowDepthRange, readShadowFilterRadius, readShadowFilterSettings, createShadowDepthSampler, SHADOW_PCSS_GLSL, LOCAL_SHADOW_GLSL } from "../shadowmap.js";
@@ -19,12 +19,13 @@ import { QualityItem, ShadowFilter, readEngineQualitySettings } from "../../core
 import { ToonMaterial, ToonBlendMode, ToonMatcapBlend, ToonShadeColorBlend, ToonSunDirectionSpace, ToonSunDirectionBlend, ToonVertexDetailChannel, ToonOutlineBaseColorMode } from "./toonmaterial.js";
 import { DISSOLVE_FRAGMENT_GLSL, DISSOLVE_SAMPLER_GLSL, DISSOLVE_UNIFORM_FLOAT_COUNT, DISSOLVE_UNIFORM_NAMES, DISSOLVE_VERTEX_BODY_GLSL, DISSOLVE_VERTEX_HEAD_GLSL, readDissolveAmount, readDissolveMaskTexture, readDissolveModeIndex, writeDissolveUniformValues } from "./toondissolve.js";
 import { IndirectMode, Shader, ShaderLibrary, ShaderPass, SHADER_MAXIMUM_SAMPLERS, SHADER_VARIANT_KEY_SCALE } from "../shader.js";
-import { Renderer3D, readHypot, readMatrixDeterminant, readMaximumScale, isSameNumber, createBlockCache, writeInstanceBufferSphere, FRAME_BLOCK_BINDING, ATTRIBUTE_LOCATIONS_3D, MORPH_TEXTURE_UNIT, MATERIAL_BLOCK_BINDING, uploadLightEnvironment, clearBakedLightUniforms, DRAW_BOUNDS_UNKNOWN, DRAW_BOUNDS_MODEL, DRAW_BOUNDS_INSTANCE_DATA, DRAW_BOUNDS_INSTANCE_BUFFER, LIGHT_UPLOAD_NO_POINT_LIGHTS, LIGHT_UPLOAD_NO_POINT_SPOT, LIGHT_UPLOAD_NO_POINT_DECAY, LIGHT_UPLOAD_NO_POINT_RANGE } from "../renderer3d.js";
+import { Renderer3D, drawTriangleRange, readHypot, readMatrixDeterminant, readMaximumScale, isSameNumber, createBlockCache, writeInstanceBufferSphere, FRAME_BLOCK_BINDING, ATTRIBUTE_LOCATIONS_3D, MORPH_TEXTURE_UNIT, MATERIAL_BLOCK_BINDING, uploadLightEnvironment, clearBakedLightUniforms, DRAW_BOUNDS_UNKNOWN, DRAW_BOUNDS_MODEL, DRAW_BOUNDS_INSTANCE_DATA, DRAW_BOUNDS_INSTANCE_BUFFER, LIGHT_UPLOAD_NO_POINT_LIGHTS, LIGHT_UPLOAD_NO_POINT_SPOT, LIGHT_UPLOAD_NO_POINT_DECAY, LIGHT_UPLOAD_NO_POINT_RANGE } from "../renderer3d.js";
 export { readInstanceBufferSphere, writeInstanceBufferSphere } from "../renderer3d.js"; // 옛 자리에서도 같은 함수. (인스턴스 버퍼 경계 구는 Renderer3D 로 옮겼다)
 import { ShaderProgramCache, ShaderProgramPrewarm, SHADER_PREWARM_FINISH_PER_STEP } from "../shaderprogramcache.js";
 import { readDepthNormalsProgramSources } from "../screenoutline.js"; // depthNormals 패스의 소스. (선의 판 프로그램, 소스를 지을 때만 부른다)
 import "../meshshaders.js"; // LitMaterial 과 UnlitMaterial 의 메시 꼴 셰이더 등록. (이 모듈의 셰이더 조각을 소스를 지을 때 읽는다)
-import { CullMode, IndirectSource, readRenderQueueValue } from "../materialbase.js";
+import { CullMode, IndirectSource, readItemRenderQueue, readRenderQueueValue } from "../materialbase.js";
+import { findDrawableOptions, writeSkinnedDrawOptions } from "../skinnedmodelmesh.js";
 import { COMPARE_FUNCTION_ALWAYS_INDEX, COMPARE_FUNCTION_LESS_EQUAL_INDEX, CompareFunction, StencilOperation, StencilState, readCompareFunctionIndex, readStencilOperationBits, readStencilValueBits, replaceStencilPassOperation } from "../stencilstate.js";
 import { EnvironmentBlockBuffer, ENVIRONMENT_IRRADIANCE_GLSL, ENVIRONMENT_REFLECTION_SAMPLER_NAME, ENVIRONMENT_REFLECTION_TEXTURE_UNIT, isProbeEnvironmentBlockUsed, LIGHT_PROBE_IRRADIANCE_GLSL, LIGHT_PROBE_VALUES_NAME, LIGHTMAP_DIRECTION_GLSL, LIGHTMAP_DIRECTION_SAMPLER_NAME, LIGHTMAP_DIRECTION_TEXTURE_UNIT, LIGHTMAP_PLAIN_GLSL, LIGHTMAP_SAMPLER_NAME, LIGHTMAP_SCALE_OFFSET_NAME, LIGHTMAP_SETTINGS_NAME, LIGHTMAP_TEXTURE_UNIT, readLightmapGlsl, REFLECTION_PROBE_SAMPLER_NAME, REFLECTION_PROBE_TEXTURE_UNIT, REFLECTION_PROBE_VALUES_NAME } from "../environmentlight.js";
 import { REFLECTION_PROBE_FLOAT_COUNT } from "../reflectionprobe.js";
@@ -2679,6 +2680,7 @@ const BAKED_POINT_LIGHT_MASK = 255; // 구운 빛의 비트 가운데 점광 여
 const PROBE_BATCH_KEY_SCALE = 1048576; // 자동 인스턴싱 열쇠에서 앞 프로브 번호의 자리.
 const SUN_OVERRIDE_DIRECTION = [0, -1, 0]; // 해 방향 덮기의 월드 방향 칸. (그리기마다 다시 쓴다, writeSunOverrideDirection)
 const TOON_MATERIAL_BLOCK_FEATURE_INDICES = [[24], [25], [26], [28], [20], [42], [44], [46], [48], [50], [59], [63, 67], [74], [], [47], [75], [], [], [], [], [], [], [], [], [], [], []]; // 그리기 갈래마다 재질 블록에서 갈래를 켜는 float 자리. (TOON_DRAW_FEATURE_LIST 차례, 셰이더의 TOON_USES_* 가 읽는 값, 품질 덜기가 지운 갈래는 0 으로 둔다)
+export const EMPTY_DRAWABLE_OPTIONS_LIST = System.Object.freeze([]); // 드로어블마다의 꼴을 주지 않은 스킨 모형 그리기의 목록.
 export const EMPTY_OPTIONS = System.Object.freeze({}); // 꼴을 주지 않은 그리기의 꼴. (그리기마다 새 빈 객체를 짓지 않아 렌더러가 기억한 푼 칸을 같이 쓴다)
 
 
@@ -3821,6 +3823,9 @@ export class ToonRenderer extends Renderer3D {
 	/** @private @type { WebGLTexture } */ #emptyShadowTexture; // 그림자를 받지 않을 때 그림자 유닛에 묶는 1x1 비교 깊이 텍스처. (깊이 1 이라 늘 빛을 받음)
 	/** @private @type { WebGLTexture } */ #whiteTexture; // 텍스처를 주지 않은 바탕색, 빛남, 데칼 유닛에 묶는 1x1 흰 텍스처.
 	/** @private @type { ToonLightSet } */ #lightSet; // 기본 빛 묶음.
+	/** @private @type { WeakMap<object, object> } */ #skinnedOptionsTable = new System.WeakMap(); // drawSkinnedModel 이 드로어블마다 다시 쓰는 꼴. (드로어블의 공통 길 모형 → 꼴 객체)
+	/** @private @type { Array<object> } */ #skinnedDrawList = []; // drawSkinnedModel 이 드로어블을 차례 맞추는 칸. ({ mesh, options, renderQueue }, 다시 쓴다)
+	/** @private @type { boolean } */ #isInstancingReported = false; // 스킨 모형의 드로어블을 인스턴스로 그리려 한 것을 알렸는지.
 	/** @private @type { Array<number> } */ #outlineColor; // 바깥선 색. (sRGB, 알파)
 	/** @private @type { boolean } */ #isHdrOutput; // 선형 색을 낼지.
 	/** @private @type { ToonLightSet | null } */ #featureLightSet = null; // 기능 비트를 셈한 빛 묶음과 판 번호와 비트. (readFeatureMask)
@@ -5932,6 +5937,105 @@ export class ToonRenderer extends Renderer3D {
 	}
 
 	//==============================================================================
+	// 인스턴스 여럿으로 그릴 수 있는 모형인지. (스킨 모형의 드로어블(SkinnedModel.getDrawableMesh)은 못 한다, 처음 한 번 알린다)
+	//==============================================================================
+	/**
+	 * @param { object } mesh - 모형.
+	 * @returns { boolean } 그릴 수 있으면 true.
+	 * @private
+	 */
+	isInstancingMesh(mesh) {
+		if (mesh.vertexBuffer !== null) {
+			return true;
+		}
+		if (!this.#isInstancingReported) {
+			this.#isInstancingReported = true;
+			System.console.error("ToonRenderer: 스킨 모형의 드로어블은 인스턴스 여럿으로 그릴 수 없어 건너뜁니다. (하나씩 drawMesh, drawSkinnedModel 로 그립니다)");
+		}
+		return false;
+	}
+
+	//==============================================================================
+	// 스킨 모형 하나 그리기. (드로어블마다 재질 하나, 뼈대와 모프는 모형의 지금 자세, 그림자 패스면 깊이만, 유니티 SkinnedMeshRenderer 처럼)
+	// - 재질: 꼴의 material 을 주면 그것(LitMaterial, UnlitMaterial, ToonMaterial), 주지 않으면 드로어블의 재질(모형 파일의 LitMaterial, SkinnedModel.setMaterial 과 getMaterial 로 바꾼 것)이다.
+	//   툰으로 그리려면 ToonMaterial 을 준다. (조각이 없는 것도 된다) 툰의 텍스처는 꼴의 baseColorTexture 같은 칸에 이 렌더러의 createTexture 로 지은 것을 준다.
+	// - 꼴(options)은 모형 전체에 건다. 드로어블마다 다르게 할 것은 drawableOptionsList 에 { drawable, options } 로 준다. options 가 준 칸만 모형 전체의 꼴을 덮는다.
+	//   drawable 은 드로어블 번호나 이름이다. 이름은 재질 이름(materialName)이나 메시 노드의 이름이고 같은 이름이 여럿이면 모두에 걸린다. 한 드로어블에 여럿이 맞으면 목록의 뒤 것이다.
+	// - 드로어블의 차례는 그리기 차례 값(꼴의 renderQueue, 재질의 getRenderQueue, 정하지 않았으면 불투명 2000, 알파 시험 2450, 비치는 것 3000)이고 같으면 모형의 차례다.
+	//   비치는 드로어블의 깊이 쓰기는 부르는 쪽이 정한다. 그림자 패스에서는 비치는 드로어블과 그림자를 드리우지 않는 재질(getCastsShadow)을 건너뛴다.
+	//   다른 모형과 함께 차례를 맞추고 화면 공간 바깥선과 후처리까지 받으려면 DrawQueue3D.addSkinnedModel 로 담는다.
+	// - 화면 밖 거르기와 점광 고르기는 드로어블마다 지금 자세의 경계 구로, 프로브는 모형 전체의 경계 구 가운데(꼴의 probeAnchor 를 주면 그 자리)로 한다. 그리기 전에 SkinnedModel.update 나 applyPose 로 자세를 셈한다.
+	//==============================================================================
+	/**
+	 * @param { SkinnedModel } skinnedModel - 그릴 모형.
+	 * @param { Matrix4 } modelMatrix - 모형 행렬.
+	 * @param { object } [options] - 모형 전체에 거는 drawMesh 의 꼴. (jointMatrices 와 morphWeights 는 모형의 것이라 읽지 않는다)
+	 * @param { Array<{ drawable: (number | string), options: object }> } [drawableOptionsList] - 드로어블마다의 꼴. (기본 없음)
+	 * @example <caption>모형 파일의 재질 그대로, 붉은 틴트로, 한 드로어블만 빛을 받지 않는 재질로</caption>
+	 * import { ToonRenderer, SkinnedModel, SkinnedModelRenderer, UnlitMaterial, Matrix4, Vector3 } from "./vanilla.js";
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const renderer = new ToonRenderer(webGL2RenderingContext);
+	 * const skinnedModel = await SkinnedModel.loadFromUrl(webGL2RenderingContext, "examples/ancientmountain/assets/fox.glb", new SkinnedModelRenderer(webGL2RenderingContext));
+	 * skinnedModel.playAnimation("Walk", 0);
+	 * skinnedModel.update(0.2);
+	 * renderer.beginFrameWithMatrices(Matrix4.createLookAt(Vector3.create(150, 100, 250), Vector3.create(0, 40, 0), Vector3.create(0, 1, 0)), Matrix4.createPerspective(0.9, 2, 1, 1000));
+	 * renderer.drawSkinnedModel(skinnedModel, Matrix4.createIdentity());
+	 * renderer.drawSkinnedModel(skinnedModel, Matrix4.createTranslation(80, 0, 0), { tintColor: [1, 0.5, 0.5, 1] });
+	 * renderer.drawSkinnedModel(skinnedModel, Matrix4.createTranslation(-80, 0, 0), {}, [{ drawable: 0, options: { material: new UnlitMaterial({ baseColorFactor: [1, 0.4, 0.1] }) } }]);
+	 * const statistics = renderer.getFrameStatistics();
+	 * renderer.endFrame();
+	 * if (statistics.drawnObjectCount !== 3) {
+	 * 	throw new Error("unexpected draw count " + statistics.drawnObjectCount);
+	 * }
+	 */
+	drawSkinnedModel(skinnedModel, modelMatrix, options = EMPTY_OPTIONS, drawableOptionsList = EMPTY_DRAWABLE_OPTIONS_LIST) {
+		const drawableList = skinnedModel.getDrawableList();
+		const skinList = skinnedModel.getSkinList();
+		const nodeList = skinnedModel.getNodeList();
+		const drawList = this.#skinnedDrawList;
+		let drawCount = 0;
+		for (let drawableIndex = 0; drawableIndex < drawableList.length; ++drawableIndex) {
+			const drawable = drawableList[drawableIndex];
+			const mesh = drawable.mesh;
+			// 꼴 객체는 드로어블마다 하나를 다시 쓴다. (값이 앞과 같으면 푼 칸과 재질 블록도 그대로 쓴다)
+			let drawOptions = this.#skinnedOptionsTable.get(mesh);
+			if (drawOptions === undefined) {
+				drawOptions = {};
+				this.#skinnedOptionsTable.set(mesh, drawOptions);
+			}
+			writeSkinnedDrawOptions(drawOptions, options, findDrawableOptions(drawableOptionsList, nodeList, drawable, drawableIndex), drawable, skinList[drawable.skinIndex].jointMatrixArray);
+			const state = this.readDrawEntry(drawOptions).state;
+			const material = state[DRAW_STATE_MATERIAL];
+			const isTransparent = state[DRAW_STATE_IS_TRANSPARENT];
+			if (this.isShadowPass() && (isTransparent || !material.getCastsShadow())) {
+				continue;
+			}
+			// 그리기 차례 값이 작은 것부터, 같으면 모형의 차례로 끼워 넣는다. (드로어블은 몇 개다)
+			const renderQueue = readItemRenderQueue(state[DRAW_STATE_RENDER_QUEUE], material, isTransparent, state[DRAW_STATE_ALPHA_CUTOFF] > 0 || state[DRAW_STATE_DISSOLVE_AMOUNT] > 0, state[DRAW_STATE_IS_FAKE_SHADOW]);
+			if (drawList.length <= drawCount) {
+				drawList.push({ mesh: null, options: null, renderQueue: 0 });
+			}
+			const draw = drawList[drawCount];
+			let position = drawCount;
+			while (position > 0 && drawList[position - 1].renderQueue > renderQueue) {
+				drawList[position] = drawList[position - 1];
+				position -= 1;
+			}
+			draw.mesh = mesh;
+			draw.options = drawOptions;
+			draw.renderQueue = renderQueue;
+			drawList[position] = draw;
+			drawCount += 1;
+		}
+		for (let drawIndex = 0; drawIndex < drawCount; ++drawIndex) {
+			const draw = drawList[drawIndex];
+			this.drawMesh(draw.mesh, modelMatrix, draw.options);
+			draw.mesh = null; // 그린 모형을 쥐지 않게.
+			draw.options = null;
+		}
+	}
+
+	//==============================================================================
 	// 같은 모형 여럿을 한 번에 그리기. (GPU 인스턴싱, 화면 밖 인스턴스는 걸러 남은 것만 올린다, 뼈대 모형은 같은 자세)
 	//==============================================================================
 	/**
@@ -5969,7 +6073,7 @@ export class ToonRenderer extends Renderer3D {
 	 * renderer.endFrame();
 	 */
 	drawMeshInstanced(mesh, instances, options = EMPTY_OPTIONS) {
-		if (mesh === null) {
+		if (mesh === null || !this.isInstancingMesh(mesh)) {
 			return;
 		}
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
@@ -6041,7 +6145,7 @@ export class ToonRenderer extends Renderer3D {
 	 * renderer.deleteInstanceBuffer(instanceBuffer);
 	 */
 	drawMeshInstanceBuffer(mesh, instanceBuffer, instanceCount, options = EMPTY_OPTIONS) {
-		if (mesh === null || instanceCount <= 0) {
+		if (mesh === null || instanceCount <= 0 || !this.isInstancingMesh(mesh)) {
 			return;
 		}
 		const maximumCount = System.Math.floor(instanceBuffer.floatCount / System.Math.max(1, instanceBuffer.layout.getFloatCount()));
@@ -6591,8 +6695,9 @@ export class ToonRenderer extends Renderer3D {
 	 * @param { number } instancedMode - 0 아님, 1 인스턴스 행렬과 틴트, 2 인스턴스 틴트만
 	 * @param { Float32Array | null } jointMatrices - 본 행렬의 수. (뼈대가 아니면 null)
 	 * @param { ArrayLike<number> | null } [instanceOrigin] - 영구 인스턴스 버퍼의 행렬에 더할 옮김. ([x, y, z], 기본 null 이면 0)
+	 * @param { boolean } [isSkinnedDrawable] - 스킨 모형의 드로어블인지. (모형마다의 뼈 행렬 버퍼에 올린다, 기본 false)
 	 */
-	uploadDrawUniforms(shaderProgram, modelElements, isSkinned, instancedMode, jointMatrices, instanceOrigin = null) {
+	uploadDrawUniforms(shaderProgram, modelElements, isSkinned, instancedMode, jointMatrices, instanceOrigin = null, isSkinnedDrawable = false) {
 		this.writeUniformMatrix4(shaderProgram, "modelMatrix", modelElements);
 		this.writeUniformFloats(shaderProgram, "instanced", 1, instancedMode);
 		// 인스턴스 행렬 길의 옮김. (0 아닌 값을 쓴 적이 없으면 건드리지 않아 예전과 같은 GL 부름)
@@ -6606,7 +6711,10 @@ export class ToonRenderer extends Renderer3D {
 			}
 		}
 		this.writeUniformFloats(shaderProgram, "skinned", 1, isSkinned ? 1 : 0);
-		if (isSkinned) {
+		if (isSkinned && isSkinnedDrawable) {
+			this.uploadDrawableJointMatrices(jointMatrices);
+		}
+		else if (isSkinned) {
 			this.uploadJointMatrices(jointMatrices);
 		}
 	}
@@ -7289,19 +7397,15 @@ export class ToonRenderer extends Renderer3D {
 	 * @param { number } start - 첫 번호 자리.
 	 * @param { number } count - 번호 수.
 	 * @param { number } instanceCount - 인스턴스 수. (0 이면 보통 그리기)
+	 * @param { number } componentType - 번호의 형식. (모형의 bodyIndexComponentType, 바깥선 껍데기는 UNSIGNED_INT)
 	 * @private
 	 */
-	drawElementRange(start, count, instanceCount) {
+	drawElementRange(start, count, instanceCount, componentType) {
 		if (count <= 0) {
 			return;
 		}
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
-		if (instanceCount > 0) {
-			webGL2RenderingContext.drawElementsInstanced(webGL2RenderingContext.TRIANGLES, count, webGL2RenderingContext.UNSIGNED_INT, start * 4, instanceCount);
-		}
-		else {
-			webGL2RenderingContext.drawElements(webGL2RenderingContext.TRIANGLES, count, webGL2RenderingContext.UNSIGNED_INT, start * 4);
-		}
+		drawTriangleRange(webGL2RenderingContext, componentType, start, count, instanceCount);
 		this.getFrameStatistics().drawCallCount += 1;
 		// 프레임 프로파일러의 그리기 수. (꺼져 있으면 깃발 하나만 본다)
 		FrameProfiler.countDrawOn(webGL2RenderingContext, count, instanceCount);
@@ -7420,7 +7524,7 @@ export class ToonRenderer extends Renderer3D {
 			}
 			depthEntry.program.useProgram();
 			this.uploadFrameBlock();
-			this.uploadDrawUniforms(depthEntry.program, modelElements, isSkinned, instancedMode, jointMatrices, instanceOrigin);
+			this.uploadDrawUniforms(depthEntry.program, modelElements, isSkinned, instancedMode, jointMatrices, instanceOrigin, mesh.vertexBuffer === null);
 			if (isMorphed) {
 				this.uploadMorphUniforms(depthEntry.program, mesh.morph, morphWeights);
 			}
@@ -7448,7 +7552,7 @@ export class ToonRenderer extends Renderer3D {
 				this.forgetUniformValues(depthEntry.program);
 			}
 			this.applyVertexArray(bodyVertexArray);
-			this.drawElementRange(indexStart, indexCount, instanceCount);
+			this.drawElementRange(indexStart, indexCount, instanceCount, mesh.bodyIndexComponentType);
 			if (meshShader !== null) {
 				this.releaseMeshMaterialState(material, true);
 			}
@@ -7495,7 +7599,7 @@ export class ToonRenderer extends Renderer3D {
 			const outlineProgram = outlineEntry.program;
 			outlineProgram.useProgram();
 			this.uploadFrameBlock();
-			this.uploadDrawUniforms(outlineProgram, modelElements, isSkinned, instancedMode, jointMatrices, instanceOrigin);
+			this.uploadDrawUniforms(outlineProgram, modelElements, isSkinned, instancedMode, jointMatrices, instanceOrigin, mesh.vertexBuffer === null);
 			if (isMorphed) {
 				this.uploadMorphUniforms(outlineProgram, mesh.outlineMorph, morphWeights);
 			}
@@ -7568,7 +7672,7 @@ export class ToonRenderer extends Renderer3D {
 			this.applyCullFace(webGL2RenderingContext.FRONT);
 			this.applyVertexArray(outlineVertexArray);
 			const appliedRenderState = this.applyDrawStateRenderState(state);
-			this.drawElementRange(outlineIndexStart, outlineIndexCount, instanceCount);
+			this.drawElementRange(outlineIndexStart, outlineIndexCount, instanceCount, webGL2RenderingContext.UNSIGNED_INT);
 			this.releaseDrawRenderState(appliedRenderState);
 			if (isOutlineColorDefaulted) {
 				webGL2RenderingContext.vertexAttrib4f(TOON_ATTRIBUTE_LOCATIONS.vertexColor, 0, 0, 0, 1);
@@ -7619,7 +7723,7 @@ export class ToonRenderer extends Renderer3D {
 			this.getFrameStatistics().culledPointLightCount += readBitCount(pointLightCulledMask);
 		}
 		this.writeUniform1i(solidProgram, "pointLightCulledMask", pointLightCulledMask | (bakedLightMask & BAKED_POINT_LIGHT_MASK));
-		this.uploadDrawUniforms(solidProgram, modelElements, isSkinned, instancedMode, jointMatrices, instanceOrigin);
+		this.uploadDrawUniforms(solidProgram, modelElements, isSkinned, instancedMode, jointMatrices, instanceOrigin, mesh.vertexBuffer === null);
 		if (isMorphed) {
 			this.uploadMorphUniforms(solidProgram, mesh.morph, morphWeights);
 		}
@@ -7748,7 +7852,7 @@ export class ToonRenderer extends Renderer3D {
 			this.bindShadowDepthSampler(true);
 		}
 		const appliedRenderState = this.applyDrawStateRenderState(state);
-		this.drawElementRange(indexStart, indexCount, instanceCount);
+		this.drawElementRange(indexStart, indexCount, instanceCount, mesh.bodyIndexComponentType);
 		this.releaseDrawRenderState(appliedRenderState);
 		if (isShadowDepthRead) {
 			this.bindShadowDepthSampler(false);
@@ -7783,7 +7887,7 @@ export class ToonRenderer extends Renderer3D {
 		const shaderProgram = entry.program;
 		shaderProgram.useProgram();
 		this.uploadFrameBlock();
-		this.uploadDrawUniforms(shaderProgram, meshDraw.modelElements, meshDraw.isSkinned, meshDraw.instancedMode, meshDraw.jointMatrices, meshDraw.instanceOrigin);
+		this.uploadDrawUniforms(shaderProgram, meshDraw.modelElements, meshDraw.isSkinned, meshDraw.instancedMode, meshDraw.jointMatrices, meshDraw.instanceOrigin, meshDraw.mesh.vertexBuffer === null);
 		if (isMorphed) {
 			this.uploadMorphUniforms(shaderProgram, meshDraw.mesh.morph, meshDraw.morphWeights);
 		}
@@ -7825,7 +7929,7 @@ export class ToonRenderer extends Renderer3D {
 		const stencilState = options.stencilState instanceof StencilState ? options.stencilState : null;
 		const depthCompareIndex = readCompareFunctionIndex(options.depthCompare);
 		const appliedRenderState = this.applyDrawRenderState(readFakeShadowStencilOperationBits(stencilState), readStencilValueBits(stencilState), depthCompareIndex >= 0 ? depthCompareIndex : COMPARE_FUNCTION_ALWAYS_INDEX, options.depthWrite === true ? 1 : 0);
-		this.drawElementRange(meshDraw.indexStart, meshDraw.indexCount, meshDraw.instanceCount);
+		this.drawElementRange(meshDraw.indexStart, meshDraw.indexCount, meshDraw.instanceCount, meshDraw.mesh.bodyIndexComponentType);
 		this.releaseDrawRenderState(appliedRenderState);
 		if (meshMaterial !== null) {
 			this.releaseMeshMaterialState(meshMaterial, true);
@@ -7936,13 +8040,13 @@ export class ToonRenderer extends Renderer3D {
 	//==============================================================================
 	/**
 	 * @param { Shader } shader - 재질이 든 셰이더.
-	 * @returns { object } { shadow, softShadow, shadowCompare, pointLights, localShadow, fillLight, fog, environmentReflection, reflectionProbe, reflectionProbeBlending, reflectionProbeBoxProjection, lightmap, lightmapDirection, lightmapBicubic, characterShadow, shadowExtinction, ambientOcclusionColor, reflectionShare, alphaTest, samplerUnitTable }.
+	 * @returns { object } { shadow, softShadow, shadowCompare, pointLights, localShadow, fillLight, fog, environmentReflection, reflectionProbe, reflectionProbeBlending, reflectionProbeBoxProjection, lightmap, lightmapDirection, lightmapBicubic, characterShadow, shadowExtinction, ambientOcclusionColor, reflectionShare, alphaTest, encodedColorTexture, samplerUnitTable }.
 	 * @private
 	 */
 	readMeshShaderTable(shader) {
 		let table = this.#meshShaderTables.get(shader);
 		if (table === undefined) {
-			table = { alphaTest: shader.readMaterialKeywordBit("alphaTest"), samplerUnitTable: new System.Map([["shadowTexture", SHADOW_TEXTURE_UNIT], ["localShadowTexture", LOCAL_SHADOW_TEXTURE_UNIT], [TOON_AMBIENT_OCCLUSION_SAMPLER_NAME, AMBIENT_OCCLUSION_TEXTURE_UNIT], [ENVIRONMENT_REFLECTION_SAMPLER_NAME, ENVIRONMENT_REFLECTION_TEXTURE_UNIT], [REFLECTION_PROBE_SAMPLER_NAME, REFLECTION_PROBE_TEXTURE_UNIT], [LIGHTMAP_SAMPLER_NAME, LIGHTMAP_TEXTURE_UNIT], [LIGHTMAP_DIRECTION_SAMPLER_NAME, LIGHTMAP_DIRECTION_TEXTURE_UNIT]]) };
+			table = { alphaTest: shader.readMaterialKeywordBit("alphaTest"), encodedColorTexture: shader.readMaterialKeywordBit("encodedColorTexture"), samplerUnitTable: new System.Map([["shadowTexture", SHADOW_TEXTURE_UNIT], ["localShadowTexture", LOCAL_SHADOW_TEXTURE_UNIT], [TOON_AMBIENT_OCCLUSION_SAMPLER_NAME, AMBIENT_OCCLUSION_TEXTURE_UNIT], [ENVIRONMENT_REFLECTION_SAMPLER_NAME, ENVIRONMENT_REFLECTION_TEXTURE_UNIT], [REFLECTION_PROBE_SAMPLER_NAME, REFLECTION_PROBE_TEXTURE_UNIT], [LIGHTMAP_SAMPLER_NAME, LIGHTMAP_TEXTURE_UNIT], [LIGHTMAP_DIRECTION_SAMPLER_NAME, LIGHTMAP_DIRECTION_TEXTURE_UNIT]]) };
 			for (const name of ["shadow", "softShadow", "shadowCompare", "pointLights", "localShadow", "fillLight", "fog", "environmentReflection", "reflectionProbe", "reflectionProbeBlending", "reflectionProbeBoxProjection", "lightmap", "lightmapDirection", "lightmapBicubic", "characterShadow", "shadowExtinction", "ambientOcclusionColor", "reflectionShare"]) {
 				table[name] = shader.readSceneKeywordBit(name);
 			}
@@ -7970,7 +8074,10 @@ export class ToonRenderer extends Renderer3D {
 	readMeshMaterialState(shader, material) {
 		let materialState = this.#meshMaterialStates.get(material);
 		if (materialState === undefined || materialState.version !== material.getVersion() || materialState.shader !== shader) {
-			const keywordMask = material.readKeywordList().reduce((mask, name) => mask | shader.readMaterialKeywordBit(name), 0) & ~this.readMeshShaderTable(shader).alphaTest;
+			const table = this.readMeshShaderTable(shader);
+			let keywordMask = material.readKeywordList().reduce((mask, name) => mask | shader.readMaterialKeywordBit(name), 0) & ~(table.alphaTest | table.encodedColorTexture);
+			// 값 그대로 올린 sRGB 색 텍스처는 선형 색 공간에서만 따로 푼다. (감마 색 공간의 셰이더는 원래 푼다)
+			keywordMask |= this.getColorSpace() === ColorSpace.linear && material.hasMeshEncodedColorTexture() ? table.encodedColorTexture : 0;
 			materialState = { version: material.getVersion(), shader: shader, keywordMask: keywordMask, textureList: material.readMeshTextureList() };
 			this.#meshMaterialStates.set(material, materialState);
 		}
@@ -8370,6 +8477,7 @@ export class ToonRenderer extends Renderer3D {
 			return;
 		}
 		const shaderProgram = entry.program;
+		material.applyMeshTextureQuality(webGL2RenderingContext);
 		shaderProgram.useProgram();
 		this.uploadFrameBlock();
 		this.uploadMeshLightUniforms(entry, lightSet, bakedLightMask);
@@ -8380,7 +8488,7 @@ export class ToonRenderer extends Renderer3D {
 			}
 			this.writeUniform1i(shaderProgram, "pointLightCulledMask", pointLightCulledMask | (bakedLightMask & BAKED_POINT_LIGHT_MASK));
 		}
-		this.uploadDrawUniforms(shaderProgram, meshDraw.modelElements, meshDraw.isSkinned, meshDraw.instancedMode, meshDraw.jointMatrices, meshDraw.instanceOrigin);
+		this.uploadDrawUniforms(shaderProgram, meshDraw.modelElements, meshDraw.isSkinned, meshDraw.instancedMode, meshDraw.jointMatrices, meshDraw.instanceOrigin, meshDraw.mesh.vertexBuffer === null);
 		if (isMorphed) {
 			this.uploadMorphUniforms(shaderProgram, meshDraw.mesh.morph, meshDraw.morphWeights);
 		}
@@ -8444,7 +8552,7 @@ export class ToonRenderer extends Renderer3D {
 			this.bindShadowDepthSampler(true);
 		}
 		const appliedRenderState = this.applyDrawStateRenderState(state);
-		this.drawElementRange(meshDraw.indexStart, meshDraw.indexCount, meshDraw.instanceCount);
+		this.drawElementRange(meshDraw.indexStart, meshDraw.indexCount, meshDraw.instanceCount, meshDraw.mesh.bodyIndexComponentType);
 		this.releaseDrawRenderState(appliedRenderState);
 		if (isShadowDepthRead) {
 			this.bindShadowDepthSampler(false);

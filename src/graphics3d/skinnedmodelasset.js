@@ -52,6 +52,7 @@ export class SkinnedModelAsset extends Object {
 	/** @private @type { object[] } */ #skinList;
 	/** @private @type { object[] } */ #animationList;
 	/** @private @type { number } */ #bufferByteCount;
+	/** @private @type { WebGLBuffer | null } */ #constantAttributeBuffer; // 공통 그리기 길의 값 하나짜리 어트리뷰트 버퍼. (드로어블의 버텍스 어레이가 모두 같이 쓴다, 없으면 null)
 	/** @private @type { object[] } */ #layoutVertexArrayList = []; // 표준이 아닌 꼭짓점 꼴의 버텍스 어레이. ({ sourceVertexArray, layoutKey, vertexArray }, SkinnedModel.readDrawableVertexArray 가 처음 쓸 때 짓는다)
 
 	//==============================================================================
@@ -61,7 +62,7 @@ export class SkinnedModelAsset extends Object {
 	 * @constructor
 	 * @param { WebGL2RenderingContext } webGL2RenderingContext 자원을 지은 렌더링 컨텍스트.
 	 * @param { ShaderProgram } shaderProgram 버텍스 어레이와 머티리얼이 쓰는 셰이더 프로그램.
-	 * @param { object } content 나눠 쓸 자료. ({ drawableList, materialList, nodeList, rootNodeIndices, skinList, animationList, bufferByteCount }, 드로어블은 원형으로 두고 인스턴스가 베낀다)
+	 * @param { object } content 나눠 쓸 자료. ({ drawableList, materialList, nodeList, rootNodeIndices, skinList, animationList, bufferByteCount, constantAttributeBuffer }, 드로어블은 원형으로 두고 인스턴스가 베낀다)
 	 */
 	constructor(webGL2RenderingContext, shaderProgram, content) {
 		super();
@@ -78,6 +79,7 @@ export class SkinnedModelAsset extends Object {
 		this.#skinList = content.skinList;
 		this.#animationList = content.animationList;
 		this.#bufferByteCount = content.bufferByteCount;
+		this.#constantAttributeBuffer = content.constantAttributeBuffer ? content.constantAttributeBuffer : null;
 	}
 
 	//==============================================================================
@@ -296,6 +298,10 @@ export class SkinnedModelAsset extends Object {
 				webGL2RenderingContext.deleteTexture(drawable.morphTexture);
 			}
 		}
+		if (this.#constantAttributeBuffer !== null) {
+			webGL2RenderingContext.deleteBuffer(this.#constantAttributeBuffer);
+			this.#constantAttributeBuffer = null;
+		}
 		for (const material of this.#materialList) {
 			material.destroy();
 		}
@@ -349,6 +355,17 @@ export class SkinnedModelAsset extends Object {
 			gpuByteCount += material.getTextureByteCount();
 		}
 		return gpuByteCount;
+	}
+
+	//==============================================================================
+	// 값 하나짜리 어트리뷰트 버퍼 반환. (SkinnedModel 이 드로어블의 공통 길 모형을 지을 때 쓴다)
+	//==============================================================================
+	/**
+	 * @returns { WebGLBuffer | null } 버퍼. (지워졌으면 null)
+	 * @private
+	 */
+	getConstantAttributeBuffer() {
+		return this.#constantAttributeBuffer;
 	}
 
 	//==============================================================================

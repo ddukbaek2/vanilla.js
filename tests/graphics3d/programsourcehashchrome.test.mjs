@@ -240,6 +240,7 @@ try {
 		addMeshSource("litmesh/shadowregion/characterextinctionpcss", litShader, [], ["shadow", "softShadow", "characterShadow", "shadowExtinction"]);
 		addMeshSource("litmesh/pcss", litShader, ["baseTexture"], ["shadow", "softShadow"]);
 		addMeshSource("litmesh/linear", litShader, ["baseTexture", "emissiveTexture"], [], { colorSpace: ColorSpace.linear });
+		addMeshSource("litmesh/linearencoded", litShader, ["baseTexture", "emissiveTexture", "encodedColorTexture"], [], { colorSpace: ColorSpace.linear });
 		addMeshSource("litmesh/ambientocclusion", litShader, [], [], { isAmbientOcclusion: true });
 		addMeshSource("litmesh/ambientocclusioncolor", litShader, [], ["ambientOcclusionColor"], { isAmbientOcclusion: true });
 		addMeshSource("litmesh/ambientocclusioncolor/environmentreflection", litShader, ["baseTexture"], ["environmentReflection", "ambientOcclusionColor"], { indirectMode: "sphericalHarmonics", isAmbientOcclusion: true });

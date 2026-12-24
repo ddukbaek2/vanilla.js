@@ -47,7 +47,7 @@ src/deprecated/            # AnchoredWorldNode (폐기), Camera (폐기 예정, 
 3. **게임오브젝트/컴포넌트 월드 없음(3D)**: 3D 쪽은 씬그래프 엔티티 시스템이 아니다. 로더가 `SkinnedModel` 이라는 완결된 모델 인스턴스를 만들고, 그 안에 메시, 본, 스킨, 머티리얼, 애니메이션이 전부 연결된다.
 4. **임포터는 임포터일 뿐**: `FbxLoader` 는 파싱만 한다. GL 리소스나 셰이딩 로직을 갖지 않는다. 포맷별 해석 결과는 공통 중립 스키마로 수렴한 뒤 모델이 소비한다.
 5. **Shader, Material, Model 계층 (유니티/언리얼 사상)**: 재질(LitMaterial, UnlitMaterial, ToonMaterial, 바탕 MaterialBase)은 셰이더(템플릿)를 참조하는 인스턴스이고, 모델은 드로어블별로 LitMaterial 인스턴스를 참조하며, 렌더러가 이를 그린다. 메시 그리기(ToonRenderer, DrawQueue3D)는 그리기마다 재질을 받아 툰, Lit, Unlit 을 한 장면에 섞는다. Lit 의 셈은 litshader.js 한 벌을 스킨 모형과 메시가 같이 쓴다.
-6. **모델과 렌더 기능의 분리**: `SkinnedModel` 은 데이터 + 포즈 상태만 갖는다. 그리는 것은 `SkinnedModelRenderer` 라는 별도 객체다. 환경 상태(태양/안개/그림자)도 모델이 아닌 렌더러 소유다. 툰 3D 도 같아서 메시 배열(MeshBuilder, readGlbArrays)과 렌더러(ToonRenderer), 빛 값(ToonLightSet)이 따로다.
+6. **모델과 렌더 기능의 분리**: `SkinnedModel` 은 데이터 + 포즈 상태만 갖는다. 그리는 것은 별도의 렌더러다. (공통 길의 ToonRenderer 와 DrawQueue3D, 전용 길의 SkinnedModelRenderer, 6-2 절의 표) 환경 상태(태양/안개/그림자)도 모델이 아닌 렌더러 소유다. 툰 3D 도 같아서 메시 배열(MeshBuilder, readGlbArrays)과 렌더러(ToonRenderer), 빛 값(ToonLightSet)이 따로다.
 7. **2D 와 3D 는 하나의 GL 컨텍스트를 공유**: core 의 `Graphic`(2D)과 graphics3d(3D)는 같은 `WebGL2RenderingContext` 위에 공존한다. 2D 그리기 사이에 끼우는 3D 는 `Graphic.runExternalPass` 로 감싼다.
 8. **러스트 판과 같게**: 러스트 판 [vanilla-engine](https://github.com/ddukbaek2/vanilla-engine) 은 이 엔진을 옮긴 것이고, 두 엔진은 기능 차이를 두지 않는다. 한쪽에만 생긴 범용 기능과 한쪽에서 찾은 버그는 양쪽에 같이 넣는다. (9장)
 
@@ -196,7 +196,7 @@ UIWindowLayer (노드) ── UIWindow[] (맨 위 창만 보임, UIScale 만큼 
 ├── SkinnedModel ── 모델 인스턴스, 여러 개 가능 (렌더 기능 없음)
 │   ├── nodeList (본 계층 + 포즈 상태: currentTRS, worldMatrix)
 │   ├── skinList (jointNodeIndices + inverseBindMatrices + jointMatrixArray)
-│   ├── drawableList ── { VAO, 인덱스, skinIndex, material(참조) }
+│   ├── drawableList ── { VAO, 인덱스, skinIndex, material(참조), mesh(공통 길의 모형, getDrawableMesh) }
 │   ├── Material[] ── 드로어블이 참조하는 인스턴스
 │   │   ├── ShaderProgram (참조, 렌더러의 템플릿)
 │   │   ├── PBR 팩터 (baseColor/metallic/roughness/emissive)
@@ -288,6 +288,19 @@ mannequin_female.glb ──> parseBinary ──> glTF JSON+BIN
 - 셰이더는 쿡-토런스 GGX PBR 하나로 통일 (노멀맵은 화면공간 미분 코탄젠트 프레임, 탄젠트 어트리뷰트 불필요).
 - 애니메이션 추가 로드: `addAnimationsFromFbxUrl(url, clipName, ignoreTranslation)` 이 애니 전용 FBX 를 **본 이름 매칭으로 리타게팅**해 클립을 추가한다. 루트 모션이 박힌 클립은 이동 채널을 버릴 수 있다.
 - 매 프레임: `model.update(dt)` 가 클립 샘플링(크로스페이드) → 조인트 오프셋 → 월드 행렬 → 조인트 행렬(월드 x 역바인드)까지 계산하고, `renderer.draw(model, ...)` 가 GL 상태를 잡고 드로어블을 순회한다.
+- 스킨 모형을 그리는 길은 둘이다. 새 게임은 공통 길로 그린다.
+
+| | 공통 길 | 전용 길 |
+|---|---|---|
+| 부르는 것 | `DrawQueue3D.addSkinnedModel`(줄에 담기), `ToonRenderer.drawSkinnedModel`(바로 그리기) | `SkinnedModelRenderer.draw`, `drawDepth`, `HumanSkinRenderer` |
+| 재질 | 드로어블마다 LitMaterial(처음은 모형 파일의 것), UnlitMaterial, ToonMaterial | 드로어블의 LitMaterial 과 렌더러의 프래그먼트 셰이더 |
+| 빛과 화면 | 장면의 다른 모형과 같은 LightEnvironment, 그림자, 선의 판, 모서리 어둠, 후처리, 색 공간, 스텐실, 카메라 상대 | 렌더러가 따로 쥔 장면 빛, 그림자, 안개. 선형 값을 그대로 낸다 |
+| 컬링 | 지금 자세의 경계 구로 드로어블마다 | 부르는 쪽 |
+| 쓰는 때 | 보통의 캐릭터와 움직이는 물체 모두 | 전용 셰이더로 그리는 사람 피부, 눈, 머리카락(HumanSkinRenderer)과 이미 그 화면에 맞춘 게임 |
+
+  - 공통 길의 그리기 꼴은 모형 전체에 하나(`options`)이고, 드로어블마다의 꼴은 `[{ drawable: 번호나 이름, options }]` 로 덮는다. 뼈 행렬과 모프 가중치는 모형의 지금 자세에서 읽는다. 뼈 행렬은 모형마다의 유니폼 버퍼에 자세가 바뀐 프레임마다 한 번 올린다. (JointBlockBufferPool)
+  - 드로어블의 버텍스 어레이는 두 길이 같이 쓴다. 스킨 꼭짓점에 없는 어트리뷰트(꼭짓점 색, 무늬, 인스턴스 행렬)는 자산마다 하나인 116 바이트 버퍼가 값 하나로 채운다.
+  - 두 길의 화면은 같지 않다. 전용 길은 바탕색 그림을 sRGB 값 그대로 읽어 선형 값을 내고, 안개가 늘 걸리며, 그늘 속 바탕빛을 0.6 배로 줄인다. 옮길 때는 빛 값을 다시 맞춘다.
 - 툰 3D 는 텍스처 없이 재질 색으로 칠하는 메시를 중심으로 하되, UV 와 바탕색, 빛남, 데칼 텍스처, 머티리얼 셰이더 조각을 받는다. 씬 판은 선형 색이다. (ToonRenderer.setHdrOutput, ToonPostProcess 가 톤매핑과 감마를 건다)
 
 ### 6-3. 툰 셰이딩

@@ -133,6 +133,7 @@ function readDefaultRenderQueue(drawable) {
 // 스킨드 모델 렌더러. (스키닝 PBR 셰이더 템플릿 + 환경 상태 소유, 씬당 하나)
 // - SkinnedModel 은 데이터/포즈만 갖고, 렌더링은 이 객체가 모델 인스턴스를 받아 수행한다.
 // - 환경 상태(섀도우 맵 / 장면 빛 / 안개)는 모델이 아닌 렌더러에 설정한다. 섀도우 맵이 없으면 섀도우 유닛에 1x1 비교 깊이 텍스처를 묶는다.
+// - 새 게임은 스킨 모형을 공통 길(DrawQueue3D.addSkinnedModel, ToonRenderer.drawSkinnedModel)로 그린다. 이 렌더러는 전용 셰이더로 그리는 길이다. (ARCHITECTURE.md 6-2 절)
 // - 장면 빛은 getLightEnvironment 의 LightEnvironment 다. 해의 색, 하늘과 땅의 바탕빛, 채움 빛, 점광과 스포트라이트(8 개까지), 그 그림자 아틀라스(setShadowAtlas)를 여기서 정한다.
 //   기본 PBR 셰이더("vanilla/lit")가 읽는다. 대체 소스와 사람 피부 셰이더는 해의 방향(sunDirection)만 받는다.
 //   채움 빛과 점광은 있을 때만 셰이더에 들어간다. (처음 그릴 때 그 변형을 짓는다) 해 그림자는 setShadow(ShadowMap 객체)나 setShadowMap(깊이 텍스처와 행렬)으로 준다.

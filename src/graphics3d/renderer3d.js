@@ -8,7 +8,7 @@ import { WebGLStateCache } from "../core/graphic/webglstatecache.js";
 import { CompressedTexture } from "../core/graphic/compressedtexture.js";
 import { ColorSpace, readColorSpace, readEngineColorSpace } from "../core/graphic/colorspace.js";
 import { isResponseSuccess } from "../resource/responsecheck.js";
-import { JointBlockBuffer } from "./jointblock.js";
+import { JointBlockBuffer, JointBlockBufferPool } from "./jointblock.js";
 import { SkinnedModel, MORPH_TARGET_MAXIMUM } from "./skinnedmodel.js";
 import { TextureStreaming } from "./texturestreaming.js";
 import { TextureQualityTracker, applyBoundTextureQuality, readTextureLevelCount, readTextureQuality, readRequestedTextureAnisotropy } from "./texturequality.js";
@@ -975,6 +975,36 @@ export function readOutlineVertexData(outlineVertexData, outlineBaseData) {
 
 
 //==============================================================================
+// 묶인 버텍스 어레이의 삼각형 범위 그리기. (번호의 형식대로, 형식이 0 이면 번호 없이 꼭짓점 차례로, 렌더러의 그리기와 선의 판이 같이 쓴다)
+//==============================================================================
+/**
+ * @param { WebGL2RenderingContext } webGL2RenderingContext - GL 컨텍스트.
+ * @param { number } componentType - 번호의 형식. (UNSIGNED_INT, UNSIGNED_SHORT, 0 이면 번호 없음)
+ * @param { number } start - 첫 번호나 꼭짓점의 자리.
+ * @param { number } count - 번호나 꼭짓점의 수.
+ * @param { number } instanceCount - 인스턴스 수. (0 이면 보통 그리기)
+ */
+export function drawTriangleRange(webGL2RenderingContext, componentType, start, count, instanceCount) {
+	if (componentType === 0) {
+		if (instanceCount > 0) {
+			webGL2RenderingContext.drawArraysInstanced(webGL2RenderingContext.TRIANGLES, start, count, instanceCount);
+		}
+		else {
+			webGL2RenderingContext.drawArrays(webGL2RenderingContext.TRIANGLES, start, count);
+		}
+		return;
+	}
+	const byteOffset = start * (componentType === webGL2RenderingContext.UNSIGNED_SHORT ? 2 : 4);
+	if (instanceCount > 0) {
+		webGL2RenderingContext.drawElementsInstanced(webGL2RenderingContext.TRIANGLES, count, componentType, byteOffset, instanceCount);
+	}
+	else {
+		webGL2RenderingContext.drawElements(webGL2RenderingContext.TRIANGLES, count, componentType, byteOffset);
+	}
+}
+
+
+//==============================================================================
 // 몸의 뼈대 어트리뷰트를 지금 묶인 버텍스 어레이에 붙이기. (렌더러 메서드와 선의 판이 같이 쓴다)
 //==============================================================================
 function attachSkinAttributes(webGL2RenderingContext, skinBuffer) {
@@ -1294,6 +1324,7 @@ export class Renderer3D extends Object {
 	/** @private @type { TextureQualityTracker } */ #textureQualityTracker; // createTexture 로 지은 밉맵 텍스처의 품질(이방성, 해상도 한계) 다시 걸기. (deleteTexture 가 뺀다)
 	/** @private @type { TextureStreaming | null } */ #textureStreaming; // 텍스처 스트리밍. (처음 쓸 때 짓는다, null 이면 아무 일도 하지 않는다)
 	/** @private @type { JointBlockBuffer } */ #jointBlockBuffer; // 뼈 행렬 유니폼 블록의 버퍼. (뼈 행렬 96 개는 기본 블록 정점 유니폼 한도를 넘어 블록으로 올린다)
+	/** @private @type { JointBlockBufferPool } */ #jointBlockBufferPool; // 스킨 모형의 뼈 행렬 블록 버퍼 모음. (모형마다 하나, uploadDrawableJointMatrices)
 	/** @private @type { object } */ #materialBlocks; // 재질 블록 갈래. (createBlockCache, 바인딩 MATERIAL_BLOCK_BINDING, 값이 같은 블록은 하나)
 	/** @private @type { WeakMap<object, object> } */ #drawEntryOfOptions = new System.WeakMap(); // 그리기 꼴 객체 → 기억 칸. ({ keys, values, numbers (얕은 사본), state (푼 칸), materialBlock, outlineBlock, ... })
 	/** @private @type { number } */ #drawEntryGeneration = 1; // 블록 갈래를 지운 판 번호. (그리기 줄의 칸과 그리기 항목이 쥔 기억 칸의 블록이 지운 것을 가리키지 않게, clearBlockCache 마다 오른다)
@@ -1346,6 +1377,7 @@ export class Renderer3D extends Object {
 		this.#textureQualityTracker = new TextureQualityTracker();
 		this.#textureStreaming = null;
 		this.#jointBlockBuffer = new JointBlockBuffer(webGL2RenderingContext);
+		this.#jointBlockBufferPool = new JointBlockBufferPool(webGL2RenderingContext);
 		this.#materialBlocks = createBlockCache(MATERIAL_BLOCK_BINDING, MATERIAL_BLOCK_FLOAT_COUNT);
 	}
 
@@ -1363,6 +1395,7 @@ export class Renderer3D extends Object {
 		this.#frameBlock = null;
 		this.clearBlockCache(this.#materialBlocks);
 		this.#jointBlockBuffer.destroy();
+		this.#jointBlockBufferPool.destroy();
 		if (this.#textureStreaming !== null) {
 			this.#textureStreaming.destroy();
 			this.#textureStreaming = null;
@@ -2635,7 +2668,8 @@ export class Renderer3D extends Object {
 			}
 		}
 		else {
-			writeTransformedSphere(sphere, mesh.boundingCenter, mesh.boundingRadius, isInstanceData ? instanceData : meshDraw.modelElements, 0);
+			const bounds = mesh.probeBounds !== null && mesh.probeBounds !== undefined ? mesh.probeBounds : mesh;
+			writeTransformedSphere(sphere, bounds.boundingCenter, bounds.boundingRadius, isInstanceData ? instanceData : meshDraw.modelElements, 0);
 		}
 		if (isInstanceData && !isFirstOnly && meshDraw.instanceCount > 1) {
 			const minimum = [sphere[0], sphere[1], sphere[2]];
@@ -2963,6 +2997,17 @@ export class Renderer3D extends Object {
 	 */
 	uploadJointMatrices(jointMatrices) {
 		this.#jointBlockBuffer.upload(jointMatrices);
+	}
+
+	//==============================================================================
+	// 스킨 모형의 뼈 행렬 올리기. (모형마다의 버퍼라 드로어블과 패스가 여럿이어도 자세가 바뀐 프레임에 한 번만 올린다)
+	//==============================================================================
+	/**
+	 * @param { Float32Array } jointMatrices - SkinnedModel 이 쥔 뼈 행렬 배열.
+	 * @private
+	 */
+	uploadDrawableJointMatrices(jointMatrices) {
+		this.#jointBlockBufferPool.upload(jointMatrices, this.#frameNumber);
 	}
 
 	//==============================================================================
@@ -3464,6 +3509,8 @@ export class Renderer3D extends Object {
 			outlineMorph: null, // 바깥선 껍데기의 모프 타깃 텍스처. (같은 꼴, 타깃 차례는 몸과 같다, 없으면 null)
 			morphTargetNames: [], // 모프 타깃 이름. (타깃 차례, getMorphTargetIndex 가 찾는다)
 			morphWeights: new System.Float32Array(0), // 꼴에 morphWeights 를 주지 않은 그리기의 가중치. (타깃 차례, GLB 의 mesh.weights, 고치면 그 뒤 그리기에 걸린다)
+			bodyIndexComponentType: webGL2RenderingContext.UNSIGNED_INT, // 몸 번호 버퍼의 형식. (스킨 모형의 드로어블은 UNSIGNED_SHORT 일 수 있고, 0 이면 번호 없이 꼭짓점 차례로 그린다)
+			probeBounds: null, // 프로브를 고를 경계. ({ boundingCenter, boundingRadius }, 스킨 모형의 드로어블은 모형 전체의 것, null 이면 이 모형의 경계 구)
 		};
 
 		// 몸.

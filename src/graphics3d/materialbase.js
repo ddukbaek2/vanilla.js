@@ -50,6 +50,12 @@ export const IndirectSource = System.Object.freeze({
 const RENDER_QUEUE_FROM_SHADER = -1;
 const RENDER_QUEUE_MAXIMUM = 5000;
 
+// 재질이 그리기 차례 값(MaterialBase.getRenderQueue)을 정하지 않았을 때의 값. (유니티 렌더 큐 Geometry, AlphaTest, Transparent)
+const RENDER_QUEUE_OPAQUE = 2000; // 불투명한 것.
+const RENDER_QUEUE_ALPHA_TEST = 2450; // 그리기 꼴에 alphaCutoff 를 주거나 디졸브를 켠 불투명한 것. (버리기 문이 있는 몸, 순 불투명한 것 뒤)
+const RENDER_QUEUE_FAKE_SHADOW = 2500; // 가짜 그림자. (불투명한 것 뒤, 비치는 것 앞, 유니티 렌더 큐 GeometryLast)
+const RENDER_QUEUE_TRANSPARENT = 3000; // 비치는 것.
+
 // 섞는 방식으로 받는 값. (ToonBlendMode 의 값, toon/toonmaterial.js 가 이 파일을 불러오므로 그 파일을 되불러오지 않고 값만 둔다)
 const BLEND_MODE_VALUES = System.Object.freeze(["alpha", "premultiplied", "additive"]);
 
@@ -330,6 +336,27 @@ export class MaterialBase extends Object {
 	 */
 	readMeshTextureList() {
 		return [];
+	}
+
+	//==============================================================================
+	// 메시 꼴이 선형 색 공간에서도 풀어야 할 색 텍스처가 있는지. (LitMaterial 이 덮어쓴다, 모형 파일의 그림을 값 그대로 올린 것)
+	//==============================================================================
+	/**
+	 * @returns { boolean } 있으면 true. (기본 false)
+	 * @private
+	 */
+	hasMeshEncodedColorTexture() {
+		return false;
+	}
+
+	//==============================================================================
+	// 재질이 지은 텍스처의 품질 다시 걸기. (LitMaterial 이 덮어쓴다, 메시 꼴 그리기 앞에 렌더러가 부른다)
+	//==============================================================================
+	/**
+	 * @param { WebGL2RenderingContext } webGL2RenderingContext - GL 컨텍스트.
+	 * @private
+	 */
+	applyMeshTextureQuality(webGL2RenderingContext) {
 	}
 
 	//==============================================================================
@@ -777,6 +804,34 @@ export class MaterialBase extends Object {
  */
 export function readRenderQueueValue(renderQueue) {
 	return System.Number.isFinite(renderQueue) ? System.Math.max(RENDER_QUEUE_FROM_SHADER, System.Math.min(RENDER_QUEUE_MAXIMUM, System.Math.trunc(renderQueue))) : RENDER_QUEUE_FROM_SHADER;
+}
+
+//==============================================================================
+// 그리기 하나의 그리기 차례 값 읽기. (그리기 꼴이 정한 값, 없으면 재질이 정한 값, 그것도 없으면 그리기 꼴의 갈래로)
+// - 그리기 꼴의 renderQueue 와 재질의 setRenderQueue 로 정한 값(0 ~ 5000)이 먼저다. 둘 다 정하지 않았으면(-1) 비치는 것 3000, 알파 시험이나 디졸브 2450, 불투명한 것 2000 이다.
+// - 가짜 그림자(isFakeShadow)는 그리기 꼴이 정한 값, 없으면 2500 이다. (재질의 값은 그 재질로 그리는 몸의 것이라 보지 않는다)
+// - 불투명한 것과 비치는 것을 가르는 것은 그대로 그리기 꼴이다. (값은 각 목록 안의 차례만 정한다, 불투명한 것은 값, 셰이더, 재질, 모형, 텍스처 차례, 비치는 것은 값 다음에 먼 것부터)
+//==============================================================================
+/**
+ * @param { number } drawRenderQueue - 그리기 꼴이 정한 값. (-1 이면 정하지 않음)
+ * @param { object | null } material - 그리기 꼴의 재질. (MaterialBase 를 상속한 것이나 null)
+ * @param { boolean } isTransparent - 비치는 것인지.
+ * @param { boolean } isDiscarding - 몸에 버리기 문이 있는지. (꼴의 alphaCutoff 가 0 보다 크거나 디졸브를 켠 것)
+ * @param { boolean } isFakeShadow - 가짜 그림자인지.
+ * @returns { number } 그리기 차례 값.
+ */
+export function readItemRenderQueue(drawRenderQueue, material, isTransparent, isDiscarding, isFakeShadow) {
+	if (isFakeShadow) {
+		return drawRenderQueue >= 0 ? drawRenderQueue : RENDER_QUEUE_FAKE_SHADOW;
+	}
+	const renderQueue = drawRenderQueue >= 0 ? drawRenderQueue : (material !== null ? material.getRenderQueue() : -1);
+	if (renderQueue >= 0) {
+		return renderQueue;
+	}
+	if (isTransparent) {
+		return RENDER_QUEUE_TRANSPARENT;
+	}
+	return isDiscarding ? RENDER_QUEUE_ALPHA_TEST : RENDER_QUEUE_OPAQUE;
 }
 
 //==============================================================================

@@ -5,7 +5,9 @@ const System = globalThis;
 import { ToonBlendMode } from "./toon/toonmaterial.js";
 import { SCREEN_OUTLINE_MAXIMUM_LINE_ID } from "./screenoutline.js";
 import { readMatrixDeterminant, ZERO_RENDER_ORIGIN, readRelativeView, applyEngineFrameTime } from "./renderer3d.js";
-import { writeInstanceBufferSphere, isAmbientOcclusionColorUsed, isSameBatchState, DRAW_STATE_JOINT_MATRICES, DRAW_STATE_INDEX_START, DRAW_STATE_INDEX_COUNT, DRAW_STATE_IS_MIRRORED, DRAW_STATE_MATERIAL, DRAW_STATE_IS_TRANSPARENT, DRAW_STATE_HAS_OUTLINE, DRAW_STATE_IS_CULLED, DRAW_STATE_CASTS_CHARACTER_SHADOW, DRAW_STATE_CASTS_SHADOW, DRAW_STATE_LINE_ID, DRAW_STATE_GROUP, DRAW_STATE_IS_DEPTH_PREPASSED, DRAW_STATE_IS_DRAWN_AFTER_POST_PROCESS, DRAW_STATE_BASE_COLOR_TEXTURE, DRAW_STATE_IS_BODY_DRAWN, DRAW_STATE_LIGHT_SET, DRAW_STATE_MORPH_WEIGHTS, DRAW_STATE_ALPHA_CUTOFF, DRAW_STATE_LOD_FADE, DRAW_STATE_DISSOLVE_MODE, DRAW_STATE_DISSOLVE_AMOUNT, EMPTY_OPTIONS, readActiveMorphWeights, DRAW_STATE_DEPTH_COMPARE, DRAW_STATE_RENDER_QUEUE, DRAW_STATE_IS_FAKE_SHADOW, readFakeShadowVariant, DEPTH_VARIANT_DISSOLVE } from "./toon/toonrenderer.js";
+import { writeInstanceBufferSphere, isAmbientOcclusionColorUsed, isSameBatchState, DRAW_STATE_JOINT_MATRICES, DRAW_STATE_INDEX_START, DRAW_STATE_INDEX_COUNT, DRAW_STATE_IS_MIRRORED, DRAW_STATE_MATERIAL, DRAW_STATE_IS_TRANSPARENT, DRAW_STATE_HAS_OUTLINE, DRAW_STATE_IS_CULLED, DRAW_STATE_CASTS_CHARACTER_SHADOW, DRAW_STATE_CASTS_SHADOW, DRAW_STATE_LINE_ID, DRAW_STATE_GROUP, DRAW_STATE_IS_DEPTH_PREPASSED, DRAW_STATE_IS_DRAWN_AFTER_POST_PROCESS, DRAW_STATE_BASE_COLOR_TEXTURE, DRAW_STATE_IS_BODY_DRAWN, DRAW_STATE_LIGHT_SET, DRAW_STATE_MORPH_WEIGHTS, DRAW_STATE_ALPHA_CUTOFF, DRAW_STATE_LOD_FADE, DRAW_STATE_DISSOLVE_MODE, DRAW_STATE_DISSOLVE_AMOUNT, EMPTY_OPTIONS, readActiveMorphWeights, DRAW_STATE_DEPTH_COMPARE, DRAW_STATE_RENDER_QUEUE, DRAW_STATE_IS_FAKE_SHADOW, readFakeShadowVariant, DEPTH_VARIANT_DISSOLVE, EMPTY_DRAWABLE_OPTIONS_LIST } from "./toon/toonrenderer.js";
+import { readItemRenderQueue } from "./materialbase.js";
+import { findDrawableOptions, writeSkinnedDrawOptions } from "./skinnedmodelmesh.js";
 import { ShadowUpdateMode } from "./shadowmap.js";
 import { DISSOLVE_SHAPE_FLOAT_COUNT, readDissolveMaskTexture, writeDissolveShapeValues } from "./toon/toondissolve.js";
 import { ShaderPass } from "./shader.js";
@@ -76,44 +78,11 @@ const DRAW_PART_BODY = 2; // 몸.
 const DRAW_PART_ALL = 3; // 둘 다. (그림자 패스면 깊이)
 const INSTANCE_BUFFER_SPHERE = [0, 0, 0, 0]; // addMeshInstanceBuffer 의 경계 구 칸. (다시 쓴다)
 const DISSOLVE_SHAPE_VALUES = new System.Float64Array(DISSOLVE_SHAPE_FLOAT_COUNT); // 드리우개 기록에 넣을 디졸브 값 칸. (다시 쓴다)
-// 재질이 그리기 차례 값(MaterialBase.getRenderQueue)을 정하지 않았을 때의 값. (유니티 렌더 큐 Geometry, AlphaTest, Transparent)
-const RENDER_QUEUE_OPAQUE = 2000; // 불투명한 것.
-const RENDER_QUEUE_ALPHA_TEST = 2450; // 그리기 꼴에 alphaCutoff 를 주거나 디졸브를 켠 불투명한 것. (버리기 문이 있는 몸, 순 불투명한 것 뒤)
-const RENDER_QUEUE_FAKE_SHADOW = 2500; // 가짜 그림자. (불투명한 것 뒤, 비치는 것 앞, 유니티 렌더 큐 GeometryLast)
-const RENDER_QUEUE_TRANSPARENT = 3000; // 비치는 것.
 const HIDDEN_DEPTH_COMPARE_INDEX_LIST = ["never", "greater", "notEqual", "greaterEqual"].map(readCompareFunctionIndex); // 보이는 앞면을 그리지 않는 깊이 비교. (선의 판에서 뺀다)
 const SORT_KEY_COUNT = 6; // 불투명한 것 하나의 정렬 열쇠 수. (그리기 차례 값, 셰이더, 재질, 모형, 바탕색 텍스처, 재질 블록)
 // 재질 추가 패스. (불투명한 몸을 다 그리고 단계 afterOpaque 뒤에 이 차례로 패스마다 몸과 같은 묶음을 그린다, 유니티 URP 가 LightMode 패스마다 그리는 꼴, 툰 바깥선 껍데기가 첫 쓰임)
 const MATERIAL_EXTRA_PASS_LIST = System.Object.freeze([ShaderPass.outline]);
 
-
-//==============================================================================
-// 그리기 하나의 그리기 차례 값 읽기. (그리기 꼴이 정한 값, 없으면 재질이 정한 값, 그것도 없으면 그리기 꼴의 갈래로)
-// - 그리기 꼴의 renderQueue 와 재질의 setRenderQueue 로 정한 값(0 ~ 5000)이 먼저다. 둘 다 정하지 않았으면(-1) 비치는 것 3000, 알파 시험이나 디졸브 2450, 불투명한 것 2000 이다.
-// - 가짜 그림자(isFakeShadow)는 그리기 꼴이 정한 값, 없으면 2500 이다. (재질의 값은 그 재질로 그리는 몸의 것이라 보지 않는다)
-// - 불투명한 것과 비치는 것을 가르는 것은 그대로 그리기 꼴이다. (값은 각 목록 안의 차례만 정한다, 불투명한 것은 값, 셰이더, 재질, 모형, 텍스처 차례, 비치는 것은 값 다음에 먼 것부터)
-//==============================================================================
-/**
- * @param { number } drawRenderQueue - 그리기 꼴이 정한 값. (-1 이면 정하지 않음)
- * @param { object | null } material - 그리기 꼴의 재질. (MaterialBase 를 상속한 것이나 null)
- * @param { boolean } isTransparent - 비치는 것인지.
- * @param { boolean } isDiscarding - 몸에 버리기 문이 있는지. (꼴의 alphaCutoff 가 0 보다 크거나 디졸브를 켠 것)
- * @param { boolean } isFakeShadow - 가짜 그림자인지.
- * @returns { number } 그리기 차례 값.
- */
-function readItemRenderQueue(drawRenderQueue, material, isTransparent, isDiscarding, isFakeShadow) {
-	if (isFakeShadow) {
-		return drawRenderQueue >= 0 ? drawRenderQueue : RENDER_QUEUE_FAKE_SHADOW;
-	}
-	const renderQueue = drawRenderQueue >= 0 ? drawRenderQueue : (material !== null ? material.getRenderQueue() : -1);
-	if (renderQueue >= 0) {
-		return renderQueue;
-	}
-	if (isTransparent) {
-		return RENDER_QUEUE_TRANSPARENT;
-	}
-	return isDiscarding ? RENDER_QUEUE_ALPHA_TEST : RENDER_QUEUE_OPAQUE;
-}
 
 //==============================================================================
 // 그리기 하나가 쓰는 셰이더 읽기. (렌더러가 그 재질을 그리는 Shader)
@@ -714,7 +683,7 @@ export class DrawItem3D {
 //   판이 캐릭터 칸을 켰으면(ShadowMap.setCharacterShadowEnabled) 꼴의 castsCharacterShadow 를 켠 것을 캐릭터 칸에도 그린다. 칸마다 드리우개와 구운 판을 따로 견주어, 캐릭터만 움직이면 장면 칸은 다시 그리지 않는다.
 //   castsShadow 와 castsCharacterShadow 는 서로 상관없다. 캐릭터를 castsShadow: false, castsCharacterShadow: true 로 담으면 캐릭터 칸에만 드리운다. (receivesCharacterShadow 를 켠 그리기만 받는다)
 //   점광과 스포트라이트 그림자는 drawLocalShadows(renderer, shadowAtlas) 가 아틀라스의 칸마다 같은 것을 그린다. (렌더러에 setLocalShadows 로 건다)
-//   이 줄에 담지 않는 모형(SkinnedModelRenderer, HumanSkinRenderer 로 그리는 SkinnedModel)은 addShadowCaster 의 콜백에서 drawDepth 로 같은 판에 드리운다. 본 그리기는 addPass 의 콜백에서 그 렌더러의 draw 를 부른다.
+//   스킨 모형은 addSkinnedModel 로 담는다. 이 줄에 담지 않는 모형(SkinnedModelRenderer, HumanSkinRenderer 로 그리는 SkinnedModel)은 addShadowCaster 의 콜백에서 drawDepth 로 같은 판에 드리운다. 본 그리기는 addPass 의 콜백에서 그 렌더러의 draw 를 부른다.
 // - 사용: 매 프레임 clear() → addMesh / addMeshInstanced / addMeshInstanceBuffer / addPass → (drawShadows) → draw(renderer, camera) 나 drawWithMatrices(renderer, 보기 행렬, 투영 행렬)
 //   draw 는 renderer.beginFrameWithCamera(camera) 와 endFrame 을 스스로 부른다. drawWithMatrices 는 beginFrameWithMatrices 를 부른다. (직교 원 행렬 카메라)
 //   화면 사각형(ToonRenderer.setScreenRect)은 그 전에 건다. clear 는 담은 모형과 단계 콜백을 모두 비운다. (화면 공간 바깥선은 그대로 둔다)
@@ -782,6 +751,7 @@ export class DrawQueue3D {
 	/** @private @type { number } */ #lineBatchSlotCount; // 이 프레임 선의 판에서 지금까지 쓴 묶음 자리 수. (프레임마다 같은 차례로 자리를 준다)
 	/** @private @type { number } */ #lineGroupSerial; // 묶음을 비울 때마다 오르는 번호. (모형마다 기억한 첫 묶음이 지금 것인지)
 	/** @private @type { WeakMap<object, object> } */ #lineGroupOfMesh; // 모형 → { serial, firstIndex, lastIndex } (모형마다 한 번 짓는다)
+	/** @private @type { Array<object> } */ #skinnedOptionsPool; // 스킨 모형의 드로어블을 그릴 꼴. (담은 차례 번호마다 하나, 프레임마다 다시 쓴다)
 	/** @private @type { Array<object> } */ #transparentPool; // 비치는 것 덩어리 칸. ({ depthSum, itemList, isDepthPrepassed, group }, 다시 쓴다)
 	/** @private @type { Array<object> } */ #transparentList; // 이번 프레임의 덩어리.
 	/** @private @type { number } */ #afterPostProcessItemCount; // 후처리 뒤 그리기로 보낸 담은 것 수. (꼴을 풀 때 센다)
@@ -835,6 +805,7 @@ export class DrawQueue3D {
 		this.#lineGroupSerial = 0;
 		this.#lineBatchSlotCount = 0;
 		this.#lineGroupOfMesh = new System.WeakMap();
+		this.#skinnedOptionsPool = [];
 		this.#transparentPool = [];
 		this.#transparentList = [];
 		this.#afterPostProcessItemCount = 0;
@@ -1318,6 +1289,76 @@ export class DrawQueue3D {
 			depthPosition.x += worldOffset[0];
 			depthPosition.y += worldOffset[1];
 			depthPosition.z += worldOffset[2];
+		}
+	}
+
+	//==============================================================================
+	// 스킨 모형 하나 담기. (드로어블마다 재질 하나, 뼈대와 모프는 모형의 지금 자세, 유니티 SkinnedMeshRenderer 처럼 다른 모형과 같은 빛, 그림자, 선, 후처리를 받는다)
+	// - 드로어블마다 담은 것 하나다. (addMesh 를 드로어블마다 부른 것과 같다) 그래서 드로어블마다 정렬하고 거르고, 재질이 비치는 드로어블은 비치는 것으로 그린다.
+	// - 재질: 꼴의 material 을 주면 그것(LitMaterial, UnlitMaterial, ToonMaterial), 주지 않으면 드로어블의 재질(모형 파일의 LitMaterial, SkinnedModel.setMaterial 과 getMaterial 로 바꾼 것)이다.
+	//   툰으로 그리려면 ToonMaterial 을 준다. (조각이 없는 것도 된다) 툰의 텍스처는 꼴의 baseColorTexture 같은 칸에 렌더러의 createTexture 로 지은 것을 준다.
+	// - 꼴(options)은 모형 전체에 건다. 드로어블마다 다르게 할 것은 drawableOptionsList 에 { drawable, options } 로 준다. options 가 준 칸만 모형 전체의 꼴을 덮는다.
+	//   drawable 은 드로어블 번호나 이름이다. 이름은 재질 이름(materialName)이나 메시 노드의 이름이고 같은 이름이 여럿이면 모두에 걸린다. 한 드로어블에 여럿이 맞으면 목록의 뒤 것이다.
+	// - 선 번호(lineId)를 주지 않으면 드로어블이 모두 첫 드로어블의 담은 차례 번호를 같이 쓴다. (모형 하나가 물체 하나라 드로어블 사이에 번호로 생기는 선이 없다, 드로어블마다의 꼴로 lineId 를 주면 갈린다)
+	// - 화면 밖 거르기와 점광 고르기는 드로어블마다 지금 자세의 경계 구로, 프로브는 모형 전체의 경계 구 가운데(꼴의 probeAnchor 를 주면 그 자리)로 한다.
+	// - 담는 것은 행렬과 관절 행렬의 참조다. SkinnedModel.update 나 applyPose 로 자세를 셈한 뒤 담고, draw 때까지 자세를 바꾸지 않는다. 꼴 객체는 담을 때 베껴 둔다.
+	//==============================================================================
+	/**
+	 * @param { SkinnedModel } skinnedModel - 담을 모형.
+	 * @param { Matrix4 } modelMatrix - 모형 행렬. (draw 때까지 고치지 않는다)
+	 * @param { object } [options] - 모형 전체에 거는 addMesh 의 꼴. (jointMatrices 와 morphWeights 는 모형의 것이라 읽지 않는다)
+	 * @param { Array<{ drawable: (number | string), options: object }> } [drawableOptionsList] - 드로어블마다의 꼴. (기본 없음)
+	 * @example <caption>스킨 모형을 툰 땅과 같은 빛과 그림자와 바깥선으로 그리기</caption>
+	 * import { ToonRenderer, DrawQueue3D, ScreenOutline, MeshBuilder, createBoxGeometry, ShadowMap, SkinnedModel, SkinnedModelRenderer, ToonMaterial, Camera3D, Matrix4, Vector3 } from "./vanilla.js";
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const renderer = new ToonRenderer(webGL2RenderingContext);
+	 * const skinnedModel = await SkinnedModel.loadFromUrl(webGL2RenderingContext, "examples/ancientmountain/assets/fox.glb", new SkinnedModelRenderer(webGL2RenderingContext));
+	 * const secondModel = skinnedModel.createInstance();
+	 * const groundBuilder = new MeshBuilder();
+	 * groundBuilder.addPart(createBoxGeometry(400, 2, 400), Matrix4.createTranslation(0, -1, 0), "#a0b0a0", { hasOutline: false });
+	 * const ground = renderer.createMesh(groundBuilder.readArrays());
+	 * const shadowMap = new ShadowMap(webGL2RenderingContext, 1024);
+	 * shadowMap.updateLightMatrix(Vector3.create(0, 0, 0), Vector3.create(-0.4, -1, -0.3), 200, 1, 800);
+	 * renderer.setShadow(shadowMap, 0.8);
+	 * const camera = new Camera3D();
+	 * camera.setPerspective(0.9, 1, 2000);
+	 * camera.lookAt(Vector3.create(0, 120, 260), Vector3.create(0, 40, 0), Vector3.create(0, 1, 0));
+	 * const toonMaterial = new ToonMaterial({ name: "fur" });
+	 * const queue = new DrawQueue3D();
+	 * queue.setScreenOutline(new ScreenOutline(webGL2RenderingContext));
+	 * for (let frameIndex = 0; frameIndex < 3; ++frameIndex) {
+	 * 	skinnedModel.update(1 / 60);
+	 * 	secondModel.update(1 / 60);
+	 * 	queue.clear();
+	 * 	queue.addMesh(ground, Matrix4.createIdentity());
+	 * 	queue.addSkinnedModel(skinnedModel, Matrix4.createTranslation(-50, 0, 0));
+	 * 	queue.addSkinnedModel(secondModel, Matrix4.createTranslation(50, 0, 0), { tintColor: [1, 0.8, 0.7, 1] }, [{ drawable: 0, options: { material: toonMaterial } }]);
+	 * 	queue.drawShadows(renderer, shadowMap);
+	 * 	queue.draw(renderer, camera);
+	 * }
+	 * if (queue.getItemCount() !== 3) {
+	 * 	throw new Error("unexpected item count " + queue.getItemCount());
+	 * }
+	 */
+	addSkinnedModel(skinnedModel, modelMatrix, options = EMPTY_OPTIONS, drawableOptionsList = EMPTY_DRAWABLE_OPTIONS_LIST) {
+		const drawableList = skinnedModel.getDrawableList();
+		const skinList = skinnedModel.getSkinList();
+		const nodeList = skinnedModel.getNodeList();
+		const sharedLineId = this.#itemCount % SCREEN_OUTLINE_MAXIMUM_LINE_ID + 1;
+		const optionsPool = this.#skinnedOptionsPool;
+		for (let drawableIndex = 0; drawableIndex < drawableList.length; ++drawableIndex) {
+			const drawable = drawableList[drawableIndex];
+			const itemIndex = this.#itemCount;
+			let itemOptions = optionsPool[itemIndex];
+			if (itemOptions === undefined) {
+				itemOptions = {};
+				optionsPool[itemIndex] = itemOptions;
+			}
+			writeSkinnedDrawOptions(itemOptions, options, findDrawableOptions(drawableOptionsList, nodeList, drawable, drawableIndex), drawable, skinList[drawable.skinIndex].jointMatrixArray);
+			if (typeof itemOptions.lineId !== "number") {
+				itemOptions.lineId = sharedLineId;
+			}
+			this.addMesh(drawable.mesh, modelMatrix, itemOptions);
 		}
 	}
 
@@ -2462,8 +2503,8 @@ export class DrawQueue3D {
 					screenOutline.drawMeshInstanced(item.mesh, item.instances, lineId, item.options);
 					continue;
 				}
-				// 뼈대와 모프 가중치를 준 것, 디졸브를 켠 것은 하나씩 그린다. (몸의 자동 인스턴싱과 같은 가름, isSameBatchState, 묶으면 첫 모형의 뼈대나 가중치, 디졸브 값으로 모두 그린다)
-				if (item.state[DRAW_STATE_JOINT_MATRICES] !== null || item.state[DRAW_STATE_MORPH_WEIGHTS] !== null || item.state[DRAW_STATE_DISSOLVE_AMOUNT] > 0) {
+				// 뼈대와 모프 가중치를 준 것, 디졸브를 켠 것, 스킨 모형의 드로어블(섞어 담은 꼭짓점 버퍼가 없는 것)은 하나씩 그린다. (몸의 자동 인스턴싱과 같은 가름, isSameBatchState, 묶으면 첫 모형의 뼈대나 가중치, 디졸브 값으로 모두 그린다)
+				if (item.mesh.vertexBuffer === null || item.state[DRAW_STATE_JOINT_MATRICES] !== null || item.state[DRAW_STATE_MORPH_WEIGHTS] !== null || item.state[DRAW_STATE_DISSOLVE_AMOUNT] > 0) {
 					this.flushLineGroups(screenOutline);
 					screenOutline.drawMesh(item.mesh, item.modelMatrix, lineId, item.options);
 					continue;
@@ -2942,7 +2983,7 @@ export class DrawQueue3D {
 	 * @private
 	 */
 	collectBatch(renderer, itemList, itemIndex, item) {
-		if (item.materialBlock === null) {
+		if (item.materialBlock === null || item.mesh.vertexBuffer === null) {
 			return itemIndex;
 		}
 		let probeKey = null; // 받는 프로브의 열쇠. (묶을 것이 처음 나올 때 읽는다, 0 은 프로브를 받지 않는 그리기라 견주지 않고, 0 보다 작으면 묶지 않는다)

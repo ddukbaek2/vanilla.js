@@ -36,7 +36,7 @@ import { AMBIENT_OCCLUSION_CHUNK, AMBIENT_OCCLUSION_COLOR_GLSL, COLOR_SPACE_CHUN
 // 전역 상수 목록.
 //==============================================================================
 // 재질 키워드 → 정의 이름. (차례가 소스의 정의 차례)
-const LIT_MATERIAL_KEYWORD_LIST = ["baseTexture", "metallicRoughnessTexture", "normalMap", "occlusionTexture", "emissiveTexture", "glossinessTexture", "specularTexture", "opacityTexture", "alphaTest"];
+const LIT_MATERIAL_KEYWORD_LIST = ["baseTexture", "metallicRoughnessTexture", "normalMap", "occlusionTexture", "emissiveTexture", "glossinessTexture", "specularTexture", "opacityTexture", "alphaTest", "encodedColorTexture"];
 const UNLIT_MATERIAL_KEYWORD_LIST = ["baseTexture", "alphaTest"];
 const LIT_SCENE_KEYWORD_LIST = ["shadow", "softShadow", "shadowCompare", "pointLights", "localShadow", "fillLight", "fog", "environmentReflection", "reflectionProbe", "reflectionProbeBlending", "reflectionProbeBoxProjection", "lightmap", "lightmapDirection", "lightmapBicubic", "characterShadow", "shadowExtinction", "ambientOcclusionColor", "reflectionShare"];
 const LIT_EXPLICIT_KEYWORD_LIST = ["environmentReflection", "reflectionProbe", "reflectionProbeBlending", "reflectionProbeBoxProjection", "lightmap", "lightmapDirection", "lightmapBicubic", "characterShadow", "shadowExtinction", "ambientOcclusionColor", "reflectionShare"]; // 장면 낱말에 그 비트를 적었을 때만 켜는 키워드. (-1 은 켜지 않는다)
@@ -51,6 +51,7 @@ const KEYWORD_DEFINE_TABLE = {
 	specularTexture: "MESH_SPECULAR_TEXTURE",
 	opacityTexture: "MESH_OPACITY_TEXTURE",
 	alphaTest: "MESH_ALPHA_TEST",
+	encodedColorTexture: "MESH_ENCODED_COLOR_TEXTURE",
 	shadow: "MESH_SHADOW",
 	softShadow: "MESH_SOFT_SHADOW",
 	shadowCompare: "MESH_SHADOW_COMPARE",
@@ -225,6 +226,14 @@ Surface readSurface() {
 #endif
 	return surface;
 }
+`;
+
+// 선형 색 공간에서 값 그대로 올린 sRGB 색 텍스처를 푸는 글. (재질 키워드 encodedColorTexture, 재질의 텍스처 풀기 값이 2 인 것만, 1 은 GPU 가 푼 것이라 그대로)
+const ENCODED_COLOR_TEXEL_ANCHOR = `#ifdef VANILLA_COLOR_SPACE_LINEAR
+	return color;
+`;
+const ENCODED_COLOR_TEXEL_GLSL = `#ifdef VANILLA_COLOR_SPACE_LINEAR
+	return isEncoded > 1.5 ? toLinear(color) : color;
 `;
 
 // Lit 의 빛. (장면 빛의 단위는 툰과 같다: 빛 꼴이 ÷π(energyNormalized)가 아니면 색에 π 를 곱해 확산이 바탕색 x 색 x N.L 이 되게 한다)
@@ -472,6 +481,12 @@ function composeMeshShaderSources(request, shader, isLit) {
 		}
 		return isEnabled;
 	});
+	// 값 그대로 올린 색 텍스처의 풀기도 재질 낱말에 그 비트가 있을 때만 켠다. (모두 켬을 뜻하는 -1 은 켜지 않는다)
+	const isEncodedColorTexture = isLit && request.materialKeywordMask >= 0 && (request.materialKeywordMask & shader.readMaterialKeywordBit("encodedColorTexture")) !== 0;
+	if (!isEncodedColorTexture) {
+		disabledKeywordList.push("encodedColorTexture");
+	}
+	const litSurfaceChunk = isEncodedColorTexture ? replaceShaderAnchor(SURFACE_CHUNK, ENCODED_COLOR_TEXEL_ANCHOR, ENCODED_COLOR_TEXEL_GLSL) : SURFACE_CHUNK;
 	const isHarmonics = isLit && !isLightmap && request.indirectMode === IndirectMode.sphericalHarmonics;
 	const isLightProbe = isLit && !isLightmap && request.indirectMode === IndirectMode.lightProbe;
 	const probeFeatures = isReflectionProbe || isLightProbe || isLightmap ? { isLightProbe: isLightProbe, isReflectionProbe: isReflectionProbe, isBlending: isBlending, isLightmap: isLightmap, isLightmapDirectional: isLightmapDirectional, isLightmapBicubic: isLightmapBicubic } : null;
@@ -492,7 +507,7 @@ function composeMeshShaderSources(request, shader, isLit) {
 		const plainLightingChunk = readLitLightingChunk(isHarmonics, isReflection, probeFeatures);
 		const lightingChunk = isOcclusionColor ? insertLitOcclusionColor(plainLightingChunk) : plainLightingChunk;
 		fragmentShader += TANGENT_NORMAL_GLSL + (isShadowExtinction ? replaceShaderAnchor(LIT_UNIFORM_CHUNK, "uniform sampler2DShadow shadowTexture;\n", "uniform highp sampler2D shadowTexture;\n") : LIT_UNIFORM_CHUNK) + "#ifdef MESH_SHADOW\n" + (isCharacterShadow || isShadowExtinction ? SHADOW_REGION_GLSL : SUN_SHADOW_CHUNK) + "#endif\n" + AMBIENT_OCCLUSION_CHUNK + (isOcclusionColor ? AMBIENT_OCCLUSION_COLOR_GLSL : "") + (isReflectionShare ? replaceShaderAnchor(LIT_MODEL_GLSL, LIT_REFLECTED_LIGHT_ANCHOR, LIT_REFLECTED_LIGHT_GLSL) : LIT_MODEL_GLSL) + ADDITIONAL_LIGHTING_GLSL + lightingChunk;
-		fragmentShader += uniformChunk + SURFACE_CHUNK + surfaceChunk + lightChunk + FRAGMENT_MAIN_HEAD_CHUNK + LIT_MAIN_CHUNK + (isReflectionShare ? readReflectionShareTail(!isHarmonics && !isReflection && probeFeatures === null) : FRAGMENT_MAIN_TAIL_CHUNK);
+		fragmentShader += uniformChunk + litSurfaceChunk + surfaceChunk + lightChunk + FRAGMENT_MAIN_HEAD_CHUNK + LIT_MAIN_CHUNK + (isReflectionShare ? readReflectionShareTail(!isHarmonics && !isReflection && probeFeatures === null) : FRAGMENT_MAIN_TAIL_CHUNK);
 	}
 	else {
 		fragmentShader += uniformChunk + SURFACE_CHUNK + surfaceChunk + FRAGMENT_MAIN_HEAD_CHUNK + UNLIT_MAIN_CHUNK + FRAGMENT_MAIN_TAIL_CHUNK;

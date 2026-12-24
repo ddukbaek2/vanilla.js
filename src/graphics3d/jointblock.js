@@ -45,6 +45,9 @@ export const JOINT_BLOCK_GLSL = `layout(std140) uniform ${JOINT_BLOCK_NAME} {
 	mat4 jointMatrices[${JOINT_BLOCK_MAXIMUM}];
 };`;
 
+// 버퍼 모음의 자리를 다른 모형에게 넘기기까지 쓰이지 않은 프레임 수. (beginFrame 의 수, 한 프레임을 여러 번 나눠 그려도 넘지 않을 만큼)
+const JOINT_BLOCK_IDLE_FRAME_COUNT = 16;
+
 // 컨텍스트마다 살아 있는 뼈 행렬 블록 버퍼. (지은 차례, 지운 것은 뺀다, 바인딩 자리를 비우지 않게 지울 때 남은 것을 다시 묶는다)
 const liveBufferTable = new System.WeakMap();
 
@@ -143,5 +146,66 @@ export class JointBlockBuffer extends System.Object {
 			const liveBuffer = liveBufferList[liveBufferList.length - 1];
 			liveBuffer.bind();
 		}
+	}
+}
+
+
+//==============================================================================
+// 스킨 모형마다 하나씩 나눠 쓰는 뼈 행렬 블록 버퍼 모음. (렌더러가 하나 갖는다)
+// - 그리기 줄은 재질 차례로 그려 모형 여럿의 드로어블이 섞인다. 버퍼가 하나면 그리기마다 뼈 행렬을 다시 올리지만, 모형마다 버퍼가 있으면 몸, 그림자, 깊이 먼저 그리기를 다 합쳐 자세가 바뀐 프레임에 한 번만 올린다.
+// - 한동안 쓰이지 않은 자리는 새 모형이 이어 쓴다. 그래서 GPU 메모리는 함께 그린 스킨 모형 수 x 6144 바이트다.
+//==============================================================================
+export class JointBlockBufferPool extends System.Object {
+	/** @private @type { WebGL2RenderingContext } */ #webGL2RenderingContext;
+	/** @private @type { { key: Float32Array, frameNumber: number, buffer: JointBlockBuffer }[] } */ #slotList; // 자리 목록. (key 는 이 자리를 쓰는 뼈 행렬 배열)
+	/** @private @type { Map<Float32Array, object> } */ #slotTable; // 뼈 행렬 배열마다의 자리.
+
+	//==============================================================================
+	// 생성. (버퍼는 그릴 때 짓는다)
+	//==============================================================================
+	/**
+	 * @param { WebGL2RenderingContext } webGL2RenderingContext WebGL2 렌더링 컨텍스트.
+	 */
+	constructor(webGL2RenderingContext) {
+		super();
+		this.#webGL2RenderingContext = webGL2RenderingContext;
+		this.#slotList = [];
+		this.#slotTable = new System.Map();
+	}
+
+	//==============================================================================
+	// 뼈 행렬 올리고 바인딩 자리에 묶기. (그 배열의 자리에 앞서 올린 값과 같으면 묶기만 한다)
+	//==============================================================================
+	/**
+	 * @param { Float32Array } values 모형의 뼈 행렬 배열. (모형이 사는 동안 같은 배열)
+	 * @param { number } frameNumber 지금 프레임 번호.
+	 */
+	upload(values, frameNumber) {
+		let slot = this.#slotTable.get(values);
+		if (slot === undefined) {
+			slot = this.#slotList.find((idleSlot) => idleSlot.frameNumber + JOINT_BLOCK_IDLE_FRAME_COUNT < frameNumber);
+			if (slot === undefined) {
+				slot = { key: values, frameNumber: frameNumber, buffer: new JointBlockBuffer(this.#webGL2RenderingContext) };
+				this.#slotList.push(slot);
+			}
+			else {
+				this.#slotTable.delete(slot.key);
+				slot.key = values;
+			}
+			this.#slotTable.set(values, slot);
+		}
+		slot.frameNumber = frameNumber;
+		slot.buffer.upload(values);
+	}
+
+	//==============================================================================
+	// 지우기.
+	//==============================================================================
+	destroy() {
+		for (const slot of this.#slotList) {
+			slot.buffer.destroy();
+		}
+		this.#slotList.length = 0;
+		this.#slotTable.clear();
 	}
 }
