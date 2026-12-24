@@ -38232,11 +38232,21 @@ var FbxLoader = class _FbxLoader extends Object2 {
       }
       const materialId = objectNode.properties[0].value;
       const properties70Node = objectNode.children.find((child) => child.name === "Properties70");
-      const material = { name: objectNode.properties.length > 1 ? readFbxObjectName(objectNode.properties[1].value) : "", diffuseColor: [1, 1, 1], specularColor: [0.5, 0.5, 0.5], shininess: 20, diffuseTextureId: null, normalTextureId: null, specularTextureId: null, glossTextureId: null, opacityTextureId: null };
+      const material = { name: objectNode.properties.length > 1 ? readFbxObjectName(objectNode.properties[1].value) : "", diffuseColor: [1, 1, 1], specularColor: [0.5, 0.5, 0.5], shininess: 20, opacity: 1, diffuseTextureId: null, normalTextureId: null, specularTextureId: null, glossTextureId: null, opacityTextureId: null };
+      let opacityValue = null;
+      let transparentColor = [0, 0, 0];
+      let transparencyFactor = 0;
       if (properties70Node) {
         for (const propertyRecord of properties70Node.children) {
           const propertyKey = propertyRecord.properties.length > 0 ? propertyRecord.properties[0].value : "";
-          if (propertyKey === "DiffuseColor" || propertyKey === "Diffuse") {
+          if (propertyKey === "Opacity" || propertyKey === "TransparencyFactor") {
+            if (propertyRecord.properties.length > 4 && typeof propertyRecord.properties[4].value === "number") {
+              opacityValue = propertyKey === "Opacity" ? propertyRecord.properties[4].value : opacityValue;
+              transparencyFactor = propertyKey === "TransparencyFactor" ? propertyRecord.properties[4].value : transparencyFactor;
+            }
+          } else if (propertyKey === "TransparentColor") {
+            transparentColor = readPropertyVector(propertyRecord) || transparentColor;
+          } else if (propertyKey === "DiffuseColor" || propertyKey === "Diffuse") {
             material.diffuseColor = readPropertyVector(propertyRecord) || material.diffuseColor;
           } else if (propertyKey === "SpecularColor" || propertyKey === "Specular") {
             material.specularColor = readPropertyVector(propertyRecord) || material.specularColor;
@@ -38247,6 +38257,8 @@ var FbxLoader = class _FbxLoader extends Object2 {
           }
         }
       }
+      const transparency = transparencyFactor * (transparentColor[0] + transparentColor[1] + transparentColor[2]) / 3;
+      material.opacity = System97.Math.max(0, System97.Math.min(1, opacityValue !== null ? opacityValue : 1 - transparency));
       materialById.set(materialId, material);
     }
     for (const connection of propertyConnectionList) {
@@ -38655,6 +38667,12 @@ var MaterialBase = class extends Object2 {
   }
   getOpacity() {
     return 1;
+  }
+  readMeshOpacity() {
+    return this.getOpacity();
+  }
+  isMeshAlphaIgnored() {
+    return false;
   }
   readMeshAlphaCutoff() {
     return this.getAlphaCutoff();
@@ -39244,6 +39262,8 @@ var LitMaterial = class _LitMaterial extends MaterialBase {
   #isEmissiveTextureLinear;
   #isBaseColorTextureEncoded;
   #isEmissiveTextureEncoded;
+  #isAlphaIgnored;
+  #maskOpacity;
   #textureByteCount;
   #textureQualityTracker;
   constructor(options = {}, shaderProgram = void 0) {
@@ -39277,6 +39297,8 @@ var LitMaterial = class _LitMaterial extends MaterialBase {
     this.#isEmissiveTextureLinear = false;
     this.#isBaseColorTextureEncoded = false;
     this.#isEmissiveTextureEncoded = false;
+    this.#isAlphaIgnored = false;
+    this.#maskOpacity = 1;
     this.#textureByteCount = 0;
     this.#textureQualityTracker = new TextureQualityTracker();
     if (!isContextGiven) {
@@ -39325,7 +39347,7 @@ var LitMaterial = class _LitMaterial extends MaterialBase {
     }
   }
   static createDefaultDescription() {
-    const description = { baseColorFactor: [1, 1, 1], metallicFactor: 0, roughnessFactor: 1, emissiveFactor: [0, 0, 0], baseColorImage: null, normalImage: null, metallicRoughnessImage: null, glossinessImage: null, occlusionImage: null, emissiveImage: null, specularImage: null, opacityImage: null };
+    const description = { baseColorFactor: [1, 1, 1], metallicFactor: 0, roughnessFactor: 1, emissiveFactor: [0, 0, 0], baseColorImage: null, normalImage: null, metallicRoughnessImage: null, glossinessImage: null, occlusionImage: null, emissiveImage: null, specularImage: null, opacityImage: null, opacity: 1, alphaMode: null, alphaCutoff: 0.5, isDoubleSided: true };
     return description;
   }
   static async createFromDescription(webGL2RenderingContext, shaderProgram, description) {
@@ -39336,6 +39358,7 @@ var LitMaterial = class _LitMaterial extends MaterialBase {
     material.#emissiveFactor = description.emissiveFactor.slice();
     material.#useGlossiness = description.glossinessImage !== null;
     material.#useAlphaCutout = description.opacityImage !== null;
+    material.#applySurfaceDescription(description);
     try {
       material.#baseColorTexture = await material.#createOwnedTexture(description.baseColorImage, [255, 255, 255, 255]);
       material.#normalTexture = await material.#createOwnedTexture(description.normalImage, [128, 128, 255, 255]);
@@ -39351,6 +39374,35 @@ var LitMaterial = class _LitMaterial extends MaterialBase {
       throw error;
     }
     return material;
+  }
+  #applySurfaceDescription(description) {
+    const opacity = description.opacity !== void 0 ? description.opacity : 1;
+    const alphaCutoff = description.alphaCutoff !== void 0 ? description.alphaCutoff : 0.5;
+    this.setCullMode(description.isDoubleSided === false ? CullMode.back : CullMode.off);
+    switch (description.alphaMode) {
+      case "OPAQUE": {
+        this.#isAlphaIgnored = true;
+        break;
+      }
+      case "MASK": {
+        if (alphaCutoff <= 0) {
+          this.#isAlphaIgnored = true;
+        } else {
+          this.setAlphaCutoff(alphaCutoff);
+          this.#maskOpacity = alphaCutoff > 1 ? 0 : opacity;
+        }
+        break;
+      }
+      case "BLEND": {
+        this.setOpacity(opacity);
+        this.setBlendMode("alpha");
+        break;
+      }
+      default: {
+        this.setOpacity(opacity);
+        break;
+      }
+    }
   }
   async createTexture(imageDescription, fallbackColor) {
     const textureCreation = await this.#createTextureWithByteCount(imageDescription, fallbackColor);
@@ -39608,6 +39660,12 @@ var LitMaterial = class _LitMaterial extends MaterialBase {
   getShader() {
     return ShaderLibrary.find("vanilla/litMesh");
   }
+  readMeshOpacity() {
+    return this.#opacity * this.#maskOpacity;
+  }
+  isMeshAlphaIgnored() {
+    return this.#isAlphaIgnored;
+  }
   readMeshAlphaCutoff() {
     const alphaCutoff = this.getAlphaCutoff();
     return alphaCutoff === 0 && this.#useAlphaCutout ? ALPHA_CUTOUT_CUTOFF : alphaCutoff;
@@ -39662,6 +39720,8 @@ var LitMaterial = class _LitMaterial extends MaterialBase {
     material.#isEmissiveTextureLinear = this.#isEmissiveTextureLinear;
     material.#isBaseColorTextureEncoded = this.#isBaseColorTextureEncoded;
     material.#isEmissiveTextureEncoded = this.#isEmissiveTextureEncoded;
+    material.#isAlphaIgnored = this.#isAlphaIgnored;
+    material.#maskOpacity = this.#maskOpacity;
     material.#textureByteCount = 0;
     material.#textureQualityTracker = this.#textureQualityTracker;
     return material;
@@ -43542,6 +43602,10 @@ function readMatrixDeterminant(elements) {
   return elements[0] * (elements[5] * elements[10] - elements[6] * elements[9]) - elements[1] * (elements[4] * elements[10] - elements[6] * elements[8]) + elements[2] * (elements[4] * elements[9] - elements[5] * elements[8]);
 }
 __name(readMatrixDeterminant, "readMatrixDeterminant");
+function isMirroredMesh(mesh, modelElements) {
+  return readMatrixDeterminant(modelElements) < 0 !== (mesh.isPoseMirrored === true);
+}
+__name(isMirroredMesh, "isMirroredMesh");
 function readFrameCamera(elements) {
   const readRow = __name((rowIndex) => {
     return [elements[rowIndex], elements[4 + rowIndex], elements[8 + rowIndex], elements[12 + rowIndex]];
@@ -45522,6 +45586,29 @@ function attachConstantAttributes(webGL2RenderingContext, buffer) {
   }
 }
 __name(attachConstantAttributes, "attachConstantAttributes");
+function encodeVertexColors(vertexColors, colorSpace) {
+  const bytes = new System112.Uint8Array(vertexColors.length);
+  for (let index = 0; index < vertexColors.length; ++index) {
+    let value = System112.Math.max(0, System112.Math.min(1, vertexColors[index]));
+    if (index % 4 !== 3) {
+      if (colorSpace === ColorSpace.linear) {
+        value = value <= 31308e-7 ? value * 12.92 : 1.055 * System112.Math.pow(value, 1 / 2.4) - 0.055;
+      } else {
+        value = System112.Math.pow(value, 1 / 2.2);
+      }
+    }
+    bytes[index] = System112.Math.floor(value * 255 + 0.5);
+  }
+  return bytes;
+}
+__name(encodeVertexColors, "encodeVertexColors");
+function attachVertexColors(webGL2RenderingContext, buffer) {
+  webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, buffer);
+  webGL2RenderingContext.enableVertexAttribArray(ATTRIBUTE_LOCATIONS_3D.vertexColor);
+  webGL2RenderingContext.vertexAttribPointer(ATTRIBUTE_LOCATIONS_3D.vertexColor, 4, webGL2RenderingContext.UNSIGNED_BYTE, true, 0, 0);
+  webGL2RenderingContext.vertexAttribDivisor(ATTRIBUTE_LOCATIONS_3D.vertexColor, 0);
+}
+__name(attachVertexColors, "attachVertexColors");
 function readJointBounds(meshDescription) {
   const positions = meshDescription.positions;
   const joints = meshDescription.joints;
@@ -45598,8 +45685,13 @@ function readMorphReach(morphTargetList, vertexCount) {
   return reach;
 }
 __name(readMorphReach, "readMorphReach");
+function readVertexColors(meshDescription) {
+  const vertexColors = meshDescription.vertexColors;
+  return vertexColors !== void 0 && vertexColors !== null && vertexColors.length > 0 && vertexColors.length === meshDescription.positions.length / 3 * 4 ? vertexColors : null;
+}
+__name(readVertexColors, "readVertexColors");
 function createDrawableMesh(drawable, constantAttributeBuffer, uvComponentCount, probeBounds) {
-  return { bodyVertexArray: drawable.vertexArray, bodyIndexCount: drawable.isIndexed ? drawable.indexCount : drawable.vertexCount, outlineVertexArray: null, outlineIndexCount: 0, instanceBuffer: constantAttributeBuffer, buffers: [], isSkinned: true, hasUv: uvComponentCount > 0, hasSecondUv: uvComponentCount === 4, boundingCenter: [0, 0, 0], boundingRadius: 0, vertexBuffer: null, vertexDataCopy: null, skinBuffer: null, uvBuffer: null, bodyIndexBuffer: drawable.indexBuffer, outlineBuffer: null, outlineSkinBuffer: null, outlineColorBuffer: null, outlineDepthBuffer: null, outlineUvBuffer: null, outlineIndexBuffer: null, morph: null, outlineMorph: null, morphTargetNames: [], morphWeights: drawable.morphWeights, bodyIndexComponentType: drawable.isIndexed ? drawable.indexComponentType : 0, probeBounds };
+  return { bodyVertexArray: drawable.vertexArray, bodyIndexCount: drawable.isIndexed ? drawable.indexCount : drawable.vertexCount, outlineVertexArray: null, outlineIndexCount: 0, instanceBuffer: constantAttributeBuffer, buffers: [], isSkinned: true, hasUv: uvComponentCount > 0, hasSecondUv: uvComponentCount === 4, hasVertexColor: readVertexColors(drawable.meshDescription) !== null, isPoseMirrored: false, boundingCenter: [0, 0, 0], boundingRadius: 0, vertexBuffer: null, vertexDataCopy: null, skinBuffer: null, uvBuffer: null, bodyIndexBuffer: drawable.indexBuffer, outlineBuffer: null, outlineSkinBuffer: null, outlineColorBuffer: null, outlineDepthBuffer: null, outlineUvBuffer: null, outlineIndexBuffer: null, morph: null, outlineMorph: null, morphTargetNames: [], morphWeights: drawable.morphWeights, bodyIndexComponentType: drawable.isIndexed ? drawable.indexComponentType : 0, probeBounds };
 }
 __name(createDrawableMesh, "createDrawableMesh");
 function syncDrawableMesh(drawable) {
@@ -45661,6 +45753,9 @@ function writePoseBounds(mesh, jointBounds, jointMatrixArray, morphReach) {
     const x = m0 * centerX + m4 * centerY + m8 * centerZ + jointMatrixArray[matrixOffset + 12];
     const y = m1 * centerX + m5 * centerY + m9 * centerZ + jointMatrixArray[matrixOffset + 13];
     const z = m2 * centerX + m6 * centerY + m10 * centerZ + jointMatrixArray[matrixOffset + 14];
+    if (sphereCount === 0) {
+      mesh.isPoseMirrored = m0 * (m5 * m10 - m6 * m9) - m4 * (m1 * m10 - m2 * m9) + m8 * (m1 * m6 - m2 * m5) < 0;
+    }
     const dotXY = System112.Math.abs(m0 * m4 + m1 * m5 + m2 * m6);
     const dotXZ = System112.Math.abs(m0 * m8 + m1 * m9 + m2 * m10);
     const dotYZ = System112.Math.abs(m4 * m8 + m5 * m9 + m6 * m10);
@@ -45971,6 +46066,24 @@ function readFloatAccessorArray(json, binaryBuffer, accessorIndex) {
   return resultArray;
 }
 __name(readFloatAccessorArray, "readFloatAccessorArray");
+function readVertexColorArray(json, binaryBuffer, accessorIndex) {
+  if (accessorIndex === void 0) {
+    return null;
+  }
+  const accessor = json.accessors[accessorIndex];
+  const sourceArray = readAccessorArray(json, binaryBuffer, accessorIndex);
+  const componentCount = TYPE_COMPONENT_COUNT_TABLE[accessor.type];
+  const divisor = NORMALIZED_DIVISOR_TABLE[accessor.componentType];
+  const vertexColors = new System113.Float32Array(accessor.count * 4).fill(1);
+  for (let vertexIndex = 0; vertexIndex < accessor.count; ++vertexIndex) {
+    for (let componentIndex = 0; componentIndex < System113.Math.min(4, componentCount); ++componentIndex) {
+      const value = sourceArray[vertexIndex * componentCount + componentIndex];
+      vertexColors[vertexIndex * 4 + componentIndex] = System113.Math.max(0, System113.Math.min(1, divisor !== void 0 ? value / divisor : value));
+    }
+  }
+  return vertexColors;
+}
+__name(readVertexColorArray, "readVertexColorArray");
 function applyTextureTransform(textureCoordinates, textureInfo, texCoordIndex) {
   const transform = textureInfo && textureInfo.extensions ? textureInfo.extensions.KHR_texture_transform : void 0;
   if (!transform) {
@@ -46034,7 +46147,7 @@ function createFlatNormalArrays(primitiveArrays) {
       normals[offset + cornerIndex * 3 + 2] = crossZ / length;
     }
   }
-  return { positions, normals, textureCoordinates: primitiveArrays.textureCoordinates !== null ? unweldAttributeArray(primitiveArrays.textureCoordinates, cornerIndices, 2) : null, secondTextureCoordinates: primitiveArrays.secondTextureCoordinates !== null ? unweldAttributeArray(primitiveArrays.secondTextureCoordinates, cornerIndices, 2) : null, joints: unweldAttributeArray(primitiveArrays.joints, cornerIndices, 4), weights: unweldAttributeArray(primitiveArrays.weights, cornerIndices, 4), indices: null, morphTargets: primitiveArrays.morphTargets.map((morphTarget) => {
+  return { positions, normals, textureCoordinates: primitiveArrays.textureCoordinates !== null ? unweldAttributeArray(primitiveArrays.textureCoordinates, cornerIndices, 2) : null, secondTextureCoordinates: primitiveArrays.secondTextureCoordinates !== null ? unweldAttributeArray(primitiveArrays.secondTextureCoordinates, cornerIndices, 2) : null, vertexColors: primitiveArrays.vertexColors !== null ? unweldAttributeArray(primitiveArrays.vertexColors, cornerIndices, 4) : null, joints: unweldAttributeArray(primitiveArrays.joints, cornerIndices, 4), weights: unweldAttributeArray(primitiveArrays.weights, cornerIndices, 4), indices: null, morphTargets: primitiveArrays.morphTargets.map((morphTarget) => {
     return { name: morphTarget.name, positionDeltas: unweldAttributeArray(morphTarget.positionDeltas, cornerIndices, 3), normalDeltas: morphTarget.normalDeltas !== null ? unweldAttributeArray(morphTarget.normalDeltas, cornerIndices, 3) : null };
   }) };
 }
@@ -46070,6 +46183,7 @@ var SkinnedModel = class _SkinnedModel extends Object2 {
   #jointRotationOffsets;
   #asset;
   #instanceMaterialList;
+  #isDefaultMaterialDoubleSided = true;
   #modelBounds;
   constructor(webGL2RenderingContext, shaderProgram) {
     super();
@@ -46268,12 +46382,14 @@ var SkinnedModel = class _SkinnedModel extends Object2 {
       return { bytes: imageBytes, mimeType: image.mimeType, flipY: false };
     }
     __name(createImageDescription, "createImageDescription");
+    this.#isDefaultMaterialDoubleSided = false;
     const materialDescriptionList = (json.materials || []).map((material) => {
       const description = LitMaterial.createDefaultDescription();
       const pbrMetallicRoughness = material.pbrMetallicRoughness;
       if (pbrMetallicRoughness) {
         if (pbrMetallicRoughness.baseColorFactor) {
           description.baseColorFactor = pbrMetallicRoughness.baseColorFactor.slice(0, 3);
+          description.opacity = pbrMetallicRoughness.baseColorFactor.length > 3 ? pbrMetallicRoughness.baseColorFactor[3] : 1;
         }
         description.metallicFactor = pbrMetallicRoughness.metallicFactor !== void 0 ? pbrMetallicRoughness.metallicFactor : 1;
         description.roughnessFactor = pbrMetallicRoughness.roughnessFactor !== void 0 ? pbrMetallicRoughness.roughnessFactor : 1;
@@ -46286,6 +46402,9 @@ var SkinnedModel = class _SkinnedModel extends Object2 {
       if (material.emissiveFactor) {
         description.emissiveFactor = material.emissiveFactor.slice(0, 3);
       }
+      description.isDoubleSided = material.doubleSided === true;
+      description.alphaMode = typeof material.alphaMode === "string" ? material.alphaMode : "OPAQUE";
+      description.alphaCutoff = typeof material.alphaCutoff === "number" ? material.alphaCutoff : 0.5;
       return description;
     });
     const meshDescriptionList = [];
@@ -46309,6 +46428,7 @@ var SkinnedModel = class _SkinnedModel extends Object2 {
         const normals = primitive.attributes.NORMAL !== void 0 ? readFloatAccessorArray(json, binaryBuffer, primitive.attributes.NORMAL) : null;
         const textureCoordinates = primitive.attributes.TEXCOORD_0 !== void 0 ? readFloatAccessorArray(json, binaryBuffer, primitive.attributes.TEXCOORD_0) : null;
         const secondTextureCoordinates = textureCoordinates !== null && primitive.attributes.TEXCOORD_1 !== void 0 ? readFloatAccessorArray(json, binaryBuffer, primitive.attributes.TEXCOORD_1) : null;
+        const vertexColors = readVertexColorArray(json, binaryBuffer, primitive.attributes.COLOR_0);
         const primitiveMaterial = primitive.material !== void 0 && json.materials ? json.materials[primitive.material] : void 0;
         if (textureCoordinates !== null && primitiveMaterial) {
           const pbrMetallicRoughness = primitiveMaterial.pbrMetallicRoughness || {};
@@ -46361,12 +46481,12 @@ var SkinnedModel = class _SkinnedModel extends Object2 {
         for (let weightIndex = 0; weightIndex < morphTargets.length; ++weightIndex) {
           morphWeights[weightIndex] = baseMorphWeights[weightIndex] !== void 0 ? baseMorphWeights[weightIndex] : 0;
         }
-        let primitiveArrays = { positions, normals, textureCoordinates, secondTextureCoordinates, joints, weights, indices, morphTargets };
+        let primitiveArrays = { positions, normals, textureCoordinates, secondTextureCoordinates, vertexColors, joints, weights, indices, morphTargets };
         if (normals === null) {
           primitiveArrays = createFlatNormalArrays(primitiveArrays);
         }
         const materialName = primitiveMaterial && primitiveMaterial.name ? primitiveMaterial.name : "";
-        meshDescriptionList.push({ positions: primitiveArrays.positions, normals: primitiveArrays.normals, textureCoordinates: primitiveArrays.textureCoordinates, secondTextureCoordinates: primitiveArrays.secondTextureCoordinates, joints: primitiveArrays.joints, weights: primitiveArrays.weights, indices: primitiveArrays.indices, skinIndex: node.skinIndex, materialIndex: primitive.material !== void 0 ? primitive.material : -1, materialName, nodeIndex, morphTargets: primitiveArrays.morphTargets, morphWeights });
+        meshDescriptionList.push({ positions: primitiveArrays.positions, normals: primitiveArrays.normals, textureCoordinates: primitiveArrays.textureCoordinates, secondTextureCoordinates: primitiveArrays.secondTextureCoordinates, vertexColors: primitiveArrays.vertexColors, joints: primitiveArrays.joints, weights: primitiveArrays.weights, indices: primitiveArrays.indices, skinIndex: node.skinIndex, materialIndex: primitive.material !== void 0 ? primitive.material : -1, materialName, nodeIndex, morphTargets: primitiveArrays.morphTargets, morphWeights });
       }
     }
     this.#animationList = (json.animations || []).map((animation) => {
@@ -46442,11 +46562,13 @@ var SkinnedModel = class _SkinnedModel extends Object2 {
       return { bytes: video.contentBytes, mimeType: null, flipY: true };
     }
     __name(createFbxImageDescription, "createFbxImageDescription");
+    this.#isDefaultMaterialDoubleSided = true;
     const materialIdList = System113.Array.from(sceneData.materialById.keys());
     const materialDescriptionList = materialIdList.map((materialId) => {
       const fbxMaterial = sceneData.materialById.get(materialId);
       const description = LitMaterial.createDefaultDescription();
       description.baseColorFactor = fbxMaterial.diffuseColor.slice(0, 3);
+      description.opacity = fbxMaterial.opacity;
       description.baseColorImage = createFbxImageDescription(fbxMaterial.diffuseTextureId);
       description.normalImage = createFbxImageDescription(fbxMaterial.normalTextureId);
       description.specularImage = createFbxImageDescription(fbxMaterial.specularTextureId);
@@ -46625,6 +46747,7 @@ var SkinnedModel = class _SkinnedModel extends Object2 {
       materialList.push(material);
     }
     const defaultDescription = LitMaterial.createDefaultDescription();
+    defaultDescription.isDoubleSided = this.#isDefaultMaterialDoubleSided;
     const defaultMaterial = await LitMaterial.createFromDescription(webGL2RenderingContext, shaderProgram, defaultDescription);
     const assetMaterialList = materialList.concat([defaultMaterial]);
     const constantAttributeBuffer = createConstantAttributeBuffer(webGL2RenderingContext);
@@ -46645,7 +46768,9 @@ var SkinnedModel = class _SkinnedModel extends Object2 {
       const vertexArray = webGL2RenderingContext.createVertexArray();
       webGL2RenderingContext.bindVertexArray(vertexArray);
       const vertexBufferList = [];
-      for (const dataArray of [meshDescription.positions, normals, uvData, meshDescription.joints, meshDescription.weights]) {
+      const vertexColors = readVertexColors(meshDescription);
+      const colorData = vertexColors !== null ? encodeVertexColors(vertexColors, readEngineColorSpace()) : null;
+      for (const dataArray of [meshDescription.positions, normals, uvData, meshDescription.joints, meshDescription.weights, colorData]) {
         if (dataArray === null) {
           continue;
         }
@@ -46657,6 +46782,9 @@ var SkinnedModel = class _SkinnedModel extends Object2 {
       }
       attachDrawableAttributes(webGL2RenderingContext, { vertexBufferList, meshDescription, indexBuffer: null }, readStandardVertexAttributeList());
       attachConstantAttributes(webGL2RenderingContext, constantAttributeBuffer);
+      if (colorData !== null) {
+        attachVertexColors(webGL2RenderingContext, vertexBufferList[vertexBufferList.length - 1]);
+      }
       let indexCount = 0;
       let indexComponentType = 0;
       let indexBuffer = null;
@@ -48427,13 +48555,14 @@ function readFiniteNumbers(list, count, defaultList) {
   return list;
 }
 __name(readFiniteNumbers, "readFiniteNumbers");
+function isDissolvableMaterial(material) {
+  const shader = material !== void 0 && material !== null ? material.getShader() : null;
+  return shader === null || shader.readMaterialKeywordBit("dissolve") !== 0;
+}
+__name(isDissolvableMaterial, "isDissolvableMaterial");
 function readDissolveModeIndex(options) {
   const dissolveMode = options.dissolveMode;
-  if (dissolveMode === void 0 || dissolveMode === null || dissolveMode === ToonDissolveMode.none) {
-    return 0;
-  }
-  const material = options.material;
-  if (material !== void 0 && material !== null && material.getShader() !== null) {
+  if (dissolveMode === void 0 || dissolveMode === null || dissolveMode === ToonDissolveMode.none || !isDissolvableMaterial(options.material)) {
     return 0;
   }
   switch (dissolveMode) {
@@ -48813,8 +48942,17 @@ var COMPOSITE_LINE_TEXTURE_UNIT = 6;
 var COMPOSITE_DEPTH_TEXTURE_UNIT = 7;
 var LINE_MORPH_TEXTURE_UNIT = 22;
 var LINE_CONTROL_TEXTURE_UNIT = 21;
+var LINE_BASE_COLOR_TEXTURE_UNIT = 4;
+var LINE_OPACITY_TEXTURE_UNIT = 20;
 var LINE_VARIANT_MORPH = 1;
 var LINE_VARIANT_DISSOLVE = 2;
+var LINE_VARIANT_DOUBLE_SIDED = 4;
+var LINE_VARIANT_ALPHA_TEST = 8;
+var LINE_VARIANT_COUNT = 16;
+var LINE_SAMPLER_UNIT_LIST = System119.Object.freeze([["morphTexture", LINE_MORPH_TEXTURE_UNIT, LINE_VARIANT_MORPH], ["controlTexture", LINE_CONTROL_TEXTURE_UNIT, LINE_VARIANT_DISSOLVE], ["baseColorTexture", LINE_BASE_COLOR_TEXTURE_UNIT, LINE_VARIANT_ALPHA_TEST], ["opacityTexture", LINE_OPACITY_TEXTURE_UNIT, LINE_VARIANT_ALPHA_TEST]]);
+var ALPHA_TEST_VALUES = new System119.Float64Array(4);
+var WHITE_COLOR = System119.Object.freeze([1, 1, 1, 1]);
+var IDENTITY_UV_TRANSFORM2 = System119.Object.freeze([0, 0, 1, 1]);
 var DISSOLVE_UNIFORM_VALUES = new System119.Float64Array(DISSOLVE_UNIFORM_FLOAT_COUNT);
 var THIN_LINE_MAXIMUM_WIDTH = 2 * System119.Math.sqrt(4.5) - 1;
 var LINE_COLOR_TABLE_WIDTH = 128;
@@ -48822,11 +48960,35 @@ function convertOutlineWidthToPixels(width, pixelsPerUnit) {
   return width > 0 ? System119.Math.max(1, width * pixelsPerUnit) : 0;
 }
 __name(convertOutlineWidthToPixels, "convertOutlineWidthToPixels");
-function composeLineVertexShader(isMorphed, isDissolved = false) {
+var ALPHA_TEST_SETTINGS_GLSL = "// \uC54C\uD30C \uC2DC\uD5D8. (x \uBB38\uD131, y \uBD88\uD22C\uBA85\uB3C4\uC640 \uD2F4\uD2B8 \uC54C\uD30C\uB97C \uACF1\uD55C \uAC83, z \uBC14\uD0D5 \uD14D\uC2A4\uCC98\uC758 \uC0C1\uC790 \uD22C\uC601 \uBC30, 0 \uC774\uBA74 \uB054, w \uAF2D\uC9D3\uC810 \uC0C9\uC758 \uC54C\uD30C\uB97C \uACF1\uD560\uC9C0)\nuniform vec4 alphaTestSettings;\n";
+var ALPHA_TEST_VERTEX_HEAD_GLSL = "in vec4 vertexColor;\n" + ALPHA_TEST_SETTINGS_GLSL + "out vec2 alphaTestUv;\nout vec3 alphaTestPosition;\nout float alphaTestTint;\n";
+var ALPHA_TEST_FRAGMENT_GLSL = `in vec2 alphaTestUv;
+in vec3 alphaTestPosition;
+in float alphaTestTint;
+uniform sampler2D baseColorTexture;
+uniform sampler2D opacityTexture;
+${ALPHA_TEST_SETTINGS_GLSL}// \uBC14\uD0D5 \uD14D\uC2A4\uCC98\uC758 \uD14D\uC2A4\uCC98 \uC88C\uD45C \uC62E\uAE40. (\uBAB8\uC758 uvTransform)
+uniform vec4 alphaTestUvTransform;
+float readAlphaTestOpacity() {
+	vec2 uv = alphaTestUv * alphaTestUvTransform.zw + alphaTestUvTransform.xy;
+	if (alphaTestSettings.z > 0.0) {
+		vec3 localFace = abs(cross(dFdx(alphaTestPosition), dFdy(alphaTestPosition)));
+		localFace += vec3(0.002, 0.001, 0.0) * (localFace.x + localFace.y + localFace.z);
+		vec2 boxUv = localFace.x >= localFace.y && localFace.x >= localFace.z ? alphaTestPosition.zy : (localFace.y >= localFace.z ? alphaTestPosition.xz : alphaTestPosition.xy);
+		uv = boxUv * alphaTestSettings.z * alphaTestUvTransform.zw + alphaTestUvTransform.xy;
+	}
+	return alphaTestSettings.y * alphaTestTint * texture(baseColorTexture, uv).a * texture(opacityTexture, uv).r;
+}
+`;
+function composeLineVertexShader(isMorphed, isDissolved = false, isAlphaTested = false) {
   const positionName = isMorphed ? "morphedPosition" : "vertexPosition";
   const normalName = isMorphed ? "morphedNormal" : "vertexNormal";
   const morphChunk = isMorphed ? TOON_MORPH_GLSL : "";
   const morphLines = isMorphed ? "	vec3 morphedPosition = vertexPosition;\n	vec3 morphedNormal = vertexNormal;\n	applyMorphTargets(morphedPosition, morphedNormal);\n" : "";
+  const alphaTestLines = isAlphaTested ? `	alphaTestUv = vertexUv.xy;
+	alphaTestPosition = ${positionName};
+	alphaTestTint = (instanced < 0.5 ? 1.0 : instanceTint.a) * mix(1.0, vertexColor.a, alphaTestSettings.w);
+` : "";
   return `#version 300 es
 in vec3 vertexPosition;
 in vec3 vertexNormal;
@@ -48838,7 +49000,7 @@ in vec4 instanceMatrix2;
 in vec4 instanceMatrix3;
 in vec4 instanceTint;
 in float instanceLineId;
-${isDissolved ? "in vec4 vertexUv;\n" + DISSOLVE_VERTEX_HEAD_GLSL : ""}${JOINT_BLOCK_GLSL}
+${isDissolved || isAlphaTested ? "in vec4 vertexUv;\n" : ""}${isDissolved ? DISSOLVE_VERTEX_HEAD_GLSL : ""}${isAlphaTested ? ALPHA_TEST_VERTEX_HEAD_GLSL : ""}${JOINT_BLOCK_GLSL}
 uniform float skinned;
 uniform float instanced;
 uniform float instanceLineIds;
@@ -48855,7 +49017,7 @@ ${morphChunk}mat4 readSkinMatrix() {
 	return jointMatrices[int(vertexJoints.x)] * vertexWeights.x + jointMatrices[int(vertexJoints.y)] * vertexWeights.y + jointMatrices[int(vertexJoints.z)] * vertexWeights.z + jointMatrices[int(vertexJoints.w)] * vertexWeights.w;
 }
 void main() {
-${isDissolved ? DISSOLVE_VERTEX_BODY_GLSL : ""}${morphLines}	mat4 skinMatrix = readSkinMatrix();
+${isDissolved ? DISSOLVE_VERTEX_BODY_GLSL : ""}${morphLines}${alphaTestLines}	mat4 skinMatrix = readSkinMatrix();
 	mat4 objectMatrix = instanced > 0.5 ? mat4(vec4(instanceMatrix0.xyz, 0.0), vec4(instanceMatrix1.xyz, 0.0), vec4(instanceMatrix2.xyz, 0.0), vec4(instanceMatrix3.xyz + instanceOrigin, 1.0)) : modelMatrix;
 	worldNormal = transpose(inverse(mat3(objectMatrix) * mat3(skinMatrix))) * ${normalName};
 	surfaceLineId = instanced < 0.5 || instanceLineIds < 0.5 ? lineId : (instanceLineIds < 1.5 ? instanceTint.x : instanceLineId);
@@ -48883,14 +49045,33 @@ void main() {
 	fragmentLine = vec4(folded * 0.5 + 0.5, lowPart / 255.0, (highPart + lineFlags * 64.0) / 255.0);
 }
 `;
-function composeLineFragmentShader(isDissolved) {
-  return isDissolved ? LINE_FRAGMENT_SHADER.replace("void main() {\n", () => DISSOLVE_SAMPLER_GLSL + DISSOLVE_FRAGMENT_GLSL + "void main() {\n	applyDissolve(readDissolveValue());\n") : LINE_FRAGMENT_SHADER;
+function composeLineFragmentShader(isDissolved, isDoubleSided = false, isAlphaTested = false) {
+  let fragmentShader = LINE_FRAGMENT_SHADER;
+  if (isDissolved || isAlphaTested) {
+    const headText = (isAlphaTested ? ALPHA_TEST_FRAGMENT_GLSL : "") + (isDissolved ? DISSOLVE_SAMPLER_GLSL + DISSOLVE_FRAGMENT_GLSL : "");
+    const mainText = (isAlphaTested ? "	float alphaTestOpacity = readAlphaTestOpacity();\n" : "") + (isDissolved ? "	applyDissolve(readDissolveValue());\n" : "") + (isAlphaTested ? "	if (alphaTestOpacity < alphaTestSettings.x) {\n		discard;\n	}\n" : "");
+    fragmentShader = fragmentShader.replace("void main() {\n", () => headText + "void main() {\n" + mainText);
+  }
+  return isDoubleSided ? fragmentShader.replace("normalize(worldNormal)", "normalize(gl_FrontFacing ? worldNormal : -worldNormal)") : fragmentShader;
 }
 __name(composeLineFragmentShader, "composeLineFragmentShader");
-function readDepthNormalsProgramSources(isMorphed = false, isDissolved = false) {
-  return { vertexShader: isMorphed || isDissolved ? composeLineVertexShader(isMorphed, isDissolved) : LINE_VERTEX_SHADER, fragmentShader: composeLineFragmentShader(isDissolved), attributeLocationTable: System119.Object.assign({ instanceLineId: TOON_INSTANCE_LINE_ID_LOCATION }, TOON_ATTRIBUTE_LOCATIONS) };
+function readDepthNormalsProgramSources(isMorphed = false, isDissolved = false, isDoubleSided = false, isAlphaTested = false) {
+  return { vertexShader: isMorphed || isDissolved || isAlphaTested ? composeLineVertexShader(isMorphed, isDissolved, isAlphaTested) : LINE_VERTEX_SHADER, fragmentShader: composeLineFragmentShader(isDissolved, isDoubleSided, isAlphaTested), attributeLocationTable: System119.Object.assign({ instanceLineId: TOON_INSTANCE_LINE_ID_LOCATION }, TOON_ATTRIBUTE_LOCATIONS) };
 }
 __name(readDepthNormalsProgramSources, "readDepthNormalsProgramSources");
+function readLineVariantSources(variantIndex) {
+  return readDepthNormalsProgramSources((variantIndex & LINE_VARIANT_MORPH) !== 0, (variantIndex & LINE_VARIANT_DISSOLVE) !== 0, (variantIndex & LINE_VARIANT_DOUBLE_SIDED) !== 0, (variantIndex & LINE_VARIANT_ALPHA_TEST) !== 0);
+}
+__name(readLineVariantSources, "readLineVariantSources");
+function readLineSurfaceVariant(options) {
+  const material = options.material;
+  const isCutoffGiven = options.alphaCutoff > 0;
+  if (material === void 0 || material === null || material.getShader() === null) {
+    return isCutoffGiven ? LINE_VARIANT_ALPHA_TEST : 0;
+  }
+  return (material.getCullMode() !== CullMode.back ? LINE_VARIANT_DOUBLE_SIDED : 0) | (isCutoffGiven || material.readMeshAlphaCutoff() > 0 ? LINE_VARIANT_ALPHA_TEST : 0);
+}
+__name(readLineSurfaceVariant, "readLineSurfaceVariant");
 var SCREEN_TRIANGLE_VERTEX_SHADER = `#version 300 es
 const vec2 TRIANGLE_POINTS[3] = vec2[3](vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
 void main() {
@@ -49336,8 +49517,8 @@ var ScreenOutline = class {
   }
   #webGL2RenderingContext;
   #lineProgram;
-  #lineVariants = [null, null, null, null];
-  #pendingLinePrograms = [null, null, null, null];
+  #lineVariants = new System119.Array(LINE_VARIANT_COUNT).fill(null);
+  #pendingLinePrograms = new System119.Array(LINE_VARIANT_COUNT).fill(null);
   #whiteTexture = null;
   #textureStreaming = null;
   #lineMorphWeightValues = new System119.Float32Array(MORPH_WEIGHT_VECTOR_COUNT * 4);
@@ -49379,6 +49560,8 @@ var ScreenOutline = class {
   #lineColorTable;
   #lineColorCount;
   #jointBlockBuffer;
+  #jointBlockRenderer = null;
+  #alphaTextureTable = new System119.WeakMap();
   #lineColorTexture;
   #isLineColorTableDirty;
   #lineColorWords;
@@ -49435,6 +49618,9 @@ var ScreenOutline = class {
   }
   static readDissolveProgramSources(isMorphed = false) {
     return [readDepthNormalsProgramSources(isMorphed === true, true)];
+  }
+  static readSurfaceProgramSources(isDoubleSided, isAlphaTested, isMorphed = false, isDissolved = false) {
+    return [readDepthNormalsProgramSources(isMorphed === true, isDissolved === true, isDoubleSided === true, isAlphaTested === true)];
   }
   setColor(color) {
     this.#color = [color[0], color[1], color[2], color.length > 3 ? color[3] : 1];
@@ -49697,7 +49883,7 @@ var ScreenOutline = class {
       return;
     }
     this.addDrawnDistance(mesh, modelElements);
-    const isMirrored = options.isMirrored !== void 0 ? options.isMirrored : readMatrixDeterminant(modelElements) < 0;
+    const isMirrored = options.isMirrored !== void 0 ? options.isMirrored : isMirroredMesh(mesh, modelElements);
     this.drawWithCount(mesh, modelElements, 0, lineId, 0, isMirrored, options, mesh.bodyVertexArray);
   }
   drawMeshInstanced(mesh, instances, lineId, options = {}) {
@@ -49723,7 +49909,7 @@ var ScreenOutline = class {
       instanceData[offset + 16] = typeof instance.lineId === "number" ? instance.lineId : lineId;
       instanceData[offset + 17] = 0;
       instanceData[offset + 18] = 0;
-      instanceData[offset + 19] = 1;
+      instanceData[offset + 19] = instance.tintColor !== void 0 ? instance.tintColor[3] : 1;
       instanceCount += 1;
     }
     if (instanceCount === 0) {
@@ -49787,7 +49973,9 @@ var ScreenOutline = class {
     const morphWeights = readActiveMorphWeights(mesh, options.morphWeights);
     const isMorphed = morphWeights !== null;
     const isDissolved = readDissolveAmount(options) > 0;
-    const lineVariant = isMorphed || isDissolved ? this.readLineVariant(isMorphed, isDissolved) : null;
+    const surfaceVariant = readLineSurfaceVariant(options);
+    const variantIndex = (isMorphed ? LINE_VARIANT_MORPH : 0) | (isDissolved ? LINE_VARIANT_DISSOLVE : 0) | surfaceVariant;
+    const lineVariant = variantIndex !== 0 ? this.readLineVariant(variantIndex) : null;
     const lineProgram = lineVariant !== null ? lineVariant.program : this.#lineProgram;
     if (lineVariant !== null) {
       lineProgram.useProgram();
@@ -49800,6 +49988,9 @@ var ScreenOutline = class {
       }
       if (isDissolved) {
         this.uploadLineDissolveUniforms(lineProgram, options);
+      }
+      if ((surfaceVariant & LINE_VARIANT_ALPHA_TEST) !== 0) {
+        this.uploadLineAlphaTestUniforms(lineProgram, mesh, options);
       }
     }
     const jointMatrices = options.jointMatrices !== void 0 ? options.jointMatrices : null;
@@ -49837,7 +50028,11 @@ var ScreenOutline = class {
       webGL2RenderingContext.uniform1f(lineProgram.getUniformLocation("lineFlags"), lineFlags);
     }
     if (isSkinned) {
-      this.#jointBlockBuffer.upload(jointMatrices);
+      if (this.#jointBlockRenderer !== null && mesh.vertexBuffer === null) {
+        this.#jointBlockRenderer.uploadDrawableJointMatrices(jointMatrices);
+      } else {
+        this.#jointBlockBuffer.upload(jointMatrices);
+      }
     }
     const indexStart = options.indexStart !== void 0 ? System119.Math.max(0, options.indexStart) : 0;
     const indexCount = options.indexCount !== void 0 ? System119.Math.min(options.indexCount, mesh.bodyIndexCount - indexStart) : mesh.bodyIndexCount - indexStart;
@@ -49850,8 +50045,19 @@ var ScreenOutline = class {
     if (isMirrored) {
       webGL2RenderingContext.frontFace(webGL2RenderingContext.CW);
     }
+    const cullMode = (surfaceVariant & LINE_VARIANT_DOUBLE_SIDED) !== 0 ? options.material.getCullMode() : CullMode.back;
+    if (cullMode === CullMode.off) {
+      webGL2RenderingContext.disable(webGL2RenderingContext.CULL_FACE);
+    } else if (cullMode === CullMode.front) {
+      webGL2RenderingContext.cullFace(webGL2RenderingContext.FRONT);
+    }
     webGL2RenderingContext.bindVertexArray(vertexArray);
     drawTriangleRange(webGL2RenderingContext, mesh.bodyIndexComponentType, indexStart, indexCount, instanceCount);
+    if (cullMode === CullMode.off) {
+      webGL2RenderingContext.enable(webGL2RenderingContext.CULL_FACE);
+    } else if (cullMode === CullMode.front) {
+      webGL2RenderingContext.cullFace(webGL2RenderingContext.BACK);
+    }
     if (isMirrored) {
       webGL2RenderingContext.frontFace(webGL2RenderingContext.CCW);
     }
@@ -49859,8 +50065,7 @@ var ScreenOutline = class {
       this.#lineProgram.useProgram();
     }
   }
-  readLineVariant(isMorphed, isDissolved) {
-    const variantIndex = (isMorphed ? LINE_VARIANT_MORPH : 0) + (isDissolved ? LINE_VARIANT_DISSOLVE : 0);
+  readLineVariant(variantIndex) {
     if (this.#lineVariants[variantIndex] !== null) {
       return this.#lineVariants[variantIndex];
     }
@@ -49870,55 +50075,61 @@ var ScreenOutline = class {
       this.#pendingLinePrograms[variantIndex] = null;
       lineProgram.finishBuild();
     } else {
-      const sources = readDepthNormalsProgramSources(isMorphed, isDissolved);
+      const sources = readLineVariantSources(variantIndex);
       lineProgram = new ShaderProgram(webGL2RenderingContext, sources.vertexShader, sources.fragmentShader, sources.attributeLocationTable);
     }
     const previousProgram = webGL2RenderingContext.getParameter(webGL2RenderingContext.CURRENT_PROGRAM);
     lineProgram.useProgram();
-    if (isMorphed) {
-      webGL2RenderingContext.uniform1i(lineProgram.getUniformLocation("morphTexture"), LINE_MORPH_TEXTURE_UNIT);
-    }
-    if (isDissolved) {
-      webGL2RenderingContext.uniform1i(lineProgram.getUniformLocation("controlTexture"), LINE_CONTROL_TEXTURE_UNIT);
+    for (const [samplerName, unit, variantBit] of LINE_SAMPLER_UNIT_LIST) {
+      if ((variantIndex & variantBit) !== 0) {
+        webGL2RenderingContext.uniform1i(lineProgram.getUniformLocation(samplerName), unit);
+      }
     }
     webGL2RenderingContext.useProgram(previousProgram);
     const lineVariant = { program: lineProgram, uniformValues: new System119.Float32Array([System119.NaN, System119.NaN, System119.NaN, System119.NaN]), isFrameDirty: true, instanceOrigin: new System119.Float64Array(3) };
     this.#lineVariants[variantIndex] = lineVariant;
     return lineVariant;
   }
-  prepareLineProgram(isMorphed, isDissolved) {
+  prepareLineProgram(variantIndex) {
     try {
-      this.readLineVariant(isMorphed, isDissolved);
+      this.readLineVariant(variantIndex);
     } catch (error) {
-      System119.console.error(`ScreenOutline: ${isMorphed ? "\uBAA8\uD504 " : ""}${isDissolved ? "\uB514\uC878\uBE0C " : ""}\uC120\uC758 \uD310 \uC170\uC774\uB354\uB97C \uC9D3\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.`, error);
+      const variantNames = [[LINE_VARIANT_MORPH, "\uBAA8\uD504 "], [LINE_VARIANT_DISSOLVE, "\uB514\uC878\uBE0C "], [LINE_VARIANT_DOUBLE_SIDED, "\uC591\uBA74 "], [LINE_VARIANT_ALPHA_TEST, "\uC54C\uD30C \uC2DC\uD5D8 "]].map(([variantBit, name]) => (variantIndex & variantBit) !== 0 ? name : "").join("");
+      System119.console.error(`ScreenOutline: ${variantNames}\uC120\uC758 \uD310 \uC170\uC774\uB354\uB97C \uC9D3\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.`, error);
       return false;
     }
     return true;
   }
   prepareMorphProgram() {
-    return this.prepareLineProgram(true, false);
+    return this.prepareLineProgram(LINE_VARIANT_MORPH);
   }
   prepareDissolveProgram(isMorphed = false) {
-    return this.prepareLineProgram(isMorphed === true, true);
+    return this.prepareLineProgram(LINE_VARIANT_DISSOLVE | (isMorphed === true ? LINE_VARIANT_MORPH : 0));
   }
-  startLineProgramBuild(isMorphed, isDissolved) {
-    const variantIndex = (isMorphed ? LINE_VARIANT_MORPH : 0) + (isDissolved ? LINE_VARIANT_DISSOLVE : 0);
+  prepareSurfaceProgram(isDoubleSided, isAlphaTested, isMorphed = false, isDissolved = false) {
+    const variantIndex = (isDoubleSided === true ? LINE_VARIANT_DOUBLE_SIDED : 0) | (isAlphaTested === true ? LINE_VARIANT_ALPHA_TEST : 0) | (isMorphed === true ? LINE_VARIANT_MORPH : 0) | (isDissolved === true ? LINE_VARIANT_DISSOLVE : 0);
+    return variantIndex === 0 || this.prepareLineProgram(variantIndex);
+  }
+  startLineProgramBuild(variantIndex) {
     if (this.#lineVariants[variantIndex] !== null || this.#pendingLinePrograms[variantIndex] !== null) {
       return false;
     }
-    const sources = readDepthNormalsProgramSources(isMorphed, isDissolved);
+    const sources = readLineVariantSources(variantIndex);
     this.#pendingLinePrograms[variantIndex] = new ShaderProgram(this.#webGL2RenderingContext, sources.vertexShader, sources.fragmentShader, sources.attributeLocationTable, true);
     return true;
   }
-  isLineProgramBuildComplete(isMorphed, isDissolved) {
-    const pendingProgram = this.#pendingLinePrograms[(isMorphed ? LINE_VARIANT_MORPH : 0) + (isDissolved ? LINE_VARIANT_DISSOLVE : 0)];
+  isLineProgramBuildComplete(variantIndex) {
+    const pendingProgram = this.#pendingLinePrograms[variantIndex];
     return pendingProgram === null || pendingProgram.isBuildComplete();
   }
-  finishLineProgramBuild(isMorphed, isDissolved) {
-    if (this.#pendingLinePrograms[(isMorphed ? LINE_VARIANT_MORPH : 0) + (isDissolved ? LINE_VARIANT_DISSOLVE : 0)] === null) {
+  finishLineProgramBuild(variantIndex) {
+    if (this.#pendingLinePrograms[variantIndex] === null) {
       return;
     }
-    this.prepareLineProgram(isMorphed, isDissolved);
+    this.prepareLineProgram(variantIndex);
+  }
+  setJointBlockRenderer(renderer) {
+    this.#jointBlockRenderer = renderer;
   }
   setTextureStreaming(textureStreaming) {
     this.#textureStreaming = textureStreaming;
@@ -49931,18 +50142,63 @@ var ScreenOutline = class {
       const offset = index * 4;
       webGL2RenderingContext.uniform4f(lineProgram.getUniformLocation(DISSOLVE_UNIFORM_NAMES[index]), values[offset], values[offset + 1], values[offset + 2], values[offset + 3]);
     }
-    let texture = readDissolveMaskTexture(options);
-    if (texture === null) {
+    this.bindLineTexture(LINE_CONTROL_TEXTURE_UNIT, readDissolveMaskTexture(options));
+  }
+  bindLineTexture(unit, texture) {
+    const webGL2RenderingContext = this.#webGL2RenderingContext;
+    let boundTexture = texture;
+    if (boundTexture === null) {
       if (this.#whiteTexture === null) {
         this.#whiteTexture = this.createWhiteTexture();
       }
-      texture = this.#whiteTexture;
+      boundTexture = this.#whiteTexture;
     } else if (this.#textureStreaming !== null) {
-      texture = this.#textureStreaming.getCurrentTexture(texture);
+      boundTexture = this.#textureStreaming.getCurrentTexture(boundTexture);
     }
-    webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0 + LINE_CONTROL_TEXTURE_UNIT);
-    webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, texture);
+    webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0 + unit);
+    webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, boundTexture);
     webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
+  }
+  uploadLineAlphaTestUniforms(lineProgram, mesh, options) {
+    const webGL2RenderingContext = this.#webGL2RenderingContext;
+    const material = options.material !== void 0 ? options.material : null;
+    const isMeshMaterial = material !== null && material.getShader() !== null;
+    const tintColor = options.tintColor !== void 0 ? options.tintColor : WHITE_COLOR;
+    const uvTransform = options.uvTransform !== void 0 ? options.uvTransform : IDENTITY_UV_TRANSFORM2;
+    const values = ALPHA_TEST_VALUES;
+    values[0] = options.alphaCutoff > 0 ? options.alphaCutoff : material.readMeshAlphaCutoff();
+    values[1] = (options.alpha !== void 0 ? options.alpha : 1) * tintColor[3];
+    values[2] = 0;
+    values[3] = 0;
+    let baseColorTexture = null;
+    let opacityTexture = null;
+    if (isMeshMaterial) {
+      const alphaTextures = this.readMaterialAlphaTextures(material);
+      values[1] *= material.readMeshOpacity();
+      values[3] = mesh.hasVertexColor === true ? 1 : 0;
+      baseColorTexture = alphaTextures.baseColorTexture;
+      opacityTexture = alphaTextures.opacityTexture;
+    } else if (options.baseColorTexture !== void 0 && options.baseColorTexture !== null) {
+      values[2] = options.boxProjectionScale !== void 0 ? System119.Math.max(0, options.boxProjectionScale) : 0;
+      baseColorTexture = options.baseColorTexture;
+    }
+    webGL2RenderingContext.uniform4f(lineProgram.getUniformLocation("alphaTestSettings"), values[0], values[1], values[2], values[3]);
+    webGL2RenderingContext.uniform4f(lineProgram.getUniformLocation("alphaTestUvTransform"), uvTransform[0], uvTransform[1], uvTransform[2], uvTransform[3]);
+    this.bindLineTexture(LINE_BASE_COLOR_TEXTURE_UNIT, baseColorTexture);
+    this.bindLineTexture(LINE_OPACITY_TEXTURE_UNIT, opacityTexture);
+  }
+  readMaterialAlphaTextures(material) {
+    let alphaTextures = this.#alphaTextureTable.get(material);
+    if (alphaTextures === void 0 || alphaTextures.version !== material.getVersion()) {
+      alphaTextures = { version: material.getVersion(), baseColorTexture: null, opacityTexture: null };
+      for (const [uniformName, texture] of material.readMeshTextureList()) {
+        if (uniformName === "baseColorTexture" || uniformName === "opacityTexture") {
+          alphaTextures[uniformName] = texture;
+        }
+      }
+      this.#alphaTextureTable.set(material, alphaTextures);
+    }
+    return alphaTextures;
   }
   createWhiteTexture() {
     const webGL2RenderingContext = this.#webGL2RenderingContext;
@@ -50943,14 +51199,15 @@ __name(composeLitShaderSources, "composeLitShaderSources");
 var LIT_SHADER = new Shader({ name: "vanilla/lit", passList: [ShaderPass.forward, ShaderPass.shadowCaster], composeSources: composeLitShaderSources });
 ShaderLibrary.register(LIT_SHADER);
 var System120 = globalThis;
-var LIT_MATERIAL_KEYWORD_LIST = ["baseTexture", "metallicRoughnessTexture", "normalMap", "occlusionTexture", "emissiveTexture", "glossinessTexture", "specularTexture", "opacityTexture", "alphaTest", "encodedColorTexture"];
-var UNLIT_MATERIAL_KEYWORD_LIST = ["baseTexture", "alphaTest"];
+var LIT_MATERIAL_KEYWORD_LIST = ["baseTexture", "metallicRoughnessTexture", "normalMap", "occlusionTexture", "emissiveTexture", "glossinessTexture", "specularTexture", "opacityTexture", "alphaTest", "encodedColorTexture", "vertexColor", "opaqueAlpha", "dissolve"];
+var UNLIT_MATERIAL_KEYWORD_LIST = ["baseTexture", "alphaTest", "vertexColor", "dissolve"];
+var EXPLICIT_MATERIAL_KEYWORD_LIST = ["encodedColorTexture", "vertexColor", "opaqueAlpha", "dissolve"];
 var LIT_SCENE_KEYWORD_LIST = ["shadow", "softShadow", "shadowCompare", "pointLights", "localShadow", "fillLight", "fog", "environmentReflection", "reflectionProbe", "reflectionProbeBlending", "reflectionProbeBoxProjection", "lightmap", "lightmapDirection", "lightmapBicubic", "characterShadow", "shadowExtinction", "ambientOcclusionColor", "reflectionShare"];
 var LIT_EXPLICIT_KEYWORD_LIST = ["environmentReflection", "reflectionProbe", "reflectionProbeBlending", "reflectionProbeBoxProjection", "lightmap", "lightmapDirection", "lightmapBicubic", "characterShadow", "shadowExtinction", "ambientOcclusionColor", "reflectionShare"];
 var UNLIT_SCENE_KEYWORD_LIST = ["fog"];
-var KEYWORD_DEFINE_TABLE = { baseTexture: "MESH_BASE_TEXTURE", metallicRoughnessTexture: "MESH_METALLIC_ROUGHNESS_TEXTURE", normalMap: "MESH_NORMAL_MAP", occlusionTexture: "MESH_OCCLUSION_TEXTURE", emissiveTexture: "MESH_EMISSIVE_TEXTURE", glossinessTexture: "MESH_GLOSSINESS_TEXTURE", specularTexture: "MESH_SPECULAR_TEXTURE", opacityTexture: "MESH_OPACITY_TEXTURE", alphaTest: "MESH_ALPHA_TEST", encodedColorTexture: "MESH_ENCODED_COLOR_TEXTURE", shadow: "MESH_SHADOW", softShadow: "MESH_SOFT_SHADOW", shadowCompare: "MESH_SHADOW_COMPARE", pointLights: "LIT_POINT_LIGHTS", localShadow: "LIT_LOCAL_SHADOW", fillLight: "LIT_FILL_LIGHT", fog: "MESH_FOG", environmentReflection: "MESH_ENVIRONMENT_REFLECTION", reflectionProbe: "MESH_REFLECTION_PROBE", reflectionProbeBlending: "MESH_REFLECTION_PROBE_BLENDING", reflectionProbeBoxProjection: "REFLECTION_PROBE_BOX_PROJECTION", lightmap: "MESH_LIGHTMAP", lightmapDirection: "MESH_LIGHTMAP_DIRECTION", lightmapBicubic: "MESH_LIGHTMAP_BICUBIC", characterShadow: "TOON_CHARACTER_SHADOW", shadowExtinction: "TOON_SHADOW_EXTINCTION", ambientOcclusionColor: "TOON_AMBIENT_OCCLUSION_COLOR", reflectionShare: "MESH_REFLECTION_SHARE" };
-var LIT_SAMPLER_LIST = [{ name: "baseColorTexture", keyword: "baseTexture", requires: null }, { name: "metallicRoughnessTexture", keyword: "metallicRoughnessTexture", requires: null }, { name: "normalMapTexture", keyword: "normalMap", requires: null }, { name: "occlusionTexture", keyword: "occlusionTexture", requires: null }, { name: "emissiveTexture", keyword: "emissiveTexture", requires: null }, { name: "glossinessTexture", keyword: "glossinessTexture", requires: null }, { name: "specularTexture", keyword: "specularTexture", requires: null }, { name: "opacityTexture", keyword: "opacityTexture", requires: null }, { name: "shadowTexture", keyword: "shadow", requires: null }, { name: "localShadowTexture", keyword: "localShadow", requires: "pointLights" }, { name: ENVIRONMENT_REFLECTION_SAMPLER_NAME, keyword: "environmentReflection", requires: null }, { name: REFLECTION_PROBE_SAMPLER_NAME, keyword: "reflectionProbe", requires: null }, { name: LIGHTMAP_SAMPLER_NAME, keyword: "lightmap", requires: null }, { name: LIGHTMAP_DIRECTION_SAMPLER_NAME, keyword: "lightmapDirection", requires: "lightmap" }];
-var UNLIT_SAMPLER_LIST = [{ name: "baseColorTexture", keyword: "baseTexture", requires: null }];
+var KEYWORD_DEFINE_TABLE = { baseTexture: "MESH_BASE_TEXTURE", metallicRoughnessTexture: "MESH_METALLIC_ROUGHNESS_TEXTURE", normalMap: "MESH_NORMAL_MAP", occlusionTexture: "MESH_OCCLUSION_TEXTURE", emissiveTexture: "MESH_EMISSIVE_TEXTURE", glossinessTexture: "MESH_GLOSSINESS_TEXTURE", specularTexture: "MESH_SPECULAR_TEXTURE", opacityTexture: "MESH_OPACITY_TEXTURE", alphaTest: "MESH_ALPHA_TEST", encodedColorTexture: "MESH_ENCODED_COLOR_TEXTURE", vertexColor: "MESH_VERTEX_COLOR", opaqueAlpha: "MESH_OPAQUE_ALPHA", dissolve: "MESH_DISSOLVE", shadow: "MESH_SHADOW", softShadow: "MESH_SOFT_SHADOW", shadowCompare: "MESH_SHADOW_COMPARE", pointLights: "LIT_POINT_LIGHTS", localShadow: "LIT_LOCAL_SHADOW", fillLight: "LIT_FILL_LIGHT", fog: "MESH_FOG", environmentReflection: "MESH_ENVIRONMENT_REFLECTION", reflectionProbe: "MESH_REFLECTION_PROBE", reflectionProbeBlending: "MESH_REFLECTION_PROBE_BLENDING", reflectionProbeBoxProjection: "REFLECTION_PROBE_BOX_PROJECTION", lightmap: "MESH_LIGHTMAP", lightmapDirection: "MESH_LIGHTMAP_DIRECTION", lightmapBicubic: "MESH_LIGHTMAP_BICUBIC", characterShadow: "TOON_CHARACTER_SHADOW", shadowExtinction: "TOON_SHADOW_EXTINCTION", ambientOcclusionColor: "TOON_AMBIENT_OCCLUSION_COLOR", reflectionShare: "MESH_REFLECTION_SHARE" };
+var LIT_SAMPLER_LIST = [{ name: "baseColorTexture", keyword: "baseTexture", requires: null }, { name: "metallicRoughnessTexture", keyword: "metallicRoughnessTexture", requires: null }, { name: "normalMapTexture", keyword: "normalMap", requires: null }, { name: "occlusionTexture", keyword: "occlusionTexture", requires: null }, { name: "emissiveTexture", keyword: "emissiveTexture", requires: null }, { name: "glossinessTexture", keyword: "glossinessTexture", requires: null }, { name: "specularTexture", keyword: "specularTexture", requires: null }, { name: "opacityTexture", keyword: "opacityTexture", requires: null }, { name: "shadowTexture", keyword: "shadow", requires: null }, { name: "localShadowTexture", keyword: "localShadow", requires: "pointLights" }, { name: ENVIRONMENT_REFLECTION_SAMPLER_NAME, keyword: "environmentReflection", requires: null }, { name: REFLECTION_PROBE_SAMPLER_NAME, keyword: "reflectionProbe", requires: null }, { name: LIGHTMAP_SAMPLER_NAME, keyword: "lightmap", requires: null }, { name: LIGHTMAP_DIRECTION_SAMPLER_NAME, keyword: "lightmapDirection", requires: "lightmap" }, { name: "controlTexture", keyword: "dissolve", requires: null }];
+var UNLIT_SAMPLER_LIST = [{ name: "baseColorTexture", keyword: "baseTexture", requires: null }, { name: "controlTexture", keyword: "dissolve", requires: null }];
 var MATERIAL_BLOCK_CHUNK = `layout(std140) uniform MeshDrawMaterial {
 	vec4 tintColor;
 	vec4 emissiveColor;
@@ -51081,6 +51338,27 @@ var ENCODED_COLOR_TEXEL_ANCHOR = `#ifdef VANILLA_COLOR_SPACE_LINEAR
 var ENCODED_COLOR_TEXEL_GLSL = `#ifdef VANILLA_COLOR_SPACE_LINEAR
 	return isEncoded > 1.5 ? toLinear(color) : color;
 `;
+var VERTEX_COLOR_HEAD_ANCHOR = "in vec3 vertexColor;\n";
+var VERTEX_COLOR_HEAD_GLSL = "in vec4 vertexColor;\n";
+var VERTEX_COLOR_READ_ANCHOR = "	vertex.color = vertexColor;\n";
+var VERTEX_COLOR_READ_GLSL = "	vertex.color = vertexColor.rgb;\n";
+var VERTEX_COLOR_ALPHA_ANCHOR = "	vertex.tint = readInstanceTint();\n";
+var VERTEX_COLOR_ALPHA_GLSL = "	vertex.tint = readInstanceTint();\n	vertex.tint.a *= vertexColor.a;\n";
+var VERTEX_COLOR_OUTPUT_ANCHOR = "	surfaceColor = vertex.color;\n";
+var VERTEX_COLOR_OUTPUT_GLSL = "	surfaceColor = toLinear(vertex.color);\n";
+var VERTEX_COLOR_SURFACE_ANCHOR = "surface.baseColor = toLinear(surfaceColor) * ";
+var VERTEX_COLOR_SURFACE_GLSL = "surface.baseColor = surfaceColor * ";
+var OPAQUE_ALPHA_ANCHOR = "	surface.alpha *= baseColorTexel.a;\n";
+var DISSOLVE_SURFACE_ANCHOR = "	surface.baseColor = tintAmount < 0.0 ? surface.baseColor * tintLinear : mix(surface.baseColor, tintLinear, tintAmount);\n";
+var DISSOLVE_SURFACE_GLSL = `	float dissolveValue = readDissolveValue();
+	surface.alpha *= applyDissolve(dissolveValue);
+	float dissolveEdge = readDissolveEdge(dissolveValue);
+	vec3 dissolveEdgeColor = toLinear(dissolveColor.rgb);
+	surface.baseColor = mix(surface.baseColor, dissolveEdgeColor, dissolveEdge);
+	surface.emission += dissolveEdgeColor * (dissolveColor.a * dissolveEdge);
+`;
+var DISSOLVE_DEPTH_ANCHOR = "void main() {\n";
+var DISSOLVE_DEPTH_GLSL = DISSOLVE_SAMPLER_GLSL + DISSOLVE_FRAGMENT_GLSL + "void main() {\n	applyDissolve(readDissolveValue());\n";
 var LIT_UNIFORM_CHUNK = `uniform vec3 sunDirection;
 uniform vec3 sunColor;
 uniform vec3 skyColor;
@@ -51257,7 +51535,15 @@ function composeMeshShaderSources(request, shader, isLit) {
   const instanceLayout = request.instanceLayout;
   const colorSpace = request.colorSpace !== void 0 ? request.colorSpace : readEngineColorSpace();
   const vertexChunk = material !== null && material.getVertexChunk() !== "" ? material.getVertexChunk() : DEFAULT_VERTEX_CHUNK;
-  const vertexHead = VERTEX_HEAD_CHUNK + FRAME_BLOCK_CHUNK + VERTEX_COMMON_CHUNK + (instanceLayout !== null ? instanceLayout.readDeclarationSource() : "") + (request.isMorphed ? TOON_MORPH_GLSL + MORPH_VERTEX_STRUCT_CHUNK : VERTEX_STRUCT_CHUNK) + vertexChunk;
+  const explicitMaterialKeywords = EXPLICIT_MATERIAL_KEYWORD_LIST.map((name) => request.materialKeywordMask >= 0 && (request.materialKeywordMask & shader.readMaterialKeywordBit(name)) !== 0);
+  const [isEncodedColorTexture, isVertexColor, isOpaqueAlpha, isDissolved] = explicitMaterialKeywords;
+  const vertexHeadChunk = isVertexColor ? replaceShaderAnchor(VERTEX_HEAD_CHUNK, VERTEX_COLOR_HEAD_ANCHOR, VERTEX_COLOR_HEAD_GLSL) : VERTEX_HEAD_CHUNK;
+  let vertexStructChunk = request.isMorphed ? MORPH_VERTEX_STRUCT_CHUNK : VERTEX_STRUCT_CHUNK;
+  if (isVertexColor) {
+    vertexStructChunk = replaceShaderAnchor(vertexStructChunk, VERTEX_COLOR_READ_ANCHOR, VERTEX_COLOR_READ_GLSL);
+    vertexStructChunk = isOpaqueAlpha ? vertexStructChunk : replaceShaderAnchor(vertexStructChunk, VERTEX_COLOR_ALPHA_ANCHOR, VERTEX_COLOR_ALPHA_GLSL);
+  }
+  const vertexHead = vertexHeadChunk + FRAME_BLOCK_CHUNK + VERTEX_COMMON_CHUNK + (instanceLayout !== null ? instanceLayout.readDeclarationSource() : "") + (request.isMorphed ? TOON_MORPH_GLSL : "") + vertexStructChunk + vertexChunk;
   const attributeLocationTable = System120.Object.assign({}, ATTRIBUTE_LOCATIONS_3D);
   if (instanceLayout !== null) {
     for (const attribute of instanceLayout.getAttributes()) {
@@ -51275,37 +51561,40 @@ function composeMeshShaderSources(request, shader, isLit) {
     }
     return isEnabled;
   });
-  const isEncodedColorTexture = isLit && request.materialKeywordMask >= 0 && (request.materialKeywordMask & shader.readMaterialKeywordBit("encodedColorTexture")) !== 0;
-  if (!isEncodedColorTexture) {
-    disabledKeywordList.push("encodedColorTexture");
-  }
-  const litSurfaceChunk = isEncodedColorTexture ? replaceShaderAnchor(SURFACE_CHUNK, ENCODED_COLOR_TEXEL_ANCHOR, ENCODED_COLOR_TEXEL_GLSL) : SURFACE_CHUNK;
+  disabledKeywordList.push(...EXPLICIT_MATERIAL_KEYWORD_LIST.filter((name, index) => !explicitMaterialKeywords[index]));
+  let surfaceReadChunk = isEncodedColorTexture ? replaceShaderAnchor(SURFACE_CHUNK, ENCODED_COLOR_TEXEL_ANCHOR, ENCODED_COLOR_TEXEL_GLSL) : SURFACE_CHUNK;
+  surfaceReadChunk = isVertexColor ? replaceShaderAnchor(surfaceReadChunk, VERTEX_COLOR_SURFACE_ANCHOR, VERTEX_COLOR_SURFACE_GLSL) : surfaceReadChunk;
+  surfaceReadChunk = isOpaqueAlpha ? replaceShaderAnchor(surfaceReadChunk, OPAQUE_ALPHA_ANCHOR, "") : surfaceReadChunk;
   const isHarmonics = isLit && !isLightmap && request.indirectMode === IndirectMode.sphericalHarmonics;
   const isLightProbe = isLit && !isLightmap && request.indirectMode === IndirectMode.lightProbe;
   const probeFeatures = isReflectionProbe || isLightProbe || isLightmap ? { isLightProbe, isReflectionProbe, isBlending, isLightmap, isLightmapDirectional, isLightmapBicubic } : null;
   const defineList = shader.getMaterialKeywordList().concat(shader.getSceneKeywordList()).filter((name) => !disabledKeywordList.includes(name)).map((name) => `#define ${KEYWORD_DEFINE_TABLE[name]}
 `);
+  const readVertexBody = __name((body) => isDissolved ? replaceShaderAnchor(body, TOON_DISSOLVE_VERTEX_GLSL.anchor, TOON_DISSOLVE_VERTEX_GLSL.text) : body, "readVertexBody");
+  const readDepthFragment = __name((body) => readFragment(isDissolved ? replaceShaderAnchor(body, DISSOLVE_DEPTH_ANCHOR, DISSOLVE_DEPTH_GLSL) : body), "readDepthFragment");
   if (request.pass === ShaderPass.shadowCaster) {
     if (!request.isAlphaTested) {
-      return { vertexShader: addColorSpaceDefine(vertexHead + DEPTH_VERTEX_BODY, colorSpace), fragmentShader: readFragment(DEPTH_FRAGMENT_SHADER), attributeLocationTable };
+      return { vertexShader: addColorSpaceDefine(vertexHead + readVertexBody(DEPTH_VERTEX_BODY), colorSpace), fragmentShader: readDepthFragment(DEPTH_FRAGMENT_SHADER), attributeLocationTable };
     }
     const depthDefines = defineList.filter((define) => define.includes("MESH_BASE_TEXTURE") || define.includes("MESH_OPACITY_TEXTURE")).join("");
-    return { vertexShader: addColorSpaceDefine(vertexHead + DEPTH_ALPHA_TEST_VERTEX_BODY, colorSpace), fragmentShader: readFragment("#version 300 es\n" + depthDefines + DEPTH_ALPHA_TEST_FRAGMENT_CHUNK), attributeLocationTable };
+    return { vertexShader: addColorSpaceDefine(vertexHead + readVertexBody(DEPTH_ALPHA_TEST_VERTEX_BODY), colorSpace), fragmentShader: readDepthFragment("#version 300 es\n" + depthDefines + DEPTH_ALPHA_TEST_FRAGMENT_CHUNK), attributeLocationTable };
   }
   const uniformChunk = material !== null ? material.getUniformChunk() : "";
   const surfaceChunk = material !== null && material.getSurfaceChunk() !== "" ? material.getSurfaceChunk() : DEFAULT_SURFACE_CHUNK;
   let fragmentShader = "#version 300 es\n" + (request.isAmbientOcclusion && isLit ? "#define TOON_AMBIENT_OCCLUSION\n" : "") + defineList.join("") + "precision highp float;\nprecision highp sampler2DShadow;\n";
   fragmentShader += FRAME_BLOCK_CHUNK + FRAGMENT_INPUT_CHUNK + MATERIAL_BLOCK_CHUNK + MATERIAL_TEXTURE_CHUNK + COLOR_SPACE_CHUNK + VIEW_DIRECTION_CHUNK + SURFACE_LIGHT_GLSL;
+  const mainHeadChunk = isDissolved ? DISSOLVE_SAMPLER_GLSL + DISSOLVE_FRAGMENT_GLSL + replaceShaderAnchor(FRAGMENT_MAIN_HEAD_CHUNK, DISSOLVE_SURFACE_ANCHOR, DISSOLVE_SURFACE_ANCHOR + DISSOLVE_SURFACE_GLSL) : FRAGMENT_MAIN_HEAD_CHUNK;
   if (isLit) {
     const lightChunk = material !== null && material.getLightChunk() !== "" ? material.getLightChunk() : DEFAULT_LIGHT_CHUNK;
     const plainLightingChunk = readLitLightingChunk(isHarmonics, isReflection, probeFeatures);
     const lightingChunk = isOcclusionColor ? insertLitOcclusionColor(plainLightingChunk) : plainLightingChunk;
     fragmentShader += TANGENT_NORMAL_GLSL + (isShadowExtinction ? replaceShaderAnchor(LIT_UNIFORM_CHUNK, "uniform sampler2DShadow shadowTexture;\n", "uniform highp sampler2D shadowTexture;\n") : LIT_UNIFORM_CHUNK) + "#ifdef MESH_SHADOW\n" + (isCharacterShadow || isShadowExtinction ? SHADOW_REGION_GLSL : SUN_SHADOW_CHUNK) + "#endif\n" + AMBIENT_OCCLUSION_CHUNK + (isOcclusionColor ? AMBIENT_OCCLUSION_COLOR_GLSL : "") + (isReflectionShare ? replaceShaderAnchor(LIT_MODEL_GLSL, LIT_REFLECTED_LIGHT_ANCHOR, LIT_REFLECTED_LIGHT_GLSL) : LIT_MODEL_GLSL) + ADDITIONAL_LIGHTING_GLSL + lightingChunk;
-    fragmentShader += uniformChunk + litSurfaceChunk + surfaceChunk + lightChunk + FRAGMENT_MAIN_HEAD_CHUNK + LIT_MAIN_CHUNK + (isReflectionShare ? readReflectionShareTail(!isHarmonics && !isReflection && probeFeatures === null) : FRAGMENT_MAIN_TAIL_CHUNK);
+    fragmentShader += uniformChunk + surfaceReadChunk + surfaceChunk + lightChunk + mainHeadChunk + LIT_MAIN_CHUNK + (isReflectionShare ? readReflectionShareTail(!isHarmonics && !isReflection && probeFeatures === null) : FRAGMENT_MAIN_TAIL_CHUNK);
   } else {
-    fragmentShader += uniformChunk + SURFACE_CHUNK + surfaceChunk + FRAGMENT_MAIN_HEAD_CHUNK + UNLIT_MAIN_CHUNK + FRAGMENT_MAIN_TAIL_CHUNK;
+    fragmentShader += uniformChunk + surfaceReadChunk + surfaceChunk + mainHeadChunk + UNLIT_MAIN_CHUNK + FRAGMENT_MAIN_TAIL_CHUNK;
   }
-  const vertexBody = isCharacterShadow ? replaceShaderAnchor(replaceShaderAnchor(SOLID_VERTEX_BODY, CHARACTER_SHADOW_VERTEX_HEAD_ANCHOR, CHARACTER_SHADOW_VERTEX_HEAD_GLSL), CHARACTER_SHADOW_VERTEX_BODY_ANCHOR, CHARACTER_SHADOW_VERTEX_BODY_GLSL) : SOLID_VERTEX_BODY;
+  const solidVertexBody = readVertexBody(isVertexColor ? COLOR_SPACE_CHUNK + replaceShaderAnchor(SOLID_VERTEX_BODY, VERTEX_COLOR_OUTPUT_ANCHOR, VERTEX_COLOR_OUTPUT_GLSL) : SOLID_VERTEX_BODY);
+  const vertexBody = isCharacterShadow ? replaceShaderAnchor(replaceShaderAnchor(solidVertexBody, CHARACTER_SHADOW_VERTEX_HEAD_ANCHOR, CHARACTER_SHADOW_VERTEX_HEAD_GLSL), CHARACTER_SHADOW_VERTEX_BODY_ANCHOR, CHARACTER_SHADOW_VERTEX_BODY_GLSL) : solidVertexBody;
   return { vertexShader: addColorSpaceDefine(vertexHead + vertexBody, colorSpace), fragmentShader: readFragment(fragmentShader), attributeLocationTable };
 }
 __name(composeMeshShaderSources, "composeMeshShaderSources");
@@ -54395,7 +54684,7 @@ __name(composeToonFakeShadowSources, "composeToonFakeShadowSources");
 function composeToonShaderSources(request) {
   const isDissolved = request.materialKeywordMask >= 0 && (request.materialKeywordMask & TOON_DRAW_FEATURE_DISSOLVE) !== 0;
   if (request.pass === ShaderPass.depthNormals) {
-    return readDepthNormalsProgramSources(request.isMorphed, isDissolved);
+    return readDepthNormalsProgramSources(request.isMorphed, isDissolved, false, request.isAlphaTested === true);
   }
   const isVariant = request.pass === ShaderPass.forward && !TOON_SHADER.isFullKeywordMask(request.materialKeywordMask, request.sceneKeywordMask);
   const disabledFeatures = isVariant ? TOON_SHADER.readDisabledKeywordList(request.materialKeywordMask, request.sceneKeywordMask) : [];
@@ -54440,7 +54729,7 @@ function readOutlineLightColor(sunColor) {
 __name(readOutlineLightColor, "readOutlineLightColor");
 function readOutlineLightColorWithUsage(sunColor, usageAmount) {
   if (usageAmount <= 0) {
-    return WHITE_COLOR;
+    return WHITE_COLOR2;
   }
   const lightColor = readOutlineLightColor(sunColor);
   if (usageAmount >= 1) {
@@ -54501,9 +54790,9 @@ var DRAW_PART_OUTLINE = 1;
 var DRAW_PART_BODY = 2;
 var DRAW_PART_ALL = 3;
 var DRAW_PART_FAKE_SHADOW = 4;
-var WHITE_COLOR = System127.Object.freeze([1, 1, 1, 1]);
+var WHITE_COLOR2 = System127.Object.freeze([1, 1, 1, 1]);
 var BLACK_COLOR = System127.Object.freeze([0, 0, 0]);
-var IDENTITY_UV_TRANSFORM2 = System127.Object.freeze([0, 0, 1, 1]);
+var IDENTITY_UV_TRANSFORM3 = System127.Object.freeze([0, 0, 1, 1]);
 var HATCHING_LEVELS = System127.Object.freeze([0.75, 0.5, 0.25, 0]);
 var ZERO_SCROLL = System127.Object.freeze([0, 0]);
 var FAKE_SHADOW_COLOR = System127.Object.freeze([0.8, 0.7, 0.75]);
@@ -54526,12 +54815,12 @@ var TOON_MATERIAL_BLOCK_FEATURE_INDICES = [[24], [25], [26], [28], [20], [42], [
 var EMPTY_DRAWABLE_OPTIONS_LIST = System127.Object.freeze([]);
 var EMPTY_OPTIONS = System127.Object.freeze({});
 function writeMaterialBlockValues(values, options) {
-  const tintColor = options.tintColor !== void 0 ? options.tintColor : WHITE_COLOR;
+  const tintColor = options.tintColor !== void 0 ? options.tintColor : WHITE_COLOR2;
   const emissiveColor = options.emissiveColor !== void 0 ? options.emissiveColor : BLACK_COLOR;
-  const uvTransform = options.uvTransform !== void 0 ? options.uvTransform : IDENTITY_UV_TRANSFORM2;
-  const decalUvTransform = options.decalUvTransform !== void 0 ? options.decalUvTransform : IDENTITY_UV_TRANSFORM2;
-  const decalColor = options.decalColor !== void 0 ? options.decalColor : WHITE_COLOR;
-  const angelRingColor = options.angelRingColor !== void 0 ? options.angelRingColor : WHITE_COLOR;
+  const uvTransform = options.uvTransform !== void 0 ? options.uvTransform : IDENTITY_UV_TRANSFORM3;
+  const decalUvTransform = options.decalUvTransform !== void 0 ? options.decalUvTransform : IDENTITY_UV_TRANSFORM3;
+  const decalColor = options.decalColor !== void 0 ? options.decalColor : WHITE_COLOR2;
+  const angelRingColor = options.angelRingColor !== void 0 ? options.angelRingColor : WHITE_COLOR2;
   values[0] = tintColor[0];
   values[1] = tintColor[1];
   values[2] = tintColor[2];
@@ -54588,7 +54877,7 @@ function writeMaterialBlockValues(values, options) {
   values[55] = options.faceShadowSoftness !== void 0 ? System127.Math.max(1e-4, options.faceShadowSoftness) : 0.02;
   writeUnitVector(values, 56, options.faceRight !== void 0 ? options.faceRight : FACE_RIGHT, FACE_RIGHT);
   values[59] = isTextureGiven(options.faceShadowTexture) ? 1 : 0;
-  const hairHighlightColor = options.hairHighlightColor !== void 0 ? options.hairHighlightColor : WHITE_COLOR;
+  const hairHighlightColor = options.hairHighlightColor !== void 0 ? options.hairHighlightColor : WHITE_COLOR2;
   const hairHighlightSecondaryColor = options.hairHighlightSecondaryColor !== void 0 ? options.hairHighlightSecondaryColor : HAIR_HIGHLIGHT_SECONDARY_COLOR;
   const isHairHighlighted = isHairHighlightGiven(options);
   values[60] = hairHighlightColor[0];
@@ -54861,7 +55150,7 @@ function writeDrawState(state, options) {
   const readTexture = __name((texture) => {
     return texture !== void 0 ? texture : null;
   }, "readTexture");
-  const tintColor = options.tintColor !== void 0 ? options.tintColor : WHITE_COLOR;
+  const tintColor = options.tintColor !== void 0 ? options.tintColor : WHITE_COLOR2;
   const alpha = options.alpha !== void 0 ? options.alpha : 1;
   const blendMode = options.blendMode !== void 0 ? options.blendMode : ToonBlendMode.alpha;
   const indexCount = options.indexCount;
@@ -54954,7 +55243,7 @@ function writeDrawState(state, options) {
   state[DRAW_STATE_IS_MATCAP_MASK_INVERTED] = options.isMatcapMaskInverted === true;
   state[DRAW_STATE_MATCAP_NORMAL_TEXTURE] = state[DRAW_STATE_MATCAP_TEXTURE] !== null && isTextureGiven(options.matcapNormalTexture) ? options.matcapNormalTexture : null;
   state[DRAW_STATE_MATCAP_NORMAL_SCALE] = typeof options.matcapNormalScale === "number" && System127.Number.isFinite(options.matcapNormalScale) ? options.matcapNormalScale : 1;
-  state[DRAW_STATE_MATCAP_NORMAL_UV_TRANSFORM] = options.matcapNormalUvTransform !== void 0 && options.matcapNormalUvTransform !== null ? options.matcapNormalUvTransform : IDENTITY_UV_TRANSFORM2;
+  state[DRAW_STATE_MATCAP_NORMAL_UV_TRANSFORM] = options.matcapNormalUvTransform !== void 0 && options.matcapNormalUvTransform !== null ? options.matcapNormalUvTransform : IDENTITY_UV_TRANSFORM3;
   state[DRAW_STATE_HATCHING_STRENGTH] = readHatchingStrength(options);
   state[DRAW_STATE_HATCHING_TEXTURE] = state[DRAW_STATE_HATCHING_STRENGTH] > 0 && isTextureGiven(options.hatchingTexture) ? options.hatchingTexture : null;
   state[DRAW_STATE_HATCHING_SCALE] = typeof options.hatchingScale === "number" && System127.Number.isFinite(options.hatchingScale) ? options.hatchingScale : 1;
@@ -54962,9 +55251,9 @@ function writeDrawState(state, options) {
   state[DRAW_STATE_EMISSION_SCROLL] = readFiniteList(options.emissionScroll, 2, ZERO_SCROLL);
   state[DRAW_STATE_EMISSION_ROTATION_SPEED] = typeof options.emissionRotationSpeed === "number" && System127.Number.isFinite(options.emissionRotationSpeed) ? options.emissionRotationSpeed : 0;
   state[DRAW_STATE_IS_EMISSION_PING_PONG] = options.isEmissionPingPong === true;
-  state[DRAW_STATE_EMISSION_COLOR_SHIFT] = readFiniteList(options.emissionColorShift, 3, WHITE_COLOR);
+  state[DRAW_STATE_EMISSION_COLOR_SHIFT] = readFiniteList(options.emissionColorShift, 3, WHITE_COLOR2);
   state[DRAW_STATE_EMISSION_COLOR_SHIFT_SPEED] = typeof options.emissionColorShiftSpeed === "number" && System127.Number.isFinite(options.emissionColorShiftSpeed) ? options.emissionColorShiftSpeed : 0;
-  state[DRAW_STATE_EMISSION_VIEW_SHIFT] = readFiniteList(options.emissionViewShift, 3, WHITE_COLOR);
+  state[DRAW_STATE_EMISSION_VIEW_SHIFT] = readFiniteList(options.emissionViewShift, 3, WHITE_COLOR2);
   state[DRAW_STATE_EMISSION_VIEW_SHIFT_AMOUNT] = typeof options.emissionViewShiftAmount === "number" && System127.Number.isFinite(options.emissionViewShiftAmount) ? System127.Math.max(0, System127.Math.min(1, options.emissionViewShiftAmount)) : 0;
   const emissionScroll = state[DRAW_STATE_EMISSION_SCROLL];
   const isEmissionAnimated = emissionScroll[0] !== 0 || emissionScroll[1] !== 0 || state[DRAW_STATE_EMISSION_ROTATION_SPEED] !== 0 || state[DRAW_STATE_EMISSION_COLOR_SHIFT_SPEED] !== 0 || state[DRAW_STATE_EMISSION_VIEW_SHIFT_AMOUNT] > 0;
@@ -55007,10 +55296,8 @@ function writeMeshMaterialState(state, options, material) {
 __name(writeMeshMaterialState, "writeMeshMaterialState");
 function readFakeShadowVariant(state) {
   const material = state[DRAW_STATE_MATERIAL];
-  if (material !== null && material.getShader() !== null) {
-    return 0;
-  }
-  return (state[DRAW_STATE_ALPHA_CUTOFF] > 0 ? DEPTH_VARIANT_ALPHA_TEST : 0) | (state[DRAW_STATE_DISSOLVE_AMOUNT] > 0 ? DEPTH_VARIANT_DISSOLVE : 0);
+  const isAlphaTested = state[DRAW_STATE_ALPHA_CUTOFF] > 0 && (material === null || material.getShader() === null);
+  return (isAlphaTested ? DEPTH_VARIANT_ALPHA_TEST : 0) | (state[DRAW_STATE_DISSOLVE_AMOUNT] > 0 ? DEPTH_VARIANT_DISSOLVE : 0);
 }
 __name(readFakeShadowVariant, "readFakeShadowVariant");
 function readFakeShadowStencilOperationBits(stencilState) {
@@ -55433,8 +55720,7 @@ var ToonRenderer = class extends Renderer3D {
   prepareMaterial(material, instanceLayout = null, isMorphed = false) {
     if (material !== null && material.getShader() !== null) {
       const shader = material.getShader();
-      const alphaTestMask = material.readMeshAlphaCutoff() > 0 ? this.readMeshShaderTable(shader).alphaTest : 0;
-      const materialKeywordMask = this.readMeshMaterialState(shader, material).keywordMask | alphaTestMask;
+      const materialKeywordMask = this.readMeshDrawKeywordMask(shader, material, material.readMeshAlphaCutoff() > 0, false, ToonBlendMode.alpha, false);
       const { sceneKeywordMask, indirectMode } = this.readMeshPlannedScene(shader, material, materialKeywordMask, this.#lightSet.getLightEnvironment(), true, material.readMeshShadowExtinction() > 0);
       const isAmbientOcclusion = this.readMeshAmbientOcclusion(shader, material, materialKeywordMask, sceneKeywordMask, this.#ambientOcclusionInput !== null);
       return isAmbientOcclusion !== null && this.readMeshProgramEntry(this.createMeshProgramRequest(shader, material, instanceLayout, ShaderPass.forward, isMorphed === true, false, false, isAmbientOcclusion, materialKeywordMask, sceneKeywordMask, indirectMode), material) !== null;
@@ -55506,7 +55792,7 @@ var ToonRenderer = class extends Renderer3D {
     const programRequests = this.expandPrewarmRequests(queue, options);
     const isAmbientOcclusion = programRequests.isAmbientOcclusion || this.#ambientOcclusionInput !== null;
     const isAmbientOcclusionColored = programRequests.isAmbientOcclusionColored || this.isAmbientOcclusionColored();
-    const meshRequestList = programRequests.meshItemList.flatMap((item) => this.readMeshPrewarmRequests(item, isAmbientOcclusion, isAmbientOcclusionColored));
+    const meshRequestList = programRequests.meshItemList.flatMap(({ item, isDissolved }) => this.readMeshPrewarmRequests(item, isDissolved, isAmbientOcclusion, isAmbientOcclusionColored));
     const unitList = this.startMeshPrewarm(meshRequestList, this.#programCache.isParallelCompileSupported());
     if (!this.#programCache.isParallelCompileSupported()) {
       for (const request of programRequests.fakeShadowRequestList) {
@@ -55533,7 +55819,7 @@ var ToonRenderer = class extends Renderer3D {
         }
       }
       for (const lineProgram of programRequests.lineProgramList) {
-        lineProgram.lineSource.prepareLineProgram(lineProgram.isMorphed, lineProgram.isDissolved);
+        lineProgram.lineSource.prepareLineProgram(lineProgram.variantIndex);
       }
       return new ToonProgramPrewarm(this, unitList);
     }
@@ -55561,7 +55847,7 @@ var ToonRenderer = class extends Renderer3D {
     }
     for (const lineProgram of programRequests.lineProgramList) {
       try {
-        if (lineProgram.lineSource.startLineProgramBuild(lineProgram.isMorphed, lineProgram.isDissolved)) {
+        if (lineProgram.lineSource.startLineProgramBuild(lineProgram.variantIndex)) {
           unitList.push({ lineProgram });
         }
       } catch (error) {
@@ -55663,7 +55949,7 @@ var ToonRenderer = class extends Renderer3D {
         isAmbientOcclusion = isAmbientOcclusion || otherRequests.isAmbientOcclusion;
         isAmbientOcclusionColored = isAmbientOcclusionColored || otherRequests.isAmbientOcclusionColored;
         for (const lineProgram of otherRequests.lineProgramList) {
-          if (!lineProgramList.some((other) => other.lineSource === lineProgram.lineSource && other.isMorphed === lineProgram.isMorphed && other.isDissolved === lineProgram.isDissolved)) {
+          if (!lineProgramList.some((other) => other.lineSource === lineProgram.lineSource && other.variantIndex === lineProgram.variantIndex)) {
             lineProgramList.push(lineProgram);
           }
         }
@@ -55798,8 +56084,8 @@ var ToonRenderer = class extends Renderer3D {
       const unit = unitList[index];
       if (unit.lineProgram !== void 0) {
         const lineProgram = unit.lineProgram;
-        if (finishBudget > 0 && lineProgram.lineSource.isLineProgramBuildComplete(lineProgram.isMorphed, lineProgram.isDissolved)) {
-          lineProgram.lineSource.finishLineProgramBuild(lineProgram.isMorphed, lineProgram.isDissolved);
+        if (finishBudget > 0 && lineProgram.lineSource.isLineProgramBuildComplete(lineProgram.variantIndex)) {
+          lineProgram.lineSource.finishLineProgramBuild(lineProgram.variantIndex);
           finishBudget -= 1;
           unitList.splice(index, 1);
         } else {
@@ -57030,7 +57316,7 @@ var ToonRenderer = class extends Renderer3D {
     const material = options.material;
     if (material !== void 0 && material !== null && material.getShader() !== null) {
       const blendMode = options.blendMode !== void 0 ? options.blendMode : material.getBlendMode();
-      values[31] *= material.getOpacity();
+      values[31] *= material.readMeshOpacity();
       values[40] = options.alphaCutoff !== void 0 && options.alphaCutoff > 0 ? options.alphaCutoff : material.readMeshAlphaCutoff();
       values[41] = blendMode !== null && blendMode !== ToonBlendMode.alpha ? 1 : 0;
       material.writeMeshMaterialBlock(values);
@@ -57230,7 +57516,7 @@ var ToonRenderer = class extends Renderer3D {
     const indexCount = state[DRAW_STATE_INDEX_COUNT] > 0 ? System127.Math.min(state[DRAW_STATE_INDEX_COUNT], mesh.bodyIndexCount - indexStart) : mesh.bodyIndexCount - indexStart;
     const outlineIndexStart = System127.Math.max(0, System127.Math.min(mesh.outlineIndexCount, state[DRAW_STATE_OUTLINE_INDEX_START]));
     const outlineIndexCount = state[DRAW_STATE_OUTLINE_INDEX_COUNT] > 0 ? System127.Math.min(state[DRAW_STATE_OUTLINE_INDEX_COUNT], mesh.outlineIndexCount - outlineIndexStart) : mesh.outlineIndexCount - outlineIndexStart;
-    const isMirroredDraw = state[DRAW_STATE_IS_MIRRORED] >= 0 ? state[DRAW_STATE_IS_MIRRORED] === 1 : readMatrixDeterminant(modelElements) < 0;
+    const isMirroredDraw = state[DRAW_STATE_IS_MIRRORED] >= 0 ? state[DRAW_STATE_IS_MIRRORED] === 1 : isMirroredMesh(mesh, modelElements);
     const isMirrored = isMirroredDraw !== this.isFrameMirrored();
     this.applyFrontFace(isMirrored ? webGL2RenderingContext.CW : webGL2RenderingContext.CCW);
     const onBeforeDraw = state[DRAW_STATE_ON_BEFORE_DRAW];
@@ -57238,7 +57524,7 @@ var ToonRenderer = class extends Renderer3D {
     if (this.isShadowPass()) {
       const isAlphaTested = state[DRAW_STATE_ALPHA_CUTOFF] > 0;
       const depthVariant = (isAlphaTested ? DEPTH_VARIANT_ALPHA_TEST : 0) | (isDissolved ? DEPTH_VARIANT_DISSOLVE : 0);
-      const depthEntry = meshShader !== null ? this.readMeshDepthEntry(meshShader, material, instanceLayout, isMorphed, isLodFaded, isAlphaTested) : depthVariant !== 0 ? this.readDepthVariantEntry(programSet, material, instanceLayout, isMorphed, isLodFaded, depthVariant) : programSet.depth;
+      const depthEntry = meshShader !== null ? this.readMeshDepthEntry(meshShader, material, instanceLayout, isMorphed, isLodFaded, isAlphaTested, isDissolved, mesh.hasVertexColor === true) : depthVariant !== 0 ? this.readDepthVariantEntry(programSet, material, instanceLayout, isMorphed, isLodFaded, depthVariant) : programSet.depth;
       if (depthEntry === null) {
         this.applyFrontFace(webGL2RenderingContext.CCW);
         return;
@@ -57338,8 +57624,8 @@ var ToonRenderer = class extends Renderer3D {
         outlineValues[10] = premultipliedOutput;
         outlineValues[11] = 0;
         const isOutlineSurfaceRead = (state[DRAW_STATE_OUTLINE_FEATURE_BITS] & ~TOON_OUTLINE_FEATURE_DISSOLVE) !== 0;
-        const outlineUvTransform = isOutlineSurfaceRead && options.uvTransform !== void 0 ? options.uvTransform : IDENTITY_UV_TRANSFORM2;
-        const outlineTintColor = isOutlineSurfaceRead && options.tintColor !== void 0 ? options.tintColor : WHITE_COLOR;
+        const outlineUvTransform = isOutlineSurfaceRead && options.uvTransform !== void 0 ? options.uvTransform : IDENTITY_UV_TRANSFORM3;
+        const outlineTintColor = isOutlineSurfaceRead && options.tintColor !== void 0 ? options.tintColor : WHITE_COLOR2;
         outlineValues[12] = state[DRAW_STATE_OUTLINE_VERTEX_DEPTH_SCALE];
         outlineValues[13] = state[DRAW_STATE_OUTLINE_BASE_COLOR_BLEND];
         outlineValues[14] = state[DRAW_STATE_OUTLINE_BASE_COLOR_MODE] === ToonOutlineBaseColorMode.replace ? 1 : 0;
@@ -57480,7 +57766,7 @@ var ToonRenderer = class extends Renderer3D {
     if ((featureMask & TOON_DRAW_FEATURE_EMISSION_ANIMATION) !== 0) {
       const emissionScroll = state[DRAW_STATE_EMISSION_SCROLL];
       const emissionColorShiftSpeed = state[DRAW_STATE_EMISSION_COLOR_SHIFT_SPEED];
-      const emissionColorShift = emissionColorShiftSpeed !== 0 ? state[DRAW_STATE_EMISSION_COLOR_SHIFT] : WHITE_COLOR;
+      const emissionColorShift = emissionColorShiftSpeed !== 0 ? state[DRAW_STATE_EMISSION_COLOR_SHIFT] : WHITE_COLOR2;
       const emissionViewShift = state[DRAW_STATE_EMISSION_VIEW_SHIFT];
       this.writeUniformFloats(solidProgram, "emissionAnimation", 4, emissionScroll[0], emissionScroll[1], state[DRAW_STATE_EMISSION_ROTATION_SPEED], state[DRAW_STATE_IS_EMISSION_PING_PONG] ? 1 : 0);
       this.writeUniformFloats(solidProgram, "emissionColorShift", 4, emissionColorShift[0], emissionColorShift[1], emissionColorShift[2], emissionColorShiftSpeed);
@@ -57676,7 +57962,10 @@ var ToonRenderer = class extends Renderer3D {
   readMeshShaderTable(shader) {
     let table = this.#meshShaderTables.get(shader);
     if (table === void 0) {
-      table = { alphaTest: shader.readMaterialKeywordBit("alphaTest"), encodedColorTexture: shader.readMaterialKeywordBit("encodedColorTexture"), samplerUnitTable: new System127.Map([["shadowTexture", SHADOW_TEXTURE_UNIT], ["localShadowTexture", LOCAL_SHADOW_TEXTURE_UNIT], [TOON_AMBIENT_OCCLUSION_SAMPLER_NAME, AMBIENT_OCCLUSION_TEXTURE_UNIT], [ENVIRONMENT_REFLECTION_SAMPLER_NAME, ENVIRONMENT_REFLECTION_TEXTURE_UNIT], [REFLECTION_PROBE_SAMPLER_NAME, REFLECTION_PROBE_TEXTURE_UNIT], [LIGHTMAP_SAMPLER_NAME, LIGHTMAP_TEXTURE_UNIT], [LIGHTMAP_DIRECTION_SAMPLER_NAME, LIGHTMAP_DIRECTION_TEXTURE_UNIT]]) };
+      table = { alphaTest: shader.readMaterialKeywordBit("alphaTest"), encodedColorTexture: shader.readMaterialKeywordBit("encodedColorTexture"), vertexColor: shader.readMaterialKeywordBit("vertexColor"), opaqueAlpha: shader.readMaterialKeywordBit("opaqueAlpha"), dissolve: shader.readMaterialKeywordBit("dissolve"), baseTexture: shader.readMaterialKeywordBit("baseTexture"), samplerUnitTable: new System127.Map([["shadowTexture", SHADOW_TEXTURE_UNIT], ["localShadowTexture", LOCAL_SHADOW_TEXTURE_UNIT], [TOON_AMBIENT_OCCLUSION_SAMPLER_NAME, AMBIENT_OCCLUSION_TEXTURE_UNIT], [ENVIRONMENT_REFLECTION_SAMPLER_NAME, ENVIRONMENT_REFLECTION_TEXTURE_UNIT], [REFLECTION_PROBE_SAMPLER_NAME, REFLECTION_PROBE_TEXTURE_UNIT], [LIGHTMAP_SAMPLER_NAME, LIGHTMAP_TEXTURE_UNIT], [LIGHTMAP_DIRECTION_SAMPLER_NAME, LIGHTMAP_DIRECTION_TEXTURE_UNIT]]) };
+      if (table.dissolve !== 0) {
+        table.samplerUnitTable.set("controlTexture", CONTROL_TEXTURE_UNIT);
+      }
       for (const name of ["shadow", "softShadow", "shadowCompare", "pointLights", "localShadow", "fillLight", "fog", "environmentReflection", "reflectionProbe", "reflectionProbeBlending", "reflectionProbeBoxProjection", "lightmap", "lightmapDirection", "lightmapBicubic", "characterShadow", "shadowExtinction", "ambientOcclusionColor", "reflectionShare"]) {
         table[name] = shader.readSceneKeywordBit(name);
       }
@@ -57695,12 +57984,22 @@ var ToonRenderer = class extends Renderer3D {
     let materialState = this.#meshMaterialStates.get(material);
     if (materialState === void 0 || materialState.version !== material.getVersion() || materialState.shader !== shader) {
       const table = this.readMeshShaderTable(shader);
-      let keywordMask = material.readKeywordList().reduce((mask, name) => mask | shader.readMaterialKeywordBit(name), 0) & ~(table.alphaTest | table.encodedColorTexture);
+      let keywordMask = material.readKeywordList().reduce((mask, name) => mask | shader.readMaterialKeywordBit(name), 0) & ~(table.alphaTest | table.encodedColorTexture | table.vertexColor | table.opaqueAlpha | table.dissolve);
       keywordMask |= this.getColorSpace() === ColorSpace.linear && material.hasMeshEncodedColorTexture() ? table.encodedColorTexture : 0;
       materialState = { version: material.getVersion(), shader, keywordMask, textureList: material.readMeshTextureList() };
       this.#meshMaterialStates.set(material, materialState);
     }
     return materialState;
+  }
+  readMeshDrawKeywordMask(shader, material, isAlphaTested, isDissolved, blendMode, hasVertexColor) {
+    const table = this.readMeshShaderTable(shader);
+    const keywordMask = this.readMeshMaterialState(shader, material).keywordMask | (hasVertexColor ? table.vertexColor : 0) | (isDissolved ? table.dissolve : 0);
+    if (isAlphaTested) {
+      return keywordMask | table.alphaTest;
+    }
+    const isBlended = material.getBlendMode() !== null || blendMode !== ToonBlendMode.alpha;
+    const hasAlpha = (keywordMask & (table.baseTexture | table.vertexColor)) !== 0;
+    return hasAlpha && !isBlended && material.isMeshAlphaIgnored() ? keywordMask | table.opaqueAlpha : keywordMask;
   }
   readMeshSceneKeywordMask(shader, material, lightEnvironment, isShadowReceived, isShadowExtinction) {
     const table = this.readMeshShaderTable(shader);
@@ -57824,12 +58123,13 @@ var ToonRenderer = class extends Renderer3D {
     this.#meshPrograms.set(key, entry);
     return entry;
   }
-  readMeshDepthEntry(shader, material, instanceLayout, isMorphed, isLodFaded, isAlphaTested) {
-    if (!isAlphaTested && instanceLayout === null && !isMorphed && !isLodFaded && material.getVertexChunk() === "" && shader.getName().startsWith("vanilla/")) {
+  readMeshDepthEntry(shader, material, instanceLayout, isMorphed, isLodFaded, isAlphaTested, isDissolved, hasVertexColor) {
+    if (!isAlphaTested && !isDissolved && instanceLayout === null && !isMorphed && !isLodFaded && material.getVertexChunk() === "" && shader.getName().startsWith("vanilla/")) {
       return this.#defaultProgramSet.depth;
     }
-    const alphaKeywordMask = shader.readMaterialKeywordBit("baseTexture") | shader.readMaterialKeywordBit("opacityTexture");
-    const materialKeywordMask = isAlphaTested ? this.readMeshMaterialState(shader, material).keywordMask & alphaKeywordMask : 0;
+    const table = this.readMeshShaderTable(shader);
+    const alphaKeywordMask = table.baseTexture | shader.readMaterialKeywordBit("opacityTexture");
+    const materialKeywordMask = (isAlphaTested ? this.readMeshMaterialState(shader, material).keywordMask & alphaKeywordMask | (hasVertexColor ? table.vertexColor : 0) : 0) | (isDissolved ? table.dissolve : 0);
     return this.readMeshProgramEntry(this.createMeshProgramRequest(shader, material, instanceLayout, ShaderPass.shadowCaster, isMorphed, isLodFaded, isAlphaTested, false, materialKeywordMask, 0), material);
   }
   bindMeshTextures(shaderProgram, shader, material, textures) {
@@ -57901,7 +58201,8 @@ var ToonRenderer = class extends Renderer3D {
     const table = this.readMeshShaderTable(shader);
     const isMorphed = meshDraw.morphWeights !== null;
     const isLodFaded = meshDraw.lodFade < 1;
-    const materialKeywordMask = this.readMeshMaterialState(shader, material).keywordMask | (state[DRAW_STATE_ALPHA_CUTOFF] > 0 ? table.alphaTest : 0);
+    const isDissolved = state[DRAW_STATE_DISSOLVE_AMOUNT] > 0;
+    const materialKeywordMask = this.readMeshDrawKeywordMask(shader, material, state[DRAW_STATE_ALPHA_CUTOFF] > 0, isDissolved, state[DRAW_STATE_BLEND_MODE], meshDraw.mesh.hasVertexColor === true);
     let sceneKeywordMask = this.readMeshSceneKeywordMask(shader, material, lightEnvironment, options.receivesShadow !== false, state[DRAW_STATE_SHADOW_EXTINCTION] > 0);
     const lightmap = meshDraw.instanceCount > 0 ? null : lightEnvironment.readLightmap(options.lightmapIndex);
     let indirectMode = this.readMeshIndirectMode(shader, material, lightEnvironment, false, lightmap);
@@ -57956,6 +58257,9 @@ var ToonRenderer = class extends Renderer3D {
     }
     this.bindMaterialBlock(this.readEntryMaterialBlock(drawEntry, options));
     this.bindMeshTextures(shaderProgram, shader, material, state[DRAW_STATE_TEXTURES]);
+    if (isDissolved) {
+      this.uploadDissolveUniforms(shaderProgram, state, options);
+    }
     const isShadowReceived = (sceneKeywordMask & table.shadow) !== 0;
     if (isShadowReceived) {
       this.bindTexture2D(SHADOW_TEXTURE_UNIT, this.readActiveShadowInput().depthTexture);
@@ -58043,7 +58347,7 @@ var ToonRenderer = class extends Renderer3D {
       webGL2RenderingContext.uniform2f(shaderProgram.getUniformLocation("fogRange"), fog.startDistance, fog.endDistance);
     }
   }
-  readMeshPrewarmRequests(item, isAmbientOcclusion, isAmbientOcclusionColored) {
+  readMeshPrewarmRequests(item, isDissolved, isAmbientOcclusion, isAmbientOcclusionColored) {
     const state = item.state;
     const material = state[DRAW_STATE_MATERIAL];
     const shader = material.getShader();
@@ -58052,7 +58356,7 @@ var ToonRenderer = class extends Renderer3D {
     const lightEnvironment = (state[DRAW_STATE_LIGHT_SET] !== null ? state[DRAW_STATE_LIGHT_SET] : this.#lightSet).getLightEnvironment();
     const isAlphaTested = state[DRAW_STATE_ALPHA_CUTOFF] > 0;
     const isLodFaded = state[DRAW_STATE_LOD_FADE] < 1;
-    const materialKeywordMask = this.readMeshMaterialState(shader, material).keywordMask | (isAlphaTested ? table.alphaTest : 0);
+    const materialKeywordMask = this.readMeshDrawKeywordMask(shader, material, isAlphaTested, isDissolved, state[DRAW_STATE_BLEND_MODE], item.mesh.hasVertexColor === true);
     const plannedScene = this.readMeshPlannedScene(shader, material, materialKeywordMask, lightEnvironment, item.options.receivesShadow !== false, state[DRAW_STATE_SHADOW_EXTINCTION] > 0, instanceLayout === null ? lightEnvironment.readLightmap(item.options.lightmapIndex) : null);
     const indirectMode = plannedScene.indirectMode;
     const sceneKeywordMask = plannedScene.sceneKeywordMask | (isAmbientOcclusionColored ? table.ambientOcclusionColor : 0) | (item.isReflectionShare ? table.reflectionShare : 0);
@@ -58079,10 +58383,10 @@ var ToonRenderer = class extends Renderer3D {
           }
         }
       }
-      const isDefaultDepth = !isAlphaTested && instanceLayout === null && !isMorphed && !isLodFaded && material.getVertexChunk() === "" && shader.getName().startsWith("vanilla/");
+      const isDefaultDepth = !isAlphaTested && !isDissolved && instanceLayout === null && !isMorphed && !isLodFaded && material.getVertexChunk() === "" && shader.getName().startsWith("vanilla/");
       if ((item.castsShadow || item.castsCharacterShadow) && !item.isTransparent && !isDefaultDepth) {
-        const alphaKeywordMask = shader.readMaterialKeywordBit("baseTexture") | shader.readMaterialKeywordBit("opacityTexture");
-        requestList.push({ request: this.createMeshProgramRequest(shader, material, instanceLayout, ShaderPass.shadowCaster, isMorphed, isLodFaded, isAlphaTested, false, isAlphaTested ? materialKeywordMask & alphaKeywordMask : 0, 0), material });
+        const alphaKeywordMask = table.baseTexture | shader.readMaterialKeywordBit("opacityTexture") | table.vertexColor;
+        requestList.push({ request: this.createMeshProgramRequest(shader, material, instanceLayout, ShaderPass.shadowCaster, isMorphed, isLodFaded, isAlphaTested, false, (isAlphaTested ? materialKeywordMask & alphaKeywordMask : 0) | (isDissolved ? table.dissolve : 0), 0), material });
       }
     }
     return requestList;
@@ -77998,7 +78302,7 @@ var DrawQueue3D = class {
       if (!item.isTransparent && item.modelMatrix !== null) {
         item.materialBlock = renderer.readEntryMaterialBlock(entry, item.options);
         const isMirrored = state[DRAW_STATE_IS_MIRRORED];
-        item.mirrorSign = isMirrored >= 0 ? isMirrored : readMatrixDeterminant(item.modelMatrix.getElements()) < 0 ? 1 : 0;
+        item.mirrorSign = isMirrored >= 0 ? isMirrored : isMirroredMesh(item.mesh, item.modelMatrix.getElements()) ? 1 : 0;
       }
       item.alphaTestBlock = null;
       if (!item.isTransparent && (item.castsShadow || item.castsCharacterShadow) && state[DRAW_STATE_ALPHA_CUTOFF] > 0) {
@@ -78068,9 +78372,9 @@ var DrawQueue3D = class {
       const postProcess = this.#postProcess;
       const isAmbientOcclusion = postProcess !== null && postProcess.isAmbientOcclusionEnabled();
       const isAmbientOcclusionColored = isAmbientOcclusion && isAmbientOcclusionColorUsed(postProcess.getAmbientOcclusionColor(), postProcess.isAmbientOcclusionMultiBounce());
-      const addLineProgram = __name((isMorphed, isDissolved) => {
-        if (!lineProgramList.some((lineProgram) => lineProgram.isMorphed === isMorphed && lineProgram.isDissolved === isDissolved)) {
-          lineProgramList.push({ lineSource: this.readLineSource(), isMorphed, isDissolved });
+      const addLineProgram = __name((variantIndex) => {
+        if (variantIndex !== 0 && !lineProgramList.some((lineProgram) => lineProgram.variantIndex === variantIndex)) {
+          lineProgramList.push({ lineSource: this.readLineSource(), variantIndex });
         }
       }, "addLineProgram");
       for (let index = 0; index < this.#itemCount; ++index) {
@@ -78086,19 +78390,19 @@ var DrawQueue3D = class {
         const hasMorphTargets = mesh.morph !== void 0 && mesh.morph !== null;
         const isLodFaded = state[DRAW_STATE_LOD_FADE] < 1;
         const isMeshMaterial = material !== null && material.getShader() !== null;
+        const dissolveStateCount = isDissolvePaired && isDissolvableMaterial(material) || state[DRAW_STATE_DISSOLVE_MODE] !== 0 ? 2 : 1;
         if (state[DRAW_STATE_IS_FAKE_SHADOW]) {
           const shadowVariant = readFakeShadowVariant(state) & ~DEPTH_VARIANT_DISSOLVE;
           for (const isMorphed of hasMorphTargets ? [false, true] : [false]) {
-            for (const dissolveVariant of !isMeshMaterial && (isDissolvePaired || state[DRAW_STATE_DISSOLVE_MODE] !== 0) ? [0, DEPTH_VARIANT_DISSOLVE] : [0]) {
+            for (const dissolveVariant of dissolveStateCount === 2 ? [0, DEPTH_VARIANT_DISSOLVE] : [0]) {
               fakeShadowRequestList.push({ material, instanceLayout, isMorphed, isLodFaded, shadowVariant: shadowVariant | dissolveVariant });
             }
           }
           continue;
         }
-        if (isMeshMaterial) {
-          meshItemList.push(item);
+        for (let dissolveState = 0; dissolveState < dissolveStateCount && isMeshMaterial; ++dissolveState) {
+          meshItemList.push({ item, isDissolved: dissolveState === 1 });
         }
-        const dissolveStateCount = !isMeshMaterial && (isDissolvePaired || state[DRAW_STATE_DISSOLVE_MODE] !== 0) ? 2 : 1;
         const hasOutline = state[DRAW_STATE_HAS_OUTLINE] && mesh.outlineVertexArray !== null;
         for (let variantState = 0; variantState < 2 * dissolveStateCount && !isMeshMaterial; ++variantState) {
           const isMorphed = variantState % 2 === 1;
@@ -78118,13 +78422,12 @@ var DrawQueue3D = class {
           keySet.add(key);
           requests.push({ material, instanceLayout, featureMask, lightFeatureMask, isBodyDrawn, isMorphed, isLodFaded, isShadowAlphaTested, isShadowDissolved, outlineFeatureMask });
         }
-        if (item.drawsDepthNormals && hasMorphTargets) {
-          addLineProgram(true, false);
-        }
-        if (item.drawsDepthNormals && dissolveStateCount === 2) {
-          addLineProgram(false, true);
-          if (hasMorphTargets) {
-            addLineProgram(true, true);
+        if (item.drawsDepthNormals) {
+          const surfaceVariant = readLineSurfaceVariant(item.options);
+          for (const morphVariant of hasMorphTargets ? [0, LINE_VARIANT_MORPH] : [0]) {
+            for (const dissolveVariant of dissolveStateCount === 2 ? [0, LINE_VARIANT_DISSOLVE] : [0]) {
+              addLineProgram(surfaceVariant | morphVariant | dissolveVariant);
+            }
           }
         }
       }
@@ -78925,6 +79228,7 @@ var DrawQueue3D = class {
     const isDepthRimEnabled = this.prepareDepthRim(viewMatrix, projectionMatrix);
     const isScreenReflectionDrawn = this.prepareScreenReflection(viewMatrix, projectionMatrix);
     screenOutline.setTextureStreaming(renderer.readActiveTextureStreaming());
+    screenOutline.setJointBlockRenderer(renderer);
     if (screenOutline.beginLineIds(viewMatrix, projectionMatrix, renderOrigin)) {
       const lineMatrices = this.#lineMatrices;
       const lineIds = this.#lineIds;
@@ -78966,6 +79270,12 @@ var DrawQueue3D = class {
           continue;
         }
         const lineFlags = (options.hasCreaseLine !== false ? 1 : 0) + (options.hasScreenOutline !== false ? 2 : 0);
+        const surfaceVariant = readLineSurfaceVariant(options);
+        const lineCullMode = surfaceVariant !== 0 && item.state[DRAW_STATE_MATERIAL] !== null ? item.state[DRAW_STATE_MATERIAL].getCullMode() : null;
+        const isAlphaTested = (surfaceVariant & LINE_VARIANT_ALPHA_TEST) !== 0;
+        const alphaTestBlock = isAlphaTested ? item.materialBlock : null;
+        const alphaTestMaterial = isAlphaTested ? item.state[DRAW_STATE_MATERIAL] : null;
+        const alphaTestTexture = isAlphaTested ? item.state[DRAW_STATE_BASE_COLOR_TEXTURE] : null;
         const indexStart = options.indexStart;
         const indexCount = options.indexCount;
         const isMirrored = item.mirrorSign === 1;
@@ -78983,7 +79293,7 @@ var DrawQueue3D = class {
         let group = null;
         for (let groupIndex = meshGroups.firstIndex; groupIndex >= 0; groupIndex = groupPool[groupIndex].nextIndex) {
           const candidate = groupPool[groupIndex];
-          if (candidate.lineFlags === lineFlags && candidate.isMirrored === isMirrored && candidate.indexStart === indexStart && candidate.indexCount === indexCount && isSameWorldOffset(candidate.item.options.worldOffset, options.worldOffset)) {
+          if (candidate.lineFlags === lineFlags && candidate.isMirrored === isMirrored && candidate.indexStart === indexStart && candidate.indexCount === indexCount && candidate.surfaceVariant === surfaceVariant && candidate.cullMode === lineCullMode && candidate.alphaTestBlock === alphaTestBlock && candidate.alphaTestMaterial === alphaTestMaterial && candidate.alphaTestTexture === alphaTestTexture && isSameWorldOffset(candidate.item.options.worldOffset, options.worldOffset)) {
             group = candidate;
             break;
           }
@@ -78992,7 +79302,7 @@ var DrawQueue3D = class {
           const groupIndex = this.#lineGroupCount;
           group = groupPool[groupIndex];
           if (group === void 0) {
-            group = { item: null, lineFlags: 0, isMirrored: false, indexStart: void 0, indexCount: void 0, itemIndexList: [], itemIndexCount: 0, nextIndex: -1 };
+            group = { item: null, lineFlags: 0, isMirrored: false, indexStart: void 0, indexCount: void 0, surfaceVariant: 0, cullMode: null, alphaTestBlock: null, alphaTestMaterial: null, alphaTestTexture: null, itemIndexList: [], itemIndexCount: 0, nextIndex: -1 };
             groupPool.push(group);
           }
           group.item = item;
@@ -79000,6 +79310,11 @@ var DrawQueue3D = class {
           group.isMirrored = isMirrored;
           group.indexStart = indexStart;
           group.indexCount = indexCount;
+          group.surfaceVariant = surfaceVariant;
+          group.cullMode = lineCullMode;
+          group.alphaTestBlock = alphaTestBlock;
+          group.alphaTestMaterial = alphaTestMaterial;
+          group.alphaTestTexture = alphaTestTexture;
           group.itemIndexCount = 0;
           group.nextIndex = -1;
           this.#lineGroupCount = groupIndex + 1;
@@ -79017,6 +79332,7 @@ var DrawQueue3D = class {
       this.flushLineGroups(screenOutline);
       screenOutline.endLineIds();
     }
+    screenOutline.setJointBlockRenderer(null);
     webGL2RenderingContext.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
   }
   flushLineGroups(screenOutline) {
@@ -79033,6 +79349,9 @@ var DrawQueue3D = class {
       screenOutline.drawMeshBatch(group.item.mesh, lineMatrices, lineIds, start, this.#lineMatrixCount - start, group.item.options, this.#lineBatchSlotCount, group.isMirrored);
       this.#lineBatchSlotCount += 1;
       group.item = null;
+      group.alphaTestBlock = null;
+      group.alphaTestMaterial = null;
+      group.alphaTestTexture = null;
     }
     this.#lineGroupCount = 0;
     this.#lineGroupSerial += 1;
