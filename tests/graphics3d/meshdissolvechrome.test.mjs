@@ -2,6 +2,7 @@
 // 메시 꼴 재질(LitMaterial, UnlitMaterial)의 디졸브 크롬 시험. (NODE_PATH=$(npm root -g) node tests/graphics3d/meshdissolvechrome.test.mjs)
 // - 헤드리스 크롬(창을 띄우지 않는다)에서 2 x 2 판을 128 x 128 화면에 그린다. (직교, 월드 1 이 32 화소, 판은 64 x 64 화소)
 // - 몸, 해 그림자, 선의 판이 덮은 화소가 같은 디졸브 꼴의 툰 그리기와 같다. (마스크, 상자 투영 마스크, 텍스처 좌표, 모형 자리, 값 잡음, 알파 시험과 같이)
+// - 점광과 스포트라이트의 그림자 아틀라스에 드리운 그늘도 툰과 같은 화소이고, 진행 0, 0.25, 0.5 의 끊긴 자리가 손셈과 맞고, 진행 1 은 그늘이 없다.
 // - 경계 색과 빛남은 손셈과 같다. 비치는 그리기는 불투명도에 남김을 곱한다. 틴트는 경계 색을 물들이지 않는다.
 // - 진행 0 은 디졸브를 끈 화면과 바이트까지 같고, 진행 1 은 아무것도 남지 않는다.
 // - 그리기 줄은 같은 디졸브끼리 묶고 다른 것은 나눈다. 묶어 그린 화면, 인스턴스 버퍼로 그린 화면, 바로 그린 화면이 같다.
@@ -55,7 +56,7 @@ check(executablePath !== undefined, "크롬을 찾지 못함 (CHROME_PATH)");
 // 페이지에서 도는 시험. (검사마다 { message, isPassed } 와 찍을 값을 돌려준다)
 //==============================================================================
 async function runPageTest() {
-	const { ToonRenderer, DrawQueue3D, ScreenOutline, MeshBuilder, LitMaterial, UnlitMaterial, ToonMaterial, ToonDissolveMode, Shader, ShaderLibrary, ShaderPass, ShadowMap, ShadowFilter, createBoxGeometry, Matrix4, Vector3 } = await import("/import.js");
+	const { ToonRenderer, DrawQueue3D, ScreenOutline, MeshBuilder, LitMaterial, UnlitMaterial, ToonMaterial, ToonDissolveMode, Shader, ShaderLibrary, ShaderPass, ShadowAtlas, ShadowMap, ShadowFilter, createBoxGeometry, Matrix4, Vector3 } = await import("/import.js");
 	const SIZE = 128;
 	const PLATE = 64;
 	const resultList = [];
@@ -322,6 +323,62 @@ async function runPageTest() {
 		const countList = [masks.body, masks.shadow, masks.line].map((mask) => countMask(mask));
 		lineList.push(`갖추지 않은 셰이더: 덮은 화소 ${countList.join("/")}`);
 		check(countList.every((count) => count === PLATE * PLATE), `갖추지 않은 셰이더의 재질은 녹지 않음 (${countList})`);
+	}
+
+	// 7. 점광과 스포트라이트의 그림자. (바닥 위 1 에 뜬 2 x 2 판을 높이 3 의 빛이 비춘다, 위에서 내려다본다, 그늘은 1.5 배라 96 x 96 화소이고 가로 16 부터 111 까지)
+	{
+		const casterBuilder = new MeshBuilder();
+		casterBuilder.addTriangles(new Float32Array([-1, 0, 1, 1, 0, 1, 1, 0, -1, -1, 0, -1]), new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0]), [0, 1, 2, 0, 2, 3], identity, [1, 1, 1], 0, false, null, null, new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]));
+		const caster = renderer.createMesh(casterBuilder.readArrays());
+		const groundBuilder = new MeshBuilder();
+		groundBuilder.addPart(createBoxGeometry(8, 0.2, 8), Matrix4.createTranslation(0, -0.1, 0), "#ffffff", { hasOutline: false });
+		const ground = renderer.createMesh(groundBuilder.readArrays());
+		const topViewMatrix = Matrix4.createLookAt(Vector3.create(0, 6, 0), Vector3.create(0, 0, 0), Vector3.create(0, 0, -1));
+		const casterMatrix = Matrix4.createTranslation(0, 1, 0);
+		const shadowAtlas = new ShadowAtlas(gl, 2048, 512);
+		renderer.setLight([0, -1, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]);
+		// 바닥의 밝기. (빛만 켜서 그림자 말고는 어둡게 하는 것이 없다)
+		const drawGround = (options) => {
+			const casterQueue = new DrawQueue3D();
+			if (options !== null) {
+				casterQueue.addMesh(caster, casterMatrix, options);
+			}
+			casterQueue.drawLocalShadows(renderer, shadowAtlas);
+			const groundQueue = new DrawQueue3D();
+			groundQueue.addMesh(ground, identity, { material: wallMaterial });
+			clearFrame();
+			groundQueue.drawWithMatrices(renderer, topViewMatrix, projectionMatrix);
+			const pixels = readPixels();
+			return Array.from({ length: SIZE * SIZE }, (unused, index) => pixels[index * 4]);
+		};
+		for (const [lightName, coneOptions] of [["점광", {}], ["스포트라이트", { direction: [0, -1, 0], innerConeAngle: 1, outerConeAngle: 1.1 }]]) {
+			renderer.setPointLights([Object.assign({ position: [0, 3, 0], color: [1, 1, 1], intensity: 1, range: 8, decay: 0, castsShadow: true }, coneOptions)]);
+			shadowAtlas.updateLights(renderer.getLightSet().getPointLights());
+			renderer.setLocalShadows(shadowAtlas, 1);
+			const litGround = drawGround(null);
+			check(litGround.every((value) => value > 0), `${lightName}: 판이 없으면 바닥이 모두 빛을 받음`);
+			// 그늘은 받은 빛이 판이 없을 때의 반보다 적은 화소다. (가장자리는 3x3 PCF 로 풀리고 그 가운데가 판의 끝이다)
+			const drawShade = (options) => drawGround(options).map((value, index) => value < litGround[index] * Math.pow(0.5, 1 / 2.2));
+			for (const [amount, expectedLeft] of [[0, 16], [0.25, 40], [0.5, 64], [1, -1]]) {
+				const options = Object.assign({}, uvDissolve, { dissolveAmount: amount });
+				const maskList = [{ material: toonMaterial, hasOutline: false }, { material: litMaterial }, { material: unlitMaterial }].map((entry) => drawShade(Object.assign(entry, options)));
+				const countList = maskList.map((mask) => countMask(mask));
+				const columnList = maskList.map((mask) => mask.reduce((columns, isShadowed, index) => isShadowed ? [Math.min(columns[0], index % SIZE), Math.max(columns[1], index % SIZE)] : columns, [SIZE, -1]));
+				const differenceList = maskList.map((mask) => countMask(mask, maskList[0]));
+				lineList.push(`${lightName} 진행 ${amount}: 그늘 화소 (툰, Lit, Unlit) ${countList.join("/")}, 가로 ${columnList[1][1] >= 0 ? columnList[1].join("~") : "없음"}, 툰과 다른 화소 ${differenceList[1]}/${differenceList[2]}`);
+				check(differenceList.every((count) => count === 0), `${lightName} 진행 ${amount}: 그늘이 툰과 같은 화소 (${countList}, ${differenceList})`);
+				if (amount === 1) {
+					check(countList.every((count) => count === 0), `${lightName} 진행 1: 그늘이 없음 (${countList})`);
+					continue;
+				}
+				// 바닥은 받는 자리를 노멀 쪽으로 한 텍셀쯤 띄워 읽어(LOCAL_SHADOW_GLSL) 그늘이 변마다 한 화소까지 안쪽일 수 있다. 화소 수는 그 둘레만큼 봐준다.
+				const expectedCount = (112 - expectedLeft) * 96;
+				check(columnList.every((columns) => Math.abs(columns[0] - expectedLeft) <= 1 && Math.abs(columns[1] - 111) <= 1), `${lightName} 진행 ${amount}: 끊긴 자리가 손셈과 맞음 (${JSON.stringify(columnList)}, 바란 왼쪽 끝 ${expectedLeft})`);
+				check(countList.every((count) => Math.abs(count - expectedCount) <= (112 - expectedLeft + 96) * 2), `${lightName} 진행 ${amount}: 그늘 화소 수가 손셈과 맞음 (${countList}, 바란 것 ${expectedCount})`);
+			}
+		}
+		renderer.setLocalShadows(null);
+		renderer.setPointLights([]);
 	}
 	const glError = gl.getError();
 	check(glError === 0, `GL 오류 없음 (${glError})`);
