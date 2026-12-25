@@ -721,8 +721,9 @@ function addPrimitive(builder, json, binaryBuffer, node, primitive, matrix, isOu
  * @param { number } indexStart - 재질 범위의 첫 번호.
  * @param { number } indexCount - 재질 범위의 번호 수.
  * @returns { object } 그리기 꼴. ({ indexStart, indexCount, hasOutline, cullMode } 와 쓰는 것만 isAlphaIgnored, alphaCutoff, alpha, blendMode)
+ * @private
  */
-function createSurfaceDrawOptions(material, indexStart, indexCount) {
+export function createSurfaceDrawOptions(material, indexStart, indexCount) {
 	const surface = resolveSurfaceDescription(readGltfSurfaceDescription(material));
 	const drawOptions = { indexStart: indexStart, indexCount: indexCount, hasOutline: false, cullMode: surface.cullMode };
 	if (surface.isAlphaIgnored) {

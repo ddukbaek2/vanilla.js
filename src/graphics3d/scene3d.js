@@ -1,0 +1,2843 @@
+//==============================================================================
+// 포함 모듈 목록.
+//==============================================================================
+const System = globalThis;
+import { Object } from "../base/object.js";
+import { Matrix4 } from "../base/matrix4.js";
+import { Quaternion } from "../base/quaternion.js";
+import { decodeStraightImage } from "../core/graphic/browsergraphiclimit.js";
+import { ColorSpace, readColorSpace, readEngineColorSpace } from "../core/graphic/colorspace.js";
+import { QualityItem, ShadowFilter } from "../core/qualitysettings.js";
+import { isResponseSuccess } from "../resource/responsecheck.js";
+import { Camera3D } from "./camera3d.js";
+import { DrawQueue3D } from "./drawqueue3d.js";
+import { EnvironmentMap } from "./environmentmap.js";
+import { HdrImage } from "./hdrimage.js";
+import { LightmapBake } from "./lightmap.js";
+import { LightProbeGroup } from "./lightprobegroup.js";
+import { readCubeColorLookup, readStripColorLookup } from "./postprocessstack.js";
+import { ProceduralSky } from "./proceduralsky.js";
+import { ReflectionProbeGroup, ReflectionProbeRefresh } from "./reflectionprobe.js";
+import { readBoundsCenter, readBoundsRadius, readFitShadow, readFitTransform, readFitView, readPositionBounds, readSkinnedBounds, transformBounds, uniteBounds } from "./scene3dbounds.js";
+import { checkSceneCamera, checkSceneMaterial, checkSceneObject, checkSceneParents, checkSceneSection, cloneSceneValue, COMMON_DRAW_OPTION_TABLE, isSameSceneValue, joinScenePath, mergeSceneRecord, parseSceneText, readMaterialType, readObjectMaterialNames, readSceneDirectory, readSceneFileUrl, SCENE3D_KIND, SCENE3D_VERSION, SceneSection3D, writeSceneText } from "./scene3ddocument.js";
+import { applyEnvironmentSettings, applyLightSettings, applyPostProcessSettings, applyScreenOutlineSettings, applySkySettings, applyToonSettings, createMaterialOptions, createPostProcess, createSceneGeometry, createScreenOutline, encodeDisplayColor, hasRemovedSetting, isGiven, readDrawOptions, readMaterialTextureEntries } from "./scene3dsettings.js";
+import { SCREEN_OUTLINE_MAXIMUM_LINE_ID } from "./screenoutline.js";
+import { ShadowAtlas, ShadowMap } from "./shadowmap.js";
+import { SkinnedModel } from "./skinnedmodel.js";
+import { findDrawableOptions } from "./skinnedmodelmesh.js";
+import { decodeGlbImage } from "./toon/glbmeshreader.js";
+import { MeshBuilder } from "./toon/meshbuilder.js";
+import { ToonRenderer } from "./toon/toonrenderer.js";
+
+
+//==============================================================================
+// 전역 상수 목록.
+//==============================================================================
+const STALE_TASK = System.Symbol("staleTask"); // 지웠거나 컨텍스트를 잃어 그만둔 일. (던져서 그 일만 끝낸다)
+const EMPTY_RECORD = System.Object.freeze({});
+const EMPTY_TEXTURE_TABLE = new System.Map();
+const DEFAULT_SHADOW_STRENGTH = 0.6; // LightEnvironment.setShadowMap 의 처음 값.
+const DEFAULT_SHADOW_MARGIN = 0.05; // 그림자 판을 저절로 맞출 때 반지름에 더할 여유의 비율.
+const DEFAULT_FIT_MARGIN = 1.1; // 카메라를 저절로 맞출 때 둘레에 둘 여유의 배.
+const DEFAULT_PROBE_EXTENT = 5; // 반사 프로브가 구역을 적지 않았을 때의 반 변.
+const MOTION_SAMPLE_COUNT = 12; // 클립이 지나는 자리를 재는 자세의 수.
+const BYTE_SCALE = 1 / 255;
+
+
+//==============================================================================
+// 전역 함수 목록.
+//==============================================================================
+//==============================================================================
+// 읽은 파일을 바이트 배열로. (ArrayBuffer 와 다른 뷰도 받는다)
+//==============================================================================
+function readFileBytes(file, path) {
+	if (file instanceof System.Uint8Array) {
+		return file;
+	}
+	if (file instanceof System.ArrayBuffer) {
+		return new System.Uint8Array(file);
+	}
+	if (System.ArrayBuffer.isView(file)) {
+		return new System.Uint8Array(file.buffer, file.byteOffset, file.byteLength);
+	}
+	throw new System.Error(`Scene3D: 파일 ${path} 을(를) 읽지 못했다. (읽는 함수가 Uint8Array 를 돌려주지 않았다)`);
+}
+
+//==============================================================================
+// 바이트 배열만 담은 ArrayBuffer. (뷰가 버퍼 전체면 그 버퍼 그대로)
+//==============================================================================
+function readArrayBuffer(bytes) {
+	return bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength ? bytes.buffer : bytes.slice().buffer;
+}
+
+//==============================================================================
+// 래디언스 .hdr 파일인지. (첫머리의 "#?")
+//==============================================================================
+function isHdrFile(bytes) {
+	return bytes.length > 2 && bytes[0] === 0x23 && bytes[1] === 0x3f;
+}
+
+//==============================================================================
+// 그림 파일 풀기. (알파를 곱하지 않고 색 프로필로 바꾸지 않는다)
+//==============================================================================
+function decodeImageBytes(bytes) {
+	return decodeStraightImage(new System.Blob([bytes]), { premultiplyAlpha: "none", colorSpaceConversion: "none" });
+}
+
+//==============================================================================
+// 큐브 한 면의 선형 RGBA. (.hdr 은 그대로, 보통 그림은 sRGB 를 푼다)
+//==============================================================================
+async function readFacePixels(bytes) {
+	if (isHdrFile(bytes)) {
+		const hdrImage = HdrImage.decode(bytes);
+		return { size: hdrImage.getWidth(), data: hdrImage.getData() };
+	}
+	const image = await decodeImageBytes(bytes);
+	const canvas = new System.OffscreenCanvas(image.width, image.height);
+	const canvasRenderingContext = canvas.getContext("2d", { willReadFrequently: true });
+	canvasRenderingContext.drawImage(image, 0, 0);
+	const pixels = canvasRenderingContext.getImageData(0, 0, image.width, image.height).data;
+	const data = new System.Float32Array(pixels.length);
+	for (let index = 0; index < pixels.length; ++index) {
+		const value = pixels[index] * BYTE_SCALE;
+		data[index] = index % 4 === 3 ? value : (value <= 0.04045 ? value / 12.92 : System.Math.pow((value + 0.055) / 1.055, 2.4));
+	}
+	return { size: image.width, data: data };
+}
+
+
+//==============================================================================
+// 3D 씬의 물체 하나. (모형이나 기본 도형 하나와 그 자리, 재질, 애니메이션, 유니티의 GameObject 하나와 그 Renderer 자리)
+// - Scene3D 가 짓는다. findObject, addObject 로 받는다. 값은 모두 씬의 문서에 있고 이것은 그 이름을 쥔 손잡이라, 고친 값은 toJsonText 에 그대로 담긴다.
+// - 파일을 읽는 고침(모형, 재질)은 다 읽으면 풀리는 프로미스를 돌려준다. 읽는 동안에는 앞의 모습으로 그린다. 읽지 못하면 문서도 앞의 값으로 돌아가고 거절된다.
+//==============================================================================
+/**
+ * @example <caption>빈 자리에 여우를 넣고 걷게 하기</caption>
+ * import { Scene3D } from "./vanilla.js";
+ * const canvas = Object.assign(document.createElement("canvas"), { width: 320, height: 180 });
+ * const scene = await Scene3D.loadFromUrl(canvas.getContext("webgl2"), "tools/sceneviewer/scenes/studio.scene3d.json");
+ * const object = scene.findObject("model");
+ * await object.setModel("fox.glb", new Uint8Array(await (await fetch("examples/ancientmountain/assets/fox.glb")).arrayBuffer()));
+ * object.setSettings({ animation: { clip: "Walk" } });
+ * scene.update(0.5);
+ * scene.draw();
+ * if (object.getAnimationTime() !== 0.5) {
+ * 	throw new Error("the clip should move");
+ * }
+ * scene.destroy();
+ */
+export class SceneObject3D extends Object {
+	//==============================================================================
+	// 멤버 변수 목록.
+	//==============================================================================
+	/** @private @type { Scene3D } */ #scene;
+	/** @private @type { object } */ #record; // 씬이 쥔 이 물체의 지금 상태.
+
+	//==============================================================================
+	// 생성. (Scene3D 가 짓는다, 직접 짓지 않는다)
+	//==============================================================================
+	/**
+	 * @constructor
+	 * @param { Scene3D } scene - 물체가 든 씬.
+	 * @param { object } record - 씬이 쥔 물체의 상태.
+	 * @private
+	 */
+	constructor(scene, record) {
+		super();
+
+		this.#scene = scene;
+		this.#record = record;
+	}
+
+	//==============================================================================
+	// 이름 반환.
+	//==============================================================================
+	/**
+	 * @returns { string } 이름. (씬 안에서 하나뿐이다)
+	 */
+	getName() {
+		return this.#record.data.name;
+	}
+
+	//==============================================================================
+	// 모형을 끼우는 빈 자리인지 반환. (씬 파일의 isSlot)
+	//==============================================================================
+	/**
+	 * @returns { boolean } 빈 자리로 적었으면 true. (모형을 끼운 뒤에도 true)
+	 */
+	isSlot() {
+		return this.#record.data.isSlot === true;
+	}
+
+	//==============================================================================
+	// 값 반환. (씬 파일의 칸 이름 그대로, 사본)
+	//==============================================================================
+	/**
+	 * @returns { object } 적은 칸. (적지 않은 칸은 없다, 돌아가는 클립의 시각은 지금 값)
+	 */
+	getSettings() {
+		return this.#scene.readObjectSettings(this.#record);
+	}
+
+	//==============================================================================
+	// 값 고치기. (씬 파일의 칸 이름으로 준 칸만 고친다, null 은 그 칸을 지워 처음 값으로)
+	// - 자리와 보임, 애니메이션은 다음 그리기에 바로 걸린다. 모형, 도형, 재질은 읽은 뒤에 걸린다.
+	// - 이름은 바꾸지 못한다. (부모와 카메라가 이름으로 가리킨다)
+	//==============================================================================
+	/**
+	 * @param { object } values - 고칠 칸. (parent, position, rotation, scale, isVisible, isSlot, model, mesh, fit, material, drawableMaterials, animation, morphWeights, lightmapName, drawOptions)
+	 * @returns { Promise<void> } 다 걸리면 풀린다. (꼴이 틀리면 바로 던지고, 파일을 읽지 못하면 거절된다)
+	 * @example <caption>상자를 돌려 놓고 그림자를 끄기</caption>
+	 * import { Scene3D, Quaternion } from "./vanilla.js";
+	 * const scene = new Scene3D(document.createElement("canvas").getContext("webgl2"));
+	 * const box = await scene.addObject({ name: "box", mesh: { type: "box" } });
+	 * const rotation = Quaternion.createFromEuler(0, Math.PI / 4, 0);
+	 * await box.setSettings({ position: [0, 0.5, 0], rotation: [rotation.x, rotation.y, rotation.z, rotation.w], drawOptions: { castsShadow: false } });
+	 * if (box.getWorldMatrix().getElements()[13] !== 0.5) {
+	 * 	throw new Error("the box should be lifted");
+	 * }
+	 * scene.destroy();
+	 */
+	setSettings(values) {
+		return this.#scene.changeObject(this.#record, values);
+	}
+
+	//==============================================================================
+	// 모형 바꿔 끼우기. (뷰어의 빈 자리, 도형이 있던 물체면 도형 대신 모형이 된다)
+	// - 앞 모형의 애니메이션과 모프 값은 지운다. (다른 모형의 이름이라 뜻이 없다)
+	//==============================================================================
+	/**
+	 * @param { string | null } file - 모형 파일의 경로. (.glb, .vrm 같은 GLB, 씬 파일에서 본 자리, null 이면 비운다)
+	 * @param { Uint8Array | ArrayBuffer | null } [bytes] - 이미 받은 파일. (주면 그 경로를 읽지 않고 이것을 쓴다, 끌어다 놓은 파일, 같은 경로로 다시 주면 새 파일로 갈아 끼운다)
+	 * @returns { Promise<void> } 다 읽어 걸리면 풀린다. (읽지 못하면 앞의 모형을 두고 거절된다)
+	 */
+	setModel(file, bytes = null) {
+		const values = { model: file, mesh: null, animation: null, morphWeights: null };
+		if (file === null || bytes === null) {
+			return this.#scene.changeObject(this.#record, values);
+		}
+		return this.#scene.changeObjectFile(this.#record, values, file, bytes);
+	}
+
+	//==============================================================================
+	// 모형 반환.
+	//==============================================================================
+	/**
+	 * @returns { SkinnedModel | null } 이 물체의 모형. (기본 도형이거나 비었거나 아직 읽는 중이면 null, 씬의 것이라 지우지 않는다)
+	 */
+	getModel() {
+		return this.#record.model;
+	}
+
+	//==============================================================================
+	// 클립 이름 목록 반환.
+	//==============================================================================
+	/**
+	 * @returns { Array<string> } 모형 파일에 든 애니메이션 클립의 이름. (모형이 없으면 빈 배열)
+	 */
+	getAnimationNameList() {
+		const model = this.#record.model;
+		return model !== null ? model.getAnimationNameList() : [];
+	}
+
+	//==============================================================================
+	// 클립의 시각 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 초. (클립을 고르지 않았으면 0)
+	 */
+	getAnimationTime() {
+		return this.#record.time;
+	}
+
+	//==============================================================================
+	// 월드 행렬 반환. (부모까지 곱한 물체의 자리, 모형을 맞춘 fit 의 배율은 들지 않는다)
+	//==============================================================================
+	/**
+	 * @returns { Matrix4 } 월드 행렬. (사본)
+	 */
+	getWorldMatrix() {
+		this.#scene.refreshLayout();
+		return this.#record.worldMatrix.clone();
+	}
+
+	//==============================================================================
+	// 모형 좌표의 경계 상자 반환. (기본 자세, fit 과 물체의 배율을 걸기 전의 크기)
+	//==============================================================================
+	/**
+	 * @returns { { minimum: Array<number>, maximum: Array<number> } | null } 상자. (비었거나 아직 읽는 중이면 null)
+	 */
+	getModelBounds() {
+		return cloneSceneValue(this.#record.restBounds);
+	}
+
+	//==============================================================================
+	// 월드의 경계 상자 반환. (기본 자세의 모형이나 도형, 클립으로 움직여도 그대로다)
+	//==============================================================================
+	/**
+	 * @returns { { minimum: Array<number>, maximum: Array<number> } | null } 상자. (비었거나 아직 읽는 중이면 null)
+	 */
+	getBounds() {
+		this.#scene.refreshLayout();
+		return cloneSceneValue(this.#record.worldBounds);
+	}
+}
+
+
+//==============================================================================
+// 3D 씬. (.scene3d.json 하나로 카메라, 빛, 환경, 그림자, 툰, 후처리, 재질, 물체를 짓고 그리고 저장한다, 유니티의 씬 파일, 언리얼의 레벨 자리)
+// - 같은 씬 파일과 같은 모형 파일이면 어느 도구에서 열어도 같은 화면이다. 팀마다 뷰어를 따로 짓지 않고 씬 파일 하나를 나눠 쓴다.
+// - 새 렌더러가 아니다. ToonRenderer, DrawQueue3D, ShadowMap, ShadowAtlas, EnvironmentMap, PostProcessStack, ScreenOutline, SkinnedModel 을 문서대로 조립한다.
+//   그래서 화면은 같은 값으로 손수 조립한 것과 바이트까지 같다.
+// - 문서가 하나뿐인 원본이다. 고치는 함수는 모두 문서를 고치고 엔진 객체를 문서에 맞춘다. 그래서 toJsonText 가 곧 지금 상태이고, 읽고 저장하고 다시 읽으면 같은 화면이다.
+//   엔진 객체(getRenderer, getPostProcess 같은 것)를 바로 고친 것은 문서에 담기지 않는다.
+// - 읽기: loadFromUrl(주소) 나 createFromFiles(글, 파일 읽는 함수). 파일 경로는 씬 파일이 든 폴더에서의 자리다. 빈 씬은 new Scene3D 로 짓는다.
+// - 고치기: 구역은 setSettings(SceneSection3D.x, 값), 카메라는 setCameraSettings, 재질은 setMaterialSettings, 물체는 addObject, removeObject, findObject 다.
+//   준 칸만 고치고 null 은 그 칸을 지워 처음 값으로 돌린다. 파일을 읽는 고침은 부른 차례대로 하나씩 하고, 다 걸리면 풀리는 프로미스를 돌려준다.
+// - 그리기: 프레임마다 update(흐른 시간) 와 draw(). 캔버스 하나면 draw() 가 캔버스 전체에 그린다. 엔진 씬 안에서는 attachToView(ToonView3D) 로 노드 사각형에 그린다.
+// - 적지 않은 구역은 쓰지 않는다. (postProcess, screenOutline, shadow, fog, 환경의 sky 와 file) 빈 객체를 적으면 엔진의 처음 값으로 켠다.
+// - 빈 자리(isSlot): 모형을 갈아 끼우라고 비워 둔 물체다. fit 을 적으면 모형의 기본 자세를 그 크기로 맞춰 바닥 가운데를 물체의 자리에 놓으므로, 센티미터로 만든 모형도 미터로 만든 모형도 같은 크기로 선다.
+// - 저절로 맞추기: 카메라의 fit 은 물체가 화면에 들도록 거리와 보는 곳을 정하고, 그림자는 extent 를 적지 않으면 드리우는 물체를 모두 덮게 맞춘다. 둘 다 클립의 시각에 흔들리지 않는다.
+// - 애니메이션: animation 을 적지 않은 모형은 모형 파일의 기본 자세다. 적으면 그 클립이 update 의 시간만큼 나아간다.
+// - 재질: lit, toon, unlit, skin. isMaterialFollowed 를 켜면 모형 파일의 재질(바탕 그림, 노멀 맵, 빛남, 면과 알파)을 이어받고 적은 칸만 덮는다. 빈 자리에 어떤 모형이 와도 제 그림으로 툰이 된다.
+//   재질을 적지 않은 모형은 파일의 재질(LitMaterial), 기본 도형은 흰 Lit 이다.
+// - 반사 프로브: faceFiles 를 적지 않은 것은 그릴 때 장면을 찍고, 씬을 고치면 다시 찍는다. (클립이 움직인 것만으로는 다시 찍지 않는다, 움직이는 것까지 비추려면 refresh 를 continuous 로)
+// - 색 공간: 씬 파일의 colorSpace 로 그린다. (적지 않으면 gamma) 엔진의 색 공간과 다르면 한 번 알린다. (엔진이 그리는 2D 와 다른 3D 는 이 씬의 값 그대로 맞게 나온다)
+// - 품질 단계: 엔진이 있으면 파일에 적지 않은 품질 항목(그림자 해상도 같은 것)은 엔진의 품질 단계를 따른다. 어디서나 똑같아야 하는 값은 파일에 적는다. 엔진이 없는 뷰어는 단계가 없어 늘 같다.
+// - 컨텍스트를 잃으면 GPU 자원을 놓고, 되살아나면 문서와 파일로 다시 짓는다. (그동안 draw 는 아무것도 하지 않는다)
+// - glTF 2.0 과 같은 뜻: 오른손 좌표와 +Y 위, 회전 쿼터니언 [x, y, z, w], 라디안, 선형 색, 세로 시야각, 스포트라이트의 안팎 각, 빛이 나아가는 쪽, Lit 재질의 인자.
+//   다른 것: 이름이 겹치지 않아야 하고(부모와 재질을 이름으로 가리킨다), 카메라와 빛은 노드에 붙지 않는 월드 값이며, 바탕색의 알파는 opacity, 직교 카메라의 orthographicHeight 는 ymag 의 두 배다.
+//   빛의 세기는 칸델라가 아니라 엔진의 배다. (light.isEnergyNormalized 를 켜면 바탕색을 π 로 나눠 칸델라와 같은 셈이 된다)
+//==============================================================================
+/**
+ * @example <caption>씬 파일 하나를 캔버스에 띄우기</caption>
+ * import { Scene3D } from "./vanilla.js";
+ * const canvas = Object.assign(document.createElement("canvas"), { width: 640, height: 360 });
+ * document.body.appendChild(canvas);
+ * const scene = await Scene3D.loadFromUrl(canvas.getContext("webgl2"), "tools/sceneviewer/scenes/toon.scene3d.json");
+ * let previousTime = performance.now();
+ * const drawFrame = (currentTime) => {
+ * 	scene.update(Math.max(0, currentTime - previousTime) / 1000);
+ * 	previousTime = currentTime;
+ * 	scene.draw();
+ * 	requestAnimationFrame(drawFrame);
+ * };
+ * requestAnimationFrame(drawFrame);
+ */
+/**
+ * @example <caption>코드로 씬을 지어 글로 저장하기</caption>
+ * import { Scene3D, SceneSection3D } from "./vanilla.js";
+ * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+ * const scene = new Scene3D(webGL2RenderingContext, { name: "One Ball" });
+ * scene.setCameraSettings("main", { eyePosition: [0, 1.5, 4], targetPosition: [0, 0.5, 0], fieldOfView: 0.7 });
+ * scene.setSettings(SceneSection3D.shadow, { resolution: 1024, strength: 0.8 });
+ * await scene.setMaterialSettings("ball", { type: "toon", tintColor: [0.95, 0.6, 0.4, 1] });
+ * await scene.addObject({ name: "ground", mesh: { type: "plane", width: 6, depth: 6 }, drawOptions: { castsShadow: false } });
+ * await scene.addObject({ name: "ball", mesh: { type: "sphere", radius: 0.5 }, position: [0, 0.5, 0], material: "ball" });
+ * scene.draw();
+ * const jsonText = scene.toJsonText();
+ * const copy = await Scene3D.createFromFiles(webGL2RenderingContext, jsonText, async (path) => {
+ * 	throw new Error("no file is needed: " + path);
+ * });
+ * if (copy.toJsonText() !== jsonText) {
+ * 	throw new Error("the text should survive a round trip");
+ * }
+ * copy.destroy();
+ * scene.destroy();
+ */
+export class Scene3D extends Object {
+	//==============================================================================
+	// 멤버 변수 목록.
+	//==============================================================================
+	/** @private @type { WebGL2RenderingContext } */ #webGL2RenderingContext;
+	/** @private @type { string } */ #colorSpace;
+	/** @private @type { object } */ #data; // 씬 문서. (하나뿐인 원본)
+	/** @private @type { Function | null } */ #readFile; // async (경로) → Uint8Array.
+	/** @private @type { Map<string, Uint8Array> } */ #givenFileTable; // setFileBytes 로 받은 파일. (경로 → 바이트)
+	/** @private @type { Map<string, number> } */ #fileRevisionTable; // 파일을 다시 받을 때마다 오르는 번호. (경로 → 번호, 같은 경로의 새 파일을 앞의 것과 가른다)
+	/** @private @type { Map<string, Promise<Uint8Array>> } */ #fetchedFileTable; // 씬을 지을 때 한꺼번에 읽기 시작한 파일.
+	/** @private @type { ToonRenderer | null } */ #renderer;
+	/** @private @type { DrawQueue3D } */ #queue;
+	/** @private @type { Camera3D } */ #camera; // 마지막 그리기의 카메라.
+	/** @private @type { PostProcessStack | null } */ #postProcess;
+	/** @private @type { object | null } */ #appliedPostProcess; // 지금 후처리에 건 구역의 값.
+	/** @private @type { object | null } */ #colorLookupFile; // 읽은 색 표. ({ key, lookup })
+	/** @private @type { WebGLTexture | null } */ #colorLookupTexture;
+	/** @private @type { ScreenOutline | null } */ #screenOutline;
+	/** @private @type { object | null } */ #appliedScreenOutline;
+	/** @private @type { ShadowMap | null } */ #shadowMap;
+	/** @private @type { object | null } */ #appliedShadow;
+	/** @private @type { ShadowAtlas | null } */ #shadowAtlas;
+	/** @private @type { object | null } */ #appliedShadowAtlas;
+	/** @private @type { EnvironmentMap | null } */ #environmentMap;
+	/** @private @type { string } */ #environmentKey; // 지금 환경맵을 지은 원본. (파일 이름과 해상도)
+	/** @private @type { object | null } */ #rampTextureEntry; // 툰 램프 텍스처. (텍스처 표의 칸)
+	/** @private @type { LightmapBake | null } */ #lightmapBake;
+	/** @private @type { LightProbeGroup | null } */ #lightProbes;
+	/** @private @type { ReflectionProbeGroup | null } */ #reflectionProbes;
+	/** @private @type { number } */ #reflectionProbeResolution; // 반사 프로브 무리를 지은 큐브의 한 변. (0 이면 품질 항목을 따른다)
+	/** @private @type { boolean } */ #isProbeDirty; // 빛이나 물체가 바뀌어 반사 프로브를 다시 찍을지. (저장했다 다시 읽은 화면과 같게)
+	/** @private @type { Map<string, object> } */ #textureTable; // 열쇠 → { key, texture, count }.
+	/** @private @type { Map<string, object> } */ #materialTable; // 이름 → { settings, textures, textureEntryList, shared, variantTable }.
+	/** @private @type { Map<string, ToonMaterial> } */ #toonMaterialTable; // 나눠 쓰는 툰 재질.
+	/** @private @type { Map<string, object> } */ #modelTable; // 원본 열쇠 → { key, file, source, json, bytes, count, restBounds, motionBoundsTable, imageTextureTable }.
+	/** @private @type { Map<string, object> } */ #meshMaterialTable; // 재질을 적지 않은 기본 도형의 흰 Lit. (하나)
+	/** @private @type { Array<object> } */ #recordList; // 물체의 지금 상태. (문서의 objects 와 같은 차례)
+	/** @private @type { boolean } */ #isLayoutDirty; // 월드 행렬과 경계를 다시 셈할지.
+	/** @private @type { object | null } */ #casterBounds;
+	/** @private @type { object | null } */ #sceneBounds;
+	/** @private @type { number } */ #elapsedTime; // 셰이더 시간 애니메이션의 시각.
+	/** @private @type { Set<ToonView3D> } */ #viewSet; // 붙인 노드 뷰.
+	/** @private @type { Promise<void> } */ #taskPromise; // 파일을 읽는 고침의 줄 끝.
+	/** @private @type { number } */ #pendingTaskCount;
+	/** @private @type { number } */ #resourceSerial; // GPU 자원을 새로 짓기 시작할 때마다 오르는 번호. (앞 번호로 읽던 일은 버린다)
+	/** @private @type { boolean } */ #isDestroyed;
+	/** @private @type { boolean } */ #isContextLost;
+	/** @private @type { Function } */ #contextLostListener;
+	/** @private @type { Function } */ #contextRestoredListener;
+
+	//==============================================================================
+	// 생성. (빈 씬, 파일에서 읽으려면 loadFromUrl 이나 createFromFiles)
+	//==============================================================================
+	/**
+	 * @constructor
+	 * @param { WebGL2RenderingContext } webGL2RenderingContext - 그릴 렌더링 컨텍스트.
+	 * @param { object } [options] - { name (씬의 이름), colorSpace (ColorSpace, 기본은 엔진의 색 공간, 엔진이 없으면 gamma), readFile (async (경로) → Uint8Array, 모형과 텍스처를 읽을 함수) }
+	 */
+	constructor(webGL2RenderingContext, options = {}) {
+		super();
+
+		this.#webGL2RenderingContext = webGL2RenderingContext;
+		this.#colorSpace = options.colorSpace !== undefined ? readColorSpace(options.colorSpace) : readEngineColorSpace();
+		this.#data = { kind: SCENE3D_KIND, version: SCENE3D_VERSION, name: options.name !== undefined ? options.name : "", colorSpace: this.#colorSpace };
+		this.#readFile = options.readFile !== undefined ? options.readFile : null;
+		this.#givenFileTable = new System.Map();
+		this.#fileRevisionTable = new System.Map();
+		this.#fetchedFileTable = new System.Map();
+		this.#queue = new DrawQueue3D();
+		this.#camera = new Camera3D();
+		this.#recordList = [];
+		this.#elapsedTime = 0;
+		this.#viewSet = new System.Set();
+		this.#taskPromise = System.Promise.resolve();
+		this.#pendingTaskCount = 0;
+		this.#resourceSerial = 0;
+		this.#isDestroyed = false;
+		this.#isContextLost = false;
+		this.#clearResourceFields();
+		this.#createRenderer();
+		this.#contextLostListener = (event) => {
+			event.preventDefault();
+			this.#isContextLost = true;
+			this.#releaseResources();
+		};
+		this.#contextRestoredListener = () => {
+			this.#restoreResources();
+		};
+		const canvas = webGL2RenderingContext.canvas;
+		if (canvas !== undefined && canvas !== null && typeof canvas.addEventListener === "function") {
+			canvas.addEventListener("webglcontextlost", this.#contextLostListener);
+			canvas.addEventListener("webglcontextrestored", this.#contextRestoredListener);
+		}
+	}
+
+	//==============================================================================
+	// 주소에서 읽기. (정적, 모형과 텍스처의 주소는 씬 파일의 주소에서 푼다)
+	//==============================================================================
+	/**
+	 * @param { WebGL2RenderingContext } webGL2RenderingContext - 그릴 렌더링 컨텍스트.
+	 * @param { string } url - .scene3d.json 의 주소.
+	 * @returns { Promise<Scene3D> } 모형과 텍스처까지 다 읽은 씬. (받지 못하거나 꼴이 틀리면 거절된다)
+	 * @example <caption>주소에서 읽어 한 프레임 그리기</caption>
+	 * import { Scene3D } from "./vanilla.js";
+	 * const canvas = Object.assign(document.createElement("canvas"), { width: 320, height: 180 });
+	 * const scene = await Scene3D.loadFromUrl(canvas.getContext("webgl2"), "tools/sceneviewer/scenes/realistic.scene3d.json");
+	 * scene.draw();
+	 * console.log(scene.getName(), scene.getObjectNameList());
+	 * scene.destroy();
+	 */
+	static async loadFromUrl(webGL2RenderingContext, url) {
+		const sceneUrl = new System.URL(url, System.document !== undefined ? System.document.baseURI : System.location.href).href;
+		const readUrl = async (fileUrl) => {
+			const response = await System.fetch(fileUrl);
+			if (!isResponseSuccess(response, fileUrl)) {
+				throw new System.Error(`Scene3D: 파일을 받지 못했다. (${fileUrl}, ${response.status})`);
+			}
+			return new System.Uint8Array(await response.arrayBuffer());
+		};
+		const jsonText = new System.TextDecoder().decode(await readUrl(sceneUrl));
+		return Scene3D.createFromFiles(webGL2RenderingContext, jsonText, (path) => readUrl(readSceneFileUrl(sceneUrl, path)));
+	}
+
+	//==============================================================================
+	// 글과 파일 읽는 함수로 짓기. (정적, 묶음에 담은 파일이나 끌어다 놓은 파일)
+	//==============================================================================
+	/**
+	 * @param { WebGL2RenderingContext } webGL2RenderingContext - 그릴 렌더링 컨텍스트.
+	 * @param { string } jsonText - .scene3d.json 의 글.
+	 * @param { Function } readFile - async (씬 파일의 폴더에서 본 경로) → Uint8Array. ("textures/skin.png" 처럼 "." 과 ".." 을 푼 경로)
+	 * @returns { Promise<Scene3D> } 모형과 텍스처까지 다 읽은 씬. (꼴이 틀리거나 파일을 읽지 못하면 거절된다)
+	 * @example <caption>끌어다 놓은 파일 목록에서 읽기</caption>
+	 * import { Scene3D } from "./vanilla.js";
+	 * const fileTable = new Map([["ball.scene3d.json", new Blob(['{ "kind": "scene3d", "version": 1, "objects": [{ "name": "ball", "mesh": { "type": "sphere" } }] }'])]]);
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const scene = await Scene3D.createFromFiles(webGL2RenderingContext, await fileTable.get("ball.scene3d.json").text(), async (path) => new Uint8Array(await fileTable.get(path).arrayBuffer()));
+	 * if (scene.findObject("ball") === null) {
+	 * 	throw new Error("the ball is missing");
+	 * }
+	 * scene.destroy();
+	 */
+	static async createFromFiles(webGL2RenderingContext, jsonText, readFile) {
+		const data = parseSceneText(jsonText);
+		const colorSpace = isGiven(data.colorSpace) ? data.colorSpace : ColorSpace.gamma;
+		const engine = System.vanillaEngine;
+		if (engine !== undefined && engine !== null && readEngineColorSpace() !== colorSpace) {
+			System.console.warn(`Scene3D: 씬 파일의 색 공간(${colorSpace})이 엔진의 색 공간(${readEngineColorSpace()})과 다릅니다. 이 씬은 씬 파일의 색 공간으로 그립니다.`);
+		}
+		const scene = new Scene3D(webGL2RenderingContext, { colorSpace: colorSpace, readFile: readFile });
+		scene.#data = data;
+		try {
+			await scene.#enqueue((serial) => scene.#buildResources(serial));
+		}
+		catch (error) {
+			scene.destroy();
+			throw error;
+		}
+		return scene;
+	}
+
+	//==============================================================================
+	// 지우기. (렌더러와 모형과 텍스처까지 이 씬이 지은 GPU 자원을 모두 놓는다, 읽던 파일은 버린다)
+	//==============================================================================
+	destroy() {
+		if (this.#isDestroyed) {
+			return;
+		}
+		this.#isDestroyed = true;
+		for (const view of System.Array.from(this.#viewSet)) {
+			this.detachFromView(view);
+		}
+		this.#releaseResources();
+		const canvas = this.#webGL2RenderingContext.canvas;
+		if (canvas !== undefined && canvas !== null && typeof canvas.removeEventListener === "function") {
+			canvas.removeEventListener("webglcontextlost", this.#contextLostListener);
+			canvas.removeEventListener("webglcontextrestored", this.#contextRestoredListener);
+		}
+		this.#recordList = [];
+		this.#givenFileTable.clear();
+		super.destroy();
+	}
+
+	//==============================================================================
+	// 지금 상태를 글로 저장. (.scene3d.json, 돌아가는 클립은 지금 시각까지)
+	// - 읽은 파일의 칸 차례와 모르는 칸을 그대로 지켜, 고친 곳만 달라진다. 고친 것이 없으면 몇 번을 저장해도 바이트까지 같다.
+	//==============================================================================
+	/**
+	 * @returns { string } 탭으로 들여쓴 JSON 글.
+	 */
+	toJsonText() {
+		for (const record of this.#recordList) {
+			this.#writeAnimationTime(record);
+		}
+		return writeSceneText(this.#data);
+	}
+
+	//==============================================================================
+	// 파일을 다 읽었는지. (읽는 중이거나 컨텍스트를 되살리는 중이면 false)
+	//==============================================================================
+	/**
+	 * @returns { boolean } 문서대로 다 지었으면 true.
+	 */
+	isReady() {
+		return !this.#isDestroyed && !this.#isContextLost && this.#pendingTaskCount === 0;
+	}
+
+	//==============================================================================
+	// 다 읽을 때까지 기다리기. (읽지 못한 고침이 있어도 풀린다, 그 오류는 그 고침의 프로미스가 알린다)
+	//==============================================================================
+	/**
+	 * @returns { Promise<void> } 지금까지 맡긴 고침이 끝나면 풀린다.
+	 */
+	async waitUntilReady() {
+		while (this.#pendingTaskCount > 0 && !this.#isDestroyed) {
+			await this.#taskPromise;
+		}
+	}
+
+	//==============================================================================
+	// 이름 반환.
+	//==============================================================================
+	/**
+	 * @returns { string } 씬의 이름. (적지 않았으면 빈 글)
+	 */
+	getName() {
+		return isGiven(this.#data.name) ? this.#data.name : "";
+	}
+
+	//==============================================================================
+	// 이름 설정.
+	//==============================================================================
+	/**
+	 * @param { string } name - 씬의 이름.
+	 */
+	setName(name) {
+		this.#data.name = name;
+	}
+
+	//==============================================================================
+	// 색 공간 반환. (읽거나 지을 때 정하고 바뀌지 않는다)
+	//==============================================================================
+	/**
+	 * @returns { string } ColorSpace.
+	 */
+	getColorSpace() {
+		return this.#colorSpace;
+	}
+
+	//==============================================================================
+	// 이미 받은 파일 넣기. (그 경로를 읽을 때 읽는 함수 대신 이것을 쓴다, 끌어다 놓은 모형과 텍스처)
+	// - 이미 걸린 모형과 텍스처는 그대로 두고, 다음에 그 경로를 걸 때(SceneObject3D.setModel, setMaterialSettings, setSettings)부터 새 파일을 쓴다.
+	//==============================================================================
+	/**
+	 * @param { string } path - 씬 파일의 폴더에서 본 경로.
+	 * @param { Uint8Array | ArrayBuffer | null } bytes - 파일의 바이트. (null 이면 뺀다)
+	 */
+	setFileBytes(path, bytes) {
+		const key = joinScenePath("", path);
+		const nextBytes = bytes !== null ? readFileBytes(bytes, key) : undefined;
+		if (this.#givenFileTable.get(key) === nextBytes) {
+			return;
+		}
+		this.#fileRevisionTable.set(key, this.#readFileRevision(key) + 1);
+		if (nextBytes === undefined) {
+			this.#givenFileTable.delete(key);
+			return;
+		}
+		this.#givenFileTable.set(key, nextBytes);
+	}
+
+	//==============================================================================
+	// 구역의 값 반환. (씬 파일의 칸 이름 그대로, 사본)
+	//==============================================================================
+	/**
+	 * @param { string } section - SceneSection3D.
+	 * @returns { object | string | Array<object> | null } 적은 칸. (구역을 적지 않았으면 null, lightmap 과 lightProbes 는 경로, reflectionProbes 는 목록)
+	 */
+	getSettings(section) {
+		const value = this.#data[section];
+		return isGiven(value) ? cloneSceneValue(value) : null;
+	}
+
+	//==============================================================================
+	// 구역의 값 고치기. (준 칸만, null 인 칸은 지워 처음 값으로, 값 자체가 null 이면 구역을 지운다)
+	// - 파일을 읽지 않는 값은 다음 그리기에 바로 걸린다. 환경 그림, 램프 텍스처, 색 표, 구운 것은 읽은 뒤에 걸린다.
+	// - 후처리, 바깥선, 그림자는 isEnabled 로 값을 둔 채 끈다. 안쪽 객체(bloom 같은 것)도 준 칸만 고친다. 목록(pointLights 같은 것)은 통째로 바꾼다.
+	//==============================================================================
+	/**
+	 * @param { string } section - SceneSection3D.
+	 * @param { object | string | Array<object> | null } values - 고칠 칸. (씬 파일의 칸 이름)
+	 * @returns { Promise<void> } 다 걸리면 풀린다. (모르는 구역이거나 꼴이 틀리면 바로 던지고, 파일을 읽지 못하면 앞의 값으로 돌리고 거절된다)
+	 * @example <caption>노을로 바꾸고 블룸만 세게</caption>
+	 * import { Scene3D, SceneSection3D } from "./vanilla.js";
+	 * const scene = new Scene3D(document.createElement("canvas").getContext("webgl2"));
+	 * scene.setSettings(SceneSection3D.light, { sunDirection: [-0.9, -0.12, -0.3], sunColor: [1.2, 0.7, 0.4] });
+	 * scene.setSettings(SceneSection3D.environment, { sky: {}, isSkyVisible: true });
+	 * scene.setSettings(SceneSection3D.postProcess, { sampleCount: 4, bloom: { strength: 0.9 } });
+	 * scene.setSettings(SceneSection3D.postProcess, { bloom: { thresholdStart: 1.2 } });
+	 * if (scene.getSettings(SceneSection3D.postProcess).bloom.strength !== 0.9) {
+	 * 	throw new Error("the strength should stay");
+	 * }
+	 * scene.draw();
+	 * scene.destroy();
+	 */
+	setSettings(section, values) {
+		if (!System.Object.values(SceneSection3D).includes(section)) {
+			throw new System.Error(`Scene3D: 모르는 구역이다. (${section})`);
+		}
+		const previousValue = this.#data[section];
+		let nextValue = undefined;
+		if (values !== null) {
+			nextValue = typeof values === "object" && !System.Array.isArray(values) ? mergeSceneRecord(previousValue, values) : cloneSceneValue(values);
+		}
+		checkSceneSection(section, nextValue);
+		this.#writeDataValue(section, nextValue);
+		this.#applySection(section);
+		if (!this.#isSectionLoadNeeded(section)) {
+			return System.Promise.resolve();
+		}
+		return this.#enqueue(async (serial) => {
+			try {
+				await this.#loadSection(section, serial);
+			}
+			catch (error) {
+				if (error !== STALE_TASK && isSameSceneValue(this.#data[section], nextValue)) {
+					this.#writeDataValue(section, previousValue);
+					this.#applySection(section);
+				}
+				throw error;
+			}
+		});
+	}
+
+	//==============================================================================
+	// 카메라 이름 목록 반환.
+	//==============================================================================
+	/**
+	 * @returns { Array<string> } 이름. (문서의 차례)
+	 */
+	getCameraNameList() {
+		return this.#readList("cameras").map((camera) => camera.name);
+	}
+
+	//==============================================================================
+	// 지금 카메라의 이름 반환.
+	//==============================================================================
+	/**
+	 * @returns { string | null } 이름. (고르지 않았으면 첫 카메라, 카메라가 없으면 null)
+	 */
+	getActiveCameraName() {
+		const camera = this.#readActiveCamera();
+		return camera !== null ? camera.name : null;
+	}
+
+	//==============================================================================
+	// 지금 카메라 고르기.
+	//==============================================================================
+	/**
+	 * @param { string } name - 카메라의 이름. (없으면 던진다)
+	 */
+	setActiveCamera(name) {
+		if (!this.getCameraNameList().includes(name)) {
+			throw new System.Error(`Scene3D: 카메라 "${name}" 이(가) 없다.`);
+		}
+		this.#data.activeCamera = name;
+	}
+
+	//==============================================================================
+	// 카메라의 값 반환. (씬 파일의 칸 이름 그대로, 사본)
+	//==============================================================================
+	/**
+	 * @param { string } name - 카메라의 이름.
+	 * @returns { object | null } 적은 칸. (없는 이름이면 null)
+	 */
+	getCameraSettings(name) {
+		const camera = this.#readList("cameras").find((entry) => entry.name === name);
+		return camera !== undefined ? cloneSceneValue(camera) : null;
+	}
+
+	//==============================================================================
+	// 카메라의 값 고치기. (준 칸만, null 인 칸은 지워 처음 값으로, 없는 이름이면 새로 짓는다)
+	// - 값은 월드의 자리다. fit 을 적은 카메라는 보는 쪽(eyePosition 에서 targetPosition)만 쓰고 거리와 보는 곳은 물체에 맞춘다.
+	//==============================================================================
+	/**
+	 * @param { string } name - 카메라의 이름.
+	 * @param { object } values - 고칠 칸. (isOrthographic, fieldOfView 세로 시야각 라디안, orthographicHeight, nearDistance, farDistance, eyePosition, targetPosition, upDirection, fit)
+	 * @example <caption>직교 카메라를 더해 고르기</caption>
+	 * import { Scene3D } from "./vanilla.js";
+	 * const scene = new Scene3D(document.createElement("canvas").getContext("webgl2"));
+	 * scene.setCameraSettings("top", { isOrthographic: true, orthographicHeight: 6, eyePosition: [0, 10, 0], targetPosition: [0, 0, 0], upDirection: [0, 0, -1] });
+	 * scene.setActiveCamera("top");
+	 * scene.draw();
+	 * if (!scene.getCamera().isOrthographic()) {
+	 * 	throw new Error("the camera should be orthographic");
+	 * }
+	 * scene.destroy();
+	 */
+	setCameraSettings(name, values) {
+		const cameras = this.#readList("cameras");
+		const index = cameras.findIndex((camera) => camera.name === name);
+		const nextCamera = mergeSceneRecord(index >= 0 ? cameras[index] : { name: name }, { ...values, name: name });
+		checkSceneCamera(nextCamera, `cameras "${name}"`);
+		if (index >= 0) {
+			cameras[index] = nextCamera;
+			return;
+		}
+		this.#data.cameras = [...cameras, nextCamera];
+	}
+
+	//==============================================================================
+	// 카메라 빼기. (지금 카메라면 첫 카메라가 지금 카메라가 된다)
+	//==============================================================================
+	/**
+	 * @param { string } name - 카메라의 이름. (없으면 아무것도 하지 않는다)
+	 */
+	removeCamera(name) {
+		this.#data.cameras = this.#readList("cameras").filter((camera) => camera.name !== name);
+		if (this.#data.activeCamera === name) {
+			delete this.#data.activeCamera;
+		}
+	}
+
+	//==============================================================================
+	// 마지막 그리기의 카메라 반환. (3D 점 위에 2D 를 얹을 때, fit 까지 셈한 것)
+	//==============================================================================
+	/**
+	 * @returns { Camera3D } 카메라. (그릴 때마다 문서의 값으로 다시 맞춘다, 고치려면 setCameraSettings)
+	 */
+	getCamera() {
+		return this.#camera;
+	}
+
+	//==============================================================================
+	// 지금 카메라를 물체에 한 번 맞추기. (보는 쪽은 그대로, 셈한 자리를 문서에 적는다)
+	//==============================================================================
+	/**
+	 * @param { string | null } [objectName] - 물체의 이름. (기본 null 이면 보이는 물체 모두)
+	 * @param { number } [margin] - 둘레에 둘 여유의 배. (기본 1.1)
+	 */
+	fitCamera(objectName = null, margin = DEFAULT_FIT_MARGIN) {
+		const settings = this.#readActiveCamera();
+		const name = settings !== null ? settings.name : "main";
+		this.#applyCamera({ ...(settings !== null ? settings : EMPTY_RECORD), nearDistance: null, farDistance: null, fit: { object: objectName, margin: margin } }, this.#camera.getAspectRatio());
+		const camera = this.#camera;
+		const values = { eyePosition: camera.getEyePosition().toArray(), targetPosition: camera.getTargetPosition().toArray(), nearDistance: camera.getNearDistance(), farDistance: camera.getFarDistance(), fit: null };
+		if (camera.isOrthographic()) {
+			values.orthographicHeight = camera.getOrthographicHeight();
+		}
+		this.setCameraSettings(name, values);
+	}
+
+	//==============================================================================
+	// 재질 이름 목록 반환.
+	//==============================================================================
+	/**
+	 * @returns { Array<string> } 이름. (문서의 차례)
+	 */
+	getMaterialNameList() {
+		return this.#readList("materials").map((material) => material.name);
+	}
+
+	//==============================================================================
+	// 재질의 값 반환. (씬 파일의 칸 이름 그대로, 사본)
+	//==============================================================================
+	/**
+	 * @param { string } name - 재질의 이름.
+	 * @returns { object | null } 적은 칸. (없는 이름이면 null)
+	 */
+	getMaterialSettings(name) {
+		const material = this.#readList("materials").find((entry) => entry.name === name);
+		return material !== undefined ? cloneSceneValue(material) : null;
+	}
+
+	//==============================================================================
+	// 재질의 값 고치기. (준 칸만, null 인 칸은 지워 처음 값으로, 없는 이름이면 새로 짓는다, 그 재질을 쓰는 물체가 모두 바뀐다)
+	//==============================================================================
+	/**
+	 * @param { string } name - 재질의 이름.
+	 * @param { object } values - 고칠 칸. (type 은 "lit", "toon", "unlit", "skin", 나머지는 그 재질의 세터와 그리기 꼴의 이름, 텍스처는 경로나 { file, isRepeated, isMipmapped, isFiltered, anisotropy })
+	 * @returns { Promise<void> } 다 걸리면 풀린다. (꼴이 틀리면 바로 던지고, 텍스처를 읽지 못하면 앞의 값으로 돌리고 거절된다)
+	 */
+	setMaterialSettings(name, values) {
+		const materials = this.#readList("materials");
+		const index = materials.findIndex((material) => material.name === name);
+		const previousMaterial = index >= 0 ? materials[index] : undefined;
+		const nextMaterial = mergeSceneRecord(previousMaterial !== undefined ? previousMaterial : { name: name }, { ...values, name: name });
+		checkSceneMaterial(nextMaterial, `materials "${name}"`);
+		this.#replaceMaterialData(name, nextMaterial);
+		return this.#enqueue(async (serial) => {
+			try {
+				await this.#syncMaterial(name, serial);
+			}
+			catch (error) {
+				if (error !== STALE_TASK && this.#readList("materials").includes(nextMaterial)) {
+					this.#data.materials = previousMaterial !== undefined ? this.#readList("materials").map((material) => material === nextMaterial ? previousMaterial : material) : this.#readList("materials").filter((material) => material !== nextMaterial);
+				}
+				throw error;
+			}
+		});
+	}
+
+	//==============================================================================
+	// 재질 빼기. (쓰는 물체가 있으면 던진다)
+	//==============================================================================
+	/**
+	 * @param { string } name - 재질의 이름. (없으면 아무것도 하지 않는다)
+	 */
+	removeMaterial(name) {
+		const user = this.#recordList.find((record) => readObjectMaterialNames(record.data).includes(name));
+		if (user !== undefined) {
+			throw new System.Error(`Scene3D: 물체 "${user.data.name}" 이(가) 재질 "${name}" 을(를) 쓴다.`);
+		}
+		this.#data.materials = this.#readList("materials").filter((material) => material.name !== name);
+		this.#deleteMaterialEntry(name);
+	}
+
+	//==============================================================================
+	// 물체 이름 목록 반환.
+	//==============================================================================
+	/**
+	 * @returns { Array<string> } 이름. (그리는 차례)
+	 */
+	getObjectNameList() {
+		return this.#readList("objects").map((object) => object.name);
+	}
+
+	//==============================================================================
+	// 이름으로 물체 찾기.
+	//==============================================================================
+	/**
+	 * @param { string } name - 물체의 이름.
+	 * @returns { SceneObject3D | null } 물체. (없으면 null, 같은 물체는 늘 같은 객체)
+	 */
+	findObject(name) {
+		const record = this.#findRecord(name);
+		return record !== null ? record.object : null;
+	}
+
+	//==============================================================================
+	// 모형을 끼우는 첫 빈 자리 반환.
+	//==============================================================================
+	/**
+	 * @returns { SceneObject3D | null } isSlot 을 켠 첫 물체. (없으면 null)
+	 */
+	findSlot() {
+		const record = this.#recordList.find((entry) => entry.data.isSlot === true);
+		return record !== undefined ? record.object : null;
+	}
+
+	//==============================================================================
+	// 물체 더하기.
+	//==============================================================================
+	/**
+	 * @param { object } settings - 물체의 값. (씬 파일의 칸 이름, name 은 꼭 준다)
+	 * @returns { Promise<SceneObject3D> } 모형과 재질까지 걸린 물체. (이름이 겹치거나 꼴이 틀리면 바로 던지고, 파일을 읽지 못하면 빼고 거절된다)
+	 */
+	addObject(settings) {
+		const data = mergeSceneRecord(null, settings);
+		if (typeof data.name !== "string" || data.name === "") {
+			throw new System.Error("Scene3D: 물체의 name 이(가) 없다.");
+		}
+		if (this.#findRecord(data.name) !== null) {
+			throw new System.Error(`Scene3D: 물체의 이름 "${data.name}" 이(가) 겹친다.`);
+		}
+		this.#checkObject(data);
+		this.#data.objects = [...this.#readList("objects"), data];
+		const record = this.#createRecord(data);
+		this.#recordList.push(record);
+		return this.#enqueue(async (serial) => {
+			try {
+				await this.#syncObject(record, serial);
+			}
+			catch (error) {
+				if (error !== STALE_TASK) {
+					this.removeObject(data.name);
+				}
+				throw error;
+			}
+		}).then(() => record.object);
+	}
+
+	//==============================================================================
+	// 물체 빼기. (딸린 물체도 같이 뺀다)
+	//==============================================================================
+	/**
+	 * @param { string } name - 물체의 이름. (없으면 아무것도 하지 않는다)
+	 */
+	removeObject(name) {
+		const record = this.#findRecord(name);
+		if (record === null) {
+			return;
+		}
+		for (const child of this.#recordList.filter((entry) => entry.data.parent === name)) {
+			this.removeObject(child.data.name);
+		}
+		this.#data.objects = this.#readList("objects").filter((object) => object !== record.data);
+		this.#recordList = this.#recordList.filter((entry) => entry !== record);
+		this.#releaseRecordSource(record);
+		this.#isLayoutDirty = true;
+		this.#isProbeDirty = true;
+	}
+
+	//==============================================================================
+	// 장면의 경계 상자 반환. (보이는 물체 모두, 기본 자세와 건 클립이 도는 동안 뻗는 자리까지)
+	//==============================================================================
+	/**
+	 * @returns { { minimum: Array<number>, maximum: Array<number> } | null } 월드의 상자. (보이는 것이 없으면 null)
+	 */
+	getBounds() {
+		this.refreshLayout();
+		return cloneSceneValue(this.#sceneBounds);
+	}
+
+	//==============================================================================
+	// 렌더러 반환. (컨텍스트를 되살리면 새 렌더러다, 고친 값은 문서에 담기지 않는다)
+	//==============================================================================
+	/**
+	 * @returns { ToonRenderer | null } 렌더러. (지웠거나 컨텍스트를 잃은 동안은 null)
+	 */
+	getRenderer() {
+		return this.#renderer;
+	}
+
+	//==============================================================================
+	// 후처리 반환. (처음 그릴 때 짓는다)
+	//==============================================================================
+	/**
+	 * @returns { PostProcessStack | null } 후처리. (쓰지 않거나 아직 그리지 않았으면 null)
+	 */
+	getPostProcess() {
+		return this.#postProcess;
+	}
+
+	//==============================================================================
+	// 해 그림자 판 반환. (처음 그릴 때 짓는다)
+	//==============================================================================
+	/**
+	 * @returns { ShadowMap | null } 그림자 판. (쓰지 않거나 아직 그리지 않았으면 null)
+	 */
+	getShadowMap() {
+		return this.#shadowMap;
+	}
+
+	//==============================================================================
+	// 화면 바깥선 반환. (처음 그릴 때 짓는다)
+	//==============================================================================
+	/**
+	 * @returns { ScreenOutline | null } 바깥선. (쓰지 않거나 아직 그리지 않았으면 null)
+	 */
+	getScreenOutline() {
+		return this.#screenOutline;
+	}
+
+	//==============================================================================
+	// 시간 보내기. (클립과 셰이더의 시간 애니메이션, 프레임마다 draw 앞에)
+	//==============================================================================
+	/**
+	 * @param { number } deltaTime - 흐른 시간. (초)
+	 */
+	update(deltaTime) {
+		this.#elapsedTime += deltaTime;
+		for (const record of this.#recordList) {
+			const animation = record.data.animation;
+			if (!isGiven(animation) || animation.isPlaying === false || record.clipName === null) {
+				continue;
+			}
+			record.time += deltaTime * (isGiven(animation.timeScale) ? animation.timeScale : 1);
+			record.isPoseDirty = true;
+		}
+	}
+
+	//==============================================================================
+	// 그리기. (그림자, 반사 프로브, 장면, 후처리까지 한 프레임, 묶여 있던 프레임 버퍼와 뷰포트는 되돌린다)
+	//==============================================================================
+	/**
+	 * @param { WebGLFramebuffer | null } [outputFramebuffer] - 낼 프레임 버퍼. (기본 null 은 캔버스, 후처리를 쓰지 않으면 깊이가 붙어 있어야 한다)
+	 * @param { Array<number> | null } [outputViewport] - 낼 자리 [x, y, 너비, 높이]. (픽셀, 왼쪽 아래 원점, 기본 null 은 캔버스 전체)
+	 * @example <caption>캔버스를 반으로 나눠 씬 둘 견주기</caption>
+	 * import { Scene3D } from "./vanilla.js";
+	 * const canvas = Object.assign(document.createElement("canvas"), { width: 640, height: 240 });
+	 * const webGL2RenderingContext = canvas.getContext("webgl2");
+	 * const studioScene = await Scene3D.loadFromUrl(webGL2RenderingContext, "tools/sceneviewer/scenes/studio.scene3d.json");
+	 * const toonScene = await Scene3D.loadFromUrl(webGL2RenderingContext, "tools/sceneviewer/scenes/toon.scene3d.json");
+	 * studioScene.draw(null, [0, 0, 320, 240]);
+	 * toonScene.draw(null, [320, 0, 320, 240]);
+	 * if (webGL2RenderingContext.getError() !== 0) {
+	 * 	throw new Error("unexpected WebGL error");
+	 * }
+	 */
+	draw(outputFramebuffer = null, outputViewport = null) {
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		this.#drawTo(outputFramebuffer, outputViewport !== null ? outputViewport : [0, 0, webGL2RenderingContext.drawingBufferWidth, webGL2RenderingContext.drawingBufferHeight], false);
+	}
+
+	//==============================================================================
+	// 노드 뷰에 붙이기. (엔진 씬 안, ToonView3D 가 그려질 때마다 노드 사각형에 이 씬을 그린다)
+	// - 뷰의 렌더러와 그리기 함수를 이 씬의 것으로 바꾼다. 뷰의 카메라(ToonView3D.getCamera)는 그릴 때마다 씬의 카메라와 같게 맞춰, projectToView 로 3D 점 위에 2D 를 얹을 수 있다.
+	// - 시간은 엔진 씬의 tick 에서 update 로 보낸다.
+	// - 아래의 2D 가 비치게 하려면 environment.backgroundAlpha 를 0 으로 둔다.
+	//==============================================================================
+	/**
+	 * @param { ToonView3D } view - 노드에 붙인 ToonView3D.
+	 * @example <caption>UI 노드 안에 씬 띄우기</caption>
+	 * import { Engine, EngineConfiguration, Scene, Scene3D, ToonView3D, Vector2, WorldNode } from "./vanilla.js";
+	 * class MainScene extends Scene {
+	 * 	async load(engine) {
+	 * 		await super.load(engine);
+	 * 		this.modelScene = await Scene3D.loadFromUrl(engine.getGraphic().getWebGL2RenderingContext(), "tools/sceneviewer/scenes/toon.scene3d.json");
+	 * 		const node = new WorldNode();
+	 * 		node.setContentSizeXY(320, 240);
+	 * 		node.setLocalPosition(Vector2.create(320, 180));
+	 * 		this.getRoot().addChild(node);
+	 * 		this.modelScene.attachToView(node.addComponent(ToonView3D));
+	 * 	}
+	 * 	tick(timeDelta) {
+	 * 		super.tick(timeDelta);
+	 * 		this.modelScene.update(timeDelta);
+	 * 	}
+	 * }
+	 * const engineConfiguration = new EngineConfiguration();
+	 * engineConfiguration.referenceResolutionSize = Vector2.create(640, 360);
+	 * new Engine(engineConfiguration).run(new MainScene());
+	 */
+	attachToView(view) {
+		this.#viewSet.add(view);
+		view.setRenderer(this.#renderer);
+		view.setDrawCallback((renderer, camera, screenRect, webGL2RenderingContext, output) => {
+			this.#drawTo(output.outputFramebuffer, output.outputViewport, true);
+			this.#copyCameraTo(camera);
+		});
+	}
+
+	//==============================================================================
+	// 노드 뷰에서 떼기. (그 뷰는 아무것도 그리지 않는다)
+	//==============================================================================
+	/**
+	 * @param { ToonView3D } view - attachToView 에 준 뷰.
+	 */
+	detachFromView(view) {
+		if (!this.#viewSet.delete(view)) {
+			return;
+		}
+		view.setDrawCallback(null);
+		view.setRenderer(null);
+	}
+
+	//==============================================================================
+	// 물체의 값 읽기. (SceneObject3D 가 부른다)
+	//==============================================================================
+	/**
+	 * @param { object } record - 물체의 상태.
+	 * @returns { object } 적은 칸의 사본.
+	 * @private
+	 */
+	readObjectSettings(record) {
+		this.#writeAnimationTime(record);
+		return cloneSceneValue(record.data);
+	}
+
+	//==============================================================================
+	// 물체의 값 고치기. (SceneObject3D 가 부른다)
+	//==============================================================================
+	/**
+	 * @param { object } record - 물체의 상태.
+	 * @param { object } values - 고칠 칸.
+	 * @param { boolean } [isFileChanged] - 경로는 같아도 파일이 바뀌었는지. (기본 false)
+	 * @returns { Promise<void> } 다 걸리면 풀린다.
+	 * @private
+	 */
+	changeObject(record, values, isFileChanged = false) {
+		if (!this.#recordList.includes(record)) {
+			throw new System.Error(`Scene3D: 뺀 물체는 고치지 못한다. ("${record.data.name}")`);
+		}
+		if (values.name !== undefined && values.name !== record.data.name) {
+			throw new System.Error("Scene3D: 물체의 이름은 바꾸지 못한다.");
+		}
+		this.#writeAnimationTime(record);
+		const previousData = record.data;
+		const nextData = mergeSceneRecord(previousData, values);
+		this.#checkObject(nextData, previousData);
+		this.#replaceObjectData(record, nextData);
+		const isSourceChanged = isFileChanged || ["model", "mesh", "material", "drawableMaterials", "drawOptions", "lightmapName"].some((name) => !isSameSceneValue(previousData[name], nextData[name]));
+		if (!isSourceChanged) {
+			return System.Promise.resolve();
+		}
+		return this.#enqueue(async (serial) => {
+			try {
+				await this.#syncObject(record, serial);
+			}
+			catch (error) {
+				if (error !== STALE_TASK && record.data === nextData) {
+					this.#replaceObjectData(record, previousData);
+				}
+				throw error;
+			}
+		});
+	}
+
+	//==============================================================================
+	// 받은 파일로 물체의 값 고치기. (읽지 못하는 파일이면 그 경로의 앞 파일로 되돌린다, SceneObject3D 가 부른다)
+	//==============================================================================
+	/**
+	 * @param { object } record - 물체의 상태.
+	 * @param { object } values - 고칠 칸.
+	 * @param { string } file - 파일의 경로.
+	 * @param { Uint8Array | ArrayBuffer } bytes - 파일의 바이트.
+	 * @returns { Promise<void> } 다 걸리면 풀린다.
+	 * @private
+	 */
+	async changeObjectFile(record, values, file, bytes) {
+		const previousBytes = this.#givenFileTable.get(joinScenePath("", file));
+		this.setFileBytes(file, bytes);
+		try {
+			await this.changeObject(record, values, true);
+		}
+		catch (error) {
+			this.setFileBytes(file, previousBytes !== undefined ? previousBytes : null);
+			throw error;
+		}
+	}
+
+	//==============================================================================
+	// 월드 행렬과 경계 다시 셈하기. (물체의 자리나 모형이 바뀐 때만)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	refreshLayout() {
+		if (!this.#isLayoutDirty) {
+			return;
+		}
+		this.#isLayoutDirty = false;
+		const doneSet = new System.Set();
+		let casterBounds = null;
+		let sceneBounds = null;
+		for (const record of this.#recordList) {
+			this.#refreshRecordLayout(record, doneSet);
+			if (!record.isShown) {
+				continue;
+			}
+			sceneBounds = uniteBounds(sceneBounds, record.worldMotionBounds);
+			if (record.isShadowCaster) {
+				casterBounds = uniteBounds(casterBounds, record.worldMotionBounds);
+			}
+		}
+		this.#casterBounds = casterBounds;
+		this.#sceneBounds = sceneBounds;
+	}
+
+	//==============================================================================
+	// 물체 하나의 월드 행렬과 경계. (부모부터)
+	//==============================================================================
+	#refreshRecordLayout(record, doneSet) {
+		if (doneSet.has(record)) {
+			return;
+		}
+		doneSet.add(record);
+		const data = record.data;
+		const parentRecord = isGiven(data.parent) ? this.#findRecord(data.parent) : null;
+		let worldMatrix = null;
+		let isParentShown = true;
+		if (parentRecord !== null) {
+			this.#refreshRecordLayout(parentRecord, doneSet);
+			worldMatrix = parentRecord.worldMatrix.clone();
+			isParentShown = parentRecord.isShown;
+		}
+		else {
+			worldMatrix = Matrix4.createIdentity();
+		}
+		if (isGiven(data.position)) {
+			worldMatrix.translate(data.position[0], data.position[1], data.position[2]);
+		}
+		if (isGiven(data.rotation)) {
+			const rotation = Quaternion.create(data.rotation[0], data.rotation[1], data.rotation[2], data.rotation[3]);
+			rotation.normalize();
+			worldMatrix.multiply(Matrix4.createRotationFromQuaternion(rotation));
+		}
+		if (isGiven(data.scale)) {
+			worldMatrix.scale(data.scale[0], data.scale[1], data.scale[2]);
+		}
+		record.worldMatrix = worldMatrix;
+		record.isShown = isParentShown && data.isVisible !== false;
+		const restBounds = record.restBounds;
+		let modelMatrix = worldMatrix;
+		if (isGiven(data.fit) && restBounds !== null) {
+			const fit = readFitTransform(restBounds, isGiven(data.fit.size) ? data.fit.size : 1, isGiven(data.fit.axis) ? data.fit.axis : "largest");
+			modelMatrix = worldMatrix.clone();
+			modelMatrix.translate(fit.translation[0], fit.translation[1], fit.translation[2]);
+			modelMatrix.scale(fit.scale, fit.scale, fit.scale);
+		}
+		record.modelMatrix = modelMatrix;
+		record.worldBounds = transformBounds(restBounds, modelMatrix);
+		record.worldMotionBounds = transformBounds(uniteBounds(restBounds, this.#readMotionBounds(record)), modelMatrix);
+	}
+
+	//==============================================================================
+	// 클립이 지나는 자리의 상자. (클립을 고르게 나눈 자세마다 재어 두른다, 모형 파일마다 클립 이름으로 기억한다)
+	//==============================================================================
+	#readMotionBounds(record) {
+		const modelEntry = record.modelEntry;
+		const clipName = record.clipName;
+		if (modelEntry === null || clipName === null) {
+			return null;
+		}
+		let motionBounds = modelEntry.motionBoundsTable.get(clipName);
+		if (motionBounds === undefined) {
+			motionBounds = null;
+			const source = modelEntry.source;
+			const clip = source.getAnimationList().find((animation) => animation.name === clipName);
+			source.playAnimation(clipName, 0);
+			for (let sampleIndex = 0; sampleIndex < MOTION_SAMPLE_COUNT; ++sampleIndex) {
+				source.setAnimationTime(clip.duration * sampleIndex / MOTION_SAMPLE_COUNT);
+				source.update(0);
+				motionBounds = uniteBounds(motionBounds, readSkinnedBounds(source));
+			}
+			modelEntry.motionBoundsTable.set(clipName, motionBounds);
+		}
+		return motionBounds;
+	}
+
+	//==============================================================================
+	// 문서의 목록 읽기. (없으면 빈 배열)
+	//==============================================================================
+	#readList(name) {
+		const list = this.#data[name];
+		return isGiven(list) ? list : [];
+	}
+
+	//==============================================================================
+	// 문서의 맨 위 칸 하나 쓰기. (undefined 면 지운다)
+	//==============================================================================
+	#writeDataValue(name, value) {
+		if (value === undefined) {
+			delete this.#data[name];
+			return;
+		}
+		this.#data[name] = value;
+	}
+
+	//==============================================================================
+	// 구역의 값 읽기. (적지 않았으면 빈 객체)
+	//==============================================================================
+	#readSection(section) {
+		const value = this.#data[section];
+		return isGiven(value) ? value : EMPTY_RECORD;
+	}
+
+	//==============================================================================
+	// 켠 구역의 값 읽기. (적지 않았거나 isEnabled 가 false 면 null)
+	//==============================================================================
+	#readEnabledSection(section) {
+		const value = this.#data[section];
+		return isGiven(value) && value.isEnabled !== false ? value : null;
+	}
+
+	//==============================================================================
+	// 물체의 상태 찾기.
+	//==============================================================================
+	#findRecord(name) {
+		const record = this.#recordList.find((entry) => entry.data.name === name);
+		return record !== undefined ? record : null;
+	}
+
+	//==============================================================================
+	// 물체의 상태 짓기.
+	//==============================================================================
+	#createRecord(data) {
+		const record = {
+			data: data,
+			object: null,
+			sourceKey: "", // 지금 걸린 모형이나 도형. (문서와 다르면 다시 읽는다)
+			modelEntry: null,
+			model: null,
+			mesh: null,
+			restBounds: null, // 기본 자세의 상자. (모형 좌표)
+			options: EMPTY_RECORD, // 기본 도형의 그리기 꼴.
+			drawableOptionsList: [], // 모형의 드로어블마다의 꼴.
+			hiddenDrawableSet: null, // 숨긴 드로어블. (없으면 null)
+			isShadowCaster: true,
+			time: 0,
+			clipName: null, // 돌릴 클립. (없으면 기본 자세)
+			appliedClipName: null, // 모형에 건 클립.
+			isPoseDirty: true,
+			worldMatrix: Matrix4.createIdentity(),
+			modelMatrix: Matrix4.createIdentity(),
+			worldBounds: null,
+			worldMotionBounds: null,
+			isShown: true,
+		};
+		record.object = new SceneObject3D(this, record);
+		record.time = isGiven(data.animation) && isGiven(data.animation.time) ? data.animation.time : 0;
+		return record;
+	}
+
+	//==============================================================================
+	// 물체의 값 살피기. (꼴, 재질의 이름, 부모)
+	//==============================================================================
+	#checkObject(data, previousData = null) {
+		checkSceneObject(data, `물체 "${data.name}"`);
+		const materialNameList = this.getMaterialNameList();
+		for (const materialName of readObjectMaterialNames(data)) {
+			if (!materialNameList.includes(materialName)) {
+				throw new System.Error(`Scene3D: 물체 "${data.name}" 의 재질 "${materialName}" 이(가) 없다. 재질을 먼저 짓는다.`);
+			}
+		}
+		checkSceneParents([...this.#readList("objects").filter((object) => object !== previousData), data]);
+	}
+
+	//==============================================================================
+	// 물체의 문서 바꾸기. (자세와 배치를 다시 셈하게 한다)
+	//==============================================================================
+	#replaceObjectData(record, nextData) {
+		const previousAnimation = record.data.animation;
+		this.#data.objects = this.#readList("objects").map((object) => object === record.data ? nextData : object);
+		record.data = nextData;
+		const animation = nextData.animation;
+		if (!isSameSceneValue(previousAnimation, animation)) {
+			record.time = isGiven(animation) && isGiven(animation.time) ? animation.time : 0;
+		}
+		this.#refreshClip(record);
+		record.isPoseDirty = true;
+		this.#isLayoutDirty = true;
+		this.#isProbeDirty = true;
+	}
+
+	//==============================================================================
+	// 재질의 문서 바꾸기. (없던 이름이면 뒤에 더한다)
+	//==============================================================================
+	#replaceMaterialData(name, material) {
+		const materials = this.#readList("materials");
+		this.#data.materials = materials.some((entry) => entry.name === name) ? materials.map((entry) => entry.name === name ? material : entry) : [...materials, material];
+	}
+
+	//==============================================================================
+	// 돌아간 클립의 시각을 문서에 적기. (돌지 않은 물체는 그대로)
+	//==============================================================================
+	#writeAnimationTime(record) {
+		const animation = record.data.animation;
+		if (!isGiven(animation) || record.time === (isGiven(animation.time) ? animation.time : 0)) {
+			return;
+		}
+		animation.time = record.time;
+	}
+
+	//==============================================================================
+	// 돌릴 클립 고르기. (이름을 적지 않으면 첫 클립, 모형에 없는 이름이면 알리고 기본 자세)
+	//==============================================================================
+	#refreshClip(record) {
+		const animation = record.data.animation;
+		record.clipName = null;
+		if (!isGiven(animation) || record.model === null) {
+			return;
+		}
+		const nameList = record.model.getAnimationNameList();
+		if (!isGiven(animation.clip)) {
+			record.clipName = nameList.length > 0 ? nameList[0] : null;
+			return;
+		}
+		if (nameList.includes(animation.clip)) {
+			record.clipName = animation.clip;
+			return;
+		}
+		System.console.warn(`Scene3D: 물체 "${record.data.name}" 의 모형에 클립 "${animation.clip}" 이(가) 없습니다. (있는 것: ${nameList.join(", ")})`);
+	}
+
+	//==============================================================================
+	// 파일을 읽는 일 맡기기. (부른 차례대로 하나씩, 지웠거나 컨텍스트를 잃어 헛일이 된 것은 조용히 끝낸다)
+	//==============================================================================
+	#enqueue(task) {
+		this.#pendingTaskCount += 1;
+		const promise = this.#taskPromise.then(async () => {
+			try {
+				if (!this.#isDestroyed && !this.#isContextLost) {
+					await task(this.#resourceSerial);
+				}
+			}
+			catch (error) {
+				if (error !== STALE_TASK) {
+					throw error;
+				}
+			}
+			finally {
+				for (const modelEntry of this.#modelTable.values()) {
+					modelEntry.bytes = null; // 그림을 다 풀었으면 파일을 쥐고 있지 않는다. (다시 쓸 때 다시 읽는다)
+				}
+				this.#pendingTaskCount -= 1;
+			}
+		});
+		this.#taskPromise = promise.catch(() => {});
+		return promise;
+	}
+
+	//==============================================================================
+	// 읽는 사이 헛일이 됐는지 보기. (지웠거나 컨텍스트를 잃었으면 던져 그 일을 끝낸다)
+	//==============================================================================
+	#checkSerial(serial, dispose = null) {
+		if (serial === this.#resourceSerial) {
+			return;
+		}
+		if (dispose !== null) {
+			dispose();
+		}
+		throw STALE_TASK;
+	}
+
+	//==============================================================================
+	// 파일의 번호. (다시 받을 때마다 오른다)
+	//==============================================================================
+	#readFileRevision(path) {
+		const revision = this.#fileRevisionTable.get(joinScenePath("", path));
+		return revision !== undefined ? revision : 0;
+	}
+
+	//==============================================================================
+	// 파일 읽기. (받아 둔 것, 읽기 시작한 것, 읽는 함수의 차례)
+	//==============================================================================
+	async #readBytes(path) {
+		const key = joinScenePath("", path);
+		const givenBytes = this.#givenFileTable.get(key);
+		if (givenBytes !== undefined) {
+			return givenBytes;
+		}
+		const fetchedPromise = this.#fetchedFileTable.get(key);
+		if (fetchedPromise !== undefined) {
+			this.#fetchedFileTable.delete(key);
+			return fetchedPromise;
+		}
+		if (this.#readFile === null) {
+			throw new System.Error(`Scene3D: 파일 ${key} 을(를) 읽을 함수가 없다. (생성의 readFile 이나 setFileBytes)`);
+		}
+		return readFileBytes(await this.#readFile(key), key);
+	}
+
+	//==============================================================================
+	// 씬이 쓰는 파일을 한꺼번에 읽기 시작하기. (짓는 차례는 하나씩이라 받는 것을 앞당긴다)
+	//==============================================================================
+	#startFetching() {
+		if (this.#readFile === null) {
+			return;
+		}
+		const pathSet = new System.Set();
+		for (const object of this.#readList("objects")) {
+			if (isGiven(object.model)) {
+				pathSet.add(object.model);
+			}
+		}
+		const usedMaterialNameSet = new System.Set(this.#readList("objects").flatMap(readObjectMaterialNames));
+		for (const material of this.#readList("materials")) {
+			if (usedMaterialNameSet.has(material.name)) {
+				readMaterialTextureEntries(material).forEach((entry) => pathSet.add(entry.file));
+			}
+		}
+		const environment = this.#readSection(SceneSection3D.environment);
+		if (isGiven(environment.file)) {
+			pathSet.add(environment.file);
+		}
+		for (const path of pathSet) {
+			const key = joinScenePath("", path);
+			if (this.#givenFileTable.has(key) || this.#fetchedFileTable.has(key)) {
+				continue;
+			}
+			const promise = (async () => readFileBytes(await this.#readFile(key), key))();
+			promise.catch(() => {}); // 오류는 그 파일을 쓰는 일이 알린다.
+			this.#fetchedFileTable.set(key, promise);
+		}
+	}
+
+	//==============================================================================
+	// GPU 자원의 칸 비우기.
+	//==============================================================================
+	#clearResourceFields() {
+		this.#renderer = null;
+		this.#postProcess = null;
+		this.#appliedPostProcess = null;
+		this.#colorLookupFile = null;
+		this.#colorLookupTexture = null;
+		this.#screenOutline = null;
+		this.#appliedScreenOutline = null;
+		this.#shadowMap = null;
+		this.#appliedShadow = null;
+		this.#shadowAtlas = null;
+		this.#appliedShadowAtlas = null;
+		this.#environmentMap = null;
+		this.#environmentKey = "";
+		this.#rampTextureEntry = null;
+		this.#lightmapBake = null;
+		this.#lightProbes = null;
+		this.#reflectionProbes = null;
+		this.#reflectionProbeResolution = 0;
+		this.#isProbeDirty = false;
+		this.#textureTable = new System.Map();
+		this.#materialTable = new System.Map();
+		this.#toonMaterialTable = new System.Map();
+		this.#modelTable = new System.Map();
+		this.#meshMaterialTable = new System.Map();
+		this.#isLayoutDirty = true;
+		this.#casterBounds = null;
+		this.#sceneBounds = null;
+	}
+
+	//==============================================================================
+	// 렌더러 짓기. (문서의 파일 없는 값까지 건다)
+	//==============================================================================
+	#createRenderer() {
+		this.#renderer = new ToonRenderer(this.#webGL2RenderingContext, { colorSpace: this.#colorSpace, ownerName: "Scene3D" });
+		for (const view of this.#viewSet) {
+			view.setRenderer(this.#renderer);
+		}
+	}
+
+	//==============================================================================
+	// 문서대로 모두 짓기. (읽은 뒤와 컨텍스트를 되살린 뒤)
+	//==============================================================================
+	async #buildResources(serial) {
+		this.#startFetching();
+		try {
+			this.#recordList = this.#readList("objects").map((data) => {
+				const record = this.#findRecord(data.name);
+				return record !== null ? record : this.#createRecord(data);
+			});
+			for (const section of System.Object.values(SceneSection3D)) {
+				this.#applySection(section);
+				if (this.#isSectionLoadNeeded(section)) {
+					await this.#loadSection(section, serial);
+				}
+			}
+			for (const record of this.#recordList) {
+				await this.#syncObject(record, serial);
+			}
+		}
+		finally {
+			this.#fetchedFileTable.clear();
+		}
+	}
+
+	//==============================================================================
+	// GPU 자원 모두 놓기. (지울 때와 컨텍스트를 잃을 때, 문서는 그대로)
+	//==============================================================================
+	#releaseResources() {
+		this.#resourceSerial += 1;
+		this.#fetchedFileTable.clear();
+		const renderer = this.#renderer;
+		if (renderer === null) {
+			return;
+		}
+		this.#queue.clear();
+		this.#queue.setPostProcess(null);
+		this.#queue.setScreenOutline(null);
+		for (const record of this.#recordList) {
+			this.#releaseRecordSource(record);
+		}
+		for (const name of System.Array.from(this.#materialTable.keys())) {
+			this.#deleteMaterialEntry(name);
+		}
+		for (const toonMaterial of this.#toonMaterialTable.values()) {
+			renderer.deleteMaterial(toonMaterial);
+		}
+		for (const modelEntry of System.Array.from(this.#modelTable.values())) {
+			this.#deleteModelEntry(modelEntry);
+		}
+		const lightEnvironment = renderer.getLightSet().getLightEnvironment();
+		lightEnvironment.setEnvironmentMap(null);
+		lightEnvironment.setLightmaps([]);
+		lightEnvironment.setLightProbes(null);
+		lightEnvironment.setReflectionProbes(null);
+		renderer.setShadow(null);
+		renderer.setLocalShadows(null);
+		renderer.getLightSet().getLightResponse().setRampTexture(null);
+		this.#deletePostProcess();
+		for (const resource of [this.#screenOutline, this.#shadowMap, this.#shadowAtlas, this.#environmentMap, this.#lightmapBake, this.#lightProbes, this.#reflectionProbes]) {
+			if (resource !== null) {
+				resource.destroy();
+			}
+		}
+		for (const textureEntry of this.#textureTable.values()) {
+			renderer.deleteTexture(textureEntry.texture);
+		}
+		renderer.destroy();
+		this.#clearResourceFields();
+	}
+
+	//==============================================================================
+	// 되살아난 컨텍스트에 다시 짓기.
+	//==============================================================================
+	#restoreResources() {
+		if (this.#isDestroyed) {
+			return;
+		}
+		this.#isContextLost = false;
+		this.#createRenderer();
+		this.#enqueue((serial) => this.#buildResources(serial)).catch((error) => {
+			System.console.error("Scene3D: 컨텍스트를 되살린 뒤 씬을 다시 짓지 못했습니다.", error);
+		});
+	}
+
+	//==============================================================================
+	// 구역의 값을 엔진 객체에 걸기. (파일을 읽어야 하는 것은 앞의 것을 그대로 두고 값만)
+	//==============================================================================
+	#applySection(section) {
+		const renderer = this.#renderer;
+		if (renderer === null) {
+			return;
+		}
+		this.#isProbeDirty = true;
+		const lightSet = renderer.getLightSet();
+		switch (section) {
+			case SceneSection3D.light:
+			case SceneSection3D.fog: {
+				applyLightSettings(lightSet, this.#readSection(SceneSection3D.light), this.#data.fog);
+				return;
+			}
+			case SceneSection3D.environment: {
+				this.#applyEnvironment();
+				return;
+			}
+			case SceneSection3D.toon: {
+				const rampSettings = this.#readSection(SceneSection3D.toon).rampTexture;
+				if (!isGiven(rampSettings) && this.#rampTextureEntry !== null) {
+					applyToonSettings(renderer, this.#readSection(SceneSection3D.toon), null);
+					this.#releaseTexture(this.#rampTextureEntry);
+					this.#rampTextureEntry = null;
+					return;
+				}
+				applyToonSettings(renderer, this.#readSection(SceneSection3D.toon), this.#rampTextureEntry !== null ? this.#rampTextureEntry.texture : null);
+				return;
+			}
+			case SceneSection3D.hairShadow: {
+				this.#queue.setHairShadow(isGiven(this.#data.hairShadow) ? this.#data.hairShadow : null);
+				return;
+			}
+			default: {
+				// 후처리, 바깥선, 그림자는 그릴 때 문서와 견줘 짓고 건다. 구운 것은 읽은 뒤에 건다.
+			}
+		}
+	}
+
+	//==============================================================================
+	// 구역이 파일을 읽어야 하는지. (지금 걸린 것과 문서가 다를 때)
+	//==============================================================================
+	#isSectionLoadNeeded(section) {
+		switch (section) {
+			case SceneSection3D.environment: {
+				return this.#readEnvironmentKey() !== this.#environmentKey || this.#isReflectionProbeResolutionChanged();
+			}
+			case SceneSection3D.toon: {
+				const rampSettings = this.#readSection(SceneSection3D.toon).rampTexture;
+				return isGiven(rampSettings) && isGiven(rampSettings.file) && (this.#rampTextureEntry === null || this.#rampTextureEntry.key !== this.#readTextureKey(rampSettings.file, this.#readRampTextureOptions(rampSettings)));
+			}
+			case SceneSection3D.postProcess: {
+				const key = this.#readColorLookupKey();
+				return key !== "" && (this.#colorLookupFile === null || this.#colorLookupFile.key !== key);
+			}
+			case SceneSection3D.lightmap: {
+				return isGiven(this.#data.lightmap) || this.#lightmapBake !== null;
+			}
+			case SceneSection3D.lightProbes: {
+				return isGiven(this.#data.lightProbes) || this.#lightProbes !== null;
+			}
+			case SceneSection3D.reflectionProbes: {
+				return this.#readList("reflectionProbes").length > 0 || this.#reflectionProbes !== null;
+			}
+			default: {
+				return false;
+			}
+		}
+	}
+
+	//==============================================================================
+	// 구역의 파일을 읽어 걸기.
+	//==============================================================================
+	async #loadSection(section, serial) {
+		switch (section) {
+			case SceneSection3D.environment: {
+				await this.#loadEnvironment(serial);
+				if (this.#isReflectionProbeResolutionChanged()) {
+					await this.#loadReflectionProbes(serial);
+				}
+				return;
+			}
+			case SceneSection3D.toon: {
+				await this.#loadRampTexture(serial);
+				return;
+			}
+			case SceneSection3D.postProcess: {
+				await this.#loadColorLookup(serial);
+				return;
+			}
+			case SceneSection3D.lightmap: {
+				await this.#loadLightmap(serial);
+				return;
+			}
+			case SceneSection3D.lightProbes: {
+				await this.#loadLightProbes(serial);
+				return;
+			}
+			case SceneSection3D.reflectionProbes: {
+				await this.#loadReflectionProbes(serial);
+				return;
+			}
+			default: {
+				throw new System.Error(`Scene3D: 파일이 없는 구역이다. (${section})`);
+			}
+		}
+	}
+
+	//==============================================================================
+	// 환경맵의 원본 열쇠. (그림 파일, 여섯 면, 절차 하늘과 반사 해상도, 환경이 없으면 빈 글)
+	//==============================================================================
+	#readEnvironmentKey() {
+		const settings = this.#readSection(SceneSection3D.environment);
+		const resolution = isGiven(settings.reflectionResolution) ? settings.reflectionResolution : 0;
+		if (isGiven(settings.file)) {
+			return `file:${settings.file}|${resolution}`;
+		}
+		if (isGiven(settings.faceFiles)) {
+			return `faces:${settings.faceFiles.join("|")}|${resolution}`;
+		}
+		return isGiven(settings.sky) ? `sky|${resolution}` : "";
+	}
+
+	//==============================================================================
+	// 환경의 값 걸기. (절차 하늘과 환경 없음은 바로 짓고, 그림은 읽은 뒤에 바꾼다)
+	//==============================================================================
+	#applyEnvironment() {
+		const settings = this.#readSection(SceneSection3D.environment);
+		const key = this.#readEnvironmentKey();
+		if (key !== this.#environmentKey && !isGiven(settings.file) && !isGiven(settings.faceFiles)) {
+			const environmentMap = key !== "" ? EnvironmentMap.createFromSky(this.#webGL2RenderingContext, new ProceduralSky(), this.#readEnvironmentOptions()) : null;
+			this.#replaceEnvironmentMap(environmentMap, key);
+		}
+		const environmentMap = this.#environmentMap;
+		if (environmentMap !== null && environmentMap.getSky() !== null && isGiven(settings.sky)) {
+			applySkySettings(environmentMap.getSky(), settings.sky);
+		}
+		applyEnvironmentSettings(this.#renderer.getLightSet().getLightEnvironment(), settings, environmentMap);
+	}
+
+	//==============================================================================
+	// 환경맵을 지을 옵션.
+	//==============================================================================
+	#readEnvironmentOptions() {
+		const resolution = this.#readSection(SceneSection3D.environment).reflectionResolution;
+		return isGiven(resolution) ? { resolution: resolution } : {};
+	}
+
+	//==============================================================================
+	// 환경맵 바꾸기. (앞의 것은 지운다)
+	//==============================================================================
+	#replaceEnvironmentMap(environmentMap, key) {
+		const previousMap = this.#environmentMap;
+		this.#environmentMap = environmentMap;
+		this.#environmentKey = key;
+		this.#renderer.getLightSet().getLightEnvironment().setEnvironmentMap(environmentMap);
+		if (previousMap !== null) {
+			previousMap.destroy();
+		}
+	}
+
+	//==============================================================================
+	// 환경 그림 읽기. (.hdr 은 HDR, 보통 그림은 정거 원통, 여섯 장은 큐브)
+	//==============================================================================
+	async #loadEnvironment(serial) {
+		const key = this.#readEnvironmentKey();
+		const settings = this.#readSection(SceneSection3D.environment);
+		if (key === this.#environmentKey || (!isGiven(settings.file) && !isGiven(settings.faceFiles))) {
+			return;
+		}
+		const options = this.#readEnvironmentOptions();
+		let environmentMap = null;
+		if (isGiven(settings.file)) {
+			const bytes = await this.#readBytes(settings.file);
+			if (isHdrFile(bytes)) {
+				this.#checkSerial(serial);
+				environmentMap = EnvironmentMap.createFromHdrImage(this.#webGL2RenderingContext, HdrImage.decode(bytes), options);
+			}
+			else {
+				const image = await decodeImageBytes(bytes);
+				this.#checkSerial(serial);
+				environmentMap = EnvironmentMap.createFromImage(this.#webGL2RenderingContext, image, options);
+			}
+		}
+		else {
+			const imageList = [];
+			for (const file of settings.faceFiles) {
+				imageList.push(await decodeImageBytes(await this.#readBytes(file)));
+			}
+			this.#checkSerial(serial);
+			environmentMap = EnvironmentMap.createFromCubeImages(this.#webGL2RenderingContext, imageList, options);
+		}
+		this.#replaceEnvironmentMap(environmentMap, key);
+		this.#applyEnvironment();
+	}
+
+	//==============================================================================
+	// 램프 텍스처를 올리는 꼴. (가장자리가 돌아 붙지 않게)
+	//==============================================================================
+	#readRampTextureOptions(rampSettings) {
+		return { isMipmapped: false, isRepeated: false, isFiltered: rampSettings.isFiltered !== false };
+	}
+
+	//==============================================================================
+	// 툰 램프 텍스처 읽기.
+	//==============================================================================
+	async #loadRampTexture(serial) {
+		const rampSettings = this.#readSection(SceneSection3D.toon).rampTexture;
+		if (!isGiven(rampSettings) || !isGiven(rampSettings.file)) {
+			return;
+		}
+		const textureEntry = await this.#acquireTexture(rampSettings.file, this.#readRampTextureOptions(rampSettings), serial);
+		const previousEntry = this.#rampTextureEntry;
+		this.#rampTextureEntry = textureEntry;
+		this.#applySection(SceneSection3D.toon);
+		if (previousEntry !== null) {
+			this.#releaseTexture(previousEntry);
+		}
+	}
+
+	//==============================================================================
+	// 색 표의 열쇠. (없으면 빈 글)
+	//==============================================================================
+	#readColorLookupKey() {
+		const colorLookup = this.#readSection(SceneSection3D.postProcess).colorLookup;
+		return isGiven(colorLookup) && isGiven(colorLookup.file) ? `${colorLookup.file}|${colorLookup.isBottomUp === true}` : "";
+	}
+
+	//==============================================================================
+	// 색 표 읽기. (.cube 글이나 띠 그림)
+	//==============================================================================
+	async #loadColorLookup(serial) {
+		const key = this.#readColorLookupKey();
+		if (key === "") {
+			return;
+		}
+		const settings = this.#readSection(SceneSection3D.postProcess).colorLookup;
+		const bytes = await this.#readBytes(settings.file);
+		const lookup = settings.file.toLowerCase().endsWith(".cube") ? readCubeColorLookup(new System.TextDecoder().decode(bytes)) : readStripColorLookup(await decodeImageBytes(bytes), { isBottomUp: settings.isBottomUp === true });
+		this.#checkSerial(serial);
+		this.#colorLookupFile = { key: key, lookup: lookup };
+		this.#deletePostProcess(); // 다음 그리기에서 새 색 표로 다시 짓는다.
+	}
+
+	//==============================================================================
+	// 구운 라이트맵 읽기. (lightmap.json 과 그 폴더의 파일, 라이트 프로브를 따로 적지 않았으면 구운 폴더의 프로브도)
+	//==============================================================================
+	async #loadLightmap(serial) {
+		const lightmapFile = this.#data.lightmap;
+		let lightmapBake = null;
+		if (isGiven(lightmapFile)) {
+			const directory = readSceneDirectory(lightmapFile);
+			const jsonText = new System.TextDecoder().decode(await this.#readBytes(lightmapFile));
+			lightmapBake = await LightmapBake.createFromFiles(this.#webGL2RenderingContext, jsonText, (fileName) => this.#readBytes(joinScenePath(directory, fileName)));
+			this.#checkSerial(serial, () => lightmapBake.destroy());
+		}
+		const previousBake = this.#lightmapBake;
+		this.#lightmapBake = lightmapBake;
+		this.#renderer.getLightSet().getLightEnvironment().setLightmaps(lightmapBake !== null ? lightmapBake.getLightmaps() : []);
+		this.#applyLightProbes();
+		if (previousBake !== null) {
+			previousBake.destroy();
+		}
+		for (const record of this.#recordList) {
+			if (record.sourceKey !== "") {
+				await this.#syncObject(record, serial);
+			}
+		}
+	}
+
+	//==============================================================================
+	// 라이트 프로브 읽기.
+	//==============================================================================
+	async #loadLightProbes(serial) {
+		const probeFile = this.#data.lightProbes;
+		const lightProbes = isGiven(probeFile) ? LightProbeGroup.createFromJsonText(new System.TextDecoder().decode(await this.#readBytes(probeFile))) : null;
+		this.#checkSerial(serial, () => lightProbes !== null && lightProbes.destroy());
+		const previousProbes = this.#lightProbes;
+		this.#lightProbes = lightProbes;
+		this.#applyLightProbes();
+		if (previousProbes !== null) {
+			previousProbes.destroy();
+		}
+	}
+
+	//==============================================================================
+	// 받을 라이트 프로브 걸기. (따로 적은 것이 구운 폴더의 것보다 먼저)
+	//==============================================================================
+	#applyLightProbes() {
+		const bakedProbes = this.#lightmapBake !== null ? this.#lightmapBake.getLightProbes() : null;
+		this.#renderer.getLightSet().getLightEnvironment().setLightProbes(this.#lightProbes !== null ? this.#lightProbes : bakedProbes);
+	}
+
+	//==============================================================================
+	// 반사 프로브의 큐브 한 변 읽기. (environment.reflectionProbeResolution, 적지 않았으면 0)
+	//==============================================================================
+	#readReflectionProbeResolution() {
+		const resolution = this.#readSection(SceneSection3D.environment).reflectionProbeResolution;
+		return isGiven(resolution) ? resolution : 0;
+	}
+
+	//==============================================================================
+	// 지은 반사 프로브의 큐브 한 변이 문서와 다른지. (면의 파일로 채운 프로브는 크기를 바꾸면 다시 채워야 해 무리를 다시 짓는다)
+	//==============================================================================
+	#isReflectionProbeResolutionChanged() {
+		return this.#reflectionProbes !== null && this.#reflectionProbeResolution !== this.#readReflectionProbeResolution();
+	}
+
+	//==============================================================================
+	// 반사 프로브 짓기. (여섯 면의 파일을 적었으면 그것으로 채우고, 아니면 그릴 때 장면을 찍는다)
+	//==============================================================================
+	async #loadReflectionProbes(serial) {
+		const probeList = [];
+		for (const settings of this.#readList("reflectionProbes")) {
+			const { name, faceFiles, ...values } = settings;
+			let faceList = null;
+			if (isGiven(faceFiles)) {
+				faceList = [];
+				for (const file of faceFiles) {
+					faceList.push(await readFacePixels(await this.#readBytes(file)));
+				}
+			}
+			const position = isGiven(values.position) ? values.position : [0, 0, 0];
+			const options = { position: position, minimum: position.map((value) => value - DEFAULT_PROBE_EXTENT), maximum: position.map((value) => value + DEFAULT_PROBE_EXTENT) };
+			for (const valueName of System.Object.keys(values)) {
+				if (isGiven(values[valueName])) {
+					options[valueName] = values[valueName];
+				}
+			}
+			if (faceList !== null) {
+				options.refresh = ReflectionProbeRefresh.manual;
+			}
+			probeList.push({ options: options, faceList: faceList });
+		}
+		this.#checkSerial(serial);
+		const previousProbes = this.#reflectionProbes;
+		this.#reflectionProbes = null;
+		if (probeList.length > 0) {
+			this.#reflectionProbeResolution = this.#readReflectionProbeResolution();
+			this.#reflectionProbes = new ReflectionProbeGroup(this.#webGL2RenderingContext, { resolution: this.#reflectionProbeResolution });
+			for (const { options, faceList } of probeList) {
+				const probe = this.#reflectionProbes.addProbe(options);
+				if (faceList !== null) {
+					this.#reflectionProbes.setProbeFaces(probe, faceList.map((face) => face.data), faceList[0].size);
+				}
+			}
+		}
+		this.#renderer.getLightSet().getLightEnvironment().setReflectionProbes(this.#reflectionProbes);
+		if (previousProbes !== null) {
+			previousProbes.destroy();
+		}
+	}
+
+	//==============================================================================
+	// 텍스처의 열쇠. (같은 파일을 같은 꼴로 올린 것은 나눠 쓴다)
+	//==============================================================================
+	#readTextureKey(file, options) {
+		return `${joinScenePath("", file)}|${System.JSON.stringify([this.#readFileRevision(file), options.isColorData !== false, options.isMipmapped !== false, options.isRepeated !== false, options.isFiltered !== false, isGiven(options.anisotropy) ? options.anisotropy : 0])}`;
+	}
+
+	//==============================================================================
+	// 텍스처 꺼내기. (없으면 읽어 올린다, 다 쓰면 releaseTexture)
+	//==============================================================================
+	async #acquireTexture(file, options, serial) {
+		const key = this.#readTextureKey(file, options);
+		let textureEntry = this.#textureTable.get(key);
+		if (textureEntry === undefined) {
+			const bytes = await this.#readBytes(file);
+			this.#checkSerial(serial);
+			const renderer = this.#renderer;
+			let texture = null;
+			try {
+				texture = await renderer.createTextureAsync(bytes, { ...options, uploadBytesPerFrame: 0 });
+			}
+			catch (error) {
+				this.#checkSerial(serial);
+				throw new System.Error(`Scene3D: 텍스처 ${file} 을(를) 풀지 못했다. (${error.message})`);
+			}
+			this.#checkSerial(serial, () => this.#webGL2RenderingContext.deleteTexture(texture));
+			textureEntry = { key: key, texture: texture, count: 0 };
+			this.#textureTable.set(key, textureEntry);
+		}
+		textureEntry.count += 1;
+		return textureEntry;
+	}
+
+	//==============================================================================
+	// 텍스처 놓기. (아무도 쓰지 않으면 지운다)
+	//==============================================================================
+	#releaseTexture(textureEntry) {
+		textureEntry.count -= 1;
+		if (textureEntry.count <= 0) {
+			this.#renderer.deleteTexture(textureEntry.texture);
+			this.#textureTable.delete(textureEntry.key);
+		}
+	}
+
+	//==============================================================================
+	// 재질의 칸 꺼내기. (문서의 값이 바뀌었으면 텍스처를 읽어 새로 짓는다)
+	//==============================================================================
+	async #readMaterialEntry(name, serial) {
+		const settings = this.#readList("materials").find((material) => material.name === name);
+		const previousEntry = this.#materialTable.get(name);
+		if (previousEntry !== undefined && previousEntry.settings === settings) {
+			return previousEntry;
+		}
+		const textures = new System.Map();
+		const textureEntryList = [];
+		try {
+			for (const { name: valueName, file, options } of readMaterialTextureEntries(settings)) {
+				const textureEntry = await this.#acquireTexture(file, options, serial);
+				textureEntryList.push(textureEntry);
+				textures.set(valueName, textureEntry.texture);
+			}
+		}
+		catch (error) {
+			if (error !== STALE_TASK) {
+				textureEntryList.forEach((textureEntry) => this.#releaseTexture(textureEntry));
+			}
+			throw error;
+		}
+		this.#deleteMaterialEntry(name);
+		const materialEntry = { settings: settings, textures: textures, textureEntryList: textureEntryList, shared: null, variantTable: new System.Map() };
+		this.#materialTable.set(name, materialEntry);
+		return materialEntry;
+	}
+
+	//==============================================================================
+	// 재질의 칸 지우기. (텍스처를 놓고, 지은 재질의 프로그램도)
+	//==============================================================================
+	#deleteMaterialEntry(name) {
+		const materialEntry = this.#materialTable.get(name);
+		if (materialEntry === undefined) {
+			return;
+		}
+		this.#materialTable.delete(name);
+		materialEntry.textureEntryList.forEach((textureEntry) => this.#releaseTexture(textureEntry));
+	}
+
+	//==============================================================================
+	// 재질의 그리기 꼴 꺼내기. (모형의 재질을 이어받는 것은 모형의 재질마다, 아니면 하나를 나눠 쓴다)
+	//==============================================================================
+	async #readMaterialOptions(name, modelEntry, drawable, serial) {
+		const materialEntry = await this.#readMaterialEntry(name, serial);
+		const settings = materialEntry.settings;
+		if (settings.isMaterialFollowed !== true || modelEntry === null) {
+			if (materialEntry.shared === null) {
+				materialEntry.shared = createMaterialOptions(settings, materialEntry.textures, null, this.#colorSpace, this.#toonMaterialTable);
+			}
+			return materialEntry.shared;
+		}
+		const materialIndex = drawable.meshDescription.materialIndex;
+		const key = `${modelEntry.key}|${materialIndex}`;
+		let options = materialEntry.variantTable.get(key);
+		if (options === undefined) {
+			const gltfMaterial = materialIndex >= 0 ? modelEntry.json.materials[materialIndex] : {};
+			const type = readMaterialType(settings);
+			// Lit 과 피부는 모형이 이미 올린 텍스처를 빌려 쓰고, 툰과 Unlit 은 제 색 공간의 꼴로 따로 올린다.
+			const textures = type === "toon" || type === "unlit" ? await this.#readModelTextures(modelEntry, gltfMaterial, type, serial) : {};
+			options = createMaterialOptions(settings, materialEntry.textures, { litMaterial: drawable.material, gltfMaterial: gltfMaterial, textures: textures }, this.#colorSpace, this.#toonMaterialTable);
+			materialEntry.variantTable.set(key, options);
+		}
+		return options;
+	}
+
+	//==============================================================================
+	// 모형 파일의 그림을 툰과 Unlit 의 텍스처로 올리기. (그림마다 한 번)
+	//==============================================================================
+	async #readModelTextures(modelEntry, gltfMaterial, type, serial) {
+		const pbrMetallicRoughness = isGiven(gltfMaterial.pbrMetallicRoughness) ? gltfMaterial.pbrMetallicRoughness : EMPTY_RECORD;
+		const slotList = [["baseColorTexture", pbrMetallicRoughness.baseColorTexture, true]];
+		if (type === "toon") {
+			slotList.push(["normalTexture", gltfMaterial.normalTexture, false], ["emissiveTexture", gltfMaterial.emissiveTexture, true]);
+		}
+		const textures = {};
+		for (const [name, textureInfo, isColorData] of slotList) {
+			if (!isGiven(textureInfo)) {
+				continue;
+			}
+			const texture = await this.#readModelTexture(modelEntry, modelEntry.json.textures[textureInfo.index].source, isColorData, serial);
+			if (texture !== null) {
+				textures[name] = texture;
+			}
+		}
+		return textures;
+	}
+
+	//==============================================================================
+	// 모형 파일의 그림 하나를 텍스처로. (바깥 파일을 가리키는 그림이면 null)
+	//==============================================================================
+	async #readModelTexture(modelEntry, imageIndex, isColorData, serial) {
+		const key = `${imageIndex}|${isColorData}`;
+		const readyTexture = modelEntry.imageTextureTable.get(key);
+		if (readyTexture !== undefined) {
+			return readyTexture;
+		}
+		const image = modelEntry.json.images[imageIndex];
+		if (image === undefined || image.bufferView === undefined) {
+			return null;
+		}
+		if (modelEntry.bytes === null) {
+			modelEntry.bytes = await this.#readBytes(modelEntry.file);
+			this.#checkSerial(serial);
+		}
+		const { binaryBuffer } = SkinnedModel.readGlbChunks(readArrayBuffer(modelEntry.bytes));
+		const bufferView = modelEntry.json.bufferViews[image.bufferView];
+		const decodedImage = await decodeGlbImage({ mimeType: image.mimeType, data: new System.Uint8Array(binaryBuffer, isGiven(bufferView.byteOffset) ? bufferView.byteOffset : 0, bufferView.byteLength) });
+		this.#checkSerial(serial);
+		const texture = this.#renderer.createTexture(decodedImage, { isColorData: isColorData });
+		modelEntry.imageTextureTable.set(key, texture);
+		return texture;
+	}
+
+	//==============================================================================
+	// 모형 꺼내기. (같은 파일은 한 번만 올려 나눠 쓴다, 다 쓰면 releaseModel)
+	//==============================================================================
+	async #acquireModel(key, file, serial) {
+		let modelEntry = this.#modelTable.get(key);
+		if (modelEntry === undefined) {
+			const bytes = await this.#readBytes(file);
+			const arrayBuffer = readArrayBuffer(bytes);
+			let json = null;
+			let source = null;
+			try {
+				json = SkinnedModel.readGlbChunks(arrayBuffer).json;
+				this.#checkSerial(serial);
+				source = await SkinnedModel.loadFromBytes(this.#webGL2RenderingContext, arrayBuffer, null, this.#colorSpace);
+			}
+			catch (error) {
+				if (error === STALE_TASK) {
+					throw error;
+				}
+				this.#checkSerial(serial);
+				throw new System.Error(`Scene3D: 모형 ${file} 을(를) 읽지 못했다. (${error.message})`);
+			}
+			this.#checkSerial(serial, () => source.destroy());
+			source.applyPose([]);
+			modelEntry = { key: key, file: file, source: source, json: json, bytes: bytes, count: 0, restBounds: readSkinnedBounds(source), motionBoundsTable: new System.Map(), imageTextureTable: new System.Map() };
+			this.#modelTable.set(key, modelEntry);
+		}
+		modelEntry.count += 1;
+		return modelEntry;
+	}
+
+	//==============================================================================
+	// 모형 놓기. (아무도 쓰지 않으면 지운다)
+	//==============================================================================
+	#releaseModel(modelEntry) {
+		modelEntry.count -= 1;
+		if (modelEntry.count <= 0) {
+			this.#deleteModelEntry(modelEntry);
+		}
+	}
+
+	//==============================================================================
+	// 모형 지우기. (이어받은 재질과 따로 올린 텍스처까지)
+	//==============================================================================
+	#deleteModelEntry(modelEntry) {
+		if (this.#modelTable.get(modelEntry.key) !== modelEntry) {
+			return;
+		}
+		this.#modelTable.delete(modelEntry.key);
+		for (const materialEntry of this.#materialTable.values()) {
+			for (const key of System.Array.from(materialEntry.variantTable.keys())) {
+				if (key.startsWith(`${modelEntry.key}|`)) {
+					materialEntry.variantTable.delete(key);
+				}
+			}
+		}
+		for (const texture of modelEntry.imageTextureTable.values()) {
+			this.#renderer.deleteTexture(texture);
+		}
+		modelEntry.source.destroy();
+	}
+
+	//==============================================================================
+	// 재질을 문서에 맞추기. (쓰는 물체의 그리기 꼴을 다시 짓는다)
+	//==============================================================================
+	async #syncMaterial(name, serial) {
+		const userList = this.#recordList.filter((record) => readObjectMaterialNames(record.data).includes(name));
+		if (userList.length === 0) {
+			this.#deleteMaterialEntry(name);
+			return;
+		}
+		for (const record of userList) {
+			await this.#syncObject(record, serial);
+		}
+	}
+
+	//==============================================================================
+	// 물체가 읽을 모형 파일의 경로. (구운 폴더가 두 번째 UV 를 넣어 새로 쓴 모형이면 그 파일)
+	//==============================================================================
+	#readModelPath(data) {
+		const bakedFile = this.#lightmapBake !== null ? this.#lightmapBake.readMeshFileName(data.model) : null;
+		return bakedFile !== null ? joinScenePath(readSceneDirectory(this.#data.lightmap), bakedFile) : joinScenePath("", data.model);
+	}
+
+	//==============================================================================
+	// 물체의 원본 열쇠. (모형 파일과 그 번호, 기본 도형의 값, 비었으면 빈 글)
+	//==============================================================================
+	#readSourceKey(data) {
+		if (isGiven(data.model)) {
+			const file = this.#readModelPath(data);
+			return `model:${this.#readFileRevision(file)}:${file}`;
+		}
+		if (isGiven(data.mesh)) {
+			return `mesh:${this.#lightmapBake !== null ? this.#data.lightmap : ""}:${System.JSON.stringify(data.mesh)}`;
+		}
+		return "";
+	}
+
+	//==============================================================================
+	// 물체를 문서에 맞추기. (모형이나 도형을 읽어 바꾸고, 그리기 꼴을 짓는다)
+	//==============================================================================
+	async #syncObject(record, serial) {
+		if (!this.#recordList.includes(record)) {
+			return;
+		}
+		const data = record.data;
+		const sourceKey = this.#readSourceKey(data);
+		let nextSource = null;
+		if (sourceKey !== record.sourceKey) {
+			nextSource = { sourceKey: sourceKey, modelEntry: null, model: null, mesh: null, restBounds: null };
+			if (sourceKey.startsWith("model:")) {
+				nextSource.modelEntry = await this.#acquireModel(sourceKey, this.#readModelPath(data), serial);
+				nextSource.model = nextSource.modelEntry.source.createInstance();
+				nextSource.restBounds = nextSource.modelEntry.restBounds;
+			}
+			else if (sourceKey !== "") {
+				this.#createMesh(data, nextSource);
+			}
+		}
+		const source = nextSource !== null ? nextSource : record;
+		let drawing = null;
+		try {
+			drawing = await this.#createDrawing(data, source, serial);
+		}
+		catch (error) {
+			if (nextSource !== null && error !== STALE_TASK) {
+				this.#releaseSource(nextSource);
+			}
+			throw error;
+		}
+		if (!this.#recordList.includes(record)) {
+			if (nextSource !== null) {
+				this.#releaseSource(nextSource);
+			}
+			return;
+		}
+		if (nextSource !== null) {
+			const previousSource = { modelEntry: record.modelEntry, model: record.model, mesh: record.mesh };
+			System.Object.assign(record, nextSource, { appliedClipName: null });
+			this.#releaseSource(previousSource);
+			this.#refreshClip(record);
+		}
+		System.Object.assign(record, drawing);
+		record.isPoseDirty = true;
+		this.#isLayoutDirty = true;
+		this.#isProbeDirty = true;
+	}
+
+	//==============================================================================
+	// 기본 도형 올리기.
+	//==============================================================================
+	#createMesh(data, source) {
+		const geometry = createSceneGeometry(data.mesh);
+		const builder = new MeshBuilder();
+		const outlineWidth = isGiven(data.mesh.outlineWidth) ? data.mesh.outlineWidth : 0;
+		builder.addPart(geometry, Matrix4.createIdentity(), "#ffffff", outlineWidth > 0 ? { outlineWidth: outlineWidth } : { hasOutline: false });
+		const arrays = builder.readArrays();
+		source.mesh = this.#renderer.createMesh(this.#lightmapBake !== null ? this.#lightmapBake.readMeshArrays(data.name, arrays) : arrays);
+		source.restBounds = readPositionBounds(geometry.positions);
+	}
+
+	//==============================================================================
+	// 물체의 그리기 꼴 짓기. (재질의 값, 라이트맵의 자리, 물체의 drawOptions 차례로 뒤가 이긴다)
+	//==============================================================================
+	async #createDrawing(data, source, serial) {
+		const objectOptions = readDrawOptions(isGiven(data.drawOptions) ? data.drawOptions : EMPTY_RECORD, COMMON_DRAW_OPTION_TABLE, EMPTY_TEXTURE_TABLE);
+		const lightmapOptions = this.#lightmapBake !== null ? this.#lightmapBake.readDrawOptions(isGiven(data.lightmapName) ? data.lightmapName : data.name) : {};
+		const drawing = { options: EMPTY_RECORD, drawableOptionsList: [], hiddenDrawableSet: null, isShadowCaster: objectOptions.castsShadow !== false };
+		const readCastsShadow = (options) => {
+			const material = options.material;
+			return options.castsShadow !== false && (material === undefined || material.getCastsShadow());
+		};
+		if (source.mesh !== null) {
+			const materialOptions = isGiven(data.material) ? await this.#readMaterialOptions(data.material, null, null, serial) : this.#readDefaultMeshOptions();
+			drawing.options = { ...materialOptions, ...lightmapOptions, ...objectOptions };
+			drawing.isShadowCaster = readCastsShadow(drawing.options);
+			return drawing;
+		}
+		if (source.model === null) {
+			return drawing;
+		}
+		const nodeList = source.model.getNodeList();
+		const drawableList = source.model.getDrawableList();
+		const overrideList = (isGiven(data.drawableMaterials) ? data.drawableMaterials : []).map((entry) => ({ drawable: entry.drawable, options: entry }));
+		const hiddenDrawableSet = new System.Set();
+		let isShadowCaster = false;
+		for (let drawableIndex = 0; drawableIndex < drawableList.length; ++drawableIndex) {
+			const drawable = drawableList[drawableIndex];
+			const override = findDrawableOptions(overrideList, nodeList, drawable, drawableIndex);
+			if (override !== null && override.isVisible === false) {
+				hiddenDrawableSet.add(drawableIndex);
+				continue;
+			}
+			const materialName = override !== null && isGiven(override.material) ? override.material : data.material;
+			const materialOptions = isGiven(materialName) ? await this.#readMaterialOptions(materialName, source.modelEntry, source.modelEntry.source.getDrawableList()[drawableIndex], serial) : {};
+			const options = { ...materialOptions, ...lightmapOptions, ...objectOptions };
+			drawing.drawableOptionsList.push({ drawable: drawableIndex, options: options });
+			isShadowCaster = isShadowCaster || readCastsShadow(options);
+		}
+		drawing.hiddenDrawableSet = hiddenDrawableSet.size > 0 ? hiddenDrawableSet : null;
+		drawing.isShadowCaster = isShadowCaster;
+		return drawing;
+	}
+
+	//==============================================================================
+	// 재질을 적지 않은 기본 도형의 꼴. (흰 Lit 하나를 나눠 쓴다)
+	//==============================================================================
+	#readDefaultMeshOptions() {
+		let options = this.#meshMaterialTable.get("");
+		if (options === undefined) {
+			options = createMaterialOptions({ name: "sceneDefault", type: "lit" }, EMPTY_TEXTURE_TABLE, null, this.#colorSpace, this.#toonMaterialTable);
+			this.#meshMaterialTable.set("", options);
+		}
+		return options;
+	}
+
+	//==============================================================================
+	// 모형과 도형 놓기.
+	//==============================================================================
+	#releaseSource(source) {
+		if (source.model !== null) {
+			source.model.destroy();
+		}
+		if (source.modelEntry !== null) {
+			this.#releaseModel(source.modelEntry);
+		}
+		if (source.mesh !== null) {
+			this.#renderer.deleteMesh(source.mesh);
+		}
+	}
+
+	//==============================================================================
+	// 물체가 쥔 모형과 도형 놓기. (빈 물체가 된다)
+	//==============================================================================
+	#releaseRecordSource(record) {
+		const source = { modelEntry: record.modelEntry, model: record.model, mesh: record.mesh };
+		System.Object.assign(record, { sourceKey: "", modelEntry: null, model: null, mesh: null, restBounds: null, options: EMPTY_RECORD, drawableOptionsList: [], hiddenDrawableSet: null, clipName: null, appliedClipName: null });
+		this.#releaseSource(source);
+	}
+
+	//==============================================================================
+	// 물체의 자세 셈하기. (클립의 시각이 바뀌었거나 모형이 바뀐 것만, 시각만으로 정해져 저장했다 다시 읽어도 같은 자세다)
+	//==============================================================================
+	#refreshPose(record) {
+		if (!record.isPoseDirty || record.model === null) {
+			return;
+		}
+		record.isPoseDirty = false;
+		if (record.appliedClipName !== null && record.appliedClipName !== record.clipName) {
+			// 앞 클립이 바꾼 모프 가중치가 남지 않게 새 인스턴스로 갈아 끼운다. (GPU 자원은 다시 올리지 않는다)
+			record.model.destroy();
+			record.model = record.modelEntry.source.createInstance();
+			record.appliedClipName = null;
+		}
+		const model = record.model;
+		if (record.clipName !== null) {
+			if (record.appliedClipName !== record.clipName) {
+				model.playAnimation(record.clipName, 0);
+				record.appliedClipName = record.clipName;
+			}
+			model.setAnimationTime(record.time);
+			model.update(0);
+		}
+		else {
+			model.applyPose([]);
+		}
+		const morphWeights = record.data.morphWeights;
+		if (isGiven(morphWeights)) {
+			for (const targetName of System.Object.keys(morphWeights)) {
+				model.setMorphWeight(targetName, morphWeights[targetName]);
+			}
+		}
+	}
+
+	//==============================================================================
+	// 지금 카메라의 값. (고르지 않았으면 첫 카메라, 없으면 null)
+	//==============================================================================
+	#readActiveCamera() {
+		const cameras = this.#readList("cameras");
+		const activeCamera = cameras.find((camera) => camera.name === this.#data.activeCamera);
+		if (activeCamera !== undefined) {
+			return activeCamera;
+		}
+		return cameras.length > 0 ? cameras[0] : null;
+	}
+
+	//==============================================================================
+	// 카메라에 값 걸기. (fit 이 있으면 물체의 상자에 맞춘다)
+	//==============================================================================
+	#applyCamera(settings, aspectRatio) {
+		const camera = this.#camera;
+		const defaults = new Camera3D();
+		const readValue = (name, defaultValue) => isGiven(settings[name]) ? settings[name] : defaultValue;
+		let eyePosition = readValue("eyePosition", defaults.getEyePosition().toArray());
+		let targetPosition = readValue("targetPosition", defaults.getTargetPosition().toArray());
+		const upDirection = readValue("upDirection", defaults.getUpDirection().toArray());
+		const isOrthographic = settings.isOrthographic === true;
+		const fieldOfView = readValue("fieldOfView", defaults.getFieldOfView());
+		let orthographicHeight = readValue("orthographicHeight", defaults.getOrthographicHeight());
+		let fitBounds = null;
+		if (isGiven(settings.fit)) {
+			this.refreshLayout();
+			const record = isGiven(settings.fit.object) ? this.#findRecord(settings.fit.object) : null;
+			fitBounds = isGiven(settings.fit.object) ? (record !== null ? record.worldMotionBounds : null) : this.#sceneBounds; // 클립이 도는 동안 뻗는 자리까지 든다.
+			if (fitBounds !== null) {
+				const margin = isGiven(settings.fit.margin) ? settings.fit.margin : DEFAULT_FIT_MARGIN;
+				const view = readFitView(fitBounds, { eyePosition: eyePosition, targetPosition: targetPosition, upDirection: upDirection, isOrthographic: isOrthographic, fieldOfView: fieldOfView, aspectRatio: aspectRatio, margin: margin });
+				eyePosition = view.eyePosition;
+				targetPosition = view.targetPosition;
+				orthographicHeight = isOrthographic ? view.orthographicHeight : orthographicHeight;
+			}
+		}
+		const nearDistance = readValue("nearDistance", defaults.getNearDistance());
+		const farDistance = readValue("farDistance", defaults.getFarDistance());
+		camera.setAspectRatio(aspectRatio);
+		if (isOrthographic) {
+			camera.setOrthographic(orthographicHeight, nearDistance, farDistance);
+		}
+		else {
+			camera.setPerspective(fieldOfView, nearDistance, farDistance);
+		}
+		camera.lookAt(eyePosition, targetPosition, upDirection);
+		if (fitBounds !== null && !isGiven(settings.nearDistance) && !isGiven(settings.farDistance)) {
+			const clipBounds = this.#sceneBounds !== null ? this.#sceneBounds : fitBounds;
+			camera.fitClipDistances(readBoundsCenter(clipBounds), readBoundsRadius(clipBounds) * 1.01);
+		}
+	}
+
+	//==============================================================================
+	// 다른 카메라를 씬의 카메라와 같게 맞추기. (노드 뷰의 카메라, 3D 점 위의 2D 표시)
+	//==============================================================================
+	#copyCameraTo(target) {
+		const camera = this.#camera;
+		if (camera.isOrthographic()) {
+			target.setOrthographic(camera.getOrthographicHeight(), camera.getNearDistance(), camera.getFarDistance());
+		}
+		else {
+			target.setPerspective(camera.getFieldOfView(), camera.getNearDistance(), camera.getFarDistance());
+		}
+		target.lookAt(camera.getEyePosition(), camera.getTargetPosition(), camera.getUpDirection());
+	}
+
+	//==============================================================================
+	// 후처리 지우기. (색 표 텍스처까지, 다음 그리기에서 문서대로 다시 짓는다)
+	//==============================================================================
+	#deletePostProcess() {
+		const postProcess = this.#postProcess;
+		if (postProcess === null) {
+			return;
+		}
+		postProcess.deleteColorLookupTexture(this.#colorLookupTexture);
+		this.#colorLookupTexture = null;
+		this.#queue.setPostProcess(null);
+		postProcess.destroy();
+		this.#postProcess = null;
+		this.#appliedPostProcess = null;
+	}
+
+	//==============================================================================
+	// 후처리를 문서에 맞추기. (생성 때만 정하는 칸이 바뀌거나 적었던 칸을 지웠으면 다시 짓는다)
+	//==============================================================================
+	#refreshPostProcess(width, height) {
+		const settings = this.#readEnabledSection(SceneSection3D.postProcess);
+		if (settings === null) {
+			this.#deletePostProcess();
+			return;
+		}
+		const appliedSettings = this.#appliedPostProcess;
+		if (appliedSettings !== null && appliedSettings !== settings && (hasRemovedSetting(appliedSettings, settings) || ["useFloatColor", "depthBits", "useStencil"].some((name) => appliedSettings[name] !== settings[name]))) {
+			this.#deletePostProcess();
+		}
+		if (this.#postProcess === null) {
+			this.#postProcess = createPostProcess(this.#webGL2RenderingContext, width, height, settings, this.#colorSpace);
+			this.#queue.setPostProcess(this.#postProcess);
+		}
+		const postProcess = this.#postProcess;
+		if (this.#appliedPostProcess !== settings) {
+			const colorLookupFile = this.#readColorLookupKey() !== "" ? this.#colorLookupFile : null;
+			if (colorLookupFile !== null && this.#colorLookupTexture === null) {
+				this.#colorLookupTexture = postProcess.createColorLookupTexture(colorLookupFile.lookup);
+			}
+			applyPostProcessSettings(postProcess, settings, colorLookupFile !== null ? { texture: this.#colorLookupTexture, domain: colorLookupFile.lookup } : null);
+			this.#appliedPostProcess = settings;
+		}
+		postProcess.resize(width, height);
+	}
+
+	//==============================================================================
+	// 화면 바깥선을 문서에 맞추기.
+	//==============================================================================
+	#refreshScreenOutline() {
+		const settings = this.#readEnabledSection(SceneSection3D.screenOutline);
+		if (settings === null || (this.#appliedScreenOutline !== settings && hasRemovedSetting(this.#appliedScreenOutline, settings))) {
+			if (this.#screenOutline !== null) {
+				this.#queue.setScreenOutline(null);
+				this.#screenOutline.destroy();
+				this.#screenOutline = null;
+				this.#appliedScreenOutline = null;
+			}
+			if (settings === null) {
+				return;
+			}
+		}
+		if (this.#screenOutline === null) {
+			this.#screenOutline = createScreenOutline(this.#webGL2RenderingContext, this.#colorSpace);
+			this.#queue.setScreenOutline(this.#screenOutline);
+		}
+		if (this.#appliedScreenOutline !== settings) {
+			applyScreenOutlineSettings(this.#screenOutline, settings);
+			this.#appliedScreenOutline = settings;
+		}
+	}
+
+	//==============================================================================
+	// 해 그림자 판을 문서에 맞추고 빛 행렬 정하기. (extent 를 적지 않으면 드리우는 물체에 맞춘다)
+	//==============================================================================
+	#refreshShadowMap() {
+		const renderer = this.#renderer;
+		const settings = this.#readEnabledSection(SceneSection3D.shadow);
+		if (settings === null || (this.#appliedShadow !== settings && hasRemovedSetting(this.#appliedShadow, settings))) {
+			if (this.#shadowMap !== null) {
+				renderer.setShadow(null);
+				this.#shadowMap.destroy();
+				this.#shadowMap = null;
+				this.#appliedShadow = null;
+			}
+			if (settings === null) {
+				return;
+			}
+		}
+		if (this.#shadowMap === null) {
+			this.#shadowMap = new ShadowMap(this.#webGL2RenderingContext, isGiven(settings.resolution) ? settings.resolution : undefined);
+		}
+		const shadowMap = this.#shadowMap;
+		if (this.#appliedShadow !== settings) {
+			this.#applyShadowSettings(shadowMap, settings);
+			this.#appliedShadow = settings;
+		}
+		const sunDirection = renderer.getSunDirection();
+		if (isGiven(settings.extent)) {
+			const nearDistance = isGiven(settings.nearDistance) ? settings.nearDistance : settings.extent * 0.1;
+			shadowMap.updateLightMatrix(isGiven(settings.focusPosition) ? settings.focusPosition : [0, 0, 0], sunDirection, settings.extent, nearDistance, isGiven(settings.farDistance) ? settings.farDistance : settings.extent * 4);
+		}
+		else if (this.#casterBounds !== null) {
+			const fit = readFitShadow(this.#casterBounds, this.#sceneBounds, isGiven(settings.margin) ? settings.margin : DEFAULT_SHADOW_MARGIN);
+			shadowMap.updateLightMatrix(fit.focusPosition, sunDirection, fit.extent, fit.nearDistance, fit.farDistance);
+		}
+		if (shadowMap.isCharacterShadowEnabled()) {
+			const boundsList = this.#recordList.filter((record) => record.isShown && record.worldMotionBounds !== null && this.#isCharacterCaster(record)).map((record) => ({ center: readBoundsCenter(record.worldMotionBounds), radius: readBoundsRadius(record.worldMotionBounds) }));
+			shadowMap.fitCharacterLightMatrix(boundsList, sunDirection);
+		}
+	}
+
+	//==============================================================================
+	// 캐릭터 그림자 칸에 드리우는 물체인지.
+	//==============================================================================
+	#isCharacterCaster(record) {
+		return record.options.castsCharacterShadow === true || record.drawableOptionsList.some((entry) => entry.options.castsCharacterShadow === true);
+	}
+
+	//==============================================================================
+	// 해 그림자 판의 값 걸기.
+	//==============================================================================
+	#applyShadowSettings(shadowMap, settings) {
+		const renderer = this.#renderer;
+		if (isGiven(settings.resolution) && shadowMap.getResolution() !== settings.resolution) {
+			shadowMap.setResolution(settings.resolution);
+		}
+		if (isGiven(settings.characterResolution)) {
+			shadowMap.setCharacterShadowEnabled(settings.characterResolution > 0);
+			shadowMap.setCharacterResolution(settings.characterResolution);
+		}
+		if (isGiven(settings.depthBias) || isGiven(settings.normalBias)) {
+			shadowMap.setBias(isGiven(settings.depthBias) ? settings.depthBias : shadowMap.getDepthBias(), isGiven(settings.normalBias) ? settings.normalBias : shadowMap.getNormalBias());
+		}
+		if (isGiven(settings.lightAngularRadius)) {
+			shadowMap.setLightAngularRadius(settings.lightAngularRadius);
+		}
+		if (isGiven(settings.focusStep)) {
+			shadowMap.setFocusStep(settings.focusStep);
+		}
+		if (isGiven(settings.updateMode)) {
+			shadowMap.setUpdateMode(settings.updateMode, isGiven(settings.updateInterval) ? settings.updateInterval : 1);
+		}
+		renderer.setShadowFilter(isGiven(settings.filter) ? settings.filter : ShadowFilter.pcf3x3);
+		renderer.setQualityFollowing(QualityItem.shadowFilter, !isGiven(settings.filter));
+		renderer.setShadow(shadowMap, isGiven(settings.strength) ? settings.strength : DEFAULT_SHADOW_STRENGTH);
+	}
+
+	//==============================================================================
+	// 점광과 스포트라이트 그림자 아틀라스를 문서에 맞추기. (그림자를 드리우는 점광이 있을 때만)
+	//==============================================================================
+	#refreshShadowAtlas() {
+		const renderer = this.#renderer;
+		const shadowSettings = this.#data.shadow;
+		const pointLights = renderer.getLightSet().getLightEnvironment().getPointLights();
+		const isUsed = pointLights.some((pointLight) => pointLight.castsShadow) && !(isGiven(shadowSettings) && shadowSettings.isEnabled === false);
+		const settings = isGiven(shadowSettings) && isGiven(shadowSettings.atlas) ? shadowSettings.atlas : EMPTY_RECORD;
+		if (this.#shadowAtlas !== null && (!isUsed || !isSameSceneValue(this.#appliedShadowAtlas, settings))) {
+			renderer.setLocalShadows(null);
+			this.#shadowAtlas.destroy();
+			this.#shadowAtlas = null;
+		}
+		if (!isUsed) {
+			return;
+		}
+		if (this.#shadowAtlas === null) {
+			this.#shadowAtlas = new ShadowAtlas(this.#webGL2RenderingContext, isGiven(settings.resolution) ? settings.resolution : undefined, isGiven(settings.tileResolution) ? settings.tileResolution : undefined);
+			this.#appliedShadowAtlas = settings;
+			renderer.setLocalShadows(this.#shadowAtlas, isGiven(settings.strength) ? settings.strength : 1);
+		}
+		this.#shadowAtlas.updateLights(pointLights);
+	}
+
+	//==============================================================================
+	// 물체를 그리기 줄에 담기. (문서의 차례대로)
+	//==============================================================================
+	#fillQueue() {
+		const queue = this.#queue;
+		queue.clear();
+		for (const record of this.#recordList) {
+			if (!record.isShown) {
+				continue;
+			}
+			if (record.mesh !== null) {
+				queue.addMesh(record.mesh, record.modelMatrix, record.options);
+			}
+			else if (record.model !== null) {
+				this.#refreshPose(record);
+				if (record.hiddenDrawableSet === null) {
+					queue.addSkinnedModel(record.model, record.modelMatrix, EMPTY_RECORD, record.drawableOptionsList);
+				}
+				else {
+					this.#addVisibleDrawables(record);
+				}
+			}
+		}
+	}
+
+	//==============================================================================
+	// 숨기지 않은 드로어블만 담기. (addSkinnedModel 과 같은 꼴과 차례, 숨긴 것은 그림자와 선에도 들지 않게 담지 않는다)
+	//==============================================================================
+	#addVisibleDrawables(record) {
+		const queue = this.#queue;
+		const model = record.model;
+		const drawableList = model.getDrawableList();
+		const skinList = model.getSkinList();
+		const sharedLineId = queue.getItemCount() % SCREEN_OUTLINE_MAXIMUM_LINE_ID + 1;
+		for (const { drawable: drawableIndex, options } of record.drawableOptionsList) {
+			const drawable = drawableList[drawableIndex];
+			const drawOptions = { material: drawable.material, lineId: sharedLineId, ...options, jointMatrices: skinList[drawable.skinIndex].jointMatrixArray };
+			queue.addMesh(drawable.mesh, record.modelMatrix, drawOptions);
+			const blendedMaterial = drawOptions.material.readBlendedPassMaterial();
+			if (blendedMaterial !== null) {
+				queue.addMesh(drawable.mesh, record.modelMatrix, { ...drawOptions, material: blendedMaterial, castsShadow: false, castsCharacterShadow: false });
+			}
+		}
+	}
+
+	//==============================================================================
+	// 한 프레임 그리기. (isOverlay 면 엔진의 2D 위라, 비치는 바탕은 화면을 비우지 않고 얹는다)
+	//==============================================================================
+	#drawTo(outputFramebuffer, outputViewport, isOverlay) {
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		const renderer = this.#renderer;
+		if (renderer === null || this.#isContextLost || webGL2RenderingContext.isContextLost()) {
+			return;
+		}
+		const width = System.Math.max(1, outputViewport[2]);
+		const height = System.Math.max(1, outputViewport[3]);
+		const previousFramebuffer = webGL2RenderingContext.getParameter(webGL2RenderingContext.FRAMEBUFFER_BINDING);
+		const previousViewport = webGL2RenderingContext.getParameter(webGL2RenderingContext.VIEWPORT);
+		this.refreshLayout();
+		this.#refreshPostProcess(width, height);
+		this.#refreshScreenOutline();
+		const cameraSettings = this.#readActiveCamera();
+		this.#applyCamera(cameraSettings !== null ? cameraSettings : EMPTY_RECORD, width / height);
+		this.#refreshShadowMap();
+		this.#refreshShadowAtlas();
+		this.#fillQueue();
+		const queue = this.#queue;
+		const camera = this.#camera;
+		renderer.clearScreenRect();
+		renderer.setFrameTime(this.#elapsedTime);
+		try {
+			if (this.#shadowMap !== null) {
+				queue.drawShadows(renderer, this.#shadowMap);
+			}
+			if (this.#shadowAtlas !== null) {
+				queue.drawLocalShadows(renderer, this.#shadowAtlas);
+			}
+			if (this.#reflectionProbes !== null) {
+				this.#updateReflectionProbes();
+			}
+			const environment = this.#readSection(SceneSection3D.environment);
+			const backgroundColor = isGiven(environment.backgroundColor) ? environment.backgroundColor : [0, 0, 0];
+			const backgroundAlpha = isGiven(environment.backgroundAlpha) ? environment.backgroundAlpha : 1;
+			if (this.#postProcess !== null) {
+				this.#drawWithPostProcess(outputFramebuffer, outputViewport, backgroundColor, backgroundAlpha);
+			}
+			else {
+				this.#drawDirect(outputFramebuffer, outputViewport, backgroundColor, backgroundAlpha, isOverlay);
+			}
+		}
+		finally {
+			webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, previousFramebuffer);
+			webGL2RenderingContext.viewport(previousViewport[0], previousViewport[1], previousViewport[2], previousViewport[3]);
+		}
+	}
+
+	//==============================================================================
+	// 반사 프로브 찍기. (저절로 찍는 것은 씬을 고친 뒤 다시 찍는다, 클립이 움직인 것만으로는 다시 찍지 않는다)
+	//==============================================================================
+	#updateReflectionProbes() {
+		const reflectionProbes = this.#reflectionProbes;
+		if (this.#isProbeDirty) {
+			this.#isProbeDirty = false;
+			for (const probe of reflectionProbes.getProbes()) {
+				if (probe.getOptions().refresh !== ReflectionProbeRefresh.manual) {
+					probe.requestCapture();
+				}
+			}
+		}
+		reflectionProbes.update(this.#renderer, (renderer, view) => this.#queue.drawProbeView(renderer, view));
+	}
+
+	//==============================================================================
+	// 후처리를 거쳐 그리기.
+	//==============================================================================
+	#drawWithPostProcess(outputFramebuffer, outputViewport, backgroundColor, backgroundAlpha) {
+		const renderer = this.#renderer;
+		const postProcess = this.#postProcess;
+		const camera = this.#camera;
+		const isHdr = postProcess.getUseFloatColor();
+		renderer.setHdrOutput(isHdr);
+		if (this.#screenOutline !== null) {
+			this.#screenOutline.setHdrOutput(isHdr);
+		}
+		postProcess.setAlphaOutput(backgroundAlpha < 1, backgroundAlpha);
+		const litArea = this.#readSection(SceneSection3D.postProcess).litArea;
+		if (isGiven(litArea)) {
+			postProcess.setLitArea(isGiven(litArea.center) ? litArea.center : [0, 0, 0], isGiven(litArea.innerRadius) ? litArea.innerRadius : 0, isGiven(litArea.outerRadius) ? litArea.outerRadius : 1, camera.getInverseViewProjectionMatrix());
+		}
+		postProcess.begin(isHdr ? backgroundColor : encodeDisplayColor(backgroundColor, this.#colorSpace));
+		this.#queue.draw(renderer, camera);
+		postProcess.end(outputFramebuffer, outputViewport);
+	}
+
+	//==============================================================================
+	// 화면에 바로 그리기. (후처리를 적지 않은 씬, 바탕을 비우고 LDR 로)
+	//==============================================================================
+	#drawDirect(outputFramebuffer, outputViewport, backgroundColor, backgroundAlpha, isOverlay) {
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		const renderer = this.#renderer;
+		renderer.setHdrOutput(false);
+		if (this.#screenOutline !== null) {
+			this.#screenOutline.setHdrOutput(false);
+		}
+		webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, outputFramebuffer);
+		webGL2RenderingContext.viewport(outputViewport[0], outputViewport[1], outputViewport[2], outputViewport[3]);
+		const isColorCleared = !isOverlay || backgroundAlpha >= 1;
+		const clearMask = (isColorCleared ? webGL2RenderingContext.COLOR_BUFFER_BIT : 0) | (isOverlay ? 0 : webGL2RenderingContext.DEPTH_BUFFER_BIT | webGL2RenderingContext.STENCIL_BUFFER_BIT);
+		if (clearMask !== 0) {
+			const isScissorTestEnabled = webGL2RenderingContext.isEnabled(webGL2RenderingContext.SCISSOR_TEST);
+			const scissorBox = webGL2RenderingContext.getParameter(webGL2RenderingContext.SCISSOR_BOX);
+			// 바깥에서 건 가위(2D 자르기)가 있으면 겹친 자리만 비운다.
+			const left = isScissorTestEnabled ? System.Math.max(scissorBox[0], outputViewport[0]) : outputViewport[0];
+			const bottom = isScissorTestEnabled ? System.Math.max(scissorBox[1], outputViewport[1]) : outputViewport[1];
+			const right = isScissorTestEnabled ? System.Math.min(scissorBox[0] + scissorBox[2], outputViewport[0] + outputViewport[2]) : outputViewport[0] + outputViewport[2];
+			const top = isScissorTestEnabled ? System.Math.min(scissorBox[1] + scissorBox[3], outputViewport[1] + outputViewport[3]) : outputViewport[1] + outputViewport[3];
+			const color = encodeDisplayColor(backgroundColor, this.#colorSpace);
+			webGL2RenderingContext.enable(webGL2RenderingContext.SCISSOR_TEST);
+			webGL2RenderingContext.scissor(left, bottom, System.Math.max(0, right - left), System.Math.max(0, top - bottom));
+			webGL2RenderingContext.colorMask(true, true, true, true);
+			webGL2RenderingContext.depthMask(true);
+			webGL2RenderingContext.clearColor(color[0] * backgroundAlpha, color[1] * backgroundAlpha, color[2] * backgroundAlpha, backgroundAlpha);
+			webGL2RenderingContext.clear(clearMask);
+			webGL2RenderingContext.scissor(scissorBox[0], scissorBox[1], scissorBox[2], scissorBox[3]);
+			if (!isScissorTestEnabled) {
+				webGL2RenderingContext.disable(webGL2RenderingContext.SCISSOR_TEST);
+			}
+		}
+		this.#queue.draw(renderer, this.#camera);
+	}
+}

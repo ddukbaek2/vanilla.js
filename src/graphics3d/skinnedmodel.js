@@ -678,6 +678,7 @@ export class SkinnedModel extends Object {
 	/** @private @type { SkinnedModelAsset | null } */ #asset; // 나눠 쓰는 자산. (올리기 전이나 destroy 뒤에는 null)
 	/** @private @type { Material[] } */ #instanceMaterialList; // getMaterial 로 갈라진 이 인스턴스의 머티리얼. (destroy 가 지운다)
 	/** @private @type { boolean } */ #isDefaultMaterialDoubleSided = true; // 재질을 주지 않은 메시의 기본 재질이 양면인지. (glTF 를 읽으면 명세의 처음 값대로 거짓)
+	/** @private @type { string | null } */ #colorSpace = null; // 파일의 꼭짓점 색을 담을 색 공간. (loadFromBytes 가 받은 값, null 이면 엔진의 색 공간)
 	/** @private @type { object } */ #modelBounds; // 지금 자세의 모형 전체 경계 구. ({ boundingCenter, boundingRadius }, 드로어블의 공통 길 모형이 모두 같은 객체를 쥔다)
 
 	//==============================================================================
@@ -891,6 +892,7 @@ export class SkinnedModel extends Object {
 	 * @param { WebGL2RenderingContext } webGL2RenderingContext WebGL2 렌더링 컨텍스트.
 	 * @param { ArrayBuffer } arrayBuffer GLB 파일 바이트.
 	 * @param { SkinnedModelRenderer | null } [skinnedModelRenderer] 셰이더 프로그램을 빌려 올 렌더러. (기본 null 이면 렌더러 없이 읽는다)
+	 * @param { string } [colorSpace] 파일의 꼭짓점 색을 담을 색 공간. (ColorSpace, 그릴 ToonRenderer 의 getColorSpace 와 같은 값, 기본은 엔진의 색 공간)
 	 * @returns { Promise<SkinnedModel> } GL 리소스까지 올린 모델. (GLB 가 아니면 오류를 던진다)
 	 * @example <caption>이미 받은 바이트로 모델 짓기</caption>
 	 * import { SkinnedModel } from "./build/vanilla.js";
@@ -904,8 +906,9 @@ export class SkinnedModel extends Object {
 	 * console.log(drawableList.length);
 	 * skinnedModel.destroy();
 	 */
-	static async loadFromBytes(webGL2RenderingContext, arrayBuffer, skinnedModelRenderer = null) {
+	static async loadFromBytes(webGL2RenderingContext, arrayBuffer, skinnedModelRenderer = null, colorSpace = readEngineColorSpace()) {
 		const model = new SkinnedModel(webGL2RenderingContext, readRendererShaderProgram(skinnedModelRenderer));
+		model.#colorSpace = colorSpace;
 		await model.parseBinary(arrayBuffer);
 		return model;
 	}
@@ -1653,7 +1656,7 @@ export class SkinnedModel extends Object {
 			webGL2RenderingContext.bindVertexArray(vertexArray);
 			const vertexBufferList = [];
 			const vertexColors = readVertexColors(meshDescription);
-			const colorData = vertexColors !== null ? encodeVertexColors(vertexColors, readEngineColorSpace()) : null;
+			const colorData = vertexColors !== null ? encodeVertexColors(vertexColors, this.#colorSpace !== null ? this.#colorSpace : readEngineColorSpace()) : null;
 			for (const dataArray of [meshDescription.positions, normals, uvData, meshDescription.joints, meshDescription.weights, colorData]) {
 				if (dataArray === null) {
 					continue;
@@ -2306,6 +2309,42 @@ export class SkinnedModel extends Object {
 		this.#currentTime = 0;
 		this.#fadeDuration = fadeDuration;
 		this.#fadeElapsed = 0;
+	}
+
+	//==============================================================================
+	// 돌리는 클립의 시각 설정. (유니티 AnimationState.time, 다음 update 가 여기서부터 나아간다)
+	// - 자세는 update 가 셈한다. 멈춘 자세 하나를 보려면 이것을 부른 뒤 update(0) 을 부른다. 크로스페이드 중이면 앞 클립을 놓고 이 클립의 자세만 남긴다.
+	//==============================================================================
+	/**
+	 * @param { number } time 클립 시각. (초, 클립 길이를 넘으면 되감아 읽는다)
+	 * @example <caption>걷는 클립의 0.4 초 자세로 멈추기</caption>
+	 * import { SkinnedModel } from "./build/vanilla.js";
+	 *
+	 * const response = await fetch("examples/ancientmountain/assets/fox.glb");
+	 * const arrayBuffer = await response.arrayBuffer();
+	 * const glbChunks = SkinnedModel.readGlbChunks(arrayBuffer);
+	 * const skinnedModel = SkinnedModel.createWithoutShaderProgram();
+	 * skinnedModel.interpretContent(glbChunks.json, glbChunks.binaryBuffer);
+	 * skinnedModel.playAnimation("Walk", 0);
+	 * skinnedModel.setAnimationTime(0.4);
+	 * skinnedModel.update(0);
+	 * if (skinnedModel.getAnimationTime() !== 0.4) {
+	 * 	throw new Error("unexpected time");
+	 * }
+	 */
+	setAnimationTime(time) {
+		this.#currentTime = time;
+		this.#previousAnimation = null;
+	}
+
+	//==============================================================================
+	// 돌리는 클립의 시각 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 클립 시각. (초, 되감지 않고 이어진 값, 클립이 없으면 0)
+	 */
+	getAnimationTime() {
+		return this.#currentTime;
 	}
 
 	//==============================================================================

@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scene 3D</title>
+<link rel="icon" href="../assets/favicon.svg">
+<style>
+html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #000000; }
+#mainCanvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block; }
+</style>
+</head>
+<body>
+<canvas id="mainCanvas"></canvas>
+<script type="module">
+"use strict";
+const System = globalThis;
+
+//==============================================================================
+// 3D 씬 파일 예제. (Scene3D 로 camp.scene3d.json 을 읽어 노드 사각형에 띄운다, 러스트 예제 scene3d 와 같은 장면)
+// - 카메라 셋, 빛, 하늘, 그림자, 툰 빛 반응, 후처리, 바깥선, 재질, 물체는 모두 씬 파일에 있다. 이 코드는 읽어서 붙이고 고치기만 한다.
+// - 화면 가득한 노드의 ToonView3D 에 붙였다. (Scene3D.attachToView) 이름표는 뷰의 카메라(projectToView)로 물체의 머리 위에 얹은 2D 다.
+// - 화면을 누르면 씬 파일의 다음 카메라로 바꾼다. (main, fox 는 여우에 저절로 맞춤, top 은 직교) 6 초마다 낮과 저녁을 오간다. (setSettings 로 해와 하늘과 등불을 고친다)
+// - 같은 씬 파일을 씬 뷰어 도구로도 연다. tools/sceneviewer/sceneviewer.html?scene=../../examples/scene3d/camp.scene3d.json
+// - 화면 저장: ?capture=60 (러스트 VANILLA_CAPTURE_FRAMES=60)
+//==============================================================================
+import { Engine, EngineConfiguration, Pivot, Rect, Scene, Scene3D, SceneSection3D, Text, TextAlign, ToonView3D, Vector2, WorldNode } from "../../import.js";
+
+//==============================================================================
+// 전역 상수 목록.
+//==============================================================================
+const VIEW_WIDTH = 1280;
+const VIEW_HEIGHT = 720;
+const SCENE_FILE_PATH = "camp.scene3d.json";
+const DAY_SECONDS = 6; // 낮과 저녁이 바뀌는 사이.
+const LABEL_OBJECT_LIST = [["fox", "FOX (GLB)"], ["tentRoof", "TOON"], ["kettle", "LIT"], ["lantern", "UNLIT"]];
+
+// 저녁의 값. (준 칸만 고치고 나머지는 씬 파일의 값 그대로다)
+const EVENING_LIGHT = {
+	sunDirection: [-0.9, -0.16, -0.4], sunColor: [0.62, 0.32, 0.2], skyColor: [0.16, 0.15, 0.28], groundColor: [0.1, 0.08, 0.1],
+	pointLights: [{ position: [-0.35, 1, 0.35], color: [1, 0.62, 0.28], intensity: 2.6, range: 5, castsShadow: true }],
+};
+const EVENING_SKY = { zenithColor: [0.05, 0.07, 0.2], horizonColor: [0.32, 0.26, 0.4], groundColor: [0.12, 0.12, 0.16] };
+
+//==============================================================================
+// 글 노드.
+//==============================================================================
+function createText(parentNode, position, textValue, fontSize, colorText, textAlign) {
+	const node = new WorldNode();
+	parentNode.addChild(node);
+	node.setPivot(Pivot.middleCenter);
+	node.setLocalPosition(position);
+	node.setContentSize(Vector2.create(900, fontSize * 1.4));
+	const text = node.addComponent(Text);
+	text.setText(textValue);
+	text.setFontSize(fontSize);
+	text.setTextColor(colorText);
+	text.setTextAlign(textAlign);
+	return node;
+}
+
+//==============================================================================
+// 3D 씬을 띄우는 씬.
+//==============================================================================
+class CampScene extends Scene {
+	/** @private @type { Scene3D | null } */ #campScene = null;
+	/** @private @type { ToonView3D | null } */ #view = null;
+	/** @private @type { Array<object> } */ #labelList = []; // { object, node }
+	/** @private @type { object | null } */ #dayLight = null; // 씬 파일에 적힌 낮의 빛.
+	/** @private @type { object | null } */ #daySky = null;
+	/** @private @type { boolean } */ #isEvening = false;
+	/** @private @type { number } */ #elapsedSeconds = 0;
+
+	//==============================================================================
+	// 읽기. (씬 파일과 모형과 텍스처)
+	//==============================================================================
+	async load(engine) {
+		await super.load(engine);
+		this.#campScene = await Scene3D.loadFromUrl(engine.getGraphic().getWebGL2RenderingContext(), SCENE_FILE_PATH);
+		this.#dayLight = this.#campScene.getSettings(SceneSection3D.light);
+		this.#daySky = this.#campScene.getSettings(SceneSection3D.environment).sky;
+	}
+
+	//==============================================================================
+	// 초기화. (3D 노드, 이름표, 제목)
+	//==============================================================================
+	initialize(engine) {
+		super.initialize(engine);
+		const root = this.getRoot();
+		const viewNode = new WorldNode();
+		root.addChild(viewNode);
+		viewNode.setPivot(Pivot.topLeft);
+		viewNode.setContentSizeXY(VIEW_WIDTH, VIEW_HEIGHT);
+		this.#view = viewNode.addComponent(ToonView3D);
+		this.#campScene.attachToView(this.#view);
+		for (const [objectName, labelText] of LABEL_OBJECT_LIST) {
+			this.#labelList.push({ object: this.#campScene.findObject(objectName), node: createText(root, Vector2.create(0, 0), labelText, 18, "#ffffff", TextAlign.center) });
+		}
+		createText(root, Vector2.create(VIEW_WIDTH / 2, 44), "SCENE 3D", 34, "#ffffff", TextAlign.center);
+		createText(root, Vector2.create(VIEW_WIDTH / 2, 76), "camp.scene3d.json, click to switch cameras", 17, "#ffffff", TextAlign.center);
+		createText(root, Vector2.create(VIEW_WIDTH / 2, VIEW_HEIGHT - 28), "VANILLAPUNCH.COM", 17, "#ffffff", TextAlign.center);
+		System.addEventListener("pointerdown", () => {
+			const nameList = this.#campScene.getCameraNameList();
+			this.#campScene.setActiveCamera(nameList[(nameList.indexOf(this.#campScene.getActiveCameraName()) + 1) % nameList.length]);
+		});
+	}
+
+	//==============================================================================
+	// 낮과 저녁 바꾸기.
+	//==============================================================================
+	#setEvening(isEvening) {
+		this.#isEvening = isEvening;
+		const campScene = this.#campScene;
+		campScene.setSettings(SceneSection3D.light, isEvening ? EVENING_LIGHT : { ...this.#dayLight, pointLights: null });
+		campScene.setSettings(SceneSection3D.environment, { sky: isEvening ? EVENING_SKY : this.#daySky });
+	}
+
+	//==============================================================================
+	// 갱신. (3D 씬의 시간을 보내고, 이름표를 물체의 머리 위에 놓는다)
+	//==============================================================================
+	tick(timeDelta) {
+		super.tick(timeDelta);
+		this.#elapsedSeconds += timeDelta;
+		const isEvening = System.Math.floor(this.#elapsedSeconds / DAY_SECONDS) % 2 === 1;
+		if (isEvening !== this.#isEvening) {
+			this.#setEvening(isEvening);
+		}
+		this.#campScene.update(timeDelta);
+		const viewRect = Rect.create(0, 0, VIEW_WIDTH, VIEW_HEIGHT);
+		for (const { object, node } of this.#labelList) {
+			const { minimum, maximum } = object.getBounds();
+			const point = this.#view.getCamera().projectToView((minimum[0] + maximum[0]) * 0.5, maximum[1] + 0.12, (minimum[2] + maximum[2]) * 0.5, viewRect);
+			node.setLocalPosition(Vector2.create(point.x, point.y));
+		}
+	}
+}
+
+//==============================================================================
+// 시작.
+//==============================================================================
+const engineConfiguration = new EngineConfiguration();
+engineConfiguration.title = "3D 씬 파일 (바닐라엔진)";
+engineConfiguration.canvasId = "mainCanvas";
+engineConfiguration.referenceResolutionSize = Vector2.create(VIEW_WIDTH, VIEW_HEIGHT);
+engineConfiguration.autoResizeOnWindowResize = true;
+const engine = new Engine(engineConfiguration);
+engine.run(new CampScene());
+</script>
+</body>
+</html>

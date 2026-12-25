@@ -29,7 +29,8 @@ src/graphics3d/            # 3D (WebGL2): FbxLoader, SkinnedModel, LitMaterial, 
                            #     ShadowMap, RenderTarget, BloomEffect, MultiLevelBloomEffect,
                            #     AmbientOcclusionEffect, SubsurfaceScatteringEffect (FullscreenPass 는 core),
                            #     LightEnvironment, EnvironmentMap(HdrImage, SphericalHarmonics, ProceduralSky, cubemapfilter, skyrenderer),
-                           #     ReflectionProbeGroup, LightProbeGroup(probecapture), Lightmap 과 LightmapBake(구운 빛), LightBakeScene(굽는 도구에 줄 자료)
+                           #     ReflectionProbeGroup, LightProbeGroup(probecapture), Lightmap 과 LightmapBake(구운 빛), LightBakeScene(굽는 도구에 줄 자료),
+                           #     Scene3D(씬 파일 .scene3d.json, scene3ddocument, scene3dsettings, scene3dbounds)
 src/graphics3d/toon/       # 툰 3D: MeshBuilder, glbmeshreader, ToonRenderer, ToonLightSet, ToonMaterial,
                            #     ToonDrawQueue, ToonScreenOutline, ToonVfx, ToonPostProcess, ToonView3D
 src/experimental/          # 0.4.0 뒤 기능의 초안 (import.js 와 묶음에 들지 않고 experimental.js 를 직접 불러온다, API 가 바뀔 수 있다)
@@ -353,6 +354,47 @@ rim        = 색 x mix(0.5 를 가른 pow(1 - N.V, 거듭제곱), 그대로, 부
 - 선의 판과 씨앗은 늘 그리는 영역 해상도다. setResolutionScale 은 점프 플러딩 판만 줄이고(모으기 패스로 칸마다 가장 가까운 온 해상도 씨앗을 모음), 씨앗 자리를 그리는 영역 화소 좌표로 넓혀 거리를 그리는 영역에서 재므로 줄여도 계단과 점선이 없다.
 - 선의 판은 몸과 같은 화소에 그린다. 기본 프로그램 하나에 모프, 디졸브, 양면, 알파 시험의 갈래를 쓰는 그리기만 그 갈래를 더한 프로그램으로 그린다. 양면 재질의 뒷면은 노멀을 보이는 쪽으로 뒤집어 담고, 알파 문턱으로 뚫린 구멍은 여기서도 뚫린다. 스킨 모형의 뼈 행렬은 렌더러의 모형마다 버퍼를 같이 쓴다.
 - 그리기 줄(ToonDrawQueue.setScreenOutline)에 맡기면 선의 판은 몸 앞에, 섞기는 바깥선 껍데기 뒤 afterOutline 앞에 한다. 모형마다 hasScreenOutline, hasCreaseLine.
+
+### 6-5. 3D 씬 파일 (Scene3D)
+
+씬 파일(`.scene3d.json`) 하나와 모형 파일이면 어느 도구에서 열어도 같은 화면이다. 유니티의 씬 파일, 언리얼의 레벨 자리다. 2D 와 UI 의 씬은 UIDocument 의 `.scene.json` 이 따로 맡는다.
+
+```
+Scene3D (scene3d.js) ── 문서(JSON)를 쥐고 엔진 객체를 문서대로 조립한다. 새 렌더러가 아니다
+├── scene3ddocument.js ── 꼴의 표, 살피기, 글 쓰기, 상대 경로 (GL 없음)
+├── scene3dsettings.js ── 씬 파일의 값을 엔진 객체에 거는 자리 (처음 값은 갓 지은 엔진 객체에서 읽는다)
+├── scene3dbounds.js ── 경계 상자와 저절로 맞추기 (GL 없음)
+├── ToonRenderer, DrawQueue3D, Camera3D, ShadowMap, ShadowAtlas, EnvironmentMap, PostProcessStack, ScreenOutline, LightmapBake, LightProbeGroup, ReflectionProbeGroup
+└── SceneObject3D ── 물체의 손잡이 (모형은 SkinnedModel 인스턴스, 기본 도형은 MeshBuilder)
+```
+
+- **문서가 하나뿐인 원본이다.** 고치는 함수(setSettings, setCameraSettings, setMaterialSettings, SceneObject3D.setSettings)는 문서를 고치고 엔진 객체를 문서에 맞춘다. 그래서 toJsonText 가 곧 지금 상태다. 엔진 객체를 바로 고친 것은 담기지 않는다.
+- 칸 이름은 엔진 세터의 이름에서 set 을 뗀 것이고, 인자가 여럿인 세터는 객체로 묶는다. (setBloom → `bloom: { isEnabled, strength, ... }`) 적지 않은 칸은 엔진의 처음 값, null 은 적지 않은 것과 같다.
+- 모르는 칸은 살피지 않고 읽은 차례 그대로 들고 있다가 저장한다. 아는 칸의 꼴이 틀리면 자리(`objects[2].position`)를 적어 던진다. PostProcessStack, ScreenOutline, ToonLightResponse, LightEnvironment, ShadowMap, 재질에 세터를 더하면 표에도 더한다. (tests/graphics3d/scene3ddocument.test.mjs 가 짝을 본다)
+- 저장은 읽은 칸의 차례를 지키고, 탭 들여쓰기에 수와 글만 든 배열은 한 줄이다. 고친 줄만 달라지고, 같은 문서면 바이트까지 같다.
+- 파일을 읽는 고침은 부른 차례대로 하나씩 한다. 읽지 못하면 문서와 화면을 앞의 값으로 두고 거절한다. 읽는 사이 지우거나 컨텍스트를 잃으면 지은 것을 놓고 조용히 그만둔다.
+- 컨텍스트를 잃으면 GPU 자원을 모두 놓고, 되살아나면 문서와 파일로 다시 짓는다.
+
+| 맨 위 칸 | 담는 것 |
+|---|---|
+| `kind`, `version`, `name`, `colorSpace` | `"scene3d"`, `1`, 이름, `"gamma"` 나 `"linear"`(적지 않으면 gamma, 엔진의 색 공간과 다르면 한 번 알린다) |
+| `cameras[]`, `activeCamera` | name, isOrthographic, fieldOfView(세로, 라디안), orthographicHeight, nearDistance, farDistance, eyePosition, targetPosition, upDirection, fit { object, margin } |
+| `light` | sunDirection(빛이 나아가는 쪽), sunColor, skyColor, groundColor, fillDirection, fillColor, pointLights[](direction 을 주면 스포트라이트), pointLightLimit, isEnergyNormalized, sunBakeMode, fillBakeMode, isLightmapDirectional, isLightmapBicubic |
+| `environment` | file(.hdr 이나 정거 원통 그림)이나 faceFiles[6] 이나 sky { zenithColor, horizonColor, groundColor, sunsetColor, sun, sunDirection }, reflectionResolution, rotation, exposure, reflectionIntensity, indirectMode, isReflectionEnabled, isSkyVisible, skyBlur, backgroundColor(선형), backgroundAlpha, 반사 프로브의 섞기와 상자 투영과 해상도 |
+| `fog` | color, startDistance, endDistance (셋 다 적는다) |
+| `shadow` | resolution, filter, strength, depthBias, normalBias, lightAngularRadius, characterResolution, updateMode, updateInterval, focusStep, 덮는 자리 focusPosition, extent, nearDistance, farDistance(extent 를 적지 않으면 드리우는 물체에 저절로 맞춘다, 여유는 margin), 점광 그림자 atlas |
+| `toon` | shade, bandCount, bandRamp, shadeRamp, rampTexture, specular, specularRamp, rimLight, shadeRimLight, rimShade, backlight, lightColorUsage, isLightIntensityLimited, isEnvironmentDiffuse, isLightProbeDiffuse, isLightmapDiffuse, 툰 바깥선 껍데기의 색과 거리 |
+| `postProcess` | PostProcessStack 의 생성 옵션(sampleCount, useFloatColor, depthBits, useStencil)과 모든 설정(exposure, toneMapping, whitePoint, bloom, glare, brightness, litArea, colorGrade, vignetteStrength, colorLookup, fxaa, ambientOcclusion, capsuleOcclusion, depthRim, subsurfaceScattering, screenReflection, resolutionScale) |
+| `screenOutline`, `hairShadow` | 화면 바깥선(color, lineColors, width, unit, crease, focusDistance, depthThreshold, depthMargin, resolutionScale), 앞머리 그림자 |
+| `lightmap`, `lightProbes`, `reflectionProbes[]` | 구운 lightmap.json, 프로브 자료의 경로, 반사 프로브(faceFiles 를 주면 그 그림, 아니면 장면을 찍는다). 굽을 때의 모형 이름은 모형 파일의 경로나 기본 도형의 물체 이름이고, 물체 이름은 lightmapName 이나 name 이다 |
+| `materials[]` | name, type(lit, toon, unlit, skin), isMaterialFollowed, 재질 상태(MaterialBase), 그 재질의 값과 텍스처(경로나 { file, isRepeated, isMipmapped, isFiltered, anisotropy }). 툰의 값은 그리기 꼴의 이름이다 |
+| `objects[]` | name, parent, position, rotation(쿼터니언 [x, y, z, w]), scale, isVisible, isSlot, model 이나 mesh { type, ... }, fit { size, axis }, material, drawableMaterials[], animation { clip, time, timeScale, isPlaying }, morphWeights, lightmapName, drawOptions |
+
+- 적지 않은 구역은 쓰지 않는다. (postProcess, screenOutline, shadow, fog, 환경의 sky 와 file) 빈 객체를 적으면 엔진의 처음 값으로 켜고, isEnabled false 면 값을 둔 채 끈다.
+- 빈 자리(isSlot)의 `fit` 은 모형의 기본 자세를 size 로 맞춰 바닥 가운데를 물체의 자리에 놓는다. 카메라의 `fit` 은 보는 쪽을 두고 거리와 보는 곳을 물체에 맞춘다. 둘과 그림자의 덮는 자리는 기본 자세와 클립 전체의 경계로 셈해, 돌리는 동안 흔들리지 않고 저장했다 다시 읽어도 같다.
+- glTF 2.0 과 같은 뜻: 좌표축, 쿼터니언, 라디안, 선형 색, 세로 시야각(yfov), 스포트라이트의 안팎 각과 창, Lit 재질의 인자. 다른 것: 이름이 겹치지 않아야 한다(부모와 재질을 이름으로 가리킨다), 카메라와 빛은 노드에 붙지 않는 월드 값이다, 바탕색의 알파는 opacity 다, orthographicHeight 는 ymag 의 두 배다, 빛의 세기는 칸델라가 아니라 엔진의 배다(isEnergyNormalized 면 칸델라와 같은 셈).
+- 엔진 씬 안에서는 `attachToView(ToonView3D)`, 캔버스 하나면 `draw()`. 엔진이 있으면 파일에 적지 않은 품질 항목은 엔진의 품질 단계를 따른다.
+- 도구: tools/sceneviewer (씬 뷰어, 기본 씬 셋). 예제: examples/scene3d.
 
 ---
 

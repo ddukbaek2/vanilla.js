@@ -46874,6 +46874,7 @@ var SkinnedModel = class _SkinnedModel extends Object2 {
   #asset;
   #instanceMaterialList;
   #isDefaultMaterialDoubleSided = true;
+  #colorSpace = null;
   #modelBounds;
   constructor(webGL2RenderingContext, shaderProgram) {
     super();
@@ -46966,8 +46967,9 @@ var SkinnedModel = class _SkinnedModel extends Object2 {
   getAsset() {
     return this.#asset;
   }
-  static async loadFromBytes(webGL2RenderingContext, arrayBuffer, skinnedModelRenderer = null) {
+  static async loadFromBytes(webGL2RenderingContext, arrayBuffer, skinnedModelRenderer = null, colorSpace = readEngineColorSpace()) {
     const model = new _SkinnedModel(webGL2RenderingContext, readRendererShaderProgram(skinnedModelRenderer));
+    model.#colorSpace = colorSpace;
     await model.parseBinary(arrayBuffer);
     return model;
   }
@@ -47446,7 +47448,7 @@ var SkinnedModel = class _SkinnedModel extends Object2 {
       webGL2RenderingContext.bindVertexArray(vertexArray);
       const vertexBufferList = [];
       const vertexColors = readVertexColors(meshDescription);
-      const colorData = vertexColors !== null ? encodeVertexColors(vertexColors, readEngineColorSpace()) : null;
+      const colorData = vertexColors !== null ? encodeVertexColors(vertexColors, this.#colorSpace !== null ? this.#colorSpace : readEngineColorSpace()) : null;
       for (const dataArray of [meshDescription.positions, normals, uvData, meshDescription.joints, meshDescription.weights, colorData]) {
         if (dataArray === null) {
           continue;
@@ -47795,6 +47797,13 @@ var SkinnedModel = class _SkinnedModel extends Object2 {
     this.#currentTime = 0;
     this.#fadeDuration = fadeDuration;
     this.#fadeElapsed = 0;
+  }
+  setAnimationTime(time) {
+    this.#currentTime = time;
+    this.#previousAnimation = null;
+  }
+  getAnimationTime() {
+    return this.#currentTime;
   }
   sampleAnimation(animation, time, blendWeight) {
     const nodeList = this.getNodeList();
@@ -52244,9 +52253,9 @@ function readShaderTokens(source) {
     }
     const start = index;
     if (isNameCharacter(character) || character === "." && source[index + 1] >= "0" && source[index + 1] <= "9") {
-      const isNumber = character === "." || character >= "0" && character <= "9";
+      const isNumber2 = character === "." || character >= "0" && character <= "9";
       ++index;
-      while (index < source.length && (isNameCharacter(source[index]) || isNumber && source[index] === ".")) {
+      while (index < source.length && (isNameCharacter(source[index]) || isNumber2 && source[index] === ".")) {
         ++index;
       }
     } else if (character === " " || character === "	" || character === "\n" || character === "\r") {
@@ -66198,7 +66207,7 @@ var Animator = class extends Object2 {
     if (parameter === void 0) {
       return false;
     }
-    const isNumber = parameter.type === "float" || parameter.type === "int";
+    const isNumber2 = parameter.type === "float" || parameter.type === "int";
     switch (condition.mode) {
       case AnimationConditionMode.if: {
         return (parameter.type === "bool" || parameter.type === "trigger") && parameter.value === true;
@@ -66207,16 +66216,16 @@ var Animator = class extends Object2 {
         return parameter.type === "bool" && parameter.value === false;
       }
       case AnimationConditionMode.greater: {
-        return isNumber && parameter.value > condition.threshold;
+        return isNumber2 && parameter.value > condition.threshold;
       }
       case AnimationConditionMode.less: {
-        return isNumber && parameter.value < condition.threshold;
+        return isNumber2 && parameter.value < condition.threshold;
       }
       case AnimationConditionMode.equals: {
-        return isNumber && parameter.value === condition.threshold;
+        return isNumber2 && parameter.value === condition.threshold;
       }
       case AnimationConditionMode.notEqual: {
-        return isNumber && parameter.value !== condition.threshold;
+        return isNumber2 && parameter.value !== condition.threshold;
       }
       default: {
         return false;
@@ -83773,7 +83782,2900 @@ var DrawQueue3D = class {
   }
 };
 var System199 = globalThis;
-var GraphicsQuality = System199.Object.freeze({ auto: "auto", high: "high", low: "low" });
+function readPositionBounds(positions) {
+  if (positions.length < 3) {
+    return null;
+  }
+  const minimum = [System199.Infinity, System199.Infinity, System199.Infinity];
+  const maximum = [-System199.Infinity, -System199.Infinity, -System199.Infinity];
+  for (let index = 0; index < positions.length; index += 3) {
+    for (let axis = 0; axis < 3; ++axis) {
+      const value = positions[index + axis];
+      minimum[axis] = System199.Math.min(minimum[axis], value);
+      maximum[axis] = System199.Math.max(maximum[axis], value);
+    }
+  }
+  return { minimum, maximum };
+}
+__name(readPositionBounds, "readPositionBounds");
+function uniteBounds(bounds, other) {
+  if (bounds === null) {
+    return other;
+  }
+  if (other === null) {
+    return bounds;
+  }
+  return { minimum: bounds.minimum.map((value, axis) => System199.Math.min(value, other.minimum[axis])), maximum: bounds.maximum.map((value, axis) => System199.Math.max(value, other.maximum[axis])) };
+}
+__name(uniteBounds, "uniteBounds");
+function readBoundsCenter(bounds) {
+  return bounds.minimum.map((value, axis) => (value + bounds.maximum[axis]) * 0.5);
+}
+__name(readBoundsCenter, "readBoundsCenter");
+function readBoundsRadius(bounds) {
+  return System199.Math.hypot(...bounds.maximum.map((value, axis) => (value - bounds.minimum[axis]) * 0.5));
+}
+__name(readBoundsRadius, "readBoundsRadius");
+function readBoundsCorners(bounds) {
+  const cornerList = [];
+  for (let index = 0; index < 8; ++index) {
+    cornerList.push([0, 1, 2].map((axis) => (index >> axis & 1) === 0 ? bounds.minimum[axis] : bounds.maximum[axis]));
+  }
+  return cornerList;
+}
+__name(readBoundsCorners, "readBoundsCorners");
+function transformBounds(bounds, matrix) {
+  if (bounds === null) {
+    return null;
+  }
+  return readPositionBounds(readBoundsCorners(bounds).flatMap((corner) => {
+    const point = matrix.transformPoint(corner[0], corner[1], corner[2]);
+    return [point.x, point.y, point.z];
+  }));
+}
+__name(transformBounds, "transformBounds");
+function readSkinnedBounds(skinnedModel) {
+  const minimum = [System199.Infinity, System199.Infinity, System199.Infinity];
+  const maximum = [-System199.Infinity, -System199.Infinity, -System199.Infinity];
+  const skinList = skinnedModel.getSkinList();
+  for (const drawable of skinnedModel.getDrawableList()) {
+    const { positions, joints, weights } = drawable.meshDescription;
+    const matrices = skinList[drawable.skinIndex].jointMatrixArray;
+    for (let vertexIndex = 0; vertexIndex * 3 < positions.length; ++vertexIndex) {
+      const x = positions[vertexIndex * 3];
+      const y = positions[vertexIndex * 3 + 1];
+      const z = positions[vertexIndex * 3 + 2];
+      let weightSum = 0;
+      let resultX = 0;
+      let resultY = 0;
+      let resultZ = 0;
+      for (let slot = 0; slot < 4; ++slot) {
+        const weight = weights[vertexIndex * 4 + slot];
+        const offset = joints[vertexIndex * 4 + slot] * 16;
+        if (!(weight > 0) || offset + 16 > matrices.length) {
+          continue;
+        }
+        weightSum += weight;
+        resultX += weight * (matrices[offset] * x + matrices[offset + 4] * y + matrices[offset + 8] * z + matrices[offset + 12]);
+        resultY += weight * (matrices[offset + 1] * x + matrices[offset + 5] * y + matrices[offset + 9] * z + matrices[offset + 13]);
+        resultZ += weight * (matrices[offset + 2] * x + matrices[offset + 6] * y + matrices[offset + 10] * z + matrices[offset + 14]);
+      }
+      if (!(weightSum > 0)) {
+        continue;
+      }
+      resultX /= weightSum;
+      resultY /= weightSum;
+      resultZ /= weightSum;
+      minimum[0] = System199.Math.min(minimum[0], resultX);
+      minimum[1] = System199.Math.min(minimum[1], resultY);
+      minimum[2] = System199.Math.min(minimum[2], resultZ);
+      maximum[0] = System199.Math.max(maximum[0], resultX);
+      maximum[1] = System199.Math.max(maximum[1], resultY);
+      maximum[2] = System199.Math.max(maximum[2], resultZ);
+    }
+  }
+  return minimum[0] <= maximum[0] ? { minimum, maximum } : null;
+}
+__name(readSkinnedBounds, "readSkinnedBounds");
+function readFitTransform(bounds, size, axis) {
+  const extents = bounds.maximum.map((value, index) => value - bounds.minimum[index]);
+  const extent = axis === "height" ? extents[1] : System199.Math.max(extents[0], extents[1], extents[2]);
+  const scale = extent > 0 ? size / extent : 1;
+  const center = readBoundsCenter(bounds);
+  return { scale, translation: [-center[0] * scale, -bounds.minimum[1] * scale, -center[2] * scale] };
+}
+__name(readFitTransform, "readFitTransform");
+function readFitView(bounds, view) {
+  const eye = Vector3.from(view.eyePosition);
+  const target = Vector3.from(view.targetPosition);
+  const offset = target.subtract(eye);
+  const eyeDistance = System199.Math.hypot(offset.x, offset.y, offset.z);
+  const forward = eyeDistance > 0 ? [offset.x / eyeDistance, offset.y / eyeDistance, offset.z / eyeDistance] : [0, 0, -1];
+  const right = readNormalizedCross(forward, view.upDirection, [1, 0, 0]);
+  const up = readNormalizedCross(right, forward, [0, 1, 0]);
+  const center = readBoundsCenter(bounds);
+  const radius = readBoundsRadius(bounds);
+  const tangentY = System199.Math.tan(view.fieldOfView * 0.5);
+  const tangentX = tangentY * view.aspectRatio;
+  let distance = 0;
+  let height = 0;
+  for (const corner of readBoundsCorners(bounds)) {
+    const relative = corner.map((value, axis) => value - center[axis]);
+    const horizontal = System199.Math.abs(readDot(relative, right)) * view.margin;
+    const vertical = System199.Math.abs(readDot(relative, up)) * view.margin;
+    const depth = readDot(relative, forward);
+    distance = System199.Math.max(distance, horizontal / tangentX - depth, vertical / tangentY - depth);
+    height = System199.Math.max(height, vertical * 2, horizontal * 2 / view.aspectRatio);
+  }
+  if (view.isOrthographic) {
+    distance = System199.Math.max(eyeDistance, radius * 2);
+  }
+  return { eyePosition: center.map((value, axis) => value - forward[axis] * distance), targetPosition: center, orthographicHeight: view.isOrthographic ? height : 0 };
+}
+__name(readFitView, "readFitView");
+function readDot(vector, other) {
+  return vector[0] * other[0] + vector[1] * other[1] + vector[2] * other[2];
+}
+__name(readDot, "readDot");
+function readNormalizedCross(vector, other, fallback) {
+  const cross = [vector[1] * other[2] - vector[2] * other[1], vector[2] * other[0] - vector[0] * other[2], vector[0] * other[1] - vector[1] * other[0]];
+  const length = System199.Math.hypot(cross[0], cross[1], cross[2]);
+  return length > 1e-6 ? cross.map((value) => value / length) : fallback;
+}
+__name(readNormalizedCross, "readNormalizedCross");
+function readFitShadow(casterBounds, sceneBounds, margin) {
+  const focusPosition = readBoundsCenter(casterBounds);
+  const extent = System199.Math.max(readBoundsRadius(casterBounds) * (1 + margin), 1e-4);
+  const sceneCenter = readBoundsCenter(sceneBounds);
+  const sceneDistance = System199.Math.hypot(sceneCenter[0] - focusPosition[0], sceneCenter[1] - focusPosition[1], sceneCenter[2] - focusPosition[2]);
+  const halfDepth = System199.Math.max(extent, sceneDistance + readBoundsRadius(sceneBounds)) * 1.01;
+  const nearDistance = halfDepth * 0.01;
+  return { focusPosition, extent, nearDistance, farDistance: halfDepth * 2 + nearDistance };
+}
+__name(readFitShadow, "readFitShadow");
+var System200 = globalThis;
+var SCENE3D_KIND = "scene3d";
+var SCENE3D_VERSION = 1;
+var SceneSection3D = System200.Object.freeze({ light: "light", environment: "environment", fog: "fog", shadow: "shadow", toon: "toon", postProcess: "postProcess", screenOutline: "screenOutline", hairShadow: "hairShadow", lightmap: "lightmap", lightProbes: "lightProbes", reflectionProbes: "reflectionProbes" });
+var COLOR_SPACE_LIST = ["gamma", "linear"];
+var BAKE_MODE_LIST = ["realtime", "mixed", "baked"];
+var COMPARE_FUNCTION_LIST2 = ["never", "less", "equal", "lessEqual", "greater", "notEqual", "greaterEqual", "always"];
+var STENCIL_OPERATION_LIST2 = ["keep", "zero", "replace", "increment", "decrement", "invert", "incrementWrap", "decrementWrap"];
+var CULL_MODE_LIST = ["back", "front", "off"];
+var BLEND_MODE_LIST = ["alpha", "premultiplied", "additive"];
+var CAMERA_TABLE = { name: "string", isOrthographic: "boolean", fieldOfView: "number", orthographicHeight: "number", nearDistance: "number", farDistance: "number", eyePosition: "vector3", targetPosition: "vector3", upDirection: "vector3", fit: { table: { object: "string", margin: "number" } } };
+var POINT_LIGHT_TABLE = { position: "vector3", color: "vector3", intensity: "number", range: "number", decay: "number", rangeExponent: "number", wrap: "number", direction: "vector3", innerConeAngle: "number", outerConeAngle: "number", bakeMode: { choice: BAKE_MODE_LIST }, castsShadow: "boolean", shadowNear: "number" };
+var LIGHT_TABLE = { sunDirection: "vector3", sunColor: "vector3", skyColor: "vector3", groundColor: "vector3", fillDirection: "vector3", fillColor: "vector3", pointLights: { list: { table: POINT_LIGHT_TABLE } }, pointLightLimit: "number", isEnergyNormalized: "boolean", sunBakeMode: { choice: BAKE_MODE_LIST }, fillBakeMode: { choice: BAKE_MODE_LIST }, isLightmapDirectional: "boolean", isLightmapBicubic: "boolean" };
+var SKY_TABLE = { sunDirection: "vector3", zenithColor: "vector3", horizonColor: "vector3", groundColor: "vector3", sunsetColor: "vector3", sun: { table: { color: "vector3", radius: "number", brightness: "number", glowStrength: "number" } } };
+var ENVIRONMENT_TABLE = { file: "file", faceFiles: { list: "file" }, sky: { table: SKY_TABLE }, reflectionResolution: "number", rotation: "number", exposure: "number", reflectionIntensity: "number", indirectMode: { choice: ["hemisphere", "sphericalHarmonics"] }, isReflectionEnabled: "boolean", isSkyVisible: "boolean", skyBlur: "number", backgroundColor: "vector3", backgroundAlpha: "number", isReflectionProbeBlending: "boolean", isReflectionProbeBoxProjection: "boolean", reflectionProbeResolution: "number" };
+var FOG_TABLE = { isEnabled: "boolean", color: "vector3", startDistance: "number", endDistance: "number" };
+var SHADOW_TABLE = { isEnabled: "boolean", resolution: "number", characterResolution: "number", filter: { choice: ["hard", "pcf3x3", "pcss16", "pcss32"] }, strength: "number", depthBias: "number", normalBias: "number", lightAngularRadius: "number", focusPosition: "vector3", extent: "number", nearDistance: "number", farDistance: "number", margin: "number", focusStep: "number", updateMode: { choice: ["everyFrame", "onChange", "interval"] }, updateInterval: "number", atlas: { table: { resolution: "number", tileResolution: "number", strength: "number" } } };
+var LIGHT_COLOR_USAGE_TABLE = { base: "amount", shade: "amount", highlight: "amount", rim: "amount", shadeRim: "amount", matcap: "amount", angelRing: "amount", outline: "amount" };
+var TOON_TABLE = { shade: { table: { step: "number", feather: "number", color: "vector3", secondStep: "number", secondFeather: "number", secondColor: "vector3", isHalfLambert: "boolean" } }, bandCount: "number", bandRamp: { table: { thresholds: "numbers", values: "numbers", isHalfLambert: "boolean" } }, shadeRamp: { table: { positions: "numbers", colors: { list: "vector3" }, feathers: "numbers", isHalfLambert: "boolean" } }, rampTexture: { table: { file: "file", isHalfLambert: "boolean", rowCount: "number", hasSpecularRows: "boolean", isFiltered: "boolean" } }, specular: { table: { strength: "number", exponent: "number", feather: "number", color: "vector3" } }, specularRamp: { table: { positions: "numbers", colors: { list: "vector3" }, feathers: "numbers" } }, rimLight: { table: { color: "vector3", power: "number", feather: "number", lightMask: "number" } }, shadeRimLight: { table: { color: "vector3", power: "number" } }, rimShade: { table: { color: "vector3", strength: "number", border: "number", feather: "number", fresnelPower: "number", normalStrength: "number" } }, backlight: { table: { color: "vector3", border: "number", feather: "number", directivity: "number", viewInfluence: "number", receivesShadow: "boolean", isBackfaceDisabled: "boolean" } }, lightColorUsage: { table: LIGHT_COLOR_USAGE_TABLE }, isLightIntensityLimited: "boolean", isEnvironmentDiffuse: "boolean", isLightProbeDiffuse: "boolean", isLightmapDiffuse: "boolean", outlineColor: "vector4", outlineDistanceScale: { table: { referenceDistance: "number", minimumScale: "number", maximumScale: "number" } }, outlineFadeDistance: { table: { nearDistance: "number", farDistance: "number" } } };
+var POST_PROCESS_TABLE = { isEnabled: "boolean", sampleCount: "number", useFloatColor: "boolean", depthBits: "number", useStencil: "boolean", resolutionScale: "number", isMultisampleDiscardedAfterResolve: "boolean", exposure: "number", toneMapping: { choice: ["aces", "neutral", "hable", "reinhard", "linear"] }, whitePoint: "number", bloom: { table: { isEnabled: "boolean", strength: "number", thresholdStart: "number", thresholdEnd: "number", isFloatColor: "boolean", levelCount: "number", threshold: "number", knee: "number", resolutionScale: "number", maximumIterationCount: "number" } }, glare: { table: { isEnabled: "boolean", streakCount: "number", passCount: "number", attenuation: "number", strength: "number", rotation: "number" } }, brightness: "number", litArea: { table: { center: "vector3", innerRadius: "number", outerRadius: "number" } }, colorGrade: { table: { saturation: "number", contrast: "number", toneColor: "vector3", toneAmount: "number", hazeColor: "vector3", hazeAmount: "number" } }, vignetteStrength: "number", colorLookup: { table: { file: "file", strength: "number", isBottomUp: "boolean" } }, fxaa: { table: { isEnabled: "boolean", sharpenStrength: "number" } }, ambientOcclusion: { table: { isEnabled: "boolean", intensity: "number", radius: "number", resolutionScale: "number", directLightingStrength: "number", method: { choice: ["standard", "light"] }, color: "vector3", isMultiBounce: "boolean" } }, capsuleOcclusion: { table: { capsules: { list: { table: { start: "vector3", end: "vector3", radius: "number" } } }, strength: "number", maximumDistance: "number" } }, depthRim: { table: { isEnabled: "boolean", width: "number", threshold: "number", color: "vector3", strength: "number", lightDirectionAmount: "number", lightDirection: "vector3" } }, subsurfaceScattering: { table: { isEnabled: "boolean", scatterWidth: "number", falloffColor: "vector3", strengthColor: "vector3" } }, screenReflection: { table: { isEnabled: "boolean", resolutionScale: "number", maximumSteps: "number", thickness: "number", maximumDistance: "number", quantizeSteps: "number", edgeFade: "number", maximumRoughness: "number" } } };
+var SCREEN_OUTLINE_TABLE = { isEnabled: "boolean", color: "vector4", lineColors: { list: { table: { lineId: "number", color: "vector4" } } }, width: "number", unit: { choice: ["pixel", "world"] }, crease: { table: { angle: "number", width: "number", opacity: "number" } }, focusDistance: "number", depthThreshold: "number", depthMargin: "number", resolutionScale: "number" };
+var HAIR_SHADOW_TABLE = { offset: "number", color: "vector3", strength: "number", softness: "number", resolutionScale: "number", lightDirection: "vector3", path: { choice: ["mesh", "screenSpace"] } };
+var REFLECTION_PROBE_TABLE = { name: "string", position: "vector3", minimum: "vector3", maximum: "vector3", blendDistance: "number", priority: "number", intensity: "number", isBoxProjected: "boolean", projectionMinimum: "vector3", projectionMaximum: "vector3", nearDistance: "number", farDistance: "number", refresh: { choice: ["once", "manual", "continuous"] }, faceFiles: { list: "file" } };
+var STENCIL_TABLE = { reference: "number", compare: { choice: COMPARE_FUNCTION_LIST2 }, passOperation: { choice: STENCIL_OPERATION_LIST2 }, failOperation: { choice: STENCIL_OPERATION_LIST2 }, depthFailOperation: { choice: STENCIL_OPERATION_LIST2 }, readMask: "number", writeMask: "number" };
+var MATERIAL_STATE_TABLE = { renderQueue: "number", blendMode: { choice: BLEND_MODE_LIST }, cullMode: { choice: CULL_MODE_LIST }, depthTest: "boolean", depthWrite: "boolean", depthCompare: { choice: COMPARE_FUNCTION_LIST2 }, stencilState: { table: STENCIL_TABLE }, alphaCutoff: "number", castsShadow: "boolean", receivesShadow: "boolean", receivesIndirect: { choice: ["auto", "hemisphere", "environment", "probe", "lightmap"] }, receivesFog: "boolean" };
+var LIT_MATERIAL_TABLE = { baseColorFactor: "vector3", opacity: "number", metallicFactor: "number", roughnessFactor: "number", emissiveFactor: "vector3", normalScale: "number", shadowExtinction: "number", subsurfaceFactor: "number", baseColorTexture: "texture", normalTexture: "texture", metallicRoughnessTexture: "texture", occlusionTexture: "texture", emissiveTexture: "texture", specularTexture: "texture", opacityTexture: "texture" };
+var SKIN_MATERIAL_TABLE = { ...LIT_MATERIAL_TABLE, shading: { choice: ["skin", "eye", "hair", "occlusion", "fluid", "facialHair"] }, detailTexture: "texture", detailStrength: "number", detailTexelSize: "number", cavityStrength: "number", roughnessRange: "vector2", specularStrength: "number", sheenStrength: "number", subsurfaceAmount: "number", microTexture: "texture", microTiling: "number", microStrength: "number", irisColorTexture: "texture", irisNormalTexture: "texture", eyeParameters: { table: { irisRadius: "number", pupilRadius: "number", irisDepth: "number" } }, eyeClosure: "number", hairTangentTexture: "texture", hairSwayAmplitude: "number", hairSwayFrequency: "number", isHairFringeUsed: "boolean", hairParameters: { table: { specularShift: "vector2", specularPower: "vector2", specularIntensity: "vector3", rootShade: "number" } } };
+var UNLIT_MATERIAL_TABLE = { baseColorFactor: "vector3", opacity: "number", emissiveFactor: "vector3", baseColorTexture: "texture" };
+var COMMON_DRAW_OPTION_TABLE = { castsShadow: "boolean", receivesShadow: "boolean", castsCharacterShadow: "boolean", receivesCharacterShadow: "boolean", shadowExtinction: "number", tintColor: "vector4", tintAmount: "number", alpha: "number", alphaCutoff: "number", isAlphaIgnored: "boolean", blendMode: { choice: BLEND_MODE_LIST }, cullMode: { choice: CULL_MODE_LIST }, renderQueue: "number", depthWrite: "boolean", depthCompare: { choice: COMPARE_FUNCTION_LIST2 }, stencilState: { table: STENCIL_TABLE }, isDepthPrepassed: "boolean", isCulled: "boolean", isDrawnAfterPostProcess: "boolean", lineId: "number", hasOutline: "boolean", hasScreenOutline: "boolean", hasCreaseLine: "boolean", depthRimStrength: "number", screenReflection: "number", isHairShadowCaster: "boolean", receivesHairShadow: "boolean", uvTransform: "vector4", normalScale: "number", boxProjectionScale: "number", colorScale: "number", glowScale: "number", emissiveColor: "vector3", emissiveIntensity: "number", softEdge: "number", shadeOffset: "number", specularScale: "number", rimScale: "number", dissolveMode: { choice: ["none", "mask", "uv", "position"] }, dissolveAmount: "number", dissolveFeather: "number", dissolveOrigin: "vector3", dissolveDirection: "vector3", dissolveNoiseStrength: "number", dissolveNoiseScale: "number", dissolveEdgeWidth: "number", dissolveColor: "vector3", dissolveEmission: "number", isFakeShadow: "boolean", fakeShadowDirection: "vector3", fakeShadowOffset: "number", fakeShadowColor: "vector3" };
+var TOON_MATERIAL_TABLE = { ...COMMON_DRAW_OPTION_TABLE, baseColorTexture: "texture", emissiveTexture: "texture", normalTexture: "texture", maskTexture: "texture", controlTexture: "texture", decalTexture: "texture", decalColor: "numbers", decalEmission: "number", decalUvTransform: "vector4", minimumBrightness: "number", maximumBrightness: "number", shadeGradeStrength: "number", shadeColorTexture: "texture", shadeColorBlend: { choice: ["multiply", "replace"] }, faceShadowTexture: "texture", faceForward: "vector3", faceRight: "vector3", faceShadowSoftness: "number", hairHighlightStrength: "number", hairHighlightColor: "vector3", hairHighlightExponent: "number", hairHighlightShift: "number", hairHighlightFeather: "number", hairHighlightSecondaryStrength: "number", hairHighlightSecondaryColor: "vector3", hairHighlightSecondaryExponent: "number", hairHighlightSecondaryShift: "number", hairTangentAxis: { choice: ["u", "v"] }, hairShiftTexture: "texture", hairShiftScale: "number", rampRow: "number", rampRowFromControl: "boolean", specularRampOffsetStrength: "number", vertexShadeOffsetChannel: { choice: ["x", "y", "z", "w"] }, vertexShadeOffsetScale: "number", vertexDiffuseChannel: { choice: ["x", "y", "z", "w"] }, vertexDiffuseStrength: "number", sunDirectionOverride: "vector3", sunDirectionSpace: { choice: ["object", "view", "world"] }, sunDirectionBlend: { choice: ["replace", "add"] }, matcapTexture: "texture", matcapStrength: "number", matcapBlend: { choice: ["multiply", "add"] }, matcapBlur: "number", matcapUvScale: "number", matcapUvRotation: "number", isMatcapRollStabilized: "boolean", isMatcapMaskInverted: "boolean", matcapNormalTexture: "texture", matcapNormalScale: "number", matcapNormalUvTransform: "vector4", angelRingTexture: "texture", angelRingColor: "vector3", angelRingOffsetU: "number", angelRingOffsetV: "number", isAngelRingAlpha: "boolean", hatchingTexture: "texture", hatchingScale: "number", hatchingStrength: "number", hatchingLevels: "numbers", parallaxScale: "number", parallaxOffset: "number", isParallaxHeightFromControl: "boolean", emissionScroll: "vector2", emissionRotationSpeed: "number", isEmissionPingPong: "boolean", emissionColorShift: "vector3", emissionColorShiftSpeed: "number", emissionViewShift: "vector3", emissionViewShiftAmount: "number", outlineColor: "vector4", outlineWidthScale: "number", outlineOffsetZ: "number", outlineVertexDepthScale: "number", outlineWidthTexture: "texture", outlineColorTexture: "texture", outlineBaseColorBlend: "number", outlineBaseColorMode: { choice: ["multiply", "replace"] }, outlineBaseColorScale: "number" };
+var DATA_TEXTURE_NAME_SET = new System200.Set(["normalTexture", "metallicRoughnessTexture", "occlusionTexture", "opacityTexture", "specularTexture", "detailTexture", "microTexture", "irisNormalTexture", "hairTangentTexture", "maskTexture", "controlTexture", "faceShadowTexture", "hairShiftTexture", "matcapNormalTexture", "hatchingTexture", "outlineWidthTexture"]);
+var MATERIAL_TYPE_LIST = System200.Object.freeze(["lit", "toon", "unlit", "skin"]);
+var MATERIAL_TABLE_BY_TYPE = System200.Object.freeze({ lit: LIT_MATERIAL_TABLE, toon: TOON_MATERIAL_TABLE, unlit: UNLIT_MATERIAL_TABLE, skin: SKIN_MATERIAL_TABLE });
+var MATERIAL_HEAD_TABLE = { name: "string", type: { choice: MATERIAL_TYPE_LIST }, isMaterialFollowed: "boolean" };
+var MESH_PARAMETER_TABLE = System200.Object.freeze({ box: { width: 1, height: 1, depth: 1 }, roundedBox: { width: 1, height: 1, depth: 1, segments: 4, radius: 0.1 }, sphere: { radius: 0.5, widthSegments: 48, heightSegments: 32 }, cylinder: { radiusTop: 0.5, radiusBottom: 0.5, height: 1, radialSegments: 48 }, capsule: { radius: 0.25, length: 0.5, capSegments: 12, radialSegments: 32 }, torus: { radius: 0.4, tube: 0.1, radialSegments: 20, tubularSegments: 48 }, plane: { width: 1, depth: 1 } });
+var MESH_TABLE = { type: { choice: System200.Object.keys(MESH_PARAMETER_TABLE) }, width: "number", height: "number", depth: "number", radius: "number", segments: "number", widthSegments: "number", heightSegments: "number", radiusTop: "number", radiusBottom: "number", radialSegments: "number", length: "number", capSegments: "number", tube: "number", tubularSegments: "number", outlineWidth: "number" };
+var OBJECT_TABLE = { name: "string", parent: "string", position: "vector3", rotation: "vector4", scale: "vector3", isVisible: "boolean", isSlot: "boolean", model: "file", mesh: { table: MESH_TABLE }, fit: { table: { size: "number", axis: { choice: ["largest", "height"] } } }, material: "string", drawableMaterials: { list: { table: { drawable: "drawable", material: "string", isVisible: "boolean" } } }, animation: { table: { clip: "string", time: "number", timeScale: "number", isPlaying: "boolean" } }, morphWeights: "weights", lightmapName: "string", drawOptions: { table: COMMON_DRAW_OPTION_TABLE } };
+var SCENE_TABLE = { kind: "string", version: "number", name: "string", colorSpace: { choice: COLOR_SPACE_LIST }, activeCamera: "string", cameras: { list: { table: CAMERA_TABLE } }, light: { table: LIGHT_TABLE }, environment: { table: ENVIRONMENT_TABLE }, fog: { table: FOG_TABLE }, shadow: { table: SHADOW_TABLE }, toon: { table: TOON_TABLE }, postProcess: { table: POST_PROCESS_TABLE }, screenOutline: { table: SCREEN_OUTLINE_TABLE }, hairShadow: { table: HAIR_SHADOW_TABLE }, lightmap: "file", lightProbes: "file", reflectionProbes: { list: { table: REFLECTION_PROBE_TABLE } }, materials: { list: "material" }, objects: { list: { table: OBJECT_TABLE } } };
+var TEXTURE_TABLE = { file: "file", isMipmapped: "boolean", isRepeated: "boolean", isFiltered: "boolean", anisotropy: "number" };
+var VECTOR_LENGTH_TABLE = { vector2: 2, vector3: 3, vector4: 4 };
+function isDataTextureName(name) {
+  return DATA_TEXTURE_NAME_SET.has(name);
+}
+__name(isDataTextureName, "isDataTextureName");
+function isNumber(value) {
+  return typeof value === "number" && System200.Number.isFinite(value);
+}
+__name(isNumber, "isNumber");
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !System200.Array.isArray(value);
+}
+__name(isRecord, "isRecord");
+function throwInvalid(path, expectation) {
+  throw new System200.Error(`Scene3D: ${path} \uC740(\uB294) ${expectation} \uC774\uC5B4\uC57C \uD55C\uB2E4.`);
+}
+__name(throwInvalid, "throwInvalid");
+function checkSceneValue(value, type, path) {
+  if (value === null || value === void 0) {
+    return;
+  }
+  if (typeof type === "object") {
+    if (type.choice !== void 0) {
+      if (!type.choice.includes(value)) {
+        throwInvalid(path, type.choice.map((choice) => `"${choice}"`).join(", ") + " \uAC00\uC6B4\uB370 \uD558\uB098");
+      }
+      return;
+    }
+    if (type.list !== void 0) {
+      if (!System200.Array.isArray(value)) {
+        throwInvalid(path, "\uBC30\uC5F4");
+      }
+      value.forEach((item, index) => checkSceneValue(item, type.list, `${path}[${index}]`));
+      return;
+    }
+    if (!isRecord(value)) {
+      throwInvalid(path, "\uAC1D\uCCB4");
+    }
+    checkSceneRecord(value, type.table, path);
+    return;
+  }
+  switch (type) {
+    case "number": {
+      if (!isNumber(value)) {
+        throwInvalid(path, "\uC218");
+      }
+      return;
+    }
+    case "boolean": {
+      if (typeof value !== "boolean") {
+        throwInvalid(path, "true \uB098 false");
+      }
+      return;
+    }
+    case "string": {
+      if (typeof value !== "string") {
+        throwInvalid(path, "\uAE00");
+      }
+      return;
+    }
+    case "file": {
+      if (typeof value !== "string" || value === "") {
+        throwInvalid(path, "\uC52C \uD30C\uC77C\uC5D0\uC11C \uBCF8 \uD30C\uC77C \uACBD\uB85C");
+      }
+      return;
+    }
+    case "amount": {
+      if (!isNumber(value) && typeof value !== "boolean") {
+        throwInvalid(path, "0 ~ 1 \uC758 \uC218\uB098 true, false");
+      }
+      return;
+    }
+    case "drawable": {
+      if (typeof value !== "string" && !(isNumber(value) && value >= 0 && System200.Number.isInteger(value))) {
+        throwInvalid(path, "\uB4DC\uB85C\uC5B4\uBE14\uC758 \uC774\uB984\uC774\uB098 \uBC88\uD638");
+      }
+      return;
+    }
+    case "numbers": {
+      if (!System200.Array.isArray(value) || !value.every(isNumber)) {
+        throwInvalid(path, "\uC218\uC758 \uBC30\uC5F4");
+      }
+      return;
+    }
+    case "weights": {
+      if (!isRecord(value) || !System200.Object.values(value).every(isNumber)) {
+        throwInvalid(path, "\uC774\uB984\uB9C8\uB2E4 \uC218\uC778 \uAC1D\uCCB4");
+      }
+      return;
+    }
+    case "texture": {
+      if (isRecord(value)) {
+        checkSceneRecord(value, TEXTURE_TABLE, path);
+        if (typeof value.file === "string") {
+          return;
+        }
+      } else if (typeof value === "string" && value !== "") {
+        return;
+      }
+      throwInvalid(path, "\uADF8\uB9BC \uD30C\uC77C\uC758 \uACBD\uB85C\uB098 { file, isRepeated, isMipmapped, isFiltered, anisotropy }");
+      return;
+    }
+    case "material": {
+      checkSceneMaterial(value, path);
+      return;
+    }
+    default: {
+      const length = VECTOR_LENGTH_TABLE[type];
+      if (!System200.Array.isArray(value) || value.length !== length || !value.every(isNumber)) {
+        throwInvalid(path, `\uC218 ${length} \uAC1C\uC758 \uBC30\uC5F4`);
+      }
+    }
+  }
+}
+__name(checkSceneValue, "checkSceneValue");
+function checkSceneRecord(record, table, path) {
+  for (const name of System200.Object.keys(record)) {
+    if (System200.Object.prototype.hasOwnProperty.call(table, name)) {
+      checkSceneValue(record[name], table[name], path === "" ? name : `${path}.${name}`);
+    }
+  }
+}
+__name(checkSceneRecord, "checkSceneRecord");
+function checkSceneMaterial(material, path) {
+  if (!isRecord(material)) {
+    throwInvalid(path, "\uAC1D\uCCB4");
+  }
+  checkSceneRecord(material, MATERIAL_HEAD_TABLE, path);
+  checkSceneRecord(material, MATERIAL_STATE_TABLE, path);
+  checkSceneRecord(material, MATERIAL_TABLE_BY_TYPE[readMaterialType(material)], path);
+}
+__name(checkSceneMaterial, "checkSceneMaterial");
+function readMaterialType(material) {
+  return typeof material.type === "string" ? material.type : "lit";
+}
+__name(readMaterialType, "readMaterialType");
+function checkSceneObject(object, path) {
+  checkSceneValue(object, { table: OBJECT_TABLE }, path);
+  if (typeof object.model === "string" && isRecord(object.mesh)) {
+    throw new System200.Error(`Scene3D: ${path} \uC5D0 model \uACFC mesh \uAC00 \uAC19\uC774 \uC788\uB2E4. \uD558\uB098\uB9CC \uC801\uB294\uB2E4.`);
+  }
+}
+__name(checkSceneObject, "checkSceneObject");
+function checkSceneCamera(camera, path) {
+  checkSceneValue(camera, { table: CAMERA_TABLE }, path);
+}
+__name(checkSceneCamera, "checkSceneCamera");
+function checkSceneSection(section, values) {
+  checkSceneValue(values, SCENE_TABLE[section], section);
+  if (section === SceneSection3D.fog && isRecord(values)) {
+    for (const name of ["color", "startDistance", "endDistance"]) {
+      if (values[name] === void 0 || values[name] === null) {
+        throw new System200.Error(`Scene3D: fog.${name} \uC774(\uAC00) \uC5C6\uB2E4. \uC548\uAC1C\uB294 color, startDistance, endDistance \uB97C \uBAA8\uB450 \uC801\uB294\uB2E4.`);
+      }
+    }
+  }
+}
+__name(checkSceneSection, "checkSceneSection");
+function checkNames(list, path) {
+  const nameSet = new System200.Set();
+  (list !== void 0 && list !== null ? list : []).forEach((item, index) => {
+    if (!isRecord(item) || typeof item.name !== "string" || item.name === "") {
+      throw new System200.Error(`Scene3D: ${path}[${index}].name \uC774(\uAC00) \uC5C6\uB2E4.`);
+    }
+    if (nameSet.has(item.name)) {
+      throw new System200.Error(`Scene3D: ${path} \uC5D0 \uC774\uB984 "${item.name}" \uC774(\uAC00) \uACB9\uCE5C\uB2E4.`);
+    }
+    nameSet.add(item.name);
+  });
+  return nameSet;
+}
+__name(checkNames, "checkNames");
+function checkSceneParents(objects) {
+  const objectTable = new System200.Map(objects.map((object) => [object.name, object]));
+  for (const object of objects) {
+    const visitedSet = new System200.Set([object.name]);
+    let current = object;
+    while (typeof current.parent === "string") {
+      const parent = objectTable.get(current.parent);
+      if (parent === void 0) {
+        throw new System200.Error(`Scene3D: \uBB3C\uCCB4 "${current.name}" \uC758 \uBD80\uBAA8 "${current.parent}" \uC774(\uAC00) \uC5C6\uB2E4.`);
+      }
+      if (visitedSet.has(parent.name)) {
+        throw new System200.Error(`Scene3D: \uBB3C\uCCB4 "${object.name}" \uC758 \uBD80\uBAA8\uAC00 \uB3CC\uACE0 \uB3C8\uB2E4.`);
+      }
+      visitedSet.add(parent.name);
+      current = parent;
+    }
+  }
+}
+__name(checkSceneParents, "checkSceneParents");
+function parseSceneText(jsonText) {
+  let data = null;
+  try {
+    data = System200.JSON.parse(jsonText.charCodeAt(0) === 65279 ? jsonText.slice(1) : jsonText);
+  } catch (error) {
+    throw new System200.Error(`Scene3D: \uC52C \uD30C\uC77C\uC774 JSON \uC774 \uC544\uB2C8\uB2E4. (${error.message})`);
+  }
+  if (!isRecord(data) || data.kind !== SCENE3D_KIND) {
+    throw new System200.Error(`Scene3D: 3D \uC52C \uD30C\uC77C\uC774 \uC544\uB2C8\uB2E4. (\uB9E8 \uC704\uC758 kind \uAC00 "${SCENE3D_KIND}" \uC5EC\uC57C \uD55C\uB2E4)`);
+  }
+  if (!System200.Number.isInteger(data.version) || data.version < 1) {
+    throw new System200.Error("Scene3D: version \uC740 1 \uC774\uC0C1\uC758 \uC815\uC218\uC5EC\uC57C \uD55C\uB2E4.");
+  }
+  if (data.version > SCENE3D_VERSION) {
+    throw new System200.Error(`Scene3D: \uC774 \uC5D4\uC9C4\uC774 \uC77D\uB294 \uC52C \uD30C\uC77C\uC740 ${SCENE3D_VERSION} \uD310\uAE4C\uC9C0\uB2E4. (\uD30C\uC77C\uC740 ${data.version} \uD310)`);
+  }
+  checkSceneRecord(data, SCENE_TABLE, "");
+  for (const section of System200.Object.values(SceneSection3D)) {
+    checkSceneSection(section, data[section]);
+  }
+  const cameraNameSet = checkNames(data.cameras, "cameras");
+  if (typeof data.activeCamera === "string" && !cameraNameSet.has(data.activeCamera)) {
+    throw new System200.Error(`Scene3D: activeCamera "${data.activeCamera}" \uC774(\uAC00) cameras \uC5D0 \uC5C6\uB2E4.`);
+  }
+  const materialNameSet = checkNames(data.materials, "materials");
+  const objects = System200.Array.isArray(data.objects) ? data.objects : [];
+  checkNames(objects, "objects");
+  objects.forEach((object, index) => {
+    checkSceneObject(object, `objects[${index}]`);
+    for (const materialName of readObjectMaterialNames(object)) {
+      if (!materialNameSet.has(materialName)) {
+        throw new System200.Error(`Scene3D: \uBB3C\uCCB4 "${object.name}" \uC758 \uC7AC\uC9C8 "${materialName}" \uC774(\uAC00) materials \uC5D0 \uC5C6\uB2E4.`);
+      }
+    }
+  });
+  checkSceneParents(objects);
+  return data;
+}
+__name(parseSceneText, "parseSceneText");
+function readObjectMaterialNames(object) {
+  const nameList = typeof object.material === "string" ? [object.material] : [];
+  for (const entry of System200.Array.isArray(object.drawableMaterials) ? object.drawableMaterials : []) {
+    if (typeof entry.material === "string") {
+      nameList.push(entry.material);
+    }
+  }
+  return nameList;
+}
+__name(readObjectMaterialNames, "readObjectMaterialNames");
+function writeSceneValue(value, indentation) {
+  if (System200.Array.isArray(value)) {
+    if (value.length === 0) {
+      return "[]";
+    }
+    if (value.every((item) => typeof item !== "object" || item === null)) {
+      return "[" + value.map((item) => System200.JSON.stringify(item)).join(", ") + "]";
+    }
+    const childIndentation = indentation + "	";
+    return "[\n" + value.map((item) => childIndentation + writeSceneValue(item, childIndentation)).join(",\n") + "\n" + indentation + "]";
+  }
+  if (isRecord(value)) {
+    const nameList = System200.Object.keys(value).filter((name) => value[name] !== void 0);
+    if (nameList.length === 0) {
+      return "{}";
+    }
+    const childIndentation = indentation + "	";
+    return "{\n" + nameList.map((name) => `${childIndentation}${System200.JSON.stringify(name)}: ${writeSceneValue(value[name], childIndentation)}`).join(",\n") + "\n" + indentation + "}";
+  }
+  return System200.JSON.stringify(value);
+}
+__name(writeSceneValue, "writeSceneValue");
+function writeSceneText(data) {
+  return writeSceneValue(data, "") + "\n";
+}
+__name(writeSceneText, "writeSceneText");
+function cloneSceneValue(value) {
+  if (System200.Array.isArray(value)) {
+    return value.map(cloneSceneValue);
+  }
+  if (isRecord(value)) {
+    const result = {};
+    for (const name of System200.Object.keys(value)) {
+      if (value[name] !== void 0) {
+        result[name] = cloneSceneValue(value[name]);
+      }
+    }
+    return result;
+  }
+  return value;
+}
+__name(cloneSceneValue, "cloneSceneValue");
+function mergeSceneRecord(record, changes) {
+  const result = isRecord(record) ? cloneSceneValue(record) : {};
+  for (const name of System200.Object.keys(changes)) {
+    const value = changes[name];
+    if (value === void 0) {
+      continue;
+    }
+    if (value === null) {
+      delete result[name];
+    } else if (isRecord(value)) {
+      result[name] = mergeSceneRecord(result[name], value);
+    } else {
+      result[name] = cloneSceneValue(value);
+    }
+  }
+  return result;
+}
+__name(mergeSceneRecord, "mergeSceneRecord");
+function isSameSceneValue(value, other) {
+  if (value === other) {
+    return true;
+  }
+  if (System200.Array.isArray(value)) {
+    return System200.Array.isArray(other) && value.length === other.length && value.every((item, index) => isSameSceneValue(item, other[index]));
+  }
+  if (!isRecord(value) || !isRecord(other)) {
+    return (value === void 0 || value === null) && (other === void 0 || other === null);
+  }
+  const nameSet = new System200.Set([...System200.Object.keys(value), ...System200.Object.keys(other)]);
+  for (const name of nameSet) {
+    if (!isSameSceneValue(value[name], other[name])) {
+      return false;
+    }
+  }
+  return true;
+}
+__name(isSameSceneValue, "isSameSceneValue");
+function isAbsolutePath(path) {
+  return /^([a-zA-Z][a-zA-Z0-9+.-]*:|\/)/.test(path);
+}
+__name(isAbsolutePath, "isAbsolutePath");
+function joinScenePath(directory, path) {
+  const slashedPath = path.replaceAll("\\", "/");
+  if (isAbsolutePath(slashedPath)) {
+    return slashedPath;
+  }
+  const partList = [];
+  for (const part of (directory === "" ? slashedPath : `${directory}/${slashedPath}`).split("/")) {
+    if (part === "" || part === ".") {
+      continue;
+    }
+    if (part === ".." && partList.length > 0 && partList[partList.length - 1] !== "..") {
+      partList.pop();
+      continue;
+    }
+    partList.push(part);
+  }
+  return partList.join("/");
+}
+__name(joinScenePath, "joinScenePath");
+function readSceneDirectory(path) {
+  const slashIndex = path.replaceAll("\\", "/").lastIndexOf("/");
+  return slashIndex >= 0 ? path.slice(0, slashIndex) : "";
+}
+__name(readSceneDirectory, "readSceneDirectory");
+function readSceneFileUrl(sceneUrl, path) {
+  if (isAbsolutePath(path)) {
+    return new System200.URL(path, sceneUrl).href;
+  }
+  return new System200.URL(path.split("/").map(System200.encodeURIComponent).join("/"), sceneUrl).href;
+}
+__name(readSceneFileUrl, "readSceneFileUrl");
+var System201 = globalThis;
+var SKIN_SHADING_TABLE = System201.Object.freeze({ skin: SKIN_SHADING_SKIN, eye: SKIN_SHADING_EYE, hair: SKIN_SHADING_HAIR, occlusion: SKIN_SHADING_OCCLUSION, fluid: SKIN_SHADING_FLUID, facialHair: SKIN_SHADING_FACIALHAIR });
+var DEFAULT_OUTLINE_COLOR = System201.Object.freeze([0.05, 0.05, 0.08, 1]);
+var DEFAULT_OUTLINE_DISTANCE_SCALE = System201.Object.freeze({ referenceDistance: 0, minimumScale: 0.5, maximumScale: 4 });
+var DEFAULT_BLOOM = System201.Object.freeze({ isEnabled: true, strength: 0.6, thresholdStart: 0.9, thresholdEnd: 1.6, threshold: 1, knee: 0.25 });
+var DEFAULT_COLOR_GRADE = System201.Object.freeze({ saturation: 1, contrast: 1, toneColor: [1, 1, 1], toneAmount: 0, hazeColor: [0, 0, 0], hazeAmount: 0 });
+var DEFAULT_AMBIENT_OCCLUSION = System201.Object.freeze({ intensity: 0.5, radius: 0.5, resolutionScale: 0.5, directLightingStrength: 0 });
+var DEFAULT_CREASE = System201.Object.freeze({ angle: 60, width: 1, opacity: 1 });
+var DEFAULT_SCREEN_OUTLINE_WIDTH = 2;
+function isGiven(value) {
+  return value !== void 0 && value !== null;
+}
+__name(isGiven, "isGiven");
+function readValue(settings, name, defaultValue) {
+  const value = settings[name];
+  return value !== void 0 && value !== null ? value : defaultValue;
+}
+__name(readValue, "readValue");
+function readGroup(settings, name) {
+  const value = settings[name];
+  return value !== void 0 && value !== null ? value : {};
+}
+__name(readGroup, "readGroup");
+function readGivenValues(settings) {
+  const result = {};
+  for (const name of System201.Object.keys(settings)) {
+    if (isGiven(settings[name])) {
+      result[name] = settings[name];
+    }
+  }
+  return result;
+}
+__name(readGivenValues, "readGivenValues");
+function applyLightSettings(lightSet, settings, fog) {
+  const lightEnvironment = lightSet.getLightEnvironment();
+  const defaults = new LightEnvironment();
+  lightEnvironment.setLight(readValue(settings, "sunDirection", defaults.getSunDirection()), readValue(settings, "sunColor", defaults.getSunColor()), readValue(settings, "skyColor", defaults.getSkyColor()), readValue(settings, "groundColor", defaults.getGroundColor()));
+  const defaultFillLight = defaults.getFillLight();
+  lightEnvironment.setFillLight(readValue(settings, "fillDirection", defaultFillLight.direction), readValue(settings, "fillColor", defaultFillLight.color));
+  lightEnvironment.setPointLights(readValue(settings, "pointLights", []).map((pointLight) => ({ position: [0, 0, 0], ...readGivenValues(pointLight) })));
+  lightEnvironment.setPointLightLimit(readValue(settings, "pointLightLimit", LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS));
+  lightEnvironment.setQualityFollowing(QualityItem.pointLightLimit, !isGiven(settings.pointLightLimit));
+  lightEnvironment.setSunBakeMode(readValue(settings, "sunBakeMode", defaults.getSunBakeMode()));
+  lightEnvironment.setFillBakeMode(readValue(settings, "fillBakeMode", defaults.getFillBakeMode()));
+  lightEnvironment.setLightmapDirectional(readValue(settings, "isLightmapDirectional", defaults.isLightmapDirectional()));
+  lightEnvironment.setQualityFollowing(QualityItem.lightmapDirectional, !isGiven(settings.isLightmapDirectional));
+  lightEnvironment.setLightmapBicubic(readValue(settings, "isLightmapBicubic", defaults.isLightmapBicubic()));
+  lightEnvironment.setQualityFollowing(QualityItem.lightmapBicubic, !isGiven(settings.isLightmapBicubic));
+  lightSet.getLightResponse().setLightModel({ isEnergyNormalized: settings.isEnergyNormalized === true });
+  if (isGiven(fog) && fog.isEnabled !== false) {
+    lightEnvironment.setFog(fog.color, fog.startDistance, fog.endDistance);
+  } else {
+    lightEnvironment.clearFog();
+  }
+}
+__name(applyLightSettings, "applyLightSettings");
+function applyEnvironmentSettings(lightEnvironment, settings, environmentMap) {
+  const defaults = new LightEnvironment();
+  if (lightEnvironment.getEnvironmentMap() !== environmentMap) {
+    lightEnvironment.setEnvironmentMap(environmentMap);
+  }
+  lightEnvironment.setIndirectMode(readValue(settings, "indirectMode", defaults.getIndirectMode()));
+  lightEnvironment.setEnvironmentRotation(readValue(settings, "rotation", defaults.getEnvironmentRotation()));
+  lightEnvironment.setEnvironmentExposure(readValue(settings, "exposure", defaults.getEnvironmentExposure()));
+  lightEnvironment.setReflectionIntensity(readValue(settings, "reflectionIntensity", defaults.getReflectionIntensity()));
+  lightEnvironment.setReflectionEnabled(readValue(settings, "isReflectionEnabled", defaults.isReflectionEnabled()));
+  lightEnvironment.setQualityFollowing(QualityItem.environmentReflection, !isGiven(settings.isReflectionEnabled));
+  lightEnvironment.setReflectionProbeBlending(readValue(settings, "isReflectionProbeBlending", defaults.isReflectionProbeBlending()));
+  lightEnvironment.setQualityFollowing(QualityItem.reflectionProbeBlending, !isGiven(settings.isReflectionProbeBlending));
+  lightEnvironment.setReflectionProbeBoxProjection(readValue(settings, "isReflectionProbeBoxProjection", defaults.isReflectionProbeBoxProjection()));
+  lightEnvironment.setQualityFollowing(QualityItem.reflectionProbeBoxProjection, !isGiven(settings.isReflectionProbeBoxProjection));
+  lightEnvironment.setSkyVisible(readValue(settings, "isSkyVisible", defaults.isSkyVisible()));
+  lightEnvironment.setSkyBlur(readValue(settings, "skyBlur", defaults.getSkyBlur()));
+}
+__name(applyEnvironmentSettings, "applyEnvironmentSettings");
+function applySkySettings(sky, settings) {
+  const defaults = new ProceduralSky();
+  sky.setZenithColor(readValue(settings, "zenithColor", defaults.getZenithColor()));
+  sky.setHorizonColor(readValue(settings, "horizonColor", defaults.getHorizonColor()));
+  sky.setGroundColor(readValue(settings, "groundColor", defaults.getGroundColor()));
+  sky.setSunsetColor(readValue(settings, "sunsetColor", defaults.getSunsetColor()));
+  sky.setSun({ ...defaults.getSun(), ...readGivenValues(readGroup(settings, "sun")) });
+  if (isGiven(settings.sunDirection)) {
+    sky.setSunDirection(settings.sunDirection);
+  } else {
+    sky.setSunFollowing(true);
+  }
+}
+__name(applySkySettings, "applySkySettings");
+function applyToonSettings(renderer, settings, rampTexture) {
+  const lightResponse = renderer.getLightSet().getLightResponse();
+  const defaults = new ToonLightResponse();
+  const rimLight = { ...defaults.getRimLight(), ...readGivenValues(readGroup(settings, "rimLight")) };
+  lightResponse.setRimLight(rimLight.color, rimLight.power, rimLight.feather, rimLight.lightMask);
+  const shadeRimLight = { ...defaults.getShadeRimLight(), ...readGivenValues(readGroup(settings, "shadeRimLight")) };
+  lightResponse.setShadeRimLight(shadeRimLight.color, shadeRimLight.power);
+  const rimShade = { ...defaults.getRimShade(), ...readGivenValues(readGroup(settings, "rimShade")) };
+  lightResponse.setRimShade(rimShade.color, rimShade.strength, rimShade.border, rimShade.feather, rimShade.fresnelPower, rimShade.normalStrength);
+  lightResponse.setBacklight({ ...defaults.getBacklight(), ...readGivenValues(readGroup(settings, "backlight")) });
+  lightResponse.setLightColorUsage({ ...defaults.getLightColorUsage(), ...readGivenValues(readGroup(settings, "lightColorUsage")) });
+  lightResponse.setLightIntensityLimited(readValue(settings, "isLightIntensityLimited", defaults.isLightIntensityLimited()));
+  lightResponse.setEnvironmentDiffuse(readValue(settings, "isEnvironmentDiffuse", defaults.isEnvironmentDiffuse()));
+  lightResponse.setLightProbeDiffuse(readValue(settings, "isLightProbeDiffuse", defaults.isLightProbeDiffuse()));
+  lightResponse.setLightmapDiffuse(readValue(settings, "isLightmapDiffuse", defaults.isLightmapDiffuse()));
+  const specular = { ...defaults.getSpecular(), ...readGivenValues(readGroup(settings, "specular")) };
+  lightResponse.setSpecular(specular.strength, specular.exponent, specular.feather, specular.color);
+  lightResponse.setSpecularRamp(readGivenValues(readGroup(settings, "specularRamp")));
+  const rampSettings = readGroup(settings, "rampTexture");
+  if (rampTexture !== null) {
+    lightResponse.setRampTexture(rampTexture, readValue(rampSettings, "isHalfLambert", true), readGivenValues(rampSettings));
+  } else {
+    if (lightResponse.getRampTexture() !== null) {
+      lightResponse.setRampTexture(null);
+    }
+    applyShadeSettings(lightResponse, settings);
+  }
+  renderer.setOutlineColor(readValue(settings, "outlineColor", DEFAULT_OUTLINE_COLOR));
+  const outlineDistanceScale = { ...DEFAULT_OUTLINE_DISTANCE_SCALE, ...readGivenValues(readGroup(settings, "outlineDistanceScale")) };
+  renderer.setOutlineDistanceScale(outlineDistanceScale.referenceDistance, outlineDistanceScale.minimumScale, outlineDistanceScale.maximumScale);
+  const outlineFadeDistance = readGroup(settings, "outlineFadeDistance");
+  renderer.setOutlineFadeDistance(readValue(outlineFadeDistance, "nearDistance", 0), readValue(outlineFadeDistance, "farDistance", 0));
+}
+__name(applyToonSettings, "applyToonSettings");
+function applyShadeSettings(lightResponse, settings) {
+  if (isGiven(settings.shadeRamp)) {
+    const shadeRamp = settings.shadeRamp;
+    const positions = readValue(shadeRamp, "positions", []);
+    lightResponse.setShadeRamp(positions, readValue(shadeRamp, "colors", []), readValue(shadeRamp, "feathers", positions.map(() => 0)), readValue(shadeRamp, "isHalfLambert", true));
+    return;
+  }
+  if (isGiven(settings.bandRamp)) {
+    lightResponse.setBandRamp(readValue(settings.bandRamp, "thresholds", []), readValue(settings.bandRamp, "values", []), readValue(settings.bandRamp, "isHalfLambert", true));
+    return;
+  }
+  if (isGiven(settings.bandCount)) {
+    lightResponse.setBandCount(settings.bandCount);
+    return;
+  }
+  lightResponse.setShade(readGivenValues(readGroup(settings, "shade")));
+}
+__name(applyShadeSettings, "applyShadeSettings");
+function createPostProcess(webGL2RenderingContext, width, height, settings, colorSpace) {
+  return new PostProcessStack(webGL2RenderingContext, width, height, { sampleCount: readValue(settings, "sampleCount", 0), useFloatColor: readValue(settings, "useFloatColor", true), depthBits: readValue(settings, "depthBits", 16), useStencil: readValue(settings, "useStencil", false), colorSpace });
+}
+__name(createPostProcess, "createPostProcess");
+function applyPostProcessSettings(postProcess, settings, colorLookup) {
+  if (isGiven(settings.sampleCount) && settings.sampleCount !== 0) {
+    postProcess.setSampleCount(settings.sampleCount);
+  }
+  if (isGiven(settings.resolutionScale)) {
+    postProcess.setResolutionScale(settings.resolutionScale);
+  }
+  if (isGiven(settings.isMultisampleDiscardedAfterResolve)) {
+    postProcess.setMultisampleDiscardedAfterResolve(settings.isMultisampleDiscardedAfterResolve);
+  }
+  if (isGiven(settings.exposure)) {
+    postProcess.setExposure(settings.exposure);
+  }
+  if (isGiven(settings.toneMapping) || isGiven(settings.whitePoint)) {
+    postProcess.setToneMapping(readValue(settings, "toneMapping", postProcess.getToneMapping()), isGiven(settings.whitePoint) ? { whitePoint: settings.whitePoint } : null);
+  }
+  if (isGiven(settings.bloom)) {
+    applyBloomSettings(postProcess, settings.bloom);
+  }
+  if (isGiven(settings.glare)) {
+    postProcess.setGlare(readGivenValues(settings.glare));
+  }
+  if (isGiven(settings.brightness)) {
+    postProcess.setBrightness(settings.brightness);
+  }
+  if (isGiven(settings.colorGrade)) {
+    const colorGrade = { ...DEFAULT_COLOR_GRADE, ...readGivenValues(settings.colorGrade) };
+    postProcess.setColorGrade(colorGrade.saturation, colorGrade.contrast, colorGrade.toneColor, colorGrade.toneAmount, colorGrade.hazeColor, colorGrade.hazeAmount);
+  }
+  if (isGiven(settings.vignetteStrength)) {
+    postProcess.setVignette(settings.vignetteStrength);
+  }
+  if (colorLookup !== null) {
+    postProcess.setColorLookup(colorLookup.texture, readValue(readGroup(settings, "colorLookup"), "strength", 1), colorLookup.domain);
+  }
+  if (isGiven(settings.fxaa)) {
+    postProcess.setFxaa(readValue(settings.fxaa, "isEnabled", true), readValue(settings.fxaa, "sharpenStrength", 0));
+  }
+  if (isGiven(settings.ambientOcclusion)) {
+    applyAmbientOcclusionSettings(postProcess, settings.ambientOcclusion);
+  }
+  if (isGiven(settings.capsuleOcclusion)) {
+    postProcess.setCapsuleOcclusion(readGivenValues(settings.capsuleOcclusion));
+  }
+  if (isGiven(settings.depthRim)) {
+    postProcess.setDepthRim(readGivenValues(settings.depthRim));
+  }
+  if (isGiven(settings.subsurfaceScattering)) {
+    postProcess.setSubsurfaceScattering(readGivenValues(settings.subsurfaceScattering));
+  }
+  if (isGiven(settings.screenReflection)) {
+    postProcess.setScreenReflection(readGivenValues(settings.screenReflection));
+  }
+}
+__name(applyPostProcessSettings, "applyPostProcessSettings");
+function applyBloomSettings(postProcess, settings) {
+  const bloom = { ...DEFAULT_BLOOM, ...readGivenValues(settings) };
+  postProcess.setBloom(bloom.isEnabled, bloom.strength, bloom.thresholdStart, bloom.thresholdEnd);
+  if (bloom.levelCount !== void 0) {
+    postProcess.setBloomLevels(bloom.levelCount, bloom.threshold, bloom.knee);
+  }
+  if (bloom.isFloatColor !== void 0) {
+    postProcess.setBloomFloatColor(bloom.isFloatColor);
+  }
+  if (bloom.resolutionScale !== void 0) {
+    postProcess.setBloomResolutionScale(bloom.resolutionScale);
+  }
+  if (bloom.maximumIterationCount !== void 0) {
+    postProcess.setBloomMaximumIterationCount(bloom.maximumIterationCount);
+  }
+}
+__name(applyBloomSettings, "applyBloomSettings");
+function applyAmbientOcclusionSettings(postProcess, settings) {
+  const ambientOcclusion = { ...DEFAULT_AMBIENT_OCCLUSION, ...readGivenValues(settings) };
+  if (ambientOcclusion.isEnabled !== void 0) {
+    postProcess.setAmbientOcclusion(ambientOcclusion.isEnabled, ambientOcclusion.intensity, ambientOcclusion.radius, ambientOcclusion.resolutionScale, ambientOcclusion.directLightingStrength);
+  } else {
+    postProcess.setAmbientOcclusionParameters(ambientOcclusion.intensity, ambientOcclusion.radius, ambientOcclusion.directLightingStrength);
+  }
+  if (ambientOcclusion.method !== void 0) {
+    postProcess.setAmbientOcclusionMethod(ambientOcclusion.method);
+  }
+  if (ambientOcclusion.color !== void 0) {
+    postProcess.setAmbientOcclusionColor(ambientOcclusion.color);
+  }
+  if (ambientOcclusion.isMultiBounce !== void 0) {
+    postProcess.setAmbientOcclusionMultiBounce(ambientOcclusion.isMultiBounce);
+  }
+}
+__name(applyAmbientOcclusionSettings, "applyAmbientOcclusionSettings");
+function createScreenOutline(webGL2RenderingContext, colorSpace) {
+  return new ScreenOutline(webGL2RenderingContext, { colorSpace });
+}
+__name(createScreenOutline, "createScreenOutline");
+function applyScreenOutlineSettings(screenOutline, settings) {
+  if (isGiven(settings.color)) {
+    screenOutline.setColor(settings.color);
+  }
+  screenOutline.clearLineColors();
+  for (const entry of readValue(settings, "lineColors", [])) {
+    if (isGiven(entry.lineId) && isGiven(entry.color)) {
+      screenOutline.setLineColor(entry.lineId, entry.color);
+    }
+  }
+  if (isGiven(settings.width) || isGiven(settings.unit)) {
+    screenOutline.setWidth(readValue(settings, "width", DEFAULT_SCREEN_OUTLINE_WIDTH), readValue(settings, "unit", void 0));
+  }
+  if (isGiven(settings.crease)) {
+    const crease = { ...DEFAULT_CREASE, ...readGivenValues(settings.crease) };
+    screenOutline.setCrease(crease.angle, crease.width, crease.opacity);
+  }
+  if (isGiven(settings.focusDistance)) {
+    screenOutline.setFocusDistance(settings.focusDistance);
+  }
+  if (isGiven(settings.depthThreshold)) {
+    screenOutline.setDepthThreshold(settings.depthThreshold);
+  }
+  if (isGiven(settings.depthMargin)) {
+    screenOutline.setDepthMargin(settings.depthMargin);
+  }
+  if (isGiven(settings.resolutionScale)) {
+    screenOutline.setResolutionScale(settings.resolutionScale);
+  }
+}
+__name(applyScreenOutlineSettings, "applyScreenOutlineSettings");
+function hasRemovedSetting(previous, next) {
+  if (!isGiven(previous)) {
+    return false;
+  }
+  if (!isGiven(next)) {
+    return true;
+  }
+  if (typeof previous !== "object" || System201.Array.isArray(previous)) {
+    return false;
+  }
+  return System201.Object.keys(previous).some((name) => hasRemovedSetting(previous[name], next[name]));
+}
+__name(hasRemovedSetting, "hasRemovedSetting");
+function createSceneGeometry(settings) {
+  const type = readValue(settings, "type", "box");
+  const parameters = { ...MESH_PARAMETER_TABLE[type], ...readGivenValues(settings) };
+  switch (type) {
+    case "roundedBox": {
+      return createRoundedBoxGeometry(parameters.width, parameters.height, parameters.depth, parameters.segments, parameters.radius);
+    }
+    case "sphere": {
+      return createSphereGeometry(parameters.radius, parameters.widthSegments, parameters.heightSegments);
+    }
+    case "cylinder": {
+      return createCylinderGeometry(parameters.radiusTop, parameters.radiusBottom, parameters.height, parameters.radialSegments);
+    }
+    case "capsule": {
+      return createCapsuleGeometry(parameters.radius, parameters.length, parameters.capSegments, parameters.radialSegments);
+    }
+    case "torus": {
+      return createTorusGeometry(parameters.radius, parameters.tube, parameters.radialSegments, parameters.tubularSegments);
+    }
+    case "plane": {
+      const halfWidth = parameters.width * 0.5;
+      const halfDepth = parameters.depth * 0.5;
+      return { positions: [-halfWidth, 0, -halfDepth, -halfWidth, 0, halfDepth, halfWidth, 0, halfDepth, halfWidth, 0, -halfDepth], normals: [0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0], indices: [0, 1, 2, 0, 2, 3], uvs: [0, 0, 0, 1, 1, 1, 1, 0] };
+    }
+    default: {
+      return createBoxGeometry(parameters.width, parameters.height, parameters.depth);
+    }
+  }
+}
+__name(createSceneGeometry, "createSceneGeometry");
+function encodeColorChannel(value, colorSpace) {
+  const amount = System201.Math.max(0, value);
+  if (colorSpace !== ColorSpace.linear) {
+    return System201.Math.pow(amount, 1 / 2.2);
+  }
+  return amount <= 31308e-7 ? amount * 12.92 : 1.055 * System201.Math.pow(amount, 1 / 2.4) - 0.055;
+}
+__name(encodeColorChannel, "encodeColorChannel");
+function encodeDisplayColor(color, colorSpace) {
+  return color.map((value) => System201.Math.min(1, encodeColorChannel(value, colorSpace)));
+}
+__name(encodeDisplayColor, "encodeDisplayColor");
+function readFollowedToonOptions(gltfMaterial, textures, colorSpace) {
+  const pbrMetallicRoughness = isGiven(gltfMaterial.pbrMetallicRoughness) ? gltfMaterial.pbrMetallicRoughness : {};
+  const baseColor = readValue(pbrMetallicRoughness, "baseColorFactor", [1, 1, 1, 1]);
+  const emissiveFactor = readValue(gltfMaterial, "emissiveFactor", [0, 0, 0]);
+  const { indexStart, indexCount, hasOutline, ...surfaceOptions } = createSurfaceDrawOptions(gltfMaterial, 0, 0);
+  const options = { ...surfaceOptions, ...textures };
+  if (baseColor[0] !== 1 || baseColor[1] !== 1 || baseColor[2] !== 1) {
+    options.tintColor = [encodeColorChannel(baseColor[0], colorSpace), encodeColorChannel(baseColor[1], colorSpace), encodeColorChannel(baseColor[2], colorSpace), 1];
+  }
+  if (emissiveFactor.some((value) => value > 0)) {
+    options.emissiveColor = emissiveFactor.map((value) => encodeColorChannel(value, colorSpace));
+  }
+  if (textures.normalTexture !== void 0 && isGiven(gltfMaterial.normalTexture.scale)) {
+    options.normalScale = gltfMaterial.normalTexture.scale;
+  }
+  return options;
+}
+__name(readFollowedToonOptions, "readFollowedToonOptions");
+function readDrawOptions(settings, table, textures) {
+  const options = {};
+  for (const name of System201.Object.keys(table)) {
+    const value = settings[name];
+    if (!isGiven(value)) {
+      continue;
+    }
+    if (table[name] === "texture") {
+      const texture = textures.get(name);
+      if (texture !== void 0) {
+        options[name] = texture;
+      }
+    } else if (name === "stencilState") {
+      options[name] = new StencilState(readGivenValues(value));
+    } else {
+      options[name] = System201.Array.isArray(value) ? value.slice() : value;
+    }
+  }
+  return options;
+}
+__name(readDrawOptions, "readDrawOptions");
+function applyMaterialState(material, settings) {
+  for (const name of System201.Object.keys(MATERIAL_STATE_TABLE)) {
+    const value = settings[name];
+    if (!isGiven(value)) {
+      continue;
+    }
+    const setterName = "set" + name[0].toUpperCase() + name.slice(1);
+    material[setterName](name === "stencilState" ? new StencilState(readGivenValues(value)) : value);
+  }
+}
+__name(applyMaterialState, "applyMaterialState");
+function applyMaterialValue(material, name, value) {
+  material["set" + name[0].toUpperCase() + name.slice(1)](value);
+}
+__name(applyMaterialValue, "applyMaterialValue");
+function readToonMaterial(settings, toonMaterialTable) {
+  const state = {};
+  for (const name of ["depthTest", "receivesIndirect", "receivesFog"]) {
+    if (isGiven(settings[name])) {
+      state[name] = settings[name];
+    }
+  }
+  const key = System201.JSON.stringify(state);
+  let toonMaterial = toonMaterialTable.get(key);
+  if (toonMaterial === void 0) {
+    toonMaterial = new ToonMaterial({ name: "sceneToon" });
+    applyMaterialState(toonMaterial, state);
+    toonMaterialTable.set(key, toonMaterial);
+  }
+  return toonMaterial;
+}
+__name(readToonMaterial, "readToonMaterial");
+function createMaterialOptions(settings, textures, followed, colorSpace, toonMaterialTable) {
+  const type = readMaterialType(settings);
+  const table = MATERIAL_TABLE_BY_TYPE[type];
+  if (type === "toon") {
+    const followedOptions = followed !== null ? readFollowedToonOptions(followed.gltfMaterial, followed.textures, colorSpace) : {};
+    return { ...followedOptions, ...readDrawOptions(settings, table, textures), material: readToonMaterial(settings, toonMaterialTable) };
+  }
+  let material = null;
+  if (type === "unlit") {
+    material = new UnlitMaterial({ name: settings.name });
+    if (followed !== null) {
+      applyFollowedUnlit(material, followed);
+    }
+  } else if (type === "skin") {
+    const shading = SKIN_SHADING_TABLE[readValue(settings, "shading", "skin")];
+    material = followed !== null ? SkinMaterial.createFromLitMaterial(followed.litMaterial, shading) : new SkinMaterial({ name: settings.name, shading });
+    applySkinValues(material, settings, textures);
+  } else {
+    material = followed !== null ? followed.litMaterial.createInstance() : new LitMaterial({ name: settings.name });
+  }
+  for (const name of System201.Object.keys(type === "unlit" ? table : MATERIAL_TABLE_BY_TYPE.lit)) {
+    const value = settings[name];
+    if (!isGiven(value)) {
+      continue;
+    }
+    if (table[name] === "texture") {
+      const texture = textures.get(name);
+      if (texture !== void 0) {
+        applyMaterialValue(material, name, texture);
+      }
+    } else {
+      applyMaterialValue(material, name, value);
+    }
+  }
+  applyMaterialState(material, settings);
+  return { material };
+}
+__name(createMaterialOptions, "createMaterialOptions");
+function applyFollowedUnlit(material, followed) {
+  const litMaterial = followed.litMaterial;
+  material.setBaseColorFactor(litMaterial.getBaseColorFactor().slice());
+  material.setOpacity(litMaterial.getOpacity());
+  material.setCullMode(litMaterial.getCullMode());
+  material.setBlendMode(litMaterial.getBlendMode());
+  material.setAlphaCutoff(litMaterial.readMeshAlphaCutoff());
+  if (followed.textures.baseColorTexture !== void 0) {
+    material.setBaseColorTexture(followed.textures.baseColorTexture);
+  }
+}
+__name(applyFollowedUnlit, "applyFollowedUnlit");
+function applySkinValues(material, settings, textures) {
+  const readTexture = __name((name) => {
+    const texture = textures.get(name);
+    return texture !== void 0 ? texture : null;
+  }, "readTexture");
+  if (isGiven(settings.detailTexture)) {
+    material.setDetailTexture(readTexture("detailTexture"));
+  }
+  const detail = material.getDetail();
+  material.setDetail(readValue(settings, "detailStrength", detail.detailStrength), readValue(settings, "detailTexelSize", detail.detailTexelSize), readValue(settings, "cavityStrength", detail.cavityStrength));
+  if (isGiven(settings.roughnessRange)) {
+    material.setRoughnessRange(settings.roughnessRange[0], settings.roughnessRange[1]);
+  }
+  if (isGiven(settings.specularStrength)) {
+    material.setSpecularStrength(settings.specularStrength);
+  }
+  if (isGiven(settings.sheenStrength)) {
+    material.setSheenStrength(settings.sheenStrength);
+  }
+  if (isGiven(settings.subsurfaceAmount)) {
+    material.setSubsurfaceAmount(settings.subsurfaceAmount);
+  }
+  if (isGiven(settings.microTexture)) {
+    material.setMicroTexture(readTexture("microTexture"));
+  }
+  const microDetail = material.getMicroDetail();
+  material.setMicroDetail(readValue(settings, "microTiling", microDetail.microTiling), readValue(settings, "microStrength", microDetail.microStrength));
+  if (isGiven(settings.irisColorTexture) || isGiven(settings.irisNormalTexture)) {
+    material.setIrisTextures(readTexture("irisColorTexture"), readTexture("irisNormalTexture"));
+  }
+  if (isGiven(settings.hairTangentTexture)) {
+    material.setHairTangentTexture(readTexture("hairTangentTexture"));
+  }
+  if (isGiven(settings.hairSwayAmplitude) || isGiven(settings.hairSwayFrequency)) {
+    material.setHairSway(readValue(settings, "hairSwayAmplitude", 0), readValue(settings, "hairSwayFrequency", void 0));
+  }
+  if (isGiven(settings.eyeParameters)) {
+    const eyeParameters = { ...material.getEyeParameters(), ...readGivenValues(settings.eyeParameters) };
+    material.setEyeParameters(eyeParameters.irisRadius, eyeParameters.pupilRadius, eyeParameters.irisDepth);
+  }
+  if (isGiven(settings.eyeClosure)) {
+    material.setEyeClosure(settings.eyeClosure);
+  }
+  if (isGiven(settings.hairParameters)) {
+    const hairParameters = { ...material.getHairParameters(), ...readGivenValues(settings.hairParameters) };
+    material.setHairParameters(hairParameters.specularShift, hairParameters.specularPower, hairParameters.specularIntensity, hairParameters.rootShade);
+  }
+  if (isGiven(settings.isHairFringeUsed)) {
+    material.setHairFringe(settings.isHairFringeUsed);
+  }
+}
+__name(applySkinValues, "applySkinValues");
+function readMaterialTextureEntries(settings) {
+  const table = MATERIAL_TABLE_BY_TYPE[readMaterialType(settings)];
+  const entryList = [];
+  for (const name of System201.Object.keys(table)) {
+    const value = settings[name];
+    if (table[name] !== "texture" || !isGiven(value)) {
+      continue;
+    }
+    const isPath = typeof value === "string";
+    const options = isPath ? {} : readGivenValues(value);
+    delete options.file;
+    entryList.push({ name, file: isPath ? value : value.file, options: { ...options, isColorData: !isDataTextureName(name) } });
+  }
+  return entryList;
+}
+__name(readMaterialTextureEntries, "readMaterialTextureEntries");
+var System202 = globalThis;
+var STALE_TASK = System202.Symbol("staleTask");
+var EMPTY_RECORD = System202.Object.freeze({});
+var EMPTY_TEXTURE_TABLE = new System202.Map();
+var DEFAULT_SHADOW_STRENGTH = 0.6;
+var DEFAULT_SHADOW_MARGIN = 0.05;
+var DEFAULT_FIT_MARGIN = 1.1;
+var DEFAULT_PROBE_EXTENT = 5;
+var MOTION_SAMPLE_COUNT = 12;
+var BYTE_SCALE = 1 / 255;
+function readFileBytes(file, path) {
+  if (file instanceof System202.Uint8Array) {
+    return file;
+  }
+  if (file instanceof System202.ArrayBuffer) {
+    return new System202.Uint8Array(file);
+  }
+  if (System202.ArrayBuffer.isView(file)) {
+    return new System202.Uint8Array(file.buffer, file.byteOffset, file.byteLength);
+  }
+  throw new System202.Error(`Scene3D: \uD30C\uC77C ${path} \uC744(\uB97C) \uC77D\uC9C0 \uBABB\uD588\uB2E4. (\uC77D\uB294 \uD568\uC218\uAC00 Uint8Array \uB97C \uB3CC\uB824\uC8FC\uC9C0 \uC54A\uC558\uB2E4)`);
+}
+__name(readFileBytes, "readFileBytes");
+function readArrayBuffer(bytes) {
+  return bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength ? bytes.buffer : bytes.slice().buffer;
+}
+__name(readArrayBuffer, "readArrayBuffer");
+function isHdrFile(bytes) {
+  return bytes.length > 2 && bytes[0] === 35 && bytes[1] === 63;
+}
+__name(isHdrFile, "isHdrFile");
+function decodeImageBytes(bytes) {
+  return decodeStraightImage(new System202.Blob([bytes]), { premultiplyAlpha: "none", colorSpaceConversion: "none" });
+}
+__name(decodeImageBytes, "decodeImageBytes");
+async function readFacePixels(bytes) {
+  if (isHdrFile(bytes)) {
+    const hdrImage = HdrImage.decode(bytes);
+    return { size: hdrImage.getWidth(), data: hdrImage.getData() };
+  }
+  const image = await decodeImageBytes(bytes);
+  const canvas = new System202.OffscreenCanvas(image.width, image.height);
+  const canvasRenderingContext = canvas.getContext("2d", { willReadFrequently: true });
+  canvasRenderingContext.drawImage(image, 0, 0);
+  const pixels = canvasRenderingContext.getImageData(0, 0, image.width, image.height).data;
+  const data = new System202.Float32Array(pixels.length);
+  for (let index = 0; index < pixels.length; ++index) {
+    const value = pixels[index] * BYTE_SCALE;
+    data[index] = index % 4 === 3 ? value : value <= 0.04045 ? value / 12.92 : System202.Math.pow((value + 0.055) / 1.055, 2.4);
+  }
+  return { size: image.width, data };
+}
+__name(readFacePixels, "readFacePixels");
+var SceneObject3D = class extends Object2 {
+  static {
+    __name(this, "SceneObject3D");
+  }
+  #scene;
+  #record;
+  constructor(scene, record) {
+    super();
+    this.#scene = scene;
+    this.#record = record;
+  }
+  getName() {
+    return this.#record.data.name;
+  }
+  isSlot() {
+    return this.#record.data.isSlot === true;
+  }
+  getSettings() {
+    return this.#scene.readObjectSettings(this.#record);
+  }
+  setSettings(values) {
+    return this.#scene.changeObject(this.#record, values);
+  }
+  setModel(file, bytes = null) {
+    const values = { model: file, mesh: null, animation: null, morphWeights: null };
+    if (file === null || bytes === null) {
+      return this.#scene.changeObject(this.#record, values);
+    }
+    return this.#scene.changeObjectFile(this.#record, values, file, bytes);
+  }
+  getModel() {
+    return this.#record.model;
+  }
+  getAnimationNameList() {
+    const model = this.#record.model;
+    return model !== null ? model.getAnimationNameList() : [];
+  }
+  getAnimationTime() {
+    return this.#record.time;
+  }
+  getWorldMatrix() {
+    this.#scene.refreshLayout();
+    return this.#record.worldMatrix.clone();
+  }
+  getModelBounds() {
+    return cloneSceneValue(this.#record.restBounds);
+  }
+  getBounds() {
+    this.#scene.refreshLayout();
+    return cloneSceneValue(this.#record.worldBounds);
+  }
+};
+var Scene3D = class _Scene3D extends Object2 {
+  static {
+    __name(this, "Scene3D");
+  }
+  #webGL2RenderingContext;
+  #colorSpace;
+  #data;
+  #readFile;
+  #givenFileTable;
+  #fileRevisionTable;
+  #fetchedFileTable;
+  #renderer;
+  #queue;
+  #camera;
+  #postProcess;
+  #appliedPostProcess;
+  #colorLookupFile;
+  #colorLookupTexture;
+  #screenOutline;
+  #appliedScreenOutline;
+  #shadowMap;
+  #appliedShadow;
+  #shadowAtlas;
+  #appliedShadowAtlas;
+  #environmentMap;
+  #environmentKey;
+  #rampTextureEntry;
+  #lightmapBake;
+  #lightProbes;
+  #reflectionProbes;
+  #reflectionProbeResolution;
+  #isProbeDirty;
+  #textureTable;
+  #materialTable;
+  #toonMaterialTable;
+  #modelTable;
+  #meshMaterialTable;
+  #recordList;
+  #isLayoutDirty;
+  #casterBounds;
+  #sceneBounds;
+  #elapsedTime;
+  #viewSet;
+  #taskPromise;
+  #pendingTaskCount;
+  #resourceSerial;
+  #isDestroyed;
+  #isContextLost;
+  #contextLostListener;
+  #contextRestoredListener;
+  constructor(webGL2RenderingContext, options = {}) {
+    super();
+    this.#webGL2RenderingContext = webGL2RenderingContext;
+    this.#colorSpace = options.colorSpace !== void 0 ? readColorSpace(options.colorSpace) : readEngineColorSpace();
+    this.#data = { kind: SCENE3D_KIND, version: SCENE3D_VERSION, name: options.name !== void 0 ? options.name : "", colorSpace: this.#colorSpace };
+    this.#readFile = options.readFile !== void 0 ? options.readFile : null;
+    this.#givenFileTable = new System202.Map();
+    this.#fileRevisionTable = new System202.Map();
+    this.#fetchedFileTable = new System202.Map();
+    this.#queue = new DrawQueue3D();
+    this.#camera = new Camera3D();
+    this.#recordList = [];
+    this.#elapsedTime = 0;
+    this.#viewSet = new System202.Set();
+    this.#taskPromise = System202.Promise.resolve();
+    this.#pendingTaskCount = 0;
+    this.#resourceSerial = 0;
+    this.#isDestroyed = false;
+    this.#isContextLost = false;
+    this.#clearResourceFields();
+    this.#createRenderer();
+    this.#contextLostListener = (event) => {
+      event.preventDefault();
+      this.#isContextLost = true;
+      this.#releaseResources();
+    };
+    this.#contextRestoredListener = () => {
+      this.#restoreResources();
+    };
+    const canvas = webGL2RenderingContext.canvas;
+    if (canvas !== void 0 && canvas !== null && typeof canvas.addEventListener === "function") {
+      canvas.addEventListener("webglcontextlost", this.#contextLostListener);
+      canvas.addEventListener("webglcontextrestored", this.#contextRestoredListener);
+    }
+  }
+  static async loadFromUrl(webGL2RenderingContext, url) {
+    const sceneUrl = new System202.URL(url, System202.document !== void 0 ? System202.document.baseURI : System202.location.href).href;
+    const readUrl = __name(async (fileUrl) => {
+      const response = await System202.fetch(fileUrl);
+      if (!isResponseSuccess(response, fileUrl)) {
+        throw new System202.Error(`Scene3D: \uD30C\uC77C\uC744 \uBC1B\uC9C0 \uBABB\uD588\uB2E4. (${fileUrl}, ${response.status})`);
+      }
+      return new System202.Uint8Array(await response.arrayBuffer());
+    }, "readUrl");
+    const jsonText = new System202.TextDecoder().decode(await readUrl(sceneUrl));
+    return _Scene3D.createFromFiles(webGL2RenderingContext, jsonText, (path) => readUrl(readSceneFileUrl(sceneUrl, path)));
+  }
+  static async createFromFiles(webGL2RenderingContext, jsonText, readFile) {
+    const data = parseSceneText(jsonText);
+    const colorSpace = isGiven(data.colorSpace) ? data.colorSpace : ColorSpace.gamma;
+    const engine = System202.vanillaEngine;
+    if (engine !== void 0 && engine !== null && readEngineColorSpace() !== colorSpace) {
+      System202.console.warn(`Scene3D: \uC52C \uD30C\uC77C\uC758 \uC0C9 \uACF5\uAC04(${colorSpace})\uC774 \uC5D4\uC9C4\uC758 \uC0C9 \uACF5\uAC04(${readEngineColorSpace()})\uACFC \uB2E4\uB985\uB2C8\uB2E4. \uC774 \uC52C\uC740 \uC52C \uD30C\uC77C\uC758 \uC0C9 \uACF5\uAC04\uC73C\uB85C \uADF8\uB9BD\uB2C8\uB2E4.`);
+    }
+    const scene = new _Scene3D(webGL2RenderingContext, { colorSpace, readFile });
+    scene.#data = data;
+    try {
+      await scene.#enqueue((serial) => scene.#buildResources(serial));
+    } catch (error) {
+      scene.destroy();
+      throw error;
+    }
+    return scene;
+  }
+  destroy() {
+    if (this.#isDestroyed) {
+      return;
+    }
+    this.#isDestroyed = true;
+    for (const view of System202.Array.from(this.#viewSet)) {
+      this.detachFromView(view);
+    }
+    this.#releaseResources();
+    const canvas = this.#webGL2RenderingContext.canvas;
+    if (canvas !== void 0 && canvas !== null && typeof canvas.removeEventListener === "function") {
+      canvas.removeEventListener("webglcontextlost", this.#contextLostListener);
+      canvas.removeEventListener("webglcontextrestored", this.#contextRestoredListener);
+    }
+    this.#recordList = [];
+    this.#givenFileTable.clear();
+    super.destroy();
+  }
+  toJsonText() {
+    for (const record of this.#recordList) {
+      this.#writeAnimationTime(record);
+    }
+    return writeSceneText(this.#data);
+  }
+  isReady() {
+    return !this.#isDestroyed && !this.#isContextLost && this.#pendingTaskCount === 0;
+  }
+  async waitUntilReady() {
+    while (this.#pendingTaskCount > 0 && !this.#isDestroyed) {
+      await this.#taskPromise;
+    }
+  }
+  getName() {
+    return isGiven(this.#data.name) ? this.#data.name : "";
+  }
+  setName(name) {
+    this.#data.name = name;
+  }
+  getColorSpace() {
+    return this.#colorSpace;
+  }
+  setFileBytes(path, bytes) {
+    const key = joinScenePath("", path);
+    const nextBytes = bytes !== null ? readFileBytes(bytes, key) : void 0;
+    if (this.#givenFileTable.get(key) === nextBytes) {
+      return;
+    }
+    this.#fileRevisionTable.set(key, this.#readFileRevision(key) + 1);
+    if (nextBytes === void 0) {
+      this.#givenFileTable.delete(key);
+      return;
+    }
+    this.#givenFileTable.set(key, nextBytes);
+  }
+  getSettings(section) {
+    const value = this.#data[section];
+    return isGiven(value) ? cloneSceneValue(value) : null;
+  }
+  setSettings(section, values) {
+    if (!System202.Object.values(SceneSection3D).includes(section)) {
+      throw new System202.Error(`Scene3D: \uBAA8\uB974\uB294 \uAD6C\uC5ED\uC774\uB2E4. (${section})`);
+    }
+    const previousValue = this.#data[section];
+    let nextValue = void 0;
+    if (values !== null) {
+      nextValue = typeof values === "object" && !System202.Array.isArray(values) ? mergeSceneRecord(previousValue, values) : cloneSceneValue(values);
+    }
+    checkSceneSection(section, nextValue);
+    this.#writeDataValue(section, nextValue);
+    this.#applySection(section);
+    if (!this.#isSectionLoadNeeded(section)) {
+      return System202.Promise.resolve();
+    }
+    return this.#enqueue(async (serial) => {
+      try {
+        await this.#loadSection(section, serial);
+      } catch (error) {
+        if (error !== STALE_TASK && isSameSceneValue(this.#data[section], nextValue)) {
+          this.#writeDataValue(section, previousValue);
+          this.#applySection(section);
+        }
+        throw error;
+      }
+    });
+  }
+  getCameraNameList() {
+    return this.#readList("cameras").map((camera) => camera.name);
+  }
+  getActiveCameraName() {
+    const camera = this.#readActiveCamera();
+    return camera !== null ? camera.name : null;
+  }
+  setActiveCamera(name) {
+    if (!this.getCameraNameList().includes(name)) {
+      throw new System202.Error(`Scene3D: \uCE74\uBA54\uB77C "${name}" \uC774(\uAC00) \uC5C6\uB2E4.`);
+    }
+    this.#data.activeCamera = name;
+  }
+  getCameraSettings(name) {
+    const camera = this.#readList("cameras").find((entry) => entry.name === name);
+    return camera !== void 0 ? cloneSceneValue(camera) : null;
+  }
+  setCameraSettings(name, values) {
+    const cameras = this.#readList("cameras");
+    const index = cameras.findIndex((camera) => camera.name === name);
+    const nextCamera = mergeSceneRecord(index >= 0 ? cameras[index] : { name }, { ...values, name });
+    checkSceneCamera(nextCamera, `cameras "${name}"`);
+    if (index >= 0) {
+      cameras[index] = nextCamera;
+      return;
+    }
+    this.#data.cameras = [...cameras, nextCamera];
+  }
+  removeCamera(name) {
+    this.#data.cameras = this.#readList("cameras").filter((camera) => camera.name !== name);
+    if (this.#data.activeCamera === name) {
+      delete this.#data.activeCamera;
+    }
+  }
+  getCamera() {
+    return this.#camera;
+  }
+  fitCamera(objectName = null, margin = DEFAULT_FIT_MARGIN) {
+    const settings = this.#readActiveCamera();
+    const name = settings !== null ? settings.name : "main";
+    this.#applyCamera({ ...settings !== null ? settings : EMPTY_RECORD, nearDistance: null, farDistance: null, fit: { object: objectName, margin } }, this.#camera.getAspectRatio());
+    const camera = this.#camera;
+    const values = { eyePosition: camera.getEyePosition().toArray(), targetPosition: camera.getTargetPosition().toArray(), nearDistance: camera.getNearDistance(), farDistance: camera.getFarDistance(), fit: null };
+    if (camera.isOrthographic()) {
+      values.orthographicHeight = camera.getOrthographicHeight();
+    }
+    this.setCameraSettings(name, values);
+  }
+  getMaterialNameList() {
+    return this.#readList("materials").map((material) => material.name);
+  }
+  getMaterialSettings(name) {
+    const material = this.#readList("materials").find((entry) => entry.name === name);
+    return material !== void 0 ? cloneSceneValue(material) : null;
+  }
+  setMaterialSettings(name, values) {
+    const materials = this.#readList("materials");
+    const index = materials.findIndex((material) => material.name === name);
+    const previousMaterial = index >= 0 ? materials[index] : void 0;
+    const nextMaterial = mergeSceneRecord(previousMaterial !== void 0 ? previousMaterial : { name }, { ...values, name });
+    checkSceneMaterial(nextMaterial, `materials "${name}"`);
+    this.#replaceMaterialData(name, nextMaterial);
+    return this.#enqueue(async (serial) => {
+      try {
+        await this.#syncMaterial(name, serial);
+      } catch (error) {
+        if (error !== STALE_TASK && this.#readList("materials").includes(nextMaterial)) {
+          this.#data.materials = previousMaterial !== void 0 ? this.#readList("materials").map((material) => material === nextMaterial ? previousMaterial : material) : this.#readList("materials").filter((material) => material !== nextMaterial);
+        }
+        throw error;
+      }
+    });
+  }
+  removeMaterial(name) {
+    const user = this.#recordList.find((record) => readObjectMaterialNames(record.data).includes(name));
+    if (user !== void 0) {
+      throw new System202.Error(`Scene3D: \uBB3C\uCCB4 "${user.data.name}" \uC774(\uAC00) \uC7AC\uC9C8 "${name}" \uC744(\uB97C) \uC4F4\uB2E4.`);
+    }
+    this.#data.materials = this.#readList("materials").filter((material) => material.name !== name);
+    this.#deleteMaterialEntry(name);
+  }
+  getObjectNameList() {
+    return this.#readList("objects").map((object) => object.name);
+  }
+  findObject(name) {
+    const record = this.#findRecord(name);
+    return record !== null ? record.object : null;
+  }
+  findSlot() {
+    const record = this.#recordList.find((entry) => entry.data.isSlot === true);
+    return record !== void 0 ? record.object : null;
+  }
+  addObject(settings) {
+    const data = mergeSceneRecord(null, settings);
+    if (typeof data.name !== "string" || data.name === "") {
+      throw new System202.Error("Scene3D: \uBB3C\uCCB4\uC758 name \uC774(\uAC00) \uC5C6\uB2E4.");
+    }
+    if (this.#findRecord(data.name) !== null) {
+      throw new System202.Error(`Scene3D: \uBB3C\uCCB4\uC758 \uC774\uB984 "${data.name}" \uC774(\uAC00) \uACB9\uCE5C\uB2E4.`);
+    }
+    this.#checkObject(data);
+    this.#data.objects = [...this.#readList("objects"), data];
+    const record = this.#createRecord(data);
+    this.#recordList.push(record);
+    return this.#enqueue(async (serial) => {
+      try {
+        await this.#syncObject(record, serial);
+      } catch (error) {
+        if (error !== STALE_TASK) {
+          this.removeObject(data.name);
+        }
+        throw error;
+      }
+    }).then(() => record.object);
+  }
+  removeObject(name) {
+    const record = this.#findRecord(name);
+    if (record === null) {
+      return;
+    }
+    for (const child of this.#recordList.filter((entry) => entry.data.parent === name)) {
+      this.removeObject(child.data.name);
+    }
+    this.#data.objects = this.#readList("objects").filter((object) => object !== record.data);
+    this.#recordList = this.#recordList.filter((entry) => entry !== record);
+    this.#releaseRecordSource(record);
+    this.#isLayoutDirty = true;
+    this.#isProbeDirty = true;
+  }
+  getBounds() {
+    this.refreshLayout();
+    return cloneSceneValue(this.#sceneBounds);
+  }
+  getRenderer() {
+    return this.#renderer;
+  }
+  getPostProcess() {
+    return this.#postProcess;
+  }
+  getShadowMap() {
+    return this.#shadowMap;
+  }
+  getScreenOutline() {
+    return this.#screenOutline;
+  }
+  update(deltaTime) {
+    this.#elapsedTime += deltaTime;
+    for (const record of this.#recordList) {
+      const animation = record.data.animation;
+      if (!isGiven(animation) || animation.isPlaying === false || record.clipName === null) {
+        continue;
+      }
+      record.time += deltaTime * (isGiven(animation.timeScale) ? animation.timeScale : 1);
+      record.isPoseDirty = true;
+    }
+  }
+  draw(outputFramebuffer = null, outputViewport = null) {
+    const webGL2RenderingContext = this.#webGL2RenderingContext;
+    this.#drawTo(outputFramebuffer, outputViewport !== null ? outputViewport : [0, 0, webGL2RenderingContext.drawingBufferWidth, webGL2RenderingContext.drawingBufferHeight], false);
+  }
+  attachToView(view) {
+    this.#viewSet.add(view);
+    view.setRenderer(this.#renderer);
+    view.setDrawCallback((renderer, camera, screenRect, webGL2RenderingContext, output) => {
+      this.#drawTo(output.outputFramebuffer, output.outputViewport, true);
+      this.#copyCameraTo(camera);
+    });
+  }
+  detachFromView(view) {
+    if (!this.#viewSet.delete(view)) {
+      return;
+    }
+    view.setDrawCallback(null);
+    view.setRenderer(null);
+  }
+  readObjectSettings(record) {
+    this.#writeAnimationTime(record);
+    return cloneSceneValue(record.data);
+  }
+  changeObject(record, values, isFileChanged = false) {
+    if (!this.#recordList.includes(record)) {
+      throw new System202.Error(`Scene3D: \uBE80 \uBB3C\uCCB4\uB294 \uACE0\uCE58\uC9C0 \uBABB\uD55C\uB2E4. ("${record.data.name}")`);
+    }
+    if (values.name !== void 0 && values.name !== record.data.name) {
+      throw new System202.Error("Scene3D: \uBB3C\uCCB4\uC758 \uC774\uB984\uC740 \uBC14\uAFB8\uC9C0 \uBABB\uD55C\uB2E4.");
+    }
+    this.#writeAnimationTime(record);
+    const previousData = record.data;
+    const nextData = mergeSceneRecord(previousData, values);
+    this.#checkObject(nextData, previousData);
+    this.#replaceObjectData(record, nextData);
+    const isSourceChanged = isFileChanged || ["model", "mesh", "material", "drawableMaterials", "drawOptions", "lightmapName"].some((name) => !isSameSceneValue(previousData[name], nextData[name]));
+    if (!isSourceChanged) {
+      return System202.Promise.resolve();
+    }
+    return this.#enqueue(async (serial) => {
+      try {
+        await this.#syncObject(record, serial);
+      } catch (error) {
+        if (error !== STALE_TASK && record.data === nextData) {
+          this.#replaceObjectData(record, previousData);
+        }
+        throw error;
+      }
+    });
+  }
+  async changeObjectFile(record, values, file, bytes) {
+    const previousBytes = this.#givenFileTable.get(joinScenePath("", file));
+    this.setFileBytes(file, bytes);
+    try {
+      await this.changeObject(record, values, true);
+    } catch (error) {
+      this.setFileBytes(file, previousBytes !== void 0 ? previousBytes : null);
+      throw error;
+    }
+  }
+  refreshLayout() {
+    if (!this.#isLayoutDirty) {
+      return;
+    }
+    this.#isLayoutDirty = false;
+    const doneSet = new System202.Set();
+    let casterBounds = null;
+    let sceneBounds = null;
+    for (const record of this.#recordList) {
+      this.#refreshRecordLayout(record, doneSet);
+      if (!record.isShown) {
+        continue;
+      }
+      sceneBounds = uniteBounds(sceneBounds, record.worldMotionBounds);
+      if (record.isShadowCaster) {
+        casterBounds = uniteBounds(casterBounds, record.worldMotionBounds);
+      }
+    }
+    this.#casterBounds = casterBounds;
+    this.#sceneBounds = sceneBounds;
+  }
+  #refreshRecordLayout(record, doneSet) {
+    if (doneSet.has(record)) {
+      return;
+    }
+    doneSet.add(record);
+    const data = record.data;
+    const parentRecord = isGiven(data.parent) ? this.#findRecord(data.parent) : null;
+    let worldMatrix = null;
+    let isParentShown = true;
+    if (parentRecord !== null) {
+      this.#refreshRecordLayout(parentRecord, doneSet);
+      worldMatrix = parentRecord.worldMatrix.clone();
+      isParentShown = parentRecord.isShown;
+    } else {
+      worldMatrix = Matrix4.createIdentity();
+    }
+    if (isGiven(data.position)) {
+      worldMatrix.translate(data.position[0], data.position[1], data.position[2]);
+    }
+    if (isGiven(data.rotation)) {
+      const rotation = Quaternion.create(data.rotation[0], data.rotation[1], data.rotation[2], data.rotation[3]);
+      rotation.normalize();
+      worldMatrix.multiply(Matrix4.createRotationFromQuaternion(rotation));
+    }
+    if (isGiven(data.scale)) {
+      worldMatrix.scale(data.scale[0], data.scale[1], data.scale[2]);
+    }
+    record.worldMatrix = worldMatrix;
+    record.isShown = isParentShown && data.isVisible !== false;
+    const restBounds = record.restBounds;
+    let modelMatrix = worldMatrix;
+    if (isGiven(data.fit) && restBounds !== null) {
+      const fit = readFitTransform(restBounds, isGiven(data.fit.size) ? data.fit.size : 1, isGiven(data.fit.axis) ? data.fit.axis : "largest");
+      modelMatrix = worldMatrix.clone();
+      modelMatrix.translate(fit.translation[0], fit.translation[1], fit.translation[2]);
+      modelMatrix.scale(fit.scale, fit.scale, fit.scale);
+    }
+    record.modelMatrix = modelMatrix;
+    record.worldBounds = transformBounds(restBounds, modelMatrix);
+    record.worldMotionBounds = transformBounds(uniteBounds(restBounds, this.#readMotionBounds(record)), modelMatrix);
+  }
+  #readMotionBounds(record) {
+    const modelEntry = record.modelEntry;
+    const clipName = record.clipName;
+    if (modelEntry === null || clipName === null) {
+      return null;
+    }
+    let motionBounds = modelEntry.motionBoundsTable.get(clipName);
+    if (motionBounds === void 0) {
+      motionBounds = null;
+      const source = modelEntry.source;
+      const clip = source.getAnimationList().find((animation) => animation.name === clipName);
+      source.playAnimation(clipName, 0);
+      for (let sampleIndex = 0; sampleIndex < MOTION_SAMPLE_COUNT; ++sampleIndex) {
+        source.setAnimationTime(clip.duration * sampleIndex / MOTION_SAMPLE_COUNT);
+        source.update(0);
+        motionBounds = uniteBounds(motionBounds, readSkinnedBounds(source));
+      }
+      modelEntry.motionBoundsTable.set(clipName, motionBounds);
+    }
+    return motionBounds;
+  }
+  #readList(name) {
+    const list = this.#data[name];
+    return isGiven(list) ? list : [];
+  }
+  #writeDataValue(name, value) {
+    if (value === void 0) {
+      delete this.#data[name];
+      return;
+    }
+    this.#data[name] = value;
+  }
+  #readSection(section) {
+    const value = this.#data[section];
+    return isGiven(value) ? value : EMPTY_RECORD;
+  }
+  #readEnabledSection(section) {
+    const value = this.#data[section];
+    return isGiven(value) && value.isEnabled !== false ? value : null;
+  }
+  #findRecord(name) {
+    const record = this.#recordList.find((entry) => entry.data.name === name);
+    return record !== void 0 ? record : null;
+  }
+  #createRecord(data) {
+    const record = { data, object: null, sourceKey: "", modelEntry: null, model: null, mesh: null, restBounds: null, options: EMPTY_RECORD, drawableOptionsList: [], hiddenDrawableSet: null, isShadowCaster: true, time: 0, clipName: null, appliedClipName: null, isPoseDirty: true, worldMatrix: Matrix4.createIdentity(), modelMatrix: Matrix4.createIdentity(), worldBounds: null, worldMotionBounds: null, isShown: true };
+    record.object = new SceneObject3D(this, record);
+    record.time = isGiven(data.animation) && isGiven(data.animation.time) ? data.animation.time : 0;
+    return record;
+  }
+  #checkObject(data, previousData = null) {
+    checkSceneObject(data, `\uBB3C\uCCB4 "${data.name}"`);
+    const materialNameList = this.getMaterialNameList();
+    for (const materialName of readObjectMaterialNames(data)) {
+      if (!materialNameList.includes(materialName)) {
+        throw new System202.Error(`Scene3D: \uBB3C\uCCB4 "${data.name}" \uC758 \uC7AC\uC9C8 "${materialName}" \uC774(\uAC00) \uC5C6\uB2E4. \uC7AC\uC9C8\uC744 \uBA3C\uC800 \uC9D3\uB294\uB2E4.`);
+      }
+    }
+    checkSceneParents([...this.#readList("objects").filter((object) => object !== previousData), data]);
+  }
+  #replaceObjectData(record, nextData) {
+    const previousAnimation = record.data.animation;
+    this.#data.objects = this.#readList("objects").map((object) => object === record.data ? nextData : object);
+    record.data = nextData;
+    const animation = nextData.animation;
+    if (!isSameSceneValue(previousAnimation, animation)) {
+      record.time = isGiven(animation) && isGiven(animation.time) ? animation.time : 0;
+    }
+    this.#refreshClip(record);
+    record.isPoseDirty = true;
+    this.#isLayoutDirty = true;
+    this.#isProbeDirty = true;
+  }
+  #replaceMaterialData(name, material) {
+    const materials = this.#readList("materials");
+    this.#data.materials = materials.some((entry) => entry.name === name) ? materials.map((entry) => entry.name === name ? material : entry) : [...materials, material];
+  }
+  #writeAnimationTime(record) {
+    const animation = record.data.animation;
+    if (!isGiven(animation) || record.time === (isGiven(animation.time) ? animation.time : 0)) {
+      return;
+    }
+    animation.time = record.time;
+  }
+  #refreshClip(record) {
+    const animation = record.data.animation;
+    record.clipName = null;
+    if (!isGiven(animation) || record.model === null) {
+      return;
+    }
+    const nameList = record.model.getAnimationNameList();
+    if (!isGiven(animation.clip)) {
+      record.clipName = nameList.length > 0 ? nameList[0] : null;
+      return;
+    }
+    if (nameList.includes(animation.clip)) {
+      record.clipName = animation.clip;
+      return;
+    }
+    System202.console.warn(`Scene3D: \uBB3C\uCCB4 "${record.data.name}" \uC758 \uBAA8\uD615\uC5D0 \uD074\uB9BD "${animation.clip}" \uC774(\uAC00) \uC5C6\uC2B5\uB2C8\uB2E4. (\uC788\uB294 \uAC83: ${nameList.join(", ")})`);
+  }
+  #enqueue(task) {
+    this.#pendingTaskCount += 1;
+    const promise = this.#taskPromise.then(async () => {
+      try {
+        if (!this.#isDestroyed && !this.#isContextLost) {
+          await task(this.#resourceSerial);
+        }
+      } catch (error) {
+        if (error !== STALE_TASK) {
+          throw error;
+        }
+      } finally {
+        for (const modelEntry of this.#modelTable.values()) {
+          modelEntry.bytes = null;
+        }
+        this.#pendingTaskCount -= 1;
+      }
+    });
+    this.#taskPromise = promise.catch(() => {
+    });
+    return promise;
+  }
+  #checkSerial(serial, dispose = null) {
+    if (serial === this.#resourceSerial) {
+      return;
+    }
+    if (dispose !== null) {
+      dispose();
+    }
+    throw STALE_TASK;
+  }
+  #readFileRevision(path) {
+    const revision = this.#fileRevisionTable.get(joinScenePath("", path));
+    return revision !== void 0 ? revision : 0;
+  }
+  async #readBytes(path) {
+    const key = joinScenePath("", path);
+    const givenBytes = this.#givenFileTable.get(key);
+    if (givenBytes !== void 0) {
+      return givenBytes;
+    }
+    const fetchedPromise = this.#fetchedFileTable.get(key);
+    if (fetchedPromise !== void 0) {
+      this.#fetchedFileTable.delete(key);
+      return fetchedPromise;
+    }
+    if (this.#readFile === null) {
+      throw new System202.Error(`Scene3D: \uD30C\uC77C ${key} \uC744(\uB97C) \uC77D\uC744 \uD568\uC218\uAC00 \uC5C6\uB2E4. (\uC0DD\uC131\uC758 readFile \uC774\uB098 setFileBytes)`);
+    }
+    return readFileBytes(await this.#readFile(key), key);
+  }
+  #startFetching() {
+    if (this.#readFile === null) {
+      return;
+    }
+    const pathSet = new System202.Set();
+    for (const object of this.#readList("objects")) {
+      if (isGiven(object.model)) {
+        pathSet.add(object.model);
+      }
+    }
+    const usedMaterialNameSet = new System202.Set(this.#readList("objects").flatMap(readObjectMaterialNames));
+    for (const material of this.#readList("materials")) {
+      if (usedMaterialNameSet.has(material.name)) {
+        readMaterialTextureEntries(material).forEach((entry) => pathSet.add(entry.file));
+      }
+    }
+    const environment = this.#readSection(SceneSection3D.environment);
+    if (isGiven(environment.file)) {
+      pathSet.add(environment.file);
+    }
+    for (const path of pathSet) {
+      const key = joinScenePath("", path);
+      if (this.#givenFileTable.has(key) || this.#fetchedFileTable.has(key)) {
+        continue;
+      }
+      const promise = (async () => readFileBytes(await this.#readFile(key), key))();
+      promise.catch(() => {
+      });
+      this.#fetchedFileTable.set(key, promise);
+    }
+  }
+  #clearResourceFields() {
+    this.#renderer = null;
+    this.#postProcess = null;
+    this.#appliedPostProcess = null;
+    this.#colorLookupFile = null;
+    this.#colorLookupTexture = null;
+    this.#screenOutline = null;
+    this.#appliedScreenOutline = null;
+    this.#shadowMap = null;
+    this.#appliedShadow = null;
+    this.#shadowAtlas = null;
+    this.#appliedShadowAtlas = null;
+    this.#environmentMap = null;
+    this.#environmentKey = "";
+    this.#rampTextureEntry = null;
+    this.#lightmapBake = null;
+    this.#lightProbes = null;
+    this.#reflectionProbes = null;
+    this.#reflectionProbeResolution = 0;
+    this.#isProbeDirty = false;
+    this.#textureTable = new System202.Map();
+    this.#materialTable = new System202.Map();
+    this.#toonMaterialTable = new System202.Map();
+    this.#modelTable = new System202.Map();
+    this.#meshMaterialTable = new System202.Map();
+    this.#isLayoutDirty = true;
+    this.#casterBounds = null;
+    this.#sceneBounds = null;
+  }
+  #createRenderer() {
+    this.#renderer = new ToonRenderer(this.#webGL2RenderingContext, { colorSpace: this.#colorSpace, ownerName: "Scene3D" });
+    for (const view of this.#viewSet) {
+      view.setRenderer(this.#renderer);
+    }
+  }
+  async #buildResources(serial) {
+    this.#startFetching();
+    try {
+      this.#recordList = this.#readList("objects").map((data) => {
+        const record = this.#findRecord(data.name);
+        return record !== null ? record : this.#createRecord(data);
+      });
+      for (const section of System202.Object.values(SceneSection3D)) {
+        this.#applySection(section);
+        if (this.#isSectionLoadNeeded(section)) {
+          await this.#loadSection(section, serial);
+        }
+      }
+      for (const record of this.#recordList) {
+        await this.#syncObject(record, serial);
+      }
+    } finally {
+      this.#fetchedFileTable.clear();
+    }
+  }
+  #releaseResources() {
+    this.#resourceSerial += 1;
+    this.#fetchedFileTable.clear();
+    const renderer = this.#renderer;
+    if (renderer === null) {
+      return;
+    }
+    this.#queue.clear();
+    this.#queue.setPostProcess(null);
+    this.#queue.setScreenOutline(null);
+    for (const record of this.#recordList) {
+      this.#releaseRecordSource(record);
+    }
+    for (const name of System202.Array.from(this.#materialTable.keys())) {
+      this.#deleteMaterialEntry(name);
+    }
+    for (const toonMaterial of this.#toonMaterialTable.values()) {
+      renderer.deleteMaterial(toonMaterial);
+    }
+    for (const modelEntry of System202.Array.from(this.#modelTable.values())) {
+      this.#deleteModelEntry(modelEntry);
+    }
+    const lightEnvironment = renderer.getLightSet().getLightEnvironment();
+    lightEnvironment.setEnvironmentMap(null);
+    lightEnvironment.setLightmaps([]);
+    lightEnvironment.setLightProbes(null);
+    lightEnvironment.setReflectionProbes(null);
+    renderer.setShadow(null);
+    renderer.setLocalShadows(null);
+    renderer.getLightSet().getLightResponse().setRampTexture(null);
+    this.#deletePostProcess();
+    for (const resource of [this.#screenOutline, this.#shadowMap, this.#shadowAtlas, this.#environmentMap, this.#lightmapBake, this.#lightProbes, this.#reflectionProbes]) {
+      if (resource !== null) {
+        resource.destroy();
+      }
+    }
+    for (const textureEntry of this.#textureTable.values()) {
+      renderer.deleteTexture(textureEntry.texture);
+    }
+    renderer.destroy();
+    this.#clearResourceFields();
+  }
+  #restoreResources() {
+    if (this.#isDestroyed) {
+      return;
+    }
+    this.#isContextLost = false;
+    this.#createRenderer();
+    this.#enqueue((serial) => this.#buildResources(serial)).catch((error) => {
+      System202.console.error("Scene3D: \uCEE8\uD14D\uC2A4\uD2B8\uB97C \uB418\uC0B4\uB9B0 \uB4A4 \uC52C\uC744 \uB2E4\uC2DC \uC9D3\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.", error);
+    });
+  }
+  #applySection(section) {
+    const renderer = this.#renderer;
+    if (renderer === null) {
+      return;
+    }
+    this.#isProbeDirty = true;
+    const lightSet = renderer.getLightSet();
+    switch (section) {
+      case SceneSection3D.light:
+      case SceneSection3D.fog: {
+        applyLightSettings(lightSet, this.#readSection(SceneSection3D.light), this.#data.fog);
+        return;
+      }
+      case SceneSection3D.environment: {
+        this.#applyEnvironment();
+        return;
+      }
+      case SceneSection3D.toon: {
+        const rampSettings = this.#readSection(SceneSection3D.toon).rampTexture;
+        if (!isGiven(rampSettings) && this.#rampTextureEntry !== null) {
+          applyToonSettings(renderer, this.#readSection(SceneSection3D.toon), null);
+          this.#releaseTexture(this.#rampTextureEntry);
+          this.#rampTextureEntry = null;
+          return;
+        }
+        applyToonSettings(renderer, this.#readSection(SceneSection3D.toon), this.#rampTextureEntry !== null ? this.#rampTextureEntry.texture : null);
+        return;
+      }
+      case SceneSection3D.hairShadow: {
+        this.#queue.setHairShadow(isGiven(this.#data.hairShadow) ? this.#data.hairShadow : null);
+        return;
+      }
+      default: {
+      }
+    }
+  }
+  #isSectionLoadNeeded(section) {
+    switch (section) {
+      case SceneSection3D.environment: {
+        return this.#readEnvironmentKey() !== this.#environmentKey || this.#isReflectionProbeResolutionChanged();
+      }
+      case SceneSection3D.toon: {
+        const rampSettings = this.#readSection(SceneSection3D.toon).rampTexture;
+        return isGiven(rampSettings) && isGiven(rampSettings.file) && (this.#rampTextureEntry === null || this.#rampTextureEntry.key !== this.#readTextureKey(rampSettings.file, this.#readRampTextureOptions(rampSettings)));
+      }
+      case SceneSection3D.postProcess: {
+        const key = this.#readColorLookupKey();
+        return key !== "" && (this.#colorLookupFile === null || this.#colorLookupFile.key !== key);
+      }
+      case SceneSection3D.lightmap: {
+        return isGiven(this.#data.lightmap) || this.#lightmapBake !== null;
+      }
+      case SceneSection3D.lightProbes: {
+        return isGiven(this.#data.lightProbes) || this.#lightProbes !== null;
+      }
+      case SceneSection3D.reflectionProbes: {
+        return this.#readList("reflectionProbes").length > 0 || this.#reflectionProbes !== null;
+      }
+      default: {
+        return false;
+      }
+    }
+  }
+  async #loadSection(section, serial) {
+    switch (section) {
+      case SceneSection3D.environment: {
+        await this.#loadEnvironment(serial);
+        if (this.#isReflectionProbeResolutionChanged()) {
+          await this.#loadReflectionProbes(serial);
+        }
+        return;
+      }
+      case SceneSection3D.toon: {
+        await this.#loadRampTexture(serial);
+        return;
+      }
+      case SceneSection3D.postProcess: {
+        await this.#loadColorLookup(serial);
+        return;
+      }
+      case SceneSection3D.lightmap: {
+        await this.#loadLightmap(serial);
+        return;
+      }
+      case SceneSection3D.lightProbes: {
+        await this.#loadLightProbes(serial);
+        return;
+      }
+      case SceneSection3D.reflectionProbes: {
+        await this.#loadReflectionProbes(serial);
+        return;
+      }
+      default: {
+        throw new System202.Error(`Scene3D: \uD30C\uC77C\uC774 \uC5C6\uB294 \uAD6C\uC5ED\uC774\uB2E4. (${section})`);
+      }
+    }
+  }
+  #readEnvironmentKey() {
+    const settings = this.#readSection(SceneSection3D.environment);
+    const resolution = isGiven(settings.reflectionResolution) ? settings.reflectionResolution : 0;
+    if (isGiven(settings.file)) {
+      return `file:${settings.file}|${resolution}`;
+    }
+    if (isGiven(settings.faceFiles)) {
+      return `faces:${settings.faceFiles.join("|")}|${resolution}`;
+    }
+    return isGiven(settings.sky) ? `sky|${resolution}` : "";
+  }
+  #applyEnvironment() {
+    const settings = this.#readSection(SceneSection3D.environment);
+    const key = this.#readEnvironmentKey();
+    if (key !== this.#environmentKey && !isGiven(settings.file) && !isGiven(settings.faceFiles)) {
+      const environmentMap2 = key !== "" ? EnvironmentMap.createFromSky(this.#webGL2RenderingContext, new ProceduralSky(), this.#readEnvironmentOptions()) : null;
+      this.#replaceEnvironmentMap(environmentMap2, key);
+    }
+    const environmentMap = this.#environmentMap;
+    if (environmentMap !== null && environmentMap.getSky() !== null && isGiven(settings.sky)) {
+      applySkySettings(environmentMap.getSky(), settings.sky);
+    }
+    applyEnvironmentSettings(this.#renderer.getLightSet().getLightEnvironment(), settings, environmentMap);
+  }
+  #readEnvironmentOptions() {
+    const resolution = this.#readSection(SceneSection3D.environment).reflectionResolution;
+    return isGiven(resolution) ? { resolution } : {};
+  }
+  #replaceEnvironmentMap(environmentMap, key) {
+    const previousMap = this.#environmentMap;
+    this.#environmentMap = environmentMap;
+    this.#environmentKey = key;
+    this.#renderer.getLightSet().getLightEnvironment().setEnvironmentMap(environmentMap);
+    if (previousMap !== null) {
+      previousMap.destroy();
+    }
+  }
+  async #loadEnvironment(serial) {
+    const key = this.#readEnvironmentKey();
+    const settings = this.#readSection(SceneSection3D.environment);
+    if (key === this.#environmentKey || !isGiven(settings.file) && !isGiven(settings.faceFiles)) {
+      return;
+    }
+    const options = this.#readEnvironmentOptions();
+    let environmentMap = null;
+    if (isGiven(settings.file)) {
+      const bytes = await this.#readBytes(settings.file);
+      if (isHdrFile(bytes)) {
+        this.#checkSerial(serial);
+        environmentMap = EnvironmentMap.createFromHdrImage(this.#webGL2RenderingContext, HdrImage.decode(bytes), options);
+      } else {
+        const image = await decodeImageBytes(bytes);
+        this.#checkSerial(serial);
+        environmentMap = EnvironmentMap.createFromImage(this.#webGL2RenderingContext, image, options);
+      }
+    } else {
+      const imageList = [];
+      for (const file of settings.faceFiles) {
+        imageList.push(await decodeImageBytes(await this.#readBytes(file)));
+      }
+      this.#checkSerial(serial);
+      environmentMap = EnvironmentMap.createFromCubeImages(this.#webGL2RenderingContext, imageList, options);
+    }
+    this.#replaceEnvironmentMap(environmentMap, key);
+    this.#applyEnvironment();
+  }
+  #readRampTextureOptions(rampSettings) {
+    return { isMipmapped: false, isRepeated: false, isFiltered: rampSettings.isFiltered !== false };
+  }
+  async #loadRampTexture(serial) {
+    const rampSettings = this.#readSection(SceneSection3D.toon).rampTexture;
+    if (!isGiven(rampSettings) || !isGiven(rampSettings.file)) {
+      return;
+    }
+    const textureEntry = await this.#acquireTexture(rampSettings.file, this.#readRampTextureOptions(rampSettings), serial);
+    const previousEntry = this.#rampTextureEntry;
+    this.#rampTextureEntry = textureEntry;
+    this.#applySection(SceneSection3D.toon);
+    if (previousEntry !== null) {
+      this.#releaseTexture(previousEntry);
+    }
+  }
+  #readColorLookupKey() {
+    const colorLookup = this.#readSection(SceneSection3D.postProcess).colorLookup;
+    return isGiven(colorLookup) && isGiven(colorLookup.file) ? `${colorLookup.file}|${colorLookup.isBottomUp === true}` : "";
+  }
+  async #loadColorLookup(serial) {
+    const key = this.#readColorLookupKey();
+    if (key === "") {
+      return;
+    }
+    const settings = this.#readSection(SceneSection3D.postProcess).colorLookup;
+    const bytes = await this.#readBytes(settings.file);
+    const lookup = settings.file.toLowerCase().endsWith(".cube") ? readCubeColorLookup(new System202.TextDecoder().decode(bytes)) : readStripColorLookup(await decodeImageBytes(bytes), { isBottomUp: settings.isBottomUp === true });
+    this.#checkSerial(serial);
+    this.#colorLookupFile = { key, lookup };
+    this.#deletePostProcess();
+  }
+  async #loadLightmap(serial) {
+    const lightmapFile = this.#data.lightmap;
+    let lightmapBake = null;
+    if (isGiven(lightmapFile)) {
+      const directory = readSceneDirectory(lightmapFile);
+      const jsonText = new System202.TextDecoder().decode(await this.#readBytes(lightmapFile));
+      lightmapBake = await LightmapBake.createFromFiles(this.#webGL2RenderingContext, jsonText, (fileName) => this.#readBytes(joinScenePath(directory, fileName)));
+      this.#checkSerial(serial, () => lightmapBake.destroy());
+    }
+    const previousBake = this.#lightmapBake;
+    this.#lightmapBake = lightmapBake;
+    this.#renderer.getLightSet().getLightEnvironment().setLightmaps(lightmapBake !== null ? lightmapBake.getLightmaps() : []);
+    this.#applyLightProbes();
+    if (previousBake !== null) {
+      previousBake.destroy();
+    }
+    for (const record of this.#recordList) {
+      if (record.sourceKey !== "") {
+        await this.#syncObject(record, serial);
+      }
+    }
+  }
+  async #loadLightProbes(serial) {
+    const probeFile = this.#data.lightProbes;
+    const lightProbes = isGiven(probeFile) ? LightProbeGroup.createFromJsonText(new System202.TextDecoder().decode(await this.#readBytes(probeFile))) : null;
+    this.#checkSerial(serial, () => lightProbes !== null && lightProbes.destroy());
+    const previousProbes = this.#lightProbes;
+    this.#lightProbes = lightProbes;
+    this.#applyLightProbes();
+    if (previousProbes !== null) {
+      previousProbes.destroy();
+    }
+  }
+  #applyLightProbes() {
+    const bakedProbes = this.#lightmapBake !== null ? this.#lightmapBake.getLightProbes() : null;
+    this.#renderer.getLightSet().getLightEnvironment().setLightProbes(this.#lightProbes !== null ? this.#lightProbes : bakedProbes);
+  }
+  #readReflectionProbeResolution() {
+    const resolution = this.#readSection(SceneSection3D.environment).reflectionProbeResolution;
+    return isGiven(resolution) ? resolution : 0;
+  }
+  #isReflectionProbeResolutionChanged() {
+    return this.#reflectionProbes !== null && this.#reflectionProbeResolution !== this.#readReflectionProbeResolution();
+  }
+  async #loadReflectionProbes(serial) {
+    const probeList = [];
+    for (const settings of this.#readList("reflectionProbes")) {
+      const { name, faceFiles, ...values } = settings;
+      let faceList = null;
+      if (isGiven(faceFiles)) {
+        faceList = [];
+        for (const file of faceFiles) {
+          faceList.push(await readFacePixels(await this.#readBytes(file)));
+        }
+      }
+      const position = isGiven(values.position) ? values.position : [0, 0, 0];
+      const options = { position, minimum: position.map((value) => value - DEFAULT_PROBE_EXTENT), maximum: position.map((value) => value + DEFAULT_PROBE_EXTENT) };
+      for (const valueName of System202.Object.keys(values)) {
+        if (isGiven(values[valueName])) {
+          options[valueName] = values[valueName];
+        }
+      }
+      if (faceList !== null) {
+        options.refresh = ReflectionProbeRefresh.manual;
+      }
+      probeList.push({ options, faceList });
+    }
+    this.#checkSerial(serial);
+    const previousProbes = this.#reflectionProbes;
+    this.#reflectionProbes = null;
+    if (probeList.length > 0) {
+      this.#reflectionProbeResolution = this.#readReflectionProbeResolution();
+      this.#reflectionProbes = new ReflectionProbeGroup(this.#webGL2RenderingContext, { resolution: this.#reflectionProbeResolution });
+      for (const { options, faceList } of probeList) {
+        const probe = this.#reflectionProbes.addProbe(options);
+        if (faceList !== null) {
+          this.#reflectionProbes.setProbeFaces(probe, faceList.map((face) => face.data), faceList[0].size);
+        }
+      }
+    }
+    this.#renderer.getLightSet().getLightEnvironment().setReflectionProbes(this.#reflectionProbes);
+    if (previousProbes !== null) {
+      previousProbes.destroy();
+    }
+  }
+  #readTextureKey(file, options) {
+    return `${joinScenePath("", file)}|${System202.JSON.stringify([this.#readFileRevision(file), options.isColorData !== false, options.isMipmapped !== false, options.isRepeated !== false, options.isFiltered !== false, isGiven(options.anisotropy) ? options.anisotropy : 0])}`;
+  }
+  async #acquireTexture(file, options, serial) {
+    const key = this.#readTextureKey(file, options);
+    let textureEntry = this.#textureTable.get(key);
+    if (textureEntry === void 0) {
+      const bytes = await this.#readBytes(file);
+      this.#checkSerial(serial);
+      const renderer = this.#renderer;
+      let texture = null;
+      try {
+        texture = await renderer.createTextureAsync(bytes, { ...options, uploadBytesPerFrame: 0 });
+      } catch (error) {
+        this.#checkSerial(serial);
+        throw new System202.Error(`Scene3D: \uD14D\uC2A4\uCC98 ${file} \uC744(\uB97C) \uD480\uC9C0 \uBABB\uD588\uB2E4. (${error.message})`);
+      }
+      this.#checkSerial(serial, () => this.#webGL2RenderingContext.deleteTexture(texture));
+      textureEntry = { key, texture, count: 0 };
+      this.#textureTable.set(key, textureEntry);
+    }
+    textureEntry.count += 1;
+    return textureEntry;
+  }
+  #releaseTexture(textureEntry) {
+    textureEntry.count -= 1;
+    if (textureEntry.count <= 0) {
+      this.#renderer.deleteTexture(textureEntry.texture);
+      this.#textureTable.delete(textureEntry.key);
+    }
+  }
+  async #readMaterialEntry(name, serial) {
+    const settings = this.#readList("materials").find((material) => material.name === name);
+    const previousEntry = this.#materialTable.get(name);
+    if (previousEntry !== void 0 && previousEntry.settings === settings) {
+      return previousEntry;
+    }
+    const textures = new System202.Map();
+    const textureEntryList = [];
+    try {
+      for (const { name: valueName, file, options } of readMaterialTextureEntries(settings)) {
+        const textureEntry = await this.#acquireTexture(file, options, serial);
+        textureEntryList.push(textureEntry);
+        textures.set(valueName, textureEntry.texture);
+      }
+    } catch (error) {
+      if (error !== STALE_TASK) {
+        textureEntryList.forEach((textureEntry) => this.#releaseTexture(textureEntry));
+      }
+      throw error;
+    }
+    this.#deleteMaterialEntry(name);
+    const materialEntry = { settings, textures, textureEntryList, shared: null, variantTable: new System202.Map() };
+    this.#materialTable.set(name, materialEntry);
+    return materialEntry;
+  }
+  #deleteMaterialEntry(name) {
+    const materialEntry = this.#materialTable.get(name);
+    if (materialEntry === void 0) {
+      return;
+    }
+    this.#materialTable.delete(name);
+    materialEntry.textureEntryList.forEach((textureEntry) => this.#releaseTexture(textureEntry));
+  }
+  async #readMaterialOptions(name, modelEntry, drawable, serial) {
+    const materialEntry = await this.#readMaterialEntry(name, serial);
+    const settings = materialEntry.settings;
+    if (settings.isMaterialFollowed !== true || modelEntry === null) {
+      if (materialEntry.shared === null) {
+        materialEntry.shared = createMaterialOptions(settings, materialEntry.textures, null, this.#colorSpace, this.#toonMaterialTable);
+      }
+      return materialEntry.shared;
+    }
+    const materialIndex = drawable.meshDescription.materialIndex;
+    const key = `${modelEntry.key}|${materialIndex}`;
+    let options = materialEntry.variantTable.get(key);
+    if (options === void 0) {
+      const gltfMaterial = materialIndex >= 0 ? modelEntry.json.materials[materialIndex] : {};
+      const type = readMaterialType(settings);
+      const textures = type === "toon" || type === "unlit" ? await this.#readModelTextures(modelEntry, gltfMaterial, type, serial) : {};
+      options = createMaterialOptions(settings, materialEntry.textures, { litMaterial: drawable.material, gltfMaterial, textures }, this.#colorSpace, this.#toonMaterialTable);
+      materialEntry.variantTable.set(key, options);
+    }
+    return options;
+  }
+  async #readModelTextures(modelEntry, gltfMaterial, type, serial) {
+    const pbrMetallicRoughness = isGiven(gltfMaterial.pbrMetallicRoughness) ? gltfMaterial.pbrMetallicRoughness : EMPTY_RECORD;
+    const slotList = [["baseColorTexture", pbrMetallicRoughness.baseColorTexture, true]];
+    if (type === "toon") {
+      slotList.push(["normalTexture", gltfMaterial.normalTexture, false], ["emissiveTexture", gltfMaterial.emissiveTexture, true]);
+    }
+    const textures = {};
+    for (const [name, textureInfo, isColorData] of slotList) {
+      if (!isGiven(textureInfo)) {
+        continue;
+      }
+      const texture = await this.#readModelTexture(modelEntry, modelEntry.json.textures[textureInfo.index].source, isColorData, serial);
+      if (texture !== null) {
+        textures[name] = texture;
+      }
+    }
+    return textures;
+  }
+  async #readModelTexture(modelEntry, imageIndex, isColorData, serial) {
+    const key = `${imageIndex}|${isColorData}`;
+    const readyTexture = modelEntry.imageTextureTable.get(key);
+    if (readyTexture !== void 0) {
+      return readyTexture;
+    }
+    const image = modelEntry.json.images[imageIndex];
+    if (image === void 0 || image.bufferView === void 0) {
+      return null;
+    }
+    if (modelEntry.bytes === null) {
+      modelEntry.bytes = await this.#readBytes(modelEntry.file);
+      this.#checkSerial(serial);
+    }
+    const { binaryBuffer } = SkinnedModel.readGlbChunks(readArrayBuffer(modelEntry.bytes));
+    const bufferView = modelEntry.json.bufferViews[image.bufferView];
+    const decodedImage = await decodeGlbImage({ mimeType: image.mimeType, data: new System202.Uint8Array(binaryBuffer, isGiven(bufferView.byteOffset) ? bufferView.byteOffset : 0, bufferView.byteLength) });
+    this.#checkSerial(serial);
+    const texture = this.#renderer.createTexture(decodedImage, { isColorData });
+    modelEntry.imageTextureTable.set(key, texture);
+    return texture;
+  }
+  async #acquireModel(key, file, serial) {
+    let modelEntry = this.#modelTable.get(key);
+    if (modelEntry === void 0) {
+      const bytes = await this.#readBytes(file);
+      const arrayBuffer = readArrayBuffer(bytes);
+      let json = null;
+      let source = null;
+      try {
+        json = SkinnedModel.readGlbChunks(arrayBuffer).json;
+        this.#checkSerial(serial);
+        source = await SkinnedModel.loadFromBytes(this.#webGL2RenderingContext, arrayBuffer, null, this.#colorSpace);
+      } catch (error) {
+        if (error === STALE_TASK) {
+          throw error;
+        }
+        this.#checkSerial(serial);
+        throw new System202.Error(`Scene3D: \uBAA8\uD615 ${file} \uC744(\uB97C) \uC77D\uC9C0 \uBABB\uD588\uB2E4. (${error.message})`);
+      }
+      this.#checkSerial(serial, () => source.destroy());
+      source.applyPose([]);
+      modelEntry = { key, file, source, json, bytes, count: 0, restBounds: readSkinnedBounds(source), motionBoundsTable: new System202.Map(), imageTextureTable: new System202.Map() };
+      this.#modelTable.set(key, modelEntry);
+    }
+    modelEntry.count += 1;
+    return modelEntry;
+  }
+  #releaseModel(modelEntry) {
+    modelEntry.count -= 1;
+    if (modelEntry.count <= 0) {
+      this.#deleteModelEntry(modelEntry);
+    }
+  }
+  #deleteModelEntry(modelEntry) {
+    if (this.#modelTable.get(modelEntry.key) !== modelEntry) {
+      return;
+    }
+    this.#modelTable.delete(modelEntry.key);
+    for (const materialEntry of this.#materialTable.values()) {
+      for (const key of System202.Array.from(materialEntry.variantTable.keys())) {
+        if (key.startsWith(`${modelEntry.key}|`)) {
+          materialEntry.variantTable.delete(key);
+        }
+      }
+    }
+    for (const texture of modelEntry.imageTextureTable.values()) {
+      this.#renderer.deleteTexture(texture);
+    }
+    modelEntry.source.destroy();
+  }
+  async #syncMaterial(name, serial) {
+    const userList = this.#recordList.filter((record) => readObjectMaterialNames(record.data).includes(name));
+    if (userList.length === 0) {
+      this.#deleteMaterialEntry(name);
+      return;
+    }
+    for (const record of userList) {
+      await this.#syncObject(record, serial);
+    }
+  }
+  #readModelPath(data) {
+    const bakedFile = this.#lightmapBake !== null ? this.#lightmapBake.readMeshFileName(data.model) : null;
+    return bakedFile !== null ? joinScenePath(readSceneDirectory(this.#data.lightmap), bakedFile) : joinScenePath("", data.model);
+  }
+  #readSourceKey(data) {
+    if (isGiven(data.model)) {
+      const file = this.#readModelPath(data);
+      return `model:${this.#readFileRevision(file)}:${file}`;
+    }
+    if (isGiven(data.mesh)) {
+      return `mesh:${this.#lightmapBake !== null ? this.#data.lightmap : ""}:${System202.JSON.stringify(data.mesh)}`;
+    }
+    return "";
+  }
+  async #syncObject(record, serial) {
+    if (!this.#recordList.includes(record)) {
+      return;
+    }
+    const data = record.data;
+    const sourceKey = this.#readSourceKey(data);
+    let nextSource = null;
+    if (sourceKey !== record.sourceKey) {
+      nextSource = { sourceKey, modelEntry: null, model: null, mesh: null, restBounds: null };
+      if (sourceKey.startsWith("model:")) {
+        nextSource.modelEntry = await this.#acquireModel(sourceKey, this.#readModelPath(data), serial);
+        nextSource.model = nextSource.modelEntry.source.createInstance();
+        nextSource.restBounds = nextSource.modelEntry.restBounds;
+      } else if (sourceKey !== "") {
+        this.#createMesh(data, nextSource);
+      }
+    }
+    const source = nextSource !== null ? nextSource : record;
+    let drawing = null;
+    try {
+      drawing = await this.#createDrawing(data, source, serial);
+    } catch (error) {
+      if (nextSource !== null && error !== STALE_TASK) {
+        this.#releaseSource(nextSource);
+      }
+      throw error;
+    }
+    if (!this.#recordList.includes(record)) {
+      if (nextSource !== null) {
+        this.#releaseSource(nextSource);
+      }
+      return;
+    }
+    if (nextSource !== null) {
+      const previousSource = { modelEntry: record.modelEntry, model: record.model, mesh: record.mesh };
+      System202.Object.assign(record, nextSource, { appliedClipName: null });
+      this.#releaseSource(previousSource);
+      this.#refreshClip(record);
+    }
+    System202.Object.assign(record, drawing);
+    record.isPoseDirty = true;
+    this.#isLayoutDirty = true;
+    this.#isProbeDirty = true;
+  }
+  #createMesh(data, source) {
+    const geometry = createSceneGeometry(data.mesh);
+    const builder = new MeshBuilder();
+    const outlineWidth = isGiven(data.mesh.outlineWidth) ? data.mesh.outlineWidth : 0;
+    builder.addPart(geometry, Matrix4.createIdentity(), "#ffffff", outlineWidth > 0 ? { outlineWidth } : { hasOutline: false });
+    const arrays = builder.readArrays();
+    source.mesh = this.#renderer.createMesh(this.#lightmapBake !== null ? this.#lightmapBake.readMeshArrays(data.name, arrays) : arrays);
+    source.restBounds = readPositionBounds(geometry.positions);
+  }
+  async #createDrawing(data, source, serial) {
+    const objectOptions = readDrawOptions(isGiven(data.drawOptions) ? data.drawOptions : EMPTY_RECORD, COMMON_DRAW_OPTION_TABLE, EMPTY_TEXTURE_TABLE);
+    const lightmapOptions = this.#lightmapBake !== null ? this.#lightmapBake.readDrawOptions(isGiven(data.lightmapName) ? data.lightmapName : data.name) : {};
+    const drawing = { options: EMPTY_RECORD, drawableOptionsList: [], hiddenDrawableSet: null, isShadowCaster: objectOptions.castsShadow !== false };
+    const readCastsShadow = __name((options) => {
+      const material = options.material;
+      return options.castsShadow !== false && (material === void 0 || material.getCastsShadow());
+    }, "readCastsShadow");
+    if (source.mesh !== null) {
+      const materialOptions = isGiven(data.material) ? await this.#readMaterialOptions(data.material, null, null, serial) : this.#readDefaultMeshOptions();
+      drawing.options = { ...materialOptions, ...lightmapOptions, ...objectOptions };
+      drawing.isShadowCaster = readCastsShadow(drawing.options);
+      return drawing;
+    }
+    if (source.model === null) {
+      return drawing;
+    }
+    const nodeList = source.model.getNodeList();
+    const drawableList = source.model.getDrawableList();
+    const overrideList = (isGiven(data.drawableMaterials) ? data.drawableMaterials : []).map((entry) => ({ drawable: entry.drawable, options: entry }));
+    const hiddenDrawableSet = new System202.Set();
+    let isShadowCaster = false;
+    for (let drawableIndex = 0; drawableIndex < drawableList.length; ++drawableIndex) {
+      const drawable = drawableList[drawableIndex];
+      const override = findDrawableOptions(overrideList, nodeList, drawable, drawableIndex);
+      if (override !== null && override.isVisible === false) {
+        hiddenDrawableSet.add(drawableIndex);
+        continue;
+      }
+      const materialName = override !== null && isGiven(override.material) ? override.material : data.material;
+      const materialOptions = isGiven(materialName) ? await this.#readMaterialOptions(materialName, source.modelEntry, source.modelEntry.source.getDrawableList()[drawableIndex], serial) : {};
+      const options = { ...materialOptions, ...lightmapOptions, ...objectOptions };
+      drawing.drawableOptionsList.push({ drawable: drawableIndex, options });
+      isShadowCaster = isShadowCaster || readCastsShadow(options);
+    }
+    drawing.hiddenDrawableSet = hiddenDrawableSet.size > 0 ? hiddenDrawableSet : null;
+    drawing.isShadowCaster = isShadowCaster;
+    return drawing;
+  }
+  #readDefaultMeshOptions() {
+    let options = this.#meshMaterialTable.get("");
+    if (options === void 0) {
+      options = createMaterialOptions({ name: "sceneDefault", type: "lit" }, EMPTY_TEXTURE_TABLE, null, this.#colorSpace, this.#toonMaterialTable);
+      this.#meshMaterialTable.set("", options);
+    }
+    return options;
+  }
+  #releaseSource(source) {
+    if (source.model !== null) {
+      source.model.destroy();
+    }
+    if (source.modelEntry !== null) {
+      this.#releaseModel(source.modelEntry);
+    }
+    if (source.mesh !== null) {
+      this.#renderer.deleteMesh(source.mesh);
+    }
+  }
+  #releaseRecordSource(record) {
+    const source = { modelEntry: record.modelEntry, model: record.model, mesh: record.mesh };
+    System202.Object.assign(record, { sourceKey: "", modelEntry: null, model: null, mesh: null, restBounds: null, options: EMPTY_RECORD, drawableOptionsList: [], hiddenDrawableSet: null, clipName: null, appliedClipName: null });
+    this.#releaseSource(source);
+  }
+  #refreshPose(record) {
+    if (!record.isPoseDirty || record.model === null) {
+      return;
+    }
+    record.isPoseDirty = false;
+    if (record.appliedClipName !== null && record.appliedClipName !== record.clipName) {
+      record.model.destroy();
+      record.model = record.modelEntry.source.createInstance();
+      record.appliedClipName = null;
+    }
+    const model = record.model;
+    if (record.clipName !== null) {
+      if (record.appliedClipName !== record.clipName) {
+        model.playAnimation(record.clipName, 0);
+        record.appliedClipName = record.clipName;
+      }
+      model.setAnimationTime(record.time);
+      model.update(0);
+    } else {
+      model.applyPose([]);
+    }
+    const morphWeights = record.data.morphWeights;
+    if (isGiven(morphWeights)) {
+      for (const targetName of System202.Object.keys(morphWeights)) {
+        model.setMorphWeight(targetName, morphWeights[targetName]);
+      }
+    }
+  }
+  #readActiveCamera() {
+    const cameras = this.#readList("cameras");
+    const activeCamera = cameras.find((camera) => camera.name === this.#data.activeCamera);
+    if (activeCamera !== void 0) {
+      return activeCamera;
+    }
+    return cameras.length > 0 ? cameras[0] : null;
+  }
+  #applyCamera(settings, aspectRatio) {
+    const camera = this.#camera;
+    const defaults = new Camera3D();
+    const readValue2 = __name((name, defaultValue) => isGiven(settings[name]) ? settings[name] : defaultValue, "readValue");
+    let eyePosition = readValue2("eyePosition", defaults.getEyePosition().toArray());
+    let targetPosition = readValue2("targetPosition", defaults.getTargetPosition().toArray());
+    const upDirection = readValue2("upDirection", defaults.getUpDirection().toArray());
+    const isOrthographic = settings.isOrthographic === true;
+    const fieldOfView = readValue2("fieldOfView", defaults.getFieldOfView());
+    let orthographicHeight = readValue2("orthographicHeight", defaults.getOrthographicHeight());
+    let fitBounds = null;
+    if (isGiven(settings.fit)) {
+      this.refreshLayout();
+      const record = isGiven(settings.fit.object) ? this.#findRecord(settings.fit.object) : null;
+      fitBounds = isGiven(settings.fit.object) ? record !== null ? record.worldMotionBounds : null : this.#sceneBounds;
+      if (fitBounds !== null) {
+        const margin = isGiven(settings.fit.margin) ? settings.fit.margin : DEFAULT_FIT_MARGIN;
+        const view = readFitView(fitBounds, { eyePosition, targetPosition, upDirection, isOrthographic, fieldOfView, aspectRatio, margin });
+        eyePosition = view.eyePosition;
+        targetPosition = view.targetPosition;
+        orthographicHeight = isOrthographic ? view.orthographicHeight : orthographicHeight;
+      }
+    }
+    const nearDistance = readValue2("nearDistance", defaults.getNearDistance());
+    const farDistance = readValue2("farDistance", defaults.getFarDistance());
+    camera.setAspectRatio(aspectRatio);
+    if (isOrthographic) {
+      camera.setOrthographic(orthographicHeight, nearDistance, farDistance);
+    } else {
+      camera.setPerspective(fieldOfView, nearDistance, farDistance);
+    }
+    camera.lookAt(eyePosition, targetPosition, upDirection);
+    if (fitBounds !== null && !isGiven(settings.nearDistance) && !isGiven(settings.farDistance)) {
+      const clipBounds = this.#sceneBounds !== null ? this.#sceneBounds : fitBounds;
+      camera.fitClipDistances(readBoundsCenter(clipBounds), readBoundsRadius(clipBounds) * 1.01);
+    }
+  }
+  #copyCameraTo(target) {
+    const camera = this.#camera;
+    if (camera.isOrthographic()) {
+      target.setOrthographic(camera.getOrthographicHeight(), camera.getNearDistance(), camera.getFarDistance());
+    } else {
+      target.setPerspective(camera.getFieldOfView(), camera.getNearDistance(), camera.getFarDistance());
+    }
+    target.lookAt(camera.getEyePosition(), camera.getTargetPosition(), camera.getUpDirection());
+  }
+  #deletePostProcess() {
+    const postProcess = this.#postProcess;
+    if (postProcess === null) {
+      return;
+    }
+    postProcess.deleteColorLookupTexture(this.#colorLookupTexture);
+    this.#colorLookupTexture = null;
+    this.#queue.setPostProcess(null);
+    postProcess.destroy();
+    this.#postProcess = null;
+    this.#appliedPostProcess = null;
+  }
+  #refreshPostProcess(width, height) {
+    const settings = this.#readEnabledSection(SceneSection3D.postProcess);
+    if (settings === null) {
+      this.#deletePostProcess();
+      return;
+    }
+    const appliedSettings = this.#appliedPostProcess;
+    if (appliedSettings !== null && appliedSettings !== settings && (hasRemovedSetting(appliedSettings, settings) || ["useFloatColor", "depthBits", "useStencil"].some((name) => appliedSettings[name] !== settings[name]))) {
+      this.#deletePostProcess();
+    }
+    if (this.#postProcess === null) {
+      this.#postProcess = createPostProcess(this.#webGL2RenderingContext, width, height, settings, this.#colorSpace);
+      this.#queue.setPostProcess(this.#postProcess);
+    }
+    const postProcess = this.#postProcess;
+    if (this.#appliedPostProcess !== settings) {
+      const colorLookupFile = this.#readColorLookupKey() !== "" ? this.#colorLookupFile : null;
+      if (colorLookupFile !== null && this.#colorLookupTexture === null) {
+        this.#colorLookupTexture = postProcess.createColorLookupTexture(colorLookupFile.lookup);
+      }
+      applyPostProcessSettings(postProcess, settings, colorLookupFile !== null ? { texture: this.#colorLookupTexture, domain: colorLookupFile.lookup } : null);
+      this.#appliedPostProcess = settings;
+    }
+    postProcess.resize(width, height);
+  }
+  #refreshScreenOutline() {
+    const settings = this.#readEnabledSection(SceneSection3D.screenOutline);
+    if (settings === null || this.#appliedScreenOutline !== settings && hasRemovedSetting(this.#appliedScreenOutline, settings)) {
+      if (this.#screenOutline !== null) {
+        this.#queue.setScreenOutline(null);
+        this.#screenOutline.destroy();
+        this.#screenOutline = null;
+        this.#appliedScreenOutline = null;
+      }
+      if (settings === null) {
+        return;
+      }
+    }
+    if (this.#screenOutline === null) {
+      this.#screenOutline = createScreenOutline(this.#webGL2RenderingContext, this.#colorSpace);
+      this.#queue.setScreenOutline(this.#screenOutline);
+    }
+    if (this.#appliedScreenOutline !== settings) {
+      applyScreenOutlineSettings(this.#screenOutline, settings);
+      this.#appliedScreenOutline = settings;
+    }
+  }
+  #refreshShadowMap() {
+    const renderer = this.#renderer;
+    const settings = this.#readEnabledSection(SceneSection3D.shadow);
+    if (settings === null || this.#appliedShadow !== settings && hasRemovedSetting(this.#appliedShadow, settings)) {
+      if (this.#shadowMap !== null) {
+        renderer.setShadow(null);
+        this.#shadowMap.destroy();
+        this.#shadowMap = null;
+        this.#appliedShadow = null;
+      }
+      if (settings === null) {
+        return;
+      }
+    }
+    if (this.#shadowMap === null) {
+      this.#shadowMap = new ShadowMap(this.#webGL2RenderingContext, isGiven(settings.resolution) ? settings.resolution : void 0);
+    }
+    const shadowMap = this.#shadowMap;
+    if (this.#appliedShadow !== settings) {
+      this.#applyShadowSettings(shadowMap, settings);
+      this.#appliedShadow = settings;
+    }
+    const sunDirection = renderer.getSunDirection();
+    if (isGiven(settings.extent)) {
+      const nearDistance = isGiven(settings.nearDistance) ? settings.nearDistance : settings.extent * 0.1;
+      shadowMap.updateLightMatrix(isGiven(settings.focusPosition) ? settings.focusPosition : [0, 0, 0], sunDirection, settings.extent, nearDistance, isGiven(settings.farDistance) ? settings.farDistance : settings.extent * 4);
+    } else if (this.#casterBounds !== null) {
+      const fit = readFitShadow(this.#casterBounds, this.#sceneBounds, isGiven(settings.margin) ? settings.margin : DEFAULT_SHADOW_MARGIN);
+      shadowMap.updateLightMatrix(fit.focusPosition, sunDirection, fit.extent, fit.nearDistance, fit.farDistance);
+    }
+    if (shadowMap.isCharacterShadowEnabled()) {
+      const boundsList = this.#recordList.filter((record) => record.isShown && record.worldMotionBounds !== null && this.#isCharacterCaster(record)).map((record) => ({ center: readBoundsCenter(record.worldMotionBounds), radius: readBoundsRadius(record.worldMotionBounds) }));
+      shadowMap.fitCharacterLightMatrix(boundsList, sunDirection);
+    }
+  }
+  #isCharacterCaster(record) {
+    return record.options.castsCharacterShadow === true || record.drawableOptionsList.some((entry) => entry.options.castsCharacterShadow === true);
+  }
+  #applyShadowSettings(shadowMap, settings) {
+    const renderer = this.#renderer;
+    if (isGiven(settings.resolution) && shadowMap.getResolution() !== settings.resolution) {
+      shadowMap.setResolution(settings.resolution);
+    }
+    if (isGiven(settings.characterResolution)) {
+      shadowMap.setCharacterShadowEnabled(settings.characterResolution > 0);
+      shadowMap.setCharacterResolution(settings.characterResolution);
+    }
+    if (isGiven(settings.depthBias) || isGiven(settings.normalBias)) {
+      shadowMap.setBias(isGiven(settings.depthBias) ? settings.depthBias : shadowMap.getDepthBias(), isGiven(settings.normalBias) ? settings.normalBias : shadowMap.getNormalBias());
+    }
+    if (isGiven(settings.lightAngularRadius)) {
+      shadowMap.setLightAngularRadius(settings.lightAngularRadius);
+    }
+    if (isGiven(settings.focusStep)) {
+      shadowMap.setFocusStep(settings.focusStep);
+    }
+    if (isGiven(settings.updateMode)) {
+      shadowMap.setUpdateMode(settings.updateMode, isGiven(settings.updateInterval) ? settings.updateInterval : 1);
+    }
+    renderer.setShadowFilter(isGiven(settings.filter) ? settings.filter : ShadowFilter.pcf3x3);
+    renderer.setQualityFollowing(QualityItem.shadowFilter, !isGiven(settings.filter));
+    renderer.setShadow(shadowMap, isGiven(settings.strength) ? settings.strength : DEFAULT_SHADOW_STRENGTH);
+  }
+  #refreshShadowAtlas() {
+    const renderer = this.#renderer;
+    const shadowSettings = this.#data.shadow;
+    const pointLights = renderer.getLightSet().getLightEnvironment().getPointLights();
+    const isUsed = pointLights.some((pointLight) => pointLight.castsShadow) && !(isGiven(shadowSettings) && shadowSettings.isEnabled === false);
+    const settings = isGiven(shadowSettings) && isGiven(shadowSettings.atlas) ? shadowSettings.atlas : EMPTY_RECORD;
+    if (this.#shadowAtlas !== null && (!isUsed || !isSameSceneValue(this.#appliedShadowAtlas, settings))) {
+      renderer.setLocalShadows(null);
+      this.#shadowAtlas.destroy();
+      this.#shadowAtlas = null;
+    }
+    if (!isUsed) {
+      return;
+    }
+    if (this.#shadowAtlas === null) {
+      this.#shadowAtlas = new ShadowAtlas(this.#webGL2RenderingContext, isGiven(settings.resolution) ? settings.resolution : void 0, isGiven(settings.tileResolution) ? settings.tileResolution : void 0);
+      this.#appliedShadowAtlas = settings;
+      renderer.setLocalShadows(this.#shadowAtlas, isGiven(settings.strength) ? settings.strength : 1);
+    }
+    this.#shadowAtlas.updateLights(pointLights);
+  }
+  #fillQueue() {
+    const queue = this.#queue;
+    queue.clear();
+    for (const record of this.#recordList) {
+      if (!record.isShown) {
+        continue;
+      }
+      if (record.mesh !== null) {
+        queue.addMesh(record.mesh, record.modelMatrix, record.options);
+      } else if (record.model !== null) {
+        this.#refreshPose(record);
+        if (record.hiddenDrawableSet === null) {
+          queue.addSkinnedModel(record.model, record.modelMatrix, EMPTY_RECORD, record.drawableOptionsList);
+        } else {
+          this.#addVisibleDrawables(record);
+        }
+      }
+    }
+  }
+  #addVisibleDrawables(record) {
+    const queue = this.#queue;
+    const model = record.model;
+    const drawableList = model.getDrawableList();
+    const skinList = model.getSkinList();
+    const sharedLineId = queue.getItemCount() % SCREEN_OUTLINE_MAXIMUM_LINE_ID + 1;
+    for (const { drawable: drawableIndex, options } of record.drawableOptionsList) {
+      const drawable = drawableList[drawableIndex];
+      const drawOptions = { material: drawable.material, lineId: sharedLineId, ...options, jointMatrices: skinList[drawable.skinIndex].jointMatrixArray };
+      queue.addMesh(drawable.mesh, record.modelMatrix, drawOptions);
+      const blendedMaterial = drawOptions.material.readBlendedPassMaterial();
+      if (blendedMaterial !== null) {
+        queue.addMesh(drawable.mesh, record.modelMatrix, { ...drawOptions, material: blendedMaterial, castsShadow: false, castsCharacterShadow: false });
+      }
+    }
+  }
+  #drawTo(outputFramebuffer, outputViewport, isOverlay) {
+    const webGL2RenderingContext = this.#webGL2RenderingContext;
+    const renderer = this.#renderer;
+    if (renderer === null || this.#isContextLost || webGL2RenderingContext.isContextLost()) {
+      return;
+    }
+    const width = System202.Math.max(1, outputViewport[2]);
+    const height = System202.Math.max(1, outputViewport[3]);
+    const previousFramebuffer = webGL2RenderingContext.getParameter(webGL2RenderingContext.FRAMEBUFFER_BINDING);
+    const previousViewport = webGL2RenderingContext.getParameter(webGL2RenderingContext.VIEWPORT);
+    this.refreshLayout();
+    this.#refreshPostProcess(width, height);
+    this.#refreshScreenOutline();
+    const cameraSettings = this.#readActiveCamera();
+    this.#applyCamera(cameraSettings !== null ? cameraSettings : EMPTY_RECORD, width / height);
+    this.#refreshShadowMap();
+    this.#refreshShadowAtlas();
+    this.#fillQueue();
+    const queue = this.#queue;
+    const camera = this.#camera;
+    renderer.clearScreenRect();
+    renderer.setFrameTime(this.#elapsedTime);
+    try {
+      if (this.#shadowMap !== null) {
+        queue.drawShadows(renderer, this.#shadowMap);
+      }
+      if (this.#shadowAtlas !== null) {
+        queue.drawLocalShadows(renderer, this.#shadowAtlas);
+      }
+      if (this.#reflectionProbes !== null) {
+        this.#updateReflectionProbes();
+      }
+      const environment = this.#readSection(SceneSection3D.environment);
+      const backgroundColor = isGiven(environment.backgroundColor) ? environment.backgroundColor : [0, 0, 0];
+      const backgroundAlpha = isGiven(environment.backgroundAlpha) ? environment.backgroundAlpha : 1;
+      if (this.#postProcess !== null) {
+        this.#drawWithPostProcess(outputFramebuffer, outputViewport, backgroundColor, backgroundAlpha);
+      } else {
+        this.#drawDirect(outputFramebuffer, outputViewport, backgroundColor, backgroundAlpha, isOverlay);
+      }
+    } finally {
+      webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, previousFramebuffer);
+      webGL2RenderingContext.viewport(previousViewport[0], previousViewport[1], previousViewport[2], previousViewport[3]);
+    }
+  }
+  #updateReflectionProbes() {
+    const reflectionProbes = this.#reflectionProbes;
+    if (this.#isProbeDirty) {
+      this.#isProbeDirty = false;
+      for (const probe of reflectionProbes.getProbes()) {
+        if (probe.getOptions().refresh !== ReflectionProbeRefresh.manual) {
+          probe.requestCapture();
+        }
+      }
+    }
+    reflectionProbes.update(this.#renderer, (renderer, view) => this.#queue.drawProbeView(renderer, view));
+  }
+  #drawWithPostProcess(outputFramebuffer, outputViewport, backgroundColor, backgroundAlpha) {
+    const renderer = this.#renderer;
+    const postProcess = this.#postProcess;
+    const camera = this.#camera;
+    const isHdr = postProcess.getUseFloatColor();
+    renderer.setHdrOutput(isHdr);
+    if (this.#screenOutline !== null) {
+      this.#screenOutline.setHdrOutput(isHdr);
+    }
+    postProcess.setAlphaOutput(backgroundAlpha < 1, backgroundAlpha);
+    const litArea = this.#readSection(SceneSection3D.postProcess).litArea;
+    if (isGiven(litArea)) {
+      postProcess.setLitArea(isGiven(litArea.center) ? litArea.center : [0, 0, 0], isGiven(litArea.innerRadius) ? litArea.innerRadius : 0, isGiven(litArea.outerRadius) ? litArea.outerRadius : 1, camera.getInverseViewProjectionMatrix());
+    }
+    postProcess.begin(isHdr ? backgroundColor : encodeDisplayColor(backgroundColor, this.#colorSpace));
+    this.#queue.draw(renderer, camera);
+    postProcess.end(outputFramebuffer, outputViewport);
+  }
+  #drawDirect(outputFramebuffer, outputViewport, backgroundColor, backgroundAlpha, isOverlay) {
+    const webGL2RenderingContext = this.#webGL2RenderingContext;
+    const renderer = this.#renderer;
+    renderer.setHdrOutput(false);
+    if (this.#screenOutline !== null) {
+      this.#screenOutline.setHdrOutput(false);
+    }
+    webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, outputFramebuffer);
+    webGL2RenderingContext.viewport(outputViewport[0], outputViewport[1], outputViewport[2], outputViewport[3]);
+    const isColorCleared = !isOverlay || backgroundAlpha >= 1;
+    const clearMask = (isColorCleared ? webGL2RenderingContext.COLOR_BUFFER_BIT : 0) | (isOverlay ? 0 : webGL2RenderingContext.DEPTH_BUFFER_BIT | webGL2RenderingContext.STENCIL_BUFFER_BIT);
+    if (clearMask !== 0) {
+      const isScissorTestEnabled = webGL2RenderingContext.isEnabled(webGL2RenderingContext.SCISSOR_TEST);
+      const scissorBox = webGL2RenderingContext.getParameter(webGL2RenderingContext.SCISSOR_BOX);
+      const left = isScissorTestEnabled ? System202.Math.max(scissorBox[0], outputViewport[0]) : outputViewport[0];
+      const bottom = isScissorTestEnabled ? System202.Math.max(scissorBox[1], outputViewport[1]) : outputViewport[1];
+      const right = isScissorTestEnabled ? System202.Math.min(scissorBox[0] + scissorBox[2], outputViewport[0] + outputViewport[2]) : outputViewport[0] + outputViewport[2];
+      const top = isScissorTestEnabled ? System202.Math.min(scissorBox[1] + scissorBox[3], outputViewport[1] + outputViewport[3]) : outputViewport[1] + outputViewport[3];
+      const color = encodeDisplayColor(backgroundColor, this.#colorSpace);
+      webGL2RenderingContext.enable(webGL2RenderingContext.SCISSOR_TEST);
+      webGL2RenderingContext.scissor(left, bottom, System202.Math.max(0, right - left), System202.Math.max(0, top - bottom));
+      webGL2RenderingContext.colorMask(true, true, true, true);
+      webGL2RenderingContext.depthMask(true);
+      webGL2RenderingContext.clearColor(color[0] * backgroundAlpha, color[1] * backgroundAlpha, color[2] * backgroundAlpha, backgroundAlpha);
+      webGL2RenderingContext.clear(clearMask);
+      webGL2RenderingContext.scissor(scissorBox[0], scissorBox[1], scissorBox[2], scissorBox[3]);
+      if (!isScissorTestEnabled) {
+        webGL2RenderingContext.disable(webGL2RenderingContext.SCISSOR_TEST);
+      }
+    }
+    this.#queue.draw(renderer, this.#camera);
+  }
+};
+var System203 = globalThis;
+var GraphicsQuality = System203.Object.freeze({ auto: "auto", high: "high", low: "low" });
 var GraphicsQualityGovernor = class {
   static {
     __name(this, "GraphicsQualityGovernor");
@@ -83812,7 +86714,7 @@ var GraphicsQualityGovernor = class {
     return this.#liteOverride;
   }
   applySearchText(searchText, liteKey = "light") {
-    const searchParameters = new System199.URLSearchParams(searchText);
+    const searchParameters = new System203.URLSearchParams(searchText);
     if (!searchParameters.has(liteKey)) {
       return;
     }
@@ -83820,7 +86722,7 @@ var GraphicsQualityGovernor = class {
     this.#liteOverride = value !== "0" && value !== "false";
   }
   applyPageQuery(liteKey = "light") {
-    const location = System199.location;
+    const location = System203.location;
     if (!location || typeof location.search !== "string") {
       return;
     }
@@ -83862,8 +86764,8 @@ var GraphicsQualityGovernor = class {
     return isChanged;
   }
   setRenderPixelRatioLimits(normalMaxRenderPixelRatio, liteMaxRenderPixelRatio) {
-    this.#normalMaxRenderPixelRatio = System199.Math.max(0, normalMaxRenderPixelRatio);
-    this.#liteMaxRenderPixelRatio = System199.Math.max(0, liteMaxRenderPixelRatio);
+    this.#normalMaxRenderPixelRatio = System203.Math.max(0, normalMaxRenderPixelRatio);
+    this.#liteMaxRenderPixelRatio = System203.Math.max(0, liteMaxRenderPixelRatio);
   }
   readMaxRenderPixelRatio() {
     return this.isLite() ? this.#liteMaxRenderPixelRatio : this.#normalMaxRenderPixelRatio;
@@ -83878,7 +86780,7 @@ var GraphicsQualityGovernor = class {
     return true;
   }
   setQualityLevels(normalQualityLevel, liteQualityLevel) {
-    const isKnown = System199.Object.values(QualityLevel).includes(normalQualityLevel) && System199.Object.values(QualityLevel).includes(liteQualityLevel);
+    const isKnown = System203.Object.values(QualityLevel).includes(normalQualityLevel) && System203.Object.values(QualityLevel).includes(liteQualityLevel);
     if (!isKnown) {
       console.warn("GraphicsQualityGovernor: unknown quality level is ignored.");
       return;
@@ -83904,7 +86806,7 @@ var GraphicsQualityGovernor = class {
     return true;
   }
 };
-var System200 = globalThis;
+var System204 = globalThis;
 var FixedStepper = class extends Object2 {
   static {
     __name(this, "FixedStepper");
@@ -83923,7 +86825,7 @@ var FixedStepper = class extends Object2 {
     this.setMaximumStepsPerFrame(maximumStepsPerFrame);
   }
   setStepSeconds(stepSeconds) {
-    if (typeof stepSeconds !== "number" || !System200.Number.isFinite(stepSeconds) || stepSeconds <= 0) {
+    if (typeof stepSeconds !== "number" || !System204.Number.isFinite(stepSeconds) || stepSeconds <= 0) {
       return;
     }
     this.#stepSeconds = stepSeconds;
@@ -83932,10 +86834,10 @@ var FixedStepper = class extends Object2 {
     return this.#stepSeconds;
   }
   setMaximumStepsPerFrame(maximumStepsPerFrame) {
-    if (typeof maximumStepsPerFrame !== "number" || !System200.Number.isFinite(maximumStepsPerFrame)) {
+    if (typeof maximumStepsPerFrame !== "number" || !System204.Number.isFinite(maximumStepsPerFrame)) {
       return;
     }
-    this.#maximumStepsPerFrame = System200.Math.max(1, System200.Math.floor(maximumStepsPerFrame));
+    this.#maximumStepsPerFrame = System204.Math.max(1, System204.Math.floor(maximumStepsPerFrame));
   }
   getMaximumStepsPerFrame() {
     return this.#maximumStepsPerFrame;
@@ -83943,7 +86845,7 @@ var FixedStepper = class extends Object2 {
   advance(timeDelta, stepFunction) {
     const stepSeconds = this.getStepSeconds();
     const maximumStepsPerFrame = this.getMaximumStepsPerFrame();
-    const isValidTimeDelta = typeof timeDelta === "number" && System200.Number.isFinite(timeDelta) && timeDelta > 0;
+    const isValidTimeDelta = typeof timeDelta === "number" && System204.Number.isFinite(timeDelta) && timeDelta > 0;
     if (isValidTimeDelta) {
       this.#accumulatedSeconds += timeDelta;
     }
@@ -83967,7 +86869,7 @@ var FixedStepper = class extends Object2 {
   getAlpha() {
     const stepSeconds = this.getStepSeconds();
     const alpha = this.#accumulatedSeconds / stepSeconds;
-    return System200.Math.max(0, System200.Math.min(1, alpha));
+    return System204.Math.max(0, System204.Math.min(1, alpha));
   }
   getLastStepCount() {
     return this.#lastStepCount;
@@ -83977,7 +86879,7 @@ var FixedStepper = class extends Object2 {
     this.#lastStepCount = 0;
   }
 };
-var System201 = globalThis;
+var System205 = globalThis;
 var DEFAULT_CONCURRENCY = 6;
 var AssetLoader = class extends Object2 {
   static {
@@ -84009,10 +86911,10 @@ var AssetLoader = class extends Object2 {
     this.#completeHandler = null;
   }
   setConcurrency(concurrency) {
-    if (typeof concurrency !== "number" || !System201.Number.isFinite(concurrency)) {
+    if (typeof concurrency !== "number" || !System205.Number.isFinite(concurrency)) {
       return;
     }
-    this.#concurrency = System201.Math.max(1, System201.Math.floor(concurrency));
+    this.#concurrency = System205.Math.max(1, System205.Math.floor(concurrency));
   }
   getConcurrency() {
     return this.#concurrency;
@@ -84080,7 +86982,7 @@ var AssetLoader = class extends Object2 {
     while (this.#workerPromiseList.length > 0) {
       const workerPromiseList = this.#workerPromiseList;
       this.#workerPromiseList = [];
-      await System201.Promise.all(workerPromiseList);
+      await System205.Promise.all(workerPromiseList);
     }
     this.#loadPromise = null;
     this.notifyProgress();
@@ -84098,7 +87000,7 @@ var AssetLoader = class extends Object2 {
   startWorkers() {
     const concurrency = this.getConcurrency();
     const unclaimedCount = this.#entryList.length - this.#nextEntryIndex;
-    const workerCount = System201.Math.min(concurrency - this.#activeWorkerCount, unclaimedCount);
+    const workerCount = System205.Math.min(concurrency - this.#activeWorkerCount, unclaimedCount);
     for (let workerIndex = 0; workerIndex < workerCount; ++workerIndex) {
       this.#activeWorkerCount += 1;
       const workerPromise = this.runWorker();
@@ -84114,10 +87016,10 @@ var AssetLoader = class extends Object2 {
       try {
         await entry.loadFunction();
         if (entry.asset !== null && typeof entry.asset.isLoaded === "function" && !entry.asset.isLoaded()) {
-          loadError = new System201.Error(`Not loaded: ${entry.path}`);
+          loadError = new System205.Error(`Not loaded: ${entry.path}`);
         }
       } catch (error) {
-        loadError = error === void 0 || error === null ? new System201.Error(`Load fail: ${entry.path}`) : error;
+        loadError = error === void 0 || error === null ? new System205.Error(`Load fail: ${entry.path}`) : error;
       }
       entry.isFinished = true;
       this.#finishedCount += 1;
@@ -84188,7 +87090,7 @@ var AssetLoader = class extends Object2 {
     return finishedCount >= totalCount;
   }
 };
-var System202 = globalThis;
+var System206 = globalThis;
 var DEFAULT_META_NAME = "build-version";
 var DEFAULT_VERSION_JSON_PATH = "./version.json";
 var BuildInfo = class _BuildInfo extends Object2 {
@@ -84228,7 +87130,7 @@ var BuildInfo = class _BuildInfo extends Object2 {
     const versionJsonPath = this.#versionJsonPath;
     if (versionJsonPath !== "") {
       try {
-        const response = await System202.fetch(versionJsonPath, { cache: "no-cache" });
+        const response = await System206.fetch(versionJsonPath, { cache: "no-cache" });
         if (isResponseSuccess(response, versionJsonPath)) {
           const versionData = await response.json();
           if (versionData !== null && typeof versionData === "object") {
@@ -84245,7 +87147,7 @@ var BuildInfo = class _BuildInfo extends Object2 {
     return this.readText();
   }
   readMetaText() {
-    const document2 = System202.document;
+    const document2 = System206.document;
     if (document2 === null || document2 === void 0) {
       return "";
     }
@@ -84290,20 +87192,20 @@ var BuildInfo = class _BuildInfo extends Object2 {
     return parts.join(" ");
   }
 };
-var System203 = globalThis;
+var System207 = globalThis;
 var ATLAS_WIDTH = 1024;
 var ATLAS_HEIGHT = 512;
 var ATLAS_SLOT_SIZE = 128;
 var SMOKE_FRAME_COUNT = 16;
-var ToonVfxSlot = System203.Object.freeze({ soft: 0, streak: 1, star: 2, shockBand: 3, beamGrain: 4, scorch: 5, ramps: 8, dent: 9, glow: 10 });
+var ToonVfxSlot = System207.Object.freeze({ soft: 0, streak: 1, star: 2, shockBand: 3, beamGrain: 4, scorch: 5, ramps: 8, dent: 9, glow: 10 });
 var TOON_VFX_MAXIMUM_RAMPS = 8;
-var ToonVfxLook = System203.Object.freeze({ soft: 0, streak: 1, smoke: 2, star: 3, ember: 4, glow: 5, grit: 6 });
-var ToonVfxShape = System203.Object.freeze({ point: "point", sphere: "sphere", ring: "ring", disc: "disc", cone: "cone", line: "line" });
-var ToonVfxDecalMode = System203.Object.freeze({ scorch: 0, glow: 1, ring: 2, stain: 3, sheen: 4, shade: 5 });
+var ToonVfxLook = System207.Object.freeze({ soft: 0, streak: 1, smoke: 2, star: 3, ember: 4, glow: 5, grit: 6 });
+var ToonVfxShape = System207.Object.freeze({ point: "point", sphere: "sphere", ring: "ring", disc: "disc", cone: "cone", line: "line" });
+var ToonVfxDecalMode = System207.Object.freeze({ scorch: 0, glow: 1, ring: 2, stain: 3, sheen: 4, shade: 5 });
 var TOON_VFX_DEFAULT_PARTICLE_CAPACITY = 3e3;
 var PARTICLE_FLOAT_COUNT = 28;
 var NO_FLOOR = -1e5;
-var ZERO_ORIGIN = System203.Object.freeze([0, 0, 0]);
+var ZERO_ORIGIN = System207.Object.freeze([0, 0, 0]);
 var PARTICLE_FLOOR_INDEX = 19;
 var FIREBALL_SEGMENTS = [32, 20];
 var BAND_SEGMENTS = [96, 8];
@@ -84314,17 +87216,17 @@ var LIGHTNING_POINT_COUNT = 22;
 var DEFAULT_GLINT_CAPACITY = 96;
 var LOOK_COUNT = 7;
 var DEFAULT_BLOB_SHADOW_ALPHA = 0.45;
-var DEFAULT_RIM_COLOR = System203.Object.freeze([0.05, 0.05, 0.08]);
+var DEFAULT_RIM_COLOR = System207.Object.freeze([0.05, 0.05, 0.08]);
 var SHAKE_UNIT_SCALE = 100;
 var LIGHTNING_FADE_SECONDS = 0.1;
 var DECAL_LIFT = 0.014;
 var GROUND_GLOW_LIFT = 0.02;
 var VFX_TEXTURE_UNIT = 4;
-var PARTICLE_ATTRIBUTE_LOCATIONS = System203.Object.freeze({ vertexCorner: 0, particleStart: 1, particleVelocity: 2, particleMotion: 3, particleColor: 4, particleLook: 5, particleExtra: 6, particleShape: 7 });
-var SPHERE_ATTRIBUTE_LOCATIONS = System203.Object.freeze({ vertexPosition: 0 });
-var GRID_ATTRIBUTE_LOCATIONS = System203.Object.freeze({ vertexGrid: 0 });
-var CORNER_ATTRIBUTE_LOCATIONS = System203.Object.freeze({ vertexCorner: 0 });
-var RIBBON_ATTRIBUTE_LOCATIONS = System203.Object.freeze({ vertexPosition: 0, vertexRibbon: 1 });
+var PARTICLE_ATTRIBUTE_LOCATIONS = System207.Object.freeze({ vertexCorner: 0, particleStart: 1, particleVelocity: 2, particleMotion: 3, particleColor: 4, particleLook: 5, particleExtra: 6, particleShape: 7 });
+var SPHERE_ATTRIBUTE_LOCATIONS = System207.Object.freeze({ vertexPosition: 0 });
+var GRID_ATTRIBUTE_LOCATIONS = System207.Object.freeze({ vertexGrid: 0 });
+var CORNER_ATTRIBUTE_LOCATIONS = System207.Object.freeze({ vertexCorner: 0 });
+var RIBBON_ATTRIBUTE_LOCATIONS = System207.Object.freeze({ vertexPosition: 0, vertexRibbon: 1 });
 var NOISE_SHADER_CHUNK = `
 // \uC810 \uD574\uC2DC. \uC138 float \uC758 \uBE44\uD2B8\uB97C MurmurHash3 \uC758 fmix32 \uB9C8\uBB34\uB9AC(Austin Appleby, \uACF5\uAC1C \uB3C4\uBA54\uC778)\uB85C \uC11E\uC5B4 [0, 1) \uB85C \uB0B8\uB2E4.
 highp uint hashMix32(highp uint value) {
@@ -84910,7 +87812,7 @@ void main() {
 var DEFAULT_RAMPS = [["#ffffff", "#d8d8d8", "#a0a0a0", "#686868", "#343434", "#101010"]];
 function createNoiseGrid(seed) {
   const seededRandom = new SeededRandom(seed);
-  const grid = new System203.Float32Array(256 * 256);
+  const grid = new System207.Float32Array(256 * 256);
   for (let valueIndex = 0; valueIndex < grid.length; ++valueIndex) {
     grid[valueIndex] = seededRandom.nextValue();
   }
@@ -84918,8 +87820,8 @@ function createNoiseGrid(seed) {
 }
 __name(createNoiseGrid, "createNoiseGrid");
 function readGridNoise(grid, x, y, periodX, periodY) {
-  const column = System203.Math.floor(x);
-  const row = System203.Math.floor(y);
+  const column = System207.Math.floor(x);
+  const row = System207.Math.floor(y);
   const offsetX = x - column;
   const offsetY = y - row;
   const weightX = offsetX * offsetX * (3 - 2 * offsetX);
@@ -84952,7 +87854,7 @@ function readGridFbm(grid, x, y, periodX, periodY, octaveCount) {
 }
 __name(readGridFbm, "readGridFbm");
 function clampUnit(value) {
-  return System203.Math.min(1, System203.Math.max(0, value));
+  return System207.Math.min(1, System207.Math.max(0, value));
 }
 __name(clampUnit, "clampUnit");
 function smoothStep(edgeStart, edgeEnd, value) {
@@ -84964,7 +87866,7 @@ function readRampColor(color) {
   if (typeof color !== "string") {
     return [color[0], color[1], color[2]];
   }
-  const value = System203.parseInt(color.slice(1), 16);
+  const value = System207.parseInt(color.slice(1), 16);
   return [(value >> 16 & 255) / 255, (value >> 8 & 255) / 255, (value & 255) / 255];
 }
 __name(readRampColor, "readRampColor");
@@ -84980,16 +87882,16 @@ function paintCell(pixels, originX, originY, painter) {
       texel[3] = 0;
       painter(u, v, texel);
       const offset = ((originY + pixelY) * ATLAS_WIDTH + originX + pixelX) * 4;
-      pixels[offset] = System203.Math.round(clampUnit(texel[0]) * 255);
-      pixels[offset + 1] = System203.Math.round(clampUnit(texel[1]) * 255);
-      pixels[offset + 2] = System203.Math.round(clampUnit(texel[2]) * 255);
-      pixels[offset + 3] = System203.Math.round(clampUnit(texel[3]) * 255);
+      pixels[offset] = System207.Math.round(clampUnit(texel[0]) * 255);
+      pixels[offset + 1] = System207.Math.round(clampUnit(texel[1]) * 255);
+      pixels[offset + 2] = System207.Math.round(clampUnit(texel[2]) * 255);
+      pixels[offset + 3] = System207.Math.round(clampUnit(texel[3]) * 255);
     }
   }
 }
 __name(paintCell, "paintCell");
 function paintSlot(pixels, slot, painter) {
-  paintCell(pixels, ATLAS_WIDTH / 2 + slot % 4 * ATLAS_SLOT_SIZE, System203.Math.floor(slot / 4) * ATLAS_SLOT_SIZE, painter);
+  paintCell(pixels, ATLAS_WIDTH / 2 + slot % 4 * ATLAS_SLOT_SIZE, System207.Math.floor(slot / 4) * ATLAS_SLOT_SIZE, painter);
 }
 __name(paintSlot, "paintSlot");
 function paintRamps(pixels, ramps) {
@@ -84997,7 +87899,7 @@ function paintRamps(pixels, ramps) {
     return stops.map(readRampColor);
   });
   paintSlot(pixels, ToonVfxSlot.ramps, (u, v, color) => {
-    const rowIndex = System203.Math.min(rampColors.length - 1, System203.Math.floor(v * TOON_VFX_MAXIMUM_RAMPS));
+    const rowIndex = System207.Math.min(rampColors.length - 1, System207.Math.floor(v * TOON_VFX_MAXIMUM_RAMPS));
     const stops = rampColors[rowIndex];
     if (stops.length === 1) {
       color[0] = stops[0][0];
@@ -85007,7 +87909,7 @@ function paintRamps(pixels, ramps) {
       return;
     }
     const position = u * (stops.length - 1);
-    const stopIndex = System203.Math.min(stops.length - 2, System203.Math.floor(position));
+    const stopIndex = System207.Math.min(stops.length - 2, System207.Math.floor(position));
     const blend = position - stopIndex;
     for (let channel = 0; channel < 3; ++channel) {
       color[channel] = stops[stopIndex][channel] + (stops[stopIndex + 1][channel] - stops[stopIndex][channel]) * blend;
@@ -85017,21 +87919,21 @@ function paintRamps(pixels, ramps) {
 }
 __name(paintRamps, "paintRamps");
 function createAtlasPixels() {
-  const pixels = new System203.Uint8Array(ATLAS_WIDTH * ATLAS_HEIGHT * 4);
+  const pixels = new System207.Uint8Array(ATLAS_WIDTH * ATLAS_HEIGHT * 4);
   const grid = createNoiseGrid(4164);
   for (let frame = 0; frame < SMOKE_FRAME_COUNT; ++frame) {
     const progress = frame / (SMOKE_FRAME_COUNT - 1);
     const swirl = progress * 1.1;
-    const swirlCosine = System203.Math.cos(swirl);
-    const swirlSine = System203.Math.sin(swirl);
-    paintCell(pixels, frame % 4 * ATLAS_SLOT_SIZE, System203.Math.floor(frame / 4) * ATLAS_SLOT_SIZE, (u, v, color) => {
+    const swirlCosine = System207.Math.cos(swirl);
+    const swirlSine = System207.Math.sin(swirl);
+    paintCell(pixels, frame % 4 * ATLAS_SLOT_SIZE, System207.Math.floor(frame / 4) * ATLAS_SLOT_SIZE, (u, v, color) => {
       const centerX = u * 2 - 1;
       const centerY = v * 2 - 1;
       const turnedX = centerX * swirlCosine - centerY * swirlSine;
       const turnedY = centerX * swirlSine + centerY * swirlCosine;
       const warp = readGridFbm(grid, turnedX * 1.7 + 40, turnedY * 1.7 + 40, 256, 256, 3);
       const density = readGridFbm(grid, turnedX * 2.2 + warp * 1.4 + 90, turnedY * 2.2 - progress * 1.3 + 90, 256, 256, 4);
-      const distance = System203.Math.hypot(centerX, centerY);
+      const distance = System207.Math.hypot(centerX, centerY);
       const radius = 0.55 + 0.33 * progress;
       const shape = 1 - smoothStep(radius * 0.45, radius, distance + (density - 0.5) * 0.55);
       const shade = 0.55 + 0.4 * v + (density - 0.5) * 0.35;
@@ -85042,29 +87944,29 @@ function createAtlasPixels() {
     });
   }
   paintSlot(pixels, ToonVfxSlot.soft, (u, v, color) => {
-    const distance = System203.Math.hypot(u * 2 - 1, v * 2 - 1);
-    color[3] = System203.Math.pow(System203.Math.max(0, 1 - distance), 2.2) + System203.Math.exp(-distance * distance * 30) * 0.4;
+    const distance = System207.Math.hypot(u * 2 - 1, v * 2 - 1);
+    color[3] = System207.Math.pow(System207.Math.max(0, 1 - distance), 2.2) + System207.Math.exp(-distance * distance * 30) * 0.4;
   });
   paintSlot(pixels, ToonVfxSlot.streak, (u, v, color) => {
     const across = u * 2 - 1;
     const width = 0.16 * (0.3 + 0.7 * v);
-    const body = System203.Math.exp(-(across / width) * (across / width)) * System203.Math.pow(v, 1.6) * (1 - smoothStep(0.92, 1, v));
-    const head = System203.Math.exp(-(across * across * 40 + (v - 0.84) * (v - 0.84) * 60));
+    const body = System207.Math.exp(-(across / width) * (across / width)) * System207.Math.pow(v, 1.6) * (1 - smoothStep(0.92, 1, v));
+    const head = System207.Math.exp(-(across * across * 40 + (v - 0.84) * (v - 0.84) * 60));
     color[3] = body + head * 0.8;
   });
   paintSlot(pixels, ToonVfxSlot.star, (u, v, color) => {
     const centerX = u * 2 - 1;
     const centerY = v * 2 - 1;
-    const distance = System203.Math.hypot(centerX, centerY);
-    const angle = System203.Math.atan2(centerY, centerX);
-    const longRays = System203.Math.pow(System203.Math.abs(System203.Math.cos(angle * 2)), 60) * System203.Math.pow(System203.Math.max(0, 1 - distance), 1.4);
-    const shortRays = System203.Math.pow(System203.Math.abs(System203.Math.sin(angle * 2)), 90) * System203.Math.pow(System203.Math.max(0, 1 - distance * 1.5), 1.4) * 0.6;
-    const glow = System203.Math.exp(-distance * distance * 16) * 0.7 + System203.Math.exp(-distance * distance * 140) * 0.6;
+    const distance = System207.Math.hypot(centerX, centerY);
+    const angle = System207.Math.atan2(centerY, centerX);
+    const longRays = System207.Math.pow(System207.Math.abs(System207.Math.cos(angle * 2)), 60) * System207.Math.pow(System207.Math.max(0, 1 - distance), 1.4);
+    const shortRays = System207.Math.pow(System207.Math.abs(System207.Math.sin(angle * 2)), 90) * System207.Math.pow(System207.Math.max(0, 1 - distance * 1.5), 1.4) * 0.6;
+    const glow = System207.Math.exp(-distance * distance * 16) * 0.7 + System207.Math.exp(-distance * distance * 140) * 0.6;
     color[3] = longRays + shortRays + glow;
   });
   paintSlot(pixels, ToonVfxSlot.shockBand, (u, v, color) => {
     const torn = readGridFbm(grid, u * 12, v * 3 + 7, 12, 256, 4);
-    const lead = System203.Math.exp(-((v - 0.8) / 0.07) * ((v - 0.8) / 0.07));
+    const lead = System207.Math.exp(-((v - 0.8) / 0.07) * ((v - 0.8) / 0.07));
     const trail = v < 0.8 ? v / 0.8 * (v / 0.8) * 0.5 : 0;
     const outerCut = 1 - smoothStep(0.84 + (torn - 0.5) * 0.12, 0.96, v);
     color[3] = (lead + trail) * (0.45 + 0.75 * torn) * outerCut * smoothStep(0, 0.15, v);
@@ -85081,14 +87983,14 @@ function createAtlasPixels() {
   paintSlot(pixels, ToonVfxSlot.scorch, (u, v, color) => {
     const centerX = u * 2 - 1;
     const centerY = v * 2 - 1;
-    const distance = System203.Math.hypot(centerX, centerY);
+    const distance = System207.Math.hypot(centerX, centerY);
     const edgeNoise = readGridFbm(grid, centerX * 3 + 20, centerY * 3 + 20, 256, 256, 4);
     const threshold = 0.78 + (edgeNoise - 0.5) * 0.45;
     const grain = readGridFbm(grid, centerX * 9 + 50, centerY * 9 + 50, 256, 256, 3);
     const darkness = (1 - smoothStep(threshold - 0.32, threshold, distance)) * (0.7 + 0.3 * grain);
-    const ridge = 1 - System203.Math.abs(2 * readGridFbm(grid, centerX * 4.5 + 11, centerY * 4.5 + 3, 256, 256, 4) - 1);
+    const ridge = 1 - System207.Math.abs(2 * readGridFbm(grid, centerX * 4.5 + 11, centerY * 4.5 + 3, 256, 256, 4) - 1);
     const crack = smoothStep(0.82, 0.95, ridge) * (1 - smoothStep(0.2, threshold, distance));
-    color[0] = crack + System203.Math.exp(-distance * distance * 7) * 0.8;
+    color[0] = crack + System207.Math.exp(-distance * distance * 7) * 0.8;
     color[1] = 0;
     color[2] = 0;
     color[3] = darkness * 0.9;
@@ -85096,17 +87998,17 @@ function createAtlasPixels() {
   paintSlot(pixels, ToonVfxSlot.dent, (u, v, color) => {
     const centerX = u * 2 - 1;
     const centerY = v * 2 - 1;
-    const distance = System203.Math.hypot(centerX, centerY) + (readGridFbm(grid, centerX * 4 + 70, centerY * 4 + 70, 256, 256, 3) - 0.5) * 0.12;
-    const rim = System203.Math.exp(-((distance - 0.72) / 0.07) * ((distance - 0.72) / 0.07));
+    const distance = System207.Math.hypot(centerX, centerY) + (readGridFbm(grid, centerX * 4 + 70, centerY * 4 + 70, 256, 256, 3) - 0.5) * 0.12;
+    const rim = System207.Math.exp(-((distance - 0.72) / 0.07) * ((distance - 0.72) / 0.07));
     const inner = (1 - smoothStep(0.3, 0.76, distance)) * 0.55;
-    color[0] = rim * 0.8 + System203.Math.exp(-distance * distance * 10) * 0.5;
+    color[0] = rim * 0.8 + System207.Math.exp(-distance * distance * 10) * 0.5;
     color[1] = 0;
     color[2] = 0;
     color[3] = inner + rim * 0.3;
   });
   paintSlot(pixels, ToonVfxSlot.glow, (u, v, color) => {
-    const distance = System203.Math.hypot(u * 2 - 1, v * 2 - 1);
-    color[3] = System203.Math.exp(-distance * distance * 4.5) * (1 - smoothStep(0.85, 1, distance));
+    const distance = System207.Math.hypot(u * 2 - 1, v * 2 - 1);
+    color[3] = System207.Math.exp(-distance * distance * 4.5) * (1 - smoothStep(0.85, 1, distance));
   });
   return pixels;
 }
@@ -85117,10 +88019,10 @@ function createSphereArrays() {
   const positions = [];
   const indices = [];
   for (let downIndex = 0; downIndex <= downCount; ++downIndex) {
-    const polar = downIndex / downCount * System203.Math.PI;
+    const polar = downIndex / downCount * System207.Math.PI;
     for (let aroundIndex = 0; aroundIndex <= aroundCount; ++aroundIndex) {
-      const azimuth = aroundIndex / aroundCount * System203.Math.PI * 2;
-      positions.push(System203.Math.sin(polar) * System203.Math.cos(azimuth), System203.Math.cos(polar), System203.Math.sin(polar) * System203.Math.sin(azimuth));
+      const azimuth = aroundIndex / aroundCount * System207.Math.PI * 2;
+      positions.push(System207.Math.sin(polar) * System207.Math.cos(azimuth), System207.Math.cos(polar), System207.Math.sin(polar) * System207.Math.sin(azimuth));
     }
   }
   for (let downIndex = 0; downIndex < downCount; ++downIndex) {
@@ -85130,7 +88032,7 @@ function createSphereArrays() {
       indices.push(first, second, first + 1, second, second + 1, first + 1);
     }
   }
-  return { positions: new System203.Float32Array(positions), indices: new System203.Uint16Array(indices) };
+  return { positions: new System207.Float32Array(positions), indices: new System207.Uint16Array(indices) };
 }
 __name(createSphereArrays, "createSphereArrays");
 function createGridArrays(segments) {
@@ -85150,7 +88052,7 @@ function createGridArrays(segments) {
       indices.push(first, second, first + 1, second, second + 1, first + 1);
     }
   }
-  return { positions: new System203.Float32Array(positions), indices: new System203.Uint16Array(indices) };
+  return { positions: new System207.Float32Array(positions), indices: new System207.Uint16Array(indices) };
 }
 __name(createGridArrays, "createGridArrays");
 function readRangeValue(range, seededRandom) {
@@ -85161,18 +88063,18 @@ function readRangeValue(range, seededRandom) {
 }
 __name(readRangeValue, "readRangeValue");
 function readAxisSides(axis) {
-  const axisLength = System203.Math.hypot(axis[0], axis[1], axis[2]);
+  const axisLength = System207.Math.hypot(axis[0], axis[1], axis[2]);
   if (axisLength < 1e-6) {
     return [[1, 0, 0], [0, 0, 1]];
   }
   const axisX = axis[0] / axisLength;
   const axisY = axis[1] / axisLength;
   const axisZ = axis[2] / axisLength;
-  const helper = System203.Math.abs(axisY) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+  const helper = System207.Math.abs(axisY) < 0.9 ? [0, 1, 0] : [1, 0, 0];
   let sideX = axisY * helper[2] - axisZ * helper[1];
   let sideY = axisZ * helper[0] - axisX * helper[2];
   let sideZ = axisX * helper[1] - axisY * helper[0];
-  const sideLength = System203.Math.hypot(sideX, sideY, sideZ);
+  const sideLength = System207.Math.hypot(sideX, sideY, sideZ);
   sideX /= sideLength;
   sideY /= sideLength;
   sideZ /= sideLength;
@@ -85258,9 +88160,9 @@ var ToonVfx = class {
     this.#countRatio = 1;
     this.#isCountRatioQualityFollowing = true;
     this.#appliedQualityChangeSerial = -1;
-    const cornerData = new System203.Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]);
-    this.#particleCapacity = System203.Math.max(1, System203.Math.floor(particleCapacity));
-    this.#particleData = new System203.Float32Array(this.#particleCapacity * PARTICLE_FLOAT_COUNT);
+    const cornerData = new System207.Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]);
+    this.#particleCapacity = System207.Math.max(1, System207.Math.floor(particleCapacity));
+    this.#particleData = new System207.Float32Array(this.#particleCapacity * PARTICLE_FLOAT_COUNT);
     this.#particleWriteIndex = 0;
     this.#particleUsedCount = 0;
     this.#isParticleDirty = false;
@@ -85268,12 +88170,12 @@ var ToonVfx = class {
     this.#particleBuffer = this.createBuffer();
     this.#particleVertexArray = this.createParticleVertexArray(cornerData, this.#particleBuffer);
     this.#glintCapacity = DEFAULT_GLINT_CAPACITY;
-    this.#glintData = new System203.Float32Array(DEFAULT_GLINT_CAPACITY * PARTICLE_FLOAT_COUNT);
-    this.#lookGains = new System203.Float32Array(LOOK_COUNT).fill(1);
-    this.#usedEventKeys = new System203.Set();
+    this.#glintData = new System207.Float32Array(DEFAULT_GLINT_CAPACITY * PARTICLE_FLOAT_COUNT);
+    this.#lookGains = new System207.Float32Array(LOOK_COUNT).fill(1);
+    this.#usedEventKeys = new System207.Set();
     this.#glintBuffer = this.createBuffer();
     this.#glintVertexArray = this.createParticleVertexArray(cornerData, this.#glintBuffer);
-    this.#ribbonData = new System203.Float32Array(RIBBON_FLOAT_COUNT * 256);
+    this.#ribbonData = new System207.Float32Array(RIBBON_FLOAT_COUNT * 256);
     this.#ribbonVertexArray = webGL2RenderingContext.createVertexArray();
     webGL2RenderingContext.bindVertexArray(this.#ribbonVertexArray);
     this.#ribbonBuffer = this.createBuffer();
@@ -85392,8 +88294,8 @@ var ToonVfx = class {
     this.readAtlasTexture();
   }
   setParticleCapacity(particleCapacity) {
-    this.#particleCapacity = System203.Math.max(1, System203.Math.floor(particleCapacity));
-    this.#particleData = new System203.Float32Array(this.#particleCapacity * PARTICLE_FLOAT_COUNT);
+    this.#particleCapacity = System207.Math.max(1, System207.Math.floor(particleCapacity));
+    this.#particleData = new System207.Float32Array(this.#particleCapacity * PARTICLE_FLOAT_COUNT);
     this.#particleWriteIndex = 0;
     this.#particleUsedCount = 0;
     this.#particleLiveUntil = this.#time;
@@ -85407,7 +88309,7 @@ var ToonVfx = class {
     this.#applyCountRatio(countRatio);
   }
   #applyCountRatio(countRatio) {
-    this.#countRatio = System203.Math.max(0, System203.Math.min(1, countRatio));
+    this.#countRatio = System207.Math.max(0, System207.Math.min(1, countRatio));
   }
   setQualityFollowing(item, isFollowing) {
     if (item !== QualityItem.particleCountRatio) {
@@ -85443,8 +88345,8 @@ var ToonVfx = class {
     return this.#countRatio;
   }
   setGlintCapacity(glintCapacity) {
-    this.#glintCapacity = System203.Math.max(1, System203.Math.floor(glintCapacity));
-    this.#glintData = new System203.Float32Array(this.#glintCapacity * PARTICLE_FLOAT_COUNT);
+    this.#glintCapacity = System207.Math.max(1, System207.Math.floor(glintCapacity));
+    this.#glintData = new System207.Float32Array(this.#glintCapacity * PARTICLE_FLOAT_COUNT);
     this.#queuedGlintCount = 0;
   }
   getGlintCapacity() {
@@ -85454,7 +88356,7 @@ var ToonVfx = class {
     if (look < 0 || look >= LOOK_COUNT) {
       return;
     }
-    this.#lookGains[look] = System203.Math.max(0, gain);
+    this.#lookGains[look] = System207.Math.max(0, gain);
   }
   getLookGain(look) {
     if (look < 0 || look >= LOOK_COUNT) {
@@ -85496,7 +88398,7 @@ var ToonVfx = class {
     if (shiftX === 0 && shiftY === 0 && shiftZ === 0) {
       return;
     }
-    this.#particleOrigin = System203.Object.freeze([particleOrigin[0], particleOrigin[1], particleOrigin[2]]);
+    this.#particleOrigin = System207.Object.freeze([particleOrigin[0], particleOrigin[1], particleOrigin[2]]);
     this.rebaseParticleValues(this.#particleData, this.#particleUsedCount, shiftX, shiftY, shiftZ);
     this.rebaseParticleValues(this.#glintData, this.#queuedGlintCount, shiftX, shiftY, shiftZ);
     if (this.#particleUsedCount > 0) {
@@ -85564,7 +88466,7 @@ var ToonVfx = class {
     if (this.#countRatio >= 1) {
       return count;
     }
-    return System203.Math.max(1, System203.Math.round(count * this.#countRatio));
+    return System207.Math.max(1, System207.Math.round(count * this.#countRatio));
   }
   emitParticles(options) {
     if (!this.registerEventKey(options.key)) {
@@ -85591,8 +88493,8 @@ var ToonVfx = class {
       floor2 -= particleOrigin[1];
     }
     const direction = options.direction !== void 0 ? options.direction : [0, 1, 0];
-    const spread = options.spread !== void 0 ? options.spread : System203.Math.PI;
-    const directionLength = System203.Math.max(1e-4, System203.Math.hypot(direction[0], direction[1], direction[2]));
+    const spread = options.spread !== void 0 ? options.spread : System207.Math.PI;
+    const directionLength = System207.Math.max(1e-4, System207.Math.hypot(direction[0], direction[1], direction[2]));
     const axisX = direction[0] / directionLength;
     const axisY = direction[1] / directionLength;
     const axisZ = direction[2] / directionLength;
@@ -85606,35 +88508,35 @@ var ToonVfx = class {
       let headingZ = 0;
       switch (shape) {
         case ToonVfxShape.ring: {
-          const angle = (particleIndex + seededRandom.nextValue() * 0.8) / count * System203.Math.PI * 2;
-          offsetX = System203.Math.cos(angle) * radius;
-          offsetZ = System203.Math.sin(angle) * radius;
-          headingX = System203.Math.cos(angle);
+          const angle = (particleIndex + seededRandom.nextValue() * 0.8) / count * System207.Math.PI * 2;
+          offsetX = System207.Math.cos(angle) * radius;
+          offsetZ = System207.Math.sin(angle) * radius;
+          headingX = System207.Math.cos(angle);
           headingY = 0;
-          headingZ = System203.Math.sin(angle);
+          headingZ = System207.Math.sin(angle);
           break;
         }
         case ToonVfxShape.disc: {
-          const angle = seededRandom.nextValue() * System203.Math.PI * 2;
-          const reach = System203.Math.sqrt(seededRandom.nextValue()) * radius;
-          offsetX = System203.Math.cos(angle) * reach;
-          offsetZ = System203.Math.sin(angle) * reach;
-          headingX = System203.Math.cos(angle);
+          const angle = seededRandom.nextValue() * System207.Math.PI * 2;
+          const reach = System207.Math.sqrt(seededRandom.nextValue()) * radius;
+          offsetX = System207.Math.cos(angle) * reach;
+          offsetZ = System207.Math.sin(angle) * reach;
+          headingX = System207.Math.cos(angle);
           headingY = 0;
-          headingZ = System203.Math.sin(angle);
+          headingZ = System207.Math.sin(angle);
           break;
         }
         case ToonVfxShape.cone: {
           const tilt = seededRandom.nextValue() * spread;
-          const turn = seededRandom.nextValue() * System203.Math.PI * 2;
-          const tiltSine = System203.Math.sin(tilt);
-          const tiltCosine = System203.Math.cos(tilt);
-          const turnCosine = System203.Math.cos(turn);
-          const turnSine = System203.Math.sin(turn);
+          const turn = seededRandom.nextValue() * System207.Math.PI * 2;
+          const tiltSine = System207.Math.sin(tilt);
+          const tiltCosine = System207.Math.cos(tilt);
+          const turnCosine = System207.Math.cos(turn);
+          const turnSine = System207.Math.sin(turn);
           headingX = axisX * tiltCosine + (sides[0][0] * turnCosine + sides[1][0] * turnSine) * tiltSine;
           headingY = axisY * tiltCosine + (sides[0][1] * turnCosine + sides[1][1] * turnSine) * tiltSine;
           headingZ = axisZ * tiltCosine + (sides[0][2] * turnCosine + sides[1][2] * turnSine) * tiltSine;
-          const reach = System203.Math.sqrt(seededRandom.nextValue()) * radius;
+          const reach = System207.Math.sqrt(seededRandom.nextValue()) * radius;
           offsetX = (sides[0][0] * turnCosine + sides[1][0] * turnSine) * reach;
           offsetY = (sides[0][1] * turnCosine + sides[1][1] * turnSine) * reach;
           offsetZ = (sides[0][2] * turnCosine + sides[1][2] * turnSine) * reach;
@@ -85642,24 +88544,24 @@ var ToonVfx = class {
         }
         case ToonVfxShape.line: {
           const along = seededRandom.nextValue() * (options.length !== void 0 ? options.length : 1);
-          const turn = seededRandom.nextValue() * System203.Math.PI * 2;
-          const reach = System203.Math.sqrt(seededRandom.nextValue()) * radius;
+          const turn = seededRandom.nextValue() * System207.Math.PI * 2;
+          const reach = System207.Math.sqrt(seededRandom.nextValue()) * radius;
           headingX = axisX;
           headingY = axisY;
           headingZ = axisZ;
-          offsetX = axisX * along + (sides[0][0] * System203.Math.cos(turn) + sides[1][0] * System203.Math.sin(turn)) * reach;
-          offsetY = axisY * along + (sides[0][1] * System203.Math.cos(turn) + sides[1][1] * System203.Math.sin(turn)) * reach;
-          offsetZ = axisZ * along + (sides[0][2] * System203.Math.cos(turn) + sides[1][2] * System203.Math.sin(turn)) * reach;
+          offsetX = axisX * along + (sides[0][0] * System207.Math.cos(turn) + sides[1][0] * System207.Math.sin(turn)) * reach;
+          offsetY = axisY * along + (sides[0][1] * System207.Math.cos(turn) + sides[1][1] * System207.Math.sin(turn)) * reach;
+          offsetZ = axisZ * along + (sides[0][2] * System207.Math.cos(turn) + sides[1][2] * System207.Math.sin(turn)) * reach;
           break;
         }
         default: {
           const heightRatio = seededRandom.nextValue() * 2 - 1;
-          const angle = seededRandom.nextValue() * System203.Math.PI * 2;
-          const ringRatio = System203.Math.sqrt(1 - heightRatio * heightRatio);
-          headingX = System203.Math.cos(angle) * ringRatio;
+          const angle = seededRandom.nextValue() * System207.Math.PI * 2;
+          const ringRatio = System207.Math.sqrt(1 - heightRatio * heightRatio);
+          headingX = System207.Math.cos(angle) * ringRatio;
           headingY = heightRatio;
-          headingZ = System203.Math.sin(angle) * ringRatio;
-          const reach = System203.Math.cbrt(seededRandom.nextValue()) * radius;
+          headingZ = System207.Math.sin(angle) * ringRatio;
+          const reach = System207.Math.cbrt(seededRandom.nextValue()) * radius;
           offsetX = headingX * reach;
           offsetY = headingY * reach;
           offsetZ = headingZ * reach;
@@ -85668,13 +88570,13 @@ var ToonVfx = class {
       }
       if (options.isUpward === true && headingY < 0) {
         headingY = -headingY;
-        offsetY = System203.Math.abs(offsetY);
+        offsetY = System207.Math.abs(offsetY);
       }
       const speed = readRangeValue(options.speed !== void 0 ? options.speed : 1, seededRandom);
       const rise = readRangeValue(options.rise !== void 0 ? options.rise : 0, seededRandom);
       const size = readRangeValue(options.size !== void 0 ? options.size : 0.2, seededRandom);
       const sizeEnd = size * readRangeValue(options.sizeEnd !== void 0 ? options.sizeEnd : 1, seededRandom);
-      const life = System203.Math.max(1e-3, readRangeValue(options.life !== void 0 ? options.life : 1, seededRandom));
+      const life = System207.Math.max(1e-3, readRangeValue(options.life !== void 0 ? options.life : 1, seededRandom));
       const delay = readRangeValue(options.delay !== void 0 ? options.delay : 0, seededRandom);
       const spin = readRangeValue(options.spin !== void 0 ? options.spin : 0, seededRandom);
       let velocityX = headingX * speed;
@@ -85699,8 +88601,8 @@ var ToonVfx = class {
       offset += 4;
     }
     this.#particleWriteIndex = (this.#particleWriteIndex + 1) % this.#particleCapacity;
-    this.#particleUsedCount = System203.Math.min(this.#particleCapacity, this.#particleUsedCount + 1);
-    this.#particleLiveUntil = System203.Math.max(this.#particleLiveUntil, start[3] + velocity[3]);
+    this.#particleUsedCount = System207.Math.min(this.#particleCapacity, this.#particleUsedCount + 1);
+    this.#particleLiveUntil = System207.Math.max(this.#particleLiveUntil, start[3] + velocity[3]);
     this.#isParticleDirty = true;
   }
   addFireball(options) {
@@ -85709,7 +88611,7 @@ var ToonVfx = class {
       return;
     }
     const position = options.position !== void 0 ? options.position : [0, 0, 0];
-    this.#fireballs.push({ x: position[0], y: position[1], z: position[2], radius: options.radius, life: options.life, ramp: options.ramp !== void 0 ? options.ramp : 0, smokeColor: options.smokeColor !== void 0 ? options.smokeColor : [0.16, 0.14, 0.13], rise: options.rise !== void 0 ? options.rise : 0.6, growSeconds: System203.Math.max(1e-3, options.growSeconds !== void 0 ? options.growSeconds : 0.3), boil: options.boil !== void 0 ? options.boil : 0.32, rim: options.rim !== void 0 ? options.rim : 0, seed: this.#seededRandom.nextValue() * 40, age });
+    this.#fireballs.push({ x: position[0], y: position[1], z: position[2], radius: options.radius, life: options.life, ramp: options.ramp !== void 0 ? options.ramp : 0, smokeColor: options.smokeColor !== void 0 ? options.smokeColor : [0.16, 0.14, 0.13], rise: options.rise !== void 0 ? options.rise : 0.6, growSeconds: System207.Math.max(1e-3, options.growSeconds !== void 0 ? options.growSeconds : 0.3), boil: options.boil !== void 0 ? options.boil : 0.32, rim: options.rim !== void 0 ? options.rim : 0, seed: this.#seededRandom.nextValue() * 40, age });
   }
   addShockwave(options) {
     const delay = options.delay !== void 0 ? options.delay : 0;
@@ -85726,7 +88628,7 @@ var ToonVfx = class {
       return;
     }
     const seededRandom = this.#seededRandom;
-    const decal = this.createDecal(options, seededRandom.nextValue() * System203.Math.PI * 2, seededRandom.nextValue() * 40);
+    const decal = this.createDecal(options, seededRandom.nextValue() * System207.Math.PI * 2, seededRandom.nextValue() * 40);
     decal.age = age;
     this.#decals.push(decal);
   }
@@ -85749,14 +88651,14 @@ var ToonVfx = class {
     this.#plumes.push({ x: options.x, z: options.z, floorHeight: this.readFloorHeight(options.x, options.z), height: options.height, capRadius: options.capRadius !== void 0 ? options.capRadius : options.height * 0.4, stemRadius: options.stemRadius !== void 0 ? options.stemRadius : options.height * 0.1, life: options.life, ramp: options.ramp !== void 0 ? options.ramp : 0, smokeColor: options.smokeColor !== void 0 ? options.smokeColor : [0.34, 0.31, 0.29], seed: this.#seededRandom.nextValue() * 40, age });
   }
   queueBeam(options) {
-    const beam = options.alpha !== void 0 ? options : System203.Object.assign({}, options, { alpha: 1 });
+    const beam = options.alpha !== void 0 ? options : System207.Object.assign({}, options, { alpha: 1 });
     if (!(beam.radius > 0) || !(beam.alpha > 0)) {
       return;
     }
     this.#queuedBeams.push(beam);
   }
   queueRibbon(options) {
-    const ribbon = options.alpha !== void 0 ? options : System203.Object.assign({}, options, { alpha: 1 });
+    const ribbon = options.alpha !== void 0 ? options : System207.Object.assign({}, options, { alpha: 1 });
     if (ribbon.points.length < 2 || !(ribbon.width > 0) || !(ribbon.alpha > 0)) {
       return;
     }
@@ -85770,19 +88672,19 @@ var ToonVfx = class {
     const turns = options.turns !== void 0 ? options.turns : 1;
     const axis = [options.end[0] - start[0], options.end[1] - start[1], options.end[2] - start[2]];
     const sides = readAxisSides(axis);
-    const kinkStep = System203.Math.floor(time / LIGHTNING_KINK_SECONDS);
+    const kinkStep = System207.Math.floor(time / LIGHTNING_KINK_SECONDS);
     const seededRandom = new SeededRandom(1);
     for (let boltIndex = 0; boltIndex < count; ++boltIndex) {
-      seededRandom.setSeed(System203.Math.floor(seed * 7919) + kinkStep * 131 + boltIndex * 977 >>> 0);
-      const phase = boltIndex / count * System203.Math.PI * 2 + seededRandom.nextValue() * 0.8;
+      seededRandom.setSeed(System207.Math.floor(seed * 7919) + kinkStep * 131 + boltIndex * 977 >>> 0);
+      const phase = boltIndex / count * System207.Math.PI * 2 + seededRandom.nextValue() * 0.8;
       const boltTurns = turns * (0.8 + seededRandom.nextValue() * 0.4) * (seededRandom.nextValue() < 0.5 ? -1 : 1);
       const points = [];
       for (let pointIndex = 0; pointIndex < LIGHTNING_POINT_COUNT; ++pointIndex) {
         const along = pointIndex / (LIGHTNING_POINT_COUNT - 1);
-        const angle = phase + along * boltTurns * System203.Math.PI * 2 + (seededRandom.nextValue() - 0.5) * 0.5;
+        const angle = phase + along * boltTurns * System207.Math.PI * 2 + (seededRandom.nextValue() - 0.5) * 0.5;
         const reach = options.radius * (0.75 + seededRandom.nextValue() * 0.5);
-        const cosine = System203.Math.cos(angle) * reach;
-        const sine = System203.Math.sin(angle) * reach;
+        const cosine = System207.Math.cos(angle) * reach;
+        const sine = System207.Math.sin(angle) * reach;
         points.push([start[0] + axis[0] * along + sides[0][0] * cosine + sides[1][0] * sine, start[1] + axis[1] * along + sides[0][1] * cosine + sides[1][1] * sine, start[2] + axis[2] * along + sides[0][2] * cosine + sides[1][2] * sine]);
       }
       this.queueRibbon({ points, width: options.width * (0.7 + seededRandom.nextValue() * 0.6), taper: 0.6, color: options.color, ramp: options.ramp, alpha: options.alpha, brightness: options.brightness, grainRepeat: 1.5, flow: time * 6 + boltIndex, glow: options.glow, rim: options.rim });
@@ -85797,7 +88699,7 @@ var ToonVfx = class {
     const color = options.color !== void 0 ? options.color : [1, 1, 1];
     const angle = options.angle !== void 0 ? options.angle : 0;
     const particleOrigin = this.#particleOrigin;
-    const values = [[position[0] - particleOrigin[0], position[1] - particleOrigin[1], position[2] - particleOrigin[2], this.#time], [0, 0, 0, 1e6], [0, 0, size, size], [color[0], color[1], color[2], options.ramp !== void 0 ? options.ramp : -1], [options.look !== void 0 ? options.look : ToonVfxLook.soft, 0, 0, NO_FLOOR], [options.brightness !== void 0 ? options.brightness : 1, options.alpha !== void 0 ? options.alpha : 1, angle / (System203.Math.PI * 2), 0], [1, options.rim !== void 0 ? options.rim : 0, 0, 0]];
+    const values = [[position[0] - particleOrigin[0], position[1] - particleOrigin[1], position[2] - particleOrigin[2], this.#time], [0, 0, 0, 1e6], [0, 0, size, size], [color[0], color[1], color[2], options.ramp !== void 0 ? options.ramp : -1], [options.look !== void 0 ? options.look : ToonVfxLook.soft, 0, 0, NO_FLOOR], [options.brightness !== void 0 ? options.brightness : 1, options.alpha !== void 0 ? options.alpha : 1, angle / (System207.Math.PI * 2), 0], [1, options.rim !== void 0 ? options.rim : 0, 0, 0]];
     const glintData = this.#glintData;
     let offset = this.#queuedGlintCount * PARTICLE_FLOAT_COUNT;
     for (const value of values) {
@@ -85813,7 +88715,7 @@ var ToonVfx = class {
     if (!this.registerEventKey(options.key)) {
       return;
     }
-    const lightning = System203.Object.assign({ radius: 0.05, count: 1, width: 0.05, turns: 1, color: [1, 1, 1], ramp: -1, alpha: 1, brightness: 1, glow: null, rim: 0 }, options);
+    const lightning = System207.Object.assign({ radius: 0.05, count: 1, width: 0.05, turns: 1, color: [1, 1, 1], ramp: -1, alpha: 1, brightness: 1, glow: null, rim: 0 }, options);
     lightning.life = options.life !== void 0 ? options.life : 0.5;
     lightning.age = options.age !== void 0 ? options.age : 0;
     lightning.seed = options.seed !== void 0 ? options.seed : this.#seededRandom.nextValue() * 1e3;
@@ -85842,7 +88744,7 @@ var ToonVfx = class {
       if (lightning.age < 0) {
         continue;
       }
-      const fade = System203.Math.min(1, (lightning.life - lightning.age) / LIGHTNING_FADE_SECONDS);
+      const fade = System207.Math.min(1, (lightning.life - lightning.age) / LIGHTNING_FADE_SECONDS);
       this.queueLightning({ start: lightning.start, end: lightning.end, radius: lightning.radius, count: lightning.count, width: lightning.width, turns: lightning.turns, color: lightning.color, ramp: lightning.ramp, alpha: lightning.alpha * fade, brightness: lightning.brightness, time: this.#time, seed: lightning.seed, glow: lightning.glow, rim: lightning.rim });
     }
     const isQueued = this.#queuedDecals.length > 0 || this.#queuedBeams.length > 0 || this.#queuedRibbons.length > 0 || this.#queuedGlintCount > 0;
@@ -85894,7 +88796,7 @@ var ToonVfx = class {
     const viewProjectionMatrix = projectionMatrix.clone();
     viewProjectionMatrix.multiply(viewMatrix);
     const viewDirection = [viewElements[2], viewElements[6], viewElements[10]];
-    const isPerspective = System203.Math.abs(projectionElements[11]) > 0.5;
+    const isPerspective = System207.Math.abs(projectionElements[11]) > 0.5;
     let cameraPoint = [viewDirection[0], viewDirection[1], viewDirection[2], 0];
     if (isPerspective) {
       const translationX = viewElements[12];
@@ -85925,9 +88827,9 @@ var ToonVfx = class {
       if (decal.age < 0) {
         continue;
       }
-      const heat = decal.heatSeconds > 0 ? System203.Math.max(0, 1 - decal.age / decal.heatSeconds) : 0;
-      let fade = System203.Math.min(1, decal.life - decal.age) * decal.alpha;
-      if (decal.flicker > 0 && System203.Math.floor(decal.age / decal.flicker) % 2 === 1) {
+      const heat = decal.heatSeconds > 0 ? System207.Math.max(0, 1 - decal.age / decal.heatSeconds) : 0;
+      let fade = System207.Math.min(1, decal.life - decal.age) * decal.alpha;
+      if (decal.flicker > 0 && System207.Math.floor(decal.age / decal.flicker) % 2 === 1) {
         fade *= 0.3;
       }
       this.drawDecal(decal, fade, heat * heat);
@@ -85939,7 +88841,7 @@ var ToonVfx = class {
   drawDecal(decal, alpha, heat) {
     const webGL2RenderingContext = this.#webGL2RenderingContext;
     const decalProgram = this.#decalProgram;
-    const grow = decal.growSeconds > 0 ? 1 - System203.Math.pow(1 - System203.Math.min(1, System203.Math.max(0, decal.age) / decal.growSeconds), 2) : 1;
+    const grow = decal.growSeconds > 0 ? 1 - System207.Math.pow(1 - System207.Math.min(1, System207.Math.max(0, decal.age) / decal.growSeconds), 2) : 1;
     const radius = decal.startRadius + (decal.radius - decal.startRadius) * grow;
     const renderOrigin = this.#renderOrigin;
     webGL2RenderingContext.uniform4f(decalProgram.getUniformLocation("decalShape"), decal.x - renderOrigin[0], decal.z - renderOrigin[2], radius, decal.angle);
@@ -85970,13 +88872,13 @@ var ToonVfx = class {
       if (activeAge < 0) {
         continue;
       }
-      const progress = System203.Math.min(1, activeAge / System203.Math.max(1e-3, band.life - band.delay));
-      const spread = 1 - System203.Math.pow(1 - progress, 3);
+      const progress = System207.Math.min(1, activeAge / System207.Math.max(1e-3, band.life - band.delay));
+      const spread = 1 - System207.Math.pow(1 - progress, 3);
       const radius = band.startRadius + (band.endRadius - band.startRadius) * spread;
-      const width = System203.Math.min(radius, band.width * (1 - 0.45 * progress));
-      const alpha = System203.Math.pow(1 - progress, 1.3);
+      const width = System207.Math.min(radius, band.width * (1 - 0.45 * progress));
+      const alpha = System207.Math.pow(1 - progress, 1.3);
       webGL2RenderingContext.uniform1f(bandProgram.getUniformLocation("bandProgress"), progress);
-      webGL2RenderingContext.uniform1f(bandProgram.getUniformLocation("bandRepeat"), System203.Math.max(6, System203.Math.round(band.endRadius * 4)));
+      webGL2RenderingContext.uniform1f(bandProgram.getUniformLocation("bandRepeat"), System207.Math.max(6, System207.Math.round(band.endRadius * 4)));
       webGL2RenderingContext.uniform1f(bandProgram.getUniformLocation("bandRamp"), band.ramp);
       webGL2RenderingContext.uniform3f(bandProgram.getUniformLocation("bandColor"), band.color[0], band.color[1], band.color[2]);
       webGL2RenderingContext.uniform1f(bandProgram.getUniformLocation("bandSeed"), band.seed);
@@ -85986,7 +88888,7 @@ var ToonVfx = class {
       const bandX = band.x - renderOrigin[0];
       const bandZ = band.z - renderOrigin[2];
       const floorHeight = band.floorHeight - renderOrigin[1];
-      webGL2RenderingContext.uniform4f(bandProgram.getUniformLocation("bandShape"), bandX, bandZ, radius, System203.Math.min(radius, width * 2.6));
+      webGL2RenderingContext.uniform4f(bandProgram.getUniformLocation("bandShape"), bandX, bandZ, radius, System207.Math.min(radius, width * 2.6));
       webGL2RenderingContext.uniform2f(bandProgram.getUniformLocation("bandLift"), 0, floorHeight + GROUND_GLOW_LIFT);
       webGL2RenderingContext.drawElements(webGL2RenderingContext.TRIANGLES, this.#bandMesh.indexCount, webGL2RenderingContext.UNSIGNED_SHORT, 0);
       webGL2RenderingContext.uniform1f(bandProgram.getUniformLocation("bandFlat"), 0);
@@ -86010,9 +88912,9 @@ var ToonVfx = class {
       if (plume.age < 0) {
         continue;
       }
-      const progress = System203.Math.min(1, plume.age / plume.life);
+      const progress = System207.Math.min(1, plume.age / plume.life);
       const alpha = smoothStep(0, 0.08, progress) * (1 - smoothStep(0.6, 1, progress));
-      const heat = System203.Math.max(0, 1 - progress * 1.4);
+      const heat = System207.Math.max(0, 1 - progress * 1.4);
       webGL2RenderingContext.uniform4f(plumeProgram.getUniformLocation("plumeShape"), plume.x - renderOrigin[0], plume.z - renderOrigin[2], plume.height, plume.capRadius);
       webGL2RenderingContext.uniform4f(plumeProgram.getUniformLocation("plumeMotion"), progress, plume.age, plume.seed, plume.stemRadius);
       webGL2RenderingContext.uniform1f(plumeProgram.getUniformLocation("plumeBase"), plume.floorHeight - renderOrigin[1]);
@@ -86038,10 +88940,10 @@ var ToonVfx = class {
       if (fireball.age < 0) {
         continue;
       }
-      const progress = System203.Math.min(1, fireball.age / fireball.life);
-      const grow = 1 - System203.Math.pow(1 - System203.Math.min(1, fireball.age / fireball.growSeconds), 3);
+      const progress = System207.Math.min(1, fireball.age / fireball.life);
+      const grow = 1 - System207.Math.pow(1 - System207.Math.min(1, fireball.age / fireball.growSeconds), 3);
       const radius = fireball.radius * (0.25 + 0.75 * grow) * (1 + 0.25 * progress);
-      const heat = System203.Math.max(0, 1 - System203.Math.pow(progress, 1.4) * 1.25);
+      const heat = System207.Math.max(0, 1 - System207.Math.pow(progress, 1.4) * 1.25);
       const alpha = 1 - smoothStep(0.55, 1, progress);
       webGL2RenderingContext.uniform4f(fireballProgram.getUniformLocation("ballCenter"), fireball.x - renderOrigin[0], fireball.y - renderOrigin[1] + fireball.rise * progress, fireball.z - renderOrigin[2], radius);
       webGL2RenderingContext.uniform1f(fireballProgram.getUniformLocation("ballTime"), fireball.age);
@@ -86069,7 +88971,7 @@ var ToonVfx = class {
     for (const beam of this.#queuedBeams) {
       const start = beam.start;
       const axis = [beam.end[0] - start[0], beam.end[1] - start[1], beam.end[2] - start[2]];
-      const beamLength = System203.Math.hypot(axis[0], axis[1], axis[2]);
+      const beamLength = System207.Math.hypot(axis[0], axis[1], axis[2]);
       const sides = readAxisSides(axis);
       webGL2RenderingContext.uniform3f(beamProgram.getUniformLocation("beamStart"), start[0] - renderOrigin[0], start[1] - renderOrigin[1], start[2] - renderOrigin[2]);
       webGL2RenderingContext.uniform3f(beamProgram.getUniformLocation("beamAxis"), axis[0], axis[1], axis[2]);
@@ -86093,7 +88995,7 @@ var ToonVfx = class {
       vertexCount += ribbon.points.length * 2;
     }
     if (this.#ribbonData.length < vertexCount * RIBBON_FLOAT_COUNT) {
-      this.#ribbonData = new System203.Float32Array(vertexCount * RIBBON_FLOAT_COUNT * 2);
+      this.#ribbonData = new System207.Float32Array(vertexCount * RIBBON_FLOAT_COUNT * 2);
     }
     const ribbonData = this.#ribbonData;
     const ribbonLengths = [];
@@ -86106,10 +89008,10 @@ var ToonVfx = class {
       let ribbonLength = 0;
       for (let pointIndex = 0; pointIndex <= lastIndex; ++pointIndex) {
         const point = points[pointIndex];
-        const previous = points[System203.Math.max(0, pointIndex - 1)];
-        const next = points[System203.Math.min(lastIndex, pointIndex + 1)];
+        const previous = points[System207.Math.max(0, pointIndex - 1)];
+        const next = points[System207.Math.min(lastIndex, pointIndex + 1)];
         if (pointIndex > 0) {
-          ribbonLength += System203.Math.hypot(point[0] - previous[0], point[1] - previous[1], point[2] - previous[2]);
+          ribbonLength += System207.Math.hypot(point[0] - previous[0], point[1] - previous[1], point[2] - previous[2]);
         }
         const tangent = [next[0] - previous[0], next[1] - previous[1], next[2] - previous[2]];
         const pointX = point[0] - renderOrigin[0];
@@ -86126,7 +89028,7 @@ var ToonVfx = class {
         let sideX = tangent[1] * towardZ - tangent[2] * towardY;
         let sideY = tangent[2] * towardX - tangent[0] * towardZ;
         let sideZ = tangent[0] * towardY - tangent[1] * towardX;
-        const sideLength = System203.Math.max(1e-6, System203.Math.hypot(sideX, sideY, sideZ));
+        const sideLength = System207.Math.max(1e-6, System207.Math.hypot(sideX, sideY, sideZ));
         const along = pointIndex / lastIndex;
         const edge = 2 * along - 1;
         const halfWidth = ribbon.width * 0.5 * (1 - taper * edge * edge);
@@ -86246,7 +89148,7 @@ var ToonVfx = class {
     }
   }
 };
-var System204 = globalThis;
+var System208 = globalThis;
 var searchAtlasList = [];
 function removeExtension(fileName) {
   const dotIndex = fileName.lastIndexOf(".");
@@ -86267,7 +89169,7 @@ var SpriteAtlas = class _SpriteAtlas extends Object2 {
   constructor() {
     super();
     this.#pageImages = [];
-    this.#frames = new System204.Map();
+    this.#frames = new System208.Map();
     this.#isLoaded = false;
   }
   async load(jsonPath) {
@@ -86285,14 +89187,14 @@ var SpriteAtlas = class _SpriteAtlas extends Object2 {
     const frameValues = [];
     if (atlasData !== null && typeof atlasData === "object" && atlasData.images !== void 0) {
       const meta = atlasData.meta !== void 0 ? atlasData.meta : {};
-      if (System204.Array.isArray(meta.pages)) {
+      if (System208.Array.isArray(meta.pages)) {
         for (const page of meta.pages) {
           pagePaths.push(page.imageFileName);
         }
       } else if (typeof meta.imageFileName === "string") {
         pagePaths.push(meta.imageFileName);
       }
-      for (const fileName of System204.Object.keys(atlasData.images)) {
+      for (const fileName of System208.Object.keys(atlasData.images)) {
         const imageData = atlasData.images[fileName];
         const pageIndex = typeof imageData.page === "number" ? imageData.page : 0;
         frameValues.push([fileName, pageIndex, imageData.x, imageData.y, imageData.width, imageData.height]);
@@ -86301,7 +89203,7 @@ var SpriteAtlas = class _SpriteAtlas extends Object2 {
       for (const pagePath of atlasData.pagePaths) {
         pagePaths.push(pagePath);
       }
-      for (const frameName of System204.Object.keys(atlasData.frames)) {
+      for (const frameName of System208.Object.keys(atlasData.frames)) {
         const values = atlasData.frames[frameName];
         frameValues.push([frameName, values[0], values[1], values[2], values[3], values[4]]);
       }
@@ -86320,7 +89222,7 @@ var SpriteAtlas = class _SpriteAtlas extends Object2 {
       });
       loadPromises.push(loadPromise);
     }
-    await System204.Promise.all(loadPromises);
+    await System208.Promise.all(loadPromises);
     this.#pageImages = pageImages;
     this.#frames.clear();
     for (const values of frameValues) {
@@ -86361,7 +89263,7 @@ var SpriteAtlas = class _SpriteAtlas extends Object2 {
     return pageImages.length;
   }
   getFrameNames() {
-    return System204.Array.from(this.#frames.keys());
+    return System208.Array.from(this.#frames.keys());
   }
   isLoaded() {
     return this.#isLoaded;
@@ -86410,7 +89312,7 @@ var SpriteAtlas = class _SpriteAtlas extends Object2 {
     return frame !== null;
   }
 };
-var System205 = globalThis;
+var System209 = globalThis;
 var Indicator = class extends Object2 {
   static {
     __name(this, "Indicator");
@@ -86462,9 +89364,9 @@ var Indicator = class extends Object2 {
     const outerRadius = this.#radius;
     const teethSegments = [];
     for (let i = 0; i < teethCount; i++) {
-      const angle = i / teethCount * System205.Math.PI * 2;
-      const cosA = System205.Math.cos(angle);
-      const sinA = System205.Math.sin(angle);
+      const angle = i / teethCount * System209.Math.PI * 2;
+      const cosA = System209.Math.cos(angle);
+      const sinA = System209.Math.sin(angle);
       const startPosition = Vector2.create(cosA * (innerRadius * 0.8), sinA * (innerRadius * 0.8));
       const endPosition = Vector2.create(cosA * outerRadius, sinA * outerRadius);
       teethSegments.push([startPosition, endPosition]);
@@ -86500,7 +89402,7 @@ var Indicator = class extends Object2 {
     return this.#isVisible;
   }
 };
-var System206 = globalThis;
+var System210 = globalThis;
 var ATLAS_MAX_WIDTH = 1024;
 var ATLAS_PADDING = 2;
 var GlyphInfo = class extends Object2 {
@@ -86580,7 +89482,7 @@ var DynamicFont = class extends Object2 {
     this.rebuildAtlas();
   }
   rebuildAtlas() {
-    const document2 = System206.document;
+    const document2 = System210.document;
     const fontFamily = this.#fontAsset ? this.#fontAsset.fontFace.family : DEFAULT_FONT_FAMILY_STRING;
     const fontSize = this.getFontSize();
     const fontString = `${fontSize}px ${fontFamily}`;
@@ -86676,7 +89578,7 @@ var DynamicFont = class extends Object2 {
     this.#atlasCanvas = null;
   }
 };
-var System207 = globalThis;
+var System211 = globalThis;
 var PaneTheme = { color: { background: "#1e1e1e", panel: "#252526", toolbar: "#2d2d30", border: "#444", text: "#ccc", textDim: "#aaaaaa", accent: "#0e639c", accentHover: "#1177bb", warning: "#d97706", warningHover: "#f59e0b", error: "#f44336", success: "#4CAF50", inputBg: "#3c3c3c", resizer: "#333", resizerHover: "#007acc" }, size: { resizer: 5 }, font: { family: "sans-serif", mono: '"Consolas", monospace', size: "13px", sizeSmall: "12px" } };
 var PaneStyle = class {
   static {
@@ -86687,7 +89589,7 @@ var PaneStyle = class {
     Object.assign(el.style, styles);
   }
   static create(tagName, preset = "", options = {}) {
-    const el = System207.document.createElement(tagName);
+    const el = System211.document.createElement(tagName);
     if (options.id) el.id = options.id;
     if (options.text) el.innerText = options.text;
     if (options.type) el.type = options.type;
@@ -86767,7 +89669,7 @@ var Pane = class _Pane {
     this.#createContainer();
   }
   #createContainer() {
-    this.#container = System207.document.createElement("div");
+    this.#container = System211.document.createElement("div");
     this.#container.style.position = "absolute";
     this.#container.style.overflow = "hidden";
     this.#container.style.boxSizing = "border-box";
@@ -86786,7 +89688,7 @@ var Pane = class _Pane {
     this.#container.appendChild(pane.getContainer());
   }
   #createResizer(prev, next) {
-    const resizer = System207.document.createElement("div");
+    const resizer = System211.document.createElement("div");
     resizer.style.position = "absolute";
     resizer.style.backgroundColor = PaneTheme.color.resizer;
     resizer.style.zIndex = "1000";
@@ -86817,10 +89719,10 @@ var Pane = class _Pane {
         const grabRect = resizer.getBoundingClientRect();
         this.#resizeGrabOffset = this.#direction === "horizontal" ? e.clientX - grabRect.left : e.clientY - grabRect.top;
         resizer.style.backgroundColor = PaneTheme.color.resizerHover;
-        System207.document.body.style.cursor = resizer.style.cursor;
-        System207.document.body.style.userSelect = "none";
-        System207.document.addEventListener("mousemove", this.#onMouseMoveBind);
-        System207.document.addEventListener("mouseup", this.#onMouseUpBind);
+        System211.document.body.style.cursor = resizer.style.cursor;
+        System211.document.body.style.userSelect = "none";
+        System211.document.addEventListener("mousemove", this.#onMouseMoveBind);
+        System211.document.addEventListener("mouseup", this.#onMouseUpBind);
       });
     }
     resizer.dataset.thickness = thickness;
@@ -86846,10 +89748,10 @@ var Pane = class _Pane {
   }
   #onMouseUp() {
     this.#isResizing = false;
-    System207.document.body.style.cursor = "default";
-    System207.document.body.style.userSelect = "auto";
-    System207.document.removeEventListener("mousemove", this.#onMouseMoveBind);
-    System207.document.removeEventListener("mouseup", this.#onMouseUpBind);
+    System211.document.body.style.cursor = "default";
+    System211.document.body.style.userSelect = "auto";
+    System211.document.removeEventListener("mousemove", this.#onMouseMoveBind);
+    System211.document.removeEventListener("mouseup", this.#onMouseUpBind);
     for (const r of this.#resizers) r.style.backgroundColor = PaneTheme.color.resizer;
   }
   updateLayout(x, y, w, h) {
@@ -86927,14 +89829,14 @@ var Pane = class _Pane {
   refresh() {
     const p = this.#container.parentElement;
     if (!p) return;
-    this.updateLayout(0, 0, p.clientWidth || System207.window.innerWidth, p.clientHeight || System207.window.innerHeight);
+    this.updateLayout(0, 0, p.clientWidth || System211.window.innerWidth, p.clientHeight || System211.window.innerHeight);
   }
   attachTo(p) {
     p.appendChild(this.#container);
     const run = __name(() => this.refresh(), "run");
-    System207.window.addEventListener("resize", run);
+    System211.window.addEventListener("resize", run);
     run();
-    System207.requestAnimationFrame(run);
+    System211.requestAnimationFrame(run);
   }
   setVisible(isVisible) {
     this.#isVisible = isVisible;
@@ -86977,7 +89879,7 @@ var Pane = class _Pane {
     return this.#resizableEdges;
   }
 };
-var System208 = globalThis;
+var System212 = globalThis;
 var RECEIVED_MESSAGE_LIMIT = 1024;
 var WebSocketClient = class extends Object2 {
   static {
@@ -86998,7 +89900,7 @@ var WebSocketClient = class extends Object2 {
     if (this.#isConnected) {
       return;
     }
-    this.#webSocket = new System208.WebSocket(url);
+    this.#webSocket = new System212.WebSocket(url);
     const webSocket = this.getWebSocket();
     webSocket.binaryType = "arraybuffer";
     webSocket.onopen = () => {
@@ -87015,11 +89917,11 @@ var WebSocketClient = class extends Object2 {
       try {
         const data = messageEvent.data;
         let text = data;
-        if (data instanceof System208.ArrayBuffer) {
-          const textDecoder = new System208.TextDecoder("utf-8", { fatal: true });
+        if (data instanceof System212.ArrayBuffer) {
+          const textDecoder = new System212.TextDecoder("utf-8", { fatal: true });
           text = textDecoder.decode(data);
         }
-        const obj = System208.JSON.parse(text);
+        const obj = System212.JSON.parse(text);
         this.receiveMessage(obj);
       } catch (error) {
         console.error(error);
@@ -87058,7 +89960,7 @@ var WebSocketClient = class extends Object2 {
       return;
     }
     try {
-      const json = System208.JSON.stringify(obj);
+      const json = System212.JSON.stringify(obj);
       const webSocket = this.getWebSocket();
       webSocket.send(json);
     } catch (error) {
@@ -87078,7 +89980,7 @@ var WebSocketClient = class extends Object2 {
     return this.#receiveEvent;
   }
 };
-var System209 = globalThis;
+var System213 = globalThis;
 export {
   ATTRIBUTE_LOCATIONS_3D,
   AUTOMATIC_STREAMING_BYTE_THRESHOLD,
@@ -87301,6 +90203,9 @@ export {
   SaveSlotOptions,
   SaveStorage,
   Scene,
+  Scene3D,
+  SceneObject3D,
+  SceneSection3D,
   ScreenEffect,
   ScreenEffectType,
   ScreenFadeHold,
@@ -87346,7 +90251,7 @@ export {
   StencilOperation,
   StencilState,
   SubsurfaceScatteringEffect,
-  System209 as System,
+  System213 as System,
   TIMELINE_EASING_NAMES,
   TIMELINE_NODE_DEFAULTS,
   TIMELINE_PROPERTY_DEFINITIONS,

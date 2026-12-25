@@ -1,0 +1,110 @@
+{
+	"kind": "scene3d",
+	"version": 1,
+	"name": "Studio",
+	"colorSpace": "linear",
+	"activeCamera": "main",
+	"cameras": [
+		{
+			"name": "main",
+			"fieldOfView": 0.5,
+			"eyePosition": [1.6, 1.7, 5],
+			"targetPosition": [0, 0.9, 0],
+			"fit": {
+				"object": "model",
+				"margin": 1.2
+			}
+		}
+	],
+	"light": {
+		"isEnergyNormalized": true,
+		"sunDirection": [-0.5, -1, -0.7],
+		"sunColor": [2.6, 2.5, 2.4],
+		"skyColor": [0.5, 0.52, 0.56],
+		"groundColor": [0.3, 0.29, 0.28],
+		"fillDirection": [0.9, -0.35, -0.6],
+		"fillColor": [0.55, 0.62, 0.75],
+		"pointLights": [
+			{
+				"position": [-1.6, 2.6, -2.6],
+				"direction": [0.45, -0.5, 0.74],
+				"color": [1, 0.97, 0.92],
+				"intensity": 26,
+				"range": 12,
+				"innerConeAngle": 0.4,
+				"outerConeAngle": 0.8
+			}
+		]
+	},
+	"environment": {
+		"sky": {
+			"zenithColor": [0.85, 0.87, 0.9],
+			"horizonColor": [0.5, 0.51, 0.53],
+			"groundColor": [0.22, 0.22, 0.22],
+			"sunsetColor": [0.5, 0.51, 0.53],
+			"sun": {
+				"radius": 0,
+				"glowStrength": 0.5
+			}
+		},
+		"exposure": 0.7,
+		"backgroundColor": [0.3, 0.305, 0.315]
+	},
+	"fog": {
+		"color": [0.3, 0.305, 0.315],
+		"startDistance": 5,
+		"endDistance": 14
+	},
+	"shadow": {
+		"resolution": 2048,
+		"filter": "pcss16",
+		"strength": 0.85,
+		"lightAngularRadius": 0.05
+	},
+	"postProcess": {
+		"sampleCount": 4,
+		"depthBits": 24,
+		"toneMapping": "neutral",
+		"bloom": {
+			"isEnabled": false
+		},
+		"ambientOcclusion": {
+			"isEnabled": true,
+			"intensity": 0.7,
+			"radius": 0.25
+		},
+		"fxaa": {
+			"isEnabled": true
+		}
+	},
+	"materials": [
+		{
+			"name": "floor",
+			"type": "lit",
+			"baseColorFactor": [0.26, 0.264, 0.272],
+			"roughnessFactor": 0.85
+		}
+	],
+	"objects": [
+		{
+			"name": "floor",
+			"mesh": {
+				"type": "plane",
+				"width": 60,
+				"depth": 60
+			},
+			"material": "floor",
+			"drawOptions": {
+				"castsShadow": false
+			}
+		},
+		{
+			"name": "model",
+			"isSlot": true,
+			"fit": {
+				"size": 1.8,
+				"axis": "largest"
+			}
+		}
+	]
+}
