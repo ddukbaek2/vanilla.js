@@ -16,7 +16,7 @@
   var __defProp = Object.defineProperty;
   var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
 
-  // ../vanilla.js/src/base/reflection.js
+  // ../vanilla.js/.worktrees/jsscene/src/base/reflection.js
   var System = globalThis;
   var accessorNameListTable = new System.WeakMap();
   function isValidate(target) {
@@ -117,7 +117,7 @@
   }
   __name(createGUID, "createGUID");
 
-  // ../vanilla.js/src/base/object.js
+  // ../vanilla.js/.worktrees/jsscene/src/base/object.js
   var System2 = globalThis;
   var instanceIdTable = new System2.WeakMap();
   var Object2 = class {
@@ -214,7 +214,7 @@
     }
   };
 
-  // ../vanilla.js/src/base/math.js
+  // ../vanilla.js/.worktrees/jsscene/src/base/math.js
   var System3 = globalThis;
   function min(left, right) {
     return left < right ? left : right;
@@ -253,7 +253,7 @@
   }
   __name(acos, "acos");
 
-  // ../vanilla.js/src/base/vector3.js
+  // ../vanilla.js/.worktrees/jsscene/src/base/vector3.js
   var System4 = globalThis;
   var Vector3 = class _Vector3 extends Object2 {
     static {
@@ -720,7 +720,7 @@
     }
   };
 
-  // ../vanilla.js/src/base/matrix4.js
+  // ../vanilla.js/.worktrees/jsscene/src/base/matrix4.js
   var System5 = globalThis;
   var MULTIPLY_RESULT = new System5.Float32Array(16);
   var OPERAND_ELEMENTS = new System5.Float32Array(16);
@@ -1242,7 +1242,7 @@
     }
   };
 
-  // ../vanilla.js/src/base/quaternion.js
+  // ../vanilla.js/.worktrees/jsscene/src/base/quaternion.js
   var Quaternion = class _Quaternion extends Object2 {
     static {
       __name(this, "Quaternion");
@@ -1503,7 +1503,7 @@
     }
   };
 
-  // ../vanilla.js/src/core/graphic/browsergraphiclimit.js
+  // ../vanilla.js/.worktrees/jsscene/src/core/graphic/browsergraphiclimit.js
   var System6 = globalThis;
   var PROBE_COLOR = System6.Object.freeze([137, 155, 206, 3]);
   var PROBE_PNG_BYTES = System6.Object.freeze([
@@ -1740,7 +1740,7 @@ void main() {
   }
   __name(runWithFileColors, "runWithFileColors");
 
-  // ../vanilla.js/src/core/graphic/colorspace.js
+  // ../vanilla.js/.worktrees/jsscene/src/core/graphic/colorspace.js
   var System7 = globalThis;
   var ColorSpace = System7.Object.freeze({
     gamma: "gamma",
@@ -1773,7 +1773,7 @@ void main() {
   }
   __name(addColorSpaceDefine, "addColorSpaceDefine");
 
-  // ../vanilla.js/src/core/graphic/samplecount.js
+  // ../vanilla.js/.worktrees/jsscene/src/core/graphic/samplecount.js
   var System8 = globalThis;
   function chooseSampleCount(requestedSampleCount, supportedSampleCountList) {
     if (!(requestedSampleCount >= 2)) {
@@ -1804,7 +1804,7 @@ void main() {
   }
   __name(readSupportedSampleCountList, "readSupportedSampleCountList");
 
-  // ../vanilla.js/src/core/qualitysettings.js
+  // ../vanilla.js/.worktrees/jsscene/src/core/qualitysettings.js
   var System9 = globalThis;
   var QualityLevel = System9.Object.freeze({
     low: "low",
@@ -2032,7 +2032,7 @@ void main() {
   }
   __name(readEngineQualitySettings, "readEngineQualitySettings");
 
-  // ../vanilla.js/src/resource/responsecheck.js
+  // ../vanilla.js/.worktrees/jsscene/src/resource/responsecheck.js
   var System10 = globalThis;
   function readScheme(address) {
     try {
@@ -2055,7 +2055,7 @@ void main() {
   }
   __name(isResponseSuccess, "isResponseSuccess");
 
-  // ../vanilla.js/src/graphics3d/camerashake.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/camerashake.js
   var System11 = globalThis;
   var WAVE_WEIGHTS = System11.Object.freeze([2 / 3, 1 / 3]);
   var WAVE_RATIO_RANGES = System11.Object.freeze([System11.Object.freeze([0.85, 1.15]), System11.Object.freeze([1.7, 2.3])]);
@@ -2085,7 +2085,7 @@ void main() {
   }
   __name(createOffsetViewMatrix, "createOffsetViewMatrix");
 
-  // ../vanilla.js/src/graphics3d/camera3d.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/camera3d.js
   var System12 = globalThis;
   var MINIMUM_FRONT_DEPTH = 1e-4;
   var Camera3D = class {
@@ -2702,7 +2702,7 @@ void main() {
     }
   };
 
-  // ../vanilla.js/src/graphics3d/stencilstate.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/stencilstate.js
   var System13 = globalThis;
   var CompareFunction = System13.Object.freeze({
     never: "never",
@@ -2821,7 +2821,7 @@ void main() {
   }
   __name(readStencilGlValue, "readStencilGlValue");
 
-  // ../vanilla.js/src/graphics3d/materialbase.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/materialbase.js
   var System14 = globalThis;
   var CullMode = System14.Object.freeze({
     back: "back",
@@ -3629,7 +3629,7 @@ void main() {
   }
   __name(readSamplerCount, "readSamplerCount");
 
-  // ../vanilla.js/src/graphics3d/toon/toonmaterial.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/toon/toonmaterial.js
   var System15 = globalThis;
   var ToonBlendMode = System15.Object.freeze({
     alpha: "alpha",
@@ -3714,7 +3714,7 @@ void main() {
     }
   };
 
-  // ../vanilla.js/src/core/graphic/webglstatecache.js
+  // ../vanilla.js/.worktrees/jsscene/src/core/graphic/webglstatecache.js
   var System16 = globalThis;
   var FRAMEBUFFER = 36160;
   var READ_FRAMEBUFFER = 36008;
@@ -5182,7 +5182,7 @@ void main() {
     }
   };
 
-  // ../vanilla.js/src/core/graphic/shaderprogram.js
+  // ../vanilla.js/.worktrees/jsscene/src/core/graphic/shaderprogram.js
   var System17 = globalThis;
   var JOINT_BLOCK_NAME = "JointBlock";
   var JOINT_BLOCK_BINDING = 3;
@@ -5615,7 +5615,7 @@ void main() {
     }
   };
 
-  // ../vanilla.js/src/graphics3d/jointblock.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/jointblock.js
   var System18 = globalThis;
   var JOINT_BLOCK_MAXIMUM = 96;
   var MORPH_WEIGHT_VECTOR_COUNT = 24;
@@ -5780,7 +5780,7 @@ void main() {
     }
   };
 
-  // ../vanilla.js/src/core/graphic/compressedimage.js
+  // ../vanilla.js/.worktrees/jsscene/src/core/graphic/compressedimage.js
   var CompressedImage = class extends Object2 {
     static {
       __name(this, "CompressedImage");
@@ -5830,7 +5830,7 @@ void main() {
     }
   };
 
-  // ../vanilla.js/src/core/graphic/compressedtexture.js
+  // ../vanilla.js/.worktrees/jsscene/src/core/graphic/compressedtexture.js
   var System19 = globalThis;
   var KTX2_IDENTIFIER = [171, 75, 84, 88, 32, 50, 48, 187, 13, 10, 26, 10];
   var KTX2_HEADER_BYTE_COUNT = 80;
@@ -6406,7 +6406,7 @@ void main() {
     }
   };
 
-  // ../vanilla.js/src/graphics3d/cubicspline.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/cubicspline.js
   var CUBIC_SPLINE_GROUP_COUNT = 3;
   function sampleCubicSpline(values, keyIndex, nextKeyIndex, componentCount, componentIndex, spanDuration, factor) {
     const keyOffset = keyIndex * componentCount * CUBIC_SPLINE_GROUP_COUNT + componentIndex;
@@ -6421,7 +6421,7 @@ void main() {
   }
   __name(sampleCubicSpline, "sampleCubicSpline");
 
-  // ../vanilla.js/src/graphics3d/fbxloader.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/fbxloader.js
   var System20 = globalThis;
   var FBX_TIME_UNIT = 46186158e3;
   function readExactInteger(bigValue) {
@@ -7485,7 +7485,7 @@ void main() {
     }
   };
 
-  // ../vanilla.js/src/graphics3d/shader.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/shader.js
   var System21 = globalThis;
   var ShaderPass = System21.Object.freeze({
     forward: "forward",
@@ -8007,7 +8007,7 @@ void main() {
     }
   };
 
-  // ../vanilla.js/src/graphics3d/surfacedescription.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/surfacedescription.js
   var System22 = globalThis;
   function readGltfSurfaceDescription(material) {
     const pbrMetallicRoughness = material.pbrMetallicRoughness;
@@ -8052,7 +8052,7 @@ void main() {
   }
   __name(resolveSurfaceDescription, "resolveSurfaceDescription");
 
-  // ../vanilla.js/src/graphics3d/texturequality.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/texturequality.js
   var System23 = globalThis;
   function readTextureAnisotropy(requestedAnisotropy, anisotropyQuality) {
     if (requestedAnisotropy < 0) {
@@ -8179,7 +8179,7 @@ void main() {
     }
   };
 
-  // ../vanilla.js/src/graphics3d/litmaterial.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/litmaterial.js
   var System24 = globalThis;
   var TEXTURE_UNIT_BASECOLOR = 0;
   var TEXTURE_UNIT_NORMAL = 2;
@@ -9335,7 +9335,7 @@ void main() {
     }
   };
 
-  // ../vanilla.js/src/graphics3d/skinnedmodelasset.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/skinnedmodelasset.js
   var System25 = globalThis;
   var assetCacheTable = new System25.Map();
   var contextLossTable = new System25.WeakMap();
@@ -9867,7 +9867,7 @@ void main() {
     }
   };
 
-  // ../vanilla.js/src/graphics3d/skinnedmodelmesh.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/skinnedmodelmesh.js
   var System26 = globalThis;
   var CONSTANT_ATTRIBUTE_LIST = System26.Object.freeze([
     ["vertexColor", 3, [1, 1, 1]],
@@ -10211,7 +10211,7 @@ void main() {
   }
   __name(writeSkinnedDrawOptions, "writeSkinnedDrawOptions");
 
-  // ../vanilla.js/src/graphics3d/skinnedmodel.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/skinnedmodel.js
   var System27 = globalThis;
   var SKINNED_VERTEX_ATTRIBUTE_NAME_LIST = System27.Object.freeze(["vertexPosition", "vertexNormal", "vertexUv", "vertexTextureCoordinate", "vertexJoints", "vertexWeights"]);
   var INTEGER_ATTRIBUTE_TYPE_LIST = System27.Object.freeze([5124, 5125, 35667, 35668, 35669, 36294, 36295, 36296]);
@@ -12651,7 +12651,7 @@ void main() {
     }
   };
 
-  // ../vanilla.js/src/graphics3d/texturestreaming.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/texturestreaming.js
   var System28 = globalThis;
   var TEXTURE_UPLOAD_UNIT = 4;
   var DEFAULT_MEMORY_BUDGET = 512 * 1024 * 1024;
@@ -13690,7 +13690,7 @@ void main() {
   }
   __name(readTransformedSphere, "readTransformedSphere");
 
-  // ../vanilla.js/src/graphics3d/toon/meshbuilder.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/toon/meshbuilder.js
   var System29 = globalThis;
   var VERTEX_FLOAT_COUNT = 15;
   var SKIN_FLOAT_COUNT = 8;
@@ -15347,7 +15347,7 @@ void main() {
     }
   };
 
-  // ../vanilla.js/src/graphics3d/shadowmap.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/shadowmap.js
   var System30 = globalThis;
   var SHADOW_ATLAS_MAXIMUM_LIGHTS = 4;
   var DEFAULT_SHADOW_DEPTH_BIAS = 1;
@@ -17186,7 +17186,7 @@ float readPercentageCloserSoftShadow(highp sampler2D depthTexture, vec3 projecte
   }
   __name(normalizeDirection, "normalizeDirection");
 
-  // ../vanilla.js/src/graphics3d/sphericalharmonics.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/sphericalharmonics.js
   var System31 = globalThis;
   var SPHERICAL_HARMONICS_COEFFICIENT_COUNT = 9;
   var BASIS_SCALE_LIST = [
@@ -17470,7 +17470,7 @@ float readPercentageCloserSoftShadow(highp sampler2D depthTexture, vec3 projecte
   }
   __name(rotateIrradianceVectors, "rotateIrradianceVectors");
 
-  // ../vanilla.js/src/graphics3d/lightenvironment.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/lightenvironment.js
   var System32 = globalThis;
   var LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS = 8;
   var LightBakeMode = System32.Object.freeze({
@@ -18632,7 +18632,7 @@ float readPercentageCloserSoftShadow(highp sampler2D depthTexture, vec3 projecte
     }
   };
 
-  // ../vanilla.js/src/graphics3d/drawrenderstate.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/drawrenderstate.js
   var System33 = globalThis;
   var RENDER_STATE_STENCIL = 1;
   var RENDER_STATE_DEPTH_COMPARE = 2;
@@ -18803,7 +18803,7 @@ float readPercentageCloserSoftShadow(highp sampler2D depthTexture, vec3 projecte
     }
   };
 
-  // ../vanilla.js/src/graphics3d/renderer3d.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/renderer3d.js
   var System34 = globalThis;
   var FRAME_BLOCK_BINDING = 2;
   var FRAME_BLOCK_FLOAT_COUNT = 176;
@@ -22384,7 +22384,7 @@ float readPercentageCloserSoftShadow(highp sampler2D depthTexture, vec3 projecte
   }
   __name(applyEngineFrameTime, "applyEngineFrameTime");
 
-  // ../vanilla.js/src/core/graphic/frameprofiler.js
+  // ../vanilla.js/.worktrees/jsscene/src/core/graphic/frameprofiler.js
   var System35 = globalThis;
   var FRAME_PROFILE_FRAME_COUNT = 120;
   var MAXIMUM_PENDING_GPU_FRAME_COUNT = 5;
@@ -23032,7 +23032,7 @@ float readPercentageCloserSoftShadow(highp sampler2D depthTexture, vec3 projecte
     }
   };
 
-  // ../vanilla.js/src/graphics3d/toon/toonlightresponse.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/toon/toonlightresponse.js
   var System36 = globalThis;
   var TOON_MAXIMUM_BAND_STEPS = 8;
   var TOON_MAXIMUM_SPECULAR_RAMP_STEPS = 4;
@@ -23752,7 +23752,7 @@ float readPercentageCloserSoftShadow(highp sampler2D depthTexture, vec3 projecte
     }
   };
 
-  // ../vanilla.js/src/graphics3d/toon/toonlightset.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/toon/toonlightset.js
   var TOON_MAXIMUM_POINT_LIGHTS = LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS;
   var nextLightSetId = 1;
   var ToonLightSet = class {
@@ -24382,7 +24382,7 @@ float readPercentageCloserSoftShadow(highp sampler2D depthTexture, vec3 projecte
     }
   };
 
-  // ../vanilla.js/src/graphics3d/environmentlight.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/environmentlight.js
   var System37 = globalThis;
   var ENVIRONMENT_BLOCK_FLOAT_COUNT = 44;
   var ENVIRONMENT_REFLECTION_TEXTURE_UNIT = 25;
@@ -24759,7 +24759,7 @@ Indirect composeEnvironmentIndirect(Surface surface, vec3 irradiance, vec3 radia
     }
   };
 
-  // ../vanilla.js/src/graphics3d/shadowregion.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/shadowregion.js
   var CHARACTER_SHADOW_VERTEX_HEAD_ANCHOR = "out vec4 lightSpacePosition;\n";
   var CHARACTER_SHADOW_VERTEX_HEAD_GLSL = `out vec4 lightSpacePosition;
 // \uCE90\uB9AD\uD130 \uADF8\uB9BC\uC790 \uCE78. (\uBE5B \uBCF4\uAE30 \uD22C\uC601 \uD589\uB82C, \uCE58\uC6B0\uCE68\uC740 x \uAE4A\uC774, y \uB178\uBA40 \uC6D4\uB4DC \uAC70\uB9AC, z \uAE30\uC6B8\uAE30 \uAE4A\uC774, w \uAE30\uC6B8\uAE30 \uC0C1\uD55C)
@@ -24970,7 +24970,7 @@ ${biasGlsl}	float lit = 1.0;
   }
   __name(composeShadowRegionFactorGlsl, "composeShadowRegionFactorGlsl");
 
-  // ../vanilla.js/src/graphics3d/toon/toondissolve.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/toon/toondissolve.js
   var System38 = globalThis;
   var DISSOLVE_MODE_MASK = 1;
   var DISSOLVE_MODE_UV = 2;
@@ -25160,7 +25160,7 @@ float readDissolveEdge(float value) {
   }
   __name(writeDissolveShapeValues, "writeDissolveShapeValues");
 
-  // ../vanilla.js/src/graphics3d/shaderprogramcache.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/shaderprogramcache.js
   var System39 = globalThis;
   var SHADER_PREWARM_FINISH_PER_STEP = 3;
   var ShaderProgramCache = class _ShaderProgramCache extends Object2 {
@@ -25583,7 +25583,7 @@ float readDissolveEdge(float value) {
     }
   };
 
-  // ../vanilla.js/src/graphics3d/litshader.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/litshader.js
   var MORPH_GLSL = `
 uniform highp sampler2D morphTexture;
 uniform int morphTargetCount;
@@ -25993,7 +25993,7 @@ void main() {
   });
   ShaderLibrary.register(LIT_SHADER);
 
-  // ../vanilla.js/src/graphics3d/legacylitshader.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/legacylitshader.js
   var LEGACY_LIT_PLAIN_VERTEX_INPUT_GLSL = `in vec4 vertexJoints;
 in vec4 vertexWeights;
 uniform mat4 modelMatrix;
@@ -26223,7 +26223,7 @@ ${SKINNED_INDIRECT_ANCHOR}	color = color + evaluateIndirect(surface, indirect) +
   }
   __name(readLegacyLitPlainMain, "readLegacyLitPlainMain");
 
-  // ../vanilla.js/src/graphics3d/surfacefield.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/surfacefield.js
   var System40 = globalThis;
   var EXACT_FIELD_LIST = System40.Object.freeze([
     ["normal", "vec3", "exactNormal"],
@@ -26390,7 +26390,7 @@ ${SKINNED_INDIRECT_ANCHOR}	color = color + evaluateIndirect(surface, indirect) +
   }
   __name(liftSurfaceFields, "liftSurfaceFields");
 
-  // ../vanilla.js/src/graphics3d/skinshader.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/skinshader.js
   var System41 = globalThis;
   var SKIN_SHADING_SKIN = 0;
   var SKIN_SHADING_EYE = 1;
@@ -27219,7 +27219,7 @@ void main() {
   });
   ShaderLibrary.register(SKIN_SHADER);
 
-  // ../vanilla.js/src/graphics3d/meshshaders.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/meshshaders.js
   var System42 = globalThis;
   var LIT_MATERIAL_KEYWORD_LIST = ["baseTexture", "metallicRoughnessTexture", "normalMap", "occlusionTexture", "emissiveTexture", "glossinessTexture", "specularTexture", "opacityTexture", "alphaTest", "encodedColorTexture", "vertexColor", "opaqueAlpha", "dissolve"];
   var UNLIT_MATERIAL_KEYWORD_LIST = ["baseTexture", "alphaTest", "vertexColor", "dissolve"];
@@ -28107,7 +28107,7 @@ ${MATERIAL_BLOCK_CHUNK}${MATERIAL_TEXTURE_CHUNK}void main() {
   });
   ShaderLibrary.register(UNLIT_SHADER);
 
-  // ../vanilla.js/src/graphics3d/hairshadow.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/hairshadow.js
   var System43 = globalThis;
   var HAIR_SHADOW_DEFAULT_SETTINGS = System43.Object.freeze({ offset: 8, strength: 1, softness: 2, resolutionScale: 1 });
   var HAIR_SHADOW_DEFAULT_COLOR = System43.Object.freeze([0.8, 0.7, 0.75]);
@@ -28217,7 +28217,7 @@ ${MATERIAL_BLOCK_CHUNK}${MATERIAL_TEXTURE_CHUNK}void main() {
     }
   };
 
-  // ../vanilla.js/src/graphics3d/proceduralsky.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/proceduralsky.js
   var System44 = globalThis;
   var PROCEDURAL_SKY_VECTOR_COUNT = 7;
   var PROCEDURAL_SKY_GLSL = `uniform vec4 proceduralSky[${PROCEDURAL_SKY_VECTOR_COUNT}];
@@ -28538,7 +28538,7 @@ vec3 readProceduralSky(vec3 direction, float sunDiscAmount) {
     }
   };
 
-  // ../vanilla.js/src/graphics3d/cubemapfilter.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/cubemapfilter.js
   var System45 = globalThis;
   var CUBE_MAP_FILTER_SAMPLE_COUNT = 128;
   var FILTER_LEVEL_BIAS = 0.5;
@@ -29003,7 +29003,7 @@ void main() {
     }
   };
 
-  // ../vanilla.js/src/graphics3d/probecapture.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/probecapture.js
   var System46 = globalThis;
   var FACE_VIEW_LIST = System46.Object.freeze([
     { forward: [1, 0, 0], up: [0, -1, 0] },
@@ -29319,7 +29319,7 @@ void main() {
     }
   };
 
-  // ../vanilla.js/src/graphics3d/reflectionprobe.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/reflectionprobe.js
   var System47 = globalThis;
   var ReflectionProbeRefresh = System47.Object.freeze({
     once: "once",
@@ -30128,7 +30128,7 @@ void main() {
   }
   __name(addBoxLines, "addBoxLines");
 
-  // ../vanilla.js/src/graphics3d/environmentmap.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/environmentmap.js
   var System48 = globalThis;
   var EnvironmentSource = System48.Object.freeze({
     equirectangular: "equirectangular",
@@ -30756,7 +30756,7 @@ void main() {
     }
   };
 
-  // ../vanilla.js/src/graphics3d/skyrenderer.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/skyrenderer.js
   var System49 = globalThis;
   var SKY_VERTEX_BODY = `out vec3 skyDirection;
 void main() {
@@ -30903,7 +30903,7 @@ void main() {
     }
   };
 
-  // ../vanilla.js/src/graphics3d/toon/toonrenderer.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/toon/toonrenderer.js
   var System50 = globalThis;
   var TOON_INSTANCE_FLOAT_COUNT = 20;
   var LOCAL_SHADOW_TEXTURE_UNIT = 0;
@@ -40035,7 +40035,7 @@ ${fragmentDefines}`) : solidFragmentHead;
     }
   };
 
-  // ../vanilla.js/src/graphics3d/screenoutline.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/screenoutline.js
   var System51 = globalThis;
   var OutlineWidthUnit = System51.Object.freeze({
     world: "world",
@@ -42904,7 +42904,7 @@ void main() {
     }
   };
 
-  // ../vanilla.js/src/core/fullscreenpass.js
+  // ../vanilla.js/.worktrees/jsscene/src/core/fullscreenpass.js
   var FULLSCREEN_VERTEXSHADER_SOURCE = `#version 300 es
 out vec2 fragmentCoordinate;
 out vec2 fragmentTextureCoordinate;
@@ -43010,7 +43010,7 @@ void main() {
     }
   };
 
-  // ../vanilla.js/src/graphics3d/screenreflection.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/screenreflection.js
   var System52 = globalThis;
   var SCREEN_REFLECTION_DEFAULT_SETTINGS = System52.Object.freeze({ isEnabled: false, resolutionScale: 0.5, maximumSteps: 48, thickness: 0.1, maximumDistance: 10, quantizeSteps: 0, edgeFade: 0.1, maximumRoughness: 0.6 });
   var SCREEN_REFLECTION_MINIMUM_STEPS = 1;
@@ -44211,7 +44211,7 @@ void main() {
     }
   };
 
-  // ../vanilla.js/src/graphics3d/drawqueue3d.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/drawqueue3d.js
   var System53 = globalThis;
   var sortIdTable = new System53.WeakMap();
   var nextSortId = 1;
@@ -47277,7 +47277,7 @@ void main() {
     }
   };
 
-  // ../vanilla.js/src/graphics3d/hdrimage.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/hdrimage.js
   var System54 = globalThis;
   var MAXIMUM_SIZE = 32768;
   var EXPONENT_SCALE_TABLE = new System54.Float64Array(256);
@@ -47489,7 +47489,7 @@ void main() {
     }
   };
 
-  // ../vanilla.js/src/graphics3d/lightprobegroup.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/lightprobegroup.js
   var System55 = globalThis;
   var LIGHT_PROBE_GROUP_KIND = "lightProbeGroup";
   var LIGHT_PROBE_GROUP_VERSION = 1;
@@ -48062,7 +48062,7 @@ void main() {
     }
   };
 
-  // ../vanilla.js/src/graphics3d/lightmap.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/lightmap.js
   var System56 = globalThis;
   var LIGHTMAP_BAKE_KIND = "lightmapBake";
   var LIGHTMAP_BAKE_VERSION = 1;
@@ -48421,7 +48421,7 @@ void main() {
     }
   };
 
-  // ../vanilla.js/src/core/graphic/rendertargetimage.js
+  // ../vanilla.js/.worktrees/jsscene/src/core/graphic/rendertargetimage.js
   var RenderTargetImage = class extends Object2 {
     static {
       __name(this, "RenderTargetImage");
@@ -48484,7 +48484,7 @@ void main() {
     }
   };
 
-  // ../vanilla.js/src/graphics3d/rendertarget.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/rendertarget.js
   var System57 = globalThis;
   function createCanvasFromPremultipliedPixels(width, height, pixels) {
     const straightPixels = new System57.Uint8ClampedArray(pixels.length);
@@ -49359,7 +49359,7 @@ void main() {
     }
   };
 
-  // ../vanilla.js/src/graphics3d/bloomeffect.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/bloomeffect.js
   var System58 = globalThis;
   var ZERO_CLEAR_FLOAT_VALUE3 = new System58.Float32Array(4);
   var BRIGHTPASS_FRAGMENTSHADER_SOURCE = `#version 300 es
@@ -49719,7 +49719,7 @@ void main() {
     }
   };
 
-  // ../vanilla.js/src/graphics3d/multilevelbloomeffect.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/multilevelbloomeffect.js
   var System59 = globalThis;
   var ZERO_CLEAR_FLOAT_VALUE4 = new System59.Float32Array(4);
   var EXTRACT_FRAGMENTSHADER_SOURCE = `#version 300 es
@@ -50089,7 +50089,7 @@ void main() {
     }
   };
 
-  // ../vanilla.js/src/graphics3d/subsurfacescatteringeffect.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/subsurfacescatteringeffect.js
   var System60 = globalThis;
   var KERNEL_SAMPLE_COUNT = 17;
   var KERNEL_RANGE = 3;
@@ -50435,7 +50435,7 @@ void main() {
     }
   };
 
-  // ../vanilla.js/src/graphics3d/subsurfacescatteringpass.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/subsurfacescatteringpass.js
   var System61 = globalThis;
   var CLEAR_VALUE = [0, 0, 0, 0];
   var SCATTERED_TEXTURE_UNIT = 0;
@@ -50701,7 +50701,7 @@ void main() {
     }
   };
 
-  // ../vanilla.js/src/graphics3d/postprocessstack.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/postprocessstack.js
   var System62 = globalThis;
   var ZERO_CLEAR_FLOAT_VALUE5 = new System62.Float32Array(4);
   var COMPOSITE_FRAGMENT_SHADER2 = `#version 300 es
@@ -55596,7 +55596,7 @@ void main() {
     }
   };
 
-  // ../vanilla.js/src/graphics3d/scene3dbounds.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/scene3dbounds.js
   var System63 = globalThis;
   function readPositionBounds(positions) {
     if (positions.length < 3) {
@@ -55757,7 +55757,7 @@ void main() {
   }
   __name(readFitShadow, "readFitShadow");
 
-  // ../vanilla.js/src/graphics3d/scene3ddocument.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/scene3ddocument.js
   var System64 = globalThis;
   var SCENE3D_KIND = "scene3d";
   var SCENE3D_VERSION = 1;
@@ -56612,7 +56612,7 @@ void main() {
   }
   __name(readSceneFileUrl, "readSceneFileUrl");
 
-  // ../vanilla.js/src/graphics3d/skinmaterial.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/skinmaterial.js
   var System65 = globalThis;
   var HAIR_CUTOUT_CUTOFF = 0.5;
   var SKIN_TEXTURE_UNIT_TABLE = System65.Object.freeze({
@@ -57552,7 +57552,7 @@ void main() {
     }
   };
 
-  // ../vanilla.js/src/graphics3d/toon/glbmeshreader.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/toon/glbmeshreader.js
   var System66 = globalThis;
   var ToonVertexColorChannel = System66.Object.freeze({
     r: "r",
@@ -57628,7 +57628,7 @@ void main() {
     // 준 값으로 바꿈. (부모 공간의 지역 값)
   });
 
-  // ../vanilla.js/src/graphics3d/unlitmaterial.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/unlitmaterial.js
   var System67 = globalThis;
   var UnlitMaterial = class extends MaterialBase {
     static {
@@ -57803,7 +57803,7 @@ void main() {
     }
   };
 
-  // ../vanilla.js/src/graphics3d/scene3dsettings.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/scene3dsettings.js
   var System68 = globalThis;
   var SKIN_SHADING_TABLE = System68.Object.freeze({
     skin: SKIN_SHADING_SKIN,
@@ -58337,7 +58337,7 @@ void main() {
   }
   __name(readMaterialTextureEntries, "readMaterialTextureEntries");
 
-  // ../vanilla.js/src/graphics3d/scene3d.js
+  // ../vanilla.js/.worktrees/jsscene/src/graphics3d/scene3d.js
   var System69 = globalThis;
   var STALE_TASK = System69.Symbol("staleTask");
   var EMPTY_RECORD = System69.Object.freeze({});
@@ -59180,7 +59180,7 @@ void main() {
       this.#isProbeDirty = true;
     }
     //==============================================================================
-    // 장면의 경계 상자 반환. (보이는 물체 모두, 기본 자세)
+    // 장면의 경계 상자 반환. (보이는 물체 모두, 기본 자세와 건 클립이 도는 동안 뻗는 자리까지)
     //==============================================================================
     /**
      * @returns { { minimum: Array<number>, maximum: Array<number> } | null } 월드의 상자. (보이는 것이 없으면 null)
@@ -59403,7 +59403,7 @@ void main() {
         if (!record.isShown) {
           continue;
         }
-        sceneBounds = uniteBounds(sceneBounds, record.worldBounds);
+        sceneBounds = uniteBounds(sceneBounds, record.worldMotionBounds);
         if (record.isShadowCaster) {
           casterBounds = uniteBounds(casterBounds, record.worldMotionBounds);
         }
@@ -60606,7 +60606,7 @@ void main() {
       if (isGiven(settings.fit)) {
         this.refreshLayout();
         const record = isGiven(settings.fit.object) ? this.#findRecord(settings.fit.object) : null;
-        fitBounds = isGiven(settings.fit.object) ? record !== null ? record.worldBounds : null : this.#sceneBounds;
+        fitBounds = isGiven(settings.fit.object) ? record !== null ? record.worldMotionBounds : null : this.#sceneBounds;
         if (fitBounds !== null) {
           const margin = isGiven(settings.fit.margin) ? settings.fit.margin : DEFAULT_FIT_MARGIN;
           const view = readFitView(fitBounds, { eyePosition, targetPosition, upDirection, isOrthographic, fieldOfView, aspectRatio, margin });
@@ -60967,7 +60967,7 @@ void main() {
     }
   };
 
-  // ../vanilla.js/src/web/pane.js
+  // ../vanilla.js/.worktrees/jsscene/src/web/pane.js
   var System70 = globalThis;
   var PaneTheme = {
     color: {
@@ -61511,7 +61511,7 @@ void main() {
     }
   };
 
-  // ../vanilla.js/tools/common/editorkit.js
+  // ../vanilla.js/.worktrees/jsscene/tools/common/editorkit.js
   var System71 = globalThis;
   var EditorTheme = {
     fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI Variable Text", "Segoe UI", Pretendard, "Apple SD Gothic Neo", "Malgun Gothic", Roboto, sans-serif',
@@ -62098,7 +62098,7 @@ void main() {
   }
   __name(buildEditorWindowLayout, "buildEditorWindowLayout");
 
-  // ../vanilla.js/tools/sceneviewer/orbitcontrol.js
+  // ../vanilla.js/.worktrees/jsscene/tools/sceneviewer/orbitcontrol.js
   var System72 = globalThis;
   var ROTATE_RADIAN_PER_PIXEL = 8e-3;
   var ZOOM_PER_WHEEL_PIXEL = 12e-4;
@@ -62285,7 +62285,7 @@ void main() {
     }
   };
 
-  // ../vanilla.js/tools/sceneviewer/viewertext.js
+  // ../vanilla.js/.worktrees/jsscene/tools/sceneviewer/viewertext.js
   var System73 = globalThis;
   var VIEWER_TEXT_TABLE = {
     file: ["\uD30C\uC77C", "File"],
@@ -62385,16 +62385,16 @@ void main() {
   }
   __name(readViewerText, "readViewerText");
 
-  // ../vanilla.js/tools/sceneviewer/scenes/studio.scene3d.json
+  // ../vanilla.js/.worktrees/jsscene/tools/sceneviewer/scenes/studio.scene3d.json
   var studio_scene3d_default = '{\n	"kind": "scene3d",\n	"version": 1,\n	"name": "Studio",\n	"colorSpace": "linear",\n	"activeCamera": "main",\n	"cameras": [\n		{\n			"name": "main",\n			"fieldOfView": 0.5,\n			"eyePosition": [1.6, 1.7, 5],\n			"targetPosition": [0, 0.9, 0],\n			"fit": {\n				"object": "model",\n				"margin": 1.2\n			}\n		}\n	],\n	"light": {\n		"isEnergyNormalized": true,\n		"sunDirection": [-0.5, -1, -0.7],\n		"sunColor": [2.6, 2.5, 2.4],\n		"skyColor": [0.5, 0.52, 0.56],\n		"groundColor": [0.3, 0.29, 0.28],\n		"fillDirection": [0.9, -0.35, -0.6],\n		"fillColor": [0.55, 0.62, 0.75],\n		"pointLights": [\n			{\n				"position": [-1.6, 2.6, -2.6],\n				"direction": [0.45, -0.5, 0.74],\n				"color": [1, 0.97, 0.92],\n				"intensity": 26,\n				"range": 12,\n				"innerConeAngle": 0.4,\n				"outerConeAngle": 0.8\n			}\n		]\n	},\n	"environment": {\n		"sky": {\n			"zenithColor": [0.85, 0.87, 0.9],\n			"horizonColor": [0.5, 0.51, 0.53],\n			"groundColor": [0.22, 0.22, 0.22],\n			"sunsetColor": [0.5, 0.51, 0.53],\n			"sun": {\n				"radius": 0,\n				"glowStrength": 0.5\n			}\n		},\n		"exposure": 0.7,\n		"backgroundColor": [0.3, 0.305, 0.315]\n	},\n	"fog": {\n		"color": [0.3, 0.305, 0.315],\n		"startDistance": 5,\n		"endDistance": 14\n	},\n	"shadow": {\n		"resolution": 2048,\n		"filter": "pcss16",\n		"strength": 0.85,\n		"lightAngularRadius": 0.05\n	},\n	"postProcess": {\n		"sampleCount": 4,\n		"depthBits": 24,\n		"toneMapping": "neutral",\n		"bloom": {\n			"isEnabled": false\n		},\n		"ambientOcclusion": {\n			"isEnabled": true,\n			"intensity": 0.7,\n			"radius": 0.25\n		},\n		"fxaa": {\n			"isEnabled": true\n		}\n	},\n	"materials": [\n		{\n			"name": "floor",\n			"type": "lit",\n			"baseColorFactor": [0.26, 0.264, 0.272],\n			"roughnessFactor": 0.85\n		}\n	],\n	"objects": [\n		{\n			"name": "floor",\n			"mesh": {\n				"type": "plane",\n				"width": 60,\n				"depth": 60\n			},\n			"material": "floor",\n			"drawOptions": {\n				"castsShadow": false\n			}\n		},\n		{\n			"name": "model",\n			"isSlot": true,\n			"fit": {\n				"size": 1.8,\n				"axis": "largest"\n			}\n		}\n	]\n}\n';
 
-  // ../vanilla.js/tools/sceneviewer/scenes/toon.scene3d.json
+  // ../vanilla.js/.worktrees/jsscene/tools/sceneviewer/scenes/toon.scene3d.json
   var toon_scene3d_default = '{\n	"kind": "scene3d",\n	"version": 1,\n	"name": "Toon Character",\n	"colorSpace": "linear",\n	"activeCamera": "main",\n	"cameras": [\n		{\n			"name": "main",\n			"fieldOfView": 0.45,\n			"eyePosition": [0.9, 1.35, 5],\n			"targetPosition": [0, 0.9, 0],\n			"fit": {\n				"object": "model",\n				"margin": 1.15\n			}\n		}\n	],\n	"light": {\n		"sunDirection": [-0.55, -0.8, -0.75],\n		"sunColor": [0.78, 0.75, 0.72],\n		"skyColor": [0.24, 0.25, 0.29],\n		"groundColor": [0.2, 0.18, 0.2]\n	},\n	"environment": {\n		"backgroundColor": [0.56, 0.66, 0.78]\n	},\n	"fog": {\n		"color": [0.56, 0.66, 0.78],\n		"startDistance": 5,\n		"endDistance": 13\n	},\n	"shadow": {\n		"resolution": 2048,\n		"filter": "pcf3x3",\n		"strength": 0.9\n	},\n	"toon": {\n		"shade": {\n			"step": 0.5,\n			"feather": 0.03,\n			"color": [0.62, 0.52, 0.66]\n		},\n		"rimLight": {\n			"color": [0.22, 0.24, 0.3],\n			"power": 5,\n			"feather": 0.25,\n			"lightMask": 0.6\n		}\n	},\n	"postProcess": {\n		"sampleCount": 4,\n		"depthBits": 24,\n		"toneMapping": "linear",\n		"bloom": {\n			"isEnabled": true,\n			"strength": 0.2,\n			"thresholdStart": 1,\n			"thresholdEnd": 2\n		},\n		"fxaa": {\n			"isEnabled": true\n		}\n	},\n	"screenOutline": {\n		"color": [0.16, 0.08, 0.1, 1],\n		"width": 2,\n		"crease": {\n			"angle": 180\n		}\n	},\n	"materials": [\n		{\n			"name": "ground",\n			"type": "lit",\n			"baseColorFactor": [0.66, 0.76, 0.86],\n			"roughnessFactor": 1\n		},\n		{\n			"name": "character",\n			"type": "toon",\n			"isMaterialFollowed": true\n		}\n	],\n	"objects": [\n		{\n			"name": "ground",\n			"mesh": {\n				"type": "plane",\n				"width": 60,\n				"depth": 60\n			},\n			"material": "ground",\n			"drawOptions": {\n				"castsShadow": false,\n				"hasScreenOutline": false\n			}\n		},\n		{\n			"name": "model",\n			"isSlot": true,\n			"fit": {\n				"size": 1.8,\n				"axis": "largest"\n			},\n			"material": "character"\n		}\n	]\n}\n';
 
-  // ../vanilla.js/tools/sceneviewer/scenes/realistic.scene3d.json
+  // ../vanilla.js/.worktrees/jsscene/tools/sceneviewer/scenes/realistic.scene3d.json
   var realistic_scene3d_default = '{\n	"kind": "scene3d",\n	"version": 1,\n	"name": "Realistic Material",\n	"colorSpace": "linear",\n	"activeCamera": "main",\n	"cameras": [\n		{\n			"name": "main",\n			"fieldOfView": 0.55,\n			"eyePosition": [1.9, 1.5, 4.6],\n			"targetPosition": [0, 0.8, 0],\n			"fit": {\n				"object": "model",\n				"margin": 1.35\n			}\n		}\n	],\n	"light": {\n		"isEnergyNormalized": true,\n		"sunDirection": [-0.62, -0.55, -0.56],\n		"sunColor": [4.6, 4.1, 3.4]\n	},\n	"environment": {\n		"sky": {\n			"zenithColor": [0.14, 0.3, 0.66],\n			"horizonColor": [0.62, 0.74, 0.88],\n			"groundColor": [0.2, 0.19, 0.175]\n		},\n		"reflectionResolution": 256,\n		"isSkyVisible": true,\n		"skyBlur": 0.15,\n		"backgroundColor": [0.6, 0.7, 0.85]\n	},\n	"shadow": {\n		"resolution": 4096,\n		"filter": "pcss32",\n		"strength": 1,\n		"lightAngularRadius": 0.01\n	},\n	"postProcess": {\n		"sampleCount": 4,\n		"depthBits": 24,\n		"exposure": 0.8,\n		"toneMapping": "aces",\n		"bloom": {\n			"isEnabled": true,\n			"strength": 0.12,\n			"levelCount": 5,\n			"threshold": 1.2,\n			"knee": 0.4\n		},\n		"ambientOcclusion": {\n			"isEnabled": true,\n			"intensity": 0.8,\n			"radius": 0.3,\n			"isMultiBounce": true\n		},\n		"screenReflection": {\n			"isEnabled": true,\n			"maximumDistance": 6\n		},\n		"vignetteStrength": 0.12,\n		"fxaa": {\n			"isEnabled": true\n		}\n	},\n	"materials": [\n		{\n			"name": "ground",\n			"type": "lit",\n			"baseColorFactor": [0.32, 0.31, 0.29],\n			"roughnessFactor": 0.42\n		},\n		{\n			"name": "chrome",\n			"type": "lit",\n			"baseColorFactor": [0.95, 0.95, 0.95],\n			"metallicFactor": 1,\n			"roughnessFactor": 0.04\n		},\n		{\n			"name": "gray",\n			"type": "lit",\n			"baseColorFactor": [0.18, 0.18, 0.18],\n			"roughnessFactor": 1\n		}\n	],\n	"objects": [\n		{\n			"name": "ground",\n			"mesh": {\n				"type": "cylinder",\n				"radiusTop": 2.6,\n				"radiusBottom": 2.6,\n				"height": 0.06,\n				"radialSegments": 96\n			},\n			"position": [0, -0.03, 0],\n			"material": "ground"\n		},\n		{\n			"name": "chromeBall",\n			"mesh": {\n				"type": "sphere",\n				"radius": 0.14\n			},\n			"position": [-1, 0.14, 0.2],\n			"material": "chrome",\n			"drawOptions": {\n				"screenReflection": 0\n			}\n		},\n		{\n			"name": "grayBall",\n			"mesh": {\n				"type": "sphere",\n				"radius": 0.14\n			},\n			"position": [1, 0.14, -0.25],\n			"material": "gray"\n		},\n		{\n			"name": "model",\n			"isSlot": true,\n			"fit": {\n				"size": 1.8,\n				"axis": "largest"\n			}\n		}\n	]\n}\n';
 
-  // ../vanilla.js/tools/sceneviewer/sceneviewer.js
+  // ../vanilla.js/.worktrees/jsscene/tools/sceneviewer/sceneviewer.js
   var System74 = globalThis;
   var BUILTIN_SCENE_TABLE = {
     studio: { textName: "studioScene", jsonText: studio_scene3d_default },

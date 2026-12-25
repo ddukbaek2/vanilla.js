@@ -949,7 +949,7 @@ export class Scene3D extends Object {
 	}
 
 	//==============================================================================
-	// 장면의 경계 상자 반환. (보이는 물체 모두, 기본 자세)
+	// 장면의 경계 상자 반환. (보이는 물체 모두, 기본 자세와 건 클립이 도는 동안 뻗는 자리까지)
 	//==============================================================================
 	/**
 	 * @returns { { minimum: Array<number>, maximum: Array<number> } | null } 월드의 상자. (보이는 것이 없으면 null)
@@ -1186,7 +1186,7 @@ export class Scene3D extends Object {
 			if (!record.isShown) {
 				continue;
 			}
-			sceneBounds = uniteBounds(sceneBounds, record.worldBounds);
+			sceneBounds = uniteBounds(sceneBounds, record.worldMotionBounds);
 			if (record.isShadowCaster) {
 				casterBounds = uniteBounds(casterBounds, record.worldMotionBounds);
 			}
@@ -2459,7 +2459,7 @@ export class Scene3D extends Object {
 		if (isGiven(settings.fit)) {
 			this.refreshLayout();
 			const record = isGiven(settings.fit.object) ? this.#findRecord(settings.fit.object) : null;
-			fitBounds = isGiven(settings.fit.object) ? (record !== null ? record.worldBounds : null) : this.#sceneBounds;
+			fitBounds = isGiven(settings.fit.object) ? (record !== null ? record.worldMotionBounds : null) : this.#sceneBounds; // 클립이 도는 동안 뻗는 자리까지 든다.
 			if (fitBounds !== null) {
 				const margin = isGiven(settings.fit.margin) ? settings.fit.margin : DEFAULT_FIT_MARGIN;
 				const view = readFitView(fitBounds, { eyePosition: eyePosition, targetPosition: targetPosition, upDirection: upDirection, isOrthographic: isOrthographic, fieldOfView: fieldOfView, aspectRatio: aspectRatio, margin: margin });

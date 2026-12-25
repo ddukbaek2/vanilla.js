@@ -85373,7 +85373,7 @@ var Scene3D = class _Scene3D extends Object2 {
       if (!record.isShown) {
         continue;
       }
-      sceneBounds = uniteBounds(sceneBounds, record.worldBounds);
+      sceneBounds = uniteBounds(sceneBounds, record.worldMotionBounds);
       if (record.isShadowCaster) {
         casterBounds = uniteBounds(casterBounds, record.worldMotionBounds);
       }
@@ -86356,7 +86356,7 @@ var Scene3D = class _Scene3D extends Object2 {
     if (isGiven(settings.fit)) {
       this.refreshLayout();
       const record = isGiven(settings.fit.object) ? this.#findRecord(settings.fit.object) : null;
-      fitBounds = isGiven(settings.fit.object) ? record !== null ? record.worldBounds : null : this.#sceneBounds;
+      fitBounds = isGiven(settings.fit.object) ? record !== null ? record.worldMotionBounds : null : this.#sceneBounds;
       if (fitBounds !== null) {
         const margin = isGiven(settings.fit.margin) ? settings.fit.margin : DEFAULT_FIT_MARGIN;
         const view = readFitView(fitBounds, { eyePosition, targetPosition, upDirection, isOrthographic, fieldOfView, aspectRatio, margin });

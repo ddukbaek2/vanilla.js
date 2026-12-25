@@ -478,6 +478,34 @@ try {
 	checkEqual(edited.sameFoxDifference, 0, "비웠다 다시 끼운 화면의 다른 화소");
 	checkNear(edited.bounds.minimum[1], 0, 1e-6, "바닥에 선다");
 	checkNear(Math.max(...edited.bounds.maximum.map((value, axis) => value - edited.bounds.minimum[axis])), 1.8, 1e-5, "가장 긴 변이 fit 의 크기");
+
+	// 카메라의 fit 은 클립이 도는 동안 뻗는 자리까지 담는다. (세로로 긴 화면에서 고개를 옆으로 돌리는 클립)
+	const motionFit = await runInPage(async () => {
+		const { vanilla, createScene } = window.helpers;
+		const viewRect = vanilla.Rect.create(0, 0, 60, 180);
+		const viewport = [0, 0, 60, 180];
+		const readFit = async (animation) => {
+			const scene = await createScene({
+				kind: "scene3d", version: 1, cameras: [{ name: "main", eyePosition: [0, 1, 5], targetPosition: [0, 0.5, 0], fit: { object: "fox", margin: 1 } }],
+				objects: [{ name: "fox", model: "examples/ancientmountain/assets/fox.glb", scale: [0.012, 0.012, 0.012], ...(animation !== null ? { animation: animation } : {}) }],
+			});
+			scene.draw(null, viewport);
+			const bounds = scene.getBounds();
+			const sideList = [];
+			for (const x of [bounds.minimum[0], bounds.maximum[0]]) {
+				for (const y of [bounds.minimum[1], bounds.maximum[1]]) {
+					for (const z of [bounds.minimum[2], bounds.maximum[2]]) {
+						sideList.push(scene.getCamera().projectToView(x, y, z, viewRect).x);
+					}
+				}
+			}
+			scene.destroy();
+			return { width: bounds.maximum[0] - bounds.minimum[0], left: Math.min(...sideList), right: Math.max(...sideList) };
+		};
+		return { rest: await readFit(null), survey: await readFit({ clip: "Survey" }) };
+	});
+	check(motionFit.survey.width > motionFit.rest.width * 1.2, "고개를 돌리는 클립의 경계가 기본 자세보다 넓다", JSON.stringify(motionFit));
+	check(motionFit.survey.left > -0.01 && motionFit.survey.right < 60.01, "세로 화면에서 클립의 경계가 화면 안에 든다", JSON.stringify(motionFit));
 	check(edited.emptyMemory !== edited.foxMemory, "모형은 GPU 메모리를 쓴다");
 	check(edited.smallStepCount < 150, `단위가 다른 모형의 화면: 8 넘게 다른 값 ${edited.smallStepCount} 개 (가장 큰 차이 ${edited.largestSmallStep})`);
 	check(edited.sameNameDifference > 1000, "같은 이름의 다른 파일로 갈아 끼운다: 다른 화소 " + edited.sameNameDifference);
