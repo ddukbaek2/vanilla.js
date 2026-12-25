@@ -2147,6 +2147,9 @@ export class ScreenOutline {
 				if (uniformName === "baseColorTexture" || uniformName === "opacityTexture") {
 					alphaTextures[uniformName] = texture;
 				}
+				else if (uniformName === "opacityAlphaTexture") {
+					alphaTextures.baseColorTexture = texture; // 알파 칸에 담은 오파시티 맵(SkinMaterial)은 바탕색 텍스처의 자리로 읽는다. (이 판은 그 텍스처의 알파만 읽는다)
+				}
 			}
 			this.#alphaTextureTable.set(material, alphaTextures);
 		}
