@@ -1,6 +1,6 @@
 # Storage
 
-This chapter covers how to keep values in the browser that must survive a restart, such as settings, high scores, and progress. It walks through `LocalStorage`, which reads and writes one value per key, and `PersistedStore`, which keeps one state object as JSON under a single key and notifies you when it changes.
+This chapter covers how to keep values in the browser that must survive a restart, such as settings, high scores, and progress. It walks through `LocalStorage`, which reads and writes one value per key, `PersistedStore`, which keeps one state object as JSON under a single key and notifies you when it changes, `SaveGameManager`, which saves per slot, and `PlatformService`, which connects a store's accounts and cloud saves.
 
 ## Saving single values with LocalStorage
 
@@ -216,7 +216,76 @@ console.log(saveResult.isSuccess, loadResult.data.coins, saveGameManager.listSlo
 - When the save format changes, raise the version number given at creation and add `addMigration(oldVersion, function)`. Loading an old save calls them one version at a time.
 - Set `setAutosave(slot, seconds, options, dataProvider)` and call `update` every frame to save automatically.
 - Both engines write the same format and can read each other's saves.
-- `Experimental.SaveGameManager` from 0.4.2 and earlier remains as the same class for this version only. Change the import to the engine entry point.
+- To keep saves in the cloud, give `setStorage` the storage a platform service provides. (below)
+- `Experimental.SaveGameManager` from 0.4.2 and earlier no longer exists. Import it from the engine entry point.
+
+## Platform services (PlatformService)
+
+This gives the accounts, achievements, and cloud saves of a store or a device one common form. The SDK that differs per store is hidden behind a class that extends `PlatformService`, and the game calls the same functions in every store. The engine provides only the slot. The class that calls the SDK is built by the game or by a platform bundle.
+
+```javascript
+import { Engine, EngineConfiguration, Scene, PageEvent, MemorySaveStorage, PlatformService, PlatformServiceErrorKind, PlatformSignInMode, PlatformUser, SaveGameManager } from "./build/vanilla.js";
+
+// Call the store SDK inside these functions. What is left out answers notSupported.
+class PortalPlatformService extends PlatformService {
+	#user = null;
+
+	getName() {
+		return "portal";
+	}
+
+	async signIn(signInMode) {
+		console.log("sign in", signInMode);
+		this.#user = new PlatformUser("1000", "Player");
+		return this.#user;
+	}
+
+	getSignedInUser() {
+		return this.#user;
+	}
+
+	async requestSaveStorage() {
+		return new MemorySaveStorage();
+	}
+}
+
+const engine = new Engine(new EngineConfiguration());
+engine.run(new Scene());
+engine.addPageEventListener((pageEvent) => {
+	if (pageEvent === PageEvent.userChanged) {
+		console.log("the user changed", engine.getPlatformService().getSignedInUser());
+	}
+});
+
+await engine.setPlatformService(new PortalPlatformService());
+const platformService = engine.getPlatformService();
+const user = await platformService.signIn(PlatformSignInMode.silent);
+const saveGameManager = new SaveGameManager("example", 1);
+saveGameManager.setStorage(await platformService.requestSaveStorage());
+saveGameManager.save("slot1", { coins: 10 });
+console.log(user.displayName, saveGameManager.load("slot1").data.coins);
+
+try {
+	await platformService.setAchievementProgress("first-win", 100);
+}
+catch (error) {
+	console.log(error.kind === PlatformServiceErrorKind.notSupported);
+}
+```
+
+| Function | What it does |
+| --- | --- |
+| `initialize()`, `update()`, `shutdown()` | Called by the engine when it attaches the service, every frame, and when it removes it |
+| `signIn(signInMode)` | `PlatformSignInMode.silent` signs in as the default user without a screen, and `allowUi` shows the platform's sign-in screen to sign in if there is no user |
+| `getSignedInUser()` | The current user (`id`, `displayName`, `isGuest`). `null` if none |
+| `takeUserChanged()` | Whether the user changed outside the game since the last call. If true, the engine announces `PageEvent.userChanged` |
+| `setAchievementProgress(achievementId, progressPercent)` | The progress of an achievement (0 to 100, unlocked at 100) |
+| `requestSaveStorage()` | The cloud save storage. Give it to `SaveGameManager.setStorage` |
+
+- Everything that waits is a Promise, and a failure is rejected with a `PlatformServiceError`. Tell the cause apart with `error.kind`. (`notSupported`, `notAvailable`, `notInitialized`, `notConfigured`, `notSignedIn`, `cancelled`, `failed`)
+- `setPlatformService` rejects without attaching the service if it fails to start. Build the game so that it runs without a platform service.
+- When the user changes, the progress you are holding is not the new user's. Go back to the first screen, sign in again, and get the storage again.
+- Only one can be attached. Remove it with `removePlatformService()`.
 
 ## Removing data
 
@@ -236,4 +305,4 @@ During development you can view, add, edit, and remove keys and values in the Lo
 
 ## Related classes
 
-LocalStorage, PersistedStore, SaveGameManager, SaveSlotOptions, SaveStorage, MemorySaveStorage
+LocalStorage, PersistedStore, SaveGameManager, SaveSlotOptions, SaveStorage, MemorySaveStorage, PlatformService, PlatformUser, PlatformSignInMode, PlatformServiceError, PlatformServiceErrorKind

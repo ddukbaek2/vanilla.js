@@ -1,6 +1,6 @@
 # Loading Assets
 
-This chapter covers how to fetch images, text, JSON, binary data, fonts, and sounds and use them in the engine. It walks through the `Asset` subclasses that load one asset each, `AssetLoader` that loads many assets together and reports progress and failures, `LoadingProgress` that moves a loading bar smoothly, and `SpriteAtlas` that picks images out by name from atlases packed by `tools/atlas.cjs`.
+This chapter covers how to fetch images, text, JSON, binary data, fonts, and sounds and use them in the engine. It walks through the `Asset` subclasses that load one asset each, `AssetLoader` that loads many assets together and reports progress and failures, `LoadingProgress` that moves a loading bar smoothly, compressed textures that reduce GPU memory, and `SpriteAtlas` that picks images out by name from atlases packed by `tools/atlas.cjs`.
 
 ## Loading in a scene's load
 
@@ -230,6 +230,53 @@ const imageSize = imageAsset.getImageSize();
 console.log(imageSize.x, imageSize.y);
 ```
 
+## GPU compressed textures (KTX2)
+
+PNG and WebP files are small to download, but they are expanded to 4 bytes per pixel on the GPU. A Khronos KTX2 file is uploaded as it is compressed, which cuts GPU memory to between a quarter and a sixteenth. Use it in games with many large backgrounds and on phones with little memory. For a few small icons, PNG is enough.
+
+The accepted formats differ by device: BC on desktop, ASTC and ETC2 on mobile. Prepare a file for each format and choose the first one the device accepts with `CompressedTexture.selectFormat`. Also keep a PNG for devices that accept none of them.
+
+```javascript
+import { Engine, EngineConfiguration, Scene, WorldNode, Sprite, ImageAsset, CompressedTexture, CompressedTextureFormat, Vector2 } from "./build/vanilla.js";
+
+class PanelScene extends Scene {
+	async load(engine) {
+		await super.load(engine);
+		const graphic = engine.getGraphic();
+		const webGL2RenderingContext = graphic.getWebGL2RenderingContext();
+		const format = CompressedTexture.selectFormat(webGL2RenderingContext, [CompressedTextureFormat.bc7, CompressedTextureFormat.astc4x4, CompressedTextureFormat.etc2Rgba8]);
+		const response = format !== null ? await fetch(`assets/panel.${format}.ktx2`) : null;
+		let image = null;
+		if (response !== null && response.ok) {
+			const compressedTexture = await CompressedTexture.createFromBytes(new Uint8Array(await response.arrayBuffer()));
+			image = compressedTexture.getImage();
+		}
+		else {
+			const imageAsset = new ImageAsset();
+			await imageAsset.load("assets/icons/icon.png");
+			image = imageAsset.getImage();
+		}
+		const panelNode = new WorldNode();
+		panelNode.setContentSize(Vector2.create(300, 300));
+		panelNode.setLocalPosition(Vector2.create(640, 360));
+		panelNode.addComponent(Sprite).setImage(image);
+		const root = this.getRoot();
+		root.addChild(panelNode);
+	}
+}
+
+const engineConfiguration = new EngineConfiguration();
+engineConfiguration.referenceResolutionSize = Vector2.create(1280, 720);
+engineConfiguration.autoResizeOnWindowResize = true;
+const engine = new Engine(engineConfiguration);
+engine.run(new PanelScene());
+```
+
+- The image from `getImage()` is accepted by `Sprite`, `UIImageView` and `Graphic.drawImage` like a normal image. Tint, opacity, image rectangles, and nine slice apply the same way. `ShadowImage` and browser canvases do not accept it.
+- Make images for 2D use with alpha premultiplied. If the tool that made the file did not leave a mark, call `compressedTexture.setAlphaPremultiplied(true)` and then `getImage()`. For an opaque image, just call it.
+- BC formats need a width and height that are multiples of 4. Images with text and atlases can bleed color at the borders of the 4x4 blocks, so use BC7 or ASTC 4x4 and leave more than 4 pixels between pieces.
+- The commands that make the files are in [`tools/TOOLS.md`](https://github.com/ddukbaek2/vanilla.js/blob/release/tools/TOOLS.md), and how to use them for 3D materials is in the "3D" chapter.
+
 ## SpriteAtlas
 
 An atlas gathers many images into a few page images and lets you pick them out by name. The engine batches sprites that share a page image into one draw, which cuts draw calls.
@@ -348,4 +395,4 @@ console.log(image.width, image.height, imageAsset.isImageReady());
 
 ## Related classes
 
-Asset, ImageAsset, TextAsset, JsonAsset, BlobAsset, FontAsset, AudioAsset, AssetLoader, LoadingProgress, SpriteAtlas, Frame, Sprite, Scene
+Asset, ImageAsset, TextAsset, JsonAsset, BlobAsset, FontAsset, AudioAsset, AssetLoader, LoadingProgress, CompressedTexture, CompressedTextureFormat, SpriteAtlas, Frame, Sprite, Scene

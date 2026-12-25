@@ -143,12 +143,15 @@ const engine = new Engine(engineConfiguration);
 engine.run(new SpriteScene());
 ```
 
-- `setImage(image)` takes an `ImageAsset` or an `HTMLImageElement`. The image is stretched to the node's content size.
+- `setImage(image)` takes an `ImageAsset`, an `HTMLImageElement`, a canvas, an `ImageBitmap`, and images the engine provides (`RenderTargetImage` of a render target, `CompressedImage` of a compressed texture). The image is stretched to the node's content size.
 - `setImageRect(rect)` draws only one piece of the image. A zero rectangle means the whole image. `setFrame(frame)` sets a `Frame` (image and rectangle) at once. (`SpriteAtlas` is in the "Loading Assets" chapter)
 - `setSpriteDrawMode(mode)`: `"simple"` (default, stretch), `"sliced"` (nine slice), `"tiled"` (fills by repeating the piece at its size, cutting off what overflows).
 - `"sliced"` takes the border widths from `setNineSlice(rect)`. The rectangle's `x` is the left, `y` the top, `width` the right and `height` the bottom width. If the content size is smaller than the sum of the borders, nothing is drawn.
+- `setNineSliceScale(scale)` is a multiplier for the drawn thickness of the borders (1 at first). For a sheet image made at twice the size, give 0.5 to draw its crisp borders at half the thickness. A value of 0 or less stretches only the center without borders. `UIImageView` has the same function, and when drawing directly, use `graphic.drawImageWithImageRectAndNineSliceScale`.
 - If the alpha of `setColor(color)` is greater than 0, that color covers only the image's shape (its opaque area), at the alpha ratio.
 - `setHorizontalFlip` and `setVerticalFlip` flip around the left (top) edge of the content area, so the image is drawn outside the content area, to the left (above). To flip in place, give the node a negative local scale. (`node.setLocalScaleXY(-1, 1)`, which flips around the pivot)
+
+![Three nine-slice images made from a 192 x 192 sheet image and stretched to the same size: the border gets thinner with scale 1, 0.5 and 0.25](../images/nine-slice-scale.webp)
 
 ## Text
 
@@ -261,9 +264,51 @@ engine.run(new MainScene());
 ```
 
 - `Graphic.setTextRenderMode` applies to the whole game, and `setTextRenderMode` of `Text`, `RichText` and `UILabel` applies to that text only. A component starts as `TextRenderMode.inherit` (follow the whole), and the whole starts as `TextRenderMode.bitmap`.
-- The text color, the stroke color and width, and bold use the same functions in both modes. There are no controls for glyph weight or softness that belong to the distance field alone.
+- The text color, the stroke color and width, and bold use the same functions in both modes. The distance field also lets you set the glyph weight and the edge softness separately. (below)
 - The operating system's hinting of small text does not apply, so small text can look thinner than baked text.
 - Glyphs with their own colors, such as emoji, are drawn as images in distance field mode too.
+
+Glyph weight is set with `setTextWeight` and edge softness with `setTextSoftness`. The values are ratios to the font size, so they look the same at any font size and screen scale. A weight of 0.05 thickens strokes by 5% of the font size, and a negative value thins them.
+
+![Distance field text: the top row has weights -0.03, 0, 0.03 and 0.06, the bottom row has softness 0, 0.03 and 0.06 and a shadow made from a soft copy](../images/text-weight-softness.webp)
+
+```javascript
+import { Engine, EngineConfiguration, Scene, Text, TextRenderMode, Vector2, WorldNode } from "./build/vanilla.js";
+
+class MainScene extends Scene {
+	async load(engine) {
+		await super.load(engine);
+		const labelNode = new WorldNode();
+		labelNode.setContentSize(Vector2.create(480, 80));
+		labelNode.setLocalPosition(Vector2.create(320, 180));
+		this.text = labelNode.addComponent(Text);
+		this.text.setFontSize(48);
+		this.text.setText("Breathing");
+		this.text.setTextRenderMode(TextRenderMode.distanceField);
+		this.text.setTextSoftness(0.02);
+		const root = this.getRoot();
+		root.addChild(labelNode);
+		this.elapsedTime = 0;
+	}
+
+	tick(timeDelta) {
+		super.tick(timeDelta);
+		this.elapsedTime += timeDelta;
+		this.text.setTextWeight(0.03 + Math.sin(this.elapsedTime * 3) * 0.03);
+	}
+}
+
+const engineConfiguration = new EngineConfiguration();
+engineConfiguration.referenceResolutionSize = Vector2.create(640, 360);
+const engine = new Engine(engineConfiguration);
+engine.run(new MainScene());
+```
+
+- The value on `Graphic` is 0 at first and applies to everything. The initial value of `Text`, `RichText` and `UILabel` is `null`, which follows the value on `Graphic`; give a number to apply it to that text only.
+- Text is not baked again and batching is not interrupted, so you can move the value every frame.
+- Spacing between glyphs and line breaks stay the same, and only the strokes change. The outline goes outward together with the glyph, so its visible width stays the same.
+- A value beyond the distance the distance field stores stops at the limit. With the weight and softness added together, it applies up to 0.16 for 32 pixel text on screen and up to 0.078 for 64 pixel text.
+- It does not apply to baked text (`TextRenderMode.bitmap`).
 
 ## RichText
 
@@ -563,13 +608,56 @@ Set these on the `Graphic` obtained with `engine.getGraphic()`.
 - `setImageSmoothingEnabled(false)`: stretches images with the nearest pixel. Used by pixel art games. (on by default)
 - `setImageMipmapEnabled(true)`: reduces shimmering when a large image is drawn much smaller. (off by default)
 - `setBatchingEnabled`, `setCullingEnabled`: batching and off-screen culling. Both are on by default. Culling skips a node only when it is off screen and every enabled component on it reports drawing only inside the content area or reports the rectangle it draws.
+- `setDynamicAtlasEnabled(true)`: gathers small images loaded one by one into a few textures and draws them. (off by default, see below)
+
+### Screens with many small images (runtime atlas)
+
+Batching is interrupted every time the image changes. For a bag or shop screen that receives icons one by one, turn on the runtime atlas and the images are gathered automatically the first time they are drawn, so they are drawn at once. For images that can be packed in advance, packing them with `SpriteAtlas` ("Loading Assets" chapter) comes first.
+
+```javascript
+import { Engine, EngineConfiguration, Scene, ImageAsset, Vector2 } from "./build/vanilla.js";
+
+class IconScene extends Scene {
+	async load(engine) {
+		await super.load(engine);
+		const graphic = engine.getGraphic();
+		graphic.setDynamicAtlasMaximumImageSize(1024);
+		graphic.setDynamicAtlasEnabled(true);
+		const pathList = ["assets/icons/icon.png", "assets/icons/icon-light.png", "assets/icons/icon-dark.png"];
+		this.imageList = await Promise.all(pathList.map(async (path) => {
+			const imageAsset = new ImageAsset();
+			await imageAsset.load(path);
+			return imageAsset.getImage();
+		}));
+	}
+
+	draw(graphic) {
+		super.draw(graphic);
+		for (let index = 0; index < 60; ++index) {
+			const position = Vector2.create((index % 12) * 50 + 20, Math.floor(index / 12) * 50 + 40);
+			graphic.drawImage(this.imageList[index % this.imageList.length], position, Vector2.create(40, 40));
+		}
+		console.log(graphic.getDynamicAtlasPageCount(), graphic.getDynamicAtlasImageCount(), graphic.getLastFrameDrawCallCount());
+	}
+}
+
+const engineConfiguration = new EngineConfiguration();
+engineConfiguration.referenceResolutionSize = Vector2.create(640, 360);
+const engine = new Engine(engineConfiguration);
+engine.run(new IconScene());
+```
+
+- The size of the images to gather is set with `setDynamicAtlasMaximumImageSize` (the longer side, 256 at first) and the size of one sheet with `setDynamicAtlasPageSize` (2048 at first). One 2048 sheet takes 16 MiB of GPU memory, and at most 4 sheets are used.
+- Canvases, render target images, compressed images, and draws with smoothing off or mipmaps on are not gathered and are drawn as before.
+- The screen is the same when it is on. If `getLastFrameDrawCallCount()` does not drop compared with before turning it on, there is no reason to keep it on.
 
 ## Things to watch
 
 - Draw images only after they have loaded. Load them with `await imageAsset.load(...)` in the scene's `load`, then build the nodes.
-- `Sprite.setImage` accepts only `ImageAsset` and `HTMLImageElement` and silently ignores anything else (such as a canvas). Draw a canvas with `graphic.drawImage` or `ShadowImage`.
+- `Sprite.setImage` ignores a value it cannot draw and warns once.
 - Strings for `Paint.setColor` and `Text.setTextColor` must start with `"#"` or `"rgb"`. Passing an unknown string format to `Graphic.setFillColor` gives white.
 - The draw mode and blend mode name tables (`SpriteDrawMode`, `SpriteBlendMode`) are not public names, so write them as strings such as `"tiled"` and `"lighter"`.
+- The corners of joined lines and borders are joined to a point. (the `miter` form of Canvas2D's `lineJoin`) Even when drawn in a translucent color, the corners do not overlap and get darker. A corner bent by more than 168.5 degrees is joined with a bevel.
 - Shader mixed blend modes cost an area copy per draw and are not batched, so heavy use slows rendering.
 - Text is baked into a texture per string and style and kept in a cache. (up to 512 entries, dropping the least recently used) Text that changes often, such as a number that changes every frame, is baked again every time it changes.
 
