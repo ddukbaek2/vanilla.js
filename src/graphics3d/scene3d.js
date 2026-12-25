@@ -2524,7 +2524,7 @@ export class Scene3D extends Object {
 			return;
 		}
 		const appliedSettings = this.#appliedPostProcess;
-		if (appliedSettings !== null && appliedSettings !== settings && (hasRemovedSetting(appliedSettings, settings) || ["useFloatColor", "depthBits", "useStencil"].some((name) => appliedSettings[name] !== settings[name]))) {
+		if (appliedSettings !== null && appliedSettings !== settings && (hasRemovedSetting(appliedSettings, settings) || ["useFloatColor", "depthBits", "useStencil"].some((name) => appliedSettings[name] !== settings[name]) || isGiven(appliedSettings.litArea) !== isGiven(settings.litArea))) {
 			this.#deletePostProcess();
 		}
 		if (this.#postProcess === null) {

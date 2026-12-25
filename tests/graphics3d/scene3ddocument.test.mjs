@@ -7,7 +7,7 @@
 // - 5. 엔진과의 짝: 고르는 글이 엔진의 열거와 같고, 후처리와 바깥선과 툰 빛 반응과 장면 빛과 재질의 세터가 모두 씬 파일의 칸을 가진다. (세터를 더하면 이 표에도 더해야 통과한다)
 // - 6. 기본 씬 파일(tools/sceneviewer/scenes)이 읽히고 빈 자리가 하나씩 있다.
 // - 7. 맞추기 셈: 물체의 fit, 카메라의 fit, 그림자의 덮는 자리.
-// - 러스트 판(vanilla-engine) tests/scene3ddocument.rs 가 같은 자료와 같은 기준이다.
+// - 러스트 판(vanilla-engine) src/graphics3d/scene3ddocumenttests.rs 가 같은 자료와 같은 기준이다.
 //==============================================================================
 import fs from "node:fs";
 import path from "node:path";

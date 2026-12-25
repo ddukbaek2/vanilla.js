@@ -255,6 +255,7 @@ export function createPostProcess(webGL2RenderingContext, width, height, setting
 		sampleCount: readValue(settings, "sampleCount", 0),
 		useFloatColor: readValue(settings, "useFloatColor", true),
 		depthBits: readValue(settings, "depthBits", 16),
+		useDepthTexture: isGiven(settings.litArea), // setLitArea 가 씬 깊이로 월드 자리를 되짚는다.
 		useStencil: readValue(settings, "useStencil", false),
 		colorSpace: colorSpace,
 	});
@@ -314,12 +315,14 @@ export function applyPostProcessSettings(postProcess, settings, colorLookup) {
 	}
 	if (isGiven(settings.depthRim)) {
 		postProcess.setDepthRim(readGivenValues(settings.depthRim));
+		postProcess.setQualityFollowing(QualityItem.depthRim, false); // 적은 것은 낮은 품질 단계가 끄지 않는다. (어디서 열어도 같은 화면)
 	}
 	if (isGiven(settings.subsurfaceScattering)) {
 		postProcess.setSubsurfaceScattering(readGivenValues(settings.subsurfaceScattering));
 	}
 	if (isGiven(settings.screenReflection)) {
 		postProcess.setScreenReflection(readGivenValues(settings.screenReflection));
+		postProcess.setQualityFollowing(QualityItem.screenSpaceReflection, false);
 	}
 }
 
