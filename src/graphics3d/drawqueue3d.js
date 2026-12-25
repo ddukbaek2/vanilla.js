@@ -2049,7 +2049,7 @@ export class DrawQueue3D {
 	}
 
 	//==============================================================================
-	// 드리우개가 앞의 프레임과 다른지. (바뀐 것이 없는 DrawItem3D 는 견주지 않는다, 뼈대 행렬이 있으면 견준다)
+	// 드리우개가 앞의 프레임과 다른지. (바뀐 것이 없는 DrawItem3D 는 견주지 않는다, 뼈대 행렬이 있거나 재질의 면 버리기가 바뀌었으면 견준다)
 	//==============================================================================
 	/**
 	 * @param { object } record - 드리우개 기록.
@@ -2059,7 +2059,7 @@ export class DrawQueue3D {
 	 */
 	isCasterChanged(record, item) {
 		const drawItem = item.drawItem;
-		if (drawItem !== null && record.drawItem === drawItem && record.changeSerial === drawItem.getChangeSerial() && item.state[DRAW_STATE_JOINT_MATRICES] === null && record.alphaTestBlock === item.alphaTestBlock) {
+		if (drawItem !== null && record.drawItem === drawItem && record.changeSerial === drawItem.getChangeSerial() && item.state[DRAW_STATE_JOINT_MATRICES] === null && record.alphaTestBlock === item.alphaTestBlock && record.cullMode === item.state[DRAW_STATE_CULL_MODE]) {
 			return false;
 		}
 		const isChanged = writeCasterRecord(record, item);
@@ -3239,6 +3239,10 @@ export class DrawQueue3D {
 		while (itemIndex < itemList.length) {
 			const other = itemList[itemIndex];
 			if (!isBatchableItem(item, other)) {
+				break;
+			}
+			// 라이트맵은 물체마다 아틀라스 안 자리가 다르다. (열쇠는 첫 것만 읽으므로 라이트맵이 갈리는 것은 여기서 가른다)
+			if (!renderer.isShadowPass() && (other.options.lightmapIndex ?? -1) !== (item.options.lightmapIndex ?? -1)) {
 				break;
 			}
 			probeKey = probeKey === null ? renderer.readProbeBatchKey(item) : probeKey;

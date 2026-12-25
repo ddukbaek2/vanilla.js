@@ -3917,7 +3917,7 @@ function readRequestOutlineFeatureMask(request) {
 //   행렬에는 그 옮김에서 가까운 자리만 두고 큰 자리는 worldOffset 에 준다. (언리얼 5 큰 월드 좌표의 타일 자리와 상대 행렬 꼴) 영구 인스턴스 버퍼는 버퍼의 자리 전체에 건다.
 //   lightmapIndex 는 장면 빛의 라이트맵 목록(LightEnvironment.setLightmaps)의 자리이고 lightmapScaleOffset [u 배, v 배, u 옮김, v 옮김] 은 그 안의 자리다. (없으면 받지 않는다, 기본 [1, 1, 0, 0], 굽는 도구가 물체마다 정한 값을 LightmapBake.readDrawOptions 가 준다, 유니티 lightmapIndex 와 lightmapScaleOffset)
 //   isLightmapStatic 은 굽는 장면에 드는 물체인지다. (LightBakeScene 이 읽는다, 기본 false, 유니티 Contribute GI) 인스턴스 그리기는 물체마다 자리가 달라 라이트맵을 받지 않고, 라이트맵을 받는 그리기는 자동 인스턴싱으로 묶지 않는다.
-//   probeAnchor [x, y, z] 는 장면 빛의 프로브를 고를 월드 자리다. (주지 않으면 모형의 경계 구 가운데) 여러 모형으로 나뉜 캐릭터에 같은 자리를 주면 모든 부위가 같은 프로브를 받는다. (유니티 Anchor Override)
+//   probeAnchor([x, y, z] 나 Vector3)는 장면 빛의 프로브를 고를 월드 자리다. (주지 않으면 모형의 경계 구 가운데) 여러 모형으로 나뉜 캐릭터에 같은 자리를 주면 모든 부위가 같은 프로브를 받는다. (유니티 Anchor Override)
 // - 카메라 상대 렌더링: setCameraRelativeRendering(true) 면 GPU 에 올리는 보기, 모형 행렬, 빛 자리, 그림자 행렬을 렌더 원점(getRenderOrigin)을 뺀 값으로 올린다. (유니티 HDRP 의 카메라 상대 렌더링)
 //   beginFrameWithCamera 는 카메라 눈(Camera3D.getEyePosition, 64 비트)이 원점이고 보기는 돌림만 남긴 것(Camera3D.getRelativeViewProjectionMatrix)이다.
 //   beginFrameWithMatrices 는 받은 보기 행렬에서 뽑은 눈이 원점이다. 해 그림자 패스는 ShadowMap 의 초점, 점광 그림자 칸은 그 빛의 자리가 원점이다.

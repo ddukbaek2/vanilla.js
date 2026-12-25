@@ -7112,7 +7112,8 @@ export class Graphic extends Object {
 			for (let columnIndex = 0; columnIndex < destinationXList.length - 1; ++columnIndex) {
 				const sourceWidth = sourceXList[columnIndex + 1] - sourceXList[columnIndex];
 				const destinationWidth = destinationXList[columnIndex + 1] - destinationXList[columnIndex];
-				if (!(sourceWidth > 0 && sourceHeight > 0 && destinationWidth > 0 && destinationHeight > 0)) {
+				// 원본의 넓이가 없는 조각도 그릴 넓이가 있으면 그린다. (두께의 합이 그림 크기와 같으면 가운데는 두 테두리가 만나는 자리의 색을 늘려 채운다)
+				if (!(destinationWidth > 0 && destinationHeight > 0)) {
 					continue;
 				}
 				this.drawImageWithSourceAndDestination(image, sourceXList[columnIndex], sourceYList[rowIndex], sourceWidth, sourceHeight, destinationXList[columnIndex], destinationYList[rowIndex], destinationWidth, destinationHeight);

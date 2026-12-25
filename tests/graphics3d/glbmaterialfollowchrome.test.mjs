@@ -291,6 +291,19 @@ async function runPageTest() {
 		const changedCount = drawCachedWall();
 		lineList.push(`cullMode 를 바꾼 그림자: ${cachedCount} 에서 ${changedCount}`);
 		check(cachedCount === 0 && changedCount === FULL, `cullMode 를 바꾸면 그림자를 다시 그림 (${cachedCount}, ${changedCount})`);
+		// 항목은 그대로 두고 재질의 면 버리기만 바꿔도 다시 그린다.
+		for (const material of [new ToonMaterial({ name: "cull" }), new LitMaterial({})]) {
+			const materialOptions = { ...backOptions, material: material };
+			delete materialOptions.cullMode;
+			cacheItem.setOptions(materialOptions);
+			let materialCount = 0;
+			for (let frameIndex = 0; frameIndex < 40; ++frameIndex) {
+				materialCount = drawCachedWall();
+			}
+			material.setCullMode(CullMode.off);
+			const materialChangedCount = drawCachedWall();
+			check(materialCount === 0 && materialChangedCount === FULL, `재질의 면 버리기를 바꾸면 그림자를 다시 그림 (${materialCount}, ${materialChangedCount})`);
+		}
 		renderer.setShadowFilter(ShadowFilter.pcf3x3);
 		setAmbientLight();
 		const readLinePixels = (fillQueue) => {

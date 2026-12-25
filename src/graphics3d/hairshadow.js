@@ -2,6 +2,7 @@
 // 포함 모듈 목록.
 //==============================================================================
 const System = globalThis;
+import { Vector3 } from "../base/vector3.js";
 import { FrontHairShadowPath } from "../core/qualitysettings.js";
 import { createDepthTarget } from "./shadowmap.js";
 
@@ -41,7 +42,7 @@ export function readHairShadowSettings(options) {
 		return System.Math.max(minimum, System.Math.min(maximum, number));
 	};
 	const readVector = (value, defaultValue) => {
-		return System.Array.isArray(value) && value.length >= 3 && value.slice(0, 3).every(System.Number.isFinite) ? value.slice(0, 3) : defaultValue;
+		return value !== undefined && value !== null && [value[0], value[1], value[2]].every(System.Number.isFinite) ? [value[0], value[1], value[2]] : defaultValue;
 	};
 	return {
 		offset: readNumber("offset", 0, System.Number.MAX_VALUE),
@@ -49,7 +50,7 @@ export function readHairShadowSettings(options) {
 		strength: readNumber("strength", 0, 1),
 		softness: readNumber("softness", 0, System.Number.MAX_VALUE),
 		resolutionScale: readNumber("resolutionScale", HAIR_SHADOW_MINIMUM_RESOLUTION_SCALE, HAIR_SHADOW_MAXIMUM_RESOLUTION_SCALE),
-		lightDirection: readVector(source.lightDirection, null),
+		lightDirection: readVector(source.lightDirection instanceof Vector3 ? source.lightDirection.toArray() : source.lightDirection, null),
 		path: System.Object.values(FrontHairShadowPath).includes(source.path) ? source.path : null,
 	};
 }

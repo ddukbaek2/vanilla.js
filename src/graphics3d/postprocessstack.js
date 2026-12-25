@@ -805,7 +805,7 @@ function readDepthRimSettings(options) {
 		color: readVector(source.color, [1, 1, 1]),
 		strength: System.Math.max(0, readNumber("strength")),
 		lightDirectionAmount: System.Math.max(0, System.Math.min(1, readNumber("lightDirectionAmount"))),
-		lightDirection: readVector(source.lightDirection, null),
+		lightDirection: source.lightDirection !== undefined && source.lightDirection !== null ? Vector3.from(source.lightDirection).toArray() : null,
 	};
 }
 // 깊이 림 셰이더. (몸을 다 그린 씬 판에 더하기 섞기로 그리는 전체 화면 패스, setDepthRim 머리말의 셈)

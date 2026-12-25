@@ -4,6 +4,7 @@
 const System = globalThis;
 import { Object } from "../base/object.js";
 import { Matrix4 } from "../base/matrix4.js";
+import { Vector3 } from "../base/vector3.js";
 import { decodeStraightImage, isFileColorElement, runWithFileColors } from "../core/graphic/browsergraphiclimit.js";
 import { WebGLStateCache } from "../core/graphic/webglstatecache.js";
 import { CompressedTexture } from "../core/graphic/compressedtexture.js";
@@ -2789,7 +2790,7 @@ export class Renderer3D extends Object {
 	/**
 	 * @param { Array<number> } sphere - 쓸 칸. ([x, y, z, 반지름])
 	 * @param { object } meshDraw - { mesh, modelElements, instanceCount, instanceBuffer, drawBoundsKind }.
-	 * @param { Array<number> | null | undefined } probeAnchor - 꼴의 probeAnchor. ([x, y, z] 월드)
+	 * @param { Array<number> | Vector3 | null | undefined } probeAnchor - 꼴의 probeAnchor. ([x, y, z] 월드나 Vector3)
 	 * @param { Float32Array } instanceData - 인스턴스 올리기 칸.
 	 * @param { number } instanceStride - 인스턴스마다 float 수.
 	 * @param { ArrayLike<number> | null } instanceBufferShift - 영구 인스턴스 버퍼 그리기의 월드 옮김.
@@ -2828,9 +2829,10 @@ export class Renderer3D extends Object {
 			sphere[3] = radius + readHypot(maximum[0] - minimum[0], maximum[1] - minimum[1], maximum[2] - minimum[2]) * 0.5;
 		}
 		if (probeAnchor !== undefined && probeAnchor !== null) {
-			sphere[0] = probeAnchor[0];
-			sphere[1] = probeAnchor[1];
-			sphere[2] = probeAnchor[2];
+			const isVector = probeAnchor instanceof Vector3; // 그리기마다 부르므로 배열로 바꾸지 않는다.
+			sphere[0] = isVector ? probeAnchor.x : probeAnchor[0];
+			sphere[1] = isVector ? probeAnchor.y : probeAnchor[1];
+			sphere[2] = isVector ? probeAnchor.z : probeAnchor[2];
 			return;
 		}
 		const renderOrigin = this.getRenderOrigin();
