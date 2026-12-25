@@ -226,8 +226,6 @@ export class SkinnedModelRenderer extends Object {
 	/** @private @type { LegacyLitMaterial | null } */ #prewarmMaterial = null; // 프로그램을 미리 지을 때의 재질. (공통 길만, 어느 재질이든 같은 프로그램이다)
 	/** @private @type { WeakMap<SkinnedModel, object> } */ #drawPlanTable = new System.WeakMap(); // 모델마다 공통 길로 그릴 재질과 꼴. (readDrawPlan)
 	/** @private @type { object } */ #directPass = { cameraPosition: [0, 0, 0], renderOrigin: null, isDepthOnly: false, isDepthSolid: false, isPlain: false, probeSphere: null, shadow: null, shadowStrength: 0 }; // 공통 길로 그리는 패스의 값. (다시 쓴다)
-	/** @private @type { object } */ #directOptions = { isCulled: false }; // 공통 길로 그릴 때 모델 전체에 거는 꼴. (다시 쓴다)
-	/** @private @type { object } */ #directDepthOptions = { isCulled: false }; // 공통 길로 그림자 깊이를 그릴 때의 꼴. (다시 쓴다)
 	/** @private @type { object } */ #modelMatrixHolder = { elements: null, getElements() { return this.elements; } }; // 받은 모델 행렬 원소를 Matrix4 처럼 읽게 하는 겉. (다시 쓴다)
 	/** @private @type { Shader | null } */ #shader; // 그리는 셰이더. (대체 소스로 그리면 null)
 	/** @private @type { ShaderProgram } */ #shaderProgram;
@@ -429,11 +427,7 @@ export class SkinnedModelRenderer extends Object {
 		this.followQualitySettings();
 		const drawPlan = this.readDrawPlan(skinnedModel);
 		if (drawPlan !== null) {
-			const directOptions = this.#directOptions;
-			directOptions.receivesCharacterShadow = this.#receivesCharacterShadow;
-			directOptions.lightmapIndex = this.#lightmapIndex;
-			directOptions.lightmapScaleOffset = this.#lightmapScaleOffset;
-			this.drawCommon(skinnedModel, drawPlan, viewProjectionElements, modelMatrixElements, cameraX, cameraY, cameraZ, worldOffset, directOptions, options, drawableOptionsList, false);
+			this.drawCommon(skinnedModel, drawPlan, viewProjectionElements, modelMatrixElements, cameraX, cameraY, cameraZ, worldOffset, options, drawableOptionsList, false);
 			return;
 		}
 		if (this.#isEnvironmentSupported) {
@@ -464,7 +458,7 @@ export class SkinnedModelRenderer extends Object {
 	//==============================================================================
 	/**
 	 * @param { SkinnedModel } skinnedModel - 그릴 모델.
-	 * @returns { object | null } { materialList, commonMaterialList, entryList 드로어블마다의 꼴 목록, hasStencil 스텐실을 거는 재질이 있는지 }.
+	 * @returns { object | null } { materialList, commonMaterialList, entryList 드로어블마다의 꼴 목록({ drawable 번호, mesh, options }), orderedEntryList 그릴 차례의 목록, hasStencil 스텐실을 거는 재질이 있는지 }.
 	 * @private
 	 */
 	readDrawPlan(skinnedModel) {
@@ -474,7 +468,10 @@ export class SkinnedModelRenderer extends Object {
 		const drawableList = skinnedModel.getDrawableList();
 		let drawPlan = this.#drawPlanTable.get(skinnedModel);
 		if (drawPlan === undefined || drawPlan.entryList.length !== drawableList.length) {
-			drawPlan = { materialList: [], commonMaterialList: [], entryList: drawableList.map((drawable, index) => ({ drawable: index, options: { material: null, renderQueue: SKINNED_RENDER_QUEUE_OPAQUE, depthWrite: undefined } })), hasStencil: false };
+			const entryList = drawableList.map((drawable, index) => {
+				return { drawable: index, mesh: null, options: { material: null, renderQueue: SKINNED_RENDER_QUEUE_OPAQUE, depthWrite: undefined, isCulled: false, worldOffset: undefined, jointMatrices: null, receivesCharacterShadow: false, lightmapIndex: -1, lightmapScaleOffset: null } };
+			});
+			drawPlan = { materialList: [], commonMaterialList: [], entryList: entryList, orderedEntryList: entryList, hasStencil: false };
 			this.#drawPlanTable.set(skinnedModel, drawPlan);
 		}
 		let isRenderQueueGiven = false;
@@ -491,37 +488,46 @@ export class SkinnedModelRenderer extends Object {
 			isRenderQueueGiven = isRenderQueueGiven || material.getRenderQueue() >= 0;
 			drawPlan.hasStencil = drawPlan.hasStencil || material.getStencilState() !== null;
 		}
+		const skinList = skinnedModel.getSkinList();
 		for (let index = 0; index < drawableList.length; ++index) {
 			const drawable = drawableList[index];
 			const material = drawable.material;
 			const options = drawPlan.entryList[index].options;
+			drawPlan.entryList[index].mesh = drawable.mesh;
+			options.jointMatrices = skinList[drawable.skinIndex].jointMatrixArray;
 			options.material = drawPlan.commonMaterialList[index];
 			options.renderQueue = !isRenderQueueGiven ? SKINNED_RENDER_QUEUE_OPAQUE : (material.getRenderQueue() >= 0 ? material.getRenderQueue() : readDefaultRenderQueue(drawable));
 			options.depthWrite = material.getDepthWrite() ? undefined : false;
+			options.receivesCharacterShadow = this.#receivesCharacterShadow;
+			options.lightmapIndex = this.#lightmapIndex;
+			options.lightmapScaleOffset = this.#lightmapScaleOffset;
 		}
+		drawPlan.orderedEntryList = isRenderQueueGiven ? drawPlan.entryList.slice().sort((first, second) => first.options.renderQueue - second.options.renderQueue) : drawPlan.entryList;
 		return drawPlan;
 	}
 
 	//==============================================================================
-	// 드로어블마다의 꼴 목록 짓기. (부르는 쪽이 준 꼴을 재질과 차례 위에 덮는다, 준 것이 없으면 계획의 목록 그대로)
+	// 드로어블마다의 꼴 목록 짓기. (부르는 쪽이 준 꼴을 재질과 차례 위에 덮는다, 새 배열)
 	//==============================================================================
 	/**
 	 * @param { SkinnedModel } skinnedModel - 그릴 모델.
 	 * @param { object } drawPlan - readDrawPlan 의 결과.
 	 * @param { object | null } options - 부르는 쪽이 준 모델 전체의 꼴.
 	 * @param { Array<object> } drawableOptionsList - 부르는 쪽이 준 드로어블마다의 꼴.
+	 * @param { Array<number> | undefined } worldOffset - 모델 행렬 앞에 거는 월드 옮김.
+	 * @param { boolean } isQueued - 그리기 줄에 담을 것인지. (화면 밖 거르기와 정하지 않은 차례 값은 줄이 정한다)
 	 * @returns { Array<object> } { drawable, options } 의 목록.
 	 * @private
 	 */
-	readDrawEntryList(skinnedModel, drawPlan, options, drawableOptionsList) {
-		const hasMaterial = options !== null && options.material !== undefined && options.material !== null;
-		if (!hasMaterial && drawableOptionsList.length === 0 && (options === null || (options.renderQueue === undefined && options.depthWrite === undefined))) {
-			return drawPlan.entryList;
-		}
+	readDrawEntryList(skinnedModel, drawPlan, options, drawableOptionsList, worldOffset, isQueued) {
 		const drawableList = skinnedModel.getDrawableList();
 		const nodeList = skinnedModel.getNodeList();
 		return drawPlan.entryList.map((entry, index) => {
-			const entryOptions = System.Object.assign({}, entry.options);
+			const entryOptions = System.Object.assign({}, entry.options, { worldOffset: worldOffset });
+			if (isQueued) {
+				entryOptions.isCulled = undefined;
+				entryOptions.renderQueue = drawableList[index].material.getRenderQueue() >= 0 ? entryOptions.renderQueue : undefined;
+			}
 			for (const givenOptions of [options, findDrawableOptions(drawableOptionsList, nodeList, drawableList[index], index)]) {
 				if (givenOptions === null) {
 					continue;
@@ -548,13 +554,12 @@ export class SkinnedModelRenderer extends Object {
 	 * @param { number } cameraY - 카메라 월드 Y.
 	 * @param { number } cameraZ - 카메라 월드 Z.
 	 * @param { Array<number> | null } worldOffset - 모델 행렬 앞에 거는 월드 옮김.
-	 * @param { object } directOptions - 이 렌더러가 모델 전체에 거는 꼴. (다시 쓰는 것)
 	 * @param { object | null } options - 부르는 쪽이 준 모델 전체의 꼴.
 	 * @param { Array<object> } drawableOptionsList - 부르는 쪽이 준 드로어블마다의 꼴.
 	 * @param { boolean } isDepthOnly - 그림자 깊이만 그리는지.
 	 * @private
 	 */
-	drawCommon(skinnedModel, drawPlan, viewProjectionElements, modelMatrixElements, cameraX, cameraY, cameraZ, worldOffset, directOptions, options, drawableOptionsList, isDepthOnly) {
+	drawCommon(skinnedModel, drawPlan, viewProjectionElements, modelMatrixElements, cameraX, cameraY, cameraZ, worldOffset, options, drawableOptionsList, isDepthOnly) {
 		const commonRenderer = this.#commonRenderer;
 		const renderOrigin = this.#renderOrigin;
 		const directPass = this.#directPass;
@@ -569,15 +574,22 @@ export class SkinnedModelRenderer extends Object {
 		directPass.probeSphere = isDepthOnly || (options !== null && options.probeAnchor) ? null : this.readDrawProbeSphere(skinnedModel, modelMatrixElements, worldOffset);
 		directPass.shadow = this.readTextureShadow();
 		directPass.shadowStrength = this.#shadowStrength;
-		directOptions.worldOffset = worldOffset !== null ? worldOffset : undefined;
-		const modelOptions = options === null ? directOptions : System.Object.assign({}, directOptions, options);
-		const entryList = this.readDrawEntryList(skinnedModel, drawPlan, options, drawableOptionsList);
 		const isStencilSaved = !isDepthOnly && (drawPlan.hasStencil || options !== null || drawableOptionsList.length > 0);
 		const savedStencilState = isStencilSaved ? this.readDrawRenderState().saveStencil() : null;
 		const modelMatrixHolder = this.#modelMatrixHolder;
 		modelMatrixHolder.elements = modelMatrixElements;
 		commonRenderer.beginDirectPass(viewProjectionElements, directPass);
-		commonRenderer.drawSkinnedModel(skinnedModel, modelMatrixHolder, modelOptions, entryList);
+		const drawOffset = worldOffset !== null ? worldOffset : undefined;
+		if (directPass.isPlain) {
+			// 꼴이 없는 그리기는 드로어블마다 쥔 꼴로 바로 그린다. (꼴 객체를 다시 쓰지 않아 푼 칸과 재질 블록도 그대로 쓴다)
+			for (const entry of drawPlan.orderedEntryList) {
+				entry.options.worldOffset = drawOffset;
+				commonRenderer.drawMesh(entry.mesh, modelMatrixHolder, entry.options);
+			}
+		}
+		else {
+			commonRenderer.drawSkinnedModel(skinnedModel, modelMatrixHolder, undefined, this.readDrawEntryList(skinnedModel, drawPlan, options, drawableOptionsList, drawOffset, false));
+		}
 		commonRenderer.endDirectPass();
 		modelMatrixHolder.elements = null;
 		if (savedStencilState !== null) {
@@ -621,8 +633,7 @@ export class SkinnedModelRenderer extends Object {
 		}
 		this.#commonRenderer.applyShadowStrength(this.#shadowStrength);
 		this.#commonRenderer.writeTextureShadowInput(this.#isShadowEnabled ? this.readTextureShadow() : null, this.#shadowStrength);
-		const modelOptions = System.Object.assign({ receivesCharacterShadow: this.#receivesCharacterShadow, lightmapIndex: this.#lightmapIndex, lightmapScaleOffset: this.#lightmapScaleOffset.slice() }, options);
-		drawQueue.addSkinnedModel(skinnedModel, modelMatrix, modelOptions, this.readDrawEntryList(skinnedModel, drawPlan, options, drawableOptionsList));
+		drawQueue.addSkinnedModel(skinnedModel, modelMatrix, undefined, this.readDrawEntryList(skinnedModel, drawPlan, options, drawableOptionsList, undefined, true));
 		return true;
 	}
 
@@ -1107,7 +1118,7 @@ export class SkinnedModelRenderer extends Object {
 		const drawPlan = this.readDrawPlan(skinnedModel);
 		if (drawPlan !== null) {
 			const renderOrigin = this.#renderOrigin;
-			this.drawCommon(skinnedModel, drawPlan, lightViewProjectionElements, modelMatrixElements, renderOrigin[0], renderOrigin[1], renderOrigin[2], worldOffset, this.#directDepthOptions, options, drawableOptionsList, true);
+			this.drawCommon(skinnedModel, drawPlan, lightViewProjectionElements, modelMatrixElements, renderOrigin[0], renderOrigin[1], renderOrigin[2], worldOffset, options, drawableOptionsList, true);
 			return;
 		}
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
@@ -1517,6 +1528,7 @@ export class SkinnedModelRenderer extends Object {
 
 	//==============================================================================
 	// 이번 그리기에 쓸 본 패스 프로그램 반환. (해 그림자 거르기의 변형, 원본에 변형 이름이 없거나 pcf3x3 이면 getShaderProgram 과 같다)
+	// - 셰이더를 주지 않은 렌더러는 공통 길로 그리므로 이것은 같은 화면을 내는 참조 프로그램이다. (쓸 때 짓는다, 아래 세 프로그램 함수도 같다)
 	// - 같은 원본에 정의만 넣은 프로그램이라 유니폼 이름이 같다. 머티리얼은 Material.apply(이 프로그램) 으로 넣는다.
 	//==============================================================================
 	/**
@@ -1808,7 +1820,8 @@ export class SkinnedModelRenderer extends Object {
 
 	//==============================================================================
 	// 그릴 때 쓸 본 패스 변형을 그리지 않고 미리 짓기. (유니티 ShaderVariantCollection.WarmUp 꼴)
-	// - 본 패스, 그림자 깊이, 선은 생성 때 짓는다. 처음 쓸 때 짓는 것은 해 그림자 거르기의 변형(SHADOW_FILTER_HARD, SHADOW_FILTER_PCSS)이라 그것을 앞당긴다.
+	// - 본 패스와 그림자 깊이는 생성 때 짓는다. 처음 쓸 때 짓는 것은 해 그림자 거르기와 추가 빛과 환경의 변형이라 그것을 앞당긴다.
+	// - 셰이더를 주지 않은 렌더러는 꼴 없이 그리는 몸을 짓는다. 꼴(디졸브, LOD 교차 페이드, 틴트)이나 모서리 어둠을 켠 몸은 addToDrawQueue 로 담은 줄을 getRenderer3D().prewarmDrawQueue 에 넘겨 짓는다.
 	// - 지금 거르기(품질 단계를 따르면 지금 품질 값을 먼저 건다)와 shadowFilterList 의 거르기 가운데 원본에 그 변형이 있고 아직 짓지 않은 것을 칸으로 맡긴다.
 	// - 칸은 걸음마다 SHADER_PREWARM_FINISH_PER_STEP 개까지 그 자리에서 짓는다. ShaderProgramPrewarmGroup 에 넣으면 그 update 의 시간 예산 안에서 짓는다. (HumanSkinRenderer 도 같다)
 	//==============================================================================

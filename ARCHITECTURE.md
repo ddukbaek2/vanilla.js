@@ -25,7 +25,7 @@ src/web/                   # DOM 영역 유틸 (Pane, WebSocketClient). 캔버�
 src/game/                  # GameScene (게임용 공통 베이스 씬)
 src/base/collection/       # List, Dictionary, Queue, Stack, Set (러스트 판은 표준 Vec, HashMap 같은 것이 맡는다)
 src/animation/             # Timeline, Animator, Action
-src/graphics3d/            # 3D (WebGL2): FbxLoader, SkinnedModel, LitMaterial, UnlitMaterial, SkinnedModelRenderer, HumanSkinRenderer, Camera3D,
+src/graphics3d/            # 3D (WebGL2): FbxLoader, SkinnedModel, LitMaterial, UnlitMaterial, LegacyLitMaterial, SkinnedModelRenderer, HumanSkinRenderer, Camera3D,
                            #     ShadowMap, RenderTarget, BloomEffect, MultiLevelBloomEffect,
                            #     AmbientOcclusionEffect, SubsurfaceScatteringEffect (FullscreenPass 는 core),
                            #     LightEnvironment, EnvironmentMap(HdrImage, SphericalHarmonics, ProceduralSky, cubemapfilter, skyrenderer),
@@ -46,8 +46,8 @@ src/deprecated/            # AnchoredWorldNode (폐기), Camera (폐기 예정, 
 2. **단일 루트 클래스**: 거의 모든 클래스가 `base/Object` 를 상속한다. Object 는 GUID(instanceId), 복제(clone/structuredClone), 동등성(equals), 파괴 훅(destroy) 자리를 제공한다.
 3. **게임오브젝트/컴포넌트 월드 없음(3D)**: 3D 쪽은 씬그래프 엔티티 시스템이 아니다. 로더가 `SkinnedModel` 이라는 완결된 모델 인스턴스를 만들고, 그 안에 메시, 본, 스킨, 머티리얼, 애니메이션이 전부 연결된다.
 4. **임포터는 임포터일 뿐**: `FbxLoader` 는 파싱만 한다. GL 리소스나 셰이딩 로직을 갖지 않는다. 포맷별 해석 결과는 공통 중립 스키마로 수렴한 뒤 모델이 소비한다.
-5. **Shader, Material, Model 계층 (유니티/언리얼 사상)**: 재질(LitMaterial, UnlitMaterial, ToonMaterial, 바탕 MaterialBase)은 셰이더(템플릿)를 참조하는 인스턴스이고, 모델은 드로어블별로 LitMaterial 인스턴스를 참조하며, 렌더러가 이를 그린다. 메시 그리기(ToonRenderer, DrawQueue3D)는 그리기마다 재질을 받아 툰, Lit, Unlit 을 한 장면에 섞는다. Lit 의 셈은 litshader.js 한 벌을 스킨 모형과 메시가 같이 쓴다.
-6. **모델과 렌더 기능의 분리**: `SkinnedModel` 은 데이터 + 포즈 상태만 갖는다. 그리는 것은 별도의 렌더러다. (공통 길의 ToonRenderer 와 DrawQueue3D, 전용 길의 SkinnedModelRenderer, 6-2 절의 표) 환경 상태(태양/안개/그림자)도 모델이 아닌 렌더러 소유다. 툰 3D 도 같아서 메시 배열(MeshBuilder, readGlbArrays)과 렌더러(ToonRenderer), 빛 값(ToonLightSet)이 따로다.
+5. **Shader, Material, Model 계층 (유니티/언리얼 사상)**: 재질(LitMaterial, UnlitMaterial, ToonMaterial, LitMaterial 을 상속한 LegacyLitMaterial, 바탕 MaterialBase)은 셰이더(템플릿)를 참조하는 인스턴스이고, 모델은 드로어블별로 LitMaterial 인스턴스를 참조하며, 렌더러가 이를 그린다. 메시 그리기(ToonRenderer, DrawQueue3D)는 그리기마다 재질을 받아 툰, Lit, Unlit 을 한 장면에 섞는다. Lit 의 셈은 litshader.js 한 벌을 스킨 모형과 메시가 같이 쓴다.
+6. **모델과 렌더 기능의 분리**: `SkinnedModel` 은 데이터 + 포즈 상태만 갖는다. 그리는 것은 별도의 렌더러다. (공통 길의 ToonRenderer 와 DrawQueue3D, 옛 겉모습을 공통 길로 그리는 SkinnedModelRenderer, 전용 셰이더의 HumanSkinRenderer, 6-2 절의 표) 환경 상태(태양/안개/그림자)도 모델이 아닌 렌더러 소유다. 툰 3D 도 같아서 메시 배열(MeshBuilder, readGlbArrays)과 렌더러(ToonRenderer), 빛 값(ToonLightSet)이 따로다.
 7. **2D 와 3D 는 하나의 GL 컨텍스트를 공유**: core 의 `Graphic`(2D)과 graphics3d(3D)는 같은 `WebGL2RenderingContext` 위에 공존한다. 2D 그리기 사이에 끼우는 3D 는 `Graphic.runExternalPass` 로 감싼다.
 8. **러스트 판과 같게**: 러스트 판 [vanilla-engine](https://github.com/ddukbaek2/vanilla-engine) 은 이 엔진을 옮긴 것이고, 두 엔진은 기능 차이를 두지 않는다. 한쪽에만 생긴 범용 기능과 한쪽에서 찾은 버그는 양쪽에 같이 넣는다. (9장)
 
@@ -288,21 +288,23 @@ mannequin_female.glb ──> parseBinary ──> glTF JSON+BIN
 - 셰이더는 쿡-토런스 GGX PBR 하나로 통일 (노멀맵은 화면공간 미분 코탄젠트 프레임, 탄젠트 어트리뷰트 불필요).
 - 애니메이션 추가 로드: `addAnimationsFromFbxUrl(url, clipName, ignoreTranslation)` 이 애니 전용 FBX 를 **본 이름 매칭으로 리타게팅**해 클립을 추가한다. 루트 모션이 박힌 클립은 이동 채널을 버릴 수 있다.
 - 매 프레임: `model.update(dt)` 가 클립 샘플링(크로스페이드) → 조인트 오프셋 → 월드 행렬 → 조인트 행렬(월드 x 역바인드)까지 계산하고, `renderer.draw(model, ...)` 가 GL 상태를 잡고 드로어블을 순회한다.
-- 스킨 모형을 그리는 길은 둘이다. 새 게임은 공통 길로 그린다.
+- 스킨 모형을 그리는 길은 셋이다. 새 게임은 새 겉모습의 공통 길로 그린다.
 
-| | 공통 길 | 전용 길 |
-|---|---|---|
-| 읽기 | `SkinnedModel.loadFromUrl(gl, url)` 처럼 렌더러 없이 (`loadFromBytes`, `loadFromFbxUrl`, `loadFromFbxBytes` 도 같다) | 렌더러를 주어도 되고 없어도 된다. 주면 그 셰이더 프로그램이 머티리얼의 참조 셰이더가 된다 |
-| 부르는 것 | `DrawQueue3D.addSkinnedModel`(줄에 담기), `ToonRenderer.drawSkinnedModel`(바로 그리기) | `SkinnedModelRenderer.draw`, `drawDepth`, `HumanSkinRenderer` |
-| 재질 | 드로어블마다 LitMaterial(처음은 모형 파일의 것), UnlitMaterial, ToonMaterial | 드로어블의 LitMaterial 과 렌더러의 프래그먼트 셰이더 |
-| 빛과 화면 | 장면의 다른 모형과 같은 LightEnvironment, 그림자, 선의 판, 모서리 어둠, 후처리, 색 공간, 스텐실, 카메라 상대 | 렌더러가 따로 쥔 장면 빛, 그림자, 안개. 선형 값을 그대로 낸다 |
-| 모형 파일의 면과 알파(doubleSided, alphaMode, alphaCutoff), 꼭짓점 색 COLOR_0 | glTF 2.0 의 뜻대로 따른다. FBX 는 불투명도만 읽고 양면 | 읽지 않는다(양면, 불투명) |
-| 컬링 | 지금 자세의 경계 구로 드로어블마다 | 부르는 쪽 |
-| 쓰는 때 | 보통의 캐릭터와 움직이는 물체 모두 | 전용 셰이더로 그리는 사람 피부, 눈, 머리카락(HumanSkinRenderer)과 이미 그 화면에 맞춘 게임 |
+| | 공통 길, 새 겉모습 | 공통 길, 옛 겉모습 | 전용 셰이더 |
+|---|---|---|---|
+| 읽기 | `SkinnedModel.loadFromUrl(gl, url)` 처럼 렌더러 없이 (`loadFromBytes`, `loadFromFbxUrl`, `loadFromFbxBytes` 도 같다) | 렌더러를 주어도 되고 없어도 된다. 주면 그 셰이더 프로그램이 머티리얼의 참조 셰이더가 된다 (참조 프로그램은 쓸 때 짓는다) | 렌더러를 주어도 되고 없어도 된다 |
+| 부르는 것 | `DrawQueue3D.addSkinnedModel`(줄에 담기), `ToonRenderer.drawSkinnedModel`(바로 그리기) | 셰이더를 주지 않고 지은 `SkinnedModelRenderer.draw`, `drawDepth`(부르는 쪽의 GL 상태로 바로), `addToDrawQueue`(줄에 담기) | `HumanSkinRenderer`, 대체 소스나 셰이더를 준 `SkinnedModelRenderer` |
+| 재질 | 드로어블마다 LitMaterial(처음은 모형 파일의 것), UnlitMaterial, ToonMaterial | 드로어블의 LitMaterial 을 따라가는 LegacyLitMaterial (`LegacyLitMaterial.from`), 그 밖의 재질은 제 셰이딩 모형 | 드로어블의 LitMaterial 과 렌더러의 프래그먼트 셰이더 |
+| 빛과 화면 | 장면의 다른 모형과 같은 LightEnvironment, 그림자, 선의 판, 모서리 어둠, 후처리, 색 공간, 스텐실, 카메라 상대 | 렌더러가 쥔 공통 렌더러(`getRenderer3D`)의 LightEnvironment, 그림자, 안개, 모서리 어둠. 색 공간을 바꾸지 않는다. 꼴을 주면 디졸브, LOD 교차 페이드, 틴트가, 줄에 담으면 선의 판과 후처리까지 걸린다 | 렌더러가 따로 쥔 장면 빛, 그림자, 안개. 선형 값을 그대로 낸다 |
+| 모형 파일의 면과 알파(doubleSided, alphaMode, alphaCutoff), 꼭짓점 색 COLOR_0 | glTF 2.0 의 뜻대로 따른다. FBX 는 불투명도만 읽고 양면 | 읽지 않는다(양면, 불투명, 오파시티 맵만 버린다) | 읽지 않는다(양면, 불투명) |
+| 컬링 | 지금 자세의 경계 구로 드로어블마다 | 바로 그리면 부르는 쪽, 줄에 담으면 드로어블마다 | 부르는 쪽 |
+| 쓰는 때 | 보통의 캐릭터와 움직이는 물체 모두 | 이미 그 화면에 맞춘 게임 | 사람 피부, 눈, 머리카락(HumanSkinRenderer)과 게임이 지은 스키닝 셰이더 |
 
   - 공통 길의 그리기 꼴은 모형 전체에 하나(`options`)이고, 드로어블마다의 꼴은 `[{ drawable: 번호나 이름, options }]` 로 덮는다. 뼈 행렬과 모프 가중치는 모형의 지금 자세에서 읽는다. 뼈 행렬은 모형마다의 유니폼 버퍼에 자세가 바뀐 프레임마다 한 번 올린다. (JointBlockBufferPool)
   - 드로어블의 버텍스 어레이는 두 길이 같이 쓴다. 스킨 꼭짓점에 없는 어트리뷰트(꼭짓점 색, 무늬, 인스턴스 행렬)는 자산마다 하나인 116 바이트 버퍼가 값 하나로 채운다.
-  - 두 길의 화면은 같지 않다. 전용 길은 바탕색 그림을 sRGB 값 그대로 읽어 선형 값을 내고, 안개가 늘 걸리며, 그늘 속 바탕빛을 0.6 배로 줄인다. 옮길 때는 빛 값을 다시 맞춘다.
+  - 새 겉모습과 옛 겉모습의 화면은 같지 않다. 옛 겉모습("vanilla/legacyLit", legacylitshader.js)은 바탕색 그림을 받은 값 그대로 읽어 색 공간을 바꾸지 않고 내고, 안개가 늘 걸리며, 그늘 속 바탕빛을 0.6 배로 줄이고, 해 그림자의 치우침이 상수다. 새 겉모습으로 옮길 때는 빛 값을 다시 맞춘다.
+  - 옛 겉모습은 전용 셰이더 "vanilla/lit"(litshader.js)과 화면이 바이트까지 같다. 꼴과 모서리 어둠이 없는 그리기는 장면 키워드 plainDraw 의 갈래로 그리고, 이 갈래는 셈의 차례와 넘기는 값까지 전용 셰이더와 같다. 갈래나 넘기는 값을 더하면 GPU 컴파일러가 셈을 달리 묶어 윤곽의 화소 몇이 갈리니, 새 기능은 plainDraw 가 아닌 갈래에 넣는다.
+  - `SkinnedModelRenderer.draw` 는 부르는 쪽이 건 프레임버퍼, 뷰포트, 깊이, 섞기, 면 버리기 상태로 그린다. (Renderer3D.beginDirectPass) 줄과 beginFrame 은 상태를 스스로 걸고 되돌린다.
 - 툰 3D 는 텍스처 없이 재질 색으로 칠하는 메시를 중심으로 하되, UV 와 바탕색, 빛남, 데칼 텍스처, 머티리얼 셰이더 조각을 받는다. 씬 판은 선형 색이다. (ToonRenderer.setHdrOutput, ToonPostProcess 가 톤매핑과 감마를 건다)
 
 ### 6-3. 툰 셰이딩

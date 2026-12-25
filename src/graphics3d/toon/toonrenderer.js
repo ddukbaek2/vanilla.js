@@ -3995,6 +3995,8 @@ export class ToonRenderer extends Renderer3D {
 	/** @private @type { number } */ #drawBoundsKind = DRAW_BOUNDS_UNKNOWN; // 다음 drawWithCount 가 물체별 빛 목록에 쓸 경계. (DRAW_BOUNDS_*, 부르는 쪽이 정하고 drawWithCount 가 읽자마자 모름으로 되돌린다)
 	/** @private @type { object | null } */ #shadowInput; // 받을 그림자. (applyShadowInput 이 짓고 writeShadowInputValues 가 판의 값으로 채운다)
 	/** @private @type { object | null } */ #textureShadowInput = null; // 판이 없을 때 받을 그림자. (깊이 텍스처와 행렬로 받은 것이나 빈 것, writeTextureShadowInput, 부르는 쪽의 상태로 그리는 패스를 연 렌더러만)
+	/** @private @type { boolean } */ #isPlainDrawing = false; // 지금 그리기가 꼴 없는 그리기인지. (isPlainDraw, 그리기마다 drawWithCount 가 정한다)
+	/** @private @type { WebGLTexture | null | undefined } */ #directFirstTexture = undefined; // 부르는 쪽의 상태로 그리는 패스가 끝에 유닛 0 에 되돌릴 텍스처. (점광 그림자를 유닛 0 에 묶는 패스만, 아니면 undefined)
 	/** @private @type { object | null } */ #directPass = null; // 부르는 쪽의 상태로 그리는 패스의 값. (beginDirectPass, 아니면 null)
 	/** @private @type { string } */ #shadowFilter; // 해 그림자 거르기. (ShadowFilter, 처음 pcf3x3)
 	/** @private @type { boolean } */ #isShadowEnabled; // 해 그림자를 받는지. (품질 항목 shadowEnabled, 꺼지면 setShadow 로 받은 그림자를 읽지 않는다)
@@ -7019,12 +7021,22 @@ export class ToonRenderer extends Renderer3D {
 	 */
 	forgetAllUniformValues() {
 		this.#uniformSerial += 1;
+		super.forgetAllUniformValues();
+	}
+
+	//==============================================================================
+	// 기억한 유니폼 블록과 텍스처 묶음만 잊기. (바깥선 블록과 환경과 반사 프로브까지, 유니폼 값은 그대로)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	forgetBlockBindings() {
 		this.#outlineBlocks.boundBlock = null;
 		this.#boundReflectionProbeTexture = null;
 		if (this.#environmentBlockBuffer !== null) {
 			this.#environmentBlockBuffer.forgetBinding();
 		}
-		super.forgetAllUniformValues();
+		super.forgetBlockBindings();
 	}
 
 	//==============================================================================
@@ -7402,6 +7414,7 @@ export class ToonRenderer extends Renderer3D {
 		}
 		super.beginDirectPass(viewProjectionElements, directPass);
 		this.#directPass = directPass;
+		this.#directFirstTexture = !directPass.isDepthOnly && this.readActiveLocalShadowInput() !== null ? this.readFirstUnitTexture() : undefined;
 		const ambientOcclusionInput = this.#ambientOcclusionInput;
 		if (ambientOcclusionInput !== null && !directPass.isDepthOnly) {
 			const webGL2RenderingContext = this.getWebGL2RenderingContext();
@@ -7414,13 +7427,18 @@ export class ToonRenderer extends Renderer3D {
 	}
 
 	//==============================================================================
-	// 부르는 쪽의 상태로 그리는 패스 끝.
+	// 부르는 쪽의 상태로 그리는 패스 끝. (점광 그림자를 묶은 유닛 0 은 앞의 텍스처로 돌린다, 비교 깊이 텍스처가 남으면 그 유닛을 실수 샘플러로 읽는 다른 프로그램의 그리기를 WebGL 이 거부한다)
 	//==============================================================================
 	/**
 	 * @private
 	 */
 	endDirectPass() {
 		this.#directPass = null;
+		this.#isPlainDrawing = false;
+		if (this.#directFirstTexture !== undefined) {
+			this.bindTexture2D(0, this.#directFirstTexture);
+			this.#directFirstTexture = undefined;
+		}
 		super.endDirectPass();
 	}
 
@@ -7709,7 +7727,8 @@ export class ToonRenderer extends Renderer3D {
 		// 모프 가중치를 쓰는 그리기는 세 정점 셰이더에 모프를 넣은 칸으로 그린다. (아니면 모프를 넣기 전과 같은 칸)
 		const morphWeights = readActiveMorphWeights(mesh, state[DRAW_STATE_MORPH_WEIGHTS]);
 		// 옛 겉모습의 꼴 없는 그리기는 모프 글을 늘 넣은 프로그램 하나로 그린다.
-		const isMorphed = morphWeights !== null || (this.#directPass !== null && this.isPlainDraw(material));
+		this.#isPlainDrawing = this.#directPass !== null && this.isPlainDraw(material);
+		const isMorphed = morphWeights !== null || this.#isPlainDrawing;
 		// LOD 교차 페이드 그리기(꼴의 lodFade 가 1 보다 작음)는 네 조각 셰이더에 디더를 넣은 칸으로 그린다. (아니면 넣기 전과 같은 칸)
 		const lodFade = state[DRAW_STATE_LOD_FADE];
 		const isLodFaded = lodFade < 1;
@@ -8561,7 +8580,7 @@ export class ToonRenderer extends Renderer3D {
 		if (this.isAmbientOcclusionColored()) {
 			sceneKeywordMask |= table.ambientOcclusionColor;
 		}
-		return this.isPlainDraw(material) ? sceneKeywordMask | table.plainDraw : sceneKeywordMask;
+		return this.#isPlainDrawing ? sceneKeywordMask | table.plainDraw : sceneKeywordMask;
 	}
 
 	//==============================================================================
@@ -8781,7 +8800,7 @@ export class ToonRenderer extends Renderer3D {
 			return this.#defaultProgramSet.depth;
 		}
 		const materialKeywordMask = this.readMeshDepthKeywordMask(shader, material, isAlphaTested, isDissolved, hasVertexColor);
-		return this.readMeshProgramEntry(this.createMeshProgramRequest(shader, material, instanceLayout, ShaderPass.shadowCaster, isMorphed, isLodFaded, isAlphaTested, false, materialKeywordMask, this.isPlainDraw(material) ? this.readMeshShaderTable(shader).plainDraw : 0), material);
+		return this.readMeshProgramEntry(this.createMeshProgramRequest(shader, material, instanceLayout, ShaderPass.shadowCaster, isMorphed, isLodFaded, isAlphaTested, false, materialKeywordMask, this.#isPlainDrawing ? this.readMeshShaderTable(shader).plainDraw : 0), material);
 	}
 
 	//==============================================================================
@@ -8916,7 +8935,7 @@ export class ToonRenderer extends Renderer3D {
 		const state = drawEntry.state;
 		const lightEnvironment = lightSet.getLightEnvironment();
 		const table = this.readMeshShaderTable(shader);
-		const isMorphed = meshDraw.morphWeights !== null || this.isPlainDraw(material);
+		const isMorphed = meshDraw.morphWeights !== null || this.#isPlainDrawing;
 		const isLodFaded = meshDraw.lodFade < 1;
 		const isDissolved = state[DRAW_STATE_DISSOLVE_AMOUNT] > 0;
 		const materialKeywordMask = this.readMeshDrawKeywordMask(shader, material, state[DRAW_STATE_ALPHA_CUTOFF] > 0, isDissolved, state[DRAW_STATE_BLEND_MODE], meshDraw.mesh.hasVertexColor === true);

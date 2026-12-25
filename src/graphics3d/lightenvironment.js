@@ -550,7 +550,7 @@ export class LightEnvironment {
 
 	//==============================================================================
 	// 거리 안개 설정. (카메라에서 startDistance 부터 endDistance 까지 부드럽게 안개 색으로, 원근 카메라에서만)
-	// - 안개를 받는 LitMaterial, UnlitMaterial 이 받는다. ToonMaterial 과 재질 없는 툰 그리기는 받지 않는다. SkinnedModelRenderer 는 자기 안개(setFogColor, setFogRange)를 쓴다.
+	// - 안개를 받는 LitMaterial, UnlitMaterial 이 받는다. ToonMaterial 과 재질 없는 툰 그리기는 받지 않는다. SkinnedModelRenderer 는 setFogColor 와 setFogRange 의 값을 제 장면 빛의 안개로 둔다. (늘 켠다)
 	//==============================================================================
 	/**
 	 * @param { Array<number> } color - 안개 색. (선형)

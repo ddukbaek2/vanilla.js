@@ -1402,6 +1402,7 @@ export class Renderer3D extends Object {
 	/** @private @type { number } */ #cameraRoll; // 이번 프레임의 카메라 기울임을 되돌리는 각. (라디안, 천사 고리)
 	/** @private @type { boolean } */ #isShadowPass; // 그림자 깊이 패스 중인지.
 	/** @private @type { boolean } */ #isDirectPass = false; // 부르는 쪽이 건 GL 상태 그대로 그리는 패스인지. (beginDirectPass)
+	/** @private @type { Float32Array | null } */ #directJointMatrices = null; // 부르는 쪽의 상태로 그리는 패스에서 마지막으로 올리고 묶은 뼈 행렬. (같은 뼈대의 드로어블이 이어지면 다시 견주지 않는다)
 	/** @private @type { number } */ #frameSerial; // 프레임 값이 바뀔 때마다 오르는 번호. (프레임 블록을 다시 쓸지 가른다)
 	/** @private @type { number } */ #frameNumber; // beginFrame 마다 오르는 번호. (프레임 블록 장을 다시 쓸 수 있는지 가른다)
 	/** @private @type { object | null } */ #savedState; // 앞의 그리기 상태. (끝이 돌린다)
@@ -1730,7 +1731,8 @@ export class Renderer3D extends Object {
 		}
 		this.#isShadowPass = isDepthOnly; // 프레임 블록의 값은 깊이만 그리는지와 상관없다.
 		this.#isDirectPass = true;
-		this.forgetAllUniformValues();
+		this.#directJointMatrices = null;
+		this.forgetBlockBindings();
 	}
 
 	//==============================================================================
@@ -1742,6 +1744,7 @@ export class Renderer3D extends Object {
 	endDirectPass() {
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
 		this.#isDirectPass = false;
+		this.#directJointMatrices = null;
 		this.#isShadowPass = false;
 		webGL2RenderingContext.bindVertexArray(null);
 		this.applyActiveTexture(webGL2RenderingContext.TEXTURE0);
@@ -2343,6 +2346,16 @@ export class Renderer3D extends Object {
 	 * @private
 	 */
 	forgetAllUniformValues() {
+		this.forgetBlockBindings();
+	}
+
+	//==============================================================================
+	// 기억한 유니폼 블록과 텍스처 묶음만 잊기. (부르는 쪽의 상태로 그리는 패스의 시작, 유니폼 값은 프로그램에 남아 그대로다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	forgetBlockBindings() {
 		this.#frameBlocks.boundBuffer = null;
 		this.#materialBlocks.boundBlock = null;
 	}
@@ -3221,6 +3234,12 @@ export class Renderer3D extends Object {
 	 * @private
 	 */
 	uploadDrawableJointMatrices(jointMatrices) {
+		if (this.#isDirectPass) {
+			if (this.#directJointMatrices === jointMatrices) {
+				return;
+			}
+			this.#directJointMatrices = jointMatrices;
+		}
 		this.#jointBlockBufferPool.upload(jointMatrices, this.#frameNumber);
 	}
 
