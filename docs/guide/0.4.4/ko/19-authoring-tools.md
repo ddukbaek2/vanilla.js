@@ -1,6 +1,6 @@
 # 저작 도구
 
-엔진과 함께 오는 저작 도구가 만드는 파일을 게임에서 불러 쓰는 방법을 다룹니다. UI Editor 의 `.uiasset.json`, Timeline Editor 의 `.timeline.json`, Particle Editor 의 `.vfx.json`, Visual Editor 의 `.scene.json` 과 `.prefab.json` 차례로 보고, 끝에 명령줄 도구가 만든 결과를 어디에 쓰는지 정리합니다. 도구 목록과 여는 곳은 "도구" 장에 있습니다.
+엔진과 함께 오는 저작 도구가 만드는 파일을 게임에서 불러 쓰는 방법을 다룹니다. UI Editor 의 `.uiasset.json`, Timeline Editor 의 `.timeline.json`, Particle Editor 의 `.vfx.json`, Visual Editor 의 `.scene.json` 과 `.prefab.json`, Scene Viewer 의 `.scene3d.json` 차례로 보고, 끝에 명령줄 도구가 만든 결과를 어디에 쓰는지 정리합니다. 도구 목록과 여는 곳은 "도구" 장에 있습니다.
 
 ## 도구와 파일
 
@@ -10,6 +10,7 @@
 | Timeline Editor | [열기](https://vanillapunch.com/tools/editor/timelineeditor/) | `.timeline.json` (처음 이름 `titlecard.timeline.json`) | `Timeline.loadFromUrl`, `loadFromText`, `createFromJsonAsset` |
 | Particle Editor | [열기](https://vanillapunch.com/tools/editor/particleeditor/) | `.vfx.json` (처음 이름 `effect.vfx.json`) | `ParticleSystem.applyDescription` |
 | Visual Editor | [열기](https://vanillapunch.com/tools/editor/visualeditor/) | `scenes/*.scene.json`, `prefabs/*.prefab.json` | `new UIDocument().fromJsonText` |
+| Scene Viewer | [열기](https://vanillapunch.com/tools/editor/sceneviewer/) | `.scene3d.json` | `Scene3D.loadFromUrl`, `createFromFiles` ("3D" 장) |
 
 - 도구마다 `tools/<도구 이름>/<도구 이름>.html` 이 엔진까지 한 파일에 담은 빌드라서, 서버 없이 파일로 열어도 동작합니다. 소스를 고친 뒤에는 `node tools/<도구 이름>/build.mjs` 로 다시 만듭니다.
 - UI Editor, Timeline Editor, Particle Editor 는 저장하면 브라우저 내려받기로 파일을 받습니다. Visual Editor 는 크롬 계열 브라우저에서 폴더 열기로 연 폴더에 바로 쓰고, 그 밖의 브라우저에서는 내려받기로 받습니다.
@@ -336,6 +337,24 @@ engine.run(new VisualScene());
 
 게임에서는 `TextAsset` 으로 `scenes/main.scene.json` 같은 파일을 받아 `textAsset.text` 를 넘깁니다.
 
+## Scene Viewer 로 3D 씬 파일 열기
+
+Scene Viewer 는 3D 씬 파일(`.scene3d.json`) 하나와 모델 파일 하나를 띄우고, 고쳐서 씬 파일로 내려받는 도구입니다. 엔진이 들어 있어 서버 없이 파일로도 열립니다. 파일로 열면 주소로 읽지 못하니 파일을 끌어다 놓습니다. 씬 파일의 꼴과 게임에서 읽는 법은 "3D" 장의 "3D 씬 파일" 절에 있습니다.
+
+주소 꼬리로 무엇을 띄울지 정합니다. 모두 없어도 됩니다.
+
+| 꼬리 | 뜻 |
+| --- | --- |
+| `scene` | 씬 파일의 주소, 또는 기본 씬 셋의 이름(`studio`, `toon`, `realistic`) |
+| `model` | 모델의 주소. 씬의 빈 자리(`isSlot`)에 끼우고, 빈 자리가 없는 씬이면 물체를 더해 끼웁니다 |
+| `clip`, `time` | 돌릴 클립의 이름과 멈출 시각(초). 주지 않으면 모델의 기본 자세입니다 |
+| `lang` | 도구의 글 언어(`ko`, `en`) |
+| `capture` | `1` 이면 조작 칸 없이 창 전체에 그립니다. 모델과 텍스처를 다 읽고 셰이더까지 지은 화면을 고정한 뒤 `window.__sceneReady` 를 참으로 두고, 읽지 못하면 `window.__sceneError` 에 글을 둡니다 |
+
+- 끌어다 놓기: `.scene3d.json`(딸린 모델과 텍스처를 같이, 폴더째도 됩니다), `.glb` 와 `.vrm`(빈 자리에), `.hdr`(환경으로). 다른 씬으로 바꿔도 끼운 모델은 이어서 끼웁니다.
+- 조작: 끌기는 돌리기, 오른쪽 끌기나 시프트 끌기는 옮기기, 휠과 두 손가락은 확대, 두 번 누르기나 `F` 는 모델에 맞추기입니다. 오른쪽 칸에서 애니메이션, 카메라 시야각, 해, 환경, 후처리를 고칩니다.
+- 내려받기: 고친 것은 모두 씬 문서에 담겨, 내려받는 `.scene3d.json` 에 들어갑니다. 팀의 씬 파일은 기본 씬 셋(`tools/sceneviewer/scenes`)을 베껴 고쳐 만듭니다.
+
 ## 명령줄 도구
 
 명령줄 도구는 Node.js 로 실행합니다. 쓰는 법의 전체는 [`tools/TOOLS.md`](https://github.com/ddukbaek2/vanilla.js/blob/release/tools/TOOLS.md) 에 있고, 여기서는 결과물을 엔진 어디에 쓰는지만 정리합니다.
@@ -379,4 +398,4 @@ GPU 압축 텍스처(KTX2)는 엔진의 도구가 아니라 크로노스의 `ktx
 
 ## 관련 클래스
 
-UIDocument, UIScene, TextAsset, JsonAsset, ImageAsset, Timeline, ParticleSystem, WorldNode, UIButton, UILabel, UIInputField, UIScrollBar, UISnapScrollView, SpriteAtlas, AudioAsset
+UIDocument, UIScene, Scene3D, TextAsset, JsonAsset, ImageAsset, Timeline, ParticleSystem, WorldNode, UIButton, UILabel, UIInputField, UIScrollBar, UISnapScrollView, SpriteAtlas, AudioAsset
