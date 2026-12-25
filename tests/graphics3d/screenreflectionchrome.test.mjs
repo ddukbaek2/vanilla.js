@@ -6,6 +6,7 @@
 // - 자리와 세기: 상자의 색이 그 자리에만 비치고, 세기 0, 0.5, 1 이 손셈과 같다. 화면 끝에서는 smoothstep 만큼 옅어지고, 광선 길이의 반부터 옅어진다. 계단 수를 주면 밝기가 그 단 수로 끊긴다.
 // - 두께: 앞에 뜬 판의 뒤로 지나가는 광선은 두께 밖이면 맞지 않고, 두께를 크게 주면 맞는다.
 // - LitMaterial: 금속과 거칠기로 정한 반사율과 덮는 몫이 식과 같다. 비친 자리에서는 환경 반사가 빠지고 확산 빛이 남아 두 번 비치지 않는다. 거칠면 흐리고, maximumRoughness 에서 사라진다.
+// - LitMaterial 의 텍스처: 고른 텍스처는 같은 값의 팩터와 같다. 거칠기, 금속, 바탕색 텍스처가 반씩 다르면 반씩 다르게 비치고, 거칠어 비추지 않는 쪽은 켜지 않은 화면과 같다. 세기를 준 그리기는 흐림만 따른다. 같은 모형도 재질마다 제 텍스처를 읽는다.
 // - 함께 켠 것: 비치는 그리기, 후처리 뒤 그리기, 판에 없는 앞의 것, 화면 바깥선, 안개, 라이트맵, 알파 출력, 스텐실이 있는 판, 멀티샘플, 해상도 배율, 화면 사각형, 카메라 상대 렌더링, 직교 투영, 인스턴스, LOD 교차 페이드.
 // - 미리 지으면 첫 프레임에 새로 짓는 프로그램이 없다. 노멀과 깊이의 판이 없으면 그리지 않고 한 번만 알린다. 품질 항목 셋을 따른다. GL 상태가 돌아오고 GL 오류가 없다.
 // - 두 엔진이 같은 값을 내는지는 빛을 받는 장면(HDR, ACES)의 정한 자리 색을 표(PROBE_TABLE)와 견준다.
@@ -664,6 +665,154 @@ async function runPageTest() {
 		check(readState().every((value, index) => value === stateBefore[index]), "부르기 전의 GL 상태로 돌아옴");
 		postProcess.end(output.getFramebuffer(), [0, 0, SIZE, SIZE]);
 		check(drawnList.join() === "false,true" && isSamePixels(readOutputPixels(), queuePixels), "그리기 줄 없이 그린 것도 같은 그림 (" + drawnList + ")");
+		postProcess.destroy();
+	}
+
+	// LitMaterial 의 텍스처. (바닥의 텍스처는 화면 가운데에서 왼쪽과 오른쪽으로 갈린다)
+	{
+		renderer.setLight([0, 0, -1], [0, 0, 0], [0, 0, 0], [0, 0, 0]);
+		const whiteMesh = createMesh(createBoxGeometry(1, 1, 1), "#ffffff", false);
+		const wideBoxItem = [boxMesh, readPlacement(0, 3, -0.5, 30, 6, 1), {}];
+		const textureList = [];
+		// 두 칸 텍스처. (바닥의 v 는 월드 x 의 반대쪽으로 자라 첫 칸이 화면 오른쪽이다)
+		const createTexture = (left, right) => {
+			const texture = gl.createTexture();
+			gl.bindTexture(gl.TEXTURE_2D, texture);
+			gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([...right, 255, ...left, 255]));
+			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+			gl.bindTexture(gl.TEXTURE_2D, null);
+			textureList.push(texture);
+			return texture;
+		};
+		const postProcess = createPostProcess();
+		const drawFloor = (materialOptions, settings = MIRROR, floorOptions = {}, reflectedItem = boxItem, target = postProcess) => {
+			target.setScreenReflection(settings);
+			return drawFrame(target, [[whiteMesh, floorMatrix, { ...floorOptions, material: new LitMaterial(materialOptions) }], reflectedItem]);
+		};
+		const readLargestDifference = (first, second, left = 0, right = SIZE) => {
+			let largest = 0;
+			for (let y = 0; y < SIZE; ++y) {
+				for (let index = (y * SIZE + left) * 4; index < (y * SIZE + right) * 4; ++index) {
+					largest = Math.max(largest, Math.abs(first[index] - second[index]));
+				}
+			}
+			return largest;
+		};
+		const OFF = { ...MIRROR, isEnabled: false };
+		// 고른 텍스처. (텍스처의 G 와 B 를 곱한 값이 팩터와 같은 재질끼리, 거칠기는 7 비트로 담아 흐림이 조금 다르다)
+		for (const [name, factorOptions, textureOptions] of [
+			["금속과 거칠기", { metallicFactor: 1, roughnessFactor: 0.4 }, { metallicFactor: 1, roughnessFactor: 0.8, metallicRoughnessTexture: createTexture([0, 128, 255], [0, 128, 255]) }],
+			["비금속", { metallicFactor: 0, roughnessFactor: 0.1 }, { metallicFactor: 1, roughnessFactor: 0.1, metallicRoughnessTexture: createTexture([0, 255, 0], [0, 255, 0]) }],
+		]) {
+			const difference = readLargestDifference(drawFloor(textureOptions, MIRROR, {}, wideBoxItem), drawFloor(factorOptions, MIRROR, {}, wideBoxItem));
+			measureList.push("고른 텍스처 " + name + " 와 팩터의 가장 큰 차: " + difference);
+			check(difference <= 3, "고른 " + name + " 텍스처는 같은 값의 팩터와 같음 (가장 큰 차 " + difference + ")");
+		}
+		// 거칠기가 반씩 다른 거울. (왼쪽은 매끈, 오른쪽은 거칠기 1 이라 비추지 않는다, 회색 하늘을 비추고 있어 몸이 알파에 적은 몫이 남으면 어긋난다)
+		const face = document.createElement("canvas");
+		face.width = 4;
+		face.height = 4;
+		const context = face.getContext("2d");
+		context.fillStyle = "rgb(120, 120, 120)";
+		context.fillRect(0, 0, 4, 4);
+		const environmentMap = EnvironmentMap.createFromCubeImages(gl, [face, face, face, face, face, face], { resolution: 32 });
+		const lightEnvironment = renderer.getLightSet().getLightEnvironment();
+		const roughnessTexture = createTexture([0, 0, 255], [0, 255, 255]);
+		const roughOptions = { metallicFactor: 1, roughnessFactor: 1, metallicRoughnessTexture: roughnessTexture };
+		for (const isEnvironmentLit of [false, true]) {
+			lightEnvironment.setEnvironmentMap(isEnvironmentLit ? environmentMap : null);
+			for (const [resolutionScale, sampleCount] of [[1, 0], [0.5, 0], [1, 4]]) {
+				const target = sampleCount === 0 ? postProcess : createPostProcess({ sampleCount: sampleCount });
+				const settings = { ...MIRROR, resolutionScale: resolutionScale };
+				const pixels = drawFloor(roughOptions, settings, {}, boxItem, target);
+				const smoothPixels = drawFloor({ metallicFactor: 1, roughnessFactor: 0 }, settings, {}, boxItem, target);
+				const offPixels = drawFloor(roughOptions, OFF, {}, boxItem, target);
+				const leftDifference = readLargestDifference(pixels, smoothPixels, 0, 63);
+				const rightDifference = readLargestDifference(pixels, offPixels, 65, SIZE);
+				check(leftDifference <= 2 && rightDifference <= 1 && isNear(readPixel(pixels, 56, 12), BOX, 2), "거칠기 텍스처: 매끈한 쪽은 거울이고 거친 쪽은 켜지 않은 화면과 같음 (하늘 " + isEnvironmentLit + ", 배율 " + resolutionScale + ", 표본 " + sampleCount + ", 차 " + leftDifference + ", " + rightDifference + ")");
+				if (target !== postProcess) {
+					target.destroy();
+				}
+			}
+		}
+		// 금속이 반씩 다른 바닥. (왼쪽 금속, 오른쪽 비금속, 회색 하늘 위에서 비친 자리에는 하늘이 남지 않는다, 알파 출력의 덮기 길에서도 금속은 다 바뀐다)
+		const metalTexture = createTexture([0, 0, 255], [0, 0, 0]);
+		const metalOptions = { metallicFactor: 1, roughnessFactor: 0, metallicRoughnessTexture: metalTexture };
+		const readReflected = (reflectance, y) => {
+			const distance = -1 / (((y + 0.5) / 64 - 1) * 0.5);
+			const fresnel = Math.pow(1 - 1 / Math.sqrt(1 + distance * distance), 5);
+			return BOX.map((value, channel) => value * (reflectance[channel] + (1 - reflectance[channel]) * fresnel));
+		};
+		for (const y of [12, 28]) {
+			const pixels = drawFloor({ ...metalOptions, baseColorFactor: [0.5, 0.25, 0.1] });
+			const metalPixel = readPixel(pixels, 56, y);
+			const dielectricPixel = readPixel(pixels, 72, y);
+			const lightless = drawFloor({ ...metalOptions, baseColorFactor: [0, 0, 0] });
+			check(isNear(metalPixel, readReflected([0.5, 0.25, 0.1], y), 2) && isNear(readPixel(lightless, 72, y), readReflected([0.04, 0.04, 0.04], y), 3), "금속 텍스처: 금속은 바탕색, 비금속은 0.04 로 비춤 (줄 " + y + ", " + metalPixel.slice(0, 3) + ", " + dielectricPixel.slice(0, 3) + ")");
+		}
+		postProcess.setAlphaOutput(true);
+		const alphaPixels = drawFloor(metalOptions);
+		check(isNear(readPixel(alphaPixels, 56, 12), [...BOX, 255], 2) && readPixel(alphaPixels, 72, 12)[3] === 255 && readPixel(alphaPixels, 72, 12)[0] > 20 && readPixel(alphaPixels, 72, 12)[0] < 160, "금속 텍스처의 알파 출력 (" + readPixel(alphaPixels, 56, 12) + ", " + readPixel(alphaPixels, 72, 12) + ")");
+		postProcess.setAlphaOutput(false);
+		lightEnvironment.setEnvironmentMap(null);
+		// 금속의 바탕색 텍스처. (감마로 담은 색을 풀어 곱한다)
+		const tintPixels = drawFloor({ metallicFactor: 1, roughnessFactor: 0, baseColorTexture: createTexture([255, 128, 64], [64, 255, 128]) });
+		const readLinear = (value) => Math.pow(value / 255, 2.2);
+		check(isNear(readPixel(tintPixels, 56, 12), readReflected([1, readLinear(128), readLinear(64)], 12), 2) && isNear(readPixel(tintPixels, 72, 12), readReflected([readLinear(64), 1, readLinear(128)], 12), 2), "바탕색 텍스처: 금속은 그 색으로 비춤 (" + readPixel(tintPixels, 56, 12) + ", " + readPixel(tintPixels, 72, 12) + ")");
+		// 세기를 준 그리기. (세기는 그대로이고 비친 그림의 흐림만 거칠기 텍스처를 따른다, 비친 상자의 두 옆 모서리에서 옮겨 가는 화소 수)
+		const givenPixels = drawFloor({ metallicFactor: 0, roughnessFactor: 0.3, metallicRoughnessTexture: roughnessTexture }, MIRROR, { screenReflection: 0.5 }, [boxMesh, readPlacement(0, 1, -0.5, 1, 2, 1), {}]);
+		const readEdgeWidth = (left, right) => {
+			const maximumRed = readPixel(givenPixels, 60, 4)[0];
+			return Array.from({ length: right - left }, (unused, index) => readPixel(givenPixels, left + index, 4)[0]).filter((value) => value > maximumRed * 0.1 && value < maximumRed * 0.9).length;
+		};
+		const edgeWidthList = [readEdgeWidth(0, 60), readEdgeWidth(68, SIZE)];
+		measureList.push("세기를 준 그리기의 모서리 (매끈한 쪽, 거친 쪽): " + edgeWidthList);
+		check(edgeWidthList[0] <= 1 && edgeWidthList[1] >= 4 && isNear(readPixel(givenPixels, 60, 4), mixColor([0, 0, 0], BOX, 0.5), 2), "세기를 준 그리기는 흐림만 거칠기 텍스처를 따름 (" + edgeWidthList + ", " + readPixel(givenPixels, 60, 4) + ")");
+		// 같은 모형의 두 바닥이 재질마다 제 텍스처를 읽는지. (자동 인스턴싱의 묶음이 재질로 갈린다) 반사하지 않는 것과 텍스처가 없는 거울도 같이 그린다.
+		const smoothMaterial = new LitMaterial({ metallicFactor: 1, roughnessFactor: 1, metallicRoughnessTexture: createTexture([0, 0, 255], [0, 0, 255]) });
+		const darkMaterial = new LitMaterial({ metallicFactor: 1, roughnessFactor: 1, metallicRoughnessTexture: createTexture([0, 255, 255], [0, 255, 255]) });
+		const mirrorMaterial = new LitMaterial({ metallicFactor: 1, roughnessFactor: 0 });
+		postProcess.setScreenReflection(MIRROR);
+		const quarterMatrix = (x) => readPlacement(x, -0.5, 0, 0.25, 1, 40);
+		const batchPixels = drawFrame(postProcess, [[whiteMesh, quarterMatrix(-0.125), { material: smoothMaterial }], [whiteMesh, quarterMatrix(0.125), { material: darkMaterial }], [whiteMesh, quarterMatrix(-0.375), { material: mirrorMaterial }], boxItem]);
+		const batchReds = [52, 60, 68].map((x) => readPixel(batchPixels, x, 4)[0]);
+		check(batchReds[0] > 195 && batchReds[1] > 195 && batchReds[2] < 3, "같은 모형도 재질마다 제 텍스처를 따름 (" + batchReds + ")");
+		// 재질 판은 텍스처를 따르는 프레임에만 그린다. 다시 텍스처 없는 장면으로 돌아오면 처음과 같다.
+		const plainPostProcess = createPostProcess();
+		const plainOptions = { metallicFactor: 1, roughnessFactor: 0.2 };
+		const readTarget = () => plainPostProcess.getAmbientOcclusionPrepass().getLineTarget();
+		const plainPixels = drawFloor(plainOptions, MIRROR, {}, boxItem, plainPostProcess);
+		const isPlainFree = readTarget().materialTexture === null && !readTarget().isMaterialDrawn;
+		drawFloor(roughOptions, MIRROR, {}, boxItem, plainPostProcess);
+		const isTexturedDrawn = readTarget().materialTexture !== null && readTarget().isMaterialDrawn;
+		const returnedPixels = drawFloor(plainOptions, MIRROR, {}, boxItem, plainPostProcess);
+		check(isPlainFree && isTexturedDrawn && !readTarget().isMaterialDrawn && isSamePixels(plainPixels, returnedPixels), "재질 판은 텍스처를 따르는 프레임에만 그리고, 없는 장면은 그대로");
+		plainPostProcess.destroy();
+		// 미리 짓기. (텍스처를 따르는 갈래까지 지으면 첫 프레임에 새로 짓는 프로그램이 없다)
+		const prewarmedPostProcess = createPostProcess();
+		prewarmedPostProcess.setScreenReflection({ isEnabled: true });
+		const prewarmQueue = new DrawQueue3D();
+		prewarmQueue.setPostProcess(prewarmedPostProcess);
+		prewarmQueue.addMesh(whiteMesh, floorMatrix, { material: new LitMaterial(roughOptions) });
+		prewarmQueue.addMesh(boxMesh, boxItem[1], {});
+		await prewarmedPostProcess.prewarm({ isAmbientOcclusionPrepassDrawn: true, isScreenReflectionTextured: true }).wait();
+		await renderer.prewarmDrawQueue(prewarmQueue).wait();
+		let programCount = 0;
+		const originalCreateProgram = gl.createProgram;
+		gl.createProgram = (...argumentList) => {
+			programCount += 1;
+			return originalCreateProgram.apply(gl, argumentList);
+		};
+		renderer.setHdrOutput(false);
+		prewarmedPostProcess.begin([0, 0, 0]);
+		prewarmQueue.draw(renderer, camera);
+		prewarmedPostProcess.end(output.getFramebuffer(), [0, 0, SIZE, SIZE]);
+		delete gl.createProgram;
+		check(programCount === 0, "텍스처를 따르는 갈래도 미리 지음 (새로 지은 것 " + programCount + ")");
+		prewarmedPostProcess.destroy();
+		environmentMap.destroy();
+		textureList.forEach((texture) => gl.deleteTexture(texture));
 		postProcess.destroy();
 	}
 
