@@ -425,7 +425,7 @@ engine.run(new Scene());
 ```
 
 - The initial level is medium, and its values give the same screen as before the settings existed. The engine never changes the level on its own by looking at the device.
-- Items cover the render scale, MSAA, FXAA, sun and point light shadows, environment reflection, probes, lightmaps, ambient occlusion, depth rim, screen-space reflection, bloom, texture filtering, backdrop blur, the LOD bias and more. For the values of each level of the 3D items, see "3D Items Set by the Quality Level" in the "3D" chapter. The engine object that does the work follows its item, so the game does not have to carry values over.
+- Items cover the render scale, MSAA, FXAA, sun and point light shadows, environment reflection, probes, lightmaps, ambient occlusion, depth rim, screen-space reflection, bloom, texture filtering, backdrop blur, the LOD bias and more. For the values of each level of the 3D items, see "3D items set by the quality level" in the "3D" chapter. The engine object that does the work follows its item, so the game does not have to carry values over.
 - An object whose own setter was called directly (for example `PostProcessStack.setFxaa`) stops following that item. Call `setQualityFollowing(item, true)` to make it follow again.
 - If the device does not accept the requested MSAA sample count, the engine creates it with the smallest accepted count larger than the requested one, or the largest accepted count if there is none. `readEffectiveValue(item)` returns the value actually in effect.
 - `setLevel` does not clear overridden items. Clear them with `clearValue(item)` or `clearAllValues()`.
