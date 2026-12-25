@@ -393,7 +393,7 @@ Scene3D (scene3d.js) ── 문서(JSON)를 쥐고 엔진 객체를 문서대로
 - 적지 않은 구역은 쓰지 않는다. (postProcess, screenOutline, shadow, fog, 환경의 sky 와 file) 빈 객체를 적으면 엔진의 처음 값으로 켜고, isEnabled false 면 값을 둔 채 끈다.
 - 빈 자리(isSlot)의 `fit` 은 모형의 기본 자세를 size 로 맞춰 바닥 가운데를 물체의 자리에 놓는다. 카메라의 `fit` 은 보는 쪽을 두고 거리와 보는 곳을 물체에 맞춘다. 둘과 그림자의 덮는 자리는 기본 자세와 클립 전체의 경계로 셈해, 돌리는 동안 흔들리지 않고 저장했다 다시 읽어도 같다.
 - glTF 2.0 과 같은 뜻: 좌표축, 쿼터니언, 라디안, 선형 색, 세로 시야각(yfov), 스포트라이트의 안팎 각과 창, Lit 재질의 인자. 다른 것: 이름이 겹치지 않아야 한다(부모와 재질을 이름으로 가리킨다), 카메라와 빛은 노드에 붙지 않는 월드 값이다, 바탕색의 알파는 opacity 다, orthographicHeight 는 ymag 의 두 배다, 빛의 세기는 칸델라가 아니라 엔진의 배다(isEnergyNormalized 면 칸델라와 같은 셈).
-- 엔진 씬 안에서는 `attachToView(ToonView3D)`, 캔버스 하나면 `draw()`. 엔진이 있으면 파일에 적지 않은 품질 항목은 엔진의 품질 단계를 따른다.
+- 엔진 씬 안에서는 `attachToView(ToonView3D)`, 캔버스 하나면 `draw()`. 엔진이 있으면 파일에 적지 않은 품질 항목은 엔진의 품질 단계를 따르고, 적은 것(depthRim, screenReflection 처럼 낮은 단계가 끄는 효과까지)은 단계와 상관없이 그린다.
 - 도구: tools/sceneviewer (씬 뷰어, 기본 씬 셋). 예제: examples/scene3d.
 
 ---

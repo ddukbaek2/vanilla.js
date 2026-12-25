@@ -506,6 +506,37 @@ try {
 	});
 	check(motionFit.survey.width > motionFit.rest.width * 1.2, "고개를 돌리는 클립의 경계가 기본 자세보다 넓다", JSON.stringify(motionFit));
 	check(motionFit.survey.left > -0.01 && motionFit.survey.right < 60.01, "세로 화면에서 클립의 경계가 화면 안에 든다", JSON.stringify(motionFit));
+
+	// 파일에 적은 효과는 낮은 품질 단계가 끄지 않고, 밝은 자리(litArea)는 씬 깊이를 두고 그린다.
+	const stated = await runInPage(async () => {
+		const { vanilla, createScene, drawScene, countDifferences } = window.helpers;
+		const { QualityItem, SceneSection3D } = vanilla;
+		const createData = (postProcess) => ({
+			kind: "scene3d", version: 1, cameras: [{ name: "main", eyePosition: [0, 1.2, 4], targetPosition: [0, 0.4, 0] }], postProcess: { depthBits: 24, brightness: 0.3, ...postProcess },
+			objects: [{ name: "floor", mesh: { type: "plane", width: 8, depth: 8 } }, { name: "box", mesh: { type: "box" }, position: [0, 0.5, 0] }],
+		});
+		const readFollowing = (scene) => [QualityItem.depthRim, QualityItem.screenSpaceReflection].map((item) => scene.getPostProcess().isQualityFollowing(item)).join(",");
+		const scene = await createScene(createData({}));
+		const plainPixels = drawScene(scene);
+		const plainFollowing = readFollowing(scene);
+		await scene.setSettings(SceneSection3D.postProcess, { depthRim: { isEnabled: true }, screenReflection: { isEnabled: true } });
+		drawScene(scene);
+		const statedFollowing = readFollowing(scene);
+		await scene.setSettings(SceneSection3D.postProcess, { depthRim: null, screenReflection: null });
+		const clearedDifference = countDifferences(plainPixels, drawScene(scene));
+		const clearedFollowing = readFollowing(scene);
+		const litArea = { center: [0, 0, 0], innerRadius: 0.5, outerRadius: 1.2 };
+		await scene.setSettings(SceneSection3D.postProcess, { litArea: litArea });
+		const changedPixels = drawScene(scene);
+		const litScene = await createScene(createData({ litArea: litArea }));
+		const litPixels = drawScene(litScene);
+		litScene.destroy();
+		scene.destroy();
+		return { plainFollowing: plainFollowing, statedFollowing: statedFollowing, clearedFollowing: clearedFollowing, clearedDifference: clearedDifference, litDifference: countDifferences(plainPixels, litPixels), changedDifference: countDifferences(changedPixels, litPixels) };
+	});
+	check(stated.plainFollowing === "true,true" && stated.statedFollowing === "false,false" && stated.clearedFollowing === "true,true", "적은 효과만 품질 단계를 따르지 않는다", JSON.stringify(stated));
+	check(stated.clearedDifference === 0, "적었던 효과를 지우면 처음 화면", JSON.stringify(stated));
+	check(stated.litDifference > 1000 && stated.changedDifference === 0, "밝은 자리가 화면에 걸리고, 뒤에 더해도 같은 화면", JSON.stringify(stated));
 	check(edited.emptyMemory !== edited.foxMemory, "모형은 GPU 메모리를 쓴다");
 	check(edited.smallStepCount < 150, `단위가 다른 모형의 화면: 8 넘게 다른 값 ${edited.smallStepCount} 개 (가장 큰 차이 ${edited.largestSmallStep})`);
 	check(edited.sameNameDifference > 1000, "같은 이름의 다른 파일로 갈아 끼운다: 다른 화소 " + edited.sameNameDifference);

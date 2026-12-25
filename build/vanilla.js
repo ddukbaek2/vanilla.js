@@ -84468,7 +84468,7 @@ function applyShadeSettings(lightResponse, settings) {
 }
 __name(applyShadeSettings, "applyShadeSettings");
 function createPostProcess(webGL2RenderingContext, width, height, settings, colorSpace) {
-  return new PostProcessStack(webGL2RenderingContext, width, height, { sampleCount: readValue(settings, "sampleCount", 0), useFloatColor: readValue(settings, "useFloatColor", true), depthBits: readValue(settings, "depthBits", 16), useStencil: readValue(settings, "useStencil", false), colorSpace });
+  return new PostProcessStack(webGL2RenderingContext, width, height, { sampleCount: readValue(settings, "sampleCount", 0), useFloatColor: readValue(settings, "useFloatColor", true), depthBits: readValue(settings, "depthBits", 16), useDepthTexture: isGiven(settings.litArea), useStencil: readValue(settings, "useStencil", false), colorSpace });
 }
 __name(createPostProcess, "createPostProcess");
 function applyPostProcessSettings(postProcess, settings, colorLookup) {
@@ -84517,12 +84517,14 @@ function applyPostProcessSettings(postProcess, settings, colorLookup) {
   }
   if (isGiven(settings.depthRim)) {
     postProcess.setDepthRim(readGivenValues(settings.depthRim));
+    postProcess.setQualityFollowing(QualityItem.depthRim, false);
   }
   if (isGiven(settings.subsurfaceScattering)) {
     postProcess.setSubsurfaceScattering(readGivenValues(settings.subsurfaceScattering));
   }
   if (isGiven(settings.screenReflection)) {
     postProcess.setScreenReflection(readGivenValues(settings.screenReflection));
+    postProcess.setQualityFollowing(QualityItem.screenSpaceReflection, false);
   }
 }
 __name(applyPostProcessSettings, "applyPostProcessSettings");
@@ -86407,7 +86409,7 @@ var Scene3D = class _Scene3D extends Object2 {
       return;
     }
     const appliedSettings = this.#appliedPostProcess;
-    if (appliedSettings !== null && appliedSettings !== settings && (hasRemovedSetting(appliedSettings, settings) || ["useFloatColor", "depthBits", "useStencil"].some((name) => appliedSettings[name] !== settings[name]))) {
+    if (appliedSettings !== null && appliedSettings !== settings && (hasRemovedSetting(appliedSettings, settings) || ["useFloatColor", "depthBits", "useStencil"].some((name) => appliedSettings[name] !== settings[name]) || isGiven(appliedSettings.litArea) !== isGiven(settings.litArea))) {
       this.#deletePostProcess();
     }
     if (this.#postProcess === null) {
