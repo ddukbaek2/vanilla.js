@@ -1,0 +1,760 @@
+//==============================================================================
+// 포함 모듈 목록.
+//==============================================================================
+const System = globalThis;
+
+
+//==============================================================================
+// 3D 씬 파일의 꼴. (.scene3d.json, GL 없이 글을 읽고 살피고 쓴다, 러스트 판 src/graphics3d/scene3ddocument.rs 와 같은 표)
+// - 맨 위에 kind 와 version 이 있는 JSON 이다. 칸 이름은 엔진 세터의 이름에서 set 을 뗀 것이고, 인자가 여럿인 세터는 객체 하나로 묶는다. (setBloom → bloom { isEnabled, strength, ... })
+// - 적지 않은 칸은 엔진의 처음 값이다. null 은 적지 않은 것과 같다.
+// - 아래 표가 아는 칸의 이름과 꼴이다. 아는 칸의 꼴이 틀리면 자리(objects[2].position)를 적어 던진다. 모르는 칸은 살피지 않고 읽은 차례 그대로 들고 있다가 저장할 때 그대로 쓴다.
+//   (칸이 늘어난 새 파일을 옛 도구로 고쳐도 새 칸이 사라지지 않게, 유니티의 직렬화와 glTF 의 extras 가 모르는 값을 지키는 것과 같은 뜻)
+// - 파일 경로는 씬 파일이 든 폴더에서의 자리다. 마디는 / 로 나누고 퍼센트 표기를 쓰지 않는다. (공백과 한글을 그대로 적는다)
+//==============================================================================
+
+
+//==============================================================================
+// 전역 상수 목록.
+//==============================================================================
+export const SCENE3D_KIND = "scene3d";
+export const SCENE3D_VERSION = 1;
+
+/**
+ * 씬 설정의 구역. (Scene3D.getSettings 와 setSettings 가 받는 이름, 씬 파일의 맨 위 칸 이름과 같다)
+ * @example <caption>해를 낮추고 안개를 켜기</caption>
+ * import { Scene3D, SceneSection3D } from "./vanilla.js";
+ * const scene = new Scene3D(document.createElement("canvas").getContext("webgl2"));
+ * scene.setSettings(SceneSection3D.light, { sunDirection: [-0.8, -0.3, -0.5] });
+ * scene.setSettings(SceneSection3D.fog, { color: [0.6, 0.7, 0.8], startDistance: 10, endDistance: 60 });
+ * if (scene.getSettings(SceneSection3D.fog).endDistance !== 60) {
+ * 	throw new Error("the fog is not stored");
+ * }
+ * scene.destroy();
+ */
+export const SceneSection3D = System.Object.freeze({
+	light: "light", // 장면 빛. (LightEnvironment)
+	environment: "environment", // 환경과 배경. (EnvironmentMap, ProceduralSky)
+	fog: "fog", // 거리 안개.
+	shadow: "shadow", // 해 그림자와 점광 그림자. (ShadowMap, ShadowAtlas)
+	toon: "toon", // 툰의 빛 반응. (ToonLightResponse, 툰 렌더러의 바깥선 색)
+	postProcess: "postProcess", // 후처리. (PostProcessStack)
+	screenOutline: "screenOutline", // 화면 바깥선. (ScreenOutline)
+	hairShadow: "hairShadow", // 앞머리 그림자. (DrawQueue3D.setHairShadow)
+	lightmap: "lightmap", // 구운 폴더의 lightmap.json 경로. (LightmapBake)
+	lightProbes: "lightProbes", // 라이트 프로브 자료의 경로. (LightProbeGroup)
+	reflectionProbes: "reflectionProbes", // 반사 프로브 목록. (ReflectionProbeGroup)
+});
+
+// 고르는 글의 목록. (엔진의 열거 값과 같은 글)
+const COLOR_SPACE_LIST = ["gamma", "linear"];
+const BAKE_MODE_LIST = ["realtime", "mixed", "baked"];
+const COMPARE_FUNCTION_LIST = ["never", "less", "equal", "lessEqual", "greater", "notEqual", "greaterEqual", "always"];
+const STENCIL_OPERATION_LIST = ["keep", "zero", "replace", "increment", "decrement", "invert", "incrementWrap", "decrementWrap"];
+const CULL_MODE_LIST = ["back", "front", "off"];
+const BLEND_MODE_LIST = ["alpha", "premultiplied", "additive"];
+
+// 카메라. (Camera3D, 각은 라디안이고 fieldOfView 는 세로 시야각이다)
+const CAMERA_TABLE = {
+	name: "string", isOrthographic: "boolean", fieldOfView: "number", orthographicHeight: "number", nearDistance: "number", farDistance: "number",
+	eyePosition: "vector3", targetPosition: "vector3", upDirection: "vector3",
+	fit: { table: { object: "string", margin: "number" } },
+};
+
+// 장면 빛. (LightEnvironment 의 해, 채움 빛, 바탕빛, 점광과 스포트라이트)
+const POINT_LIGHT_TABLE = {
+	position: "vector3", color: "vector3", intensity: "number", range: "number", decay: "number", rangeExponent: "number", wrap: "number",
+	direction: "vector3", innerConeAngle: "number", outerConeAngle: "number", bakeMode: { choice: BAKE_MODE_LIST }, castsShadow: "boolean", shadowNear: "number",
+};
+const LIGHT_TABLE = {
+	sunDirection: "vector3", sunColor: "vector3", skyColor: "vector3", groundColor: "vector3", fillDirection: "vector3", fillColor: "vector3",
+	pointLights: { list: { table: POINT_LIGHT_TABLE } }, pointLightLimit: "number", isEnergyNormalized: "boolean",
+	sunBakeMode: { choice: BAKE_MODE_LIST }, fillBakeMode: { choice: BAKE_MODE_LIST }, isLightmapDirectional: "boolean", isLightmapBicubic: "boolean",
+};
+
+// 환경과 배경.
+const SKY_TABLE = {
+	sunDirection: "vector3", zenithColor: "vector3", horizonColor: "vector3", groundColor: "vector3", sunsetColor: "vector3",
+	sun: { table: { color: "vector3", radius: "number", brightness: "number", glowStrength: "number" } },
+};
+const ENVIRONMENT_TABLE = {
+	file: "file", faceFiles: { list: "file" }, sky: { table: SKY_TABLE }, reflectionResolution: "number", rotation: "number", exposure: "number", reflectionIntensity: "number",
+	indirectMode: { choice: ["hemisphere", "sphericalHarmonics"] }, isReflectionEnabled: "boolean", isSkyVisible: "boolean", skyBlur: "number",
+	backgroundColor: "vector3", backgroundAlpha: "number", isReflectionProbeBlending: "boolean", isReflectionProbeBoxProjection: "boolean", reflectionProbeResolution: "number",
+};
+
+const FOG_TABLE = { isEnabled: "boolean", color: "vector3", startDistance: "number", endDistance: "number" };
+
+// 그림자.
+const SHADOW_TABLE = {
+	isEnabled: "boolean", resolution: "number", characterResolution: "number", filter: { choice: ["hard", "pcf3x3", "pcss16", "pcss32"] }, strength: "number", depthBias: "number", normalBias: "number", lightAngularRadius: "number",
+	focusPosition: "vector3", extent: "number", nearDistance: "number", farDistance: "number", margin: "number", focusStep: "number",
+	updateMode: { choice: ["everyFrame", "onChange", "interval"] }, updateInterval: "number",
+	atlas: { table: { resolution: "number", tileResolution: "number", strength: "number" } },
+};
+
+// 툰의 빛 반응.
+const LIGHT_COLOR_USAGE_TABLE = { base: "amount", shade: "amount", highlight: "amount", rim: "amount", shadeRim: "amount", matcap: "amount", angelRing: "amount", outline: "amount" };
+const TOON_TABLE = {
+	shade: { table: { step: "number", feather: "number", color: "vector3", secondStep: "number", secondFeather: "number", secondColor: "vector3", isHalfLambert: "boolean" } },
+	bandCount: "number",
+	bandRamp: { table: { thresholds: "numbers", values: "numbers", isHalfLambert: "boolean" } },
+	shadeRamp: { table: { positions: "numbers", colors: { list: "vector3" }, feathers: "numbers", isHalfLambert: "boolean" } },
+	rampTexture: { table: { file: "file", isHalfLambert: "boolean", rowCount: "number", hasSpecularRows: "boolean", isFiltered: "boolean" } },
+	specular: { table: { strength: "number", exponent: "number", feather: "number", color: "vector3" } },
+	specularRamp: { table: { positions: "numbers", colors: { list: "vector3" }, feathers: "numbers" } },
+	rimLight: { table: { color: "vector3", power: "number", feather: "number", lightMask: "number" } },
+	shadeRimLight: { table: { color: "vector3", power: "number" } },
+	rimShade: { table: { color: "vector3", strength: "number", border: "number", feather: "number", fresnelPower: "number", normalStrength: "number" } },
+	backlight: { table: { color: "vector3", border: "number", feather: "number", directivity: "number", viewInfluence: "number", receivesShadow: "boolean", isBackfaceDisabled: "boolean" } },
+	lightColorUsage: { table: LIGHT_COLOR_USAGE_TABLE }, isLightIntensityLimited: "boolean",
+	isEnvironmentDiffuse: "boolean", isLightProbeDiffuse: "boolean", isLightmapDiffuse: "boolean",
+	outlineColor: "vector4", outlineDistanceScale: { table: { referenceDistance: "number", minimumScale: "number", maximumScale: "number" } }, outlineFadeDistance: { table: { nearDistance: "number", farDistance: "number" } },
+};
+
+// 후처리. (PostProcessStack 의 생성 옵션과 세터)
+const POST_PROCESS_TABLE = {
+	isEnabled: "boolean", sampleCount: "number", useFloatColor: "boolean", depthBits: "number", useStencil: "boolean", resolutionScale: "number", isMultisampleDiscardedAfterResolve: "boolean",
+	exposure: "number", toneMapping: { choice: ["aces", "neutral", "hable", "reinhard", "linear"] }, whitePoint: "number",
+	bloom: { table: { isEnabled: "boolean", strength: "number", thresholdStart: "number", thresholdEnd: "number", isFloatColor: "boolean", levelCount: "number", threshold: "number", knee: "number", resolutionScale: "number", maximumIterationCount: "number" } },
+	glare: { table: { isEnabled: "boolean", streakCount: "number", passCount: "number", attenuation: "number", strength: "number", rotation: "number" } },
+	brightness: "number", litArea: { table: { center: "vector3", innerRadius: "number", outerRadius: "number" } },
+	colorGrade: { table: { saturation: "number", contrast: "number", toneColor: "vector3", toneAmount: "number", hazeColor: "vector3", hazeAmount: "number" } },
+	vignetteStrength: "number", colorLookup: { table: { file: "file", strength: "number", isBottomUp: "boolean" } }, fxaa: { table: { isEnabled: "boolean", sharpenStrength: "number" } },
+	ambientOcclusion: { table: { isEnabled: "boolean", intensity: "number", radius: "number", resolutionScale: "number", directLightingStrength: "number", method: { choice: ["standard", "light"] }, color: "vector3", isMultiBounce: "boolean" } },
+	capsuleOcclusion: { table: { capsules: { list: { table: { start: "vector3", end: "vector3", radius: "number" } } }, strength: "number", maximumDistance: "number" } },
+	depthRim: { table: { isEnabled: "boolean", width: "number", threshold: "number", color: "vector3", strength: "number", lightDirectionAmount: "number", lightDirection: "vector3" } },
+	subsurfaceScattering: { table: { isEnabled: "boolean", scatterWidth: "number", falloffColor: "vector3", strengthColor: "vector3" } },
+	screenReflection: { table: { isEnabled: "boolean", resolutionScale: "number", maximumSteps: "number", thickness: "number", maximumDistance: "number", quantizeSteps: "number", edgeFade: "number", maximumRoughness: "number" } },
+};
+
+const SCREEN_OUTLINE_TABLE = {
+	isEnabled: "boolean", color: "vector4", lineColors: { list: { table: { lineId: "number", color: "vector4" } } }, width: "number", unit: { choice: ["pixel", "world"] },
+	crease: { table: { angle: "number", width: "number", opacity: "number" } }, focusDistance: "number", depthThreshold: "number", depthMargin: "number", resolutionScale: "number",
+};
+const HAIR_SHADOW_TABLE = {
+	offset: "number", color: "vector3", strength: "number", softness: "number", resolutionScale: "number", lightDirection: "vector3", path: { choice: ["mesh", "screenSpace"] },
+};
+
+// 반사 프로브. (ReflectionProbe 의 값, faceFiles 를 주면 찍지 않고 그 그림으로 채운다)
+const REFLECTION_PROBE_TABLE = {
+	name: "string", position: "vector3", minimum: "vector3", maximum: "vector3", blendDistance: "number", priority: "number", intensity: "number", isBoxProjected: "boolean",
+	projectionMinimum: "vector3", projectionMaximum: "vector3", nearDistance: "number", farDistance: "number", refresh: { choice: ["once", "manual", "continuous"] }, faceFiles: { list: "file" },
+};
+
+// 재질 상태. (MaterialBase, 모든 재질)
+const STENCIL_TABLE = {
+	reference: "number", compare: { choice: COMPARE_FUNCTION_LIST }, passOperation: { choice: STENCIL_OPERATION_LIST }, failOperation: { choice: STENCIL_OPERATION_LIST }, depthFailOperation: { choice: STENCIL_OPERATION_LIST },
+	readMask: "number", writeMask: "number",
+};
+export const MATERIAL_STATE_TABLE = {
+	renderQueue: "number", blendMode: { choice: BLEND_MODE_LIST }, cullMode: { choice: CULL_MODE_LIST }, depthTest: "boolean", depthWrite: "boolean", depthCompare: { choice: COMPARE_FUNCTION_LIST }, stencilState: { table: STENCIL_TABLE },
+	alphaCutoff: "number", castsShadow: "boolean", receivesShadow: "boolean", receivesIndirect: { choice: ["auto", "hemisphere", "environment", "probe", "lightmap"] }, receivesFog: "boolean",
+};
+
+// 재질의 값. (LitMaterial, SkinMaterial, UnlitMaterial)
+const LIT_MATERIAL_TABLE = {
+	baseColorFactor: "vector3", opacity: "number", metallicFactor: "number", roughnessFactor: "number", emissiveFactor: "vector3", normalScale: "number", shadowExtinction: "number",
+	baseColorTexture: "texture", normalTexture: "texture", metallicRoughnessTexture: "texture", occlusionTexture: "texture", emissiveTexture: "texture", specularTexture: "texture", opacityTexture: "texture",
+};
+const SKIN_MATERIAL_TABLE = {
+	...LIT_MATERIAL_TABLE,
+	shading: { choice: ["skin", "eye", "hair", "occlusion", "fluid", "facialHair"] }, detailTexture: "texture", detailStrength: "number", detailTexelSize: "number", cavityStrength: "number", roughnessRange: "vector2",
+	specularStrength: "number", sheenStrength: "number", subsurfaceAmount: "number", microTexture: "texture", microTiling: "number", microStrength: "number", irisColorTexture: "texture", irisNormalTexture: "texture",
+	hairTangentTexture: "texture", hairSwayAmplitude: "number", hairSwayFrequency: "number",
+};
+const UNLIT_MATERIAL_TABLE = { baseColorFactor: "vector3", opacity: "number", emissiveFactor: "vector3", baseColorTexture: "texture" };
+
+// 그리기 꼴의 자주 쓰는 칸. (ToonRenderer.drawMesh 와 DrawQueue3D.addMesh 의 꼴, 물체의 drawOptions)
+export const COMMON_DRAW_OPTION_TABLE = {
+	castsShadow: "boolean", receivesShadow: "boolean", castsCharacterShadow: "boolean", receivesCharacterShadow: "boolean", shadowExtinction: "number",
+	tintColor: "vector4", tintAmount: "number", alpha: "number", alphaCutoff: "number", isAlphaIgnored: "boolean", blendMode: { choice: BLEND_MODE_LIST }, cullMode: { choice: CULL_MODE_LIST }, renderQueue: "number",
+	depthWrite: "boolean", depthCompare: { choice: COMPARE_FUNCTION_LIST }, stencilState: { table: STENCIL_TABLE }, isDepthPrepassed: "boolean", isCulled: "boolean", isDrawnAfterPostProcess: "boolean",
+	lineId: "number", hasOutline: "boolean", hasScreenOutline: "boolean", hasCreaseLine: "boolean", depthRimStrength: "number", screenReflection: "number", isHairShadowCaster: "boolean", receivesHairShadow: "boolean",
+	uvTransform: "vector4", normalScale: "number", boxProjectionScale: "number", colorScale: "number", glowScale: "number", emissiveColor: "vector3", emissiveIntensity: "number",
+	softEdge: "number", shadeOffset: "number", specularScale: "number", rimScale: "number",
+	dissolveMode: { choice: ["none", "mask", "uv", "position"] }, dissolveAmount: "number", dissolveFeather: "number", dissolveOrigin: "vector3", dissolveDirection: "vector3", dissolveNoiseStrength: "number", dissolveNoiseScale: "number",
+	dissolveEdgeWidth: "number", dissolveColor: "vector3", dissolveEmission: "number",
+	isFakeShadow: "boolean", fakeShadowDirection: "vector3", fakeShadowOffset: "number", fakeShadowColor: "vector3",
+};
+
+// 툰 재질의 값. (툰은 재질의 값을 그리기 꼴로 준다)
+const TOON_MATERIAL_TABLE = {
+	...COMMON_DRAW_OPTION_TABLE,
+	baseColorTexture: "texture", emissiveTexture: "texture", normalTexture: "texture", maskTexture: "texture", controlTexture: "texture",
+	decalTexture: "texture", decalColor: "numbers", decalEmission: "number", decalUvTransform: "vector4",
+	minimumBrightness: "number", maximumBrightness: "number", shadeGradeStrength: "number", shadeColorTexture: "texture", shadeColorBlend: { choice: ["multiply", "replace"] },
+	faceShadowTexture: "texture", faceForward: "vector3", faceRight: "vector3", faceShadowSoftness: "number",
+	hairHighlightStrength: "number", hairHighlightColor: "vector3", hairHighlightExponent: "number", hairHighlightShift: "number", hairHighlightFeather: "number",
+	hairHighlightSecondaryStrength: "number", hairHighlightSecondaryColor: "vector3", hairHighlightSecondaryExponent: "number", hairHighlightSecondaryShift: "number",
+	hairTangentAxis: { choice: ["u", "v"] }, hairShiftTexture: "texture", hairShiftScale: "number", rampRow: "number", rampRowFromControl: "boolean", specularRampOffsetStrength: "number",
+	vertexShadeOffsetChannel: { choice: ["x", "y", "z", "w"] }, vertexShadeOffsetScale: "number", vertexDiffuseChannel: { choice: ["x", "y", "z", "w"] }, vertexDiffuseStrength: "number",
+	sunDirectionOverride: "vector3", sunDirectionSpace: { choice: ["object", "view", "world"] }, sunDirectionBlend: { choice: ["replace", "add"] },
+	matcapTexture: "texture", matcapStrength: "number", matcapBlend: { choice: ["multiply", "add"] }, matcapBlur: "number", matcapUvScale: "number", matcapUvRotation: "number",
+	isMatcapRollStabilized: "boolean", isMatcapMaskInverted: "boolean", matcapNormalTexture: "texture", matcapNormalScale: "number", matcapNormalUvTransform: "vector4",
+	angelRingTexture: "texture", angelRingColor: "vector3", angelRingOffsetU: "number", angelRingOffsetV: "number", isAngelRingAlpha: "boolean",
+	hatchingTexture: "texture", hatchingScale: "number", hatchingStrength: "number", hatchingLevels: "numbers", parallaxScale: "number", parallaxOffset: "number", isParallaxHeightFromControl: "boolean",
+	emissionScroll: "vector2", emissionRotationSpeed: "number", isEmissionPingPong: "boolean", emissionColorShift: "vector3", emissionColorShiftSpeed: "number", emissionViewShift: "vector3", emissionViewShiftAmount: "number",
+	outlineColor: "vector4", outlineWidthScale: "number", outlineOffsetZ: "number", outlineVertexDepthScale: "number", outlineWidthTexture: "texture", outlineColorTexture: "texture",
+	outlineBaseColorBlend: "number", outlineBaseColorMode: { choice: ["multiply", "replace"] }, outlineBaseColorScale: "number",
+};
+
+// 색이 아니라 자료인 텍스처의 칸. (선형 색 공간에서도 풀지 않고 올린다, createTexture 의 isColorData false)
+const DATA_TEXTURE_NAME_SET = new System.Set([
+	"normalTexture", "metallicRoughnessTexture", "occlusionTexture", "opacityTexture", "specularTexture", "detailTexture", "microTexture", "irisNormalTexture", "hairTangentTexture",
+	"maskTexture", "controlTexture", "faceShadowTexture", "hairShiftTexture", "matcapNormalTexture", "hatchingTexture", "outlineWidthTexture",
+]);
+
+export const MATERIAL_TYPE_LIST = System.Object.freeze(["lit", "toon", "unlit", "skin"]);
+export const MATERIAL_TABLE_BY_TYPE = System.Object.freeze({
+	lit: LIT_MATERIAL_TABLE,
+	toon: TOON_MATERIAL_TABLE,
+	unlit: UNLIT_MATERIAL_TABLE,
+	skin: SKIN_MATERIAL_TABLE,
+});
+const MATERIAL_HEAD_TABLE = { name: "string", type: { choice: MATERIAL_TYPE_LIST }, isMaterialFollowed: "boolean" };
+
+// 기본 도형. (만드는 함수의 인자 이름, 적지 않은 칸은 표의 처음 값)
+export const MESH_PARAMETER_TABLE = System.Object.freeze({
+	box: { width: 1, height: 1, depth: 1 },
+	roundedBox: { width: 1, height: 1, depth: 1, segments: 4, radius: 0.1 },
+	sphere: { radius: 0.5, widthSegments: 48, heightSegments: 32 },
+	cylinder: { radiusTop: 0.5, radiusBottom: 0.5, height: 1, radialSegments: 48 },
+	capsule: { radius: 0.25, length: 0.5, capSegments: 12, radialSegments: 32 },
+	torus: { radius: 0.4, tube: 0.1, radialSegments: 20, tubularSegments: 48 },
+	plane: { width: 1, depth: 1 },
+});
+const MESH_TABLE = {
+	type: { choice: System.Object.keys(MESH_PARAMETER_TABLE) }, width: "number", height: "number", depth: "number", radius: "number", segments: "number", widthSegments: "number", heightSegments: "number",
+	radiusTop: "number", radiusBottom: "number", radialSegments: "number", length: "number", capSegments: "number", tube: "number", tubularSegments: "number", outlineWidth: "number",
+};
+
+// 물체.
+const OBJECT_TABLE = {
+	name: "string", parent: "string", position: "vector3", rotation: "vector4", scale: "vector3", isVisible: "boolean", isSlot: "boolean",
+	model: "file", mesh: { table: MESH_TABLE }, fit: { table: { size: "number", axis: { choice: ["largest", "height"] } } },
+	material: "string", drawableMaterials: { list: { table: { drawable: "drawable", material: "string", isVisible: "boolean" } } },
+	animation: { table: { clip: "string", time: "number", timeScale: "number", isPlaying: "boolean" } }, morphWeights: "weights", lightmapName: "string", drawOptions: { table: COMMON_DRAW_OPTION_TABLE },
+};
+
+// 맨 위. (materials 는 type 마다 표가 달라 따로 살핀다)
+const SCENE_TABLE = {
+	kind: "string", version: "number", name: "string", colorSpace: { choice: COLOR_SPACE_LIST }, activeCamera: "string", cameras: { list: { table: CAMERA_TABLE } },
+	light: { table: LIGHT_TABLE }, environment: { table: ENVIRONMENT_TABLE }, fog: { table: FOG_TABLE }, shadow: { table: SHADOW_TABLE }, toon: { table: TOON_TABLE },
+	postProcess: { table: POST_PROCESS_TABLE }, screenOutline: { table: SCREEN_OUTLINE_TABLE }, hairShadow: { table: HAIR_SHADOW_TABLE },
+	lightmap: "file", lightProbes: "file", reflectionProbes: { list: { table: REFLECTION_PROBE_TABLE } },
+	materials: { list: "material" }, objects: { list: { table: OBJECT_TABLE } },
+};
+
+const TEXTURE_TABLE = { file: "file", isMipmapped: "boolean", isRepeated: "boolean", isFiltered: "boolean", anisotropy: "number" };
+const VECTOR_LENGTH_TABLE = { vector2: 2, vector3: 3, vector4: 4 };
+
+
+//==============================================================================
+// 전역 함수 목록.
+//==============================================================================
+//==============================================================================
+// 색이 아니라 자료인 텍스처의 칸인지.
+//==============================================================================
+/**
+ * @param { string } name - 재질 칸의 이름.
+ * @returns { boolean } 자료면 true.
+ */
+export function isDataTextureName(name) {
+	return DATA_TEXTURE_NAME_SET.has(name);
+}
+
+//==============================================================================
+// 유한한 수인지.
+//==============================================================================
+function isNumber(value) {
+	return typeof value === "number" && System.Number.isFinite(value);
+}
+
+//==============================================================================
+// 열쇠와 값의 객체인지. (배열과 null 이 아닌 것)
+//==============================================================================
+function isRecord(value) {
+	return typeof value === "object" && value !== null && !System.Array.isArray(value);
+}
+
+//==============================================================================
+// 틀린 칸 알리기. (자리와 바란 꼴을 적어 던진다)
+//==============================================================================
+function throwInvalid(path, expectation) {
+	throw new System.Error(`Scene3D: ${path} 은(는) ${expectation} 이어야 한다.`);
+}
+
+//==============================================================================
+// 값 하나 살피기. (null 과 undefined 는 적지 않은 것이라 통과한다)
+//==============================================================================
+/**
+ * @param { any } value - 살필 값.
+ * @param { string | object } type - 꼴. (표의 값: 이름이나 { choice }, { table }, { list })
+ * @param { string } path - 알림 글에 쓸 자리.
+ */
+export function checkSceneValue(value, type, path) {
+	if (value === null || value === undefined) {
+		return;
+	}
+	if (typeof type === "object") {
+		if (type.choice !== undefined) {
+			if (!type.choice.includes(value)) {
+				throwInvalid(path, type.choice.map((choice) => `"${choice}"`).join(", ") + " 가운데 하나");
+			}
+			return;
+		}
+		if (type.list !== undefined) {
+			if (!System.Array.isArray(value)) {
+				throwInvalid(path, "배열");
+			}
+			value.forEach((item, index) => checkSceneValue(item, type.list, `${path}[${index}]`));
+			return;
+		}
+		if (!isRecord(value)) {
+			throwInvalid(path, "객체");
+		}
+		checkSceneRecord(value, type.table, path);
+		return;
+	}
+	switch (type) {
+		case "number": {
+			if (!isNumber(value)) {
+				throwInvalid(path, "수");
+			}
+			return;
+		}
+		case "boolean": {
+			if (typeof value !== "boolean") {
+				throwInvalid(path, "true 나 false");
+			}
+			return;
+		}
+		case "string": {
+			if (typeof value !== "string") {
+				throwInvalid(path, "글");
+			}
+			return;
+		}
+		case "file": {
+			if (typeof value !== "string" || value === "") {
+				throwInvalid(path, "씬 파일에서 본 파일 경로");
+			}
+			return;
+		}
+		case "amount": {
+			if (!isNumber(value) && typeof value !== "boolean") {
+				throwInvalid(path, "0 ~ 1 의 수나 true, false");
+			}
+			return;
+		}
+		case "drawable": {
+			if (typeof value !== "string" && !(isNumber(value) && value >= 0 && System.Number.isInteger(value))) {
+				throwInvalid(path, "드로어블의 이름이나 번호");
+			}
+			return;
+		}
+		case "numbers": {
+			if (!System.Array.isArray(value) || !value.every(isNumber)) {
+				throwInvalid(path, "수의 배열");
+			}
+			return;
+		}
+		case "weights": {
+			if (!isRecord(value) || !System.Object.values(value).every(isNumber)) {
+				throwInvalid(path, "이름마다 수인 객체");
+			}
+			return;
+		}
+		case "texture": {
+			if (isRecord(value)) {
+				checkSceneRecord(value, TEXTURE_TABLE, path);
+				if (typeof value.file === "string") {
+					return;
+				}
+			}
+			else if (typeof value === "string" && value !== "") {
+				return;
+			}
+			throwInvalid(path, "그림 파일의 경로나 { file, isRepeated, isMipmapped, isFiltered, anisotropy }");
+			return;
+		}
+		case "material": {
+			checkSceneMaterial(value, path);
+			return;
+		}
+		default: {
+			const length = VECTOR_LENGTH_TABLE[type];
+			if (!System.Array.isArray(value) || value.length !== length || !value.every(isNumber)) {
+				throwInvalid(path, `수 ${length} 개의 배열`);
+			}
+		}
+	}
+}
+
+//==============================================================================
+// 객체의 아는 칸 살피기. (모르는 칸은 지나친다)
+//==============================================================================
+/**
+ * @param { object } record - 살필 객체.
+ * @param { object } table - 칸 이름 → 꼴.
+ * @param { string } path - 알림 글에 쓸 자리.
+ */
+export function checkSceneRecord(record, table, path) {
+	for (const name of System.Object.keys(record)) {
+		if (System.Object.prototype.hasOwnProperty.call(table, name)) {
+			checkSceneValue(record[name], table[name], path === "" ? name : `${path}.${name}`);
+		}
+	}
+}
+
+//==============================================================================
+// 재질 하나 살피기. (type 마다 아는 칸이 다르다)
+//==============================================================================
+/**
+ * @param { any } material - 재질.
+ * @param { string } path - 알림 글에 쓸 자리.
+ */
+export function checkSceneMaterial(material, path) {
+	if (!isRecord(material)) {
+		throwInvalid(path, "객체");
+	}
+	checkSceneRecord(material, MATERIAL_HEAD_TABLE, path);
+	checkSceneRecord(material, MATERIAL_STATE_TABLE, path);
+	checkSceneRecord(material, MATERIAL_TABLE_BY_TYPE[readMaterialType(material)], path);
+}
+
+//==============================================================================
+// 재질의 셰이딩 모형 읽기. (적지 않으면 lit)
+//==============================================================================
+/**
+ * @param { object } material - 재질.
+ * @returns { string } "lit", "toon", "unlit", "skin".
+ */
+export function readMaterialType(material) {
+	return typeof material.type === "string" ? material.type : "lit";
+}
+
+//==============================================================================
+// 물체 하나 살피기.
+//==============================================================================
+/**
+ * @param { object } object - 물체.
+ * @param { string } path - 알림 글에 쓸 자리.
+ */
+export function checkSceneObject(object, path) {
+	checkSceneValue(object, { table: OBJECT_TABLE }, path);
+	if (typeof object.model === "string" && isRecord(object.mesh)) {
+		throw new System.Error(`Scene3D: ${path} 에 model 과 mesh 가 같이 있다. 하나만 적는다.`);
+	}
+}
+
+//==============================================================================
+// 카메라 하나 살피기.
+//==============================================================================
+/**
+ * @param { object } camera - 카메라.
+ * @param { string } path - 알림 글에 쓸 자리.
+ */
+export function checkSceneCamera(camera, path) {
+	checkSceneValue(camera, { table: CAMERA_TABLE }, path);
+}
+
+//==============================================================================
+// 구역 하나 살피기.
+//==============================================================================
+/**
+ * @param { string } section - SceneSection3D.
+ * @param { any } values - 구역의 값.
+ */
+export function checkSceneSection(section, values) {
+	checkSceneValue(values, SCENE_TABLE[section], section);
+	if (section === SceneSection3D.fog && isRecord(values)) {
+		for (const name of ["color", "startDistance", "endDistance"]) {
+			if (values[name] === undefined || values[name] === null) {
+				throw new System.Error(`Scene3D: fog.${name} 이(가) 없다. 안개는 color, startDistance, endDistance 를 모두 적는다.`);
+			}
+		}
+	}
+}
+
+//==============================================================================
+// 이름 있는 목록 살피기. (이름이 비었거나 겹치면 던진다, 부모와 재질과 카메라를 이름으로 가리킨다)
+//==============================================================================
+function checkNames(list, path) {
+	const nameSet = new System.Set();
+	(list !== undefined && list !== null ? list : []).forEach((item, index) => {
+		if (!isRecord(item) || typeof item.name !== "string" || item.name === "") {
+			throw new System.Error(`Scene3D: ${path}[${index}].name 이(가) 없다.`);
+		}
+		if (nameSet.has(item.name)) {
+			throw new System.Error(`Scene3D: ${path} 에 이름 "${item.name}" 이(가) 겹친다.`);
+		}
+		nameSet.add(item.name);
+	});
+	return nameSet;
+}
+
+//==============================================================================
+// 물체의 부모 살피기. (없는 부모, 돌고 도는 부모)
+//==============================================================================
+/**
+ * @param { Array<object> } objects - 물체 목록.
+ */
+export function checkSceneParents(objects) {
+	const objectTable = new System.Map(objects.map((object) => [object.name, object]));
+	for (const object of objects) {
+		const visitedSet = new System.Set([object.name]);
+		let current = object;
+		while (typeof current.parent === "string") {
+			const parent = objectTable.get(current.parent);
+			if (parent === undefined) {
+				throw new System.Error(`Scene3D: 물체 "${current.name}" 의 부모 "${current.parent}" 이(가) 없다.`);
+			}
+			if (visitedSet.has(parent.name)) {
+				throw new System.Error(`Scene3D: 물체 "${object.name}" 의 부모가 돌고 돈다.`);
+			}
+			visitedSet.add(parent.name);
+			current = parent;
+		}
+	}
+}
+
+//==============================================================================
+// 씬 글 읽기. (꼴을 살핀 JSON 을 돌려준다, 모르는 칸은 그대로 든다)
+//==============================================================================
+/**
+ * @param { string } jsonText - .scene3d.json 의 글. (앞의 BOM 은 버린다)
+ * @returns { object } 씬 문서. (글이 JSON 이 아니거나, 3D 씬이 아니거나, 이 엔진보다 새 판이거나, 아는 칸의 꼴이 틀리면 던진다)
+ */
+export function parseSceneText(jsonText) {
+	let data = null;
+	try {
+		data = System.JSON.parse(jsonText.charCodeAt(0) === 0xfeff ? jsonText.slice(1) : jsonText);
+	}
+	catch (error) {
+		throw new System.Error(`Scene3D: 씬 파일이 JSON 이 아니다. (${error.message})`);
+	}
+	if (!isRecord(data) || data.kind !== SCENE3D_KIND) {
+		throw new System.Error(`Scene3D: 3D 씬 파일이 아니다. (맨 위의 kind 가 "${SCENE3D_KIND}" 여야 한다)`);
+	}
+	if (!System.Number.isInteger(data.version) || data.version < 1) {
+		throw new System.Error("Scene3D: version 은 1 이상의 정수여야 한다.");
+	}
+	if (data.version > SCENE3D_VERSION) {
+		throw new System.Error(`Scene3D: 이 엔진이 읽는 씬 파일은 ${SCENE3D_VERSION} 판까지다. (파일은 ${data.version} 판)`);
+	}
+	checkSceneRecord(data, SCENE_TABLE, "");
+	for (const section of System.Object.values(SceneSection3D)) {
+		checkSceneSection(section, data[section]);
+	}
+	const cameraNameSet = checkNames(data.cameras, "cameras");
+	if (typeof data.activeCamera === "string" && !cameraNameSet.has(data.activeCamera)) {
+		throw new System.Error(`Scene3D: activeCamera "${data.activeCamera}" 이(가) cameras 에 없다.`);
+	}
+	const materialNameSet = checkNames(data.materials, "materials");
+	const objects = System.Array.isArray(data.objects) ? data.objects : [];
+	checkNames(objects, "objects");
+	objects.forEach((object, index) => {
+		checkSceneObject(object, `objects[${index}]`);
+		for (const materialName of readObjectMaterialNames(object)) {
+			if (!materialNameSet.has(materialName)) {
+				throw new System.Error(`Scene3D: 물체 "${object.name}" 의 재질 "${materialName}" 이(가) materials 에 없다.`);
+			}
+		}
+	});
+	checkSceneParents(objects);
+	return data;
+}
+
+//==============================================================================
+// 물체가 쓰는 재질의 이름들.
+//==============================================================================
+/**
+ * @param { object } object - 물체.
+ * @returns { Array<string> } 이름. (겹칠 수 있다)
+ */
+export function readObjectMaterialNames(object) {
+	const nameList = typeof object.material === "string" ? [object.material] : [];
+	for (const entry of System.Array.isArray(object.drawableMaterials) ? object.drawableMaterials : []) {
+		if (typeof entry.material === "string") {
+			nameList.push(entry.material);
+		}
+	}
+	return nameList;
+}
+
+//==============================================================================
+// 값 하나를 글로. (열쇠와 값의 객체는 줄마다 한 칸, 수와 글만 든 배열은 한 줄, 그 밖의 배열은 줄마다 하나)
+//==============================================================================
+function writeSceneValue(value, indentation) {
+	if (System.Array.isArray(value)) {
+		if (value.length === 0) {
+			return "[]";
+		}
+		if (value.every((item) => typeof item !== "object" || item === null)) {
+			return "[" + value.map((item) => System.JSON.stringify(item)).join(", ") + "]";
+		}
+		const childIndentation = indentation + "\t";
+		return "[\n" + value.map((item) => childIndentation + writeSceneValue(item, childIndentation)).join(",\n") + "\n" + indentation + "]";
+	}
+	if (isRecord(value)) {
+		const nameList = System.Object.keys(value).filter((name) => value[name] !== undefined);
+		if (nameList.length === 0) {
+			return "{}";
+		}
+		const childIndentation = indentation + "\t";
+		return "{\n" + nameList.map((name) => `${childIndentation}${System.JSON.stringify(name)}: ${writeSceneValue(value[name], childIndentation)}`).join(",\n") + "\n" + indentation + "}";
+	}
+	return System.JSON.stringify(value);
+}
+
+//==============================================================================
+// 씬 문서를 글로. (칸의 차례는 문서의 차례 그대로라, 읽은 파일을 고쳐 쓰면 고친 줄만 달라진다)
+//==============================================================================
+/**
+ * @param { object } data - 씬 문서.
+ * @returns { string } 탭으로 들여쓴 JSON 글. (끝에 줄바꿈 하나, 같은 문서면 바이트까지 같다)
+ */
+export function writeSceneText(data) {
+	return writeSceneValue(data, "") + "\n";
+}
+
+//==============================================================================
+// 문서 값의 깊은 사본. (JSON 의 값만 든다, undefined 칸은 뺀다)
+//==============================================================================
+/**
+ * @param { any } value - 값.
+ * @returns { any } 사본.
+ */
+export function cloneSceneValue(value) {
+	if (System.Array.isArray(value)) {
+		return value.map(cloneSceneValue);
+	}
+	if (isRecord(value)) {
+		const result = {};
+		for (const name of System.Object.keys(value)) {
+			if (value[name] !== undefined) {
+				result[name] = cloneSceneValue(value[name]);
+			}
+		}
+		return result;
+	}
+	return value;
+}
+
+//==============================================================================
+// 준 칸만 고친 사본. (안쪽 객체도 준 칸만, 배열과 값은 통째로 바꾸고, null 은 그 칸을 지운다)
+//==============================================================================
+/**
+ * @param { object | null | undefined } record - 지금 값.
+ * @param { object } changes - 고칠 칸.
+ * @returns { object } 고친 새 객체. (있던 칸의 차례는 그대로, 새 칸은 뒤에)
+ */
+export function mergeSceneRecord(record, changes) {
+	const result = isRecord(record) ? cloneSceneValue(record) : {};
+	for (const name of System.Object.keys(changes)) {
+		const value = changes[name];
+		if (value === undefined) {
+			continue;
+		}
+		if (value === null) {
+			delete result[name];
+		}
+		else if (isRecord(value)) {
+			result[name] = mergeSceneRecord(result[name], value);
+		}
+		else {
+			result[name] = cloneSceneValue(value);
+		}
+	}
+	return result;
+}
+
+//==============================================================================
+// 두 문서 값이 같은지. (칸의 차례는 보지 않는다)
+//==============================================================================
+/**
+ * @param { any } value - 값.
+ * @param { any } other - 견줄 값.
+ * @returns { boolean } 같으면 true.
+ */
+export function isSameSceneValue(value, other) {
+	if (value === other) {
+		return true;
+	}
+	if (System.Array.isArray(value)) {
+		return System.Array.isArray(other) && value.length === other.length && value.every((item, index) => isSameSceneValue(item, other[index]));
+	}
+	if (!isRecord(value) || !isRecord(other)) {
+		return (value === undefined || value === null) && (other === undefined || other === null);
+	}
+	const nameSet = new System.Set([...System.Object.keys(value), ...System.Object.keys(other)]);
+	for (const name of nameSet) {
+		if (!isSameSceneValue(value[name], other[name])) {
+			return false;
+		}
+	}
+	return true;
+}
+
+//==============================================================================
+// 주소틀이 있거나 / 로 시작하는 경로인지. (씬 파일의 폴더에 잇지 않는다)
+//==============================================================================
+function isAbsolutePath(path) {
+	return /^([a-zA-Z][a-zA-Z0-9+.-]*:|\/)/.test(path);
+}
+
+//==============================================================================
+// 폴더에 경로 잇기. (역슬래시를 / 로, "." 과 ".." 마디를 풀고 빈 마디를 줄인다, 위로 넘치는 ".." 은 남긴다)
+//==============================================================================
+/**
+ * @param { string } directory - 폴더. (빈 글이면 씬 파일의 폴더)
+ * @param { string } path - 그 폴더에서 본 경로. (주소틀이 있거나 / 로 시작하면 그대로)
+ * @returns { string } 씬 파일의 폴더에서 본 경로.
+ */
+export function joinScenePath(directory, path) {
+	const slashedPath = path.replaceAll("\\", "/");
+	if (isAbsolutePath(slashedPath)) {
+		return slashedPath;
+	}
+	const partList = [];
+	for (const part of (directory === "" ? slashedPath : `${directory}/${slashedPath}`).split("/")) {
+		if (part === "" || part === ".") {
+			continue;
+		}
+		if (part === ".." && partList.length > 0 && partList[partList.length - 1] !== "..") {
+			partList.pop();
+			continue;
+		}
+		partList.push(part);
+	}
+	return partList.join("/");
+}
+
+//==============================================================================
+// 파일이 든 폴더. (마디가 하나면 빈 글)
+//==============================================================================
+/**
+ * @param { string } path - 파일 경로.
+ * @returns { string } 폴더.
+ */
+export function readSceneDirectory(path) {
+	const slashIndex = path.replaceAll("\\", "/").lastIndexOf("/");
+	return slashIndex >= 0 ? path.slice(0, slashIndex) : "";
+}
+
+//==============================================================================
+// 씬 파일의 주소에서 본 파일의 주소. (경로의 마디는 글자 그대로라 #, ?, % 도 이름의 글자로 본다)
+//==============================================================================
+/**
+ * @param { string } sceneUrl - 씬 파일의 주소. (절대 주소)
+ * @param { string } path - 씬 파일에서 본 경로.
+ * @returns { string } 받을 주소.
+ */
+export function readSceneFileUrl(sceneUrl, path) {
+	if (isAbsolutePath(path)) {
+		return new System.URL(path, sceneUrl).href;
+	}
+	return new System.URL(path.split("/").map(System.encodeURIComponent).join("/"), sceneUrl).href;
+}
