@@ -2000,11 +2000,6 @@ export function insertLodFadeDither(fragmentShader) {
 //   glTF 2.0 #double-sided "the back-face MUST have its normals reversed before the lighting equation is evaluated.", #alpha-coverage "OPAQUE - The rendered output is fully opaque and any alpha value is ignored."
 const TOON_ADDED_FEATURE_GLSL_TABLE = [
 	{
-		feature: "surfaceCoverage",
-		anchor: "\t\topacity *= texel.a;\n",
-		text: "\t\topacity *= mix(texel.a, 1.0, textureAlphaIgnored);\n",
-	},
-	{
 		feature: "shadeGrade",
 		anchor: "\t\tvec3 mask = texture(surfaceMaskTexture, uv).rgb;\n",
 		text: "\t\tvec4 maskTexel = texture(surfaceMaskTexture, uv);\n\t\tvec3 mask = maskTexel.rgb;\n\t\t// 그늘 경계 옮김: A 를 -1 ~ 1 로 펴 shadeGradeStrength(normalSettings.w) 를 곱해 빛을 받는 몫에 더한다. (0.5 는 그대로)\n\t\tsurface.shadeOffset += (maskTexel.a * 2.0 - 1.0) * normalSettings.w;\n",
@@ -2169,6 +2164,11 @@ const TOON_ADDED_FEATURE_GLSL_TABLE = [
 		anchor: "\t\tToonLighting lighting = readLighting(surface);\n",
 		text: "\t\tocclusionAlbedo = albedo;\n\t\tToonLighting lighting = readLighting(surface);\n",
 	},
+	{
+		feature: "surfaceCoverage",
+		anchor: "\t\topacity *= texel.a;\n",
+		text: "\t\topacity *= mix(texel.a, 1.0, textureAlphaIgnored);\n",
+	},
 ];
 
 // 더하는 갈래의 몸 조각 셰이더 머리 글. (켠 갈래만 SOLID_FRAGMENT_HEAD 의 닻 글을 바꿔 넣는다, 본문 표 TOON_ADDED_FEATURE_GLSL_TABLE 과 같은 꼴, 러스트 판 표와 같은 차례)
@@ -2190,11 +2190,6 @@ const TOON_CHARACTER_SHADOW_VERTEX_GLSL_TABLE = [
 	{ feature: "characterShadow", anchor: CHARACTER_SHADOW_VERTEX_BODY_ANCHOR, text: CHARACTER_SHADOW_VERTEX_BODY_GLSL },
 ];
 const TOON_ADDED_FEATURE_HEAD_GLSL_TABLE = [
-	{
-		feature: "surfaceCoverage",
-		anchor: "uniform sampler2D baseColorTexture;\n",
-		text: "uniform sampler2D baseColorTexture;\n// 바탕 텍스처의 알파를 읽지 않으면 1. (glTF OPAQUE)\nuniform float textureAlphaIgnored;\n",
-	},
 	{
 		feature: "rampRows",
 		anchor: "uniform float rampTextureEnabled;\nuniform sampler2D rampTexture;\n",
@@ -2309,6 +2304,11 @@ const TOON_ADDED_FEATURE_HEAD_GLSL_TABLE = [
 		feature: "ambientOcclusionColor",
 		anchor: "float readAmbientOcclusion() {\n",
 		text: AMBIENT_OCCLUSION_COLOR_GLSL + "// 이 화소의 바탕색. (선형, 틴트 뒤, 다중 반사가 읽는다)\nvec3 occlusionAlbedo = vec3(0.0);\nfloat readAmbientOcclusion() {\n",
+	},
+	{
+		feature: "surfaceCoverage",
+		anchor: "uniform sampler2D baseColorTexture;\n",
+		text: "uniform sampler2D baseColorTexture;\n// 바탕 텍스처의 알파를 읽지 않으면 1. (glTF OPAQUE)\nuniform float textureAlphaIgnored;\n",
 	},
 ];
 

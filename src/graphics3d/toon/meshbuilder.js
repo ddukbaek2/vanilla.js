@@ -2123,7 +2123,11 @@ export class MeshBuilder {
 			}
 			const pieceMaterialRanges = arrays.materialRanges !== undefined ? arrays.materialRanges : [];
 			for (const range of pieceMaterialRanges) {
-				materialRanges.push(System.Object.assign({}, range, { indexStart: range.indexStart + indexOffset }));
+				const combinedRange = System.Object.assign({}, range, { indexStart: range.indexStart + indexOffset });
+				if (range.drawOptions !== undefined) {
+					combinedRange.drawOptions = System.Object.assign({}, range.drawOptions, { indexStart: combinedRange.indexStart });
+				}
+				materialRanges.push(combinedRange);
 			}
 			const startOutlineVertex = outlineOffset / 3;
 			const pieceOutlineBaseData = arrays.outlineBaseData !== undefined && arrays.outlineBaseData.length === arrays.outlineVertexData.length ? arrays.outlineBaseData : arrays.outlineVertexData;

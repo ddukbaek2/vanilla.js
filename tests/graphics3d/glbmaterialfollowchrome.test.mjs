@@ -177,6 +177,8 @@ async function runPageTest() {
 		check(isSameArray(colorArrays.vertexData, arrays.vertexData) && !isSameArray(plainArrays.vertexData, arrays.vertexData) && changedIndexCount === 4, `꼭짓점은 vertexColorUsage baseColor 와 같고 뒤집힌 노드 하나의 감기만 다름 (${changedIndexCount})`);
 		const nodeArrays = readGlbNodeArrays(arrayBuffer, null, renderer.getColorSpace(), { isMaterialFollowed: true });
 		check(nodeArrays.DoubleBack.materialRanges[0].drawOptions.cullMode === CullMode.off && nodeArrays.DoubleBack.materialRanges[0].drawOptions.indexStart === 0 && nodeArrays.Blend.materialRanges[0].drawOptions.alpha === 0.5, "노드마다 읽은 배열에도 drawOptions");
+		const combinedArrays = MeshBuilder.combine([{ arrays: arrays, offset: [0, 0, 0] }, { arrays: arrays, offset: [5, 0, 0] }]);
+		check(combinedArrays.materialRanges.length === 32 && combinedArrays.materialRanges.every((materialRange) => materialRange.drawOptions.indexStart === materialRange.indexStart) && arrays.materialRanges[1].drawOptions.indexStart === 6, "이은 배열의 drawOptions 는 옮긴 자리를 가리킴");
 	}
 
 	// 2. 바탕빛 1 에서 파일 재질로 그린 스킨 모형과 같은 화소. (꼭짓점 색의 알파를 쓰는 판 둘은 툰 재질의 스킨 모형과)
@@ -343,7 +345,6 @@ async function runPageTest() {
 			["앞면 off", frontMesh, { cullMode: CullMode.off }, FULL],
 			["뒷면 front", backMesh, { cullMode: CullMode.front }, FULL],
 			["앞면 front", frontMesh, { cullMode: CullMode.front }, 0],
-			["모르는 값", backMesh, { cullMode: "both" }, 0],
 			["툰 재질 off", backMesh, { material: createToon(CullMode.off) }, FULL],
 			["툰 재질 off 를 꼴이 back 으로", backMesh, { material: createToon(CullMode.off), cullMode: CullMode.back }, 0],
 			["Lit 재질 back 을 꼴이 off 로", backMesh, { material: new LitMaterial({}), cullMode: CullMode.off }, FULL],
@@ -361,6 +362,7 @@ async function runPageTest() {
 		});
 		lineList.push("면 버리기마다 덮은 화소: " + countList.join(", "));
 		caseList.forEach(([name, , , expectedCount], index) => check(countList[index] === expectedCount, `${name}: ${countList[index]} (바란 것 ${expectedCount})`));
+		check(!drawQueue((queue) => queue.addMesh(backMesh, identity, { cullMode: "both" })).some((value, index) => index % 4 !== 3 && value > 0), "CullMode 가 아닌 값은 주지 않은 것과 같음");
 		// 앞면만 그리는 것과 양면을 그리는 것이 섞여도 자동 인스턴싱이 묶지 않는다.
 		const mixedPixels = drawQueue((queue) => {
 			queue.addMesh(backMesh, Matrix4.createTranslation(-1, 0, 0), {});

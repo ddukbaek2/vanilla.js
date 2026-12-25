@@ -6,7 +6,7 @@ import { Object } from "../base/object.js";
 import { Vector3 } from "../base/vector3.js";
 import { ColorSpace, readEngineColorSpace } from "../core/graphic/colorspace.js";
 import { LightBakeMode } from "./lightenvironment.js";
-import { CullMode } from "./materialbase.js";
+import { CullMode, readDrawCullMode } from "./materialbase.js";
 import { VERTEX_FLOAT_COUNT } from "./toon/meshbuilder.js";
 
 
@@ -192,7 +192,7 @@ export class LightBakeScene extends Object {
 			metallic: bakeMaterial.metallic,
 			roughness: bakeMaterial.roughness,
 			model: bakeMaterial.model,
-			isDoubleSided: options.isDoubleSided !== undefined ? options.isDoubleSided === true : material !== null && material.getCullMode() === CullMode.off,
+			isDoubleSided: options.isDoubleSided !== undefined ? options.isDoubleSided === true : readDrawCullMode(options) === CullMode.off,
 			...(options.baseColorTextureFile !== undefined ? { baseColorTexture: options.baseColorTextureFile } : {}),
 			...(options.emissiveTextureFile !== undefined ? { emissiveTexture: options.emissiveTextureFile } : {}),
 		};
