@@ -49,7 +49,7 @@ export { TouchRecognizer } from "./src/ui/touchrecognizer.js";
 export { Graphic } from "./src/core/graphic.js";
 export { GeometryKey } from "./src/core/graphic.js";
 export { ColorSpace } from "./src/core/graphic/colorspace.js";
-export { QualityLevel, QualityItem, ShadowFilter, FrontHairShadowPath, ScreenMsaaPath, ScreenMsaaResolvePath, QualitySettings } from "./src/core/qualitysettings.js";
+export { QualityLevel, QualityItem, ShadowFilter, AmbientOcclusionMethod, FrontHairShadowPath, ScreenMsaaPath, ScreenMsaaResolvePath, QualitySettings } from "./src/core/qualitysettings.js";
 export { Scene } from "./src/core/scene.js";
 export { GameScene, ScreenFadeHold } from "./src/game/gamescene.js";
 export { ComponentNode } from "./src/core/node/componentnode.js";

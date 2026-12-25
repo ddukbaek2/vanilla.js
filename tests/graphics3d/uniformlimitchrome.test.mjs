@@ -12,7 +12,7 @@
 //   한도(TOON_MAXIMUM_SOLID_SAMPLERS 16)를 넘는 조합은 짓지 않는다. (렌더러도 짓지 않고 그 그리기를 건너뛴다)
 //   셰이더를 든 재질의 메시 꼴("vanilla/litMesh", "vanilla/unlit")은 재질과 장면 키워드를 모두 켠 몸을 그림자 거르기 셋, 모프, 인스턴스 꼴, 모서리 어둠마다 짓고, 스킨 모형 렌더러는 채움 빛, 점광, 점광 그림자를 더한 변형도 짓는다. 스킨 모형과 사람 피부의 캐릭터 그림자 칸과 그림자 꿰뚫음을 같이 켠 변형도 거르기 셋으로 짓는다.
 //   툰 후처리 합성은 톤매핑 곡선(ToonToneMapping)마다 색 표를 건 것과 뺀 것을 모두 짓는다. 글레어(setGlare)의 뽑기, 줄, 얹기 패스도 짓는다.
-//   모서리 어둠(setAmbientOcclusion)의 세 패스와 캡슐 가림(setCapsuleOcclusion)의 두 패스(GTAO 와 곱한 키우기, 캡슐만)도 짓는다.
+//   모서리 어둠(setAmbientOcclusion)의 세 패스와 캡슐 가림(setCapsuleOcclusion)의 두 패스(GTAO 와 곱한 키우기, 캡슐만), 가벼운 방식의 세 패스와 캡슐을 곱한 키우기도 짓는다. 화면 공간 반사는 재질의 텍스처를 따르는 갈래까지 짓는다.
 //   뼈 행렬 배열은 유니폼 블록(JointBlock)으로 넘겨 기본 블록에 들지 않는다.
 //   puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
 //==============================================================================
@@ -260,6 +260,11 @@ try {
 			const sources = ToonScreenOutline.readSurfaceProgramSources((variantIndex & 4) !== 0, (variantIndex & 8) !== 0, (variantIndex & 1) !== 0, (variantIndex & 2) !== 0)[0];
 			new ShaderProgram(gl, sources.vertexShader, sources.fragmentShader, sources.attributeLocationTable);
 		}
+		// 재질 판도 적는 선의 판: 텍스처를 읽는 것과 읽지 않는 것, 다른 갈래를 모두 켠 것까지.
+		for (const flagList of [[false], [true], [false, true, true, true, true], [true, true, true, true, true]]) {
+			const sources = ToonScreenOutline.readMaterialProgramSources(...flagList)[0];
+			new ShaderProgram(gl, sources.vertexShader, sources.fragmentShader, sources.attributeLocationTable);
+		}
 		const renderer = new ToonRenderer(gl); // 기본 프로그램 칸(몸, 바깥선, 깊이)
 		const toonProgramCount = programList.length;
 		// 모프 선의 판. (처음 모프 그리기 때 짓는 프로그램, 화면 바깥선의 drawMesh 에 모프 가중치를 주어 짓게 한다)
@@ -333,7 +338,10 @@ try {
 		// 모서리 어둠 셋과 캡슐 가림 둘. (GTAO 와 캡슐을 곱한 키우기, 캡슐만, 미리 짓기로 짓는다)
 		postProcess.setAmbientOcclusion(true);
 		postProcess.setCapsuleOcclusion({ capsules: [{ start: [0, 0, 0], end: [0, 1, 0], radius: 0.3 }] });
-		await postProcess.prewarm().wait();
+		for (const method of Object.values(engine.AmbientOcclusionMethod)) {
+			postProcess.setAmbientOcclusionMethod(method);
+			await postProcess.prewarm().wait();
+		}
 		postProcess.setAmbientOcclusion(false);
 		await postProcess.prewarm().wait();
 		// 깊이 림. (판의 노멀과 깊이, 선 번호마다의 세기 표)
@@ -341,9 +349,9 @@ try {
 		await postProcess.prewarm().wait();
 		// 화면 공간 반사. (줄인 판의 광선 걷기와 되찾기, 온 해상도의 광선 걷기, 섞기, 판의 노멀과 깊이, 반사 표, 씬과 흐린 씬)
 		postProcess.setScreenReflection({ isEnabled: true });
-		await postProcess.prewarm().wait();
+		await postProcess.prewarm({ isScreenReflectionTextured: true }).wait();
 		postProcess.setScreenReflection({ isEnabled: true, resolutionScale: 1 });
-		await postProcess.prewarm().wait();
+		await postProcess.prewarm({ isScreenReflectionTextured: true }).wait();
 		objectList.push(postProcess);
 		const error = gl.getError();
 		return { limits: limits, programList: programList, toonProgramCount: toonProgramCount, objectCount: objectList.length, samplerCheck: samplerCheck, meshProgramCount: meshProgramCount, worstMeshSamplers: worstMeshSamplers, litSkinnedProgramCount: litSkinnedProgramCount, regionSkinnedProgramCount: regionSkinnedProgramCount, error: error };
