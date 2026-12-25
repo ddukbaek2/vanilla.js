@@ -15,7 +15,8 @@ src/base/                  # 엔진 비의존 기반 타입 (Object, Node, 수�
 src/core/                  # 엔진 본체 (Engine, 매니저, Scene, Node 계열, Graphic, Component, 입력, 소리, FullscreenPass)
 src/core/node/             # ComponentNode → TransformNode → WorldNode
 src/core/component/        # Paint, Sprite, Text, RichText, Mask, Outline, SoftShade, ShadowText, ShadowImage
-src/core/graphic/          # ShaderProgram, ShaderWarmer, ImageTextureCache, TextStringTextureCache, sharedbakecache(구운 그림 나눠 쓰기)
+src/core/graphic/          # ShaderProgram, ShaderWarmer, ImageTextureCache, TextStringTextureCache, sharedbakecache(구운 그림 나눠 쓰기),
+                           #     dynamicatlas(실행 중 아틀라스), CompressedTexture 와 CompressedImage(KTX2), RenderTargetImage
 src/resource/              # Asset 파생 (Image/Audio/Text/Json/Font/Blob/Bunch/Visual) + AnimationClip, AssetLoader, SpriteAtlas
 src/effect/                # ParticleSystem, TrailRenderer, ShaderSprite, ScreenEffect, HeatHazeEffect
 src/ui/                    # 두 갈래 UI (Component 계열 UIView / Node 계열 UINode) + 창 쌓기, 모션 + autolayout/
@@ -25,11 +26,13 @@ src/web/                   # DOM 영역 유틸 (Pane, WebSocketClient). 캔버�
 src/game/                  # GameScene (게임용 공통 베이스 씬)
 src/base/collection/       # List, Dictionary, Queue, Stack, Set (러스트 판은 표준 Vec, HashMap 같은 것이 맡는다)
 src/animation/             # Timeline, Animator, Action
-src/graphics3d/            # 3D (WebGL2): FbxLoader, SkinnedModel, Material, SkinnedModelRenderer, HumanSkinRenderer, Camera3D,
-                           #     ShadowMap, RenderTarget, BloomEffect, MultiLevelBloomEffect,
+src/graphics3d/            # 3D (WebGL2): FbxLoader, SkinnedModel, SkinnedModelRenderer, HumanSkinRenderer, Camera3D, Renderer3D, DrawQueue3D,
+                           #     MaterialBase, LitMaterial, UnlitMaterial, StencilState, LightEnvironment, EnvironmentMap, ProceduralSky,
+                           #     ReflectionProbeGroup, LightProbeGroup, Lightmap, LightBakeScene, ShadowMap, ScreenOutline, PostProcessStack,
+                           #     TextureStreaming, LodGroup, RenderTarget, BloomEffect, MultiLevelBloomEffect,
                            #     AmbientOcclusionEffect, SubsurfaceScatteringEffect (FullscreenPass 는 core)
-src/graphics3d/toon/       # 툰 3D: MeshBuilder, glbmeshreader, ToonRenderer, ToonLightSet, ToonMaterial,
-                           #     ToonDrawQueue, ToonScreenOutline, ToonVfx, ToonPostProcess, ToonView3D
+src/graphics3d/toon/       # 툰 3D: MeshBuilder, glbmeshreader, ToonRenderer, ToonLightSet, ToonLightResponse, ToonMaterial,
+                           #     ToonVfx, ToonView3D (toondrawqueue.js 같은 옛 파일은 옛 이름만 다시 내보낸다)
 src/deprecated/            # AnchoredWorldNode (폐기), Camera (폐기 예정, Camera2D 가 덮는다), 죽은 코드 aabb, transform2d, gl2d, webgl2
 ```
 
@@ -43,8 +46,8 @@ src/deprecated/            # AnchoredWorldNode (폐기), Camera (폐기 예정, 
 2. **단일 루트 클래스**: 거의 모든 클래스가 `base/Object` 를 상속한다. Object 는 GUID(instanceId), 복제(clone/structuredClone), 동등성(equals), 파괴 훅(destroy) 자리를 제공한다.
 3. **게임오브젝트/컴포넌트 월드 없음(3D)**: 3D 쪽은 씬그래프 엔티티 시스템이 아니다. 로더가 `SkinnedModel` 이라는 완결된 모델 인스턴스를 만들고, 그 안에 메시, 본, 스킨, 머티리얼, 애니메이션이 전부 연결된다.
 4. **임포터는 임포터일 뿐**: `FbxLoader` 는 파싱만 한다. GL 리소스나 셰이딩 로직을 갖지 않는다. 포맷별 해석 결과는 공통 중립 스키마로 수렴한 뒤 모델이 소비한다.
-5. **Shader, Material, Model 계층 (유니티/언리얼 사상)**: Material 은 셰이더(템플릿)를 참조하는 인스턴스이고, 모델은 드로어블별로 Material 인스턴스를 참조하며, 렌더러가 이를 그린다.
-6. **모델과 렌더 기능의 분리**: `SkinnedModel` 은 데이터 + 포즈 상태만 갖는다. 그리는 것은 `SkinnedModelRenderer` 라는 별도 객체다. 환경 상태(태양/안개/그림자)도 모델이 아닌 렌더러 소유다. 툰 3D 도 같아서 메시 배열(MeshBuilder, readGlbArrays)과 렌더러(ToonRenderer), 빛 값(ToonLightSet)이 따로다.
+5. **Shader, Material, Model 계층 (유니티/언리얼 사상)**: 재질(`LitMaterial`, `UnlitMaterial`, `ToonMaterial`, 바탕은 `MaterialBase`)은 셰이더(템플릿)를 참조하는 인스턴스이고, 모델은 드로어블별로 재질 인스턴스를 참조하며, 렌더러가 이를 그린다.
+6. **모델과 렌더 기능의 분리**: `SkinnedModel` 은 데이터 + 포즈 상태만 갖는다. 그리는 것은 별도 객체다. 다른 모형과 함께 그릴 때는 `DrawQueue3D` 와 `ToonRenderer`, 스킨 모형만 따로 그릴 때는 `SkinnedModelRenderer` 다. 환경 상태(태양/안개/그림자)도 모델이 아닌 렌더러 소유다. 툰 3D 도 같아서 메시 배열(MeshBuilder, readGlbArrays)과 렌더러(ToonRenderer), 빛 값(ToonLightSet)이 따로다.
 7. **2D 와 3D 는 하나의 GL 컨텍스트를 공유**: core 의 `Graphic`(2D)과 graphics3d(3D)는 같은 `WebGL2RenderingContext` 위에 공존한다. 2D 그리기 사이에 끼우는 3D 는 `Graphic.runExternalPass` 로 감싼다.
 8. **러스트 판과 같게**: 러스트 판 [vanilla-engine](https://github.com/ddukbaek2/vanilla-engine) 은 이 엔진을 옮긴 것이고, 두 엔진은 기능 차이를 두지 않는다. 한쪽에만 생긴 범용 기능과 한쪽에서 찾은 버그는 양쪽에 같이 넣는다. (9장)
 
@@ -88,7 +91,8 @@ Object (base/object.js)
 │                ViewManager, InputManager, InputActions, GamepadManager, AudioManager
 ├── 렌더: Graphic, ShaderProgram, ImageTextureCache, TextStringTextureCache
 ├── 3D (graphics3d, FullscreenPass 는 core): FbxLoader, SkinnedModel, SkinnedModelRenderer → HumanSkinRenderer,
-│                Material, ShadowMap, RenderTarget, FullscreenPass, BloomEffect, MultiLevelBloomEffect,
+│                Renderer3D → ToonRenderer, MaterialBase → LitMaterial, UnlitMaterial, ToonMaterial, DrawQueue3D,
+│                ShadowMap, RenderTarget, FullscreenPass, BloomEffect, MultiLevelBloomEffect, PostProcessStack,
 │                AmbientOcclusionEffect, SubsurfaceScatteringEffect
 ├── 수학/자료: Vector2/3, Matrix4, Quaternion, TransformMatrix, Rect, OBB, Color,
 │                List/Dictionary/Queue/Stack/Set, FiniteStateMachine, ObjectPool, SeededRandom
@@ -126,6 +130,7 @@ Engine
 │   ├── GamepadManager ───── 게임패드는 Engine 직속이 아니라 InputManager 하위
 │   └── InputActions ─────── 입력 동작 (tick 에서 갱신)
 ├── AudioManager ─────────── AudioContext lazy 생성. AudioPlayer, AudioBus(createAudioBus, 그 버스로 트는 플레이어를 만든다) 는 생성 후 소유권 이양
+├── PlatformService (참조, setPlatformService 로 끼운 것, 없으면 null)
 └── Version
 PointerCursor (Singleton) ── 엔진이 프레임 끝마다 apply() 로 캔버스 커서를 정한다 (켜져 있을 때만)
 ```
@@ -190,27 +195,33 @@ UIWindowLayer (노드) ── UIWindow[] (맨 위 창만 보임, UIScale 만큼 
 │   ├── nodeList (본 계층 + 포즈 상태: currentTRS, worldMatrix)
 │   ├── skinList (jointNodeIndices + inverseBindMatrices + jointMatrixArray)
 │   ├── drawableList ── { VAO, 인덱스, skinIndex, material(참조) }
-│   ├── Material[] ── 드로어블이 참조하는 인스턴스
-│   │   ├── ShaderProgram (참조, 렌더러의 템플릿)
+│   ├── LitMaterial[] ── 드로어블이 참조하는 인스턴스
+│   │   ├── ShaderProgram (참조, 렌더러의 템플릿, 렌더러 없이 읽었으면 없음)
 │   │   ├── PBR 팩터 (baseColor/metallic/roughness/emissive)
 │   │   └── GL 텍스처 7종 (baseColor/normal/metallicRoughness/glossiness/
 │   │                      occlusion/emissive/specular, 없으면 1x1 대체)
 │   └── animationList ── 클립 (채널 = 노드 인덱스 + 시간/값 커브)
 ├── Camera3D ── 원근/직교, 보기와 투영 행렬, 월드 점을 화면 사각형 자리로 (렌더러와 2D 표시가 같이 쓴다)
-├── ShadowMap ── 깊이 텍스처 + 직교 광원 행렬 (텍셀 스냅)
+├── ShadowMap ── 깊이 텍스처 + 직교 광원 행렬 (텍셀 스냅, 켜면 캐릭터 칸 하나 더)
 ├── RenderTarget ── 오프스크린 FBO (포스트 프로세싱 기본 단위, 멀티샘플과 깊이 비트 옵션)
 ├── FullscreenPass ── 풀스크린 삼각형 패스
 └── BloomEffect, MultiLevelBloomEffect ── 밝은 영역 추출 → 블러(다단은 반씩 줄이고 천막 꼴로 키움) → 합성 체인
 
+공통 길 (graphics3d, 재질이 달라도 같은 줄)
+├── DrawQueue3D ── 한 프레임에 그릴 모형과 스킨 모형을 담아 그림자, 불투명, 하늘, 바깥선, 비치는 것 차례로 + 단계 콜백
+├── MaterialBase ── LitMaterial, UnlitMaterial, ToonMaterial 의 공통 상태 (그리는 차례, 섞기, 면 버리기, 깊이, 스텐실)
+├── LightEnvironment ── 장면 빛 (해, 바탕빛, 점광 8 개, 안개)
+│   ├── EnvironmentMap (참조), ReflectionProbeGroup (참조), LightProbeGroup (참조), Lightmap[] (참조)
+│   └── ShadowMap (참조), ShadowAtlas (참조)
+├── ScreenOutline ── 같은 모형을 한 번 더 그려 노멀, 선 번호, 깊이의 판과 화면 공간 바깥선
+└── PostProcessStack ── RenderTarget(멀티샘플, 실수 판) + 블룸, 톤매핑과 색 보정, 모서리 어둠, 깊이 림, 화면 공간 반사
+
 툰 3D (graphics3d/toon)
 ├── MeshBuilder, glbmeshreader ── 꼭짓점 배열 짓기와 GLB 읽기 (UV, 재질 범위 포함, GL 무관)
 ├── ToonRenderer ── 몸, 바깥선 껍데기, 그림자 깊이 프로그램 + 머티리얼과 인스턴스 꼴마다 지은 프로그램
-│   ├── ToonLightSet (기본 빛 묶음: 해, 채움 빛, 림, 정반사, 점광 8 개, 띠 램프, 빛 꼴)
+│   ├── ToonLightSet (기본 빛 묶음: 장면 빛 LightEnvironment + 툰의 빛 반응 ToonLightResponse 의 그늘 램프, 림, 정반사)
 │   └── ToonMaterial (참조, 셰이더 조각: uniform, surface, light, vertex)
-├── ToonDrawQueue ── 한 프레임에 그릴 모형을 담아 불투명, 바깥선, 비치는 것 차례로 + 단계 콜백
-├── ToonScreenOutline ── 같은 모형을 한 번 더 그려 노멀, 선 번호, 깊이로 화면 공간 바깥선
 ├── ToonVfx ── 코드로 짓는 아틀라스와 인스턴스 GPU 효과 (파티클, 불덩이, 충격파, 자국, 기둥, 빔, 리본, 번개, 빛 점)
-├── ToonPostProcess ── RenderTarget(멀티샘플, 실수 판) + BloomEffect 또는 MultiLevelBloomEffect + 톤매핑과 색 보정
 └── ToonView3D (Component) ── 노드 사각형 안에 runExternalPass 로 툰 3D 를 그린다 (렌더러는 여러 노드가 나눠 쓸 수 있다)
 ```
 
@@ -272,7 +283,7 @@ mannequin_female.glb ──> parseBinary ──> glTF JSON+BIN
               └── 머티리얼 서술: PBR 팩터 + 이미지 바이트 (GL 무관)
                                      ↓
               uploadMeshesAndMaterials  (공용 GL 업로드)
-              ├── Material.createFromDescription → GL 텍스처 생성
+              ├── LitMaterial.createFromDescription → GL 텍스처 생성
               └── VAO/버퍼 → drawableList
 ```
 
@@ -280,7 +291,7 @@ mannequin_female.glb ──> parseBinary ──> glTF JSON+BIN
 - 셰이더는 쿡-토런스 GGX PBR 하나로 통일 (노멀맵은 화면공간 미분 코탄젠트 프레임, 탄젠트 어트리뷰트 불필요).
 - 애니메이션 추가 로드: `addAnimationsFromFbxUrl(url, clipName, ignoreTranslation)` 이 애니 전용 FBX 를 **본 이름 매칭으로 리타게팅**해 클립을 추가한다. 루트 모션이 박힌 클립은 이동 채널을 버릴 수 있다.
 - 매 프레임: `model.update(dt)` 가 클립 샘플링(크로스페이드) → 조인트 오프셋 → 월드 행렬 → 조인트 행렬(월드 x 역바인드)까지 계산하고, `renderer.draw(model, ...)` 가 GL 상태를 잡고 드로어블을 순회한다.
-- 툰 3D 는 텍스처 없이 재질 색으로 칠하는 메시를 중심으로 하되, UV 와 바탕색, 빛남, 데칼 텍스처, 머티리얼 셰이더 조각을 받는다. 씬 판은 선형 색이다. (ToonRenderer.setHdrOutput, ToonPostProcess 가 톤매핑과 감마를 건다)
+- 툰 3D 는 텍스처 없이 재질 색으로 칠하는 메시를 중심으로 하되, UV 와 바탕색, 빛남, 데칼 텍스처, 머티리얼 셰이더 조각을 받는다. 씬 판은 선형 색이다. (ToonRenderer.setHdrOutput, PostProcessStack 이 톤매핑과 감마를 건다)
 
 ---
 

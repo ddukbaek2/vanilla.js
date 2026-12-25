@@ -1,6 +1,6 @@
 # 프로젝트 시작
 
-엔진을 페이지에 불러오는 두 가지 방법, 엔진 번들을 직접 묶는 명령, 게임 프로젝트를 배포용으로 묶는 `tools/project.cjs` 와 그 템플릿, 프로젝트 폴더 꼴과 가장 작은 진입 파일을 차례로 봅니다.
+엔진을 페이지에 불러오는 두 가지 방법, 엔진 번들을 직접 묶는 명령, 게임 프로젝트를 배포용으로 묶는 `tools/project.cjs` 와 그 템플릿, 프로젝트 폴더 꼴과 가장 작은 진입 파일을 차례로 보고, 끝에 엔진 판을 올리는 법을 모았습니다.
 
 ## 엔진 불러오기
 
@@ -60,7 +60,7 @@ node tools/bundle.cjs
 - 저장소 맨 위 `package.json` 의 `sideEffects` 는 묶는 도구(esbuild, webpack)에 엔진 모듈이 불러올 때 따로 하는 일이 없다고 알립니다. 그래서 게임을 소스에서 묶으면 쓰지 않는 모듈이 통째로 빠집니다. (`import.js` 만 예외로 두어, 초안이 엔진 진입점을 먼저 읽는 `import "../../import.js"` 는 남습니다)
 
 - 묶음 머리의 `/*! ... */` 한 줄은 엔진 라이선스와 제3자 고지 파일(THIRD_PARTY_LICENSES.md)을 가리킵니다. 줄여도 남습니다.
-- 초안(src/experimental 의 2D 물리, 타일맵, 2D 뼈대, 공간 소리, 공간 분할)은 진입점 `import.js` 와 묶음에 들지 않습니다. 쓰려면 묶음 대신 소스를 불러옵니다. 초안이 src 의 엔진 모듈을 불러오므로 엔진도 묶음이 아닌 `import.js` 로 불러야 클래스가 하나입니다. 게임을 esbuild 로 묶으면 초안도 함께 묶입니다.
+- 초안(src/experimental 의 2D 물리, 3D 물리, 3D 내비게이션 메시, 3D 뼈대 애니메이션의 상위 기능, 타일맵, 2D 뼈대, 공간 소리, 공간 분할)은 API 가 바뀔 수 있어 진입점 `import.js` 와 묶음에 들지 않습니다. 쓰려면 묶음 대신 소스를 불러옵니다. 초안이 src 의 엔진 모듈을 불러오므로 엔진도 묶음이 아닌 `import.js` 로 불러야 클래스가 하나입니다. 게임을 esbuild 로 묶으면 초안도 함께 묶입니다.
 
 ```js
 import { Engine, Vector2 } from "./import.js";
@@ -204,6 +204,44 @@ node tools/project.cjs stage --source build/web --destination ../deploy/mygame -
 ```
 
 `project.cjs` 는 `build`, `stage`, `check` 함수를 `module.exports` 로도 내보냅니다. 프로젝트가 자기 빌드 스크립트에서 `require` 로 불러 이어 쓸 수 있습니다.
+
+## 엔진 판 올리기
+
+엔진의 새 판으로 바꿀 때는 이 절을 차례로 봅니다. 판마다 바뀐 것의 전체 목록은 저장소의 [`UPDATE.md`](https://github.com/ddukbaek2/vanilla.js/blob/release/UPDATE.md) 에 있습니다.
+
+1. `build/vanilla.js`(배포는 `vanilla.min.js`)를 새 판의 것으로 바꾸거나, 소스를 쓰면 저장소를 그 판의 태그로 옮깁니다.
+2. 콘솔의 경고와 오류를 봅니다. 없어진 이름은 불러올 때 바로 오류가 납니다.
+3. 아래 "0.4.4 로 옮기기" 를 보고 해당하는 코드를 고칩니다.
+4. 같은 화면을 두 판에서 찍어 견줍니다. 찍는 법은 "개발자 도구" 장의 "검증용 화면 저장" 에 있습니다.
+
+**이름은 공개 진입점에서 불러옵니다.** 진입점은 `build/vanilla.js`, `build/vanilla.min.js`, `import.js` 셋입니다. 옛 이름을 지켜 주는 것도 진입점뿐입니다. `src/` 안의 파일 자리는 판마다 옮겨질 수 있으므로 `./src/graphics3d/...` 처럼 파일을 바로 불러오지 않습니다. 초안(`src/experimental/experimental.js`)만 예외입니다.
+
+### 0.4.4 로 옮기기
+
+고쳐야 도는 것과, 돌기는 하지만 화면이나 값이 달라질 수 있는 것입니다.
+
+| 쓰던 것 | 할 일 |
+| --- | --- |
+| `Experimental.SaveGameManager` 와 그 짝(`SaveGameError`, `SaveSlotInfo`, `SaveSlotOptions`, `calculateCrc32`, `SaveStorage`, `LocalSaveStorage`, `MemorySaveStorage`, `SaveCloudProvider`) | 초안에서 뺐습니다. 엔진 진입점에서 같은 이름을 불러옵니다 |
+| `src/` 의 파일을 바로 불러오기 | 진입점에서 불러오도록 바꿉니다 |
+| `PageEvent` 의 값을 빠짐없이 가르는 코드 | `PageEvent.userChanged` 갈래를 더합니다 |
+| `PlatformType` 의 값을 빠짐없이 가르는 코드 | `PlatformType.console` 갈래를 더합니다. 웹에서는 나오지 않는 값입니다 |
+| 스킨 모형의 재질에 적어 둔 `setDepthWrite(false)`, `setRenderQueue` | 앞 판은 담아 두기만 했고 이제 `SkinnedModelRenderer` 와 `HumanSkinRenderer` 가 따릅니다. 값을 확인합니다 |
+| `ToonMaterial` 에 적어 둔 `setCullMode` | 이제 툰 그리기가 따릅니다. `front` 나 `off` 를 적어 두었으면 뒷면이 보입니다 |
+| 그림자 깊이를 직접 그리는 코드 | `ShadowMap.updateLightMatrix` 와 `ShadowAtlas.updateLights` 를 `beginRender` 앞에서 부릅니다. 받는 쪽은 `beginRender` 를 부른 때의 빛으로 읽습니다 |
+| `decodeGlbImage` 가 준 그림을 `ImageBitmap` 만 받는 API 에 넘기기 | 사파리에서는 알파가 있는 그림을 `HTMLImageElement` 로 줍니다. `createTexture` 에 넘기는 코드는 그대로 됩니다 |
+
+지금은 그대로 돌지만 다음 판을 위해 바꿔 둘 것입니다.
+
+- PBR 재질의 이름이 `Material` 에서 `LitMaterial` 로 바뀌었습니다. 이 판에서는 두 이름이 같은 클래스입니다. 다음 판부터 `Material` 은 모든 재질의 바탕(지금의 `MaterialBase`) 이름이 되므로, PBR 재질을 짓는 코드는 `LitMaterial` 로 바꿉니다.
+- `MeshBuilder.readArrays` 와 GLB 읽기가 돌려주는 배열에 `outlineColorData`, `outlineUvData`, `outlineDepthData` 가 늘었습니다. 배열을 직접 짓던 코드는 그대로 됩니다.
+
+화면이 바르게 고쳐져 앞 판과 달라 보일 수 있는 곳도 있습니다.
+
+- 비치는 색의 테두리와 이어진 선은 꺾인 곳이 겹쳐 칠해지지 않고, 90 도 넘게 꺾인 곳의 바깥이 뾰족합니다.
+- 비치는 나인 슬라이스 그림의 이음매가 두 번 칠해지지 않습니다.
+- glTF 의 `STEP`, `CUBICSPLINE` 애니메이션이 파일의 뜻대로 움직입니다. 앞 판은 모두 직선으로 이었습니다.
+- 양면 재질과 알파 문턱을 쓰는 그리기에 화면 공간 바깥선이나 모서리 어둠을 켠 장면은, 선과 어둠이 몸과 같은 모양으로 그려집니다.
 
 ## 주의할 점
 

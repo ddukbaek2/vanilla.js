@@ -425,9 +425,10 @@ engine.run(new Scene());
 ```
 
 - 처음 단계는 보통(`medium`)이고, 보통의 값은 설정을 두지 않던 때의 화면과 같습니다. 엔진은 기기를 보고 단계를 스스로 바꾸지 않습니다.
-- 화면 배율, MSAA, FXAA, 해와 점광 그림자, 모서리 어둠, 블룸, 텍스처 거르기, 뒤 흐림, LOD 배율 같은 항목이 있습니다. 그 일을 하는 엔진 객체가 스스로 따르므로 게임이 값을 옮겨 주지 않아도 됩니다.
-- 항목의 설정 함수를 직접 부른 객체(예: `ToonPostProcess.setFxaa`)는 그 항목을 더 따르지 않습니다. 다시 따르게 하려면 `setQualityFollowing(항목, true)` 를 부릅니다.
+- 화면 배율, MSAA, FXAA, 해와 점광 그림자, 환경 반사, 프로브, 라이트맵, 모서리 어둠, 깊이 림, 화면 공간 반사, 블룸, 텍스처 거르기, 뒤 흐림, LOD 배율 같은 항목이 있습니다. 3D 항목의 단계마다 값은 "3D" 장의 "품질 단계가 정하는 3D 항목" 에 있습니다. 그 일을 하는 엔진 객체가 스스로 따르므로 게임이 값을 옮겨 주지 않아도 됩니다.
+- 항목의 설정 함수를 직접 부른 객체(예: `PostProcessStack.setFxaa`)는 그 항목을 더 따르지 않습니다. 다시 따르게 하려면 `setQualityFollowing(항목, true)` 를 부릅니다.
 - `setLevel` 은 덮어쓴 항목을 지우지 않습니다. `clearValue(item)`, `clearAllValues()` 로 풉니다.
+- MSAA 표본 수를 기기가 받지 않으면 청한 수보다 큰 받는 수 가운데 가장 작은 것, 없으면 가장 큰 것으로 짓습니다. `readEffectiveValue(item)` 가 실제로 걸리는 값을 줍니다.
 - 바뀐 값은 `getValue` 로 바로 읽히고, `addChangeListener` 로 건 알림은 다음 프레임 첫머리에 한 번 모아 옵니다.
 - 화면 MSAA 는 캔버스를 지을 때 정해지므로, 바꾼 값이 다음 실행부터 걸릴 수 있습니다. `EngineConfiguration.screenMsaaPath` 를 `ScreenMsaaPath.engine` 으로 두면 실행 중에 바로 걸립니다.
 
@@ -444,6 +445,7 @@ engine.run(new Scene());
 | `PageEvent.pointerDown` | 창을 누름 |
 | `PageEvent.fullscreenEntered` | 전체 화면이 됨 |
 | `PageEvent.fullscreenExited` | 전체 화면에서 나옴 |
+| `PageEvent.userChanged` | 플랫폼 서비스에 로그인한 사용자가 게임 밖에서 바뀜 (로그아웃, 다른 사용자. "저장" 장의 "플랫폼 서비스") |
 
 씬에는 덮어쓸 메서드가 둘 있습니다. `onPageVisibilityRestored()` 는 페이지가 다시 보일 때, `onPageProcessRestored()` 는 브라우저가 멈췄던 페이지를 되살릴 때(`resume` 사건, 뒤로 가기 캐시에서 돌아온 `pageshow`) 불립니다. 이 둘을 부르기 전에 엔진은 오디오 컨텍스트를 깨우고 눌린 키와 터치 상태를 지웁니다.
 

@@ -347,7 +347,8 @@ node tools/project.cjs build --script main.js --input . --output build/web
 node tools/project.cjs check --input .
 node tools/project.cjs stage --source build/web --destination ../site/game --skip README.md
 node tools/mangle.cjs build/web/js/bundle.min.js build/web/js/bundle.mangled.js images x y width height
-node tools/apidoc.cjs 0.4.1 --check-examples
+node tools/lightbaker.mjs room.json --out assets/room
+node tools/apidoc.cjs 0.4.4 --check-examples
 ```
 
 | 도구 | 결과 | 엔진에서 쓰는 곳 |
@@ -358,9 +359,12 @@ node tools/apidoc.cjs 0.4.1 --check-examples
 | `project.cjs check` | `<입력>/assets/sprites` 아래의 그림과 아틀라스 현황 보고. npm 패키지 `canvas` 가 필요합니다 | 없음 (점검용) |
 | `project.cjs stage` | 소스 폴더를 대상 폴더로 복사(대상은 먼저 비움). `--skip` 에 쉼표로 준 맨 위 이름은 건너뜁니다 | 없음 (배포 준비) |
 | `mangle.cjs` | 묶은 파일에서 문자열 밖의 `.이름` 꼴 프로퍼티 이름을 `$a`, `$b` 같은 짧은 이름으로 바꾸고, 바꾼 표를 `<출력>.map.json` 에 씁니다 | 없음 (용량 줄이기) |
+| `lightbaker.mjs` | `LightBakeScene` 이 쓴 장면 자료를 구워 라이트맵, 방향 라이트맵, 라이트 프로브를 폴더에 씁니다. 셈은 vanilla-engine 저장소의 명령줄 도구가 합니다 | `LightmapBake.createFromFiles` ("3D" 장) |
 | `apidoc.cjs` | `docs/api/<판>.json`. `--check-examples` 는 API 예제와 이 가이드의 코드 칸을 돌려 봅니다 | 없음 (문서 사이트) |
 
 `mangle.cjs` 는 실행 중에 읽는 JSON 의 키를 바꾸지 않습니다. 코드에서 `.이름` 으로 읽는 JSON 키(도구가 만든 문서의 칸 같은 것)는 셋째 인자부터 제외 목록으로 넘겨야 바뀌지 않습니다. 도구 머리말의 예는 아틀라스 JSON 의 키인 `images x y width height` 를 넘깁니다. 메서드 이름을 글로 엮어 부르는 기능(`UIDocument` 의 `get`, `set` 짝 읽기 같은 것)도 이름이 바뀌면 동작하지 않습니다.
+
+GPU 압축 텍스처(KTX2)는 엔진의 도구가 아니라 크로노스의 `ktx` 도구로 만듭니다. 확인한 명령은 `tools/TOOLS.md` 에 있습니다.
 
 `tools/excel.cjs` 는 함수만 내보내는 모듈이라 다른 스크립트에서 `require` 로 불러 씁니다. ("도구" 장)
 

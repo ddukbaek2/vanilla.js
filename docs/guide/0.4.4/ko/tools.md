@@ -19,6 +19,7 @@
 | `node tools/project.cjs stage --source <소스> --destination <대상>` | 배포할 폴더로 복사 |
 | `node tools/webm.cjs <폴더>` | 음원을 webm 으로 변환 |
 | `node tools/mangle.cjs <입력> <출력> <제외 문자열>` | 코드 내 문자열 정리 |
+| `node tools/lightbaker.mjs <장면.json> --out <폴더>` | 라이트맵과 라이트 프로브 굽기 (`LightBakeScene` 이 쓴 자료를 읽고 `LightmapBake` 가 결과를 읽음) |
 | `node tools/apidoc.cjs <버전>` | 공개 API 문서 자료(`docs/api/<버전>.json`) 뽑기 |
 
 `tools/excel.cjs` 는 엑셀(xlsx)과 JSON, 데이터 클래스 소스를 오가는 함수 모음입니다. `module.exports` 로 함수만 내보내고 명령줄 진입점이 없어서 `node tools/excel.cjs` 로 혼자 실행하면 아무것도 하지 않습니다. 다른 스크립트에서 `require` 로 불러 쓰고, 쓰는 프로젝트에 npm 패키지 `xlsx` 가 깔려 있어야 합니다. `tools/table.cjs` 는 지금 빈 파일입니다.
@@ -48,6 +49,11 @@ node tools/webm.cjs <폴더경로>
 ### 코드 내 문자열 추가 정리 도구.
 ```bash
 node tools/mangle.cjs <입력파일> <출력파일> <추가로 제외할 문자열>
+```
+
+### 라이트맵과 라이트 프로브를 굽는 도구. (셈은 러스트 저장소 vanilla-engine 의 명령줄 도구가 한다)
+```bash
+node tools/lightbaker.mjs <장면.json> --out <낼 폴더> [--threads <수>] [--samples <수>] [--bounces <수>] [--points <자리.json>] [--quiet] [--baker <실행 파일>]
 ```
 
 ### 엔진 API 문서 자료(JSON)를 뽑는 도구. (외부 의존 없음, node 내장 모듈만 씀)

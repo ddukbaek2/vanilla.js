@@ -1,6 +1,6 @@
 # 저장
 
-설정, 최고 점수, 진행 상황처럼 다음에 켜도 남아 있어야 하는 값을 브라우저에 저장하는 방법을 다룹니다. 키 하나에 값 하나를 쓰고 읽는 `LocalStorage` 와, 상태 객체 하나를 JSON 으로 한 키에 두고 바뀔 때 알려 주는 `PersistedStore` 차례로 봅니다.
+설정, 최고 점수, 진행 상황처럼 다음에 켜도 남아 있어야 하는 값을 브라우저에 저장하는 방법을 다룹니다. 키 하나에 값 하나를 쓰고 읽는 `LocalStorage` 와, 상태 객체 하나를 JSON 으로 한 키에 두고 바뀔 때 알려 주는 `PersistedStore`, 칸마다 저장하는 `SaveGameManager`, 출시처의 계정과 클라우드 세이브를 잇는 `PlatformService` 차례로 봅니다.
 
 ## LocalStorage 로 값 하나씩 저장하기
 
@@ -216,7 +216,76 @@ console.log(saveResult.isSuccess, loadResult.data.coins, saveGameManager.listSlo
 - 저장 꼴을 바꾸면 만들 때의 판 번호를 올리고 `addMigration(옛 판, 함수)` 를 겁니다. 옛 저장을 읽을 때 판마다 차례로 부릅니다.
 - `setAutosave(칸, 초, 꼴, 자료를 주는 함수)` 를 걸고 매 프레임 `update` 를 부르면 자동으로 저장합니다.
 - 두 엔진이 같은 꼴로 적어 서로의 저장을 읽습니다.
-- 0.4.2 까지의 `Experimental.SaveGameManager` 는 이 판에서만 같은 것으로 남아 있습니다. 엔진 진입점에서 불러오도록 바꿉니다.
+- 클라우드에 두려면 `setStorage` 에 플랫폼 서비스가 준 저장소를 끼웁니다. (아래)
+- 0.4.2 까지의 `Experimental.SaveGameManager` 는 없습니다. 엔진 진입점에서 불러옵니다.
+
+## 플랫폼 서비스 (PlatformService)
+
+출시처와 기기의 계정, 도전 과제, 클라우드 세이브를 한 꼴로 씁니다. 출시처마다 다른 SDK 는 `PlatformService` 를 이어받은 클래스 뒤에 숨기고, 게임은 어느 출시처에서나 같은 함수를 부릅니다. 엔진은 자리만 둡니다. SDK 를 부르는 클래스는 게임이나 플랫폼 묶음이 짓습니다.
+
+```javascript
+import { Engine, EngineConfiguration, Scene, PageEvent, MemorySaveStorage, PlatformService, PlatformServiceErrorKind, PlatformSignInMode, PlatformUser, SaveGameManager } from "./build/vanilla.js";
+
+// Call the store SDK inside these functions. What is left out answers notSupported.
+class PortalPlatformService extends PlatformService {
+	#user = null;
+
+	getName() {
+		return "portal";
+	}
+
+	async signIn(signInMode) {
+		console.log("sign in", signInMode);
+		this.#user = new PlatformUser("1000", "Player");
+		return this.#user;
+	}
+
+	getSignedInUser() {
+		return this.#user;
+	}
+
+	async requestSaveStorage() {
+		return new MemorySaveStorage();
+	}
+}
+
+const engine = new Engine(new EngineConfiguration());
+engine.run(new Scene());
+engine.addPageEventListener((pageEvent) => {
+	if (pageEvent === PageEvent.userChanged) {
+		console.log("the user changed", engine.getPlatformService().getSignedInUser());
+	}
+});
+
+await engine.setPlatformService(new PortalPlatformService());
+const platformService = engine.getPlatformService();
+const user = await platformService.signIn(PlatformSignInMode.silent);
+const saveGameManager = new SaveGameManager("example", 1);
+saveGameManager.setStorage(await platformService.requestSaveStorage());
+saveGameManager.save("slot1", { coins: 10 });
+console.log(user.displayName, saveGameManager.load("slot1").data.coins);
+
+try {
+	await platformService.setAchievementProgress("first-win", 100);
+}
+catch (error) {
+	console.log(error.kind === PlatformServiceErrorKind.notSupported);
+}
+```
+
+| 함수 | 하는 일 |
+| --- | --- |
+| `initialize()`, `update()`, `shutdown()` | 엔진이 끼울 때, 프레임마다, 뺄 때 부릅니다 |
+| `signIn(signInMode)` | `PlatformSignInMode.silent` 는 화면 없이 기본 사용자로, `allowUi` 는 없으면 플랫폼의 로그인 화면을 띄워 로그인합니다 |
+| `getSignedInUser()` | 지금 사용자(`id`, `displayName`, `isGuest`). 없으면 `null` |
+| `takeUserChanged()` | 지난 부름 뒤에 게임 밖에서 사용자가 바뀌었는지. 참이면 엔진이 `PageEvent.userChanged` 를 알립니다 |
+| `setAchievementProgress(achievementId, progressPercent)` | 도전 과제의 진행도(0 ~ 100, 100 이면 풀림) |
+| `requestSaveStorage()` | 클라우드 세이브 저장소. `SaveGameManager.setStorage` 에 줍니다 |
+
+- 기다리는 일은 모두 Promise 이고, 실패는 `PlatformServiceError` 로 거절합니다. 까닭은 `error.kind` 로 가릅니다. (`notSupported`, `notAvailable`, `notInitialized`, `notConfigured`, `notSignedIn`, `cancelled`, `failed`)
+- `setPlatformService` 는 시작에 실패하면 끼우지 않고 거절합니다. 플랫폼 서비스가 없어도 게임이 돌게 짓습니다.
+- 사용자가 바뀌면 지금 들고 있는 진행은 새 사용자의 것이 아닙니다. 처음 화면으로 돌아가 다시 로그인하고 저장소를 다시 받습니다.
+- 끼우는 것은 하나입니다. `removePlatformService()` 로 뺍니다.
 
 ## 지우기
 
@@ -236,4 +305,4 @@ console.log(saveResult.isSuccess, loadResult.data.coins, saveGameManager.listSlo
 
 ## 관련 클래스
 
-LocalStorage, PersistedStore, SaveGameManager, SaveSlotOptions, SaveStorage, MemorySaveStorage
+LocalStorage, PersistedStore, SaveGameManager, SaveSlotOptions, SaveStorage, MemorySaveStorage, PlatformService, PlatformUser, PlatformSignInMode, PlatformServiceError, PlatformServiceErrorKind

@@ -143,10 +143,11 @@ const engine = new Engine(engineConfiguration);
 engine.run(new SpriteScene());
 ```
 
-- `setImage(image)` 는 `ImageAsset` 이나 `HTMLImageElement` 를 받습니다. 그림은 노드의 내용 크기로 늘여 그립니다.
+- `setImage(image)` 는 `ImageAsset`, `HTMLImageElement`, 캔버스, `ImageBitmap` 과 엔진이 주는 그림(렌더 타겟의 `RenderTargetImage`, 압축 텍스처의 `CompressedImage`)을 받습니다. 그림은 노드의 내용 크기로 늘여 그립니다.
 - `setImageRect(rect)` 는 그림 안의 한 조각만 그립니다. 영역이 0 이면 그림 전체입니다. `setFrame(frame)` 은 `Frame`(그림과 영역)을 한 번에 겁니다. (`SpriteAtlas` 는 "애셋 불러오기" 장)
 - `setSpriteDrawMode(mode)`: `"simple"`(처음 값, 늘이기), `"sliced"`(나인 슬라이스), `"tiled"`(조각 크기대로 되풀이해 채움, 넘치는 곳은 자름).
 - `"sliced"` 는 `setNineSlice(rect)` 로 테두리 두께를 줍니다. 사각형의 `x` 가 왼쪽, `y` 가 위, `width` 가 오른쪽, `height` 가 아래 두께입니다. 내용 크기가 테두리 합보다 작으면 그리지 않습니다.
+- `setNineSliceScale(scale)` 은 테두리의 그릴 두께에 곱하는 배율입니다(처음 1). 두 배 크기로 만든 판 그림이면 0.5 를 주어 또렷한 테두리를 반 두께로 그립니다. 0 이하는 테두리 없이 가운데만 늘립니다. `UIImageView` 에도 같은 함수가 있고, 바로 그릴 때는 `graphic.drawImageWithImageRectAndNineSliceScale` 을 씁니다.
 - `setColor(color)` 의 알파가 0 보다 크면 그림의 모양(불투명한 곳) 안에만 그 색을 알파 비율로 덮습니다.
 - `setHorizontalFlip`, `setVerticalFlip` 은 내용 영역의 왼쪽 끝(위쪽 끝)을 축으로 뒤집어, 그림이 내용 영역의 왼쪽(위쪽) 바깥에 그려집니다. 제자리에서 뒤집으려면 노드의 로컬 크기 배율을 음수로 줍니다. (`node.setLocalScaleXY(-1, 1)`, 기준점을 축으로 뒤집힙니다)
 
@@ -261,9 +262,49 @@ engine.run(new MainScene());
 ```
 
 - `Graphic.setTextRenderMode` 는 게임 전체에, `Text`, `RichText`, `UILabel` 의 `setTextRenderMode` 는 그 글자에만 겁니다. 컴포넌트의 처음 값은 `TextRenderMode.inherit`(전체를 따름)이고, 전체의 처음 값은 `TextRenderMode.bitmap` 입니다.
-- 글자색, 바깥선 색과 두께, 굵게는 두 방식에서 같은 함수를 씁니다. 거리장만의 획 굵기나 번짐 조절은 없습니다.
+- 글자색, 바깥선 색과 두께, 굵게는 두 방식에서 같은 함수를 씁니다. 거리장에는 획 굵기와 가장자리 부드러움을 따로 줄 수 있습니다. (아래)
 - 운영체제가 작은 글자를 다듬는 처리(힌팅)가 들지 않으므로, 작은 글자는 구운 글자보다 획이 가늘어 보일 수 있습니다.
 - 이모지처럼 제 색을 가진 글자는 거리장 방식에서도 그림으로 그립니다.
+
+획 굵기는 `setTextWeight`, 가장자리 부드러움은 `setTextSoftness` 로 조절합니다. 값은 글자 크기에 대한 비율이라 글자 크기와 화면 배율이 달라도 같은 느낌입니다. 굵기 0.05 면 획이 글자 크기의 5% 만큼 굵어지고, 음수면 가늘어집니다.
+
+```javascript
+import { Engine, EngineConfiguration, Scene, Text, TextRenderMode, Vector2, WorldNode } from "./build/vanilla.js";
+
+class MainScene extends Scene {
+	async load(engine) {
+		await super.load(engine);
+		const labelNode = new WorldNode();
+		labelNode.setContentSize(Vector2.create(480, 80));
+		labelNode.setLocalPosition(Vector2.create(320, 180));
+		this.text = labelNode.addComponent(Text);
+		this.text.setFontSize(48);
+		this.text.setText("Breathing");
+		this.text.setTextRenderMode(TextRenderMode.distanceField);
+		this.text.setTextSoftness(0.02);
+		const root = this.getRoot();
+		root.addChild(labelNode);
+		this.elapsedTime = 0;
+	}
+
+	tick(timeDelta) {
+		super.tick(timeDelta);
+		this.elapsedTime += timeDelta;
+		this.text.setTextWeight(0.03 + Math.sin(this.elapsedTime * 3) * 0.03);
+	}
+}
+
+const engineConfiguration = new EngineConfiguration();
+engineConfiguration.referenceResolutionSize = Vector2.create(640, 360);
+const engine = new Engine(engineConfiguration);
+engine.run(new MainScene());
+```
+
+- `Graphic` 의 값은 처음 0 이고 전체에 걸립니다. `Text`, `RichText`, `UILabel` 의 처음 값은 `null` 이라 `Graphic` 의 값을 따르고, 수를 주면 그 글자에만 겁니다.
+- 다시 굽지 않고 묶어 그리기도 끊기지 않습니다. 값을 매 프레임 움직여도 됩니다.
+- 글자 사이와 줄바꿈은 그대로이고 획만 바뀝니다. 바깥선은 글자와 같이 밖으로 나가 보이는 폭이 그대로입니다.
+- 거리장이 담는 거리를 넘는 값은 한계에서 멈춥니다. 굵기와 부드러움을 더한 값이 화면에서 32 픽셀 글자면 0.16, 64 픽셀 글자면 0.078 까지 걸립니다.
+- 구운 글자(`TextRenderMode.bitmap`)에는 걸리지 않습니다.
 
 ## RichText
 
@@ -564,12 +605,56 @@ engine.run(new CameraScene());
 - `setImageMipmapEnabled(true)`: 큰 그림을 크게 줄여 그릴 때 자글거림을 줄입니다. (처음 끔)
 - `setBatchingEnabled`, `setCullingEnabled`: 묶어 그리기와 화면 밖 거르기. 둘 다 처음 켜져 있습니다. 거르기는 켜진 컴포넌트가 모두 내용 영역 안에만 그린다고 알리거나 그리는 사각형을 알려 준 노드만 화면 밖일 때 건너뜁니다.
 
+- `setDynamicAtlasEnabled(true)`: 따로따로 읽은 작은 그림들을 텍스처 몇 장에 모아 그립니다. (처음 끔, 아래)
+
+### 작은 그림이 많은 화면 (실행 중 아틀라스)
+
+그림이 바뀔 때마다 묶어 그리기가 끊깁니다. 아이콘을 따로따로 받는 가방이나 상점 화면은 실행 중 아틀라스를 켜면 처음 그릴 때 저절로 모아 한 번에 그립니다. 미리 묶을 수 있는 그림은 `SpriteAtlas`("애셋 불러오기" 장)로 묶는 쪽이 먼저입니다.
+
+```javascript
+import { Engine, EngineConfiguration, Scene, ImageAsset, Vector2 } from "./build/vanilla.js";
+
+class IconScene extends Scene {
+	async load(engine) {
+		await super.load(engine);
+		const graphic = engine.getGraphic();
+		graphic.setDynamicAtlasMaximumImageSize(1024);
+		graphic.setDynamicAtlasEnabled(true);
+		const pathList = ["assets/icons/icon.png", "assets/icons/icon-light.png", "assets/icons/icon-dark.png"];
+		this.imageList = await Promise.all(pathList.map(async (path) => {
+			const imageAsset = new ImageAsset();
+			await imageAsset.load(path);
+			return imageAsset.getImage();
+		}));
+	}
+
+	draw(graphic) {
+		super.draw(graphic);
+		for (let index = 0; index < 60; ++index) {
+			const position = Vector2.create((index % 12) * 50 + 20, Math.floor(index / 12) * 50 + 40);
+			graphic.drawImage(this.imageList[index % this.imageList.length], position, Vector2.create(40, 40));
+		}
+		console.log(graphic.getDynamicAtlasPageCount(), graphic.getDynamicAtlasImageCount(), graphic.getLastFrameDrawCallCount());
+	}
+}
+
+const engineConfiguration = new EngineConfiguration();
+engineConfiguration.referenceResolutionSize = Vector2.create(640, 360);
+const engine = new Engine(engineConfiguration);
+engine.run(new IconScene());
+```
+
+- 모을 그림의 크기는 `setDynamicAtlasMaximumImageSize`(긴 쪽, 처음 256), 한 장의 크기는 `setDynamicAtlasPageSize`(처음 2048)로 정합니다. 2048 한 장은 GPU 메모리 16 MiB 이고 많아야 4 장을 씁니다.
+- 캔버스, 렌더 타겟 그림, 압축 그림, 스무딩을 끄거나 밉맵을 켠 그리기는 모으지 않고 전처럼 그립니다.
+- 켜도 화면은 같습니다. `getLastFrameDrawCallCount()` 를 켜기 전과 견주어 줄지 않으면 켜 둘 까닭이 없습니다.
+
 ## 주의할 점
 
 - 그림은 다 받은 뒤에 그립니다. 씬의 `load` 에서 `await imageAsset.load(...)` 로 받고 노드를 짓습니다.
-- `Sprite.setImage` 는 `ImageAsset` 과 `HTMLImageElement` 만 받고 그 밖(캔버스 등)은 조용히 무시합니다. 캔버스는 `graphic.drawImage` 나 `ShadowImage` 로 그립니다.
+- `Sprite.setImage` 는 그릴 수 없는 값을 받으면 무시하고 한 번 경고합니다.
 - `Paint.setColor` 와 `Text.setTextColor` 의 글은 `"#..."` 이나 `"rgb..."` 로 시작해야 합니다. `Graphic.setFillColor` 에 모르는 꼴의 글을 주면 흰색이 됩니다.
 - 그리기 모드와 블렌드 모드 이름(`SpriteDrawMode`, `SpriteBlendMode`)은 공개 이름에 없으므로 `"tiled"`, `"lighter"` 처럼 글로 씁니다.
+- 이어진 선과 테두리의 꺾인 곳은 뾰족하게 잇습니다. (Canvas2D 의 `lineJoin` 이 `miter` 인 꼴) 비치는 색으로 그려도 꺾인 곳이 겹쳐 진해지지 않습니다. 168.5 도를 넘게 꺾이면 깎아 잇습니다.
 - 셰이더로 섞는 블렌드 모드는 그리기마다 영역 복사가 들고 묶어 그리지 않으므로 많이 쓰면 느려집니다.
 - 글은 문자열과 꼴마다 텍스처로 구워 캐시에 둡니다. (상한 512 개, 오래 안 쓴 것부터 버립니다) 매 프레임 바뀌는 숫자처럼 글이 자주 바뀌면 바뀔 때마다 새로 굽습니다.
 

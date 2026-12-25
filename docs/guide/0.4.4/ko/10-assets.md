@@ -1,6 +1,6 @@
 # 애셋 불러오기
 
-그림, 글, JSON, 바이너리, 글꼴, 소리를 받아 엔진에서 쓰는 방법을 다룹니다. 애셋 하나를 직접 받는 `Asset` 파생 클래스, 여러 애셋을 함께 받으며 진행률과 실패 목록을 주는 `AssetLoader`, 로딩 막대를 부드럽게 움직이는 `LoadingProgress`, `tools/atlas.cjs` 가 묶은 그림을 이름으로 꺼내는 `SpriteAtlas` 차례로 봅니다.
+그림, 글, JSON, 바이너리, 글꼴, 소리를 받아 엔진에서 쓰는 방법을 다룹니다. 애셋 하나를 직접 받는 `Asset` 파생 클래스, 여러 애셋을 함께 받으며 진행률과 실패 목록을 주는 `AssetLoader`, 로딩 막대를 부드럽게 움직이는 `LoadingProgress`, GPU 메모리를 줄이는 압축 텍스처, `tools/atlas.cjs` 가 묶은 그림을 이름으로 꺼내는 `SpriteAtlas` 차례로 봅니다.
 
 ## 씬의 load 에서 불러오기
 
@@ -230,6 +230,53 @@ const imageSize = imageAsset.getImageSize();
 console.log(imageSize.x, imageSize.y);
 ```
 
+## GPU 압축 텍스처 (KTX2)
+
+png 와 webp 는 받는 크기가 작아도 GPU 에는 화소마다 4 바이트로 풀려 올라갑니다. 크로노스 KTX2 파일은 압축된 그대로 올려 GPU 메모리를 4 분의 1 에서 16 분의 1 로 줄입니다. 큰 배경이 많은 게임, 메모리가 작은 폰에서 씁니다. 작은 아이콘 몇 장이면 png 로 충분합니다.
+
+기기마다 받는 꼴이 다릅니다. 데스크탑은 BC, 모바일은 ASTC 와 ETC2 입니다. 꼴마다 파일을 준비해 두고 `CompressedTexture.selectFormat` 으로 받는 첫 번째를 고릅니다. 하나도 받지 않는 기기를 위해 png 도 둡니다.
+
+```javascript
+import { Engine, EngineConfiguration, Scene, WorldNode, Sprite, ImageAsset, CompressedTexture, CompressedTextureFormat, Vector2 } from "./build/vanilla.js";
+
+class PanelScene extends Scene {
+	async load(engine) {
+		await super.load(engine);
+		const graphic = engine.getGraphic();
+		const webGL2RenderingContext = graphic.getWebGL2RenderingContext();
+		const format = CompressedTexture.selectFormat(webGL2RenderingContext, [CompressedTextureFormat.bc7, CompressedTextureFormat.astc4x4, CompressedTextureFormat.etc2Rgba8]);
+		const response = format !== null ? await fetch(`assets/panel.${format}.ktx2`) : null;
+		let image = null;
+		if (response !== null && response.ok) {
+			const compressedTexture = await CompressedTexture.createFromBytes(new Uint8Array(await response.arrayBuffer()));
+			image = compressedTexture.getImage();
+		}
+		else {
+			const imageAsset = new ImageAsset();
+			await imageAsset.load("assets/icons/icon.png");
+			image = imageAsset.getImage();
+		}
+		const panelNode = new WorldNode();
+		panelNode.setContentSize(Vector2.create(300, 300));
+		panelNode.setLocalPosition(Vector2.create(640, 360));
+		panelNode.addComponent(Sprite).setImage(image);
+		const root = this.getRoot();
+		root.addChild(panelNode);
+	}
+}
+
+const engineConfiguration = new EngineConfiguration();
+engineConfiguration.referenceResolutionSize = Vector2.create(1280, 720);
+engineConfiguration.autoResizeOnWindowResize = true;
+const engine = new Engine(engineConfiguration);
+engine.run(new PanelScene());
+```
+
+- `getImage()` 의 그림은 `Sprite`, `UIImageView`, `Graphic.drawImage` 가 보통 그림처럼 받습니다. 틴트, 투명도, 조각, 나인 슬라이스가 같게 걸립니다. `ShadowImage` 와 브라우저 캔버스는 받지 않습니다.
+- 2D 로 쓸 그림은 알파를 미리 곱해 만듭니다. 만든 도구가 표시를 남기지 않았으면 `compressedTexture.setAlphaPremultiplied(true)` 를 부른 뒤 `getImage()` 를 부릅니다. 불투명한 그림은 부르기만 하면 됩니다.
+- BC 꼴은 너비와 높이가 4 의 배수여야 합니다. 글자가 든 그림과 아틀라스는 4x4 칸의 경계에서 색이 번질 수 있어 BC7 이나 ASTC 4x4 를 쓰고 조각 사이를 4 화소 넘게 띄웁니다.
+- 파일을 만드는 명령은 [`tools/TOOLS.md`](https://github.com/ddukbaek2/vanilla.js/blob/release/tools/TOOLS.md) 에, 3D 재질에 쓰는 법은 "3D" 장에 있습니다.
+
 ## SpriteAtlas
 
 여러 그림을 쪽 그림 몇 장에 모아 두고 이름으로 꺼냅니다. 같은 쪽 그림을 쓰는 스프라이트는 엔진이 묶어 한 번에 그리므로 그리기 호출이 줄어듭니다.
@@ -348,4 +395,4 @@ console.log(image.width, image.height, imageAsset.isImageReady());
 
 ## 관련 클래스
 
-Asset, ImageAsset, TextAsset, JsonAsset, BlobAsset, FontAsset, AudioAsset, AssetLoader, LoadingProgress, SpriteAtlas, Frame, Sprite, Scene
+Asset, ImageAsset, TextAsset, JsonAsset, BlobAsset, FontAsset, AudioAsset, AssetLoader, LoadingProgress, CompressedTexture, CompressedTextureFormat, SpriteAtlas, Frame, Sprite, Scene
