@@ -1,7 +1,7 @@
 //==============================================================================
 // 스킨 모형 50 개를 그리는 CPU 시간 재기. (NODE_PATH=$(npm root -g) node tests/graphics3d/skinnedmodelqueuebench.mjs [모형 수])
 // - 헤드리스 크롬(창을 띄우지 않는다)에서 마네킹(mannequin_female.glb, 관절 65, 드로어블 둘)의 인스턴스를 저마다 다른 자세로 세우고 같은 화면을 두 길로 그린다.
-//   옛 길: SkinnedModelRenderer.draw 를 모형마다. 새 길: DrawQueue3D.addSkinnedModel 로 담아 한 번에. 그림자는 옛 길이 drawDepth, 새 길이 drawShadows 다. 바로 그리기(drawSkinnedModel)와 선의 판(ScreenOutline)을 켠 줄도 같이 잰다.
+//   전용 셰이더: "vanilla/lit" 을 준 SkinnedModelRenderer.draw 를 모형마다(유니폼을 걸어 그리는 길). 옛 길: SkinnedModelRenderer.draw 를 모형마다(옛 겉모습을 공통 길로). 새 길: DrawQueue3D.addSkinnedModel 로 담아 한 번에. 그림자는 옛 길이 drawDepth, 새 길이 drawShadows 다. 바로 그리기(drawSkinnedModel)와 선의 판(ScreenOutline)을 켠 줄도 같이 잰다.
 // - 재는 것은 GL 부름까지의 CPU 시간(performance.now)이다. 그 뒤 화소 하나를 읽어 GPU 까지 끝난 시간도 따로 찍는다. 앞의 60 프레임은 버리고 다음 240 프레임의 평균과 가운데 값을 찍는다.
 // - 프레임마다 모든 모형의 자세를 새로 셈한다. (자세가 바뀌는 캐릭터의 값) 자세 셈 시간과, 자세를 셈하지 않고 다시 그리기만 한 시간도 찍는다.
 //==============================================================================
@@ -41,9 +41,10 @@ try {
 	page.on("pageerror", (error) => console.error(error));
 	await gotoPage(page, "http://127.0.0.1:" + server.address().port + "/");
 	const result = await page.evaluate(async (count) => {
-		const { SkinnedModel, SkinnedModelRenderer, ToonRenderer, DrawQueue3D, ScreenOutline, ShadowMap, Matrix4, Vector3 } = await import("/import.js");
+		const { ShaderLibrary, SkinnedModel, SkinnedModelRenderer, ToonRenderer, DrawQueue3D, ScreenOutline, ShadowMap, Matrix4, Vector3 } = await import("/import.js");
 		const gl = document.getElementById("canvas").getContext("webgl2", { antialias: false });
 		const skinnedRenderer = new SkinnedModelRenderer(gl);
+		const uniformRenderer = new SkinnedModelRenderer(gl, null, null, ShaderLibrary.find("vanilla/lit"));
 		const renderer = new ToonRenderer(gl);
 		const sourceModel = await SkinnedModel.loadFromUrl(gl, "/examples/ancientmountain/assets/mannequin_female.glb", skinnedRenderer);
 		const modelList = [sourceModel];
@@ -76,16 +77,16 @@ try {
 			gl.enable(gl.DEPTH_TEST);
 			gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 		};
-		const drawOld = () => {
+		const drawOld = (oldRenderer) => {
 			for (let index = 0; index < count; ++index) {
-				skinnedRenderer.draw(modelList[index], viewProjectionElements, elementsList[index], ...eye);
+				oldRenderer.draw(modelList[index], viewProjectionElements, elementsList[index], ...eye);
 			}
 		};
-		const drawOldShadow = () => {
+		const drawOldShadow = (oldRenderer) => {
 			shadowMap.beginRender();
 			const lightElements = shadowMap.getLightViewProjectionMatrix().getElements();
 			for (let index = 0; index < count; ++index) {
-				skinnedRenderer.drawDepth(modelList[index], lightElements, elementsList[index]);
+				oldRenderer.drawDepth(modelList[index], lightElements, elementsList[index]);
 			}
 		};
 		const fillQueue = () => {
@@ -95,7 +96,8 @@ try {
 			}
 		};
 		const wayList = [
-			["옛 길 몸", drawOld, false],
+			["전용 셰이더 몸", () => drawOld(uniformRenderer), false],
+			["옛 길 몸", () => drawOld(skinnedRenderer), false],
 			["새 길 몸 (줄)", () => {
 				fillQueue();
 				queue.drawWithMatrices(renderer, viewMatrix, projectionMatrix);
@@ -107,10 +109,15 @@ try {
 				}
 				renderer.endFrame();
 			}, false],
-			["옛 길 그림자와 몸", () => {
-				drawOldShadow();
+			["전용 셰이더 그림자와 몸", () => {
+				drawOldShadow(uniformRenderer);
 				clear();
-				drawOld();
+				drawOld(uniformRenderer);
+			}, true],
+			["옛 길 그림자와 몸", () => {
+				drawOldShadow(skinnedRenderer);
+				clear();
+				drawOld(skinnedRenderer);
 			}, true],
 			["새 길 그림자와 몸 (줄)", () => {
 				fillQueue();
@@ -136,6 +143,7 @@ try {
 				for (const [name, draw, hasShadow] of wayList) {
 					renderer.setShadow(hasShadow ? shadowMap : null, 0.8);
 					skinnedRenderer.setShadow(hasShadow ? shadowMap : null, 0.8);
+					uniformRenderer.setShadow(hasShadow ? shadowMap : null, 0.8);
 					const drawTimeList = [];
 					const totalTimeList = [];
 					const updateTimeList = [];

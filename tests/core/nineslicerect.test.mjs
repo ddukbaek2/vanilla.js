@@ -90,7 +90,7 @@ checkEqual(cornerCalls.length, 9, "아홉 조각");
 checkEqual(cornerCalls[0], "256,0,16,16,10,20,16,16", "왼쪽 위 조각");
 checkEqual(cornerCalls[8], "368,48,16,16,394,68,16,16", "오른쪽 아래 조각");
 
-// 이웃한 조각은 겹치지 않고 경계를 나눠 갖는다. (그린 넓이의 합이 판의 넓이와 같다, 넓이 없는 조각은 넘기지 않는다)
+// 이웃한 조각은 겹치지 않고 경계를 나눠 갖는다. (그린 넓이의 합이 판의 넓이와 같다, 그릴 넓이가 없는 조각은 넘기지 않는다)
 for (const [nineSlice, pieceCount] of [[Rect.create(16, 16, 16, 16), 9], [Rect.create(16, 0, 8, 0), 3], [Rect.create(0, 12, 0, 20), 3], [Rect.create(0, 0, 20, 20), 4], [Rect.create(0, 0, 0, 0), 1]]) {
 	const pieces = readWholeCalls(frameImage, position, size, nineSlice).map((call) => call.split(",").map(Number));
 	checkEqual(pieces.length, pieceCount, "조각 수");
@@ -99,6 +99,12 @@ for (const [nineSlice, pieceCount] of [[Rect.create(16, 16, 16, 16), 9], [Rect.c
 }
 // 판이 경계 두께의 합과 같으면 가운데 조각은 넓이가 없어 빠진다.
 checkEqual(readWholeCalls(frameImage, position, Vector2.create(32, 32), Rect.create(16, 16, 16, 16)).length, 4, "가운데 없는 판");
+// 두께의 합이 그림 크기와 같으면 가운데의 원본은 넓이가 없지만, 두 테두리가 만나는 자리의 색을 늘려 판을 빈틈없이 채운다. (알약 단추 그림)
+for (const [nineSlice, pieceCount] of [[Rect.create(64, 32, 64, 32), 9], [Rect.create(64, 0, 64, 0), 3], [Rect.create(0, 32, 0, 32), 3], [Rect.create(70, 40, 70, 40), 9]]) {
+	const pieces = readWholeCalls(frameImage, position, Vector2.create(400, 200), nineSlice).map((call) => call.split(",").map(Number));
+	checkEqual(pieces.length, pieceCount, "가운데 원본이 없는 그림의 조각 수");
+	checkEqual(pieces.reduce((sum, piece) => sum + piece[6] * piece[7], 0), 400 * 200, "가운데 원본이 없는 그림이 그린 넓이의 합");
+}
 
 // 테두리 배율. (그릴 두께만 바뀌고 원본 사각형은 그대로)
 const cornerSlice = Rect.create(16, 12, 8, 20);

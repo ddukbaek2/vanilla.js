@@ -33,7 +33,7 @@ uniform vec4 characterShadowBias;
 out vec4 characterLightSpacePosition;
 `;
 export const CHARACTER_SHADOW_VERTEX_BODY_ANCHOR = "\tlightSpacePosition.z -= 2.0 * (shadowBias.x + shadowBias.z * shadowSlope) * lightSpacePosition.w;\n";
-const CHARACTER_SHADOW_VERTEX_WRITE_GLSL = `	// 캐릭터 칸의 자리와 치우침. (장면 칸과 같은 셈을 그 칸의 행렬과 텍셀 크기로)
+export const CHARACTER_SHADOW_VERTEX_WRITE_GLSL = `	// 캐릭터 칸의 자리와 치우침. (장면 칸과 같은 셈을 그 칸의 행렬과 텍셀 크기로)
 	vec3 characterLightDirection = normalize(vec3(characterLightViewProjectionMatrix[0][2], characterLightViewProjectionMatrix[1][2], characterLightViewProjectionMatrix[2][2]));
 	float characterShadowCosine = clamp(abs(dot(worldNormal, characterLightDirection)), 0.0001, 1.0);
 	float characterShadowSlope = min(sqrt(1.0 - characterShadowCosine * characterShadowCosine) / characterShadowCosine, characterShadowBias.w);
@@ -245,7 +245,23 @@ export function findSkinnedShadowRegion(fragmentShaderSource) {
  * @private
  */
 export function composeSkinnedShadowRegionGlsl(signature, biasGlsl, regionFunctionName, regionFunctionGlsl) {
-	return SKINNED_SHADOW_REGION_HEAD_GLSL + SHADOW_REGION_SAMPLE_GLSL + regionFunctionGlsl + `${signature} {
+	return SKINNED_SHADOW_REGION_HEAD_GLSL + composeShadowRegionFactorGlsl(signature, biasGlsl, regionFunctionName, regionFunctionGlsl);
+}
+
+//==============================================================================
+// 장면 칸의 치우침이 상수인 해 그림자 받기 글. (composeSkinnedShadowRegionGlsl 에서 이름 잇기를 뺀 것, 공통 이름을 쓰는 메시 꼴의 옛 겉모습 Lit 도 쓴다)
+// - 거르기 갈래는 SHADOW_FILTER_HARD, SHADOW_FILTER_PCSS 이고 칸 셈의 정의(TOON_NO_SHADOW_COMPARE, TOON_USES_SOFT_SHADOW)는 부르는 쪽이 앞에 둔다.
+//==============================================================================
+/**
+ * @param { string } signature - 받기 함수의 머리.
+ * @param { string } biasGlsl - 장면 칸의 치우침 줄. (float bias 를 정한다, 0 ~ 1 깊이)
+ * @param { string } regionFunctionName - 칸 하나의 받는 몫 함수 이름.
+ * @param { string } regionFunctionGlsl - 그 함수의 글. (readShadowRegion 이면 빈 글)
+ * @returns { string } 넣을 글.
+ * @private
+ */
+export function composeShadowRegionFactorGlsl(signature, biasGlsl, regionFunctionName, regionFunctionGlsl) {
+	return SHADOW_REGION_SAMPLE_GLSL + regionFunctionGlsl + `${signature} {
 	vec4 region = vec4(0.0, 0.0, 1.0, 1.0);
 	vec4 filterSettings = vec4(0.0);
 	float receiverDepth = 0.0;

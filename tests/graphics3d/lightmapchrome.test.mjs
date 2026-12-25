@@ -235,6 +235,23 @@ try {
 		queue.drawWithMatrices(renderer, viewMatrix, projectionMatrix);
 		const batchPixels = readTarget();
 		output.batch = [readPixel(batchPixels, 16, 32), readPixel(batchPixels, 48, 32)];
+		// 라이트맵이 없는 것과 있는 것이 이어져도 저마다의 빛을 받는다. (담는 차례를 바꿔도 같다)
+		lightResponse.setLightmapDiffuse(true);
+		output.mixedBatchList = [];
+		for (const material of [whiteMaterial, null]) {
+			for (const isBakedFirst of [false, true]) {
+				const bakedOptions = { lightmapIndex: 0, lightmapScaleOffset: [0, 0, 0.875, 0.875], ...(material !== null ? { material: material } : {}) };
+				const plainOptions = material !== null ? { material: material } : {};
+				queue.clear();
+				const addList = [() => queue.addMesh(quadMesh, createHalfMatrix(-0.5), plainOptions), () => queue.addMesh(quadMesh, createHalfMatrix(0.5), bakedOptions)];
+				(isBakedFirst ? addList.reverse() : addList).forEach((add) => add());
+				bindTarget();
+				queue.drawWithMatrices(renderer, viewMatrix, projectionMatrix);
+				const mixedPixels = readTarget();
+				output.mixedBatchList.push([readPixel(mixedPixels, 16, 32), readPixel(mixedPixels, 48, 32)]);
+			}
+		}
+		lightResponse.setLightmapDiffuse(false);
 
 		// 5. 샘플러 한도.
 		const whiteTexture = renderer.createTexture({ width: 1, height: 1, data: new Uint8Array([255, 255, 255, 255]) }, { isMipmapped: false, isColorData: false });
@@ -437,6 +454,12 @@ for (const [name, isSame] of Object.entries(result.unused)) {
 		checkNear(result.batch[index][channel], result.lightmapData[texel * 4 + channel], 0.02, `자동 인스턴싱 ${index} 채널 ${channel}`);
 	}
 });
+for (const [caseIndex, [plain, baked]] of result.mixedBatchList.entries()) {
+	for (let channel = 0; channel < 3; ++channel) {
+		checkNear(baked[channel], result.lightmapData[15 * 4 + channel], 0.02, `섞인 줄 ${caseIndex} 의 구운 것 채널 ${channel}`);
+		checkNear(plain[channel], 0, 0.002, `섞인 줄 ${caseIndex} 의 굽지 않은 것 채널 ${channel}`);
+	}
+}
 const expectedLimitList = [
 	["environmentReflectionTexture", "lightmapDirectionTexture", "lightmapTexture", "reflectionProbeTexture"],
 	["lightmapDirectionTexture", "lightmapTexture", "reflectionProbeTexture"],

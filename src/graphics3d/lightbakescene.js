@@ -273,13 +273,13 @@ export class LightBakeScene extends Object {
 	}
 
 	//==============================================================================
-	// 굽기 설정. (주지 않은 것은 도구의 처음 값)
+	// 굽기 설정. (주지 않은 것은 도구의 처음 값, 다시 부르면 앞에 준 것을 통째로 바꾼다)
 	//==============================================================================
 	/**
 	 * @param { object } settings - { texelsPerUnit 월드 1 마다의 텍셀 수(16), maximumSize 아틀라스 한 변의 상한(1024), padding 조각 사이의 텍셀(4), sampleCount 텍셀마다의 표본(256), bounceCount 튕기는 수(4), seed 씨앗(1), isDenoised 잡음 거르기(참), isDirectional 방향 라이트맵(참), probeSampleCount 프로브마다의 표본(4096) }.
 	 */
 	setSettings(settings) {
-		this.#settings = { ...this.#settings, ...settings };
+		this.#settings = { ...settings };
 	}
 
 	//==============================================================================
