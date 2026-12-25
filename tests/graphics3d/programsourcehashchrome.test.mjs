@@ -16,6 +16,7 @@
 //     SkinnedModelRenderer(셰이더를 주지 않은 것이 생성 때 짓는 둘, "vanilla/lit" 을 준 것의 기본과 추가 빛 변형과 환경 변형과 프로브 변형과 라이트맵 변형), EnvironmentMap 과 ReflectionProbeGroup 짓기, HumanSkinRenderer, BloomEffect, MultiLevelBloomEffect, AmbientOcclusionEffect, SubsurfaceScatteringEffect 생성,
 //     ToonPostProcess 생성(감마, 선형)과 톤 매핑 곡선 넷, 색 표, FXAA, 글레어, 후처리 뒤 그리기, 알파 출력, 다단 블룸, 블룸 해상도 배율, 모서리 어둠을 켠 프레임, 캡슐 가림(GTAO 와 함께, 캡슐만)을 건 프레임, 가벼운 방식의 모서리 어둠을 캡슐 없이와 함께 켠 프레임, 깊이 림을 켠 프레임, 화면 공간 반사를 켠 프레임, 재질의 텍스처를 따르는 화면 공간 반사의 패스.
 //     단계마다 새로 링크한 짝을 해시 차례로 늘어놓아 '단계 이름/번호' 로 적는다. (짓는 차례가 바뀌어도 같은 글이면 같은 표)
+// - 조각 셰이더의 구조체 이름도 본다. 아드레노(Adreno 660, 크롬 159)는 조각 셰이더의 구조체를 highp 여도 16 비트 실수로 담아, 자리나 깊이를 담으면 그 기기에서만 화면이 깨진다.
 // - 러스트 판 src/graphics3d/programsourcehashtests.rs 가 같은 이름으로 같은 것을 떠낸다.
 // - puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
 //==============================================================================
@@ -34,6 +35,7 @@ const puppeteer = require("puppeteer-core");
 const repositoryPath = path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), "../..");
 const tablePath = path.join(repositoryPath, "tests/graphics3d/testdata/programsourcehash.json");
 const contentTypeTable = { ".js": "text/javascript", ".mjs": "text/javascript", ".json": "application/json", ".html": "text/html" };
+const FRAGMENT_STRUCT_NAME_LIST = ["Reflector", "Surface", "Light", "Indirect", "Lighting", "ToonSurface", "ToonLighting", "SkinSurface", "SkinLighting"]; // 조각 셰이더가 써도 되는 구조체.
 const argumentList = process.argv.slice(2);
 const isWriting = argumentList.includes("--write");
 const compareIndex = argumentList.indexOf("--compare");
@@ -648,6 +650,14 @@ if (dumpPath !== null) {
 	}
 	console.log("글을 씀: " + dumpPath);
 }
+// 조각 셰이더의 구조체. (아드레노는 highp 여도 16 비트 실수로 담는다. 자리와 깊이는 벡터나 행렬로 나른다, 새 구조체는 담는 값이 16 비트로 충분한지 보고 목록에 넣는다)
+const structNameSet = new System.Set();
+for (const [, fragmentSource] of System.Object.values(sourceTable.table)) {
+	for (const [, structName] of fragmentSource.matchAll(/\bstruct\s+(\w+)/g)) {
+		structNameSet.add(structName);
+	}
+}
+checkEqual([...structNameSet].filter((name) => !FRAGMENT_STRUCT_NAME_LIST.includes(name)).sort().join(", "), "", "조각 셰이더의 구조체는 목록에 있는 것뿐 (아드레노의 16 비트 구조체)");
 const programCount = System.Object.keys(programTable).length;
 console.log("프로그램 " + programCount + " 개 (서로 다른 짝 " + new System.Set(System.Object.values(programTable)).size + " 개)");
 const tableText = writeTableText(programTable);

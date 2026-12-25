@@ -111,6 +111,8 @@ ivec2 readSourcePixel(ivec2 cell) {
 `;
 
 // 광선의 공용 셈. (광선 걷기와 되찾기가 같이 쓴다)
+// - 광선은 구조체가 아니라 행렬(mat4)로 나른다. 열은 (자리, 닿는 몫), (방향, 화소 수), (첫 화소, 화소 차), (1 / w 의 앞뒤, 깊이 / w 의 앞뒤)다.
+//   아드레노(갤럭시 Z 폴드3 의 Adreno 660, 크롬 159)는 조각 셰이더의 구조체를 highp 여도 16 비트 실수로 담아 자리와 깊이가 뭉개진다. 벡터와 행렬은 32 비트 그대로다. (Reflector 는 8 비트 표의 0 ~ 1 값뿐이라 구조체로 둔다)
 // - 광선은 클립 공간의 여섯 면 가운데 가까운 면과 화면의 네 변에서 먼저 자른다. 클립 공간의 선분은 곧아서 나누기 없이 자르고, 0 ~ 1 로 나눈 값을 화면 끝과 견주지 않아 GPU 의 나눗셈 오차가 끼지 않는다.
 // - 넘은 자리는 두 화소의 깊이 차로 한 화소 안까지 나눈다. 두 화소가 이어진 면이 아니면(윤곽) 넘은 쪽 화소의 가운데를 읽는다. (뒤의 색이 섞이지 않는다)
 // - 면을 넘은 깊이가 두께보다 크면 그 뒤로 지나간 것이라 맞지 않은 것으로 보고 계속 간다. 한 화소 안에서 광선과 그 면이 움직이는 깊이만큼은 봐주고, 그것을 넘으면 두께 끝까지 옅어진다. (둥근 물체의 가려진 밑에 닿는 광선이 톱니를 내지 않는다) 면의 뒤쪽에 맞은 것도 화면에 없는 면이라 버린다.
@@ -125,16 +127,6 @@ uniform float thickness;
 uniform float maximumDistance;
 uniform float edgeScale;
 uniform float blurScale;
-struct Ray {
-	vec3 position;
-	vec3 direction;
-	vec2 startPixel;
-	vec2 pixelDelta;
-	vec2 inverseW;
-	vec2 depthOverW;
-	float range;
-	float pixelCount;
-};
 float clipRange(float range, float start, float delta) {
 	return delta < 0.0 ? min(range, max(start, 0.0) / -delta) : range;
 }
@@ -142,23 +134,23 @@ float readSceneDepth(float depth) {
 	float clipDepth = depth * 2.0 - 1.0;
 	return (projectionDepth.y - clipDepth * projectionDepth.w) / (clipDepth * projectionDepth.z - projectionDepth.x);
 }
-float readRayDepth(Ray ray, float offset) {
-	float ratio = offset / ray.pixelCount;
-	return mix(ray.depthOverW.x, ray.depthOverW.y, ratio) / mix(ray.inverseW.x, ray.inverseW.y, ratio);
+float readRayDepth(mat4 ray, float offset) {
+	float ratio = offset / ray[1].w;
+	return mix(ray[3].z, ray[3].w, ratio) / mix(ray[3].x, ray[3].y, ratio);
 }
-float readRayRatio(Ray ray, float offset) {
-	float ratio = offset / ray.pixelCount;
-	return ratio * ray.inverseW.y / mix(ray.inverseW.x, ray.inverseW.y, ratio);
+float readRayRatio(mat4 ray, float offset) {
+	float ratio = offset / ray[1].w;
+	return ratio * ray[3].y / mix(ray[3].x, ray[3].y, ratio);
 }
-ivec2 readRayPixel(Ray ray, float offset) {
-	return clamp(ivec2(floor(ray.startPixel + ray.pixelDelta * (offset / ray.pixelCount))), ivec2(0), ivec2(sourceSize) - 1);
+ivec2 readRayPixel(mat4 ray, float offset) {
+	return clamp(ivec2(floor(ray[2].xy + ray[2].zw * (offset / ray[1].w))), ivec2(0), ivec2(sourceSize) - 1);
 }
-float readGap(Ray ray, float offset) {
+float readGap(mat4 ray, float offset) {
 	float depth = texelFetch(depthTexture, readRayPixel(ray, offset), 0).r;
 	float rayDepth = readRayDepth(ray, offset);
 	return depth < 1.0 ? readSceneDepth(depth) - rayDepth - readPixelLength(rayDepth) * 0.05 : -1.0e9;
 }
-bool createRay(ivec2 pixel, float depth, vec4 line, out Ray ray) {
+bool createRay(ivec2 pixel, float depth, vec4 line, out mat4 ray) {
 	vec3 position = readViewPosition(pixel, depth);
 	vec3 normal = readViewNormal(line.rg);
 	vec3 direction = reflect(readViewDirection(position), normal);
@@ -176,18 +168,16 @@ bool createRay(ivec2 pixel, float depth, vec4 line, out Ray ray) {
 	if (endClip.w <= 0.0) {
 		return false;
 	}
-	ray.position = position;
-	ray.direction = direction;
-	ray.range = range;
-	ray.startPixel = vec2(pixel) + 0.5;
-	ray.inverseW = 1.0 / vec2(startClip.w, endClip.w);
-	ray.pixelDelta = (endClip.xy * ray.inverseW.y * 0.5 + 0.5) * sourceSize - ray.startPixel;
-	ray.depthOverW = vec2(position.z, position.z + direction.z * maximumDistance * range) * ray.inverseW;
-	ray.pixelCount = max(abs(ray.pixelDelta.x), abs(ray.pixelDelta.y));
-	return floor(ray.pixelCount) >= 1.0;
+	vec2 startPixel = vec2(pixel) + 0.5;
+	vec2 inverseW = 1.0 / vec2(startClip.w, endClip.w);
+	vec2 pixelDelta = (endClip.xy * inverseW.y * 0.5 + 0.5) * sourceSize - startPixel;
+	vec2 depthOverW = vec2(position.z, position.z + direction.z * maximumDistance * range) * inverseW;
+	float pixelCount = max(abs(pixelDelta.x), abs(pixelDelta.y));
+	ray = mat4(vec4(position, range), vec4(direction, pixelCount), vec4(startPixel, pixelDelta), vec4(inverseW, depthOverW));
+	return floor(pixelCount) >= 1.0;
 }
-bool readHit(Ray ray, float lower, float upper, float upperGap, out float hitOffset, out float confidence) {
-	vec3 upperPosition = ray.position + ray.direction * (maximumDistance * ray.range * readRayRatio(ray, upper));
+bool readHit(mat4 ray, float lower, float upper, float upperGap, out float hitOffset, out float confidence) {
+	vec3 upperPosition = ray[0].xyz + ray[1].xyz * (maximumDistance * ray[0].w * readRayRatio(ray, upper));
 	vec3 upperNormal = readViewNormal(texelFetch(lineTexture, readRayPixel(ray, upper), 0).rg);
 	float facing = max(abs(dot(upperNormal, readViewDirection(upperPosition))), 0.2);
 	float planeStep = readPixelLength(upperPosition.z) * sqrt(max(1.0 - facing * facing, 0.0)) / facing;
@@ -198,14 +188,14 @@ bool readHit(Ray ray, float lower, float upper, float upperGap, out float hitOff
 	float excess = isContinuous ? 0.0 : upperGap - rayStep;
 	hitOffset = isContinuous ? lower + (upper - lower) * clamp(-lowerGap / gapStep, 0.0, 1.0) : upper;
 	confidence = excess > 0.0 ? 1.0 - smoothstep(0.0, 1.0, excess / thickness) : 1.0;
-	return excess < max(thickness, 0.00001) && dot(upperNormal, ray.direction) < 0.05;
+	return excess < max(thickness, 0.00001) && dot(upperNormal, ray[1].xyz) < 0.05;
 }
-int readRayLineId(Ray ray, float offset) {
+int readRayLineId(mat4 ray, float offset) {
 	return readLineId(texelFetch(lineTexture, readRayPixel(ray, offset), 0));
 }
-vec4 readHitColor(Ray ray, float roughness, float hitOffset, float hitConfidence) {
-	float hitDistance = maximumDistance * ray.range * readRayRatio(ray, hitOffset);
-	vec2 hitCoordinate = (ray.startPixel + ray.pixelDelta * (hitOffset / ray.pixelCount)) / sourceSize;
+vec4 readHitColor(mat4 ray, float roughness, float hitOffset, float hitConfidence) {
+	float hitDistance = maximumDistance * ray[0].w * readRayRatio(ray, hitOffset);
+	vec2 hitCoordinate = (ray[2].xy + ray[2].zw * (hitOffset / ray[1].w)) / sourceSize;
 	float confidence = hitConfidence;
 	confidence *= 1.0 - smoothstep(0.5, 1.0, hitDistance / maximumDistance);
 	if (edgeScale > 0.0) {
@@ -221,7 +211,7 @@ vec4 readHitColor(Ray ray, float roughness, float hitOffset, float hitConfidence
 	else if (readRayLineId(ray, upper - 2.0) != upperId) {
 		colorOffset = upper;
 	}
-	hitCoordinate = (ray.startPixel + ray.pixelDelta * (min(colorOffset, ray.pixelCount) / ray.pixelCount)) / sourceSize;
+	hitCoordinate = (ray[2].xy + ray[2].zw * (min(colorOffset, ray[1].w) / ray[1].w)) / sourceSize;
 	vec2 sampleCoordinate = clamp(hitCoordinate, 0.5 / sourceSize, 1.0 - 0.5 / sourceSize);
 	vec3 color = textureLod(sceneTexture, sceneRect.xy + sampleCoordinate * sceneRect.zw, 0.0).rgb;
 	if (blurScale > 0.0) {
@@ -263,12 +253,12 @@ void main() {
 #endif
 		return;
 	}
-	Ray ray;
+	mat4 ray;
 	if (!createRay(pixel, depth, line, ray)) {
 		return;
 	}
-	float lastOffset = floor(ray.pixelCount);
-	float stride = max(1.0, ceil(ray.pixelCount / float(maximumSteps)));
+	float lastOffset = floor(ray[1].w);
+	float stride = max(1.0, ceil(ray[1].w / float(maximumSteps)));
 	float offset = 0.0;
 	float hitOffset = -1.0;
 	float confidence = 0.0;
@@ -327,17 +317,17 @@ const SCREEN_REFLECTION_RESOLVE_FRAGMENT_SHADER = SCREEN_REFLECTION_COMMON_CHUNK
 uniform highp usampler2D hitTexture;
 uniform vec2 cellCount;
 out vec4 fragmentColor;
-float readPlaneOffset(Ray ray, ivec2 hitPixel) {
+float readPlaneOffset(mat4 ray, ivec2 hitPixel) {
 	vec3 hitPosition = readViewPosition(hitPixel, texelFetch(depthTexture, hitPixel, 0).r);
 	vec3 hitNormal = readViewNormal(texelFetch(lineTexture, hitPixel, 0).rg);
-	vec3 between = hitPosition - ray.position;
-	float facing = dot(hitNormal, ray.direction);
-	float hitDistance = facing < -0.05 ? dot(hitNormal, between) / facing : dot(between, ray.direction);
-	float ratio = clamp(hitDistance / (maximumDistance * ray.range), 0.0, 1.0);
-	return ratio * ray.inverseW.x / mix(ray.inverseW.y, ray.inverseW.x, ratio) * ray.pixelCount;
+	vec3 between = hitPosition - ray[0].xyz;
+	float facing = dot(hitNormal, ray[1].xyz);
+	float hitDistance = facing < -0.05 ? dot(hitNormal, between) / facing : dot(between, ray[1].xyz);
+	float ratio = clamp(hitDistance / (maximumDistance * ray[0].w), 0.0, 1.0);
+	return ratio * ray[3].x / mix(ray[3].y, ray[3].x, ratio) * ray[1].w;
 }
-bool findHit(Ray ray, float planeOffset, out float hitOffset, out float confidence) {
-	float lastOffset = floor(ray.pixelCount);
+bool findHit(mat4 ray, float planeOffset, out float hitOffset, out float confidence) {
+	float lastOffset = floor(ray[1].w);
 	float lower = clamp(floor(planeOffset) - 1.0, 0.0, lastOffset - 1.0);
 	float upper = min(lower + 3.0, lastOffset);
 	float upperGap = readGap(ray, upper);
@@ -397,7 +387,7 @@ void main() {
 	float depth = texelFetch(depthTexture, pixel, 0).r;
 	vec4 line = texelFetch(lineTexture, pixel, 0);
 	Reflector reflector = readReflector(readLineId(line));
-	Ray ray;
+	mat4 ray;
 	if (depth >= 1.0 || !isReflecting(reflector) || !createRay(pixel, depth, line, ray)) {
 		return;
 	}
@@ -448,18 +438,13 @@ uniform bool isMultisampled;
 uniform bool isAlphaOutput;
 uniform bool isColorClamped;
 out vec4 fragmentColor;
-struct Reflection {
-	vec3 color;
-	float alpha;
-	float nearDepth;
-};
 float readNearDepth(vec3 position, float facing) {
 	float slopeFacing = max(facing, 0.05);
 	float nearDepth = position.z + readPixelLength(position.z) * (1.0 + sqrt(max(1.0 - slopeFacing * slopeFacing, 0.0)) / slopeFacing);
 	float nearW = projectionDepth.z * nearDepth + projectionDepth.w;
 	return nearW > 0.0 ? clamp((projectionDepth.x * nearDepth + projectionDepth.y) / nearW * 0.5 + 0.5, 0.0, 1.0) : 0.0;
 }
-Reflection readReflection(ivec2 pixel, float depth, vec4 line, Reflector reflector) {
+vec4 readReflection(ivec2 pixel, float depth, vec4 line, Reflector reflector, out float nearDepth) {
 	vec4 traced = texelFetch(reflectionTexture, pixel, 0);
 	vec3 color = traced.rgb / max(traced.a, 0.00001);
 	float confidence = traced.a;
@@ -472,7 +457,8 @@ Reflection readReflection(ivec2 pixel, float depth, vec4 line, Reflector reflect
 	float fresnel = pow(1.0 - facing, 5.0);
 	vec3 reflectance = mix(reflector.reflectance, vec3(reflector.grazing), fresnel);
 	float coverage = reflector.isExchanged ? reflector.coverage : mix(reflector.coverage, max(reflector.grazing, reflector.coverage), fresnel);
-	return Reflection(color * reflectance * confidence, coverage * confidence, readNearDepth(position, facing));
+	nearDepth = readNearDepth(position, facing);
+	return vec4(color * reflectance * confidence, coverage * confidence);
 }
 vec4 readScene(ivec2 side) {
 	return textureLod(sceneTexture, sceneRect.xy + clamp(fragmentTextureCoordinate + vec2(side) / sourceSize, 0.5 / sourceSize, 1.0 - 0.5 / sourceSize) * sceneRect.zw, 0.0);
@@ -510,11 +496,11 @@ vec4 readOtherColor(ivec2 pixel, ivec2 side, int id, vec4 surfaceColor) {
 	}
 	return otherColor;
 }
-vec4 shareReflection(Reflection reflection, float lostShare, vec4 mixedColor, vec4 surfaceColor, float share) {
-	vec3 lost = surfaceColor.rgb * (reflection.alpha * lostShare * share);
+vec4 shareReflection(vec4 reflection, float lostShare, vec4 mixedColor, vec4 surfaceColor, float share) {
+	vec3 lost = surfaceColor.rgb * (reflection.a * lostShare * share);
 	vec3 lostRatio = lost / max(mixedColor.rgb, vec3(0.00001));
 	float alpha = clamp(max(max(lostRatio.r, lostRatio.g), lostRatio.b), 0.0, 1.0);
-	return vec4(max(reflection.color * share + mixedColor.rgb * alpha - lost, vec3(0.0)), alpha);
+	return vec4(max(reflection.rgb * share + mixedColor.rgb * alpha - lost, vec3(0.0)), alpha);
 }
 ivec2 readSide(int index) {
 	return index < 2 ? ivec2(0, index * 2 - 1) : ivec2(index * 2 - 5, 0);
@@ -546,25 +532,26 @@ void drawEdge(ivec2 pixel, float depth, vec4 line, int id) {
 	}
 	vec4 surfaceLine = texelFetch(lineTexture, surfacePixel, 0);
 	Reflector surfaceReflector = readReflector(readLineId(surfaceLine));
-	Reflection reflection = readReflection(surfacePixel, texelFetch(depthTexture, surfacePixel, 0).r, surfaceLine, surfaceReflector);
-	gl_FragDepth = reflection.nearDepth;
+	float nearDepth;
+	vec4 reflection = readReflection(surfacePixel, texelFetch(depthTexture, surfacePixel, 0).r, surfaceLine, surfaceReflector, nearDepth);
+	gl_FragDepth = nearDepth;
 	if (depth < 1.0) {
 		vec3 position = readViewPosition(pixel, depth);
-		gl_FragDepth = min(reflection.nearDepth, readNearDepth(position, clamp(-dot(readViewDirection(position), readViewNormal(line.rg)), 0.0, 1.0)));
+		gl_FragDepth = min(nearDepth, readNearDepth(position, clamp(-dot(readViewDirection(position), readViewNormal(line.rg)), 0.0, 1.0)));
 	}
 	else if (isAlphaOutput) {
-		fragmentColor = vec4(reflection.color, reflection.alpha);
+		fragmentColor = reflection;
 		return;
 	}
 	float share = min(readSurfaceShare(mixedColor, surfaceColor, otherColor), 0.75);
 	fragmentColor = shareReflection(reflection, surfaceReflector.isExchanged ? 1.0 - surfaceColor.a : 1.0, mixedColor, surfaceColor, share);
 }
-vec4 drawSurface(ivec2 pixel, int id, Reflection reflection) {
-	for (int index = 0; index < 4 && isMultisampled && blendStep != 1 && reflection.alpha > 0.0; ++index) {
+vec4 drawSurface(ivec2 pixel, int id, vec4 reflection, float nearDepth) {
+	for (int index = 0; index < 4 && isMultisampled && blendStep != 1 && reflection.a > 0.0; ++index) {
 		ivec2 side = readSide(index);
 		ivec2 otherPixel = clamp(pixel + side, ivec2(0), ivec2(sourceSize) - 1);
 		int otherId = readPixelLineId(otherPixel);
-		if (otherId == id || otherId == 0 || texelFetch(depthTexture, otherPixel, 0).r < reflection.nearDepth || readPixelLineId(pixel - side) != id) {
+		if (otherId == id || otherId == 0 || texelFetch(depthTexture, otherPixel, 0).r < nearDepth || readPixelLineId(pixel - side) != id) {
 			continue;
 		}
 		vec4 mixedColor = readScene(ivec2(0));
@@ -574,13 +561,13 @@ vec4 drawSurface(ivec2 pixel, int id, Reflection reflection) {
 		if (blendStep == 0) {
 			return shareReflection(reflection, 1.0, mixedColor, surfaceColor, share);
 		}
-		vec3 color = reflection.color * share;
+		vec3 color = reflection.rgb * share;
 		if (isColorClamped) {
-			color = max(color, reflection.color - (1.0 - otherColor.rgb) * (1.0 - share) / share);
+			color = max(color, reflection.rgb - (1.0 - otherColor.rgb) * (1.0 - share) / share);
 		}
-		return vec4(color, reflection.alpha);
+		return vec4(color, reflection.a);
 	}
-	return vec4(reflection.color, reflection.alpha);
+	return reflection;
 }
 void main() {
 	ivec2 pixel = clamp(ivec2(fragmentTextureCoordinate * sourceSize), ivec2(0), ivec2(sourceSize) - 1);
@@ -607,9 +594,10 @@ void main() {
 	if (isEdgePossible || reflector.isExchanged != (blendStep > 0)) {
 		discard;
 	}
-	Reflection reflection = readReflection(pixel, depth, line, reflector);
-	gl_FragDepth = reflection.nearDepth;
-	vec4 drawn = drawSurface(pixel, id, reflection);
+	float nearDepth;
+	vec4 reflection = readReflection(pixel, depth, line, reflector, nearDepth);
+	gl_FragDepth = nearDepth;
+	vec4 drawn = drawSurface(pixel, id, reflection, nearDepth);
 	fragmentColor = vec4(drawn.rgb, blendStep == 0 ? drawn.a : (blendStep == 1 ? 1.0 - drawn.a : 1.0));
 }
 `;
