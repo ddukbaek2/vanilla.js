@@ -108,6 +108,17 @@ node tools/lightbaker.mjs <장면.json> --out <낼 폴더> [--threads <수>] [--
 - 면은 감기의 앞면만 빛을 튕긴다. 뒷면은 검은 면이고, 양면으로 구우려면 재질의 면 버리기를 끈다. 알파 시험으로 뚫린 자리도 막힌 것으로 본다.
 - .glb 는 뼈대와 모프가 없는 노드를 모두 합쳐 물체 하나로 굽는다. 파일에 TEXCOORD_1 이 있으면 그것을 쓰니, 파일 안의 모든 모형이 0 ~ 1 의 자리를 나눠 가져야 한다. (겹치면 알린다) 빛나는 작은 면이나 해가 또렷한 .hdr 하늘은 표본 수를 올린다.
 
+## 씬 뷰어. (3D 씬 파일 하나와 모델 파일 하나를 띄우고, 고쳐서 씬 파일로 내려받는 도구)
+node tools/sceneviewer/build.mjs
+- tools/sceneviewer/sceneviewer.html 한 파일로 묶는다. (esbuild 가 PATH 에 있어야 한다, 엔진과 기본 씬 셋이 들어 서버 없이 file:// 로도 연다. file:// 에서는 주소로 읽지 못하니 파일을 끌어다 놓는다)
+- 주소 꼬리: `sceneviewer.html?scene=<씬 파일의 주소나 studio, toon, realistic>&model=<모델의 주소>&clip=<클립 이름>&time=<초>&lang=<ko, en>&capture=1` (주소는 이 페이지에서 본 상대 주소도 된다, 모두 없어도 된다)
+  - model 은 씬의 빈 자리(isSlot)에 끼운다. 빈 자리가 없는 씬이면 물체 model 을 더한다.
+  - capture=1 이면 조작 칸 없이 창 전체에 그리고, 모델과 텍스처를 다 읽어 셰이더까지 지은 화면을 고정한 뒤 `window.__sceneReady` 를 참으로 둔다. 읽지 못하면 `window.__sceneError` 에 글이 선다. 클립은 clip 과 time 을 준 자세로 멈추고, 주지 않으면 모델의 기본 자세다. 그림은 `page.screenshot()` 이나 `document.querySelector("canvas").toDataURL()` 로 받는다. (헤드리스 크롬에서 두 번 열어도 바이트까지 같다)
+- 끌어다 놓기와 파일 열기: `.scene3d.json`(딸린 모델과 텍스처를 같이, 폴더째도 된다), `.glb` 와 `.vrm`(빈 자리에), `.hdr`(환경으로). 다른 씬으로 바꿔도 끼운 모델은 이어서 끼운다.
+- 조작: 끌기 돌리기, 오른쪽 끌기나 시프트 끌기 옮기기, 휠과 두 손가락 확대, 두 번 누르기나 F 모델에 맞추기. 오른쪽 칸에서 애니메이션, 카메라 시야각, 해, 환경, 후처리를 고친다. 고친 것은 모두 씬 문서에 담겨 내려받는 파일에 들어간다.
+- 기본 씬(tools/sceneviewer/scenes): studio(애셋 뷰어용 스튜디오), toon(툰 캐릭터), realistic(실사 재질, 절차 하늘과 반사). 저마다 빈 자리가 하나고 모델을 1.8 로 맞춘다. 팀의 씬 파일은 이것을 베껴 고친다.
+- 씬 파일의 꼴은 ARCHITECTURE.md 6-5.
+
 ## GPU 압축 텍스처(KTX2) 파일을 만드는 명령. (크로노스 ktx 도구)
 엔진은 압축 파일을 만들지 않는다. 크로노스의 ktx 도구(KTX-Software, https://github.com/KhronosGroup/KTX-Software/releases )로 만들어 게임 애셋에 넣는다. 아래 명령은 4.4.2 로 만들어 엔진이 읽는 것을 확인했다.
 ```bash
