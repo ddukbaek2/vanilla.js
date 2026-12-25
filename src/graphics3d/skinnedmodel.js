@@ -13,6 +13,7 @@ import { readEngineColorSpace } from "../core/graphic/colorspace.js";
 import { attachConstantAttributes, attachVertexColors, CONSTANT_ATTRIBUTE_BYTE_COUNT, createConstantAttributeBuffer, createDrawableMesh, encodeVertexColors, readJointBounds, readMorphReach, readVertexColors, syncDrawableMesh, writeModelBounds, writePoseBounds } from "./skinnedmodelmesh.js";
 import { ATTRIBUTE_LOCATIONS_3D, readUvData } from "./renderer3d.js";
 import { isResponseSuccess } from "../resource/responsecheck.js";
+import { readGltfSurfaceDescription } from "./surfacedescription.js";
 
 
 //==============================================================================
@@ -605,7 +606,7 @@ function checkRequiredExtensions(json) {
 // - 애니메이션 크로스페이드와 조인트 회전 오프셋(절차 포즈 가공), 모프 가중치(glTF weights / 프로그램)를 지원한다.
 // - 렌더링은 렌더러가 담당한다. (모델은 렌더 기능을 갖지 않는다) 그리는 길은 둘이다.
 //   공통 길: ToonRenderer.drawSkinnedModel 과 DrawQueue3D.addSkinnedModel. 모형 파일의 재질(LitMaterial)이나 드로어블마다 준 재질(LitMaterial, UnlitMaterial, ToonMaterial)로, 다른 모형과 같은 빛, 그림자, 선, 후처리를 받는다. 새로 짓는 화면은 이 길을 쓴다.
-//   전용 길: SkinnedModelRenderer 와 HumanSkinRenderer. 예전 화면을 그대로 내는 렌더러와 사람 피부 렌더러다.
+//   렌더러 길: SkinnedModelRenderer 는 예전 화면(LegacyLitMaterial)을 공통 길 위에서 부르는 쪽의 상태로 그리고, HumanSkinRenderer 는 사람 피부의 전용 셰이더로 그린다.
 // - 읽기(loadFromUrl, loadFromBytes, loadFromFbxUrl, loadFromFbxBytes)에는 렌더러가 없어도 된다. 렌더러 없이 읽은 모델도 두 길 모두로 그리고, 화면은 렌더러를 주고 읽은 것과 같다.
 //   렌더러를 주면 그 셰이더 프로그램이 머티리얼의 참조 셰이더가 된다. (LitMaterial.apply 를 인자 없이 부르거나 getShaderProgram 을 읽는 코드가 쓴다)
 // - 경계 구(getBoundingSphere)는 update 나 applyPose 로 셈한 지금 자세의 것이다. 공통 길이 화면 밖을 거르고 점광과 프로브를 고르는 데 쓴다.
@@ -1086,7 +1087,6 @@ export class SkinnedModel extends Object {
 			if (pbrMetallicRoughness) {
 				if (pbrMetallicRoughness.baseColorFactor) {
 					description.baseColorFactor = pbrMetallicRoughness.baseColorFactor.slice(0, 3);
-					description.opacity = pbrMetallicRoughness.baseColorFactor.length > 3 ? pbrMetallicRoughness.baseColorFactor[3] : 1;
 				}
 				description.metallicFactor = pbrMetallicRoughness.metallicFactor !== undefined ? pbrMetallicRoughness.metallicFactor : 1;
 				description.roughnessFactor = pbrMetallicRoughness.roughnessFactor !== undefined ? pbrMetallicRoughness.roughnessFactor : 1;
@@ -1100,10 +1100,7 @@ export class SkinnedModel extends Object {
 				description.emissiveFactor = material.emissiveFactor.slice(0, 3);
 			}
 			// 면과 알파. (처음 값은 명세대로 한 면, OPAQUE, 문턱 0.5, 공통 길만 따른다)
-			description.isDoubleSided = material.doubleSided === true;
-			description.alphaMode = typeof material.alphaMode === "string" ? material.alphaMode : "OPAQUE";
-			description.alphaCutoff = typeof material.alphaCutoff === "number" ? material.alphaCutoff : 0.5;
-			return description;
+			return System.Object.assign(description, readGltfSurfaceDescription(material));
 		});
 
 		// 중립 메시 서술 구성. (메시 노드의 프리미티브, 접근자를 CPU 배열로 펼침)

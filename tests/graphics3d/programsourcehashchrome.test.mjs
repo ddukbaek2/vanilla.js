@@ -9,12 +9,12 @@
 //   - GL 없이 소스를 주는 함수: ToonRenderer.readProgramSources(기본, 선형 색 공간, 모서리 어둠, 모프, 알파 시험 그림자, 그리기 낱말 하나씩 끔, 빛 낱말 하나씩 끔, 모두 끔, LOD 교차 페이드 칸의 넷, 더하는 갈래 하나씩 켬(빛 쪽 rampRows, specularRamp 와 그 둘을 선형 색 공간에서 같이, rampRowControl 은 rampRows 와, 그리기 쪽 matcapTransform, matcapNormalTexture, hatching, parallax, emissionAnimation, 빛 쪽 rimShade, backlight), 디졸브(몸, 바깥선, 그림자 깊이 둘 모두, 선형과 모프와 LOD 교차 페이드, 셰이더 조각 재질), 캐릭터 그림자 칸과 그림자 꿰뚫음(하나씩, 같이, 거르기 셋), 인스턴스 꼴, 셰이더 조각 재질),
 //     ToonRenderer.readOutlineProgramSources(바깥선 갈래 하나씩 켬, 모두 켬, 선형, 모프와 LOD 교차 페이드, 셰이더 조각 재질),
 //     ToonRenderer.readFakeShadowProgramSources 와 readHairShadowProgramSources(기본, 선형, 알파 시험, 디졸브, 둘 다 켠 모프와 LOD 교차 페이드, 인스턴스 꼴, 셰이더 조각 재질, LitMaterial 의 알파 시험과 디졸브),
-//     ToonScreenOutline.readProgramSources(감마, 선형, 모프)와 readDissolveProgramSources(기본, 모프), readSurfaceProgramSources(양면, 알파 시험, 모프나 디졸브와 같이), ToonVfx.readProgramSources().
-//     SkyRenderer.readProgramSources(원본 꼴 넷, 선형), 셰이더를 든 재질의 메시 꼴 "vanilla/litMesh"(빈 것, 모두 켠 것, 키워드 하나씩, 환경 바탕빛과 반사, 화면 공간 반사가 바꿀 몫, 라이트 프로브와 반사 프로브, 라이트맵, PCSS, 선형, 모서리 어둠, 모프, 디더, 인스턴스 꼴, 그림자 깊이, 재질 조각)와 "vanilla/unlit".
+//     ToonScreenOutline.readProgramSources(감마, 선형, 모프)와 readDissolveProgramSources(기본, 모프), readSurfaceProgramSources(양면, 알파 시험, 모프나 디졸브와 같이), readMaterialProgramSources(재질 판, 텍스처를 읽는 것과 읽지 않는 것), ToonVfx.readProgramSources().
+//     SkyRenderer.readProgramSources(원본 꼴 넷, 선형), 셰이더를 든 재질의 메시 꼴 "vanilla/litMesh"(빈 것, 모두 켠 것, 키워드 하나씩, 환경 바탕빛과 반사, 화면 공간 반사가 바꿀 몫, 라이트 프로브와 반사 프로브, 라이트맵, PCSS, 선형, 모서리 어둠, 모프, 디더, 인스턴스 꼴, 그림자 깊이, 재질 조각)와 옛 겉모습 "vanilla/legacyLit"(꼴 없는 그리기 plainDraw 와 아닌 것마다 그림자 거르기, 추가 빛, 칸과 꿰뚫음, 환경, 프로브, 라이트맵, 선형, 깊이)과 "vanilla/unlit".
 //     사람 피부의 메시 꼴 "vanilla/skinMesh"(빈 것, 키워드 하나씩, 부위마다, 환경과 프로브와 라이트맵, 그림자 깊이, 표면 아래 흐림 패스, 재질 조각)와 스킨 모형 꼴 "vanilla/skin"(부위마다).
 //   - 헤드리스 크롬(창을 띄우지 않는다)의 WebGL2 에서 지을 때 링크한 프로그램(linkProgram 을 가로채 붙은 셰이더의 소스를 읽는다):
-//     SkinnedModelRenderer(기본과 추가 빛 변형과 환경 변형과 프로브 변형과 라이트맵 변형), EnvironmentMap 과 ReflectionProbeGroup 짓기, HumanSkinRenderer, BloomEffect, MultiLevelBloomEffect, AmbientOcclusionEffect, SubsurfaceScatteringEffect 생성,
-//     ToonPostProcess 생성(감마, 선형)과 톤 매핑 곡선 넷, 색 표, FXAA, 글레어, 후처리 뒤 그리기, 알파 출력, 다단 블룸, 블룸 해상도 배율, 모서리 어둠을 켠 프레임, 캡슐 가림(GTAO 와 함께, 캡슐만)을 건 프레임, 깊이 림을 켠 프레임, 화면 공간 반사를 켠 프레임.
+//     SkinnedModelRenderer(셰이더를 주지 않은 것이 생성 때 짓는 둘, "vanilla/lit" 을 준 것의 기본과 추가 빛 변형과 환경 변형과 프로브 변형과 라이트맵 변형), EnvironmentMap 과 ReflectionProbeGroup 짓기, HumanSkinRenderer, BloomEffect, MultiLevelBloomEffect, AmbientOcclusionEffect, SubsurfaceScatteringEffect 생성,
+//     ToonPostProcess 생성(감마, 선형)과 톤 매핑 곡선 넷, 색 표, FXAA, 글레어, 후처리 뒤 그리기, 알파 출력, 다단 블룸, 블룸 해상도 배율, 모서리 어둠을 켠 프레임, 캡슐 가림(GTAO 와 함께, 캡슐만)을 건 프레임, 가벼운 방식의 모서리 어둠을 캡슐 없이와 함께 켠 프레임, 깊이 림을 켠 프레임, 화면 공간 반사를 켠 프레임, 재질의 텍스처를 따르는 화면 공간 반사의 패스.
 //     단계마다 새로 링크한 짝을 해시 차례로 늘어놓아 '단계 이름/번호' 로 적는다. (짓는 차례가 바뀌어도 같은 글이면 같은 표)
 // - 러스트 판 src/graphics3d/programsourcehashtests.rs 가 같은 이름으로 같은 것을 떠낸다.
 // - puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
@@ -202,6 +202,10 @@ try {
 		]) {
 			addSources("toon/drawon/" + name, ToonRenderer.readProgramSources(null, null, false, gamma, false, drawFeatureAll | drawMask, lightFeatureAll | lightMask).slice(0, 1), TOON_SET_NAMES);
 		}
+		// 면과 알파. (뒷면의 노멀 뒤집기와 바탕 텍스처의 알파 읽지 않기, 모형 노멀을 읽는 다른 갈래와 같이 켠 것까지)
+		const surfaceCoverageBit = toonShader.readMaterialKeywordBit("surfaceCoverage");
+		addSources("toon/drawon/surfaceCoverage", ToonRenderer.readProgramSources(null, null, false, gamma, false, drawFeatureAll | surfaceCoverageBit, lightFeatureAll).slice(0, 1), TOON_SET_NAMES);
+		addSources("toon/drawon/surfaceCoverageNormals", ToonRenderer.readProgramSources(null, null, false, gamma, false, drawFeatureAll | surfaceCoverageBit | toonShader.readMaterialKeywordBit("parallax"), lightFeatureAll | toonShader.readSceneKeywordBit("rimShade") | toonShader.readSceneKeywordBit("lightmapDiffuse")).slice(0, 1), TOON_SET_NAMES);
 		// 가짜 그림자. (그림자 깊이의 글에 밀기와 색을 넣은 것)
 		addSources("toon/fakeshadow", ToonRenderer.readFakeShadowProgramSources(null, null, gamma), ["default"]);
 		addSources("toon/fakeshadow", ToonRenderer.readFakeShadowProgramSources(null, null, ColorSpace.linear), ["linear"]);
@@ -309,6 +313,33 @@ try {
 		for (const name of skinShader.getMaterialKeywordList()) {
 			addMeshSource("skin/" + name, skinShader, name === "skinFringe" ? ["skinHair", name] : [name], []);
 		}
+		// 옛 겉모습 Lit. (plain 은 SkinnedModelRenderer 가 꼴 없이 그릴 때의 갈래, 나머지는 그리기 줄과 꼴을 준 그리기의 갈래)
+		const legacyLitShader = ShaderLibrary.find("vanilla/legacyLit");
+		const compareShadow = ["shadow", "softShadow", "shadowCompare"];
+		addMeshSource("legacylit/none", legacyLitShader, [], []);
+		addMeshSource("legacylit/all", legacyLitShader, null, null);
+		for (const [variantName, plainList] of [["scene", []], ["plain", ["plainDraw"]]]) {
+			const options = plainList.length > 0 ? { isMorphed: true } : {};
+			addMeshSource("legacylit/" + variantName + "/shadow", legacyLitShader, [], [...compareShadow, "fog", ...plainList], options);
+			addMeshSource("legacylit/" + variantName + "/hard", legacyLitShader, [], ["shadow", "shadowCompare", "fog", ...plainList], options);
+			addMeshSource("legacylit/" + variantName + "/pcss", legacyLitShader, [], ["shadow", "softShadow", "fog", ...plainList], options);
+			addMeshSource("legacylit/" + variantName + "/lights", legacyLitShader, [], [...compareShadow, "pointLights", "localShadow", "fillLight", "fog", ...plainList], options);
+			addMeshSource("legacylit/" + variantName + "/shadowregion", legacyLitShader, [], [...compareShadow, "characterShadow", "fog", ...plainList], options);
+			addMeshSource("legacylit/" + variantName + "/shadowextinction", legacyLitShader, [], [...compareShadow, "characterShadow", "shadowExtinction", "fog", ...plainList], options);
+			addMeshSource("legacylit/" + variantName + "/environment", legacyLitShader, [], [...compareShadow, "environmentReflection", "fog", ...plainList], { ...options, indirectMode: "sphericalHarmonics" });
+			addMeshSource("legacylit/" + variantName + "/probe", legacyLitShader, [], [...compareShadow, "reflectionProbe", "reflectionProbeBlending", "reflectionProbeBoxProjection", "fog", ...plainList], { ...options, indirectMode: "lightProbe" });
+			addMeshSource("legacylit/" + variantName + "/lightmap", legacyLitShader, [], [...compareShadow, "lightmap", "lightmapDirection", "lightmapBicubic", "fog", ...plainList], { ...options, indirectMode: "directionalLightmap" });
+			addMeshSource("legacylit/" + variantName + "/linear", legacyLitShader, [], [...compareShadow, "fog", ...plainList], { ...options, colorSpace: ColorSpace.linear });
+			addMeshSource("legacylit/" + variantName + "/depth", legacyLitShader, [], plainList, { ...options, pass: "shadowCaster" });
+		}
+		addMeshSource("legacylit/dissolve", legacyLitShader, ["dissolve"], [...compareShadow, "characterShadow", "fog"], { isLodFaded: true });
+		addMeshSource("legacylit/ambientocclusion", legacyLitShader, [], ["fog"], { isAmbientOcclusion: true });
+		addMeshSource("legacylit/ambientocclusioncolor", legacyLitShader, [], ["ambientOcclusionColor", "fog"], { isAmbientOcclusion: true });
+		addMeshSource("legacylit/reflectionshare", legacyLitShader, [], ["fog", "reflectionShare"]);
+		addMeshSource("legacylit/morph", legacyLitShader, [], [], { isMorphed: true });
+		addMeshSource("legacylit/instance", legacyLitShader, [], [], { instanceLayout: instanceLayout });
+		addMeshSource("legacylit/depthalphatest", legacyLitShader, ["dissolve"], [], { pass: "shadowCaster", isAlphaTested: true });
+		addMeshSource("legacylit/material", legacyLitShader, [], [], { material: litMaterial });
 		addMeshSource("unlit/none", unlitShader, [], []);
 		addMeshSource("unlit/all", unlitShader, null, null);
 		addMeshSource("unlit/linear", unlitShader, ["baseTexture"], [], { colorSpace: ColorSpace.linear });
@@ -321,6 +352,9 @@ try {
 		addSources("screenoutline/dissolve", ToonScreenOutline.readDissolveProgramSources(false).concat(ToonScreenOutline.readDissolveProgramSources(true)), ["line", "morph"]);
 		for (const [name, ...flagList] of [["doublesided", true, false], ["alphatest", false, true], ["alphatestmorph", false, true, true], ["alphatestdissolve", false, true, false, true], ["all", true, true, true, true]]) {
 			addSources("screenoutline/surface", ToonScreenOutline.readSurfaceProgramSources(...flagList), [name]);
+		}
+		for (const [name, ...flagList] of [["plain", false], ["textured", true], ["texturedalphatest", true, false, true], ["plainall", false, true, true, true, true], ["texturedall", true, true, true, true, true]]) {
+			addSources("screenoutline/material", ToonScreenOutline.readMaterialProgramSources(...flagList), [name]);
 		}
 		addSources("vfx", ToonVfx.readProgramSources());
 		// 배경 하늘. (원본 꼴마다, 선형 색 공간은 절차 하늘만)
@@ -359,10 +393,13 @@ try {
 			postProcess.begin([0.1, 0.1, 0.1]);
 			postProcess.end(null, viewport);
 		};
-		runStep("skinnedmodelrenderer", () => new SkinnedModelRenderer(gl));
+		// 셰이더를 준 스킨 모형 렌더러는 그 셰이더에 유니폼을 걸어 그린다. (주지 않은 것은 옛 겉모습의 메시 꼴로 그린다, 아래의 common 단계)
+		const createLitSkinnedRenderer = () => new SkinnedModelRenderer(gl, null, null, ShaderLibrary.find("vanilla/lit"));
+		runStep("skinnedmodelrenderer", () => createLitSkinnedRenderer());
+		runStep("skinnedmodelrenderer/common", () => new SkinnedModelRenderer(gl));
 		// 장면 빛에 채움 빛과 점광을 둔 스킨 모형 꼴의 변형. (그림자 거르기 셋, 점광 그림자는 아틀라스를 받을 때)
 		runStep("skinnedmodelrenderer/lights", () => {
-			const renderer = new SkinnedModelRenderer(gl);
+			const renderer = createLitSkinnedRenderer();
 			const lightEnvironment = renderer.getLightEnvironment();
 			lightEnvironment.setFillLight([0.4, -0.2, 0.7], [0.1, 0.12, 0.18]);
 			lightEnvironment.setPointLights([{ position: [0, 1, 0], range: 4, castsShadow: true }]);
@@ -380,7 +417,7 @@ try {
 			environmentMapList.forEach((environmentMap) => environmentMap.build());
 		});
 		runStep("skinnedmodelrenderer/environment", () => {
-			const renderer = new SkinnedModelRenderer(gl);
+			const renderer = createLitSkinnedRenderer();
 			const lightEnvironment = renderer.getLightEnvironment();
 			lightEnvironment.setEnvironmentMap(environmentMapList[0]);
 			linkedPairList = [];
@@ -398,7 +435,7 @@ try {
 			reflectionProbeGroup.setProbeFaces(probe, [0, 1, 2, 3, 4, 5].map(() => new Float32Array(4)), 1);
 		});
 		runStep("skinnedmodelrenderer/probe", () => {
-			const renderer = new SkinnedModelRenderer(gl);
+			const renderer = createLitSkinnedRenderer();
 			const lightEnvironment = renderer.getLightEnvironment();
 			lightEnvironment.setEnvironmentMap(environmentMapList[0]);
 			lightEnvironment.setReflectionProbes(reflectionProbeGroup);
@@ -414,7 +451,7 @@ try {
 		});
 		// 라이트맵을 받는 스킨 모형 꼴의 변형. (색만, 방향과 쌍삼차까지)
 		runStep("skinnedmodelrenderer/lightmap", () => {
-			const renderer = new SkinnedModelRenderer(gl);
+			const renderer = createLitSkinnedRenderer();
 			const lightEnvironment = renderer.getLightEnvironment();
 			lightEnvironment.setLightmaps([vanilla.Lightmap.createFromPixels(gl, 1, 1, new Float32Array(4)), vanilla.Lightmap.createFromPixels(gl, 1, 1, new Float32Array(4), new Uint8Array([128, 128, 128, 255]))]);
 			linkedPairList = [];
@@ -425,9 +462,9 @@ try {
 			renderer.prewarm();
 		});
 		// 캐릭터 칸이 있는 해 그림자 판과 그림자 꿰뚫음의 변형. (거르기 셋마다 캐릭터 칸, 꿰뚫음, 둘 다, 스킨 모형 꼴과 사람 피부)
-		for (const [stepName, rendererClass] of [["skinnedmodelrenderer/shadowregion", SkinnedModelRenderer], ["humanskinrenderer/shadowregion", HumanSkinRenderer]]) {
+		for (const [stepName, createRenderer] of [["skinnedmodelrenderer/shadowregion", createLitSkinnedRenderer], ["humanskinrenderer/shadowregion", () => new HumanSkinRenderer(gl)]]) {
 			runStep(stepName, () => {
-				const renderer = new rendererClass(gl);
+				const renderer = createRenderer();
 				const shadowMap = new vanilla.ShadowMap(gl, 64);
 				shadowMap.setCharacterShadowEnabled(true);
 				shadowMap.setCharacterResolution(64);
@@ -528,6 +565,22 @@ try {
 			capsulePostProcess.drawAmbientOcclusion(prepass.getLineTarget(), viewMatrix, projectionMatrix);
 			capsulePostProcess.end(null, viewport);
 		});
+		runStep("toonpostprocess/lightambientocclusion", () => {
+			const lightPostProcess = new ToonPostProcess(gl, 64, 48, { colorSpace: ColorSpace.gamma, depthBits: 24 });
+			lightPostProcess.setAmbientOcclusion(true);
+			lightPostProcess.setAmbientOcclusionMethod(vanilla.AmbientOcclusionMethod.light);
+			const viewMatrix = Matrix4.createLookAt(Vector3.create(2, 3, 3), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0));
+			const projectionMatrix = Matrix4.createOrthographic(-2, 2, -1, 1, 0.1, 20);
+			lightPostProcess.begin([0, 0, 0]);
+			const prepass = lightPostProcess.getAmbientOcclusionPrepass();
+			if (prepass.beginLineIds(viewMatrix, projectionMatrix)) {
+				prepass.endLineIds();
+			}
+			lightPostProcess.drawAmbientOcclusion(prepass.getLineTarget(), viewMatrix, projectionMatrix);
+			lightPostProcess.setCapsuleOcclusion({ capsules: [{ start: [0, 0.2, 0], end: [0, 1, 0], radius: 0.3 }] });
+			lightPostProcess.drawAmbientOcclusion(prepass.getLineTarget(), viewMatrix, projectionMatrix);
+			lightPostProcess.end(null, viewport);
+		});
 		runStep("toonpostprocess/depthrim", () => {
 			const rimPostProcess = new ToonPostProcess(gl, 64, 48, { colorSpace: ColorSpace.gamma, depthBits: 24 });
 			rimPostProcess.setDepthRim({ isEnabled: true });
@@ -556,6 +609,12 @@ try {
 			reflectionPostProcess.setScreenReflection({ isEnabled: true, resolutionScale: 1 });
 			reflectionPostProcess.drawScreenReflection(prepass.getLineTarget(), viewMatrix, projectionMatrix);
 			reflectionPostProcess.end(null, viewport);
+		});
+		runStep("toonpostprocess/texturedscreenreflection", () => {
+			const texturedPostProcess = new ToonPostProcess(gl, 64, 48, { colorSpace: ColorSpace.gamma, depthBits: 24 });
+			for (const isReduced of [true, false]) {
+				texturedPostProcess.readScreenReflectionEffect().readPasses(isReduced, true);
+			}
 		});
 		return { table, pairTable, glError: gl.getError() };
 	});

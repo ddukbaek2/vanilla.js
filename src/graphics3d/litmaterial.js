@@ -7,6 +7,7 @@ import { CompressedTexture, isTwoChannelTexture } from "../core/graphic/compress
 import { CullMode, MaterialBase } from "./materialbase.js";
 import { isResponseSuccess } from "../resource/responsecheck.js";
 import { ShaderLibrary } from "./shader.js";
+import { resolveSurfaceDescription } from "./surfacedescription.js";
 import { TextureQualityTracker, applyBoundTextureQuality, readTextureLevelCount, readTextureQuality } from "./texturequality.js";
 
 
@@ -26,7 +27,7 @@ const TEXTURE_UNIT_OPACITY = 8;
 // 알파 컷아웃(오파시티 맵)의 알파 시험 문턱. (알파 시험 문턱을 따로 정하지 않은 재질을 메시 꼴로 그릴 때, 스킨 모형 셰이더의 상수와 같다)
 const ALPHA_CUTOUT_CUTOFF = 0.5;
 
-// 텍스처를 주지 않은 슬롯에 묶는 1x1 텍스처. (컨텍스트마다 흰 것과 평평한 노멀 하나씩, 값으로 지은 머티리얼을 스킨 모형 셰이더에 적용할 때)
+// 텍스처를 주지 않은 슬롯에 묶는 1x1 텍스처. (컨텍스트마다 흰 것, 평평한 노멀, 검은 것 하나씩, 값으로 지은 머티리얼을 스킨 모형 셰이더에 적용할 때)
 const fallbackTextureTable = new System.WeakMap();
 
 
@@ -36,13 +37,15 @@ const fallbackTextureTable = new System.WeakMap();
 /**
  * @param { WebGL2RenderingContext } webGL2RenderingContext - 렌더링 컨텍스트.
  * @param { boolean } isNormal - 평평한 노멀이면 true, 흰 것이면 false.
+ * @param { boolean } [isBlack] - 검은 것이면 true. (텍스처를 묶지 않은 유닛이 읽히는 값 (0, 0, 0, 1), 기본 false)
  * @returns { WebGLTexture } 1x1 텍스처.
+ * @private
  */
-export function readFallbackTexture(webGL2RenderingContext, isNormal) {
+export function readFallbackTexture(webGL2RenderingContext, isNormal, isBlack = false) {
 	let fallbackTextures = fallbackTextureTable.get(webGL2RenderingContext);
 	if (fallbackTextures === undefined || !webGL2RenderingContext.isTexture(fallbackTextures[0])) {
 		const previousTexture = webGL2RenderingContext.getParameter(webGL2RenderingContext.TEXTURE_BINDING_2D); // 재질을 거는 중에 부르니 고른 유닛에 묶인 것을 되돌린다.
-		fallbackTextures = [[255, 255, 255, 255], [128, 128, 255, 255]].map((color) => {
+		fallbackTextures = [[255, 255, 255, 255], [128, 128, 255, 255], [0, 0, 0, 255]].map((color) => {
 			const glTexture = webGL2RenderingContext.createTexture();
 			webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, glTexture);
 			webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, webGL2RenderingContext.RGBA8, 1, 1, 0, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, new System.Uint8Array(color));
@@ -52,7 +55,7 @@ export function readFallbackTexture(webGL2RenderingContext, isNormal) {
 		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, previousTexture);
 		fallbackTextureTable.set(webGL2RenderingContext, fallbackTextures);
 	}
-	return fallbackTextures[isNormal ? 1 : 0];
+	return fallbackTextures[isBlack ? 2 : (isNormal ? 1 : 0)];
 }
 
 //==============================================================================
@@ -78,7 +81,8 @@ function computeMipmapByteCount(width, height) {
 // Lit 머티리얼. (metallic-roughness PBR 재질, 유니티 URP Lit, 언리얼 Default Lit, 고도 StandardMaterial3D, three.js MeshStandardMaterial 의 자리, 옛 이름 Material)
 // - 두 길로 그린다. 값과 텍스처, 셈(litshader.js)은 두 길이 같다.
 //   메시 꼴: ToonRenderer 의 drawMesh, drawMeshInstanced, drawMeshInstanceBuffer 와 DrawQueue3D 의 그리기 꼴 material 에 준다. 셰이더 "vanilla/litMesh" 로 그려 툰, Unlit 재질과 한 장면에서 같은 빛(LightEnvironment), 같은 그림자를 받고 서로 드리운다.
-//   스킨 모형: SkinnedModel 의 드로어블이 쥐고 SkinnedModelRenderer 가 apply 로 유니폼과 텍스처를 건다. (셰이더 "vanilla/lit" 이나 참조 셰이더)
+//   유니폼 꼴: apply 로 셰이더 프로그램에 유니폼과 텍스처를 건다. (HumanSkinRenderer 와 대체 소스를 준 SkinnedModelRenderer, 게임이 지은 셰이더)
+//   옛 겉모습: SkinnedModelRenderer 는 드로어블의 이 재질을 옛 겉모습(LegacyLitMaterial.from)으로 메시 꼴 길에서 그린다. 새 겉모습은 ToonRenderer.drawSkinnedModel 과 DrawQueue3D.addSkinnedModel 이다.
 // - 짓는 길도 둘이다. new LitMaterial({ ...값 }) 은 값으로 짓고, createFromDescription 은 임포터가 만든 중립 머티리얼 서술(팩터 + 이미지 바이트)로 GL 텍스처까지 짓는다.
 //   new LitMaterial(webGL2RenderingContext, shaderProgram) 은 옛 생성자다. (팩터가 모두 1 이고 양면, 0.4.3 의 Material 그대로)
 // - 텍스처를 주면 그 재질 키워드(baseTexture, normalMap, metallicRoughnessTexture, occlusionTexture, emissiveTexture, glossinessTexture, specularTexture, opacityTexture)를 스스로 켠다. 메시 꼴 셰이더는 켠 것만 읽는다.
@@ -337,39 +341,18 @@ export class LitMaterial extends MaterialBase {
 
 	//==============================================================================
 	// 서술의 면과 알파 칸 걸기. (isDoubleSided, alphaMode, alphaCutoff, opacity, 없는 칸은 createDefaultDescription 의 처음 값, glTF 2.0 의 뜻)
-	// - https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#alpha-coverage , #double-sided , #reference-material
-	// - OPAQUE 는 알파를 읽지 않는다. MASK 는 알파(바탕색의 알파 x 텍스처의 알파 x 꼭짓점 색의 알파)가 문턱 이상이면 불투명, 아니면 버린다. 문턱 0 은 모두 남으니 OPAQUE 와 같고 1 을 넘으면 모두 버린다. BLEND 는 비치는 것이다.
-	// - alphaMode 가 null 이면 엔진의 규칙이다. (불투명도가 1 보다 작으면 비치는 것)
+	// - 알파 꼴마다의 뜻은 정적 GLB 읽기와 나눠 쓰는 resolveSurfaceDescription 의 머리말에 있다.
 	// - 모두 메시 꼴만 읽는 값이다. 스킨 모형 렌더러는 깊이 쓰기 끔과 그리기 차례도 읽으므로 그 둘은 걸지 않는다. (옛 화면 그대로)
 	//==============================================================================
 	#applySurfaceDescription(description) {
-		const opacity = description.opacity !== undefined ? description.opacity : 1;
-		const alphaCutoff = description.alphaCutoff !== undefined ? description.alphaCutoff : 0.5;
-		this.setCullMode(description.isDoubleSided === false ? CullMode.back : CullMode.off);
-		switch (description.alphaMode) {
-			case "OPAQUE": {
-				this.#isAlphaIgnored = true;
-				break;
-			}
-			case "MASK": {
-				if (alphaCutoff <= 0) {
-					this.#isAlphaIgnored = true;
-				}
-				else {
-					this.setAlphaCutoff(alphaCutoff);
-					this.#maskOpacity = alphaCutoff > 1 ? 0 : opacity;
-				}
-				break;
-			}
-			case "BLEND": {
-				this.setOpacity(opacity);
-				this.setBlendMode("alpha");
-				break;
-			}
-			default: {
-				this.setOpacity(opacity);
-				break;
-			}
+		const surface = resolveSurfaceDescription(description);
+		this.setCullMode(surface.cullMode);
+		this.#isAlphaIgnored = surface.isAlphaIgnored;
+		this.#maskOpacity = surface.maskOpacity;
+		this.setAlphaCutoff(surface.alphaCutoff);
+		this.setOpacity(surface.opacity);
+		if (surface.isBlended) {
+			this.setBlendMode("alpha");
 		}
 	}
 
@@ -1127,16 +1110,14 @@ export class LitMaterial extends MaterialBase {
 	}
 
 	//==============================================================================
-	// 다른 Lit 머티리얼의 값과 텍스처 베끼기. (createInstance 와 상속한 재질의 사본 만들기가 부른다, 텍스처는 빌려 쓴다)
+	// 다른 재질의 값과 텍스처 베끼기. (텍스처는 빌려 쓴다, 사본을 만드는 재질과 그것을 상속한 재질이 부른다)
 	//==============================================================================
 	/**
-	 * @param { LitMaterial } source 베낄 머티리얼.
+	 * @param { LitMaterial } source - 베낄 재질.
 	 * @private
 	 */
 	copyLitMaterialFrom(source) {
 		this.copyMaterialBaseFrom(source);
-		this.#webGL2RenderingContext = source.#webGL2RenderingContext;
-		this.#shaderProgram = source.#shaderProgram;
 		this.#baseColorFactor = source.#baseColorFactor.slice();
 		this.#metallicFactor = source.#metallicFactor;
 		this.#roughnessFactor = source.#roughnessFactor;

@@ -43,6 +43,7 @@ export const QualityItem = System.Object.freeze({
 	lightmapDirectional: "lightmapDirectional", // 방향 라이트맵을 읽을지. (참, 거짓. 거짓이면 노멀 맵이 구운 빛에 걸리지 않는다)
 	lightmapBicubic: "lightmapBicubic", // 라이트맵을 쌍삼차로 읽을지. (참, 거짓)
 	ambientOcclusion: "ambientOcclusion", // 툰 후처리 모서리 어둠(GTAO). (참, 거짓)
+	ambientOcclusionMethod: "ambientOcclusionMethod", // 모서리 어둠의 셈 방식. (AmbientOcclusionMethod)
 	ambientOcclusionResolutionScale: "ambientOcclusionResolutionScale", // 모서리 어둠 판 해상도 배율. (수, 0.25 ~ 1)
 	capsuleAmbientOcclusion: "capsuleAmbientOcclusion", // 캐릭터 캡슐 모서리 어둠. (참, 거짓)
 	depthRim: "depthRim", // 툰 후처리 깊이 림을 켠 장면에 그릴지. (참, 거짓. 거짓이면 켜도 그리지 않는다. 깊이 림을 켜는 것은 게임 몫)
@@ -78,6 +79,15 @@ export const ShadowFilter = System.Object.freeze({
 	pcf3x3: "pcf3x3", // 3x3 PCF. (지금 엔진의 거르기)
 	pcss16: "pcss16", // PCSS, 가린 것 찾기 16 탭과 거르기 16 탭.
 	pcss32: "pcss32", // PCSS, 가린 것 찾기 32 탭과 거르기 32 탭.
+});
+
+
+//==============================================================================
+// 모서리 어둠의 셈 방식. (QualityItem.ambientOcclusionMethod 의 값, PostProcessStack.setAmbientOcclusionMethod 로 바로 정할 수도 있다)
+//==============================================================================
+export const AmbientOcclusionMethod = System.Object.freeze({
+	standard: "standard", // 기본. (칸마다 표본 48 개, 노멀과 깊이를 읽는 가로 흐림과 세로 흐림)
+	light: "light", // 가벼운 방식. (칸마다 표본 6 개, 깊이만 보는 흐림 한 번, 폰과 태블릿에서 모서리 어둠의 값이 기본의 3분의 1 안팎이다)
 });
 
 
@@ -162,6 +172,7 @@ const QUALITY_ITEM_DESCRIPTION_LIST = System.Object.freeze([
 	{ item: QualityItem.lightmapDirectional, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, true, true, true] },
 	{ item: QualityItem.lightmapBicubic, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, false, true, true] },
 	{ item: QualityItem.ambientOcclusion, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, false, true, true] },
+	{ item: QualityItem.ambientOcclusionMethod, kind: VALUE_KIND_CHOICE, choiceList: System.Object.values(AmbientOcclusionMethod), levelValueList: [AmbientOcclusionMethod.standard, AmbientOcclusionMethod.standard, AmbientOcclusionMethod.standard, AmbientOcclusionMethod.standard] },
 	{ item: QualityItem.ambientOcclusionResolutionScale, kind: VALUE_KIND_NUMBER, minimum: 0.25, maximum: 1, levelValueList: [0.5, 0.5, 0.5, 1] },
 	{ item: QualityItem.capsuleAmbientOcclusion, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, false, true, true] },
 	{ item: QualityItem.depthRim, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, true, true, true] },

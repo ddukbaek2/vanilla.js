@@ -4,7 +4,7 @@
 const System = globalThis;
 import { Matrix4 } from "../base/matrix4.js";
 import { FullscreenPass } from "../core/fullscreenpass.js";
-import { SCREEN_OUTLINE_MAXIMUM_LINE_ID } from "./screenoutline.js";
+import { SCREEN_OUTLINE_MAXIMUM_LINE_ID, readReflectorTextures } from "./screenoutline.js";
 
 
 //==============================================================================
@@ -14,6 +14,8 @@ import { SCREEN_OUTLINE_MAXIMUM_LINE_ID } from "./screenoutline.js";
 //   덮기: 씬 x (1 - 덮는 몫) + 비친 색 x 반사율. 세기를 준 그리기와 알파를 나르는 후처리가 쓴다. (URP 의 afterOpaque 와 같은 SrcAlpha, OneMinusSrcAlpha 섞기)
 //   바꾸기: 씬 - 환경 반사 + 비친 색 x 반사율. 재질의 금속과 거칠기로 반사하는 LitMaterial 이 쓴다. 몸이 화소마다 환경 반사의 몫을 씬 판의 알파에 적어 두고(meshshaders.js 의 reflectionShare), 섞기가 그 몫을 지운 뒤 알파를 1 로 돌린다.
 //   포워드에는 재질의 반사만 따로 둔 판이 없어 그 몫을 알파로 나른다. (URP 와 HDRP 의 보통 길은 앞 프레임의 색으로 몸 앞에 미리 비춰 두고 몸이 환경 반사 대신 읽는다, 앞 프레임의 색과 움직임 벡터가 있어야 한다)
+// - 거칠기, 금속, 스페큘러 텍스처가 있는 재질은 화소마다 반사가 다르다. 그런 것이 있는 프레임만 선의 판이 재질 판(정면 반사율과 거칠기)을 색 판 하나 더로 같이 그리고, 패스들은 표 대신 그 판을 읽는 갈래로 바뀐다.
+//   디퍼드의 재질 판(HDRP 의 노멀과 거칠기 판, 언리얼의 GBuffer)에서 반사에 드는 것만 둔 꼴이다. 텍스처가 없는 장면은 판도 셰이더도 그대로다.
 //==============================================================================
 
 
@@ -40,6 +42,10 @@ const REFLECTOR_SHARP_ROUGHNESS = 12;
 const BLUR_MAXIMUM_LEVEL_COUNT = 7;
 // 비금속의 정면 반사율. (Lit 셰이더의 값)
 const DIELECTRIC_REFLECTANCE = 0.04;
+// 반사 꼴이 재질 판을 읽는 정도. (표의 넷째 칸에 적는다)
+const REFLECTOR_TEXTURE_MODE_NONE = 0; // 표의 값만.
+const REFLECTOR_TEXTURE_MODE_ROUGHNESS = 0.5; // 거칠기만 재질 판에서.
+const REFLECTOR_TEXTURE_MODE_ALL = 1; // 반사율과 거칠기를 모두 재질 판에서.
 // 판을 덮어쓰기 앞에 비울 값.
 const ZERO_CLEAR_FLOAT_VALUE = new System.Float32Array(4);
 const ZERO_CLEAR_INTEGER_VALUE = new System.Uint32Array(4);
@@ -609,6 +615,47 @@ void main() {
 `;
 
 
+// 재질 판을 읽는 갈래의 반사 꼴 읽기. (표의 둘째 텍셀 a 가 0 이면 표 그대로, 0.5 면 거칠기만, 1 이면 반사율과 거칠기를 모두 재질 판에서 읽는다)
+// - 재질 판에서 읽는 번호의 표에는 반사율과 두 몫 자리에 보이는 몫(LOD 교차 페이드)만 들어 있다. 셈은 readDrawReflector 와 같다.
+const TEXTURED_REFLECTOR_ANCHOR = `	return Reflector(first.rgb, first.a, second.r, second.g, second.b > 0.5);
+}
+`;
+const TEXTURED_REFLECTOR_GLSL = `	Reflector reflector = Reflector(first.rgb, first.a, second.r, second.g, second.b > 0.5);
+	if (second.a > 0.25) {
+		vec4 material = texelFetch(materialTexture, pixel, 0);
+		int packedRoughness = int(material.a * 255.0 + 0.5);
+		reflector.roughness = float(packedRoughness & 127) / 127.0;
+		if (second.a > 0.75) {
+			float fade = clamp(2.0 - 2.0 * reflector.roughness / max(maximumRoughness, 0.0001), 0.0, 1.0);
+			reflector.reflectance *= material.rgb * fade;
+			reflector.coverage *= fade * (reflector.isExchanged || packedRoughness > 127 ? 1.0 : ${DIELECTRIC_REFLECTANCE});
+			reflector.grazing *= fade * max(1.0 - reflector.roughness, max(max(material.r, material.g), material.b));
+		}
+	}
+	return reflector;
+}
+`;
+
+//==============================================================================
+// 재질 판을 읽는 갈래의 셰이더 글 짓기. (반사 꼴을 화소마다 읽게 바꾼다, 바탕 글은 그대로 둔다)
+// - 바꾸기 길의 화소가 거칠기 때문에 비추지 않아도 섞기는 그 화소를 그려야 한다. (몸이 알파에 적은 몫을 1 로 돌린다)
+//==============================================================================
+/**
+ * @param { string } source - 바탕 조각 셰이더.
+ * @returns { string } 재질 판을 읽는 조각 셰이더.
+ */
+function composeTexturedShader(source) {
+	return source.replace("uniform highp sampler2D reflectorTexture;\n", "uniform highp sampler2D reflectorTexture;\nuniform highp sampler2D materialTexture;\nuniform float maximumRoughness;\n")
+		.replace("Reflector readReflector(int id) {", "Reflector readReflector(int id, ivec2 pixel) {")
+		.replace(TEXTURED_REFLECTOR_ANCHOR, () => TEXTURED_REFLECTOR_GLSL)
+		.replace("readReflector(readLineId(line))", "readReflector(readLineId(line), pixel)")
+		.replace("readReflector(sideId)", "readReflector(sideId, clamp(pixel + side, ivec2(0), ivec2(sourceSize) - 1))")
+		.replace("readReflector(readLineId(surfaceLine))", "readReflector(readLineId(surfaceLine), surfacePixel)")
+		.replace("readReflector(id)", "readReflector(id, pixel)")
+		.replace("	if (!isReflecting(reflector)) {\n		if (!isEdgePossible) {", "	if (!isReflecting(reflector) && !reflector.isExchanged) {\n		if (!isEdgePossible) {");
+}
+
+
 //==============================================================================
 // 화면 공간 반사 설정 다듬기. (빠진 칸과 수가 아닌 칸은 기본값, 범위 밖은 자른다)
 //==============================================================================
@@ -641,10 +688,10 @@ export function readScreenReflectionSettings(options) {
 /**
  * @param { number } strength - 세기 0 ~ 1.
  * @param { number } roughness - 거칠기 0 ~ 1. (비친 그림을 흐리는 데만 쓴다)
- * @returns { object } { reflectance [r, g, b], roughness, coverage, grazing, fade, isExchanged }
+ * @returns { object } { reflectance [r, g, b], roughness, coverage, grazing, fade, isExchanged, textureMode }
  */
 export function createStrengthReflector(strength, roughness) {
-	return { reflectance: [strength, strength, strength], roughness: roughness, coverage: strength, grazing: strength, fade: 0, isExchanged: false };
+	return { reflectance: [strength, strength, strength], roughness: roughness, coverage: strength, grazing: strength, fade: 0, isExchanged: false, textureMode: REFLECTOR_TEXTURE_MODE_NONE };
 }
 
 //==============================================================================
@@ -652,12 +699,14 @@ export function createStrengthReflector(strength, roughness) {
 // - 재질에서 정하는 셈은 Lit 셰이더와 같다. 정면 반사율은 비금속 0.04, 금속은 바탕색이고 비스듬할수록 1 - 거칠기까지 오른다. (슐릭)
 //   덮는 몫(coverage)은 비금속이면 그 반사율, 금속이면 1 이다. 금속은 화면 색이 다 비친 빛이라 다 덮고, 비금속은 확산 빛이 남는다. fade 는 바꾸기 길에서 환경 반사를 지울 몫이다. (그리기 줄이 길을 고른다)
 // - 거칠기가 maximumRoughness 의 반부터 옅어져 그 값에서 사라진다. (언리얼 화면 공간 반사의 Max Roughness 자리, 기본 0.6)
+// - 반사에 드는 텍스처(금속과 거칠기, 글로시니스, 스페큘러, 금속의 바탕색)가 있으면 이 셈을 셰이더가 화소마다 한다. (textureMode, 표에는 1 만 적는다) 거칠기는 텍스처가 재질의 값보다 줄이기만 하니 표의 거칠기는 가장 거친 값이다.
+//   세기를 준 그리기는 비친 그림의 흐림만 거칠기 텍스처를 따른다.
 //==============================================================================
 /**
  * @param { object } options - 그리기 꼴.
  * @param { object | null } material - 그리기의 재질. (툰이면 null)
  * @param { number } maximumRoughness - 이 거칠기부터 재질의 반사를 그리지 않는다.
- * @returns { object | null } { reflectance [r, g, b], roughness, coverage, grazing, fade, isExchanged } 이나 null.
+ * @returns { object | null } { reflectance [r, g, b], roughness, coverage, grazing, fade, isExchanged, textureMode } 이나 null.
  */
 export function readDrawReflector(options, material, maximumRoughness) {
 	const screenReflection = options.screenReflection;
@@ -667,20 +716,28 @@ export function readDrawReflector(options, material, maximumRoughness) {
 	}
 	const surface = material !== null && material !== undefined ? material.readLightBakeMaterial() : null;
 	const isLit = surface !== null && surface.model === "lit";
+	const textures = isLit ? readReflectorTextures(material) : null;
 	if (isStrengthGiven) {
-		return createStrengthReflector(System.Math.min(1, screenReflection), isLit ? surface.roughness : 0);
+		const reflector = createStrengthReflector(System.Math.min(1, screenReflection), isLit ? surface.roughness : 0);
+		if (isLit && textures.isRoughnessTextured) {
+			reflector.textureMode = REFLECTOR_TEXTURE_MODE_ROUGHNESS;
+		}
+		return reflector;
 	}
 	if (!isLit) {
 		return null;
 	}
 	const roughness = System.Math.max(0, System.Math.min(1, surface.roughness));
 	const fade = maximumRoughness > 0 ? System.Math.max(0, System.Math.min(1, 2 - 2 * roughness / maximumRoughness)) : 0;
-	if (fade <= 0) {
+	if (maximumRoughness <= 0 || (fade <= 0 && !textures.isRoughnessTextured)) {
 		return null;
+	}
+	if (textures.isTextured) {
+		return { reflectance: [1, 1, 1], roughness: roughness, coverage: 1, grazing: 1, fade: 1, isExchanged: false, textureMode: REFLECTOR_TEXTURE_MODE_ALL };
 	}
 	const metallic = System.Math.max(0, System.Math.min(1, surface.metallic));
 	const reflectance = surface.baseColor.map((value) => (DIELECTRIC_REFLECTANCE + (System.Math.max(0, System.Math.min(1, value)) - DIELECTRIC_REFLECTANCE) * metallic) * fade);
-	return { reflectance: reflectance, roughness: roughness, coverage: (DIELECTRIC_REFLECTANCE + (1 - DIELECTRIC_REFLECTANCE) * metallic) * fade, grazing: System.Math.max((1 - roughness) * fade, reflectance[0], reflectance[1], reflectance[2]), fade: fade, isExchanged: false };
+	return { reflectance: reflectance, roughness: roughness, coverage: (DIELECTRIC_REFLECTANCE + (1 - DIELECTRIC_REFLECTANCE) * metallic) * fade, grazing: System.Math.max((1 - roughness) * fade, reflectance[0], reflectance[1], reflectance[2]), fade: fade, isExchanged: false, textureMode: REFLECTOR_TEXTURE_MODE_NONE };
 }
 
 
@@ -696,10 +753,11 @@ export class ScreenReflectionEffect {
 	//==============================================================================
 	/** @private @type { WebGL2RenderingContext } */ #webGL2RenderingContext;
 	/** @private @type { object | null } */ #passes = null; // { tracePass, hitPass, resolvePass, blendPass } (처음 그릴 때 쓰는 것만 짓는다)
+	/** @private @type { object | null } */ #texturedPasses = null; // 재질 판을 읽는 갈래의 같은 패스. (반사에 드는 텍스처가 있는 것을 처음 그릴 때 짓는다)
 	/** @private @type { object | null } */ #target = null; // 비친 색의 판. (선의 판과 같은 크기, { texture, framebuffer, width, height, useFloatColor })
 	/** @private @type { object | null } */ #hitTarget = null; // 줄인 판이 찾은 맞은 화소의 판. (RG16UI, { texture, framebuffer, width, height, useFloatColor }, 배율이 1 보다 작을 때만 짓는다)
 	/** @private @type { object | null } */ #blurTarget = null; // 흐린 씬 판. ({ texture, framebuffer, width, height, useFloatColor }, 거친 것이 있을 때만 짓는다)
-	/** @private @type { Uint8Array } */ #table = new System.Uint8Array(REFLECTOR_TABLE_WIDTH * REFLECTOR_TABLE_HEIGHT * 4); // 선 번호마다 여덟 바이트. (반사율 r, g, b, 거칠기, 덮거나 지울 몫, 비스듬한 끝의 반사율, 바꾸기 길이면 255, 0)
+	/** @private @type { Uint8Array } */ #table = new System.Uint8Array(REFLECTOR_TABLE_WIDTH * REFLECTOR_TABLE_HEIGHT * 4); // 선 번호마다 여덟 바이트. (반사율 r, g, b, 거칠기, 덮거나 지울 몫, 비스듬한 끝의 반사율, 바꾸기 길이면 255, 재질 판을 읽는 정도 0 이나 128 이나 255)
 	/** @private @type { Uint32Array } */ #tableWords; // 같은 표를 네 바이트씩 본 것.
 	/** @private @type { Uint32Array | null } */ #uploadedWords = null; // 텍스처에 올린 표.
 	/** @private @type { WebGLTexture | null } */ #tableTexture = null; // 표의 텍스처. (RGBA8, 256 x 128)
@@ -708,6 +766,7 @@ export class ScreenReflectionEffect {
 	/** @private @type { number } */ #lineCount = 0; // 반사하는 번호 수.
 	/** @private @type { number } */ #roughLineCount = 0; // 그 가운데 흐린 씬 판을 읽는 번호 수.
 	/** @private @type { number } */ #exchangedLineCount = 0; // 그 가운데 바꾸기 길의 번호 수.
+	/** @private @type { number } */ #texturedLineCount = 0; // 그 가운데 재질 판을 읽는 번호 수.
 	/** @private @type { Array<number> } */ #heldValues = []; // 그리기 줄이 덮어쓴 번호와 앞의 값을 셋씩.
 
 	//==============================================================================
@@ -727,7 +786,7 @@ export class ScreenReflectionEffect {
 	//==============================================================================
 	/**
 	 * @param { number } lineId - 선 번호. (범위 밖이면 하지 않는다)
-	 * @param { object | null } reflector - { reflectance, roughness, coverage, grazing, isExchanged } 이나 null.
+	 * @param { object | null } reflector - { reflectance, roughness, coverage, grazing, isExchanged, textureMode } 이나 null.
 	 */
 	setLineReflector(lineId, reflector) {
 		if (!System.Number.isInteger(lineId) || lineId < 1 || lineId > SCREEN_OUTLINE_MAXIMUM_LINE_ID) {
@@ -753,6 +812,7 @@ export class ScreenReflectionEffect {
 			table[byteIndex + 4] = readByte(reflector.coverage);
 			table[byteIndex + 5] = readByte(reflector.grazing);
 			table[byteIndex + 6] = reflector.isExchanged ? 255 : 0;
+			table[byteIndex + 7] = readByte(reflector.textureMode);
 		}
 		this.countLine(lineId, 1);
 		if (words[wordIndex] !== firstWord || words[wordIndex + 1] !== secondWord) {
@@ -813,6 +873,9 @@ export class ScreenReflectionEffect {
 		if (table[byteIndex + 6] !== 0) {
 			this.#exchangedLineCount += amount;
 		}
+		if (table[byteIndex + 7] !== 0) {
+			this.#texturedLineCount += amount;
+		}
 	}
 
 	//==============================================================================
@@ -851,6 +914,7 @@ export class ScreenReflectionEffect {
 		this.#lineCount = 0;
 		this.#roughLineCount = 0;
 		this.#exchangedLineCount = 0;
+		this.#texturedLineCount = 0;
 		this.#dirtyRowStart = 0;
 		this.#dirtyRowEnd = REFLECTOR_TABLE_HEIGHT - 1;
 	}
@@ -870,10 +934,11 @@ export class ScreenReflectionEffect {
 	//==============================================================================
 	/**
 	 * @param { boolean } isReduced - 광선을 줄인 판에서 걷는지. (배율이 1 보다 작음)
+	 * @param { boolean } [isTextured] - 재질 판을 읽는 갈래인지. (기본 false)
 	 * @returns { boolean } 지었으면 true.
 	 */
-	isBuilt(isReduced) {
-		const passes = this.#passes;
+	isBuilt(isReduced, isTextured = false) {
+		const passes = isTextured ? this.#texturedPasses : this.#passes;
 		return passes !== null && passes.blendPass !== null && (isReduced ? passes.hitPass !== null && passes.resolvePass !== null : passes.tracePass !== null);
 	}
 
@@ -882,25 +947,29 @@ export class ScreenReflectionEffect {
 	//==============================================================================
 	/**
 	 * @param { boolean } isReduced - 광선을 줄인 판에서 걷는지.
+	 * @param { boolean } [isTextured] - 재질 판을 읽는 갈래인지. (기본 false)
 	 * @returns { object } { tracePass, hitPass, resolvePass, blendPass } (쓰지 않는 것은 null 일 수 있다)
 	 */
-	readPasses(isReduced) {
-		const webGL2RenderingContext = this.#webGL2RenderingContext;
+	readPasses(isReduced, isTextured = false) {
 		if (this.#passes === null) {
 			this.#passes = { tracePass: null, hitPass: null, resolvePass: null, blendPass: null };
 		}
-		const passes = this.#passes;
+		if (isTextured && this.#texturedPasses === null) {
+			this.#texturedPasses = { tracePass: null, hitPass: null, resolvePass: null, blendPass: null };
+		}
+		const passes = isTextured ? this.#texturedPasses : this.#passes;
+		const createPass = (source) => new FullscreenPass(this.#webGL2RenderingContext, isTextured ? composeTexturedShader(source) : source);
 		if (isReduced && passes.hitPass === null) {
-			passes.hitPass = new FullscreenPass(webGL2RenderingContext, SCREEN_REFLECTION_HIT_FRAGMENT_SHADER);
+			passes.hitPass = createPass(SCREEN_REFLECTION_HIT_FRAGMENT_SHADER);
 		}
 		if (isReduced && passes.resolvePass === null) {
-			passes.resolvePass = new FullscreenPass(webGL2RenderingContext, SCREEN_REFLECTION_RESOLVE_FRAGMENT_SHADER);
+			passes.resolvePass = createPass(SCREEN_REFLECTION_RESOLVE_FRAGMENT_SHADER);
 		}
 		if (!isReduced && passes.tracePass === null) {
-			passes.tracePass = new FullscreenPass(webGL2RenderingContext, SCREEN_REFLECTION_TRACE_FRAGMENT_SHADER);
+			passes.tracePass = createPass(SCREEN_REFLECTION_TRACE_FRAGMENT_SHADER);
 		}
 		if (passes.blendPass === null) {
-			passes.blendPass = new FullscreenPass(webGL2RenderingContext, SCREEN_REFLECTION_BLEND_FRAGMENT_SHADER);
+			passes.blendPass = createPass(SCREEN_REFLECTION_BLEND_FRAGMENT_SHADER);
 		}
 		return passes;
 	}
@@ -1035,7 +1104,7 @@ export class ScreenReflectionEffect {
 
 	//==============================================================================
 	// 그리기. (씬 판을 풀고, 거친 것이 있으면 흐린 씬 판을 짓고, 광선을 걷고, 지금 묶인 씬 판에 섞는다)
-	// - 프레임버퍼, 뷰포트, 프로그램, 버텍스 어레이, 고른 유닛, 섞기, 깊이, 면 버리기, 가위 상태는 부르기 전으로 돌린다. 유닛 0 ~ 5 의 2D 텍스처 묶음은 푼다.
+	// - 프레임버퍼, 뷰포트, 프로그램, 버텍스 어레이, 고른 유닛, 섞기, 깊이, 면 버리기, 가위 상태는 부르기 전으로 돌린다. 유닛 0 ~ 6 의 2D 텍스처 묶음은 푼다.
 	//==============================================================================
 	/**
 	 * @param { object } lineTarget - ScreenOutline.getLineTarget() 의 결과.
@@ -1095,7 +1164,9 @@ export class ScreenReflectionEffect {
 			const blurTarget = this.#roughLineCount > 0 ? this.drawBlur(sceneRenderTarget, viewport, useFloatColor) : null;
 
 			// 3. 광선 걷기. (줄인 판이면 맞은 화소만 찾고, 온 해상도의 되찾기가 색을 읽는다)
-			const passes = this.readPasses(isReduced);
+			// 재질 판을 읽는 번호가 있으면 그 갈래의 패스를 쓴다.
+			const isTextured = this.#texturedLineCount > 0 && lineTarget.isMaterialDrawn === true;
+			const passes = this.readPasses(isReduced, isTextured);
 			this.uploadTable();
 			const viewElements = viewMatrix.getElements();
 			const projectionElements = projectionMatrix.getElements();
@@ -1106,6 +1177,10 @@ export class ScreenReflectionEffect {
 			const bindCommon = (pass, textureList) => {
 				pass.useProgram();
 				const allTextureList = [["lineTexture", lineTarget.lineTexture], ["depthTexture", lineTarget.depthTexture], ["reflectorTexture", this.#tableTexture], ...textureList];
+				if (isTextured) {
+					allTextureList.push(["materialTexture", lineTarget.materialTexture]);
+					webGL2RenderingContext.uniform1f(pass.getUniformLocation("maximumRoughness"), settings.maximumRoughness);
+				}
 				for (let unit = 0; unit < allTextureList.length; ++unit) {
 					webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0 + unit);
 					webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, allTextureList[unit][1]);
@@ -1183,7 +1258,7 @@ export class ScreenReflectionEffect {
 		}
 
 		// 5. 되돌리기.
-		for (let unit = 5; unit >= 0; --unit) {
+		for (let unit = 6; unit >= 0; --unit) {
 			webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0 + unit);
 			webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, null);
 		}
@@ -1235,14 +1310,15 @@ export class ScreenReflectionEffect {
 	// 지우기.
 	//==============================================================================
 	destroy() {
-		if (this.#passes !== null) {
-			for (const pass of System.Object.values(this.#passes)) {
+		for (const passes of [this.#passes, this.#texturedPasses]) {
+			for (const pass of passes !== null ? System.Object.values(passes) : []) {
 				if (pass !== null) {
 					pass.destroy();
 				}
 			}
-			this.#passes = null;
 		}
+		this.#passes = null;
+		this.#texturedPasses = null;
 		this.deleteTarget(this.#target);
 		this.#target = null;
 		this.deleteTarget(this.#hitTarget);

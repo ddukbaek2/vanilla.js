@@ -49,7 +49,7 @@ export { TouchRecognizer } from "./src/ui/touchrecognizer.js";
 export { Graphic } from "./src/core/graphic.js";
 export { GeometryKey } from "./src/core/graphic.js";
 export { ColorSpace } from "./src/core/graphic/colorspace.js";
-export { QualityLevel, QualityItem, ShadowFilter, FrontHairShadowPath, ScreenMsaaPath, ScreenMsaaResolvePath, QualitySettings } from "./src/core/qualitysettings.js";
+export { QualityLevel, QualityItem, ShadowFilter, AmbientOcclusionMethod, FrontHairShadowPath, ScreenMsaaPath, ScreenMsaaResolvePath, QualitySettings } from "./src/core/qualitysettings.js";
 export { Scene } from "./src/core/scene.js";
 export { GameScene, ScreenFadeHold } from "./src/game/gamescene.js";
 export { ComponentNode } from "./src/core/node/componentnode.js";
@@ -176,6 +176,7 @@ export { HumanSkinRenderer, SKIN_SHADING_SKIN, SKIN_SHADING_EYE, SKIN_SHADING_HA
 export { AmbientOcclusionEffect } from "./src/graphics3d/ambientocclusioneffect.js";
 export { SubsurfaceScatteringEffect } from "./src/graphics3d/subsurfacescatteringeffect.js";
 export { LitMaterial, LitMaterial as Material } from "./src/graphics3d/litmaterial.js";
+export { LegacyLitMaterial } from "./src/graphics3d/legacylitmaterial.js";
 export { SkinMaterial } from "./src/graphics3d/skinmaterial.js";
 export { UnlitMaterial } from "./src/graphics3d/unlitmaterial.js";
 export { MaterialBase, CullMode, IndirectSource } from "./src/graphics3d/materialbase.js";

@@ -7,7 +7,7 @@
 import * as Vanilla from "../../import.js";
 import { check, checkEqual, checkJson, finish } from "../testcheck.mjs";
 
-const { QualitySettings, QualityLevel, QualityItem, ShadowFilter, FrontHairShadowPath, ScreenMsaaPath, EngineConfiguration } = Vanilla;
+const { QualitySettings, QualityLevel, QualityItem, ShadowFilter, AmbientOcclusionMethod, FrontHairShadowPath, ScreenMsaaPath, EngineConfiguration } = Vanilla;
 
 // 경고를 모아 센다. (모르는 항목과 값은 경고를 찍고 무시한다)
 const warningList = [];
@@ -39,6 +39,7 @@ const expectedLevelTable = {
 	lightmapDirectional: [false, true, true, true],
 	lightmapBicubic: [false, false, true, true],
 	ambientOcclusion: [false, false, true, true],
+	ambientOcclusionMethod: ["standard", "standard", "standard", "standard"],
 	ambientOcclusionResolutionScale: [0.5, 0.5, 0.5, 1],
 	capsuleAmbientOcclusion: [false, false, true, true],
 	depthRim: [false, true, true, true],
@@ -74,6 +75,7 @@ const levelList = [QualityLevel.low, QualityLevel.medium, QualityLevel.high, Qua
 		checkEqual(QualityItem[item], item, "QualityItem 글 값은 이름과 같음 " + item);
 	}
 	checkJson(Object.values(ShadowFilter), ["hard", "pcf3x3", "pcss16", "pcss32"], "ShadowFilter 값");
+	checkJson(Object.values(AmbientOcclusionMethod), ["standard", "light"], "AmbientOcclusionMethod 값");
 	checkJson(Object.values(FrontHairShadowPath), ["mesh", "screenSpace"], "FrontHairShadowPath 값");
 	checkJson(Object.values(ScreenMsaaPath), ["engine", "canvas"], "ScreenMsaaPath 값");
 	check(Object.isFrozen(QualityLevel) && Object.isFrozen(QualityItem), "열거는 얼림");

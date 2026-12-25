@@ -3,9 +3,9 @@
 //==============================================================================
 const System = globalThis;
 import { ToonBlendMode } from "./toon/toonmaterial.js";
-import { SCREEN_OUTLINE_MAXIMUM_LINE_ID, LINE_VARIANT_ALPHA_TEST, LINE_VARIANT_DISSOLVE, LINE_VARIANT_MORPH, readLineSurfaceVariant } from "./screenoutline.js";
+import { SCREEN_OUTLINE_MAXIMUM_LINE_ID, LINE_VARIANT_ALPHA_TEST, LINE_VARIANT_DISSOLVE, LINE_VARIANT_MATERIAL, LINE_VARIANT_MATERIAL_TARGET, LINE_VARIANT_MORPH, readLineSurfaceVariant } from "./screenoutline.js";
 import { isMirroredMesh, ZERO_RENDER_ORIGIN, readRelativeView, applyEngineFrameTime } from "./renderer3d.js";
-import { writeInstanceBufferSphere, isAmbientOcclusionColorUsed, isSameBatchState, DRAW_STATE_JOINT_MATRICES, DRAW_STATE_INDEX_START, DRAW_STATE_INDEX_COUNT, DRAW_STATE_IS_MIRRORED, DRAW_STATE_MATERIAL, DRAW_STATE_IS_TRANSPARENT, DRAW_STATE_HAS_OUTLINE, DRAW_STATE_IS_CULLED, DRAW_STATE_CASTS_CHARACTER_SHADOW, DRAW_STATE_CASTS_SHADOW, DRAW_STATE_LINE_ID, DRAW_STATE_GROUP, DRAW_STATE_IS_DEPTH_PREPASSED, DRAW_STATE_IS_DRAWN_AFTER_POST_PROCESS, DRAW_STATE_BASE_COLOR_TEXTURE, DRAW_STATE_IS_BODY_DRAWN, DRAW_STATE_LIGHT_SET, DRAW_STATE_MORPH_WEIGHTS, DRAW_STATE_ALPHA_CUTOFF, DRAW_STATE_LOD_FADE, DRAW_STATE_DISSOLVE_MODE, DRAW_STATE_DISSOLVE_AMOUNT, EMPTY_OPTIONS, readActiveMorphWeights, DRAW_STATE_DEPTH_COMPARE, DRAW_STATE_RENDER_QUEUE, DRAW_STATE_IS_FAKE_SHADOW, readFakeShadowVariant, DEPTH_VARIANT_DISSOLVE, EMPTY_DRAWABLE_OPTIONS_LIST, DRAW_STATE_IS_HAIR_SHADOW_CASTER, DRAW_STATE_RECEIVES_HAIR_SHADOW, HAIR_SHADOW_DRAW_CAST, HAIR_SHADOW_DRAW_COVER, HAIR_SHADOW_DRAW_MARK } from "./toon/toonrenderer.js";
+import { writeInstanceBufferSphere, isAmbientOcclusionColorUsed, isSameBatchState, DRAW_STATE_JOINT_MATRICES, DRAW_STATE_INDEX_START, DRAW_STATE_INDEX_COUNT, DRAW_STATE_IS_MIRRORED, DRAW_STATE_MATERIAL, DRAW_STATE_IS_TRANSPARENT, DRAW_STATE_HAS_OUTLINE, DRAW_STATE_IS_CULLED, DRAW_STATE_CASTS_CHARACTER_SHADOW, DRAW_STATE_CASTS_SHADOW, DRAW_STATE_LINE_ID, DRAW_STATE_GROUP, DRAW_STATE_IS_DEPTH_PREPASSED, DRAW_STATE_IS_DRAWN_AFTER_POST_PROCESS, DRAW_STATE_BASE_COLOR_TEXTURE, DRAW_STATE_IS_BODY_DRAWN, DRAW_STATE_LIGHT_SET, DRAW_STATE_MORPH_WEIGHTS, DRAW_STATE_ALPHA_CUTOFF, DRAW_STATE_LOD_FADE, DRAW_STATE_CULL_MODE, DRAW_STATE_DISSOLVE_MODE, DRAW_STATE_DISSOLVE_AMOUNT, EMPTY_OPTIONS, readActiveMorphWeights, DRAW_STATE_DEPTH_COMPARE, DRAW_STATE_RENDER_QUEUE, DRAW_STATE_IS_FAKE_SHADOW, readFakeShadowVariant, DEPTH_VARIANT_DISSOLVE, EMPTY_DRAWABLE_OPTIONS_LIST, DRAW_STATE_IS_HAIR_SHADOW_CASTER, DRAW_STATE_RECEIVES_HAIR_SHADOW, HAIR_SHADOW_DRAW_CAST, HAIR_SHADOW_DRAW_COVER, HAIR_SHADOW_DRAW_MARK } from "./toon/toonrenderer.js";
 import { readItemRenderQueue } from "./materialbase.js";
 import { findDrawableOptions, writeSkinnedDrawOptions } from "./skinnedmodelmesh.js";
 import { ShadowUpdateMode } from "./shadowmap.js";
@@ -104,7 +104,7 @@ function readItemShader(renderer, material) {
 
 //==============================================================================
 // 드리우개 기록 쓰기. (그림자 깊이에 닿는 값을 기록과 견주고 새 값으로 바꾼다, 다르면 true)
-// - 모형, 재질, 모형 행렬이나 인스턴스 행렬, 관절 행렬, 모프 가중치, 번호 버퍼의 범위, 화면 밖 거르기, 뒤집기, LOD 교차 페이드 값, 디졸브의 녹는 자리를 정하는 값. (틴트, 색, 바깥선 같은 것은 깊이에 닿지 않는다)
+// - 모형, 재질, 면 버리기, 모형 행렬이나 인스턴스 행렬, 관절 행렬, 모프 가중치, 번호 버퍼의 범위, 화면 밖 거르기, 뒤집기, LOD 교차 페이드 값, 디졸브의 녹는 자리를 정하는 값. (틴트, 색, 바깥선 같은 것은 깊이에 닿지 않는다)
 //==============================================================================
 /**
  * @param { object } record - { mesh, material, values Float32Array, stableFrameCount, isStatic }
@@ -127,9 +127,11 @@ function writeCasterRecord(record, item) {
 	const dissolveTexture = isDissolved ? readDissolveMaskTexture(item.options) : null;
 	const valueCount = 8 + matrixCount * 16 + tintCount + (instanceBuffer !== null ? 1 : 0) + (jointMatrices !== null ? jointMatrices.length : 0) + (morphWeights !== null ? morphWeights.length : 0) + (isDissolved ? DISSOLVE_SHAPE_FLOAT_COUNT : 0);
 	const generation = instanceBuffer !== null ? instanceBuffer.generation : -1;
-	let isChanged = record.mesh !== item.mesh || record.material !== material || record.instanceBuffer !== instanceBuffer || record.generation !== generation || record.alphaTestBlock !== alphaTestBlock || record.alphaTestTexture !== alphaTestTexture || record.dissolveTexture !== dissolveTexture;
+	const cullMode = state[DRAW_STATE_CULL_MODE]; // 뒷면도 드리우는지. (재질의 값이 바뀐 것도 여기서 본다)
+	let isChanged = record.mesh !== item.mesh || record.material !== material || record.cullMode !== cullMode || record.instanceBuffer !== instanceBuffer || record.generation !== generation || record.alphaTestBlock !== alphaTestBlock || record.alphaTestTexture !== alphaTestTexture || record.dissolveTexture !== dissolveTexture;
 	record.mesh = item.mesh;
 	record.material = material;
+	record.cullMode = cullMode;
 	record.instanceBuffer = instanceBuffer;
 	record.generation = generation;
 	record.alphaTestBlock = alphaTestBlock;
@@ -775,6 +777,7 @@ export class DrawQueue3D {
 	/** @private @type { Matrix4 | null } */ #screenReflectionViewMatrix = null; // 화면 공간 반사를 그릴 프레임의 선의 판 보기 행렬. (drawLineIds 가 넣고, 그린 뒤 null)
 	/** @private @type { Matrix4 | null } */ #screenReflectionProjectionMatrix = null; // 그 프레임의 투영 행렬.
 	/** @private @type { boolean } */ #isReflectorFound = false; // 담은 것 가운데 반사하는 것이 있는지. (readReflectors 가 본다)
+	/** @private @type { boolean } */ #isReflectorTextureFound = false; // 그 가운데 재질의 텍스처를 따라 반사하는 것이 있는지. (선의 판이 재질 판을 같이 그린다)
 	/** @private @type { boolean } */ #isReflectionShareFound = false; // 담은 것 가운데 환경 반사의 몫을 알파에 적는 것이 있는지.
 	/** @private @type { object } */ #hairShadow = readHairShadowSettings(null); // 앞머리 그림자 설정. ({ offset, color, strength, softness, resolutionScale, lightDirection, path })
 	/** @private @type { boolean } */ #isHairShadowFound = false; // 담은 것 가운데 드리우는 것과 받는 것이 모두 있는지. (꼴을 풀 때 본다)
@@ -1065,7 +1068,7 @@ export class DrawQueue3D {
 				}
 				// 선의 판 주인은 갈래를 쓰는 것(모프 모형, 디졸브, 양면 재질, 알파 시험)을 만났을 때만 읽는다. (모서리 어둠의 미리 그리기는 처음 읽을 때 지어지니 모두 없는 장면은 예전 그대로)
 				if (item.drawsDepthNormals) {
-					const surfaceVariant = readLineSurfaceVariant(item.options);
+					const surfaceVariant = readLineSurfaceVariant(item.options, this.#isReflectorTextureFound);
 					for (const morphVariant of hasMorphTargets ? [0, LINE_VARIANT_MORPH] : [0]) {
 						for (const dissolveVariant of dissolveStateCount === 2 ? [0, LINE_VARIANT_DISSOLVE] : [0]) {
 							addLineProgram(surfaceVariant | morphVariant | dissolveVariant);
@@ -1939,7 +1942,7 @@ export class DrawQueue3D {
 				continue;
 			}
 			if (casterIndex >= recordList.length) {
-				recordList.push({ mesh: null, material: undefined, instanceBuffer: null, generation: -1, alphaTestBlock: null, alphaTestTexture: null, dissolveTexture: null, values: new System.Float32Array(0), stableFrameCount: 0, isStatic: false, drawItem: null, changeSerial: -1 });
+				recordList.push({ mesh: null, material: undefined, cullMode: null, instanceBuffer: null, generation: -1, alphaTestBlock: null, alphaTestTexture: null, dissolveTexture: null, values: new System.Float32Array(0), stableFrameCount: 0, isStatic: false, drawItem: null, changeSerial: -1 });
 			}
 			const record = recordList[casterIndex];
 			casterIndex += 1;
@@ -2070,7 +2073,7 @@ export class DrawQueue3D {
 	}
 
 	//==============================================================================
-	// 드리우개가 앞의 프레임과 다른지. (바뀐 것이 없는 DrawItem3D 는 견주지 않는다, 뼈대 행렬이 있으면 견준다)
+	// 드리우개가 앞의 프레임과 다른지. (바뀐 것이 없는 DrawItem3D 는 견주지 않는다, 뼈대 행렬이 있거나 재질의 면 버리기가 바뀌었으면 견준다)
 	//==============================================================================
 	/**
 	 * @param { object } record - 드리우개 기록.
@@ -2080,7 +2083,7 @@ export class DrawQueue3D {
 	 */
 	isCasterChanged(record, item) {
 		const drawItem = item.drawItem;
-		if (drawItem !== null && record.drawItem === drawItem && record.changeSerial === drawItem.getChangeSerial() && item.state[DRAW_STATE_JOINT_MATRICES] === null && record.alphaTestBlock === item.alphaTestBlock) {
+		if (drawItem !== null && record.drawItem === drawItem && record.changeSerial === drawItem.getChangeSerial() && item.state[DRAW_STATE_JOINT_MATRICES] === null && record.alphaTestBlock === item.alphaTestBlock && record.cullMode === item.state[DRAW_STATE_CULL_MODE]) {
 			return false;
 		}
 		const isChanged = writeCasterRecord(record, item);
@@ -2621,6 +2624,7 @@ export class DrawQueue3D {
 	 * @private
 	 */
 	readReflectors() {
+		this.#isReflectorTextureFound = false;
 		const postProcess = this.#postProcess;
 		const isEnabled = postProcess !== null && postProcess.isScreenReflectionEnabled();
 		if (!isEnabled && !this.#isReflectorFound) {
@@ -2640,6 +2644,7 @@ export class DrawQueue3D {
 				reflector.coverage = reflector.fade;
 			}
 			this.#isReflectorFound = this.#isReflectorFound || reflector !== null;
+			this.#isReflectorTextureFound = this.#isReflectorTextureFound || (reflector !== null && reflector.textureMode > 0);
 			this.#isReflectionShareFound = this.#isReflectionShareFound || item.isReflectionShare;
 		}
 	}
@@ -2749,7 +2754,12 @@ export class DrawQueue3D {
 		const isScreenReflectionDrawn = this.prepareScreenReflection(viewMatrix, projectionMatrix);
 		screenOutline.setTextureStreaming(renderer.readActiveTextureStreaming()); // 디졸브 마스크와 알파 시험의 텍스처가 스트리밍 텍스처면 몸과 같은 단계를 읽게.
 		screenOutline.setJointBlockRenderer(renderer); // 스킨 모형의 뼈 행렬은 렌더러의 모형마다 버퍼를 같이 쓴다. (몸과 그림자가 이미 올렸으면 묶기만 한다)
-		if (screenOutline.beginLineIds(viewMatrix, projectionMatrix, renderOrigin)) {
+		// 거칠기나 금속 텍스처를 따라 반사하는 것이 있는 프레임만 재질 판을 같이 그린다.
+		const isMaterialDrawn = isScreenReflectionDrawn && this.#isReflectorTextureFound;
+		// 모서리 어둠을 셈하는 프레임은 줄인 선의 판을 쓰지 못한다. (몸의 화소와 하나씩 짝이다)
+		const postProcess = this.#postProcess;
+		screenOutline.setFullResolutionRequired(postProcess !== null && (postProcess.isAmbientOcclusionEnabled() || postProcess.isCapsuleOcclusionApplied()));
+		if (screenOutline.beginLineIds(viewMatrix, projectionMatrix, renderOrigin, isMaterialDrawn)) {
 			// 자동 인스턴싱: 보통 모형은 담은 차례로 거르고 초점 거리에 더한 뒤(acceptMesh), 같은 모형과 선 꼴인 것을 모아 인스턴스 그리기 한 번으로.
 			// (번호는 인스턴스마다, 깊이가 같은 곳이 아니면 그리는 차례와 상관없이 같은 판)
 			// 감기를 뒤집는 것(행렬식이 음수, 거울에 비친 모습)은 뒤집는 것끼리 묶는다. 묶지 않는 것(인스턴스 묶음, 인스턴스 버퍼, 뼈대)을 만나면 모은 것을 먼저 그려 그것과의 차례는 담은 차례 그대로 둔다. (선의 판은 LEQUAL)
@@ -2794,13 +2804,13 @@ export class DrawQueue3D {
 					continue;
 				}
 				const lineFlags = (options.hasCreaseLine !== false ? 1 : 0) + (options.hasScreenOutline !== false ? 2 : 0);
-				// 양면 재질은 면 버리기가 같은 것끼리, 알파 시험은 재질 블록(문턱, 불투명도, UV)과 재질과 바탕 텍스처까지 같은 것끼리 묶는다. (둘 다 쓰지 않으면 모두 null)
-				const surfaceVariant = readLineSurfaceVariant(options);
-				const lineCullMode = surfaceVariant !== 0 && item.state[DRAW_STATE_MATERIAL] !== null ? item.state[DRAW_STATE_MATERIAL].getCullMode() : null;
-				const isAlphaTested = (surfaceVariant & LINE_VARIANT_ALPHA_TEST) !== 0;
-				const alphaTestBlock = isAlphaTested ? item.materialBlock : null;
-				const alphaTestMaterial = isAlphaTested ? item.state[DRAW_STATE_MATERIAL] : null;
-				const alphaTestTexture = isAlphaTested ? item.state[DRAW_STATE_BASE_COLOR_TEXTURE] : null;
+				// 뒷면을 그리는 것은 면 버리기가 같은 것끼리, 알파 시험과 재질 텍스처는 재질 블록(문턱, 불투명도, UV)과 재질과 바탕 텍스처까지 같은 것끼리 묶는다. (모두 쓰지 않으면 모두 null)
+				const surfaceVariant = readLineSurfaceVariant(options, isMaterialDrawn);
+				const lineCullMode = (surfaceVariant & ~LINE_VARIANT_MATERIAL_TARGET) !== 0 ? item.state[DRAW_STATE_CULL_MODE] : null;
+				const isMaterialRead = (surfaceVariant & (LINE_VARIANT_ALPHA_TEST | LINE_VARIANT_MATERIAL)) !== 0;
+				const alphaTestBlock = isMaterialRead ? item.materialBlock : null;
+				const alphaTestMaterial = isMaterialRead ? item.state[DRAW_STATE_MATERIAL] : null;
+				const alphaTestTexture = isMaterialRead ? item.state[DRAW_STATE_BASE_COLOR_TEXTURE] : null;
 				const indexStart = options.indexStart;
 				const indexCount = options.indexCount;
 				const isMirrored = item.mirrorSign === 1;
@@ -3290,6 +3300,10 @@ export class DrawQueue3D {
 		while (itemIndex < itemList.length) {
 			const other = itemList[itemIndex];
 			if (!isBatchableItem(item, other)) {
+				break;
+			}
+			// 라이트맵은 물체마다 아틀라스 안 자리가 다르다. (열쇠는 첫 것만 읽으므로 라이트맵이 갈리는 것은 여기서 가른다)
+			if (!renderer.isShadowPass() && (other.options.lightmapIndex ?? -1) !== (item.options.lightmapIndex ?? -1)) {
 				break;
 			}
 			probeKey = probeKey === null ? renderer.readProbeBatchKey(item) : probeKey;

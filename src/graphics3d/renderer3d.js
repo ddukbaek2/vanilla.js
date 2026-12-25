@@ -4,6 +4,7 @@
 const System = globalThis;
 import { Object } from "../base/object.js";
 import { Matrix4 } from "../base/matrix4.js";
+import { Vector3 } from "../base/vector3.js";
 import { decodeStraightImage, isFileColorElement, runWithFileColors } from "../core/graphic/browsergraphiclimit.js";
 import { WebGLStateCache } from "../core/graphic/webglstatecache.js";
 import { CompressedTexture } from "../core/graphic/compressedtexture.js";
@@ -122,7 +123,17 @@ const SHADER_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
  * }
  */
 export function extractFrustumPlanes(matrix) {
-	const elements = matrix.getElements();
+	return readElementsFrustumPlanes(matrix.getElements());
+}
+
+//==============================================================================
+// 행렬의 수에서 절두체의 면 여섯. (extractFrustumPlanes 와 같다)
+//==============================================================================
+/**
+ * @param { ArrayLike<number> } elements - 보기와 투영 행렬의 수 16. (열 차례)
+ * @returns { Array<Array<number>> } 면 여섯의 [a, b, c, d].
+ */
+function readElementsFrustumPlanes(elements) {
 	const readRow = (rowIndex) => {
 		return [elements[rowIndex], elements[4 + rowIndex], elements[8 + rowIndex], elements[12 + rowIndex]];
 	};
@@ -1391,6 +1402,8 @@ export class Renderer3D extends Object {
 	/** @private @type { Float32Array } */ #viewRotationElements; // 이번 프레임의 보기 돌림 3x3. (매트캡의 보기 공간 노멀)
 	/** @private @type { number } */ #cameraRoll; // 이번 프레임의 카메라 기울임을 되돌리는 각. (라디안, 천사 고리)
 	/** @private @type { boolean } */ #isShadowPass; // 그림자 깊이 패스 중인지.
+	/** @private @type { boolean } */ #isDirectPass = false; // 부르는 쪽이 건 GL 상태 그대로 그리는 패스인지. (beginDirectPass)
+	/** @private @type { Float32Array | null } */ #directJointMatrices = null; // 부르는 쪽의 상태로 그리는 패스에서 마지막으로 올리고 묶은 뼈 행렬. (같은 뼈대의 드로어블이 이어지면 다시 견주지 않는다)
 	/** @private @type { number } */ #frameSerial; // 프레임 값이 바뀔 때마다 오르는 번호. (프레임 블록을 다시 쓸지 가른다)
 	/** @private @type { number } */ #frameNumber; // beginFrame 마다 오르는 번호. (프레임 블록 장을 다시 쓸 수 있는지 가른다)
 	/** @private @type { object | null } */ #savedState; // 앞의 그리기 상태. (끝이 돌린다)
@@ -1431,13 +1444,13 @@ export class Renderer3D extends Object {
 	/**
 	 * @constructor
 	 * @param { WebGL2RenderingContext } webGL2RenderingContext - 그릴 WebGL2 렌더링 컨텍스트.
-	 * @param { object | null } [options] - { colorSpace (ColorSpace, 기본은 엔진의 색 공간 EngineConfiguration.colorSpace, 엔진이 없으면 gamma) }
+	 * @param { object | null } [options] - { colorSpace (ColorSpace, 기본은 엔진의 색 공간 EngineConfiguration.colorSpace, 엔진이 없으면 gamma), ownerName (알림 글의 앞에 붙일 이름, 기본 "Renderer3D") }
 	 */
 	constructor(webGL2RenderingContext, options = null) {
 		super();
 		this.#webGL2RenderingContext = webGL2RenderingContext;
 		this.#stateCache = WebGLStateCache.attach(webGL2RenderingContext);
-		this.#drawRenderState = new DrawRenderState(webGL2RenderingContext, "Renderer3D");
+		this.#drawRenderState = new DrawRenderState(webGL2RenderingContext, options !== null && options.ownerName !== undefined ? options.ownerName : "Renderer3D");
 		const identityMatrix = Matrix4.createIdentity();
 		this.#viewProjectionElements = new System.Float32Array(identityMatrix.getElements());
 		this.#frustumPlanes = extractFrustumPlanes(identityMatrix);
@@ -1681,6 +1694,72 @@ export class Renderer3D extends Object {
 	endFrame() {
 		this.releaseScreenRect();
 		this.restoreState(false);
+	}
+
+	//==============================================================================
+	// 부르는 쪽의 상태로 그리는 패스 시작. (SkinnedModelRenderer 가 제 그리기마다 연다, 끝은 endDirectPass)
+	// - 프레임버퍼, 뷰포트, 섞기, 깊이, 면 버리기와 감기는 부르는 쪽이 건 대로 두고 적어 두지도 되돌리지도 않는다. 그리기마다의 스텐실과 깊이 비교와 깊이 쓰기는 걸고 앞의 것으로 돌린다.
+	// - 보기와 투영과 눈의 자리는 받은 값 그대로다. (행렬에서 눈을 되풀지 않는다, 늘 원근으로 본다) 앞의 패스와 값이 같으면 프레임 블록도 그대로 쓴다.
+	//==============================================================================
+	/**
+	 * @param { ArrayLike<number> } viewProjectionElements - 보기와 투영 행렬의 수 16. (그림자 깊이면 빛의 보기와 투영, 렌더 원점을 주면 그것을 뺀 점을 받는 것)
+	 * @param { object } directPass - 패스의 값. ({ cameraPosition 눈의 자리 [x, y, z] (렌더 원점을 뺀 것), renderOrigin 렌더 원점(얼린 [x, y, z], 카메라 상대가 아니면 null), isDepthOnly 그림자 깊이만 그리는지 })
+	 * @private
+	 */
+	beginDirectPass(viewProjectionElements, directPass) {
+		const { cameraPosition, renderOrigin, isDepthOnly } = directPass;
+		const elements = this.#viewProjectionElements;
+		const framePosition = this.#cameraPosition;
+		const passOrigin = renderOrigin !== null ? renderOrigin : ZERO_RENDER_ORIGIN;
+		let isSame = this.#renderOrigin === passOrigin && this.#isRelativePass === (renderOrigin !== null);
+		isSame = isSame && framePosition[0] === cameraPosition[0] && framePosition[1] === cameraPosition[1] && framePosition[2] === cameraPosition[2] && framePosition[3] === 1;
+		for (let index = 0; isSame && index < 16; ++index) {
+			isSame = elements[index] === System.Math.fround(viewProjectionElements[index]);
+		}
+		if (!isSame) {
+			elements.set(viewProjectionElements);
+			const frameCamera = readFrameCamera(elements);
+			this.#frustumPlanes = readElementsFrustumPlanes(elements);
+			this.#cameraPosition = [cameraPosition[0], cameraPosition[1], cameraPosition[2], 1];
+			this.#cameraForward = frameCamera.forward;
+			this.#isFrameMirrored = frameCamera.isMirrored;
+			this.#viewRotationElements.set(readViewRotation(elements, frameCamera.forward));
+			this.#cameraRoll = readCameraRoll(this.#viewRotationElements, frameCamera.isMirrored);
+			this.#isRelativePass = renderOrigin !== null;
+			this.#renderOrigin = passOrigin;
+			this.#frameSerial += 1;
+			this.#frameNumber += 1;
+		}
+		this.#isShadowPass = isDepthOnly; // 프레임 블록의 값은 깊이만 그리는지와 상관없다.
+		this.#isDirectPass = true;
+		this.#directJointMatrices = null;
+		this.forgetBlockBindings();
+	}
+
+	//==============================================================================
+	// 부르는 쪽의 상태로 그리는 패스 끝. (버텍스 어레이를 풀고 텍스처 유닛 0 을 고른다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	endDirectPass() {
+		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		this.#isDirectPass = false;
+		this.#directJointMatrices = null;
+		this.#isShadowPass = false;
+		webGL2RenderingContext.bindVertexArray(null);
+		this.applyActiveTexture(webGL2RenderingContext.TEXTURE0);
+	}
+
+	//==============================================================================
+	// 부르는 쪽의 상태로 그리는 패스 중인지.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 중이면 true.
+	 * @private
+	 */
+	isDirectPass() {
+		return this.#isDirectPass;
 	}
 
 	//==============================================================================
@@ -2268,6 +2347,16 @@ export class Renderer3D extends Object {
 	 * @private
 	 */
 	forgetAllUniformValues() {
+		this.forgetBlockBindings();
+	}
+
+	//==============================================================================
+	// 기억한 유니폼 블록과 텍스처 묶음만 잊기. (부르는 쪽의 상태로 그리는 패스의 시작, 유니폼 값은 프로그램에 남아 그대로다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	forgetBlockBindings() {
 		this.#frameBlocks.boundBuffer = null;
 		this.#materialBlocks.boundBlock = null;
 	}
@@ -2789,7 +2878,7 @@ export class Renderer3D extends Object {
 	/**
 	 * @param { Array<number> } sphere - 쓸 칸. ([x, y, z, 반지름])
 	 * @param { object } meshDraw - { mesh, modelElements, instanceCount, instanceBuffer, drawBoundsKind }.
-	 * @param { Array<number> | null | undefined } probeAnchor - 꼴의 probeAnchor. ([x, y, z] 월드)
+	 * @param { Array<number> | Vector3 | null | undefined } probeAnchor - 꼴의 probeAnchor. ([x, y, z] 월드나 Vector3)
 	 * @param { Float32Array } instanceData - 인스턴스 올리기 칸.
 	 * @param { number } instanceStride - 인스턴스마다 float 수.
 	 * @param { ArrayLike<number> | null } instanceBufferShift - 영구 인스턴스 버퍼 그리기의 월드 옮김.
@@ -2828,9 +2917,10 @@ export class Renderer3D extends Object {
 			sphere[3] = radius + readHypot(maximum[0] - minimum[0], maximum[1] - minimum[1], maximum[2] - minimum[2]) * 0.5;
 		}
 		if (probeAnchor !== undefined && probeAnchor !== null) {
-			sphere[0] = probeAnchor[0];
-			sphere[1] = probeAnchor[1];
-			sphere[2] = probeAnchor[2];
+			const isVector = probeAnchor instanceof Vector3; // 그리기마다 부르므로 배열로 바꾸지 않는다.
+			sphere[0] = isVector ? probeAnchor.x : probeAnchor[0];
+			sphere[1] = isVector ? probeAnchor.y : probeAnchor[1];
+			sphere[2] = isVector ? probeAnchor.z : probeAnchor[2];
 			return;
 		}
 		const renderOrigin = this.getRenderOrigin();
@@ -3146,6 +3236,12 @@ export class Renderer3D extends Object {
 	 * @private
 	 */
 	uploadDrawableJointMatrices(jointMatrices) {
+		if (this.#isDirectPass) {
+			if (this.#directJointMatrices === jointMatrices) {
+				return;
+			}
+			this.#directJointMatrices = jointMatrices;
+		}
 		this.#jointBlockBufferPool.upload(jointMatrices, this.#frameNumber);
 	}
 

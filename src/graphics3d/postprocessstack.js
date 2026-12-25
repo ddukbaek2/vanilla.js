@@ -12,7 +12,7 @@ import { SCREEN_OUTLINE_MAXIMUM_LINE_ID, ScreenOutline } from "./screenoutline.j
 import { readColorSpace, readEngineColorSpace, addColorSpaceDefine } from "../core/graphic/colorspace.js";
 import { FrameProfiler } from "../core/graphic/frameprofiler.js";
 import { WebGLStateCache } from "../core/graphic/webglstatecache.js";
-import { QualityItem, readEngineQualitySettings } from "../core/qualitysettings.js";
+import { AmbientOcclusionMethod, QualityItem, readEngineQualitySettings } from "../core/qualitysettings.js";
 import { ShaderProgramPrewarm, SHADER_PREWARM_FINISH_PER_STEP } from "./shaderprogramcache.js";
 import { readAmbientOcclusionColorValue } from "./toon/toonrenderer.js";
 import { ScreenReflectionEffect, createStrengthReflector, readScreenReflectionSettings } from "./screenreflection.js";
@@ -345,6 +345,16 @@ void main() {
 }
 `;
 
+// 선의 판의 팔면체 노멀(월드)을 보기 공간으로 읽기. (모서리 어둠의 두 방식이 같이 쓴다)
+const AMBIENT_OCCLUSION_NORMAL_GLSL = `vec3 readViewNormal(ivec2 pixel) {
+	vec2 folded = texelFetch(lineTexture, pixel, 0).rg * 2.0 - 1.0;
+	vec3 normal = vec3(folded.x, 1.0 - abs(folded.x) - abs(folded.y), folded.y);
+	float fold = max(-normal.y, 0.0);
+	normal.x += normal.x >= 0.0 ? -fold : fold;
+	normal.z += normal.z >= 0.0 ? -fold : fold;
+	return normalize(viewRotation * normal);
+}
+`;
 // 화면 공간 모서리 어둠(GTAO) 셰이더의 공용 머리. (선의 판의 노멀과 깊이를 읽는다)
 // - 깊이는 역투영 행렬로 보기 공간 자리로 되돌려 원근과 직교를 함께 받는다. 노멀은 선의 판의 팔면체 노멀(월드)을 보기 회전으로 돌린다.
 // - 반 해상도 칸 j 가 읽는 온 해상도 화소는 floor(j x 배 + 0.5) 다. (흐림과 키우기가 같은 화소를 다시 찾는다)
@@ -365,15 +375,7 @@ vec3 readViewPosition(ivec2 pixel, float depth) {
 	vec4 position = inverseProjectionMatrix * vec4(point * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
 	return position.xyz / position.w;
 }
-vec3 readViewNormal(ivec2 pixel) {
-	vec2 folded = texelFetch(lineTexture, pixel, 0).rg * 2.0 - 1.0;
-	vec3 normal = vec3(folded.x, 1.0 - abs(folded.x) - abs(folded.y), folded.y);
-	float fold = max(-normal.y, 0.0);
-	normal.x += normal.x >= 0.0 ? -fold : fold;
-	normal.z += normal.z >= 0.0 ? -fold : fold;
-	return normalize(viewRotation * normal);
-}
-ivec2 readSourcePixel(ivec2 cell) {
+${AMBIENT_OCCLUSION_NORMAL_GLSL}ivec2 readSourcePixel(ivec2 cell) {
 	return ivec2(floor(vec2(cell) * sourceScale + 0.5));
 }
 `;
@@ -541,6 +543,189 @@ void main() {
 	fragmentColor = vec4(1.0 - intensity * (1.0 - visibility), packDepth(depth));
 }
 `;
+// 가벼운 방식(AmbientOcclusionMethod.light)의 공용 머리.
+// - 폰에서 재어 보면 기본 방식의 값은 반 해상도 GTAO 의 표본 48 개가 가장 크고, 흐림과 키우기가 화소마다 노멀과 깊이를 여러 번 읽는 것이 그 다음이다. 그래서 표본을 줄이고 뒤의 두 패스는 텍스처 하나로 끝낸다.
+//   (한 프레임에 더 드는 값, 960 x 540: 아이폰 SE2 10.7 ms 에서 2.5 ms, 아이패드 미니 6 6.3 ms 에서 1.8 ms, 폴드3 8.4 ms 에서 2.9 ms, 선의 판을 그리는 값 0.6 ~ 0.8 ms 를 넣은 것)
+// - 자리는 투영 행렬의 네 수(projectionDepth)와 화소의 비탈(viewScale)로 되돌린다. 원근과 직교를 함께 받는다. (보기 공간 자리 = (화소 x viewScale.xy + viewScale.zw) x w, z)
+// - 셈한 칸은 r 에 보임, gba 에 깊이 24 비트를 쥔다. 뒤의 패스는 그 텍스처 하나만 읽어 가장자리를 지킨다.
+// - readDistanceScale 은 깊이 차를 가장자리 문턱으로 재는 배율이다. 선형으로 읽은 깊이는 16 비트쯤만 믿을 수 있어 배율에 위 끝을 둔다. (먼 곳은 그만큼 문턱이 넓어진다)
+const AMBIENT_OCCLUSION_LIGHT_COMMON_CHUNK = `#version 300 es
+precision highp float;
+uniform highp sampler2D lineTexture;
+uniform highp sampler2D depthTexture;
+uniform highp sampler2D occlusionTexture;
+uniform mat3 viewRotation;
+uniform vec4 projectionDepth;
+uniform vec4 viewScale;
+uniform vec2 sourceSize;
+uniform vec2 sourceScale;
+uniform vec2 occlusionSize;
+uniform float depthScale;
+out vec4 fragmentColor;
+const vec3 DEPTH_UNPACK = vec3(16711680.0, 65280.0, 255.0) / 16777215.0;
+vec3 packDepth(float depth) {
+	float value = floor(depth * 16777215.0 + 0.5);
+	float high = floor(value / 65536.0);
+	float middle = floor((value - high * 65536.0) / 256.0);
+	return vec3(high, middle, value - high * 65536.0 - middle * 256.0) / 255.0;
+}
+vec2 readViewDepth(float depth) {
+	float clipDepth = depth * 2.0 - 1.0;
+	float viewDepth = (projectionDepth.y - clipDepth * projectionDepth.w) / (clipDepth * projectionDepth.z - projectionDepth.x);
+	return vec2(viewDepth, projectionDepth.z * viewDepth + projectionDepth.w);
+}
+float readDistanceScale(float depth) {
+	float viewWidth = readViewDepth(depth).y;
+	return min(depthScale * viewWidth * viewWidth, 20000.0);
+}
+vec3 readViewPosition(vec2 pixel, float depth) {
+	vec2 viewDepth = readViewDepth(depth);
+	return vec3((pixel * viewScale.xy + viewScale.zw) * viewDepth.y, viewDepth.x);
+}
+${AMBIENT_OCCLUSION_NORMAL_GLSL}`;
+// 가벼운 GTAO. (기본 방식과 같은 지평선 적분을 칸마다 화면 방향 조각 하나, 양쪽으로 걸음 셋만 한다)
+// - 조각의 각과 걸음 자리는 3 x 3 칸의 정렬된 무늬다. 뒤의 흐림이 아홉 각을 같은 몫으로 모으니 평평한 곳에 잡음이 남지 않는다.
+// - 조각마다 트인 하늘의 몫으로 나눈 값을 쓴다. 그래서 트인 면은 어느 칸이나 1 이고, 윤곽에서 아홉 칸을 다 모으지 못해도 얼룩이 지지 않는다.
+// - 조각 평면의 노멀은 보는 쪽(facing)과 조각 방향(tilt)의 두 성분으로 셈하고, 지평선의 각은 다항식 아크코사인으로 읽는다. (각을 다시 코사인으로 바꾸지 않는다)
+// - 표본은 화소의 가운데에서 읽으니 가까운 표본은 조각 평면에서 벗어난다. 벗어난 만큼 접평면을 따라 옮겨(shift) 조각 평면에 놓는다. 그래서 기운 평면도 스스로 가리지 않는다.
+// - 화면 밖 표본은 가리지 않는 것으로 본다.
+// - 걸음이 적으면 지평선을 덜 찾아 옅어진다. 그만큼 가림에 OCCLUSION_GAIN 을 곱해 기본 방식과 평균 어둡기를 맞춘다. (트인 곳은 1 그대로)
+const AMBIENT_OCCLUSION_LIGHT_FRAGMENT_SHADER = AMBIENT_OCCLUSION_LIGHT_COMMON_CHUNK + `
+uniform float isPerspective;
+uniform float radius;
+uniform float pixelsPerUnit;
+const int STEP_COUNT = 3;
+const float PI = 3.14159265;
+const float OCCLUSION_GAIN = 1.25;
+const float SELF_OCCLUSION_LIMIT = 0.96;
+float readAngle(float cosine) {
+	float size = abs(cosine);
+	float angle = (((-0.0187293 * size + 0.0742610) * size - 0.2121144) * size + 1.5707288) * sqrt(1.0 - size);
+	return cosine < 0.0 ? PI - angle : angle;
+}
+float readHorizonCosine(vec3 position, vec3 viewVector, vec3 axis, vec3 shift, vec2 pixel, float lowCosine) {
+	vec2 samplePixel = clamp(pixel, vec2(0.0), sourceSize - 1.0);
+	vec3 delta = readViewPosition(samplePixel, texelFetch(depthTexture, ivec2(samplePixel), 0).r) - position;
+	delta -= shift * dot(delta, axis);
+	float lengthSquared = max(dot(delta, delta), 0.00000001);
+	float inverseLength = inversesqrt(lengthSquared);
+	float weight = samplePixel == pixel ? clamp((radius - lengthSquared * inverseLength) * 2.5 / radius, 0.0, 1.0) : 0.0;
+	return mix(lowCosine, dot(delta, viewVector) * inverseLength, weight);
+}
+float readArc(float cosine, float cosineNormal, float sineNormal) {
+	float sineSquared = 1.0 - cosine * cosine;
+	return sineSquared * cosineNormal + (readAngle(cosine) - cosine * sqrt(sineSquared)) * sineNormal;
+}
+void main() {
+	vec2 cell = floor(gl_FragCoord.xy);
+	vec2 pixel = floor(cell * sourceScale + 0.5);
+	float depth = texelFetch(depthTexture, ivec2(pixel), 0).r;
+	fragmentColor = vec4(1.0);
+	if (depth >= 1.0) {
+		return;
+	}
+	fragmentColor.gba = packDepth(depth);
+	vec3 position = readViewPosition(pixel, depth);
+	float radiusPixels = min(radius * pixelsPerUnit / max(projectionDepth.z * position.z + projectionDepth.w, 0.0001), sourceSize.y * 0.25);
+	if (radiusPixels < 1.0) {
+		return;
+	}
+	vec3 normal = readViewNormal(ivec2(pixel));
+	vec3 viewVector = isPerspective > 0.5 ? normalize(-position) : vec3(0.0, 0.0, 1.0);
+	vec2 tile = mod(cell, 3.0);
+	float tileIndex = tile.x + tile.y * 3.0;
+	float stepOffset = (mod(tileIndex * 4.0, 9.0) + 0.5) / 9.0;
+	float angle = (tileIndex + 0.5) * PI / 9.0;
+	vec2 direction = vec2(cos(angle), sin(angle));
+	float facing = max(dot(normal, viewVector), 0.0001);
+	float lean = dot(direction, viewVector.xy);
+	float inverseLean = inversesqrt(max(1.0 - lean * lean, 0.0001));
+	float tilt = (dot(direction, normal.xy) - lean * facing) * inverseLean;
+	float inverseLength = inversesqrt(facing * facing + tilt * tilt);
+	float cosineNormal = min(facing * inverseLength, 1.0);
+	float sineNormal = clamp(tilt * inverseLength, -1.0, 1.0);
+	vec3 axis = cross(vec3(direction, 0.0), viewVector) * inverseLean;
+	vec3 shift = (axis - normal * dot(axis, normal)) * inverseLength * inverseLength;
+	float horizonCosine0 = -sineNormal;
+	float horizonCosine1 = sineNormal;
+	for (int stepIndex = 0; stepIndex < STEP_COUNT; ++stepIndex) {
+		float fraction = (float(stepIndex) + stepOffset) / float(STEP_COUNT);
+		vec2 offset = floor(direction * max(fraction * sqrt(fraction) * radiusPixels, float(stepIndex) + 1.0) + 0.5);
+		horizonCosine0 = max(horizonCosine0, readHorizonCosine(position, viewVector, axis, shift, pixel + offset, -sineNormal));
+		horizonCosine1 = max(horizonCosine1, readHorizonCosine(position, viewVector, axis, shift, pixel - offset, sineNormal));
+	}
+	float visibility = readArc(min(horizonCosine0, 1.0), cosineNormal, sineNormal) + readArc(min(horizonCosine1, 1.0), cosineNormal, -sineNormal);
+	float openVisibility = 2.0 * (cosineNormal + abs(sineNormal) * readAngle(cosineNormal));
+	fragmentColor.r = clamp(1.0 - OCCLUSION_GAIN * (1.0 - min(visibility / (openVisibility * SELF_OCCLUSION_LIMIT), 1.0)), 0.0, 1.0);
+}
+`;
+// 가벼운 흐림. (한 번에 5 x 5 칸, 1, 2, 3, 2, 1 의 무게)
+// - 세 칸 상자를 두 번 겹친 무게라 3 x 3 무늬가 평평한 곳에서 지워지고, 걸음이 적어 생기는 층도 풀린다.
+// - 가운데에서 4/3 칸 떨어진 자리를 선형으로 읽으면 두 칸이 1 대 2 로 섞여 읽기 아홉 번이 스물다섯 칸을 모은다. 깊이를 나눠 담은 세 바이트는 더하기로만 풀리니 선형으로 섞은 뒤 풀어도 섞은 깊이가 된다.
+// - 가장자리는 깊이만으로 지킨다. 가운데의 기울기는 양쪽 가운데 깊이 차가 작은 쪽으로 셈하고, 그 평면에서 벗어난 만큼 뺀다. (투영한 깊이는 화면에서 평면이 곧아 기울기가 같다)
+// - 아홉 자리 가운데 버린 것이 있으면(물건의 윤곽) 이웃 칸을 하나씩 읽어 3 x 3 으로 다시 모은다. 윤곽을 걸친 자리를 통째로 버려 점이 남는 것을 막는다.
+const AMBIENT_OCCLUSION_LIGHT_BLUR_FRAGMENT_SHADER = AMBIENT_OCCLUSION_LIGHT_COMMON_CHUNK + `
+vec2 sumNeighbors(float depth, vec4 left, vec4 right, vec4 bottom, vec4 top, vec4 leftBottom, vec4 rightBottom, vec4 leftTop, vec4 rightTop) {
+	vec4 sideDepth = vec4(dot(left.gba, DEPTH_UNPACK), dot(right.gba, DEPTH_UNPACK), dot(bottom.gba, DEPTH_UNPACK), dot(top.gba, DEPTH_UNPACK)) - depth;
+	vec4 cornerDepth = vec4(dot(leftBottom.gba, DEPTH_UNPACK), dot(rightBottom.gba, DEPTH_UNPACK), dot(leftTop.gba, DEPTH_UNPACK), dot(rightTop.gba, DEPTH_UNPACK)) - depth;
+	vec2 slope = vec2(abs(sideDepth.x) < abs(sideDepth.y) ? -sideDepth.x : sideDepth.y, abs(sideDepth.z) < abs(sideDepth.w) ? -sideDepth.z : sideDepth.w);
+	float distanceScale = readDistanceScale(depth);
+	vec4 sideWeight = clamp(1.5 - abs(sideDepth - vec4(-slope.x, slope.x, -slope.y, slope.y)) * distanceScale, 0.0, 1.0);
+	vec4 cornerWeight = clamp(1.5 - abs(cornerDepth - vec4(-slope.x - slope.y, slope.x - slope.y, slope.y - slope.x, slope.x + slope.y)) * distanceScale, 0.0, 1.0);
+	return vec2(dot(vec4(left.r, right.r, bottom.r, top.r), sideWeight) + dot(vec4(leftBottom.r, rightBottom.r, leftTop.r, rightTop.r), cornerWeight), dot(sideWeight, vec4(1.0)) + dot(cornerWeight, vec4(1.0)));
+}
+void main() {
+	ivec2 cell = ivec2(gl_FragCoord.xy);
+	vec4 center = texelFetch(occlusionTexture, cell, 0);
+	fragmentColor = center;
+	float depth = dot(center.gba, DEPTH_UNPACK);
+	if (depth >= 1.0) {
+		return;
+	}
+	vec2 middle = gl_FragCoord.xy / occlusionSize;
+	vec2 low = (gl_FragCoord.xy - 4.0 / 3.0) / occlusionSize;
+	vec2 high = (gl_FragCoord.xy + 4.0 / 3.0) / occlusionSize;
+	vec2 neighbors = sumNeighbors(depth, textureLod(occlusionTexture, vec2(low.x, middle.y), 0.0), textureLod(occlusionTexture, vec2(high.x, middle.y), 0.0), textureLod(occlusionTexture, vec2(middle.x, low.y), 0.0), textureLod(occlusionTexture, vec2(middle.x, high.y), 0.0), textureLod(occlusionTexture, low, 0.0), textureLod(occlusionTexture, vec2(high.x, low.y), 0.0), textureLod(occlusionTexture, vec2(low.x, high.y), 0.0), textureLod(occlusionTexture, high, 0.0));
+	if (neighbors.y < 7.9) {
+		ivec2 lowCell = max(cell - 1, ivec2(0));
+		ivec2 highCell = min(cell + 1, ivec2(occlusionSize) - 1);
+		neighbors = sumNeighbors(depth, texelFetch(occlusionTexture, ivec2(lowCell.x, cell.y), 0), texelFetch(occlusionTexture, ivec2(highCell.x, cell.y), 0), texelFetch(occlusionTexture, ivec2(cell.x, lowCell.y), 0), texelFetch(occlusionTexture, ivec2(cell.x, highCell.y), 0), texelFetch(occlusionTexture, lowCell, 0), texelFetch(occlusionTexture, ivec2(highCell.x, lowCell.y), 0), texelFetch(occlusionTexture, ivec2(lowCell.x, highCell.y), 0), texelFetch(occlusionTexture, highCell, 0));
+	}
+	fragmentColor.r = (center.r + neighbors.x) / (1.0 + neighbors.y);
+}
+`;
+// 가벼운 키우기. (결과 꼴은 기본 방식의 키우기와 같다)
+// - 둘레 네 칸을 선형으로 한 번 읽어, 섞은 깊이가 이 화소의 깊이와 맞으면 그 보임을 쓴다. 화면의 거의 모든 화소가 여기서 끝난다.
+// - 맞지 않으면(물건의 윤곽) 네 칸을 하나씩 읽어 쌍선형 무게에 깊이 차로 고른 무게를 곱해 섞는다.
+const AMBIENT_OCCLUSION_LIGHT_UPSAMPLE_FRAGMENT_SHADER = AMBIENT_OCCLUSION_LIGHT_COMMON_CHUNK + `
+uniform float intensity;
+void main() {
+	vec2 pixel = floor(gl_FragCoord.xy);
+	float depth = texelFetch(depthTexture, ivec2(pixel), 0).r;
+	fragmentColor = vec4(1.0);
+	if (depth >= 1.0) {
+		return;
+	}
+	vec2 point = pixel / sourceScale;
+	vec4 smoothed = textureLod(occlusionTexture, (point + 0.5) / occlusionSize, 0.0);
+	float visibility = smoothed.r;
+	float distanceScale = readDistanceScale(depth);
+	if (abs(dot(smoothed.gba, DEPTH_UNPACK) - depth) * distanceScale > 0.5) {
+		ivec2 cell = ivec2(point);
+		ivec2 nextCell = min(cell + 1, ivec2(occlusionSize) - 1);
+		vec2 fraction = fract(point);
+		vec4 leftBottom = texelFetch(occlusionTexture, cell, 0);
+		vec4 rightBottom = texelFetch(occlusionTexture, ivec2(nextCell.x, cell.y), 0);
+		vec4 leftTop = texelFetch(occlusionTexture, ivec2(cell.x, nextCell.y), 0);
+		vec4 rightTop = texelFetch(occlusionTexture, nextCell, 0);
+		vec4 depthDistance = (vec4(dot(leftBottom.gba, DEPTH_UNPACK), dot(rightBottom.gba, DEPTH_UNPACK), dot(leftTop.gba, DEPTH_UNPACK), dot(rightTop.gba, DEPTH_UNPACK)) - depth) * distanceScale;
+		vec4 bilinear = vec4(1.0 - fraction.x, fraction.x, 1.0 - fraction.x, fraction.x) * vec4(1.0 - fraction.y, 1.0 - fraction.y, fraction.y, fraction.y);
+		vec4 weight = (bilinear + 0.001) / (depthDistance * depthDistance + 0.01);
+		visibility = dot(vec4(leftBottom.r, rightBottom.r, leftTop.r, rightTop.r), weight) / dot(weight, vec4(1.0));
+	}
+	fragmentColor = vec4(1.0 - intensity * (1.0 - visibility), packDepth(depth));
+}
+`;
 // 캐릭터 캡슐 가림 셈. (언리얼 Capsule Shadows 의 캡슐 간접 가림 갈래, 캐릭터를 뼈 자리의 캡슐로 보고 둘레 바닥과 벽을 엷게 어둡힌다)
 // - 캡슐마다 선분에서 화소와 가장 가까운 점 c 의 구로 가림을 센다. d = c - p, a = clamp(dot(n, d / |d|), 0, 1) x (r / |d|)^2 x (1 - smoothstep(최대 x 0.5, 최대, |d|)).
 //   보임 = 캡슐마다 clamp(1 - a x 세기, 0, 1) 의 곱. (구 가림 해석식 Quilez 2006 https://iquilezles.org/articles/sphereao/ 를 캡슐로 넓힌 근사라 짐작이다, 셈 원문은 못 찾았다)
@@ -574,6 +759,9 @@ const AMBIENT_OCCLUSION_UPSAMPLE_OUTPUT_LINE = "fragmentColor = vec4(1.0 - inten
 const AMBIENT_OCCLUSION_CAPSULE_UPSAMPLE_OUTPUT_LINE = "fragmentColor = vec4((1.0 - intensity * (1.0 - visibility)) * readCapsuleVisibility(position, normal), packDepth(depth));";
 // 키우기에 캡슐 가림을 곱한 것. (GTAO 와 캡슐을 함께 켠 프레임, 결과 = 세기를 건 GTAO 보임 x 캡슐 보임)
 const AMBIENT_OCCLUSION_CAPSULE_UPSAMPLE_FRAGMENT_SHADER = AMBIENT_OCCLUSION_UPSAMPLE_FRAGMENT_SHADER.replace("void main() {", AMBIENT_OCCLUSION_CAPSULE_CHUNK + "void main() {").replace(AMBIENT_OCCLUSION_UPSAMPLE_OUTPUT_LINE, AMBIENT_OCCLUSION_CAPSULE_UPSAMPLE_OUTPUT_LINE);
+// 가벼운 키우기에 캡슐 가림을 곱한 것. (가벼운 방식의 GTAO 와 캡슐을 함께 켠 프레임)
+const AMBIENT_OCCLUSION_LIGHT_CAPSULE_UPSAMPLE_OUTPUT_LINE = "fragmentColor = vec4((1.0 - intensity * (1.0 - visibility)) * readCapsuleVisibility(readViewPosition(pixel, depth), readViewNormal(ivec2(pixel))), packDepth(depth));";
+const AMBIENT_OCCLUSION_LIGHT_CAPSULE_UPSAMPLE_FRAGMENT_SHADER = AMBIENT_OCCLUSION_LIGHT_UPSAMPLE_FRAGMENT_SHADER.replace("void main() {", AMBIENT_OCCLUSION_CAPSULE_CHUNK + "void main() {").replace(AMBIENT_OCCLUSION_UPSAMPLE_OUTPUT_LINE, AMBIENT_OCCLUSION_LIGHT_CAPSULE_UPSAMPLE_OUTPUT_LINE);
 // 캡슐 가림만. (GTAO 를 끄고 캡슐만 켠 프레임, 선의 판 해상도로 키우기와 같은 판에 r 캡슐 보임, gba 깊이 24 비트를 쓴다)
 const AMBIENT_OCCLUSION_CAPSULE_FRAGMENT_SHADER = AMBIENT_OCCLUSION_COMMON_CHUNK + AMBIENT_OCCLUSION_CAPSULE_CHUNK + `
 vec3 packDepth(float depth) {
@@ -618,7 +806,7 @@ function readDepthRimSettings(options) {
 		color: readVector(source.color, [1, 1, 1]),
 		strength: System.Math.max(0, readNumber("strength")),
 		lightDirectionAmount: System.Math.max(0, System.Math.min(1, readNumber("lightDirectionAmount"))),
-		lightDirection: readVector(source.lightDirection, null),
+		lightDirection: source.lightDirection !== undefined && source.lightDirection !== null ? Vector3.from(source.lightDirection).toArray() : null,
 	};
 }
 // 깊이 림 셰이더. (몸을 다 그린 씬 판에 더하기 섞기로 그리는 전체 화면 패스, setDepthRim 머리말의 셈)
@@ -789,7 +977,7 @@ void main() {
 }
 `;
 // 품질 단계를 따르는 항목. (처음은 모두 따른다, 설정 함수를 부르거나 생성 옵션으로 주면 그 항목은 따르지 않는다. hdr 은 생성 때만 읽는다)
-const QUALITY_FOLLOWING_ITEM_LIST = System.Object.freeze([QualityItem.postProcessMsaaSampleCount, QualityItem.fxaa, QualityItem.ambientOcclusion, QualityItem.ambientOcclusionResolutionScale, QualityItem.depthRim, QualityItem.screenSpaceReflection, QualityItem.screenSpaceReflectionResolutionScale, QualityItem.screenSpaceReflectionStepCount, QualityItem.bloomHighPrecision, QualityItem.bloomResolutionScale, QualityItem.bloomMaximumIterationCount, QualityItem.hdr, QualityItem.glareStreakCount, QualityItem.glarePassCount]);
+const QUALITY_FOLLOWING_ITEM_LIST = System.Object.freeze([QualityItem.postProcessMsaaSampleCount, QualityItem.fxaa, QualityItem.ambientOcclusion, QualityItem.ambientOcclusionMethod, QualityItem.ambientOcclusionResolutionScale, QualityItem.depthRim, QualityItem.screenSpaceReflection, QualityItem.screenSpaceReflectionResolutionScale, QualityItem.screenSpaceReflectionStepCount, QualityItem.bloomHighPrecision, QualityItem.bloomResolutionScale, QualityItem.bloomMaximumIterationCount, QualityItem.hdr, QualityItem.glareStreakCount, QualityItem.glarePassCount]);
 // 블룸 시작 해상도 배율의 범위와 기본값. (BloomEffect, MultiLevelBloomEffect 의 setResolutionScale 과 같은 범위, 기본은 반 해상도)
 const BLOOM_RESOLUTION_SCALE_MINIMUM = 0.25;
 const BLOOM_RESOLUTION_SCALE_MAXIMUM = 1;
@@ -1080,6 +1268,7 @@ export function readStripColorLookup(source, options = null) {
 // - 노드 사각형 안에 낼 때: resize(사각형 너비, 높이) → begin → 그리기(ToonRenderer 의 화면 사각형은 풀어 둔다) → end(null, [x, 드로잉 버퍼 높이 - y - 높이, 너비, 높이]).
 // - 모서리 어둠(화면 공간 AO): setAmbientOcclusion(켬, 세기, 반지름, 해상도 배율, 직접 빛 몫) 로 켠다. (기본 꺼짐, 세기 0.5, 반지름 0.5 월드 길이, 반 해상도, 직접 빛 몫 0)
 //   GTAO(Jimenez 2016)를 반 해상도로 셈하고, 접평면 거리와 노멀로 가장자리를 지키며 가로로 흐린 뒤 세로로 흐리며 온 해상도로 키운다. (잡음은 고정 무늬라 멈춘 화면은 흔들리지 않는다)
+//   setAmbientOcclusionMethod(AmbientOcclusionMethod.light) 는 폰에 맞춘 가벼운 방식이다. 같은 GTAO 를 칸마다 표본 6 개로 셈하고 깊이만 보고 흐린다. (기본은 standard)
 //   노멀과 깊이는 화면 바깥선(ScreenOutline)의 선의 판을 다시 쓴다. 바깥선이 없는 장면은 선은 긋지 않고 선의 판만 그리는 getAmbientOcclusionPrepass() 를 쓴다.
 //   ToonDrawQueue.setPostProcess(이것) 이면 큐가 선의 판 뒤, 몸 앞에 drawAmbientOcclusion 을 부르고 렌더러에 결과를 건다. 몸 셰이더는 바탕빛(하늘과 땅 빛)에 곱하고, 직접 빛 몫만큼 해, 채움빛, 점광의 확산과 반사광에도 곱한다. (칸을 고른 뒤라 칸 경계는 그대로, 몫 0 이면 바탕빛에만)
 //   엔진에 있던 AmbientOcclusionEffect 는 원근의 시야각과 가까운, 먼 면으로만 깊이를 풀고 RGB 월드 노멀과 커버리지 알파를 받는 반구 표본 꼴이라 직교 카메라와 선의 판(팔면체 노멀)에 맞지 않아 따로 짓는다.
@@ -1099,9 +1288,9 @@ export function readStripColorLookup(source, options = null) {
 //   그린 것은 블룸, 톤매핑, 색 보정을 같이 받는다. 장면을 다 그린 뒤 그리기를 맡긴 다른 객체(그리기 줄 같은 것)가 end 를 부르는 길에서 쓴다.
 // - 알파 출력: setAlphaOutput(true, 바탕 알파) 면 장면이 덮은 몫(알파)을 끝까지 날라 바탕이 비치게 낸다. (기본 꺼짐, 끄면 알파 1 로 마무리한다, 유니티 URP 의 Alpha Processing, 언리얼의 Alpha Output)
 //   3D 아이콘 굽기(RenderTarget.bakeImage)와 바탕이 비치는 3D 뷰에 후처리를 쓸 때 켠다. 켠 것만 다른 합성, FXAA, 옮기기 프로그램을 쓴다.
-// - 품질 단계: 엔진이 있으면 품질 항목 postProcessMsaaSampleCount, fxaa, ambientOcclusion, ambientOcclusionResolutionScale, depthRim, screenSpaceReflection, screenSpaceReflectionResolutionScale, screenSpaceReflectionStepCount, bloomHighPrecision,
+// - 품질 단계: 엔진이 있으면 품질 항목 postProcessMsaaSampleCount, fxaa, ambientOcclusion, ambientOcclusionMethod, ambientOcclusionResolutionScale, depthRim, screenSpaceReflection, screenSpaceReflectionResolutionScale, screenSpaceReflectionStepCount, bloomHighPrecision,
 //   bloomResolutionScale, bloomMaximumIterationCount, glareStreakCount, glarePassCount 를 begin 에서 따르고, hdr 은 생성 때 읽는다. (QualitySettings, 바뀜 차례 번호가 달라졌을 때만 건다)
-//   그 항목의 설정 함수(setSampleCount, setFxaa, setAmbientOcclusion, setBloomFloatColor, setBloomResolutionScale, setBloomMaximumIterationCount, setGlare 의 줄 수와 패스 수)를 부르거나
+//   그 항목의 설정 함수(setSampleCount, setFxaa, setAmbientOcclusion, setAmbientOcclusionMethod, setBloomFloatColor, setBloomResolutionScale, setBloomMaximumIterationCount, setGlare 의 줄 수와 패스 수)를 부르거나
 //   생성 옵션으로 sampleCount 를 0 아닌 값으로, useFloatColor 를 false 로 주면 그 항목은 따르지 않는다. 다시 따르게 하려면 setQualityFollowing.
 //   해상도 배율(setResolutionScale)은 품질 항목 renderScale 을 곱하지 않는다. (renderScale 은 ToonView3D 가 건다) 엔진이 없으면 따르지 않고 지금 값(보통 단계와 같음)을 쓴다.
 // - 블룸 값 줄이기: setBloomResolutionScale(배율) 로 블룸 시작 해상도를(기본 반, 사분의 일까지), setBloomMaximumIterationCount(상한) 로 흐림 반복 수(기본 블룸의 흐림 쌍, 다단 블룸의 단 수)를 줄인다. (유니티 URP Bloom 의 Downscale, Max Iterations)
@@ -1157,9 +1346,12 @@ export class PostProcessStack {
 	/** @private @type { FullscreenPass | null } */ #fxaaPass; // FXAA 패스. (처음 켤 때 짓는다)
 	/** @private @type { RenderTarget | null } */ #finishRenderTarget; // FXAA 가 읽는 합성 결과 판. (출력 크기 RGBA8, 처음 켤 때 짓는다)
 	/** @private @type { object } */ #ambientOcclusion; // 모서리 어둠 설정. ({ isEnabled, intensity, radius, resolutionScale, directLightingStrength })
+	/** @private @type { string } */ #ambientOcclusionMethod; // 모서리 어둠의 셈 방식. (AmbientOcclusionMethod, 기본 standard)
 	/** @private @type { Array<number> } */ #ambientOcclusionColor; // 모서리 어둠의 색. (선형, 기본 검정)
 	/** @private @type { boolean } */ #isAmbientOcclusionMultiBounce; // 모서리 어둠이 바탕색으로 물드는지.
 	/** @private @type { object | null } */ #ambientOcclusionPasses; // 모서리 어둠의 세 패스. ({ occlusionPass, blurPass, upsamplePass }, 처음 셀 때 짓는다)
+	/** @private @type { object | null } */ #lightAmbientOcclusionPasses; // 가벼운 방식의 세 패스. ({ occlusionPass, blurPass, upsamplePass }, 처음 셀 때 짓는다)
+	/** @private @type { FullscreenPass | null } */ #lightCapsuleOcclusionUpsamplePass; // 가벼운 키우기에 캡슐 가림을 곱한 패스. (처음 쓸 때 짓는다)
 	/** @private @type { object | null } */ #ambientOcclusionTarget; // 모서리 어둠 판. ({ occlusionTexture, blurTexture, resultTexture 와 그 프레임버퍼, width, height, cellWidth, cellHeight })
 	/** @private @type { ScreenOutline | null } */ #ambientOcclusionPrepass; // 바깥선이 없는 장면의 노멀과 깊이 미리 그리기. (선은 긋지 않는다)
 	/** @private @type { object } */ #capsuleOcclusion; // 캐릭터 캡슐 가림 설정. ({ capsules: [{ start, end, radius }], strength, maximumDistance }, 캡슐이 없으면 꺼짐)
@@ -1289,9 +1481,12 @@ export class PostProcessStack {
 		this.#fxaaPass = null;
 		this.#finishRenderTarget = null;
 		this.#ambientOcclusion = { isEnabled: false, intensity: 0.5, radius: 0.5, resolutionScale: 0.5, directLightingStrength: 0 };
+		this.#ambientOcclusionMethod = AmbientOcclusionMethod.standard;
 		this.#ambientOcclusionColor = [0, 0, 0];
 		this.#isAmbientOcclusionMultiBounce = false;
 		this.#ambientOcclusionPasses = null;
+		this.#lightAmbientOcclusionPasses = null;
+		this.#lightCapsuleOcclusionUpsamplePass = null;
 		this.#ambientOcclusionTarget = null;
 		this.#ambientOcclusionPrepass = null;
 		this.#capsuleOcclusion = { capsules: [], strength: 1, maximumDistance: null };
@@ -3235,6 +3430,42 @@ export class PostProcessStack {
 	}
 
 	//==============================================================================
+	// 모서리 어둠의 셈 방식 설정. (기본 standard, 켬과 세기와 반지름과 해상도 배율은 그대로 쓴다)
+	// - light 는 폰에 맞춘 가벼운 방식이다. 기본 방식과 같은 지평선 적분(GTAO)을 칸마다 표본 48 개가 아니라 6 개로 셈하고, 깊이만 보는 흐림 한 번과 선형으로 한 번 읽는 키우기로 끝낸다.
+	//   폰과 태블릿에서 모서리 어둠을 켠 값이 기본 방식의 4분의 1 ~ 3분의 1 이다. 어두운 정도는 비슷하고, 번지는 끝이 조금 덜 매끈하다. 반지름을 크게 주면(1 쯤) 옅은 얼룩이 보인다.
+	// - 결과 텍스처의 꼴이 같아 몸 셰이더, 색, 다중 반사, 직접 빛 몫, 캡슐 가림은 어느 방식에서나 같게 걸린다. 처음 값이면 프로그램과 화면이 그대로다.
+	// - 부르면 품질 항목 ambientOcclusionMethod 를 따르지 않고 이 값을 쓴다. (다시 따르게 하려면 setQualityFollowing)
+	//==============================================================================
+	/**
+	 * @param { string } method - 셈 방식. (AmbientOcclusionMethod)
+	 * @example <caption>폰에서는 가벼운 방식으로 셈하기</caption>
+	 * import { PostProcessStack, AmbientOcclusionMethod, QualityItem } from "./vanilla.js";
+	 * const postProcess = new PostProcessStack(document.createElement("canvas").getContext("webgl2"), 640, 360, { depthBits: 24 });
+	 * postProcess.setAmbientOcclusion(true, 0.8, 0.5);
+	 * postProcess.setAmbientOcclusionMethod(AmbientOcclusionMethod.light);
+	 * if (postProcess.getAmbientOcclusionMethod() !== AmbientOcclusionMethod.light || postProcess.isQualityFollowing(QualityItem.ambientOcclusionMethod)) {
+	 * 	throw new Error("ambient occlusion method is not set");
+	 * }
+	 */
+	setAmbientOcclusionMethod(method) {
+		if (!System.Object.values(AmbientOcclusionMethod).includes(method)) {
+			throw new System.Error("PostProcessStack.setAmbientOcclusionMethod: 모르는 셈 방식 " + method);
+		}
+		this.#qualityFollowingItemSet.delete(QualityItem.ambientOcclusionMethod);
+		this.#ambientOcclusionMethod = method;
+	}
+
+	//==============================================================================
+	// 모서리 어둠의 셈 방식 반환.
+	//==============================================================================
+	/**
+	 * @returns { string } 셈 방식. (AmbientOcclusionMethod)
+	 */
+	getAmbientOcclusionMethod() {
+		return this.#ambientOcclusionMethod;
+	}
+
+	//==============================================================================
 	// 모서리 어둠이 직접 빛에 미치는 몫 반환. (setAmbientOcclusion 의 다섯째 인자, 그리기 줄이 렌더러에 건다)
 	//==============================================================================
 	/**
@@ -3835,7 +4066,9 @@ export class PostProcessStack {
 	//   면을 넘은 깊이가 thickness 보다 크면 그 뒤로 지나간 것으로 보고 계속 간다. 맞은 자리가 화면 끝에서 edgeFade 안이면 옅어지고, 거리가 maximumDistance 의 반을 넘으면 옅어져 끝에서 사라진다.
 	// - 무엇이 반사하는지는 그리기마다다. 그리기 꼴 screenReflection(0 ~ 1)은 섞는 몫이고, 준 값 그대로 보는 각과 상관없이 섞는다. 주지 않으면 툰과 빛을 받지 않는 재질은 0 이고,
 	//   LitMaterial 은 금속과 거칠기로 정한다. 정면 반사율은 비금속 0.04, 금속은 바탕색이고 비스듬히 볼수록 오른다. 거칠기가 maximumRoughness 의 반부터 옅어져 그 값에서 사라진다. (유니티, 언리얼도 거칠기로 정한다)
-	//   LitMaterial 은 거칠기만큼 비친 그림도 흐리다. 닿은 곳은 또렷하고 멀수록 흐리다. 그리기마다의 표에 담는 값이라 재질의 팩터만 읽는다. 텍스처와 꼭짓점 색은 읽지 못하니, 거칠기 텍스처를 쓰는 재질은 screenReflection 으로 준다.
+	//   LitMaterial 은 거칠기만큼 비친 그림도 흐리다. 닿은 곳은 또렷하고 멀수록 흐리다.
+	//   금속과 거칠기, 글로시니스, 스페큘러 텍스처와 금속의 바탕색 텍스처가 있으면 화소마다 그 무늬를 따른다. (그런 재질이 있는 프레임만 선의 판이 반사율과 거칠기의 판을 하나 더 그린다) 꼭짓점 색, 틴트, 재질의 표면 조각이 바꾼 값은 읽지 않는다.
+	//   screenReflection 을 준 그리기는 준 세기 그대로 섞고, 비친 그림을 흐리는 데만 거칠기와 그 텍스처를 쓴다.
 	// - 세기를 준 그리기는 덮는다. 씬 = 씬 x (1 - 세기 x 맞은 몫) + 비친 색 x 세기 x 맞은 몫. (유니티 URP 화면 공간 반사의 afterOpaque 와 같은 자리와 섞기)
 	//   재질로 정한 LitMaterial 은 바꾼다. 씬 = 씬 - 환경 반사 x 맞은 몫 + 비친 색 x 반사율 x 맞은 몫. 몸이 이미 더한 환경 반사와 반사 프로브가 비친 자리에서 빠지고 확산 빛은 남아, 두 번 비치지 않는다.
 	//   그리기 줄이 그리는 동안 그 몸은 이 화소의 밝기 가운데 환경 반사의 몫을 씬 판의 알파에 적고, 섞기가 그 몫을 지운 뒤 알파를 1 로 돌린다. 몫은 밝기 하나라 하늘빛의 색이 아주 진하면 확산 빛의 색이 조금 옮겨 간다.
@@ -4091,7 +4324,7 @@ export class PostProcessStack {
 	}
 
 	//==============================================================================
-	// 모서리 어둠 셈하기. (선의 판의 노멀과 깊이로 반 해상도 GTAO → 가로 흐림 → 세로 흐림과 키우기, 꺼졌으면 null)
+	// 모서리 어둠 셈하기. (선의 판의 노멀과 깊이로 반 해상도 GTAO → 가로 흐림 → 세로 흐림과 키우기, 꺼졌으면 null, 가벼운 방식이면 drawLightAmbientOcclusion)
 	// - 선의 판을 그린 뒤, 몸을 그리기 전에 부른다. 프레임버퍼, 뷰포트, 프로그램, 버텍스 어레이, 고른 유닛은 부르기 전으로 돌린다.
 	// - 결과 텍스처는 선의 판 크기의 RGBA8 이다. (r 세기를 건 보임, gba 깊이 24 비트) ToonRenderer.setAmbientOcclusionTexture 에 준다.
 	// - 캡슐 가림(setCapsuleOcclusion)이 걸렸으면 키우기가 캡슐 보임을 곱하고, GTAO 를 껐으면 캡슐 보임만 쓰는 패스 하나만 그린다.
@@ -4140,9 +4373,10 @@ export class PostProcessStack {
 		if (target === null) {
 			return null;
 		}
-		const passes = ambientOcclusion.isEnabled ? this.readAmbientOcclusionPasses() : null;
-		let resultPass = ambientOcclusion.isEnabled ? passes.upsamplePass : null;
-		if (isCapsuleOcclusionApplied) {
+		const isLight = ambientOcclusion.isEnabled && this.#ambientOcclusionMethod === AmbientOcclusionMethod.light;
+		const passes = ambientOcclusion.isEnabled && !isLight ? this.readAmbientOcclusionPasses() : null;
+		let resultPass = passes !== null ? passes.upsamplePass : null;
+		if (isCapsuleOcclusionApplied && !isLight) {
 			resultPass = ambientOcclusion.isEnabled ? this.readCapsuleOcclusionUpsamplePass() : this.readCapsuleOcclusionPass();
 		}
 		const previousFramebuffer = webGL2RenderingContext.getParameter(webGL2RenderingContext.FRAMEBUFFER_BINDING);
@@ -4183,8 +4417,13 @@ export class PostProcessStack {
 			webGL2RenderingContext.uniform1f(pass.getUniformLocation("planeTolerance"), ambientOcclusion.radius * 0.1);
 		};
 
+		// 가벼운 방식은 제 세 패스를 그린다.
+		if (isLight) {
+			this.drawLightAmbientOcclusion(lineTarget, target, viewMatrix, projectionMatrix, renderOrigin);
+		}
+
 		// 1. ~ 3. 은 GTAO 를 켰을 때만. (캡슐만 걸면 4. 의 캡슐 패스 하나다)
-		if (ambientOcclusion.isEnabled) {
+		if (passes !== null) {
 			// 1. 반 해상도 GTAO. (빈 칸 유닛 2 에는 결과 판이 아닌 흐림 판을 묶어 둔다)
 			// 세 패스 모두 판을 통째로 덮어쓰므로 앞에 판을 비운다. (타일 GPU 의 판 불러오기를 없앰)
 			webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, target.occlusionFramebuffer);
@@ -4214,17 +4453,19 @@ export class PostProcessStack {
 		}
 
 		// 4. 키우기. (선의 판 해상도, 세기를 건다, 캡슐 가림이 걸렸으면 캡슐 보임을 곱하고 GTAO 를 껐으면 캡슐 보임만)
-		webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, target.resultFramebuffer);
-		webGL2RenderingContext.clearBufferfv(webGL2RenderingContext.COLOR, 0, ZERO_CLEAR_FLOAT_VALUE);
-		webGL2RenderingContext.viewport(0, 0, width, height);
-		bindCommon(resultPass, target.occlusionTexture);
-		if (ambientOcclusion.isEnabled) {
-			webGL2RenderingContext.uniform1f(resultPass.getUniformLocation("intensity"), ambientOcclusion.intensity);
+		if (resultPass !== null) {
+			webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, target.resultFramebuffer);
+			webGL2RenderingContext.clearBufferfv(webGL2RenderingContext.COLOR, 0, ZERO_CLEAR_FLOAT_VALUE);
+			webGL2RenderingContext.viewport(0, 0, width, height);
+			bindCommon(resultPass, target.occlusionTexture);
+			if (ambientOcclusion.isEnabled) {
+				webGL2RenderingContext.uniform1f(resultPass.getUniformLocation("intensity"), ambientOcclusion.intensity);
+			}
+			if (isCapsuleOcclusionApplied) {
+				this.applyCapsuleOcclusionUniforms(resultPass, viewMatrix, renderOrigin);
+			}
+			resultPass.draw();
 		}
-		if (isCapsuleOcclusionApplied) {
-			this.applyCapsuleOcclusionUniforms(resultPass, viewMatrix, renderOrigin);
-		}
-		resultPass.draw();
 
 		for (const unit of [2, 1, 0]) {
 			webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0 + unit);
@@ -4245,6 +4486,88 @@ export class PostProcessStack {
 		restoreCapability(webGL2RenderingContext.SCISSOR_TEST, isScissorTestEnabled);
 		restoreCapability(webGL2RenderingContext.CULL_FACE, isCullFaceEnabled);
 		return target.resultTexture;
+	}
+
+	//==============================================================================
+	// 가벼운 방식 그리기. (줄인 판 GTAO → 흐림 → 키우기, drawAmbientOcclusion 이 상태를 적어 둔 뒤 부르고 뒤에 되돌린다)
+	// - 투영은 원근이나 직교다. 가운데가 옮겨진 투영도 받는다.
+	// - depthScale 은 투영한 깊이의 차를 월드 길이로, 다시 가장자리 문턱(반지름의 10분의 1)으로 재는 배율이다. (w 의 제곱을 곱해 쓴다)
+	//==============================================================================
+	/**
+	 * @param { object } lineTarget - 선의 판.
+	 * @param { object } target - readAmbientOcclusionTarget 의 결과.
+	 * @param { Matrix4 } viewMatrix - 선의 판을 그린 보기 행렬.
+	 * @param { Matrix4 } projectionMatrix - 선의 판을 그린 투영 행렬.
+	 * @param { Array<number> | null } renderOrigin - 렌더 원점. (null 이면 월드 원점)
+	 * @private
+	 */
+	drawLightAmbientOcclusion(lineTarget, target, viewMatrix, projectionMatrix, renderOrigin) {
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		const ambientOcclusion = this.#ambientOcclusion;
+		const passes = this.readLightAmbientOcclusionPasses();
+		const isCapsuleOcclusionApplied = this.isCapsuleOcclusionApplied();
+		const viewElements = viewMatrix.getElements();
+		const projectionElements = projectionMatrix.getElements();
+		const isPerspective = System.Math.abs(projectionElements[11]) > 0.5;
+		const width = target.width;
+		const height = target.height;
+		const centerX = isPerspective ? projectionElements[8] : -projectionElements[12];
+		const centerY = isPerspective ? projectionElements[9] : -projectionElements[13];
+		const depthRate = System.Math.abs(projectionElements[10] * projectionElements[15] - projectionElements[14] * projectionElements[11]);
+		const depthScale = 20 / System.Math.max(depthRate * ambientOcclusion.radius, 0.000001);
+		// 패스마다 읽는 것만 묶고 올린다. (판을 통째로 덮어쓰므로 앞에 비운다, 타일 GPU 의 판 불러오기를 없앰)
+		const beginPass = (pass, framebuffer, passWidth, passHeight) => {
+			webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, framebuffer);
+			webGL2RenderingContext.clearBufferfv(webGL2RenderingContext.COLOR, 0, ZERO_CLEAR_FLOAT_VALUE);
+			webGL2RenderingContext.viewport(0, 0, passWidth, passHeight);
+			pass.useProgram();
+			webGL2RenderingContext.uniform4f(pass.getUniformLocation("projectionDepth"), projectionElements[10], projectionElements[14], projectionElements[11], projectionElements[15]);
+		};
+		const bindTexture = (pass, unit, name, texture) => {
+			webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0 + unit);
+			webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, texture);
+			webGL2RenderingContext.uniform1i(pass.getUniformLocation(name), unit);
+		};
+		const applySurfaceUniforms = (pass) => {
+			bindTexture(pass, 0, "lineTexture", lineTarget.lineTexture);
+			webGL2RenderingContext.uniformMatrix3fv(pass.getUniformLocation("viewRotation"), false, [viewElements[0], viewElements[1], viewElements[2], viewElements[4], viewElements[5], viewElements[6], viewElements[8], viewElements[9], viewElements[10]]);
+			webGL2RenderingContext.uniform4f(pass.getUniformLocation("viewScale"), 2 / (width * projectionElements[0]), 2 / (height * projectionElements[5]), (1 / width - 1 + centerX) / projectionElements[0], (1 / height - 1 + centerY) / projectionElements[5]);
+		};
+
+		// 1. 줄인 판 GTAO.
+		const occlusionPass = passes.occlusionPass;
+		beginPass(occlusionPass, target.occlusionFramebuffer, target.cellWidth, target.cellHeight);
+		applySurfaceUniforms(occlusionPass);
+		bindTexture(occlusionPass, 1, "depthTexture", lineTarget.depthTexture);
+		webGL2RenderingContext.uniform2f(occlusionPass.getUniformLocation("sourceSize"), width, height);
+		webGL2RenderingContext.uniform2f(occlusionPass.getUniformLocation("sourceScale"), width / target.cellWidth, height / target.cellHeight);
+		webGL2RenderingContext.uniform1f(occlusionPass.getUniformLocation("isPerspective"), isPerspective ? 1 : 0);
+		webGL2RenderingContext.uniform1f(occlusionPass.getUniformLocation("radius"), ambientOcclusion.radius);
+		webGL2RenderingContext.uniform1f(occlusionPass.getUniformLocation("pixelsPerUnit"), 0.5 * System.Math.abs(projectionElements[0]) * width);
+		occlusionPass.draw();
+
+		// 2. 흐림. (GTAO 판에서 흐림 판으로)
+		const blurPass = passes.blurPass;
+		beginPass(blurPass, target.blurFramebuffer, target.cellWidth, target.cellHeight);
+		bindTexture(blurPass, 2, "occlusionTexture", target.occlusionTexture);
+		webGL2RenderingContext.uniform2f(blurPass.getUniformLocation("occlusionSize"), target.cellWidth, target.cellHeight);
+		webGL2RenderingContext.uniform1f(blurPass.getUniformLocation("depthScale"), depthScale);
+		blurPass.draw();
+
+		// 3. 키우기. (선의 판 해상도, 세기를 건다, 캡슐 가림이 걸렸으면 곱한다)
+		const upsamplePass = isCapsuleOcclusionApplied ? this.readLightCapsuleOcclusionUpsamplePass() : passes.upsamplePass;
+		beginPass(upsamplePass, target.resultFramebuffer, width, height);
+		bindTexture(upsamplePass, 1, "depthTexture", lineTarget.depthTexture);
+		bindTexture(upsamplePass, 2, "occlusionTexture", target.blurTexture);
+		webGL2RenderingContext.uniform2f(upsamplePass.getUniformLocation("sourceScale"), width / target.cellWidth, height / target.cellHeight);
+		webGL2RenderingContext.uniform2f(upsamplePass.getUniformLocation("occlusionSize"), target.cellWidth, target.cellHeight);
+		webGL2RenderingContext.uniform1f(upsamplePass.getUniformLocation("depthScale"), depthScale);
+		webGL2RenderingContext.uniform1f(upsamplePass.getUniformLocation("intensity"), ambientOcclusion.intensity);
+		if (isCapsuleOcclusionApplied) {
+			applySurfaceUniforms(upsamplePass);
+			this.applyCapsuleOcclusionUniforms(upsamplePass, viewMatrix, renderOrigin);
+		}
+		upsamplePass.draw();
 	}
 
 	//==============================================================================
@@ -4270,6 +4593,20 @@ export class PostProcessStack {
 			this.#capsuleOcclusionUpsamplePass = new FullscreenPass(this.#webGL2RenderingContext, AMBIENT_OCCLUSION_CAPSULE_UPSAMPLE_FRAGMENT_SHADER);
 		}
 		return this.#capsuleOcclusionUpsamplePass;
+	}
+
+	//==============================================================================
+	// 가벼운 키우기에 캡슐 가림을 곱한 패스 반환. (처음 부를 때 짓는다)
+	//==============================================================================
+	/**
+	 * @returns { FullscreenPass } 패스.
+	 * @private
+	 */
+	readLightCapsuleOcclusionUpsamplePass() {
+		if (this.#lightCapsuleOcclusionUpsamplePass === null) {
+			this.#lightCapsuleOcclusionUpsamplePass = new FullscreenPass(this.#webGL2RenderingContext, AMBIENT_OCCLUSION_LIGHT_CAPSULE_UPSAMPLE_FRAGMENT_SHADER);
+		}
+		return this.#lightCapsuleOcclusionUpsamplePass;
 	}
 
 	//==============================================================================
@@ -4348,6 +4685,25 @@ export class PostProcessStack {
 	}
 
 	//==============================================================================
+	// 가벼운 방식의 세 패스 반환. (처음 부를 때 짓는다)
+	//==============================================================================
+	/**
+	 * @returns { object } { occlusionPass, blurPass, upsamplePass }
+	 * @private
+	 */
+	readLightAmbientOcclusionPasses() {
+		if (this.#lightAmbientOcclusionPasses === null) {
+			const webGL2RenderingContext = this.#webGL2RenderingContext;
+			this.#lightAmbientOcclusionPasses = {
+				occlusionPass: new FullscreenPass(webGL2RenderingContext, AMBIENT_OCCLUSION_LIGHT_FRAGMENT_SHADER),
+				blurPass: new FullscreenPass(webGL2RenderingContext, AMBIENT_OCCLUSION_LIGHT_BLUR_FRAGMENT_SHADER),
+				upsamplePass: new FullscreenPass(webGL2RenderingContext, AMBIENT_OCCLUSION_LIGHT_UPSAMPLE_FRAGMENT_SHADER),
+			};
+		}
+		return this.#lightAmbientOcclusionPasses;
+	}
+
+	//==============================================================================
 	// 모서리 어둠 판 반환. (크기가 같으면 있던 것, 다르면 다시 짓는다, 짓지 못하면 null)
 	//==============================================================================
 	/**
@@ -4368,12 +4724,12 @@ export class PostProcessStack {
 		const previousTexture = webGL2RenderingContext.getParameter(webGL2RenderingContext.TEXTURE_BINDING_2D);
 		const previousFramebuffer = webGL2RenderingContext.getParameter(webGL2RenderingContext.FRAMEBUFFER_BINDING);
 		let isComplete = true;
-		const createLayer = (textureWidth, textureHeight) => {
+		const createLayer = (textureWidth, textureHeight, filter) => {
 			const texture = webGL2RenderingContext.createTexture();
 			webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, texture);
 			webGL2RenderingContext.texStorage2D(webGL2RenderingContext.TEXTURE_2D, 1, webGL2RenderingContext.RGBA8, textureWidth, textureHeight);
-			webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MIN_FILTER, webGL2RenderingContext.NEAREST);
-			webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MAG_FILTER, webGL2RenderingContext.NEAREST);
+			webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MIN_FILTER, filter);
+			webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MAG_FILTER, filter);
 			webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_WRAP_S, webGL2RenderingContext.CLAMP_TO_EDGE);
 			webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_WRAP_T, webGL2RenderingContext.CLAMP_TO_EDGE);
 			const framebuffer = webGL2RenderingContext.createFramebuffer();
@@ -4382,9 +4738,10 @@ export class PostProcessStack {
 			isComplete = isComplete && webGL2RenderingContext.checkFramebufferStatus(webGL2RenderingContext.FRAMEBUFFER) === webGL2RenderingContext.FRAMEBUFFER_COMPLETE;
 			return { texture: texture, framebuffer: framebuffer };
 		};
-		const occlusionLayer = createLayer(cellWidth, cellHeight);
-		const blurLayer = createLayer(cellWidth, cellHeight);
-		const resultLayer = createLayer(width, height);
+		// 셈하는 두 판은 선형 거르기다. (가벼운 방식이 섞어 읽는다, 기본 방식은 칸 하나씩만 읽어 거르기와 상관없다)
+		const occlusionLayer = createLayer(cellWidth, cellHeight, webGL2RenderingContext.LINEAR);
+		const blurLayer = createLayer(cellWidth, cellHeight, webGL2RenderingContext.LINEAR);
+		const resultLayer = createLayer(width, height, webGL2RenderingContext.NEAREST);
 		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, previousTexture);
 		webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, previousFramebuffer);
 		this.#ambientOcclusionTarget = {
@@ -4453,7 +4810,7 @@ export class PostProcessStack {
 
 	//==============================================================================
 	// 품질 항목을 따를지 설정. (유니티 카메라의 'Use settings from Render Pipeline Asset' 꼴)
-	// - 따르는 항목: postProcessMsaaSampleCount, fxaa, ambientOcclusion, ambientOcclusionResolutionScale, depthRim (거짓이면 깊이 림을 켜도 그리지 않는다), screenSpaceReflection (거짓이면 화면 공간 반사를 켜도 그리지 않는다), screenSpaceReflectionResolutionScale, screenSpaceReflectionStepCount, bloomHighPrecision, bloomResolutionScale, bloomMaximumIterationCount, hdr, glareStreakCount, glarePassCount. 다른 항목은 무시한다.
+	// - 따르는 항목: postProcessMsaaSampleCount, fxaa, ambientOcclusion, ambientOcclusionMethod, ambientOcclusionResolutionScale, depthRim (거짓이면 깊이 림을 켜도 그리지 않는다), screenSpaceReflection (거짓이면 화면 공간 반사를 켜도 그리지 않는다), screenSpaceReflectionResolutionScale, screenSpaceReflectionStepCount, bloomHighPrecision, bloomResolutionScale, bloomMaximumIterationCount, hdr, glareStreakCount, glarePassCount. 다른 항목은 무시한다.
 	// - true 면 다음 begin 에서 품질 설정의 지금 값을 다시 건다. false 면 지금 값을 그대로 둔다. 엔진이 없으면 따르지 않고 지금 값을 쓴다.
 	// - hdr 은 생성 때만 읽는다. (실행 중에 바꿔도 지금 씬 판은 그대로, 다음에 짓는 후처리부터 걸린다)
 	//==============================================================================
@@ -4539,6 +4896,9 @@ export class PostProcessStack {
 				this.#qualityAmbientOcclusion = isEnabled;
 			}
 		}
+		if (qualityFollowingItemSet.has(QualityItem.ambientOcclusionMethod)) {
+			this.#ambientOcclusionMethod = qualitySettings.getValue(QualityItem.ambientOcclusionMethod);
+		}
 		if (qualityFollowingItemSet.has(QualityItem.depthRim)) {
 			this.#qualityDepthRim = qualitySettings.getValue(QualityItem.depthRim) === true;
 		}
@@ -4562,8 +4922,8 @@ export class PostProcessStack {
 	// 지금 설정이 그릴 때 쓸 프로그램을 그리지 않고 미리 짓기. (유니티 ShaderVariantCollection.WarmUp, 언리얼 PSO 미리 캐시 꼴)
 	// - 처음 쓸 때 짓던 것을 앞당긴다. 품질 단계를 따르는 항목은 지금 품질 값을 먼저 건다. (begin 과 같다) 이미 지은 것과 생성 때 짓는 것(기본 합성, 블룸, 다단 블룸)은 칸에 넣지 않는다.
 	//   칸: 톤매핑 곡선과 색 표에 맞는 합성(composite), FXAA(fxaa, 켰거나 후처리 뒤 그리기가 있을 때), 후처리 뒤 그리기의 옮기기(afterPostProcessCopy, FXAA 를 끄고 후처리 뒤 그리기가 있을 때),
-	//   글레어 셋(glare, 블룸과 함께 켰을 때), 기본 블룸의 넓게 읽는 밝은 곳 뽑기(bloomWideBright, 블룸 해상도 배율이 반보다 작을 때), 모서리 어둠 셋(ambientOcclusion, 켰을 때),
-	//   캡슐 가림 패스(capsuleOcclusion, 캡슐 가림이 걸렸을 때, GTAO 를 켰으면 캡슐을 곱한 키우기, 껐으면 캡슐만 쓰는 패스), 깊이 림(depthRim, 켰을 때), 화면 공간 반사(screenReflection, 켰을 때, 배율이 1 보다 작으면 셋, 1 이면 둘), 모서리 어둠과 깊이 림과 화면 공간 반사의 미리 그리기(ambientOcclusionPrepass, GTAO 나 캡슐 가림이나 깊이 림이나 화면 공간 반사가 걸리고 options 로 줬을 때).
+	//   글레어 셋(glare, 블룸과 함께 켰을 때), 기본 블룸의 넓게 읽는 밝은 곳 뽑기(bloomWideBright, 블룸 해상도 배율이 반보다 작을 때), 모서리 어둠 셋(ambientOcclusion, 켰을 때, 지금 셈 방식의 것),
+	//   캡슐 가림 패스(capsuleOcclusion, 캡슐 가림이 걸렸을 때, GTAO 를 켰으면 캡슐을 곱한 키우기, 껐으면 캡슐만 쓰는 패스), 깊이 림(depthRim, 켰을 때), 화면 공간 반사(screenReflection, 켰을 때, 배율이 1 보다 작으면 셋, 1 이면 둘), 재질의 텍스처를 따르는 화면 공간 반사(texturedScreenReflection, 켜고 options 로 줬을 때 같은 수), 모서리 어둠과 깊이 림과 화면 공간 반사의 미리 그리기(ambientOcclusionPrepass, GTAO 나 캡슐 가림이나 깊이 림이나 화면 공간 반사가 걸리고 options 로 줬을 때).
 	// - 칸은 걸음마다 SHADER_PREWARM_FINISH_PER_STEP 개까지 그 자리에서 짓는다. (전체 화면 패스는 작아 병렬 컴파일에 맡기지 않는다) ShaderProgramPrewarmGroup 에 넣으면 그 update 의 시간 예산 안에서 짓는다.
 	// - 다 짓기 전에 그려도 된다. 아직 안 지은 것은 그릴 때 짓는다. (화면은 같다) 짓다 실패한 칸은 그릴 때 다시 짓고 알린다.
 	//==============================================================================
@@ -4571,6 +4931,7 @@ export class PostProcessStack {
 	 * @param { object } [options] - 지금 상태로는 알 수 없는 것. (기본 빈 객체)
 	 * @param { boolean } [options.isAfterPostProcessDrawn] - 후처리 뒤 그리기(addAfterPostProcessPass, ToonDrawQueue 의 isDrawnAfterPostProcess)를 쓸 장면인지. (기본 false, 지금 넣어 둔 것이 있으면 참으로 본다)
 	 * @param { boolean } [options.isAmbientOcclusionPrepassDrawn] - 모서리 어둠이나 깊이 림이나 화면 공간 반사를 바깥선 없이(getAmbientOcclusionPrepass) 셀 장면인지. (기본 false, ToonDrawQueue 가 setScreenOutline 없이 그것을 켜면 쓴다)
+	 * @param { boolean } [options.isScreenReflectionTextured] - 금속과 거칠기 텍스처 같은 것이 있는 재질을 화면 공간 반사로 비출 장면인지. (기본 false, 켰을 때만 본다)
 	 * @returns { ShaderProgramPrewarm } 미리 짓기의 진행. (isReady, wait, getProgress)
 	 * @example <caption>FXAA 와 글레어를 켠 후처리를 첫 프레임 앞에 미리 짓기</caption>
 	 * import { PostProcessStack } from "./vanilla.js";
@@ -4605,10 +4966,12 @@ export class PostProcessStack {
 		if (this.#isBloomEnabled && this.#multiLevelBloomEffect === null && this.#bloomEffect.getResolutionScale() < BLOOM_RESOLUTION_SCALE_DEFAULT) {
 			unitList.push("bloomWideBright");
 		}
-		if (this.#ambientOcclusionPasses === null && this.#ambientOcclusion.isEnabled) {
+		const isLightAmbientOcclusion = this.#ambientOcclusionMethod === AmbientOcclusionMethod.light;
+		if ((isLightAmbientOcclusion ? this.#lightAmbientOcclusionPasses : this.#ambientOcclusionPasses) === null && this.#ambientOcclusion.isEnabled) {
 			unitList.push("ambientOcclusion");
 		}
-		if (this.isCapsuleOcclusionApplied() && (this.#ambientOcclusion.isEnabled ? this.#capsuleOcclusionUpsamplePass === null : this.#capsuleOcclusionPass === null)) {
+		const capsuleOcclusionUpsamplePass = isLightAmbientOcclusion ? this.#lightCapsuleOcclusionUpsamplePass : this.#capsuleOcclusionUpsamplePass;
+		if (this.isCapsuleOcclusionApplied() && (this.#ambientOcclusion.isEnabled ? capsuleOcclusionUpsamplePass === null : this.#capsuleOcclusionPass === null)) {
 			unitList.push("capsuleOcclusion");
 		}
 		if (this.#depthRimPass === null && this.isDepthRimEnabled()) {
@@ -4619,6 +4982,9 @@ export class PostProcessStack {
 		}
 		if (this.isSubsurfaceScatteringEnabled() && (this.#subsurfaceScatteringPass === null || !this.#subsurfaceScatteringPass.isBuilt())) {
 			unitList.push("subsurfaceScattering");
+		}
+		if (this.isScreenReflectionEnabled() && options.isScreenReflectionTextured === true && !this.readScreenReflectionEffect().isBuilt(this.#screenReflection.resolutionScale < 1, true)) {
+			unitList.push("texturedScreenReflection");
 		}
 		if (this.#ambientOcclusionPrepass === null && (this.isAmbientOcclusionEnabled() || this.isDepthRimEnabled() || this.isScreenReflectionEnabled()) && options.isAmbientOcclusionPrepassDrawn === true) {
 			unitList.push("ambientOcclusionPrepass");
@@ -4684,11 +5050,19 @@ export class PostProcessStack {
 						break;
 					}
 					case "ambientOcclusion": {
-						this.readAmbientOcclusionPasses();
+						if (this.#ambientOcclusionMethod === AmbientOcclusionMethod.light) {
+							this.readLightAmbientOcclusionPasses();
+						}
+						else {
+							this.readAmbientOcclusionPasses();
+						}
 						break;
 					}
 					case "capsuleOcclusion": {
-						if (this.#ambientOcclusion.isEnabled) {
+						if (this.#ambientOcclusion.isEnabled && this.#ambientOcclusionMethod === AmbientOcclusionMethod.light) {
+							this.readLightCapsuleOcclusionUpsamplePass();
+						}
+						else if (this.#ambientOcclusion.isEnabled) {
 							this.readCapsuleOcclusionUpsamplePass();
 						}
 						else {
@@ -4709,6 +5083,10 @@ export class PostProcessStack {
 					}
 					case "screenReflection": {
 						this.readScreenReflectionEffect().readPasses(this.#screenReflection.resolutionScale < 1);
+						break;
+					}
+					case "texturedScreenReflection": {
+						this.readScreenReflectionEffect().readPasses(this.#screenReflection.resolutionScale < 1, true);
 						break;
 					}
 					case "ambientOcclusionPrepass": {
@@ -4794,19 +5172,22 @@ export class PostProcessStack {
 		}
 		this.#afterPostProcessPassList.length = 0;
 		this.deleteAmbientOcclusionTarget();
-		const ambientOcclusionPasses = this.#ambientOcclusionPasses;
-		if (ambientOcclusionPasses !== null) {
-			ambientOcclusionPasses.occlusionPass.destroy();
-			ambientOcclusionPasses.blurPass.destroy();
-			ambientOcclusionPasses.upsamplePass.destroy();
-			this.#ambientOcclusionPasses = null;
+		for (const ambientOcclusionPasses of [this.#ambientOcclusionPasses, this.#lightAmbientOcclusionPasses]) {
+			if (ambientOcclusionPasses !== null) {
+				ambientOcclusionPasses.occlusionPass.destroy();
+				ambientOcclusionPasses.blurPass.destroy();
+				ambientOcclusionPasses.upsamplePass.destroy();
+			}
 		}
-		for (const capsuleOcclusionPass of [this.#capsuleOcclusionUpsamplePass, this.#capsuleOcclusionPass]) {
+		this.#ambientOcclusionPasses = null;
+		this.#lightAmbientOcclusionPasses = null;
+		for (const capsuleOcclusionPass of [this.#capsuleOcclusionUpsamplePass, this.#lightCapsuleOcclusionUpsamplePass, this.#capsuleOcclusionPass]) {
 			if (capsuleOcclusionPass !== null) {
 				capsuleOcclusionPass.destroy();
 			}
 		}
 		this.#capsuleOcclusionUpsamplePass = null;
+		this.#lightCapsuleOcclusionUpsamplePass = null;
 		this.#capsuleOcclusionPass = null;
 		if (this.#depthRimPass !== null) {
 			this.#depthRimPass.destroy();

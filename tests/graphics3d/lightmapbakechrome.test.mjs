@@ -297,6 +297,10 @@ for (const options of [{}, { stitchesLightmapSeams: false }]) {
 	seamScene.addObject("object", "mesh", Matrix4.createIdentity(), { isLightmapStatic: true, ...options });
 }
 checkEqual(JSON.parse(seamScene.toJsonText()).objects.map((object) => object.stitchesLightmapSeams).join(), "true,false", "이음매 맞추기 칸");
+// 굽기 설정은 다시 부르면 통째로 바뀐다. (러스트 판과 같다, 주지 않은 칸은 도구의 처음 값)
+seamScene.setSettings({ sampleCount: 64 });
+seamScene.setSettings({ bounceCount: 2 });
+checkEqual(JSON.stringify(JSON.parse(seamScene.toJsonText()).settings), JSON.stringify({ bounceCount: 2 }), "다시 부른 굽기 설정");
 check(result.isEmptyForUnknown, "없는 물체는 빈 꼴, 이름은 구운 차례");
 checkEqual(result.glError, 0, "GL 오류 없음");
 finish("구운 라이트맵 그리기");

@@ -80,7 +80,24 @@ export const SHADER_VARIANT_KEY_SCALE = 4194304; // 2^SHADER_SCENE_KEYWORD_BIT_C
  * @returns { boolean } 켰으면 참.
  */
 function isSamplerEnabled(sampler, materialKeywordMask, sceneKeywordMask) {
-	return ((materialKeywordMask & sampler.materialBit) !== 0 || (sceneKeywordMask & sampler.sceneBit) !== 0) && (materialKeywordMask & sampler.requiredMaterialBit) === sampler.requiredMaterialBit && (sceneKeywordMask & sampler.requiredSceneBit) === sampler.requiredSceneBit;
+	return (sampler.isAlwaysEnabled || (materialKeywordMask & sampler.materialBit) !== 0 || (sceneKeywordMask & sampler.sceneBit) !== 0) && (materialKeywordMask & sampler.requiredMaterialBit) === sampler.requiredMaterialBit && (sceneKeywordMask & sampler.requiredSceneBit) === sampler.requiredSceneBit;
+}
+
+//==============================================================================
+// 이어 붙일 재질의 셰이더 조각 읽기. (안쪽용, 없으면 처음 글)
+// - 줄바꿈 없이 끝난 조각은 줄을 닫아 준다. 바로 뒤에 붙는 글이 #ifdef 로 시작하거나 조각이 // 주석으로 끝나면 셰이더가 지어지지 않는다.
+//==============================================================================
+/**
+ * @param { string } chunk - 재질의 조각. (비었으면 fallback 을 쓴다)
+ * @param { string } [fallback] - 조각이 없을 때 쓰는 글. (기본 빈 글)
+ * @returns { string } 이어 붙일 글.
+ * @private
+ */
+export function readMaterialChunk(chunk, fallback = "") {
+	if (chunk === "") {
+		return fallback;
+	}
+	return chunk.endsWith("\n") ? chunk : chunk + "\n";
 }
 
 //==============================================================================
@@ -127,7 +144,7 @@ export class Shader extends Object {
 	/** @private @type { Array<string> } */ #materialKeywordList; // 재질 키워드 이름. (자리 i 가 비트 i)
 	/** @private @type { Array<string> } */ #sceneKeywordList; // 장면 키워드 이름. (자리 i 가 비트 i)
 	/** @private @type { Array<string> } */ #keywordOrder; // 꺼진 키워드 이름을 내는 차례. (소스의 정의 차례, 처음은 재질 키워드 뒤 장면 키워드)
-	/** @private @type { Array<object> } */ #samplerList; // 내장 샘플러. ({ name, materialBit, sceneBit, requiredMaterialBit, requiredSceneBit })
+	/** @private @type { Array<object> } */ #samplerList; // 내장 샘플러. ({ name, isAlwaysEnabled, materialBit, sceneBit, requiredMaterialBit, requiredSceneBit })
 	/** @private @type { Array<string> } */ #indirectModeList; // 갖춘 간접광 길.
 	/** @private @type { Function } */ #composeSources; // (요청) → { vertexShader, fragmentShader, attributeLocationTable } 이나 null.
 	/** @private @type { Map<string, number> } */ #materialKeywordBitTable;
@@ -149,7 +166,7 @@ export class Shader extends Object {
 	 * @param { Array<string> } [description.sceneKeywordList] - 장면 키워드 이름. (기본 없음, 22 개까지)
 	 * @param { number } [description.reservedMaterialKeywordMask] - 재질 낱말에서 키워드에 주지 않을 비트. (기본 0, 렌더러가 프로그램 칸을 고르는 비트를 재질 낱말에 같이 둘 때, 비트 31 은 쓸 수 없다)
 	 * @param { Array<string> } [description.keywordOrder] - 꺼진 키워드 이름을 내는 차례. (기본은 재질 키워드 뒤 장면 키워드, 담지 않은 키워드는 꺼져도 readDisabledKeywordList 에 나오지 않는다. 켤 때만 소스에 글을 더하는 키워드는 빼 둔다)
-	 * @param { Array<object> } [description.samplerList] - 내장 샘플러. ({ name 셰이더의 샘플러 이름, keyword 켜면 쓰는 키워드, requires 함께 켜져야 하는 키워드나 null }, 기본 없음, 여러 키워드가 쓰는 샘플러는 같은 이름의 칸을 키워드마다 둔다, 셀 때는 이름마다 한 번)
+	 * @param { Array<object> } [description.samplerList] - 내장 샘플러. ({ name 셰이더의 샘플러 이름, keyword 켜면 쓰는 키워드나 null (늘 쓴다), requires 함께 켜져야 하는 키워드나 null }, 기본 없음, 여러 키워드가 쓰는 샘플러는 같은 이름의 칸을 키워드마다 둔다, 셀 때는 이름마다 한 번)
 	 * @param { Array<string> } [description.indirectModeList] - 갖춘 간접광 길. (IndirectMode 의 값, 기본 [hemisphere])
 	 */
 	constructor(description) {
@@ -192,6 +209,7 @@ export class Shader extends Object {
 			const requires = sampler.requires !== undefined ? sampler.requires : null;
 			return {
 				name: sampler.name,
+				isAlwaysEnabled: sampler.keyword === null,
 				materialBit: this.readMaterialKeywordBit(sampler.keyword),
 				sceneBit: this.readSceneKeywordBit(sampler.keyword),
 				requiredMaterialBit: requires !== null ? this.readMaterialKeywordBit(requires) : 0,

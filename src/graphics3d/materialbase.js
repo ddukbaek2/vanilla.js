@@ -19,6 +19,15 @@ import { CompareFunction, StencilState, readCompareFunctionIndex } from "./stenc
  * if (material.getCullMode() !== CullMode.off) {
  * 	throw new Error("cull mode " + material.getCullMode());
  * }
+ * @example <caption>재질을 바꾸지 않고 그리기 하나만 양면으로</caption>
+ * import { ToonRenderer, CullMode, MeshBuilder, createLatheGeometry, Matrix4, Vector3 } from "./vanilla.js";
+ * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+ * const builder = new MeshBuilder();
+ * builder.addPart(createLatheGeometry([[0.1, 0], [0.4, 0.1], [0.5, 0.4]], 32), Matrix4.createIdentity(), "#80c0e0", { hasOutline: false });
+ * const bowlMesh = renderer.createMesh(builder.readArrays());
+ * renderer.beginFrameWithMatrices(Matrix4.createLookAt(Vector3.create(0, 1.5, 2), Vector3.create(0, 0.2, 0), Vector3.create(0, 1, 0)), Matrix4.createPerspective(0.8, 1, 0.1, 20));
+ * renderer.drawMesh(bowlMesh, Matrix4.createIdentity(), { cullMode: CullMode.off });
+ * renderer.endFrame();
  */
 export const CullMode = System.Object.freeze({
 	back: "back", // 뒷면을 버린다. (툰 재질의 처음 값)
@@ -68,8 +77,8 @@ let nextMaterialId = 1;
 // - 그리기 차례(renderQueue), 섞는 방식, 면 버리기, 깊이 시험과 비교와 쓰기, 스텐실, 알파 시험 문턱, 재질 키워드, 셰이더 조각, 그림자 드리움과 받음, 간접광 받는 길, 안개 받음, 번호와 바뀜 차례 번호를 든다.
 //   유니티 Material(renderQueue, EnableKeyword), 언리얼 Blend Mode 와 Two Sided, 고도 BaseMaterial3D, three.js Material(side, depthTest, depthWrite, alphaTest) 의 공통 칸과 같은 자리다.
 // - 그리기 줄(DrawQueue3D)이 그리기 차례 값(renderQueue)과 그림자 드리움(castsShadow)을 읽는다.
-//   셰이더를 든 재질(getShader 가 null 이 아닌 LitMaterial, UnlitMaterial)은 나머지 값(섞는 방식, 면 버리기, 깊이 시험과 쓰기, 알파 시험 문턱, 키워드, 그림자 받음, 안개 받음)도 렌더러가 읽는다. 그리기 꼴이 준 blendMode 와 alphaCutoff 가 재질 값보다 먼저다.
-//   스텐실(setStencilState)과 깊이 비교(setDepthCompare)는 ToonMaterial 도 렌더러가 읽는다. 그리기 꼴의 stencilState, depthCompare, renderQueue, depthWrite 가 재질 값보다 먼저다.
+//   셰이더를 든 재질(getShader 가 null 이 아닌 LitMaterial, UnlitMaterial)은 나머지 값(섞는 방식, 면 버리기, 깊이 시험과 쓰기, 알파 시험 문턱, 키워드, 그림자 받음, 안개 받음)도 렌더러가 읽는다. 그리기 꼴이 준 blendMode, alphaCutoff, cullMode 가 재질 값보다 먼저다.
+//   스텐실(setStencilState)과 깊이 비교(setDepthCompare)와 면 버리기(setCullMode)는 ToonMaterial 도 렌더러가 읽는다. 그리기 꼴의 stencilState, depthCompare, renderQueue, depthWrite, cullMode 가 재질 값보다 먼저다.
 //   스킨 모형 렌더러(SkinnedModelRenderer, HumanSkinRenderer)는 그리기 차례(모델 안의 차례), 스텐실, 깊이 비교, 깊이 쓰기 끔을 읽는다.
 //   ToonMaterial 의 나머지 값은 담아 두기만 한다. (툰 그리기는 렌더러와 그리기 꼴(drawMesh 의 options)이 정한다)
 // - 셰이더 조각(uniformChunk, surfaceChunk, lightChunk, vertexChunk)과 이름은 생성 때 받고 바뀌지 않는다. (ToonMaterial 이 몸 셰이더에 끼운다, 렌더러가 번호로 프로그램을 캐시한다)
@@ -888,6 +897,24 @@ export function readItemRenderQueue(drawRenderQueue, material, isTransparent, is
 		return RENDER_QUEUE_TRANSPARENT;
 	}
 	return isDiscarding ? RENDER_QUEUE_ALPHA_TEST : RENDER_QUEUE_OPAQUE;
+}
+
+//==============================================================================
+// 그리기 하나의 면 버리기 읽기. (그리기 꼴의 cullMode, 주지 않았으면 재질의 것, 재질도 없으면 back)
+// - 몸, 그림자 깊이, 가짜 그림자, 선의 판이 모두 이것으로 고른다. CullMode 의 값이 아니면 주지 않은 것으로 본다.
+//==============================================================================
+/**
+ * @param { object } options - 그리기 꼴.
+ * @returns { string } 면 버리기. (CullMode)
+ * @private
+ */
+export function readDrawCullMode(options) {
+	const cullMode = options.cullMode;
+	if (cullMode === CullMode.back || cullMode === CullMode.front || cullMode === CullMode.off) {
+		return cullMode;
+	}
+	const material = options.material;
+	return material !== undefined && material !== null ? material.getCullMode() : CullMode.back;
 }
 
 //==============================================================================

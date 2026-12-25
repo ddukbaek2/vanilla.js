@@ -4,9 +4,10 @@
 const System = globalThis;
 import { addColorSpaceDefine, readEngineColorSpace } from "../core/graphic/colorspace.js";
 import { ENVIRONMENT_INDIRECT_GLSL, ENVIRONMENT_REFLECTION_SAMPLER_NAME, LIGHTMAP_DIRECTION_SAMPLER_NAME, LIGHTMAP_SAMPLER_NAME, readEnvironmentIndirectGlsl, REFLECTION_PROBE_SAMPLER_NAME, replaceShaderAnchor } from "./environmentlight.js";
+import { insertLegacyLitLighting, LEGACY_LIT_CHARACTER_SHADOW_BODY_ANCHOR, LEGACY_LIT_CHARACTER_SHADOW_BODY_GLSL, LEGACY_LIT_COLOR_CHUNK, LEGACY_LIT_FRAGMENT_INPUT_CHUNK, LEGACY_LIT_PLAIN_DEPTH_VERTEX_CHUNK, LEGACY_LIT_PLAIN_VIEW_DIRECTION_CHUNK, LEGACY_LIT_SHADOW_CHUNK, LEGACY_LIT_SHADOW_REGION_CHUNK, LEGACY_LIT_SURFACE_CHUNK, LEGACY_LIT_TEXTURE_CHUNK, LEGACY_LIT_VERTEX_BODY, readLegacyLitPlainMain, readLegacyLitPlainVertex } from "./legacylitshader.js";
 import { ADDITIONAL_LIGHTING_GLSL, LIT_MODEL_GLSL, SURFACE_LIGHT_GLSL, TANGENT_NORMAL_GLSL } from "./litshader.js";
 import { ATTRIBUTE_LOCATIONS_3D } from "./renderer3d.js";
-import { IndirectMode, Shader, ShaderLibrary, ShaderPass } from "./shader.js";
+import { IndirectMode, readMaterialChunk, Shader, ShaderLibrary, ShaderPass } from "./shader.js";
 import { SHADOW_PCSS_GLSL } from "./shadowmap.js";
 import { SKIN_HAIR_SWAY_GLSL, SKIN_SHADING_KEYWORD_DEFINE_TABLE, SKIN_SURFACE_GLSL, WRINKLE_CHANNEL_COUNT } from "./skinshader.js";
 import { CHARACTER_SHADOW_VERTEX_BODY_ANCHOR, CHARACTER_SHADOW_VERTEX_BODY_GLSL, CHARACTER_SHADOW_VERTEX_HEAD_ANCHOR, CHARACTER_SHADOW_VERTEX_HEAD_GLSL, SHADOW_REGION_GLSL } from "./shadowregion.js";
@@ -15,7 +16,7 @@ import { AMBIENT_OCCLUSION_CHUNK, AMBIENT_OCCLUSION_COLOR_GLSL, COLOR_SPACE_CHUN
 
 
 //==============================================================================
-// 메시 꼴 셰이딩 모형의 셰이더. (LitMaterial 의 "vanilla/litMesh", SkinMaterial 의 "vanilla/skinMesh", UnlitMaterial 의 "vanilla/unlit")
+// 메시 꼴 셰이딩 모형의 셰이더. (LitMaterial 의 "vanilla/litMesh", SkinMaterial 의 "vanilla/skinMesh", UnlitMaterial 의 "vanilla/unlit", LegacyLitMaterial 의 "vanilla/legacyLit")
 // - 정점 셰이더는 툰 몸과 같은 글이다. (꼭짓점 꼴, 인스턴싱, 뼈대, 모프, 재질 정점 조각, 해 그림자 자리) 그래서 같은 모형을 어느 재질로 그려도 자리와 깊이가 같다.
 // - 조각 셰이더는 공통 머리(프레임 블록, 재질 블록 MeshDrawMaterial, 색 공간, 표면 읽기, 안개)에 모형의 셈을 잇는다. Lit 은 litshader.js 의 PBR 셈과 추가 빛, 툰과 같은 그림자 받기를 쓴다.
 //   사람 피부는 skinshader.js 의 부위 셈에 Lit 과 같은 장면 빛, 추가 빛, 그림자, 모서리 어둠, 간접광, 안개를 잇는다. (HumanSkinRenderer 의 "vanilla/skin" 과 같은 조각이라 부위의 셈이 같다)
@@ -32,6 +33,7 @@ import { AMBIENT_OCCLUSION_CHUNK, AMBIENT_OCCLUSION_COLOR_GLSL, COLOR_SPACE_CHUN
 //   surfaceChunk 는 void applySurface(inout Surface surface)(틴트와 빛 전, baseColor 는 선형), lightChunk 는 void applyLight(Surface surface, inout Lighting lighting)(Lit 만, 빛을 모은 뒤 합치기 전)를 정의한다.
 //   Surface { vec3 baseColor, float alpha, vec3 emission, vec3 normal, vec3 geometryNormal, vec3 localPosition, vec3 worldPosition, vec3 viewDirection, vec2 uv, vec2 uv1, float metallic, float roughness, float occlusion, vec3 specularTint }
 //   Lighting { vec3 direct (해와 추가 빛, 바탕색까지 곱한 것), vec3 indirect (간접광), float shadow (해 그림자 0 ~ 1) }
+// - 옛 겉모습 Lit(LegacyLitMaterial)은 Lit 과 같은 틀에서 정점 몸통, 표면 읽기, 해 그림자 받기, 색 공간, 바탕빛 줄이기만 legacylitshader.js 의 조각으로 바꾼다. 장면 키워드는 Lit 과 같고 재질 키워드는 디졸브뿐이다. (텍스처 여덟은 늘 읽는다)
 //==============================================================================
 
 
@@ -87,6 +89,7 @@ const KEYWORD_DEFINE_TABLE = {
 	skinLayerNormal: "SKIN_LAYER_NORMAL",
 	skinLayerColor: "SKIN_LAYER_COLOR",
 	...SKIN_SHADING_KEYWORD_DEFINE_TABLE,
+	plainDraw: "MESH_PLAIN_DRAW",
 };
 
 // 키워드가 켜면 쓰는 내장 샘플러. (모서리 어둠은 요청의 isAmbientOcclusion 이 켠다)
@@ -125,6 +128,14 @@ const UNLIT_SAMPLER_LIST = [
 	{ name: "baseColorTexture", keyword: "baseTexture", requires: null },
 	{ name: "controlTexture", keyword: "dissolve", requires: null }, // 디졸브 마스크. (컨트롤 텍스처 A, 모드는 유니폼이라 마스크가 아니어도 선언된다)
 ];
+
+// 옛 겉모습 Lit 의 재질 키워드와 내장 샘플러. (재질 텍스처 여덟은 늘 쓴다, 장면 샘플러는 Lit 과 같다)
+const LEGACY_LIT_MATERIAL_KEYWORD_LIST = ["dissolve"];
+const LEGACY_LIT_SCENE_KEYWORD_LIST = [...LIT_SCENE_KEYWORD_LIST, "plainDraw"]; // plainDraw 는 꼴 없는 그리기. (그 비트를 적었을 때만 켠다)
+const LEGACY_LIT_SAMPLER_LIST = LIT_SAMPLER_LIST.map((sampler) => {
+	const isMaterialTexture = LIT_MATERIAL_KEYWORD_LIST.includes(sampler.keyword) && sampler.keyword !== "dissolve";
+	return isMaterialTexture ? { name: sampler.name, keyword: null, requires: null } : sampler;
+});
 
 // 재질 블록. (바인딩 MATERIAL_BLOCK_BINDING, 툰 재질 블록과 같은 버퍼 꼴이라 그리기 꼴이 정하는 칸(틴트, 빛남, UV 옮김, 틴트 섞기, 알파, 색 배, 소프트 엣지, 알파 시험, 미리 곱한 출력)은 같은 자리다)
 // - baseColorFactor.w 는 노멀 맵의 xy 배, emissiveFactor.w 는 두 채널 노멀 맵인지, surfaceFactors 는 금속, 거칠기, 바탕색 텍스처를 풀지, 빛남 텍스처를 풀지다.
@@ -872,9 +883,10 @@ function readSkinIndirectChunk(isHarmonics, isReflection, probeFeatures) {
  * @param { Shader } shader - 키워드 이름표를 주는 셰이더.
  * @param { boolean } isLit - 빛을 받는 모형(Lit, 피부)이면 true, Unlit 이면 false.
  * @param { boolean } [isSkin] - 사람 피부 모형인지. (기본 false)
+ * @param { boolean } [isLegacy] - 옛 겉모습 Lit 이면 true. (legacylitshader.js 의 조각으로 바꾼다, 기본 false)
  * @returns { object | null } { vertexShader, fragmentShader, attributeLocationTable } (모르는 패스면 null)
  */
-function composeMeshShaderSources(request, shader, isLit, isSkin = false) {
+function composeMeshShaderSources(request, shader, isLit, isSkin = false, isLegacy = false) {
 	if (request.pass === ShaderPass.depthNormals) {
 		const toonShader = ShaderLibrary.find("vanilla/toon");
 		return toonShader !== null ? toonShader.readProgramSources(request) : null;
@@ -886,13 +898,14 @@ function composeMeshShaderSources(request, shader, isLit, isSkin = false) {
 	const material = request.material;
 	const instanceLayout = request.instanceLayout;
 	const colorSpace = request.colorSpace !== undefined ? request.colorSpace : readEngineColorSpace();
-	const vertexChunk = material !== null && material.getVertexChunk() !== "" ? material.getVertexChunk() : DEFAULT_VERTEX_CHUNK;
+	const vertexChunk = readMaterialChunk(material !== null ? material.getVertexChunk() : "", DEFAULT_VERTEX_CHUNK);
 	// 값 그대로 올린 색 텍스처의 풀기, 꼭짓점 색, 알파 읽지 않기, 디졸브는 재질 낱말에 그 비트가 있을 때만 켠다. (모두 켬을 뜻하는 -1 은 켜지 않는다)
 	const explicitMaterialKeywords = EXPLICIT_MATERIAL_KEYWORD_LIST.map((name) => request.materialKeywordMask >= 0 && (request.materialKeywordMask & shader.readMaterialKeywordBit(name)) !== 0);
 	const [isEncodedColorTexture, isVertexColor, isOpaqueAlpha, isDissolved] = explicitMaterialKeywords;
 	// 피부의 부위. (적었을 때만, 머리카락은 정점 셰이더가 흔들림도 건다)
 	const skinShadingKeywords = isSkin ? SKIN_EXPLICIT_KEYWORD_LIST.filter((name) => request.materialKeywordMask >= 0 && (request.materialKeywordMask & shader.readMaterialKeywordBit(name)) !== 0) : [];
 	const isHairSwayed = skinShadingKeywords.includes("skinHair");
+	const isPlain = isLegacy && request.sceneKeywordMask >= 0 && (request.sceneKeywordMask & shader.readSceneKeywordBit("plainDraw")) !== 0;
 	const vertexHeadChunk = isVertexColor ? replaceShaderAnchor(VERTEX_HEAD_CHUNK, VERTEX_COLOR_HEAD_ANCHOR, VERTEX_COLOR_HEAD_GLSL) : VERTEX_HEAD_CHUNK;
 	let vertexStructChunk = request.isMorphed ? MORPH_VERTEX_STRUCT_CHUNK : VERTEX_STRUCT_CHUNK;
 	if (isVertexColor) {
@@ -918,9 +931,13 @@ function composeMeshShaderSources(request, shader, isLit, isSkin = false) {
 		}
 		return isEnabled;
 	});
+	if (!isPlain) {
+		disabledKeywordList.push("plainDraw");
+	}
 	disabledKeywordList.push(...EXPLICIT_MATERIAL_KEYWORD_LIST.filter((name, index) => !explicitMaterialKeywords[index]));
 	disabledKeywordList.push(...SKIN_EXPLICIT_KEYWORD_LIST.filter((name) => !skinShadingKeywords.includes(name)));
-	let surfaceReadChunk = isEncodedColorTexture ? replaceShaderAnchor(SURFACE_CHUNK, ENCODED_COLOR_TEXEL_ANCHOR, ENCODED_COLOR_TEXEL_GLSL) : SURFACE_CHUNK;
+	let surfaceReadChunk = isLegacy ? LEGACY_LIT_SURFACE_CHUNK : SURFACE_CHUNK;
+	surfaceReadChunk = isEncodedColorTexture ? replaceShaderAnchor(surfaceReadChunk, ENCODED_COLOR_TEXEL_ANCHOR, ENCODED_COLOR_TEXEL_GLSL) : surfaceReadChunk;
 	surfaceReadChunk = isVertexColor ? replaceShaderAnchor(surfaceReadChunk, VERTEX_COLOR_SURFACE_ANCHOR, VERTEX_COLOR_SURFACE_GLSL) : surfaceReadChunk;
 	surfaceReadChunk = isOpaqueAlpha ? replaceShaderAnchor(surfaceReadChunk, OPAQUE_ALPHA_ANCHOR, "") : surfaceReadChunk;
 	const isHarmonics = isLit && !isLightmap && request.indirectMode === IndirectMode.sphericalHarmonics;
@@ -934,32 +951,47 @@ function composeMeshShaderSources(request, shader, isLit, isSkin = false) {
 	const readVertex = (vertexShader) => addColorSpaceDefine(isHairSwayed && (request.materialKeywordMask & shader.readMaterialKeywordBit("skinLayerNormal")) !== 0 ? vertexShader.replace("#version 300 es\n", `#version 300 es\n#define ${KEYWORD_DEFINE_TABLE.skinLayerNormal}\n`) : vertexShader, colorSpace);
 	const readDepthFragment = (body) => readFragment(isDissolved ? replaceShaderAnchor(body, DISSOLVE_DEPTH_ANCHOR, DISSOLVE_DEPTH_GLSL) : body);
 	if (request.pass === ShaderPass.shadowCaster) {
+		if (isPlain) {
+			return { vertexShader: VERTEX_HEAD_CHUNK + FRAME_BLOCK_CHUNK + LEGACY_LIT_PLAIN_DEPTH_VERTEX_CHUNK, fragmentShader: DEPTH_FRAGMENT_SHADER, attributeLocationTable: attributeLocationTable };
+		}
 		if (!request.isAlphaTested) {
 			return { vertexShader: readVertex(vertexHead + readVertexBody(DEPTH_VERTEX_BODY)), fragmentShader: readDepthFragment(DEPTH_FRAGMENT_SHADER), attributeLocationTable: attributeLocationTable };
 		}
-		const depthDefines = defineList.filter((define) => define.includes("MESH_BASE_TEXTURE") || define.includes("MESH_OPACITY_TEXTURE")).join("");
+		const depthDefines = isLegacy ? "#define MESH_OPACITY_TEXTURE\n" : defineList.filter((define) => define.includes("MESH_BASE_TEXTURE") || define.includes("MESH_OPACITY_TEXTURE")).join("");
 		return { vertexShader: readVertex(vertexHead + readVertexBody(DEPTH_ALPHA_TEST_VERTEX_BODY)), fragmentShader: readDepthFragment("#version 300 es\n" + depthDefines + (isSkin ? SKIN_DEPTH_ALPHA_TEST_FRAGMENT_CHUNK : DEPTH_ALPHA_TEST_FRAGMENT_CHUNK)), attributeLocationTable: attributeLocationTable };
 	}
-	const uniformChunk = material !== null ? material.getUniformChunk() : "";
-	const surfaceChunk = material !== null && material.getSurfaceChunk() !== "" ? material.getSurfaceChunk() : DEFAULT_SURFACE_CHUNK;
+	const uniformChunk = readMaterialChunk(material !== null ? material.getUniformChunk() : "");
+	const surfaceChunk = readMaterialChunk(material !== null ? material.getSurfaceChunk() : "", DEFAULT_SURFACE_CHUNK);
 	let fragmentShader = "#version 300 es\n" + (request.isAmbientOcclusion && isLit ? "#define TOON_AMBIENT_OCCLUSION\n" : "") + defineList.join("") + "precision highp float;\nprecision highp sampler2DShadow;\n";
-	fragmentShader += FRAME_BLOCK_CHUNK + (isSubsurface ? replaceShaderAnchor(FRAGMENT_INPUT_CHUNK, FRAGMENT_COLOR_OUTPUT, SKIN_SUBSURFACE_OUTPUT) : FRAGMENT_INPUT_CHUNK) + (isSkin ? SKIN_MATERIAL_BLOCK_CHUNK + SKIN_MATERIAL_TEXTURE_CHUNK : MATERIAL_BLOCK_CHUNK + MATERIAL_TEXTURE_CHUNK) + COLOR_SPACE_CHUNK + VIEW_DIRECTION_CHUNK + SURFACE_LIGHT_GLSL;
+	const inputChunk = isSubsurface ? replaceShaderAnchor(FRAGMENT_INPUT_CHUNK, FRAGMENT_COLOR_OUTPUT, SKIN_SUBSURFACE_OUTPUT) : (isLegacy ? LEGACY_LIT_FRAGMENT_INPUT_CHUNK : FRAGMENT_INPUT_CHUNK);
+	const materialChunk = isSkin ? SKIN_MATERIAL_BLOCK_CHUNK + SKIN_MATERIAL_TEXTURE_CHUNK : MATERIAL_BLOCK_CHUNK + (isLegacy ? LEGACY_LIT_TEXTURE_CHUNK : MATERIAL_TEXTURE_CHUNK);
+	fragmentShader += FRAME_BLOCK_CHUNK + inputChunk + materialChunk + (isLegacy ? LEGACY_LIT_COLOR_CHUNK : COLOR_SPACE_CHUNK) + (isPlain ? LEGACY_LIT_PLAIN_VIEW_DIRECTION_CHUNK : VIEW_DIRECTION_CHUNK) + SURFACE_LIGHT_GLSL;
 	const mainHeadChunk = isDissolved ? DISSOLVE_SAMPLER_GLSL + DISSOLVE_FRAGMENT_GLSL + replaceShaderAnchor(FRAGMENT_MAIN_HEAD_CHUNK, DISSOLVE_SURFACE_ANCHOR, DISSOLVE_SURFACE_ANCHOR + DISSOLVE_SURFACE_GLSL) : FRAGMENT_MAIN_HEAD_CHUNK;
 	if (isSkin) {
-		const lightChunk = material !== null && material.getLightChunk() !== "" ? material.getLightChunk() : DEFAULT_LIGHT_CHUNK;
+		const lightChunk = readMaterialChunk(material !== null ? material.getLightChunk() : "", DEFAULT_LIGHT_CHUNK);
 		fragmentShader += (isShadowExtinction ? replaceShaderAnchor(LIT_UNIFORM_CHUNK, "uniform sampler2DShadow shadowTexture;\n", "uniform highp sampler2D shadowTexture;\n") : LIT_UNIFORM_CHUNK) + "#ifdef MESH_SHADOW\n" + (isCharacterShadow || isShadowExtinction ? SHADOW_REGION_GLSL : SUN_SHADOW_CHUNK) + "#endif\n" + AMBIENT_OCCLUSION_CHUNK + (isOcclusionColor ? AMBIENT_OCCLUSION_COLOR_GLSL : "");
 		fragmentShader += SKIN_SURFACE_CHUNK + ADDITIONAL_LIGHTING_GLSL + readSkinIndirectChunk(isHarmonics, isReflection, probeFeatures) + SKIN_LIGHTING_CHUNK;
 		fragmentShader += uniformChunk + surfaceChunk + lightChunk + mainHeadChunk + (isSubsurface ? SKIN_SUBSURFACE_MAIN_CHUNK : LIT_MAIN_CHUNK + FRAGMENT_MAIN_TAIL_CHUNK);
 	}
 	else if (isLit) {
-		const lightChunk = material !== null && material.getLightChunk() !== "" ? material.getLightChunk() : DEFAULT_LIGHT_CHUNK;
-		const plainLightingChunk = readLitLightingChunk(isHarmonics, isReflection, probeFeatures);
-		const lightingChunk = isOcclusionColor ? insertLitOcclusionColor(plainLightingChunk) : plainLightingChunk;
-		fragmentShader += TANGENT_NORMAL_GLSL + (isShadowExtinction ? replaceShaderAnchor(LIT_UNIFORM_CHUNK, "uniform sampler2DShadow shadowTexture;\n", "uniform highp sampler2D shadowTexture;\n") : LIT_UNIFORM_CHUNK) + "#ifdef MESH_SHADOW\n" + (isCharacterShadow || isShadowExtinction ? SHADOW_REGION_GLSL : SUN_SHADOW_CHUNK) + "#endif\n" + AMBIENT_OCCLUSION_CHUNK + (isOcclusionColor ? AMBIENT_OCCLUSION_COLOR_GLSL : "") + (isReflectionShare ? replaceShaderAnchor(LIT_MODEL_GLSL, LIT_REFLECTED_LIGHT_ANCHOR, LIT_REFLECTED_LIGHT_GLSL) : LIT_MODEL_GLSL) + ADDITIONAL_LIGHTING_GLSL + lightingChunk;
-		fragmentShader += uniformChunk + surfaceReadChunk + surfaceChunk + lightChunk + mainHeadChunk + LIT_MAIN_CHUNK + (isReflectionShare ? readReflectionShareTail(!isHarmonics && !isReflection && probeFeatures === null) : FRAGMENT_MAIN_TAIL_CHUNK);
+		const lightChunk = readMaterialChunk(material !== null ? material.getLightChunk() : "", DEFAULT_LIGHT_CHUNK);
+		const isEnvironment = isHarmonics || isReflection || probeFeatures !== null;
+		const litLightingChunk = readLitLightingChunk(isHarmonics, isReflection, probeFeatures);
+		const plainLightingChunk = isLegacy ? insertLegacyLitLighting(litLightingChunk, isEnvironment, isLightmap) : litLightingChunk;
+		const isShadowRegion = isCharacterShadow || isShadowExtinction;
+		const shadowChunk = isLegacy ? (isShadowRegion ? LEGACY_LIT_SHADOW_REGION_CHUNK : LEGACY_LIT_SHADOW_CHUNK) : (isShadowRegion ? SHADOW_REGION_GLSL : SUN_SHADOW_CHUNK);
+		const plainEnvironmentChunk = isEnvironment ? readEnvironmentIndirectGlsl(isHarmonics, isReflection, probeFeatures) : "";
+		const lightingChunk = isPlain ? plainEnvironmentChunk : isOcclusionColor ? insertLitOcclusionColor(plainLightingChunk) : plainLightingChunk;
+		fragmentShader += TANGENT_NORMAL_GLSL + (isShadowExtinction ? replaceShaderAnchor(LIT_UNIFORM_CHUNK, "uniform sampler2DShadow shadowTexture;\n", "uniform highp sampler2D shadowTexture;\n") : LIT_UNIFORM_CHUNK) + "#ifdef MESH_SHADOW\n" + shadowChunk + "#endif\n" + AMBIENT_OCCLUSION_CHUNK + (isOcclusionColor ? AMBIENT_OCCLUSION_COLOR_GLSL : "") + (isReflectionShare ? replaceShaderAnchor(LIT_MODEL_GLSL, LIT_REFLECTED_LIGHT_ANCHOR, LIT_REFLECTED_LIGHT_GLSL) : LIT_MODEL_GLSL) + ADDITIONAL_LIGHTING_GLSL + lightingChunk;
+		fragmentShader += isPlain ? surfaceReadChunk + readLegacyLitPlainMain(isEnvironment, isLightmap) : uniformChunk + surfaceReadChunk + surfaceChunk + lightChunk + mainHeadChunk + LIT_MAIN_CHUNK + (isReflectionShare ? readReflectionShareTail(!isEnvironment) : FRAGMENT_MAIN_TAIL_CHUNK);
 	}
 	else {
 		fragmentShader += uniformChunk + surfaceReadChunk + surfaceChunk + mainHeadChunk + UNLIT_MAIN_CHUNK + FRAGMENT_MAIN_TAIL_CHUNK;
+	}
+	if (isLegacy) {
+		const legacyVertexBody = isPlain ? readLegacyLitPlainVertex(isLightmap) : readVertexBody(LEGACY_LIT_VERTEX_BODY);
+		const legacyShadowBody = isCharacterShadow ? replaceShaderAnchor(replaceShaderAnchor(legacyVertexBody, CHARACTER_SHADOW_VERTEX_HEAD_ANCHOR, CHARACTER_SHADOW_VERTEX_HEAD_GLSL), LEGACY_LIT_CHARACTER_SHADOW_BODY_ANCHOR, LEGACY_LIT_CHARACTER_SHADOW_BODY_GLSL) : legacyVertexBody;
+		return { vertexShader: addColorSpaceDefine((isPlain ? VERTEX_HEAD_CHUNK + FRAME_BLOCK_CHUNK : vertexHead) + legacyShadowBody, colorSpace), fragmentShader: readFragment(fragmentShader), attributeLocationTable: attributeLocationTable };
 	}
 	const solidVertexBody = readVertexBody(isVertexColor ? COLOR_SPACE_CHUNK + replaceShaderAnchor(SOLID_VERTEX_BODY, VERTEX_COLOR_OUTPUT_ANCHOR, VERTEX_COLOR_OUTPUT_GLSL) : SOLID_VERTEX_BODY);
 	const vertexBody = isCharacterShadow ? replaceShaderAnchor(replaceShaderAnchor(solidVertexBody, CHARACTER_SHADOW_VERTEX_HEAD_ANCHOR, CHARACTER_SHADOW_VERTEX_HEAD_GLSL), CHARACTER_SHADOW_VERTEX_BODY_ANCHOR, CHARACTER_SHADOW_VERTEX_BODY_GLSL) : solidVertexBody;
@@ -991,6 +1023,18 @@ const SKIN_MESH_SHADER = new Shader({
 	composeSources: (request) => composeMeshShaderSources(request, SKIN_MESH_SHADER, true, true),
 });
 ShaderLibrary.register(SKIN_MESH_SHADER);
+
+// 옛 겉모습 Lit 셰이더. (ShaderLibrary 의 "vanilla/legacyLit", LegacyLitMaterial 이 쓴다, SkinnedModelRenderer 가 그려 온 화면)
+const LEGACY_LIT_SHADER = new Shader({
+	name: "vanilla/legacyLit",
+	passList: [ShaderPass.forward, ShaderPass.shadowCaster, ShaderPass.depthNormals],
+	materialKeywordList: LEGACY_LIT_MATERIAL_KEYWORD_LIST,
+	sceneKeywordList: LEGACY_LIT_SCENE_KEYWORD_LIST,
+	samplerList: LEGACY_LIT_SAMPLER_LIST,
+	indirectModeList: [IndirectMode.hemisphere, IndirectMode.sphericalHarmonics, IndirectMode.lightProbe, IndirectMode.lightmap, IndirectMode.directionalLightmap],
+	composeSources: (request) => composeMeshShaderSources(request, LEGACY_LIT_SHADER, true, false, true),
+});
+ShaderLibrary.register(LEGACY_LIT_SHADER);
 
 // Unlit 셰이더. (ShaderLibrary 의 "vanilla/unlit", UnlitMaterial 이 쓴다, 빛과 그림자를 받지 않는다)
 const UNLIT_SHADER = new Shader({
