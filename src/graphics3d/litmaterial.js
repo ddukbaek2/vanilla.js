@@ -26,7 +26,7 @@ const TEXTURE_UNIT_OPACITY = 8;
 // 알파 컷아웃(오파시티 맵)의 알파 시험 문턱. (알파 시험 문턱을 따로 정하지 않은 재질을 메시 꼴로 그릴 때, 스킨 모형 셰이더의 상수와 같다)
 const ALPHA_CUTOUT_CUTOFF = 0.5;
 
-// 텍스처를 주지 않은 슬롯에 묶는 1x1 텍스처. (컨텍스트마다 흰 것과 평평한 노멀 하나씩, 값으로 지은 머티리얼을 스킨 모형 셰이더에 적용할 때)
+// 텍스처를 주지 않은 슬롯에 묶는 1x1 텍스처. (컨텍스트마다 흰 것, 평평한 노멀, 검은 것 하나씩, 값으로 지은 머티리얼을 스킨 모형 셰이더에 적용할 때)
 const fallbackTextureTable = new System.WeakMap();
 
 
@@ -36,12 +36,14 @@ const fallbackTextureTable = new System.WeakMap();
 /**
  * @param { WebGL2RenderingContext } webGL2RenderingContext - 렌더링 컨텍스트.
  * @param { boolean } isNormal - 평평한 노멀이면 true, 흰 것이면 false.
+ * @param { boolean } [isBlack] - 검은 것이면 true. (텍스처를 묶지 않은 유닛이 읽히는 값 (0, 0, 0, 1), 기본 false)
  * @returns { WebGLTexture } 1x1 텍스처.
+ * @private
  */
-function readFallbackTexture(webGL2RenderingContext, isNormal) {
+export function readFallbackTexture(webGL2RenderingContext, isNormal, isBlack = false) {
 	let fallbackTextures = fallbackTextureTable.get(webGL2RenderingContext);
 	if (fallbackTextures === undefined || !webGL2RenderingContext.isTexture(fallbackTextures[0])) {
-		fallbackTextures = [[255, 255, 255, 255], [128, 128, 255, 255]].map((color) => {
+		fallbackTextures = [[255, 255, 255, 255], [128, 128, 255, 255], [0, 0, 0, 255]].map((color) => {
 			const glTexture = webGL2RenderingContext.createTexture();
 			webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, glTexture);
 			webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, webGL2RenderingContext.RGBA8, 1, 1, 0, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, new System.Uint8Array(color));
@@ -50,7 +52,7 @@ function readFallbackTexture(webGL2RenderingContext, isNormal) {
 		});
 		fallbackTextureTable.set(webGL2RenderingContext, fallbackTextures);
 	}
-	return fallbackTextures[isNormal ? 1 : 0];
+	return fallbackTextures[isBlack ? 2 : (isNormal ? 1 : 0)];
 }
 
 //==============================================================================
@@ -76,7 +78,8 @@ function computeMipmapByteCount(width, height) {
 // Lit 머티리얼. (metallic-roughness PBR 재질, 유니티 URP Lit, 언리얼 Default Lit, 고도 StandardMaterial3D, three.js MeshStandardMaterial 의 자리, 옛 이름 Material)
 // - 두 길로 그린다. 값과 텍스처, 셈(litshader.js)은 두 길이 같다.
 //   메시 꼴: ToonRenderer 의 drawMesh, drawMeshInstanced, drawMeshInstanceBuffer 와 DrawQueue3D 의 그리기 꼴 material 에 준다. 셰이더 "vanilla/litMesh" 로 그려 툰, Unlit 재질과 한 장면에서 같은 빛(LightEnvironment), 같은 그림자를 받고 서로 드리운다.
-//   스킨 모형: SkinnedModel 의 드로어블이 쥐고 SkinnedModelRenderer 가 apply 로 유니폼과 텍스처를 건다. (셰이더 "vanilla/lit" 이나 참조 셰이더)
+//   유니폼 꼴: apply 로 셰이더 프로그램에 유니폼과 텍스처를 건다. (HumanSkinRenderer 와 대체 소스를 준 SkinnedModelRenderer, 게임이 지은 셰이더)
+//   옛 겉모습: SkinnedModelRenderer 는 드로어블의 이 재질을 옛 겉모습(LegacyLitMaterial.from)으로 메시 꼴 길에서 그린다. 새 겉모습은 ToonRenderer.drawSkinnedModel 과 DrawQueue3D.addSkinnedModel 이다.
 // - 짓는 길도 둘이다. new LitMaterial({ ...값 }) 은 값으로 짓고, createFromDescription 은 임포터가 만든 중립 머티리얼 서술(팩터 + 이미지 바이트)로 GL 텍스처까지 짓는다.
 //   new LitMaterial(webGL2RenderingContext, shaderProgram) 은 옛 생성자다. (팩터가 모두 1 이고 양면, 0.4.3 의 Material 그대로)
 // - 텍스처를 주면 그 재질 키워드(baseTexture, normalMap, metallicRoughnessTexture, occlusionTexture, emissiveTexture, glossinessTexture, specularTexture, opacityTexture)를 스스로 켠다. 메시 꼴 셰이더는 켠 것만 읽는다.
@@ -1085,36 +1088,47 @@ export class LitMaterial extends MaterialBase {
 	 */
 	createInstance() {
 		const material = new LitMaterial(this.#webGL2RenderingContext, this.#shaderProgram);
-		material.copyMaterialBaseFrom(this);
-		material.#baseColorFactor = this.#baseColorFactor.slice();
-		material.#metallicFactor = this.#metallicFactor;
-		material.#roughnessFactor = this.#roughnessFactor;
-		material.#emissiveFactor = this.#emissiveFactor.slice();
-		material.#useGlossiness = this.#useGlossiness;
-		material.#useAlphaCutout = this.#useAlphaCutout;
-		material.#subsurfaceFactor = this.#subsurfaceFactor;
-		material.#baseColorTexture = this.#baseColorTexture;
-		material.#normalTexture = this.#normalTexture;
-		material.#metallicRoughnessTexture = this.#metallicRoughnessTexture;
-		material.#glossinessTexture = this.#glossinessTexture;
-		material.#occlusionTexture = this.#occlusionTexture;
-		material.#emissiveTexture = this.#emissiveTexture;
-		material.#specularTexture = this.#specularTexture;
-		material.#opacityTexture = this.#opacityTexture;
-		material.#extraTextureBindings = new System.Map(this.#extraTextureBindings);
-		material.#isFallbackTextured = this.#isFallbackTextured;
-		material.#opacity = this.#opacity;
-		material.#normalScale = this.#normalScale;
-		material.#shadowExtinction = this.#shadowExtinction;
-		material.#isBaseColorTextureLinear = this.#isBaseColorTextureLinear;
-		material.#isEmissiveTextureLinear = this.#isEmissiveTextureLinear;
-		material.#isBaseColorTextureEncoded = this.#isBaseColorTextureEncoded;
-		material.#isEmissiveTextureEncoded = this.#isEmissiveTextureEncoded;
-		material.#isAlphaIgnored = this.#isAlphaIgnored;
-		material.#maskOpacity = this.#maskOpacity;
-		material.#textureByteCount = 0;
-		material.#textureQualityTracker = this.#textureQualityTracker;
+		material.copyLitMaterialFrom(this);
 		return material;
+	}
+
+	//==============================================================================
+	// 다른 재질의 값과 텍스처 베끼기. (텍스처는 빌려 쓴다, 사본을 만드는 재질과 그것을 상속한 재질이 부른다)
+	//==============================================================================
+	/**
+	 * @param { LitMaterial } source - 베낄 재질.
+	 * @private
+	 */
+	copyLitMaterialFrom(source) {
+		this.copyMaterialBaseFrom(source);
+		this.#baseColorFactor = source.#baseColorFactor.slice();
+		this.#metallicFactor = source.#metallicFactor;
+		this.#roughnessFactor = source.#roughnessFactor;
+		this.#emissiveFactor = source.#emissiveFactor.slice();
+		this.#useGlossiness = source.#useGlossiness;
+		this.#useAlphaCutout = source.#useAlphaCutout;
+		this.#subsurfaceFactor = source.#subsurfaceFactor;
+		this.#baseColorTexture = source.#baseColorTexture;
+		this.#normalTexture = source.#normalTexture;
+		this.#metallicRoughnessTexture = source.#metallicRoughnessTexture;
+		this.#glossinessTexture = source.#glossinessTexture;
+		this.#occlusionTexture = source.#occlusionTexture;
+		this.#emissiveTexture = source.#emissiveTexture;
+		this.#specularTexture = source.#specularTexture;
+		this.#opacityTexture = source.#opacityTexture;
+		this.#extraTextureBindings = new System.Map(source.#extraTextureBindings);
+		this.#isFallbackTextured = source.#isFallbackTextured;
+		this.#opacity = source.#opacity;
+		this.#normalScale = source.#normalScale;
+		this.#shadowExtinction = source.#shadowExtinction;
+		this.#isBaseColorTextureLinear = source.#isBaseColorTextureLinear;
+		this.#isEmissiveTextureLinear = source.#isEmissiveTextureLinear;
+		this.#isBaseColorTextureEncoded = source.#isBaseColorTextureEncoded;
+		this.#isEmissiveTextureEncoded = source.#isEmissiveTextureEncoded;
+		this.#isAlphaIgnored = source.#isAlphaIgnored;
+		this.#maskOpacity = source.#maskOpacity;
+		this.#textureByteCount = 0;
+		this.#textureQualityTracker = source.#textureQualityTracker;
 	}
 
 	//==============================================================================

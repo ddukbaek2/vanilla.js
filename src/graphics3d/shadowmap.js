@@ -16,8 +16,8 @@ import { QualityItem, ShadowFilter, readEngineQualitySettings } from "../core/qu
 export const SHADOW_ATLAS_MAXIMUM_LIGHTS = 4;
 
 // 해 그림자 치우침의 기본값. (그림자 텍셀 단위, 유니티 URP 애셋의 Depth Bias 1, Normal Bias 1 과 같은 단위와 값)
-const DEFAULT_SHADOW_DEPTH_BIAS = 1;
-const DEFAULT_SHADOW_NORMAL_BIAS = 1;
+export const DEFAULT_SHADOW_DEPTH_BIAS = 1;
+export const DEFAULT_SHADOW_NORMAL_BIAS = 1;
 
 // 해 그림자 맵과 아틀라스의 처음 해상도. (품질 항목을 따르지 않거나 엔진이 없을 때, 보통 단계와 같다)
 const DEFAULT_SHADOW_MAP_RESOLUTION = 2048;

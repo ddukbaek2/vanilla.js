@@ -264,7 +264,7 @@ void main() {
 `;
 
 // 해 그림자 받기. (칸이 하나인 판, 캐릭터 칸이 있는 판이나 그림자 꿰뚫음은 insertSkinnedShadowRegion 이 이 함수를 SKINNED_SHADOW_REGION_FACTOR_GLSL 로 바꾼다)
-const SKINNED_SHADOW_FACTOR_GLSL = `float sampleShadowFactor() {
+export const SKINNED_SHADOW_FACTOR_GLSL = `float sampleShadowFactor() {
 	vec3 projected = lightSpacePosition.xyz / lightSpacePosition.w;
 	projected = projected * 0.5 + 0.5;
 	if (projected.x < 0.0 || projected.x > 1.0 || projected.y < 0.0 || projected.y > 1.0 || projected.z > 1.0) {
@@ -286,13 +286,15 @@ const SKINNED_SHADOW_FACTOR_GLSL = `float sampleShadowFactor() {
 #endif
 }
 `;
-const SKINNED_SHADOW_REGION_FACTOR_GLSL = composeSkinnedShadowRegionGlsl("float sampleShadowFactor()", `	// 장면 칸의 치우침은 칸을 켜지 않은 판과 같은 상수다.
+// 장면 칸의 치우침. (칸을 켜지 않은 판과 같은 상수, 옛 겉모습의 메시 꼴 legacylitshader.js 도 쓴다)
+export const SKINNED_SHADOW_BIAS_GLSL = `	// 장면 칸의 치우침은 칸을 켜지 않은 판과 같은 상수다.
 #ifdef SHADOW_FILTER_HARD
 	float bias = 0.0012;
 #else
 	float bias = 0.0018;
 #endif
-`, "readShadowRegion", "");
+`;
+const SKINNED_SHADOW_REGION_FACTOR_GLSL = composeSkinnedShadowRegionGlsl("float sampleShadowFactor()", SKINNED_SHADOW_BIAS_GLSL, "readShadowRegion", "");
 registerSkinnedShadowRegion(SKINNED_SHADOW_FACTOR_GLSL, SKINNED_SHADOW_REGION_FACTOR_GLSL);
 
 // 스키닝 프래그먼트 셰이더. (metallic-roughness PBR + 장면 빛(LightEnvironment) + 섀도우 맵 + 거리 안개)
@@ -423,18 +425,18 @@ void main() {
 }
 `;
 
-// 환경 바탕빛이나 반사를 켠 스킨 모형 꼴의 간접광. (바탕빛은 해 그림자 안에서 0.6 배 그대로, 반사는 줄이지 않는다)
-const SKINNED_INDIRECT_ANCHOR = `	Indirect indirect;
+// 환경 바탕빛이나 반사를 켠 스킨 모형 꼴의 간접광. (바탕빛은 해 그림자 안에서 0.6 배 그대로, 반사는 줄이지 않는다, 옛 겉모습의 메시 꼴 legacylitshader.js 도 같은 글을 쓴다)
+export const SKINNED_INDIRECT_ANCHOR = `	Indirect indirect;
 	indirect.diffuse = mix(groundColor, skyColor, surface.normal.y * 0.5 + 0.5);
 	indirect.specular = vec3(0.0);
 	indirect.visibility = 0.6 + 0.4 * shadowFactor;
 `;
-const SKINNED_ENVIRONMENT_INDIRECT_GLSL = `	Indirect indirect = readEnvironmentIndirect(surface, mix(groundColor, skyColor, surface.normal.y * 0.5 + 0.5), 0.6 + 0.4 * shadowFactor, 1.0);
+export const SKINNED_ENVIRONMENT_INDIRECT_GLSL = `	Indirect indirect = readEnvironmentIndirect(surface, mix(groundColor, skyColor, surface.normal.y * 0.5 + 0.5), 0.6 + 0.4 * shadowFactor, 1.0);
 `;
 const SKINNED_FUNCTION_ANCHOR = "// 섀도우. (품질 항목 shadowFilter 를 따른다,";
 
 // 라이트맵을 켠 스킨 모형 꼴이 바꾸는 자리. (두 번째 UV 를 꼭짓점 칸 vertexUv 의 zw 에서 넘긴다)
-const SKINNED_LIGHTMAP_INDIRECT_GLSL = `	Indirect indirect = readEnvironmentIndirect(surface, vec3(0.0), 1.0, 1.0);
+export const SKINNED_LIGHTMAP_INDIRECT_GLSL = `	Indirect indirect = readEnvironmentIndirect(surface, vec3(0.0), 1.0, 1.0);
 `;
 const SKINNED_UV_INPUT_ANCHOR = "in vec2 fragmentTextureCoordinate;\n";
 const SKINNED_SECOND_UV_ANCHOR = "	surface.uv1 = fragmentTextureCoordinate;\n";
