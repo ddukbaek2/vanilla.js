@@ -487,10 +487,10 @@ const engine = new Engine(new EngineConfiguration());
 engine.run(new Scene());
 engine.addPageEventListener((pageEvent) => {
 	if (pageEvent === PageEvent.pointerLocked) {
-		console.log("둘러보기 시작");
+		console.log("look around");
 	}
 	else if (pageEvent === PageEvent.pointerUnlocked) {
-		console.log("멈춤 메뉴");
+		console.log("pause menu");
 	}
 });
 engine.setPointerLocked(true);
