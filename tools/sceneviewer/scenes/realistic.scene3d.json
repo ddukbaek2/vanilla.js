@@ -106,7 +106,10 @@
 				"radius": 0.14
 			},
 			"position": [-1, 0.14, 0.2],
-			"material": "chrome"
+			"material": "chrome",
+			"drawOptions": {
+				"screenReflection": 0
+			}
 		},
 		{
 			"name": "grayBall",
