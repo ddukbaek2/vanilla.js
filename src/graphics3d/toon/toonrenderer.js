@@ -32,6 +32,7 @@ import { HAIR_SHADOW_STENCIL_BIT, HairShadowTarget } from "../hairshadow.js";
 import { EnvironmentBlockBuffer, ENVIRONMENT_IRRADIANCE_GLSL, ENVIRONMENT_REFLECTION_SAMPLER_NAME, ENVIRONMENT_REFLECTION_TEXTURE_UNIT, isProbeEnvironmentBlockUsed, LIGHT_PROBE_IRRADIANCE_GLSL, LIGHT_PROBE_VALUES_NAME, LIGHTMAP_DIRECTION_GLSL, LIGHTMAP_DIRECTION_SAMPLER_NAME, LIGHTMAP_DIRECTION_TEXTURE_UNIT, LIGHTMAP_PLAIN_GLSL, LIGHTMAP_SAMPLER_NAME, LIGHTMAP_SCALE_OFFSET_NAME, LIGHTMAP_SETTINGS_NAME, LIGHTMAP_TEXTURE_UNIT, readLightmapGlsl, REFLECTION_PROBE_SAMPLER_NAME, REFLECTION_PROBE_TEXTURE_UNIT, REFLECTION_PROBE_VALUES_NAME } from "../environmentlight.js";
 import { REFLECTION_PROBE_FLOAT_COUNT } from "../reflectionprobe.js";
 import { SkyRenderer } from "../skyrenderer.js";
+import { liftSurfaceFields, rewriteSurfaceChunks } from "../surfacefield.js";
 import { BAKED_FILL_BIT, BAKED_SUN_BIT } from "../lightenvironment.js";
 
 
@@ -2446,9 +2447,11 @@ export function composeToonProgramSources(material, instanceLayout, isAmbientOcc
 	const solidFragmentHead = addedFeatures.length > 0 ? insertAddedFeatures(SOLID_FRAGMENT_HEAD, headFeatures, TOON_ADDED_FEATURE_HEAD_GLSL_TABLE) : SOLID_FRAGMENT_HEAD;
 	const fragmentHead = fragmentDefines !== "" ? solidFragmentHead.replace("#version 300 es\n", `#version 300 es\n${fragmentDefines}`) : solidFragmentHead;
 	const vertexChunk = readMaterialChunk(material !== null ? material.getVertexChunk() : "", DEFAULT_VERTEX_CHUNK);
-	const uniformChunk = readMaterialChunk(material !== null ? material.getUniformChunk() : "");
-	const surfaceChunk = readMaterialChunk(material !== null ? material.getSurfaceChunk() : "", DEFAULT_SURFACE_CHUNK);
-	const lightChunk = readMaterialChunk(material !== null ? material.getLightChunk() : "", DEFAULT_LIGHT_CHUNK);
+	// 표면의 자리와 UV 와 노멀은 전역 변수로 올린다. (조각이 표면을 베껴 쓰면 구조체 그대로, surfacefield.js)
+	const materialChunks = [readMaterialChunk(material !== null ? material.getUniformChunk() : ""), readMaterialChunk(material !== null ? material.getSurfaceChunk() : "", DEFAULT_SURFACE_CHUNK), readMaterialChunk(material !== null ? material.getLightChunk() : "", DEFAULT_LIGHT_CHUNK)];
+	const exactChunks = rewriteSurfaceChunks(materialChunks, "ToonSurface", "ToonLighting");
+	const [uniformChunk, surfaceChunk, lightChunk] = exactChunks !== null ? exactChunks : materialChunks;
+	const readSurfaceFragment = (fragmentShader) => exactChunks !== null ? liftSurfaceFields(fragmentShader, "ToonSurface") : fragmentShader;
 	const instanceChunk = instanceLayout !== null ? instanceLayout.readDeclarationSource() : "";
 	const vertexHead = VERTEX_HEAD_CHUNK + FRAME_BLOCK_CHUNK + VERTEX_COMMON_CHUNK + instanceChunk + (isMorphed ? TOON_MORPH_GLSL + MORPH_VERTEX_STRUCT_CHUNK : VERTEX_STRUCT_CHUNK) + vertexChunk;
 	const attributeLocationTable = System.Object.assign({}, TOON_ATTRIBUTE_LOCATIONS);
@@ -2475,7 +2478,7 @@ export function composeToonProgramSources(material, instanceLayout, isAmbientOcc
 	const readDepthFragment = (fragmentShader) => insertAddedFeatures(fragmentShader, depthFeatures, TOON_DEPTH_FRAGMENT_GLSL_TABLE);
 	return {
 		solidVertexShader: addColorSpaceDefine(vertexHead + solidVertexBody, colorSpace),
-		solidFragmentShader: addColorSpaceDefine(readFragment(fragmentHead + uniformChunk + surfaceChunk + lightChunk + solidFragmentBody), colorSpace),
+		solidFragmentShader: addColorSpaceDefine(readFragment(readSurfaceFragment(fragmentHead + uniformChunk + surfaceChunk + lightChunk + solidFragmentBody)), colorSpace),
 		outlineVertexShader: addColorSpaceDefine(vertexHead + outlineSources.vertexBody, colorSpace),
 		outlineFragmentShader: addColorSpaceDefine(readFragment(outlineSources.fragmentShader), colorSpace),
 		depthVertexShader: addColorSpaceDefine(vertexHead + readDepthVertexBody(DEPTH_VERTEX_BODY), colorSpace),

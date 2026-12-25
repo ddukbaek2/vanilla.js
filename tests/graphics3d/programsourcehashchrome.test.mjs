@@ -35,7 +35,7 @@ const puppeteer = require("puppeteer-core");
 const repositoryPath = path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), "../..");
 const tablePath = path.join(repositoryPath, "tests/graphics3d/testdata/programsourcehash.json");
 const contentTypeTable = { ".js": "text/javascript", ".mjs": "text/javascript", ".json": "application/json", ".html": "text/html" };
-const FRAGMENT_STRUCT_NAME_LIST = ["Reflector", "Surface", "Light", "Indirect", "Lighting", "ToonSurface", "ToonLighting", "SkinSurface", "SkinLighting"]; // 조각 셰이더가 써도 되는 구조체.
+const FRAGMENT_STRUCT_NAME_LIST = ["Reflector", "Surface", "Indirect", "Lighting", "ToonSurface", "ToonLighting", "SkinSurface", "SkinLighting"]; // 조각 셰이더가 써도 되는 구조체.
 const argumentList = process.argv.slice(2);
 const isWriting = argumentList.includes("--write");
 const compareIndex = argumentList.indexOf("--compare");
@@ -657,6 +657,16 @@ for (const [, fragmentSource] of System.Object.values(sourceTable.table)) {
 		structNameSet.add(structName);
 	}
 }
+// 표면의 자리, UV, 노멀, 보는 쪽은 짓는 글에서 구조체 밖에 있다. (src/graphics3d/surfacefield.js)
+const exactFieldNameList = [];
+for (const [name, [, fragmentSource]] of System.Object.entries(sourceTable.table)) {
+	for (const [, structName, structBody] of fragmentSource.matchAll(/\bstruct\s+(Surface|ToonSurface|SkinSurface)\s*\{([^}]*)\}/g)) {
+		if (/\b(normal|geometryNormal|localPosition|worldPosition|viewDirection|strandTangent|uv|uv1);/.test(structBody)) {
+			exactFieldNameList.push(name + " " + structName);
+		}
+	}
+}
+checkEqual(exactFieldNameList.join(", "), "", "표면의 자리와 UV 와 노멀은 구조체에 담지 않음");
 checkEqual([...structNameSet].filter((name) => !FRAGMENT_STRUCT_NAME_LIST.includes(name)).sort().join(", "), "", "조각 셰이더의 구조체는 목록에 있는 것뿐 (아드레노의 16 비트 구조체)");
 const programCount = System.Object.keys(programTable).length;
 console.log("프로그램 " + programCount + " 개 (서로 다른 짝 " + new System.Set(System.Object.values(programTable)).size + " 개)");

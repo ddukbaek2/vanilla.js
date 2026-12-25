@@ -13,6 +13,7 @@ import { findDrawableOptions } from "./skinnedmodelmesh.js";
 import { ToonRenderer } from "./toon/toonrenderer.js";
 import { JOINT_BLOCK_GLSL, JointBlockBuffer, MORPH_WEIGHT_VECTOR_COUNT } from "./jointblock.js";
 import { EnvironmentBlockBuffer, ENVIRONMENT_REFLECTION_SAMPLER_NAME, ENVIRONMENT_REFLECTION_TEXTURE_UNIT, isProbeEnvironmentBlockUsed, LIGHT_PROBE_VALUES_NAME, LIGHTMAP_DIRECTION_SAMPLER_NAME, LIGHTMAP_DIRECTION_TEXTURE_UNIT, LIGHTMAP_SAMPLER_NAME, LIGHTMAP_SCALE_OFFSET_NAME, LIGHTMAP_SETTINGS_NAME, LIGHTMAP_TEXTURE_UNIT, REFLECTION_PROBE_SAMPLER_NAME, REFLECTION_PROBE_TEXTURE_UNIT, REFLECTION_PROBE_VALUES_NAME } from "./environmentlight.js";
+import { liftSurfaceFields } from "./surfacefield.js";
 import { insertSkinnedEnvironment, insertSkinnedLightmapUv, isSkinnedEnvironmentSupported, isSkinnedLightmapSupported, LIT_SHADER, MORPH_GLSL } from "./litshader.js";
 import { BAKED_FILL_BIT, BAKED_SUN_BIT, LightEnvironment, LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS } from "./lightenvironment.js";
 import { clearBakedLightUniforms, uploadLightEnvironment, writeShiftedModelElements, ZERO_RENDER_ORIGIN } from "./renderer3d.js";
@@ -332,6 +333,7 @@ export class SkinnedModelRenderer extends Object {
 	/** @private @type { Array<number> } */ #renderOrigin = ZERO_RENDER_ORIGIN; // 렌더 원점. ([x, y, z] 64 비트 수, setRenderOrigin, 카메라 상대가 아니면 [0, 0, 0])
 	/** @private @type { boolean } */ #isRelativePass = false; // 렌더 원점을 뺀 값으로 그리는지.
 	/** @private @type { Float32Array } */ #shiftedModelElements = new System.Float32Array(16); // 렌더 원점과 worldOffset 으로 옮긴 모델 행렬 칸. (다시 쓴다)
+	/** @private @type { boolean } */ #isSurfaceLifted; // 엔진 PBR 의 본 패스를 그대로 쓰는지. (그때만 표면의 칸을 전역 변수로 올린다, surfacefield.js, 받은 소스는 그대로 둔다)
 	/** @private @type { string } */ #fragmentShaderSource; // 본 패스 프래그먼트 원본. (그림자 거르기 변형을 지을 때 앞에 정의를 넣는다)
 	/** @private @type { string } */ #vertexShaderSource; // 본 패스 버텍스 원본.
 	/** @private @type { boolean } */ #isLitLightRead; // 본 패스 프래그먼트가 엔진 PBR 의 장면 빛 유니폼을 읽는지. (해의 색 sunRadiance 를 선언한 것, 정점 셰이더만 바꾼 렌더러와 SKINNED_FRAGMENTSHADER_SOURCE 를 넘긴 것도 읽는다)
@@ -408,6 +410,8 @@ export class SkinnedModelRenderer extends Object {
 		this.#webGL2RenderingContext = webGL2RenderingContext;
 		this.#shader = shader !== null || !isSourceReplaced ? drawShader : null;
 		this.#fragmentShaderSource = resolvedFragmentShaderSource.trim();
+		this.#isSurfaceLifted = !fragmentShaderSource && drawShader === LIT_SHADER;
+		const drawnFragmentShaderSource = this.readDrawnFragmentShaderSource(this.#fragmentShaderSource);
 		this.#vertexShaderSource = resolvedVertexShaderSource.trim();
 		this.#isLitLightRead = this.#fragmentShaderSource.includes(LIT_LIGHT_DECLARATION);
 		this.#isEnvironmentSupported = isSkinnedEnvironmentSupported(this.#fragmentShaderSource);
@@ -418,7 +422,7 @@ export class SkinnedModelRenderer extends Object {
 		this.#lightDefineNameSet = new System.Set([FILL_LIGHT_DEFINE_NAME, POINT_LIGHTS_DEFINE_NAME].filter((defineName) => this.#fragmentShaderSource.includes(defineName)));
 		// 공통 길로 그리는 렌더러의 세 프로그램은 처음 쓸 때 짓는다. (참조 프로그램을 읽는 게임과 와이어프레임만 쓴다)
 		const isCommon = !isSourceReplaced && shader === null;
-		this.#shaderProgram = isCommon ? new ReferenceShaderProgram(webGL2RenderingContext, this.#vertexShaderSource, this.#fragmentShaderSource, this.#referenceUse) : new ShaderProgram(webGL2RenderingContext, this.#vertexShaderSource, this.#fragmentShaderSource);
+		this.#shaderProgram = isCommon ? new ReferenceShaderProgram(webGL2RenderingContext, this.#vertexShaderSource, drawnFragmentShaderSource, this.#referenceUse) : new ShaderProgram(webGL2RenderingContext, this.#vertexShaderSource, drawnFragmentShaderSource);
 		this.#depthShaderProgram = isCommon ? new ReferenceShaderProgram(webGL2RenderingContext, shadowCasterSources.vertexShader, shadowCasterSources.fragmentShader, this.#referenceUse) : new ShaderProgram(webGL2RenderingContext, shadowCasterSources.vertexShader, shadowCasterSources.fragmentShader);
 		this.#wireframeShaderProgram = new ShaderProgram(webGL2RenderingContext, SKINNED_WIREFRAME_VERTEXSHADER_SOURCE.trim(), SKINNED_WIREFRAME_FRAGMENTSHADER_SOURCE.trim(), null, false, isCommon);
 		if (isCommon) {
@@ -1957,6 +1961,18 @@ export class SkinnedModelRenderer extends Object {
 	}
 
 	//==============================================================================
+	// 짓는 본 패스 프래그먼트 읽기. (엔진 PBR 이면 표면의 자리와 UV 와 노멀을 전역 변수로 올린 글)
+	//==============================================================================
+	/**
+	 * @param { string } fragmentShaderSource - 변형까지 넣은 프래그먼트.
+	 * @returns { string } 짓는 프래그먼트.
+	 * @private
+	 */
+	readDrawnFragmentShaderSource(fragmentShaderSource) {
+		return this.#isSurfaceLifted ? liftSurfaceFields(fragmentShaderSource, "Surface") : fragmentShaderSource;
+	}
+
+	//==============================================================================
 	// 본 패스 변형 프로그램 꺼내기. (처음 부를 때 짓는다)
 	//==============================================================================
 	/**
@@ -1978,7 +1994,7 @@ export class SkinnedModelRenderer extends Object {
 			const isCharacterShadow = variantName.includes(CHARACTER_SHADOW_DEFINE_NAME);
 			const isShadowExtinction = variantName.includes(SHADOW_EXTINCTION_DEFINE_NAME);
 			const shadowSource = isCharacterShadow || isShadowExtinction ? insertSkinnedShadowRegion(baseSource, this.#shadowRegion, isShadowExtinction) : baseSource;
-			const fragmentShaderSource = shadowSource.replace(/^(#version[^\n]*\n)/, `$1${defineText}`);
+			const fragmentShaderSource = this.readDrawnFragmentShaderSource(shadowSource).replace(/^(#version[^\n]*\n)/, `$1${defineText}`);
 			const vertexShaderSource = this.readVariantVertexShaderSource(isLightmap ? insertSkinnedLightmapUv(this.#vertexShaderSource) : this.#vertexShaderSource, variantName);
 			const drawnVertexShaderSource = isCharacterShadow ? insertSkinnedCharacterShadow(vertexShaderSource) : vertexShaderSource;
 			shaderProgram = this.#commonRenderer !== null ? new ReferenceShaderProgram(this.#webGL2RenderingContext, drawnVertexShaderSource, fragmentShaderSource, this.#referenceUse) : new ShaderProgram(this.#webGL2RenderingContext, drawnVertexShaderSource, fragmentShaderSource);
