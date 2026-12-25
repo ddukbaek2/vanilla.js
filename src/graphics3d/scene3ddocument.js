@@ -4,6 +4,16 @@
 const System = globalThis;
 
 
+/**
+ * @example <caption>구역 이름으로 씬의 값을 읽고 고치기</caption>
+ * import { Scene3D, SceneSection3D } from "./vanilla.js";
+ * const scene = new Scene3D(document.createElement("canvas").getContext("webgl2"));
+ * scene.setSettings(SceneSection3D.shadow, { resolution: 1024, strength: 0.7 });
+ * console.log(Object.values(SceneSection3D).filter((section) => scene.getSettings(section) !== null));
+ * scene.destroy();
+ */
+
+
 //==============================================================================
 // 3D 씬 파일의 꼴. (.scene3d.json, GL 없이 글을 읽고 살피고 쓴다, 러스트 판 src/graphics3d/scene3ddocument.rs 와 같은 표)
 // - 맨 위에 kind 와 version 이 있는 JSON 이다. 칸 이름은 엔진 세터의 이름에서 set 을 뗀 것이고, 인자가 여럿인 세터는 객체 하나로 묶는다. (setBloom → bloom { isEnabled, strength, ... })

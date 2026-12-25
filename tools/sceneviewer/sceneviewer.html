@@ -58334,14 +58334,15 @@ void main() {
     //==============================================================================
     /**
      * @param { string | null } file - 모형 파일의 경로. (.glb, .vrm 같은 GLB, 씬 파일에서 본 자리, null 이면 비운다)
-     * @param { Uint8Array | ArrayBuffer | null } [bytes] - 이미 받은 파일. (주면 그 경로를 읽지 않고 이것을 쓴다, 끌어다 놓은 파일)
+     * @param { Uint8Array | ArrayBuffer | null } [bytes] - 이미 받은 파일. (주면 그 경로를 읽지 않고 이것을 쓴다, 끌어다 놓은 파일, 같은 경로로 다시 주면 새 파일로 갈아 끼운다)
      * @returns { Promise<void> } 다 읽어 걸리면 풀린다. (읽지 못하면 앞의 모형을 두고 거절된다)
      */
     setModel(file, bytes = null) {
-      if (file !== null && bytes !== null) {
-        this.#scene.setFileBytes(file, bytes);
+      const values = { model: file, mesh: null, animation: null, morphWeights: null };
+      if (file === null || bytes === null) {
+        return this.#scene.changeObject(this.#record, values);
       }
-      return this.#scene.changeObject(this.#record, { model: file, mesh: null, animation: null, morphWeights: null });
+      return this.#scene.changeObjectFile(this.#record, values, file, bytes);
     }
     //==============================================================================
     // 모형 반환.
@@ -58421,6 +58422,9 @@ void main() {
     /** @private @type { Map<string, Uint8Array> } */
     #givenFileTable;
     // setFileBytes 로 받은 파일. (경로 → 바이트)
+    /** @private @type { Map<string, number> } */
+    #fileRevisionTable;
+    // 파일을 다시 받을 때마다 오르는 번호. (경로 → 번호, 같은 경로의 새 파일을 앞의 것과 가른다)
     /** @private @type { Map<string, Promise<Uint8Array>> } */
     #fetchedFileTable;
     // 씬을 지을 때 한꺼번에 읽기 시작한 파일.
@@ -58467,6 +58471,12 @@ void main() {
     #lightProbes;
     /** @private @type { ReflectionProbeGroup | null } */
     #reflectionProbes;
+    /** @private @type { number } */
+    #reflectionProbeResolution;
+    // 반사 프로브 무리를 지은 큐브의 한 변. (0 이면 품질 항목을 따른다)
+    /** @private @type { boolean } */
+    #isProbeDirty;
+    // 빛이나 물체가 바뀌어 반사 프로브를 다시 찍을지. (저장했다 다시 읽은 화면과 같게)
     /** @private @type { Map<string, object> } */
     #textureTable;
     // 열쇠 → { key, texture, count }.
@@ -58478,7 +58488,7 @@ void main() {
     // 나눠 쓰는 툰 재질.
     /** @private @type { Map<string, object> } */
     #modelTable;
-    // 모형 파일 → { file, source, json, bytes, count, restBounds, motionBoundsTable, imageTextureTable }.
+    // 원본 열쇠 → { key, file, source, json, bytes, count, restBounds, motionBoundsTable, imageTextureTable }.
     /** @private @type { Map<string, object> } */
     #meshMaterialTable;
     // 재질을 적지 않은 기본 도형의 흰 Lit. (하나)
@@ -58529,6 +58539,7 @@ void main() {
       this.#data = { kind: SCENE3D_KIND, version: SCENE3D_VERSION, name: options.name !== void 0 ? options.name : "", colorSpace: this.#colorSpace };
       this.#readFile = options.readFile !== void 0 ? options.readFile : null;
       this.#givenFileTable = new System68.Map();
+      this.#fileRevisionTable = new System68.Map();
       this.#fetchedFileTable = new System68.Map();
       this.#queue = new DrawQueue3D();
       this.#camera = new Camera3D();
@@ -58701,6 +58712,7 @@ void main() {
     }
     //==============================================================================
     // 이미 받은 파일 넣기. (그 경로를 읽을 때 읽는 함수 대신 이것을 쓴다, 끌어다 놓은 모형과 텍스처)
+    // - 이미 걸린 모형과 텍스처는 그대로 두고, 다음에 그 경로를 걸 때(SceneObject3D.setModel, setMaterialSettings, setSettings)부터 새 파일을 쓴다.
     //==============================================================================
     /**
      * @param { string } path - 씬 파일의 폴더에서 본 경로.
@@ -58708,11 +58720,16 @@ void main() {
      */
     setFileBytes(path, bytes) {
       const key = joinScenePath("", path);
-      if (bytes === null) {
+      const nextBytes = bytes !== null ? readFileBytes(bytes, key) : void 0;
+      if (this.#givenFileTable.get(key) === nextBytes) {
+        return;
+      }
+      this.#fileRevisionTable.set(key, this.#readFileRevision(key) + 1);
+      if (nextBytes === void 0) {
         this.#givenFileTable.delete(key);
         return;
       }
-      this.#givenFileTable.set(key, readFileBytes(bytes, key));
+      this.#givenFileTable.set(key, nextBytes);
     }
     //==============================================================================
     // 구역의 값 반환. (씬 파일의 칸 이름 그대로, 사본)
@@ -59022,6 +59039,7 @@ void main() {
       this.#recordList = this.#recordList.filter((entry) => entry !== record);
       this.#releaseRecordSource(record);
       this.#isLayoutDirty = true;
+      this.#isProbeDirty = true;
     }
     //==============================================================================
     // 장면의 경계 상자 반환. (보이는 물체 모두, 기본 자세)
@@ -59176,10 +59194,11 @@ void main() {
     /**
      * @param { object } record - 물체의 상태.
      * @param { object } values - 고칠 칸.
+     * @param { boolean } [isFileChanged] - 경로는 같아도 파일이 바뀌었는지. (기본 false)
      * @returns { Promise<void> } 다 걸리면 풀린다.
      * @private
      */
-    changeObject(record, values) {
+    changeObject(record, values, isFileChanged = false) {
       if (!this.#recordList.includes(record)) {
         throw new System68.Error(`Scene3D: \uBE80 \uBB3C\uCCB4\uB294 \uACE0\uCE58\uC9C0 \uBABB\uD55C\uB2E4. ("${record.data.name}")`);
       }
@@ -59191,7 +59210,7 @@ void main() {
       const nextData = mergeSceneRecord(previousData, values);
       this.#checkObject(nextData, previousData);
       this.#replaceObjectData(record, nextData);
-      const isSourceChanged = ["model", "mesh", "material", "drawableMaterials", "drawOptions", "lightmapName"].some((name) => !isSameSceneValue(previousData[name], nextData[name]));
+      const isSourceChanged = isFileChanged || ["model", "mesh", "material", "drawableMaterials", "drawOptions", "lightmapName"].some((name) => !isSameSceneValue(previousData[name], nextData[name]));
       if (!isSourceChanged) {
         return System68.Promise.resolve();
       }
@@ -59205,6 +59224,27 @@ void main() {
           throw error;
         }
       });
+    }
+    //==============================================================================
+    // 받은 파일로 물체의 값 고치기. (읽지 못하는 파일이면 그 경로의 앞 파일로 되돌린다, SceneObject3D 가 부른다)
+    //==============================================================================
+    /**
+     * @param { object } record - 물체의 상태.
+     * @param { object } values - 고칠 칸.
+     * @param { string } file - 파일의 경로.
+     * @param { Uint8Array | ArrayBuffer } bytes - 파일의 바이트.
+     * @returns { Promise<void> } 다 걸리면 풀린다.
+     * @private
+     */
+    async changeObjectFile(record, values, file, bytes) {
+      const previousBytes = this.#givenFileTable.get(joinScenePath("", file));
+      this.setFileBytes(file, bytes);
+      try {
+        await this.changeObject(record, values, true);
+      } catch (error) {
+        this.setFileBytes(file, previousBytes !== void 0 ? previousBytes : null);
+        throw error;
+      }
     }
     //==============================================================================
     // 월드 행렬과 경계 다시 셈하기. (물체의 자리나 모형이 바뀐 때만)
@@ -59403,6 +59443,7 @@ void main() {
       this.#refreshClip(record);
       record.isPoseDirty = true;
       this.#isLayoutDirty = true;
+      this.#isProbeDirty = true;
     }
     //==============================================================================
     // 재질의 문서 바꾸기. (없던 이름이면 뒤에 더한다)
@@ -59479,6 +59520,13 @@ void main() {
       throw STALE_TASK;
     }
     //==============================================================================
+    // 파일의 번호. (다시 받을 때마다 오른다)
+    //==============================================================================
+    #readFileRevision(path) {
+      const revision = this.#fileRevisionTable.get(joinScenePath("", path));
+      return revision !== void 0 ? revision : 0;
+    }
+    //==============================================================================
     // 파일 읽기. (받아 둔 것, 읽기 시작한 것, 읽는 함수의 차례)
     //==============================================================================
     async #readBytes(path) {
@@ -59552,6 +59600,8 @@ void main() {
       this.#lightmapBake = null;
       this.#lightProbes = null;
       this.#reflectionProbes = null;
+      this.#reflectionProbeResolution = 0;
+      this.#isProbeDirty = false;
       this.#textureTable = new System68.Map();
       this.#materialTable = new System68.Map();
       this.#toonMaterialTable = new System68.Map();
@@ -59659,6 +59709,7 @@ void main() {
       if (renderer === null) {
         return;
       }
+      this.#isProbeDirty = true;
       const lightSet = renderer.getLightSet();
       switch (section) {
         case SceneSection3D.light:
@@ -59695,7 +59746,7 @@ void main() {
     #isSectionLoadNeeded(section) {
       switch (section) {
         case SceneSection3D.environment: {
-          return this.#readEnvironmentKey() !== this.#environmentKey;
+          return this.#readEnvironmentKey() !== this.#environmentKey || this.#isReflectionProbeResolutionChanged();
         }
         case SceneSection3D.toon: {
           const rampSettings = this.#readSection(SceneSection3D.toon).rampTexture;
@@ -59726,6 +59777,9 @@ void main() {
       switch (section) {
         case SceneSection3D.environment: {
           await this.#loadEnvironment(serial);
+          if (this.#isReflectionProbeResolutionChanged()) {
+            await this.#loadReflectionProbes(serial);
+          }
           return;
         }
         case SceneSection3D.toon: {
@@ -59925,6 +59979,19 @@ void main() {
       this.#renderer.getLightSet().getLightEnvironment().setLightProbes(this.#lightProbes !== null ? this.#lightProbes : bakedProbes);
     }
     //==============================================================================
+    // 반사 프로브의 큐브 한 변 읽기. (environment.reflectionProbeResolution, 적지 않았으면 0)
+    //==============================================================================
+    #readReflectionProbeResolution() {
+      const resolution = this.#readSection(SceneSection3D.environment).reflectionProbeResolution;
+      return isGiven(resolution) ? resolution : 0;
+    }
+    //==============================================================================
+    // 지은 반사 프로브의 큐브 한 변이 문서와 다른지. (면의 파일로 채운 프로브는 크기를 바꾸면 다시 채워야 해 무리를 다시 짓는다)
+    //==============================================================================
+    #isReflectionProbeResolutionChanged() {
+      return this.#reflectionProbes !== null && this.#reflectionProbeResolution !== this.#readReflectionProbeResolution();
+    }
+    //==============================================================================
     // 반사 프로브 짓기. (여섯 면의 파일을 적었으면 그것으로 채우고, 아니면 그릴 때 장면을 찍는다)
     //==============================================================================
     async #loadReflectionProbes(serial) {
@@ -59954,8 +60021,8 @@ void main() {
       const previousProbes = this.#reflectionProbes;
       this.#reflectionProbes = null;
       if (probeList.length > 0) {
-        const resolution = this.#readSection(SceneSection3D.environment).reflectionProbeResolution;
-        this.#reflectionProbes = new ReflectionProbeGroup(this.#webGL2RenderingContext, isGiven(resolution) ? { resolution } : {});
+        this.#reflectionProbeResolution = this.#readReflectionProbeResolution();
+        this.#reflectionProbes = new ReflectionProbeGroup(this.#webGL2RenderingContext, { resolution: this.#reflectionProbeResolution });
         for (const { options, faceList } of probeList) {
           const probe = this.#reflectionProbes.addProbe(options);
           if (faceList !== null) {
@@ -59972,7 +60039,7 @@ void main() {
     // 텍스처의 열쇠. (같은 파일을 같은 꼴로 올린 것은 나눠 쓴다)
     //==============================================================================
     #readTextureKey(file, options) {
-      return `${joinScenePath("", file)}|${System68.JSON.stringify([options.isColorData !== false, options.isMipmapped !== false, options.isRepeated !== false, options.isFiltered !== false, isGiven(options.anisotropy) ? options.anisotropy : 0])}`;
+      return `${joinScenePath("", file)}|${System68.JSON.stringify([this.#readFileRevision(file), options.isColorData !== false, options.isMipmapped !== false, options.isRepeated !== false, options.isFiltered !== false, isGiven(options.anisotropy) ? options.anisotropy : 0])}`;
     }
     //==============================================================================
     // 텍스처 꺼내기. (없으면 읽어 올린다, 다 쓰면 releaseTexture)
@@ -60060,7 +60127,7 @@ void main() {
         return materialEntry.shared;
       }
       const materialIndex = drawable.meshDescription.materialIndex;
-      const key = `${modelEntry.file}|${materialIndex}`;
+      const key = `${modelEntry.key}|${materialIndex}`;
       let options = materialEntry.variantTable.get(key);
       if (options === void 0) {
         const gltfMaterial = materialIndex >= 0 ? modelEntry.json.materials[materialIndex] : {};
@@ -60120,8 +60187,8 @@ void main() {
     //==============================================================================
     // 모형 꺼내기. (같은 파일은 한 번만 올려 나눠 쓴다, 다 쓰면 releaseModel)
     //==============================================================================
-    async #acquireModel(file, serial) {
-      let modelEntry = this.#modelTable.get(file);
+    async #acquireModel(key, file, serial) {
+      let modelEntry = this.#modelTable.get(key);
       if (modelEntry === void 0) {
         const bytes = await this.#readBytes(file);
         const arrayBuffer = readArrayBuffer(bytes);
@@ -60140,8 +60207,8 @@ void main() {
         }
         this.#checkSerial(serial, () => source.destroy());
         source.applyPose([]);
-        modelEntry = { file, source, json, bytes, count: 0, restBounds: readSkinnedBounds(source), motionBoundsTable: new System68.Map(), imageTextureTable: new System68.Map() };
-        this.#modelTable.set(file, modelEntry);
+        modelEntry = { key, file, source, json, bytes, count: 0, restBounds: readSkinnedBounds(source), motionBoundsTable: new System68.Map(), imageTextureTable: new System68.Map() };
+        this.#modelTable.set(key, modelEntry);
       }
       modelEntry.count += 1;
       return modelEntry;
@@ -60159,13 +60226,13 @@ void main() {
     // 모형 지우기. (이어받은 재질과 따로 올린 텍스처까지)
     //==============================================================================
     #deleteModelEntry(modelEntry) {
-      if (this.#modelTable.get(modelEntry.file) !== modelEntry) {
+      if (this.#modelTable.get(modelEntry.key) !== modelEntry) {
         return;
       }
-      this.#modelTable.delete(modelEntry.file);
+      this.#modelTable.delete(modelEntry.key);
       for (const materialEntry of this.#materialTable.values()) {
         for (const key of System68.Array.from(materialEntry.variantTable.keys())) {
-          if (key.startsWith(`${modelEntry.file}|`)) {
+          if (key.startsWith(`${modelEntry.key}|`)) {
             materialEntry.variantTable.delete(key);
           }
         }
@@ -60189,12 +60256,19 @@ void main() {
       }
     }
     //==============================================================================
-    // 물체의 원본 열쇠. (구운 폴더가 두 번째 UV 를 넣어 새로 쓴 모형이면 그 파일)
+    // 물체가 읽을 모형 파일의 경로. (구운 폴더가 두 번째 UV 를 넣어 새로 쓴 모형이면 그 파일)
+    //==============================================================================
+    #readModelPath(data) {
+      const bakedFile = this.#lightmapBake !== null ? this.#lightmapBake.readMeshFileName(data.model) : null;
+      return bakedFile !== null ? joinScenePath(readSceneDirectory(this.#data.lightmap), bakedFile) : joinScenePath("", data.model);
+    }
+    //==============================================================================
+    // 물체의 원본 열쇠. (모형 파일과 그 번호, 기본 도형의 값, 비었으면 빈 글)
     //==============================================================================
     #readSourceKey(data) {
       if (isGiven(data.model)) {
-        const bakedFile = this.#lightmapBake !== null ? this.#lightmapBake.readMeshFileName(data.model) : null;
-        return `model:${bakedFile !== null ? joinScenePath(readSceneDirectory(this.#data.lightmap), bakedFile) : joinScenePath("", data.model)}`;
+        const file = this.#readModelPath(data);
+        return `model:${this.#readFileRevision(file)}:${file}`;
       }
       if (isGiven(data.mesh)) {
         return `mesh:${this.#lightmapBake !== null ? this.#data.lightmap : ""}:${System68.JSON.stringify(data.mesh)}`;
@@ -60214,7 +60288,7 @@ void main() {
       if (sourceKey !== record.sourceKey) {
         nextSource = { sourceKey, modelEntry: null, model: null, mesh: null, restBounds: null };
         if (sourceKey.startsWith("model:")) {
-          nextSource.modelEntry = await this.#acquireModel(sourceKey.slice("model:".length), serial);
+          nextSource.modelEntry = await this.#acquireModel(sourceKey, this.#readModelPath(data), serial);
           nextSource.model = nextSource.modelEntry.source.createInstance();
           nextSource.restBounds = nextSource.modelEntry.restBounds;
         } else if (sourceKey !== "") {
@@ -60246,6 +60320,7 @@ void main() {
       System68.Object.assign(record, drawing);
       record.isPoseDirty = true;
       this.#isLayoutDirty = true;
+      this.#isProbeDirty = true;
     }
     //==============================================================================
     // 기본 도형 올리기.
@@ -60453,7 +60528,7 @@ void main() {
         return;
       }
       const appliedSettings = this.#appliedPostProcess;
-      if (appliedSettings !== null && (hasRemovedSetting(appliedSettings, settings) || ["useFloatColor", "depthBits", "useStencil"].some((name) => appliedSettings[name] !== settings[name]))) {
+      if (appliedSettings !== null && appliedSettings !== settings && (hasRemovedSetting(appliedSettings, settings) || ["useFloatColor", "depthBits", "useStencil"].some((name) => appliedSettings[name] !== settings[name]))) {
         this.#deletePostProcess();
       }
       if (this.#postProcess === null) {
@@ -60476,7 +60551,7 @@ void main() {
     //==============================================================================
     #refreshScreenOutline() {
       const settings = this.#readEnabledSection(SceneSection3D.screenOutline);
-      if (settings === null || hasRemovedSetting(this.#appliedScreenOutline, settings)) {
+      if (settings === null || this.#appliedScreenOutline !== settings && hasRemovedSetting(this.#appliedScreenOutline, settings)) {
         if (this.#screenOutline !== null) {
           this.#queue.setScreenOutline(null);
           this.#screenOutline.destroy();
@@ -60502,7 +60577,7 @@ void main() {
     #refreshShadowMap() {
       const renderer = this.#renderer;
       const settings = this.#readEnabledSection(SceneSection3D.shadow);
-      if (settings === null || hasRemovedSetting(this.#appliedShadow, settings)) {
+      if (settings === null || this.#appliedShadow !== settings && hasRemovedSetting(this.#appliedShadow, settings)) {
         if (this.#shadowMap !== null) {
           renderer.setShadow(null);
           this.#shadowMap.destroy();
@@ -60666,7 +60741,7 @@ void main() {
           queue.drawLocalShadows(renderer, this.#shadowAtlas);
         }
         if (this.#reflectionProbes !== null) {
-          this.#reflectionProbes.update(renderer, (captureRenderer, view) => queue.drawProbeView(captureRenderer, view));
+          this.#updateReflectionProbes();
         }
         const environment = this.#readSection(SceneSection3D.environment);
         const backgroundColor = isGiven(environment.backgroundColor) ? environment.backgroundColor : [0, 0, 0];
@@ -60680,6 +60755,21 @@ void main() {
         webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, previousFramebuffer);
         webGL2RenderingContext.viewport(previousViewport[0], previousViewport[1], previousViewport[2], previousViewport[3]);
       }
+    }
+    //==============================================================================
+    // 반사 프로브 찍기. (저절로 찍는 것은 씬을 고친 뒤 다시 찍는다, 클립이 움직인 것만으로는 다시 찍지 않는다)
+    //==============================================================================
+    #updateReflectionProbes() {
+      const reflectionProbes = this.#reflectionProbes;
+      if (this.#isProbeDirty) {
+        this.#isProbeDirty = false;
+        for (const probe of reflectionProbes.getProbes()) {
+          if (probe.getOptions().refresh !== ReflectionProbeRefresh.manual) {
+            probe.requestCapture();
+          }
+        }
+      }
+      reflectionProbes.update(this.#renderer, (renderer, view) => this.#queue.drawProbeView(renderer, view));
     }
     //==============================================================================
     // 후처리를 거쳐 그리기.
@@ -62352,6 +62442,10 @@ void main() {
         System73.document.body.appendChild(this.#fileInputElement);
         this.buildLayout();
         this.#listenInput();
+      }
+      if (this.#webGL2RenderingContext === null) {
+        this.#reportError(new System73.Error("WebGL2"));
+        return;
       }
       await this.#loadFromParameters();
       if (this.#isCapture) {

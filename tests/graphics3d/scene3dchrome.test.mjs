@@ -84,7 +84,8 @@ async function runInPage(callback) {
 	const page = await browser.newPage();
 	const pageErrorList = [];
 	page.on("console", (message) => {
-		if (message.type() === "error" && !message.text().startsWith("Failed to load resource")) {
+		// 컨텍스트를 일부러 잃는 시험이 있어 엔진이 그것을 알리는 글은 오류로 치지 않는다.
+		if (message.type() === "error" && !message.text().startsWith("Failed to load resource") && !message.text().startsWith("Engine: WebGL2 context lost")) {
 			pageErrorList.push(message.text());
 		}
 	});
@@ -397,6 +398,13 @@ try {
 			smallStepCount += step > 8 ? 1 : 0;
 		}
 
+		// 같은 이름의 다른 파일, 같은 이름의 깨진 파일.
+		await slot.setModel("smallfox.glb", await readBytes("/examples/ancientmountain/assets/mannequin_female.glb"));
+		const sameNameDifference = countDifferences(smallPixels, drawScene(scene));
+		await slot.setModel("smallfox.glb", smallBytes);
+		const brokenText = await slot.setModel("smallfox.glb", new Uint8Array(40)).then(() => "no error", (error) => error.message);
+		const brokenDifference = countDifferences(smallPixels, drawScene(scene));
+
 		// 읽지 못하는 모형과 텍스처.
 		await slot.setModel("fox.glb", foxBytes);
 		const textBefore = scene.toJsonText();
@@ -461,7 +469,7 @@ try {
 		})();
 		scene.destroy();
 		return {
-			foxDifference: countDifferences(emptyPixels, foxPixels), sameFoxDifference: countDifferences(foxPixels, secondFoxPixels), bounds: bounds, emptyMemory: emptyMemory, foxMemory: foxMemory, largestSmallStep: largestSmallStep, smallStepCount: smallStepCount,
+			foxDifference: countDifferences(emptyPixels, foxPixels), sameFoxDifference: countDifferences(foxPixels, secondFoxPixels), bounds: bounds, emptyMemory: emptyMemory, foxMemory: foxMemory, largestSmallStep: largestSmallStep, smallStepCount: smallStepCount, sameNameDifference: sameNameDifference, brokenText: brokenText, brokenDifference: brokenDifference,
 			errorTextList: errorTextList, isTextKept: isTextKept, failureDifference: failureDifference, changedDifference: changedDifference, restoredDifference: restoredDifference, toonOrange: toonOrange, unlitOrange: unlitOrange, whiteOrange: whiteOrange,
 			backDifference: backDifference, hiddenDifference: hiddenDifference, addedDifference: addedDifference, removedDifference: removedDifference, nameText: nameText, duplicateText: duplicateText, isBoxObject: box.getName() === "box", error: gl.getError(),
 		};
@@ -472,6 +480,9 @@ try {
 	checkNear(Math.max(...edited.bounds.maximum.map((value, axis) => value - edited.bounds.minimum[axis])), 1.8, 1e-5, "가장 긴 변이 fit 의 크기");
 	check(edited.emptyMemory !== edited.foxMemory, "모형은 GPU 메모리를 쓴다");
 	check(edited.smallStepCount < 150, `단위가 다른 모형의 화면: 8 넘게 다른 값 ${edited.smallStepCount} 개 (가장 큰 차이 ${edited.largestSmallStep})`);
+	check(edited.sameNameDifference > 1000, "같은 이름의 다른 파일로 갈아 끼운다: 다른 화소 " + edited.sameNameDifference);
+	check(edited.brokenText.includes("smallfox.glb"), "깨진 파일의 오류: " + edited.brokenText);
+	checkEqual(edited.brokenDifference, 0, "깨진 파일이면 앞의 모형 그대로");
 	check(edited.errorTextList[0].includes("missing.glb") && edited.errorTextList[1].includes("broken.glb") && edited.errorTextList[2].includes("missing.png") && edited.errorTextList[3].includes("missing.hdr") && edited.errorTextList[4].includes("missing.glb"), "읽지 못한 파일의 오류: " + edited.errorTextList.join(" / "));
 	check(edited.isTextKept, "읽지 못하면 문서가 그대로");
 	checkEqual(edited.failureDifference, 0, "읽지 못한 뒤 화면의 다른 화소");
@@ -555,9 +566,29 @@ try {
 		hdrScene.setFileBytes("sky.hdr", hdrBytes);
 		await hdrScene.setSettings(SceneSection3D.environment, { file: "sky.hdr", reflectionResolution: 32 });
 		const litPixels = drawScene(hdrScene);
+		// 반사 프로브. (온통 붉은 면 여섯을 비추는 금속 공, 크기를 바꿔도 다시 채운다, 면을 빼면 장면을 찍는다)
+		const redBytes = hdrBytes.slice();
+		for (let index = 0; index < 32; ++index) {
+			redBytes.set([200, 4, 4, 129], header.length + index * 4);
+		}
+		const redHeader = new TextEncoder().encode("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 4 +X 4\n");
+		const redFace = new Uint8Array(redHeader.length + 64);
+		redFace.set(redHeader);
+		redFace.set(redBytes.subarray(header.length, header.length + 64), redHeader.length);
+		hdrScene.setFileBytes("red.hdr", redFace);
+		await hdrScene.setSettings(SceneSection3D.environment, { reflectionProbeResolution: 16 });
+		await hdrScene.setMaterialSettings("chrome", { metallicFactor: 1, roughnessFactor: 0.2 });
+		await hdrScene.findObject("ball").setSettings({ material: "chrome" });
+		const probeBox = { position: [0, 0, 0], minimum: [-3, -3, -3], maximum: [3, 3, 3] };
+		await hdrScene.setSettings(SceneSection3D.reflectionProbes, [{ ...probeBox, faceFiles: Array.from({ length: 6 }, () => "red.hdr") }]);
+		const redPixels = drawScene(hdrScene);
+		await hdrScene.setSettings(SceneSection3D.environment, { reflectionProbeResolution: 32 });
+		const largeRedPixels = drawScene(hdrScene);
+		await hdrScene.setSettings(SceneSection3D.reflectionProbes, [probeBox]);
+		const capturedPixels = drawScene(hdrScene);
 		const readPixel = (pixels, x, y) => Array.from(pixels.slice((y * canvas.width + x) * 4, (y * canvas.width + x) * 4 + 3));
 		const center = [canvas.width / 2, canvas.height / 2];
-		const result = { darkTop: readPixel(darkPixels, center[0], center[1] + 40), litTop: readPixel(litPixels, center[0], center[1] + 40), litBottom: readPixel(litPixels, center[0], center[1] - 40) };
+		const result = { darkTop: readPixel(darkPixels, center[0], center[1] + 40), litTop: readPixel(litPixels, center[0], center[1] + 40), litBottom: readPixel(litPixels, center[0], center[1] - 40), redCenter: readPixel(redPixels, ...center), largeRedCenter: readPixel(largeRedPixels, ...center), capturedCenter: readPixel(capturedPixels, ...center) };
 		hdrScene.destroy();
 		return { ...result, bakedDifference: countDifferences(bakedPixels, handPixels), plainDifference: countDifferences(bakedPixels, plainPixels), probeDifference: countDifferences(plainPixels, probePixels), error: gl.getError() };
 	});
@@ -567,6 +598,10 @@ try {
 	checkEqual(Math.max(...baked.darkTop), 0, "빛이 없는 공은 검다");
 	check(baked.litTop[2] > 150 && baked.litTop[2] > baked.litTop[0] + 60, ".hdr 의 푸른 위쪽 빛: " + baked.litTop.join(", "));
 	check(baked.litBottom[2] < baked.litTop[2] - 30, ".hdr 의 어두운 아래쪽: " + baked.litBottom.join(", "));
+	for (const [name, color] of [["16", baked.redCenter], ["32", baked.largeRedCenter]]) {
+		check(color[0] > 150 && color[1] < 80, `면의 파일로 채운 반사 프로브(${name}): ${color.join(", ")}`);
+	}
+	check(baked.capturedCenter[0] < 100, "찍은 반사 프로브에는 붉은 면이 없다: " + baked.capturedCenter.join(", "));
 	checkEqual(baked.error, 0, "GL 오류");
 
 	//==============================================================================
@@ -727,14 +762,28 @@ try {
 		const height = Math.round(screenRect.size.y);
 		const left = Math.round(screenRect.position.x);
 		const bottom = gl.drawingBufferHeight - Math.round(screenRect.position.y) - height;
-		const viewPixels = await new Promise((resolve) => requestAnimationFrame(() => {
+		const readViewPixels = () => new Promise((resolve) => requestAnimationFrame(() => {
 			requestAnimationFrame(() => {
 				const pixels = new Uint8Array(width * height * 4);
 				gl.readPixels(left, bottom, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
 				resolve(pixels);
 			});
 		}));
+		const viewPixels = await readViewPixels();
 		const viewPoint = view.getCamera().projectToView(0, 0.9, 0, Rect.create(0, 0, width, height));
+		// 엔진 안에서 컨텍스트를 잃었다 되살린다.
+		const extension = gl.getExtension("WEBGL_lose_context");
+		const waitForEvent = (name) => new Promise((resolve) => canvas.addEventListener(name, resolve, { once: true }));
+		const lostPromise = waitForEvent("webglcontextlost");
+		extension.loseContext();
+		await lostPromise;
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		const restoredPromise = waitForEvent("webglcontextrestored");
+		extension.restoreContext();
+		await restoredPromise;
+		toonScene.getRenderer().setAsyncProgramBuild(false);
+		await toonScene.waitUntilReady();
+		const restoredPixels = await readViewPixels();
 		// 같은 크기의 캔버스에 바로.
 		const directCanvas = Object.assign(document.createElement("canvas"), { width: width, height: height });
 		const directGl = directCanvas.getContext("webgl2", { antialias: false, stencil: true, preserveDrawingBuffer: true });
@@ -745,7 +794,9 @@ try {
 		const scenePoint = directScene.getCamera().projectToView(0, 0.9, 0, Rect.create(0, 0, width, height));
 		let differenceCount = 0;
 		let filledCount = 0;
+		let restoredDifferenceCount = 0;
 		for (let index = 0; index < viewPixels.length; index += 4) {
+			restoredDifferenceCount += [0, 1, 2].some((channel) => viewPixels[index + channel] !== restoredPixels[index + channel]) ? 1 : 0;
 			filledCount += viewPixels[index] > 0 ? 1 : 0;
 			differenceCount += [0, 1, 2].some((channel) => Math.abs(viewPixels[index + channel] - directPixels[index + channel]) > 1) ? 1 : 0;
 		}
@@ -753,10 +804,11 @@ try {
 		const isDetached = view.getRenderer() === null;
 		toonScene.destroy();
 		directScene.destroy();
-		return { width: width, height: height, differenceCount: differenceCount, filledCount: filledCount, viewPoint: [viewPoint.x, viewPoint.y], scenePoint: [scenePoint.x, scenePoint.y], isDetached: isDetached };
+		return { width: width, height: height, differenceCount: differenceCount, restoredDifferenceCount: restoredDifferenceCount, filledCount: filledCount, viewPoint: [viewPoint.x, viewPoint.y], scenePoint: [scenePoint.x, scenePoint.y], isDetached: isDetached };
 	});
 	check(attached.filledCount > attached.width * attached.height * 0.9, `노드 뷰에 그려졌다: ${attached.filledCount} / ${attached.width * attached.height}`);
 	checkEqual(attached.differenceCount, 0, "노드 뷰와 캔버스의 다른 화소");
+	checkEqual(attached.restoredDifferenceCount, 0, "엔진 안에서 되살린 화면의 다른 화소");
 	checkNear(attached.viewPoint, attached.scenePoint, 0.01, "뷰의 카메라");
 	check(attached.isDetached, "떼면 렌더러를 놓는다");
 }

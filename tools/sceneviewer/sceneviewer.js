@@ -215,6 +215,10 @@ class SceneViewer {
 			this.buildLayout();
 			this.#listenInput();
 		}
+		if (this.#webGL2RenderingContext === null) {
+			this.#reportError(new System.Error("WebGL2"));
+			return;
+		}
 		await this.#loadFromParameters();
 		if (this.#isCapture) {
 			this.#finishCapture();

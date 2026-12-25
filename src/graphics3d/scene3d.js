@@ -208,14 +208,15 @@ export class SceneObject3D extends Object {
 	//==============================================================================
 	/**
 	 * @param { string | null } file - 모형 파일의 경로. (.glb, .vrm 같은 GLB, 씬 파일에서 본 자리, null 이면 비운다)
-	 * @param { Uint8Array | ArrayBuffer | null } [bytes] - 이미 받은 파일. (주면 그 경로를 읽지 않고 이것을 쓴다, 끌어다 놓은 파일)
+	 * @param { Uint8Array | ArrayBuffer | null } [bytes] - 이미 받은 파일. (주면 그 경로를 읽지 않고 이것을 쓴다, 끌어다 놓은 파일, 같은 경로로 다시 주면 새 파일로 갈아 끼운다)
 	 * @returns { Promise<void> } 다 읽어 걸리면 풀린다. (읽지 못하면 앞의 모형을 두고 거절된다)
 	 */
 	setModel(file, bytes = null) {
-		if (file !== null && bytes !== null) {
-			this.#scene.setFileBytes(file, bytes);
+		const values = { model: file, mesh: null, animation: null, morphWeights: null };
+		if (file === null || bytes === null) {
+			return this.#scene.changeObject(this.#record, values);
 		}
-		return this.#scene.changeObject(this.#record, { model: file, mesh: null, animation: null, morphWeights: null });
+		return this.#scene.changeObjectFile(this.#record, values, file, bytes);
 	}
 
 	//==============================================================================
@@ -300,6 +301,7 @@ export class SceneObject3D extends Object {
 // - 애니메이션: animation 을 적지 않은 모형은 모형 파일의 기본 자세다. 적으면 그 클립이 update 의 시간만큼 나아간다.
 // - 재질: lit, toon, unlit, skin. isMaterialFollowed 를 켜면 모형 파일의 재질(바탕 그림, 노멀 맵, 빛남, 면과 알파)을 이어받고 적은 칸만 덮는다. 빈 자리에 어떤 모형이 와도 제 그림으로 툰이 된다.
 //   재질을 적지 않은 모형은 파일의 재질(LitMaterial), 기본 도형은 흰 Lit 이다.
+// - 반사 프로브: faceFiles 를 적지 않은 것은 그릴 때 장면을 찍고, 씬을 고치면 다시 찍는다. (클립이 움직인 것만으로는 다시 찍지 않는다, 움직이는 것까지 비추려면 refresh 를 continuous 로)
 // - 색 공간: 씬 파일의 colorSpace 로 그린다. (적지 않으면 gamma) 엔진의 색 공간과 다르면 한 번 알린다. (엔진이 그리는 2D 와 다른 3D 는 이 씬의 값 그대로 맞게 나온다)
 // - 품질 단계: 엔진이 있으면 파일에 적지 않은 품질 항목(그림자 해상도 같은 것)은 엔진의 품질 단계를 따른다. 어디서나 똑같아야 하는 값은 파일에 적는다. 엔진이 없는 뷰어는 단계가 없어 늘 같다.
 // - 컨텍스트를 잃으면 GPU 자원을 놓고, 되살아나면 문서와 파일로 다시 짓는다. (그동안 draw 는 아무것도 하지 않는다)
@@ -352,6 +354,7 @@ export class Scene3D extends Object {
 	/** @private @type { object } */ #data; // 씬 문서. (하나뿐인 원본)
 	/** @private @type { Function | null } */ #readFile; // async (경로) → Uint8Array.
 	/** @private @type { Map<string, Uint8Array> } */ #givenFileTable; // setFileBytes 로 받은 파일. (경로 → 바이트)
+	/** @private @type { Map<string, number> } */ #fileRevisionTable; // 파일을 다시 받을 때마다 오르는 번호. (경로 → 번호, 같은 경로의 새 파일을 앞의 것과 가른다)
 	/** @private @type { Map<string, Promise<Uint8Array>> } */ #fetchedFileTable; // 씬을 지을 때 한꺼번에 읽기 시작한 파일.
 	/** @private @type { ToonRenderer | null } */ #renderer;
 	/** @private @type { DrawQueue3D } */ #queue;
@@ -372,10 +375,12 @@ export class Scene3D extends Object {
 	/** @private @type { LightmapBake | null } */ #lightmapBake;
 	/** @private @type { LightProbeGroup | null } */ #lightProbes;
 	/** @private @type { ReflectionProbeGroup | null } */ #reflectionProbes;
+	/** @private @type { number } */ #reflectionProbeResolution; // 반사 프로브 무리를 지은 큐브의 한 변. (0 이면 품질 항목을 따른다)
+	/** @private @type { boolean } */ #isProbeDirty; // 빛이나 물체가 바뀌어 반사 프로브를 다시 찍을지. (저장했다 다시 읽은 화면과 같게)
 	/** @private @type { Map<string, object> } */ #textureTable; // 열쇠 → { key, texture, count }.
 	/** @private @type { Map<string, object> } */ #materialTable; // 이름 → { settings, textures, textureEntryList, shared, variantTable }.
 	/** @private @type { Map<string, ToonMaterial> } */ #toonMaterialTable; // 나눠 쓰는 툰 재질.
-	/** @private @type { Map<string, object> } */ #modelTable; // 모형 파일 → { file, source, json, bytes, count, restBounds, motionBoundsTable, imageTextureTable }.
+	/** @private @type { Map<string, object> } */ #modelTable; // 원본 열쇠 → { key, file, source, json, bytes, count, restBounds, motionBoundsTable, imageTextureTable }.
 	/** @private @type { Map<string, object> } */ #meshMaterialTable; // 재질을 적지 않은 기본 도형의 흰 Lit. (하나)
 	/** @private @type { Array<object> } */ #recordList; // 물체의 지금 상태. (문서의 objects 와 같은 차례)
 	/** @private @type { boolean } */ #isLayoutDirty; // 월드 행렬과 경계를 다시 셈할지.
@@ -407,6 +412,7 @@ export class Scene3D extends Object {
 		this.#data = { kind: SCENE3D_KIND, version: SCENE3D_VERSION, name: options.name !== undefined ? options.name : "", colorSpace: this.#colorSpace };
 		this.#readFile = options.readFile !== undefined ? options.readFile : null;
 		this.#givenFileTable = new System.Map();
+		this.#fileRevisionTable = new System.Map();
 		this.#fetchedFileTable = new System.Map();
 		this.#queue = new DrawQueue3D();
 		this.#camera = new Camera3D();
@@ -590,6 +596,7 @@ export class Scene3D extends Object {
 
 	//==============================================================================
 	// 이미 받은 파일 넣기. (그 경로를 읽을 때 읽는 함수 대신 이것을 쓴다, 끌어다 놓은 모형과 텍스처)
+	// - 이미 걸린 모형과 텍스처는 그대로 두고, 다음에 그 경로를 걸 때(SceneObject3D.setModel, setMaterialSettings, setSettings)부터 새 파일을 쓴다.
 	//==============================================================================
 	/**
 	 * @param { string } path - 씬 파일의 폴더에서 본 경로.
@@ -597,11 +604,16 @@ export class Scene3D extends Object {
 	 */
 	setFileBytes(path, bytes) {
 		const key = joinScenePath("", path);
-		if (bytes === null) {
+		const nextBytes = bytes !== null ? readFileBytes(bytes, key) : undefined;
+		if (this.#givenFileTable.get(key) === nextBytes) {
+			return;
+		}
+		this.#fileRevisionTable.set(key, this.#readFileRevision(key) + 1);
+		if (nextBytes === undefined) {
 			this.#givenFileTable.delete(key);
 			return;
 		}
-		this.#givenFileTable.set(key, readFileBytes(bytes, key));
+		this.#givenFileTable.set(key, nextBytes);
 	}
 
 	//==============================================================================
@@ -933,6 +945,7 @@ export class Scene3D extends Object {
 		this.#recordList = this.#recordList.filter((entry) => entry !== record);
 		this.#releaseRecordSource(record);
 		this.#isLayoutDirty = true;
+		this.#isProbeDirty = true;
 	}
 
 	//==============================================================================
@@ -1098,10 +1111,11 @@ export class Scene3D extends Object {
 	/**
 	 * @param { object } record - 물체의 상태.
 	 * @param { object } values - 고칠 칸.
+	 * @param { boolean } [isFileChanged] - 경로는 같아도 파일이 바뀌었는지. (기본 false)
 	 * @returns { Promise<void> } 다 걸리면 풀린다.
 	 * @private
 	 */
-	changeObject(record, values) {
+	changeObject(record, values, isFileChanged = false) {
 		if (!this.#recordList.includes(record)) {
 			throw new System.Error(`Scene3D: 뺀 물체는 고치지 못한다. ("${record.data.name}")`);
 		}
@@ -1113,7 +1127,7 @@ export class Scene3D extends Object {
 		const nextData = mergeSceneRecord(previousData, values);
 		this.#checkObject(nextData, previousData);
 		this.#replaceObjectData(record, nextData);
-		const isSourceChanged = ["model", "mesh", "material", "drawableMaterials", "drawOptions", "lightmapName"].some((name) => !isSameSceneValue(previousData[name], nextData[name]));
+		const isSourceChanged = isFileChanged || ["model", "mesh", "material", "drawableMaterials", "drawOptions", "lightmapName"].some((name) => !isSameSceneValue(previousData[name], nextData[name]));
 		if (!isSourceChanged) {
 			return System.Promise.resolve();
 		}
@@ -1128,6 +1142,29 @@ export class Scene3D extends Object {
 				throw error;
 			}
 		});
+	}
+
+	//==============================================================================
+	// 받은 파일로 물체의 값 고치기. (읽지 못하는 파일이면 그 경로의 앞 파일로 되돌린다, SceneObject3D 가 부른다)
+	//==============================================================================
+	/**
+	 * @param { object } record - 물체의 상태.
+	 * @param { object } values - 고칠 칸.
+	 * @param { string } file - 파일의 경로.
+	 * @param { Uint8Array | ArrayBuffer } bytes - 파일의 바이트.
+	 * @returns { Promise<void> } 다 걸리면 풀린다.
+	 * @private
+	 */
+	async changeObjectFile(record, values, file, bytes) {
+		const previousBytes = this.#givenFileTable.get(joinScenePath("", file));
+		this.setFileBytes(file, bytes);
+		try {
+			await this.changeObject(record, values, true);
+		}
+		catch (error) {
+			this.setFileBytes(file, previousBytes !== undefined ? previousBytes : null);
+			throw error;
+		}
 	}
 
 	//==============================================================================
@@ -1331,6 +1368,7 @@ export class Scene3D extends Object {
 		this.#refreshClip(record);
 		record.isPoseDirty = true;
 		this.#isLayoutDirty = true;
+		this.#isProbeDirty = true;
 	}
 
 	//==============================================================================
@@ -1414,6 +1452,14 @@ export class Scene3D extends Object {
 	}
 
 	//==============================================================================
+	// 파일의 번호. (다시 받을 때마다 오른다)
+	//==============================================================================
+	#readFileRevision(path) {
+		const revision = this.#fileRevisionTable.get(joinScenePath("", path));
+		return revision !== undefined ? revision : 0;
+	}
+
+	//==============================================================================
 	// 파일 읽기. (받아 둔 것, 읽기 시작한 것, 읽는 함수의 차례)
 	//==============================================================================
 	async #readBytes(path) {
@@ -1488,6 +1534,8 @@ export class Scene3D extends Object {
 		this.#lightmapBake = null;
 		this.#lightProbes = null;
 		this.#reflectionProbes = null;
+		this.#reflectionProbeResolution = 0;
+		this.#isProbeDirty = false;
 		this.#textureTable = new System.Map();
 		this.#materialTable = new System.Map();
 		this.#toonMaterialTable = new System.Map();
@@ -1601,6 +1649,7 @@ export class Scene3D extends Object {
 		if (renderer === null) {
 			return;
 		}
+		this.#isProbeDirty = true;
 		const lightSet = renderer.getLightSet();
 		switch (section) {
 			case SceneSection3D.light:
@@ -1639,7 +1688,7 @@ export class Scene3D extends Object {
 	#isSectionLoadNeeded(section) {
 		switch (section) {
 			case SceneSection3D.environment: {
-				return this.#readEnvironmentKey() !== this.#environmentKey;
+				return this.#readEnvironmentKey() !== this.#environmentKey || this.#isReflectionProbeResolutionChanged();
 			}
 			case SceneSection3D.toon: {
 				const rampSettings = this.#readSection(SceneSection3D.toon).rampTexture;
@@ -1671,6 +1720,9 @@ export class Scene3D extends Object {
 		switch (section) {
 			case SceneSection3D.environment: {
 				await this.#loadEnvironment(serial);
+				if (this.#isReflectionProbeResolutionChanged()) {
+					await this.#loadReflectionProbes(serial);
+				}
 				return;
 			}
 			case SceneSection3D.toon: {
@@ -1885,6 +1937,21 @@ export class Scene3D extends Object {
 	}
 
 	//==============================================================================
+	// 반사 프로브의 큐브 한 변 읽기. (environment.reflectionProbeResolution, 적지 않았으면 0)
+	//==============================================================================
+	#readReflectionProbeResolution() {
+		const resolution = this.#readSection(SceneSection3D.environment).reflectionProbeResolution;
+		return isGiven(resolution) ? resolution : 0;
+	}
+
+	//==============================================================================
+	// 지은 반사 프로브의 큐브 한 변이 문서와 다른지. (면의 파일로 채운 프로브는 크기를 바꾸면 다시 채워야 해 무리를 다시 짓는다)
+	//==============================================================================
+	#isReflectionProbeResolutionChanged() {
+		return this.#reflectionProbes !== null && this.#reflectionProbeResolution !== this.#readReflectionProbeResolution();
+	}
+
+	//==============================================================================
 	// 반사 프로브 짓기. (여섯 면의 파일을 적었으면 그것으로 채우고, 아니면 그릴 때 장면을 찍는다)
 	//==============================================================================
 	async #loadReflectionProbes(serial) {
@@ -1914,8 +1981,8 @@ export class Scene3D extends Object {
 		const previousProbes = this.#reflectionProbes;
 		this.#reflectionProbes = null;
 		if (probeList.length > 0) {
-			const resolution = this.#readSection(SceneSection3D.environment).reflectionProbeResolution;
-			this.#reflectionProbes = new ReflectionProbeGroup(this.#webGL2RenderingContext, isGiven(resolution) ? { resolution: resolution } : {});
+			this.#reflectionProbeResolution = this.#readReflectionProbeResolution();
+			this.#reflectionProbes = new ReflectionProbeGroup(this.#webGL2RenderingContext, { resolution: this.#reflectionProbeResolution });
 			for (const { options, faceList } of probeList) {
 				const probe = this.#reflectionProbes.addProbe(options);
 				if (faceList !== null) {
@@ -1933,7 +2000,7 @@ export class Scene3D extends Object {
 	// 텍스처의 열쇠. (같은 파일을 같은 꼴로 올린 것은 나눠 쓴다)
 	//==============================================================================
 	#readTextureKey(file, options) {
-		return `${joinScenePath("", file)}|${System.JSON.stringify([options.isColorData !== false, options.isMipmapped !== false, options.isRepeated !== false, options.isFiltered !== false, isGiven(options.anisotropy) ? options.anisotropy : 0])}`;
+		return `${joinScenePath("", file)}|${System.JSON.stringify([this.#readFileRevision(file), options.isColorData !== false, options.isMipmapped !== false, options.isRepeated !== false, options.isFiltered !== false, isGiven(options.anisotropy) ? options.anisotropy : 0])}`;
 	}
 
 	//==============================================================================
@@ -2028,7 +2095,7 @@ export class Scene3D extends Object {
 			return materialEntry.shared;
 		}
 		const materialIndex = drawable.meshDescription.materialIndex;
-		const key = `${modelEntry.file}|${materialIndex}`;
+		const key = `${modelEntry.key}|${materialIndex}`;
 		let options = materialEntry.variantTable.get(key);
 		if (options === undefined) {
 			const gltfMaterial = materialIndex >= 0 ? modelEntry.json.materials[materialIndex] : {};
@@ -2092,8 +2159,8 @@ export class Scene3D extends Object {
 	//==============================================================================
 	// 모형 꺼내기. (같은 파일은 한 번만 올려 나눠 쓴다, 다 쓰면 releaseModel)
 	//==============================================================================
-	async #acquireModel(file, serial) {
-		let modelEntry = this.#modelTable.get(file);
+	async #acquireModel(key, file, serial) {
+		let modelEntry = this.#modelTable.get(key);
 		if (modelEntry === undefined) {
 			const bytes = await this.#readBytes(file);
 			const arrayBuffer = readArrayBuffer(bytes);
@@ -2113,8 +2180,8 @@ export class Scene3D extends Object {
 			}
 			this.#checkSerial(serial, () => source.destroy());
 			source.applyPose([]);
-			modelEntry = { file: file, source: source, json: json, bytes: bytes, count: 0, restBounds: readSkinnedBounds(source), motionBoundsTable: new System.Map(), imageTextureTable: new System.Map() };
-			this.#modelTable.set(file, modelEntry);
+			modelEntry = { key: key, file: file, source: source, json: json, bytes: bytes, count: 0, restBounds: readSkinnedBounds(source), motionBoundsTable: new System.Map(), imageTextureTable: new System.Map() };
+			this.#modelTable.set(key, modelEntry);
 		}
 		modelEntry.count += 1;
 		return modelEntry;
@@ -2134,13 +2201,13 @@ export class Scene3D extends Object {
 	// 모형 지우기. (이어받은 재질과 따로 올린 텍스처까지)
 	//==============================================================================
 	#deleteModelEntry(modelEntry) {
-		if (this.#modelTable.get(modelEntry.file) !== modelEntry) {
+		if (this.#modelTable.get(modelEntry.key) !== modelEntry) {
 			return;
 		}
-		this.#modelTable.delete(modelEntry.file);
+		this.#modelTable.delete(modelEntry.key);
 		for (const materialEntry of this.#materialTable.values()) {
 			for (const key of System.Array.from(materialEntry.variantTable.keys())) {
-				if (key.startsWith(`${modelEntry.file}|`)) {
+				if (key.startsWith(`${modelEntry.key}|`)) {
 					materialEntry.variantTable.delete(key);
 				}
 			}
@@ -2166,12 +2233,20 @@ export class Scene3D extends Object {
 	}
 
 	//==============================================================================
-	// 물체의 원본 열쇠. (구운 폴더가 두 번째 UV 를 넣어 새로 쓴 모형이면 그 파일)
+	// 물체가 읽을 모형 파일의 경로. (구운 폴더가 두 번째 UV 를 넣어 새로 쓴 모형이면 그 파일)
+	//==============================================================================
+	#readModelPath(data) {
+		const bakedFile = this.#lightmapBake !== null ? this.#lightmapBake.readMeshFileName(data.model) : null;
+		return bakedFile !== null ? joinScenePath(readSceneDirectory(this.#data.lightmap), bakedFile) : joinScenePath("", data.model);
+	}
+
+	//==============================================================================
+	// 물체의 원본 열쇠. (모형 파일과 그 번호, 기본 도형의 값, 비었으면 빈 글)
 	//==============================================================================
 	#readSourceKey(data) {
 		if (isGiven(data.model)) {
-			const bakedFile = this.#lightmapBake !== null ? this.#lightmapBake.readMeshFileName(data.model) : null;
-			return `model:${bakedFile !== null ? joinScenePath(readSceneDirectory(this.#data.lightmap), bakedFile) : joinScenePath("", data.model)}`;
+			const file = this.#readModelPath(data);
+			return `model:${this.#readFileRevision(file)}:${file}`;
 		}
 		if (isGiven(data.mesh)) {
 			return `mesh:${this.#lightmapBake !== null ? this.#data.lightmap : ""}:${System.JSON.stringify(data.mesh)}`;
@@ -2192,7 +2267,7 @@ export class Scene3D extends Object {
 		if (sourceKey !== record.sourceKey) {
 			nextSource = { sourceKey: sourceKey, modelEntry: null, model: null, mesh: null, restBounds: null };
 			if (sourceKey.startsWith("model:")) {
-				nextSource.modelEntry = await this.#acquireModel(sourceKey.slice("model:".length), serial);
+				nextSource.modelEntry = await this.#acquireModel(sourceKey, this.#readModelPath(data), serial);
 				nextSource.model = nextSource.modelEntry.source.createInstance();
 				nextSource.restBounds = nextSource.modelEntry.restBounds;
 			}
@@ -2226,6 +2301,7 @@ export class Scene3D extends Object {
 		System.Object.assign(record, drawing);
 		record.isPoseDirty = true;
 		this.#isLayoutDirty = true;
+		this.#isProbeDirty = true;
 	}
 
 	//==============================================================================
@@ -2448,7 +2524,7 @@ export class Scene3D extends Object {
 			return;
 		}
 		const appliedSettings = this.#appliedPostProcess;
-		if (appliedSettings !== null && (hasRemovedSetting(appliedSettings, settings) || ["useFloatColor", "depthBits", "useStencil"].some((name) => appliedSettings[name] !== settings[name]))) {
+		if (appliedSettings !== null && appliedSettings !== settings && (hasRemovedSetting(appliedSettings, settings) || ["useFloatColor", "depthBits", "useStencil"].some((name) => appliedSettings[name] !== settings[name]))) {
 			this.#deletePostProcess();
 		}
 		if (this.#postProcess === null) {
@@ -2472,7 +2548,7 @@ export class Scene3D extends Object {
 	//==============================================================================
 	#refreshScreenOutline() {
 		const settings = this.#readEnabledSection(SceneSection3D.screenOutline);
-		if (settings === null || hasRemovedSetting(this.#appliedScreenOutline, settings)) {
+		if (settings === null || (this.#appliedScreenOutline !== settings && hasRemovedSetting(this.#appliedScreenOutline, settings))) {
 			if (this.#screenOutline !== null) {
 				this.#queue.setScreenOutline(null);
 				this.#screenOutline.destroy();
@@ -2499,7 +2575,7 @@ export class Scene3D extends Object {
 	#refreshShadowMap() {
 		const renderer = this.#renderer;
 		const settings = this.#readEnabledSection(SceneSection3D.shadow);
-		if (settings === null || hasRemovedSetting(this.#appliedShadow, settings)) {
+		if (settings === null || (this.#appliedShadow !== settings && hasRemovedSetting(this.#appliedShadow, settings))) {
 			if (this.#shadowMap !== null) {
 				renderer.setShadow(null);
 				this.#shadowMap.destroy();
@@ -2672,7 +2748,7 @@ export class Scene3D extends Object {
 				queue.drawLocalShadows(renderer, this.#shadowAtlas);
 			}
 			if (this.#reflectionProbes !== null) {
-				this.#reflectionProbes.update(renderer, (captureRenderer, view) => queue.drawProbeView(captureRenderer, view));
+				this.#updateReflectionProbes();
 			}
 			const environment = this.#readSection(SceneSection3D.environment);
 			const backgroundColor = isGiven(environment.backgroundColor) ? environment.backgroundColor : [0, 0, 0];
@@ -2688,6 +2764,22 @@ export class Scene3D extends Object {
 			webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, previousFramebuffer);
 			webGL2RenderingContext.viewport(previousViewport[0], previousViewport[1], previousViewport[2], previousViewport[3]);
 		}
+	}
+
+	//==============================================================================
+	// 반사 프로브 찍기. (저절로 찍는 것은 씬을 고친 뒤 다시 찍는다, 클립이 움직인 것만으로는 다시 찍지 않는다)
+	//==============================================================================
+	#updateReflectionProbes() {
+		const reflectionProbes = this.#reflectionProbes;
+		if (this.#isProbeDirty) {
+			this.#isProbeDirty = false;
+			for (const probe of reflectionProbes.getProbes()) {
+				if (probe.getOptions().refresh !== ReflectionProbeRefresh.manual) {
+					probe.requestCapture();
+				}
+			}
+		}
+		reflectionProbes.update(this.#renderer, (renderer, view) => this.#queue.drawProbeView(renderer, view));
 	}
 
 	//==============================================================================
