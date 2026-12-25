@@ -154,14 +154,16 @@ export const MATERIAL_STATE_TABLE = {
 
 // 재질의 값. (LitMaterial, SkinMaterial, UnlitMaterial)
 const LIT_MATERIAL_TABLE = {
-	baseColorFactor: "vector3", opacity: "number", metallicFactor: "number", roughnessFactor: "number", emissiveFactor: "vector3", normalScale: "number", shadowExtinction: "number",
+	baseColorFactor: "vector3", opacity: "number", metallicFactor: "number", roughnessFactor: "number", emissiveFactor: "vector3", normalScale: "number", shadowExtinction: "number", subsurfaceFactor: "number",
 	baseColorTexture: "texture", normalTexture: "texture", metallicRoughnessTexture: "texture", occlusionTexture: "texture", emissiveTexture: "texture", specularTexture: "texture", opacityTexture: "texture",
 };
 const SKIN_MATERIAL_TABLE = {
 	...LIT_MATERIAL_TABLE,
 	shading: { choice: ["skin", "eye", "hair", "occlusion", "fluid", "facialHair"] }, detailTexture: "texture", detailStrength: "number", detailTexelSize: "number", cavityStrength: "number", roughnessRange: "vector2",
 	specularStrength: "number", sheenStrength: "number", subsurfaceAmount: "number", microTexture: "texture", microTiling: "number", microStrength: "number", irisColorTexture: "texture", irisNormalTexture: "texture",
-	hairTangentTexture: "texture", hairSwayAmplitude: "number", hairSwayFrequency: "number",
+	eyeParameters: { table: { irisRadius: "number", pupilRadius: "number", irisDepth: "number" } }, eyeClosure: "number",
+	hairTangentTexture: "texture", hairSwayAmplitude: "number", hairSwayFrequency: "number", isHairFringeUsed: "boolean",
+	hairParameters: { table: { specularShift: "vector2", specularPower: "vector2", specularIntensity: "vector3", rootShade: "number" } },
 };
 const UNLIT_MATERIAL_TABLE = { baseColorFactor: "vector3", opacity: "number", emissiveFactor: "vector3", baseColorTexture: "texture" };
 
@@ -238,7 +240,7 @@ const OBJECT_TABLE = {
 };
 
 // 맨 위. (materials 는 type 마다 표가 달라 따로 살핀다)
-const SCENE_TABLE = {
+export const SCENE_TABLE = {
 	kind: "string", version: "number", name: "string", colorSpace: { choice: COLOR_SPACE_LIST }, activeCamera: "string", cameras: { list: { table: CAMERA_TABLE } },
 	light: { table: LIGHT_TABLE }, environment: { table: ENVIRONMENT_TABLE }, fog: { table: FOG_TABLE }, shadow: { table: SHADOW_TABLE }, toon: { table: TOON_TABLE },
 	postProcess: { table: POST_PROCESS_TABLE }, screenOutline: { table: SCREEN_OUTLINE_TABLE }, hairShadow: { table: HAIR_SHADOW_TABLE },

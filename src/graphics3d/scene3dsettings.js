@@ -714,6 +714,20 @@ function applySkinValues(material, settings, textures) {
 	if (isGiven(settings.hairSwayAmplitude) || isGiven(settings.hairSwayFrequency)) {
 		material.setHairSway(readValue(settings, "hairSwayAmplitude", 0), readValue(settings, "hairSwayFrequency", undefined));
 	}
+	if (isGiven(settings.eyeParameters)) {
+		const eyeParameters = { ...material.getEyeParameters(), ...readGivenValues(settings.eyeParameters) };
+		material.setEyeParameters(eyeParameters.irisRadius, eyeParameters.pupilRadius, eyeParameters.irisDepth);
+	}
+	if (isGiven(settings.eyeClosure)) {
+		material.setEyeClosure(settings.eyeClosure);
+	}
+	if (isGiven(settings.hairParameters)) {
+		const hairParameters = { ...material.getHairParameters(), ...readGivenValues(settings.hairParameters) };
+		material.setHairParameters(hairParameters.specularShift, hairParameters.specularPower, hairParameters.specularIntensity, hairParameters.rootShade);
+	}
+	if (isGiven(settings.isHairFringeUsed)) {
+		material.setHairFringe(settings.isHairFringeUsed);
+	}
 }
 
 //==============================================================================
