@@ -310,7 +310,7 @@ export class LightmapBake extends Object {
 				const colorBytes = await readFile(isEntryHdr ? entry.color : entry.colorRgbm);
 				lightmaps.push(await Lightmap.createFromBytes(webGL2RenderingContext, colorBytes, directionName !== null ? await readFile(directionName) : null, entry.rgbmRange));
 			}
-			const lightProbes = typeof data.lightProbes === "string" ? LightProbeGroup.createFromJsonText(new System.TextDecoder().decode(await readFile(data.lightProbes)), options.lightProbeOptions) : null;
+			const lightProbes = typeof data.lightProbes === "string" ? LightProbeGroup.createFromJsonText(new System.TextDecoder().decode(await readFile(data.lightProbes))) : null;
 			const objectTable = new System.Map(data.objects.map((entry) => [entry.name, entry]));
 			const meshTable = new System.Map((data.meshes !== undefined ? data.meshes : []).map((entry) => [entry.name, entry]));
 			return new LightmapBake(lightmaps, objectTable, meshTable, lightProbes);

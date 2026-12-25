@@ -7110,6 +7110,7 @@ export class ToonRenderer extends Renderer3D {
 	//==============================================================================
 	/**
 	 * @returns { boolean } 비쳤으면 true.
+	 * @private
 	 */
 	isFrameMirrored() {
 		return super.isFrameMirrored() !== this.#isBackfaceCapture;

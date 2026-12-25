@@ -247,6 +247,13 @@ try {
 			target.drawRoundRect(Rect.create(50, 10, 300, 300), 150);
 		});
 		outcome.circleArea = circleValues.reduce((sum, value) => sum + value / 255, 0);
+		// 점을 적는 것과 그리는 것을 따로 부르기. (점 수를 주지 않으면 마지막으로 적은 수)
+		const splitValues = await capture((target) => {
+			target.setFillColor("#ffffff");
+			target.writeRoundRectPositionData(Rect.create(50, 10, 300, 300), 150);
+			target.drawRoundRectPositionData(target.getFillColor());
+		});
+		outcome.splitDifferentCount = splitValues.reduce((count, value, index) => count + (value !== circleValues[index] ? 1 : 0), 0);
 		// 선 차트의 그리는 사각형. (범위를 정하면 봉우리의 뾰족한 끝까지, 스스로 잡으면 선 두께의 5 배까지)
 		outcome.chartRectList = [];
 		for (const isRangeFixed of [true, false]) {
@@ -298,5 +305,6 @@ check(Math.abs(result.circleArea - idealArea) / idealArea < 0.0015, "큰 둥근 
 for (const [index, expectedRect] of [[-5, -123.224, 170, 188.224], [-21, -21, 202, 102]].entries()) {
 	check(expectedRect.every((value, valueIndex) => Math.abs(value - result.chartRectList[index][valueIndex]) < 0.001), "선 차트의 그리는 사각형 " + index + ": " + result.chartRectList[index].join(", "));
 }
+checkEqual(result.splitDifferentCount, 0, "점 수를 주지 않은 drawRoundRectPositionData 가 drawRoundRect 와 같음");
 checkEqual(result.smallPositionCount, 36, "공개 함수 buildRoundRectPositions 의 점 수는 그대로");
 finish("translucentseamchrome");

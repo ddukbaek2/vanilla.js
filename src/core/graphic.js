@@ -787,6 +787,7 @@ function scaleNineSliceThickness(thickness, nineSliceScale) {
 
 // 라운드 사각형 경로 좌표를 적어 두고 고쳐 쓰는 칸. (x, y 차례)
 const ROUND_RECT_POSITION_DATA = new System.Float64Array(ROUND_RECT_MAXIMUM_POSITION_COUNT * 2);
+let roundRectPositionCount = 0; // ROUND_RECT_POSITION_DATA 에 마지막으로 적은 점 수.
 // 둥근 흐림 판 가리기의 덮임이 0 이 되는 화소 거리. (덮임 1 - smoothstep(-0.75, 0.75, 거리), 이 거리 이상인 화소는 깔지 않는다)
 const BACKDROP_BLUR_COVERAGE_EDGE_DISTANCE = 0.75;
 // 둥근 흐림 판을 떠 온 바탕과 섞어 까는 섞기 모드와 그 번호. (BackdropBlurRenderer.blendRoundRect, 바탕 쪽 계수가 0 이나 원본 알파인 다섯, 그림이 덮은 자리만 바꾼다)
@@ -5596,7 +5597,6 @@ export class Graphic extends Object {
 	// - 분할 수가 처음 값(8)이면 점마다의 cos / sin 은 처음에 구해 둔 표를 쓴다.
 	//==============================================================================
 	/**
-	 * @private
 	 * @param { Rect } rect 사각형.
 	 * @param { number } roundSize 모서리 반지름. (짧은 변의 반을 넘으면 반으로 자른다)
 	 * @param { number } [cornerSegmentCount] 코너마다의 분할 수. (주지 않으면 화면에서의 반지름을 따른다, readCornerSegmentCount)
@@ -5644,7 +5644,8 @@ export class Graphic extends Object {
 				ROUND_RECT_POSITION_DATA[positionIndex * 2 + 1] = centerY + sine * clampedRoundSize;
 			}
 		}
-		return 4 * (cornerSegmentCount + 1);
+		roundRectPositionCount = 4 * (cornerSegmentCount + 1);
+		return roundRectPositionCount;
 	}
 
 	//==============================================================================
@@ -5715,11 +5716,10 @@ export class Graphic extends Object {
 	// ROUND_RECT_POSITION_DATA 에 적힌 라운드 사각형 채움 출력. (첫 점 기준 팬 분할, drawConvexPolygon 과 같은 삼각형)
 	//==============================================================================
 	/**
-	 * @private
 	 * @param { Color } color 칠할 색.
-	 * @param { number } positionCount 적힌 점 수. (writeRoundRectPositionData 의 돌려줌)
+	 * @param { number } [positionCount] 적힌 점 수. (writeRoundRectPositionData 의 돌려줌, 주지 않으면 마지막으로 적은 수)
 	 */
-	drawRoundRectPositionData(color, positionCount) {
+	drawRoundRectPositionData(color, positionCount = roundRectPositionCount) {
 		const vertexData = this.getVertexData();
 		let offset = 0;
 		let vertexCount = 0;
