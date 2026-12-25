@@ -177,6 +177,7 @@ export { AmbientOcclusionEffect } from "./src/graphics3d/ambientocclusioneffect.
 export { SubsurfaceScatteringEffect } from "./src/graphics3d/subsurfacescatteringeffect.js";
 export { LitMaterial, LitMaterial as Material } from "./src/graphics3d/litmaterial.js";
 export { LegacyLitMaterial } from "./src/graphics3d/legacylitmaterial.js";
+export { SkinMaterial } from "./src/graphics3d/skinmaterial.js";
 export { UnlitMaterial } from "./src/graphics3d/unlitmaterial.js";
 export { MaterialBase, CullMode, IndirectSource } from "./src/graphics3d/materialbase.js";
 export { CompareFunction, StencilOperation, StencilState } from "./src/graphics3d/stencilstate.js";

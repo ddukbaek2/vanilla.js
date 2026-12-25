@@ -24,7 +24,7 @@ import { Renderer3D, drawTriangleRange, isMirroredMesh, readHypot, readMaximumSc
 export { readInstanceBufferSphere, writeInstanceBufferSphere } from "../renderer3d.js"; // 옛 자리에서도 같은 함수. (인스턴스 버퍼 경계 구는 Renderer3D 로 옮겼다)
 import { ShaderProgramCache, ShaderProgramPrewarm, SHADER_PREWARM_FINISH_PER_STEP } from "../shaderprogramcache.js";
 import { readDepthNormalsProgramSources } from "../screenoutline.js"; // depthNormals 패스의 소스. (선의 판 프로그램, 소스를 지을 때만 부른다)
-import "../meshshaders.js"; // LitMaterial 과 UnlitMaterial 의 메시 꼴 셰이더 등록. (이 모듈의 셰이더 조각을 소스를 지을 때 읽는다)
+import "../meshshaders.js"; // LitMaterial 과 SkinMaterial 과 UnlitMaterial 의 메시 꼴 셰이더 등록. (이 모듈의 셰이더 조각을 소스를 지을 때 읽는다)
 import { CullMode, IndirectSource, readDrawCullMode, readItemRenderQueue, readRenderQueueValue } from "../materialbase.js";
 import { findDrawableOptions, writeSkinnedDrawOptions } from "../skinnedmodelmesh.js";
 import { COMPARE_FUNCTION_ALWAYS_INDEX, COMPARE_FUNCTION_LESS_EQUAL_INDEX, CompareFunction, StencilOperation, StencilState, readCompareFunctionIndex, readStencilOperationBits, readStencilValueBits, replaceStencilPassOperation } from "../stencilstate.js";
@@ -2543,7 +2543,8 @@ function readMeshOverlayShader(shader) {
  * @returns { number } 재질 낱말의 비트.
  */
 function readMeshAlphaKeywordMask(shader) {
-	return shader.readMaterialKeywordBit("baseTexture") | shader.readMaterialKeywordBit("opacityTexture");
+	// 피부의 머리카락은 정점 셰이더의 흔들림이 자리를 옮기니 그 갈래와 가닥 좌표 텍스처도 같이 든다. (그 키워드가 없는 셰이더는 0)
+	return shader.readMaterialKeywordBit("baseTexture") | shader.readMaterialKeywordBit("opacityTexture") | shader.readMaterialKeywordBit("skinHair") | shader.readMaterialKeywordBit("skinLayerNormal");
 }
 
 //==============================================================================
@@ -4077,6 +4078,7 @@ export class ToonRenderer extends Renderer3D {
 	/** @private @type { boolean } */ #isProbeBatch = false; // 다음 drawWithCount 가 자동 인스턴싱 묶음인지. (같은 프로브를 고르는 것끼리 묶여 첫 인스턴스만 본다)
 	/** @private @type { Array<number> } */ #ambientOcclusionColor = [0, 0, 0]; // 모서리 어둠의 색. (선형, 기본 검정, 텍스처를 풀면 처음 값)
 	/** @private @type { boolean } */ #isAmbientOcclusionMultiBounce = false; // 모서리 어둠이 바탕색으로 물드는지. (다중 반사)
+	/** @private @type { string } */ #meshBodyPass = ShaderPass.forward; // 셰이더를 든 재질의 몸을 그리는 패스. (그리기 줄이 표면 아래 흐림의 판에 그리는 동안만 subsurface)
 	/** @private @type { boolean } */ #isReflectionShareWritten = false; // 셰이더를 든 재질의 몸이 화면 공간 반사가 바꿀 몫을 알파에 적는지. (그리기 줄이 반사하는 불투명한 그리기마다 켜고 끈다)
 	/** @private @type { object | null } */ #captureState = null; // 프로브를 찍는 프레임이 끝나면 되돌릴 값. ({ isHdrOutput, ambientOcclusionInput, screenRect })
 	/** @private @type { boolean } */ #isBackfaceCapture = false; // 막힌 프로브를 가리려고 뒷면만 그리는 프레임인지.
@@ -8721,7 +8723,7 @@ export class ToonRenderer extends Renderer3D {
 	 * @param { Shader } shader - 재질이 든 셰이더.
 	 * @param { MaterialBase } material - 재질.
 	 * @param { InstanceLayout3D | null } instanceLayout - 인스턴스 꼴.
-	 * @param { string } pass - 패스. (ShaderPass.forward 나 shadowCaster)
+	 * @param { string } pass - 패스. (ShaderPass.forward 나 subsurface 나 shadowCaster)
 	 * @param { boolean } isMorphed - 모프를 거는지.
 	 * @param { boolean } isLodFaded - LOD 교차 페이드 디더를 넣는지.
 	 * @param { boolean } isAlphaTested - 알파 시험 그림자 깊이인지.
@@ -8733,7 +8735,7 @@ export class ToonRenderer extends Renderer3D {
 	 * @private
 	 */
 	createMeshProgramRequest(shader, material, instanceLayout, pass, isMorphed, isLodFaded, isAlphaTested, isAmbientOcclusion, materialKeywordMask, sceneKeywordMask, indirectMode = IndirectMode.hemisphere) {
-		const hasChunk = material.getVertexChunk() !== "" || (pass === ShaderPass.forward && (material.getUniformChunk() !== "" || material.getSurfaceChunk() !== "" || material.getLightChunk() !== ""));
+		const hasChunk = material.getVertexChunk() !== "" || (pass !== ShaderPass.shadowCaster && (material.getUniformChunk() !== "" || material.getSurfaceChunk() !== "" || material.getLightChunk() !== ""));
 		return { shader: shader, material: hasChunk ? material : null, instanceLayout: instanceLayout, pass: pass, isMorphed: isMorphed, isLodFaded: isLodFaded, isAlphaTested: isAlphaTested, isAmbientOcclusion: isAmbientOcclusion, materialKeywordMask: materialKeywordMask, sceneKeywordMask: sceneKeywordMask, colorSpace: this.getColorSpace(), indirectMode: indirectMode };
 	}
 
@@ -8985,10 +8987,10 @@ export class ToonRenderer extends Renderer3D {
 		}
 		// 앞의 그리기와 같은 요청이면 열쇠 글을 짓지 않는다. (정렬한 그리기 줄은 같은 재질이 이어진다)
 		let last = this.#lastMeshProgram;
-		if (last === null || last.material !== material || last.version !== material.getVersion() || last.instanceLayout !== meshDraw.instanceLayout || last.materialKeywordMask !== materialKeywordMask || last.sceneKeywordMask !== sceneKeywordMask || last.indirectMode !== indirectMode || last.isMorphed !== isMorphed || last.isLodFaded !== isLodFaded || last.ambientOcclusionInput !== this.#ambientOcclusionInput) {
+		if (last === null || last.material !== material || last.version !== material.getVersion() || last.instanceLayout !== meshDraw.instanceLayout || last.materialKeywordMask !== materialKeywordMask || last.sceneKeywordMask !== sceneKeywordMask || last.indirectMode !== indirectMode || last.isMorphed !== isMorphed || last.isLodFaded !== isLodFaded || last.pass !== this.#meshBodyPass || last.ambientOcclusionInput !== this.#ambientOcclusionInput) {
 			const isAmbientOcclusion = this.readMeshAmbientOcclusion(shader, material, materialKeywordMask, sceneKeywordMask, this.#ambientOcclusionInput !== null);
-			const entry = isAmbientOcclusion !== null ? this.readMeshProgramEntry(this.createMeshProgramRequest(shader, material, meshDraw.instanceLayout, ShaderPass.forward, isMorphed, isLodFaded, false, isAmbientOcclusion, materialKeywordMask, sceneKeywordMask, indirectMode), material) : null;
-			last = { material: material, version: material.getVersion(), instanceLayout: meshDraw.instanceLayout, materialKeywordMask: materialKeywordMask, sceneKeywordMask: sceneKeywordMask, indirectMode: indirectMode, isMorphed: isMorphed, isLodFaded: isLodFaded, ambientOcclusionInput: this.#ambientOcclusionInput, entry: entry };
+			const entry = isAmbientOcclusion !== null ? this.readMeshProgramEntry(this.createMeshProgramRequest(shader, material, meshDraw.instanceLayout, this.#meshBodyPass, isMorphed, isLodFaded, false, isAmbientOcclusion, materialKeywordMask, sceneKeywordMask, indirectMode), material) : null;
+			last = { material: material, version: material.getVersion(), instanceLayout: meshDraw.instanceLayout, materialKeywordMask: materialKeywordMask, sceneKeywordMask: sceneKeywordMask, indirectMode: indirectMode, isMorphed: isMorphed, isLodFaded: isLodFaded, pass: this.#meshBodyPass, ambientOcclusionInput: this.#ambientOcclusionInput, entry: entry };
 			this.#lastMeshProgram = entry !== null ? last : null;
 		}
 		const entry = last.entry;
@@ -9016,6 +9018,7 @@ export class ToonRenderer extends Renderer3D {
 		}
 		this.bindMaterialBlock(this.readEntryMaterialBlock(drawEntry, options));
 		this.bindMeshTextures(shaderProgram, shader, material, state[DRAW_STATE_TEXTURES]);
+		material.uploadMeshUniforms(webGL2RenderingContext, shaderProgram);
 		if (isDissolved) {
 			this.uploadDissolveUniforms(shaderProgram, state, options);
 		}
@@ -9177,12 +9180,15 @@ export class ToonRenderer extends Renderer3D {
 					const samplerCount = material.getSamplerCount() + shader.readSamplerCount(materialKeywordMask, mask);
 					if (samplerCount <= SHADER_MAXIMUM_SAMPLERS) {
 						requestList.push({ request: this.createMeshProgramRequest(shader, material, instanceLayout, ShaderPass.forward, isMorphed, isLodFaded, false, isAmbientOcclusion && samplerCount < SHADER_MAXIMUM_SAMPLERS, materialKeywordMask, mask, indirectMode), material: material });
+						if (item.isSubsurfaceDrawn) {
+							requestList.push({ request: this.createMeshProgramRequest(shader, material, instanceLayout, ShaderPass.subsurface, isMorphed, isLodFaded, false, isAmbientOcclusion && samplerCount < SHADER_MAXIMUM_SAMPLERS, materialKeywordMask, mask, indirectMode), material: material });
+						}
 					}
 				}
 			}
 			const isDefaultDepth = !isAlphaTested && !isDissolved && instanceLayout === null && !isMorphed && !isLodFaded && material.getVertexChunk() === "" && this.#defaultProgramSet !== null && shader.getName().startsWith("vanilla/");
 			if ((item.castsShadow || item.castsCharacterShadow || item.isHairDepthDrawn) && !item.isTransparent && !isDefaultDepth) {
-				const alphaKeywordMask = table.baseTexture | shader.readMaterialKeywordBit("opacityTexture") | table.vertexColor;
+				const alphaKeywordMask = readMeshAlphaKeywordMask(shader) | table.vertexColor;
 				requestList.push({ request: this.createMeshProgramRequest(shader, material, instanceLayout, ShaderPass.shadowCaster, isMorphed, isLodFaded, isAlphaTested, false, (isAlphaTested ? materialKeywordMask & alphaKeywordMask : 0) | (isDissolved ? table.dissolve : 0), 0), material: material });
 			}
 		}
@@ -10503,6 +10509,18 @@ export class ToonRenderer extends Renderer3D {
 	uploadAmbientOcclusionColor(shaderProgram) {
 		const color = this.#ambientOcclusionColor;
 		this.writeUniformFloats(shaderProgram, "ambientOcclusionColor", 4, color[0], color[1], color[2], this.#isAmbientOcclusionMultiBounce ? 1 : 0);
+	}
+
+	//==============================================================================
+	// 셰이더를 든 재질의 몸을 그릴 패스 설정. (그리기 줄이 표면 아래 흐림의 판에 그리기 앞에 subsurface 로, 뒤에 forward 로)
+	// - 그 패스를 내는 셰이더의 그리기에만 바꾼다. 툰 몸은 이 값을 읽지 않는다.
+	//==============================================================================
+	/**
+	 * @param { string } pass - ShaderPass.forward 나 subsurface.
+	 * @private
+	 */
+	setMeshBodyPass(pass) {
+		this.#meshBodyPass = pass;
 	}
 
 	//==============================================================================

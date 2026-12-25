@@ -677,6 +677,7 @@ export class DrawItem3D {
 //   선의 판에는 셰이더가 DepthNormals 패스(ShaderPass.depthNormals)를 내는 불투명한 것만 그린다. (비치는 것과 후처리 뒤 그리기는 뺀다) 양면 재질의 뒷면과 알파 문턱으로 뚫린 구멍은 몸과 같다. 화면 사각형(ToonRenderer.setScreenRect)이 있으면 그 사각형을 선의 판의 그리는 영역으로 쓴다.
 // - 모서리 어둠: setPostProcess(PostProcessStack) 를 주고 후처리에서 setAmbientOcclusion 을 켜면 선의 판 뒤, 몸 앞에 셈해 렌더러에 걸고 endFrame 뒤에 푼다. (바깥선이 없으면 선 없이 선의 판만 그린다)
 // - 깊이 림: 후처리에서 setDepthRim 을 켜면 불투명한 몸과 하늘 뒤, 바깥선 앞에 그린다. 그리기마다의 세기는 꼴 depthRimStrength(0 ~ 1, 기본 1)다. (선 번호에 거는 값이라 같은 lineId 를 나눠 쓰는 그리기는 세기도 나눠 쓴다)
+// - 표면 아래 흐림: 후처리에서 setSubsurfaceScattering 을 켜면 피부 재질(SkinMaterial 의 피부 부위)의 확산 빛만 흐린다. 불투명한 몸 바로 뒤에 피부만 한 번 더 그려 셈한다. 받는 재질이 없으면 아무것도 하지 않는다.
 // - 화면 공간 반사: 후처리에서 setScreenReflection 을 켜면 불투명한 몸과 하늘 뒤, 깊이 림 앞에 그린다. 그리기마다의 세기는 꼴 screenReflection(0 ~ 1)이고, 주지 않으면 LitMaterial 은 금속과 거칠기로 정하고 그 밖은 0 이다. 반사하는 것이 없으면 아무것도 하지 않는다. (선 번호에 거는 것은 깊이 림과 같다)
 // - 앞머리 그림자: 머리카락에 꼴 isHairShadowCaster: true, 얼굴에 receivesHairShadow: true 를 주면 머리카락이 얼굴에 드리우는 또렷한 그림자를 그린다. 품질 단계에 따라 화면 공간 길이나 메시 길로 그리고, 거리와 색과 길은 setHairShadow 로 바꾼다.
 // - 단계 콜백: addPass(stage, callback) 의 callback(renderer, webGL2RenderingContext) 를 그 자리에서 부른다. 부른 뒤 렌더러가 프레임의 그리기 상태를 다시 건다.
@@ -771,6 +772,8 @@ export class DrawQueue3D {
 	/** @private @type { Matrix4 | null } */ #depthRimProjectionMatrix = null; // 그 프레임의 투영 행렬.
 	/** @private @type { Array<number> } */ #depthRimLineStrengths = []; // 이번 프레임에 세기를 건 선 번호와 걸기 전 세기를 둘씩. (그린 뒤 되돌린다)
 	/** @private @type { Set<number> } */ #lodFadeSet = new System.Set(); // 담은 것의 LOD 교차 페이드 값. (깊이 림과 화면 공간 반사가 짝이 있는지 볼 때)
+	/** @private @type { Matrix4 | null } */ #subsurfaceProjectionMatrix = null; // 표면 아래 흐림을 그릴 프레임의 투영 행렬. (drawLineIds 가 넣고, 단계 그리기가 쓴 뒤 null)
+	/** @private @type { boolean } */ #isSubsurfaceFound = false; // 담은 것 가운데 표면 아래 흐림을 받는 것이 있는지.
 	/** @private @type { Matrix4 | null } */ #screenReflectionViewMatrix = null; // 화면 공간 반사를 그릴 프레임의 선의 판 보기 행렬. (drawLineIds 가 넣고, 그린 뒤 null)
 	/** @private @type { Matrix4 | null } */ #screenReflectionProjectionMatrix = null; // 그 프레임의 투영 행렬.
 	/** @private @type { boolean } */ #isReflectorFound = false; // 담은 것 가운데 반사하는 것이 있는지. (readReflectors 가 본다)
@@ -846,6 +849,7 @@ export class DrawQueue3D {
 		let afterPostProcessItemCount = 0;
 		let isHairCasterFound = false;
 		let isHairReceiverFound = false;
+		let isSubsurfaceFound = false;
 		for (let index = 0; index < this.#itemCount; ++index) {
 			const item = itemList[index];
 			const entry = this.readItemEntry(renderer, item);
@@ -867,6 +871,9 @@ export class DrawQueue3D {
 			// 선의 판(깊이와 노멀 판)에 그리는지. (불투명하고 후처리 뒤 그리기가 아니며 셰이더가 DepthNormals 패스를 내는 것, 툰이 아닌 셰이더도 그 패스를 내면 그린다)
 			// 가려진 자리만 그리는 깊이 비교를 준 것은 뺀다. (선의 판은 LEQUAL 이라 화면에 없는 자리에 선이 생긴다)
 			item.drawsDepthNormals = !item.isTransparent && !item.isAfterPostProcess && item.shader.hasPass(ShaderPass.depthNormals) && !HIDDEN_DEPTH_COMPARE_INDEX_LIST.includes(state[DRAW_STATE_DEPTH_COMPARE]);
+			// 표면 아래 흐림을 받는지. (불투명한 몸이고 셰이더가 subsurface 패스를 내는 재질)
+			item.isSubsurfaceScattered = !item.isTransparent && !item.isAfterPostProcess && material !== null && item.shader.hasPass(ShaderPass.subsurface) && state[DRAW_STATE_IS_BODY_DRAWN] && material.isSubsurfaceScattered();
+			isSubsurfaceFound = isSubsurfaceFound || item.isSubsurfaceScattered;
 			// 앞머리 그림자를 드리우는지와 받는지. (불투명하고 후처리 뒤 그리기가 아닌 것만, 받는 것은 몸이 화면에 그려지는 것)
 			const isHairShadowDrawable = !item.isTransparent && !item.isAfterPostProcess;
 			item.castsHairShadow = state[DRAW_STATE_IS_HAIR_SHADOW_CASTER] && isHairShadowDrawable;
@@ -889,6 +896,7 @@ export class DrawQueue3D {
 		}
 		this.#afterPostProcessItemCount = afterPostProcessItemCount;
 		this.#isHairShadowFound = isHairCasterFound && isHairReceiverFound;
+		this.#isSubsurfaceFound = isSubsurfaceFound;
 		this.#isResolved = true;
 		this.#opaqueItemList = null;
 	}
@@ -941,7 +949,7 @@ export class DrawQueue3D {
 		const itemCount = this.#itemCount;
 		let item = itemList[itemCount];
 		if (item === undefined) {
-			item = { mesh: null, modelMatrix: null, instances: null, instanceBuffer: null, instanceCount: 0, options: null, drawItem: null, entry: null, heldEntry: null, heldRenderer: null, state: null, isTransparent: false, isAfterPostProcess: false, shader: null, renderQueue: 0, castsShadow: false, castsCharacterShadow: false, drawsDepthNormals: false, castsHairShadow: false, receivesHairShadow: false, isHairDepthDrawn: false, reflector: null, isReflectionShare: false, materialBlock: null, alphaTestBlock: null, mirrorSign: 0, isStaticCaster: false, depthPosition: { x: 0, y: 0, z: 0 }, depth: 0 };
+			item = { mesh: null, modelMatrix: null, instances: null, instanceBuffer: null, instanceCount: 0, options: null, drawItem: null, entry: null, heldEntry: null, heldRenderer: null, state: null, isTransparent: false, isAfterPostProcess: false, shader: null, renderQueue: 0, castsShadow: false, castsCharacterShadow: false, drawsDepthNormals: false, castsHairShadow: false, receivesHairShadow: false, isHairDepthDrawn: false, reflector: null, isReflectionShare: false, isSubsurfaceScattered: false, isSubsurfaceDrawn: false, materialBlock: null, alphaTestBlock: null, mirrorSign: 0, isStaticCaster: false, depthPosition: { x: 0, y: 0, z: 0 }, depth: 0 };
 			itemList.push(item);
 		}
 		item.mesh = mesh;
@@ -1014,6 +1022,7 @@ export class DrawQueue3D {
 				const isLodFaded = state[DRAW_STATE_LOD_FADE] < 1;
 				// 셰이더를 든 재질(LitMaterial, UnlitMaterial)은 렌더러가 담은 것에서 요청을 짓는다. (툰 몸 갈래와 상관없다)
 				const isMeshMaterial = material !== null && material.getShader() !== null;
+				item.isSubsurfaceDrawn = item.isSubsurfaceScattered && this.#postProcess !== null && this.#postProcess.isSubsurfaceScatteringEnabled();
 				// 디졸브를 넣은 것과 뺀 것. (dissolveMode 를 준 것이나 짝을 지으라고 한 때만 둘, 아니면 뺀 것 하나)
 				const dissolveStateCount = (isDissolvePaired && isDissolvableMaterial(material)) || state[DRAW_STATE_DISSOLVE_MODE] !== 0 ? 2 : 1;
 				// 가짜 그림자와 앞머리 그림자의 프로그램. (모프 타깃이 있으면 넣은 것과 뺀 것, 디졸브도 켤 수 있으면 둘 다)
@@ -1513,7 +1522,8 @@ export class DrawQueue3D {
 	//==============================================================================
 	// 스킨 모형 하나 담기. (드로어블마다 재질 하나, 뼈대와 모프는 모형의 지금 자세, 유니티 SkinnedMeshRenderer 처럼 다른 모형과 같은 빛, 그림자, 선, 후처리를 받는다)
 	// - 드로어블마다 담은 것 하나다. (addMesh 를 드로어블마다 부른 것과 같다) 그래서 드로어블마다 정렬하고 거르고, 재질이 비치는 드로어블은 비치는 것으로 그린다.
-	// - 재질: 꼴의 material 을 주면 그것(LitMaterial, UnlitMaterial, ToonMaterial), 주지 않으면 드로어블의 재질(모형 파일의 LitMaterial, SkinnedModel.setMaterial 과 getMaterial 로 바꾼 것)이다.
+	// - 재질: 꼴의 material 을 주면 그것(LitMaterial, SkinMaterial, UnlitMaterial, ToonMaterial), 주지 않으면 드로어블의 재질(모형 파일의 LitMaterial, SkinnedModel.setMaterial 과 getMaterial 로 바꾼 것)이다.
+	//   머리카락 부위의 SkinMaterial 은 옅은 가장자리를 섞는 것을 하나 더 담는다. (SkinMaterial.getFringeMaterial)
 	//   툰으로 그리려면 ToonMaterial 을 준다. (조각이 없는 것도 된다) 툰의 텍스처는 꼴의 baseColorTexture 같은 칸에 렌더러의 createTexture 로 지은 것을 준다.
 	// - 꼴(options)은 모형 전체에 건다. 드로어블마다 다르게 할 것은 drawableOptionsList 에 { drawable, options } 로 준다. options 가 준 칸만 모형 전체의 꼴을 덮는다.
 	//   drawable 은 드로어블 번호나 이름이다. 이름은 재질 이름(materialName)이나 메시 노드의 이름이고 같은 이름이 여럿이면 모두에 걸린다. 한 드로어블에 여럿이 맞으면 목록의 뒤 것이다.
@@ -1577,6 +1587,20 @@ export class DrawQueue3D {
 				itemOptions.lineId = sharedLineId;
 			}
 			this.addMesh(drawable.mesh, modelMatrix, itemOptions);
+			// 같은 드로어블을 섞는 패스에 한 번 더 그리는 재질. (SkinMaterial 의 머리카락, 컷아웃이 버린 옅은 가장자리)
+			const blendedMaterial = itemOptions.material !== undefined && itemOptions.material !== null ? itemOptions.material.readBlendedPassMaterial() : null;
+			if (blendedMaterial !== null) {
+				let blendedOptions = optionsPool[itemIndex + 1];
+				if (blendedOptions === undefined) {
+					blendedOptions = {};
+					optionsPool[itemIndex + 1] = blendedOptions;
+				}
+				for (const name in blendedOptions) {
+					delete blendedOptions[name];
+				}
+				System.Object.assign(blendedOptions, itemOptions, { material: blendedMaterial, castsShadow: false, castsCharacterShadow: false });
+				this.addMesh(drawable.mesh, modelMatrix, blendedOptions);
+			}
 		}
 	}
 
@@ -2201,6 +2225,7 @@ export class DrawQueue3D {
 		this.#screenOutline = null;
 		this.releaseDepthRim();
 		this.releaseScreenReflection();
+		this.#subsurfaceProjectionMatrix = null;
 		this.#hairShadowFrame = null;
 		this.#isPassSkipped = view.isBackface;
 		renderer.beginTrustedOptions();
@@ -2540,6 +2565,39 @@ export class DrawQueue3D {
 	}
 
 	//==============================================================================
+	// 표면 아래 흐림 그리기. (불투명한 몸 뒤, 앞머리 그림자와 하늘 앞, 후처리가 켰고 담은 것에 흐림을 받는 재질이 있을 때만, 프로브가 찍는 보기에서는 하지 않는다)
+	// - 피부를 셰이더의 subsurface 패스로 한 번 더 그려 확산 조도를 받고, 후처리가 흐려 씬에 더한다. (SubsurfaceScatteringPass)
+	//==============================================================================
+	/**
+	 * @param { object } renderer - ToonRenderer.
+	 * @param { Array<object> } opaqueItemList - 정렬한 불투명한 것.
+	 * @private
+	 */
+	drawSubsurfaceScattering(renderer, opaqueItemList) {
+		const projectionMatrix = this.#subsurfaceProjectionMatrix;
+		this.#subsurfaceProjectionMatrix = null;
+		const postProcess = this.#postProcess;
+		if (projectionMatrix === null || !this.#isSubsurfaceFound || postProcess === null || !postProcess.beginSubsurfaceScattering(projectionMatrix)) {
+			return;
+		}
+		renderer.applyFrameState();
+		renderer.setMeshBodyPass(ShaderPass.subsurface);
+		try {
+			for (const item of opaqueItemList) {
+				if (item.isSubsurfaceScattered) {
+					this.drawItem(renderer, item, item.options);
+				}
+			}
+		}
+		finally {
+			renderer.setMeshBodyPass(ShaderPass.forward);
+			const screenRect = renderer.getScreenRect();
+			postProcess.endSubsurfaceScattering(projectionMatrix, screenRect !== null ? screenRect.height : null);
+			renderer.applyFrameState();
+		}
+	}
+
+	//==============================================================================
 	// 화면 공간 반사를 그릴 줄인지. (후처리가 켰고, 담은 것이나 후처리의 선 번호 표에 반사하는 것이 있을 때)
 	// - 담은 것은 drawLineIds 가 프레임마다 한 번 본다. (readReflectors, 켰을 때만)
 	//==============================================================================
@@ -2682,6 +2740,7 @@ export class DrawQueue3D {
 	 * @param { Array<number> | null } [renderOrigin] - 카메라 상대 렌더링의 렌더 원점. (기본 null 이면 월드 원점, 보기 행렬은 그 원점을 뺀 점을 받는 것)
 	 */
 	drawLineIds(renderer, viewMatrix, projectionMatrix, renderOrigin = null) {
+		this.#subsurfaceProjectionMatrix = projectionMatrix; // 표면 아래 흐림이 쓸 이 프레임의 투영.
 		this.resolveItems(renderer);
 		this.releaseScreenReflection();
 		this.readReflectors();
@@ -2957,6 +3016,8 @@ export class DrawQueue3D {
 		if (isReflectionShareFrame) {
 			renderer.setReflectionShareWritten(false);
 		}
+		// 표면 아래 흐림. (피부의 확산 빛만 흐린다, 앞머리 그림자가 흐린 살갗에 곱해지게 그 앞에)
+		this.drawSubsurfaceScattering(renderer, opaqueItemList);
 		// 앞머리 그림자. (보이는 얼굴 화소에만 곱한다, 하늘과 바깥선과 비치는 것 앞에)
 		this.drawHairShadow(renderer);
 		this.runPasses(renderer, DrawStage3D.afterOpaque);

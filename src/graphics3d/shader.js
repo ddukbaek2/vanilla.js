@@ -26,6 +26,7 @@ export const ShaderPass = System.Object.freeze({
 	fakeShadow: "fakeShadow", // 가짜 그림자. (모형을 해가 나아가는 쪽으로 밀어 한 색으로 곱한다, 머리카락이 얼굴에 드리우는 그림자, lilToon 의 FakeShadow 셰이더)
 	hairShadow: "hairShadow", // 화면 공간 앞머리 그림자. (받는 모형을 한 번 더 그려, 해 쪽으로 옮긴 자리의 머리카락 깊이가 앞이면 그늘 색을 곱한다)
 	depthNormals: "depthNormals", // 깊이와 노멀 판. (화면 공간 바깥선과 모서리 어둠이 읽는 판, 유니티 DepthNormals)
+	subsurface: "subsurface", // 표면 아래 흐림. (재질의 확산 조도와 바탕색을 나눠 그린다, 후처리가 조도를 흐려 씬에 더한다, 유니티 HDRP 의 SSS 버퍼 자리)
 	meta: "meta", // 라이트맵 굽기 패스. (재질의 알베도와 빛남을 라이트맵 UV 공간에 그린다, 유니티 Meta)
 });
 
@@ -111,7 +112,7 @@ export function readMaterialChunk(chunk, fallback = "") {
 //   여러 키워드가 쓰는 한 샘플러는 같은 이름의 칸을 키워드마다 두고, 셀 때는 이름마다 한 번 센다. (셰이더에 한 번 선언되니)
 // - 소스 짓기는 셰이더를 지을 때 받은 함수가 한다. 공통 조각(머리, 프레임 블록, 꼭짓점 꼴, 모프, 뼈대, 인스턴스, 색 공간)과 모형 조각을 패스마다 잇는다.
 // - 간접광 길(IndirectMode)은 장면 키워드 자리다. 셰이더가 갖춘 길만 소스에 들어가고, 나머지는 hemisphere 로 그린다.
-// - 셰이더는 ShaderLibrary 에 이름으로 등록해 꺼내 쓴다. 엔진 셰이더는 "vanilla/toon", "vanilla/lit"(스킨 모형의 PBR), "vanilla/skin", "vanilla/litMesh"(LitMaterial 의 메시 꼴), "vanilla/unlit"(UnlitMaterial) 이다.
+// - 셰이더는 ShaderLibrary 에 이름으로 등록해 꺼내 쓴다. 엔진 셰이더는 "vanilla/toon", "vanilla/lit"(스킨 모형의 PBR), "vanilla/skin"(사람 피부의 스킨 모형 꼴), "vanilla/litMesh"(LitMaterial 의 메시 꼴), "vanilla/skinMesh"(SkinMaterial 의 메시 꼴), "vanilla/unlit"(UnlitMaterial) 이다.
 //==============================================================================
 /**
  * @class

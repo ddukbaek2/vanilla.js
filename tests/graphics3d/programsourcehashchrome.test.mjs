@@ -11,6 +11,7 @@
 //     ToonRenderer.readFakeShadowProgramSources 와 readHairShadowProgramSources(기본, 선형, 알파 시험, 디졸브, 둘 다 켠 모프와 LOD 교차 페이드, 인스턴스 꼴, 셰이더 조각 재질, LitMaterial 의 알파 시험과 디졸브),
 //     ToonScreenOutline.readProgramSources(감마, 선형, 모프)와 readDissolveProgramSources(기본, 모프), readSurfaceProgramSources(양면, 알파 시험, 모프나 디졸브와 같이), readMaterialProgramSources(재질 판, 텍스처를 읽는 것과 읽지 않는 것), ToonVfx.readProgramSources().
 //     SkyRenderer.readProgramSources(원본 꼴 넷, 선형), 셰이더를 든 재질의 메시 꼴 "vanilla/litMesh"(빈 것, 모두 켠 것, 키워드 하나씩, 환경 바탕빛과 반사, 화면 공간 반사가 바꿀 몫, 라이트 프로브와 반사 프로브, 라이트맵, PCSS, 선형, 모서리 어둠, 모프, 디더, 인스턴스 꼴, 그림자 깊이, 재질 조각)와 옛 겉모습 "vanilla/legacyLit"(꼴 없는 그리기 plainDraw 와 아닌 것마다 그림자 거르기, 추가 빛, 칸과 꿰뚫음, 환경, 프로브, 라이트맵, 선형, 깊이)과 "vanilla/unlit".
+//     사람 피부의 메시 꼴 "vanilla/skinMesh"(빈 것, 키워드 하나씩, 부위마다, 환경과 프로브와 라이트맵, 그림자 깊이, 표면 아래 흐림 패스, 재질 조각)와 스킨 모형 꼴 "vanilla/skin"(부위마다).
 //   - 헤드리스 크롬(창을 띄우지 않는다)의 WebGL2 에서 지을 때 링크한 프로그램(linkProgram 을 가로채 붙은 셰이더의 소스를 읽는다):
 //     SkinnedModelRenderer(셰이더를 주지 않은 것이 생성 때 짓는 둘, "vanilla/lit" 을 준 것의 기본과 추가 빛 변형과 환경 변형과 프로브 변형과 라이트맵 변형), EnvironmentMap 과 ReflectionProbeGroup 짓기, HumanSkinRenderer, BloomEffect, MultiLevelBloomEffect, AmbientOcclusionEffect, SubsurfaceScatteringEffect 생성,
 //     ToonPostProcess 생성(감마, 선형)과 톤 매핑 곡선 넷, 색 표, FXAA, 글레어, 후처리 뒤 그리기, 알파 출력, 다단 블룸, 블룸 해상도 배율, 모서리 어둠을 켠 프레임, 캡슐 가림(GTAO 와 함께, 캡슐만)을 건 프레임, 가벼운 방식의 모서리 어둠을 캡슐 없이와 함께 켠 프레임, 깊이 림을 켠 프레임, 화면 공간 반사를 켠 프레임, 재질의 텍스처를 따르는 화면 공간 반사의 패스.
@@ -282,6 +283,36 @@ try {
 			vertexChunk: "void applyVertex(inout ToonVertex vertex) { vertex.localPosition.x += vertex.localPosition.y * 0.2; }",
 		});
 		addMeshSource("litmesh/material", litShader, [], [], { material: litMaterial });
+		// 사람 피부. (메시 꼴은 부위마다의 몸과 텍스처를 다 준 피부, 스킨 모형 꼴은 부위마다)
+		const skinMeshShader = ShaderLibrary.find("vanilla/skinMesh");
+		const skinTextureList = ["baseTexture", "metallicRoughnessTexture", "normalMap", "occlusionTexture", "specularTexture", "skinDetail", "skinMicro", "skinWrinkle", "skinLayerNormal", "skinLayerColor"];
+		addMeshSource("skinmesh/none", skinMeshShader, [], []);
+		addMeshSource("skinmesh/all", skinMeshShader, null, null);
+		for (const name of skinMeshShader.getMaterialKeywordList()) {
+			addMeshSource("skinmesh/materialon/" + name, skinMeshShader, name === "skinFringe" ? ["skinHair", name] : [name], []);
+		}
+		for (const name of skinMeshShader.getSceneKeywordList()) {
+			addMeshSource("skinmesh/sceneon/" + name, skinMeshShader, [], name === "localShadow" ? ["pointLights", name] : (name.startsWith("reflectionProbeB") ? ["reflectionProbe", name] : (name.startsWith("lightmap") && name !== "lightmap" ? ["lightmap", name] : (name === "characterShadow" || name === "shadowExtinction" ? ["shadow", "softShadow", "shadowCompare", name] : [name]))));
+		}
+		addMeshSource("skinmesh/hair", skinMeshShader, ["baseTexture", "alphaTest", "skinLayerNormal", "skinHair"], ["shadow", "softShadow", "shadowCompare", "pointLights"]);
+		addMeshSource("skinmesh/environment/harmonicsreflection", skinMeshShader, skinTextureList, ["environmentReflection"], { indirectMode: "sphericalHarmonics" });
+		addMeshSource("skinmesh/probe/lightprobereflection", skinMeshShader, [], ["reflectionProbe", "reflectionProbeBlending", "reflectionProbeBoxProjection"], { indirectMode: "lightProbe" });
+		addMeshSource("skinmesh/lightmap/environmentreflection", skinMeshShader, [], ["environmentReflection", "lightmap", "lightmapDirection"], { indirectMode: "directionalLightmap" });
+		addMeshSource("skinmesh/pcss", skinMeshShader, ["baseTexture"], ["shadow", "softShadow"]);
+		addMeshSource("skinmesh/linearencoded", skinMeshShader, ["baseTexture", "encodedColorTexture", "vertexColor", "opaqueAlpha"], [], { colorSpace: ColorSpace.linear });
+		addMeshSource("skinmesh/dissolve", skinMeshShader, ["baseTexture", "skinHair", "dissolve"], ["shadow", "softShadow", "shadowCompare", "characterShadow"], { isLodFaded: true, isMorphed: true });
+		addMeshSource("skinmesh/ambientocclusioncolor", skinMeshShader, [], ["ambientOcclusionColor"], { isAmbientOcclusion: true });
+		addMeshSource("skinmesh/instance", skinMeshShader, [], [], { instanceLayout: instanceLayout });
+		addMeshSource("skinmesh/depth", skinMeshShader, [], [], { pass: "shadowCaster", instanceLayout: instanceLayout });
+		addMeshSource("skinmesh/depthalphatest", skinMeshShader, ["baseTexture", "opacityTexture"], [], { pass: "shadowCaster", isAlphaTested: true });
+		addMeshSource("skinmesh/depthalphatest/hair", skinMeshShader, ["baseTexture", "skinHair", "skinLayerNormal"], [], { pass: "shadowCaster", isAlphaTested: true });
+		addMeshSource("skinmesh/depthnormals", skinMeshShader, [], [], { pass: "depthNormals" });
+		addMeshSource("skinmesh/subsurface", skinMeshShader, skinTextureList, ["shadow", "softShadow", "shadowCompare", "pointLights", "fillLight", "fog"], { pass: "subsurface" });
+		addMeshSource("skinmesh/material", skinMeshShader, [], [], { material: litMaterial });
+		const skinShader = ShaderLibrary.find("vanilla/skin");
+		for (const name of skinShader.getMaterialKeywordList()) {
+			addMeshSource("skin/" + name, skinShader, name === "skinFringe" ? ["skinHair", name] : [name], []);
+		}
 		// 옛 겉모습 Lit. (plain 은 SkinnedModelRenderer 가 꼴 없이 그릴 때의 갈래, 나머지는 그리기 줄과 꼴을 준 그리기의 갈래)
 		const legacyLitShader = ShaderLibrary.find("vanilla/legacyLit");
 		const compareShadow = ["shadow", "softShadow", "shadowCompare"];

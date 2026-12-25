@@ -44,6 +44,7 @@ const fallbackTextureTable = new System.WeakMap();
 export function readFallbackTexture(webGL2RenderingContext, isNormal, isBlack = false) {
 	let fallbackTextures = fallbackTextureTable.get(webGL2RenderingContext);
 	if (fallbackTextures === undefined || !webGL2RenderingContext.isTexture(fallbackTextures[0])) {
+		const previousTexture = webGL2RenderingContext.getParameter(webGL2RenderingContext.TEXTURE_BINDING_2D); // 재질을 거는 중에 부르니 고른 유닛에 묶인 것을 되돌린다.
 		fallbackTextures = [[255, 255, 255, 255], [128, 128, 255, 255], [0, 0, 0, 255]].map((color) => {
 			const glTexture = webGL2RenderingContext.createTexture();
 			webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, glTexture);
@@ -51,6 +52,7 @@ export function readFallbackTexture(webGL2RenderingContext, isNormal, isBlack = 
 			webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MIN_FILTER, webGL2RenderingContext.NEAREST);
 			return glTexture;
 		});
+		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, previousTexture);
 		fallbackTextureTable.set(webGL2RenderingContext, fallbackTextures);
 	}
 	return fallbackTextures[isBlack ? 2 : (isNormal ? 1 : 0)];
@@ -299,7 +301,19 @@ export class LitMaterial extends MaterialBase {
 	 * @returns { Promise<LitMaterial> } 텍스처까지 올린 머티리얼. (이미지를 풀지 못하면 거절된다)
 	 */
 	static async createFromDescription(webGL2RenderingContext, shaderProgram, description) {
-		const material = new LitMaterial(webGL2RenderingContext, shaderProgram);
+		return await LitMaterial.applyDescription(new LitMaterial(webGL2RenderingContext, shaderProgram), description);
+	}
+
+	//==============================================================================
+	// 갓 지은 머티리얼에 서술의 값과 텍스처 넣기. (정적, createFromDescription 과 상속한 재질의 createFromDescription 이 부른다)
+	//==============================================================================
+	/**
+	 * @param { LitMaterial } material 옛 생성자로 갓 지은 머티리얼. (컨텍스트를 쥔 것)
+	 * @param { object } description 중립 머티리얼 서술.
+	 * @returns { Promise<LitMaterial> } 받은 머티리얼. (이미지를 풀지 못하면 지우고 거절된다)
+	 * @private
+	 */
+	static async applyDescription(material, description) {
 		material.#baseColorFactor = description.baseColorFactor.slice();
 		material.#metallicFactor = description.metallicFactor;
 		material.#roughnessFactor = description.roughnessFactor;
@@ -942,6 +956,29 @@ export class LitMaterial extends MaterialBase {
 		this.#isEmissiveTextureLinear = false;
 		this.#isEmissiveTextureEncoded = false;
 		this.applyTextureKeyword("emissiveTexture", emissiveTexture);
+	}
+
+	//==============================================================================
+	// 스펙큘러 텍스처 설정. (null 이면 뺀다, 비금속의 정면 반사율에 rgb 를 곱한다, 피부는 R 이 매끈한 정도다)
+	//==============================================================================
+	/**
+	 * @param { WebGLTexture | null } specularTexture 스펙큘러 텍스처. (색이 아닌 값으로 올린 것)
+	 */
+	setSpecularTexture(specularTexture) {
+		this.#specularTexture = specularTexture;
+		this.applyTextureKeyword("specularTexture", specularTexture);
+	}
+
+	//==============================================================================
+	// 오파시티 맵 설정. (null 이면 뺀다, R 이 불투명도다, 피부 재질은 A 를 읽는다, 주면 알파 컷아웃도 켠다)
+	//==============================================================================
+	/**
+	 * @param { WebGLTexture | null } opacityTexture 오파시티 맵.
+	 */
+	setOpacityTexture(opacityTexture) {
+		this.#opacityTexture = opacityTexture;
+		this.#useAlphaCutout = opacityTexture !== null;
+		this.applyTextureKeyword("opacityTexture", opacityTexture);
 	}
 
 	//==============================================================================

@@ -11,6 +11,7 @@
 //   몸 조각 셰이더는 머티리얼 텍스처(유니폼 조각의 sampler, 8 개까지)까지 세어, 렌더러의 셈(readToonSolidSamplerCount)이 링크한 프로그램의 활성 샘플러 수와 같은지 보고
 //   한도(TOON_MAXIMUM_SOLID_SAMPLERS 16)를 넘는 조합은 짓지 않는다. (렌더러도 짓지 않고 그 그리기를 건너뛴다)
 //   셰이더를 든 재질의 메시 꼴("vanilla/litMesh", "vanilla/unlit", 꼴 없는 그리기인 것과 아닌 "vanilla/legacyLit")은 재질과 장면 키워드를 모두 켠 몸을 그림자 거르기 셋, 모프, 인스턴스 꼴, 모서리 어둠마다 짓고, "vanilla/lit" 을 준 스킨 모형 렌더러는 채움 빛, 점광, 점광 그림자를 더한 변형도 짓는다. 스킨 모형과 사람 피부의 캐릭터 그림자 칸과 그림자 꿰뚫음을 같이 켠 변형도 거르기 셋으로 짓는다.
+//   사람 피부의 메시 꼴("vanilla/skinMesh")은 부위마다 읽는 텍스처를 다 준 몸을 그림자 거르기 셋, 모프, 인스턴스 꼴, 모서리 어둠, 프로브마다, 피부는 표면 아래 흐림 패스까지, 스킨 모형 꼴은 부위마다 짓는다. 표면 아래 흐림의 패스(setSubsurfaceScattering)도 짓는다.
 //   툰 후처리 합성은 톤매핑 곡선(ToonToneMapping)마다 색 표를 건 것과 뺀 것을 모두 짓는다. 글레어(setGlare)의 뽑기, 줄, 얹기 패스도 짓는다.
 //   모서리 어둠(setAmbientOcclusion)의 세 패스와 캡슐 가림(setCapsuleOcclusion)의 두 패스(GTAO 와 곱한 키우기, 캡슐만), 가벼운 방식의 세 패스와 캡슐을 곱한 키우기도 짓는다. 화면 공간 반사는 재질의 텍스처를 따르는 갈래까지 짓는다.
 //   뼈 행렬 배열은 유니폼 블록(JointBlock)으로 넘겨 기본 블록에 들지 않는다.
@@ -295,6 +296,36 @@ try {
 		}
 		const meshProgramCount = programList.length - meshProgramStart;
 		const worstMeshSamplers = programList.slice(meshProgramStart).reduce((worst, program) => Math.max(worst, program.fragmentSamplers), 0);
+		// 사람 피부의 메시 꼴과 스킨 모형 꼴. (부위마다, 메시 꼴의 장면 키워드는 렌더러가 한도 안으로 덜어 내는 만큼만)
+		const skinProgramStart = programList.length;
+		const skinMeshShader = ShaderLibrary.find("vanilla/skinMesh");
+		const skinPartList = [
+			["baseTexture", "metallicRoughnessTexture", "normalMap", "occlusionTexture", "specularTexture", "skinDetail", "skinMicro", "skinWrinkle", "skinLayerNormal", "skinLayerColor"],
+			["baseTexture", "normalMap", "opacityTexture", "alphaTest", "dissolve", "vertexColor", "encodedColorTexture"],
+			["skinEye", "baseTexture", "normalMap", "skinLayerNormal", "skinLayerColor"],
+			["skinHair", "baseTexture", "alphaTest", "skinLayerNormal"],
+			["skinHair", "skinFringe", "baseTexture", "skinLayerNormal"],
+			["skinFacialHair", "baseTexture", "alphaTest", "skinLayerNormal"],
+			["skinOcclusion", "baseTexture"],
+			["skinFluid", "baseTexture"],
+		];
+		const skinSceneList = [["shadow", "pointLights", "localShadow", "fillLight", "fog", "characterShadow", "shadowExtinction", "environmentReflection", "reflectionProbe", "reflectionProbeBlending", "reflectionProbeBoxProjection", "ambientOcclusionColor"], ["softShadow", "shadowCompare"], ["shadowCompare"], ["softShadow"]];
+		for (const materialNameList of skinPartList) {
+			for (const filterNameList of skinSceneList.slice(1)) {
+				for (const request of [{ indirectMode: "sphericalHarmonics", isAmbientOcclusion: true }, { indirectMode: "lightProbe", isMorphed: true, isLodFaded: true }, { instanceLayout: instanceLayout, colorSpace: "linear" }, { pass: "subsurface", indirectMode: "lightProbe", isAmbientOcclusion: true, isMorphed: true }, { pass: "shadowCaster", isAlphaTested: true, isMorphed: true }]) {
+					const sources = skinMeshShader.readProgramSources(Object.assign({ pass: "forward", materialKeywordMask: skinMeshShader.readMaterialKeywordMask(materialNameList), sceneKeywordMask: skinMeshShader.readSceneKeywordMask(skinSceneList[0].concat(filterNameList)) }, request));
+					objectList.push(new ShaderProgram(gl, sources.vertexShader, sources.fragmentShader, sources.attributeLocationTable));
+				}
+			}
+		}
+		const skinRenderer = new HumanSkinRenderer(gl);
+		for (const shadingMode of [engine.SKIN_SHADING_EYE, engine.SKIN_SHADING_HAIR, engine.SKIN_SHADING_FACIALHAIR, engine.SKIN_SHADING_OCCLUSION, engine.SKIN_SHADING_FLUID]) {
+			skinRenderer.setMaterialShading(new engine.LitMaterial({}), shadingMode);
+		}
+		await skinRenderer.prewarm([ShadowFilter.hard, ShadowFilter.pcss16]).wait();
+		objectList.push(skinRenderer);
+		const skinProgramCount = programList.length - skinProgramStart;
+		const worstSkinSamplers = programList.slice(skinProgramStart).reduce((worst, program) => Math.max(worst, program.fragmentSamplers), 0);
 		const litSkinnedRenderer = new SkinnedModelRenderer(gl, null, null, ShaderLibrary.find("vanilla/lit"));
 		litSkinnedRenderer.getLightEnvironment().setFillLight([0.4, -0.2, 0.7], [0.1, 0.12, 0.18]);
 		litSkinnedRenderer.getLightEnvironment().setPointLights([{ position: [0, 1, 0], range: 4, castsShadow: true }]);
@@ -352,9 +383,12 @@ try {
 		await postProcess.prewarm({ isScreenReflectionTextured: true }).wait();
 		postProcess.setScreenReflection({ isEnabled: true, resolutionScale: 1 });
 		await postProcess.prewarm({ isScreenReflectionTextured: true }).wait();
+		// 표면 아래 흐림. (흐리기와 더하기)
+		postProcess.setSubsurfaceScattering({ isEnabled: true });
+		await postProcess.prewarm().wait();
 		objectList.push(postProcess);
 		const error = gl.getError();
-		return { limits: limits, programList: programList, toonProgramCount: toonProgramCount, objectCount: objectList.length, samplerCheck: samplerCheck, meshProgramCount: meshProgramCount, worstMeshSamplers: worstMeshSamplers, litSkinnedProgramCount: litSkinnedProgramCount, regionSkinnedProgramCount: regionSkinnedProgramCount, error: error };
+		return { limits: limits, programList: programList, toonProgramCount: toonProgramCount, objectCount: objectList.length, samplerCheck: samplerCheck, meshProgramCount: meshProgramCount, worstMeshSamplers: worstMeshSamplers, skinProgramCount: skinProgramCount, worstSkinSamplers: worstSkinSamplers, litSkinnedProgramCount: litSkinnedProgramCount, regionSkinnedProgramCount: regionSkinnedProgramCount, error: error };
 	});
 }
 finally {
@@ -392,6 +426,8 @@ check(result.samplerCheck.skipped > 0 && solidSamplerCheckCount === result.sampl
 check(jointProgramCount >= 40, "뼈 행렬 블록(JointBlock)을 쓰는 프로그램 수 (" + jointProgramCount + ")");
 check(result.meshProgramCount === 72, "셰이더를 든 재질의 메시 꼴 프로그램 72 개 (" + result.meshProgramCount + ")");
 check(result.worstMeshSamplers === 16, "모두 켠 메시 꼴 Lit 의 조각 샘플러 16 개 (텍스처 8, 디졸브 마스크, 해 그림자, 점광 그림자, 모서리 어둠, 환경 반사, 반사 프로브, 라이트맵 둘, " + result.worstMeshSamplers + ")");
+check(result.skinProgramCount === 147, "사람 피부의 메시 꼴 120 개와 스킨 모형 꼴 27 개 (생성 때 넷, 그림자 거르기 셋 x 부위와 옅은 가장자리 여덟에서 생성 때 지은 기본 하나를 뺀 스물셋, " + result.skinProgramCount + ")");
+check(result.worstSkinSamplers <= 16 && result.worstSkinSamplers >= 15, "텍스처를 다 준 피부의 조각 샘플러가 한도 안 (" + result.worstSkinSamplers + ")");
 check(result.litSkinnedProgramCount === 3, "빛을 더한 스킨 모형 변형 3 개 (그림자 거르기 셋, " + result.litSkinnedProgramCount + ")");
 check(result.regionSkinnedProgramCount === 6, "캐릭터 칸과 그림자 꿰뚫음을 받는 스킨 모형과 사람 피부 변형 6 개 (" + result.regionSkinnedProgramCount + ")");
 let worstVertexSamplers = 0;

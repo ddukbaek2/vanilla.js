@@ -215,6 +215,19 @@ class ReferenceShaderProgram extends ShaderProgram {
 
 
 //==============================================================================
+// 두 변형 이름 잇기. (빈 글은 건너뛴다)
+//==============================================================================
+/**
+ * @param { string } first - 앞의 이름.
+ * @param { string } second - 뒤의 이름.
+ * @returns { string } 쉼표로 이은 글.
+ */
+function joinVariantNames(first, second) {
+	return first === "" || second === "" ? first + second : `${first},${second}`;
+}
+
+
+//==============================================================================
 // 스킨드 모델 렌더러. (스키닝 PBR 셰이더 템플릿 + 환경 상태 소유, 씬당 하나)
 // - SkinnedModel 은 데이터/포즈만 갖고, 렌더링은 이 객체가 모델 인스턴스를 받아 수행한다.
 // - 그리는 길은 둘이다. 셰이더를 주지 않고 지으면 공통 그리기 길(ToonRenderer, getRenderer3D)로 그린다. 드로어블의 LitMaterial 을 옛 겉모습 재질(LegacyLitMaterial.from)로 바꿔 그리므로 화면은 전용 셰이더로 그리던 것 그대로다.
@@ -854,16 +867,19 @@ export class SkinnedModelRenderer extends Object {
 		let shaderProgram = null;
 		let vertexLayout = null;
 		let isExtinctionProgram = false;
+		let programVariantName = "";
 		let isShadowDepthRead = false;
 		for (const drawable of sortDrawableList(drawableList, readDefaultRenderQueue)) {
 			const material = drawable.material;
 			const shadowExtinction = this.readDrawShadowExtinction(material);
-			if (shaderProgram === null || (shadowExtinction > 0) !== isExtinctionProgram) {
+			const materialVariantName = this.readMaterialVariantName(material);
+			if (shaderProgram === null || (shadowExtinction > 0) !== isExtinctionProgram || materialVariantName !== programVariantName) {
 				if (isShadowDepthRead) {
 					this.bindShadowDepthSampler(false);
 				}
 				isExtinctionProgram = shadowExtinction > 0;
-				shaderProgram = isExtinctionProgram ? this.readDrawShaderProgram(true) : this.getActiveShaderProgram();
+				programVariantName = materialVariantName;
+				shaderProgram = isExtinctionProgram || materialVariantName !== "" ? this.readDrawShaderProgram(isExtinctionProgram, materialVariantName) : this.getActiveShaderProgram();
 				shaderProgram.useProgram();
 				applyFrameUniforms(shaderProgram);
 				this.applyShadowMapUniforms(shaderProgram);
@@ -1683,15 +1699,52 @@ export class SkinnedModelRenderer extends Object {
 	//==============================================================================
 	/**
 	 * @param { boolean } isShadowExtinction - 그림자 꿰뚫음을 켠 재질인지.
+	 * @param { string } [materialVariantName] - 재질이 고르는 변형 이름. (readMaterialVariantName, 기본 빈 글)
 	 * @returns { ShaderProgram } 본 패스 셰이딩 프로그램.
 	 * @private
 	 */
-	readDrawShaderProgram(isShadowExtinction) {
-		const variantName = this.readVariantName(this.#shadowFilter, isShadowExtinction);
+	readDrawShaderProgram(isShadowExtinction, materialVariantName = "") {
+		const variantName = joinVariantNames(this.readVariantName(this.#shadowFilter, isShadowExtinction), materialVariantName);
 		if (variantName === "") {
 			return this.#shaderProgram;
 		}
 		return this.readFilterShaderProgram(variantName);
+	}
+
+	//==============================================================================
+	// 드로어블의 재질이 고르는 프로그램 변형 이름. (파생 렌더러가 재질마다 다른 셈을 넣을 때 덮어쓴다, 본 패스 원본에 넣을 정의 이름을 쉼표로 이은 글)
+	//==============================================================================
+	/**
+	 * @param { LitMaterial } material - 드로어블의 재질.
+	 * @returns { string } 변형 이름. (기본 빈 글)
+	 * @private
+	 */
+	readMaterialVariantName(material) {
+		return "";
+	}
+
+	//==============================================================================
+	// 미리 지을 재질 변형 이름. (readMaterialVariantName 을 덮어쓴 파생 렌더러가 같이 덮어쓴다)
+	//==============================================================================
+	/**
+	 * @returns { Array<string> } 변형 이름. (기본 빈 글 하나)
+	 * @private
+	 */
+	readPrewarmMaterialVariantNames() {
+		return [""];
+	}
+
+	//==============================================================================
+	// 변형의 정점 셰이더. (재질 변형이 정점 셰이더도 바꾸는 파생 렌더러가 덮어쓴다)
+	//==============================================================================
+	/**
+	 * @param { string } vertexShaderSource - 본 패스 정점 셰이더.
+	 * @param { string } variantName - 변형 이름.
+	 * @returns { string } 변형의 정점 셰이더. (기본 받은 것 그대로)
+	 * @private
+	 */
+	readVariantVertexShaderSource(vertexShaderSource, variantName) {
+		return vertexShaderSource;
 	}
 
 	//==============================================================================
@@ -1926,7 +1979,7 @@ export class SkinnedModelRenderer extends Object {
 			const isShadowExtinction = variantName.includes(SHADOW_EXTINCTION_DEFINE_NAME);
 			const shadowSource = isCharacterShadow || isShadowExtinction ? insertSkinnedShadowRegion(baseSource, this.#shadowRegion, isShadowExtinction) : baseSource;
 			const fragmentShaderSource = shadowSource.replace(/^(#version[^\n]*\n)/, `$1${defineText}`);
-			const vertexShaderSource = isLightmap ? insertSkinnedLightmapUv(this.#vertexShaderSource) : this.#vertexShaderSource;
+			const vertexShaderSource = this.readVariantVertexShaderSource(isLightmap ? insertSkinnedLightmapUv(this.#vertexShaderSource) : this.#vertexShaderSource, variantName);
 			const drawnVertexShaderSource = isCharacterShadow ? insertSkinnedCharacterShadow(vertexShaderSource) : vertexShaderSource;
 			shaderProgram = this.#commonRenderer !== null ? new ReferenceShaderProgram(this.#webGL2RenderingContext, drawnVertexShaderSource, fragmentShaderSource, this.#referenceUse) : new ShaderProgram(this.#webGL2RenderingContext, drawnVertexShaderSource, fragmentShaderSource);
 			if (isShadowExtinction || variantName.includes("SHADOW_FILTER_PCSS")) {
@@ -1993,9 +2046,11 @@ export class SkinnedModelRenderer extends Object {
 		for (const drawReflectionProbes of reflectionProbes !== null ? [null, reflectionProbes] : [null]) {
 			this.#drawReflectionProbes = drawReflectionProbes;
 			for (const shadowFilter of [this.#shadowFilter, ...shadowFilterList]) {
-				const variantName = this.readVariantName(shadowFilter);
-				if (variantName !== "" && !this.#filterShaderPrograms.has(variantName) && !unitList.includes(variantName)) {
-					unitList.push(variantName);
+				for (const materialVariantName of this.readPrewarmMaterialVariantNames()) {
+					const variantName = joinVariantNames(this.readVariantName(shadowFilter), materialVariantName);
+					if (variantName !== "" && !this.#filterShaderPrograms.has(variantName) && !unitList.includes(variantName)) {
+						unitList.push(variantName);
+					}
 				}
 			}
 		}

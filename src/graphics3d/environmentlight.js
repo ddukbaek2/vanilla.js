@@ -178,7 +178,7 @@ export const LIGHTMAP_PLAIN_GLSL = `vec3 readLightmapIrradiance(vec2 secondUv, v
 // 환경 BRDF 와 간접광 합치기. (Lit 모형)
 // - 근사식은 사람 피부 셰이더의 environmentBrdf 와 같은 맞춤(GGX, Smith k = alpha / 2, Schlick, 거칠기 41 x N.V 41 칸의 최소 제곱)이고, 고리와 배열 없이 풀어 적었다. x 는 F0 에 곱할 크기, y 는 치우침이다.
 // - 확산은 금속이 아닌 몫 가운데 반사(여러 번 튕김까지)로 나가지 않은 것이다.
-const ENVIRONMENT_INDIRECT_GLSL = `vec2 readEnvironmentBrdf(float roughness, float normalDotView) {
+export const ENVIRONMENT_INDIRECT_GLSL = `vec2 readEnvironmentBrdf(float roughness, float normalDotView) {
 	float r = clamp(roughness, 0.0, 1.0);
 	float grazing = 1.0 - normalDotView;
 	float grazingSquared = grazing * grazing;

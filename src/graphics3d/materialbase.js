@@ -73,7 +73,7 @@ let nextMaterialId = 1;
 
 
 //==============================================================================
-// 재질 바탕. (모든 셰이딩 모형의 재질이 같이 드는 상태, LitMaterial, UnlitMaterial, ToonMaterial 이 상속한다)
+// 재질 바탕. (모든 셰이딩 모형의 재질이 같이 드는 상태, LitMaterial, SkinMaterial, UnlitMaterial, ToonMaterial 이 상속한다)
 // - 그리기 차례(renderQueue), 섞는 방식, 면 버리기, 깊이 시험과 비교와 쓰기, 스텐실, 알파 시험 문턱, 재질 키워드, 셰이더 조각, 그림자 드리움과 받음, 간접광 받는 길, 안개 받음, 번호와 바뀜 차례 번호를 든다.
 //   유니티 Material(renderQueue, EnableKeyword), 언리얼 Blend Mode 와 Two Sided, 고도 BaseMaterial3D, three.js Material(side, depthTest, depthWrite, alphaTest) 의 공통 칸과 같은 자리다.
 // - 그리기 줄(DrawQueue3D)이 그리기 차례 값(renderQueue)과 그림자 드리움(castsShadow)을 읽는다.
@@ -398,6 +398,40 @@ export class MaterialBase extends Object {
 	 * @private
 	 */
 	writeMeshMaterialBlock(values) {
+	}
+
+	//==============================================================================
+	// 재질 블록에 담지 못하는 재질의 유니폼 올리기. (메시 꼴 몸 그리기마다 렌더러가 텍스처를 묶은 뒤 부른다, 셰이더를 든 재질이 덮어쓴다)
+	// - 렌더러가 쓰는 이름(빛, 그림자, 행렬)은 여기서 쓰지 않는다. (렌더러는 그 값을 기억해 두고 같으면 다시 올리지 않는다)
+	//==============================================================================
+	/**
+	 * @param { WebGL2RenderingContext } webGL2RenderingContext - GL 컨텍스트.
+	 * @param { ShaderProgram } shaderProgram - 지금 쓰는 프로그램.
+	 * @private
+	 */
+	uploadMeshUniforms(webGL2RenderingContext, shaderProgram) {
+	}
+
+	//==============================================================================
+	// 같은 모형을 섞는 패스에 한 번 더 그릴 재질. (그리기 줄의 addSkinnedModel 이 비치는 것으로 같이 담는다, SkinMaterial 의 머리카락이 덮어쓴다)
+	//==============================================================================
+	/**
+	 * @returns { MaterialBase | null } 재질. (없으면 null, 바탕은 늘 null)
+	 * @private
+	 */
+	readBlendedPassMaterial() {
+		return null;
+	}
+
+	//==============================================================================
+	// 표면 아래 흐림을 받는 재질인지. (셰이더가 ShaderPass.subsurface 를 내는 재질이 덮어쓴다, 그리기 줄이 그 패스에 그릴 것을 고른다)
+	//==============================================================================
+	/**
+	 * @returns { boolean } 받으면 true. (바탕은 늘 false)
+	 * @private
+	 */
+	isSubsurfaceScattered() {
+		return false;
 	}
 
 	//==============================================================================

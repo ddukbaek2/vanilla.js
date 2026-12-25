@@ -16,6 +16,7 @@ import { AmbientOcclusionMethod, QualityItem, readEngineQualitySettings } from "
 import { ShaderProgramPrewarm, SHADER_PREWARM_FINISH_PER_STEP } from "./shaderprogramcache.js";
 import { readAmbientOcclusionColorValue } from "./toon/toonrenderer.js";
 import { ScreenReflectionEffect, createStrengthReflector, readScreenReflectionSettings } from "./screenreflection.js";
+import { SubsurfaceScatteringPass, readSubsurfaceScatteringSettings } from "./subsurfacescatteringpass.js";
 
 
 /**
@@ -1276,6 +1277,7 @@ export function readStripColorLookup(source, options = null) {
 //   모서리 어둠의 키우기 패스가 화소의 자리와 노멀로 캡슐 가림을 곱해 같은 판에 쓴다. 모서리 어둠을 끄고 캡슐만 걸면 같은 판에 캡슐 가림만 쓰는 패스 하나를 그린다. 몸 셰이더는 그대로다.
 // - 깊이 림: setDepthRim({ isEnabled, width, threshold, color, strength, lightDirectionAmount, lightDirection }) 로 윤곽 안쪽에 화면에서 일정한 폭의 밝은 테를 깊이 차로 그린다. (기본 꺼짐)
 //   노멀과 깊이는 모서리 어둠처럼 선의 판을 읽는다. ToonDrawQueue.setPostProcess(이것) 이면 큐가 불투명한 것 뒤, 바깥선과 비치는 것 앞에 drawDepthRim 을 부른다. 합성 프로그램은 그대로다.
+// - 표면 아래 흐림: setSubsurfaceScattering({ isEnabled, scatterWidth, falloffColor, strengthColor }) 로 피부 재질(SkinMaterial)이 받은 확산 빛만 흐린다. (기본 꺼짐) DrawQueue3D.setPostProcess(이것) 이면 줄이 불투명한 몸 바로 뒤에 그린다.
 // - 화면 공간 반사: setScreenReflection({ isEnabled, resolutionScale, maximumSteps, thickness, maximumDistance, quantizeSteps, edgeFade, maximumRoughness }) 로 화면에 보이는 불투명한 것을 바닥이나 금속에 비춘다. (기본 꺼짐)
 //   그리기 꼴 screenReflection 이나 LitMaterial 의 금속과 거칠기가 섞는 몫을 정한다. DrawQueue3D.setPostProcess(이것) 이면 줄이 불투명한 것과 하늘 뒤, 깊이 림과 바깥선과 비치는 것 앞에 drawScreenReflection 을 부른다. 합성 프로그램은 그대로다.
 // - 렌즈 글레어(별빛 줄): setGlare({ isEnabled, streakCount, passCount, attenuation, strength, rotation }) 로 켠다. (기본 꺼짐)
@@ -1370,6 +1372,8 @@ export class PostProcessStack {
 	/** @private @type { boolean | null } */ #qualityScreenReflection; // 품질 단계가 화면 공간 반사를 그리게 하는지. (아직 걸지 않았으면 null)
 	/** @private @type { boolean } */ #isScreenReflectionDrawn; // 이번 프레임에 화면 공간 반사를 그렸는지. (begin 이 끈다)
 	/** @private @type { boolean } */ #isScreenReflectionTargetReported; // 화면 공간 반사의 판이 없는 것을 알렸는지.
+	/** @private @type { object } */ #subsurfaceScattering = readSubsurfaceScatteringSettings(null); // 표면 아래 흐림 설정. ({ isEnabled, scatterWidth, falloffColor, strengthColor })
+	/** @private @type { SubsurfaceScatteringPass | null } */ #subsurfaceScatteringPass = null; // 표면 아래 흐림의 판과 패스. (처음 쓸 때 짓는다)
 	/** @private @type { boolean | null } */ #qualityAmbientOcclusion; // 품질 단계가 건 모서리 어둠 켬. (품질 항목 ambientOcclusion 을 따르는 동안 캡슐 가림도 이 값을 따른다, 아직 걸지 않았으면 null)
 	/** @private @type { string } */ #colorSpace; // 색 공간. (ColorSpace, 생성 때 정함, 톤매핑 뒤 화면 색의 곡선, gamma 는 pow 1 / 2.2, linear 는 sRGB 표준 곡선)
 	/** @private @type { Array<Function> } */ #afterPostProcessPassList; // 이번 프레임의 후처리 뒤 그리기. ((webGL2RenderingContext, output) => void, end 가 부르고 비운다)
@@ -3961,6 +3965,101 @@ export class PostProcessStack {
 	}
 
 	//==============================================================================
+	// 표면 아래 흐림 설정. (살갗에 든 빛이 번져 나오는 것, 피부가 받은 확산 빛만 흐리고 반짝임은 또렷하게 둔다, 기본 꺼짐)
+	// - 피부 재질(SkinMaterial 의 피부 부위)만 받는다. 재질의 흐림의 몫(setSubsurfaceAmount x setSubsurfaceFactor)이 0 이면 받지 않는다. 툰, Lit, Unlit 재질의 화면은 그대로다.
+	// - 그리기 줄에 맡겨야 한다. (DrawQueue3D.setPostProcess) 줄이 불투명한 몸 바로 뒤에 피부만 한 번 더 그려 확산 조도를 받고, 깊이를 보며 흐린 뒤 씬 판에 차이를 더한다. 그래서 하늘, 바깥선, 비치는 것은 흐린 살갗 위에 그려진다.
+	// - 앞을 가린 것(머리카락, 옷) 뒤의 살갗은 흐림에 들지 않는다. 깊이가 벌어진 곳(코와 뺨 사이)으로는 번지지 않는다.
+	// - 확산 프로필은 언리얼 Subsurface Profile, 유니티 HDRP Diffusion Profile 자리다. 처음 값은 사람 피부다. 흐리기는 SubsurfaceScatteringEffect 의 분리형 커널이다.
+	// - 실수 색 씬 판(useFloatColor)과 원근 보기에서만 그린다. 아니면 켜도 아무것도 하지 않는다.
+	// - 비용: 피부를 한 번 더 그리기, 씬 깊이 옮기기 한 번, 씬 판 크기의 패스 셋(흐리기 가로와 세로, 더하기). 받는 재질을 담지 않은 프레임은 하지 않는다. 끄면 화면과 비용이 그대로다.
+	//==============================================================================
+	/**
+	 * @param { object | null } options - 표면 아래 흐림. (null 이면 끔, 빠진 칸은 처음 값)
+	 * @param { boolean } [options.isEnabled] - 켤지. (기본 false)
+	 * @param { number } [options.scatterWidth] - 번지는 폭. (월드 길이, 기본 0.012 는 단위가 미터인 사람 얼굴)
+	 * @param { Array<number> } [options.falloffColor] - 채널마다의 폴오프. ([r, g, b], 클수록 그 채널이 멀리 번진다, 기본 [1, 0.37, 0.3])
+	 * @param { Array<number> } [options.strengthColor] - 채널마다의 산란 강도. ([r, g, b], 0 이면 번지지 않는다, 기본 [0.48, 0.41, 0.28])
+	 * @example <caption>피부 공에 표면 아래 흐림 걸기</caption>
+	 * import { ToonRenderer, PostProcessStack, DrawQueue3D, SkinMaterial, MeshBuilder, createSphereGeometry, Camera3D, Matrix4, Vector3 } from "./vanilla.js";
+	 * const canvas = Object.assign(document.createElement("canvas"), { width: 320, height: 180 });
+	 * const webGL2RenderingContext = canvas.getContext("webgl2");
+	 * const postProcess = new PostProcessStack(webGL2RenderingContext, canvas.width, canvas.height, { depthBits: 24 });
+	 * postProcess.setSubsurfaceScattering({ isEnabled: true, scatterWidth: 0.05 });
+	 * const renderer = new ToonRenderer(webGL2RenderingContext);
+	 * renderer.setHdrOutput(postProcess.getUseFloatColor());
+	 * const builder = new MeshBuilder();
+	 * builder.addPart(createSphereGeometry(0.5, 48, 32), Matrix4.createIdentity(), "#ffffff", {});
+	 * const sphere = renderer.createMesh(builder.readArrays());
+	 * const skinMaterial = new SkinMaterial({ name: "skin", baseColorFactor: [0.72, 0.46, 0.36] });
+	 * const camera = new Camera3D();
+	 * camera.setPerspective(0.6, 0.1, 20);
+	 * camera.setAspectRatio(canvas.width / canvas.height);
+	 * camera.lookAt(Vector3.create(0, 0, 2.4), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0));
+	 * const queue = new DrawQueue3D();
+	 * queue.setPostProcess(postProcess);
+	 * queue.addMesh(sphere, Matrix4.createIdentity(), { material: skinMaterial });
+	 * postProcess.begin([0.05, 0.05, 0.08]);
+	 * queue.draw(renderer, camera);
+	 * postProcess.end(null, [0, 0, canvas.width, canvas.height]);
+	 * if (postProcess.getSubsurfaceScattering().scatterWidth !== 0.05) {
+	 * 	throw new Error("subsurface scattering is not stored");
+	 * }
+	 */
+	setSubsurfaceScattering(options) {
+		this.#subsurfaceScattering = readSubsurfaceScatteringSettings(options);
+	}
+
+	//==============================================================================
+	// 표면 아래 흐림 설정 반환.
+	//==============================================================================
+	/**
+	 * @returns { object } { isEnabled, scatterWidth, falloffColor, strengthColor } (새 객체)
+	 */
+	getSubsurfaceScattering() {
+		return readSubsurfaceScatteringSettings(this.#subsurfaceScattering);
+	}
+
+	//==============================================================================
+	// 표면 아래 흐림을 그리는지 반환. (켰고, 폭이 0 보다 크고, 씬 판이 실수 색일 때)
+	//==============================================================================
+	/**
+	 * @returns { boolean } 그리면 true.
+	 */
+	isSubsurfaceScatteringEnabled() {
+		return this.#subsurfaceScattering.isEnabled && this.#subsurfaceScattering.scatterWidth > 0 && this.#useFloatColor;
+	}
+
+	//==============================================================================
+	// 표면 아래 흐림의 판 열기. (그리기 줄이 부른다, 뒤이어 피부를 subsurface 패스로 그리고 endSubsurfaceScattering 을 부른다)
+	//==============================================================================
+	/**
+	 * @param { Matrix4 } projectionMatrix - 이 프레임의 투영 행렬.
+	 * @returns { boolean } 열었으면 true. (꺼졌거나 직교 보기이거나 판을 짓지 못하면 false)
+	 * @private
+	 */
+	beginSubsurfaceScattering(projectionMatrix) {
+		if (!this.isSubsurfaceScatteringEnabled() || System.Math.abs(projectionMatrix.getElements()[11]) < 0.5) {
+			return false;
+		}
+		if (this.#subsurfaceScatteringPass === null) {
+			this.#subsurfaceScatteringPass = new SubsurfaceScatteringPass(this.#webGL2RenderingContext);
+		}
+		return this.#subsurfaceScatteringPass.begin(this.#sceneRenderTarget);
+	}
+
+	//==============================================================================
+	// 흐려서 씬 판에 더하기. (그리기 줄이 부른다, beginSubsurfaceScattering 이 true 였을 때)
+	//==============================================================================
+	/**
+	 * @param { Matrix4 } projectionMatrix - 이 프레임의 투영 행렬.
+	 * @param { number | null } projectedHeight - 그 투영이 덮는 높이. (픽셀, 화면 사각형의 높이, null 이면 씬 판 전체)
+	 * @private
+	 */
+	endSubsurfaceScattering(projectionMatrix, projectedHeight) {
+		this.#subsurfaceScatteringPass.end(projectionMatrix, projectedHeight !== null ? projectedHeight : this.#sceneRenderTarget.getHeight(), this.#subsurfaceScattering);
+	}
+
+	//==============================================================================
 	// 화면 공간 반사 설정. (화면에 보이는 것을 바닥이나 물이나 금속에 비춘다, 기본 꺼짐)
 	// - 화소마다 보기 광선을 노멀로 튕겨 화면을 걷고, 광선이 넘어 들어간 면의 화면 색을 가져와 반사하는 면에 섞는다. 화면에 보이는 불투명한 것만 비친다. 화면 밖, 가려진 뒤쪽, 하늘은 비치지 않고 그 자리는 몸이 그린 그대로다. (환경 반사나 반사 프로브가 있으면 그것이 남는다)
 	// - 셈은 McGuire, Mara 2014 "Efficient GPU Screen-Space Ray Tracing"(JCGT 3(4), https://jcgt.org/published/0003/04/04/) 의 화면 선분 걷기다. 광선을 화면의 네 변과 가까운 면에서 자르고, 남은 길이를 maximumSteps 걸음 안에 끝까지 걷는다. (길면 보폭이 는다) 면을 넘은 걸음은 반씩 나눠 한 화소까지 좁힌다.
@@ -4881,6 +4980,9 @@ export class PostProcessStack {
 		if (this.isScreenReflectionEnabled() && !this.readScreenReflectionEffect().isBuilt(this.#screenReflection.resolutionScale < 1)) {
 			unitList.push("screenReflection");
 		}
+		if (this.isSubsurfaceScatteringEnabled() && (this.#subsurfaceScatteringPass === null || !this.#subsurfaceScatteringPass.isBuilt())) {
+			unitList.push("subsurfaceScattering");
+		}
 		if (this.isScreenReflectionEnabled() && options.isScreenReflectionTextured === true && !this.readScreenReflectionEffect().isBuilt(this.#screenReflection.resolutionScale < 1, true)) {
 			unitList.push("texturedScreenReflection");
 		}
@@ -4970,6 +5072,13 @@ export class PostProcessStack {
 					}
 					case "depthRim": {
 						this.readDepthRimPass();
+						break;
+					}
+					case "subsurfaceScattering": {
+						if (this.#subsurfaceScatteringPass === null) {
+							this.#subsurfaceScatteringPass = new SubsurfaceScatteringPass(this.#webGL2RenderingContext);
+						}
+						this.#subsurfaceScatteringPass.readPasses();
 						break;
 					}
 					case "screenReflection": {
@@ -5091,6 +5200,10 @@ export class PostProcessStack {
 		if (this.#screenReflectionEffect !== null) {
 			this.#screenReflectionEffect.destroy();
 			this.#screenReflectionEffect = null;
+		}
+		if (this.#subsurfaceScatteringPass !== null) {
+			this.#subsurfaceScatteringPass.destroy();
+			this.#subsurfaceScatteringPass = null;
 		}
 		if (this.#ambientOcclusionPrepass !== null) {
 			this.#ambientOcclusionPrepass.destroy();
