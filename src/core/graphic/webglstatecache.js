@@ -5,7 +5,7 @@
 // - 사파리(WebKit)는 getParameter, isEnabled 가 GPU 프로세스까지 다녀오는 동기 호출이라, 그리는 중에 상태를 읽으면 프레임마다 시간이 든다.
 //   (크롬의 GPU 명령 버퍼 클라이언트가 상태를 기억해 읽기에 답하는 것과 같은 꼴. 엔진, 3D 모듈, 게임 코드가 같은 컨텍스트를 쓰므로 모두 함께 빨라진다)
 // - 모르는 값(처음, reset 뒤, 검사하지 못한 인자를 받은 뒤)은 다음에 읽을 때 GL 에 한 번 묻고 기억한다.
-// - 기억하지 않는 값(스텐실 함수, 버퍼 묶음 같은 것)은 GL 에 그대로 묻는다. 바뀌지 않는 한도 값(MAX_SAMPLES 같은 것)은 한 번 묻고 기억한다.
+// - 기억하지 않는 값(버퍼 묶음 같은 것)은 GL 에 그대로 묻는다. 스텐실 함수, 연산, 마스크는 견주기(isStencilFunction, isStencilOperation, isStencilMask)에만 쓰고 읽기는 GL 에 묻는다. 바뀌지 않는 한도 값(MAX_SAMPLES 같은 것)은 한 번 묻고 기억한다.
 // - 프로토타입 함수를 직접 부르는 것(WebGL2RenderingContext.prototype.viewport.call 같은 것)처럼 가로채지 못한 길로 상태를 바꾸면 reset 을 부른다.
 //   (Graphic.resetGLStateCache) 컨텍스트를 잃거나 되살리면 스스로 잊는다.
 //==============================================================================
@@ -84,6 +84,10 @@ const CONSTANT_ALPHA_FACTOR_SET = new System.Set([0x8003, 0x8004]); // CONSTANT_
 const SOURCE_ALPHA_SATURATE = 0x0308;
 // 섞기 식으로 받는 값. (FUNC_ADD, FUNC_SUBTRACT, FUNC_REVERSE_SUBTRACT, MIN, MAX)
 const BLEND_EQUATION_SET = new System.Set([0x8006, 0x800A, 0x800B, 0x8007, 0x8008]);
+
+// 스텐실 연산. (KEEP, ZERO, REPLACE, INCR, DECR, INVERT, INCR_WRAP, DECR_WRAP)
+const STENCIL_OPERATION_SET = new System.Set([0x1E00, 0, 0x1E01, 0x1E02, 0x1E03, 0x150A, 0x8507, 0x8508]);
+const FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE = 0x8CD0;
 
 // 바뀌지 않는 한도 값과 문자열. (처음 읽을 때 한 번 묻고 기억한다. 확장의 값은 확장을 켜기 전에 null 이라 null 은 기억하지 않는다)
 const CONSTANT_PARAMETER_SET = new System.Set([
@@ -185,6 +189,17 @@ export class WebGLStateCache extends Object {
 	/** @private @type { number[] | undefined } */ #blendEquations; // 섞기 식. (RGB, 알파)
 	/** @private @type { boolean | undefined } */ #depthWriteMask; // 깊이 쓰기.
 	/** @private @type { number | undefined } */ #depthFunction; // 깊이 견주기.
+	/** @private @type { number | undefined } */ #stencilCompare; // 스텐실 견주기. (앞면과 뒷면이 같을 때만 기억한다, 아래 다섯도 같다)
+	/** @private @type { number } */ #stencilReference; // 스텐실 기준값.
+	/** @private @type { number } */ #stencilReadMask; // 스텐실 읽기 마스크.
+	/** @private @type { number | undefined } */ #stencilFailOperation; // 스텐실에서 떨어졌을 때의 연산.
+	/** @private @type { number } */ #stencilDepthFailOperation; // 깊이에서 떨어졌을 때의 연산.
+	/** @private @type { number } */ #stencilPassOperation; // 통과했을 때의 연산.
+	/** @private @type { number | undefined } */ #stencilWriteMask; // 스텐실 쓰기 마스크.
+	/** @private @type { boolean } */ #isScreenStencilWritten; // 화면(캔버스나 엔진 화면 판)의 스텐실에 3D 가 값을 썼는지. (markStencilWritten)
+	/** @private @type { WeakSet<WebGLFramebuffer> } */ #stencilWrittenSet; // 3D 가 스텐실에 값을 쓴 그 밖의 프레임 버퍼.
+	/** @private @type { boolean | undefined } */ #hasScreenStencil; // 화면에 스텐실이 있는지. (모르면 undefined)
+	/** @private @type { WeakSet<WebGLFramebuffer> } */ #stencilFramebufferSet; // 스텐실이 붙었다고 안 프레임 버퍼.
 	/** @private @type { number | undefined } */ #frontFace; // 앞면 감김 방향.
 	/** @private @type { number | undefined } */ #cullFaceMode; // 가리는 면.
 	/** @private @type { WebGLProgram | null | undefined } */ #program; // 쓰는 프로그램.
@@ -222,6 +237,9 @@ export class WebGLStateCache extends Object {
 		this.#bufferElementTable = new System.WeakMap();
 		this.#programLinkStatusTable = new System.WeakMap();
 		this.#deletedObjectSet = new System.WeakSet();
+		this.#isScreenStencilWritten = false;
+		this.#stencilWrittenSet = new System.WeakSet();
+		this.#stencilFramebufferSet = new System.WeakSet();
 		// 이미 잃은 컨텍스트로 만들 수도 있으니 처음에 한 번만 묻는다.
 		this.#isContextLost = typeof webGL2RenderingContext.isContextLost === "function" && webGL2RenderingContext.isContextLost();
 		this.#originalGetParameter = webGL2RenderingContext.getParameter;
@@ -280,6 +298,14 @@ export class WebGLStateCache extends Object {
 		this.#blendEquations = undefined;
 		this.#depthWriteMask = undefined;
 		this.#depthFunction = undefined;
+		this.#stencilCompare = undefined;
+		this.#stencilReference = 0;
+		this.#stencilReadMask = 0;
+		this.#stencilFailOperation = undefined;
+		this.#stencilDepthFailOperation = 0;
+		this.#stencilPassOperation = 0;
+		this.#stencilWriteMask = undefined;
+		this.#hasScreenStencil = undefined;
 		this.#frontFace = undefined;
 		this.#cullFaceMode = undefined;
 		this.#program = undefined;
@@ -822,6 +848,141 @@ export class WebGLStateCache extends Object {
 	}
 
 	//==============================================================================
+	// 스텐실 견주기가 이것인지. (앞면과 뒷면 모두, 모르면 거짓)
+	//==============================================================================
+	/**
+	 * @param { number } compare 견줄 견주기. (NEVER ~ ALWAYS)
+	 * @param { number } reference 견줄 기준값.
+	 * @param { number } readMask 견줄 읽기 마스크.
+	 * @returns { boolean } 스텐실 견주기가 이것이라고 기억하면 참.
+	 */
+	isStencilFunction(compare, reference, readMask) {
+		return this.#stencilCompare !== undefined && this.#stencilCompare === compare && this.#stencilReference === reference && this.#stencilReadMask === readMask;
+	}
+
+	//==============================================================================
+	// 스텐실 연산이 이것인지. (앞면과 뒷면 모두, 모르면 거짓)
+	//==============================================================================
+	/**
+	 * @param { number } failOperation 견줄 스텐실에서 떨어졌을 때의 연산.
+	 * @param { number } depthFailOperation 견줄 깊이에서 떨어졌을 때의 연산.
+	 * @param { number } passOperation 견줄 통과했을 때의 연산.
+	 * @returns { boolean } 스텐실 연산이 이것이라고 기억하면 참.
+	 */
+	isStencilOperation(failOperation, depthFailOperation, passOperation) {
+		return this.#stencilFailOperation !== undefined && this.#stencilFailOperation === failOperation && this.#stencilDepthFailOperation === depthFailOperation && this.#stencilPassOperation === passOperation;
+	}
+
+	//==============================================================================
+	// 스텐실 쓰기 마스크가 이것인지. (앞면과 뒷면 모두, 모르면 거짓)
+	//==============================================================================
+	/**
+	 * @param { number } writeMask 견줄 쓰기 마스크.
+	 * @returns { boolean } 쓰기 마스크가 이것이라고 기억하면 참.
+	 */
+	isStencilMask(writeMask) {
+		return this.#stencilWriteMask !== undefined && this.#stencilWriteMask === writeMask;
+	}
+
+	//==============================================================================
+	// 스텐실 견주기, 연산, 쓰기 마스크 적어 두기. (applyStencilState 로 되돌린다, 기억한 값이면 GL 에 묻지 않는다)
+	//==============================================================================
+	/**
+	 * @returns { Array<number> } [견주기, 기준값, 읽기 마스크, 떨어짐 연산, 깊이 떨어짐 연산, 통과 연산, 쓰기 마스크]
+	 */
+	readStencilState() {
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		const query = (name) => webGL2RenderingContext.getParameter(webGL2RenderingContext[name]);
+		if (this.#stencilCompare === undefined) {
+			this.#stencilReference = query("STENCIL_REF");
+			this.#stencilReadMask = query("STENCIL_VALUE_MASK");
+			this.#stencilCompare = query("STENCIL_FUNC");
+		}
+		if (this.#stencilFailOperation === undefined) {
+			this.#stencilDepthFailOperation = query("STENCIL_PASS_DEPTH_FAIL");
+			this.#stencilPassOperation = query("STENCIL_PASS_DEPTH_PASS");
+			this.#stencilFailOperation = query("STENCIL_FAIL");
+		}
+		if (this.#stencilWriteMask === undefined) {
+			this.#stencilWriteMask = query("STENCIL_WRITEMASK");
+		}
+		return [this.#stencilCompare, this.#stencilReference, this.#stencilReadMask, this.#stencilFailOperation, this.#stencilDepthFailOperation, this.#stencilPassOperation, this.#stencilWriteMask];
+	}
+
+	//==============================================================================
+	// 적어 둔 스텐실 견주기, 연산, 쓰기 마스크 다시 걸기. (같은 값이면 부르지 않는다)
+	//==============================================================================
+	/**
+	 * @param { Array<number> } stencilState readStencilState 의 결과.
+	 */
+	applyStencilState(stencilState) {
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		if (!this.isStencilFunction(stencilState[0], stencilState[1], stencilState[2])) {
+			webGL2RenderingContext.stencilFunc(stencilState[0], stencilState[1], stencilState[2]);
+		}
+		if (!this.isStencilOperation(stencilState[3], stencilState[4], stencilState[5])) {
+			webGL2RenderingContext.stencilOp(stencilState[3], stencilState[4], stencilState[5]);
+		}
+		if (!this.isStencilMask(stencilState[6])) {
+			webGL2RenderingContext.stencilMask(stencilState[6]);
+		}
+	}
+
+	//==============================================================================
+	// 지금 그리는 판에 스텐실이 있는지. (판마다 처음 한 번 GL 에 묻고, 있으면 기억한다, 없으면 부를 때마다 묻는다)
+	//==============================================================================
+	/**
+	 * @returns { boolean } 있으면 참.
+	 */
+	hasStencilAttachment() {
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		const framebuffer = this.getDrawFramebuffer();
+		const isScreen = framebuffer === null || framebuffer === this.#screenFramebuffer;
+		if (isScreen ? this.#hasScreenStencil === true : this.#stencilFramebufferSet.has(framebuffer)) {
+			return true;
+		}
+		const attachmentType = webGL2RenderingContext.getFramebufferAttachmentParameter(DRAW_FRAMEBUFFER, isScreen ? STENCIL : STENCIL_ATTACHMENT, FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE);
+		if (attachmentType === null || attachmentType === 0) {
+			return false;
+		}
+		if (isScreen) {
+			this.#hasScreenStencil = true;
+		}
+		else {
+			this.#stencilFramebufferSet.add(framebuffer);
+		}
+		return true;
+	}
+
+	//==============================================================================
+	// 지금 그리는 판의 스텐실에 3D 가 값을 썼다고 적기. (2D 가 다음에 스텐실 자르기를 적기 앞에 비운다, takeStencilWritten)
+	//==============================================================================
+	markStencilWritten() {
+		const framebuffer = this.getDrawFramebuffer();
+		if (framebuffer === null || framebuffer === this.#screenFramebuffer) {
+			this.#isScreenStencilWritten = true;
+			return;
+		}
+		this.#stencilWrittenSet.add(framebuffer);
+	}
+
+	//==============================================================================
+	// 지금 그리는 판의 스텐실에 3D 가 값을 썼는지 읽고 지우기. (참이면 부른 쪽이 스텐실을 비운다)
+	//==============================================================================
+	/**
+	 * @returns { boolean } 썼으면 참.
+	 */
+	takeStencilWritten() {
+		const framebuffer = this.getDrawFramebuffer();
+		if (framebuffer === null || framebuffer === this.#screenFramebuffer) {
+			const isScreenStencilWritten = this.#isScreenStencilWritten;
+			this.#isScreenStencilWritten = false;
+			return isScreenStencilWritten;
+		}
+		return this.#stencilWrittenSet.delete(framebuffer);
+	}
+
+	//==============================================================================
 	// 컨텍스트에 걸린 상태 캐시 찾기. (걸지 않는다, 없으면 null)
 	//==============================================================================
 	/**
@@ -869,6 +1030,16 @@ export class WebGLStateCache extends Object {
 						}
 						const result = originalFunction.call(webGL2RenderingContext, first, second);
 						afterCallback(first, second);
+						return result;
+					};
+					break;
+				case 3:
+					trackedFunction = function (first, second, third) {
+						if (arguments.length < 3) {
+							return originalFunction.apply(webGL2RenderingContext, arguments);
+						}
+						const result = originalFunction.call(webGL2RenderingContext, first, second, third);
+						afterCallback(first, second, third);
 						return result;
 					};
 					break;
@@ -1102,6 +1273,31 @@ export class WebGLStateCache extends Object {
 		wrap("depthFunc", (depthFunction) => {
 			// NEVER(0x0200) ~ ALWAYS(0x0207)
 			this.#depthFunction = depthFunction >= 0x0200 && depthFunction <= 0x0207 ? depthFunction : undefined;
+		});
+
+		// 스텐실. (앞면과 뒷면을 따로 건 것은 기억하지 않는다)
+		wrap("stencilFunc", (compare, reference, readMask) => {
+			this.#stencilCompare = compare >= 0x0200 && compare <= 0x0207 ? compare : undefined;
+			this.#stencilReference = reference;
+			this.#stencilReadMask = readMask;
+		});
+		wrap("stencilFuncSeparate", () => {
+			this.#stencilCompare = undefined;
+		});
+		wrap("stencilOp", (failOperation, depthFailOperation, passOperation) => {
+			const isKnown = STENCIL_OPERATION_SET.has(failOperation) && STENCIL_OPERATION_SET.has(depthFailOperation) && STENCIL_OPERATION_SET.has(passOperation);
+			this.#stencilFailOperation = isKnown ? failOperation : undefined;
+			this.#stencilDepthFailOperation = depthFailOperation;
+			this.#stencilPassOperation = passOperation;
+		});
+		wrap("stencilOpSeparate", () => {
+			this.#stencilFailOperation = undefined;
+		});
+		wrap("stencilMask", (writeMask) => {
+			this.#stencilWriteMask = writeMask;
+		});
+		wrap("stencilMaskSeparate", () => {
+			this.#stencilWriteMask = undefined;
 		});
 		wrap("frontFace", (mode) => {
 			// CW(0x0900), CCW(0x0901)

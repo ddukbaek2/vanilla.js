@@ -153,7 +153,7 @@ export class ImageScroller extends Object {
 		else if (!isUnsupportedImageWarned) {
 			// 받지 못하는 값은 조용히 버리지 않고 한 번 알린다.
 			isUnsupportedImageWarned = true;
-			console.warn("ImageScroller.setImage: 그릴 수 없는 그림이라 무시한다. (ImageAsset, HTMLImageElement, HTMLCanvasElement, OffscreenCanvas, ImageBitmap 만 받는다)");
+			console.warn("ImageScroller.setImage: 그릴 수 없는 그림이라 무시한다. (ImageAsset, HTMLImageElement, HTMLCanvasElement, OffscreenCanvas, ImageBitmap, RenderTargetImage, CompressedImage 만 받는다)");
 		}
 	}
 

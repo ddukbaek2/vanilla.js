@@ -217,11 +217,14 @@ export class Camera3D {
 	// 보는 자리 설정. (값을 복사해 둔다)
 	//==============================================================================
 	/**
-	 * @param { Vector3 } eyePosition 눈의 월드 자리.
-	 * @param { Vector3 } targetPosition 보는 곳의 월드 자리.
-	 * @param { Vector3 } [upDirection] 기본 (0, 1, 0).
+	 * @param { Vector3 | Array<number> } eyePosition 눈의 월드 자리. (Vector3 나 [x, y, z], 아래 둘도 같다)
+	 * @param { Vector3 | Array<number> } targetPosition 보는 곳의 월드 자리.
+	 * @param { Vector3 | Array<number> } [upDirection] 기본 (0, 1, 0).
 	 */
 	lookAt(eyePosition, targetPosition, upDirection = Vector3.up()) {
+		eyePosition = Vector3.from(eyePosition);
+		targetPosition = Vector3.from(targetPosition);
+		upDirection = Vector3.from(upDirection);
 		this.clearRawMatrices();
 		this.#eyePosition = Vector3.create(eyePosition.x, eyePosition.y, eyePosition.z);
 		this.#targetPosition = Vector3.create(targetPosition.x, targetPosition.y, targetPosition.z);
@@ -328,8 +331,8 @@ export class Camera3D {
 	// 보기 덧붙임 설정. (카메라 지역 축의 자리와 돌림을 보기 행렬 마지막에 건다, 값을 복사해 둔다, 둘 다 영 벡터면 덧붙임 없음)
 	//==============================================================================
 	/**
-	 * @param { Vector3 } position - 카메라 지역 자리 덧붙임. (장면 길이, x 오른쪽, y 위, z 뒤)
-	 * @param { Vector3 } [rotation] - 카메라 지역 돌림 덧붙임. (라디안, x pitch, y yaw, z roll, 기본 영 벡터)
+	 * @param { Vector3 | Array<number> } position - 카메라 지역 자리 덧붙임. (장면 길이, x 오른쪽, y 위, z 뒤, Vector3 나 [x, y, z])
+	 * @param { Vector3 | Array<number> } [rotation] - 카메라 지역 돌림 덧붙임. (라디안, x pitch, y yaw, z roll, 기본 영 벡터)
 	 * @example <caption>카메라 흔들림을 걸고 다시 풀기</caption>
 	 * import { Camera3D, CameraShake, Vector3 } from "./vanilla.js";
 	 * const camera = new Camera3D();
@@ -344,6 +347,8 @@ export class Camera3D {
 	 * console.log(shakenViewMatrix.getElements()[12], camera.getViewMatrix().getElements()[12]);
 	 */
 	setViewOffset(position, rotation = Vector3.zero()) {
+		position = Vector3.from(position);
+		rotation = Vector3.from(rotation);
 		this.#viewOffsetPosition = Vector3.create(position.x, position.y, position.z);
 		this.#viewOffsetRotation = Vector3.create(rotation.x, rotation.y, rotation.z);
 		this.#isMatrixDirty = true;
@@ -523,7 +528,7 @@ export class Camera3D {
 	// - 구가 눈 뒤에 있으면 먼 거리는 minimumNearDistance 의 두 배다. 셈은 눈과 가운데의 64 비트 수 차이로 한다.
 	//==============================================================================
 	/**
-	 * @param { Vector3 } centerPosition 장면 경계 구의 가운데. (월드 자리)
+	 * @param { Vector3 | Array<number> } centerPosition 장면 경계 구의 가운데. (월드 자리, Vector3 나 [x, y, z])
 	 * @param { number } radius 장면 경계 구의 반지름. (월드 단위)
 	 * @param { number } [minimumNearDistance] 가까운 거리의 아래 끝. (기본 0.01)
 	 * @param { number } [maximumDepthRatio] 먼 거리 / 가까운 거리의 위 끝. (기본 100000)
@@ -540,6 +545,7 @@ export class Camera3D {
 	 * console.log(camera.getNearDistance(), camera.getFarDistance());
 	 */
 	fitClipDistances(centerPosition, radius, minimumNearDistance = 0.01, maximumDepthRatio = 100000) {
+		centerPosition = Vector3.from(centerPosition);
 		const eyePosition = this.#eyePosition;
 		const forward = this.#targetPosition.subtract(eyePosition).normalize();
 		const depth = forward.x * (centerPosition.x - eyePosition.x) + forward.y * (centerPosition.y - eyePosition.y) + forward.z * (centerPosition.z - eyePosition.z);

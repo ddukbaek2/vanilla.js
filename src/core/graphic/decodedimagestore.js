@@ -2,6 +2,7 @@
 // 포함 모듈 목록.
 //==============================================================================
 const System = globalThis;
+import { isStraightImageBitmapExact } from "./browsergraphiclimit.js";
 
 
 //==============================================================================
@@ -74,6 +75,10 @@ export class DecodedImageStore {
 				return null;
 			}
 			const isStraightAlpha = premultiplyAlpha === "none";
+			// 곧은 알파로 푼 색이 파일과 다른 브라우저(사파리)는 그림 요소를 그대로 올린다.
+			if (isStraightAlpha && !(await isStraightImageBitmapExact())) {
+				return null;
+			}
 			const imageBitmap = await System.createImageBitmap(blob, isStraightAlpha ? STRAIGHT_IMAGE_BITMAP_OPTIONS : IMAGE_BITMAP_OPTIONS);
 			if (isStraightAlpha) {
 				DecodedImageStore.#straightImageBitmapSet.add(imageBitmap);

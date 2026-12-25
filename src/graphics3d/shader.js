@@ -23,7 +23,10 @@ export const ShaderPass = System.Object.freeze({
 	forward: "forward", // 화면에 그리는 몸. (유니티 UniversalForward)
 	outline: "outline", // 재질이 고르는 추가 패스. (툰 바깥선 껍데기, 유니티 툰 셰이더의 Outline 패스)
 	shadowCaster: "shadowCaster", // 그림자 판에 드리우는 깊이. (유니티 ShadowCaster, 알파 시험은 요청의 isAlphaTested)
+	fakeShadow: "fakeShadow", // 가짜 그림자. (모형을 해가 나아가는 쪽으로 밀어 한 색으로 곱한다, 머리카락이 얼굴에 드리우는 그림자, lilToon 의 FakeShadow 셰이더)
+	hairShadow: "hairShadow", // 화면 공간 앞머리 그림자. (받는 모형을 한 번 더 그려, 해 쪽으로 옮긴 자리의 머리카락 깊이가 앞이면 그늘 색을 곱한다)
 	depthNormals: "depthNormals", // 깊이와 노멀 판. (화면 공간 바깥선과 모서리 어둠이 읽는 판, 유니티 DepthNormals)
+	subsurface: "subsurface", // 표면 아래 흐림. (재질의 확산 조도와 바탕색을 나눠 그린다, 후처리가 조도를 흐려 씬에 더한다, 유니티 HDRP 의 SSS 버퍼 자리)
 	meta: "meta", // 라이트맵 굽기 패스. (재질의 알베도와 빛남을 라이트맵 UV 공간에 그린다, 유니티 Meta)
 });
 
@@ -52,9 +55,9 @@ export const IndirectMode = System.Object.freeze({
  * @example <caption>재질 텍스처를 몇 개까지 더할 수 있는지 세기</caption>
  * import { ShaderLibrary, SHADER_MAXIMUM_SAMPLERS } from "./vanilla.js";
  * const toonShader = ShaderLibrary.find("vanilla/toon");
- * const builtinCount = toonShader.readSamplerCount(-1, -1);
+ * const builtinCount = toonShader.readSamplerCount(toonShader.readMaterialKeywordMask(["baseTexture", "normalMap", "shadow"]), toonShader.readSceneKeywordMask(["pointLights"]));
  * const roomCount = SHADER_MAXIMUM_SAMPLERS - builtinCount;
- * if (roomCount !== 1) {
+ * if (roomCount !== 12) {
  * 	throw new Error("unexpected sampler room " + roomCount);
  * }
  */
@@ -77,7 +80,24 @@ export const SHADER_VARIANT_KEY_SCALE = 4194304; // 2^SHADER_SCENE_KEYWORD_BIT_C
  * @returns { boolean } 켰으면 참.
  */
 function isSamplerEnabled(sampler, materialKeywordMask, sceneKeywordMask) {
-	return ((materialKeywordMask & sampler.materialBit) !== 0 || (sceneKeywordMask & sampler.sceneBit) !== 0) && (materialKeywordMask & sampler.requiredMaterialBit) === sampler.requiredMaterialBit && (sceneKeywordMask & sampler.requiredSceneBit) === sampler.requiredSceneBit;
+	return (sampler.isAlwaysEnabled || (materialKeywordMask & sampler.materialBit) !== 0 || (sceneKeywordMask & sampler.sceneBit) !== 0) && (materialKeywordMask & sampler.requiredMaterialBit) === sampler.requiredMaterialBit && (sceneKeywordMask & sampler.requiredSceneBit) === sampler.requiredSceneBit;
+}
+
+//==============================================================================
+// 이어 붙일 재질의 셰이더 조각 읽기. (안쪽용, 없으면 처음 글)
+// - 줄바꿈 없이 끝난 조각은 줄을 닫아 준다. 바로 뒤에 붙는 글이 #ifdef 로 시작하거나 조각이 // 주석으로 끝나면 셰이더가 지어지지 않는다.
+//==============================================================================
+/**
+ * @param { string } chunk - 재질의 조각. (비었으면 fallback 을 쓴다)
+ * @param { string } [fallback] - 조각이 없을 때 쓰는 글. (기본 빈 글)
+ * @returns { string } 이어 붙일 글.
+ * @private
+ */
+export function readMaterialChunk(chunk, fallback = "") {
+	if (chunk === "") {
+		return fallback;
+	}
+	return chunk.endsWith("\n") ? chunk : chunk + "\n";
 }
 
 //==============================================================================
@@ -92,7 +112,7 @@ function isSamplerEnabled(sampler, materialKeywordMask, sceneKeywordMask) {
 //   여러 키워드가 쓰는 한 샘플러는 같은 이름의 칸을 키워드마다 두고, 셀 때는 이름마다 한 번 센다. (셰이더에 한 번 선언되니)
 // - 소스 짓기는 셰이더를 지을 때 받은 함수가 한다. 공통 조각(머리, 프레임 블록, 꼭짓점 꼴, 모프, 뼈대, 인스턴스, 색 공간)과 모형 조각을 패스마다 잇는다.
 // - 간접광 길(IndirectMode)은 장면 키워드 자리다. 셰이더가 갖춘 길만 소스에 들어가고, 나머지는 hemisphere 로 그린다.
-// - 셰이더는 ShaderLibrary 에 이름으로 등록해 꺼내 쓴다. 엔진 셰이더는 "vanilla/toon", "vanilla/lit", "vanilla/skin" 이다.
+// - 셰이더는 ShaderLibrary 에 이름으로 등록해 꺼내 쓴다. 엔진 셰이더는 "vanilla/toon", "vanilla/lit"(스킨 모형의 PBR), "vanilla/skin"(사람 피부의 스킨 모형 꼴), "vanilla/litMesh"(LitMaterial 의 메시 꼴), "vanilla/skinMesh"(SkinMaterial 의 메시 꼴), "vanilla/unlit"(UnlitMaterial) 이다.
 //==============================================================================
 /**
  * @class
@@ -124,7 +144,7 @@ export class Shader extends Object {
 	/** @private @type { Array<string> } */ #materialKeywordList; // 재질 키워드 이름. (자리 i 가 비트 i)
 	/** @private @type { Array<string> } */ #sceneKeywordList; // 장면 키워드 이름. (자리 i 가 비트 i)
 	/** @private @type { Array<string> } */ #keywordOrder; // 꺼진 키워드 이름을 내는 차례. (소스의 정의 차례, 처음은 재질 키워드 뒤 장면 키워드)
-	/** @private @type { Array<object> } */ #samplerList; // 내장 샘플러. ({ name, materialBit, sceneBit, requiredMaterialBit, requiredSceneBit })
+	/** @private @type { Array<object> } */ #samplerList; // 내장 샘플러. ({ name, isAlwaysEnabled, materialBit, sceneBit, requiredMaterialBit, requiredSceneBit })
 	/** @private @type { Array<string> } */ #indirectModeList; // 갖춘 간접광 길.
 	/** @private @type { Function } */ #composeSources; // (요청) → { vertexShader, fragmentShader, attributeLocationTable } 이나 null.
 	/** @private @type { Map<string, number> } */ #materialKeywordBitTable;
@@ -146,7 +166,7 @@ export class Shader extends Object {
 	 * @param { Array<string> } [description.sceneKeywordList] - 장면 키워드 이름. (기본 없음, 22 개까지)
 	 * @param { number } [description.reservedMaterialKeywordMask] - 재질 낱말에서 키워드에 주지 않을 비트. (기본 0, 렌더러가 프로그램 칸을 고르는 비트를 재질 낱말에 같이 둘 때, 비트 31 은 쓸 수 없다)
 	 * @param { Array<string> } [description.keywordOrder] - 꺼진 키워드 이름을 내는 차례. (기본은 재질 키워드 뒤 장면 키워드, 담지 않은 키워드는 꺼져도 readDisabledKeywordList 에 나오지 않는다. 켤 때만 소스에 글을 더하는 키워드는 빼 둔다)
-	 * @param { Array<object> } [description.samplerList] - 내장 샘플러. ({ name 셰이더의 샘플러 이름, keyword 켜면 쓰는 키워드, requires 함께 켜져야 하는 키워드나 null }, 기본 없음, 여러 키워드가 쓰는 샘플러는 같은 이름의 칸을 키워드마다 둔다, 셀 때는 이름마다 한 번)
+	 * @param { Array<object> } [description.samplerList] - 내장 샘플러. ({ name 셰이더의 샘플러 이름, keyword 켜면 쓰는 키워드나 null (늘 쓴다), requires 함께 켜져야 하는 키워드나 null }, 기본 없음, 여러 키워드가 쓰는 샘플러는 같은 이름의 칸을 키워드마다 둔다, 셀 때는 이름마다 한 번)
 	 * @param { Array<string> } [description.indirectModeList] - 갖춘 간접광 길. (IndirectMode 의 값, 기본 [hemisphere])
 	 */
 	constructor(description) {
@@ -189,6 +209,7 @@ export class Shader extends Object {
 			const requires = sampler.requires !== undefined ? sampler.requires : null;
 			return {
 				name: sampler.name,
+				isAlwaysEnabled: sampler.keyword === null,
 				materialBit: this.readMaterialKeywordBit(sampler.keyword),
 				sceneBit: this.readSceneKeywordBit(sampler.keyword),
 				requiredMaterialBit: requires !== null ? this.readMaterialKeywordBit(requires) : 0,
@@ -517,7 +538,7 @@ export class Shader extends Object {
 	 * @param { boolean } [request.isMorphed] - 정점 셰이더에 모프 타깃을 넣을지. (기본 false)
 	 * @param { boolean } [request.isLodFaded] - 조각 셰이더에 LOD 교차 페이드 디더를 넣을지. (기본 false, 셰이더가 받는 경우만, vanilla/toon)
 	 * @param { boolean } [request.isAmbientOcclusion] - 모서리 어둠 텍스처를 받는 몸인지. (기본 false)
-	 * @param { boolean } [request.isAlphaTested] - shadowCaster 패스가 알파 시험을 하는지. (기본 false)
+	 * @param { boolean } [request.isAlphaTested] - shadowCaster 와 depthNormals 패스가 알파 시험을 하는지. (기본 false)
 	 * @param { string } [request.colorSpace] - 색 공간. (ColorSpace, 기본은 셰이더가 엔진의 색 공간을 쓴다)
 	 * @param { string } [request.indirectMode] - 간접광 길. (IndirectMode, 기본 hemisphere, 갖추지 않은 길은 hemisphere)
 	 * @returns { object | null } { vertexShader, fragmentShader, attributeLocationTable } (패스를 내지 않으면 null)

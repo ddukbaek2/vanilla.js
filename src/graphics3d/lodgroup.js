@@ -248,7 +248,7 @@ export class LodGroup {
 	//==============================================================================
 	/**
 	 * @param { object } camera - Camera3D.
-	 * @param { Vector3 } referencePoint - 기준 점. (월드)
+	 * @param { Vector3 | Array<number> } referencePoint - 기준 점. (월드, Vector3 나 [x, y, z])
 	 * @param { number } size - 기준 크기. (경계 구 반지름, 월드 단위)
 	 * @param { number } [lodBias] - LOD 배율. (기본 1)
 	 * @returns { number } 화면 높이 비율.
@@ -261,7 +261,7 @@ export class LodGroup {
 	 * console.log(screenRelativeHeight.toFixed(3));
 	 */
 	static calculateScreenRelativeHeight(camera, referencePoint, size, lodBias = 1) {
-		const distance = readEyeDistance(camera, referencePoint);
+		const distance = readEyeDistance(camera, Vector3.from(referencePoint));
 		return readScreenRelativeHeight(camera, distance, size, lodBias);
 	}
 

@@ -7,6 +7,7 @@ import { Rect } from "../base/rect.js";
 import { Color } from "../base/color.js";
 import { Component } from "../core/component.js";
 import { Graphic } from "../core/graphic.js";
+import { MITER_MINIMUM_COSINE } from "../core/graphic/polylinestroke.js";
 
 
 //==============================================================================
@@ -131,7 +132,7 @@ export class UILineChart extends Component {
 	//==============================================================================
 	// 그리는 사각형을 rect 에 적기. (오버라이드: 격자는 내용 영역 안, 선은 값이 정한 범위 밖으로 나간 만큼 위아래로 넘친다)
 	// - 가로는 표본이 내용 폭 안에 퍼지므로 내용 폭. 세로는 내용 높이와 가장 큰 값, 가장 작은 값이 놓이는 높이를 합친다.
-	// - 선 두께만큼(이음새를 메우는 반두께 연장까지) 사방으로 넓혀 본다.
+	// - 선 두께만큼 사방으로 넓혀 보고, 많이 꺾인 곳은 뾰족한 끝까지 본다. 범위를 스스로 잡으면 값이 바뀌어도 다시 셈하지 않으므로 뾰족한 끝이 닿을 수 있는 데까지(선 두께의 5 배, miterLimit 10) 본다.
 	//==============================================================================
 	/**
 	 * @override
@@ -157,8 +158,11 @@ export class UILineChart extends Component {
 		const contentSize = node.getContentSize();
 		const width = contentSize.x;
 		const height = contentSize.y;
+		let minimumX = System.Math.min(0, width);
+		let maximumX = System.Math.max(0, width);
 		let minimumY = System.Math.min(0, height);
 		let maximumY = System.Math.max(0, height);
+		let margin = System.Math.max(1, this.#lineWidth * 5) + 1;
 		const valueList = this.#valueList;
 		if (valueList.length >= 2 && (this.#minValue !== null || this.#maxValue !== null)) {
 			let lowValue = valueList[0];
@@ -174,10 +178,33 @@ export class UILineChart extends Component {
 			const highY = height - (highValue - rangeLowValue) / valueRange * (height - 4) - 2;
 			minimumY = System.Math.min(minimumY, lowY, highY);
 			maximumY = System.Math.max(maximumY, lowY, highY);
+			margin = System.Math.max(1, this.#lineWidth) + 1;
+
+			// 90 도 넘게 꺾인 곳의 뾰족한 끝. (그 밖은 선 두께 안이다)
+			const points = this.calculatePoints(width, height);
+			for (let pointIndex = 1; pointIndex < points.length - 1; ++pointIndex) {
+				const point = points[pointIndex];
+				const previousX = point.x - points[pointIndex - 1].x;
+				const previousY = point.y - points[pointIndex - 1].y;
+				const nextX = points[pointIndex + 1].x - point.x;
+				const nextY = points[pointIndex + 1].y - point.y;
+				const previousLength = System.Math.sqrt(previousX * previousX + previousY * previousY);
+				const nextLength = System.Math.sqrt(nextX * nextX + nextY * nextY);
+				const cosine = (previousX * nextX + previousY * nextY) / (previousLength * nextLength);
+				if (!(cosine < 0 && cosine >= MITER_MINIMUM_COSINE)) {
+					continue;
+				}
+				const scale = this.#lineWidth * 0.5 / System.Math.sqrt(1 - cosine * cosine);
+				const tipX = point.x + (previousX / previousLength - nextX / nextLength) * scale;
+				const tipY = point.y + (previousY / previousLength - nextY / nextLength) * scale;
+				minimumX = System.Math.min(minimumX, tipX);
+				maximumX = System.Math.max(maximumX, tipX);
+				minimumY = System.Math.min(minimumY, tipY);
+				maximumY = System.Math.max(maximumY, tipY);
+			}
 		}
-		const margin = System.Math.max(1, this.#lineWidth) + 1;
-		rect.position.set(System.Math.min(0, width) - margin, minimumY - margin);
-		rect.size.set(System.Math.abs(width) + margin * 2, maximumY - minimumY + margin * 2);
+		rect.position.set(minimumX - margin, minimumY - margin);
+		rect.size.set(maximumX - minimumX + margin * 2, maximumY - minimumY + margin * 2);
 		return true;
 	}
 

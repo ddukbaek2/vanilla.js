@@ -93,3 +93,53 @@ node tools/perftrace.mjs --attach <http://127.0.0.1:9222 또는 ws://...> [--tar
 - 렌더러 메인 스레드 바쁜 시간, 그 안의 명령 버퍼 기다림, GPU 프로세스 메인 스레드 바쁜 시간, rAF 콜백 시간, 프레임 간격을 프레임마다 재어 가운데 값, 평균, p95 로 찍는다. 뜻과 셈은 파일 머리 주석.
 - --throughput 은 트레이스 뒤에 페이지의 전역 엔진(Engine.getEngine())으로 Engine.measureGpuThroughput(프레임 수)를 불러 '(6) GPU 처리량'(씬 갱신 없이 그리기만 잇달아 하고 1 화소 readPixels 로 GPU 를 기다린 프레임당 ms, 30 프레임 덩이의 가운데, 평균, p95)을 더 찍는다. (3) 은 GPU 프로세스가 명령을 푸는 CPU 시간이라 GPU 가 그리는 양을 보려면 (6) 을 본다. 엔진이 없거나 그 함수가 없는 판이면 '모름'.
 - 로비 꼴 툰 장면을 엔진 루프로 돌리는 재기 페이지: tests/graphics3d/toonlobbyengine.html (?post=0 후처리 없이, ?outline=0 바깥선 끔).
+
+## 라이트맵과 라이트 프로브를 굽는 도구. (셈은 러스트 저장소 vanilla-engine 의 명령줄 도구가 한다)
+```bash
+node tools/lightbaker.mjs <장면.json> --out <낼 폴더> [--threads <수>] [--samples <수>] [--bounces <수>] [--points <자리.json>] [--quiet] [--baker <실행 파일>]
+```
+- 도구를 찾는 차례: --baker 나 환경 변수 VANILLA_LIGHTBAKER 의 실행 파일, 없으면 러스트 저장소(환경 변수 VANILLA_ENGINE_PATH, 기본은 이 저장소 옆의 vanilla-engine)에서 cargo 로 지어 부른다.
+- 장면 자료는 두 엔진의 LightBakeScene 이 쓴다. (정적 물체의 모형 배열이나 .glb 파일, 재질의 바탕색과 빛남, 빛, 하늘, 라이트 프로브 격자, 설정) 결과 폴더는 두 엔진의 LightmapBake 가 읽는다.
+- 나오는 파일: lightmap.json(물체마다의 자리와 펼친 UV), lightmap<번호>.ktx2(RGBA16F), lightmap<번호>.png(RGBM, 낮은 품질 단계용), lightmap<번호>_direction.png(방향), lightprobes.json(LightProbeGroup 의 자료), <모형>.lightmap.glb(두 번째 UV 가 없던 .glb 에 TEXCOORD_1 을 넣은 것)
+- 설정(처음 값): texelsPerUnit 월드 1 마다의 텍셀 수(16), maximumSize 아틀라스 한 변의 상한(1024), padding 조각 사이의 텍셀(4), sampleCount 텍셀마다의 표본(256), bounceCount 튕기는 수(4), seed 씨앗(1), isDenoised 잡음 거르기(참), isDirectional 방향 라이트맵(참), probeSampleCount 프로브마다의 표본(4096).
+- --samples 와 --bounces 는 자료의 설정 대신 쓴다. (빠르게 미리 볼 때) --threads 는 스레드 수이고 몇으로 해도 결과가 바이트까지 같다. --points 는 확인용으로, 자리 목록마다 라이트맵을 거치지 않은 답을 points.json 에 쓴다.
+- 벽을 사이에 두고 밝기가 크게 다른 두 방을 한 바닥이 가로지르면 벽 두께가 텍셀 둘보다 두꺼워야 빛이 새지 않는다. (얇으면 texelsPerUnit 을 올리거나 방마다 바닥을 나눈다)
+- 이음매 맞추기: 매끈하게 이어진 면(자리와 노멀이 같은 모서리)을 UV 조각 둘이 나눠 가지면, 두 쪽의 쌍선형 읽기가 같아지게 모서리의 텍셀과 여백을 최소 제곱으로 푼다. 색과 방향 라이트맵을 함께 맞춘다. (유니티의 Stitch Seams) 물체마다 LightBakeScene 의 stitchesLightmapSeams(러스트 stitches_lightmap_seams)로 켜고 끄고 처음은 켬이다. 각진 모서리, 물체와 물체 사이, 벽 속에 묻힌 모서리, 한쪽이 둘로 갈린 모서리(T 꼴)는 맞추지 않는다. 굽는 동안 맞추기 앞과 뒤의 차이를 알린다.
+- 면은 감기의 앞면만 빛을 튕긴다. 뒷면은 검은 면이고, 양면으로 구우려면 재질의 면 버리기를 끈다. 알파 시험으로 뚫린 자리도 막힌 것으로 본다.
+- .glb 는 뼈대와 모프가 없는 노드를 모두 합쳐 물체 하나로 굽는다. 파일에 TEXCOORD_1 이 있으면 그것을 쓰니, 파일 안의 모든 모형이 0 ~ 1 의 자리를 나눠 가져야 한다. (겹치면 알린다) 빛나는 작은 면이나 해가 또렷한 .hdr 하늘은 표본 수를 올린다.
+
+## 씬 뷰어. (3D 씬 파일 하나와 모델 파일 하나를 띄우고, 고쳐서 씬 파일로 내려받는 도구)
+node tools/sceneviewer/build.mjs
+- tools/sceneviewer/sceneviewer.html 한 파일로 묶는다. (esbuild 가 PATH 에 있어야 한다, 엔진과 기본 씬 셋이 들어 서버 없이 file:// 로도 연다. file:// 에서는 주소로 읽지 못하니 파일을 끌어다 놓는다)
+- 주소 꼬리: `sceneviewer.html?scene=<씬 파일의 주소나 studio, toon, realistic>&model=<모델의 주소>&clip=<클립 이름>&time=<초>&lang=<ko, en>&capture=1` (주소는 이 페이지에서 본 상대 주소도 된다, 모두 없어도 된다)
+  - model 은 씬의 빈 자리(isSlot)에 끼운다. 빈 자리가 없는 씬이면 물체 model 을 더한다.
+  - capture=1 이면 조작 칸 없이 창 전체에 그리고, 모델과 텍스처를 다 읽어 셰이더까지 지은 화면을 고정한 뒤 `window.__sceneReady` 를 참으로 둔다. 읽지 못하면 `window.__sceneError` 에 글이 선다. 클립은 clip 과 time 을 준 자세로 멈추고, 주지 않으면 모델의 기본 자세다. 그림은 `page.screenshot()` 이나 `document.querySelector("canvas").toDataURL()` 로 받는다. (헤드리스 크롬에서 두 번 열어도 바이트까지 같다)
+- 끌어다 놓기와 파일 열기: `.scene3d.json`(딸린 모델과 텍스처를 같이, 폴더째도 된다), `.glb` 와 `.vrm`(빈 자리에), `.hdr`(환경으로). 다른 씬으로 바꿔도 끼운 모델은 이어서 끼운다.
+- 조작: 끌기 돌리기, 오른쪽 끌기나 시프트 끌기 옮기기, 휠과 두 손가락 확대, 두 번 누르기나 F 모델에 맞추기. 오른쪽 칸에서 애니메이션, 카메라 시야각, 해, 환경, 후처리를 고친다. 고친 것은 모두 씬 문서에 담겨 내려받는 파일에 들어간다.
+- 기본 씬(tools/sceneviewer/scenes): studio(애셋 뷰어용 스튜디오), toon(툰 캐릭터), realistic(실사 재질, 절차 하늘과 반사). 저마다 빈 자리가 하나고 모델을 1.8 로 맞춘다. 팀의 씬 파일은 이것을 베껴 고친다.
+- 씬 파일의 꼴은 ARCHITECTURE.md 6-5.
+
+## GPU 압축 텍스처(KTX2) 파일을 만드는 명령. (크로노스 ktx 도구)
+엔진은 압축 파일을 만들지 않는다. 크로노스의 ktx 도구(KTX-Software, https://github.com/KhronosGroup/KTX-Software/releases )로 만들어 게임 애셋에 넣는다. 아래 명령은 4.4.2 로 만들어 엔진이 읽는 것을 확인했다.
+```bash
+# 3D 재질의 색. (PC 는 BC7, 모바일은 ASTC 와 ETC2, 밉맵까지)
+ktx create --format R8G8B8A8_SRGB --generate-mipmap --encode uastc rock.png rock.uastc.ktx2
+ktx transcode --target bc7 --zlib 9 rock.uastc.ktx2 rock.bc7.ktx2
+ktx transcode --target etc-rgba --zlib 9 rock.uastc.ktx2 rock.etc2Rgba8.ktx2
+ktx transcode --target bc1 --zlib 9 rock.uastc.ktx2 rock.bc1Rgb.ktx2
+ktx create --format ASTC_6x6_SRGB_BLOCK --generate-mipmap --zlib 9 rock.png rock.astc6x6.ktx2
+# 노멀 맵. (두 채널 BC5, 색이 아니라 자료)
+ktx create --format R8G8B8_UNORM --assign-tf linear --normal-mode --generate-mipmap --encode uastc normal.png normal.uastc.ktx2
+ktx transcode --target bc5 --zlib 9 normal.uastc.ktx2 normal.bc5.ktx2
+# 2D 그림. (panel.premultiplied.png 는 알파를 미리 곱한 그림)
+ktx create --format R8G8B8A8_SRGB --encode uastc panel.premultiplied.png panel.uastc.ktx2
+ktx transcode --target bc7 --zlib 9 panel.uastc.ktx2 panel.bc7.ktx2
+ktx create --format ASTC_4x4_SRGB_BLOCK --zlib 9 panel.premultiplied.png panel.astc4x4.ktx2
+```
+- 파일 이름에 CompressedTextureFormat 의 글을 쓰면 CompressedTexture.selectFormat 이 고른 꼴로 바로 주소를 짓는다. 하나도 받지 않는 기기를 위해 PNG 도 둔다.
+- 크로노스의 문서 페이지는 배포판보다 앞선 판의 옵션을 적는다. 4.4.2 의 --encode 는 basis-lz 와 uastc 뿐이다. 쓰는 판의 `ktx create --help` 를 본다.
+- 초압축은 --zlib 만 쓴다. --zstd 와 transcode 하지 않은 uastc, basis-lz 파일은 엔진이 까닭을 알리며 거절한다. 게임을 배포할 때 전송 압축(gzip, brotli)이 걸리면 --zlib 을 빼도 된다.
+- BC 꼴은 너비와 높이가 4 의 배수여야 한다. 밉맵을 쓸 것은 만들 때 --generate-mipmap 을 준다. (GPU 가 압축 꼴의 밉맵을 짓지 못한다)
+- 2D 그림은 알파를 미리 곱한 것이어야 한다. 화소마다 저장된 바이트에 그대로 색 x 알파 / 255 를 한다. (엔진의 2D 는 화면 색 그대로 합성한다) 4.4.2 는 곱하는 옵션도 표시도 없으니 곱한 PNG 를 준비하고, 게임에서 CompressedTexture.setAlphaPremultiplied(true) 를 부른 뒤 getImage 로 그림을 받는다. 불투명한 그림은 곱할 것이 없고 부르기만 한다.
+- 아래 줄부터 둔 텍스처가 필요하면(Material 의 flipY) ktx create 에 --convert-texcoord-origin bottom-left 를 준다.
+- 아틀라스와 글자가 든 그림은 4x4 블록의 경계에서 색이 번질 수 있다. BC7 이나 ASTC 4x4 를 쓰고 조각 사이를 4 화소 넘게 띄운다.

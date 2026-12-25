@@ -7,7 +7,7 @@
 import * as Vanilla from "../../import.js";
 import { check, checkEqual, checkJson, finish } from "../testcheck.mjs";
 
-const { QualitySettings, QualityLevel, QualityItem, ShadowFilter, FrontHairShadowPath, ScreenMsaaPath, EngineConfiguration } = Vanilla;
+const { QualitySettings, QualityLevel, QualityItem, ShadowFilter, AmbientOcclusionMethod, FrontHairShadowPath, ScreenMsaaPath, EngineConfiguration } = Vanilla;
 
 // 경고를 모아 센다. (모르는 항목과 값은 경고를 찍고 무시한다)
 const warningList = [];
@@ -31,9 +31,18 @@ const expectedLevelTable = {
 	localShadowTileResolution: [512, 1024, 1024, 2048],
 	characterShadowResolution: [0, 0, 1024, 2048],
 	pointLightLimit: [4, 8, 8, 8],
+	environmentReflection: [false, true, true, true],
+	environmentReflectionResolution: [64, 128, 256, 256],
+	reflectionProbeBlending: [false, true, true, true],
+	reflectionProbeBoxProjection: [false, true, true, true],
+	lightmapHdr: [false, true, true, true],
+	lightmapDirectional: [false, true, true, true],
+	lightmapBicubic: [false, false, true, true],
 	ambientOcclusion: [false, false, true, true],
+	ambientOcclusionMethod: ["standard", "standard", "standard", "standard"],
 	ambientOcclusionResolutionScale: [0.5, 0.5, 0.5, 1],
 	capsuleAmbientOcclusion: [false, false, true, true],
+	depthRim: [false, true, true, true],
 	bloomHighPrecision: [false, false, true, true],
 	bloomResolutionScale: [0.5, 0.5, 0.5, 0.5],
 	bloomMaximumIterationCount: [0, 0, 0, 0],
@@ -66,6 +75,7 @@ const levelList = [QualityLevel.low, QualityLevel.medium, QualityLevel.high, Qua
 		checkEqual(QualityItem[item], item, "QualityItem 글 값은 이름과 같음 " + item);
 	}
 	checkJson(Object.values(ShadowFilter), ["hard", "pcf3x3", "pcss16", "pcss32"], "ShadowFilter 값");
+	checkJson(Object.values(AmbientOcclusionMethod), ["standard", "light"], "AmbientOcclusionMethod 값");
 	checkJson(Object.values(FrontHairShadowPath), ["mesh", "screenSpace"], "FrontHairShadowPath 값");
 	checkJson(Object.values(ScreenMsaaPath), ["engine", "canvas"], "ScreenMsaaPath 값");
 	check(Object.isFrozen(QualityLevel) && Object.isFrozen(QualityItem), "열거는 얼림");
@@ -346,8 +356,12 @@ const levelList = [QualityLevel.low, QualityLevel.medium, QualityLevel.high, Qua
 	checkEqual(noContextSettings.readEffectiveValue(QualityItem.screenMsaaSampleCount), 8, "컨텍스트 없으면 값 그대로");
 
 	const fakeContext = {
-		MAX_SAMPLES: 1, MAX_TEXTURE_SIZE: 2, FRAMEBUFFER_BINDING: 3, TEXTURE_BINDING_2D: 4, TEXTURE_2D: 5, RGBA16F: 6, RGBA: 7, HALF_FLOAT: 8, FRAMEBUFFER: 9, COLOR_ATTACHMENT0: 10, FRAMEBUFFER_COMPLETE: 11,
+		MAX_SAMPLES: 1, MAX_TEXTURE_SIZE: 2, FRAMEBUFFER_BINDING: 3, TEXTURE_BINDING_2D: 4, TEXTURE_2D: 5, RGBA16F: 6, RGBA: 7, HALF_FLOAT: 8, FRAMEBUFFER: 9, COLOR_ATTACHMENT0: 10, FRAMEBUFFER_COMPLETE: 11, RENDERBUFFER: 12, SAMPLES: 13, RGB8: 14, RGBA8: 15, DEPTH24_STENCIL8: 16, DEPTH_COMPONENT24: 17,
 		parameterCount: 0,
+		getInternalformatParameter() {
+			this.parameterCount++;
+			return new Int32Array([4, 2]);
+		},
 		isContextLost() {
 			return false;
 		},

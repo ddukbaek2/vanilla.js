@@ -37,8 +37,8 @@ const DEFAULT_SHAKE = System.Object.freeze({
 //==============================================================================
 /**
  * @param { Matrix4 } viewMatrix - 덧붙이기 앞의 보기 행렬. (월드 → 카메라, 고치지 않는다)
- * @param { Vector3 } position - 카메라 지역 자리 덧붙임. (장면 길이)
- * @param { Vector3 } rotation - 카메라 지역 돌림 덧붙임. (라디안, x pitch, y yaw, z roll)
+ * @param { Vector3 | Array<number> } position - 카메라 지역 자리 덧붙임. (장면 길이, Vector3 나 [x, y, z])
+ * @param { Vector3 | Array<number> } rotation - 카메라 지역 돌림 덧붙임. (라디안, x pitch, y yaw, z roll)
  * @returns { Matrix4 } 덧붙인 보기 행렬. (새 행렬)
  * @example <caption>보기 행렬을 오른쪽으로 0.1, 고개를 0.02 라디안 들어 덧붙이기</caption>
  * import { createOffsetViewMatrix, Matrix4, Vector3 } from "./vanilla.js";
@@ -47,6 +47,8 @@ const DEFAULT_SHAKE = System.Object.freeze({
  * console.log(shakenViewMatrix.getElements().length);
  */
 export function createOffsetViewMatrix(viewMatrix, position, rotation) {
+	position = Vector3.from(position);
+	rotation = Vector3.from(rotation);
 	const offsetMatrix = Matrix4.createRotationZ(-rotation.z);
 	offsetMatrix.rotateX(-rotation.x);
 	offsetMatrix.rotateY(-rotation.y);

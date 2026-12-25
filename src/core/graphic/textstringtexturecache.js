@@ -26,6 +26,7 @@ const ATLAS_PAGE_SIZE = 1024; // 글리프 아틀라스 한 장의 너비와 높
 const MAXIMUM_ATLAS_PAGE_COUNT = 8; // 아틀라스 장 수 상한. (넘으면 가장 오래 안 쓴 장을 비워 다시 쓴다)
 const SUBPIXEL_SLOT_COUNT = 8; // 글리프 가로 자리 칸 수. (스키아 서브픽셀 4 칸의 경계 1/8, 3/8, 5/8, 7/8 과 정수 반올림 경계 1/2 를 모두 담는 1/8 칸)
 const MAXIMUM_ATLAS_FONT_SIZE = 256; // 이보다 큰 글꼴은 스키아가 글리프를 패스로 칠해 자리를 칸으로 묶지 않으므로 문자열째 굽는다. (SkStrikeSpec::ShouldDrawAsPath)
+const CHUNK_END_TOLERANCE = 0.5; // 짝으로 쌓은 끝이 글 전체 너비와 이만큼 넘게 어긋나면 앞에서부터 다시 잰다. (굽는 배율 텍셀, 반올림 오차는 이보다 훨씬 작다)
 const STROKE_MITER_LIMIT = 10; // 캔버스 miterLimit 기본값. (바깥선 글리프 칸의 여유)
 const RIGHT_TO_LEFT_PATTERN = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF\u{10800}-\u{10FFF}\u{1E800}-\u{1EFFF}]/u; // 오른쪽에서 왼쪽 글자. (히브리, 아랍, 시리아 같은)
 const JOINING_CLUSTER_PATTERN = /^[\p{L}\p{M}]/u; // 글자 덩어리가 낱말 안에서 합자, 이어진 꼴로 이웃과 엮일 수 있는지. (글자, 결합 부호로 시작)
@@ -455,6 +456,23 @@ export class TextStringTextureCache extends Object {
 	 * @returns { number } 굽는 배율. (글꼴 글에 픽셀 크기가 없거나 배율이 0 이면 0, 거리장으로 굽지 못한다)
 	 */
 	calculateDistanceFieldScale(fontString, maximumScale) {
+		const fontPixelSize = this.readFontPixelSize(fontString);
+		const deviceFontSize = fontPixelSize * maximumScale;
+		if (!(deviceFontSize > 0)) {
+			return 0;
+		}
+		return (selectDistanceFieldFontSize(deviceFontSize) * DISTANCE_FIELD_SAMPLE_SCALE) / fontPixelSize;
+	}
+
+	//==============================================================================
+	// 글꼴 글의 글자 크기 읽기. (한 번 읽은 글꼴 글은 기억한다)
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { string } fontString 글꼴 글.
+	 * @returns { number } 글자 크기. (픽셀, 글꼴 글에 픽셀 크기가 없으면 0)
+	 */
+	readFontPixelSize(fontString) {
 		let fontPixelSize = this.#fontPixelSizes.get(fontString);
 		if (fontPixelSize === undefined) {
 			const fontSizeMatch = fontString.match(FONT_PIXEL_SIZE_PATTERN);
@@ -464,11 +482,7 @@ export class TextStringTextureCache extends Object {
 			}
 			this.#fontPixelSizes.set(fontString, fontPixelSize);
 		}
-		const deviceFontSize = fontPixelSize * maximumScale;
-		if (!(deviceFontSize > 0)) {
-			return 0;
-		}
-		return (selectDistanceFieldFontSize(deviceFontSize) * DISTANCE_FIELD_SAMPLE_SCALE) / fontPixelSize;
+		return fontPixelSize;
 	}
 
 	//==============================================================================
@@ -479,6 +493,7 @@ export class TextStringTextureCache extends Object {
 	//   그 사각형 왼쪽 위 기준의 글리프 사각형(glyphTextures, glyphRects 의 왼, 위, 오른, 아래, u0, v0, u1, v1 여덟 값씩)을 준다.
 	// - isDistanceField: 거리장으로 구울지. (scale 은 calculateDistanceFieldScale 의 값) 엔트리의 glyphDistanceRanges 에 글리프마다 거리장이 담는 거리를
 	//   텍스처 좌표로 적은 (가로, 세로) 두 값씩을 준다. (제 색을 가진 글리프는 0, 0. 거리장이 아닌 엔트리는 null)
+	//   fontDistanceRange 는 글자 크기만큼의 거리를 거리장 값으로 적은 것이다. (글자 크기에 대한 비율로 적은 굵기와 부드러움을 거리장 값으로 바꿀 때 곱한다, 거리장이 아니면 0)
 	//==============================================================================
 	/**
 	 * @param { string } mode
@@ -642,7 +657,7 @@ export class TextStringTextureCache extends Object {
 
 		// 글자 덩어리 나누기와 자리 재기.
 		const chunks = this.splitTextChunks(text, scaledFontString, textDirection);
-		this.measureChunkPositions(text, chunks, scaledFontString);
+		this.measureChunkPositions(text, chunks, scaledFontString, scaledTextMetrics.width);
 
 		// 글리프 칸의 가로 여유. (바깥선은 꺾인 모서리가 miterLimit 까지 뻗으므로 넉넉히, 문자열 사각형 밖은 잘린다)
 		const strokeCellPadding = Math.ceil((lineWidth * scale * STROKE_MITER_LIMIT) / 2) + 2 + (isDistanceField ? DISTANCE_FIELD_PADDING : 0);
@@ -800,6 +815,7 @@ export class TextStringTextureCache extends Object {
 			glyphTextures: glyphTextures,
 			glyphRects: glyphRects,
 			glyphDistanceRanges: glyphDistanceRanges,
+			fontDistanceRange: isDistanceField ? (this.readFontPixelSize(fontString) * scale) / (DISTANCE_FIELD_SAMPLE_SCALE * DISTANCE_FIELD_SPREAD * 2) : 0,
 			atlasPages: atlasPages,
 			quadWidth: bakeWidth / scale,
 			quadHeight: bakeHeight / scale,
@@ -861,29 +877,57 @@ export class TextStringTextureCache extends Object {
 	//   붙인 너비에서 뒤 덩어리 너비를 빼면 앞 덩어리의 커닝까지 든 전진폭이다. 크롬이 셈한 자리와 같다.
 	// - 짝 너비와 덩어리 너비는 글 재기 캐시에 남아 숫자처럼 되풀이되는 짝은 다시 재지 않는다. (글 길이에 비례)
 	// - 자리는 크롬의 글리프 자리처럼 32 비트 실수로 쌓는다.
+	// - 셋 넘게 이어져야 너비가 달라지는 글은 짝으로 쌓은 끝이 글 전체 너비와 어긋난다. (크롬이 이어진 전각 부호를 반 칸 줄이는 text-spacing-trim 은 글꼴에 따라 두 글자만 재면 걸리지 않는다)
+	//   그런 글만 자리(k) = (처음부터 이 글자 덩어리까지의 너비) - (이 글자 덩어리만의 너비) 로 다시 잰다.
 	//==============================================================================
 	/**
 	 * @param { string } text
 	 * @param { object[] } chunks
 	 * @param { string } scaledFontString
+	 * @param { number } textWidth 글 전체의 너비. (굽는 배율 텍셀)
 	 */
-	measureChunkPositions(text, chunks, scaledFontString) {
+	measureChunkPositions(text, chunks, scaledFontString, textWidth) {
 		if (chunks.length === 1 && chunks[0].isWholeText) {
 			return;
 		}
+		const pairEnd = this.stackChunkPositions(text, chunks, scaledFontString, false);
+		if (Math.abs(pairEnd - textWidth) > CHUNK_END_TOLERANCE) {
+			this.stackChunkPositions(text, chunks, scaledFontString, true);
+		}
+	}
+
+	//==============================================================================
+	// 글자 덩어리의 자리를 앞에서부터 쌓기.
+	//==============================================================================
+	/**
+	 * @param { string } text
+	 * @param { object[] } chunks
+	 * @param { string } scaledFontString
+	 * @param { boolean } isPrefixMeasured 참이면 짝 대신 글의 처음부터 재서 자리를 정한다.
+	 * @returns { number } 마지막 글자 덩어리의 끝.
+	 */
+	stackChunkPositions(text, chunks, scaledFontString, isPrefixMeasured) {
 		let previousClusterText = null;
 		let previousPosition = 0;
+		let endPosition = 0;
 		for (const chunk of chunks) {
 			const positions = [];
 			let clusterStart = chunk.start;
 			for (const clusterEnd of chunk.clusterEnds) {
 				const clusterText = text.substring(clusterStart, clusterEnd);
 				let position = 0;
+				const clusterWidth = this.measureLayoutText(scaledFontString, clusterText).width;
 				if (previousClusterText !== null) {
-					const pairWidth = this.measureLayoutText(scaledFontString, previousClusterText + clusterText).width;
-					const clusterWidth = this.measureLayoutText(scaledFontString, clusterText).width;
-					position = System.Math.fround(previousPosition + System.Math.fround(pairWidth - clusterWidth));
+					if (isPrefixMeasured) {
+						// 앞부분은 되풀이되지 않는 글이라 글 재기 캐시에 넣지 않는다.
+						position = System.Math.fround(this.#layoutCanvasRenderingContext.measureText(text.substring(0, clusterEnd)).width - clusterWidth);
+					}
+					else {
+						const pairWidth = this.measureLayoutText(scaledFontString, previousClusterText + clusterText).width;
+						position = System.Math.fround(previousPosition + System.Math.fround(pairWidth - clusterWidth));
+					}
 				}
+				endPosition = position + clusterWidth;
 				positions.push(position);
 				previousClusterText = clusterText;
 				previousPosition = position;
@@ -891,6 +935,7 @@ export class TextStringTextureCache extends Object {
 			}
 			chunk.positions = positions;
 		}
+		return endPosition;
 	}
 
 	//==============================================================================

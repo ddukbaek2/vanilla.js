@@ -3,13 +3,21 @@
 //==============================================================================
 const System = globalThis;
 import { ToonBlendMode } from "./toon/toonmaterial.js";
-import { SCREEN_OUTLINE_MAXIMUM_LINE_ID } from "./screenoutline.js";
-import { readMatrixDeterminant, ZERO_RENDER_ORIGIN, readRelativeView, applyEngineFrameTime } from "./renderer3d.js";
-import { writeInstanceBufferSphere, isSameBatchState, DRAW_STATE_JOINT_MATRICES, DRAW_STATE_INDEX_START, DRAW_STATE_INDEX_COUNT, DRAW_STATE_IS_MIRRORED, DRAW_STATE_MATERIAL, DRAW_STATE_IS_TRANSPARENT, DRAW_STATE_HAS_OUTLINE, DRAW_STATE_IS_CULLED, DRAW_STATE_CASTS_SHADOW, DRAW_STATE_LINE_ID, DRAW_STATE_GROUP, DRAW_STATE_IS_DEPTH_PREPASSED, DRAW_STATE_IS_DRAWN_AFTER_POST_PROCESS, DRAW_STATE_BASE_COLOR_TEXTURE, DRAW_STATE_IS_BODY_DRAWN, DRAW_STATE_LIGHT_SET, DRAW_STATE_MORPH_WEIGHTS, DRAW_STATE_ALPHA_CUTOFF, DRAW_STATE_LOD_FADE, EMPTY_OPTIONS, readActiveMorphWeights } from "./toon/toonrenderer.js";
+import { SCREEN_OUTLINE_MAXIMUM_LINE_ID, LINE_VARIANT_ALPHA_TEST, LINE_VARIANT_DISSOLVE, LINE_VARIANT_MATERIAL, LINE_VARIANT_MATERIAL_TARGET, LINE_VARIANT_MORPH, readLineSurfaceVariant } from "./screenoutline.js";
+import { isMirroredMesh, ZERO_RENDER_ORIGIN, readRelativeView, applyEngineFrameTime } from "./renderer3d.js";
+import { writeInstanceBufferSphere, isAmbientOcclusionColorUsed, isSameBatchState, DRAW_STATE_JOINT_MATRICES, DRAW_STATE_INDEX_START, DRAW_STATE_INDEX_COUNT, DRAW_STATE_IS_MIRRORED, DRAW_STATE_MATERIAL, DRAW_STATE_IS_TRANSPARENT, DRAW_STATE_HAS_OUTLINE, DRAW_STATE_IS_CULLED, DRAW_STATE_CASTS_CHARACTER_SHADOW, DRAW_STATE_CASTS_SHADOW, DRAW_STATE_LINE_ID, DRAW_STATE_GROUP, DRAW_STATE_IS_DEPTH_PREPASSED, DRAW_STATE_IS_DRAWN_AFTER_POST_PROCESS, DRAW_STATE_BASE_COLOR_TEXTURE, DRAW_STATE_IS_BODY_DRAWN, DRAW_STATE_LIGHT_SET, DRAW_STATE_MORPH_WEIGHTS, DRAW_STATE_ALPHA_CUTOFF, DRAW_STATE_LOD_FADE, DRAW_STATE_CULL_MODE, DRAW_STATE_DISSOLVE_MODE, DRAW_STATE_DISSOLVE_AMOUNT, EMPTY_OPTIONS, readActiveMorphWeights, DRAW_STATE_DEPTH_COMPARE, DRAW_STATE_RENDER_QUEUE, DRAW_STATE_IS_FAKE_SHADOW, readFakeShadowVariant, DEPTH_VARIANT_DISSOLVE, EMPTY_DRAWABLE_OPTIONS_LIST, DRAW_STATE_IS_HAIR_SHADOW_CASTER, DRAW_STATE_RECEIVES_HAIR_SHADOW, HAIR_SHADOW_DRAW_CAST, HAIR_SHADOW_DRAW_COVER, HAIR_SHADOW_DRAW_MARK } from "./toon/toonrenderer.js";
+import { readItemRenderQueue } from "./materialbase.js";
+import { findDrawableOptions, writeSkinnedDrawOptions } from "./skinnedmodelmesh.js";
 import { ShadowUpdateMode } from "./shadowmap.js";
+import { DISSOLVE_SHAPE_FLOAT_COUNT, isDissolvableMaterial, readDissolveMaskTexture, writeDissolveShapeValues } from "./toon/toondissolve.js";
 import { ShaderPass } from "./shader.js";
+import { COMPARE_FUNCTION_LESS_EQUAL_INDEX, readCompareFunctionIndex } from "./stencilstate.js";
+import { readDrawReflector } from "./screenreflection.js";
+import { HAIR_SHADOW_STENCIL_BIT, readHairShadowSettings, readHairShadowShift } from "./hairshadow.js";
 import { Matrix4 } from "../base/matrix4.js";
 import { FrameProfiler } from "../core/graphic/frameprofiler.js";
+import { WebGLStateCache } from "../core/graphic/webglstatecache.js";
+import { FrontHairShadowPath, QualityItem, readEngineQualitySettings } from "../core/qualitysettings.js";
 
 
 /**
@@ -72,40 +80,16 @@ const DRAW_PART_OUTLINE = 1; // drawMeshBatch 가 그릴 것: 바깥선 껍데�
 const DRAW_PART_BODY = 2; // 몸.
 const DRAW_PART_ALL = 3; // 둘 다. (그림자 패스면 깊이)
 const INSTANCE_BUFFER_SPHERE = [0, 0, 0, 0]; // addMeshInstanceBuffer 의 경계 구 칸. (다시 쓴다)
-// 재질이 그리기 차례 값(MaterialBase.getRenderQueue)을 정하지 않았을 때의 값. (유니티 렌더 큐 Geometry, AlphaTest, Transparent)
-const RENDER_QUEUE_OPAQUE = 2000; // 불투명한 것.
-const RENDER_QUEUE_ALPHA_TEST = 2450; // 그리기 꼴에 alphaCutoff 를 준 불투명한 것. (순 불투명한 것 뒤)
-const RENDER_QUEUE_TRANSPARENT = 3000; // 비치는 것.
+const DISSOLVE_SHAPE_VALUES = new System.Float64Array(DISSOLVE_SHAPE_FLOAT_COUNT); // 드리우개 기록에 넣을 디졸브 값 칸. (다시 쓴다)
+const HIDDEN_DEPTH_COMPARE_INDEX_LIST = ["never", "greater", "notEqual", "greaterEqual"].map(readCompareFunctionIndex); // 보이는 앞면을 그리지 않는 깊이 비교. (선의 판에서 뺀다)
 const SORT_KEY_COUNT = 6; // 불투명한 것 하나의 정렬 열쇠 수. (그리기 차례 값, 셰이더, 재질, 모형, 바탕색 텍스처, 재질 블록)
 // 재질 추가 패스. (불투명한 몸을 다 그리고 단계 afterOpaque 뒤에 이 차례로 패스마다 몸과 같은 묶음을 그린다, 유니티 URP 가 LightMode 패스마다 그리는 꼴, 툰 바깥선 껍데기가 첫 쓰임)
 const MATERIAL_EXTRA_PASS_LIST = System.Object.freeze([ShaderPass.outline]);
 
 
 //==============================================================================
-// 그리기 하나의 그리기 차례 값 읽기. (재질이 정한 값, 없으면 그리기 꼴의 갈래로)
-// - 재질의 setRenderQueue 로 정한 값(0 ~ 5000)이 먼저다. 정하지 않았으면(-1) 비치는 것 3000, 알파 시험 2450, 불투명한 것 2000 이다.
-// - 불투명한 것과 비치는 것을 가르는 것은 그대로 그리기 꼴이다. (값은 각 목록 안의 차례만 정한다, 불투명한 것은 값, 셰이더, 재질, 모형, 텍스처 차례, 비치는 것은 값 다음에 먼 것부터)
-//==============================================================================
-/**
- * @param { object | null } material - 그리기 꼴의 재질. (MaterialBase 를 상속한 것이나 null)
- * @param { boolean } isTransparent - 비치는 것인지.
- * @param { number } alphaCutoff - 그리기 꼴의 alphaCutoff. (0 이면 끔)
- * @returns { number } 그리기 차례 값.
- */
-function readItemRenderQueue(material, isTransparent, alphaCutoff) {
-	const renderQueue = material !== null ? material.getRenderQueue() : -1;
-	if (renderQueue >= 0) {
-		return renderQueue;
-	}
-	if (isTransparent) {
-		return RENDER_QUEUE_TRANSPARENT;
-	}
-	return alphaCutoff > 0 ? RENDER_QUEUE_ALPHA_TEST : RENDER_QUEUE_OPAQUE;
-}
-
-//==============================================================================
 // 그리기 하나가 쓰는 셰이더 읽기. (렌더러가 그 재질을 그리는 Shader)
-// - 지금은 렌더러가 셰이더를 정한다. (ToonRenderer 는 재질과 상관없이 "vanilla/toon") 재질이 셰이더를 들게 되면 재질의 셰이더가 된다.
+// - 재질이 셰이더를 들었으면(LitMaterial 의 "vanilla/litMesh", UnlitMaterial 의 "vanilla/unlit") 그것이고, 아니면 렌더러의 셰이더(ToonRenderer 는 "vanilla/toon")다.
 //==============================================================================
 /**
  * @param { object } renderer - ToonRenderer.
@@ -113,13 +97,14 @@ function readItemRenderQueue(material, isTransparent, alphaCutoff) {
  * @returns { object } Shader.
  */
 function readItemShader(renderer, material) {
-	return renderer.getShader();
+	const materialShader = material !== null ? material.getShader() : null;
+	return materialShader !== null ? materialShader : renderer.getShader();
 }
 
 
 //==============================================================================
 // 드리우개 기록 쓰기. (그림자 깊이에 닿는 값을 기록과 견주고 새 값으로 바꾼다, 다르면 true)
-// - 모형, 재질, 모형 행렬이나 인스턴스 행렬, 관절 행렬, 모프 가중치, 번호 버퍼의 범위, 화면 밖 거르기, 뒤집기, LOD 교차 페이드 값. (틴트, 색, 바깥선 같은 것은 깊이에 닿지 않는다)
+// - 모형, 재질, 면 버리기, 모형 행렬이나 인스턴스 행렬, 관절 행렬, 모프 가중치, 번호 버퍼의 범위, 화면 밖 거르기, 뒤집기, LOD 교차 페이드 값, 디졸브의 녹는 자리를 정하는 값. (틴트, 색, 바깥선 같은 것은 깊이에 닿지 않는다)
 //==============================================================================
 /**
  * @param { object } record - { mesh, material, values Float32Array, stableFrameCount, isStatic }
@@ -137,15 +122,21 @@ function writeCasterRecord(record, item) {
 	const alphaTestBlock = item.alphaTestBlock;
 	const alphaTestTexture = alphaTestBlock !== null ? state[DRAW_STATE_BASE_COLOR_TEXTURE] : null;
 	const tintCount = alphaTestBlock !== null && item.instances !== null ? matrixCount : 0;
-	const valueCount = 8 + matrixCount * 16 + tintCount + (instanceBuffer !== null ? 1 : 0) + (jointMatrices !== null ? jointMatrices.length : 0) + (morphWeights !== null ? morphWeights.length : 0);
+	// 디졸브를 켠 드리우개는 녹은 자리가 그림자 모양이다. (모드, 진행, 부드러움, 원점, 방향, 잡음, 마스크의 텍스처 좌표 옮김, 마스크 텍스처)
+	const isDissolved = state[DRAW_STATE_DISSOLVE_AMOUNT] > 0;
+	const dissolveTexture = isDissolved ? readDissolveMaskTexture(item.options) : null;
+	const valueCount = 8 + matrixCount * 16 + tintCount + (instanceBuffer !== null ? 1 : 0) + (jointMatrices !== null ? jointMatrices.length : 0) + (morphWeights !== null ? morphWeights.length : 0) + (isDissolved ? DISSOLVE_SHAPE_FLOAT_COUNT : 0);
 	const generation = instanceBuffer !== null ? instanceBuffer.generation : -1;
-	let isChanged = record.mesh !== item.mesh || record.material !== material || record.instanceBuffer !== instanceBuffer || record.generation !== generation || record.alphaTestBlock !== alphaTestBlock || record.alphaTestTexture !== alphaTestTexture;
+	const cullMode = state[DRAW_STATE_CULL_MODE]; // 뒷면도 드리우는지. (재질의 값이 바뀐 것도 여기서 본다)
+	let isChanged = record.mesh !== item.mesh || record.material !== material || record.cullMode !== cullMode || record.instanceBuffer !== instanceBuffer || record.generation !== generation || record.alphaTestBlock !== alphaTestBlock || record.alphaTestTexture !== alphaTestTexture || record.dissolveTexture !== dissolveTexture;
 	record.mesh = item.mesh;
 	record.material = material;
+	record.cullMode = cullMode;
 	record.instanceBuffer = instanceBuffer;
 	record.generation = generation;
 	record.alphaTestBlock = alphaTestBlock;
 	record.alphaTestTexture = alphaTestTexture;
+	record.dissolveTexture = dissolveTexture;
 	if (record.values.length !== valueCount) {
 		record.values = new System.Float32Array(valueCount);
 		isChanged = true;
@@ -191,6 +182,11 @@ function writeCasterRecord(record, item) {
 	}
 	// LOD 교차 페이드 값. (디더가 그림자 깊이의 모양을 바꾼다)
 	isChanged = writeRecordValue(values, index, state[DRAW_STATE_LOD_FADE]) || isChanged;
+	index += 1;
+	if (isDissolved) {
+		writeDissolveShapeValues(DISSOLVE_SHAPE_VALUES, item.options);
+		isChanged = writeRecordValues(values, index, DISSOLVE_SHAPE_VALUES, DISSOLVE_SHAPE_FLOAT_COUNT) || isChanged;
+	}
 	isChanged = writeCasterWorldOffsets(record, item) || isChanged;
 	return isChanged;
 }
@@ -391,7 +387,7 @@ function setListLength(list, length) {
  * @returns { boolean } 묶을 수 있으면 true.
  */
 function isBatchableItem(item, other) {
-	return other.mesh === item.mesh && other.modelMatrix !== null && other.instances === null && other.instanceBuffer === null && other.materialBlock === item.materialBlock && other.mirrorSign === item.mirrorSign && isSameBatchState(item.state, other.state) && isSameWorldOffset(item.options.worldOffset, other.options.worldOffset);
+	return other.mesh === item.mesh && other.modelMatrix !== null && other.instances === null && other.instanceBuffer === null && other.materialBlock === item.materialBlock && other.mirrorSign === item.mirrorSign && other.isReflectionShare === item.isReflectionShare && isSameBatchState(item.state, other.state) && isSameWorldOffset(item.options.worldOffset, other.options.worldOffset);
 }
 
 
@@ -421,8 +417,8 @@ function isSameValues(values, other) {
 //==============================================================================
 /**
  * 그리기 줄의 단계. (addPass 의 콜백을 부를 자리, 옛 이름 ToonDrawStage 는 같은 객체)
- * - beforeOpaque: 불투명한 몸 앞. (평면 거울에 비친 모습, 하늘)
- * - afterOpaque: 불투명한 몸 뒤, 재질 추가 패스(툰 바깥선 껍데기) 앞.
+ * - beforeOpaque: 불투명한 몸 앞. (평면 거울에 비친 모습)
+ * - afterOpaque: 불투명한 몸 뒤, 배경 하늘(LightEnvironment.setSkyVisible)과 재질 추가 패스(툰 바깥선 껍데기) 앞.
  * - afterOutline: 재질 추가 패스(툰 바깥선 껍데기)와 화면 공간 바깥선 뒤, 비치는 것 앞.
  * - afterTransparent: 비치는 것 뒤. (효과)
  * - afterPostProcess: 후처리(톤매핑, 블룸, 색 보정) 뒤, FXAA 앞. (setPostProcess 로 맡긴 PostProcessStack 의 end 가 부른다, 화면 색, 씬 깊이)
@@ -451,7 +447,7 @@ export const DrawStage3D = System.Object.freeze({
 //   setOption(이름, 값) 이나 setOptions(새 꼴) 은 스스로 표시한다. 꼴 객체의 값(틴트 배열의 수까지)을 그 자리에서 고쳤으면 markDirty() 를 부른다.
 // - 모형 행렬은 복사해 쥔다. 바꾸면 setModelMatrix 로 넘긴다. (그 자리에서 고친 행렬도 다시 넘긴다, 쥔 행렬을 고치지 않는다)
 //   바뀐 것(모형, 행렬, 꼴)이 없는 항목은 그림자 캐시(ShadowUpdateMode.onChange)도 견주지 않는다. (뼈대 행렬이 있으면 견준다)
-// - addMesh 와 화면이 같다. 꼴은 addMesh 의 꼴과 같다. (ToonRenderer.drawMesh 의 꼴과 castsShadow, group, isDepthPrepassed, lineId, hasScreenOutline, hasCreaseLine, isDrawnAfterPostProcess)
+// - addMesh 와 화면이 같다. 꼴은 addMesh 의 꼴과 같다. (ToonRenderer.drawMesh 의 꼴과 castsShadow, castsCharacterShadow, group, isDepthPrepassed, lineId, hasScreenOutline, hasCreaseLine, depthRimStrength, screenReflection, isHairShadowCaster, receivesHairShadow, isDrawnAfterPostProcess)
 // - 옛 이름 ToonDrawItem 은 같은 클래스다.
 //==============================================================================
 /**
@@ -661,22 +657,29 @@ export class DrawItem3D {
 
 //==============================================================================
 // 3D 그리기 줄. (한 프레임에 그릴 모형을 담아 두었다가 ToonRenderer 로 차례를 맞춰 그린다, 재질을 아는 줄, 옛 이름 ToonDrawQueue 는 같은 클래스)
-// - 차례: (그림자: 재질의 ShadowCaster 패스) → (화면 공간 바깥선의 선의 판: 재질의 DepthNormals 패스) → 단계 beforeOpaque → 불투명한 몸 → afterOpaque → 재질 추가 패스(툰 바깥선 껍데기) → 화면 공간 바깥선 → afterOutline
+// - 차례: (그림자: 재질의 ShadowCaster 패스) → (앞머리 그림자의 머리카락 깊이 판) → (화면 공간 바깥선의 선의 판: 재질의 DepthNormals 패스) → 단계 beforeOpaque → 불투명한 몸 → 앞머리 그림자 → afterOpaque → 배경 하늘 → 재질 추가 패스(툰 바깥선 껍데기) → 화면 공간 바깥선 → afterOutline
 //   → 비치는 것(그리기 차례 값, 카메라에서 먼 것부터, 깊이는 쓰지 않음) → afterTransparent.
 //   몸을 다 그린 뒤 재질 추가 패스를 패스마다 몰아 그려 프로그램을 덜 바꾸고, 비치는 것은 뒤의 것이 비쳐 보이게 맨 끝에 먼 것부터 섞는다.
+// - 재질: 꼴의 material 이 LitMaterial, UnlitMaterial 이면 그 셰이더로, ToonMaterial 이거나 없으면 툰으로 그린다. 한 줄에 섞어 담아도 같은 빛 묶음의 장면 빛과 그림자를 받고, 같은 그림자 판에 드리우고, 같은 선의 판과 후처리를 지난다.
 // - 재질 추가 패스: 재질의 셰이더가 내는 추가 패스(ShaderPass.outline)를 불투명한 몸과 같은 묶음으로 그린다. 툰 바깥선 껍데기가 첫 쓰임이다. (꼴의 hasOutline, 모형에 바깥선 껍데기가 있을 때)
-// - 불투명한 것(몸, 재질 추가 패스, 그림자 깊이)은 그리기 차례 값(재질의 getRenderQueue, 정하지 않았으면 불투명 2000, 알파 시험 2450), 셰이더, 재질, 모형, 바탕색 텍스처로 정렬해 그린다. (같은 것끼리는 담은 차례, 유니티 SRP Batcher 처럼 상태를 덜 바꾼다)
+// - 불투명한 것(몸, 재질 추가 패스, 그림자 깊이)은 그리기 차례 값(꼴의 renderQueue, 재질의 getRenderQueue, 정하지 않았으면 불투명 2000, 알파 시험 2450), 셰이더, 재질, 모형, 바탕색 텍스처로 정렬해 그린다. (같은 것끼리는 담은 차례, 유니티 SRP Batcher 처럼 상태를 덜 바꾼다)
 //   깊이 시험(LEQUAL)으로 가장 가까운 것이 남으므로 화면은 담은 차례와 같다. 깊이가 꼭 같은 면(겹친 평면)만 나중에 그린 것이 이겨 차례가 드러난다.
 //   그런 것은 한 모형으로 합치거나 깊이를 띄운다. 비치는 것은 지금처럼 먼 것부터 담은 차례로 그린다.
-//   알파 시험(alphaCutoff 를 준 것)은 순 불투명한 것을 다 그린 뒤에 같은 열쇠 차례로 그린다. (유니티 렌더 큐 AlphaTest 2450 이 Geometry 2000 다음인 꼴)
+//   스텐실(꼴의 stencilState)에 기대는 그리기는 그리는 차례가 화면을 바꾸니 renderQueue 로 차례를 정한다. 스텐실과 깊이 비교 값이 다른 것은 자동 인스턴싱으로 묶지 않는다.
+//   가짜 그림자(isFakeShadow)는 비치는 것으로 다루고 그리기 차례 값이 2500 이라 비치는 것 가운데 먼저 그린다. 그림자를 드리우지 않고 선의 판에 들지 않는다.
+//   알파 시험(alphaCutoff 를 준 것)과 디졸브를 켠 것은 순 불투명한 것을 다 그린 뒤에 같은 열쇠 차례로 그린다. (유니티 렌더 큐 AlphaTest 2450 이 Geometry 2000 다음인 꼴)
 // - 비치는 것: 그릴 때의 alpha 나 tintColor 의 알파가 1 보다 작거나 blendMode 가 alpha 가 아닌 것. 바깥선 껍데기도 함께(hasOutline) 그린다.
 // - 묶음: options.group 이 같은 비치는 것은 한 덩어리로 가운데 깊이(담긴 것의 평균)로 정렬하고 담은 차례로 그린다.
 //   options.isDepthPrepassed 가 묶음 안에 하나라도 있으면 그 덩어리는 깊이만 먼저 그린 뒤 같은 깊이(LEQUAL)인 화소에만 색을 칠한다.
 //   여러 부품이 겹친 홀로그램이 두 겹으로 밝지 않고 한 덩어리로 비친다. 덩어리끼리는 먼 것부터라 서로 비친다.
 // - 화면 공간 바깥선: setScreenOutline(ScreenOutline) 을 주면 draw 가 몸 앞에 불투명한 것을 선의 판에 그리고, 바깥선 껍데기 뒤에 섞는다.
 //   번호는 options.lineId (주지 않으면 담은 차례 + 1, 인스턴스는 instances[i].lineId, 인스턴스 버퍼는 꼴의 instanceLineId 칸이 먼저), 모형마다 options.hasScreenOutline, options.hasCreaseLine 으로 끄고 켠다.
-//   선의 판에는 셰이더가 DepthNormals 패스(ShaderPass.depthNormals)를 내는 불투명한 것만 그린다. (비치는 것과 후처리 뒤 그리기는 빼고, 지금은 툰 셰이더가 그 패스를 낸다) 화면 사각형(ToonRenderer.setScreenRect)이 있으면 그 사각형을 선의 판의 그리는 영역으로 쓴다.
+//   선의 판에는 셰이더가 DepthNormals 패스(ShaderPass.depthNormals)를 내는 불투명한 것만 그린다. (비치는 것과 후처리 뒤 그리기는 뺀다) 양면 재질의 뒷면과 알파 문턱으로 뚫린 구멍은 몸과 같다. 화면 사각형(ToonRenderer.setScreenRect)이 있으면 그 사각형을 선의 판의 그리는 영역으로 쓴다.
 // - 모서리 어둠: setPostProcess(PostProcessStack) 를 주고 후처리에서 setAmbientOcclusion 을 켜면 선의 판 뒤, 몸 앞에 셈해 렌더러에 걸고 endFrame 뒤에 푼다. (바깥선이 없으면 선 없이 선의 판만 그린다)
+// - 깊이 림: 후처리에서 setDepthRim 을 켜면 불투명한 몸과 하늘 뒤, 바깥선 앞에 그린다. 그리기마다의 세기는 꼴 depthRimStrength(0 ~ 1, 기본 1)다. (선 번호에 거는 값이라 같은 lineId 를 나눠 쓰는 그리기는 세기도 나눠 쓴다)
+// - 표면 아래 흐림: 후처리에서 setSubsurfaceScattering 을 켜면 피부 재질(SkinMaterial 의 피부 부위)의 확산 빛만 흐린다. 불투명한 몸 바로 뒤에 피부만 한 번 더 그려 셈한다. 받는 재질이 없으면 아무것도 하지 않는다.
+// - 화면 공간 반사: 후처리에서 setScreenReflection 을 켜면 불투명한 몸과 하늘 뒤, 깊이 림 앞에 그린다. 그리기마다의 세기는 꼴 screenReflection(0 ~ 1)이고, 주지 않으면 LitMaterial 은 금속과 거칠기로 정하고 그 밖은 0 이다. 반사하는 것이 없으면 아무것도 하지 않는다. (선 번호에 거는 것은 깊이 림과 같다)
+// - 앞머리 그림자: 머리카락에 꼴 isHairShadowCaster: true, 얼굴에 receivesHairShadow: true 를 주면 머리카락이 얼굴에 드리우는 또렷한 그림자를 그린다. 품질 단계에 따라 화면 공간 길이나 메시 길로 그리고, 거리와 색과 길은 setHairShadow 로 바꾼다.
 // - 단계 콜백: addPass(stage, callback) 의 callback(renderer, webGL2RenderingContext) 를 그 자리에서 부른다. 부른 뒤 렌더러가 프레임의 그리기 상태를 다시 건다.
 // - 인스턴스 묶음(addMeshInstanced)은 불투명이면 몸과 바깥선 껍데기를 한 번에 그리고, 비치면 인스턴스 자리의 가운데로 한 덩어리로 정렬한다.
 //   인스턴스마다 걸러 그릴 때마다 올린다. (몸, 그림자, 선의 판이 같은 배열을 따로 올림) 오래 두는 것은 addMeshInstanceBuffer 로 한 번 올린 버퍼를 같이 쓴다.
@@ -684,7 +687,10 @@ export class DrawItem3D {
 // - 그림자: drawShadows(renderer, shadowMap) 가 재질의 ShadowCaster 패스로 해의 그림자 깊이를 그린다. draw 보다 먼저 부른다.
 //   드리우는 것은 불투명하고 꼴의 castsShadow 가 false 가 아니고 재질의 getCastsShadow 가 true 이며 셰이더가 ShadowCaster 패스를 내는 것이다.
 //   그림자 판의 setUpdateMode(ShadowUpdateMode) 를 따른다. 기본 onChange 는 빛과 드리우개가 그대로면 다시 그리지 않고, 오래 그대로인 것은 구워 두고 움직이는 것만 덧그린다. (화면은 매 프레임 그린 것과 같다)
+//   판이 캐릭터 칸을 켰으면(ShadowMap.setCharacterShadowEnabled) 꼴의 castsCharacterShadow 를 켠 것을 캐릭터 칸에도 그린다. 칸마다 드리우개와 구운 판을 따로 견주어, 캐릭터만 움직이면 장면 칸은 다시 그리지 않는다.
+//   castsShadow 와 castsCharacterShadow 는 서로 상관없다. 캐릭터를 castsShadow: false, castsCharacterShadow: true 로 담으면 캐릭터 칸에만 드리운다. (receivesCharacterShadow 를 켠 그리기만 받는다)
 //   점광과 스포트라이트 그림자는 drawLocalShadows(renderer, shadowAtlas) 가 아틀라스의 칸마다 같은 것을 그린다. (렌더러에 setLocalShadows 로 건다)
+//   스킨 모형은 addSkinnedModel 로 담는다. 이 줄에 담지 않는 모형(SkinnedModelRenderer, HumanSkinRenderer 로 그리는 SkinnedModel)은 addShadowCaster 의 콜백에서 drawDepth 로 같은 판에 드리운다. 본 그리기는 addPass 의 콜백에서 그 렌더러의 draw 를 부른다.
 // - 사용: 매 프레임 clear() → addMesh / addMeshInstanced / addMeshInstanceBuffer / addPass → (drawShadows) → draw(renderer, camera) 나 drawWithMatrices(renderer, 보기 행렬, 투영 행렬)
 //   draw 는 renderer.beginFrameWithCamera(camera) 와 endFrame 을 스스로 부른다. drawWithMatrices 는 beginFrameWithMatrices 를 부른다. (직교 원 행렬 카메라)
 //   화면 사각형(ToonRenderer.setScreenRect)은 그 전에 건다. clear 는 담은 모형과 단계 콜백을 모두 비운다. (화면 공간 바깥선은 그대로 둔다)
@@ -722,10 +728,12 @@ export class DrawQueue3D {
 	//==============================================================================
 	/** @private @type { Array<object> } */ #itemList; // 담은 칸. ({ mesh, modelMatrix, instances, instanceBuffer, instanceCount, options, isTransparent, depthPosition, depth }, 앞의 #itemCount 칸, 칸은 프레임마다 다시 쓴다)
 	/** @private @type { Array<object> } */ #passList; // { stage, callback }
+	/** @private @type { Array<object> } */ #outerCasterList; // 줄 밖 드리우개. ({ castsShadow, castsCharacterShadow, callback }, addShadowCaster)
 	/** @private @type { object | null } */ #screenOutline; // ScreenOutline. (없으면 null)
 	/** @private @type { object | null } */ #postProcess; // PostProcessStack. (모서리 어둠을 몸 앞에 셈한다, 없으면 null)
 	/** @private @type { Array<object> | null } */ #opaqueItemList; // 정렬한 불투명한 것. (담거나 비우면 null, 처음 그릴 때 만든다)
 	/** @private @type { number } */ #itemCount; // 담은 수. (#itemList 의 앞 칸만 쓴다, 뒤 칸은 다시 쓸 칸이다)
+	/** @private @type { boolean } */ #isPassSkipped = false; // 단계 콜백을 건너뛸지. (막힌 프로브를 가리는 뒷면 패스)
 	/** @private @type { number } */ #batchMatrixCount; // #batchMatrices 의 쓴 수. (배열 길이를 줄이지 않아 프레임마다 다시 잡지 않는다)
 	/** @private @type { number } */ #extraPassBatchCount; // #extraPassBatches 의 쓴 수.
 	/** @private @type { number } */ #lineMatrixCount; // #lineMatrices, #lineIds 의 쓴 수.
@@ -750,6 +758,7 @@ export class DrawQueue3D {
 	/** @private @type { number } */ #lineBatchSlotCount; // 이 프레임 선의 판에서 지금까지 쓴 묶음 자리 수. (프레임마다 같은 차례로 자리를 준다)
 	/** @private @type { number } */ #lineGroupSerial; // 묶음을 비울 때마다 오르는 번호. (모형마다 기억한 첫 묶음이 지금 것인지)
 	/** @private @type { WeakMap<object, object> } */ #lineGroupOfMesh; // 모형 → { serial, firstIndex, lastIndex } (모형마다 한 번 짓는다)
+	/** @private @type { Array<object> } */ #skinnedOptionsPool; // 스킨 모형의 드로어블을 그릴 꼴. (담은 차례 번호마다 하나, 프레임마다 다시 쓴다)
 	/** @private @type { Array<object> } */ #transparentPool; // 비치는 것 덩어리 칸. ({ depthSum, itemList, isDepthPrepassed, group }, 다시 쓴다)
 	/** @private @type { Array<object> } */ #transparentList; // 이번 프레임의 덩어리.
 	/** @private @type { number } */ #afterPostProcessItemCount; // 후처리 뒤 그리기로 보낸 담은 것 수. (꼴을 풀 때 센다)
@@ -759,6 +768,21 @@ export class DrawQueue3D {
 	/** @private @type { Matrix4 } */ #afterPostProcessViewProjectionMatrix; // 그 프레임의 보기 투영 행렬 사본. (씬과 같은 깊이를 내게 같은 행렬)
 	/** @private @type { Array<number> | null } */ #afterPostProcessRenderOrigin = null; // 그 프레임의 렌더 원점. (카메라 상대가 아니면 null)
 	/** @private @type { Function } */ #afterPostProcessCallback; // 후처리에 넣는 콜백. (한 번 짓는다)
+	/** @private @type { Matrix4 | null } */ #depthRimViewMatrix = null; // 깊이 림을 그릴 프레임의 선의 판 보기 행렬. (drawLineIds 가 넣고, 그린 뒤 null)
+	/** @private @type { Matrix4 | null } */ #depthRimProjectionMatrix = null; // 그 프레임의 투영 행렬.
+	/** @private @type { Array<number> } */ #depthRimLineStrengths = []; // 이번 프레임에 세기를 건 선 번호와 걸기 전 세기를 둘씩. (그린 뒤 되돌린다)
+	/** @private @type { Set<number> } */ #lodFadeSet = new System.Set(); // 담은 것의 LOD 교차 페이드 값. (깊이 림과 화면 공간 반사가 짝이 있는지 볼 때)
+	/** @private @type { Matrix4 | null } */ #subsurfaceProjectionMatrix = null; // 표면 아래 흐림을 그릴 프레임의 투영 행렬. (drawLineIds 가 넣고, 단계 그리기가 쓴 뒤 null)
+	/** @private @type { boolean } */ #isSubsurfaceFound = false; // 담은 것 가운데 표면 아래 흐림을 받는 것이 있는지.
+	/** @private @type { Matrix4 | null } */ #screenReflectionViewMatrix = null; // 화면 공간 반사를 그릴 프레임의 선의 판 보기 행렬. (drawLineIds 가 넣고, 그린 뒤 null)
+	/** @private @type { Matrix4 | null } */ #screenReflectionProjectionMatrix = null; // 그 프레임의 투영 행렬.
+	/** @private @type { boolean } */ #isReflectorFound = false; // 담은 것 가운데 반사하는 것이 있는지. (readReflectors 가 본다)
+	/** @private @type { boolean } */ #isReflectorTextureFound = false; // 그 가운데 재질의 텍스처를 따라 반사하는 것이 있는지. (선의 판이 재질 판을 같이 그린다)
+	/** @private @type { boolean } */ #isReflectionShareFound = false; // 담은 것 가운데 환경 반사의 몫을 알파에 적는 것이 있는지.
+	/** @private @type { object } */ #hairShadow = readHairShadowSettings(null); // 앞머리 그림자 설정. ({ offset, color, strength, softness, resolutionScale, lightDirection, path })
+	/** @private @type { boolean } */ #isHairShadowFound = false; // 담은 것 가운데 드리우는 것과 받는 것이 모두 있는지. (꼴을 풀 때 본다)
+	/** @private @type { object | null } */ #hairShadowFrame = null; // 이번 프레임에 그릴 앞머리 그림자. (prepareHairShadow 가 넣고, 그린 뒤 null, { path, rect, offset, clipShift })
+	/** @private @type { Array<object> } */ #hairCasterList = []; // 머리카락 깊이 판에 그릴 것. (다시 쓴다)
 
 	//==============================================================================
 	// 생성.
@@ -770,6 +794,7 @@ export class DrawQueue3D {
 		this.#extraPassBatchCount = 0;
 		this.#lineMatrixCount = 0;
 		this.#passList = [];
+		this.#outerCasterList = [];
 		this.#screenOutline = null;
 		this.#postProcess = null;
 		this.#opaqueItemList = null;
@@ -794,6 +819,7 @@ export class DrawQueue3D {
 		this.#lineGroupSerial = 0;
 		this.#lineBatchSlotCount = 0;
 		this.#lineGroupOfMesh = new System.WeakMap();
+		this.#skinnedOptionsPool = [];
 		this.#transparentPool = [];
 		this.#transparentList = [];
 		this.#afterPostProcessItemCount = 0;
@@ -821,6 +847,9 @@ export class DrawQueue3D {
 		}
 		const itemList = this.#itemList;
 		let afterPostProcessItemCount = 0;
+		let isHairCasterFound = false;
+		let isHairReceiverFound = false;
+		let isSubsurfaceFound = false;
 		for (let index = 0; index < this.#itemCount; ++index) {
 			const item = itemList[index];
 			const entry = this.readItemEntry(renderer, item);
@@ -835,25 +864,39 @@ export class DrawQueue3D {
 			// 재질이 정하는 것. (셰이더, 그리기 차례 값, 재질의 ShadowCaster 패스로 그림자를 드리우는지, DepthNormals 패스로 선의 판에 그리는지)
 			const material = state[DRAW_STATE_MATERIAL];
 			item.shader = readItemShader(renderer, material);
-			item.renderQueue = readItemRenderQueue(material, item.isTransparent, state[DRAW_STATE_ALPHA_CUTOFF]);
-			item.castsShadow = state[DRAW_STATE_CASTS_SHADOW] && (material === null || material.getCastsShadow()) && item.shader.hasPass(ShaderPass.shadowCaster);
+			item.renderQueue = readItemRenderQueue(state[DRAW_STATE_RENDER_QUEUE], material, item.isTransparent, state[DRAW_STATE_ALPHA_CUTOFF] > 0 || state[DRAW_STATE_DISSOLVE_AMOUNT] > 0, state[DRAW_STATE_IS_FAKE_SHADOW]);
+			const isShadowPassAvailable = !state[DRAW_STATE_IS_FAKE_SHADOW] && (material === null || material.getCastsShadow()) && item.shader.hasPass(ShaderPass.shadowCaster);
+			item.castsShadow = state[DRAW_STATE_CASTS_SHADOW] && isShadowPassAvailable;
+			item.castsCharacterShadow = state[DRAW_STATE_CASTS_CHARACTER_SHADOW] && isShadowPassAvailable;
 			// 선의 판(깊이와 노멀 판)에 그리는지. (불투명하고 후처리 뒤 그리기가 아니며 셰이더가 DepthNormals 패스를 내는 것, 툰이 아닌 셰이더도 그 패스를 내면 그린다)
-			item.drawsDepthNormals = !item.isTransparent && !item.isAfterPostProcess && item.shader.hasPass(ShaderPass.depthNormals);
+			// 가려진 자리만 그리는 깊이 비교를 준 것은 뺀다. (선의 판은 LEQUAL 이라 화면에 없는 자리에 선이 생긴다)
+			item.drawsDepthNormals = !item.isTransparent && !item.isAfterPostProcess && item.shader.hasPass(ShaderPass.depthNormals) && !HIDDEN_DEPTH_COMPARE_INDEX_LIST.includes(state[DRAW_STATE_DEPTH_COMPARE]);
+			// 표면 아래 흐림을 받는지. (불투명한 몸이고 셰이더가 subsurface 패스를 내는 재질)
+			item.isSubsurfaceScattered = !item.isTransparent && !item.isAfterPostProcess && material !== null && item.shader.hasPass(ShaderPass.subsurface) && state[DRAW_STATE_IS_BODY_DRAWN] && material.isSubsurfaceScattered();
+			isSubsurfaceFound = isSubsurfaceFound || item.isSubsurfaceScattered;
+			// 앞머리 그림자를 드리우는지와 받는지. (불투명하고 후처리 뒤 그리기가 아닌 것만, 받는 것은 몸이 화면에 그려지는 것)
+			const isHairShadowDrawable = !item.isTransparent && !item.isAfterPostProcess;
+			item.castsHairShadow = state[DRAW_STATE_IS_HAIR_SHADOW_CASTER] && isHairShadowDrawable;
+			item.receivesHairShadow = state[DRAW_STATE_RECEIVES_HAIR_SHADOW] && isHairShadowDrawable && state[DRAW_STATE_IS_BODY_DRAWN] && !HIDDEN_DEPTH_COMPARE_INDEX_LIST.includes(state[DRAW_STATE_DEPTH_COMPARE]);
+			isHairCasterFound = isHairCasterFound || item.castsHairShadow;
+			isHairReceiverFound = isHairReceiverFound || item.receivesHairShadow;
 			// 자동 인스턴싱의 열쇠. (보통 모형 하나씩인 불투명한 것만, 감기는 0 이나 1)
 			item.materialBlock = null;
 			item.mirrorSign = 0;
 			if (!item.isTransparent && item.modelMatrix !== null) {
 				item.materialBlock = renderer.readEntryMaterialBlock(entry, item.options);
 				const isMirrored = state[DRAW_STATE_IS_MIRRORED];
-				item.mirrorSign = isMirrored >= 0 ? isMirrored : (readMatrixDeterminant(item.modelMatrix.getElements()) < 0 ? 1 : 0);
+				item.mirrorSign = isMirrored >= 0 ? isMirrored : (isMirroredMesh(item.mesh, item.modelMatrix.getElements()) ? 1 : 0);
 			}
 			// 알파 시험 그림자 드리우개의 재질 블록. (불투명도와 alphaCutoff 가 그림자 모양을 바꾸니 그림자 캐시가 블록이 바뀐 것을 본다, writeCasterRecord)
 			item.alphaTestBlock = null;
-			if (!item.isTransparent && item.castsShadow && state[DRAW_STATE_ALPHA_CUTOFF] > 0) {
+			if (!item.isTransparent && (item.castsShadow || item.castsCharacterShadow) && state[DRAW_STATE_ALPHA_CUTOFF] > 0) {
 				item.alphaTestBlock = item.materialBlock !== null ? item.materialBlock : renderer.readEntryMaterialBlock(entry, item.options);
 			}
 		}
 		this.#afterPostProcessItemCount = afterPostProcessItemCount;
+		this.#isHairShadowFound = isHairCasterFound && isHairReceiverFound;
+		this.#isSubsurfaceFound = isSubsurfaceFound;
 		this.#isResolved = true;
 		this.#opaqueItemList = null;
 	}
@@ -906,7 +949,7 @@ export class DrawQueue3D {
 		const itemCount = this.#itemCount;
 		let item = itemList[itemCount];
 		if (item === undefined) {
-			item = { mesh: null, modelMatrix: null, instances: null, instanceBuffer: null, instanceCount: 0, options: null, drawItem: null, entry: null, heldEntry: null, heldRenderer: null, state: null, isTransparent: false, isAfterPostProcess: false, shader: null, renderQueue: 0, castsShadow: false, drawsDepthNormals: false, materialBlock: null, alphaTestBlock: null, mirrorSign: 0, isStaticCaster: false, depthPosition: { x: 0, y: 0, z: 0 }, depth: 0 };
+			item = { mesh: null, modelMatrix: null, instances: null, instanceBuffer: null, instanceCount: 0, options: null, drawItem: null, entry: null, heldEntry: null, heldRenderer: null, state: null, isTransparent: false, isAfterPostProcess: false, shader: null, renderQueue: 0, castsShadow: false, castsCharacterShadow: false, drawsDepthNormals: false, castsHairShadow: false, receivesHairShadow: false, isHairDepthDrawn: false, reflector: null, isReflectionShare: false, isSubsurfaceScattered: false, isSubsurfaceDrawn: false, materialBlock: null, alphaTestBlock: null, mirrorSign: 0, isStaticCaster: false, depthPosition: { x: 0, y: 0, z: 0 }, depth: 0 };
 			itemList.push(item);
 		}
 		item.mesh = mesh;
@@ -920,6 +963,8 @@ export class DrawQueue3D {
 		item.state = null;
 		item.isTransparent = false;
 		item.isAfterPostProcess = false;
+		item.reflector = null;
+		item.isReflectionShare = false;
 		item.depth = 0;
 		this.#opaqueItemList = null;
 		this.#isResolved = false;
@@ -932,21 +977,36 @@ export class DrawQueue3D {
 	// - 같은 변형은 한 번만 담는다. (머티리얼, 인스턴스 꼴, 몸 기능 비트, 모프가 같은 것)
 	// - 모프 타깃이 있는 모형은 지금 가중치와 상관없이 모프를 넣은 변형과 뺀 변형을 둘 다 담는다. (가중치가 장면 중간에 0 에서 바뀌거나 0 으로 돌아가도 프로그램을 짓지 않게, readActiveMorphWeights)
 	//   몸을 그리지 않는 것(바깥선 껍데기나 그림자만)도 모프를 넣은 프로그램 칸(몸, 바깥선, 그림자 깊이)을 짓게 isMorphed 로 가른다.
-	// - 선의 판(화면 공간 바깥선이나 모서리 어둠의 미리 그리기)에 그려질 불투명한 모형에 모프 타깃이 있으면 그 선의 판 주인을 morphLineSource 로 준다. (모프 선의 판 프로그램을 미리 짓는다)
+	// - dissolveMode 를 준 것은 지금 진행과 상관없이 디졸브를 넣은 변형과 뺀 변형을 둘 다 담는다. (진행이 0 에서 오르거나 0 으로 돌아가는 프레임에 프로그램을 짓지 않게)
+	// - 선의 판(화면 공간 바깥선이나 모서리 어둠의 미리 그리기)에 그려질 불투명한 것이 모프 타깃, 디졸브, 양면 재질, 알파 시험을 쓰면 그 선의 판 주인과 변형 번호를 lineProgramList 에 담는다. (그 갈래를 넣은 선의 판 프로그램을 미리 짓는다)
 	//==============================================================================
 	/**
 	 * @param { object } renderer - ToonRenderer.
-	 * @returns { object } { isAmbientOcclusion, requests, morphLineSource } (requests 는 { material, instanceLayout, featureMask, lightFeatureMask, isBodyDrawn, isMorphed, isLodFaded, isShadowAlphaTested } 의 배열, isLodFaded 는 꼴의 lodFade 가 1 보다 작아 LOD 교차 페이드 디더 칸을 쓰는지, isShadowAlphaTested 는 alphaCutoff 를 준 그림자 드리우개라 알파 시험 그림자 깊이를 쓰는지, isAmbientOcclusion 은 이 줄이 모서리 어둠을 켠 것, morphLineSource 는 모프 선의 판을 지을 ScreenOutline 이나 null)
+	 * @param { boolean } [isDissolvePaired] - dissolveMode 를 주지 않은 것도 디졸브를 넣은 변형을 담을지. (기본 false, prewarmDrawQueue 의 dissolve)
+	 * @returns { object } { isAmbientOcclusion, isAmbientOcclusionColored, requests, meshItemList, lineProgramList, fakeShadowRequestList } (fakeShadowRequestList 는 가짜 그림자와 앞머리 그림자 프로그램 요청, requests 는 { material, instanceLayout, featureMask, lightFeatureMask, isBodyDrawn, isMorphed, isLodFaded, isShadowAlphaTested, isShadowDissolved, outlineFeatureMask } 의 배열, isShadowDissolved 는 디졸브 그림자 깊이를 쓰는지, outlineFeatureMask 는 바깥선 낱말(0 이면 기본 바깥선이나 바깥선 없음), isLodFaded 는 꼴의 lodFade 가 1 보다 작아 LOD 교차 페이드 디더 칸을 쓰는지, isShadowAlphaTested 는 alphaCutoff 를 준 그림자 드리우개라 알파 시험 그림자 깊이를 쓰는지, isAmbientOcclusion 은 이 줄이 모서리 어둠을 켠 것, isAmbientOcclusionColored 는 거기에 색이나 다중 반사를 건 것, lineProgramList 는 지을 선의 판 { lineSource (ScreenOutline), variantIndex (모프, 디졸브, 양면, 알파 시험 비트의 합) } 의 배열)
 	 * @private
 	 */
-	readProgramRequests(renderer) {
+	readProgramRequests(renderer, isDissolvePaired = false) {
 		renderer.beginTrustedOptions();
 		try {
 			this.resolveItems(renderer);
+			this.readReflectors();
 			const requests = [];
 			const keySet = new System.Set();
 			const itemList = this.#itemList;
-			let morphLineSource = null;
+			const meshItemList = [];
+			const lineProgramList = [];
+			const fakeShadowRequestList = [];
+			const postProcess = this.#postProcess;
+			const isAmbientOcclusion = postProcess !== null && postProcess.isAmbientOcclusionEnabled();
+			const isAmbientOcclusionColored = isAmbientOcclusion && isAmbientOcclusionColorUsed(postProcess.getAmbientOcclusionColor(), postProcess.isAmbientOcclusionMultiBounce());
+			// 앞머리 그림자의 길. (맡긴 후처리가 있으면 그 판에 스텐실이 있는지로 가른다, 그리지 않으면 null)
+			const hairShadowPath = this.isHairShadowDrawn() ? this.readHairShadowPath(postProcess !== null ? postProcess.getUseStencil() : WebGLStateCache.attach(renderer.getWebGL2RenderingContext()).hasStencilAttachment()) : null;
+			const addLineProgram = (variantIndex) => {
+				if (variantIndex !== 0 && !lineProgramList.some((lineProgram) => lineProgram.variantIndex === variantIndex)) {
+					lineProgramList.push({ lineSource: this.readLineSource(), variantIndex: variantIndex });
+				}
+			};
 			for (let index = 0; index < this.#itemCount; ++index) {
 				const item = itemList[index];
 				const state = item.state;
@@ -954,31 +1014,69 @@ export class DrawQueue3D {
 				const instanceLayout = item.instanceBuffer !== null ? item.instanceBuffer.layout : null;
 				const lightSet = state[DRAW_STATE_LIGHT_SET] !== null ? state[DRAW_STATE_LIGHT_SET] : renderer.getLightSet();
 				const isBodyDrawn = state[DRAW_STATE_IS_BODY_DRAWN];
-				const isShadowAlphaTested = !item.isTransparent && !item.isAfterPostProcess && item.castsShadow && state[DRAW_STATE_ALPHA_CUTOFF] > 0; // 알파 시험 그림자 깊이를 쓰는 드리우개. (drawShadowCasters 가 고르는 것과 같은 조건)
+				item.isHairDepthDrawn = item.castsHairShadow && hairShadowPath === FrontHairShadowPath.screenSpace;
+				const isShadowCaster = !item.isTransparent && !item.isAfterPostProcess && (item.castsShadow || item.castsCharacterShadow || item.isHairDepthDrawn);
+				const isShadowAlphaTested = isShadowCaster && state[DRAW_STATE_ALPHA_CUTOFF] > 0; // 알파 시험 그림자 깊이를 쓰는 드리우개. (drawShadowCasters 가 고르는 것과 같은 조건)
 				const mesh = item.mesh;
 				const hasMorphTargets = mesh.morph !== undefined && mesh.morph !== null; // 모프 타깃 텍스처가 없으면 가중치와 상관없이 모프 없이 그린다. (readActiveMorphWeights)
 				const isLodFaded = state[DRAW_STATE_LOD_FADE] < 1;
-				for (let morphState = 0; morphState < 2; ++morphState) {
-					const isMorphed = morphState === 1;
+				// 셰이더를 든 재질(LitMaterial, UnlitMaterial)은 렌더러가 담은 것에서 요청을 짓는다. (툰 몸 갈래와 상관없다)
+				const isMeshMaterial = material !== null && material.getShader() !== null;
+				item.isSubsurfaceDrawn = item.isSubsurfaceScattered && this.#postProcess !== null && this.#postProcess.isSubsurfaceScatteringEnabled();
+				// 디졸브를 넣은 것과 뺀 것. (dissolveMode 를 준 것이나 짝을 지으라고 한 때만 둘, 아니면 뺀 것 하나)
+				const dissolveStateCount = (isDissolvePaired && isDissolvableMaterial(material)) || state[DRAW_STATE_DISSOLVE_MODE] !== 0 ? 2 : 1;
+				// 가짜 그림자와 앞머리 그림자의 프로그램. (모프 타깃이 있으면 넣은 것과 뺀 것, 디졸브도 켤 수 있으면 둘 다)
+				const addFakeShadowRequests = (pass) => {
+					const shadowVariant = readFakeShadowVariant(state) & ~DEPTH_VARIANT_DISSOLVE;
+					for (const isMorphed of hasMorphTargets ? [false, true] : [false]) {
+						for (const dissolveVariant of dissolveStateCount === 2 ? [0, DEPTH_VARIANT_DISSOLVE] : [0]) {
+							fakeShadowRequestList.push({ material: material, instanceLayout: instanceLayout, isMorphed: isMorphed, isLodFaded: isLodFaded, shadowVariant: shadowVariant | dissolveVariant, pass: pass, hasVertexColor: mesh.hasVertexColor === true });
+						}
+					}
+				};
+				if (state[DRAW_STATE_IS_FAKE_SHADOW]) {
+					addFakeShadowRequests(ShaderPass.fakeShadow);
+					continue;
+				}
+				if (hairShadowPath === FrontHairShadowPath.mesh && (item.castsHairShadow || item.receivesHairShadow)) {
+					addFakeShadowRequests(ShaderPass.fakeShadow);
+				}
+				else if (hairShadowPath === FrontHairShadowPath.screenSpace && item.receivesHairShadow) {
+					addFakeShadowRequests(ShaderPass.hairShadow);
+				}
+				for (let dissolveState = 0; dissolveState < dissolveStateCount && isMeshMaterial; ++dissolveState) {
+					meshItemList.push({ item: item, isDissolved: dissolveState === 1 });
+				}
+				const hasOutline = state[DRAW_STATE_HAS_OUTLINE] && mesh.outlineVertexArray !== null;
+				for (let variantState = 0; variantState < 2 * dissolveStateCount && !isMeshMaterial; ++variantState) {
+					const isMorphed = variantState % 2 === 1;
+					const isDissolved = variantState >= 2;
 					if (isMorphed && !hasMorphTargets) {
 						continue;
 					}
-					const featureMask = isBodyDrawn ? renderer.readFeatureMask(state, isMorphed) : -1;
-					const lightFeatureMask = isBodyDrawn ? renderer.readShadowFeatureMask(featureMask, renderer.readLightFeatureMask(lightSet), renderer.isShadowEnabled()) : 0;
-					const key = `${material !== null ? material.getId() : 0}/${instanceLayout !== null ? instanceLayout.getId() : 0}/${featureMask}/${lightFeatureMask}/${isMorphed ? 1 : 0}/${isShadowAlphaTested ? 1 : 0}/${isLodFaded ? 1 : 0}`;
+					const isShadowDissolved = isDissolved && isShadowCaster;
+					const variantMasks = renderer.applyDissolveFeatureBits(isBodyDrawn ? renderer.readFeatureMask(state, isMorphed, renderer.isShadowEnabled()) : -1, renderer.readOutlineFeatureMask(state, mesh), isDissolved, hasOutline);
+					const featureMask = variantMasks.featureMask;
+					const outlineFeatureMask = variantMasks.outlineFeatureMask;
+					const lightFeatureMask = isBodyDrawn ? renderer.readShadowFeatureMask(featureMask, renderer.readLightFeatureMask(lightSet, instanceLayout === null ? lightSet.getLightEnvironment().readLightmap(item.options.lightmapIndex) : null, isAmbientOcclusionColored || renderer.isAmbientOcclusionColored()), renderer.isShadowEnabled()) : 0;
+					const key = `${material !== null ? material.getId() : 0}/${instanceLayout !== null ? instanceLayout.getId() : 0}/${featureMask}/${lightFeatureMask}/${isMorphed ? 1 : 0}/${isShadowAlphaTested ? 1 : 0}/${isShadowDissolved ? 1 : 0}/${outlineFeatureMask}/${isLodFaded ? 1 : 0}`;
 					if (keySet.has(key)) {
 						continue;
 					}
 					keySet.add(key);
-					requests.push({ material: material, instanceLayout: instanceLayout, featureMask: featureMask, lightFeatureMask: lightFeatureMask, isBodyDrawn: isBodyDrawn, isMorphed: isMorphed, isLodFaded: isLodFaded, isShadowAlphaTested: isShadowAlphaTested });
+					requests.push({ material: material, instanceLayout: instanceLayout, featureMask: featureMask, lightFeatureMask: lightFeatureMask, isBodyDrawn: isBodyDrawn, isMorphed: isMorphed, isLodFaded: isLodFaded, isShadowAlphaTested: isShadowAlphaTested, isShadowDissolved: isShadowDissolved, outlineFeatureMask: outlineFeatureMask });
 				}
-				// 선의 판 주인은 모프 모형을 만났을 때만 읽는다. (모서리 어둠의 미리 그리기는 처음 읽을 때 지어지니 모프 없는 장면은 예전 그대로)
-				if (hasMorphTargets && morphLineSource === null && item.drawsDepthNormals) {
-					morphLineSource = this.readLineSource();
+				// 선의 판 주인은 갈래를 쓰는 것(모프 모형, 디졸브, 양면 재질, 알파 시험)을 만났을 때만 읽는다. (모서리 어둠의 미리 그리기는 처음 읽을 때 지어지니 모두 없는 장면은 예전 그대로)
+				if (item.drawsDepthNormals) {
+					const surfaceVariant = readLineSurfaceVariant(item.options, this.#isReflectorTextureFound);
+					for (const morphVariant of hasMorphTargets ? [0, LINE_VARIANT_MORPH] : [0]) {
+						for (const dissolveVariant of dissolveStateCount === 2 ? [0, LINE_VARIANT_DISSOLVE] : [0]) {
+							addLineProgram(surfaceVariant | morphVariant | dissolveVariant);
+						}
+					}
 				}
 			}
-			const postProcess = this.#postProcess;
-			return { isAmbientOcclusion: postProcess !== null && postProcess.isAmbientOcclusionEnabled(), requests: requests, morphLineSource: morphLineSource };
+			return { isAmbientOcclusion: isAmbientOcclusion, isAmbientOcclusionColored: isAmbientOcclusionColored, requests: requests, meshItemList: meshItemList, lineProgramList: lineProgramList.filter((lineProgram) => lineProgram.lineSource !== null), fakeShadowRequestList: fakeShadowRequestList };
 		}
 		finally {
 			renderer.endTrustedOptions();
@@ -986,7 +1084,7 @@ export class DrawQueue3D {
 	}
 
 	//==============================================================================
-	// 비우기. (프레임마다 담기 전에, 단계 콜백도 비운다, 화면 공간 바깥선은 그대로)
+	// 비우기. (프레임마다 담기 전에, 단계 콜백과 줄 밖 드리우개도 비운다, 화면 공간 바깥선은 그대로)
 	//==============================================================================
 	clear() {
 		const itemList = this.#itemList;
@@ -1005,6 +1103,7 @@ export class DrawQueue3D {
 		}
 		this.#itemCount = 0;
 		this.#passList.length = 0;
+		this.#outerCasterList.length = 0;
 		this.#opaqueItemList = null;
 		this.#afterPostProcessItemCount = 0;
 		this.#hasAfterPostProcessPass = false;
@@ -1048,7 +1147,7 @@ export class DrawQueue3D {
 	}
 
 	//==============================================================================
-	// 툰 후처리 맡기기. (모서리 어둠을 켰으면 draw 가 선의 판 뒤, 몸 앞에 셈해 렌더러에 걸고 endFrame 뒤에 푼다, null 이면 맡기지 않음)
+	// 툰 후처리 맡기기. (모서리 어둠을 켰으면 draw 가 선의 판 뒤, 몸 앞에 셈해 렌더러에 걸고 endFrame 뒤에 푼다, 깊이 림과 화면 공간 반사를 켰으면 불투명한 것 뒤, 바깥선 앞에 그린다, null 이면 맡기지 않음)
 	// - 화면 공간 바깥선이 있으면 그 선의 판을, 없으면 후처리의 미리 그리기(getAmbientOcclusionPrepass)로 노멀과 깊이만 그린다.
 	//==============================================================================
 	/**
@@ -1105,7 +1204,194 @@ export class DrawQueue3D {
 	}
 
 	//==============================================================================
-	// 노멀과 깊이를 그릴 선의 판 주인. (화면 공간 바깥선, 없고 모서리 어둠을 켰으면 후처리의 미리 그리기, 둘 다 아니면 null)
+	// 앞머리 그림자 설정. (머리카락이 얼굴에 드리우는 또렷한 그림자, 그리기 꼴로 표시한 것에만 그린다)
+	// - 머리카락에 isHairShadowCaster: true, 얼굴에 receivesHairShadow: true 를 주면 처음 값으로 그린다. 이 함수는 값을 바꿀 때만 부른다. 드리우는 것과 받는 것이 한 줄에 다 있어야 그린다.
+	// - 머리카락 실루엣을 화면에서 해가 나아가는 쪽으로 offset 픽셀 밀어, 그 자리에서 머리카락이 얼굴보다 앞이면 얼굴에 color 를 곱한다. 카메라와의 거리와 상관없이 화면에서 같은 거리라, 얼굴이 작게 보이는 먼 장면은 offset 을 줄인다.
+	//   해가 시선과 나란하면 화면에서 쪽이 없어 그림자가 머리카락에 가려진다. 해는 그리는 렌더러의 해고, lightDirection 을 주면 그것이다.
+	// - 길은 둘이고, path 를 주지 않으면 품질 항목 frontHairShadowPath 를 따른다. (낮음과 보통은 mesh, 높음부터 screenSpace, 엔진이 없으면 mesh)
+	//   screenSpace: 머리카락만 화면 보기로 깊이 판에 그리고, 얼굴을 한 번 더 덮어 그리며 그 판을 다섯 번 견준다. 가장자리가 softness 픽셀 부드럽다. 비용은 머리카락의 깊이와 얼굴을 한 번씩 더 그리는 것과 깊이 판 하나다.
+	//   mesh: 얼굴의 보이는 화소를 스텐실에 적고, 머리카락 모형을 화면에서 밀어 그 화소에만 곱한다. 가장자리가 또렷하고(softness 와 resolutionScale 을 쓰지 않는다) 깊이 판이 없다. 얼굴과 머리카락을 한 번씩 더 그린다.
+	//   자리와 색은 두 길이 같다. 가짜 그림자(isFakeShadow)는 월드 거리로 밀고 스텐실을 게임이 정하는 것이고, 이것은 화면 거리로 밀고 그리기 줄이 다 한다.
+	// - mesh 길은 판의 스텐실 맨 위 비트(128)를 쓰고 그린 뒤 0 으로 비운다. 게임의 스텐실은 아래 일곱 비트를 쓴다. 판에 스텐실이 없거나 2D 스텐실 자르기 안이면 screenSpace 로 그린다.
+	// - 불투명한 몸을 다 그린 뒤, 단계 afterOpaque 와 하늘과 화면 공간 반사와 바깥선 앞에 그린다. 비치는 것과 후처리 뒤 그리기는 드리우지도 받지도 않는다. 받는 것이 드리우기도 하면 제 몸에도 진다.
+	// - 스킨 모형은 addSkinnedModel 의 드로어블마다의 꼴로 표시한다. 뼈대, 모프, 디졸브, alphaCutoff, lodFade 는 몸과 같이 걸리고, 받는 그리기의 스텐실 견주기도 따른다. (견주고 바꾸는 스텐실은 견주지 않는다)
+	// - 프로브가 찍는 보기에는 그리지 않는다. 표시한 것이 없으면 화면과 비용이 그대로다.
+	//==============================================================================
+	/**
+	 * @param { object | null } options - 앞머리 그림자. (null 이면 모두 처음 값, 빠진 칸도 처음 값)
+	 * @param { number } [options.offset] - 화면에서 미는 거리. (출력 픽셀, 기본 8, 후처리의 setResolutionScale 을 따라 준다)
+	 * @param { Array<number> } [options.color] - [r, g, b] 얼굴에 곱할 색. (sRGB, 기본 [0.8, 0.7, 0.75])
+	 * @param { number } [options.strength] - 색을 섞는 몫 0 ~ 1. (기본 1, 0 이면 그리지 않음)
+	 * @param { number } [options.softness] - 화면 공간 길의 탭이 퍼지는 거리. (출력 픽셀, 기본 2, 0 이면 또렷하다)
+	 * @param { number } [options.resolutionScale] - 머리카락 깊이 판의 해상도 배율. (0.25 ~ 1, 그리는 영역에 대한 몫, 기본 1)
+	 * @param { Array<number> | null } [options.lightDirection] - [x, y, z] 빛이 비추는 방향. (월드, 기본 null 이면 그리는 렌더러의 해)
+	 * @param { string | null } [options.path] - FrontHairShadowPath. (기본 null 이면 품질 항목을 따른다)
+	 * @example <caption>앞머리가 얼굴에 드리우는 그림자</caption>
+	 * import { ToonRenderer, DrawQueue3D, FrontHairShadowPath, MeshBuilder, createBoxGeometry, createSphereGeometry, Matrix4, Vector3 } from "./vanilla.js";
+	 * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+	 * const createPart = (geometry, color) => {
+	 * 	const builder = new MeshBuilder();
+	 * 	builder.addPart(geometry, Matrix4.createIdentity(), color);
+	 * 	return renderer.createMesh(builder.readArrays());
+	 * };
+	 * const faceMesh = createPart(createSphereGeometry(1, 32, 20), "#f0c8a0");
+	 * const hairMesh = createPart(createBoxGeometry(1.6, 0.6, 0.1), "#a06030");
+	 * renderer.setSunDirection([0.3, -1, -0.4]);
+	 * const queue = new DrawQueue3D();
+	 * queue.setHairShadow({ offset: 12, color: [0.85, 0.65, 0.65], path: FrontHairShadowPath.screenSpace });
+	 * queue.addMesh(faceMesh, Matrix4.createIdentity(), { receivesHairShadow: true });
+	 * queue.addMesh(hairMesh, Matrix4.createTranslation(0, 0.6, 1.1), { isHairShadowCaster: true });
+	 * queue.drawWithMatrices(renderer, Matrix4.createLookAt(Vector3.create(0, 0, 5), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0)), Matrix4.createPerspective(0.8, 2, 0.1, 20));
+	 * if (queue.getHairShadow().offset !== 12 || queue.getHairShadow().softness !== 2) {
+	 * 	throw new Error("hair shadow settings are wrong");
+	 * }
+	 */
+	setHairShadow(options) {
+		this.#hairShadow = readHairShadowSettings(options);
+	}
+
+	//==============================================================================
+	// 앞머리 그림자 설정 반환.
+	//==============================================================================
+	/**
+	 * @returns { object } { offset, color, strength, softness, resolutionScale, lightDirection, path } (새 객체, 다듬은 값)
+	 */
+	getHairShadow() {
+		const hairShadow = this.#hairShadow;
+		return System.Object.assign({}, hairShadow, { color: hairShadow.color.slice(), lightDirection: hairShadow.lightDirection !== null ? hairShadow.lightDirection.slice() : null });
+	}
+
+	//==============================================================================
+	// 앞머리 그림자를 그릴 줄인지. (드리우는 것과 받는 것이 다 있고 세기가 0 보다 클 때, 꼴을 푼 뒤에)
+	//==============================================================================
+	/**
+	 * @returns { boolean } 그리면 true.
+	 * @private
+	 */
+	isHairShadowDrawn() {
+		return this.#isHairShadowFound && this.#hairShadow.strength > 0;
+	}
+
+	//==============================================================================
+	// 앞머리 그림자의 길 고르기. (게임이 정한 길, 아니면 품질 항목, 엔진이 없으면 메시, 메시 길을 쓸 수 없는 판이면 화면 공간)
+	//==============================================================================
+	/**
+	 * @param { boolean } isStencilUsable - 그리는 판에 스텐실을 쓸 수 있는지.
+	 * @returns { string } FrontHairShadowPath.
+	 * @private
+	 */
+	readHairShadowPath(isStencilUsable) {
+		const qualitySettings = readEngineQualitySettings();
+		const qualityPath = qualitySettings !== null ? qualitySettings.getValue(QualityItem.frontHairShadowPath) : FrontHairShadowPath.mesh;
+		const path = this.#hairShadow.path !== null ? this.#hairShadow.path : qualityPath;
+		return path === FrontHairShadowPath.mesh && !isStencilUsable ? FrontHairShadowPath.screenSpace : path;
+	}
+
+	//==============================================================================
+	// 앞머리 그림자 그리기 준비. (길과 미는 거리를 정하고, 화면 공간 길이면 머리카락 깊이 판을 그린다, 렌더러의 프레임을 열기 앞에)
+	//==============================================================================
+	/**
+	 * @param { object } renderer - ToonRenderer.
+	 * @param { Matrix4 } viewMatrix - 이어질 프레임의 보기 행렬.
+	 * @param { Matrix4 } projectionMatrix - 투영 행렬.
+	 * @param { Array<number> | null } [renderOrigin=null] - 카메라 상대 렌더링의 렌더 원점. (보기 행렬이 이 점을 뺀 것일 때)
+	 * @private
+	 */
+	prepareHairShadow(renderer, viewMatrix, projectionMatrix, renderOrigin = null) {
+		this.#hairShadowFrame = null;
+		this.resolveItems(renderer);
+		if (!this.isHairShadowDrawn()) {
+			return;
+		}
+		const webGL2RenderingContext = renderer.getWebGL2RenderingContext();
+		const hairShadow = this.#hairShadow;
+		const isStencilUsable = WebGLStateCache.attach(webGL2RenderingContext).hasStencilAttachment() && !webGL2RenderingContext.isEnabled(webGL2RenderingContext.STENCIL_TEST);
+		const path = this.readHairShadowPath(isStencilUsable);
+		// 거리는 출력 픽셀이라 후처리의 해상도 배율을 곱한다. (깊이 림의 폭과 같다)
+		const pixelScale = this.#postProcess !== null ? this.#postProcess.getResolutionScale() : 1;
+		const lightDirection = hairShadow.lightDirection !== null ? hairShadow.lightDirection : renderer.getLightSet().getLightEnvironment().getSunDirection();
+		const offset = readHairShadowShift(viewMatrix.getElements(), lightDirection, hairShadow.offset * pixelScale);
+		const viewport = webGL2RenderingContext.getParameter(webGL2RenderingContext.VIEWPORT);
+		const screenRect = renderer.getScreenRect();
+		const rectX = screenRect !== null ? viewport[0] + screenRect.x : viewport[0];
+		const rectY = screenRect !== null ? viewport[1] + viewport[3] - screenRect.y - screenRect.height : viewport[1];
+		const rectWidth = System.Math.max(1, screenRect !== null ? screenRect.width : viewport[2]);
+		const rectHeight = System.Math.max(1, screenRect !== null ? screenRect.height : viewport[3]);
+		if (path === FrontHairShadowPath.screenSpace) {
+			const casterList = this.#hairCasterList;
+			let casterCount = 0;
+			for (const item of this.readOpaqueItemList()) {
+				if (item.castsHairShadow) {
+					casterList[casterCount] = item;
+					casterCount += 1;
+				}
+			}
+			setListLength(casterList, casterCount);
+			const depthTarget = renderer.readHairShadowTarget();
+			depthTarget.resize(System.Math.max(1, System.Math.ceil(rectWidth * hairShadow.resolutionScale)), System.Math.max(1, System.Math.ceil(rectHeight * hairShadow.resolutionScale)));
+			const viewProjectionMatrix = projectionMatrix.clone();
+			viewProjectionMatrix.multiply(viewMatrix);
+			const isScissorEnabled = webGL2RenderingContext.isEnabled(webGL2RenderingContext.SCISSOR_TEST);
+			renderer.beginViewDepthPass(depthTarget, viewProjectionMatrix, renderOrigin);
+			this.drawCasterList(renderer, casterList);
+			renderer.endShadowPass();
+			if (isScissorEnabled) {
+				webGL2RenderingContext.enable(webGL2RenderingContext.SCISSOR_TEST);
+			}
+		}
+		this.#hairShadowFrame = {
+			path: path,
+			color: hairShadow.color.map((value) => 1 + (value - 1) * hairShadow.strength),
+			rect: [rectX, rectY, 1 / rectWidth, 1 / rectHeight],
+			offset: offset,
+			softness: hairShadow.softness * pixelScale,
+			clipShift: [2 * offset[0] / System.Math.max(1, viewport[2]), 2 * offset[1] / System.Math.max(1, viewport[3])],
+		};
+	}
+
+	//==============================================================================
+	// 앞머리 그림자 그리기. (불투명한 몸 뒤, prepareHairShadow 가 준비한 프레임만)
+	// - 화면 공간 길은 받는 것을 한 번 더 그려 덮는다. 메시 길은 받는 것의 보이는 화소에 스텐실의 맨 위 비트를 적고, 드리우는 것을 화면에서 밀어 그 화소에만 곱한 뒤, 남은 비트를 비운다.
+	//==============================================================================
+	/**
+	 * @param { object } renderer - ToonRenderer.
+	 * @private
+	 */
+	drawHairShadow(renderer) {
+		const frame = this.#hairShadowFrame;
+		if (frame === null) {
+			return;
+		}
+		this.#hairShadowFrame = null;
+		const drawParts = (kind, isDrawn) => {
+			renderer.beginHairShadowDraws({ kind: kind, color: frame.color, rect: frame.rect, offset: frame.offset, softness: frame.softness, clipShift: frame.clipShift });
+			for (const item of this.readOpaqueItemList()) {
+				if (isDrawn(item)) {
+					this.drawItem(renderer, item, item.options);
+				}
+			}
+			renderer.endHairShadowDraws();
+		};
+		const isReceiver = (item) => item.receivesHairShadow;
+		if (frame.path === FrontHairShadowPath.screenSpace) {
+			drawParts(HAIR_SHADOW_DRAW_COVER, isReceiver);
+		}
+		else {
+			const webGL2RenderingContext = renderer.getWebGL2RenderingContext();
+			drawParts(HAIR_SHADOW_DRAW_MARK, isReceiver);
+			drawParts(HAIR_SHADOW_DRAW_CAST, (item) => item.castsHairShadow);
+			const clearValue = webGL2RenderingContext.getParameter(webGL2RenderingContext.STENCIL_CLEAR_VALUE);
+			webGL2RenderingContext.stencilMask(HAIR_SHADOW_STENCIL_BIT);
+			webGL2RenderingContext.clearStencil(0);
+			webGL2RenderingContext.clear(webGL2RenderingContext.STENCIL_BUFFER_BIT);
+			webGL2RenderingContext.clearStencil(clearValue);
+			webGL2RenderingContext.stencilMask(255);
+		}
+		renderer.applyFrameState();
+	}
+
+	//==============================================================================
+	// 노멀과 깊이를 그릴 선의 판 주인. (화면 공간 바깥선, 없고 모서리 어둠이나 깊이 림이나 반사하는 것이 있는 화면 공간 반사를 켰으면 후처리의 미리 그리기, 모두 아니면 null)
 	//==============================================================================
 	/**
 	 * @returns { object | null } ScreenOutline 이나 null.
@@ -1116,7 +1402,7 @@ export class DrawQueue3D {
 			return this.#screenOutline;
 		}
 		const postProcess = this.#postProcess;
-		return postProcess !== null && postProcess.isAmbientOcclusionEnabled() ? postProcess.getAmbientOcclusionPrepass() : null;
+		return postProcess !== null && (postProcess.isAmbientOcclusionEnabled() || postProcess.isDepthRimEnabled() || this.isScreenReflectionDrawn()) ? postProcess.getAmbientOcclusionPrepass() : null;
 	}
 
 	//==============================================================================
@@ -1141,6 +1427,7 @@ export class DrawQueue3D {
 			return false;
 		}
 		renderer.setAmbientOcclusionTexture(texture, postProcess.getAmbientOcclusionDirectLightingStrength());
+		renderer.setAmbientOcclusionColor(postProcess.getAmbientOcclusionColor(), postProcess.isAmbientOcclusionMultiBounce());
 		return true;
 	}
 
@@ -1159,12 +1446,58 @@ export class DrawQueue3D {
 	}
 
 	//==============================================================================
+	// 줄 밖 드리우개 담기. (이 줄에 담지 않는 모형을 drawShadows, drawLocalShadows 의 판에 같이 드리운다, SkinnedModelRenderer.drawDepth 처럼 자기 셰이더로 깊이를 그리는 것)
+	// - 줄의 드리우개를 그린 뒤 그 판에 이어 그린다. 판마다(해의 장면 칸, 캐릭터 칸, 점광 아틀라스의 칸마다) 콜백을 한 번 부른다.
+	// - 바뀔 때만 그리는 판(ShadowUpdateMode.onChange)에서도 프레임마다 부른다. (줄은 콜백이 무엇을 그리는지 모르니 늘 움직이는 것으로 본다, 구워 둔 드리우개는 다시 그리지 않고 그 위에 덧그린다)
+	// - 콜백은 깊이 시험과 쓰기가 켜지고 섞기와 면 가리기가 꺼진 상태로 받는다. 부른 뒤 렌더러가 그림자 패스의 상태를 다시 건다.
+	//==============================================================================
+	/**
+	 * @param { Function } callback - (renderer, webGL2RenderingContext, lightViewProjectionElements) 를 받는다. (행렬은 그 칸의 빛 보기와 투영, 카메라 상대 렌더링이면 renderer.getRenderOrigin() 을 뺀 점을 받는 것)
+	 * @param { object } [options] - { castsShadow (기본 true, 해의 장면 칸과 점광 아틀라스에 드리움), castsCharacterShadow (기본 false, 캐릭터 그림자 칸에 드리움) }
+	 * @example <caption>툰 땅과 스킨 PBR 캐릭터가 같은 그림자 판에 드리우기</caption>
+	 * import { ToonRenderer, DrawQueue3D, DrawStage3D, MeshBuilder, createBoxGeometry, ShadowMap, SkinnedModel, SkinnedModelRenderer, Camera3D, Matrix4, Vector3 } from "./vanilla.js";
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const renderer = new ToonRenderer(webGL2RenderingContext);
+	 * const skinnedModelRenderer = new SkinnedModelRenderer(webGL2RenderingContext);
+	 * const skinnedModel = await SkinnedModel.loadFromUrl(webGL2RenderingContext, "examples/ancientmountain/assets/fox.glb", skinnedModelRenderer);
+	 * skinnedModel.update(0);
+	 * const groundBuilder = new MeshBuilder();
+	 * groundBuilder.addPart(createBoxGeometry(400, 2, 400), Matrix4.createTranslation(0, -1, 0), "#a0b0a0", { hasOutline: false });
+	 * const ground = renderer.createMesh(groundBuilder.readArrays());
+	 * const sunDirection = Vector3.create(-0.4, -1, -0.3);
+	 * const shadowMap = new ShadowMap(webGL2RenderingContext, 1024);
+	 * shadowMap.setCharacterShadowEnabled(true);
+	 * shadowMap.updateLightMatrix(Vector3.create(0, 0, 0), sunDirection, 200, 1, 800);
+	 * shadowMap.fitCharacterLightMatrix([{ center: [0, 40, 0], radius: 80 }], sunDirection);
+	 * renderer.setShadow(shadowMap, 0.8);
+	 * skinnedModelRenderer.setShadow(shadowMap, 0.8);
+	 * skinnedModelRenderer.setReceivesCharacterShadow(true);
+	 * const camera = new Camera3D();
+	 * camera.setPerspective(0.9, 1, 2000);
+	 * camera.lookAt(Vector3.create(0, 120, 260), Vector3.create(0, 40, 0), Vector3.create(0, 1, 0));
+	 * const modelMatrixElements = Matrix4.createIdentity().getElements();
+	 * const queue = new DrawQueue3D();
+	 * queue.addMesh(ground, Matrix4.createIdentity(), { receivesCharacterShadow: true });
+	 * queue.addShadowCaster((passRenderer, passContext, lightViewProjectionElements) => {
+	 * 	skinnedModelRenderer.drawDepth(skinnedModel, lightViewProjectionElements, modelMatrixElements);
+	 * }, { castsShadow: false, castsCharacterShadow: true });
+	 * queue.addPass(DrawStage3D.afterOpaque, () => {
+	 * 	skinnedModelRenderer.draw(skinnedModel, camera.getViewProjectionMatrix().getElements(), modelMatrixElements, 0, 120, 260);
+	 * });
+	 * queue.drawShadows(renderer, shadowMap);
+	 * queue.draw(renderer, camera);
+	 */
+	addShadowCaster(callback, options = EMPTY_OPTIONS) {
+		this.#outerCasterList.push({ castsShadow: options.castsShadow !== false, castsCharacterShadow: options.castsCharacterShadow === true, callback: callback });
+	}
+
+	//==============================================================================
 	// 모형 하나 담기. (null 이면 담지 않는다)
 	//==============================================================================
 	/**
 	 * @param { object | null } mesh - ToonRenderer.createMesh 의 결과.
 	 * @param { Matrix4 } modelMatrix - 모형 행렬. (draw 때까지 고치지 않는다)
-	 * @param { object } [options] - ToonRenderer.drawMesh 의 꼴과 castsShadow (기본 true), group, isDepthPrepassed, lineId, hasScreenOutline (기본 true), hasCreaseLine (기본 true), isDrawnAfterPostProcess (기본 false, 후처리 뒤 그리기 자리로 보낸다).
+	 * @param { object } [options] - ToonRenderer.drawMesh 의 꼴(material 은 ToonMaterial, LitMaterial, UnlitMaterial)과 castsShadow (기본 true), castsCharacterShadow (기본 false, 캐릭터 그림자 칸에도 드리움), group, isDepthPrepassed, lineId, hasScreenOutline (기본 true), hasCreaseLine (기본 true), depthRimStrength (기본 1, 0 ~ 1, 깊이 림의 세기, PostProcessStack.setDepthRim), screenReflection (0 ~ 1, 화면 공간 반사를 섞는 몫, 주지 않으면 LitMaterial 은 금속과 거칠기로 정하고 그 밖은 0, PostProcessStack.setScreenReflection), isHairShadowCaster (기본 false, 앞머리 그림자를 드리운다), receivesHairShadow (기본 false, 앞머리 그림자를 받는다, setHairShadow), isDrawnAfterPostProcess (기본 false, 후처리 뒤 그리기 자리로 보낸다).
 	 */
 	addMesh(mesh, modelMatrix, options = EMPTY_OPTIONS) {
 		if (mesh === null || mesh === undefined) {
@@ -1183,6 +1516,91 @@ export class DrawQueue3D {
 			depthPosition.x += worldOffset[0];
 			depthPosition.y += worldOffset[1];
 			depthPosition.z += worldOffset[2];
+		}
+	}
+
+	//==============================================================================
+	// 스킨 모형 하나 담기. (드로어블마다 재질 하나, 뼈대와 모프는 모형의 지금 자세, 유니티 SkinnedMeshRenderer 처럼 다른 모형과 같은 빛, 그림자, 선, 후처리를 받는다)
+	// - 드로어블마다 담은 것 하나다. (addMesh 를 드로어블마다 부른 것과 같다) 그래서 드로어블마다 정렬하고 거르고, 재질이 비치는 드로어블은 비치는 것으로 그린다.
+	// - 재질: 꼴의 material 을 주면 그것(LitMaterial, SkinMaterial, UnlitMaterial, ToonMaterial), 주지 않으면 드로어블의 재질(모형 파일의 LitMaterial, SkinnedModel.setMaterial 과 getMaterial 로 바꾼 것)이다.
+	//   머리카락 부위의 SkinMaterial 은 옅은 가장자리를 섞는 것을 하나 더 담는다. (SkinMaterial.getFringeMaterial)
+	//   툰으로 그리려면 ToonMaterial 을 준다. (조각이 없는 것도 된다) 툰의 텍스처는 꼴의 baseColorTexture 같은 칸에 렌더러의 createTexture 로 지은 것을 준다.
+	// - 꼴(options)은 모형 전체에 건다. 드로어블마다 다르게 할 것은 drawableOptionsList 에 { drawable, options } 로 준다. options 가 준 칸만 모형 전체의 꼴을 덮는다.
+	//   drawable 은 드로어블 번호나 이름이다. 이름은 재질 이름(materialName)이나 메시 노드의 이름이고 같은 이름이 여럿이면 모두에 걸린다. 한 드로어블에 여럿이 맞으면 목록의 뒤 것이다.
+	// - 선 번호(lineId)를 주지 않으면 드로어블이 모두 첫 드로어블의 담은 차례 번호를 같이 쓴다. (모형 하나가 물체 하나라 드로어블 사이에 번호로 생기는 선이 없다, 드로어블마다의 꼴로 lineId 를 주면 갈린다)
+	// - 화면 밖 거르기와 점광 고르기는 드로어블마다 지금 자세의 경계 구로, 프로브는 모형 전체의 경계 구 가운데(꼴의 probeAnchor 를 주면 그 자리)로 한다.
+	// - 담는 것은 행렬과 관절 행렬의 참조다. SkinnedModel.update 나 applyPose 로 자세를 셈한 뒤 담고, draw 때까지 자세를 바꾸지 않는다. 꼴 객체는 담을 때 베껴 둔다.
+	//==============================================================================
+	/**
+	 * @param { SkinnedModel } skinnedModel - 담을 모형.
+	 * @param { Matrix4 } modelMatrix - 모형 행렬. (draw 때까지 고치지 않는다)
+	 * @param { object } [options] - 모형 전체에 거는 addMesh 의 꼴. (jointMatrices 와 morphWeights 는 모형의 것이라 읽지 않는다)
+	 * @param { Array<{ drawable: (number | string), options: object }> } [drawableOptionsList] - 드로어블마다의 꼴. (기본 없음)
+	 * @example <caption>스킨 모형을 툰 땅과 같은 빛과 그림자와 바깥선으로 그리기</caption>
+	 * import { ToonRenderer, DrawQueue3D, ScreenOutline, MeshBuilder, createBoxGeometry, ShadowMap, SkinnedModel, ToonMaterial, Camera3D, Matrix4, Vector3 } from "./vanilla.js";
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const renderer = new ToonRenderer(webGL2RenderingContext);
+	 * const skinnedModel = await SkinnedModel.loadFromUrl(webGL2RenderingContext, "examples/ancientmountain/assets/fox.glb");
+	 * const secondModel = skinnedModel.createInstance();
+	 * const groundBuilder = new MeshBuilder();
+	 * groundBuilder.addPart(createBoxGeometry(400, 2, 400), Matrix4.createTranslation(0, -1, 0), "#a0b0a0", { hasOutline: false });
+	 * const ground = renderer.createMesh(groundBuilder.readArrays());
+	 * const shadowMap = new ShadowMap(webGL2RenderingContext, 1024);
+	 * shadowMap.updateLightMatrix(Vector3.create(0, 0, 0), Vector3.create(-0.4, -1, -0.3), 200, 1, 800);
+	 * renderer.setShadow(shadowMap, 0.8);
+	 * const camera = new Camera3D();
+	 * camera.setPerspective(0.9, 1, 2000);
+	 * camera.lookAt(Vector3.create(0, 120, 260), Vector3.create(0, 40, 0), Vector3.create(0, 1, 0));
+	 * const toonMaterial = new ToonMaterial({ name: "fur" });
+	 * const queue = new DrawQueue3D();
+	 * queue.setScreenOutline(new ScreenOutline(webGL2RenderingContext));
+	 * for (let frameIndex = 0; frameIndex < 3; ++frameIndex) {
+	 * 	skinnedModel.update(1 / 60);
+	 * 	secondModel.update(1 / 60);
+	 * 	queue.clear();
+	 * 	queue.addMesh(ground, Matrix4.createIdentity());
+	 * 	queue.addSkinnedModel(skinnedModel, Matrix4.createTranslation(-50, 0, 0));
+	 * 	queue.addSkinnedModel(secondModel, Matrix4.createTranslation(50, 0, 0), { tintColor: [1, 0.8, 0.7, 1] }, [{ drawable: 0, options: { material: toonMaterial } }]);
+	 * 	queue.drawShadows(renderer, shadowMap);
+	 * 	queue.draw(renderer, camera);
+	 * }
+	 * if (queue.getItemCount() !== 3) {
+	 * 	throw new Error("unexpected item count " + queue.getItemCount());
+	 * }
+	 */
+	addSkinnedModel(skinnedModel, modelMatrix, options = EMPTY_OPTIONS, drawableOptionsList = EMPTY_DRAWABLE_OPTIONS_LIST) {
+		const drawableList = skinnedModel.getDrawableList();
+		const skinList = skinnedModel.getSkinList();
+		const nodeList = skinnedModel.getNodeList();
+		const sharedLineId = this.#itemCount % SCREEN_OUTLINE_MAXIMUM_LINE_ID + 1;
+		const optionsPool = this.#skinnedOptionsPool;
+		for (let drawableIndex = 0; drawableIndex < drawableList.length; ++drawableIndex) {
+			const drawable = drawableList[drawableIndex];
+			const itemIndex = this.#itemCount;
+			let itemOptions = optionsPool[itemIndex];
+			if (itemOptions === undefined) {
+				itemOptions = {};
+				optionsPool[itemIndex] = itemOptions;
+			}
+			writeSkinnedDrawOptions(itemOptions, options, findDrawableOptions(drawableOptionsList, nodeList, drawable, drawableIndex), drawable, skinList[drawable.skinIndex].jointMatrixArray);
+			if (typeof itemOptions.lineId !== "number") {
+				itemOptions.lineId = sharedLineId;
+			}
+			this.addMesh(drawable.mesh, modelMatrix, itemOptions);
+			// 같은 드로어블을 섞는 패스에 한 번 더 그리는 재질. (SkinMaterial 의 머리카락, 컷아웃이 버린 옅은 가장자리)
+			const blendedMaterial = itemOptions.material !== undefined && itemOptions.material !== null ? itemOptions.material.readBlendedPassMaterial() : null;
+			if (blendedMaterial !== null) {
+				let blendedOptions = optionsPool[itemIndex + 1];
+				if (blendedOptions === undefined) {
+					blendedOptions = {};
+					optionsPool[itemIndex + 1] = blendedOptions;
+				}
+				for (const name in blendedOptions) {
+					delete blendedOptions[name];
+				}
+				System.Object.assign(blendedOptions, itemOptions, { material: blendedMaterial, castsShadow: false, castsCharacterShadow: false });
+				this.addMesh(drawable.mesh, modelMatrix, blendedOptions);
+			}
 		}
 	}
 
@@ -1344,6 +1762,7 @@ export class DrawQueue3D {
 
 	//==============================================================================
 	// 그림자 깊이 그리기. (재질의 ShadowCaster 패스로 드리우는 불투명한 것만, 앞의 프레임버퍼와 뷰포트는 되돌린다)
+	// - 판에 캐릭터 칸이 있으면 castsCharacterShadow 를 켠 것을 그 칸에도 그린다. (칸마다 바뀐 것을 따로 견준다)
 	//==============================================================================
 	/**
 	 * @param { object } renderer - ToonRenderer.
@@ -1368,7 +1787,14 @@ export class DrawQueue3D {
 		writeSplitValues(lightKey, 18, isCameraRelative ? shadowMap.getLightBasis().translation : ZERO_RENDER_ORIGIN);
 		renderer.beginTrustedOptions();
 		try {
-			this.drawShadowCasters(renderer, shadowMap.getShadowCache(), lightKey, shadowMap, null);
+			this.drawShadowCasters(renderer, shadowMap.getShadowCache(), lightKey, shadowMap, null, false);
+			if (shadowMap.getCharacterResolution() > 0) {
+				lightKey.set(shadowMap.getCharacterLightViewProjectionMatrix().getElements());
+				lightKey[16] = shadowMap.getCharacterResolution();
+				lightKey[17] = isCameraRelative ? 1 : 0;
+				writeSplitValues(lightKey, 18, isCameraRelative ? shadowMap.getCharacterLightBasis().translation : ZERO_RENDER_ORIGIN);
+				this.drawShadowCasters(renderer, shadowMap.getCharacterShadowCache(), lightKey, shadowMap, null, true);
+			}
 		}
 		finally {
 			renderer.endTrustedOptions();
@@ -1430,7 +1856,7 @@ export class DrawQueue3D {
 		FrameProfiler.beginGpuScopeOn(webGL2RenderingContext, "localShadowMap");
 		renderer.beginTrustedOptions();
 		try {
-			this.drawShadowCasters(renderer, shadowAtlas.getShadowCache(), lightKey, null, shadowAtlas);
+			this.drawShadowCasters(renderer, shadowAtlas.getShadowCache(), lightKey, null, shadowAtlas, false);
 		}
 		finally {
 			renderer.endTrustedOptions();
@@ -1455,16 +1881,17 @@ export class DrawQueue3D {
 	 * @param { Float32Array } lightKey - 빛 행렬과 판의 꼴. (다르면 다시 굽는다)
 	 * @param { object | null } shadowMap - 해 그림자의 ShadowMap. (아니면 null)
 	 * @param { object | null } shadowAtlas - 점광과 스포트라이트 그림자의 ShadowAtlas. (아니면 null, 칸마다 그린다)
+	 * @param { boolean } isCharacter - 해 그림자 판의 캐릭터 칸이면 true. (castsCharacterShadow 를 켠 것만 그린다)
 	 * @private
 	 */
-	drawShadowCasters(renderer, shadowCache, lightKey, shadowMap, shadowAtlas) {
+	drawShadowCasters(renderer, shadowCache, lightKey, shadowMap, shadowAtlas, isCharacter) {
 		this.resolveItems(renderer);
 		const casterList = this.#casterList;
 		const opaqueItemList = this.readOpaqueItemList();
 		let casterCount = 0;
 		for (let index = 0; index < opaqueItemList.length; ++index) {
 			const item = opaqueItemList[index];
-			if (item.castsShadow) {
+			if (isCharacter ? item.castsCharacterShadow : item.castsShadow) {
 				casterList[casterCount] = item;
 				casterCount += 1;
 			}
@@ -1475,7 +1902,7 @@ export class DrawQueue3D {
 			shadowCache.casterRecords.length = 0;
 			shadowCache.lightKey = null;
 			shadowCache.hasCache = false;
-			this.drawShadowPass(renderer, shadowCache, "live", casterList, shadowMap, shadowAtlas);
+			this.drawShadowPass(renderer, shadowCache, "live", casterList, shadowMap, shadowAtlas, isCharacter);
 			return;
 		}
 		if (updateMode === ShadowUpdateMode.interval) {
@@ -1484,7 +1911,7 @@ export class DrawQueue3D {
 			if (isDue) {
 				shadowCache.isUpdateRequested = false;
 				shadowCache.hasCache = false;
-				this.drawShadowPass(renderer, shadowCache, "live", casterList, shadowMap, shadowAtlas);
+				this.drawShadowPass(renderer, shadowCache, "live", casterList, shadowMap, shadowAtlas, isCharacter);
 			}
 			return;
 		}
@@ -1511,11 +1938,11 @@ export class DrawQueue3D {
 		let casterIndex = 0;
 		for (let index = 0; index < this.#itemCount; ++index) {
 			const item = itemList[index];
-			if (item.isTransparent || item.isAfterPostProcess || !item.castsShadow) {
+			if (item.isTransparent || item.isAfterPostProcess || !(isCharacter ? item.castsCharacterShadow : item.castsShadow)) {
 				continue;
 			}
 			if (casterIndex >= recordList.length) {
-				recordList.push({ mesh: null, material: undefined, instanceBuffer: null, generation: -1, alphaTestBlock: null, alphaTestTexture: null, values: new System.Float32Array(0), stableFrameCount: 0, isStatic: false, drawItem: null, changeSerial: -1 });
+				recordList.push({ mesh: null, material: undefined, cullMode: null, instanceBuffer: null, generation: -1, alphaTestBlock: null, alphaTestTexture: null, dissolveTexture: null, values: new System.Float32Array(0), stableFrameCount: 0, isStatic: false, drawItem: null, changeSerial: -1 });
 			}
 			const record = recordList[casterIndex];
 			casterIndex += 1;
@@ -1556,22 +1983,22 @@ export class DrawQueue3D {
 		if (isLightChanged) {
 			// 빛이 바뀐 프레임은 전부를 판에 바로 그린다. (빛이 매 프레임 움직여도 굽고 옮기는 몫이 더 들지 않게, 구운 판은 빛이 멈춘 다음 프레임에 굽는다)
 			shadowCache.hasCache = false;
-			this.drawShadowPass(renderer, shadowCache, "live", casterList, shadowMap, shadowAtlas);
+			this.drawShadowPass(renderer, shadowCache, "live", casterList, shadowMap, shadowAtlas, isCharacter);
 			return;
 		}
 		if (isCacheStale || (!shadowCache.hasCache && staticList.length > 0)) {
 			shadowCache.hasCache = staticList.length > 0;
 			if (shadowCache.hasCache) {
-				this.drawShadowPass(renderer, shadowCache, "cache", staticList, shadowMap, shadowAtlas);
+				this.drawShadowPass(renderer, shadowCache, "cache", staticList, shadowMap, shadowAtlas, isCharacter);
 			}
 			shadowCache.isDepthCurrent = false;
 		}
-		if (dynamicList.length > 0) {
-			this.drawShadowPass(renderer, shadowCache, shadowCache.hasCache ? "copy" : "live", dynamicList, shadowMap, shadowAtlas);
+		if (dynamicList.length > 0 || this.#outerCasterList.some((caster) => isCharacter ? caster.castsCharacterShadow : caster.castsShadow)) {
+			this.drawShadowPass(renderer, shadowCache, shadowCache.hasCache ? "copy" : "live", dynamicList, shadowMap, shadowAtlas, isCharacter);
 			return;
 		}
 		if (!shadowCache.isDepthCurrent) {
-			this.drawShadowPass(renderer, shadowCache, shadowCache.hasCache ? "copy" : "live", dynamicList, shadowMap, shadowAtlas);
+			this.drawShadowPass(renderer, shadowCache, shadowCache.hasCache ? "copy" : "live", dynamicList, shadowMap, shadowAtlas, isCharacter);
 			shadowCache.isDepthCurrent = true;
 		}
 	}
@@ -1586,9 +2013,10 @@ export class DrawQueue3D {
 	 * @param { Array<object> } itemList - 그릴 드리우개.
 	 * @param { object | null } shadowMap - 해 그림자의 ShadowMap.
 	 * @param { object | null } shadowAtlas - 점광과 스포트라이트 그림자의 ShadowAtlas.
+	 * @param { boolean } isCharacter - 해 그림자 판의 캐릭터 칸이면 true.
 	 * @private
 	 */
-	drawShadowPass(renderer, shadowCache, renderTarget, itemList, shadowMap, shadowAtlas) {
+	drawShadowPass(renderer, shadowCache, renderTarget, itemList, shadowMap, shadowAtlas, isCharacter) {
 		shadowCache.renderTarget = renderTarget;
 		if (shadowAtlas !== null) {
 			renderer.beginShadowAtlasPass(shadowAtlas);
@@ -1596,17 +2024,56 @@ export class DrawQueue3D {
 			for (let tileIndex = 0; tileIndex < tileCount; ++tileIndex) {
 				renderer.setShadowAtlasTile(shadowAtlas, tileIndex);
 				this.drawCasterList(renderer, itemList);
+				this.drawOuterCasters(renderer, renderTarget, isCharacter);
 			}
 		}
 		else {
-			renderer.beginShadowPass(shadowMap);
+			if (isCharacter) {
+				renderer.beginCharacterShadowPass(shadowMap);
+			}
+			else {
+				renderer.beginShadowPass(shadowMap);
+			}
 			this.drawCasterList(renderer, itemList);
+			this.drawOuterCasters(renderer, renderTarget, isCharacter);
 		}
 		renderer.endShadowPass();
 	}
 
 	//==============================================================================
-	// 드리우개가 앞의 프레임과 다른지. (바뀐 것이 없는 DrawItem3D 는 견주지 않는다, 뼈대 행렬이 있으면 견준다)
+	// 줄 밖 드리우개 그리기. (지금 묶은 판의 칸에, 움직이지 않는 것만 굽는 판에는 그리지 않는다)
+	//==============================================================================
+	/**
+	 * @param { object } renderer - ToonRenderer. (그림자 패스 중)
+	 * @param { string } renderTarget - "live", "cache", "copy".
+	 * @param { boolean } isCharacter - 해 그림자 판의 캐릭터 칸이면 true.
+	 * @private
+	 */
+	drawOuterCasters(renderer, renderTarget, isCharacter) {
+		if (this.#outerCasterList.length === 0 || renderTarget === "cache") {
+			return;
+		}
+		const webGL2RenderingContext = renderer.getWebGL2RenderingContext();
+		renderer.pauseTrustedOptions(true);
+		try {
+			webGL2RenderingContext.disable(webGL2RenderingContext.CULL_FACE);
+			for (const caster of this.#outerCasterList) {
+				if (isCharacter ? caster.castsCharacterShadow : caster.castsShadow) {
+					caster.callback(renderer, webGL2RenderingContext, renderer.getPassViewProjectionElements());
+				}
+			}
+		}
+		finally {
+			renderer.pauseTrustedOptions(false);
+			webGL2RenderingContext.enable(webGL2RenderingContext.DEPTH_TEST);
+			webGL2RenderingContext.depthMask(true);
+			renderer.applyShadowPassState();
+			renderer.forgetAllUniformValues();
+		}
+	}
+
+	//==============================================================================
+	// 드리우개가 앞의 프레임과 다른지. (바뀐 것이 없는 DrawItem3D 는 견주지 않는다, 뼈대 행렬이 있거나 재질의 면 버리기가 바뀌었으면 견준다)
 	//==============================================================================
 	/**
 	 * @param { object } record - 드리우개 기록.
@@ -1616,7 +2083,7 @@ export class DrawQueue3D {
 	 */
 	isCasterChanged(record, item) {
 		const drawItem = item.drawItem;
-		if (drawItem !== null && record.drawItem === drawItem && record.changeSerial === drawItem.getChangeSerial() && item.state[DRAW_STATE_JOINT_MATRICES] === null) {
+		if (drawItem !== null && record.drawItem === drawItem && record.changeSerial === drawItem.getChangeSerial() && item.state[DRAW_STATE_JOINT_MATRICES] === null && record.alphaTestBlock === item.alphaTestBlock && record.cullMode === item.state[DRAW_STATE_CULL_MODE]) {
 			return false;
 		}
 		const isChanged = writeCasterRecord(record, item);
@@ -1645,6 +2112,7 @@ export class DrawQueue3D {
 				const renderOrigin = [eyePosition.x, eyePosition.y, eyePosition.z];
 				const relativeViewMatrix = camera.getRelativeViewMatrix();
 				const projectionMatrix = camera.getProjectionMatrix();
+				this.prepareHairShadow(renderer, relativeViewMatrix, projectionMatrix, renderOrigin);
 				this.drawLineIds(renderer, relativeViewMatrix, projectionMatrix, renderOrigin);
 				isAmbientOcclusionApplied = this.drawAmbientOcclusion(renderer, relativeViewMatrix, projectionMatrix, renderOrigin);
 				renderer.beginFrameWithCamera(camera);
@@ -1656,6 +2124,7 @@ export class DrawQueue3D {
 				renderer.endFrame();
 				return;
 			}
+			this.prepareHairShadow(renderer, camera.getViewMatrix(), camera.getProjectionMatrix());
 			this.drawLineIds(renderer, camera.getViewMatrix(), camera.getProjectionMatrix());
 			isAmbientOcclusionApplied = this.drawAmbientOcclusion(renderer, camera.getViewMatrix(), camera.getProjectionMatrix());
 			renderer.beginFrameWithCamera(camera);
@@ -1693,6 +2162,7 @@ export class DrawQueue3D {
 				const relativeView = readRelativeView(viewMatrix);
 				const renderOrigin = relativeView.origin;
 				const relativeViewMatrix = relativeView.viewMatrix;
+				this.prepareHairShadow(renderer, relativeViewMatrix, projectionMatrix, renderOrigin);
 				this.drawLineIds(renderer, relativeViewMatrix, projectionMatrix, renderOrigin);
 				isAmbientOcclusionApplied = this.drawAmbientOcclusion(renderer, relativeViewMatrix, projectionMatrix, renderOrigin);
 				renderer.beginFrameWithMatrices(viewMatrix, projectionMatrix);
@@ -1704,6 +2174,7 @@ export class DrawQueue3D {
 				renderer.endFrame();
 				return;
 			}
+			this.prepareHairShadow(renderer, viewMatrix, projectionMatrix);
 			this.drawLineIds(renderer, viewMatrix, projectionMatrix);
 			isAmbientOcclusionApplied = this.drawAmbientOcclusion(renderer, viewMatrix, projectionMatrix);
 			renderer.beginFrameWithMatrices(viewMatrix, projectionMatrix);
@@ -1720,6 +2191,53 @@ export class DrawQueue3D {
 			}
 			renderer.endTrustedOptions();
 			FrameProfiler.endGpuScopeOn(webGL2RenderingContext);
+		}
+	}
+
+	//==============================================================================
+	// 프로브가 찍는 보기로 담은 것 그리기. (ReflectionProbeGroup.update 와 LightProbeGroup.update 의 콜백 안에서 부른다)
+	// - 렌더러가 이미 연 프레임에 그린다. (beginFrame 과 endFrame 을 부르지 않는다) 화면 공간 바깥선, 모서리 어둠, 후처리와 후처리 뒤 그리기는 화면의 것이라 하지 않는다.
+	// - 단계 콜백(addPass)은 부른다. 막힌 프로브를 가리는 뒷면 패스에서는 콜백과 비치는 것과 하늘을 건너뛴다.
+	//==============================================================================
+	/**
+	 * @param { object } renderer - 콜백이 받은 ToonRenderer.
+	 * @param { ProbeCaptureView } view - 콜백이 받은 보기.
+	 * @example <caption>배경만 담은 줄로 반사 프로브 찍기</caption>
+	 * import { ToonRenderer, DrawQueue3D, ReflectionProbeGroup, MeshBuilder, createBoxGeometry, Matrix4 } from "./vanilla.js";
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const renderer = new ToonRenderer(webGL2RenderingContext);
+	 * const builder = new MeshBuilder();
+	 * builder.addPart(createBoxGeometry(1, 1, 1), Matrix4.createIdentity(), "#c0a080", { hasOutline: false });
+	 * const mesh = renderer.createMesh(builder.readArrays());
+	 * const staticQueue = new DrawQueue3D();
+	 * staticQueue.addMesh(mesh, Matrix4.createTranslation(0, 0, -3), {});
+	 * const probeGroup = new ReflectionProbeGroup(webGL2RenderingContext, { resolution: 16 });
+	 * probeGroup.addProbe({ position: [0, 0, 0], minimum: [-4, -4, -4], maximum: [4, 4, 4] });
+	 * if (!probeGroup.update(renderer, (captureRenderer, view) => staticQueue.drawProbeView(captureRenderer, view))) {
+	 * 	throw new Error("the probe should be captured");
+	 * }
+	 */
+	drawProbeView(renderer, view) {
+		applyEngineFrameTime(renderer);
+		const elements = view.viewMatrix.getElements();
+		const eyePosition = view.position;
+		const screenOutline = this.#screenOutline;
+		this.#screenOutline = null;
+		this.releaseDepthRim();
+		this.releaseScreenReflection();
+		this.#subsurfaceProjectionMatrix = null;
+		this.#hairShadowFrame = null;
+		this.#isPassSkipped = view.isBackface;
+		renderer.beginTrustedOptions();
+		try {
+			this.drawStages(renderer, (position) => {
+				return -(elements[2] * (position.x - eyePosition[0]) + elements[6] * (position.y - eyePosition[1]) + elements[10] * (position.z - eyePosition[2]));
+			});
+		}
+		finally {
+			renderer.endTrustedOptions();
+			this.#isPassSkipped = false;
+			this.#screenOutline = screenOutline;
 		}
 	}
 
@@ -1875,14 +2393,7 @@ export class DrawQueue3D {
 		webGL2RenderingContext.depthMask(false);
 		for (const entry of entryList) {
 			if (entry.isDepthPrepassed) {
-				webGL2RenderingContext.colorMask(false, false, false, false);
-				webGL2RenderingContext.depthMask(true);
-				for (let index = 0; index < entry.itemCount; ++index) {
-					const item = entry.itemList[index];
-					this.drawItem(renderer, item, item.options);
-				}
-				webGL2RenderingContext.colorMask(true, true, true, true);
-				webGL2RenderingContext.depthMask(false);
+				this.drawDepthPrepass(renderer, entry);
 			}
 			for (let index = 0; index < entry.itemCount; ++index) {
 				const item = entry.itemList[index];
@@ -1895,6 +2406,331 @@ export class DrawQueue3D {
 	}
 
 	//==============================================================================
+	// 선의 판을 그리는 영역으로 뷰포트 맞추기. (화면 사각형이 있으면 그 사각형, 없으면 그대로)
+	//==============================================================================
+	/**
+	 * @param { object } renderer - ToonRenderer.
+	 * @returns { Int32Array } 부르기 전의 뷰포트. (부르는 쪽이 되돌린다)
+	 * @private
+	 */
+	applyLineViewport(renderer) {
+		const webGL2RenderingContext = renderer.getWebGL2RenderingContext();
+		const screenRect = renderer.getScreenRect();
+		const viewport = webGL2RenderingContext.getParameter(webGL2RenderingContext.VIEWPORT);
+		if (screenRect !== null) {
+			const left = System.Math.floor(screenRect.x);
+			const bottom = System.Math.floor(viewport[3] - screenRect.y - screenRect.height);
+			webGL2RenderingContext.viewport(viewport[0] + left, viewport[1] + bottom, System.Math.max(1, System.Math.round(screenRect.width)), System.Math.max(1, System.Math.round(screenRect.height)));
+		}
+		return viewport;
+	}
+
+	//==============================================================================
+	// 깊이 림 그리기 준비. (선의 판의 보기와 투영을 적고, LOD 교차 페이드 값을 모은다, 꺼졌으면 적지 않는다)
+	//==============================================================================
+	/**
+	 * @param { Matrix4 } viewMatrix - 선의 판을 그리는 보기 행렬.
+	 * @param { Matrix4 } projectionMatrix - 투영 행렬.
+	 * @returns { boolean } 깊이 림을 그릴 프레임이면 true. (그리기마다 applyDepthRimStrength 를 부른다)
+	 * @private
+	 */
+	prepareDepthRim(viewMatrix, projectionMatrix) {
+		this.releaseDepthRim();
+		const postProcess = this.#postProcess;
+		if (postProcess === null || !postProcess.isDepthRimEnabled()) {
+			return false;
+		}
+		this.#depthRimViewMatrix = viewMatrix;
+		this.#depthRimProjectionMatrix = projectionMatrix;
+		this.collectLodFades();
+		return true;
+	}
+
+	//==============================================================================
+	// 담은 것의 LOD 교차 페이드 값 모으기. (readLodFadeShare 가 짝이 있는지 본다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	collectLodFades() {
+		this.#lodFadeSet.clear();
+		for (let index = 0; index < this.#itemCount; ++index) {
+			const lodFade = this.#itemList[index].state[DRAW_STATE_LOD_FADE];
+			if (lodFade < 1) {
+				this.#lodFadeSet.add(lodFade);
+			}
+		}
+	}
+
+	//==============================================================================
+	// LOD 교차 페이드로 보이는 몫 읽기. (선의 판은 디더를 하지 않는다)
+	// - 혼자 나타나거나 사라지는 것은 보이는 몫이다. 두 단계가 서로 바뀌는 것(부호만 다른 짝이 있는 것)은 둘을 합쳐 다 덮으니 1 이다.
+	//==============================================================================
+	/**
+	 * @param { object } item - 담은 것.
+	 * @returns { number } 0 ~ 1.
+	 * @private
+	 */
+	readLodFadeShare(item) {
+		const lodFade = item.state[DRAW_STATE_LOD_FADE];
+		if (lodFade < 1 && !this.#lodFadeSet.has(-lodFade)) {
+			return lodFade >= 0 ? lodFade : 1 + lodFade;
+		}
+		return 1;
+	}
+
+	//==============================================================================
+	// 그리기 하나가 쓰는 선 번호마다 부르기. (인스턴스마다 번호가 있으면 그 번호마다, 없는 것은 그리기의 번호로 한 번)
+	//==============================================================================
+	/**
+	 * @param { object } item - 담은 것.
+	 * @param { number } lineId - 이 그리기의 선 번호.
+	 * @param { Function } callback - (선 번호) => void
+	 * @private
+	 */
+	visitLineIds(item, lineId, callback) {
+		if (item.instances === null) {
+			callback(lineId);
+			return;
+		}
+		let isLineIdUsed = false;
+		for (const instance of item.instances) {
+			if (typeof instance.lineId === "number") {
+				callback(instance.lineId);
+			}
+			else if (!isLineIdUsed) {
+				isLineIdUsed = true;
+				callback(lineId);
+			}
+		}
+	}
+
+	//==============================================================================
+	// 그리기 하나의 깊이 림 세기를 선 번호에 걸기. (꼴의 depthRimStrength, 1 이면 걸지 않는다, 앞의 세기를 적어 그린 뒤 되돌린다)
+	// - 인스턴스마다 번호가 있으면 그 번호마다 건다. 인스턴스 버퍼의 instanceLineId 칸은 GPU 에 있어 읽지 못한다. (PostProcessStack.setDepthRimLineStrength 로 준다)
+	// - LOD 교차 페이드로 혼자 나타나거나 사라지는 것은 보이는 몫을 곱한다. (선의 판은 디더를 하지 않는다) 두 단계가 서로 바뀌는 것(부호만 다른 짝이 있는 것)은 둘을 합쳐 다 덮으니 그대로다.
+	//==============================================================================
+	/**
+	 * @param { object } item - 담은 것.
+	 * @param { number } lineId - 이 그리기의 선 번호.
+	 * @private
+	 */
+	applyDepthRimStrength(item, lineId) {
+		const depthRimStrength = item.options.depthRimStrength;
+		const strength = (typeof depthRimStrength === "number" ? depthRimStrength : 1) * this.readLodFadeShare(item);
+		if (strength === 1) {
+			return;
+		}
+		const postProcess = this.#postProcess;
+		const lineStrengths = this.#depthRimLineStrengths;
+		this.visitLineIds(item, lineId, (id) => {
+			lineStrengths.push(id, postProcess.getDepthRimLineStrength(id));
+			postProcess.setDepthRimLineStrength(id, strength);
+		});
+	}
+
+	//==============================================================================
+	// 깊이 림 그리기. (불투명한 것과 하늘 뒤, 바깥선 앞, drawLineIds 가 준비한 프레임만, 프로브가 찍는 보기에서는 하지 않는다)
+	//==============================================================================
+	/**
+	 * @param { object } renderer - ToonRenderer.
+	 * @private
+	 */
+	drawDepthRim(renderer) {
+		if (this.#depthRimViewMatrix === null) {
+			return;
+		}
+		const viewport = this.applyLineViewport(renderer);
+		this.#postProcess.drawDepthRim(this.readLineSource().getLineTarget(), this.#depthRimViewMatrix, this.#depthRimProjectionMatrix, renderer.getLightSet().getLightEnvironment().getSunDirection());
+		renderer.getWebGL2RenderingContext().viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+		this.releaseDepthRim();
+		renderer.applyFrameState();
+	}
+
+	//==============================================================================
+	// 깊이 림 준비 풀기. (선 번호에 건 세기를 되돌리고 적어 둔 행렬을 놓는다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	releaseDepthRim() {
+		const postProcess = this.#postProcess;
+		const lineStrengths = this.#depthRimLineStrengths;
+		for (let index = lineStrengths.length - 2; index >= 0 && postProcess !== null; index -= 2) {
+			postProcess.setDepthRimLineStrength(lineStrengths[index], lineStrengths[index + 1]);
+		}
+		lineStrengths.length = 0;
+		this.#depthRimViewMatrix = null;
+		this.#depthRimProjectionMatrix = null;
+	}
+
+	//==============================================================================
+	// 표면 아래 흐림 그리기. (불투명한 몸 뒤, 앞머리 그림자와 하늘 앞, 후처리가 켰고 담은 것에 흐림을 받는 재질이 있을 때만, 프로브가 찍는 보기에서는 하지 않는다)
+	// - 피부를 셰이더의 subsurface 패스로 한 번 더 그려 확산 조도를 받고, 후처리가 흐려 씬에 더한다. (SubsurfaceScatteringPass)
+	//==============================================================================
+	/**
+	 * @param { object } renderer - ToonRenderer.
+	 * @param { Array<object> } opaqueItemList - 정렬한 불투명한 것.
+	 * @private
+	 */
+	drawSubsurfaceScattering(renderer, opaqueItemList) {
+		const projectionMatrix = this.#subsurfaceProjectionMatrix;
+		this.#subsurfaceProjectionMatrix = null;
+		const postProcess = this.#postProcess;
+		if (projectionMatrix === null || !this.#isSubsurfaceFound || postProcess === null || !postProcess.beginSubsurfaceScattering(projectionMatrix)) {
+			return;
+		}
+		renderer.applyFrameState();
+		renderer.setMeshBodyPass(ShaderPass.subsurface);
+		try {
+			for (const item of opaqueItemList) {
+				if (item.isSubsurfaceScattered) {
+					this.drawItem(renderer, item, item.options);
+				}
+			}
+		}
+		finally {
+			renderer.setMeshBodyPass(ShaderPass.forward);
+			const screenRect = renderer.getScreenRect();
+			postProcess.endSubsurfaceScattering(projectionMatrix, screenRect !== null ? screenRect.height : null);
+			renderer.applyFrameState();
+		}
+	}
+
+	//==============================================================================
+	// 화면 공간 반사를 그릴 줄인지. (후처리가 켰고, 담은 것이나 후처리의 선 번호 표에 반사하는 것이 있을 때)
+	// - 담은 것은 drawLineIds 가 프레임마다 한 번 본다. (readReflectors, 켰을 때만)
+	//==============================================================================
+	/**
+	 * @returns { boolean } 그리면 true.
+	 * @private
+	 */
+	isScreenReflectionDrawn() {
+		if (this.#screenReflectionViewMatrix !== null) {
+			return true;
+		}
+		const postProcess = this.#postProcess;
+		if (postProcess === null || !postProcess.isScreenReflectionEnabled()) {
+			return false;
+		}
+		return this.#isReflectorFound || postProcess.readScreenReflectionEffect().getLineCount() > 0;
+	}
+
+	//==============================================================================
+	// 담은 것마다 반사 꼴 읽기. (꼴의 screenReflection 이나 재질의 금속과 거칠기, 꺼졌으면 앞의 것을 지우기만 한다)
+	// - 재질로 정한 Lit 은 몸이 환경 반사의 몫을 알파에 적고 섞기가 그것을 바꾼다. (바꾸기 길) 알파가 덮은 몫인 알파 출력과, 그 키워드가 없는 셰이더는 덮기 길이다.
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	readReflectors() {
+		this.#isReflectorTextureFound = false;
+		const postProcess = this.#postProcess;
+		const isEnabled = postProcess !== null && postProcess.isScreenReflectionEnabled();
+		if (!isEnabled && !this.#isReflectorFound) {
+			return;
+		}
+		const maximumRoughness = isEnabled ? postProcess.getScreenReflection().maximumRoughness : 0;
+		const isAlphaFree = isEnabled && !postProcess.isAlphaOutputEnabled();
+		this.#isReflectorFound = false;
+		this.#isReflectionShareFound = false;
+		for (let index = 0; index < this.#itemCount; ++index) {
+			const item = this.#itemList[index];
+			const reflector = isEnabled && item.drawsDepthNormals ? readDrawReflector(item.options, item.state[DRAW_STATE_MATERIAL], maximumRoughness) : null;
+			item.reflector = reflector;
+			item.isReflectionShare = reflector !== null && reflector.fade > 0 && isAlphaFree && item.shader.readSceneKeywordBit("reflectionShare") !== 0;
+			if (item.isReflectionShare) {
+				reflector.isExchanged = true;
+				reflector.coverage = reflector.fade;
+			}
+			this.#isReflectorFound = this.#isReflectorFound || reflector !== null;
+			this.#isReflectorTextureFound = this.#isReflectorTextureFound || (reflector !== null && reflector.textureMode > 0);
+			this.#isReflectionShareFound = this.#isReflectionShareFound || item.isReflectionShare;
+		}
+	}
+
+	//==============================================================================
+	// 화면 공간 반사 그리기 준비. (선의 판의 보기와 투영을 적고, LOD 교차 페이드 값을 모은다, 그리지 않을 줄이면 적지 않는다)
+	//==============================================================================
+	/**
+	 * @param { Matrix4 } viewMatrix - 선의 판을 그리는 보기 행렬.
+	 * @param { Matrix4 } projectionMatrix - 투영 행렬.
+	 * @returns { boolean } 그릴 프레임이면 true. (그리기마다 applyScreenReflection 을 부른다)
+	 * @private
+	 */
+	prepareScreenReflection(viewMatrix, projectionMatrix) {
+		if (!this.isScreenReflectionDrawn()) {
+			return false;
+		}
+		this.#screenReflectionViewMatrix = viewMatrix;
+		this.#screenReflectionProjectionMatrix = projectionMatrix;
+		this.collectLodFades();
+		return true;
+	}
+
+	//==============================================================================
+	// 그리기 하나의 반사 꼴을 선 번호에 걸기. (꼴의 screenReflection 이나 재질의 값, 앞의 값은 효과가 적어 두고 그린 뒤 되돌린다)
+	// - 값을 주지 않고 재질도 반사하지 않는 그리기는 걸지 않는다. (게임이 setScreenReflectionLineStrength 로 준 번호가 남는다) 0 을 준 그리기는 지운다.
+	// - LOD 교차 페이드로 혼자 나타나거나 사라지는 것은 보이는 몫을 곱한다.
+	//==============================================================================
+	/**
+	 * @param { object } item - 담은 것.
+	 * @param { number } lineId - 이 그리기의 선 번호.
+	 * @private
+	 */
+	applyScreenReflection(item, lineId) {
+		const reflector = item.reflector;
+		if (reflector === null && typeof item.options.screenReflection !== "number") {
+			return;
+		}
+		const share = reflector !== null ? this.readLodFadeShare(item) : 1;
+		if (share !== 1) {
+			reflector.reflectance = reflector.reflectance.map((value) => value * share);
+			reflector.coverage *= share;
+			reflector.grazing *= share;
+		}
+		const effect = this.#postProcess.readScreenReflectionEffect();
+		this.visitLineIds(item, lineId, (id) => {
+			effect.holdLineReflector(id, reflector);
+		});
+	}
+
+	//==============================================================================
+	// 화면 공간 반사 그리기. (불투명한 것과 하늘 뒤, 깊이 림과 바깥선 앞, drawLineIds 가 준비한 프레임만, 프로브가 찍는 보기에서는 하지 않는다)
+	//==============================================================================
+	/**
+	 * @param { object } renderer - ToonRenderer.
+	 * @private
+	 */
+	drawScreenReflection(renderer) {
+		if (this.#screenReflectionViewMatrix === null) {
+			return;
+		}
+		const viewport = this.applyLineViewport(renderer);
+		this.#postProcess.drawScreenReflection(this.readLineSource().getLineTarget(), this.#screenReflectionViewMatrix, this.#screenReflectionProjectionMatrix);
+		renderer.getWebGL2RenderingContext().viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+		this.releaseScreenReflection();
+		renderer.applyFrameState();
+	}
+
+	//==============================================================================
+	// 화면 공간 반사 준비 풀기. (선 번호에 건 값을 되돌리고 적어 둔 행렬을 놓는다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	releaseScreenReflection() {
+		if (this.#screenReflectionViewMatrix === null) {
+			return;
+		}
+		if (this.#postProcess !== null) {
+			this.#postProcess.readScreenReflectionEffect().releaseHeldLines();
+		}
+		this.#screenReflectionViewMatrix = null;
+		this.#screenReflectionProjectionMatrix = null;
+	}
+
+	//==============================================================================
 	// 화면 공간 바깥선의 선의 판 그리기. (재질의 DepthNormals 패스, 맡긴 것이 없으면 아무것도 하지 않음, 그 패스를 내는 불투명한 것만, 화면 사각형이 있으면 그 사각형을 그리는 영역으로)
 	//==============================================================================
 	/**
@@ -1904,20 +2740,26 @@ export class DrawQueue3D {
 	 * @param { Array<number> | null } [renderOrigin] - 카메라 상대 렌더링의 렌더 원점. (기본 null 이면 월드 원점, 보기 행렬은 그 원점을 뺀 점을 받는 것)
 	 */
 	drawLineIds(renderer, viewMatrix, projectionMatrix, renderOrigin = null) {
+		this.#subsurfaceProjectionMatrix = projectionMatrix; // 표면 아래 흐림이 쓸 이 프레임의 투영.
 		this.resolveItems(renderer);
+		this.releaseScreenReflection();
+		this.readReflectors();
 		const screenOutline = this.readLineSource();
 		if (screenOutline === null) {
 			return;
 		}
 		const webGL2RenderingContext = renderer.getWebGL2RenderingContext();
-		const screenRect = renderer.getScreenRect();
-		const viewport = webGL2RenderingContext.getParameter(webGL2RenderingContext.VIEWPORT);
-		if (screenRect !== null) {
-			const left = System.Math.floor(screenRect.x);
-			const bottom = System.Math.floor(viewport[3] - screenRect.y - screenRect.height);
-			webGL2RenderingContext.viewport(viewport[0] + left, viewport[1] + bottom, System.Math.max(1, System.Math.round(screenRect.width)), System.Math.max(1, System.Math.round(screenRect.height)));
-		}
-		if (screenOutline.beginLineIds(viewMatrix, projectionMatrix, renderOrigin)) {
+		const viewport = this.applyLineViewport(renderer);
+		const isDepthRimEnabled = this.prepareDepthRim(viewMatrix, projectionMatrix);
+		const isScreenReflectionDrawn = this.prepareScreenReflection(viewMatrix, projectionMatrix);
+		screenOutline.setTextureStreaming(renderer.readActiveTextureStreaming()); // 디졸브 마스크와 알파 시험의 텍스처가 스트리밍 텍스처면 몸과 같은 단계를 읽게.
+		screenOutline.setJointBlockRenderer(renderer); // 스킨 모형의 뼈 행렬은 렌더러의 모형마다 버퍼를 같이 쓴다. (몸과 그림자가 이미 올렸으면 묶기만 한다)
+		// 거칠기나 금속 텍스처를 따라 반사하는 것이 있는 프레임만 재질 판을 같이 그린다.
+		const isMaterialDrawn = isScreenReflectionDrawn && this.#isReflectorTextureFound;
+		// 모서리 어둠을 셈하는 프레임은 줄인 선의 판을 쓰지 못한다. (몸의 화소와 하나씩 짝이다)
+		const postProcess = this.#postProcess;
+		screenOutline.setFullResolutionRequired(postProcess !== null && (postProcess.isAmbientOcclusionEnabled() || postProcess.isCapsuleOcclusionApplied()));
+		if (screenOutline.beginLineIds(viewMatrix, projectionMatrix, renderOrigin, isMaterialDrawn)) {
 			// 자동 인스턴싱: 보통 모형은 담은 차례로 거르고 초점 거리에 더한 뒤(acceptMesh), 같은 모형과 선 꼴인 것을 모아 인스턴스 그리기 한 번으로.
 			// (번호는 인스턴스마다, 깊이가 같은 곳이 아니면 그리는 차례와 상관없이 같은 판)
 			// 감기를 뒤집는 것(행렬식이 음수, 거울에 비친 모습)은 뒤집는 것끼리 묶는다. 묶지 않는 것(인스턴스 묶음, 인스턴스 버퍼, 뼈대)을 만나면 모은 것을 먼저 그려 그것과의 차례는 담은 차례 그대로 둔다. (선의 판은 LEQUAL)
@@ -1935,6 +2777,12 @@ export class DrawQueue3D {
 				}
 				const stateLineId = item.state[DRAW_STATE_LINE_ID];
 				const lineId = stateLineId !== null ? stateLineId : (itemIndex - 1) % SCREEN_OUTLINE_MAXIMUM_LINE_ID + 1;
+				if (isDepthRimEnabled) {
+					this.applyDepthRimStrength(item, lineId);
+				}
+				if (isScreenReflectionDrawn) {
+					this.applyScreenReflection(item, lineId);
+				}
 				if (item.instanceBuffer !== null) {
 					this.flushLineGroups(screenOutline);
 					screenOutline.drawMeshInstanceBuffer(item.mesh, item.instanceBuffer, item.instanceCount, lineId, item.options);
@@ -1945,8 +2793,8 @@ export class DrawQueue3D {
 					screenOutline.drawMeshInstanced(item.mesh, item.instances, lineId, item.options);
 					continue;
 				}
-				// 뼈대와 모프 가중치를 준 것은 하나씩 그린다. (몸의 자동 인스턴싱과 같은 가름, isSameBatchState, 묶으면 첫 모형의 뼈대나 가중치로 모두 그린다)
-				if (item.state[DRAW_STATE_JOINT_MATRICES] !== null || item.state[DRAW_STATE_MORPH_WEIGHTS] !== null) {
+				// 뼈대와 모프 가중치를 준 것, 디졸브를 켠 것, 스킨 모형의 드로어블(섞어 담은 꼭짓점 버퍼가 없는 것)은 하나씩 그린다. (몸의 자동 인스턴싱과 같은 가름, isSameBatchState, 묶으면 첫 모형의 뼈대나 가중치, 디졸브 값으로 모두 그린다)
+				if (item.mesh.vertexBuffer === null || item.state[DRAW_STATE_JOINT_MATRICES] !== null || item.state[DRAW_STATE_MORPH_WEIGHTS] !== null || item.state[DRAW_STATE_DISSOLVE_AMOUNT] > 0) {
 					this.flushLineGroups(screenOutline);
 					screenOutline.drawMesh(item.mesh, item.modelMatrix, lineId, item.options);
 					continue;
@@ -1956,6 +2804,13 @@ export class DrawQueue3D {
 					continue;
 				}
 				const lineFlags = (options.hasCreaseLine !== false ? 1 : 0) + (options.hasScreenOutline !== false ? 2 : 0);
+				// 뒷면을 그리는 것은 면 버리기가 같은 것끼리, 알파 시험과 재질 텍스처는 재질 블록(문턱, 불투명도, UV)과 재질과 바탕 텍스처까지 같은 것끼리 묶는다. (모두 쓰지 않으면 모두 null)
+				const surfaceVariant = readLineSurfaceVariant(options, isMaterialDrawn);
+				const lineCullMode = (surfaceVariant & ~LINE_VARIANT_MATERIAL_TARGET) !== 0 ? item.state[DRAW_STATE_CULL_MODE] : null;
+				const isMaterialRead = (surfaceVariant & (LINE_VARIANT_ALPHA_TEST | LINE_VARIANT_MATERIAL)) !== 0;
+				const alphaTestBlock = isMaterialRead ? item.materialBlock : null;
+				const alphaTestMaterial = isMaterialRead ? item.state[DRAW_STATE_MATERIAL] : null;
+				const alphaTestTexture = isMaterialRead ? item.state[DRAW_STATE_BASE_COLOR_TEXTURE] : null;
 				const indexStart = options.indexStart;
 				const indexCount = options.indexCount;
 				const isMirrored = item.mirrorSign === 1;
@@ -1974,7 +2829,7 @@ export class DrawQueue3D {
 				let group = null;
 				for (let groupIndex = meshGroups.firstIndex; groupIndex >= 0; groupIndex = groupPool[groupIndex].nextIndex) {
 					const candidate = groupPool[groupIndex];
-					if (candidate.lineFlags === lineFlags && candidate.isMirrored === isMirrored && candidate.indexStart === indexStart && candidate.indexCount === indexCount && isSameWorldOffset(candidate.item.options.worldOffset, options.worldOffset)) {
+					if (candidate.lineFlags === lineFlags && candidate.isMirrored === isMirrored && candidate.indexStart === indexStart && candidate.indexCount === indexCount && candidate.surfaceVariant === surfaceVariant && candidate.cullMode === lineCullMode && candidate.alphaTestBlock === alphaTestBlock && candidate.alphaTestMaterial === alphaTestMaterial && candidate.alphaTestTexture === alphaTestTexture && isSameWorldOffset(candidate.item.options.worldOffset, options.worldOffset)) {
 						group = candidate;
 						break;
 					}
@@ -1983,7 +2838,7 @@ export class DrawQueue3D {
 					const groupIndex = this.#lineGroupCount;
 					group = groupPool[groupIndex];
 					if (group === undefined) {
-						group = { item: null, lineFlags: 0, isMirrored: false, indexStart: undefined, indexCount: undefined, itemIndexList: [], itemIndexCount: 0, nextIndex: -1 };
+						group = { item: null, lineFlags: 0, isMirrored: false, indexStart: undefined, indexCount: undefined, surfaceVariant: 0, cullMode: null, alphaTestBlock: null, alphaTestMaterial: null, alphaTestTexture: null, itemIndexList: [], itemIndexCount: 0, nextIndex: -1 };
 						groupPool.push(group);
 					}
 					group.item = item;
@@ -1991,6 +2846,11 @@ export class DrawQueue3D {
 					group.isMirrored = isMirrored;
 					group.indexStart = indexStart;
 					group.indexCount = indexCount;
+					group.surfaceVariant = surfaceVariant;
+					group.cullMode = lineCullMode;
+					group.alphaTestBlock = alphaTestBlock;
+					group.alphaTestMaterial = alphaTestMaterial;
+					group.alphaTestTexture = alphaTestTexture;
 					group.itemIndexCount = 0;
 					group.nextIndex = -1;
 					this.#lineGroupCount = groupIndex + 1;
@@ -2010,6 +2870,7 @@ export class DrawQueue3D {
 			this.flushLineGroups(screenOutline);
 			screenOutline.endLineIds();
 		}
+		screenOutline.setJointBlockRenderer(null);
 		webGL2RenderingContext.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
 	}
 
@@ -2034,6 +2895,9 @@ export class DrawQueue3D {
 			screenOutline.drawMeshBatch(group.item.mesh, lineMatrices, lineIds, start, this.#lineMatrixCount - start, group.item.options, this.#lineBatchSlotCount, group.isMirrored);
 			this.#lineBatchSlotCount += 1;
 			group.item = null;
+			group.alphaTestBlock = null;
+			group.alphaTestMaterial = null;
+			group.alphaTestTexture = null;
 		}
 		this.#lineGroupCount = 0;
 		this.#lineGroupSerial += 1;
@@ -2063,6 +2927,9 @@ export class DrawQueue3D {
 	 * @param { string } stage - DrawStage3D.
 	 */
 	runPasses(renderer, stage) {
+		if (this.#isPassSkipped) {
+			return;
+		}
 		let isRun = false;
 		for (const pass of this.#passList) {
 			if (pass.stage !== stage) {
@@ -2103,11 +2970,16 @@ export class DrawQueue3D {
 		this.#extraPassBatchCount = 0;
 		this.#batchMatrixCount = 0;
 		const opaqueItemList = this.readOpaqueItemList();
+		// 화면 공간 반사를 그릴 프레임이면 재질로 반사하는 Lit 의 몸이 환경 반사의 몫을 알파에 적는다. (프로브가 찍는 보기에서는 적지 않는다)
+		const isReflectionShareFrame = this.#isReflectionShareFound && this.#screenReflectionViewMatrix !== null;
 		let itemIndex = 0;
 		let slotIndex = 0;
 		while (itemIndex < opaqueItemList.length) {
 			const item = opaqueItemList[itemIndex];
 			itemIndex += 1;
+			if (isReflectionShareFrame) {
+				renderer.setReflectionShareWritten(item.isReflectionShare);
+			}
 			if (item.instances !== null || item.instanceBuffer !== null) {
 				this.drawItem(renderer, item, item.options);
 				continue;
@@ -2141,7 +3013,20 @@ export class DrawQueue3D {
 				slotIndex += 1;
 			}
 		}
+		if (isReflectionShareFrame) {
+			renderer.setReflectionShareWritten(false);
+		}
+		// 표면 아래 흐림. (피부의 확산 빛만 흐린다, 앞머리 그림자가 흐린 살갗에 곱해지게 그 앞에)
+		this.drawSubsurfaceScattering(renderer, opaqueItemList);
+		// 앞머리 그림자. (보이는 얼굴 화소에만 곱한다, 하늘과 바깥선과 비치는 것 앞에)
+		this.drawHairShadow(renderer);
 		this.runPasses(renderer, DrawStage3D.afterOpaque);
+		// 배경 하늘. (빈 화소만 칠한다, 화면 공간 바깥선이 하늘 위에 그어지게 그 앞에)
+		renderer.drawSky();
+		// 화면 공간 반사. (깊이 림이 반사에 덮이지 않고, 바깥선과 비치는 것이 위에 덮이게 그 앞에)
+		this.drawScreenReflection(renderer);
+		// 깊이 림. (바깥선과 비치는 것이 위에 덮이게 그 앞에)
+		this.drawDepthRim(renderer);
 
 		// 2. 불투명한 것의 재질 추가 패스(툰 바깥선 껍데기)와 화면 공간 바깥선. (재질 추가 패스는 패스마다 몸과 같은 묶음)
 		for (let passIndex = 0; passIndex < MATERIAL_EXTRA_PASS_LIST.length; ++passIndex) {
@@ -2214,14 +3099,7 @@ export class DrawQueue3D {
 			webGL2RenderingContext.depthMask(false);
 			for (const entry of entryList) {
 				if (entry.isDepthPrepassed) {
-					webGL2RenderingContext.colorMask(false, false, false, false);
-					webGL2RenderingContext.depthMask(true);
-					for (let index = 0; index < entry.itemCount; ++index) {
-						const item = entry.itemList[index];
-						this.drawItem(renderer, item, item.options);
-					}
-					webGL2RenderingContext.colorMask(true, true, true, true);
-					webGL2RenderingContext.depthMask(false);
+					this.drawDepthPrepass(renderer, entry);
 				}
 				for (let index = 0; index < entry.itemCount; ++index) {
 					const item = entry.itemList[index];
@@ -2233,6 +3111,31 @@ export class DrawQueue3D {
 			webGL2RenderingContext.depthMask(true);
 		}
 		this.runPasses(renderer, DrawStage3D.afterTransparent);
+	}
+
+	//==============================================================================
+	// 비치는 것 덩어리의 깊이만 먼저 그리기. (색 쓰기를 끄고 깊이를 쓴 뒤 비치는 것의 상태(색 켬, 깊이 쓰기 끔)로 돌린다)
+	// - 스텐실은 견주기만 한다. (색을 칠할 때 한 번만 바뀌게) 깊이 비교가 lessEqual 이 아닌 것은 먼저 그린 제 깊이가 제 색을 막으니 건너뛰고, 가짜 그림자도 건너뛴다.
+	//==============================================================================
+	/**
+	 * @param { object } renderer - ToonRenderer.
+	 * @param { object } entry - 비치는 것 덩어리.
+	 * @private
+	 */
+	drawDepthPrepass(renderer, entry) {
+		const webGL2RenderingContext = renderer.getWebGL2RenderingContext();
+		webGL2RenderingContext.colorMask(false, false, false, false);
+		webGL2RenderingContext.depthMask(true);
+		renderer.setDepthPrepass(true);
+		for (let index = 0; index < entry.itemCount; ++index) {
+			const item = entry.itemList[index];
+			if (item.state[DRAW_STATE_DEPTH_COMPARE] === COMPARE_FUNCTION_LESS_EQUAL_INDEX && !item.state[DRAW_STATE_IS_FAKE_SHADOW]) {
+				this.drawItem(renderer, item, item.options);
+			}
+		}
+		renderer.setDepthPrepass(false);
+		webGL2RenderingContext.colorMask(true, true, true, true);
+		webGL2RenderingContext.depthMask(false);
 	}
 
 	//==============================================================================
@@ -2298,7 +3201,7 @@ export class DrawQueue3D {
 
 	//==============================================================================
 	// 정렬한 불투명한 것 읽기. (그리기 차례 값, 셰이더, 재질, 모형, 바탕색 텍스처의 차례, 같으면 담은 차례, 담은 것이 그대로면 앞서 만든 것을 쓴다)
-	// - 그리기 차례 값은 재질이 정한 값, 정하지 않았으면 불투명한 것 2000, 알파 시험(alphaCutoff 를 준 것) 2450 이다. (readItemRenderQueue)
+	// - 그리기 차례 값은 재질이 정한 값, 정하지 않았으면 불투명한 것 2000, 알파 시험(alphaCutoff 를 준 것)과 디졸브를 켠 것 2450 이다. (readItemRenderQueue)
 	//   그래서 알파 시험은 순 불투명한 것을 다 그린 뒤에 같은 열쇠 차례로 그린다. (유니티 렌더 큐 AlphaTest 2450 이 Geometry 2000 다음인 꼴, 버리기 문이 있는 몸이 앞을 가려 이른 깊이 시험을 놓치지 않게)
 	//==============================================================================
 	/**
@@ -2390,12 +3293,21 @@ export class DrawQueue3D {
 	 * @private
 	 */
 	collectBatch(renderer, itemList, itemIndex, item) {
-		if (item.materialBlock === null) {
+		if (item.materialBlock === null || item.mesh.vertexBuffer === null) {
 			return itemIndex;
 		}
+		let probeKey = null; // 받는 프로브의 열쇠. (묶을 것이 처음 나올 때 읽는다, 0 은 프로브를 받지 않는 그리기라 견주지 않고, 0 보다 작으면 묶지 않는다)
 		while (itemIndex < itemList.length) {
 			const other = itemList[itemIndex];
 			if (!isBatchableItem(item, other)) {
+				break;
+			}
+			// 라이트맵은 물체마다 아틀라스 안 자리가 다르다. (열쇠는 첫 것만 읽으므로 라이트맵이 갈리는 것은 여기서 가른다)
+			if (!renderer.isShadowPass() && (other.options.lightmapIndex ?? -1) !== (item.options.lightmapIndex ?? -1)) {
+				break;
+			}
+			probeKey = probeKey === null ? renderer.readProbeBatchKey(item) : probeKey;
+			if (probeKey < 0 || (probeKey !== 0 && renderer.readProbeBatchKey(other) !== probeKey)) {
 				break;
 			}
 			itemIndex += 1;

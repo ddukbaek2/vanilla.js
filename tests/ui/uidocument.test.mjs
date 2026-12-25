@@ -1,7 +1,7 @@
 //==============================================================================
 // UIDocument 저장과 읽기 시험. (node tests/ui/uidocument.test.mjs)
 // - 러스트 판 짝: src/ui/uidocument.rs 의 editor_scene_round_trip_is_same_text, widget_scene_round_trip_is_same_text,
-//   shadow_text_round_trip_keeps_reflected_keys, reflected_components_match_original_defaults, editor_document_types_round_trip,
+//   shadow_text_round_trip_keeps_reflected_keys, nine_slice_scale_round_trip, reflected_components_match_original_defaults, editor_document_types_round_trip,
 //   invalid_document_is_error, node_path_round_trip, editor_components_match_original, editor_node_types_match_original,
 //   editor_palette_matches_original, inspector_getters_match_original, reflected_properties_match_original.
 // - testdata/uidocument 는 러스트 판 src/ui/testdata/uidocument 와 같은 자료다. (두 저장소에 같은 글로 둔다)
@@ -89,6 +89,21 @@ const ringNode = widgetRootNode.findChildByName("ring");
 checkEqual(ringNode.isActive(), false, "ring 꺼짐");
 checkEqual(ringNode.getComponent(UIProgressRing).getRatio(), 0.25, "ring 비율");
 checkEqual(widgetRootNode.findChildByName("shade").getComponent(SoftShade).isEnable(), false, "shade 꺼짐");
+
+// 나인 슬라이스 테두리 배율: 1 이 아닐 때만 적고, 칸이 없으면 그대로 둔다.
+const nineSliceSceneText = readTestdata("nine_slice_scene");
+const nineSliceRootNode = uiDocument.fromJsonText(nineSliceSceneText);
+checkEqual(uiDocument.toJsonText(nineSliceRootNode, false), nineSliceSceneText, "나인 슬라이스 씬 왕복 글");
+const nineSliceSprite = nineSliceRootNode.getComponent(Sprite);
+checkEqual(nineSliceSprite.getNineSliceScale(), 0.5, "나인 슬라이스 테두리 배율");
+nineSliceSprite.setNineSliceScale(1);
+const plainNineSliceSceneText = nineSliceSceneText.replace("\"nineSliceScale\":0.5,", "");
+checkEqual(uiDocument.toJsonText(nineSliceRootNode, false), plainNineSliceSceneText, "배율 1 은 적지 않는다");
+checkEqual(uiDocument.fromJsonText(plainNineSliceSceneText).getComponent(Sprite).getNineSliceScale(), 1, "칸이 없으면 배율 1");
+nineSliceSprite.setNineSliceScale(NaN);
+checkEqual(nineSliceSprite.getNineSliceScale(), 1, "유한하지 않은 배율은 무시");
+nineSliceSprite.setNineSliceScale(-2);
+checkEqual(nineSliceSprite.getNineSliceScale(), 0, "음수 배율은 0");
 
 // 그림자 글: 반사 키를 지킨다.
 const shadowTextSceneText = readTestdata("shadow_text_scene");

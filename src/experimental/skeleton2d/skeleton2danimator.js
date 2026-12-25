@@ -39,6 +39,7 @@
 //==============================================================================
 const System = globalThis;
 import { Component } from "../../core/component.js";
+import { RenderTargetImage } from "../../core/graphic/rendertargetimage.js";
 import { Color } from "../../base/color.js";
 import { Vector2 } from "../../base/vector2.js";
 import { Skeleton2D } from "./skeleton2d.js";
@@ -409,6 +410,7 @@ export class Skeleton2DAnimator extends Component {
 			const triangles = attachment.getTriangles();
 			const imageWidth = image.width;
 			const imageHeight = image.height;
+			const isBottomUp = image instanceof RenderTargetImage; // 렌더 타깃의 텍스처는 아래 줄이 0 행이다.
 			const slotData = slot.getData();
 			const blendMode = slotData.getBlendMode();
 			graphic.setBlendMode(blendMode);
@@ -428,7 +430,8 @@ export class Skeleton2DAnimator extends Component {
 						vertexData[offset] = vertexPositions[vertexIndex * 2] + origin.x;
 						vertexData[offset + 1] = vertexPositions[vertexIndex * 2 + 1] + origin.y;
 						vertexData[offset + 2] = (rectX + uvs[vertexIndex * 2] * rectWidth) / imageWidth;
-						vertexData[offset + 3] = (rectY + uvs[vertexIndex * 2 + 1] * rectHeight) / imageHeight;
+						const imageY = rectY + uvs[vertexIndex * 2 + 1] * rectHeight;
+						vertexData[offset + 3] = (isBottomUp ? imageHeight - imageY : imageY) / imageHeight;
 						offset += FLOATS_PER_VERTEX;
 					}
 				}

@@ -1666,7 +1666,7 @@
 						"components": [
 							{
 								"type": "UILabel",
-								"text": "0.4.0",
+								"text": "",
 								"fontSize": 11,
 								"textColor": [
 									0.91,

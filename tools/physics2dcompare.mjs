@@ -6,6 +6,7 @@
 // - 장면: 땅 선분과 사슬, 상자 피라미드, 튀는 공, 캡슐, 둥근 육각형, 회전 관절 사슬, 바퀴 관절 수레, 거리 용수철, 용접, 센서, 운동학 발판,
 //   충격과 순간 이동. 600 걸음(1/60 초, 하위 걸음 4) 동안 걸음마다 사건 수를 적고, 100 걸음마다 질의(가장 가까운 광선, 모든 광선, 상자, 점, 모양 겹침)를 적고,
 //   끝에 몸마다 자리, 회전, 속도를 f64 비트(16 진수)로 적는다.
+//   마지막에 구름 저항이 다른 원과 캡슐과 둥근 다각형이 평지와 비탈과 사슬을 구르는 작은 장면을 하나 더 돌린다.
 // - 러스트 쪽은 src/experimental/physics2d/tests.rs 의 같은 장면이 이 파일과 견준다. (cargo test)
 //==============================================================================
 import { Vector2 } from "../import.js";
@@ -247,7 +248,62 @@ export function runComparisonScene() {
 	}
 	const tree = world.getBroadPhaseTree();
 	lineList.push("tree " + tree.getProxyCount() + " " + tree.getHeight() + " " + toBits(tree.getAreaRatio()));
+	runRollingScene(lineList);
 	return lineList.join("\n") + "\n";
+}
+
+//==============================================================================
+// 구름 저항 장면. (저항이 다른 원, 캡슐, 둥근 다각형이 평지, 비탈, 저항이 있는 사슬을 구른다)
+//==============================================================================
+function runRollingScene(lineList) {
+	const world = new E.PhysicsWorld2D(new E.WorldDefinition2D(1));
+	const groundId = world.createBody(new E.BodyDefinition2D());
+	world.createShape(groundId, new E.ShapeDefinition2D(), E.Segment2D.create(Vector2.create(-60, 0), Vector2.create(20, 0)));
+	world.createShape(groundId, new E.ShapeDefinition2D(), E.Segment2D.create(Vector2.create(20, 0), Vector2.create(60, 8)));
+	const chainDefinition = new E.ChainDefinition2D();
+	chainDefinition.rollingResistance = 0.05;
+	for (let index = 0; index <= 20; ++index) {
+		chainDefinition.points.push(Vector2.create(index * 3 - 30, 30 + 0.2 * ((index * 3) % 5)));
+	}
+	world.createChain(groundId, chainDefinition);
+	const bodyIdList = [];
+	for (let index = 0; index < 24; ++index) {
+		const shapeDefinition = new E.ShapeDefinition2D();
+		shapeDefinition.rollingResistance = [0, 0.02, 0.08, 0.3][index % 4];
+		const radius = 0.25 + 0.05 * (index % 3);
+		const x = [-50, 22, -26][index % 3] + 1.7 * index;
+		const bodyDefinition = new E.BodyDefinition2D();
+		bodyDefinition.type = E.BodyType2D.dynamic;
+		bodyDefinition.position = Vector2.create(x, index % 3 === 1 ? (x - 20) * 0.2 - 0.5 : (index % 3 === 0 ? -radius : 29.2));
+		bodyDefinition.linearVelocity = Vector2.create(3 - 0.4 * (index % 6), 0);
+		bodyDefinition.angularVelocity = 4 - index % 5;
+		const bodyId = world.createBody(bodyDefinition);
+		let geometry = E.Circle2D.create(Vector2.create(0, 0.02 * (index % 2)), radius);
+		if (index % 5 === 2) {
+			geometry = E.Capsule2D.create(Vector2.create(-0.2, 0), Vector2.create(0.2, 0), radius);
+		}
+		else if (index % 5 === 4) {
+			geometry = E.Polygon2D.makeRoundedBox(0.2, 0.2, 0.1);
+		}
+		world.createShape(bodyId, shapeDefinition, geometry);
+		bodyIdList.push(bodyId);
+	}
+	for (let stepIndex = 0; stepIndex < 400; ++stepIndex) {
+		world.step(1 / 60, 4);
+		if (stepIndex === 150) {
+			world.getShape(world.getBody(bodyIdList[1]).getShapeIds()[0]).setRollingResistance(0.5);
+		}
+		if (stepIndex % 100 !== 99) {
+			continue;
+		}
+		for (const bodyId of bodyIdList) {
+			const body = world.getBody(bodyId);
+			const position = body.getPosition();
+			const rotation = body.getRotation();
+			const velocity = body.getLinearVelocity();
+			lineList.push("roll " + stepIndex + " " + bodyId.getIndex() + " " + toBits(position.x) + " " + toBits(position.y) + " " + toBits(rotation.cosine) + " " + toBits(rotation.sine) + " " + toBits(velocity.x) + " " + toBits(velocity.y) + " " + toBits(body.getAngularVelocity()) + " " + (body.isAwake() ? 1 : 0));
+		}
+	}
 }
 
 //==============================================================================

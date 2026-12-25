@@ -3,9 +3,13 @@
 //==============================================================================
 const System = globalThis;
 import { Matrix4 } from "../../base/matrix4.js";
+import { CUBIC_SPLINE_GROUP_COUNT, sampleCubicSpline } from "../cubicspline.js";
 import { MeshBuilder } from "./meshbuilder.js";
+import { decodeStraightImage } from "../../core/graphic/browsergraphiclimit.js";
 import { ColorSpace, readColorSpace, readEngineColorSpace } from "../../core/graphic/colorspace.js";
-
+import { readMatrixDeterminant } from "../renderer3d.js";
+import { readGltfSurfaceDescription, resolveSurfaceDescription } from "../surfacedescription.js";
+import { ToonBlendMode } from "./toonmaterial.js";
 
 /**
  * @example <caption>GLB 모형을 읽어 움직임 자세로 그리기</caption>
@@ -38,11 +42,14 @@ import { ColorSpace, readColorSpace, readEngineColorSpace } from "../../core/gra
 //   - 재질의 baseColorFactor 는 선형 색이라 sRGB 로 바꿔 담고(감마 색 공간은 pow 1 / 2.2, 선형 색 공간은 sRGB 표준 곡선, 셰이더가 푸는 곡선의 역), emissiveFactor 가 있으면 빛남으로 담는다. (emissiveTexture 가 있으면 빛남은 재질 범위로만 넘긴다)
 //   - TEXCOORD_0 이 있으면 uvData 로, TEXCOORD_1 이 있으면 uv1Data(2 번 UV, 천사 고리)로 담는다. 프리미티브마다 재질 범위(materialRanges)를 담는다.
 //     { name 재질 이름, materialIndex, nodeName, indexStart, indexCount, extras 재질 extras, alphaMode, alphaCutoff, baseColorFactor 선형, emissiveFactor 선형, baseColorImage, emissiveImage (images 차례, 없으면 -1), hasUv }
+//     readOptions.isMaterialFollowed 를 켜면 칸마다 drawOptions 도 담는다. glTF 재질의 doubleSided, alphaMode, alphaCutoff, 바탕색의 알파를 스킨 모형의 재질과 같은 뜻으로 푼 그리기 꼴이라 그대로 drawMesh 나 DrawQueue3D.addMesh 에 넘긴다.
 //     부품 안에서 칸을 갈라 칠할 때(강조색 칸, 표시판) 재질 이름이나 extras 로 고르고 ToonRenderer.drawMesh 의 indexStart, indexCount 로 그 칸만 그린다.
 //   - 그림은 readGlbImages 로 읽고 decodeGlbImage 로 풀어 ToonRenderer.createTexture 에 넘긴다.
 //   - 재질 extras 의 outline 은 바깥선 껍데기(뒷면만 그림), basic 은 빛을 받지 않는 부품이다.
 //     outlineOptions 를 주면 그 껍데기는 담지 않고, ".outline" 짝이 있는 노드의 몸으로 점마다 같은 굵기의 껍데기를 새로 짓는다. (MeshBuilder.addTriangleShell)
 //     outlineOptions.outlineWidthFromVertexColor 가 참이면 새로 짓는 껍데기의 굵기에 꼭짓점마다 COLOR_0 의 알파를 곱한다. (lilToon 의 RGBA -> Normal & Width 의 A, 길티기어 Xrd 와 붕괴3rd 의 꼭짓점 색 바깥선, 셰이더 비용 0)
+//     새로 짓는 껍데기는 점마다 그 프리미티브의 재질 색(몸과 같은 sRGB)과 TEXCOORD_0 을 담는다. (툰 렌더러의 outlineBaseColorBlend, outlineWidthTexture, outlineColorTexture)
+//     outlineOptions.outlineDepthFromVertexColor ("r", "g", "b", ToonVertexColorChannel) 를 주면 점마다 COLOR_0 의 그 채널 x outlineDepthScale (기본 1) 을 깊이 밀기로 담는다. (툰 렌더러의 outlineVertexDepthScale)
 //   - 뼈대(skin)가 있으면 본 노드와 그 거꾸로 묶는 행렬, 움직임(animations)과 그 extras(치기의 hitAt, 한 번만 트는 loop "once" 등)를 함께 읽는다. 자세는 writeSkinPose 가 셈한다.
 //   - 모프 타깃(primitive.targets 의 POSITION, NORMAL 델타, 희소 접근자 포함)과 이름(mesh.extras.targetNames), 기본 가중치(node.weights, 없으면 mesh.weights)를 읽어 몸과 바깥선 껍데기에 담는다. (MeshBuilder.addMorphTargets, addOutlineMorphTargets)
 //     이름이 같은 타깃은 여러 메시에 걸쳐 한 타깃으로 모인다. 이름이 없으면 target 차례(target0 같은)다. 그릴 때 ToonRenderer 그리기 꼴의 morphWeights 로 건다.
@@ -54,6 +61,30 @@ import { ColorSpace, readColorSpace, readEngineColorSpace } from "../../core/gra
 // 엔진의 GLB 읽기는 엔진의 PBR 모형(SkinnedModel) 안에 묶여 있어, 툰 그리기에 쓸 꼭짓점 배열만 여기서 뽑는다.
 //==============================================================================
 
+
+//==============================================================================
+// GLB 꼭짓점 색(COLOR_0)의 채널 하나. (readGlbArrays, readGlbNodeArrays 의 outlineOptions.outlineDepthFromVertexColor)
+// - 새로 짓는 바깥선 껍데기의 점마다 깊이 밀기를 COLOR_0 의 그 채널 x outlineDepthScale 로 담는다. (CEDEC 2024 의 꼭짓점 깊이 밀기, 툰 렌더러의 outlineVertexDepthScale)
+//   https://game.watch.impress.co.jp/docs/kikaku/1617901.html "アウトライン用の頂点を奥にずらすことで、一番外側の輪郭だけが残って見える"
+//==============================================================================
+/**
+ * @enum { string }
+ * @example <caption>꼭짓점 색 R 을 바깥선 깊이 밀기로 읽기</caption>
+ * import { ToonRenderer, ToonVertexColorChannel, readGlbArrays, Matrix4, Vector3 } from "./vanilla.js";
+ * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+ * const arrayBuffer = await (await fetch("examples/ancientmountain/assets/fox.glb")).arrayBuffer();
+ * const arrays = readGlbArrays(arrayBuffer, { width: 0.6, addedParts: ["fox"], outlineDepthFromVertexColor: ToonVertexColorChannel.r, outlineDepthScale: 2 }, renderer.getColorSpace());
+ * const mesh = renderer.createMesh(arrays);
+ * renderer.beginFrameWithMatrices(Matrix4.createLookAt(Vector3.create(0, 60, 160), Vector3.create(0, 30, 0), Vector3.create(0, 1, 0)), Matrix4.createPerspective(0.8, 1, 1, 1000));
+ * renderer.drawMesh(mesh, Matrix4.createIdentity(), { outlineVertexDepthScale: 1 });
+ * renderer.endFrame();
+ */
+export const ToonVertexColorChannel = System.Object.freeze({
+	r: "r", // 빨강.
+	g: "g", // 초록.
+	b: "b", // 파랑.
+});
+const VERTEX_COLOR_CHANNEL_INDEX_TABLE = System.Object.freeze({ r: 0, g: 1, b: 2 }); // 채널 이름마다 COLOR_0 의 성분 자리.
 
 //==============================================================================
 // GLB 꼭짓점 색(COLOR_0)의 쓰임. (readGlbArrays, readGlbNodeArrays 의 readOptions.vertexColorUsage)
@@ -127,6 +158,7 @@ const TYPE_COMPONENT_COUNTS = System.Object.freeze({
 const TRIANGLES_MODE = 4;
 // 바깥선 껍데기 노드의 이름 끝. (readGlbNodeArrays 가 앞 이름의 노드에 함께 담음)
 const OUTLINE_NODE_SUFFIX = ".outline";
+const DISCARD_ALL_ALPHA_CUTOFF = 2; // 모두 버리는 알파 문턱. (불투명도는 1 을 넘지 않는다)
 // 한 번만 트는 움직임의 extras.loop. (끝 시각에 묶어 끝 자세를 둠)
 const LOOP_ONCE = "once";
 
@@ -559,8 +591,9 @@ function readSkinBindScale(json, binaryBuffer, skin) {
  * @param { object } [partNode] - 재질 범위의 nodeName 으로 쓸 부품 노드. (visitMeshNodes 가 넘긴 것, 없으면 node)
  * @param { string } [colorSpace] - 색 공간. (ColorSpace, 선형 바탕색을 꼭짓점 sRGB 색으로 바꾸는 곡선, gamma 면 pow 1 / 2.2, linear 면 sRGB 표준 곡선)
  * @param { string } [vertexColorUsage] - 꼭짓점 색의 쓰임. (ToonVertexColorUsage, 기본 color, detail 이면 COLOR_0 의 RGBA 를 무늬 칸에, baseColor 면 COLOR_0 의 RGB 를 몸 색에 곱함)
+ * @param { boolean } [isMaterialFollowed] - glTF 재질의 면과 알파와 꼭짓점 색을 따를지. (기본 false, 참이면 재질 범위에 drawOptions 를 담고, 꼭짓점 색을 0 ~ 1 로 자르고, 음수 크기의 노드는 감기를 뒤집어 담는다)
  */
-function addPrimitive(builder, json, binaryBuffer, node, primitive, matrix, isOutlineRebuilt = false, partNode = node, colorSpace = ColorSpace.gamma, vertexColorUsage = ToonVertexColorUsage.color) {
+function addPrimitive(builder, json, binaryBuffer, node, primitive, matrix, isOutlineRebuilt = false, partNode = node, colorSpace = ColorSpace.gamma, vertexColorUsage = ToonVertexColorUsage.color, isMaterialFollowed = false) {
 	const mode = primitive.mode !== undefined ? primitive.mode : TRIANGLES_MODE;
 	const attributes = primitive.attributes;
 	if (mode !== TRIANGLES_MODE || attributes.POSITION === undefined) {
@@ -587,7 +620,7 @@ function addPrimitive(builder, json, binaryBuffer, node, primitive, matrix, isOu
 			return;
 		}
 		const firstOutlineVertex = builder.getOutlineVertexCount();
-		builder.addOutlineTriangles(positions, indices, partMatrix, joints, weights);
+		builder.addOutlineTriangles(positions, isMaterialFollowed ? readFacingIndices(indices, partMatrix) : indices, partMatrix, joints, weights);
 		const outlineMorphTargets = readMorphTargets(json, binaryBuffer, node, primitive, null);
 		if (outlineMorphTargets.length > 0) {
 			builder.addOutlineMorphTargets(firstOutlineVertex, outlineMorphTargets, partMatrix);
@@ -615,16 +648,7 @@ function addPrimitive(builder, json, binaryBuffer, node, primitive, matrix, isOu
 		uvs1 = flatPrimitive.uvs1;
 	}
 	const baseColor = pbrMetallicRoughness.baseColorFactor !== undefined ? pbrMetallicRoughness.baseColorFactor : [1, 1, 1, 1];
-	const encodeColor = (value) => {
-		if (colorSpace === ColorSpace.linear) {
-			const linear = System.Math.min(1, System.Math.max(0, value));
-			return linear <= 0.0031308 ? linear * 12.92 : 1.055 * System.Math.pow(linear, 1 / 2.4) - 0.055;
-		}
-		return System.Math.pow(System.Math.max(0, value), 1 / 2.2);
-	};
-	const color = [0, 1, 2].map((channelIndex) => {
-		return encodeColor(baseColor[channelIndex]);
-	});
+	const color = readVertexBaseColor(baseColor, colorSpace);
 	// 빛남은 바탕색에 곱하는 세기로 담는다. (셰이더는 바탕색 x 세기를 더함)
 	let glow = 0;
 	const emissiveImage = readTextureImage(json, material.emissiveTexture);
@@ -635,7 +659,7 @@ function addPrimitive(builder, json, binaryBuffer, node, primitive, matrix, isOu
 	}
 	const indexStart = builder.getIndexCount();
 	const firstVertex = builder.getVertexCount();
-	builder.addTriangles(positions, normals, indices, partMatrix, color, glow, extras.basic === true, joints, weights, uvs, uvs1);
+	builder.addTriangles(positions, normals, isMaterialFollowed ? readFacingIndices(indices, partMatrix) : indices, partMatrix, color, glow, extras.basic === true, joints, weights, uvs, uvs1);
 	if (vertexColorUsage === ToonVertexColorUsage.detail) {
 		// 꼭짓점 색을 무늬 칸에. (평평한 노멀로 풀었으면 같은 번호로 푼다)
 		const sourceVertexCount = json.accessors[attributes.POSITION].count;
@@ -649,9 +673,11 @@ function addPrimitive(builder, json, binaryBuffer, node, primitive, matrix, isOu
 		const colorValues = isFlatShaded ? unweldAttribute(sourceColorValues, sourceIndices, 4) : sourceColorValues;
 		const vertexColors = new System.Float64Array(colorValues.length / 4 * 3);
 		for (let vertexIndex = 0; vertexIndex < colorValues.length / 4; ++vertexIndex) {
-			for (let channelIndex = 0; channelIndex < 3; ++channelIndex) {
-				vertexColors[vertexIndex * 3 + channelIndex] = encodeColor(baseColor[channelIndex] * colorValues[vertexIndex * 4 + channelIndex]);
-			}
+			const vertexColor = readVertexBaseColor([0, 1, 2].map((channelIndex) => {
+				const colorValue = colorValues[vertexIndex * 4 + channelIndex];
+				return baseColor[channelIndex] * (isMaterialFollowed ? System.Math.max(0, System.Math.min(1, colorValue)) : colorValue);
+			}), colorSpace);
+			vertexColors.set(vertexColor, vertexIndex * 3);
 		}
 		builder.writeVertexColors(firstVertex, vertexColors);
 	}
@@ -661,12 +687,13 @@ function addPrimitive(builder, json, binaryBuffer, node, primitive, matrix, isOu
 		builder.addMorphTargets(firstVertex, morphTargets, partMatrix, readMorphDefaultWeights(json, node));
 	}
 	const emissiveFactor = System.Array.isArray(material.emissiveFactor) ? material.emissiveFactor.slice(0, 3) : [0, 0, 0];
-	builder.addMaterialRange({
+	const indexCount = builder.getIndexCount() - indexStart;
+	const materialRange = {
 		name: typeof material.name === "string" ? material.name : "",
 		materialIndex: primitive.material !== undefined ? primitive.material : -1,
 		nodeName: typeof partNode.name === "string" ? partNode.name : "",
 		indexStart: indexStart,
-		indexCount: builder.getIndexCount() - indexStart,
+		indexCount: indexCount,
 		extras: extras,
 		alphaMode: typeof material.alphaMode === "string" ? material.alphaMode : "OPAQUE",
 		alphaCutoff: typeof material.alphaCutoff === "number" ? material.alphaCutoff : 0.5,
@@ -675,7 +702,63 @@ function addPrimitive(builder, json, binaryBuffer, node, primitive, matrix, isOu
 		baseColorImage: readTextureImage(json, pbrMetallicRoughness.baseColorTexture),
 		emissiveImage: emissiveImage,
 		hasUv: uvs !== null,
-	});
+	};
+	if (isMaterialFollowed) {
+		materialRange.drawOptions = createSurfaceDrawOptions(material, indexStart, indexCount);
+	}
+	builder.addMaterialRange(materialRange);
+}
+
+//==============================================================================
+// 재질 범위를 그대로 그릴 그리기 꼴. (스킨 모형의 LitMaterial 과 같은 풀이 resolveSurfaceDescription 을 툰 그리기 꼴로)
+// - MASK 의 바탕색 알파는 문턱을 그 값으로 나눠 넣는다. (alpha 로 주면 비치는 것이 된다) 1 을 넘는 문턱은 모두 버린다.
+// - BLEND 는 미리 곱한 알파로 섞는다. (곧은 알파와 같은 색이고, 불투명도가 1 이어도 비치는 것으로 그린다)
+// - 바깥선 껍데기는 재질마다 나뉘지 않아 끈다. (범위마다 껍데기 전체를 겹쳐 그리지 않게, 따로 한 번 그린다)
+//==============================================================================
+/**
+ * @param { object } material - glTF 재질. (주지 않은 프리미티브는 빈 객체)
+ * @param { number } indexStart - 재질 범위의 첫 번호.
+ * @param { number } indexCount - 재질 범위의 번호 수.
+ * @returns { object } 그리기 꼴. ({ indexStart, indexCount, hasOutline, cullMode } 와 쓰는 것만 isAlphaIgnored, alphaCutoff, alpha, blendMode)
+ * @private
+ */
+export function createSurfaceDrawOptions(material, indexStart, indexCount) {
+	const surface = resolveSurfaceDescription(readGltfSurfaceDescription(material));
+	const drawOptions = { indexStart: indexStart, indexCount: indexCount, hasOutline: false, cullMode: surface.cullMode };
+	if (surface.isAlphaIgnored) {
+		drawOptions.isAlphaIgnored = true;
+	}
+	if (surface.alphaCutoff > 0) {
+		drawOptions.alphaCutoff = surface.maskOpacity > 0 ? surface.alphaCutoff / surface.maskOpacity : DISCARD_ALL_ALPHA_CUTOFF;
+	}
+	if (surface.opacity < 1) {
+		drawOptions.alpha = System.Math.max(0, surface.opacity);
+	}
+	if (surface.isBlended) {
+		drawOptions.blendMode = ToonBlendMode.premultiplied;
+	}
+	return drawOptions;
+}
+
+//==============================================================================
+// 행렬이 거울에 비추면 감기를 뒤집은 번호. (세모마다 둘째와 셋째를 바꾼다, 아니면 받은 것 그대로)
+// - glTF 2.0 #instantiation "When a mesh primitive uses any triangle-based topology (i.e., triangles, triangle strip, or triangle fan), the determinant of the node's global transform defines the winding order of that primitive."
+//==============================================================================
+/**
+ * @param { ArrayLike<number> } indices - 세모의 꼭짓점 번호.
+ * @param { Matrix4 } matrix - 꼭짓점에 곱할 노드 행렬.
+ * @returns { ArrayLike<number> } 담을 번호.
+ */
+function readFacingIndices(indices, matrix) {
+	if (readMatrixDeterminant(matrix.getElements()) >= 0) {
+		return indices;
+	}
+	const facingIndices = System.Array.from(indices);
+	for (let offset = 0; offset + 2 < facingIndices.length; offset += 3) {
+		facingIndices[offset + 1] = indices[offset + 2];
+		facingIndices[offset + 2] = indices[offset + 1];
+	}
+	return facingIndices;
 }
 
 //==============================================================================
@@ -719,8 +802,28 @@ function readRebuiltOutlineWidth(node, nodeNames, outlineOptions) {
 }
 
 //==============================================================================
+// 재질의 선형 baseColorFactor 를 꼭짓점 sRGB 색으로. (감마 색 공간은 pow 1 / 2.2, 선형 색 공간은 sRGB 표준 곡선)
+//==============================================================================
+/**
+ * @param { Array<number> } baseColor - 선형 [r, g, b, a].
+ * @param { string } colorSpace - 색 공간. (ColorSpace)
+ * @returns { Array<number> } sRGB [r, g, b].
+ */
+function readVertexBaseColor(baseColor, colorSpace) {
+	return [0, 1, 2].map((channelIndex) => {
+		if (colorSpace === ColorSpace.linear) {
+			const linear = System.Math.min(1, System.Math.max(0, baseColor[channelIndex]));
+			return linear <= 0.0031308 ? linear * 12.92 : 1.055 * System.Math.pow(linear, 1 / 2.4) - 0.055;
+		}
+		return System.Math.pow(System.Math.max(0, baseColor[channelIndex]), 1 / 2.2);
+	});
+}
+
+//==============================================================================
 // 노드의 몸으로 바깥선 껍데기 짓기. (색마다 나뉜 프리미티브를 이어 붙여 한 번에 넘김, 바깥선 재질은 뺌, 노멀이 없는 것은 평평한 노멀로)
 //   - isWidthFromVertexColor 면 꼭짓점마다 COLOR_0 의 알파를 굵기 배로 넘긴다. (VEC3 이거나 COLOR_0 이 없는 프리미티브의 꼭짓점은 1, 정수 색은 glTF 명세대로 정규화로 읽음)
+//   - 점마다 그 프리미티브의 재질 색(sRGB, 몸과 같은 곡선)과 TEXCOORD_0(KHR_texture_transform 을 구운 것)을 넘긴다. (UV 가 없는 프리미티브의 점은 0)
+//   - shellReadOptions.depthChannel 을 주면 점마다 COLOR_0 의 그 채널 x depthScale 을 깊이 밀기로 넘긴다. (COLOR_0 이 없는 프리미티브의 점은 0)
 //==============================================================================
 /**
  * @param { MeshBuilder } builder - 담을 MeshBuilder.
@@ -730,11 +833,19 @@ function readRebuiltOutlineWidth(node, nodeNames, outlineOptions) {
  * @param { Matrix4 } matrix - 부모까지 곱한 노드 행렬. (뼈대 노드는 쓰지 않음)
  * @param { number } outlineWidth - 껍데기 굵기. (모형 좌표, 정수 위치 뼈대 메시는 readSkinBindScale 로 나눠 메시 좌표로 바꿈)
  * @param { boolean } [isWidthFromVertexColor] - COLOR_0 의 알파를 꼭짓점마다의 굵기 배로 쓸지. (기본 false)
+ * @param { object } [shellReadOptions] - { colorSpace, depthChannel, depthScale, isMaterialFollowed } 껍데기 점의 색 곡선(ColorSpace, 기본 gamma)과 깊이 밀기 채널("r", "g", "b", 기본 null 이면 담지 않음)과 배(기본 1), 음수 크기의 노드의 감기를 뒤집을지(기본 false).
  */
-function addRebuiltOutline(builder, json, binaryBuffer, node, matrix, outlineWidth, isWidthFromVertexColor = false) {
+function addRebuiltOutline(builder, json, binaryBuffer, node, matrix, outlineWidth, isWidthFromVertexColor = false, shellReadOptions = {}) {
+	const shellColorSpace = shellReadOptions.colorSpace !== undefined ? shellReadOptions.colorSpace : ColorSpace.gamma;
+	const depthChannelIndex = shellReadOptions.depthChannel !== undefined && shellReadOptions.depthChannel !== null && VERTEX_COLOR_CHANNEL_INDEX_TABLE[shellReadOptions.depthChannel] !== undefined ? VERTEX_COLOR_CHANNEL_INDEX_TABLE[shellReadOptions.depthChannel] : -1;
+	const depthScale = typeof shellReadOptions.depthScale === "number" && System.Number.isFinite(shellReadOptions.depthScale) ? shellReadOptions.depthScale : 1;
 	const positions = [];
 	const normals = [];
 	const indices = [];
+	const colors = [];
+	const uvs = [];
+	const depthOffsets = depthChannelIndex >= 0 ? [] : null;
+	let hasUv = false;
 	const widthScales = isWidthFromVertexColor ? [] : null;
 	const isSkinned = node.skin !== undefined;
 	const joints = isSkinned ? [] : null;
@@ -770,17 +881,46 @@ function addRebuiltOutline(builder, json, binaryBuffer, node, matrix, outlineWid
 		let primitiveWeights = isSkinned ? readWeightAccessor(json, binaryBuffer, attributes.WEIGHTS_0) : null;
 		let primitiveWidthScales = isWidthFromVertexColor ? readVertexColorAlphas(json, binaryBuffer, attributes.COLOR_0, primitivePositions.length / 3) : null;
 		const primitiveMorphTargets = readMorphTargets(json, binaryBuffer, node, primitive, primitiveNormals === null ? primitiveIndices : null);
+		// 껍데기 점의 텍스처 좌표와 깊이 밀기. (몸과 같은 TEXCOORD_0, 깊이 밀기는 COLOR_0 의 한 채널 x 배)
+		const pbrMetallicRoughness = material.pbrMetallicRoughness !== undefined ? material.pbrMetallicRoughness : {};
+		const transformedTextureInfo = pbrMetallicRoughness.baseColorTexture !== undefined ? pbrMetallicRoughness.baseColorTexture : material.emissiveTexture;
+		let primitiveUvs = applyTextureTransform(attributes.TEXCOORD_0 !== undefined ? readFloatAccessor(json, binaryBuffer, attributes.TEXCOORD_0) : null, transformedTextureInfo, 0);
+		let primitiveDepthOffsets = null;
+		if (depthOffsets !== null) {
+			const vertexCount = primitivePositions.length / 3;
+			primitiveDepthOffsets = new System.Float64Array(vertexCount);
+			if (attributes.COLOR_0 !== undefined) {
+				const colorValues = readVertexColorValues(json, binaryBuffer, attributes.COLOR_0, vertexCount);
+				for (let vertexIndex = 0; vertexIndex < vertexCount; ++vertexIndex) {
+					primitiveDepthOffsets[vertexIndex] = colorValues[vertexIndex * 4 + depthChannelIndex] * depthScale;
+				}
+			}
+		}
 		if (primitiveNormals === null) {
 			// 노멀이 없으면 몸과 같이 평평한 노멀로 짓는다. (껍데기는 같은 자리 점을 함께 밀어 이어진다)
 			if (primitiveWidthScales !== null) {
 				primitiveWidthScales = unweldAttribute(primitiveWidthScales, primitiveIndices, 1);
 			}
-			const flatPrimitive = createFlatNormals(primitivePositions, primitiveIndices, primitiveJoints, primitiveWeights, null, null);
+			if (primitiveDepthOffsets !== null) {
+				primitiveDepthOffsets = unweldAttribute(primitiveDepthOffsets, primitiveIndices, 1);
+			}
+			const flatPrimitive = createFlatNormals(primitivePositions, primitiveIndices, primitiveJoints, primitiveWeights, primitiveUvs, null);
 			primitivePositions = flatPrimitive.positions;
 			primitiveNormals = flatPrimitive.normals;
 			primitiveIndices = flatPrimitive.indices;
 			primitiveJoints = flatPrimitive.joints;
 			primitiveWeights = flatPrimitive.weights;
+			primitiveUvs = flatPrimitive.uvs;
+		}
+		const primitiveColor = readVertexBaseColor(pbrMetallicRoughness.baseColorFactor !== undefined ? pbrMetallicRoughness.baseColorFactor : [1, 1, 1, 1], shellColorSpace);
+		const primitiveVertexCount = primitivePositions.length / 3;
+		hasUv = hasUv || primitiveUvs !== null;
+		for (let vertexIndex = 0; vertexIndex < primitiveVertexCount; ++vertexIndex) {
+			colors.push(primitiveColor[0], primitiveColor[1], primitiveColor[2]);
+			uvs.push(primitiveUvs !== null ? primitiveUvs[vertexIndex * 2] : 0, primitiveUvs !== null ? primitiveUvs[vertexIndex * 2 + 1] : 0);
+			if (depthOffsets !== null) {
+				depthOffsets.push(primitiveDepthOffsets[vertexIndex]);
+			}
 		}
 		for (let valueIndex = 0; valueIndex < primitivePositions.length; ++valueIndex) {
 			positions.push(primitivePositions[valueIndex]);
@@ -817,10 +957,11 @@ function addRebuiltOutline(builder, json, binaryBuffer, node, matrix, outlineWid
 		return;
 	}
 	const partMatrix = isSkinned ? Matrix4.createIdentity() : matrix;
+	const shellIndices = shellReadOptions.isMaterialFollowed === true ? readFacingIndices(indices, partMatrix) : indices;
 	// 정수 위치 뼈대 메시는 메시 좌표가 양자화 칸이라, 굵기를 쉬는 자세의 모형 좌표로 맞춘다. (실수 위치는 메시 좌표 그대로)
 	const shellWidth = isSkinned && hasIntegerPositions ? outlineWidth / readSkinBindScale(json, binaryBuffer, json.skins[node.skin]) : outlineWidth;
 	const firstOutlineVertex = builder.getOutlineVertexCount();
-	builder.addTriangleShell(positions, normals, indices, partMatrix, shellWidth, joints, weights, widthScales);
+	builder.addTriangleShell(positions, normals, shellIndices, partMatrix, shellWidth, joints, weights, widthScales, { colors: colors, uvs: hasUv ? uvs : null, depthOffsets: depthOffsets });
 	if (morphTargetLists.length > 0) {
 		builder.addOutlineMorphTargets(firstOutlineVertex, morphTargetLists, partMatrix);
 	}
@@ -849,10 +990,10 @@ function readVertexColorAlphas(json, binaryBuffer, accessorIndex, vertexCount) {
 }
 
 //==============================================================================
-// 읽기 꼴의 꼭짓점 색 쓰임. (readOptions.vertexColorUsage 가 detail 이면 detail, baseColor 면 baseColor, 아니면 기본 color)
+// 읽기 꼴의 꼭짓점 색 쓰임. (readOptions.vertexColorUsage 가 detail 이면 detail, baseColor 면 baseColor, 아니면 기본 color, isMaterialFollowed 를 켰으면 그 자리는 baseColor)
 //==============================================================================
 /**
- * @param { object | null } readOptions - 읽기 꼴. ({ vertexColorUsage })
+ * @param { object | null } readOptions - 읽기 꼴. ({ vertexColorUsage, isMaterialFollowed })
  * @returns { string } ToonVertexColorUsage 값.
  */
 function readVertexColorUsage(readOptions) {
@@ -862,7 +1003,7 @@ function readVertexColorUsage(readOptions) {
 	if (readOptions.vertexColorUsage === ToonVertexColorUsage.detail) {
 		return ToonVertexColorUsage.detail;
 	}
-	if (readOptions.vertexColorUsage === ToonVertexColorUsage.baseColor) {
+	if (readOptions.vertexColorUsage === ToonVertexColorUsage.baseColor || readOptions.isMaterialFollowed === true) {
 		return ToonVertexColorUsage.baseColor;
 	}
 	return ToonVertexColorUsage.color;
@@ -962,7 +1103,7 @@ function readSkeleton(json, binaryBuffer) {
 			const times = readFloatAccessor(json, binaryBuffer, sampler.input);
 			const values = readFloatAccessor(json, binaryBuffer, sampler.output);
 			duration = System.Math.max(duration, times[times.length - 1]);
-			channels.push({ nodeIndex: channel.target.node, path: channel.target.path, times: times, values: values, isStep: sampler.interpolation === "STEP" });
+			channels.push({ nodeIndex: channel.target.node, path: channel.target.path, times: times, values: values, isStep: sampler.interpolation === "STEP", isCubicSpline: sampler.interpolation === "CUBICSPLINE" });
 		}
 		const extras = animation.extras !== undefined && animation.extras !== null ? animation.extras : {};
 		animations[animation.name] = { duration: duration, channels: channels, extras: extras };
@@ -1047,15 +1188,22 @@ function visitMeshNodes(json, visitEvent) {
 //==============================================================================
 /**
  * @param { ArrayBuffer } arrayBuffer - GLB 파일 전체.
- * @param { object | null } [outlineOptions] { width, partWidths, addedParts, innerParts, innerOverParts, innerWidth, outlineWidthFromVertexColor } 주면 GLB 의 바깥선 껍데기 대신 ".outline" 짝이 있는 노드의 몸으로 껍데기를 새로 짓는다. (모형 좌표의 굵기, partWidths 는 노드 이름마다, addedParts 는 짝이 없어도 껍데기를 지을 노드 이름)
+ * @param { object | null } [outlineOptions] { width, partWidths, addedParts, innerParts, innerOverParts, innerWidth, outlineWidthFromVertexColor, outlineDepthFromVertexColor, outlineDepthScale } 주면 GLB 의 바깥선 껍데기 대신 ".outline" 짝이 있는 노드의 몸으로 껍데기를 새로 짓는다. (모형 좌표의 굵기, partWidths 는 노드 이름마다, addedParts 는 짝이 없어도 껍데기를 지을 노드 이름)
  *   width 가 0 이면 껍데기를 하나도 짓지 않는다. (GLB 의 껍데기도 담지 않음)
  *   innerParts(노드 이름들)는 innerWidth 가 0 보다 크면 그 굵기의 껍데기를 하나 더 지어 바깥선 껍데기 끝에 담고, 그 자리를 innerOutlineRanges({ start, count } 들)로 돌려준다. (몸을 그린 뒤 그 부위를 둘레의 가는 선과 함께 한 번 더 그림)
  *   innerParts 와 그 위에 얹힌 innerOverParts(노드 이름들, 유리 위의 빛 반사 등)의 몸이 든 자리는 GLB 의 노드 차례대로 innerBodyRanges 로 돌려준다. (innerParts 가 없으면 빔)
  *   outlineWidthFromVertexColor (기본 false) 가 참이면 새로 짓는 껍데기(안쪽 껍데기도)의 굵기에 꼭짓점마다 COLOR_0 의 알파를 곱한다. (알파 0 은 선 없음, 1 은 width 그대로, COLOR_0 이 없거나 RGB 뿐이면 그대로)
  *   lilToon 의 RGBA -> Normal & Width 의 A, 길티기어 Xrd 와 붕괴3rd 의 꼭짓점 색 바깥선 굵기와 같은 뜻이다. 짓기 때 곱하니 셰이더 비용이 없다. GLB 에 미리 그린 껍데기(재질 extras.outline)는 이미 부풀린 것이라 그대로 둔다.
+ *   outlineDepthFromVertexColor (ToonVertexColorChannel 의 "r", "g", "b", 기본 null) 를 주면 새로 짓는 껍데기의 점마다 COLOR_0 의 그 채널 x outlineDepthScale (기본 1) 을 깊이 밀기(월드 길이, outlineDepthData)로 담는다. (COLOR_0 이 없는 프리미티브는 0, 툰 렌더러의 outlineVertexDepthScale 이 곱해 밀어 안쪽 선을 몸 뒤로 묻는다)
+ *   새로 짓는 껍데기는 점마다 재질 색과 TEXCOORD_0 을 outlineColorData, outlineUvData 로 담는다. (툰 렌더러의 outlineBaseColorBlend, outlineWidthTexture, outlineColorTexture)
  * @param { string } [colorSpace] - 색 공간. (ColorSpace, 기본은 엔진의 색 공간, 그릴 ToonRenderer 의 getColorSpace 와 같은 값. 선형 baseColorFactor 를 꼭짓점 sRGB 색으로 바꾸는 곡선을 고른다)
- * @param { object | null } [readOptions] - 읽기 꼴. ({ vertexColorUsage }, 기본 null 이면 지금까지와 같은 배열)
+ * @param { object | null } [readOptions] - 읽기 꼴. ({ vertexColorUsage, isMaterialFollowed }, 기본 null 이면 지금까지와 같은 배열)
  *   vertexColorUsage (ToonVertexColorUsage.color 기본, detail, baseColor) 가 detail 이면 COLOR_0 의 RGBA 를 꼭짓점 무늬 칸에 담는다. (툰 렌더러의 꼭짓점 그늘 채널이 읽는다, ToonVertexColorUsage 머리말) baseColor 면 COLOR_0 의 RGB 를 바탕색에 곱해 꼭짓점 몸 색으로 담는다.
+ *   isMaterialFollowed (기본 false) 가 true 면 glTF 재질의 doubleSided, alphaMode, alphaCutoff, 바탕색의 알파와 COLOR_0 을 따른다. (공통 길로 그린 스킨 모형의 재질과 같은 뜻, glTF 2.0)
+ *   재질 범위마다 drawOptions 를 담는다. ({ indexStart, indexCount, hasOutline: false, cullMode } 와 쓰는 것만 isAlphaIgnored, alphaCutoff, alpha, blendMode) 그대로 ToonRenderer.drawMesh 나 DrawQueue3D.addMesh 의 그리기 꼴로 준다.
+ *   바탕 텍스처는 따로 올려 baseColorTexture 로 더한다. (baseColorImage 가 가리키는 그림) 바깥선 껍데기는 재질마다 나뉘지 않아 꺼 두니 drawMeshOutline 이나 isBodyDrawn: false, castsShadow: false 로 한 번 따로 그린다.
+ *   COLOR_0 의 RGB 는 0 ~ 1 로 잘라 바탕색에 곱한다. (vertexColorUsage 가 detail 이면 곱하지 않는다) COLOR_0 의 알파는 툰이 읽지 않아 MASK 와 BLEND 에 들지 않는다. (툰으로 그린 스킨 모형과 같다)
+ *   음수 크기의 노드는 감기를 뒤집어 담아 앞면이 보인다.
  * @returns { object } MeshBuilder.readArrays 의 꼴과 skeleton (없으면 null), innerOutlineRanges, innerBodyRanges. (ToonRenderer.createMesh 에 넘긴다)
  * @example <caption>재질 범위마다 따로 칠하기</caption>
  * import { ToonRenderer, readGlbArrays, Camera3D, Matrix4, Vector3 } from "./vanilla.js";
@@ -1075,10 +1223,50 @@ function visitMeshNodes(json, visitEvent) {
  * }
  * renderer.drawMeshOutline(mesh, modelMatrix);
  * renderer.endFrame();
+ * @example <caption>파일의 양면, 알파 문턱, 비침을 따라 ToonRenderer 로 바로 그리기</caption>
+ * import { ToonRenderer, readGlbArrays, readGlbImages, decodeGlbImage, Camera3D, Matrix4, Vector3 } from "./vanilla.js";
+ * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+ * const arrayBuffer = await (await fetch("examples/ancientmountain/assets/mannequin_female.glb")).arrayBuffer();
+ * const arrays = readGlbArrays(arrayBuffer, null, renderer.getColorSpace(), { isMaterialFollowed: true });
+ * const mesh = renderer.createMesh(arrays);
+ * const textures = await Promise.all(readGlbImages(arrayBuffer).map(async (image) => image.data.length > 0 ? renderer.createTexture(await decodeGlbImage(image)) : null));
+ * const camera = new Camera3D();
+ * camera.setPerspective(0.8, 0.1, 100);
+ * camera.lookAt(Vector3.create(0, 1.5, 4), Vector3.create(0, 1, 0), Vector3.create(0, 1, 0));
+ * // Opaque ranges first, blended ranges last.
+ * const isBlended = (materialRange) => materialRange.drawOptions.blendMode !== undefined;
+ * const materialRanges = arrays.materialRanges.filter((materialRange) => !isBlended(materialRange)).concat(arrays.materialRanges.filter(isBlended));
+ * renderer.beginFrameWithCamera(camera);
+ * for (const materialRange of materialRanges) {
+ * 	renderer.drawMesh(mesh, Matrix4.createIdentity(), { ...materialRange.drawOptions, baseColorTexture: materialRange.baseColorImage >= 0 ? textures[materialRange.baseColorImage] : null });
+ * }
+ * renderer.endFrame();
+ * @example <caption>같은 꼴을 DrawQueue3D 에 담아 그림자와 바깥선까지 그리기</caption>
+ * import { ToonRenderer, DrawQueue3D, ShadowMap, readGlbArrays, Camera3D, Matrix4, Vector3 } from "./vanilla.js";
+ * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+ * const renderer = new ToonRenderer(webGL2RenderingContext);
+ * const arrayBuffer = await (await fetch("examples/ancientmountain/assets/mannequin_female.glb")).arrayBuffer();
+ * const arrays = readGlbArrays(arrayBuffer, { width: 0.02, addedParts: ["Mannequin_F"] }, renderer.getColorSpace(), { isMaterialFollowed: true });
+ * const mesh = renderer.createMesh(arrays);
+ * const shadowMap = new ShadowMap(webGL2RenderingContext, 1024);
+ * shadowMap.updateLightMatrix(Vector3.create(0, 1, 0), Vector3.create(-0.4, -1, -0.3), 3, 0.5, 20);
+ * const camera = new Camera3D();
+ * camera.setPerspective(0.8, 0.1, 100);
+ * camera.lookAt(Vector3.create(0, 1.5, 4), Vector3.create(0, 1, 0), Vector3.create(0, 1, 0));
+ * const queue = new DrawQueue3D();
+ * const modelMatrix = Matrix4.createIdentity();
+ * for (const materialRange of arrays.materialRanges) {
+ * 	queue.addMesh(mesh, modelMatrix, materialRange.drawOptions);
+ * }
+ * queue.addMesh(mesh, modelMatrix, { isBodyDrawn: false, castsShadow: false });
+ * queue.drawShadows(renderer, shadowMap);
+ * renderer.setShadow(shadowMap);
+ * queue.draw(renderer, camera);
  */
 export function readGlbArrays(arrayBuffer, outlineOptions = null, colorSpace = readEngineColorSpace(), readOptions = null) {
 	const vertexColorSpace = readColorSpace(colorSpace);
 	const vertexColorUsage = readVertexColorUsage(readOptions);
+	const isMaterialFollowed = readOptions !== null && readOptions !== undefined && readOptions.isMaterialFollowed === true;
 	const chunks = readGlbChunks(arrayBuffer);
 	const json = chunks.json;
 	const binaryBuffer = chunks.binaryBuffer;
@@ -1088,19 +1276,20 @@ export function readGlbArrays(arrayBuffer, outlineOptions = null, colorSpace = r
 	const innerParts = isOutlineRebuilt && outlineOptions.innerParts !== undefined ? outlineOptions.innerParts : [];
 	const innerOverParts = isOutlineRebuilt && outlineOptions.innerOverParts !== undefined ? outlineOptions.innerOverParts : [];
 	const isWidthFromVertexColor = isOutlineRebuilt && outlineOptions.outlineWidthFromVertexColor === true;
+	const shellReadOptions = isOutlineRebuilt ? { colorSpace: vertexColorSpace, depthChannel: outlineOptions.outlineDepthFromVertexColor, depthScale: outlineOptions.outlineDepthScale, isMaterialFollowed: isMaterialFollowed } : {};
 	const innerNodes = [];
 	const innerBodyRanges = [];
 	visitMeshNodes(json, (node, matrix, partNode) => {
 		const bodyStart = builder.getIndexCount();
 		for (const primitive of json.meshes[node.mesh].primitives) {
-			addPrimitive(builder, json, binaryBuffer, node, primitive, matrix, isOutlineRebuilt, partNode, vertexColorSpace, vertexColorUsage);
+			addPrimitive(builder, json, binaryBuffer, node, primitive, matrix, isOutlineRebuilt, partNode, vertexColorSpace, vertexColorUsage, isMaterialFollowed);
 		}
 		if (!isOutlineRebuilt) {
 			return;
 		}
 		const outlineWidth = readRebuiltOutlineWidth(partNode, nodeNames, outlineOptions);
 		if (outlineWidth !== null) {
-			addRebuiltOutline(builder, json, binaryBuffer, node, matrix, outlineWidth, isWidthFromVertexColor);
+			addRebuiltOutline(builder, json, binaryBuffer, node, matrix, outlineWidth, isWidthFromVertexColor, shellReadOptions);
 		}
 		const nodeName = typeof partNode.name === "string" ? partNode.name : "";
 		if (innerParts.includes(nodeName)) {
@@ -1119,7 +1308,7 @@ export function readGlbArrays(arrayBuffer, outlineOptions = null, colorSpace = r
 			break;
 		}
 		const innerStart = builder.getOutlineIndexCount();
-		addRebuiltOutline(builder, json, binaryBuffer, innerNode.node, innerNode.matrix, innerWidth, isWidthFromVertexColor);
+		addRebuiltOutline(builder, json, binaryBuffer, innerNode.node, innerNode.matrix, innerWidth, isWidthFromVertexColor, shellReadOptions);
 		const innerCount = builder.getOutlineIndexCount() - innerStart;
 		if (innerCount > 0) {
 			innerOutlineRanges.push({ start: innerStart, count: innerCount });
@@ -1175,7 +1364,7 @@ export function readGlbImages(arrayBuffer) {
 //==============================================================================
 /**
  * @param { object } image { mimeType, data }
- * @returns { Promise<ImageBitmap> } 풀어 낸 그림. (ToonRenderer.createTexture 에 넘긴다)
+ * @returns { Promise<ImageBitmap | HTMLImageElement> } 풀어 낸 그림. (ToonRenderer.createTexture 에 넘긴다, 사파리에서 알파가 있는 그림은 색이 뭉개지지 않게 그림 요소다)
  * @example <caption>첫 그림 하나를 풀어 텍스처로</caption>
  * import { ToonRenderer, readGlbImages, decodeGlbImage } from "./vanilla.js";
  * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
@@ -1188,7 +1377,7 @@ export function readGlbImages(arrayBuffer) {
  */
 export function decodeGlbImage(image) {
 	const blob = new System.Blob([image.data], { type: image.mimeType });
-	return System.createImageBitmap(blob, { premultiplyAlpha: "none", colorSpaceConversion: "none" });
+	return decodeStraightImage(blob, { premultiplyAlpha: "none", colorSpaceConversion: "none" });
 }
 
 //==============================================================================
@@ -1199,9 +1388,9 @@ export function decodeGlbImage(image) {
 //==============================================================================
 /**
  * @param { ArrayBuffer } arrayBuffer - GLB 파일 전체.
- * @param { object | null } [outlineOptions] readGlbArrays 와 같음. (outlineWidthFromVertexColor 도 같다)
+ * @param { object | null } [outlineOptions] readGlbArrays 와 같음. (outlineWidthFromVertexColor, outlineDepthFromVertexColor, outlineDepthScale 도 같다)
  * @param { string } [colorSpace] - 색 공간. (readGlbArrays 와 같음, 기본은 엔진의 색 공간)
- * @param { object | null } [readOptions] - 읽기 꼴. (readGlbArrays 와 같음, { vertexColorUsage })
+ * @param { object | null } [readOptions] - 읽기 꼴. (readGlbArrays 와 같음, { vertexColorUsage, isMaterialFollowed })
  * @returns { object } { 노드 이름: MeshBuilder.readArrays 의 꼴과 extras, alpha } 부품마다의 배열.
  * @example <caption>부품마다 메시를 따로 올려 하나만 숨기기</caption>
  * import { ToonRenderer, readGlbNodeArrays, Camera3D, Matrix4, Vector3 } from "./vanilla.js";
@@ -1230,6 +1419,7 @@ export function decodeGlbImage(image) {
 export function readGlbNodeArrays(arrayBuffer, outlineOptions = null, colorSpace = readEngineColorSpace(), readOptions = null) {
 	const vertexColorSpace = readColorSpace(colorSpace);
 	const vertexColorUsage = readVertexColorUsage(readOptions);
+	const isMaterialFollowed = readOptions !== null && readOptions !== undefined && readOptions.isMaterialFollowed === true;
 	const chunks = readGlbChunks(arrayBuffer);
 	const json = chunks.json;
 	const binaryBuffer = chunks.binaryBuffer;
@@ -1238,6 +1428,7 @@ export function readGlbNodeArrays(arrayBuffer, outlineOptions = null, colorSpace
 	const partAlphas = {};
 	const isOutlineRebuilt = outlineOptions !== null;
 	const isWidthFromVertexColor = isOutlineRebuilt && outlineOptions.outlineWidthFromVertexColor === true;
+	const shellReadOptions = isOutlineRebuilt ? { colorSpace: vertexColorSpace, depthChannel: outlineOptions.outlineDepthFromVertexColor, depthScale: outlineOptions.outlineDepthScale, isMaterialFollowed: isMaterialFollowed } : {};
 	const nodeNames = readNodeNames(json);
 	visitMeshNodes(json, (node, matrix, partNode) => {
 		const nodeName = typeof partNode.name === "string" ? partNode.name : "";
@@ -1249,7 +1440,7 @@ export function readGlbNodeArrays(arrayBuffer, outlineOptions = null, colorSpace
 			partExtras[partName] = partNode.extras;
 		}
 		for (const primitive of json.meshes[node.mesh].primitives) {
-			addPrimitive(builders[partName], json, binaryBuffer, node, primitive, matrix, isOutlineRebuilt, partNode, vertexColorSpace, vertexColorUsage);
+			addPrimitive(builders[partName], json, binaryBuffer, node, primitive, matrix, isOutlineRebuilt, partNode, vertexColorSpace, vertexColorUsage, isMaterialFollowed);
 			const material = primitive.material !== undefined && json.materials !== undefined ? json.materials[primitive.material] : {};
 			if (material.alphaMode === "BLEND") {
 				const pbrMetallicRoughness = material.pbrMetallicRoughness !== undefined ? material.pbrMetallicRoughness : {};
@@ -1263,7 +1454,7 @@ export function readGlbNodeArrays(arrayBuffer, outlineOptions = null, colorSpace
 		}
 		const outlineWidth = readRebuiltOutlineWidth(partNode, nodeNames, outlineOptions);
 		if (outlineWidth !== null) {
-			addRebuiltOutline(builders[partName], json, binaryBuffer, node, matrix, outlineWidth, isWidthFromVertexColor);
+			addRebuiltOutline(builders[partName], json, binaryBuffer, node, matrix, outlineWidth, isWidthFromVertexColor, shellReadOptions);
 		}
 	});
 	const partArrays = {};
@@ -1374,10 +1565,10 @@ export function readGlbNodeInfos(arrayBuffer) {
 }
 
 //==============================================================================
-// 움직임의 한 갈래를 그 시각에서 읽기. (LINEAR 는 사이를 섞고 돌림은 사원수를 정규화해 섞음, STEP 은 앞 키)
+// 움직임의 한 갈래를 그 시각에서 읽기. (LINEAR 는 사이를 섞고 돌림은 사원수를 정규화해 섞음, STEP 은 앞 키, CUBICSPLINE 은 접선을 쓰는 에르미트)
 //==============================================================================
 /**
- * @param { object } channel { times, values, path, isStep }
+ * @param { object } channel { times, values, path, isStep, isCubicSpline }
  * @param { number } time - 움직임 안의 시각. (초)
  * @returns { Array<number> } 그 시각의 값. (돌림은 사원수 4, 자리와 크기는 3)
  */
@@ -1385,12 +1576,15 @@ function sampleChannel(channel, time) {
 	const times = channel.times;
 	const componentCount = channel.path === "rotation" ? 4 : 3;
 	const values = channel.values;
+	// CUBICSPLINE 은 키마다 들어오는 접선, 값, 나가는 접선이다. (값은 둘째 묶음)
+	const keyStride = channel.isCubicSpline ? componentCount * CUBIC_SPLINE_GROUP_COUNT : componentCount;
+	const valueOffset = channel.isCubicSpline ? componentCount : 0;
 	if (time <= times[0] || times.length === 1) {
-		return System.Array.from(values.slice(0, componentCount));
+		return System.Array.from(values.slice(valueOffset, valueOffset + componentCount));
 	}
 	const lastIndex = times.length - 1;
 	if (time >= times[lastIndex]) {
-		return System.Array.from(values.slice(lastIndex * componentCount, lastIndex * componentCount + componentCount));
+		return System.Array.from(values.slice(lastIndex * keyStride + valueOffset, lastIndex * keyStride + valueOffset + componentCount));
 	}
 	let keyIndex = 0;
 	while (keyIndex < lastIndex - 1 && times[keyIndex + 1] <= time) {
@@ -1403,6 +1597,13 @@ function sampleChannel(channel, time) {
 	}
 	const ratio = (time - times[keyIndex]) / (times[keyIndex + 1] - times[keyIndex]);
 	const result = [];
+	if (channel.isCubicSpline) {
+		for (let componentIndex = 0; componentIndex < componentCount; ++componentIndex) {
+			result.push(sampleCubicSpline(values, keyIndex, keyIndex + 1, componentCount, componentIndex, times[keyIndex + 1] - times[keyIndex], ratio));
+		}
+		const length = componentCount === 4 ? System.Math.hypot(result[0], result[1], result[2], result[3]) : 0;
+		return length > 0 ? result.map((value) => value / length) : result;
+	}
 	// 사원수는 가까운 쪽으로 섞는다. (q 와 -q 는 같은 돌림)
 	let sign = 1;
 	if (componentCount === 4) {
@@ -1533,7 +1734,8 @@ export function readAnimationSwing(skeleton, animationName, nodeIndex) {
 			continue;
 		}
 		const values = channel.values;
-		for (let offset = 0; offset + 4 <= values.length; offset += 4) {
+		const keyStride = channel.isCubicSpline ? 4 * CUBIC_SPLINE_GROUP_COUNT : 4;
+		for (let offset = channel.isCubicSpline ? 4 : 0; offset + 4 <= values.length; offset += keyStride) {
 			let dot = 0;
 			for (let componentIndex = 0; componentIndex < 4; ++componentIndex) {
 				dot += values[offset + componentIndex] * restRotation[componentIndex];

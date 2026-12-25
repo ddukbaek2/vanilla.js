@@ -4,15 +4,21 @@
 const System = globalThis;
 import { Object } from "../base/object.js";
 import { Matrix4 } from "../base/matrix4.js";
+import { Vector3 } from "../base/vector3.js";
+import { decodeStraightImage, isFileColorElement, runWithFileColors } from "../core/graphic/browsergraphiclimit.js";
 import { WebGLStateCache } from "../core/graphic/webglstatecache.js";
+import { CompressedTexture } from "../core/graphic/compressedtexture.js";
 import { ColorSpace, readColorSpace, readEngineColorSpace } from "../core/graphic/colorspace.js";
 import { isResponseSuccess } from "../resource/responsecheck.js";
-import { JointBlockBuffer } from "./jointblock.js";
+import { JointBlockBuffer, JointBlockBufferPool } from "./jointblock.js";
 import { SkinnedModel, MORPH_TARGET_MAXIMUM } from "./skinnedmodel.js";
+import { TextureStreaming } from "./texturestreaming.js";
 import { TextureQualityTracker, applyBoundTextureQuality, readTextureLevelCount, readTextureQuality, readRequestedTextureAnisotropy } from "./texturequality.js";
 import { VERTEX_FLOAT_COUNT, SKIN_FLOAT_COUNT } from "./toon/meshbuilder.js";
 import { ToonBufferUsage } from "./toon/toonmaterial.js";
-import { LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS } from "./lightenvironment.js";
+import { BAKED_FILL_BIT, BAKED_SUN_BIT, LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS } from "./lightenvironment.js";
+import { COMPARE_FUNCTION_LESS_EQUAL_INDEX } from "./stencilstate.js";
+import { DrawRenderState } from "./drawrenderstate.js";
 
 
 /**
@@ -62,6 +68,9 @@ export const ATTRIBUTE_LOCATIONS_3D = System.Object.freeze({
 
 // 기본 인스턴스 하나의 수 개수. (행렬 16, 틴트 4, 모형마다 두는 한 인스턴스 버퍼의 꼴, ToonRenderer 의 TOON_INSTANCE_FLOAT_COUNT 와 같다)
 const DEFAULT_INSTANCE_FLOAT_COUNT = 20;
+
+// 모형 하나가 껍데기 꼭짓점 색을 붙였다고 기억할 버텍스 어레이 수. (넘으면 비우고 다시 붙인다)
+const OUTLINE_COLOR_VERTEX_ARRAY_LIMIT = 64;
 
 // 인스턴스 꼴에 넣을 수 있는 사용자 어트리뷰트 수의 상한. (어트리뷰트 자리 13, 14, 15)
 export const TOON_MAXIMUM_INSTANCE_ATTRIBUTES = 3;
@@ -114,7 +123,17 @@ const SHADER_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
  * }
  */
 export function extractFrustumPlanes(matrix) {
-	const elements = matrix.getElements();
+	return readElementsFrustumPlanes(matrix.getElements());
+}
+
+//==============================================================================
+// 행렬의 수에서 절두체의 면 여섯. (extractFrustumPlanes 와 같다)
+//==============================================================================
+/**
+ * @param { ArrayLike<number> } elements - 보기와 투영 행렬의 수 16. (열 차례)
+ * @returns { Array<Array<number>> } 면 여섯의 [a, b, c, d].
+ */
+function readElementsFrustumPlanes(elements) {
 	const readRow = (rowIndex) => {
 		return [elements[rowIndex], elements[4 + rowIndex], elements[8 + rowIndex], elements[12 + rowIndex]];
 	};
@@ -222,6 +241,20 @@ export function readHypot(x, y, z) {
 export function readMatrixDeterminant(elements) {
 	// readDeterminant(열 0, 열 1, 열 2) 와 같은 셈, 같은 차례. (배열을 짓지 않는다)
 	return elements[0] * (elements[5] * elements[10] - elements[6] * elements[9]) - elements[1] * (elements[4] * elements[10] - elements[6] * elements[8]) + elements[2] * (elements[4] * elements[9] - elements[5] * elements[8]);
+}
+
+//==============================================================================
+// 모형을 감기를 뒤집어 그릴지. (모형 행렬이나 스킨 모형의 지금 자세 가운데 하나만 거울이면 true, 그리기 꼴이 isMirrored 를 주지 않았을 때)
+// - glTF 2.0: 노드의 전역 변환의 행렬식이 음수면 감기가 뒤집힌다. 스킨 모형은 노드의 변환이 관절 행렬에 들어 있어 모형이 따로 알린다. (writePoseBounds 의 isPoseMirrored)
+//==============================================================================
+/**
+ * @param { object } mesh - 그릴 모형.
+ * @param { ArrayLike<number> } modelElements - 모형 행렬의 수 16.
+ * @returns { boolean } 뒤집어 그리면 true.
+ * @private
+ */
+export function isMirroredMesh(mesh, modelElements) {
+	return (readMatrixDeterminant(modelElements) < 0) !== (mesh.isPoseMirrored === true);
 }
 
 
@@ -492,6 +525,111 @@ export const LIGHT_UPLOAD_NO_POINT_RANGE = 8; // 반지름 창. (자리의 w 를
 const POINT_LIGHT_CULL_SCALE = 1.001; // 물체별 빛 목록이 빛을 거를 때 반지름과 경계 구 반지름의 합에 곱할 여유. (float32 로 셈한 화소 자리의 오차를 덮는다)
 const POINT_LIGHT_CULL_MARGIN = 0.001; // 더할 여유. (월드 단위)
 const DRAW_LIGHT_SPHERE = [0, 0, 0, 0]; // 물체별 빛 목록의 경계 구 칸. (다시 쓴다)
+const POINT_POSITION_VALUES = new System.Float32Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS * 4); // 점광 유니폼 올리기 칸. (uploadLightEnvironment 가 다시 쓴다)
+const POINT_COLOR_VALUES = new System.Float32Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS * 3);
+const POINT_SHAPE_VALUES = new System.Float32Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS * 3);
+const POINT_SPOT_VALUES = new System.Float32Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS * 4);
+const POINT_CONE_VALUES = new System.Float32Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS * 2);
+
+//==============================================================================
+// 기억 칸의 재질이 든 바뀜 차례 번호. (재질 값이 푼 칸(툰도 스텐실과 깊이 비교)과 재질 블록에 들어 있어 바뀌면 다시 푼다, 재질 없는 그리기는 0)
+//==============================================================================
+/**
+ * @param { object } entry - 기억 칸.
+ * @returns { number } 바뀜 차례 번호.
+ */
+function readEntryMaterialVersion(entry) {
+	const material = entry.state[DRAW_STATE_MATERIAL_INDEX];
+	return material !== undefined && material !== null ? material.getVersion() : 0;
+}
+
+//==============================================================================
+// 기억 칸을 푼 뒤로 재질 값이 그대로인지.
+//==============================================================================
+/**
+ * @param { object } entry - 기억 칸.
+ * @returns { boolean } 그대로면 true.
+ */
+function isEntryMaterialCurrent(entry) {
+	return entry.materialVersion === readEntryMaterialVersion(entry);
+}
+
+//==============================================================================
+// 장면 빛 올리기. (해, 반구 바탕빛, 채움 빛, 점광과 스포트라이트를 지금 쓰는 프로그램의 유니폼으로, 점광 자리는 렌더 원점을 뺀 값)
+// - Renderer3D.uploadLightEnvironmentUniforms 와 SkinnedModelRenderer 가 같이 쓴다. (같은 이름의 유니폼, 셰이더가 쓰지 않는 것은 자리가 없어 넘어간다)
+// - removedPointParts 는 품질 덜기로 셰이더에서 뺀 점광 갈래를, 그 갈래를 지우지 않은 프로그램에서도 기여가 없게 올린다. (LIGHT_UPLOAD_NO_POINT_*)
+//==============================================================================
+/**
+ * @param { WebGL2RenderingContext } webGL2RenderingContext - 렌더링 컨텍스트.
+ * @param { ShaderProgram } shaderProgram - 올릴 프로그램. (지금 쓰는 것)
+ * @param { LightEnvironment } lightEnvironment - 장면 빛.
+ * @param { Array<number> } renderOrigin - 렌더 원점. ([x, y, z], 카메라 상대가 아니면 0)
+ * @param { number } [removedPointParts] - 뺄 점광 갈래. (LIGHT_UPLOAD_NO_POINT_* 비트, 기본 0)
+ */
+export function uploadLightEnvironment(webGL2RenderingContext, shaderProgram, lightEnvironment, renderOrigin, removedPointParts = 0) {
+	const sunDirection = lightEnvironment.getSunDirection();
+	const sunColor = lightEnvironment.getSunColor();
+	const skyColor = lightEnvironment.getSkyColor();
+	const groundColor = lightEnvironment.getGroundColor();
+	const fillLight = lightEnvironment.getFillLight();
+	webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("sunDirection"), sunDirection[0], sunDirection[1], sunDirection[2]);
+	webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("sunColor"), sunColor[0], sunColor[1], sunColor[2]);
+	webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("skyColor"), skyColor[0], skyColor[1], skyColor[2]);
+	webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("groundColor"), groundColor[0], groundColor[1], groundColor[2]);
+	webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("fillDirection"), fillLight.direction[0], fillLight.direction[1], fillLight.direction[2]);
+	webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("fillColor"), fillLight.color[0], fillLight.color[1], fillLight.color[2]);
+	const pointLights = lightEnvironment.getPointLights();
+	const pointLightCount = lightEnvironment.getPointLightCount();
+	const positionValues = POINT_POSITION_VALUES;
+	const colorValues = POINT_COLOR_VALUES;
+	const shapeValues = POINT_SHAPE_VALUES;
+	const spotValues = POINT_SPOT_VALUES;
+	const coneValues = POINT_CONE_VALUES;
+	positionValues.fill(0);
+	colorValues.fill(0);
+	shapeValues.fill(0);
+	spotValues.fill(0);
+	coneValues.fill(0);
+	const isRangeRemoved = (removedPointParts & LIGHT_UPLOAD_NO_POINT_RANGE) !== 0;
+	const isDecayRemoved = (removedPointParts & LIGHT_UPLOAD_NO_POINT_DECAY) !== 0;
+	const isSpotRemoved = (removedPointParts & LIGHT_UPLOAD_NO_POINT_SPOT) !== 0;
+	for (let lightIndex = 0; lightIndex < pointLightCount; ++lightIndex) {
+		const pointLight = pointLights[lightIndex];
+		positionValues.set([pointLight.position[0] - renderOrigin[0], pointLight.position[1] - renderOrigin[1], pointLight.position[2] - renderOrigin[2], isRangeRemoved ? 0 : pointLight.range], lightIndex * 4);
+		colorValues.set([pointLight.color[0] * pointLight.intensity, pointLight.color[1] * pointLight.intensity, pointLight.color[2] * pointLight.intensity], lightIndex * 3);
+		shapeValues.set([isDecayRemoved ? 0 : pointLight.decay, pointLight.rangeExponent, pointLight.wrap], lightIndex * 3);
+		if (pointLight.direction !== null && !isSpotRemoved) {
+			const outerCosine = System.Math.cos(pointLight.outerConeAngle);
+			const coneScale = 1 / System.Math.max(0.001, System.Math.cos(System.Math.min(pointLight.innerConeAngle, pointLight.outerConeAngle)) - outerCosine);
+			spotValues.set([pointLight.direction[0], pointLight.direction[1], pointLight.direction[2], 1], lightIndex * 4);
+			coneValues.set([coneScale, -outerCosine * coneScale], lightIndex * 2);
+		}
+	}
+	webGL2RenderingContext.uniform1i(shaderProgram.getUniformLocation("pointLightCount"), (removedPointParts & LIGHT_UPLOAD_NO_POINT_LIGHTS) !== 0 ? 0 : pointLightCount);
+	webGL2RenderingContext.uniform4fv(shaderProgram.getUniformLocation("pointLightPositions"), positionValues);
+	webGL2RenderingContext.uniform3fv(shaderProgram.getUniformLocation("pointLightColors"), colorValues);
+	webGL2RenderingContext.uniform3fv(shaderProgram.getUniformLocation("pointLightShapes"), shapeValues);
+	webGL2RenderingContext.uniform4fv(shaderProgram.getUniformLocation("pointLightSpots"), spotValues);
+	webGL2RenderingContext.uniform2fv(shaderProgram.getUniformLocation("pointLightCones"), coneValues);
+}
+
+//==============================================================================
+// 직접까지 구운 해와 채움 빛의 색을 0 으로 올리기. (구운 것을 받는 그리기가 같은 빛을 실시간으로 또 더하지 않게, uploadLightEnvironment 뒤에 부른다)
+// - 점광은 그리기마다의 빛 목록(pointLightCulledMask)에서 뺀다.
+//==============================================================================
+/**
+ * @param { WebGL2RenderingContext } webGL2RenderingContext - 렌더링 컨텍스트.
+ * @param { ShaderProgram } shaderProgram - 올릴 프로그램. (지금 쓰는 것)
+ * @param { number } bakedLightMask - 구운 빛의 비트. (LightEnvironment.readBakedLightMask, 0 이면 아무것도 하지 않는다)
+ */
+export function clearBakedLightUniforms(webGL2RenderingContext, shaderProgram, bakedLightMask) {
+	if ((bakedLightMask & BAKED_SUN_BIT) !== 0) {
+		webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("sunColor"), 0, 0, 0);
+	}
+	if ((bakedLightMask & BAKED_FILL_BIT) !== 0) {
+		webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("fillColor"), 0, 0, 0);
+	}
+}
 
 //==============================================================================
 // 두 수가 GL 에 같은 값으로 올라가는지. (0 과 -0 을 가르고, NaN 은 늘 다르다고 본다)
@@ -798,6 +936,72 @@ function readMorphExtent(morphTargets) {
 
 
 //==============================================================================
+// 바깥선 껍데기의 꼭짓점 색을 올리기 전까지 들고 있을 꼴로 줄이기. (안쪽용)
+// - 부품 색은 껍데기 하나의 모든 점에 같아서, 같은 색이 이어진 묶음마다 색 하나와 점 수로 담는다. (묶음마다 16 바이트)
+// - 점마다 색이 달라 묶음이 더 크면 색을 그대로 베낀다. (점마다 12 바이트, vertexCounts 는 null)
+// - 받은 배열은 붙들지 않는다. (부른 쪽이 나중에 고쳐도 걸리지 않는다)
+//==============================================================================
+/**
+ * @param { Float32Array } outlineColorData - 껍데기 점마다 sRGB 색 셋.
+ * @param { number } vertexCount - 껍데기 점 수. (1 이상)
+ * @returns { object } { vertexCount, colors, vertexCounts } (colors 는 묶음마다 셋, vertexCounts 는 묶음마다 점 수나 null)
+ */
+function packOutlineColors(outlineColorData, vertexCount) {
+	const floatCount = vertexCount * 3;
+	const isRunStart = (offset) => {
+		return offset === 0 || outlineColorData[offset] !== outlineColorData[offset - 3] || outlineColorData[offset + 1] !== outlineColorData[offset - 2] || outlineColorData[offset + 2] !== outlineColorData[offset - 1];
+	};
+	let runCount = 0;
+	for (let offset = 0; offset < floatCount; offset += 3) {
+		runCount += isRunStart(offset) ? 1 : 0;
+	}
+	if (runCount * 4 >= floatCount) {
+		return { vertexCount: vertexCount, colors: outlineColorData.slice(0, floatCount), vertexCounts: null };
+	}
+	const colors = new System.Float32Array(runCount * 3);
+	const vertexCounts = new System.Uint32Array(runCount);
+	let runIndex = -1;
+	for (let offset = 0; offset < floatCount; offset += 3) {
+		if (isRunStart(offset)) {
+			++runIndex;
+			colors[runIndex * 3] = outlineColorData[offset];
+			colors[runIndex * 3 + 1] = outlineColorData[offset + 1];
+			colors[runIndex * 3 + 2] = outlineColorData[offset + 2];
+		}
+		++vertexCounts[runIndex];
+	}
+	return { vertexCount: vertexCount, colors: colors, vertexCounts: vertexCounts };
+}
+
+
+//==============================================================================
+// 줄여 둔 껍데기 꼭짓점 색을 점마다 셋으로 풀기. (안쪽용, packOutlineColors 에 준 값과 비트까지 같다)
+//==============================================================================
+/**
+ * @param { object } outlineColorSource - packOutlineColors 의 결과.
+ * @returns { Float32Array } 껍데기 점마다 sRGB 색 셋.
+ */
+function unpackOutlineColors(outlineColorSource) {
+	const colors = outlineColorSource.colors;
+	const vertexCounts = outlineColorSource.vertexCounts;
+	if (vertexCounts === null) {
+		return colors;
+	}
+	const outlineColorData = new System.Float32Array(outlineColorSource.vertexCount * 3);
+	let offset = 0;
+	for (let runIndex = 0; runIndex < vertexCounts.length; ++runIndex) {
+		for (let vertexIndex = 0; vertexIndex < vertexCounts[runIndex]; ++vertexIndex) {
+			outlineColorData[offset] = colors[runIndex * 3];
+			outlineColorData[offset + 1] = colors[runIndex * 3 + 1];
+			outlineColorData[offset + 2] = colors[runIndex * 3 + 2];
+			offset += 3;
+		}
+	}
+	return outlineColorData;
+}
+
+
+//==============================================================================
 // UV 꼭짓점 배열 짓기. (2 번 UV 가 없으면 점마다 UV 2, 있으면 UV 와 2 번 UV 를 섞어 4)
 // - 셰이더의 vertexUv 는 vec4 다. 2 개만 올리면 zw 는 (0, 1) 로 읽힌다.
 //==============================================================================
@@ -862,6 +1066,36 @@ export function readOutlineVertexData(outlineVertexData, outlineBaseData) {
 		}
 	}
 	return data;
+}
+
+
+//==============================================================================
+// 묶인 버텍스 어레이의 삼각형 범위 그리기. (번호의 형식대로, 형식이 0 이면 번호 없이 꼭짓점 차례로, 렌더러의 그리기와 선의 판이 같이 쓴다)
+//==============================================================================
+/**
+ * @param { WebGL2RenderingContext } webGL2RenderingContext - GL 컨텍스트.
+ * @param { number } componentType - 번호의 형식. (UNSIGNED_INT, UNSIGNED_SHORT, 0 이면 번호 없음)
+ * @param { number } start - 첫 번호나 꼭짓점의 자리.
+ * @param { number } count - 번호나 꼭짓점의 수.
+ * @param { number } instanceCount - 인스턴스 수. (0 이면 보통 그리기)
+ */
+export function drawTriangleRange(webGL2RenderingContext, componentType, start, count, instanceCount) {
+	if (componentType === 0) {
+		if (instanceCount > 0) {
+			webGL2RenderingContext.drawArraysInstanced(webGL2RenderingContext.TRIANGLES, start, count, instanceCount);
+		}
+		else {
+			webGL2RenderingContext.drawArrays(webGL2RenderingContext.TRIANGLES, start, count);
+		}
+		return;
+	}
+	const byteOffset = start * (componentType === webGL2RenderingContext.UNSIGNED_SHORT ? 2 : 4);
+	if (instanceCount > 0) {
+		webGL2RenderingContext.drawElementsInstanced(webGL2RenderingContext.TRIANGLES, count, componentType, byteOffset, instanceCount);
+	}
+	else {
+		webGL2RenderingContext.drawElements(webGL2RenderingContext.TRIANGLES, count, componentType, byteOffset);
+	}
 }
 
 
@@ -1126,7 +1360,7 @@ export class InstanceLayout3D {
 //   앞의 GL 상태를 적어 두었다가 끝에서 돌린다. (깊이를 비우는 것은 부르는 쪽이 정한다)
 // - 화면 사각형: 뷰포트 안의 사각형에만 그린다. (투영을 사각형으로 옮기고 가위를 켠다, 노드 안에 그리는 3D 뷰)
 // - 카메라 상대: 켜면 렌더 원점(눈의 자리)을 뺀 값으로 GPU 에 올린다. (언리얼 5 의 큰 세계 좌표, 유니티 HDRP 의 카메라 상대 렌더링과 같은 꼴)
-// - 그림자 깊이 패스: ShadowMap 과 ShadowAtlas 의 칸마다 빛의 보기와 투영으로 같은 프레임 체계를 돈다.
+// - 그림자 깊이 패스: ShadowMap 과 그 캐릭터 칸, ShadowAtlas 의 칸마다 빛의 보기와 투영으로 같은 프레임 체계를 돈다.
 // - 프레임 블록: 패스마다 값을 한 번 써서 유니폼 블록 고리의 칸에 올린다. (값이 같은 칸은 다시 쓴다) 바탕은 보기와 투영, 카메라, 보기 돌림, 카메라 기울임을 쓰고,
 //   셰이딩 모형의 렌더러가 writeFrameBlockValues 를 덮어써 나머지 칸(그림자, 모서리 어둠, 바깥선 같은)을 더 쓴다.
 // - 프레임 통계: 그린 수, 거른 수, 드로우콜을 프레임마다 센다.
@@ -1160,6 +1394,7 @@ export class Renderer3D extends Object {
 	/** @private @type { WebGL2RenderingContext } */ #webGL2RenderingContext;
 	/** @private @type { WebGLStateCache } */ #stateCache; // 컨텍스트의 GL 상태 기억. (같은 텍스처 묶음과 고른 유닛을 다시 걸지 않을 때 묻는다)
 	/** @private @type { Float32Array } */ #viewProjectionElements; // 이번 패스의 보기와 투영. (화면 사각형을 걸면 그 사각형으로 옮긴 것)
+	/** @private @type { Float32Array } */ #unshiftedViewProjectionElements = new System.Float32Array(16); // applyClipShift 가 옮기기 전의 것. (releaseClipShift 가 되돌린다)
 	/** @private @type { Array<Array<number>> } */ #frustumPlanes; // 절두체의 면 여섯.
 	/** @private @type { Array<number> } */ #cameraPosition; // 눈의 자리. ([x, y, z, 1] 원근, [0, 0, 0, 0] 직교)
 	/** @private @type { Array<number> } */ #cameraForward; // 보는 방향.
@@ -1167,6 +1402,8 @@ export class Renderer3D extends Object {
 	/** @private @type { Float32Array } */ #viewRotationElements; // 이번 프레임의 보기 돌림 3x3. (매트캡의 보기 공간 노멀)
 	/** @private @type { number } */ #cameraRoll; // 이번 프레임의 카메라 기울임을 되돌리는 각. (라디안, 천사 고리)
 	/** @private @type { boolean } */ #isShadowPass; // 그림자 깊이 패스 중인지.
+	/** @private @type { boolean } */ #isDirectPass = false; // 부르는 쪽이 건 GL 상태 그대로 그리는 패스인지. (beginDirectPass)
+	/** @private @type { Float32Array | null } */ #directJointMatrices = null; // 부르는 쪽의 상태로 그리는 패스에서 마지막으로 올리고 묶은 뼈 행렬. (같은 뼈대의 드로어블이 이어지면 다시 견주지 않는다)
 	/** @private @type { number } */ #frameSerial; // 프레임 값이 바뀔 때마다 오르는 번호. (프레임 블록을 다시 쓸지 가른다)
 	/** @private @type { number } */ #frameNumber; // beginFrame 마다 오르는 번호. (프레임 블록 장을 다시 쓸 수 있는지 가른다)
 	/** @private @type { object | null } */ #savedState; // 앞의 그리기 상태. (끝이 돌린다)
@@ -1183,7 +1420,9 @@ export class Renderer3D extends Object {
 	/** @private @type { Array<number> } */ #renderOrigin = ZERO_RENDER_ORIGIN; // 지금 패스의 렌더 원점. ([x, y, z] 64 비트 수, 카메라 상대가 아니면 원점)
 	/** @private @type { string } */ #colorSpace; // 색 공간. (ColorSpace, 생성 때 정함, 색 텍스처 형식을 가른다, 셰이딩 모형의 렌더러는 프로그램의 정의도 이것으로 가른다)
 	/** @private @type { TextureQualityTracker } */ #textureQualityTracker; // createTexture 로 지은 밉맵 텍스처의 품질(이방성, 해상도 한계) 다시 걸기. (deleteTexture 가 뺀다)
+	/** @private @type { TextureStreaming | null } */ #textureStreaming; // 텍스처 스트리밍. (처음 쓸 때 짓는다, null 이면 아무 일도 하지 않는다)
 	/** @private @type { JointBlockBuffer } */ #jointBlockBuffer; // 뼈 행렬 유니폼 블록의 버퍼. (뼈 행렬 96 개는 기본 블록 정점 유니폼 한도를 넘어 블록으로 올린다)
+	/** @private @type { JointBlockBufferPool } */ #jointBlockBufferPool; // 스킨 모형의 뼈 행렬 블록 버퍼 모음. (모형마다 하나, uploadDrawableJointMatrices)
 	/** @private @type { object } */ #materialBlocks; // 재질 블록 갈래. (createBlockCache, 바인딩 MATERIAL_BLOCK_BINDING, 값이 같은 블록은 하나)
 	/** @private @type { WeakMap<object, object> } */ #drawEntryOfOptions = new System.WeakMap(); // 그리기 꼴 객체 → 기억 칸. ({ keys, values, numbers (얕은 사본), state (푼 칸), materialBlock, outlineBlock, ... })
 	/** @private @type { number } */ #drawEntryGeneration = 1; // 블록 갈래를 지운 판 번호. (그리기 줄의 칸과 그리기 항목이 쥔 기억 칸의 블록이 지운 것을 가리키지 않게, clearBlockCache 마다 오른다)
@@ -1191,13 +1430,10 @@ export class Renderer3D extends Object {
 	/** @private @type { object | null } */ #hintEntry = null; // 그 칸이 푼 기억 칸.
 	/** @private @type { number } */ #trustSerial = 1; // 그리기 줄이 꼴을 고치지 않는다고 맡긴 판 번호. (beginTrustedOptions 마다 오른다)
 	/** @private @type { boolean } */ #isTrusting = false; // 지금 맡긴 판인지. (맡긴 판에서 한 번 견준 꼴은 다시 견주지 않는다)
-	/** @private @type { Float32Array } */ #pointPositionValues = new System.Float32Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS * 4); // 점광 유니폼 올리기 칸.
-	/** @private @type { Float32Array } */ #pointColorValues = new System.Float32Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS * 3);
-	/** @private @type { Float32Array } */ #pointShapeValues = new System.Float32Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS * 3);
-	/** @private @type { Float32Array } */ #pointSpotValues = new System.Float32Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS * 4);
-	/** @private @type { Float32Array } */ #pointConeValues = new System.Float32Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS * 2);
 	/** @private @type { LightEnvironment | null } */ #cullLightEnvironment = null; // 물체별 빛 목록에 쓸 점광 자리를 담은 장면 빛과 판 번호. (readPointLightCulledMask)
 	/** @private @type { number } */ #cullLightVersion = -1;
+	/** @private @type { boolean } */ #isDepthPrepass = false; // 그리기 줄의 깊이 먼저 그리기 중인지. (스텐실은 견주기만 하고 깊이 쓰기는 그리기 줄이 정한다)
+	/** @private @type { DrawRenderState } */ #drawRenderState; // 그리기마다의 스텐실, 깊이 비교, 깊이 쓰기.
 	/** @private @type { Array<number> } */ #cullLightOrigin = ZERO_RENDER_ORIGIN; // 물체별 빛 목록의 점광 자리를 셈한 렌더 원점.
 	/** @private @type { number } */ #cullLightBits = 0; // 반지름이 있어 거를 수 있는 점광의 비트.
 	/** @private @type { Float64Array } */ #cullLightValues = new System.Float64Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS * 4); // 점광마다 [x, y, z, 반지름]. (반지름이 있는 빛만 채운다)
@@ -1208,12 +1444,13 @@ export class Renderer3D extends Object {
 	/**
 	 * @constructor
 	 * @param { WebGL2RenderingContext } webGL2RenderingContext - 그릴 WebGL2 렌더링 컨텍스트.
-	 * @param { object | null } [options] - { colorSpace (ColorSpace, 기본은 엔진의 색 공간 EngineConfiguration.colorSpace, 엔진이 없으면 gamma) }
+	 * @param { object | null } [options] - { colorSpace (ColorSpace, 기본은 엔진의 색 공간 EngineConfiguration.colorSpace, 엔진이 없으면 gamma), ownerName (알림 글의 앞에 붙일 이름, 기본 "Renderer3D") }
 	 */
 	constructor(webGL2RenderingContext, options = null) {
 		super();
 		this.#webGL2RenderingContext = webGL2RenderingContext;
 		this.#stateCache = WebGLStateCache.attach(webGL2RenderingContext);
+		this.#drawRenderState = new DrawRenderState(webGL2RenderingContext, options !== null && options.ownerName !== undefined ? options.ownerName : "Renderer3D");
 		const identityMatrix = Matrix4.createIdentity();
 		this.#viewProjectionElements = new System.Float32Array(identityMatrix.getElements());
 		this.#frustumPlanes = extractFrustumPlanes(identityMatrix);
@@ -1236,7 +1473,9 @@ export class Renderer3D extends Object {
 		this.#frameBlockSerial = 0;
 		this.#colorSpace = options !== null && options.colorSpace !== undefined ? readColorSpace(options.colorSpace) : readEngineColorSpace();
 		this.#textureQualityTracker = new TextureQualityTracker();
+		this.#textureStreaming = null;
 		this.#jointBlockBuffer = new JointBlockBuffer(webGL2RenderingContext);
+		this.#jointBlockBufferPool = new JointBlockBufferPool(webGL2RenderingContext);
 		this.#materialBlocks = createBlockCache(MATERIAL_BLOCK_BINDING, MATERIAL_BLOCK_FLOAT_COUNT);
 	}
 
@@ -1254,6 +1493,11 @@ export class Renderer3D extends Object {
 		this.#frameBlock = null;
 		this.clearBlockCache(this.#materialBlocks);
 		this.#jointBlockBuffer.destroy();
+		this.#jointBlockBufferPool.destroy();
+		if (this.#textureStreaming !== null) {
+			this.#textureStreaming.destroy();
+			this.#textureStreaming = null;
+		}
 		super.destroy();
 	}
 
@@ -1368,6 +1612,49 @@ export class Renderer3D extends Object {
 	}
 
 	//==============================================================================
+	// 그리기 하나의 스텐실, 깊이 비교, 깊이 쓰기 걸기. (그리기 바로 앞에 부르고, 그린 뒤 releaseDrawRenderState 로 푼다)
+	// - 상태 캐시가 이미 그렇다고 기억하는 것은 다시 걸지 않는다. 모두 처음 값인 그리기는 GL 을 부르지 않는다.
+	// - 깊이 먼저 그리기(setDepthPrepass) 동안은 스텐실을 견주기만 하고(쓰기 마스크 0) 깊이 쓰기는 건드리지 않는다. 색을 칠하는 그리기가 스텐실을 한 번만 바꾸게.
+	// - 스텐실이 없는 판이나 2D 스텐실 자르기 안이면 스텐실을 걸지 않고 한 번 알린다.
+	//==============================================================================
+	/**
+	 * @param { number } stencilOperationBits - 스텐실 견주기와 연산. (readStencilOperationBits, -1 이면 스텐실을 켜지 않음)
+	 * @param { number } stencilValueBits - 스텐실 기준값과 두 마스크. (readStencilValueBits)
+	 * @param { number } depthCompareIndex - 깊이 비교 번호. (readCompareFunctionIndex)
+	 * @param { number } depthWrite - 깊이 쓰기. (1 켬, 0 끔, -1 이면 지금 그대로)
+	 * @returns { number } 건 것의 비트. (releaseDrawRenderState 에 그대로 넘긴다, 0 이면 건 것이 없다)
+	 * @private
+	 */
+	applyDrawRenderState(stencilOperationBits, stencilValueBits, depthCompareIndex, depthWrite) {
+		if (stencilOperationBits < 0 && depthCompareIndex === COMPARE_FUNCTION_LESS_EQUAL_INDEX && depthWrite < 0) {
+			return 0;
+		}
+		return this.#drawRenderState.apply(stencilOperationBits, stencilValueBits, depthCompareIndex, depthWrite, this.#isDepthPrepass);
+	}
+
+	//==============================================================================
+	// 그리기 하나의 렌더 상태 풀기. (프레임의 그리기 상태로, 스텐실은 끄고 쓰기 마스크를 모두 켠다, 비우기가 마스크를 따른다)
+	//==============================================================================
+	/**
+	 * @param { number } appliedBits - applyDrawRenderState 가 돌려준 비트.
+	 * @private
+	 */
+	releaseDrawRenderState(appliedBits) {
+		this.#drawRenderState.release(appliedBits);
+	}
+
+	//==============================================================================
+	// 깊이 먼저 그리기 알리기. (그리기 줄이 깊이만 먼저 그리는 동안 켠다, applyDrawRenderState 머리말)
+	//==============================================================================
+	/**
+	 * @param { boolean } isDepthPrepass - 깊이 먼저 그리기 중인지.
+	 * @private
+	 */
+	setDepthPrepass(isDepthPrepass) {
+		this.#isDepthPrepass = isDepthPrepass;
+	}
+
+	//==============================================================================
 	// 프레임 시작. (보기와 투영과 절두체를 정하고, 앞의 상태를 적어 둔 뒤 깊이 시험과 면 가리기를 켠다, 깊이를 비우는 것은 부르는 쪽이 정한다)
 	//==============================================================================
 	/**
@@ -1376,6 +1663,9 @@ export class Renderer3D extends Object {
 	 */
 	beginFrame(viewProjectionMatrix, renderOrigin = null) {
 		this.applyTextureQuality();
+		if (this.#textureStreaming !== null) {
+			this.#textureStreaming.update();
+		}
 		this.applyRenderOrigin(renderOrigin);
 		const elements = viewProjectionMatrix.getElements();
 		this.#viewProjectionElements.set(elements);
@@ -1392,6 +1682,9 @@ export class Renderer3D extends Object {
 		this.#frameNumber += 1;
 		this.saveState();
 		this.applyScreenRect();
+		if (this.#textureStreaming !== null) {
+			this.#textureStreaming.setFrameView(this.#viewProjectionElements, this.#savedState.viewport[3]);
+		}
 		this.applyFrameState();
 	}
 
@@ -1401,6 +1694,72 @@ export class Renderer3D extends Object {
 	endFrame() {
 		this.releaseScreenRect();
 		this.restoreState(false);
+	}
+
+	//==============================================================================
+	// 부르는 쪽의 상태로 그리는 패스 시작. (SkinnedModelRenderer 가 제 그리기마다 연다, 끝은 endDirectPass)
+	// - 프레임버퍼, 뷰포트, 섞기, 깊이, 면 버리기와 감기는 부르는 쪽이 건 대로 두고 적어 두지도 되돌리지도 않는다. 그리기마다의 스텐실과 깊이 비교와 깊이 쓰기는 걸고 앞의 것으로 돌린다.
+	// - 보기와 투영과 눈의 자리는 받은 값 그대로다. (행렬에서 눈을 되풀지 않는다, 늘 원근으로 본다) 앞의 패스와 값이 같으면 프레임 블록도 그대로 쓴다.
+	//==============================================================================
+	/**
+	 * @param { ArrayLike<number> } viewProjectionElements - 보기와 투영 행렬의 수 16. (그림자 깊이면 빛의 보기와 투영, 렌더 원점을 주면 그것을 뺀 점을 받는 것)
+	 * @param { object } directPass - 패스의 값. ({ cameraPosition 눈의 자리 [x, y, z] (렌더 원점을 뺀 것), renderOrigin 렌더 원점(얼린 [x, y, z], 카메라 상대가 아니면 null), isDepthOnly 그림자 깊이만 그리는지 })
+	 * @private
+	 */
+	beginDirectPass(viewProjectionElements, directPass) {
+		const { cameraPosition, renderOrigin, isDepthOnly } = directPass;
+		const elements = this.#viewProjectionElements;
+		const framePosition = this.#cameraPosition;
+		const passOrigin = renderOrigin !== null ? renderOrigin : ZERO_RENDER_ORIGIN;
+		let isSame = this.#renderOrigin === passOrigin && this.#isRelativePass === (renderOrigin !== null);
+		isSame = isSame && framePosition[0] === cameraPosition[0] && framePosition[1] === cameraPosition[1] && framePosition[2] === cameraPosition[2] && framePosition[3] === 1;
+		for (let index = 0; isSame && index < 16; ++index) {
+			isSame = elements[index] === System.Math.fround(viewProjectionElements[index]);
+		}
+		if (!isSame) {
+			elements.set(viewProjectionElements);
+			const frameCamera = readFrameCamera(elements);
+			this.#frustumPlanes = readElementsFrustumPlanes(elements);
+			this.#cameraPosition = [cameraPosition[0], cameraPosition[1], cameraPosition[2], 1];
+			this.#cameraForward = frameCamera.forward;
+			this.#isFrameMirrored = frameCamera.isMirrored;
+			this.#viewRotationElements.set(readViewRotation(elements, frameCamera.forward));
+			this.#cameraRoll = readCameraRoll(this.#viewRotationElements, frameCamera.isMirrored);
+			this.#isRelativePass = renderOrigin !== null;
+			this.#renderOrigin = passOrigin;
+			this.#frameSerial += 1;
+			this.#frameNumber += 1;
+		}
+		this.#isShadowPass = isDepthOnly; // 프레임 블록의 값은 깊이만 그리는지와 상관없다.
+		this.#isDirectPass = true;
+		this.#directJointMatrices = null;
+		this.forgetBlockBindings();
+	}
+
+	//==============================================================================
+	// 부르는 쪽의 상태로 그리는 패스 끝. (버텍스 어레이를 풀고 텍스처 유닛 0 을 고른다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	endDirectPass() {
+		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		this.#isDirectPass = false;
+		this.#directJointMatrices = null;
+		this.#isShadowPass = false;
+		webGL2RenderingContext.bindVertexArray(null);
+		this.applyActiveTexture(webGL2RenderingContext.TEXTURE0);
+	}
+
+	//==============================================================================
+	// 부르는 쪽의 상태로 그리는 패스 중인지.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 중이면 true.
+	 * @private
+	 */
+	isDirectPass() {
+		return this.#isDirectPass;
 	}
 
 	//==============================================================================
@@ -1683,12 +2042,62 @@ export class Renderer3D extends Object {
 	 * renderer.endFrame();
 	 */
 	beginShadowPass(shadowMap) {
+		this.beginSunShadowPass(shadowMap, false);
+	}
+
+	//==============================================================================
+	// 캐릭터 그림자 칸의 깊이 패스 시작. (beginShadowPass 와 같은 일을 캐릭터 칸에만, 장면 칸의 깊이는 그대로, 끝은 endShadowPass)
+	// - 이 패스에서 drawMesh 로 그린 것만 캐릭터 칸에 드리운다. 그리기 줄은 DrawQueue3D.drawShadows 가 castsCharacterShadow 를 켠 것으로 이 패스를 부른다.
+	//==============================================================================
+	/**
+	 * @param { object } shadowMap - ShadowMap. (setCharacterShadowEnabled 로 칸을 켜고 updateCharacterLightMatrix 나 fitCharacterLightMatrix 로 빛 행렬을 정해 둔다)
+	 * @returns { boolean } 시작했으면 true. (캐릭터 칸이 없으면 아무것도 하지 않고 false, 그때는 endShadowPass 를 부르지 않는다)
+	 * @example <caption>줄 없이 캐릭터 칸에 드리우고 받기</caption>
+	 * import { ToonRenderer, MeshBuilder, createSphereGeometry, ShadowMap, Matrix4, Vector3 } from "./vanilla.js";
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const renderer = new ToonRenderer(webGL2RenderingContext);
+	 * const builder = new MeshBuilder();
+	 * builder.addPart(createSphereGeometry(0.5, 24, 16), Matrix4.createTranslation(0, 0.5, 0), "#e0b080", { hasOutline: false });
+	 * const mesh = renderer.createMesh(builder.readArrays());
+	 * const shadowMap = new ShadowMap(webGL2RenderingContext, 1024);
+	 * shadowMap.setCharacterShadowEnabled(true);
+	 * shadowMap.setCharacterResolution(512);
+	 * const sunDirection = renderer.getSunDirection();
+	 * shadowMap.fitCharacterLightMatrix([{ center: [0, 0.5, 0], radius: 0.5 }], Vector3.create(sunDirection[0], sunDirection[1], sunDirection[2]));
+	 * if (renderer.beginCharacterShadowPass(shadowMap)) {
+	 * 	renderer.drawMesh(mesh, Matrix4.createIdentity());
+	 * 	renderer.endShadowPass();
+	 * }
+	 * renderer.setShadow(shadowMap, 0.7);
+	 * renderer.beginFrameWithMatrices(Matrix4.createLookAt(Vector3.create(2, 2, 3), Vector3.create(0, 0.5, 0), Vector3.create(0, 1, 0)), Matrix4.createPerspective(0.8, 1, 0.1, 30));
+	 * renderer.drawMesh(mesh, Matrix4.createIdentity(), { receivesCharacterShadow: true });
+	 * renderer.endFrame();
+	 * shadowMap.destroy();
+	 */
+	beginCharacterShadowPass(shadowMap) {
+		shadowMap.followQualitySettings();
+		if (shadowMap.getCharacterResolution() <= 0) {
+			return false;
+		}
+		this.beginSunShadowPass(shadowMap, true);
+		return true;
+	}
+
+	//==============================================================================
+	// 해 그림자 판의 칸 하나의 깊이 패스 시작. (beginShadowPass 와 beginCharacterShadowPass 가 같이 쓴다)
+	//==============================================================================
+	/**
+	 * @param { object } shadowMap - ShadowMap.
+	 * @param { boolean } isCharacter - 캐릭터 칸이면 true, 장면 칸이면 false.
+	 * @private
+	 */
+	beginSunShadowPass(shadowMap, isCharacter) {
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
 		this.saveState();
-		let lightViewProjectionMatrix = shadowMap.getLightViewProjectionMatrix();
+		let lightViewProjectionMatrix = isCharacter ? shadowMap.getCharacterLightViewProjectionMatrix() : shadowMap.getLightViewProjectionMatrix();
 		if (this.#isCameraRelativeRendering) {
-			const focusPosition = shadowMap.getFocusPosition();
-			lightViewProjectionMatrix = shadowMap.getRelativeLightViewProjectionMatrix(focusPosition);
+			const focusPosition = isCharacter ? shadowMap.getCharacterFocusPosition() : shadowMap.getFocusPosition();
+			lightViewProjectionMatrix = isCharacter ? shadowMap.getRelativeCharacterLightViewProjectionMatrix(focusPosition) : shadowMap.getRelativeLightViewProjectionMatrix(focusPosition);
 			this.applyRenderOrigin(focusPosition);
 		}
 		else {
@@ -1700,11 +2109,13 @@ export class Renderer3D extends Object {
 		this.#isFrameMirrored = false;
 		this.#frameSerial += 1;
 		this.forgetAllUniformValues();
-		shadowMap.beginRender();
-		webGL2RenderingContext.disable(webGL2RenderingContext.BLEND);
-		webGL2RenderingContext.depthFunc(webGL2RenderingContext.LEQUAL);
-		webGL2RenderingContext.enable(webGL2RenderingContext.CULL_FACE);
-		webGL2RenderingContext.cullFace(webGL2RenderingContext.BACK);
+		if (isCharacter) {
+			shadowMap.beginCharacterRender();
+		}
+		else {
+			shadowMap.beginRender();
+		}
+		this.applyShadowPassState();
 	}
 
 	//==============================================================================
@@ -1738,10 +2149,32 @@ export class Renderer3D extends Object {
 		this.#frameSerial += 1;
 		this.forgetAllUniformValues();
 		shadowAtlas.beginRender();
+		this.applyShadowPassState();
+	}
+
+	//==============================================================================
+	// 그림자 깊이 패스의 그리기 상태 걸기. (섞기 끔, 깊이 비교 LEQUAL, 뒷면 가리기, 깊이 시험과 쓰기는 판을 묶을 때 켠다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	applyShadowPassState() {
+		const webGL2RenderingContext = this.getWebGL2RenderingContext();
 		webGL2RenderingContext.disable(webGL2RenderingContext.BLEND);
 		webGL2RenderingContext.depthFunc(webGL2RenderingContext.LEQUAL);
 		webGL2RenderingContext.enable(webGL2RenderingContext.CULL_FACE);
 		webGL2RenderingContext.cullFace(webGL2RenderingContext.BACK);
+	}
+
+	//==============================================================================
+	// 이번 패스의 보기와 투영 행렬 칸 반환. (카메라 상대 패스면 렌더 원점을 뺀 점을 받는 것)
+	//==============================================================================
+	/**
+	 * @returns { Float32Array } 행렬 칸 16. (담아 둔 배열, 고치지 않는다)
+	 * @private
+	 */
+	getPassViewProjectionElements() {
+		return this.#viewProjectionElements;
 	}
 
 	//==============================================================================
@@ -1765,6 +2198,60 @@ export class Renderer3D extends Object {
 		this.#frustumPlanes = extractFrustumPlanes(viewProjectionMatrix);
 		this.#frameSerial += 1;
 		shadowAtlas.beginTile(tileIndex);
+	}
+
+	//==============================================================================
+	// 화면 보기의 깊이 패스 시작. (그리기 줄이 앞머리 그림자의 깊이 판을 그릴 때, drawMesh 가 그림자 판처럼 깊이만 그린다, 끝은 endShadowPass)
+	// - 보기와 렌더 원점은 이어질 beginFrame 과 같은 것을 준다. 거울에 비친 보기면 감기를 뒤집는 것도 같다.
+	//==============================================================================
+	/**
+	 * @param { HairShadowTarget } depthTarget - 깊이를 그릴 판. (크기를 맞춘 것)
+	 * @param { Matrix4 } viewProjectionMatrix - 투영 x 보기.
+	 * @param { Array<number> | null } renderOrigin - 카메라 상대 렌더링의 렌더 원점. (아니면 null)
+	 * @private
+	 */
+	beginViewDepthPass(depthTarget, viewProjectionMatrix, renderOrigin) {
+		this.saveState();
+		this.applyRenderOrigin(renderOrigin);
+		const elements = viewProjectionMatrix.getElements();
+		this.#viewProjectionElements.set(elements);
+		this.#frustumPlanes = extractFrustumPlanes(viewProjectionMatrix);
+		this.#isShadowPass = true;
+		this.#isFrameMirrored = readFrameCamera(elements).isMirrored;
+		this.#frameSerial += 1;
+		this.forgetAllUniformValues();
+		depthTarget.beginRender();
+		this.applyShadowPassState();
+	}
+
+	//==============================================================================
+	// 프레임 안에서 그리는 자리를 화면에서 옮기기. (다음 그리기부터 releaseClipShift 까지, 깊이는 그대로)
+	//==============================================================================
+	/**
+	 * @param { number } x - 오른쪽으로 옮길 몫. (뷰포트 너비가 2)
+	 * @param { number } y - 위쪽으로 옮길 몫. (뷰포트 높이가 2)
+	 * @private
+	 */
+	applyClipShift(x, y) {
+		const elements = this.#viewProjectionElements;
+		this.#unshiftedViewProjectionElements.set(elements);
+		for (let columnIndex = 0; columnIndex < 4; ++columnIndex) {
+			const clipW = elements[columnIndex * 4 + 3];
+			elements[columnIndex * 4] += clipW * x;
+			elements[columnIndex * 4 + 1] += clipW * y;
+		}
+		this.markFrameChanged();
+	}
+
+	//==============================================================================
+	// 옮긴 자리 돌리기.
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	releaseClipShift() {
+		this.#viewProjectionElements.set(this.#unshiftedViewProjectionElements);
+		this.markFrameChanged();
 	}
 
 	//==============================================================================
@@ -1860,6 +2347,16 @@ export class Renderer3D extends Object {
 	 * @private
 	 */
 	forgetAllUniformValues() {
+		this.forgetBlockBindings();
+	}
+
+	//==============================================================================
+	// 기억한 유니폼 블록과 텍스처 묶음만 잊기. (부르는 쪽의 상태로 그리는 패스의 시작, 유니폼 값은 프로그램에 남아 그대로다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	forgetBlockBindings() {
 		this.#frameBlocks.boundBuffer = null;
 		this.#materialBlocks.boundBlock = null;
 	}
@@ -1936,7 +2433,7 @@ export class Renderer3D extends Object {
 		if (this.#isTrusting && entry.trustSerial === this.#trustSerial) {
 			return entry;
 		}
-		if (isSameOptionsSnapshot(entry, options)) {
+		if (isSameOptionsSnapshot(entry, options) && isEntryMaterialCurrent(entry)) {
 			entry.trustSerial = this.#isTrusting ? this.#trustSerial : 0;
 			return entry;
 		}
@@ -1955,6 +2452,7 @@ export class Renderer3D extends Object {
 	writeKnownDrawEntry(entry, options) {
 		writeOptionsSnapshot(entry, options);
 		this.writeDrawEntryState(entry.state, options);
+		entry.materialVersion = readEntryMaterialVersion(entry);
 		entry.materialBlock = null;
 		entry.outlineBlock = null;
 		entry.trustSerial = this.#isTrusting ? this.#trustSerial : 0;
@@ -1983,14 +2481,14 @@ export class Renderer3D extends Object {
 
 	//==============================================================================
 	// 기억 칸 짓기. (readDrawEntry 의 칸과 같은 꼴, 아직 푼 것이 없다)
-	// - materialBlock 은 재질 블록, outlineBlock 과 outline 칸들은 재질 추가 패스(툰의 바깥선 껍데기)가 기억하는 블록과 그 값의 출처다.
+	// - materialVersion 은 푼 때의 재질 바뀜 차례 번호(셰이더를 든 재질만, 아니면 0), materialBlock 은 재질 블록, outlineBlock 과 outline 칸들은 재질 추가 패스(툰의 바깥선 껍데기)가 기억하는 블록과 그 값의 출처다.
 	//==============================================================================
 	/**
 	 * @returns { object } 기억 칸.
 	 * @private
 	 */
 	createDrawEntry() {
-		return { keys: [], values: [], numbers: [], state: this.createDrawState(), materialBlock: null, outlineBlock: null, outlineColor: null, outlineLightSet: null, outlineLightVersion: -1, trustSerial: 0, options: null, generation: this.#drawEntryGeneration };
+		return { keys: [], values: [], numbers: [], state: this.createDrawState(), materialVersion: 0, materialBlock: null, outlineBlock: null, outlineColor: null, outlineLightSet: null, outlineLightVersion: -1, trustSerial: 0, options: null, generation: this.#drawEntryGeneration };
 	}
 
 	//==============================================================================
@@ -2011,9 +2509,10 @@ export class Renderer3D extends Object {
 			isChanged = true;
 		}
 		this.readHeldDrawEntry(entry);
-		if (isChanged || !isSameOptionsSnapshot(entry, options)) {
+		if (isChanged || !isSameOptionsSnapshot(entry, options) || !isEntryMaterialCurrent(entry)) {
 			writeOptionsSnapshot(entry, options);
 			this.writeDrawEntryState(entry.state, options);
+			entry.materialVersion = readEntryMaterialVersion(entry);
 			entry.materialBlock = null;
 			entry.outlineBlock = null;
 		}
@@ -2030,6 +2529,13 @@ export class Renderer3D extends Object {
 	 * @private
 	 */
 	readHeldDrawEntry(entry) {
+		if (entry.options !== null && !isEntryMaterialCurrent(entry)) {
+			// 재질 값이 바뀌었다. (그리기 항목은 꼴이 그대로면 다시 풀지 않으니 여기서 재질이 정하는 칸을 맞춘다)
+			this.writeDrawEntryState(entry.state, entry.options);
+			entry.materialVersion = readEntryMaterialVersion(entry);
+			entry.materialBlock = null;
+			entry.outlineBlock = null;
+		}
 		if (entry.generation !== this.#drawEntryGeneration) {
 			entry.materialBlock = null;
 			entry.outlineBlock = null;
@@ -2279,52 +2785,7 @@ export class Renderer3D extends Object {
 	 * @private
 	 */
 	uploadLightEnvironmentUniforms(shaderProgram, lightEnvironment, removedPointParts = 0) {
-		const webGL2RenderingContext = this.getWebGL2RenderingContext();
-		const renderOrigin = this.getRenderOrigin();
-		const sunDirection = lightEnvironment.getSunDirection();
-		const sunColor = lightEnvironment.getSunColor();
-		const skyColor = lightEnvironment.getSkyColor();
-		const groundColor = lightEnvironment.getGroundColor();
-		const fillLight = lightEnvironment.getFillLight();
-		webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("sunDirection"), sunDirection[0], sunDirection[1], sunDirection[2]);
-		webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("sunColor"), sunColor[0], sunColor[1], sunColor[2]);
-		webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("skyColor"), skyColor[0], skyColor[1], skyColor[2]);
-		webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("groundColor"), groundColor[0], groundColor[1], groundColor[2]);
-		webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("fillDirection"), fillLight.direction[0], fillLight.direction[1], fillLight.direction[2]);
-		webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("fillColor"), fillLight.color[0], fillLight.color[1], fillLight.color[2]);
-		const pointLights = lightEnvironment.getPointLights();
-		const pointLightCount = lightEnvironment.getPointLightCount();
-		const positionValues = this.#pointPositionValues;
-		const colorValues = this.#pointColorValues;
-		const shapeValues = this.#pointShapeValues;
-		const spotValues = this.#pointSpotValues;
-		const coneValues = this.#pointConeValues;
-		positionValues.fill(0);
-		colorValues.fill(0);
-		shapeValues.fill(0);
-		spotValues.fill(0);
-		coneValues.fill(0);
-		const isRangeRemoved = (removedPointParts & LIGHT_UPLOAD_NO_POINT_RANGE) !== 0;
-		const isDecayRemoved = (removedPointParts & LIGHT_UPLOAD_NO_POINT_DECAY) !== 0;
-		const isSpotRemoved = (removedPointParts & LIGHT_UPLOAD_NO_POINT_SPOT) !== 0;
-		for (let lightIndex = 0; lightIndex < pointLightCount; ++lightIndex) {
-			const pointLight = pointLights[lightIndex];
-			positionValues.set([pointLight.position[0] - renderOrigin[0], pointLight.position[1] - renderOrigin[1], pointLight.position[2] - renderOrigin[2], isRangeRemoved ? 0 : pointLight.range], lightIndex * 4);
-			colorValues.set([pointLight.color[0] * pointLight.intensity, pointLight.color[1] * pointLight.intensity, pointLight.color[2] * pointLight.intensity], lightIndex * 3);
-			shapeValues.set([isDecayRemoved ? 0 : pointLight.decay, pointLight.rangeExponent, pointLight.wrap], lightIndex * 3);
-			if (pointLight.direction !== null && !isSpotRemoved) {
-				const outerCosine = System.Math.cos(pointLight.outerConeAngle);
-				const coneScale = 1 / System.Math.max(0.001, System.Math.cos(System.Math.min(pointLight.innerConeAngle, pointLight.outerConeAngle)) - outerCosine);
-				spotValues.set([pointLight.direction[0], pointLight.direction[1], pointLight.direction[2], 1], lightIndex * 4);
-				coneValues.set([coneScale, -outerCosine * coneScale], lightIndex * 2);
-			}
-		}
-		webGL2RenderingContext.uniform1i(shaderProgram.getUniformLocation("pointLightCount"), (removedPointParts & LIGHT_UPLOAD_NO_POINT_LIGHTS) !== 0 ? 0 : pointLightCount);
-		webGL2RenderingContext.uniform4fv(shaderProgram.getUniformLocation("pointLightPositions"), positionValues);
-		webGL2RenderingContext.uniform3fv(shaderProgram.getUniformLocation("pointLightColors"), colorValues);
-		webGL2RenderingContext.uniform3fv(shaderProgram.getUniformLocation("pointLightShapes"), shapeValues);
-		webGL2RenderingContext.uniform4fv(shaderProgram.getUniformLocation("pointLightSpots"), spotValues);
-		webGL2RenderingContext.uniform2fv(shaderProgram.getUniformLocation("pointLightCones"), coneValues);
+		uploadLightEnvironment(this.getWebGL2RenderingContext(), shaderProgram, lightEnvironment, this.getRenderOrigin(), removedPointParts);
 	}
 
 	//==============================================================================
@@ -2407,6 +2868,65 @@ export class Renderer3D extends Object {
 			culledMask = this.readSphereCulledMask(sphere, cullableBits, culledMask);
 		}
 		return culledMask;
+	}
+
+	//==============================================================================
+	// 이 그리기의 월드 경계 구 쓰기. (물체마다 닿는 프로브를 고를 때, 물체별 빛 목록과 같은 경계이고 렌더 원점을 되돌려 더한 월드 자리다)
+	// - 인스턴스를 여럿 담은 그리기는 모두를 두르는 구다. 자동 인스턴싱(isFirstOnly)은 같은 프로브를 고르는 것끼리 묶이므로 첫 인스턴스만 본다.
+	// - 꼴의 probeAnchor 를 주면 가운데가 그 자리다. (여러 모형으로 나뉜 캐릭터가 한 자리의 프로브를 같이 받게, 유니티 Anchor Override)
+	//==============================================================================
+	/**
+	 * @param { Array<number> } sphere - 쓸 칸. ([x, y, z, 반지름])
+	 * @param { object } meshDraw - { mesh, modelElements, instanceCount, instanceBuffer, drawBoundsKind }.
+	 * @param { Array<number> | Vector3 | null | undefined } probeAnchor - 꼴의 probeAnchor. ([x, y, z] 월드나 Vector3)
+	 * @param { Float32Array } instanceData - 인스턴스 올리기 칸.
+	 * @param { number } instanceStride - 인스턴스마다 float 수.
+	 * @param { ArrayLike<number> | null } instanceBufferShift - 영구 인스턴스 버퍼 그리기의 월드 옮김.
+	 * @param { boolean } isFirstOnly - 첫 인스턴스만 볼지.
+	 * @private
+	 */
+	writeDrawSphere(sphere, meshDraw, probeAnchor, instanceData, instanceStride, instanceBufferShift, isFirstOnly) {
+		const mesh = meshDraw.mesh;
+		const isInstanceData = meshDraw.drawBoundsKind === DRAW_BOUNDS_INSTANCE_DATA;
+		if (meshDraw.drawBoundsKind === DRAW_BOUNDS_INSTANCE_BUFFER && meshDraw.instanceBuffer !== null && writeInstanceBufferSphere(sphere, mesh, meshDraw.instanceBuffer)) {
+			if (instanceBufferShift !== null) {
+				sphere[0] += instanceBufferShift[0];
+				sphere[1] += instanceBufferShift[1];
+				sphere[2] += instanceBufferShift[2];
+			}
+		}
+		else {
+			const bounds = mesh.probeBounds !== null && mesh.probeBounds !== undefined ? mesh.probeBounds : mesh;
+			writeTransformedSphere(sphere, bounds.boundingCenter, bounds.boundingRadius, isInstanceData ? instanceData : meshDraw.modelElements, 0);
+		}
+		if (isInstanceData && !isFirstOnly && meshDraw.instanceCount > 1) {
+			const minimum = [sphere[0], sphere[1], sphere[2]];
+			const maximum = [sphere[0], sphere[1], sphere[2]];
+			let radius = sphere[3];
+			for (let index = 1; index < meshDraw.instanceCount; ++index) {
+				writeTransformedSphere(sphere, mesh.boundingCenter, mesh.boundingRadius, instanceData, index * instanceStride);
+				for (let axis = 0; axis < 3; ++axis) {
+					minimum[axis] = System.Math.min(minimum[axis], sphere[axis]);
+					maximum[axis] = System.Math.max(maximum[axis], sphere[axis]);
+				}
+				radius = System.Math.max(radius, sphere[3]);
+			}
+			for (let axis = 0; axis < 3; ++axis) {
+				sphere[axis] = (minimum[axis] + maximum[axis]) * 0.5;
+			}
+			sphere[3] = radius + readHypot(maximum[0] - minimum[0], maximum[1] - minimum[1], maximum[2] - minimum[2]) * 0.5;
+		}
+		if (probeAnchor !== undefined && probeAnchor !== null) {
+			const isVector = probeAnchor instanceof Vector3; // 그리기마다 부르므로 배열로 바꾸지 않는다.
+			sphere[0] = isVector ? probeAnchor.x : probeAnchor[0];
+			sphere[1] = isVector ? probeAnchor.y : probeAnchor[1];
+			sphere[2] = isVector ? probeAnchor.z : probeAnchor[2];
+			return;
+		}
+		const renderOrigin = this.getRenderOrigin();
+		sphere[0] += renderOrigin[0];
+		sphere[1] += renderOrigin[1];
+		sphere[2] += renderOrigin[2];
 	}
 
 	//==============================================================================
@@ -2653,6 +3173,51 @@ export class Renderer3D extends Object {
 	}
 
 	//==============================================================================
+	// 텍스처 스트리밍 반환. (createTexture 의 옵션 isStreamed 로 지은 텍스처의 예산, 우선 순위, 지금 단계, 부를 때마다 같은 객체)
+	//==============================================================================
+	/**
+	 * @returns { TextureStreaming } 텍스처 스트리밍.
+	 * @example <caption>예산과 프레임마다 올릴 바이트 정하기</caption>
+	 * import { ToonRenderer } from "./vanilla.js";
+	 * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+	 * const textureStreaming = renderer.getTextureStreaming();
+	 * textureStreaming.setMemoryBudget(128 * 1024 * 1024);
+	 * textureStreaming.setUploadBytesPerFrame(2 * 1024 * 1024);
+	 * if (renderer.getTextureStreaming() !== textureStreaming || textureStreaming.getTextureCount() !== 0) {
+	 * 	throw new Error("unexpected streaming");
+	 * }
+	 */
+	getTextureStreaming() {
+		if (this.#textureStreaming === null) {
+			this.#textureStreaming = new TextureStreaming(this.#webGL2RenderingContext);
+		}
+		return this.#textureStreaming;
+	}
+
+	//==============================================================================
+	// 묶을 텍스처 반환. (스트리밍 텍스처면 지금 든 단계의 텍스처로 바꾼다, 셰이딩 모형의 렌더러가 재질의 텍스처를 묶을 때 부른다)
+	//==============================================================================
+	/**
+	 * @param { WebGLTexture } texture - 그리기 꼴의 텍스처.
+	 * @returns { WebGLTexture } 묶을 텍스처.
+	 * @private
+	 */
+	resolveStreamedTexture(texture) {
+		return this.#textureStreaming !== null ? this.#textureStreaming.resolveTexture(texture) : texture;
+	}
+
+	//==============================================================================
+	// 스트리밍 텍스처가 있는 텍스처 스트리밍 반환. (셰이딩 모형의 렌더러가 그리기마다 지금 그리는 것을 알릴 때 본다)
+	//==============================================================================
+	/**
+	 * @returns { TextureStreaming | null } 텍스처 스트리밍. (스트리밍 텍스처가 없으면 null)
+	 * @private
+	 */
+	readActiveTextureStreaming() {
+		return this.#textureStreaming !== null && this.#textureStreaming.getTextureCount() > 0 ? this.#textureStreaming : null;
+	}
+
+	//==============================================================================
 	// 뼈 행렬 올리기. (뼈 행렬 유니폼 블록, 셰이딩 모형의 렌더러가 스킨 모형을 그릴 때 부른다)
 	//==============================================================================
 	/**
@@ -2661,6 +3226,23 @@ export class Renderer3D extends Object {
 	 */
 	uploadJointMatrices(jointMatrices) {
 		this.#jointBlockBuffer.upload(jointMatrices);
+	}
+
+	//==============================================================================
+	// 스킨 모형의 뼈 행렬 올리기. (모형마다의 버퍼라 드로어블과 패스가 여럿이어도 자세가 바뀐 프레임에 한 번만 올린다)
+	//==============================================================================
+	/**
+	 * @param { Float32Array } jointMatrices - SkinnedModel 이 쥔 뼈 행렬 배열.
+	 * @private
+	 */
+	uploadDrawableJointMatrices(jointMatrices) {
+		if (this.#isDirectPass) {
+			if (this.#directJointMatrices === jointMatrices) {
+				return;
+			}
+			this.#directJointMatrices = jointMatrices;
+		}
+		this.#jointBlockBufferPool.upload(jointMatrices, this.#frameNumber);
 	}
 
 	//==============================================================================
@@ -2814,10 +3396,11 @@ export class Renderer3D extends Object {
 	// - 밉맵 텍스처는 품질 항목 textureAnisotropy(강제일 때, 가까운 화소 거르기는 빼고)와 textureMipmapLimit(TEXTURE_BASE_LEVEL)를 따른다. 올릴 때 걸고, 바뀌면 다음 beginFrame 에서 다시 건다.
 	// - 이방성: options.anisotropy(2 ~ 16, 기본 0 걸지 않음)는 이 텍스처의 이방성이다. (밉맵 텍스처만, 바닥과 길처럼 비스듬히 보는 텍스처에 준다)
 	//   품질 항목 textureAnisotropy 가 0(텍스처마다)이면 이 값을 쓰고, 1(끔)이나 2 ~ 16(강제)이면 품질 값이 이긴다. (유니티 Anisotropic Textures 의 Per Texture, Forced On 과 같음)
+	// - 스트리밍: options.isStreamed(기본 false)를 켜면 작은 밉 단계만 올려 바로 돌려주고, 크게 보이는 만큼 큰 단계를 프레임마다 나눠 올린다. (밉맵 텍스처만, 긴 쪽 64 이하면 보통 텍스처, TextureStreaming)
 	//==============================================================================
 	/**
 	 * @param { object } source - ImageBitmap, 캔버스, 이미지, ImageData 나 { width, height, data }.
-	 * @param { object } [options] - { isMipmapped (기본 true), isRepeated (기본 true, false 면 가장자리 붙임), isFiltered (기본 true, false 면 가까운 화소), isColorData (기본 true 면 색, false 면 노멀이나 마스크 같은 자료, 선형 색 공간에서만 가른다), anisotropy (기본 0 걸지 않음, 2 ~ 16 이면 이 텍스처의 이방성, 기기 한도로 자른다) }
+	 * @param { object } [options] - { isMipmapped (기본 true), isRepeated (기본 true, false 면 가장자리 붙임), isFiltered (기본 true, false 면 가까운 화소), isColorData (기본 true 면 색, false 면 노멀이나 마스크 같은 자료, 선형 색 공간에서만 가른다), anisotropy (기본 0 걸지 않음, 2 ~ 16 이면 이 텍스처의 이방성, 기기 한도로 자른다), isStreamed (기본 false, true 면 밉 단계를 화면 크기만큼만 나눠 올린다) }
 	 * @returns { WebGLTexture } 지은 RGBA 텍스처.
 	 * @example <caption>캔버스에 그린 무늬를 바탕색 텍스처로 쓰기</caption>
 	 * import { ToonRenderer, MeshBuilder, createBoxGeometry, Matrix4, Vector3 } from "./vanilla.js";
@@ -2842,6 +3425,12 @@ export class Renderer3D extends Object {
 	createTexture(source, options = {}) {
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
 		const isMipmapped = options.isMipmapped !== false;
+		if (options.isStreamed === true && isMipmapped) {
+			const streamedTexture = this.getTextureStreaming().createTexture(source, options, this.#colorSpace);
+			if (streamedTexture !== null) {
+				return streamedTexture;
+			}
+		}
 		const isRepeated = options.isRepeated !== false;
 		const isFiltered = options.isFiltered !== false;
 		// 선형 색 공간의 색 텍스처는 sRGB 형식으로 올려 GPU 가 선형으로 풀어 읽게 한다. (감마 색 공간은 지금까지처럼 RGBA)
@@ -2860,7 +3449,7 @@ export class Renderer3D extends Object {
 			webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, internalFormat, source.width, source.height, 0, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, new System.Uint8Array(source.data.buffer, source.data.byteOffset, source.data.byteLength));
 		}
 		else {
-			webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, internalFormat, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, source);
+			runWithFileColors(webGL2RenderingContext, source, () => webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, internalFormat, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, source));
 		}
 		const wrap = isRepeated ? webGL2RenderingContext.REPEAT : webGL2RenderingContext.CLAMP_TO_EDGE;
 		const magnifyFilter = isFiltered ? webGL2RenderingContext.LINEAR : webGL2RenderingContext.NEAREST;
@@ -2886,6 +3475,72 @@ export class Renderer3D extends Object {
 	}
 
 	//==============================================================================
+	// 압축 텍스처 짓기. (KTX2 를 읽은 CompressedTexture 를 GPU 압축 꼴 그대로 올린다, GPU 메모리가 RGBA8 의 4 분의 1 에서 16 분의 1 이다)
+	// - 색 공간, 되풀이, 이방성, 품질 항목은 createTexture 와 같다. 선형 색 공간의 색 텍스처는 sRGB 압축 형식으로 올린다. (BC4 와 BC5 는 sRGB 형식이 없어 isColorData: false 로 준다)
+	// - 밉맵은 파일에 든 단계만 쓴다. (GPU 가 압축 꼴의 밉맵을 짓지 못한다) 한 단계뿐이면 isMipmapped 여도 밉맵 없이 읽는다.
+	// - 올리는 줄 차례는 파일 그대로다. (첫 줄이 V 0, createTexture 와 같다)
+	// - 노멀 맵은 BC5(빨강과 초록)도 된다. 셰이더가 xy 에서 z 를 되살린다. (normalTexture, matcapNormalTexture 자리)
+	//==============================================================================
+	/**
+	 * @param { CompressedTexture } compressedTexture - 읽은 압축 텍스처. (CompressedTexture.createFromBytes, 곧은 알파)
+	 * @param { object } [options] - createTexture 의 꼴. ({ isMipmapped, isRepeated, isFiltered, isColorData, anisotropy, isStreamed })
+	 * @returns { WebGLTexture } 지은 텍스처. (기기가 받지 않는 꼴이나 미리 곱한 알파면 까닭을 담아 던진다, deleteTexture 로 지운다)
+	 * @example <caption>기기가 받는 꼴의 파일로 바탕색 텍스처 짓기</caption>
+	 * import { ToonRenderer, CompressedTexture, CompressedTextureFormat } from "./vanilla.js";
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const renderer = new ToonRenderer(webGL2RenderingContext);
+	 * const format = CompressedTexture.selectFormat(webGL2RenderingContext, [CompressedTextureFormat.bc7, CompressedTextureFormat.astc6x6, CompressedTextureFormat.bc1Rgb]);
+	 * const response = await fetch(`assets/rock.${format}.ktx2`);
+	 * if (format !== null && response.ok) {
+	 * 	const compressedTexture = await CompressedTexture.createFromBytes(new Uint8Array(await response.arrayBuffer()));
+	 * 	const baseColorTexture = renderer.createCompressedTexture(compressedTexture, { anisotropy: 4 });
+	 * 	renderer.deleteTexture(baseColorTexture);
+	 * }
+	 */
+	createCompressedTexture(compressedTexture, options = {}) {
+		compressedTexture.checkSurfaceAlpha();
+		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		const levelCount = compressedTexture.getLevelCount();
+		const isMipmapped = options.isMipmapped !== false && levelCount > 1;
+		if (options.isStreamed === true && isMipmapped) {
+			const streamedTexture = this.getTextureStreaming().createCompressedTexture(compressedTexture, options, this.#colorSpace);
+			if (streamedTexture !== null) {
+				return streamedTexture;
+			}
+		}
+		const isFiltered = options.isFiltered !== false;
+		const wrap = options.isRepeated !== false ? webGL2RenderingContext.REPEAT : webGL2RenderingContext.CLAMP_TO_EDGE;
+		const magnifyFilter = isFiltered ? webGL2RenderingContext.LINEAR : webGL2RenderingContext.NEAREST;
+		let minifyFilter = magnifyFilter;
+		const texture = webGL2RenderingContext.createTexture();
+		webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0 + TEXTURE_UPLOAD_UNIT);
+		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, texture);
+		try {
+			compressedTexture.uploadToBoundTexture(webGL2RenderingContext, this.#colorSpace === ColorSpace.linear && options.isColorData !== false);
+			if (isMipmapped) {
+				minifyFilter = isFiltered ? webGL2RenderingContext.LINEAR_MIPMAP_LINEAR : webGL2RenderingContext.NEAREST_MIPMAP_NEAREST;
+				const requestedAnisotropy = readRequestedTextureAnisotropy(isFiltered, options.anisotropy);
+				const textureQuality = readTextureQuality();
+				applyBoundTextureQuality(webGL2RenderingContext, requestedAnisotropy, levelCount, textureQuality.anisotropyQuality, textureQuality.mipmapLimit, false);
+				this.#textureQualityTracker.add(texture, requestedAnisotropy, levelCount, textureQuality.changeSerial);
+			}
+			webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MIN_FILTER, minifyFilter);
+			webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MAG_FILTER, magnifyFilter);
+			webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_WRAP_S, wrap);
+			webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_WRAP_T, wrap);
+		}
+		catch (error) {
+			webGL2RenderingContext.deleteTexture(texture);
+			throw error;
+		}
+		finally {
+			webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, null);
+			webGL2RenderingContext.activeTexture(webGL2RenderingContext.TEXTURE0);
+		}
+		return texture;
+	}
+
+	//==============================================================================
 	// 텍스처를 비동기로 짓기. (그림 파일의 바이트나 주소를 받아 주 스레드 밖에서 풀고, 큰 그림은 여러 프레임에 나눠 올린다, 유니티 비동기 텍스처 올리기의 자리)
 	// - 바이트(Blob, ArrayBuffer, Uint8Array 같은 ArrayBufferView)나 주소(글)를 받는다. 주소면 fetch 로 받는다.
 	// - createImageBitmap 으로 푼다. (크롬은 Blob 을 일꾼 스레드에서 푼다, createTexture 에 그림 요소를 넘기면 texImage2D 가 주 스레드에서 다시 푼다)
@@ -2893,11 +3548,13 @@ export class Renderer3D extends Object {
 	//   그래서 박힌 색 프로필이 없는 그림은 그 그림 요소를 createTexture 에 넘긴 것과 화소까지 같다.
 	// - 너비 x 높이 x 4 바이트가 uploadBytesPerFrame 을 넘으면 줄 띠로 나눠 프레임(requestAnimationFrame)마다 하나씩 texSubImage2D 로 올린다. (WebGL2 의 UNPACK_SKIP_ROWS 로 그림 안의 띠를 고른다)
 	//   밉맵은 다 올린 뒤 generateMipmap 한 번으로 짓는다. (WebGL 의 밉맵 짓기는 한 부름이라 나눌 수 없다, 층마다 손으로 줄이면 거르기가 달라 화소가 바뀐다)
+	// - KTX2 바이트(GPU 압축 텍스처)면 createCompressedTexture 로 올린다. (풀지 않고 옮기기만 해 나누지 않는다)
+	// - 옵션 isStreamed 면 나눠 올리지 않고 createTexture 로 짓는다. (작은 단계만 올려 바로 풀리고, 큰 단계는 그린 뒤에 나눠 올라간다)
 	// - 다 올려야 풀린다. 올릴 때마다 createTexture 처럼 제 유닛에 묶었다 풀고 유닛 0 을 고른 채 둔다. (그사이 그리기는 이 텍스처를 쓰지 않는다)
 	//==============================================================================
 	/**
-	 * @param { Blob | ArrayBuffer | ArrayBufferView | string } source - 그림 파일의 바이트나 주소. (png, jpeg, webp, gif, avif 같은 브라우저가 푸는 꼴)
-	 * @param { object } [options] - createTexture 의 꼴 { isMipmapped, isRepeated, isFiltered, isColorData } 에 더해 { uploadBytesPerFrame (기본 4194304, 한 프레임에 올릴 바이트, 0 이하나 Infinity 면 나누지 않는다) }
+	 * @param { Blob | ArrayBuffer | ArrayBufferView | string } source - 그림 파일의 바이트나 주소. (png, jpeg, webp, gif, avif 같은 브라우저가 푸는 꼴과 KTX2)
+	 * @param { object } [options] - createTexture 의 꼴 { isMipmapped, isRepeated, isFiltered, isColorData, anisotropy, isStreamed } 에 더해 { uploadBytesPerFrame (기본 4194304, 한 프레임에 올릴 바이트, 0 이하나 Infinity 면 나누지 않는다) }
 	 * @returns { Promise<WebGLTexture> } 다 올린 RGBA 텍스처로 풀리는 프로미스. (주소를 받지 못하거나 그림을 풀지 못하면 거부된다)
 	 * @example <caption>그림 파일을 뒤에서 풀어 바탕색 텍스처로 쓰기</caption>
 	 * import { ToonRenderer } from "./vanilla.js";
@@ -2921,12 +3578,16 @@ export class Renderer3D extends Object {
 		else {
 			blob = new System.Blob([source]);
 		}
-		const imageBitmap = await System.createImageBitmap(blob, ASYNC_TEXTURE_BITMAP_OPTIONS);
+		if (CompressedTexture.isCompressedTextureBytes(new System.Uint8Array(await blob.slice(0, 12).arrayBuffer()))) {
+			return this.createCompressedTexture(await CompressedTexture.createFromBytes(new System.Uint8Array(await blob.arrayBuffer())), options);
+		}
+		const imageBitmap = await decodeStraightImage(blob, ASYNC_TEXTURE_BITMAP_OPTIONS);
 		try {
 			const width = imageBitmap.width;
 			const height = imageBitmap.height;
 			const uploadBytesPerFrame = typeof options.uploadBytesPerFrame === "number" ? options.uploadBytesPerFrame : ASYNC_TEXTURE_UPLOAD_BYTES_PER_FRAME;
-			const isSplit = uploadBytesPerFrame > 0 && System.Number.isFinite(uploadBytesPerFrame) && width * height * 4 > uploadBytesPerFrame;
+			// 그림 요소는 띠마다 통째로 다시 풀리므로 나누지 않는다.
+			const isSplit = options.isStreamed !== true && !isFileColorElement(imageBitmap) && uploadBytesPerFrame > 0 && System.Number.isFinite(uploadBytesPerFrame) && width * height * 4 > uploadBytesPerFrame;
 			if (!isSplit) {
 				return this.createTexture(imageBitmap, options);
 			}
@@ -3014,6 +3675,9 @@ export class Renderer3D extends Object {
 		if (texture === null) {
 			return;
 		}
+		if (this.#textureStreaming !== null && this.#textureStreaming.deleteTexture(texture)) {
+			return;
+		}
 		this.#textureQualityTracker.remove(texture);
 		this.getWebGL2RenderingContext().deleteTexture(texture);
 	}
@@ -3073,11 +3737,18 @@ export class Renderer3D extends Object {
 			bodyIndexBuffer: null,
 			outlineBuffer: null,
 			outlineSkinBuffer: null,
+			outlineColorBuffer: null, // 바깥선 껍데기의 꼭짓점 색. (꼭짓점마다 sRGB 3, vertexColor 자리, 바탕색을 섞는 바깥선을 처음 그릴 때 applyOutlineColor 가 올린다)
+			outlineColorSource: null, // 아직 올리지 않은 껍데기 꼭짓점 색. (packOutlineColors 의 꼴, 배열에 outlineColorData 가 있을 때만, 올리면 null)
+			outlineColorVertexArrays: [], // 껍데기 꼭짓점 색을 붙인 버텍스 어레이. (applyOutlineColor 가 담는다)
+			outlineDepthBuffer: null, // 바깥선 껍데기의 꼭짓점 깊이 밀기. (꼭짓점마다 월드 길이 1, vertexMaterial 자리의 x, 배열에 outlineDepthData 가 있을 때만)
+			outlineUvBuffer: null, // 바깥선 껍데기의 텍스처 좌표. (꼭짓점마다 2, vertexUv 자리의 x, y, 배열에 outlineUvData 가 있을 때만)
 			outlineIndexBuffer: null,
 			morph: null, // 몸의 모프 타깃 텍스처. ({ texture, textureWidth, rowsPerTarget, firstVertex, vertexCount, targetCount }, 모프 타깃이 없으면 null)
 			outlineMorph: null, // 바깥선 껍데기의 모프 타깃 텍스처. (같은 꼴, 타깃 차례는 몸과 같다, 없으면 null)
 			morphTargetNames: [], // 모프 타깃 이름. (타깃 차례, getMorphTargetIndex 가 찾는다)
 			morphWeights: new System.Float32Array(0), // 꼴에 morphWeights 를 주지 않은 그리기의 가중치. (타깃 차례, GLB 의 mesh.weights, 고치면 그 뒤 그리기에 걸린다)
+			bodyIndexComponentType: webGL2RenderingContext.UNSIGNED_INT, // 몸 번호 버퍼의 형식. (스킨 모형의 드로어블은 UNSIGNED_SHORT 일 수 있고, 0 이면 번호 없이 꼭짓점 차례로 그린다)
+			probeBounds: null, // 프로브를 고를 경계. ({ boundingCenter, boundingRadius }, 스킨 모형의 드로어블은 모형 전체의 것, null 이면 이 모형의 경계 구)
 		};
 
 		// 몸.
@@ -3107,6 +3778,26 @@ export class Renderer3D extends Object {
 			if (isSkinned && outlineSkinData !== undefined && outlineSkinData.length > 0) {
 				mesh.outlineSkinBuffer = this.createArrayBuffer(outlineSkinData, webGL2RenderingContext.STATIC_DRAW);
 				buffers.push(mesh.outlineSkinBuffer);
+			}
+			// 바깥선 껍데기의 꼭짓점 색, 깊이 밀기, 텍스처 좌표. (껍데기 꼭짓점 수만큼 있는 것만 올린다, 없으면 그 어트리뷰트는 기본값, 꼭짓점 색이 없는 모형은 툰 렌더러가 바탕색 섞기 때 흰색 기본값을 건다)
+			// 꼭짓점 색은 바탕색을 섞는 바깥선만 읽는다. 여기서는 올리지 않고 줄여 들고 있다가 그 바깥선을 처음 그릴 때 올린다. (applyOutlineColor)
+			const outlineVertexCount = System.Math.floor(arrays.outlineVertexData.length / 3);
+			const readOutlineData = (data, size) => {
+				return data !== undefined && data !== null && outlineVertexCount > 0 && data.length >= outlineVertexCount * size ? data : null;
+			};
+			const outlineColorData = readOutlineData(arrays.outlineColorData, 3);
+			if (outlineColorData !== null) {
+				mesh.outlineColorSource = packOutlineColors(outlineColorData, outlineVertexCount);
+			}
+			const outlineDepthData = readOutlineData(arrays.outlineDepthData, 1);
+			if (outlineDepthData !== null) {
+				mesh.outlineDepthBuffer = this.createArrayBuffer(outlineDepthData, webGL2RenderingContext.STATIC_DRAW);
+				buffers.push(mesh.outlineDepthBuffer);
+			}
+			const outlineUvData = readOutlineData(arrays.outlineUvData, 2);
+			if (outlineUvData !== null) {
+				mesh.outlineUvBuffer = this.createArrayBuffer(outlineUvData, webGL2RenderingContext.STATIC_DRAW);
+				buffers.push(mesh.outlineUvBuffer);
 			}
 			mesh.outlineVertexArray = webGL2RenderingContext.createVertexArray();
 			webGL2RenderingContext.bindVertexArray(mesh.outlineVertexArray);
@@ -3341,6 +4032,7 @@ export class Renderer3D extends Object {
 
 	//==============================================================================
 	// 바깥선 껍데기의 자리, 뼈대 어트리뷰트와 번호 버퍼를 지금 묶인 버텍스 어레이에 붙이기.
+	// - 껍데기의 꼭짓점 색(vertexColor), 깊이 밀기(vertexMaterial 의 x), 텍스처 좌표(vertexUv 의 x, y)는 그 버퍼가 있는 모형만 붙인다. (없으면 어트리뷰트 기본값, 꼭짓점 색 버퍼는 applyOutlineColor 가 올린 뒤에만 있다)
 	//==============================================================================
 	/**
 	 * @param { object } mesh - createMesh 가 짓는 모형. (껍데기가 있는 것)
@@ -3356,7 +4048,49 @@ export class Renderer3D extends Object {
 		if (mesh.outlineSkinBuffer !== null) {
 			this.attachSkinAttributes(mesh.outlineSkinBuffer);
 		}
+		const attachOutlineData = (buffer, location, size) => {
+			if (buffer === undefined || buffer === null) {
+				return;
+			}
+			webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, buffer);
+			webGL2RenderingContext.enableVertexAttribArray(location);
+			webGL2RenderingContext.vertexAttribPointer(location, size, webGL2RenderingContext.FLOAT, false, size * 4, 0);
+		};
+		attachOutlineData(mesh.outlineColorBuffer, ATTRIBUTE_LOCATIONS_3D.vertexColor, 3);
+		attachOutlineData(mesh.outlineDepthBuffer, ATTRIBUTE_LOCATIONS_3D.vertexMaterial, 1);
+		attachOutlineData(mesh.outlineUvBuffer, ATTRIBUTE_LOCATIONS_3D.vertexUv, 2);
 		webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ELEMENT_ARRAY_BUFFER, mesh.outlineIndexBuffer);
+	}
+
+	//==============================================================================
+	// 바깥선 껍데기의 꼭짓점 색을 지금 묶인 버텍스 어레이에서 읽게 하기. (바탕색을 섞는 바깥선을 그리기 바로 앞에 부른다)
+	// - 처음 부를 때 createMesh 가 들고 있던 색을 GPU 에 올린다. 부르지 않는 모형은 색 버퍼가 없다.
+	// - 버퍼를 올리기 전에 지은 버텍스 어레이에는 색 어트리뷰트가 없어서 버텍스 어레이마다 한 번 붙인다.
+	// - 꼭짓점 색이 없는 모형은 아무것도 하지 않는다. (부르는 쪽이 흰색 기본값을 건다)
+	//==============================================================================
+	/**
+	 * @param { object } mesh - createMesh 가 지은 모형. (껍데기가 있는 것)
+	 * @param { WebGLVertexArrayObject } vertexArray - 지금 묶인 바깥선 버텍스 어레이.
+	 * @private
+	 */
+	applyOutlineColor(mesh, vertexArray) {
+		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		if (mesh.outlineColorSource !== undefined && mesh.outlineColorSource !== null) {
+			mesh.outlineColorBuffer = this.createArrayBuffer(unpackOutlineColors(mesh.outlineColorSource), webGL2RenderingContext.STATIC_DRAW);
+			mesh.buffers.push(mesh.outlineColorBuffer);
+			mesh.outlineColorSource = null;
+		}
+		if (mesh.outlineColorBuffer === undefined || mesh.outlineColorBuffer === null || mesh.outlineColorVertexArrays.includes(vertexArray)) {
+			return;
+		}
+		webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, mesh.outlineColorBuffer);
+		webGL2RenderingContext.enableVertexAttribArray(ATTRIBUTE_LOCATIONS_3D.vertexColor);
+		webGL2RenderingContext.vertexAttribPointer(ATTRIBUTE_LOCATIONS_3D.vertexColor, 3, webGL2RenderingContext.FLOAT, false, 12, 0);
+		// 지운 버텍스 어레이가 쌓이지 않게 한도에서 비운다. (다시 붙여도 같은 버퍼라 그림은 그대로다)
+		if (mesh.outlineColorVertexArrays.length >= OUTLINE_COLOR_VERTEX_ARRAY_LIMIT) {
+			mesh.outlineColorVertexArrays.length = 0;
+		}
+		mesh.outlineColorVertexArrays.push(vertexArray);
 	}
 
 	//==============================================================================
@@ -3471,6 +4205,7 @@ export class Renderer3D extends Object {
 		mesh.morph = null;
 		mesh.outlineMorph = null;
 		mesh.vertexDataCopy = null;
+		mesh.outlineColorSource = null;
 	}
 }
 

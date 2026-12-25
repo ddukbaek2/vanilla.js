@@ -94,6 +94,47 @@ export const ToonShadeColorBlend = System.Object.freeze({
 });
 
 /**
+ * 바깥선 껍데기에 바탕색을 섞는 방식. (그리기 꼴 outlineBaseColorMode, 몫은 outlineBaseColorBlend, 바탕색은 껍데기의 꼭짓점 색 x 바탕 텍스처 x 틴트)
+ * multiply 는 바깥선 색에 mix(1, 바탕색, 몫) 을 곱한다. (유니티 툰 셰이더의 Blend Base Color to Outline, 바탕색이 어두운 자리는 선도 어둡다)
+ * replace 는 바깥선 색을 바탕색 x outlineBaseColorScale 쪽으로 몫만큼 섞는다. (바탕색을 어둡게 한 색 선, 배 0.42 같은 값)
+ * https://docs.unity3d.com/Packages/com.unity.toonshader@0.16/manual/Outline.html "Outline color can be set directly or blended with the character's base colors."
+ * @example <caption>바탕색을 0.42 배로 어둡게 한 색 선</caption>
+ * import { ToonRenderer, ToonOutlineBaseColorMode, MeshBuilder, createSphereGeometry, Matrix4, Vector3 } from "./vanilla.js";
+ * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+ * const builder = new MeshBuilder();
+ * builder.addPart(createSphereGeometry(0.5, 24, 16), Matrix4.createIdentity(), "#e08060", { outlineWidth: 0.03 });
+ * const mesh = renderer.createMesh(builder.readArrays());
+ * renderer.beginFrameWithMatrices(Matrix4.createLookAt(Vector3.create(0, 0, 3), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0)), Matrix4.createPerspective(0.8, 1, 0.1, 20));
+ * renderer.drawMesh(mesh, Matrix4.createIdentity(), { outlineBaseColorBlend: 1, outlineBaseColorMode: ToonOutlineBaseColorMode.replace, outlineBaseColorScale: 0.42 });
+ * renderer.endFrame();
+ */
+export const ToonOutlineBaseColorMode = System.Object.freeze({
+	multiply: "multiply", // 바깥선 색에 mix(1, 바탕색, 몫) 을 곱한다. (기본)
+	replace: "replace", // 바깥선 색을 바탕색 x 배 쪽으로 몫만큼 섞는다.
+});
+
+/**
+ * 디졸브가 녹는 차례를 읽는 곳. (그리기 꼴 dissolveMode, 진행은 dissolveAmount, 값이 진행보다 작은 곳부터 녹는다)
+ * mask 는 컨트롤 텍스처(controlTexture)의 A, uv 는 텍스처 좌표를 dissolveOrigin 에서 dissolveDirection 쪽으로 잰 몫, position 은 모형의 처음 자리(모프와 뼈대를 걸기 전)로 잰 몫이다.
+ * lilToon Dissolve (https://lilxyzw.github.io/lilToon/ja_JP/advanced/dissolve.html) "出現・退場アニメーションや変身エフェクト、部分的に溶ける表現"
+ * @example <caption>아래부터 위로 반쯤 녹은 모형</caption>
+ * import { ToonRenderer, ToonDissolveMode, MeshBuilder, createSphereGeometry, Matrix4, Vector3 } from "./vanilla.js";
+ * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+ * const builder = new MeshBuilder();
+ * builder.addPart(createSphereGeometry(0.5, 24, 16), Matrix4.createIdentity(), "#e08060");
+ * const mesh = renderer.createMesh(builder.readArrays());
+ * renderer.beginFrameWithMatrices(Matrix4.createLookAt(Vector3.create(0, 0, 3), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0)), Matrix4.createPerspective(0.8, 1, 0.1, 20));
+ * renderer.drawMesh(mesh, Matrix4.createIdentity(), { dissolveMode: ToonDissolveMode.position, dissolveAmount: 0.5, dissolveOrigin: [0, -0.5, 0], dissolveDirection: [0, 1, 0], dissolveNoiseStrength: 0.2 });
+ * renderer.endFrame();
+ */
+export const ToonDissolveMode = System.Object.freeze({
+	none: "none", // 끔. (기본)
+	mask: "mask", // 컨트롤 텍스처의 A.
+	uv: "uv", // 텍스처 좌표.
+	position: "position", // 모형의 처음 자리.
+});
+
+/**
  * 해 방향 덮기(그리기 꼴 sunDirectionOverride)의 방향을 읽는 공간. (object 는 모형 행렬, view 는 카메라, world 는 월드 그대로)
  * object 는 모형이 돌면 빛도 같이 돌아 모형의 같은 쪽이 늘 밝고, view 는 카메라가 돌아도 화면의 같은 쪽이 밝다. (lilToon 의 オブジェクトの向きに追従, 길티기어 Xrd 의 캐릭터마다 빛 방향)
  * @example <caption>모형을 돌려도 모형의 왼쪽 위가 밝게</caption>
@@ -172,13 +213,15 @@ export const ToonBufferUsage = System.Object.freeze({
 
 //==============================================================================
 // 툰 머티리얼. (ToonRenderer 의 몸 셰이더에 끼울 셰이더 조각, 게임마다의 확장 자리)
-// - 번호, 이름, 조각과 재질 상태(그리기 차례, 섞기, 면 버리기, 깊이, 알파 시험 문턱, 키워드, 그림자, 간접광, 안개)는 MaterialBase 에서 받는다. 재질 상태는 이 판에서 렌더러가 아직 읽지 않는다.
+// - 번호, 이름, 조각과 재질 상태(그리기 차례, 섞기, 면 버리기, 깊이, 알파 시험 문턱, 키워드, 그림자, 간접광, 안개)는 MaterialBase 에서 받는다. 툰 그리기는 이 가운데 그리기 차례, 면 버리기, 깊이 비교, 스텐실, 그림자 드리움을 읽는다. (그리기 꼴의 renderQueue, cullMode, depthCompare, stencilState 가 먼저고, 그림자는 재질과 꼴이 둘 다 켜야 드리운다)
 // - 엔진의 표준 기능(텍스처, 빛, 틴트, 섞기)으로 되지 않는 무늬나 연출만 조각으로 넣는다. 조각이 없는 칸은 엔진의 빈 함수가 들어간다.
 // - uniformChunk: 조각 셰이더의 맨 위 칸에 들어간다. 유니폼, 상수, 함수, 정점 조각이 내보낸 in 을 적는다.
 // - surfaceChunk: void applySurface(inout ToonSurface surface) 를 정의한다. 엔진이 꼭짓점 색, 텍스처, 데칼을 셈한 뒤, 틴트와 빛 전에 부른다.
 //   ToonSurface { vec3 baseColor (감마 색 공간은 sRGB, 선형 색 공간은 선형, sRGB 색을 섞을 때는 toSurfaceColor 로 바꿔 넣는다), float alpha, vec3 emission (선형), vec3 normal (월드, 단위), float glow (꼭짓점 빛남), bool isUnlit,
 //                 vec4 detail (꼭짓점 무늬 번호와 무늬 색), vec2 uv, vec2 uv1 (2 번 UV, 없으면 (0, 1)), vec3 localPosition (모형 좌표), vec3 worldPosition, vec3 viewDirection (면에서 카메라 쪽, 단위),
 //                 float shadeOffset (빛을 받는 몫에 더할 값, 그늘 경계를 옮김), float specularMask (하이라이트 배), float rimMask (림 빛 배), float matcapMask (매트캡 세기 배, 그리기 꼴 maskTexture 의 B, 없으면 1) }
+//   칸은 surface.uv 처럼 하나씩 읽고 고친다. 고친 자리, UV, 노멀, 보는 쪽은 뒤의 빛 셈이 그대로 따른다. 표면을 다른 변수에 베끼거나 값으로 받은 표면을 고치면 일부 안드로이드 GPU 에서 이 칸들이 16 비트로 줄어 무늬와 그림자가 거칠어진다.
+//   (그 GPU 는 조각 셰이더의 구조체를 16 비트로 담아 엔진이 이 칸들을 구조체 밖에 둔다. 베낀 조각은 구조체 그대로 짓는다, surfacefield.js)
 // - lightChunk: void applyLight(ToonSurface surface, inout ToonLighting lighting) 를 정의한다. 엔진이 해, 바탕빛, 채움, 점광과 스포트라이트, 하이라이트, 림을 모은 뒤 합치기 전에 부른다.
 //   ToonLighting { vec3 irradiance (바탕색에 곱할 빛, 그늘 램프를 거친 것), vec3 specular (더할 하이라이트), vec3 rim (더할 림 빛), float shadow (0 ~ 1), float sunLevel (해를 받는 밝기 단계 0 ~ 1) }
 //   합치기는 max(바탕색 x irradiance, 바탕색 x minimumBrightness) + specular x specularMask + rim x rimMask + 빛남 이다. (minimumBrightness 는 그리기 꼴, 기본 0)

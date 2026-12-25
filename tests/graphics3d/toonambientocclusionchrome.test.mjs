@@ -5,7 +5,9 @@
 // - 켬: 벽과 바닥이 만나는 곳, 상자 옆 바닥, 로봇 발밑이 어두워지고 트인 바닥은 거의 그대로다. 해 칸 경계(로봇 몸의 밝기 단계)는 그 자리 그대로다.
 // - 직접 빛 몫(setAmbientOcclusion 다섯째 인자) 0 은 고치기 전의 켬과 바이트까지 같고, 0.25, 0.5, 1 로 갈수록 해가 비추는 구석이 더 어두워진다.
 //   로봇 머리(해 칸 경계)는 몫을 올려도 끔과 바이트까지 같고 트인 바닥은 한 단계 안에서 같다.
+// - 가벼운 방식(setAmbientOcclusionMethod 의 light): 같은 자리가 어두워지고 트인 바닥은 그대로이며, 판의 평균 어둡기가 기본 방식과 비슷하다. 재는 자리의 AO 값은 두 엔진이 같은 표(LIGHT_OCCLUSION_TABLE)와 견준다. 다시 기본 방식으로 돌리면 바이트까지 처음의 켬과 같다.
 //   바깥선(ToonScreenOutline)을 켠 장면은 그 선의 판을 다시 쓰고, 끈 장면은 후처리의 미리 그리기(선 없이 선의 판만)를 쓴다. 둘의 모서리 어둠 판은 같다.
+//   선의 판을 반으로 줄인 바깥선과 미리 그리기(setResolutionScale 0.5)도 모서리 어둠을 켠 프레임에는 그리는 영역 크기라, 화면이 줄이지 않은 것과 바이트까지 같다. 끈 프레임의 선의 판은 반 그대로다.
 //   TOON_AO_PICTURE_PATH 를 주면 전, 후, AO 판 그림을 그 폴더에 .png 로 남긴다.
 //   puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
 //==============================================================================
@@ -25,6 +27,8 @@ const picturePath = process.env.TOON_AO_PICTURE_PATH ? path.resolve(process.env.
 const contentTypeTable = { ".js": "text/javascript", ".mjs": "text/javascript", ".json": "application/json", ".html": "text/html" };
 const WIDTH = 640;
 const HEIGHT = 360;
+// 가벼운 방식의 AO 판. (재는 자리 다섯의 3 x 3 평균: 벽 구석, 왼쪽 구석, 상자 옆, 로봇 발밑, 트인 바닥, 러스트 판 시험과 같은 표)
+const LIGHT_OCCLUSION_TABLE = { lightPerspective: [191, 217, 206, 217, 255], lightOrthographic: [189, 194, 215, 199, 255] };
 let checkCount = 0;
 function check(condition, message) {
 	checkCount++;
@@ -165,9 +169,18 @@ const renderScene = async (page, modulePath, cases) => {
 			const projectionMatrix = caseItem.isOrthographic ? orthographicMatrix : perspectiveMatrix;
 			if (hasPostProcessQueue) {
 				postProcess.setAmbientOcclusion(caseItem.isEnabled, 0.5, 0.5, 0.5, caseItem.directLightingStrength ?? 0);
+				if (engine.AmbientOcclusionMethod !== undefined) {
+					postProcess.setAmbientOcclusionMethod(caseItem.isLight ? engine.AmbientOcclusionMethod.light : engine.AmbientOcclusionMethod.standard);
+				}
+			}
+			const resolutionScale = caseItem.isHalfScale ? 0.5 : 1;
+			outline.setResolutionScale(resolutionScale);
+			if (hasPostProcessQueue) {
+				postProcess.getAmbientOcclusionPrepass().setResolutionScale(resolutionScale);
 			}
 			drawFrame(projectionMatrix, caseItem.hasOutline);
 			const pixels = readPixels();
+			result.lineWidths = { ...result.lineWidths, [caseItem.name]: caseItem.hasOutline ? outline.getLineTarget().width : 0 };
 			result.captures[caseItem.name] = encodePixels(pixels);
 			if (caseItem.hasPicture) {
 				result.pictures[caseItem.name] = canvas.toDataURL("image/png");
@@ -265,6 +278,13 @@ try {
 		{ name: "directFullPerspective", isOrthographic: false, hasOutline: false, isEnabled: true, hasPicture: true, hasAmbientOcclusionPicture: true, directLightingStrength: 1 },
 		{ name: "directFullOutline", isOrthographic: true, hasOutline: true, isEnabled: true, hasPicture: true, hasAmbientOcclusionPicture: true, directLightingStrength: 1 },
 		{ name: "offAfterDirectPerspective", isOrthographic: false, hasOutline: false, isEnabled: false },
+		{ name: "lightPerspective", isOrthographic: false, hasOutline: false, isEnabled: true, isLight: true, hasPicture: true, hasAmbientOcclusionPicture: true },
+		{ name: "lightOrthographic", isOrthographic: true, hasOutline: false, isEnabled: true, isLight: true, hasPicture: true, hasAmbientOcclusionPicture: true },
+		{ name: "lightOutline", isOrthographic: true, hasOutline: true, isEnabled: true, isLight: true, hasAmbientOcclusionPicture: true },
+		{ name: "onAgainPerspective", isOrthographic: false, hasOutline: false, isEnabled: true },
+		{ name: "halfScalePerspective", isOrthographic: false, hasOutline: false, isEnabled: true, isHalfScale: true },
+		{ name: "halfScaleOutline", isOrthographic: true, hasOutline: true, isEnabled: true, isHalfScale: true },
+		{ name: "halfScaleOffOutline", isOrthographic: true, hasOutline: true, isEnabled: false, isHalfScale: true },
 	]);
 	if (basePath !== null) {
 		base = await renderScene(page, "/base/import.js", [
@@ -342,7 +362,7 @@ const readLuminance = (pixels, point) => {
 	return sum / 9;
 };
 const darkeningTable = {};
-for (const [onName, offName] of [["onPerspective", "offPerspective"], ["onOrthographic", "offOrthographic"], ["onOutline", "offOutline"], ["directQuarterPerspective", "offPerspective"], ["directHalfPerspective", "offPerspective"], ["directFullPerspective", "offPerspective"], ["directFullOutline", "offOutline"]]) {
+for (const [onName, offName] of [["onPerspective", "offPerspective"], ["onOrthographic", "offOrthographic"], ["onOutline", "offOutline"], ["directQuarterPerspective", "offPerspective"], ["directHalfPerspective", "offPerspective"], ["directFullPerspective", "offPerspective"], ["directFullOutline", "offOutline"], ["lightPerspective", "offPerspective"], ["lightOrthographic", "offOrthographic"]]) {
 	const probes = current.probes[onName];
 	const onPixels = current.captures[onName];
 	const offPixels = current.captures[offName];
@@ -419,6 +439,28 @@ check(darkeningTable.directFullOutline.wallCorner > darkeningTable.onOutline.wal
 const occlusionDifferent = countDifferent(current.captures.onOrthographicOcclusion, current.captures.onOutlineOcclusion);
 console.log("  바깥선 선의 판과 미리 그리기의 AO 판 다른 바이트: " + occlusionDifferent);
 check(occlusionDifferent === 0, "바깥선의 선의 판을 다시 써도 AO 판이 같음");
+// 가벼운 방식. (판의 평균 어둡기, 두 엔진이 같은 표, 바깥선의 선의 판, 기본 방식으로 돌아옴)
+const readMeanDarkness = (pixels) => {
+	let sum = 0;
+	for (let index = 0; index < pixels.length; index += 4) {
+		sum += 255 - pixels[index];
+	}
+	return sum / (pixels.length / 4);
+};
+for (const [lightName, standardName] of [["lightPerspective", "onPerspective"], ["lightOrthographic", "onOrthographic"]]) {
+	const lightPixels = current.captures[lightName + "Occlusion"];
+	const ratio = readMeanDarkness(lightPixels) / readMeanDarkness(current.captures[standardName + "Occlusion"]);
+	const values = ["wallCorner", "leftCorner", "crateSide", "robotFoot", "openFloor"].map((probeName) => readLuminance(lightPixels, current.probes[lightName][probeName]));
+	console.log("  " + lightName + " AO 판: 평균 어둡기가 기본의 " + ratio.toFixed(3) + " 배, 재는 자리 " + values.map((value) => value.toFixed(1)).join(", "));
+	check(ratio > 0.8 && ratio < 1.2, lightName + ": 평균 어둡기가 기본 방식과 비슷함 (" + ratio.toFixed(3) + ")");
+	check(values.every((value, index) => System.Math.abs(value - LIGHT_OCCLUSION_TABLE[lightName][index]) <= 3), lightName + ": 재는 자리의 AO 가 두 엔진의 표와 같음 (" + values.map((value) => value.toFixed(1)) + ")");
+}
+check(countDifferent(current.captures.lightOrthographicOcclusion, current.captures.lightOutlineOcclusion) === 0, "가벼운 방식: 바깥선의 선의 판을 다시 써도 AO 판이 같음");
+check(countDifferent(current.captures.onPerspective, current.captures.onAgainPerspective) === 0, "가벼운 방식 뒤에 기본 방식으로 돌리면 처음의 켬과 바이트까지 같음");
+// 줄인 선의 판. (모서리 어둠을 켠 프레임만 그리는 영역 크기)
+check(countDifferent(current.captures.onPerspective, current.captures.halfScalePerspective) === 0, "반으로 줄인 미리 그리기: 켬의 화면이 줄이지 않은 것과 바이트까지 같음");
+check(countDifferent(current.captures.onOutline, current.captures.halfScaleOutline) === 0, "반으로 줄인 바깥선: 켬의 화면이 줄이지 않은 것과 바이트까지 같음");
+check(current.lineWidths.halfScaleOutline === current.lineWidths.onOutline && current.lineWidths.halfScaleOffOutline * 2 === current.lineWidths.onOutline, "끈 프레임의 선의 판만 반 (" + current.lineWidths.halfScaleOutline + ", " + current.lineWidths.halfScaleOffOutline + ")");
 if (current.timing) {
 	const timing = current.timing;
 	const calls = current.calls;

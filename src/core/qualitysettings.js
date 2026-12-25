@@ -3,6 +3,7 @@
 //==============================================================================
 const System = globalThis;
 import { Object } from "../base/object.js";
+import { chooseSampleCount, readSupportedSampleCountList } from "./graphic/samplecount.js";
 
 
 //==============================================================================
@@ -32,11 +33,20 @@ export const QualityItem = System.Object.freeze({
 	localShadowEnabled: "localShadowEnabled", // 점광 그림자를 그릴지. (참, 거짓)
 	localShadowResolution: "localShadowResolution", // 점광 그림자 아틀라스 한 변. (정수 픽셀, 16 ~ 16384)
 	localShadowTileResolution: "localShadowTileResolution", // 점광 그림자 아틀라스 칸 한 변. (정수 픽셀, 16 ~ 16384)
-	characterShadowResolution: "characterShadowResolution", // 캐릭터 그림자 맵 칸 한 변. (정수 픽셀, 0 이면 끔, 16 ~ 16384)
+	characterShadowResolution: "characterShadowResolution", // 캐릭터 그림자 맵 칸 한 변. (정수 픽셀, 0 이면 끔, 16 ~ 16384, 게임이 켠 칸(ShadowMap.setCharacterShadowEnabled)의 크기를 정하고 끄는 것이고 칸을 켜는 것은 게임 몫)
 	pointLightLimit: "pointLightLimit", // 툰 점광 수. (정수, 0 ~ 8)
+	environmentReflection: "environmentReflection", // 환경맵의 반사를 읽을지. (참, 거짓. 거짓이면 반사 큐브를 짓지 않고 환경의 확산 빛으로 대신한다. 환경맵을 거는 것은 게임 몫)
+	environmentReflectionResolution: "environmentReflectionResolution", // 환경 반사 큐브 한 변. (정수 픽셀, 16 ~ 1024, 2 의 거듭제곱으로 내린다)
+	reflectionProbeBlending: "reflectionProbeBlending", // 반사 프로브를 화소마다 섞을지. (참, 거짓. 거짓이면 물체 가운데가 든 프로브 하나만 비춘다)
+	reflectionProbeBoxProjection: "reflectionProbeBoxProjection", // 반사 프로브의 상자 투영. (참, 거짓. 거짓이면 비친 벽이 물체의 자리를 따라 움직이지 않는다)
+	lightmapHdr: "lightmapHdr", // 라이트맵을 반 정밀도 실수 파일로 읽을지. (참, 거짓. 거짓이면 RGBM 그림을 읽어 메모리가 반이다, 읽을 때의 값을 쓴다)
+	lightmapDirectional: "lightmapDirectional", // 방향 라이트맵을 읽을지. (참, 거짓. 거짓이면 노멀 맵이 구운 빛에 걸리지 않는다)
+	lightmapBicubic: "lightmapBicubic", // 라이트맵을 쌍삼차로 읽을지. (참, 거짓)
 	ambientOcclusion: "ambientOcclusion", // 툰 후처리 모서리 어둠(GTAO). (참, 거짓)
+	ambientOcclusionMethod: "ambientOcclusionMethod", // 모서리 어둠의 셈 방식. (AmbientOcclusionMethod)
 	ambientOcclusionResolutionScale: "ambientOcclusionResolutionScale", // 모서리 어둠 판 해상도 배율. (수, 0.25 ~ 1)
 	capsuleAmbientOcclusion: "capsuleAmbientOcclusion", // 캐릭터 캡슐 모서리 어둠. (참, 거짓)
+	depthRim: "depthRim", // 툰 후처리 깊이 림을 켠 장면에 그릴지. (참, 거짓. 거짓이면 켜도 그리지 않는다. 깊이 림을 켜는 것은 게임 몫)
 	bloomHighPrecision: "bloomHighPrecision", // 블룸 판을 실수 판으로 둘지. (참, 거짓. 블룸을 켜는 것과 세기는 게임 몫)
 	bloomResolutionScale: "bloomResolutionScale", // 블룸 시작 해상도 배율. (수, 0.25 ~ 1, 0.5 반, 0.25 사분의 일, 유니티 URP Bloom 의 Downscale)
 	bloomMaximumIterationCount: "bloomMaximumIterationCount", // 블룸 반복 수 상한. (정수, 0 ~ 16, 0 이면 제한 없음, 유니티 URP Bloom 의 Max Iterations)
@@ -47,14 +57,14 @@ export const QualityItem = System.Object.freeze({
 	textureMipmapLimit: "textureMipmapLimit", // 텍스처 해상도 한계. (정수, 0 온 해상도, 1 반, 2 사분의 일, 3 팔분의 일)
 	toonFeatureMask: "toonFeatureMask", // 툰 렌더러에서 덜어 낼 기능 비트. (0 이상 정수, 0 이면 덜지 않음)
 	skinShadowSampleCount: "skinShadowSampleCount", // 사람 피부 그림자 표본 수. (정수, 1 ~ 24)
-	screenSpaceReflection: "screenSpaceReflection", // 툰 후처리 화면 공간 반사. (참, 거짓)
+	screenSpaceReflection: "screenSpaceReflection", // 후처리 화면 공간 반사를 켠 장면에 그릴지. (참, 거짓. 거짓이면 켜도 그리지 않는다. 화면 공간 반사를 켜는 것은 게임 몫)
 	screenSpaceReflectionResolutionScale: "screenSpaceReflectionResolutionScale", // 화면 공간 반사 판 해상도 배율. (수, 0.25 ~ 1)
 	screenSpaceReflectionStepCount: "screenSpaceReflectionStepCount", // 화면 공간 반사 광선 걸음 수. (정수, 1 ~ 256)
 	glareStreakCount: "glareStreakCount", // 렌즈 글레어 줄 수. (반올림한 정수, 2 ~ 8, PostProcessStack.setGlare 의 streakCount 와 같은 범위. 글레어를 켜는 것은 게임 몫)
 	glarePassCount: "glarePassCount", // 렌즈 글레어 줄마다 흐림 패스 수. (반올림한 정수, 1 ~ 4, PostProcessStack.setGlare 의 passCount 와 같은 범위)
 	viewNormalTarget: "viewNormalTarget", // 보기 노멀 판(MRT)을 쓸 때 지을지. (참, 거짓)
 	frontHairShadowPath: "frontHairShadowPath", // 앞머리 그림자 길. (FrontHairShadowPath)
-	shadowPenetration: "shadowPenetration", // 그림자 꿰뚫음 값을 준 그리기에 걸지. (참, 거짓. 거짓이면 값을 줘도 무시한다)
+	shadowPenetration: "shadowPenetration", // 그림자 꿰뚫음 값(그리기 꼴 shadowExtinction, LitMaterial.setShadowExtinction)을 준 그리기에 걸지. (참, 거짓. 거짓이면 값을 줘도 무시한다)
 	lodBias: "lodBias", // 전역 LOD 배율. (수, 0.1 ~ 8, Engine.setLodBias 와 같은 뜻, 유니티 QualitySettings.lodBias)
 	backdropBlurEnabled: "backdropBlurEnabled", // UI 뒤 흐림을 그릴지. (참, 거짓, Graphic.setBackdropBlurEnabled 와 같은 뜻)
 	backdropBlurResolutionScale: "backdropBlurResolutionScale", // UI 뒤 흐림 해상도 배율. (수, 1 / 16 ~ 1, Graphic.setBackdropBlurResolutionScale 과 같은 뜻)
@@ -73,11 +83,20 @@ export const ShadowFilter = System.Object.freeze({
 
 
 //==============================================================================
-// 앞머리 그림자 길. (QualityItem.frontHairShadowPath 의 값)
+// 모서리 어둠의 셈 방식. (QualityItem.ambientOcclusionMethod 의 값, PostProcessStack.setAmbientOcclusionMethod 로 바로 정할 수도 있다)
+//==============================================================================
+export const AmbientOcclusionMethod = System.Object.freeze({
+	standard: "standard", // 기본. (칸마다 표본 48 개, 노멀과 깊이를 읽는 가로 흐림과 세로 흐림)
+	light: "light", // 가벼운 방식. (칸마다 표본 6 개, 깊이만 보는 흐림 한 번, 폰과 태블릿에서 모서리 어둠의 값이 기본의 3분의 1 안팎이다)
+});
+
+
+//==============================================================================
+// 앞머리 그림자 길. (QualityItem.frontHairShadowPath 의 값, DrawQueue3D.setHairShadow 의 path 로 바로 정할 수도 있다)
 //==============================================================================
 export const FrontHairShadowPath = System.Object.freeze({
-	mesh: "mesh", // 가짜 그림자 메시.
-	screenSpace: "screenSpace", // 화면 공간.
+	mesh: "mesh", // 가짜 그림자 메시. (머리카락 모형을 화면에서 밀어 얼굴에 그린다, 가장자리가 또렷하고 깊이 판이 없다)
+	screenSpace: "screenSpace", // 화면 공간. (머리카락의 깊이 판을 얼굴이 읽는다, 가장자리가 부드럽다)
 });
 
 
@@ -145,9 +164,18 @@ const QUALITY_ITEM_DESCRIPTION_LIST = System.Object.freeze([
 	{ item: QualityItem.localShadowTileResolution, kind: VALUE_KIND_INTEGER, minimum: SHADOW_RESOLUTION_MINIMUM, maximum: SHADOW_RESOLUTION_MAXIMUM, levelValueList: [512, 1024, 1024, 2048] },
 	{ item: QualityItem.characterShadowResolution, kind: VALUE_KIND_INTEGER, minimum: 0, maximum: SHADOW_RESOLUTION_MAXIMUM, levelValueList: [0, 0, 1024, 2048] },
 	{ item: QualityItem.pointLightLimit, kind: VALUE_KIND_INTEGER, minimum: 0, maximum: POINT_LIGHT_LIMIT_MAXIMUM, levelValueList: [4, 8, 8, 8] },
+	{ item: QualityItem.environmentReflection, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, true, true, true] },
+	{ item: QualityItem.environmentReflectionResolution, kind: VALUE_KIND_INTEGER, minimum: 16, maximum: 1024, levelValueList: [64, 128, 256, 256] },
+	{ item: QualityItem.reflectionProbeBlending, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, true, true, true] },
+	{ item: QualityItem.reflectionProbeBoxProjection, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, true, true, true] },
+	{ item: QualityItem.lightmapHdr, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, true, true, true] },
+	{ item: QualityItem.lightmapDirectional, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, true, true, true] },
+	{ item: QualityItem.lightmapBicubic, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, false, true, true] },
 	{ item: QualityItem.ambientOcclusion, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, false, true, true] },
+	{ item: QualityItem.ambientOcclusionMethod, kind: VALUE_KIND_CHOICE, choiceList: System.Object.values(AmbientOcclusionMethod), levelValueList: [AmbientOcclusionMethod.standard, AmbientOcclusionMethod.standard, AmbientOcclusionMethod.standard, AmbientOcclusionMethod.standard] },
 	{ item: QualityItem.ambientOcclusionResolutionScale, kind: VALUE_KIND_NUMBER, minimum: 0.25, maximum: 1, levelValueList: [0.5, 0.5, 0.5, 1] },
 	{ item: QualityItem.capsuleAmbientOcclusion, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, false, true, true] },
+	{ item: QualityItem.depthRim, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, true, true, true] },
 	{ item: QualityItem.bloomHighPrecision, kind: VALUE_KIND_BOOLEAN, levelValueList: [false, false, true, true] },
 	{ item: QualityItem.bloomResolutionScale, kind: VALUE_KIND_NUMBER, minimum: 0.25, maximum: 1, levelValueList: [0.5, 0.5, 0.5, 0.5] },
 	{ item: QualityItem.bloomMaximumIterationCount, kind: VALUE_KIND_INTEGER, minimum: 0, maximum: 16, levelValueList: [0, 0, 0, 0] },
@@ -283,25 +311,6 @@ function readStepValue(stepList, value) {
 }
 
 //==============================================================================
-// 기기 한도 안의 MSAA 표본 수. (표본 수를 기기 MAX_SAMPLES 아래로 줄여 0, 2, 4, 8 가운데 그 값 이하인 가장 큰 것)
-//==============================================================================
-/**
- * @param { number } sampleCount 항목 값.
- * @param { number } maximumSampleCount 기기 MAX_SAMPLES.
- * @returns { number } 걸리는 표본 수.
- */
-function readLimitedSampleCount(sampleCount, maximumSampleCount) {
-	const limitedSampleCount = System.Math.min(sampleCount, maximumSampleCount);
-	let effectiveSampleCount = 0;
-	for (const step of SAMPLE_COUNT_STEP_LIST) {
-		if (step <= limitedSampleCount) {
-			effectiveSampleCount = step;
-		}
-	}
-	return effectiveSampleCount;
-}
-
-//==============================================================================
 // 실수 판(RGBA16F)에 그릴 수 있는지. (PostProcessStack.isFloatColorSupported 와 같은 시험, 묶음을 되돌린다)
 //==============================================================================
 /**
@@ -410,6 +419,8 @@ export class QualitySettings extends Object {
 	/** @private @type { number } */ #nextListenerId; // 다음 리스너 번호. (1 부터)
 	/** @private @type { WebGL2RenderingContext | null } */ #webGL2RenderingContext; // 기기 한도를 읽을 컨텍스트. (없으면 null)
 	/** @private @type { object | null } */ #deviceLimits; // 읽어 둔 기기 한도. (아직 못 읽었으면 null)
+	/** @private @type { Array<number> } */ #screenSampleCountList; // 화면 판의 포맷이 받는 표본 수. (기기 한도와 같이 읽는다)
+	/** @private @type { Array<number> } */ #postProcessSampleCountList; // 후처리 씬 판의 포맷이 받는 표본 수. (기기 한도와 같이 읽는다)
 
 	//==============================================================================
 	// 생성.
@@ -439,6 +450,8 @@ export class QualitySettings extends Object {
 		this.#nextListenerId = 1;
 		this.#webGL2RenderingContext = webGL2RenderingContext ?? null;
 		this.#deviceLimits = null;
+		this.#screenSampleCountList = [];
+		this.#postProcessSampleCountList = [];
 		if (values !== null && values !== undefined) {
 			if (isJsonObject(values)) {
 				for (const item of System.Object.keys(values)) {
@@ -713,6 +726,9 @@ export class QualitySettings extends Object {
 			maximumAnisotropy = webGL2RenderingContext.getParameter(anisotropicExtension.MAX_TEXTURE_MAX_ANISOTROPY_EXT);
 		}
 		const isFloatColorSupported = readFloatColorSupport(webGL2RenderingContext);
+		const postProcessColorFormat = isFloatColorSupported ? webGL2RenderingContext.RGBA16F : webGL2RenderingContext.RGBA8;
+		this.#screenSampleCountList = readSupportedSampleCountList(webGL2RenderingContext, [webGL2RenderingContext.RGB8, webGL2RenderingContext.DEPTH24_STENCIL8]);
+		this.#postProcessSampleCountList = readSupportedSampleCountList(webGL2RenderingContext, [postProcessColorFormat, webGL2RenderingContext.DEPTH_COMPONENT24]);
 		this.#deviceLimits = System.Object.freeze({
 			maximumSampleCount: maximumSampleCount,
 			maximumAnisotropy: maximumAnisotropy,
@@ -724,7 +740,7 @@ export class QualitySettings extends Object {
 
 	//==============================================================================
 	// 기기 한도로 줄인 실제 값 반환. (기기 한도를 모르면 지금 값 그대로)
-	// - MSAA 표본 수: MAX_SAMPLES 아래의 0, 2, 4, 8 가운데 가장 큰 것.
+	// - MSAA 표본 수: 그 판의 포맷이 받는 수 가운데 값보다 크거나 같은 가장 작은 것, 없으면 가장 큰 것. (4 만 받는 기기에서 2 는 4)
 	// - 이방성: 2 이상이면 기기 상한 아래로. (상한이 2 보다 작으면 1)
 	// - 그림자 맵 한 변: MAX_TEXTURE_SIZE 아래로.
 	// - hdr, bloomHighPrecision: 실수 판을 못 쓰는 기기면 거짓.
@@ -753,9 +769,11 @@ export class QualitySettings extends Object {
 			return value;
 		}
 		switch (item) {
-			case QualityItem.screenMsaaSampleCount:
+			case QualityItem.screenMsaaSampleCount: {
+				return chooseSampleCount(value, this.#screenSampleCountList);
+			}
 			case QualityItem.postProcessMsaaSampleCount: {
-				return readLimitedSampleCount(value, deviceLimits.maximumSampleCount);
+				return chooseSampleCount(value, this.#postProcessSampleCountList);
 			}
 			case QualityItem.textureAnisotropy: {
 				if (value < 2) {

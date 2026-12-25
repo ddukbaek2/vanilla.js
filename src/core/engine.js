@@ -22,6 +22,7 @@ import { FontAsset } from "../resource/fontasset.js";
 import { PointerCursor } from "./pointercursor.js";
 import { FrameProfilerSection, readFrameProfileTextList } from "./graphic/frameprofiler.js";
 import { QualitySettings, QualityLevel, QualityItem, ScreenMsaaPath } from "./qualitysettings.js";
+import { PlatformService, PlatformServiceError, PlatformServiceErrorKind } from "./platformservice.js";
 
 
 // 최대 FPS 제한에서 제 차례보다 일찍 온 프레임도 처리하는 여유. (밀리초) 주사율의 흔들림 때문에 제 차례보다 조금 일찍 온 프레임을 건너뛰지 않게 한다.
@@ -66,6 +67,7 @@ export const PageEvent = System.Object.freeze({
 	pointerUnlocked: "pointerUnlocked", // 포인터 잠금이 풀림. (setPointerLocked(false), 사용자가 Esc 로 풂, 창이 포커스를 잃음)
 	fullscreenEntered: "fullscreenEntered", // 전체 화면이 됨. (setWindowMode(WindowMode.fullscreen) 가 받아들여짐, fullscreenchange)
 	fullscreenExited: "fullscreenExited", // 전체 화면에서 나옴. (setWindowMode(WindowMode.windowed), 사용자가 Esc 로 나감, fullscreenchange)
+	userChanged: "userChanged", // 플랫폼 서비스에 로그인한 사용자가 게임 밖에서 바뀜. (로그아웃, 다른 사용자로 바뀜, PlatformService.takeUserChanged. 지금 사용자는 PlatformService.getSignedInUser)
 });
 
 
@@ -288,10 +290,14 @@ export class Engine extends Object {
 	/** @private @type { boolean } */ #isCaptureTimeStepFixed; // 찍기 모드라 시간을 프레임마다 1/60 초씩 보내는지. (주소 쿼리 capture)
 	/** @private @type { Array<() => boolean> } */ #engineFrameCallbacks; // 엔진 프레임마다 시간을 올린 바로 뒤 부를 함수 목록. (참을 돌려주면 뺀다, 찍기 모드의 로딩 기다림)
 	/** @private @type { boolean } */ #isExitRequested; // 종료를 요청했는지.
+	/** @private @type { PlatformService | null } */ #platformService; // 플랫폼 서비스. (끼우지 않았으면 null)
+	/** @private @type { number } */ #platformServiceSerial; // 플랫폼 서비스를 끼우거나 뺀 차례 번호. (시작을 기다리는 동안 바뀌었는지 본다)
 	/** @private @type { boolean } */ #isPageHidden; // 페이지가 가려져 있는지.
 	/** @private @type { boolean } */ #isPointerLocked; // 포인터가 실제로 잠겨 있는지. (pointerlockchange 로 안다)
 	/** @private @type { boolean } */ #isPointerLockRequested; // 게임이 잠금을 바라는지. (거절되면 다음 사용자 입력에서 다시 건다, 풀리면 거짓)
 	/** @private @type { boolean } */ #isFullscreen; // 전체 화면인지. (fullscreenchange 로 안다)
+	/** @private @type { boolean } */ #isWindowModeChanging; // 전체 화면 요청이나 나가기가 아직 끝나지 않았는지.
+	/** @private @type { string | null } */ #requestedWindowMode; // 바뀌는 동안 마지막으로 부른 창 방식. (없으면 null, 끝나면 그것으로 맞춘다)
 	/** @private @type { Array<Function> } */ #graphicErrorListeners; // 그래픽 오류 리스너. (({ kind, name, error }) => void)
 	/** @private @type { Array<Function> } */ #graphicContextEventListeners; // 그래픽 컨텍스트 이벤트 리스너. ((graphicContextEvent) => void)
 	/** @private @type { Array<Function> } */ #pageEventListeners; // 페이지 이벤트 리스너. ((pageEvent) => void)
@@ -369,15 +375,19 @@ export class Engine extends Object {
 		this.#appliedLodBiasQualityChangeSerial = -1;
 
 		this.#statisticsTextRect = Rect.zero();
-		this.#version = Version.create(0, 4, 3);
+		this.#version = Version.create(0, 4, 4);
 		this.#frameCaptureRequests = new System.Map();
 		this.#isCaptureTimeStepFixed = false;
 		this.#engineFrameCallbacks = [];
 		this.#isExitRequested = false;
+		this.#platformService = null;
+		this.#platformServiceSerial = 0;
 		this.#isPageHidden = System.document.visibilityState === "hidden";
 		this.#isPointerLocked = false;
 		this.#isPointerLockRequested = false;
 		this.#isFullscreen = false;
+		this.#isWindowModeChanging = false;
+		this.#requestedWindowMode = null;
 		this.#pageEventListeners = [];
 		this.#graphicContextEventListeners = [];
 		this.#graphicErrorListeners = [];
@@ -1383,6 +1393,21 @@ export class Engine extends Object {
     	// this.CanvasContext.imageSmoothingQuality = "high";
 		// this.canvasRenderingContext.canvas.style.textRendering = "optimizeLegibility";
 
+		// 플랫폼 서비스. (출시처 SDK 의 오류가 엔진 루프를 멈추지 않게 한다)
+		if (this.#platformService !== null) {
+			let isUserChanged = false;
+			try {
+				this.#platformService.update();
+				isUserChanged = this.#platformService.takeUserChanged();
+			}
+			catch (error) {
+				console.error(error);
+			}
+			if (isUserChanged) {
+				this.dispatchPageEvent(PageEvent.userChanged);
+			}
+		}
+
 		// 씬 갱신과 그리기.
 		this.#tickAndDrawScenes(graphic, timeDelta, !isModalDialogOpen, frameProfiler);
 		if (frameProfiler !== null) {
@@ -1758,6 +1783,7 @@ export class Engine extends Object {
 	//   캔버스 밖의 엔진 DOM(글자 입력칸)이 어긋난다. 문서 전체면 창 크기만 모니터 크기로 바뀌고 배치는 창과 같은 길로 맞춘다.
 	// - 브라우저는 사용자 동작(누름, 키) 처리기 안에서 부른 전체 화면만 받는다. 그 밖에서 부르면 거절되고 아무것도 바뀌지 않는다. (다시 걸지 않는다)
 	// - 전체 화면에서 나오는 것(windowed)은 사용자 동작이 없어도 된다. 사용자는 Esc 로도 나온다.
+	// - 브라우저가 바꾸는 동안 다시 부르면 바뀐 뒤에 마지막으로 부른 것으로 맞춘다.
 	// - 실제로 바뀌면 페이지 이벤트 fullscreenEntered, fullscreenExited 로 알린다. (addPageEventListener)
 	// - 브라우저 자체의 전체 화면(F11)은 페이지가 알 수 없어 창으로 본다.
 	//==============================================================================
@@ -1785,6 +1811,10 @@ export class Engine extends Object {
 	 * console.log(engine.getWindowMode()); // "windowed" at first
 	 */
 	setWindowMode(windowMode) {
+		if (this.#isWindowModeChanging) {
+			this.#requestedWindowMode = windowMode;
+			return;
+		}
 		const document = System.document;
 		if (windowMode === WindowMode.fullscreen) {
 			if (this.#readFullscreen()) {
@@ -1795,11 +1825,7 @@ export class Engine extends Object {
 				return;
 			}
 			try {
-				const result = documentElement.requestFullscreen();
-				if (result && typeof result.catch === "function") {
-					result.catch(() => {
-					});
-				}
+				this.#waitWindowModeChange(documentElement.requestFullscreen());
 			}
 			catch (error) {
 			}
@@ -1809,14 +1835,32 @@ export class Engine extends Object {
 			return;
 		}
 		try {
-			const result = document.exitFullscreen();
-			if (result && typeof result.catch === "function") {
-				result.catch(() => {
-				});
-			}
+			this.#waitWindowModeChange(document.exitFullscreen());
 		}
 		catch (error) {
 		}
+	}
+
+	//==============================================================================
+	// 창 방식이 바뀌기를 기다리기. (받아들여지든 거절되든 끝나면, 그동안 마지막으로 부른 창 방식으로 맞춘다)
+	//==============================================================================
+	/**
+	 * @param { Promise<void> | undefined } result requestFullscreen 이나 exitFullscreen 이 돌려준 약속. (안 주는 옛 브라우저는 기다리지 않는다)
+	 */
+	#waitWindowModeChange(result) {
+		if (!result || typeof result.then !== "function") {
+			return;
+		}
+		this.#isWindowModeChanging = true;
+		const finishChange = () => {
+			this.#isWindowModeChanging = false;
+			const requestedWindowMode = this.#requestedWindowMode;
+			this.#requestedWindowMode = null;
+			if (requestedWindowMode !== null) {
+				this.setWindowMode(requestedWindowMode);
+			}
+		};
+		result.then(finishChange, finishChange);
 	}
 
 	//==============================================================================
@@ -2168,6 +2212,61 @@ export class Engine extends Object {
 		catch (closeError) {
 			// 브라우저가 거부하면 할 수 있는 것이 없다.
 		}
+	}
+
+	//==============================================================================
+	// 플랫폼 서비스 끼우기. (출시처와 기기의 계정, 도전 과제, 클라우드 세이브. 러스트 판 Engine::set_platform_service 와 같다)
+	// - 앞에 끼운 것이 있으면 먼저 끝낸다. 시작에 실패하면 끼우지 않고, 게임은 플랫폼 서비스 없이 그대로 돈다.
+	// - 시작을 기다리는 동안 다른 것을 끼우거나 빼면 이것은 끝내고 cancelled 로 거절한다.
+	//==============================================================================
+	/**
+	 * @param { PlatformService } platformService 끼울 플랫폼 서비스.
+	 * @returns { Promise<void> } 시작했으면 풀린다. 못 했으면 PlatformService.initialize 의 오류로 거절한다.
+	 * @example <caption>직접 지은 플랫폼 서비스 끼우기</caption>
+	 * import { Engine, EngineConfiguration, PlatformService } from "./build/vanilla.js";
+	 *
+	 * class PortalPlatformService extends PlatformService {
+	 * 	getName() {
+	 * 		return "portal";
+	 * 	}
+	 * }
+	 *
+	 * const engine = new Engine(new EngineConfiguration());
+	 * engine.setPlatformService(new PortalPlatformService()).then(() => {
+	 * 	console.log(engine.getPlatformService().getName());
+	 * });
+	 */
+	async setPlatformService(platformService) {
+		this.removePlatformService();
+		const platformServiceSerial = this.#platformServiceSerial;
+		await platformService.initialize();
+		if (platformServiceSerial !== this.#platformServiceSerial) {
+			platformService.shutdown();
+			throw new PlatformServiceError(PlatformServiceErrorKind.cancelled, 0, "setPlatformService");
+		}
+		this.#platformService = platformService;
+	}
+
+	//==============================================================================
+	// 플랫폼 서비스 빼기. (끝내고 버린다, 끼운 것이 없으면 아무것도 하지 않는다)
+	//==============================================================================
+	removePlatformService() {
+		++this.#platformServiceSerial;
+		const platformService = this.#platformService;
+		this.#platformService = null;
+		if (platformService !== null) {
+			platformService.shutdown();
+		}
+	}
+
+	//==============================================================================
+	// 플랫폼 서비스 반환. (러스트 판 Engine::with_platform_service 자리)
+	//==============================================================================
+	/**
+	 * @returns { PlatformService | null } 끼운 플랫폼 서비스. (없으면 null)
+	 */
+	getPlatformService() {
+		return this.#platformService;
 	}
 
 	//==============================================================================

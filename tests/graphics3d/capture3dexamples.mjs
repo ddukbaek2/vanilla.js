@@ -31,6 +31,7 @@ const EXAMPLE_LIST = [
 	{ name: "toonpost", frames: [60], query: "" },
 	{ name: "toonshowcase", frames: [60], query: "" },
 	{ name: "toonview", frames: [60], query: "" },
+	{ name: "scene3d", frames: [60, 400], query: "" },
 	{ name: "toonshading", frames: [300], query: "" },
 	{ name: "modelviewer", frames: [60, 180], query: "" },
 	{ name: "oldface", frames: [61], query: "" },

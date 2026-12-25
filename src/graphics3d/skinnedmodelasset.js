@@ -8,8 +8,38 @@ import { Object } from "../base/object.js";
 //==============================================================================
 // 전역 변수 목록.
 //==============================================================================
-// 자산 캐시. (셰이더 프로그램 → 자산 키 → 자산, 버텍스 어레이의 어트리뷰트 자리가 셰이더마다 달라 셰이더별로 따로 든다)
+// 자산 캐시. (셰이더 프로그램 → 자산 키 → 자산, 렌더러 없이 읽은 자산은 셰이더 프로그램 자리에 렌더링 컨텍스트를 둔다)
 const assetCacheTable = new System.Map();
+
+// 렌더링 컨텍스트마다 잃은 수. (컨텍스트 → { count }, readContextLossCount 가 처음 볼 때 이벤트를 건다)
+const contextLossTable = new System.WeakMap();
+
+// 캐시에 넣은 차례를 주는 셈. (같은 키의 자산이 여럿일 때 먼저 넣은 것을 고른다)
+let nextRegisterSerial = 1;
+
+
+//==============================================================================
+// 컨텍스트를 잃은 수 읽기. (잃으면 그 앞에 올린 버퍼와 텍스처는 되살린 컨텍스트에서 쓸 수 없다)
+//==============================================================================
+/**
+ * @param { WebGL2RenderingContext } webGL2RenderingContext 렌더링 컨텍스트.
+ * @returns { number } 이 컨텍스트를 처음 본 뒤로 잃은 수.
+ */
+export function readContextLossCount(webGL2RenderingContext) {
+	let contextLoss = contextLossTable.get(webGL2RenderingContext);
+	if (contextLoss === undefined) {
+		contextLoss = { count: 0 };
+		contextLossTable.set(webGL2RenderingContext, contextLoss);
+		const countedLoss = contextLoss;
+		const canvas = webGL2RenderingContext.canvas;
+		if (canvas && typeof canvas.addEventListener === "function") {
+			canvas.addEventListener("webglcontextlost", () => {
+				countedLoss.count += 1;
+			});
+		}
+	}
+	return contextLoss.count;
+}
 
 
 //==============================================================================
@@ -20,16 +50,18 @@ const assetCacheTable = new System.Map();
 //   갈라진 머티리얼(getMaterial), 와이어프레임 버퍼, addMorphTarget 으로 갈라진 모프 텍스처다.
 // - 마지막 인스턴스가 destroy 하면(참조 수 0) GPU 자원을 지우고 캐시에서 빠진다.
 // - 캐시는 셰이더 프로그램과 자산 키(normalizeKey 로 정규화한 주소나 자산 이름)로 찾는다. SkinnedModel.loadFromUrl 같은 받기가 이것을 쓴다.
+// - 렌더러 없이 읽은 자산은 셰이더 프로그램이 없다. 올린 버퍼와 텍스처는 렌더러를 주고 읽은 것과 같으므로 두 길은 자산을 나눠 쓴다.
+//   렌더러 없이 찾으면 어느 렌더러로 올렸든 같은 컨텍스트에서 키가 같은 자산을 준다.
+//   렌더러를 주고 찾았는데 렌더러 없이 읽은 자산만 있으면 그 자산이 그 렌더러의 셰이더 프로그램을 받아 그 렌더러의 것이 된다. (다시 올리지 않는다)
 //==============================================================================
 /**
  * @example <caption>같은 GLB 를 두 번 받으면 자산 하나를 나눠 쓴다</caption>
- * import { SkinnedModel, SkinnedModelAsset, SkinnedModelRenderer } from "./build/vanilla.js";
+ * import { SkinnedModel, SkinnedModelAsset } from "./build/vanilla.js";
  *
  * const canvas = document.createElement("canvas");
  * const webGL2RenderingContext = canvas.getContext("webgl2");
- * const skinnedModelRenderer = new SkinnedModelRenderer(webGL2RenderingContext);
- * const firstModel = await SkinnedModel.loadFromUrl(webGL2RenderingContext, "examples/ancientmountain/assets/fox.glb", skinnedModelRenderer);
- * const secondModel = await SkinnedModel.loadFromUrl(webGL2RenderingContext, "./examples/ancientmountain/assets/fox.glb", skinnedModelRenderer);
+ * const firstModel = await SkinnedModel.loadFromUrl(webGL2RenderingContext, "examples/ancientmountain/assets/fox.glb");
+ * const secondModel = await SkinnedModel.loadFromUrl(webGL2RenderingContext, "./examples/ancientmountain/assets/fox.glb");
  * const skinnedModelAsset = firstModel.getAsset();
  * console.log(skinnedModelAsset === secondModel.getAsset(), skinnedModelAsset.getReferenceCount(), skinnedModelAsset.getKey());
  * firstModel.destroy();
@@ -41,7 +73,9 @@ export class SkinnedModelAsset extends Object {
 	// 멤버 변수 목록.
 	//==============================================================================
 	/** @private @type { WebGL2RenderingContext } */ #webGL2RenderingContext;
-	/** @private @type { ShaderProgram } */ #shaderProgram;
+	/** @private @type { ShaderProgram | null } */ #shaderProgram; // 머티리얼이 참조하는 셰이더 프로그램. (렌더러 없이 읽었으면 null, 렌더러가 찾아 쓰면 그 렌더러의 것)
+	/** @private @type { number } */ #contextLossCount; // 올릴 때 컨텍스트를 잃었던 수. (지금 수와 다르면 GPU 자원이 사라진 자산)
+	/** @private @type { number } */ #registerSerial; // 캐시에 넣은 차례.
 	/** @private @type { string | null } */ #key;
 	/** @private @type { number } */ #referenceCount;
 	/** @private @type { boolean } */ #isDestroyed;
@@ -52,6 +86,7 @@ export class SkinnedModelAsset extends Object {
 	/** @private @type { object[] } */ #skinList;
 	/** @private @type { object[] } */ #animationList;
 	/** @private @type { number } */ #bufferByteCount;
+	/** @private @type { WebGLBuffer | null } */ #constantAttributeBuffer; // 공통 그리기 길의 값 하나짜리 어트리뷰트 버퍼. (드로어블의 버텍스 어레이가 모두 같이 쓴다, 없으면 null)
 	/** @private @type { object[] } */ #layoutVertexArrayList = []; // 표준이 아닌 꼭짓점 꼴의 버텍스 어레이. ({ sourceVertexArray, layoutKey, vertexArray }, SkinnedModel.readDrawableVertexArray 가 처음 쓸 때 짓는다)
 
 	//==============================================================================
@@ -60,14 +95,16 @@ export class SkinnedModelAsset extends Object {
 	/**
 	 * @constructor
 	 * @param { WebGL2RenderingContext } webGL2RenderingContext 자원을 지은 렌더링 컨텍스트.
-	 * @param { ShaderProgram } shaderProgram 버텍스 어레이와 머티리얼이 쓰는 셰이더 프로그램.
-	 * @param { object } content 나눠 쓸 자료. ({ drawableList, materialList, nodeList, rootNodeIndices, skinList, animationList, bufferByteCount }, 드로어블은 원형으로 두고 인스턴스가 베낀다)
+	 * @param { ShaderProgram | null } shaderProgram 머티리얼이 참조하는 셰이더 프로그램. (렌더러 없이 올렸으면 null)
+	 * @param { object } content 나눠 쓸 자료. ({ drawableList, materialList, nodeList, rootNodeIndices, skinList, animationList, bufferByteCount, constantAttributeBuffer, contextLossCount }, 드로어블은 원형으로 두고 인스턴스가 베낀다)
 	 */
 	constructor(webGL2RenderingContext, shaderProgram, content) {
 		super();
 
 		this.#webGL2RenderingContext = webGL2RenderingContext;
 		this.#shaderProgram = shaderProgram;
+		this.#contextLossCount = content.contextLossCount !== undefined ? content.contextLossCount : readContextLossCount(webGL2RenderingContext);
+		this.#registerSerial = 0;
 		this.#key = null;
 		this.#referenceCount = 1;
 		this.#isDestroyed = false;
@@ -78,6 +115,7 @@ export class SkinnedModelAsset extends Object {
 		this.#skinList = content.skinList;
 		this.#animationList = content.animationList;
 		this.#bufferByteCount = content.bufferByteCount;
+		this.#constantAttributeBuffer = content.constantAttributeBuffer ? content.constantAttributeBuffer : null;
 	}
 
 	//==============================================================================
@@ -130,20 +168,87 @@ export class SkinnedModelAsset extends Object {
 	}
 
 	//==============================================================================
-	// 캐시에서 찾기. (정적, 셰이더 프로그램과 키가 같고 살아 있는 자산)
+	// 캐시에서 찾기. (정적, 키가 같고 살아 있는 자산)
+	// - 셰이더 프로그램을 주면 그 프로그램의 자산이다. 없고 렌더러 없이 읽은 자산이 있으면 그 자산에 이 프로그램을 붙여 준다.
+	// - 셰이더 프로그램을 주지 않으면(렌더러 없이) 어느 렌더러로 올렸든 키가 같은 자산이다. (렌더러 없이 읽은 것이 먼저, 그 다음은 먼저 넣은 것)
 	//==============================================================================
 	/**
 	 * @param { string } assetKey 자산 키. (normalizeKey 로 정규화한다)
-	 * @param { ShaderProgram } shaderProgram 모델을 그릴 셰이더 프로그램. (렌더러의 getShaderProgram)
+	 * @param { ShaderProgram | null } [shaderProgram] 모델을 그릴 셰이더 프로그램. (렌더러의 getShaderProgram, 기본 null 이면 렌더러 없이 찾는다)
+	 * @param { WebGL2RenderingContext | null } [webGL2RenderingContext] 렌더러 없이 찾을 때 그릴 컨텍스트. (기본 null 이면 가리지 않는다, 캔버스가 여럿이면 준다)
 	 * @returns { SkinnedModelAsset | null } 찾은 자산. (없으면 null)
+	 * @example <caption>이름으로 넣은 자산을 렌더러 없이 찾아 나눠 쓰기</caption>
+	 * import { SkinnedModel, SkinnedModelAsset } from "./build/vanilla.js";
+	 *
+	 * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+	 * const response = await fetch("examples/ancientmountain/assets/fox.glb");
+	 * const skinnedModel = await SkinnedModel.loadFromBytes(webGL2RenderingContext, await response.arrayBuffer());
+	 * SkinnedModelAsset.register("fox", skinnedModel.getAsset());
+	 * const otherModel = SkinnedModel.createFromAsset(SkinnedModelAsset.find("fox"));
+	 * console.log(otherModel.getAsset() === skinnedModel.getAsset(), otherModel.getAsset().getReferenceCount());
 	 */
-	static find(assetKey, shaderProgram) {
-		const assetTable = assetCacheTable.get(shaderProgram);
-		if (!assetTable) {
-			return null;
+	static find(assetKey, shaderProgram = null, webGL2RenderingContext = null) {
+		const normalizedKey = SkinnedModelAsset.normalizeKey(assetKey);
+		if (shaderProgram === null) {
+			return SkinnedModelAsset.#findAnyAsset(normalizedKey, webGL2RenderingContext);
 		}
-		const asset = assetTable.get(SkinnedModelAsset.normalizeKey(assetKey));
-		return asset ? asset : null;
+		const assetTable = assetCacheTable.get(shaderProgram);
+		const asset = assetTable ? assetTable.get(normalizedKey) : undefined;
+		return asset ? asset : SkinnedModelAsset.#adoptPlainAsset(normalizedKey, shaderProgram);
+	}
+
+	//==============================================================================
+	// 렌더러를 가리지 않고 찾기. (정적, 렌더러 없이 읽은 것이 먼저, 그 다음은 먼저 넣은 것, 컨텍스트를 잃기 전에 올린 것은 뺀다)
+	//==============================================================================
+	static #findAnyAsset(normalizedKey, webGL2RenderingContext) {
+		let foundAsset = null;
+		for (const assetTable of assetCacheTable.values()) {
+			const asset = assetTable.get(normalizedKey);
+			if (asset === undefined || (webGL2RenderingContext !== null && asset.#webGL2RenderingContext !== webGL2RenderingContext) || !asset.#isContextAlive()) {
+				continue;
+			}
+			if (asset.#shaderProgram === null) {
+				return asset;
+			}
+			if (foundAsset === null || asset.#registerSerial < foundAsset.#registerSerial) {
+				foundAsset = asset;
+			}
+		}
+		return foundAsset;
+	}
+
+	//==============================================================================
+	// 렌더러 없이 읽은 자산에 셰이더 프로그램 붙이기. (정적, 같은 컨텍스트에 있으면 머티리얼 원형까지 그 프로그램을 참조하게 하고 그 프로그램의 자산으로 옮긴다)
+	//==============================================================================
+	static #adoptPlainAsset(normalizedKey, shaderProgram) {
+		for (const assetTable of assetCacheTable.values()) {
+			const asset = assetTable.get(normalizedKey);
+			if (asset === undefined || asset.#shaderProgram !== null || asset.#webGL2RenderingContext !== shaderProgram.getWebGL2RenderingContext() || !asset.#isContextAlive()) {
+				continue;
+			}
+			asset.#removeFromCache();
+			asset.#shaderProgram = shaderProgram;
+			for (const material of asset.#materialList) {
+				material.adoptShaderProgram(shaderProgram);
+			}
+			SkinnedModelAsset.register(normalizedKey, asset);
+			return asset;
+		}
+		return null;
+	}
+
+	//==============================================================================
+	// 올린 GPU 자원이 살아 있는 컨텍스트의 것인지. (올린 뒤 컨텍스트를 잃었으면 거짓)
+	//==============================================================================
+	#isContextAlive() {
+		return this.#contextLossCount === readContextLossCount(this.#webGL2RenderingContext);
+	}
+
+	//==============================================================================
+	// 캐시의 자리. (셰이더 프로그램, 렌더러 없이 읽었으면 렌더링 컨텍스트)
+	//==============================================================================
+	#readCacheOwner() {
+		return this.#shaderProgram !== null ? this.#shaderProgram : this.#webGL2RenderingContext;
 	}
 
 	//==============================================================================
@@ -174,20 +279,23 @@ export class SkinnedModelAsset extends Object {
 			throw new Error("SkinnedModelAsset: destroyed asset cannot be registered.");
 		}
 		const normalizedKey = SkinnedModelAsset.normalizeKey(assetKey);
-		const shaderProgram = asset.getShaderProgram();
-		let assetTable = assetCacheTable.get(shaderProgram);
+		// 다른 이름으로 들어 있었으면 먼저 뺀다. (비어서 지워진 표에 넣지 않게)
+		if (asset.#key !== null && asset.#key !== normalizedKey) {
+			asset.#removeFromCache();
+		}
+		const cacheOwner = asset.#readCacheOwner();
+		let assetTable = assetCacheTable.get(cacheOwner);
 		if (!assetTable) {
 			assetTable = new System.Map();
-			assetCacheTable.set(shaderProgram, assetTable);
+			assetCacheTable.set(cacheOwner, assetTable);
 		}
 		const previousAsset = assetTable.get(normalizedKey);
 		if (previousAsset && previousAsset !== asset) {
 			previousAsset.#key = null;
 		}
-		if (asset.#key !== null && asset.#key !== normalizedKey) {
-			asset.#removeFromCache();
-		}
 		asset.#key = normalizedKey;
+		asset.#registerSerial = nextRegisterSerial;
+		nextRegisterSerial += 1;
 		assetTable.set(normalizedKey, asset);
 	}
 
@@ -265,11 +373,12 @@ export class SkinnedModelAsset extends Object {
 		if (this.#key === null) {
 			return;
 		}
-		const assetTable = assetCacheTable.get(this.#shaderProgram);
+		const cacheOwner = this.#readCacheOwner();
+		const assetTable = assetCacheTable.get(cacheOwner);
 		if (assetTable && assetTable.get(this.#key) === this) {
 			assetTable.delete(this.#key);
 			if (assetTable.size === 0) {
-				assetCacheTable.delete(this.#shaderProgram);
+				assetCacheTable.delete(cacheOwner);
 			}
 		}
 		this.#key = null;
@@ -295,6 +404,10 @@ export class SkinnedModelAsset extends Object {
 			if (drawable.morphTexture) {
 				webGL2RenderingContext.deleteTexture(drawable.morphTexture);
 			}
+		}
+		if (this.#constantAttributeBuffer !== null) {
+			webGL2RenderingContext.deleteBuffer(this.#constantAttributeBuffer);
+			this.#constantAttributeBuffer = null;
 		}
 		for (const material of this.#materialList) {
 			material.destroy();
@@ -352,6 +465,17 @@ export class SkinnedModelAsset extends Object {
 	}
 
 	//==============================================================================
+	// 값 하나짜리 어트리뷰트 버퍼 반환. (SkinnedModel 이 드로어블의 공통 길 모형을 지을 때 쓴다)
+	//==============================================================================
+	/**
+	 * @returns { WebGLBuffer | null } 버퍼. (지워졌으면 null)
+	 * @private
+	 */
+	getConstantAttributeBuffer() {
+		return this.#constantAttributeBuffer;
+	}
+
+	//==============================================================================
 	// 렌더링 컨텍스트 반환.
 	//==============================================================================
 	/**
@@ -365,7 +489,7 @@ export class SkinnedModelAsset extends Object {
 	// 셰이더 프로그램 반환.
 	//==============================================================================
 	/**
-	 * @returns { ShaderProgram } 버텍스 어레이와 머티리얼이 쓰는 셰이더 프로그램.
+	 * @returns { ShaderProgram | null } 머티리얼이 참조하는 셰이더 프로그램. (렌더러 없이 읽었고 아직 렌더러가 찾아 쓰지 않았으면 null)
 	 */
 	getShaderProgram() {
 		return this.#shaderProgram;

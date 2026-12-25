@@ -485,12 +485,15 @@ export class Matrix4 extends Object {
 	// 시점 행렬 생성. (정적, 지정 위치에서 대상을 바라보는 뷰 행렬)
 	//==============================================================================
 	/**
-	 * @param { Vector3 } eyePosition 카메라 위치.
-	 * @param { Vector3 } targetPosition 바라볼 점.
-	 * @param { Vector3 } upDirection 위쪽 방향. (바라보는 방향과 나란하면 안 된다)
+	 * @param { Vector3 | Array<number> } eyePosition 카메라 위치. (Vector3 나 [x, y, z], 아래 둘도 같다)
+	 * @param { Vector3 | Array<number> } targetPosition 바라볼 점.
+	 * @param { Vector3 | Array<number> } upDirection 위쪽 방향. (바라보는 방향과 나란하면 안 된다)
 	 * @returns { Matrix4 } 뷰 행렬. (카메라가 -Z 를 보는 오른손 좌표계)
 	 */
 	static createLookAt(eyePosition, targetPosition, upDirection) {
+		eyePosition = Vector3.from(eyePosition);
+		targetPosition = Vector3.from(targetPosition);
+		upDirection = Vector3.from(upDirection);
 		const eyeToTarget = eyePosition.subtract(targetPosition);
 		const backAxis = eyeToTarget.normalize();
 		const upCrossBack = upDirection.cross(backAxis);

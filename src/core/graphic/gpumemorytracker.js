@@ -2,13 +2,14 @@
 // GPU 메모리 셈.
 // - 컨텍스트에서 텍스처, 렌더버퍼, 버퍼를 짓고 크기를 정하는 함수(texImage2D, texStorage2D, renderbufferStorageMultisample, bufferData 같은 것)를
 //   가로채, 객체마다 바이트를 적는다. 지우면 빼고, 컨텍스트를 잃으면 모두 비운다.
-// - 바이트는 형식과 크기로 셈한 이름값이다. (드라이버가 맞추는 줄 정렬, 타일 메모리, 멀티샘플 압축은 모른다. 멀티샘플 렌더버퍼는 샘플 수를 곱한다)
+// - 바이트는 형식과 크기로 셈한 이름값이다. (드라이버가 맞추는 줄 정렬, 타일 메모리, 멀티샘플 압축은 모른다. 멀티샘플 렌더버퍼는 샘플 수를 곱하고, 압축 텍스처는 블록 수로 센다)
 // - 주인은 객체를 지은 호출 스택의 위쪽 세 칸이다. (엔진 안 지은 자리를 가려내는 개발용 이름, 스택은 지을 때 한 번만 읽는다)
 // - 지우지 않고 버려진 객체는 가비지 컬렉션이 올 때 FinalizationRegistry 로 뺀다. (브라우저가 그때 GL 객체를 풀어 준다)
 // - 같은 컨텍스트에는 하나만 건다. (기본은 꺼 둔다. 켜는 길은 EngineConfiguration.trackGpuMemory, Graphic.enableGpuMemoryTracking, 엔진 밖에서 만든 컨텍스트는 GpuMemoryTracker.attach 이고, 걸기 전에는 GL 짓기 호출을 가로채지 않는다)
 //==============================================================================
 const System = globalThis;
 import { Object } from "../../base/object.js";
+import { readCompressedLevelByteCount } from "./compressedtexture.js";
 
 /**
  * @example <caption>엔진 GPU 메모리를 종류별로 읽기</caption>
@@ -388,7 +389,9 @@ export class GpuMemoryTracker extends Object {
 			entry.height = height;
 			entry.internalFormat = internalFormat;
 		}
-		this.setBytes(texture, target + ":" + level, width * height * depth * readFormatByteCount(internalFormat, type));
+		const compressedByteCount = readCompressedLevelByteCount(internalFormat, width, height);
+		const layerByteCount = compressedByteCount >= 0 ? compressedByteCount : width * height * readFormatByteCount(internalFormat, type);
+		this.setBytes(texture, target + ":" + level, layerByteCount * depth);
 	}
 
 	//==============================================================================
@@ -434,6 +437,9 @@ export class GpuMemoryTracker extends Object {
 				const size = readSourceSize(rest[2]);
 				tracker.setTextureLevel(target, level, internalFormat, size.width, size.height, 1, rest[1]); // (target, level, internalformat, format, type, source)
 			}
+		});
+		wrap("compressedTexImage2D", null, (result, target, level, internalFormat, width, height) => {
+			tracker.setTextureLevel(target, level, internalFormat, width, height, 1, 0);
 		});
 		wrap("texImage3D", null, (result, target, level, internalFormat, width, height, depth, border, format, type) => {
 			tracker.setTextureLevel(target, level, internalFormat, width, height, depth, type);

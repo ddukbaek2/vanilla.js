@@ -660,6 +660,7 @@ export class PhysicsWorld2D extends Object {
 		data.density = System.Math.max(0, shapeDefinition.density);
 		data.friction = System.Math.max(0, shapeDefinition.friction);
 		data.restitution = System.Math.max(0, shapeDefinition.restitution);
+		data.rollingResistance = System.Math.max(0, shapeDefinition.rollingResistance);
 		data.categoryBits = shapeDefinition.filter.categoryBits >>> 0;
 		data.maskBits = shapeDefinition.filter.maskBits >>> 0;
 		data.groupIndex = shapeDefinition.filter.groupIndex;
@@ -699,6 +700,7 @@ export class PhysicsWorld2D extends Object {
 		shapeDefinition.density = 0;
 		shapeDefinition.friction = chainDefinition.friction;
 		shapeDefinition.restitution = chainDefinition.restitution;
+		shapeDefinition.rollingResistance = chainDefinition.rollingResistance;
 		shapeDefinition.filter = chainDefinition.filter.clone();
 		shapeDefinition.userData = chainDefinition.userData;
 		const segmentCount = chainDefinition.isLoop && pointCount > 2 ? pointCount : pointCount - 1;
@@ -1629,6 +1631,9 @@ export class PhysicsWorld2D extends Object {
 			}
 			const manifold = contact.manifold;
 			const oldPointCount = manifold.pointCount;
+			if (oldPointCount === 0) {
+				contact.rollingImpulse = 0;
+			}
 			for (let pointIndex = 0; pointIndex < oldPointCount; ++pointIndex) {
 				oldIdList[pointIndex] = manifold.points[pointIndex].id;
 				oldNormalImpulseList[pointIndex] = manifold.points[pointIndex].normalImpulse;
@@ -1806,6 +1811,7 @@ export class PhysicsWorld2D extends Object {
 			const shapeB = state.shapeDataList[contact.shapeIndexB];
 			contact.friction = System.Math.sqrt(shapeA.friction * shapeB.friction);
 			contact.restitution = System.Math.max(shapeA.restitution, shapeB.restitution);
+			contact.rollingResistance = System.Math.max(shapeA.rollingResistance, shapeB.rollingResistance) * System.Math.max(shapeA.radius, shapeB.radius);
 			prepareContact(contact, bodyA, bodyB, solverBodyList, context);
 			activeContactList.push(contact);
 		}

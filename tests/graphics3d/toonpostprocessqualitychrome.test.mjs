@@ -62,7 +62,7 @@ try {
 	const page = await browser.newPage();
 	await gotoPage(page, "http://127.0.0.1:" + port + "/");
 	result = await page.evaluate(async () => {
-		const { ToonRenderer, ToonPostProcess, QualitySettings, QualityLevel, QualityItem, MeshBuilder, createBoxGeometry, Camera3D, Matrix4, Vector3 } = await import("/import.js");
+		const { ToonRenderer, ToonPostProcess, QualitySettings, QualityLevel, QualityItem, AmbientOcclusionMethod, MeshBuilder, createBoxGeometry, Camera3D, Matrix4, Vector3 } = await import("/import.js");
 		const canvas = document.getElementById("canvas");
 		const width = 320;
 		const height = 200;
@@ -169,6 +169,27 @@ try {
 		const ambientOcclusion = postProcess.getAmbientOcclusion();
 		outcome.ambientOcclusionParameters = { isFollowing: postProcess.isQualityFollowing(QualityItem.ambientOcclusion), isEnabled: ambientOcclusion.isEnabled, intensity: ambientOcclusion.intensity, radius: ambientOcclusion.radius, directLightingStrength: ambientOcclusion.directLightingStrength, resolutionScale: ambientOcclusion.resolutionScale };
 
+		// 모서리 어둠의 셈 방식. (품질 항목을 따르고, 설정 함수를 부르면 그 항목만 따르지 않는다, 모르는 방식은 던진다)
+		qualitySettings.setValue(QualityItem.ambientOcclusionMethod, AmbientOcclusionMethod.light);
+		drawFrame("ao light");
+		const methodStateList = [postProcess.getAmbientOcclusionMethod(), postProcess.isQualityFollowing(QualityItem.ambientOcclusionMethod)];
+		postProcess.setAmbientOcclusionMethod(AmbientOcclusionMethod.standard);
+		methodStateList.push(postProcess.getAmbientOcclusionMethod(), postProcess.isQualityFollowing(QualityItem.ambientOcclusionMethod), postProcess.isQualityFollowing(QualityItem.ambientOcclusion));
+		drawFrame("ao standard kept");
+		methodStateList.push(postProcess.getAmbientOcclusionMethod());
+		postProcess.setQualityFollowing(QualityItem.ambientOcclusionMethod, true);
+		drawFrame("ao light refollowed");
+		methodStateList.push(postProcess.getAmbientOcclusionMethod());
+		try {
+			postProcess.setAmbientOcclusionMethod("unknown");
+			methodStateList.push("kept");
+		}
+		catch (error) {
+			methodStateList.push("thrown");
+		}
+		outcome.ambientOcclusionMethod = methodStateList.join(" ");
+		qualitySettings.clearValue(QualityItem.ambientOcclusionMethod);
+
 		// 블룸 값 줄이기. (품질 항목으로, 다단 블룸 첫 단 크기와 단 수)
 		postProcess.setBloomLevels(6, 1, 0.25);
 		qualitySettings.setValue(QualityItem.bloomResolutionScale, 0.25);
@@ -264,8 +285,11 @@ finally {
 }
 
 // 단계 값. (낮음, 보통, 높음, 최고, src/core/qualitysettings.js 의 표)
-// 렌더 타겟은 기기가 받는 표본 수 가운데 요청 밑의 가장 큰 수로 짓고, 없으면 멀티샘플 없이 짓는다. (소프트웨어 렌더러는 4 만 받아 요청 2 는 0 이다)
-const expectedSampleCount = (sampleCount) => Math.max(0, ...result.supportedSampleCountList.filter((supportedSampleCount) => supportedSampleCount <= sampleCount));
+// 렌더 타겟은 기기가 받는 표본 수 가운데 요청 이상의 가장 작은 수로 짓고, 없으면 가장 큰 수로 짓는다. (core/graphic/samplecount.js, 소프트웨어 렌더러는 4 만 받아 요청 2 도 4 다)
+const expectedSampleCount = (sampleCount) => {
+	const enoughList = result.supportedSampleCountList.filter((supportedSampleCount) => supportedSampleCount >= sampleCount);
+	return enoughList.length > 0 ? Math.min(...enoughList) : Math.max(0, ...result.supportedSampleCountList);
+};
 const floatColor = result.isFloatColorSupported;
 const levelExpectedTable = {
 	low: { sampleCount: 0, isFxaaEnabled: false, ambientOcclusion: false, ambientOcclusionResolutionScale: 0.5, bloomFloatColor: false, bloomResolutionScale: 0.5, bloomMaximumIterationCount: 0, useFloatColor: floatColor, glareStreakCount: 4, glarePassCount: 2 },
@@ -292,6 +316,7 @@ check(following.afterSet.every((isFollowing, index) => isFollowing === (index ==
 check(following.kept.sampleCount === expectedSampleCount(2) && following.kept.isFxaaEnabled === false && following.kept.ambientOcclusion === false && following.kept.bloomFloatColor === false && following.kept.bloomResolutionScale === 0.75 && following.kept.bloomMaximumIterationCount === 1 && following.kept.glarePassCount === 1 && following.kept.glareStreakCount === 4, "단계가 바뀌어도 게임이 정한 값 " + JSON.stringify(following.kept));
 check(JSON.stringify(following.refollowed) === JSON.stringify(levelExpectedTable.high), "다시 따르면 높음 단계 값 " + JSON.stringify(following.refollowed));
 check(following.isRenderScaleFollowed === false, "renderScale 은 후처리가 따르지 않음");
+check(result.ambientOcclusionMethod === "light true standard false true standard light thrown", "모서리 어둠의 셈 방식이 품질 항목을 따르고 설정 함수는 그 항목의 따름만 끔 (" + result.ambientOcclusionMethod + ")");
 const ambientOcclusionParameters = result.ambientOcclusionParameters;
 check(ambientOcclusionParameters.isFollowing && ambientOcclusionParameters.isEnabled && ambientOcclusionParameters.resolutionScale === 1 && ambientOcclusionParameters.intensity === 0.8 && ambientOcclusionParameters.radius === 0.3 && ambientOcclusionParameters.directLightingStrength === 0.25, "모서리 어둠 꼴만 정하면 켬과 해상도는 따름 " + JSON.stringify(ambientOcclusionParameters));
 

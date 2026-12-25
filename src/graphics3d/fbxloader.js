@@ -820,16 +820,29 @@ export class FbxLoader extends Object {
 				diffuseColor: [1, 1, 1],
 				specularColor: [0.5, 0.5, 0.5],
 				shininess: 20,
+				opacity: 1,
 				diffuseTextureId: null,
 				normalTextureId: null,
 				specularTextureId: null,
 				glossTextureId: null,
 				opacityTextureId: null,
 			};
+			let opacityValue = null;
+			let transparentColor = [0, 0, 0];
+			let transparencyFactor = 0;
 			if (properties70Node) {
 				for (const propertyRecord of properties70Node.children) {
 					const propertyKey = propertyRecord.properties.length > 0 ? propertyRecord.properties[0].value : "";
-					if (propertyKey === "DiffuseColor" || propertyKey === "Diffuse") {
+					if (propertyKey === "Opacity" || propertyKey === "TransparencyFactor") {
+						if (propertyRecord.properties.length > 4 && typeof propertyRecord.properties[4].value === "number") {
+							opacityValue = propertyKey === "Opacity" ? propertyRecord.properties[4].value : opacityValue;
+							transparencyFactor = propertyKey === "TransparencyFactor" ? propertyRecord.properties[4].value : transparencyFactor;
+						}
+					}
+					else if (propertyKey === "TransparentColor") {
+						transparentColor = readPropertyVector(propertyRecord) || transparentColor;
+					}
+					else if (propertyKey === "DiffuseColor" || propertyKey === "Diffuse") {
 						material.diffuseColor = readPropertyVector(propertyRecord) || material.diffuseColor;
 					}
 					else if (propertyKey === "SpecularColor" || propertyKey === "Specular") {
@@ -842,6 +855,9 @@ export class FbxLoader extends Object {
 					}
 				}
 			}
+			// 불투명도. (파일이 셈해 둔 Opacity 가 먼저, 없으면 1 - 비침 배 x 비침 색의 평균, 둘 다 있어야 비친다)
+			const transparency = transparencyFactor * (transparentColor[0] + transparentColor[1] + transparentColor[2]) / 3;
+			material.opacity = System.Math.max(0, System.Math.min(1, opacityValue !== null ? opacityValue : 1 - transparency));
 			materialById.set(materialId, material);
 		}
 

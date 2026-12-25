@@ -25,9 +25,12 @@ src/web/                   # DOM 영역 유틸 (Pane, WebSocketClient). 캔버�
 src/game/                  # GameScene (게임용 공통 베이스 씬)
 src/base/collection/       # List, Dictionary, Queue, Stack, Set (러스트 판은 표준 Vec, HashMap 같은 것이 맡는다)
 src/animation/             # Timeline, Animator, Action
-src/graphics3d/            # 3D (WebGL2): FbxLoader, SkinnedModel, Material, SkinnedModelRenderer, HumanSkinRenderer, Camera3D,
+src/graphics3d/            # 3D (WebGL2): FbxLoader, SkinnedModel, LitMaterial, SkinMaterial, UnlitMaterial, LegacyLitMaterial, SkinnedModelRenderer, HumanSkinRenderer, Camera3D,
                            #     ShadowMap, RenderTarget, BloomEffect, MultiLevelBloomEffect,
-                           #     AmbientOcclusionEffect, SubsurfaceScatteringEffect (FullscreenPass 는 core)
+                           #     AmbientOcclusionEffect, SubsurfaceScatteringEffect (FullscreenPass 는 core),
+                           #     LightEnvironment, EnvironmentMap(HdrImage, SphericalHarmonics, ProceduralSky, cubemapfilter, skyrenderer),
+                           #     ReflectionProbeGroup, LightProbeGroup(probecapture), Lightmap 과 LightmapBake(구운 빛), LightBakeScene(굽는 도구에 줄 자료),
+                           #     Scene3D(씬 파일 .scene3d.json, scene3ddocument, scene3dsettings, scene3dbounds)
 src/graphics3d/toon/       # 툰 3D: MeshBuilder, glbmeshreader, ToonRenderer, ToonLightSet, ToonMaterial,
                            #     ToonDrawQueue, ToonScreenOutline, ToonVfx, ToonPostProcess, ToonView3D
 src/experimental/          # 0.4.0 뒤 기능의 초안 (import.js 와 묶음에 들지 않고 experimental.js 를 직접 불러온다, API 가 바뀔 수 있다)
@@ -44,8 +47,8 @@ src/deprecated/            # AnchoredWorldNode (폐기), Camera (폐기 예정, 
 2. **단일 루트 클래스**: 거의 모든 클래스가 `base/Object` 를 상속한다. Object 는 GUID(instanceId), 복제(clone/structuredClone), 동등성(equals), 파괴 훅(destroy) 자리를 제공한다.
 3. **게임오브젝트/컴포넌트 월드 없음(3D)**: 3D 쪽은 씬그래프 엔티티 시스템이 아니다. 로더가 `SkinnedModel` 이라는 완결된 모델 인스턴스를 만들고, 그 안에 메시, 본, 스킨, 머티리얼, 애니메이션이 전부 연결된다.
 4. **임포터는 임포터일 뿐**: `FbxLoader` 는 파싱만 한다. GL 리소스나 셰이딩 로직을 갖지 않는다. 포맷별 해석 결과는 공통 중립 스키마로 수렴한 뒤 모델이 소비한다.
-5. **Shader, Material, Model 계층 (유니티/언리얼 사상)**: Material 은 셰이더(템플릿)를 참조하는 인스턴스이고, 모델은 드로어블별로 Material 인스턴스를 참조하며, 렌더러가 이를 그린다.
-6. **모델과 렌더 기능의 분리**: `SkinnedModel` 은 데이터 + 포즈 상태만 갖는다. 그리는 것은 `SkinnedModelRenderer` 라는 별도 객체다. 환경 상태(태양/안개/그림자)도 모델이 아닌 렌더러 소유다. 툰 3D 도 같아서 메시 배열(MeshBuilder, readGlbArrays)과 렌더러(ToonRenderer), 빛 값(ToonLightSet)이 따로다.
+5. **Shader, Material, Model 계층 (유니티/언리얼 사상)**: 재질(LitMaterial, SkinMaterial, UnlitMaterial, ToonMaterial, LitMaterial 을 상속한 LegacyLitMaterial, 바탕 MaterialBase)은 셰이더(템플릿)를 참조하는 인스턴스이고, 모델은 드로어블별로 LitMaterial 인스턴스를 참조하며, 렌더러가 이를 그린다. 메시 그리기(ToonRenderer, DrawQueue3D)는 그리기마다 재질을 받아 툰, Lit, Unlit 을 한 장면에 섞는다. Lit 의 셈은 litshader.js 한 벌을, 사람 피부의 셈은 skinshader.js 한 벌을 스킨 모형과 메시가 같이 쓴다.
+6. **모델과 렌더 기능의 분리**: `SkinnedModel` 은 데이터 + 포즈 상태만 갖는다. 그리는 것은 별도의 렌더러다. (공통 길의 ToonRenderer 와 DrawQueue3D, 옛 겉모습을 공통 길로 그리는 SkinnedModelRenderer, 전용 셰이더의 HumanSkinRenderer, 6-2 절의 표) 환경 상태(태양/안개/그림자)도 모델이 아닌 렌더러 소유다. 툰 3D 도 같아서 메시 배열(MeshBuilder, readGlbArrays)과 렌더러(ToonRenderer), 빛 값(ToonLightSet)이 따로다.
 7. **2D 와 3D 는 하나의 GL 컨텍스트를 공유**: core 의 `Graphic`(2D)과 graphics3d(3D)는 같은 `WebGL2RenderingContext` 위에 공존한다. 2D 그리기 사이에 끼우는 3D 는 `Graphic.runExternalPass` 로 감싼다.
 8. **러스트 판과 같게**: 러스트 판 [vanilla-engine](https://github.com/ddukbaek2/vanilla-engine) 은 이 엔진을 옮긴 것이고, 두 엔진은 기능 차이를 두지 않는다. 한쪽에만 생긴 범용 기능과 한쪽에서 찾은 버그는 양쪽에 같이 넣는다. (9장)
 
@@ -118,6 +121,9 @@ Engine
 ├── Graphic ──────────────── WebGL2 컨텍스트 + 2D 렌더 파이프라인 소유
 │   ├── ShaderProgram (2D 내장 셰이더, 묶음, 파티클, 블렌드 섞기 셰이더)
 │   ├── ImageTextureCache ── WeakMap<image, texture> (원본 GC 시 함께 수거)
+│   │   └── CompressedTexture ── KTX2 를 읽은 GPU 압축 텍스처 (getImage 의 CompressedImage 로 2D 의 그림이 되고, Renderer3D.createCompressedTexture 로 3D 텍스처가 된다)
+│   │   └── DynamicAtlas ── 작은 그림을 텍스처 몇 장에 모은다 (Graphic.setDynamicAtlasEnabled 를 켰을 때, 그림은 ImageTextureCache 로 올려 GPU 로 옮긴다)
+│   │   └── TextureStreaming(graphics3d) ── isStreamed 로 지은 3D 텍스처의 밉 단계를 화면 크기와 예산에 맞춰 나눠 올린다 (Renderer3D.getTextureStreaming)
 │   ├── TextStringTextureCache ── 문자열 → 텍스처 LRU (상한 512) + 오프스크린 2D 캔버스, 글 재기 캐시 (2048)
 │   └── VAO/VBO/스크래치 버퍼/1x1 흰색 텍스처, 블렌드 섞기용 바탕 칸
 ├── SceneManager ─────────── 로드된 Scene 목록 보관 (Scene 생성은 호출자 몫)
@@ -184,23 +190,23 @@ UIWindowLayer (노드) ── UIWindow[] (맨 위 창만 보임, UIScale 만큼 
 
 ```
 씬(샘플 코드)
-├── SkinnedModelRenderer ── 씬당 하나 (HumanSkinRenderer 는 이것을 상속해 피부, 눈, 머리카락 셰이딩을 더한다)
+├── SkinnedModelRenderer ── 씬당 하나 (HumanSkinRenderer 는 이것을 상속해 SkinMaterial 과 같은 피부, 눈, 머리카락 셈을 방향광 셋과 스튜디오 반사로 그리는 겉이다)
 │   ├── ShaderProgram (스키닝 PBR 셰이더 = 머티리얼 템플릿)
 │   ├── ShaderProgram (깊이 패스 셰이더, 섀도우 캐스팅)
 │   └── 환경 상태: sunDirection / fogColor / fogRange / shadowMap / shadowStrength
 ├── SkinnedModel ── 모델 인스턴스, 여러 개 가능 (렌더 기능 없음)
 │   ├── nodeList (본 계층 + 포즈 상태: currentTRS, worldMatrix)
 │   ├── skinList (jointNodeIndices + inverseBindMatrices + jointMatrixArray)
-│   ├── drawableList ── { VAO, 인덱스, skinIndex, material(참조) }
+│   ├── drawableList ── { VAO, 인덱스, skinIndex, material(참조), mesh(공통 길의 모형, getDrawableMesh) }
 │   ├── Material[] ── 드로어블이 참조하는 인스턴스
-│   │   ├── ShaderProgram (참조, 렌더러의 템플릿)
+│   │   ├── ShaderProgram (참조, 렌더러를 주고 읽었을 때 그 렌더러의 템플릿, 렌더러 없이 읽으면 없음)
 │   │   ├── PBR 팩터 (baseColor/metallic/roughness/emissive)
 │   │   └── GL 텍스처 7종 (baseColor/normal/metallicRoughness/glossiness/
 │   │                      occlusion/emissive/specular, 없으면 1x1 대체)
 │   └── animationList ── 클립 (채널 = 노드 인덱스 + 시간/값 커브)
 ├── Camera3D ── 원근/직교, 보기와 투영 행렬, 월드 점을 화면 사각형 자리로 (렌더러와 2D 표시가 같이 쓴다)
 ├── ShadowMap ── 깊이 텍스처 + 직교 광원 행렬 (텍셀 스냅)
-├── RenderTarget ── 오프스크린 FBO (포스트 프로세싱 기본 단위, 멀티샘플과 깊이 비트 옵션)
+├── RenderTarget ── 오프스크린 FBO (포스트 프로세싱 기본 단위, 멀티샘플과 깊이 비트 옵션, getColorImage 의 RenderTargetImage 로 2D 의 그림이 되고 readImage 와 bakeImage 로 굽는다)
 ├── FullscreenPass ── 풀스크린 삼각형 패스
 └── BloomEffect, MultiLevelBloomEffect ── 밝은 영역 추출 → 블러(다단은 반씩 줄이고 천막 꼴로 키움) → 합성 체인
 
@@ -212,7 +218,7 @@ UIWindowLayer (노드) ── UIWindow[] (맨 위 창만 보임, UIScale 만큼 
 ├── ToonDrawQueue ── 한 프레임에 그릴 모형을 담아 불투명, 바깥선, 비치는 것 차례로 + 단계 콜백
 ├── ToonScreenOutline ── 같은 모형을 한 번 더 그려 노멀, 선 번호, 깊이로 화면 공간 바깥선 (경계 잡기, 점프 플러딩, 거리로 섞기)
 ├── ToonVfx ── 코드로 짓는 아틀라스와 인스턴스 GPU 효과 (파티클, 불덩이, 충격파, 자국, 기둥, 빔, 리본, 번개, 빛 점)
-├── (ShadowMap, ShadowAtlas) ── 해 그림자 한 장, 점광과 스포트라이트 그림자 아틀라스 (점광은 큐브 여섯 칸, 스포트라이트는 원근 한 칸)
+├── (ShadowMap, ShadowAtlas) ── 해 그림자 한 장 (캐릭터 칸을 켜면 같은 텍스처의 장면 칸 오른쪽에 캐릭터 칸), 점광과 스포트라이트 그림자 아틀라스 (점광은 큐브 여섯 칸, 스포트라이트는 원근 한 칸)
 ├── ToonPostProcess ── RenderTarget(멀티샘플, 실수 판) + BloomEffect 또는 MultiLevelBloomEffect + 톤매핑과 색 보정
 └── ToonView3D (Component) ── 노드 사각형 안에 runExternalPass 로 툰 3D 를 그린다 (렌더러는 여러 노드가 나눠 쓸 수 있다)
 ```
@@ -283,6 +289,23 @@ mannequin_female.glb ──> parseBinary ──> glTF JSON+BIN
 - 셰이더는 쿡-토런스 GGX PBR 하나로 통일 (노멀맵은 화면공간 미분 코탄젠트 프레임, 탄젠트 어트리뷰트 불필요).
 - 애니메이션 추가 로드: `addAnimationsFromFbxUrl(url, clipName, ignoreTranslation)` 이 애니 전용 FBX 를 **본 이름 매칭으로 리타게팅**해 클립을 추가한다. 루트 모션이 박힌 클립은 이동 채널을 버릴 수 있다.
 - 매 프레임: `model.update(dt)` 가 클립 샘플링(크로스페이드) → 조인트 오프셋 → 월드 행렬 → 조인트 행렬(월드 x 역바인드)까지 계산하고, `renderer.draw(model, ...)` 가 GL 상태를 잡고 드로어블을 순회한다.
+- 스킨 모형을 그리는 길은 셋이다. 새 게임은 새 겉모습의 공통 길로 그린다.
+
+| | 공통 길, 새 겉모습 | 공통 길, 옛 겉모습 | 전용 셰이더 |
+|---|---|---|---|
+| 읽기 | `SkinnedModel.loadFromUrl(gl, url)` 처럼 렌더러 없이 (`loadFromBytes`, `loadFromFbxUrl`, `loadFromFbxBytes` 도 같다) | 렌더러를 주어도 되고 없어도 된다. 주면 그 셰이더 프로그램이 머티리얼의 참조 셰이더가 된다 (참조 프로그램은 쓸 때 짓고, 게임이 직접 쓰면 그 렌더러는 꼴 없는 그리기를 그 프로그램으로 한다) | 렌더러를 주어도 되고 없어도 된다 |
+| 부르는 것 | `DrawQueue3D.addSkinnedModel`(줄에 담기), `ToonRenderer.drawSkinnedModel`(바로 그리기) | 셰이더를 주지 않고 지은 `SkinnedModelRenderer.draw`, `drawDepth`(부르는 쪽의 GL 상태로 바로), `addToDrawQueue`(줄에 담기) | `HumanSkinRenderer`, 대체 소스나 셰이더를 준 `SkinnedModelRenderer` |
+| 재질 | 드로어블마다 LitMaterial(처음은 모형 파일의 것), SkinMaterial, UnlitMaterial, ToonMaterial | 드로어블의 LitMaterial 을 따라가는 LegacyLitMaterial (`LegacyLitMaterial.from`), 그 밖의 재질은 제 셰이딩 모형 | 드로어블의 LitMaterial 과 렌더러의 프래그먼트 셰이더 |
+| 빛과 화면 | 장면의 다른 모형과 같은 LightEnvironment, 그림자, 선의 판, 모서리 어둠, 후처리, 색 공간, 스텐실, 카메라 상대 | 렌더러가 쥔 공통 렌더러(`getRenderer3D`)의 LightEnvironment, 그림자, 안개, 모서리 어둠. 색 공간을 바꾸지 않는다. 꼴을 주면 디졸브, LOD 교차 페이드, 틴트가, 줄에 담으면 선의 판과 후처리까지 걸린다 | 렌더러가 따로 쥔 장면 빛, 그림자, 안개. 선형 값을 그대로 낸다 |
+| 모형 파일의 면과 알파(doubleSided, alphaMode, alphaCutoff), 꼭짓점 색 COLOR_0 | glTF 2.0 의 뜻대로 따른다. FBX 는 불투명도만 읽고 양면 | 읽지 않는다(양면, 불투명, 오파시티 맵만 버린다) | 읽지 않는다(양면, 불투명) |
+| 컬링 | 지금 자세의 경계 구로 드로어블마다 | 바로 그리면 부르는 쪽, 줄에 담으면 드로어블마다 | 부르는 쪽 |
+| 쓰는 때 | 보통의 캐릭터와 움직이는 물체 모두 (사람 피부는 SkinMaterial) | 이미 그 화면에 맞춘 게임 | 조도와 바탕색과 반사를 판 넷에 나눠 받아 스스로 합치는 사람 피부(HumanSkinRenderer)와 게임이 지은 스키닝 셰이더 |
+
+  - 공통 길의 그리기 꼴은 모형 전체에 하나(`options`)이고, 드로어블마다의 꼴은 `[{ drawable: 번호나 이름, options }]` 로 덮는다. 뼈 행렬과 모프 가중치는 모형의 지금 자세에서 읽는다. 뼈 행렬은 모형마다의 유니폼 버퍼에 자세가 바뀐 프레임마다 한 번 올린다. (JointBlockBufferPool)
+  - 드로어블의 버텍스 어레이는 두 길이 같이 쓴다. 스킨 꼭짓점에 없는 어트리뷰트(꼭짓점 색, 무늬, 인스턴스 행렬)는 자산마다 하나인 116 바이트 버퍼가 값 하나로 채운다.
+  - 새 겉모습과 옛 겉모습의 화면은 같지 않다. 옛 겉모습("vanilla/legacyLit", legacylitshader.js)은 바탕색 그림을 받은 값 그대로 읽어 색 공간을 바꾸지 않고 내고, 안개가 늘 걸리며, 그늘 속 바탕빛을 0.6 배로 줄이고, 해 그림자의 치우침이 상수다. 새 겉모습으로 옮길 때는 빛 값을 다시 맞춘다.
+  - 옛 겉모습은 전용 셰이더 "vanilla/lit"(litshader.js)과 화면이 바이트까지 같다. 꼴과 모서리 어둠이 없는 그리기는 장면 키워드 plainDraw 의 갈래로 그리고, 이 갈래는 셈의 차례와 넘기는 값까지 전용 셰이더와 같다. 갈래나 넘기는 값을 더하면 GPU 컴파일러가 셈을 달리 묶어 윤곽의 화소 몇이 갈리니, 새 기능은 plainDraw 가 아닌 갈래에 넣는다.
+  - `SkinnedModelRenderer.draw` 는 부르는 쪽이 건 프레임버퍼, 뷰포트, 깊이, 섞기, 면 버리기 상태로 그린다. (Renderer3D.beginDirectPass) 줄과 beginFrame 은 상태를 스스로 걸고 되돌린다.
 - 툰 3D 는 텍스처 없이 재질 색으로 칠하는 메시를 중심으로 하되, UV 와 바탕색, 빛남, 데칼 텍스처, 머티리얼 셰이더 조각을 받는다. 씬 판은 선형 색이다. (ToonRenderer.setHdrOutput, ToonPostProcess 가 톤매핑과 감마를 건다)
 
 ### 6-3. 툰 셰이딩
@@ -329,7 +352,49 @@ rim        = 색 x mix(0.5 를 가른 pow(1 - N.V, 거듭제곱), 그대로, 부
 
 - 선은 화소가 아니라 화소 사이의 경계 가운데에 서므로 한 경계를 두 번 긋지 않고, 꺾임 양쪽에 띠나 평행한 둘째 선이 서지 않는다.
 - 선의 판과 씨앗은 늘 그리는 영역 해상도다. setResolutionScale 은 점프 플러딩 판만 줄이고(모으기 패스로 칸마다 가장 가까운 온 해상도 씨앗을 모음), 씨앗 자리를 그리는 영역 화소 좌표로 넓혀 거리를 그리는 영역에서 재므로 줄여도 계단과 점선이 없다.
+- 선의 판은 몸과 같은 화소에 그린다. 기본 프로그램 하나에 모프, 디졸브, 양면, 알파 시험의 갈래를 쓰는 그리기만 그 갈래를 더한 프로그램으로 그린다. 양면 재질의 뒷면은 노멀을 보이는 쪽으로 뒤집어 담고, 알파 문턱으로 뚫린 구멍은 여기서도 뚫린다. 스킨 모형의 뼈 행렬은 렌더러의 모형마다 버퍼를 같이 쓴다.
 - 그리기 줄(ToonDrawQueue.setScreenOutline)에 맡기면 선의 판은 몸 앞에, 섞기는 바깥선 껍데기 뒤 afterOutline 앞에 한다. 모형마다 hasScreenOutline, hasCreaseLine.
+
+### 6-5. 3D 씬 파일 (Scene3D)
+
+씬 파일(`.scene3d.json`) 하나와 모형 파일이면 어느 도구에서 열어도 같은 화면이다. 유니티의 씬 파일, 언리얼의 레벨 자리다. 2D 와 UI 의 씬은 UIDocument 의 `.scene.json` 이 따로 맡는다.
+
+```
+Scene3D (scene3d.js) ── 문서(JSON)를 쥐고 엔진 객체를 문서대로 조립한다. 새 렌더러가 아니다
+├── scene3ddocument.js ── 꼴의 표, 살피기, 글 쓰기, 상대 경로 (GL 없음)
+├── scene3dsettings.js ── 씬 파일의 값을 엔진 객체에 거는 자리 (처음 값은 갓 지은 엔진 객체에서 읽는다)
+├── scene3dbounds.js ── 경계 상자와 저절로 맞추기 (GL 없음)
+├── ToonRenderer, DrawQueue3D, Camera3D, ShadowMap, ShadowAtlas, EnvironmentMap, PostProcessStack, ScreenOutline, LightmapBake, LightProbeGroup, ReflectionProbeGroup
+└── SceneObject3D ── 물체의 손잡이 (모형은 SkinnedModel 인스턴스, 기본 도형은 MeshBuilder)
+```
+
+- **문서가 하나뿐인 원본이다.** 고치는 함수(setSettings, setCameraSettings, setMaterialSettings, SceneObject3D.setSettings)는 문서를 고치고 엔진 객체를 문서에 맞춘다. 그래서 toJsonText 가 곧 지금 상태다. 엔진 객체를 바로 고친 것은 담기지 않는다.
+- 칸 이름은 엔진 세터의 이름에서 set 을 뗀 것이고, 인자가 여럿인 세터는 객체로 묶는다. (setBloom → `bloom: { isEnabled, strength, ... }`) 적지 않은 칸은 엔진의 처음 값, null 은 적지 않은 것과 같다.
+- 모르는 칸은 살피지 않고 읽은 차례 그대로 들고 있다가 저장한다. 아는 칸의 꼴이 틀리면 자리(`objects[2].position`)를 적어 던진다. PostProcessStack, ScreenOutline, ToonLightResponse, LightEnvironment, ShadowMap, 재질에 세터를 더하면 표에도 더한다. (tests/graphics3d/scene3ddocument.test.mjs 가 짝을 본다)
+- 저장은 읽은 칸의 차례를 지키고, 탭 들여쓰기에 수와 글만 든 배열은 한 줄이다. 고친 줄만 달라지고, 같은 문서면 바이트까지 같다.
+- 파일을 읽는 고침은 부른 차례대로 하나씩 한다. 읽지 못하면 문서와 화면을 앞의 값으로 두고 거절한다. 읽는 사이 지우거나 컨텍스트를 잃으면 지은 것을 놓고 조용히 그만둔다.
+- 컨텍스트를 잃으면 GPU 자원을 모두 놓고, 되살아나면 문서와 파일로 다시 짓는다.
+
+| 맨 위 칸 | 담는 것 |
+|---|---|
+| `kind`, `version`, `name`, `colorSpace` | `"scene3d"`, `1`, 이름, `"gamma"` 나 `"linear"`(적지 않으면 gamma, 엔진의 색 공간과 다르면 한 번 알린다) |
+| `cameras[]`, `activeCamera` | name, isOrthographic, fieldOfView(세로, 라디안), orthographicHeight, nearDistance, farDistance, eyePosition, targetPosition, upDirection, fit { object, margin } |
+| `light` | sunDirection(빛이 나아가는 쪽), sunColor, skyColor, groundColor, fillDirection, fillColor, pointLights[](direction 을 주면 스포트라이트), pointLightLimit, isEnergyNormalized, sunBakeMode, fillBakeMode, isLightmapDirectional, isLightmapBicubic |
+| `environment` | file(.hdr 이나 정거 원통 그림)이나 faceFiles[6] 이나 sky { zenithColor, horizonColor, groundColor, sunsetColor, sun, sunDirection }, reflectionResolution, rotation, exposure, reflectionIntensity, indirectMode, isReflectionEnabled, isSkyVisible, skyBlur, backgroundColor(선형), backgroundAlpha, 반사 프로브의 섞기와 상자 투영과 해상도 |
+| `fog` | color, startDistance, endDistance (셋 다 적는다) |
+| `shadow` | resolution, filter, strength, depthBias, normalBias, lightAngularRadius, characterResolution, updateMode, updateInterval, focusStep, 덮는 자리 focusPosition, extent, nearDistance, farDistance(extent 를 적지 않으면 드리우는 물체에 저절로 맞춘다, 여유는 margin), 점광 그림자 atlas |
+| `toon` | shade, bandCount, bandRamp, shadeRamp, rampTexture, specular, specularRamp, rimLight, shadeRimLight, rimShade, backlight, lightColorUsage, isLightIntensityLimited, isEnvironmentDiffuse, isLightProbeDiffuse, isLightmapDiffuse, 툰 바깥선 껍데기의 색과 거리 |
+| `postProcess` | PostProcessStack 의 생성 옵션(sampleCount, useFloatColor, depthBits, useStencil)과 모든 설정(exposure, toneMapping, whitePoint, bloom, glare, brightness, litArea, colorGrade, vignetteStrength, colorLookup, fxaa, ambientOcclusion, capsuleOcclusion, depthRim, subsurfaceScattering, screenReflection, resolutionScale) |
+| `screenOutline`, `hairShadow` | 화면 바깥선(color, lineColors, width, unit, crease, focusDistance, depthThreshold, depthMargin, resolutionScale), 앞머리 그림자 |
+| `lightmap`, `lightProbes`, `reflectionProbes[]` | 구운 lightmap.json, 프로브 자료의 경로, 반사 프로브(faceFiles 를 주면 그 그림, 아니면 장면을 찍는다). 굽을 때의 모형 이름은 모형 파일의 경로나 기본 도형의 물체 이름이고, 물체 이름은 lightmapName 이나 name 이다 |
+| `materials[]` | name, type(lit, toon, unlit, skin), isMaterialFollowed, 재질 상태(MaterialBase), 그 재질의 값과 텍스처(경로나 { file, isRepeated, isMipmapped, isFiltered, anisotropy }). 툰의 값은 그리기 꼴의 이름이다 |
+| `objects[]` | name, parent, position, rotation(쿼터니언 [x, y, z, w]), scale, isVisible, isSlot, model 이나 mesh { type, ... }, fit { size, axis }, material, drawableMaterials[], animation { clip, time, timeScale, isPlaying }, morphWeights, lightmapName, drawOptions |
+
+- 적지 않은 구역은 쓰지 않는다. (postProcess, screenOutline, shadow, fog, 환경의 sky 와 file) 빈 객체를 적으면 엔진의 처음 값으로 켜고, isEnabled false 면 값을 둔 채 끈다.
+- 빈 자리(isSlot)의 `fit` 은 모형의 기본 자세를 size 로 맞춰 바닥 가운데를 물체의 자리에 놓는다. 카메라의 `fit` 은 보는 쪽을 두고 거리와 보는 곳을 물체에 맞춘다. 둘과 그림자의 덮는 자리는 기본 자세와 클립 전체의 경계로 셈해, 돌리는 동안 흔들리지 않고 저장했다 다시 읽어도 같다.
+- glTF 2.0 과 같은 뜻: 좌표축, 쿼터니언, 라디안, 선형 색, 세로 시야각(yfov), 스포트라이트의 안팎 각과 창, Lit 재질의 인자. 다른 것: 이름이 겹치지 않아야 한다(부모와 재질을 이름으로 가리킨다), 카메라와 빛은 노드에 붙지 않는 월드 값이다, 바탕색의 알파는 opacity 다, orthographicHeight 는 ymag 의 두 배다, 빛의 세기는 칸델라가 아니라 엔진의 배다(isEnergyNormalized 면 칸델라와 같은 셈).
+- 엔진 씬 안에서는 `attachToView(ToonView3D)`, 캔버스 하나면 `draw()`. 엔진이 있으면 파일에 적지 않은 품질 항목은 엔진의 품질 단계를 따르고, 적은 것(depthRim, screenReflection 처럼 낮은 단계가 끄는 효과까지)은 단계와 상관없이 그린다.
+- 도구: tools/sceneviewer (씬 뷰어, 기본 씬 셋). 예제: examples/scene3d.
 
 ---
 

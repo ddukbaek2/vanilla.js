@@ -2,6 +2,7 @@
 // 스킨드 모델 자산 캐시 시험. (node tests/graphics3d/skinnedmodelasset.test.mjs)
 // - 가짜 WebGL2 컨텍스트로 GL 객체가 몇 개 지어지고 지워지는지 센다. (러스트 판 src/graphics3d/skinnedmodelasset.rs 시험과 같은 값)
 // - 같은 자산 두 번 읽기에 받기와 올리기 한 번, 해제 차례에 따른 해제, 머티리얼 갈라짐, 모프 타깃 갈라짐, 캐시 비우기, 키 정규화.
+// - 렌더러 없이 읽은 자산과 렌더러의 자산을 나눠 쓰기, 컨텍스트를 잃은 뒤에는 나눠 쓰지 않기.
 //==============================================================================
 import { SkinnedModel } from "../../src/graphics3d/skinnedmodel.js";
 import { SkinnedModelAsset } from "../../src/graphics3d/skinnedmodelasset.js";
@@ -35,7 +36,7 @@ function createFakeGl() {
 		deleteTexture(name) { liveTable.texture.delete(name); },
 		bufferData() { callTable.bufferData++; },
 		texImage2D() { callTable.texImage2D++; },
-		bindBuffer() {}, bindVertexArray() {}, bindTexture() {}, enableVertexAttribArray() {}, vertexAttribPointer() {}, vertexAttribIPointer() {}, texParameteri() {},
+		bindBuffer() {}, bindVertexArray() {}, bindTexture() {}, enableVertexAttribArray() {}, vertexAttribPointer() {}, vertexAttribIPointer() {}, vertexAttribDivisor() {}, texParameteri() {},
 	};
 	return gl;
 }
@@ -135,14 +136,14 @@ check(asset.getReferenceCount() === 3, "참조 수 3");
 check(SkinnedModelAsset.getCachedCount() === 1, "캐시 하나");
 check(gl.liveTable.vertexArray.size === 1, "버텍스 어레이 하나: " + gl.liveTable.vertexArray.size);
 // 삼각형에 노멀이 없어 glTF 2.0 명세대로 평평한 노멀로 풀고 번호 없이 그린다. (인덱스 버퍼 없음)
-check(gl.liveTable.buffer.size === 4, "버퍼 넷(위치, 노멀, 조인트, 가중치): " + gl.liveTable.buffer.size);
+check(gl.liveTable.buffer.size === 5, "버퍼 다섯(위치, 노멀, 조인트, 가중치, 공통 길의 값 하나짜리): " + gl.liveTable.buffer.size);
 // 머티리얼 둘(Body, 기본) x 슬롯 8 + 모프 텍스처 1
 check(gl.liveTable.texture.size === 17, "텍스처 17: " + gl.liveTable.texture.size);
 const uploadBufferDataCount = gl.callTable.bufferData;
 const uploadTexImageCount = gl.callTable.texImage2D;
-check(uploadBufferDataCount === 4 && uploadTexImageCount === 17, "올리기 한 벌: " + uploadBufferDataCount + ", " + uploadTexImageCount);
-// 위치 36 + 노멀 36 + 조인트 24 + 가중치 48 + 모프 텍스처 3 x 2 x 16 + 머티리얼 텍스처 16 x 4 (번호 없이 그려 인덱스 버퍼 없음)
-const expectedGpuByteCount = 36 + 36 + 24 + 48 + 3 * 2 * 16 + 16 * 4;
+check(uploadBufferDataCount === 5 && uploadTexImageCount === 17, "올리기 한 벌: " + uploadBufferDataCount + ", " + uploadTexImageCount);
+// 위치 36 + 노멀 36 + 조인트 24 + 가중치 48 + 공통 길의 값 하나짜리 (3 + 2 + 4 + 16 + 4) x 4 + 모프 텍스처 3 x 2 x 16 + 머티리얼 텍스처 16 x 4 (번호 없이 그려 인덱스 버퍼 없음)
+const expectedGpuByteCount = 36 + 36 + 24 + 48 + 29 * 4 + 3 * 2 * 16 + 16 * 4;
 check(asset.getGpuByteCount() === expectedGpuByteCount, "GPU 바이트: " + asset.getGpuByteCount() + " != " + expectedGpuByteCount);
 
 // 인스턴스는 포즈와 재생 상태가 따로다. (첫 클립을 돌리고 한 쪽만 움직인다)
@@ -174,7 +175,7 @@ check(firstModel.getDrawableList()[0].morphTargetList.length === 1 && thirdModel
 thirdModel.destroy();
 check(gl.liveTable.texture.size === 17 && asset.getReferenceCount() === 2, "셋째 해제: 제 모프 텍스처만");
 firstModel.destroy();
-check(gl.liveTable.vertexArray.size === 1 && gl.liveTable.buffer.size === 4 && gl.liveTable.texture.size === 17, "첫째 해제: 자산 그대로");
+check(gl.liveTable.vertexArray.size === 1 && gl.liveTable.buffer.size === 5 && gl.liveTable.texture.size === 17, "첫째 해제: 자산 그대로");
 check(asset.getReferenceCount() === 1 && !asset.isDestroyed(), "참조 수 1");
 // 남은 인스턴스로 새 인스턴스를 지어도 올리지 않는다.
 const fourthModel = secondModel.createInstance();
@@ -212,8 +213,12 @@ SkinnedModelAsset.register("Triangle", bytesModel.getAsset());
 const foundAsset = SkinnedModelAsset.find("./Triangle", renderer.getShaderProgram());
 check(foundAsset === bytesModel.getAsset(), "이름으로 찾기");
 check(SkinnedModelAsset.find("Triangle", {}) === null, "다른 셰이더는 따로");
+// 다른 이름으로 다시 넣으면 새 이름으로만 찾는다.
+SkinnedModelAsset.register("Renamed", bytesModel.getAsset());
+check(SkinnedModelAsset.find("Renamed", renderer.getShaderProgram()) === bytesModel.getAsset() && SkinnedModelAsset.find("Triangle", renderer.getShaderProgram()) === null, "이름 바꿔 넣기");
+check(SkinnedModelAsset.getCachedCount() === 1, "이름을 바꿔도 캐시 하나");
 bytesModel.destroy();
-check(SkinnedModelAsset.find("Triangle", renderer.getShaderProgram()) === null, "해제하면 빠짐");
+check(SkinnedModelAsset.find("Renamed", renderer.getShaderProgram()) === null, "해제하면 빠짐");
 
 // 7. 키 정규화.
 check(SkinnedModelAsset.normalizeKey("./a/b/../c.glb") === "a/c.glb", "키 1");
@@ -221,5 +226,67 @@ check(SkinnedModelAsset.normalizeKey("a\\\\b//c.glb") === "a/b/c.glb", "키 2");
 check(SkinnedModelAsset.normalizeKey("/a/./b.glb") === "/a/b.glb", "키 3");
 check(SkinnedModelAsset.normalizeKey("../a.glb") === "../a.glb", "키 4");
 check(SkinnedModelAsset.normalizeKey("https://example.com/a/./b/../c.glb?v=1#x") === "https://example.com/a/c.glb?v=1#x", "키 5");
+
+// 8. 렌더러 없이 읽기. (올린 것은 렌더러를 주고 읽은 것과 같고, 렌더러가 찾아 쓰면 그 렌더러의 자산이 된다)
+const plainGl = createFakeGl();
+plainGl.canvas = new EventTarget();
+const createBoundRenderer = () => {
+	const boundRenderer = createFakeRenderer();
+	boundRenderer.getShaderProgram().getWebGL2RenderingContext = () => plainGl;
+	return boundRenderer;
+};
+const firstRenderer = createBoundRenderer();
+const secondRenderer = createBoundRenderer();
+const plainBytesModel = await SkinnedModel.loadFromBytes(plainGl, glbBuffer.slice(0));
+check(plainBytesModel.getShaderProgram() === null && plainBytesModel.getAsset().getShaderProgram() === null && plainBytesModel.getSharedMaterial(0).getShaderProgram() === null, "렌더러 없이 읽으면 셰이더 프로그램 없음");
+check(plainGl.liveTable.vertexArray.size === 1 && plainGl.liveTable.buffer.size === 5 && plainGl.liveTable.texture.size === 17, "올린 것은 렌더러를 주고 읽은 것과 같음");
+check(plainBytesModel.getAsset().getGpuByteCount() === expectedGpuByteCount, "GPU 바이트도 같음");
+SkinnedModelAsset.register("Plain", plainBytesModel.getAsset());
+check(SkinnedModelAsset.find("./Plain") === plainBytesModel.getAsset() && SkinnedModelAsset.find("Plain", null, plainGl) === plainBytesModel.getAsset(), "렌더러 없이 이름으로 찾기");
+check(SkinnedModelAsset.find("Plain", null, gl) === null, "다른 컨텍스트에서는 못 찾음");
+const instanceMaterialBefore = plainBytesModel.getMaterial(0);
+check(SkinnedModelAsset.find("Plain", firstRenderer.getShaderProgram()) === plainBytesModel.getAsset(), "렌더러로 찾으면 렌더러 없이 읽은 자산을 받음");
+check(plainBytesModel.getAsset().getShaderProgram() === firstRenderer.getShaderProgram() && plainBytesModel.getAsset().getMaterialList().every((material) => material.getShaderProgram() === firstRenderer.getShaderProgram()), "자산과 머티리얼 원형이 그 렌더러의 프로그램을 참조함");
+check(instanceMaterialBefore.getShaderProgram() === null && plainBytesModel.getAsset().getKey() === "Plain" && SkinnedModelAsset.getCachedCount() === 1, "앞서 갈라진 머티리얼은 그대로, 캐시에는 하나");
+check(SkinnedModelAsset.find("Plain", secondRenderer.getShaderProgram()) === null, "다른 렌더러의 자산은 전처럼 따로");
+check(SkinnedModelAsset.find("Plain", null, plainGl) === plainBytesModel.getAsset(), "렌더러 없이는 렌더러의 자산도 찾음");
+let applyMessage = "";
+try {
+	instanceMaterialBefore.apply();
+}
+catch (error) {
+	applyMessage = error.message;
+}
+check(applyMessage.includes("no reference shader program"), "참조 셰이더 없이 인자 없는 apply 는 까닭을 적은 오류: " + applyMessage);
+plainBytesModel.destroy();
+check(plainGl.liveTable.vertexArray.size === 0 && plainGl.liveTable.buffer.size === 0 && plainGl.liveTable.texture.size === 0 && SkinnedModelAsset.getCachedCount() === 0, "모두 지움");
+
+// 9. 컨텍스트를 잃으면 앞에 올린 자산을 렌더러 없이 나눠 쓰지 않는다.
+fetchCount = 0;
+const beforeLossModel = await SkinnedModel.loadFromUrl(plainGl, "models/triangle.glb");
+const sharedModel = await SkinnedModel.loadFromUrl(plainGl, "models/triangle.glb");
+check(fetchCount === 1 && sharedModel.getAsset() === beforeLossModel.getAsset(), "잃기 전에는 나눠 씀");
+plainGl.canvas.dispatchEvent(new Event("webglcontextlost"));
+check(SkinnedModelAsset.find("models/triangle.glb", null, plainGl) === null && SkinnedModelAsset.find("models/triangle.glb", firstRenderer.getShaderProgram()) === null, "잃은 뒤에는 못 찾음");
+const afterLossModel = await SkinnedModel.loadFromUrl(plainGl, "models/triangle.glb");
+check(fetchCount === 2 && afterLossModel.getAsset() !== beforeLossModel.getAsset(), "잃은 뒤에는 새로 올림");
+beforeLossModel.destroy();
+sharedModel.destroy();
+check(SkinnedModelAsset.find("models/triangle.glb", null, plainGl) === afterLossModel.getAsset(), "옛 모델을 지워도 새 자산은 캐시에 남음");
+afterLossModel.destroy();
+check(SkinnedModelAsset.getCachedCount() === 0, "모두 지움");
+
+// 10. 렌더러 없이 받는 중에 렌더러 둘이 함께 받으면, 먼저 닿은 렌더러가 그 자산을 받고 다른 렌더러는 전처럼 따로 올린다.
+fetchCount = 0;
+const togetherList = await Promise.all([
+	SkinnedModel.loadFromUrl(plainGl, "models/triangle.glb"),
+	SkinnedModel.loadFromUrl(plainGl, "models/triangle.glb", firstRenderer),
+	SkinnedModel.loadFromUrl(plainGl, "models/triangle.glb", secondRenderer),
+	SkinnedModel.loadFromUrl(plainGl, "models/triangle.glb"),
+]);
+check(fetchCount === 2 && togetherList[0].getAsset() === togetherList[1].getAsset() && togetherList[0].getAsset() !== togetherList[2].getAsset(), "함께 받기: " + fetchCount);
+check(togetherList[1].getShaderProgram() === firstRenderer.getShaderProgram() && togetherList[2].getShaderProgram() === secondRenderer.getShaderProgram() && togetherList[3].getAsset() === togetherList[0].getAsset(), "저마다 준 렌더러의 프로그램");
+togetherList.forEach((model) => model.destroy());
+check(plainGl.liveTable.vertexArray.size === 0 && plainGl.liveTable.texture.size === 0 && SkinnedModelAsset.getCachedCount() === 0, "모두 지움");
 
 console.log("skinnedmodelasset 시험 " + checkCount + " 개 통과");

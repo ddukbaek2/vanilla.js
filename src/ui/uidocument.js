@@ -374,6 +374,10 @@ const COMPONENT_PROPERTY_TABLE = {
 				spriteDrawMode: component.getSpriteDrawMode(),
 				spriteBlendMode: component.getSpriteBlendMode(),
 			};
+			// 테두리 배율은 처음 값(1)이 아닐 때만 적는다. (칸이 없으면 읽을 때 그대로 둔다)
+			if (component.getNineSliceScale() !== 1) {
+				componentData.nineSliceScale = component.getNineSliceScale();
+			}
 			saveLinearGradientProperty(component, componentData);
 			return componentData;
 		},
@@ -395,6 +399,9 @@ const COMPONENT_PROPERTY_TABLE = {
 				const nineSliceRight = data.nineSlice[2] - nineSliceLeft;
 				const nineSliceBottom = data.nineSlice[3] - nineSliceTop;
 				component.setNineSlice(Rect.create(nineSliceLeft, nineSliceTop, nineSliceRight, nineSliceBottom));
+			}
+			if (data.nineSliceScale !== undefined) {
+				component.setNineSliceScale(data.nineSliceScale);
 			}
 			if (data.spriteDrawMode !== undefined) {
 				component.setSpriteDrawMode(data.spriteDrawMode);

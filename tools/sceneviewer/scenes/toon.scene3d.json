@@ -1,0 +1,109 @@
+{
+	"kind": "scene3d",
+	"version": 1,
+	"name": "Toon Character",
+	"colorSpace": "linear",
+	"activeCamera": "main",
+	"cameras": [
+		{
+			"name": "main",
+			"fieldOfView": 0.45,
+			"eyePosition": [0.9, 1.35, 5],
+			"targetPosition": [0, 0.9, 0],
+			"fit": {
+				"object": "model",
+				"margin": 1.15
+			}
+		}
+	],
+	"light": {
+		"sunDirection": [-0.55, -0.8, -0.75],
+		"sunColor": [0.78, 0.75, 0.72],
+		"skyColor": [0.24, 0.25, 0.29],
+		"groundColor": [0.2, 0.18, 0.2]
+	},
+	"environment": {
+		"backgroundColor": [0.56, 0.66, 0.78]
+	},
+	"fog": {
+		"color": [0.56, 0.66, 0.78],
+		"startDistance": 5,
+		"endDistance": 13
+	},
+	"shadow": {
+		"resolution": 2048,
+		"filter": "pcf3x3",
+		"strength": 0.9
+	},
+	"toon": {
+		"shade": {
+			"step": 0.5,
+			"feather": 0.03,
+			"color": [0.62, 0.52, 0.66]
+		},
+		"rimLight": {
+			"color": [0.22, 0.24, 0.3],
+			"power": 5,
+			"feather": 0.25,
+			"lightMask": 0.6
+		}
+	},
+	"postProcess": {
+		"sampleCount": 4,
+		"depthBits": 24,
+		"toneMapping": "linear",
+		"bloom": {
+			"isEnabled": true,
+			"strength": 0.2,
+			"thresholdStart": 1,
+			"thresholdEnd": 2
+		},
+		"fxaa": {
+			"isEnabled": true
+		}
+	},
+	"screenOutline": {
+		"color": [0.16, 0.08, 0.1, 1],
+		"width": 2,
+		"crease": {
+			"angle": 180
+		}
+	},
+	"materials": [
+		{
+			"name": "ground",
+			"type": "lit",
+			"baseColorFactor": [0.66, 0.76, 0.86],
+			"roughnessFactor": 1
+		},
+		{
+			"name": "character",
+			"type": "toon",
+			"isMaterialFollowed": true
+		}
+	],
+	"objects": [
+		{
+			"name": "ground",
+			"mesh": {
+				"type": "plane",
+				"width": 60,
+				"depth": 60
+			},
+			"material": "ground",
+			"drawOptions": {
+				"castsShadow": false,
+				"hasScreenOutline": false
+			}
+		},
+		{
+			"name": "model",
+			"isSlot": true,
+			"fit": {
+				"size": 1.8,
+				"axis": "largest"
+			},
+			"material": "character"
+		}
+	]
+}

@@ -407,6 +407,9 @@
 			this.bindComponents();
 			this.bindNavigation();
 			this.bindPopup();
+			// 엔진 판 글자는 실행할 때 엔진이 내보내는 판 이름으로 채운다. (판이 올라도 자산을 고치지 않는다)
+			this.setLabelText(this.#navigationRootNode, "RailVersion", "vanilla.js, " + engine.getVersionString());
+			this.setLabelText(this.#screenRootMap.get("settings"), "AboutVersionValue", engine.getVersionString());
 			this.applyHeadingStyles();
 			this.buildThemeRoleCache();
 			let savedThemeKey = "dim";

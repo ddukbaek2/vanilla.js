@@ -114,6 +114,8 @@ try {
 			const colorLookup = readCubeColorLookup("LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n0.9 0.95 1\n");
 			postProcess.setColorLookup(postProcess.createColorLookupTexture(colorLookup), 0.5);
 			postProcess.setAmbientOcclusion(true, 0.5, 0.5, 0.5);
+			postProcess.setDepthRim({ isEnabled: true });
+			postProcess.setScreenReflection({ isEnabled: true });
 			const renderer = new ToonRenderer(gl);
 			renderer.setHdrOutput(postProcess.getUseFloatColor());
 			renderer.setFeatureQualityMask(ToonRenderer.readFeatureQualityMask(["normalMap", "specular", "rim"]));

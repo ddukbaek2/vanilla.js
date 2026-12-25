@@ -255,6 +255,10 @@ try {
 		text.draw({
 			getTextRenderMode: () => "bitmap",
 			setTextRenderMode: (value) => drawnModeList.push(value),
+			getTextWeight: () => 0,
+			setTextWeight: () => {},
+			getTextSoftness: () => 0,
+			setTextSoftness: () => {},
 			setTextDirection: () => {},
 			resolveTextDirection: () => "ltr",
 			resolveTextAlign: () => "center",

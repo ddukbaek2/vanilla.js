@@ -10,9 +10,12 @@ import { WebGLStateCache } from "./webglstatecache.js";
 // 엔진이 이름으로 정한 유니폼 블록의 바인딩 자리. (링크한 프로그램에 이 이름의 블록이 있으면 이 자리에 묶는다)
 // - 뼈 행렬 같은 큰 배열은 기본 블록 유니폼 한도(WebGL2 가 보장하는 최솟값 MAX_VERTEX_UNIFORM_VECTORS 256 칸)에 들지 않아 유니폼 블록으로 넘긴다.
 //   (툰 재질 블록 0, 바깥선 블록 1, 프레임 블록 2 는 툰 렌더러가 따로 묶는다)
+// - 환경광 블록은 환경맵을 받는 셰이더의 확산 바탕빛과 반사 설정이다. (graphics3d/environmentlight.js)
 //==============================================================================
 export const JOINT_BLOCK_NAME = "JointBlock";
 export const JOINT_BLOCK_BINDING = 3;
+export const ENVIRONMENT_BLOCK_NAME = "EnvironmentLight";
+export const ENVIRONMENT_BLOCK_BINDING = 4;
 
 //==============================================================================
 // 링크가 끝났다는 것을 아직 모르는 채 지우기를 미룬 프로그램. (컨텍스트 → 프로그램 배열, ShaderProgram.deleteProgramAfterLink)
@@ -116,6 +119,7 @@ export class ShaderProgram extends Object {
 	/** @private @type { WebGLShader | null } */ #pendingVertexShader; // 짓기를 맡긴 채 아직 끝내지 않은 셰이더. (맡기지 않았거나 끝냈으면 null)
 	/** @private @type { WebGLShader | null } */ #pendingFragmentShader;
 	/** @private @type { boolean } */ #isBuildCompleted; // 맡긴 짓기가 끝났다고 한 번 확인했는지. (끝남은 되돌지 않으니 다시 묻지 않는다)
+	/** @private @type { object | null } */ #onDemandSources; // 처음 쓸 때 지을 소스. ({ vertexShaderSource, fragmentShaderSource, attributeLocationTable }, 지었으면 null)
 
 	//==============================================================================
 	// 생성.
@@ -128,8 +132,9 @@ export class ShaderProgram extends Object {
 	 * @param { string } fragmentShaderSource 프래그먼트 셰이더 GLSL 소스.
 	 * @param { object | null } attributeLocationTable - 링크 전에 고정할 어트리뷰트 위치. ({ 이름: 위치 }, 다른 프로그램의 버텍스 어레이를 함께 쓸 때)
 	 * @param { boolean } [isDeferred] - true 면 컴파일과 링크를 맡기기만 하고 결과는 확인하지 않는다. (기본 false, finishBuild 를 불러야 쓸 수 있다)
+	 * @param { boolean } [isOnDemand] - true 면 생성 때 짓지 않고 프로그램 객체나 위치를 처음 찾을 때 그 자리에서 짓는다. (기본 false, 쓰일지 모르는 프로그램, 실패하면 그때 던진다)
 	 */
-	constructor(webGL2RenderingContext, vertexShaderSource, fragmentShaderSource, attributeLocationTable = null, isDeferred = false) {
+	constructor(webGL2RenderingContext, vertexShaderSource, fragmentShaderSource, attributeLocationTable = null, isDeferred = false, isOnDemand = false) {
 		super();
 
 		this.#webGL2RenderingContext = webGL2RenderingContext;
@@ -138,7 +143,13 @@ export class ShaderProgram extends Object {
 		this.#pendingVertexShader = null;
 		this.#pendingFragmentShader = null;
 		this.#isBuildCompleted = false;
+		this.#onDemandSources = null;
 
+		if (isOnDemand) {
+			this.#onDemandSources = { vertexShaderSource: vertexShaderSource, fragmentShaderSource: fragmentShaderSource, attributeLocationTable: attributeLocationTable };
+			this.#program = null;
+			return;
+		}
 		if (isDeferred) {
 			const vertexShader = webGL2RenderingContext.createShader(webGL2RenderingContext.VERTEX_SHADER);
 			webGL2RenderingContext.shaderSource(vertexShader, vertexShaderSource);
@@ -204,9 +215,11 @@ export class ShaderProgram extends Object {
 	 */
 	bindKnownBlocks() {
 		const webGL2RenderingContext = this.#webGL2RenderingContext;
-		const blockIndex = webGL2RenderingContext.getUniformBlockIndex(this.#program, JOINT_BLOCK_NAME);
-		if (blockIndex !== webGL2RenderingContext.INVALID_INDEX) {
-			webGL2RenderingContext.uniformBlockBinding(this.#program, blockIndex, JOINT_BLOCK_BINDING);
+		for (const [blockName, blockBinding] of [[JOINT_BLOCK_NAME, JOINT_BLOCK_BINDING], [ENVIRONMENT_BLOCK_NAME, ENVIRONMENT_BLOCK_BINDING]]) {
+			const blockIndex = webGL2RenderingContext.getUniformBlockIndex(this.#program, blockName);
+			if (blockIndex !== webGL2RenderingContext.INVALID_INDEX) {
+				webGL2RenderingContext.uniformBlockBinding(this.#program, blockIndex, blockBinding);
+			}
 		}
 	}
 
@@ -367,6 +380,11 @@ export class ShaderProgram extends Object {
 	 * @returns { WebGLProgram } 링크한 프로그램 객체.
 	 */
 	getProgram() {
+		if (this.#onDemandSources !== null) {
+			const sources = this.#onDemandSources;
+			this.#program = new ShaderProgram(this.#webGL2RenderingContext, sources.vertexShaderSource, sources.fragmentShaderSource, sources.attributeLocationTable).#program;
+			this.#onDemandSources = null;
+		}
 		return this.#program;
 	}
 
@@ -393,6 +411,10 @@ export class ShaderProgram extends Object {
 	 * console.log(currentProgram === null);
 	 */
 	destroy() {
+		if (this.#onDemandSources !== null) {
+			this.#onDemandSources = null; // 아직 짓지 않았으면 지울 것이 없다.
+			return;
+		}
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
 		const program = this.getProgram();
 		const currentProgram = webGL2RenderingContext.getParameter(webGL2RenderingContext.CURRENT_PROGRAM);

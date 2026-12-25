@@ -857,6 +857,9 @@ export class MeshBuilder {
 	/** @private @type { Array<number> } */ #outlineIndices;
 	/** @private @type { Array<number> } */ #skinValues; // 꼭짓점마다 뼈대 번호 넷과 무게 넷. (뼈대가 있는 모형만, SKIN_FLOAT_COUNT 씩)
 	/** @private @type { Array<number> } */ #outlineSkinValues;
+	/** @private @type { Array<number> } */ #outlineColorValues; // 바깥선 껍데기의 점마다 꼭짓점 색. (sRGB 3 씩, 모든 껍데기 점, 부품 색을 베끼고 색이 없는 껍데기는 흰색)
+	/** @private @type { Array<number> } */ #outlineDepthValues; // 바깥선 껍데기의 점마다 깊이 밀기. (월드 길이 1 씩, 준 껍데기가 있을 때만, 없는 점은 0)
+	/** @private @type { Array<number> } */ #outlineUvValues; // 바깥선 껍데기의 점마다 텍스처 좌표. (2 씩, UV 가 있는 껍데기가 있을 때만, 없는 점은 0)
 	/** @private @type { Array<number> } */ #uvValues; // 꼭짓점마다 텍스처 좌표 둘. (UV 를 준 꼭짓점이 있을 때만, 없는 꼭짓점은 0)
 	/** @private @type { Array<number> } */ #uv1Values; // 꼭짓점마다 2 번 텍스처 좌표 둘. (같은 꼴)
 	/** @private @type { Array<object> } */ #materialRanges; // 재질 범위. ({ name, indexStart, indexCount, ... })
@@ -873,6 +876,9 @@ export class MeshBuilder {
 		this.#outlineIndices = [];
 		this.#skinValues = [];
 		this.#outlineSkinValues = [];
+		this.#outlineColorValues = [];
+		this.#outlineDepthValues = [];
+		this.#outlineUvValues = [];
 		this.#uvValues = [];
 		this.#uv1Values = [];
 		this.#materialRanges = [];
@@ -1209,7 +1215,9 @@ export class MeshBuilder {
 	 * @param { object } geometry { positions, normals, indices, uvs (없어도 됨), uvs1 (2 번 UV, 없어도 됨) }
 	 * @param { Matrix4 } matrix - 도형에 곱할 자리, 돌림, 크기 행렬.
 	 * @param { string } colorText "#rrggbb"
-	 * @param { object } [options] { glow 빛남(0 ~), isUnlit 빛을 받지 않음, hasOutline 바깥선(기본 있음), outlineWidth 바깥선 굵기, sphereNormalCenter 구면 노멀 중심, sphereNormalBlend 구면 노멀 몫, detail 무늬 칸 }
+	 * @param { object } [options] { glow 빛남(0 ~), isUnlit 빛을 받지 않음, hasOutline 바깥선(기본 있음), outlineWidth 바깥선 굵기, sphereNormalCenter 구면 노멀 중심, sphereNormalBlend 구면 노멀 몫, detail 무늬 칸, outlineDepthOffsets 바깥선 깊이 밀기 }
+	 *   바깥선 껍데기는 부품 색과 도형의 UV 를 껍데기 점마다 베낀다. (readArrays 의 outlineColorData, outlineUvData, 툰 렌더러의 outlineBaseColorBlend, outlineWidthTexture, outlineColorTexture 가 읽는다)
+	 *   outlineDepthOffsets 는 꼭짓점마다 하나씩 껍데기를 카메라에서 먼 쪽으로 밀 월드 길이다. (기본 없음, readArrays 의 outlineDepthData, 툰 렌더러가 outlineOffsetZ 에 더한다, 안쪽 선을 몸 뒤로 묻어 바깥 윤곽만 남기는 CEDEC 2024 의 꼭짓점 깊이 밀기)
 	 *   detail [x, y, z, w] (기본 [0, 0, 0, 0]) 은 부위의 모든 꼭짓점 무늬 칸(vertexDetail) 값이다. (툰 렌더러의 vertexShadeOffsetChannel, vertexDiffuseChannel 이 읽는 채널, 꼭짓점마다 다른 값은 writeVertexDetails)
 	 *   sphereNormalCenter 는 [x, y, z] 도형 좌표다. (matrix 를 곱하기 전, 도형은 가운데가 원점이라 기본 [0, 0, 0] 이 부위의 가운데) 짓는 때 matrix 로 옮겨, 곱한 뒤의 꼭짓점 자리와 노멀로 blendSphereNormals 를 셈한다.
 	 *   sphereNormalBlend(0 ~ 1, 기본 0)가 0 보다 크면 그 부위의 꼭짓점 노멀만 구 노멀 쪽으로 섞는다. (툰 얼굴과 머리카락의 그늘을 구 하나의 경계처럼 매끈하게, blendSphereNormals)
@@ -1306,6 +1314,9 @@ export class MeshBuilder {
 			this.#outlineBasePositions.push(worldPositions[pointIndex], worldPositions[pointIndex + 1], worldPositions[pointIndex + 2]);
 		}
 		this.pushShellTriangles(this.#outlineIndices, geometry.indices, flips, outlineStartIndex, worldPositions, offsets);
+		const vertexCount = positions.length / 3;
+		const outlineDepthOffsets = options.outlineDepthOffsets !== undefined && options.outlineDepthOffsets !== null && options.outlineDepthOffsets.length >= vertexCount ? options.outlineDepthOffsets : null;
+		this.pushOutlineVertexValues(color, geometry.uvs !== undefined && geometry.uvs.length >= vertexCount * 2 ? geometry.uvs : null, outlineDepthOffsets, vertexCount);
 	}
 
 	//==============================================================================
@@ -1406,6 +1417,7 @@ export class MeshBuilder {
 				this.#outlinePositions.push(corner[0] + entry.sum[0] * scale, corner[1] + entry.sum[1] * scale, corner[2] + entry.sum[2] * scale);
 				this.#outlineBasePositions.push(corner[0], corner[1], corner[2]);
 			}
+			this.pushOutlineVertexValues(null, null, null, corners.length);
 			const firstEdge = [corners[1][0] - corners[0][0], corners[1][1] - corners[0][1], corners[1][2] - corners[0][2]];
 			const secondEdge = [corners[2][0] - corners[0][0], corners[2][1] - corners[0][1], corners[2][2] - corners[0][2]];
 			const faceNormalX = firstEdge[1] * secondEdge[2] - firstEdge[2] * secondEdge[1];
@@ -1466,7 +1478,7 @@ export class MeshBuilder {
 		for (const index of indices) {
 			this.#indices.push(startIndex + index);
 		}
-		this.pushSkinValues(this.#skinValues, joints, weights, positions.length / 3);
+		this.pushSkinValues(this.#skinValues, joints, weights, positions.length / 3, startIndex);
 	}
 
 	//==============================================================================
@@ -1496,7 +1508,8 @@ export class MeshBuilder {
 		for (const index of indices) {
 			this.#outlineIndices.push(startIndex + index);
 		}
-		this.pushSkinValues(this.#outlineSkinValues, joints, weights, positions.length / 3);
+		this.pushSkinValues(this.#outlineSkinValues, joints, weights, positions.length / 3, startIndex);
+		this.pushOutlineVertexValues(null, null, null, positions.length / 3);
 	}
 
 	//==============================================================================
@@ -1504,6 +1517,8 @@ export class MeshBuilder {
 	//   - 여러 프리미티브를 이어 붙여 한 번에 넘기면 프리미티브 사이의 같은 자리 점도 함께 민다.
 	//   - widthScales 를 주면 점마다 미는 길이에 곱한다. (꼭짓점마다 바깥선 굵기, lilToon 의 꼭짓점 색 A 를 굵기로 쓰는 것, 길티기어 Xrd 와 붕괴3rd 의 꼭짓점 색 바깥선)
 	//     짓기 때 곱하니 셰이더 비용이 없다. 같은 자리의 점(이음매)에 다른 배를 주면 그 자리에서 껍데기가 갈라진다. GLB 는 readGlbArrays 의 outlineWidthFromVertexColor 로 COLOR_0 의 알파를 넘긴다.
+	//   - vertexData 를 주면 껍데기 점마다 몸의 색, UV, 깊이 밀기를 담는다. (툰 렌더러의 outlineBaseColorBlend, outlineWidthTexture, outlineColorTexture, outlineVertexDepthScale 이 읽는다, 주지 않으면 색은 흰색, UV 와 깊이 밀기는 0)
+	//     GLB 는 readGlbArrays 가 재질 색과 TEXCOORD_0 을, outlineDepthFromVertexColor 를 주면 COLOR_0 의 그 채널 x outlineDepthScale 을 넘긴다.
 	//==============================================================================
 	/**
 	 * @param { ArrayLike<number> } positions - 몸의 꼭짓점마다 [x, y, z].
@@ -1514,6 +1529,8 @@ export class MeshBuilder {
 	 * @param { ArrayLike<number> | null } joints - 꼭짓점마다 뼈대 번호 넷. (없으면 null)
 	 * @param { ArrayLike<number> | null } weights - 꼭짓점마다 무게 넷. (없으면 null)
 	 * @param { ArrayLike<number> | null } [widthScales] - 꼭짓점마다 굵기 배 하나. (없으면 null, 모두 1)
+	 * @param { object | null } [vertexData] - { colors, uvs, depthOffsets } 껍데기 점마다 담을 값. (없으면 null)
+	 *   colors 는 꼭짓점마다 sRGB [r, g, b] 를 잇댄 것이나 모든 점에 같은 [r, g, b] 하나, uvs 는 꼭짓점마다 둘, depthOffsets 는 꼭짓점마다 카메라에서 먼 쪽으로 밀 월드 길이 하나다. (모자라면 그 칸을 담지 않는다)
 	 * @example <caption>받은 몸으로 같은 굵기의 껍데기 짓기</caption>
 	 * import { MeshBuilder, createFacetedChunkGeometry, Matrix4 } from "./vanilla.js";
 	 * const builder = new MeshBuilder();
@@ -1531,8 +1548,21 @@ export class MeshBuilder {
 	 * }
 	 * builder.addTriangles(new Float32Array(body.positions), new Float32Array(body.normals), body.indices, Matrix4.createIdentity(), [0.6, 0.55, 0.5], 0, false, null, null);
 	 * builder.addTriangleShell(body.positions, body.normals, body.indices, Matrix4.createIdentity(), 0.03, null, null, widthScales);
+	 * @example <caption>몸의 색과 UV 를 베끼고 아래쪽 점만 깊이로 민 껍데기 짓기</caption>
+	 * import { MeshBuilder, createFacetedChunkGeometry, Matrix4 } from "./vanilla.js";
+	 * const builder = new MeshBuilder();
+	 * const body = createFacetedChunkGeometry(0.5, [1, 0.9, 1.1], [1, 0.8, 1]);
+	 * const depthOffsets = [];
+	 * for (let pointIndex = 1; pointIndex < body.positions.length; pointIndex += 3) {
+	 * 	depthOffsets.push(body.positions[pointIndex] < 0 ? 0.05 : 0);
+	 * }
+	 * builder.addTriangles(new Float32Array(body.positions), new Float32Array(body.normals), body.indices, Matrix4.createIdentity(), [0.6, 0.55, 0.5], 0, false, null, null);
+	 * builder.addTriangleShell(body.positions, body.normals, body.indices, Matrix4.createIdentity(), 0.03, null, null, null, { colors: [0.6, 0.55, 0.5], depthOffsets: depthOffsets });
+	 * if (builder.readArrays().outlineDepthData.length !== body.positions.length / 3) {
+	 * 	throw new Error("outline depth data is missing");
+	 * }
 	 */
-	addTriangleShell(positions, normals, indices, matrix, outlineWidth, joints, weights, widthScales = null) {
+	addTriangleShell(positions, normals, indices, matrix, outlineWidth, joints, weights, widthScales = null, vertexData = null) {
 		const elements = matrix.getElements();
 		const normalMatrix = this.readNormalMatrix(elements);
 		const worldPositions = [];
@@ -1567,7 +1597,52 @@ export class MeshBuilder {
 			this.#outlineBasePositions.push(worldPositions[pointIndex], worldPositions[pointIndex + 1], worldPositions[pointIndex + 2]);
 		}
 		this.pushShellTriangles(this.#outlineIndices, indices, null, startIndex, worldPositions, offsets);
-		this.pushSkinValues(this.#outlineSkinValues, joints, weights, positions.length / 3);
+		this.pushSkinValues(this.#outlineSkinValues, joints, weights, positions.length / 3, startIndex);
+		const vertexCount = positions.length / 3;
+		const readValues = (values, size) => {
+			return vertexData !== null && values !== undefined && values !== null && values.length >= vertexCount * size ? values : null;
+		};
+		const colors = vertexData !== null && vertexData.colors !== undefined && vertexData.colors !== null && vertexData.colors.length === 3 ? vertexData.colors : readValues(vertexData !== null ? vertexData.colors : null, 3);
+		this.pushOutlineVertexValues(colors, readValues(vertexData !== null ? vertexData.uvs : null, 2), readValues(vertexData !== null ? vertexData.depthOffsets : null, 1), vertexCount);
+	}
+
+	//==============================================================================
+	// 방금 담은 바깥선 껍데기 점들의 꼭짓점 색, 텍스처 좌표, 깊이 밀기 담기. (껍데기 자리를 담은 뒤 부른다)
+	// - 색은 모든 껍데기 점에 담는다. (colors 가 null 이면 흰색, 셋이면 모든 점에 같은 색, 아니면 점마다 셋)
+	// - 텍스처 좌표와 깊이 밀기는 준 껍데기가 있을 때만 담는다. (값이 null 이고 칸이 비면 아무것도 하지 않는다, 앞 점의 빈자리는 0)
+	//==============================================================================
+	/**
+	 * @param { ArrayLike<number> | null } colors - sRGB 색. (null, [r, g, b] 하나, 점마다 셋)
+	 * @param { ArrayLike<number> | null } uvs - 점마다 텍스처 좌표 둘. (없으면 null)
+	 * @param { ArrayLike<number> | null } depthOffsets - 점마다 깊이 밀기 하나. (없으면 null)
+	 * @param { number } vertexCount - 방금 담은 껍데기 점 수.
+	 * @private
+	 */
+	pushOutlineVertexValues(colors, uvs, depthOffsets, vertexCount) {
+		const isSingleColor = colors !== null && colors.length === 3;
+		for (let vertexIndex = 0; vertexIndex < vertexCount; ++vertexIndex) {
+			const offset = isSingleColor ? 0 : vertexIndex * 3;
+			if (colors !== null && offset + 2 < colors.length) {
+				this.#outlineColorValues.push(colors[offset], colors[offset + 1], colors[offset + 2]);
+			}
+			else {
+				this.#outlineColorValues.push(1, 1, 1);
+			}
+		}
+		const startVertex = this.#outlinePositions.length / 3 - vertexCount;
+		const pushLazyValues = (target, values, size) => {
+			if (values === null && target.length === 0) {
+				return;
+			}
+			while (target.length < startVertex * size) {
+				target.push(0);
+			}
+			for (let valueIndex = 0; valueIndex < vertexCount * size; ++valueIndex) {
+				target.push(values !== null && valueIndex < values.length ? values[valueIndex] : 0);
+			}
+		};
+		pushLazyValues(this.#outlineUvValues, uvs, 2);
+		pushLazyValues(this.#outlineDepthValues, depthOffsets, 1);
 	}
 
 	//==============================================================================
@@ -1633,17 +1708,21 @@ export class MeshBuilder {
 	}
 
 	//==============================================================================
-	// 뼈대 번호와 무게 담기. (뼈대가 없으면 담지 않음)
+	// 뼈대 번호와 무게 담기. (뼈대가 없으면 담지 않음, 뼈대 없이 담은 앞 꼭짓점의 빈자리는 0)
 	//==============================================================================
 	/**
 	 * @param { Array<number> } target - 담을 곳. (몸이나 바깥선의 뼈대 값)
 	 * @param { ArrayLike<number> | null } joints - 꼭짓점마다 뼈대 번호 넷. (없으면 담지 않음)
 	 * @param { ArrayLike<number> | null } weights - 꼭짓점마다 무게 넷. (없으면 담지 않음)
 	 * @param { number } vertexCount - 담을 꼭짓점 수.
+	 * @param { number } [startIndex] - 담을 첫 꼭짓점의 번호. (기본 0, 앞의 빈자리를 채울 만큼)
 	 */
-	pushSkinValues(target, joints, weights, vertexCount) {
+	pushSkinValues(target, joints, weights, vertexCount, startIndex = 0) {
 		if (joints === null || weights === null) {
 			return;
+		}
+		while (target.length < startIndex * SKIN_FLOAT_COUNT) {
+			target.push(0);
 		}
 		for (let vertexIndex = 0; vertexIndex < vertexCount; ++vertexIndex) {
 			const offset = vertexIndex * 4;
@@ -1655,7 +1734,8 @@ export class MeshBuilder {
 	// 다 지은 배열. ({ vertexData, indexData, outlineVertexData, outlineIndexData, outlineBaseData })
 	//==============================================================================
 	/**
-	 * @returns { object } { vertexData, indexData, outlineVertexData, outlineIndexData, outlineBaseData, skinData, outlineSkinData, skeleton, uvData, uv1Data, materialRanges, morphTargets, morphWeights, morphVertexRange, outlineMorphTargets, outlineMorphVertexRange }
+	 * @returns { object } { vertexData, indexData, outlineVertexData, outlineIndexData, outlineBaseData, outlineColorData, outlineDepthData, outlineUvData, skinData, outlineSkinData, skeleton, uvData, uv1Data, materialRanges, morphTargets, morphWeights, morphVertexRange, outlineMorphTargets, outlineMorphVertexRange }
+	 *   outlineColorData 는 껍데기 점마다 sRGB 색 셋, outlineUvData 는 점마다 텍스처 좌표 둘(UV 가 있는 껍데기가 없으면 빈 배열), outlineDepthData 는 점마다 깊이 밀기 하나(준 껍데기가 없으면 빈 배열)다.
 	 *   morphTargets 는 [{ name, positionDeltas, normalDeltas }] (델타는 morphVertexRange [첫 꼭짓점, 수] 의 꼭짓점마다 x, y, z, 노멀 델타가 없으면 null), morphWeights 는 타깃마다의 기본 가중치다.
 	 *   outlineMorphTargets 는 같은 차례의 껍데기 타깃(위치 델타만, outlineMorphVertexRange)이다. 모프 타깃을 담지 않았으면 빈 배열과 [0, 0] 이다.
 	 * @example <caption>지은 배열을 툰 렌더러에 올리기</caption>
@@ -1672,6 +1752,15 @@ export class MeshBuilder {
 		uvData.set(this.#uvValues.slice(0, uvData.length));
 		const uv1Data = new System.Float32Array(this.#uv1Values.length > 0 ? vertexCount * 2 : 0);
 		uv1Data.set(this.#uv1Values.slice(0, uv1Data.length));
+		const outlineVertexCount = this.#outlinePositions.length / 3;
+		const outlineUvData = new System.Float32Array(this.#outlineUvValues.length > 0 ? outlineVertexCount * 2 : 0);
+		outlineUvData.set(this.#outlineUvValues.slice(0, outlineUvData.length));
+		const outlineDepthData = new System.Float32Array(this.#outlineDepthValues.length > 0 ? outlineVertexCount : 0);
+		outlineDepthData.set(this.#outlineDepthValues.slice(0, outlineDepthData.length));
+		const skinData = new System.Float32Array(this.#skinValues.length > 0 ? vertexCount * SKIN_FLOAT_COUNT : 0);
+		skinData.set(this.#skinValues);
+		const outlineSkinData = new System.Float32Array(this.#outlineSkinValues.length > 0 ? outlineVertexCount * SKIN_FLOAT_COUNT : 0);
+		outlineSkinData.set(this.#outlineSkinValues);
 		const morphArrays = this.readMorphArrays();
 		return {
 			vertexData: new System.Float32Array(this.#vertices),
@@ -1679,8 +1768,11 @@ export class MeshBuilder {
 			outlineVertexData: new System.Float32Array(this.#outlinePositions),
 			outlineIndexData: new System.Uint32Array(this.#outlineIndices),
 			outlineBaseData: new System.Float32Array(this.#outlineBasePositions),
-			skinData: new System.Float32Array(this.#skinValues),
-			outlineSkinData: new System.Float32Array(this.#outlineSkinValues),
+			outlineColorData: new System.Float32Array(this.#outlineColorValues),
+			outlineDepthData: outlineDepthData,
+			outlineUvData: outlineUvData,
+			skinData: skinData,
+			outlineSkinData: outlineSkinData,
 			skeleton: null,
 			uvData: uvData,
 			uv1Data: uv1Data,
@@ -1953,6 +2045,7 @@ export class MeshBuilder {
 	// 지어 둔 배열 여럿을 옮겨 한 배열로 잇기. (움직이지 않는 조각을 한 메시로, 돌리거나 키우지 않음)
 	// - 조각마다 { arrays: readArrays 나 readGlbArrays 의 결과, offset: [x, y, z] (없으면 옮기지 않음) }.
 	//   자리에 옮김을 더하고 번호에 앞 조각의 꼭짓점 수를 더한다. 바깥선 껍데기와 안쪽 범위(innerOutlineRanges, innerBodyRanges)도 같이 옮겨 잇는다.
+	//   껍데기의 꼭짓점 색, 텍스처 좌표, 깊이 밀기(outlineColorData, outlineUvData, outlineDepthData)도 잇는다. (없는 조각의 점은 색이 흰색, 텍스처 좌표와 깊이 밀기는 0)
 	// - 뼈대는 잇지 않는다. 뼈대가 있는 조각도 쉬는 자세 그대로 움직이지 않는 몸이 된다. 모프 타깃도 잇지 않는다. (쉬는 모양 그대로)
 	//==============================================================================
 	/**
@@ -1997,6 +2090,14 @@ export class MeshBuilder {
 			return piece.arrays.uv1Data !== undefined && piece.arrays.uv1Data !== null && piece.arrays.uv1Data.length > 0;
 		});
 		const uv1Data = new System.Float32Array(hasUv1 ? vertexFloatCount / VERTEX_FLOAT_COUNT * 2 : 0);
+		const isOutlineDataGiven = (data, arrays, size) => {
+			return data !== undefined && data !== null && data.length >= arrays.outlineVertexData.length / 3 * size && data.length > 0;
+		};
+		const outlineColorData = new System.Float32Array(outlineFloatCount).fill(1);
+		const hasOutlineUv = pieces.some((piece) => isOutlineDataGiven(piece.arrays.outlineUvData, piece.arrays, 2));
+		const outlineUvData = new System.Float32Array(hasOutlineUv ? outlineFloatCount / 3 * 2 : 0);
+		const hasOutlineDepth = pieces.some((piece) => isOutlineDataGiven(piece.arrays.outlineDepthData, piece.arrays, 1));
+		const outlineDepthData = new System.Float32Array(hasOutlineDepth ? outlineFloatCount / 3 : 0);
 		let vertexOffset = 0;
 		let indexOffset = 0;
 		let outlineOffset = 0;
@@ -2022,7 +2123,11 @@ export class MeshBuilder {
 			}
 			const pieceMaterialRanges = arrays.materialRanges !== undefined ? arrays.materialRanges : [];
 			for (const range of pieceMaterialRanges) {
-				materialRanges.push(System.Object.assign({}, range, { indexStart: range.indexStart + indexOffset }));
+				const combinedRange = System.Object.assign({}, range, { indexStart: range.indexStart + indexOffset });
+				if (range.drawOptions !== undefined) {
+					combinedRange.drawOptions = System.Object.assign({}, range.drawOptions, { indexStart: combinedRange.indexStart });
+				}
+				materialRanges.push(combinedRange);
 			}
 			const startOutlineVertex = outlineOffset / 3;
 			const pieceOutlineBaseData = arrays.outlineBaseData !== undefined && arrays.outlineBaseData.length === arrays.outlineVertexData.length ? arrays.outlineBaseData : arrays.outlineVertexData;
@@ -2036,6 +2141,16 @@ export class MeshBuilder {
 			}
 			for (let index = 0; index < arrays.outlineIndexData.length; ++index) {
 				outlineIndexData[outlineIndexOffset + index] = arrays.outlineIndexData[index] + startOutlineVertex;
+			}
+			const pieceOutlineVertexCount = arrays.outlineVertexData.length / 3;
+			if (isOutlineDataGiven(arrays.outlineColorData, arrays, 3)) {
+				outlineColorData.set(arrays.outlineColorData.subarray(0, pieceOutlineVertexCount * 3), startOutlineVertex * 3);
+			}
+			if (hasOutlineUv && isOutlineDataGiven(arrays.outlineUvData, arrays, 2)) {
+				outlineUvData.set(arrays.outlineUvData.subarray(0, pieceOutlineVertexCount * 2), startOutlineVertex * 2);
+			}
+			if (hasOutlineDepth && isOutlineDataGiven(arrays.outlineDepthData, arrays, 1)) {
+				outlineDepthData.set(arrays.outlineDepthData.subarray(0, pieceOutlineVertexCount), startOutlineVertex);
 			}
 			const pieceInnerOutlineRanges = arrays.innerOutlineRanges !== undefined ? arrays.innerOutlineRanges : [];
 			for (const range of pieceInnerOutlineRanges) {
@@ -2056,6 +2171,9 @@ export class MeshBuilder {
 			outlineVertexData: outlineVertexData,
 			outlineIndexData: outlineIndexData,
 			outlineBaseData: outlineBaseData,
+			outlineColorData: outlineColorData,
+			outlineDepthData: outlineDepthData,
+			outlineUvData: outlineUvData,
 			skinData: new System.Float32Array(0),
 			outlineSkinData: new System.Float32Array(0),
 			skeleton: null,

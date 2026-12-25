@@ -3,7 +3,7 @@
 이 소프트웨어에 들어가는 제3자 코드와 자료의 라이선스 고지를 모은 파일입니다.
 This file collects the license notices for the third-party code and materials built into this software.
 
-- The engine has no runtime package dependencies. The bundles (`build/vanilla.js`, `build/vanilla.min.js`) and the web tools (`tools/uieditor`, `particleeditor`, `timelineeditor`, `visualeditor`) contain only the engine source, which includes the code and tables from other projects listed below.
+- The engine has no runtime package dependencies. The bundles (`build/vanilla.js`, `build/vanilla.min.js`) and the web tools (`tools/uieditor`, `particleeditor`, `timelineeditor`, `visualeditor`, `sceneviewer`) contain only the engine source, which includes the code and tables from other projects listed below.
 - Files that are not in the bundles: the drafts in `src/experimental` (imported directly, see README), the examples and their assets, and the build tools (`tools/*.cjs`, which you install from npm yourself).
 - The default font DOSGothic is not bundled. The engine loads it at run time from https://cdn.jsdelivr.net/gh/projectnoonnu/noonfonts_eight@1.0/DOSGothic.woff (`src/core/engine.js`), and the examples keep the same file as `examples/assets/DOSGothic.woff`. Its notice is in DOSGothic below.
 - The example assets and where they come from are listed in Example Assets at the end.
@@ -18,7 +18,7 @@ This file collects the license notices for the third-party code and materials bu
 | gl-matrix | `src/base/matrix4.js` | yes | UI editor, visual editor |
 | Separable SSS | `src/graphics3d/subsurfacescatteringeffect.js` | yes | UI editor |
 | libtiled | `src/experimental/tilemap/tilemap.js` (draft) | no | no |
-| Box2D | `src/experimental/physics2d/`, `src/experimental/spatial/dynamictree.js` (drafts) | no | no |
+| Box2D | `src/experimental/physics2d/`, `src/experimental/physics3d/`, `src/experimental/spatial/dynamictree.js`, `src/experimental/spatial/dynamictree3d.js` (drafts) | no | no |
 | Public domain and CC0 code (MurmurHash3 fmix32, ACES curve fit) | `src/effect/screeneffect.js`, `src/effect/shadersprite.js`, `src/graphics3d/toon/toonvfx.js`, `src/graphics3d/postprocessstack.js` | yes | wherever these files are bundled (no notice required) |
 
 ### Chromium and Blink
@@ -259,6 +259,7 @@ ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ### Box2D (draft, not in the bundles)
 
 - `src/experimental/physics2d/` and `src/experimental/spatial/dynamictree.js`: the 2D physics and the dynamic AABB tree follow Box2D (soft step solver, tree insertion and rotation).
+- `src/experimental/physics3d/` and `src/experimental/spatial/dynamictree3d.js`: the 3D physics uses the same step order, soft constraints and tree as the 2D ones above. Its shapes, collision and joints are written for this engine.
 
 ````text
 MIT License

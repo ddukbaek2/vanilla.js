@@ -12,7 +12,9 @@ import { TransformNode } from "./node/transformnode.js";
 import { TransformMatrix } from "../base/transformmatrix.js";
 import { ShaderProgram, reportShaderBuildFailure } from "./graphic/shaderprogram.js";
 import { ImageTextureCache } from "./graphic/imagetexturecache.js";
+import { RenderTargetImage } from "./graphic/rendertargetimage.js";
 import { DecodedImageStore } from "./graphic/decodedimagestore.js";
+import { DynamicAtlas, readAtlasMinimumScale, readAtlasPadding } from "./graphic/dynamicatlas.js";
 import { TextStringTextureCache } from "./graphic/textstringtexturecache.js";
 import { WebGLStateCache } from "./graphic/webglstatecache.js";
 import { GpuMemoryTracker } from "./graphic/gpumemorytracker.js";
@@ -20,6 +22,7 @@ import { FrameProfiler } from "./graphic/frameprofiler.js";
 import { BackdropBlurRenderer, BACKDROP_BLUR_IDENTITY_SIGMA } from "./graphic/backdropblurrenderer.js";
 import { ColorSpace, readColorSpace } from "./graphic/colorspace.js";
 import { ScreenFramebuffer } from "./graphic/screenframebuffer.js";
+import { PolylineStroke } from "./graphic/polylinestroke.js";
 import { ScreenMsaaPath, ScreenMsaaResolvePath, QualityItem } from "./qualitysettings.js";
 import * as Math from "../base/math.js";
 
@@ -27,18 +30,25 @@ import * as Math from "../base/math.js";
 //==============================================================================
 // 전역 상수 목록.
 //==============================================================================
-// 거리장 글자를 뜻하는 틴트 알파. (셰이더는 -1.5 보다 작은지로 가른다. -1 은 묶음 셰이더의 정점 색 쿼드)
+const DYNAMIC_ATLAS_SWEEP_FRAME_COUNT = 600; // 실행 중 아틀라스가 사라진 그림의 자리를 놓는 프레임 간격.
+
+// 거리장 글자를 뜻하는 틴트 알파. (셰이더는 -1.5 보다 작은지로 가른다. -1 은 묶음 셰이더의 정점 색 쿼드. 가장자리를 더 부드럽게 하는 폭은 여기서 뺀다)
 const DISTANCE_FIELD_TINT_ALPHA = -2;
 
 // 거리장 글자의 덮인 정도 함수. (기본, 묶음, 셰이더 섞기 프래그먼트 셰이더가 같이 쓴다, 러스트 판과 같은 글)
-// - distanceValue 는 거리장 텍셀 값(윤곽이 0.5), distanceRange 는 0 에서 1 까지의 거리를 텍스처 좌표로 적은 것이다.
-// - 화면 화소 하나가 거리장에서 얼마인지를 텍스처 좌표의 미분으로 셈해(넓이의 제곱근이라 회전해도 같다), 윤곽 둘레 화소 하나 폭으로 가장자리를 세운다.
-const DISTANCE_FIELD_FUNCTION_SOURCE = `float calculateDistanceFieldCoverage(float distanceValue, vec2 distanceRange, vec2 horizontalDelta, vec2 verticalDelta) {
-	vec2 horizontalStep = horizontalDelta / distanceRange;
-	vec2 verticalStep = verticalDelta / distanceRange;
-	float pixelStep = sqrt(abs(horizontalStep.x * verticalStep.y - horizontalStep.y * verticalStep.x));
-	float screenRange = 1.0 / clamp(pixelStep, 0.0001, 1.0);
-	return clamp((distanceValue - 0.5) * screenRange + 0.5, 0.0, 1.0);
+// - distanceValue 는 거리장 텍셀 값(윤곽이 0.5), distanceParameter 는 틴트 자리에 실은 네 값이다. (writeDistanceFieldTextQuads)
+//   빨강과 초록은 0 에서 1 까지의 거리를 텍스처 좌표로 적은 것, 파랑은 가장자리를 바깥으로 옮기는 거리, 알파는 -2 에서 부드러운 폭을 뺀 것. (둘 다 거리장 값)
+// - 화면 화소 하나가 거리장에서 얼마인지를 텍스처 좌표의 미분으로 셈해(넓이의 제곱근이라 회전해도 같다), 옮긴 윤곽 둘레 화소 하나와 부드러운 폭으로 가장자리를 세운다.
+// - 가장자리 폭의 바깥 끝이 거리장이 담는 거리를 넘으면 칸이 네모로 드러난다. 그래서 옮기는 거리를 먼저 그 안으로 자르고, 부드러운 폭은 남은 거리까지만 쓴다.
+const DISTANCE_FIELD_FUNCTION_SOURCE = `float calculateDistanceFieldCoverage(float distanceValue, vec4 distanceParameter, vec2 horizontalDelta, vec2 verticalDelta) {
+	vec2 horizontalStep = horizontalDelta / distanceParameter.rg;
+	vec2 verticalStep = verticalDelta / distanceParameter.rg;
+	float pixelStep = clamp(sqrt(abs(horizontalStep.x * verticalStep.y - horizontalStep.y * verticalStep.x)), 0.0001, 1.0);
+	float offsetLimit = 0.5 - pixelStep * 0.5;
+	float edgeOffset = clamp(distanceParameter.b, -offsetLimit, offsetLimit);
+	float softness = max(-2.0 - distanceParameter.a, 0.0);
+	float screenRange = 1.0 / min(pixelStep + softness, 1.0 - abs(edgeOffset) * 2.0);
+	return clamp((distanceValue - 0.5 + edgeOffset) * screenRange + 0.5, 0.0, 1.0);
 }
 `;
 
@@ -60,7 +70,7 @@ void main() {
 // - 단색 도형은 1x1 흰색 텍스처를 바인드해 같은 경로로 처리한다.
 // - tintColor 는 이미지 실루엣(알파) 안쪽에만 색을 덮는 틴트. (alpha 0 이면 비활성)
 // - textureLodBias 는 밉맵 단계를 고를 때 더하는 값. (setImageMipmapBias, 음수면 더 큰 단계를 골라 또렷해진다)
-// - tintColor 의 알파가 -2 면 거리장 글자다. (DISTANCE_FIELD_FUNCTION_SOURCE, 빨강과 초록 칸은 거리장이 담는 거리, 틴트는 mainColor 에 미리 곱해 둔다)
+// - tintColor 의 알파가 -2 이하면 거리장 글자다. (네 칸의 뜻은 DISTANCE_FIELD_FUNCTION_SOURCE, 틴트는 mainColor 에 미리 곱해 둔다)
 const FRAGMENTSHADER_SOURCE = `#version 300 es
 precision highp float;
 in vec2 fragmentTextureCoordinate;
@@ -77,7 +87,7 @@ void main() {
 	vec2 verticalDelta = dFdy(fragmentTextureCoordinate);
 	vec3 tintedColor = mix(textureColor.rgb, tintColor.rgb * textureColor.a, tintColor.a);
 	if (tintColor.a < -1.5) {
-		textureColor = vec4(calculateDistanceFieldCoverage(textureColor.a, tintColor.rg, horizontalDelta, verticalDelta));
+		textureColor = vec4(calculateDistanceFieldCoverage(textureColor.a, tintColor, horizontalDelta, verticalDelta));
 		tintedColor = textureColor.rgb;
 	}
 	float finalAlpha = textureColor.a * mainColor.a * globalAlpha;
@@ -374,7 +384,7 @@ void main() {
 // - 텍스처는 칸 수만큼의 샘플러 배열에 묶고 칸 번호로 고른다. (GLSL ES 3.00 은 샘플러 배열을 상수로만 짚을 수 있어 칸마다 갈래를 둔다, PixiJS 와 같은 꼴)
 // - 자르기는 화소 가운데(gl_FragCoord)를 디바이스 픽셀로 옮겨 사각형 [왼쪽, 오른쪽) x [위, 아래) 밖이면 버린다. (스텐실에 사각형을 그려 자른 것과 화소까지 같다)
 // - 틴트 알파가 -1 인 정점은 정점 색 쿼드(drawColoredQuads)다. 정점 색은 곱하지 않은 색 그대로, 틴트 빨강 칸에 전역 알파를 싣고 파티클 셰이더와 같은 식으로 셈한다.
-// - 틴트 알파가 -2 인 정점은 거리장 글자다. 틴트 빨강과 초록 칸에 거리장이 담는 거리를 싣는다. (DISTANCE_FIELD_FUNCTION_SOURCE)
+// - 틴트 알파가 -2 이하인 정점은 거리장 글자다. 틴트 네 칸에 거리장이 담는 거리와 굵기, 부드러움을 싣는다. (DISTANCE_FIELD_FUNCTION_SOURCE)
 //==============================================================================
 function createBatchFragmentShaderSource(textureSlotCount) {
 	let textureSampleSource = "";
@@ -410,7 +420,7 @@ void main() {
 	}
 	vec4 textureColor = vec4(0.0);
 ${textureSampleSource}	if (fragmentTintColor.a < -1.5) {
-		outputColor = fragmentColor * calculateDistanceFieldCoverage(textureColor.a, fragmentTintColor.rg, horizontalDelta, verticalDelta);
+		outputColor = fragmentColor * calculateDistanceFieldCoverage(textureColor.a, fragmentTintColor, horizontalDelta, verticalDelta);
 		return;
 	}
 	if (fragmentParticleAlpha >= 0.0) {
@@ -594,7 +604,7 @@ void main() {
 	vec2 verticalDelta = dFdy(fragmentTextureCoordinate);
 	vec3 tintedColor = mix(textureColor.rgb, tintColor.rgb * textureColor.a, tintColor.a);
 	if (tintColor.a < -1.5) {
-		textureColor = vec4(calculateDistanceFieldCoverage(textureColor.a, tintColor.rg, horizontalDelta, verticalDelta));
+		textureColor = vec4(calculateDistanceFieldCoverage(textureColor.a, tintColor, horizontalDelta, verticalDelta));
 		tintedColor = textureColor.rgb;
 	}
 	float finalAlpha = textureColor.a * mainColor.a * globalAlpha;
@@ -648,6 +658,7 @@ const MULTIPLY_SHADER_BLEND_MODE_INDEX = 14;
 
 // 덧그림 칸을 비우는 색. (투명한 검정)
 const TRANSPARENT_CLEAR_VALUE_LIST = new Float32Array([0, 0, 0, 0]);
+const ZERO_STENCIL_VALUE_LIST = new System.Int32Array([0]); // 스텐실을 비울 값.
 
 // 셰이더 섞기로 파티클을 그릴 때 한 번에 그리는 쿼드 수 상한. (서로 겹치지 않는 쿼드끼리 한 번 떠 와 함께 그린다, 겹침을 따질 때 견주는 수)
 const SHADER_BLEND_PARTICLE_GROUP_CAPACITY = 32;
@@ -668,11 +679,17 @@ const BATCH_RETAINED_RANGE_LIMIT = 4; // 남긴 묶음 하나를 고쳐 올리�
 // 스크래치 버텍스 버퍼 용량. (버텍스 수)
 const VERTEX_CAPACITY = 4096;
 
-// 라운드 사각형 / 원의 코너 아크 분할 수.
+// 라운드 사각형의 코너 아크 분할 수. (화면에서 반지름이 작은 모서리, 큰 모서리는 readCornerSegmentCount 가 늘린다)
 const CORNER_SEGMENT_COUNT = 8;
+const CORNER_MAXIMUM_SEGMENT_COUNT = 64; // 코너 아크 분할 수 한도.
+const CORNER_SEGMENT_TOLERANCE = 0.15; // 코너 아크의 현과 호 사이에 받아들이는 가장 먼 거리. (화면 픽셀, 이보다 벌어지면 더 나눈다)
+
+// 폴리라인에서 이 거리(제곱)보다 가까운 이웃 점은 한 점으로 본다. (라운드 사각형의 이웃 모서리가 맞닿을 때의 셈 오차)
+const POLYLINE_MINIMUM_SQUARED_DISTANCE = 1e-12;
 
 // 라운드 사각형 경로의 점 수. (코너 4개, 코너마다 분할 수 + 1)
 const ROUND_RECT_POSITION_COUNT = 4 * (CORNER_SEGMENT_COUNT + 1);
+const ROUND_RECT_MAXIMUM_POSITION_COUNT = 4 * (CORNER_MAXIMUM_SEGMENT_COUNT + 1);
 
 // 라운드 사각형 경로의 점마다 단위 원의 cos / sin. (우상 → 우하 → 좌하 → 좌상 코너, 각도가 늘 같으므로 처음에 한 번만 구한다)
 const ROUND_RECT_COSINE_TABLE = new System.Float64Array(ROUND_RECT_POSITION_COUNT);
@@ -688,8 +705,89 @@ for (let cornerIndex = 0; cornerIndex < 4; ++cornerIndex) {
 	}
 }
 
+//==============================================================================
+// 라운드 사각형 코너 아크의 분할 수. (현과 호 사이가 CORNER_SEGMENT_TOLERANCE 픽셀을 넘지 않게, 8 ~ 64)
+// - 화면에서 반지름이 31 픽셀쯤까지는 8 이라 작은 모서리는 늘 같은 점이다.
+//==============================================================================
+/**
+ * @param { number } deviceRadius 화면에서의 모서리 반지름. (픽셀)
+ * @returns { number } 분할 수.
+ */
+function readCornerSegmentCount(deviceRadius) {
+	if (!(deviceRadius > CORNER_SEGMENT_TOLERANCE)) {
+		return CORNER_SEGMENT_COUNT;
+	}
+	const halfStepRadian = Math.acos(1 - CORNER_SEGMENT_TOLERANCE / deviceRadius);
+	const segmentCount = Math.ceil((Math.PI / 4) / halfStepRadian);
+	return Math.min(Math.max(segmentCount, CORNER_SEGMENT_COUNT), CORNER_MAXIMUM_SEGMENT_COUNT);
+}
+
+// drawPolyline 이 선마다 고쳐 쓰는 정점 짓기.
+const POLYLINE_STROKE = new PolylineStroke();
+
+//==============================================================================
+// 폴리라인의 두 점이 한 점으로 볼 만큼 가까운지.
+//==============================================================================
+/**
+ * @param { Vector2 } firstPosition 점.
+ * @param { Vector2 } secondPosition 견줄 점.
+ * @returns { boolean } 가까우면 참.
+ */
+function isNearPosition(firstPosition, secondPosition) {
+	const deltaX = secondPosition.x - firstPosition.x;
+	const deltaY = secondPosition.y - firstPosition.y;
+	return deltaX * deltaX + deltaY * deltaY <= POLYLINE_MINIMUM_SQUARED_DISTANCE;
+}
+
+//==============================================================================
+// 폴리라인에서 겹친 이웃 점을 하나로 줄인 목록. (겹친 점이 없으면 받은 목록 그대로)
+//==============================================================================
+/**
+ * @param { Vector2[] } positions 선이 지날 점 목록.
+ * @param { boolean } isClosed 참이면 마지막 점과 첫 점이 겹칠 때 마지막 점도 뺀다.
+ * @returns { Vector2[] } 이웃한 점이 모두 떨어진 목록.
+ */
+function compactPolylinePositions(positions, isClosed) {
+	const positionCount = positions.length;
+	let isNearFound = isClosed && isNearPosition(positions[positionCount - 1], positions[0]);
+	for (let positionIndex = 1; positionIndex < positionCount && !isNearFound; ++positionIndex) {
+		isNearFound = isNearPosition(positions[positionIndex - 1], positions[positionIndex]);
+	}
+	if (!isNearFound) {
+		return positions;
+	}
+	const points = [positions[0]];
+	for (let positionIndex = 1; positionIndex < positionCount; ++positionIndex) {
+		if (!isNearPosition(points[points.length - 1], positions[positionIndex])) {
+			points.push(positions[positionIndex]);
+		}
+	}
+	while (isClosed && points.length > 1 && isNearPosition(points[points.length - 1], points[0])) {
+		points.pop();
+	}
+	return points;
+}
+
+//==============================================================================
+// 나인 슬라이스 테두리의 그릴 두께. (그림의 두께에 배율을 곱한 값)
+// - 곱한 값을 32 비트 소수로 줄인다. 정수인 판 자리에 더하고 빼도 셈 오차가 없어, 이웃한 조각의 경계가 어떤 배율에서도 정확히 같은 수가 된다.
+// - 배율이 1 이면 받은 두께 그대로다.
+//==============================================================================
+/**
+ * @param { number } thickness 그림에서의 테두리 두께. (픽셀)
+ * @param { number } nineSliceScale 테두리 배율.
+ * @returns { number } 그릴 두께.
+ */
+function scaleNineSliceThickness(thickness, nineSliceScale) {
+	if (nineSliceScale === 1) {
+		return thickness;
+	}
+	return System.Math.fround(thickness * nineSliceScale);
+}
+
 // 라운드 사각형 경로 좌표를 적어 두고 고쳐 쓰는 칸. (x, y 차례)
-const ROUND_RECT_POSITION_DATA = new System.Float64Array(ROUND_RECT_POSITION_COUNT * 2);
+const ROUND_RECT_POSITION_DATA = new System.Float64Array(ROUND_RECT_MAXIMUM_POSITION_COUNT * 2);
+let roundRectPositionCount = 0; // ROUND_RECT_POSITION_DATA 에 마지막으로 적은 점 수.
 // 둥근 흐림 판 가리기의 덮임이 0 이 되는 화소 거리. (덮임 1 - smoothstep(-0.75, 0.75, 거리), 이 거리 이상인 화소는 깔지 않는다)
 const BACKDROP_BLUR_COVERAGE_EDGE_DISTANCE = 0.75;
 // 둥근 흐림 판을 떠 온 바탕과 섞어 까는 섞기 모드와 그 번호. (BackdropBlurRenderer.blendRoundRect, 바탕 쪽 계수가 0 이나 원본 알파인 다섯, 그림이 덮은 자리만 바꾼다)
@@ -698,7 +796,7 @@ const BACKDROP_BLUR_COVERAGE_BLEND_MODE_INDEX_TABLE = new System.Map([["source-i
 const ROUND_RECT_SPAN_INTERVAL_LIST = new System.Float64Array(2);
 
 // 선형 그러데이션 판의 점 수 한도. (둥근 사각형의 점에 색 멈춤 선 둘로 자를 때 늘어나는 둘을 더한 것)
-const GRADIENT_POLYGON_CAPACITY = ROUND_RECT_POSITION_COUNT + 2;
+const GRADIENT_POLYGON_CAPACITY = ROUND_RECT_MAXIMUM_POSITION_COUNT + 2;
 // 선형 그러데이션 판과 자른 띠를 적어 두고 고쳐 쓰는 칸. (점마다 x, y, 그러데이션 자리)
 const GRADIENT_SOURCE_POLYGON_DATA = new System.Float64Array(GRADIENT_POLYGON_CAPACITY * 3);
 const GRADIENT_LOWER_POLYGON_DATA = new System.Float64Array(GRADIENT_POLYGON_CAPACITY * 3);
@@ -874,6 +972,8 @@ function createGeometryCache() {
 		blendMode: "",
 		textDirection: "",
 		textRenderMode: "",
+		textWeight: 0,
+		textSoftness: 0,
 		isTextBakeScaleMoving: false,
 		hasTint: false,
 		tintRed: 0,
@@ -890,6 +990,8 @@ function createGeometryCache() {
 		endTextBaseline: "",
 		endTextDirection: "",
 		endTextRenderMode: "",
+		endTextWeight: 0,
+		endTextSoftness: 0,
 	};
 }
 
@@ -921,13 +1023,17 @@ function acquireGeometryCommand(geometryCache, commandType) {
 			textDirection: "",
 			textAlign: "",
 			textBaseline: "",
+			textWeight: 0,
+			textSoftness: 0,
 			subAppendList: [],
 			subAppendCount: 0,
+			atlasEntry: null,
 		};
 		commandList.push(geometryCommand);
 	}
 	geometryCommand.type = commandType;
 	geometryCommand.entry = null;
+	geometryCommand.atlasEntry = null;
 	geometryCommand.subAppendCount = 0;
 	geometryCache.commandCount = commandIndex + 1;
 	return geometryCommand;
@@ -989,9 +1095,13 @@ export class GeometryKey extends Object {
 	// 값 하나 적기. (숫자, 문자열, 참거짓, 객체 참조, null)
 	//==============================================================================
 	/**
-	 * @param { * } value 그리기가 읽는 값. (객체는 참조로 견주므로, 안의 값이 바뀔 수 있는 Color 같은 것은 칸을 따로 적는다)
+	 * @param { * } value 그리기가 읽는 값. (객체는 참조로 견주므로, 안의 값이 바뀔 수 있는 Color 같은 것은 칸을 따로 적는다, 렌더 타깃 그림은 지금 텍스처도 함께 적는다)
 	 */
 	add(value) {
+		if (typeof value === "object" && value instanceof RenderTargetImage) {
+			// 같은 그림이라도 타깃을 다시 지으면 텍스처가 바뀐다.
+			this.add(value.getTexture());
+		}
 		const valueIndex = this.#valueCount;
 		const valueList = this.#valueList;
 		if (valueIndex >= valueList.length) {
@@ -1061,6 +1171,11 @@ export class Graphic extends Object {
 	/** @private @type { boolean } */ #isImageSmoothingEnabled;
 	/** @private @type { boolean } */ #isImageMipmapEnabled;
 	/** @private @type { number } */ #imageMipmapBias;
+	/** @private @type { boolean } */ #isDynamicAtlasEnabled;
+	/** @private @type { number } */ #dynamicAtlasPageSize;
+	/** @private @type { number } */ #dynamicAtlasMaximumImageSize;
+	/** @private @type { DynamicAtlas | null } */ #dynamicAtlas; // 실행 중 아틀라스. (켜고 처음 모을 때 짓는다)
+	/** @private @type { object | null } */ #dynamicAtlasDrawEntry; // 지금 그리는 그림의 아틀라스 자리. (기하 캐시가 다시 그릴 때 쓴 것으로 적으려고 함께 적는다)
 	/** @private @type { string } */ #imageSmoothingQuality;
 	/** @private @type { boolean } */ #isContextLost; // WebGL 컨텍스트를 잃은 동안 참. (webglcontextlost 로 세우고 되살려 다시 지은 뒤 내린다, 엔진이 이 동안 그리지 않는다)
 	/** @private @type { ((event: string) => void) | null } */ #contextEventCallback; // 잃음과 되살림을 알리는 함수. (엔진이 건다, "lost" 와 "restored")
@@ -1143,7 +1258,9 @@ export class Graphic extends Object {
 	/** @private @type { string } */ #textBaseline;
 	/** @private @type { string } */ #textDirection;
 	/** @private @type { string } */ #textRenderMode; // 글자를 그리는 방식. (TextRenderMode 의 bitmap 이나 distanceField)
-	/** @private @type { Color } */ #distanceFieldTintColor; // 거리장 글자를 그리는 동안 틴트 자리에 거는 값. (빨강과 초록은 거리장이 담는 거리, 알파는 DISTANCE_FIELD_TINT_ALPHA)
+	/** @private @type { number } */ #textWeight; // 거리장 글자의 획 굵기에 더하는 폭. (글자 크기에 대한 비율, 0 이면 글꼴 그대로)
+	/** @private @type { number } */ #textSoftness; // 거리장 글자의 가장자리 폭에 더하는 폭. (글자 크기에 대한 비율, 0 이면 화소 하나 폭)
+	/** @private @type { Color } */ #distanceFieldTintColor; // 거리장 글자를 그리는 동안 틴트 자리에 거는 값. (네 칸의 뜻은 DISTANCE_FIELD_FUNCTION_SOURCE)
 	/** @private @type { Color } */ #distanceFieldColor; // 거리장 글자의 색. (글자 색에 틴트를 미리 셈한 것)
 	/** @private @type { object[] } */ #clipStack;
 	/** @private @type { object[] } */ #clipEntryPool; // 클립 영역 칸. (클립 깊이마다 하나씩 만들어 두고 고쳐 쓴다)
@@ -1307,6 +1424,11 @@ export class Graphic extends Object {
 		this.#isImageSmoothingEnabled = true;
 		this.#isImageMipmapEnabled = false;
 		this.#imageMipmapBias = 0;
+		this.#isDynamicAtlasEnabled = false;
+		this.#dynamicAtlasPageSize = 2048;
+		this.#dynamicAtlasMaximumImageSize = 256;
+		this.#dynamicAtlas = null;
+		this.#dynamicAtlasDrawEntry = null;
 		this.#imageSmoothingQuality = "high";
 
 		// 셰이더 프로그램, 버텍스 어레이와 버퍼, 흰 텍스처. (컨텍스트를 되살릴 때 같은 길로 다시 짓는다)
@@ -1402,6 +1524,8 @@ export class Graphic extends Object {
 		this.#textAlign = "start";
 		this.#textDirection = "inherit";
 		this.#textRenderMode = TextRenderMode.bitmap;
+		this.#textWeight = 0;
+		this.#textSoftness = 0;
 		this.#distanceFieldTintColor = new Color(0, 0, 0, DISTANCE_FIELD_TINT_ALPHA);
 		this.#distanceFieldColor = new Color(1, 1, 1, 1);
 		this.#textBaseline = "alphabetic";
@@ -1571,6 +1695,7 @@ export class Graphic extends Object {
 		this.#shaderClipSlot = 0;
 		webGL2RenderingContext.clearStencil(0);
 		webGL2RenderingContext.clear(webGL2RenderingContext.STENCIL_BUFFER_BIT);
+		this.#webGLStateCache.takeStencilWritten();
 	}
 
 	//==============================================================================
@@ -1617,6 +1742,179 @@ export class Graphic extends Object {
 	 */
 	isImageMipmapEnabled() {
 		return this.#isImageMipmapEnabled;
+	}
+
+	//==============================================================================
+	// 실행 중 아틀라스 켜고 끄기. (기본 false, 코코스의 Dynamic Atlas, 유니티 UI Toolkit 의 동적 아틀라스와 같은 자리)
+	// - 켜면 따로따로 읽은 작은 그림들을 텍스처 몇 장에 모아, 그림이 바뀔 때마다 끊기던 그리기 묶음을 잇는다. 화면은 끈 것과 같다. (늘려 그릴 때 보간의 끝자리만 다를 수 있다)
+	// - 그림 그리기(drawImage 와 그 형제들, Sprite, UIImageView, 나인 슬라이스)가 처음 그릴 때 저절로 모은다. 파티클과 타일맵처럼 텍스처를 직접 받는 곳은 그대로다.
+	// - 모으지 않는 것: 스무딩을 끈 그리기, 이미지 밉맵을 켠 그리기, 캔버스, 렌더 타깃 그림, 압축 그림, 한도(setDynamicAtlasMaximumImageSize)보다 큰 그림,
+	//   그림 밖까지 나간 조각, 아주 작게 줄인 그리기, 바꿔 끼운 셰이더. 이것들은 지금처럼 제 텍스처로 그린다.
+	// - 자리가 모자라면 사라진 그림과 한동안 그리지 않은 그림을 놓고, 그래도 모자라면 새 장을 짓는다. (많아야 4 장, 그 뒤로는 모으지 않는다)
+	// - 끄면 모은 텍스처를 모두 지운다.
+	//==============================================================================
+	/**
+	 * @param { boolean } isDynamicAtlasEnabled 켤지. (true 일 때만 켠다)
+	 * @example <caption>작은 그림을 모아 그리고 그리기 호출 수 보기</caption>
+	 * import { Engine, EngineConfiguration, Scene, ImageAsset, Vector2 } from "./build/vanilla.js";
+	 *
+	 * class MainScene extends Scene {
+	 * 	async load(engine) {
+	 * 		await super.load(engine);
+	 * 		engine.getGraphic().setDynamicAtlasMaximumImageSize(1024);
+	 * 		engine.getGraphic().setDynamicAtlasEnabled(true);
+	 * 		this.imageAsset = new ImageAsset();
+	 * 		await this.imageAsset.load("examples/assets/spritesheet.png");
+	 * 	}
+	 *
+	 * 	draw(graphic) {
+	 * 		super.draw(graphic);
+	 * 		graphic.drawImage(this.imageAsset.getImage(), Vector2.create(170, 30), Vector2.create(300, 300));
+	 * 		console.log(graphic.getDynamicAtlasImageCount(), graphic.getLastFrameDrawCallCount());
+	 * 	}
+	 * }
+	 *
+	 * const engineConfiguration = new EngineConfiguration();
+	 * engineConfiguration.referenceResolutionSize = Vector2.create(640, 360);
+	 * const engine = new Engine(engineConfiguration);
+	 * engine.run(new MainScene());
+	 */
+	setDynamicAtlasEnabled(isDynamicAtlasEnabled) {
+		const isEnabled = isDynamicAtlasEnabled === true;
+		if (this.#isDynamicAtlasEnabled === isEnabled) {
+			return;
+		}
+		this.#isDynamicAtlasEnabled = isEnabled;
+		this.destroyDynamicAtlas();
+		this.#geometryCacheGeneration += 1;
+	}
+
+	//==============================================================================
+	// 실행 중 아틀라스를 켰는지.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 켰으면 참.
+	 */
+	isDynamicAtlasEnabled() {
+		return this.#isDynamicAtlasEnabled;
+	}
+
+	//==============================================================================
+	// 실행 중 아틀라스 한 장의 크기 설정. (기본 2048, RGBA8 한 장이 16 MiB)
+	// - 64 보다 작으면 64 로, 기기 한도보다 크면 한도로 자른다. 이미 모은 것이 있으면 지우고 새 크기로 다시 모은다.
+	//==============================================================================
+	/**
+	 * @param { number } pageSize 한 변의 화소 수. (정수로 내린다, 유한한 수가 아니면 무시한다)
+	 */
+	setDynamicAtlasPageSize(pageSize) {
+		if (!System.Number.isFinite(pageSize)) {
+			return;
+		}
+		this.#dynamicAtlasPageSize = System.Math.max(64, System.Math.floor(pageSize));
+		this.destroyDynamicAtlas();
+	}
+
+	//==============================================================================
+	// 실행 중 아틀라스 한 장의 크기 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 한 변의 화소 수. (설정한 값, 기기 한도로 자르기 전)
+	 */
+	getDynamicAtlasPageSize() {
+		return this.#dynamicAtlasPageSize;
+	}
+
+	//==============================================================================
+	// 실행 중 아틀라스가 모을 그림의 가장 큰 크기 설정. (기본 256, 너비와 높이가 모두 이 안이어야 모은다)
+	//==============================================================================
+	/**
+	 * @param { number } maximumImageSize 긴 쪽의 화소 수. (정수로 내린다, 유한한 수가 아니면 무시한다, 이미 모은 그림은 그대로 둔다)
+	 */
+	setDynamicAtlasMaximumImageSize(maximumImageSize) {
+		if (!System.Number.isFinite(maximumImageSize)) {
+			return;
+		}
+		this.#dynamicAtlasMaximumImageSize = System.Math.max(0, System.Math.floor(maximumImageSize));
+		this.#geometryCacheGeneration += 1;
+	}
+
+	//==============================================================================
+	// 실행 중 아틀라스가 모을 그림의 가장 큰 크기 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 긴 쪽의 화소 수.
+	 */
+	getDynamicAtlasMaximumImageSize() {
+		return this.#dynamicAtlasMaximumImageSize;
+	}
+
+	//==============================================================================
+	// 실행 중 아틀라스의 장 수 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 장 수. (꺼졌거나 아직 모은 것이 없으면 0)
+	 */
+	getDynamicAtlasPageCount() {
+		return this.#dynamicAtlas !== null ? this.#dynamicAtlas.getPageCount() : 0;
+	}
+
+	//==============================================================================
+	// 실행 중 아틀라스가 모은 그림 수 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 그림 수. (꺼졌거나 아직 모은 것이 없으면 0)
+	 */
+	getDynamicAtlasImageCount() {
+		return this.#dynamicAtlas !== null ? this.#dynamicAtlas.getImageCount() : 0;
+	}
+
+	//==============================================================================
+	// 실행 중 아틀라스 지우기. (쌓인 묶음을 먼저 그린다, 켜져 있으면 다음에 그릴 때 다시 모은다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	destroyDynamicAtlas() {
+		if (this.#dynamicAtlas === null) {
+			return;
+		}
+		this.#dynamicAtlas.destroy();
+		this.#dynamicAtlas = null;
+	}
+
+	//==============================================================================
+	// 지금 상태로 그리는 그림을 실행 중 아틀라스에서 그려도 되는지. (스무딩을 켜고 밉맵을 끄고 묶어 그리는 보통 그리기만)
+	//==============================================================================
+	/**
+	 * @private
+	 * @returns { boolean }
+	 */
+	isDynamicAtlasDrawable() {
+		return this.#isDynamicAtlasEnabled && this.#isImageSmoothingEnabled && !this.#isImageMipmapEnabled && this.#isBatchingEnabled && this.#shaderProgramOverride === null;
+	}
+
+	//==============================================================================
+	// 그림의 아틀라스 자리 반환. (없으면 모은다)
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { object } image 그림. (DynamicAtlas.isAtlasImage 가 참인 것)
+	 * @returns { object | null } 자리. (자리가 없으면 null)
+	 */
+	readDynamicAtlasEntry(image) {
+		if (this.#dynamicAtlas === null) {
+			const textureBinder = (texture) => {
+				this.bindTexture(texture);
+			};
+			const releaseCallback = () => {
+				// 놓은 자리를 읽는 정점이 쌓여 있을 수 있어 먼저 그리고, 옛 자리를 적은 기하 캐시를 잊는다.
+				this.flushBatch();
+				this.#geometryCacheGeneration += 1;
+			};
+			this.#dynamicAtlas = new DynamicAtlas(this.getWebGL2RenderingContext(), this.#dynamicAtlasPageSize, textureBinder, releaseCallback);
+		}
+		const atlasEntry = this.#dynamicAtlas.findEntry(image, this.#drawFrameNumber);
+		return atlasEntry !== null ? atlasEntry : this.#dynamicAtlas.insert(image, this.#drawFrameNumber, this.getImageTextureCache());
 	}
 
 	//==============================================================================
@@ -1759,6 +2057,8 @@ export class Graphic extends Object {
 				textBaseline: "",
 				textDirection: "",
 				textRenderMode: "",
+				textWeight: 0,
+				textSoftness: 0,
 			};
 			this.#stateSnapshotPool.push(stateSnapshot);
 		}
@@ -1782,6 +2082,8 @@ export class Graphic extends Object {
 		stateSnapshot.textBaseline = this.#textBaseline;
 		stateSnapshot.textDirection = this.#textDirection;
 		stateSnapshot.textRenderMode = this.#textRenderMode;
+		stateSnapshot.textWeight = this.#textWeight;
+		stateSnapshot.textSoftness = this.#textSoftness;
 		this.#stateStack.push(stateSnapshot);
 	}
 
@@ -1807,6 +2109,8 @@ export class Graphic extends Object {
 		this.#textBaseline = stateSnapshot.textBaseline;
 		this.#textDirection = stateSnapshot.textDirection;
 		this.#textRenderMode = stateSnapshot.textRenderMode;
+		this.#textWeight = stateSnapshot.textWeight;
+		this.#textSoftness = stateSnapshot.textSoftness;
 		if (this.#blendMode !== stateSnapshot.blendMode) {
 			this.setBlendMode(stateSnapshot.blendMode);
 		}
@@ -2752,6 +3056,7 @@ export class Graphic extends Object {
 			this.bindTexture(texture);
 		};
 		this.#imageTextureCache = new ImageTextureCache(webGL2RenderingContext, textureBinder);
+		this.#dynamicAtlas = null;
 		const beforeTextureOverwrite = () => {
 			this.flushBatch();
 		};
@@ -3020,6 +3325,9 @@ export class Graphic extends Object {
 		this.#geometryRebuildCount = 0;
 		this.#retainedBatchCount = 0;
 		this.#batchFlushIndex = 0;
+		if (this.#dynamicAtlas !== null && this.#drawFrameNumber % DYNAMIC_ATLAS_SWEEP_FRAME_COUNT === 0) {
+			this.#dynamicAtlas.sweep();
+		}
 	}
 
 	//==============================================================================
@@ -4404,6 +4712,7 @@ export class Graphic extends Object {
 		const imageTintColor = this.#imageTintColor;
 		let isStateSame = isInputSame && geometryCache.isValid && geometryCache.generation === this.#geometryCacheGeneration;
 		isStateSame = isStateSame && geometryCache.blendMode === this.#blendMode && geometryCache.textDirection === this.#textDirection && geometryCache.textRenderMode === this.#textRenderMode && geometryCache.isTextBakeScaleMoving === this.#isTextBakeScaleMoving;
+		isStateSame = isStateSame && geometryCache.textWeight === this.#textWeight && geometryCache.textSoftness === this.#textSoftness;
 		isStateSame = isStateSame && geometryCache.matrixA === transformMatrix.a && geometryCache.matrixB === transformMatrix.b && geometryCache.matrixC === transformMatrix.c && geometryCache.matrixD === transformMatrix.d;
 		if (isStateSame) {
 			if (imageTintColor === null) {
@@ -4464,6 +4773,8 @@ export class Graphic extends Object {
 		geometryCache.blendMode = this.#blendMode;
 		geometryCache.textDirection = this.#textDirection;
 		geometryCache.textRenderMode = this.#textRenderMode;
+		geometryCache.textWeight = this.#textWeight;
+		geometryCache.textSoftness = this.#textSoftness;
 		geometryCache.isTextBakeScaleMoving = this.#isTextBakeScaleMoving;
 		geometryCache.hasTint = imageTintColor !== null;
 		if (imageTintColor !== null) {
@@ -4496,6 +4807,8 @@ export class Graphic extends Object {
 		geometryCache.endTextBaseline = this.#textBaseline;
 		geometryCache.endTextDirection = this.#textDirection;
 		geometryCache.endTextRenderMode = this.#textRenderMode;
+		geometryCache.endTextWeight = this.#textWeight;
+		geometryCache.endTextSoftness = this.#textSoftness;
 		geometryCache.isValid = true;
 	}
 
@@ -4515,6 +4828,8 @@ export class Graphic extends Object {
 		this.#textBaseline = geometryCache.endTextBaseline;
 		this.#textDirection = geometryCache.endTextDirection;
 		this.#textRenderMode = geometryCache.endTextRenderMode;
+		this.#textWeight = geometryCache.endTextWeight;
+		this.#textSoftness = geometryCache.endTextSoftness;
 	}
 
 	//==============================================================================
@@ -4552,6 +4867,8 @@ export class Graphic extends Object {
 		geometryCommand.textDirection = textDirection;
 		geometryCommand.textAlign = this.#textAlign;
 		geometryCommand.textBaseline = this.#textBaseline;
+		geometryCommand.textWeight = this.#textWeight;
+		geometryCommand.textSoftness = this.#textSoftness;
 		geometryCommand.tintColor = this.#imageTintColor ? this.#imageTintColor.clone() : null;
 		this.checkGeometryTranslatable(geometryCache);
 		return geometryCommand;
@@ -4600,6 +4917,7 @@ export class Graphic extends Object {
 			geometryCommand.isLinearPositionValid = false;
 			geometryCommand.color = color.clone();
 			geometryCommand.tintColor = this.#imageTintColor ? this.#imageTintColor.clone() : null;
+			geometryCommand.atlasEntry = this.#dynamicAtlasDrawEntry;
 			this.checkGeometryTranslatable(geometryCache);
 		}
 
@@ -4674,6 +4992,9 @@ export class Graphic extends Object {
 		const commandList = geometryCache.commandList;
 		for (let commandIndex = 0; commandIndex < geometryCache.commandCount; ++commandIndex) {
 			const geometryCommand = commandList[commandIndex];
+			if (geometryCommand.atlasEntry !== null) {
+				geometryCommand.atlasEntry.lastUsedFrame = this.#drawFrameNumber;
+			}
 			const subAppendList = geometryCommand.subAppendList;
 			for (let subAppendIndex = 0; subAppendIndex < geometryCommand.subAppendCount; ++subAppendIndex) {
 				const subAppend = subAppendList[subAppendIndex];
@@ -4742,6 +5063,9 @@ export class Graphic extends Object {
 		try {
 			for (let commandIndex = 0; commandIndex < geometryCache.commandCount; ++commandIndex) {
 				const geometryCommand = commandList[commandIndex];
+				if (geometryCommand.atlasEntry !== null) {
+					geometryCommand.atlasEntry.lastUsedFrame = this.#drawFrameNumber;
+				}
 				if (isCapturing) {
 					geometryCommand.subAppendCount = 0;
 					this.#geometryCaptureTarget = geometryCommand;
@@ -4759,6 +5083,8 @@ export class Graphic extends Object {
 				else {
 					this.#textAlign = geometryCommand.textAlign;
 					this.#textBaseline = geometryCommand.textBaseline;
+					this.#textWeight = geometryCommand.textWeight;
+					this.#textSoftness = geometryCommand.textSoftness;
 					this.writeTextEntryQuads(geometryCommand.entry, geometryCommand.positionX, geometryCommand.positionY, geometryCommand.color, geometryCommand.textDirection);
 				}
 			}
@@ -5179,7 +5505,8 @@ export class Graphic extends Object {
 
 	//==============================================================================
 	// 폴리라인 출력. (세그먼트별 두께 확장 쿼드)
-	// - 내부 조인트는 반두께 연장으로 이음새를 메운다.
+	// - 꺾인 곳은 Canvas2D 의 lineJoin miter 처럼 잇고(miterLimit 10 을 넘으면 깎아 잇는다), 이웃한 두 쿼드가 꼭짓점을 나눠 가져 틈도 겹침도 없다. (비치는 색의 이음매가 짙어지지 않는다, PolylineStroke)
+	//   굵기에 견줘 선분이 짧은 채 거의 되돌아가는 곳과, 이웃하지 않은 선분이 가로지르는 곳은 겹친다.
 	// - 정점 버퍼가 차면 쌓인 것을 그리고 비운 뒤 이어 적는다. (점이 많아도 선분을 버리지 않는다)
 	//==============================================================================
 	/**
@@ -5192,72 +5519,19 @@ export class Graphic extends Object {
 			return;
 		}
 
-		const halfSize = size / 2;
 		const strokeColor = this.getStrokeColor();
 		const whiteTexture = this.getWhiteTexture();
 		const vertexData = this.getVertexData();
-		const segmentCount = isClosed ? positions.length : positions.length - 1;
-		let offset = 0;
-		let vertexCount = 0;
-		for (let segmentIndex = 0; segmentIndex < segmentCount; ++segmentIndex) {
-			const startPosition = positions[segmentIndex];
-			const endPosition = positions[(segmentIndex + 1) % positions.length];
-			const deltaX = endPosition.x - startPosition.x;
-			const deltaY = endPosition.y - startPosition.y;
-			const length = Math.sqrt(deltaX * deltaX + deltaY * deltaY);
-			if (length <= 0) {
-				continue;
-			}
-
-			const directionX = deltaX / length;
-			const directionY = deltaY / length;
-			const normalX = -directionY * halfSize;
-			const normalY = directionX * halfSize;
-
-			// 내부 조인트 이음새 메움. (열린 선의 양 끝은 연장하지 않음)
-			const hasStartJoint = isClosed || segmentIndex > 0;
-			const hasEndJoint = isClosed || segmentIndex < segmentCount - 1;
-			const startExtension = hasStartJoint ? halfSize : 0;
-			const endExtension = hasEndJoint ? halfSize : 0;
-			const extendedStartX = startPosition.x - directionX * startExtension;
-			const extendedStartY = startPosition.y - directionY * startExtension;
-			const extendedEndX = endPosition.x + directionX * endExtension;
-			const extendedEndY = endPosition.y + directionY * endExtension;
-
-			// 쿼드(삼각형 2개) 기록.
-			if ((vertexCount + 6) * FLOATS_PER_VERTEX > vertexData.length) {
-				this.drawVertices(vertexCount, whiteTexture, strokeColor);
-				offset = 0;
-				vertexCount = 0;
-			}
-			vertexData[offset++] = extendedStartX + normalX;
-			vertexData[offset++] = extendedStartY + normalY;
-			vertexData[offset++] = 0.5;
-			vertexData[offset++] = 0.5;
-			vertexData[offset++] = extendedEndX + normalX;
-			vertexData[offset++] = extendedEndY + normalY;
-			vertexData[offset++] = 0.5;
-			vertexData[offset++] = 0.5;
-			vertexData[offset++] = extendedStartX - normalX;
-			vertexData[offset++] = extendedStartY - normalY;
-			vertexData[offset++] = 0.5;
-			vertexData[offset++] = 0.5;
-			vertexData[offset++] = extendedStartX - normalX;
-			vertexData[offset++] = extendedStartY - normalY;
-			vertexData[offset++] = 0.5;
-			vertexData[offset++] = 0.5;
-			vertexData[offset++] = extendedEndX + normalX;
-			vertexData[offset++] = extendedEndY + normalY;
-			vertexData[offset++] = 0.5;
-			vertexData[offset++] = 0.5;
-			vertexData[offset++] = extendedEndX - normalX;
-			vertexData[offset++] = extendedEndY - normalY;
-			vertexData[offset++] = 0.5;
-			vertexData[offset++] = 0.5;
-			vertexCount += 6;
+		const points = compactPolylinePositions(positions, isClosed);
+		if (points.length < 2) {
+			return;
 		}
-
-		this.drawVertices(vertexCount, whiteTexture, strokeColor);
+		const segmentCount = POLYLINE_STROKE.build(points, size / 2, isClosed);
+		let segmentIndex = 0;
+		while (segmentIndex < segmentCount) {
+			segmentIndex = POLYLINE_STROKE.writeVertices(vertexData, segmentIndex);
+			this.drawVertices(POLYLINE_STROKE.getVertexCount(), whiteTexture, strokeColor);
+		}
 	}
 
 	//==============================================================================
@@ -5308,9 +5582,9 @@ export class Graphic extends Object {
 	 * @returns { Vector2[] } 경로의 점 목록. (새 배열)
 	 */
 	buildRoundRectPositions(rect, roundSize) {
-		this.writeRoundRectPositionData(rect, roundSize);
+		const positionCount = this.writeRoundRectPositionData(rect, roundSize, CORNER_SEGMENT_COUNT);
 		const positions = [];
-		for (let positionIndex = 0; positionIndex < ROUND_RECT_POSITION_COUNT; ++positionIndex) {
+		for (let positionIndex = 0; positionIndex < positionCount; ++positionIndex) {
 			const positionX = ROUND_RECT_POSITION_DATA[positionIndex * 2];
 			const positionY = ROUND_RECT_POSITION_DATA[positionIndex * 2 + 1];
 			positions.push(Vector2.create(positionX, positionY));
@@ -5320,18 +5594,24 @@ export class Graphic extends Object {
 
 	//==============================================================================
 	// 라운드 사각형 경로 좌표를 ROUND_RECT_POSITION_DATA 에 적는다. (시계 방향, 볼록 다각형, x, y 차례)
-	// - 점마다의 cos / sin 은 처음에 구해 둔 표를 쓴다.
+	// - 분할 수가 처음 값(8)이면 점마다의 cos / sin 은 처음에 구해 둔 표를 쓴다.
 	//==============================================================================
 	/**
 	 * @param { Rect } rect 사각형.
 	 * @param { number } roundSize 모서리 반지름. (짧은 변의 반을 넘으면 반으로 자른다)
+	 * @param { number } [cornerSegmentCount] 코너마다의 분할 수. (주지 않으면 화면에서의 반지름을 따른다, readCornerSegmentCount)
+	 * @returns { number } 적은 점 수. (코너 4 개 x (분할 수 + 1))
 	 */
-	writeRoundRectPositionData(rect, roundSize) {
+	writeRoundRectPositionData(rect, roundSize, cornerSegmentCount = undefined) {
 		const leftX = rect.position.x;
 		const topY = rect.position.y;
 		const rightX = leftX + rect.size.x;
 		const bottomY = topY + rect.size.y;
 		const clampedRoundSize = Math.min(roundSize, Math.min(Math.abs(rect.size.x), Math.abs(rect.size.y)) / 2);
+		if (cornerSegmentCount === undefined) {
+			cornerSegmentCount = readCornerSegmentCount(clampedRoundSize * this.#transformMatrix.getMaximumScale());
+		}
+		const isTableUsed = cornerSegmentCount === CORNER_SEGMENT_COUNT;
 
 		// 코너 중심 4개. (우상 → 우하 → 좌하 → 좌상)
 		const rightCenterX = rightX - clampedRoundSize;
@@ -5347,12 +5627,25 @@ export class Graphic extends Object {
 			if (cornerIndex === 1 || cornerIndex === 2) {
 				centerY = bottomCenterY;
 			}
-			for (let segmentIndex = 0; segmentIndex <= CORNER_SEGMENT_COUNT; ++segmentIndex) {
-				const positionIndex = cornerIndex * (CORNER_SEGMENT_COUNT + 1) + segmentIndex;
-				ROUND_RECT_POSITION_DATA[positionIndex * 2] = centerX + ROUND_RECT_COSINE_TABLE[positionIndex] * clampedRoundSize;
-				ROUND_RECT_POSITION_DATA[positionIndex * 2 + 1] = centerY + ROUND_RECT_SINE_TABLE[positionIndex] * clampedRoundSize;
+			for (let segmentIndex = 0; segmentIndex <= cornerSegmentCount; ++segmentIndex) {
+				const positionIndex = cornerIndex * (cornerSegmentCount + 1) + segmentIndex;
+				let cosine = 0;
+				let sine = 0;
+				if (isTableUsed) {
+					cosine = ROUND_RECT_COSINE_TABLE[positionIndex];
+					sine = ROUND_RECT_SINE_TABLE[positionIndex];
+				}
+				else {
+					const radian = ROUND_RECT_CORNER_START_RADIAN_LIST[cornerIndex] + (Math.PI / 2) * (segmentIndex / cornerSegmentCount);
+					cosine = Math.cos(radian);
+					sine = Math.sin(radian);
+				}
+				ROUND_RECT_POSITION_DATA[positionIndex * 2] = centerX + cosine * clampedRoundSize;
+				ROUND_RECT_POSITION_DATA[positionIndex * 2 + 1] = centerY + sine * clampedRoundSize;
 			}
 		}
+		roundRectPositionCount = 4 * (cornerSegmentCount + 1);
+		return roundRectPositionCount;
 	}
 
 	//==============================================================================
@@ -5410,9 +5703,9 @@ export class Graphic extends Object {
 	drawRoundRect(rect, roundSize) {
 		if (roundSize > 0) {
 			// 점 배열을 만들지 않고 적어 둔 좌표로 바로 그린다.
-			this.writeRoundRectPositionData(rect, roundSize);
+			const positionCount = this.writeRoundRectPositionData(rect, roundSize);
 			const fillColor = this.getFillColor();
-			this.drawRoundRectPositionData(fillColor);
+			this.drawRoundRectPositionData(fillColor, positionCount);
 		}
 		else {
 			this.drawRect(rect);
@@ -5424,14 +5717,15 @@ export class Graphic extends Object {
 	//==============================================================================
 	/**
 	 * @param { Color } color 칠할 색.
+	 * @param { number } [positionCount] 적힌 점 수. (writeRoundRectPositionData 의 돌려줌, 주지 않으면 마지막으로 적은 수)
 	 */
-	drawRoundRectPositionData(color) {
+	drawRoundRectPositionData(color, positionCount = roundRectPositionCount) {
 		const vertexData = this.getVertexData();
 		let offset = 0;
 		let vertexCount = 0;
 		const firstX = ROUND_RECT_POSITION_DATA[0];
 		const firstY = ROUND_RECT_POSITION_DATA[1];
-		for (let positionIndex = 1; positionIndex < ROUND_RECT_POSITION_COUNT - 1; ++positionIndex) {
+		for (let positionIndex = 1; positionIndex < positionCount - 1; ++positionIndex) {
 			if ((vertexCount + 3) * FLOATS_PER_VERTEX > vertexData.length) {
 				break;
 			}
@@ -5522,12 +5816,11 @@ export class Graphic extends Object {
 		const sourceData = GRADIENT_SOURCE_POLYGON_DATA;
 		let sourceCount = 0;
 		if (roundSize > 0) {
-			this.writeRoundRectPositionData(rect, roundSize);
-			for (let positionIndex = 0; positionIndex < ROUND_RECT_POSITION_COUNT; ++positionIndex) {
+			sourceCount = this.writeRoundRectPositionData(rect, roundSize);
+			for (let positionIndex = 0; positionIndex < sourceCount; ++positionIndex) {
 				sourceData[positionIndex * 3] = ROUND_RECT_POSITION_DATA[positionIndex * 2];
 				sourceData[positionIndex * 3 + 1] = ROUND_RECT_POSITION_DATA[positionIndex * 2 + 1];
 			}
-			sourceCount = ROUND_RECT_POSITION_COUNT;
 		}
 		else {
 			const leftX = rect.position.x;
@@ -5632,7 +5925,11 @@ export class Graphic extends Object {
 	 */
 	drawStrokeRoundRect(rect, roundSize, lineWidth = 1) {
 		if (roundSize > 0) {
-			const positions = this.buildRoundRectPositions(rect, roundSize);
+			const positionCount = this.writeRoundRectPositionData(rect, roundSize);
+			const positions = [];
+			for (let positionIndex = 0; positionIndex < positionCount; ++positionIndex) {
+				positions.push(Vector2.create(ROUND_RECT_POSITION_DATA[positionIndex * 2], ROUND_RECT_POSITION_DATA[positionIndex * 2 + 1]));
+			}
 			this.drawLineLoop(positions, lineWidth);
 		}
 		else {
@@ -6466,6 +6763,9 @@ export class Graphic extends Object {
 		}
 		// 텍스처를 묶기 전에 쌓아 둔 묶음을 먼저 그린다. (묶은 텍스처 기억이 바뀐다)
 		this.flushBatch();
+		if (this.isDynamicAtlasDrawable() && DynamicAtlas.isAtlasImage(image, this.#dynamicAtlasMaximumImageSize) && this.readDynamicAtlasEntry(image) !== null) {
+			return true;
+		}
 		const imageTextureCache = this.getImageTextureCache();
 		const texture = imageTextureCache.getTexture(image, this.isImageSmoothingEnabled(), this.isImageMipmapEnabled());
 		return texture !== null;
@@ -6528,7 +6828,7 @@ export class Graphic extends Object {
 	// - setFillColor() Not Supported.
 	//==============================================================================
 	/**
-	 * @param { HTMLImageElement | HTMLCanvasElement } image 그릴 그림. (null 이나 undefined 면 오류를 던진다)
+	 * @param { HTMLImageElement | HTMLCanvasElement | OffscreenCanvas | ImageBitmap | RenderTargetImage } image 그릴 그림. (null 이나 undefined 면 오류를 던진다)
 	 * @param { Vector2 } position 그릴 왼쪽 위.
 	 * @param { Vector2 } contentSize 그릴 크기. (음수면 뒤집힌다)
 	 */
@@ -6547,7 +6847,7 @@ export class Graphic extends Object {
 	// - setFillColor() Not Supported.
 	//==============================================================================
 	/**
-	 * @param { HTMLImageElement | HTMLCanvasElement } image 그릴 그림. (null 이나 undefined 면 오류를 던진다)
+	 * @param { HTMLImageElement | HTMLCanvasElement | OffscreenCanvas | ImageBitmap | RenderTargetImage } image 그릴 그림. (null 이나 undefined 면 오류를 던진다)
 	 * @param { Vector2 } position 그릴 왼쪽 위.
 	 * @param { Vector2 } contentSize 그릴 크기. (음수면 뒤집힌다)
 	 * @param { Rect } imageRect 그림 안에서 그릴 영역. (픽셀, null 이거나 비었으면 그림 전체)
@@ -6574,7 +6874,7 @@ export class Graphic extends Object {
 	// 이미지의 소스 영역을 지정 영역에 출력. (Canvas2D drawImage 9인자 대응)
 	//==============================================================================
 	/**
-	 * @param { HTMLImageElement | HTMLCanvasElement } image 그릴 그림. (아직 불러오지 않아 크기가 0 이면 그리지 않는다)
+	 * @param { HTMLImageElement | HTMLCanvasElement | OffscreenCanvas | ImageBitmap | RenderTargetImage } image 그릴 그림. (아직 불러오지 않아 크기가 0 이면 그리지 않는다)
 	 * @param { number } sourceX 그림 안의 왼쪽. (픽셀)
 	 * @param { number } sourceY 그림 안의 위. (픽셀)
 	 * @param { number } sourceWidth 그림 안의 너비. (픽셀)
@@ -6606,6 +6906,9 @@ export class Graphic extends Object {
 	 * engine.run(new MainScene());
 	 */
 	drawImageWithSourceAndDestination(image, sourceX, sourceY, sourceWidth, sourceHeight, destinationX, destinationY, destinationWidth, destinationHeight) {
+		if (this.#isDynamicAtlasEnabled && this.drawDynamicAtlasImage(image, sourceX, sourceY, sourceWidth, sourceHeight, destinationX, destinationY, destinationWidth, destinationHeight)) {
+			return;
+		}
 		const imageTextureCache = this.getImageTextureCache();
 		const isImageSmoothingEnabled = this.isImageSmoothingEnabled();
 		const isImageMipmapEnabled = this.isImageMipmapEnabled();
@@ -6617,9 +6920,14 @@ export class Graphic extends Object {
 		const imageWidth = image.width;
 		const imageHeight = image.height;
 		const leftU = sourceX / imageWidth;
-		const topV = sourceY / imageHeight;
+		let topV = sourceY / imageHeight;
 		const rightU = (sourceX + sourceWidth) / imageWidth;
-		const bottomV = (sourceY + sourceHeight) / imageHeight;
+		let bottomV = (sourceY + sourceHeight) / imageHeight;
+		if (image instanceof RenderTargetImage) {
+			// 렌더 타깃의 텍스처는 아래 줄이 0 행이다.
+			topV = (imageHeight - sourceY) / imageHeight;
+			bottomV = (imageHeight - sourceY - sourceHeight) / imageHeight;
+		}
 		const vertexCountOffset = this.writeQuad(0,
 			destinationX, destinationY,
 			destinationX + destinationWidth, destinationY + destinationHeight,
@@ -6629,12 +6937,61 @@ export class Graphic extends Object {
 	}
 
 	//==============================================================================
+	// 그림을 실행 중 아틀라스에서 그리기. (모을 수 없는 그림이나 그리기면 아무것도 하지 않고 거짓)
+	// - 조각이 그림 안에 있어야 한다. (밖은 가장자리 붙임으로 늘어나는데 아틀라스의 둘레는 몇 화소뿐이다)
+	// - 많이 줄여 그리면 멀티샘플 화면의 가장자리 화소가 둘레 밖을 읽으므로 제 텍스처로 그린다. (readAtlasMinimumScale)
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { object } image 그릴 그림.
+	 * @param { number } sourceX 그림 안의 왼쪽.
+	 * @param { number } sourceY 그림 안의 위.
+	 * @param { number } sourceWidth 그림 안의 너비.
+	 * @param { number } sourceHeight 그림 안의 높이.
+	 * @param { number } destinationX 그릴 왼쪽.
+	 * @param { number } destinationY 그릴 위.
+	 * @param { number } destinationWidth 그릴 너비.
+	 * @param { number } destinationHeight 그릴 높이.
+	 * @returns { boolean } 그렸으면 참.
+	 */
+	drawDynamicAtlasImage(image, sourceX, sourceY, sourceWidth, sourceHeight, destinationX, destinationY, destinationWidth, destinationHeight) {
+		if (image === null || image === undefined || !this.isDynamicAtlasDrawable() || !DynamicAtlas.isAtlasImage(image, this.#dynamicAtlasMaximumImageSize)) {
+			return false;
+		}
+		const imageWidth = image.width;
+		const imageHeight = image.height;
+		if (!(sourceX >= 0 && sourceY >= 0 && sourceWidth > 0 && sourceHeight > 0 && sourceX + sourceWidth <= imageWidth && sourceY + sourceHeight <= imageHeight)) {
+			return false;
+		}
+		const transformMatrix = this.#transformMatrix;
+		const horizontalScale = System.Math.sqrt(transformMatrix.a * transformMatrix.a + transformMatrix.b * transformMatrix.b) * System.Math.abs(destinationWidth) / sourceWidth;
+		const verticalScale = System.Math.sqrt(transformMatrix.c * transformMatrix.c + transformMatrix.d * transformMatrix.d) * System.Math.abs(destinationHeight) / sourceHeight;
+		const minimumScale = readAtlasMinimumScale(readAtlasPadding(imageWidth, imageHeight));
+		if (!(horizontalScale >= minimumScale && verticalScale >= minimumScale)) {
+			return false;
+		}
+		const atlasEntry = this.readDynamicAtlasEntry(image);
+		if (atlasEntry === null) {
+			return false;
+		}
+		const pageSize = this.#dynamicAtlas.getPageSize();
+		const vertexCountOffset = this.writeQuad(0,
+			destinationX, destinationY,
+			destinationX + destinationWidth, destinationY + destinationHeight,
+			(atlasEntry.x + sourceX) / pageSize, (atlasEntry.y + sourceY) / pageSize, (atlasEntry.x + sourceX + sourceWidth) / pageSize, (atlasEntry.y + sourceY + sourceHeight) / pageSize);
+		this.#dynamicAtlasDrawEntry = atlasEntry;
+		this.drawVertices(vertexCountOffset / FLOATS_PER_VERTEX, atlasEntry.texture, this.getWhiteColor());
+		this.#dynamicAtlasDrawEntry = null;
+		return true;
+	}
+
+	//==============================================================================
 	// 이미지 나인패치 출력. (그림 전체를 아홉 조각으로)
 	// - setFillColor() Not Supported.
 	//==============================================================================
 	/**
 	 * @static
-	 * @param { HTMLImageElement | HTMLCanvasElement } image 그릴 그림.
+	 * @param { HTMLImageElement | HTMLCanvasElement | OffscreenCanvas | ImageBitmap | RenderTargetImage } image 그릴 그림.
 	 * @param { Vector2 } position 그릴 왼쪽 위. (내림한다)
 	 * @param { Vector2 } size 그릴 크기. (올림한다, 경계 두께 합보다 작으면 그 합)
 	 * @param { Rect } nineSlice 나인 슬라이스 경계. (position.x 왼쪽, position.y 위, size.x 오른쪽, size.y 아래 두께, 픽셀)
@@ -6650,7 +7007,7 @@ export class Graphic extends Object {
 	//==============================================================================
 	/**
 	 * @static
-	 * @param { HTMLImageElement | HTMLCanvasElement } image 그릴 그림.
+	 * @param { HTMLImageElement | HTMLCanvasElement | OffscreenCanvas | ImageBitmap | RenderTargetImage } image 그릴 그림.
 	 * @param { Vector2 } position 그릴 왼쪽 위. (내림한다)
 	 * @param { Vector2 } size 그릴 크기. (올림한다, 경계 두께 합보다 작으면 그 합)
 	 * @param { Rect | null } imageRect 그림 안의 조각. (픽셀, 그림 왼쪽 위 기준, null 이거나 비었으면 그림 전체)
@@ -6678,6 +7035,46 @@ export class Graphic extends Object {
 	 * engine.run(new MainScene());
 	 */
 	drawImageWithImageRectAndNineSlice(image, position, size, imageRect, nineSlice) {
+		this.drawImageWithImageRectAndNineSliceScale(image, position, size, imageRect, nineSlice, 1);
+	}
+
+	//==============================================================================
+	// 테두리 배율을 주어 그림 조각 안에서 이미지 나인패치 출력. (고해상도로 만든 판 그림의 테두리를 화면에서 줄이거나 늘린다)
+	// - 테두리의 그릴 두께는 그림에서의 두께에 배율을 곱한 값이다. 배율 1 은 drawImageWithImageRectAndNineSlice 와 같다.
+	//   (CSS 의 border-image-width 를 border-image-slice 의 몇 배로 둔 것과 같고, 유니티 Image 의 pixelsPerUnitMultiplier 와는 역수다)
+	// - 이웃한 조각은 어떤 배율에서도 같은 경계를 나눠 가져 틈도 겹침도 없다.
+	// - setFillColor() Not Supported.
+	//==============================================================================
+	/**
+	 * @param { HTMLImageElement | HTMLCanvasElement } image 그릴 그림.
+	 * @param { Vector2 } position 그릴 왼쪽 위. (내림한다)
+	 * @param { Vector2 } size 그릴 크기. (올림한다, 배율을 곱한 경계 두께 합보다 작으면 그 합)
+	 * @param { Rect | null } imageRect 그림 안의 조각. (픽셀, 그림 왼쪽 위 기준, null 이거나 비었으면 그림 전체)
+	 * @param { Rect } nineSlice 나인 슬라이스 경계. (position.x 왼쪽, position.y 위, size.x 오른쪽, size.y 아래 두께, 조각의 픽셀)
+	 * @param { number } nineSliceScale 테두리 배율. (1 이면 그림의 픽셀 그대로, 0.5 면 반 두께, 0 이하면 테두리 없이 가운데만 늘려 그린다, 유한한 수가 아니면 1)
+	 * @example <caption>그림의 (200, 0, 200, 200) 조각을 테두리 40 픽셀을 20 픽셀로 줄여 400x120 으로 늘리기</caption>
+	 * import { Engine, EngineConfiguration, Scene, Vector2, Rect, ImageAsset } from "./build/vanilla.js";
+	 *
+	 * class MainScene extends Scene {
+	 * 	async load(engine) {
+	 * 		await super.load(engine);
+	 * 		this.imageAsset = new ImageAsset();
+	 * 		await this.imageAsset.load("examples/assets/spritesheet.png");
+	 * 	}
+	 *
+	 * 	draw(graphic) {
+	 * 		super.draw(graphic);
+	 * 		const image = this.imageAsset.image;
+	 * 		graphic.drawImageWithImageRectAndNineSliceScale(image, Vector2.create(120, 120), Vector2.create(400, 120), Rect.create(200, 0, 200, 200), Rect.create(40, 40, 40, 40), 0.5);
+	 * 	}
+	 * }
+	 *
+	 * const engineConfiguration = new EngineConfiguration();
+	 * engineConfiguration.referenceResolutionSize = Vector2.create(640, 360);
+	 * const engine = new Engine(engineConfiguration);
+	 * engine.run(new MainScene());
+	 */
+	drawImageWithImageRectAndNineSliceScale(image, position, size, imageRect, nineSlice, nineSliceScale) {
 		const isWholeImage = imageRect === null || imageRect === undefined || imageRect.isZero();
 		const sx = isWholeImage ? 0 : imageRect.position.x;
 		const sy = isWholeImage ? 0 : imageRect.position.y;
@@ -6690,56 +7087,37 @@ export class Graphic extends Object {
 		const right = nineSlice.size.x;
 		const bottom = nineSlice.size.y;
 
+		// 테두리의 그릴 두께.
+		const borderScale = System.Number.isFinite(nineSliceScale) ? Math.max(nineSliceScale, 0) : 1;
+		const drawnLeft = scaleNineSliceThickness(left, borderScale);
+		const drawnTop = scaleNineSliceThickness(top, borderScale);
+		const drawnRight = scaleNineSliceThickness(right, borderScale);
+		const drawnBottom = scaleNineSliceThickness(bottom, borderScale);
+
 		// 최소 사이즈 제한 적용.
-		const dw = Math.max(Math.ceil(size.x), left + right);
-		const dh = Math.max(Math.ceil(size.y), top + bottom);
+		const dw = Math.max(Math.ceil(size.x), drawnLeft + drawnRight);
+		const dh = Math.max(Math.ceil(size.y), drawnTop + drawnBottom);
 
 		const hasHorizontal = left > 0 || right > 0;
 		const hasVertical = top > 0 || bottom > 0;
 
-		if (hasHorizontal && hasVertical) {
-			// 가로세로 다 쪼개기.
-			const centerSrcW = sw - left - right;
-			const centerSrcH = sh - top - bottom;
-			const centerDstW = dw - left - right;
-			const centerDstH = dh - top - bottom;
-
-			// 위쪽.
-			this.drawImageWithSourceAndDestination(image, sx, sy, left, top, dx, dy, left + 1, top + 1);
-			this.drawImageWithSourceAndDestination(image, sx + left, sy, centerSrcW, top, dx + left, dy, centerDstW + 1, top + 1);
-			this.drawImageWithSourceAndDestination(image, sx + sw - right, sy, right, top, dx + dw - right, dy, right, top + 1);
-
-			// 가운데쪽.
-			this.drawImageWithSourceAndDestination(image, sx, sy + top, left, centerSrcH, dx, dy + top, left + 1, centerDstH + 1);
-			this.drawImageWithSourceAndDestination(image, sx + left, sy + top, centerSrcW, centerSrcH, dx + left, dy + top, centerDstW + 1, centerDstH + 1);
-			this.drawImageWithSourceAndDestination(image, sx + sw - right, sy + top, right, centerSrcH, dx + dw - right, dy + top, right, centerDstH + 1);
-
-			// 아래쪽.
-			this.drawImageWithSourceAndDestination(image, sx, sy + sh - bottom, left, bottom, dx, dy + dh - bottom, left + 1, bottom);
-			this.drawImageWithSourceAndDestination(image, sx + left, sy + sh - bottom, centerSrcW, bottom, dx + left, dy + dh - bottom, centerDstW + 1, bottom);
-			this.drawImageWithSourceAndDestination(image, sx + sw - right, sy + sh - bottom, right, bottom, dx + dw - right, dy + dh - bottom, right, bottom);
-		}
-		else if (hasHorizontal) {
-			// 가로만 쪼개기.
-			const centerSrcW = sw - left - right;
-			const centerDstW = dw - left - right;
-
-			this.drawImageWithSourceAndDestination(image, sx, sy, left, sh, dx, dy, left + 1, dh);
-			this.drawImageWithSourceAndDestination(image, sx + left, sy, centerSrcW, sh, dx + left, dy, centerDstW + 1, dh);
-			this.drawImageWithSourceAndDestination(image, sx + sw - right, sy, right, sh, dx + dw - right, dy, right, dh);
-		}
-		else if (hasVertical) {
-			// 세로만 쪼개기.
-			const centerSrcH = sh - top - bottom;
-			const centerDstH = dh - top - bottom;
-
-			this.drawImageWithSourceAndDestination(image, sx, sy, sw, top, dx, dy, dw, top + 1);
-			this.drawImageWithSourceAndDestination(image, sx, sy + top, sw, centerSrcH, dx, dy + top, dw, centerDstH + 1);
-			this.drawImageWithSourceAndDestination(image, sx, sy + sh - bottom, sw, bottom, dx, dy + dh - bottom, dw, bottom);
-		}
-		else {
-			// 쪼개기 없음.
-			this.drawImageWithSourceAndDestination(image, sx, sy, sw, sh, dx, dy, dw, dh);
+		// 이웃한 조각은 같은 경계를 나눠 갖는다. (겹치면 비치는 그림의 이음매가 두 번 칠해진다)
+		const sourceXList = hasHorizontal ? [sx, sx + left, sx + sw - right, sx + sw] : [sx, sx + sw];
+		const sourceYList = hasVertical ? [sy, sy + top, sy + sh - bottom, sy + sh] : [sy, sy + sh];
+		const destinationXList = hasHorizontal ? [dx, dx + drawnLeft, dx + dw - drawnRight, dx + dw] : [dx, dx + dw];
+		const destinationYList = hasVertical ? [dy, dy + drawnTop, dy + dh - drawnBottom, dy + dh] : [dy, dy + dh];
+		for (let rowIndex = 0; rowIndex < destinationYList.length - 1; ++rowIndex) {
+			const sourceHeight = sourceYList[rowIndex + 1] - sourceYList[rowIndex];
+			const destinationHeight = destinationYList[rowIndex + 1] - destinationYList[rowIndex];
+			for (let columnIndex = 0; columnIndex < destinationXList.length - 1; ++columnIndex) {
+				const sourceWidth = sourceXList[columnIndex + 1] - sourceXList[columnIndex];
+				const destinationWidth = destinationXList[columnIndex + 1] - destinationXList[columnIndex];
+				// 원본의 넓이가 없는 조각도 그릴 넓이가 있으면 그린다. (두께의 합이 그림 크기와 같으면 가운데는 두 테두리가 만나는 자리의 색을 늘려 채운다)
+				if (!(destinationWidth > 0 && destinationHeight > 0)) {
+					continue;
+				}
+				this.drawImageWithSourceAndDestination(image, sourceXList[columnIndex], sourceYList[rowIndex], sourceWidth, sourceHeight, destinationXList[columnIndex], destinationYList[rowIndex], destinationWidth, destinationHeight);
+			}
 		}
 	}
 
@@ -7146,6 +7524,112 @@ export class Graphic extends Object {
 	}
 
 	//==============================================================================
+	// 거리장 글자의 획 굵기 설정. (처음은 0, 이 뒤에 그리는 글부터 걸린다, 유니티 TextMeshPro 의 Face Dilate 자리)
+	// - 값은 획 굵기에 더하는 폭을 글자 크기에 대한 비율로 적은 것이다. 0.05 면 글자 크기의 5% 만큼 굵어지고(양옆이 반씩), 음수면 가늘어진다.
+	//   비율이라 글자 크기와 화면 배율이 달라도 같은 느낌이다. 보통 굵기와 굵은 글꼴의 차이가 0.05 쯤이다.
+	// - 거리장으로 그리는 글자에만 걸린다. TextRenderMode.bitmap 의 글자와 이모지처럼 제 색을 가진 글자는 그대로다.
+	// - 글자 사이와 줄바꿈은 바뀌지 않고 획만 바뀐다. 다시 굽지 않으므로 값을 프레임마다 움직여도 된다.
+	// - 바깥선(drawStrokeText)도 양옆으로 반씩 굵어진다. 글자 아래에 바깥선을 깐 글자는 바깥선이 글자와 함께 밖으로 나가 보이는 바깥선 폭이 그대로다.
+	//   음수로 바깥선 굵기의 반보다 많이 줄이면 글자와 바깥선 사이가 벌어진다.
+	// - 거리장이 담는 거리를 넘는 굵기는 한계에서 멈춘다. 굵기(부호 뺀 값)와 부드러움(setTextSoftness)을 더한 값의 한계는 화면에 그려지는 글자 크기가
+	//   16 픽셀이면 0.31, 32 픽셀이면 0.16, 64 픽셀이면 0.078, 128 픽셀이면 0.039 다. 0.036 까지는 어느 크기에서나 그대로 걸린다. (24 픽셀은 0.2, 48 픽셀은 0.1, 96 픽셀은 0.05)
+	// - pushState, popState 에 든다. 값을 따로 정하지 않은(null) 글자 컴포넌트가 이 값을 따른다.
+	//==============================================================================
+	/**
+	 * @param { number } textWeight 획 굵기에 더하는 폭. (글자 크기에 대한 비율, 유한한 수가 아니면 바꾸지 않는다)
+	 * @example <caption>거리장 글자를 조금 굵게 그리기</caption>
+	 * import { Engine, EngineConfiguration, Scene, Text, TextRenderMode, Vector2, WorldNode } from "./build/vanilla.js";
+	 *
+	 * class MainScene extends Scene {
+	 * 	async load(engine) {
+	 * 		await super.load(engine);
+	 * 		const graphic = engine.getGraphic();
+	 * 		graphic.setTextRenderMode(TextRenderMode.distanceField);
+	 * 		graphic.setTextWeight(0.03);
+	 * 		const labelNode = new WorldNode();
+	 * 		labelNode.setContentSize(Vector2.create(480, 80));
+	 * 		labelNode.setLocalPosition(Vector2.create(320, 180));
+	 * 		const text = labelNode.addComponent(Text);
+	 * 		text.setFontSize(32);
+	 * 		text.setText("A little heavier");
+	 * 		const root = this.getRoot();
+	 * 		root.addChild(labelNode);
+	 * 	}
+	 * }
+	 *
+	 * const engineConfiguration = new EngineConfiguration();
+	 * engineConfiguration.referenceResolutionSize = Vector2.create(640, 360);
+	 * const engine = new Engine(engineConfiguration);
+	 * engine.run(new MainScene());
+	 */
+	setTextWeight(textWeight) {
+		if (System.Number.isFinite(textWeight)) {
+			this.#textWeight = textWeight;
+		}
+	}
+
+	//==============================================================================
+	// 거리장 글자의 획 굵기 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 획 굵기에 더하는 폭. (글자 크기에 대한 비율)
+	 */
+	getTextWeight() {
+		return this.#textWeight;
+	}
+
+	//==============================================================================
+	// 거리장 글자의 가장자리 부드러움 설정. (처음은 0, 이 뒤에 그리는 글부터 걸린다, 유니티 TextMeshPro 의 Softness 자리)
+	// - 값은 가장자리가 비쳤다가 차오르는 폭에 더하는 폭을 글자 크기에 대한 비율로 적은 것이다. 0 이면 화면 화소 하나 폭으로 또렷하고,
+	//   0.05 면 글자 크기의 5% 만큼 더 넓게 번진다. 가장자리의 가운데(반쯤 비치는 자리)는 움직이지 않아 획 굵기는 그대로다.
+	// - 폭이 획 굵기를 넘으면 획의 한가운데도 다 차지 않아 옅어진다.
+	// - 거리장으로 그리는 글자에만 걸리고 바깥선(drawStrokeText)에도 걸린다. 다시 굽지 않으므로 값을 프레임마다 움직여도 된다.
+	// - 거리장이 담는 거리를 넘는 폭은 한계에서 멈춘다. 굵기를 먼저 걸고 남은 거리까지만 부드러워진다. (한계는 setTextWeight 에 적은 값)
+	// - pushState, popState 에 든다. 값을 따로 정하지 않은(null) 글자 컴포넌트가 이 값을 따른다.
+	//==============================================================================
+	/**
+	 * @param { number } textSoftness 가장자리 폭에 더하는 폭. (글자 크기에 대한 비율, 음수는 0 으로, 유한한 수가 아니면 바꾸지 않는다)
+	 * @example <caption>부드러운 그림자를 깔고 또렷한 글자를 얹기</caption>
+	 * import { Engine, EngineConfiguration, Scene, TextRenderMode, Vector2 } from "./build/vanilla.js";
+	 *
+	 * class MainScene extends Scene {
+	 * 	draw(graphic) {
+	 * 		super.draw(graphic);
+	 * 		graphic.pushState();
+	 * 		graphic.setTextRenderMode(TextRenderMode.distanceField);
+	 * 		graphic.setFontString("bold 40px default");
+	 * 		graphic.setTextSoftness(0.08);
+	 * 		graphic.setFillColor("#3060c0");
+	 * 		graphic.drawFillText("Soft shadow", 63, 183);
+	 * 		graphic.setTextSoftness(0);
+	 * 		graphic.setFillColor("#ffffff");
+	 * 		graphic.drawFillText("Soft shadow", 60, 180);
+	 * 		graphic.popState();
+	 * 	}
+	 * }
+	 *
+	 * const engineConfiguration = new EngineConfiguration();
+	 * engineConfiguration.referenceResolutionSize = Vector2.create(640, 360);
+	 * const engine = new Engine(engineConfiguration);
+	 * engine.run(new MainScene());
+	 */
+	setTextSoftness(textSoftness) {
+		if (System.Number.isFinite(textSoftness)) {
+			this.#textSoftness = Math.max(textSoftness, 0);
+		}
+	}
+
+	//==============================================================================
+	// 거리장 글자의 가장자리 부드러움 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 가장자리 폭에 더하는 폭. (글자 크기에 대한 비율)
+	 */
+	getTextSoftness() {
+		return this.#textSoftness;
+	}
+
+	//==============================================================================
 	// 텍스트 베이크 스케일 계산. (현재 변환 행렬 기반, 양자화 단위는 setTextBakeScaleStep)
 	//==============================================================================
 	/**
@@ -7268,7 +7752,8 @@ export class Graphic extends Object {
 
 	//==============================================================================
 	// 거리장 글 엔트리의 글리프 쿼드를 그리기. (writeTextEntryQuads 가 자리를 셈한 뒤 부른다)
-	// - 거리장 장의 글리프는 틴트 자리에 거리장이 담는 거리를 걸고, 원래 틴트는 글자 색에 미리 셈해 그린다. (흰 글자에 틴트를 섞은 것과 같은 식)
+	// - 거리장 장의 글리프는 틴트 자리에 거리장이 담는 거리와 굵기, 부드러움을 걸고, 원래 틴트는 글자 색에 미리 셈해 그린다. (흰 글자에 틴트를 섞은 것과 같은 식)
+	// - 굵기와 부드러움은 정점에 싣는 값이라 글자마다 달라도 한 묶음으로 나가고, 바뀌어도 다시 굽지 않는다. 굵기는 획의 양옆이 반씩 나눠 가진다.
 	// - 제 색을 가진 글리프(담는 거리가 0)는 그림과 같은 길로 그린다.
 	//==============================================================================
 	/**
@@ -7287,6 +7772,8 @@ export class Graphic extends Object {
 		distanceFieldColor.green = drawColor.green * (imageTintColor ? 1 + (imageTintColor.green - 1) * tintAlpha : 1);
 		distanceFieldColor.blue = drawColor.blue * (imageTintColor ? 1 + (imageTintColor.blue - 1) * tintAlpha : 1);
 		distanceFieldColor.alpha = drawColor.alpha;
+		distanceFieldTintColor.blue = this.#textWeight * 0.5 * entry.fontDistanceRange;
+		distanceFieldTintColor.alpha = DISTANCE_FIELD_TINT_ALPHA - this.#textSoftness * entry.fontDistanceRange;
 
 		const glyphTextures = entry.glyphTextures;
 		const glyphRects = entry.glyphRects;
@@ -7603,6 +8090,7 @@ export class Graphic extends Object {
 
 		// 클리핑 전에 쌓인 것을 먼저 그린다. (스텐실 상태가 바뀌기 전)
 		this.flushBatch();
+		this.clearWrittenStencil();
 		const previousStencilClipDepth = this.#stencilClipDepth;
 		this.#stencilClipDepth += 1;
 		if (previousStencilClipDepth === 0) {
@@ -7625,6 +8113,16 @@ export class Graphic extends Object {
 		webGL2RenderingContext.colorMask(true, true, true, true);
 		webGL2RenderingContext.stencilOp(webGL2RenderingContext.KEEP, webGL2RenderingContext.KEEP, webGL2RenderingContext.KEEP);
 		webGL2RenderingContext.stencilFunc(webGL2RenderingContext.EQUAL, this.#stencilClipDepth, 0xFF);
+	}
+
+	//==============================================================================
+	// 자르기가 걸려 있는지 반환. (beginClipRect 나 beginClipRoundRect 와 endClipRect 사이)
+	//==============================================================================
+	/**
+	 * @returns { boolean } 걸린 자르기가 하나라도 있으면 참.
+	 */
+	isClipped() {
+		return this.#clipStack.length > 0;
 	}
 
 	//==============================================================================
@@ -7724,6 +8222,9 @@ export class Graphic extends Object {
 			return 0;
 		}
 		this.flushBatch();
+		if (isWriting) {
+			this.clearWrittenStencil();
+		}
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
 		const isShaderClipActive = this.#isShaderClipActive;
 		this.#isShaderClipActive = false;
@@ -8026,7 +8527,7 @@ export class Graphic extends Object {
 	//==============================================================================
 	/**
 	 * @private
-	 * @param { number } sampleCount 표본 수. (0, 2, 4, 8, 기기 MAX_SAMPLES 로 줄여 짓는다)
+	 * @param { number } sampleCount 표본 수. (0, 2, 4, 8, 기기가 받는 수로 맞춰 짓는다)
 	 */
 	setScreenSampleCount(sampleCount) {
 		const requestedSampleCount = System.Number.isFinite(sampleCount) ? System.Math.max(0, System.Math.floor(sampleCount)) : 0;
@@ -8038,7 +8539,7 @@ export class Graphic extends Object {
 
 	//==============================================================================
 	// 화면에 실제로 걸린 MSAA 표본 수 반환.
-	// - engine 길: 화면 판의 표본 수. (판이 없으면 0, 첫 프레임 전이면 기기 한도로 줄인 바라는 값)
+	// - engine 길: 화면 판의 표본 수. (판이 없으면 0, 첫 프레임 전이면 기기가 받는 수로 맞춘 바라는 값)
 	// - canvas 길: 캔버스 기본 프레임 버퍼의 표본 수. (만들 때 정해짐, 크롬은 antialias 면 min(4, MAX_SAMPLES))
 	// - 캔버스 컨텍스트 속성 antialias 는 engine 길에서 늘 false 라 화면 MSAA 를 알려면 이것을 읽는다.
 	//==============================================================================
@@ -8394,7 +8895,31 @@ export class Graphic extends Object {
 	}
 
 	//==============================================================================
-	// 깊이 버퍼 비우기. (2D 그리기 사이에 3D 를 끼우기 전에)
+	// 3D 가 쓴 스텐실 비우기. (스텐실 자르기가 걸리지 않은 때 자르기를 적기 앞과 깊이를 비울 때, 3D 가 쓴 값이 없으면 아무것도 하지 않는다)
+	// - 3D 렌더러는 스텐실에 쓴 판을 상태 캐시에 적어 둔다. (WebGLStateCache.markStencilWritten) 자르기는 0 에서 하나씩 더해 적으므로 남은 값이 있으면 어긋난다.
+	// - 스텐실 자르기 안에서는 3D 가 스텐실을 쓰지 않으니 비울 것이 없다. (Renderer3D.isStencilDrawable)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	clearWrittenStencil() {
+		if (this.#stencilClipDepth !== 0 || !this.#webGLStateCache.takeStencilWritten()) {
+			return;
+		}
+		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		const isScissorTestEnabled = webGL2RenderingContext.isEnabled(webGL2RenderingContext.SCISSOR_TEST);
+		if (isScissorTestEnabled) {
+			webGL2RenderingContext.disable(webGL2RenderingContext.SCISSOR_TEST);
+		}
+		webGL2RenderingContext.stencilMask(0xFF);
+		webGL2RenderingContext.clearBufferiv(webGL2RenderingContext.STENCIL, 0, ZERO_STENCIL_VALUE_LIST);
+		if (isScissorTestEnabled) {
+			webGL2RenderingContext.enable(webGL2RenderingContext.SCISSOR_TEST);
+		}
+	}
+
+	//==============================================================================
+	// 깊이 버퍼 비우기. (2D 그리기 사이에 3D 를 끼우기 전에, 앞의 3D 가 쓴 스텐실이 있으면 그것도 비운다)
 	// - 자르기(beginClipRect, 스텐실)를 건 뒤 그리는 도중에 깊이를 비우면 갤럭시 폴드3(Adreno 660)의 드라이버가 3D 를 하나도 그리지 못한 일이 있다.
 	//   자르기 안에 3D 를 그릴 노드는 beginClipRect 앞에서 이것을 부르고, runExternalPass 에는 clearDepth: false 를 준다.
 	//==============================================================================
@@ -8403,11 +8928,13 @@ export class Graphic extends Object {
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
 		webGL2RenderingContext.depthMask(true);
 		webGL2RenderingContext.clear(webGL2RenderingContext.DEPTH_BUFFER_BIT);
+		this.clearWrittenStencil();
 	}
 
 	//==============================================================================
 	// 2D 그리기 사이에 WebGL 패스 끼우기. (앞의 2D 묶음을 그리고, 깊이를 비운 뒤 callback, 끝나면 restoreRenderState)
 	// - callback 은 WebGL2 컨텍스트를 받아 프로그램, 버텍스 어레이, 뷰포트, 섞기, 깊이, 면 가리기를 마음대로 바꿔도 된다. (스텐실 자르기는 그대로 걸려 있고, 스텐실 상태는 되돌리지 않으므로 바꾸지 않는다)
+	// - 3D 렌더러의 스텐실(StencilState)은 렌더러가 그리기마다 풀고, 쓴 값은 다음 2D 스텐실 자르기나 다음 3D 의 깊이 비우기가 비운다. 스텐실 자르기가 걸려 있으면 렌더러가 스텐실을 쓰지 않는다.
 	// - callback 이 던지면 상태를 되돌린 뒤 다시 던진다.
 	// - 이 함수 밖에서 같은 컨텍스트로 WebGL 을 써도 다음 2D 그리기가 프로그램, 버텍스 어레이, 텍스처 유닛, 섞기, 깊이, 면 가리기, 가위, 뷰포트를 상태 캐시에 견주어 다시 건다.
 	//   남는 약속은 둘이다. 2D 는 지금 묶인 프레임 버퍼에 그리므로 게임 프레임 버퍼를 묶었으면 들어올 때 것으로 돌려 두고, 스텐실 상태는 바꾸지 않는다.

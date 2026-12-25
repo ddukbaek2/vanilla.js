@@ -10,6 +10,8 @@ import path from "node:path";
 import url from "node:url";
 import { FbxLoader } from "../../src/graphics3d/fbxloader.js";
 import { SkinnedModel } from "../../src/graphics3d/skinnedmodel.js";
+import { encodeVertexColors } from "../../src/graphics3d/skinnedmodelmesh.js";
+import { ColorSpace } from "../../src/core/graphic/colorspace.js";
 import { check, checkEqual, checkJson, checkNear, finish } from "../testcheck.mjs";
 
 const repositoryPath = path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), "../..");
@@ -27,7 +29,48 @@ function readArrayBuffer(filePath) {
 	const { meshDescriptionList, materialDescriptionList } = skinnedModel.interpretFbxContent(sceneData);
 	checkEqual(materialDescriptionList.length, 2, "마네킹 재질 수");
 	checkJson(meshDescriptionList.map((meshDescription) => [meshDescription.materialName, meshDescription.positions.length / 9]), [["M_Main", 5732], ["M_Joints", 8012]], "마네킹 재질마다 삼각형 수");
+	checkJson(materialDescriptionList.map((description) => [description.opacity, description.alphaMode, description.isDoubleSided]), [[1, null, true], [1, null, true]], "마네킹 재질의 면과 알파 (FBX 는 양면)");
 }
+
+// FBX 재질의 불투명도: Opacity 가 먼저, 없으면 1 - 비침 배 x 비침 색의 평균. (비침 색이 검으면 비침 배만으로는 비치지 않는다)
+{
+	const createMaterialNode = (id, propertyList) => ({
+		name: "Material",
+		properties: [{ value: id }, { value: "M" + id }],
+		children: [{ name: "Properties70", properties: [], children: propertyList.map(([key, ...values]) => ({ name: "P", properties: [key, "", "", "A", ...values].map((value) => ({ value: value })), children: [] })) }],
+	});
+	const nodeList = [
+		createMaterialNode(1, []),
+		createMaterialNode(2, [["Opacity", 0.25], ["TransparencyFactor", 1], ["TransparentColor", 1, 1, 1]]),
+		createMaterialNode(3, [["TransparencyFactor", 0.5], ["TransparentColor", 1, 1, 0.5]]),
+		createMaterialNode(4, [["TransparencyFactor", 1]]),
+		createMaterialNode(5, [["Opacity", -1]]),
+	];
+	const materialById = new FbxLoader().interpretMaterials({ children: nodeList }, [], new Map());
+	checkNear([1, 2, 3, 4, 5].map((id) => materialById.get(id).opacity), [1, 0.25, 1 - 0.5 * 2.5 / 3, 1, 0], 1e-12, "FBX 재질의 불투명도");
+}
+
+// glTF 재질의 면과 알파 칸, 꼭짓점 색. (testdata/skinnedmaterial.glb, 처음 값은 명세대로 한 면, OPAQUE, 문턱 0.5, 색은 선형 RGBA 로 0 ~ 1)
+{
+	const { json, binaryBuffer } = SkinnedModel.readGlbChunks(readArrayBuffer(path.join(repositoryPath, "tests/graphics3d/testdata/skinnedmaterial.glb")));
+	const skinnedModel = SkinnedModel.createWithoutShaderProgram();
+	const { meshDescriptionList, materialDescriptionList } = skinnedModel.interpretContent(json, binaryBuffer);
+	const readRow = (name) => {
+		const description = materialDescriptionList[json.materials.findIndex((material) => material.name === name)];
+		return [description.opacity, description.alphaMode, description.alphaCutoff, description.isDoubleSided];
+	};
+	checkJson(["Opaque", "Mask", "MaskFactor", "MaskAll", "Blend", "DoubleBack"].map(readRow), [[0.25, "OPAQUE", 0.5, false], [1, "MASK", 0.5, false], [0.5, "MASK", 0.3, false], [1, "MASK", 1.5, false], [0.5, "BLEND", 0.5, false], [1, "OPAQUE", 0.5, true]], "glTF 재질의 면과 알파 칸");
+	const readColors = (meshIndex) => meshDescriptionList[meshIndex].vertexColors;
+	checkEqual(readColors(0), null, "꼭짓점 색이 없는 메시");
+	checkNear(Array.from(readColors(9).subarray(0, 8)), [0, 0, 0, 0, 1, 1, 1, 0], 0, "실수 VEC4 꼭짓점 색");
+	checkNear(Array.from(readColors(10).subarray(0, 8)), [1, 1, 1, 0, 1, 1, 1, 1], 0, "정수 VEC4 꼭짓점 색");
+	checkNear(Array.from(readColors(11).subarray(0, 4)), [1, 32768 / 65535, 0, 1], 1e-7, "정수 VEC3 꼭짓점 색 (알파 1)");
+	checkEqual(readColors(14).length, meshDescriptionList[14].positions.length / 3 * 4, "평평한 노멀로 푼 메시의 꼭짓점 색 수");
+}
+
+// 꼭짓점 색의 바이트. (rgb 는 엔진 색 공간의 곡선, 알파는 그대로, 범위 밖은 자른다)
+checkJson(Array.from(encodeVertexColors([0, 0.5, 1, 0.5, -1, 2, 0.002, 0.25], ColorSpace.gamma)), [0, 186, 255, 128, 0, 255, 15, 64], "감마 색 공간의 꼭짓점 색");
+checkJson(Array.from(encodeVertexColors([0, 0.5, 1, 0.5, -1, 2, 0.002, 0.25], ColorSpace.linear)), [0, 188, 255, 128, 0, 255, 7, 64], "선형 색 공간의 꼭짓점 색");
 
 // 걷기 FBX: 7.4 형식, 최상위 노드, 본 계층, 걷기 스택, 이름 매칭으로 붙인 이동 없는 클립.
 {

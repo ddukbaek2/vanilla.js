@@ -149,6 +149,7 @@ export class ShapeDefinition2D extends Object {
 	/** @type { number } */ density; // 밀도. (넓이당 질량, 기본 1)
 	/** @type { number } */ friction; // 마찰 계수. (기본 0.6, 두 모양의 값은 곱의 제곱근으로 섞는다)
 	/** @type { number } */ restitution; // 반발 계수. (기본 0, 두 모양의 값은 큰 쪽을 쓴다)
+	/** @type { number } */ rollingResistance; // 구름 저항. (보통 0 ~ 1, 기본 0 이면 구르는 원과 캡슐이 평지에서 멈추지 않는다. 두 모양의 값은 큰 쪽을 쓰고, 버티는 돌림힘의 한도는 이 값 x 두 모양의 반지름 가운데 큰 것 x 누르는 힘이다. 반지름은 원, 캡슐, 모서리가 둥근 다각형에 있다)
 	/** @type { CollisionFilter2D } */ filter; // 충돌 거르기.
 	/** @type { boolean } */ isSensor; // 센서인지. (부딪히지 않고 겹침 사건만 낸다, 기본 거짓)
 	/** @type { boolean } */ enableSensorEvents; // 센서에 들어가고 나갈 때 사건을 낼지. (기본 참)
@@ -156,7 +157,7 @@ export class ShapeDefinition2D extends Object {
 	/** @type { any } */ userData; // 사용자 값.
 
 	//==============================================================================
-	// 생성. (밀도 1, 마찰 0.6, 반발 0)
+	// 생성. (밀도 1, 마찰 0.6, 반발 0, 구름 저항 0)
 	//==============================================================================
 	/**
 	 * @constructor
@@ -166,6 +167,7 @@ export class ShapeDefinition2D extends Object {
 		this.density = 1;
 		this.friction = 0.6;
 		this.restitution = 0;
+		this.rollingResistance = 0;
 		this.filter = new CollisionFilter2D();
 		this.isSensor = false;
 		this.enableSensorEvents = true;
@@ -198,6 +200,7 @@ export class ChainDefinition2D extends Object {
 	/** @type { boolean } */ isLoop; // 끝과 처음을 이을지. (기본 거짓)
 	/** @type { number } */ friction; // 마찰 계수. (기본 0.6)
 	/** @type { number } */ restitution; // 반발 계수. (기본 0)
+	/** @type { number } */ rollingResistance; // 구름 저항. (기본 0, ShapeDefinition2D 와 같다)
 	/** @type { CollisionFilter2D } */ filter; // 충돌 거르기.
 	/** @type { any } */ userData; // 사용자 값. (선분마다 같은 값)
 
@@ -213,6 +216,7 @@ export class ChainDefinition2D extends Object {
 		this.isLoop = false;
 		this.friction = 0.6;
 		this.restitution = 0;
+		this.rollingResistance = 0;
 		this.filter = new CollisionFilter2D();
 		this.userData = null;
 	}
@@ -245,6 +249,7 @@ export class ShapeData extends Object {
 		this.density = 1;
 		this.friction = 0.6;
 		this.restitution = 0;
+		this.rollingResistance = 0;
 		this.categoryBits = 1;
 		this.maskBits = 0xffffffff;
 		this.groupIndex = 0;
@@ -430,6 +435,46 @@ export class Shape2D extends Object {
 	getRestitution() {
 		const data = this.getData();
 		return data.restitution;
+	}
+
+	//==============================================================================
+	// 구름 저항 설정. (다음 걸음부터)
+	//==============================================================================
+	/**
+	 * @param { number } rollingResistance 구름 저항. (0 이상, 보통 0 ~ 1, 원과 캡슐처럼 반지름이 있는 모양이 닿은 짝에만 걸린다)
+	 * @example <caption>평지에서 멈추는 공</caption>
+	 * import { Vector2 } from "./import.js";
+	 * import * as Experimental from "./src/experimental/experimental.js";
+	 *
+	 * const world = new Experimental.PhysicsWorld2D(new Experimental.WorldDefinition2D(1));
+	 * const groundId = world.createBody(new Experimental.BodyDefinition2D());
+	 * world.createShape(groundId, new Experimental.ShapeDefinition2D(), Experimental.Segment2D.create(Vector2.create(-20, 0), Vector2.create(20, 0)));
+	 * const bodyDefinition = new Experimental.BodyDefinition2D();
+	 * bodyDefinition.type = Experimental.BodyType2D.dynamic;
+	 * bodyDefinition.position = Vector2.create(0, -0.5);
+	 * bodyDefinition.linearVelocity = Vector2.create(2, 0);
+	 * const ballId = world.createBody(bodyDefinition);
+	 * const shapeId = world.createShape(ballId, new Experimental.ShapeDefinition2D(), Experimental.Circle2D.create(Vector2.zero(), 0.5));
+	 * world.getShape(shapeId).setRollingResistance(0.1);
+	 * for (let stepIndex = 0; stepIndex < 300; ++stepIndex) {
+	 * 	world.step(1 / 60, 4);
+	 * }
+	 * console.log(world.getBody(ballId).getLinearVelocity().length() < 0.001);
+	 */
+	setRollingResistance(rollingResistance) {
+		const data = this.getData();
+		data.rollingResistance = System.Math.max(0, rollingResistance);
+	}
+
+	//==============================================================================
+	// 구름 저항 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 구름 저항.
+	 */
+	getRollingResistance() {
+		const data = this.getData();
+		return data.rollingResistance;
 	}
 
 	//==============================================================================

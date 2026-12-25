@@ -312,6 +312,8 @@ export class Text extends Component {
 	/** @private @type { string } */ #textBaseline;
 	/** @private @type { string } */ #textDirection; // 문단의 방향. ("inherit" 면 그리는 때의 Graphic 방향을 따른다)
 	/** @private @type { string } */ #textRenderMode; // 글자를 그리는 방식. (TextRenderMode.inherit 면 그리는 때의 Graphic 방식을 따른다)
+	/** @private @type { number | null } */ #textWeight; // 거리장 글자의 획 굵기에 더하는 폭. (글자 크기에 대한 비율, null 이면 그리는 때의 Graphic 값을 따른다)
+	/** @private @type { number | null } */ #textSoftness; // 거리장 글자의 가장자리 폭에 더하는 폭. (글자 크기에 대한 비율, null 이면 그리는 때의 Graphic 값을 따른다)
 	/** @private @type { number } */ #wordWrapWidth; // 0 이면 한 줄. 넘으면 이 폭에서 줄을 바꾼다.
 	/** @private @type { string } */ #wrapMode; // "word": 공백 단위(넘치는 단어는 글자 분할) | "char": 글자 단위.
 	/** @private @type { number } */ #lineSpacing; // 줄 간격 배율.
@@ -372,6 +374,8 @@ export class Text extends Component {
 		this.#textBaseline = "middle";
 		this.#textDirection = "inherit";
 		this.#textRenderMode = TextRenderMode.inherit;
+		this.#textWeight = null;
+		this.#textSoftness = null;
 		this.#wordWrapWidth = 0;
 		this.#wrapMode = "word";
 		this.#lineSpacing = 1.25;
@@ -422,7 +426,11 @@ export class Text extends Component {
 			graphic.setTextDirection(this.#textDirection);
 		}
 		const previousTextRenderMode = graphic.getTextRenderMode();
+		const previousTextWeight = graphic.getTextWeight();
+		const previousTextSoftness = graphic.getTextSoftness();
 		graphic.setTextRenderMode(this.#textRenderMode);
+		graphic.setTextWeight(this.#textWeight);
+		graphic.setTextSoftness(this.#textSoftness);
 		if (this.#wordWrapWidth > 0 || text.indexOf("\n") >= 0) {
 			this.drawWrappedText(graphic, contentSize, text);
 		}
@@ -433,6 +441,8 @@ export class Text extends Component {
 			}
 		}
 		graphic.setTextRenderMode(previousTextRenderMode);
+		graphic.setTextWeight(previousTextWeight);
+		graphic.setTextSoftness(previousTextSoftness);
 	}
 
 	//==============================================================================
@@ -1031,6 +1041,8 @@ export class Text extends Component {
 		geometryKey.add(this.#textBaseline);
 		geometryKey.add(this.#textDirection);
 		geometryKey.add(this.#textRenderMode);
+		geometryKey.add(this.#textWeight);
+		geometryKey.add(this.#textSoftness);
 		geometryKey.add(this.#wordWrapWidth);
 		geometryKey.add(this.#wrapMode);
 		geometryKey.add(this.#lineSpacing);
@@ -1802,6 +1814,100 @@ export class Text extends Component {
 	 */
 	getTextRenderMode() {
 		return this.#textRenderMode;
+	}
+
+	//==============================================================================
+	// 거리장 글자의 획 굵기 설정. (Graphic.setTextWeight 를 이 글자에만 걸기, 단위와 한계는 거기 적은 것과 같다)
+	// - Graphic 의 값에 더하지 않고 그 값을 대신한다. 거리장으로 그리는 글자에만 걸리고, 밑줄과 취소선의 굵기는 그대로다.
+	//==============================================================================
+	/**
+	 * @param { number | null } textWeight 획 굵기에 더하는 폭. (글자 크기에 대한 비율, 처음은 null, 그리는 때의 Graphic 값을 따른다)
+	 * @example <caption>굵기가 숨 쉬듯 움직이는 글자</caption>
+	 * import { Engine, EngineConfiguration, Scene, Text, TextRenderMode, Vector2, WorldNode } from "./build/vanilla.js";
+	 *
+	 * class MainScene extends Scene {
+	 * 	async load(engine) {
+	 * 		await super.load(engine);
+	 * 		const labelNode = new WorldNode();
+	 * 		labelNode.setContentSize(Vector2.create(480, 80));
+	 * 		labelNode.setLocalPosition(Vector2.create(320, 180));
+	 * 		this.text = labelNode.addComponent(Text);
+	 * 		this.text.setFontSize(48);
+	 * 		this.text.setText("Breathing");
+	 * 		this.text.setTextRenderMode(TextRenderMode.distanceField);
+	 * 		const root = this.getRoot();
+	 * 		root.addChild(labelNode);
+	 * 		this.elapsedTime = 0;
+	 * 	}
+	 *
+	 * 	update(deltaTime) {
+	 * 		super.update(deltaTime);
+	 * 		this.elapsedTime += deltaTime;
+	 * 		this.text.setTextWeight(0.03 + Math.sin(this.elapsedTime * 3) * 0.03);
+	 * 	}
+	 * }
+	 *
+	 * const engineConfiguration = new EngineConfiguration();
+	 * engineConfiguration.referenceResolutionSize = Vector2.create(640, 360);
+	 * const engine = new Engine(engineConfiguration);
+	 * engine.run(new MainScene());
+	 */
+	setTextWeight(textWeight) {
+		this.#textWeight = textWeight;
+	}
+
+	//==============================================================================
+	// 거리장 글자의 획 굵기 반환.
+	//==============================================================================
+	/**
+	 * @returns { number | null } 획 굵기에 더하는 폭. (글자 크기에 대한 비율, Graphic 값을 따르면 null)
+	 */
+	getTextWeight() {
+		return this.#textWeight;
+	}
+
+	//==============================================================================
+	// 거리장 글자의 가장자리 부드러움 설정. (Graphic.setTextSoftness 를 이 글자에만 걸기, 단위와 한계는 거기 적은 것과 같다)
+	// - Graphic 의 값에 더하지 않고 그 값을 대신한다. 거리장으로 그리는 글자에만 걸린다.
+	//==============================================================================
+	/**
+	 * @param { number | null } textSoftness 가장자리 폭에 더하는 폭. (글자 크기에 대한 비율, 음수는 0 과 같다, 처음은 null, 그리는 때의 Graphic 값을 따른다)
+	 * @example <caption>가장자리가 부드러운 글자</caption>
+	 * import { Engine, EngineConfiguration, Scene, Text, TextRenderMode, Vector2, WorldNode } from "./build/vanilla.js";
+	 *
+	 * class MainScene extends Scene {
+	 * 	async load(engine) {
+	 * 		await super.load(engine);
+	 * 		const labelNode = new WorldNode();
+	 * 		labelNode.setContentSize(Vector2.create(480, 80));
+	 * 		labelNode.setLocalPosition(Vector2.create(320, 180));
+	 * 		const text = labelNode.addComponent(Text);
+	 * 		text.setFontSize(40);
+	 * 		text.setText("Soft edges");
+	 * 		text.setTextRenderMode(TextRenderMode.distanceField);
+	 * 		text.setTextSoftness(0.06);
+	 * 		const root = this.getRoot();
+	 * 		root.addChild(labelNode);
+	 * 	}
+	 * }
+	 *
+	 * const engineConfiguration = new EngineConfiguration();
+	 * engineConfiguration.referenceResolutionSize = Vector2.create(640, 360);
+	 * const engine = new Engine(engineConfiguration);
+	 * engine.run(new MainScene());
+	 */
+	setTextSoftness(textSoftness) {
+		this.#textSoftness = textSoftness;
+	}
+
+	//==============================================================================
+	// 거리장 글자의 가장자리 부드러움 반환.
+	//==============================================================================
+	/**
+	 * @returns { number | null } 가장자리 폭에 더하는 폭. (글자 크기에 대한 비율, Graphic 값을 따르면 null)
+	 */
+	getTextSoftness() {
+		return this.#textSoftness;
 	}
 
 	//==============================================================================

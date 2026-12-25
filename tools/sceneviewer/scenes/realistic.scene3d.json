@@ -1,0 +1,132 @@
+{
+	"kind": "scene3d",
+	"version": 1,
+	"name": "Realistic Material",
+	"colorSpace": "linear",
+	"activeCamera": "main",
+	"cameras": [
+		{
+			"name": "main",
+			"fieldOfView": 0.55,
+			"eyePosition": [1.9, 1.5, 4.6],
+			"targetPosition": [0, 0.8, 0],
+			"fit": {
+				"object": "model",
+				"margin": 1.35
+			}
+		}
+	],
+	"light": {
+		"isEnergyNormalized": true,
+		"sunDirection": [-0.62, -0.55, -0.56],
+		"sunColor": [4.6, 4.1, 3.4]
+	},
+	"environment": {
+		"sky": {
+			"zenithColor": [0.14, 0.3, 0.66],
+			"horizonColor": [0.62, 0.74, 0.88],
+			"groundColor": [0.2, 0.19, 0.175]
+		},
+		"reflectionResolution": 256,
+		"isSkyVisible": true,
+		"skyBlur": 0.15,
+		"backgroundColor": [0.6, 0.7, 0.85]
+	},
+	"shadow": {
+		"resolution": 4096,
+		"filter": "pcss32",
+		"strength": 1,
+		"lightAngularRadius": 0.01
+	},
+	"postProcess": {
+		"sampleCount": 4,
+		"depthBits": 24,
+		"exposure": 0.8,
+		"toneMapping": "aces",
+		"bloom": {
+			"isEnabled": true,
+			"strength": 0.12,
+			"levelCount": 5,
+			"threshold": 1.2,
+			"knee": 0.4
+		},
+		"ambientOcclusion": {
+			"isEnabled": true,
+			"intensity": 0.8,
+			"radius": 0.3,
+			"isMultiBounce": true
+		},
+		"screenReflection": {
+			"isEnabled": true,
+			"maximumDistance": 6
+		},
+		"vignetteStrength": 0.12,
+		"fxaa": {
+			"isEnabled": true
+		}
+	},
+	"materials": [
+		{
+			"name": "ground",
+			"type": "lit",
+			"baseColorFactor": [0.32, 0.31, 0.29],
+			"roughnessFactor": 0.42
+		},
+		{
+			"name": "chrome",
+			"type": "lit",
+			"baseColorFactor": [0.95, 0.95, 0.95],
+			"metallicFactor": 1,
+			"roughnessFactor": 0.04
+		},
+		{
+			"name": "gray",
+			"type": "lit",
+			"baseColorFactor": [0.18, 0.18, 0.18],
+			"roughnessFactor": 1
+		}
+	],
+	"objects": [
+		{
+			"name": "ground",
+			"mesh": {
+				"type": "cylinder",
+				"radiusTop": 2.6,
+				"radiusBottom": 2.6,
+				"height": 0.06,
+				"radialSegments": 96
+			},
+			"position": [0, -0.03, 0],
+			"material": "ground"
+		},
+		{
+			"name": "chromeBall",
+			"mesh": {
+				"type": "sphere",
+				"radius": 0.14
+			},
+			"position": [-1, 0.14, 0.2],
+			"material": "chrome",
+			"drawOptions": {
+				"screenReflection": 0
+			}
+		},
+		{
+			"name": "grayBall",
+			"mesh": {
+				"type": "sphere",
+				"radius": 0.14
+			},
+			"position": [1, 0.14, -0.25],
+			"material": "gray"
+		},
+		{
+			"name": "model",
+			"isSlot": true,
+			"fit": {
+				"size": 1.8,
+				"axis": "largest"
+			}
+		}
+	]
+}

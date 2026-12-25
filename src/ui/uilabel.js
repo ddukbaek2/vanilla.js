@@ -842,6 +842,62 @@ export class UILabel extends UIView {
 	}
 
 	//==============================================================================
+	// 거리장 글자의 획 굵기 설정. (Text.setTextWeight 와 같다)
+	//==============================================================================
+	/**
+	 * @param { number | null } textWeight 획 굵기에 더하는 폭. (글자 크기에 대한 비율, 처음은 null, 그리는 때의 Graphic 값을 따른다)
+	 */
+	setTextWeight(textWeight) {
+		if (this.#text) {
+			this.#text.setTextWeight(textWeight);
+		}
+		if (this.#richText) {
+			this.#richText.setTextWeight(textWeight);
+		}
+	}
+
+	//==============================================================================
+	// 거리장 글자의 획 굵기 반환.
+	//==============================================================================
+	/**
+	 * @returns { number | null } 획 굵기에 더하는 폭. (Graphic 값을 따르거나 노드에 붙기 전이면 null)
+	 */
+	getTextWeight() {
+		if (this.#text) {
+			return this.#text.getTextWeight();
+		}
+		return null;
+	}
+
+	//==============================================================================
+	// 거리장 글자의 가장자리 부드러움 설정. (Text.setTextSoftness 와 같다)
+	//==============================================================================
+	/**
+	 * @param { number | null } textSoftness 가장자리 폭에 더하는 폭. (글자 크기에 대한 비율, 처음은 null, 그리는 때의 Graphic 값을 따른다)
+	 */
+	setTextSoftness(textSoftness) {
+		if (this.#text) {
+			this.#text.setTextSoftness(textSoftness);
+		}
+		if (this.#richText) {
+			this.#richText.setTextSoftness(textSoftness);
+		}
+	}
+
+	//==============================================================================
+	// 거리장 글자의 가장자리 부드러움 반환.
+	//==============================================================================
+	/**
+	 * @returns { number | null } 가장자리 폭에 더하는 폭. (Graphic 값을 따르거나 노드에 붙기 전이면 null)
+	 */
+	getTextSoftness() {
+		if (this.#text) {
+			return this.#text.getTextSoftness();
+		}
+		return null;
+	}
+
+	//==============================================================================
 	// 세로 정렬 설정.
 	//==============================================================================
 	/**

@@ -8,6 +8,7 @@ import { Rect } from "../../base/rect.js";
 import { Color } from "../../base/color.js";
 import { TransformMatrix } from "../../base/transformmatrix.js";
 import { Component } from "../../core/component.js";
+import { RenderTargetImage } from "../../core/graphic/rendertargetimage.js";
 import { Tileset, TileRenderSize, TileFillMode, TileCollisionShape } from "./tileset.js";
 import { TilemapLayer, DEFAULT_CHUNK_SIZE } from "./tilemaplayer.js";
 
@@ -1793,9 +1794,10 @@ export class Tilemap extends Component {
 		const imageWidth = image.width;
 		const imageHeight = image.height;
 		const leftU = placement.sourceX / imageWidth;
-		const topV = placement.sourceY / imageHeight;
+		const isBottomUp = image instanceof RenderTargetImage; // 렌더 타깃의 텍스처는 아래 줄이 0 행이다.
+		const topV = (isBottomUp ? imageHeight - placement.sourceY : placement.sourceY) / imageHeight;
 		const rightU = (placement.sourceX + placement.sourceWidth) / imageWidth;
-		const bottomV = (placement.sourceY + placement.sourceHeight) / imageHeight;
+		const bottomV = (isBottomUp ? imageHeight - placement.sourceY - placement.sourceHeight : placement.sourceY + placement.sourceHeight) / imageHeight;
 		const vertexData = drawState.vertexData;
 		let offset = drawState.floatOffset;
 		vertexData[offset++] = leftTopX;

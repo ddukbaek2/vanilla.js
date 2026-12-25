@@ -15,6 +15,7 @@
 const System = globalThis;
 import { Object } from "../../base/object.js";
 import { ScreenMsaaResolvePath } from "../qualitysettings.js";
+import { chooseSampleCount, readSupportedSampleCountList } from "./samplecount.js";
 
 
 //==============================================================================
@@ -35,6 +36,7 @@ export class ScreenFramebuffer extends Object {
 	/** @private @type { object } */ #webGLStateCache; // 컨텍스트의 상태 캐시. (WebGLStateCache, null 묶음을 이 판으로 돌린다)
 	/** @private @type { boolean } */ #isPreserveDrawingBuffer; // 프레임 사이에 그린 것을 남기는지. (거짓이면 프레임 첫머리에 비운다)
 	/** @private @type { number } */ #requestedSampleCount; // 바라는 표본 수. (0, 2, 4, 8)
+	/** @private @type { Array<number> } */ #supportedSampleCountList; // 판의 색과 깊이 스텐실 포맷이 모두 받는 표본 수. (빈 목록이면 아직 못 읽었다)
 	/** @private @type { WebGLFramebuffer | null } */ #framebuffer; // 멀티샘플 판. (없으면 null)
 	/** @private @type { WebGLRenderbuffer | null } */ #colorRenderbuffer; // 색 렌더버퍼. (RGB8)
 	/** @private @type { WebGLRenderbuffer | null } */ #depthStencilRenderbuffer; // 깊이와 스텐실 렌더버퍼. (DEPTH24_STENCIL8)
@@ -66,6 +68,7 @@ export class ScreenFramebuffer extends Object {
 		this.#webGLStateCache = webGLStateCache;
 		this.#isPreserveDrawingBuffer = isPreserveDrawingBuffer === true;
 		this.#requestedSampleCount = 0;
+		this.#supportedSampleCountList = [];
 		this.#framebuffer = null;
 		this.#colorRenderbuffer = null;
 		this.#depthStencilRenderbuffer = null;
@@ -89,7 +92,7 @@ export class ScreenFramebuffer extends Object {
 	// 바라는 표본 수 설정. (다음 beginFrame 에서 판을 다시 짓는다, 2 보다 작으면 판을 지운다)
 	//==============================================================================
 	/**
-	 * @param { number } sampleCount 표본 수. (0, 2, 4, 8, 기기 MAX_SAMPLES 로 줄여 짓는다)
+	 * @param { number } sampleCount 표본 수. (0, 2, 4, 8, 기기가 받는 수로 맞춰 짓는다)
 	 */
 	setRequestedSampleCount(sampleCount) {
 		const requestedSampleCount = System.Number.isFinite(sampleCount) ? System.Math.max(0, System.Math.floor(sampleCount)) : 0;
@@ -107,7 +110,7 @@ export class ScreenFramebuffer extends Object {
 	}
 
 	//==============================================================================
-	// 바라는 표본 수를 기기 한도로 줄인 값 반환. (2 보다 작으면 0, MAX_SAMPLES 아래의 2, 4, 8 가운데 가장 큰 것)
+	// 바라는 표본 수를 기기가 받는 수로 맞춘 값 반환. (2 보다 작으면 0, 받는 수 가운데 바라는 수보다 크거나 같은 가장 작은 것, 없으면 가장 큰 것)
 	//==============================================================================
 	/**
 	 * @returns { number } 지을 표본 수.
@@ -117,15 +120,11 @@ export class ScreenFramebuffer extends Object {
 		if (requestedSampleCount < 2) {
 			return 0;
 		}
-		const webGL2RenderingContext = this.#webGL2RenderingContext;
-		const maximumSampleCount = webGL2RenderingContext.getParameter(webGL2RenderingContext.MAX_SAMPLES);
-		let limitedSampleCount = 0;
-		for (const sampleCount of [2, 4, 8]) {
-			if (sampleCount <= requestedSampleCount && sampleCount <= maximumSampleCount) {
-				limitedSampleCount = sampleCount;
-			}
+		if (this.#supportedSampleCountList.length === 0) {
+			const webGL2RenderingContext = this.#webGL2RenderingContext;
+			this.#supportedSampleCountList = readSupportedSampleCountList(webGL2RenderingContext, [webGL2RenderingContext.RGB8, webGL2RenderingContext.DEPTH24_STENCIL8]);
 		}
-		return limitedSampleCount;
+		return chooseSampleCount(requestedSampleCount, this.#supportedSampleCountList);
 	}
 
 	//==============================================================================
@@ -290,7 +289,7 @@ export class ScreenFramebuffer extends Object {
 	 * @private
 	 * @param { number } width 너비.
 	 * @param { number } height 높이.
-	 * @param { number } sampleCount 표본 수. (기기 한도로 줄인 것)
+	 * @param { number } sampleCount 표본 수. (기기가 받는 수로 맞춘 것)
 	 */
 	buildFramebuffer(width, height, sampleCount) {
 		const webGL2RenderingContext = this.#webGL2RenderingContext;

@@ -29,14 +29,6 @@ export { SpatialAudioPlayer } from "./spatialaudio/spatialaudioplayer.js";
 export { SpatialAudioListener } from "./spatialaudio/spatialaudiolistener.js";
 export { AudioSource2D } from "./spatialaudio/audiosource2d.js";
 export { AudioListener2D } from "./spatialaudio/audiolistener2d.js";
-/**
- * @deprecated 세이브 슬롯은 제자리(src/misc/savegamemanager.js, src/misc/savestorage.js)로 옮겨 import.js 에서 바로 낸다. 이 다시 내보내기는 한 판 동안만 두고 뺀다. (Experimental.SaveGameManager 대신 import { SaveGameManager } from "./build/vanilla.js")
- */
-export { SaveGameManager, SaveGameError, SaveSlotInfo, SaveSlotOptions, calculateCrc32 } from "../misc/savegamemanager.js";
-/**
- * @deprecated 세이브 저장소는 제자리(src/misc/savestorage.js)로 옮겨 import.js 에서 바로 낸다. 이 다시 내보내기는 한 판 동안만 두고 뺀다.
- */
-export { SaveStorage, LocalSaveStorage, MemorySaveStorage, SaveCloudProvider } from "../misc/savestorage.js";
 export * from "./skeleton2d/skeleton2dexports.js";
 export { AABB2D } from "./spatial/aabb2d.js";
 export { DynamicTree } from "./spatial/dynamictree.js";
@@ -49,4 +41,17 @@ export { JointType2D, DistanceJointDefinition2D, RevoluteJointDefinition2D, Weld
 export { WorldDefinition2D, ContactEvent2D, SensorEvent2D, RayResult2D, PhysicsWorld2D } from "./physics2d/physicsworld2d.js";
 export { PhysicsDebugDraw2D } from "./physics2d/physicsdebugdraw2d.js";
 export { RigidBody2D } from "./physics2d/rigidbody2d.js";
+export { AABB3D } from "./spatial/aabb3d.js";
+export { DynamicTree3D } from "./spatial/dynamictree3d.js";
+export { PhysicsMath3D, InertiaTensor3D } from "./physics3d/physicsmath3d.js";
+export { ShapeType3D, Sphere3D, Capsule3D, Box3D, ConvexHull3D, TriangleMesh3D, HeightField3D, PHYSICS3D_MAXIMUM_HULL_VERTICES } from "./physics3d/geometry3d.js";
+export { BodyId3D, ShapeId3D, JointId3D } from "./physics3d/physicsid3d.js";
+export { BodyType3D, MotionLock3D, BodyDefinition3D, Body3D } from "./physics3d/body3d.js";
+export { CollisionFilter3D, QueryFilter3D, ShapeDefinition3D, Shape3D } from "./physics3d/shape3d.js";
+export { JointType3D, DistanceJointDefinition3D, BallJointDefinition3D, HingeJointDefinition3D, SliderJointDefinition3D, WeldJointDefinition3D, WheelJointDefinition3D, Joint3D } from "./physics3d/joint3d.js";
+export { WorldDefinition3D, ContactEvent3D, ContactHitEvent3D, SensorEvent3D, RayResult3D, ShapeCastResult3D, ClosestPointResult3D, PhysicsWorld3D } from "./physics3d/physicsworld3d.js";
+export { PhysicsDebugLine3D, PhysicsDebugContact3D, PhysicsDebugDraw3D } from "./physics3d/physicsdebugdraw3d.js";
+export { CharacterCollision3D, CharacterHit3D, CharacterController3D } from "./physics3d/charactercontroller3d.js";
+export * from "./animation3d/animation3dexports.js";
+export * from "./navigation3d/navigation3dexports.js";
 export {};
