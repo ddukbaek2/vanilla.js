@@ -9,7 +9,7 @@ Load a single bundle as a module and scenes, nodes, input, UI, particles and aud
 
 ![Toon Shading example: a VRM character rendered with a 3 tone ramp, face shadows, hair highlights, outlines and bloom](../images/toon-shading.webp)
 
-- Zero runtime dependencies. Bundling the 0.4.4 source with the commands below gives `vanilla.min.js` at about 1.8 MB, about 0.52 MB with `gzip -9`. (The drafts in src/experimental are not in the bundle) When a game is bundled from source with esbuild, only what it uses is included. (A game that uses only 2D and UI drops 3D)
+- Zero runtime dependencies. Bundling the 0.4.4 source with the commands below gives `vanilla.min.js` at about 1.9 MB, about 0.55 MB with `gzip -9`. (The drafts in src/experimental are not in the bundle) When a game is bundled from source with esbuild, only what it uses is included. (A game that uses only 2D and UI drops 3D)
 - WebGL2 renderer. Sprites, text, shapes and masks share the same output path, and batching and off-screen culling are on by default
 - Blend modes cover all 26 Canvas2D compositing modes. 13 of them, such as overlay, soft-light and hue, plus multiply when drawing to a render target, copy the area under the draw region and blend in a shader following the W3C Compositing and Blending formulas
 - A UI system with a node / component structure, resolution-aware views, constraint-based layout and window stacking

@@ -11,31 +11,6 @@ import { readMatrixDeterminant } from "../renderer3d.js";
 import { readGltfSurfaceDescription, resolveSurfaceDescription } from "../surfacedescription.js";
 import { ToonBlendMode } from "./toonmaterial.js";
 
-//==============================================================================
-// GLB 꼭짓점 색(COLOR_0)의 채널 하나. (readGlbArrays, readGlbNodeArrays 의 outlineOptions.outlineDepthFromVertexColor)
-// - 새로 짓는 바깥선 껍데기의 점마다 깊이 밀기를 COLOR_0 의 그 채널 x outlineDepthScale 로 담는다. (CEDEC 2024 의 꼭짓점 깊이 밀기, 툰 렌더러의 outlineVertexDepthScale)
-//   https://game.watch.impress.co.jp/docs/kikaku/1617901.html "アウトライン用の頂点を奥にずらすことで、一番外側の輪郭だけが残って見える"
-//==============================================================================
-/**
- * @enum { string }
- * @example <caption>꼭짓점 색 R 을 바깥선 깊이 밀기로 읽기</caption>
- * import { ToonRenderer, ToonVertexColorChannel, readGlbArrays, Matrix4, Vector3 } from "./vanilla.js";
- * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
- * const arrayBuffer = await (await fetch("examples/ancientmountain/assets/fox.glb")).arrayBuffer();
- * const arrays = readGlbArrays(arrayBuffer, { width: 0.6, addedParts: ["fox"], outlineDepthFromVertexColor: ToonVertexColorChannel.r, outlineDepthScale: 2 }, renderer.getColorSpace());
- * const mesh = renderer.createMesh(arrays);
- * renderer.beginFrameWithMatrices(Matrix4.createLookAt(Vector3.create(0, 60, 160), Vector3.create(0, 30, 0), Vector3.create(0, 1, 0)), Matrix4.createPerspective(0.8, 1, 1, 1000));
- * renderer.drawMesh(mesh, Matrix4.createIdentity(), { outlineVertexDepthScale: 1 });
- * renderer.endFrame();
- */
-export const ToonVertexColorChannel = System.Object.freeze({
-	r: "r", // 빨강.
-	g: "g", // 초록.
-	b: "b", // 파랑.
-});
-const VERTEX_COLOR_CHANNEL_INDEX_TABLE = System.Object.freeze({ r: 0, g: 1, b: 2 }); // 채널 이름마다 COLOR_0 의 성분 자리.
-
-
 /**
  * @example <caption>GLB 모형을 읽어 움직임 자세로 그리기</caption>
  * import { ToonRenderer, readGlbArrays, writeSkinPose, Camera3D, Matrix4, Vector3 } from "./vanilla.js";
@@ -86,6 +61,30 @@ const VERTEX_COLOR_CHANNEL_INDEX_TABLE = System.Object.freeze({ r: 0, g: 1, b: 2
 // 엔진의 GLB 읽기는 엔진의 PBR 모형(SkinnedModel) 안에 묶여 있어, 툰 그리기에 쓸 꼭짓점 배열만 여기서 뽑는다.
 //==============================================================================
 
+
+//==============================================================================
+// GLB 꼭짓점 색(COLOR_0)의 채널 하나. (readGlbArrays, readGlbNodeArrays 의 outlineOptions.outlineDepthFromVertexColor)
+// - 새로 짓는 바깥선 껍데기의 점마다 깊이 밀기를 COLOR_0 의 그 채널 x outlineDepthScale 로 담는다. (CEDEC 2024 의 꼭짓점 깊이 밀기, 툰 렌더러의 outlineVertexDepthScale)
+//   https://game.watch.impress.co.jp/docs/kikaku/1617901.html "アウトライン用の頂点を奥にずらすことで、一番外側の輪郭だけが残って見える"
+//==============================================================================
+/**
+ * @enum { string }
+ * @example <caption>꼭짓점 색 R 을 바깥선 깊이 밀기로 읽기</caption>
+ * import { ToonRenderer, ToonVertexColorChannel, readGlbArrays, Matrix4, Vector3 } from "./vanilla.js";
+ * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+ * const arrayBuffer = await (await fetch("examples/ancientmountain/assets/fox.glb")).arrayBuffer();
+ * const arrays = readGlbArrays(arrayBuffer, { width: 0.6, addedParts: ["fox"], outlineDepthFromVertexColor: ToonVertexColorChannel.r, outlineDepthScale: 2 }, renderer.getColorSpace());
+ * const mesh = renderer.createMesh(arrays);
+ * renderer.beginFrameWithMatrices(Matrix4.createLookAt(Vector3.create(0, 60, 160), Vector3.create(0, 30, 0), Vector3.create(0, 1, 0)), Matrix4.createPerspective(0.8, 1, 1, 1000));
+ * renderer.drawMesh(mesh, Matrix4.createIdentity(), { outlineVertexDepthScale: 1 });
+ * renderer.endFrame();
+ */
+export const ToonVertexColorChannel = System.Object.freeze({
+	r: "r", // 빨강.
+	g: "g", // 초록.
+	b: "b", // 파랑.
+});
+const VERTEX_COLOR_CHANNEL_INDEX_TABLE = System.Object.freeze({ r: 0, g: 1, b: 2 }); // 채널 이름마다 COLOR_0 의 성분 자리.
 
 //==============================================================================
 // GLB 꼭짓점 색(COLOR_0)의 쓰임. (readGlbArrays, readGlbNodeArrays 의 readOptions.vertexColorUsage)
