@@ -220,11 +220,7 @@ void main() {
 		shadowFactor = mix(1.0, sampleShadowFactor(), shadowStrength);
 	}
 #endif
-	Light sun;
-	sun.direction = normalize(-sunDirection);
-	sun.color = sunRadiance;
-	sun.shadow = shadowFactor;
-	vec3 color = evaluateDirect(surface, sun);
+	vec3 color = evaluateDirect(surface, normalize(-sunDirection), sunRadiance, shadowFactor);
 #if defined(LIT_FILL_LIGHT) || defined(LIT_POINT_LIGHTS)
 	color += readAdditionalLighting(surface, LIT_PI);
 #endif
@@ -259,8 +255,8 @@ export const LEGACY_LIT_SHADOW_CHUNK = LEGACY_LIT_SHADOW_HEAD_GLSL + "#define sh
 export const LEGACY_LIT_SHADOW_REGION_CHUNK = LEGACY_LIT_SHADOW_HEAD_GLSL + composeShadowRegionFactorGlsl("float sampleShadowFactor()", SKINNED_SHADOW_BIAS_GLSL, "readShadowRegion", "") + LEGACY_LIT_SHADOW_READ_GLSL;
 
 // 바탕빛을 해 그림자 안에서 줄이는 자리. (반구만 받는 것과 환경, 프로브, 라이트맵을 받는 것, 구운 라이트맵은 가림을 이미 담아 줄이지 않는다)
-const LEGACY_LIT_SHADOW_ANCHOR = "	lighting.shadow = sun.shadow;\n";
-const LEGACY_LIT_SHADOW_GLSL = LEGACY_LIT_SHADOW_ANCHOR + "	indirectVisibilityScale = 0.6 + 0.4 * sun.shadow;\n";
+const LEGACY_LIT_SHADOW_ANCHOR = "	lighting.shadow = sunShadow;\n";
+const LEGACY_LIT_SHADOW_GLSL = LEGACY_LIT_SHADOW_ANCHOR + "	indirectVisibilityScale = 0.6 + 0.4 * sunShadow;\n";
 const LEGACY_LIT_HEMISPHERE_ANCHOR = "	indirect.visibility = visibility;\n";
 const LEGACY_LIT_HEMISPHERE_GLSL = "	indirect.visibility = indirectVisibilityScale * visibility;\n";
 const LEGACY_LIT_ENVIRONMENT_ANCHOR = "	return readEnvironmentIndirect(surface, hemisphere, visibility, visibility);\n";

@@ -220,6 +220,8 @@ export const ToonBufferUsage = System.Object.freeze({
 //   ToonSurface { vec3 baseColor (감마 색 공간은 sRGB, 선형 색 공간은 선형, sRGB 색을 섞을 때는 toSurfaceColor 로 바꿔 넣는다), float alpha, vec3 emission (선형), vec3 normal (월드, 단위), float glow (꼭짓점 빛남), bool isUnlit,
 //                 vec4 detail (꼭짓점 무늬 번호와 무늬 색), vec2 uv, vec2 uv1 (2 번 UV, 없으면 (0, 1)), vec3 localPosition (모형 좌표), vec3 worldPosition, vec3 viewDirection (면에서 카메라 쪽, 단위),
 //                 float shadeOffset (빛을 받는 몫에 더할 값, 그늘 경계를 옮김), float specularMask (하이라이트 배), float rimMask (림 빛 배), float matcapMask (매트캡 세기 배, 그리기 꼴 maskTexture 의 B, 없으면 1) }
+//   칸은 surface.uv 처럼 하나씩 읽고 고친다. 고친 자리, UV, 노멀, 보는 쪽은 뒤의 빛 셈이 그대로 따른다. 표면을 다른 변수에 베끼거나 값으로 받은 표면을 고치면 일부 안드로이드 GPU 에서 이 칸들이 16 비트로 줄어 무늬와 그림자가 거칠어진다.
+//   (그 GPU 는 조각 셰이더의 구조체를 16 비트로 담아 엔진이 이 칸들을 구조체 밖에 둔다. 베낀 조각은 구조체 그대로 짓는다, surfacefield.js)
 // - lightChunk: void applyLight(ToonSurface surface, inout ToonLighting lighting) 를 정의한다. 엔진이 해, 바탕빛, 채움, 점광과 스포트라이트, 하이라이트, 림을 모은 뒤 합치기 전에 부른다.
 //   ToonLighting { vec3 irradiance (바탕색에 곱할 빛, 그늘 램프를 거친 것), vec3 specular (더할 하이라이트), vec3 rim (더할 림 빛), float shadow (0 ~ 1), float sunLevel (해를 받는 밝기 단계 0 ~ 1) }
 //   합치기는 max(바탕색 x irradiance, 바탕색 x minimumBrightness) + specular x specularMask + rim x rimMask + 빛남 이다. (minimumBrightness 는 그리기 꼴, 기본 0)

@@ -148,13 +148,14 @@ export const SKIN_SURFACE_GLSL = `#if defined(SKIN_HAIR) || defined(SKIN_FACIAL_
 #endif
 const float SKIN_PI = 3.14159265;
 
+// 반사가 읽는 네 벡터는 구조체 밖에 둔다. (일부 GPU 는 구조체를 16 비트로 담아 매끈한 눈과 머리카락의 하이라이트에 알갱이가 낀다, surfacefield.js)
+vec3 skinNormal;
+vec3 skinGeometryNormal;
+vec3 skinViewDirection;
+vec3 skinStrandTangent;
 struct SkinSurface {
 	vec3 albedo;
-	vec3 normal;
 	vec3 diffuseNormal;
-	vec3 geometryNormal;
-	vec3 viewDirection;
-	vec3 strandTangent;
 	float normalDotView;
 	float roughness;
 	float fresnelBase;
@@ -204,11 +205,11 @@ float skinSpecularLobe(float normalDotHalf, float normalDotLight, float normalDo
 SkinSurface createSkinSurface(vec3 geometryNormal, vec3 viewDirection) {
 	SkinSurface skin;
 	skin.albedo = vec3(0.0);
-	skin.normal = geometryNormal;
+	skinNormal = geometryNormal;
 	skin.diffuseNormal = geometryNormal;
-	skin.geometryNormal = geometryNormal;
-	skin.viewDirection = viewDirection;
-	skin.strandTangent = vec3(0.0, 1.0, 0.0);
+	skinGeometryNormal = geometryNormal;
+	skinViewDirection = viewDirection;
+	skinStrandTangent = vec3(0.0, 1.0, 0.0);
 	skin.normalDotView = 1.0;
 	skin.roughness = 1.0;
 	skin.fresnelBase = 0.0;
@@ -253,12 +254,12 @@ SkinSurface readSkinSurface(vec2 textureCoordinate, vec3 geometryNormal, vec3 vi
 	vec3 irisNormal = readSkinLayerNormal(irisTextureCoordinate).xyz * 2.0 - 1.0;
 	vec3 diffuseTangentNormal = normalize(vec3(scleraNormal.xy + irisNormal.xy * irisMask * 0.8, 1.0));
 	skin.diffuseNormal = normalize(tangentFrame * diffuseTangentNormal);
-	skin.normal = normalize(mix(normalize(tangentFrame * normalize(vec3(scleraNormal.xy, 1.0))), geometryNormal, corneaMask));
+	skinNormal = normalize(mix(normalize(tangentFrame * normalize(vec3(scleraNormal.xy, 1.0))), geometryNormal, corneaMask));
 
 	// 홍채 안쪽 자기 차폐. (림버스 쪽 어둡고 동공 쪽으로 파여 있는 느낌)
 	skin.irisMask = irisMask;
 	skin.irisDepthShade = mix(1.0, 0.65 + 0.35 * (1.0 - limbus), irisMask);
-	skin.normalDotView = max(dot(skin.normal, viewDirection), 0.0001);
+	skin.normalDotView = max(dot(skinNormal, viewDirection), 0.0001);
 	skin.fresnelBase = 0.025;
 	skin.roughness = mix(0.16, 0.035, corneaMask);
 	return skin;
@@ -271,7 +272,7 @@ SkinSurface readSkinSurface(vec2 textureCoordinate, vec3 geometryNormal, vec3 vi
 	skin.coverage = baseColorSample.a;
 	vec3 albedo = decodeSkinBaseColor(baseColorSample.rgb) * readSkinTint();
 	vec3 cardTangent = tangentSample.xyz * 2.0 - 1.0;
-	skin.strandTangent = normalize(tangentFrame * cardTangent);
+	skinStrandTangent = normalize(tangentFrame * cardTangent);
 
 	// 뿌리 차폐. (두피 쪽 가닥은 겹쳐서 어둡다)
 	skin.rootShade = mix(1.0 - hairRootShade, 1.0, smoothstep(0.0, 0.6, tangentSample.a));
@@ -360,7 +361,7 @@ SkinSurface readSkinSurface(vec2 textureCoordinate, vec3 geometryNormal, vec3 vi
 	float heightUp = readSkinDetailHeight(textureCoordinate + vec2(0.0, detailTexelSize));
 	vec2 heightGradient = vec2(heightRight - heightLeft, heightUp - heightDown);
 	vec3 combinedTangentNormal = blendTangentNormal(tangentNormal, -heightGradient * detailStrength + microNormalXy);
-	skin.normal = normalize(tangentFrame * combinedTangentNormal);
+	skinNormal = normalize(tangentFrame * combinedTangentNormal);
 	skin.diffuseNormal = normalize(mix(geometryNormal, normalize(tangentFrame * tangentNormal), 0.75));
 
 	// 캐비티. (높이 - 저역 높이, 모공 / 주름 골 차폐)
@@ -372,7 +373,7 @@ SkinSurface readSkinSurface(vec2 textureCoordinate, vec3 geometryNormal, vec3 vi
 	float roughness = mix(roughnessRange.y, roughnessRange.x, specularMap) * roughnessMap * roughnessFactor;
 	skin.roughness = clamp(roughness * mix(1.25, 0.9, skin.cavity), 0.28, 1.0);
 	skin.fresnelBase = 0.028 * specularStrength * mix(0.7, 1.2, specularMap);
-	skin.normalDotView = max(dot(skin.normal, viewDirection), 0.0001);
+	skin.normalDotView = max(dot(skinNormal, viewDirection), 0.0001);
 	skin.albedo = albedo;
 	return skin;
 }
@@ -382,24 +383,24 @@ SkinSurface readSkinSurface(vec2 textureCoordinate, vec3 geometryNormal, vec3 vi
 void addSkinLight(inout SkinLighting lighting, SkinSurface skin, vec3 lightDirection, vec3 lightColor, float lightShadow) {
 #if defined(SKIN_HAIR_MODEL)
 	// 확산. (Kajiya 가닥 확산과 감싼 램버트를 섞어 카드 티가 덜 나게)
-	float tangentDotLight = dot(skin.strandTangent, lightDirection);
+	float tangentDotLight = dot(skinStrandTangent, lightDirection);
 	float strandDiffuse = sqrt(max(1.0 - tangentDotLight * tangentDotLight, 0.0));
-	float wrappedDiffuse = max(dot(skin.geometryNormal, lightDirection) * 0.5 + 0.5, 0.0);
+	float wrappedDiffuse = max(dot(skinGeometryNormal, lightDirection) * 0.5 + 0.5, 0.0);
 	lighting.irradiance += lightColor * mix(strandDiffuse, wrappedDiffuse, 0.55) * 0.55 * lightShadow;
 
 	// 이방성 하이라이트. (뿌리 쪽으로 민 백색 1차 로브 + 끝 쪽으로 민 색 2차 로브)
-	vec3 halfVector = normalize(skin.viewDirection + lightDirection);
-	vec3 shiftedPrimary = normalize(skin.strandTangent + skin.geometryNormal * hairSpecularShift.x);
-	vec3 shiftedSecondary = normalize(skin.strandTangent + skin.geometryNormal * hairSpecularShift.y);
+	vec3 halfVector = normalize(skinViewDirection + lightDirection);
+	vec3 shiftedPrimary = normalize(skinStrandTangent + skinGeometryNormal * hairSpecularShift.x);
+	vec3 shiftedSecondary = normalize(skinStrandTangent + skinGeometryNormal * hairSpecularShift.y);
 	float tangentDotHalfPrimary = dot(shiftedPrimary, halfVector);
 	float tangentDotHalfSecondary = dot(shiftedSecondary, halfVector);
 	float lobePrimary = pow(sqrt(max(1.0 - tangentDotHalfPrimary * tangentDotHalfPrimary, 0.0)), hairSpecularPower.x);
 	float lobeSecondary = pow(sqrt(max(1.0 - tangentDotHalfSecondary * tangentDotHalfSecondary, 0.0)), hairSpecularPower.y);
-	float lightWrap = smoothstep(-0.35, 0.35, dot(skin.geometryNormal, lightDirection));
+	float lightWrap = smoothstep(-0.35, 0.35, dot(skinGeometryNormal, lightDirection));
 	lighting.specular += lightColor * (lobePrimary * hairSpecularIntensity.x + lobeSecondary * hairSpecularIntensity.y * skin.albedo) * lightWrap * lightShadow;
 
 	// 투과 역광. (빛을 등진 가닥이 비쳐 보인다)
-	float backlight = pow(max(dot(skin.viewDirection, -lightDirection), 0.0), 6.0);
+	float backlight = pow(max(dot(skinViewDirection, -lightDirection), 0.0), 6.0);
 	lighting.specular += lightColor * skin.albedo * backlight * hairSpecularIntensity.z * lightShadow;
 #elif !defined(SKIN_OCCLUSION)
 #ifndef SKIN_FLUID
@@ -412,11 +413,11 @@ void addSkinLight(inout SkinLighting lighting, SkinSurface skin, vec3 lightDirec
 	// 확산 조도는 부드러운 노멀, 스펙큘러는 디테일 노멀.
 	lighting.irradiance += lightColor * diffuseDotLight * lightShadow;
 #endif
-	float normalDotLight = max(dot(skin.normal, lightDirection), 0.0);
+	float normalDotLight = max(dot(skinNormal, lightDirection), 0.0);
 	if (normalDotLight > 0.0) {
-		vec3 halfVector = normalize(skin.viewDirection + lightDirection);
-		float normalDotHalf = max(dot(skin.normal, halfVector), 0.0);
-		float viewDotHalf = max(dot(skin.viewDirection, halfVector), 0.0);
+		vec3 halfVector = normalize(skinViewDirection + lightDirection);
+		float normalDotHalf = max(dot(skinNormal, halfVector), 0.0);
+		float viewDotHalf = max(dot(skinViewDirection, halfVector), 0.0);
 		float fresnel = skin.fresnelBase + (1.0 - skin.fresnelBase) * pow(1.0 - viewDotHalf, 5.0);
 #if defined(SKIN_EYE) || defined(SKIN_FLUID)
 		lighting.specular += lightColor * fresnel * skinSpecularLobe(normalDotHalf, normalDotLight, skin.normalDotView, skin.roughness) * SKIN_PI * normalDotLight * lightShadow;
@@ -428,8 +429,8 @@ void addSkinLight(inout SkinLighting lighting, SkinSurface skin, vec3 lightDirec
 	}
 #if !defined(SKIN_EYE) && !defined(SKIN_FLUID)
 	// 잔털. (스침각에서 빛을 감싸는 옅은 산란, 림 라이트에 특히 반응, 피부색을 띠고 눈꺼풀 가장자리 같은 좁은 면에서 흰 줄이 되지 않게 약하게)
-	float geometryDotView = max(dot(skin.geometryNormal, skin.viewDirection), 0.0);
-	float wrapDotLight = max(dot(skin.geometryNormal, lightDirection) * 0.5 + 0.5, 0.0);
+	float geometryDotView = max(dot(skinGeometryNormal, skinViewDirection), 0.0);
+	float wrapDotLight = max(dot(skinGeometryNormal, lightDirection) * 0.5 + 0.5, 0.0);
 	lighting.specular += lightColor * mix(vec3(1.0), skin.albedo * 2.0, 0.5) * pow(1.0 - geometryDotView, 5.0) * wrapDotLight * sheenStrength * 0.5 * lightShadow;
 #endif
 #endif
@@ -659,7 +660,7 @@ float readSkinShadowFactor(SkinSurface skin) {
 #else
 	float shadowFactor = 1.0;
 #ifdef SKIN_HAIR_MODEL
-	float keyDotLight = max(dot(skin.geometryNormal, normalize(lightDirections[0])) * 0.5 + 0.5, 0.0);
+	float keyDotLight = max(dot(skinGeometryNormal, normalize(lightDirections[0])) * 0.5 + 0.5, 0.0);
 	if (shadowStrength > 0.001) {
 		shadowFactor = mix(1.0, sampleShadowFactor(keyDotLight), shadowStrength * 0.85);
 	}
@@ -711,7 +712,7 @@ void main() {
 	for (int lightIndex = 0; lightIndex < 3; ++lightIndex) {
 		addSkinLight(lighting, skin, normalize(lightDirections[lightIndex]), lightColors[lightIndex], lightIndex == 0 ? shadowFactor : 1.0);
 	}
-	vec3 reflection = reflect(-viewDirection, skin.normal);
+	vec3 reflection = reflect(-viewDirection, skinNormal);
 	vec2 environmentScaleBias = environmentBrdf(skin.roughness, skin.normalDotView);
 	addSkinIndirect(lighting, skin, hemisphereAmbient(skin.diffuseNormal), studioEnvironment(reflection, skin.roughness) * (skin.fresnelBase * environmentScaleBias.x + environmentScaleBias.y));
 #endif
@@ -739,17 +740,17 @@ void main() {
 	irradianceOutput = vec4(lighting.irradiance * skin.albedo, 0.0);
 	albedoOutput = vec4(1.0, 1.0, 1.0, 1.0);
 	specularOutput = vec4(lighting.specular, 1.0);
-	normalOutput = vec4(skin.geometryNormal, 1.0);
+	normalOutput = vec4(skinGeometryNormal, 1.0);
 #elif defined(SKIN_EYE)
 	irradianceOutput = vec4(lighting.irradiance * skin.albedo * baseColorFactor, 0.0);
 	albedoOutput = vec4(1.0, 1.0, 1.0, 1.0);
 	specularOutput = vec4(lighting.specular, 1.0);
-	normalOutput = vec4(skin.normal, 1.0);
+	normalOutput = vec4(skinNormal, 1.0);
 #else
 	irradianceOutput = vec4(lighting.irradiance, subsurfaceAmount * subsurfaceFactor);
 	albedoOutput = vec4(skin.albedo * baseColorFactor, 1.0);
 	specularOutput = vec4(lighting.specular, 1.0);
-	normalOutput = vec4(skin.normal, 1.0);
+	normalOutput = vec4(skinNormal, 1.0);
 #endif
 #ifndef SKIN_HAIR_MODEL
 	if (isCutoutDiscarded) {

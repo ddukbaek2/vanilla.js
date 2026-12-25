@@ -11,7 +11,7 @@ import { Shader, ShaderLibrary, ShaderPass } from "./shader.js";
 
 //==============================================================================
 // 공통 조명 셰이더 조각과 스킨 모형 꼴의 Lit 셰이더.
-// - 조명 조각은 셰이딩 모형이 같이 쓰는 꼴이다. 빛 하나(방향광, 점광, 스포트라이트)는 모두 Light 로 풀고, 간접광은 어느 길(반구, SH, 프로브, 라이트맵)이든 Indirect 로 풀어 모형 함수에 넘긴다.
+// - 조명 조각은 셰이딩 모형이 같이 쓰는 꼴이다. 빛 하나(방향광, 점광, 스포트라이트)는 모두 방향, 색, 받는 몫으로 풀고, 간접광은 어느 길(반구, SH, 프로브, 라이트맵)이든 Indirect 로 풀어 모형 함수에 넘긴다.
 //   유니티 URP 의 Light, SurfaceData, BRDFData, 고도 light() 의 자리와 같다. 새 간접광 길은 Indirect 를 채우는 쪽만 늘리고 모형 함수는 고치지 않는다.
 // - evaluateDirect, evaluateIndirect 는 Lit(메탈릭 러프니스 PBR) 모형이다. GGX 분포, 스미스 가림, 슐릭 프레넬의 반사와 람베르트 확산이다.
 // - 조각을 쓰는 셰이더는 둘이다. SkinnedModelRenderer 의 "vanilla/lit"(이 모듈, 유니폼만 쓰는 꼴)와 Renderer3D 메시 꼴의 "vanilla/litMesh"(meshshaders.js, 프레임 블록과 재질 블록을 쓰는 꼴).
@@ -52,7 +52,7 @@ void applyMorphTargets(inout vec3 position, inout vec3 normal) {
 
 // 표면, 빛, 간접광의 꼴. (모든 셰이딩 모형이 같은 꼴을 주고받는다)
 // - Surface: 재질과 꼭짓점을 푼 표면. baseColor 와 emission 은 선형, normal 은 노멀 맵을 건 월드 노멀, geometryNormal 은 그 앞의 월드 노멀, viewDirection 은 면에서 카메라 쪽 단위 벡터다.
-// - Light: 빛 하나. direction 은 면에서 빛 쪽 단위 벡터, color 는 감쇠까지 곱한 빛의 세기, shadow 는 받는 몫(1 이면 가리지 않음)이다.
+// - 빛 하나는 구조체가 아니라 셋으로 나른다. lightDirection 은 면에서 빛 쪽 단위 벡터, lightColor 는 감쇠까지 곱한 빛의 세기, lightShadow 는 받는 몫(1 이면 가리지 않음)이다. (구조체는 일부 GPU 가 16 비트로 담는다, surfacefield.js)
 // - Indirect: 간접광. diffuse 는 확산으로 받는 빛, specular 는 환경 BRDF 까지 곱한 반사빛(갖춘 길이 없으면 0), visibility 는 받는 몫(모서리 어둠)이다.
 export const SURFACE_LIGHT_GLSL = `struct Surface {
 	vec3 baseColor;
@@ -69,11 +69,6 @@ export const SURFACE_LIGHT_GLSL = `struct Surface {
 	float roughness;
 	float occlusion;
 	vec3 specularTint;
-};
-struct Light {
-	vec3 direction;
-	vec3 color;
-	float shadow;
 };
 struct Indirect {
 	vec3 diffuse;
@@ -110,8 +105,8 @@ export const TANGENT_NORMAL_GLSL = `vec3 applyTangentNormal(vec3 geometryNormal,
 // Lit 모형. (메탈릭 러프니스 PBR, 쿡-토런스 GGX 반사와 람베르트 확산)
 // - 빛의 색은 확산이 baseColor x color x N.L / π 가 되는 꼴이다. (부르는 쪽이 장면 빛의 단위를 이 꼴로 맞춰 넘긴다)
 export const LIT_MODEL_GLSL = `const float LIT_PI = 3.14159265;
-vec3 evaluateDirectWithCosine(Surface surface, Light light, float normalDotLight) {
-	vec3 halfVector = normalize(surface.viewDirection + light.direction);
+vec3 evaluateDirectWithCosine(Surface surface, vec3 lightDirection, vec3 lightColor, float lightShadow, float normalDotLight) {
+	vec3 halfVector = normalize(surface.viewDirection + lightDirection);
 	float normalDotView = max(dot(surface.normal, surface.viewDirection), 0.0001);
 	float normalDotHalf = max(dot(surface.normal, halfVector), 0.0);
 	float viewDotHalf = max(dot(surface.viewDirection, halfVector), 0.0);
@@ -125,10 +120,10 @@ vec3 evaluateDirectWithCosine(Surface surface, Light light, float normalDotLight
 	vec3 fresnel = fresnelBase + (vec3(1.0) - fresnelBase) * pow(1.0 - viewDotHalf, 5.0);
 	vec3 specular = fresnel * (distribution * geometryTerm / max(4.0 * normalDotView * normalDotLight, 0.0001));
 	vec3 diffuse = surface.baseColor * (1.0 - surface.metallic) * (vec3(1.0) - fresnel) / LIT_PI;
-	return (diffuse + specular) * light.color * normalDotLight * light.shadow;
+	return (diffuse + specular) * lightColor * normalDotLight * lightShadow;
 }
-vec3 evaluateDirect(Surface surface, Light light) {
-	return evaluateDirectWithCosine(surface, light, max(dot(surface.normal, light.direction), 0.0));
+vec3 evaluateDirect(Surface surface, vec3 lightDirection, vec3 lightColor, float lightShadow) {
+	return evaluateDirectWithCosine(surface, lightDirection, lightColor, lightShadow, max(dot(surface.normal, lightDirection), 0.0));
 }
 vec3 evaluateIndirect(Surface surface, Indirect indirect) {
 	return surface.baseColor * indirect.diffuse * indirect.visibility * surface.occlusion + indirect.specular * surface.occlusion;
@@ -158,14 +153,13 @@ uniform highp sampler2DShadow localShadowTexture;
 // - 점광의 감쇠(범위 창 x 거리 감쇠)와 스포트라이트의 각 감쇠, 감싸기(wrap), 물체별 빛 목록(pointLightCulledMask)은 툰 몸 셰이더의 점광 고리와 같은 셈이다. (같은 빛이 재질이 달라도 같은 자리까지 닿는다)
 // - 점광 그림자는 readLocalShadow(그림자 아틀라스)다. LIT_LOCAL_SHADOW 가 없으면 샘플러까지 빠진다.
 const ADDITIONAL_LIGHT_GLSL = `#ifdef LIT_POINT_LIGHTS
-Light readAdditionalLight(int index, Surface surface, float lightColorScale) {
-	Light light;
+void readAdditionalLight(int index, Surface surface, float lightColorScale, out vec3 lightDirection, out vec3 lightColor, out float lightShadow) {
 	vec3 toLight = pointLightPositions[index].xyz - surface.worldPosition;
 	float lightDistance = length(toLight);
 	float lightRange = pointLightPositions[index].w;
 	vec3 shape = pointLightShapes[index];
 	vec4 spot = pointLightSpots[index];
-	light.direction = toLight / max(lightDistance, 0.0001);
+	lightDirection = toLight / max(lightDistance, 0.0001);
 	float falloff = 1.0;
 	if (lightRange > 0.0) {
 		falloff = clamp(1.0 - pow(lightDistance / lightRange, shape.y), 0.0, 1.0);
@@ -176,28 +170,23 @@ Light readAdditionalLight(int index, Surface surface, float lightColorScale) {
 	}
 	if (spot.w > 0.5) {
 		vec2 cone = pointLightCones[index];
-		float angular = clamp(dot(spot.xyz, -light.direction) * cone.x + cone.y, 0.0, 1.0);
+		float angular = clamp(dot(spot.xyz, -lightDirection) * cone.x + cone.y, 0.0, 1.0);
 		falloff *= angular * angular;
 	}
-	light.color = pointLightColors[index] * falloff * lightColorScale;
-	light.shadow = 1.0;
+	lightColor = pointLightColors[index] * falloff * lightColorScale;
+	lightShadow = 1.0;
 #ifdef LIT_LOCAL_SHADOW
 	int shadowSlot = int(pointLightShadowSlots[index] + 0.5) - 1;
 	if (shadowSlot >= 0) {
-		light.shadow = readLocalShadow(shadowSlot, surface.worldPosition, surface.geometryNormal);
+		lightShadow = readLocalShadow(shadowSlot, surface.worldPosition, surface.geometryNormal);
 	}
 #endif
-	return light;
 }
 #endif
 vec3 readAdditionalLighting(Surface surface, float lightColorScale) {
 	vec3 lightSum = vec3(0.0);
 #ifdef LIT_FILL_LIGHT
-	Light fillLight;
-	fillLight.direction = -normalize(fillDirection);
-	fillLight.color = fillColor * lightColorScale;
-	fillLight.shadow = 1.0;
-	lightSum += evaluateDirect(surface, fillLight);
+	lightSum += evaluateDirect(surface, -normalize(fillDirection), fillColor * lightColorScale, 1.0);
 #endif
 #ifdef LIT_POINT_LIGHTS
 	int pointLightActiveMask = ~pointLightCulledMask & ((1 << pointLightCount) - 1);
@@ -208,10 +197,13 @@ vec3 readAdditionalLighting(Surface surface, float lightColorScale) {
 		if (((pointLightActiveMask >> index) & 1) == 0) {
 			continue;
 		}
-		Light light = readAdditionalLight(index, surface, lightColorScale);
+		vec3 lightDirection;
+		vec3 lightColor;
+		float lightShadow;
+		readAdditionalLight(index, surface, lightColorScale, lightDirection, lightColor, lightShadow);
 		float wrap = pointLightShapes[index].z;
-		float normalDotLight = max((dot(surface.normal, light.direction) + wrap) / (1.0 + wrap), 0.0);
-		lightSum += evaluateDirectWithCosine(surface, light, normalDotLight);
+		float normalDotLight = max((dot(surface.normal, lightDirection) + wrap) / (1.0 + wrap), 0.0);
+		lightSum += evaluateDirectWithCosine(surface, lightDirection, lightColor, lightShadow, normalDotLight);
 	}
 #endif
 	return lightSum;
@@ -403,11 +395,7 @@ void main() {
 	}
 
 	// 해. (sunRadiance 는 장면 빛의 해 색 x π 라 확산이 baseColor x 해 색 x N.L 이 된다)
-	Light sun;
-	sun.direction = normalize(sunDirection);
-	sun.color = sunRadiance;
-	sun.shadow = shadowFactor;
-	vec3 color = evaluateDirect(surface, sun);
+	vec3 color = evaluateDirect(surface, normalize(sunDirection), sunRadiance, shadowFactor);
 #if defined(LIT_FILL_LIGHT) || defined(LIT_POINT_LIGHTS)
 	color += readAdditionalLighting(surface, LIT_PI);
 #endif

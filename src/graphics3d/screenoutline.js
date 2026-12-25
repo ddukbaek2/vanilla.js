@@ -391,6 +391,8 @@ void main() {
 //   거기에 여유 배율(setDepthMargin)을 곱한다. 두 면이 나란한 턱은 꺾임 몫이 0 이라 화소 한 칸보다 낮아도 잡힌다.
 // - 꺾임 선: 같은 번호이고 떨어지지 않았는데 두 노멀이 꺾임 각보다 더 벌어짐. (비스듬한 면과 둥근 면은 접평면 안이라 바깥 선으로 잡히지 않는다)
 // - 경계를 보는 함수(readPixel, readEdge)는 가는 선의 씨앗 쪽 판 셰이더와 같이 쓴다. (LINE_EDGE_SHADER_PART)
+// - 화소 하나의 값은 구조체가 아니라 벡터 셋으로 나른다. (번호와 꼴과 화소 한 칸의 길이와 깊이 오차, 노멀, 자리)
+//   아드레노(갤럭시 Z 폴드3 의 Adreno 660, 크롬 159)는 조각 셰이더의 구조체를 highp 여도 16 비트 실수로 담는다. 자리가 230 이면 0.125 씩 뭉개져 이어진 면이 떨어진 것으로 잡히고 면 위에 검은 줄이 낀다. 벡터와 행렬은 32 비트 그대로다.
 const LINE_EDGE_SHADER_PART = `precision highp float;
 precision highp int;
 uniform highp sampler2D lineTexture;
@@ -405,14 +407,6 @@ uniform float creaseCosine;
 const float NORMAL_ERROR = 0.0165;
 const float DEPTH_STEP = 1.0 / 16777215.0;
 const ivec2 SIDES[4] = ivec2[4](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1));
-struct LinePixel {
-	float id;
-	float flags;
-	vec3 normal;
-	vec3 position;
-	float footprint;
-	float depthError;
-};
 vec3 readNormal(vec2 encoded) {
 	vec2 folded = encoded * 2.0 - 1.0;
 	vec3 normal = vec3(folded.x, 1.0 - abs(folded.x) - abs(folded.y), folded.y);
@@ -421,28 +415,29 @@ vec3 readNormal(vec2 encoded) {
 	normal.z += normal.z >= 0.0 ? -fold : fold;
 	return normalize(normal);
 }
-LinePixel readPixel(ivec2 pixel, vec2 size) {
+void readPixel(ivec2 pixel, vec2 size, out vec4 values, out vec3 normal, out vec3 position) {
 	vec4 value = texelFetch(lineTexture, pixel, 0);
 	float highPart = floor(value.a * 255.0 + 0.5);
-	LinePixel result;
-	result.id = floor(value.b * 255.0 + 0.5) + mod(highPart, 64.0) * 256.0;
-	result.flags = floor(highPart / 64.0);
-	result.normal = normalize(viewRotation * readNormal(value.rg));
+	float id = floor(value.b * 255.0 + 0.5) + mod(highPart, 64.0) * 256.0;
+	float flags = floor(highPart / 64.0);
+	normal = normalize(viewRotation * readNormal(value.rg));
+	float footprint;
+	float depthError;
 	float clipDepth = texelFetch(depthTexture, pixel, 0).r * 2.0 - 1.0;
 	vec2 clipPoint = (vec2(pixel) + 0.5) / size * 2.0 - 1.0;
 	if (isPerspective > 0.5) {
 		float viewZ = -projectionDepth.y / (clipDepth + projectionDepth.x);
-		result.position = vec3(-viewZ * (clipPoint.x + projectionScale.z) / projectionScale.x, -viewZ * (clipPoint.y + projectionScale.w) / projectionScale.y, viewZ);
-		result.footprint = -viewZ * 2.0 / (projectionScale.y * size.y);
-		result.depthError = DEPTH_STEP * viewZ * viewZ / abs(projectionDepth.y) * length(result.position) / max(-viewZ, 1e-6);
+		position = vec3(-viewZ * (clipPoint.x + projectionScale.z) / projectionScale.x, -viewZ * (clipPoint.y + projectionScale.w) / projectionScale.y, viewZ);
+		footprint = -viewZ * 2.0 / (projectionScale.y * size.y);
+		depthError = DEPTH_STEP * viewZ * viewZ / abs(projectionDepth.y) * length(position) / max(-viewZ, 1e-6);
 	}
 	else {
 		float viewZ = (clipDepth - projectionDepth.y) / projectionDepth.x;
-		result.position = vec3((clipPoint.x - projectionDepth.z) / projectionScale.x, (clipPoint.y - projectionDepth.w) / projectionScale.y, viewZ);
-		result.footprint = 2.0 / (projectionScale.y * size.y);
-		result.depthError = DEPTH_STEP / abs(projectionDepth.x);
+		position = vec3((clipPoint.x - projectionDepth.z) / projectionScale.x, (clipPoint.y - projectionDepth.w) / projectionScale.y, viewZ);
+		footprint = 2.0 / (projectionScale.y * size.y);
+		depthError = DEPTH_STEP / abs(projectionDepth.x);
 	}
-	return result;
+	values = vec4(id, flags, footprint, depthError);
 }
 bool hasContour(float flags) {
 	return flags >= 1.5;
@@ -450,33 +445,28 @@ bool hasContour(float flags) {
 bool hasCrease(float flags) {
 	return mod(flags, 2.0) > 0.5;
 }
-int readEdge(LinePixel first, LinePixel second) {
-	if (first.id < 0.5 && second.id < 0.5) {
+int readEdge(vec4 first, vec3 firstNormal, vec3 firstPosition, vec4 second, vec3 secondNormal, vec3 secondPosition) {
+	if (first.x < 0.5 && second.x < 0.5) {
 		return 0;
 	}
-	bool isFirstNearer = second.id < 0.5 || (first.id > 0.5 && first.position.z >= second.position.z);
-	float nearFlags = isFirstNearer ? first.flags : second.flags;
-	float farId = isFirstNearer ? second.id : first.id;
-	if (farId < 0.5) {
+	bool isFirstNearer = second.x < 0.5 || (first.x > 0.5 && firstPosition.z >= secondPosition.z);
+	vec4 nearPixel = isFirstNearer ? first : second;
+	vec4 farPixel = isFirstNearer ? second : first;
+	float nearFlags = nearPixel.y;
+	if (farPixel.x < 0.5) {
 		return hasContour(nearFlags) ? 2 : 0;
 	}
-	LinePixel nearPixel = first;
-	LinePixel farPixel = second;
-	if (!isFirstNearer) {
-		nearPixel = second;
-		farPixel = first;
-	}
-	vec3 offset = nearPixel.position - farPixel.position;
-	float planeDistance = abs(dot(offset, farPixel.normal));
-	float pixelError = length(offset) * NORMAL_ERROR + nearPixel.footprint * length(cross(nearPixel.normal, farPixel.normal)) + nearPixel.depthError + farPixel.depthError;
+	vec3 offset = firstPosition - secondPosition;
+	float planeDistance = abs(dot(offset, isFirstNearer ? secondNormal : firstNormal));
+	float pixelError = length(offset) * NORMAL_ERROR + nearPixel.z * length(cross(firstNormal, secondNormal)) + nearPixel.w + farPixel.w;
 	bool isSeparated = planeDistance > depthThreshold + depthMargin * pixelError;
 	if (isSeparated) {
 		return hasContour(nearFlags) ? 2 : 0;
 	}
-	if (abs(first.id - second.id) > 0.5) {
-		return hasContour(first.flags) || hasContour(second.flags) ? 2 : 0;
+	if (abs(first.x - second.x) > 0.5) {
+		return hasContour(first.y) || hasContour(second.y) ? 2 : 0;
 	}
-	if (hasCrease(nearFlags) && dot(first.normal, second.normal) < creaseCosine) {
+	if (hasCrease(nearFlags) && dot(firstNormal, secondNormal) < creaseCosine) {
 		return 1;
 	}
 	return 0;
@@ -489,7 +479,10 @@ void main() {
 	ivec2 size = textureSize(lineTexture, 0);
 	vec2 sizeValue = vec2(size);
 	ivec2 pixel = ivec2(gl_FragCoord.xy);
-	LinePixel center = readPixel(pixel, sizeValue);
+	vec4 center;
+	vec3 centerNormal;
+	vec3 centerPosition;
+	readPixel(pixel, sizeValue, center, centerNormal, centerPosition);
 	uvec2 contourSeed = uvec2(NO_SEED);
 	uvec2 creaseSeed = uvec2(NO_SEED);
 	for (int index = 0; index < 4; ++index) {
@@ -497,7 +490,11 @@ void main() {
 		if (neighborPixel.x < 0 || neighborPixel.y < 0 || neighborPixel.x >= size.x || neighborPixel.y >= size.y) {
 			continue;
 		}
-		int edge = readEdge(center, readPixel(neighborPixel, sizeValue));
+		vec4 neighbor;
+		vec3 neighborNormal;
+		vec3 neighborPosition;
+		readPixel(neighborPixel, sizeValue, neighbor, neighborNormal, neighborPosition);
+		int edge = readEdge(center, centerNormal, centerPosition, neighbor, neighborNormal, neighborPosition);
 		uvec2 seed = uvec2(pixel * 2 + SIDES[index]);
 		if (edge == 2 && contourSeed.x == NO_SEED) {
 			contourSeed = seed;
@@ -518,7 +515,10 @@ void main() {
 	ivec2 size = textureSize(lineTexture, 0);
 	vec2 sizeValue = vec2(size);
 	ivec2 pixel = ivec2(gl_FragCoord.xy);
-	LinePixel center = readPixel(pixel, sizeValue);
+	vec4 center;
+	vec3 centerNormal;
+	vec3 centerPosition;
+	readPixel(pixel, sizeValue, center, centerNormal, centerPosition);
 	uint contourSide = 0u;
 	uint creaseSide = 0u;
 	for (int index = 0; index < 4; ++index) {
@@ -526,7 +526,11 @@ void main() {
 		if (neighborPixel.x < 0 || neighborPixel.y < 0 || neighborPixel.x >= size.x || neighborPixel.y >= size.y) {
 			continue;
 		}
-		int edge = readEdge(center, readPixel(neighborPixel, sizeValue));
+		vec4 neighbor;
+		vec3 neighborNormal;
+		vec3 neighborPosition;
+		readPixel(neighborPixel, sizeValue, neighbor, neighborNormal, neighborPosition);
+		int edge = readEdge(center, centerNormal, centerPosition, neighbor, neighborNormal, neighborPosition);
 		if (edge == 2 && contourSide == 0u) {
 			contourSide = uint(index + 1);
 		}

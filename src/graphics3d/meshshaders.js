@@ -9,6 +9,7 @@ import { ADDITIONAL_LIGHTING_GLSL, LIT_MODEL_GLSL, SURFACE_LIGHT_GLSL, TANGENT_N
 import { ATTRIBUTE_LOCATIONS_3D } from "./renderer3d.js";
 import { IndirectMode, readMaterialChunk, Shader, ShaderLibrary, ShaderPass } from "./shader.js";
 import { SHADOW_PCSS_GLSL } from "./shadowmap.js";
+import { liftSurfaceFields, rewriteSurfaceChunks } from "./surfacefield.js";
 import { SKIN_HAIR_SWAY_GLSL, SKIN_SHADING_KEYWORD_DEFINE_TABLE, SKIN_SURFACE_GLSL, WRINKLE_CHANNEL_COUNT } from "./skinshader.js";
 import { CHARACTER_SHADOW_VERTEX_BODY_ANCHOR, CHARACTER_SHADOW_VERTEX_BODY_GLSL, CHARACTER_SHADOW_VERTEX_HEAD_ANCHOR, CHARACTER_SHADOW_VERTEX_HEAD_GLSL, SHADOW_REGION_GLSL } from "./shadowregion.js";
 import { DISSOLVE_FRAGMENT_GLSL, DISSOLVE_SAMPLER_GLSL } from "./toon/toondissolve.js";
@@ -31,6 +32,7 @@ import { AMBIENT_OCCLUSION_CHUNK, AMBIENT_OCCLUSION_COLOR_GLSL, COLOR_SPACE_CHUN
 //   환경 바탕빛과 반사는 그 길을 고르거나 키워드를 켠 요청에서만 readIndirect 를 바꿔 넣는다. (environmentlight.js, 켜지 않은 몸의 글은 그대로다, 장면 낱말 -1 은 반사와 프로브를 켜지 않는다)
 // - 재질의 셰이더 조각: uniformChunk 는 유니폼과 함수, vertexChunk 는 void applyVertex(inout ToonVertex vertex)(툰과 같다),
 //   surfaceChunk 는 void applySurface(inout Surface surface)(틴트와 빛 전, baseColor 는 선형), lightChunk 는 void applyLight(Surface surface, inout Lighting lighting)(Lit 만, 빛을 모은 뒤 합치기 전)를 정의한다.
+//   표면의 자리, UV, 노멀, 보는 쪽은 짓는 마지막에 구조체 밖의 전역 변수로 올린다. 조각이 바꾼 값은 뒤의 셈이 그대로 따른다. 표면을 베끼는 조각은 구조체 그대로 짓는다. (surfacefield.js)
 //   Surface { vec3 baseColor, float alpha, vec3 emission, vec3 normal, vec3 geometryNormal, vec3 localPosition, vec3 worldPosition, vec3 viewDirection, vec2 uv, vec2 uv1, float metallic, float roughness, float occlusion, vec3 specularTint }
 //   Lighting { vec3 direct (해와 추가 빛, 바탕색까지 곱한 것), vec3 indirect (간접광), float shadow (해 그림자 0 ~ 1) }
 // - 옛 겉모습 Lit(LegacyLitMaterial)은 Lit 과 같은 틀에서 정점 몸통, 표면 읽기, 해 그림자 받기, 색 공간, 바탕빛 줄이기만 legacylitshader.js 의 조각으로 바꾼다. 장면 키워드는 Lit 과 같고 재질 키워드는 디졸브뿐이다. (텍스처 여덟은 늘 읽는다)
@@ -538,7 +540,7 @@ Surface readSurface() {
 	surface.baseColor = skinSurface.albedo * readSkinTint();
 #endif
 	surface.emission = emissiveFactor.rgb + toLinear(emissiveColor.rgb) * emissiveColor.a + toLinear(surfaceEmissive.rgb) * surfaceEmissive.a;
-	surface.normal = skinSurface.normal;
+	surface.normal = skinNormal;
 	surface.metallic = 0.0;
 	surface.roughness = skinSurface.roughness;
 	surface.occlusion = skinSurface.occlusion;
@@ -553,12 +555,12 @@ Surface readSurface() {
 	return surface;
 }
 // 추가 빛의 고리(readAdditionalLighting)가 빛마다 부른다. (피부의 조도와 반사는 나눠 모아 돌려주는 값은 0 이다, 빛의 감싸기 값은 부위의 셈이 스스로 감싸서 읽지 않는다)
-vec3 evaluateDirectWithCosine(Surface surface, Light light, float normalDotLight) {
-	addSkinLight(skinLighting, skinSurface, light.direction, light.color, light.shadow);
+vec3 evaluateDirectWithCosine(Surface surface, vec3 lightDirection, vec3 lightColor, float lightShadow, float normalDotLight) {
+	addSkinLight(skinLighting, skinSurface, lightDirection, lightColor, lightShadow);
 	return vec3(0.0);
 }
-vec3 evaluateDirect(Surface surface, Light light) {
-	return evaluateDirectWithCosine(surface, light, 0.0);
+vec3 evaluateDirect(Surface surface, vec3 lightDirection, vec3 lightColor, float lightShadow) {
+	return evaluateDirectWithCosine(surface, lightDirection, lightColor, lightShadow, 0.0);
 }
 `;
 
@@ -581,7 +583,7 @@ const SKIN_LIGHTING_CHUNK = `Lighting readLighting(Surface surface) {
 	skinIrradiance = vec3(0.0);
 #ifndef SKIN_OCCLUSION
 	skinSurface.albedo = surface.baseColor;
-	skinSurface.normal = surface.normal;
+	skinNormal = surface.normal;
 	skinSurface.roughness = surface.roughness;
 	skinSurface.occlusion = surface.occlusion;
 	float lightColorScale = energyNormalized > 0.5 ? RECIPROCAL_PI : 1.0;
@@ -689,15 +691,12 @@ Lighting readLighting(Surface surface) {
 	float lightColorScale = isEnergyNormalized ? 1.0 : LIT_PI;
 	float ambientOcclusion = readAmbientOcclusion();
 	float directOcclusion = 1.0 - ambientOcclusionDirectLightingStrength * (1.0 - ambientOcclusion);
-	Light sun;
-	sun.direction = -normalize(sunDirection);
-	sun.color = sunColor * lightColorScale;
-	sun.shadow = 1.0;
+	float sunShadow = 1.0;
 #ifdef MESH_SHADOW
-	sun.shadow = readShadow();
+	sunShadow = readShadow();
 #endif
-	lighting.shadow = sun.shadow;
-	lighting.direct = evaluateDirect(surface, sun);
+	lighting.shadow = sunShadow;
+	lighting.direct = evaluateDirect(surface, -normalize(sunDirection), sunColor * lightColorScale, sunShadow);
 #if defined(LIT_FILL_LIGHT) || defined(LIT_POINT_LIGHTS)
 	lighting.direct += readAdditionalLighting(surface, lightColorScale);
 #endif
@@ -960,21 +959,22 @@ function composeMeshShaderSources(request, shader, isLit, isSkin = false, isLega
 		const depthDefines = isLegacy ? "#define MESH_OPACITY_TEXTURE\n" : defineList.filter((define) => define.includes("MESH_BASE_TEXTURE") || define.includes("MESH_OPACITY_TEXTURE")).join("");
 		return { vertexShader: readVertex(vertexHead + readVertexBody(DEPTH_ALPHA_TEST_VERTEX_BODY)), fragmentShader: readDepthFragment("#version 300 es\n" + depthDefines + (isSkin ? SKIN_DEPTH_ALPHA_TEST_FRAGMENT_CHUNK : DEPTH_ALPHA_TEST_FRAGMENT_CHUNK)), attributeLocationTable: attributeLocationTable };
 	}
-	const uniformChunk = readMaterialChunk(material !== null ? material.getUniformChunk() : "");
-	const surfaceChunk = readMaterialChunk(material !== null ? material.getSurfaceChunk() : "", DEFAULT_SURFACE_CHUNK);
+	// 표면의 자리와 UV 와 노멀은 전역 변수로 올린다. (조각이 표면을 베껴 쓰면 구조체 그대로, surfacefield.js)
+	const materialChunks = [readMaterialChunk(material !== null ? material.getUniformChunk() : ""), readMaterialChunk(material !== null ? material.getSurfaceChunk() : "", DEFAULT_SURFACE_CHUNK), readMaterialChunk(material !== null && isLit ? material.getLightChunk() : "", DEFAULT_LIGHT_CHUNK)];
+	const exactChunks = rewriteSurfaceChunks(materialChunks, "Surface", "Lighting");
+	const [uniformChunk, surfaceChunk, lightChunk] = exactChunks !== null ? exactChunks : materialChunks;
+	const readSurfaceFragment = (fragmentShader) => readFragment(exactChunks !== null ? liftSurfaceFields(fragmentShader, "Surface") : fragmentShader);
 	let fragmentShader = "#version 300 es\n" + (request.isAmbientOcclusion && isLit ? "#define TOON_AMBIENT_OCCLUSION\n" : "") + defineList.join("") + "precision highp float;\nprecision highp sampler2DShadow;\n";
 	const inputChunk = isSubsurface ? replaceShaderAnchor(FRAGMENT_INPUT_CHUNK, FRAGMENT_COLOR_OUTPUT, SKIN_SUBSURFACE_OUTPUT) : (isLegacy ? LEGACY_LIT_FRAGMENT_INPUT_CHUNK : FRAGMENT_INPUT_CHUNK);
 	const materialChunk = isSkin ? SKIN_MATERIAL_BLOCK_CHUNK + SKIN_MATERIAL_TEXTURE_CHUNK : MATERIAL_BLOCK_CHUNK + (isLegacy ? LEGACY_LIT_TEXTURE_CHUNK : MATERIAL_TEXTURE_CHUNK);
 	fragmentShader += FRAME_BLOCK_CHUNK + inputChunk + materialChunk + (isLegacy ? LEGACY_LIT_COLOR_CHUNK : COLOR_SPACE_CHUNK) + (isPlain ? LEGACY_LIT_PLAIN_VIEW_DIRECTION_CHUNK : VIEW_DIRECTION_CHUNK) + SURFACE_LIGHT_GLSL;
 	const mainHeadChunk = isDissolved ? DISSOLVE_SAMPLER_GLSL + DISSOLVE_FRAGMENT_GLSL + replaceShaderAnchor(FRAGMENT_MAIN_HEAD_CHUNK, DISSOLVE_SURFACE_ANCHOR, DISSOLVE_SURFACE_ANCHOR + DISSOLVE_SURFACE_GLSL) : FRAGMENT_MAIN_HEAD_CHUNK;
 	if (isSkin) {
-		const lightChunk = readMaterialChunk(material !== null ? material.getLightChunk() : "", DEFAULT_LIGHT_CHUNK);
 		fragmentShader += (isShadowExtinction ? replaceShaderAnchor(LIT_UNIFORM_CHUNK, "uniform sampler2DShadow shadowTexture;\n", "uniform highp sampler2D shadowTexture;\n") : LIT_UNIFORM_CHUNK) + "#ifdef MESH_SHADOW\n" + (isCharacterShadow || isShadowExtinction ? SHADOW_REGION_GLSL : SUN_SHADOW_CHUNK) + "#endif\n" + AMBIENT_OCCLUSION_CHUNK + (isOcclusionColor ? AMBIENT_OCCLUSION_COLOR_GLSL : "");
 		fragmentShader += SKIN_SURFACE_CHUNK + ADDITIONAL_LIGHTING_GLSL + readSkinIndirectChunk(isHarmonics, isReflection, probeFeatures) + SKIN_LIGHTING_CHUNK;
 		fragmentShader += uniformChunk + surfaceChunk + lightChunk + mainHeadChunk + (isSubsurface ? SKIN_SUBSURFACE_MAIN_CHUNK : LIT_MAIN_CHUNK + FRAGMENT_MAIN_TAIL_CHUNK);
 	}
 	else if (isLit) {
-		const lightChunk = readMaterialChunk(material !== null ? material.getLightChunk() : "", DEFAULT_LIGHT_CHUNK);
 		const isEnvironment = isHarmonics || isReflection || probeFeatures !== null;
 		const litLightingChunk = readLitLightingChunk(isHarmonics, isReflection, probeFeatures);
 		const plainLightingChunk = isLegacy ? insertLegacyLitLighting(litLightingChunk, isEnvironment, isLightmap) : litLightingChunk;
@@ -991,11 +991,11 @@ function composeMeshShaderSources(request, shader, isLit, isSkin = false, isLega
 	if (isLegacy) {
 		const legacyVertexBody = isPlain ? readLegacyLitPlainVertex(isLightmap) : readVertexBody(LEGACY_LIT_VERTEX_BODY);
 		const legacyShadowBody = isCharacterShadow ? replaceShaderAnchor(replaceShaderAnchor(legacyVertexBody, CHARACTER_SHADOW_VERTEX_HEAD_ANCHOR, CHARACTER_SHADOW_VERTEX_HEAD_GLSL), LEGACY_LIT_CHARACTER_SHADOW_BODY_ANCHOR, LEGACY_LIT_CHARACTER_SHADOW_BODY_GLSL) : legacyVertexBody;
-		return { vertexShader: addColorSpaceDefine((isPlain ? VERTEX_HEAD_CHUNK + FRAME_BLOCK_CHUNK : vertexHead) + legacyShadowBody, colorSpace), fragmentShader: readFragment(fragmentShader), attributeLocationTable: attributeLocationTable };
+		return { vertexShader: addColorSpaceDefine((isPlain ? VERTEX_HEAD_CHUNK + FRAME_BLOCK_CHUNK : vertexHead) + legacyShadowBody, colorSpace), fragmentShader: readSurfaceFragment(fragmentShader), attributeLocationTable: attributeLocationTable };
 	}
 	const solidVertexBody = readVertexBody(isVertexColor ? COLOR_SPACE_CHUNK + replaceShaderAnchor(SOLID_VERTEX_BODY, VERTEX_COLOR_OUTPUT_ANCHOR, VERTEX_COLOR_OUTPUT_GLSL) : SOLID_VERTEX_BODY);
 	const vertexBody = isCharacterShadow ? replaceShaderAnchor(replaceShaderAnchor(solidVertexBody, CHARACTER_SHADOW_VERTEX_HEAD_ANCHOR, CHARACTER_SHADOW_VERTEX_HEAD_GLSL), CHARACTER_SHADOW_VERTEX_BODY_ANCHOR, CHARACTER_SHADOW_VERTEX_BODY_GLSL) : solidVertexBody;
-	return { vertexShader: readVertex(vertexHead + vertexBody), fragmentShader: readFragment(fragmentShader), attributeLocationTable: attributeLocationTable };
+	return { vertexShader: readVertex(vertexHead + vertexBody), fragmentShader: readSurfaceFragment(fragmentShader), attributeLocationTable: attributeLocationTable };
 }
 
 // 메시 꼴 Lit 셰이더. (ShaderLibrary 의 "vanilla/litMesh", LitMaterial 이 쓴다)
