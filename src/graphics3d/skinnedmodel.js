@@ -13,6 +13,7 @@ import { readEngineColorSpace } from "../core/graphic/colorspace.js";
 import { attachConstantAttributes, attachVertexColors, CONSTANT_ATTRIBUTE_BYTE_COUNT, createConstantAttributeBuffer, createDrawableMesh, encodeVertexColors, readJointBounds, readMorphReach, readVertexColors, syncDrawableMesh, writeModelBounds, writePoseBounds } from "./skinnedmodelmesh.js";
 import { ATTRIBUTE_LOCATIONS_3D, readUvData } from "./renderer3d.js";
 import { isResponseSuccess } from "../resource/responsecheck.js";
+import { readGltfSurfaceDescription } from "./surfacedescription.js";
 
 
 //==============================================================================
@@ -1086,7 +1087,6 @@ export class SkinnedModel extends Object {
 			if (pbrMetallicRoughness) {
 				if (pbrMetallicRoughness.baseColorFactor) {
 					description.baseColorFactor = pbrMetallicRoughness.baseColorFactor.slice(0, 3);
-					description.opacity = pbrMetallicRoughness.baseColorFactor.length > 3 ? pbrMetallicRoughness.baseColorFactor[3] : 1;
 				}
 				description.metallicFactor = pbrMetallicRoughness.metallicFactor !== undefined ? pbrMetallicRoughness.metallicFactor : 1;
 				description.roughnessFactor = pbrMetallicRoughness.roughnessFactor !== undefined ? pbrMetallicRoughness.roughnessFactor : 1;
@@ -1100,10 +1100,7 @@ export class SkinnedModel extends Object {
 				description.emissiveFactor = material.emissiveFactor.slice(0, 3);
 			}
 			// 면과 알파. (처음 값은 명세대로 한 면, OPAQUE, 문턱 0.5, 공통 길만 따른다)
-			description.isDoubleSided = material.doubleSided === true;
-			description.alphaMode = typeof material.alphaMode === "string" ? material.alphaMode : "OPAQUE";
-			description.alphaCutoff = typeof material.alphaCutoff === "number" ? material.alphaCutoff : 0.5;
-			return description;
+			return System.Object.assign(description, readGltfSurfaceDescription(material));
 		});
 
 		// 중립 메시 서술 구성. (메시 노드의 프리미티브, 접근자를 CPU 배열로 펼침)

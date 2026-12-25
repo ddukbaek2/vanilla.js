@@ -12,6 +12,7 @@
 // - 7. 옛 Material: LitMaterial 과 같은 클래스이고 new Material(gl, program), setTexture, setBaseColorFactor, createInstance, destroy 가 그대로 돈다. 스킨 모형(fox.glb)에 값으로 지은 LitMaterial 을 걸어도 그려진다.
 // - 8. 스킨 모형의 장면 빛: SkinnedModelRenderer 의 LightEnvironment 에 점광을 두면 밝아지고, 아틀라스를 받으면 벽 뒤의 여우에는 그 빛이 닿지 않으며, 점광을 빼면 처음 화면으로 돌아온다.
 // - 9. 거리 안개: 원근 카메라(y = 0 의 화소 자리가 직교와 같은 시야각)에서 끝 거리를 넘은 Lit 과 Unlit 은 안개 색이고, 반쯤 든 Unlit 은 반씩 섞인다. 안개 받음을 끈 재질과 툰은 그대로다.
+// - 10. 줄바꿈 없이 주석으로 끝나는 셰이더 조각: 툰, Lit, Unlit 이 모두 지어지고, 아무 일도 하지 않는 조각이라 조각 없이 그린 것과 바이트까지 같다.
 // - 러스트 판(vanilla-engine) tests/litmaterial.rs 가 같은 장면과 같은 기준이다.
 //   puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
 //==============================================================================
@@ -64,7 +65,7 @@ try {
 	const page = await browser.newPage();
 	await gotoPage(page, "http://127.0.0.1:" + port + "/");
 	result = await page.evaluate(async () => {
-		const { ToonRenderer, LitMaterial, Material, UnlitMaterial, MeshBuilder, ShaderProgram, SkinnedModel, SkinnedModelRenderer, createBoxGeometry, DrawQueue3D, ShadowAtlas, ShadowMap, Matrix4, Vector3 } = await import("/import.js");
+		const { ToonMaterial, ToonRenderer, LitMaterial, Material, UnlitMaterial, MeshBuilder, ShaderProgram, SkinnedModel, SkinnedModelRenderer, createBoxGeometry, DrawQueue3D, ShadowAtlas, ShadowMap, Matrix4, Vector3 } = await import("/import.js");
 		const WIDTH = 160;
 		const HEIGHT = 120;
 		const gl = document.getElementById("canvas").getContext("webgl2", { antialias: false });
@@ -347,6 +348,25 @@ try {
 		}
 		renderer.deleteInstanceBuffer(instanceBuffer);
 
+		// 미리 짓기: prepareMaterial 이 첫 그리기가 쓰는 변형을 짓는다. (바탕 텍스처의 알파를 읽는 재질에 읽지 않는 변형을 짓지 않는다)
+		const preparedRenderer = new ToonRenderer(gl);
+		const preparedMaterial = new LitMaterial({ name: "prepared", baseColorTexture: textureList[1] });
+		const preparedBuilder = new MeshBuilder();
+		preparedBuilder.addPart(createBoxGeometry(1, 1, 1), Matrix4.createIdentity(), "#ffffff", { hasOutline: false });
+		const preparedMesh = preparedRenderer.createMesh(preparedBuilder.readArrays());
+		preparedRenderer.prepareMaterial(preparedMaterial);
+		const originalLinkProgram = gl.linkProgram.bind(gl);
+		output.preparedLinkCount = 0;
+		gl.linkProgram = (linkedProgram) => {
+			output.preparedLinkCount += 1;
+			originalLinkProgram(linkedProgram);
+		};
+		preparedRenderer.beginFrameWithMatrices(Matrix4.createLookAt(Vector3.create(2, 2, 3), Vector3.create(0, 0, 0), Vector3.up()), Matrix4.createPerspective(0.9, WIDTH / HEIGHT, 0.1, 50));
+		preparedRenderer.drawMesh(preparedMesh, Matrix4.createIdentity(), { material: preparedMaterial });
+		preparedRenderer.endFrame();
+		gl.linkProgram = originalLinkProgram;
+		preparedRenderer.destroy();
+
 		// 7. 옛 Material 과 스킨 모형.
 		output.isSameClass = Material === LitMaterial;
 		const program = new ShaderProgram(gl, "#version 300 es\nin vec3 vertexPosition;\nvoid main() {\n\tgl_Position = vec4(vertexPosition, 1.0);\n}\n", "#version 300 es\nprecision highp float;\nuniform vec3 baseColorFactor;\nuniform float metallicFactor;\nuniform float roughnessFactor;\nuniform vec3 emissiveFactor;\nuniform sampler2D detailTexture;\nout vec4 outputColor;\nvoid main() {\n\toutputColor = vec4(baseColorFactor + emissiveFactor, metallicFactor * roughnessFactor) * texture(detailTexture, vec2(0.5));\n}\n");
@@ -418,6 +438,29 @@ try {
 		foxEnvironment.setShadowAtlas(null);
 		foxEnvironment.setPointLights([]);
 		output.plainFox = drawFox();
+		// 10. 줄바꿈 없이 끝나는 셰이더 조각.
+		renderer.setLight([-0.3, -1, -0.2], [1.2, 1.1, 0.9], [0.3, 0.35, 0.4], [0.1, 0.1, 0.1]);
+		const readChunks = (surfaceType, lightingType) => ({
+			uniformChunk: "uniform float unusedValue; // unusedValue",
+			surfaceChunk: "void applySurface(inout " + surfaceType + " surface) {} // applySurface",
+			lightChunk: "void applyLight(" + surfaceType + " surface, inout " + lightingType + " lighting) {} // applyLight",
+			vertexChunk: "void applyVertex(inout ToonVertex vertex) {} // applyVertex",
+		});
+		const drawPlate = (material) => drawFrame(() => {
+			renderer.drawMesh(plateMesh, Matrix4.createTranslation(0, -0.05, 0), material !== null ? { material } : {});
+		});
+		const litOptions = { baseColorFactor: [0.8, 0.45, 0.2], metallicFactor: 0.25, roughnessFactor: 0.65 };
+		const unlitOptions = { baseColorFactor: [0.8, 0.45, 0.2] };
+		output.chunkList = [
+			["toon", null, new ToonMaterial(readChunks("ToonSurface", "ToonLighting"))],
+			["lit", new LitMaterial(litOptions), new LitMaterial({ ...litOptions, ...readChunks("Surface", "Lighting") })],
+			["unlit", new UnlitMaterial(unlitOptions), new UnlitMaterial({ ...unlitOptions, ...readChunks("Surface", "Lighting") })],
+		].map(([name, plainMaterial, chunkMaterial]) => {
+			const plainPixels = drawPlate(plainMaterial);
+			const chunkPixels = drawPlate(chunkMaterial);
+			return { name, center: readPixel(plainPixels, 0, 0), differentCount: plainPixels.reduce((count, value, index) => count + (value !== chunkPixels[index] ? 1 : 0), 0) };
+		});
+
 		output.error = gl.getError();
 		renderer.destroy();
 		return output;
@@ -571,5 +614,11 @@ const foxLight = result.litFox.sum[1] - result.greenFox.sum[1];
 check(foxLight > result.greenFox.sum[1] * 0.2, "점광이 여우를 밝힘 (" + result.greenFox.sum[1] + " → " + result.litFox.sum[1] + ")");
 check(result.shadowedFox.sum[1] - result.greenFox.sum[1] < foxLight * 0.02, "벽 뒤의 여우에는 점광이 닿지 않음 (" + result.shadowedFox.sum[1] + ")");
 checkEqual(result.plainFox.sum.join(","), result.greenFox.sum.join(","), "점광을 빼면 처음 화면");
+// 10.
+for (const chunk of result.chunkList) {
+	check(chunk.center[0] > 0.1, chunk.name + " 판이 그려짐 (" + chunk.center.join(", ") + ")");
+	checkEqual(chunk.differentCount, 0, chunk.name + " 의 줄바꿈 없이 끝나는 조각이 지어지고 화면은 조각 없이 그린 것과 같음");
+}
 console.log("litmaterialchrome: 격자 " + gridError.toFixed(5) + ", 점광 " + pointError.toFixed(5) + ", 텍스처 " + texturedError.toFixed(5) + ", 그림자 " + JSON.stringify(result.shadowList.map((shadow) => [shadow.plainCenter[0], shadow.shadowCenter[0]])) + ", 인스턴스 " + JSON.stringify(result.instanceList) + ", 여우 " + JSON.stringify([result.greenFox.sum[1], result.litFox.sum[1], result.shadowedFox.sum[1]]));
+checkEqual(result.preparedLinkCount, 0, "prepareMaterial 뒤 첫 그리기가 짓는 프로그램");
 finish("litmaterialchrome");

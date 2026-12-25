@@ -23,14 +23,14 @@ function createShader(materialCount, sceneCount, reservedMask) {
 	return new Shader({ name: "test/keywordword", passList: [ShaderPass.forward], materialKeywordList: createNameList("material", materialCount), sceneKeywordList: createNameList("scene", sceneCount), reservedMaterialKeywordMask: reservedMask, composeSources: () => null });
 }
 
-// 1. 툰 셰이더: 앞 그리기 갈래 14 개는 비트 0 ~ 13 그대로, 더하는 갈래 열셋은 남긴 비트 14 를 건너뛴 15 ~ 27. 남긴 비트는 LOD 교차 페이드와 모프.
+// 1. 툰 셰이더: 앞 그리기 갈래 14 개는 비트 0 ~ 13 그대로, 더하는 갈래 열넷은 남긴 비트 14 를 건너뛴 15 ~ 28. 남긴 비트는 LOD 교차 페이드와 모프.
 const toonShader = ShaderLibrary.find("vanilla/toon");
 const toonDrawList = toonShader.getMaterialKeywordList();
-checkEqual(toonDrawList.length, 27, "툰 그리기 갈래 수");
+checkEqual(toonDrawList.length, 28, "툰 그리기 갈래 수");
 for (let index = 0; index < 14; ++index) {
 	checkEqual(toonShader.readMaterialKeywordBit(toonDrawList[index]), 2 ** index, "툰 그리기 갈래 " + toonDrawList[index] + " 비트");
 }
-checkEqual(toonDrawList.slice(14).join(","), "shadeGrade,maximumBrightness,vertexShade,sunOverride,rampRowControl,matcapTransform,matcapNormalTexture,hatching,parallax,emissionAnimation,dissolve,characterShadow,shadowExtinction", "툰 더하는 갈래 이름");
+checkEqual(toonDrawList.slice(14).join(","), "shadeGrade,maximumBrightness,vertexShade,sunOverride,rampRowControl,matcapTransform,matcapNormalTexture,hatching,parallax,emissionAnimation,dissolve,characterShadow,shadowExtinction,surfaceCoverage", "툰 더하는 갈래 이름");
 checkEqual(toonShader.readMaterialKeywordBit("shadeGrade"), 32768, "툰 shadeGrade 비트 15");
 checkEqual(toonShader.readMaterialKeywordBit("maximumBrightness"), 65536, "툰 maximumBrightness 비트 16");
 checkEqual(toonShader.readMaterialKeywordBit("vertexShade"), 131072, "툰 vertexShade 비트 17");
@@ -44,7 +44,8 @@ checkEqual(toonShader.readMaterialKeywordBit("emissionAnimation"), 16777216, "�
 checkEqual(toonShader.readMaterialKeywordBit("dissolve"), 33554432, "툰 dissolve 비트 25");
 checkEqual(toonShader.readMaterialKeywordBit("characterShadow"), 67108864, "툰 characterShadow 비트 26");
 checkEqual(toonShader.readMaterialKeywordBit("shadowExtinction"), 134217728, "툰 shadowExtinction 비트 27");
-checkEqual(toonShader.getFullMaterialKeywordMask(), 16383 + 32768 + 65536 + 131072 + 262144 + 524288 + 1048576 + 2097152 + 4194304 + 8388608 + 16777216 + 33554432 + 67108864 + 134217728, "툰 그리기 갈래 모두");
+checkEqual(toonShader.readMaterialKeywordBit("surfaceCoverage"), 268435456, "툰 surfaceCoverage 비트 28");
+checkEqual(toonShader.getFullMaterialKeywordMask(), 16383 + 32768 + 65536 + 131072 + 262144 + 524288 + 1048576 + 2097152 + 4194304 + 8388608 + 16777216 + 33554432 + 67108864 + 134217728 + 268435456, "툰 그리기 갈래 모두");
 checkEqual(toonShader.getSceneKeywordList().slice(12).join(","), "rampRows,specularRamp,rimShade,backlight,environmentDiffuse,lightProbeDiffuse,lightmapDiffuse,lightmapDirection,ambientOcclusionColor", "툰 빛 더하는 갈래 이름");
 checkEqual(toonShader.readSceneKeywordBit("rampRows"), 4096, "툰 rampRows 빛 비트 12");
 checkEqual(toonShader.readSceneKeywordBit("specularRamp"), 8192, "툰 specularRamp 빛 비트 13");

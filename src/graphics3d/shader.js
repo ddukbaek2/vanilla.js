@@ -83,6 +83,23 @@ function isSamplerEnabled(sampler, materialKeywordMask, sceneKeywordMask) {
 }
 
 //==============================================================================
+// 이어 붙일 재질의 셰이더 조각 읽기. (안쪽용, 없으면 처음 글)
+// - 줄바꿈 없이 끝난 조각은 줄을 닫아 준다. 바로 뒤에 붙는 글이 #ifdef 로 시작하거나 조각이 // 주석으로 끝나면 셰이더가 지어지지 않는다.
+//==============================================================================
+/**
+ * @param { string } chunk - 재질의 조각. (비었으면 fallback 을 쓴다)
+ * @param { string } [fallback] - 조각이 없을 때 쓰는 글. (기본 빈 글)
+ * @returns { string } 이어 붙일 글.
+ * @private
+ */
+export function readMaterialChunk(chunk, fallback = "") {
+	if (chunk === "") {
+		return fallback;
+	}
+	return chunk.endsWith("\n") ? chunk : chunk + "\n";
+}
+
+//==============================================================================
 // 셰이더. (셰이딩 모형 하나의 패스와 키워드와 소스 짓기, 유니티 Shader + 키워드 변형, three.js 프로그램 캐시 꼴)
 // - 키워드는 두 갈래다. 재질 키워드는 재질과 그리기 꼴이 정하고(유니티 shader_feature), 장면 키워드는 렌더러가 장면을 보고 정한다(유니티 multi_compile).
 //   키워드 마스크의 비트 i 는 그 갈래 목록의 자리 i 다. -1 은 모든 키워드를 켠 것이다.

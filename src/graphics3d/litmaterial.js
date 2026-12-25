@@ -7,6 +7,7 @@ import { CompressedTexture, isTwoChannelTexture } from "../core/graphic/compress
 import { CullMode, MaterialBase } from "./materialbase.js";
 import { isResponseSuccess } from "../resource/responsecheck.js";
 import { ShaderLibrary } from "./shader.js";
+import { resolveSurfaceDescription } from "./surfacedescription.js";
 import { TextureQualityTracker, applyBoundTextureQuality, readTextureLevelCount, readTextureQuality } from "./texturequality.js";
 
 
@@ -326,39 +327,18 @@ export class LitMaterial extends MaterialBase {
 
 	//==============================================================================
 	// 서술의 면과 알파 칸 걸기. (isDoubleSided, alphaMode, alphaCutoff, opacity, 없는 칸은 createDefaultDescription 의 처음 값, glTF 2.0 의 뜻)
-	// - https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#alpha-coverage , #double-sided , #reference-material
-	// - OPAQUE 는 알파를 읽지 않는다. MASK 는 알파(바탕색의 알파 x 텍스처의 알파 x 꼭짓점 색의 알파)가 문턱 이상이면 불투명, 아니면 버린다. 문턱 0 은 모두 남으니 OPAQUE 와 같고 1 을 넘으면 모두 버린다. BLEND 는 비치는 것이다.
-	// - alphaMode 가 null 이면 엔진의 규칙이다. (불투명도가 1 보다 작으면 비치는 것)
+	// - 알파 꼴마다의 뜻은 정적 GLB 읽기와 나눠 쓰는 resolveSurfaceDescription 의 머리말에 있다.
 	// - 모두 메시 꼴만 읽는 값이다. 스킨 모형 렌더러는 깊이 쓰기 끔과 그리기 차례도 읽으므로 그 둘은 걸지 않는다. (옛 화면 그대로)
 	//==============================================================================
 	#applySurfaceDescription(description) {
-		const opacity = description.opacity !== undefined ? description.opacity : 1;
-		const alphaCutoff = description.alphaCutoff !== undefined ? description.alphaCutoff : 0.5;
-		this.setCullMode(description.isDoubleSided === false ? CullMode.back : CullMode.off);
-		switch (description.alphaMode) {
-			case "OPAQUE": {
-				this.#isAlphaIgnored = true;
-				break;
-			}
-			case "MASK": {
-				if (alphaCutoff <= 0) {
-					this.#isAlphaIgnored = true;
-				}
-				else {
-					this.setAlphaCutoff(alphaCutoff);
-					this.#maskOpacity = alphaCutoff > 1 ? 0 : opacity;
-				}
-				break;
-			}
-			case "BLEND": {
-				this.setOpacity(opacity);
-				this.setBlendMode("alpha");
-				break;
-			}
-			default: {
-				this.setOpacity(opacity);
-				break;
-			}
+		const surface = resolveSurfaceDescription(description);
+		this.setCullMode(surface.cullMode);
+		this.#isAlphaIgnored = surface.isAlphaIgnored;
+		this.#maskOpacity = surface.maskOpacity;
+		this.setAlphaCutoff(surface.alphaCutoff);
+		this.setOpacity(surface.opacity);
+		if (surface.isBlended) {
+			this.setBlendMode("alpha");
 		}
 	}
 

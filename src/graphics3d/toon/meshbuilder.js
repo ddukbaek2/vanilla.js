@@ -1478,7 +1478,7 @@ export class MeshBuilder {
 		for (const index of indices) {
 			this.#indices.push(startIndex + index);
 		}
-		this.pushSkinValues(this.#skinValues, joints, weights, positions.length / 3);
+		this.pushSkinValues(this.#skinValues, joints, weights, positions.length / 3, startIndex);
 	}
 
 	//==============================================================================
@@ -1508,7 +1508,7 @@ export class MeshBuilder {
 		for (const index of indices) {
 			this.#outlineIndices.push(startIndex + index);
 		}
-		this.pushSkinValues(this.#outlineSkinValues, joints, weights, positions.length / 3);
+		this.pushSkinValues(this.#outlineSkinValues, joints, weights, positions.length / 3, startIndex);
 		this.pushOutlineVertexValues(null, null, null, positions.length / 3);
 	}
 
@@ -1597,7 +1597,7 @@ export class MeshBuilder {
 			this.#outlineBasePositions.push(worldPositions[pointIndex], worldPositions[pointIndex + 1], worldPositions[pointIndex + 2]);
 		}
 		this.pushShellTriangles(this.#outlineIndices, indices, null, startIndex, worldPositions, offsets);
-		this.pushSkinValues(this.#outlineSkinValues, joints, weights, positions.length / 3);
+		this.pushSkinValues(this.#outlineSkinValues, joints, weights, positions.length / 3, startIndex);
 		const vertexCount = positions.length / 3;
 		const readValues = (values, size) => {
 			return vertexData !== null && values !== undefined && values !== null && values.length >= vertexCount * size ? values : null;
@@ -1708,17 +1708,21 @@ export class MeshBuilder {
 	}
 
 	//==============================================================================
-	// 뼈대 번호와 무게 담기. (뼈대가 없으면 담지 않음)
+	// 뼈대 번호와 무게 담기. (뼈대가 없으면 담지 않음, 뼈대 없이 담은 앞 꼭짓점의 빈자리는 0)
 	//==============================================================================
 	/**
 	 * @param { Array<number> } target - 담을 곳. (몸이나 바깥선의 뼈대 값)
 	 * @param { ArrayLike<number> | null } joints - 꼭짓점마다 뼈대 번호 넷. (없으면 담지 않음)
 	 * @param { ArrayLike<number> | null } weights - 꼭짓점마다 무게 넷. (없으면 담지 않음)
 	 * @param { number } vertexCount - 담을 꼭짓점 수.
+	 * @param { number } [startIndex] - 담을 첫 꼭짓점의 번호. (기본 0, 앞의 빈자리를 채울 만큼)
 	 */
-	pushSkinValues(target, joints, weights, vertexCount) {
+	pushSkinValues(target, joints, weights, vertexCount, startIndex = 0) {
 		if (joints === null || weights === null) {
 			return;
+		}
+		while (target.length < startIndex * SKIN_FLOAT_COUNT) {
+			target.push(0);
 		}
 		for (let vertexIndex = 0; vertexIndex < vertexCount; ++vertexIndex) {
 			const offset = vertexIndex * 4;
@@ -1753,6 +1757,10 @@ export class MeshBuilder {
 		outlineUvData.set(this.#outlineUvValues.slice(0, outlineUvData.length));
 		const outlineDepthData = new System.Float32Array(this.#outlineDepthValues.length > 0 ? outlineVertexCount : 0);
 		outlineDepthData.set(this.#outlineDepthValues.slice(0, outlineDepthData.length));
+		const skinData = new System.Float32Array(this.#skinValues.length > 0 ? vertexCount * SKIN_FLOAT_COUNT : 0);
+		skinData.set(this.#skinValues);
+		const outlineSkinData = new System.Float32Array(this.#outlineSkinValues.length > 0 ? outlineVertexCount * SKIN_FLOAT_COUNT : 0);
+		outlineSkinData.set(this.#outlineSkinValues);
 		const morphArrays = this.readMorphArrays();
 		return {
 			vertexData: new System.Float32Array(this.#vertices),
@@ -1763,8 +1771,8 @@ export class MeshBuilder {
 			outlineColorData: new System.Float32Array(this.#outlineColorValues),
 			outlineDepthData: outlineDepthData,
 			outlineUvData: outlineUvData,
-			skinData: new System.Float32Array(this.#skinValues),
-			outlineSkinData: new System.Float32Array(this.#outlineSkinValues),
+			skinData: skinData,
+			outlineSkinData: outlineSkinData,
 			skeleton: null,
 			uvData: uvData,
 			uv1Data: uv1Data,
@@ -2115,7 +2123,11 @@ export class MeshBuilder {
 			}
 			const pieceMaterialRanges = arrays.materialRanges !== undefined ? arrays.materialRanges : [];
 			for (const range of pieceMaterialRanges) {
-				materialRanges.push(System.Object.assign({}, range, { indexStart: range.indexStart + indexOffset }));
+				const combinedRange = System.Object.assign({}, range, { indexStart: range.indexStart + indexOffset });
+				if (range.drawOptions !== undefined) {
+					combinedRange.drawOptions = System.Object.assign({}, range.drawOptions, { indexStart: combinedRange.indexStart });
+				}
+				materialRanges.push(combinedRange);
 			}
 			const startOutlineVertex = outlineOffset / 3;
 			const pieceOutlineBaseData = arrays.outlineBaseData !== undefined && arrays.outlineBaseData.length === arrays.outlineVertexData.length ? arrays.outlineBaseData : arrays.outlineVertexData;
