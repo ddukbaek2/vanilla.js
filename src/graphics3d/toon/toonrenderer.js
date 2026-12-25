@@ -4023,7 +4023,7 @@ export class ToonRenderer extends Renderer3D {
 	/** @private @type { object | null } */ #shadowInput; // 받을 그림자. (applyShadowInput 이 짓고 writeShadowInputValues 가 판의 값으로 채운다)
 	/** @private @type { object | null } */ #textureShadowInput = null; // 판이 없을 때 받을 그림자. (깊이 텍스처와 행렬로 받은 것이나 빈 것, writeTextureShadowInput, 부르는 쪽의 상태로 그리는 패스를 연 렌더러만)
 	/** @private @type { boolean } */ #isPlainDrawing = false; // 지금 그리기가 꼴 없는 그리기인지. (isPlainDraw, 그리기마다 drawWithCount 가 정한다)
-	/** @private @type { WebGLTexture | null | undefined } */ #directFirstTexture = undefined; // 부르는 쪽의 상태로 그리는 패스가 끝에 유닛 0 에 되돌릴 텍스처. (점광 그림자를 유닛 0 에 묶는 패스만, 아니면 undefined)
+	/** @private @type { WebGLTexture | null | undefined } */ #directFirstTexture = undefined; // 부르는 쪽의 상태로 그리는 패스가 끝에 유닛 0 에 되돌릴 텍스처. (점광 그림자를 받거나 툰 재질을 그려 유닛 0 에 깊이를 묶는 패스만, 아니면 undefined)
 	/** @private @type { object | null } */ #directPass = null; // 부르는 쪽의 상태로 그리는 패스의 값. (beginDirectPass, 아니면 null)
 	/** @private @type { string } */ #shadowFilter; // 해 그림자 거르기. (ShadowFilter, 처음 pcf3x3)
 	/** @private @type { boolean } */ #isShadowEnabled; // 해 그림자를 받는지. (품질 항목 shadowEnabled, 꺼지면 setShadow 로 받은 그림자를 읽지 않는다)
@@ -7455,7 +7455,7 @@ export class ToonRenderer extends Renderer3D {
 	}
 
 	//==============================================================================
-	// 부르는 쪽의 상태로 그리는 패스 끝. (점광 그림자를 묶은 유닛 0 은 앞의 텍스처로 돌린다, 비교 깊이 텍스처가 남으면 그 유닛을 실수 샘플러로 읽는 다른 프로그램의 그리기를 WebGL 이 거부한다)
+	// 부르는 쪽의 상태로 그리는 패스 끝. (점광 그림자나 툰의 그림자를 묶은 유닛 0 은 앞의 텍스처로 돌린다, 비교 깊이 텍스처가 남으면 그 유닛을 실수 샘플러로 읽는 다른 프로그램의 그리기를 WebGL 이 거부한다)
 	//==============================================================================
 	/**
 	 * @private
@@ -7794,6 +7794,9 @@ export class ToonRenderer extends Renderer3D {
 			if (bodyProgramSet === null) {
 				return;
 			}
+		}
+		if (this.#directPass !== null && !this.#directPass.isDepthOnly && meshShader === null && this.#directFirstTexture === undefined) {
+			this.#directFirstTexture = this.readFirstUnitTexture(); // 툰 몸은 유닛 0 에 그림자 깊이를 묶는다. (endDirectPass 가 되돌린다)
 		}
 		const jointMatrices = state[DRAW_STATE_JOINT_MATRICES];
 		const isSkinned = mesh.isSkinned && jointMatrices !== null;

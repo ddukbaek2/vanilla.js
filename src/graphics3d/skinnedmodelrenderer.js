@@ -150,6 +150,71 @@ function isCommonMaterial(material) {
 
 
 //==============================================================================
+// 참조 프로그램. (공통 길로 그리는 렌더러가 getShaderProgram, getActiveShaderProgram, getDepthShaderProgram 으로 내주는 것, 쓸 때 짓는다)
+// - 렌더러 밖에서 쓰면 쓰임에 적는다. 그 렌더러는 그 뒤로 이 프로그램으로 그린다. (SkinnedModelRenderer.isReferenceDrawn)
+//   프로그램에 무엇을 바꾸려면 프로그램 객체(getProgram, useProgram 도 이것을 부른다)나 유니폼 위치(getUniformLocation)를 받아야 하므로 이 둘이 길목이다. 재질에 참조로 넘기기만 하는 것은 지나지 않는다.
+// - 지어졌는지로는 가르지 않는다. 유니폼을 스스로 거는 재질을 만나면 렌더러가 스스로 이 프로그램을 지어 쓰기 때문이다. (그때는 isOwnUse 다)
+// - 렌더러를 붙들지 않게 쓰임만 나눠 쥔다. (모형 자산이 참조 프로그램을 오래 쥔다)
+//==============================================================================
+class ReferenceShaderProgram extends ShaderProgram {
+	//==============================================================================
+	// 멤버 변수 목록.
+	//==============================================================================
+	/** @private @type { { isOwnUse: boolean, isTouched: boolean } } */ #referenceUse;
+
+	//==============================================================================
+	// 생성.
+	//==============================================================================
+	/**
+	 * @constructor
+	 * @param { WebGL2RenderingContext } webGL2RenderingContext - WebGL2 렌더링 컨텍스트.
+	 * @param { string } vertexShaderSource - 버텍스 셰이더 GLSL 소스.
+	 * @param { string } fragmentShaderSource - 프래그먼트 셰이더 GLSL 소스.
+	 * @param { { isOwnUse: boolean, isTouched: boolean } } referenceUse - 렌더러와 나눠 쥐는 쓰임. (isOwnUse 렌더러가 스스로 쓰는 중, isTouched 밖에서 쓴 적이 있음)
+	 */
+	constructor(webGL2RenderingContext, vertexShaderSource, fragmentShaderSource, referenceUse) {
+		super(webGL2RenderingContext, vertexShaderSource, fragmentShaderSource, null, false, true);
+		this.#referenceUse = referenceUse;
+	}
+
+	//==============================================================================
+	// 유니폼 로케이션 반환. (밖에서 부른 것이면 쓰임에 적는다)
+	//==============================================================================
+	/**
+	 * @param { string } uniformName - 유니폼 이름.
+	 * @returns { WebGLUniformLocation } 유니폼 위치. (없으면 null)
+	 */
+	getUniformLocation(uniformName) {
+		this.markTouched();
+		return super.getUniformLocation(uniformName);
+	}
+
+	//==============================================================================
+	// 프로그램 객체 반환. (밖에서 부른 것이면 쓰임에 적는다)
+	//==============================================================================
+	/**
+	 * @returns { WebGLProgram } 링크한 프로그램 객체.
+	 */
+	getProgram() {
+		this.markTouched();
+		return super.getProgram();
+	}
+
+	//==============================================================================
+	// 쓰임에 적기. (렌더러가 스스로 쓰는 동안은 적지 않는다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	markTouched() {
+		if (!this.#referenceUse.isOwnUse) {
+			this.#referenceUse.isTouched = true;
+		}
+	}
+}
+
+
+//==============================================================================
 // 스킨드 모델 렌더러. (스키닝 PBR 셰이더 템플릿 + 환경 상태 소유, 씬당 하나)
 // - SkinnedModel 은 데이터/포즈만 갖고, 렌더링은 이 객체가 모델 인스턴스를 받아 수행한다.
 // - 그리는 길은 둘이다. 셰이더를 주지 않고 지으면 공통 그리기 길(ToonRenderer, getRenderer3D)로 그린다. 드로어블의 LitMaterial 을 옛 겉모습 재질(LegacyLitMaterial.from)로 바꿔 그리므로 화면은 전용 셰이더로 그리던 것 그대로다.
@@ -157,6 +222,9 @@ function isCommonMaterial(material) {
 //   선의 판과 바깥선, 그리기 차례, 후처리까지 받으려면 addToDrawQueue 로 그리기 줄에 담고 getRenderer3D 의 렌더러로 그린다. 켜지 않은 기능은 셰이더에도 들어가지 않는다.
 //   LitMaterial 이 아닌 재질(ToonMaterial, UnlitMaterial, LegacyLitMaterial)을 쥔 드로어블은 그 재질의 셰이딩 모형으로 그린다.
 //   대체 소스나 셰이더를 주고 지은 렌더러와 그것을 상속한 HumanSkinRenderer 는 받은 셰이더에 유니폼을 걸어 그린다. (아래의 셰이더 프로그램 함수들이 그 프로그램이다, 공통 기능은 받지 않는다)
+//   셰이더를 주지 않은 렌더러의 셰이더 프로그램 함수들은 같은 화면을 내는 참조 프로그램을 준다. 게임이 그것을 직접 쓰면(useProgram, getProgram, getUniformLocation) 그 렌더러는 그 뒤로 꼴 없는 그리기를 그 프로그램으로 한다.
+//   그래서 유니폼 블록의 바인딩 자리를 바꾼 것처럼 프로그램에 남는 것이 화면에 나온다. 재질의 생성자에 참조로 넘기기만 한 것은 쓴 것이 아니다. (유니폼 값은 그리기마다 렌더러와 재질이 다시 건다)
+//   getActiveShaderProgram, getDepthShaderProgram, uploadJointMatrices, applyMorphUniforms 를 덮어쓴 파생 렌더러도 그 함수들을 불러 그 프로그램으로 그린다.
 //   어느 길이든 프레임버퍼, 뷰포트, 깊이, 섞기, 면 버리기 상태는 부르는 쪽이 건 대로 그린다.
 // - 환경 상태(섀도우 맵 / 장면 빛 / 안개)는 모델이 아닌 렌더러에 설정한다. 섀도우 맵이 없으면 섀도우 유닛에 1x1 비교 깊이 텍스처를 묶는다.
 // - 새 게임은 스킨 모형을 새 겉모습(DrawQueue3D.addSkinnedModel, ToonRenderer.drawSkinnedModel)으로 그린다. 이 렌더러는 옛 겉모습을 부르는 쪽의 상태로 그리는 길이다. (ARCHITECTURE.md 6-2 절)
@@ -223,6 +291,7 @@ export class SkinnedModelRenderer extends Object {
 	//==============================================================================
 	/** @private @type { WebGL2RenderingContext } */ #webGL2RenderingContext;
 	/** @private @type { ToonRenderer | null } */ #commonRenderer = null; // 공통 그리기 길의 렌더러. (셰이더를 주지 않고 지었을 때, 아니면 null)
+	/** @private @type { { isOwnUse: boolean, isTouched: boolean } } */ #referenceUse = { isOwnUse: false, isTouched: false }; // 참조 프로그램의 쓰임. (ReferenceShaderProgram)
 	/** @private @type { LegacyLitMaterial | null } */ #prewarmMaterial = null; // 프로그램을 미리 지을 때의 재질. (공통 길만, 어느 재질이든 같은 프로그램이다)
 	/** @private @type { WeakMap<SkinnedModel, object> } */ #drawPlanTable = new System.WeakMap(); // 모델마다 공통 길로 그릴 재질과 꼴. (readDrawPlan)
 	/** @private @type { object } */ #directPass = { cameraPosition: [0, 0, 0], renderOrigin: null, isDepthOnly: false, isDepthSolid: false, isPlain: false, probeSphere: null, shadow: null, shadowStrength: 0 }; // 공통 길로 그리는 패스의 값. (다시 쓴다)
@@ -336,8 +405,8 @@ export class SkinnedModelRenderer extends Object {
 		this.#lightDefineNameSet = new System.Set([FILL_LIGHT_DEFINE_NAME, POINT_LIGHTS_DEFINE_NAME].filter((defineName) => this.#fragmentShaderSource.includes(defineName)));
 		// 공통 길로 그리는 렌더러의 세 프로그램은 처음 쓸 때 짓는다. (참조 프로그램을 읽는 게임과 와이어프레임만 쓴다)
 		const isCommon = !isSourceReplaced && shader === null;
-		this.#shaderProgram = new ShaderProgram(webGL2RenderingContext, this.#vertexShaderSource, this.#fragmentShaderSource, null, false, isCommon);
-		this.#depthShaderProgram = new ShaderProgram(webGL2RenderingContext, shadowCasterSources.vertexShader, shadowCasterSources.fragmentShader, null, false, isCommon);
+		this.#shaderProgram = isCommon ? new ReferenceShaderProgram(webGL2RenderingContext, this.#vertexShaderSource, this.#fragmentShaderSource, this.#referenceUse) : new ShaderProgram(webGL2RenderingContext, this.#vertexShaderSource, this.#fragmentShaderSource);
+		this.#depthShaderProgram = isCommon ? new ReferenceShaderProgram(webGL2RenderingContext, shadowCasterSources.vertexShader, shadowCasterSources.fragmentShader, this.#referenceUse) : new ShaderProgram(webGL2RenderingContext, shadowCasterSources.vertexShader, shadowCasterSources.fragmentShader);
 		this.#wireframeShaderProgram = new ShaderProgram(webGL2RenderingContext, SKINNED_WIREFRAME_VERTEXSHADER_SOURCE.trim(), SKINNED_WIREFRAME_FRAGMENTSHADER_SOURCE.trim(), null, false, isCommon);
 		if (isCommon) {
 			this.#commonRenderer = new ToonRenderer(webGL2RenderingContext, { isToonProgramDeferred: true, ownerName: "SkinnedModelRenderer" });
@@ -426,10 +495,48 @@ export class SkinnedModelRenderer extends Object {
 	draw(skinnedModel, viewProjectionElements, modelMatrixElements, cameraX, cameraY, cameraZ, worldOffset = null, options = null, drawableOptionsList = EMPTY_DRAWABLE_OPTIONS_LIST) {
 		this.followQualitySettings();
 		const drawPlan = this.readDrawPlan(skinnedModel);
-		if (drawPlan !== null) {
+		if (drawPlan !== null && !this.isReferenceDrawn(drawPlan, options, drawableOptionsList)) {
 			this.drawCommon(skinnedModel, drawPlan, viewProjectionElements, modelMatrixElements, cameraX, cameraY, cameraZ, worldOffset, options, drawableOptionsList, false);
 			return;
 		}
+		this.#referenceUse.isOwnUse = true;
+		try {
+			this.drawWithProgram(skinnedModel, viewProjectionElements, modelMatrixElements, cameraX, cameraY, cameraZ, worldOffset);
+		}
+		finally {
+			this.#referenceUse.isOwnUse = false;
+		}
+	}
+
+	//==============================================================================
+	// 참조 프로그램으로 그릴지. (게임이 참조 프로그램을 직접 쓴 렌더러의 꼴 없는 그리기, ReferenceShaderProgram)
+	// - 꼴이나 모서리 어둠을 켠 그리기와 LitMaterial 이 아닌 재질은 참조 프로그램이 모르는 것이라 공통 길로 그린다.
+	//==============================================================================
+	/**
+	 * @param { object } drawPlan - readDrawPlan 의 결과.
+	 * @param { object | null } options - 부르는 쪽이 준 모델 전체의 꼴.
+	 * @param { Array<object> } drawableOptionsList - 부르는 쪽이 준 드로어블마다의 꼴.
+	 * @returns { boolean } 참조 프로그램으로 그리면 true.
+	 * @private
+	 */
+	isReferenceDrawn(drawPlan, options, drawableOptionsList) {
+		return this.#referenceUse.isTouched && options === null && drawableOptionsList.length === 0 && this.#commonRenderer.getAmbientOcclusionTexture() === null && drawPlan.materialList.every((material) => material instanceof LitMaterial && !(material instanceof LegacyLitMaterial));
+	}
+
+	//==============================================================================
+	// 프로그램에 유니폼을 걸어 그리기. (draw 의 몸, 받은 셰이더를 쥔 렌더러와 참조 프로그램으로 그리는 렌더러)
+	//==============================================================================
+	/**
+	 * @param { SkinnedModel } skinnedModel - 그릴 모델.
+	 * @param { ArrayLike<number> } viewProjectionElements - 보기와 투영을 곱한 행렬 원소.
+	 * @param { ArrayLike<number> } modelMatrixElements - 모델 월드 행렬 원소.
+	 * @param { number } cameraX - 카메라 월드 X.
+	 * @param { number } cameraY - 카메라 월드 Y.
+	 * @param { number } cameraZ - 카메라 월드 Z.
+	 * @param { Array<number> | null } worldOffset - 모델 행렬 앞에 거는 월드 옮김.
+	 * @private
+	 */
+	drawWithProgram(skinnedModel, viewProjectionElements, modelMatrixElements, cameraX, cameraY, cameraZ, worldOffset) {
 		if (this.#isEnvironmentSupported) {
 			this.#lightEnvironment.prepareEnvironment();
 		}
@@ -462,7 +569,7 @@ export class SkinnedModelRenderer extends Object {
 	 * @private
 	 */
 	readDrawPlan(skinnedModel) {
-		if (this.#commonRenderer === null || this.uploadJointMatrices !== SkinnedModelRenderer.prototype.uploadJointMatrices || this.applyMorphUniforms !== SkinnedModelRenderer.prototype.applyMorphUniforms) {
+		if (this.#commonRenderer === null || this.isProgramCustomized()) {
 			return null;
 		}
 		const drawableList = skinnedModel.getDrawableList();
@@ -504,6 +611,18 @@ export class SkinnedModelRenderer extends Object {
 		}
 		drawPlan.orderedEntryList = isRenderQueueGiven ? drawPlan.entryList.slice().sort((first, second) => first.options.renderQueue - second.options.renderQueue) : drawPlan.entryList;
 		return drawPlan;
+	}
+
+	//==============================================================================
+	// 프로그램이나 유니폼을 거는 함수를 덮어쓴 렌더러인지. (파생 렌더러나 함수를 갈아 끼운 것, 그 함수들을 불러 참조 프로그램으로 그린다)
+	//==============================================================================
+	/**
+	 * @returns { boolean } 덮어썼으면 true.
+	 * @private
+	 */
+	isProgramCustomized() {
+		const prototype = SkinnedModelRenderer.prototype;
+		return this.uploadJointMatrices !== prototype.uploadJointMatrices || this.applyMorphUniforms !== prototype.applyMorphUniforms || this.getActiveShaderProgram !== prototype.getActiveShaderProgram || this.getDepthShaderProgram !== prototype.getDepthShaderProgram;
 	}
 
 	//==============================================================================
@@ -744,7 +863,7 @@ export class SkinnedModelRenderer extends Object {
 					this.bindShadowDepthSampler(false);
 				}
 				isExtinctionProgram = shadowExtinction > 0;
-				shaderProgram = this.readDrawShaderProgram(isExtinctionProgram);
+				shaderProgram = isExtinctionProgram ? this.readDrawShaderProgram(true) : this.getActiveShaderProgram();
 				shaderProgram.useProgram();
 				applyFrameUniforms(shaderProgram);
 				this.applyShadowMapUniforms(shaderProgram);
@@ -1116,11 +1235,31 @@ export class SkinnedModelRenderer extends Object {
 	 */
 	drawDepth(skinnedModel, lightViewProjectionElements, modelMatrixElements, worldOffset = null, options = null, drawableOptionsList = EMPTY_DRAWABLE_OPTIONS_LIST) {
 		const drawPlan = this.readDrawPlan(skinnedModel);
-		if (drawPlan !== null) {
+		if (drawPlan !== null && !this.isReferenceDrawn(drawPlan, options, drawableOptionsList)) {
 			const renderOrigin = this.#renderOrigin;
 			this.drawCommon(skinnedModel, drawPlan, lightViewProjectionElements, modelMatrixElements, renderOrigin[0], renderOrigin[1], renderOrigin[2], worldOffset, options, drawableOptionsList, true);
 			return;
 		}
+		this.#referenceUse.isOwnUse = true;
+		try {
+			this.drawDepthWithProgram(skinnedModel, lightViewProjectionElements, modelMatrixElements, worldOffset);
+		}
+		finally {
+			this.#referenceUse.isOwnUse = false;
+		}
+	}
+
+	//==============================================================================
+	// 프로그램에 유니폼을 걸어 깊이 그리기. (drawDepth 의 몸, 받은 셰이더를 쥔 렌더러와 참조 프로그램으로 그리는 렌더러)
+	//==============================================================================
+	/**
+	 * @param { SkinnedModel } skinnedModel - 그림자를 드리울 모델.
+	 * @param { ArrayLike<number> } lightViewProjectionElements - 광원 뷰 투영 행렬 원소.
+	 * @param { ArrayLike<number> } modelMatrixElements - 모델 월드 행렬 원소.
+	 * @param { Array<number> | null } worldOffset - 모델 행렬 앞에 거는 월드 옮김.
+	 * @private
+	 */
+	drawDepthWithProgram(skinnedModel, lightViewProjectionElements, modelMatrixElements, worldOffset) {
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
 		const depthShaderProgram = this.getDepthShaderProgram();
 		depthShaderProgram.useProgram();
@@ -1529,6 +1668,7 @@ export class SkinnedModelRenderer extends Object {
 	//==============================================================================
 	// 이번 그리기에 쓸 본 패스 프로그램 반환. (해 그림자 거르기의 변형, 원본에 변형 이름이 없거나 pcf3x3 이면 getShaderProgram 과 같다)
 	// - 셰이더를 주지 않은 렌더러는 공통 길로 그리므로 이것은 같은 화면을 내는 참조 프로그램이다. (쓸 때 짓는다, 아래 세 프로그램 함수도 같다)
+	//   게임이 이것을 직접 쓰면(useProgram, getProgram, getUniformLocation) 그 뒤로 꼴 없는 그리기는 이 프로그램으로 한다. (와이어프레임 프로그램은 늘 그것으로 그리므로 상관없다)
 	// - 같은 원본에 정의만 넣은 프로그램이라 유니폼 이름이 같다. 머티리얼은 Material.apply(이 프로그램) 으로 넣는다.
 	//==============================================================================
 	/**
@@ -1787,7 +1927,8 @@ export class SkinnedModelRenderer extends Object {
 			const shadowSource = isCharacterShadow || isShadowExtinction ? insertSkinnedShadowRegion(baseSource, this.#shadowRegion, isShadowExtinction) : baseSource;
 			const fragmentShaderSource = shadowSource.replace(/^(#version[^\n]*\n)/, `$1${defineText}`);
 			const vertexShaderSource = isLightmap ? insertSkinnedLightmapUv(this.#vertexShaderSource) : this.#vertexShaderSource;
-			shaderProgram = new ShaderProgram(this.#webGL2RenderingContext, isCharacterShadow ? insertSkinnedCharacterShadow(vertexShaderSource) : vertexShaderSource, fragmentShaderSource, null, false, this.#commonRenderer !== null);
+			const drawnVertexShaderSource = isCharacterShadow ? insertSkinnedCharacterShadow(vertexShaderSource) : vertexShaderSource;
+			shaderProgram = this.#commonRenderer !== null ? new ReferenceShaderProgram(this.#webGL2RenderingContext, drawnVertexShaderSource, fragmentShaderSource, this.#referenceUse) : new ShaderProgram(this.#webGL2RenderingContext, drawnVertexShaderSource, fragmentShaderSource);
 			if (isShadowExtinction || variantName.includes("SHADOW_FILTER_PCSS")) {
 				this.#shadowDepthReadPrograms.add(shaderProgram);
 			}
@@ -1841,7 +1982,7 @@ export class SkinnedModelRenderer extends Object {
 	 */
 	prewarm(shadowFilterList = []) {
 		this.followQualitySettings();
-		if (this.#commonRenderer !== null) {
+		if (this.#commonRenderer !== null && !this.#referenceUse.isTouched && !this.isProgramCustomized()) {
 			return this.prewarmCommon(shadowFilterList);
 		}
 		const unitList = [];
@@ -1905,11 +2046,15 @@ export class SkinnedModelRenderer extends Object {
 		while (finishBudget > 0 && unitList.length > 0) {
 			const variantName = unitList.shift();
 			finishBudget -= 1;
+			this.#referenceUse.isOwnUse = true;
 			try {
-				this.readFilterShaderProgram(variantName);
+				this.readFilterShaderProgram(variantName).getProgram(); // 참조 프로그램은 쓸 때 짓는 것이라 여기서 짓게 한다.
 			}
 			catch (error) {
 				// 컨텍스트를 잃은 탓 같은 것은 그릴 때 다시 짓고 알린다.
+			}
+			finally {
+				this.#referenceUse.isOwnUse = false;
 			}
 		}
 		return unitList.length === 0;

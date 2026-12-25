@@ -292,7 +292,7 @@ mannequin_female.glb ──> parseBinary ──> glTF JSON+BIN
 
 | | 공통 길, 새 겉모습 | 공통 길, 옛 겉모습 | 전용 셰이더 |
 |---|---|---|---|
-| 읽기 | `SkinnedModel.loadFromUrl(gl, url)` 처럼 렌더러 없이 (`loadFromBytes`, `loadFromFbxUrl`, `loadFromFbxBytes` 도 같다) | 렌더러를 주어도 되고 없어도 된다. 주면 그 셰이더 프로그램이 머티리얼의 참조 셰이더가 된다 (참조 프로그램은 쓸 때 짓는다) | 렌더러를 주어도 되고 없어도 된다 |
+| 읽기 | `SkinnedModel.loadFromUrl(gl, url)` 처럼 렌더러 없이 (`loadFromBytes`, `loadFromFbxUrl`, `loadFromFbxBytes` 도 같다) | 렌더러를 주어도 되고 없어도 된다. 주면 그 셰이더 프로그램이 머티리얼의 참조 셰이더가 된다 (참조 프로그램은 쓸 때 짓고, 게임이 직접 쓰면 그 렌더러는 꼴 없는 그리기를 그 프로그램으로 한다) | 렌더러를 주어도 되고 없어도 된다 |
 | 부르는 것 | `DrawQueue3D.addSkinnedModel`(줄에 담기), `ToonRenderer.drawSkinnedModel`(바로 그리기) | 셰이더를 주지 않고 지은 `SkinnedModelRenderer.draw`, `drawDepth`(부르는 쪽의 GL 상태로 바로), `addToDrawQueue`(줄에 담기) | `HumanSkinRenderer`, 대체 소스나 셰이더를 준 `SkinnedModelRenderer` |
 | 재질 | 드로어블마다 LitMaterial(처음은 모형 파일의 것), UnlitMaterial, ToonMaterial | 드로어블의 LitMaterial 을 따라가는 LegacyLitMaterial (`LegacyLitMaterial.from`), 그 밖의 재질은 제 셰이딩 모형 | 드로어블의 LitMaterial 과 렌더러의 프래그먼트 셰이더 |
 | 빛과 화면 | 장면의 다른 모형과 같은 LightEnvironment, 그림자, 선의 판, 모서리 어둠, 후처리, 색 공간, 스텐실, 카메라 상대 | 렌더러가 쥔 공통 렌더러(`getRenderer3D`)의 LightEnvironment, 그림자, 안개, 모서리 어둠. 색 공간을 바꾸지 않는다. 꼴을 주면 디졸브, LOD 교차 페이드, 틴트가, 줄에 담으면 선의 판과 후처리까지 걸린다 | 렌더러가 따로 쥔 장면 빛, 그림자, 안개. 선형 값을 그대로 낸다 |

@@ -8,6 +8,8 @@
 // - 3. 그리기 줄: addToDrawQueue 로 담아 getRenderer3D 로 그린 화면이 바로 그린 것과 차이 1 안이고, 화면 공간 바깥선과 그림자 드리우기와 툰 모형이 같이 든다.
 // - 4. 재질: LegacyLitMaterial.from 은 재질마다 하나이고 원본을 따라간다. (배열을 제자리에서 바꾼 것까지) apply 를 덮어쓴 재질과 대체 소스는 전용 셰이더의 길로 그린다.
 // - 5. 생성 때 짓는 프로그램은 둘이고, 첫 그리기와 미리 짓기 뒤의 그리기는 프로그램을 새로 짓지 않는다.
+// - 6. 참조 프로그램(getShaderProgram 들)을 게임이 직접 쓴 렌더러는 그 프로그램으로 그려 1 의 모든 장면이 전용 셰이더와 같고, 유니폼 블록 자리를 바꾼 것이 전용 셰이더의 렌더러와 같게 화면과 그림자에 나온다.
+//   재질과 모형에 참조로 넘기기만 한 렌더러와, 렌더러가 스스로 참조 프로그램을 쓴 렌더러(apply 를 덮어쓴 재질)의 다른 모형은 공통 길에 남는다. 꼴을 준 그리기는 늘 공통 길이다. 프로그램 함수를 덮어쓴 파생 렌더러는 그 함수가 불린다.
 // - puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
 //==============================================================================
 import fs from "node:fs";
@@ -75,7 +77,7 @@ try {
 			linkCount += 1;
 			originalLinkProgram(program);
 		};
-		const outcome = { sameList: [], features: {}, queue: {}, material: {}, program: {}, errorList: [] };
+		const outcome = { sameList: [], features: {}, queue: {}, material: {}, program: {}, reference: {}, errorList: [] };
 		const assetPath = "/examples/ancientmountain/assets/";
 		const fox = await SkinnedModel.loadFromUrl(gl, assetPath + "fox.glb");
 		const mannequin = await SkinnedModel.loadFromUrl(gl, assetPath + "mannequin_female.glb");
@@ -175,6 +177,11 @@ try {
 		const compareScene = (name, scene) => {
 			const uniformRenderer = createUniformRenderer();
 			const commonRenderer = new SkinnedModelRenderer(gl);
+			// 참조 프로그램을 직접 쓴 렌더러. (유니폼까지 걸어 본다)
+			const touchedRenderer = new SkinnedModelRenderer(gl);
+			touchedRenderer.getShaderProgram().useProgram();
+			gl.uniform3f(touchedRenderer.getShaderProgram().getUniformLocation("baseColorFactor"), 0.9, 0.1, 0.1);
+			let touchedDifferentCount = 0;
 			let differentCount = 0;
 			let maximum = 0;
 			let isStateSame = true;
@@ -186,13 +193,15 @@ try {
 				differentCount += difference.differentCount;
 				maximum = Math.max(maximum, difference.maximum);
 				isStateSame = isStateSame && first.state === second.state;
+				touchedDifferentCount += compare(first.pixels, drawScene(touchedRenderer, scene, eye).pixels).differentCount;
 				for (let index = 0; index < first.pixels.length; index += 4) {
 					drawnCount += first.pixels[index] !== 51 || first.pixels[index + 1] !== 64 || first.pixels[index + 2] !== 89 ? 1 : 0;
 				}
 			}
-			outcome.sameList.push({ name, differentCount, maximum, isStateSame, drawnCount });
+			outcome.sameList.push({ name, differentCount, maximum, isStateSame, drawnCount, touchedDifferentCount });
 			outcome.errorList.push(gl.getError());
 			commonRenderer.destroy();
+			touchedRenderer.destroy();
 		};
 
 		// 1. 같은 장면.
@@ -478,7 +487,16 @@ try {
 		outcome.material.uniformRenderer = [sourceRenderer.getRenderer3D(), sourceRenderer.addToDrawQueue(new DrawQueue3D(), fox, Matrix4.createIdentity())];
 		// 툰 재질을 쥔 드로어블은 그 셰이딩 모형으로.
 		morphModel.setMaterial(0, new ToonMaterial({ name: "toon" }));
+		const readFirstUnitTexture = () => {
+			gl.activeTexture(gl.TEXTURE0);
+			return gl.getParameter(gl.TEXTURE_BINDING_2D);
+		};
+		const firstUnitTexture = gl.createTexture();
+		gl.activeTexture(gl.TEXTURE0);
+		gl.bindTexture(gl.TEXTURE_2D, firstUnitTexture);
 		const toonPixels = drawScene(new SkinnedModelRenderer(gl), {}, eye).pixels;
+		outcome.material.isFirstUnitKept = readFirstUnitTexture() === firstUnitTexture;
+		gl.bindTexture(gl.TEXTURE_2D, null);
 		outcome.material.toonCount = compare(toonPixels, drawScene(new SkinnedModelRenderer(gl), {}, eye).pixels).differentCount;
 		morphModel.setMaterial(0, savedMaterialList[0]);
 		outcome.errorList.push(gl.getError());
@@ -509,6 +527,103 @@ try {
 		referenceProgram.getUniformLocation("sunRadiance");
 		outcome.program.usedReferenceCount = linkCount;
 		outcome.errorList.push(gl.getError());
+
+		// 6. 참조 프로그램의 쓰임.
+		const reference = outcome.reference;
+		const originalUseProgram = gl.useProgram.bind(gl);
+		// 부르는 동안 쓴 프로그램들.
+		const readUsedPrograms = (callback) => {
+			const usedProgramSet = new Set();
+			originalUseProgram(null);
+			gl.useProgram = (program) => {
+				usedProgramSet.add(program);
+				originalUseProgram(program);
+			};
+			callback();
+			gl.useProgram = originalUseProgram;
+			return usedProgramSet;
+		};
+		// 렌더러가 참조 프로그램으로 그렸는지. (프로그램 객체는 그린 뒤에 받는다, 받는 것이 쓰는 것이다)
+		const readIsReferenceUsed = (renderer, options = null) => {
+			const usedProgramSet = readUsedPrograms(() => drawScene(renderer, shadowScene, eye, options, options));
+			return [usedProgramSet.has(renderer.getShaderProgram().getProgram()), usedProgramSet.has(renderer.getDepthShaderProgram().getProgram())];
+		};
+		const passedRenderer = new SkinnedModelRenderer(gl);
+		const passedMaterial = new LitMaterial(gl, passedRenderer.getShaderProgram());
+		const passedModel = await SkinnedModel.loadFromUrl(gl, assetPath + "fox.glb", passedRenderer);
+		passedModel.update(0);
+		linkCount = 0;
+		reference.isPassedKept = passedMaterial.getShaderProgram() === passedRenderer.getShaderProgram() && passedModel.getShaderProgram() === passedRenderer.getActiveShaderProgram();
+		reference.passed = readIsReferenceUsed(passedRenderer);
+		const readTouched = (touch, options = null) => {
+			const renderer = new SkinnedModelRenderer(gl);
+			touch(renderer);
+			return readIsReferenceUsed(renderer, options);
+		};
+		reference.touchedList = [
+			readTouched((renderer) => renderer.getShaderProgram().useProgram()),
+			readTouched((renderer) => renderer.getShaderProgram().getUniformLocation("fogColor")),
+			readTouched((renderer) => renderer.getActiveShaderProgram().getProgram()),
+			readTouched((renderer) => renderer.getDepthShaderProgram().getProgram()),
+		];
+		reference.withOptions = readTouched((renderer) => renderer.getShaderProgram().useProgram(), dissolveOptions);
+		const touchedFeatureRenderer = new SkinnedModelRenderer(gl);
+		touchedFeatureRenderer.getShaderProgram().useProgram();
+		reference.optionsDifference = compare(dissolved, drawScene(touchedFeatureRenderer, shadowScene, eye, dissolveOptions).pixels).differentCount;
+		// 유니폼을 스스로 거는 재질의 모형은 렌더러가 스스로 참조 프로그램을 쓴다. 그 재질을 뺀 뒤의 그리기는 공통 길이다.
+		morphModel.setMaterial(0, counting);
+		const ownUseRenderer = new SkinnedModelRenderer(gl);
+		drawScene(ownUseRenderer, shadowScene, eye);
+		morphModel.setMaterial(0, savedMaterialList[0]);
+		reference.ownUse = readIsReferenceUsed(ownUseRenderer);
+		// 유니폼 블록 자리: 뼈 행렬 블록을 게임의 버퍼로 돌린다. (몸만, 그림자 깊이만)
+		const jointElements = new Float32Array(16 * 96);
+		for (let joint = 0; joint < 96; ++joint) {
+			jointElements.set([0.6, 0, 0, 0, 0, 0.6, 0, 0, 0, 0, 0.6, 0, 0, 0.3, 0, 1], joint * 16);
+		}
+		const jointBuffer = gl.createBuffer();
+		gl.bindBuffer(gl.UNIFORM_BUFFER, jointBuffer);
+		gl.bufferData(gl.UNIFORM_BUFFER, jointElements, gl.STATIC_DRAW);
+		gl.bindBufferBase(gl.UNIFORM_BUFFER, 11, jointBuffer);
+		reference.blockList = [(renderer) => renderer.getShaderProgram(), (renderer) => renderer.getDepthShaderProgram()].map((readProgram) => {
+			const [uniformBlockPixels, commonBlockPixels] = [createUniformRenderer(), new SkinnedModelRenderer(gl)].map((renderer) => {
+				const programObject = readProgram(renderer).getProgram();
+				gl.uniformBlockBinding(programObject, gl.getUniformBlockIndex(programObject, "JointBlock"), 11);
+				return drawScene(renderer, shadowScene, eye).pixels;
+			});
+			return { changed: compare(base, uniformBlockPixels).differentCount, different: compare(uniformBlockPixels, commonBlockPixels).differentCount };
+		});
+		gl.bindBufferBase(gl.UNIFORM_BUFFER, 11, null);
+		gl.deleteBuffer(jointBuffer);
+		// 프로그램 함수를 덮어쓴 파생 렌더러.
+		let activeCallCount = 0;
+		let depthCallCount = 0;
+		class ActiveProgramRenderer extends SkinnedModelRenderer {
+			getActiveShaderProgram() {
+				activeCallCount += 1;
+				return super.getActiveShaderProgram();
+			}
+		}
+		class DepthProgramRenderer extends SkinnedModelRenderer {
+			getDepthShaderProgram() {
+				depthCallCount += 1;
+				return super.getDepthShaderProgram();
+			}
+		}
+		reference.derivedDifferenceList = [ActiveProgramRenderer, DepthProgramRenderer].map((rendererClass) => compare(base, drawScene(new rendererClass(gl), shadowScene, eye).pixels).differentCount);
+		reference.derivedCallCounts = [activeCallCount, depthCallCount];
+		// 직접 쓴 렌더러의 미리 짓기는 참조 프로그램의 변형을 짓는다.
+		const touchedPrewarmRenderer = new SkinnedModelRenderer(gl);
+		touchedPrewarmRenderer.getShaderProgram().useProgram();
+		touchedPrewarmRenderer.getDepthShaderProgram().useProgram();
+		touchedPrewarmRenderer.setShadowFilter(ShadowFilter.hard);
+		await touchedPrewarmRenderer.prewarm([ShadowFilter.pcss16]).wait();
+		linkCount = 0;
+		drawScene(touchedPrewarmRenderer, shadowScene, eye);
+		touchedPrewarmRenderer.setShadowFilter(ShadowFilter.pcss16);
+		drawScene(touchedPrewarmRenderer, shadowScene, eye);
+		reference.warmedCount = linkCount;
+		outcome.errorList.push(gl.getError());
 		return outcome;
 	});
 }
@@ -518,9 +633,10 @@ finally {
 }
 
 for (const scene of result.sameList) {
-	console.log("  " + scene.name + ": 다른 화소 " + scene.differentCount + ", 가장 큰 차이 " + scene.maximum + ", 그린 화소 " + scene.drawnCount);
+	console.log("  " + scene.name + ": 다른 화소 " + scene.differentCount + ", 가장 큰 차이 " + scene.maximum + ", 그린 화소 " + scene.drawnCount + ", 참조 프로그램을 쓴 렌더러 " + scene.touchedDifferentCount);
 }
 console.log("  꼴: " + JSON.stringify(result.features));
+console.log("  참조 프로그램: " + JSON.stringify(result.reference));
 console.log("  줄: " + JSON.stringify(result.queue) + ", 재질: " + JSON.stringify(result.material) + ", 프로그램: " + JSON.stringify(result.program));
 checkEqual(consoleErrorList.length, 0, "콘솔 오류 없음 " + consoleErrorList.join(" | "));
 check(result.errorList.every((error) => error === 0), "GL 오류 없음 " + result.errorList.join(","));
@@ -530,6 +646,7 @@ for (const scene of result.sameList) {
 	// 두 프로그램의 셈이 같아도 묶는 꼴은 GPU 컴파일러가 정한다. 맥에서는 바이트까지 같고, 다른 기계는 끝자리와 윤곽의 화소 몇을 봐준다.
 	check(process.platform === "darwin" ? scene.differentCount === 0 : scene.differentCount <= scene.drawnCount * 0.002, scene.name + ": 전용 셰이더와 같은 화면 (다른 화소 " + scene.differentCount + ", 가장 큰 차이 " + scene.maximum + ")");
 	check(scene.isStateSame, scene.name + ": 그린 뒤의 GL 상태가 같음");
+	checkEqual(scene.touchedDifferentCount, 0, scene.name + ": 참조 프로그램을 쓴 렌더러의 화면");
 }
 const features = result.features;
 check(features.empty.maximum <= 1, "빈 꼴은 꼴 없는 것과 차이 1 안 (" + features.empty.maximum + ")");
@@ -554,6 +671,7 @@ check(material.valuedCopy[0] === 0.5 && material.valuedCopy[1] === 0.3 && materi
 check(material.applyCount > 0, "apply 를 덮어쓴 재질의 apply 가 불림");
 checkEqual(material.overridden.differentCount, 0, "apply 를 덮어쓴 재질의 화면");
 check(!material.isOverriddenQueued && material.uniformRenderer[0] === null && !material.uniformRenderer[1], "유니폼을 거는 길은 줄에 담기지 않음");
+check(material.isFirstUnitKept, "툰 재질을 그린 뒤 유닛 0 의 텍스처가 그대로 (비교 깊이가 남으면 전용 깊이 프로그램이 거부된다)");
 checkEqual(material.toonCount, 0, "툰 재질을 쥔 드로어블이 되풀이해 같게 그려짐");
 const program = result.program;
 checkEqual(program.constructorCount, 2, "생성 때 짓는 프로그램");
@@ -563,4 +681,16 @@ check(program.prewarmCount >= 2, "미리 짓기가 지은 프로그램 (" + prog
 checkEqual(program.warmedCount, 0, "미리 지은 뒤 그리기가 짓는 프로그램");
 checkEqual(program.shaderName, "vanilla/lit", "참조 셰이더");
 check(program.referenceCount === 0 && program.usedReferenceCount === 1, "참조 프로그램은 쓸 때 지음 (" + program.referenceCount + ", " + program.usedReferenceCount + ")");
+const reference = result.reference;
+check(reference.isPassedKept && !reference.passed[0] && !reference.passed[1], "참조로 넘기기만 한 렌더러는 공통 길 " + reference.passed.join(","));
+check(reference.touchedList.every(([isBodyUsed, isDepthUsed]) => isBodyUsed && isDepthUsed), "참조 프로그램을 쓴 렌더러는 그 프로그램으로 그림 " + JSON.stringify(reference.touchedList));
+check(!reference.withOptions[0] && !reference.withOptions[1], "꼴을 준 그리기는 공통 길 " + reference.withOptions.join(","));
+checkEqual(reference.optionsDifference, 0, "참조 프로그램을 쓴 렌더러의 디졸브");
+check(!reference.ownUse[0] && !reference.ownUse[1], "렌더러가 스스로 쓴 것은 쓰임에 들지 않음 " + reference.ownUse.join(","));
+for (const [index, block] of reference.blockList.entries()) {
+	check(block.changed > 200 && block.different === 0, (index === 0 ? "몸" : "그림자 깊이") + "의 유니폼 블록 자리가 전용 셰이더와 같게 나옴 " + JSON.stringify(block));
+}
+check(reference.derivedCallCounts.every((count) => count > 0), "덮어쓴 프로그램 함수가 불림 " + reference.derivedCallCounts.join(","));
+check(reference.derivedDifferenceList.every((count) => count === 0), "프로그램 함수를 덮어쓴 렌더러의 화면 " + reference.derivedDifferenceList.join(","));
+checkEqual(reference.warmedCount, 0, "직접 쓴 렌더러가 미리 지은 뒤 그리기가 짓는 프로그램");
 finish("legacylitmaterialchrome");
