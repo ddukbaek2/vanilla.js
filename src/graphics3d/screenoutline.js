@@ -4,7 +4,7 @@
 const System = globalThis;
 import { ShaderProgram } from "../core/graphic/shaderprogram.js";
 import { JOINT_BLOCK_GLSL, JointBlockBuffer, MORPH_WEIGHT_VECTOR_COUNT } from "./jointblock.js";
-import { CullMode } from "./materialbase.js";
+import { CullMode, readDrawCullMode } from "./materialbase.js";
 import { extractFrustumPlanes, isMirroredMesh, readHypot, writeShiftedModelElements, createMeshInstanceVertexArray, drawTriangleRange, ZERO_RENDER_ORIGIN, TOON_INSTANCE_MATRIX_NAME, TOON_INSTANCE_LINE_ID_LOCATION } from "./renderer3d.js";
 import { TOON_ATTRIBUTE_LOCATIONS, TOON_INSTANCE_FLOAT_COUNT, TOON_MORPH_GLSL, writeInstanceBufferSphere, isSphereInFrustum, readActiveMorphWeights } from "./toon/toonrenderer.js";
 import { DISSOLVE_FRAGMENT_GLSL, DISSOLVE_SAMPLER_GLSL, DISSOLVE_UNIFORM_FLOAT_COUNT, DISSOLVE_UNIFORM_NAMES, DISSOLVE_VERTEX_BODY_GLSL, DISSOLVE_VERTEX_HEAD_GLSL, readDissolveAmount, readDissolveMaskTexture, writeDissolveUniformValues } from "./toon/toondissolve.js";
@@ -272,7 +272,7 @@ function readLineVariantSources(variantIndex) {
 
 //==============================================================================
 // 그리기 꼴이 고르는 선의 판의 양면과 알파 시험 비트. (몸이 뒷면을 그리거나 화소를 버리는 것과 같은 조건, 그리기 줄의 묶기와 미리 짓기도 읽는다)
-// - 양면은 셰이더를 든 재질(LitMaterial, UnlitMaterial)의 면 버리기가 back 이 아닐 때다. 툰 몸은 재질의 면 버리기를 읽지 않고 늘 앞면만 그려 선의 판도 앞면만 그린다.
+// - 양면은 몸의 면 버리기(그리기 꼴의 cullMode, 없으면 재질의 것)가 back 이 아닐 때다. (readDrawCullMode)
 // - 알파 시험은 그리기 꼴의 alphaCutoff 나, 주지 않았으면 셰이더를 든 재질의 문턱이 0 보다 클 때다.
 //==============================================================================
 /**
@@ -282,11 +282,9 @@ function readLineVariantSources(variantIndex) {
  */
 export function readLineSurfaceVariant(options) {
 	const material = options.material;
-	const isCutoffGiven = options.alphaCutoff > 0;
-	if (material === undefined || material === null || material.getShader() === null) {
-		return isCutoffGiven ? LINE_VARIANT_ALPHA_TEST : 0;
-	}
-	return (material.getCullMode() !== CullMode.back ? LINE_VARIANT_DOUBLE_SIDED : 0) | (isCutoffGiven || material.readMeshAlphaCutoff() > 0 ? LINE_VARIANT_ALPHA_TEST : 0);
+	const isMeshMaterial = material !== undefined && material !== null && material.getShader() !== null;
+	const isAlphaTested = options.alphaCutoff > 0 || (isMeshMaterial && material.readMeshAlphaCutoff() > 0);
+	return (readDrawCullMode(options) !== CullMode.back ? LINE_VARIANT_DOUBLE_SIDED : 0) | (isAlphaTested ? LINE_VARIANT_ALPHA_TEST : 0);
 }
 
 // 화면을 덮는 세모 하나.
@@ -980,7 +978,7 @@ export class ScreenOutline {
 	//==============================================================================
 	/**
 	 * @static
-	 * @param { boolean } isDoubleSided - 뒷면을 그리는 재질(면 버리기가 back 이 아닌 LitMaterial, UnlitMaterial)인지.
+	 * @param { boolean } isDoubleSided - 뒷면을 그리는지. (그리기 꼴의 cullMode 나 재질의 면 버리기가 back 이 아닌 것)
 	 * @param { boolean } isAlphaTested - 알파 문턱(alphaCutoff)을 준 그리기인지.
 	 * @param { boolean } [isMorphed] - 모프 타깃도 거는지. (기본 false)
 	 * @param { boolean } [isDissolved] - 디졸브도 넣는지. (기본 false)
@@ -1838,8 +1836,8 @@ export class ScreenOutline {
 		if (isMirrored) {
 			webGL2RenderingContext.frontFace(webGL2RenderingContext.CW);
 		}
-		// 몸이 뒷면을 그리는 재질은 선의 판에도 뒷면을 그린다. (면 버리기 off 는 양면, front 는 뒷면만)
-		const cullMode = (surfaceVariant & LINE_VARIANT_DOUBLE_SIDED) !== 0 ? options.material.getCullMode() : CullMode.back;
+		// 몸이 뒷면을 그리면 선의 판에도 뒷면을 그린다. (면 버리기 off 는 양면, front 는 뒷면만)
+		const cullMode = readDrawCullMode(options);
 		if (cullMode === CullMode.off) {
 			webGL2RenderingContext.disable(webGL2RenderingContext.CULL_FACE);
 		}
@@ -1961,7 +1959,7 @@ export class ScreenOutline {
 	// - 그리기 줄의 미리 짓기(ToonRenderer.prewarmDrawQueue)는 선의 판에 그런 것이 담겼으면 이것을 맡아 짓는다. 그리기 줄 없이 그리는 게임이 부른다.
 	//==============================================================================
 	/**
-	 * @param { boolean } isDoubleSided - 뒷면을 그리는 재질인지.
+	 * @param { boolean } isDoubleSided - 뒷면을 그리는지. (그리기 꼴의 cullMode 나 재질의 면 버리기가 back 이 아닌 것)
 	 * @param { boolean } isAlphaTested - 알파 문턱을 준 그리기인지.
 	 * @param { boolean } [isMorphed] - 모프 타깃도 거는지. (기본 false)
 	 * @param { boolean } [isDissolved] - 디졸브도 넣는지. (기본 false)

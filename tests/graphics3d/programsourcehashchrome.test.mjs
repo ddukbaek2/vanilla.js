@@ -201,6 +201,10 @@ try {
 		]) {
 			addSources("toon/drawon/" + name, ToonRenderer.readProgramSources(null, null, false, gamma, false, drawFeatureAll | drawMask, lightFeatureAll | lightMask).slice(0, 1), TOON_SET_NAMES);
 		}
+		// 면과 알파. (뒷면의 노멀 뒤집기와 바탕 텍스처의 알파 읽지 않기, 모형 노멀을 읽는 다른 갈래와 같이 켠 것까지)
+		const surfaceCoverageBit = toonShader.readMaterialKeywordBit("surfaceCoverage");
+		addSources("toon/drawon/surfaceCoverage", ToonRenderer.readProgramSources(null, null, false, gamma, false, drawFeatureAll | surfaceCoverageBit, lightFeatureAll).slice(0, 1), TOON_SET_NAMES);
+		addSources("toon/drawon/surfaceCoverageNormals", ToonRenderer.readProgramSources(null, null, false, gamma, false, drawFeatureAll | surfaceCoverageBit | toonShader.readMaterialKeywordBit("parallax"), lightFeatureAll | toonShader.readSceneKeywordBit("rimShade") | toonShader.readSceneKeywordBit("lightmapDiffuse")).slice(0, 1), TOON_SET_NAMES);
 		// 가짜 그림자. (그림자 깊이의 글에 밀기와 색을 넣은 것)
 		addSources("toon/fakeshadow", ToonRenderer.readFakeShadowProgramSources(null, null, gamma), ["default"]);
 		addSources("toon/fakeshadow", ToonRenderer.readFakeShadowProgramSources(null, null, ColorSpace.linear), ["linear"]);

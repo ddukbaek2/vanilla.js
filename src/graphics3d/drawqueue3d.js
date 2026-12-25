@@ -5,7 +5,7 @@ const System = globalThis;
 import { ToonBlendMode } from "./toon/toonmaterial.js";
 import { SCREEN_OUTLINE_MAXIMUM_LINE_ID, LINE_VARIANT_ALPHA_TEST, LINE_VARIANT_DISSOLVE, LINE_VARIANT_MORPH, readLineSurfaceVariant } from "./screenoutline.js";
 import { isMirroredMesh, ZERO_RENDER_ORIGIN, readRelativeView, applyEngineFrameTime } from "./renderer3d.js";
-import { writeInstanceBufferSphere, isAmbientOcclusionColorUsed, isSameBatchState, DRAW_STATE_JOINT_MATRICES, DRAW_STATE_INDEX_START, DRAW_STATE_INDEX_COUNT, DRAW_STATE_IS_MIRRORED, DRAW_STATE_MATERIAL, DRAW_STATE_IS_TRANSPARENT, DRAW_STATE_HAS_OUTLINE, DRAW_STATE_IS_CULLED, DRAW_STATE_CASTS_CHARACTER_SHADOW, DRAW_STATE_CASTS_SHADOW, DRAW_STATE_LINE_ID, DRAW_STATE_GROUP, DRAW_STATE_IS_DEPTH_PREPASSED, DRAW_STATE_IS_DRAWN_AFTER_POST_PROCESS, DRAW_STATE_BASE_COLOR_TEXTURE, DRAW_STATE_IS_BODY_DRAWN, DRAW_STATE_LIGHT_SET, DRAW_STATE_MORPH_WEIGHTS, DRAW_STATE_ALPHA_CUTOFF, DRAW_STATE_LOD_FADE, DRAW_STATE_DISSOLVE_MODE, DRAW_STATE_DISSOLVE_AMOUNT, EMPTY_OPTIONS, readActiveMorphWeights, DRAW_STATE_DEPTH_COMPARE, DRAW_STATE_RENDER_QUEUE, DRAW_STATE_IS_FAKE_SHADOW, readFakeShadowVariant, DEPTH_VARIANT_DISSOLVE, EMPTY_DRAWABLE_OPTIONS_LIST, DRAW_STATE_IS_HAIR_SHADOW_CASTER, DRAW_STATE_RECEIVES_HAIR_SHADOW, HAIR_SHADOW_DRAW_CAST, HAIR_SHADOW_DRAW_COVER, HAIR_SHADOW_DRAW_MARK } from "./toon/toonrenderer.js";
+import { writeInstanceBufferSphere, isAmbientOcclusionColorUsed, isSameBatchState, DRAW_STATE_JOINT_MATRICES, DRAW_STATE_INDEX_START, DRAW_STATE_INDEX_COUNT, DRAW_STATE_IS_MIRRORED, DRAW_STATE_MATERIAL, DRAW_STATE_IS_TRANSPARENT, DRAW_STATE_HAS_OUTLINE, DRAW_STATE_IS_CULLED, DRAW_STATE_CASTS_CHARACTER_SHADOW, DRAW_STATE_CASTS_SHADOW, DRAW_STATE_LINE_ID, DRAW_STATE_GROUP, DRAW_STATE_IS_DEPTH_PREPASSED, DRAW_STATE_IS_DRAWN_AFTER_POST_PROCESS, DRAW_STATE_BASE_COLOR_TEXTURE, DRAW_STATE_IS_BODY_DRAWN, DRAW_STATE_LIGHT_SET, DRAW_STATE_MORPH_WEIGHTS, DRAW_STATE_ALPHA_CUTOFF, DRAW_STATE_LOD_FADE, DRAW_STATE_CULL_MODE, DRAW_STATE_DISSOLVE_MODE, DRAW_STATE_DISSOLVE_AMOUNT, EMPTY_OPTIONS, readActiveMorphWeights, DRAW_STATE_DEPTH_COMPARE, DRAW_STATE_RENDER_QUEUE, DRAW_STATE_IS_FAKE_SHADOW, readFakeShadowVariant, DEPTH_VARIANT_DISSOLVE, EMPTY_DRAWABLE_OPTIONS_LIST, DRAW_STATE_IS_HAIR_SHADOW_CASTER, DRAW_STATE_RECEIVES_HAIR_SHADOW, HAIR_SHADOW_DRAW_CAST, HAIR_SHADOW_DRAW_COVER, HAIR_SHADOW_DRAW_MARK } from "./toon/toonrenderer.js";
 import { readItemRenderQueue } from "./materialbase.js";
 import { findDrawableOptions, writeSkinnedDrawOptions } from "./skinnedmodelmesh.js";
 import { ShadowUpdateMode } from "./shadowmap.js";
@@ -104,7 +104,7 @@ function readItemShader(renderer, material) {
 
 //==============================================================================
 // 드리우개 기록 쓰기. (그림자 깊이에 닿는 값을 기록과 견주고 새 값으로 바꾼다, 다르면 true)
-// - 모형, 재질, 모형 행렬이나 인스턴스 행렬, 관절 행렬, 모프 가중치, 번호 버퍼의 범위, 화면 밖 거르기, 뒤집기, LOD 교차 페이드 값, 디졸브의 녹는 자리를 정하는 값. (틴트, 색, 바깥선 같은 것은 깊이에 닿지 않는다)
+// - 모형, 재질, 면 버리기, 모형 행렬이나 인스턴스 행렬, 관절 행렬, 모프 가중치, 번호 버퍼의 범위, 화면 밖 거르기, 뒤집기, LOD 교차 페이드 값, 디졸브의 녹는 자리를 정하는 값. (틴트, 색, 바깥선 같은 것은 깊이에 닿지 않는다)
 //==============================================================================
 /**
  * @param { object } record - { mesh, material, values Float32Array, stableFrameCount, isStatic }
@@ -127,9 +127,11 @@ function writeCasterRecord(record, item) {
 	const dissolveTexture = isDissolved ? readDissolveMaskTexture(item.options) : null;
 	const valueCount = 8 + matrixCount * 16 + tintCount + (instanceBuffer !== null ? 1 : 0) + (jointMatrices !== null ? jointMatrices.length : 0) + (morphWeights !== null ? morphWeights.length : 0) + (isDissolved ? DISSOLVE_SHAPE_FLOAT_COUNT : 0);
 	const generation = instanceBuffer !== null ? instanceBuffer.generation : -1;
-	let isChanged = record.mesh !== item.mesh || record.material !== material || record.instanceBuffer !== instanceBuffer || record.generation !== generation || record.alphaTestBlock !== alphaTestBlock || record.alphaTestTexture !== alphaTestTexture || record.dissolveTexture !== dissolveTexture;
+	const cullMode = state[DRAW_STATE_CULL_MODE]; // 뒷면도 드리우는지. (재질의 값이 바뀐 것도 여기서 본다)
+	let isChanged = record.mesh !== item.mesh || record.material !== material || record.cullMode !== cullMode || record.instanceBuffer !== instanceBuffer || record.generation !== generation || record.alphaTestBlock !== alphaTestBlock || record.alphaTestTexture !== alphaTestTexture || record.dissolveTexture !== dissolveTexture;
 	record.mesh = item.mesh;
 	record.material = material;
+	record.cullMode = cullMode;
 	record.instanceBuffer = instanceBuffer;
 	record.generation = generation;
 	record.alphaTestBlock = alphaTestBlock;
@@ -1915,7 +1917,7 @@ export class DrawQueue3D {
 				continue;
 			}
 			if (casterIndex >= recordList.length) {
-				recordList.push({ mesh: null, material: undefined, instanceBuffer: null, generation: -1, alphaTestBlock: null, alphaTestTexture: null, dissolveTexture: null, values: new System.Float32Array(0), stableFrameCount: 0, isStatic: false, drawItem: null, changeSerial: -1 });
+				recordList.push({ mesh: null, material: undefined, cullMode: null, instanceBuffer: null, generation: -1, alphaTestBlock: null, alphaTestTexture: null, dissolveTexture: null, values: new System.Float32Array(0), stableFrameCount: 0, isStatic: false, drawItem: null, changeSerial: -1 });
 			}
 			const record = recordList[casterIndex];
 			casterIndex += 1;
@@ -2735,9 +2737,9 @@ export class DrawQueue3D {
 					continue;
 				}
 				const lineFlags = (options.hasCreaseLine !== false ? 1 : 0) + (options.hasScreenOutline !== false ? 2 : 0);
-				// 양면 재질은 면 버리기가 같은 것끼리, 알파 시험은 재질 블록(문턱, 불투명도, UV)과 재질과 바탕 텍스처까지 같은 것끼리 묶는다. (둘 다 쓰지 않으면 모두 null)
+				// 뒷면을 그리는 것은 면 버리기가 같은 것끼리, 알파 시험은 재질 블록(문턱, 불투명도, UV)과 재질과 바탕 텍스처까지 같은 것끼리 묶는다. (둘 다 쓰지 않으면 모두 null)
 				const surfaceVariant = readLineSurfaceVariant(options);
-				const lineCullMode = surfaceVariant !== 0 && item.state[DRAW_STATE_MATERIAL] !== null ? item.state[DRAW_STATE_MATERIAL].getCullMode() : null;
+				const lineCullMode = surfaceVariant !== 0 ? item.state[DRAW_STATE_CULL_MODE] : null;
 				const isAlphaTested = (surfaceVariant & LINE_VARIANT_ALPHA_TEST) !== 0;
 				const alphaTestBlock = isAlphaTested ? item.materialBlock : null;
 				const alphaTestMaterial = isAlphaTested ? item.state[DRAW_STATE_MATERIAL] : null;

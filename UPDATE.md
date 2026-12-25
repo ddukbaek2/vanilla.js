@@ -68,6 +68,8 @@
 - 스킨 모형 자산이 GPU 버퍼 116 바이트를 더 쓴다(스킨 꼭짓점에 없는 어트리뷰트의 값). SkinnedModelAsset.getGpuByteCount 가 그만큼 늘었다. 공통 길로 그린 모형은 뼈 행렬 버퍼 6144 바이트를 렌더러에 하나씩 갖는다.
 - 스킨 모형을 렌더러 없이 읽는다. SkinnedModel.loadFromUrl(gl, url), loadFromBytes, loadFromFbxUrl, loadFromFbxBytes 의 마지막 인자(SkinnedModelRenderer)를 주지 않아도 된다. 공통 길(DrawQueue3D.addSkinnedModel, ToonRenderer.drawSkinnedModel)로만 그리는 화면은 옛 렌더러를 만들 필요가 없다. 렌더러 없이 읽은 모형을 뒤에 SkinnedModelRenderer 나 HumanSkinRenderer 로 그려도 화면은 렌더러를 주고 읽은 것과 같고, 렌더러를 주는 코드는 전과 같다. 두 길은 자산 캐시를 나눠 써서 같은 파일을 한 번만 받고 올린다. SkinnedModelAsset.find(키)는 렌더러 없이 찾는다. 렌더러 없이 읽은 모형의 getShaderProgram() 은 null 이다. SkinnedModel.createWithoutShaderProgram(gl)은 렌더러 없이 올릴 수 있는 빈 모형을 짓고, LitMaterial.createFromDescription 의 셰이더 프로그램 자리도 null 을 받는다.
 - 자리와 방향을 받는 3D 함수가 Vector3 와 [x, y, z] 배열을 둘 다 받는다: ShadowMap 의 updateLightMatrix, updateCharacterLightMatrix, fitCharacterLightMatrix, LightEnvironment 와 ToonRenderer 의 setLight, setSunDirection, setFillLight, LightEnvironment.setPointLights 의 position 과 direction, ProceduralSky 의 setSunDirection, readRadiance, Camera3D 의 lookAt, setViewOffset, fitClipDistances, Matrix4.createLookAt, createOffsetViewMatrix, createReflectionMatrix, LodGroup.calculateScreenRelativeHeight, ReflectionProbe 와 LightProbeGroup 과 LightBakeScene.setLightProbes 의 상자와 자리, SkinnedModelRenderer.setProbeAnchor, PostProcessStack.setLitArea. 둘 다 아닌 값을 주면 무엇을 받는지 적은 오류를 던진다. 바꾸기는 Vector3.from(값)과 vector.toArray() 다.
+- 정적 GLB 읽기가 glTF 재질의 면과 알파를 따른다. readGlbArrays 와 readGlbNodeArrays 의 넷째 인자에 { isMaterialFollowed: true }(처음 값 false)를 주면 재질 범위(materialRanges)마다 drawOptions 를 담는다. doubleSided, alphaMode(OPAQUE, MASK, BLEND), alphaCutoff, 바탕색의 알파를 공통 길로 그린 스킨 모형과 같은 뜻으로 푼 그리기 꼴이라, 바탕 텍스처만 더해 ToonRenderer.drawMesh 나 DrawQueue3D.addMesh 에 그대로 준다. 꼭짓점 색 COLOR_0 의 RGB 는 바탕색에 곱하고(알파는 툰이 읽지 않는다), 음수 크기의 노드로 뒤집은 부품은 앞면이 보인다. drawOptions 는 바깥선을 끄니 껍데기는 한 번 따로 그린다. 켜지 않으면 배열과 화면이 전과 같다.
+- 그리기 꼴에 cullMode(CullMode 의 back, front, off, 주지 않으면 재질의 것, 재질도 없으면 back)와 isAlphaIgnored(기본 false)를 더했다. 툰도 양면이나 뒷면만 그릴 수 있다. 몸, 해와 점광의 그림자, 가짜 그림자, 앞머리 그림자, 선의 판(화면 공간 바깥선, 모서리 어둠, 깊이 림, 화면 공간 반사)이 같이 따르고 뒷면의 노멀은 보이는 쪽으로 뒤집는다. 바깥선 껍데기는 전처럼 껍데기의 뒷면만 그린다. isAlphaIgnored 는 바탕 텍스처의 알파를 불투명도에 곱하지 않는다(투명한 판에 그려도 알파가 1, alphaCutoff 나 blendMode 를 정하면 읽는다). LitMaterial 과 UnlitMaterial 을 준 그리기는 이 값이 재질의 것보다 먼저다. 켠 그리기만 갈래(그리기 낱말 비트 28, surfaceCoverage)로 그리니 주지 않은 그리기의 프로그램과 화면은 그대로다.
 
 ## 고친 것
 
@@ -91,6 +93,7 @@
 - 디졸브와 LOD 교차 페이드가 일부 안드로이드 GPU(Adreno 660 에서 확인)에서 화소를 버리지 않아, 녹은 자리가 경계 색으로 남고 LOD 를 바꾸는 물체가 비치지 않고 통째로 겹쳐 그려지던 것. 그 드라이버는 유니폼으로 가른 조건 안의 버리기 문을 빠뜨린다. 셰이더가 조건을 가르지 않게 고쳤고, 다른 기기의 화면은 그대로다. (LOD 교차 페이드는 앞 판에도 있던 결함)
 - 아이폰과 아이패드에서 그림자 가장자리가 그림자 텍셀의 계단으로 각지던 것. 애플 모바일 GPU 는 24 비트 깊이를 비교 거르기로 거르지 않는다. 그런 기기에서만 해 그림자와 점광, 스포트라이트 그림자의 깊이를 16 비트로 지어 다른 기기와 같은 부드러운 가장자리가 나온다. 그림자 판의 GPU 메모리도 절반이다.
 - 사파리에서 알파가 있는 그림의 색이 알파가 작은 텍셀에서 뭉개지던 것. 사파리의 createImageBitmap 은 premultiplyAlpha 를 none 으로 주어도 알파를 곱했다가 되나눈다. RGBM 라이트맵의 어두운 곳, 알파에 자료를 담은 텍스처, 잎과 머리카락의 가장자리가 파일의 색 그대로 나온다. (createTextureAsync, decodeGlbImage, Lightmap, LitMaterial 의 바이트 서술, 알파 WebP)
+- 뼈대에 딸린 메시와 딸리지 않은 메시가 함께 든 GLB 를 readGlbArrays 로 읽으면 뼈대 버퍼가 꼭짓점보다 짧아 그려지지 않던 것(GL 오류). 딸리지 않은 꼭짓점의 무게를 0 으로 채운다. 관절 행렬을 준 그리기는 무게가 0 인 부품을 그리지 못하니 재질 범위마다 나눠 그린다. 모두 딸렸거나 모두 딸리지 않은 파일의 배열은 그대로다.
 
 ## 옮기는 법
 
@@ -101,6 +104,7 @@
 - MeshBuilder.readArrays 와 GLB 읽기가 돌려주는 배열에 outlineColorData, outlineUvData, outlineDepthData 가 늘었다(없으면 빈 배열). 색(점마다 12 바이트)은 바탕색 섞기(outlineBaseColorBlend)를 켠 그리기가 그 모형을 처음 그릴 때만 GPU 에 올라가서, 쓰지 않는 모형은 비용이 없다. 텍스처 좌표(점마다 8 바이트)는 UV 가 있는 껍데기면 늘 올린다. 배열을 직접 짓던 코드는 그대로 돈다(세 배열이 없으면 지금 바깥선 그대로).
 - 그림자 깊이를 렌더러의 그리기 줄이나 그림자 패스 없이 직접 그리는 코드는 ShadowMap.updateLightMatrix 와 ShadowAtlas.updateLights 를 beginRender 앞에서 부른다. 받는 렌더러가 beginRender 를 부른 때의 빛으로 그 깊이를 읽는다. 문서와 예제의 차례가 원래 이렇고, 그 차례면 바꿀 것이 없다.
 - decodeGlbImage 는 사파리에서 알파가 있는 그림을 ImageBitmap 대신 그림 요소(HTMLImageElement)로 돌려준다. createTexture 에 넘기고 width, height, close 를 쓰는 코드는 그대로 돈다. ImageBitmap 만 받는 다른 API 에 넘기던 코드는 확인한다.
+- 0.4.3 에서 담아 두기만 하던 ToonMaterial 의 setCullMode 를 툰 그리기가 따른다. ToonMaterial 에 front 나 off 를 적어 둔 게임은 뒷면이 보이니 값을 확인한다. 적지 않았으면(처음 값 back) 전과 같다.
 
 # 0.4.3 (2026-12-23)
 
