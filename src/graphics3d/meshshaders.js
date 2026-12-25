@@ -6,7 +6,7 @@ import { addColorSpaceDefine, readEngineColorSpace } from "../core/graphic/color
 import { ENVIRONMENT_REFLECTION_SAMPLER_NAME, LIGHTMAP_DIRECTION_SAMPLER_NAME, LIGHTMAP_SAMPLER_NAME, readEnvironmentIndirectGlsl, REFLECTION_PROBE_SAMPLER_NAME, replaceShaderAnchor } from "./environmentlight.js";
 import { ADDITIONAL_LIGHTING_GLSL, LIT_MODEL_GLSL, SURFACE_LIGHT_GLSL, TANGENT_NORMAL_GLSL } from "./litshader.js";
 import { ATTRIBUTE_LOCATIONS_3D } from "./renderer3d.js";
-import { IndirectMode, Shader, ShaderLibrary, ShaderPass } from "./shader.js";
+import { IndirectMode, readMaterialChunk, Shader, ShaderLibrary, ShaderPass } from "./shader.js";
 import { SHADOW_PCSS_GLSL } from "./shadowmap.js";
 import { CHARACTER_SHADOW_VERTEX_BODY_ANCHOR, CHARACTER_SHADOW_VERTEX_BODY_GLSL, CHARACTER_SHADOW_VERTEX_HEAD_ANCHOR, CHARACTER_SHADOW_VERTEX_HEAD_GLSL, SHADOW_REGION_GLSL } from "./shadowregion.js";
 import { DISSOLVE_FRAGMENT_GLSL, DISSOLVE_SAMPLER_GLSL } from "./toon/toondissolve.js";
@@ -498,7 +498,7 @@ function composeMeshShaderSources(request, shader, isLit) {
 	const material = request.material;
 	const instanceLayout = request.instanceLayout;
 	const colorSpace = request.colorSpace !== undefined ? request.colorSpace : readEngineColorSpace();
-	const vertexChunk = material !== null && material.getVertexChunk() !== "" ? material.getVertexChunk() : DEFAULT_VERTEX_CHUNK;
+	const vertexChunk = readMaterialChunk(material !== null ? material.getVertexChunk() : "", DEFAULT_VERTEX_CHUNK);
 	// 값 그대로 올린 색 텍스처의 풀기, 꼭짓점 색, 알파 읽지 않기, 디졸브는 재질 낱말에 그 비트가 있을 때만 켠다. (모두 켬을 뜻하는 -1 은 켜지 않는다)
 	const explicitMaterialKeywords = EXPLICIT_MATERIAL_KEYWORD_LIST.map((name) => request.materialKeywordMask >= 0 && (request.materialKeywordMask & shader.readMaterialKeywordBit(name)) !== 0);
 	const [isEncodedColorTexture, isVertexColor, isOpaqueAlpha, isDissolved] = explicitMaterialKeywords;
@@ -545,13 +545,13 @@ function composeMeshShaderSources(request, shader, isLit) {
 		const depthDefines = defineList.filter((define) => define.includes("MESH_BASE_TEXTURE") || define.includes("MESH_OPACITY_TEXTURE")).join("");
 		return { vertexShader: addColorSpaceDefine(vertexHead + readVertexBody(DEPTH_ALPHA_TEST_VERTEX_BODY), colorSpace), fragmentShader: readDepthFragment("#version 300 es\n" + depthDefines + DEPTH_ALPHA_TEST_FRAGMENT_CHUNK), attributeLocationTable: attributeLocationTable };
 	}
-	const uniformChunk = material !== null ? material.getUniformChunk() : "";
-	const surfaceChunk = material !== null && material.getSurfaceChunk() !== "" ? material.getSurfaceChunk() : DEFAULT_SURFACE_CHUNK;
+	const uniformChunk = readMaterialChunk(material !== null ? material.getUniformChunk() : "");
+	const surfaceChunk = readMaterialChunk(material !== null ? material.getSurfaceChunk() : "", DEFAULT_SURFACE_CHUNK);
 	let fragmentShader = "#version 300 es\n" + (request.isAmbientOcclusion && isLit ? "#define TOON_AMBIENT_OCCLUSION\n" : "") + defineList.join("") + "precision highp float;\nprecision highp sampler2DShadow;\n";
 	fragmentShader += FRAME_BLOCK_CHUNK + FRAGMENT_INPUT_CHUNK + MATERIAL_BLOCK_CHUNK + MATERIAL_TEXTURE_CHUNK + COLOR_SPACE_CHUNK + VIEW_DIRECTION_CHUNK + SURFACE_LIGHT_GLSL;
 	const mainHeadChunk = isDissolved ? DISSOLVE_SAMPLER_GLSL + DISSOLVE_FRAGMENT_GLSL + replaceShaderAnchor(FRAGMENT_MAIN_HEAD_CHUNK, DISSOLVE_SURFACE_ANCHOR, DISSOLVE_SURFACE_ANCHOR + DISSOLVE_SURFACE_GLSL) : FRAGMENT_MAIN_HEAD_CHUNK;
 	if (isLit) {
-		const lightChunk = material !== null && material.getLightChunk() !== "" ? material.getLightChunk() : DEFAULT_LIGHT_CHUNK;
+		const lightChunk = readMaterialChunk(material !== null ? material.getLightChunk() : "", DEFAULT_LIGHT_CHUNK);
 		const plainLightingChunk = readLitLightingChunk(isHarmonics, isReflection, probeFeatures);
 		const lightingChunk = isOcclusionColor ? insertLitOcclusionColor(plainLightingChunk) : plainLightingChunk;
 		fragmentShader += TANGENT_NORMAL_GLSL + (isShadowExtinction ? replaceShaderAnchor(LIT_UNIFORM_CHUNK, "uniform sampler2DShadow shadowTexture;\n", "uniform highp sampler2D shadowTexture;\n") : LIT_UNIFORM_CHUNK) + "#ifdef MESH_SHADOW\n" + (isCharacterShadow || isShadowExtinction ? SHADOW_REGION_GLSL : SUN_SHADOW_CHUNK) + "#endif\n" + AMBIENT_OCCLUSION_CHUNK + (isOcclusionColor ? AMBIENT_OCCLUSION_COLOR_GLSL : "") + (isReflectionShare ? replaceShaderAnchor(LIT_MODEL_GLSL, LIT_REFLECTED_LIGHT_ANCHOR, LIT_REFLECTED_LIGHT_GLSL) : LIT_MODEL_GLSL) + ADDITIONAL_LIGHTING_GLSL + lightingChunk;
