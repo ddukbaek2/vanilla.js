@@ -931,6 +931,7 @@ export class ScreenOutline {
 	/** @private @type { number } */ #creaseWidth; // 꺾임 선 굵기. (바깥 선과 같은 단위)
 	/** @private @type { number } */ #creaseOpacity;
 	/** @private @type { number } */ #resolutionScale;
+	/** @private @type { boolean } */ #isFullResolutionRequired; // 이번 프레임의 선의 판을 몫과 상관없이 그리는 영역 크기로 그릴지. (그리기 줄이 정한다)
 	/** @private @type { boolean } */ #isResolutionScaleQualityFollowing; // 선의 판 몫이 품질 항목 outlineResolutionScale 을 따르는지. (처음 따름, setResolutionScale 을 부르면 끈다)
 	/** @private @type { number } */ #appliedQualityChangeSerial; // 마지막으로 건 품질 설정 바뀜 차례 번호. (-1 이면 다음 beginLineIds 에서 다시 건다)
 	/** @private @type { boolean } */ #isHdrOutput;
@@ -988,6 +989,7 @@ export class ScreenOutline {
 		this.#creaseWidth = 1;
 		this.#creaseOpacity = 1;
 		this.#resolutionScale = 1;
+		this.#isFullResolutionRequired = false;
 		this.#isResolutionScaleQualityFollowing = true;
 		this.#appliedQualityChangeSerial = -1;
 		this.#isHdrOutput = false;
@@ -1332,6 +1334,7 @@ export class ScreenOutline {
 	// - 몫이 1 보다 작을 때 가는 선(굵기 x 몫이 약 3.24 선의 판 픽셀 이하)은 선의 판 해상도에서 덮는 몫(진하기와 번호 색을 곱한 RGBA8)을 한 번 셈하고, 마지막 섞기가 그것을 쌍선형으로 한 번 읽는다. (읽기 9 에서 1)
 	//   굵은 선은 선의 판 해상도에서 점프 플러딩을 하고 섞을 때 거리를 그리는 영역 픽셀로 곱해 잰다. 어느 길이든 선 굵기는 그리는 영역 픽셀(setWidth)이고 선 자리는 몫이 작을수록 가장자리가 부드러워진다.
 	// - getLineTarget() 의 lineTexture, depthTexture 해상도는 그리는 영역 x 몫이다. (lineTexture 꼴은 RGBA8, b 와 a 아래 6 비트 번호, a 위 2 비트 깃발 그대로다. 굵기 0 이면 선의 판만 그리는 동작도 그대로, 해상도만 그리는 영역과 다를 수 있다)
+	// - 그리기 줄(DrawQueue3D)에 맡긴 바깥선은 모서리 어둠이나 캡슐 가림이 걸리는 프레임에는 몫과 상관없이 그리는 영역 크기로 그린다. (몸의 화소마다 어둠 값을 하나씩 읽는다)
 	// - CSS 화소당 1.5 화소로 맞추려면 몫 = 1.5 / (그리는 버퍼 화소 / CSS 화소) 로 준다. 엔진 해상도 설정이 그리는 버퍼를 묶어 devicePixelRatio 와 다를 수 있어 캔버스의 width / clientWidth 로 센다.
 	// - 부르면 품질 항목 outlineResolutionScale 을 따르지 않고 이 값을 쓴다. (다시 따르게 하려면 setQualityFollowing)
 	//==============================================================================
@@ -1360,6 +1363,18 @@ export class ScreenOutline {
 	 */
 	#applyResolutionScale(resolutionScale) {
 		this.#resolutionScale = System.Math.max(0.25, System.Math.min(1, resolutionScale));
+	}
+
+	//==============================================================================
+	// 다음 선의 판을 몫과 상관없이 그리는 영역 크기로 그릴지 설정. (안쪽용, 그리기 줄이 프레임마다 부른다)
+	// - 모서리 어둠은 몸의 화소와 선의 판의 화소가 하나씩 짝이라 줄인 선의 판에서는 몸이 다른 자리의 값을 읽어 어둠이 사라진다.
+	//==============================================================================
+	/**
+	 * @param { boolean } isRequired - 그리는 영역 크기로 그리면 true.
+	 * @private
+	 */
+	setFullResolutionRequired(isRequired) {
+		this.#isFullResolutionRequired = isRequired;
 	}
 
 	//==============================================================================
@@ -1513,8 +1528,9 @@ export class ScreenOutline {
 		this.#drawnDistanceCount = 0;
 		const width = System.Math.max(1, viewport[2]);
 		const height = System.Math.max(1, viewport[3]);
-		const lineWidth = System.Math.max(1, System.Math.ceil(width * this.#resolutionScale));
-		const lineHeight = System.Math.max(1, System.Math.ceil(height * this.#resolutionScale));
+		const resolutionScale = this.#isFullResolutionRequired ? 1 : this.#resolutionScale;
+		const lineWidth = System.Math.max(1, System.Math.ceil(width * resolutionScale));
+		const lineHeight = System.Math.max(1, System.Math.ceil(height * resolutionScale));
 		const lineTarget = this.readLineTarget(lineWidth, lineHeight, lineWidth, lineHeight);
 		if (lineTarget === null || (isMaterialDrawn && !this.readMaterialTarget(lineTarget))) {
 			return false;

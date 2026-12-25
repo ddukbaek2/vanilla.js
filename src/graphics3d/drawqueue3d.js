@@ -2697,6 +2697,9 @@ export class DrawQueue3D {
 		screenOutline.setJointBlockRenderer(renderer); // 스킨 모형의 뼈 행렬은 렌더러의 모형마다 버퍼를 같이 쓴다. (몸과 그림자가 이미 올렸으면 묶기만 한다)
 		// 거칠기나 금속 텍스처를 따라 반사하는 것이 있는 프레임만 재질 판을 같이 그린다.
 		const isMaterialDrawn = isScreenReflectionDrawn && this.#isReflectorTextureFound;
+		// 모서리 어둠을 셈하는 프레임은 줄인 선의 판을 쓰지 못한다. (몸의 화소와 하나씩 짝이다)
+		const postProcess = this.#postProcess;
+		screenOutline.setFullResolutionRequired(postProcess !== null && (postProcess.isAmbientOcclusionEnabled() || postProcess.isCapsuleOcclusionApplied()));
 		if (screenOutline.beginLineIds(viewMatrix, projectionMatrix, renderOrigin, isMaterialDrawn)) {
 			// 자동 인스턴싱: 보통 모형은 담은 차례로 거르고 초점 거리에 더한 뒤(acceptMesh), 같은 모형과 선 꼴인 것을 모아 인스턴스 그리기 한 번으로.
 			// (번호는 인스턴스마다, 깊이가 같은 곳이 아니면 그리는 차례와 상관없이 같은 판)

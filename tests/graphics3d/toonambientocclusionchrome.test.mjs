@@ -7,6 +7,7 @@
 //   로봇 머리(해 칸 경계)는 몫을 올려도 끔과 바이트까지 같고 트인 바닥은 한 단계 안에서 같다.
 // - 가벼운 방식(setAmbientOcclusionMethod 의 light): 같은 자리가 어두워지고 트인 바닥은 그대로이며, 판의 평균 어둡기가 기본 방식과 비슷하다. 재는 자리의 AO 값은 두 엔진이 같은 표(LIGHT_OCCLUSION_TABLE)와 견준다. 다시 기본 방식으로 돌리면 바이트까지 처음의 켬과 같다.
 //   바깥선(ToonScreenOutline)을 켠 장면은 그 선의 판을 다시 쓰고, 끈 장면은 후처리의 미리 그리기(선 없이 선의 판만)를 쓴다. 둘의 모서리 어둠 판은 같다.
+//   선의 판을 반으로 줄인 바깥선과 미리 그리기(setResolutionScale 0.5)도 모서리 어둠을 켠 프레임에는 그리는 영역 크기라, 화면이 줄이지 않은 것과 바이트까지 같다. 끈 프레임의 선의 판은 반 그대로다.
 //   TOON_AO_PICTURE_PATH 를 주면 전, 후, AO 판 그림을 그 폴더에 .png 로 남긴다.
 //   puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
 //==============================================================================
@@ -172,8 +173,14 @@ const renderScene = async (page, modulePath, cases) => {
 					postProcess.setAmbientOcclusionMethod(caseItem.isLight ? engine.AmbientOcclusionMethod.light : engine.AmbientOcclusionMethod.standard);
 				}
 			}
+			const resolutionScale = caseItem.isHalfScale ? 0.5 : 1;
+			outline.setResolutionScale(resolutionScale);
+			if (hasPostProcessQueue) {
+				postProcess.getAmbientOcclusionPrepass().setResolutionScale(resolutionScale);
+			}
 			drawFrame(projectionMatrix, caseItem.hasOutline);
 			const pixels = readPixels();
+			result.lineWidths = { ...result.lineWidths, [caseItem.name]: caseItem.hasOutline ? outline.getLineTarget().width : 0 };
 			result.captures[caseItem.name] = encodePixels(pixels);
 			if (caseItem.hasPicture) {
 				result.pictures[caseItem.name] = canvas.toDataURL("image/png");
@@ -275,6 +282,9 @@ try {
 		{ name: "lightOrthographic", isOrthographic: true, hasOutline: false, isEnabled: true, isLight: true, hasPicture: true, hasAmbientOcclusionPicture: true },
 		{ name: "lightOutline", isOrthographic: true, hasOutline: true, isEnabled: true, isLight: true, hasAmbientOcclusionPicture: true },
 		{ name: "onAgainPerspective", isOrthographic: false, hasOutline: false, isEnabled: true },
+		{ name: "halfScalePerspective", isOrthographic: false, hasOutline: false, isEnabled: true, isHalfScale: true },
+		{ name: "halfScaleOutline", isOrthographic: true, hasOutline: true, isEnabled: true, isHalfScale: true },
+		{ name: "halfScaleOffOutline", isOrthographic: true, hasOutline: true, isEnabled: false, isHalfScale: true },
 	]);
 	if (basePath !== null) {
 		base = await renderScene(page, "/base/import.js", [
@@ -447,6 +457,10 @@ for (const [lightName, standardName] of [["lightPerspective", "onPerspective"], 
 }
 check(countDifferent(current.captures.lightOrthographicOcclusion, current.captures.lightOutlineOcclusion) === 0, "가벼운 방식: 바깥선의 선의 판을 다시 써도 AO 판이 같음");
 check(countDifferent(current.captures.onPerspective, current.captures.onAgainPerspective) === 0, "가벼운 방식 뒤에 기본 방식으로 돌리면 처음의 켬과 바이트까지 같음");
+// 줄인 선의 판. (모서리 어둠을 켠 프레임만 그리는 영역 크기)
+check(countDifferent(current.captures.onPerspective, current.captures.halfScalePerspective) === 0, "반으로 줄인 미리 그리기: 켬의 화면이 줄이지 않은 것과 바이트까지 같음");
+check(countDifferent(current.captures.onOutline, current.captures.halfScaleOutline) === 0, "반으로 줄인 바깥선: 켬의 화면이 줄이지 않은 것과 바이트까지 같음");
+check(current.lineWidths.halfScaleOutline === current.lineWidths.onOutline && current.lineWidths.halfScaleOffOutline * 2 === current.lineWidths.onOutline, "끈 프레임의 선의 판만 반 (" + current.lineWidths.halfScaleOutline + ", " + current.lineWidths.halfScaleOffOutline + ")");
 if (current.timing) {
 	const timing = current.timing;
 	const calls = current.calls;

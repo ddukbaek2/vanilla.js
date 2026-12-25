@@ -98,6 +98,7 @@
 - 사파리에서 알파가 있는 그림의 색이 알파가 작은 텍셀에서 뭉개지던 것. 사파리의 createImageBitmap 은 premultiplyAlpha 를 none 으로 주어도 알파를 곱했다가 되나눈다. RGBM 라이트맵의 어두운 곳, 알파에 자료를 담은 텍스처, 잎과 머리카락의 가장자리가 파일의 색 그대로 나온다. (createTextureAsync, decodeGlbImage, Lightmap, LitMaterial 의 바이트 서술, 알파 WebP)
 - 뼈대에 딸린 메시와 딸리지 않은 메시가 함께 든 GLB 를 readGlbArrays 로 읽으면 뼈대 버퍼가 꼭짓점보다 짧아 그려지지 않던 것(GL 오류). 딸리지 않은 꼭짓점의 무게를 0 으로 채운다. 관절 행렬을 준 그리기는 무게가 0 인 부품을 그리지 못하니 재질 범위마다 나눠 그린다. 모두 딸렸거나 모두 딸리지 않은 파일의 배열은 그대로다.
 - 재질의 셰이더 조각이 줄바꿈 없이 끝나면 뒤에 붙는 엔진의 글과 한 줄이 되어 셰이더가 지어지지 않을 수 있던 것(조각이 주석으로 끝날 때나 뒤의 글이 #ifdef 로 시작할 때). ToonMaterial, LitMaterial, UnlitMaterial 의 uniformChunk, surfaceChunk, lightChunk, vertexChunk 모두 줄을 닫아 잇는다.
+- 화면 바깥선의 선의 판을 줄이면(ScreenOutline 의 setResolutionScale나 품질 항목 outlineResolutionScale 의 낮은 단계) 모서리 어둠과 캡슐 가림이 화면에서 사라지던 것. 몸이 화소마다 읽는 어둠 판까지 같이 줄어 다른 자리의 값을 읽었다. 그리기 줄이 모서리 어둠을 셈하는 프레임의 선의 판은 몫과 상관없이 그리는 영역 크기로 그린다. 모서리 어둠을 끈 프레임은 줄인 그대로다.
 
 ## 옮기는 법
 
