@@ -97,8 +97,10 @@ export class SubsurfaceScatteringPass extends Object {
 	//==============================================================================
 	readPasses() {
 		if (this.#scatteringEffect === null) {
-			this.#scatteringEffect = new SubsurfaceScatteringEffect(this.#webGL2RenderingContext);
-			this.#composePass = new FullscreenPass(this.#webGL2RenderingContext, COMPOSE_FRAGMENTSHADER_SOURCE);
+			const webGL2RenderingContext = this.#webGL2RenderingContext;
+			this.#scatteringEffect = new SubsurfaceScatteringEffect(webGL2RenderingContext);
+			this.#composePass = new FullscreenPass(webGL2RenderingContext, COMPOSE_FRAGMENTSHADER_SOURCE);
+			webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, null); // 효과가 지은 판의 텍스처를 묶어 두지 않는다. (크기를 바꿀 때 지워지는데, 렌더러가 프레임 앞의 묶음으로 적어 두었다가 되돌리면 GL 오류가 난다)
 		}
 	}
 

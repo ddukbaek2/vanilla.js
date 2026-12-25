@@ -41,6 +41,7 @@ const fallbackTextureTable = new System.WeakMap();
 export function readFallbackTexture(webGL2RenderingContext, isNormal) {
 	let fallbackTextures = fallbackTextureTable.get(webGL2RenderingContext);
 	if (fallbackTextures === undefined || !webGL2RenderingContext.isTexture(fallbackTextures[0])) {
+		const previousTexture = webGL2RenderingContext.getParameter(webGL2RenderingContext.TEXTURE_BINDING_2D); // 재질을 거는 중에 부르니 고른 유닛에 묶인 것을 되돌린다.
 		fallbackTextures = [[255, 255, 255, 255], [128, 128, 255, 255]].map((color) => {
 			const glTexture = webGL2RenderingContext.createTexture();
 			webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, glTexture);
@@ -48,6 +49,7 @@ export function readFallbackTexture(webGL2RenderingContext, isNormal) {
 			webGL2RenderingContext.texParameteri(webGL2RenderingContext.TEXTURE_2D, webGL2RenderingContext.TEXTURE_MIN_FILTER, webGL2RenderingContext.NEAREST);
 			return glTexture;
 		});
+		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, previousTexture);
 		fallbackTextureTable.set(webGL2RenderingContext, fallbackTextures);
 	}
 	return fallbackTextures[isNormal ? 1 : 0];

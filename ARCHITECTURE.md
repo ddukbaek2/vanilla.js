@@ -25,7 +25,7 @@ src/web/                   # DOM 영역 유틸 (Pane, WebSocketClient). 캔버�
 src/game/                  # GameScene (게임용 공통 베이스 씬)
 src/base/collection/       # List, Dictionary, Queue, Stack, Set (러스트 판은 표준 Vec, HashMap 같은 것이 맡는다)
 src/animation/             # Timeline, Animator, Action
-src/graphics3d/            # 3D (WebGL2): FbxLoader, SkinnedModel, LitMaterial, UnlitMaterial, SkinnedModelRenderer, HumanSkinRenderer, Camera3D,
+src/graphics3d/            # 3D (WebGL2): FbxLoader, SkinnedModel, LitMaterial, SkinMaterial, UnlitMaterial, SkinnedModelRenderer, HumanSkinRenderer, Camera3D,
                            #     ShadowMap, RenderTarget, BloomEffect, MultiLevelBloomEffect,
                            #     AmbientOcclusionEffect, SubsurfaceScatteringEffect (FullscreenPass 는 core),
                            #     LightEnvironment, EnvironmentMap(HdrImage, SphericalHarmonics, ProceduralSky, cubemapfilter, skyrenderer),
@@ -46,7 +46,7 @@ src/deprecated/            # AnchoredWorldNode (폐기), Camera (폐기 예정, 
 2. **단일 루트 클래스**: 거의 모든 클래스가 `base/Object` 를 상속한다. Object 는 GUID(instanceId), 복제(clone/structuredClone), 동등성(equals), 파괴 훅(destroy) 자리를 제공한다.
 3. **게임오브젝트/컴포넌트 월드 없음(3D)**: 3D 쪽은 씬그래프 엔티티 시스템이 아니다. 로더가 `SkinnedModel` 이라는 완결된 모델 인스턴스를 만들고, 그 안에 메시, 본, 스킨, 머티리얼, 애니메이션이 전부 연결된다.
 4. **임포터는 임포터일 뿐**: `FbxLoader` 는 파싱만 한다. GL 리소스나 셰이딩 로직을 갖지 않는다. 포맷별 해석 결과는 공통 중립 스키마로 수렴한 뒤 모델이 소비한다.
-5. **Shader, Material, Model 계층 (유니티/언리얼 사상)**: 재질(LitMaterial, UnlitMaterial, ToonMaterial, 바탕 MaterialBase)은 셰이더(템플릿)를 참조하는 인스턴스이고, 모델은 드로어블별로 LitMaterial 인스턴스를 참조하며, 렌더러가 이를 그린다. 메시 그리기(ToonRenderer, DrawQueue3D)는 그리기마다 재질을 받아 툰, Lit, Unlit 을 한 장면에 섞는다. Lit 의 셈은 litshader.js 한 벌을 스킨 모형과 메시가 같이 쓴다.
+5. **Shader, Material, Model 계층 (유니티/언리얼 사상)**: 재질(LitMaterial, SkinMaterial, UnlitMaterial, ToonMaterial, 바탕 MaterialBase)은 셰이더(템플릿)를 참조하는 인스턴스이고, 모델은 드로어블별로 LitMaterial 인스턴스를 참조하며, 렌더러가 이를 그린다. 메시 그리기(ToonRenderer, DrawQueue3D)는 그리기마다 재질을 받아 툰, Lit, Unlit 을 한 장면에 섞는다. Lit 의 셈은 litshader.js 한 벌을, 사람 피부의 셈은 skinshader.js 한 벌을 스킨 모형과 메시가 같이 쓴다.
 6. **모델과 렌더 기능의 분리**: `SkinnedModel` 은 데이터 + 포즈 상태만 갖는다. 그리는 것은 별도의 렌더러다. (공통 길의 ToonRenderer 와 DrawQueue3D, 전용 길의 SkinnedModelRenderer, 6-2 절의 표) 환경 상태(태양/안개/그림자)도 모델이 아닌 렌더러 소유다. 툰 3D 도 같아서 메시 배열(MeshBuilder, readGlbArrays)과 렌더러(ToonRenderer), 빛 값(ToonLightSet)이 따로다.
 7. **2D 와 3D 는 하나의 GL 컨텍스트를 공유**: core 의 `Graphic`(2D)과 graphics3d(3D)는 같은 `WebGL2RenderingContext` 위에 공존한다. 2D 그리기 사이에 끼우는 3D 는 `Graphic.runExternalPass` 로 감싼다.
 8. **러스트 판과 같게**: 러스트 판 [vanilla-engine](https://github.com/ddukbaek2/vanilla-engine) 은 이 엔진을 옮긴 것이고, 두 엔진은 기능 차이를 두지 않는다. 한쪽에만 생긴 범용 기능과 한쪽에서 찾은 버그는 양쪽에 같이 넣는다. (9장)
@@ -189,7 +189,7 @@ UIWindowLayer (노드) ── UIWindow[] (맨 위 창만 보임, UIScale 만큼 
 
 ```
 씬(샘플 코드)
-├── SkinnedModelRenderer ── 씬당 하나 (HumanSkinRenderer 는 이것을 상속해 피부, 눈, 머리카락 셰이딩을 더한다)
+├── SkinnedModelRenderer ── 씬당 하나 (HumanSkinRenderer 는 이것을 상속해 SkinMaterial 과 같은 피부, 눈, 머리카락 셈을 방향광 셋과 스튜디오 반사로 그리는 겉이다)
 │   ├── ShaderProgram (스키닝 PBR 셰이더 = 머티리얼 템플릿)
 │   ├── ShaderProgram (깊이 패스 셰이더, 섀도우 캐스팅)
 │   └── 환경 상태: sunDirection / fogColor / fogRange / shadowMap / shadowStrength
@@ -294,11 +294,11 @@ mannequin_female.glb ──> parseBinary ──> glTF JSON+BIN
 |---|---|---|
 | 읽기 | `SkinnedModel.loadFromUrl(gl, url)` 처럼 렌더러 없이 (`loadFromBytes`, `loadFromFbxUrl`, `loadFromFbxBytes` 도 같다) | 렌더러를 주어도 되고 없어도 된다. 주면 그 셰이더 프로그램이 머티리얼의 참조 셰이더가 된다 |
 | 부르는 것 | `DrawQueue3D.addSkinnedModel`(줄에 담기), `ToonRenderer.drawSkinnedModel`(바로 그리기) | `SkinnedModelRenderer.draw`, `drawDepth`, `HumanSkinRenderer` |
-| 재질 | 드로어블마다 LitMaterial(처음은 모형 파일의 것), UnlitMaterial, ToonMaterial | 드로어블의 LitMaterial 과 렌더러의 프래그먼트 셰이더 |
+| 재질 | 드로어블마다 LitMaterial(처음은 모형 파일의 것), SkinMaterial, UnlitMaterial, ToonMaterial | 드로어블의 LitMaterial 과 렌더러의 프래그먼트 셰이더 |
 | 빛과 화면 | 장면의 다른 모형과 같은 LightEnvironment, 그림자, 선의 판, 모서리 어둠, 후처리, 색 공간, 스텐실, 카메라 상대 | 렌더러가 따로 쥔 장면 빛, 그림자, 안개. 선형 값을 그대로 낸다 |
 | 모형 파일의 면과 알파(doubleSided, alphaMode, alphaCutoff), 꼭짓점 색 COLOR_0 | glTF 2.0 의 뜻대로 따른다. FBX 는 불투명도만 읽고 양면 | 읽지 않는다(양면, 불투명) |
 | 컬링 | 지금 자세의 경계 구로 드로어블마다 | 부르는 쪽 |
-| 쓰는 때 | 보통의 캐릭터와 움직이는 물체 모두 | 전용 셰이더로 그리는 사람 피부, 눈, 머리카락(HumanSkinRenderer)과 이미 그 화면에 맞춘 게임 |
+| 쓰는 때 | 보통의 캐릭터와 움직이는 물체 모두 | 조도와 바탕색과 반사를 판 넷에 나눠 받아 스스로 합치는 사람 피부(HumanSkinRenderer)와 이미 그 화면에 맞춘 게임 |
 
   - 공통 길의 그리기 꼴은 모형 전체에 하나(`options`)이고, 드로어블마다의 꼴은 `[{ drawable: 번호나 이름, options }]` 로 덮는다. 뼈 행렬과 모프 가중치는 모형의 지금 자세에서 읽는다. 뼈 행렬은 모형마다의 유니폼 버퍼에 자세가 바뀐 프레임마다 한 번 올린다. (JointBlockBufferPool)
   - 드로어블의 버텍스 어레이는 두 길이 같이 쓴다. 스킨 꼭짓점에 없는 어트리뷰트(꼭짓점 색, 무늬, 인스턴스 행렬)는 자산마다 하나인 116 바이트 버퍼가 값 하나로 채운다.

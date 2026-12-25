@@ -231,6 +231,11 @@ export class SkinMaterial extends LitMaterial {
 	static createFromLitMaterial(litMaterial, shading = SKIN_SHADING_SKIN) {
 		const material = new SkinMaterial(litMaterial.getWebGL2RenderingContext(), litMaterial.getShaderProgram());
 		material.copyLitMaterialFrom(litMaterial);
+		for (const [uniformName, , glTexture] of litMaterial.getTextureBindings()) {
+			if (SKIN_TEXTURE_UNIT_TABLE[uniformName] !== undefined) {
+				material.setSkinTexture(uniformName, glTexture); // HumanSkinRenderer 의 머티리얼에 setTexture 로 넣은 부위의 추가 텍스처.
+			}
+		}
 		if (shading !== SKIN_SHADING_SKIN) {
 			material.setShading(shading);
 		}
