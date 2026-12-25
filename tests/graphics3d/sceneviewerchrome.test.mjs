@@ -192,9 +192,11 @@ try {
 	checkEqual(savedData.cameras[0].fieldOfView, 0.69813, "막대로 고친 시야각");
 	checkEqual(savedData.environment.file, "light.hdr", "끌어다 놓은 환경 그림");
 	checkEqual(JSON.stringify(savedData.keep), `{"me":true}`, "모르는 칸");
-	const imageBytes = await page.evaluate(async () => {
-		window.sceneViewer.executeCommand("downloadImage");
-		await new Promise((resolve) => setTimeout(resolve, 500));
+	// 크롬은 그림을 한가할 때 뽑아서 화면 그리기가 바쁘면 몇 초 뒤에 준다. (GPU 가 없는 기계) 새로 내려받은 것이 생길 때까지 기다린다.
+	const downloadCount = await page.evaluate(() => window.downloadList.length);
+	await page.evaluate(() => window.sceneViewer.executeCommand("downloadImage"));
+	await page.waitForFunction((count) => window.downloadList.length > count, { timeout: 60000 }, downloadCount);
+	const imageBytes = await page.evaluate(() => {
 		const download = window.downloadList[window.downloadList.length - 1];
 		return { name: download.name, size: download.blob.size, type: download.blob.type };
 	});
