@@ -348,6 +348,25 @@ try {
 		}
 		renderer.deleteInstanceBuffer(instanceBuffer);
 
+		// 미리 짓기: prepareMaterial 이 첫 그리기가 쓰는 변형을 짓는다. (바탕 텍스처의 알파를 읽는 재질에 읽지 않는 변형을 짓지 않는다)
+		const preparedRenderer = new ToonRenderer(gl);
+		const preparedMaterial = new LitMaterial({ name: "prepared", baseColorTexture: textureList[1] });
+		const preparedBuilder = new MeshBuilder();
+		preparedBuilder.addPart(createBoxGeometry(1, 1, 1), Matrix4.createIdentity(), "#ffffff", { hasOutline: false });
+		const preparedMesh = preparedRenderer.createMesh(preparedBuilder.readArrays());
+		preparedRenderer.prepareMaterial(preparedMaterial);
+		const originalLinkProgram = gl.linkProgram.bind(gl);
+		output.preparedLinkCount = 0;
+		gl.linkProgram = (linkedProgram) => {
+			output.preparedLinkCount += 1;
+			originalLinkProgram(linkedProgram);
+		};
+		preparedRenderer.beginFrameWithMatrices(Matrix4.createLookAt(Vector3.create(2, 2, 3), Vector3.create(0, 0, 0), Vector3.up()), Matrix4.createPerspective(0.9, WIDTH / HEIGHT, 0.1, 50));
+		preparedRenderer.drawMesh(preparedMesh, Matrix4.createIdentity(), { material: preparedMaterial });
+		preparedRenderer.endFrame();
+		gl.linkProgram = originalLinkProgram;
+		preparedRenderer.destroy();
+
 		// 7. 옛 Material 과 스킨 모형.
 		output.isSameClass = Material === LitMaterial;
 		const program = new ShaderProgram(gl, "#version 300 es\nin vec3 vertexPosition;\nvoid main() {\n\tgl_Position = vec4(vertexPosition, 1.0);\n}\n", "#version 300 es\nprecision highp float;\nuniform vec3 baseColorFactor;\nuniform float metallicFactor;\nuniform float roughnessFactor;\nuniform vec3 emissiveFactor;\nuniform sampler2D detailTexture;\nout vec4 outputColor;\nvoid main() {\n\toutputColor = vec4(baseColorFactor + emissiveFactor, metallicFactor * roughnessFactor) * texture(detailTexture, vec2(0.5));\n}\n");
@@ -601,4 +620,5 @@ for (const chunk of result.chunkList) {
 	checkEqual(chunk.differentCount, 0, chunk.name + " 의 줄바꿈 없이 끝나는 조각이 지어지고 화면은 조각 없이 그린 것과 같음");
 }
 console.log("litmaterialchrome: 격자 " + gridError.toFixed(5) + ", 점광 " + pointError.toFixed(5) + ", 텍스처 " + texturedError.toFixed(5) + ", 그림자 " + JSON.stringify(result.shadowList.map((shadow) => [shadow.plainCenter[0], shadow.shadowCenter[0]])) + ", 인스턴스 " + JSON.stringify(result.instanceList) + ", 여우 " + JSON.stringify([result.greenFox.sum[1], result.litFox.sum[1], result.shadowedFox.sum[1]]));
+checkEqual(result.preparedLinkCount, 0, "prepareMaterial 뒤 첫 그리기가 짓는 프로그램");
 finish("litmaterialchrome");
