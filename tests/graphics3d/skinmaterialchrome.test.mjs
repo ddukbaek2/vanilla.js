@@ -503,6 +503,8 @@ try {
 			postProcess.end(null, [0, 0, canvas.width, canvas.height]);
 			output.image = canvas.toDataURL("image/png");
 		}
+		const metalMaterial = new LitMaterial({ metallicFactor: 1 });
+		output.bakedMetallicList = [metalMaterial, SkinMaterial.createFromLitMaterial(metalMaterial)].map((material) => material.readLightBakeMaterial().metallic);
 		return output;
 	}, imagePath !== null);
 }
@@ -622,5 +624,7 @@ checkEqual(result.human.sameValueDifferentCount, 0, "SkinMaterial 의 값으로 
 checkEqual(result.human.hairShading, 5, "등록하지 않은 SkinMaterial 은 그 재질의 부위로 그린다");
 checkEqual(result.human.litShading, 0, "등록하지 않은 그 밖의 머티리얼은 피부다");
 check(result.human.hairDifferentCount > 500, "부위가 다르면 화면이 다르다 (" + result.human.hairDifferentCount + ")");
+// 금속 값이 있는 재질을 피부로 바꾸면 굽기와 화면 공간 반사는 금속이 아닌 것으로 읽는다.
+checkEqual(result.bakedMetallicList.join(), "1,0", "피부의 금속 값");
 console.log("탐침 해 " + worstSunDifference.toFixed(5) + ", 그림자 " + JSON.stringify(result.shadow) + ", 고른 빛 " + result.ambientList.map((color) => color[0].toFixed(4)).join("/") + ", 흐림 " + result.scatterList.map((scatter) => scatter.skinDifferentCount + " 화소, 합 " + (scatter.onSum[0] / scatter.offSum[0]).toFixed(4) + ", 번짐 " + scatter.spread.map((value) => value.toFixed(3)).join("/")).join(" | "));
 finish("skinmaterialchrome");

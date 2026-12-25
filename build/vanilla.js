@@ -74270,6 +74270,11 @@ var SkinMaterial = class _SkinMaterial extends LitMaterial {
   getShader() {
     return ShaderLibrary.find("vanilla/skinMesh");
   }
+  readLightBakeMaterial() {
+    const surface = super.readLightBakeMaterial();
+    surface.metallic = 0;
+    return surface;
+  }
   readMeshAlphaCutoff() {
     if (this.#isFringe || isSkinOverlayShading(this.#shadingMode)) {
       return 0;
