@@ -126,6 +126,9 @@ try {
 			const worldOffset = origin;
 			const worldEye = origin === null ? relativeEye : [eye[0] + origin[0], eye[1] + origin[1], eye[2] + origin[2]];
 			const shadowMap = scene.shadowMap;
+			if (scene.beforeDepth !== undefined) {
+				scene.beforeDepth();
+			}
 			if (shadowMap !== undefined) {
 				shadowMap.updateLightMatrix(Vector3.create(0, 0.6, 0), sunDirection.clone().multiplyScalar(-1), 4, 0.5, 30);
 				shadowMap.beginRender();
@@ -288,6 +291,41 @@ try {
 		morphModel.setMaterial(0, unbound);
 		compareScene("비운 자리", { shadowMap, setUp: setRawShadow });
 		savedMaterialList.forEach((material, index) => morphModel.setMaterial(index, material));
+		// 전용 셰이더의 길이 읽지 않는 재질 값: 정해 두어도 화면과 그림자가 그대로다.
+		const modelList = placedList.map(([model]) => model);
+		const originalMaterialTable = modelList.map((model) => model.getDrawableList().map((drawable, index) => model.getMaterial(index)));
+		const ignoredValueTable = {
+			castsShadow: (material) => material.setCastsShadow(false),
+			receivesShadow: (material) => material.setReceivesShadow(false),
+			receivesIndirect: (material) => material.setReceivesIndirect(false),
+			receivesFog: (material) => material.setReceivesFog(false),
+			cullMode: (material) => material.setCullMode("front"),
+			depthTest: (material) => material.setDepthTest(false),
+			alphaCutoff: (material) => material.setAlphaCutoff(0.9),
+			blendMode: (material) => {
+				material.setBlendMode("alpha");
+				material.setOpacity(0.5);
+			}
+		};
+		for (const [name, applyValue] of Object.entries(ignoredValueTable)) {
+			modelList.forEach((model, modelIndex) => originalMaterialTable[modelIndex].forEach((material, index) => {
+				const changedMaterial = material.createInstance();
+				applyValue(changedMaterial);
+				model.setMaterial(index, changedMaterial);
+			}));
+			compareScene("읽지 않는 값 " + name, { shadowMap, setUp: setRawShadow });
+		}
+		const restoreMaterials = () => modelList.forEach((model, modelIndex) => originalMaterialTable[modelIndex].forEach((material, index) => model.setMaterial(index, material)));
+		restoreMaterials();
+		// drawDepth 는 재질이 무엇이든 드로어블을 모두 드리운다. (그림자 깊이만 드리우지 않는 Unlit 재질로 그리고 몸은 원래 재질로 그린다)
+		const quietMaterial = new UnlitMaterial({ name: "quiet" });
+		quietMaterial.setCastsShadow(false);
+		compareScene("드리우지 않는 Unlit 재질의 깊이", { shadowMap, beforeDepth: () => {
+			modelList.forEach((model, modelIndex) => originalMaterialTable[modelIndex].forEach((material, index) => model.setMaterial(index, quietMaterial)));
+		}, setUp: (renderer) => {
+			restoreMaterials();
+			setRawShadow(renderer);
+		} });
 
 		// 2. 꼴로 켜는 공통 기능.
 		const featureRenderer = new SkinnedModelRenderer(gl);
@@ -486,7 +524,7 @@ console.log("  꼴: " + JSON.stringify(result.features));
 console.log("  줄: " + JSON.stringify(result.queue) + ", 재질: " + JSON.stringify(result.material) + ", 프로그램: " + JSON.stringify(result.program));
 checkEqual(consoleErrorList.length, 0, "콘솔 오류 없음 " + consoleErrorList.join(" | "));
 check(result.errorList.every((error) => error === 0), "GL 오류 없음 " + result.errorList.join(","));
-checkEqual(result.sameList.length, 15, "견준 장면 수");
+checkEqual(result.sameList.length, 24, "견준 장면 수");
 for (const scene of result.sameList) {
 	check(scene.drawnCount > 8000, scene.name + ": 모형이 그려짐 (" + scene.drawnCount + ")");
 	// 두 프로그램의 셈이 같아도 묶는 꼴은 GPU 컴파일러가 정한다. 맥에서는 바이트까지 같고, 다른 기계는 끝자리와 윤곽의 화소 몇을 봐준다.
