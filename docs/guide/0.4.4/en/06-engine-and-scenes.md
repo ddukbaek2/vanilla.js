@@ -425,8 +425,9 @@ engine.run(new Scene());
 ```
 
 - The initial level is medium, and its values give the same screen as before the settings existed. The engine never changes the level on its own by looking at the device.
-- Items cover the render scale, MSAA, FXAA, sun and point light shadows, ambient occlusion, bloom, texture filtering, backdrop blur, the LOD bias and more. The engine object that does the work follows its item, so the game does not have to carry values over.
-- An object whose own setter was called directly (for example `ToonPostProcess.setFxaa`) stops following that item. Call `setQualityFollowing(item, true)` to make it follow again.
+- Items cover the render scale, MSAA, FXAA, sun and point light shadows, environment reflection, probes, lightmaps, ambient occlusion, depth rim, screen-space reflection, bloom, texture filtering, backdrop blur, the LOD bias and more. For the values of each level of the 3D items, see "3D Items Set by the Quality Level" in the "3D" chapter. The engine object that does the work follows its item, so the game does not have to carry values over.
+- An object whose own setter was called directly (for example `PostProcessStack.setFxaa`) stops following that item. Call `setQualityFollowing(item, true)` to make it follow again.
+- If the device does not accept the requested MSAA sample count, the engine creates it with the smallest accepted count larger than the requested one, or the largest accepted count if there is none. `readEffectiveValue(item)` returns the value actually in effect.
 - `setLevel` does not clear overridden items. Clear them with `clearValue(item)` or `clearAllValues()`.
 - A changed value can be read back with `getValue` right away. Listeners added with `addChangeListener` are called once, together, at the start of the next frame.
 - Screen MSAA is fixed when the canvas is created, so a changed value may apply from the next run. Set `EngineConfiguration.screenMsaaPath` to `ScreenMsaaPath.engine` to apply it while running.
@@ -444,6 +445,7 @@ The engine passes a `PageEvent` value to registered listeners when the page is h
 | `PageEvent.pointerDown` | The window was pressed |
 | `PageEvent.fullscreenEntered` | Entered fullscreen |
 | `PageEvent.fullscreenExited` | Left fullscreen |
+| `PageEvent.userChanged` | The user signed in to the platform service changed outside the game (signed out, or a different user. "Platform services" in the "Storage" chapter) |
 
 A scene has two methods to override. `onPageVisibilityRestored()` is called when the page becomes visible again, and `onPageProcessRestored()` when the browser revives a frozen page (the `resume` event, or a `pageshow` coming back from the back-forward cache). Before calling them, the engine wakes the audio context and clears pressed keys and touch state.
 

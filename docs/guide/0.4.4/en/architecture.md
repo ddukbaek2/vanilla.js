@@ -15,7 +15,8 @@ src/base/                  # Engine-independent base types (Object, Node, math, 
 src/core/                  # Engine body (Engine, managers, Scene, Node family, Graphic, Component, input, sound, FullscreenPass)
 src/core/node/             # ComponentNode → TransformNode → WorldNode
 src/core/component/        # Paint, Sprite, Text, RichText, Mask, Outline, SoftShade, ShadowText, ShadowImage
-src/core/graphic/          # ShaderProgram, ShaderWarmer, ImageTextureCache, TextStringTextureCache, sharedbakecache(sharing baked images)
+src/core/graphic/          # ShaderProgram, ShaderWarmer, ImageTextureCache, TextStringTextureCache, sharedbakecache(sharing baked images),
+                           #     dynamicatlas(runtime atlas), CompressedTexture and CompressedImage (KTX2), RenderTargetImage
 src/resource/              # Asset derivatives (Image/Audio/Text/Json/Font/Blob/Bunch/Visual) + AnimationClip, AssetLoader, SpriteAtlas
 src/effect/                # ParticleSystem, TrailRenderer, ShaderSprite, ScreenEffect, HeatHazeEffect
 src/ui/                    # Two-branch UI (Component-family UIView / Node-family UINode) + window stacking, motion + autolayout/
@@ -25,11 +26,13 @@ src/web/                   # DOM-area utilities (Pane, WebSocketClient). The wor
 src/game/                  # GameScene (common base scene for games)
 src/base/collection/       # List, Dictionary, Queue, Stack, Set (in the Rust version the standard Vec, HashMap and the like do this)
 src/animation/             # Timeline, Animator, Action
-src/graphics3d/            # 3D (WebGL2): FbxLoader, SkinnedModel, Material, SkinnedModelRenderer, HumanSkinRenderer, Camera3D,
-                           #     ShadowMap, RenderTarget, BloomEffect, MultiLevelBloomEffect,
+src/graphics3d/            # 3D (WebGL2): FbxLoader, SkinnedModel, SkinnedModelRenderer, HumanSkinRenderer, Camera3D, Renderer3D, DrawQueue3D,
+                           #     MaterialBase, LitMaterial, UnlitMaterial, StencilState, LightEnvironment, EnvironmentMap, ProceduralSky,
+                           #     ReflectionProbeGroup, LightProbeGroup, Lightmap, LightBakeScene, ShadowMap, ScreenOutline, PostProcessStack,
+                           #     TextureStreaming, LodGroup, RenderTarget, BloomEffect, MultiLevelBloomEffect,
                            #     AmbientOcclusionEffect, SubsurfaceScatteringEffect (FullscreenPass is in core)
-src/graphics3d/toon/       # Toon 3D: MeshBuilder, glbmeshreader, ToonRenderer, ToonLightSet, ToonMaterial,
-                           #     ToonDrawQueue, ToonScreenOutline, ToonVfx, ToonPostProcess, ToonView3D
+src/graphics3d/toon/       # Toon 3D: MeshBuilder, glbmeshreader, ToonRenderer, ToonLightSet, ToonLightResponse, ToonMaterial,
+                           #     ToonVfx, ToonView3D (old files such as toondrawqueue.js only re-export the old names)
 src/deprecated/            # AnchoredWorldNode (deprecated), Camera (to be deprecated, Camera2D covers it), dead code aabb, transform2d, gl2d, webgl2
 ```
 
@@ -43,8 +46,8 @@ Layers depend only from bottom to top: `base` ← `core` ← (`resource`, `effec
 2. **Single root class**: Almost every class inherits `base/Object`. Object provides the slots for a GUID (instanceId), cloning (clone/structuredClone), equality (equals) and the destruction hook (destroy).
 3. **No GameObject/Component world (3D)**: The 3D side is not a scene-graph entity system. The loader creates a self-contained model instance called `SkinnedModel`, and meshes, bones, skins, materials and animations are all connected inside it.
 4. **An importer is only an importer**: `FbxLoader` only parses. It holds no GL resources or shading logic. Per-format interpretation results converge into a common neutral schema, which the model then consumes.
-5. **Shader, Material, Model hierarchy (Unity/Unreal philosophy)**: A Material is an instance that references a shader (template), the model references a Material instance per drawable, and the renderer draws them.
-6. **Separation of model and render functionality**: `SkinnedModel` holds only data + pose state. Drawing is done by a separate object, `SkinnedModelRenderer`. Environment state (sun/fog/shadow) is also owned by the renderer, not the model. Toon 3D is the same: the mesh arrays (MeshBuilder, readGlbArrays), the renderer (ToonRenderer) and the light values (ToonLightSet) are separate.
+5. **Shader, Material, Model hierarchy (Unity/Unreal philosophy)**: A material (`LitMaterial`, `UnlitMaterial`, `ToonMaterial`, with `MaterialBase` as the base) is an instance that references a shader (template), the model references a material instance per drawable, and the renderer draws them.
+6. **Separation of model and render functionality**: `SkinnedModel` holds only data + pose state. Drawing is done by a separate object: `DrawQueue3D` and `ToonRenderer` when drawing together with other models, and `SkinnedModelRenderer` when drawing only skinned models. Environment state (sun/fog/shadow) is also owned by the renderer, not the model. Toon 3D is the same: the mesh arrays (MeshBuilder, readGlbArrays), the renderer (ToonRenderer) and the light values (ToonLightSet) are separate.
 7. **2D and 3D share one GL context**: core's `Graphic` (2D) and graphics3d (3D) coexist on the same `WebGL2RenderingContext`. 3D inserted between 2D draws is wrapped with `Graphic.runExternalPass`.
 8. **Same as the Rust version**: The Rust version [vanilla-engine](https://github.com/ddukbaek2/vanilla-engine) is a port of this engine, and the two engines keep no feature differences. General-purpose features that appear on only one side and bugs found on one side are put into both. (Section 9)
 
@@ -88,7 +91,8 @@ Object (base/object.js)
 │                ViewManager, InputManager, InputActions, GamepadManager, AudioManager
 ├── Render: Graphic, ShaderProgram, ImageTextureCache, TextStringTextureCache
 ├── 3D (graphics3d, FullscreenPass is in core): FbxLoader, SkinnedModel, SkinnedModelRenderer → HumanSkinRenderer,
-│                Material, ShadowMap, RenderTarget, FullscreenPass, BloomEffect, MultiLevelBloomEffect,
+│                Renderer3D → ToonRenderer, MaterialBase → LitMaterial, UnlitMaterial, ToonMaterial, DrawQueue3D,
+│                ShadowMap, RenderTarget, FullscreenPass, BloomEffect, MultiLevelBloomEffect, PostProcessStack,
 │                AmbientOcclusionEffect, SubsurfaceScatteringEffect
 ├── Math/data: Vector2/3, Matrix4, Quaternion, TransformMatrix, Rect, OBB, Color,
 │                List/Dictionary/Queue/Stack/Set, FiniteStateMachine, ObjectPool, SeededRandom
@@ -126,6 +130,7 @@ Engine
 │   ├── GamepadManager ───── the gamepad is under InputManager, not directly under Engine
 │   └── InputActions ─────── input actions (updated in tick)
 ├── AudioManager ─────────── creates AudioContext lazily. Ownership of AudioPlayer and AudioBus (createAudioBus, which makes players that play through that bus) is handed over after creation
+├── PlatformService (reference, attached with setPlatformService, null if none)
 └── Version
 PointerCursor (Singleton) ── the engine sets the canvas cursor with apply() at the end of every frame (only when enabled)
 ```
@@ -190,27 +195,33 @@ Scene (sample code)
 │   ├── nodeList (bone hierarchy + pose state: currentTRS, worldMatrix)
 │   ├── skinList (jointNodeIndices + inverseBindMatrices + jointMatrixArray)
 │   ├── drawableList ── { VAO, indices, skinIndex, material(reference) }
-│   ├── Material[] ── instances referenced by drawables
-│   │   ├── ShaderProgram (reference, the renderer's template)
+│   ├── LitMaterial[] ── instances referenced by drawables
+│   │   ├── ShaderProgram (reference, the renderer's template, absent if read without a renderer)
 │   │   ├── PBR factors (baseColor/metallic/roughness/emissive)
 │   │   └── 7 GL texture types (baseColor/normal/metallicRoughness/glossiness/
 │   │                           occlusion/emissive/specular, 1x1 substitute if missing)
 │   └── animationList ── clips (channel = node index + time/value curves)
 ├── Camera3D ── perspective/orthographic, view and projection matrices, world point to screen rectangle position (shared by the renderer and 2D display)
-├── ShadowMap ── depth texture + orthographic light matrix (texel snapping)
+├── ShadowMap ── depth texture + orthographic light matrix (texel snapping, one more character slot when turned on)
 ├── RenderTarget ── offscreen FBO (basic unit of post-processing, multisample and depth bit options)
 ├── FullscreenPass ── fullscreen triangle pass
 └── BloomEffect, MultiLevelBloomEffect ── bright area extraction → blur (multi-level halves down and scales up with a tent shape) → composite chain
 
+Common path (graphics3d, the same line whatever the material)
+├── DrawQueue3D ── holds the models and skinned models to draw in one frame and draws shadow, opaque, sky, outline, translucent in order + stage callbacks
+├── MaterialBase ── common state of LitMaterial, UnlitMaterial and ToonMaterial (draw order, blending, face culling, depth, stencil)
+├── LightEnvironment ── scene light (sun, ambient light, 8 point lights, fog)
+│   ├── EnvironmentMap (reference), ReflectionProbeGroup (reference), LightProbeGroup (reference), Lightmap[] (reference)
+│   └── ShadowMap (reference), ShadowAtlas (reference)
+├── ScreenOutline ── draws the same models once more for screen-space outlines from normal, line ID and depth targets
+└── PostProcessStack ── RenderTarget (multisample, floating-point) + bloom, tone mapping and color correction, ambient occlusion, depth rim, screen-space reflection
+
 Toon 3D (graphics3d/toon)
 ├── MeshBuilder, glbmeshreader ── building vertex arrays and reading GLB (including UV and material ranges, GL-independent)
 ├── ToonRenderer ── body, outline shell and shadow depth programs + programs built per material and instance layout
-│   ├── ToonLightSet (default light set: sun, fill light, rim, specular, 8 point lights, band ramp, light shape)
+│   ├── ToonLightSet (default light set: scene light LightEnvironment + the shade ramp, rim and specular of the toon light response ToonLightResponse)
 │   └── ToonMaterial (reference, shader fragments: uniform, surface, light, vertex)
-├── ToonDrawQueue ── holds the models to draw in one frame and draws opaque, outline, translucent in order + stage callbacks
-├── ToonScreenOutline ── draws the same models once more for screen-space outlines from normals, line IDs and depth
 ├── ToonVfx ── code-built atlas and instanced GPU effects (particles, fireballs, shockwaves, marks, pillars, beams, ribbons, lightning, light dots)
-├── ToonPostProcess ── RenderTarget (multisample, floating-point) + BloomEffect or MultiLevelBloomEffect + tone mapping and color correction
 └── ToonView3D (Component) ── draws toon 3D inside the node rectangle with runExternalPass (a renderer can be shared by multiple nodes)
 ```
 
@@ -272,7 +283,7 @@ mannequin_female.glb ──> parseBinary ──> glTF JSON+BIN
               └── Material description: PBR factors + image bytes (GL-independent)
                                      ↓
               uploadMeshesAndMaterials  (common GL upload)
-              ├── Material.createFromDescription → create GL textures
+              ├── LitMaterial.createFromDescription → create GL textures
               └── VAO/buffers → drawableList
 ```
 
@@ -280,7 +291,7 @@ mannequin_female.glb ──> parseBinary ──> glTF JSON+BIN
 - Shaders are unified into a single Cook-Torrance GGX PBR shader (normal maps use a screen-space derivative cotangent frame, no tangent attribute needed).
 - Loading additional animations: `addAnimationsFromFbxUrl(url, clipName, ignoreTranslation)` **retargets an animation-only FBX by bone name matching** and adds the clips. Clips with baked-in root motion can drop their translation channels.
 - Every frame: `model.update(dt)` computes clip sampling (crossfade) → joint offsets → world matrices → joint matrices (world x inverse bind), and `renderer.draw(model, ...)` sets up GL state and iterates over the drawables.
-- Toon 3D centers on meshes painted with material colors without textures, but accepts UVs and base color, emission and decal textures, and material shader fragments. The scene buffer is in linear color. (ToonRenderer.setHdrOutput; ToonPostProcess applies tone mapping and gamma)
+- Toon 3D centers on meshes painted with material colors without textures, but accepts UVs and base color, emission and decal textures, and material shader fragments. The scene buffer is in linear color. (ToonRenderer.setHdrOutput; PostProcessStack applies tone mapping and gamma)
 
 ---
 

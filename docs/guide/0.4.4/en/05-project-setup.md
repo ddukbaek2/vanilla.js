@@ -1,6 +1,6 @@
 # Project Setup
 
-This chapter covers the two ways to load the engine into a page, the commands that build the engine bundle, `tools/project.cjs` with its template for packaging a game for deployment, the project folder layout, and the smallest entry file.
+This chapter covers the two ways to load the engine into a page, the commands that build the engine bundle, `tools/project.cjs` with its template for packaging a game for deployment, the project folder layout, and the smallest entry file. It ends with a guide to upgrading the engine to a new version.
 
 ## Loading the engine
 
@@ -60,7 +60,7 @@ node tools/bundle.cjs
 - `sideEffects` in the `package.json` at the top of the repository tells bundlers (esbuild, webpack) that engine modules do nothing else when imported. So when a game is bundled from source, unused modules are dropped entirely. (Only `import.js` is an exception, so that `import "../../import.js"`, which drafts use to load the engine entry point first, stays)
 
 - The `/*! ... */` line at the top of the bundles points to the engine license and the third-party notices file (THIRD_PARTY_LICENSES.md). It survives minification.
-- The drafts (2D physics, tilemap, 2D skeleton, spatial audio, spatial partitioning in src/experimental) are not part of the entry point `import.js` or the bundles. To use them, import the source instead of a bundle. The drafts import the engine modules under src, so import the engine from `import.js` too, not from a bundle, so there is one set of classes. Bundling your game with esbuild bundles the drafts along with it.
+- The drafts (2D physics, 3D physics, 3D navigation mesh, the higher-level features of 3D skeletal animation, tilemap, 2D skeleton, spatial audio, spatial partitioning in src/experimental) may change their API, so they are not part of the entry point `import.js` or the bundles. To use them, import the source instead of a bundle. The drafts import the engine modules under src, so import the engine from `import.js` too, not from a bundle, so there is one set of classes. Bundling your game with esbuild bundles the drafts along with it.
 
 ```js
 import { Engine, Vector2 } from "./import.js";
@@ -212,6 +212,44 @@ node tools/project.cjs stage --source build/web --destination ../deploy/mygame -
 - `build` calls esbuild directly on the command line, so esbuild must be on the PATH.
 - Using top-level await at the top level of the entry file makes the esbuild step of `build` fail.
 - If the page already has a canvas whose id equals `canvasId`, the engine uses it. A canvas without a CSS size has the browser's default size (300 x 150), so turn on `autoResizeOnWindowResize` or size it with CSS.
+
+## Upgrading the engine version
+
+Follow this section when you switch to a new engine version. The full list of what changed in each version is in the repository's [`UPDATE.md`](https://github.com/ddukbaek2/vanilla.js/blob/release/UPDATE.md).
+
+1. Replace `build/vanilla.js` (`vanilla.min.js` for deployment) with the one from the new version, or, if you use the sources, move the repository to that version's tag.
+2. Check the console for warnings and errors. A name that no longer exists causes an error right when it is imported.
+3. Read "Moving to 0.4.4" below and fix the code that applies.
+4. Capture the same screen in both versions and compare. The "Developer Tools" chapter explains how under "Frame capture for verification".
+
+**Import names from the public entry points.** The entry points are `build/vanilla.js`, `build/vanilla.min.js`, and `import.js`. Only the entry points keep old names working. File locations inside `src/` may move from version to version, so do not import files directly, as in `./src/graphics3d/...`. The drafts (`src/experimental/experimental.js`) are the only exception.
+
+### Moving to 0.4.4
+
+These are the things that need a fix to run, and the things that still run but may change what is on screen or a value.
+
+| What you used | What to do |
+| --- | --- |
+| `Experimental.SaveGameManager` and its companions (`SaveGameError`, `SaveSlotInfo`, `SaveSlotOptions`, `calculateCrc32`, `SaveStorage`, `LocalSaveStorage`, `MemorySaveStorage`, `SaveCloudProvider`) | Removed from the drafts. Import the same names from the engine entry point |
+| Importing files in `src/` directly | Change to import from the entry point |
+| Code that handles every `PageEvent` value exhaustively | Add a branch for `PageEvent.userChanged` |
+| Code that handles every `PlatformType` value exhaustively | Add a branch for `PlatformType.console`. The web never produces this value |
+| `setDepthWrite(false)` and `setRenderQueue` written on the materials of a skinned model | The previous version only stored them. `SkinnedModelRenderer` and `HumanSkinRenderer` now follow them. Check the values |
+| `setCullMode` written on a `ToonMaterial` | Toon drawing now follows it. If you set `front` or `off`, back faces become visible |
+| Code that draws shadow depth directly | Call `ShadowMap.updateLightMatrix` and `ShadowAtlas.updateLights` before `beginRender`. The receiving side reads the light as of when `beginRender` was called |
+| Passing the image from `decodeGlbImage` to an API that accepts only `ImageBitmap` | In Safari, an image with alpha is returned as an `HTMLImageElement`. Code that passes it to `createTexture` still works as it is |
+
+The following still run as they are, but you should change them in preparation for the next version.
+
+- The name of the PBR material changed from `Material` to `LitMaterial`. In this version the two names are the same class. From the next version, `Material` becomes the name of the base of all materials (today's `MaterialBase`), so change code that creates PBR materials to `LitMaterial`.
+- The arrays returned by `MeshBuilder.readArrays` and by GLB loading gained `outlineColorData`, `outlineUvData`, and `outlineDepthData`. Code that builds the arrays itself still works as it is.
+
+Some places are fixed to be correct and may look different from the previous version.
+
+- Outlines and joined lines in a translucent color no longer paint overlapping where they bend, and the outside of a bend of more than 90 degrees is pointed.
+- The seams of a translucent nine-slice image are no longer painted twice.
+- The glTF `STEP` and `CUBICSPLINE` animations move as the file says. The previous version joined all of them with straight lines.
+- In a scene that turns on the screen-space outline or corner darkening for draws that use a two-sided material and an alpha threshold, the lines and the darkening are drawn in the same shape as the body.
 
 ## Related classes
 

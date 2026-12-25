@@ -19,6 +19,7 @@ Command-line tools run with Node.js. Detailed usage is in [`tools/TOOLS.md`](htt
 | `node tools/project.cjs stage --source <source> --destination <destination>` | Copy to the folder to deploy |
 | `node tools/webm.cjs <folder>` | Convert audio to webm |
 | `node tools/mangle.cjs <input> <output> <excluded strings>` | Clean up strings in code |
+| `node tools/lightbaker.mjs <scene.json> --out <folder>` | Bake lightmaps and light probes (reads the data written by `LightBakeScene`, and `LightmapBake` reads the result) |
 | `node tools/apidoc.cjs <version>` | Generate public API documentation data (`docs/api/<version>.json`) |
 
 `tools/excel.cjs` is a collection of functions for converting between Excel (xlsx), JSON and data class source. It only exports functions through `module.exports` and has no command-line entry point, so running it alone with `node tools/excel.cjs` does nothing. Load it with `require` from other scripts, and the project using it must have the npm package `xlsx` installed. `tools/table.cjs` is currently an empty file.
@@ -48,6 +49,11 @@ node tools/webm.cjs <folder path>
 ### A tool for additional cleanup of strings in code.
 ```bash
 node tools/mangle.cjs <input file> <output file> <additional strings to exclude>
+```
+
+### A tool that bakes lightmaps and light probes. (The computation is done by the command-line tool in the Rust repository vanilla-engine)
+```bash
+node tools/lightbaker.mjs <scene.json> --out <output folder> [--threads <count>] [--samples <count>] [--bounces <count>] [--points <spots.json>] [--quiet] [--baker <executable>]
 ```
 
 ### A tool that generates engine API documentation data (JSON). (No external dependencies, uses only Node built-in modules)

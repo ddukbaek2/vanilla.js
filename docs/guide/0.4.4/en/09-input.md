@@ -487,10 +487,10 @@ const engine = new Engine(new EngineConfiguration());
 engine.run(new Scene());
 engine.addPageEventListener((pageEvent) => {
 	if (pageEvent === PageEvent.pointerLocked) {
-		console.log("Look-around started");
+		console.log("look around");
 	}
 	else if (pageEvent === PageEvent.pointerUnlocked) {
-		console.log("Pause menu");
+		console.log("pause menu");
 	}
 });
 engine.setPointerLocked(true);

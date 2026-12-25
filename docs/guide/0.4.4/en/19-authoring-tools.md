@@ -347,7 +347,8 @@ node tools/project.cjs build --script main.js --input . --output build/web
 node tools/project.cjs check --input .
 node tools/project.cjs stage --source build/web --destination ../site/game --skip README.md
 node tools/mangle.cjs build/web/js/bundle.min.js build/web/js/bundle.mangled.js images x y width height
-node tools/apidoc.cjs 0.4.1 --check-examples
+node tools/lightbaker.mjs room.json --out assets/room
+node tools/apidoc.cjs 0.4.4 --check-examples
 ```
 
 | Tool | Output | Used in the engine by |
@@ -358,9 +359,12 @@ node tools/apidoc.cjs 0.4.1 --check-examples
 | `project.cjs check` | Reports the images and atlases under `<input>/assets/sprites`. Needs the npm package `canvas` | None (for checking) |
 | `project.cjs stage` | Copies a source folder to a destination folder (emptying the destination first). Top-level names given to `--skip`, comma separated, are skipped | None (for deployment) |
 | `mangle.cjs` | Renames `.name` property names outside strings in a bundled file to short names such as `$a` and `$b`, and writes the mapping to `<output>.map.json` | None (for size) |
+| `lightbaker.mjs` | Bakes the scene data written by `LightBakeScene` and writes lightmaps, directional lightmaps, and light probes to a folder. The computation is done by the command-line tool in the vanilla-engine repository | `LightmapBake.createFromFiles` ("3D" chapter) |
 | `apidoc.cjs` | `docs/api/<version>.json`. `--check-examples` runs the API examples and the code blocks in this guide | None (for the documentation site) |
 
 `mangle.cjs` does not rename the keys of JSON read at run time. JSON keys your code reads as `.name` (such as fields of documents made by the tools) must be passed as exclusions from the third argument on, or they will be renamed. The example in the tool's header passes `images x y width height`, the keys of the atlas JSON. Features that build method names as strings and call them (such as `UIDocument` reading `get` and `set` pairs) also stop working when those names change.
+
+GPU compressed textures (KTX2) are made not by an engine tool but by Khronos's `ktx` tool. The commands that were checked are in `tools/TOOLS.md`.
 
 `tools/excel.cjs` is a module that only exports functions, so other scripts load it with `require`. (See the "Tools" chapter)
 
