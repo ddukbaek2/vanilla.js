@@ -1,6 +1,6 @@
 # Authoring Tools
 
-This chapter covers how to load the files made by the engine's authoring tools in your game. It walks through UI Editor's `.uiasset.json`, Timeline Editor's `.timeline.json`, Particle Editor's `.vfx.json`, and Visual Editor's `.scene.json` and `.prefab.json`, and ends with where the outputs of the command-line tools are used. The tool list and where to open each tool are in the "Tools" chapter.
+This chapter covers how to load the files made by the engine's authoring tools in your game. It walks through UI Editor's `.uiasset.json`, Timeline Editor's `.timeline.json`, Particle Editor's `.vfx.json`, Visual Editor's `.scene.json` and `.prefab.json`, and the Scene Viewer's `.scene3d.json`, and ends with where the outputs of the command-line tools are used. The tool list and where to open each tool are in the "Tools" chapter.
 
 ## Tools and files
 
@@ -10,6 +10,7 @@ This chapter covers how to load the files made by the engine's authoring tools i
 | Timeline Editor | [Open](https://vanillapunch.com/tools/editor/timelineeditor/) | `.timeline.json` (default name `titlecard.timeline.json`) | `Timeline.loadFromUrl`, `loadFromText`, `createFromJsonAsset` |
 | Particle Editor | [Open](https://vanillapunch.com/tools/editor/particleeditor/) | `.vfx.json` (default name `effect.vfx.json`) | `ParticleSystem.applyDescription` |
 | Visual Editor | [Open](https://vanillapunch.com/tools/editor/visualeditor/) | `scenes/*.scene.json`, `prefabs/*.prefab.json` | `new UIDocument().fromJsonText` |
+| Scene Viewer | [Open](https://vanillapunch.com/tools/editor/sceneviewer/) | `.scene3d.json` | `Scene3D.loadFromUrl`, `createFromFiles` ("3D" chapter) |
 
 - Each tool's `tools/<tool name>/<tool name>.html` is a build that bundles the engine into one file, so it works when opened as a file without a server. After changing the source, rebuild it with `node tools/<tool name>/build.mjs`.
 - UI Editor, Timeline Editor, and Particle Editor save by downloading the file through the browser. Visual Editor writes directly into a folder opened with Open Folder in Chromium-based browsers, and downloads in other browsers.
@@ -336,6 +337,24 @@ engine.run(new VisualScene());
 
 In a game, load a file such as `scenes/main.scene.json` with `TextAsset` and pass `textAsset.text`.
 
+## Opening 3D scene files in the Scene Viewer
+
+The Scene Viewer is a tool that shows one 3D scene file (`.scene3d.json`) and one model file, lets you edit them, and downloads the result as a scene file. It has the engine inside, so it also opens from a file without a server. Opened from a file it cannot read by address, so drop the files onto it. The shape of the scene file and how a game reads it are in the "3D scene files" section of the "3D" chapter.
+
+Address tails choose what to show. All of them are optional.
+
+| Tail | Meaning |
+| --- | --- |
+| `scene` | the address of a scene file, or the name of a default scene (`studio`, `toon`, `realistic`) |
+| `model` | the address of a model. It is put in the empty slot (`isSlot`) of the scene, and in a scene with no slot an object is added for it |
+| `clip`, `time` | the name of the clip to play and the time (seconds) to stop at. Omitted, the model stays in its default pose |
+| `lang` | the language of the tool (`ko`, `en`) |
+| `capture` | with `1` it draws on the whole window with no controls. After the models and textures are read and the shaders are built it freezes the picture and sets `window.__sceneReady` to true, and if reading fails it puts the message in `window.__sceneError` |
+
+- Drag and drop: `.scene3d.json` (with the models and textures it lists, a whole folder also works), `.glb` and `.vrm` (into the slot), `.hdr` (as the environment). Changing to another scene keeps the model you put in.
+- Controls: drag to orbit, right drag or shift drag to pan, wheel and two fingers to zoom, double click or `F` to fit the model. The right panel edits animation, camera field of view, sun, environment, and post-processing.
+- Download: everything you changed is held in the scene document and goes into the downloaded `.scene3d.json`. A team's scene file is made by copying and editing a default scene (`tools/sceneviewer/scenes`).
+
 ## Command-line tools
 
 The command-line tools run with Node.js. Full usage is in [`tools/TOOLS.md`](https://github.com/ddukbaek2/vanilla.js/blob/release/tools/TOOLS.md); this section only covers where their outputs are used in the engine.
@@ -379,4 +398,4 @@ GPU compressed textures (KTX2) are made not by an engine tool but by Khronos's `
 
 ## Related classes
 
-UIDocument, UIScene, TextAsset, JsonAsset, ImageAsset, Timeline, ParticleSystem, WorldNode, UIButton, UILabel, UIInputField, UIScrollBar, UISnapScrollView, SpriteAtlas, AudioAsset
+UIDocument, UIScene, Scene3D, TextAsset, JsonAsset, ImageAsset, Timeline, ParticleSystem, WorldNode, UIButton, UILabel, UIInputField, UIScrollBar, UISnapScrollView, SpriteAtlas, AudioAsset
