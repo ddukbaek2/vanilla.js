@@ -78,7 +78,7 @@ void main() {
 		if (sampleCoordinate.x < 0.0 || sampleCoordinate.x > 1.0 || sampleCoordinate.y < 0.0 || sampleCoordinate.y > 1.0) {
 			continue;
 		}
-		float sceneDepth = linearizeDepth(texture(depthTexture, sampleCoordinate).r);
+		float sceneDepth = linearizeDepth(textureLod(depthTexture, sampleCoordinate, 0.0).r);
 		float rangeCheck = smoothstep(0.0, 1.0, radius / max(abs(linearDepth - sceneDepth), 0.0001));
 		occlusion += (sceneDepth <= -samplePosition.z - bias ? 1.0 : 0.0) * rangeCheck;
 	}
@@ -103,7 +103,7 @@ void main() {
 	for (int offset = 1; offset <= 4; ++offset) {
 		for (int sign = -1; sign <= 1; sign += 2) {
 			vec2 sampleCoordinate = fragmentTextureCoordinate + blurDirection * texelSize * float(offset * sign);
-			vec2 sampleValue = texture(sourceTexture, sampleCoordinate).rg;
+			vec2 sampleValue = textureLod(sourceTexture, sampleCoordinate, 0.0).rg;
 			float depthWeight = 1.0 - smoothstep(0.0, center.g * 0.05, abs(sampleValue.g - center.g));
 			visibilitySum += sampleValue.r * depthWeight;
 			weightSum += depthWeight;

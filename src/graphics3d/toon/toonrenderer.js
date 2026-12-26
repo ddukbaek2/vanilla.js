@@ -1027,7 +1027,7 @@ export const SUN_SHADOW_CHUNK = `float readShadow() {
 	float lit = 0.0;
 	for (int offsetY = -1; offsetY <= 1; ++offsetY) {
 		for (int offsetX = -1; offsetX <= 1; ++offsetX) {
-			lit += texture(shadowTexture, vec3(projected.xy + vec2(float(offsetX), float(offsetY)) * shadowTexelSize, projected.z));
+			lit += textureLod(shadowTexture, vec3(projected.xy + vec2(float(offsetX), float(offsetY)) * shadowTexelSize, projected.z), 0.0);
 		}
 	}
 	return mix(1.0, lit / 9.0, shadowStrength);

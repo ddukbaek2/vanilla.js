@@ -84,7 +84,7 @@ float readPercentageCloserSoftShadow(highp sampler2D depthTexture, vec3 projecte
 		if (sampleIndex >= sampleCount) {
 			break;
 		}
-		float depth = texture(depthTexture, projected.xy + readShadowVogelOffset(sampleIndex, sampleCount, rotation) * searchRadius).r;
+		float depth = textureLod(depthTexture, projected.xy + readShadowVogelOffset(sampleIndex, sampleCount, rotation) * searchRadius, 0.0).r;
 		if (depth < projected.z) {
 			blockerDepthSum += depth;
 			blockerCount += 1.0;
@@ -100,7 +100,7 @@ float readPercentageCloserSoftShadow(highp sampler2D depthTexture, vec3 projecte
 		if (sampleIndex >= sampleCount) {
 			break;
 		}
-		float depth = texture(depthTexture, projected.xy + readShadowVogelOffset(sampleIndex, sampleCount, rotation) * filterRadius).r;
+		float depth = textureLod(depthTexture, projected.xy + readShadowVogelOffset(sampleIndex, sampleCount, rotation) * filterRadius, 0.0).r;
 		lit += projected.z <= depth ? 1.0 : 0.0;
 	}
 	return lit / float(max(sampleCount, 1));
@@ -171,7 +171,7 @@ export const LOCAL_SHADOW_GLSL = `float readLocalShadow(int slot, vec3 position,
 	float lit = 0.0;
 	for (int offsetY = -1; offsetY <= 1; ++offsetY) {
 		for (int offsetX = -1; offsetX <= 1; ++offsetX) {
-			lit += texture(localShadowTexture, vec3(clamp(center + vec2(float(offsetX), float(offsetY)) * texel, low, high), depth));
+			lit += textureLod(localShadowTexture, vec3(clamp(center + vec2(float(offsetX), float(offsetY)) * texel, low, high), depth), 0.0);
 		}
 	}
 	return mix(1.0, lit / 9.0, localShadowAtlas.w);
