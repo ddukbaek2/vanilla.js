@@ -11421,6 +11421,10 @@ var Graphic = class extends Object2 {
   #batchClipRectData;
   #batchClipRectCount;
   #batchGeneration;
+  #uploadedBatchProjectionMatrixArray;
+  #uploadedBatchFramebufferHeight;
+  #uploadedBatchClipRectData;
+  #uploadedBatchClipRectCount;
   #isShaderClipActive;
   #shaderClipRect;
   #shaderClipSlot;
@@ -11632,6 +11636,10 @@ var Graphic = class extends Object2 {
     this.#batchClipRectData = null;
     this.#batchClipRectCount = 1;
     this.#batchGeneration = 0;
+    this.#uploadedBatchProjectionMatrixArray = new Float32Array(9);
+    this.#uploadedBatchFramebufferHeight = -1;
+    this.#uploadedBatchClipRectData = null;
+    this.#uploadedBatchClipRectCount = 0;
     this.#isShaderClipActive = false;
     this.#shaderClipRect = new Float32Array(4);
     this.#shaderClipSlot = 0;
@@ -11799,6 +11807,8 @@ var Graphic = class extends Object2 {
     webGL2RenderingContext.uniformMatrix3fv(projectionMatrixLocation, false, this.#projectionMatrixArray);
     this.#stateStack.length = 0;
     this.#isUploadedUniformKnown = false;
+    this.#uploadedBatchFramebufferHeight = -1;
+    this.#uploadedBatchClipRectCount = 0;
     this.#framebufferFormatTable.clear();
     if (this.#backdropBlurRenderer !== null) {
       this.#backdropBlurRenderer.beginFrame();
@@ -12864,6 +12874,9 @@ var Graphic = class extends Object2 {
     this.#batchClipRectData[2] = BATCH_UNCLIPPED_EXTENT;
     this.#batchClipRectData[3] = BATCH_UNCLIPPED_EXTENT;
     this.#batchClipRectCount = 1;
+    this.#uploadedBatchFramebufferHeight = -1;
+    this.#uploadedBatchClipRectData = new Float32Array(BATCH_CLIP_SLOT_CAPACITY * 4);
+    this.#uploadedBatchClipRectCount = 0;
     this.#batchShaderProgram = new ShaderProgram(webGL2RenderingContext, BATCH_VERTEXSHADER_SOURCE, createBatchFragmentShaderSource(textureSlotCount));
     this.#batchVertexData = new Float32Array(BATCH_INITIAL_VERTEX_CAPACITY * BATCH_FLOATS_PER_VERTEX);
     this.#batchVertexArray = webGL2RenderingContext.createVertexArray();
@@ -13281,6 +13294,37 @@ var Graphic = class extends Object2 {
     }
     this.#batchVertexCount += vertexCount;
   }
+  uploadBatchUniforms() {
+    const webGL2RenderingContext = this.getWebGL2RenderingContext();
+    const batchShaderProgram = this.#batchShaderProgram;
+    const projectionMatrixArray = this.#projectionMatrixArray;
+    const uploadedProjectionMatrixArray = this.#uploadedBatchProjectionMatrixArray;
+    let isSameProjection = this.#uploadedBatchFramebufferHeight === this.#appliedViewportHeight;
+    for (let index = 0; isSameProjection && index < 9; ++index) {
+      isSameProjection = uploadedProjectionMatrixArray[index] === projectionMatrixArray[index];
+    }
+    if (!isSameProjection) {
+      uploadedProjectionMatrixArray.set(projectionMatrixArray);
+      this.#uploadedBatchFramebufferHeight = this.#appliedViewportHeight;
+      webGL2RenderingContext.uniformMatrix3fv(batchShaderProgram.getUniformLocation("projectionMatrix"), false, projectionMatrixArray);
+      webGL2RenderingContext.uniform1f(batchShaderProgram.getUniformLocation("framebufferHeight"), this.#appliedViewportHeight);
+    }
+    const clipRectData = this.#batchClipRectData;
+    const uploadedClipRectData = this.#uploadedBatchClipRectData;
+    const clipRectCount = this.#batchClipRectCount;
+    const clipValueCount = clipRectCount * 4;
+    let isSameClipRect = this.#uploadedBatchClipRectCount >= clipRectCount;
+    for (let index = 0; isSameClipRect && index < clipValueCount; ++index) {
+      isSameClipRect = uploadedClipRectData[index] === clipRectData[index];
+    }
+    if (!isSameClipRect) {
+      for (let index = 0; index < clipValueCount; ++index) {
+        uploadedClipRectData[index] = clipRectData[index];
+      }
+      this.#uploadedBatchClipRectCount = System33.Math.max(this.#uploadedBatchClipRectCount, clipRectCount);
+      webGL2RenderingContext.uniform4fv(batchShaderProgram.getUniformLocation("clipRectList"), clipRectData, 0, clipValueCount);
+    }
+  }
   flushBatch() {
     const batchVertexCount = this.#batchVertexCount;
     if (batchVertexCount <= 0) {
@@ -13340,10 +13384,7 @@ var Graphic = class extends Object2 {
       this.#batchDeferredSegmentCount = 0;
     }
     this.#batchFlushIndex += 1;
-    const batchShaderProgram = this.#batchShaderProgram;
-    webGL2RenderingContext.uniformMatrix3fv(batchShaderProgram.getUniformLocation("projectionMatrix"), false, this.#projectionMatrixArray);
-    webGL2RenderingContext.uniform1f(batchShaderProgram.getUniformLocation("framebufferHeight"), this.#appliedViewportHeight);
-    webGL2RenderingContext.uniform4fv(batchShaderProgram.getUniformLocation("clipRectList"), this.#batchClipRectData, 0, this.#batchClipRectCount * 4);
+    this.uploadBatchUniforms();
     const batchTextureList = this.#batchTextureList;
     const textureCount = this.#batchTextureCount;
     this.bindTexture(batchTextureList[0]);
