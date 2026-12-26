@@ -7,6 +7,7 @@ import { Color } from "../base/color.js";
 import { Graphic } from "../core/graphic.js";
 import { FullscreenPass } from "../core/fullscreenpass.js";
 import { reportShaderBuildFailure } from "../core/graphic/shaderprogram.js";
+import { WebGLStateCache } from "../core/graphic/webglstatecache.js";
 
 
 //==============================================================================
@@ -923,6 +924,7 @@ export class ScreenEffect extends Object {
 	/** @private @type { number } */ #time;
 	/** @private @type { boolean } */ #isBound;
 	/** @private @type { object | null } */ #region;
+	/** @private @type { number } */ #contextLossCount; // GL 자원을 지은 때까지 컨텍스트를 잃은 수. (달라졌으면 자원이 사라진 것이라 새로 짓는다)
 
 	//==============================================================================
 	// 생성.
@@ -941,6 +943,7 @@ export class ScreenEffect extends Object {
 		this.#time = 0;
 		this.#isBound = false;
 		this.#region = null;
+		this.#contextLossCount = 0;
 		this.resetAll();
 	}
 
@@ -1052,6 +1055,7 @@ export class ScreenEffect extends Object {
 		}
 		const width = regionWidth;
 		const height = regionHeight;
+		this.forgetLostResources();
 		this.ensureTargets(width, height);
 
 		// 화면 영역 → 씬 대상 복사. (GL 은 아래가 0. 기본 프레임버퍼는 멀티샘플 / 무알파라 blitFramebuffer 대신 copyTexSubImage2D 로 RGB8 텍스처에 떠 온다)
@@ -1211,6 +1215,26 @@ export class ScreenEffect extends Object {
 			}
 		}
 		return false;
+	}
+
+	//==============================================================================
+	// 컨텍스트를 잃었다 되살아났으면 사라진 렌더 대상과 패스 잊기. (이어서 새로 짓는다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	forgetLostResources() {
+		const contextLossCount = WebGLStateCache.attach(this.#webGL2RenderingContext).getContextLossCount();
+		if (this.#contextLossCount === contextLossCount) {
+			return;
+		}
+		this.#contextLossCount = contextLossCount;
+		this.#passTable.clear();
+		this.#sceneTarget = null;
+		this.#pingTarget = null;
+		this.#pongTarget = null;
+		this.#halfTargetA = null;
+		this.#halfTargetB = null;
 	}
 
 	//==============================================================================

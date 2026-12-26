@@ -8,6 +8,7 @@ import { Camera3D } from "../camera3d.js";
 import { ToonRenderer } from "./toonrenderer.js";
 import { applyEngineFrameTime } from "../renderer3d.js";
 import { reportShaderBuildFailure } from "../../core/graphic/shaderprogram.js";
+import { WebGLStateCache } from "../../core/graphic/webglstatecache.js";
 import { RenderTarget } from "../rendertarget.js";
 import { QualityItem, readEngineQualitySettings } from "../../core/qualitysettings.js";
 
@@ -75,6 +76,8 @@ export class ToonView3D extends Component {
 	//==============================================================================
 	/** @private @type { ToonRenderer | null } */ #renderer;
 	/** @private @type { boolean } */ #isRendererFailed; // 렌더러를 짓지 못함. (다시 짓지 않음)
+	/** @private @type { boolean } */ #isRendererOwned; // 렌더러를 스스로 지었는지. (컨텍스트를 잃었다 되살아나면 스스로 지은 것만 다시 짓는다)
+	/** @private @type { number } */ #contextLossCount; // 렌더러와 배율 판을 지은 때까지 컨텍스트를 잃은 수. (달라졌으면 사라진 것이라 새로 짓는다)
 	/** @private @type { Camera3D } */ #camera;
 	/** @private @type { Function | null } */ #drawCallback;
 	/** @private @type { Function | null } */ #fallbackDrawCallback; // (graphic, contentSize) => void
@@ -98,6 +101,8 @@ export class ToonView3D extends Component {
 		this.setComponentType("ToonView3D");
 		this.#renderer = null;
 		this.#isRendererFailed = false;
+		this.#isRendererOwned = false;
+		this.#contextLossCount = 0;
 		this.#camera = new Camera3D();
 		this.#drawCallback = null;
 		this.#fallbackDrawCallback = null;
@@ -378,6 +383,7 @@ export class ToonView3D extends Component {
 
 	//==============================================================================
 	// 렌더러 넣기. (여러 노드가 하나를 함께 쓸 때, null 이면 처음 그릴 때 짓는다)
+	// - 그래픽 컨텍스트를 잃었다 되살아나면 넣은 렌더러는 게임이 새로 지어 다시 넣는다. 스스로 지은 렌더러는 다음에 그릴 때 새로 짓는다.
 	//==============================================================================
 	/**
 	 * @param { ToonRenderer | null } renderer - 함께 쓸 렌더러. (null 이면 처음 그릴 때 짓는다)
@@ -398,6 +404,7 @@ export class ToonView3D extends Component {
 	setRenderer(renderer) {
 		this.#renderer = renderer;
 		this.#isRendererFailed = false;
+		this.#isRendererOwned = false;
 	}
 
 	//==============================================================================
@@ -448,6 +455,7 @@ export class ToonView3D extends Component {
 	 * @returns { ToonRenderer | null } 렌더러. (짓지 못했으면 null)
 	 */
 	readRenderer(graphic) {
+		this.forgetLostResources(graphic.getWebGL2RenderingContext());
 		if (this.#renderer !== null || this.#isRendererFailed) {
 			return this.#renderer;
 		}
@@ -455,6 +463,7 @@ export class ToonView3D extends Component {
 		try {
 			const webGL2RenderingContext = graphic.getWebGL2RenderingContext();
 			this.#renderer = new ToonRenderer(webGL2RenderingContext);
+			this.#isRendererOwned = true;
 		}
 		catch (error) {
 			System.console.error("[ToonView3D] 툰 렌더러를 짓지 못해 대체 그리기로 갑니다.", error);
@@ -704,6 +713,26 @@ export class ToonView3D extends Component {
 		graphic.drawVertices(floatCount / 4, target.getColorTexture(), graphic.getWhiteColor());
 		graphic.popState();
 		return true;
+	}
+
+	//==============================================================================
+	// 컨텍스트를 잃었다 되살아났으면 사라진 배율 판과 스스로 지은 렌더러를 잊기. (다음에 쓸 때 새로 짓는다)
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { WebGL2RenderingContext } webGL2RenderingContext - 그릴 컨텍스트.
+	 */
+	forgetLostResources(webGL2RenderingContext) {
+		const contextLossCount = WebGLStateCache.attach(webGL2RenderingContext).getContextLossCount();
+		if (this.#contextLossCount === contextLossCount) {
+			return;
+		}
+		this.#contextLossCount = contextLossCount;
+		this.#renderScaleTarget = null;
+		if (this.#isRendererOwned) {
+			this.#renderer = null;
+			this.#isRendererOwned = false;
+		}
 	}
 
 	//==============================================================================

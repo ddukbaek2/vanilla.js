@@ -6,6 +6,7 @@ import { Vector2 } from "../base/vector2.js";
 import { Graphic } from "../core/graphic.js";
 import { Component } from "../core/component.js";
 import { ComponentNode } from "../core/node/componentnode.js";
+import { WebGLStateCache } from "../core/graphic/webglstatecache.js";
 
 
 //==============================================================================
@@ -94,6 +95,7 @@ export class HeatHazeEffect extends Component {
 	/** @private @type { WebGLTexture | null } */ #captureTexture; // 화면을 떠 온 텍스처.
 	/** @private @type { number } */ #captureTextureWidth;
 	/** @private @type { number } */ #captureTextureHeight;
+	/** @private @type { number } */ #contextLossCount; // 텍스처를 만든 때까지 컨텍스트를 잃은 수. (달라졌으면 텍스처가 사라진 것이라 새로 만든다)
 
 	//==============================================================================
 	// 생성.
@@ -112,6 +114,7 @@ export class HeatHazeEffect extends Component {
 		this.#captureTexture = null;
 		this.#captureTextureWidth = 0;
 		this.#captureTextureHeight = 0;
+		this.#contextLossCount = 0;
 	}
 
 	//==============================================================================
@@ -232,6 +235,11 @@ export class HeatHazeEffect extends Component {
 	 */
 	ensureCaptureTexture(graphic, width, height) {
 		const webGL2RenderingContext = graphic.getWebGL2RenderingContext();
+		const contextLossCount = WebGLStateCache.attach(webGL2RenderingContext).getContextLossCount();
+		if (this.#contextLossCount !== contextLossCount) {
+			this.#contextLossCount = contextLossCount;
+			this.#captureTexture = null;
+		}
 		const captureTexture = this.#captureTexture;
 		if (captureTexture !== null) {
 			if (this.#webGL2RenderingContext === webGL2RenderingContext && this.#captureTextureWidth === width && this.#captureTextureHeight === height) {
