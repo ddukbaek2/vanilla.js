@@ -42224,7 +42224,7 @@ float readPercentageCloserSoftShadow(highp sampler2D depthTexture, vec3 projecte
 		if (sampleIndex >= sampleCount) {
 			break;
 		}
-		float depth = texture(depthTexture, projected.xy + readShadowVogelOffset(sampleIndex, sampleCount, rotation) * searchRadius).r;
+		float depth = textureLod(depthTexture, projected.xy + readShadowVogelOffset(sampleIndex, sampleCount, rotation) * searchRadius, 0.0).r;
 		if (depth < projected.z) {
 			blockerDepthSum += depth;
 			blockerCount += 1.0;
@@ -42240,7 +42240,7 @@ float readPercentageCloserSoftShadow(highp sampler2D depthTexture, vec3 projecte
 		if (sampleIndex >= sampleCount) {
 			break;
 		}
-		float depth = texture(depthTexture, projected.xy + readShadowVogelOffset(sampleIndex, sampleCount, rotation) * filterRadius).r;
+		float depth = textureLod(depthTexture, projected.xy + readShadowVogelOffset(sampleIndex, sampleCount, rotation) * filterRadius, 0.0).r;
 		lit += projected.z <= depth ? 1.0 : 0.0;
 	}
 	return lit / float(max(sampleCount, 1));
@@ -42304,7 +42304,7 @@ var LOCAL_SHADOW_GLSL = `float readLocalShadow(int slot, vec3 position, vec3 nor
 	float lit = 0.0;
 	for (int offsetY = -1; offsetY <= 1; ++offsetY) {
 		for (int offsetX = -1; offsetX <= 1; ++offsetX) {
-			lit += texture(localShadowTexture, vec3(clamp(center + vec2(float(offsetX), float(offsetY)) * texel, low, high), depth));
+			lit += textureLod(localShadowTexture, vec3(clamp(center + vec2(float(offsetX), float(offsetY)) * texel, low, high), depth), 0.0);
 		}
 	}
 	return mix(1.0, lit / 9.0, localShadowAtlas.w);
@@ -48978,7 +48978,7 @@ float readShadowRegion(vec4 regionPosition, vec4 region, float texelSize, vec4 f
 		if (sampleIndex >= sampleCount) {
 			break;
 		}
-		float depth = texture(shadowTexture, readShadowRegionCoordinate(projected.xy + readShadowVogelOffset(sampleIndex, sampleCount, rotation) * searchRadius, region, texelSize)).r;
+		float depth = textureLod(shadowTexture, readShadowRegionCoordinate(projected.xy + readShadowVogelOffset(sampleIndex, sampleCount, rotation) * searchRadius, region, texelSize), 0.0).r;
 		if (depth < projected.z) {
 			blockerDepthSum += depth;
 			blockerCount += 1.0;
@@ -48993,7 +48993,7 @@ float readShadowRegion(vec4 regionPosition, vec4 region, float texelSize, vec4 f
 		if (sampleIndex >= sampleCount) {
 			break;
 		}
-		float depth = texture(shadowTexture, readShadowRegionCoordinate(projected.xy + readShadowVogelOffset(sampleIndex, sampleCount, rotation) * filterRadius, region, texelSize)).r;
+		float depth = textureLod(shadowTexture, readShadowRegionCoordinate(projected.xy + readShadowVogelOffset(sampleIndex, sampleCount, rotation) * filterRadius, region, texelSize), 0.0).r;
 		lit += readShadowDepthLight(depth, projected.z, receiverDepth, extinctionScale);
 	}
 	return lit / float(max(sampleCount, 1));
@@ -49008,7 +49008,7 @@ float readShadowRegion(vec4 regionPosition, vec4 region, float texelSize, vec4 f
 		float weightY = offsetY == firstOffset ? 1.0 - fraction.y : (offsetY == lastOffset ? fraction.y : 1.0);
 		for (int offsetX = firstOffset; offsetX <= lastOffset; ++offsetX) {
 			float weightX = offsetX == firstOffset ? 1.0 - fraction.x : (offsetX == lastOffset ? fraction.x : 1.0);
-			float depth = texture(shadowTexture, readShadowRegionCoordinate((baseTexel + vec2(float(offsetX), float(offsetY)) + 0.5) * texelSize, region, texelSize)).r;
+			float depth = textureLod(shadowTexture, readShadowRegionCoordinate((baseTexel + vec2(float(offsetX), float(offsetY)) + 0.5) * texelSize, region, texelSize), 0.0).r;
 			lit += weightX * weightY * readShadowDepthLight(depth, projected.z, receiverDepth, extinctionScale);
 		}
 	}
@@ -49019,7 +49019,7 @@ float readShadowRegion(vec4 regionPosition, vec4 region, float texelSize, vec4 f
 	}
 	for (int offsetY = -1; offsetY <= 1; ++offsetY) {
 		for (int offsetX = -1; offsetX <= 1; ++offsetX) {
-			lit += texture(shadowTexture, vec3(readShadowRegionCoordinate(projected.xy + vec2(float(offsetX), float(offsetY)) * texelSize, region, texelSize), projected.z));
+			lit += textureLod(shadowTexture, vec3(readShadowRegionCoordinate(projected.xy + vec2(float(offsetX), float(offsetY)) * texelSize, region, texelSize), projected.z), 0.0);
 		}
 	}
 	return lit / 9.0;
@@ -51786,7 +51786,7 @@ var SKINNED_SHADOW_FACTOR_GLSL = `float sampleShadowFactor() {
 	for (int offsetY = -1; offsetY <= 1; ++offsetY) {
 		for (int offsetX = -1; offsetX <= 1; ++offsetX) {
 			vec2 tapOffset = vec2(float(offsetX), float(offsetY)) * shadowTexelSize;
-			shadowSum += texture(shadowMapTexture, vec3(projected.xy + tapOffset, projected.z - 0.0018));
+			shadowSum += textureLod(shadowMapTexture, vec3(projected.xy + tapOffset, projected.z - 0.0018), 0.0);
 		}
 	}
 	return shadowSum / 9.0;
@@ -52426,7 +52426,7 @@ var SKIN_SHADOW_FACTOR_GLSL = `float sampleShadowFactor(float normalDotLight) {
 			break;
 		}
 		vec2 tapOffset = rotation * POISSON_DISK[sampleIndex] * radius;
-		shadowSum += texture(shadowMapTexture, vec3(projected.xy + tapOffset, projected.z - bias));
+		shadowSum += textureLod(shadowMapTexture, vec3(projected.xy + tapOffset, projected.z - bias), 0.0);
 	}
 	return shadowSum / float(max(shadowSampleCount, 1));
 #endif
@@ -52457,9 +52457,9 @@ var SKIN_SHADOW_REGION_FACTOR_GLSL = composeSkinnedShadowRegionGlsl("float sampl
 		}
 		vec2 coordinate = readShadowRegionCoordinate(projected.xy + rotation * POISSON_DISK[sampleIndex] * radius, region, texelSize);
 #ifdef TOON_SHADOW_EXTINCTION
-		shadowSum += readShadowDepthLight(texture(shadowMapTexture, coordinate).r, projected.z, receiverDepth, extinctionScale);
+		shadowSum += readShadowDepthLight(textureLod(shadowMapTexture, coordinate, 0.0).r, projected.z, receiverDepth, extinctionScale);
 #else
-		shadowSum += texture(shadowMapTexture, vec3(coordinate, projected.z));
+		shadowSum += textureLod(shadowMapTexture, vec3(coordinate, projected.z), 0.0);
 #endif
 	}
 	return shadowSum / float(max(shadowSampleCount, 1));
@@ -56310,7 +56310,7 @@ var SUN_SHADOW_CHUNK = `float readShadow() {
 	float lit = 0.0;
 	for (int offsetY = -1; offsetY <= 1; ++offsetY) {
 		for (int offsetX = -1; offsetX <= 1; ++offsetX) {
-			lit += texture(shadowTexture, vec3(projected.xy + vec2(float(offsetX), float(offsetY)) * shadowTexelSize, projected.z));
+			lit += textureLod(shadowTexture, vec3(projected.xy + vec2(float(offsetX), float(offsetY)) * shadowTexelSize, projected.z), 0.0);
 		}
 	}
 	return mix(1.0, lit / 9.0, shadowStrength);
@@ -66677,8 +66677,8 @@ void main() {
 	vec3 color = texture(sourceTexture, fragmentTextureCoordinate).rgb * weights[0];
 	for (int tapIndex = 1; tapIndex < 5; ++tapIndex) {
 		vec2 tapOffset = blurDirection * float(tapIndex) * 1.6;
-		color += texture(sourceTexture, fragmentTextureCoordinate + tapOffset).rgb * weights[tapIndex];
-		color += texture(sourceTexture, fragmentTextureCoordinate - tapOffset).rgb * weights[tapIndex];
+		color += textureLod(sourceTexture, fragmentTextureCoordinate + tapOffset, 0.0).rgb * weights[tapIndex];
+		color += textureLod(sourceTexture, fragmentTextureCoordinate - tapOffset, 0.0).rgb * weights[tapIndex];
 	}
 	outputColor = vec4(color, 1.0);
 }
@@ -70717,8 +70717,8 @@ void main() {
 	vec3 color = centerSample.rgb * kernel[0].rgb;
 	for (int sampleIndex = 1; sampleIndex < ${KERNEL_SAMPLE_COUNT}; ++sampleIndex) {
 		vec2 sampleCoordinate = fragmentTextureCoordinate + kernel[sampleIndex].w * finalStep;
-		vec4 sampleColor = texture(sourceTexture, sampleCoordinate);
-		float sampleDepth = linearizeDepth(texture(depthTexture, sampleCoordinate).r);
+		vec4 sampleColor = textureLod(sourceTexture, sampleCoordinate, 0.0);
+		float sampleDepth = linearizeDepth(textureLod(depthTexture, sampleCoordinate, 0.0).r);
 		float depthDelta = abs(centerDepth - sampleDepth);
 		float surfaceBreak = smoothstep(0.0, scatterWidth * 2.0, depthDelta);
 		surfaceBreak = max(surfaceBreak, 1.0 - sampleColor.a);
@@ -71898,7 +71898,7 @@ void main() {
 	for (int sampleIndex = 0; sampleIndex < 4; ++sampleIndex) {
 		vec2 sampleCoordinate = fragmentTextureCoordinate - sampleStep * float(sampleIndex);
 		vec2 inside = step(vec2(0.0), sampleCoordinate) * step(sampleCoordinate, vec2(1.0));
-		color += texture(sourceTexture, sampleCoordinate).rgb * (sampleWeights[sampleIndex] * inside.x * inside.y);
+		color += textureLod(sourceTexture, sampleCoordinate, 0.0).rgb * (sampleWeights[sampleIndex] * inside.x * inside.y);
 	}
 	outputColor = vec4(color, 0.0);
 }
@@ -74910,7 +74910,7 @@ void main() {
 		if (sampleCoordinate.x < 0.0 || sampleCoordinate.x > 1.0 || sampleCoordinate.y < 0.0 || sampleCoordinate.y > 1.0) {
 			continue;
 		}
-		float sceneDepth = linearizeDepth(texture(depthTexture, sampleCoordinate).r);
+		float sceneDepth = linearizeDepth(textureLod(depthTexture, sampleCoordinate, 0.0).r);
 		float rangeCheck = smoothstep(0.0, 1.0, radius / max(abs(linearDepth - sceneDepth), 0.0001));
 		occlusion += (sceneDepth <= -samplePosition.z - bias ? 1.0 : 0.0) * rangeCheck;
 	}
@@ -74933,7 +74933,7 @@ void main() {
 	for (int offset = 1; offset <= 4; ++offset) {
 		for (int sign = -1; sign <= 1; sign += 2) {
 			vec2 sampleCoordinate = fragmentTextureCoordinate + blurDirection * texelSize * float(offset * sign);
-			vec2 sampleValue = texture(sourceTexture, sampleCoordinate).rg;
+			vec2 sampleValue = textureLod(sourceTexture, sampleCoordinate, 0.0).rg;
 			float depthWeight = 1.0 - smoothstep(0.0, center.g * 0.05, abs(sampleValue.g - center.g));
 			visibilitySum += sampleValue.r * depthWeight;
 			weightSum += depthWeight;
