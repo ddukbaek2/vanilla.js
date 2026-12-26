@@ -4249,6 +4249,7 @@ var WebGLStateCache = class _WebGLStateCache extends Object2 {
   #programLinkStatusTable;
   #deletedObjectSet;
   #isContextLost;
+  #contextLossCount;
   #originalBindFramebuffer;
   #screenFramebuffer;
   #screenReadResolver;
@@ -4267,6 +4268,7 @@ var WebGLStateCache = class _WebGLStateCache extends Object2 {
     this.#stencilWrittenSet = new System17.WeakSet();
     this.#stencilFramebufferSet = new System17.WeakSet();
     this.#isContextLost = typeof webGL2RenderingContext.isContextLost === "function" && webGL2RenderingContext.isContextLost();
+    this.#contextLossCount = 0;
     this.#originalGetParameter = webGL2RenderingContext.getParameter;
     this.#originalIsEnabled = webGL2RenderingContext.isEnabled;
     this.#originalBindFramebuffer = webGL2RenderingContext.bindFramebuffer;
@@ -4278,6 +4280,7 @@ var WebGLStateCache = class _WebGLStateCache extends Object2 {
     if (canvas && typeof canvas.addEventListener === "function") {
       canvas.addEventListener("webglcontextlost", () => {
         this.#isContextLost = true;
+        this.#contextLossCount += 1;
         this.reset();
       });
       canvas.addEventListener("webglcontextrestored", () => {
@@ -4696,6 +4699,9 @@ var WebGLStateCache = class _WebGLStateCache extends Object2 {
       return isScreenStencilWritten;
     }
     return this.#stencilWrittenSet.delete(framebuffer);
+  }
+  getContextLossCount() {
+    return this.#contextLossCount;
   }
   static find(webGL2RenderingContext) {
     const stateCache = stateCacheTable.get(webGL2RenderingContext);
@@ -35260,6 +35266,7 @@ var HeatHazeEffect = class extends Component {
   #captureTexture;
   #captureTextureWidth;
   #captureTextureHeight;
+  #contextLossCount;
   constructor() {
     super();
     this.setComponentType("HeatHazeEffect");
@@ -35271,6 +35278,7 @@ var HeatHazeEffect = class extends Component {
     this.#captureTexture = null;
     this.#captureTextureWidth = 0;
     this.#captureTextureHeight = 0;
+    this.#contextLossCount = 0;
   }
   attach(node) {
     const contentSize = node.getContentSize();
@@ -35343,6 +35351,11 @@ var HeatHazeEffect = class extends Component {
   }
   ensureCaptureTexture(graphic, width, height) {
     const webGL2RenderingContext = graphic.getWebGL2RenderingContext();
+    const contextLossCount = WebGLStateCache.attach(webGL2RenderingContext).getContextLossCount();
+    if (this.#contextLossCount !== contextLossCount) {
+      this.#contextLossCount = contextLossCount;
+      this.#captureTexture = null;
+    }
     const captureTexture = this.#captureTexture;
     if (captureTexture !== null) {
       if (this.#webGL2RenderingContext === webGL2RenderingContext && this.#captureTextureWidth === width && this.#captureTextureHeight === height) {
@@ -62105,6 +62118,8 @@ var ToonView3D = class extends Component {
   }
   #renderer;
   #isRendererFailed;
+  #isRendererOwned;
+  #contextLossCount;
   #camera;
   #drawCallback;
   #fallbackDrawCallback;
@@ -62124,6 +62139,8 @@ var ToonView3D = class extends Component {
     this.setComponentType("ToonView3D");
     this.#renderer = null;
     this.#isRendererFailed = false;
+    this.#isRendererOwned = false;
+    this.#contextLossCount = 0;
     this.#camera = new Camera3D();
     this.#drawCallback = null;
     this.#fallbackDrawCallback = null;
@@ -62215,6 +62232,7 @@ var ToonView3D = class extends Component {
   setRenderer(renderer) {
     this.#renderer = renderer;
     this.#isRendererFailed = false;
+    this.#isRendererOwned = false;
   }
   getRenderer() {
     return this.#renderer;
@@ -62229,6 +62247,7 @@ var ToonView3D = class extends Component {
     return this.#screenRect.clone();
   }
   readRenderer(graphic) {
+    this.forgetLostResources(graphic.getWebGL2RenderingContext());
     if (this.#renderer !== null || this.#isRendererFailed) {
       return this.#renderer;
     }
@@ -62236,6 +62255,7 @@ var ToonView3D = class extends Component {
     try {
       const webGL2RenderingContext = graphic.getWebGL2RenderingContext();
       this.#renderer = new ToonRenderer(webGL2RenderingContext);
+      this.#isRendererOwned = true;
     } catch (error) {
       System135.console.error("[ToonView3D] \uD230 \uB80C\uB354\uB7EC\uB97C \uC9D3\uC9C0 \uBABB\uD574 \uB300\uCCB4 \uADF8\uB9AC\uAE30\uB85C \uAC11\uB2C8\uB2E4.", error);
       this.#renderer = null;
@@ -62419,6 +62439,18 @@ var ToonView3D = class extends Component {
     graphic.drawVertices(floatCount / 4, target.getColorTexture(), graphic.getWhiteColor());
     graphic.popState();
     return true;
+  }
+  forgetLostResources(webGL2RenderingContext) {
+    const contextLossCount = WebGLStateCache.attach(webGL2RenderingContext).getContextLossCount();
+    if (this.#contextLossCount === contextLossCount) {
+      return;
+    }
+    this.#contextLossCount = contextLossCount;
+    this.#renderScaleTarget = null;
+    if (this.#isRendererOwned) {
+      this.#renderer = null;
+      this.#isRendererOwned = false;
+    }
   }
   detach(node) {
     super.detach(node);
@@ -80373,6 +80405,7 @@ var ScreenEffect = class extends Object2 {
   #time;
   #isBound;
   #region;
+  #contextLossCount;
   constructor() {
     super();
     this.#webGL2RenderingContext = null;
@@ -80386,6 +80419,7 @@ var ScreenEffect = class extends Object2 {
     this.#time = 0;
     this.#isBound = false;
     this.#region = null;
+    this.#contextLossCount = 0;
     this.resetAll();
   }
   resetAll() {
@@ -80441,6 +80475,7 @@ var ScreenEffect = class extends Object2 {
     }
     const width = regionWidth;
     const height = regionHeight;
+    this.forgetLostResources();
     this.ensureTargets(width, height);
     const glRegionY = bufferHeight - (regionY + regionHeight);
     webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.FRAMEBUFFER, null);
@@ -80573,6 +80608,19 @@ var ScreenEffect = class extends Object2 {
       }
     }
     return false;
+  }
+  forgetLostResources() {
+    const contextLossCount = WebGLStateCache.attach(this.#webGL2RenderingContext).getContextLossCount();
+    if (this.#contextLossCount === contextLossCount) {
+      return;
+    }
+    this.#contextLossCount = contextLossCount;
+    this.#passTable.clear();
+    this.#sceneTarget = null;
+    this.#pingTarget = null;
+    this.#pongTarget = null;
+    this.#halfTargetA = null;
+    this.#halfTargetB = null;
   }
   ensureTargets(width, height) {
     if (this.#sceneTarget && this.#sceneTarget.width === width && this.#sceneTarget.height === height) {
