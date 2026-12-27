@@ -28,6 +28,22 @@ const cachedColor = Color.fromHEXCached("#ff0000", 0.504);
 checkEqual(cachedColor.red, 1, "fromHEXCached 빨강");
 checkEqual(cachedColor.alpha, 0.5, "fromHEXCached 알파 다듬기");
 checkEqual(Color.fromCache("rgb(0, 255, 0)").green, 1, "fromCache rgb");
+// 색 문자열 캐시: 자주 쓰는 색은 다른 색이 많이 지나가도 같은 인스턴스이고, 든 수는 1024 를 넘지 않는다.
+{
+	const usedColor = Color.fromCache("#123456");
+	let isSame = true;
+	let maximumCount = 0;
+	for (let index = 0; index < 5000; ++index) {
+		Color.fromCache("#" + (0x200000 + index).toString(16));
+		if (index % 100 === 0) {
+			isSame = isSame && Color.fromCache("#123456") === usedColor;
+		}
+		maximumCount = Math.max(maximumCount, Color.getCachedColorCount());
+	}
+	checkEqual(isSame, true, "fromCache 자주 쓰는 색은 버리지 않음");
+	checkEqual(maximumCount <= 1024, true, "fromCache 캐시는 1024 개까지");
+	checkEqual(Color.fromCache("#200000").toHEXString(), Color.createFromHEX("#200000").toHEXString(), "fromCache 버린 색을 다시 풂");
+}
 
 // 16진 글. (# 필요, #rgba, 두 자리씩 parseInt, 범위 밖 성분은 자르지 않는다)
 checkNear(getColorList(Color.createFromHEX("#f00a")), [1, 0, 0, 170 / 255], 1e-6, "#f00a");

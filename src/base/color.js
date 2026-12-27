@@ -316,18 +316,22 @@ export class Color extends Object {
 	// 색 문자열로 캐시한 색 반환. (정적, "#rgb", "#rgba", "#rrggbb", "#rrggbbaa", "rgb(...)", "rgba(...)", 그 밖은 흰색)
 	// - 같은 문자열이면 같은 인스턴스를 준다. 매 프레임 같은 문자열로 색을 정할 때 문자열을 다시 풀지 않는다.
 	// - 반환된 인스턴스는 공유되므로 절대 고쳐 쓰지 않는다. 고칠 거면 clone() 한다.
-	// - 오래 안 쓴 것부터 버린다. (1024 개까지)
+	// - 오래 안 쓴 것부터 버린다. (1024 개까지, 512 개씩 두 세대로 나눠 앞 세대에서 찾은 것은 새 세대로 옮기고 새 세대가 차면 앞 세대를 통째로 버린다.
+	//   찾을 때마다 차례를 고쳐 적지 않아, 새 세대에 있는 색은 표를 한 번 읽는 값만 든다)
 	//==============================================================================
 	/**
 	 * @param { string } colorString 색 문자열.
 	 * @returns { Color } 캐시에 든 공유 색. (고쳐 쓰지 않는다)
 	 */
 	static fromCache(colorString) {
-		const colorCache = Color.#stringCache;
-		let cachedColor = colorCache.get(colorString);
+		let cachedColor = Color.#stringCache.get(colorString);
 		if (cachedColor !== undefined) {
-			colorCache.delete(colorString);
-			colorCache.set(colorString, cachedColor);
+			return cachedColor;
+		}
+		cachedColor = Color.#oldStringCache.get(colorString);
+		if (cachedColor !== undefined) {
+			Color.#oldStringCache.delete(colorString);
+			Color.#addToStringCache(colorString, cachedColor);
 			return cachedColor;
 		}
 		const trimmedColorString = colorString.trim().toLowerCase();
@@ -340,12 +344,24 @@ export class Color extends Object {
 		else {
 			cachedColor = Color.white();
 		}
-		colorCache.set(colorString, cachedColor);
-		while (colorCache.size > 1024) {
-			const oldestColorString = colorCache.keys().next().value;
-			colorCache.delete(oldestColorString);
-		}
+		Color.#addToStringCache(colorString, cachedColor);
 		return cachedColor;
+	}
+
+	//==============================================================================
+	// 색 문자열 캐시의 새 세대에 넣기. (512 개가 차면 앞 세대를 버리고 새 세대를 앞 세대로 넘긴다)
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { string } colorString 색 문자열.
+	 * @param { Color } color 넣을 색.
+	 */
+	static #addToStringCache(colorString, color) {
+		Color.#stringCache.set(colorString, color);
+		if (Color.#stringCache.size >= 512) {
+			Color.#oldStringCache = Color.#stringCache;
+			Color.#stringCache = new System.Map();
+		}
 	}
 
 	//==============================================================================
@@ -355,10 +371,11 @@ export class Color extends Object {
 	 * @returns { number } fromCache 캐시에 든 색 수. (1024 개까지)
 	 */
 	static getCachedColorCount() {
-		return Color.#stringCache.size;
+		return Color.#stringCache.size + Color.#oldStringCache.size;
 	}
 
 	/** @private @type { Map<string, Color> } */ static #stringCache = new System.Map();
+	/** @private @type { Map<string, Color> } */ static #oldStringCache = new System.Map();
 
 	//==============================================================================
 	// HEX 문자열로 생성. (정적, "#rgb", "#rgba", "#rrggbb", "#rrggbbaa", "#" 로 시작하지 않으면 흰색)
