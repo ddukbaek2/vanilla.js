@@ -498,11 +498,14 @@ var Color = class _Color extends Object2 {
     return value;
   }
   static fromCache(colorString) {
-    const colorCache = _Color.#stringCache;
-    let cachedColor = colorCache.get(colorString);
+    let cachedColor = _Color.#stringCache.get(colorString);
     if (cachedColor !== void 0) {
-      colorCache.delete(colorString);
-      colorCache.set(colorString, cachedColor);
+      return cachedColor;
+    }
+    cachedColor = _Color.#oldStringCache.get(colorString);
+    if (cachedColor !== void 0) {
+      _Color.#oldStringCache.delete(colorString);
+      _Color.#addToStringCache(colorString, cachedColor);
       return cachedColor;
     }
     const trimmedColorString = colorString.trim().toLowerCase();
@@ -513,17 +516,21 @@ var Color = class _Color extends Object2 {
     } else {
       cachedColor = _Color.white();
     }
-    colorCache.set(colorString, cachedColor);
-    while (colorCache.size > 1024) {
-      const oldestColorString = colorCache.keys().next().value;
-      colorCache.delete(oldestColorString);
-    }
+    _Color.#addToStringCache(colorString, cachedColor);
     return cachedColor;
   }
+  static #addToStringCache(colorString, color) {
+    _Color.#stringCache.set(colorString, color);
+    if (_Color.#stringCache.size >= 512) {
+      _Color.#oldStringCache = _Color.#stringCache;
+      _Color.#stringCache = new System5.Map();
+    }
+  }
   static getCachedColorCount() {
-    return _Color.#stringCache.size;
+    return _Color.#stringCache.size + _Color.#oldStringCache.size;
   }
   static #stringCache = new System5.Map();
+  static #oldStringCache = new System5.Map();
   static createFromHEX(colorString) {
     const color = new _Color(1, 1, 1, 1);
     colorString = colorString.trim().toLowerCase();
