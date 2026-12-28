@@ -10764,7 +10764,7 @@ export class ToonRenderer extends Renderer3D {
 	 * import { ToonRenderer } from "./vanilla.js";
 	 * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
 	 * renderer.setFeatureQualityMask(ToonRenderer.readFeatureQualityMask(["matcap", "rim"]));
-	 * if (renderer.getFeatureQualityMask() !== (8 + 1048576 + 2097152) * 4194304 + 4) {
+	 * if (renderer.getFeatureQualityMask() !== ToonRenderer.readFeatureQualityMask(["matcap", "matcapTransform", "matcapNormalTexture", "rim", "rimLift"])) {
 	 * 	throw new Error("unexpected feature mask " + renderer.getFeatureQualityMask());
 	 * }
 	 */
