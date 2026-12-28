@@ -1295,6 +1295,11 @@ export class InspectorPanel {
 		this.#addTypeNumber(parent, "fadeRatio", "fadeRatio", row, { minimum: 0, maximum: 1 });
 		this.#addTypeNumber(parent, "shadowDistance", "shadowDistance", row, { minimum: 0, step: 1, digitCount: 0, unit: "m" });
 		this.#addTypeNumber(parent, "windInfluence", "windInfluence", row, { minimum: 0, maximum: 2 });
+		const scalingField = new ToggleField({ label: readViewerText("isDensityScaled"), change: (isOn) => {
+			row.preview("isDensityScaled", { isDensityScaled: isOn });
+			row.commit();
+		} });
+		this.#addRow(parent, "isDensityScaled", [scalingField.getElement()], { refresh: () => scalingField.setValue(row.readType().isDensityScaled) }).title = readViewerText("isDensityScaledHint");
 		this.#buildFoliageMeshRows(parent, row, levels);
 		const writeMaterial = (data, value) => levels.reduce((result, level, levelIndex) => writeValue(result, [...this.#composeFoliageLevelPath(row, levelIndex), "material"], value), data);
 		if (levels.length > 0) {

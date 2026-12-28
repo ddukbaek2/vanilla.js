@@ -33,9 +33,9 @@ const SCATTER_RETRY_COUNT = 8;
 const DISK_RETRY_COUNT = 16;
 // 간격을 볼 격자 한 변의 가장 많은 칸 수.
 const SPACING_GRID_LIMIT = 256;
-// 바이트 꼴의 머리말. (VFOL, 판 번호, 머리 길이, 심은 것 하나의 바이트 수)
+// 바이트 꼴의 머리말. (VFOL, 읽을 줄 아는 가장 높은 판 번호, 머리 길이, 심은 것 하나의 바이트 수)
 const BYTES_MAGIC = [0x56, 0x46, 0x4F, 0x4C];
-const BYTES_VERSION = 1;
+const BYTES_VERSION = 2;
 const BYTES_HEADER_LENGTH = 24;
 const BYTES_INSTANCE_LENGTH = 36;
 // 종류의 수 칸. (파일에 담는 차례, 틴트 둘은 그 뒤에 셋씩)
@@ -67,9 +67,13 @@ const RANDOM_SCALE = 2;
 const RANDOM_HEIGHT = 3;
 const RANDOM_TINT = 4;
 const RANDOM_MASK = 5;
+const RANDOM_DENSITY = 6;
 const RANDOM_POSITION = 16;
 // 자료의 고유 번호. (그리는 쪽이 다른 자료가 넘어온 것을 안다)
 let nextIdentity = 1;
+// 자리의 비트를 읽는 칸.
+const positionNumbers = new System.Float32Array(2);
+const positionBits = new System.Int32Array(positionNumbers.buffer);
 
 
 //==============================================================================
@@ -91,6 +95,21 @@ export function readRandom(seed, index, counter) {
 	hash = System.Math.imul(hash ^ (hash >>> 13), 0xC2B2AE35 | 0);
 	hash = System.Math.imul(hash ^ (hash >>> 16), 0x9E3779B1 | 0);
 	return ((hash ^ (hash >>> 15)) >>> 0) / 4294967296;
+}
+
+//==============================================================================
+// 심은 것이 밀도 배율에 남는 몫. (배율이 이보다 크면 그린다, 심은 자리의 가로 두 수로 정해져 저장했다 읽어도 두 엔진에서 같다)
+//==============================================================================
+/**
+ * @param { Float32Array } values 심은 것들의 수.
+ * @param { number } offset 심은 것 하나의 첫 자리.
+ * @returns { number } 0 이상 1 미만.
+ * @private
+ */
+export function readDensityThreshold(values, offset) {
+	positionNumbers[0] = values[offset];
+	positionNumbers[1] = values[offset + 2];
+	return readRandom(positionBits[0], positionBits[1], RANDOM_DENSITY);
 }
 
 //==============================================================================
@@ -196,7 +215,8 @@ function readTypeSettings(settings, base) {
 		}
 		type[name] = [tint[0], tint[1], tint[2]];
 	}
-	return type;
+	type.isDensityScaled = settings.isDensityScaled !== undefined ? settings.isDensityScaled : base !== null && base.isDensityScaled;
+	return typeof type.isDensityScaled === "boolean" ? type : null;
 }
 
 //==============================================================================
@@ -501,9 +521,9 @@ class SpacingGrid {
 // - 되돌리기: 편집 함수는 모두 바뀐 것({ removed, added })을 돌려준다. (바뀐 것이 없으면 null) revertChange 로 되돌리고 applyChange 로 다시 한다. 붓질 하나로 모을 때는 FoliageData.uniteChanges.
 // - 지형의 높이를 고친 뒤에는 snapToSurface 로 그 네모 안의 것을 땅에 다시 붙인다. (네모는 FoliageData.readTerrainArea)
 // - 파일: writeBytes 와 createFromBytes. 두 엔진이 같은 꼴을 읽고 쓴다. 모두 리틀 엔디언이다.
-//   0 "VFOL", 4 판 번호(u32, 지금 1), 8 칸 크기(f64), 16 종류 수(u32), 20 비움(u32, 0). 그 뒤 종류마다
+//   0 "VFOL", 4 판 번호(u32, 1 이나 2, 밀도 배율을 받는 종류가 있을 때만 2), 8 칸 크기(f64), 16 종류 수(u32), 20 비움(u32, 0). 그 뒤 종류마다
 //   이름(u32 바이트 수와 UTF-8), 단계 수(u32), 단계마다 source(u32 바이트 수와 UTF-8)와 endDistance(f64), 수 칸 18 개(f64, fadeRatio, shadowDistance, density, minimumSpacing, minimumScale, maximumScale, heightVariation, minimumYaw, maximumYaw, surfaceAlign, minimumSlope, maximumSlope, minimumHeight, maximumHeight, layerIndex, minimumLayerWeight, verticalOffset, windInfluence),
-//   minimumTint 와 maximumTint(f64 x 6), 심은 수(u32), 심은 것마다 36 바이트(f32 x 8 자리 셋, 너비 배율, 돌림 x, y, z, 높이 배율, u8 x 4 틴트).
+//   minimumTint 와 maximumTint(f64 x 6), 판 2 면 밀도 배율을 받는지(u32, 0 이나 1), 심은 수(u32), 심은 것마다 36 바이트(f32 x 8 자리 셋, 너비 배율, 돌림 x, y, z, 높이 배율, u8 x 4 틴트).
 // - 뿌리기의 셈은 정수와 사칙과 제곱근만 써서, 씨앗이 같으면 두 엔진이 같은 자리에 심는다.
 //==============================================================================
 /**
@@ -588,14 +608,15 @@ export class FoliageData extends Object {
 		}
 		const view = new System.DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 		const typeCount = view.getUint32(16, true);
-		if (view.getUint32(4, true) !== BYTES_VERSION || typeCount > FOLIAGE_MAXIMUM_TYPES) {
+		const version = view.getUint32(4, true);
+		if (version < 1 || version > BYTES_VERSION || typeCount > FOLIAGE_MAXIMUM_TYPES) {
 			return null;
 		}
 		const foliageData = FoliageData.create({ cellSize: view.getFloat64(8, true) });
 		if (foliageData === null) {
 			return null;
 		}
-		const cursor = { bytes: bytes, view: view, offset: BYTES_HEADER_LENGTH, isBroken: false };
+		const cursor = { bytes: bytes, view: view, version: version, offset: BYTES_HEADER_LENGTH, isBroken: false };
 		for (let typeIndex = 0; typeIndex < typeCount; ++typeIndex) {
 			const settings = FoliageData.readTypeBytes(cursor);
 			if (settings === null || foliageData.addType(settings) !== typeIndex || !foliageData.readInstanceBytes(cursor, typeIndex)) {
@@ -681,6 +702,14 @@ export class FoliageData extends Object {
 		}
 		settings.minimumTint = [readNumber(), readNumber(), readNumber()];
 		settings.maximumTint = [readNumber(), readNumber(), readNumber()];
+		if (cursor.version >= 2) {
+			const flagOffset = FoliageData.advance(cursor, 4);
+			const flag = flagOffset >= 0 ? cursor.view.getUint32(flagOffset, true) : 0;
+			if (flag > 1) {
+				return null;
+			}
+			settings.isDensityScaled = flag === 1;
+		}
 		return cursor.isBroken ? null : settings;
 	}
 
@@ -738,17 +767,18 @@ export class FoliageData extends Object {
 	writeBytes() {
 		const encoder = new System.TextEncoder();
 		const typeTexts = this.#types.map((type) => [type.settings.name, ...type.settings.levels.map((level) => level.source)].map((text) => encoder.encode(text)));
+		const version = this.#types.some((type) => type.settings.isDensityScaled) ? 2 : 1; // 쓰는 칸이 없으면 앞 판으로 적는다. (앞의 엔진도 읽는다)
 		let byteLength = BYTES_HEADER_LENGTH;
 		this.#types.forEach((type, typeIndex) => {
 			for (const text of typeTexts[typeIndex]) {
 				byteLength += 4 + text.length;
 			}
-			byteLength += 4 + type.settings.levels.length * 8 + (TYPE_NUMBER_NAMES.length + 6) * 8 + 4 + type.count * BYTES_INSTANCE_LENGTH;
+			byteLength += 4 + type.settings.levels.length * 8 + (TYPE_NUMBER_NAMES.length + 6) * 8 + (version >= 2 ? 4 : 0) + 4 + type.count * BYTES_INSTANCE_LENGTH;
 		});
 		const bytes = new System.Uint8Array(byteLength);
 		const view = new System.DataView(bytes.buffer);
 		bytes.set(BYTES_MAGIC, 0);
-		view.setUint32(4, BYTES_VERSION, true);
+		view.setUint32(4, version, true);
 		view.setFloat64(8, this.#cellSize, true);
 		view.setUint32(16, this.#types.length, true);
 		let offset = BYTES_HEADER_LENGTH;
@@ -773,6 +803,10 @@ export class FoliageData extends Object {
 			TYPE_NUMBER_NAMES.forEach((name) => writeNumber(settings[name]));
 			settings.minimumTint.forEach(writeNumber);
 			settings.maximumTint.forEach(writeNumber);
+			if (version >= 2) {
+				view.setUint32(offset, settings.isDensityScaled ? 1 : 0, true);
+				offset += 4;
+			}
 			view.setUint32(offset, type.count, true);
 			offset += 4;
 			for (const cell of this.readTypeCells(typeIndex)) {
@@ -898,7 +932,8 @@ export class FoliageData extends Object {
 	 *   { name = "", levels = [{ source = "", endDistance }] (1 ~ 8 단계, 끝 거리는 커지기만 한다, 기본은 100 미터 한 단계), fadeRatio = 0.1 (끝 거리 앞에서 흩어지며 바뀌는 몫), shadowDistance = 50 (그림자를 그리는 거리, 0 이면 없음),
 	 *   density = 0.1 (제곱미터마다 심는 수), minimumSpacing = 0 (같은 종류끼리의 최소 간격), minimumScale = 1, maximumScale = 1, heightVariation = 0 (높이만 더 바뀌는 몫, 0 ~ 0.9), minimumYaw = 0, maximumYaw = 한 바퀴 (라디안),
 	 *   surfaceAlign = 0 (면의 기울기에 눕는 몫, 0 ~ 1), minimumSlope = 0, maximumSlope = 파이 (심을 수 있는 기울기, 라디안), minimumHeight, maximumHeight (심을 수 있는 높이), layerIndex = -1 (심을 지형 레이어, -1 이면 가리지 않음), minimumLayerWeight = 0.5,
-	 *   verticalOffset = 0 (땅에서 띄우는 미터), windInfluence = 0 (바람을 받는 몫, 0 이면 바람의 셈이 셰이더에서 빠진다), minimumTint = [1, 1, 1], maximumTint = [1, 1, 1] (심을 때 이 둘 사이에서 고르는 틴트) }
+	 *   verticalOffset = 0 (땅에서 띄우는 미터), windInfluence = 0 (바람을 받는 몫, 0 이면 바람의 셈이 셰이더에서 빠진다), minimumTint = [1, 1, 1], maximumTint = [1, 1, 1] (심을 때 이 둘 사이에서 고르는 틴트),
+	 *   isDensityScaled = false (엔진 전역 밀도 배율 Engine.setFoliageDensityScale 을 받을지, 풀과 꽃처럼 솎아도 되는 것만 켠다) }
 	 * @returns { number } 종류 번호. (값이 맞지 않거나 자리가 없으면 -1)
 	 * @example <caption>비탈에는 나지 않는 풀</caption>
 	 * import { FoliageData } from "./vanilla.js";

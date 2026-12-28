@@ -385,6 +385,8 @@ const VIEWER_TEXT_TABLE = {
 	fadeRatio: ["LOD 페이드 폭", "LOD Fade Width"],
 	shadowDistance: ["그림자 거리", "Shadow Distance"],
 	windInfluence: ["바람 받는 정도", "Wind Influence"],
+	isDensityScaled: ["밀도 배율 받기", "Enable Density Scaling"],
+	isDensityScaledHint: ["게임이 낮은 품질에서 솎아 그릴 수 있습니다. (Engine.setFoliageDensityScale)", "Lets the game draw fewer of these at low quality. (Engine.setFoliageDensityScale)"],
 	foliageHeight: ["풀 높이", "Blade Height"],
 	foliageBladeCount: ["풀잎 수", "Blade Count"],
 	foliageBladeWidth: ["풀잎 폭", "Blade Width"],

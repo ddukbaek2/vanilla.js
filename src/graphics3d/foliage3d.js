@@ -5,7 +5,7 @@ const System = globalThis;
 import { Object } from "../base/object.js";
 import { Matrix4 } from "../base/matrix4.js";
 import { Vector3 } from "../base/vector3.js";
-import { FOLIAGE_VALUE_COUNT } from "./foliagedata.js";
+import { FOLIAGE_VALUE_COUNT, readDensityThreshold } from "./foliagedata.js";
 import { InstanceLayout3D, extractFrustumPlanes } from "./renderer3d.js";
 import { encodeVertexColors } from "./skinnedmodelmesh.js";
 import { MeshBuilder } from "./toon/meshbuilder.js";
@@ -153,6 +153,7 @@ function writeCellDistances(point, cell, result) {
 // - 올리기: 보이는 칸의 목록이나 칸의 내용이 바뀐 단계만, 바뀐 칸부터 뒤로 다시 올린다. 카메라가 멈춰 있으면 아무것도 올리지 않는다.
 // - 단계: setTypeLevels 가 종류의 단계마다 메시와 재질을 준다. 거리는 FoliageData 의 단계 endDistance 이고 엔진 전역 LOD 배율(Engine.setLodBias)이 곱해진다.
 //   단계 사이와 끝 거리에서는 fadeRatio 만큼의 폭에서 엇갈린 디더로 바뀐다. (LodGroup 의 교차 페이드와 같은 디더, 그림자와 선의 판도 같이)
+// - 밀도 배율: isDensityScaled 를 켠 종류는 엔진 전역 밀도 배율(Engine.setFoliageDensityScale)만큼만 올려 그린다. 빠지는 것은 심은 자리로 정해져 카메라가 움직여도 같다.
 // - 그림자: 종류의 shadowDistance 안의 것만, 화면 밖의 칸도 드리운다. 그리기 줄에는 그림자만 드리우는 항목으로 따로 담는다. (isShadowOnly)
 // - 점광: 장면의 점광과 스포트라이트가 여덟보다 많으면 칸마다 그 칸에 닿는 센 여덟을 고른다. 그리기 수는 늘지 않는다. (LightEnvironment 의 설명)
 //   한 칸에 닿는 빛이 여덟보다 많으면 FoliageData 의 cellSize 를 줄인다.
@@ -189,7 +190,7 @@ export class Foliage3D extends Object {
 	// 멤버 변수 목록.
 	//==============================================================================
 	/** @private @type { object } */ #renderer;
-	/** @private @type { Array<object | null> } */ #typeList; // 종류마다 { levels: [{ parts, view, shadow }], reach, height }. (단계를 주지 않은 종류는 null)
+	/** @private @type { Array<object | null> } */ #typeList; // 종류마다 { levels: [{ parts, view, shadow }], reach, height, thinning }. (단계를 주지 않은 종류는 null)
 	/** @private @type { Vector3 } */ #position;
 	/** @private @type { Array<number> } */ #worldOffset; // 모든 부분의 꼴이 같이 쥐는 옮김.
 	/** @private @type { object | null } */ #wind; // { directionX, directionZ, strength, speed }.
@@ -270,7 +271,7 @@ export class Foliage3D extends Object {
 			});
 			return { parts: partList, view: this.createSlot(), shadow: this.createSlot() };
 		});
-		this.#typeList[typeIndex] = { levels: levelList, reach: reach, height: System.Math.max(height, 0.0001) };
+		this.#typeList[typeIndex] = { levels: levelList, reach: reach, height: System.Math.max(height, 0.0001), thinning: null };
 	}
 
 	//==============================================================================
@@ -390,7 +391,7 @@ export class Foliage3D extends Object {
 			const type = this.#typeList[typeIndex];
 			if (type !== null) {
 				const settings = foliageData.getType(typeIndex);
-				this.updateType(type, settings, settings !== null ? foliageData.readTypeCells(typeIndex) : [], eye, planes, distanceScale, windPhases);
+				this.updateType(type, settings, settings !== null ? this.readDrawnCells(type, foliageData, typeIndex, Foliage3D.readDensityScale(settings)) : [], eye, planes, distanceScale, windPhases);
 			}
 		}
 	}
@@ -403,17 +404,97 @@ export class Foliage3D extends Object {
 	 */
 	forgetCells() {
 		for (const type of this.#typeList) {
-			if (type === null) {
-				continue;
-			}
-			for (const level of type.levels) {
-				for (const slot of [level.view, level.shadow]) {
-					slot.keys.length = 0;
-					slot.generations.length = 0;
-					slot.count = 0;
-				}
+			if (type !== null) {
+				type.thinning = null;
+				this.forgetTypeCells(type);
 			}
 		}
+	}
+
+	//==============================================================================
+	// 종류 하나의 담아 둔 칸 잊기.
+	//==============================================================================
+	/**
+	 * @param { object } type #typeList 의 칸.
+	 * @private
+	 */
+	forgetTypeCells(type) {
+		for (const level of type.levels) {
+			for (const slot of [level.view, level.shadow]) {
+				slot.keys.length = 0;
+				slot.generations.length = 0;
+				slot.count = 0;
+			}
+		}
+	}
+
+	//==============================================================================
+	// 종류가 받는 밀도 배율. (정적, 받지 않는 종류와 엔진이 없는 곳은 1)
+	//==============================================================================
+	/**
+	 * @param { object } settings FoliageData.getType 의 값.
+	 * @returns { number } 0 ~ 1.
+	 * @private
+	 */
+	static readDensityScale(settings) {
+		const engine = System.vanillaEngine;
+		return settings.isDensityScaled && engine !== undefined && engine !== null ? engine.getFoliageDensityScale() : 1;
+	}
+
+	//==============================================================================
+	// 종류의 그릴 칸. (밀도 배율이 1 이면 자료의 칸 그대로, 아니면 솎은 칸, 자료나 배율이 바뀐 때만 다시 솎는다)
+	//==============================================================================
+	/**
+	 * @param { object } type #typeList 의 칸.
+	 * @param { FoliageData } foliageData 뿌리기 자료.
+	 * @param { number } typeIndex 종류 번호.
+	 * @param { number } densityScale 그리는 몫.
+	 * @returns { Array<object> } 칸. (readTypeCells 와 같은 꼴과 차례, 솎아서 빈 칸은 없다)
+	 * @private
+	 */
+	readDrawnCells(type, foliageData, typeIndex, densityScale) {
+		if ((type.thinning !== null ? type.thinning.densityScale : 1) !== densityScale) {
+			type.thinning = densityScale < 1 ? { densityScale: densityScale, generation: -1, cellTable: new System.Map(), cells: [] } : null;
+			this.forgetTypeCells(type);
+		}
+		const sourceCells = foliageData.readTypeCells(typeIndex);
+		const thinning = type.thinning;
+		if (thinning === null) {
+			return sourceCells;
+		}
+		if (thinning.generation !== foliageData.getGeneration()) {
+			thinning.generation = foliageData.getGeneration();
+			const cellTable = new System.Map(); // 자료의 칸 → 솎은 칸. (내용이 그대로인 칸은 앞에 솎은 것을 쓴다)
+			for (const cell of sourceCells) {
+				const thinnedCell = thinning.cellTable.get(cell);
+				cellTable.set(cell, thinnedCell !== undefined && thinnedCell.generation === cell.generation ? thinnedCell : Foliage3D.createThinnedCell(cell, densityScale));
+			}
+			thinning.cellTable = cellTable;
+			thinning.cells = [...cellTable.values()].filter((cell) => cell.ids.length > 0);
+		}
+		return thinning.cells;
+	}
+
+	//==============================================================================
+	// 칸 하나 솎기. (정적, 경계는 자료의 칸 것 그대로)
+	//==============================================================================
+	/**
+	 * @param { object } cell 자료의 칸.
+	 * @param { number } densityScale 그리는 몫.
+	 * @returns { object } 솎은 칸.
+	 * @private
+	 */
+	static createThinnedCell(cell, densityScale) {
+		const values = new System.Float32Array(cell.values.length);
+		const ids = [];
+		for (let index = 0; index < cell.ids.length; ++index) {
+			const offset = index * FOLIAGE_VALUE_COUNT;
+			if (readDensityThreshold(cell.values, offset) < densityScale) {
+				values.set(cell.values.subarray(offset, offset + FOLIAGE_VALUE_COUNT), ids.length * FOLIAGE_VALUE_COUNT);
+				ids.push(cell.ids[index]);
+			}
+		}
+		return { ...cell, ids: ids, values: values.slice(0, ids.length * FOLIAGE_VALUE_COUNT) };
 	}
 
 	//==============================================================================
@@ -773,15 +854,20 @@ export class Foliage3D extends Object {
 		};
 		for (let typeIndex = 0; typeIndex < this.#typeList.length; ++typeIndex) {
 			const type = this.#typeList[typeIndex];
-			if (type === null || type.levels.length === 0 || foliageData.getType(typeIndex) === null) {
+			const settings = type !== null && type.levels.length > 0 ? foliageData.getType(typeIndex) : null;
+			if (settings === null) {
 				continue;
 			}
+			const densityScale = Foliage3D.readDensityScale(settings);
 			for (const cell of foliageData.readTypeCells(typeIndex)) {
 				const cellBounds = Foliage3D.readCellBounds([cell]);
 				if (readSphereDistance(cellBounds.center, cellBounds.radius + cellBounds.scale * type.reach) > maximumDistance) {
 					continue;
 				}
 				for (let index = 0; index < cell.ids.length; ++index) {
+					if (densityScale < 1 && readDensityThreshold(cell.values, index * FOLIAGE_VALUE_COUNT) >= densityScale) {
+						continue; // 밀도 배율로 그리지 않는 것.
+					}
 					const modelMatrix = Foliage3D.createInstanceMatrix(cell.values, index * FOLIAGE_VALUE_COUNT);
 					const scale = System.Math.max(cell.values[index * FOLIAGE_VALUE_COUNT + 3], cell.values[index * FOLIAGE_VALUE_COUNT + 7]);
 					const elements = modelMatrix.getElements();

@@ -28,3 +28,16 @@ export function createFixtureFoliage() {
 	foliageData.revertChange(change);
 	return foliageData;
 }
+
+//==============================================================================
+// 밀도 배율을 받는 종류가 든 자료. (판 2 의 바이트 testdata/foliagedensity.bin, 배율마다 남는 번호 testdata/foliagedensity.json, 러스트 짝 create_density_foliage)
+//==============================================================================
+export function createDensityFoliage() {
+	const foliageData = FoliageData.create({ cellSize: 16 });
+	const readGround = (x, z) => ({ height: x * 0.1 - z * 0.05, normal: { x: -0.1, y: 1, z: 0.05 } });
+	foliageData.addType({ name: "grass", density: 1.5, isDensityScaled: true });
+	foliageData.addType({ name: "tree", density: 0.05, minimumSpacing: 2 });
+	foliageData.scatter(0, { x: 3, z: -4, radius: 20, seed: 3 }, readGround);
+	foliageData.scatter(1, { x: 3, z: -4, radius: 20, seed: 4 }, readGround);
+	return foliageData;
+}

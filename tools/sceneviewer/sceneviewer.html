@@ -2186,7 +2186,7 @@
   var DISK_RETRY_COUNT = 16;
   var SPACING_GRID_LIMIT = 256;
   var BYTES_MAGIC2 = [86, 70, 79, 76];
-  var BYTES_VERSION2 = 1;
+  var BYTES_VERSION2 = 2;
   var BYTES_HEADER_LENGTH2 = 24;
   var BYTES_INSTANCE_LENGTH = 36;
   var TYPE_NUMBER_NAMES = ["fadeRatio", "shadowDistance", "density", "minimumSpacing", "minimumScale", "maximumScale", "heightVariation", "minimumYaw", "maximumYaw", "surfaceAlign", "minimumSlope", "maximumSlope", "minimumHeight", "maximumHeight", "layerIndex", "minimumLayerWeight", "verticalOffset", "windInfluence"];
@@ -2215,8 +2215,11 @@
   var RANDOM_HEIGHT = 3;
   var RANDOM_TINT = 4;
   var RANDOM_MASK = 5;
+  var RANDOM_DENSITY = 6;
   var RANDOM_POSITION = 16;
   var nextIdentity = 1;
+  var positionNumbers = new System6.Float32Array(2);
+  var positionBits = new System6.Int32Array(positionNumbers.buffer);
   function readRandom(seed, index, counter) {
     let hash = System6.Math.imul(seed | 0, 2654435761 | 0) ^ System6.Math.imul(index | 0, 668265261) ^ System6.Math.imul(counter | 0, 374761393);
     hash = System6.Math.imul(hash ^ hash >>> 15, 2246822507 | 0);
@@ -2225,6 +2228,12 @@
     return ((hash ^ hash >>> 15) >>> 0) / 4294967296;
   }
   __name(readRandom, "readRandom");
+  function readDensityThreshold(values, offset) {
+    positionNumbers[0] = values[offset];
+    positionNumbers[1] = values[offset + 2];
+    return readRandom(positionBits[0], positionBits[1], RANDOM_DENSITY);
+  }
+  __name(readDensityThreshold, "readDensityThreshold");
   function readSineCosine(angle) {
     const quarter = System6.Math.floor(angle / 1.5707963267948966 + 0.5);
     const rest = angle - quarter * 1.5707963267948966;
@@ -2297,7 +2306,8 @@
       }
       type[name] = [tint[0], tint[1], tint[2]];
     }
-    return type;
+    type.isDensityScaled = settings.isDensityScaled !== void 0 ? settings.isDensityScaled : base !== null && base.isDensityScaled;
+    return typeof type.isDensityScaled === "boolean" ? type : null;
   }
   __name(readTypeSettings, "readTypeSettings");
   function cloneTypeSettings(type) {
@@ -2572,14 +2582,15 @@
       }
       const view = new System6.DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
       const typeCount = view.getUint32(16, true);
-      if (view.getUint32(4, true) !== BYTES_VERSION2 || typeCount > FOLIAGE_MAXIMUM_TYPES) {
+      const version = view.getUint32(4, true);
+      if (version < 1 || version > BYTES_VERSION2 || typeCount > FOLIAGE_MAXIMUM_TYPES) {
         return null;
       }
       const foliageData = _FoliageData.create({ cellSize: view.getFloat64(8, true) });
       if (foliageData === null) {
         return null;
       }
-      const cursor = { bytes, view, offset: BYTES_HEADER_LENGTH2, isBroken: false };
+      const cursor = { bytes, view, version, offset: BYTES_HEADER_LENGTH2, isBroken: false };
       for (let typeIndex = 0; typeIndex < typeCount; ++typeIndex) {
         const settings = _FoliageData.readTypeBytes(cursor);
         if (settings === null || foliageData.addType(settings) !== typeIndex || !foliageData.readInstanceBytes(cursor, typeIndex)) {
@@ -2661,6 +2672,14 @@
       }
       settings.minimumTint = [readNumber2(), readNumber2(), readNumber2()];
       settings.maximumTint = [readNumber2(), readNumber2(), readNumber2()];
+      if (cursor.version >= 2) {
+        const flagOffset = _FoliageData.advance(cursor, 4);
+        const flag = flagOffset >= 0 ? cursor.view.getUint32(flagOffset, true) : 0;
+        if (flag > 1) {
+          return null;
+        }
+        settings.isDensityScaled = flag === 1;
+      }
       return cursor.isBroken ? null : settings;
     }
     //==============================================================================
@@ -2716,17 +2735,18 @@
     writeBytes() {
       const encoder = new System6.TextEncoder();
       const typeTexts = this.#types.map((type) => [type.settings.name, ...type.settings.levels.map((level) => level.source)].map((text) => encoder.encode(text)));
+      const version = this.#types.some((type) => type.settings.isDensityScaled) ? 2 : 1;
       let byteLength = BYTES_HEADER_LENGTH2;
       this.#types.forEach((type, typeIndex) => {
         for (const text of typeTexts[typeIndex]) {
           byteLength += 4 + text.length;
         }
-        byteLength += 4 + type.settings.levels.length * 8 + (TYPE_NUMBER_NAMES.length + 6) * 8 + 4 + type.count * BYTES_INSTANCE_LENGTH;
+        byteLength += 4 + type.settings.levels.length * 8 + (TYPE_NUMBER_NAMES.length + 6) * 8 + (version >= 2 ? 4 : 0) + 4 + type.count * BYTES_INSTANCE_LENGTH;
       });
       const bytes = new System6.Uint8Array(byteLength);
       const view = new System6.DataView(bytes.buffer);
       bytes.set(BYTES_MAGIC2, 0);
-      view.setUint32(4, BYTES_VERSION2, true);
+      view.setUint32(4, version, true);
       view.setFloat64(8, this.#cellSize, true);
       view.setUint32(16, this.#types.length, true);
       let offset = BYTES_HEADER_LENGTH2;
@@ -2751,6 +2771,10 @@
         TYPE_NUMBER_NAMES.forEach((name) => writeNumber(settings[name]));
         settings.minimumTint.forEach(writeNumber);
         settings.maximumTint.forEach(writeNumber);
+        if (version >= 2) {
+          view.setUint32(offset, settings.isDensityScaled ? 1 : 0, true);
+          offset += 4;
+        }
         view.setUint32(offset, type.count, true);
         offset += 4;
         for (const cell of this.readTypeCells(typeIndex)) {
@@ -2870,7 +2894,8 @@
      *   { name = "", levels = [{ source = "", endDistance }] (1 ~ 8 단계, 끝 거리는 커지기만 한다, 기본은 100 미터 한 단계), fadeRatio = 0.1 (끝 거리 앞에서 흩어지며 바뀌는 몫), shadowDistance = 50 (그림자를 그리는 거리, 0 이면 없음),
      *   density = 0.1 (제곱미터마다 심는 수), minimumSpacing = 0 (같은 종류끼리의 최소 간격), minimumScale = 1, maximumScale = 1, heightVariation = 0 (높이만 더 바뀌는 몫, 0 ~ 0.9), minimumYaw = 0, maximumYaw = 한 바퀴 (라디안),
      *   surfaceAlign = 0 (면의 기울기에 눕는 몫, 0 ~ 1), minimumSlope = 0, maximumSlope = 파이 (심을 수 있는 기울기, 라디안), minimumHeight, maximumHeight (심을 수 있는 높이), layerIndex = -1 (심을 지형 레이어, -1 이면 가리지 않음), minimumLayerWeight = 0.5,
-     *   verticalOffset = 0 (땅에서 띄우는 미터), windInfluence = 0 (바람을 받는 몫, 0 이면 바람의 셈이 셰이더에서 빠진다), minimumTint = [1, 1, 1], maximumTint = [1, 1, 1] (심을 때 이 둘 사이에서 고르는 틴트) }
+     *   verticalOffset = 0 (땅에서 띄우는 미터), windInfluence = 0 (바람을 받는 몫, 0 이면 바람의 셈이 셰이더에서 빠진다), minimumTint = [1, 1, 1], maximumTint = [1, 1, 1] (심을 때 이 둘 사이에서 고르는 틴트),
+     *   isDensityScaled = false (엔진 전역 밀도 배율 Engine.setFoliageDensityScale 을 받을지, 풀과 꽃처럼 솎아도 되는 것만 켠다) }
      * @returns { number } 종류 번호. (값이 맞지 않거나 자리가 없으면 -1)
      * @example <caption>비탈에는 나지 않는 풀</caption>
      * import { FoliageData } from "./vanilla.js";
@@ -5993,6 +6018,8 @@
     fadeRatio: ["LOD \uD398\uC774\uB4DC \uD3ED", "LOD Fade Width"],
     shadowDistance: ["\uADF8\uB9BC\uC790 \uAC70\uB9AC", "Shadow Distance"],
     windInfluence: ["\uBC14\uB78C \uBC1B\uB294 \uC815\uB3C4", "Wind Influence"],
+    isDensityScaled: ["\uBC00\uB3C4 \uBC30\uC728 \uBC1B\uAE30", "Enable Density Scaling"],
+    isDensityScaledHint: ["\uAC8C\uC784\uC774 \uB0AE\uC740 \uD488\uC9C8\uC5D0\uC11C \uC18E\uC544 \uADF8\uB9B4 \uC218 \uC788\uC2B5\uB2C8\uB2E4. (Engine.setFoliageDensityScale)", "Lets the game draw fewer of these at low quality. (Engine.setFoliageDensityScale)"],
     foliageHeight: ["\uD480 \uB192\uC774", "Blade Height"],
     foliageBladeCount: ["\uD480\uC78E \uC218", "Blade Count"],
     foliageBladeWidth: ["\uD480\uC78E \uD3ED", "Blade Width"],
@@ -62146,18 +62173,18 @@ void main() {
     poppy: { type: "lit", baseColorTexture: "foliage-poppy.webp", roughnessFactor: 0.9, alphaCutoff: 0.4 }
   };
   var FLOWER_LEVEL = { type: "crossPlane", width: 0.5, height: 0.5, planeCount: 2, segmentCount: 2 };
-  var FLOWER_VALUES = { density: 0.7, minimumScale: 0.75, maximumScale: 1.2, heightVariation: 0.15, maximumSlope: 35 * DEGREE, surfaceAlign: 0.4, windInfluence: 0.8, shadowDistance: 0 };
+  var FLOWER_VALUES = { density: 0.7, minimumScale: 0.75, maximumScale: 1.2, heightVariation: 0.15, maximumSlope: 35 * DEGREE, surfaceAlign: 0.4, windInfluence: 0.8, shadowDistance: 0, isDensityScaled: true };
   var TREE_VALUES = { shadowDistance: 90, windInfluence: 0.12, verticalOffset: -0.08 };
   var TYPE_PRESET_TABLE = {
     grass: {
       levels: [{ mesh: { type: "grassTuft", height: 0.38, bladeCount: 16, bladeWidth: 0.024, radius: 0.24, bend: 0.45, segmentCount: 2, rootColor: "#3e5424", tipColor: "#7f9a4a" } }, { mesh: { type: "grassTuft", height: 0.38, bladeCount: 6, bladeWidth: 0.055, radius: 0.24, bend: 0.4, segmentCount: 1, rootColor: "#3e5424", tipColor: "#7f9a4a" } }, { mesh: { type: "grassTuft", height: 0.38, bladeCount: 3, bladeWidth: 0.11, radius: 0.22, bend: 0.4, segmentCount: 1, rootColor: "#3e5424", tipColor: "#7f9a4a" } }],
       distances: [16, 45, 130],
-      values: { density: 5, minimumScale: 0.75, maximumScale: 1.35, heightVariation: 0.2, maximumSlope: 38 * DEGREE, surfaceAlign: 0.5, windInfluence: 1, shadowDistance: 12, minimumTint: [0.8, 0.86, 0.75], maximumTint: [1, 1, 0.9] }
+      values: { density: 5, minimumScale: 0.75, maximumScale: 1.35, heightVariation: 0.2, maximumSlope: 38 * DEGREE, surfaceAlign: 0.5, windInfluence: 1, shadowDistance: 12, isDensityScaled: true, minimumTint: [0.8, 0.86, 0.75], maximumTint: [1, 1, 0.9] }
     },
     tallGrass: {
       levels: [{ mesh: { type: "grassTuft", height: 0.9, bladeCount: 14, bladeWidth: 0.026, radius: 0.2, bend: 0.35, segmentCount: 3, rootColor: "#4d5a28", tipColor: "#c0ae6c", seed: 4 } }, { mesh: { type: "grassTuft", height: 0.9, bladeCount: 6, bladeWidth: 0.05, radius: 0.2, bend: 0.3, segmentCount: 1, rootColor: "#4d5a28", tipColor: "#c0ae6c", seed: 4 } }, { mesh: { type: "grassTuft", height: 0.9, bladeCount: 3, bladeWidth: 0.1, radius: 0.18, bend: 0.3, segmentCount: 1, rootColor: "#4d5a28", tipColor: "#c0ae6c", seed: 4 } }],
       distances: [22, 60, 160],
-      values: { density: 1.6, minimumScale: 0.7, maximumScale: 1.3, heightVariation: 0.2, maximumSlope: 38 * DEGREE, surfaceAlign: 0.3, windInfluence: 1.1, shadowDistance: 20, minimumTint: [0.85, 0.85, 0.8] }
+      values: { density: 1.6, minimumScale: 0.7, maximumScale: 1.3, heightVariation: 0.2, maximumSlope: 38 * DEGREE, surfaceAlign: 0.3, windInfluence: 1.1, shadowDistance: 20, isDensityScaled: true, minimumTint: [0.85, 0.85, 0.8] }
     },
     daisy: { levels: [{ mesh: FLOWER_LEVEL, material: "daisy" }], distances: [90], values: FLOWER_VALUES },
     poppy: { levels: [{ mesh: FLOWER_LEVEL, material: "poppy" }], distances: [90], values: { ...FLOWER_VALUES, density: 0.5 } },
@@ -66256,6 +66283,11 @@ void main() {
       this.#addTypeNumber(parent, "fadeRatio", "fadeRatio", row, { minimum: 0, maximum: 1 });
       this.#addTypeNumber(parent, "shadowDistance", "shadowDistance", row, { minimum: 0, step: 1, digitCount: 0, unit: "m" });
       this.#addTypeNumber(parent, "windInfluence", "windInfluence", row, { minimum: 0, maximum: 2 });
+      const scalingField = new ToggleField({ label: readViewerText("isDensityScaled"), change: /* @__PURE__ */ __name((isOn) => {
+        row.preview("isDensityScaled", { isDensityScaled: isOn });
+        row.commit();
+      }, "change") });
+      this.#addRow(parent, "isDensityScaled", [scalingField.getElement()], { refresh: /* @__PURE__ */ __name(() => scalingField.setValue(row.readType().isDensityScaled), "refresh") }).title = readViewerText("isDensityScaledHint");
       this.#buildFoliageMeshRows(parent, row, levels);
       const writeMaterial = /* @__PURE__ */ __name((data, value) => levels.reduce((result, level, levelIndex) => writeValue(result, [...this.#composeFoliageLevelPath(row, levelIndex), "material"], value), data), "writeMaterial");
       if (levels.length > 0) {
@@ -72998,7 +73030,7 @@ ${isWindy ? windText : ""}	if (outgoing <= 0.0 || incoming >= 1.0) {
     #renderer;
     /** @private @type { Array<object | null> } */
     #typeList;
-    // 종류마다 { levels: [{ parts, view, shadow }], reach, height }. (단계를 주지 않은 종류는 null)
+    // 종류마다 { levels: [{ parts, view, shadow }], reach, height, thinning }. (단계를 주지 않은 종류는 null)
     /** @private @type { Vector3 } */
     #position;
     /** @private @type { Array<number> } */
@@ -73086,7 +73118,7 @@ ${isWindy ? windText : ""}	if (outgoing <= 0.0 || incoming >= 1.0) {
         });
         return { parts: partList, view: this.createSlot(), shadow: this.createSlot() };
       });
-      this.#typeList[typeIndex] = { levels: levelList, reach, height: System100.Math.max(height, 1e-4) };
+      this.#typeList[typeIndex] = { levels: levelList, reach, height: System100.Math.max(height, 1e-4), thinning: null };
     }
     //==============================================================================
     // 단계 하나의 인스턴스 자리 짓기. (버퍼는 처음 보일 때 짓는다)
@@ -73198,7 +73230,7 @@ ${isWindy ? windText : ""}	if (outgoing <= 0.0 || incoming >= 1.0) {
         const type = this.#typeList[typeIndex];
         if (type !== null) {
           const settings = foliageData.getType(typeIndex);
-          this.updateType(type, settings, settings !== null ? foliageData.readTypeCells(typeIndex) : [], eye, planes, distanceScale, windPhases);
+          this.updateType(type, settings, settings !== null ? this.readDrawnCells(type, foliageData, typeIndex, _Foliage3D.readDensityScale(settings)) : [], eye, planes, distanceScale, windPhases);
         }
       }
     }
@@ -73210,17 +73242,93 @@ ${isWindy ? windText : ""}	if (outgoing <= 0.0 || incoming >= 1.0) {
      */
     forgetCells() {
       for (const type of this.#typeList) {
-        if (type === null) {
-          continue;
-        }
-        for (const level of type.levels) {
-          for (const slot of [level.view, level.shadow]) {
-            slot.keys.length = 0;
-            slot.generations.length = 0;
-            slot.count = 0;
-          }
+        if (type !== null) {
+          type.thinning = null;
+          this.forgetTypeCells(type);
         }
       }
+    }
+    //==============================================================================
+    // 종류 하나의 담아 둔 칸 잊기.
+    //==============================================================================
+    /**
+     * @param { object } type #typeList 의 칸.
+     * @private
+     */
+    forgetTypeCells(type) {
+      for (const level of type.levels) {
+        for (const slot of [level.view, level.shadow]) {
+          slot.keys.length = 0;
+          slot.generations.length = 0;
+          slot.count = 0;
+        }
+      }
+    }
+    //==============================================================================
+    // 종류가 받는 밀도 배율. (정적, 받지 않는 종류와 엔진이 없는 곳은 1)
+    //==============================================================================
+    /**
+     * @param { object } settings FoliageData.getType 의 값.
+     * @returns { number } 0 ~ 1.
+     * @private
+     */
+    static readDensityScale(settings) {
+      const engine = System100.vanillaEngine;
+      return settings.isDensityScaled && engine !== void 0 && engine !== null ? engine.getFoliageDensityScale() : 1;
+    }
+    //==============================================================================
+    // 종류의 그릴 칸. (밀도 배율이 1 이면 자료의 칸 그대로, 아니면 솎은 칸, 자료나 배율이 바뀐 때만 다시 솎는다)
+    //==============================================================================
+    /**
+     * @param { object } type #typeList 의 칸.
+     * @param { FoliageData } foliageData 뿌리기 자료.
+     * @param { number } typeIndex 종류 번호.
+     * @param { number } densityScale 그리는 몫.
+     * @returns { Array<object> } 칸. (readTypeCells 와 같은 꼴과 차례, 솎아서 빈 칸은 없다)
+     * @private
+     */
+    readDrawnCells(type, foliageData, typeIndex, densityScale) {
+      if ((type.thinning !== null ? type.thinning.densityScale : 1) !== densityScale) {
+        type.thinning = densityScale < 1 ? { densityScale, generation: -1, cellTable: new System100.Map(), cells: [] } : null;
+        this.forgetTypeCells(type);
+      }
+      const sourceCells = foliageData.readTypeCells(typeIndex);
+      const thinning = type.thinning;
+      if (thinning === null) {
+        return sourceCells;
+      }
+      if (thinning.generation !== foliageData.getGeneration()) {
+        thinning.generation = foliageData.getGeneration();
+        const cellTable = new System100.Map();
+        for (const cell of sourceCells) {
+          const thinnedCell = thinning.cellTable.get(cell);
+          cellTable.set(cell, thinnedCell !== void 0 && thinnedCell.generation === cell.generation ? thinnedCell : _Foliage3D.createThinnedCell(cell, densityScale));
+        }
+        thinning.cellTable = cellTable;
+        thinning.cells = [...cellTable.values()].filter((cell) => cell.ids.length > 0);
+      }
+      return thinning.cells;
+    }
+    //==============================================================================
+    // 칸 하나 솎기. (정적, 경계는 자료의 칸 것 그대로)
+    //==============================================================================
+    /**
+     * @param { object } cell 자료의 칸.
+     * @param { number } densityScale 그리는 몫.
+     * @returns { object } 솎은 칸.
+     * @private
+     */
+    static createThinnedCell(cell, densityScale) {
+      const values = new System100.Float32Array(cell.values.length);
+      const ids = [];
+      for (let index = 0; index < cell.ids.length; ++index) {
+        const offset = index * FOLIAGE_VALUE_COUNT;
+        if (readDensityThreshold(cell.values, offset) < densityScale) {
+          values.set(cell.values.subarray(offset, offset + FOLIAGE_VALUE_COUNT), ids.length * FOLIAGE_VALUE_COUNT);
+          ids.push(cell.ids[index]);
+        }
+      }
+      return { ...cell, ids, values: values.slice(0, ids.length * FOLIAGE_VALUE_COUNT) };
     }
     //==============================================================================
     // 종류 하나의 칸 고르기.
@@ -73567,15 +73675,20 @@ ${isWindy ? windText : ""}	if (outgoing <= 0.0 || incoming >= 1.0) {
       }, "readSphereDistance");
       for (let typeIndex = 0; typeIndex < this.#typeList.length; ++typeIndex) {
         const type = this.#typeList[typeIndex];
-        if (type === null || type.levels.length === 0 || foliageData.getType(typeIndex) === null) {
+        const settings = type !== null && type.levels.length > 0 ? foliageData.getType(typeIndex) : null;
+        if (settings === null) {
           continue;
         }
+        const densityScale = _Foliage3D.readDensityScale(settings);
         for (const cell of foliageData.readTypeCells(typeIndex)) {
           const cellBounds = _Foliage3D.readCellBounds([cell]);
           if (readSphereDistance(cellBounds.center, cellBounds.radius + cellBounds.scale * type.reach) > maximumDistance) {
             continue;
           }
           for (let index = 0; index < cell.ids.length; ++index) {
+            if (densityScale < 1 && readDensityThreshold(cell.values, index * FOLIAGE_VALUE_COUNT) >= densityScale) {
+              continue;
+            }
             const modelMatrix = _Foliage3D.createInstanceMatrix(cell.values, index * FOLIAGE_VALUE_COUNT);
             const scale = System100.Math.max(cell.values[index * FOLIAGE_VALUE_COUNT + 3], cell.values[index * FOLIAGE_VALUE_COUNT + 7]);
             const elements = modelMatrix.getElements();
