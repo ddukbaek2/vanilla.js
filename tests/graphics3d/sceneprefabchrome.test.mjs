@@ -93,7 +93,7 @@ try {
 	await page.click(".startPanel .templateCard");
 	await waitForData(page, (data) => data.name === undefined && data.objects.length === 0);
 	const startData = await readData(page);
-	const materials = [{ name: "bark", type: "lit", color: [0.35, 0.2, 0.1, 1] }, { name: "leaf", type: "toon", baseColor: [0.2, 0.6, 0.2, 1] }];
+	const materials = [{ name: "bark", type: "lit", baseColorFactor: [0.35, 0.2, 0.1] }, { name: "leaf", type: "toon", tintColor: [0.2, 0.6, 0.2, 1], tintAmount: 1 }];
 	await replaceData(page, { ...startData, materials: materials, objects: [{ name: "floor", mesh: { type: "plane", width: 20, depth: 20 }, material: "bark" }, ...TREE_OBJECT_LIST] }, ["object:tree"]);
 	await execute(page, "frameAll");
 	const plainImage = await readCanvas(page);

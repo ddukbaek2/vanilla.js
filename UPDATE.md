@@ -11,6 +11,11 @@
 - FBX 애니메이션에서 X, Y, Z 가운데 커브가 없는 축이 0 으로 떨어지던 것을 고쳤다. 파일이 적은 값이나 노드의 처음 값에 머문다.
 - glTF 의 KHR_texture_transform 에 회전이 있으면 텍스처가 반대로 돌던 것을 고쳤다. 크로노스의 시험 모형(TextureTransformTest)과 같은 방향이다. 회전이 없는 모형의 화면은 전과 같다.
 - 씬 뷰어를 씬 에디터(Scene Editor)로 바꿨다. 기본 도형, 라이트, 카메라, 모델(GLB, VRM, FBX 와 그 텍스처)을 끌어다 놓아 3D 씬을 배치한다. 이동/회전/스케일 기즈모, 그리드와 버텍스 스냅, 하이어라키(그룹, 부모 바꾸기, 숨기기, 잠그기), 인스펙터, 머티리얼, 실행 취소, 씬 템플릿 여섯을 갖추고, 저장한 씬을 다시 열면 같은 화면이 나온다. 도구의 주소와 폴더 이름(tools/sceneviewer), 주소 꼬리(scene, model, clip, time, lang, capture), capture 로 찍은 그림은 전과 같다.
+- 3D 씬의 물체에 프리팹을 더했다. 물체의 prefab 칸에 다른 씬 파일을 적으면 그 안의 물체가 통째로 놓인다. 놓은 자리마다 자리, 회전, 크기, 보임, 태그, 사용자 데이터를 바꿀 수 있고, 프리팹 안에 프리팹을 둘 수 있다. 원본을 고치면 모두 따라 바뀐다(Scene3D.reloadPrefab). 안의 물체는 SceneObject3D.getPrefabObjectList 와 getPrefabRoot 로 오간다.
+- 3D 씬의 물체를 한 번에 여럿 다룬다. Scene3D.addObjectList, setObjectSettingsList, removeObjectList 는 검사를 한 번만 하고, 하나라도 틀리면 아무것도 바꾸지 않는다. renameObject 와 renameMaterial 은 그 이름을 가리키던 칸까지 바꾸고, reorderObjectList 는 그리는 차례를 바꾼다.
+- 3D 씬의 물체에 게임이 읽는 tag(글)와 userData(JSON 객체)를 적는다. Scene3D.findObjectsByTag 와 findObjectsByUserData 로 찾고, SceneObject3D.getTag 와 getUserData 로 읽는다.
+- 씬 에디터에서 고른 것을 프리팹 파일로 만들고, 애셋 패널에서 끌어 놓고, 풀고, 고친 것으로 갈아 끼운다. 인스펙터에서 태그와 사용자 데이터를 적는다. 모두 실행 취소가 된다.
+- 물체가 많은 3D 씬이 빨라졌다. 같은 도형과 같은 모델 파일은 메시를 하나만 짓고, 메시와 재질이 같으면 한 번에 묶어 그리고, 물체를 옮길 때 씬 전체를 다시 살피지 않는다. 기본 도형 1000 개를 모두 옮기는 프레임이 72 ms 에서 7 ms 로, 가만히 있을 때가 8.6 ms 에서 4.1 ms 로 줄고, 드로우콜이 1941 번에서 42 번이 된다. 씬 에디터에서 1000 개를 끌 때는 92 ms 에서 11 ms 다. (맥 M2 Pro, 크롬) 화면은 전과 바이트까지 같다.
 
 ## 고친 것
 
