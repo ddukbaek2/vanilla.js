@@ -715,6 +715,21 @@ test("distance", () => {
 	check(worst < 0.000001, "틈과 거리의 차이 " + worst);
 });
 
+// 겉면에서 안으로 쏜 광선은 어느 모양이든 몫 0 으로 맞고, 밖으로 쏜 것은 맞지 않는다.
+test("raysurface", () => {
+	const pyramid = E.ConvexHull3D.makeHull([vector(-1, 1, -1), vector(1, 1, -1), vector(1, 1, 1), vector(-1, 1, 1), vector(0, -1, 0)]);
+	const geometryList = [E.Box3D.makeBox(1, 1, 1), pyramid, E.Sphere3D.create(vector(0, 0, 0), 1), E.Capsule3D.create(vector(-1, 0, 0), vector(1, 0, 0), 1)];
+	const world = createWorld();
+	const filter = new E.QueryFilter3D();
+	geometryList.forEach((geometry, index) => {
+		const shapeId = createBody(world, E.BodyType3D.static, vector(index * 10, 0, 0), geometry).shapeId;
+		const hit = world.castRayClosest(vector(index * 10, 1, 0), vector(0, -5, 0), filter);
+		check(hit !== null && hit.shapeId === shapeId && hit.fraction === 0, "안으로 " + index);
+		checkNear(toArray(hit.normal), [0, 1, 0], 1e-12, "법선 " + index);
+		check(world.castRayClosest(vector(index * 10, 1, 0), vector(0, 5, 0), filter) === null, "밖으로 " + index);
+	});
+});
+
 // 축 잠금, 중력 배율, 감쇠, 힘과 돌림힘, 운동학 몸, 거르기.
 test("control", () => {
 	const world = createWorld({ enableSleep: false });

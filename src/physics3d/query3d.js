@@ -72,7 +72,7 @@ function writeHit(work, fraction, pointX, pointY, pointZ, normalX, normalY, norm
 }
 
 //==============================================================================
-// 광선과 모양. (모양 속에서 시작하면 맞지 않는다)
+// 광선과 모양. (모양 속에서 시작하면 맞지 않는다, 겉면에서 안으로 쏘면 몫 0 으로 맞는다)
 //==============================================================================
 /**
  * @param { ShapeData3D } data
@@ -114,7 +114,7 @@ export function rayCastShape(data, originX, originY, originZ, translationX, tran
 				return false;
 			}
 		}
-		else if (denominator < 0 && numerator < lower * denominator) {
+		else if (denominator < 0 && (numerator < lower * denominator || (numerator === 0 && hitFace < 0))) {
 			lower = numerator / denominator;
 			hitFace = face;
 		}
@@ -128,6 +128,7 @@ export function rayCastShape(data, originX, originY, originZ, translationX, tran
 	if (hitFace < 0) {
 		return false;
 	}
+	lower = System.Math.max(0, lower);
 	writeHit(work, lower, originX + lower * translationX, originY + lower * translationY, originZ + lower * translationZ, shape.normals[hitFace * 3], shape.normals[hitFace * 3 + 1], shape.normals[hitFace * 3 + 2]);
 	return true;
 }
