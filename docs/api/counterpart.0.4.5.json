@@ -22581,6 +22581,18 @@
 			"vanilla-engine": {
 				"module": "graphics3d/lightenvironment",
 				"class": "LightEnvironment",
+				"name": "copy_from"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/lightenvironment",
+				"class": "LightEnvironment",
+				"name": "copyFrom"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/lightenvironment",
+				"class": "LightEnvironment",
 				"name": "new"
 			},
 			"vanilla.js": {
@@ -23351,6 +23363,16 @@
 			"vanilla.js": {
 				"module": "graphics3d/lightenvironment",
 				"name": "LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/lightenvironment",
+				"name": "LIGHT_ENVIRONMENT_MAXIMUM_SCENE_POINT_LIGHTS"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/lightenvironment",
+				"name": "LIGHT_ENVIRONMENT_MAXIMUM_SCENE_POINT_LIGHTS"
 			}
 		},
 		{
@@ -27559,6 +27581,30 @@
 			"vanilla-engine": {
 				"module": "graphics3d/scene3d",
 				"class": "SceneObject3D",
+				"name": "get_tag"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/scene3d",
+				"class": "SceneObject3D",
+				"name": "getTag"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/scene3d",
+				"class": "SceneObject3D",
+				"name": "get_user_data"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/scene3d",
+				"class": "SceneObject3D",
+				"name": "getUserData"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/scene3d",
+				"class": "SceneObject3D",
 				"name": "is_slot"
 			},
 			"vanilla.js": {
@@ -27619,6 +27665,18 @@
 			"vanilla-engine": {
 				"module": "graphics3d/scene3d",
 				"class": "SceneObject3D",
+				"name": "get_model_warning_list"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/scene3d",
+				"class": "SceneObject3D",
+				"name": "getModelWarningList"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/scene3d",
+				"class": "SceneObject3D",
 				"name": "get_animation_name_list"
 			},
 			"vanilla.js": {
@@ -27661,6 +27719,150 @@
 				"module": "graphics3d/scene3d",
 				"class": "SceneObject3D",
 				"name": "getModelBounds"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/scene3d",
+				"class": "SceneObject3D",
+				"name": "get_prefab_object_list"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/scene3d",
+				"class": "SceneObject3D",
+				"name": "getPrefabObjectList"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/scene3d",
+				"class": "SceneObject3D",
+				"name": "get_terrain"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/scene3d",
+				"class": "SceneObject3D",
+				"name": "getTerrain"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/scene3d",
+				"class": "SceneObject3D",
+				"name": "get_terrain_data"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/scene3d",
+				"class": "SceneObject3D",
+				"name": "getTerrainData"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/scene3d",
+				"class": "SceneObject3D",
+				"name": "read_terrain_height"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/scene3d",
+				"class": "SceneObject3D",
+				"name": "readTerrainHeight"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/scene3d",
+				"class": "SceneObject3D",
+				"name": "update_terrain_heights"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/scene3d",
+				"class": "SceneObject3D",
+				"name": "updateTerrainHeights"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/scene3d",
+				"class": "SceneObject3D",
+				"name": "update_terrain_weights"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/scene3d",
+				"class": "SceneObject3D",
+				"name": "updateTerrainWeights"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/scene3d",
+				"class": "SceneObject3D",
+				"name": "get_foliage"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/scene3d",
+				"class": "SceneObject3D",
+				"name": "getFoliage"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/scene3d",
+				"class": "SceneObject3D",
+				"name": "get_foliage_data"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/scene3d",
+				"class": "SceneObject3D",
+				"name": "getFoliageData"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/scene3d",
+				"class": "SceneObject3D",
+				"name": "update_foliage"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/scene3d",
+				"class": "SceneObject3D",
+				"name": "updateFoliage"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/scene3d",
+				"class": "SceneObject3D",
+				"name": "create_foliage_surface"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/scene3d",
+				"class": "SceneObject3D",
+				"name": "createFoliageSurface"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/scene3d",
+				"class": "SceneObject3D",
+				"name": "snap_foliage"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/scene3d",
+				"class": "SceneObject3D",
+				"name": "snapFoliage"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/scene3d",
+				"class": "SceneObject3D",
+				"name": "get_prefab_root"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/scene3d",
+				"class": "SceneObject3D",
+				"name": "getPrefabRoot"
 			}
 		},
 		{
@@ -27989,6 +28191,18 @@
 			"vanilla-engine": {
 				"module": "graphics3d/scene3d",
 				"class": "Scene3D",
+				"name": "rename_material"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/scene3d",
+				"class": "Scene3D",
+				"name": "renameMaterial"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/scene3d",
+				"class": "Scene3D",
 				"name": "remove_material"
 			},
 			"vanilla.js": {
@@ -28025,6 +28239,30 @@
 			"vanilla-engine": {
 				"module": "graphics3d/scene3d",
 				"class": "Scene3D",
+				"name": "find_objects_by_tag"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/scene3d",
+				"class": "Scene3D",
+				"name": "findObjectsByTag"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/scene3d",
+				"class": "Scene3D",
+				"name": "find_objects_by_user_data"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/scene3d",
+				"class": "Scene3D",
+				"name": "findObjectsByUserData"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/scene3d",
+				"class": "Scene3D",
 				"name": "find_slot"
 			},
 			"vanilla.js": {
@@ -28049,12 +28287,84 @@
 			"vanilla-engine": {
 				"module": "graphics3d/scene3d",
 				"class": "Scene3D",
+				"name": "add_object_list"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/scene3d",
+				"class": "Scene3D",
+				"name": "addObjectList"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/scene3d",
+				"class": "Scene3D",
+				"name": "set_object_settings_list"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/scene3d",
+				"class": "Scene3D",
+				"name": "setObjectSettingsList"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/scene3d",
+				"class": "Scene3D",
+				"name": "rename_object"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/scene3d",
+				"class": "Scene3D",
+				"name": "renameObject"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/scene3d",
+				"class": "Scene3D",
+				"name": "reorder_object_list"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/scene3d",
+				"class": "Scene3D",
+				"name": "reorderObjectList"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/scene3d",
+				"class": "Scene3D",
 				"name": "remove_object"
 			},
 			"vanilla.js": {
 				"module": "graphics3d/scene3d",
 				"class": "Scene3D",
 				"name": "removeObject"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/scene3d",
+				"class": "Scene3D",
+				"name": "remove_object_list"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/scene3d",
+				"class": "Scene3D",
+				"name": "removeObjectList"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/scene3d",
+				"class": "Scene3D",
+				"name": "reload_prefab"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/scene3d",
+				"class": "Scene3D",
+				"name": "reloadPrefab"
 			}
 		},
 		{
@@ -33215,6 +33525,110 @@
 		},
 		{
 			"vanilla-engine": {
+				"module": "graphics3d/toon/mtoonmaterial",
+				"class": "MtoonOutlineWidthMode"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/toon/mtoonmaterial",
+				"class": "MtoonOutlineWidthMode"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/toon/mtoonmaterialset",
+				"class": "MtoonMaterialSet"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/toon/mtoonmaterialset",
+				"class": "MtoonMaterialSet"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/toon/mtoonmaterialset",
+				"class": "MtoonMaterialSet",
+				"name": "load"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/toon/mtoonmaterialset",
+				"class": "MtoonMaterialSet",
+				"name": "load"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/toon/mtoonmaterialset",
+				"class": "MtoonMaterialSet",
+				"name": "load_for_skinned_model"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/toon/mtoonmaterialset",
+				"class": "MtoonMaterialSet",
+				"name": "loadForSkinnedModel"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/toon/mtoonmaterialset",
+				"class": "MtoonMaterialSet",
+				"name": "get_draw_options_list"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/toon/mtoonmaterialset",
+				"class": "MtoonMaterialSet",
+				"name": "getDrawOptionsList"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/toon/mtoonmaterialset",
+				"class": "MtoonMaterialSet",
+				"name": "get_drawable_options_list"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/toon/mtoonmaterialset",
+				"class": "MtoonMaterialSet",
+				"name": "getDrawableOptionsList"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/toon/mtoonmaterialset",
+				"class": "MtoonMaterialSet",
+				"name": "update"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/toon/mtoonmaterialset",
+				"class": "MtoonMaterialSet",
+				"name": "update"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/toon/mtoonmaterialset",
+				"class": "MtoonMaterialSet",
+				"name": "update_screen_outline"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/toon/mtoonmaterialset",
+				"class": "MtoonMaterialSet",
+				"name": "updateScreenOutline"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/toon/mtoonmaterialset",
+				"class": "MtoonMaterialSet",
+				"name": "destroy"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/toon/mtoonmaterialset",
+				"class": "MtoonMaterialSet",
+				"name": "destroy"
+			}
+		},
+		{
+			"vanilla-engine": {
 				"module": "graphics3d/toon/toonrenderer",
 				"class": "ToonProgramPrewarm"
 			},
@@ -33771,6 +34185,18 @@
 				"module": "graphics3d/toon/toonrenderer",
 				"class": "ToonRenderer",
 				"name": "setRimLight"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/toon/toonrenderer",
+				"class": "ToonRenderer",
+				"name": "set_rim_lift"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/toon/toonrenderer",
+				"class": "ToonRenderer",
+				"name": "setRimLift"
 			}
 		},
 		{
@@ -35559,6 +35985,30 @@
 			"vanilla-engine": {
 				"module": "graphics3d/toon/toonlightset",
 				"class": "ToonLightSet",
+				"name": "set_rim_lift"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/toon/toonlightset",
+				"class": "ToonLightSet",
+				"name": "setRimLift"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/toon/toonlightset",
+				"class": "ToonLightSet",
+				"name": "get_rim_lift"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/toon/toonlightset",
+				"class": "ToonLightSet",
+				"name": "getRimLift"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/toon/toonlightset",
+				"class": "ToonLightSet",
 				"name": "set_shade_rim_light"
 			},
 			"vanilla.js": {
@@ -36053,6 +36503,30 @@
 				"module": "graphics3d/toon/toonlightresponse",
 				"class": "ToonLightResponse",
 				"name": "getRimLight"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/toon/toonlightresponse",
+				"class": "ToonLightResponse",
+				"name": "set_rim_lift"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/toon/toonlightresponse",
+				"class": "ToonLightResponse",
+				"name": "setRimLift"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/toon/toonlightresponse",
+				"class": "ToonLightResponse",
+				"name": "get_rim_lift"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/toon/toonlightresponse",
+				"class": "ToonLightResponse",
+				"name": "getRimLift"
 			}
 		},
 		{
@@ -37995,6 +38469,1648 @@
 			"vanilla.js": {
 				"module": "graphics3d/lodgroup",
 				"class": "LodFadeMode"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliage3d",
+				"class": "Foliage3D"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliage3d",
+				"class": "Foliage3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliage3d",
+				"class": "Foliage3D",
+				"name": "new"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliage3d",
+				"class": "Foliage3D",
+				"name": "constructor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliage3d",
+				"class": "Foliage3D",
+				"name": "set_type_levels"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliage3d",
+				"class": "Foliage3D",
+				"name": "setTypeLevels"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliage3d",
+				"class": "Foliage3D",
+				"name": "set_position"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliage3d",
+				"class": "Foliage3D",
+				"name": "setPosition"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliage3d",
+				"class": "Foliage3D",
+				"name": "get_position"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliage3d",
+				"class": "Foliage3D",
+				"name": "getPosition"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliage3d",
+				"class": "Foliage3D",
+				"name": "set_wind"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliage3d",
+				"class": "Foliage3D",
+				"name": "setWind"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliage3d",
+				"class": "Foliage3D",
+				"name": "set_time"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliage3d",
+				"class": "Foliage3D",
+				"name": "setTime"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliage3d",
+				"class": "Foliage3D",
+				"name": "update"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliage3d",
+				"class": "Foliage3D",
+				"name": "update"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliage3d",
+				"class": "Foliage3D",
+				"name": "add_to_draw_queue"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliage3d",
+				"class": "Foliage3D",
+				"name": "addToDrawQueue"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliage3d",
+				"class": "Foliage3D",
+				"name": "get_statistics"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliage3d",
+				"class": "Foliage3D",
+				"name": "getStatistics"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliage3d",
+				"class": "Foliage3D",
+				"name": "raycast"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliage3d",
+				"class": "Foliage3D",
+				"name": "raycast"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliage3d",
+				"class": "Foliage3D",
+				"name": "create_model_parts"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliage3d",
+				"class": "Foliage3D",
+				"name": "createModelParts"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliage3d",
+				"class": "Foliage3D",
+				"name": "destroy"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliage3d",
+				"class": "Foliage3D",
+				"name": "destroy"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "create"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "create"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "create_from_bytes"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "createFromBytes"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "write_bytes"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "writeBytes"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "unite_changes"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "uniteChanges"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "read_terrain_area"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "readTerrainArea"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "get_cell_size"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "getCellSize"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "get_generation"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "getGeneration"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "add_type"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "addType"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "insert_type"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "insertType"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "set_type"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "setType"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "get_type"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "getType"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "remove_type"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "removeType"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "get_type_count"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "getTypeCount"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "get_instance_count"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "getInstanceCount"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "scatter"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "scatter"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "place_instance"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "placeInstance"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "add_instance"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "addInstance"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "update_instance"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "updateInstance"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "remove_instances"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "removeInstances"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "erase"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "erase"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "snap_to_surface"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "snapToSurface"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "get_instance"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "getInstance"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "find_instances"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "findInstances"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "find_nearest_instance"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "findNearestInstance"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "apply_change"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "applyChange"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "revert_change"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "revertChange"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliagedata",
+				"name": "FOLIAGE_MAXIMUM_TYPES"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliagedata",
+				"name": "FOLIAGE_MAXIMUM_TYPES"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliagedata",
+				"name": "FOLIAGE_MAXIMUM_LEVELS"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliagedata",
+				"name": "FOLIAGE_MAXIMUM_LEVELS"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliagegeometry",
+				"name": "create_grass_tuft_arrays"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliagegeometry",
+				"name": "createGrassTuftArrays"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliagegeometry",
+				"name": "create_cross_plane_arrays"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliagegeometry",
+				"name": "createCrossPlaneArrays"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "new"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "constructor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "update_heights"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "updateHeights"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "update_weights"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "updateWeights"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "set_material"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "setMaterial"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "get_material"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "getMaterial"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "set_position"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "setPosition"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "get_position"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "getPosition"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "set_pixel_error"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "setPixelError"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "get_pixel_error"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "getPixelError"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "set_level_colored"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "setLevelColored"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "get_patch_count"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "getPatchCount"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "get_patch_size"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "getPatchSize"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "get_patch_level"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "getPatchLevel"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "get_triangle_count"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "getTriangleCount"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "get_weight_texture"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "getWeightTexture"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "get_normal_texture"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "getNormalTexture"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "get_layer_count"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "getLayerCount"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "select_levels"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "selectLevels"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "add_to_draw_queue"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "addToDrawQueue"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "get_bounds"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "getBounds"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "read_world_height"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "readWorldHeight"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "raycast"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "raycast"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "destroy"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "destroy"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "create"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "create"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "create_from_height_samples"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "createFromHeightSamples"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "create_from_bytes"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "createFromBytes"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "unite_regions"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "uniteRegions"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "get_resolution"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "getResolution"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "get_width"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "getWidth"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "get_depth"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "getDepth"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "get_cell_width"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "getCellWidth"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "get_cell_depth"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "getCellDepth"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "get_layer_count"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "getLayerCount"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "get_weight_resolution"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "getWeightResolution"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "get_weight_slice_count"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "getWeightSliceCount"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "get_heights"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "getHeights"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "get_heights_mut"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "getHeights"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "get_weights"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "getWeights"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "get_weights_mut"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "getWeights"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "get_height"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "getHeight"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "set_height"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "setHeight"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "read_heights"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "readHeights"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "write_heights"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "writeHeights"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "read_weights"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "readWeights"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "write_weights"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "writeWeights"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "set_layer_count"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "setLayerCount"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "remove_layer"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "removeLayer"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "contains"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "contains"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "read_height"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "readHeight"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "read_normal"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "readNormal"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "read_slope"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "readSlope"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "get_layer_weight"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "getLayerWeight"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "read_layer_weight"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "readLayerWeight"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "read_dominant_layer"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "readDominantLayer"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "raycast"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "raycast"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "read_brush_region"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "readBrushRegion"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "read_brush_weight_region"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "readBrushWeightRegion"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "raise_heights"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "raiseHeights"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "smooth_heights"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "smoothHeights"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "flatten_heights"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "flattenHeights"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "level_heights"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "levelHeights"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "add_height_noise"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "addHeightNoise"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "paint_layer"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "paintLayer"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "write_bytes"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "writeBytes"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"name": "TERRAIN_MAXIMUM_LAYERS"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"name": "TERRAIN_MAXIMUM_LAYERS"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"name": "TERRAIN_MAXIMUM_RESOLUTION"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"name": "TERRAIN_MAXIMUM_RESOLUTION"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrainlayerset",
+				"class": "TerrainLayerSet"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrainlayerset",
+				"class": "TerrainLayerSet"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrainlayerset",
+				"class": "TerrainLayerSet",
+				"name": "new"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrainlayerset",
+				"class": "TerrainLayerSet",
+				"name": "constructor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrainlayerset",
+				"class": "TerrainLayerSet",
+				"name": "set_layer"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrainlayerset",
+				"class": "TerrainLayerSet",
+				"name": "setLayer"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrainlayerset",
+				"class": "TerrainLayerSet",
+				"name": "get_layer"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrainlayerset",
+				"class": "TerrainLayerSet",
+				"name": "getLayer"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrainlayerset",
+				"class": "TerrainLayerSet",
+				"name": "set_layer_color_images"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrainlayerset",
+				"class": "TerrainLayerSet",
+				"name": "setLayerColorImages"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrainlayerset",
+				"class": "TerrainLayerSet",
+				"name": "set_layer_detail_images"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrainlayerset",
+				"class": "TerrainLayerSet",
+				"name": "setLayerDetailImages"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrainlayerset",
+				"class": "TerrainLayerSet",
+				"name": "get_layer_count"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrainlayerset",
+				"class": "TerrainLayerSet",
+				"name": "getLayerCount"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrainlayerset",
+				"class": "TerrainLayerSet",
+				"name": "get_texture_size"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrainlayerset",
+				"class": "TerrainLayerSet",
+				"name": "getTextureSize"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrainlayerset",
+				"class": "TerrainLayerSet",
+				"name": "get_version"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrainlayerset",
+				"class": "TerrainLayerSet",
+				"name": "getVersion"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrainlayerset",
+				"class": "TerrainLayerSet",
+				"name": "get_color_texture"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrainlayerset",
+				"class": "TerrainLayerSet",
+				"name": "getColorTexture"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrainlayerset",
+				"class": "TerrainLayerSet",
+				"name": "get_detail_texture"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrainlayerset",
+				"class": "TerrainLayerSet",
+				"name": "getDetailTexture"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrainlayerset",
+				"class": "TerrainLayerSet",
+				"name": "destroy"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrainlayerset",
+				"class": "TerrainLayerSet",
+				"name": "destroy"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrainmaterial",
+				"class": "TerrainMaterial"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrainmaterial",
+				"class": "TerrainMaterial"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrainmaterial",
+				"class": "TerrainMaterial",
+				"name": "new"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrainmaterial",
+				"class": "TerrainMaterial",
+				"name": "constructor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrainmaterial",
+				"class": "TerrainMaterial",
+				"name": "create_instance"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrainmaterial",
+				"class": "TerrainMaterial",
+				"name": "createInstance"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrainmaterial",
+				"class": "TerrainMaterial",
+				"name": "get_layer_set"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrainmaterial",
+				"class": "TerrainMaterial",
+				"name": "getLayerSet"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrainmaterial",
+				"class": "TerrainMaterial",
+				"name": "set_height_transition"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrainmaterial",
+				"class": "TerrainMaterial",
+				"name": "setHeightTransition"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrainmaterial",
+				"class": "TerrainMaterial",
+				"name": "get_height_transition"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrainmaterial",
+				"class": "TerrainMaterial",
+				"name": "getHeightTransition"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrainmaterial",
+				"class": "TerrainMaterial",
+				"name": "set_triplanar_sharpness"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrainmaterial",
+				"class": "TerrainMaterial",
+				"name": "setTriplanarSharpness"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrainmaterial",
+				"class": "TerrainMaterial",
+				"name": "get_triplanar_sharpness"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrainmaterial",
+				"class": "TerrainMaterial",
+				"name": "getTriplanarSharpness"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrainmaterial",
+				"class": "TerrainToonMaterial"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrainmaterial",
+				"class": "TerrainToonMaterial"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrainmaterial",
+				"class": "TerrainToonMaterial",
+				"name": "new"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrainmaterial",
+				"class": "TerrainToonMaterial",
+				"name": "constructor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrainmaterial",
+				"class": "TerrainToonMaterial",
+				"name": "get_layer_set"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrainmaterial",
+				"class": "TerrainToonMaterial",
+				"name": "getLayerSet"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrainmaterial",
+				"class": "TerrainToonMaterial",
+				"name": "set_height_transition"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrainmaterial",
+				"class": "TerrainToonMaterial",
+				"name": "setHeightTransition"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrainmaterial",
+				"class": "TerrainToonMaterial",
+				"name": "get_height_transition"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrainmaterial",
+				"class": "TerrainToonMaterial",
+				"name": "getHeightTransition"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrainmaterial",
+				"class": "TerrainToonMaterial",
+				"name": "set_triplanar_sharpness"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrainmaterial",
+				"class": "TerrainToonMaterial",
+				"name": "setTriplanarSharpness"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrainmaterial",
+				"class": "TerrainToonMaterial",
+				"name": "get_triplanar_sharpness"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrainmaterial",
+				"class": "TerrainToonMaterial",
+				"name": "getTriplanarSharpness"
 			}
 		},
 		{

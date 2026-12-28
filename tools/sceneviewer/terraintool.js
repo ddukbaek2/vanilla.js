@@ -4,7 +4,8 @@
 const System = globalThis;
 import { TerrainData } from "../../src/graphics3d/terraindata.js";
 import { ViewportTool } from "./gizmotools.js";
-import { clampValue, subtractVector } from "./scenemath.js";
+import { drawBrushRings, readBrushRing } from "./brushring.js";
+import { clampValue } from "./scenemath.js";
 import { readLayerList } from "./terrainassets.js";
 import { createScreenRay, projectPoint } from "./viewcamera.js";
 import { readViewerText } from "./viewertext.js";
@@ -25,7 +26,6 @@ const SMOOTH_RATE = 14; // 세기 1 의 초마다의 다가가는 빠르기.
 const LEVEL_RATE = 8;
 const PAINT_RATE = 10;
 const NOISE_SEED = 7;
-const RING_POINT_COUNT = 72;
 
 
 //==============================================================================
@@ -62,6 +62,10 @@ export class TerrainTool extends ViewportTool {
 	}
 
 	isImmediate() {
+		return true;
+	}
+
+	isBrush() {
 		return true;
 	}
 
@@ -247,23 +251,13 @@ export class TerrainTool extends ViewportTool {
 		const { brush, radius, strength, falloff } = this.#settings;
 		const position = this.#readPosition(hit.name);
 		const data = viewport.getDocument().readTerrainData(hit.name);
-		const outerRing = this.#readRing(hit, radius, data, position, true);
-		const innerRing = falloff > 0.02 && falloff < 0.98 ? this.#readRing(hit, radius * (1 - falloff), data, position, false) : null;
+		const readHeight = (x, z) => data.contains(x - position.x, z - position.z) ? data.readHeight(x - position.x, z - position.z) + position.y : null;
+		const outerRing = readBrushRing(viewport.getFrame(), hit, radius, readHeight, (ray) => viewport.getPicker().pickTerrain(hit.name, ray));
+		const innerRing = falloff > 0.02 && falloff < 0.98 ? readBrushRing(viewport.getFrame(), hit, radius * (1 - falloff), readHeight, null) : null;
 		context.save();
 		context.lineCap = "round";
 		context.lineJoin = "round";
-		if (outerRing.every((point) => point !== null)) {
-			context.beginPath();
-			outerRing.forEach((point, index) => index === 0 ? context.moveTo(point.x, point.y) : context.lineTo(point.x, point.y));
-			context.closePath();
-			context.fillStyle = `rgba(255,255,255,${(0.05 + 0.1 * strength).toFixed(3)})`;
-			context.fill();
-		}
-		drawRing(context, outerRing, "rgba(0,0,0,0.45)", 4, 1);
-		drawRing(context, outerRing, "#ffffff", 1.8, 1);
-		if (innerRing !== null) {
-			drawRing(context, innerRing, "rgba(255,255,255,0.75)", 1, 1);
-		}
+		drawBrushRings(context, outerRing, innerRing, strength, "#ffffff");
 		const height = data.readHeight(hit.x - position.x, hit.z - position.z) + position.y;
 		const center = projectPoint(viewport.getFrame(), [hit.x, height, hit.z]);
 		if (center !== null) {
@@ -318,57 +312,4 @@ export class TerrainTool extends ViewportTool {
 			context.fillText(text, center.x + 19, center.y - 13);
 		}
 	}
-
-	//==============================================================================
-	// 땅을 따라가는 원의 화면 점들. (지형 밖이거나 카메라 뒤면 null, isHidden 은 언덕에 가린 점)
-	//==============================================================================
-	#readRing(hit, radius, data, position, isOcclusionRead) {
-		const viewport = this.getViewport();
-		const frame = viewport.getFrame();
-		return System.Array.from({ length: RING_POINT_COUNT }, (item, index) => {
-			const angle = index / RING_POINT_COUNT * System.Math.PI * 2;
-			const [x, z] = [hit.x + System.Math.cos(angle) * radius, hit.z + System.Math.sin(angle) * radius];
-			if (!data.contains(x - position.x, z - position.z)) {
-				return null;
-			}
-			const point = [x, data.readHeight(x - position.x, z - position.z) + position.y, z];
-			const projected = projectPoint(frame, point);
-			if (projected === null) {
-				return null;
-			}
-			let isHidden = false;
-			if (isOcclusionRead) {
-				const ray = createScreenRay(frame, projected.x, projected.y);
-				const nearHit = viewport.getPicker().pickTerrain(hit.name, ray);
-				const distance = System.Math.hypot(...subtractVector(point, ray.origin));
-				isHidden = nearHit !== null && nearHit.distance < distance - System.Math.max(0.05, distance * 0.01);
-			}
-			return { x: projected.x, y: projected.y, isHidden: isHidden };
-		});
-	}
-}
-
-
-//==============================================================================
-// 전역 함수 목록.
-//==============================================================================
-//==============================================================================
-// 원 그리기. (가린 곳은 흐리게)
-//==============================================================================
-function drawRing(context, pointList, color, width, alpha) {
-	context.strokeStyle = color;
-	context.lineWidth = width;
-	for (const isHidden of [false, true]) {
-		context.globalAlpha = isHidden ? alpha * 0.28 : alpha;
-		context.beginPath();
-		pointList.forEach((point, index) => {
-			const next = pointList[(index + 1) % pointList.length];
-			if (point !== null && next !== null && (point.isHidden || next.isHidden) === isHidden) {
-				context.moveTo(point.x, point.y);
-				context.lineTo(next.x, next.y);
-			}
-		});
-		context.stroke();
-	}
-	context.globalAlpha = 1;
 }

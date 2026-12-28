@@ -3,7 +3,7 @@
 //==============================================================================
 const System = globalThis;
 import { isSameSceneValue, joinScenePath, readObjectMaterialNames, readSceneDirectory, readTerrainLayers, SCENE3D_KIND, SCENE3D_VERSION, TERRAIN_LAYER_TEXTURE_NAME_LIST, writeSceneText } from "../../src/graphics3d/scene3ddocument.js";
-import { NameMaker, readList, readTextureNameList, readTexturePath, readWholeFileTable } from "./scenedata.js";
+import { isGroundObject, mapFoliageLevels, NameMaker, readList, readTextureNameList, readTexturePath, readWholeFileTable } from "./scenedata.js";
 import { mapCameras } from "./sceneedits.js";
 import { readFileName, SCENE_FILE_SUFFIX } from "./scenefile.js";
 
@@ -107,6 +107,10 @@ export function createPrefab(data, layout, rootName, path) {
 		if (result.terrain !== undefined) {
 			result.terrain = convertTerrainPaths(result.terrain, convertPath);
 		}
+		if (result.foliage !== undefined) {
+			result.foliage = { ...result.foliage, file: convertPath(result.foliage.file) };
+			return mapFoliageLevels(result, (level) => level.model !== undefined ? { ...level, model: convertPath(level.model) } : level);
+		}
 		return result;
 	});
 	const usedNameSet = new System.Set(objects.flatMap(readObjectMaterialNames));
@@ -180,7 +184,7 @@ export function unpackPrefab(data, name, prefab) {
 		if (System.Array.isArray(object.drawableMaterials)) {
 			result.drawableMaterials = object.drawableMaterials.map((entry) => materialNameTable.has(entry.material) ? { ...entry, material: materialNameTable.get(entry.material) } : entry);
 		}
-		return result;
+		return mapFoliageLevels(result, (level) => materialNameTable.has(level.material) ? { ...level, material: materialNameTable.get(level.material) } : level);
 	};
 
 	const nameMaker = new NameMaker(objects);
@@ -191,6 +195,9 @@ export function unpackPrefab(data, name, prefab) {
 	const innerList = [];
 	for (const object of prefab.objects) {
 		const { name: innerName, parent, ...rest } = convertMaterials(object);
+		if (rest.foliage !== undefined && nameTable.has(rest.foliage.surface)) {
+			rest.foliage = { ...rest.foliage, surface: nameTable.get(rest.foliage.surface) };
+		}
 		// 구운 라이트맵은 "놓은 물체/안의 물체" 로 담겨 있다.
 		const lightmap = typeof data.lightmap === "string" && (object.mesh !== undefined || object.model !== undefined || object.prefab !== undefined) ? { lightmapName: `${lightmapName}/${innerName}` } : {};
 		if (object === mergedObject) {
@@ -200,7 +207,7 @@ export function unpackPrefab(data, name, prefab) {
 			innerList.push({ name: nameTable.get(innerName), parent: parent !== undefined ? nameTable.get(parent) : name, ...rest, ...lightmap });
 		}
 	}
-	System.Object.assign(rootObject, rootObject.terrain !== undefined ? omitNames(placedValues, ["rotation", "scale"]) : placedValues); // 지형은 옮기기만 한다.
+	System.Object.assign(rootObject, isGroundObject(rootObject) ? omitNames(placedValues, ["rotation", "scale"]) : placedValues); // 지형과 뿌리기는 옮기기만 한다.
 	const nextData = { ...data, objects: objects.flatMap((object) => object === placedObject ? [rootObject, ...innerList] : [object]) };
 	if (materials.length > readList(data, "materials").length) {
 		nextData.materials = materials;

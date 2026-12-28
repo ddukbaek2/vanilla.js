@@ -2,7 +2,8 @@
 // 포함 모듈 목록.
 //==============================================================================
 const System = globalThis;
-import { NameMaker, readList, readValue, writeTransform, writeValue } from "./scenedata.js";
+import { readObjectMaterialNames } from "../../src/graphics3d/scene3ddocument.js";
+import { isShapedObject, mapFoliageLevels, NameMaker, readList, readValue, writeTransform, writeValue } from "./scenedata.js";
 import { parseId, readPlacement, writePlacements } from "./placement.js";
 import { addVector, roundVector, subtractVector } from "./scenemath.js";
 
@@ -38,7 +39,10 @@ export function addObjects(data, objectList) {
 		const name = nameMaker.make(object.name);
 		renamedTable.set(object.name, name);
 		return { ...object, name: name };
-	}).map((object) => object.parent !== undefined && renamedTable.has(object.parent) ? { ...object, parent: renamedTable.get(object.parent) } : object);
+	}).map((object) => {
+		const nextObject = object.parent !== undefined && renamedTable.has(object.parent) ? { ...object, parent: renamedTable.get(object.parent) } : object;
+		return object.foliage !== undefined && renamedTable.has(object.foliage.surface) ? writeValue(nextObject, ["foliage", "surface"], renamedTable.get(object.foliage.surface)) : nextObject;
+	});
 	const addedNameSet = new System.Set(addedList.map((object) => object.name));
 	return { data: { ...data, objects: [...objects, ...addedList] }, selection: addedList.filter((object) => !addedNameSet.has(object.parent)).map((object) => "object:" + object.name) };
 }
@@ -222,7 +226,8 @@ export function rename(data, id, wantedName) {
 			if (object.name === name && typeof data.lightmap === "string" && object.lightmapName === undefined && (object.mesh !== undefined || object.model !== undefined || object.prefab !== undefined)) {
 				return { ...object, lightmapName: key };
 			}
-			return object.parent === key ? { ...object, parent: name } : object;
+			const nextObject = object.parent === key ? { ...object, parent: name } : object;
+			return object.foliage !== undefined && object.foliage.surface === key ? writeValue(nextObject, ["foliage", "surface"], name) : nextObject;
 		});
 		result = mapCameras(result, (camera) => camera.fit !== undefined && camera.fit.object === key ? writeValue(camera, ["fit", "object"], name) : camera);
 	}
@@ -233,7 +238,7 @@ export function rename(data, id, wantedName) {
 		result.objects = readList(result, "objects").map((object) => {
 			const isUsedInParts = System.Array.isArray(object.drawableMaterials) && object.drawableMaterials.some((entry) => entry.material === key);
 			if (object.material !== key && !isUsedInParts) {
-				return object;
+				return mapFoliageLevels(object, (level) => level.material === key ? { ...level, material: name } : level);
 			}
 			const nextObject = object.material === key ? { ...object, material: name } : { ...object };
 			if (isUsedInParts) {
@@ -319,7 +324,7 @@ export function ungroup(data, layout, nameList) {
 		}
 		result = reparent(result, currentLayout, childNameList, object.parent !== undefined ? object.parent : null, null);
 		selection.push(...childNameList.map((childName) => "object:" + childName));
-		if (object.mesh === undefined && object.model === undefined && object.prefab === undefined && object.terrain === undefined) {
+		if (!isShapedObject(object)) {
 			result = { ...result, objects: result.objects.filter((entry) => entry.name !== name) };
 		}
 	}
@@ -346,7 +351,7 @@ export function assignMaterial(data, nameList, materialName) {
 // 쓰는 물체가 있는 재질인지.
 //==============================================================================
 export function countMaterialUsers(data, materialName) {
-	return readList(data, "objects").filter((object) => object.material === materialName || (System.Array.isArray(object.drawableMaterials) && object.drawableMaterials.some((entry) => entry.material === materialName))).length;
+	return readList(data, "objects").filter((object) => readObjectMaterialNames(object).includes(materialName)).length;
 }
 
 export function removeMaterial(data, materialName) {
@@ -356,7 +361,7 @@ export function removeMaterial(data, materialName) {
 			const entryList = object.drawableMaterials.filter((entry) => entry.material !== materialName);
 			result = writeValue(result, ["drawableMaterials"], entryList.length > 0 ? entryList : undefined);
 		}
-		return result;
+		return mapFoliageLevels(result, (level) => level.material === materialName ? writeValue(level, ["material"], undefined) : level);
 	});
 	return { ...data, objects: objects, materials: readList(data, "materials").filter((material) => material.name !== materialName) };
 }

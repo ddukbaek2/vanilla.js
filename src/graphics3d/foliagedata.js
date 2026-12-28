@@ -391,8 +391,9 @@ function createSurfaceRotation(normal, amount) {
 /**
  * @param { any } surface
  * @returns { (x: number, z: number, layerIndex: number) => { height: number, normal: { x: number, y: number, z: number }, layerWeight?: number } | null }
+ * @private
  */
-function createSurfaceReader(surface) {
+export function createSurfaceReader(surface) {
 	if (typeof surface === "function") {
 		return surface;
 	}

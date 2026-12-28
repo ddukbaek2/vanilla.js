@@ -12,10 +12,11 @@ import { hasViewerText, readViewerText } from "./viewertext.js";
 //==============================================================================
 const TOAST_MILLISECONDS = 5200;
 const SHORTCUT_GROUP_LIST = [
-	{ textName: "shortcutTools", rowList: [["Q", "tool.look"], ["W", "tool.move"], ["E", "tool.rotate"], ["R", "tool.scale"], ["B", "tool.terrain"], ["X", "toggleLocal"], ["V", "shortcutVertex"], ["Ctrl", "shortcutSnap"], ["Alt", "shortcutDuplicateDrag"], ["Shift", "shortcutAddSelection"]] },
+	{ textName: "shortcutTools", rowList: [["Q", "tool.look"], ["W", "tool.move"], ["E", "tool.rotate"], ["R", "tool.scale"], ["B", "tool.terrain"], ["P", "tool.foliage"], ["X", "toggleLocal"], ["V", "shortcutVertex"], ["Ctrl", "shortcutSnap"], ["Alt", "shortcutDuplicateDrag"], ["Shift", "shortcutAddSelection"]] },
 	{ textName: "shortcutEdit", rowList: [["Ctrl+Z", "undo"], ["Ctrl+Shift+Z", "redo"], ["Ctrl+D", "duplicate"], ["Ctrl+Shift+D", "repeatDuplicate"], ["Delete", "delete"], ["Ctrl+A", "selectAll"], ["F2", "rename"], ["Ctrl+G", "group"], ["Ctrl+Shift+G", "ungroup"], ["End", "dropToFloor"], ["H", "toggleVisible"]] },
 	{ textName: "shortcutView", rowList: [["shortcutLeftDrag", "shortcutSelect"], ["shortcutAltDrag", "shortcutOrbit"], ["shortcutRightDrag", "shortcutFly"], ["shortcutMiddleDrag", "shortcutPan"], ["shortcutWheel", "shortcutZoom"], ["F", "frameSelection"], ["Home", "frameAll"], ["G", "toggleGrid"], ["Tab", "toggleViewMode"], ["Space", "togglePlaying"]] },
 	{ textName: "shortcutTerrain", rowList: [["1 2 3 4 5", "shortcutBrush"], ["[ ]", "brushRadius"], ["- =", "brushStrength"], [", .", "brushFalloff"], ["shortcutShiftDrag", "shortcutLower"], ["shortcutShiftClick", "shortcutPickHeight"]] },
+	{ textName: "shortcutFoliage", rowList: [["1 2 3 4", "shortcutFoliageBrush"], ["[ ]", "brushRadius"], ["- =", "foliageStrength"], [", .", "brushFalloff"], ["shortcutShiftDrag", "shortcutFoliageErase"], ["shortcutShiftClick", "shortcutFoliageAdd"], ["Delete", "shortcutFoliageDelete"]] },
 	{ textName: "file", rowList: [["Alt+N", "newScene"], ["Ctrl+O", "openFiles"], ["Ctrl+S", "save"], ["Ctrl+Shift+S", "saveAs"], ["?", "shortcuts"]] },
 ];
 

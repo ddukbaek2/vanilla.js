@@ -20,6 +20,7 @@ execFileSync("esbuild", [
 	"--keep-names",
 	"--loader:.json=text",
 	"--loader:.webp=dataurl",
+	"--loader:.png=dataurl",
 ], { stdio: "inherit", shell: true });
 
 // 엔진 라이선스 한 줄. (묶음 build/vanilla.js, vanilla.min.js 머리와 같은 글, README 의 esbuild 명령)

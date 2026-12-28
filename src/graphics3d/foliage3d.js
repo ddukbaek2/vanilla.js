@@ -688,10 +688,10 @@ export class Foliage3D extends Object {
 	// 마지막 update 의 통계.
 	//==============================================================================
 	/**
-	 * @returns { { instanceCount: number, shadowInstanceCount: number, drawCount: number, uploadedInstanceCount: number } } 화면과 그림자에 담은 심은 것의 수(단계 사이에 걸친 칸은 두 단계에서 센다), 그리기 수(부분마다 하나, 그림자까지), 이번에 올린 수.
+	 * @returns { { instanceCount: number, shadowInstanceCount: number, drawCount: number, triangleCount: number, uploadedInstanceCount: number } } 화면과 그림자에 담은 심은 것의 수(단계 사이에 걸친 칸은 두 단계에서 센다), 그리기 수(부분마다 하나, 그림자까지), 화면에 담은 세모의 수, 이번에 올린 수.
 	 */
 	getStatistics() {
-		const statistics = { instanceCount: 0, shadowInstanceCount: 0, drawCount: 0, uploadedInstanceCount: this.#uploadedInstanceCount };
+		const statistics = { instanceCount: 0, shadowInstanceCount: 0, drawCount: 0, triangleCount: 0, uploadedInstanceCount: this.#uploadedInstanceCount };
 		for (const type of this.#typeList) {
 			if (type === null) {
 				continue;
@@ -700,6 +700,7 @@ export class Foliage3D extends Object {
 				statistics.instanceCount += level.view.count;
 				statistics.shadowInstanceCount += level.shadow.count;
 				statistics.drawCount += level.view.count > 0 ? level.parts.length : 0;
+				statistics.triangleCount += level.parts.reduce((sum, part) => sum + part.mesh.bodyIndexCount / 3, 0) * level.view.count;
 				statistics.drawCount += level.shadow.count > 0 ? level.parts.filter((part) => part.castsShadow).length : 0;
 			}
 		}

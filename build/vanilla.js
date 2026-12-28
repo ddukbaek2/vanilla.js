@@ -86295,7 +86295,7 @@ var Foliage3D = class _Foliage3D extends Object2 {
     }
   }
   getStatistics() {
-    const statistics = { instanceCount: 0, shadowInstanceCount: 0, drawCount: 0, uploadedInstanceCount: this.#uploadedInstanceCount };
+    const statistics = { instanceCount: 0, shadowInstanceCount: 0, drawCount: 0, triangleCount: 0, uploadedInstanceCount: this.#uploadedInstanceCount };
     for (const type of this.#typeList) {
       if (type === null) {
         continue;
@@ -86304,6 +86304,7 @@ var Foliage3D = class _Foliage3D extends Object2 {
         statistics.instanceCount += level.view.count;
         statistics.shadowInstanceCount += level.shadow.count;
         statistics.drawCount += level.view.count > 0 ? level.parts.length : 0;
+        statistics.triangleCount += level.parts.reduce((sum, part) => sum + part.mesh.bodyIndexCount / 3, 0) * level.view.count;
         statistics.drawCount += level.shadow.count > 0 ? level.parts.filter((part) => part.castsShadow).length : 0;
       }
     }
@@ -89908,10 +89909,14 @@ var MESH_TABLE = { type: { choice: System214.Object.keys(MESH_PARAMETER_TABLE) }
 var TERRAIN_LAYER_TABLE = { name: "string", tileSize: "number", color: "vector3", roughness: "number", metallic: "number", normalScale: "number", baseColorTexture: "file", heightTexture: "file", normalTexture: "file", occlusionRoughnessTexture: "file" };
 var TERRAIN_TABLE = { file: "file", layers: { list: { table: TERRAIN_LAYER_TABLE } }, materialType: { choice: ["lit", "toon"] }, isTriplanar: "boolean", triplanarSharpness: "number", isHeightBlended: "boolean", heightTransition: "number", textureSize: "number", anisotropy: "number", pixelError: "number", patchSize: "number" };
 var TERRAIN_LAYER_TEXTURE_NAME_LIST = System214.Object.freeze(["baseColorTexture", "heightTexture", "normalTexture", "occlusionRoughnessTexture"]);
-var OBJECT_TABLE = { name: "string", parent: "string", position: "vector3", rotation: "vector4", scale: "vector3", isVisible: "boolean", isSlot: "boolean", tag: "string", userData: "record", prefab: "file", terrain: { table: TERRAIN_TABLE }, model: "file", isMtoonFollowed: "boolean", mesh: { table: MESH_TABLE }, fit: { table: { size: "number", axis: { choice: ["largest", "height"] } } }, material: "string", drawableMaterials: { list: { table: { drawable: "drawable", material: "string", isVisible: "boolean" } } }, animation: { table: { clip: "string", time: "number", timeScale: "number", isPlaying: "boolean" } }, morphWeights: "weights", lightmapName: "string", drawOptions: { table: COMMON_DRAW_OPTION_TABLE } };
+var FOLIAGE_MESH_TABLE = { type: { choice: ["grassTuft", "crossPlane"] }, height: "number", groundNormal: "number", segmentCount: "number", bladeCount: "number", bladeWidth: "number", radius: "number", bend: "number", rootColor: "string", tipColor: "string", seed: "number", width: "number", planeCount: "number", color: "string" };
+var FOLIAGE_LEVEL_TABLE = { model: "file", mesh: { table: FOLIAGE_MESH_TABLE }, material: "string" };
+var FOLIAGE_TABLE = { file: "file", surface: "string", wind: { table: { direction: "number", strength: "number", speed: "number" } }, types: { list: { table: { levels: { list: { table: FOLIAGE_LEVEL_TABLE } } } } } };
+var OBJECT_TABLE = { name: "string", parent: "string", position: "vector3", rotation: "vector4", scale: "vector3", isVisible: "boolean", isSlot: "boolean", tag: "string", userData: "record", prefab: "file", terrain: { table: TERRAIN_TABLE }, foliage: { table: FOLIAGE_TABLE }, model: "file", isMtoonFollowed: "boolean", mesh: { table: MESH_TABLE }, fit: { table: { size: "number", axis: { choice: ["largest", "height"] } } }, material: "string", drawableMaterials: { list: { table: { drawable: "drawable", material: "string", isVisible: "boolean" } } }, animation: { table: { clip: "string", time: "number", timeScale: "number", isPlaying: "boolean" } }, morphWeights: "weights", lightmapName: "string", drawOptions: { table: COMMON_DRAW_OPTION_TABLE } };
 var SCENE_TABLE = { kind: "string", version: "number", name: "string", colorSpace: { choice: COLOR_SPACE_LIST }, activeCamera: "string", cameras: { list: { table: CAMERA_TABLE } }, light: { table: LIGHT_TABLE }, environment: { table: ENVIRONMENT_TABLE }, fog: { table: FOG_TABLE }, shadow: { table: SHADOW_TABLE }, toon: { table: TOON_TABLE }, postProcess: { table: POST_PROCESS_TABLE }, screenOutline: { table: SCREEN_OUTLINE_TABLE }, hairShadow: { table: HAIR_SHADOW_TABLE }, lightmap: "file", lightProbes: "file", reflectionProbes: { list: { table: REFLECTION_PROBE_TABLE } }, materials: { list: "material" }, objects: { list: { table: OBJECT_TABLE } } };
-var PREFAB_EXCLUDED_NAME_LIST = ["terrain", "model", "isMtoonFollowed", "mesh", "fit", "material", "drawableMaterials", "animation", "morphWeights", "drawOptions", "isSlot"];
-var TERRAIN_EXCLUDED_NAME_LIST = ["model", "isMtoonFollowed", "mesh", "fit", "material", "drawableMaterials", "animation", "morphWeights", "isSlot"];
+var PREFAB_EXCLUDED_NAME_LIST = ["terrain", "foliage", "model", "isMtoonFollowed", "mesh", "fit", "material", "drawableMaterials", "animation", "morphWeights", "drawOptions", "isSlot"];
+var TERRAIN_EXCLUDED_NAME_LIST = ["foliage", "model", "isMtoonFollowed", "mesh", "fit", "material", "drawableMaterials", "animation", "morphWeights", "isSlot"];
+var FOLIAGE_EXCLUDED_NAME_LIST = ["model", "isMtoonFollowed", "mesh", "fit", "material", "drawableMaterials", "animation", "morphWeights", "isSlot"];
 var TEXTURE_TABLE = { file: "file", isMipmapped: "boolean", isRepeated: "boolean", isFiltered: "boolean", anisotropy: "number" };
 var VECTOR_LENGTH_TABLE = { vector2: 2, vector3: 3, vector4: 4 };
 function isDataTextureName(name) {
@@ -90067,6 +90072,9 @@ function checkSceneObject(object, path) {
   if (isRecord(object.terrain)) {
     checkSceneTerrain(object, path);
   }
+  if (isRecord(object.foliage)) {
+    checkSceneFoliage(object, path);
+  }
 }
 __name(checkSceneObject, "checkSceneObject");
 function checkSceneTerrain(object, path) {
@@ -90079,19 +90087,7 @@ function checkSceneTerrain(object, path) {
   if (typeof terrain.file !== "string") {
     throwInvalid(`${terrainPath}.file`, "\uC9C0\uD615 \uC790\uB8CC \uD30C\uC77C\uC758 \uACBD\uB85C");
   }
-  const rotation = object.rotation;
-  if (System214.Array.isArray(rotation) && (rotation[0] !== 0 || rotation[1] !== 0 || rotation[2] !== 0)) {
-    throw new System214.Error(`Scene3D: ${path}.rotation \uC774 \uB3CC\uC544 \uC788\uB2E4. \uC9C0\uD615\uC740 \uC62E\uAE30\uAE30\uB9CC \uD558\uACE0 \uB3CC\uB9AC\uC9C0 \uBABB\uD55C\uB2E4.`);
-  }
-  if (System214.Array.isArray(object.scale) && !object.scale.every((value) => value === 1)) {
-    throw new System214.Error(`Scene3D: ${path}.scale \uC774 1 \uC774 \uC544\uB2C8\uB2E4. \uC9C0\uD615\uC740 \uB298\uB9AC\uC9C0 \uBABB\uD55C\uB2E4. (\uD06C\uAE30\uB294 \uC9C0\uD615 \uC790\uB8CC\uC758 \uAC00\uB85C\uC640 \uC138\uB85C\uB85C \uC815\uD55C\uB2E4)`);
-  }
-  const checkRange = __name((record, name, recordPath, isValid, expectation) => {
-    const value = record[name];
-    if (value !== void 0 && value !== null && !isValid(value)) {
-      throwInvalid(`${recordPath}.${name}`, expectation);
-    }
-  }, "checkRange");
+  checkSceneUpright(object, path, "\uC9C0\uD615\uC740", "\uD06C\uAE30\uB294 \uC9C0\uD615 \uC790\uB8CC\uC758 \uAC00\uB85C\uC640 \uC138\uB85C\uB85C \uC815\uD55C\uB2E4");
   const isUnit = __name((value) => value >= 0 && value <= 1, "isUnit");
   checkRange(terrain, "layers", terrainPath, (value) => value.length <= TERRAIN_MAXIMUM_LAYERS, `\uB808\uC774\uC5B4 ${TERRAIN_MAXIMUM_LAYERS} \uAC1C\uAE4C\uC9C0\uC758 \uBC30\uC5F4`);
   checkRange(terrain, "textureSize", terrainPath, (value) => System214.Number.isInteger(value) && value >= 1 && value <= 4096, "1 ~ 4096 \uC758 \uC815\uC218");
@@ -90111,6 +90107,84 @@ function checkSceneTerrain(object, path) {
   });
 }
 __name(checkSceneTerrain, "checkSceneTerrain");
+function checkSceneUpright(object, path, subject, sizeText) {
+  const rotation = object.rotation;
+  if (System214.Array.isArray(rotation) && (rotation[0] !== 0 || rotation[1] !== 0 || rotation[2] !== 0)) {
+    throw new System214.Error(`Scene3D: ${path}.rotation \uC774 \uB3CC\uC544 \uC788\uB2E4. ${subject} \uC62E\uAE30\uAE30\uB9CC \uD558\uACE0 \uB3CC\uB9AC\uC9C0 \uBABB\uD55C\uB2E4.`);
+  }
+  if (System214.Array.isArray(object.scale) && !object.scale.every((value) => value === 1)) {
+    throw new System214.Error(`Scene3D: ${path}.scale \uC774 1 \uC774 \uC544\uB2C8\uB2E4. ${subject} \uB298\uB9AC\uC9C0 \uBABB\uD55C\uB2E4. (${sizeText})`);
+  }
+}
+__name(checkSceneUpright, "checkSceneUpright");
+function checkRange(record, name, recordPath, isValid, expectation) {
+  const value = record[name];
+  if (value !== void 0 && value !== null && !isValid(value)) {
+    throwInvalid(`${recordPath}.${name}`, expectation);
+  }
+}
+__name(checkRange, "checkRange");
+function checkSceneFoliage(object, path) {
+  const foliage = object.foliage;
+  const foliagePath = `${path}.foliage`;
+  const excludedName = FOLIAGE_EXCLUDED_NAME_LIST.find((name) => object[name] !== void 0 && object[name] !== null);
+  if (excludedName !== void 0) {
+    throw new System214.Error(`Scene3D: ${path} \uC5D0 foliage \uC640 ${excludedName} \uC774(\uAC00) \uAC19\uC774 \uC788\uB2E4. \uBFCC\uB9AC\uAE30\uC758 \uBAA8\uC591\uACFC \uC7AC\uC9C8\uC740 foliage \uC5D0\uB9CC \uC801\uB294\uB2E4.`);
+  }
+  if (typeof foliage.file !== "string") {
+    throwInvalid(`${foliagePath}.file`, "\uBFCC\uB9AC\uAE30 \uC790\uB8CC \uD30C\uC77C\uC758 \uACBD\uB85C");
+  }
+  checkSceneUpright(object, path, "\uBFCC\uB9AC\uAE30\uB294", "\uD06C\uAE30\uB294 \uC2EC\uC740 \uAC83\uB9C8\uB2E4 \uC815\uD55C\uB2E4");
+  if (isRecord(foliage.wind)) {
+    checkRange(foliage.wind, "strength", `${foliagePath}.wind`, (value) => value >= 0 && value <= 1, "0 ~ 1 \uC758 \uC218");
+  }
+  checkRange(foliage, "types", foliagePath, (value) => value.length <= FOLIAGE_MAXIMUM_TYPES, `\uC885\uB958 ${FOLIAGE_MAXIMUM_TYPES} \uAC1C\uAE4C\uC9C0\uC758 \uBC30\uC5F4`);
+  readFoliageTypes(foliage).forEach((type, typeIndex) => {
+    const typePath = `${foliagePath}.types[${typeIndex}]`;
+    if (!isRecord(type)) {
+      throwInvalid(typePath, "\uAC1D\uCCB4");
+    }
+    checkRange(type, "levels", typePath, (value) => value.length <= FOLIAGE_MAXIMUM_LEVELS, `\uB2E8\uACC4 ${FOLIAGE_MAXIMUM_LEVELS} \uAC1C\uAE4C\uC9C0\uC758 \uBC30\uC5F4`);
+    readFoliageLevels(type).forEach((level, levelIndex) => {
+      const levelPath = `${typePath}.levels[${levelIndex}]`;
+      if (!isRecord(level) || typeof level.model === "string" === isRecord(level.mesh)) {
+        throwInvalid(levelPath, "model \uC774\uB098 mesh \uD558\uB098\uB97C \uC801\uC740 \uAC1D\uCCB4");
+      }
+      if (isRecord(level.mesh)) {
+        checkFoliageMesh(level.mesh, `${levelPath}.mesh`);
+      }
+    });
+  });
+}
+__name(checkSceneFoliage, "checkSceneFoliage");
+function checkFoliageMesh(mesh, path) {
+  if (typeof mesh.type !== "string") {
+    throwInvalid(`${path}.type`, '"grassTuft" \uB098 "crossPlane"');
+  }
+  for (const name of ["height", "bladeWidth", "width"]) {
+    checkRange(mesh, name, path, (value) => value > 0, "0 \uBCF4\uB2E4 \uD070 \uC218");
+  }
+  for (const name of ["radius", "bend"]) {
+    checkRange(mesh, name, path, (value) => value >= 0, "0 \uC774\uC0C1\uC758 \uC218");
+  }
+  for (const [name, maximum] of [["bladeCount", 256], ["planeCount", 8], ["segmentCount", mesh.type === "grassTuft" ? 8 : 16]]) {
+    checkRange(mesh, name, path, (value) => System214.Number.isInteger(value) && value >= 1 && value <= maximum, `1 ~ ${maximum} \uC758 \uC815\uC218`);
+  }
+  checkRange(mesh, "groundNormal", path, (value) => value >= 0 && value <= 1, "0 ~ 1 \uC758 \uC218");
+  checkRange(mesh, "seed", path, (value) => System214.Number.isInteger(value) && value >= 0 && value <= 2147483647, "0 \uC774\uC0C1\uC758 \uC815\uC218");
+  for (const name of ["rootColor", "tipColor", "color"]) {
+    checkRange(mesh, name, path, (value) => /^#[0-9a-fA-F]{6}$/.test(value), '"#rrggbb" \uAF34\uC758 \uAE00');
+  }
+}
+__name(checkFoliageMesh, "checkFoliageMesh");
+function readFoliageTypes(foliage) {
+  return System214.Array.isArray(foliage.types) ? foliage.types : [];
+}
+__name(readFoliageTypes, "readFoliageTypes");
+function readFoliageLevels(type) {
+  return System214.Array.isArray(type.levels) ? type.levels : [];
+}
+__name(readFoliageLevels, "readFoliageLevels");
 function readTerrainLayers(terrain) {
   return System214.Array.isArray(terrain.layers) ? terrain.layers : [];
 }
@@ -90241,7 +90315,16 @@ function readScenePrefab(data, file) {
         }
       }
     }
-    for (const user of [result, ...System214.Array.isArray(result.drawableMaterials) ? result.drawableMaterials : []]) {
+    const foliageLevelList = isRecord(result.foliage) ? readFoliageTypes(result.foliage).flatMap(readFoliageLevels) : [];
+    if (isRecord(result.foliage)) {
+      result.foliage.file = joinScenePath(directory, result.foliage.file);
+      for (const level of foliageLevelList) {
+        if (typeof level.model === "string") {
+          level.model = joinScenePath(directory, level.model);
+        }
+      }
+    }
+    for (const user of [result, ...System214.Array.isArray(result.drawableMaterials) ? result.drawableMaterials : [], ...foliageLevelList]) {
       if (typeof user.material === "string") {
         user.material = readMaterialName(user.material);
       }
@@ -90253,7 +90336,8 @@ function readScenePrefab(data, file) {
 __name(readScenePrefab, "readScenePrefab");
 function readObjectMaterialNames(object) {
   const nameList = typeof object.material === "string" ? [object.material] : [];
-  for (const entry of System214.Array.isArray(object.drawableMaterials) ? object.drawableMaterials : []) {
+  const foliageLevelList = isRecord(object.foliage) ? readFoliageTypes(object.foliage).flatMap(readFoliageLevels) : [];
+  for (const entry of [...System214.Array.isArray(object.drawableMaterials) ? object.drawableMaterials : [], ...foliageLevelList]) {
     if (typeof entry.material === "string") {
       nameList.push(entry.material);
     }
@@ -91129,8 +91213,216 @@ function readMaterialTextureEntries(settings) {
 }
 __name(readMaterialTextureEntries, "readMaterialTextureEntries");
 var System217 = globalThis;
+var SURFACE_GRID_LIMIT = 128;
+var SURFACE_EDGE_MARGIN = -1e-6;
+function createTriangleSurface(trianglesList) {
+  let [minimumX, minimumZ, maximumX, maximumZ] = [System217.Infinity, System217.Infinity, -System217.Infinity, -System217.Infinity];
+  const flatList = [];
+  for (const triangles of trianglesList) {
+    for (let offset = 0; offset + 9 <= triangles.length; offset += 9) {
+      const [ax, ay, az, bx, by, bz, cx, cy, cz] = triangles.subarray !== void 0 ? triangles.subarray(offset, offset + 9) : triangles.slice(offset, offset + 9);
+      const area = (bx - ax) * (cz - az) - (cx - ax) * (bz - az);
+      if (!(System217.Math.abs(area) > 1e-12)) {
+        continue;
+      }
+      flatList.push([ax, ay, az, bx, by, bz, cx, cy, cz, area]);
+      minimumX = System217.Math.min(minimumX, ax, bx, cx);
+      maximumX = System217.Math.max(maximumX, ax, bx, cx);
+      minimumZ = System217.Math.min(minimumZ, az, bz, cz);
+      maximumZ = System217.Math.max(maximumZ, az, bz, cz);
+    }
+  }
+  if (flatList.length === 0) {
+    return () => null;
+  }
+  const gridSize = System217.Math.max(1, System217.Math.min(SURFACE_GRID_LIMIT, System217.Math.ceil(System217.Math.sqrt(flatList.length))));
+  const [scaleX, scaleZ] = [gridSize / System217.Math.max(maximumX - minimumX, 1e-9), gridSize / System217.Math.max(maximumZ - minimumZ, 1e-9)];
+  const readCell = __name((value, minimum, scale) => System217.Math.max(0, System217.Math.min(gridSize - 1, System217.Math.floor((value - minimum) * scale))), "readCell");
+  const cellList = System217.Array.from({ length: gridSize * gridSize }, () => []);
+  for (const flat of flatList) {
+    const lastColumn = readCell(System217.Math.max(flat[0], flat[3], flat[6]), minimumX, scaleX);
+    const lastRow = readCell(System217.Math.max(flat[2], flat[5], flat[8]), minimumZ, scaleZ);
+    for (let row = readCell(System217.Math.min(flat[2], flat[5], flat[8]), minimumZ, scaleZ); row <= lastRow; ++row) {
+      for (let column = readCell(System217.Math.min(flat[0], flat[3], flat[6]), minimumX, scaleX); column <= lastColumn; ++column) {
+        cellList[row * gridSize + column].push(flat);
+      }
+    }
+  }
+  return (x, z) => {
+    if (!(x >= minimumX && x <= maximumX && z >= minimumZ && z <= maximumZ)) {
+      return null;
+    }
+    let height = -System217.Infinity;
+    let nearest = null;
+    for (const flat of cellList[readCell(z, minimumZ, scaleZ) * gridSize + readCell(x, minimumX, scaleX)]) {
+      const [ax2, ay2, az2, bx2, by2, bz2, cx2, cy2, cz2, area2] = flat;
+      const second = ((x - ax2) * (cz2 - az2) - (cx2 - ax2) * (z - az2)) / area2;
+      const third = ((bx2 - ax2) * (z - az2) - (x - ax2) * (bz2 - az2)) / area2;
+      if (second < SURFACE_EDGE_MARGIN || third < SURFACE_EDGE_MARGIN || second + third > 1 - SURFACE_EDGE_MARGIN) {
+        continue;
+      }
+      const y = ay2 + (by2 - ay2) * second + (cy2 - ay2) * third;
+      if (y > height) {
+        height = y;
+        nearest = flat;
+      }
+    }
+    if (nearest === null) {
+      return null;
+    }
+    const [ax, ay, az, bx, by, bz, cx, cy, cz, area] = nearest;
+    const normalX = (by - ay) * (cz - az) - (bz - az) * (cy - ay);
+    const normalZ = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+    const length = System217.Math.sqrt(normalX * normalX + area * area + normalZ * normalZ);
+    const sign = area < 0 ? 1 / length : -1 / length;
+    return { height, normal: { x: normalX * sign, y: System217.Math.abs(area) / length, z: normalZ * sign } };
+  };
+}
+__name(createTriangleSurface, "createTriangleSurface");
+function readModelTriangles(model, elements) {
+  const skinList = model.getSkinList();
+  return model.getDrawableList().map((drawable) => {
+    const description = drawable.meshDescription;
+    const skin = skinList[description.skinIndex];
+    const positions = Foliage3D.bakeVertices(description, skin !== void 0 ? skin.jointMatrixArray : null, model).positions;
+    return transformTriangles(positions, description.indices, elements);
+  });
+}
+__name(readModelTriangles, "readModelTriangles");
+function transformTriangles(positions, indices, elements) {
+  const hasIndices = indices !== null && indices !== void 0;
+  const count = hasIndices ? indices.length : positions.length / 3;
+  const triangles = new System217.Float64Array(count * 3);
+  for (let index = 0; index < count; ++index) {
+    const offset = (hasIndices ? indices[index] : index) * 3;
+    for (let axis = 0; axis < 3; ++axis) {
+      triangles[index * 3 + axis] = elements[axis] * positions[offset] + elements[4 + axis] * positions[offset + 1] + elements[8 + axis] * positions[offset + 2] + elements[12 + axis];
+    }
+  }
+  return triangles;
+}
+__name(transformTriangles, "transformTriangles");
+var SceneFoliage = class _SceneFoliage extends Object2 {
+  static {
+    __name(this, "SceneFoliage");
+  }
+  #renderer;
+  #dataEntry;
+  #foliage;
+  #typeList;
+  #windKey;
+  constructor(renderer, dataEntry) {
+    super();
+    this.#renderer = renderer;
+    this.#dataEntry = dataEntry;
+    this.#foliage = new Foliage3D(renderer);
+    this.#typeList = [];
+    this.#windKey = "";
+  }
+  getDataEntry() {
+    return this.#dataEntry;
+  }
+  getFoliage() {
+    return this.#foliage;
+  }
+  getModelEntryList() {
+    return this.#typeList.flatMap((type) => type.levelList.map((level) => level.modelEntry)).filter((modelEntry) => modelEntry !== null);
+  }
+  apply(settings, plan, drawOptions) {
+    const typeSettings = readFoliageTypes(settings);
+    const drawKey = System217.JSON.stringify(drawOptions);
+    const previousTypeList = this.#typeList;
+    this.#typeList = plan.map((levelPlanList, typeIndex) => {
+      const previousType = typeIndex < previousTypeList.length ? previousTypeList[typeIndex] : { levelList: [], drawKey: "", reach: 0 };
+      const levelSettings = readFoliageLevels(typeSettings[typeIndex]);
+      let isChanged = previousType.drawKey !== drawKey || previousType.levelList.length !== levelPlanList.length;
+      const levelList = levelPlanList.map((levelPlan, levelIndex) => {
+        const previousLevel = previousType.levelList[levelIndex];
+        const isMeshKept = previousLevel !== void 0 && previousLevel.key === levelPlan.key;
+        const partList = isMeshKept ? previousLevel.partList : this.#createParts(levelSettings[levelIndex], levelPlan.model);
+        const isOptionsKept = isMeshKept && partList.every((part, partIndex) => previousLevel.optionsList[partIndex] === levelPlan.optionsList[partIndex]);
+        isChanged = isChanged || !isOptionsKept;
+        if (isMeshKept) {
+          previousLevel.partList = [];
+        }
+        return { key: levelPlan.key, modelEntry: levelPlan.modelEntry, partList, optionsList: levelPlan.optionsList };
+      });
+      const type = { levelList, drawKey, reach: _SceneFoliage.#readReach(levelList) };
+      if (isChanged) {
+        this.#foliage.setTypeLevels(typeIndex, levelList.map((level) => level.partList.map((part, partIndex) => {
+          const options = { ...level.optionsList[partIndex], ...drawOptions };
+          return { mesh: part.mesh, material: options.material !== void 0 ? options.material : part.material, options };
+        })));
+      }
+      return type;
+    });
+    for (let typeIndex = plan.length; typeIndex < previousTypeList.length; ++typeIndex) {
+      this.#foliage.setTypeLevels(typeIndex, null);
+    }
+    this.#deleteParts(previousTypeList);
+    const wind = settings.wind !== void 0 ? settings.wind : null;
+    const windKey = System217.JSON.stringify(wind);
+    if (this.#windKey !== windKey) {
+      this.#windKey = windKey;
+      this.#foliage.setWind(wind);
+    }
+  }
+  #createParts(levelSettings, model) {
+    if (model !== null) {
+      return Foliage3D.createModelParts(this.#renderer, model);
+    }
+    const { type, ...options } = levelSettings.mesh;
+    for (const name of System217.Object.keys(options)) {
+      if (options[name] === null) {
+        delete options[name];
+      }
+    }
+    return [{ mesh: this.#renderer.createMesh(type === "grassTuft" ? createGrassTuftArrays(options) : createCrossPlaneArrays(options)), material: null }];
+  }
+  static #readReach(levelList) {
+    const reach = { side: 0, bottom: 0, top: 0 };
+    for (const { mesh } of levelList.flatMap((level) => level.partList)) {
+      const [x, y, z] = mesh.boundingCenter;
+      reach.side = System217.Math.max(reach.side, System217.Math.hypot(x, z) + mesh.boundingRadius);
+      reach.bottom = System217.Math.min(reach.bottom, y - mesh.boundingRadius);
+      reach.top = System217.Math.max(reach.top, y + mesh.boundingRadius);
+    }
+    return reach;
+  }
+  readBounds() {
+    const data = this.#dataEntry.data;
+    const minimum = [System217.Infinity, System217.Infinity, System217.Infinity];
+    const maximum = [-System217.Infinity, -System217.Infinity, -System217.Infinity];
+    for (let typeIndex = 0; typeIndex < this.#typeList.length && typeIndex < data.getTypeCount(); ++typeIndex) {
+      const { reach, levelList } = this.#typeList[typeIndex];
+      if (!levelList.some((level) => level.partList.length > 0)) {
+        continue;
+      }
+      for (const cell of data.readTypeCells(typeIndex)) {
+        const scale = cell.maximumScale;
+        for (let axis = 0; axis < 3; ++axis) {
+          minimum[axis] = System217.Math.min(minimum[axis], cell.minimum[axis] + (axis === 1 ? reach.bottom : -reach.side) * scale);
+          maximum[axis] = System217.Math.max(maximum[axis], cell.maximum[axis] + (axis === 1 ? reach.top : reach.side) * scale);
+        }
+      }
+    }
+    return minimum[0] <= maximum[0] ? { minimum, maximum } : null;
+  }
+  #deleteParts(typeList) {
+    for (const level of typeList.flatMap((type) => type.levelList)) {
+      level.partList.forEach((part) => this.#renderer.deleteMesh(part.mesh));
+    }
+  }
+  destroy() {
+    this.#foliage.destroy();
+    this.#deleteParts(this.#typeList);
+    this.#typeList = [];
+    super.destroy();
+  }
+};
+var System218 = globalThis;
 var DEFAULT_TEXTURE_SIZE2 = 512;
-var DEFAULT_LAYER_VALUES = System217.Object.freeze({ tileSize: 4, color: [1, 1, 1], roughness: 1, metallic: 0, normalScale: 1 });
+var DEFAULT_LAYER_VALUES = System218.Object.freeze({ tileSize: 4, color: [1, 1, 1], roughness: 1, metallic: 0, normalScale: 1 });
 var DEFAULT_PIXEL_ERROR2 = 5;
 var DEFAULT_HEIGHT_TRANSITION2 = 0.2;
 var DEFAULT_TRIPLANAR_SHARPNESS2 = 4;
@@ -91174,7 +91466,7 @@ var SceneTerrain = class extends Object2 {
   }
   createPlan(settings, readFileKey) {
     const layers = readTerrainLayers(settings);
-    const layerCount = System217.Math.max(layers.length, this.#dataEntry.data.getLayerCount());
+    const layerCount = System218.Math.max(layers.length, this.#dataEntry.data.getLayerCount());
     const pairList = [];
     for (let index = 0; index < layerCount; ++index) {
       const layer = index < layers.length ? layers[index] : {};
@@ -91211,7 +91503,7 @@ var SceneTerrain = class extends Object2 {
     this.#applyLayers(settings, plan);
     this.#applyMaterial(settings);
     this.#terrain.setPixelError(readValue2(settings, "pixelError", DEFAULT_PIXEL_ERROR2));
-    for (const name of new System217.Set([...System217.Object.keys(this.#drawOptions), ...System217.Object.keys(drawOptions)])) {
+    for (const name of new System218.Set([...System218.Object.keys(this.#drawOptions), ...System218.Object.keys(drawOptions)])) {
       if (this.#drawOptions[name] !== drawOptions[name]) {
         this.#terrain.setDrawOption(name, drawOptions[name]);
       }
@@ -91226,18 +91518,18 @@ var SceneTerrain = class extends Object2 {
       this.#layerSetKey = plan.layerSetKey;
       const anisotropy = readValue2(settings, "anisotropy", void 0);
       this.#layerSet = new TerrainLayerSet(this.#renderer, { layerCount: plan.layerCount, textureSize: plan.textureSize, anisotropy });
-      this.#imageKeyList = System217.Array.from({ length: plan.layerCount }, () => ({ color: "|", detail: "|" }));
+      this.#imageKeyList = System218.Array.from({ length: plan.layerCount }, () => ({ color: "|", detail: "|" }));
       this.#materialKey = "";
     }
     const layers = readTerrainLayers(settings);
     for (let index = 0; index < plan.layerCount; ++index) {
       const layer = index < layers.length ? layers[index] : {};
       const values = {};
-      for (const name of System217.Object.keys(DEFAULT_LAYER_VALUES)) {
+      for (const name of System218.Object.keys(DEFAULT_LAYER_VALUES)) {
         values[name] = readValue2(layer, name, DEFAULT_LAYER_VALUES[name]);
       }
       const appliedValues = this.#layerSet.getLayer(index);
-      if (System217.JSON.stringify(values) !== System217.JSON.stringify(appliedValues)) {
+      if (System218.JSON.stringify(values) !== System218.JSON.stringify(appliedValues)) {
         this.#layerSet.setLayer(index, values);
       }
     }
@@ -91293,7 +91585,7 @@ var SceneTerrain = class extends Object2 {
     super.destroy();
   }
 };
-var System218 = globalThis;
+var System219 = globalThis;
 var MtoonMaterialSet = class _MtoonMaterialSet extends Object2 {
   static {
     __name(this, "MtoonMaterialSet");
@@ -91314,22 +91606,22 @@ var MtoonMaterialSet = class _MtoonMaterialSet extends Object2 {
     this.#scrolledList = [];
     this.#movedList = [];
     this.#screenOutlinedList = [];
-    this.#lightTable = new System218.Map();
-    this.#textureTable = new System218.Map();
+    this.#lightTable = new System219.Map();
+    this.#textureTable = new System219.Map();
     this.#environmentKey = -1;
     this.#responseVersion = -1;
   }
   static async load(renderer, arrayBuffer, materialRanges) {
     const materialSet = new _MtoonMaterialSet(renderer);
     const images = readGlbImages(arrayBuffer);
-    const imageIndices = new System218.Set();
+    const imageIndices = new System219.Set();
     for (const materialRange of materialRanges) {
       for (const imageIndex of materialSet.readImageIndices(materialRange)) {
         imageIndices.add(imageIndex);
       }
     }
-    const decodedImages = new System218.Map();
-    await System218.Promise.all([...imageIndices].map(async (imageIndex) => {
+    const decodedImages = new System219.Map();
+    await System219.Promise.all([...imageIndices].map(async (imageIndex) => {
       const image = images[imageIndex];
       if (image !== void 0 && image.data.length > 0) {
         decodedImages.set(imageIndex, await decodeGlbImage(image));
@@ -91366,7 +91658,7 @@ var MtoonMaterialSet = class _MtoonMaterialSet extends Object2 {
     });
   }
   addMaterialRange(materialRange, decodedImages) {
-    const drawOptions = System218.Object.assign({ indexStart: materialRange.indexStart, indexCount: materialRange.indexCount }, materialRange.drawOptions);
+    const drawOptions = System219.Object.assign({ indexStart: materialRange.indexStart, indexCount: materialRange.indexCount }, materialRange.drawOptions);
     this.#drawOptionsList.push(drawOptions);
     const mtoon = materialRange.mtoon !== void 0 ? materialRange.mtoon : null;
     if (mtoon === null) {
@@ -91390,7 +91682,7 @@ var MtoonMaterialSet = class _MtoonMaterialSet extends Object2 {
     }
     if (isMtoonOutlined(mtoon) && mtoon.outlineWidthMode === MtoonOutlineWidthMode.screenCoordinates) {
       drawOptions.outlineWidthScale = 1;
-      const maximumDistance = mtoon.outlineScaledMaxDistance !== null ? mtoon.outlineScaledMaxDistance : System218.Infinity;
+      const maximumDistance = mtoon.outlineScaledMaxDistance !== null ? mtoon.outlineScaledMaxDistance : System219.Infinity;
       this.#screenOutlinedList.push({ drawOptions, maximumDistance });
     }
   }
@@ -91415,7 +91707,7 @@ var MtoonMaterialSet = class _MtoonMaterialSet extends Object2 {
     if (drawOptions.emissiveColor !== void 0) {
       textureTable.emissiveTexture = this.readImageTexture(mtoon.emissiveTexture, decodedImages, true);
     }
-    for (const [name, texture] of System218.Object.entries(textureTable)) {
+    for (const [name, texture] of System219.Object.entries(textureTable)) {
       if (texture !== null) {
         drawOptions[name] = texture;
       }
@@ -91461,7 +91753,7 @@ var MtoonMaterialSet = class _MtoonMaterialSet extends Object2 {
       return shadeTexture;
     }
     return this.readCachedTexture(`color ${shade.textureFactor.join(" ")}`, () => {
-      const whitePixels = { width: 1, height: 1, data: new System218.Uint8Array([255, 255, 255, 255]) };
+      const whitePixels = { width: 1, height: 1, data: new System219.Uint8Array([255, 255, 255, 255]) };
       const colorPixels = multiplyMtoonPixels(whitePixels, shade.textureFactor, this.#renderer.getColorSpace());
       return this.#renderer.createTexture(colorPixels, { isMipmapped: false });
     });
@@ -91512,7 +91804,7 @@ var MtoonMaterialSet = class _MtoonMaterialSet extends Object2 {
   readImagePixels(image) {
     const webGL2RenderingContext = this.#renderer.getWebGL2RenderingContext();
     const texture = this.#renderer.createTexture(image, { isMipmapped: false, isColorData: false });
-    const data = new System218.Uint8Array(image.width * image.height * 4);
+    const data = new System219.Uint8Array(image.width * image.height * 4);
     const previousFramebuffer = webGL2RenderingContext.getParameter(webGL2RenderingContext.READ_FRAMEBUFFER_BINDING);
     const framebuffer = webGL2RenderingContext.createFramebuffer();
     webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.READ_FRAMEBUFFER, framebuffer);
@@ -91545,13 +91837,13 @@ var MtoonMaterialSet = class _MtoonMaterialSet extends Object2 {
     const { drawOptions, speed, scroll } = motion;
     const isRotatedFirst = motion.isMasked || !motion.isScrolledFirst;
     const rotation = drawOptions.uvMotion.rotation + motion.rotationSpeed * deltaTime;
-    drawOptions.uvMotion.rotation = motion.isMasked ? rotation : rotation % (System218.Math.PI * 2);
+    drawOptions.uvMotion.rotation = motion.isMasked ? rotation : rotation % (System219.Math.PI * 2);
     for (let axis = 0; axis < 2; ++axis) {
       const value = scroll[axis] + speed[axis] * deltaTime;
       scroll[axis] = motion.isMasked || !isRotatedFirst ? value : value % 1;
     }
-    const cosine = isRotatedFirst ? 1 : System218.Math.cos(drawOptions.uvMotion.rotation);
-    const sine = isRotatedFirst ? 0 : System218.Math.sin(drawOptions.uvMotion.rotation);
+    const cosine = isRotatedFirst ? 1 : System219.Math.cos(drawOptions.uvMotion.rotation);
+    const sine = isRotatedFirst ? 0 : System219.Math.sin(drawOptions.uvMotion.rotation);
     drawOptions.uvTransform[0] = cosine * scroll[0] + sine * scroll[1];
     drawOptions.uvTransform[1] = cosine * scroll[1] - sine * scroll[0];
   }
@@ -91583,7 +91875,7 @@ var MtoonMaterialSet = class _MtoonMaterialSet extends Object2 {
   }
   updateScreenOutline(distance, fieldOfView) {
     for (const { drawOptions, maximumDistance } of this.#screenOutlinedList) {
-      drawOptions.outlineWidthScale = 2 * System218.Math.min(distance, maximumDistance) * System218.Math.tan(fieldOfView / 2);
+      drawOptions.outlineWidthScale = 2 * System219.Math.min(distance, maximumDistance) * System219.Math.tan(fieldOfView / 2);
     }
   }
   destroy() {
@@ -91598,28 +91890,28 @@ var MtoonMaterialSet = class _MtoonMaterialSet extends Object2 {
     this.#screenOutlinedList = [];
   }
 };
-var System219 = globalThis;
-var STALE_TASK = System219.Symbol("staleTask");
-var EMPTY_RECORD = System219.Object.freeze({});
-var EMPTY_TEXTURE_TABLE = new System219.Map();
+var System220 = globalThis;
+var STALE_TASK = System220.Symbol("staleTask");
+var EMPTY_RECORD = System220.Object.freeze({});
+var EMPTY_TEXTURE_TABLE = new System220.Map();
 var DEFAULT_SHADOW_STRENGTH = 0.6;
 var DEFAULT_SHADOW_MARGIN = 0.05;
 var DEFAULT_FIT_MARGIN = 1.1;
 var DEFAULT_PROBE_EXTENT = 5;
-var SOURCE_VALUE_NAME_LIST = ["prefab", "terrain", "model", "isMtoonFollowed", "mesh", "material", "drawableMaterials", "drawOptions", "lightmapName"];
+var SOURCE_VALUE_NAME_LIST = ["prefab", "terrain", "foliage", "model", "isMtoonFollowed", "mesh", "material", "drawableMaterials", "drawOptions", "lightmapName"];
 var MOTION_SAMPLE_COUNT = 12;
 var BYTE_SCALE = 1 / 255;
 function readFileBytes(file, path) {
-  if (file instanceof System219.Uint8Array) {
+  if (file instanceof System220.Uint8Array) {
     return file;
   }
-  if (file instanceof System219.ArrayBuffer) {
-    return new System219.Uint8Array(file);
+  if (file instanceof System220.ArrayBuffer) {
+    return new System220.Uint8Array(file);
   }
-  if (System219.ArrayBuffer.isView(file)) {
-    return new System219.Uint8Array(file.buffer, file.byteOffset, file.byteLength);
+  if (System220.ArrayBuffer.isView(file)) {
+    return new System220.Uint8Array(file.buffer, file.byteOffset, file.byteLength);
   }
-  throw new System219.Error(`Scene3D: \uD30C\uC77C ${path} \uC744(\uB97C) \uC77D\uC9C0 \uBABB\uD588\uB2E4. (\uC77D\uB294 \uD568\uC218\uAC00 Uint8Array \uB97C \uB3CC\uB824\uC8FC\uC9C0 \uC54A\uC558\uB2E4)`);
+  throw new System220.Error(`Scene3D: \uD30C\uC77C ${path} \uC744(\uB97C) \uC77D\uC9C0 \uBABB\uD588\uB2E4. (\uC77D\uB294 \uD568\uC218\uAC00 Uint8Array \uB97C \uB3CC\uB824\uC8FC\uC9C0 \uC54A\uC558\uB2E4)`);
 }
 __name(readFileBytes, "readFileBytes");
 function readArrayBuffer(bytes) {
@@ -91635,7 +91927,7 @@ function isHdrFile(bytes) {
 }
 __name(isHdrFile, "isHdrFile");
 function decodeImageBytes(bytes) {
-  return decodeStraightImage(new System219.Blob([bytes]), { premultiplyAlpha: "none", colorSpaceConversion: "none" });
+  return decodeStraightImage(new System220.Blob([bytes]), { premultiplyAlpha: "none", colorSpaceConversion: "none" });
 }
 __name(decodeImageBytes, "decodeImageBytes");
 async function readFacePixels(bytes) {
@@ -91644,14 +91936,14 @@ async function readFacePixels(bytes) {
     return { size: hdrImage.getWidth(), data: hdrImage.getData() };
   }
   const image = await decodeImageBytes(bytes);
-  const canvas = new System219.OffscreenCanvas(image.width, image.height);
+  const canvas = new System220.OffscreenCanvas(image.width, image.height);
   const canvasRenderingContext = canvas.getContext("2d", { willReadFrequently: true });
   canvasRenderingContext.drawImage(image, 0, 0);
   const pixels = canvasRenderingContext.getImageData(0, 0, image.width, image.height).data;
-  const data = new System219.Float32Array(pixels.length);
+  const data = new System220.Float32Array(pixels.length);
   for (let index = 0; index < pixels.length; ++index) {
     const value = pixels[index] * BYTE_SCALE;
-    data[index] = index % 4 === 3 ? value : value <= 0.04045 ? value / 12.92 : System219.Math.pow((value + 0.055) / 1.055, 2.4);
+    data[index] = index % 4 === 3 ? value : value <= 0.04045 ? value / 12.92 : System220.Math.pow((value + 0.055) / 1.055, 2.4);
   }
   return { size: image.width, data };
 }
@@ -91688,7 +91980,7 @@ var SceneObject3D = class extends Object2 {
     return this.#scene.changeObject(this.#record, values);
   }
   setModel(file, bytes = null) {
-    const values = { prefab: null, terrain: null, model: file, mesh: null, animation: null, morphWeights: null };
+    const values = { prefab: null, terrain: null, foliage: null, model: file, mesh: null, animation: null, morphWeights: null };
     if (file === null || bytes === null) {
       return this.#scene.changeObject(this.#record, values);
     }
@@ -91737,6 +92029,24 @@ var SceneObject3D = class extends Object2 {
   updateTerrainWeights(region = void 0) {
     this.#scene.updateObjectTerrain(this.#record, region, false);
   }
+  getFoliage() {
+    this.#scene.refreshLayout();
+    const foliage = this.#record.foliage;
+    return foliage !== null ? foliage.getFoliage() : null;
+  }
+  getFoliageData() {
+    const foliage = this.#record.foliage;
+    return foliage !== null ? foliage.getDataEntry().data : null;
+  }
+  updateFoliage() {
+    this.#scene.updateObjectFoliage(this.#record);
+  }
+  createFoliageSurface() {
+    return this.#scene.createObjectFoliageSurface(this.#record);
+  }
+  snapFoliage(region = void 0) {
+    return this.#scene.snapObjectFoliage(this.#record, region);
+  }
   getPrefabRoot() {
     const root = this.#record.root;
     return root !== null ? root.object : null;
@@ -91782,7 +92092,7 @@ var Scene3D = class _Scene3D extends Object2 {
   #materialTable;
   #toonMaterialTable;
   #modelTable;
-  #terrainDataTable;
+  #fieldDataTable;
   #meshTable;
   #meshMaterialTable;
   #recordList;
@@ -91813,25 +92123,25 @@ var Scene3D = class _Scene3D extends Object2 {
     this.#colorSpace = options.colorSpace !== void 0 ? readColorSpace(options.colorSpace) : readEngineColorSpace();
     this.#data = { kind: SCENE3D_KIND, version: SCENE3D_VERSION, name: options.name !== void 0 ? options.name : "", colorSpace: this.#colorSpace };
     this.#readFile = options.readFile !== void 0 ? options.readFile : null;
-    this.#givenFileTable = new System219.Map();
-    this.#fileRevisionTable = new System219.Map();
-    this.#fetchedFileTable = new System219.Map();
+    this.#givenFileTable = new System220.Map();
+    this.#fileRevisionTable = new System220.Map();
+    this.#fetchedFileTable = new System220.Map();
     this.#queue = new DrawQueue3D();
     this.#camera = new Camera3D();
     this.#recordList = [];
-    this.#recordTable = new System219.Map();
+    this.#recordTable = new System220.Map();
     this.#recordSerial = 0;
-    this.#heldObjectSet = new System219.Set();
-    this.#heldMaterialSet = new System219.Set();
-    this.#prefabTable = new System219.Map();
-    this.#prefabMaterialTable = new System219.Map();
-    this.#stalePrefabFileSet = new System219.Set();
-    this.#terrainDataTable = new System219.Map();
+    this.#heldObjectSet = new System220.Set();
+    this.#heldMaterialSet = new System220.Set();
+    this.#prefabTable = new System220.Map();
+    this.#prefabMaterialTable = new System220.Map();
+    this.#stalePrefabFileSet = new System220.Set();
+    this.#fieldDataTable = new System220.Map();
     this.#isObjectListDirty = false;
     this.#layoutSerial = 0;
     this.#elapsedTime = 0;
-    this.#viewSet = new System219.Set();
-    this.#taskPromise = System219.Promise.resolve();
+    this.#viewSet = new System220.Set();
+    this.#taskPromise = System220.Promise.resolve();
     this.#pendingTaskCount = 0;
     this.#resourceSerial = 0;
     this.#isDestroyed = false;
@@ -91853,28 +92163,28 @@ var Scene3D = class _Scene3D extends Object2 {
     }
   }
   static async loadFromUrl(webGL2RenderingContext, url) {
-    const sceneUrl = new System219.URL(url, System219.document !== void 0 ? System219.document.baseURI : System219.location.href).href;
+    const sceneUrl = new System220.URL(url, System220.document !== void 0 ? System220.document.baseURI : System220.location.href).href;
     const readUrl = __name(async (fileUrl) => {
-      const response = await System219.fetch(fileUrl);
+      const response = await System220.fetch(fileUrl);
       if (!isResponseSuccess(response, fileUrl)) {
-        throw new System219.Error(`Scene3D: \uD30C\uC77C\uC744 \uBC1B\uC9C0 \uBABB\uD588\uB2E4. (${fileUrl}, ${response.status})`);
+        throw new System220.Error(`Scene3D: \uD30C\uC77C\uC744 \uBC1B\uC9C0 \uBABB\uD588\uB2E4. (${fileUrl}, ${response.status})`);
       }
-      return new System219.Uint8Array(await response.arrayBuffer());
+      return new System220.Uint8Array(await response.arrayBuffer());
     }, "readUrl");
-    const jsonText = new System219.TextDecoder().decode(await readUrl(sceneUrl));
+    const jsonText = new System220.TextDecoder().decode(await readUrl(sceneUrl));
     return _Scene3D.createFromFiles(webGL2RenderingContext, jsonText, (path) => readUrl(readSceneFileUrl(sceneUrl, path)));
   }
   static async createFromFiles(webGL2RenderingContext, jsonText, readFile) {
     const data = parseSceneText(jsonText);
     const colorSpace = isGiven(data.colorSpace) ? data.colorSpace : ColorSpace.gamma;
-    const engine = System219.vanillaEngine;
+    const engine = System220.vanillaEngine;
     if (engine !== void 0 && engine !== null && readEngineColorSpace() !== colorSpace) {
-      System219.console.warn(`Scene3D: \uC52C \uD30C\uC77C\uC758 \uC0C9 \uACF5\uAC04(${colorSpace})\uC774 \uC5D4\uC9C4\uC758 \uC0C9 \uACF5\uAC04(${readEngineColorSpace()})\uACFC \uB2E4\uB985\uB2C8\uB2E4. \uC774 \uC52C\uC740 \uC52C \uD30C\uC77C\uC758 \uC0C9 \uACF5\uAC04\uC73C\uB85C \uADF8\uB9BD\uB2C8\uB2E4.`);
+      System220.console.warn(`Scene3D: \uC52C \uD30C\uC77C\uC758 \uC0C9 \uACF5\uAC04(${colorSpace})\uC774 \uC5D4\uC9C4\uC758 \uC0C9 \uACF5\uAC04(${readEngineColorSpace()})\uACFC \uB2E4\uB985\uB2C8\uB2E4. \uC774 \uC52C\uC740 \uC52C \uD30C\uC77C\uC758 \uC0C9 \uACF5\uAC04\uC73C\uB85C \uADF8\uB9BD\uB2C8\uB2E4.`);
     }
     const scene = new _Scene3D(webGL2RenderingContext, { colorSpace, readFile });
     scene.#data = data;
     scene.#recordList = scene.#readList("objects").map((object) => scene.#createRecord(object));
-    scene.#recordTable = new System219.Map(scene.#recordList.map((record) => [record.data.name, record]));
+    scene.#recordTable = new System220.Map(scene.#recordList.map((record) => [record.data.name, record]));
     try {
       await scene.#enqueue((serial) => scene.#buildResources(serial));
     } catch (error) {
@@ -91888,7 +92198,7 @@ var Scene3D = class _Scene3D extends Object2 {
       return;
     }
     this.#isDestroyed = true;
-    for (const view of System219.Array.from(this.#viewSet)) {
+    for (const view of System220.Array.from(this.#viewSet)) {
       this.detachFromView(view);
     }
     this.#releaseResources();
@@ -91903,7 +92213,7 @@ var Scene3D = class _Scene3D extends Object2 {
     this.#recordList = [];
     this.#recordTable.clear();
     this.#givenFileTable.clear();
-    this.#terrainDataTable.clear();
+    this.#fieldDataTable.clear();
     super.destroy();
   }
   toJsonText() {
@@ -91951,19 +92261,19 @@ var Scene3D = class _Scene3D extends Object2 {
     return isGiven(value) ? cloneSceneValue(value) : null;
   }
   setSettings(section, values) {
-    if (!System219.Object.values(SceneSection3D).includes(section)) {
-      throw new System219.Error(`Scene3D: \uBAA8\uB974\uB294 \uAD6C\uC5ED\uC774\uB2E4. (${section})`);
+    if (!System220.Object.values(SceneSection3D).includes(section)) {
+      throw new System220.Error(`Scene3D: \uBAA8\uB974\uB294 \uAD6C\uC5ED\uC774\uB2E4. (${section})`);
     }
     const previousValue = this.#data[section];
     let nextValue = void 0;
     if (values !== null) {
-      nextValue = typeof values === "object" && !System219.Array.isArray(values) ? mergeSceneRecord(previousValue, values) : cloneSceneValue(values);
+      nextValue = typeof values === "object" && !System220.Array.isArray(values) ? mergeSceneRecord(previousValue, values) : cloneSceneValue(values);
     }
     checkSceneSection(section, nextValue);
     this.#writeDataValue(section, nextValue);
     this.#applySection(section);
     if (!this.#isSectionLoadNeeded(section)) {
-      return System219.Promise.resolve();
+      return System220.Promise.resolve();
     }
     return this.#enqueue(async (serial) => {
       try {
@@ -91986,7 +92296,7 @@ var Scene3D = class _Scene3D extends Object2 {
   }
   setActiveCamera(name) {
     if (!this.getCameraNameList().includes(name)) {
-      throw new System219.Error(`Scene3D: \uCE74\uBA54\uB77C "${name}" \uC774(\uAC00) \uC5C6\uB2E4.`);
+      throw new System220.Error(`Scene3D: \uCE74\uBA54\uB77C "${name}" \uC774(\uAC00) \uC5C6\uB2E4.`);
     }
     this.#data.activeCamera = name;
   }
@@ -92034,7 +92344,7 @@ var Scene3D = class _Scene3D extends Object2 {
   }
   setMaterialSettings(name, values) {
     if (this.#prefabMaterialTable.has(name)) {
-      throw new System219.Error(`Scene3D: \uD504\uB9AC\uD339 \uC548\uC758 \uC7AC\uC9C8\uC740 \uACE0\uCE58\uC9C0 \uBABB\uD55C\uB2E4. ("${name}", \uC6D0\uBCF8 \uD30C\uC77C\uC744 \uACE0\uCE5C\uB2E4)`);
+      throw new System220.Error(`Scene3D: \uD504\uB9AC\uD339 \uC548\uC758 \uC7AC\uC9C8\uC740 \uACE0\uCE58\uC9C0 \uBABB\uD55C\uB2E4. ("${name}", \uC6D0\uBCF8 \uD30C\uC77C\uC744 \uACE0\uCE5C\uB2E4)`);
     }
     const materials = this.#readList("materials");
     const index = materials.findIndex((material) => material.name === name);
@@ -92060,18 +92370,18 @@ var Scene3D = class _Scene3D extends Object2 {
   renameMaterial(name, newName) {
     const material = this.#readList("materials").find((entry) => entry.name === name);
     if (material === void 0) {
-      throw new System219.Error(`Scene3D: \uC7AC\uC9C8 "${name}" \uC774(\uAC00) \uC5C6\uB2E4.`);
+      throw new System220.Error(`Scene3D: \uC7AC\uC9C8 "${name}" \uC774(\uAC00) \uC5C6\uB2E4.`);
     }
     if (typeof newName !== "string" || newName === "") {
-      throw new System219.Error("Scene3D: \uC7AC\uC9C8\uC758 name \uC774(\uAC00) \uC5C6\uB2E4.");
+      throw new System220.Error("Scene3D: \uC7AC\uC9C8\uC758 name \uC774(\uAC00) \uC5C6\uB2E4.");
     }
     if (newName === name) {
       return;
     }
     if (this.getMaterialNameList().includes(newName) || this.#prefabMaterialTable.has(newName)) {
-      throw new System219.Error(`Scene3D: \uC7AC\uC9C8\uC758 \uC774\uB984 "${newName}" \uC774(\uAC00) \uACB9\uCE5C\uB2E4.`);
+      throw new System220.Error(`Scene3D: \uC7AC\uC9C8\uC758 \uC774\uB984 "${newName}" \uC774(\uAC00) \uACB9\uCE5C\uB2E4.`);
     }
-    for (const entry of new System219.Set([material, ...this.#heldMaterialSet])) {
+    for (const entry of new System220.Set([material, ...this.#heldMaterialSet])) {
       if (entry.name === name) {
         entry.name = newName;
       }
@@ -92080,7 +92390,8 @@ var Scene3D = class _Scene3D extends Object2 {
       if (data.material === name) {
         data.material = newName;
       }
-      for (const entry of isGiven(data.drawableMaterials) ? data.drawableMaterials : []) {
+      const foliageLevelList = isGiven(data.foliage) ? readFoliageTypes(data.foliage).flatMap(readFoliageLevels) : [];
+      for (const entry of [...isGiven(data.drawableMaterials) ? data.drawableMaterials : [], ...foliageLevelList]) {
         if (entry.material === name) {
           entry.material = newName;
         }
@@ -92096,7 +92407,7 @@ var Scene3D = class _Scene3D extends Object2 {
   removeMaterial(name) {
     const user = this.#recordList.find((record) => readObjectMaterialNames(record.data).includes(name));
     if (user !== void 0) {
-      throw new System219.Error(`Scene3D: \uBB3C\uCCB4 "${user.data.name}" \uC774(\uAC00) \uC7AC\uC9C8 "${name}" \uC744(\uB97C) \uC4F4\uB2E4.`);
+      throw new System220.Error(`Scene3D: \uBB3C\uCCB4 "${user.data.name}" \uC774(\uAC00) \uC7AC\uC9C8 "${name}" \uC744(\uB97C) \uC4F4\uB2E4.`);
     }
     this.#data.materials = this.#readList("materials").filter((material) => material.name !== name);
     this.#deleteMaterialEntry(name);
@@ -92114,7 +92425,7 @@ var Scene3D = class _Scene3D extends Object2 {
   findObjectsByUserData(name, value = void 0) {
     return this.#recordList.filter((record) => {
       const userData = record.data.userData;
-      return isGiven(userData) && System219.Object.prototype.hasOwnProperty.call(userData, name) && (value === void 0 || isSameSceneValue(userData[name], value));
+      return isGiven(userData) && System220.Object.prototype.hasOwnProperty.call(userData, name) && (value === void 0 || isSameSceneValue(userData[name], value));
     }).map((record) => record.object);
   }
   findSlot() {
@@ -92125,19 +92436,19 @@ var Scene3D = class _Scene3D extends Object2 {
     return this.addObjectList([settings]).then((objectList) => objectList[0]);
   }
   addObjectList(settingsList) {
-    const dataTable = new System219.Map();
+    const dataTable = new System220.Map();
     for (const settings of settingsList) {
       const data = mergeSceneRecord(null, settings);
       if (typeof data.name !== "string" || data.name === "") {
-        throw new System219.Error("Scene3D: \uBB3C\uCCB4\uC758 name \uC774(\uAC00) \uC5C6\uB2E4.");
+        throw new System220.Error("Scene3D: \uBB3C\uCCB4\uC758 name \uC774(\uAC00) \uC5C6\uB2E4.");
       }
       if (this.#recordTable.has(data.name) || dataTable.has(data.name)) {
-        throw new System219.Error(`Scene3D: \uBB3C\uCCB4\uC758 \uC774\uB984 "${data.name}" \uC774(\uAC00) \uACB9\uCE5C\uB2E4.`);
+        throw new System220.Error(`Scene3D: \uBB3C\uCCB4\uC758 \uC774\uB984 "${data.name}" \uC774(\uAC00) \uACB9\uCE5C\uB2E4.`);
       }
       dataTable.set(data.name, data);
     }
-    this.#checkObjects(System219.Array.from(dataTable.values(), (data) => ({ data, previousData: null })), dataTable);
-    const recordList = System219.Array.from(dataTable.values(), (data) => this.#createRecord(data));
+    this.#checkObjects(System220.Array.from(dataTable.values(), (data) => ({ data, previousData: null })), dataTable);
+    const recordList = System220.Array.from(dataTable.values(), (data) => this.#createRecord(data));
     for (const record of recordList) {
       this.#recordList.push(record);
       this.#recordTable.set(record.data.name, record);
@@ -92158,7 +92469,7 @@ var Scene3D = class _Scene3D extends Object2 {
     return this.#changeObjects(settingsList.map((settings) => {
       const record = this.#findRecord(settings.name);
       if (record === null) {
-        throw new System219.Error(`Scene3D: \uBB3C\uCCB4 "${settings.name}" \uC774(\uAC00) \uC5C6\uB2E4.`);
+        throw new System220.Error(`Scene3D: \uBB3C\uCCB4 "${settings.name}" \uC774(\uAC00) \uC5C6\uB2E4.`);
       }
       return { record, values: settings };
     }), false);
@@ -92166,10 +92477,10 @@ var Scene3D = class _Scene3D extends Object2 {
   renameObject(name, newName) {
     const record = this.#findRecord(name);
     if (record === null) {
-      throw new System219.Error(`Scene3D: \uBB3C\uCCB4 "${name}" \uC774(\uAC00) \uC5C6\uB2E4.`);
+      throw new System220.Error(`Scene3D: \uBB3C\uCCB4 "${name}" \uC774(\uAC00) \uC5C6\uB2E4.`);
     }
     if (typeof newName !== "string" || newName === "") {
-      throw new System219.Error("Scene3D: \uBB3C\uCCB4\uC758 name \uC774(\uAC00) \uC5C6\uB2E4.");
+      throw new System220.Error("Scene3D: \uBB3C\uCCB4\uC758 name \uC774(\uAC00) \uC5C6\uB2E4.");
     }
     this.#checkDocumentRecord(record);
     if (newName === name) {
@@ -92177,7 +92488,7 @@ var Scene3D = class _Scene3D extends Object2 {
     }
     for (const nextName of [newName, ...record.partList.map((part) => `${newName}/${part.partName}`)]) {
       if (this.#recordTable.has(nextName)) {
-        throw new System219.Error(`Scene3D: \uBB3C\uCCB4\uC758 \uC774\uB984 "${nextName}" \uC774(\uAC00) \uACB9\uCE5C\uB2E4.`);
+        throw new System220.Error(`Scene3D: \uBB3C\uCCB4\uC758 \uC774\uB984 "${nextName}" \uC774(\uAC00) \uACB9\uCE5C\uB2E4.`);
       }
     }
     for (const data of [...this.#recordList.map((entry) => entry.data), ...this.#heldObjectSet]) {
@@ -92189,6 +92500,9 @@ var Scene3D = class _Scene3D extends Object2 {
       }
       if (data.parent === name) {
         data.parent = newName;
+      }
+      if (isGiven(data.foliage) && data.foliage.surface === name) {
+        data.foliage.surface = newName;
       }
     }
     for (const camera of this.#readList("cameras")) {
@@ -92206,18 +92520,18 @@ var Scene3D = class _Scene3D extends Object2 {
     this.#isObjectListDirty = true;
   }
   reorderObjectList(nameList, nextName = null) {
-    const movedSet = new System219.Set();
+    const movedSet = new System220.Set();
     for (const name of nameList) {
       const record = this.#findRecord(name);
       if (record === null) {
-        throw new System219.Error(`Scene3D: \uBB3C\uCCB4 "${name}" \uC774(\uAC00) \uC5C6\uB2E4.`);
+        throw new System220.Error(`Scene3D: \uBB3C\uCCB4 "${name}" \uC774(\uAC00) \uC5C6\uB2E4.`);
       }
       this.#checkDocumentRecord(record);
       movedSet.add(record);
     }
     const nextRecord = nextName !== null ? this.#findRecord(nextName) : null;
     if (nextName !== null && (nextRecord === null || movedSet.has(nextRecord))) {
-      throw new System219.Error(`Scene3D: \uBB3C\uCCB4 "${nextName}" \uC55E\uC5D0 \uB193\uC9C0 \uBABB\uD55C\uB2E4. (\uC5C6\uAC70\uB098 \uC62E\uAE30\uB294 \uBB3C\uCCB4\uB2E4)`);
+      throw new System220.Error(`Scene3D: \uBB3C\uCCB4 "${nextName}" \uC55E\uC5D0 \uB193\uC9C0 \uBABB\uD55C\uB2E4. (\uC5C6\uAC70\uB098 \uC62E\uAE30\uB294 \uBB3C\uCCB4\uB2E4)`);
     }
     if (nextRecord !== null) {
       this.#checkDocumentRecord(nextRecord);
@@ -92237,7 +92551,7 @@ var Scene3D = class _Scene3D extends Object2 {
     if (removedList.length === 0) {
       return;
     }
-    const childTable = new System219.Map();
+    const childTable = new System220.Map();
     for (const record of this.#recordList) {
       const parentName = record.data.parent;
       if (isGiven(parentName)) {
@@ -92360,15 +92674,15 @@ var Scene3D = class _Scene3D extends Object2 {
     return this.#changeObjects([{ record, values }], isFileChanged);
   }
   #changeObjects(entryList, isFileChanged) {
-    const changeTable = new System219.Map();
-    const dataTable = new System219.Map();
+    const changeTable = new System220.Map();
+    const dataTable = new System220.Map();
     for (const { record, values } of entryList) {
       if (record.isRemoved) {
-        throw new System219.Error(`Scene3D: \uBE80 \uBB3C\uCCB4\uB294 \uACE0\uCE58\uC9C0 \uBABB\uD55C\uB2E4. ("${record.data.name}")`);
+        throw new System220.Error(`Scene3D: \uBE80 \uBB3C\uCCB4\uB294 \uACE0\uCE58\uC9C0 \uBABB\uD55C\uB2E4. ("${record.data.name}")`);
       }
       this.#checkDocumentRecord(record);
       if (values.name !== void 0 && values.name !== record.data.name) {
-        throw new System219.Error("Scene3D: \uBB3C\uCCB4\uC758 \uC774\uB984\uC740 \uBC14\uAFB8\uC9C0 \uBABB\uD55C\uB2E4. (renameObject \uB85C \uBC14\uAFBC\uB2E4)");
+        throw new System220.Error("Scene3D: \uBB3C\uCCB4\uC758 \uC774\uB984\uC740 \uBC14\uAFB8\uC9C0 \uBABB\uD55C\uB2E4. (renameObject \uB85C \uBC14\uAFBC\uB2E4)");
       }
       this.#writeAnimationTime(record);
       const change = changeTable.get(record);
@@ -92385,7 +92699,7 @@ var Scene3D = class _Scene3D extends Object2 {
       }
     }
     if (sourceRecordList.length === 0) {
-      return System219.Promise.resolve();
+      return System220.Promise.resolve();
     }
     changeTable.forEach((change) => this.#heldObjectSet.add(change.previousData));
     return this.#enqueue(async (serial) => {
@@ -92471,7 +92785,7 @@ var Scene3D = class _Scene3D extends Object2 {
     if (isGiven(data.scale)) {
       worldMatrix.scale(data.scale[0], data.scale[1], data.scale[2]);
     }
-    if (isGiven(data.terrain)) {
+    if (isGiven(data.terrain) || isGiven(data.foliage)) {
       const elements = worldMatrix.getElements();
       worldMatrix = Matrix4.createTranslation(elements[12], elements[13], elements[14]);
     }
@@ -92488,6 +92802,9 @@ var Scene3D = class _Scene3D extends Object2 {
     record.modelMatrix = modelMatrix;
     if (record.terrain !== null) {
       this.#placeTerrain(record.terrain.getTerrain(), worldMatrix);
+    }
+    if (record.foliage !== null) {
+      this.#placeTerrain(record.foliage.getFoliage(), worldMatrix);
     }
     record.worldBounds = transformBounds(restBounds, modelMatrix);
     record.worldMotionBounds = transformBounds(uniteBounds(restBounds, this.#readMotionBounds(record)), modelMatrix);
@@ -92520,6 +92837,77 @@ var Scene3D = class _Scene3D extends Object2 {
       }
     }
     this.#isProbeDirty = true;
+  }
+  updateObjectFoliage(record) {
+    if (record.foliage === null) {
+      return;
+    }
+    const dataEntry = record.foliage.getDataEntry();
+    dataEntry.isEdited = true;
+    for (const user of this.#recordList) {
+      if (user.foliage !== null && user.foliage.getDataEntry() === dataEntry) {
+        user.restBounds = user.foliage.readBounds();
+        user.isLayoutDirty = true;
+        this.#isLayoutDirty = true;
+      }
+    }
+    this.#isProbeDirty = true;
+  }
+  #findSurfaceRecord(record) {
+    const surfaceName = isGiven(record.data.foliage) ? record.data.foliage.surface : void 0;
+    return isGiven(surfaceName) ? this.#findRecord(surfaceName) : null;
+  }
+  createObjectFoliageSurface(record) {
+    this.refreshLayout();
+    const surfaceRecord = record.foliage !== null ? this.#findSurfaceRecord(record) : null;
+    if (surfaceRecord === null) {
+      return null;
+    }
+    const origin = record.worldMatrix.getElements();
+    if (surfaceRecord.terrain !== null) {
+      const surfaceOrigin = surfaceRecord.worldMatrix.getElements();
+      const [offsetX, offsetY, offsetZ] = [12, 13, 14].map((index) => origin[index] - surfaceOrigin[index]);
+      const readSurface = createSurfaceReader(surfaceRecord.terrain.getDataEntry().data);
+      if (offsetX === 0 && offsetY === 0 && offsetZ === 0) {
+        return readSurface;
+      }
+      return (x, z, layerIndex) => {
+        const point = readSurface(x + offsetX, z + offsetZ, layerIndex);
+        return point !== null ? { height: point.height - offsetY, normal: point.normal, layerWeight: point.layerWeight } : null;
+      };
+    }
+    const trianglesList = [];
+    for (const part of [surfaceRecord, ...surfaceRecord.partList]) {
+      const matrix = Matrix4.createTranslation(-origin[12], -origin[13], -origin[14]);
+      matrix.multiply(part.modelMatrix);
+      if (part.mesh !== null) {
+        const { positions, indices } = createSceneGeometry(part.data.mesh);
+        trianglesList.push(transformTriangles(positions, indices, matrix.getElements()));
+      } else if (part.model !== null) {
+        trianglesList.push(...readModelTriangles(this.#readDrawnModel(part), matrix.getElements()));
+      }
+    }
+    return trianglesList.length > 0 ? createTriangleSurface(trianglesList) : null;
+  }
+  snapObjectFoliage(record, region) {
+    const surface = region !== null ? this.createObjectFoliageSurface(record) : null;
+    if (surface === null) {
+      return null;
+    }
+    const surfaceRecord = this.#findSurfaceRecord(record);
+    let area = null;
+    if (region !== void 0 && surfaceRecord.terrain !== null) {
+      const origin = record.worldMatrix.getElements();
+      const surfaceOrigin = surfaceRecord.worldMatrix.getElements();
+      area = FoliageData.readTerrainArea(surfaceRecord.terrain.getDataEntry().data, region);
+      area.x -= origin[12] - surfaceOrigin[12];
+      area.z -= origin[14] - surfaceOrigin[14];
+    }
+    const change = record.foliage.getDataEntry().data.snapToSurface(surface, area);
+    if (change !== null) {
+      this.updateObjectFoliage(record);
+    }
+    return change;
   }
   #readMotionBounds(record) {
     const modelEntry = record.modelEntry;
@@ -92575,12 +92963,12 @@ var Scene3D = class _Scene3D extends Object2 {
   }
   #checkDocumentRecord(record) {
     if (record.root !== null) {
-      throw new System219.Error(`Scene3D: \uD504\uB9AC\uD339 \uC548\uC758 \uBB3C\uCCB4 "${record.data.name}" \uC740(\uB294) \uACE0\uCE58\uC9C0 \uBABB\uD55C\uB2E4. (\uC6D0\uBCF8 \uD30C\uC77C ${record.root.data.prefab} \uC744(\uB97C) \uACE0\uCE5C\uB2E4)`);
+      throw new System220.Error(`Scene3D: \uD504\uB9AC\uD339 \uC548\uC758 \uBB3C\uCCB4 "${record.data.name}" \uC740(\uB294) \uACE0\uCE58\uC9C0 \uBABB\uD55C\uB2E4. (\uC6D0\uBCF8 \uD30C\uC77C ${record.root.data.prefab} \uC744(\uB97C) \uACE0\uCE5C\uB2E4)`);
     }
   }
   #createRecord(data) {
     this.#recordSerial += 1;
-    const record = { data, serial: this.#recordSerial, object: null, sourceKey: "", modelEntry: null, model: null, isModelTaken: false, isOrderFixed: false, meshEntry: null, mesh: null, terrain: null, restBounds: null, options: EMPTY_RECORD, drawableOptionsList: [], hiddenDrawableSet: null, isShadowCaster: true, time: 0, clipName: null, appliedClipName: null, isPoseDirty: true, worldMatrix: Matrix4.createIdentity(), modelMatrix: Matrix4.createIdentity(), worldBounds: null, worldMotionBounds: null, isShown: true, isLayoutDirty: true, isLayoutChanged: false, layoutSerial: 0, isRemoved: false, root: null, partName: "", partParentName: "", partList: [], prefabKey: "", prefabFileList: [] };
+    const record = { data, serial: this.#recordSerial, object: null, sourceKey: "", modelEntry: null, model: null, isModelTaken: false, isOrderFixed: false, meshEntry: null, mesh: null, terrain: null, foliage: null, restBounds: null, options: EMPTY_RECORD, drawableOptionsList: [], hiddenDrawableSet: null, isShadowCaster: true, time: 0, clipName: null, appliedClipName: null, isPoseDirty: true, worldMatrix: Matrix4.createIdentity(), modelMatrix: Matrix4.createIdentity(), worldBounds: null, worldMotionBounds: null, isShown: true, isLayoutDirty: true, isLayoutChanged: false, layoutSerial: 0, isRemoved: false, root: null, partName: "", partParentName: "", partSurfaceName: "", partList: [], prefabKey: "", prefabFileList: [] };
     record.object = new SceneObject3D(this, record);
     record.time = isGiven(data.animation) && isGiven(data.animation.time) ? data.animation.time : 0;
     return record;
@@ -92590,11 +92978,11 @@ var Scene3D = class _Scene3D extends Object2 {
     const parentChangedList = [];
     for (const { data, previousData } of changeList) {
       checkSceneObject(data, `\uBB3C\uCCB4 "${data.name}"`);
-      if (previousData === null || data.material !== previousData.material || data.drawableMaterials !== previousData.drawableMaterials) {
-        materialNameSet = materialNameSet !== null ? materialNameSet : new System219.Set(this.getMaterialNameList());
+      if (previousData === null || data.material !== previousData.material || data.drawableMaterials !== previousData.drawableMaterials || data.foliage !== previousData.foliage) {
+        materialNameSet = materialNameSet !== null ? materialNameSet : new System220.Set(this.getMaterialNameList());
         for (const materialName of readObjectMaterialNames(data)) {
           if (!materialNameSet.has(materialName)) {
-            throw new System219.Error(`Scene3D: \uBB3C\uCCB4 "${data.name}" \uC758 \uC7AC\uC9C8 "${materialName}" \uC774(\uAC00) \uC5C6\uB2E4. \uC7AC\uC9C8\uC744 \uBA3C\uC800 \uC9D3\uB294\uB2E4.`);
+            throw new System220.Error(`Scene3D: \uBB3C\uCCB4 "${data.name}" \uC758 \uC7AC\uC9C8 "${materialName}" \uC774(\uAC00) \uC5C6\uB2E4. \uC7AC\uC9C8\uC744 \uBA3C\uC800 \uC9D3\uB294\uB2E4.`);
           }
         }
       }
@@ -92654,7 +93042,7 @@ var Scene3D = class _Scene3D extends Object2 {
       record.clipName = animation.clip;
       return;
     }
-    System219.console.warn(`Scene3D: \uBB3C\uCCB4 "${record.data.name}" \uC758 \uBAA8\uD615\uC5D0 \uD074\uB9BD "${animation.clip}" \uC774(\uAC00) \uC5C6\uC2B5\uB2C8\uB2E4. (\uC788\uB294 \uAC83: ${nameList.join(", ")})`);
+    System220.console.warn(`Scene3D: \uBB3C\uCCB4 "${record.data.name}" \uC758 \uBAA8\uD615\uC5D0 \uD074\uB9BD "${animation.clip}" \uC774(\uAC00) \uC5C6\uC2B5\uB2C8\uB2E4. (\uC788\uB294 \uAC83: ${nameList.join(", ")})`);
   }
   #enqueue(task) {
     this.#pendingTaskCount += 1;
@@ -92703,7 +93091,7 @@ var Scene3D = class _Scene3D extends Object2 {
       return fetchedPromise;
     }
     if (this.#readFile === null) {
-      throw new System219.Error(`Scene3D: \uD30C\uC77C ${key} \uC744(\uB97C) \uC77D\uC744 \uD568\uC218\uAC00 \uC5C6\uB2E4. (\uC0DD\uC131\uC758 readFile \uC774\uB098 setFileBytes)`);
+      throw new System220.Error(`Scene3D: \uD30C\uC77C ${key} \uC744(\uB97C) \uC77D\uC744 \uD568\uC218\uAC00 \uC5C6\uB2E4. (\uC0DD\uC131\uC758 readFile \uC774\uB098 setFileBytes)`);
     }
     return readFileBytes(await this.#readFile(key), key);
   }
@@ -92711,7 +93099,7 @@ var Scene3D = class _Scene3D extends Object2 {
     if (this.#readFile === null) {
       return;
     }
-    const pathSet = new System219.Set(filePathList);
+    const pathSet = new System220.Set(filePathList);
     for (const record of recordList) {
       if (isGiven(record.data.model) && !this.#modelTable.has(this.#readSourceKey(record))) {
         pathSet.add(record.data.model);
@@ -92720,15 +93108,25 @@ var Scene3D = class _Scene3D extends Object2 {
         pathSet.add(record.data.prefab);
       }
       if (isGiven(record.data.terrain) && record.terrain === null) {
-        if (!this.#terrainDataTable.has(this.#readTerrainDataKey(record.data.terrain.file))) {
+        if (!this.#fieldDataTable.has(this.#readTerrainDataKey(record.data.terrain.file))) {
           pathSet.add(record.data.terrain.file);
         }
         for (const layer of readTerrainLayers(record.data.terrain)) {
           TERRAIN_LAYER_TEXTURE_NAME_LIST.filter((name) => isGiven(layer[name])).forEach((name) => pathSet.add(layer[name]));
         }
       }
+      if (isGiven(record.data.foliage) && record.foliage === null) {
+        if (!this.#fieldDataTable.has(this.#readFoliageDataKey(record.data.foliage.file))) {
+          pathSet.add(record.data.foliage.file);
+        }
+        for (const level of readFoliageTypes(record.data.foliage).flatMap(readFoliageLevels)) {
+          if (isGiven(level.model) && !this.#modelTable.has(this.#readFoliageModelKey(level.model))) {
+            pathSet.add(level.model);
+          }
+        }
+      }
     }
-    const usedMaterialNameSet = new System219.Set(recordList.flatMap((record) => readObjectMaterialNames(record.data)));
+    const usedMaterialNameSet = new System220.Set(recordList.flatMap((record) => readObjectMaterialNames(record.data)));
     for (const material of [...this.#readList("materials"), ...this.#prefabMaterialTable.values()]) {
       if (usedMaterialNameSet.has(material.name) && !this.#materialTable.has(material.name)) {
         readMaterialTextureEntries(material).forEach((entry) => pathSet.add(entry.file));
@@ -92765,12 +93163,12 @@ var Scene3D = class _Scene3D extends Object2 {
     this.#reflectionProbes = null;
     this.#reflectionProbeResolution = 0;
     this.#isProbeDirty = false;
-    this.#textureTable = new System219.Map();
-    this.#materialTable = new System219.Map();
-    this.#toonMaterialTable = new System219.Map();
-    this.#modelTable = new System219.Map();
-    this.#meshTable = new System219.Map();
-    this.#meshMaterialTable = new System219.Map();
+    this.#textureTable = new System220.Map();
+    this.#materialTable = new System220.Map();
+    this.#toonMaterialTable = new System220.Map();
+    this.#modelTable = new System220.Map();
+    this.#meshTable = new System220.Map();
+    this.#meshMaterialTable = new System220.Map();
     this.#isLayoutDirty = true;
     this.#casterBounds = null;
     this.#sceneBounds = null;
@@ -92787,7 +93185,7 @@ var Scene3D = class _Scene3D extends Object2 {
     this.#stalePrefabFileSet.clear();
     this.#startFetching(this.#recordList, isGiven(environment.file) ? [environment.file] : []);
     try {
-      for (const section of System219.Object.values(SceneSection3D)) {
+      for (const section of System220.Object.values(SceneSection3D)) {
         this.#applySection(section);
         if (this.#isSectionLoadNeeded(section)) {
           await this.#loadSection(section, serial);
@@ -92813,13 +93211,13 @@ var Scene3D = class _Scene3D extends Object2 {
     for (const record of this.#recordList) {
       this.#releaseRecordSource(record);
     }
-    for (const name of System219.Array.from(this.#materialTable.keys())) {
+    for (const name of System220.Array.from(this.#materialTable.keys())) {
       this.#deleteMaterialEntry(name);
     }
     for (const toonMaterial of this.#toonMaterialTable.values()) {
       renderer.deleteMaterial(toonMaterial);
     }
-    for (const modelEntry of System219.Array.from(this.#modelTable.values())) {
+    for (const modelEntry of System220.Array.from(this.#modelTable.values())) {
       this.#deleteModelEntry(modelEntry);
     }
     const lightEnvironment = renderer.getLightSet().getLightEnvironment();
@@ -92849,7 +93247,7 @@ var Scene3D = class _Scene3D extends Object2 {
     this.#isContextLost = false;
     this.#createRenderer();
     this.#enqueue((serial) => this.#buildResources(serial)).catch((error) => {
-      System219.console.error("Scene3D: \uCEE8\uD14D\uC2A4\uD2B8\uB97C \uB418\uC0B4\uB9B0 \uB4A4 \uC52C\uC744 \uB2E4\uC2DC \uC9D3\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.", error);
+      System220.console.error("Scene3D: \uCEE8\uD14D\uC2A4\uD2B8\uB97C \uB418\uC0B4\uB9B0 \uB4A4 \uC52C\uC744 \uB2E4\uC2DC \uC9D3\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.", error);
     });
   }
   #applySection(section) {
@@ -92945,7 +93343,7 @@ var Scene3D = class _Scene3D extends Object2 {
         return;
       }
       default: {
-        throw new System219.Error(`Scene3D: \uD30C\uC77C\uC774 \uC5C6\uB294 \uAD6C\uC5ED\uC774\uB2E4. (${section})`);
+        throw new System220.Error(`Scene3D: \uD30C\uC77C\uC774 \uC5C6\uB294 \uAD6C\uC5ED\uC774\uB2E4. (${section})`);
       }
     }
   }
@@ -93042,7 +93440,7 @@ var Scene3D = class _Scene3D extends Object2 {
     }
     const settings = this.#readSection(SceneSection3D.postProcess).colorLookup;
     const bytes = await this.#readBytes(settings.file);
-    const lookup = settings.file.toLowerCase().endsWith(".cube") ? readCubeColorLookup(new System219.TextDecoder().decode(bytes)) : readStripColorLookup(await decodeImageBytes(bytes), { isBottomUp: settings.isBottomUp === true });
+    const lookup = settings.file.toLowerCase().endsWith(".cube") ? readCubeColorLookup(new System220.TextDecoder().decode(bytes)) : readStripColorLookup(await decodeImageBytes(bytes), { isBottomUp: settings.isBottomUp === true });
     this.#checkSerial(serial);
     this.#colorLookupFile = { key, lookup };
     this.#deletePostProcess();
@@ -93052,7 +93450,7 @@ var Scene3D = class _Scene3D extends Object2 {
     let lightmapBake = null;
     if (isGiven(lightmapFile)) {
       const directory = readSceneDirectory(lightmapFile);
-      const jsonText = new System219.TextDecoder().decode(await this.#readBytes(lightmapFile));
+      const jsonText = new System220.TextDecoder().decode(await this.#readBytes(lightmapFile));
       lightmapBake = await LightmapBake.createFromFiles(this.#webGL2RenderingContext, jsonText, (fileName) => this.#readBytes(joinScenePath(directory, fileName)));
       this.#checkSerial(serial, () => lightmapBake.destroy());
     }
@@ -93071,7 +93469,7 @@ var Scene3D = class _Scene3D extends Object2 {
   }
   async #loadLightProbes(serial) {
     const probeFile = this.#data.lightProbes;
-    const lightProbes = isGiven(probeFile) ? LightProbeGroup.createFromJsonText(new System219.TextDecoder().decode(await this.#readBytes(probeFile))) : null;
+    const lightProbes = isGiven(probeFile) ? LightProbeGroup.createFromJsonText(new System220.TextDecoder().decode(await this.#readBytes(probeFile))) : null;
     this.#checkSerial(serial, () => lightProbes !== null && lightProbes.destroy());
     const previousProbes = this.#lightProbes;
     this.#lightProbes = lightProbes;
@@ -93104,7 +93502,7 @@ var Scene3D = class _Scene3D extends Object2 {
       }
       const position = isGiven(values.position) ? values.position : [0, 0, 0];
       const options = { position, minimum: position.map((value) => value - DEFAULT_PROBE_EXTENT), maximum: position.map((value) => value + DEFAULT_PROBE_EXTENT) };
-      for (const valueName of System219.Object.keys(values)) {
+      for (const valueName of System220.Object.keys(values)) {
         if (isGiven(values[valueName])) {
           options[valueName] = values[valueName];
         }
@@ -93133,7 +93531,7 @@ var Scene3D = class _Scene3D extends Object2 {
     }
   }
   #readTextureKey(file, options) {
-    return `${joinScenePath("", file)}|${System219.JSON.stringify([this.#readFileRevision(file), options.isColorData !== false, options.isMipmapped !== false, options.isRepeated !== false, options.isFiltered !== false, isGiven(options.anisotropy) ? options.anisotropy : 0])}`;
+    return `${joinScenePath("", file)}|${System220.JSON.stringify([this.#readFileRevision(file), options.isColorData !== false, options.isMipmapped !== false, options.isRepeated !== false, options.isFiltered !== false, isGiven(options.anisotropy) ? options.anisotropy : 0])}`;
   }
   async #acquireTexture(file, options, serial) {
     const key = this.#readTextureKey(file, options);
@@ -93147,7 +93545,7 @@ var Scene3D = class _Scene3D extends Object2 {
         texture = await renderer.createTextureAsync(bytes, { ...options, uploadBytesPerFrame: 0 });
       } catch (error) {
         this.#checkSerial(serial);
-        throw new System219.Error(`Scene3D: \uD14D\uC2A4\uCC98 ${file} \uC744(\uB97C) \uD480\uC9C0 \uBABB\uD588\uB2E4. (${error.message})`);
+        throw new System220.Error(`Scene3D: \uD14D\uC2A4\uCC98 ${file} \uC744(\uB97C) \uD480\uC9C0 \uBABB\uD588\uB2E4. (${error.message})`);
       }
       this.#checkSerial(serial, () => this.#webGL2RenderingContext.deleteTexture(texture));
       textureEntry = { key, texture, count: 0 };
@@ -93169,7 +93567,7 @@ var Scene3D = class _Scene3D extends Object2 {
     if (previousEntry !== void 0 && previousEntry.settings === settings) {
       return previousEntry;
     }
-    const textures = new System219.Map();
+    const textures = new System220.Map();
     const textureEntryList = [];
     try {
       for (const { name: valueName, file, options } of readMaterialTextureEntries(settings)) {
@@ -93184,7 +93582,7 @@ var Scene3D = class _Scene3D extends Object2 {
       throw error;
     }
     this.#deleteMaterialEntry(settings.name);
-    const materialEntry = { settings, textures, textureEntryList, shared: null, variantTable: new System219.Map() };
+    const materialEntry = { settings, textures, textureEntryList, shared: null, variantTable: new System220.Map() };
     this.#materialTable.set(settings.name, materialEntry);
     return materialEntry;
   }
@@ -93257,7 +93655,7 @@ var Scene3D = class _Scene3D extends Object2 {
     }
     const { binaryBuffer } = SkinnedModel.readGlbChunks(readArrayBuffer(modelEntry.bytes));
     const bufferView = modelEntry.json.bufferViews[image.bufferView];
-    const decodedImage = await decodeGlbImage({ mimeType: image.mimeType, data: new System219.Uint8Array(binaryBuffer, isGiven(bufferView.byteOffset) ? bufferView.byteOffset : 0, bufferView.byteLength) });
+    const decodedImage = await decodeGlbImage({ mimeType: image.mimeType, data: new System220.Uint8Array(binaryBuffer, isGiven(bufferView.byteOffset) ? bufferView.byteOffset : 0, bufferView.byteLength) });
     this.#checkSerial(serial);
     const texture = this.#renderer.createTexture(decodedImage, { isColorData });
     modelEntry.imageTextureTable.set(key, texture);
@@ -93265,7 +93663,7 @@ var Scene3D = class _Scene3D extends Object2 {
   }
   async #readFbxContent(arrayBuffer, file, serial) {
     const { sceneData, missingTextureList, warningList } = await readSceneFbx(arrayBuffer, file);
-    const imageBytesList = await System219.Promise.all(missingTextureList.map(async (missingTexture) => {
+    const imageBytesList = await System220.Promise.all(missingTextureList.map(async (missingTexture) => {
       for (const path of missingTexture.pathList) {
         try {
           return await this.#readBytes(path);
@@ -93281,7 +93679,7 @@ var Scene3D = class _Scene3D extends Object2 {
         warningList.push(warning);
       }
     });
-    warningList.forEach((warning) => System219.console.warn(`Scene3D: \uBAA8\uD615 ${file}: ${warning}`));
+    warningList.forEach((warning) => System220.console.warn(`Scene3D: \uBAA8\uD615 ${file}: ${warning}`));
     return { sceneData, warningList, ...createFbxMaterialJson(sceneData) };
   }
   async #acquireModel(key, file, isMtoonFollowed, serial) {
@@ -93312,7 +93710,7 @@ var Scene3D = class _Scene3D extends Object2 {
           throw error;
         }
         this.#checkSerial(serial);
-        throw new System219.Error(`Scene3D: \uBAA8\uD615 ${file} \uC744(\uB97C) \uC77D\uC9C0 \uBABB\uD588\uB2E4. (${error.message})`);
+        throw new System220.Error(`Scene3D: \uBAA8\uD615 ${file} \uC744(\uB97C) \uC77D\uC9C0 \uBABB\uD588\uB2E4. (${error.message})`);
       }
       this.#checkSerial(serial, () => source.destroy());
       if (isMtoonUsed) {
@@ -93321,14 +93719,14 @@ var Scene3D = class _Scene3D extends Object2 {
         } catch (error) {
           source.destroy();
           this.#checkSerial(serial);
-          throw new System219.Error(`Scene3D: \uBAA8\uD615 ${file} \uC758 \uD230 \uC7AC\uC9C8\uC744 \uC77D\uC9C0 \uBABB\uD588\uB2E4. (${error.message})`);
+          throw new System220.Error(`Scene3D: \uBAA8\uD615 ${file} \uC758 \uD230 \uC7AC\uC9C8\uC744 \uC77D\uC9C0 \uBABB\uD588\uB2E4. (${error.message})`);
         }
         this.#checkSerial(serial, () => {
           source.destroy();
         });
       }
       source.applyPose([]);
-      modelEntry = { key, file, source, json, bytes, imageBytesList: fbxContent !== null ? fbxContent.imageBytesList : null, warningList: fbxContent !== null ? fbxContent.warningList : [], count: 0, restBounds: readSkinnedBounds(source), restModel: null, motionBoundsTable: new System219.Map(), imageTextureTable: new System219.Map(), mtoonSet };
+      modelEntry = { key, file, source, json, bytes, imageBytesList: fbxContent !== null ? fbxContent.imageBytesList : null, warningList: fbxContent !== null ? fbxContent.warningList : [], count: 0, restBounds: readSkinnedBounds(source), restModel: null, motionBoundsTable: new System220.Map(), imageTextureTable: new System220.Map(), mtoonSet };
       this.#modelTable.set(key, modelEntry);
     }
     modelEntry.count += 1;
@@ -93346,7 +93744,7 @@ var Scene3D = class _Scene3D extends Object2 {
     }
     this.#modelTable.delete(modelEntry.key);
     for (const materialEntry of this.#materialTable.values()) {
-      for (const key of System219.Array.from(materialEntry.variantTable.keys())) {
+      for (const key of System220.Array.from(materialEntry.variantTable.keys())) {
         if (key.startsWith(`${modelEntry.key}|`)) {
           materialEntry.variantTable.delete(key);
         }
@@ -93378,14 +93776,14 @@ var Scene3D = class _Scene3D extends Object2 {
     }
     const camera = this.#camera;
     const elements = record.modelMatrix.getElements();
-    const scale = System219.Math.sqrt(elements[4] * elements[4] + elements[5] * elements[5] + elements[6] * elements[6]);
+    const scale = System220.Math.sqrt(elements[4] * elements[4] + elements[5] * elements[5] + elements[6] * elements[6]);
     if (camera.isOrthographic()) {
-      mtoonSet.updateScreenOutline(camera.getOrthographicHeight() * 0.5 / scale, System219.Math.PI / 2);
+      mtoonSet.updateScreenOutline(camera.getOrthographicHeight() * 0.5 / scale, System220.Math.PI / 2);
     } else {
       const center = readBoundsCenter(record.worldBounds);
       const eyePosition = camera.getEyePosition();
       const [x, y, z] = [center[0] - eyePosition.x, center[1] - eyePosition.y, center[2] - eyePosition.z];
-      mtoonSet.updateScreenOutline(System219.Math.sqrt(x * x + y * y + z * z) / scale, camera.getFieldOfView());
+      mtoonSet.updateScreenOutline(System220.Math.sqrt(x * x + y * y + z * z) / scale, camera.getFieldOfView());
     }
     const drawOptionsList = mtoonSet.getDrawOptionsList();
     for (const { drawable, options } of record.drawableOptionsList) {
@@ -93399,31 +93797,39 @@ var Scene3D = class _Scene3D extends Object2 {
     const path = joinScenePath("", file);
     return `${this.#readFileRevision(path)}:${path}`;
   }
-  async #acquireTerrainData(file, serial) {
-    const key = this.#readTerrainDataKey(file);
-    let dataEntry = this.#terrainDataTable.get(key);
+  #readFoliageDataKey(file) {
+    return `foliage|${this.#readTerrainDataKey(file)}`;
+  }
+  #readFoliageModelKey(file) {
+    return `model:${this.#readTerrainDataKey(file)}`;
+  }
+  async #acquireFieldData(key, file, serial) {
+    let dataEntry = this.#fieldDataTable.get(key);
     if (dataEntry === void 0) {
       const bytes = await this.#readBytes(file);
       this.#checkSerial(serial);
-      const data = TerrainData.createFromBytes(bytes);
+      const isFoliage = key.startsWith("foliage|");
+      const data = isFoliage ? FoliageData.createFromBytes(bytes) : TerrainData.createFromBytes(bytes);
       if (data === null) {
-        throw new System219.Error(`Scene3D: \uC9C0\uD615 ${file} \uC744(\uB97C) \uC77D\uC9C0 \uBABB\uD588\uB2E4. (\uC9C0\uD615 \uC790\uB8CC\uC758 \uAF34\uC774 \uC544\uB2C8\uAC70\uB098 \uAE68\uC84C\uB2E4)`);
+        const kindText = isFoliage ? "\uBFCC\uB9AC\uAE30" : "\uC9C0\uD615";
+        throw new System220.Error(`Scene3D: ${kindText} ${file} \uC744(\uB97C) \uC77D\uC9C0 \uBABB\uD588\uB2E4. (${kindText} \uC790\uB8CC\uC758 \uAF34\uC774 \uC544\uB2C8\uAC70\uB098 \uAE68\uC84C\uB2E4)`);
       }
       dataEntry = { key, file, data, count: 0, isEdited: false };
-      this.#terrainDataTable.set(key, dataEntry);
+      this.#fieldDataTable.set(key, dataEntry);
     }
     dataEntry.count += 1;
     return dataEntry;
   }
-  #releaseTerrainData(dataEntry) {
+  #releaseFieldData(dataEntry) {
     dataEntry.count -= 1;
-    if (dataEntry.count <= 0 && (!dataEntry.isEdited || dataEntry.key !== this.#readTerrainDataKey(dataEntry.file))) {
-      this.#terrainDataTable.delete(dataEntry.key);
+    const key = dataEntry.key.startsWith("foliage|") ? this.#readFoliageDataKey(dataEntry.file) : this.#readTerrainDataKey(dataEntry.file);
+    if (dataEntry.count <= 0 && (!dataEntry.isEdited || dataEntry.key !== key)) {
+      this.#fieldDataTable.delete(dataEntry.key);
     }
   }
   async #loadTerrainPlan(terrain, settings, serial) {
     const plan = terrain.createPlan(settings, (file) => this.#readTerrainDataKey(file));
-    const imageTable = new System219.Map();
+    const imageTable = new System220.Map();
     for (const imageEntry of plan.imageList) {
       for (let slot = 0; slot < imageEntry.fileList.length; ++slot) {
         const file = imageEntry.fileList[slot];
@@ -93435,7 +93841,7 @@ var Scene3D = class _Scene3D extends Object2 {
           try {
             imageTable.set(file, await decodeImageBytes(bytes));
           } catch (error) {
-            throw new System219.Error(`Scene3D: \uD14D\uC2A4\uCC98 ${file} \uC744(\uB97C) \uD480\uC9C0 \uBABB\uD588\uB2E4. (${error.message})`);
+            throw new System220.Error(`Scene3D: \uD14D\uC2A4\uCC98 ${file} \uC744(\uB97C) \uD480\uC9C0 \uBABB\uD588\uB2E4. (${error.message})`);
           }
           this.#checkSerial(serial);
         }
@@ -93443,6 +93849,38 @@ var Scene3D = class _Scene3D extends Object2 {
       }
     }
     return plan;
+  }
+  async #loadFoliagePlan(settings, serial) {
+    const plan = [];
+    try {
+      for (const type of readFoliageTypes(settings)) {
+        const levelPlanList = [];
+        plan.push(levelPlanList);
+        for (const level of readFoliageLevels(type)) {
+          if (!isGiven(level.model)) {
+            const options = isGiven(level.material) ? await this.#readMaterialOptions(level.material, null, null, serial) : this.#readDefaultMeshOptions();
+            levelPlanList.push({ key: `mesh:${System220.JSON.stringify(level.mesh)}`, modelEntry: null, model: null, optionsList: [options] });
+            continue;
+          }
+          const key = this.#readFoliageModelKey(level.model);
+          const levelPlan = { key, modelEntry: await this.#acquireModel(key, joinScenePath("", level.model), false, serial), model: null, optionsList: [] };
+          levelPlanList.push(levelPlan);
+          levelPlan.model = this.#readRestModel(levelPlan.modelEntry);
+          for (const drawable of levelPlan.modelEntry.source.getDrawableList()) {
+            levelPlan.optionsList.push(isGiven(level.material) ? await this.#readMaterialOptions(level.material, levelPlan.modelEntry, drawable, serial) : EMPTY_RECORD);
+          }
+        }
+      }
+    } catch (error) {
+      if (error !== STALE_TASK) {
+        this.#releaseFoliagePlan(plan);
+      }
+      throw error;
+    }
+    return plan;
+  }
+  #releaseFoliagePlan(plan) {
+    plan.flat().filter((levelPlan) => levelPlan.modelEntry !== null).forEach((levelPlan) => this.#releaseModel(levelPlan.modelEntry));
   }
   async #syncMaterial(name, serial) {
     const userList = this.#recordList.filter((record) => readObjectMaterialNames(record.data).includes(name));
@@ -93465,9 +93903,12 @@ var Scene3D = class _Scene3D extends Object2 {
     if (isGiven(data.terrain)) {
       return `terrain:${this.#readTerrainDataKey(data.terrain.file)}`;
     }
+    if (isGiven(data.foliage)) {
+      return `foliage:${this.#readFoliageDataKey(data.foliage.file)}`;
+    }
     if (isGiven(data.mesh)) {
       const lightmapKey = this.#lightmapBake !== null ? `${this.#data.lightmap}:${readLightmapName(data)}` : "";
-      return `mesh:${this.#isOrderFixed(data) ? record.serial : ""}:${lightmapKey}:${System219.JSON.stringify(data.mesh)}`;
+      return `mesh:${this.#isOrderFixed(data) ? record.serial : ""}:${lightmapKey}:${System220.JSON.stringify(data.mesh)}`;
     }
     return "";
   }
@@ -93512,21 +93953,27 @@ var Scene3D = class _Scene3D extends Object2 {
   }
   #applyLoadedObjects(loadedList) {
     for (const loaded of loadedList) {
-      const { record, source, drawing, terrainPlan } = loaded;
+      const { record, source, drawing, terrainPlan, foliagePlan } = loaded;
       if (record.isRemoved) {
         this.#releaseLoaded(loaded);
         continue;
       }
       if (source !== null) {
-        const previousSource = { modelEntry: record.modelEntry, model: record.model, meshEntry: record.meshEntry, terrain: record.terrain };
-        System219.Object.assign(record, source, { appliedClipName: null });
+        const previousSource = { modelEntry: record.modelEntry, model: record.model, meshEntry: record.meshEntry, terrain: record.terrain, foliage: record.foliage };
+        System220.Object.assign(record, source, { appliedClipName: null });
         this.#releaseSource(previousSource);
         this.#refreshClip(record);
       }
-      System219.Object.assign(record, drawing);
+      System220.Object.assign(record, drawing);
       if (terrainPlan !== null) {
         record.terrain.apply(terrainPlan.settings, terrainPlan.plan, drawing.options);
         record.restBounds = record.terrain.getTerrain().getBounds();
+      }
+      if (foliagePlan !== null) {
+        const previousEntryList = record.foliage.getModelEntryList();
+        record.foliage.apply(foliagePlan.settings, foliagePlan.plan, drawing.options);
+        previousEntryList.forEach((modelEntry) => this.#releaseModel(modelEntry));
+        record.restBounds = record.foliage.readBounds();
       }
       record.isPoseDirty = true;
       record.isLayoutDirty = true;
@@ -93536,12 +93983,15 @@ var Scene3D = class _Scene3D extends Object2 {
     if (loaded.source !== null) {
       this.#releaseSource(loaded.source);
     }
+    if (loaded.foliagePlan !== null) {
+      this.#releaseFoliagePlan(loaded.foliagePlan.plan);
+    }
     if (loaded.expansion !== null) {
       loaded.expansion.loadedList.forEach((loadedPart) => this.#releaseLoaded(loadedPart));
     }
   }
   #checkPartNames(loadedList) {
-    const nameSet = new System219.Set();
+    const nameSet = new System220.Set();
     for (const { record, expansion } of loadedList) {
       if (expansion === null || record.isRemoved) {
         continue;
@@ -93551,7 +94001,7 @@ var Scene3D = class _Scene3D extends Object2 {
         const name = part.data.name;
         const otherRecord = this.#findRecord(name);
         if (nameSet.has(name) || otherRecord !== null && otherRecord.root !== record) {
-          throw new System219.Error(`Scene3D: \uD504\uB9AC\uD339 ${record.data.prefab} \uC548\uC758 \uBB3C\uCCB4\uC758 \uC774\uB984 "${name}" \uC774(\uAC00) \uACB9\uCE5C\uB2E4.`);
+          throw new System220.Error(`Scene3D: \uD504\uB9AC\uD339 ${record.data.prefab} \uC548\uC758 \uBB3C\uCCB4\uC758 \uC774\uB984 "${name}" \uC774(\uAC00) \uACB9\uCE5C\uB2E4.`);
         }
         nameSet.add(name);
       }
@@ -93577,6 +94027,9 @@ var Scene3D = class _Scene3D extends Object2 {
     data.name = `${root.data.name}/${part.partName}`;
     data.parent = part.partParentName !== "" ? `${root.data.name}/${part.partParentName}` : root.data.name;
     data.lightmapName = `${readLightmapName(root.data)}/${part.partName}`;
+    if (part.partSurfaceName !== "") {
+      data.foliage.surface = `${root.data.name}/${part.partSurfaceName}`;
+    }
   }
   async #expandPrefab(record, prefabKey, serial) {
     const loadedList = [];
@@ -93601,7 +94054,7 @@ var Scene3D = class _Scene3D extends Object2 {
     const file = joinScenePath("", owner.data.prefab);
     const nextChainList = [...chainList, file];
     if (chainList.includes(file)) {
-      throw new System219.Error(`Scene3D: \uD504\uB9AC\uD339\uC774 \uC790\uC2E0\uC744 \uD488\uACE0 \uC788\uB2E4. (${nextChainList.join(" \u2192 ")})`);
+      throw new System220.Error(`Scene3D: \uD504\uB9AC\uD339\uC774 \uC790\uC2E0\uC744 \uD488\uACE0 \uC788\uB2E4. (${nextChainList.join(" \u2192 ")})`);
     }
     const prefab = await this.#acquirePrefab(file, serial);
     if (!fileList.includes(file)) {
@@ -93614,6 +94067,7 @@ var Scene3D = class _Scene3D extends Object2 {
       part.root = root;
       part.partName = readPartName(object.name);
       part.partParentName = isGiven(object.parent) ? readPartName(object.parent) : ownerName;
+      part.partSurfaceName = isGiven(object.foliage) && isGiven(object.foliage.surface) ? readPartName(object.foliage.surface) : "";
       this.#namePart(root, part);
       if (isGiven(object.prefab)) {
         part.partList = await this.#createParts(root, part, part.partName, nextChainList, fileList, serial);
@@ -93631,13 +94085,13 @@ var Scene3D = class _Scene3D extends Object2 {
     this.#checkSerial(serial);
     let data = null;
     try {
-      data = parseSceneText(new System219.TextDecoder().decode(bytes));
+      data = parseSceneText(new System220.TextDecoder().decode(bytes));
     } catch (error) {
-      throw new System219.Error(`Scene3D: \uD504\uB9AC\uD339 ${file} \uC744(\uB97C) \uC77D\uC9C0 \uBABB\uD588\uB2E4. (${error.message})`);
+      throw new System220.Error(`Scene3D: \uD504\uB9AC\uD339 ${file} \uC744(\uB97C) \uC77D\uC9C0 \uBABB\uD588\uB2E4. (${error.message})`);
     }
     const colorSpace = isGiven(data.colorSpace) ? data.colorSpace : ColorSpace.gamma;
     if (colorSpace !== this.#colorSpace) {
-      System219.console.warn(`Scene3D: \uD504\uB9AC\uD339 ${file} \uC758 \uC0C9 \uACF5\uAC04(${colorSpace})\uC774 \uC52C\uC758 \uC0C9 \uACF5\uAC04(${this.#colorSpace})\uACFC \uB2E4\uB985\uB2C8\uB2E4. \uC52C\uC758 \uC0C9 \uACF5\uAC04\uC73C\uB85C \uADF8\uB9BD\uB2C8\uB2E4.`);
+      System220.console.warn(`Scene3D: \uD504\uB9AC\uD339 ${file} \uC758 \uC0C9 \uACF5\uAC04(${colorSpace})\uC774 \uC52C\uC758 \uC0C9 \uACF5\uAC04(${this.#colorSpace})\uACFC \uB2E4\uB985\uB2C8\uB2E4. \uC52C\uC758 \uC0C9 \uACF5\uAC04\uC73C\uB85C \uADF8\uB9BD\uB2C8\uB2E4.`);
     }
     const prefab = readScenePrefab(data, file);
     this.#addPrefab(prefab);
@@ -93662,13 +94116,15 @@ var Scene3D = class _Scene3D extends Object2 {
     const sourceKey = this.#readSourceKey(record);
     let nextSource = null;
     if (sourceKey !== record.sourceKey) {
-      nextSource = { sourceKey, modelEntry: null, model: null, meshEntry: null, mesh: null, terrain: null, restBounds: null, isModelTaken: false };
+      nextSource = { sourceKey, modelEntry: null, model: null, meshEntry: null, mesh: null, terrain: null, foliage: null, restBounds: null, isModelTaken: false };
       if (sourceKey.startsWith("model:")) {
         nextSource.modelEntry = await this.#acquireModel(sourceKey, this.#readModelPath(data), data.isMtoonFollowed === true, serial);
         nextSource.model = nextSource.modelEntry.source.createInstance();
         nextSource.restBounds = nextSource.modelEntry.restBounds;
       } else if (sourceKey.startsWith("terrain:")) {
-        nextSource.terrain = new SceneTerrain(this.#renderer, await this.#acquireTerrainData(data.terrain.file, serial));
+        nextSource.terrain = new SceneTerrain(this.#renderer, await this.#acquireFieldData(this.#readTerrainDataKey(data.terrain.file), data.terrain.file, serial));
+      } else if (sourceKey.startsWith("foliage:")) {
+        nextSource.foliage = new SceneFoliage(this.#renderer, await this.#acquireFieldData(this.#readFoliageDataKey(data.foliage.file), data.foliage.file, serial));
       } else if (sourceKey !== "") {
         nextSource.meshEntry = this.#acquireMesh(sourceKey, data);
         nextSource.mesh = nextSource.meshEntry.mesh;
@@ -93680,7 +94136,9 @@ var Scene3D = class _Scene3D extends Object2 {
       const expansion = prefabKey !== record.prefabKey ? await this.#expandPrefab(record, prefabKey, serial) : null;
       const source = nextSource !== null ? nextSource : record;
       const terrainPlan = source.terrain !== null ? { settings: data.terrain, plan: await this.#loadTerrainPlan(source.terrain, data.terrain, serial) } : null;
-      return { record, source: nextSource, drawing: await this.#createDrawing(data, source, serial), expansion, terrainPlan };
+      const drawing = await this.#createDrawing(data, source, serial);
+      const foliagePlan = source.foliage !== null ? { settings: data.foliage, plan: await this.#loadFoliagePlan(data.foliage, serial) } : null;
+      return { record, source: nextSource, drawing, expansion, terrainPlan, foliagePlan };
     } catch (error) {
       if (nextSource !== null && error !== STALE_TASK) {
         this.#releaseSource(nextSource);
@@ -93725,7 +94183,9 @@ var Scene3D = class _Scene3D extends Object2 {
       this.#refreshPose(record);
       return record.model;
     }
-    const modelEntry = record.modelEntry;
+    return this.#readRestModel(record.modelEntry);
+  }
+  #readRestModel(modelEntry) {
     if (modelEntry.restModel === null) {
       modelEntry.restModel = modelEntry.source.createInstance();
       modelEntry.restModel.applyPose([]);
@@ -93747,13 +94207,13 @@ var Scene3D = class _Scene3D extends Object2 {
       return drawing;
     }
     if (source.model === null) {
-      drawing.options = source.terrain !== null ? objectOptions : EMPTY_RECORD;
+      drawing.options = source.terrain !== null || source.foliage !== null ? objectOptions : EMPTY_RECORD;
       return drawing;
     }
     const nodeList = source.model.getNodeList();
     const drawableList = source.model.getDrawableList();
     const overrideList = (isGiven(data.drawableMaterials) ? data.drawableMaterials : []).map((entry) => ({ drawable: entry.drawable, options: entry }));
-    const hiddenDrawableSet = new System219.Set();
+    const hiddenDrawableSet = new System220.Set();
     const mtoonOptionsList = source.modelEntry.mtoonSet !== null ? source.modelEntry.mtoonSet.getDrawOptionsList() : null;
     let isShadowCaster = false;
     for (let drawableIndex = 0; drawableIndex < drawableList.length; ++drawableIndex) {
@@ -93790,7 +94250,13 @@ var Scene3D = class _Scene3D extends Object2 {
     }
     if (source.terrain !== null) {
       source.terrain.destroy();
-      this.#releaseTerrainData(source.terrain.getDataEntry());
+      this.#releaseFieldData(source.terrain.getDataEntry());
+    }
+    if (source.foliage !== null) {
+      const modelEntryList = source.foliage.getModelEntryList();
+      source.foliage.destroy();
+      modelEntryList.forEach((modelEntry) => this.#releaseModel(modelEntry));
+      this.#releaseFieldData(source.foliage.getDataEntry());
     }
     const meshEntry = source.meshEntry;
     if (meshEntry !== null) {
@@ -93802,8 +94268,8 @@ var Scene3D = class _Scene3D extends Object2 {
     }
   }
   #releaseRecordSource(record) {
-    const source = { modelEntry: record.modelEntry, model: record.model, meshEntry: record.meshEntry, terrain: record.terrain };
-    System219.Object.assign(record, { sourceKey: "", modelEntry: null, model: null, meshEntry: null, mesh: null, terrain: null, restBounds: null, isModelTaken: false, options: EMPTY_RECORD, drawableOptionsList: [], hiddenDrawableSet: null, clipName: null, appliedClipName: null });
+    const source = { modelEntry: record.modelEntry, model: record.model, meshEntry: record.meshEntry, terrain: record.terrain, foliage: record.foliage };
+    System220.Object.assign(record, { sourceKey: "", modelEntry: null, model: null, meshEntry: null, mesh: null, terrain: null, foliage: null, restBounds: null, isModelTaken: false, options: EMPTY_RECORD, drawableOptionsList: [], hiddenDrawableSet: null, clipName: null, appliedClipName: null });
     record.isLayoutDirty = true;
     this.#releaseSource(source);
   }
@@ -93830,7 +94296,7 @@ var Scene3D = class _Scene3D extends Object2 {
     }
     const morphWeights = record.data.morphWeights;
     if (isGiven(morphWeights)) {
-      for (const targetName of System219.Object.keys(morphWeights)) {
+      for (const targetName of System220.Object.keys(morphWeights)) {
         model.setMorphWeight(targetName, morphWeights[targetName]);
       }
     }
@@ -94043,6 +94509,11 @@ var Scene3D = class _Scene3D extends Object2 {
         queue.addMesh(record.mesh, record.modelMatrix, record.options);
       } else if (record.terrain !== null) {
         record.terrain.getTerrain().addToDrawQueue(queue, this.#camera, viewportHeight);
+      } else if (record.foliage !== null) {
+        const foliage = record.foliage.getFoliage();
+        foliage.setTime(this.#elapsedTime);
+        foliage.update(record.foliage.getDataEntry().data, this.#camera);
+        foliage.addToDrawQueue(queue);
       } else if (record.model !== null) {
         const model = this.#readDrawnModel(record);
         this.#refreshMtoonOutline(record);
@@ -94075,8 +94546,8 @@ var Scene3D = class _Scene3D extends Object2 {
     if (renderer === null || this.#isContextLost || webGL2RenderingContext.isContextLost()) {
       return;
     }
-    const width = System219.Math.max(1, outputViewport[2]);
-    const height = System219.Math.max(1, outputViewport[3]);
+    const width = System220.Math.max(1, outputViewport[2]);
+    const height = System220.Math.max(1, outputViewport[3]);
     const previousFramebuffer = webGL2RenderingContext.getParameter(webGL2RenderingContext.FRAMEBUFFER_BINDING);
     const previousViewport = webGL2RenderingContext.getParameter(webGL2RenderingContext.VIEWPORT);
     this.refreshLayout();
@@ -94159,13 +94630,13 @@ var Scene3D = class _Scene3D extends Object2 {
     if (clearMask !== 0) {
       const isScissorTestEnabled = webGL2RenderingContext.isEnabled(webGL2RenderingContext.SCISSOR_TEST);
       const scissorBox = webGL2RenderingContext.getParameter(webGL2RenderingContext.SCISSOR_BOX);
-      const left = isScissorTestEnabled ? System219.Math.max(scissorBox[0], outputViewport[0]) : outputViewport[0];
-      const bottom = isScissorTestEnabled ? System219.Math.max(scissorBox[1], outputViewport[1]) : outputViewport[1];
-      const right = isScissorTestEnabled ? System219.Math.min(scissorBox[0] + scissorBox[2], outputViewport[0] + outputViewport[2]) : outputViewport[0] + outputViewport[2];
-      const top = isScissorTestEnabled ? System219.Math.min(scissorBox[1] + scissorBox[3], outputViewport[1] + outputViewport[3]) : outputViewport[1] + outputViewport[3];
+      const left = isScissorTestEnabled ? System220.Math.max(scissorBox[0], outputViewport[0]) : outputViewport[0];
+      const bottom = isScissorTestEnabled ? System220.Math.max(scissorBox[1], outputViewport[1]) : outputViewport[1];
+      const right = isScissorTestEnabled ? System220.Math.min(scissorBox[0] + scissorBox[2], outputViewport[0] + outputViewport[2]) : outputViewport[0] + outputViewport[2];
+      const top = isScissorTestEnabled ? System220.Math.min(scissorBox[1] + scissorBox[3], outputViewport[1] + outputViewport[3]) : outputViewport[1] + outputViewport[3];
       const color = encodeDisplayColor(backgroundColor, this.#colorSpace);
       webGL2RenderingContext.enable(webGL2RenderingContext.SCISSOR_TEST);
-      webGL2RenderingContext.scissor(left, bottom, System219.Math.max(0, right - left), System219.Math.max(0, top - bottom));
+      webGL2RenderingContext.scissor(left, bottom, System220.Math.max(0, right - left), System220.Math.max(0, top - bottom));
       webGL2RenderingContext.colorMask(true, true, true, true);
       webGL2RenderingContext.depthMask(true);
       webGL2RenderingContext.clearColor(color[0] * backgroundAlpha, color[1] * backgroundAlpha, color[2] * backgroundAlpha, backgroundAlpha);
@@ -94178,8 +94649,8 @@ var Scene3D = class _Scene3D extends Object2 {
     this.#queue.draw(renderer, this.#camera);
   }
 };
-var System220 = globalThis;
-var GraphicsQuality = System220.Object.freeze({ auto: "auto", high: "high", low: "low" });
+var System221 = globalThis;
+var GraphicsQuality = System221.Object.freeze({ auto: "auto", high: "high", low: "low" });
 var GraphicsQualityGovernor = class {
   static {
     __name(this, "GraphicsQualityGovernor");
@@ -94218,7 +94689,7 @@ var GraphicsQualityGovernor = class {
     return this.#liteOverride;
   }
   applySearchText(searchText, liteKey = "light") {
-    const searchParameters = new System220.URLSearchParams(searchText);
+    const searchParameters = new System221.URLSearchParams(searchText);
     if (!searchParameters.has(liteKey)) {
       return;
     }
@@ -94226,7 +94697,7 @@ var GraphicsQualityGovernor = class {
     this.#liteOverride = value !== "0" && value !== "false";
   }
   applyPageQuery(liteKey = "light") {
-    const location = System220.location;
+    const location = System221.location;
     if (!location || typeof location.search !== "string") {
       return;
     }
@@ -94268,8 +94739,8 @@ var GraphicsQualityGovernor = class {
     return isChanged;
   }
   setRenderPixelRatioLimits(normalMaxRenderPixelRatio, liteMaxRenderPixelRatio) {
-    this.#normalMaxRenderPixelRatio = System220.Math.max(0, normalMaxRenderPixelRatio);
-    this.#liteMaxRenderPixelRatio = System220.Math.max(0, liteMaxRenderPixelRatio);
+    this.#normalMaxRenderPixelRatio = System221.Math.max(0, normalMaxRenderPixelRatio);
+    this.#liteMaxRenderPixelRatio = System221.Math.max(0, liteMaxRenderPixelRatio);
   }
   readMaxRenderPixelRatio() {
     return this.isLite() ? this.#liteMaxRenderPixelRatio : this.#normalMaxRenderPixelRatio;
@@ -94284,7 +94755,7 @@ var GraphicsQualityGovernor = class {
     return true;
   }
   setQualityLevels(normalQualityLevel, liteQualityLevel) {
-    const isKnown = System220.Object.values(QualityLevel).includes(normalQualityLevel) && System220.Object.values(QualityLevel).includes(liteQualityLevel);
+    const isKnown = System221.Object.values(QualityLevel).includes(normalQualityLevel) && System221.Object.values(QualityLevel).includes(liteQualityLevel);
     if (!isKnown) {
       console.warn("GraphicsQualityGovernor: unknown quality level is ignored.");
       return;
@@ -94310,7 +94781,7 @@ var GraphicsQualityGovernor = class {
     return true;
   }
 };
-var System221 = globalThis;
+var System222 = globalThis;
 var FixedStepper = class extends Object2 {
   static {
     __name(this, "FixedStepper");
@@ -94329,7 +94800,7 @@ var FixedStepper = class extends Object2 {
     this.setMaximumStepsPerFrame(maximumStepsPerFrame);
   }
   setStepSeconds(stepSeconds) {
-    if (typeof stepSeconds !== "number" || !System221.Number.isFinite(stepSeconds) || stepSeconds <= 0) {
+    if (typeof stepSeconds !== "number" || !System222.Number.isFinite(stepSeconds) || stepSeconds <= 0) {
       return;
     }
     this.#stepSeconds = stepSeconds;
@@ -94338,10 +94809,10 @@ var FixedStepper = class extends Object2 {
     return this.#stepSeconds;
   }
   setMaximumStepsPerFrame(maximumStepsPerFrame) {
-    if (typeof maximumStepsPerFrame !== "number" || !System221.Number.isFinite(maximumStepsPerFrame)) {
+    if (typeof maximumStepsPerFrame !== "number" || !System222.Number.isFinite(maximumStepsPerFrame)) {
       return;
     }
-    this.#maximumStepsPerFrame = System221.Math.max(1, System221.Math.floor(maximumStepsPerFrame));
+    this.#maximumStepsPerFrame = System222.Math.max(1, System222.Math.floor(maximumStepsPerFrame));
   }
   getMaximumStepsPerFrame() {
     return this.#maximumStepsPerFrame;
@@ -94349,7 +94820,7 @@ var FixedStepper = class extends Object2 {
   advance(timeDelta, stepFunction) {
     const stepSeconds = this.getStepSeconds();
     const maximumStepsPerFrame = this.getMaximumStepsPerFrame();
-    const isValidTimeDelta = typeof timeDelta === "number" && System221.Number.isFinite(timeDelta) && timeDelta > 0;
+    const isValidTimeDelta = typeof timeDelta === "number" && System222.Number.isFinite(timeDelta) && timeDelta > 0;
     if (isValidTimeDelta) {
       this.#accumulatedSeconds += timeDelta;
     }
@@ -94373,7 +94844,7 @@ var FixedStepper = class extends Object2 {
   getAlpha() {
     const stepSeconds = this.getStepSeconds();
     const alpha = this.#accumulatedSeconds / stepSeconds;
-    return System221.Math.max(0, System221.Math.min(1, alpha));
+    return System222.Math.max(0, System222.Math.min(1, alpha));
   }
   getLastStepCount() {
     return this.#lastStepCount;
@@ -94383,7 +94854,7 @@ var FixedStepper = class extends Object2 {
     this.#lastStepCount = 0;
   }
 };
-var System222 = globalThis;
+var System223 = globalThis;
 var DEFAULT_CONCURRENCY = 6;
 var AssetLoader = class extends Object2 {
   static {
@@ -94415,10 +94886,10 @@ var AssetLoader = class extends Object2 {
     this.#completeHandler = null;
   }
   setConcurrency(concurrency) {
-    if (typeof concurrency !== "number" || !System222.Number.isFinite(concurrency)) {
+    if (typeof concurrency !== "number" || !System223.Number.isFinite(concurrency)) {
       return;
     }
-    this.#concurrency = System222.Math.max(1, System222.Math.floor(concurrency));
+    this.#concurrency = System223.Math.max(1, System223.Math.floor(concurrency));
   }
   getConcurrency() {
     return this.#concurrency;
@@ -94486,7 +94957,7 @@ var AssetLoader = class extends Object2 {
     while (this.#workerPromiseList.length > 0) {
       const workerPromiseList = this.#workerPromiseList;
       this.#workerPromiseList = [];
-      await System222.Promise.all(workerPromiseList);
+      await System223.Promise.all(workerPromiseList);
     }
     this.#loadPromise = null;
     this.notifyProgress();
@@ -94504,7 +94975,7 @@ var AssetLoader = class extends Object2 {
   startWorkers() {
     const concurrency = this.getConcurrency();
     const unclaimedCount = this.#entryList.length - this.#nextEntryIndex;
-    const workerCount = System222.Math.min(concurrency - this.#activeWorkerCount, unclaimedCount);
+    const workerCount = System223.Math.min(concurrency - this.#activeWorkerCount, unclaimedCount);
     for (let workerIndex = 0; workerIndex < workerCount; ++workerIndex) {
       this.#activeWorkerCount += 1;
       const workerPromise = this.runWorker();
@@ -94520,10 +94991,10 @@ var AssetLoader = class extends Object2 {
       try {
         await entry.loadFunction();
         if (entry.asset !== null && typeof entry.asset.isLoaded === "function" && !entry.asset.isLoaded()) {
-          loadError = new System222.Error(`Not loaded: ${entry.path}`);
+          loadError = new System223.Error(`Not loaded: ${entry.path}`);
         }
       } catch (error) {
-        loadError = error === void 0 || error === null ? new System222.Error(`Load fail: ${entry.path}`) : error;
+        loadError = error === void 0 || error === null ? new System223.Error(`Load fail: ${entry.path}`) : error;
       }
       entry.isFinished = true;
       this.#finishedCount += 1;
@@ -94594,7 +95065,7 @@ var AssetLoader = class extends Object2 {
     return finishedCount >= totalCount;
   }
 };
-var System223 = globalThis;
+var System224 = globalThis;
 var DEFAULT_META_NAME = "build-version";
 var DEFAULT_VERSION_JSON_PATH = "./version.json";
 var BuildInfo = class _BuildInfo extends Object2 {
@@ -94634,7 +95105,7 @@ var BuildInfo = class _BuildInfo extends Object2 {
     const versionJsonPath = this.#versionJsonPath;
     if (versionJsonPath !== "") {
       try {
-        const response = await System223.fetch(versionJsonPath, { cache: "no-cache" });
+        const response = await System224.fetch(versionJsonPath, { cache: "no-cache" });
         if (isResponseSuccess(response, versionJsonPath)) {
           const versionData = await response.json();
           if (versionData !== null && typeof versionData === "object") {
@@ -94651,7 +95122,7 @@ var BuildInfo = class _BuildInfo extends Object2 {
     return this.readText();
   }
   readMetaText() {
-    const document2 = System223.document;
+    const document2 = System224.document;
     if (document2 === null || document2 === void 0) {
       return "";
     }
@@ -94696,20 +95167,20 @@ var BuildInfo = class _BuildInfo extends Object2 {
     return parts.join(" ");
   }
 };
-var System224 = globalThis;
+var System225 = globalThis;
 var ATLAS_WIDTH = 1024;
 var ATLAS_HEIGHT = 512;
 var ATLAS_SLOT_SIZE = 128;
 var SMOKE_FRAME_COUNT = 16;
-var ToonVfxSlot = System224.Object.freeze({ soft: 0, streak: 1, star: 2, shockBand: 3, beamGrain: 4, scorch: 5, ramps: 8, dent: 9, glow: 10 });
+var ToonVfxSlot = System225.Object.freeze({ soft: 0, streak: 1, star: 2, shockBand: 3, beamGrain: 4, scorch: 5, ramps: 8, dent: 9, glow: 10 });
 var TOON_VFX_MAXIMUM_RAMPS = 8;
-var ToonVfxLook = System224.Object.freeze({ soft: 0, streak: 1, smoke: 2, star: 3, ember: 4, glow: 5, grit: 6 });
-var ToonVfxShape = System224.Object.freeze({ point: "point", sphere: "sphere", ring: "ring", disc: "disc", cone: "cone", line: "line" });
-var ToonVfxDecalMode = System224.Object.freeze({ scorch: 0, glow: 1, ring: 2, stain: 3, sheen: 4, shade: 5 });
+var ToonVfxLook = System225.Object.freeze({ soft: 0, streak: 1, smoke: 2, star: 3, ember: 4, glow: 5, grit: 6 });
+var ToonVfxShape = System225.Object.freeze({ point: "point", sphere: "sphere", ring: "ring", disc: "disc", cone: "cone", line: "line" });
+var ToonVfxDecalMode = System225.Object.freeze({ scorch: 0, glow: 1, ring: 2, stain: 3, sheen: 4, shade: 5 });
 var TOON_VFX_DEFAULT_PARTICLE_CAPACITY = 3e3;
 var PARTICLE_FLOAT_COUNT = 28;
 var NO_FLOOR = -1e5;
-var ZERO_ORIGIN = System224.Object.freeze([0, 0, 0]);
+var ZERO_ORIGIN = System225.Object.freeze([0, 0, 0]);
 var PARTICLE_FLOOR_INDEX = 19;
 var FIREBALL_SEGMENTS = [32, 20];
 var BAND_SEGMENTS = [96, 8];
@@ -94720,17 +95191,17 @@ var LIGHTNING_POINT_COUNT = 22;
 var DEFAULT_GLINT_CAPACITY = 96;
 var LOOK_COUNT = 7;
 var DEFAULT_BLOB_SHADOW_ALPHA = 0.45;
-var DEFAULT_RIM_COLOR = System224.Object.freeze([0.05, 0.05, 0.08]);
+var DEFAULT_RIM_COLOR = System225.Object.freeze([0.05, 0.05, 0.08]);
 var SHAKE_UNIT_SCALE = 100;
 var LIGHTNING_FADE_SECONDS = 0.1;
 var DECAL_LIFT = 0.014;
 var GROUND_GLOW_LIFT = 0.02;
 var VFX_TEXTURE_UNIT = 4;
-var PARTICLE_ATTRIBUTE_LOCATIONS = System224.Object.freeze({ vertexCorner: 0, particleStart: 1, particleVelocity: 2, particleMotion: 3, particleColor: 4, particleLook: 5, particleExtra: 6, particleShape: 7 });
-var SPHERE_ATTRIBUTE_LOCATIONS = System224.Object.freeze({ vertexPosition: 0 });
-var GRID_ATTRIBUTE_LOCATIONS = System224.Object.freeze({ vertexGrid: 0 });
-var CORNER_ATTRIBUTE_LOCATIONS = System224.Object.freeze({ vertexCorner: 0 });
-var RIBBON_ATTRIBUTE_LOCATIONS = System224.Object.freeze({ vertexPosition: 0, vertexRibbon: 1 });
+var PARTICLE_ATTRIBUTE_LOCATIONS = System225.Object.freeze({ vertexCorner: 0, particleStart: 1, particleVelocity: 2, particleMotion: 3, particleColor: 4, particleLook: 5, particleExtra: 6, particleShape: 7 });
+var SPHERE_ATTRIBUTE_LOCATIONS = System225.Object.freeze({ vertexPosition: 0 });
+var GRID_ATTRIBUTE_LOCATIONS = System225.Object.freeze({ vertexGrid: 0 });
+var CORNER_ATTRIBUTE_LOCATIONS = System225.Object.freeze({ vertexCorner: 0 });
+var RIBBON_ATTRIBUTE_LOCATIONS = System225.Object.freeze({ vertexPosition: 0, vertexRibbon: 1 });
 var NOISE_SHADER_CHUNK = `
 // \uC810 \uD574\uC2DC. \uC138 float \uC758 \uBE44\uD2B8\uB97C MurmurHash3 \uC758 fmix32 \uB9C8\uBB34\uB9AC(Austin Appleby, \uACF5\uAC1C \uB3C4\uBA54\uC778)\uB85C \uC11E\uC5B4 [0, 1) \uB85C \uB0B8\uB2E4.
 highp uint hashMix32(highp uint value) {
@@ -95316,7 +95787,7 @@ void main() {
 var DEFAULT_RAMPS = [["#ffffff", "#d8d8d8", "#a0a0a0", "#686868", "#343434", "#101010"]];
 function createNoiseGrid(seed) {
   const seededRandom = new SeededRandom(seed);
-  const grid = new System224.Float32Array(256 * 256);
+  const grid = new System225.Float32Array(256 * 256);
   for (let valueIndex = 0; valueIndex < grid.length; ++valueIndex) {
     grid[valueIndex] = seededRandom.nextValue();
   }
@@ -95324,8 +95795,8 @@ function createNoiseGrid(seed) {
 }
 __name(createNoiseGrid, "createNoiseGrid");
 function readGridNoise(grid, x, y, periodX, periodY) {
-  const column = System224.Math.floor(x);
-  const row = System224.Math.floor(y);
+  const column = System225.Math.floor(x);
+  const row = System225.Math.floor(y);
   const offsetX = x - column;
   const offsetY = y - row;
   const weightX = offsetX * offsetX * (3 - 2 * offsetX);
@@ -95358,7 +95829,7 @@ function readGridFbm(grid, x, y, periodX, periodY, octaveCount) {
 }
 __name(readGridFbm, "readGridFbm");
 function clampUnit3(value) {
-  return System224.Math.min(1, System224.Math.max(0, value));
+  return System225.Math.min(1, System225.Math.max(0, value));
 }
 __name(clampUnit3, "clampUnit");
 function smoothStep(edgeStart, edgeEnd, value) {
@@ -95370,7 +95841,7 @@ function readRampColor(color) {
   if (typeof color !== "string") {
     return [color[0], color[1], color[2]];
   }
-  const value = System224.parseInt(color.slice(1), 16);
+  const value = System225.parseInt(color.slice(1), 16);
   return [(value >> 16 & 255) / 255, (value >> 8 & 255) / 255, (value & 255) / 255];
 }
 __name(readRampColor, "readRampColor");
@@ -95386,16 +95857,16 @@ function paintCell(pixels, originX, originY, painter) {
       texel[3] = 0;
       painter(u, v, texel);
       const offset = ((originY + pixelY) * ATLAS_WIDTH + originX + pixelX) * 4;
-      pixels[offset] = System224.Math.round(clampUnit3(texel[0]) * 255);
-      pixels[offset + 1] = System224.Math.round(clampUnit3(texel[1]) * 255);
-      pixels[offset + 2] = System224.Math.round(clampUnit3(texel[2]) * 255);
-      pixels[offset + 3] = System224.Math.round(clampUnit3(texel[3]) * 255);
+      pixels[offset] = System225.Math.round(clampUnit3(texel[0]) * 255);
+      pixels[offset + 1] = System225.Math.round(clampUnit3(texel[1]) * 255);
+      pixels[offset + 2] = System225.Math.round(clampUnit3(texel[2]) * 255);
+      pixels[offset + 3] = System225.Math.round(clampUnit3(texel[3]) * 255);
     }
   }
 }
 __name(paintCell, "paintCell");
 function paintSlot(pixels, slot, painter) {
-  paintCell(pixels, ATLAS_WIDTH / 2 + slot % 4 * ATLAS_SLOT_SIZE, System224.Math.floor(slot / 4) * ATLAS_SLOT_SIZE, painter);
+  paintCell(pixels, ATLAS_WIDTH / 2 + slot % 4 * ATLAS_SLOT_SIZE, System225.Math.floor(slot / 4) * ATLAS_SLOT_SIZE, painter);
 }
 __name(paintSlot, "paintSlot");
 function paintRamps(pixels, ramps) {
@@ -95403,7 +95874,7 @@ function paintRamps(pixels, ramps) {
     return stops.map(readRampColor);
   });
   paintSlot(pixels, ToonVfxSlot.ramps, (u, v, color) => {
-    const rowIndex = System224.Math.min(rampColors.length - 1, System224.Math.floor(v * TOON_VFX_MAXIMUM_RAMPS));
+    const rowIndex = System225.Math.min(rampColors.length - 1, System225.Math.floor(v * TOON_VFX_MAXIMUM_RAMPS));
     const stops = rampColors[rowIndex];
     if (stops.length === 1) {
       color[0] = stops[0][0];
@@ -95413,7 +95884,7 @@ function paintRamps(pixels, ramps) {
       return;
     }
     const position = u * (stops.length - 1);
-    const stopIndex = System224.Math.min(stops.length - 2, System224.Math.floor(position));
+    const stopIndex = System225.Math.min(stops.length - 2, System225.Math.floor(position));
     const blend = position - stopIndex;
     for (let channel = 0; channel < 3; ++channel) {
       color[channel] = stops[stopIndex][channel] + (stops[stopIndex + 1][channel] - stops[stopIndex][channel]) * blend;
@@ -95423,21 +95894,21 @@ function paintRamps(pixels, ramps) {
 }
 __name(paintRamps, "paintRamps");
 function createAtlasPixels() {
-  const pixels = new System224.Uint8Array(ATLAS_WIDTH * ATLAS_HEIGHT * 4);
+  const pixels = new System225.Uint8Array(ATLAS_WIDTH * ATLAS_HEIGHT * 4);
   const grid = createNoiseGrid(4164);
   for (let frame = 0; frame < SMOKE_FRAME_COUNT; ++frame) {
     const progress = frame / (SMOKE_FRAME_COUNT - 1);
     const swirl = progress * 1.1;
-    const swirlCosine = System224.Math.cos(swirl);
-    const swirlSine = System224.Math.sin(swirl);
-    paintCell(pixels, frame % 4 * ATLAS_SLOT_SIZE, System224.Math.floor(frame / 4) * ATLAS_SLOT_SIZE, (u, v, color) => {
+    const swirlCosine = System225.Math.cos(swirl);
+    const swirlSine = System225.Math.sin(swirl);
+    paintCell(pixels, frame % 4 * ATLAS_SLOT_SIZE, System225.Math.floor(frame / 4) * ATLAS_SLOT_SIZE, (u, v, color) => {
       const centerX = u * 2 - 1;
       const centerY = v * 2 - 1;
       const turnedX = centerX * swirlCosine - centerY * swirlSine;
       const turnedY = centerX * swirlSine + centerY * swirlCosine;
       const warp = readGridFbm(grid, turnedX * 1.7 + 40, turnedY * 1.7 + 40, 256, 256, 3);
       const density = readGridFbm(grid, turnedX * 2.2 + warp * 1.4 + 90, turnedY * 2.2 - progress * 1.3 + 90, 256, 256, 4);
-      const distance = System224.Math.hypot(centerX, centerY);
+      const distance = System225.Math.hypot(centerX, centerY);
       const radius = 0.55 + 0.33 * progress;
       const shape = 1 - smoothStep(radius * 0.45, radius, distance + (density - 0.5) * 0.55);
       const shade = 0.55 + 0.4 * v + (density - 0.5) * 0.35;
@@ -95448,29 +95919,29 @@ function createAtlasPixels() {
     });
   }
   paintSlot(pixels, ToonVfxSlot.soft, (u, v, color) => {
-    const distance = System224.Math.hypot(u * 2 - 1, v * 2 - 1);
-    color[3] = System224.Math.pow(System224.Math.max(0, 1 - distance), 2.2) + System224.Math.exp(-distance * distance * 30) * 0.4;
+    const distance = System225.Math.hypot(u * 2 - 1, v * 2 - 1);
+    color[3] = System225.Math.pow(System225.Math.max(0, 1 - distance), 2.2) + System225.Math.exp(-distance * distance * 30) * 0.4;
   });
   paintSlot(pixels, ToonVfxSlot.streak, (u, v, color) => {
     const across = u * 2 - 1;
     const width = 0.16 * (0.3 + 0.7 * v);
-    const body = System224.Math.exp(-(across / width) * (across / width)) * System224.Math.pow(v, 1.6) * (1 - smoothStep(0.92, 1, v));
-    const head = System224.Math.exp(-(across * across * 40 + (v - 0.84) * (v - 0.84) * 60));
+    const body = System225.Math.exp(-(across / width) * (across / width)) * System225.Math.pow(v, 1.6) * (1 - smoothStep(0.92, 1, v));
+    const head = System225.Math.exp(-(across * across * 40 + (v - 0.84) * (v - 0.84) * 60));
     color[3] = body + head * 0.8;
   });
   paintSlot(pixels, ToonVfxSlot.star, (u, v, color) => {
     const centerX = u * 2 - 1;
     const centerY = v * 2 - 1;
-    const distance = System224.Math.hypot(centerX, centerY);
-    const angle = System224.Math.atan2(centerY, centerX);
-    const longRays = System224.Math.pow(System224.Math.abs(System224.Math.cos(angle * 2)), 60) * System224.Math.pow(System224.Math.max(0, 1 - distance), 1.4);
-    const shortRays = System224.Math.pow(System224.Math.abs(System224.Math.sin(angle * 2)), 90) * System224.Math.pow(System224.Math.max(0, 1 - distance * 1.5), 1.4) * 0.6;
-    const glow = System224.Math.exp(-distance * distance * 16) * 0.7 + System224.Math.exp(-distance * distance * 140) * 0.6;
+    const distance = System225.Math.hypot(centerX, centerY);
+    const angle = System225.Math.atan2(centerY, centerX);
+    const longRays = System225.Math.pow(System225.Math.abs(System225.Math.cos(angle * 2)), 60) * System225.Math.pow(System225.Math.max(0, 1 - distance), 1.4);
+    const shortRays = System225.Math.pow(System225.Math.abs(System225.Math.sin(angle * 2)), 90) * System225.Math.pow(System225.Math.max(0, 1 - distance * 1.5), 1.4) * 0.6;
+    const glow = System225.Math.exp(-distance * distance * 16) * 0.7 + System225.Math.exp(-distance * distance * 140) * 0.6;
     color[3] = longRays + shortRays + glow;
   });
   paintSlot(pixels, ToonVfxSlot.shockBand, (u, v, color) => {
     const torn = readGridFbm(grid, u * 12, v * 3 + 7, 12, 256, 4);
-    const lead = System224.Math.exp(-((v - 0.8) / 0.07) * ((v - 0.8) / 0.07));
+    const lead = System225.Math.exp(-((v - 0.8) / 0.07) * ((v - 0.8) / 0.07));
     const trail = v < 0.8 ? v / 0.8 * (v / 0.8) * 0.5 : 0;
     const outerCut = 1 - smoothStep(0.84 + (torn - 0.5) * 0.12, 0.96, v);
     color[3] = (lead + trail) * (0.45 + 0.75 * torn) * outerCut * smoothStep(0, 0.15, v);
@@ -95487,14 +95958,14 @@ function createAtlasPixels() {
   paintSlot(pixels, ToonVfxSlot.scorch, (u, v, color) => {
     const centerX = u * 2 - 1;
     const centerY = v * 2 - 1;
-    const distance = System224.Math.hypot(centerX, centerY);
+    const distance = System225.Math.hypot(centerX, centerY);
     const edgeNoise = readGridFbm(grid, centerX * 3 + 20, centerY * 3 + 20, 256, 256, 4);
     const threshold = 0.78 + (edgeNoise - 0.5) * 0.45;
     const grain = readGridFbm(grid, centerX * 9 + 50, centerY * 9 + 50, 256, 256, 3);
     const darkness = (1 - smoothStep(threshold - 0.32, threshold, distance)) * (0.7 + 0.3 * grain);
-    const ridge = 1 - System224.Math.abs(2 * readGridFbm(grid, centerX * 4.5 + 11, centerY * 4.5 + 3, 256, 256, 4) - 1);
+    const ridge = 1 - System225.Math.abs(2 * readGridFbm(grid, centerX * 4.5 + 11, centerY * 4.5 + 3, 256, 256, 4) - 1);
     const crack = smoothStep(0.82, 0.95, ridge) * (1 - smoothStep(0.2, threshold, distance));
-    color[0] = crack + System224.Math.exp(-distance * distance * 7) * 0.8;
+    color[0] = crack + System225.Math.exp(-distance * distance * 7) * 0.8;
     color[1] = 0;
     color[2] = 0;
     color[3] = darkness * 0.9;
@@ -95502,17 +95973,17 @@ function createAtlasPixels() {
   paintSlot(pixels, ToonVfxSlot.dent, (u, v, color) => {
     const centerX = u * 2 - 1;
     const centerY = v * 2 - 1;
-    const distance = System224.Math.hypot(centerX, centerY) + (readGridFbm(grid, centerX * 4 + 70, centerY * 4 + 70, 256, 256, 3) - 0.5) * 0.12;
-    const rim = System224.Math.exp(-((distance - 0.72) / 0.07) * ((distance - 0.72) / 0.07));
+    const distance = System225.Math.hypot(centerX, centerY) + (readGridFbm(grid, centerX * 4 + 70, centerY * 4 + 70, 256, 256, 3) - 0.5) * 0.12;
+    const rim = System225.Math.exp(-((distance - 0.72) / 0.07) * ((distance - 0.72) / 0.07));
     const inner = (1 - smoothStep(0.3, 0.76, distance)) * 0.55;
-    color[0] = rim * 0.8 + System224.Math.exp(-distance * distance * 10) * 0.5;
+    color[0] = rim * 0.8 + System225.Math.exp(-distance * distance * 10) * 0.5;
     color[1] = 0;
     color[2] = 0;
     color[3] = inner + rim * 0.3;
   });
   paintSlot(pixels, ToonVfxSlot.glow, (u, v, color) => {
-    const distance = System224.Math.hypot(u * 2 - 1, v * 2 - 1);
-    color[3] = System224.Math.exp(-distance * distance * 4.5) * (1 - smoothStep(0.85, 1, distance));
+    const distance = System225.Math.hypot(u * 2 - 1, v * 2 - 1);
+    color[3] = System225.Math.exp(-distance * distance * 4.5) * (1 - smoothStep(0.85, 1, distance));
   });
   return pixels;
 }
@@ -95523,10 +95994,10 @@ function createSphereArrays() {
   const positions = [];
   const indices = [];
   for (let downIndex = 0; downIndex <= downCount; ++downIndex) {
-    const polar = downIndex / downCount * System224.Math.PI;
+    const polar = downIndex / downCount * System225.Math.PI;
     for (let aroundIndex = 0; aroundIndex <= aroundCount; ++aroundIndex) {
-      const azimuth = aroundIndex / aroundCount * System224.Math.PI * 2;
-      positions.push(System224.Math.sin(polar) * System224.Math.cos(azimuth), System224.Math.cos(polar), System224.Math.sin(polar) * System224.Math.sin(azimuth));
+      const azimuth = aroundIndex / aroundCount * System225.Math.PI * 2;
+      positions.push(System225.Math.sin(polar) * System225.Math.cos(azimuth), System225.Math.cos(polar), System225.Math.sin(polar) * System225.Math.sin(azimuth));
     }
   }
   for (let downIndex = 0; downIndex < downCount; ++downIndex) {
@@ -95536,7 +96007,7 @@ function createSphereArrays() {
       indices.push(first, second, first + 1, second, second + 1, first + 1);
     }
   }
-  return { positions: new System224.Float32Array(positions), indices: new System224.Uint16Array(indices) };
+  return { positions: new System225.Float32Array(positions), indices: new System225.Uint16Array(indices) };
 }
 __name(createSphereArrays, "createSphereArrays");
 function createGridArrays(segments) {
@@ -95556,7 +96027,7 @@ function createGridArrays(segments) {
       indices.push(first, second, first + 1, second, second + 1, first + 1);
     }
   }
-  return { positions: new System224.Float32Array(positions), indices: new System224.Uint16Array(indices) };
+  return { positions: new System225.Float32Array(positions), indices: new System225.Uint16Array(indices) };
 }
 __name(createGridArrays, "createGridArrays");
 function readRangeValue(range, seededRandom) {
@@ -95567,18 +96038,18 @@ function readRangeValue(range, seededRandom) {
 }
 __name(readRangeValue, "readRangeValue");
 function readAxisSides(axis) {
-  const axisLength = System224.Math.hypot(axis[0], axis[1], axis[2]);
+  const axisLength = System225.Math.hypot(axis[0], axis[1], axis[2]);
   if (axisLength < 1e-6) {
     return [[1, 0, 0], [0, 0, 1]];
   }
   const axisX = axis[0] / axisLength;
   const axisY = axis[1] / axisLength;
   const axisZ = axis[2] / axisLength;
-  const helper = System224.Math.abs(axisY) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+  const helper = System225.Math.abs(axisY) < 0.9 ? [0, 1, 0] : [1, 0, 0];
   let sideX = axisY * helper[2] - axisZ * helper[1];
   let sideY = axisZ * helper[0] - axisX * helper[2];
   let sideZ = axisX * helper[1] - axisY * helper[0];
-  const sideLength = System224.Math.hypot(sideX, sideY, sideZ);
+  const sideLength = System225.Math.hypot(sideX, sideY, sideZ);
   sideX /= sideLength;
   sideY /= sideLength;
   sideZ /= sideLength;
@@ -95664,9 +96135,9 @@ var ToonVfx = class {
     this.#countRatio = 1;
     this.#isCountRatioQualityFollowing = true;
     this.#appliedQualityChangeSerial = -1;
-    const cornerData = new System224.Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]);
-    this.#particleCapacity = System224.Math.max(1, System224.Math.floor(particleCapacity));
-    this.#particleData = new System224.Float32Array(this.#particleCapacity * PARTICLE_FLOAT_COUNT);
+    const cornerData = new System225.Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]);
+    this.#particleCapacity = System225.Math.max(1, System225.Math.floor(particleCapacity));
+    this.#particleData = new System225.Float32Array(this.#particleCapacity * PARTICLE_FLOAT_COUNT);
     this.#particleWriteIndex = 0;
     this.#particleUsedCount = 0;
     this.#isParticleDirty = false;
@@ -95674,12 +96145,12 @@ var ToonVfx = class {
     this.#particleBuffer = this.createBuffer();
     this.#particleVertexArray = this.createParticleVertexArray(cornerData, this.#particleBuffer);
     this.#glintCapacity = DEFAULT_GLINT_CAPACITY;
-    this.#glintData = new System224.Float32Array(DEFAULT_GLINT_CAPACITY * PARTICLE_FLOAT_COUNT);
-    this.#lookGains = new System224.Float32Array(LOOK_COUNT).fill(1);
-    this.#usedEventKeys = new System224.Set();
+    this.#glintData = new System225.Float32Array(DEFAULT_GLINT_CAPACITY * PARTICLE_FLOAT_COUNT);
+    this.#lookGains = new System225.Float32Array(LOOK_COUNT).fill(1);
+    this.#usedEventKeys = new System225.Set();
     this.#glintBuffer = this.createBuffer();
     this.#glintVertexArray = this.createParticleVertexArray(cornerData, this.#glintBuffer);
-    this.#ribbonData = new System224.Float32Array(RIBBON_FLOAT_COUNT * 256);
+    this.#ribbonData = new System225.Float32Array(RIBBON_FLOAT_COUNT * 256);
     this.#ribbonVertexArray = webGL2RenderingContext.createVertexArray();
     webGL2RenderingContext.bindVertexArray(this.#ribbonVertexArray);
     this.#ribbonBuffer = this.createBuffer();
@@ -95798,8 +96269,8 @@ var ToonVfx = class {
     this.readAtlasTexture();
   }
   setParticleCapacity(particleCapacity) {
-    this.#particleCapacity = System224.Math.max(1, System224.Math.floor(particleCapacity));
-    this.#particleData = new System224.Float32Array(this.#particleCapacity * PARTICLE_FLOAT_COUNT);
+    this.#particleCapacity = System225.Math.max(1, System225.Math.floor(particleCapacity));
+    this.#particleData = new System225.Float32Array(this.#particleCapacity * PARTICLE_FLOAT_COUNT);
     this.#particleWriteIndex = 0;
     this.#particleUsedCount = 0;
     this.#particleLiveUntil = this.#time;
@@ -95813,7 +96284,7 @@ var ToonVfx = class {
     this.#applyCountRatio(countRatio);
   }
   #applyCountRatio(countRatio) {
-    this.#countRatio = System224.Math.max(0, System224.Math.min(1, countRatio));
+    this.#countRatio = System225.Math.max(0, System225.Math.min(1, countRatio));
   }
   setQualityFollowing(item, isFollowing) {
     if (item !== QualityItem.particleCountRatio) {
@@ -95849,8 +96320,8 @@ var ToonVfx = class {
     return this.#countRatio;
   }
   setGlintCapacity(glintCapacity) {
-    this.#glintCapacity = System224.Math.max(1, System224.Math.floor(glintCapacity));
-    this.#glintData = new System224.Float32Array(this.#glintCapacity * PARTICLE_FLOAT_COUNT);
+    this.#glintCapacity = System225.Math.max(1, System225.Math.floor(glintCapacity));
+    this.#glintData = new System225.Float32Array(this.#glintCapacity * PARTICLE_FLOAT_COUNT);
     this.#queuedGlintCount = 0;
   }
   getGlintCapacity() {
@@ -95860,7 +96331,7 @@ var ToonVfx = class {
     if (look < 0 || look >= LOOK_COUNT) {
       return;
     }
-    this.#lookGains[look] = System224.Math.max(0, gain);
+    this.#lookGains[look] = System225.Math.max(0, gain);
   }
   getLookGain(look) {
     if (look < 0 || look >= LOOK_COUNT) {
@@ -95902,7 +96373,7 @@ var ToonVfx = class {
     if (shiftX === 0 && shiftY === 0 && shiftZ === 0) {
       return;
     }
-    this.#particleOrigin = System224.Object.freeze([particleOrigin[0], particleOrigin[1], particleOrigin[2]]);
+    this.#particleOrigin = System225.Object.freeze([particleOrigin[0], particleOrigin[1], particleOrigin[2]]);
     this.rebaseParticleValues(this.#particleData, this.#particleUsedCount, shiftX, shiftY, shiftZ);
     this.rebaseParticleValues(this.#glintData, this.#queuedGlintCount, shiftX, shiftY, shiftZ);
     if (this.#particleUsedCount > 0) {
@@ -95970,7 +96441,7 @@ var ToonVfx = class {
     if (this.#countRatio >= 1) {
       return count;
     }
-    return System224.Math.max(1, System224.Math.round(count * this.#countRatio));
+    return System225.Math.max(1, System225.Math.round(count * this.#countRatio));
   }
   emitParticles(options) {
     if (!this.registerEventKey(options.key)) {
@@ -95997,8 +96468,8 @@ var ToonVfx = class {
       floor2 -= particleOrigin[1];
     }
     const direction = options.direction !== void 0 ? options.direction : [0, 1, 0];
-    const spread = options.spread !== void 0 ? options.spread : System224.Math.PI;
-    const directionLength = System224.Math.max(1e-4, System224.Math.hypot(direction[0], direction[1], direction[2]));
+    const spread = options.spread !== void 0 ? options.spread : System225.Math.PI;
+    const directionLength = System225.Math.max(1e-4, System225.Math.hypot(direction[0], direction[1], direction[2]));
     const axisX = direction[0] / directionLength;
     const axisY = direction[1] / directionLength;
     const axisZ = direction[2] / directionLength;
@@ -96012,35 +96483,35 @@ var ToonVfx = class {
       let headingZ = 0;
       switch (shape) {
         case ToonVfxShape.ring: {
-          const angle = (particleIndex + seededRandom.nextValue() * 0.8) / count * System224.Math.PI * 2;
-          offsetX = System224.Math.cos(angle) * radius;
-          offsetZ = System224.Math.sin(angle) * radius;
-          headingX = System224.Math.cos(angle);
+          const angle = (particleIndex + seededRandom.nextValue() * 0.8) / count * System225.Math.PI * 2;
+          offsetX = System225.Math.cos(angle) * radius;
+          offsetZ = System225.Math.sin(angle) * radius;
+          headingX = System225.Math.cos(angle);
           headingY = 0;
-          headingZ = System224.Math.sin(angle);
+          headingZ = System225.Math.sin(angle);
           break;
         }
         case ToonVfxShape.disc: {
-          const angle = seededRandom.nextValue() * System224.Math.PI * 2;
-          const reach = System224.Math.sqrt(seededRandom.nextValue()) * radius;
-          offsetX = System224.Math.cos(angle) * reach;
-          offsetZ = System224.Math.sin(angle) * reach;
-          headingX = System224.Math.cos(angle);
+          const angle = seededRandom.nextValue() * System225.Math.PI * 2;
+          const reach = System225.Math.sqrt(seededRandom.nextValue()) * radius;
+          offsetX = System225.Math.cos(angle) * reach;
+          offsetZ = System225.Math.sin(angle) * reach;
+          headingX = System225.Math.cos(angle);
           headingY = 0;
-          headingZ = System224.Math.sin(angle);
+          headingZ = System225.Math.sin(angle);
           break;
         }
         case ToonVfxShape.cone: {
           const tilt = seededRandom.nextValue() * spread;
-          const turn = seededRandom.nextValue() * System224.Math.PI * 2;
-          const tiltSine = System224.Math.sin(tilt);
-          const tiltCosine = System224.Math.cos(tilt);
-          const turnCosine = System224.Math.cos(turn);
-          const turnSine = System224.Math.sin(turn);
+          const turn = seededRandom.nextValue() * System225.Math.PI * 2;
+          const tiltSine = System225.Math.sin(tilt);
+          const tiltCosine = System225.Math.cos(tilt);
+          const turnCosine = System225.Math.cos(turn);
+          const turnSine = System225.Math.sin(turn);
           headingX = axisX * tiltCosine + (sides[0][0] * turnCosine + sides[1][0] * turnSine) * tiltSine;
           headingY = axisY * tiltCosine + (sides[0][1] * turnCosine + sides[1][1] * turnSine) * tiltSine;
           headingZ = axisZ * tiltCosine + (sides[0][2] * turnCosine + sides[1][2] * turnSine) * tiltSine;
-          const reach = System224.Math.sqrt(seededRandom.nextValue()) * radius;
+          const reach = System225.Math.sqrt(seededRandom.nextValue()) * radius;
           offsetX = (sides[0][0] * turnCosine + sides[1][0] * turnSine) * reach;
           offsetY = (sides[0][1] * turnCosine + sides[1][1] * turnSine) * reach;
           offsetZ = (sides[0][2] * turnCosine + sides[1][2] * turnSine) * reach;
@@ -96048,24 +96519,24 @@ var ToonVfx = class {
         }
         case ToonVfxShape.line: {
           const along = seededRandom.nextValue() * (options.length !== void 0 ? options.length : 1);
-          const turn = seededRandom.nextValue() * System224.Math.PI * 2;
-          const reach = System224.Math.sqrt(seededRandom.nextValue()) * radius;
+          const turn = seededRandom.nextValue() * System225.Math.PI * 2;
+          const reach = System225.Math.sqrt(seededRandom.nextValue()) * radius;
           headingX = axisX;
           headingY = axisY;
           headingZ = axisZ;
-          offsetX = axisX * along + (sides[0][0] * System224.Math.cos(turn) + sides[1][0] * System224.Math.sin(turn)) * reach;
-          offsetY = axisY * along + (sides[0][1] * System224.Math.cos(turn) + sides[1][1] * System224.Math.sin(turn)) * reach;
-          offsetZ = axisZ * along + (sides[0][2] * System224.Math.cos(turn) + sides[1][2] * System224.Math.sin(turn)) * reach;
+          offsetX = axisX * along + (sides[0][0] * System225.Math.cos(turn) + sides[1][0] * System225.Math.sin(turn)) * reach;
+          offsetY = axisY * along + (sides[0][1] * System225.Math.cos(turn) + sides[1][1] * System225.Math.sin(turn)) * reach;
+          offsetZ = axisZ * along + (sides[0][2] * System225.Math.cos(turn) + sides[1][2] * System225.Math.sin(turn)) * reach;
           break;
         }
         default: {
           const heightRatio = seededRandom.nextValue() * 2 - 1;
-          const angle = seededRandom.nextValue() * System224.Math.PI * 2;
-          const ringRatio = System224.Math.sqrt(1 - heightRatio * heightRatio);
-          headingX = System224.Math.cos(angle) * ringRatio;
+          const angle = seededRandom.nextValue() * System225.Math.PI * 2;
+          const ringRatio = System225.Math.sqrt(1 - heightRatio * heightRatio);
+          headingX = System225.Math.cos(angle) * ringRatio;
           headingY = heightRatio;
-          headingZ = System224.Math.sin(angle) * ringRatio;
-          const reach = System224.Math.cbrt(seededRandom.nextValue()) * radius;
+          headingZ = System225.Math.sin(angle) * ringRatio;
+          const reach = System225.Math.cbrt(seededRandom.nextValue()) * radius;
           offsetX = headingX * reach;
           offsetY = headingY * reach;
           offsetZ = headingZ * reach;
@@ -96074,13 +96545,13 @@ var ToonVfx = class {
       }
       if (options.isUpward === true && headingY < 0) {
         headingY = -headingY;
-        offsetY = System224.Math.abs(offsetY);
+        offsetY = System225.Math.abs(offsetY);
       }
       const speed = readRangeValue(options.speed !== void 0 ? options.speed : 1, seededRandom);
       const rise = readRangeValue(options.rise !== void 0 ? options.rise : 0, seededRandom);
       const size = readRangeValue(options.size !== void 0 ? options.size : 0.2, seededRandom);
       const sizeEnd = size * readRangeValue(options.sizeEnd !== void 0 ? options.sizeEnd : 1, seededRandom);
-      const life = System224.Math.max(1e-3, readRangeValue(options.life !== void 0 ? options.life : 1, seededRandom));
+      const life = System225.Math.max(1e-3, readRangeValue(options.life !== void 0 ? options.life : 1, seededRandom));
       const delay = readRangeValue(options.delay !== void 0 ? options.delay : 0, seededRandom);
       const spin = readRangeValue(options.spin !== void 0 ? options.spin : 0, seededRandom);
       let velocityX = headingX * speed;
@@ -96105,8 +96576,8 @@ var ToonVfx = class {
       offset += 4;
     }
     this.#particleWriteIndex = (this.#particleWriteIndex + 1) % this.#particleCapacity;
-    this.#particleUsedCount = System224.Math.min(this.#particleCapacity, this.#particleUsedCount + 1);
-    this.#particleLiveUntil = System224.Math.max(this.#particleLiveUntil, start[3] + velocity[3]);
+    this.#particleUsedCount = System225.Math.min(this.#particleCapacity, this.#particleUsedCount + 1);
+    this.#particleLiveUntil = System225.Math.max(this.#particleLiveUntil, start[3] + velocity[3]);
     this.#isParticleDirty = true;
   }
   addFireball(options) {
@@ -96115,7 +96586,7 @@ var ToonVfx = class {
       return;
     }
     const position = options.position !== void 0 ? options.position : [0, 0, 0];
-    this.#fireballs.push({ x: position[0], y: position[1], z: position[2], radius: options.radius, life: options.life, ramp: options.ramp !== void 0 ? options.ramp : 0, smokeColor: options.smokeColor !== void 0 ? options.smokeColor : [0.16, 0.14, 0.13], rise: options.rise !== void 0 ? options.rise : 0.6, growSeconds: System224.Math.max(1e-3, options.growSeconds !== void 0 ? options.growSeconds : 0.3), boil: options.boil !== void 0 ? options.boil : 0.32, rim: options.rim !== void 0 ? options.rim : 0, seed: this.#seededRandom.nextValue() * 40, age });
+    this.#fireballs.push({ x: position[0], y: position[1], z: position[2], radius: options.radius, life: options.life, ramp: options.ramp !== void 0 ? options.ramp : 0, smokeColor: options.smokeColor !== void 0 ? options.smokeColor : [0.16, 0.14, 0.13], rise: options.rise !== void 0 ? options.rise : 0.6, growSeconds: System225.Math.max(1e-3, options.growSeconds !== void 0 ? options.growSeconds : 0.3), boil: options.boil !== void 0 ? options.boil : 0.32, rim: options.rim !== void 0 ? options.rim : 0, seed: this.#seededRandom.nextValue() * 40, age });
   }
   addShockwave(options) {
     const delay = options.delay !== void 0 ? options.delay : 0;
@@ -96132,7 +96603,7 @@ var ToonVfx = class {
       return;
     }
     const seededRandom = this.#seededRandom;
-    const decal = this.createDecal(options, seededRandom.nextValue() * System224.Math.PI * 2, seededRandom.nextValue() * 40);
+    const decal = this.createDecal(options, seededRandom.nextValue() * System225.Math.PI * 2, seededRandom.nextValue() * 40);
     decal.age = age;
     this.#decals.push(decal);
   }
@@ -96155,14 +96626,14 @@ var ToonVfx = class {
     this.#plumes.push({ x: options.x, z: options.z, floorHeight: this.readFloorHeight(options.x, options.z), height: options.height, capRadius: options.capRadius !== void 0 ? options.capRadius : options.height * 0.4, stemRadius: options.stemRadius !== void 0 ? options.stemRadius : options.height * 0.1, life: options.life, ramp: options.ramp !== void 0 ? options.ramp : 0, smokeColor: options.smokeColor !== void 0 ? options.smokeColor : [0.34, 0.31, 0.29], seed: this.#seededRandom.nextValue() * 40, age });
   }
   queueBeam(options) {
-    const beam = options.alpha !== void 0 ? options : System224.Object.assign({}, options, { alpha: 1 });
+    const beam = options.alpha !== void 0 ? options : System225.Object.assign({}, options, { alpha: 1 });
     if (!(beam.radius > 0) || !(beam.alpha > 0)) {
       return;
     }
     this.#queuedBeams.push(beam);
   }
   queueRibbon(options) {
-    const ribbon = options.alpha !== void 0 ? options : System224.Object.assign({}, options, { alpha: 1 });
+    const ribbon = options.alpha !== void 0 ? options : System225.Object.assign({}, options, { alpha: 1 });
     if (ribbon.points.length < 2 || !(ribbon.width > 0) || !(ribbon.alpha > 0)) {
       return;
     }
@@ -96176,19 +96647,19 @@ var ToonVfx = class {
     const turns = options.turns !== void 0 ? options.turns : 1;
     const axis = [options.end[0] - start[0], options.end[1] - start[1], options.end[2] - start[2]];
     const sides = readAxisSides(axis);
-    const kinkStep = System224.Math.floor(time / LIGHTNING_KINK_SECONDS);
+    const kinkStep = System225.Math.floor(time / LIGHTNING_KINK_SECONDS);
     const seededRandom = new SeededRandom(1);
     for (let boltIndex = 0; boltIndex < count; ++boltIndex) {
-      seededRandom.setSeed(System224.Math.floor(seed * 7919) + kinkStep * 131 + boltIndex * 977 >>> 0);
-      const phase = boltIndex / count * System224.Math.PI * 2 + seededRandom.nextValue() * 0.8;
+      seededRandom.setSeed(System225.Math.floor(seed * 7919) + kinkStep * 131 + boltIndex * 977 >>> 0);
+      const phase = boltIndex / count * System225.Math.PI * 2 + seededRandom.nextValue() * 0.8;
       const boltTurns = turns * (0.8 + seededRandom.nextValue() * 0.4) * (seededRandom.nextValue() < 0.5 ? -1 : 1);
       const points = [];
       for (let pointIndex = 0; pointIndex < LIGHTNING_POINT_COUNT; ++pointIndex) {
         const along = pointIndex / (LIGHTNING_POINT_COUNT - 1);
-        const angle = phase + along * boltTurns * System224.Math.PI * 2 + (seededRandom.nextValue() - 0.5) * 0.5;
+        const angle = phase + along * boltTurns * System225.Math.PI * 2 + (seededRandom.nextValue() - 0.5) * 0.5;
         const reach = options.radius * (0.75 + seededRandom.nextValue() * 0.5);
-        const cosine = System224.Math.cos(angle) * reach;
-        const sine = System224.Math.sin(angle) * reach;
+        const cosine = System225.Math.cos(angle) * reach;
+        const sine = System225.Math.sin(angle) * reach;
         points.push([start[0] + axis[0] * along + sides[0][0] * cosine + sides[1][0] * sine, start[1] + axis[1] * along + sides[0][1] * cosine + sides[1][1] * sine, start[2] + axis[2] * along + sides[0][2] * cosine + sides[1][2] * sine]);
       }
       this.queueRibbon({ points, width: options.width * (0.7 + seededRandom.nextValue() * 0.6), taper: 0.6, color: options.color, ramp: options.ramp, alpha: options.alpha, brightness: options.brightness, grainRepeat: 1.5, flow: time * 6 + boltIndex, glow: options.glow, rim: options.rim });
@@ -96203,7 +96674,7 @@ var ToonVfx = class {
     const color = options.color !== void 0 ? options.color : [1, 1, 1];
     const angle = options.angle !== void 0 ? options.angle : 0;
     const particleOrigin = this.#particleOrigin;
-    const values = [[position[0] - particleOrigin[0], position[1] - particleOrigin[1], position[2] - particleOrigin[2], this.#time], [0, 0, 0, 1e6], [0, 0, size, size], [color[0], color[1], color[2], options.ramp !== void 0 ? options.ramp : -1], [options.look !== void 0 ? options.look : ToonVfxLook.soft, 0, 0, NO_FLOOR], [options.brightness !== void 0 ? options.brightness : 1, options.alpha !== void 0 ? options.alpha : 1, angle / (System224.Math.PI * 2), 0], [1, options.rim !== void 0 ? options.rim : 0, 0, 0]];
+    const values = [[position[0] - particleOrigin[0], position[1] - particleOrigin[1], position[2] - particleOrigin[2], this.#time], [0, 0, 0, 1e6], [0, 0, size, size], [color[0], color[1], color[2], options.ramp !== void 0 ? options.ramp : -1], [options.look !== void 0 ? options.look : ToonVfxLook.soft, 0, 0, NO_FLOOR], [options.brightness !== void 0 ? options.brightness : 1, options.alpha !== void 0 ? options.alpha : 1, angle / (System225.Math.PI * 2), 0], [1, options.rim !== void 0 ? options.rim : 0, 0, 0]];
     const glintData = this.#glintData;
     let offset = this.#queuedGlintCount * PARTICLE_FLOAT_COUNT;
     for (const value of values) {
@@ -96219,7 +96690,7 @@ var ToonVfx = class {
     if (!this.registerEventKey(options.key)) {
       return;
     }
-    const lightning = System224.Object.assign({ radius: 0.05, count: 1, width: 0.05, turns: 1, color: [1, 1, 1], ramp: -1, alpha: 1, brightness: 1, glow: null, rim: 0 }, options);
+    const lightning = System225.Object.assign({ radius: 0.05, count: 1, width: 0.05, turns: 1, color: [1, 1, 1], ramp: -1, alpha: 1, brightness: 1, glow: null, rim: 0 }, options);
     lightning.life = options.life !== void 0 ? options.life : 0.5;
     lightning.age = options.age !== void 0 ? options.age : 0;
     lightning.seed = options.seed !== void 0 ? options.seed : this.#seededRandom.nextValue() * 1e3;
@@ -96248,7 +96719,7 @@ var ToonVfx = class {
       if (lightning.age < 0) {
         continue;
       }
-      const fade = System224.Math.min(1, (lightning.life - lightning.age) / LIGHTNING_FADE_SECONDS);
+      const fade = System225.Math.min(1, (lightning.life - lightning.age) / LIGHTNING_FADE_SECONDS);
       this.queueLightning({ start: lightning.start, end: lightning.end, radius: lightning.radius, count: lightning.count, width: lightning.width, turns: lightning.turns, color: lightning.color, ramp: lightning.ramp, alpha: lightning.alpha * fade, brightness: lightning.brightness, time: this.#time, seed: lightning.seed, glow: lightning.glow, rim: lightning.rim });
     }
     const isQueued = this.#queuedDecals.length > 0 || this.#queuedBeams.length > 0 || this.#queuedRibbons.length > 0 || this.#queuedGlintCount > 0;
@@ -96300,7 +96771,7 @@ var ToonVfx = class {
     const viewProjectionMatrix = projectionMatrix.clone();
     viewProjectionMatrix.multiply(viewMatrix);
     const viewDirection = [viewElements[2], viewElements[6], viewElements[10]];
-    const isPerspective = System224.Math.abs(projectionElements[11]) > 0.5;
+    const isPerspective = System225.Math.abs(projectionElements[11]) > 0.5;
     let cameraPoint = [viewDirection[0], viewDirection[1], viewDirection[2], 0];
     if (isPerspective) {
       const translationX = viewElements[12];
@@ -96331,9 +96802,9 @@ var ToonVfx = class {
       if (decal.age < 0) {
         continue;
       }
-      const heat = decal.heatSeconds > 0 ? System224.Math.max(0, 1 - decal.age / decal.heatSeconds) : 0;
-      let fade = System224.Math.min(1, decal.life - decal.age) * decal.alpha;
-      if (decal.flicker > 0 && System224.Math.floor(decal.age / decal.flicker) % 2 === 1) {
+      const heat = decal.heatSeconds > 0 ? System225.Math.max(0, 1 - decal.age / decal.heatSeconds) : 0;
+      let fade = System225.Math.min(1, decal.life - decal.age) * decal.alpha;
+      if (decal.flicker > 0 && System225.Math.floor(decal.age / decal.flicker) % 2 === 1) {
         fade *= 0.3;
       }
       this.drawDecal(decal, fade, heat * heat);
@@ -96345,7 +96816,7 @@ var ToonVfx = class {
   drawDecal(decal, alpha, heat) {
     const webGL2RenderingContext = this.#webGL2RenderingContext;
     const decalProgram = this.#decalProgram;
-    const grow = decal.growSeconds > 0 ? 1 - System224.Math.pow(1 - System224.Math.min(1, System224.Math.max(0, decal.age) / decal.growSeconds), 2) : 1;
+    const grow = decal.growSeconds > 0 ? 1 - System225.Math.pow(1 - System225.Math.min(1, System225.Math.max(0, decal.age) / decal.growSeconds), 2) : 1;
     const radius = decal.startRadius + (decal.radius - decal.startRadius) * grow;
     const renderOrigin = this.#renderOrigin;
     webGL2RenderingContext.uniform4f(decalProgram.getUniformLocation("decalShape"), decal.x - renderOrigin[0], decal.z - renderOrigin[2], radius, decal.angle);
@@ -96376,13 +96847,13 @@ var ToonVfx = class {
       if (activeAge < 0) {
         continue;
       }
-      const progress = System224.Math.min(1, activeAge / System224.Math.max(1e-3, band.life - band.delay));
-      const spread = 1 - System224.Math.pow(1 - progress, 3);
+      const progress = System225.Math.min(1, activeAge / System225.Math.max(1e-3, band.life - band.delay));
+      const spread = 1 - System225.Math.pow(1 - progress, 3);
       const radius = band.startRadius + (band.endRadius - band.startRadius) * spread;
-      const width = System224.Math.min(radius, band.width * (1 - 0.45 * progress));
-      const alpha = System224.Math.pow(1 - progress, 1.3);
+      const width = System225.Math.min(radius, band.width * (1 - 0.45 * progress));
+      const alpha = System225.Math.pow(1 - progress, 1.3);
       webGL2RenderingContext.uniform1f(bandProgram.getUniformLocation("bandProgress"), progress);
-      webGL2RenderingContext.uniform1f(bandProgram.getUniformLocation("bandRepeat"), System224.Math.max(6, System224.Math.round(band.endRadius * 4)));
+      webGL2RenderingContext.uniform1f(bandProgram.getUniformLocation("bandRepeat"), System225.Math.max(6, System225.Math.round(band.endRadius * 4)));
       webGL2RenderingContext.uniform1f(bandProgram.getUniformLocation("bandRamp"), band.ramp);
       webGL2RenderingContext.uniform3f(bandProgram.getUniformLocation("bandColor"), band.color[0], band.color[1], band.color[2]);
       webGL2RenderingContext.uniform1f(bandProgram.getUniformLocation("bandSeed"), band.seed);
@@ -96392,7 +96863,7 @@ var ToonVfx = class {
       const bandX = band.x - renderOrigin[0];
       const bandZ = band.z - renderOrigin[2];
       const floorHeight = band.floorHeight - renderOrigin[1];
-      webGL2RenderingContext.uniform4f(bandProgram.getUniformLocation("bandShape"), bandX, bandZ, radius, System224.Math.min(radius, width * 2.6));
+      webGL2RenderingContext.uniform4f(bandProgram.getUniformLocation("bandShape"), bandX, bandZ, radius, System225.Math.min(radius, width * 2.6));
       webGL2RenderingContext.uniform2f(bandProgram.getUniformLocation("bandLift"), 0, floorHeight + GROUND_GLOW_LIFT);
       webGL2RenderingContext.drawElements(webGL2RenderingContext.TRIANGLES, this.#bandMesh.indexCount, webGL2RenderingContext.UNSIGNED_SHORT, 0);
       webGL2RenderingContext.uniform1f(bandProgram.getUniformLocation("bandFlat"), 0);
@@ -96416,9 +96887,9 @@ var ToonVfx = class {
       if (plume.age < 0) {
         continue;
       }
-      const progress = System224.Math.min(1, plume.age / plume.life);
+      const progress = System225.Math.min(1, plume.age / plume.life);
       const alpha = smoothStep(0, 0.08, progress) * (1 - smoothStep(0.6, 1, progress));
-      const heat = System224.Math.max(0, 1 - progress * 1.4);
+      const heat = System225.Math.max(0, 1 - progress * 1.4);
       webGL2RenderingContext.uniform4f(plumeProgram.getUniformLocation("plumeShape"), plume.x - renderOrigin[0], plume.z - renderOrigin[2], plume.height, plume.capRadius);
       webGL2RenderingContext.uniform4f(plumeProgram.getUniformLocation("plumeMotion"), progress, plume.age, plume.seed, plume.stemRadius);
       webGL2RenderingContext.uniform1f(plumeProgram.getUniformLocation("plumeBase"), plume.floorHeight - renderOrigin[1]);
@@ -96444,10 +96915,10 @@ var ToonVfx = class {
       if (fireball.age < 0) {
         continue;
       }
-      const progress = System224.Math.min(1, fireball.age / fireball.life);
-      const grow = 1 - System224.Math.pow(1 - System224.Math.min(1, fireball.age / fireball.growSeconds), 3);
+      const progress = System225.Math.min(1, fireball.age / fireball.life);
+      const grow = 1 - System225.Math.pow(1 - System225.Math.min(1, fireball.age / fireball.growSeconds), 3);
       const radius = fireball.radius * (0.25 + 0.75 * grow) * (1 + 0.25 * progress);
-      const heat = System224.Math.max(0, 1 - System224.Math.pow(progress, 1.4) * 1.25);
+      const heat = System225.Math.max(0, 1 - System225.Math.pow(progress, 1.4) * 1.25);
       const alpha = 1 - smoothStep(0.55, 1, progress);
       webGL2RenderingContext.uniform4f(fireballProgram.getUniformLocation("ballCenter"), fireball.x - renderOrigin[0], fireball.y - renderOrigin[1] + fireball.rise * progress, fireball.z - renderOrigin[2], radius);
       webGL2RenderingContext.uniform1f(fireballProgram.getUniformLocation("ballTime"), fireball.age);
@@ -96475,7 +96946,7 @@ var ToonVfx = class {
     for (const beam of this.#queuedBeams) {
       const start = beam.start;
       const axis = [beam.end[0] - start[0], beam.end[1] - start[1], beam.end[2] - start[2]];
-      const beamLength = System224.Math.hypot(axis[0], axis[1], axis[2]);
+      const beamLength = System225.Math.hypot(axis[0], axis[1], axis[2]);
       const sides = readAxisSides(axis);
       webGL2RenderingContext.uniform3f(beamProgram.getUniformLocation("beamStart"), start[0] - renderOrigin[0], start[1] - renderOrigin[1], start[2] - renderOrigin[2]);
       webGL2RenderingContext.uniform3f(beamProgram.getUniformLocation("beamAxis"), axis[0], axis[1], axis[2]);
@@ -96499,7 +96970,7 @@ var ToonVfx = class {
       vertexCount += ribbon.points.length * 2;
     }
     if (this.#ribbonData.length < vertexCount * RIBBON_FLOAT_COUNT) {
-      this.#ribbonData = new System224.Float32Array(vertexCount * RIBBON_FLOAT_COUNT * 2);
+      this.#ribbonData = new System225.Float32Array(vertexCount * RIBBON_FLOAT_COUNT * 2);
     }
     const ribbonData = this.#ribbonData;
     const ribbonLengths = [];
@@ -96512,10 +96983,10 @@ var ToonVfx = class {
       let ribbonLength = 0;
       for (let pointIndex = 0; pointIndex <= lastIndex; ++pointIndex) {
         const point = points[pointIndex];
-        const previous = points[System224.Math.max(0, pointIndex - 1)];
-        const next = points[System224.Math.min(lastIndex, pointIndex + 1)];
+        const previous = points[System225.Math.max(0, pointIndex - 1)];
+        const next = points[System225.Math.min(lastIndex, pointIndex + 1)];
         if (pointIndex > 0) {
-          ribbonLength += System224.Math.hypot(point[0] - previous[0], point[1] - previous[1], point[2] - previous[2]);
+          ribbonLength += System225.Math.hypot(point[0] - previous[0], point[1] - previous[1], point[2] - previous[2]);
         }
         const tangent = [next[0] - previous[0], next[1] - previous[1], next[2] - previous[2]];
         const pointX = point[0] - renderOrigin[0];
@@ -96532,7 +97003,7 @@ var ToonVfx = class {
         let sideX = tangent[1] * towardZ - tangent[2] * towardY;
         let sideY = tangent[2] * towardX - tangent[0] * towardZ;
         let sideZ = tangent[0] * towardY - tangent[1] * towardX;
-        const sideLength = System224.Math.max(1e-6, System224.Math.hypot(sideX, sideY, sideZ));
+        const sideLength = System225.Math.max(1e-6, System225.Math.hypot(sideX, sideY, sideZ));
         const along = pointIndex / lastIndex;
         const edge = 2 * along - 1;
         const halfWidth = ribbon.width * 0.5 * (1 - taper * edge * edge);
@@ -96652,7 +97123,7 @@ var ToonVfx = class {
     }
   }
 };
-var System225 = globalThis;
+var System226 = globalThis;
 var searchAtlasList = [];
 function removeExtension(fileName) {
   const dotIndex = fileName.lastIndexOf(".");
@@ -96673,7 +97144,7 @@ var SpriteAtlas = class _SpriteAtlas extends Object2 {
   constructor() {
     super();
     this.#pageImages = [];
-    this.#frames = new System225.Map();
+    this.#frames = new System226.Map();
     this.#isLoaded = false;
   }
   async load(jsonPath) {
@@ -96691,14 +97162,14 @@ var SpriteAtlas = class _SpriteAtlas extends Object2 {
     const frameValues = [];
     if (atlasData !== null && typeof atlasData === "object" && atlasData.images !== void 0) {
       const meta = atlasData.meta !== void 0 ? atlasData.meta : {};
-      if (System225.Array.isArray(meta.pages)) {
+      if (System226.Array.isArray(meta.pages)) {
         for (const page of meta.pages) {
           pagePaths.push(page.imageFileName);
         }
       } else if (typeof meta.imageFileName === "string") {
         pagePaths.push(meta.imageFileName);
       }
-      for (const fileName of System225.Object.keys(atlasData.images)) {
+      for (const fileName of System226.Object.keys(atlasData.images)) {
         const imageData = atlasData.images[fileName];
         const pageIndex = typeof imageData.page === "number" ? imageData.page : 0;
         frameValues.push([fileName, pageIndex, imageData.x, imageData.y, imageData.width, imageData.height]);
@@ -96707,7 +97178,7 @@ var SpriteAtlas = class _SpriteAtlas extends Object2 {
       for (const pagePath of atlasData.pagePaths) {
         pagePaths.push(pagePath);
       }
-      for (const frameName of System225.Object.keys(atlasData.frames)) {
+      for (const frameName of System226.Object.keys(atlasData.frames)) {
         const values = atlasData.frames[frameName];
         frameValues.push([frameName, values[0], values[1], values[2], values[3], values[4]]);
       }
@@ -96726,7 +97197,7 @@ var SpriteAtlas = class _SpriteAtlas extends Object2 {
       });
       loadPromises.push(loadPromise);
     }
-    await System225.Promise.all(loadPromises);
+    await System226.Promise.all(loadPromises);
     this.#pageImages = pageImages;
     this.#frames.clear();
     for (const values of frameValues) {
@@ -96767,7 +97238,7 @@ var SpriteAtlas = class _SpriteAtlas extends Object2 {
     return pageImages.length;
   }
   getFrameNames() {
-    return System225.Array.from(this.#frames.keys());
+    return System226.Array.from(this.#frames.keys());
   }
   isLoaded() {
     return this.#isLoaded;
@@ -96816,7 +97287,7 @@ var SpriteAtlas = class _SpriteAtlas extends Object2 {
     return frame !== null;
   }
 };
-var System226 = globalThis;
+var System227 = globalThis;
 var Indicator = class extends Object2 {
   static {
     __name(this, "Indicator");
@@ -96868,9 +97339,9 @@ var Indicator = class extends Object2 {
     const outerRadius = this.#radius;
     const teethSegments = [];
     for (let i = 0; i < teethCount; i++) {
-      const angle = i / teethCount * System226.Math.PI * 2;
-      const cosA = System226.Math.cos(angle);
-      const sinA = System226.Math.sin(angle);
+      const angle = i / teethCount * System227.Math.PI * 2;
+      const cosA = System227.Math.cos(angle);
+      const sinA = System227.Math.sin(angle);
       const startPosition = Vector2.create(cosA * (innerRadius * 0.8), sinA * (innerRadius * 0.8));
       const endPosition = Vector2.create(cosA * outerRadius, sinA * outerRadius);
       teethSegments.push([startPosition, endPosition]);
@@ -96906,7 +97377,7 @@ var Indicator = class extends Object2 {
     return this.#isVisible;
   }
 };
-var System227 = globalThis;
+var System228 = globalThis;
 var ATLAS_MAX_WIDTH = 1024;
 var ATLAS_PADDING = 2;
 var GlyphInfo = class extends Object2 {
@@ -96986,7 +97457,7 @@ var DynamicFont = class extends Object2 {
     this.rebuildAtlas();
   }
   rebuildAtlas() {
-    const document2 = System227.document;
+    const document2 = System228.document;
     const fontFamily = this.#fontAsset ? this.#fontAsset.fontFace.family : DEFAULT_FONT_FAMILY_STRING;
     const fontSize = this.getFontSize();
     const fontString = `${fontSize}px ${fontFamily}`;
@@ -97082,7 +97553,7 @@ var DynamicFont = class extends Object2 {
     this.#atlasCanvas = null;
   }
 };
-var System228 = globalThis;
+var System229 = globalThis;
 var PaneTheme = { color: { background: "#1e1e1e", panel: "#252526", toolbar: "#2d2d30", border: "#444", text: "#ccc", textDim: "#aaaaaa", accent: "#0e639c", accentHover: "#1177bb", warning: "#d97706", warningHover: "#f59e0b", error: "#f44336", success: "#4CAF50", inputBg: "#3c3c3c", resizer: "#333", resizerHover: "#007acc" }, size: { resizer: 5 }, font: { family: "sans-serif", mono: '"Consolas", monospace', size: "13px", sizeSmall: "12px" } };
 var PaneStyle = class {
   static {
@@ -97093,7 +97564,7 @@ var PaneStyle = class {
     Object.assign(el.style, styles);
   }
   static create(tagName, preset = "", options = {}) {
-    const el = System228.document.createElement(tagName);
+    const el = System229.document.createElement(tagName);
     if (options.id) el.id = options.id;
     if (options.text) el.innerText = options.text;
     if (options.type) el.type = options.type;
@@ -97173,7 +97644,7 @@ var Pane = class _Pane {
     this.#createContainer();
   }
   #createContainer() {
-    this.#container = System228.document.createElement("div");
+    this.#container = System229.document.createElement("div");
     this.#container.style.position = "absolute";
     this.#container.style.overflow = "hidden";
     this.#container.style.boxSizing = "border-box";
@@ -97192,7 +97663,7 @@ var Pane = class _Pane {
     this.#container.appendChild(pane.getContainer());
   }
   #createResizer(prev, next) {
-    const resizer = System228.document.createElement("div");
+    const resizer = System229.document.createElement("div");
     resizer.style.position = "absolute";
     resizer.style.backgroundColor = PaneTheme.color.resizer;
     resizer.style.zIndex = "1000";
@@ -97223,10 +97694,10 @@ var Pane = class _Pane {
         const grabRect = resizer.getBoundingClientRect();
         this.#resizeGrabOffset = this.#direction === "horizontal" ? e.clientX - grabRect.left : e.clientY - grabRect.top;
         resizer.style.backgroundColor = PaneTheme.color.resizerHover;
-        System228.document.body.style.cursor = resizer.style.cursor;
-        System228.document.body.style.userSelect = "none";
-        System228.document.addEventListener("mousemove", this.#onMouseMoveBind);
-        System228.document.addEventListener("mouseup", this.#onMouseUpBind);
+        System229.document.body.style.cursor = resizer.style.cursor;
+        System229.document.body.style.userSelect = "none";
+        System229.document.addEventListener("mousemove", this.#onMouseMoveBind);
+        System229.document.addEventListener("mouseup", this.#onMouseUpBind);
       });
     }
     resizer.dataset.thickness = thickness;
@@ -97252,10 +97723,10 @@ var Pane = class _Pane {
   }
   #onMouseUp() {
     this.#isResizing = false;
-    System228.document.body.style.cursor = "default";
-    System228.document.body.style.userSelect = "auto";
-    System228.document.removeEventListener("mousemove", this.#onMouseMoveBind);
-    System228.document.removeEventListener("mouseup", this.#onMouseUpBind);
+    System229.document.body.style.cursor = "default";
+    System229.document.body.style.userSelect = "auto";
+    System229.document.removeEventListener("mousemove", this.#onMouseMoveBind);
+    System229.document.removeEventListener("mouseup", this.#onMouseUpBind);
     for (const r of this.#resizers) r.style.backgroundColor = PaneTheme.color.resizer;
   }
   updateLayout(x, y, w, h) {
@@ -97333,14 +97804,14 @@ var Pane = class _Pane {
   refresh() {
     const p = this.#container.parentElement;
     if (!p) return;
-    this.updateLayout(0, 0, p.clientWidth || System228.window.innerWidth, p.clientHeight || System228.window.innerHeight);
+    this.updateLayout(0, 0, p.clientWidth || System229.window.innerWidth, p.clientHeight || System229.window.innerHeight);
   }
   attachTo(p) {
     p.appendChild(this.#container);
     const run = __name(() => this.refresh(), "run");
-    System228.window.addEventListener("resize", run);
+    System229.window.addEventListener("resize", run);
     run();
-    System228.requestAnimationFrame(run);
+    System229.requestAnimationFrame(run);
   }
   setVisible(isVisible) {
     this.#isVisible = isVisible;
@@ -97383,7 +97854,7 @@ var Pane = class _Pane {
     return this.#resizableEdges;
   }
 };
-var System229 = globalThis;
+var System230 = globalThis;
 var RECEIVED_MESSAGE_LIMIT = 1024;
 var WebSocketClient = class extends Object2 {
   static {
@@ -97404,7 +97875,7 @@ var WebSocketClient = class extends Object2 {
     if (this.#isConnected) {
       return;
     }
-    this.#webSocket = new System229.WebSocket(url);
+    this.#webSocket = new System230.WebSocket(url);
     const webSocket = this.getWebSocket();
     webSocket.binaryType = "arraybuffer";
     webSocket.onopen = () => {
@@ -97421,11 +97892,11 @@ var WebSocketClient = class extends Object2 {
       try {
         const data = messageEvent.data;
         let text = data;
-        if (data instanceof System229.ArrayBuffer) {
-          const textDecoder = new System229.TextDecoder("utf-8", { fatal: true });
+        if (data instanceof System230.ArrayBuffer) {
+          const textDecoder = new System230.TextDecoder("utf-8", { fatal: true });
           text = textDecoder.decode(data);
         }
-        const obj = System229.JSON.parse(text);
+        const obj = System230.JSON.parse(text);
         this.receiveMessage(obj);
       } catch (error) {
         console.error(error);
@@ -97464,7 +97935,7 @@ var WebSocketClient = class extends Object2 {
       return;
     }
     try {
-      const json = System229.JSON.stringify(obj);
+      const json = System230.JSON.stringify(obj);
       const webSocket = this.getWebSocket();
       webSocket.send(json);
     } catch (error) {
@@ -97484,7 +97955,7 @@ var WebSocketClient = class extends Object2 {
     return this.#receiveEvent;
   }
 };
-var System230 = globalThis;
+var System231 = globalThis;
 export {
   ATTRIBUTE_LOCATIONS_3D,
   AUTOMATIC_STREAMING_BYTE_THRESHOLD,
@@ -97762,7 +98233,7 @@ export {
   StencilOperation,
   StencilState,
   SubsurfaceScatteringEffect,
-  System230 as System,
+  System231 as System,
   TERRAIN_MAXIMUM_LAYERS,
   TERRAIN_MAXIMUM_RESOLUTION,
   TIMELINE_EASING_NAMES,

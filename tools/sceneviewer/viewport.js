@@ -3,10 +3,11 @@
 //==============================================================================
 const System = globalThis;
 import { drawSceneMarks, findMark } from "./scenemarks.js";
+import { FoliageTool } from "./foliagetool.js";
 import { AXIS_COLOR_LIST, LookTool, TransformTool } from "./gizmotools.js";
 import { SurfaceDragTool, VertexTool, findSurface, readRestPosition } from "./placetools.js";
 import { readPlacement } from "./placement.js";
-import { SceneLayout } from "./scenedata.js";
+import { isGroundObject, isShapedObject, SceneLayout } from "./scenedata.js";
 import { ViewMode } from "./scenedocument.js";
 import { clampValue, IDENTITY_QUATERNION, ONE_VECTOR, readBoundsCornerList } from "./scenemath.js";
 import { ScenePicker } from "./scenepicker.js";
@@ -80,7 +81,7 @@ export class SceneViewport {
 		this.#picker = new ScenePicker(document);
 		this.#camera = new ViewCamera(document);
 		this.#baseLayout = new SceneLayout();
-		this.#toolTable = new System.Map([new LookTool(this), new TransformTool(this, "move"), new TransformTool(this, "rotate"), new TransformTool(this, "scale"), new TerrainTool(this)].map((tool) => [tool.getName(), tool]));
+		this.#toolTable = new System.Map([new LookTool(this), new TransformTool(this, "move"), new TransformTool(this, "rotate"), new TransformTool(this, "scale"), new TerrainTool(this), new FoliageTool(this)].map((tool) => [tool.getName(), tool]));
 		this.#tool = this.#toolTable.get("move");
 		this.#surfaceTool = new SurfaceDragTool(this);
 		this.#vertexTool = new VertexTool(this);
@@ -381,7 +382,7 @@ export class SceneViewport {
 		}
 		press.pickedId = this.pickAt(pointer.x, pointer.y);
 		// 지형은 몸통을 끌어 옮기지 않는다. (넓은 땅이라 고르는 네모를 그으려다 땅이 딸려 온다, 옮길 때는 손잡이로)
-		const isPickedSelected = press.pickedId !== null && this.#isInSelection(press.pickedId) && !this.#isTerrain(press.pickedId);
+		const isPickedSelected = press.pickedId !== null && this.#isInSelection(press.pickedId) && !this.#isGround(press.pickedId);
 		if (pointer.isTouch) {
 			press.kind = isPickedSelected ? "body" : "orbit";
 			return;
@@ -389,9 +390,9 @@ export class SceneViewport {
 		press.kind = isPickedSelected && !press.isAdded ? "body" : (pointer.isAlt ? "orbit" : "select");
 	}
 
-	#isTerrain(id) {
+	#isGround(id) {
 		const object = id.startsWith("object:") ? this.#document.getLayout().findObject(id.slice(7)) : null;
-		return object !== null && object.terrain !== undefined;
+		return object !== null && isGroundObject(object);
 	}
 
 	//==============================================================================
@@ -735,8 +736,8 @@ export class SceneViewport {
 		if (!this.#isEditing) {
 			return;
 		}
-		// 붓을 든 동안은 붓 자국이 고른 지형을 알린다. (테두리가 땅의 모양을 가리지 않게)
-		const selectedNameList = this.#document.getSelectedObjectNameList().filter((name) => this.#tool.getName() !== "terrain" || !this.#isTerrain("object:" + name));
+		// 붓을 든 동안은 붓 자국이 고른 지형이나 폴리지를 알린다. (테두리가 땅의 모양을 가리지 않게)
+		const selectedNameList = this.#document.getSelectedObjectNameList().filter((name) => !this.#tool.isBrush() || !this.#isGround("object:" + name));
 		const selectedNameSet = new System.Set(selectedNameList);
 		const itemList = [];
 		for (const name of new System.Set(selectedNameList.flatMap((rootName) => layout.readBranchNameList(rootName)))) {
@@ -905,7 +906,7 @@ export class SceneViewport {
 		let triangleCount = 0;
 		let objectCount = 0;
 		for (const object of layout.getObjects()) {
-			if ((object.mesh === undefined && object.model === undefined && object.prefab === undefined && object.terrain === undefined) || !layout.isShown(object.name)) {
+			if ((!isShapedObject(object) && object.prefab === undefined) || !layout.isShown(object.name)) {
 				continue;
 			}
 			objectCount += 1;
@@ -922,6 +923,9 @@ export class SceneViewport {
 			if (object.terrain !== undefined) {
 				const terrain = sceneObject !== null ? sceneObject.getTerrain() : null;
 				return total + (terrain !== null ? terrain.getTriangleCount() : 0);
+			}
+			if (object.foliage !== undefined) {
+				return total + (sceneObject !== null && sceneObject.getFoliage() !== null ? sceneObject.getFoliage().getStatistics().triangleCount : 0);
 			}
 			const model = sceneObject !== null ? sceneObject.getModel() : null;
 			return total + (model !== null ? model.getDrawableList().reduce((sum, drawable) => sum + (drawable.isIndexed ? drawable.indexCount : drawable.vertexCount) / 3, 0) : 0);
