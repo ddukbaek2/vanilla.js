@@ -10,7 +10,9 @@ import { countMaterialUsers } from "./sceneedits.js";
 import { readModelCredit } from "./scenefile.js";
 import { NameMaker, readList, readTexturePath, readTransform, readValue, ROTATION_DIGIT_COUNT, writeValue } from "./scenedata.js";
 import { clampValue, convertEulerToQuaternion, convertQuaternionToEuler, DEGREES_PER_RADIAN, readBoundsSize, roundValue, roundVector } from "./scenemath.js";
-import { ColorField, createButton, createElement, NumberField, SelectField, SunField, ToggleField } from "./viewercontrols.js";
+import { LAYER_PRESET_LIST, readLayerList, readLayerTexturePath, TERRAIN_LAYER_LIMIT } from "./terrainassets.js";
+import { BRUSH_RADIUS_RANGE, TERRAIN_BRUSH_LIST } from "./terraintool.js";
+import { ColorField, composeHexText, createButton, createElement, NumberField, openMenu, SelectField, setPressed, SunField, ToggleField } from "./viewercontrols.js";
 import { createIcon } from "./viewericon.js";
 import { hasViewerText, readViewerText } from "./viewertext.js";
 
@@ -22,7 +24,8 @@ const AXIS_NAME_LIST = ["X", "Y", "Z"];
 const TRANSFORM_KEY_LIST = ["position", "rotation", "scale"];
 const EnvironmentKind = System.Object.freeze({ none: "environmentNone", sky: "environmentSky", file: "environmentFile" });
 const WHOLE_NUMBER_NAME_SET = new System.Set(["segments", "widthSegments", "heightSegments", "radialSegments", "capSegments", "tubularSegments"]);
-const DEFAULT_FOLDED_LIST = ["ambientLight", "outline", "meshDetail", "cameraClip", "materialMore", "drawing"];
+const VRM_FILE_PATTERN = /\.vrm$/i;
+const DEFAULT_FOLDED_LIST = ["terrainInfo", "ambientLight", "outline", "meshDetail", "cameraClip", "materialMore", "drawing"];
 
 
 //==============================================================================
@@ -36,7 +39,7 @@ export class InspectorPanel {
 	//==============================================================================
 	/** @private @type { SceneDocument } */ #document;
 	/** @private @type { SceneViewport } */ #viewport;
-	/** @private @type { object } */ #handlers; // { execute, rename, chooseFile, readTime }.
+	/** @private @type { object } */ #handlers; // { execute, rename, chooseFile, changeBrush, readTerrainPicture, ... }.
 	/** @private @type { HTMLElement } */ #element;
 	/** @private @type { HTMLElement } */ #bodyElement;
 	/** @private @type { Array<Function> } */ #refreshList; // 값이 바뀌면 부를 것들.
@@ -51,7 +54,7 @@ export class InspectorPanel {
 	/**
 	 * @param { SceneDocument } document - 고치고 있는 씬.
 	 * @param { SceneViewport } viewport - 씬 화면.
-	 * @param { object } handlers - { execute (명령, 값), rename (번호표, 이름), chooseFile (갈래, 받을 함수) }.
+	 * @param { object } handlers - { execute (명령, 값), rename (번호표, 이름), chooseFile (갈래, 받을 함수), changeBrush (지형 붓의 값), readTerrainPicture (경로) => 그림의 주소 | null }.
 	 */
 	constructor(document, viewport, handlers) {
 		this.#document = document;
@@ -103,7 +106,8 @@ export class InspectorPanel {
 				}
 				const modelKey = object.model !== undefined ? `${object.model} ${this.#findModel(key) !== null}` : "";
 				const prefabKey = object.prefab !== undefined ? `${object.prefab} ${this.#document.hasMissingFile(object)}` : "";
-				return `${id} ${modelKey} ${prefabKey} ${object.mesh !== undefined ? object.mesh.type : ""} ${object.material} ${System.JSON.stringify(System.Object.keys(object.userData !== undefined ? object.userData : {}))}`;
+				const terrainKey = object.terrain !== undefined ? `${this.#readTerrainLayers(object).length} ${this.#viewport.getTool("terrain").getSettings().layerIndex} ${this.#document.readTerrainData(key) !== null} ${object.terrain.materialType}` : "";
+				return `${id} ${modelKey} ${prefabKey} ${terrainKey} ${object.mesh !== undefined ? object.mesh.type : ""} ${object.material} ${System.JSON.stringify(System.Object.keys(object.userData !== undefined ? object.userData : {}))}`;
 			}
 			if (kind === "material") {
 				const material = readList(data, "materials").find((entry) => entry.name === key);
@@ -447,10 +451,14 @@ export class InspectorPanel {
 		const isAllPrefab = objectList.every((object) => object.prefab !== undefined);
 		const idList = nameList.map((name) => "object:" + name);
 		const first = objectList[0];
-		const isSlot = first.isSlot === true && first.model === undefined && first.mesh === undefined && first.prefab === undefined;
-		const detail = nameList.length > 1 ? "" : (isAllMesh ? readViewerText("mesh." + first.mesh.type) : (isAllModel ? first.model : (isAllPrefab ? readViewerText("prefab") : readViewerText(isSlot ? "slotEmpty" : "emptyObject"))));
-		this.#buildHeader(isAllMesh ? "mesh" : (isAllModel ? "model" : (isAllPrefab ? "prefab" : "folder")), nameList, idList, detail).classList.toggle("isPrefab", isAllPrefab);
-		this.#buildTransform(this.#addSection("placement"));
+		const isAllTerrain = objectList.every((object) => object.terrain !== undefined);
+		const isSlot = first.isSlot === true && first.model === undefined && first.mesh === undefined && first.prefab === undefined && first.terrain === undefined;
+		const detail = nameList.length > 1 ? "" : (isAllMesh ? readViewerText("mesh." + first.mesh.type) : (isAllModel ? first.model : (isAllPrefab ? readViewerText("prefab") : readViewerText(isAllTerrain ? "terrain" : (isSlot ? "slotEmpty" : "emptyObject")))));
+		this.#buildHeader(isAllMesh ? "mesh" : (isAllModel ? "model" : (isAllPrefab ? "prefab" : (isAllTerrain ? "terrain" : "folder"))), nameList, idList, detail).classList.toggle("isPrefab", isAllPrefab);
+		this.#buildTransform(this.#addSection("placement"), objectList.some((object) => object.terrain !== undefined));
+		if (isAllTerrain) {
+			this.#buildTerrain(nameList, objectList);
+		}
 		if (isAllMesh && objectList.every((object) => object.mesh.type === first.mesh.type)) {
 			this.#buildMeshRows(this.#addSection("shape"), first.mesh.type);
 		}
@@ -556,8 +564,12 @@ export class InspectorPanel {
 	//==============================================================================
 	// 자리, 돌림, 크기.
 	//==============================================================================
-	#buildTransform(parent) {
+	#buildTransform(parent, hasTerrain) {
 		this.#addVector(parent, "position", ["position"], { defaultValue: [0, 0, 0] });
+		if (hasTerrain) { // 지형은 옮기기만 한다.
+			this.#addButtons(parent, [{ icon: "focus", text: readViewerText("frame"), title: readViewerText("frameHint"), click: () => this.#handlers.execute("fitModel") }]);
+			return;
+		}
 		this.#buildRotationRow(parent);
 		this.#buildScaleRow(parent);
 		this.#addButtons(parent, [
@@ -669,6 +681,9 @@ export class InspectorPanel {
 			}
 		}
 		this.#addButtons(parent, [{ icon: "open", text: readViewerText("replaceModel"), click: () => this.#handlers.execute("replaceModel", name) }]);
+		if (VRM_FILE_PATTERN.test(readObject().model)) {
+			this.#addToggle(parent, "isMtoonFollowed", ["isMtoonFollowed"]);
+		}
 		this.#addToggle(parent, "isFitted", ["fit"], { readIsOn: (value) => value !== undefined, onValue: { size: 1.8, axis: "largest" } });
 		this.#addNumber(parent, "fitSize", ["fit", "size"], { defaultValue: 1, minimum: 0.1, maximum: 5, step: 0.05, digitCount: 3, isShown: () => readObject() !== null && readObject().fit !== undefined });
 		const clipList = model !== null ? model.getAnimationNameList() : [];
@@ -805,29 +820,167 @@ export class InspectorPanel {
 	#buildTextureRows(parent, type, isWhole) {
 		const nameList = type === "unlit" ? ["baseColorTexture"] : (type === "toon" ? ["baseColorTexture", "normalTexture"] : ["baseColorTexture", "normalTexture", "metallicRoughnessTexture", "occlusionTexture", "emissiveTexture"]);
 		for (const name of nameList) {
-			const readPath = () => {
-				const value = this.#readShared([name], undefined);
-				return value !== undefined && value !== null ? readTexturePath(value) : null;
-			};
-			const baseList = this.#baseList;
-			const text = createElement("span", "fileText");
-			const chooseButton = createElement("button", "fileField", { type: "button", onclick: () => this.#handlers.chooseFile("texture", (path) => {
-				this.#document.change(name, baseList.reduce((data, base) => writeValue(data, [...base, name], path), this.#document.getData()));
-			}) }, [createIcon("image", 14), text]);
-			const clearButton = createButton({ icon: "close", title: readViewerText("removeTexture"), className: "clearButton", click: () => {
-				this.#document.change(name, baseList.reduce((data, base) => writeValue(data, [...base, name], undefined), this.#document.getData()));
-			} });
-			this.#addRow(parent, name, [chooseButton, clearButton], {
-				paths: this.#composePaths([name]), isShown: isWhole ? undefined : () => name === "baseColorTexture" || readPath() !== null,
-				refresh: () => {
-					const path = readPath();
-					text.textContent = path !== null ? path.slice(path.lastIndexOf("/") + 1) : readViewerText("chooseTexture");
-					chooseButton.classList.toggle("isEmpty", path === null);
-					clearButton.hidden = path === null;
-				},
-			});
+			this.#addTexture(parent, name, isWhole ? () => true : (path) => name === "baseColorTexture" || path !== null);
 		}
 		this.#addNumber(parent, "normalScale", ["normalScale"], { defaultValue: 1, minimum: 0, maximum: 3, isShown: () => type !== "unlit" && this.#readShared(["normalTexture"], undefined) !== undefined });
+	}
+
+	//==============================================================================
+	// 그림 파일 한 줄. (고르기와 빼기)
+	//==============================================================================
+	#addTexture(parent, name, isShown) {
+		const readPath = () => {
+			const value = this.#readShared([name], undefined);
+			return value !== undefined && value !== null ? readTexturePath(value) : null;
+		};
+		const baseList = this.#baseList;
+		const text = createElement("span", "fileText");
+		const chooseButton = createElement("button", "fileField", { type: "button", onclick: () => this.#handlers.chooseFile("texture", (path) => {
+			this.#document.change(name, baseList.reduce((data, base) => writeValue(data, [...base, name], path), this.#document.getData()));
+		}) }, [createIcon("image", 14), text]);
+		const clearButton = createButton({ icon: "close", title: readViewerText("removeTexture"), className: "clearButton", click: () => {
+			this.#document.change(name, baseList.reduce((data, base) => writeValue(data, [...base, name], undefined), this.#document.getData()));
+		} });
+		this.#addRow(parent, name, [chooseButton, clearButton], {
+			paths: this.#composePaths([name]), isShown: () => isShown(readPath()),
+			refresh: () => {
+				const path = readPath();
+				text.textContent = path !== null ? path.slice(path.lastIndexOf("/") + 1) : readViewerText("chooseTexture");
+				chooseButton.title = path !== null ? path : "";
+				chooseButton.classList.toggle("isEmpty", path === null);
+				clearButton.hidden = path === null;
+			},
+		});
+	}
+
+	//==============================================================================
+	// 지형. (붓, 레이어, 재질)
+	//==============================================================================
+	#buildTerrain(nameList, objectList) {
+		if (nameList.length === 1) {
+			const terrainData = this.#document.readTerrainData(nameList[0]);
+			if (terrainData !== null) {
+				this.#buildBrushRows(this.#addSection("terrainBrush"), terrainData);
+				this.#buildLayerRows(this.#addSection("terrainLayers"), nameList[0]);
+			}
+			else if (this.#document.hasMissingFile(objectList[0])) {
+				this.#bodyElement.appendChild(createElement("p", "inspectorDetail", { text: readViewerText("terrainMissing", [objectList[0].terrain.file]) }));
+			}
+		}
+		const material = this.#addSection("terrainMaterial");
+		this.#addSelect(material, "materialType", ["terrain", "materialType"], { readItems: () => ["lit", "toon"].map((name) => ({ value: name, text: readViewerText("materialType." + name) })), defaultValue: "lit" });
+		this.#addToggle(material, "isHeightBlended", ["terrain", "isHeightBlended"]);
+		this.#addNumber(material, "heightTransition", ["terrain", "heightTransition"], { defaultValue: 0.2, minimum: 0, maximum: 1, isLimited: true, isShown: () => this.#readShared(["terrain", "isHeightBlended"], false) !== false });
+		this.#addToggle(material, "isTriplanar", ["terrain", "isTriplanar"]);
+		this.#addNumber(material, "triplanarSharpness", ["terrain", "triplanarSharpness"], { defaultValue: 4, minimum: 1, maximum: 16, isLimited: true, step: 0.1, isShown: () => this.#readShared(["terrain", "isTriplanar"], false) !== false });
+		const drawing = this.#addSection("drawing");
+		this.#addToggle(drawing, "castsShadow", ["drawOptions", "castsShadow"], { readIsOn: (value) => value !== false, isOnRemoved: true, offValue: false });
+		this.#addToggle(drawing, "receivesShadow", ["drawOptions", "receivesShadow"], { readIsOn: (value) => value !== false, isOnRemoved: true, offValue: false });
+		this.#addNumber(drawing, "pixelError", ["terrain", "pixelError"], { defaultValue: 5, minimum: 1, maximum: 50, isLimited: true, step: 0.5 });
+		if (nameList.length === 1) {
+			const info = this.#addSection("terrainInfo");
+			const readData = () => this.#document.readTerrainData(nameList[0]);
+			this.#addInfo(info, "terrainFile", () => this.#readShared(["terrain", "file"], ""));
+			this.#addInfo(info, "terrainSize", () => readData() !== null ? `${roundValue(readData().getWidth(), 2)} x ${roundValue(readData().getDepth(), 2)} m` : "");
+			this.#addInfo(info, "terrainResolution", () => readData() !== null ? `${readData().getResolution()} x ${readData().getResolution()}` : "");
+		}
+	}
+
+	//==============================================================================
+	// 붓의 갈래와 값. (갈래를 누르면 붓을 쥔다)
+	//==============================================================================
+	#buildBrushRows(parent, terrainData) {
+		const readSettings = () => this.#viewport.getTool("terrain").getSettings();
+		const readIsBrushing = () => this.#viewport.getToolName() === "terrain";
+		const buttonList = TERRAIN_BRUSH_LIST.map((name, index) => createElement("button", "brushButton", { type: "button", "data-brush": name, title: `${readViewerText("brush." + name)} (${index + 1})`, onclick: () => this.#handlers.execute("brush." + name) }, [createIcon("brush" + name[0].toUpperCase() + name.slice(1), 20), createElement("span", "", { text: readViewerText("brush." + name) })]));
+		parent.appendChild(createElement("div", "brushGrid", { role: "group", "aria-label": readViewerText("terrainBrush") }, buttonList));
+		const hint = createElement("p", "notice");
+		parent.appendChild(hint);
+		this.#refreshList.push(() => {
+			const { brush } = readSettings();
+			buttonList.forEach((button) => setPressed(button, readIsBrushing() && button.getAttribute("data-brush") === brush));
+			hint.textContent = readViewerText("brushHint." + brush);
+		});
+		const addSetting = (textName, name, options) => {
+			const field = new NumberField({ ...options, label: readViewerText(textName), input: (value) => this.#handlers.changeBrush({ [name]: value }), commit: () => {} });
+			this.#addRow(parent, textName, [field.getElement(), ...(options.extraList !== undefined ? options.extraList : [])], { isShown: options.isShown, refresh: () => field.setValue(readSettings()[name]) });
+		};
+		const halfSize = System.Math.max(terrainData.getWidth(), terrainData.getDepth()) / 2;
+		addSetting("brushRadius", "radius", { minimum: BRUSH_RADIUS_RANGE[0], maximum: System.Math.min(halfSize, BRUSH_RADIUS_RANGE[1]), isLimited: true, step: 0.1, unit: "m" });
+		addSetting("brushStrength", "strength", { minimum: 0.01, maximum: 1, isLimited: true, step: 0.01 });
+		addSetting("brushFalloff", "falloff", { minimum: 0, maximum: 1, isLimited: true, step: 0.01 });
+		addSetting("brushNoiseSize", "noiseSize", { minimum: 0.5, maximum: System.Math.min(halfSize, 100), isLimited: true, step: 0.1, unit: "m", isShown: () => readSettings().brush === "noise" });
+		addSetting("brushLevelHeight", "levelHeight", {
+			step: 0.05, digitCount: 2, unit: "m", isShown: () => readSettings().brush === "level" && readSettings().levelHeight !== null,
+			extraList: [createButton({ icon: "close", title: readViewerText("clearLevelHeight"), className: "clearButton", click: () => this.#handlers.changeBrush({ levelHeight: null }) })],
+		});
+	}
+
+	#readTerrainLayers(object) {
+		return readLayerList(object, this.#document.readTerrainData(object.name));
+	}
+
+	//==============================================================================
+	// 레이어의 목록과 고른 레이어의 값. (카드를 누르면 그 레이어로 칠한다)
+	//==============================================================================
+	#buildLayerRows(parent, terrainName) {
+		const readLayers = () => {
+			const object = this.#document.getLayout().findObject(terrainName);
+			return object !== null && object.terrain !== undefined ? this.#readTerrainLayers(object) : [];
+		};
+		const layerCount = readLayers().length;
+		const layerIndex = System.Math.min(this.#viewport.getTool("terrain").getSettings().layerIndex, layerCount - 1);
+		const readName = (layer, index) => layer.name !== undefined && layer.name !== "" ? layer.name : readViewerText("layerUnnamed", [index + 1]);
+		const cardList = System.Array.from({ length: layerCount }, (item, index) => createElement("button", "layerCard", { type: "button", "data-layer": String(index), onclick: () => {
+			this.#handlers.changeBrush({ layerIndex: index });
+			this.#handlers.execute("brush.paint");
+		} }, [createElement("span", "layerPicture"), createElement("span", "layerName")]));
+		const addButton = createElement("button", "layerCard isAdding", { type: "button", title: readViewerText("addLayer"), "aria-label": readViewerText("addLayer"), "data-popup-owner": true, onclick: () => {
+			const add = (values) => this.#handlers.execute("addTerrainLayer", { name: terrainName, ...values });
+			openMenu([
+				...LAYER_PRESET_LIST.map((preset) => ({ text: readViewerText("terrainLayer." + preset), click: () => add({ preset: preset }) })), null,
+				{ text: readViewerText("layerFromFile"), icon: "image", click: () => this.#handlers.chooseFile("texture", (path) => add({ path: path })) },
+			], addButton.getBoundingClientRect());
+		} }, [createElement("span", "layerPicture", {}, [createIcon("plus", 18)]), createElement("span", "layerName", { text: readViewerText("addLayer") })]);
+		addButton.disabled = layerCount >= TERRAIN_LAYER_LIMIT;
+		parent.appendChild(createElement("div", "terrainLayers", { role: "group", "aria-label": readViewerText("terrainLayers") }, [...cardList, addButton]));
+		parent.appendChild(createElement("p", "notice", { text: readViewerText("terrainLayerHint") }));
+		this.#refreshList.push(() => readLayers().slice(0, layerCount).forEach((layer, index) => {
+			const card = cardList[index];
+			const [picture, name] = card.children;
+			const path = readLayerTexturePath(layer, "baseColorTexture");
+			const address = path !== null ? this.#handlers.readTerrainPicture(path) : null;
+			const key = `${address} ${layer.color}`;
+			if (card.pictureKey !== key) {
+				card.pictureKey = key;
+				picture.style.backgroundColor = composeHexText(layer.color !== undefined ? layer.color : [1, 1, 1]);
+				picture.style.backgroundImage = address !== null ? `url(${address})` : "none";
+			}
+			name.textContent = readName(layer, index);
+			card.title = readName(layer, index);
+			setPressed(card, index === layerIndex);
+		}));
+		if (layerIndex < 0) {
+			return;
+		}
+		this.#withBase([["objects", { name: terrainName }, "terrain", "layers", layerIndex]], () => {
+			const nameField = createTextField(readViewerText("layerName"), readViewerText("layerUnnamed", [layerIndex + 1]), this.#bind((text) => {
+				this.#document.change("layerName", this.#writeAll(this.#document.getData(), ["name"], text.trim() !== "" ? text.trim() : undefined));
+				return true;
+			}));
+			const removeButton = createButton({ icon: "trash", title: readViewerText("removeLayer"), className: "removeLayer", click: () => this.#handlers.execute("removeTerrainLayer", { name: terrainName, index: layerIndex }) });
+			removeButton.disabled = layerCount < 2;
+			this.#addRow(parent, "layerName", [nameField.element, removeButton], { refresh: () => nameField.setValue(this.#readShared(["name"], "")) });
+			this.#addNumber(parent, "tileSize", ["tileSize"], { defaultValue: 4, step: 0.05, digitCount: 2, unit: "m" });
+			this.#addColor(parent, "color", ["color"], { defaultValue: [1, 1, 1] });
+			this.#addNumber(parent, "roughness", ["roughness"], { defaultValue: 1, minimum: 0, maximum: 1, isLimited: true });
+			this.#addNumber(parent, "metallic", ["metallic"], { defaultValue: 0, minimum: 0, maximum: 1, isLimited: true });
+			this.#addTexture(parent, "baseColorTexture", () => true);
+			this.#addTexture(parent, "normalTexture", () => true);
+			this.#addNumber(parent, "normalScale", ["normalScale"], { defaultValue: 1, minimum: 0, maximum: 3, isShown: () => this.#readShared(["normalTexture"], undefined) !== undefined });
+			this.#addTexture(parent, "heightTexture", () => true);
+			this.#addTexture(parent, "occlusionRoughnessTexture", () => true);
+		});
 	}
 
 	//==============================================================================

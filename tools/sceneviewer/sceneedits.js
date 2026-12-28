@@ -319,7 +319,7 @@ export function ungroup(data, layout, nameList) {
 		}
 		result = reparent(result, currentLayout, childNameList, object.parent !== undefined ? object.parent : null, null);
 		selection.push(...childNameList.map((childName) => "object:" + childName));
-		if (object.mesh === undefined && object.model === undefined && object.prefab === undefined) {
+		if (object.mesh === undefined && object.model === undefined && object.prefab === undefined && object.terrain === undefined) {
 			result = { ...result, objects: result.objects.filter((entry) => entry.name !== name) };
 		}
 	}

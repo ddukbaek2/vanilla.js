@@ -685,6 +685,47 @@ export class TerrainData extends Object {
 	}
 
 	//==============================================================================
+	// 레이어 하나 빼기. (뒤의 레이어가 한 칸씩 당겨지고, 빠진 몫은 남은 레이어가 나눠 갖는다)
+	// - 빠진 레이어만 덮던 칸은 레이어 0 이 덮는다.
+	//==============================================================================
+	/**
+	 * @param { number } layerIndex 뺄 레이어 번호.
+	 * @returns { boolean } 뺐으면 true. (없는 번호이거나 레이어가 하나뿐이면 false, Terrain3D.updateWeights 를 네모 없이 부른다)
+	 * @example <caption>가운데 레이어를 빼기</caption>
+	 * import { TerrainData } from "./vanilla.js";
+	 * const terrainData = TerrainData.create({ resolution: 9, width: 8, depth: 8, layerCount: 3 });
+	 * terrainData.paintLayer({ x: 4, z: 4, radius: 2 }, 2);
+	 * terrainData.removeLayer(1);
+	 * console.log(terrainData.getLayerCount(), terrainData.readDominantLayer(4, 4));
+	 */
+	removeLayer(layerIndex) {
+		const previousLayerCount = this.#layerCount;
+		if (!System.Number.isInteger(layerIndex) || layerIndex < 0 || layerIndex >= previousLayerCount || previousLayerCount === 1) {
+			return false;
+		}
+		const previousWeights = this.#weights;
+		const texelCount = this.#weightResolution * this.#weightResolution;
+		const layerCount = previousLayerCount - 1;
+		this.#layerCount = layerCount;
+		this.#weights = new System.Uint8Array(texelCount * 4 * readSliceCount(layerCount));
+		const values = new System.Float64Array(TERRAIN_MAXIMUM_LAYERS);
+		for (let texel = 0; texel < texelCount; ++texel) {
+			let sum = 0;
+			for (let layer = 0; layer < layerCount; ++layer) {
+				const previousLayer = layer < layerIndex ? layer : layer + 1;
+				values[layer] = previousWeights[((previousLayer >> 2) * texelCount + texel) * 4 + (previousLayer & 3)];
+				sum += values[layer];
+			}
+			if (sum === 0) {
+				this.#weights[texel * 4] = WEIGHT_TOTAL;
+				continue;
+			}
+			this.writeSharedWeights(texel, values, layerCount, -1, sum, WEIGHT_TOTAL);
+		}
+		return true;
+	}
+
+	//==============================================================================
 	// 지형 안의 자리인지.
 	//==============================================================================
 	/**

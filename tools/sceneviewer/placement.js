@@ -80,7 +80,7 @@ export function readPlacement(data, layout, id, readBounds) {
 				return null;
 			}
 			const world = decomposeMatrix(layout.getWorldMatrix(key));
-			return { position: world.position, rotation: world.rotation, scale: readTransform(object).scale, canRotate: true, canScale: true };
+			return { position: world.position, rotation: world.rotation, scale: readTransform(object).scale, canRotate: object.terrain === undefined, canScale: object.terrain === undefined }; // 지형은 옮기기만 한다.
 		}
 		case "light": {
 			const light = readPointLight(data, key);

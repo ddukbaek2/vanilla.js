@@ -37,7 +37,7 @@ try {
 	await waitForStatus(page, "Ready");
 	check(await page.evaluate(() => !document.querySelector(".startPanel").hidden && window.sceneViewer.isEditing()), "꼬리 없이 열면 편집이고 시작 화면이 선다");
 	check((await readData(page)).objects.length > 50, "시작 화면 뒤에 예시 장면이 있다");
-	checkEqual(await page.evaluate(() => document.querySelectorAll(".startPanel .templateCard").length), 6, "시작 틀의 수");
+	checkEqual(await page.evaluate(() => document.querySelectorAll(".startPanel .templateCard").length), 7, "시작 틀의 수");
 	await page.click(".startPanel .templateCard");
 	await waitForData(page, (data) => data.name === undefined && data.objects.length === 0);
 	check(await page.evaluate(() => document.querySelector(".startPanel").hidden), "고르면 시작 화면이 물러난다");

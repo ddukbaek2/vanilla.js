@@ -3,6 +3,7 @@
 //==============================================================================
 const System = globalThis;
 import { Scene3D } from "../../src/graphics3d/scene3d.js";
+import { TerrainData } from "../../src/graphics3d/terraindata.js";
 import { joinScenePath, parseSceneText, SceneSection3D, writeSceneText } from "../../src/graphics3d/scene3ddocument.js";
 import { readDifference, readFileTable, readList, readPrefabBytes, readWholeFileTable, SceneLayout, stripMissingModel, stripMissingSections, stripMissingTextures, writeValue } from "./scenedata.js";
 import { readFileName, SCENE_FILE_SUFFIX } from "./scenefile.js";
@@ -17,6 +18,7 @@ const FOLLOWED_UNLIT_MATERIAL = System.Object.freeze({ name: FOLLOWED_UNLIT_NAME
 const UNLIT_FILE_MARK = "__editorUnlit "; // 빛 없이 보기에서 프리팹 대신 엔진에 주는 파일의 이름 앞. (빛 없는 재질로 바꿔 지은 것)
 const PREFAB_FILE_PATTERN = /\.json$/i;
 const HISTORY_LIMIT = 300;
+const TERRAIN_HISTORY_BYTE_LIMIT = 192 * 1024 * 1024; // 되돌리기가 쥐는 지형 값의 크기. (넘으면 오래된 칸부터 버린다)
 
 export const ViewMode = System.Object.freeze({
 	shaded: "shaded",
@@ -32,6 +34,8 @@ export const ViewMode = System.Object.freeze({
 //   그래서 되돌리기와 여럿을 한꺼번에 고치는 일도 한 길로 되고, 엔진에는 한 번에 옮긴다.
 // - 없는 파일은 엔진에 옮길 때만 뺀다. 문서에는 남아 있어, 파일을 주면 그 자리에 나타나고 저장한 글도 그대로다.
 // - 프리팹 파일을 지어 넣거나 바꾼 것도 되돌리기에 든다. 파일이 바뀌면 놓인 자리마다 따라 바뀐다.
+// - 지형의 붓질은 문서가 아니라 엔진이 쥔 지형 자료를 바로 고친다. 되돌리기에는 바뀐 네모의 값 한 벌만 두고, 되돌릴 때 지금 값과 맞바꾼다.
+//   지형 파일의 바이트는 저장하거나 읽을 때 자료에서 짓는다. (getFileBytes)
 // - 끄는 동안은 beginInteraction 뒤에 preview 로 바꾸고, 놓을 때 commitInteraction 으로 되돌리기 한 칸을 남긴다.
 //==============================================================================
 export class SceneDocument {
@@ -50,10 +54,16 @@ export class SceneDocument {
 	/** @private @type { Set<string> } */ #linkedFileSet; // 씬 문서에는 없지만 모델이 가리켜 읽은 파일. (FBX 의 바깥 텍스처)
 	/** @private @type { Set<string> } */ #madeFileSet; // 도구가 짓고 아직 디스크에 쓰지 않은 프리팹 파일.
 	/** @private @type { WeakMap<Uint8Array, object> } */ #prefabCache; // 바이트 → { path, prefab }.
-	/** @private @type { Array<object> } */ #history; // { label, before, after, selectionBefore, selectionAfter, isView, mergeKey, fileList }.
+	/** @private @type { Array<object> } */ #history; // { label, before, after, selectionBefore, selectionAfter, isView, mergeKey, fileList, terrainEdit }.
 	/** @private @type { number } */ #historyIndex;
 	/** @private @type { number } */ #savedIndex; // 저장한 때의 자리. (그 자리로 돌아올 수 없으면 -1)
 	/** @private @type { object | null } */ #interaction; // 끄는 동안의 시작. ({ data, selection })
+	/** @private @type { Map<string, object> } */ #terrainTable; // 지형 파일의 경로 → { data, isStale, version, savedVersion }. (고친 것만)
+	/** @private @type { Set<string> } */ #bundledFileSet; // 도구에 들어 있고 아직 디스크에 쓰지 않은 파일.
+	/** @private @type { WeakMap<object, number> } */ #terrainRevisionTable; // TerrainData → 높이를 고친 횟수.
+	/** @private @type { number } */ #terrainVersionCount;
+	/** @private @type { object | null } */ #terrainStroke; // 누르고 있는 붓질. ({ label, path, data, isHeight, snapshot, region })
+	/** @private @type { Map<string, Uint8Array> } */ #engineBytesTable; // 엔진이 그 경로에서 읽었을 바이트. (다른 바이트로 바꿀 때만 새 파일이라고 알린다)
 	/** @private @type { Array<string> } */ #selection; // 고른 것의 번호표. ("object:이름", 마지막이 기준)
 	/** @private @type { string } */ #viewMode;
 	/** @private @type { WeakMap<object, object> } */ #projectionCache;
@@ -85,6 +95,12 @@ export class SceneDocument {
 		this.#historyIndex = 0;
 		this.#savedIndex = 0;
 		this.#interaction = null;
+		this.#terrainTable = new System.Map();
+		this.#terrainRevisionTable = new System.WeakMap();
+		this.#terrainVersionCount = 0;
+		this.#terrainStroke = null;
+		this.#engineBytesTable = new System.Map();
+		this.#bundledFileSet = new System.Set();
 		this.#selection = [];
 		this.#viewMode = ViewMode.shaded;
 		this.#projectionCache = new System.WeakMap();
@@ -108,6 +124,7 @@ export class SceneDocument {
 		const serial = this.#openSerial;
 		const data = parseSceneText(source.jsonText);
 		const missingFileSet = new System.Set();
+		this.#terrainTable.forEach((entry, path) => this.getFileBytes(path)); // 붓으로 고친 것을 바이트로 남긴다.
 		const fileTable = new System.Map(this.#fileTable);
 		const readFile = async (path) => {
 			let bytes = null;
@@ -176,6 +193,10 @@ export class SceneDocument {
 		this.#historyIndex = 0;
 		this.#savedIndex = 0;
 		this.#interaction = null;
+		this.#terrainTable = new System.Map();
+		this.#terrainStroke = null;
+		this.#engineBytesTable = new System.Map();
+		this.#bundledFileSet = new System.Set();
 		this.#selection = [];
 		this.#layout.setData(data);
 		this.#synchronize();
@@ -248,7 +269,7 @@ export class SceneDocument {
 		if (this.#missingFileSet.size === 0) {
 			return false;
 		}
-		return (object.model !== undefined && this.#missingFileSet.has(joinScenePath("", object.model))) || (object.prefab !== undefined && this.#isPrefabBroken(object.prefab, this.#missingFileSet, this.#fileTable));
+		return (object.model !== undefined && this.#missingFileSet.has(joinScenePath("", object.model))) || (object.terrain !== undefined && this.#missingFileSet.has(joinScenePath("", object.terrain.file))) || (object.prefab !== undefined && this.#isPrefabBroken(object.prefab, this.#missingFileSet, this.#fileTable));
 	}
 
 	#isPrefabBroken(path, missingFileSet, fileTable) {
@@ -309,21 +330,23 @@ export class SceneDocument {
 	/**
 	 * @param { string } label - 되돌리기에 보일 이름.
 	 * @param { object } nextData - 고친 문서.
-	 * @param { object } [options] - { selection, isView (보는 카메라를 옮긴 것이라 저장하라고 묻지 않는다), mergeKey, fileList (함께 바꿀 프리팹 파일, { path, bytes }) }.
+	 * @param { object } [options] - { selection, isView (보는 카메라를 옮긴 것이라 저장하라고 묻지 않는다), mergeKey, fileList (함께 바꾸는 프리팹 파일이나 새로 짓는 파일, { path, bytes }) }.
 	 */
 	change(label, nextData, options = {}) {
+		this.endTerrainStroke();
 		if (this.#interaction !== null) {
 			this.commitInteraction(label);
 		}
 		const selection = options.selection !== undefined ? options.selection : this.#selection;
 		const fileList = (options.fileList !== undefined ? options.fileList : []).map(({ path, bytes }) => ({ path: path, before: this.getFileBytes(path), after: bytes }));
-		if (nextData === this.#data && fileList.length === 0) {
+		const terrainEdit = options.terrainEdit !== undefined ? options.terrainEdit : null;
+		if (nextData === this.#data && fileList.length === 0 && terrainEdit === null) {
 			if (options.selection !== undefined) {
 				this.setSelection(selection);
 			}
 			return;
 		}
-		this.#pushHistory({ label: label, before: this.#data, after: nextData, selectionBefore: this.#selection, selectionAfter: selection, isView: options.isView === true, mergeKey: options.mergeKey !== undefined ? options.mergeKey : null, fileList: fileList });
+		this.#pushHistory({ label: label, before: this.#data, after: nextData, selectionBefore: this.#selection, selectionAfter: selection, isView: options.isView === true, mergeKey: options.mergeKey !== undefined ? options.mergeKey : null, fileList: fileList, terrainEdit: terrainEdit });
 		this.#selection = selection;
 		this.#writeFiles(fileList.map(({ path, after }) => [path, after]));
 		this.#setData(nextData);
@@ -341,11 +364,189 @@ export class SceneDocument {
 			return;
 		}
 		this.#history.push(entry);
-		if (this.#history.length > HISTORY_LIMIT) {
-			this.#history.shift();
+		let terrainByteCount = this.#history.reduce((total, item) => total + (item.terrainEdit !== null ? item.terrainEdit.values.byteLength : 0), 0);
+		while (this.#history.length > HISTORY_LIMIT || (terrainByteCount > TERRAIN_HISTORY_BYTE_LIMIT && this.#history.length > 1)) {
+			const droppedEntry = this.#history.shift();
+			terrainByteCount -= droppedEntry.terrainEdit !== null ? droppedEntry.terrainEdit.values.byteLength : 0;
 			this.#savedIndex = this.#savedIndex > 0 ? this.#savedIndex - 1 : -1;
 		}
 		this.#historyIndex = this.#history.length;
+	}
+
+	//==============================================================================
+	// 지형의 붓질 시작. (누를 때, 고치는 값을 통째로 떠 두고 뗄 때 바뀐 네모만 남긴다)
+	//==============================================================================
+	/**
+	 * @param { string } name - 지형 물체의 이름.
+	 * @param { boolean } isHeight - 높이를 고치면 true, 레이어 무게면 false.
+	 * @param { string } label - 되돌리기에 보일 이름.
+	 * @returns { TerrainData | null } 고칠 자료. (아직 읽는 중이면 null)
+	 */
+	beginTerrainStroke(name, isHeight, label) {
+		this.endTerrainStroke();
+		const data = this.readTerrainData(name);
+		if (data === null) {
+			return null;
+		}
+		const path = joinScenePath("", this.#layout.findObject(name).terrain.file);
+		this.#terrainStroke = { label: label, path: path, data: data, isHeight: isHeight, snapshot: (isHeight ? data.getHeights() : data.getWeights()).slice(), region: null };
+		return data;
+	}
+
+	isTerrainStroking() {
+		return this.#terrainStroke !== null;
+	}
+
+	//==============================================================================
+	// 붓이 고친 네모를 화면에 옮기고 모으기.
+	//==============================================================================
+	updateTerrainStroke(region) {
+		const stroke = this.#terrainStroke;
+		if (stroke === null || region === null) {
+			return;
+		}
+		stroke.region = TerrainData.uniteRegions(stroke.region, region);
+		this.#showTerrainEdit(stroke.data, stroke.isHeight, region);
+	}
+
+	//==============================================================================
+	// 붓질 끝. (되돌리기 한 칸, 바뀐 것이 없으면 남기지 않는다)
+	//==============================================================================
+	endTerrainStroke() {
+		const stroke = this.#terrainStroke;
+		this.#terrainStroke = null;
+		if (stroke === null || stroke.region === null) {
+			return;
+		}
+		const { label, data, isHeight, region } = stroke;
+		const values = isHeight ? cutRegion(stroke.snapshot, region, data.getResolution(), 1, 1) : cutRegion(stroke.snapshot, region, data.getWeightResolution(), 4, data.getWeightSliceCount());
+		const terrainEdit = this.#createTerrainEdit(stroke.path, data, isHeight ? "heights" : "weights", region, values);
+		this.#pushHistory({ label: label, before: this.#data, after: this.#data, selectionBefore: this.#selection, selectionAfter: this.#selection, isView: false, mergeKey: null, fileList: [], terrainEdit: terrainEdit });
+		this.#changedEvent("data");
+	}
+
+	cancelTerrainStroke() {
+		const stroke = this.#terrainStroke;
+		this.#terrainStroke = null;
+		if (stroke !== null && stroke.region !== null) {
+			(stroke.isHeight ? stroke.data.getHeights() : stroke.data.getWeights()).set(stroke.snapshot);
+			this.#showTerrainEdit(stroke.data, stroke.isHeight, stroke.region);
+		}
+	}
+
+	//==============================================================================
+	// 지형의 레이어 수를 바꾸는 고치기. (자료와 문서의 레이어를 함께, 되돌리기 한 칸)
+	//==============================================================================
+	/**
+	 * @param { string } label - 되돌리기에 보일 이름.
+	 * @param { string } name - 지형 물체의 이름.
+	 * @param { Function } edit - (TerrainData) => boolean. 자료의 레이어를 고치는 일.
+	 * @param { object } nextData - 고친 문서.
+	 * @param { Array<object> } [fileList] - 함께 짓는 파일. (레이어의 그림)
+	 */
+	changeTerrainLayers(label, name, edit, nextData, fileList = []) {
+		const data = this.readTerrainData(name);
+		if (data === null) {
+			return;
+		}
+		this.endTerrainStroke();
+		const values = readLayerValues(data);
+		const terrainEdit = edit(data) ? this.#createTerrainEdit(joinScenePath("", this.#layout.findObject(name).terrain.file), data, "layers", null, values) : null;
+		if (terrainEdit !== null) {
+			this.#showTerrainEdit(data, false, undefined);
+		}
+		this.change(label, nextData, { terrainEdit: terrainEdit, fileList: fileList });
+	}
+
+	#createTerrainEdit(path, data, kind, region, values) {
+		const entry = this.#readTerrainEntry(path);
+		this.#terrainVersionCount += 1;
+		const terrainEdit = { path: path, data: data, kind: kind, region: region, values: values, versionBefore: entry.version, versionAfter: this.#terrainVersionCount };
+		this.#markTerrainEdited(path, data, terrainEdit.versionAfter);
+		return terrainEdit;
+	}
+
+	//==============================================================================
+	// 되돌리기에 둔 지형 값을 지금 값과 맞바꾸기. (다시 하기도 같은 일이다)
+	//==============================================================================
+	#swapTerrainEdit(terrainEdit, isUndone) {
+		if (terrainEdit === null) {
+			return;
+		}
+		const { path, data, kind, region, values } = terrainEdit;
+		if (kind === "heights") {
+			terrainEdit.values = data.readHeights(region);
+			data.writeHeights(region, values);
+		}
+		else if (kind === "weights") {
+			terrainEdit.values = data.readWeights(region);
+			data.writeWeights(region, values);
+		}
+		else {
+			terrainEdit.values = readLayerValues(data);
+			data.setLayerCount(values.layerCount);
+			data.getWeights().set(values.weights);
+		}
+		this.#markTerrainEdited(path, data, isUndone ? terrainEdit.versionBefore : terrainEdit.versionAfter);
+		this.#showTerrainEdit(data, kind === "heights", kind === "layers" ? undefined : region);
+	}
+
+	#readTerrainEntry(path) {
+		let entry = this.#terrainTable.get(path);
+		if (entry === undefined) {
+			entry = { data: null, isStale: false, version: 0, savedVersion: this.#madeFileSet.has(path) ? -1 : 0 };
+			this.#terrainTable.set(path, entry);
+		}
+		return entry;
+	}
+
+	#markTerrainEdited(path, data, version) {
+		const entry = this.#readTerrainEntry(path);
+		entry.data = data;
+		entry.isStale = true;
+		entry.version = version;
+		if (version !== entry.savedVersion) {
+			this.#madeFileSet.add(path);
+		}
+		else {
+			this.#madeFileSet.delete(path);
+		}
+	}
+
+	//==============================================================================
+	// 고친 지형 자료를 화면에 옮기기. (같은 자료를 쓰는 지형은 엔진이 함께 옮긴다)
+	//==============================================================================
+	#showTerrainEdit(data, isHeight, region) {
+		if (isHeight) {
+			this.#terrainRevisionTable.set(data, this.getTerrainRevision(data) + 1);
+		}
+		const object = readList(this.#data, "objects").find((entry) => entry.terrain !== undefined && this.readTerrainData(entry.name) === data);
+		if (object === undefined) {
+			return; // 다시 읽는 중이면 고친 자료를 그대로 이어 쓴다.
+		}
+		const sceneObject = this.#scene.findObject(object.name);
+		if (isHeight) {
+			sceneObject.updateTerrainHeights(region);
+		}
+		else {
+			sceneObject.updateTerrainWeights(region);
+		}
+	}
+
+	//==============================================================================
+	// 물체의 지형 자료. (지형이 아니거나 아직 읽는 중이면 null)
+	//==============================================================================
+	readTerrainData(name) {
+		const sceneObject = this.#scene !== null ? this.#scene.findObject(name) : null;
+		return sceneObject !== null && sceneObject.getTerrain() !== null ? sceneObject.getTerrainData() : null;
+	}
+
+	//==============================================================================
+	// 지형의 높이를 고친 횟수. (높이에서 지은 것이 낡았는지 볼 때)
+	//==============================================================================
+	getTerrainRevision(data) {
+		const revision = this.#terrainRevisionTable.get(data);
+		return revision !== undefined ? revision : 0;
 	}
 
 	//==============================================================================
@@ -374,7 +575,7 @@ export class SceneDocument {
 		if (interaction === null || interaction.data === this.#data) {
 			return;
 		}
-		this.#pushHistory({ label: label, before: interaction.data, after: this.#data, selectionBefore: interaction.selection, selectionAfter: this.#selection, isView: false, mergeKey: null, fileList: [] });
+		this.#pushHistory({ label: label, before: interaction.data, after: this.#data, selectionBefore: interaction.selection, selectionAfter: this.#selection, isView: false, mergeKey: null, fileList: [], terrainEdit: null });
 		this.#changedEvent("data");
 	}
 
@@ -407,6 +608,10 @@ export class SceneDocument {
 	}
 
 	undo() {
+		if (this.#terrainStroke !== null) {
+			this.cancelTerrainStroke();
+			return;
+		}
 		if (this.#interaction !== null) {
 			this.cancelInteraction();
 			return;
@@ -417,26 +622,28 @@ export class SceneDocument {
 		this.#historyIndex -= 1;
 		const entry = this.#history[this.#historyIndex];
 		this.#selection = entry.selectionBefore;
+		this.#swapTerrainEdit(entry.terrainEdit, true);
 		this.#writeFiles(entry.fileList.map(({ path, before }) => [path, before]));
 		this.#setData(entry.before);
 	}
 
 	redo() {
-		if (this.#interaction !== null || !this.canRedo()) {
+		if (this.#interaction !== null || this.#terrainStroke !== null || !this.canRedo()) {
 			return;
 		}
 		const entry = this.#history[this.#historyIndex];
 		this.#historyIndex += 1;
 		this.#selection = entry.selectionAfter;
+		this.#swapTerrainEdit(entry.terrainEdit, false);
 		this.#writeFiles(entry.fileList.map(({ path, after }) => [path, after]));
 		this.#setData(entry.after);
 	}
 
 	//==============================================================================
-	// 저장하지 않은 고치기가 있는지. (보는 카메라만 옮긴 것은 치지 않는다, 지은 프리팹 파일을 쓰지 않은 것은 친다)
+	// 저장하지 않은 고치기가 있는지. (보는 카메라만 옮긴 것은 치지 않는다, 지은 파일을 쓰지 않은 것은 친다)
 	//==============================================================================
 	isDirty() {
-		if (this.#savedIndex < 0 || this.#madeFileSet.size > 0) {
+		if (this.#savedIndex < 0 || this.#filterUsedFiles(this.#madeFileSet).length > 0) {
 			return true;
 		}
 		const [start, end] = this.#savedIndex < this.#historyIndex ? [this.#savedIndex, this.#historyIndex] : [this.#historyIndex, this.#savedIndex];
@@ -449,14 +656,37 @@ export class SceneDocument {
 	}
 
 	//==============================================================================
-	// 도구가 짓고 아직 디스크에 쓰지 않은 프리팹 파일.
+	// 도구가 짓거나 고치고 아직 디스크에 쓰지 않은 파일. (프리팹, 그리고 씬이 쓰는 지형과 그 그림)
 	//==============================================================================
 	getMadeFileList() {
-		return System.Array.from(this.#madeFileSet);
+		return this.#filterUsedFiles(new System.Set([...this.#madeFileSet, ...this.#bundledFileSet]));
+	}
+
+	#filterUsedFiles(pathSet) {
+		const pathList = System.Array.from(pathSet);
+		if (pathList.every((path) => PREFAB_FILE_PATTERN.test(path))) {
+			return pathList;
+		}
+		const usedTable = this.readFileTable();
+		return pathList.filter((path) => PREFAB_FILE_PATTERN.test(path) || usedTable.has(path));
+	}
+
+	//==============================================================================
+	// 도구에 들어 있어 디스크에는 없는 파일 알리기. (시작 틀의 지형과 그림, 저장할 때 함께 쓰지만 고친 것으로 치지는 않는다)
+	//==============================================================================
+	setBundledFiles(pathList) {
+		this.#bundledFileSet = new System.Set(pathList);
 	}
 
 	markFilesSaved(pathList) {
-		pathList.forEach((path) => this.#madeFileSet.delete(path));
+		for (const path of pathList) {
+			this.#madeFileSet.delete(path);
+			this.#bundledFileSet.delete(path);
+			const entry = this.#terrainTable.get(path);
+			if (entry !== undefined) {
+				entry.savedVersion = entry.version;
+			}
+		}
 		this.#changedEvent("data");
 	}
 
@@ -514,6 +744,21 @@ export class SceneDocument {
 		return madeKey;
 	}
 
+	//==============================================================================
+	// 새로 짓는 파일의 경로. (앞에 열었던 씬의 파일과는 이름이 같아도 된다)
+	// - 이 씬이 쓰거나 한 번이라도 쓴 경로는 피한다. 되돌리기와 엔진이 앞 파일을 그 이름으로 쥐고 있다.
+	//==============================================================================
+	makeNewFilePath(path) {
+		const usedTable = this.readFileTable();
+		const originalTable = readFileTable(this.#originalData);
+		const suffixIndex = path.lastIndexOf(".");
+		let madePath = path;
+		for (let number = 2; usedTable.has(madePath) || originalTable.has(madePath) || this.#engineBytesTable.has(madePath) || this.#terrainTable.has(madePath); ++number) {
+			madePath = `${path.slice(0, suffixIndex)} ${number}${path.slice(suffixIndex)}`;
+		}
+		return madePath;
+	}
+
 	setFile(path, bytes) {
 		if (PREFAB_FILE_PATTERN.test(path)) {
 			this.#writePrefabFile(path, bytes);
@@ -529,12 +774,18 @@ export class SceneDocument {
 	}
 
 	//==============================================================================
-	// 되돌리기에 든 프리팹 파일 쓰기. (null 이면 지운다)
+	// 되돌리기에 든 파일 쓰기. (null 이면 지운다)
 	//==============================================================================
 	#writeFiles(entryList) {
 		for (const [path, bytes] of entryList) {
-			this.#writePrefabFile(path, bytes);
-			if (bytes !== null) {
+			if (PREFAB_FILE_PATTERN.test(path)) {
+				this.#writePrefabFile(path, bytes);
+			}
+			else {
+				this.#writePlainFile(path, bytes);
+			}
+			const terrainEntry = this.#terrainTable.get(path);
+			if (bytes !== null && (terrainEntry === undefined || terrainEntry.version !== terrainEntry.savedVersion)) {
 				this.#madeFileSet.add(path);
 			}
 			else {
@@ -542,6 +793,24 @@ export class SceneDocument {
 			}
 			this.#changedEvent("files");
 		}
+	}
+
+	//==============================================================================
+	// 지은 지형 파일과 그림 하나를 넣거나 지우기. (쓰는 물체는 함께 바뀌는 문서에 있다)
+	//==============================================================================
+	#writePlainFile(path, bytes) {
+		if (bytes === null) {
+			this.#fileTable.delete(path);
+			return;
+		}
+		this.#fileTable.set(path, bytes);
+		this.#missingFileSet.delete(path);
+		const engineBytes = this.#engineBytesTable.get(path);
+		if (engineBytes !== undefined && engineBytes !== bytes && this.#scene !== null) {
+			this.#scene.setFileBytes(path, bytes); // 같은 이름의 앞 파일을 이어 쓰지 않게 한다. (같은 바이트를 다시 넣을 때는 붓으로 고친 자료를 이어 쓴다)
+			this.#terrainTable.delete(path);
+		}
+		this.#engineBytesTable.set(path, bytes);
 	}
 
 	//==============================================================================
@@ -615,8 +884,17 @@ export class SceneDocument {
 		}
 	}
 
+	//==============================================================================
+	// 파일의 바이트. (붓으로 고친 지형은 지금 자료에서 새로 짓는다, 없으면 null)
+	//==============================================================================
 	getFileBytes(path) {
-		const bytes = this.#fileTable.get(joinScenePath("", path));
+		const key = joinScenePath("", path);
+		const terrainEntry = this.#terrainTable.get(key);
+		if (terrainEntry !== undefined && terrainEntry.isStale && this.#fileTable.has(key)) {
+			this.#fileTable.set(key, terrainEntry.data.writeBytes());
+			terrainEntry.isStale = false;
+		}
+		const bytes = this.#fileTable.get(key);
 		return bytes !== undefined ? bytes : null;
 	}
 
@@ -750,7 +1028,7 @@ export class SceneDocument {
 		if (promiseList.length === 0) {
 			return;
 		}
-		const readModelPath = (object) => object.model !== undefined ? object.model : object.prefab;
+		const readModelPath = (object) => object.model !== undefined ? object.model : (object.terrain !== undefined ? object.terrain.file : object.prefab);
 		const appliedModelTable = new System.Map(from.objects !== to.objects ? readList(from, "objects").map((object) => [object.name, readModelPath(object)]) : []);
 		const isModelChanged = from.objects !== to.objects && readList(to, "objects").some((object) => readModelPath(object) !== undefined && appliedModelTable.get(object.name) !== readModelPath(object));
 		this.#watch(promiseList, (error) => this.#recover(error, failedData), isModelChanged);
@@ -901,6 +1179,7 @@ export class SceneDocument {
 			this.#history.length = this.#historyIndex - 1;
 			this.#historyIndex -= 1;
 			this.#selection = entry.selectionBefore;
+			this.#swapTerrainEdit(entry.terrainEdit, true);
 			this.#writeFiles(entry.fileList.map(({ path, before }) => [path, before]));
 			this.#setData(entry.before);
 		}
@@ -975,7 +1254,9 @@ function createUnlitObject(object) {
 	if (object.prefab !== undefined) {
 		return { ...object, prefab: composeUnlitPath(object.prefab) };
 	}
-	return object.model !== undefined && object.material === undefined ? { ...object, material: FOLLOWED_UNLIT_NAME } : object;
+	const { isMtoonFollowed, ...rest } = object; // 툰 재질과 바깥선 껍데기는 빛 없이 보기에 들지 않는다.
+	const plain = isMtoonFollowed !== undefined ? rest : object;
+	return plain.model !== undefined && plain.material === undefined ? { ...plain, material: FOLLOWED_UNLIT_NAME } : plain;
 }
 
 function composeUnlitPath(path) {
@@ -1005,6 +1286,29 @@ function createUnlitMaterial(material) {
 		}
 	}
 	return result;
+}
+
+//==============================================================================
+// 격자의 값에서 네모만 잘라 내기. (TerrainData 의 readHeights, readWeights 와 같은 차례)
+//==============================================================================
+function cutRegion(values, region, resolution, channelCount, sliceCount) {
+	const rowLength = region.columnCount * channelCount;
+	const result = new values.constructor(rowLength * region.rowCount * sliceCount);
+	for (let slice = 0; slice < sliceCount; ++slice) {
+		for (let row = 0; row < region.rowCount; ++row) {
+			const offset = ((slice * resolution + region.row + row) * resolution + region.column) * channelCount;
+			result.set(values.subarray(offset, offset + rowLength), (slice * region.rowCount + row) * rowLength);
+		}
+	}
+	return result;
+}
+
+//==============================================================================
+// 지형 자료의 레이어 수와 무게 전체.
+//==============================================================================
+function readLayerValues(data) {
+	const weights = data.getWeights().slice();
+	return { layerCount: data.getLayerCount(), weights: weights, byteLength: weights.byteLength };
 }
 
 function isSameBytes(bytes, other) {

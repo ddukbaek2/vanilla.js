@@ -2,8 +2,9 @@
 // 포함 모듈 목록.
 //==============================================================================
 const System = globalThis;
-import { closePopup, createButton, createElement, readShortcutText } from "./viewercontrols.js";
-import { readViewerText } from "./viewertext.js";
+import { TERRAIN_RESOLUTION_LIST, TERRAIN_SIZE_RANGE } from "./terrainassets.js";
+import { closePopup, createButton, createElement, NumberField, readShortcutText, SelectField, ToggleField } from "./viewercontrols.js";
+import { hasViewerText, readViewerText } from "./viewertext.js";
 
 
 //==============================================================================
@@ -11,9 +12,10 @@ import { readViewerText } from "./viewertext.js";
 //==============================================================================
 const TOAST_MILLISECONDS = 5200;
 const SHORTCUT_GROUP_LIST = [
-	{ textName: "shortcutTools", rowList: [["Q", "tool.look"], ["W", "tool.move"], ["E", "tool.rotate"], ["R", "tool.scale"], ["X", "toggleLocal"], ["V", "shortcutVertex"], ["Ctrl", "shortcutSnap"], ["Alt", "shortcutDuplicateDrag"], ["Shift", "shortcutAddSelection"]] },
+	{ textName: "shortcutTools", rowList: [["Q", "tool.look"], ["W", "tool.move"], ["E", "tool.rotate"], ["R", "tool.scale"], ["B", "tool.terrain"], ["X", "toggleLocal"], ["V", "shortcutVertex"], ["Ctrl", "shortcutSnap"], ["Alt", "shortcutDuplicateDrag"], ["Shift", "shortcutAddSelection"]] },
 	{ textName: "shortcutEdit", rowList: [["Ctrl+Z", "undo"], ["Ctrl+Shift+Z", "redo"], ["Ctrl+D", "duplicate"], ["Ctrl+Shift+D", "repeatDuplicate"], ["Delete", "delete"], ["Ctrl+A", "selectAll"], ["F2", "rename"], ["Ctrl+G", "group"], ["Ctrl+Shift+G", "ungroup"], ["End", "dropToFloor"], ["H", "toggleVisible"]] },
 	{ textName: "shortcutView", rowList: [["shortcutLeftDrag", "shortcutSelect"], ["shortcutAltDrag", "shortcutOrbit"], ["shortcutRightDrag", "shortcutFly"], ["shortcutMiddleDrag", "shortcutPan"], ["shortcutWheel", "shortcutZoom"], ["F", "frameSelection"], ["Home", "frameAll"], ["G", "toggleGrid"], ["Tab", "toggleViewMode"], ["Space", "togglePlaying"]] },
+	{ textName: "shortcutTerrain", rowList: [["1 2 3 4 5", "shortcutBrush"], ["[ ]", "brushRadius"], ["- =", "brushStrength"], [", .", "brushFalloff"], ["shortcutShiftDrag", "shortcutLower"], ["shortcutShiftClick", "shortcutPickHeight"]] },
 	{ textName: "file", rowList: [["Alt+N", "newScene"], ["Ctrl+O", "openFiles"], ["Ctrl+S", "save"], ["Ctrl+Shift+S", "saveAs"], ["?", "shortcuts"]] },
 ];
 
@@ -81,6 +83,67 @@ export function askUnsaved(sceneName) {
 }
 
 //==============================================================================
+// 새 지형의 크기와 해상도 묻기. (그만두면 null)
+//==============================================================================
+/**
+ * @param { Function } readIsHidden - (가장 긴 변) => 그 크기의 지형을 씬의 바닥이나 포그가 가리는지.
+ * @returns { Promise<object | null> } { width (미터), depth (미터), resolution (한 변의 점 수), isSceneFitted (바닥과 포그를 지형에 맞출지) }.
+ */
+export async function askTerrain(readIsHidden) {
+	const settings = { width: 200, depth: 200, resolution: 257, isSceneFitted: true };
+	const guide = createElement("p", "dialogGuide");
+	const format = (value) => System.Math.round(value).toLocaleString("en");
+	const refresh = () => {
+		const cellCount = settings.resolution - 1;
+		const byteCount = settings.resolution * settings.resolution * 4 + cellCount * cellCount * 4;
+		const isHidden = readIsHidden(System.Math.max(settings.width, settings.depth));
+		fitRow.hidden = !isHidden;
+		fitGuide.hidden = !isHidden;
+		guide.textContent = readViewerText("terrainGuide", [System.String(System.Number((System.Math.max(settings.width, settings.depth) / cellCount).toPrecision(2))), format(cellCount * cellCount * 2), (byteCount / 1024 / 1024).toFixed(1)]);
+	};
+	const fitField = new ToggleField({
+		label: readViewerText("fitSceneToTerrain"),
+		change: (isOn) => {
+			settings.isSceneFitted = isOn;
+			fitField.setValue(isOn);
+		},
+	});
+	fitField.setValue(settings.isSceneFitted);
+	const createRow = (textName, field) => createElement("div", "row", { "data-row": textName }, [createElement("span", "rowLabel", { text: readViewerText(textName) }), createElement("div", "rowField", {}, [field.getElement()])]);
+	const createSizeRow = (textName, name) => {
+		const field = new NumberField({
+			label: readViewerText(textName), step: 1, digitCount: 1, unit: "m", minimum: TERRAIN_SIZE_RANGE[0], isLimited: true,
+			input: (value) => {
+				settings[name] = System.Math.min(System.Math.max(value, TERRAIN_SIZE_RANGE[0]), TERRAIN_SIZE_RANGE[1]);
+				refresh();
+			},
+			commit: () => field.setValue(settings[name]),
+		});
+		field.setValue(settings[name]);
+		return createRow(textName, field);
+	};
+	const resolutionField = new SelectField({
+		label: readViewerText("terrainResolution"), readItems: () => TERRAIN_RESOLUTION_LIST.map((resolution) => ({ value: resolution, text: `${resolution} x ${resolution}` })),
+		change: (value) => {
+			settings.resolution = value;
+			resolutionField.setValue(value);
+			refresh();
+		},
+	});
+	resolutionField.setValue(settings.resolution);
+	const fitRow = createRow("fitSceneToTerrain", fitField);
+	const fitGuide = createElement("p", "dialogGuide", { text: readViewerText("terrainFitGuide") });
+	refresh();
+	const body = createElement("div", "dialogBody terrainBody", {}, [createSizeRow("terrainWidth", "width"), createSizeRow("terrainDepth", "depth"), createRow("terrainResolution", resolutionField), guide, fitRow, fitGuide]);
+	const dialog = openDialog({
+		title: readViewerText("createTerrainTitle"), className: "narrow", body: body,
+		buttonList: [{ text: readViewerText("cancel"), value: null }, { text: readViewerText("create"), value: true, isPrimary: true }],
+	});
+	dialog.element.querySelector(".primary").focus(); // Enter 로 바로 만든다.
+	return await dialog.promise === true ? settings : null;
+}
+
+//==============================================================================
 // 시작 틀을 고르는 카드들.
 //==============================================================================
 /**
@@ -113,7 +176,13 @@ export function openShortcuts() {
 }
 
 function readKeyNameList(keyText) {
-	return keyText.startsWith("shortcut") ? [readViewerText(keyText)] : keyText.split("+").map((name) => readShortcutText(name === "Ctrl" || name === "Shift" || name === "Alt" ? name + "+" : name).replace(/\+$/, ""));
+	if (hasViewerText(keyText)) {
+		return [readViewerText(keyText)];
+	}
+	if (keyText.includes(" ")) {
+		return keyText.split(" "); // 짝을 이루는 단추들.
+	}
+	return keyText.split("+").map((name) => readShortcutText(name === "Ctrl" || name === "Shift" || name === "Alt" ? name + "+" : name).replace(/\+$/, ""));
 }
 
 //==============================================================================

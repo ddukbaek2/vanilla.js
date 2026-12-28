@@ -59,6 +59,17 @@ export class ViewportTool {
 
 	hover(pointer) {}
 
+	/** 포인터가 화면을 떠났을 때. (남은 자국을 지운다) */
+	leave() {}
+
+	/** 누르고 있는 동안 프레임마다. (붓처럼 멈춰 있어도 이어지는 도구) */
+	update(deltaTime) {}
+
+	/** 누르자마자 끌기로 치는지. (아니면 몇 점을 움직여야 끌기다) */
+	isImmediate() {
+		return false;
+	}
+
 	pointerDown(pointer) {
 		return false;
 	}

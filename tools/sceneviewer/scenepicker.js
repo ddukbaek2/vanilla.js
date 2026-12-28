@@ -4,6 +4,7 @@
 const System = globalThis;
 import { createSceneGeometry } from "../../src/graphics3d/scene3dsettings.js";
 import { readFitTransform, readPositionBounds } from "../../src/graphics3d/scene3dbounds.js";
+import { Vector3 } from "../../src/base/vector3.js";
 import { readTransform } from "./scenedata.js";
 import {
 	addVector, composeMatrix, dotVector, IDENTITY_MATRIX, IDENTITY_QUATERNION, intersectRayBounds, intersectRayTriangles, invertMatrix, multiplyMatrix, normalizeQuaternion, normalizeVector, scaleVector, transformBounds, transformDirection, transformPoint, uniteBounds,
@@ -14,6 +15,7 @@ import {
 // 전역 상수 목록.
 //==============================================================================
 const SHAPE_CACHE_LIMIT = 256; // 치수를 끄는 동안 지나간 모양이 쌓이지 않게.
+const TERRAIN_CELL_LIMIT = 128; // 테두리와 뼈대 선으로 그리는 지형의 한 변의 칸 수.
 
 
 //==============================================================================
@@ -30,6 +32,7 @@ export class ScenePicker {
 	/** @private @type { WeakMap<object, object> } */ #poseCache; // SkinnedModel → { time, clipName, partList }.
 	/** @private @type { WeakMap<object, object> } */ #fitCache; // 물체의 문서 → { model, bounds, fitMatrix }.
 	/** @private @type { WeakMap<object, Array<object>> } */ #prefabCache; // 프리팹 안의 첫 물체 → 보이는 모양들. (프리팹을 다시 펼치면 물체가 새것이라 저절로 낡는다)
+	/** @private @type { WeakMap<object, object> } */ #terrainCache; // TerrainData → { revision, geometry }. (테두리와 뼈대 선에 쓰는 성긴 격자)
 
 	/**
 	 * @param { SceneDocument } document - 고치고 있는 씬.
@@ -41,6 +44,50 @@ export class ScenePicker {
 		this.#poseCache = new System.WeakMap();
 		this.#fitCache = new System.WeakMap();
 		this.#prefabCache = new System.WeakMap();
+		this.#terrainCache = new System.WeakMap();
+	}
+
+	//==============================================================================
+	// 지형의 성긴 격자. (테두리와 뼈대 선에만 쓴다, 고르기는 지형의 광선으로 본디 격자를 본다)
+	//==============================================================================
+	#readTerrainGeometry(sceneObject) {
+		const data = sceneObject.getTerrainData();
+		const revision = this.#document.getTerrainRevision(data);
+		const cached = this.#terrainCache.get(data);
+		if (cached !== undefined && cached.revision === revision) {
+			return cached.geometry;
+		}
+		const cellCount = data.getResolution() - 1;
+		const step = System.Math.max(1, cellCount / TERRAIN_CELL_LIMIT);
+		const count = cellCount / step + 1;
+		const heights = data.getHeights();
+		const positions = new System.Float32Array(count * count * 3);
+		for (let row = 0; row < count; ++row) {
+			for (let column = 0; column < count; ++column) {
+				const offset = (row * count + column) * 3;
+				positions[offset] = column * step * data.getCellWidth();
+				positions[offset + 1] = heights[row * step * (cellCount + 1) + column * step];
+				positions[offset + 2] = row * step * data.getCellDepth();
+			}
+		}
+		// 칸 수가 같으면 세모와 모서리의 번호도 같다. (자리만 새로 올린다)
+		const geometry = { positions: positions, cellCount: count - 1 };
+		this.#terrainCache.set(data, { revision: revision, geometry: geometry });
+		return geometry;
+	}
+
+	//==============================================================================
+	// 지형 하나에 빛줄기 쏘기. (위의 물체에 가리지 않는다, 붓이 쓴다)
+	//==============================================================================
+	/**
+	 * @param { string } name - 지형 물체의 이름.
+	 * @param { { origin: Array<number>, direction: Array<number> } } ray - 월드의 빛줄기.
+	 * @returns { object | null } { distance, point, normal }.
+	 */
+	pickTerrain(name, ray) {
+		const scene = this.#document.getScene();
+		const sceneObject = scene !== null ? scene.findObject(name) : null;
+		return sceneObject !== null && sceneObject.getTerrain() !== null ? raycastTerrain(sceneObject, ray) : null;
 	}
 
 	//==============================================================================
@@ -91,7 +138,7 @@ export class ScenePicker {
 	}
 
 	//==============================================================================
-	// 물체가 그리는 모양들. (도형이나 모델이면 하나, 프리팹이면 안의 보이는 것 모두, 빈 물체면 없다)
+	// 물체가 그리는 모양들. (도형이나 모델이나 지형이면 하나, 프리팹이면 안의 보이는 것 모두, 빈 물체면 없다)
 	//==============================================================================
 	/**
 	 * @param { string } name - 문서에 있는 물체의 이름.
@@ -107,11 +154,14 @@ export class ScenePicker {
 		if (object.mesh !== undefined || object.model !== undefined) {
 			return [{ object: object, sceneObject: scene.findObject(name), matrix: layout.getWorldMatrix(name) }];
 		}
+		if (object.terrain !== undefined) {
+			return [{ object: object, sceneObject: scene.findObject(name), matrix: createTranslation(layout.getWorldMatrix(name)) }];
+		}
 		if (object.prefab === undefined) {
 			return [];
 		}
 		const worldMatrix = layout.getWorldMatrix(name);
-		return this.#readPrefabShapes(scene.findObject(name)).map((shape) => ({ object: shape.object, sceneObject: shape.sceneObject, matrix: multiplyMatrix(worldMatrix, shape.localMatrix) }));
+		return this.#readPrefabShapes(scene.findObject(name)).map((shape) => ({ object: shape.object, sceneObject: shape.sceneObject, matrix: shape.object.terrain !== undefined ? createTranslation(multiplyMatrix(worldMatrix, shape.localMatrix)) : multiplyMatrix(worldMatrix, shape.localMatrix) }));
 	}
 
 	//==============================================================================
@@ -140,7 +190,7 @@ export class ScenePicker {
 			}
 			return partTable.get(partName);
 		};
-		const shapeList = partList.map((part) => ({ object: settingsTable.get(part.getName()), sceneObject: part, ...read(part.getName()) })).filter((part) => part.isShown && (part.object.mesh !== undefined || part.object.model !== undefined)).map((part) => ({ object: part.object, sceneObject: part.sceneObject, localMatrix: part.matrix }));
+		const shapeList = partList.map((part) => ({ object: settingsTable.get(part.getName()), sceneObject: part, ...read(part.getName()) })).filter((part) => part.isShown && (part.object.mesh !== undefined || part.object.model !== undefined || part.object.terrain !== undefined)).map((part) => ({ object: part.object, sceneObject: part.sceneObject, localMatrix: part.matrix }));
 		this.#prefabCache.set(partList[0], shapeList);
 		return shapeList;
 	}
@@ -151,6 +201,10 @@ export class ScenePicker {
 	#readShapeBounds(shape) {
 		if (shape.object.mesh !== undefined) {
 			return this.readMeshGeometry(shape.object.mesh).bounds;
+		}
+		if (shape.object.terrain !== undefined) {
+			const terrain = shape.sceneObject !== null ? shape.sceneObject.getTerrain() : null;
+			return terrain !== null ? terrain.getBounds() : null;
 		}
 		const fit = this.#readModelFit(shape);
 		return fit === null ? null : (fit.fitMatrix !== null ? transformBounds(fit.fitMatrix, fit.bounds) : fit.bounds);
@@ -187,6 +241,9 @@ export class ScenePicker {
 	#readDrawItem(shape) {
 		if (shape.object.mesh !== undefined) {
 			return { mesh: shape.object.mesh, matrix: shape.matrix };
+		}
+		if (shape.object.terrain !== undefined) {
+			return shape.sceneObject !== null && shape.sceneObject.getTerrain() !== null ? { terrain: this.#readTerrainGeometry(shape.sceneObject), matrix: shape.matrix } : null;
 		}
 		const fit = this.#readModelFit(shape);
 		if (fit === null) {
@@ -234,12 +291,20 @@ export class ScenePicker {
 	pick(ray, isIgnored = () => false) {
 		const layout = this.#document.getLayout();
 		const candidateList = [];
+		let nearest = null;
 		for (const object of layout.getObjects()) {
-			const isShape = object.mesh !== undefined || object.model !== undefined || object.prefab !== undefined;
+			const isShape = object.mesh !== undefined || object.model !== undefined || object.prefab !== undefined || object.terrain !== undefined;
 			if (!isShape || isIgnored(object.name) || !layout.isShown(object.name)) {
 				continue;
 			}
 			for (const shape of this.readShapeList(object.name)) {
+				if (shape.object.terrain !== undefined) {
+					const hit = shape.sceneObject !== null && shape.sceneObject.getTerrain() !== null ? raycastTerrain(shape.sceneObject, ray) : null;
+					if (hit !== null && (nearest === null || hit.distance < nearest.distance)) {
+						nearest = { name: object.name, distance: hit.distance, matrix: null, normal: hit.normal };
+					}
+					continue;
+				}
 				const item = this.#readDrawItem(shape);
 				const inverseMatrix = item !== null ? invertMatrix(item.matrix) : null;
 				if (inverseMatrix === null) {
@@ -255,7 +320,6 @@ export class ScenePicker {
 			}
 		}
 		candidateList.sort((first, second) => first.distance - second.distance);
-		let nearest = null;
 		for (const candidate of candidateList) {
 			if (nearest !== null && candidate.distance > nearest.distance) {
 				break;
@@ -269,6 +333,9 @@ export class ScenePicker {
 		}
 		if (nearest === null) {
 			return null;
+		}
+		if (nearest.matrix === null) {
+			return { name: nearest.name, distance: nearest.distance, point: addVector(ray.origin, scaleVector(ray.direction, nearest.distance)), normal: nearest.normal };
 		}
 		// 면의 법선은 역행렬의 전치로 옮긴다. (크기가 축마다 달라도 곧게)
 		const inverse = invertMatrix(nearest.matrix);
@@ -289,16 +356,17 @@ export class ScenePicker {
 	 * @param { number } x - 화면의 점.
 	 * @param { number } y - 화면의 점.
 	 * @param { number } maximumDistance - 이보다 먼 것은 버린다. (화면 점)
+	 * @param { object } ray - 그 점의 빛줄기. (지형은 이 빛줄기가 닿은 칸의 꼭짓점만 본다)
 	 * @returns { Array<number> | null } 월드의 꼭짓점.
 	 */
-	findNearestVertex(nameList, project, x, y, maximumDistance) {
+	findNearestVertex(nameList, project, x, y, maximumDistance, ray) {
 		let nearestPoint = null;
 		let nearestDistance = maximumDistance;
 		let nearestDepth = System.Infinity;
 		for (const name of nameList) {
 			for (const shape of this.readShapeList(name)) {
 				const item = this.#readDrawItem(shape);
-				for (const part of item !== null ? this.#readPartList(shape) : []) {
+				for (const part of item !== null ? (shape.object.terrain !== undefined ? readTerrainCorners(shape, ray) : this.#readPartList(shape)) : []) {
 					for (let index = 0; index < part.positions.length; index += 3) {
 						const point = transformPoint(item.matrix, [part.positions[index], part.positions[index + 1], part.positions[index + 2]]);
 						const projected = project(point);
@@ -324,6 +392,37 @@ export class ScenePicker {
 //==============================================================================
 // 전역 함수 목록.
 //==============================================================================
+//==============================================================================
+// 빛줄기로 지형 맞히기. (월드의 자리와 바깥쪽)
+//==============================================================================
+function raycastTerrain(sceneObject, ray) {
+	const hit = sceneObject.getTerrain().raycast(sceneObject.getTerrainData(), Vector3.create(...ray.origin), Vector3.create(...ray.direction));
+	return hit !== null ? { distance: hit.distance, point: hit.position.toArray(), normal: hit.normal.toArray() } : null;
+}
+
+//==============================================================================
+// 빛줄기가 닿은 지형 칸의 네 꼭짓점. (지형 좌표, 닿지 않으면 빈 배열)
+//==============================================================================
+function readTerrainCorners(shape, ray) {
+	const hit = raycastTerrain(shape.sceneObject, ray);
+	if (hit === null) {
+		return [];
+	}
+	const data = shape.sceneObject.getTerrainData();
+	const resolution = data.getResolution();
+	const column = System.Math.min(System.Math.floor((hit.point[0] - shape.matrix[12]) / data.getCellWidth()), resolution - 2);
+	const row = System.Math.min(System.Math.floor((hit.point[2] - shape.matrix[14]) / data.getCellDepth()), resolution - 2);
+	const cornerList = [[0, 0], [1, 0], [0, 1], [1, 1]].map(([x, z]) => [System.Math.max(column, 0) + x, System.Math.max(row, 0) + z]);
+	return [{ positions: cornerList.flatMap(([x, z]) => [x * data.getCellWidth(), data.getHeights()[z * resolution + x], z * data.getCellDepth()]) }];
+}
+
+//==============================================================================
+// 옮기기만 남긴 행렬. (지형은 부모가 돌거나 커도 곧게 제 크기로 놓인다)
+//==============================================================================
+function createTranslation(matrix) {
+	return composeMatrix([matrix[12], matrix[13], matrix[14]], IDENTITY_QUATERNION, [1, 1, 1]);
+}
+
 function growBounds(bounds, amount) {
 	const margin = System.Math.max(...bounds.maximum.map((value, axis) => value - bounds.minimum[axis])) * amount;
 	return { minimum: bounds.minimum.map((value) => value - margin), maximum: bounds.maximum.map((value) => value + margin) };

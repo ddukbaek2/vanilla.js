@@ -2,7 +2,7 @@
 // 포함 모듈 목록.
 //==============================================================================
 const System = globalThis;
-import { isSameSceneValue, joinScenePath, parseSceneText, readScenePrefab, SceneSection3D } from "../../src/graphics3d/scene3ddocument.js";
+import { isSameSceneValue, joinScenePath, parseSceneText, readScenePrefab, readTerrainLayers, SceneSection3D, TERRAIN_LAYER_TEXTURE_NAME_LIST } from "../../src/graphics3d/scene3ddocument.js";
 import { composeMatrix, decomposeMatrix, IDENTITY_MATRIX, IDENTITY_QUATERNION, invertMatrix, multiplyMatrix, normalizeQuaternion, ONE_VECTOR, roundVector, ZERO_VECTOR } from "./scenemath.js";
 
 
@@ -87,10 +87,14 @@ export function writeValue(data, path, value) {
 	if (path.length === 0) {
 		return value;
 	}
-	const container = data !== undefined && data !== null ? data : {};
+	const container = data !== undefined && data !== null ? data : (typeof path[0] === "number" ? [] : {});
 	const key = readKey(container, path[0]);
 	if (key === -1) {
 		return data;
+	}
+	if (System.Array.isArray(container) && key >= container.length) {
+		// 아직 적지 않은 번호면 그 앞까지 빈 것으로 채운다. (지형 파일에만 있는 레이어)
+		return value === undefined ? data : [...container, ...System.Array.from({ length: key - container.length }, () => ({})), path.length === 1 ? value : writeValue({}, path.slice(1), value)];
 	}
 	const nextValue = path.length === 1 ? value : writeValue(container[key], path.slice(1), value);
 	if (nextValue === container[key]) {
@@ -192,7 +196,7 @@ export function readTransform(object) {
 }
 
 //==============================================================================
-// 물체에 자리, 돌림, 크기 쓰기. (준 것만, 자릿수를 다듬고 처음 값이면 칸을 지운다)
+// 물체에 자리, 돌림, 크기 쓰기. (준 것만, 자릿수를 다듬고 처음 값이면 칸을 지운다, 지형은 옮기기만 하므로 자리만)
 //==============================================================================
 export function writeTransform(object, transform) {
 	let nextObject = object;
@@ -207,6 +211,9 @@ export function writeTransform(object, transform) {
 		}
 	};
 	write("position", transform.position, ZERO_VECTOR, POSITION_DIGIT_COUNT);
+	if (object.terrain !== undefined) {
+		return nextObject;
+	}
 	write("rotation", transform.rotation !== undefined ? normalizeQuaternion(transform.rotation) : undefined, IDENTITY_QUATERNION, ROTATION_DIGIT_COUNT);
 	write("scale", transform.scale, ONE_VECTOR, POSITION_DIGIT_COUNT);
 	return nextObject;
@@ -235,11 +242,11 @@ export function readList(data, name) {
 }
 
 //==============================================================================
-// 씬이 읽는 파일의 경로들. (모델, 프리팹, 텍스처, 환경 그림, 색 표, 구운 것, 프리팹 안의 것은 readWholeFileTable)
+// 씬이 읽는 파일의 경로들. (모델, 프리팹, 지형, 텍스처, 환경 그림, 색 표, 구운 것, 프리팹 안의 것은 readWholeFileTable)
 //==============================================================================
 /**
  * @param { object } data - 씬 문서.
- * @returns { Map<string, string> } 경로 → 갈래. ("model", "prefab", "texture", "environment", "data")
+ * @returns { Map<string, string> } 경로 → 갈래. ("model", "prefab", "terrain", "texture", "environment", "data")
  */
 export function readFileTable(data) {
 	const fileTable = new System.Map();
@@ -250,6 +257,12 @@ export function readFileTable(data) {
 	};
 	for (const name of ["model", "prefab"]) {
 		new System.Set(readList(data, "objects").map((object) => object[name])).forEach((path) => add(path, name));
+	}
+	for (const object of readList(data, "objects")) {
+		if (isRecord(object.terrain)) {
+			add(object.terrain.file, "terrain");
+			readTerrainLayers(object.terrain).forEach((layer) => TERRAIN_LAYER_TEXTURE_NAME_LIST.forEach((name) => add(layer[name], "texture")));
+		}
 	}
 	const usedMaterialSet = new System.Set(readList(data, "objects").flatMap((object) => [object.material, ...(System.Array.isArray(object.drawableMaterials) ? object.drawableMaterials.map((entry) => entry.material) : [])]));
 	for (const material of readList(data, "materials")) {
@@ -330,10 +343,20 @@ export function readTexturePath(value) {
 /**
  * @param { object } object - 물체.
  * @param { Set<string> } missingFileSet - 없는 파일의 경로. (안의 파일이 없는 프리팹까지)
- * @returns { object } 모델과 프리팹을 뺀 물체. (없는 파일이 아니면 그대로)
+ * @returns { object } 모델과 프리팹과 지형을 뺀 물체. (지형의 레이어 그림은 그 칸만 뺀다, 없는 파일이 아니면 그대로)
  */
 export function stripMissingModel(object, missingFileSet) {
-	return ["model", "prefab"].reduce((result, name) => typeof object[name] === "string" && missingFileSet.has(joinScenePath("", object[name])) ? writeValue(result, [name], undefined) : result, object);
+	const isMissing = (path) => typeof path === "string" && missingFileSet.has(joinScenePath("", path));
+	const result = ["model", "prefab"].reduce((stripped, name) => isMissing(object[name]) ? writeValue(stripped, [name], undefined) : stripped, object);
+	if (!isRecord(object.terrain)) {
+		return result;
+	}
+	if (isMissing(object.terrain.file)) {
+		return writeValue(result, ["terrain"], undefined);
+	}
+	return readTerrainLayers(object.terrain).reduce((stripped, layer, index) => {
+		return TERRAIN_LAYER_TEXTURE_NAME_LIST.filter((name) => isMissing(layer[name])).reduce((layerStripped, name) => writeValue(layerStripped, ["terrain", "layers", index, name], undefined), stripped);
+	}, result);
 }
 
 export function stripMissingTextures(material, missingFileSet) {

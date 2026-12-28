@@ -172,7 +172,7 @@ export class VertexTool extends ViewportTool {
 
 	hover(pointer) {
 		const viewport = this.getViewport();
-		this.#hoveredPoint = viewport.getPicker().findNearestVertex(this.#readSelectedNameList(), (point) => projectPoint(viewport.getFrame(), point), pointer.x, pointer.y, 60);
+		this.#hoveredPoint = viewport.getPicker().findNearestVertex(this.#readSelectedNameList(), (point) => projectPoint(viewport.getFrame(), point), pointer.x, pointer.y, 60, createScreenRay(viewport.getFrame(), pointer.x, pointer.y));
 	}
 
 	pointerDown(pointer) {
@@ -198,7 +198,7 @@ export class VertexTool extends ViewportTool {
 		const frame = viewport.getFrame();
 		const layout = viewport.getDocument().getLayout();
 		const nameList = layout.getObjects().map((object) => object.name).filter((name) => !drag.selectedNameSet.has(name) && layout.isShown(name) && viewport.isNearScreenPoint(name, pointer.x, pointer.y, VERTEX_REACH));
-		drag.targetPoint = viewport.getPicker().findNearestVertex(nameList, (point) => projectPoint(frame, point), pointer.x, pointer.y, VERTEX_REACH);
+		drag.targetPoint = viewport.getPicker().findNearestVertex(nameList, (point) => projectPoint(frame, point), pointer.x, pointer.y, VERTEX_REACH, createScreenRay(frame, pointer.x, pointer.y));
 		const normal = normalizeVector(scaleVector(frame.forward, -1));
 		const freePoint = intersectRayPlane(createScreenRay(frame, pointer.x, pointer.y), drag.point, normal);
 		const nextPoint = drag.targetPoint !== null ? drag.targetPoint : freePoint;

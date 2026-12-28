@@ -2,6 +2,7 @@
 // 포함 모듈 목록.
 //==============================================================================
 const System = globalThis;
+import { TERRAIN_MAXIMUM_LAYERS } from "./terraindata.js";
 
 
 /**
@@ -241,11 +242,25 @@ const MESH_TABLE = {
 	radiusTop: "number", radiusBottom: "number", radialSegments: "number", length: "number", capSegments: "number", tube: "number", tubularSegments: "number", outlineWidth: "number",
 };
 
+// 지형. (Terrain3D, 높이와 레이어 무게는 file 의 TerrainData 이고 레이어의 값과 그림은 여기 적는다)
+const TERRAIN_LAYER_TABLE = {
+	name: "string", tileSize: "number", color: "vector3", roughness: "number", metallic: "number", normalScale: "number",
+	baseColorTexture: "file", heightTexture: "file", normalTexture: "file", occlusionRoughnessTexture: "file",
+};
+const TERRAIN_TABLE = {
+	file: "file", layers: { list: { table: TERRAIN_LAYER_TABLE } }, materialType: { choice: ["lit", "toon"] }, isTriplanar: "boolean", triplanarSharpness: "number", isHeightBlended: "boolean", heightTransition: "number",
+	textureSize: "number", anisotropy: "number", pixelError: "number", patchSize: "number",
+};
+
+// 지형 레이어의 그림 칸. (파일 경로)
+export const TERRAIN_LAYER_TEXTURE_NAME_LIST = System.Object.freeze(["baseColorTexture", "heightTexture", "normalTexture", "occlusionRoughnessTexture"]);
+
 // 물체.
 const OBJECT_TABLE = {
 	name: "string", parent: "string", position: "vector3", rotation: "vector4", scale: "vector3", isVisible: "boolean", isSlot: "boolean",
 	tag: "string", userData: "record", prefab: "file",
-	model: "file", mesh: { table: MESH_TABLE }, fit: { table: { size: "number", axis: { choice: ["largest", "height"] } } },
+	terrain: { table: TERRAIN_TABLE },
+	model: "file", isMtoonFollowed: "boolean", mesh: { table: MESH_TABLE }, fit: { table: { size: "number", axis: { choice: ["largest", "height"] } } },
 	material: "string", drawableMaterials: { list: { table: { drawable: "drawable", material: "string", isVisible: "boolean" } } },
 	animation: { table: { clip: "string", time: "number", timeScale: "number", isPlaying: "boolean" } }, morphWeights: "weights", lightmapName: "string", drawOptions: { table: COMMON_DRAW_OPTION_TABLE },
 };
@@ -260,7 +275,10 @@ export const SCENE_TABLE = {
 };
 
 // 프리팹을 놓은 물체가 함께 적지 못하는 칸. (안의 물체는 원본 파일이 정한다)
-const PREFAB_EXCLUDED_NAME_LIST = ["model", "mesh", "fit", "material", "drawableMaterials", "animation", "morphWeights", "drawOptions", "isSlot"];
+const PREFAB_EXCLUDED_NAME_LIST = ["terrain", "model", "isMtoonFollowed", "mesh", "fit", "material", "drawableMaterials", "animation", "morphWeights", "drawOptions", "isSlot"];
+
+// 지형인 물체가 함께 적지 못하는 칸. (모양과 재질은 terrain 이 정한다)
+const TERRAIN_EXCLUDED_NAME_LIST = ["model", "isMtoonFollowed", "mesh", "fit", "material", "drawableMaterials", "animation", "morphWeights", "isSlot"];
 
 const TEXTURE_TABLE = { file: "file", isMipmapped: "boolean", isRepeated: "boolean", isFiltered: "boolean", anisotropy: "number" };
 const VECTOR_LENGTH_TABLE = { vector2: 2, vector3: 3, vector4: 4 };
@@ -474,6 +492,65 @@ export function checkSceneObject(object, path) {
 	if (excludedName !== undefined) {
 		throw new System.Error(`Scene3D: ${path} 에 prefab 과 ${excludedName} 이(가) 같이 있다. 프리팹을 놓은 물체에는 자리와 보임, tag, userData 만 적는다.`);
 	}
+	if (isRecord(object.terrain)) {
+		checkSceneTerrain(object, path);
+	}
+}
+
+//==============================================================================
+// 지형인 물체 살피기. (파일, 레이어 수, 값의 범위, 돌리거나 늘리지 않는 것)
+//==============================================================================
+function checkSceneTerrain(object, path) {
+	const terrain = object.terrain;
+	const terrainPath = `${path}.terrain`;
+	const excludedName = TERRAIN_EXCLUDED_NAME_LIST.find((name) => object[name] !== undefined && object[name] !== null);
+	if (excludedName !== undefined) {
+		throw new System.Error(`Scene3D: ${path} 에 terrain 과 ${excludedName} 이(가) 같이 있다. 지형의 모양과 재질은 terrain 에만 적는다.`);
+	}
+	if (typeof terrain.file !== "string") {
+		throwInvalid(`${terrainPath}.file`, "지형 자료 파일의 경로");
+	}
+	const rotation = object.rotation;
+	if (System.Array.isArray(rotation) && (rotation[0] !== 0 || rotation[1] !== 0 || rotation[2] !== 0)) {
+		throw new System.Error(`Scene3D: ${path}.rotation 이 돌아 있다. 지형은 옮기기만 하고 돌리지 못한다.`);
+	}
+	if (System.Array.isArray(object.scale) && !object.scale.every((value) => value === 1)) {
+		throw new System.Error(`Scene3D: ${path}.scale 이 1 이 아니다. 지형은 늘리지 못한다. (크기는 지형 자료의 가로와 세로로 정한다)`);
+	}
+	const checkRange = (record, name, recordPath, isValid, expectation) => {
+		const value = record[name];
+		if (value !== undefined && value !== null && !isValid(value)) {
+			throwInvalid(`${recordPath}.${name}`, expectation);
+		}
+	};
+	const isUnit = (value) => value >= 0 && value <= 1;
+	checkRange(terrain, "layers", terrainPath, (value) => value.length <= TERRAIN_MAXIMUM_LAYERS, `레이어 ${TERRAIN_MAXIMUM_LAYERS} 개까지의 배열`);
+	checkRange(terrain, "textureSize", terrainPath, (value) => System.Number.isInteger(value) && value >= 1 && value <= 4096, "1 ~ 4096 의 정수");
+	checkRange(terrain, "patchSize", terrainPath, (value) => value >= 1, "1 이상의 수");
+	checkRange(terrain, "anisotropy", terrainPath, (value) => value >= 1, "1 이상의 수");
+	checkRange(terrain, "pixelError", terrainPath, (value) => value >= 0, "0 이상의 수");
+	checkRange(terrain, "heightTransition", terrainPath, isUnit, "0 ~ 1 의 수");
+	checkRange(terrain, "triplanarSharpness", terrainPath, (value) => value >= 1 && value <= 16, "1 ~ 16 의 수");
+	readTerrainLayers(terrain).forEach((layer, index) => {
+		const layerPath = `${terrainPath}.layers[${index}]`;
+		if (!isRecord(layer)) {
+			throwInvalid(layerPath, "객체");
+		}
+		checkRange(layer, "tileSize", layerPath, (value) => value > 0, "0 보다 큰 수");
+		checkRange(layer, "roughness", layerPath, isUnit, "0 ~ 1 의 수");
+		checkRange(layer, "metallic", layerPath, isUnit, "0 ~ 1 의 수");
+	});
+}
+
+//==============================================================================
+// 지형의 레이어 목록. (적지 않았으면 빈 배열)
+//==============================================================================
+/**
+ * @param { object } terrain - 물체의 terrain 칸.
+ * @returns { Array<object> } 레이어마다의 값.
+ */
+export function readTerrainLayers(terrain) {
+	return System.Array.isArray(terrain.layers) ? terrain.layers : [];
 }
 
 //==============================================================================
@@ -632,6 +709,16 @@ export function readScenePrefab(data, file) {
 		for (const name of ["model", "prefab"]) {
 			if (typeof result[name] === "string") {
 				result[name] = joinScenePath(directory, result[name]);
+			}
+		}
+		if (isRecord(result.terrain)) {
+			result.terrain.file = joinScenePath(directory, result.terrain.file);
+			for (const layer of readTerrainLayers(result.terrain)) {
+				for (const name of TERRAIN_LAYER_TEXTURE_NAME_LIST) {
+					if (typeof layer[name] === "string") {
+						layer[name] = joinScenePath(directory, layer[name]);
+					}
+				}
 			}
 		}
 		for (const user of [result, ...(System.Array.isArray(result.drawableMaterials) ? result.drawableMaterials : [])]) {

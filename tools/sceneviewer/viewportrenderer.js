@@ -91,6 +91,7 @@ void main() {
 	outputColor = vec4(edge.r > edge.g ? vec3(1.0, 0.76, 0.28) : vec3(0.62, 0.78, 1.0), amount);
 }
 `;
+const TERRAIN_MESH_LIMIT = 8; // 테두리와 뼈대 선에 쓰는 지형의 버퍼 수. (고칠 때마다 새 자리라 오래된 것부터 지운다)
 const SELECTED_COLOR = [1, 0, 0, 1]; // 가림 그림의 빨강 칸은 고른 것, 초록 칸은 그 자식.
 const CHILD_COLOR = [0, 1, 0, 1];
 
@@ -106,6 +107,8 @@ export class ViewportRenderer {
 	/** @private @type { WebGL2RenderingContext } */ #webGL2RenderingContext;
 	/** @private @type { Map<string, WebGLProgram> } */ #programTable;
 	/** @private @type { Map<string, object> } */ #meshTable; // 도형의 값 → 올린 버퍼.
+	/** @private @type { Map<object, object> } */ #terrainMeshTable; // 지형의 성긴 격자 → 올린 버퍼.
+	/** @private @type { Map<number, object> } */ #terrainIndexTable; // 한 변의 칸 수 → 세모와 모서리의 번호 버퍼.
 	/** @private @type { SkinnedModelRenderer | null } */ #modelRenderer; // 처음 쓸 때 짓는다.
 	/** @private @type { WebGLVertexArrayObject } */ #emptyVertexArray;
 	/** @private @type { object | null } */ #maskTarget; // { framebuffer, texture, width, height }.
@@ -117,6 +120,8 @@ export class ViewportRenderer {
 		this.#webGL2RenderingContext = webGL2RenderingContext;
 		this.#programTable = new System.Map();
 		this.#meshTable = new System.Map();
+		this.#terrainMeshTable = new System.Map();
+		this.#terrainIndexTable = new System.Map();
 		this.#modelRenderer = null;
 		this.#emptyVertexArray = webGL2RenderingContext.createVertexArray();
 		this.#maskTarget = null;
@@ -220,6 +225,68 @@ export class ViewportRenderer {
 		return entry;
 	}
 
+	//==============================================================================
+	// 지형의 성긴 격자의 버퍼. (번호는 칸 수가 같으면 나눠 쓴다)
+	//==============================================================================
+	#readTerrainMesh(geometry) {
+		let entry = this.#terrainMeshTable.get(geometry);
+		if (entry !== undefined) {
+			return entry;
+		}
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		const indexEntry = this.#readTerrainIndices(geometry.cellCount);
+		const vertexArray = webGL2RenderingContext.createVertexArray();
+		webGL2RenderingContext.bindVertexArray(vertexArray);
+		const positionBuffer = webGL2RenderingContext.createBuffer();
+		webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, positionBuffer);
+		webGL2RenderingContext.bufferData(webGL2RenderingContext.ARRAY_BUFFER, geometry.positions, webGL2RenderingContext.STATIC_DRAW);
+		webGL2RenderingContext.enableVertexAttribArray(0);
+		webGL2RenderingContext.vertexAttribPointer(0, 3, webGL2RenderingContext.FLOAT, false, 0, 0);
+		webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ELEMENT_ARRAY_BUFFER, indexEntry.buffer);
+		webGL2RenderingContext.bindVertexArray(null);
+		webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, null);
+		entry = { vertexArray: vertexArray, triangleIndexCount: indexEntry.triangleIndexCount, edgeIndexCount: indexEntry.edgeIndexCount, positionBuffer: positionBuffer };
+		if (this.#terrainMeshTable.size >= TERRAIN_MESH_LIMIT) {
+			const [oldestGeometry, oldestEntry] = this.#terrainMeshTable.entries().next().value;
+			webGL2RenderingContext.deleteVertexArray(oldestEntry.vertexArray);
+			webGL2RenderingContext.deleteBuffer(oldestEntry.positionBuffer);
+			this.#terrainMeshTable.delete(oldestGeometry);
+		}
+		this.#terrainMeshTable.set(geometry, entry);
+		return entry;
+	}
+
+	#readTerrainIndices(cellCount) {
+		let entry = this.#terrainIndexTable.get(cellCount);
+		if (entry === undefined) {
+			const webGL2RenderingContext = this.#webGL2RenderingContext;
+			const triangleList = [];
+			const edgeList = [];
+			for (let row = 0; row <= cellCount; ++row) {
+				for (let column = 0; column <= cellCount; ++column) {
+					const index = row * (cellCount + 1) + column;
+					if (column < cellCount) {
+						edgeList.push(index, index + 1);
+					}
+					if (row < cellCount) {
+						edgeList.push(index, index + cellCount + 1);
+					}
+					if (column < cellCount && row < cellCount) {
+						triangleList.push(index, index + cellCount + 1, index + cellCount + 2, index, index + cellCount + 2, index + 1);
+					}
+				}
+			}
+			const buffer = webGL2RenderingContext.createBuffer();
+			webGL2RenderingContext.bindVertexArray(null);
+			webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ELEMENT_ARRAY_BUFFER, buffer);
+			webGL2RenderingContext.bufferData(webGL2RenderingContext.ELEMENT_ARRAY_BUFFER, System.Uint32Array.from(triangleList.concat(edgeList)), webGL2RenderingContext.STATIC_DRAW);
+			webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ELEMENT_ARRAY_BUFFER, null);
+			entry = { buffer: buffer, triangleIndexCount: triangleList.length, edgeIndexCount: edgeList.length };
+			this.#terrainIndexTable.set(cellCount, entry);
+		}
+		return entry;
+	}
+
 	#clearMeshes() {
 		for (const entry of this.#meshTable.values()) {
 			this.#webGL2RenderingContext.deleteVertexArray(entry.vertexArray);
@@ -232,7 +299,7 @@ export class ViewportRenderer {
 	// 물체들을 한 색으로 그리기. (세모나 모서리 선)
 	//==============================================================================
 	/**
-	 * @param { Array<object> } itemList - { mesh | model, matrix, color }.
+	 * @param { Array<object> } itemList - { mesh | model | terrain, matrix, color }.
 	 * @param { Array<number> } viewProjection - 보기 투영 행렬.
 	 * @param { boolean } isWireframe - 모서리 선으로 그릴지.
 	 */
@@ -244,10 +311,10 @@ export class ViewportRenderer {
 		const matrixLocation = readLocation("modelMatrix");
 		const colorLocation = readLocation("flatColor");
 		for (const item of itemList) {
-			if (item.mesh === undefined) {
+			if (item.mesh === undefined && item.terrain === undefined) {
 				continue;
 			}
-			const entry = this.#readMesh(item.mesh);
+			const entry = item.mesh !== undefined ? this.#readMesh(item.mesh) : this.#readTerrainMesh(item.terrain);
 			webGL2RenderingContext.uniformMatrix4fv(matrixLocation, false, item.matrix);
 			webGL2RenderingContext.uniform4fv(colorLocation, item.color);
 			webGL2RenderingContext.bindVertexArray(entry.vertexArray);
@@ -322,7 +389,7 @@ export class ViewportRenderer {
 	// 고른 물체의 테두리. (화면에 바로, 다른 물체에 가려도 보인다)
 	//==============================================================================
 	/**
-	 * @param { Array<object> } itemList - { mesh | model, matrix, isChild }.
+	 * @param { Array<object> } itemList - { mesh | model | terrain, matrix, isChild }.
 	 * @param { Array<number> } viewProjection - 보기 투영 행렬.
 	 * @param { number } width - 화면의 너비. (화소)
 	 * @param { number } height - 화면의 높이. (화소)
