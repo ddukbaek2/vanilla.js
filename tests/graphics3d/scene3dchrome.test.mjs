@@ -1657,7 +1657,9 @@ try {
 			groundSurface(4, 5, -1).height - (ground.readTerrainHeight(-6, -2) - 4), statuePoint !== null && statuePoint.height > 0.5 && statuePoint.normal.y > 0 ? 0 : 1, scene.findObject("nowhere").createFoliageSurface() === null ? 0 : 1,
 		];
 		scene.renameObject("slope", "hill");
-		const surfaceName = scene.findObject("onSlope").getSettings().foliage.surface;
+		scene.renameMaterial("leaf", "blade");
+		const surfaceName = scene.findObject("onSlope").getSettings().foliage.surface + " " + scene.findObject("onSlope").getSettings().foliage.types[0].levels[1].material;
+		scene.renameMaterial("blade", "leaf");
 		scene.removeObjectList(["hill", "onSlope", "shifted", "statue", "onStatue", "nowhere"]);
 
 		// 광선으로 집기.
@@ -1717,7 +1719,7 @@ try {
 	checkEqual(planted.edited.join(), "true,true,0,true", "게임 중에 심고 지운 것");
 	checkEqual(planted.snapped.join(), "true,true,true,true,true", "땅에 다시 붙이기");
 	planted.surfaces.forEach((value, index) => checkNear(value, 0, 1e-4, `심는 면 ${index}`));
-	checkEqual(planted.surfaceName, "hill", "이름을 바꾸면 심는 면도 따라간다");
+	checkEqual(planted.surfaceName, "hill blade", "이름을 바꾸면 심는 면과 단계의 재질도 따라간다");
 	check(planted.isPicked, "광선으로 하나를 집는다");
 	checkEqual(planted.prefabDifferences, 0, "프리팹의 뿌리기");
 	check(planted.isPrefabSurface, "프리팹 안의 심는 면");

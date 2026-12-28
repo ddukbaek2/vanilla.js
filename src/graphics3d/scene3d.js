@@ -1192,7 +1192,8 @@ export class Scene3D extends Object {
 			if (data.material === name) {
 				data.material = newName;
 			}
-			for (const entry of isGiven(data.drawableMaterials) ? data.drawableMaterials : []) {
+			const foliageLevelList = isGiven(data.foliage) ? readFoliageTypes(data.foliage).flatMap(readFoliageLevels) : [];
+			for (const entry of [...(isGiven(data.drawableMaterials) ? data.drawableMaterials : []), ...foliageLevelList]) {
 				if (entry.material === name) {
 					entry.material = newName;
 				}
