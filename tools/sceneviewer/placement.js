@@ -5,7 +5,7 @@ const System = globalThis;
 import { readFitView } from "../../src/graphics3d/scene3dbounds.js";
 import {
 	addVector, clampValue, createArcQuaternion, createBasisQuaternion, crossVector, decomposeMatrix, IDENTITY_QUATERNION, invertMatrix, invertQuaternion, multiplyQuaternion, normalizeVector, ONE_VECTOR, readBoundsCenter, readBoundsSize, readLength,
-	rotateVector, roundVector, subtractVector, transformPoint,
+	rotateVector, roundVector, subtractVector, transformDirection, transformPoint,
 } from "./scenemath.js";
 import { isGroundObject, POSITION_DIGIT_COUNT, readList, readTransform, replaceObjects, writeTransform, writeValue } from "./scenedata.js";
 
@@ -32,8 +32,11 @@ export function readPointLight(data, key) {
 	return light !== undefined ? light : null;
 }
 
+//==============================================================================
+// 스포트라이트인지. (물체의 light 칸은 type 으로, 이름 없는 light.pointLights 는 방향으로 가른다)
+//==============================================================================
 export function isSpotLight(light) {
-	return light.direction !== undefined && light.outerConeAngle !== undefined;
+	return light.type !== undefined ? light.type === "spot" : light.direction !== undefined && light.direction !== null;
 }
 
 export function readProbe(data, key) {
@@ -42,14 +45,96 @@ export function readProbe(data, key) {
 }
 
 //==============================================================================
-// 카메라의 눈과 보는 곳. (저절로 맞추는 카메라는 맞춘 자리)
+// 카메라나 반사 프로브가 달린 물체의 월드 행렬. (달리지 않았으면 null)
+//==============================================================================
+export function readAttachedMatrix(settings, layout) {
+	return settings.parent !== undefined && layout.findObject(settings.parent) !== null ? layout.getWorldMatrix(settings.parent) : null;
+}
+
+//==============================================================================
+// 카메라나 반사 프로브가 그 물체들 가운데 하나(나 그 아래)에 달렸는지.
+//==============================================================================
+export function isAttachedTo(data, layout, id, nameSet) {
+	const { kind, key } = parseId(id);
+	const settings = kind === "camera" ? readList(data, "cameras").find((camera) => camera.name === key) : (kind === "probe" ? readProbe(data, key) : null);
+	if (settings === undefined || settings === null) {
+		return false;
+	}
+	for (let name = settings.parent; name !== undefined; ) {
+		if (nameSet.has(name)) {
+			return true;
+		}
+		const object = layout.findObject(name);
+		name = object !== null ? object.parent : undefined;
+	}
+	return false;
+}
+
+//==============================================================================
+// 카메라의 값을 행렬로 옮기기. (눈과 보는 곳과 위쪽, 행렬이 null 이면 그대로)
+//==============================================================================
+function convertCamera(camera, matrix) {
+	if (matrix === null) {
+		return camera;
+	}
+	const result = { ...camera, eyePosition: transformPoint(matrix, camera.eyePosition !== undefined ? camera.eyePosition : [0, 0, 5]), targetPosition: transformPoint(matrix, camera.targetPosition !== undefined ? camera.targetPosition : [0, 0, 0]) };
+	const up = normalizeVector(transformDirection(matrix, camera.upDirection !== undefined ? camera.upDirection : [0, 1, 0]), [0, 1, 0]);
+	if (camera.upDirection !== undefined || readLength(subtractVector(up, [0, 1, 0])) > 0.0001) {
+		result.upDirection = up;
+	}
+	return result;
+}
+
+//==============================================================================
+// 물체에 달린 카메라를 월드의 값으로, 월드의 값을 문서의 값으로. (달리지 않았으면 그대로)
+//==============================================================================
+export function readWorldCamera(camera, layout) {
+	return convertCamera(camera, readAttachedMatrix(camera, layout));
+}
+
+export function writeWorldCamera(camera, layout) {
+	const matrix = readAttachedMatrix(camera, layout);
+	const inverseMatrix = matrix !== null ? invertMatrix(matrix) : null;
+	if (inverseMatrix === null) {
+		return camera;
+	}
+	const result = convertCamera({ upDirection: [0, 1, 0], ...camera }, inverseMatrix);
+	result.eyePosition = roundVector(result.eyePosition, POSITION_DIGIT_COUNT);
+	result.targetPosition = roundVector(result.targetPosition, POSITION_DIGIT_COUNT);
+	result.upDirection = roundVector(result.upDirection, 5);
+	if (camera.upDirection === undefined && readLength(subtractVector(result.upDirection, [0, 1, 0])) < 0.0001) {
+		delete result.upDirection;
+	}
+	return result;
+}
+
+//==============================================================================
+// 물체에 달린 반사 프로브를 월드의 값으로, 월드의 값을 문서의 값으로. (자리는 행렬로, 상자는 자리가 움직인 만큼만)
+//==============================================================================
+export function readWorldProbe(probe, layout) {
+	return convertProbe(probe, readAttachedMatrix(probe, layout));
+}
+
+export function writeWorldProbe(probe, layout) {
+	const matrix = readAttachedMatrix(probe, layout);
+	return convertProbe(probe, matrix !== null ? invertMatrix(matrix) : null);
+}
+
+function convertProbe(probe, matrix) {
+	return matrix !== null ? moveProbe(probe, { position: transformPoint(matrix, probe.position !== undefined ? probe.position : [0, 0, 0]) }) : probe;
+}
+
+//==============================================================================
+// 카메라의 눈과 보는 곳. (월드의 값, 저절로 맞추는 카메라는 맞춘 자리)
 //==============================================================================
 /**
- * @param { object } camera - 문서의 카메라.
+ * @param { object } documentCamera - 문서의 카메라.
+ * @param { SceneLayout } layout - 물체들의 짜임. (물체에 달린 카메라의 자리를 안다)
  * @param { Function } readBounds - (물체의 이름 | null) => 상자 | null.
  * @returns { { eye: Array<number>, target: Array<number>, up: Array<number> } } 자리.
  */
-export function readCameraView(camera, readBounds) {
+export function readCameraView(documentCamera, layout, readBounds) {
+	const camera = readWorldCamera(documentCamera, layout);
 	const eye = camera.eyePosition !== undefined ? camera.eyePosition : [0, 0, 5];
 	const target = camera.targetPosition !== undefined ? camera.targetPosition : [0, 0, 0];
 	const up = camera.upDirection !== undefined ? camera.upDirection : [0, 1, 0];
@@ -91,10 +176,11 @@ export function readPlacement(data, layout, id, readBounds) {
 			return { position: light.position !== undefined ? light.position : [0, 0, 0], rotation: rotation, scale: [...ONE_VECTOR], canRotate: isSpotLight(light), canScale: false };
 		}
 		case "probe": {
-			const probe = readProbe(data, key);
-			if (probe === null) {
+			const documentProbe = readProbe(data, key);
+			if (documentProbe === null) {
 				return null;
 			}
+			const probe = readWorldProbe(documentProbe, layout);
 			return { position: probe.position !== undefined ? probe.position : [0, 0, 0], rotation: [...IDENTITY_QUATERNION], scale: probe.minimum !== undefined && probe.maximum !== undefined ? readBoundsSize(probe) : [...ONE_VECTOR], canRotate: false, canScale: probe.minimum !== undefined && probe.maximum !== undefined };
 		}
 		case "camera": {
@@ -102,7 +188,7 @@ export function readPlacement(data, layout, id, readBounds) {
 			if (camera === undefined) {
 				return null;
 			}
-			const view = readCameraView(camera, readBounds);
+			const view = readCameraView(camera, layout, readBounds);
 			const back = normalizeVector(subtractVector(view.eye, view.target), [0, 0, 1]);
 			const right = normalizeVector(crossVector(view.up, back), [1, 0, 0]);
 			return { position: view.eye, rotation: createBasisQuaternion(right, crossVector(back, right), back), scale: [...ONE_VECTOR], canRotate: true, canScale: false, distance: readLength(subtractVector(view.eye, view.target)) };
@@ -156,11 +242,11 @@ export function writePlacements(data, layout, changeTable, readBounds) {
 			result = writeValue(result, ["light", "pointLights", System.Number(key)], nextLight);
 		}
 		else if (kind === "probe") {
-			result = writeValue(result, ["reflectionProbes", System.Number(key)], moveProbe(readProbe(data, key), change));
+			result = writeValue(result, ["reflectionProbes", System.Number(key)], writeWorldProbe(moveProbe(readWorldProbe(readProbe(data, key), layout), change), layout));
 		}
 		else if (kind === "camera") {
 			const camera = readList(data, "cameras").find((entry) => entry.name === key);
-			result = writeValue(result, ["cameras", { name: key }], moveCamera(camera, change, readPlacement(data, layout, id, readBounds)));
+			result = writeValue(result, ["cameras", { name: key }], writeWorldCamera(moveCamera(camera, change, readPlacement(data, layout, id, readBounds)), layout));
 		}
 	}
 	return replaceObjects(result, objectTable);

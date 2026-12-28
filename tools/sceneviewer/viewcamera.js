@@ -5,6 +5,7 @@ const System = globalThis;
 import { Camera3D } from "../../src/graphics3d/camera3d.js";
 import { readFitView } from "../../src/graphics3d/scene3dbounds.js";
 import { addVector, clampValue, dotVector, normalizeVector, readBoundsCenter, readBoundsSize, subtractVector } from "./scenemath.js";
+import { readWorldCamera, writeWorldCamera } from "./placement.js";
 import { readList, writeValue } from "./scenedata.js";
 
 
@@ -148,7 +149,7 @@ export class ViewCamera {
 
 	#readSettings() {
 		const camera = readList(this.#document.getData(), "cameras").find((entry) => entry.name === this.#cameraName);
-		return camera !== undefined ? camera : {};
+		return camera !== undefined ? readWorldCamera(camera, this.#document.getLayout()) : {};
 	}
 
 	//==============================================================================
@@ -174,7 +175,8 @@ export class ViewCamera {
 		const data = this.#document.getData();
 		const cameras = readList(data, "cameras");
 		const isKnown = cameras.some((entry) => entry.name === camera.name);
-		const nextCameras = isKnown ? cameras.map((entry) => entry.name === camera.name ? camera : entry) : [...cameras, camera];
+		const nextCamera = writeWorldCamera(camera, this.#document.getLayout());
+		const nextCameras = isKnown ? cameras.map((entry) => entry.name === camera.name ? nextCamera : entry) : [...cameras, nextCamera];
 		this.#document.change("changeCamera", writeValue(data, ["cameras"], nextCameras), { isView: true, mergeKey: "view:" + camera.name });
 	}
 

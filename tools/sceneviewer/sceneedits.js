@@ -3,9 +3,10 @@
 //==============================================================================
 const System = globalThis;
 import { readObjectMaterialNames } from "../../src/graphics3d/scene3ddocument.js";
-import { isShapedObject, mapFoliageLevels, NameMaker, readList, readValue, writeTransform, writeValue } from "./scenedata.js";
-import { parseId, readPlacement, writePlacements } from "./placement.js";
-import { addVector, roundVector, subtractVector } from "./scenemath.js";
+import { LIGHT_ENVIRONMENT_MAXIMUM_SCENE_POINT_LIGHTS } from "../../src/graphics3d/lightenvironment.js";
+import { isEmptyObject, mapFoliageLevels, NameMaker, readList, readValue, writeTransform, writeValue } from "./scenedata.js";
+import { isSpotLight, parseId, readPlacement, readPointLight, readWorldCamera, readWorldProbe, writePlacements, writeWorldCamera, writeWorldProbe } from "./placement.js";
+import { addVector, createArcQuaternion, normalizeVector, roundVector, subtractVector } from "./scenemath.js";
 
 
 //==============================================================================
@@ -17,7 +18,7 @@ import { addVector, roundVector, subtractVector } from "./scenemath.js";
 // 전역 상수 목록.
 //==============================================================================
 const DEFAULT_MATERIAL_NAME = "default";
-export const POINT_LIGHT_LIMIT = 8; // 엔진의 셰이더가 받는 수.
+export const POINT_LIGHT_LIMIT = LIGHT_ENVIRONMENT_MAXIMUM_SCENE_POINT_LIGHTS; // 엔진이 한 장면에 받는 수.
 
 
 //==============================================================================
@@ -29,7 +30,7 @@ export const POINT_LIGHT_LIMIT = 8; // 엔진의 셰이더가 받는 수.
 /**
  * @param { object } data - 씬 문서.
  * @param { Array<object> } objectList - 더할 물체. (name 은 바라는 이름, parent 는 이 목록 안의 이름이거나 문서에 있는 이름)
- * @returns { { data: object, selection: Array<string> } } 고친 문서와 고를 것.
+ * @returns { { data: object, selection: Array<string>, nameTable: Map<string, string> } } 고친 문서와 고를 것과 이름표. (바란 이름 → 붙인 이름)
  */
 export function addObjects(data, objectList) {
 	const objects = readList(data, "objects");
@@ -44,7 +45,7 @@ export function addObjects(data, objectList) {
 		return object.foliage !== undefined && renamedTable.has(object.foliage.surface) ? writeValue(nextObject, ["foliage", "surface"], renamedTable.get(object.foliage.surface)) : nextObject;
 	});
 	const addedNameSet = new System.Set(addedList.map((object) => object.name));
-	return { data: { ...data, objects: [...objects, ...addedList] }, selection: addedList.filter((object) => !addedNameSet.has(object.parent)).map((object) => "object:" + object.name) };
+	return { data: { ...data, objects: [...objects, ...addedList] }, selection: addedList.filter((object) => !addedNameSet.has(object.parent)).map((object) => "object:" + object.name), nameTable: renamedTable };
 }
 
 //==============================================================================
@@ -83,15 +84,49 @@ export function addMaterial(data, material) {
 }
 
 //==============================================================================
-// 점광과 스포트라이트. (씬 파일의 light.pointLights)
+// 점광과 스포트라이트 더하기. (빛을 단 물체라 이름과 부모를 갖는다, 스포트라이트는 물체의 -Z 를 비추므로 아래를 보게 돌려 둔다)
 //==============================================================================
-export function addPointLight(data, isSpot, position) {
-	const light = { position: roundVector(position, 4), color: [1, 0.86, 0.66], intensity: isSpot ? 6 : 3, range: isSpot ? 8 : 6 };
-	if (isSpot) {
-		System.Object.assign(light, { direction: [0, -1, 0], innerConeAngle: 0.35, outerConeAngle: 0.6 });
+export function addLight(data, isSpot, name, position) {
+	const light = isSpot ? { type: "spot", color: [1, 0.86, 0.66], intensity: 6, range: 8, innerConeAngle: 0.35, outerConeAngle: 0.6 } : { type: "point", color: [1, 0.86, 0.66], intensity: 3, range: 6 };
+	return addObjects(data, [{ name: name, position: roundVector(position, 4), ...(isSpot ? { rotation: createLightRotation([0, -1, 0]) } : {}), light: light }]);
+}
+
+function createLightRotation(direction) {
+	return roundVector(createArcQuaternion([0, 0, -1], normalizeVector(direction, [0, -1, 0])), 6);
+}
+
+//==============================================================================
+// 씬의 점광과 스포트라이트의 수. (이름 없는 것과 물체에 단 것, 프리팹 안의 것은 세지 않는다)
+//==============================================================================
+export function countLights(data) {
+	return readPointLights(data).length + readList(data, "objects").filter((object) => object.light !== undefined).length;
+}
+
+//==============================================================================
+// 이름 없는 빛(light.pointLights)을 빛을 단 물체로. (이름과 부모를 가질 수 있게, 비추는 것은 그대로)
+//==============================================================================
+/**
+ * @param { object } data - 씬 문서.
+ * @param { Array<string> } selection - 번호표. (light 가 아닌 것은 그대로 둔다)
+ * @param { Function } readName - (스포트라이트인지) => 바라는 이름.
+ * @returns { { data: object, selection: Array<string> } } 고친 문서와 같은 차례의 새 번호표.
+ */
+export function convertLights(data, selection, readName) {
+	const keyList = [...new System.Set(selection.map(parseId).filter((entry) => entry.kind === "light" && readPointLight(data, entry.key) !== null).map((entry) => entry.key))];
+	if (keyList.length === 0) {
+		return { data: data, selection: selection };
 	}
-	const pointLights = readPointLights(data);
-	return { data: writeValue(data, ["light", "pointLights"], [...pointLights, light]), selection: ["light:" + pointLights.length] };
+	let result = data;
+	const idTable = new System.Map();
+	for (const key of keyList) {
+		const { position, direction, ...light } = readPointLight(data, key);
+		const isSpot = isSpotLight(readPointLight(data, key));
+		const object = { name: readName(isSpot), position: position !== undefined ? position : [0, 0, 0], ...(isSpot ? { rotation: createLightRotation(direction) } : {}), light: { type: isSpot ? "spot" : "point", ...light } };
+		const added = addObjects(result, [object]);
+		result = added.data;
+		idTable.set("light:" + key, added.selection[0]);
+	}
+	return { data: remove(result, null, keyList.map((key) => "light:" + key)).data, selection: selection.map((id) => idTable.has(id) ? idTable.get(id) : id) };
 }
 
 export function readPointLights(data) {
@@ -135,6 +170,7 @@ export function duplicate(data, layout, selection) {
 		const added = addObjects(result, objectList);
 		result = added.data;
 		nextSelection.push(...added.selection);
+		result = duplicateAttached(result, added.nameTable);
 	}
 	for (const id of selection) {
 		const { kind, key } = parseId(id);
@@ -159,7 +195,21 @@ export function duplicate(data, layout, selection) {
 }
 
 //==============================================================================
-// 고른 것 지우기. (딸린 물체까지, 지운 물체에 맞추던 카메라는 장면 전체에 맞춘다)
+// 복제한 물체에 달려 있던 카메라와 반사 프로브도 복제하기.
+//==============================================================================
+function duplicateAttached(data, nameTable) {
+	let result = data;
+	for (const camera of readList(data, "cameras").filter((entry) => nameTable.has(entry.parent))) {
+		result = addCamera(result, { ...camera, parent: nameTable.get(camera.parent) }).data;
+	}
+	const probes = readList(data, "reflectionProbes");
+	const nameMaker = new NameMaker(probes);
+	const copyList = probes.filter((probe) => nameTable.has(probe.parent)).map((probe) => ({ ...probe, ...(probe.name !== undefined ? { name: nameMaker.make(probe.name) } : {}), parent: nameTable.get(probe.parent) }));
+	return copyList.length > 0 ? { ...result, reflectionProbes: [...probes, ...copyList] } : result;
+}
+
+//==============================================================================
+// 고른 것 지우기. (딸린 물체와 거기 달린 카메라와 반사 프로브까지, 지운 물체에 맞추던 카메라는 장면 전체에 맞춘다)
 //==============================================================================
 export function remove(data, layout, selection) {
 	const nameSet = new System.Set(selection.filter((id) => id.startsWith("object:")).flatMap((id) => layout.readBranchNameList(id.slice(7))));
@@ -175,11 +225,13 @@ export function remove(data, layout, selection) {
 		result = writeValue(result, ["light", "pointLights"], pointLights.length > 0 ? pointLights : undefined);
 	}
 	const probeKeySet = readKeySet("probe");
+	readList(data, "reflectionProbes").forEach((probe, index) => nameSet.has(probe.parent) && probeKeySet.add(String(index)));
 	if (probeKeySet.size > 0) {
 		const probes = readList(result, "reflectionProbes").filter((probe, index) => !probeKeySet.has(String(index)));
 		result = writeValue(result, ["reflectionProbes"], probes.length > 0 ? probes : undefined);
 	}
 	const cameraKeySet = readKeySet("camera");
+	readList(data, "cameras").forEach((camera) => nameSet.has(camera.parent) && cameraKeySet.add(camera.name));
 	if (cameraKeySet.size > 0) {
 		const cameras = readList(result, "cameras").filter((camera) => !cameraKeySet.has(camera.name));
 		result = { ...result, cameras: cameras };
@@ -191,9 +243,17 @@ export function remove(data, layout, selection) {
 }
 
 export function mapCameras(data, convert) {
-	const cameras = readList(data, "cameras");
-	const nextCameras = cameras.map(convert);
-	return nextCameras.every((camera, index) => camera === cameras[index]) ? data : { ...data, cameras: nextCameras };
+	return mapList(data, "cameras", convert);
+}
+
+export function mapProbes(data, convert) {
+	return mapList(data, "reflectionProbes", convert);
+}
+
+function mapList(data, listName, convert) {
+	const list = readList(data, listName);
+	const nextList = list.map(convert);
+	return nextList.every((item, index) => item === list[index]) ? data : { ...data, [listName]: nextList };
 }
 
 //==============================================================================
@@ -230,6 +290,8 @@ export function rename(data, id, wantedName) {
 			return object.foliage !== undefined && object.foliage.surface === key ? writeValue(nextObject, ["foliage", "surface"], name) : nextObject;
 		});
 		result = mapCameras(result, (camera) => camera.fit !== undefined && camera.fit.object === key ? writeValue(camera, ["fit", "object"], name) : camera);
+		const renameParent = (item) => item.parent === key ? { ...item, parent: name } : item;
+		result = mapProbes(mapCameras(result, renameParent), renameParent);
 	}
 	else if (kind === "camera" && data.activeCamera === key) {
 		result.activeCamera = name;
@@ -290,6 +352,39 @@ function insertParent(object, parentName) {
 }
 
 //==============================================================================
+// 카메라와 반사 프로브를 물체에 달거나 떼기. (월드의 자리는 그대로, 부모가 움직이면 따라 움직인다)
+//==============================================================================
+/**
+ * @param { object } data - 씬 문서.
+ * @param { SceneLayout } layout - 그 짜임.
+ * @param { Array<string> } idList - 번호표. (camera, probe 만 본다)
+ * @param { string | null } parentName - 달 물체. (떼려면 null)
+ * @returns { object } 고친 문서.
+ */
+export function attach(data, layout, idList, parentName) {
+	const idSet = new System.Set(idList);
+	const convert = (item, readWorld, writeWorld) => {
+		if ((item.parent !== undefined ? item.parent : null) === parentName) {
+			return item;
+		}
+		const { parent, name, ...rest } = readWorld(item, layout);
+		return writeWorld({ ...(name !== undefined ? { name: name } : {}), ...(parentName !== null ? { parent: parentName } : {}), ...rest }, layout);
+	};
+	const result = mapCameras(data, (camera) => idSet.has("camera:" + camera.name) ? convert(camera, readWorldCamera, writeWorldCamera) : camera);
+	return mapProbes(result, (probe, index) => idSet.has("probe:" + index) ? convert(probe, readWorldProbe, writeWorldProbe) : probe);
+}
+
+//==============================================================================
+// 그 물체에 달린 카메라와 반사 프로브의 번호표.
+//==============================================================================
+export function readAttachedIdList(data, objectName) {
+	return [
+		...readList(data, "cameras").filter((camera) => camera.parent === objectName).map((camera) => "camera:" + camera.name),
+		...readList(data, "reflectionProbes").map((probe, index) => probe.parent === objectName ? "probe:" + index : null).filter((id) => id !== null),
+	];
+}
+
+//==============================================================================
 // 빈 물체로 묶기. (묶음의 자리는 고른 것들의 바닥 가운데)
 //==============================================================================
 export function group(data, layout, nameList, groupName, position) {
@@ -319,12 +414,14 @@ export function ungroup(data, layout, nameList) {
 		currentLayout.setData(result);
 		const object = currentLayout.findObject(name);
 		const childNameList = [...currentLayout.getChildNameList(name)];
-		if (childNameList.length === 0) {
+		const attachedIdList = readAttachedIdList(result, name);
+		if (childNameList.length === 0 && attachedIdList.length === 0) {
 			continue;
 		}
-		result = reparent(result, currentLayout, childNameList, object.parent !== undefined ? object.parent : null, null);
-		selection.push(...childNameList.map((childName) => "object:" + childName));
-		if (!isShapedObject(object)) {
+		const parentName = object.parent !== undefined ? object.parent : null;
+		result = reparent(attach(result, currentLayout, attachedIdList, parentName), currentLayout, childNameList, parentName, null);
+		selection.push(...childNameList.map((childName) => "object:" + childName), ...attachedIdList);
+		if (isEmptyObject(object)) {
 			result = { ...result, objects: result.objects.filter((entry) => entry.name !== name) };
 		}
 	}

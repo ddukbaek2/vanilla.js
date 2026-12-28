@@ -2,9 +2,9 @@
 // 포함 모듈 목록.
 //==============================================================================
 const System = globalThis;
-import { isSpotLight, parseId, readCameraView } from "./placement.js";
-import { isShapedObject, readList } from "./scenedata.js";
-import { addVector, crossVector, normalizeVector, readBoundsCornerList, scaleVector, subtractVector, transformPoint } from "./scenemath.js";
+import { isSpotLight, parseId, readCameraView, readWorldProbe } from "./placement.js";
+import { isEmptyObject, isShapedObject, readList } from "./scenedata.js";
+import { addVector, crossVector, normalizeVector, readBoundsCornerList, scaleVector, subtractVector, transformDirection, transformPoint } from "./scenemath.js";
 import { projectPoint } from "./viewcamera.js";
 
 
@@ -15,7 +15,10 @@ const MARK_RADIUS = 12;
 const SELECTED_COLOR = "#ffc247";
 const MARK_COLOR = "#f1ede4";
 const CIRCLE_STEP_COUNT = 40;
+const DEFAULT_OUTER_CONE_ANGLE = System.Math.PI / 4; // 엔진이 적지 않은 스포트라이트에 쓰는 값.
 const BOX_EDGE_LIST = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]];
+
+const lightObjectCache = new System.WeakMap(); // 물체 목록 → 빛을 단 물체. (물체가 수천이어도 프레임마다 훑지 않는다)
 
 
 //==============================================================================
@@ -35,20 +38,35 @@ function readMarkList(viewport) {
 	const layout = document.getLayout();
 	const markList = [];
 	const pointLights = data.light !== undefined && data.light !== null && System.Array.isArray(data.light.pointLights) ? data.light.pointLights : [];
-	pointLights.forEach((light, index) => markList.push({ id: "light:" + index, kind: isSpotLight(light) ? "spot" : "light", position: light.position !== undefined ? light.position : [0, 0, 0], light: light }));
-	readList(data, "reflectionProbes").forEach((probe, index) => markList.push({ id: "probe:" + index, kind: "probe", position: probe.position !== undefined ? probe.position : [0, 0, 0], probe: probe }));
+	pointLights.forEach((light, index) => markList.push({ id: "light:" + index, kind: isSpotLight(light) ? "spot" : "light", position: light.position !== undefined ? light.position : [0, 0, 0], direction: light.direction, light: light }));
+	for (const object of readLightObjectList(readList(data, "objects"))) {
+		if (layout.isShown(object.name)) {
+			const matrix = layout.getWorldMatrix(object.name);
+			markList.push({ id: "object:" + object.name, kind: isSpotLight(object.light) ? "spot" : "light", position: transformPoint(matrix, [0, 0, 0]), direction: transformDirection(matrix, [0, 0, -1]), light: object.light });
+		}
+	}
+	readList(data, "reflectionProbes").map((probe) => readWorldProbe(probe, layout)).forEach((probe, index) => markList.push({ id: "probe:" + index, kind: "probe", position: probe.position !== undefined ? probe.position : [0, 0, 0], probe: probe }));
 	for (const camera of readList(data, "cameras")) {
 		if (camera.name !== viewport.getCamera().getCameraName()) {
-			markList.push({ id: "camera:" + camera.name, kind: "camera", position: readCameraView(camera, viewport.readBounds).eye, camera: camera });
+			markList.push({ id: "camera:" + camera.name, kind: "camera", position: readCameraView(camera, layout, viewport.readBounds).eye, camera: camera });
 		}
 	}
 	for (const name of document.getSelectedObjectNameList()) {
 		const object = layout.findObject(name);
-		if (object !== null && !isShapedObject(object)) {
+		if (object !== null && isEmptyObject(object)) {
 			markList.push({ id: "object:" + name, kind: "empty", position: transformPoint(layout.getWorldMatrix(name), [0, 0, 0]) });
 		}
 	}
 	return markList;
+}
+
+function readLightObjectList(objects) {
+	let lightObjectList = lightObjectCache.get(objects);
+	if (lightObjectList === undefined) {
+		lightObjectList = objects.filter((object) => object.light !== undefined);
+		lightObjectCache.set(objects, lightObjectList);
+	}
+	return lightObjectList;
 }
 
 //==============================================================================
@@ -207,12 +225,12 @@ function drawRange(viewport, context, mark) {
 		strokePath(readCircle(mark.position, [0, 1, 0], [0, 0, 1], mark.light.range), true);
 	}
 	else if (mark.kind === "spot") {
-		const direction = normalizeVector(mark.light.direction, [0, -1, 0]);
+		const direction = normalizeVector(mark.direction, [0, -1, 0]);
 		const side = normalizeVector(crossVector(direction, System.Math.abs(direction[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0]));
 		const other = crossVector(direction, side);
 		const length = mark.light.range > 0 ? mark.light.range : 5;
 		const center = addVector(mark.position, scaleVector(direction, length));
-		const radius = length * System.Math.tan(System.Math.min(mark.light.outerConeAngle, 1.5));
+		const radius = length * System.Math.tan(System.Math.min(mark.light.outerConeAngle !== undefined ? mark.light.outerConeAngle : DEFAULT_OUTER_CONE_ANGLE, 1.5));
 		const circle = readCircle(center, side, other, radius);
 		strokePath(circle, true);
 		for (let index = 0; index < 4; ++index) {
@@ -224,7 +242,7 @@ function drawRange(viewport, context, mark) {
 		BOX_EDGE_LIST.forEach(([first, second]) => strokePath([cornerList[first], cornerList[second]], false));
 	}
 	else if (mark.kind === "camera") {
-		const view = readCameraView(mark.camera, viewport.readBounds);
+		const view = readCameraView(mark.camera, viewport.getDocument().getLayout(), viewport.readBounds);
 		const forward = subtractVector(view.target, view.eye);
 		const distance = System.Math.hypot(...forward);
 		const direction = normalizeVector(forward, [0, 0, -1]);

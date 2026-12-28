@@ -118,14 +118,22 @@ export class HierarchyPanel {
 		};
 		add({ id: "sun", name: readViewerText("sun"), icon: "sun", depth: 0 });
 		const activeName = data.activeCamera !== undefined ? data.activeCamera : (readList(data, "cameras").length > 0 ? readList(data, "cameras")[0].name : null);
+		const attachedTable = new System.Map(); // 부모의 이름 → 달린 카메라와 반사 프로브의 줄. (맨 위는 빈 글)
+		const attach = (settings, row) => {
+			const parentName = settings.parent !== undefined && layout.findObject(settings.parent) !== null ? settings.parent : "";
+			attachedTable.set(parentName, [...(attachedTable.has(parentName) ? attachedTable.get(parentName) : []), row]);
+		};
 		for (const camera of readList(data, "cameras")) {
-			add({ id: "camera:" + camera.name, name: camera.name, icon: "camera", depth: 0, note: camera.name === activeName && readList(data, "cameras").length > 1 ? readViewerText("activeShort") : undefined });
+			attach(camera, { id: "camera:" + camera.name, name: camera.name, icon: "camera", depth: 0, note: camera.name === activeName && readList(data, "cameras").length > 1 ? readViewerText("activeShort") : undefined });
 		}
+		readList(data, "reflectionProbes").forEach((probe, index) => attach(probe, { id: "probe:" + index, name: probe.name !== undefined ? probe.name : `${readViewerText("probe")} ${index + 1}`, icon: "probe", depth: 0 }));
+		const addAttached = (parentName, kind, depth) => (attachedTable.has(parentName) ? attachedTable.get(parentName) : []).filter((row) => row.icon === kind).forEach((row) => add({ ...row, depth: depth, parentName: parentName }));
+		addAttached("", "camera", 0);
 		readPointLights(data).forEach((light, index) => {
 			const isSpot = isSpotLight(light);
 			add({ id: "light:" + index, name: `${readViewerText(isSpot ? "spotLight" : "pointLight")} ${index + 1}`, icon: isSpot ? "spot" : "light", depth: 0 });
 		});
-		readList(data, "reflectionProbes").forEach((probe, index) => add({ id: "probe:" + index, name: probe.name !== undefined ? probe.name : `${readViewerText("probe")} ${index + 1}`, icon: "probe", depth: 0 }));
+		addAttached("", "probe", 0);
 		const addBranch = (name, depth) => {
 			const object = layout.findObject(name);
 			const childNameList = layout.getChildNameList(name);
@@ -133,10 +141,11 @@ export class HierarchyPanel {
 			const isMissing = this.#document.hasMissingFile(object);
 			const isSlot = object.isSlot === true && !isShapedObject(object);
 			add({
-				id: "object:" + name, name: name, icon: isMissing ? "warning" : (object.mesh !== undefined ? "mesh" : (object.model !== undefined ? "model" : (object.prefab !== undefined ? "prefab" : (object.terrain !== undefined ? "terrain" : (object.foliage !== undefined ? "foliage" : "folder"))))), depth: word === "" ? depth : 0, hasChildren: word === "" && childNameList.length > 0, isOpen: isOpen, isObject: true,
+				id: "object:" + name, name: name, icon: isMissing ? "warning" : (object.mesh !== undefined ? "mesh" : (object.model !== undefined ? "model" : (object.prefab !== undefined ? "prefab" : (object.terrain !== undefined ? "terrain" : (object.foliage !== undefined ? "foliage" : (object.light !== undefined ? (isSpotLight(object.light) ? "spot" : "light") : "folder")))))), depth: word === "" ? depth : 0, hasChildren: word === "" && (childNameList.length > 0 || attachedTable.has(name)), isOpen: isOpen, isObject: true,
 				isHidden: object.isVisible === false, isShown: layout.isShown(name), isLocked: this.#handlers.isLocked("object:" + name), isMissing: isMissing, isPrefab: object.prefab !== undefined, note: isMissing ? readViewerText("missingShort") : (isSlot ? readViewerText("slotEmpty") : undefined),
 			});
 			if (isOpen || word !== "") {
+				["camera", "probe"].forEach((kind) => addAttached(name, kind, word === "" ? depth + 1 : 0));
 				childNameList.forEach((childName) => addBranch(childName, depth + 1));
 			}
 		};
@@ -298,7 +307,7 @@ export class HierarchyPanel {
 	//==============================================================================
 	#pointerMove(pointerEvent) {
 		const press = this.#press;
-		if (press === null || pointerEvent.pointerId !== press.pointerId || !press.id.startsWith("object:") || press.isTouch) {
+		if (press === null || pointerEvent.pointerId !== press.pointerId || press.id === "sun" || press.isTouch) {
 			return;
 		}
 		if (!press.isDragging) {
@@ -334,7 +343,8 @@ export class HierarchyPanel {
 			return { parentName: null, beforeName: null, top: this.#rowList.length * rowHeight, depth: 0, isInside: false };
 		}
 		if (row.isObject !== true) {
-			return null;
+			// 해와 이름 없는 빛과 달리지 않은 것 위에 놓으면 맨 위로 뗀다.
+			return row.parentName === undefined || row.parentName === "" ? { parentName: null, beforeName: null, top: index * rowHeight, depth: 0, isInside: true } : { parentName: row.parentName, beforeName: null, top: index * rowHeight, depth: row.depth, isInside: false };
 		}
 		const movedNameSet = new System.Set(layout.readRootNameList(this.#document.getSelectedObjectNameList()).flatMap((name) => layout.readBranchNameList(name)));
 		if (movedNameSet.has(row.name)) {
@@ -384,7 +394,7 @@ export class HierarchyPanel {
 				if (drop.parentName !== null) {
 					this.#closedSet.delete(drop.parentName);
 				}
-				this.#handlers.reparent(this.#document.getSelectedObjectNameList(), drop.parentName, drop.beforeName);
+				this.#handlers.reparent(this.#document.getSelection().filter((id) => id !== "sun"), drop.parentName, drop.beforeName);
 			}
 		}
 		else if (press.isPlain) {
@@ -461,10 +471,11 @@ export class HierarchyPanel {
 	// 그 줄이 보이게. (접힌 부모를 펴고 굴린다)
 	//==============================================================================
 	reveal(id) {
-		if (id.startsWith("object:")) {
+		const attachedParentName = this.#readAttachedParentName(id);
+		if (id.startsWith("object:") || attachedParentName !== null) {
 			const layout = this.#document.getLayout();
-			let isOpened = false;
-			for (let object = layout.findObject(id.slice(7)); object !== null && object.parent !== undefined; object = layout.findObject(object.parent)) {
+			let isOpened = attachedParentName !== null && this.#closedSet.delete(attachedParentName);
+			for (let object = layout.findObject(attachedParentName !== null ? attachedParentName : id.slice(7)); object !== null && object.parent !== undefined; object = layout.findObject(object.parent)) {
 				isOpened = this.#closedSet.delete(object.parent) || isOpened;
 			}
 			if (isOpened) {
@@ -486,11 +497,18 @@ export class HierarchyPanel {
 		this.#showRows();
 	}
 
+	#readAttachedParentName(id) {
+		const { kind, key } = parseId(id);
+		const data = this.#document.getData();
+		const settings = kind === "camera" ? readList(data, "cameras").find((camera) => camera.name === key) : (kind === "probe" ? readList(data, "reflectionProbes")[System.Number(key)] : undefined);
+		return settings !== undefined && settings.parent !== undefined ? settings.parent : null;
+	}
+
 	//==============================================================================
 	// 제자리에서 이름 바꾸기.
 	//==============================================================================
 	startRename(id) {
-		if (!["object", "camera", "probe"].includes(parseId(id).kind)) {
+		if (!["object", "camera", "probe", "light"].includes(parseId(id).kind)) {
 			return;
 		}
 		this.reveal(id);

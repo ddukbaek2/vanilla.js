@@ -1230,11 +1230,14 @@ export class SceneDocument {
 		const failedData = this.#data;
 		const promiseList = [];
 		try {
-			this.#applySections(scene, from, to, promiseList);
-			this.#applyCameras(scene, from, to);
+			// 카메라와 반사 프로브는 달릴 물체가 있어야 하므로 물체 뒤에 옮긴다.
+			const sectionList = System.Object.values(SceneSection3D);
+			this.#applySections(scene, from, to, sectionList.filter((section) => section !== SceneSection3D.reflectionProbes), promiseList);
 			this.#applyMaterials(scene, from, to, promiseList);
 			this.#applyObjects(scene, from, to, promiseList);
 			this.#removeMaterials(scene, from, to);
+			this.#applyCameras(scene, from, to);
+			this.#applySections(scene, from, to, [SceneSection3D.reflectionProbes], promiseList);
 		}
 		catch (error) {
 			promiseList.push(System.Promise.reject(error));
@@ -1248,11 +1251,11 @@ export class SceneDocument {
 		this.#watch(promiseList, (error) => this.#recover(error, failedData), isModelChanged);
 	}
 
-	#applySections(scene, from, to, promiseList) {
+	#applySections(scene, from, to, sectionList, promiseList) {
 		if (from.name !== to.name) {
 			scene.setName(to.name !== undefined ? to.name : "");
 		}
-		for (const section of System.Object.values(SceneSection3D)) {
+		for (const section of sectionList) {
 			if (from[section] === to[section]) {
 				continue;
 			}
@@ -1274,13 +1277,14 @@ export class SceneDocument {
 		}
 		const fromTable = new System.Map(readList(from, "cameras").map((camera) => [camera.name, camera]));
 		const toNameSet = new System.Set(readList(to, "cameras").map((camera) => camera.name));
+		const keptNameSet = new System.Set(scene.getCameraNameList()); // 달려 있던 물체를 빼며 엔진이 같이 뺀 것은 통째로 다시 건다.
 		for (const name of fromTable.keys()) {
 			if (!toNameSet.has(name)) {
 				scene.removeCamera(name);
 			}
 		}
 		for (const camera of readList(to, "cameras")) {
-			const difference = readDifference(fromTable.get(camera.name), camera);
+			const difference = readDifference(keptNameSet.has(camera.name) ? fromTable.get(camera.name) : undefined, camera);
 			if (difference !== null) {
 				scene.setCameraSettings(camera.name, difference);
 			}

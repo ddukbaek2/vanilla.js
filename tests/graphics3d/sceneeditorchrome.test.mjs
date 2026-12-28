@@ -155,7 +155,7 @@ try {
 	await page.evaluate(() => Array.from(document.querySelectorAll(".assetPanel .tab")).find((element) => element.textContent === "Primitives & Lights").click());
 	await settle(page);
 	await drag(page, await readCard(page, "Point Light"), [viewportCenter[0] + 40, viewportCenter[1] + 60]);
-	check((await readData(page)).light.pointLights[0].position[1] > 1, "점광은 바닥에서 띄워 놓는다");
+	check((await readObject(page, "Point Light")).position[1] > 1 && (await readObject(page, "Point Light")).light.type === "point", "점광은 빛을 단 물체로 바닥에서 띄워 놓는다");
 	await execute(page, "cameraFromView");
 	checkEqual((await readData(page)).cameras.length, 2, "지금 보는 자리를 카메라로 담는다");
 	await pressKeys(page, "Escape");
