@@ -19,7 +19,7 @@ import { readCubeColorLookup, readStripColorLookup } from "./postprocessstack.js
 import { ProceduralSky } from "./proceduralsky.js";
 import { ReflectionProbeGroup, ReflectionProbeRefresh } from "./reflectionprobe.js";
 import { readBoundsCenter, readBoundsRadius, readFitShadow, readFitTransform, readFitView, readPositionBounds, readSkinnedBounds, transformBounds, uniteBounds } from "./scene3dbounds.js";
-import { checkSceneCamera, checkSceneMaterial, checkSceneObject, checkSceneParents, checkSceneSection, cloneSceneValue, COMMON_DRAW_OPTION_TABLE, isDrawOrderFixed, isSameSceneValue, joinScenePath, mergeSceneRecord, parseSceneText, readMaterialType, readObjectMaterialNames, readSceneDirectory, readSceneFileUrl, SCENE3D_KIND, SCENE3D_VERSION, SceneSection3D, writeSceneText } from "./scene3ddocument.js";
+import { checkSceneCamera, checkSceneMaterial, checkSceneObject, checkSceneParents, checkSceneSection, cloneSceneValue, COMMON_DRAW_OPTION_TABLE, isDrawOrderFixed, isSameSceneValue, joinScenePath, mergeSceneRecord, parseSceneText, readMaterialType, readObjectMaterialNames, readSceneDirectory, readSceneFileUrl, readScenePrefab, SCENE3D_KIND, SCENE3D_VERSION, SceneSection3D, writeSceneText } from "./scene3ddocument.js";
 import { createFbxMaterialJson, readSceneFbx, readSceneModelFormat, writeSceneFbxTexture } from "./scene3dfbx.js";
 import { applyEnvironmentSettings, applyLightSettings, applyPostProcessSettings, applyScreenOutlineSettings, applySkySettings, applyToonSettings, createMaterialOptions, createPostProcess, createSceneGeometry, createScreenOutline, encodeDisplayColor, hasRemovedSetting, isGiven, readDrawOptions, readMaterialTextureEntries } from "./scene3dsettings.js";
 import { SCREEN_OUTLINE_MAXIMUM_LINE_ID } from "./screenoutline.js";
@@ -41,7 +41,7 @@ const DEFAULT_SHADOW_STRENGTH = 0.6; // LightEnvironment.setShadowMap 의 처음
 const DEFAULT_SHADOW_MARGIN = 0.05; // 그림자 판을 저절로 맞출 때 반지름에 더할 여유의 비율.
 const DEFAULT_FIT_MARGIN = 1.1; // 카메라를 저절로 맞출 때 둘레에 둘 여유의 배.
 const DEFAULT_PROBE_EXTENT = 5; // 반사 프로브가 구역을 적지 않았을 때의 반 변.
-const SOURCE_VALUE_NAME_LIST = ["model", "mesh", "material", "drawableMaterials", "drawOptions", "lightmapName"]; // 바뀌면 모형과 그리기 꼴을 다시 짓는 물체의 칸.
+const SOURCE_VALUE_NAME_LIST = ["prefab", "model", "mesh", "material", "drawableMaterials", "drawOptions", "lightmapName"]; // 바뀌면 모형과 그리기 꼴을 다시 짓는 물체의 칸.
 const MOTION_SAMPLE_COUNT = 12; // 클립이 지나는 자리를 재는 자세의 수.
 const BYTE_SCALE = 1 / 255;
 
@@ -224,7 +224,7 @@ export class SceneObject3D extends Object {
 	// - 이름은 바꾸지 못한다. (부모와 카메라가 이름으로 가리킨다, Scene3D.renameObject 로 바꾼다)
 	//==============================================================================
 	/**
-	 * @param { object } values - 고칠 칸. (parent, position, rotation, scale, isVisible, isSlot, tag, userData, model, mesh, fit, material, drawableMaterials, animation, morphWeights, lightmapName, drawOptions)
+	 * @param { object } values - 고칠 칸. (parent, position, rotation, scale, isVisible, isSlot, tag, userData, prefab, model, mesh, fit, material, drawableMaterials, animation, morphWeights, lightmapName, drawOptions)
 	 * @returns { Promise<void> } 다 걸리면 풀린다. (꼴이 틀리면 바로 던지고, 파일을 읽지 못하면 거절된다)
 	 * @example <caption>상자를 돌려 놓고 그림자를 끄기</caption>
 	 * import { Scene3D, Quaternion } from "./vanilla.js";
@@ -251,7 +251,7 @@ export class SceneObject3D extends Object {
 	 * @returns { Promise<void> } 다 읽어 걸리면 풀린다. (읽지 못하면 앞의 모형을 두고 거절된다)
 	 */
 	setModel(file, bytes = null) {
-		const values = { model: file, mesh: null, animation: null, morphWeights: null };
+		const values = { prefab: null, model: file, mesh: null, animation: null, morphWeights: null };
 		if (file === null || bytes === null) {
 			return this.#scene.changeObject(this.#record, values);
 		}
@@ -332,7 +332,39 @@ export class SceneObject3D extends Object {
 	}
 
 	//==============================================================================
-	// 월드의 경계 상자 반환. (기본 자세의 모형이나 도형, 클립으로 움직여도 그대로다)
+	// 이 물체가 놓은 프리팹 안의 물체 반환. (프리팹 안의 프리팹까지 모두)
+	// - 이름은 "놓은 물체/안의 물체" 꼴이라 Scene3D.findObject 로도 찾는다. 읽기만 한다. (고치려면 원본 파일을 고치고 Scene3D.reloadPrefab)
+	//==============================================================================
+	/**
+	 * @returns { Array<SceneObject3D> } 안의 물체. (그리는 차례, 프리팹이 아니거나 아직 읽는 중이면 빈 배열)
+	 * @example <caption>나무 하나를 두 자리에 놓기</caption>
+	 * import { Scene3D } from "./vanilla.js";
+	 * const treeText = JSON.stringify({ kind: "scene3d", version: 1, objects: [{ name: "trunk", mesh: { type: "cylinder" } }, { name: "leaf", parent: "trunk", tag: "leaf", mesh: { type: "sphere" }, position: [0, 1, 0] }] });
+	 * const scene = new Scene3D(document.createElement("canvas").getContext("webgl2"));
+	 * scene.setFileBytes("tree.scene3d.json", new TextEncoder().encode(treeText));
+	 * const [first, second] = await scene.addObjectList([{ name: "tree 1", prefab: "tree.scene3d.json" }, { name: "tree 2", prefab: "tree.scene3d.json", position: [3, 0, 0] }]);
+	 * if (second.getPrefabObjectList()[1].getName() !== "tree 2/leaf" || scene.findObjectsByTag("leaf").length !== 2 || scene.findObject("tree 1/leaf").getPrefabRoot() !== first) {
+	 * 	throw new Error("two trees should stand");
+	 * }
+	 * scene.destroy();
+	 */
+	getPrefabObjectList() {
+		return this.#record.partList.map((part) => part.object);
+	}
+
+	//==============================================================================
+	// 이 물체를 품은 프리팹의 자리 반환. (씬 문서에 적힌 물체, 화면에서 고른 것이 프리팹의 안쪽인지 볼 때)
+	//==============================================================================
+	/**
+	 * @returns { SceneObject3D | null } 프리팹을 놓은 물체. (프리팹 안의 물체가 아니면 null)
+	 */
+	getPrefabRoot() {
+		const root = this.#record.root;
+		return root !== null ? root.object : null;
+	}
+
+	//==============================================================================
+	// 월드의 경계 상자 반환. (기본 자세의 모형이나 도형, 클립으로 움직여도 그대로다, 프리팹을 놓은 물체면 안의 것 모두)
 	//==============================================================================
 	/**
 	 * @returns { { minimum: Array<number>, maximum: Array<number> } | null } 상자. (비었거나 아직 읽는 중이면 null)
@@ -357,6 +389,9 @@ export class SceneObject3D extends Object {
 // - 그리기: 프레임마다 update(흐른 시간) 와 draw(). 캔버스 하나면 draw() 가 캔버스 전체에 그린다. 엔진 씬 안에서는 attachToView(ToonView3D) 로 노드 사각형에 그린다.
 // - 적지 않은 구역은 쓰지 않는다. (postProcess, screenOutline, shadow, fog, 환경의 sky 와 file) 빈 객체를 적으면 엔진의 처음 값으로 켠다.
 // - 빈 자리(isSlot): 모형을 갈아 끼우라고 비워 둔 물체다. fit 을 적으면 모형의 기본 자세를 그 크기로 맞춰 바닥 가운데를 물체의 자리에 놓으므로, 센티미터로 만든 모형도 미터로 만든 모형도 같은 크기로 선다.
+// - 프리팹(prefab): 다른 씬 파일의 물체들을 통째로 놓은 물체다. 같은 파일을 몇 번이든 놓고, 저장에는 그 경로만 남아 원본 파일이 바뀌면 모두 따라 바뀐다. (유니티의 프리팹)
+//   놓은 자리마다 고치는 것은 그 물체의 자리와 보임, tag, userData 다. 안의 물체는 "놓은 물체/안의 물체" 이름으로 찾아 읽기만 한다. 파일 안의 프리팹도 읽고, 자신을 가리키는 고리는 알리고 막는다.
+//   그 파일의 카메라와 빛과 환경 같은 구역은 읽지 않는다. 모형과 텍스처의 경로는 프리팹 파일의 폴더에서 푼다.
 // - 저절로 맞추기: 카메라의 fit 은 물체가 화면에 들도록 거리와 보는 곳을 정하고, 그림자는 extent 를 적지 않으면 드리우는 물체를 모두 덮게 맞춘다. 둘 다 클립의 시각에 흔들리지 않는다.
 // - 모형 파일: GLB(.glb, .vrm)와 이진 FBX(.fbx). FBX 는 파일의 단위와 축을 풀어 미터와 +Y 위로 놓고, 스킨이 없는 메시도 그린다. 바깥 텍스처는 모형 파일에서 본 상대 경로와 모형 옆에서 찾고, 없으면 그것 없이 그리고 getModelWarningList 로 알린다.
 // - 애니메이션: animation 을 적지 않은 모형은 모형 파일의 기본 자세다. 적으면 그 클립이 update 의 시간만큼 나아간다.
@@ -449,6 +484,9 @@ export class Scene3D extends Object {
 	/** @private @type { number } */ #recordSerial; // 물체의 상태를 지을 때마다 오르는 번호.
 	/** @private @type { Set<object> } */ #heldObjectSet; // 파일을 읽지 못하면 되돌릴 물체의 앞 값. (그 사이 바꾼 이름이 따라 바뀐다)
 	/** @private @type { Set<object> } */ #heldMaterialSet; // 파일을 읽지 못하면 되돌릴 재질의 값.
+	/** @private @type { Map<string, object> } */ #prefabTable; // 프리팹 파일의 경로 → { file, materials, objects }. (GPU 자원이 없어 컨텍스트를 잃어도 남는다)
+	/** @private @type { Map<string, object> } */ #prefabMaterialTable; // "파일#이름" → 프리팹 재질의 값.
+	/** @private @type { Set<string> } */ #stalePrefabFileSet; // 다시 읽으라고 한 프리팹 파일. (컨텍스트를 잃어 못 읽었으면 다시 지을 때 읽는다)
 	/** @private @type { boolean } */ #isObjectListDirty; // 물체의 값을 문서의 objects 로 옮길지. (저장할 때 한 번에 옮긴다)
 	/** @private @type { boolean } */ #isLayoutDirty; // 월드 행렬과 경계를 다시 셈할지. (바뀐 물체는 상태의 isLayoutDirty 가 켜진다)
 	/** @private @type { number } */ #layoutSerial; // 월드 행렬을 다시 셈할 때마다 오르는 번호.
@@ -489,6 +527,9 @@ export class Scene3D extends Object {
 		this.#recordSerial = 0;
 		this.#heldObjectSet = new System.Set();
 		this.#heldMaterialSet = new System.Set();
+		this.#prefabTable = new System.Map();
+		this.#prefabMaterialTable = new System.Map();
+		this.#stalePrefabFileSet = new System.Set();
 		this.#isObjectListDirty = false;
 		this.#layoutSerial = 0;
 		this.#elapsedTime = 0;
@@ -620,7 +661,7 @@ export class Scene3D extends Object {
 			this.#writeAnimationTime(record);
 		}
 		if (this.#isObjectListDirty) {
-			this.#data.objects = this.#recordList.map((record) => record.data);
+			this.#data.objects = this.#recordList.filter((record) => record.root === null).map((record) => record.data);
 			this.#isObjectListDirty = false;
 		}
 		return writeSceneText(this.#data);
@@ -896,11 +937,11 @@ export class Scene3D extends Object {
 	//==============================================================================
 	/**
 	 * @param { string } name - 재질의 이름.
-	 * @returns { object | null } 적은 칸. (없는 이름이면 null)
+	 * @returns { object | null } 적은 칸. (없는 이름이면 null, 프리팹 안의 물체가 쓰는 "파일#이름" 도 읽는다)
 	 */
 	getMaterialSettings(name) {
-		const material = this.#readList("materials").find((entry) => entry.name === name);
-		return material !== undefined ? cloneSceneValue(material) : null;
+		const material = this.#findMaterial(name);
+		return material !== null ? cloneSceneValue(material) : null;
 	}
 
 	//==============================================================================
@@ -912,6 +953,9 @@ export class Scene3D extends Object {
 	 * @returns { Promise<void> } 다 걸리면 풀린다. (꼴이 틀리면 바로 던지고, 텍스처를 읽지 못하면 앞의 값으로 돌리고 거절된다)
 	 */
 	setMaterialSettings(name, values) {
+		if (this.#prefabMaterialTable.has(name)) {
+			throw new System.Error(`Scene3D: 프리팹 안의 재질은 고치지 못한다. ("${name}", 원본 파일을 고친다)`);
+		}
 		const materials = this.#readList("materials");
 		const index = materials.findIndex((material) => material.name === name);
 		const previousMaterial = index >= 0 ? materials[index] : undefined;
@@ -954,7 +998,7 @@ export class Scene3D extends Object {
 		if (newName === name) {
 			return;
 		}
-		if (this.getMaterialNameList().includes(newName)) {
+		if (this.getMaterialNameList().includes(newName) || this.#prefabMaterialTable.has(newName)) {
 			throw new System.Error(`Scene3D: 재질의 이름 "${newName}" 이(가) 겹친다.`);
 		}
 		for (const entry of new System.Set([material, ...this.#heldMaterialSet])) {
@@ -999,17 +1043,17 @@ export class Scene3D extends Object {
 	// 물체 이름 목록 반환.
 	//==============================================================================
 	/**
-	 * @returns { Array<string> } 이름. (그리는 차례)
+	 * @returns { Array<string> } 이름. (그리는 차례, 씬 문서에 적힌 물체만, 프리팹 안의 물체는 SceneObject3D.getPrefabObjectList)
 	 */
 	getObjectNameList() {
-		return this.#recordList.map((record) => record.data.name);
+		return this.#recordList.filter((record) => record.root === null).map((record) => record.data.name);
 	}
 
 	//==============================================================================
 	// 이름으로 물체 찾기.
 	//==============================================================================
 	/**
-	 * @param { string } name - 물체의 이름.
+	 * @param { string } name - 물체의 이름. (프리팹 안의 물체는 "놓은 물체/안의 물체")
 	 * @returns { SceneObject3D | null } 물체. (없으면 null, 같은 물체는 늘 같은 객체)
 	 */
 	findObject(name) {
@@ -1181,16 +1225,19 @@ export class Scene3D extends Object {
 		if (typeof newName !== "string" || newName === "") {
 			throw new System.Error("Scene3D: 물체의 name 이(가) 없다.");
 		}
+		this.#checkDocumentRecord(record);
 		if (newName === name) {
 			return;
 		}
-		if (this.#recordTable.has(newName)) {
-			throw new System.Error(`Scene3D: 물체의 이름 "${newName}" 이(가) 겹친다.`);
+		for (const nextName of [newName, ...record.partList.map((part) => `${newName}/${part.partName}`)]) {
+			if (this.#recordTable.has(nextName)) {
+				throw new System.Error(`Scene3D: 물체의 이름 "${nextName}" 이(가) 겹친다.`);
+			}
 		}
 		for (const data of [...this.#recordList.map((entry) => entry.data), ...this.#heldObjectSet]) {
 			if (data.name === name) {
 				data.name = newName;
-				if (isGiven(this.#data.lightmap) && !isGiven(data.lightmapName) && (isGiven(data.mesh) || isGiven(data.model))) {
+				if (isGiven(this.#data.lightmap) && !isGiven(data.lightmapName) && (isGiven(data.mesh) || isGiven(data.model) || isGiven(data.prefab))) {
 					data.lightmapName = name;
 				}
 			}
@@ -1205,6 +1252,11 @@ export class Scene3D extends Object {
 		}
 		this.#recordTable.delete(name);
 		this.#recordTable.set(newName, record);
+		for (const part of record.partList) {
+			this.#recordTable.delete(part.data.name);
+			this.#namePart(record, part);
+			this.#recordTable.set(part.data.name, part);
+		}
 		this.#isObjectListDirty = true;
 	}
 
@@ -1231,15 +1283,20 @@ export class Scene3D extends Object {
 			if (record === null) {
 				throw new System.Error(`Scene3D: 물체 "${name}" 이(가) 없다.`);
 			}
+			this.#checkDocumentRecord(record);
 			movedSet.add(record);
 		}
 		const nextRecord = nextName !== null ? this.#findRecord(nextName) : null;
 		if (nextName !== null && (nextRecord === null || movedSet.has(nextRecord))) {
 			throw new System.Error(`Scene3D: 물체 "${nextName}" 앞에 놓지 못한다. (없거나 옮기는 물체다)`);
 		}
-		const recordList = this.#recordList.filter((record) => !movedSet.has(record));
+		if (nextRecord !== null) {
+			this.#checkDocumentRecord(nextRecord);
+		}
+		const recordList = this.#recordList.filter((record) => record.root === null && !movedSet.has(record));
 		recordList.splice(nextRecord !== null ? recordList.indexOf(nextRecord) : recordList.length, 0, ...movedSet);
 		this.#recordList = recordList;
+		this.#placeParts();
 		this.#isObjectListDirty = true;
 		this.#isProbeDirty = true;
 	}
@@ -1248,7 +1305,7 @@ export class Scene3D extends Object {
 	// 물체 빼기. (딸린 물체도 같이 뺀다)
 	//==============================================================================
 	/**
-	 * @param { string } name - 물체의 이름. (없으면 아무것도 하지 않는다)
+	 * @param { string } name - 물체의 이름. (없거나 프리팹 안의 물체면 아무것도 하지 않는다)
 	 */
 	removeObject(name) {
 		this.removeObjectList([name]);
@@ -1258,10 +1315,10 @@ export class Scene3D extends Object {
 	// 물체 여럿 빼기. (딸린 물체도 같이 뺀다)
 	//==============================================================================
 	/**
-	 * @param { Array<string> } nameList - 물체의 이름. (없는 이름은 건너뛴다)
+	 * @param { Array<string> } nameList - 물체의 이름. (없는 이름과 프리팹 안의 물체는 건너뛴다)
 	 */
 	removeObjectList(nameList) {
-		const removedList = nameList.map((name) => this.#findRecord(name)).filter((record) => record !== null);
+		const removedList = nameList.map((name) => this.#findRecord(name)).filter((record) => record !== null && record.root === null);
 		if (removedList.length === 0) {
 			return;
 		}
@@ -1295,6 +1352,66 @@ export class Scene3D extends Object {
 		this.#isObjectListDirty = true;
 		this.#isLayoutDirty = true;
 		this.#isProbeDirty = true;
+	}
+
+	//==============================================================================
+	// 프리팹 파일을 다시 읽어 놓은 자리마다 갈아 끼우기. (편집기가 원본을 고쳐 저장했을 때, 놓은 물체의 값은 그대로)
+	// - 안의 물체는 새로 짓는다. 앞서 받은 안쪽 물체의 객체는 뺀 물체가 되니 다시 찾는다.
+	//==============================================================================
+	/**
+	 * @param { string } file - 프리팹 파일의 경로. (씬 파일의 폴더에서 본 자리, 다른 프리팹이 품은 것이어도 된다)
+	 * @param { Uint8Array | ArrayBuffer | null } [bytes] - 새 파일. (기본 null 이면 앞에 받은 것이나 읽는 함수로 읽는다)
+	 * @returns { Promise<void> } 다 걸리면 풀린다. (읽지 못하면 모두 앞의 모습 그대로 두고 거절된다)
+	 * @example <caption>놓인 나무를 모두 키 큰 나무로 바꾸기</caption>
+	 * import { Scene3D } from "./vanilla.js";
+	 * const writeTree = (height) => new TextEncoder().encode(JSON.stringify({ kind: "scene3d", version: 1, objects: [{ name: "trunk", mesh: { type: "box", height: height } }] }));
+	 * const scene = new Scene3D(document.createElement("canvas").getContext("webgl2"));
+	 * scene.setFileBytes("tree.scene3d.json", writeTree(1));
+	 * const tree = await scene.addObject({ name: "tree", prefab: "tree.scene3d.json" });
+	 * await scene.reloadPrefab("tree.scene3d.json", writeTree(4));
+	 * if (tree.getBounds().maximum[1] !== 2) {
+	 * 	throw new Error("the tree should be taller");
+	 * }
+	 * scene.destroy();
+	 */
+	reloadPrefab(file, bytes = null) {
+		const key = joinScenePath("", file);
+		const previousBytes = this.#givenFileTable.get(key);
+		if (bytes !== null) {
+			this.setFileBytes(key, bytes);
+		}
+		const givenBytes = this.#givenFileTable.get(key);
+		this.#stalePrefabFileSet.add(key);
+		return this.#enqueue(async (serial) => {
+			const prefab = this.#prefabTable.get(key);
+			const userList = this.#recordList.filter((record) => record.prefabFileList.includes(key));
+			const prefabKeyList = userList.map((record) => record.prefabKey);
+			this.#forgetPrefab(key);
+			try {
+				await this.#syncObjects(userList, serial);
+			}
+			catch (error) {
+				if (error !== STALE_TASK) {
+					this.#stalePrefabFileSet.delete(key);
+					this.#forgetPrefab(key);
+					if (prefab !== undefined) {
+						this.#addPrefab(prefab);
+					}
+					userList.forEach((record, index) => {
+						record.prefabKey = prefabKeyList[index];
+					});
+					if (bytes !== null && this.#givenFileTable.get(key) === givenBytes) {
+						this.setFileBytes(key, previousBytes !== undefined ? previousBytes : null);
+					}
+					await this.#syncObjects(userList.flatMap((record) => record.partList), serial); // 새 재질을 지으며 놓은 앞의 재질을 되돌린다.
+				}
+				throw error;
+			}
+			this.#stalePrefabFileSet.delete(key);
+			if (prefab !== undefined) {
+				prefab.materials.filter((material) => !this.#prefabMaterialTable.has(material.name)).forEach((material) => this.#deleteMaterialEntry(material.name));
+			}
+		});
 	}
 
 	//==============================================================================
@@ -1478,6 +1595,7 @@ export class Scene3D extends Object {
 			if (record.isRemoved) {
 				throw new System.Error(`Scene3D: 뺀 물체는 고치지 못한다. ("${record.data.name}")`);
 			}
+			this.#checkDocumentRecord(record);
 			if (values.name !== undefined && values.name !== record.data.name) {
 				throw new System.Error("Scene3D: 물체의 이름은 바꾸지 못한다. (renameObject 로 바꾼다)");
 			}
@@ -1558,12 +1676,20 @@ export class Scene3D extends Object {
 		let sceneBounds = null;
 		for (const record of this.#recordList) {
 			this.#refreshRecordLayout(record);
-			if (!record.isShown) {
-				continue;
+			if (!record.isShown || record.partList.length > 0) {
+				continue; // 프리팹을 놓은 물체의 상자는 안의 물체가 이미 든다.
 			}
 			sceneBounds = uniteBounds(sceneBounds, record.worldMotionBounds);
 			if (record.isShadowCaster) {
 				casterBounds = uniteBounds(casterBounds, record.worldMotionBounds);
+			}
+		}
+		for (const record of this.#recordList) {
+			if (record.partList.length > 0) {
+				// 프리팹을 놓은 물체의 상자. (안의 보이는 것 모두, 통째로 숨겼으면 안의 것 모두)
+				const boundsPartList = record.isShown ? record.partList.filter((part) => part.isShown) : record.partList;
+				record.worldBounds = boundsPartList.reduce((bounds, part) => uniteBounds(bounds, part.sourceKey !== "" ? part.worldBounds : null), null);
+				record.worldMotionBounds = boundsPartList.reduce((bounds, part) => uniteBounds(bounds, part.sourceKey !== "" ? part.worldMotionBounds : null), null);
 			}
 		}
 		this.#casterBounds = casterBounds;
@@ -1685,6 +1811,27 @@ export class Scene3D extends Object {
 	}
 
 	//==============================================================================
+	// 재질의 값 찾기. (씬의 재질, 없으면 프리팹의 재질, 그것도 없으면 null)
+	//==============================================================================
+	#findMaterial(name) {
+		const material = this.#readList("materials").find((entry) => entry.name === name);
+		if (material !== undefined) {
+			return material;
+		}
+		const prefabMaterial = this.#prefabMaterialTable.get(name);
+		return prefabMaterial !== undefined ? prefabMaterial : null;
+	}
+
+	//==============================================================================
+	// 씬 문서에 적힌 물체인지 살피기. (프리팹 안의 물체는 읽기만 한다)
+	//==============================================================================
+	#checkDocumentRecord(record) {
+		if (record.root !== null) {
+			throw new System.Error(`Scene3D: 프리팹 안의 물체 "${record.data.name}" 은(는) 고치지 못한다. (원본 파일 ${record.root.data.prefab} 을(를) 고친다)`);
+		}
+	}
+
+	//==============================================================================
 	// 물체의 상태 짓기.
 	//==============================================================================
 	#createRecord(data) {
@@ -1718,6 +1865,12 @@ export class Scene3D extends Object {
 			isLayoutChanged: false, // 마지막 셈에서 바뀌었는지. (딸린 물체도 다시 셈한다)
 			layoutSerial: 0,
 			isRemoved: false,
+			root: null, // 이 물체를 품은 프리팹을 놓은 문서의 물체. (문서의 물체면 null)
+			partName: "", // 놓은 물체에서 본 이름. ("가지/잎", 문서의 물체면 빈 글)
+			partParentName: "", // 놓은 물체에서 본 부모의 이름. (놓은 물체에 바로 달렸으면 빈 글)
+			partList: [], // 프리팹 안의 물체. (안의 프리팹까지 그리는 차례로, #recordList 에서 이 물체 바로 뒤에 있다)
+			prefabKey: "", // 지금 펼친 프리팹. (문서와 다르면 다시 펼친다)
+			prefabFileList: [], // 펼치며 읽은 프리팹 파일. (안의 프리팹까지)
 		};
 		record.object = new SceneObject3D(this, record);
 		record.time = isGiven(data.animation) && isGiven(data.animation.time) ? data.animation.time : 0;
@@ -1755,7 +1908,7 @@ export class Scene3D extends Object {
 				return data;
 			}
 			const record = this.#recordTable.get(name);
-			return record !== undefined ? record.data : undefined;
+			return record !== undefined && record.root === null ? record.data : undefined; // 프리팹 안의 물체는 파일이 바뀌면 사라질 수 있어 부모가 되지 못한다.
 		});
 	}
 
@@ -1900,9 +2053,12 @@ export class Scene3D extends Object {
 			if (isGiven(record.data.model) && !this.#modelTable.has(this.#readSourceKey(record))) {
 				pathSet.add(record.data.model);
 			}
+			if (isGiven(record.data.prefab) && !this.#prefabTable.has(joinScenePath("", record.data.prefab))) {
+				pathSet.add(record.data.prefab);
+			}
 		}
 		const usedMaterialNameSet = new System.Set(recordList.flatMap((record) => readObjectMaterialNames(record.data)));
-		for (const material of this.#readList("materials")) {
+		for (const material of [...this.#readList("materials"), ...this.#prefabMaterialTable.values()]) {
 			if (usedMaterialNameSet.has(material.name) && !this.#materialTable.has(material.name)) {
 				readMaterialTextureEntries(material).forEach((entry) => pathSet.add(entry.file));
 			}
@@ -1967,6 +2123,8 @@ export class Scene3D extends Object {
 	//==============================================================================
 	async #buildResources(serial) {
 		const environment = this.#readSection(SceneSection3D.environment);
+		this.#stalePrefabFileSet.forEach((file) => this.#forgetPrefab(file));
+		this.#stalePrefabFileSet.clear();
 		this.#startFetching(this.#recordList, isGiven(environment.file) ? [environment.file] : []);
 		try {
 			for (const section of System.Object.values(SceneSection3D)) {
@@ -2447,7 +2605,7 @@ export class Scene3D extends Object {
 	// 재질의 칸 꺼내기. (문서의 값이 바뀌었으면 텍스처를 읽어 새로 짓는다)
 	//==============================================================================
 	async #readMaterialEntry(name, serial) {
-		const settings = this.#readList("materials").find((material) => material.name === name);
+		const settings = this.#findMaterial(name);
 		const previousEntry = this.#materialTable.get(name);
 		if (previousEntry !== undefined && previousEntry.settings === settings) {
 			return previousEntry;
@@ -2711,6 +2869,7 @@ export class Scene3D extends Object {
 	//==============================================================================
 	async #syncObjects(recordList, serial) {
 		const loadedList = [];
+		const isFetchStarted = this.#fetchedFileTable.size === 0; // 씬을 지을 때는 이미 읽기 시작한 것이 있다.
 		if (recordList.length > 1) {
 			this.#startFetching(recordList, []);
 		}
@@ -2720,23 +2879,45 @@ export class Scene3D extends Object {
 					loadedList.push(await this.#loadObject(record, serial));
 				}
 			}
+			this.#checkPartNames(loadedList);
 		}
 		catch (error) {
 			if (error !== STALE_TASK) {
-				loadedList.filter((loaded) => loaded.source !== null).forEach((loaded) => this.#releaseSource(loaded.source));
+				loadedList.forEach((loaded) => this.#releaseLoaded(loaded));
 			}
 			throw error;
 		}
 		finally {
-			if (recordList.length > 1) {
+			if (isFetchStarted) {
 				this.#fetchedFileTable.clear();
 			}
 		}
-		for (const { record, source, drawing } of loadedList) {
+		this.#applyLoadedObjects(loadedList);
+		const expandedList = loadedList.filter(({ record, expansion }) => expansion !== null && !record.isRemoved);
+		for (const { record, expansion } of expandedList) {
+			const previousCount = record.partList.length;
+			this.#replaceParts(record, expansion);
+			if (expandedList.length === 1) {
+				// 하나면 그 자리만 간다. (씬을 지을 때는 물체마다 온다)
+				const partIndex = this.#recordList.indexOf(record) + 1;
+				this.#recordList = [...this.#recordList.slice(0, partIndex), ...record.partList, ...this.#recordList.slice(partIndex + previousCount)];
+			}
+		}
+		if (expandedList.length > 1) {
+			this.#placeParts();
+		}
+		this.#isLayoutDirty = true;
+		this.#isProbeDirty = true;
+	}
+
+	//==============================================================================
+	// 지은 것을 물체에 걸기. (그 사이 뺀 물체의 것은 놓는다)
+	//==============================================================================
+	#applyLoadedObjects(loadedList) {
+		for (const loaded of loadedList) {
+			const { record, source, drawing } = loaded;
 			if (record.isRemoved) {
-				if (source !== null) {
-					this.#releaseSource(source);
-				}
+				this.#releaseLoaded(loaded);
 				continue;
 			}
 			if (source !== null) {
@@ -2749,12 +2930,187 @@ export class Scene3D extends Object {
 			record.isPoseDirty = true;
 			record.isLayoutDirty = true;
 		}
-		this.#isLayoutDirty = true;
-		this.#isProbeDirty = true;
 	}
 
 	//==============================================================================
-	// 물체 하나의 모형이나 도형과 그리기 꼴 짓기. (아직 걸지 않는다, 원본이 그대로면 source 는 null)
+	// 걸지 않은 것 놓기. (프리팹 안의 것까지)
+	//==============================================================================
+	#releaseLoaded(loaded) {
+		if (loaded.source !== null) {
+			this.#releaseSource(loaded.source);
+		}
+		if (loaded.expansion !== null) {
+			loaded.expansion.loadedList.forEach((loadedPart) => this.#releaseLoaded(loadedPart));
+		}
+	}
+
+	//==============================================================================
+	// 새로 펼친 프리팹의 안쪽 이름이 겹치는지 살피기. (걸기 바로 앞에, 읽는 사이 더한 물체까지)
+	//==============================================================================
+	#checkPartNames(loadedList) {
+		const nameSet = new System.Set();
+		for (const { record, expansion } of loadedList) {
+			if (expansion === null || record.isRemoved) {
+				continue;
+			}
+			for (const { record: part } of expansion.loadedList) {
+				this.#namePart(record, part); // 읽는 사이 놓은 물체의 이름을 바꿨으면 새 이름이다.
+				const name = part.data.name;
+				const otherRecord = this.#findRecord(name);
+				if (nameSet.has(name) || (otherRecord !== null && otherRecord.root !== record)) {
+					throw new System.Error(`Scene3D: 프리팹 ${record.data.prefab} 안의 물체의 이름 "${name}" 이(가) 겹친다.`);
+				}
+				nameSet.add(name);
+			}
+		}
+	}
+
+	//==============================================================================
+	// 놓은 물체의 안쪽 물체 갈아 끼우기.
+	//==============================================================================
+	#replaceParts(record, expansion) {
+		for (const part of record.partList) {
+			part.isRemoved = true;
+			this.#recordTable.delete(part.data.name);
+			this.#releaseRecordSource(part);
+		}
+		record.partList = expansion.loadedList.map((loadedPart) => loadedPart.record);
+		record.prefabKey = expansion.key;
+		record.prefabFileList = expansion.fileList;
+		record.partList.forEach((part) => this.#recordTable.set(part.data.name, part));
+		this.#applyLoadedObjects(expansion.loadedList);
+	}
+
+	//==============================================================================
+	// 안쪽 물체를 놓은 물체 바로 뒤에 두기. (문서의 차례가 바뀌었거나 새로 펼친 뒤에)
+	//==============================================================================
+	#placeParts() {
+		this.#recordList = this.#recordList.filter((record) => record.root === null).flatMap((record) => [record, ...record.partList]);
+	}
+
+	//==============================================================================
+	// 안쪽 물체의 이름과 부모, 구울 때의 이름 쓰기. (놓은 물체의 이름에서)
+	//==============================================================================
+	#namePart(root, part) {
+		const data = part.data;
+		data.name = `${root.data.name}/${part.partName}`;
+		data.parent = part.partParentName !== "" ? `${root.data.name}/${part.partParentName}` : root.data.name;
+		data.lightmapName = `${readLightmapName(root.data)}/${part.partName}`;
+	}
+
+	//==============================================================================
+	// 프리팹 펼치기. (안의 물체를 짓고 모형과 재질까지 읽는다, 아직 걸지 않는다)
+	//==============================================================================
+	async #expandPrefab(record, prefabKey, serial) {
+		const loadedList = [];
+		const fileList = [];
+		if (prefabKey !== "") {
+			const partList = await this.#createParts(record, record, "", [], fileList, serial);
+			this.#startFetching(partList, []);
+			try {
+				for (const part of partList) {
+					loadedList.push(await this.#loadObject(part, serial));
+				}
+			}
+			catch (error) {
+				if (error !== STALE_TASK) {
+					loadedList.forEach((loaded) => this.#releaseLoaded(loaded));
+				}
+				throw error;
+			}
+		}
+		return { key: prefabKey, fileList: fileList, loadedList: loadedList };
+	}
+
+	//==============================================================================
+	// 프리팹 파일 하나의 물체들 짓기. (안의 프리팹까지 그리는 차례로)
+	//==============================================================================
+	/**
+	 * @param { object } root - 문서에 적힌 놓은 물체의 상태.
+	 * @param { object } owner - 이 파일을 가리키는 물체의 상태. (root 이거나 그 안쪽 물체)
+	 * @param { string } ownerName - owner 의 놓은 물체에서 본 이름. (root 면 빈 글)
+	 * @param { Array<string> } chainList - 여기까지 거친 프리팹 파일. (고리를 막는다)
+	 * @param { Array<string> } fileList - 읽은 프리팹 파일을 모을 목록.
+	 * @param { number } serial - 자원의 번호.
+	 * @returns { Promise<Array<object>> } 물체의 상태.
+	 * @private
+	 */
+	async #createParts(root, owner, ownerName, chainList, fileList, serial) {
+		const file = joinScenePath("", owner.data.prefab);
+		const nextChainList = [...chainList, file];
+		if (chainList.includes(file)) {
+			throw new System.Error(`Scene3D: 프리팹이 자신을 품고 있다. (${nextChainList.join(" → ")})`);
+		}
+		const prefab = await this.#acquirePrefab(file, serial);
+		if (!fileList.includes(file)) {
+			fileList.push(file);
+		}
+		const readPartName = (name) => ownerName !== "" ? `${ownerName}/${name}` : name;
+		const partList = [];
+		for (const object of prefab.objects) {
+			const part = this.#createRecord(cloneSceneValue(object));
+			part.root = root;
+			part.partName = readPartName(object.name);
+			part.partParentName = isGiven(object.parent) ? readPartName(object.parent) : ownerName;
+			this.#namePart(root, part);
+			if (isGiven(object.prefab)) {
+				part.partList = await this.#createParts(root, part, part.partName, nextChainList, fileList, serial);
+			}
+			partList.push(part, ...part.partList);
+		}
+		return partList;
+	}
+
+	//==============================================================================
+	// 프리팹 파일 얻기. (파일마다 한 번만 읽는다)
+	//==============================================================================
+	async #acquirePrefab(file, serial) {
+		const readyPrefab = this.#prefabTable.get(file);
+		if (readyPrefab !== undefined) {
+			return readyPrefab;
+		}
+		const bytes = await this.#readBytes(file);
+		this.#checkSerial(serial);
+		let data = null;
+		try {
+			data = parseSceneText(new System.TextDecoder().decode(bytes));
+		}
+		catch (error) {
+			throw new System.Error(`Scene3D: 프리팹 ${file} 을(를) 읽지 못했다. (${error.message})`);
+		}
+		const colorSpace = isGiven(data.colorSpace) ? data.colorSpace : ColorSpace.gamma;
+		if (colorSpace !== this.#colorSpace) {
+			System.console.warn(`Scene3D: 프리팹 ${file} 의 색 공간(${colorSpace})이 씬의 색 공간(${this.#colorSpace})과 다릅니다. 씬의 색 공간으로 그립니다.`);
+		}
+		const prefab = readScenePrefab(data, file);
+		this.#addPrefab(prefab);
+		return prefab;
+	}
+
+	//==============================================================================
+	// 프리팹을 표에 넣기.
+	//==============================================================================
+	#addPrefab(prefab) {
+		this.#prefabTable.set(prefab.file, prefab);
+		prefab.materials.forEach((material) => this.#prefabMaterialTable.set(material.name, material));
+	}
+
+	//==============================================================================
+	// 읽은 프리팹 잊기. (쓰는 물체는 다음에 맞출 때 파일을 다시 읽어 펼친다)
+	//==============================================================================
+	#forgetPrefab(file) {
+		const prefab = this.#prefabTable.get(file);
+		if (prefab !== undefined) {
+			this.#prefabTable.delete(file);
+			prefab.materials.forEach((material) => this.#prefabMaterialTable.delete(material.name));
+		}
+		this.#recordList.filter((record) => record.prefabFileList.includes(file)).forEach((record) => {
+			record.prefabKey = "";
+		});
+	}
+
+	//==============================================================================
+	// 물체 하나의 모형이나 도형과 그리기 꼴 짓기. (아직 걸지 않는다, 원본이 그대로면 source 는 null, 펼친 프리팹이 그대로면 expansion 은 null)
 	//==============================================================================
 	async #loadObject(record, serial) {
 		const data = record.data;
@@ -2774,7 +3130,10 @@ export class Scene3D extends Object {
 			}
 		}
 		try {
-			return { record: record, source: nextSource, drawing: await this.#createDrawing(data, nextSource !== null ? nextSource : record, serial) };
+			// 안쪽의 프리팹은 놓은 물체가 한꺼번에 펼친다.
+			const prefabKey = record.root === null && isGiven(data.prefab) ? `${joinScenePath("", data.prefab)}|${isGiven(data.lightmapName) ? data.lightmapName : ""}` : "";
+			const expansion = prefabKey !== record.prefabKey ? await this.#expandPrefab(record, prefabKey, serial) : null;
+			return { record: record, source: nextSource, drawing: await this.#createDrawing(data, nextSource !== null ? nextSource : record, serial), expansion: expansion };
 		}
 		catch (error) {
 			if (nextSource !== null && error !== STALE_TASK) {
@@ -2811,7 +3170,10 @@ export class Scene3D extends Object {
 			return true;
 		}
 		const materialNameList = readObjectMaterialNames(data);
-		return materialNameList.length > 0 && this.#readList("materials").some((material) => isDrawOrderFixed(material) && materialNameList.includes(material.name));
+		return materialNameList.some((name) => {
+			const material = this.#findMaterial(name);
+			return material !== null && isDrawOrderFixed(material);
+		});
 	}
 
 	//==============================================================================

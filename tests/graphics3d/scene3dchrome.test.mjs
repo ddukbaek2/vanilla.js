@@ -15,6 +15,7 @@
 // - 12. 묶어 그리기: 같은 도형과 같은 모형이 하나씩 그린 것과 바이트까지 같은 화면을 몇 번 안 되는 그리기로 낸다. 클립을 돌리거나 모형을 꺼내 간 물체는 따로 그린다.
 // - 13. 이름과 차례: 이름을 바꾸면 부모와 카메라와 재질이 따라 바뀌고 화면은 그대로다. 읽지 못해 되돌린 값도 새 이름이다. 차례를 바꾸면 문서의 차례가 바뀐다.
 // - 14. 표시: 태그와 사용자 데이터를 적고 고치고 찾고 저장한다.
+// - 15. 프리팹: 놓은 화면이 손으로 적은 것과 바이트까지 같다. 경로와 재질과 이름과 상자, 저장, 이름과 차례 바꾸기, 원본 다시 읽기, 고리와 틀린 파일.
 // - 러스트 판(vanilla-engine) tests/scene3d.rs 가 같은 장면과 같은 기준이다.
 //   puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
 //==============================================================================
@@ -133,8 +134,8 @@ async function installHelpers() {
 		}
 		return count;
 	};
-	helpers.createScene = async (data) => {
-		const scene = await vanilla.Scene3D.createFromFiles(gl, typeof data === "string" ? data : JSON.stringify(data), helpers.readFile);
+	helpers.createScene = async (data, readFile = helpers.readFile) => {
+		const scene = await vanilla.Scene3D.createFromFiles(gl, typeof data === "string" ? data : JSON.stringify(data), readFile);
 		scene.getRenderer().setAsyncProgramBuild(false);
 		return scene;
 	};
@@ -734,9 +735,27 @@ try {
 		const failedText = await Scene3D.createFromFiles(gl, JSON.stringify({ kind: "scene3d", version: 1, objects: [{ name: "fox", model: "missing.glb" }] }), readFile).then(() => "no error", (error) => error.message);
 		await waitFrames();
 		const failedCounts = readCounts();
+		// 프리팹을 놓고, 원본을 갈고, 틀린 원본으로 되돌아온 씬.
+		const writePrefab = (objects, picture) => new TextEncoder().encode(JSON.stringify({ kind: "scene3d", version: 1, materials: [{ name: "skin", baseColorTexture: picture }], objects: objects }));
+		const prefabObjectList = [{ name: "box", mesh: { type: "box" }, material: "skin" }, { name: "fox", parent: "box", model: "../examples/ancientmountain/assets/fox.glb", scale: [0.01, 0.01, 0.01] }];
+		const addPrefabs = async (prefabScene) => {
+			prefabScene.setFileBytes("parts/pair.scene3d.json", writePrefab(prefabObjectList, "../examples/assets/spritesheet.png"));
+			await prefabScene.addObjectList([{ name: "pair 1", prefab: "parts/pair.scene3d.json" }, { name: "pair 2", prefab: "parts/pair.scene3d.json", position: [1, 0, 0] }]);
+			await prefabScene.reloadPrefab("parts/pair.scene3d.json", writePrefab(prefabObjectList.slice().reverse(), "../examples/assets/spritesheet.png"));
+			await prefabScene.reloadPrefab("parts/pair.scene3d.json", writePrefab([...prefabObjectList, { name: "last", model: "missing.glb" }], "missing.png")).then(() => {
+				throw new Error("the wrong prefab should be rejected");
+			}, () => {});
+		};
+		const prefabScene = await createScene({ kind: "scene3d", version: 1, cameras: [{ name: "main", eyePosition: [0, 2, 6], targetPosition: [0, 0, 0] }] });
+		await addPrefabs(prefabScene);
+		drawScene(prefabScene);
+		prefabScene.destroy();
+		await waitFrames();
+		const prefabCounts = readCounts();
 
 		// 컨텍스트 잃음.
 		const scene = await createFullScene("toon");
+		await addPrefabs(scene);
 		drawScene(scene);
 		const pixels = drawScene(scene);
 		const text = scene.toJsonText();
@@ -745,6 +764,7 @@ try {
 		extension.loseContext();
 		await lostPromise;
 		const isReadyWhileLost = scene.isReady();
+		const lostReloadPromise = scene.reloadPrefab("parts/pair.scene3d.json", writePrefab([...prefabObjectList.slice().reverse(), { name: "fresh" }], "../examples/assets/spritesheet.png")); // 되살아난 뒤에 걸린다.
 		scene.update(0);
 		scene.draw();
 		const restoredPromise = new Promise((resolve) => canvas.addEventListener("webglcontextrestored", resolve, { once: true }));
@@ -752,14 +772,16 @@ try {
 		extension.restoreContext();
 		await restoredPromise;
 		await scene.waitUntilReady();
+		await lostReloadPromise;
 		scene.getRenderer().setAsyncProgramBuild(false);
 		drawScene(scene);
 		const restoredPixels = drawScene(scene);
+		const isReloaded = scene.findObject("pair 2/fresh") !== null && scene.findObject("pair 1/last") === null;
 		const isTextKept = scene.toJsonText() === text;
 		const lossError = gl.getError();
 		scene.destroy();
 		return {
-			startCounts: startCounts, leftList: leftList, interruptedText: interruptedText, interruptedCounts: interruptedCounts, failedText: failedText, failedCounts: failedCounts, isReadyWhileLost: isReadyWhileLost, isReady: true,
+			startCounts: startCounts, leftList: leftList, interruptedText: interruptedText, interruptedCounts: interruptedCounts, failedText: failedText, failedCounts: failedCounts, prefabCounts: prefabCounts, isReadyWhileLost: isReadyWhileLost, isReloaded: isReloaded, isReady: true,
 			restoredDifference: countDifferences(pixels, restoredPixels), isTextKept: isTextKept, lossError: lossError, error: gl.getError(),
 		};
 	});
@@ -768,6 +790,7 @@ try {
 		checkEqual(left.leftBytes, 0, `${left.name} 을 지운 뒤의 GPU 메모리`);
 		checkEqual(left.counts, released.startCounts, `${left.name} 을 지운 뒤 남은 GL 객체`);
 	}
+	checkEqual(released.prefabCounts, released.startCounts, "프리팹을 갈아 끼운 씬을 지운 뒤 남은 GL 객체");
 	checkEqual(released.interruptedText, "settled", "읽는 도중에 지우면 조용히 끝난다");
 	checkEqual(released.interruptedCounts, released.startCounts, "읽는 도중에 지운 뒤 남은 GL 객체");
 	check(released.failedText.includes("missing.glb"), "없는 모형의 오류: " + released.failedText);
@@ -775,6 +798,7 @@ try {
 	check(!released.isReadyWhileLost, "잃은 동안은 준비되지 않았다");
 	checkEqual(released.restoredDifference, 0, "되살린 화면의 다른 화소");
 	check(released.isTextKept, "잃어도 문서가 그대로");
+	check(released.isReloaded, "잃은 동안 다시 읽으라고 한 프리팹");
 	checkEqual(released.lossError, 0, "되살린 뒤의 GL 오류");
 
 	//==============================================================================
@@ -1110,6 +1134,141 @@ try {
 	checkEqual(tagged.resultText, "a+b  a+b b a  b+d {\"rule\":{\"kind\":\"gold\",\"list\":[1,{\"deep\":true}]},\"owner\":\"me\"} |coin {}", "태그와 사용자 데이터");
 	check(tagged.isSame, "표시의 왕복");
 	check(/tag 은\(는\) 글.*userData 은\(는\) 객체.*userData 은\(는\) 객체/.test(tagged.errorText), "표시의 꼴: " + tagged.errorText);
+
+	//==============================================================================
+	// 15. 프리팹.
+	//==============================================================================
+	const prefabbed = await runInPage(async () => {
+		const { countDifferences, createScene, drawScene } = window.helpers;
+		const foxBytes = new Uint8Array(await (await fetch("examples/ancientmountain/assets/fox.glb")).arrayBuffer());
+		const pictureBytes = new Uint8Array(await (await fetch("examples/assets/spritesheet.png")).arrayBuffer());
+		const camera = { name: "main", eyePosition: [0, 3, 8], targetPosition: [0, 0, 0] };
+		const shadow = { resolution: 512 };
+		const leaf = { kind: "scene3d", version: 1, materials: [{ name: "skin", type: "toon", tintColor: [0.4, 0.8, 0.3, 1] }], objects: [{ name: "ball", mesh: { type: "sphere", radius: 0.4 }, material: "skin", tag: "leaf" }] };
+		const tree = {
+			kind: "scene3d", version: 1, light: { sunColor: [1, 0, 0] }, cameras: [{ name: "own", eyePosition: [9, 9, 9] }], environment: { backgroundColor: [1, 0, 1] },
+			materials: [{ name: "skin", baseColorTexture: "../pictures/icons.png" }],
+			objects: [{ name: "trunk", mesh: { type: "box", height: 2 }, material: "skin", isSlot: true }, { name: "crown", parent: "trunk", prefab: "parts/leaf.scene3d.json", position: [0, 1.4, 0], userData: { fruit: 3 } }, { name: "fox", model: "../fox.glb", scale: [0.01, 0.01, 0.01], position: [1, 0, 0], animation: { clip: "Survey", time: 1 } }],
+		};
+		const write = (value) => new TextEncoder().encode(JSON.stringify(value));
+		const fileTable = new Map([["maps/tree.scene3d.json", write(tree)], ["maps/parts/leaf.scene3d.json", write(leaf)], ["pictures/icons.png", pictureBytes], ["fox.glb", foxBytes]]);
+		const readList = [];
+		const readFile = async (path) => {
+			readList.push(path);
+			if (!fileTable.has(path)) {
+				throw new Error("missing file " + path);
+			}
+			return fileTable.get(path);
+		};
+		const data = {
+			kind: "scene3d", version: 1, cameras: [camera], shadow: shadow, materials: [{ name: "skin", baseColorFactor: [0.2, 0.2, 0.9] }],
+			objects: [{ name: "ground", mesh: { type: "plane", width: 12, depth: 12 }, material: "skin" }, { name: "tree 1", prefab: "maps/tree.scene3d.json", position: [-2, 0, 0], tag: "tree" }, { name: "tree 2", prefab: "maps/tree.scene3d.json", position: [2, 0, 0], rotation: [0, 0.38268343, 0, 0.92387953], scale: [1, 1.5, 1], userData: { age: 7 } }, { name: "last", mesh: { type: "box" }, position: [0, 0.5, 2] }],
+		};
+		// 손으로 적은 같은 씬.
+		const written = JSON.parse(JSON.stringify(data));
+		written.materials.push({ name: "bark", baseColorTexture: "pictures/icons.png" }, { name: "green", type: "toon", tintColor: [0.4, 0.8, 0.3, 1] });
+		written.objects = written.objects.flatMap((object) => {
+			if (object.prefab === undefined) {
+				return [object];
+			}
+			delete object.prefab;
+			const name = object.name;
+			return [object, { name: name + "/trunk", parent: name, mesh: { type: "box", height: 2 }, material: "bark" }, { name: name + "/crown", parent: name + "/trunk", position: [0, 1.4, 0] }, { name: name + "/crown/ball", parent: name + "/crown", mesh: { type: "sphere", radius: 0.4 }, material: "green" }, { name: name + "/fox", parent: name, model: "fox.glb", scale: [0.01, 0.01, 0.01], position: [1, 0, 0], animation: { clip: "Survey", time: 1 } }];
+		});
+		const writtenScene = await createScene(written, readFile);
+		const pixels = drawScene(writtenScene);
+		readList.length = 0;
+		const text = JSON.stringify(data);
+		const scene = await createScene(data, readFile);
+		const differenceList = [countDifferences(pixels, drawScene(scene))];
+		const readText = readList.slice().sort().join();
+		const isBoundsSame = JSON.stringify(scene.getBounds()) === JSON.stringify(writtenScene.getBounds()) && scene.findObject("tree 1").getBounds().maximum[1] > 1.79;
+		writtenScene.destroy();
+		const readNames = (list) => list.map((object) => object.getName()).join("+");
+		const first = scene.findObject("tree 1");
+		const ball = scene.findObject("tree 2/crown/ball");
+		const nameList = [scene.getObjectNameList().join("+"), readNames(first.getPrefabObjectList()), readNames(scene.findObjectsByTag("leaf")), readNames(scene.findObjectsByUserData("fruit", 3)), ball.getPrefabRoot().getName(), String(first.getPrefabRoot()), String(scene.findSlot()), ball.getSettings().material, scene.getMaterialNameList().join("+"), scene.getMaterialSettings("maps/tree.scene3d.json#skin").baseColorTexture];
+		const isTextSame = JSON.stringify(JSON.parse(scene.toJsonText()).objects) === JSON.stringify(JSON.parse(text).objects);
+		// 놓은 자리의 값, 이름, 차례, 더하고 빼기.
+		await first.setSettings({ position: [-3, 0, 0], isVisible: false });
+		const movedList = [scene.findObject("tree 1/crown/ball").getWorldMatrix().getElements()[12], first.getBounds().minimum[0] < -3.4];
+		await first.setSettings({ position: [-2, 0, 0], isVisible: null });
+		scene.renameObject("tree 1", "oak");
+		scene.reorderObjectList(["last", "oak"]);
+		nameList.push(readNames(scene.findObjectsByTag("leaf")), scene.getObjectNameList().join("+"), scene.findObject("oak/crown/ball").getSettings().parent, String(scene.findObject("tree 1/trunk")));
+		scene.reorderObjectList(["ground", "oak", "tree 2", "last"]);
+		await scene.addObject({ name: "tree 3", prefab: "maps/tree.scene3d.json" });
+		nameList.push(String(readNames(scene.findObjectsByTag("leaf")).split("+").length));
+		scene.removeObject("tree 3");
+		nameList.push(String(scene.findObject("tree 3/trunk")));
+		differenceList.push(countDifferences(pixels, drawScene(scene)));
+		// 막는 것.
+		const errorList = [];
+		const readError = async (task) => {
+			try {
+				await task();
+				errorList.push("");
+			}
+			catch (error) {
+				errorList.push(error.message);
+			}
+		};
+		await readError(() => ball.setSettings({ position: [0, 0, 0] }));
+		await readError(() => scene.renameObject("oak/trunk", "a"));
+		scene.removeObject("oak/trunk");
+		await readError(() => scene.reorderObjectList(["oak/trunk"]));
+		await readError(() => scene.addObject({ name: "nest", parent: "oak/trunk" }));
+		await readError(() => scene.addObject({ name: "both", prefab: "maps/tree.scene3d.json", mesh: { type: "box" } }));
+		await readError(() => scene.addObject({ name: "none", prefab: "nothing.scene3d.json" }));
+		await readError(() => scene.setMaterialSettings("maps/tree.scene3d.json#skin", { roughnessFactor: 1 }));
+		fileTable.set("wrong.scene3d.json", write({ kind: "scene3d", version: 1, objects: [{ name: "a", parent: "b" }] }));
+		await readError(() => scene.addObject({ name: "wrong", prefab: "wrong.scene3d.json" }));
+		fileTable.set("a.scene3d.json", write({ kind: "scene3d", version: 1, objects: [{ name: "b", prefab: "b.scene3d.json" }] }));
+		fileTable.set("b.scene3d.json", write({ kind: "scene3d", version: 1, objects: [{ name: "a", prefab: "./a.scene3d.json" }] }));
+		await readError(() => scene.addObject({ name: "loop", prefab: "a.scene3d.json" }));
+		await scene.addObject({ name: "tree 4/trunk" });
+		await readError(() => scene.addObject({ name: "tree 4", prefab: "maps/tree.scene3d.json" }));
+		scene.removeObject("tree 4/trunk");
+		nameList.push(scene.getObjectNameList().join("+"));
+		// 원본 다시 읽기. (안의 프리팹을 고치면 그것을 품은 것이 모두 바뀐다, 틀린 파일이면 그대로)
+		await readError(() => scene.reloadPrefab("maps/parts/leaf.scene3d.json", write({ kind: "scene3d", version: 1, objects: [{ name: "ball", mesh: { type: "sphere" }, material: "nothing" }] })));
+		await readError(() => scene.reloadPrefab("maps/tree.scene3d.json", write({ ...tree, materials: [{ name: "skin" }], objects: [...tree.objects, { name: "extra", model: "nothing.glb" }] })));
+		differenceList.push(countDifferences(pixels, drawScene(scene)));
+		leaf.materials[0].tintColor = [0.9, 0.2, 0.2, 1];
+		leaf.objects.push({ name: "worm", tag: "worm" });
+		await scene.reloadPrefab("maps/parts/leaf.scene3d.json", write(leaf));
+		const isChanged = countDifferences(pixels, drawScene(scene)) > 20;
+		nameList.push(readNames(scene.findObjectsByTag("worm")), scene.findObject("oak") === first ? "same" : "other", ball === scene.findObject("tree 2/crown/ball") ? "same" : "other");
+		const changedPixels = drawScene(scene);
+		fileTable.set("maps/parts/leaf.scene3d.json", write(leaf));
+		const reopenedScene = await createScene(scene.toJsonText(), readFile);
+		differenceList.push(countDifferences(changedPixels, drawScene(reopenedScene)));
+		reopenedScene.destroy();
+		// 프리팹을 떼고 모형 끼우기.
+		await first.setModel("fox.glb");
+		nameList.push(readNames(first.getPrefabObjectList()), Object.keys(first.getSettings()).join("+"));
+		// 읽는 사이 이름을 바꾸거나 빼기.
+		const slowPromise = scene.addObjectList([{ name: "slow 1", prefab: "maps/tree.scene3d.json" }, { name: "slow 2", prefab: "maps/tree.scene3d.json" }]);
+		scene.renameObject("slow 1", "quick");
+		scene.removeObject("slow 2");
+		await slowPromise;
+		nameList.push(String(scene.findObject("quick/crown/ball") !== null), String(scene.findObject("slow 1/trunk")), String(scene.findObject("slow 2/trunk")));
+		const errorCode = window.helpers.gl.getError();
+		scene.destroy();
+		return { differences: differenceList.join(), readText: readText, isBoundsSame: isBoundsSame, nameList: nameList, isTextSame: isTextSame, movedText: movedList.join(), errorList: errorList, isChanged: isChanged, errorCode: errorCode };
+	});
+	checkEqual(prefabbed.differences, "0,0,0,0", "프리팹 화면의 다른 화소");
+	checkEqual(prefabbed.readText, "fox.glb,maps/parts/leaf.scene3d.json,maps/tree.scene3d.json,pictures/icons.png", "읽은 파일");
+	check(prefabbed.isBoundsSame, "프리팹의 상자");
+	check(prefabbed.isTextSame, "프리팹의 저장");
+	checkEqual(prefabbed.movedText, "-3,true", "옮기고 숨긴 프리팹");
+	checkEqual(prefabbed.nameList.join("|"), [
+		"ground+tree 1+tree 2+last", "tree 1/trunk+tree 1/crown+tree 1/crown/ball+tree 1/fox", "tree 1/crown/ball+tree 2/crown/ball", "tree 1/crown+tree 2/crown", "tree 2", "null", "null", "maps/parts/leaf.scene3d.json#skin", "skin", "pictures/icons.png",
+		"tree 2/crown/ball+oak/crown/ball", "ground+tree 2+last+oak", "oak/crown", "null", "3", "null", "ground+oak+tree 2+last", "oak/crown/worm+tree 2/crown/worm", "same", "other", "", "name+position+tag+model", "true", "null", "null",
+	].join("|"), "프리팹의 이름");
+	["프리팹 안의 물체 \"tree 2/crown/ball\"", "프리팹 안의 물체", "프리팹 안의 물체", "부모 \"oak/trunk\" 이(가) 없다", "prefab 과 mesh 이(가) 같이 있다", "nothing.scene3d.json", "프리팹 안의 재질", "wrong.scene3d.json 을(를) 읽지 못했다", "(a.scene3d.json → b.scene3d.json → a.scene3d.json)", "\"tree 4/trunk\" 이(가) 겹친다", "leaf.scene3d.json 을(를) 읽지 못했다", "nothing.glb"].forEach((message, index) => check(prefabbed.errorList[index].includes(message), `${message}: ${prefabbed.errorList[index]}`));
+	check(prefabbed.isChanged, "원본을 고친 화면");
+	checkEqual(prefabbed.errorCode, 0, "GL 오류");
 }
 finally {
 	await browser.close();
