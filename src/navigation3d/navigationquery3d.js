@@ -11,6 +11,8 @@ import { NavigationTile3D, computeSegmentAmount } from "./navigationtile3d.js";
 //==============================================================================
 // 전역 상수 목록.
 //==============================================================================
+// 꼭지가 문의 선 위에 있다고 보는 기울기.
+const STRAIGHT_FUNNEL_SINE = 0.000001;
 // 다각형 번호에서 다각형이 차지하는 수.
 const POLYGON_RANGE = 65536;
 // 타일 자리의 한도.
@@ -765,6 +767,24 @@ function turn(originX, originZ, firstX, firstZ, secondX, secondZ) {
 }
 
 //==============================================================================
+// 반듯하게 펴진 깔때기인지. (꼭지가 문의 선 위라 두 쪽이 서로 반대편이고, 옮긴 쪽도 그 선 위인지)
+//==============================================================================
+/**
+ * @param { number } sideX 옮기는 쪽의 지금 자리. (모두 꼭지에서 본 자리)
+ * @param { number } sideZ
+ * @param { number } newX 옮길 자리.
+ * @param { number } newZ
+ * @param { number } otherX 반대쪽.
+ * @param { number } otherZ
+ * @returns { boolean }
+ */
+function isStraightFunnel(sideX, sideZ, newX, newZ, otherX, otherZ) {
+	const away = newX * otherX + newZ * otherZ;
+	const cross = newX * otherZ - newZ * otherX;
+	return away < 0 && newX * sideX + newZ * sideZ > 0 && System.Math.abs(cross) <= STRAIGHT_FUNNEL_SINE * -away;
+}
+
+//==============================================================================
 // 다각형들의 길 안에서 끈을 당겨 꺾이는 점 뽑기. (깔때기, 시작점은 넣지 않는다)
 //==============================================================================
 /**
@@ -824,7 +844,8 @@ export function pullString(corridor, start, end) {
 			const newLeftZ = isLast ? goalZ : portals[index * 6 + 5];
 			let cornerSide = 0;
 			if (turn(apexX, apexZ, rightX, rightZ, newRightX, newRightZ) >= 0) {
-				if ((apexX === rightX && apexZ === rightZ) || turn(apexX, apexZ, leftX, leftZ, newRightX, newRightZ) < 0) {
+				if ((apexX === rightX && apexZ === rightZ) || turn(apexX, apexZ, leftX, leftZ, newRightX, newRightZ) < 0
+					|| isStraightFunnel(rightX - apexX, rightZ - apexZ, newRightX - apexX, newRightZ - apexZ, leftX - apexX, leftZ - apexZ)) {
 					rightX = newRightX;
 					rightY = newRightY;
 					rightZ = newRightZ;
@@ -835,7 +856,8 @@ export function pullString(corridor, start, end) {
 				}
 			}
 			if (cornerSide === 0 && turn(apexX, apexZ, leftX, leftZ, newLeftX, newLeftZ) <= 0) {
-				if ((apexX === leftX && apexZ === leftZ) || turn(apexX, apexZ, rightX, rightZ, newLeftX, newLeftZ) > 0) {
+				if ((apexX === leftX && apexZ === leftZ) || turn(apexX, apexZ, rightX, rightZ, newLeftX, newLeftZ) > 0
+					|| isStraightFunnel(leftX - apexX, leftZ - apexZ, newLeftX - apexX, newLeftZ - apexZ, rightX - apexX, rightZ - apexZ)) {
 					leftX = newLeftX;
 					leftY = newLeftY;
 					leftZ = newLeftZ;
@@ -961,6 +983,8 @@ export function castRay(mesh, start, endX, endZ, filter) {
 	const travel = System.Math.sqrt((endX - startX) * (endX - startX) + (endZ - startZ) * (endZ - startZ));
 	const amountTolerance = travel > 0 ? tolerance / travel : 0;
 	const branchList = []; // 꼭짓점에서 갈라진 다른 다각형.
+	const aroundList = []; // 막힌 꼭짓점의 둘레를 돌아 찾은 다각형.
+	let blocked = null; // 막힌 자리의 다각형과 법선. (둘레를 돌아도 길이 없으면 이것이 답)
 	let branchFraction = 0;
 	let reference = start.polygon;
 	let fraction = 0;
@@ -998,14 +1022,16 @@ export function castRay(mesh, start, endX, endZ, filter) {
 		fraction = System.Math.max(fraction, exitAmount);
 		if (fraction > branchFraction + amountTolerance) {
 			branchList.length = 0;
+			blocked = null;
 			branchFraction = fraction;
 		}
 		const pointX = startX + (endX - startX) * fraction;
 		const pointZ = startZ + (endZ - startZ) * fraction;
+		const isAround = blocked !== null && aroundList.includes(reference);
 		let next = 0;
 		let blockedEdge = -1;
 		for (let order = 0; order < edgeList.length; ++order) {
-			if (amountList[order] > exitAmount + amountTolerance) {
+			if (isAround || amountList[order] > exitAmount + amountTolerance) {
 				continue;
 			}
 			const edge = edgeList[order];
@@ -1014,7 +1040,7 @@ export function castRay(mesh, start, endX, endZ, filter) {
 			}
 			collectCrossings(mesh, tile, polygon, edge, pointX, pointZ, tolerance, filter, result.polygonList, branchList);
 		}
-		if (branchList.length === 0) {
+		if (branchList.length === 0 && !isAround) {
 			// 변을 따라가다 이쪽 다각형이 끝났으면 변 건너편으로 넘어간다.
 			for (let edge = data.polygonStarts[polygon]; edge < data.polygonStarts[polygon + 1]; ++edge) {
 				const from = data.polygonVertices[edge] * 3;
@@ -1029,6 +1055,29 @@ export function castRay(mesh, start, endX, endZ, filter) {
 				}
 			}
 		}
+		if (branchList.length === 0 && blocked === null) {
+			const from = data.polygonVertices[blockedEdge] * 3;
+			const to = data.polygonVertices[tile.getNextIndex(polygon, blockedEdge)] * 3;
+			const edgeX = vertices[to] - vertices[from];
+			const edgeZ = vertices[to + 2] - vertices[from + 2];
+			const edgeLength = System.Math.sqrt(edgeX * edgeX + edgeZ * edgeZ);
+			blocked = { polygon: reference, normalX: -edgeZ / edgeLength, normalZ: edgeX / edgeLength };
+		}
+		if (blocked !== null) {
+			// 벽의 꼭짓점에 선 광선은 그 꼭짓점을 둘러싼 다각형을 차례로 돌아 나갈 쪽을 찾는다.
+			for (let edge = data.polygonStarts[polygon]; edge < data.polygonStarts[polygon + 1]; ++edge) {
+				const from = data.polygonVertices[edge] * 3;
+				const to = data.polygonVertices[tile.getNextIndex(polygon, edge)] * 3;
+				const edgeX = vertices[to] - vertices[from];
+				const edgeZ = vertices[to + 2] - vertices[from + 2];
+				const side = edgeX * (pointZ - vertices[from + 2]) - edgeZ * (pointX - vertices[from]);
+				if (System.Math.abs(side) <= tolerance * System.Math.sqrt(edgeX * edgeX + edgeZ * edgeZ)) {
+					const count = branchList.length;
+					collectCrossings(mesh, tile, polygon, edge, pointX, pointZ, tolerance, filter, result.polygonList, branchList);
+					aroundList.push(...branchList.slice(count));
+				}
+			}
+		}
 		while (next === 0 && branchList.length > 0) {
 			// 꼭짓점을 지날 때는 갈래가 여럿이다. 한쪽이 막히면 남은 갈래로 간다.
 			const target = branchList.pop();
@@ -1037,15 +1086,11 @@ export function castRay(mesh, start, endX, endZ, filter) {
 			}
 		}
 		if (next === 0) {
-			const from = data.polygonVertices[blockedEdge] * 3;
-			const to = data.polygonVertices[tile.getNextIndex(polygon, blockedEdge)] * 3;
-			const edgeX = vertices[to] - vertices[from];
-			const edgeZ = vertices[to + 2] - vertices[from + 2];
-			const edgeLength = System.Math.sqrt(edgeX * edgeX + edgeZ * edgeZ);
 			result.isHit = true;
 			result.fraction = fraction;
-			result.normalX = -edgeZ / edgeLength;
-			result.normalZ = edgeX / edgeLength;
+			result.polygon = blocked.polygon;
+			result.normalX = blocked.normalX;
+			result.normalZ = blocked.normalZ;
 			return result;
 		}
 		reference = next;

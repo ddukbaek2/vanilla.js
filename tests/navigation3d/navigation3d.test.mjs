@@ -709,6 +709,38 @@ test("crowddoor", () => {
 	check(leaderDrift < 0.15 && otherDrift > 0.5, "우선순위: " + leaderDrift + " / " + otherDrift);
 });
 
+// 돌린 상자들 사이의 격자 자리에서: 길은 지나온 다각형들의 비용보다 길지 않고, 광선은 거꾸로 쏘아도 똑같이 닿는다.
+test("gridpoints", () => {
+	const mesh = buildMesh((source) => {
+		addFloor(source, 12);
+		for (let index = 0; index < 9; ++index) {
+			const rotation = E.PhysicsMath3D.computeRotation(vector(0, 1, 0), index * 0.7);
+			source.addShape(E.Box3D.makeBox(0.5 + index * 0.2, 1, 0.6), vector((index % 3 - 1) * 7 + index * 0.3, 1, (Math.floor(index / 3) - 1) * 7), rotation);
+		}
+	});
+	const filter = new E.NavigationQueryFilter3D();
+	const pointList = [];
+	for (let row = -11; row <= 11; ++row) {
+		for (let column = -11; column <= 11; ++column) {
+			const point = mesh.findNearestPoint(vector(column, 0, row), filter);
+			if (point !== null && Math.hypot(point.position.x - column, point.position.z - row) < 0.000001) {
+				pointList.push(point);
+			}
+		}
+	}
+	check(pointList.length > 300, "자리 수 " + pointList.length);
+	for (let first = 0; first < pointList.length; ++first) {
+		const start = pointList[first];
+		const path = mesh.findPath(start.position, pointList[(first * 37 + 11) % pointList.length].position, filter);
+		check(path.getLength() <= path.cost + 0.000001, "길이 " + path.getLength() + ", 비용 " + path.cost + ": " + toArray(start.position));
+		for (let step = 1; step <= 60; ++step) {
+			const end = pointList[(first + step) % pointList.length];
+			const isHit = mesh.raycast(start, end.position, filter).isHit;
+			checkEqual(mesh.raycast(end, start.position, filter).isHit, isHit, "광선 " + toArray(start.position) + " / " + toArray(end.position));
+		}
+	}
+});
+
 // 벽 모서리를 돌기 바로 앞에서 출발해도 모서리에 걸려 멈추지 않는다.
 test("crowdcorner", () => {
 	const mesh = buildMesh((source) => {
