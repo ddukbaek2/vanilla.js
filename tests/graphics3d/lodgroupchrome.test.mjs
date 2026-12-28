@@ -8,6 +8,7 @@
 //   4. LOD 교차 페이드 디더: 화면을 다 덮는 상자를 lodFade f 와 -f 로 따로 그리면 두 화소 묶음이 겹치지도 비지도 않고(f 0.3, 0.5, 0.8),
 //      남는 화소가 4x4 바이어 문턱 (번호 + 0.5) / 16 그대로다. (러스트 판과 같은 셈이라 두 엔진의 화소가 같다) lodFade 1 은 주지 않은 것과 같은 화면, 0 은 아무것도 남기지 않는다.
 //      해 그림자: 상자의 그림자가 바닥에 남긴 화소 수는 lodFade 0.5 면 1 의 것보다 적고 0 보다 많다. (그림자 깊이도 디더로 지운다)
+//   5. 밉맵이 있는 알파 시험 그림(줄무늬)을 멀리서 lodFade f 와 -f 로 그린 것을 겹치면 주지 않은 것과 같은 화소다. (디더가 텍스처를 읽기 전에 버리면 먼 밉이 읽혀 화소가 빠진다)
 //   puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
 //==============================================================================
 const System = globalThis;
@@ -65,7 +66,8 @@ try {
 	page.on("pageerror", (error) => pageErrorList.push(error.message));
 	await gotoPage(page, "http://127.0.0.1:" + port + "/");
 	result = await page.evaluate(async (size) => {
-		const { LodGroup, ToonRenderer, ToonDrawQueue, MeshBuilder, createSphereGeometry, createBoxGeometry, Camera3D, Matrix4, Vector3, WorldNode, ShadowMap, ShadowUpdateMode } = await import("/import.js");
+		const System = globalThis;
+		const { LodGroup, UnlitMaterial, createCrossPlaneArrays, ToonRenderer, ToonDrawQueue, MeshBuilder, createSphereGeometry, createBoxGeometry, Camera3D, Matrix4, Vector3, WorldNode, ShadowMap, ShadowUpdateMode } = await import("/import.js");
 		const gl = document.getElementById("mainCanvas").getContext("webgl2", { antialias: false, preserveDrawingBuffer: true });
 		const renderer = new ToonRenderer(gl);
 		const createMesh = (geometry, color) => {
@@ -184,6 +186,32 @@ try {
 			ditherList.push({ fade: fade, fullCount: fullCount, inCount: inCount, overlapCount: overlapCount, holeCount: holeCount, patternMissCount: patternMissCount });
 		}
 
+		// 5. 밉맵이 있는 알파 시험 그림.
+		const stripePixels = new Uint8Array(128 * 128 * 4);
+		for (let index = 0; index < 128 * 128; ++index) {
+			stripePixels.set([200, 200, 200, index % 8 < 3 ? 255 : 0], index * 4);
+		}
+		const stripeMaterial = new UnlitMaterial({ baseColorTexture: renderer.createTexture({ width: 128, height: 128, data: stripePixels }) });
+		stripeMaterial.setAlphaCutoff(0.5);
+		const stripeMesh = renderer.createMesh(createCrossPlaneArrays({ width: 6, height: 7 }));
+		const readStripeCover = (options) => {
+			gl.clearColor(0, 0, 0, 1);
+			gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+			queue.clear();
+			queue.addMesh(stripeMesh, modelMatrix, { material: stripeMaterial, ...options });
+			queue.draw(renderer, camera);
+			const pixels = new Uint8Array(size * size * 4);
+			gl.readPixels(0, 0, size, size, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+			return System.Array.from({ length: size * size }, (_, index) => pixels[index * 4] !== 0 ? 1 : 0);
+		};
+		camera.lookAt(Vector3.create(0, 0.7, 5), Vector3.create(0, 0.7, 0), Vector3.up());
+		const stripeCover = readStripeCover({});
+		const stripeList = [0.3, 0.5, 0.8].map((fade) => {
+			const fadeIn = readStripeCover({ lodFade: fade });
+			const fadeOut = readStripeCover({ lodFade: -fade });
+			return { fade: fade, fullCount: stripeCover.reduce((sum, value) => sum + value, 0), missCount: stripeCover.filter((value, index) => value !== (fadeIn[index] | fadeOut[index])).length };
+		});
+
 		// 해 그림자. (해가 비스듬히 비추는 바닥 위 상자, 그림자 드리우기를 끈 같은 그리기와 다른 화소 = 그림자)
 		const groundMesh = createMesh(createBoxGeometry(12, 0.2, 12), "#d0d0d0");
 		const casterMesh = createMesh(createBoxGeometry(1, 1, 1), "#e0a070");
@@ -225,7 +253,7 @@ try {
 		}
 		renderer.destroy();
 		const fadeHashList = [fullCover.hash, oneCover.hash];
-		return { dollyList: dollyList, forcedList: forcedList, lodDrawn: lodDrawn, directDrawn: directDrawn, size: size0, ditherList: ditherList, fadeHashList: fadeHashList, zeroCount: zeroCover.cover.reduce((sum, value) => sum + value, 0), shadowCountList: shadowCountList, error: gl.getError() };
+		return { dollyList: dollyList, forcedList: forcedList, lodDrawn: lodDrawn, directDrawn: directDrawn, size: size0, ditherList: ditherList, stripeList: stripeList, fadeHashList: fadeHashList, zeroCount: zeroCover.cover.reduce((sum, value) => sum + value, 0), shadowCountList: shadowCountList, error: gl.getError() };
 	}, SIZE);
 	check(pageErrorList.length === 0, "페이지 오류 없음 (" + pageErrorList.join(", ") + ")");
 }
@@ -259,6 +287,9 @@ for (const dither of result.ditherList) {
 	check(dither.patternMissCount === 0, label + ": 남는 화소가 바이어 문턱 그대로 (다른 화소 " + dither.patternMissCount + ")");
 	const keptCellCount = [...Array(16).keys()].filter((ditherIndex) => (ditherIndex + 0.5) / 16 < dither.fade).length;
 	check(dither.inCount === SIZE * SIZE * keptCellCount / 16, label + ": 남는 몫 " + keptCellCount + "/16 (" + dither.inCount + ")");
+}
+for (const stripe of result.stripeList) {
+	check(stripe.fullCount > 100 && stripe.missCount === 0, "알파 시험 그림의 lodFade " + stripe.fade + ": 빠지는 화소 없음 (빠짐 " + stripe.missCount + ", 모두 " + stripe.fullCount + ")");
 }
 check(result.fadeHashList[0] === result.fadeHashList[1], "lodFade 1 은 주지 않은 것과 같은 화면");
 check(result.zeroCount === 0, "lodFade 0 은 아무것도 남기지 않음 (" + result.zeroCount + ")");

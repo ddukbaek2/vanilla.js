@@ -28333,14 +28333,20 @@ float readPercentageCloserSoftShadow(highp sampler2D depthTexture, vec3 projecte
     #hasTint;
     /** @private @type { boolean } */
     #hasLineId;
+    /** @private @type { string } */
+    #matrixChunk;
+    // 인스턴스마다 모형 행렬을 짓는 정점 조각. (엔진의 뿌리기만 쓴다, 없으면 빈 글)
     //==============================================================================
     // 생성. (이름이 겹치거나, 크기가 맞지 않거나, 사용자 어트리뷰트가 너무 많으면 던진다)
+    // - matrixChunk 는 엔진 안에서만 쓴다: mat4 readInstanceMatrix(mat4 objectMatrix, vec3 localPosition) 을 내는 GLSL. (insertInstanceMatrix 머리말)
     //==============================================================================
     /**
      * @constructor
      * @param { Array<object> } attributes - { name, size } 의 배열.
+     * @param { string } [matrixChunk] - 인스턴스의 모형 행렬을 짓는 GLSL. (엔진 안에서만 쓴다, 기본 빈 글)
      */
-    constructor(attributes) {
+    constructor(attributes, matrixChunk = "") {
+      this.#matrixChunk = matrixChunk;
       this.#id = nextInstanceLayoutId;
       nextInstanceLayoutId += 1;
       this.#attributes = [];
@@ -28470,7 +28476,34 @@ float readPercentageCloserSoftShadow(highp sampler2D depthTexture, vec3 projecte
       }
       return source;
     }
+    //==============================================================================
+    // 인스턴스마다 모형 행렬을 짓는 정점 조각 반환. (엔진의 뿌리기만 쓴다)
+    //==============================================================================
+    /**
+     * @returns { string } GLSL. (없으면 빈 글)
+     * @private
+     */
+    getMatrixChunk() {
+      return this.#matrixChunk;
+    }
   };
+  function insertInstanceMatrix(source, instanceLayout, headAnchor, matrixText, positionText) {
+    const matrixChunk = instanceLayout !== null ? instanceLayout.getMatrixChunk() : "";
+    if (matrixChunk === "") {
+      return source;
+    }
+    const headIndex = source.lastIndexOf(headAnchor);
+    const matrixIndex = source.indexOf(matrixText, headIndex);
+    if (headIndex < 0 || matrixIndex < 0) {
+      throw new System56.Error("vertex shader has no place for the instance matrix");
+    }
+    return source.slice(0, headIndex) + "flat out highp float instanceFade;\n" + matrixChunk + source.slice(headIndex, matrixIndex) + `readInstanceMatrix(modelMatrix, ${positionText})` + source.slice(matrixIndex + matrixText.length);
+  }
+  __name(insertInstanceMatrix, "insertInstanceMatrix");
+  function uploadInstanceValues(webGL2RenderingContext, shaderProgram, values) {
+    webGL2RenderingContext.uniform4fv(shaderProgram.getUniformLocation("instanceValues[0]"), values);
+  }
+  __name(uploadInstanceValues, "uploadInstanceValues");
   var Renderer3D = class extends Object2 {
     static {
       __name(this, "Renderer3D");
@@ -30366,7 +30399,7 @@ float readPercentageCloserSoftShadow(highp sampler2D depthTexture, vec3 projecte
       const glUsage = usage === ToonBufferUsage.dynamic ? webGL2RenderingContext.DYNAMIC_DRAW : webGL2RenderingContext.STATIC_DRAW;
       const buffer = this.createArrayBuffer(data, glUsage);
       const copy = instanceLayout.hasMatrix() ? new System56.Float32Array(data) : null;
-      return { layout: instanceLayout, buffer, usage: glUsage, floatCount: data.length, vertexArrays: /* @__PURE__ */ new Map(), generation: 0, bounds: readInstanceBounds(instanceLayout, data), data: copy, renderer: this };
+      return { layout: instanceLayout, buffer, usage: glUsage, floatCount: data.length, vertexArrays: /* @__PURE__ */ new Map(), generation: 0, bounds: readInstanceBounds(instanceLayout, data), data: copy, renderer: this, uniformValues: null };
     }
     //==============================================================================
     // 인스턴스 버퍼 고치기. (전체를 다시 올림)
@@ -37566,7 +37599,7 @@ ${MATERIAL_BLOCK_CHUNK}${MATERIAL_TEXTURE_CHUNK}void main() {
       vertexStructChunk = replaceShaderAnchor(vertexStructChunk, VERTEX_COLOR_READ_ANCHOR, VERTEX_COLOR_READ_GLSL);
       vertexStructChunk = isOpaqueAlpha ? vertexStructChunk : replaceShaderAnchor(vertexStructChunk, VERTEX_COLOR_ALPHA_ANCHOR, VERTEX_COLOR_ALPHA_GLSL);
     }
-    const vertexHead = vertexHeadChunk + FRAME_BLOCK_CHUNK + VERTEX_COMMON_CHUNK + (instanceLayout !== null ? instanceLayout.readDeclarationSource() : "") + (request.isMorphed ? TOON_MORPH_GLSL : "") + vertexStructChunk + vertexChunk + (isHairSwayed ? SKIN_HAIR_SWAY_VERTEX_CHUNK : "");
+    const vertexHead = vertexHeadChunk + FRAME_BLOCK_CHUNK + VERTEX_COMMON_CHUNK + (instanceLayout !== null ? instanceLayout.readDeclarationSource() : "") + (request.isMorphed ? TOON_MORPH_GLSL : "") + insertInstanceMatrix(vertexStructChunk, instanceLayout, INSTANCE_MATRIX_HEAD_ANCHOR, INSTANCE_MATRIX_TEXT, INSTANCE_MATRIX_POSITION) + vertexChunk + (isHairSwayed ? SKIN_HAIR_SWAY_VERTEX_CHUNK : "");
     const attributeLocationTable = System67.Object.assign({}, ATTRIBUTE_LOCATIONS_3D);
     if (instanceLayout !== null) {
       for (const attribute of instanceLayout.getAttributes()) {
@@ -37575,7 +37608,7 @@ ${MATERIAL_BLOCK_CHUNK}${MATERIAL_TEXTURE_CHUNK}void main() {
         }
       }
     }
-    const readFragment = /* @__PURE__ */ __name((fragmentShader2) => addColorSpaceDefine(request.isLodFaded ? insertLodFadeDither(fragmentShader2) : fragmentShader2, colorSpace), "readFragment");
+    const readFragment = /* @__PURE__ */ __name((fragmentShader2) => addColorSpaceDefine(insertInstanceFade(request.isLodFaded ? insertLodFadeDither(fragmentShader2) : fragmentShader2, instanceLayout), colorSpace), "readFragment");
     const disabledKeywordList = shader.readDisabledKeywordList(request.materialKeywordMask, request.sceneKeywordMask);
     const [isReflection, isReflectionProbe, isBlending, , isLightmap, isLightmapDirectional, isLightmapBicubic, isCharacterShadow, isShadowExtinction, isOcclusionColor, isReflectionShare] = LIT_EXPLICIT_KEYWORD_LIST.map((name) => {
       const isEnabled = isLit && request.sceneKeywordMask >= 0 && (request.sceneKeywordMask & shader.readSceneKeywordBit(name)) !== 0 && (name !== "ambientOcclusionColor" || request.isAmbientOcclusion === true);
@@ -40658,6 +40691,9 @@ ${isMorphed ? "	applyMorphTargets(vertex.localPosition, vertex.localNormal);\n" 
   }
   __name(readVertexStructChunk, "readVertexStructChunk");
   var VERTEX_STRUCT_CHUNK = readVertexStructChunk(false);
+  var INSTANCE_MATRIX_HEAD_ANCHOR = "struct ToonVertex {";
+  var INSTANCE_MATRIX_TEXT = "readModelMatrix()";
+  var INSTANCE_MATRIX_POSITION = "vertex.localPosition";
   var MORPH_VERTEX_STRUCT_CHUNK = readVertexStructChunk(true);
   var DEFAULT_VERTEX_CHUNK = `void applyVertex(inout ToonVertex vertex) {
 }
@@ -42069,9 +42105,22 @@ void applyLodFade() {
       throw new System75.Error("toon fragment shader has no main for the LOD fade dither");
     }
     const bodyIndex = mainIndex + TOON_LOD_FADE_MAIN_TEXT.length;
-    return fragmentShader.slice(0, mainIndex + 1) + TOON_LOD_FADE_GLSL + fragmentShader.slice(mainIndex + 1, bodyIndex) + "	applyLodFade();\n" + fragmentShader.slice(bodyIndex);
+    return fragmentShader.slice(0, mainIndex + 1) + "void drawLodPixel() {\n" + fragmentShader.slice(bodyIndex) + "\n" + TOON_LOD_FADE_GLSL + "void main() {\n	drawLodPixel();\n	applyLodFade();\n}\n";
   }
   __name(insertLodFadeDither, "insertLodFadeDither");
+  function insertInstanceFade(fragmentShader, instanceLayout) {
+    if (instanceLayout === null || instanceLayout.getMatrixChunk() === "") {
+      return fragmentShader;
+    }
+    const mainIndex = fragmentShader.lastIndexOf(TOON_LOD_FADE_MAIN_TEXT);
+    if (mainIndex < 0) {
+      throw new System75.Error("fragment shader has no main for the instance fade dither");
+    }
+    const bodyIndex = mainIndex + TOON_LOD_FADE_MAIN_TEXT.length;
+    const fadeChunk = TOON_LOD_FADE_GLSL.replace("uniform highp float lodFade;", "flat in highp float instanceFade;").replaceAll("lodFade", "instanceFade").replace("applyLodFade", "applyInstanceFade");
+    return fragmentShader.slice(0, mainIndex + 1) + "void drawInstancePixel() {\n" + fragmentShader.slice(bodyIndex) + "\n" + fadeChunk + "void main() {\n	drawInstancePixel();\n	applyInstanceFade();\n}\n";
+  }
+  __name(insertInstanceFade, "insertInstanceFade");
   var TOON_ADDED_FEATURE_GLSL_TABLE = [
     {
       feature: "shadeGrade",
@@ -42475,7 +42524,7 @@ ${fragmentDefines}`) : solidFragmentHead;
     const [uniformChunk, surfaceChunk, lightChunk] = exactChunks !== null ? exactChunks : materialChunks;
     const readSurfaceFragment = /* @__PURE__ */ __name((fragmentShader) => exactChunks !== null ? liftSurfaceFields(fragmentShader, "ToonSurface") : fragmentShader, "readSurfaceFragment");
     const instanceChunk = instanceLayout !== null ? instanceLayout.readDeclarationSource() : "";
-    const vertexHead = VERTEX_HEAD_CHUNK + FRAME_BLOCK_CHUNK + VERTEX_COMMON_CHUNK + instanceChunk + (isMorphed ? TOON_MORPH_GLSL + MORPH_VERTEX_STRUCT_CHUNK : VERTEX_STRUCT_CHUNK) + vertexChunk;
+    const vertexHead = VERTEX_HEAD_CHUNK + FRAME_BLOCK_CHUNK + VERTEX_COMMON_CHUNK + instanceChunk + insertInstanceMatrix(isMorphed ? TOON_MORPH_GLSL + MORPH_VERTEX_STRUCT_CHUNK : VERTEX_STRUCT_CHUNK, instanceLayout, INSTANCE_MATRIX_HEAD_ANCHOR, INSTANCE_MATRIX_TEXT, INSTANCE_MATRIX_POSITION) + vertexChunk;
     const attributeLocationTable = System75.Object.assign({}, TOON_ATTRIBUTE_LOCATIONS);
     if (instanceLayout !== null) {
       for (const attribute of instanceLayout.getAttributes()) {
@@ -42484,7 +42533,7 @@ ${fragmentDefines}`) : solidFragmentHead;
         }
       }
     }
-    const readFragment = /* @__PURE__ */ __name((fragmentShader) => isLodFaded ? insertLodFadeDither(fragmentShader) : fragmentShader, "readFragment");
+    const readFragment = /* @__PURE__ */ __name((fragmentShader) => insertInstanceFade(isLodFaded ? insertLodFadeDither(fragmentShader) : fragmentShader, instanceLayout), "readFragment");
     const addedFragmentBody = addedFeatures.length > 0 ? insertAddedFeatures(SOLID_FRAGMENT_BODY, addedFeatures) : SOLID_FRAGMENT_BODY;
     const solidFragmentBody = addedFeatures.includes("surfaceCoverage") ? addedFragmentBody.replaceAll("normalize(worldNormal)", "normalize(gl_FrontFacing ? worldNormal : -worldNormal)") : addedFragmentBody;
     const outlineSources = insertOutlineFeatures(OUTLINE_VERTEX_BODY, OUTLINE_FRAGMENT_SHADER, TOON_OUTLINE_FEATURE_LIST.filter((feature) => outlineFeatures.includes(feature)));
@@ -43048,8 +43097,8 @@ ${fragmentDefines}`) : solidFragmentHead;
     state[DRAW_STATE_IS_TRANSPARENT] = alpha < 1 || tintColor[3] < 1 || blendMode !== ToonBlendMode.alpha;
     state[DRAW_STATE_ALPHA] = alpha;
     state[DRAW_STATE_BLEND_MODE] = blendMode;
-    state[DRAW_STATE_HAS_OUTLINE] = options.hasOutline !== false;
-    state[DRAW_STATE_IS_BODY_DRAWN] = options.isBodyDrawn !== false;
+    state[DRAW_STATE_HAS_OUTLINE] = options.hasOutline !== false && options.isShadowOnly !== true;
+    state[DRAW_STATE_IS_BODY_DRAWN] = options.isBodyDrawn !== false && options.isShadowOnly !== true;
     state[DRAW_STATE_LIGHT_SET] = options.lightSet !== void 0 && options.lightSet !== null ? options.lightSet : null;
     state[DRAW_STATE_BASE_COLOR_TEXTURE] = readTexture2(options.baseColorTexture);
     state[DRAW_STATE_EMISSIVE_TEXTURE] = readTexture2(options.emissiveTexture);
@@ -43573,6 +43622,9 @@ ${fragmentDefines}`) : solidFragmentHead;
     /** @private @type { Float64Array } */
     #instanceBufferShift = new System75.Float64Array(3);
     // 영구 인스턴스 버퍼 그리기의 월드 옮김. (drawMeshInstanceBuffer 가 정한다)
+    /** @private @type { Float32Array | null } */
+    #instanceValues = null;
+    // 지금 그리는 인스턴스 버퍼의 유니폼 값. (행렬 조각이 있는 꼴만, uploadDrawUniforms 가 올린다)
     /** @private @type { boolean } */
     #hasInstanceBufferShift = false;
     // 영구 인스턴스 버퍼 그리기에 옮김이 있는지.
@@ -46409,6 +46461,9 @@ ${fragmentDefines}`) : solidFragmentHead;
     uploadDrawUniforms(shaderProgram, modelElements, isSkinned, instancedMode, jointMatrices, instanceOrigin = null, isSkinnedDrawable = false) {
       this.writeUniformMatrix4(shaderProgram, "modelMatrix", modelElements);
       this.writeUniformFloats(shaderProgram, "instanced", 1, instancedMode);
+      if (this.#instanceValues !== null) {
+        uploadInstanceValues(this.getWebGL2RenderingContext(), shaderProgram, this.#instanceValues);
+      }
       if (instancedMode === 1) {
         if (instanceOrigin !== null) {
           this.writeUniformFloats(shaderProgram, "instanceOrigin", 3, instanceOrigin[0], instanceOrigin[1], instanceOrigin[2]);
@@ -47170,6 +47225,7 @@ ${fragmentDefines}`) : solidFragmentHead;
       const webGL2RenderingContext = this.getWebGL2RenderingContext();
       const drawBoundsKind = this.#drawBoundsKind;
       this.#drawBoundsKind = DRAW_BOUNDS_UNKNOWN2;
+      this.#instanceValues = instanceBuffer !== null ? instanceBuffer.uniformValues : null;
       const isProbeBatch = this.#isProbeBatch;
       this.#isProbeBatch = false;
       const textureStreaming = this.readActiveTextureStreaming();
@@ -50263,6 +50319,7 @@ ${isDissolved ? DISSOLVE_VERTEX_BODY_GLSL : ""}${morphLines}${alphaTestLines}${m
   }
   __name(composeLineVertexShader, "composeLineVertexShader");
   var LINE_VERTEX_SHADER = composeLineVertexShader(false);
+  var LINE_MATRIX_TEXT = "instanced > 0.5 ? mat4(vec4(instanceMatrix0.xyz, 0.0), vec4(instanceMatrix1.xyz, 0.0), vec4(instanceMatrix2.xyz, 0.0), vec4(instanceMatrix3.xyz + instanceOrigin, 1.0)) : modelMatrix";
   var LINE_FRAGMENT_SHADER = `#version 300 es
 precision highp float;
 in vec3 worldNormal;
@@ -50301,10 +50358,23 @@ void main() {
     return { vertexShader: isMorphed || isDissolved || isAlphaTested || isMaterialTextured ? composeLineVertexShader(isMorphed, isDissolved, isAlphaTested, isMaterialTextured) : LINE_VERTEX_SHADER, fragmentShader: composeLineFragmentShader(isDissolved, isDoubleSided, isAlphaTested, isMaterialTarget, isMaterialTextured, isUvMoved), attributeLocationTable: System76.Object.assign({ instanceLineId: TOON_INSTANCE_LINE_ID_LOCATION }, TOON_ATTRIBUTE_LOCATIONS) };
   }
   __name(readDepthNormalsProgramSources, "readDepthNormalsProgramSources");
-  function readLineVariantSources(variantIndex) {
-    return readDepthNormalsProgramSources((variantIndex & LINE_VARIANT_MORPH) !== 0, (variantIndex & LINE_VARIANT_DISSOLVE) !== 0, (variantIndex & LINE_VARIANT_DOUBLE_SIDED) !== 0, (variantIndex & LINE_VARIANT_ALPHA_TEST) !== 0, (variantIndex & LINE_VARIANT_MATERIAL_TARGET) !== 0, (variantIndex & LINE_VARIANT_MATERIAL) !== 0, (variantIndex & LINE_VARIANT_UV_MOTION) !== 0);
+  function readLineVariantSources(variantIndex, instanceLayout = null) {
+    const sources = readDepthNormalsProgramSources((variantIndex & LINE_VARIANT_MORPH) !== 0, (variantIndex & LINE_VARIANT_DISSOLVE) !== 0, (variantIndex & LINE_VARIANT_DOUBLE_SIDED) !== 0, (variantIndex & LINE_VARIANT_ALPHA_TEST) !== 0, (variantIndex & LINE_VARIANT_MATERIAL_TARGET) !== 0, (variantIndex & LINE_VARIANT_MATERIAL) !== 0, (variantIndex & LINE_VARIANT_UV_MOTION) !== 0);
+    return instanceLayout !== null ? insertLineInstanceMatrix(sources, instanceLayout, (variantIndex & LINE_VARIANT_MORPH) !== 0) : sources;
   }
   __name(readLineVariantSources, "readLineVariantSources");
+  function insertLineInstanceMatrix(sources, instanceLayout, isMorphed) {
+    const attributeLocationTable = System76.Object.assign({}, sources.attributeLocationTable);
+    for (const attribute of instanceLayout.getAttributes()) {
+      if (attribute.location >= 0) {
+        attributeLocationTable[attribute.name] = attribute.location;
+      }
+    }
+    const headAnchor = "mat4 readSkinMatrix() {";
+    const vertexShader = insertInstanceMatrix(sources.vertexShader, instanceLayout, headAnchor, LINE_MATRIX_TEXT, isMorphed ? "morphedPosition" : "vertexPosition").replace("in vec3 vertexPosition;\n", () => instanceLayout.readDeclarationSource() + "in vec3 vertexPosition;\n");
+    return { vertexShader, fragmentShader: insertInstanceFade(sources.fragmentShader, instanceLayout), attributeLocationTable };
+  }
+  __name(insertLineInstanceMatrix, "insertLineInstanceMatrix");
   function readReflectorTextures(material) {
     if (material === null || material === void 0 || material.getShader() === null) {
       return NO_REFLECTOR_TEXTURES;
@@ -50790,6 +50860,9 @@ void main() {
     /** @private @type { Array<object | null> } */
     #lineVariants = new System76.Array(LINE_VARIANT_COUNT).fill(null);
     // 모프, 디졸브, 양면, 알파 시험, 재질 판을 넣은 선의 판 프로그램. (자리는 LINE_VARIANT_ 비트의 합, 0 은 쓰지 않는다, { program, uniformValues, isFrameDirty, instanceOrigin }, 처음 그런 그리기 때 짓는다)
+    /** @private @type { Map<number, object> } */
+    #layoutLineVariants = new System76.Map();
+    // 행렬 조각이 있는 인스턴스 꼴의 선의 판 프로그램. (열쇠는 꼴 번호 x LINE_VARIANT_COUNT + 변형 번호, 칸은 #lineVariants 와 같다)
     /** @private @type { Array<ShaderProgram | null> } */
     #pendingLinePrograms = new System76.Array(LINE_VARIANT_COUNT).fill(null);
     // 미리 짓기가 컴파일을 맡겨 둔 선의 판 프로그램. (같은 자리, ToonRenderer.prewarmDrawQueue, 처음 그런 그리기나 미리 짓기 걸음이 끝내 쓴다)
@@ -51504,6 +51577,10 @@ void main() {
           lineVariant.isFrameDirty = true;
         }
       }
+      for (const lineVariant of this.#layoutLineVariants.values()) {
+        lineVariant.uniformValues.fill(System76.NaN);
+        lineVariant.isFrameDirty = true;
+      }
       return true;
     }
     //==============================================================================
@@ -51763,7 +51840,8 @@ void main() {
         return;
       }
       const instanceLayout = instanceBuffer.layout;
-      if (!instanceLayout.hasMatrix()) {
+      const isMatrixComposed = instanceLayout.getMatrixChunk() !== "";
+      if (!instanceLayout.hasMatrix() && !isMatrixComposed) {
         return;
       }
       const layoutFloatCount = instanceLayout.getFloatCount();
@@ -51804,6 +51882,10 @@ void main() {
         }
       }
       const vertexArrays = instanceBuffer.renderer.readInstanceVertexArrays(mesh, instanceBuffer);
+      if (isMatrixComposed) {
+        this.drawWithCount(mesh, shiftElements, count, lineId, 0, options.isMirrored === true, options, vertexArrays.body, null, instanceBuffer);
+        return;
+      }
       const instanceOrigin = hasShift ? [shiftX, shiftY, shiftZ] : null;
       this.drawWithCount(mesh, IDENTITY_ELEMENTS2, count, lineId, instanceLayout.hasLineId() ? 2 : 0, options.isMirrored === true, options, vertexArrays.body, instanceOrigin);
     }
@@ -51820,21 +51902,25 @@ void main() {
      * @param { object } options - drawMesh 의 꼴.
      * @param { WebGLVertexArrayObject } vertexArray - 그릴 버텍스 어레이. (모형의 몸이나 모형과 인스턴스 버퍼를 묶은 것)
      * @param { Array<number> | null } [instanceOrigin] - 인스턴스 행렬에 더할 옮김. ([x, y, z], 기본 null 이면 0)
+     * @param { object | null } [composedBuffer] - 꼴에 행렬 조각이 있는 인스턴스 버퍼. (그 꼴의 선의 판 프로그램으로 그린다, 기본 null)
      */
-    drawWithCount(mesh, modelElements, instanceCount, lineId, lineIdSource, isMirrored, options, vertexArray, instanceOrigin = null) {
+    drawWithCount(mesh, modelElements, instanceCount, lineId, lineIdSource, isMirrored, options, vertexArray, instanceOrigin = null, composedBuffer = null) {
       const webGL2RenderingContext = this.#webGL2RenderingContext;
       const morphWeights = readActiveMorphWeights(mesh, options.morphWeights);
       const isMorphed = morphWeights !== null;
       const isDissolved = readDissolveAmount(options) > 0;
       const surfaceVariant = readLineSurfaceVariant(options, this.#isMaterialDrawn);
       const variantIndex = (isMorphed ? LINE_VARIANT_MORPH : 0) | (isDissolved ? LINE_VARIANT_DISSOLVE : 0) | surfaceVariant;
-      const lineVariant = variantIndex !== 0 ? this.readLineVariant(variantIndex) : null;
+      const lineVariant = composedBuffer !== null ? this.readLayoutLineVariant(variantIndex, composedBuffer.layout) : variantIndex !== 0 ? this.readLineVariant(variantIndex) : null;
       const lineProgram = lineVariant !== null ? lineVariant.program : this.#lineProgram;
       if (lineVariant !== null) {
         lineProgram.useProgram();
         if (lineVariant.isFrameDirty) {
           webGL2RenderingContext.uniformMatrix4fv(lineProgram.getUniformLocation("viewProjectionMatrix"), false, this.#frame.viewProjectionElements);
           lineVariant.isFrameDirty = false;
+        }
+        if (composedBuffer !== null) {
+          uploadInstanceValues(webGL2RenderingContext, lineProgram, composedBuffer.uniformValues);
         }
         if (isMorphed) {
           this.uploadLineMorphUniforms(lineProgram, mesh.morph, morphWeights);
@@ -51945,6 +52031,40 @@ void main() {
         const sources = readLineVariantSources(variantIndex);
         lineProgram = new ShaderProgram(webGL2RenderingContext, sources.vertexShader, sources.fragmentShader, sources.attributeLocationTable);
       }
+      const lineVariant = this.createLineVariant(variantIndex, lineProgram);
+      this.#lineVariants[variantIndex] = lineVariant;
+      return lineVariant;
+    }
+    //==============================================================================
+    // 행렬 조각이 있는 인스턴스 꼴의 선의 판 프로그램 칸 반환. (꼴과 변형 번호마다 하나, 없으면 짓는다)
+    //==============================================================================
+    /**
+     * @param { number } variantIndex - 변형 번호. (LINE_VARIANT_ 비트의 합)
+     * @param { InstanceLayout3D } instanceLayout - 인스턴스 꼴.
+     * @returns { object } 선의 판 프로그램 칸.
+     * @private
+     */
+    readLayoutLineVariant(variantIndex, instanceLayout) {
+      const key = instanceLayout.getId() * LINE_VARIANT_COUNT + variantIndex;
+      let lineVariant = this.#layoutLineVariants.get(key);
+      if (lineVariant === void 0) {
+        const sources = readLineVariantSources(variantIndex, instanceLayout);
+        lineVariant = this.createLineVariant(variantIndex, new ShaderProgram(this.#webGL2RenderingContext, sources.vertexShader, sources.fragmentShader, sources.attributeLocationTable));
+        this.#layoutLineVariants.set(key, lineVariant);
+      }
+      return lineVariant;
+    }
+    //==============================================================================
+    // 선의 판 프로그램의 칸 짓기. (샘플러 유닛을 걸고 값을 모르는 상태로 둔다)
+    //==============================================================================
+    /**
+     * @param { number } variantIndex - 변형 번호.
+     * @param { ShaderProgram } lineProgram - 지은 프로그램.
+     * @returns { object } 선의 판 프로그램 칸. ({ program, uniformValues, isFrameDirty, instanceOrigin })
+     * @private
+     */
+    createLineVariant(variantIndex, lineProgram) {
+      const webGL2RenderingContext = this.#webGL2RenderingContext;
       const previousProgram = webGL2RenderingContext.getParameter(webGL2RenderingContext.CURRENT_PROGRAM);
       lineProgram.useProgram();
       for (const [samplerName, unit, variantBit] of LINE_SAMPLER_UNIT_LIST) {
@@ -51953,9 +52073,7 @@ void main() {
         }
       }
       webGL2RenderingContext.useProgram(previousProgram);
-      const lineVariant = { program: lineProgram, uniformValues: new System76.Float32Array([System76.NaN, System76.NaN, System76.NaN, System76.NaN]), isFrameDirty: true, instanceOrigin: new System76.Float64Array(3) };
-      this.#lineVariants[variantIndex] = lineVariant;
-      return lineVariant;
+      return { program: lineProgram, uniformValues: new System76.Float32Array([System76.NaN, System76.NaN, System76.NaN, System76.NaN]), isFrameDirty: true, instanceOrigin: new System76.Float64Array(3) };
     }
     //==============================================================================
     // 갈래를 넣은 선의 판 프로그램 미리 짓기. (짓지 못하면 알리고 false)
@@ -52994,6 +53112,10 @@ void main() {
           this.#pendingLinePrograms[variantIndex] = null;
         }
       }
+      for (const lineVariant of this.#layoutLineVariants.values()) {
+        lineVariant.program.destroy();
+      }
+      this.#layoutLineVariants.clear();
       if (this.#whiteTexture !== null) {
         webGL2RenderingContext.deleteTexture(this.#whiteTexture);
         this.#whiteTexture = null;
@@ -63837,11 +63959,11 @@ void main() {
         const isShadowPassAvailable = !state[DRAW_STATE_IS_FAKE_SHADOW] && (material === null || material.getCastsShadow()) && item.shader.hasPass(ShaderPass.shadowCaster);
         item.castsShadow = state[DRAW_STATE_CASTS_SHADOW] && isShadowPassAvailable;
         item.castsCharacterShadow = state[DRAW_STATE_CASTS_CHARACTER_SHADOW] && isShadowPassAvailable;
-        item.drawsDepthNormals = !item.isTransparent && !item.isAfterPostProcess && item.shader.hasPass(ShaderPass.depthNormals) && !HIDDEN_DEPTH_COMPARE_INDEX_LIST.includes(state[DRAW_STATE_DEPTH_COMPARE]);
+        item.drawsDepthNormals = item.options.isShadowOnly !== true && !item.isTransparent && !item.isAfterPostProcess && item.shader.hasPass(ShaderPass.depthNormals) && !HIDDEN_DEPTH_COMPARE_INDEX_LIST.includes(state[DRAW_STATE_DEPTH_COMPARE]);
         item.isSubsurfaceScattered = !item.isTransparent && !item.isAfterPostProcess && material !== null && item.shader.hasPass(ShaderPass.subsurface) && state[DRAW_STATE_IS_BODY_DRAWN] && material.isSubsurfaceScattered();
         isSubsurfaceFound = isSubsurfaceFound || item.isSubsurfaceScattered;
         const isHairShadowDrawable = !item.isTransparent && !item.isAfterPostProcess;
-        item.castsHairShadow = state[DRAW_STATE_IS_HAIR_SHADOW_CASTER] && isHairShadowDrawable;
+        item.castsHairShadow = item.options.isShadowOnly !== true && state[DRAW_STATE_IS_HAIR_SHADOW_CASTER] && isHairShadowDrawable;
         item.receivesHairShadow = state[DRAW_STATE_RECEIVES_HAIR_SHADOW] && isHairShadowDrawable && state[DRAW_STATE_IS_BODY_DRAWN] && !HIDDEN_DEPTH_COMPARE_INDEX_LIST.includes(state[DRAW_STATE_DEPTH_COMPARE]);
         isHairCasterFound = isHairCasterFound || item.castsHairShadow;
         isHairReceiverFound = isHairReceiverFound || item.receivesHairShadow;
@@ -64022,7 +64144,7 @@ void main() {
             keySet.add(key);
             requests.push({ material, instanceLayout, featureMask, lightFeatureMask, isPointLightListed, isBodyDrawn, isMorphed, isLodFaded, isShadowAlphaTested, isShadowDissolved, outlineFeatureMask });
           }
-          if (item.drawsDepthNormals) {
+          if (item.drawsDepthNormals && (instanceLayout === null || instanceLayout.getMatrixChunk() === "")) {
             const surfaceVariant = readLineSurfaceVariant(item.options, this.#isReflectorTextureFound);
             for (const morphVariant of hasMorphTargets ? [0, LINE_VARIANT_MORPH] : [0]) {
               for (const dissolveVariant of dissolveStateCount === 2 ? [0, LINE_VARIANT_DISSOLVE] : [0]) {
@@ -65854,6 +65976,9 @@ void main() {
       while (itemIndex < opaqueItemList.length) {
         const item = opaqueItemList[itemIndex];
         itemIndex += 1;
+        if (item.options.isShadowOnly === true) {
+          continue;
+        }
         if (isReflectionShareFrame) {
           renderer.setReflectionShareWritten(item.isReflectionShare);
         }

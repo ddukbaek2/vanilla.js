@@ -76124,7 +76124,7 @@
 						{
 							"kind": "constructor",
 							"name": "constructor",
-							"signature": "constructor(attributes)",
+							"signature": "constructor(attributes, matrixChunk = \"\")",
 							"params": [
 								{
 									"name": "attributes",
@@ -76133,11 +76133,19 @@
 										"ko": "{ name, size } 의 배열.",
 										"en": "Array of { name, size }."
 									}
+								},
+								{
+									"name": "matrixChunk",
+									"type": "string",
+									"description": {
+										"ko": "인스턴스의 모형 행렬을 짓는 GLSL. (엔진 안에서만 쓴다, 기본 빈 글)",
+										"en": ""
+									}
 								}
 							],
 							"description": {
-								"ko": "생성. (이름이 겹치거나, 크기가 맞지 않거나, 사용자 어트리뷰트가 너무 많으면 던진다)",
-								"en": "Constructor. (throws if names overlap, sizes do not fit, or there are too many user attributes)"
+								"ko": "생성. (이름이 겹치거나, 크기가 맞지 않거나, 사용자 어트리뷰트가 너무 많으면 던진다)\n- matrixChunk 는 엔진 안에서만 쓴다: mat4 readInstanceMatrix(mat4 objectMatrix, vec3 localPosition) 을 내는 GLSL. (insertInstanceMatrix 머리말)",
+								"en": ""
 							},
 							"since": "0.4.3",
 							"source": "src/graphics3d/renderer3d.js",
@@ -78285,8 +78293,8 @@
 				{
 					"name": "ToonRenderer",
 					"summary": {
-						"ko": "툰 렌더러. (MeshBuilder 와 readGlbArrays 의 배열을 한 색 재질과 바깥선으로 그린다)\n- Renderer3D 를 상속한다. 프레임 시작과 끝, GL 상태 적어 두기와 되돌리기, 화면 사각형, 카메라 상대 렌더 원점, 프레임 블록 고리, 프레임 통계는 Renderer3D 의 것이고,\n  여기서는 beginFrame, forgetAllUniformValues, writeFrameBlockValues, destroy 를 덮어써 품질과 그림자, 툰 유니폼 기억, 프레임 블록의 툰 칸, 툰 자원을 더한다.\n- 빛: ToonLightSet 하나를 기본으로 든다. 해(방향과 색, 그림자), 하늘색과 땅색의 바탕빛, 채움 빛, 점광과 스포트라이트(TOON_MAXIMUM_POINT_LIGHTS 까지), 림 빛, 하이라이트, 빛 꼴(÷π).\n  셀 셰이딩은 그늘 램프다. (유니티 툰 셰이더의 바탕, 1 차 그늘, 2 차 그늘과 Step, Feather, 그림자는 그늘 색으로 들어간다, 경계는 fwidth 로 계단 없이, 램프 텍스처도 된다)\n  해는 램프 색을 통째로, 채움 빛과 점광과 스포트라이트는 램프의 밝기 단계를 받는다. 하이라이트와 림은 단단한 툰 꼴에서 부드러운 꼴까지. 셈은 ToonLightSet 머리말에 있다.\n  setLight, setSunDirection, setFillLight, setShade, setShadeRamp, clearShadeRamp, setBandCount, setBandRamp, setRampTexture, setSpecularRamp, clearSpecularRamp, setRimLight, setRimShade, setBacklight, setSpecular, setPointLights, setPointLightLimit,\n  setLightModel 은 기본 묶음을 고친다. 그리기마다 options.lightSet 으로 다른 묶음(createLightSet)을 줄 수 있다. (재질마다 그늘 색이 다를 때)\n- 노멀: 모형 행렬과 본 행렬의 왼쪽 위 3x3 의 역행렬의 전치로 옮긴다. (늘이고 줄인 모형도 빛이 맞다, 정점 조각이 고친 행렬도 같다)\n- 재질: 꼭짓점의 색(sRGB), 빛남(바탕색에 곱해 더함), 빛을 받지 않음. 꼭짓점 UV(arrays.uvData, 2 씩)가 있으면 텍스처를 읽는다.\n- 그리기 꼴(options, 기본값이면 지금까지와 같은 화면):\n  tintColor [r, g, b, a] sRGB 와 alpha. tintAmount 를 주면(0 ~ 1) 틴트를 곱하지 않고 sRGB 로 섞는다. (맞은 번쩍임, 고장 빨강, 선형 색 공간은 선형으로 섞는다)\n  glowScale 꼭짓점 빛남의 배(기본 1), colorScale 마지막 선형 색의 배(기본 1, 거울에 비친 모습을 어둡게), emissiveColor [r, g, b] sRGB 와 emissiveIntensity(선형 배, 기본 1, 색 기본 검정).\n  baseColorTexture(바탕색에 곱함, 알파는 불투명도에), emissiveTexture(빛남 색에 곱함), uvTransform [u 옮김, v 옮김, u 배, v 배] (KHR_texture_transform 의 offset, scale).\n  uvMotion { rotation, pivot, axes, maskTexture } 은 바탕 UV 의 움직임이다. 배를 건 UV 를 pivot (기본 [0.5, 0.5]) 둘레로 rotation (라디안, 기본 0, u' = cos u + sin v, v' = -sin u + cos v) 만큼 돌린 뒤 uvTransform 의 옮김을 더한다.\n  maskTexture (isColorData false) 는 배만 건 UV 로 읽은 R 을 돌림과 옮김에 곱하는 마스크다. axes [U 축 u, U 축 v, V 축 u, V 축 v] (기본 [1, 0, 0, 1]) 는 꼭짓점 UV 에 옮김이 이미 구워진 모형에서 돌림이 볼 두 축이다. (VRM MToon 의 UV Animation)\n  바탕색, 빛남, 노멀 맵, 마스크, 그늘 색, 컨트롤 텍스처, 해칭과, 껍데기 바깥선의 텍스처, 알파 시험 그림자와 선의 판의 알파 시험이 같이 움직인다. 데칼, 라이트맵, 디졸브는 제 UV 그대로고 상자 투영에는 걸리지 않는다. 준 그리기만 기능 비트 uvMotion 으로 그린다.\n  decalTexture 는 바탕색 위에 알파로 덮는다(색 = 텍스처 x decalColor). decalEmission 만큼 그 색으로 빛난다. decalUvTransform 은 묶음 그림의 한 칸을 고를 때.\n  alphaCutoff 는 불투명도가 그보다 작은 화소를 버린다. (0 이면 끔, glTF MASK)\n  해 그림자와 점광 그림자의 깊이도 같은 불투명도(alpha, tintColor 와 인스턴스 틴트 알파, 바탕 텍스처 알파)로 버려 그림자가 오린 모양을 따른다. (유니티 URP ShadowCaster 의 _ALPHATEST_ON, 머티리얼 표면 조각이 바꾼 알파는 그림자에 들지 않는다)\n  isAlphaIgnored (기본 false) 가 true 면 바탕 텍스처의 알파를 불투명도에 곱하지 않는다. (glTF OPAQUE, 투명한 판에 그려도 알파가 1 이고 alpha 로 흐려도 고르게 비친다) alphaCutoff 를 주거나 blendMode 를 alpha 밖으로 정하면 읽는다.\n  cullMode (CullMode, 기본은 재질의 것, 재질도 없으면 back) 는 면 버리기다. off 면 양면, front 면 뒷면만 그린다. (glTF doubleSided)\n  몸과 해, 점광, 가짜 그림자, 앞머리 그림자와 선의 판(화면 공간 바깥선, 모서리 어둠, 깊이 림, 화면 공간 반사)이 같이 따르고 뒷면의 노멀은 보이는 쪽으로 뒤집는다. 바깥선 껍데기는 이 값과 상관없이 껍데기의 뒷면만 그린다.\n  LitMaterial 과 UnlitMaterial 을 준 그리기도 이 값이 재질의 것보다 먼저다. 값이 다른 그리기는 자동 인스턴싱으로 묶지 않는다.\n  blendMode: ToonBlendMode.alpha(기본, 곧은 알파), premultiplied(미리 곱한 알파), additive(더하기). alpha 가 아니면 비치는 것으로 그린다.\n  stencilState (StencilState, 기본은 재질의 것, 재질도 없으면 스텐실을 쓰지 않음) 는 몸과 바깥선 껍데기에 같이 거는 스텐실이다. 재질의 것을 이 그리기만 끄려면 new StencilState() 를 준다. (늘 통과하고 아무것도 바꾸지 않는다)\n  depthCompare (CompareFunction, 기본은 재질의 것, 재질도 없으면 lessEqual) 는 깊이 비교다. greater 면 다른 것에 가려진 자리만 그린다.\n  depthWrite (기본은 불투명하면 true, 비치면 false) 는 깊이를 쓸지다. 비치는 것에 true 를 주면 그 그리기는 깊이를 쓴다.\n  renderQueue (0 ~ 5000, 기본 -1 이면 재질의 것, 재질도 정하지 않았으면 불투명 2000, 알파 시험 2450, 비침 3000) 는 그리기 줄이 그리는 차례 값이다. 작은 것부터 그린다. 렌더러를 바로 부르면 부른 차례대로라 보지 않는다.\n  불투명한 것과 비치는 것은 이 값과 상관없이 따로 모아 그린다. 바깥선 껍데기는 불투명한 몸을 다 그린 뒤 같은 차례로 그린다. 스텐실에 기대는 차례(눈썹 다음 머리카락 같은 것)는 이 값으로 정한다.\n  스텐실, 깊이 비교, 깊이 쓰기는 그림자 깊이 판과 선의 판에 걸지 않는다. 프로브를 찍는 판에는 스텐실이 없어 스텐실만 걸지 않는다. 값이 다른 그리기는 자동 인스턴싱으로 묶지 않는다. 셰이더는 바뀌지 않는다. (유니티 툰 셰이더의 Stencil, lilToon 의 Stencil 자리)\n  깊이 먼저(isDepthPrepassed)와 같이 주면 깊이만 먼저 그릴 때는 스텐실을 견주기만 하고 색을 칠할 때 한 번 바꾼다. 깊이 비교가 lessEqual 이 아닌 그리기는 깊이를 먼저 그리지 않는다.\n  isFakeShadow (기본 false) 가 true 면 몸과 바깥선 대신 가짜 그림자를 그린다. (drawMeshFakeShadow 와 같다, 그리기 줄과 인스턴스 그리기에 넘길 때) 머리카락이 얼굴에 드리우는 또렷한 그림자를 그림자 맵 없이 그리는 데 쓴다.\n  모형을 normalize(해가 나아가는 쪽 + fakeShadowDirection (월드 [x, y, z], 기본 [0, 0, 0])) x fakeShadowOffset (월드 거리, 기본 0.02) 만큼 밀어, 바탕색에 fakeShadowColor ([r, g, b] sRGB, 기본 [0.8, 0.7, 0.75]) 를 곱한다.\n  해는 그리기의 빛 묶음(lightSet)의 것이고, sunDirectionOverride 를 주면 몸처럼 그것으로 바꾼다. 색은 선형 색을 담는 판이면 선형으로 바꿔 곱한다. 빛, 텍스처 색, 틴트는 읽지 않는다.\n  그릴 자리는 꼴의 stencilState 로 고른다. (재질의 것은 보지 않는다) 얼굴이 51 을 남기고 머리카락이 0 을 남긴 뒤, 가짜 그림자를 { reference: 51, compare: equal } 로 그리면 얼굴에만 나온다.\n  compare 가 equal 이고 passOperation 이 keep 이면 엔진이 incrementWrap 으로 바꿔 걸어, 머리카락이 여러 겹이거나 여러 모형의 그림자가 겹쳐도 한 번만 어두워진다. (그린 자리의 스텐실이 1 커진다, keep 밖의 연산을 주면 그대로 쓴다)\n  depthCompare 의 기본은 always 다. (민 머리카락이 얼굴 속에 묻혀도 나오게, 앞에 다른 것이 있으면 그것이 스텐실을 바꾸게 한다) depthWrite 의 기본은 false 다.\n  그리기 줄은 비치는 것으로 다뤄 불투명한 것과 바깥선 뒤에 그리고, renderQueue 의 기본은 2500 이라 비치는 것 가운데 먼저다. 그림자를 드리우지 않고 선의 판과 프로브에 들지 않는다.\n  모프, 뼈대, 머티리얼 정점 조각, 디졸브, alphaCutoff (바탕 텍스처 알파), lodFade 는 몸과 같이 걸린다. LitMaterial 과 UnlitMaterial 을 주면 정점 조각과 알파 시험은 재질의 것이다. (cullMode 는 몸과 같다)\n  isHairShadowCaster, receivesHairShadow (기본 false) 는 앞머리 그림자를 드리우는 것(머리카락)과 받는 것(얼굴)이다. 그리기 줄이 읽어 품질 단계에 맞는 길로 그린다. (DrawQueue3D.setHairShadow, 렌더러를 바로 부르면 보지 않는다)\n  softEdge 는 pow(|dot(N, V)|, softEdge) 를 불투명도에 곱해 가장자리를 엷게 한다. (0 이면 끔, 프레넬 꼴)\n  isMirrored 는 감기를 뒤집어 그린다. 주지 않으면 모형 행렬의 행렬식이 음수일 때 스스로 뒤집는다. 보기 행렬이 거울에 비쳤으면 그것도 더해 뒤집는다.\n  indexStart, indexCount 는 몸의 꼭짓점 번호 가운데 그 자리만 그린다. (GLB 재질 범위, 숨긴 부분) outlineIndexStart, outlineIndexCount 는 바깥선 껍데기.\n  material(재질, ToonMaterial 이나 재질 바탕 MaterialBase 를 상속한 것, 셰이더 조각을 끼운다, 주지 않으면 툰 기본 재질 값과 이 꼴로 그린다), textures({ 유니폼 이름: 텍스처 }), onBeforeDraw(program, webGL2RenderingContext, ToonProgramKind) 는 확장 자리다. (toonmaterial.js 머리말)\n  lightSet(ToonLightSet) 은 그 그리기의 빛 묶음이다.\n  receivesShadow (기본 true) 가 false 면 해의 그림자를 보지 않는다. shadeOffset 은 빛을 받는 몫에 더해 그늘 경계를 옮긴다. (길티기어 Xrd 의 꼭짓점 색 문턱, 유니티 툰 셰이더의 Shading Grade Map 꼴)\n  castsCharacterShadow (기본 false) 는 해 그림자 판의 캐릭터 칸(ShadowMap.setCharacterShadowEnabled)에도 드리운다. (DrawQueue3D.drawShadows 가 읽는다, castsShadow 와 상관없다, 비치는 것은 드리우지 않는다)\n  receivesCharacterShadow (기본 false) 는 캐릭터 칸의 그림자까지 받는다. 장면 칸과 캐릭터 칸 가운데 더 어두운 쪽을 써서 겹친 자리가 두 번 어두워지지 않는다. 캐릭터 칸은 캐릭터 둘레만 덮어 텍셀이 촘촘하니 그림자 가장자리가 덜 계단진다.\n  캐릭터 몸은 castsShadow: false, castsCharacterShadow: true, receivesCharacterShadow: true 로, 그 그림자가 질 땅은 receivesCharacterShadow: true 로 준다. (받는 것만 받고, 켜지 않은 그리기에는 캐릭터 칸의 그림자가 없다)\n  castsShadow 를 켠 채 두면 캐릭터 칸이 없는 품질 단계에서도 장면 칸에 그림자가 남는다. 대신 캐릭터가 움직일 때 장면 칸도 덧그린다. receivesShadow 가 false 면 둘 다 받지 않는다. (LitMaterial 도 받는다)\n  언리얼 프리미티브의 cast_inset_shadow (https://dev.epicgames.com/documentation/en-us/unreal-engine/python-api/class/PrimitiveComponent) 와 같은 자리의 기능이다. \"Whether this component should create a per-object shadow that gives higher effective shadow resolution.\"\n  shadowExtinction (1 / 월드 거리, 0 이상, 기본 0 이면 끔) 은 그림자 꿰뚫음이다. 해 그림자가 가린 것의 두께에 따라 옅어져 귀나 손가락처럼 얇은 곳의 그림자가 부드럽게 비친다. 받는 몫은 exp(-shadowExtinction x 두께) 다.\n  두께는 빛 쪽 겉면에서 받는 면까지의 월드 거리다. (그림자 판에서 읽으니 텍셀의 반쯤까지 어긋날 수 있다) 1 이면 1 만큼 지난 자리가 36%, 10 이면 0.1 만큼 지난 자리가 36% 빛을 받는다. 0 은 다 비치는 것이 아니라 셈을 끈 것(가리면 0)이다.\n  거르기 셋(ShadowFilter)과 캐릭터 칸에 모두 걸리고, 점광과 스포트라이트 그림자에는 걸지 않는다. 켠 그리기만 갈래 shadowExtinction 을 넣은 몸 변형으로 그린다. (품질 항목 shadowPenetration 이 거짓이면 무시한다, setShadowExtinctionEnabled)\n  LitMaterial 그리기에도 걸린다. 이 값이 0 이면 재질의 값(LitMaterial.setShadowExtinction)을 쓴다.\n  언리얼 툰 프로필 shadow_extinction_coefficient (https://dev.epicgames.com/documentation/en-us/unreal-engine/python-api/class/ToonProfileStruct)\n  \"A value of 1 means that exp(-1)=36% of the energy will remain after 1 meter.\"\n  specularScale, rimScale (기본 1) 은 그 그리기의 하이라이트와 림 배다. (0 이면 없음, 재질마다의 세기)\n  normalTexture 는 접선 공간 노멀 맵이다. (RGB = 노멀 x 0.5 + 0.5, 접선 틀은 화면 미분으로 셈하니 모형에 접선 어트리뷰트가 없어도 된다) normalTexture 는 색 자료가 아니니 createTexture 의 isColorData 를 false 로 짓는다. createCompressedTexture 로 지은 BC5(빨강과 초록)면 xy 에서 z 를 되살린다. normalScale (기본 1) 은 맵 노멀의 xy 배다. (0 이면 모형 노멀 그대로, glTF normalTexture.scale 과 같은 셈)\n  boxProjectionScale (기본 0 이면 끔) 를 주면 바탕색과 노멀 맵을 모형 좌표의 상자 투영(면 노멀이 가장 큰 축의 나머지 두 좌표 x 값)으로 읽는다. UV 없는 모형용. (유니티 Triplanar, 언리얼 WorldAlignedTexture)\n  minimumBrightness (기본 0) 는 빛을 받는 몸 색의 밝기 바닥이다. 확산 몫을 바탕색 x 그 값 아래로 내리지 않아 그늘이 새까맣게 가라앉지 않는다. (lilToon 의 明るさの下限, 유니티 툰 셰이더의 최소 밝기와 같은 뜻) 하이라이트, 림, 빛남은 그 위에 그대로 더한다. 0 이면 화면이 그대로다.\n  maximumBrightness (기본 0 이면 끔) 는 그 천장이다. 확산 몫을 바탕색 x 그 값 위로 올리지 않아 센 빛에 하얗게 날지 않는다. (채널마다, 확산 = 바탕색 x clamp(빛, minimumBrightness, maximumBrightness), lilToon 의 明るさの上限)\n  하이라이트, 림, 빛남은 그 위에 그대로 더한다. 0 보다 큰 값을 준 그리기만 기능 비트 maximumBrightness 로 그 셈을 넣은 몸 변형으로 그린다. (0 이면 셈이 없다)\n  maskTexture 는 텍셀마다 R 을 하이라이트, G 를 림, B 를 매트캡 세기에 곱하는 마스크다. (유니티 툰 셰이더의 High Color Mask, Rim Light Mask, MatCap Mask 를 한 장에 묶음) maskTexture 는 색 자료가 아니니 createTexture 의 isColorData 를 false 로 짓는다.\n  UV 는 노멀 맵과 같다. (uvTransform 을 건 UV, 상자 투영이면 상자 UV) 마스크를 주지 않은 그리기는 기능 비트로 샘플러와 셈이 프로그램에서 빠져 화면과 비용이 그대로다.\n  A 는 그늘 경계 옮김이다. shadeGradeStrength (기본 0 이면 끔) 를 주면 (A x 2 - 1) x shadeGradeStrength 를 shadeOffset 처럼 빛을 받는 몫에 더한다. (0.5 는 그대로, 밝을수록 빛 쪽, 해, 채움 빛, 점광 모두)\n  (유니티 툰 셰이더의 Shading Grade Map, lilToon 의 AO マップ, 언리얼 툰 프로필의 diffuse_ramp_offset_texture 와 같은 셈) maskTexture 와 0 보다 큰 값을 함께 준 그리기만 기능 비트 shadeGrade 로 그 셈을 넣은 몸 변형으로 그린다.\n  shadeColorTexture 는 그늘 색 텍스처다. (sRGB 색 자료, UV 는 노멀 맵과 같다) shadeColorBlend (ToonShadeColorBlend.multiply 기본이면 바탕색 x 텍셀, replace 면 텍셀) 로 그늘 쪽 바탕색을 정하고 해를 받는 몫으로 바탕색과 섞는다.\n  해를 다 받는 밝은 면은 바탕색 그대로다. (유니티 툰 셰이더의 1st Shade Map, 길티기어 Xrd 의 틴트 텍스처, lilToon 의 그늘 색 텍스처) 그 뒤 빛 셈은 그대로라 그늘 단 색이 다시 곱해진다.\n  replace 로 유니티 툰 셰이더처럼 그림 색을 그대로 보이려면 그늘 램프의 그늘 단 색을 밝게 둔다. (setShade 의 color, setShadeRamp)\n  faceShadowTexture 는 얼굴 그림자 맵이다. (R 이 문턱, 빛이 faceRight 쪽에서 올 때를 그린 것, 색 자료가 아니니 createTexture 의 isColorData 를 false 로, 거리장처럼 매끈하게 그린 것을 권함)\n  얼굴은 노멀로 해 그늘을 셈하지 않고, 해 방향을 머리의 수평면에 내려 앞에서 얼마나 돌았는지(앞 0, 옆 0.5, 뒤 1)를 문턱과 견줘 문턱이 크면 빛, 작으면 그늘로 손그림 모양대로 낸다.\n  해가 왼쪽이면 u 를 1 - u 로 뒤집어 읽으니 얼굴 UV 는 u = 0.5 를 두고 좌우 대칭이어야 한다. (하이파이 러시, 명조의 얼굴 그림자, 언리얼 툰의 거리장 램프 오프셋)\n  faceForward [x, y, z] (월드, 기본 [0, 0, 1]) 는 머리 앞, faceRight [x, y, z] (월드, 기본 [1, 0, 0]) 는 얼굴 UV 의 u 가 커지는 쪽이다. faceShadowSoftness (기본 0.02) 는 문턱 경계의 부드러움이다.\n  해의 램프 자리와 받는 몫만 바뀌고 채움빛, 점광, 그림자 맵은 그대로다. 뼈대 캐릭터는 모형 행렬이 아니라 머리 뼈가 도니 게임이 머리 뼈의 앞과 오른쪽(월드)을 그리기마다 준다.\n  hairHighlightStrength, hairHighlightSecondaryStrength (기본 0 이면 끔) 를 주면 머리카락 이방성 하이라이트 두 겹을 더한다. (Kajiya-Kay 셈에 Scheuermann 의 접선 옮기기, 붕괴3rd 의 두 겹, 문턱 0.5 의 툰 띠)\n  접선은 노멀 맵과 같은 화면 미분 틀에서 머리카락 결을 따라 UV 의 v 쪽(hairTangentAxis \"v\", 기본)이나 u 쪽(\"u\")이다. (모형에 접선 어트리뷰트가 없어도 된다, UV 는 노멀 맵과 같다)\n  첫째 겹은 hairHighlightColor [r, g, b] sRGB (기본 흰색), hairHighlightExponent (기본 80), hairHighlightShift (기본 0.1, 접선을 노멀 쪽으로 옮겨 띠를 결을 따라 옮김)이다.\n  둘째 겹은 hairHighlightSecondaryColor (기본 [1, 0.9, 0.8]), hairHighlightSecondaryExponent (기본 20), hairHighlightSecondaryShift (기본 -0.1)이다. hairHighlightFeather (기본 0.1) 는 띠 경계의 부드러움이다.\n  hairShiftTexture 는 R 을 텍셀마다 두 겹의 이동에 더하는 잡음이다. (0 ~ 1 을 -0.5 ~ 0.5 로, isColorData false) 해의 받는 몫과 해 빛색을 곱해 하이라이트에 더하니 specularScale 과 마스크 텍스처의 R 이 같이 곱해진다.\n  controlTexture 는 채널마다 다른 값을 묶은 컨트롤 텍스처다. (색 자료가 아니니 isColorData false, UV 는 노멀 맵과 같다) R 은 머리카락 하이라이트 이동 잡음, G 는 램프 줄 고르기(rampRowFromControl), B 는 시차 높이(isParallaxHeightFromControl), A 는 디졸브 마스크(dissolveMode mask)다.\n  hairShiftScale (기본 0 이면 끔) 은 R 잡음의 배다. (0 ~ 1 을 (R - 0.5) x 배로, 1 이면 hairShiftTexture 와 같은 화소) hairShiftTexture 는 controlTexture 의 R 과 hairShiftScale 1 과 같다.\n  controlTexture 를 주면 hairShiftTexture 는 쓰지 않는다. (한 유닛을 같이 쓴다, 유니티 HDRP Mask Map 처럼 채널을 한 장에 묶는 꼴)\n  그늘 색 텍스처, 얼굴 그림자 맵, 머리카락 하이라이트를 주지 않은 그리기는 기능 비트로 샘플러와 셈이 프로그램에서 빠져 화면과 비용이 그대로다.\n  rampRow (기본 0) 는 여러 줄 램프 텍스처(빛 묶음 setRampTexture 의 rowCount)에서 이 그리기가 읽을 확산 줄이다. (0 부터, 반올림하고 확산 줄 수 - 1 로 막는다, 반사 줄이 있으면 반사도 같은 줄)\n  rampRowFromControl (기본 false) 이 true 고 controlTexture 를 주면 텍셀마다 G x (확산 줄 수 - 1) 을 반올림한 줄을 읽는다. (rampRow 대신, 피부, 옷, 머리카락을 한 재질에서 다른 램프로, 붕괴3rd 의 Multi-Channel 2D Ramp)\n  한 줄 램프 텍스처나 램프 텍스처가 없는 빛 묶음이면 두 꼴 모두 화면에 닿지 않는다. 확산 줄이 둘 이상이거나 반사 줄이 있는 빛 묶음만 빛 기능 비트 rampRows 로, G 로 고르는 그리기만 기능 비트 rampRowControl 로 그 셈을 넣은 몸 변형으로 그린다.\n  specularRampOffsetStrength (기본 0) 는 반사 램프 좌표 옮김 세기다. 반사 램프(빛 묶음 setSpecularRamp 나 램프 텍스처의 반사 줄)를 쓰는 빛 묶음에서 maskTexture 의 A 를 (A x 2 - 1) x 세기로 블린 퐁 값에 더해 램프를 읽는다.\n  (언리얼 툰 프로필의 specular_ramp_offset_texture, A 는 shadeGradeStrength 와 같은 채널이다) 반사 램프를 쓰지 않는 빛 묶음이면 화면에 닿지 않는다.\n  vertexShadeOffsetChannel (ToonVertexDetailChannel 의 \"x\", \"y\", \"z\", \"w\", 기본 null 이면 끔) 을 주면 꼭짓점 무늬 칸(vertexDetail)의 그 채널 c 로 (c x 2 - 1) x vertexShadeOffsetScale (기본 1) 을\n  shadeOffset 처럼 빛을 받는 몫에 더한다. (0.5 는 그대로, 해, 채움 빛, 점광 모두, 길티기어 Xrd 의 꼭짓점 색 문턱)\n  vertexDiffuseChannel (기본 null 이면 끔) 을 주면 k = mix(1, 그 채널, vertexDiffuseStrength (0 ~ 1, 기본 1)) 로 해를 받는 몫(그림자를 곱하기 전) c 를 mix(1, c, k) 로 바꾼다.\n  (k 가 0 이면 늘 밝음, 붕괴3rd 의 꼭짓점 색 마스크로 얼굴 확산 줄이기, 얼굴 그림자 맵을 준 그리기는 얼굴 문턱으로 정한 몫에 건다) 채움 빛과 점광은 그대로다.\n  무늬 칸은 MeshBuilder.addPart 의 detail, MeshBuilder.writeVertexDetails, readGlbArrays 의 vertexColorUsage \"detail\"(COLOR_0 의 RGBA) 로 담는다.\n  무늬 칸을 쓰는 셰이더 조각(머티리얼)의 모형에는 이 채널을 고르지 않는다. 채널을 고른 그리기만 기능 비트 vertexShade 로 그 셈을 넣은 몸 변형으로 그린다. (문턱 배 0, 확산 세기 0 은 끈 것)\n  sunDirectionOverride [x, y, z] (기본 null 이면 끔, 빛이 나아가는 쪽) 를 주면 그 그리기의 해 방향을 덮는다. 해의 확산, 하이라이트, 머리카락 하이라이트, 림, 림 그늘, 얼굴 그림자 맵이 덮은 방향을 쓰고 해 그림자 맵은 진짜 해 그대로다.\n  sunDirectionSpace (ToonSunDirectionSpace.object 기본이면 모형 행렬의 3x3 을 곱함, view 면 카메라 공간, world 면 월드) 로 방향을 읽어 모형이나 카메라가 돌아도 같은 쪽을 밝게 둔다.\n  sunDirectionBlend (ToonSunDirectionBlend.replace 기본이면 덮은 방향, add 면 장면 해 방향(길이 1)에 덮은 방향(준 길이가 무게)을 더해 정규화) 로 합친다.\n  (길티기어 Xrd 의 캐릭터마다 빛 방향, 유니티 툰 셰이더의 내장 빛 방향, lilToon 의 ライト方向のオーバーライド, 명조의 캐릭터 빛 파이프라인) 렌더러가 그리기마다 월드 방향으로 셈해 올리고, 준 그리기만 기능 비트 sunOverride 로 그린다.\n  object 공간의 그리기는 자동 인스턴싱으로 묶지 않는다. drawMeshInstanced 는 첫 인스턴스의 행렬, drawMeshInstanceBuffer 는 단위 행렬로 셈한다. (인스턴스마다 돌리지 않는다)\n  matcapTexture 는 보기 공간 노멀로 읽는 매트캡이다. matcapStrength (기본 1), matcapBlend (ToonMatcapBlend.multiply 기본, add)\n  matcapBlur (기본 0) 는 매트캡을 읽는 밉 단계다. (흐림, 밉을 지은 텍스처(isMipmapped)만 흐려지고 밉이 없는 텍스처는 0 단계와 같다)\n  matcapUvScale (기본 1) 은 매트캡 UV 의 배다. (가운데 둘레로, 1 보다 크면 텍스처의 가운데 쪽만 읽어 크게 보인다) matcapUvRotation (기본 0, 라디안) 은 가운데 둘레로 UV 를 돌린다. (u 쪽에서 v 쪽으로)\n  isMatcapRollStabilized (기본 false) 가 true 면 천사 고리처럼 카메라 기울임만큼 되돌려 돌려 카메라를 기울여도 매트캡이 따라 돌지 않는다. isMatcapMaskInverted (기본 false) 가 true 면 매트캡 마스크(maskTexture 의 B)를 1 - B 로 쓴다. (마스크가 없으면 매트캡이 없다)\n  matcapNormalTexture 는 매트캡만 읽는 전용 노멀 맵이다. (접선 공간, isColorData false, 모형 노멀에 얹고 표면 노멀 맵과 따로) matcapNormalScale (기본 1) 은 그 xy 배, matcapNormalUvTransform [u 옮김, v 옮김, u 배, v 배] (기본 [0, 0, 1, 1]) 은 그 UV 옮김이다.\n  (유니티 툰 셰이더 MatCap 의 Blur Level, Scale, Rotate, Camera Rolling Stabilizer, Inverse MatCap Mask, 전용 노멀 맵) 매트캡 텍스처와 함께 기본값이 아닌 값을 준 그리기만 기능 비트 matcapTransform, matcapNormalTexture 로 그 셈을 넣은 몸 변형으로 그린다.\n  hatchingTexture 는 그늘 쪽에 얹는 해칭 무늬다. (색 자료가 아니니 isColorData false, 반복으로 짓는다, R 은 밝은 쪽 가까이, G, B, A 차례로 어두운 쪽) 해를 받는 몫 s 를 무늬 값 p(s) 와 hatchingStrength (0 ~ 1, 기본 1) 로 섞어 해의 램프 좌표로 쓴다.\n  p(s) 는 s 가 1 이상이면 1, hatchingLevels [r, g, b, a] (기본 [0.75, 0.5, 0.25, 0]) 의 자리에서 R, G, B, A 이고 사이는 선형으로 섞으며 a 아래는 A 다. hatchingScale (기본 1) 은 무늬를 읽는 메인 UV 의 배다.\n  (언리얼 툰 프로필의 shadow hatching pattern 꼴, 채움 빛과 점광은 그대로) 무늬를 주고 세기가 0 보다 큰 그리기만 기능 비트 hatching 으로 그 셈을 넣은 몸 변형으로 그린다.\n  parallaxScale (기본 0 이면 끔) 은 시선 방향으로 메인 UV 를 옮기는 시차 배다. (눈의 굴절처럼, 붕괴3rd 의 Eye Refraction, lilToon 의 視差マップ) 옮김은 접선 공간 시선의 xy x (높이 - parallaxOffset) x 배이고 parallaxOffset 의 기본은 0.5 다.\n  높이는 1 이고, isParallaxHeightFromControl (기본 false) 이 true 고 controlTexture 를 주면 그 B 다. 바탕색, 빛남, 노멀 맵, 마스크, 그늘 색, 컨트롤 텍스처, 해칭이 옮긴 UV 를 읽고 데칼은 제 UV 다. 0 이 아닌 배를 준 그리기만 기능 비트 parallax 로 그린다.\n  emissionScroll [u, v] (초당, 기본 [0, 0]) 와 emissionRotationSpeed (초당 라디안, 기본 0) 는 빛남 텍스처 UV 를 흐르게 하고 가운데 (0.5, 0.5) 둘레로 돌린다. isEmissionPingPong (기본 false) 이 true 면 그 시간을 0 에서 1 로 갔다 0 으로 2 초마다 접는다.\n  emissionColorShift [r, g, b] sRGB 와 emissionColorShiftSpeed (초당 라디안, 기본 0 이면 끔) 는 빛남 색에 mix(1, 색, 0.5 + 0.5 sin(시각 x 속도)) 를 곱한다. emissionViewShift [r, g, b] sRGB 와 emissionViewShiftAmount (0 ~ 1, 기본 0 이면 끔) 는 가장자리일수록 그 색을 곱한다.\n  시각은 setFrameTime 의 프레임 시각이다. (유니티 툰 셰이더의 Emission 애니메이션, 바탕색 UV 는 그대로) 흐름, 돌림, 시간 색, 시점 색 가운데 하나라도 켠 그리기만 기능 비트 emissionAnimation 으로 그린다.\n  outlineColor [r, g, b, a] sRGB 는 그 그리기의 껍데기 바깥선 색 (주지 않으면 setOutlineColor), outlineWidthScale (기본 1) 은 지은 굵기의 배다.\n  outlineOffsetZ (기본 0) 는 껍데기를 카메라에서 먼 쪽으로 미는 월드 길이다. (몸 앞으로 비치지 않게, 유니티 툰 셰이더의 Offset Z)\n  outlineVertexDepthScale (기본 1, 0 이면 끔) 은 껍데기 점마다의 깊이 밀기(MeshBuilder 의 outlineDepthOffsets, GLB 의 outlineDepthFromVertexColor 로 지은 outlineDepthData)에 곱해 outlineOffsetZ 에 더하는 배다.\n  안쪽 선의 점을 민 모형은 그 선이 몸 뒤로 묻혀 바깥 윤곽만 남는다. (CEDEC 2024 의 꼭짓점 깊이 밀기, 깊이 밀기가 있는 모형만 바깥선 갈래 outlineVertexDepth 로 그린다)\n  outlineWidthTexture (isColorData false) 는 바깥선 굵기 텍스처다. 껍데기 점의 UV 에 uvTransform 을 걸어 정점 셰이더가 R 을 읽어 굵기 배에 곱한다. (0 인 곳은 선이 없다, 유니티 툰 셰이더의 Outline Width Map)\n  outlineColorTexture (색 자료) 는 바깥선 색 텍스처다. 같은 UV 로 읽은 rgb 를 선 색에 곱한다. (lilToon 의 아웃라인 색 텍스처)\n  outlineBaseColorBlend (0 ~ 1, 기본 0 이면 끔) 는 몸의 바탕색(껍데기 점의 꼭짓점 색 x 인스턴스 틴트 x baseColorTexture, tintColor 와 tintAmount 는 몸과 같이)을 선 색에 섞는 몫이다.\n  outlineBaseColorMode (ToonOutlineBaseColorMode, 기본 multiply) 가 multiply 면 선 색 x mix(1, 바탕, 몫), replace 면 mix(선 색, 바탕 x outlineBaseColorScale (0 이상, 기본 1), 몫) 이다. 색 텍스처는 그 뒤 곱한다.\n  선형 색 공간은 선형 값, 감마 색 공간은 sRGB 값으로 셈하고 해 빛색 곱은 그대로다. 껍데기 점의 색과 UV 는 MeshBuilder 와 GLB 읽기가 몸에서 베낀다. (outlineColorData, outlineUvData)\n  셋 가운데 하나라도 켠 그리기만 그 바깥선 갈래(outlineWidthTexture, outlineColorTexture, outlineBaseColor)를 넣은 바깥선 프로그램으로 그린다. (끈 그리기는 지금 바깥선 그대로, readOutlineProgramSources)\n  dissolveMode (ToonDissolveMode, 기본 none 이면 끔) 와 dissolveAmount (0 ~ 1, 기본 0) 는 디졸브다. 모형이 녹아 사라지거나 나타난다. (진행 0 은 그대로, 1 은 모두 녹는다, lilToon 의 Dissolve)\n  디졸브 값 v 가 진행보다 작은 곳부터 녹는다. mask 는 controlTexture 의 A (다른 채널과 같은 UV, 시차는 빼고, 주지 않으면 흰색이라 진행 1 에서만 녹는다), uv 는 UV, position 은 모형 자리를 dissolveOrigin (기본 [0, 0, 0], uv 는 x, y 만) 에서\n  dissolveDirection (기본 [0, 1, 0], uv 는 x, y 만, 길이가 v 0 에서 1 까지의 거리, 길이 0 이면 기본값) 쪽으로 잰 몫 dot(자리 - 원점, 방향) / dot(방향, 방향) 이다. UV 는 정점의 UV 그대로다. (uvTransform 은 mask 만 건다)\n  모형 자리와 UV 는 모프, 머티리얼 정점 조각, 뼈대를 걸기 전의 처음 값이다. (움직이는 캐릭터에서도 무늬가 표면에 붙어 있고 몸, 바깥선, 그림자, 선의 판의 녹은 경계가 맞는다)\n  dissolveNoiseStrength (0 이상, 기본 0) 는 v 에 더하는 값 잡음의 세기((잡음 - 0.5) x 세기), dissolveNoiseScale (기본 8) 은 잡음 자리(mask 와 uv 는 UV, position 은 모형 자리)의 배다.\n  dissolveFeather (0 이상, 기본 0.01) 는 녹는 경계의 부드러움이다. 남김은 smoothstep(진행 - 부드러움, 진행 + 부드러움, v) 이고, 불투명한 그리기는 0.5 에서 끊고 비치는 그리기는 불투명도에 곱한다.\n  dissolveEdgeWidth (0 이상, 기본 0.05) 안은 바탕색을 dissolveColor ([r, g, b] sRGB, 기본 흰색, 틴트가 물들이지 않는다) 쪽으로 섞고 빛남에 그 색 x dissolveEmission (선형 배, 0 이상, 기본 1) 을 더한다. (진행에서 가장 세고 진행 + 경계 폭에서 0)\n  껍데기 바깥선, 해와 점광과 스포트라이트의 그림자, 화면 공간 바깥선과 모서리 어둠이 읽는 선의 판도 같은 자리에서 녹는다. 알파 시험과 LOD 교차 페이드와 같이 켜면 저마다 버린다. (알파 시험은 디졸브를 곱하기 앞의 불투명도로)\n  그림자를 바뀔 때만 다시 그리는 방식(ShadowUpdateMode.onChange)은 녹는 자리를 정하는 값(모드, 진행, 부드러움, 원점, 방향, 잡음, 마스크)이 바뀌면 다시 그린다. 디졸브를 켠 그리기만 갈래 dissolve 를 넣은 프로그램으로 그리고 끈 그리기는 그대로다. (툰과 LitMaterial, UnlitMaterial 이 모두 같은 값으로 녹는다)\n  angelRingTexture 는 천사 고리 텍스처다. u 는 보기 공간 노멀의 x, v 는 2 번 UV 의 y 와 보기 노멀의 y 를 angelRingOffsetV (기본 0.3) 로 섞은 것이다. (유니티 툰 셰이더의 Angel Ring)\n  angelRingColor [r, g, b] (선형 배, 기본 흰색), angelRingOffsetU (0 ~ 0.5, 기본 0), isAngelRingAlpha (기본 false 면 더하고 true 면 텍스처 알파로 덮는다)\n  천사 고리 UV 는 카메라 기울임만큼 되돌려 돌린다. (readCameraRoll, 유니티 툰 셰이더의 Camera Rolling Stabilizer, 카메라를 기울여도 고리는 머리에 붙어 있다)\n  morphWeights 는 모프 타깃 가중치다. (타깃 차례의 수 배열, 주지 않으면 모형의 기본 가중치, 아래 모프 타깃)\n  lodFade (-1 ~ 1, 기본 1) 는 LOD 교차 페이드 값이다. (LodGroup.getLevelFade 의 값을 그대로 준다, 1 보다 작으면 몸, 바깥선 껍데기, 그림자 깊이를 4x4 순서 디더로 지운다)\n  0 이상이면 디더 문턱이 lodFade 보다 작은 화소를, 음수면 문턱이 -lodFade 이상인 화소를 남긴다. 같은 크기의 x 와 -x 는 서로 엇갈린 화소를 남겨 두 단계가 겹치거나 비지 않는다.\n  인스턴스마다가 아니라 그리기마다의 값이다. (인스턴스 꼴은 그대로, 값이 다른 그리기는 자동 인스턴싱으로 묶지 않는다, 화면 공간 바깥선의 선의 판은 디더 없이 그린다)\n  lineId, hasScreenOutline, hasCreaseLine 은 ToonDrawQueue 가 화면 공간 바깥선에, depthRimStrength 는 후처리의 깊이 림(PostProcessStack.setDepthRim)에, screenReflection 은 화면 공간 반사(PostProcessStack.setScreenReflection)에 넘기는 값이다. (렌더러는 읽지 않는다)\n  worldOffset [x, y, z] 는 모형 행렬 앞에 거는 64 비트 월드 옮김이다. (월드 = 옮김 x 모형 행렬, 큰 좌표의 자리를 32 비트 행렬 밖에 든다, drawMeshInstanced 는 인스턴스마다 instance.worldOffset 도 받는다)\n  행렬에는 그 옮김에서 가까운 자리만 두고 큰 자리는 worldOffset 에 준다. (언리얼 5 큰 월드 좌표의 타일 자리와 상대 행렬 꼴) 영구 인스턴스 버퍼는 버퍼의 자리 전체에 건다.\n  lightmapIndex 는 장면 빛의 라이트맵 목록(LightEnvironment.setLightmaps)의 자리이고 lightmapScaleOffset [u 배, v 배, u 옮김, v 옮김] 은 그 안의 자리다. (없으면 받지 않는다, 기본 [1, 1, 0, 0], 굽는 도구가 물체마다 정한 값을 LightmapBake.readDrawOptions 가 준다, 유니티 lightmapIndex 와 lightmapScaleOffset)\n  isLightmapStatic 은 굽는 장면에 드는 물체인지다. (LightBakeScene 이 읽는다, 기본 false, 유니티 Contribute GI) 인스턴스 그리기는 물체마다 자리가 달라 라이트맵을 받지 않고, 라이트맵을 받는 그리기는 자동 인스턴싱으로 묶지 않는다.\n  probeAnchor([x, y, z] 나 Vector3)는 장면 빛의 프로브를 고를 월드 자리다. (주지 않으면 모형의 경계 구 가운데) 여러 모형으로 나뉜 캐릭터에 같은 자리를 주면 모든 부위가 같은 프로브를 받는다. (유니티 Anchor Override)\n- 카메라 상대 렌더링: setCameraRelativeRendering(true) 면 GPU 에 올리는 보기, 모형 행렬, 빛 자리, 그림자 행렬을 렌더 원점(getRenderOrigin)을 뺀 값으로 올린다. (유니티 HDRP 의 카메라 상대 렌더링)\n  beginFrameWithCamera 는 카메라 눈(Camera3D.getEyePosition, 64 비트)이 원점이고 보기는 돌림만 남긴 것(Camera3D.getRelativeViewProjectionMatrix)이다.\n  beginFrameWithMatrices 는 받은 보기 행렬에서 뽑은 눈이 원점이다. 해 그림자 패스는 ShadowMap 의 초점, 점광 그림자 칸은 그 빛의 자리가 원점이다.\n  빼기는 64 비트 수로 하고 32 비트로 줄이므로 원점에서 10^6, 10^7 떨어진 장면도 원점 둘레의 장면처럼 그린다. (모형 자리는 worldOffset 을 주어야 64 비트로 든다)\n  셰이더 조각이 읽는 surface.worldPosition 과 vertex.modelMatrix 는 렌더 원점에서 잰 자리다. 절대 월드 자리가 필요한 조각은 getRenderOrigin 을 머티리얼 유니폼으로 넘겨 더한다.\n  기본은 꺼짐이다. (켜면 원점 둘레에서도 행렬 셈의 차례가 달라 화소가 조금 다를 수 있다) beginFrame(보기와 투영, 렌더 원점) 으로 원점을 바로 줄 수도 있다.\n- 바깥선 껍데기(inverted hull): MeshBuilder 가 지은 껍데기의 바탕 자리와 미는 쪽(지은 굵기, 같은 자리의 노멀을 평균한 쪽)을 올리고, 셰이더가 outlineWidthScale 만큼 밀어 뒷면만 그린다.\n  setOutlineDistanceScale(기준 거리, 가장 작은 배, 가장 큰 배) 를 주면 카메라까지의 거리 / 기준 거리 를 굵기에 곱해 화면 굵기를 맞춘다. (원근만)\n  setOutlineFadeDistance(가까운 거리, 먼 거리) 를 주면 모형의 자리에서 카메라까지가 먼 거리에 다가갈수록 굵기가 0 이 된다. (smoothstep, 유니티 툰 셰이더의 Nearest, Farthest Distance)\n  껍데기 색은 빛 묶음의 outline 빛 색 쓰기가 켜져 있으면(기본) 해의 색을 곱한다. (세기가 1 이상이면 세기로 나눈 색, 유니티 툰 셰이더 바깥선과 같다)\n- 뼈대: writeSkinPose 가 셈한 본 행렬을 drawMesh 에 넘긴다. (TOON_MAXIMUM_JOINTS 까지)\n- 모프 타깃(블렌드 셰이프, glTF morph targets): 배열의 morphTargets(readGlbArrays 가 glTF 타깃의 위치와 노멀 델타를 읽고, 코드로는 MeshBuilder.addMorphTargets)를 createMesh 가 실수 텍스처로 올리고,\n  그리기 꼴의 morphWeights(타깃 차례의 가중치, 주지 않으면 모형의 기본 가중치 mesh.morphWeights)로 건다. 이름의 차례는 getMorphTargetIndex 로 찾는다. (TOON_MAXIMUM_MORPH_TARGETS 까지)\n  몸, 바깥선 껍데기, 그림자 깊이(해와 점광 아틀라스), 깊이 먼저 그리기, 화면 공간 바깥선의 선의 판(모서리 어둠이 읽는 판)이 모두 같은 모프를 뼈대보다 먼저 건다. (TOON_MORPH_GLSL, 엔진 MORPH_GLSL 과 같은 셈)\n  바깥선 껍데기는 몸 꼭짓점의 위치 델타만 받고 미는 쪽(지은 굵기의 쪽)은 그대로다. (껍데기가 이음매에서 갈라지지 않는다, 유니티 툰 셰이더가 꼭짓점 색이나 접선에 구운 바깥선 노멀을 쓰는 것과 같다)\n  모형에 모프 타깃이 없거나 쓰는 가중치가 모두 0 이면 모프를 넣기 전과 같은 프로그램으로 그려 화면과 비용이 그대로다. 모프 가중치를 준 그리기는 자동 인스턴싱으로 묶지 않는다.\n- GPU 인스턴싱: drawMeshInstanced 로 같은 모형 여럿을 인스턴스마다 행렬과 틴트로 한 번에 그린다. (몸과 바깥선 모두, 그릴 때마다 걸러서 올림)\n- 셰이더를 든 재질(LitMaterial, UnlitMaterial)을 material 에 주면 툰 대신 그 재질의 셰이더로 몸과 그림자 깊이를 그린다. (바깥선 껍데기는 없다)\n  빛 묶음의 장면 빛(해, 반구, 채움 빛, 점광과 스포트라이트, 안개)과 해 그림자, 점광 그림자, 모서리 어둠을 툰과 같이 받고, 그림자도 같이 드리운다. 툰 빛 반응(그늘 띠, 램프, 림, 매트캡)과 툰 텍스처 칸은 읽지 않는다.\n  그리기 꼴의 tintColor, tintAmount, emissiveColor, alpha, uvTransform, colorScale, softEdge, blendMode, alphaCutoff, isAlphaIgnored, cullMode, textures, lightSet, jointMatrices, morphWeights, lodFade, receivesShadow, receivesCharacterShadow, shadowExtinction 은 그대로 걸린다.\n  오래 두는 인스턴스는 createInstanceLayout 과 createInstanceBuffer 로 영구 버퍼를 짓고 drawMeshInstanceBuffer 로 그린다. (버퍼 전체의 경계로 통째 거름, 머티리얼 정점 조각이 사용자 어트리뷰트를 읽음)\n  고칠 때는 updateInstanceBuffer(전체) 나 updateInstanceBufferRange(일부, bufferSubData). 몸, 바깥선 껍데기, 그림자, 화면 공간 바깥선의 선의 판이 같은 GPU 버퍼를 같이 쓴다.\n- 화면 밖 거르기: 모형의 경계 구를 보기와 투영의 절두체에 대어 밖이면 그리지 않는다. (인스턴스는 하나씩 걸러 남은 것만 올린다)\n- 그림자: ShadowMap 에 beginShadowPass 와 drawMesh 로 드리우고, setShadow 로 받는다. (3x3 PCF, 치우침은 ShadowMap.setBias 의 텍셀 단위 값에 텍셀 크기와 기울기를 곱한다)\n  캐릭터만 담는 촘촘한 칸(ShadowMap.setCharacterShadowEnabled)은 beginCharacterShadowPass 와 drawMesh 로 드리우고, 그리기 꼴 receivesCharacterShadow 를 켠 그리기가 받는다. (해 그림자와 같은 텍스처의 다른 칸이라 샘플러가 늘지 않는다)\n  점광과 스포트라이트 그림자는 ShadowAtlas 에 beginShadowAtlasPass, 칸마다 setShadowAtlasTile 과 drawMesh 로 드리우고, setLocalShadows 로 받는다. (점광은 큐브 여섯 칸, 스포트라이트는 원근 한 칸)\n  그 빛의 받는 몫에 그림자를 곱해 그늘 램프에 넣는다. (해와 같은 꼴) castsShadow 가 true 인 점광만 칸을 받는다. (SHADOW_ATLAS_MAXIMUM_LIGHTS 까지)\n  그림자를 받지 않을 때도 두 그림자 유닛에 1x1 비교 깊이 텍스처를 묶는다. (sampler2DShadow 유닛에 깊이 텍스처가 없으면 맥 드라이버가 알리고, 색 텍스처가 묶여 있으면 WebGL 이 그리기를 거부한다)\n- HDR: setHdrOutput(true) 면 감마를 걸지 않은 선형 색을 낸다. 실수 렌더 타겟(ToonPostProcess)에 그리고 블룸과 톤매핑으로 마무리한다.\n- 사용: createMesh(arrays) → 매 프레임 beginFrame(보기와 투영) → drawMesh / drawMeshInstanced → endFrame() → 다 쓰면 deleteMesh.\n  beginFrame 이 앞의 그리기 상태(섞기, 깊이, 면 가리기, 프로그램, 버텍스 어레이)를 적어 두고 깊이 시험과 면 가리기를 켜며, endFrame 이 적어 둔 상태로 돌린다.\n  (엔진 2D 그리기 사이에 끼울 때, 그 전에 Graphic.flushBatch)\n  beginFrameWithMatrices(보기, 투영) 는 두 행렬로 시작한다. (직교 원 행렬 카메라) 카메라의 자리와 보기 돌림(하이라이트, 림, 소프트 엣지, 매트캡)은 보기와 투영에서 읽는다.\n- 프로그램마다 프레임 값(보기와 투영, 카메라, 그림자, HDR)과 빛 묶음은 바뀔 때만 올린다. 그리기마다 바뀌는 값(모형 행렬, 틴트, 텍스처)만 매번 올린다.\n- readProgramSources(material, instanceLayout) 로 ShaderWarmer 에 넘길 소스를 준다.\n- 노드 사각형 안에 그리기: setScreenRect(x, y, 너비, 높이) 를 주면 beginFrame 이 보기와 투영의 클립 공간을 그 사각형으로 옮기고 가위로 밖을 자른다.\n  사각형은 beginFrame 때의 뷰포트(보통 드로잉 버퍼 전체) 안의 픽셀이고 왼쪽 위가 원점이다. (2D 노드의 draw 에서 graphic.getTransformMatrix 로 셈한 자리)\n  화면 밖 거르기는 옮기기 전의 절두체로 한다. endFrame 이 가위를 푼다. 카메라의 가로 세로 비는 사각형의 비로 맞춘다. (Camera3D.setAspectRatio)\n- beginFrameWithCamera(Camera3D) 는 카메라의 보기와 투영으로 beginFrame 을 부른다. 2D 표시(Camera3D.projectToView)와 같은 카메라를 쓴다.\n- drawMeshOutline 은 바깥선 껍데기만 그린다. (ToonDrawQueue 가 불투명한 몸을 다 그린 뒤 바깥선을 몰아 그릴 때, 그린 수는 세지 않는다)\n- 텍스처: createTexture(그림이나 { width, height, data }, { isMipmapped, isRepeated, isFiltered, isColorData }) 로 RGBA 텍스처를 짓는다. UV (0, 0) 이 그림의 왼쪽 위다. (glTF 와 같음)\n  그림 파일의 바이트나 주소는 createTextureAsync 로 주 스레드 밖에서 풀고 큰 그림은 여러 프레임에 나눠 올린다.\n  GPU 압축 텍스처(KTX2 의 BC, ASTC, ETC2)는 createCompressedTexture 로 풀지 않고 올린다. (createTextureAsync 도 KTX2 바이트를 받는다)\n- 색 공간: 생성의 options.colorSpace(기본은 엔진의 EngineConfiguration.colorSpace, 엔진이 없으면 gamma)로 정하고 바뀌지 않는다. (getColorSpace)\n  gamma(기본): 넘기는 색(꼭짓점 색, 틴트, 빛남 색, 데칼 색, 바깥선 색)과 색 텍스처는 sRGB 이고 바탕색, 틴트, 데칼은 sRGB 로 곱하고 섞은 뒤 pow(색, 2.2) 로 선형으로 바꿔 빛을 셈한다.\n    화면에 낼 때 pow(1 / 2.2) 를 건다. (HDR 출력이면 선형 그대로)\n  linear: 색 텍스처를 sRGB 형식으로 올려 GPU 가 선형으로 풀고, 넘기는 색은 sRGB 표준 곡선(IEC 61966-2-1)으로 선형으로 바꿔 곱하고 섞는다. 화면에 낼 때 같은 곡선으로 sRGB 로 바꾼다.\n    셰이더 소스마다 #define VANILLA_COLOR_SPACE_LINEAR 1 이 들어간다. (ToonPostProcess, ToonScreenOutline 도 같은 값으로 짓는다)\n- 텍스처 유닛: 점광 그림자 아틀라스 0, 램프 1, 매트캡 2, 해 그림자 3, 바탕색 4, 빛남 5, 데칼 6, 천사 고리 7, 머티리얼 8 ~ 15. 유닛 0 의 묶음은 beginFrame 이 적어 두고 endFrame 이 돌린다.\n  몸 조각 셰이더 하나가 쓰는 샘플러는 TOON_MAXIMUM_SOLID_SAMPLERS(16, WebGL2 의 MAX_TEXTURE_IMAGE_UNITS 최솟값) 안이어야 한다. 머티리얼 텍스처(유니폼 조각의 sampler 선언)와 그 그리기가 켠 내장 샘플러를 더해\n  넘는 그리기는 기기와 상관없이 짓지 않고 건너뛰며(그림자, 바깥선, 몸) 엔진 오류 길로 무엇이 몇 개인지 한 번 알린다. 모든 갈래를 켠 몸은 내장 13 개(모서리 어둠이면 14 개)라\n  그 몸이 넘는 머티리얼은 몸을 그리기마다 켠 갈래만 지어 그린다. (readToonSolidSamplerCount 로 미리 센다)\n  유닛마다 묶인 텍스처가 같으면 묶지 않고, 고른 유닛도 그리기마다 0 으로 되돌리지 않는다. (고른 유닛은 endFrame 이 돌린다, 단계 콜백과 onBeforeDraw 에는 유닛 0 을 고른 채 넘긴다)\n- 2 번 UV: 배열에 uv1Data 가 있으면 vertexUv 가 (UV, 2 번 UV) 넷이다. 셰이더 조각은 ToonSurface.uv1 로 읽는다. (없으면 (0, 1))\n- 빛 색 쓰기(setLightColorUsage), 그늘 쪽 림(setShadeRimLight), 빛 세기 막기(setLightIntensityLimited)는 빛 묶음(ToonLightSet)에 둔다.\n- 림 그늘(setRimShade)은 가장자리의 확산을 그늘처럼 어둡게, 역광(setBacklight)은 해가 뒤에 있을 때 가장자리에 빛을 더한다. 켠 빛 묶음만 빛 기능 비트 rimShade, backlight 로 그 셈을 넣은 몸 변형으로 그린다. (셈은 ToonLightResponse 머리말)\n- 매트캡 전용 노멀 맵은 유닛 23, 해칭 무늬는 유닛 24 다. (그 갈래를 넣은 몸만 쓴다, 시차 높이는 컨트롤 텍스처 유닛 21 의 B)",
-						"en": "Toon renderer. (Draws the arrays of MeshBuilder and readGlbArrays with a one-color material and outlines)\n- It inherits Renderer3D. Frame start and end, recording and restoring the GL state, the screen rectangle, the camera relative render origin, the frame block ring and frame statistics belong to Renderer3D,\n  and here beginFrame, forgetAllUniformValues, writeFrameBlockValues and destroy are overridden to add quality and shadows, toon uniform memory, the toon slots of the frame block, and toon resources.\n- Light: it holds one ToonLightSet by default. The sun (direction, color, shadow), the ambient light of sky color and ground color, the fill light, point lights and spotlights (up to TOON_MAXIMUM_POINT_LIGHTS), the rim light, highlights and the light form (divided by pi).\n  Cel shading is a shade ramp. (The base of Unity toon shaders: base, 1st shade, 2nd shade with Step and Feather, the shadow goes in as the shade color, the boundary has no steps thanks to fwidth, a ramp texture also works)\n  The sun receives the whole ramp color, and the fill light, point lights and spotlights receive the brightness steps of the ramp. Highlights and rims go from a hard toon form to a soft form. The calculation is in the header of ToonLightSet.\n  setLight, setSunDirection, setFillLight, setShade, setShadeRamp, clearShadeRamp, setBandCount, setBandRamp, setRampTexture, setSpecularRamp, clearSpecularRamp, setRimLight, setRimShade, setBacklight, setSpecular, setPointLights, setPointLightLimit,\n  and setLightModel modify the default set. For each draw, another set (createLightSet) can be given with options.lightSet. (When the shade color differs per material)\n- Normal: moved by the transpose of the inverse of the upper left 3x3 of the model matrix and bone matrix. (Stretched and shrunk models also get correct light, the same for matrices modified by the vertex piece)\n- Material: vertex color (sRGB), emissive (multiplied by the base color and added), not lit. If there are vertex UVs (arrays.uvData, 2 each), a texture is read.\n- Draw style (options, with default values the screen is the same as before):\n  tintColor [r, g, b, a] sRGB and alpha. If tintAmount (0 to 1) is given, the tint is not multiplied and is mixed in sRGB. (Hit flash, broken red, the linear color space mixes in linear)\n  glowScale multiple of vertex emissive (default 1), colorScale multiple of the final linear color (default 1, darkens the reflection in a mirror), emissiveColor [r, g, b] sRGB and emissiveIntensity (linear multiple, default 1, color default black).\n  baseColorTexture (multiplied into the base color, alpha goes to opacity), emissiveTexture (multiplied into the emissive color), uvTransform [u offset, v offset, u scale, v scale] (offset and scale of KHR_texture_transform).\n  uvMotion { rotation, pivot, axes, maskTexture } is the motion of the base UV. The scaled UV is rotated around pivot (default [0.5, 0.5]) by rotation (radians, default 0, u' = cos u + sin v, v' = -sin u + cos v), and then the offset of uvTransform is added.\n  maskTexture (isColorData false) is a mask whose R, read at the UV with only the scale applied, is multiplied into the rotation and the offset. axes [U axis u, U axis v, V axis u, V axis v] (default [1, 0, 0, 1]) are the two axes the rotation looks at, for a mesh whose vertex UVs already have the offset baked in. (UV Animation of VRM MToon)\n  The base color, emission, normal map, mask, shade color, control texture and hatching, the textures of the outline shell, and the alpha test of the alpha-tested shadows and the line pass move together. Decals, lightmaps and dissolve keep their own UV, and box projection is not affected. Only draws given it are drawn with the feature bit uvMotion.\n  decalTexture covers the base color with alpha (color = texture x decalColor). It glows in that color by decalEmission. decalUvTransform is for choosing one cell of a packed image.\n  alphaCutoff discards pixels whose opacity is smaller than it. (0 turns it off, glTF MASK)\n  The depth of the sun shadow and point light shadows is discarded with the same opacity (alpha, tintColor and the instance tint alpha, base texture alpha) so the shadow follows the cut-out shape. (_ALPHATEST_ON of the Unity URP ShadowCaster, alpha changed by a material surface piece does not enter the shadow)\n  If isAlphaIgnored (default false) is true, the alpha of the base texture is not multiplied into the opacity. (glTF OPAQUE, alpha stays 1 even when drawn on a transparent target, and it shows through evenly even if faded with alpha) It is read if alphaCutoff is given or blendMode is set to something other than alpha.\n  cullMode (CullMode, by default that of the material, back if there is no material either) is face culling. off is double sided, and front draws only the back faces. (glTF doubleSided)\n  The body, sun, point lights, fake shadow, front hair shadow and the line target (screen space outline, ambient occlusion, depth rim, screen space reflection) all follow it together, and the normals of back faces are flipped toward the visible side. The outline shell draws only the back faces of the shell regardless of this value.\n  For draws given a LitMaterial or UnlitMaterial too, this value comes before that of the material. Draws with different values are not bundled by automatic instancing.\n  blendMode: ToonBlendMode.alpha (default, straight alpha), premultiplied (premultiplied alpha), additive (additive). If not alpha, it is drawn as see-through.\n  stencilState (StencilState, by default that of the material, if there is no material either, stencil is not used) is the stencil applied to both the body and the outline shell. To turn off the one of the material for this draw only, give new StencilState(). (It always passes and changes nothing)\n  depthCompare (CompareFunction, by default that of the material, lessEqual if there is no material either) is the depth comparison. With greater, it draws only the places hidden by something else.\n  depthWrite (by default true if opaque and false if see-through) is whether to write depth. If true is given to a see-through draw, that draw writes depth.\n  renderQueue (0 to 5000, by default -1 meaning that of the material, if the material did not set it either, opaque 2000, alpha test 2450, see-through 3000) is the draw order value of the draw queue. Smaller ones are drawn first. When the renderer is called directly, the order is the order of calls so it is not looked at.\n  Opaque and see-through things are gathered and drawn separately regardless of this value. The outline shell is drawn in the same order after all opaque bodies are drawn. Orders that depend on the stencil (such as hair after eyebrows) are set with this value.\n  Stencil, depth comparison and depth write do not apply to the shadow depth map and the line target. The target that takes probe captures has no stencil, so only the stencil is not applied. Draws with different values are not bundled by automatic instancing. The shader does not change. (The place of Stencil in Unity toon shaders and Stencil in lilToon)\n  If given together with depth first (isDepthPrepassed), the stencil is only compared when drawing only depth, and changed once when painting color. A draw whose depth comparison is not lessEqual does not draw depth first.\n  If isFakeShadow (default false) is true, a fake shadow is drawn instead of the body and outline. (The same as drawMeshFakeShadow, when passing to the draw queue and instance drawing) It is used to draw the crisp shadow that hair casts on the face without a shadow map.\n  The model is pushed by normalize(the direction the sun travels + fakeShadowDirection (world [x, y, z], default [0, 0, 0])) x fakeShadowOffset (world distance, default 0.02), and the base color is multiplied by fakeShadowColor ([r, g, b] sRGB, default [0.8, 0.7, 0.75]).\n  The sun is that of the light set of the draw (lightSet), and if sunDirectionOverride is given, it is replaced by that like the body. The color is converted to linear and multiplied on a target that holds linear color. Light, texture color and tint are not read.\n  The place to draw is chosen with the stencilState of the style. (That of the material is not looked at) If the face leaves 51 and the hair leaves 0, drawing the fake shadow with { reference: 51, compare: equal } makes it appear only on the face.\n  If compare is equal and passOperation is keep, the engine switches it to incrementWrap, so even if the hair has many layers or the shadows of several models overlap, it darkens only once. (The stencil of the drawn place grows by 1, an operation other than keep is used as it is)\n  The default of depthCompare is always. (So that pushed hair appears even when buried inside the face, and if something else is in front, that changes the stencil) The default of depthWrite is false.\n  The draw queue treats it as see-through and draws it after opaque things and outlines, and the default of renderQueue is 2500, so it is early among see-through things. It does not cast shadows and is not part of the line target and probes.\n  Morphs, skeleton, material vertex pieces, dissolve, alphaCutoff (base texture alpha) and lodFade apply the same as to the body. If a LitMaterial or UnlitMaterial is given, the vertex pieces and alpha test are those of the material. (cullMode is the same as the body)\n  isHairShadowCaster and receivesHairShadow (default false) are what casts the front hair shadow (hair) and what receives it (face). The draw queue reads them and draws with the path that fits the quality level. (DrawQueue3D.setHairShadow, not looked at when the renderer is called directly)\n  softEdge multiplies pow(|dot(N, V)|, softEdge) into the opacity to thin the edge. (0 turns it off, a Fresnel form)\n  isMirrored draws with the winding reversed. If not given, it flips by itself when the determinant of the model matrix is negative. If the view matrix is mirrored, that is added to the flip too.\n  indexStart and indexCount draw only that range of the vertex indices of the body. (A GLB material range, a hidden part) outlineIndexStart and outlineIndexCount are for the outline shell.\n  material (a material, a ToonMaterial or something that inherits the material base MaterialBase, inserts a shader piece, if not given it draws with this form and the toon default material values), textures ({ uniform name: texture }) and onBeforeDraw(program, webGL2RenderingContext, ToonProgramKind) are extension points. (Header of toonmaterial.js)\n  lightSet (ToonLightSet) is the light set of that draw.\n  If receivesShadow (default true) is false, the sun shadow is not looked at. shadeOffset is added to the lit fraction to move the shade boundary. (The vertex color threshold of Guilty Gear Xrd, the Shading Grade Map form of Unity toon shaders)\n  castsCharacterShadow (default false) also casts onto the character cell of the sun shadow map (ShadowMap.setCharacterShadowEnabled). (Read by DrawQueue3D.drawShadows, unrelated to castsShadow, see-through things do not cast)\n  receivesCharacterShadow (default false) also receives the shadow of the character cell. It uses the darker of the scene cell and the character cell so overlapping places do not get dark twice. The character cell covers only the area around the character and has dense texels, so the shadow edge has fewer steps.\n  Give a character body castsShadow: false, castsCharacterShadow: true and receivesCharacterShadow: true, and the ground that receives its shadow receivesCharacterShadow: true. (It receives only what it receives, and a draw that is not turned on has no shadow from the character cell)\n  If castsShadow is left on, a shadow remains in the scene cell even at quality levels without a character cell. Instead, the scene cell is also drawn over when the character moves. If receivesShadow is false, neither is received. (LitMaterial receives too)\n  It has the same place as cast_inset_shadow of the Unreal primitive (https://dev.epicgames.com/documentation/en-us/unreal-engine/python-api/class/PrimitiveComponent). \"Whether this component should create a per-object shadow that gives higher effective shadow resolution.\"\n  shadowExtinction (1 / world distance, 0 or more, default 0 means off) is shadow extinction. The sun shadow fades with the thickness of what blocks it, so the shadow of thin places such as ears and fingers shows through softly. The received fraction is exp(-shadowExtinction x thickness).\n  The thickness is the world distance from the surface on the light side to the receiving surface. (It is read from the shadow map, so it can be off by up to about half a texel) At 1, the place 1 past gets 36%, and at 10, the place 0.1 past gets 36% of the light. 0 does not mean everything shows through, it means the calculation is off (blocked is 0).\n  It applies to all three filters (ShadowFilter) and the character cell, and does not apply to point light and spotlight shadows. Only draws that turn it on are drawn with the body variant that has the branch shadowExtinction. (Ignored if the quality item shadowPenetration is false, setShadowExtinctionEnabled)\n  It also applies to LitMaterial draws. If this value is 0, the value of the material (LitMaterial.setShadowExtinction) is used.\n  Unreal toon profile shadow_extinction_coefficient (https://dev.epicgames.com/documentation/en-us/unreal-engine/python-api/class/ToonProfileStruct)\n  \"A value of 1 means that exp(-1)=36% of the energy will remain after 1 meter.\"\n  specularScale and rimScale (default 1) are the multiples of highlight and rim for that draw. (0 means none, per-material strength)\n  normalTexture is a tangent space normal map. (RGB = normal x 0.5 + 0.5, the tangent frame is calculated with screen derivatives so the model does not need a tangent attribute) normalTexture is not color data, so build it with isColorData false in createTexture. If it is BC5 (red and green) built with createCompressedTexture, z is restored from xy. normalScale (default 1) is a multiple of the xy of the map normal. (0 keeps the model normal as it is, the same calculation as glTF normalTexture.scale)\n  If boxProjectionScale (default 0 means off) is given, the base color and normal map are read with a box projection in model coordinates (the other two coordinates of the axis with the largest face normal x the value). For models without UV. (Unity Triplanar, Unreal WorldAlignedTexture)\n  minimumBrightness (default 0) is the brightness floor of the body color receiving light. The diffuse fraction is not lowered below the base color x that value, so shade does not sink to pure black. (The same meaning as 明るさの下限 of lilToon and the minimum brightness of Unity toon shaders) Highlights, rim and emissive are added on top as they are. At 0 the screen is unchanged.\n  maximumBrightness (default 0 means off) is its ceiling. The diffuse fraction is not raised above the base color x that value, so strong light does not blow out to white. (Per channel, diffuse = base color x clamp(light, minimumBrightness, maximumBrightness), 明るさの上限 of lilToon)\n  Highlights, rim and emissive are added on top as they are. Only draws given a value greater than 0 are drawn with the body variant that has that calculation through the feature bit maximumBrightness. (At 0 there is no calculation)\n  maskTexture is a mask that multiplies, per texel, R into the highlight, G into the rim and B into the matcap strength. (Packs High Color Mask, Rim Light Mask and MatCap Mask of Unity toon shaders into one image) maskTexture is not color data, so build it with isColorData false in createTexture.\n  The UV is the same as the normal map. (The UV with uvTransform applied, the box UV for box projection) For a draw without a mask, the sampler and calculation are removed from the program by the feature bit, so the screen and the cost are unchanged.\n  A is the shade boundary offset. If shadeGradeStrength (default 0 means off) is given, (A x 2 - 1) x shadeGradeStrength is added to the lit fraction like shadeOffset. (0.5 is unchanged, brighter goes toward light, for the sun, fill light and point lights alike)\n  (The same calculation as Shading Grade Map of Unity toon shaders, the AO map of lilToon and diffuse_ramp_offset_texture of the Unreal toon profile) Only draws given both maskTexture and a value greater than 0 are drawn with the body variant that has that calculation through the feature bit shadeGrade.\n  shadeColorTexture is a shade color texture. (sRGB color data, the UV is the same as the normal map) shadeColorBlend (ToonShadeColorBlend.multiply by default means base color x texel, replace means the texel) decides the base color on the shade side, and it is mixed with the base color by the fraction of sun received.\n  A bright face that receives the full sun keeps the base color as it is. (1st Shade Map of Unity toon shaders, the tint texture of Guilty Gear Xrd, the shade color texture of lilToon) The light calculation after that is unchanged, so the shade step color is multiplied again.\n  To show the image color as it is with replace, like Unity toon shaders, keep the shade step color of the shade ramp bright. (The color of setShade, setShadeRamp)\n  faceShadowTexture is a face shadow map. (R is the threshold, drawn for light coming from the faceRight side, not color data so build it with isColorData false in createTexture, one drawn smooth like a distance field is recommended)\n  The face does not calculate sun shade from normals, it projects the sun direction onto the horizontal plane of the head and compares how far it has turned from the front (front 0, side 0.5, back 1) with the threshold, giving light if the threshold is larger and shade if smaller, in the shape of a hand drawing.\n  If the sun is on the left, u is read flipped as 1 - u, so the face UV must be left-right symmetric around u = 0.5. (Hi-Fi Rush, the face shadow of Wuthering Waves, the distance field ramp offset of Unreal toon)\n  faceForward [x, y, z] (world, default [0, 0, 1]) is the front of the head, and faceRight [x, y, z] (world, default [1, 0, 0]) is the direction in which u of the face UV grows. faceShadowSoftness (default 0.02) is the softness of the threshold boundary.\n  Only the ramp place and received fraction of the sun change, and the fill light, point lights and shadow map stay. A skeletal character turns with the head bone, not the model matrix, so the game passes the front and right (world) of the head bone for each draw.\n  If hairHighlightStrength and hairHighlightSecondaryStrength (default 0 means off) are given, two layers of anisotropic hair highlight are added. (The Kajiya-Kay calculation with the tangent shifting of Scheuermann, the two layers of Honkai Impact 3rd, a toon band with threshold 0.5)\n  The tangent follows the grain of the hair from the same screen derivative frame as the normal map, along the v side of the UV (hairTangentAxis \"v\", default) or the u side (\"u\"). (The model does not need a tangent attribute, the UV is the same as the normal map)\n  The first layer is hairHighlightColor [r, g, b] sRGB (default white), hairHighlightExponent (default 80) and hairHighlightShift (default 0.1, shifts the tangent toward the normal to move the band along the grain).\n  The second layer is hairHighlightSecondaryColor (default [1, 0.9, 0.8]), hairHighlightSecondaryExponent (default 20) and hairHighlightSecondaryShift (default -0.1). hairHighlightFeather (default 0.1) is the softness of the band boundary.\n  hairShiftTexture is noise whose R is added to the shift of both layers per texel. (0 to 1 as -0.5 to 0.5, isColorData false) It multiplies the sun received fraction and the sun light color and adds to the highlight, so specularScale and R of the mask texture are multiplied together.\n  controlTexture is a control texture that packs a different value per channel. (Not color data so isColorData false, the UV is the same as the normal map) R is the hair highlight shift noise, G is the ramp row choice (rampRowFromControl), B is the parallax height (isParallaxHeightFromControl) and A is the dissolve mask (dissolveMode mask).\n  hairShiftScale (default 0 means off) is the multiple of the R noise. (0 to 1 as (R - 0.5) x multiple, at 1 the same pixels as hairShiftTexture) hairShiftTexture is the same as R of controlTexture with hairShiftScale 1.\n  If controlTexture is given, hairShiftTexture is not used. (They share one unit, a form that packs channels into one image like Unity HDRP Mask Map)\n  For draws that were not given a shade color texture, face shadow map or hair highlight, the sampler and calculation are removed from the program by the feature bit, so the screen and the cost are unchanged.\n  rampRow (default 0) is the diffuse row this draw reads from a multi-row ramp texture (rowCount of the light set setRampTexture). (From 0, rounded and capped at diffuse row count - 1, if there is a specular row, the specular reads the same row)\n  If rampRowFromControl (default false) is true and controlTexture is given, each texel reads the row obtained by rounding G x (diffuse row count - 1). (Instead of rampRow, skin, clothes and hair use different ramps in one material, the Multi-Channel 2D Ramp of Honkai Impact 3rd)\n  With a single-row ramp texture or a light set without a ramp texture, neither form touches the screen. Only light sets with two or more diffuse rows or with a specular row are drawn with the body variant that has that calculation through the light feature bit rampRows, and only draws that choose by G through the feature bit rampRowControl.\n  specularRampOffsetStrength (default 0) is the strength of shifting the specular ramp coordinate. In a light set that uses a specular ramp (setSpecularRamp of the light set or the specular row of a ramp texture), A of maskTexture is added to the Blinn-Phong value as (A x 2 - 1) x strength to read the ramp.\n  (specular_ramp_offset_texture of the Unreal toon profile, A is the same channel as shadeGradeStrength) It does not touch the screen if the light set does not use a specular ramp.\n  If vertexShadeOffsetChannel (\"x\", \"y\", \"z\" or \"w\" of ToonVertexDetailChannel, default null means off) is given, then with c the value of that channel of the vertex detail slots (vertexDetail), (c x 2 - 1) x vertexShadeOffsetScale (default 1) is added to the lit fraction\n  like shadeOffset. (0.5 is unchanged, for the sun, fill light and point lights alike, the vertex color threshold of Guilty Gear Xrd)\n  If vertexDiffuseChannel (default null means off) is given, then with k = mix(1, that channel, vertexDiffuseStrength (0 to 1, default 1)), the sun received fraction c (before multiplying the shadow) is changed to mix(1, c, k).\n  (If k is 0 it is always bright, reducing face diffuse with the vertex color mask of Honkai Impact 3rd, for a draw given a face shadow map it applies to the fraction decided by the face threshold) The fill light and point lights stay.\n  The detail slots are filled with detail of MeshBuilder.addPart, MeshBuilder.writeVertexDetails, and vertexColorUsage \"detail\" of readGlbArrays (RGBA of COLOR_0).\n  Do not choose this channel for the mesh of a shader piece (material) that uses the detail slots. Only draws that choose a channel are drawn with the body variant that has that calculation through the feature bit vertexShade. (Threshold multiple 0 and diffuse strength 0 mean off)\n  If sunDirectionOverride [x, y, z] (default null means off, the direction the light travels) is given, it overrides the sun direction of that draw. The sun diffuse, highlight, hair highlight, rim, rim shade and face shadow map use the overridden direction, and the sun shadow map stays the real sun.\n  With sunDirectionSpace (ToonSunDirectionSpace.object by default multiplies the 3x3 of the model matrix, view is camera space, world is world), the direction is read so that the same side stays bright even if the model or camera turns.\n  With sunDirectionBlend (ToonSunDirectionBlend.replace by default means the overridden direction, add adds the overridden direction (its length given is the weight) to the scene sun direction (length 1) and normalizes), they are combined.\n  (The per-character light direction of Guilty Gear Xrd, the built-in light direction of Unity toon shaders, ライト方向のオーバーライド of lilToon, the character light pipeline of Wuthering Waves) The renderer calculates the world direction for each draw and uploads it, and only draws given it are drawn with the feature bit sunOverride.\n  Draws in object space are not bundled by automatic instancing. drawMeshInstanced calculates with the matrix of the first instance, and drawMeshInstanceBuffer with the identity matrix. (It does not turn per instance)\n  matcapTexture is a matcap read with the view space normal. matcapStrength (default 1), matcapBlend (ToonMatcapBlend.multiply by default, add)\n  matcapBlur (default 0) is the mip level the matcap is read at. (Blur, only textures built with mips (isMipmapped) blur, and a texture without mips is the same as level 0)\n  matcapUvScale (default 1) is the multiple of the matcap UV. (Around the center, above 1 it reads only the center of the texture so it looks larger) matcapUvRotation (default 0, radians) rotates the UV around the center. (From the u side toward the v side)\n  If isMatcapRollStabilized (default false) is true, it turns back by the camera tilt like the angel ring, so the matcap does not turn along when the camera is tilted. If isMatcapMaskInverted (default false) is true, the matcap mask (B of maskTexture) is used as 1 - B. (With no mask there is no matcap)\n  matcapNormalTexture is a dedicated normal map read only by the matcap. (Tangent space, isColorData false, laid on the model normal and separate from the surface normal map) matcapNormalScale (default 1) is its xy multiple, and matcapNormalUvTransform [u offset, v offset, u scale, v scale] (default [0, 0, 1, 1]) is its UV shift.\n  (Blur Level, Scale, Rotate, Camera Rolling Stabilizer, Inverse MatCap Mask and the dedicated normal map of the MatCap of Unity toon shaders) Only draws given non-default values together with a matcap texture are drawn with the body variant that has that calculation through the feature bits matcapTransform and matcapNormalTexture.\n  hatchingTexture is a hatching pattern laid on the shade side. (Not color data so isColorData false, built with repeat, R is nearer the bright side, then G, B, A toward the dark side) The sun received fraction s is mixed with the pattern value p(s) by hatchingStrength (0 to 1, default 1) and used as the ramp coordinate of the sun.\n  p(s) is 1 if s is 1 or more, R, G, B and A at the positions of hatchingLevels [r, g, b, a] (default [0.75, 0.5, 0.25, 0]), mixed linearly between them, and A below a. hatchingScale (default 1) is the multiple of the main UV that reads the pattern.\n  (The form of the shadow hatching pattern of the Unreal toon profile, the fill light and point lights stay) Only draws given a pattern and a strength greater than 0 are drawn with the body variant that has that calculation through the feature bit hatching.\n  parallaxScale (default 0 means off) is the parallax multiple that shifts the main UV along the view direction. (Like the refraction of an eye, Eye Refraction of Honkai Impact 3rd, 視差マップ of lilToon) The shift is the xy of the tangent space view x (height - parallaxOffset) x the multiple, and the default of parallaxOffset is 0.5.\n  The height is 1, and if isParallaxHeightFromControl (default false) is true and controlTexture is given, it is the B of that. The base color, emissive, normal map, mask, shade color, control texture and hatching read the shifted UV, and the decal uses its own UV. Only draws given a non-zero multiple are drawn with the feature bit parallax.\n  emissionScroll [u, v] (per second, default [0, 0]) and emissionRotationSpeed (radians per second, default 0) make the emissive texture UV flow and turn it around the center (0.5, 0.5). If isEmissionPingPong (default false) is true, that time is folded from 0 to 1 and back to 0 every 2 seconds.\n  emissionColorShift [r, g, b] sRGB and emissionColorShiftSpeed (radians per second, default 0 means off) multiply the emissive color by mix(1, color, 0.5 + 0.5 sin(time x speed)). emissionViewShift [r, g, b] sRGB and emissionViewShiftAmount (0 to 1, default 0 means off) multiply that color more toward the edge.\n  The time is the frame time of setFrameTime. (The emission animation of Unity toon shaders, the base color UV stays) Only draws that turn on at least one of flow, rotation, time color and view color are drawn with the feature bit emissionAnimation.\n  outlineColor [r, g, b, a] sRGB is the shell outline color of that draw (setOutlineColor if not given), and outlineWidthScale (default 1) is a multiple of the built thickness.\n  outlineOffsetZ (default 0) is the world length that pushes the shell away from the camera. (So it does not show in front of the body, Offset Z of Unity toon shaders)\n  outlineVertexDepthScale (default 1, 0 means off) is the multiple that multiplies the depth push of each shell point (outlineDepthOffsets of MeshBuilder, outlineDepthData built with outlineDepthFromVertexColor of GLB) and adds it to outlineOffsetZ.\n  For a model whose inner line points were pushed, those lines are buried behind the body and only the outer contour remains. (The vertex depth push of CEDEC 2024, only models with depth push are drawn with the outline branch outlineVertexDepth)\n  outlineWidthTexture (isColorData false) is an outline thickness texture. The UV of the shell point is given uvTransform, the vertex shader reads R and multiplies it into the thickness multiple. (Places at 0 have no line, Outline Width Map of Unity toon shaders)\n  outlineColorTexture (color data) is an outline color texture. The rgb read with the same UV is multiplied into the line color. (The outline color texture of lilToon)\n  outlineBaseColorBlend (0 to 1, default 0 means off) is the fraction that mixes the base color of the body (the vertex color of the shell point x instance tint x baseColorTexture, with tintColor and tintAmount the same as the body) into the line color.\n  If outlineBaseColorMode (ToonOutlineBaseColorMode, default multiply) is multiply, it is line color x mix(1, base, fraction), and if replace, mix(line color, base x outlineBaseColorScale (0 or more, default 1), fraction). The color texture is multiplied after that.\n  The linear color space calculates with linear values and the gamma color space with sRGB values, and the multiplication by the sun light color stays. The color and UV of the shell points are copied from the body by MeshBuilder and GLB reading. (outlineColorData, outlineUvData)\n  Only draws that turn on at least one of the three are drawn with the outline program that includes those outline branches (outlineWidthTexture, outlineColorTexture, outlineBaseColor). (Draws that turn them off keep the current outline, readOutlineProgramSources)\n  dissolveMode (ToonDissolveMode, default none means off) and dissolveAmount (0 to 1, default 0) are dissolve. The model melts away or appears. (Progress 0 is unchanged, 1 melts everything, Dissolve of lilToon)\n  It melts first where the dissolve value v is smaller than the progress. mask is A of controlTexture (the same UV as the other channels, excluding parallax, if not given it is white so it melts only at progress 1), uv is the UV, and position is the fraction dot(position - origin, direction) / dot(direction, direction) of the model position measured from dissolveOrigin (default [0, 0, 0], uv uses only x and y) toward\n  dissolveDirection (default [0, 1, 0], uv uses only x and y, the length is the distance from v 0 to 1, a length of 0 means the default). The UV is the vertex UV as it is. (uvTransform applies only to mask)\n  The model position and UV are the initial values before applying morphs, material vertex pieces and skeleton. (Even on a moving character the pattern sticks to the surface, and the melted boundaries of the body, outline, shadow and line target match)\n  dissolveNoiseStrength (0 or more, default 0) is the strength of the value noise added to v ((noise - 0.5) x strength), and dissolveNoiseScale (default 8) is the multiple of the noise position (UV for mask and uv, model position for position).\n  dissolveFeather (0 or more, default 0.01) is the softness of the melting boundary. What remains is smoothstep(progress - softness, progress + softness, v), and opaque draws cut at 0.5 while see-through draws multiply it into the opacity.\n  Inside dissolveEdgeWidth (0 or more, default 0.05), the base color is mixed toward dissolveColor ([r, g, b] sRGB, default white, the tint does not stain it) and that color x dissolveEmission (linear multiple, 0 or more, default 1) is added to the emissive. (Strongest at the progress and 0 at progress + edge width)\n  The shell outline, the shadows of the sun, point lights and spotlights, and the line target read by the screen space outline and ambient occlusion melt in the same place. If turned on together with the alpha test and LOD cross fade, each discards separately. (The alpha test uses the opacity before multiplying the dissolve)\n  The mode that redraws shadows only when they change (ShadowUpdateMode.onChange) redraws when the values that decide the melted place (mode, progress, softness, origin, direction, noise, mask) change. Only draws with dissolve on are drawn with the program that includes the branch dissolve, and draws with it off stay. (Toon, LitMaterial and UnlitMaterial all melt with the same values)\n  angelRingTexture is an angel ring texture. u is the x of the view space normal, and v is the y of the second UV mixed with the y of the view normal by angelRingOffsetV (default 0.3). (Angel Ring of Unity toon shaders)\n  angelRingColor [r, g, b] (linear multiple, default white), angelRingOffsetU (0 to 0.5, default 0), isAngelRingAlpha (default false adds, true covers with the texture alpha)\n  The angel ring UV is turned back by the camera tilt. (readCameraRoll, Camera Rolling Stabilizer of Unity toon shaders, the ring stays on the head even if the camera is tilted)\n  morphWeights are the morph target weights. (An array of numbers in target order, if not given, the default weights of the mesh, see morph targets below)\n  lodFade (-1 to 1, default 1) is the LOD cross fade value. (Give the value of LodGroup.getLevelFade as it is, below 1 it erases the body, outline shell and shadow depth with a 4x4 ordered dither)\n  If 0 or more, pixels whose dither threshold is smaller than lodFade remain, and if negative, pixels whose threshold is -lodFade or more remain. x and -x of the same size leave interleaved pixels, so the two levels neither overlap nor leave holes.\n  It is a value per draw, not per instance. (The instance form stays, draws with different values are not bundled by automatic instancing, the line target of the screen space outline is drawn without dither)\n  lineId, hasScreenOutline and hasCreaseLine are values ToonDrawQueue passes to the screen space outline, depthRimStrength to the depth rim of post-processing (PostProcessStack.setDepthRim), and screenReflection to screen space reflection (PostProcessStack.setScreenReflection). (The renderer does not read them)\n  worldOffset [x, y, z] is a 64-bit world offset applied before the model matrix. (World = offset x model matrix, holds large-coordinate positions outside the 32-bit matrix, drawMeshInstanced also takes instance.worldOffset per instance)\n  Only positions near that offset stay in the matrix and large positions go into worldOffset. (The tile position and relative matrix form of Unreal 5 large world coordinates) The permanent instance buffer applies to all positions of the buffer.\n  lightmapIndex is the place in the lightmap list of the scene light (LightEnvironment.setLightmaps), and lightmapScaleOffset [u scale, v scale, u offset, v offset] is the place inside it. (Not received if absent, default [1, 1, 0, 0], LightmapBake.readDrawOptions gives the value the baking tool decided per object, Unity lightmapIndex and lightmapScaleOffset)\n  isLightmapStatic is whether the object takes part in the baked scene. (Read by LightBakeScene, default false, Unity Contribute GI) Instance draws do not receive lightmaps because the place differs per object, and draws that receive lightmaps are not bundled by automatic instancing.\n  probeAnchor ([x, y, z] or Vector3) is the world position used to choose the probes of the scene light. (If not given, the center of the bounding sphere of the model) If the same position is given to a character split into several models, all parts receive the same probe. (Unity Anchor Override)\n- Camera-relative rendering: with setCameraRelativeRendering(true), the view, model matrices, light positions and shadow matrices uploaded to the GPU are uploaded with the render origin (getRenderOrigin) subtracted. (Unity HDRP camera-relative rendering)\n  In beginFrameWithCamera, the camera eye (Camera3D.getEyePosition, 64-bit) is the origin and the view keeps only the rotation (Camera3D.getRelativeViewProjectionMatrix).\n  In beginFrameWithMatrices, the eye extracted from the given view matrix is the origin. In the sun shadow pass the focus of the ShadowMap is the origin, and for a point light shadow cell the position of that light is the origin.\n  The subtraction is done with 64-bit numbers and then reduced to 32 bits, so a scene 10^6 or 10^7 away from the origin is drawn like a scene around the origin. (Model positions must be given worldOffset to be held in 64 bits)\n  surface.worldPosition and vertex.modelMatrix read by shader pieces are positions measured from the render origin. A piece that needs the absolute world position passes getRenderOrigin as a material uniform and adds it.\n  It is off by default. (When on, the order of matrix calculation differs even around the origin so pixels can differ slightly) The origin can also be given directly with beginFrame (view and projection, render origin).\n- Outline shell (inverted hull): it uploads the base position and the push direction of the shell built by MeshBuilder (the built thickness, the direction averaging normals at the same position), and the shader pushes it by outlineWidthScale and draws only the back faces.\n  If setOutlineDistanceScale (reference distance, smallest multiple, largest multiple) is given, the distance to the camera / reference distance is multiplied into the thickness to keep the on-screen thickness. (Perspective only)\n  If setOutlineFadeDistance (near distance, far distance) is given, the thickness goes to 0 as the distance from the model position to the camera approaches the far distance. (smoothstep, Nearest and Farthest Distance of Unity toon shaders)\n  The shell color is multiplied by the sun color if outline light color usage of the light set is on (default). (If the strength is 1 or more, the color divided by the strength, the same as the outline of Unity toon shaders)\n- Skeleton: the bone matrices calculated by writeSkinPose are passed to drawMesh. (Up to TOON_MAXIMUM_JOINTS)\n- Morph targets (blend shapes, glTF morph targets): the morphTargets of the arrays (readGlbArrays reads the position and normal deltas of glTF targets, in code MeshBuilder.addMorphTargets) are uploaded as a float texture by createMesh,\n  and applied with morphWeights of the draw style (weights in target order, if not given the default weights of the mesh mesh.morphWeights). The order of a name is found with getMorphTargetIndex. (Up to TOON_MAXIMUM_MORPH_TARGETS)\n  The body, outline shell, shadow depth (sun and point light atlas), depth first draw, and the line target of the screen space outline (the target ambient occlusion reads) all apply the same morph before the skeleton. (TOON_MORPH_GLSL, the same calculation as MORPH_GLSL of the engine)\n  The outline shell receives only the position deltas of the body vertices, and the push direction (the direction of the built thickness) stays. (The shell does not split at seams, the same as Unity toon shaders using outline normals baked into vertex color or tangents)\n  If the model has no morph targets or all the weights used are 0, it is drawn with the same program as before adding morphs, so the screen and the cost are unchanged. Draws given morph weights are not bundled by automatic instancing.\n- GPU instancing: drawMeshInstanced draws several of the same mesh at once with a matrix and tint per instance. (Both body and outline, culled and uploaded at each draw)\n- If a material that holds a shader (LitMaterial, UnlitMaterial) is given to material, the body and shadow depth are drawn with the shader of that material instead of toon. (There is no outline shell)\n  It receives the scene light of the light set (sun, hemisphere, fill light, point lights and spotlights, fog), the sun shadow, point light shadows and ambient occlusion the same as toon, and casts shadows too. The toon light response (shade bands, ramp, rim, matcap) and the toon texture slots are not read.\n  The tintColor, tintAmount, emissiveColor, alpha, uvTransform, colorScale, softEdge, blendMode, alphaCutoff, isAlphaIgnored, cullMode, textures, lightSet, jointMatrices, morphWeights, lodFade, receivesShadow, receivesCharacterShadow and shadowExtinction of the draw style apply as they are.\n  For instances kept for a long time, build a permanent buffer with createInstanceLayout and createInstanceBuffer and draw with drawMeshInstanceBuffer. (Culled as a whole by the bounds of the whole buffer, material vertex pieces read user attributes)\n  To modify, use updateInstanceBuffer (all) or updateInstanceBufferRange (a part, bufferSubData). The body, outline shell, shadow and the line target of the screen space outline share the same GPU buffer.\n- Off-screen culling: the bounding sphere of the model is tested against the frustum of the view and projection, and it is not drawn if outside. (Instances are culled one by one and only the rest are uploaded)\n- Shadows: cast onto a ShadowMap with beginShadowPass and drawMesh, and receive with setShadow. (3x3 PCF, the bias is the texel-unit value of ShadowMap.setBias multiplied by the texel size and slope)\n  The dense cell that holds only characters (ShadowMap.setCharacterShadowEnabled) is cast onto with beginCharacterShadowPass and drawMesh, and received by draws with the draw style receivesCharacterShadow on. (A different cell of the same texture as the sun shadow, so no sampler is added)\n  Point light and spotlight shadows are cast onto a ShadowAtlas with beginShadowAtlasPass, setShadowAtlasTile and drawMesh per cell, and received with setLocalShadows. (A point light has six cube cells, a spotlight one perspective cell)\n  The shadow is multiplied into the received fraction of that light and put into the shade ramp. (The same form as the sun) Only point lights with castsShadow true receive a cell. (Up to SHADOW_ATLAS_MAXIMUM_LIGHTS)\n  Even when no shadow is received, a 1x1 comparison depth texture is bound to the two shadow units. (If there is no depth texture on a sampler2DShadow unit, the Mac driver warns, and if a color texture is bound, WebGL refuses the draw)\n- HDR: with setHdrOutput(true), it outputs linear color without applying gamma. It draws into a float render target (ToonPostProcess) and finishes with bloom and tone mapping.\n- Usage: createMesh(arrays) → every frame beginFrame(view and projection) → drawMesh / drawMeshInstanced → endFrame() → deleteMesh when done.\n  beginFrame records the earlier draw state (blending, depth, face culling, program, vertex array) and turns on the depth test and face culling, and endFrame restores the recorded state.\n  (When inserting between engine 2D draws, call Graphic.flushBatch before that)\n  beginFrameWithMatrices(view, projection) starts with two matrices. (An orthographic or raw matrix camera) The camera position and view rotation (highlight, rim, soft edge, matcap) are read from the view and projection.\n- For each program, frame values (view and projection, camera, shadow, HDR) and the light set are uploaded only when they change. Only values that change per draw (model matrix, tint, texture) are uploaded every time.\n- readProgramSources(material, instanceLayout) gives the sources to pass to ShaderWarmer.\n- Drawing inside a node rectangle: if setScreenRect(x, y, width, height) is given, beginFrame moves the clip space of the view and projection to that rectangle and cuts the outside with the scissor.\n  The rectangle is in pixels within the viewport at the time of beginFrame (usually the whole drawing buffer) with the origin at the top left. (The position calculated with graphic.getTransformMatrix in the draw of a 2D node)\n  Off-screen culling is done with the frustum before the move. endFrame releases the scissor. The aspect ratio of the camera is fitted to the ratio of the rectangle. (Camera3D.setAspectRatio)\n- beginFrameWithCamera(Camera3D) calls beginFrame with the view and projection of the camera. It uses the same camera as the 2D display (Camera3D.projectToView).\n- drawMeshOutline draws only the outline shell. (When ToonDrawQueue draws outlines together after drawing all opaque bodies, the count drawn is not counted)\n- Texture: createTexture(an image or { width, height, data }, { isMipmapped, isRepeated, isFiltered, isColorData }) builds an RGBA texture. UV (0, 0) is the top left of the image. (The same as glTF)\n  For the bytes or address of an image file, createTextureAsync decodes off the main thread and uploads a large image over several frames.\n  A GPU compressed texture (BC, ASTC, ETC2 of KTX2) is uploaded without decoding by createCompressedTexture. (createTextureAsync also takes KTX2 bytes)\n- Color space: decided by options.colorSpace at creation (by default EngineConfiguration.colorSpace of the engine, gamma if there is no engine) and does not change. (getColorSpace)\n  gamma (default): the colors passed in (vertex color, tint, emissive color, decal color, outline color) and color textures are sRGB, and the base color, tint and decal are multiplied and mixed in sRGB, then converted to linear with pow(color, 2.2) to calculate light.\n    When output to the screen, pow(1 / 2.2) is applied. (With HDR output, linear as it is)\n  linear: color textures are uploaded in the sRGB format and the GPU decodes them to linear, and the colors passed in are converted to linear with the sRGB standard curve (IEC 61966-2-1) and then multiplied and mixed. When output to the screen, they are converted to sRGB with the same curve.\n    #define VANILLA_COLOR_SPACE_LINEAR 1 goes into each shader source. (ToonPostProcess and ToonScreenOutline are built with the same value)\n- Texture units: point light shadow atlas 0, ramp 1, matcap 2, sun shadow 3, base color 4, emissive 5, decal 6, angel ring 7, material 8 to 15. The binding of unit 0 is recorded by beginFrame and restored by endFrame.\n  The samplers used by one body piece shader must be within TOON_MAXIMUM_SOLID_SAMPLERS (16, the minimum of MAX_TEXTURE_IMAGE_UNITS of WebGL2). A draw whose total of material textures (sampler declarations of the uniform piece) and the built-in samplers that draw turns on\n  exceeds it is skipped without building regardless of the device (shadow, outline, body), and the engine error path reports once what and how many. A body with all branches on has 13 built-in ones (14 with ambient occlusion), so\n  a material whose body exceeds that builds the body per draw with only the branches that were turned on. (Count it beforehand with readToonSolidSamplerCount)\n  If the texture bound to each unit is the same, it is not bound again, and the chosen unit is not returned to 0 at every draw. (endFrame restores the chosen unit, stage callbacks and onBeforeDraw are passed with unit 0 chosen)\n- Second UV: if the arrays have uv1Data, vertexUv is four values (UV, second UV). Shader pieces read it as ToonSurface.uv1. ((0, 1) if absent)\n- Light color usage (setLightColorUsage), shade-side rim (setShadeRimLight) and light intensity limiting (setLightIntensityLimited) are placed in the light set (ToonLightSet).\n- Rim shade (setRimShade) darkens the diffuse at the edge like shade, and backlight (setBacklight) adds light to the edge when the sun is behind. Only light sets that turn them on are drawn with the body variant that has that calculation through the light feature bits rimShade and backlight. (The calculation is in the header of ToonLightResponse)\n- The dedicated normal map for the matcap is unit 23 and the hatching pattern is unit 24. (Used only by bodies that include that branch, the parallax height is B of control texture unit 21)"
+						"ko": "툰 렌더러. (MeshBuilder 와 readGlbArrays 의 배열을 한 색 재질과 바깥선으로 그린다)\n- Renderer3D 를 상속한다. 프레임 시작과 끝, GL 상태 적어 두기와 되돌리기, 화면 사각형, 카메라 상대 렌더 원점, 프레임 블록 고리, 프레임 통계는 Renderer3D 의 것이고,\n  여기서는 beginFrame, forgetAllUniformValues, writeFrameBlockValues, destroy 를 덮어써 품질과 그림자, 툰 유니폼 기억, 프레임 블록의 툰 칸, 툰 자원을 더한다.\n- 빛: ToonLightSet 하나를 기본으로 든다. 해(방향과 색, 그림자), 하늘색과 땅색의 바탕빛, 채움 빛, 점광과 스포트라이트(TOON_MAXIMUM_POINT_LIGHTS 까지), 림 빛, 하이라이트, 빛 꼴(÷π).\n  셀 셰이딩은 그늘 램프다. (유니티 툰 셰이더의 바탕, 1 차 그늘, 2 차 그늘과 Step, Feather, 그림자는 그늘 색으로 들어간다, 경계는 fwidth 로 계단 없이, 램프 텍스처도 된다)\n  해는 램프 색을 통째로, 채움 빛과 점광과 스포트라이트는 램프의 밝기 단계를 받는다. 하이라이트와 림은 단단한 툰 꼴에서 부드러운 꼴까지. 셈은 ToonLightSet 머리말에 있다.\n  setLight, setSunDirection, setFillLight, setShade, setShadeRamp, clearShadeRamp, setBandCount, setBandRamp, setRampTexture, setSpecularRamp, clearSpecularRamp, setRimLight, setRimShade, setBacklight, setSpecular, setPointLights, setPointLightLimit,\n  setLightModel 은 기본 묶음을 고친다. 그리기마다 options.lightSet 으로 다른 묶음(createLightSet)을 줄 수 있다. (재질마다 그늘 색이 다를 때)\n- 노멀: 모형 행렬과 본 행렬의 왼쪽 위 3x3 의 역행렬의 전치로 옮긴다. (늘이고 줄인 모형도 빛이 맞다, 정점 조각이 고친 행렬도 같다)\n- 재질: 꼭짓점의 색(sRGB), 빛남(바탕색에 곱해 더함), 빛을 받지 않음. 꼭짓점 UV(arrays.uvData, 2 씩)가 있으면 텍스처를 읽는다.\n- 그리기 꼴(options, 기본값이면 지금까지와 같은 화면):\n  tintColor [r, g, b, a] sRGB 와 alpha. tintAmount 를 주면(0 ~ 1) 틴트를 곱하지 않고 sRGB 로 섞는다. (맞은 번쩍임, 고장 빨강, 선형 색 공간은 선형으로 섞는다)\n  glowScale 꼭짓점 빛남의 배(기본 1), colorScale 마지막 선형 색의 배(기본 1, 거울에 비친 모습을 어둡게), emissiveColor [r, g, b] sRGB 와 emissiveIntensity(선형 배, 기본 1, 색 기본 검정).\n  baseColorTexture(바탕색에 곱함, 알파는 불투명도에), emissiveTexture(빛남 색에 곱함), uvTransform [u 옮김, v 옮김, u 배, v 배] (KHR_texture_transform 의 offset, scale).\n  uvMotion { rotation, pivot, axes, maskTexture } 은 바탕 UV 의 움직임이다. 배를 건 UV 를 pivot (기본 [0.5, 0.5]) 둘레로 rotation (라디안, 기본 0, u' = cos u + sin v, v' = -sin u + cos v) 만큼 돌린 뒤 uvTransform 의 옮김을 더한다.\n  maskTexture (isColorData false) 는 배만 건 UV 로 읽은 R 을 돌림과 옮김에 곱하는 마스크다. axes [U 축 u, U 축 v, V 축 u, V 축 v] (기본 [1, 0, 0, 1]) 는 꼭짓점 UV 에 옮김이 이미 구워진 모형에서 돌림이 볼 두 축이다. (VRM MToon 의 UV Animation)\n  바탕색, 빛남, 노멀 맵, 마스크, 그늘 색, 컨트롤 텍스처, 해칭과, 껍데기 바깥선의 텍스처, 알파 시험 그림자와 선의 판의 알파 시험이 같이 움직인다. 데칼, 라이트맵, 디졸브는 제 UV 그대로고 상자 투영에는 걸리지 않는다. 준 그리기만 기능 비트 uvMotion 으로 그린다.\n  decalTexture 는 바탕색 위에 알파로 덮는다(색 = 텍스처 x decalColor). decalEmission 만큼 그 색으로 빛난다. decalUvTransform 은 묶음 그림의 한 칸을 고를 때.\n  alphaCutoff 는 불투명도가 그보다 작은 화소를 버린다. (0 이면 끔, glTF MASK)\n  해 그림자와 점광 그림자의 깊이도 같은 불투명도(alpha, tintColor 와 인스턴스 틴트 알파, 바탕 텍스처 알파)로 버려 그림자가 오린 모양을 따른다. (유니티 URP ShadowCaster 의 _ALPHATEST_ON, 머티리얼 표면 조각이 바꾼 알파는 그림자에 들지 않는다)\n  isAlphaIgnored (기본 false) 가 true 면 바탕 텍스처의 알파를 불투명도에 곱하지 않는다. (glTF OPAQUE, 투명한 판에 그려도 알파가 1 이고 alpha 로 흐려도 고르게 비친다) alphaCutoff 를 주거나 blendMode 를 alpha 밖으로 정하면 읽는다.\n  cullMode (CullMode, 기본은 재질의 것, 재질도 없으면 back) 는 면 버리기다. off 면 양면, front 면 뒷면만 그린다. (glTF doubleSided)\n  몸과 해, 점광, 가짜 그림자, 앞머리 그림자와 선의 판(화면 공간 바깥선, 모서리 어둠, 깊이 림, 화면 공간 반사)이 같이 따르고 뒷면의 노멀은 보이는 쪽으로 뒤집는다. 바깥선 껍데기는 이 값과 상관없이 껍데기의 뒷면만 그린다.\n  LitMaterial 과 UnlitMaterial 을 준 그리기도 이 값이 재질의 것보다 먼저다. 값이 다른 그리기는 자동 인스턴싱으로 묶지 않는다.\n  blendMode: ToonBlendMode.alpha(기본, 곧은 알파), premultiplied(미리 곱한 알파), additive(더하기). alpha 가 아니면 비치는 것으로 그린다.\n  stencilState (StencilState, 기본은 재질의 것, 재질도 없으면 스텐실을 쓰지 않음) 는 몸과 바깥선 껍데기에 같이 거는 스텐실이다. 재질의 것을 이 그리기만 끄려면 new StencilState() 를 준다. (늘 통과하고 아무것도 바꾸지 않는다)\n  depthCompare (CompareFunction, 기본은 재질의 것, 재질도 없으면 lessEqual) 는 깊이 비교다. greater 면 다른 것에 가려진 자리만 그린다.\n  depthWrite (기본은 불투명하면 true, 비치면 false) 는 깊이를 쓸지다. 비치는 것에 true 를 주면 그 그리기는 깊이를 쓴다.\n  renderQueue (0 ~ 5000, 기본 -1 이면 재질의 것, 재질도 정하지 않았으면 불투명 2000, 알파 시험 2450, 비침 3000) 는 그리기 줄이 그리는 차례 값이다. 작은 것부터 그린다. 렌더러를 바로 부르면 부른 차례대로라 보지 않는다.\n  불투명한 것과 비치는 것은 이 값과 상관없이 따로 모아 그린다. 바깥선 껍데기는 불투명한 몸을 다 그린 뒤 같은 차례로 그린다. 스텐실에 기대는 차례(눈썹 다음 머리카락 같은 것)는 이 값으로 정한다.\n  스텐실, 깊이 비교, 깊이 쓰기는 그림자 깊이 판과 선의 판에 걸지 않는다. 프로브를 찍는 판에는 스텐실이 없어 스텐실만 걸지 않는다. 값이 다른 그리기는 자동 인스턴싱으로 묶지 않는다. 셰이더는 바뀌지 않는다. (유니티 툰 셰이더의 Stencil, lilToon 의 Stencil 자리)\n  깊이 먼저(isDepthPrepassed)와 같이 주면 깊이만 먼저 그릴 때는 스텐실을 견주기만 하고 색을 칠할 때 한 번 바꾼다. 깊이 비교가 lessEqual 이 아닌 그리기는 깊이를 먼저 그리지 않는다.\n  isFakeShadow (기본 false) 가 true 면 몸과 바깥선 대신 가짜 그림자를 그린다. (drawMeshFakeShadow 와 같다, 그리기 줄과 인스턴스 그리기에 넘길 때) 머리카락이 얼굴에 드리우는 또렷한 그림자를 그림자 맵 없이 그리는 데 쓴다.\n  모형을 normalize(해가 나아가는 쪽 + fakeShadowDirection (월드 [x, y, z], 기본 [0, 0, 0])) x fakeShadowOffset (월드 거리, 기본 0.02) 만큼 밀어, 바탕색에 fakeShadowColor ([r, g, b] sRGB, 기본 [0.8, 0.7, 0.75]) 를 곱한다.\n  해는 그리기의 빛 묶음(lightSet)의 것이고, sunDirectionOverride 를 주면 몸처럼 그것으로 바꾼다. 색은 선형 색을 담는 판이면 선형으로 바꿔 곱한다. 빛, 텍스처 색, 틴트는 읽지 않는다.\n  그릴 자리는 꼴의 stencilState 로 고른다. (재질의 것은 보지 않는다) 얼굴이 51 을 남기고 머리카락이 0 을 남긴 뒤, 가짜 그림자를 { reference: 51, compare: equal } 로 그리면 얼굴에만 나온다.\n  compare 가 equal 이고 passOperation 이 keep 이면 엔진이 incrementWrap 으로 바꿔 걸어, 머리카락이 여러 겹이거나 여러 모형의 그림자가 겹쳐도 한 번만 어두워진다. (그린 자리의 스텐실이 1 커진다, keep 밖의 연산을 주면 그대로 쓴다)\n  depthCompare 의 기본은 always 다. (민 머리카락이 얼굴 속에 묻혀도 나오게, 앞에 다른 것이 있으면 그것이 스텐실을 바꾸게 한다) depthWrite 의 기본은 false 다.\n  그리기 줄은 비치는 것으로 다뤄 불투명한 것과 바깥선 뒤에 그리고, renderQueue 의 기본은 2500 이라 비치는 것 가운데 먼저다. 그림자를 드리우지 않고 선의 판과 프로브에 들지 않는다.\n  모프, 뼈대, 머티리얼 정점 조각, 디졸브, alphaCutoff (바탕 텍스처 알파), lodFade 는 몸과 같이 걸린다. LitMaterial 과 UnlitMaterial 을 주면 정점 조각과 알파 시험은 재질의 것이다. (cullMode 는 몸과 같다)\n  isHairShadowCaster, receivesHairShadow (기본 false) 는 앞머리 그림자를 드리우는 것(머리카락)과 받는 것(얼굴)이다. 그리기 줄이 읽어 품질 단계에 맞는 길로 그린다. (DrawQueue3D.setHairShadow, 렌더러를 바로 부르면 보지 않는다)\n  softEdge 는 pow(|dot(N, V)|, softEdge) 를 불투명도에 곱해 가장자리를 엷게 한다. (0 이면 끔, 프레넬 꼴)\n  isMirrored 는 감기를 뒤집어 그린다. 주지 않으면 모형 행렬의 행렬식이 음수일 때 스스로 뒤집는다. 보기 행렬이 거울에 비쳤으면 그것도 더해 뒤집는다.\n  indexStart, indexCount 는 몸의 꼭짓점 번호 가운데 그 자리만 그린다. (GLB 재질 범위, 숨긴 부분) outlineIndexStart, outlineIndexCount 는 바깥선 껍데기.\n  material(재질, ToonMaterial 이나 재질 바탕 MaterialBase 를 상속한 것, 셰이더 조각을 끼운다, 주지 않으면 툰 기본 재질 값과 이 꼴로 그린다), textures({ 유니폼 이름: 텍스처 }), onBeforeDraw(program, webGL2RenderingContext, ToonProgramKind) 는 확장 자리다. (toonmaterial.js 머리말)\n  lightSet(ToonLightSet) 은 그 그리기의 빛 묶음이다.\n  receivesShadow (기본 true) 가 false 면 해의 그림자를 보지 않는다. shadeOffset 은 빛을 받는 몫에 더해 그늘 경계를 옮긴다. (길티기어 Xrd 의 꼭짓점 색 문턱, 유니티 툰 셰이더의 Shading Grade Map 꼴)\n  isShadowOnly (기본 false) 는 그림자만 드리우고 몸, 바깥선, 선의 판에는 그리지 않는다. (그리기 줄이 읽는다, 그림자용으로 가벼운 메시를 따로 줄 때, 유니티 ShadowCastingMode.ShadowsOnly 와 같다)\n  castsCharacterShadow (기본 false) 는 해 그림자 판의 캐릭터 칸(ShadowMap.setCharacterShadowEnabled)에도 드리운다. (DrawQueue3D.drawShadows 가 읽는다, castsShadow 와 상관없다, 비치는 것은 드리우지 않는다)\n  receivesCharacterShadow (기본 false) 는 캐릭터 칸의 그림자까지 받는다. 장면 칸과 캐릭터 칸 가운데 더 어두운 쪽을 써서 겹친 자리가 두 번 어두워지지 않는다. 캐릭터 칸은 캐릭터 둘레만 덮어 텍셀이 촘촘하니 그림자 가장자리가 덜 계단진다.\n  캐릭터 몸은 castsShadow: false, castsCharacterShadow: true, receivesCharacterShadow: true 로, 그 그림자가 질 땅은 receivesCharacterShadow: true 로 준다. (받는 것만 받고, 켜지 않은 그리기에는 캐릭터 칸의 그림자가 없다)\n  castsShadow 를 켠 채 두면 캐릭터 칸이 없는 품질 단계에서도 장면 칸에 그림자가 남는다. 대신 캐릭터가 움직일 때 장면 칸도 덧그린다. receivesShadow 가 false 면 둘 다 받지 않는다. (LitMaterial 도 받는다)\n  언리얼 프리미티브의 cast_inset_shadow (https://dev.epicgames.com/documentation/en-us/unreal-engine/python-api/class/PrimitiveComponent) 와 같은 자리의 기능이다. \"Whether this component should create a per-object shadow that gives higher effective shadow resolution.\"\n  shadowExtinction (1 / 월드 거리, 0 이상, 기본 0 이면 끔) 은 그림자 꿰뚫음이다. 해 그림자가 가린 것의 두께에 따라 옅어져 귀나 손가락처럼 얇은 곳의 그림자가 부드럽게 비친다. 받는 몫은 exp(-shadowExtinction x 두께) 다.\n  두께는 빛 쪽 겉면에서 받는 면까지의 월드 거리다. (그림자 판에서 읽으니 텍셀의 반쯤까지 어긋날 수 있다) 1 이면 1 만큼 지난 자리가 36%, 10 이면 0.1 만큼 지난 자리가 36% 빛을 받는다. 0 은 다 비치는 것이 아니라 셈을 끈 것(가리면 0)이다.\n  거르기 셋(ShadowFilter)과 캐릭터 칸에 모두 걸리고, 점광과 스포트라이트 그림자에는 걸지 않는다. 켠 그리기만 갈래 shadowExtinction 을 넣은 몸 변형으로 그린다. (품질 항목 shadowPenetration 이 거짓이면 무시한다, setShadowExtinctionEnabled)\n  LitMaterial 그리기에도 걸린다. 이 값이 0 이면 재질의 값(LitMaterial.setShadowExtinction)을 쓴다.\n  언리얼 툰 프로필 shadow_extinction_coefficient (https://dev.epicgames.com/documentation/en-us/unreal-engine/python-api/class/ToonProfileStruct)\n  \"A value of 1 means that exp(-1)=36% of the energy will remain after 1 meter.\"\n  specularScale, rimScale (기본 1) 은 그 그리기의 하이라이트와 림 배다. (0 이면 없음, 재질마다의 세기)\n  normalTexture 는 접선 공간 노멀 맵이다. (RGB = 노멀 x 0.5 + 0.5, 접선 틀은 화면 미분으로 셈하니 모형에 접선 어트리뷰트가 없어도 된다) normalTexture 는 색 자료가 아니니 createTexture 의 isColorData 를 false 로 짓는다. createCompressedTexture 로 지은 BC5(빨강과 초록)면 xy 에서 z 를 되살린다. normalScale (기본 1) 은 맵 노멀의 xy 배다. (0 이면 모형 노멀 그대로, glTF normalTexture.scale 과 같은 셈)\n  boxProjectionScale (기본 0 이면 끔) 를 주면 바탕색과 노멀 맵을 모형 좌표의 상자 투영(면 노멀이 가장 큰 축의 나머지 두 좌표 x 값)으로 읽는다. UV 없는 모형용. (유니티 Triplanar, 언리얼 WorldAlignedTexture)\n  minimumBrightness (기본 0) 는 빛을 받는 몸 색의 밝기 바닥이다. 확산 몫을 바탕색 x 그 값 아래로 내리지 않아 그늘이 새까맣게 가라앉지 않는다. (lilToon 의 明るさの下限, 유니티 툰 셰이더의 최소 밝기와 같은 뜻) 하이라이트, 림, 빛남은 그 위에 그대로 더한다. 0 이면 화면이 그대로다.\n  maximumBrightness (기본 0 이면 끔) 는 그 천장이다. 확산 몫을 바탕색 x 그 값 위로 올리지 않아 센 빛에 하얗게 날지 않는다. (채널마다, 확산 = 바탕색 x clamp(빛, minimumBrightness, maximumBrightness), lilToon 의 明るさの上限)\n  하이라이트, 림, 빛남은 그 위에 그대로 더한다. 0 보다 큰 값을 준 그리기만 기능 비트 maximumBrightness 로 그 셈을 넣은 몸 변형으로 그린다. (0 이면 셈이 없다)\n  maskTexture 는 텍셀마다 R 을 하이라이트, G 를 림, B 를 매트캡 세기에 곱하는 마스크다. (유니티 툰 셰이더의 High Color Mask, Rim Light Mask, MatCap Mask 를 한 장에 묶음) maskTexture 는 색 자료가 아니니 createTexture 의 isColorData 를 false 로 짓는다.\n  UV 는 노멀 맵과 같다. (uvTransform 을 건 UV, 상자 투영이면 상자 UV) 마스크를 주지 않은 그리기는 기능 비트로 샘플러와 셈이 프로그램에서 빠져 화면과 비용이 그대로다.\n  A 는 그늘 경계 옮김이다. shadeGradeStrength (기본 0 이면 끔) 를 주면 (A x 2 - 1) x shadeGradeStrength 를 shadeOffset 처럼 빛을 받는 몫에 더한다. (0.5 는 그대로, 밝을수록 빛 쪽, 해, 채움 빛, 점광 모두)\n  (유니티 툰 셰이더의 Shading Grade Map, lilToon 의 AO マップ, 언리얼 툰 프로필의 diffuse_ramp_offset_texture 와 같은 셈) maskTexture 와 0 보다 큰 값을 함께 준 그리기만 기능 비트 shadeGrade 로 그 셈을 넣은 몸 변형으로 그린다.\n  shadeColorTexture 는 그늘 색 텍스처다. (sRGB 색 자료, UV 는 노멀 맵과 같다) shadeColorBlend (ToonShadeColorBlend.multiply 기본이면 바탕색 x 텍셀, replace 면 텍셀) 로 그늘 쪽 바탕색을 정하고 해를 받는 몫으로 바탕색과 섞는다.\n  해를 다 받는 밝은 면은 바탕색 그대로다. (유니티 툰 셰이더의 1st Shade Map, 길티기어 Xrd 의 틴트 텍스처, lilToon 의 그늘 색 텍스처) 그 뒤 빛 셈은 그대로라 그늘 단 색이 다시 곱해진다.\n  replace 로 유니티 툰 셰이더처럼 그림 색을 그대로 보이려면 그늘 램프의 그늘 단 색을 밝게 둔다. (setShade 의 color, setShadeRamp)\n  faceShadowTexture 는 얼굴 그림자 맵이다. (R 이 문턱, 빛이 faceRight 쪽에서 올 때를 그린 것, 색 자료가 아니니 createTexture 의 isColorData 를 false 로, 거리장처럼 매끈하게 그린 것을 권함)\n  얼굴은 노멀로 해 그늘을 셈하지 않고, 해 방향을 머리의 수평면에 내려 앞에서 얼마나 돌았는지(앞 0, 옆 0.5, 뒤 1)를 문턱과 견줘 문턱이 크면 빛, 작으면 그늘로 손그림 모양대로 낸다.\n  해가 왼쪽이면 u 를 1 - u 로 뒤집어 읽으니 얼굴 UV 는 u = 0.5 를 두고 좌우 대칭이어야 한다. (하이파이 러시, 명조의 얼굴 그림자, 언리얼 툰의 거리장 램프 오프셋)\n  faceForward [x, y, z] (월드, 기본 [0, 0, 1]) 는 머리 앞, faceRight [x, y, z] (월드, 기본 [1, 0, 0]) 는 얼굴 UV 의 u 가 커지는 쪽이다. faceShadowSoftness (기본 0.02) 는 문턱 경계의 부드러움이다.\n  해의 램프 자리와 받는 몫만 바뀌고 채움빛, 점광, 그림자 맵은 그대로다. 뼈대 캐릭터는 모형 행렬이 아니라 머리 뼈가 도니 게임이 머리 뼈의 앞과 오른쪽(월드)을 그리기마다 준다.\n  hairHighlightStrength, hairHighlightSecondaryStrength (기본 0 이면 끔) 를 주면 머리카락 이방성 하이라이트 두 겹을 더한다. (Kajiya-Kay 셈에 Scheuermann 의 접선 옮기기, 붕괴3rd 의 두 겹, 문턱 0.5 의 툰 띠)\n  접선은 노멀 맵과 같은 화면 미분 틀에서 머리카락 결을 따라 UV 의 v 쪽(hairTangentAxis \"v\", 기본)이나 u 쪽(\"u\")이다. (모형에 접선 어트리뷰트가 없어도 된다, UV 는 노멀 맵과 같다)\n  첫째 겹은 hairHighlightColor [r, g, b] sRGB (기본 흰색), hairHighlightExponent (기본 80), hairHighlightShift (기본 0.1, 접선을 노멀 쪽으로 옮겨 띠를 결을 따라 옮김)이다.\n  둘째 겹은 hairHighlightSecondaryColor (기본 [1, 0.9, 0.8]), hairHighlightSecondaryExponent (기본 20), hairHighlightSecondaryShift (기본 -0.1)이다. hairHighlightFeather (기본 0.1) 는 띠 경계의 부드러움이다.\n  hairShiftTexture 는 R 을 텍셀마다 두 겹의 이동에 더하는 잡음이다. (0 ~ 1 을 -0.5 ~ 0.5 로, isColorData false) 해의 받는 몫과 해 빛색을 곱해 하이라이트에 더하니 specularScale 과 마스크 텍스처의 R 이 같이 곱해진다.\n  controlTexture 는 채널마다 다른 값을 묶은 컨트롤 텍스처다. (색 자료가 아니니 isColorData false, UV 는 노멀 맵과 같다) R 은 머리카락 하이라이트 이동 잡음, G 는 램프 줄 고르기(rampRowFromControl), B 는 시차 높이(isParallaxHeightFromControl), A 는 디졸브 마스크(dissolveMode mask)다.\n  hairShiftScale (기본 0 이면 끔) 은 R 잡음의 배다. (0 ~ 1 을 (R - 0.5) x 배로, 1 이면 hairShiftTexture 와 같은 화소) hairShiftTexture 는 controlTexture 의 R 과 hairShiftScale 1 과 같다.\n  controlTexture 를 주면 hairShiftTexture 는 쓰지 않는다. (한 유닛을 같이 쓴다, 유니티 HDRP Mask Map 처럼 채널을 한 장에 묶는 꼴)\n  그늘 색 텍스처, 얼굴 그림자 맵, 머리카락 하이라이트를 주지 않은 그리기는 기능 비트로 샘플러와 셈이 프로그램에서 빠져 화면과 비용이 그대로다.\n  rampRow (기본 0) 는 여러 줄 램프 텍스처(빛 묶음 setRampTexture 의 rowCount)에서 이 그리기가 읽을 확산 줄이다. (0 부터, 반올림하고 확산 줄 수 - 1 로 막는다, 반사 줄이 있으면 반사도 같은 줄)\n  rampRowFromControl (기본 false) 이 true 고 controlTexture 를 주면 텍셀마다 G x (확산 줄 수 - 1) 을 반올림한 줄을 읽는다. (rampRow 대신, 피부, 옷, 머리카락을 한 재질에서 다른 램프로, 붕괴3rd 의 Multi-Channel 2D Ramp)\n  한 줄 램프 텍스처나 램프 텍스처가 없는 빛 묶음이면 두 꼴 모두 화면에 닿지 않는다. 확산 줄이 둘 이상이거나 반사 줄이 있는 빛 묶음만 빛 기능 비트 rampRows 로, G 로 고르는 그리기만 기능 비트 rampRowControl 로 그 셈을 넣은 몸 변형으로 그린다.\n  specularRampOffsetStrength (기본 0) 는 반사 램프 좌표 옮김 세기다. 반사 램프(빛 묶음 setSpecularRamp 나 램프 텍스처의 반사 줄)를 쓰는 빛 묶음에서 maskTexture 의 A 를 (A x 2 - 1) x 세기로 블린 퐁 값에 더해 램프를 읽는다.\n  (언리얼 툰 프로필의 specular_ramp_offset_texture, A 는 shadeGradeStrength 와 같은 채널이다) 반사 램프를 쓰지 않는 빛 묶음이면 화면에 닿지 않는다.\n  vertexShadeOffsetChannel (ToonVertexDetailChannel 의 \"x\", \"y\", \"z\", \"w\", 기본 null 이면 끔) 을 주면 꼭짓점 무늬 칸(vertexDetail)의 그 채널 c 로 (c x 2 - 1) x vertexShadeOffsetScale (기본 1) 을\n  shadeOffset 처럼 빛을 받는 몫에 더한다. (0.5 는 그대로, 해, 채움 빛, 점광 모두, 길티기어 Xrd 의 꼭짓점 색 문턱)\n  vertexDiffuseChannel (기본 null 이면 끔) 을 주면 k = mix(1, 그 채널, vertexDiffuseStrength (0 ~ 1, 기본 1)) 로 해를 받는 몫(그림자를 곱하기 전) c 를 mix(1, c, k) 로 바꾼다.\n  (k 가 0 이면 늘 밝음, 붕괴3rd 의 꼭짓점 색 마스크로 얼굴 확산 줄이기, 얼굴 그림자 맵을 준 그리기는 얼굴 문턱으로 정한 몫에 건다) 채움 빛과 점광은 그대로다.\n  무늬 칸은 MeshBuilder.addPart 의 detail, MeshBuilder.writeVertexDetails, readGlbArrays 의 vertexColorUsage \"detail\"(COLOR_0 의 RGBA) 로 담는다.\n  무늬 칸을 쓰는 셰이더 조각(머티리얼)의 모형에는 이 채널을 고르지 않는다. 채널을 고른 그리기만 기능 비트 vertexShade 로 그 셈을 넣은 몸 변형으로 그린다. (문턱 배 0, 확산 세기 0 은 끈 것)\n  sunDirectionOverride [x, y, z] (기본 null 이면 끔, 빛이 나아가는 쪽) 를 주면 그 그리기의 해 방향을 덮는다. 해의 확산, 하이라이트, 머리카락 하이라이트, 림, 림 그늘, 얼굴 그림자 맵이 덮은 방향을 쓰고 해 그림자 맵은 진짜 해 그대로다.\n  sunDirectionSpace (ToonSunDirectionSpace.object 기본이면 모형 행렬의 3x3 을 곱함, view 면 카메라 공간, world 면 월드) 로 방향을 읽어 모형이나 카메라가 돌아도 같은 쪽을 밝게 둔다.\n  sunDirectionBlend (ToonSunDirectionBlend.replace 기본이면 덮은 방향, add 면 장면 해 방향(길이 1)에 덮은 방향(준 길이가 무게)을 더해 정규화) 로 합친다.\n  (길티기어 Xrd 의 캐릭터마다 빛 방향, 유니티 툰 셰이더의 내장 빛 방향, lilToon 의 ライト方向のオーバーライド, 명조의 캐릭터 빛 파이프라인) 렌더러가 그리기마다 월드 방향으로 셈해 올리고, 준 그리기만 기능 비트 sunOverride 로 그린다.\n  object 공간의 그리기는 자동 인스턴싱으로 묶지 않는다. drawMeshInstanced 는 첫 인스턴스의 행렬, drawMeshInstanceBuffer 는 단위 행렬로 셈한다. (인스턴스마다 돌리지 않는다)\n  matcapTexture 는 보기 공간 노멀로 읽는 매트캡이다. matcapStrength (기본 1), matcapBlend (ToonMatcapBlend.multiply 기본, add)\n  matcapBlur (기본 0) 는 매트캡을 읽는 밉 단계다. (흐림, 밉을 지은 텍스처(isMipmapped)만 흐려지고 밉이 없는 텍스처는 0 단계와 같다)\n  matcapUvScale (기본 1) 은 매트캡 UV 의 배다. (가운데 둘레로, 1 보다 크면 텍스처의 가운데 쪽만 읽어 크게 보인다) matcapUvRotation (기본 0, 라디안) 은 가운데 둘레로 UV 를 돌린다. (u 쪽에서 v 쪽으로)\n  isMatcapRollStabilized (기본 false) 가 true 면 천사 고리처럼 카메라 기울임만큼 되돌려 돌려 카메라를 기울여도 매트캡이 따라 돌지 않는다. isMatcapMaskInverted (기본 false) 가 true 면 매트캡 마스크(maskTexture 의 B)를 1 - B 로 쓴다. (마스크가 없으면 매트캡이 없다)\n  matcapNormalTexture 는 매트캡만 읽는 전용 노멀 맵이다. (접선 공간, isColorData false, 모형 노멀에 얹고 표면 노멀 맵과 따로) matcapNormalScale (기본 1) 은 그 xy 배, matcapNormalUvTransform [u 옮김, v 옮김, u 배, v 배] (기본 [0, 0, 1, 1]) 은 그 UV 옮김이다.\n  (유니티 툰 셰이더 MatCap 의 Blur Level, Scale, Rotate, Camera Rolling Stabilizer, Inverse MatCap Mask, 전용 노멀 맵) 매트캡 텍스처와 함께 기본값이 아닌 값을 준 그리기만 기능 비트 matcapTransform, matcapNormalTexture 로 그 셈을 넣은 몸 변형으로 그린다.\n  hatchingTexture 는 그늘 쪽에 얹는 해칭 무늬다. (색 자료가 아니니 isColorData false, 반복으로 짓는다, R 은 밝은 쪽 가까이, G, B, A 차례로 어두운 쪽) 해를 받는 몫 s 를 무늬 값 p(s) 와 hatchingStrength (0 ~ 1, 기본 1) 로 섞어 해의 램프 좌표로 쓴다.\n  p(s) 는 s 가 1 이상이면 1, hatchingLevels [r, g, b, a] (기본 [0.75, 0.5, 0.25, 0]) 의 자리에서 R, G, B, A 이고 사이는 선형으로 섞으며 a 아래는 A 다. hatchingScale (기본 1) 은 무늬를 읽는 메인 UV 의 배다.\n  (언리얼 툰 프로필의 shadow hatching pattern 꼴, 채움 빛과 점광은 그대로) 무늬를 주고 세기가 0 보다 큰 그리기만 기능 비트 hatching 으로 그 셈을 넣은 몸 변형으로 그린다.\n  parallaxScale (기본 0 이면 끔) 은 시선 방향으로 메인 UV 를 옮기는 시차 배다. (눈의 굴절처럼, 붕괴3rd 의 Eye Refraction, lilToon 의 視差マップ) 옮김은 접선 공간 시선의 xy x (높이 - parallaxOffset) x 배이고 parallaxOffset 의 기본은 0.5 다.\n  높이는 1 이고, isParallaxHeightFromControl (기본 false) 이 true 고 controlTexture 를 주면 그 B 다. 바탕색, 빛남, 노멀 맵, 마스크, 그늘 색, 컨트롤 텍스처, 해칭이 옮긴 UV 를 읽고 데칼은 제 UV 다. 0 이 아닌 배를 준 그리기만 기능 비트 parallax 로 그린다.\n  emissionScroll [u, v] (초당, 기본 [0, 0]) 와 emissionRotationSpeed (초당 라디안, 기본 0) 는 빛남 텍스처 UV 를 흐르게 하고 가운데 (0.5, 0.5) 둘레로 돌린다. isEmissionPingPong (기본 false) 이 true 면 그 시간을 0 에서 1 로 갔다 0 으로 2 초마다 접는다.\n  emissionColorShift [r, g, b] sRGB 와 emissionColorShiftSpeed (초당 라디안, 기본 0 이면 끔) 는 빛남 색에 mix(1, 색, 0.5 + 0.5 sin(시각 x 속도)) 를 곱한다. emissionViewShift [r, g, b] sRGB 와 emissionViewShiftAmount (0 ~ 1, 기본 0 이면 끔) 는 가장자리일수록 그 색을 곱한다.\n  시각은 setFrameTime 의 프레임 시각이다. (유니티 툰 셰이더의 Emission 애니메이션, 바탕색 UV 는 그대로) 흐름, 돌림, 시간 색, 시점 색 가운데 하나라도 켠 그리기만 기능 비트 emissionAnimation 으로 그린다.\n  outlineColor [r, g, b, a] sRGB 는 그 그리기의 껍데기 바깥선 색 (주지 않으면 setOutlineColor), outlineWidthScale (기본 1) 은 지은 굵기의 배다.\n  outlineOffsetZ (기본 0) 는 껍데기를 카메라에서 먼 쪽으로 미는 월드 길이다. (몸 앞으로 비치지 않게, 유니티 툰 셰이더의 Offset Z)\n  outlineVertexDepthScale (기본 1, 0 이면 끔) 은 껍데기 점마다의 깊이 밀기(MeshBuilder 의 outlineDepthOffsets, GLB 의 outlineDepthFromVertexColor 로 지은 outlineDepthData)에 곱해 outlineOffsetZ 에 더하는 배다.\n  안쪽 선의 점을 민 모형은 그 선이 몸 뒤로 묻혀 바깥 윤곽만 남는다. (CEDEC 2024 의 꼭짓점 깊이 밀기, 깊이 밀기가 있는 모형만 바깥선 갈래 outlineVertexDepth 로 그린다)\n  outlineWidthTexture (isColorData false) 는 바깥선 굵기 텍스처다. 껍데기 점의 UV 에 uvTransform 을 걸어 정점 셰이더가 R 을 읽어 굵기 배에 곱한다. (0 인 곳은 선이 없다, 유니티 툰 셰이더의 Outline Width Map)\n  outlineColorTexture (색 자료) 는 바깥선 색 텍스처다. 같은 UV 로 읽은 rgb 를 선 색에 곱한다. (lilToon 의 아웃라인 색 텍스처)\n  outlineBaseColorBlend (0 ~ 1, 기본 0 이면 끔) 는 몸의 바탕색(껍데기 점의 꼭짓점 색 x 인스턴스 틴트 x baseColorTexture, tintColor 와 tintAmount 는 몸과 같이)을 선 색에 섞는 몫이다.\n  outlineBaseColorMode (ToonOutlineBaseColorMode, 기본 multiply) 가 multiply 면 선 색 x mix(1, 바탕, 몫), replace 면 mix(선 색, 바탕 x outlineBaseColorScale (0 이상, 기본 1), 몫) 이다. 색 텍스처는 그 뒤 곱한다.\n  선형 색 공간은 선형 값, 감마 색 공간은 sRGB 값으로 셈하고 해 빛색 곱은 그대로다. 껍데기 점의 색과 UV 는 MeshBuilder 와 GLB 읽기가 몸에서 베낀다. (outlineColorData, outlineUvData)\n  셋 가운데 하나라도 켠 그리기만 그 바깥선 갈래(outlineWidthTexture, outlineColorTexture, outlineBaseColor)를 넣은 바깥선 프로그램으로 그린다. (끈 그리기는 지금 바깥선 그대로, readOutlineProgramSources)\n  dissolveMode (ToonDissolveMode, 기본 none 이면 끔) 와 dissolveAmount (0 ~ 1, 기본 0) 는 디졸브다. 모형이 녹아 사라지거나 나타난다. (진행 0 은 그대로, 1 은 모두 녹는다, lilToon 의 Dissolve)\n  디졸브 값 v 가 진행보다 작은 곳부터 녹는다. mask 는 controlTexture 의 A (다른 채널과 같은 UV, 시차는 빼고, 주지 않으면 흰색이라 진행 1 에서만 녹는다), uv 는 UV, position 은 모형 자리를 dissolveOrigin (기본 [0, 0, 0], uv 는 x, y 만) 에서\n  dissolveDirection (기본 [0, 1, 0], uv 는 x, y 만, 길이가 v 0 에서 1 까지의 거리, 길이 0 이면 기본값) 쪽으로 잰 몫 dot(자리 - 원점, 방향) / dot(방향, 방향) 이다. UV 는 정점의 UV 그대로다. (uvTransform 은 mask 만 건다)\n  모형 자리와 UV 는 모프, 머티리얼 정점 조각, 뼈대를 걸기 전의 처음 값이다. (움직이는 캐릭터에서도 무늬가 표면에 붙어 있고 몸, 바깥선, 그림자, 선의 판의 녹은 경계가 맞는다)\n  dissolveNoiseStrength (0 이상, 기본 0) 는 v 에 더하는 값 잡음의 세기((잡음 - 0.5) x 세기), dissolveNoiseScale (기본 8) 은 잡음 자리(mask 와 uv 는 UV, position 은 모형 자리)의 배다.\n  dissolveFeather (0 이상, 기본 0.01) 는 녹는 경계의 부드러움이다. 남김은 smoothstep(진행 - 부드러움, 진행 + 부드러움, v) 이고, 불투명한 그리기는 0.5 에서 끊고 비치는 그리기는 불투명도에 곱한다.\n  dissolveEdgeWidth (0 이상, 기본 0.05) 안은 바탕색을 dissolveColor ([r, g, b] sRGB, 기본 흰색, 틴트가 물들이지 않는다) 쪽으로 섞고 빛남에 그 색 x dissolveEmission (선형 배, 0 이상, 기본 1) 을 더한다. (진행에서 가장 세고 진행 + 경계 폭에서 0)\n  껍데기 바깥선, 해와 점광과 스포트라이트의 그림자, 화면 공간 바깥선과 모서리 어둠이 읽는 선의 판도 같은 자리에서 녹는다. 알파 시험과 LOD 교차 페이드와 같이 켜면 저마다 버린다. (알파 시험은 디졸브를 곱하기 앞의 불투명도로)\n  그림자를 바뀔 때만 다시 그리는 방식(ShadowUpdateMode.onChange)은 녹는 자리를 정하는 값(모드, 진행, 부드러움, 원점, 방향, 잡음, 마스크)이 바뀌면 다시 그린다. 디졸브를 켠 그리기만 갈래 dissolve 를 넣은 프로그램으로 그리고 끈 그리기는 그대로다. (툰과 LitMaterial, UnlitMaterial 이 모두 같은 값으로 녹는다)\n  angelRingTexture 는 천사 고리 텍스처다. u 는 보기 공간 노멀의 x, v 는 2 번 UV 의 y 와 보기 노멀의 y 를 angelRingOffsetV (기본 0.3) 로 섞은 것이다. (유니티 툰 셰이더의 Angel Ring)\n  angelRingColor [r, g, b] (선형 배, 기본 흰색), angelRingOffsetU (0 ~ 0.5, 기본 0), isAngelRingAlpha (기본 false 면 더하고 true 면 텍스처 알파로 덮는다)\n  천사 고리 UV 는 카메라 기울임만큼 되돌려 돌린다. (readCameraRoll, 유니티 툰 셰이더의 Camera Rolling Stabilizer, 카메라를 기울여도 고리는 머리에 붙어 있다)\n  morphWeights 는 모프 타깃 가중치다. (타깃 차례의 수 배열, 주지 않으면 모형의 기본 가중치, 아래 모프 타깃)\n  lodFade (-1 ~ 1, 기본 1) 는 LOD 교차 페이드 값이다. (LodGroup.getLevelFade 의 값을 그대로 준다, 1 보다 작으면 몸, 바깥선 껍데기, 그림자 깊이를 4x4 순서 디더로 지운다)\n  0 이상이면 디더 문턱이 lodFade 보다 작은 화소를, 음수면 문턱이 -lodFade 이상인 화소를 남긴다. 같은 크기의 x 와 -x 는 서로 엇갈린 화소를 남겨 두 단계가 겹치거나 비지 않는다.\n  인스턴스마다가 아니라 그리기마다의 값이다. (인스턴스 꼴은 그대로, 값이 다른 그리기는 자동 인스턴싱으로 묶지 않는다, 화면 공간 바깥선의 선의 판은 디더 없이 그린다)\n  lineId, hasScreenOutline, hasCreaseLine 은 ToonDrawQueue 가 화면 공간 바깥선에, depthRimStrength 는 후처리의 깊이 림(PostProcessStack.setDepthRim)에, screenReflection 은 화면 공간 반사(PostProcessStack.setScreenReflection)에 넘기는 값이다. (렌더러는 읽지 않는다)\n  worldOffset [x, y, z] 는 모형 행렬 앞에 거는 64 비트 월드 옮김이다. (월드 = 옮김 x 모형 행렬, 큰 좌표의 자리를 32 비트 행렬 밖에 든다, drawMeshInstanced 는 인스턴스마다 instance.worldOffset 도 받는다)\n  행렬에는 그 옮김에서 가까운 자리만 두고 큰 자리는 worldOffset 에 준다. (언리얼 5 큰 월드 좌표의 타일 자리와 상대 행렬 꼴) 영구 인스턴스 버퍼는 버퍼의 자리 전체에 건다.\n  lightmapIndex 는 장면 빛의 라이트맵 목록(LightEnvironment.setLightmaps)의 자리이고 lightmapScaleOffset [u 배, v 배, u 옮김, v 옮김] 은 그 안의 자리다. (없으면 받지 않는다, 기본 [1, 1, 0, 0], 굽는 도구가 물체마다 정한 값을 LightmapBake.readDrawOptions 가 준다, 유니티 lightmapIndex 와 lightmapScaleOffset)\n  isLightmapStatic 은 굽는 장면에 드는 물체인지다. (LightBakeScene 이 읽는다, 기본 false, 유니티 Contribute GI) 인스턴스 그리기는 물체마다 자리가 달라 라이트맵을 받지 않고, 라이트맵을 받는 그리기는 자동 인스턴싱으로 묶지 않는다.\n  probeAnchor([x, y, z] 나 Vector3)는 장면 빛의 프로브를 고를 월드 자리다. (주지 않으면 모형의 경계 구 가운데) 여러 모형으로 나뉜 캐릭터에 같은 자리를 주면 모든 부위가 같은 프로브를 받는다. (유니티 Anchor Override)\n- 카메라 상대 렌더링: setCameraRelativeRendering(true) 면 GPU 에 올리는 보기, 모형 행렬, 빛 자리, 그림자 행렬을 렌더 원점(getRenderOrigin)을 뺀 값으로 올린다. (유니티 HDRP 의 카메라 상대 렌더링)\n  beginFrameWithCamera 는 카메라 눈(Camera3D.getEyePosition, 64 비트)이 원점이고 보기는 돌림만 남긴 것(Camera3D.getRelativeViewProjectionMatrix)이다.\n  beginFrameWithMatrices 는 받은 보기 행렬에서 뽑은 눈이 원점이다. 해 그림자 패스는 ShadowMap 의 초점, 점광 그림자 칸은 그 빛의 자리가 원점이다.\n  빼기는 64 비트 수로 하고 32 비트로 줄이므로 원점에서 10^6, 10^7 떨어진 장면도 원점 둘레의 장면처럼 그린다. (모형 자리는 worldOffset 을 주어야 64 비트로 든다)\n  셰이더 조각이 읽는 surface.worldPosition 과 vertex.modelMatrix 는 렌더 원점에서 잰 자리다. 절대 월드 자리가 필요한 조각은 getRenderOrigin 을 머티리얼 유니폼으로 넘겨 더한다.\n  기본은 꺼짐이다. (켜면 원점 둘레에서도 행렬 셈의 차례가 달라 화소가 조금 다를 수 있다) beginFrame(보기와 투영, 렌더 원점) 으로 원점을 바로 줄 수도 있다.\n- 바깥선 껍데기(inverted hull): MeshBuilder 가 지은 껍데기의 바탕 자리와 미는 쪽(지은 굵기, 같은 자리의 노멀을 평균한 쪽)을 올리고, 셰이더가 outlineWidthScale 만큼 밀어 뒷면만 그린다.\n  setOutlineDistanceScale(기준 거리, 가장 작은 배, 가장 큰 배) 를 주면 카메라까지의 거리 / 기준 거리 를 굵기에 곱해 화면 굵기를 맞춘다. (원근만)\n  setOutlineFadeDistance(가까운 거리, 먼 거리) 를 주면 모형의 자리에서 카메라까지가 먼 거리에 다가갈수록 굵기가 0 이 된다. (smoothstep, 유니티 툰 셰이더의 Nearest, Farthest Distance)\n  껍데기 색은 빛 묶음의 outline 빛 색 쓰기가 켜져 있으면(기본) 해의 색을 곱한다. (세기가 1 이상이면 세기로 나눈 색, 유니티 툰 셰이더 바깥선과 같다)\n- 뼈대: writeSkinPose 가 셈한 본 행렬을 drawMesh 에 넘긴다. (TOON_MAXIMUM_JOINTS 까지)\n- 모프 타깃(블렌드 셰이프, glTF morph targets): 배열의 morphTargets(readGlbArrays 가 glTF 타깃의 위치와 노멀 델타를 읽고, 코드로는 MeshBuilder.addMorphTargets)를 createMesh 가 실수 텍스처로 올리고,\n  그리기 꼴의 morphWeights(타깃 차례의 가중치, 주지 않으면 모형의 기본 가중치 mesh.morphWeights)로 건다. 이름의 차례는 getMorphTargetIndex 로 찾는다. (TOON_MAXIMUM_MORPH_TARGETS 까지)\n  몸, 바깥선 껍데기, 그림자 깊이(해와 점광 아틀라스), 깊이 먼저 그리기, 화면 공간 바깥선의 선의 판(모서리 어둠이 읽는 판)이 모두 같은 모프를 뼈대보다 먼저 건다. (TOON_MORPH_GLSL, 엔진 MORPH_GLSL 과 같은 셈)\n  바깥선 껍데기는 몸 꼭짓점의 위치 델타만 받고 미는 쪽(지은 굵기의 쪽)은 그대로다. (껍데기가 이음매에서 갈라지지 않는다, 유니티 툰 셰이더가 꼭짓점 색이나 접선에 구운 바깥선 노멀을 쓰는 것과 같다)\n  모형에 모프 타깃이 없거나 쓰는 가중치가 모두 0 이면 모프를 넣기 전과 같은 프로그램으로 그려 화면과 비용이 그대로다. 모프 가중치를 준 그리기는 자동 인스턴싱으로 묶지 않는다.\n- GPU 인스턴싱: drawMeshInstanced 로 같은 모형 여럿을 인스턴스마다 행렬과 틴트로 한 번에 그린다. (몸과 바깥선 모두, 그릴 때마다 걸러서 올림)\n- 셰이더를 든 재질(LitMaterial, UnlitMaterial)을 material 에 주면 툰 대신 그 재질의 셰이더로 몸과 그림자 깊이를 그린다. (바깥선 껍데기는 없다)\n  빛 묶음의 장면 빛(해, 반구, 채움 빛, 점광과 스포트라이트, 안개)과 해 그림자, 점광 그림자, 모서리 어둠을 툰과 같이 받고, 그림자도 같이 드리운다. 툰 빛 반응(그늘 띠, 램프, 림, 매트캡)과 툰 텍스처 칸은 읽지 않는다.\n  그리기 꼴의 tintColor, tintAmount, emissiveColor, alpha, uvTransform, colorScale, softEdge, blendMode, alphaCutoff, isAlphaIgnored, cullMode, textures, lightSet, jointMatrices, morphWeights, lodFade, receivesShadow, receivesCharacterShadow, shadowExtinction 은 그대로 걸린다.\n  오래 두는 인스턴스는 createInstanceLayout 과 createInstanceBuffer 로 영구 버퍼를 짓고 drawMeshInstanceBuffer 로 그린다. (버퍼 전체의 경계로 통째 거름, 머티리얼 정점 조각이 사용자 어트리뷰트를 읽음)\n  고칠 때는 updateInstanceBuffer(전체) 나 updateInstanceBufferRange(일부, bufferSubData). 몸, 바깥선 껍데기, 그림자, 화면 공간 바깥선의 선의 판이 같은 GPU 버퍼를 같이 쓴다.\n- 화면 밖 거르기: 모형의 경계 구를 보기와 투영의 절두체에 대어 밖이면 그리지 않는다. (인스턴스는 하나씩 걸러 남은 것만 올린다)\n- 그림자: ShadowMap 에 beginShadowPass 와 drawMesh 로 드리우고, setShadow 로 받는다. (3x3 PCF, 치우침은 ShadowMap.setBias 의 텍셀 단위 값에 텍셀 크기와 기울기를 곱한다)\n  캐릭터만 담는 촘촘한 칸(ShadowMap.setCharacterShadowEnabled)은 beginCharacterShadowPass 와 drawMesh 로 드리우고, 그리기 꼴 receivesCharacterShadow 를 켠 그리기가 받는다. (해 그림자와 같은 텍스처의 다른 칸이라 샘플러가 늘지 않는다)\n  점광과 스포트라이트 그림자는 ShadowAtlas 에 beginShadowAtlasPass, 칸마다 setShadowAtlasTile 과 drawMesh 로 드리우고, setLocalShadows 로 받는다. (점광은 큐브 여섯 칸, 스포트라이트는 원근 한 칸)\n  그 빛의 받는 몫에 그림자를 곱해 그늘 램프에 넣는다. (해와 같은 꼴) castsShadow 가 true 인 점광만 칸을 받는다. (SHADOW_ATLAS_MAXIMUM_LIGHTS 까지)\n  그림자를 받지 않을 때도 두 그림자 유닛에 1x1 비교 깊이 텍스처를 묶는다. (sampler2DShadow 유닛에 깊이 텍스처가 없으면 맥 드라이버가 알리고, 색 텍스처가 묶여 있으면 WebGL 이 그리기를 거부한다)\n- HDR: setHdrOutput(true) 면 감마를 걸지 않은 선형 색을 낸다. 실수 렌더 타겟(ToonPostProcess)에 그리고 블룸과 톤매핑으로 마무리한다.\n- 사용: createMesh(arrays) → 매 프레임 beginFrame(보기와 투영) → drawMesh / drawMeshInstanced → endFrame() → 다 쓰면 deleteMesh.\n  beginFrame 이 앞의 그리기 상태(섞기, 깊이, 면 가리기, 프로그램, 버텍스 어레이)를 적어 두고 깊이 시험과 면 가리기를 켜며, endFrame 이 적어 둔 상태로 돌린다.\n  (엔진 2D 그리기 사이에 끼울 때, 그 전에 Graphic.flushBatch)\n  beginFrameWithMatrices(보기, 투영) 는 두 행렬로 시작한다. (직교 원 행렬 카메라) 카메라의 자리와 보기 돌림(하이라이트, 림, 소프트 엣지, 매트캡)은 보기와 투영에서 읽는다.\n- 프로그램마다 프레임 값(보기와 투영, 카메라, 그림자, HDR)과 빛 묶음은 바뀔 때만 올린다. 그리기마다 바뀌는 값(모형 행렬, 틴트, 텍스처)만 매번 올린다.\n- readProgramSources(material, instanceLayout) 로 ShaderWarmer 에 넘길 소스를 준다.\n- 노드 사각형 안에 그리기: setScreenRect(x, y, 너비, 높이) 를 주면 beginFrame 이 보기와 투영의 클립 공간을 그 사각형으로 옮기고 가위로 밖을 자른다.\n  사각형은 beginFrame 때의 뷰포트(보통 드로잉 버퍼 전체) 안의 픽셀이고 왼쪽 위가 원점이다. (2D 노드의 draw 에서 graphic.getTransformMatrix 로 셈한 자리)\n  화면 밖 거르기는 옮기기 전의 절두체로 한다. endFrame 이 가위를 푼다. 카메라의 가로 세로 비는 사각형의 비로 맞춘다. (Camera3D.setAspectRatio)\n- beginFrameWithCamera(Camera3D) 는 카메라의 보기와 투영으로 beginFrame 을 부른다. 2D 표시(Camera3D.projectToView)와 같은 카메라를 쓴다.\n- drawMeshOutline 은 바깥선 껍데기만 그린다. (ToonDrawQueue 가 불투명한 몸을 다 그린 뒤 바깥선을 몰아 그릴 때, 그린 수는 세지 않는다)\n- 텍스처: createTexture(그림이나 { width, height, data }, { isMipmapped, isRepeated, isFiltered, isColorData }) 로 RGBA 텍스처를 짓는다. UV (0, 0) 이 그림의 왼쪽 위다. (glTF 와 같음)\n  그림 파일의 바이트나 주소는 createTextureAsync 로 주 스레드 밖에서 풀고 큰 그림은 여러 프레임에 나눠 올린다.\n  GPU 압축 텍스처(KTX2 의 BC, ASTC, ETC2)는 createCompressedTexture 로 풀지 않고 올린다. (createTextureAsync 도 KTX2 바이트를 받는다)\n- 색 공간: 생성의 options.colorSpace(기본은 엔진의 EngineConfiguration.colorSpace, 엔진이 없으면 gamma)로 정하고 바뀌지 않는다. (getColorSpace)\n  gamma(기본): 넘기는 색(꼭짓점 색, 틴트, 빛남 색, 데칼 색, 바깥선 색)과 색 텍스처는 sRGB 이고 바탕색, 틴트, 데칼은 sRGB 로 곱하고 섞은 뒤 pow(색, 2.2) 로 선형으로 바꿔 빛을 셈한다.\n    화면에 낼 때 pow(1 / 2.2) 를 건다. (HDR 출력이면 선형 그대로)\n  linear: 색 텍스처를 sRGB 형식으로 올려 GPU 가 선형으로 풀고, 넘기는 색은 sRGB 표준 곡선(IEC 61966-2-1)으로 선형으로 바꿔 곱하고 섞는다. 화면에 낼 때 같은 곡선으로 sRGB 로 바꾼다.\n    셰이더 소스마다 #define VANILLA_COLOR_SPACE_LINEAR 1 이 들어간다. (ToonPostProcess, ToonScreenOutline 도 같은 값으로 짓는다)\n- 텍스처 유닛: 점광 그림자 아틀라스 0, 램프 1, 매트캡 2, 해 그림자 3, 바탕색 4, 빛남 5, 데칼 6, 천사 고리 7, 머티리얼 8 ~ 15. 유닛 0 의 묶음은 beginFrame 이 적어 두고 endFrame 이 돌린다.\n  몸 조각 셰이더 하나가 쓰는 샘플러는 TOON_MAXIMUM_SOLID_SAMPLERS(16, WebGL2 의 MAX_TEXTURE_IMAGE_UNITS 최솟값) 안이어야 한다. 머티리얼 텍스처(유니폼 조각의 sampler 선언)와 그 그리기가 켠 내장 샘플러를 더해\n  넘는 그리기는 기기와 상관없이 짓지 않고 건너뛰며(그림자, 바깥선, 몸) 엔진 오류 길로 무엇이 몇 개인지 한 번 알린다. 모든 갈래를 켠 몸은 내장 13 개(모서리 어둠이면 14 개)라\n  그 몸이 넘는 머티리얼은 몸을 그리기마다 켠 갈래만 지어 그린다. (readToonSolidSamplerCount 로 미리 센다)\n  유닛마다 묶인 텍스처가 같으면 묶지 않고, 고른 유닛도 그리기마다 0 으로 되돌리지 않는다. (고른 유닛은 endFrame 이 돌린다, 단계 콜백과 onBeforeDraw 에는 유닛 0 을 고른 채 넘긴다)\n- 2 번 UV: 배열에 uv1Data 가 있으면 vertexUv 가 (UV, 2 번 UV) 넷이다. 셰이더 조각은 ToonSurface.uv1 로 읽는다. (없으면 (0, 1))\n- 빛 색 쓰기(setLightColorUsage), 그늘 쪽 림(setShadeRimLight), 빛 세기 막기(setLightIntensityLimited)는 빛 묶음(ToonLightSet)에 둔다.\n- 림 그늘(setRimShade)은 가장자리의 확산을 그늘처럼 어둡게, 역광(setBacklight)은 해가 뒤에 있을 때 가장자리에 빛을 더한다. 켠 빛 묶음만 빛 기능 비트 rimShade, backlight 로 그 셈을 넣은 몸 변형으로 그린다. (셈은 ToonLightResponse 머리말)\n- 매트캡 전용 노멀 맵은 유닛 23, 해칭 무늬는 유닛 24 다. (그 갈래를 넣은 몸만 쓴다, 시차 높이는 컨트롤 텍스처 유닛 21 의 B)",
+						"en": ""
 					},
 					"examples": [
 						{
@@ -133629,6 +133637,1511 @@
 			"enums": []
 		},
 		{
+			"name": "graphics3d/foliagedata",
+			"summary": {
+				"ko": "뿌리기 자료. (나무, 풀, 바위의 종류와 심은 것들, 유니티 TerrainData 의 Tree 와 Detail, 언리얼 Foliage 자리)",
+				"en": ""
+			},
+			"classes": [
+				{
+					"name": "FoliageData",
+					"summary": {
+						"ko": "뿌리기 자료. (나무, 풀, 바위의 종류와 심은 것들, 유니티 TerrainData 의 Tree 와 Detail, 언리얼 Foliage 자리)\n- 좌표는 놓일 면의 기준이다. 지형에 심으면 TerrainData 와 같은 지형 기준 좌표(미터)다. 그리기는 Foliage3D 가 맡고, 옮긴 지형이면 Foliage3D.setPosition 을 지형과 같게 준다.\n- 종류: 이름, 단계(source 는 모델이나 메시를 가리키는 글로 엔진은 풀이하지 않는다, endDistance 는 그 단계를 그리는 끝 거리), 뿌릴 때의 값, 그리는 거리의 값이다. (addType)\n- 심은 것: 번호(id)와 자리, 돌림, 너비 배율, 높이 배율, 틴트. 번호는 이 자료 안에서 늘어나기만 하고 되돌려도 그대로다. 파일에는 담지 않는다. (읽으면 1 부터 다시 매긴다)\n- 편집: 붓({ x, z, radius, strength, falloff, seed })으로 뿌리고(scatter) 지우고(erase), 하나씩 놓고(placeInstance, addInstance) 고치고(updateInstance) 뺀다(removeInstances).\n  면은 부르는 쪽이 준다. TerrainData 를 그대로 주거나, (x, z, layerIndex) 를 받아 { height, normal, layerWeight } 나 null 을 돌려주는 함수(또는 그 함수를 readSurface 로 가진 것)를 준다.\n- 되돌리기: 편집 함수는 모두 바뀐 것({ removed, added })을 돌려준다. (바뀐 것이 없으면 null) revertChange 로 되돌리고 applyChange 로 다시 한다. 붓질 하나로 모을 때는 FoliageData.uniteChanges.\n- 지형의 높이를 고친 뒤에는 snapToSurface 로 그 네모 안의 것을 땅에 다시 붙인다. (네모는 FoliageData.readTerrainArea)\n- 파일: writeBytes 와 createFromBytes. 두 엔진이 같은 꼴을 읽고 쓴다. 모두 리틀 엔디언이다.\n  0 \"VFOL\", 4 판 번호(u32, 지금 1), 8 칸 크기(f64), 16 종류 수(u32), 20 비움(u32, 0). 그 뒤 종류마다\n  이름(u32 바이트 수와 UTF-8), 단계 수(u32), 단계마다 source(u32 바이트 수와 UTF-8)와 endDistance(f64), 수 칸 18 개(f64, fadeRatio, shadowDistance, density, minimumSpacing, minimumScale, maximumScale, heightVariation, minimumYaw, maximumYaw, surfaceAlign, minimumSlope, maximumSlope, minimumHeight, maximumHeight, layerIndex, minimumLayerWeight, verticalOffset, windInfluence),\n  minimumTint 와 maximumTint(f64 x 6), 심은 수(u32), 심은 것마다 36 바이트(f32 x 8 자리 셋, 너비 배율, 돌림 x, y, z, 높이 배율, u8 x 4 틴트).\n- 뿌리기의 셈은 정수와 사칙과 제곱근만 써서, 씨앗이 같으면 두 엔진이 같은 자리에 심는다.",
+						"en": ""
+					},
+					"examples": [
+						{
+							"title": {
+								"ko": "지형에 나무를 뿌리고 저장하기",
+								"en": ""
+							},
+							"code": "import { FoliageData, TerrainData } from \"./vanilla.js\";\nconst terrainData = TerrainData.create({ resolution: 129, width: 128, depth: 128 });\nconst foliageData = FoliageData.create();\nconst pine = foliageData.addType({ name: \"Pine\", levels: [{ source: \"pine.glb\", endDistance: 120 }], density: 0.02, minimumSpacing: 3, minimumScale: 0.8, maximumScale: 1.3 });\nconst change = foliageData.scatter(pine, { x: 64, z: 64, radius: 40, seed: 7 }, terrainData);\nconsole.log(foliageData.getInstanceCount(), change.added.ids.length);\nconst loaded = FoliageData.createFromBytes(foliageData.writeBytes());\nconsole.log(loaded.getType(0).name, loaded.getInstanceCount() === foliageData.getInstanceCount());",
+							"language": "javascript"
+						}
+					],
+					"extends": "Object",
+					"members": [
+						{
+							"kind": "static",
+							"name": "create",
+							"signature": "static create(options = {})",
+							"params": [
+								{
+									"name": "options",
+									"type": "object",
+									"description": {
+										"ko": "자료 값. ({ cellSize = 32 (화면 밖과 거리로 거르는 칸 한 변의 미터, 1 ~ 4096) })",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "FoliageData | null",
+								"description": {
+									"ko": "새 자료. (값이 맞지 않으면 null)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "만들기. (정적, 빈 자료)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/foliagedata.js",
+							"examples": [
+								{
+									"title": {
+										"ko": "촘촘한 풀을 위한 작은 칸",
+										"en": ""
+									},
+									"code": "import { FoliageData } from \"./vanilla.js\";\nconst foliageData = FoliageData.create({ cellSize: 16 });\nconsole.log(foliageData.getCellSize(), FoliageData.create({ cellSize: 0 }) === null);",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "static",
+							"name": "createFromBytes",
+							"signature": "static createFromBytes(bytes)",
+							"params": [
+								{
+									"name": "bytes",
+									"type": "Uint8Array",
+									"description": {
+										"ko": "writeBytes 가 낸 바이트.",
+										"en": "Bytes produced by writeBytes."
+									}
+								}
+							],
+							"returns": {
+								"type": "FoliageData | null",
+								"description": {
+									"ko": "새 자료. (꼴이 다르거나 모르는 판이거나 길이나 값이 맞지 않으면 null)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "바이트에서 만들기. (정적, writeBytes 의 꼴, 머리말)",
+								"en": "Creates from bytes. (static, the format of writeBytes, header comment)"
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/foliagedata.js",
+							"examples": [
+								{
+									"title": {
+										"ko": "저장하고 다시 읽기",
+										"en": "Saving and reading again"
+									},
+									"code": "import { FoliageData } from \"./vanilla.js\";\nconst foliageData = FoliageData.create();\nfoliageData.addType({ name: \"Rock\" });\nfoliageData.addInstance(0, { position: [1, 2, 3] });\nconst loaded = FoliageData.createFromBytes(foliageData.writeBytes());\nconsole.log(loaded.getInstance(1).position.y, FoliageData.createFromBytes(new Uint8Array(4)) === null);",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "method",
+							"name": "writeBytes",
+							"signature": "writeBytes()",
+							"params": [],
+							"returns": {
+								"type": "Uint8Array",
+								"description": {
+									"ko": "바이트. (createFromBytes 로 읽는다)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "바이트로 쓰기. (머리말의 꼴, 심은 것은 칸의 차례, 칸 안에서는 번호의 차례)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/foliagedata.js"
+						},
+						{
+							"kind": "static",
+							"name": "uniteChanges",
+							"signature": "static uniteChanges(first, second)",
+							"params": [
+								{
+									"name": "first",
+									"type": "object | null",
+									"description": {
+										"ko": "먼저 바뀐 것.",
+										"en": ""
+									}
+								},
+								{
+									"name": "second",
+									"type": "object | null",
+									"description": {
+										"ko": "그다음 바뀐 것.",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "object | null",
+								"description": {
+									"ko": "모은 것. ({ removed, added }, 둘 다 null 이면 null)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "두 변화를 하나로 모으기. (정적, 붓질 하나가 여러 번 바꾼 것을 되돌리기 한 번으로)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/foliagedata.js",
+							"examples": [
+								{
+									"title": {
+										"ko": "끌어서 칠한 것을 한 번에 되돌리기",
+										"en": ""
+									},
+									"code": "import { FoliageData } from \"./vanilla.js\";\nconst foliageData = FoliageData.create();\nfoliageData.addType({ density: 1 });\nconst ground = () => ({ height: 0, normal: { x: 0, y: 1, z: 0 } });\nlet stroke = null;\nfor (let step = 0; step < 4; ++step) {\n\tstroke = FoliageData.uniteChanges(stroke, foliageData.scatter(0, { x: step * 2, z: 0, radius: 3, seed: step }, ground));\n}\nfoliageData.revertChange(stroke);\nconsole.log(foliageData.getInstanceCount());",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "static",
+							"name": "readTerrainArea",
+							"signature": "static readTerrainArea(terrainData, region)",
+							"params": [
+								{
+									"name": "terrainData",
+									"type": "TerrainData",
+									"description": {
+										"ko": "지형 자료.",
+										"en": "Terrain data."
+									}
+								},
+								{
+									"name": "region",
+									"type": "{ column: number, row: number, columnCount: number, rowCount: number }",
+									"description": {
+										"ko": "높이 격자의 네모.",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "{ x: number, z: number, width: number, depth: number }",
+								"description": {
+									"ko": "지형 기준 네모. (미터)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "지형의 네모를 땅에 다시 붙일 네모로 바꾸기. (정적, 높이 편집이 돌려준 네모, 닿는 칸까지 한 점씩 넓힌다)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/foliagedata.js",
+							"examples": [
+								{
+									"title": {
+										"ko": "언덕을 올린 뒤 그 위의 것을 다시 땅에",
+										"en": ""
+									},
+									"code": "import { FoliageData, TerrainData } from \"./vanilla.js\";\nconst terrainData = TerrainData.create({ resolution: 65, width: 64, depth: 64 });\nconst foliageData = FoliageData.create();\nfoliageData.addType({ density: 0.5 });\nfoliageData.scatter(0, { x: 32, z: 32, radius: 20 }, terrainData);\nconst region = terrainData.raiseHeights({ x: 32, z: 32, radius: 10, strength: 4 });\nconst change = foliageData.snapToSurface(terrainData, FoliageData.readTerrainArea(terrainData, region));\nconsole.log(change.added.ids.length > 0);",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "method",
+							"name": "getCellSize",
+							"signature": "getCellSize()",
+							"params": [],
+							"returns": {
+								"type": "number",
+								"description": {
+									"ko": "미터.",
+									"en": "Meters."
+								}
+							},
+							"description": {
+								"ko": "칸 한 변의 크기 반환.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/foliagedata.js"
+						},
+						{
+							"kind": "method",
+							"name": "getGeneration",
+							"signature": "getGeneration()",
+							"params": [],
+							"returns": {
+								"type": "number",
+								"description": {
+									"ko": "차례 번호. (지난번과 같으면 바뀐 것이 없다)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "바뀐 차례 번호 반환. (심은 것이나 종류가 바뀔 때마다 오른다)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/foliagedata.js"
+						},
+						{
+							"kind": "method",
+							"name": "addType",
+							"signature": "addType(settings = {})",
+							"params": [
+								{
+									"name": "settings",
+									"type": "object",
+									"description": {
+										"ko": "종류의 값. (주지 않은 칸은 기본 값)\n  { name = \"\", levels = [{ source = \"\", endDistance }] (1 ~ 8 단계, 끝 거리는 커지기만 한다, 기본은 100 미터 한 단계), fadeRatio = 0.1 (끝 거리 앞에서 흩어지며 바뀌는 몫), shadowDistance = 50 (그림자를 그리는 거리, 0 이면 없음),\n  density = 0.1 (제곱미터마다 심는 수), minimumSpacing = 0 (같은 종류끼리의 최소 간격), minimumScale = 1, maximumScale = 1, heightVariation = 0 (높이만 더 바뀌는 몫, 0 ~ 0.9), minimumYaw = 0, maximumYaw = 한 바퀴 (라디안),\n  surfaceAlign = 0 (면의 기울기에 눕는 몫, 0 ~ 1), minimumSlope = 0, maximumSlope = 파이 (심을 수 있는 기울기, 라디안), minimumHeight, maximumHeight (심을 수 있는 높이), layerIndex = -1 (심을 지형 레이어, -1 이면 가리지 않음), minimumLayerWeight = 0.5,\n  verticalOffset = 0 (땅에서 띄우는 미터), windInfluence = 0 (바람을 받는 몫, 0 이면 바람의 셈이 셰이더에서 빠진다), minimumTint = [1, 1, 1], maximumTint = [1, 1, 1] (심을 때 이 둘 사이에서 고르는 틴트) }",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "number",
+								"description": {
+									"ko": "종류 번호. (값이 맞지 않거나 자리가 없으면 -1)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "종류 더하기.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/foliagedata.js",
+							"examples": [
+								{
+									"title": {
+										"ko": "비탈에는 나지 않는 풀",
+										"en": ""
+									},
+									"code": "import { FoliageData } from \"./vanilla.js\";\nconst foliageData = FoliageData.create();\nconst grass = foliageData.addType({ name: \"Grass\", levels: [{ endDistance: 40 }], density: 4, maximumSlope: 0.6, surfaceAlign: 1, windInfluence: 1, minimumTint: [0.8, 0.9, 0.7], maximumTint: [1, 1, 0.8] });\nconsole.log(grass, foliageData.addType({ density: -1 }));",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "method",
+							"name": "insertType",
+							"signature": "insertType(typeIndex, settings)",
+							"params": [
+								{
+									"name": "typeIndex",
+									"type": "number",
+									"description": {
+										"ko": "끼울 자리. (0 ~ 종류 수)",
+										"en": ""
+									}
+								},
+								{
+									"name": "settings",
+									"type": "object",
+									"description": {
+										"ko": "addType 과 같은 값.",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "boolean",
+								"description": {
+									"ko": "끼웠는지.",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "종류를 정한 자리에 끼우기. (뒤의 종류 번호가 하나씩 밀린다, 뺀 종류를 되돌릴 때)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/foliagedata.js"
+						},
+						{
+							"kind": "method",
+							"name": "setType",
+							"signature": "setType(typeIndex, settings)",
+							"params": [
+								{
+									"name": "typeIndex",
+									"type": "number",
+									"description": {
+										"ko": "종류 번호.",
+										"en": ""
+									}
+								},
+								{
+									"name": "settings",
+									"type": "object",
+									"description": {
+										"ko": "바꿀 칸.",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "boolean",
+								"description": {
+									"ko": "고쳤는지. (없는 종류거나 값이 맞지 않으면 그대로 두고 false)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "종류의 값 고치기. (준 칸만 바꾼다, 심은 것은 그대로)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/foliagedata.js"
+						},
+						{
+							"kind": "method",
+							"name": "getType",
+							"signature": "getType(typeIndex)",
+							"params": [
+								{
+									"name": "typeIndex",
+									"type": "number",
+									"description": {
+										"ko": "종류 번호.",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "object | null",
+								"description": {
+									"ko": "종류의 값. (addType 의 칸 모두, 없는 종류면 null)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "종류의 값 반환. (베낀 것)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/foliagedata.js"
+						},
+						{
+							"kind": "method",
+							"name": "removeType",
+							"signature": "removeType(typeIndex)",
+							"params": [
+								{
+									"name": "typeIndex",
+									"type": "number",
+									"description": {
+										"ko": "종류 번호.",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "object | null",
+								"description": {
+									"ko": "뺀 심은 것들. ({ removed, added }, 없는 종류면 null)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "종류 빼기. (심은 것도 함께, 뒤의 종류 번호가 하나씩 당겨진다)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/foliagedata.js",
+							"examples": [
+								{
+									"title": {
+										"ko": "빼고 되돌리기",
+										"en": ""
+									},
+									"code": "import { FoliageData } from \"./vanilla.js\";\nconst foliageData = FoliageData.create();\nfoliageData.addType({ name: \"Rock\" });\nfoliageData.addInstance(0, { position: [0, 0, 0] });\nconst settings = foliageData.getType(0);\nconst change = foliageData.removeType(0);\nfoliageData.insertType(0, settings);\nfoliageData.revertChange(change);\nconsole.log(foliageData.getInstanceCount(0));",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "method",
+							"name": "getTypeCount",
+							"signature": "getTypeCount()",
+							"params": [],
+							"returns": {
+								"type": "number",
+								"description": {
+									"ko": "종류 수.",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "종류 수 반환.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/foliagedata.js"
+						},
+						{
+							"kind": "method",
+							"name": "getInstanceCount",
+							"signature": "getInstanceCount(typeIndex = -1)",
+							"params": [
+								{
+									"name": "typeIndex",
+									"type": "number",
+									"description": {
+										"ko": "종류 번호. (-1 이면 모두)",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "number",
+								"description": {
+									"ko": "심은 수.",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "심은 수 반환.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/foliagedata.js"
+						},
+						{
+							"kind": "method",
+							"name": "scatter",
+							"signature": "scatter(typeIndex, brush, surface)",
+							"params": [
+								{
+									"name": "typeIndex",
+									"type": "number",
+									"description": {
+										"ko": "종류 번호.",
+										"en": ""
+									}
+								},
+								{
+									"name": "brush",
+									"type": "object",
+									"description": {
+										"ko": "{ x, z, radius, strength = 1 (density 에 곱하는 0 ~ 1), falloff = 0 (가장자리로 갈수록 드물게, 0 ~ 1), seed = 0 (같으면 같은 자리) }",
+										"en": ""
+									}
+								},
+								{
+									"name": "surface",
+									"type": "TerrainData | Function | object",
+									"description": {
+										"ko": "심을 면. (머리말)",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "object | null",
+								"description": {
+									"ko": "심은 것. ({ removed, added }, 없으면 null)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "붓으로 뿌리기. (붓 안의 그 종류가 density 에 이를 만큼만 심는다, 같은 자리를 거듭 칠해도 그보다 빽빽해지지 않는다)\n- 종류의 간격, 기울기, 높이, 레이어에 걸리는 자리에는 심지 않는다.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/foliagedata.js",
+							"examples": [
+								{
+									"title": {
+										"ko": "둥근 언덕 위에 뿌리기",
+										"en": ""
+									},
+									"code": "import { FoliageData } from \"./vanilla.js\";\nconst foliageData = FoliageData.create();\nfoliageData.addType({ density: 2, minimumSpacing: 0.3 });\nconst dome = (x, z) => ({ height: 5 - (x * x + z * z) * 0.01, normal: { x: x * 0.02, y: 1, z: z * 0.02 } });\nfoliageData.scatter(0, { x: 0, z: 0, radius: 10, falloff: 0.5, seed: 3 }, dome);\nconsole.log(foliageData.getInstanceCount(0) > 100);",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "method",
+							"name": "placeInstance",
+							"signature": "placeInstance(typeIndex, x, z, surface, options = {})",
+							"params": [
+								{
+									"name": "typeIndex",
+									"type": "number",
+									"description": {
+										"ko": "종류 번호.",
+										"en": ""
+									}
+								},
+								{
+									"name": "x",
+									"type": "number",
+									"description": {
+										"ko": "자리.",
+										"en": "Position."
+									}
+								},
+								{
+									"name": "z",
+									"type": "number",
+									"description": {
+										"ko": "자리.",
+										"en": "Position."
+									}
+								},
+								{
+									"name": "surface",
+									"type": "TerrainData | Function | object",
+									"description": {
+										"ko": "놓을 면. (머리말)",
+										"en": ""
+									}
+								},
+								{
+									"name": "options",
+									"type": "object",
+									"description": {
+										"ko": "{ seed = 0 (크기, 돌림, 틴트를 고르는 씨앗), yaw, scale, tint: [r, g, b] (주면 고르지 않고 그 값) }",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "object | null",
+								"description": {
+									"ko": "놓은 것. ({ removed, added }, 면이 없거나 값이 맞지 않으면 null)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "면 위에 하나 놓기. (종류의 값으로 크기, 돌림, 틴트를 고른다, 기울기나 간격에 가리지 않는다)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/foliagedata.js",
+							"examples": [
+								{
+									"title": {
+										"ko": "누른 자리에 놓고 번호 얻기",
+										"en": ""
+									},
+									"code": "import { FoliageData, TerrainData } from \"./vanilla.js\";\nconst terrainData = TerrainData.create();\nconst foliageData = FoliageData.create();\nfoliageData.addType({ name: \"Rock\", minimumScale: 0.5, maximumScale: 2, surfaceAlign: 1 });\nconst change = foliageData.placeInstance(0, 20, 30, terrainData, { seed: 5 });\nconsole.log(foliageData.getInstance(change.added.ids[0]).position.x);",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "method",
+							"name": "addInstance",
+							"signature": "addInstance(typeIndex, instance)",
+							"params": [
+								{
+									"name": "typeIndex",
+									"type": "number",
+									"description": {
+										"ko": "종류 번호.",
+										"en": ""
+									}
+								},
+								{
+									"name": "instance",
+									"type": "object",
+									"description": {
+										"ko": "{ position: [x, y, z] 나 Vector3, rotation = 돌림 없음 ([x, y, z, w] 나 Quaternion), widthScale = 1, heightScale = 1, tint = [1, 1, 1, 1] }",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "object | null",
+								"description": {
+									"ko": "놓은 것. ({ removed, added }, 값이 맞지 않으면 null)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "값을 그대로 주어 하나 놓기.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/foliagedata.js"
+						},
+						{
+							"kind": "method",
+							"name": "updateInstance",
+							"signature": "updateInstance(id, instance)",
+							"params": [
+								{
+									"name": "id",
+									"type": "number",
+									"description": {
+										"ko": "번호.",
+										"en": "Number."
+									}
+								},
+								{
+									"name": "instance",
+									"type": "object",
+									"description": {
+										"ko": "바꿀 칸. (addInstance 의 칸)",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "object | null",
+								"description": {
+									"ko": "바뀐 것. ({ removed, added }, 없는 번호거나 값이 맞지 않으면 null)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "심은 것 하나 고치기. (준 칸만 바꾼다, 번호는 그대로)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/foliagedata.js",
+							"examples": [
+								{
+									"title": {
+										"ko": "골라서 옮기기",
+										"en": ""
+									},
+									"code": "import { FoliageData } from \"./vanilla.js\";\nconst foliageData = FoliageData.create();\nfoliageData.addType();\nfoliageData.addInstance(0, { position: [1, 0, 1] });\nconst id = foliageData.findNearestInstance(0, 0, 5);\nfoliageData.updateInstance(id, { position: [3, 0, 3], widthScale: 2 });\nconsole.log(foliageData.getInstance(id).position.x, foliageData.getInstance(id).widthScale);",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "method",
+							"name": "removeInstances",
+							"signature": "removeInstances(ids)",
+							"params": [
+								{
+									"name": "ids",
+									"type": "Array<number>",
+									"description": {
+										"ko": "번호들. (없는 번호는 건너뛴다)",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "object | null",
+								"description": {
+									"ko": "뺀 것. ({ removed, added }, 없으면 null)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "심은 것 빼기.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/foliagedata.js"
+						},
+						{
+							"kind": "method",
+							"name": "erase",
+							"signature": "erase(brush, typeIndexes = null)",
+							"params": [
+								{
+									"name": "brush",
+									"type": "object",
+									"description": {
+										"ko": "{ x, z, radius, strength = 1 (지우는 몫, 1 이면 모두), falloff = 0, seed = 0 (strength 나 falloff 로 솎을 때 고르는 씨앗) }",
+										"en": ""
+									}
+								},
+								{
+									"name": "typeIndexes",
+									"type": "Array<number> | null",
+									"description": {
+										"ko": "지울 종류들. (null 이면 모두)",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "object | null",
+								"description": {
+									"ko": "지운 것. ({ removed, added }, 없으면 null)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "붓으로 지우기.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/foliagedata.js",
+							"examples": [
+								{
+									"title": {
+										"ko": "한 종류만 절반쯤 솎기",
+										"en": ""
+									},
+									"code": "import { FoliageData } from \"./vanilla.js\";\nconst foliageData = FoliageData.create();\nfoliageData.addType({ density: 4 });\nfoliageData.scatter(0, { x: 0, z: 0, radius: 10 }, () => ({ height: 0 }));\nconst count = foliageData.getInstanceCount();\nfoliageData.erase({ x: 0, z: 0, radius: 10, strength: 0.5, seed: 1 }, [0]);\nconsole.log(foliageData.getInstanceCount() < count);",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "method",
+							"name": "snapToSurface",
+							"signature": "snapToSurface(surface, area = null, typeIndexes = null)",
+							"params": [
+								{
+									"name": "surface",
+									"type": "TerrainData | Function | object",
+									"description": {
+										"ko": "면. (머리말)",
+										"en": ""
+									}
+								},
+								{
+									"name": "area",
+									"type": "{ x: number, z: number, width: number, depth: number } | null",
+									"description": {
+										"ko": "볼 네모. (null 이면 모두, 지형이면 FoliageData.readTerrainArea)",
+										"en": ""
+									}
+								},
+								{
+									"name": "typeIndexes",
+									"type": "Array<number> | null",
+									"description": {
+										"ko": "볼 종류들. (null 이면 모두)",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "object | null",
+								"description": {
+									"ko": "바뀐 것. ({ removed, added }, 없으면 null)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "땅에 다시 붙이기. (면의 높이가 바뀐 뒤, 높이와 면에 눕는 기울기를 새로 맞춘다)\n- 종류의 surfaceAlign 이 0 보다 크면 지금 기울기를 풀고 새 면에 눕힌다. (돌림은 남는다) 0 이면 돌림을 건드리지 않는다.\n- 면이 없는 자리의 것은 그대로 둔다.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/foliagedata.js"
+						},
+						{
+							"kind": "method",
+							"name": "getInstance",
+							"signature": "getInstance(id)",
+							"params": [
+								{
+									"name": "id",
+									"type": "number",
+									"description": {
+										"ko": "번호.",
+										"en": "Number."
+									}
+								}
+							],
+							"returns": {
+								"type": "{ id: number, typeIndex: number, position: Vector3, rotation: Quaternion, widthScale: number, heightScale: number, tint: Array<number> } | null",
+								"description": {
+									"ko": "심은 것. (없으면 null)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "심은 것 하나 반환. (베낀 것)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/foliagedata.js"
+						},
+						{
+							"kind": "method",
+							"name": "findInstances",
+							"signature": "findInstances(x, z, radius, typeIndexes = null)",
+							"params": [
+								{
+									"name": "x",
+									"type": "number",
+									"description": {
+										"ko": "가운데.",
+										"en": "Center."
+									}
+								},
+								{
+									"name": "z",
+									"type": "number",
+									"description": {
+										"ko": "가운데.",
+										"en": "Center."
+									}
+								},
+								{
+									"name": "radius",
+									"type": "number",
+									"description": {
+										"ko": "반지름. (미터)",
+										"en": ""
+									}
+								},
+								{
+									"name": "typeIndexes",
+									"type": "Array<number> | null",
+									"description": {
+										"ko": "볼 종류들. (null 이면 모두)",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "Array<number>",
+								"description": {
+									"ko": "번호들.",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "원 안의 심은 것 찾기.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/foliagedata.js"
+						},
+						{
+							"kind": "method",
+							"name": "findNearestInstance",
+							"signature": "findNearestInstance(x, z, radius, typeIndexes = null)",
+							"params": [
+								{
+									"name": "x",
+									"type": "number",
+									"description": {
+										"ko": "자리.",
+										"en": "Position."
+									}
+								},
+								{
+									"name": "z",
+									"type": "number",
+									"description": {
+										"ko": "자리.",
+										"en": "Position."
+									}
+								},
+								{
+									"name": "radius",
+									"type": "number",
+									"description": {
+										"ko": "볼 거리. (미터)",
+										"en": ""
+									}
+								},
+								{
+									"name": "typeIndexes",
+									"type": "Array<number> | null",
+									"description": {
+										"ko": "볼 종류들. (null 이면 모두)",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "number",
+								"description": {
+									"ko": "번호. (없으면 0)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "가장 가까운 심은 것 찾기. (위에서 본 거리, 화면에서 눌러 고를 때는 Foliage3D.raycast)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/foliagedata.js"
+						},
+						{
+							"kind": "method",
+							"name": "applyChange",
+							"signature": "applyChange(change)",
+							"params": [
+								{
+									"name": "change",
+									"type": "object | null",
+									"description": {
+										"ko": "편집 함수가 돌려준 것.",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "boolean",
+								"description": {
+									"ko": "했는지. (지금 자료와 맞지 않으면 아무것도 하지 않고 false)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "바뀐 것을 다시 하기.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/foliagedata.js"
+						},
+						{
+							"kind": "method",
+							"name": "revertChange",
+							"signature": "revertChange(change)",
+							"params": [
+								{
+									"name": "change",
+									"type": "object | null",
+									"description": {
+										"ko": "편집 함수가 돌려준 것.",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "boolean",
+								"description": {
+									"ko": "되돌렸는지. (지금 자료와 맞지 않으면 아무것도 하지 않고 false)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "바뀐 것을 되돌리기. (번호까지 그대로 돌아온다)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/foliagedata.js"
+						}
+					]
+				}
+			],
+			"functions": [
+				{
+					"kind": "field",
+					"name": "FOLIAGE_MAXIMUM_TYPES",
+					"signature": "FOLIAGE_MAXIMUM_TYPES = 256",
+					"params": [],
+					"returns": {
+						"type": "number",
+						"description": {
+							"ko": "",
+							"en": ""
+						}
+					},
+					"description": {
+						"ko": "자료 하나가 가질 수 있는 종류 수.",
+						"en": ""
+					},
+					"since": "0.4.5",
+					"source": "src/graphics3d/foliagedata.js"
+				},
+				{
+					"kind": "field",
+					"name": "FOLIAGE_MAXIMUM_LEVELS",
+					"signature": "FOLIAGE_MAXIMUM_LEVELS = 8",
+					"params": [],
+					"returns": {
+						"type": "number",
+						"description": {
+							"ko": "",
+							"en": ""
+						}
+					},
+					"description": {
+						"ko": "종류 하나가 가질 수 있는 단계 수.",
+						"en": ""
+					},
+					"since": "0.4.5",
+					"source": "src/graphics3d/foliagedata.js"
+				}
+			],
+			"enums": []
+		},
+		{
+			"name": "graphics3d/foliage3d",
+			"summary": {
+				"ko": "뿌리기 그리기. (FoliageData 의 나무, 풀, 바위를 칸 단위로 골라 종류와 단계마다 인스턴스 그리기 한 번으로, 유니티 Terrain 의 나무와 디테일, 언리얼 Foliage 자리)",
+				"en": ""
+			},
+			"classes": [
+				{
+					"name": "Foliage3D",
+					"summary": {
+						"ko": "뿌리기 그리기. (FoliageData 의 나무, 풀, 바위를 칸 단위로 골라 종류와 단계마다 인스턴스 그리기 한 번으로, 유니티 Terrain 의 나무와 디테일, 언리얼 Foliage 자리)\n- 고르기: 칸마다 절두체와 단계의 거리로 거른다. 심은 것 하나하나는 정점 셰이더가 거리로 단계를 고르고 바람을 준다. 매 프레임 스크립트가 심은 것마다 돌지 않는다.\n- 올리기: 보이는 칸의 목록이나 칸의 내용이 바뀐 단계만, 바뀐 칸부터 뒤로 다시 올린다. 카메라가 멈춰 있으면 아무것도 올리지 않는다.\n- 단계: setTypeLevels 가 종류의 단계마다 메시와 재질을 준다. 거리는 FoliageData 의 단계 endDistance 이고 엔진 전역 LOD 배율(Engine.setLodBias)이 곱해진다.\n  단계 사이와 끝 거리에서는 fadeRatio 만큼의 폭에서 엇갈린 디더로 바뀐다. (LodGroup 의 교차 페이드와 같은 디더, 그림자와 선의 판도 같이)\n- 그림자: 종류의 shadowDistance 안의 것만, 화면 밖의 칸도 드리운다. 그리기 줄에는 그림자만 드리우는 항목으로 따로 담는다. (isShadowOnly)\n- 재질: LitMaterial, UnlitMaterial, 툰 재질을 모두 받는다. 부분마다의 꼴은 DrawQueue3D.addMesh 와 같다. (바깥선, 알파 시험, 양면, 스텐실) 심은 것의 틴트는 바탕색에 곱한다.\n- 바람: setWind 로 방향과 세기와 빠르기를 준다. 종류의 windInfluence 를 곱하고, 바람이 없거나 0 인 종류는 셈이 셰이더에 없다.\n- 자리: 심은 것의 자리는 setPosition 이 정한 원점에서 잰다. Terrain3D.setPosition 과 같은 값을 주면 지형 자료의 좌표로 심은 것이 지형 위에 놓인다.\n- FoliageData 와 메시와 재질은 쥐지 않거나 지우지 않는다. (destroy 는 인스턴스 버퍼만 지운다)",
+						"en": ""
+					},
+					"examples": [
+						{
+							"title": {
+								"ko": "지형 없이 땅 하나에 풀 뿌리기",
+								"en": ""
+							},
+							"code": "import { Foliage3D, FoliageData, createGrassTuftArrays, LitMaterial, ToonRenderer, DrawQueue3D, Camera3D, Vector3 } from \"./vanilla.js\";\nconst renderer = new ToonRenderer(document.createElement(\"canvas\").getContext(\"webgl2\"));\nconst foliageData = FoliageData.create();\nfoliageData.addType({ name: \"Grass\", levels: [{ source: \"\", endDistance: 40 }], density: 4, minimumScale: 0.8, maximumScale: 1.3, windInfluence: 1 });\nfoliageData.scatter(0, { x: 0, z: 0, radius: 10 }, () => ({ height: 0, normal: { x: 0, y: 1, z: 0 } }));\nconst foliage = new Foliage3D(renderer);\nfoliage.setTypeLevels(0, [[{ mesh: renderer.createMesh(createGrassTuftArrays()), material: new LitMaterial() }]]);\nfoliage.setWind({ direction: 0.5, strength: 0.4, speed: 1.5 });\nconst camera = new Camera3D();\ncamera.setPerspective(1, 0.1, 100);\ncamera.lookAt(Vector3.create(0, 2, 12), Vector3.create(0, 0, 0));\nconst drawQueue = new DrawQueue3D();\nfoliage.setTime(1.25);\nfoliage.update(foliageData, camera);\nfoliage.addToDrawQueue(drawQueue);\ndrawQueue.draw(renderer, camera);\nif (foliage.getStatistics().instanceCount === 0) {\n\tthrow new Error(\"nothing is visible\");\n}\nfoliage.destroy();",
+							"language": "javascript"
+						}
+					],
+					"extends": "Object",
+					"members": [
+						{
+							"kind": "constructor",
+							"name": "constructor",
+							"signature": "constructor(renderer)",
+							"params": [
+								{
+									"name": "renderer",
+									"type": "object",
+									"description": {
+										"ko": "ToonRenderer.",
+										"en": "ToonRenderer."
+									}
+								}
+							],
+							"description": {
+								"ko": "생성.",
+								"en": "Constructor."
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/foliage3d.js"
+						},
+						{
+							"kind": "method",
+							"name": "setTypeLevels",
+							"signature": "setTypeLevels(typeIndex, levels)",
+							"params": [
+								{
+									"name": "typeIndex",
+									"type": "number",
+									"description": {
+										"ko": "종류 번호.",
+										"en": ""
+									}
+								},
+								{
+									"name": "levels",
+									"type": "Array<Array<{ mesh: object, material?: object, options?: object }>> | null",
+									"description": {
+										"ko": "단계마다 부분의 배열. (material 이 없으면 툰 기본 재질, options 는 DrawQueue3D.addMesh 의 꼴, castsShadow 가 false 면 그림자를 드리우지 않는다, null 이면 그 종류를 그리지 않는다)",
+										"en": ""
+									}
+								}
+							],
+							"description": {
+								"ko": "종류의 단계마다 그릴 메시 정하기. (자료의 단계와 같은 차례, 모자란 단계는 그리지 않는다)\n- 단계 하나는 부분의 배열이다. (줄기와 잎처럼 재질이 다른 메시들) 부분마다 그리기 한 번이다.\n- 메시의 y 0 이 뿌리다. (바람이 그 위를 눕힌다)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/foliage3d.js",
+							"examples": [
+								{
+									"title": {
+										"ko": "가까운 바위와 먼 바위",
+										"en": ""
+									},
+									"code": "import { Foliage3D, ToonRenderer, MeshBuilder, Matrix4, createSphereGeometry, LitMaterial } from \"./vanilla.js\";\nconst renderer = new ToonRenderer(document.createElement(\"canvas\").getContext(\"webgl2\"));\nconst createRock = (segments) => {\n\tconst builder = new MeshBuilder();\n\tbuilder.addPart(createSphereGeometry(0.5, segments, segments), Matrix4.createIdentity(), \"#8a8478\");\n\treturn renderer.createMesh(builder.readArrays());\n};\nconst material = new LitMaterial({ roughnessFactor: 0.9 });\nconst foliage = new Foliage3D(renderer);\nfoliage.setTypeLevels(0, [[{ mesh: createRock(16), material: material }], [{ mesh: createRock(6), material: material }]]);",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "method",
+							"name": "setPosition",
+							"signature": "setPosition(x, y, z)",
+							"params": [
+								{
+									"name": "x",
+									"type": "number",
+									"description": {
+										"ko": "월드 x.",
+										"en": "World x."
+									}
+								},
+								{
+									"name": "y",
+									"type": "number",
+									"description": {
+										"ko": "월드 y.",
+										"en": "World y."
+									}
+								},
+								{
+									"name": "z",
+									"type": "number",
+									"description": {
+										"ko": "월드 z.",
+										"en": "World z."
+									}
+								}
+							],
+							"description": {
+								"ko": "심은 자리의 원점 바꾸기.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/foliage3d.js"
+						},
+						{
+							"kind": "method",
+							"name": "getPosition",
+							"signature": "getPosition()",
+							"params": [],
+							"returns": {
+								"type": "Vector3",
+								"description": {
+									"ko": "월드 자리. (담아 둔 벡터, 고치지 않는다)",
+									"en": "World position. (the held vector, not to be changed)"
+								}
+							},
+							"description": {
+								"ko": "심은 자리의 원점 반환.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/foliage3d.js"
+						},
+						{
+							"kind": "method",
+							"name": "setWind",
+							"signature": "setWind(wind)",
+							"params": [
+								{
+									"name": "wind",
+									"type": "{ direction?: number, strength?: number, speed?: number } | null",
+									"description": {
+										"ko": "바람. (direction = 0 부는 쪽의 각도, 라디안, 0 이면 +x 이고 늘면 +z 쪽, strength = 0.3 끝이 눕는 정도, 1 이면 키만큼, speed = 1 물결의 빠르기, null 이거나 strength 가 0 이하면 바람이 없다)",
+										"en": ""
+									}
+								}
+							],
+							"description": {
+								"ko": "바람 바꾸기.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/foliage3d.js"
+						},
+						{
+							"kind": "method",
+							"name": "setTime",
+							"signature": "setTime(time)",
+							"params": [
+								{
+									"name": "time",
+									"type": "number | null",
+									"description": {
+										"ko": "초. (null 이면 다시 엔진의 시각)",
+										"en": ""
+									}
+								}
+							],
+							"description": {
+								"ko": "바람의 시각 바꾸기. (주지 않으면 엔진의 시각)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/foliage3d.js"
+						},
+						{
+							"kind": "method",
+							"name": "update",
+							"signature": "update(foliageData, camera)",
+							"params": [
+								{
+									"name": "foliageData",
+									"type": "FoliageData",
+									"description": {
+										"ko": "뿌리기 자료.",
+										"en": ""
+									}
+								},
+								{
+									"name": "camera",
+									"type": "object",
+									"description": {
+										"ko": "주 카메라. (Camera3D, 그림자의 거리도 이 카메라로 잰다)",
+										"en": ""
+									}
+								}
+							],
+							"description": {
+								"ko": "이번 프레임에 그릴 칸 고르고 올리기. (프레임마다 한 번, addToDrawQueue 앞에)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/foliage3d.js"
+						},
+						{
+							"kind": "method",
+							"name": "addToDrawQueue",
+							"signature": "addToDrawQueue(drawQueue)",
+							"params": [
+								{
+									"name": "drawQueue",
+									"type": "DrawQueue3D",
+									"description": {
+										"ko": "그리기 줄. (clear 뒤)",
+										"en": "Draw queue. (after clear)"
+									}
+								}
+							],
+							"description": {
+								"ko": "그리기 줄에 담기. (update 가 고른 것, 종류와 단계와 부분마다 하나, 그림자는 따로 하나)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/foliage3d.js"
+						},
+						{
+							"kind": "method",
+							"name": "getStatistics",
+							"signature": "getStatistics()",
+							"params": [],
+							"returns": {
+								"type": "{ instanceCount: number, shadowInstanceCount: number, drawCount: number, uploadedInstanceCount: number }",
+								"description": {
+									"ko": "화면과 그림자에 담은 심은 것의 수(단계 사이에 걸친 칸은 두 단계에서 센다), 그리기 수(부분마다 하나, 그림자까지), 이번에 올린 수.",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "마지막 update 의 통계.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/foliage3d.js"
+						},
+						{
+							"kind": "method",
+							"name": "raycast",
+							"signature": "raycast(foliageData, origin, direction, maximumDistance = System.Infinity)",
+							"params": [
+								{
+									"name": "foliageData",
+									"type": "FoliageData",
+									"description": {
+										"ko": "뿌리기 자료.",
+										"en": ""
+									}
+								},
+								{
+									"name": "origin",
+									"type": "Vector3",
+									"description": {
+										"ko": "월드 시작 자리.",
+										"en": "World start position."
+									}
+								},
+								{
+									"name": "direction",
+									"type": "Vector3",
+									"description": {
+										"ko": "방향. (길이는 상관없다)",
+										"en": "Direction. (the length does not matter)"
+									}
+								},
+								{
+									"name": "maximumDistance",
+									"type": "number",
+									"description": {
+										"ko": "볼 거리. (미터, 기본 끝없이)",
+										"en": "Distance to look. (meters, endless by default)"
+									}
+								}
+							],
+							"returns": {
+								"type": "{ id: number, typeIndex: number, distance: number } | null",
+								"description": {
+									"ko": "가장 가까운 것. (맞지 않으면 null, 거리는 경계 구에 닿는 거리)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "월드의 광선으로 심은 것 고르기. (가장 고운 단계 메시의 경계 구로 맞힌다, 편집기에서 하나를 집을 때)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/foliage3d.js",
+							"examples": [
+								{
+									"title": {
+										"ko": "바위 하나 집기",
+										"en": ""
+									},
+									"code": "import { Foliage3D, FoliageData, ToonRenderer, MeshBuilder, Matrix4, Vector3, createSphereGeometry } from \"./vanilla.js\";\nconst renderer = new ToonRenderer(document.createElement(\"canvas\").getContext(\"webgl2\"));\nconst builder = new MeshBuilder();\nbuilder.addPart(createSphereGeometry(0.5, 8, 6), Matrix4.createIdentity(), \"#808080\");\nconst foliageData = FoliageData.create();\nfoliageData.addType({ name: \"Rock\" });\nconst id = foliageData.addInstance(0, { position: [3, 0, 0] }).added.ids[0];\nconst foliage = new Foliage3D(renderer);\nfoliage.setTypeLevels(0, [[{ mesh: renderer.createMesh(builder.readArrays()) }]]);\nconst hit = foliage.raycast(foliageData, Vector3.create(3, 10, 0), Vector3.create(0, -1, 0));\nif (hit === null || hit.id !== id || Math.abs(hit.distance - 9.5) > 0.01) {\n\tthrow new Error(\"the rock is not picked\");\n}",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "static",
+							"name": "createModelParts",
+							"signature": "static createModelParts(renderer, model)",
+							"params": [
+								{
+									"name": "renderer",
+									"type": "object",
+									"description": {
+										"ko": "ToonRenderer.",
+										"en": "ToonRenderer."
+									}
+								},
+								{
+									"name": "model",
+									"type": "SkinnedModel",
+									"description": {
+										"ko": "불러온 모형.",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "Array<{ mesh: object, material: object }>",
+								"description": {
+									"ko": "setTypeLevels 에 줄 단계 하나. (메시는 부른 쪽이 deleteMesh 로 지운다)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "스킨 없는 모형에서 단계의 부분 만들기. (정적, 불러온 GLB 와 FBX 를 뿌릴 메시로, 드로어블마다 부분 하나)\n- 지금 자세의 꼭짓점을 굳혀 새 메시를 짓는다. 재질은 드로어블의 것을 그대로 쓴다. 꼭짓점 색은 rgb 만 옮긴다. (뼈와 모프는 움직이지 않는다)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/foliage3d.js",
+							"examples": [
+								{
+									"title": {
+										"ko": "모형 파일을 나무로 쓰기",
+										"en": ""
+									},
+									"code": "import { Foliage3D, SkinnedModel, ToonRenderer } from \"./vanilla.js\";\nconst renderer = new ToonRenderer(document.createElement(\"canvas\").getContext(\"webgl2\"));\nconst model = await SkinnedModel.loadFromUrl(renderer.getWebGL2RenderingContext(), \"examples/ancientmountain/assets/fox.glb\");\nconst foliage = new Foliage3D(renderer);\nfoliage.setTypeLevels(0, [Foliage3D.createModelParts(renderer, model)]);",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "method",
+							"name": "destroy",
+							"signature": "destroy()",
+							"params": [],
+							"description": {
+								"ko": "파괴. (인스턴스 버퍼를 지운다, 메시와 재질은 남긴다)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/foliage3d.js"
+						}
+					]
+				}
+			],
+			"functions": [],
+			"enums": []
+		},
+		{
+			"name": "graphics3d/foliagegeometry",
+			"summary": {
+				"ko": "풀 메시 도우미. (풀잎 다발과 십자 판, Foliage3D 의 부분이나 보통 메시로 쓴다)\n- 뿌리가 y 0 이다. (Foliage3D 의 바람이 그 위를 눕힌다)\n- groundNormal 은 노멀을 땅 쪽(위)으로 맞추는 몫이다. 1 이면 땅과 같은 빛을 받는다.",
+				"en": ""
+			},
+			"examples": [
+				{
+					"title": {
+						"ko": "풀 한 포기 그리기",
+						"en": ""
+					},
+					"code": "import { Camera3D, LitMaterial, Matrix4, ToonRenderer, Vector3, createGrassTuftArrays } from \"./vanilla.js\";\nconst renderer = new ToonRenderer(document.createElement(\"canvas\").getContext(\"webgl2\"));\nconst mesh = renderer.createMesh(createGrassTuftArrays({ bladeCount: 16, height: 0.6 }));\nconst camera = new Camera3D();\ncamera.lookAt(Vector3.create(0, 0.5, 1.5), Vector3.create(0, 0.3, 0));\nrenderer.beginFrameWithCamera(camera);\nrenderer.drawMesh(mesh, Matrix4.createIdentity(), { material: new LitMaterial({ roughnessFactor: 0.9 }) });\nrenderer.endFrame();",
+					"language": "javascript"
+				}
+			],
+			"classes": [],
+			"functions": [
+				{
+					"kind": "method",
+					"name": "createGrassTuftArrays",
+					"signature": "createGrassTuftArrays(options = {})",
+					"params": [
+						{
+							"name": "options",
+							"type": "object",
+							"description": {
+								"ko": "다발의 값. ({ bladeCount = 12 (1 ~ 256), height = 0.5, bladeWidth = 0.03, radius = 0.15 (뿌리가 흩어지는 반지름), bend = 0.4 (끝이 바깥으로 휘는 정도, 높이의 배), segmentCount = 3 (잎 하나의 마디, 1 ~ 8), rootColor = \"#3b5a24\", tipColor = \"#93b550\", groundNormal = 0.85 (0 ~ 1), seed = 1 })",
+								"en": ""
+							}
+						}
+					],
+					"returns": {
+						"type": "object",
+						"description": {
+							"ko": "createMesh 에 줄 배열. (MeshBuilder.readArrays 의 꼴)",
+							"en": ""
+						}
+					},
+					"description": {
+						"ko": "풀잎 다발의 메시 짓기. (텍스처 없이 풀잎마다 끝이 뾰족한 띠, 뿌리가 y 0)\n- 풀잎은 뿌리에서 끝으로 색이 바뀌고, 다발의 가운데에서 바깥으로 휜다. 앞뒤 어느 쪽에서도 보인다. (재질의 면 버리기는 기본인 뒷면 그대로)\n- groundNormal 이 1 이면 노멀이 모두 위라 땅과 같은 빛을 받는다. 땅의 기울기에 맞춰 심었으면(surfaceAlign) 땅의 노멀과 같다. 카드처럼 잎마다 밝기가 튀지 않는다.\n- 바깥선 껍데기는 짓지 않는다. 같은 값은 두 엔진이 같은 메시를 짓는다.",
+						"en": ""
+					},
+					"since": "0.4.5",
+					"source": "src/graphics3d/foliagegeometry.js",
+					"examples": [
+						{
+							"title": {
+								"ko": "짧고 빽빽한 잔디와 길고 성긴 풀",
+								"en": ""
+							},
+							"code": "import { createGrassTuftArrays, ToonRenderer } from \"./vanilla.js\";\nconst renderer = new ToonRenderer(document.createElement(\"canvas\").getContext(\"webgl2\"));\nconst lawnMesh = renderer.createMesh(createGrassTuftArrays({ bladeCount: 24, height: 0.2, radius: 0.25 }));\nconst reedMesh = renderer.createMesh(createGrassTuftArrays({ bladeCount: 7, height: 1.2, bend: 0.25, segmentCount: 5, tipColor: \"#c8b870\", seed: 4 }));",
+							"language": "javascript"
+						}
+					]
+				},
+				{
+					"kind": "method",
+					"name": "createCrossPlaneArrays",
+					"signature": "createCrossPlaneArrays(options = {})",
+					"params": [
+						{
+							"name": "options",
+							"type": "object",
+							"description": {
+								"ko": "판의 값. ({ width = 1, height = 1, planeCount = 2 (1 ~ 8), segmentCount = 1 (위아래로 나눌 수, 1 ~ 16, 바람에 휘게 하려면 2 이상), color = \"#ffffff\", groundNormal = 1 })",
+								"en": ""
+							}
+						}
+					],
+					"returns": {
+						"type": "object",
+						"description": {
+							"ko": "createMesh 에 줄 배열. (MeshBuilder.readArrays 의 꼴)",
+							"en": ""
+						}
+					},
+					"description": {
+						"ko": "엇갈린 판의 메시 짓기. (풀과 꽃 그림, 먼 나무의 그림을 붙이는 십자 판, 뿌리가 y 0)\n- 그림은 판마다 한 장이 다 들어간다. (텍스처 좌표 왼쪽 위가 0, 0) 재질에는 그림과 alphaCutoff 를 준다.\n- 판의 앞뒤가 다 보이고, groundNormal 이 1(기본)이면 노멀이 모두 위라 판마다 밝기가 갈리지 않는다.",
+						"en": ""
+					},
+					"since": "0.4.5",
+					"source": "src/graphics3d/foliagegeometry.js",
+					"examples": [
+						{
+							"title": {
+								"ko": "꽃 그림을 붙인 십자 판",
+								"en": ""
+							},
+							"code": "import { createCrossPlaneArrays, LitMaterial, ToonRenderer } from \"./vanilla.js\";\nconst renderer = new ToonRenderer(document.createElement(\"canvas\").getContext(\"webgl2\"));\nconst flowerImage = document.createElement(\"canvas\");\nflowerImage.width = 64;\nflowerImage.height = 64;\nconst context = flowerImage.getContext(\"2d\");\ncontext.fillStyle = \"#d04870\";\ncontext.arc(32, 20, 14, 0, Math.PI * 2);\ncontext.fill();\nconst material = new LitMaterial();\nmaterial.setBaseColorTexture(renderer.createTexture(flowerImage));\nmaterial.setAlphaCutoff(0.5);\nconst part = { mesh: renderer.createMesh(createCrossPlaneArrays({ width: 0.4, height: 0.5, segmentCount: 2 })), material: material };",
+							"language": "javascript"
+						}
+					]
+				}
+			],
+			"enums": []
+		},
+		{
 			"name": "graphics3d/terrain3d",
 			"summary": {
 				"ko": "3D 지형. (TerrainData 를 조각으로 나눠 그린다, 유니티 Terrain 과 언리얼 Landscape 자리)",
@@ -143155,7 +144668,7 @@
 						{
 							"kind": "method",
 							"name": "drawWithCount",
-							"signature": "drawWithCount(mesh, modelElements, instanceCount, lineId, lineIdSource, isMirrored, options, vertexArray, instanceOrigin = null)",
+							"signature": "drawWithCount(mesh, modelElements, instanceCount, lineId, lineIdSource, isMirrored, options, vertexArray, instanceOrigin = null, composedBuffer = null)",
 							"params": [
 								{
 									"name": "mesh",
@@ -143227,6 +144740,14 @@
 									"description": {
 										"ko": "인스턴스 행렬에 더할 옮김. ([x, y, z], 기본 null 이면 0)",
 										"en": "The offset added to the instance matrix. ([x, y, z], the default null means 0)"
+									}
+								},
+								{
+									"name": "composedBuffer",
+									"type": "object | null",
+									"description": {
+										"ko": "꼴에 행렬 조각이 있는 인스턴스 버퍼. (그 꼴의 선의 판 프로그램으로 그린다, 기본 null)",
+										"en": ""
 									}
 								}
 							],

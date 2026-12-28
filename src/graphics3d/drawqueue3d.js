@@ -883,13 +883,13 @@ export class DrawQueue3D {
 			item.castsCharacterShadow = state[DRAW_STATE_CASTS_CHARACTER_SHADOW] && isShadowPassAvailable;
 			// 선의 판(깊이와 노멀 판)에 그리는지. (불투명하고 후처리 뒤 그리기가 아니며 셰이더가 DepthNormals 패스를 내는 것, 툰이 아닌 셰이더도 그 패스를 내면 그린다)
 			// 가려진 자리만 그리는 깊이 비교를 준 것은 뺀다. (선의 판은 LEQUAL 이라 화면에 없는 자리에 선이 생긴다)
-			item.drawsDepthNormals = !item.isTransparent && !item.isAfterPostProcess && item.shader.hasPass(ShaderPass.depthNormals) && !HIDDEN_DEPTH_COMPARE_INDEX_LIST.includes(state[DRAW_STATE_DEPTH_COMPARE]);
+			item.drawsDepthNormals = item.options.isShadowOnly !== true && !item.isTransparent && !item.isAfterPostProcess && item.shader.hasPass(ShaderPass.depthNormals) && !HIDDEN_DEPTH_COMPARE_INDEX_LIST.includes(state[DRAW_STATE_DEPTH_COMPARE]);
 			// 표면 아래 흐림을 받는지. (불투명한 몸이고 셰이더가 subsurface 패스를 내는 재질)
 			item.isSubsurfaceScattered = !item.isTransparent && !item.isAfterPostProcess && material !== null && item.shader.hasPass(ShaderPass.subsurface) && state[DRAW_STATE_IS_BODY_DRAWN] && material.isSubsurfaceScattered();
 			isSubsurfaceFound = isSubsurfaceFound || item.isSubsurfaceScattered;
 			// 앞머리 그림자를 드리우는지와 받는지. (불투명하고 후처리 뒤 그리기가 아닌 것만, 받는 것은 몸이 화면에 그려지는 것)
 			const isHairShadowDrawable = !item.isTransparent && !item.isAfterPostProcess;
-			item.castsHairShadow = state[DRAW_STATE_IS_HAIR_SHADOW_CASTER] && isHairShadowDrawable;
+			item.castsHairShadow = item.options.isShadowOnly !== true && state[DRAW_STATE_IS_HAIR_SHADOW_CASTER] && isHairShadowDrawable;
 			item.receivesHairShadow = state[DRAW_STATE_RECEIVES_HAIR_SHADOW] && isHairShadowDrawable && state[DRAW_STATE_IS_BODY_DRAWN] && !HIDDEN_DEPTH_COMPARE_INDEX_LIST.includes(state[DRAW_STATE_DEPTH_COMPARE]);
 			isHairCasterFound = isHairCasterFound || item.castsHairShadow;
 			isHairReceiverFound = isHairReceiverFound || item.receivesHairShadow;
@@ -1081,7 +1081,7 @@ export class DrawQueue3D {
 					requests.push({ material: material, instanceLayout: instanceLayout, featureMask: featureMask, lightFeatureMask: lightFeatureMask, isPointLightListed: isPointLightListed, isBodyDrawn: isBodyDrawn, isMorphed: isMorphed, isLodFaded: isLodFaded, isShadowAlphaTested: isShadowAlphaTested, isShadowDissolved: isShadowDissolved, outlineFeatureMask: outlineFeatureMask });
 				}
 				// 선의 판 주인은 갈래를 쓰는 것(모프 모형, 디졸브, 양면 재질, 알파 시험)을 만났을 때만 읽는다. (모서리 어둠의 미리 그리기는 처음 읽을 때 지어지니 모두 없는 장면은 예전 그대로)
-				if (item.drawsDepthNormals) {
+				if (item.drawsDepthNormals && (instanceLayout === null || instanceLayout.getMatrixChunk() === "")) {
 					const surfaceVariant = readLineSurfaceVariant(item.options, this.#isReflectorTextureFound);
 					for (const morphVariant of hasMorphTargets ? [0, LINE_VARIANT_MORPH] : [0]) {
 						for (const dissolveVariant of dissolveStateCount === 2 ? [0, LINE_VARIANT_DISSOLVE] : [0]) {
@@ -3016,6 +3016,9 @@ export class DrawQueue3D {
 		while (itemIndex < opaqueItemList.length) {
 			const item = opaqueItemList[itemIndex];
 			itemIndex += 1;
+			if (item.options.isShadowOnly === true) {
+				continue;
+			}
 			if (isReflectionShareFrame) {
 				renderer.setReflectionShareWritten(item.isReflectionShare);
 			}

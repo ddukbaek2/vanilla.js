@@ -21,7 +21,7 @@ import { ToonMaterial, ToonBlendMode, ToonMatcapBlend, ToonShadeColorBlend, Toon
 import { readUvMotion, readUvMotionMaskTexture, UV_MOTION_FLOAT_COUNT, UV_MOTION_GLSL, UV_MOTION_VERTEX_GLSL, writeUvMotionUniformValues } from "./toonuvmotion.js";
 import { DISSOLVE_FRAGMENT_GLSL, DISSOLVE_SAMPLER_GLSL, DISSOLVE_UNIFORM_FLOAT_COUNT, DISSOLVE_UNIFORM_NAMES, DISSOLVE_VERTEX_BODY_GLSL, DISSOLVE_VERTEX_HEAD_GLSL, readDissolveAmount, readDissolveMaskTexture, readDissolveModeIndex, writeDissolveUniformValues } from "./toondissolve.js";
 import { IndirectMode, readMaterialChunk, Shader, ShaderLibrary, ShaderPass, SHADER_MAXIMUM_SAMPLERS, SHADER_VARIANT_KEY_SCALE } from "../shader.js";
-import { Renderer3D, drawTriangleRange, isMirroredMesh, readHypot, readMaximumScale, isSameNumber, createBlockCache, writeInstanceBufferSphere, FRAME_BLOCK_BINDING, ATTRIBUTE_LOCATIONS_3D, MORPH_TEXTURE_UNIT, MATERIAL_BLOCK_BINDING, uploadLightEnvironment, clearBakedLightUniforms, DRAW_BOUNDS_UNKNOWN, DRAW_BOUNDS_MODEL, DRAW_BOUNDS_INSTANCE_DATA, DRAW_BOUNDS_INSTANCE_BUFFER, LIGHT_UPLOAD_NO_POINT_LIGHTS, LIGHT_UPLOAD_NO_POINT_SPOT, LIGHT_UPLOAD_NO_POINT_DECAY, LIGHT_UPLOAD_NO_POINT_RANGE, uploadPointLights, writeTransformedSphere } from "../renderer3d.js";
+import { Renderer3D, insertInstanceMatrix, uploadInstanceValues, drawTriangleRange, isMirroredMesh, readHypot, readMaximumScale, isSameNumber, createBlockCache, writeInstanceBufferSphere, FRAME_BLOCK_BINDING, ATTRIBUTE_LOCATIONS_3D, MORPH_TEXTURE_UNIT, MATERIAL_BLOCK_BINDING, uploadLightEnvironment, clearBakedLightUniforms, DRAW_BOUNDS_UNKNOWN, DRAW_BOUNDS_MODEL, DRAW_BOUNDS_INSTANCE_DATA, DRAW_BOUNDS_INSTANCE_BUFFER, LIGHT_UPLOAD_NO_POINT_LIGHTS, LIGHT_UPLOAD_NO_POINT_SPOT, LIGHT_UPLOAD_NO_POINT_DECAY, LIGHT_UPLOAD_NO_POINT_RANGE, uploadPointLights, writeTransformedSphere } from "../renderer3d.js";
 export { readInstanceBufferSphere, writeInstanceBufferSphere } from "../renderer3d.js"; // 옛 자리에서도 같은 함수. (인스턴스 버퍼 경계 구는 Renderer3D 로 옮겼다)
 import { ShaderProgramCache, ShaderProgramPrewarm, SHADER_PREWARM_FINISH_PER_STEP } from "../shaderprogramcache.js";
 import { readDepthNormalsProgramSources } from "../screenoutline.js"; // depthNormals 패스의 소스. (선의 판 프로그램, 소스를 지을 때만 부른다)
@@ -308,6 +308,10 @@ ${isMorphed ? "\tapplyMorphTargets(vertex.localPosition, vertex.localNormal);\n"
 `;
 }
 export const VERTEX_STRUCT_CHUNK = readVertexStructChunk(false);
+// 인스턴스 행렬 조각을 넣는 자리. (insertInstanceMatrix, 위 조각의 글)
+export const INSTANCE_MATRIX_HEAD_ANCHOR = "struct ToonVertex {";
+export const INSTANCE_MATRIX_TEXT = "readModelMatrix()";
+export const INSTANCE_MATRIX_POSITION = "vertex.localPosition";
 export const MORPH_VERTEX_STRUCT_CHUNK = readVertexStructChunk(true); // 모프 타깃을 거는 판. (TOON_MORPH_GLSL 뒤에 둔다)
 
 // 머티리얼에 조각이 없을 때의 빈 함수.
@@ -2007,7 +2011,7 @@ const TOON_DEPTH_FRAGMENT_GLSL_TABLE = [
 	},
 ];
 
-// LOD 교차 페이드 디더. (TOON_DRAW_FEATURE_LOD_FADE 프로그램 칸의 조각 셰이더 넷이 main 바로 앞에 넣고, main 첫 줄에서 부른다, LodGroup 머리말)
+// LOD 교차 페이드 디더. (TOON_DRAW_FEATURE_LOD_FADE 프로그램 칸의 조각 셰이더 넷이 main 의 맨 끝에서 부른다, LodGroup 머리말)
 // - 화면 화소의 4x4 순서 디더(바이어 행렬) 문턱 (번호 + 0.5) / 16 을 그리기마다의 lodFade 와 견주어 버린다.
 //   lodFade 가 0 이상이면 문턱이 lodFade 이상인 화소를, 음수면 문턱이 -lodFade 보다 작은 화소를 버린다. x 와 -x 는 서로 엇갈린 화소를 남긴다. (유니티 unity_LODFade.x 꼴)
 // - 바이어 번호: a = x ^ y 일 때 ((a & 1) << 3) | ((y & 1) << 2) | (a & 2) | ((y >> 1) & 1). (행 y 의 0 8 2 10 / 12 4 14 6 / 3 11 1 9 / 15 7 13 5, gl_FragCoord 의 정수 자리를 4 로 나눈 나머지)
@@ -2027,7 +2031,8 @@ void applyLodFade() {
 const TOON_LOD_FADE_MAIN_TEXT = "\nvoid main() {\n"; // 디더를 넣을 자리. (조각 셰이더의 마지막 main)
 
 //==============================================================================
-// 조각 셰이더에 LOD 교차 페이드 디더 넣기. (마지막 main 바로 앞에 TOON_LOD_FADE_GLSL, main 첫 줄에 applyLodFade 부르기)
+// 조각 셰이더에 LOD 교차 페이드 디더 넣기. (마지막 main 을 함수로 감싸고, 새 main 이 그것을 부른 뒤 applyLodFade 를 부른다)
+// - 버리기는 main 의 맨 끝에서 한다. (텍스처를 읽기 전에 버리면 옆 화소의 미분이 틀어져 먼 밉이 읽히고, 알파 시험 그림의 화소가 빠진다) 먼저 끝나는 길이 있어도 되게 본문을 함수로 감싼다.
 //==============================================================================
 /**
  * @param { string } fragmentShader - 조각 셰이더 소스.
@@ -2039,7 +2044,31 @@ export function insertLodFadeDither(fragmentShader) {
 		throw new System.Error("toon fragment shader has no main for the LOD fade dither");
 	}
 	const bodyIndex = mainIndex + TOON_LOD_FADE_MAIN_TEXT.length;
-	return fragmentShader.slice(0, mainIndex + 1) + TOON_LOD_FADE_GLSL + fragmentShader.slice(mainIndex + 1, bodyIndex) + "\tapplyLodFade();\n" + fragmentShader.slice(bodyIndex);
+	return fragmentShader.slice(0, mainIndex + 1) + "void drawLodPixel() {\n" + fragmentShader.slice(bodyIndex) + "\n" + TOON_LOD_FADE_GLSL + "void main() {\n\tdrawLodPixel();\n\tapplyLodFade();\n}\n";
+}
+
+//==============================================================================
+// 조각 셰이더에 인스턴스마다의 교차 페이드 디더 넣기. (LOD 교차 페이드와 같은 디더, 값만 정점 셰이더가 인스턴스마다 준다, insertInstanceMatrix)
+// - 꼴에 행렬 조각이 없으면 글이 그대로다. LOD 페이드와 이름이 달라 둘을 같이 넣어도 된다.
+// - 버리기는 main 의 맨 끝에서 한다. (텍스처를 읽기 전에 버리면 옆 화소의 미분이 틀어져 먼 밉이 읽히고, 알파 시험 그림의 화소가 빠진다) 먼저 끝나는 길이 있어도 되게 본문을 함수로 감싼다.
+//==============================================================================
+/**
+ * @param { string } fragmentShader - 조각 셰이더 소스.
+ * @param { InstanceLayout3D | null } instanceLayout - 인스턴스 꼴.
+ * @returns { string } 디더를 넣은 소스.
+ * @private
+ */
+export function insertInstanceFade(fragmentShader, instanceLayout) {
+	if (instanceLayout === null || instanceLayout.getMatrixChunk() === "") {
+		return fragmentShader;
+	}
+	const mainIndex = fragmentShader.lastIndexOf(TOON_LOD_FADE_MAIN_TEXT);
+	if (mainIndex < 0) {
+		throw new System.Error("fragment shader has no main for the instance fade dither");
+	}
+	const bodyIndex = mainIndex + TOON_LOD_FADE_MAIN_TEXT.length;
+	const fadeChunk = TOON_LOD_FADE_GLSL.replace("uniform highp float lodFade;", "flat in highp float instanceFade;").replaceAll("lodFade", "instanceFade").replace("applyLodFade", "applyInstanceFade");
+	return fragmentShader.slice(0, mainIndex + 1) + "void drawInstancePixel() {\n" + fragmentShader.slice(bodyIndex) + "\n" + fadeChunk + "void main() {\n\tdrawInstancePixel();\n\tapplyInstanceFade();\n}\n";
 }
 
 // 더하는 갈래의 몸 조각 셰이더 글. (켠 갈래만 SOLID_FRAGMENT_BODY 의 닻 글을 바꿔 넣는다, 끈 몸은 글이 그대로라 셈이 늘지 않는다, insertAddedFeatures)
@@ -2575,7 +2604,7 @@ export function composeToonProgramSources(material, instanceLayout, isAmbientOcc
 	const [uniformChunk, surfaceChunk, lightChunk] = exactChunks !== null ? exactChunks : materialChunks;
 	const readSurfaceFragment = (fragmentShader) => exactChunks !== null ? liftSurfaceFields(fragmentShader, "ToonSurface") : fragmentShader;
 	const instanceChunk = instanceLayout !== null ? instanceLayout.readDeclarationSource() : "";
-	const vertexHead = VERTEX_HEAD_CHUNK + FRAME_BLOCK_CHUNK + VERTEX_COMMON_CHUNK + instanceChunk + (isMorphed ? TOON_MORPH_GLSL + MORPH_VERTEX_STRUCT_CHUNK : VERTEX_STRUCT_CHUNK) + vertexChunk;
+	const vertexHead = VERTEX_HEAD_CHUNK + FRAME_BLOCK_CHUNK + VERTEX_COMMON_CHUNK + instanceChunk + insertInstanceMatrix(isMorphed ? TOON_MORPH_GLSL + MORPH_VERTEX_STRUCT_CHUNK : VERTEX_STRUCT_CHUNK, instanceLayout, INSTANCE_MATRIX_HEAD_ANCHOR, INSTANCE_MATRIX_TEXT, INSTANCE_MATRIX_POSITION) + vertexChunk;
 	const attributeLocationTable = System.Object.assign({}, TOON_ATTRIBUTE_LOCATIONS);
 	if (instanceLayout !== null) {
 		for (const attribute of instanceLayout.getAttributes()) {
@@ -2585,7 +2614,7 @@ export function composeToonProgramSources(material, instanceLayout, isAmbientOcc
 		}
 	}
 	// LOD 교차 페이드 칸은 조각 셰이더 넷에 디더를 넣는다. (아니면 넣기 전과 같은 글)
-	const readFragment = (fragmentShader) => (isLodFaded ? insertLodFadeDither(fragmentShader) : fragmentShader);
+	const readFragment = (fragmentShader) => insertInstanceFade(isLodFaded ? insertLodFadeDither(fragmentShader) : fragmentShader, instanceLayout);
 	const addedFragmentBody = addedFeatures.length > 0 ? insertAddedFeatures(SOLID_FRAGMENT_BODY, addedFeatures) : SOLID_FRAGMENT_BODY;
 	// 뒷면을 그리는 몸은 모형 노멀을 읽는 자리마다 보이는 쪽으로 뒤집는다. (다른 갈래가 더한 자리까지)
 	const solidFragmentBody = addedFeatures.includes("surfaceCoverage") ? addedFragmentBody.replaceAll("normalize(worldNormal)", "normalize(gl_FrontFacing ? worldNormal : -worldNormal)") : addedFragmentBody;
@@ -3486,8 +3515,8 @@ function writeDrawState(state, options) {
 	state[DRAW_STATE_IS_TRANSPARENT] = alpha < 1 || tintColor[3] < 1 || blendMode !== ToonBlendMode.alpha;
 	state[DRAW_STATE_ALPHA] = alpha;
 	state[DRAW_STATE_BLEND_MODE] = blendMode;
-	state[DRAW_STATE_HAS_OUTLINE] = options.hasOutline !== false;
-	state[DRAW_STATE_IS_BODY_DRAWN] = options.isBodyDrawn !== false;
+	state[DRAW_STATE_HAS_OUTLINE] = options.hasOutline !== false && options.isShadowOnly !== true;
+	state[DRAW_STATE_IS_BODY_DRAWN] = options.isBodyDrawn !== false && options.isShadowOnly !== true;
 	state[DRAW_STATE_LIGHT_SET] = options.lightSet !== undefined && options.lightSet !== null ? options.lightSet : null;
 	state[DRAW_STATE_BASE_COLOR_TEXTURE] = readTexture(options.baseColorTexture);
 	state[DRAW_STATE_EMISSIVE_TEXTURE] = readTexture(options.emissiveTexture);
@@ -3972,6 +4001,7 @@ function readRequestOutlineFeatureMask(request) {
 //   material(재질, ToonMaterial 이나 재질 바탕 MaterialBase 를 상속한 것, 셰이더 조각을 끼운다, 주지 않으면 툰 기본 재질 값과 이 꼴로 그린다), textures({ 유니폼 이름: 텍스처 }), onBeforeDraw(program, webGL2RenderingContext, ToonProgramKind) 는 확장 자리다. (toonmaterial.js 머리말)
 //   lightSet(ToonLightSet) 은 그 그리기의 빛 묶음이다.
 //   receivesShadow (기본 true) 가 false 면 해의 그림자를 보지 않는다. shadeOffset 은 빛을 받는 몫에 더해 그늘 경계를 옮긴다. (길티기어 Xrd 의 꼭짓점 색 문턱, 유니티 툰 셰이더의 Shading Grade Map 꼴)
+//   isShadowOnly (기본 false) 는 그림자만 드리우고 몸, 바깥선, 선의 판에는 그리지 않는다. (그리기 줄이 읽는다, 그림자용으로 가벼운 메시를 따로 줄 때, 유니티 ShadowCastingMode.ShadowsOnly 와 같다)
 //   castsCharacterShadow (기본 false) 는 해 그림자 판의 캐릭터 칸(ShadowMap.setCharacterShadowEnabled)에도 드리운다. (DrawQueue3D.drawShadows 가 읽는다, castsShadow 와 상관없다, 비치는 것은 드리우지 않는다)
 //   receivesCharacterShadow (기본 false) 는 캐릭터 칸의 그림자까지 받는다. 장면 칸과 캐릭터 칸 가운데 더 어두운 쪽을 써서 겹친 자리가 두 번 어두워지지 않는다. 캐릭터 칸은 캐릭터 둘레만 덮어 텍셀이 촘촘하니 그림자 가장자리가 덜 계단진다.
 //   캐릭터 몸은 castsShadow: false, castsCharacterShadow: true, receivesCharacterShadow: true 로, 그 그림자가 질 땅은 receivesCharacterShadow: true 로 준다. (받는 것만 받고, 켜지 않은 그리기에는 캐릭터 칸의 그림자가 없다)
@@ -4241,6 +4271,7 @@ export class ToonRenderer extends Renderer3D {
 	/** @private @type { Float32Array } */ #morphWeightValues; // 모프 가중치를 vec4 칸에 맞춰 채우는 자리. (TOON_MAXIMUM_MORPH_TARGETS 개, 넘는 칸은 0)
 	/** @private @type { Float32Array } */ #shiftedModelElements = new System.Float32Array(16); // 렌더 원점과 worldOffset 으로 옮긴 모형 행렬 칸. (다시 쓴다)
 	/** @private @type { Float64Array } */ #instanceBufferShift = new System.Float64Array(3); // 영구 인스턴스 버퍼 그리기의 월드 옮김. (drawMeshInstanceBuffer 가 정한다)
+	/** @private @type { Float32Array | null } */ #instanceValues = null; // 지금 그리는 인스턴스 버퍼의 유니폼 값. (행렬 조각이 있는 꼴만, uploadDrawUniforms 가 올린다)
 	/** @private @type { boolean } */ #hasInstanceBufferShift = false; // 영구 인스턴스 버퍼 그리기에 옮김이 있는지.
 	/** @private @type { boolean } */ #isInstanceOriginWritten = false; // instanceOrigin 유니폼에 0 아닌 값을 쓴 적이 있는지. (쓴 뒤로는 다른 인스턴스 그리기에서 0 으로 되돌린다)
 
@@ -7228,6 +7259,9 @@ export class ToonRenderer extends Renderer3D {
 	uploadDrawUniforms(shaderProgram, modelElements, isSkinned, instancedMode, jointMatrices, instanceOrigin = null, isSkinnedDrawable = false) {
 		this.writeUniformMatrix4(shaderProgram, "modelMatrix", modelElements);
 		this.writeUniformFloats(shaderProgram, "instanced", 1, instancedMode);
+		if (this.#instanceValues !== null) {
+			uploadInstanceValues(this.getWebGL2RenderingContext(), shaderProgram, this.#instanceValues);
+		}
 		// 인스턴스 행렬 길의 옮김. (0 아닌 값을 쓴 적이 없으면 건드리지 않아 예전과 같은 GL 부름)
 		if (instancedMode === 1) {
 			if (instanceOrigin !== null) {
@@ -8032,6 +8066,7 @@ export class ToonRenderer extends Renderer3D {
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
 		const drawBoundsKind = this.#drawBoundsKind;
 		this.#drawBoundsKind = DRAW_BOUNDS_UNKNOWN;
+		this.#instanceValues = instanceBuffer !== null ? instanceBuffer.uniformValues : null;
 		const isProbeBatch = this.#isProbeBatch;
 		this.#isProbeBatch = false;
 		const textureStreaming = this.readActiveTextureStreaming();
