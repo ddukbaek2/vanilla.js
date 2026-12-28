@@ -4212,7 +4212,7 @@
     fit: { table: { size: "number", axis: { choice: ["largest", "height"] } } },
     material: "string",
     drawableMaterials: { list: { table: { drawable: "drawable", material: "string", isVisible: "boolean" } } },
-    animation: { table: { clip: "string", time: "number", timeScale: "number", isPlaying: "boolean" } },
+    animation: { table: { clip: "string", time: "number", timeScale: "number", isPlaying: "boolean", isLoop: "boolean" } },
     morphWeights: "weights",
     lightmapName: "string",
     drawOptions: { table: COMMON_DRAW_OPTION_TABLE },
@@ -6921,21 +6921,20 @@
     /** @private @type { string | null } */
     #targetName;
     /** @private @type { boolean } */
-    #isLooped;
-    /** @private @type { boolean } */
     #isScrubbing;
-    /** @private @type { number } */
-    #previousTime;
+    /** @private @type { boolean } */
+    #isEnded;
+    // 되풀이하지 않는 클립이 끝에서 멈췄는지.
     constructor(document) {
       this.#document = document;
       this.#targetName = null;
-      this.#isLooped = true;
       this.#isScrubbing = false;
-      this.#previousTime = 0;
+      this.#isEnded = false;
       this.#playButton = createButton({ icon: "play", title: readViewerText("isPlaying"), className: "playButton", click: /* @__PURE__ */ __name(() => this.togglePlaying(), "click") });
       this.#loopButton = createButton({ icon: "loop", title: readViewerText("loop"), isPressed: true, click: /* @__PURE__ */ __name(() => {
-        this.#isLooped = !this.#isLooped;
-        setPressed(this.#loopButton, this.#isLooped);
+        if (this.#readAnimation() !== null) {
+          this.#document.change("loop", writeValue(this.#document.getData(), [...this.#readPath(), "isLoop"], this.#readIsLoop() ? false : void 0));
+        }
       }, "click") });
       this.#clipField = new SelectField({
         label: readViewerText("clip"),
@@ -6978,6 +6977,10 @@
       const object = this.#targetName !== null ? this.#document.getLayout().findObject(this.#targetName) : null;
       return object !== null && object.animation !== void 0 ? object.animation : null;
     }
+    #readIsLoop() {
+      const animation = this.#readAnimation();
+      return animation === null || animation.isLoop !== false;
+    }
     #readDuration() {
       const animation = this.#readAnimation();
       const sceneObject = this.#readSceneObject(this.#targetName);
@@ -7010,7 +7013,8 @@
         return;
       }
       const animation = this.#readAnimation();
-      const isPlaying = animation !== null && animation.isPlaying !== false;
+      const isPlaying = animation !== null && animation.isPlaying !== false && !this.#isEnded;
+      setPressed(this.#loopButton, this.#readIsLoop());
       this.#playButton.firstChild.replaceWith(createIcon(isPlaying ? "pause" : "play"));
       this.#playButton.title = readViewerText(isPlaying ? "pause" : "isPlaying");
       this.#playButton.setAttribute("aria-label", this.#playButton.title);
@@ -7019,7 +7023,7 @@
       this.#speedField.setValue(animation !== null && animation.timeScale !== void 0 ? animation.timeScale : 1);
     }
     //==============================================================================
-    // 프레임마다 시각 따라가기. (되풀이를 껐으면 끝에서 멈춘다)
+    // 프레임마다 시각 따라가기. (되풀이를 끈 클립이 끝나면 재생 단추로 돌아온다)
     //==============================================================================
     follow() {
       if (this.#targetName === null || this.#element.hidden) {
@@ -7027,14 +7031,14 @@
       }
       const sceneObject = this.#readSceneObject(this.#targetName);
       const duration = this.#readDuration();
-      const animation = this.#readAnimation();
       const time = sceneObject !== null ? sceneObject.getAnimationTime() : 0;
-      if (!this.#isLooped && !this.#isScrubbing && animation !== null && animation.isPlaying !== false && duration > 0 && System13.Math.floor(time / duration) > System13.Math.floor(this.#previousTime / duration) && time > this.#previousTime) {
-        const endTime = roundValue((System13.Math.floor(this.#previousTime / duration) + 1) * duration - 2e-4, 4);
-        this.#document.change("isPlaying", writeValue(writeValue(this.#document.getData(), [...this.#readPath(), "isPlaying"], false), [...this.#readPath(), "time"], endTime), { isView: true });
+      const isLoop = this.#readIsLoop();
+      const isEnded = !isLoop && duration > 0 && time > duration - 1e-3;
+      if (this.#isEnded !== isEnded) {
+        this.#isEnded = isEnded;
+        this.refresh();
       }
-      this.#previousTime = time;
-      const shownTime = duration > 0 ? time % duration : 0;
+      const shownTime = duration > 0 ? isLoop ? time % duration : System13.Math.min(time, duration) : 0;
       this.#trackElement.style.setProperty("--fill", (duration > 0 ? shownTime / duration * 100 : 0).toFixed(2) + "%");
       const text = `${shownTime.toFixed(2)} / ${duration.toFixed(2)}`;
       if (this.#timeElement.textContent !== text) {
@@ -7054,12 +7058,12 @@
         return;
       }
       const isPlaying = animation.isPlaying !== false;
-      let data = writePlaying(this.#document, this.#document.getData(), this.#targetName, !isPlaying);
-      const duration = this.#readDuration();
-      if (!isPlaying && !this.#isLooped && animation.time !== void 0 && animation.time % duration > duration - 1e-3) {
-        data = writeValue(data, [...this.#readPath(), "time"], 0);
+      if (isPlaying && this.#isEnded) {
+        this.#readSceneObject(this.#targetName).setSettings({ animation: { time: animation.time !== void 0 ? animation.time : null } });
+        return;
       }
-      this.#document.change(isPlaying ? "pause" : "isPlaying", data, { isView: true });
+      const data = writePlaying(this.#document, this.#document.getData(), this.#targetName, !isPlaying);
+      this.#document.change(isPlaying ? "pause" : "isPlaying", isPlaying || !this.#isEnded ? data : writeValue(data, [...this.#readPath(), "time"], void 0), { isView: true });
     }
     selectClip(name) {
       const animation = this.#readAnimation();
@@ -26246,6 +26250,12 @@ void main() {
     #fadeElapsed;
     /** @private @type { number } */
     #timeScale;
+    /** @private @type { boolean } */
+    #isLooped;
+    // 지금 클립의 되풀이.
+    /** @private @type { boolean } */
+    #isPreviousLooped;
+    // 넘어가며 섞는 앞 클립의 되풀이.
     /** @private @type { Map<number, Quaternion> } */
     #jointRotationOffsets;
     /** @private @type { SkinnedModelAsset | null } */
@@ -26287,6 +26297,8 @@ void main() {
       this.#fadeDuration = 0;
       this.#fadeElapsed = 0;
       this.#timeScale = 1;
+      this.#isLooped = true;
+      this.#isPreviousLooped = true;
       this.#jointRotationOffsets = new System54.Map();
       this.#asset = null;
       this.#instanceMaterialList = [];
@@ -27849,8 +27861,10 @@ void main() {
       }
       this.#previousAnimation = this.#currentAnimation;
       this.#previousTime = this.#currentTime;
+      this.#isPreviousLooped = this.#isLooped;
       this.#currentAnimation = foundAnimation;
       this.#currentTime = 0;
+      this.#isLooped = true;
       this.#fadeDuration = fadeDuration;
       this.#fadeElapsed = 0;
     }
@@ -27859,7 +27873,7 @@ void main() {
     // - 자세는 update 가 셈한다. 멈춘 자세 하나를 보려면 이것을 부른 뒤 update(0) 을 부른다. 크로스페이드 중이면 앞 클립을 놓고 이 클립의 자세만 남긴다.
     //==============================================================================
     /**
-     * @param { number } time 클립 시각. (초, 클립 길이를 넘으면 되감아 읽는다)
+     * @param { number } time 클립 시각. (초, 클립 길이를 넘으면 되감아 읽는다, 되풀이를 껐으면 끝 자세다)
      * @example <caption>걷는 클립의 0.4 초 자세로 멈추기</caption>
      * import { SkinnedModel } from "./build/vanilla.js";
      *
@@ -27880,6 +27894,41 @@ void main() {
       this.#previousAnimation = null;
     }
     //==============================================================================
+    // 돌리는 클립의 되풀이 설정. (끄면 클립의 끝에서 그 자세로 멈춘다, 문 열기나 쓰러지기처럼 한 번만 도는 것)
+    // - playAnimation 으로 다른 클립을 걸면 다시 되풀이한다. 끄려면 걸고 나서 부른다. 앞 클립은 제 되풀이대로 넘어가며 섞인다.
+    // - 끝났는지는 getAnimationTime 이 클립의 길이에 닿았는지로 안다.
+    //==============================================================================
+    /**
+     * @param { boolean } isLoop 되풀이할지. (처음 true)
+     * @example <caption>한 번만 돌고 끝 자세로 멈추기</caption>
+     * import { SkinnedModel } from "./build/vanilla.js";
+     *
+     * const response = await fetch("examples/ancientmountain/assets/fox.glb");
+     * const arrayBuffer = await response.arrayBuffer();
+     * const glbChunks = SkinnedModel.readGlbChunks(arrayBuffer);
+     * const skinnedModel = SkinnedModel.createWithoutShaderProgram();
+     * skinnedModel.interpretContent(glbChunks.json, glbChunks.binaryBuffer);
+     * skinnedModel.playAnimation("Survey", 0);
+     * skinnedModel.setAnimationLoop(false);
+     * skinnedModel.update(60);
+     * const clip = skinnedModel.getAnimationList().find((animation) => animation.name === "Survey");
+     * if (skinnedModel.getAnimationTime() !== clip.duration) {
+     * 	throw new Error("the clip did not stop at its end");
+     * }
+     */
+    setAnimationLoop(isLoop) {
+      this.#isLooped = isLoop;
+    }
+    //==============================================================================
+    // 돌리는 클립이 되풀이하는지.
+    //==============================================================================
+    /**
+     * @returns { boolean } 되풀이하면 true.
+     */
+    isAnimationLoop() {
+      return this.#isLooped;
+    }
+    //==============================================================================
     // 돌리는 클립의 시각 반환.
     //==============================================================================
     /**
@@ -27896,10 +27945,11 @@ void main() {
      * @param { object } animation 애니메이션 클립. ({ name, duration, channels })
      * @param { number } time 클립 시간. (초, 클립 길이로 되감는다)
      * @param { number } blendWeight 지금 포즈에 섞을 가중치. (1 이면 덮어쓴다)
+     * @param { boolean } [isLoop] 되감아 읽을지. (기본 true, false 면 클립의 처음과 끝에서 멈춘다)
      */
-    sampleAnimation(animation, time, blendWeight) {
+    sampleAnimation(animation, time, blendWeight, isLoop = true) {
       const nodeList = this.getNodeList();
-      const loopedTime = animation.duration > 0 ? time % animation.duration : 0;
+      const loopedTime = animation.duration > 0 ? isLoop ? time % animation.duration : System54.Math.max(0, System54.Math.min(animation.duration, time)) : 0;
       for (const channel of animation.channels) {
         const node = nodeList[channel.nodeIndex];
         if (!node) {
@@ -28014,6 +28064,9 @@ void main() {
       const currentAnimation = this.#currentAnimation;
       if (currentAnimation) {
         this.#currentTime += deltaTime * this.#timeScale;
+        if (!this.#isLooped) {
+          this.#currentTime = System54.Math.max(0, System54.Math.min(currentAnimation.duration, this.#currentTime));
+        }
         if (this.#previousAnimation) {
           this.#previousTime += deltaTime * this.#timeScale;
           this.#fadeElapsed += deltaTime;
@@ -28034,11 +28087,11 @@ void main() {
       }
       if (currentAnimation) {
         if (this.#previousAnimation) {
-          this.sampleAnimation(this.#previousAnimation, this.#previousTime, 1);
+          this.sampleAnimation(this.#previousAnimation, this.#previousTime, 1, this.#isPreviousLooped);
           const blendWeight = System54.Math.min(this.#fadeElapsed / System54.Math.max(this.#fadeDuration, 1e-4), 1);
-          this.sampleAnimation(currentAnimation, this.#currentTime, blendWeight);
+          this.sampleAnimation(currentAnimation, this.#currentTime, blendWeight, this.#isLooped);
         } else {
-          this.sampleAnimation(currentAnimation, this.#currentTime, 1);
+          this.sampleAnimation(currentAnimation, this.#currentTime, 1, this.#isLooped);
         }
       }
       this.#updateMatrices();
@@ -65648,6 +65701,7 @@ void main() {
         }, "write")
       });
       this.#addToggle(parent, "isPlaying", ["animation", "isPlaying"], { readIsOn: /* @__PURE__ */ __name((value) => value !== false, "readIsOn"), isShown: hasAnimation, write: /* @__PURE__ */ __name((data, isOn) => this.#handlers.writePlaying(data, name, isOn), "write") });
+      this.#addToggle(parent, "loop", ["animation", "isLoop"], { readIsOn: /* @__PURE__ */ __name((value) => value !== false, "readIsOn"), isOnRemoved: true, offValue: false, isShown: hasAnimation });
       this.#addNumber(parent, "timeScale", ["animation", "timeScale"], { defaultValue: 1, minimum: 0, maximum: 3, step: 0.05, isShown: hasAnimation });
     }
     //==============================================================================
@@ -78480,7 +78534,12 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
         if (!isGiven(animation) || animation.isPlaying === false || record.clipName === null) {
           continue;
         }
-        record.time += deltaTime * (isGiven(animation.timeScale) ? animation.timeScale : 1);
+        const time = record.time + deltaTime * (isGiven(animation.timeScale) ? animation.timeScale : 1);
+        const nextTime = animation.isLoop === false ? System109.Math.max(0, System109.Math.min(record.clipDuration, time)) : time;
+        if (nextTime === record.time && animation.isLoop === false) {
+          continue;
+        }
+        record.time = nextTime;
         record.isPoseDirty = true;
       }
     }
@@ -78962,18 +79021,22 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
       if (modelEntry === null || clipName === null) {
         return null;
       }
-      let motionBounds = modelEntry.motionBoundsTable.get(clipName);
+      const isLoop = record.data.animation.isLoop !== false;
+      const boundsKey = `${clipName}
+${isLoop}`;
+      let motionBounds = modelEntry.motionBoundsTable.get(boundsKey);
       if (motionBounds === void 0) {
         motionBounds = null;
         const source = modelEntry.source;
         const clip = source.getAnimationList().find((animation) => animation.name === clipName);
         source.playAnimation(clipName, 0);
-        for (let sampleIndex = 0; sampleIndex < MOTION_SAMPLE_COUNT; ++sampleIndex) {
+        source.setAnimationLoop(isLoop);
+        for (let sampleIndex = 0; sampleIndex < MOTION_SAMPLE_COUNT + (isLoop ? 0 : 1); ++sampleIndex) {
           source.setAnimationTime(clip.duration * sampleIndex / MOTION_SAMPLE_COUNT);
           source.update(0);
           motionBounds = uniteBounds2(motionBounds, readSkinnedBounds(source));
         }
-        modelEntry.motionBoundsTable.set(clipName, motionBounds);
+        modelEntry.motionBoundsTable.set(boundsKey, motionBounds);
       }
       return motionBounds;
     }
@@ -79069,6 +79132,8 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
         time: 0,
         clipName: null,
         // 돌릴 클립. (없으면 기본 자세)
+        clipDuration: 0,
+        // 돌릴 클립의 길이.
         appliedClipName: null,
         // 모형에 건 클립.
         isPoseDirty: true,
@@ -79179,16 +79244,18 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
     #refreshClip(record) {
       const animation = record.data.animation;
       record.clipName = null;
+      record.clipDuration = 0;
       if (!isGiven(animation) || record.model === null) {
         return;
       }
       const nameList = record.model.getAnimationNameList();
-      if (!isGiven(animation.clip)) {
-        record.clipName = nameList.length > 0 ? nameList[0] : null;
+      const clipName = isGiven(animation.clip) ? animation.clip : nameList[0];
+      if (clipName === void 0) {
         return;
       }
-      if (nameList.includes(animation.clip)) {
-        record.clipName = animation.clip;
+      if (nameList.includes(clipName)) {
+        record.clipName = clipName;
+        record.clipDuration = record.model.getAnimationList()[nameList.lastIndexOf(clipName)].duration;
         return;
       }
       System109.console.warn(`Scene3D: \uBB3C\uCCB4 "${record.data.name}" \uC758 \uBAA8\uD615\uC5D0 \uD074\uB9BD "${animation.clip}" \uC774(\uAC00) \uC5C6\uC2B5\uB2C8\uB2E4. (\uC788\uB294 \uAC83: ${nameList.join(", ")})`);
@@ -80682,6 +80749,7 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
           model.playAnimation(record.clipName, 0);
           record.appliedClipName = record.clipName;
         }
+        model.setAnimationLoop(record.data.animation.isLoop !== false);
         model.setAnimationTime(record.time);
         model.update(0);
       } else {
@@ -81423,6 +81491,9 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
       for (const object of readList(data, "objects")) {
         const sceneObject = object.animation !== void 0 && this.#scene !== null ? this.#scene.findObject(object.name) : null;
         if (sceneObject === null) {
+          continue;
+        }
+        if (object.animation.isLoop === false && object.animation.isPlaying !== false) {
           continue;
         }
         const time = sceneObject.getAnimationTime();
@@ -82373,7 +82444,7 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
         }
         const animation = difference.animation;
         if (animation !== void 0 && animation !== null && applied.animation !== void 0 && animation.time === void 0 && animation.clip === void 0) {
-          animation.time = scene.findObject(object.name).getAnimationTime();
+          animation.time = readRunningTime(scene.findObject(object.name), applied.animation, object.animation);
         }
         isSourceChanged = isSourceChanged || difference.mesh !== void 0 || difference.model !== void 0 || difference.prefab !== void 0;
         settingsList.push({ ...difference, name: object.name });
@@ -82457,6 +82528,16 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
       this.#changeList = [];
     }
   };
+  function readRunningTime(sceneObject, previousAnimation, animation) {
+    const time = sceneObject.getAnimationTime();
+    const model = sceneObject.getModel();
+    if (animation.isLoop !== false || previousAnimation.isLoop === false || model === null) {
+      return time;
+    }
+    const clip = model.getAnimationList().find((entry) => animation.clip === void 0 || entry.name === animation.clip);
+    return clip !== void 0 && clip.duration > 0 ? time % clip.duration : time;
+  }
+  __name(readRunningTime, "readRunningTime");
   function readRenamedTable(from, to, listName) {
     const [fromList, toList] = [readList(from, listName), readList(to, listName)];
     const renamedTable = new System110.Map();

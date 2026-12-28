@@ -280,7 +280,7 @@ const OBJECT_TABLE = {
 	terrain: { table: TERRAIN_TABLE }, foliage: { table: FOLIAGE_TABLE },
 	model: "file", isMtoonFollowed: "boolean", mesh: { table: MESH_TABLE }, fit: { table: { size: "number", axis: { choice: ["largest", "height"] } } },
 	material: "string", drawableMaterials: { list: { table: { drawable: "drawable", material: "string", isVisible: "boolean" } } },
-	animation: { table: { clip: "string", time: "number", timeScale: "number", isPlaying: "boolean" } }, morphWeights: "weights", lightmapName: "string", drawOptions: { table: COMMON_DRAW_OPTION_TABLE },
+	animation: { table: { clip: "string", time: "number", timeScale: "number", isPlaying: "boolean", isLoop: "boolean" } }, morphWeights: "weights", lightmapName: "string", drawOptions: { table: COMMON_DRAW_OPTION_TABLE },
 	light: { table: OBJECT_LIGHT_TABLE },
 };
 

@@ -579,7 +579,7 @@ export class SceneObject3D extends Object {
 // - 저절로 맞추기: 카메라의 fit 은 물체가 화면에 들도록 거리와 보는 곳을 정하고, 그림자는 extent 를 적지 않으면 드리우는 물체를 모두 덮게 맞춘다. 둘 다 클립의 시각에 흔들리지 않는다.
 // - 모형 파일: GLB(.glb, .vrm)와 이진 FBX(.fbx). FBX 는 파일의 단위와 축을 풀어 미터와 +Y 위로 놓고, 스킨이 없는 메시도 그린다. 바깥 텍스처는 모형 파일에서 본 상대 경로와 모형 옆에서 찾고, 없으면 그것 없이 그리고 getModelWarningList 로 알린다.
 // - VRM 의 툰 재질: isMtoonFollowed 를 켜면 모형 파일의 MToon 재질(1.0 과 0.x)로 그린다. 바깥선과 텍스처의 흐름까지 나온다. 물체나 드로어블에 재질을 적은 것은 그 재질이 먼저다. MToon 이 없는 파일이면 켜도 그대로다.
-// - 애니메이션: animation 을 적지 않은 모형은 모형 파일의 기본 자세다. 적으면 그 클립이 update 의 시간만큼 나아간다.
+// - 애니메이션: animation 을 적지 않은 모형은 모형 파일의 기본 자세다. 적으면 그 클립이 update 의 시간만큼 나아간다. isLoop 를 false 로 적으면 끝에서 그 자세로 멈춘다. (다시 돌리려면 time 을 0 으로 고친다)
 // - 재질: lit, toon, unlit, skin. isMaterialFollowed 를 켜면 모형 파일의 재질(바탕 그림, 노멀 맵, 빛남, 면과 알파)을 이어받고 적은 칸만 덮는다. 빈 자리에 어떤 모형이 와도 제 그림으로 툰이 된다.
 //   재질을 적지 않은 모형은 파일의 재질(LitMaterial), 기본 도형은 흰 Lit 이다.
 // - 반사 프로브: faceFiles 를 적지 않은 것은 그릴 때 장면을 찍고, 씬을 고치면 다시 찍는다. (클립이 움직인 것만으로는 다시 찍지 않는다, 움직이는 것까지 비추려면 refresh 를 continuous 로)
@@ -1844,7 +1844,12 @@ export class Scene3D extends Object {
 			if (!isGiven(animation) || animation.isPlaying === false || record.clipName === null) {
 				continue;
 			}
-			record.time += deltaTime * (isGiven(animation.timeScale) ? animation.timeScale : 1);
+			const time = record.time + deltaTime * (isGiven(animation.timeScale) ? animation.timeScale : 1);
+			const nextTime = animation.isLoop === false ? System.Math.max(0, System.Math.min(record.clipDuration, time)) : time;
+			if (nextTime === record.time && animation.isLoop === false) {
+				continue; // 끝에서 멈췄다.
+			}
+			record.time = nextTime;
 			record.isPoseDirty = true;
 		}
 	}
@@ -2354,18 +2359,22 @@ export class Scene3D extends Object {
 		if (modelEntry === null || clipName === null) {
 			return null;
 		}
-		let motionBounds = modelEntry.motionBoundsTable.get(clipName);
+		// 되풀이하지 않는 클립은 끝 자세로 멈추므로 끝까지 잰다.
+		const isLoop = record.data.animation.isLoop !== false;
+		const boundsKey = `${clipName}\n${isLoop}`;
+		let motionBounds = modelEntry.motionBoundsTable.get(boundsKey);
 		if (motionBounds === undefined) {
 			motionBounds = null;
 			const source = modelEntry.source;
 			const clip = source.getAnimationList().find((animation) => animation.name === clipName);
 			source.playAnimation(clipName, 0);
-			for (let sampleIndex = 0; sampleIndex < MOTION_SAMPLE_COUNT; ++sampleIndex) {
+			source.setAnimationLoop(isLoop);
+			for (let sampleIndex = 0; sampleIndex < MOTION_SAMPLE_COUNT + (isLoop ? 0 : 1); ++sampleIndex) {
 				source.setAnimationTime(clip.duration * sampleIndex / MOTION_SAMPLE_COUNT);
 				source.update(0);
 				motionBounds = uniteBounds(motionBounds, readSkinnedBounds(source));
 			}
-			modelEntry.motionBoundsTable.set(clipName, motionBounds);
+			modelEntry.motionBoundsTable.set(boundsKey, motionBounds);
 		}
 		return motionBounds;
 	}
@@ -2459,6 +2468,7 @@ export class Scene3D extends Object {
 			isShadowCaster: true,
 			time: 0,
 			clipName: null, // 돌릴 클립. (없으면 기본 자세)
+			clipDuration: 0, // 돌릴 클립의 길이.
 			appliedClipName: null, // 모형에 건 클립.
 			isPoseDirty: true,
 			worldMatrix: Matrix4.createIdentity(),
@@ -2564,16 +2574,18 @@ export class Scene3D extends Object {
 	#refreshClip(record) {
 		const animation = record.data.animation;
 		record.clipName = null;
+		record.clipDuration = 0;
 		if (!isGiven(animation) || record.model === null) {
 			return;
 		}
 		const nameList = record.model.getAnimationNameList();
-		if (!isGiven(animation.clip)) {
-			record.clipName = nameList.length > 0 ? nameList[0] : null;
+		const clipName = isGiven(animation.clip) ? animation.clip : nameList[0];
+		if (clipName === undefined) {
 			return;
 		}
-		if (nameList.includes(animation.clip)) {
-			record.clipName = animation.clip;
+		if (nameList.includes(clipName)) {
+			record.clipName = clipName;
+			record.clipDuration = record.model.getAnimationList()[nameList.lastIndexOf(clipName)].duration;
 			return;
 		}
 		System.console.warn(`Scene3D: 물체 "${record.data.name}" 의 모형에 클립 "${animation.clip}" 이(가) 없습니다. (있는 것: ${nameList.join(", ")})`);
@@ -4172,6 +4184,7 @@ export class Scene3D extends Object {
 				model.playAnimation(record.clipName, 0);
 				record.appliedClipName = record.clipName;
 			}
+			model.setAnimationLoop(record.data.animation.isLoop !== false);
 			model.setAnimationTime(record.time);
 			model.update(0);
 		}

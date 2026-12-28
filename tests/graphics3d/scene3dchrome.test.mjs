@@ -517,6 +517,43 @@ try {
 	check(motionFit.survey.width > motionFit.rest.width * 1.2, "고개를 돌리는 클립의 경계가 기본 자세보다 넓다", JSON.stringify(motionFit));
 	check(motionFit.survey.left > -0.01 && motionFit.survey.right < 60.01, "세로 화면에서 클립의 경계가 화면 안에 든다", JSON.stringify(motionFit));
 
+	// 되풀이를 끈 클립은 끝 자세로 멈추고, 적지 않은 것은 되감아 돈다.
+	const loop = await runInPage(async () => {
+		const { createScene } = window.helpers;
+		const scene = await createScene({
+			kind: "scene3d", version: 1, objects: [
+				{ name: "once", model: "examples/ancientmountain/assets/fox.glb", animation: { clip: "Run", isLoop: false } },
+				{ name: "looped", model: "examples/ancientmountain/assets/fox.glb", animation: { clip: "Run" }, position: [200, 0, 0] },
+				{ name: "backward", model: "examples/ancientmountain/assets/fox.glb", animation: { clip: "Run", isLoop: false, timeScale: -1, time: 0.3 }, position: [400, 0, 0] },
+			],
+		});
+		const [once, looped, backward] = ["once", "looped", "backward"].map((name) => scene.findObject(name));
+		const duration = once.getModel().getAnimationList().find((clip) => clip.name === "Run").duration;
+		const readPose = (object) => {
+			scene.draw();
+			object.getModel().setAnimationTime(object.getAnimationTime());
+			object.getModel().update(0);
+			return [...object.getModel().getSkinList()[0].jointMatrixArray].map((value) => value.toFixed(3)).join(" ");
+		};
+		scene.update(duration + 0.2);
+		const result = { duration: duration, onceTime: once.getAnimationTime(), loopedTime: looped.getAnimationTime(), backwardTime: backward.getAnimationTime(), oncePose: readPose(once) };
+		scene.update(0.1);
+		result.laterPose = readPose(once);
+		await once.setSettings({ animation: { time: duration } });
+		result.endPose = readPose(once);
+		await once.setSettings({ animation: { time: null } });
+		result.againTime = once.getAnimationTime();
+		scene.update(0.1);
+		result.replayedPose = readPose(once);
+		await once.setSettings({ animation: { isLoop: null } });
+		scene.update(duration);
+		result.unboundTime = once.getAnimationTime();
+		scene.destroy();
+		return result;
+	});
+	check(loop.onceTime === loop.duration && loop.oncePose === loop.laterPose && loop.oncePose === loop.endPose, "되풀이를 끈 클립은 끝 자세로 멈춘다", JSON.stringify({ ...loop, oncePose: "", laterPose: "", endPose: "", replayedPose: "" }));
+	check(Math.abs(loop.loopedTime - loop.duration - 0.2) < 1e-6 && loop.backwardTime === 0 && loop.againTime === 0 && loop.replayedPose !== loop.oncePose && loop.unboundTime > loop.duration, "적지 않으면 되감아 돌고, 거꾸로 도는 것은 처음에서 멈추고, 시각을 비우면 다시 돈다");
+
 	// 파일에 적은 효과는 낮은 품질 단계가 끄지 않고, 밝은 자리(litArea)는 씬 깊이를 두고 그린다.
 	const stated = await runInPage(async () => {
 		const { vanilla, createScene, drawScene, countDifferences } = window.helpers;

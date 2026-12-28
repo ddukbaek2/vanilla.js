@@ -747,6 +747,8 @@ export class SkinnedModel extends Object {
 	/** @private @type { number } */ #fadeDuration;
 	/** @private @type { number } */ #fadeElapsed;
 	/** @private @type { number } */ #timeScale;
+	/** @private @type { boolean } */ #isLooped; // 지금 클립의 되풀이.
+	/** @private @type { boolean } */ #isPreviousLooped; // 넘어가며 섞는 앞 클립의 되풀이.
 	/** @private @type { Map<number, Quaternion> } */ #jointRotationOffsets;
 	/** @private @type { SkinnedModelAsset | null } */ #asset; // 나눠 쓰는 자산. (올리기 전이나 destroy 뒤에는 null)
 	/** @private @type { Material[] } */ #instanceMaterialList; // getMaterial 로 갈라진 이 인스턴스의 머티리얼. (destroy 가 지운다)
@@ -779,6 +781,8 @@ export class SkinnedModel extends Object {
 		this.#fadeDuration = 0;
 		this.#fadeElapsed = 0;
 		this.#timeScale = 1;
+		this.#isLooped = true;
+		this.#isPreviousLooped = true;
 		this.#jointRotationOffsets = new System.Map();
 		this.#asset = null;
 		this.#instanceMaterialList = [];
@@ -2457,8 +2461,10 @@ export class SkinnedModel extends Object {
 		}
 		this.#previousAnimation = this.#currentAnimation;
 		this.#previousTime = this.#currentTime;
+		this.#isPreviousLooped = this.#isLooped;
 		this.#currentAnimation = foundAnimation;
 		this.#currentTime = 0;
+		this.#isLooped = true;
 		this.#fadeDuration = fadeDuration;
 		this.#fadeElapsed = 0;
 	}
@@ -2468,7 +2474,7 @@ export class SkinnedModel extends Object {
 	// - 자세는 update 가 셈한다. 멈춘 자세 하나를 보려면 이것을 부른 뒤 update(0) 을 부른다. 크로스페이드 중이면 앞 클립을 놓고 이 클립의 자세만 남긴다.
 	//==============================================================================
 	/**
-	 * @param { number } time 클립 시각. (초, 클립 길이를 넘으면 되감아 읽는다)
+	 * @param { number } time 클립 시각. (초, 클립 길이를 넘으면 되감아 읽는다, 되풀이를 껐으면 끝 자세다)
 	 * @example <caption>걷는 클립의 0.4 초 자세로 멈추기</caption>
 	 * import { SkinnedModel } from "./build/vanilla.js";
 	 *
@@ -2490,6 +2496,43 @@ export class SkinnedModel extends Object {
 	}
 
 	//==============================================================================
+	// 돌리는 클립의 되풀이 설정. (끄면 클립의 끝에서 그 자세로 멈춘다, 문 열기나 쓰러지기처럼 한 번만 도는 것)
+	// - playAnimation 으로 다른 클립을 걸면 다시 되풀이한다. 끄려면 걸고 나서 부른다. 앞 클립은 제 되풀이대로 넘어가며 섞인다.
+	// - 끝났는지는 getAnimationTime 이 클립의 길이에 닿았는지로 안다.
+	//==============================================================================
+	/**
+	 * @param { boolean } isLoop 되풀이할지. (처음 true)
+	 * @example <caption>한 번만 돌고 끝 자세로 멈추기</caption>
+	 * import { SkinnedModel } from "./build/vanilla.js";
+	 *
+	 * const response = await fetch("examples/ancientmountain/assets/fox.glb");
+	 * const arrayBuffer = await response.arrayBuffer();
+	 * const glbChunks = SkinnedModel.readGlbChunks(arrayBuffer);
+	 * const skinnedModel = SkinnedModel.createWithoutShaderProgram();
+	 * skinnedModel.interpretContent(glbChunks.json, glbChunks.binaryBuffer);
+	 * skinnedModel.playAnimation("Survey", 0);
+	 * skinnedModel.setAnimationLoop(false);
+	 * skinnedModel.update(60);
+	 * const clip = skinnedModel.getAnimationList().find((animation) => animation.name === "Survey");
+	 * if (skinnedModel.getAnimationTime() !== clip.duration) {
+	 * 	throw new Error("the clip did not stop at its end");
+	 * }
+	 */
+	setAnimationLoop(isLoop) {
+		this.#isLooped = isLoop;
+	}
+
+	//==============================================================================
+	// 돌리는 클립이 되풀이하는지.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 되풀이하면 true.
+	 */
+	isAnimationLoop() {
+		return this.#isLooped;
+	}
+
+	//==============================================================================
 	// 돌리는 클립의 시각 반환.
 	//==============================================================================
 	/**
@@ -2507,10 +2550,11 @@ export class SkinnedModel extends Object {
 	 * @param { object } animation 애니메이션 클립. ({ name, duration, channels })
 	 * @param { number } time 클립 시간. (초, 클립 길이로 되감는다)
 	 * @param { number } blendWeight 지금 포즈에 섞을 가중치. (1 이면 덮어쓴다)
+	 * @param { boolean } [isLoop] 되감아 읽을지. (기본 true, false 면 클립의 처음과 끝에서 멈춘다)
 	 */
-	sampleAnimation(animation, time, blendWeight) {
+	sampleAnimation(animation, time, blendWeight, isLoop = true) {
 		const nodeList = this.getNodeList();
-		const loopedTime = animation.duration > 0 ? time % animation.duration : 0;
+		const loopedTime = animation.duration > 0 ? (isLoop ? time % animation.duration : System.Math.max(0, System.Math.min(animation.duration, time))) : 0;
 		for (const channel of animation.channels) {
 			const node = nodeList[channel.nodeIndex];
 			if (!node) {
@@ -2638,6 +2682,9 @@ export class SkinnedModel extends Object {
 		const currentAnimation = this.#currentAnimation;
 		if (currentAnimation) {
 			this.#currentTime += deltaTime * this.#timeScale;
+			if (!this.#isLooped) {
+				this.#currentTime = System.Math.max(0, System.Math.min(currentAnimation.duration, this.#currentTime));
+			}
 			if (this.#previousAnimation) {
 				this.#previousTime += deltaTime * this.#timeScale;
 				this.#fadeElapsed += deltaTime;
@@ -2662,12 +2709,12 @@ export class SkinnedModel extends Object {
 		// 2. 이전/현재 클립 샘플링. (크로스페이드)
 		if (currentAnimation) {
 			if (this.#previousAnimation) {
-				this.sampleAnimation(this.#previousAnimation, this.#previousTime, 1);
+				this.sampleAnimation(this.#previousAnimation, this.#previousTime, 1, this.#isPreviousLooped);
 				const blendWeight = System.Math.min(this.#fadeElapsed / System.Math.max(this.#fadeDuration, 0.0001), 1);
-				this.sampleAnimation(currentAnimation, this.#currentTime, blendWeight);
+				this.sampleAnimation(currentAnimation, this.#currentTime, blendWeight, this.#isLooped);
 			}
 			else {
-				this.sampleAnimation(currentAnimation, this.#currentTime, 1);
+				this.sampleAnimation(currentAnimation, this.#currentTime, 1, this.#isLooped);
 			}
 		}
 		this.#updateMatrices();

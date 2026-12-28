@@ -732,6 +732,7 @@ export class InspectorPanel {
 			},
 		});
 		this.#addToggle(parent, "isPlaying", ["animation", "isPlaying"], { readIsOn: (value) => value !== false, isShown: hasAnimation, write: (data, isOn) => this.#handlers.writePlaying(data, name, isOn) });
+		this.#addToggle(parent, "loop", ["animation", "isLoop"], { readIsOn: (value) => value !== false, isOnRemoved: true, offValue: false, isShown: hasAnimation });
 		this.#addNumber(parent, "timeScale", ["animation", "timeScale"], { defaultValue: 1, minimum: 0, maximum: 3, step: 0.05, isShown: hasAnimation });
 	}
 

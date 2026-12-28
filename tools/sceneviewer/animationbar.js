@@ -45,20 +45,19 @@ export class AnimationBar {
 	/** @private @type { HTMLElement } */ #timeElement;
 	/** @private @type { HTMLElement } */ #nameElement;
 	/** @private @type { string | null } */ #targetName;
-	/** @private @type { boolean } */ #isLooped;
 	/** @private @type { boolean } */ #isScrubbing;
-	/** @private @type { number } */ #previousTime;
+	/** @private @type { boolean } */ #isEnded; // 되풀이하지 않는 클립이 끝에서 멈췄는지.
 
 	constructor(document) {
 		this.#document = document;
 		this.#targetName = null;
-		this.#isLooped = true;
 		this.#isScrubbing = false;
-		this.#previousTime = 0;
+		this.#isEnded = false;
 		this.#playButton = createButton({ icon: "play", title: readViewerText("isPlaying"), className: "playButton", click: () => this.togglePlaying() });
 		this.#loopButton = createButton({ icon: "loop", title: readViewerText("loop"), isPressed: true, click: () => {
-			this.#isLooped = !this.#isLooped;
-			setPressed(this.#loopButton, this.#isLooped);
+			if (this.#readAnimation() !== null) {
+				this.#document.change("loop", writeValue(this.#document.getData(), [...this.#readPath(), "isLoop"], this.#readIsLoop() ? false : undefined));
+			}
 		} });
 		this.#clipField = new SelectField({
 			label: readViewerText("clip"), readItems: () => [...this.#readClipNameList().map((name) => ({ value: name, text: name })), { value: "", text: readViewerText("restPose") }],
@@ -102,6 +101,11 @@ export class AnimationBar {
 		return object !== null && object.animation !== undefined ? object.animation : null;
 	}
 
+	#readIsLoop() {
+		const animation = this.#readAnimation();
+		return animation === null || animation.isLoop !== false;
+	}
+
 	#readDuration() {
 		const animation = this.#readAnimation();
 		const sceneObject = this.#readSceneObject(this.#targetName);
@@ -136,7 +140,8 @@ export class AnimationBar {
 			return;
 		}
 		const animation = this.#readAnimation();
-		const isPlaying = animation !== null && animation.isPlaying !== false;
+		const isPlaying = animation !== null && animation.isPlaying !== false && !this.#isEnded;
+		setPressed(this.#loopButton, this.#readIsLoop());
 		this.#playButton.firstChild.replaceWith(createIcon(isPlaying ? "pause" : "play"));
 		this.#playButton.title = readViewerText(isPlaying ? "pause" : "isPlaying");
 		this.#playButton.setAttribute("aria-label", this.#playButton.title);
@@ -146,7 +151,7 @@ export class AnimationBar {
 	}
 
 	//==============================================================================
-	// 프레임마다 시각 따라가기. (되풀이를 껐으면 끝에서 멈춘다)
+	// 프레임마다 시각 따라가기. (되풀이를 끈 클립이 끝나면 재생 단추로 돌아온다)
 	//==============================================================================
 	follow() {
 		if (this.#targetName === null || this.#element.hidden) {
@@ -154,14 +159,14 @@ export class AnimationBar {
 		}
 		const sceneObject = this.#readSceneObject(this.#targetName);
 		const duration = this.#readDuration();
-		const animation = this.#readAnimation();
 		const time = sceneObject !== null ? sceneObject.getAnimationTime() : 0;
-		if (!this.#isLooped && !this.#isScrubbing && animation !== null && animation.isPlaying !== false && duration > 0 && System.Math.floor(time / duration) > System.Math.floor(this.#previousTime / duration) && time > this.#previousTime) {
-			const endTime = roundValue((System.Math.floor(this.#previousTime / duration) + 1) * duration - 0.0002, 4);
-			this.#document.change("isPlaying", writeValue(writeValue(this.#document.getData(), [...this.#readPath(), "isPlaying"], false), [...this.#readPath(), "time"], endTime), { isView: true });
+		const isLoop = this.#readIsLoop();
+		const isEnded = !isLoop && duration > 0 && time > duration - 0.001;
+		if (this.#isEnded !== isEnded) {
+			this.#isEnded = isEnded;
+			this.refresh();
 		}
-		this.#previousTime = time;
-		const shownTime = duration > 0 ? time % duration : 0;
+		const shownTime = duration > 0 ? (isLoop ? time % duration : System.Math.min(time, duration)) : 0;
 		this.#trackElement.style.setProperty("--fill", (duration > 0 ? shownTime / duration * 100 : 0).toFixed(2) + "%");
 		const text = `${shownTime.toFixed(2)} / ${duration.toFixed(2)}`;
 		if (this.#timeElement.textContent !== text) {
@@ -182,12 +187,12 @@ export class AnimationBar {
 			return;
 		}
 		const isPlaying = animation.isPlaying !== false;
-		let data = writePlaying(this.#document, this.#document.getData(), this.#targetName, !isPlaying);
-		const duration = this.#readDuration();
-		if (!isPlaying && !this.#isLooped && animation.time !== undefined && animation.time % duration > duration - 0.001) {
-			data = writeValue(data, [...this.#readPath(), "time"], 0); // 끝에서 멈춘 것은 처음부터.
+		if (isPlaying && this.#isEnded) {
+			this.#readSceneObject(this.#targetName).setSettings({ animation: { time: animation.time !== undefined ? animation.time : null } }); // 끝난 것은 처음부터 다시 보인다. (문서는 그대로)
+			return;
 		}
-		this.#document.change(isPlaying ? "pause" : "isPlaying", data, { isView: true });
+		const data = writePlaying(this.#document, this.#document.getData(), this.#targetName, !isPlaying);
+		this.#document.change(isPlaying ? "pause" : "isPlaying", isPlaying || !this.#isEnded ? data : writeValue(data, [...this.#readPath(), "time"], undefined), { isView: true });
 	}
 
 	selectClip(name) {
