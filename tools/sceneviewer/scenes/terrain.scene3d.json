@@ -1,0 +1,93 @@
+{
+	"kind": "scene3d",
+	"version": 1,
+	"name": "Terrain",
+	"colorSpace": "linear",
+	"activeCamera": "main",
+	"cameras": [
+		{
+			"name": "main",
+			"fieldOfView": 0.85,
+			"eyePosition": [10, 9, 46],
+			"targetPosition": [0, 3, 0]
+		}
+	],
+	"light": {
+		"isEnergyNormalized": true,
+		"sunDirection": [-0.5, -0.62, -0.6],
+		"sunColor": [4.4, 4, 3.4]
+	},
+	"environment": {
+		"sky": {
+			"zenithColor": [0.13, 0.3, 0.68],
+			"horizonColor": [0.62, 0.76, 0.92],
+			"groundColor": [0.24, 0.25, 0.2]
+		},
+		"isSkyVisible": true,
+		"backgroundColor": [0.62, 0.76, 0.92]
+	},
+	"fog": {
+		"color": [0.62, 0.76, 0.92],
+		"startDistance": 80,
+		"endDistance": 420
+	},
+	"shadow": {
+		"resolution": 4096,
+		"filter": "pcf3x3",
+		"strength": 0.9,
+		"depthBias": 0.5,
+		"normalBias": 0.5,
+		"extent": 60,
+		"focusPosition": [0, 0, 0]
+	},
+	"postProcess": {
+		"sampleCount": 4,
+		"depthBits": 24,
+		"toneMapping": "aces",
+		"bloom": {
+			"isEnabled": false
+		},
+		"ambientOcclusion": {
+			"isEnabled": true,
+			"intensity": 0.6,
+			"radius": 0.6
+		},
+		"fxaa": {
+			"isEnabled": true
+		},
+		"exposure": 0.85
+	},
+	"objects": [
+		{
+			"name": "terrain",
+			"position": [-120, 0, -120],
+			"terrain": {
+				"file": "terrain.terrain",
+				"layers": [
+					{
+						"name": "grass",
+						"tileSize": 4,
+						"roughness": 0.95,
+						"baseColorTexture": "terrain-grass.webp",
+						"normalTexture": "terrain-grass-normal.webp"
+					},
+					{
+						"name": "dirt",
+						"tileSize": 4,
+						"roughness": 0.95,
+						"baseColorTexture": "terrain-dirt.webp",
+						"normalTexture": "terrain-dirt-normal.webp"
+					},
+					{
+						"name": "rock",
+						"tileSize": 10,
+						"roughness": 0.9,
+						"baseColorTexture": "terrain-rock.webp",
+						"normalTexture": "terrain-rock-normal.webp"
+					}
+				],
+				"isTriplanar": true
+			}
+		}
+	]
+}

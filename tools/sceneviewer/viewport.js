@@ -10,6 +10,7 @@ import { SceneLayout } from "./scenedata.js";
 import { ViewMode } from "./scenedocument.js";
 import { clampValue, IDENTITY_QUATERNION, ONE_VECTOR, readBoundsCornerList } from "./scenemath.js";
 import { ScenePicker } from "./scenepicker.js";
+import { TerrainTool } from "./terraintool.js";
 import { createScreenRay, projectPoint, ViewCamera } from "./viewcamera.js";
 import { ViewportRenderer } from "./viewportrenderer.js";
 
@@ -79,7 +80,7 @@ export class SceneViewport {
 		this.#picker = new ScenePicker(document);
 		this.#camera = new ViewCamera(document);
 		this.#baseLayout = new SceneLayout();
-		this.#toolTable = new System.Map([new LookTool(this), new TransformTool(this, "move"), new TransformTool(this, "rotate"), new TransformTool(this, "scale")].map((tool) => [tool.getName(), tool]));
+		this.#toolTable = new System.Map([new LookTool(this), new TransformTool(this, "move"), new TransformTool(this, "rotate"), new TransformTool(this, "scale"), new TerrainTool(this)].map((tool) => [tool.getName(), tool]));
 		this.#tool = this.#toolTable.get("move");
 		this.#surfaceTool = new SurfaceDragTool(this);
 		this.#vertexTool = new VertexTool(this);
@@ -157,6 +158,17 @@ export class SceneViewport {
 
 	getToolName() {
 		return this.#tool.getName();
+	}
+
+	getTool(name) {
+		return this.#toolTable.get(name);
+	}
+
+	//==============================================================================
+	// 도구가 제 값을 바꿨다고 알리기. (막대와 칸을 다시 채운다)
+	//==============================================================================
+	notifyStateChanged() {
+		this.#handlers.stateChanged();
 	}
 
 	setTool(name) {
@@ -253,6 +265,9 @@ export class SceneViewport {
 		});
 		element.addEventListener("pointerleave", () => {
 			this.#hoverPointer = null;
+			if (this.#press === null) {
+				this.#tool.leave();
+			}
 		});
 		element.addEventListener("contextmenu", (mouseEvent) => mouseEvent.preventDefault());
 		element.addEventListener("dblclick", (mouseEvent) => {
@@ -365,12 +380,18 @@ export class SceneViewport {
 			return;
 		}
 		press.pickedId = this.pickAt(pointer.x, pointer.y);
-		const isPickedSelected = press.pickedId !== null && this.#isInSelection(press.pickedId);
+		// 지형은 몸통을 끌어 옮기지 않는다. (넓은 땅이라 고르는 네모를 그으려다 땅이 딸려 온다, 옮길 때는 손잡이로)
+		const isPickedSelected = press.pickedId !== null && this.#isInSelection(press.pickedId) && !this.#isTerrain(press.pickedId);
 		if (pointer.isTouch) {
 			press.kind = isPickedSelected ? "body" : "orbit";
 			return;
 		}
 		press.kind = isPickedSelected && !press.isAdded ? "body" : (pointer.isAlt ? "orbit" : "select");
+	}
+
+	#isTerrain(id) {
+		const object = id.startsWith("object:") ? this.#document.getLayout().findObject(id.slice(7)) : null;
+		return object !== null && object.terrain !== undefined;
 	}
 
 	//==============================================================================
@@ -415,7 +436,8 @@ export class SceneViewport {
 		if (press === null) {
 			return;
 		}
-		if (!press.isMoved && System.Math.hypot(pointer.x - press.startX, pointer.y - press.startY) < CLICK_DISTANCE && (press.kind !== "orbit" || pointer.isTouch || this.#isEditing)) {
+		const isImmediate = press.kind === "tool" && press.tool.isImmediate();
+		if (!press.isMoved && !isImmediate && System.Math.hypot(pointer.x - press.startX, pointer.y - press.startY) < CLICK_DISTANCE && (press.kind !== "orbit" || pointer.isTouch || this.#isEditing)) {
 			return;
 		}
 		press.isMoved = true;
@@ -652,6 +674,9 @@ export class SceneViewport {
 		this.#fly(deltaTime);
 		this.#camera.update(deltaTime);
 		this.#camera.apply();
+		if (this.#press !== null && this.#press.kind === "tool") {
+			this.#press.tool.update(deltaTime);
+		}
 		scene.update(deltaTime);
 		this.#drawScene(scene);
 		this.#camera.captureFrame(this.#overlayCanvas.clientWidth, this.#overlayCanvas.clientHeight);
@@ -710,7 +735,8 @@ export class SceneViewport {
 		if (!this.#isEditing) {
 			return;
 		}
-		const selectedNameList = this.#document.getSelectedObjectNameList();
+		// 붓을 든 동안은 붓 자국이 고른 지형을 알린다. (테두리가 땅의 모양을 가리지 않게)
+		const selectedNameList = this.#document.getSelectedObjectNameList().filter((name) => this.#tool.getName() !== "terrain" || !this.#isTerrain("object:" + name));
 		const selectedNameSet = new System.Set(selectedNameList);
 		const itemList = [];
 		for (const name of new System.Set(selectedNameList.flatMap((rootName) => layout.readBranchNameList(rootName)))) {
@@ -879,7 +905,7 @@ export class SceneViewport {
 		let triangleCount = 0;
 		let objectCount = 0;
 		for (const object of layout.getObjects()) {
-			if ((object.mesh === undefined && object.model === undefined && object.prefab === undefined) || !layout.isShown(object.name)) {
+			if ((object.mesh === undefined && object.model === undefined && object.prefab === undefined && object.terrain === undefined) || !layout.isShown(object.name)) {
 				continue;
 			}
 			objectCount += 1;
@@ -892,6 +918,10 @@ export class SceneViewport {
 		return this.#picker.readShapeList(name).reduce((total, { object, sceneObject }) => {
 			if (object.mesh !== undefined) {
 				return total + this.#picker.readMeshGeometry(object.mesh).indices.length / 3;
+			}
+			if (object.terrain !== undefined) {
+				const terrain = sceneObject !== null ? sceneObject.getTerrain() : null;
+				return total + (terrain !== null ? terrain.getTriangleCount() : 0);
 			}
 			const model = sceneObject !== null ? sceneObject.getModel() : null;
 			return total + (model !== null ? model.getDrawableList().reduce((sum, drawable) => sum + (drawable.isIndexed ? drawable.indexCount : drawable.vertexCount) / 3, 0) : 0);

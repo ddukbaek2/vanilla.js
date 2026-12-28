@@ -16,7 +16,8 @@ import { EnvironmentBlockBuffer, ENVIRONMENT_REFLECTION_SAMPLER_NAME, ENVIRONMEN
 import { liftSurfaceFields } from "./surfacefield.js";
 import { insertSkinnedEnvironment, insertSkinnedLightmapUv, isSkinnedEnvironmentSupported, isSkinnedLightmapSupported, LIT_SHADER, MORPH_GLSL } from "./litshader.js";
 import { BAKED_FILL_BIT, BAKED_SUN_BIT, LightEnvironment, LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS } from "./lightenvironment.js";
-import { clearBakedLightUniforms, uploadLightEnvironment, writeShiftedModelElements, ZERO_RENDER_ORIGIN } from "./renderer3d.js";
+import { PointLightList } from "./pointlightlist.js";
+import { clearBakedLightUniforms, uploadLightEnvironment, uploadPointLights, writeShiftedModelElements, ZERO_RENDER_ORIGIN } from "./renderer3d.js";
 import { REFLECTION_PROBE_FLOAT_COUNT } from "./reflectionprobe.js";
 import { createRelativeLightViewProjectionMatrix, DEFAULT_SHADOW_LIGHT_ANGULAR_RADIUS, SHADOW_ATLAS_MAXIMUM_LIGHTS, readShadowBias, readShadowDepthRange, readShadowFilterRadius, readShadowFilterSettings, createShadowDepthSampler } from "./shadowmap.js";
 import { findSkinnedShadowRegion, insertSkinnedCharacterShadow, insertSkinnedShadowRegion, isSkinnedCharacterShadowSupported, readRegionLightElements } from "./shadowregion.js";
@@ -73,6 +74,7 @@ const LOCAL_SHADOW_POSITION_VALUES = new System.Float32Array(SHADOW_ATLAS_MAXIMU
 const LOCAL_SHADOW_FORWARD_VALUES = new System.Float32Array(SHADOW_ATLAS_MAXIMUM_LIGHTS * 4);
 const LOCAL_SHADOW_UP_VALUES = new System.Float32Array(SHADOW_ATLAS_MAXIMUM_LIGHTS * 4);
 const LOCAL_SHADOW_TILE_VALUES = new System.Float32Array(SHADOW_ATLAS_MAXIMUM_LIGHTS);
+const PLACED_POINT_LIGHTS = new System.Int32Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS); // 고른 점광을 여덟 칸 유니폼에 놓은 자리. (다시 쓴다)
 const LOCAL_SHADOW_SLOT_VALUES = new System.Float32Array(LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS);
 
 // 와이어프레임 버텍스 셰이더. (모프 + 스키닝을 그대로 따르는 선 출력, 엔진 표준 꼭짓점 꼴)
@@ -348,6 +350,8 @@ export class SkinnedModelRenderer extends Object {
 	/** @private @type { LightProbeGroup | null } */ #drawLightProbes = null; // 지금 그리기가 받는 라이트 프로브 무리. (draw 안에서만)
 	/** @private @type { Float32Array } */ #lightProbeValues = new System.Float32Array(36); // 모델 자리의 라이트 프로브 값. (다시 쓴다)
 	/** @private @type { object } */ #probeSelection = { first: null, second: null }; // 고른 반사 프로브. (다시 쓴다)
+	/** @private @type { PointLightList | null } */ #pointLightList = null; // 점광을 고를 값. (점광이 LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS 보다 많은 장면을 처음 그릴 때 짓는다)
+	/** @private @type { Array<number> } */ #pointLightSphere = [0, 0, 0, 0]; // 점광을 고를 구. (렌더 원점을 뺀 자리, 다시 쓴다)
 	/** @private @type { Array<number> } */ #probeSphere = [0, 0, 0, 0]; // 모델의 월드 경계 구. (다시 쓴다)
 	/** @private @type { Float32Array } */ #reflectionProbeValues = new System.Float32Array(REFLECTION_PROBE_FLOAT_COUNT * 2); // 반사 프로브 둘의 셰이더 값. (다시 쓴다)
 	/** @private @type { Set<string> } */ #lightDefineNameSet; // 본 패스 원본이 갖춘 추가 빛의 정의 이름. (LIT_FILL_LIGHT, LIT_POINT_LIGHTS)
@@ -560,6 +564,9 @@ export class SkinnedModelRenderer extends Object {
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
 		const shiftedModelElements = this.readShiftedModelElements(modelMatrixElements, worldOffset);
 		this.selectDrawProbes(skinnedModel, shiftedModelElements);
+		if (this.#lightEnvironment.isPointLightListed()) {
+			this.writeJointSphere(this.#pointLightSphere, skinnedModel, shiftedModelElements);
+		}
 		const renderOrigin = this.#renderOrigin;
 		this.drawDrawables(skinnedModel, skinnedModel.getDrawableList(), readDefaultRenderQueue, (shaderProgram) => {
 			webGL2RenderingContext.uniformMatrix4fv(shaderProgram.getUniformLocation("viewProjectionMatrix"), false, viewProjectionElements);
@@ -1173,6 +1180,24 @@ export class SkinnedModelRenderer extends Object {
 	 */
 	writeProbeSphere(skinnedModel, modelElements) {
 		const sphere = this.#probeSphere;
+		this.writeJointSphere(sphere, skinnedModel, modelElements);
+		const renderOrigin = this.#renderOrigin;
+		for (let axis = 0; axis < 3; ++axis) {
+			sphere[axis] = this.#probeAnchor !== null ? this.#probeAnchor[axis] : renderOrigin[axis] + sphere[axis];
+		}
+		return sphere;
+	}
+
+	//==============================================================================
+	// 지금 자세의 뼈 자리들을 두르는 구 쓰기. (뼈가 없으면 모델의 자리와 반지름 0)
+	//==============================================================================
+	/**
+	 * @param { Array<number> } sphere - 쓸 칸. ([x, y, z, 반지름], modelElements 와 같은 원점)
+	 * @param { SkinnedModel } skinnedModel - 그릴 모델.
+	 * @param { ArrayLike<number> } modelElements - 렌더 원점을 뺀 모델 행렬.
+	 * @private
+	 */
+	writeJointSphere(sphere, skinnedModel, modelElements) {
 		const minimum = [System.Infinity, System.Infinity, System.Infinity];
 		const maximum = [-System.Infinity, -System.Infinity, -System.Infinity];
 		const nodeList = skinnedModel.getNodeList();
@@ -1190,13 +1215,11 @@ export class SkinnedModelRenderer extends Object {
 				}
 			}
 		}
-		const renderOrigin = this.#renderOrigin;
 		const hasJoint = minimum[0] <= maximum[0];
 		for (let axis = 0; axis < 3; ++axis) {
-			sphere[axis] = this.#probeAnchor !== null ? this.#probeAnchor[axis] : renderOrigin[axis] + (hasJoint ? (minimum[axis] + maximum[axis]) * 0.5 : modelElements[12 + axis]);
+			sphere[axis] = hasJoint ? (minimum[axis] + maximum[axis]) * 0.5 : modelElements[12 + axis];
 		}
 		sphere[3] = hasJoint ? System.Math.hypot(maximum[0] - minimum[0], maximum[1] - minimum[1], maximum[2] - minimum[2]) * 0.5 : 0;
-		return sphere;
 	}
 
 	//==============================================================================
@@ -1849,11 +1872,12 @@ export class SkinnedModelRenderer extends Object {
 			// 해의 색은 π 를 곱해 넘긴다. (확산이 바탕색 x 해 색 x N.L 이 되는 꼴, 32 비트로 먼저 곱해 셰이더 상수로 접히던 값과 같다)
 			const bakedLightMask = this.readReceivedBakedLightMask();
 			clearBakedLightUniforms(webGL2RenderingContext, shaderProgram, bakedLightMask);
-			webGL2RenderingContext.uniform1i(shaderProgram.getUniformLocation("pointLightCulledMask"), bakedLightMask & 255);
+			const isPointLightListed = lightEnvironment.isPointLightListed();
+			webGL2RenderingContext.uniform1i(shaderProgram.getUniformLocation("pointLightCulledMask"), isPointLightListed ? this.applyPlacedPointLights(shaderProgram, lightEnvironment, bakedLightMask !== 0) : bakedLightMask & 255);
 			const sunColor = (bakedLightMask & BAKED_SUN_BIT) !== 0 ? [0, 0, 0] : lightEnvironment.getSunColor();
 			webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("sunRadiance"), System.Math.fround(sunColor[0]) * LIGHT_COLOR_SCALE, System.Math.fround(sunColor[1]) * LIGHT_COLOR_SCALE, System.Math.fround(sunColor[2]) * LIGHT_COLOR_SCALE);
 			if (shaderProgram.getUniformLocation("localShadowTexture") !== null) {
-				this.applyLocalShadowUniforms(shaderProgram, lightEnvironment);
+				this.applyLocalShadowUniforms(shaderProgram, lightEnvironment, isPointLightListed ? PLACED_POINT_LIGHTS : null);
 			}
 			const isReflectionProbe = this.#drawReflectionProbes !== null;
 			const isBlending = lightEnvironment.isReflectionProbeBlending();
@@ -1891,6 +1915,33 @@ export class SkinnedModelRenderer extends Object {
 	}
 
 	//==============================================================================
+	// 점광이 여덟보다 많은 장면에서 이 모델에 걸 점광을 골라 여덟 칸 유니폼에 올리기. (지금 자세의 뼈 자리들을 두르는 구에 센 것부터 한도까지)
+	//==============================================================================
+	/**
+	 * @param { ShaderProgram } shaderProgram - 지금 쓰는 본 패스 프로그램.
+	 * @param { LightEnvironment } lightEnvironment - 장면 빛.
+	 * @param { boolean } isBakedSkipped - 직접까지 구운 점광을 뺄지.
+	 * @returns { number } 빈 칸의 비트. (pointLightCulledMask, 놓은 번호는 PLACED_POINT_LIGHTS 에 있다)
+	 * @private
+	 */
+	applyPlacedPointLights(shaderProgram, lightEnvironment, isBakedSkipped) {
+		if (this.#pointLightList === null) {
+			this.#pointLightList = new PointLightList(this.#webGL2RenderingContext);
+		}
+		const renderOrigin = this.#renderOrigin;
+		const record = this.#pointLightList.readRecord(lightEnvironment, renderOrigin, null);
+		const sphere = this.#pointLightSphere;
+		const selectedCount = PointLightList.selectPointLights(record, sphere[0], sphere[1], sphere[2], sphere[3], lightEnvironment.getPointLightCount(), false, isBakedSkipped);
+		PointLightList.writePlacedIndices(PLACED_POINT_LIGHTS, selectedCount, record.shadowSlots);
+		uploadPointLights(this.#webGL2RenderingContext, shaderProgram, lightEnvironment.getPointLights(), PLACED_POINT_LIGHTS, LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS, renderOrigin, 0);
+		let culledMask = 0;
+		for (let place = 0; place < LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS; ++place) {
+			culledMask |= PLACED_POINT_LIGHTS[place] < 0 ? 1 << place : 0;
+		}
+		return culledMask;
+	}
+
+	//==============================================================================
 	// 라이트맵의 유니폼 적용. (텍스처 둘과 그 안의 자리)
 	//==============================================================================
 	/**
@@ -1923,9 +1974,10 @@ export class SkinnedModelRenderer extends Object {
 	/**
 	 * @param { ShaderProgram } shaderProgram - 지금 쓰는 본 패스 프로그램.
 	 * @param { LightEnvironment } lightEnvironment - 장면 빛. (아틀라스를 받는 것)
+	 * @param { Int32Array | null } [placedIndices] - 점광 칸마다 놓은 빛 번호. (applyPlacedPointLights, 기본 null 이면 칸 번호와 같은 빛)
 	 * @private
 	 */
-	applyLocalShadowUniforms(shaderProgram, lightEnvironment) {
+	applyLocalShadowUniforms(shaderProgram, lightEnvironment, placedIndices = null) {
 		const webGL2RenderingContext = this.#webGL2RenderingContext;
 		const shadowAtlas = lightEnvironment.getShadowAtlas();
 		const receivedLayout = shadowAtlas.getReceivedLayout();
@@ -1940,8 +1992,9 @@ export class SkinnedModelRenderer extends Object {
 			values.fill(0);
 		}
 		receivedLayout.lights.forEach((light, slot) => {
-			if (light.lightIndex < LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS) {
-				slotValues[light.lightIndex] = slot + 1;
+			const place = placedIndices !== null ? placedIndices.indexOf(light.lightIndex) : light.lightIndex;
+			if (place >= 0 && place < LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS) {
+				slotValues[place] = slot + 1;
 			}
 			positionValues.set([light.position[0] - renderOrigin[0], light.position[1] - renderOrigin[1], light.position[2] - renderOrigin[2], light.near], slot * 4);
 			forwardValues.set([light.forward[0], light.forward[1], light.forward[2], light.far], slot * 4);

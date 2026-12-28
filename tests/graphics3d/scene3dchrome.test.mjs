@@ -16,6 +16,8 @@
 // - 13. 이름과 차례: 이름을 바꾸면 부모와 카메라와 재질이 따라 바뀌고 화면은 그대로다. 읽지 못해 되돌린 값도 새 이름이다. 차례를 바꾸면 문서의 차례가 바뀐다.
 // - 14. 표시: 태그와 사용자 데이터를 적고 고치고 찾고 저장한다.
 // - 15. 프리팹: 놓은 화면이 손으로 적은 것과 바이트까지 같다. 경로와 재질과 이름과 상자, 저장, 이름과 차례 바꾸기, 원본 다시 읽기, 고리와 틀린 파일.
+// - 16. 지형: 씬 파일의 지형이 Terrain3D 로 손수 지은 것과 바이트까지 같다. 값과 그림과 재질을 고친 화면이 처음부터 그렇게 적은 것과 같다. 붓으로 고친 것, 높이 읽기, 상자, 부모의 회전, 프리팹의 경로, 저장, 컨텍스트 잃음, 틀린 파일, 남는 GPU 자원.
+// - 17. VRM 의 툰 재질: isMtoonFollowed 를 켠 화면이 MtoonMaterialSet 으로 손수 그린 것과 같다. 끈 화면은 적지 않은 것과 같고, 적은 재질이 먼저다.
 // - 러스트 판(vanilla-engine) tests/scene3d.rs 가 같은 장면과 같은 기준이다.
 //   puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
 //==============================================================================
@@ -706,6 +708,8 @@ try {
 			data.objects.push({ name: "panel", mesh: { type: "box" }, material: "textured", position: [1, 0.5, -1] });
 			data.objects[data.objects.length - 2].model = "examples/ancientmountain/assets/fox.glb";
 			data.objects[data.objects.length - 2].animation = { clip: "Survey", time: 1.2 };
+			data.objects.push({ name: "field", position: [-20, -4, -12], terrain: { file: "tests/graphics3d/testdata/terraindata.bin", layers: [{ baseColorTexture: "examples/assets/spritesheet.png", normalTexture: "examples/assets/spritesheet.png" }], textureSize: 32, isTriplanar: name === "studio", materialType: name === "toon" ? "toon" : "lit" } });
+			data.objects.push({ name: "actor", position: [-1, 0, 0], model: "examples/toonshading/assets/VRM1_Constraint_Twist_Sample.vrm", isMtoonFollowed: true });
 			return createScene(data);
 		};
 		const startCounts = readCounts();
@@ -1269,6 +1273,302 @@ try {
 	["프리팹 안의 물체 \"tree 2/crown/ball\"", "프리팹 안의 물체", "프리팹 안의 물체", "부모 \"oak/trunk\" 이(가) 없다", "prefab 과 mesh 이(가) 같이 있다", "nothing.scene3d.json", "프리팹 안의 재질", "wrong.scene3d.json 을(를) 읽지 못했다", "(a.scene3d.json → b.scene3d.json → a.scene3d.json)", "\"tree 4/trunk\" 이(가) 겹친다", "leaf.scene3d.json 을(를) 읽지 못했다", "nothing.glb"].forEach((message, index) => check(prefabbed.errorList[index].includes(message), `${message}: ${prefabbed.errorList[index]}`));
 	check(prefabbed.isChanged, "원본을 고친 화면");
 	checkEqual(prefabbed.errorCode, 0, "GL 오류");
+
+	//==============================================================================
+	// 16. 지형.
+	//==============================================================================
+	const terrained = await runInPage(async () => {
+		const { vanilla, canvas, gl, readPixels, countDifferences, createScene, drawScene } = window.helpers;
+		const { Camera3D, DrawQueue3D, ShadowFilter, ShadowMap, Terrain3D, TerrainData, TerrainLayerSet, TerrainMaterial, TerrainToonMaterial, ToonRenderer } = vanilla;
+		const createPattern = async (first, second) => {
+			const board = new OffscreenCanvas(16, 16);
+			const context = board.getContext("2d");
+			context.fillStyle = first;
+			context.fillRect(0, 0, 16, 16);
+			context.fillStyle = second;
+			context.fillRect(0, 0, 8, 8);
+			context.fillRect(8, 8, 8, 8);
+			return new Uint8Array(await (await board.convertToBlob({ type: "image/png" })).arrayBuffer());
+		};
+		const terrainData = TerrainData.create({ resolution: 65, width: 24, depth: 16, layerCount: 3, weightResolution: 64 });
+		terrainData.raiseHeights({ x: 12, z: 8, radius: 6, strength: 3 });
+		terrainData.addHeightNoise({ x: 12, z: 8, radius: 20, strength: 0.4 }, 3, 5);
+		terrainData.paintLayer({ x: 12, z: 8, radius: 4, strength: 0.8 }, 1);
+		terrainData.paintLayer({ x: 5, z: 5, radius: 3 }, 2);
+		const fileTable = {
+			"maps/ground.terrain": terrainData.writeBytes(), "maps/grass.png": await createPattern("#3c7a2c", "#5a9a3c"), "maps/height.png": await createPattern("#404040", "#c0c0c0"),
+			"maps/normal.png": await createPattern("#8080ff", "#a070f0"), "maps/rough.png": await createPattern("#ffcc00", "#cc6600"), "broken.terrain": new Uint8Array([86, 84, 69, 82, 1, 0]),
+		};
+		const readFile = async (path) => {
+			if (fileTable[path] === undefined) {
+				throw new Error("missing file " + path);
+			}
+			return fileTable[path].slice();
+		};
+		const terrain = {
+			file: "maps/ground.terrain",
+			layers: [
+				{ name: "grass", tileSize: 3, roughness: 0.8, normalScale: 0.7, baseColorTexture: "maps/grass.png", heightTexture: "maps/height.png", normalTexture: "maps/normal.png", occlusionRoughnessTexture: "maps/rough.png" },
+				{ name: "dirt", tileSize: 2, color: [0.5, 0.35, 0.2] }, { name: "rock", color: [0.4, 0.4, 0.45], metallic: 0.2, roughness: 0.5 },
+			],
+			textureSize: 32, anisotropy: 2, isTriplanar: true, triplanarSharpness: 6, isHeightBlended: true, heightTransition: 0.35, pixelError: 8, patchSize: 16,
+		};
+		const createData = (object, data = {}) => ({
+			kind: "scene3d", version: 1, colorSpace: "linear",
+			cameras: [{ name: "main", fieldOfView: 0.8, farDistance: 100, eyePosition: [0, 12, 20], targetPosition: [0, 0, 0] }],
+			light: { sunDirection: [-0.5, -1, -0.4], sunColor: [1, 0.95, 0.9], skyColor: [0.3, 0.35, 0.45], groundColor: [0.2, 0.18, 0.15] },
+			shadow: { resolution: 512, filter: "pcss16", strength: 0.8, depthBias: 1.5, normalBias: 1, focusPosition: [0, 0, 0], extent: 16, nearDistance: 0.5, farDistance: 60 },
+			objects: [{ name: "ground", position: [-12, 0.5, -8], terrain: terrain, drawOptions: { castsShadow: true }, ...object }], ...data,
+		});
+		const drawByHand = async (isToon) => {
+			const renderer = new ToonRenderer(gl, { colorSpace: "linear" });
+			renderer.setAsyncProgramBuild(false);
+			const lightEnvironment = renderer.getLightSet().getLightEnvironment();
+			lightEnvironment.setLight([-0.5, -1, -0.4], [1, 0.95, 0.9], [0.3, 0.35, 0.45], [0.2, 0.18, 0.15]);
+			const camera = new Camera3D();
+			camera.setPerspective(0.8, 0.1, 100);
+			camera.setAspectRatio(canvas.width / canvas.height);
+			camera.lookAt([0, 12, 20], [0, 0, 0]);
+			const layerSet = new TerrainLayerSet(renderer, { layerCount: 3, textureSize: 32, anisotropy: 2 });
+			const decode = async (path) => createImageBitmap(new Blob([fileTable[path]]), { premultiplyAlpha: "none", colorSpaceConversion: "none" });
+			layerSet.setLayer(0, { tileSize: 3, roughness: 0.8, normalScale: 0.7 });
+			layerSet.setLayer(1, { tileSize: 2, color: [0.5, 0.35, 0.2] });
+			layerSet.setLayer(2, { color: [0.4, 0.4, 0.45], metallic: 0.2, roughness: 0.5 });
+			layerSet.setLayerColorImages(0, await decode("maps/grass.png"), await decode("maps/height.png"));
+			layerSet.setLayerDetailImages(0, await decode("maps/normal.png"), await decode("maps/rough.png"));
+			const options = { isTriplanar: true, triplanarSharpness: 6, isHeightBlended: true, heightTransition: 0.35 };
+			const ground = new Terrain3D(renderer, terrainData, { patchSize: 16 });
+			ground.setMaterial(isToon ? new TerrainToonMaterial(layerSet, options) : new TerrainMaterial(layerSet, options));
+			ground.setPosition(-12, 0.5, -8);
+			ground.setPixelError(8);
+			ground.setDrawOption("castsShadow", true);
+			const shadowMap = new ShadowMap(gl, 512);
+			shadowMap.setBias(1.5, 1);
+			shadowMap.updateLightMatrix([0, 0, 0], [-0.5, -1, -0.4], 16, 0.5, 60);
+			renderer.setShadowFilter(ShadowFilter.pcss16);
+			renderer.setShadow(shadowMap, 0.8);
+			const queue = new DrawQueue3D();
+			ground.addToDrawQueue(queue, camera, canvas.height);
+			queue.drawShadows(renderer, shadowMap);
+			gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+			gl.viewport(0, 0, canvas.width, canvas.height);
+			gl.disable(gl.SCISSOR_TEST);
+			gl.depthMask(true);
+			gl.colorMask(true, true, true, true);
+			gl.clearColor(0, 0, 0, 1);
+			gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+			queue.draw(renderer, camera);
+			return readPixels();
+		};
+		const drawFresh = async (data) => {
+			const fresh = await createScene(data, readFile);
+			const pixels = drawScene(fresh);
+			fresh.destroy();
+			return pixels;
+		};
+		const scene = await createScene(createData({}), readFile);
+		const pixels = drawScene(scene);
+		const text = scene.toJsonText();
+		const handDifferences = countDifferences(pixels, await drawByHand(false));
+		const coveredCount = countDifferences(pixels, new Uint8Array(pixels.length).map((value, index) => index % 4 === 3 ? 255 : 0));
+		const toonPixels = await drawFresh(createData({ terrain: { ...terrain, materialType: "toon" } }));
+		const toonDifferences = countDifferences(toonPixels, await drawByHand(true));
+		const reopened = await vanilla.Scene3D.createFromFiles(gl, text, readFile);
+		reopened.getRenderer().setAsyncProgramBuild(false);
+		const roundTrip = [countDifferences(pixels, drawScene(reopened)), reopened.toJsonText() === text];
+		reopened.destroy();
+
+		// 고친 화면은 처음부터 그렇게 적은 화면이다.
+		const ground = scene.findObject("ground");
+		const editList = [];
+		let current = terrain;
+		for (const changes of [
+			{ materialType: "toon" }, { isTriplanar: null, isHeightBlended: false }, { heightTransition: 0.6, isHeightBlended: true, materialType: "lit" }, { pixelError: 0, patchSize: 32 },
+			{ layers: [{ ...terrain.layers[0], tileSize: 5, baseColorTexture: "maps/height.png" }, terrain.layers[1]] }, { layers: null, textureSize: null }, terrain,
+		]) {
+			await ground.setSettings({ terrain: changes });
+			current = JSON.parse(scene.toJsonText()).objects[0].terrain;
+			editList.push(countDifferences(drawScene(scene), await drawFresh(createData({ terrain: current }))));
+		}
+		await ground.setSettings({ drawOptions: { castsShadow: null, receivesShadow: false } });
+		editList.push(countDifferences(drawScene(scene), await drawFresh(createData({ drawOptions: { receivesShadow: false } }))));
+		await ground.setSettings({ drawOptions: { castsShadow: true, receivesShadow: null } });
+
+		// 붓으로 고치기. (나눠 쓰는 자료, 높이, 상자)
+		await scene.addObject({ name: "copy", position: [30, 0, 0], terrain: { file: "maps/ground.terrain" } });
+		const copy = scene.findObject("copy");
+		const isDataShared = ground.getTerrainData() === copy.getTerrainData();
+		const boundsBefore = ground.getBounds().maximum[1];
+		const heightBefore = ground.readTerrainHeight(-8, -4);
+		ground.updateTerrainHeights(ground.getTerrainData().raiseHeights({ x: 4, z: 4, radius: 3, strength: 8 }));
+		ground.updateTerrainWeights(ground.getTerrainData().paintLayer({ x: 4, z: 4, radius: 3 }, 2));
+		ground.updateTerrainHeights(null);
+		const heights = [ground.readTerrainHeight(-8, -4) - heightBefore, copy.readTerrainHeight(34, 4) - ground.readTerrainHeight(-8, -4), ground.getBounds().maximum[1] - boundsBefore > 1, copy.getBounds().minimum[0]];
+		scene.removeObject("copy");
+		const editedBytes = ground.getTerrainData().writeBytes();
+		const originalBytes = fileTable["maps/ground.terrain"];
+		const editedPixels = drawScene(scene);
+		fileTable["maps/ground.terrain"] = editedBytes;
+		const edited = [countDifferences(editedPixels, await drawFresh(createData({}))), countDifferences(editedPixels, pixels) > 100];
+		fileTable["maps/ground.terrain"] = originalBytes;
+		// 고친 자료는 물체를 뺐다 넣어도 남고, 새 파일을 끼우면 그 파일이 된다.
+		scene.removeObject("ground");
+		await scene.addObject(createData({}).objects[0]);
+		edited.push(countDifferences(editedPixels, drawScene(scene)));
+		scene.setFileBytes("maps/ground.terrain", originalBytes);
+		await scene.findObject("ground").setSettings({ terrain: { pixelError: 9 } });
+		await scene.findObject("ground").setSettings({ terrain: { pixelError: 8 } });
+		edited.push(countDifferences(pixels, drawScene(scene)));
+
+		// 부모가 돌고 커도 곧게 선다.
+		const half = Math.SQRT1_2;
+		const parented = await createScene(createData({}, { objects: [{ name: "pivot", position: [-12, 0.5, -8], rotation: [0, half, 0, half], scale: [2, 2, 2] }, { ...createData({}).objects[0], position: undefined, parent: "pivot" }] }), readFile);
+		const parentedDifferences = countDifferences(pixels, drawScene(parented));
+		parented.destroy();
+
+		// 프리팹은 제 폴더에서 경로를 푼다.
+		const relativeText = JSON.stringify(terrain).replaceAll("maps/", "");
+		fileTable["maps/island.scene3d.json"] = new TextEncoder().encode(JSON.stringify({ kind: "scene3d", version: 1, colorSpace: "linear", objects: [{ ...createData({}).objects[0], position: [0, 0, 0], terrain: JSON.parse(relativeText) }] }));
+		const nested = await createScene(createData({}, { objects: [{ name: "island", prefab: "maps/island.scene3d.json", position: [-12, 0.5, -8] }] }), readFile);
+		const prefabDifferences = countDifferences(pixels, drawScene(nested));
+		const nestedHeight = nested.findObject("island/ground").readTerrainHeight(0, 0) - terrainData.readHeight(12, 8);
+		nested.destroy();
+
+		// 틀린 것은 거절되고 그대로다.
+		const errorList = [];
+		for (const changes of [
+			{ terrain: { file: "nothing.terrain" } }, { terrain: { file: "broken.terrain" } }, { terrain: { file: "maps/grass.png" } }, { terrain: { layers: [{ baseColorTexture: "nothing.png" }] } }, { terrain: { layers: [{ baseColorTexture: "broken.terrain" }] } },
+			{ rotation: [0, half, 0, half] }, { scale: [2, 1, 2] }, { mesh: { type: "box" } }, { terrain: { layers: [{ tileSize: 0 }] } }, { terrain: { file: null } },
+		]) {
+			try {
+				await scene.findObject("ground").setSettings(changes);
+				errorList.push("");
+			}
+			catch (error) {
+				errorList.push(error.message);
+			}
+		}
+		const keptDifferences = countDifferences(pixels, drawScene(scene));
+
+		// 컨텍스트를 잃어도 붓으로 고친 것까지 돌아온다.
+		const groundAgain = scene.findObject("ground");
+		groundAgain.updateTerrainHeights(groundAgain.getTerrainData().raiseHeights({ x: 12, z: 8, radius: 4, strength: 2 }));
+		const beforeLost = drawScene(scene);
+		const extension = gl.getExtension("WEBGL_lose_context");
+		const lost = new Promise((resolve) => canvas.addEventListener("webglcontextlost", (event) => {
+			event.preventDefault();
+			resolve();
+		}, { once: true }));
+		extension.loseContext();
+		await lost;
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		const restored = new Promise((resolve) => canvas.addEventListener("webglcontextrestored", resolve, { once: true }));
+		extension.restoreContext();
+		await restored;
+		await scene.waitUntilReady();
+		scene.getRenderer().setAsyncProgramBuild(false);
+		const restoredDifferences = countDifferences(beforeLost, drawScene(scene));
+		scene.destroy();
+		return {
+			handDifferences: handDifferences, toonDifferences: toonDifferences, coveredCount: coveredCount, roundTrip: roundTrip, editList: editList, isDataShared: isDataShared, heights: heights, edited: edited, parentedDifferences: parentedDifferences,
+			prefabDifferences: prefabDifferences, nestedHeight: nestedHeight, errorList: errorList, keptDifferences: keptDifferences, restoredDifferences: restoredDifferences, errorCode: gl.getError(),
+		};
+	});
+	checkEqual(terrained.handDifferences, 0, "손으로 지은 지형과 다른 화소");
+	checkEqual(terrained.toonDifferences, 0, "손으로 지은 툰 지형과 다른 화소");
+	check(terrained.coveredCount > 15000, "지형이 덮은 화소 " + terrained.coveredCount);
+	checkEqual(terrained.roundTrip.join(), "0,true", "지형의 왕복");
+	checkEqual(terrained.editList.join(), "0,0,0,0,0,0,0,0", "고친 지형과 새로 연 지형의 다른 화소");
+	check(terrained.isDataShared, "같은 파일은 자료를 나눠 쓴다");
+	checkNear(terrained.heights[0], 8, 1e-5, "붓으로 올린 높이");
+	checkNear(terrained.heights[1], -0.5, 1e-5, "나눠 쓴 물체의 높이");
+	check(terrained.heights[2], "상자도 자란다");
+	checkNear(terrained.heights[3], 30, 1e-9, "지형의 상자의 왼쪽");
+	checkEqual(terrained.edited.join(), "0,true,0,0", "붓으로 고친 지형");
+	checkEqual(terrained.parentedDifferences, 0, "돌고 커진 부모의 지형");
+	checkEqual(terrained.prefabDifferences, 0, "프리팹의 지형");
+	checkNear(terrained.nestedHeight, 0.5, 1e-5, "프리팹 지형의 높이");
+	["nothing.terrain", "지형 broken.terrain", "지형 maps/grass.png", "nothing.png", "텍스처 broken.terrain", "rotation 이 돌아 있다", "scale 이 1 이 아니다", "terrain 과 mesh", "tileSize", "terrain.file"].forEach((message, index) => check(terrained.errorList[index].includes(message), `${message}: ${terrained.errorList[index]}`));
+	checkEqual(terrained.keptDifferences, 0, "거절한 뒤의 화면");
+	checkEqual(terrained.restoredDifferences, 0, "되살린 지형");
+	checkEqual(terrained.errorCode, 0, "GL 오류");
+
+	//==============================================================================
+	// 17. VRM 의 툰 재질.
+	//==============================================================================
+	const mtoon = await runInPage(async () => {
+		const { vanilla, canvas, gl, readBytes, readPixels, countDifferences, createScene, drawScene } = window.helpers;
+		const { Camera3D, DrawQueue3D, Matrix4, MtoonMaterialSet, SkinnedModel, ToonRenderer } = vanilla;
+		const path = "examples/toonshading/assets/VRM1_Constraint_Twist_Sample.vrm";
+		const createData = (object) => ({
+			kind: "scene3d", version: 1, colorSpace: "linear",
+			cameras: [{ name: "main", fieldOfView: 0.5, farDistance: 50, eyePosition: [0, 1.3, -2.6], targetPosition: [0, 1.1, 0] }],
+			light: { sunDirection: [-0.4, -0.6, 1], sunColor: [1, 1, 1], skyColor: [0.3, 0.3, 0.35], groundColor: [0.3, 0.3, 0.35] }, environment: { backgroundColor: [0, 0, 0] },
+			materials: [{ name: "skin", type: "toon", isMaterialFollowed: true }], objects: [{ name: "actor", model: path, ...object }],
+		});
+		// 적은 재질을 쓴 모형도 MToon 으로 읽은 모양이다. (꼭짓점 색을 읽지 않고 바깥선 껍데기가 있다)
+		const drawFresh = async (object) => {
+			const scene = await createScene(createData(object));
+			const pixels = drawScene(scene);
+			scene.destroy();
+			return pixels;
+		};
+		const plain = await drawFresh({});
+		const scene = await createScene(createData({ isMtoonFollowed: true }));
+		const pixels = drawScene(scene);
+		const text = scene.toJsonText();
+		const actor = scene.findObject("actor");
+		await actor.setSettings({ isMtoonFollowed: false });
+		const offDifferences = countDifferences(plain, drawScene(scene));
+		await actor.setSettings({ isMtoonFollowed: true });
+		const onDifferences = countDifferences(pixels, drawScene(scene));
+		await actor.setSettings({ material: "skin" });
+		const overridden = [countDifferences(drawScene(scene), await drawFresh({ isMtoonFollowed: true, material: "skin" })), countDifferences(pixels, readPixels()) > 100];
+		await actor.setSettings({ material: null });
+		// 고친 빛을 바로 따라간다.
+		await scene.setSettings("light", { sunColor: [0.2, 0.2, 0.2] });
+		const dimData = createData({ isMtoonFollowed: true });
+		dimData.light.sunColor = [0.2, 0.2, 0.2];
+		const dimScene = await createScene(dimData);
+		const dimDifferences = countDifferences(drawScene(scene), drawScene(dimScene));
+		dimScene.destroy();
+		scene.destroy();
+		const foxPlain = await createScene({ ...createData({}), objects: [{ name: "fox", model: "examples/ancientmountain/assets/fox.glb", scale: [0.01, 0.01, 0.01] }] });
+		const foxPixels = drawScene(foxPlain);
+		await foxPlain.findObject("fox").setSettings({ isMtoonFollowed: true });
+		const foxDifferences = countDifferences(foxPixels, drawScene(foxPlain));
+		foxPlain.destroy();
+
+		// 손으로 그리기.
+		const renderer = new ToonRenderer(gl, { colorSpace: "linear" });
+		renderer.setAsyncProgramBuild(false);
+		renderer.getLightSet().getLightEnvironment().setLight([-0.4, -0.6, 1], [1, 1, 1], [0.3, 0.3, 0.35], [0.3, 0.3, 0.35]);
+		const arrayBuffer = (await readBytes("/" + path)).buffer;
+		const model = await SkinnedModel.loadFromBytes(gl, arrayBuffer, null, "linear", { isMtoonFollowed: true });
+		const materialSet = await MtoonMaterialSet.loadForSkinnedModel(renderer, arrayBuffer);
+		model.applyPose([]);
+		materialSet.update(0);
+		const camera = new Camera3D();
+		camera.setPerspective(0.5, 0.1, 50);
+		camera.setAspectRatio(canvas.width / canvas.height);
+		camera.lookAt([0, 1.3, -2.6], [0, 1.1, 0]);
+		const queue = new DrawQueue3D();
+		queue.addSkinnedModel(model, Matrix4.createIdentity(), {}, materialSet.getDrawableOptionsList());
+		gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+		gl.viewport(0, 0, canvas.width, canvas.height);
+		gl.disable(gl.SCISSOR_TEST);
+		gl.depthMask(true);
+		gl.colorMask(true, true, true, true);
+		gl.clearColor(0, 0, 0, 1);
+		gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+		queue.draw(renderer, camera);
+		return { handDifferences: countDifferences(pixels, readPixels()), isChanged: countDifferences(pixels, plain) > 1000, hasField: text.includes("isMtoonFollowed"), offDifferences: offDifferences, onDifferences: onDifferences, overridden: overridden, foxDifferences: foxDifferences, dimDifferences: dimDifferences, errorCode: gl.getError() };
+	});
+	checkEqual(mtoon.handDifferences, 0, "손으로 그린 MToon 과 다른 화소");
+	check(mtoon.isChanged && mtoon.hasField, "MToon 을 켠 화면");
+	checkEqual([mtoon.offDifferences, mtoon.onDifferences, mtoon.foxDifferences, mtoon.dimDifferences].join(), "0,0,0,0", "끄고 켜기, MToon 이 없는 모형, 고친 빛");
+	checkEqual(mtoon.overridden.join(), "0,true", "적은 재질이 먼저");
+	checkEqual(mtoon.errorCode, 0, "GL 오류");
 }
 finally {
 	await browser.close();

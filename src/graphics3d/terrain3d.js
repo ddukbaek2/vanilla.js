@@ -6,6 +6,7 @@ import { Matrix4 } from "../base/matrix4.js";
 import { Vector3 } from "../base/vector3.js";
 import { DrawItem3D } from "./drawqueue3d.js";
 import { ATTRIBUTE_LOCATIONS_3D } from "./renderer3d.js";
+import { SCREEN_OUTLINE_MAXIMUM_LINE_ID } from "./screenoutline.js";
 import { attachConstantAttributes, createConstantAttributeBuffer, createDrawableMesh } from "./skinnedmodelmesh.js";
 
 
@@ -268,7 +269,7 @@ export function uploadTerrainTexture(webGL2RenderingContext, upload) {
  * drawQueue.clear();
  * terrain.addToDrawQueue(drawQueue, camera, canvas.height);
  * drawQueue.draw(renderer, camera);
- * // 편집은 바뀐 네모만 올린다.
+ * // Upload only the rectangle that changed.
  * terrain.updateHeights(terrainData, terrainData.raiseHeights({ x: 30, z: 30, radius: 8, strength: 2 }));
  * terrain.destroy();
  */
@@ -302,6 +303,8 @@ export class Terrain3D extends Object {
 	/** @private @type { number } */ #normalStep; // 노멀 그림의 화소 하나가 드는 점 수. (격자가 텍스처 한도보다 크면 2 이상)
 	/** @private @type { boolean } */ #isNormalMipmapped;
 	/** @private @type { boolean } */ #isLevelColored;
+	/** @private @type { number } */ #sharedLineId; // 조각이 나눠 쓰는 선 번호. (0 이면 아직 담지 않은 것)
+	/** @private @type { boolean } */ #isLineIdGiven; // setDrawOption 으로 선 번호를 받았는지.
 
 	//==============================================================================
 	// 생성.
@@ -329,6 +332,8 @@ export class Terrain3D extends Object {
 		this.#material = null;
 		this.#position = Vector3.create(0, 0, 0);
 		this.#isLevelColored = false;
+		this.#sharedLineId = 0;
+		this.#isLineIdGiven = false;
 		this.createPatches(terrainData);
 		this.#weightTexture = null;
 		this.updateWeights(terrainData);
@@ -667,6 +672,7 @@ export class Terrain3D extends Object {
 	//==============================================================================
 	// 모든 조각의 그리기 꼴 칸 바꾸기. (DrawQueue3D.addMesh 의 꼴, castsShadow, receivesShadow, lineId, stencil 같은 것)
 	// - indexStart 와 indexCount 는 지형이 단계마다 정하니 바꾸지 않는다.
+	// - lineId 를 주지 않으면 모든 조각이 첫 조각의 담은 차례 번호를 같이 쓴다. (조각 사이에 화면 바깥선이 생기지 않게)
 	//==============================================================================
 	/**
 	 * @param { string } name 칸 이름.
@@ -680,6 +686,10 @@ export class Terrain3D extends Object {
 	setDrawOption(name, value) {
 		if (name === "indexStart" || name === "indexCount") {
 			return;
+		}
+		if (name === "lineId") {
+			this.#isLineIdGiven = value !== undefined;
+			this.#sharedLineId = 0;
 		}
 		for (const patch of this.#patchList) {
 			patch.item.setOption(name, value);
@@ -900,9 +910,38 @@ export class Terrain3D extends Object {
 	 */
 	addToDrawQueue(drawQueue, camera, viewportHeight) {
 		this.selectLevels(camera, viewportHeight);
+		const lineId = drawQueue.getItemCount() % SCREEN_OUTLINE_MAXIMUM_LINE_ID + 1;
+		if (!this.#isLineIdGiven && this.#sharedLineId !== lineId) {
+			this.#sharedLineId = lineId;
+			for (const patch of this.#patchList) {
+				patch.item.setOption("lineId", lineId);
+			}
+		}
 		for (const patch of this.#patchList) {
 			drawQueue.addItem(patch.item);
 		}
+	}
+
+	//==============================================================================
+	// 지형 좌표의 경계 상자 반환. (첫 점이 원점, updateHeights 가 올린 높이까지)
+	//==============================================================================
+	/**
+	 * @returns { { minimum: Array<number>, maximum: Array<number> } } 상자. (월드의 상자는 getPosition 을 더한다)
+	 * @example <caption>언덕의 높이</caption>
+	 * import { Terrain3D, TerrainData, ToonRenderer } from "./vanilla.js";
+	 * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+	 * const terrainData = TerrainData.create({ resolution: 33, width: 32, depth: 32 });
+	 * terrainData.raiseHeights({ x: 16, z: 16, radius: 8, strength: 3 });
+	 * console.log(new Terrain3D(renderer, terrainData).getBounds().maximum);
+	 */
+	getBounds() {
+		let minimumHeight = System.Infinity;
+		let maximumHeight = -System.Infinity;
+		for (const patch of this.#patchList) {
+			minimumHeight = System.Math.min(minimumHeight, patch.minimumHeight);
+			maximumHeight = System.Math.max(maximumHeight, patch.maximumHeight);
+		}
+		return { minimum: [0, minimumHeight, 0], maximum: [this.#width, maximumHeight, this.#depth] };
 	}
 
 	//==============================================================================

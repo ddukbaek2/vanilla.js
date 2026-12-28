@@ -210,7 +210,7 @@ Scene (sample code)
 Common path (graphics3d, the same line whatever the material)
 ├── DrawQueue3D ── holds the models and skinned models to draw in one frame and draws shadow, opaque, sky, outline, translucent in order + stage callbacks
 ├── MaterialBase ── common state of LitMaterial, UnlitMaterial and ToonMaterial (draw order, blending, face culling, depth, stencil)
-├── LightEnvironment ── scene light (sun, ambient light, 8 point lights, fog)
+├── LightEnvironment ── scene light (sun, ambient light, up to 512 point lights, fog)
 │   ├── EnvironmentMap (reference), ReflectionProbeGroup (reference), LightProbeGroup (reference), Lightmap[] (reference)
 │   └── ShadowMap (reference), ShadowAtlas (reference)
 ├── ScreenOutline ── draws the same models once more for screen-space outlines from normal, line ID and depth targets

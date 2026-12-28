@@ -2,7 +2,7 @@
 // 포함 모듈 목록.
 //==============================================================================
 const System = globalThis;
-import { isSameSceneValue, joinScenePath, readObjectMaterialNames, readSceneDirectory, SCENE3D_KIND, SCENE3D_VERSION, writeSceneText } from "../../src/graphics3d/scene3ddocument.js";
+import { isSameSceneValue, joinScenePath, readObjectMaterialNames, readSceneDirectory, readTerrainLayers, SCENE3D_KIND, SCENE3D_VERSION, TERRAIN_LAYER_TEXTURE_NAME_LIST, writeSceneText } from "../../src/graphics3d/scene3ddocument.js";
 import { NameMaker, readList, readTextureNameList, readTexturePath, readWholeFileTable } from "./scenedata.js";
 import { mapCameras } from "./sceneedits.js";
 import { readFileName, SCENE_FILE_SUFFIX } from "./scenefile.js";
@@ -25,6 +25,20 @@ const TRANSFORM_NAME_LIST = ["position", "rotation", "scale"];
 //==============================================================================
 // 전역 함수 목록.
 //==============================================================================
+//==============================================================================
+// 지형의 파일과 레이어 그림의 경로 바꾸기.
+//==============================================================================
+function convertTerrainPaths(terrain, convertPath) {
+	const convertLayer = (layer) => {
+		const result = { ...layer };
+		TERRAIN_LAYER_TEXTURE_NAME_LIST.filter((name) => typeof layer[name] === "string").forEach((name) => {
+			result[name] = convertPath(layer[name]);
+		});
+		return result;
+	};
+	return { ...terrain, file: convertPath(terrain.file), ...(terrain.layers !== undefined ? { layers: readTerrainLayers(terrain).map(convertLayer) } : {}) };
+}
+
 //==============================================================================
 // 프리팹 파일의 이름과 물체의 이름.
 //==============================================================================
@@ -89,6 +103,9 @@ export function createPrefab(data, layout, rootName, path) {
 			if (typeof result[fileName] === "string") {
 				result[fileName] = convertPath(result[fileName]);
 			}
+		}
+		if (result.terrain !== undefined) {
+			result.terrain = convertTerrainPaths(result.terrain, convertPath);
 		}
 		return result;
 	});
@@ -183,7 +200,7 @@ export function unpackPrefab(data, name, prefab) {
 			innerList.push({ name: nameTable.get(innerName), parent: parent !== undefined ? nameTable.get(parent) : name, ...rest, ...lightmap });
 		}
 	}
-	System.Object.assign(rootObject, placedValues);
+	System.Object.assign(rootObject, rootObject.terrain !== undefined ? omitNames(placedValues, ["rotation", "scale"]) : placedValues); // 지형은 옮기기만 한다.
 	const nextData = { ...data, objects: objects.flatMap((object) => object === placedObject ? [rootObject, ...innerList] : [object]) };
 	if (materials.length > readList(data, "materials").length) {
 		nextData.materials = materials;

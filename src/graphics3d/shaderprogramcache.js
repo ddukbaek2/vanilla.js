@@ -5,6 +5,7 @@ const System = globalThis;
 import { Object } from "../base/object.js";
 import { ShaderProgram } from "../core/graphic/shaderprogram.js";
 import { IndirectMode } from "./shader.js";
+import { insertPointLightList } from "./pointlightlist.js";
 
 
 //==============================================================================
@@ -108,6 +109,7 @@ export class ShaderProgramCache extends Object {
 	 * @param { number } [request.materialKeywordMask] - 재질 키워드 마스크. (기본 -1 이면 열쇠에 마스크를 넣지 않는다, 모두 켠 기본 변형)
 	 * @param { number } [request.sceneKeywordMask] - 장면 키워드 마스크. (materialKeywordMask 가 0 이상일 때만 넣는다, 기본 0)
 	 * @param { string } [request.indirectMode] - 간접광 길. (IndirectMode, 기본 hemisphere 면 열쇠에 넣지 않는다)
+	 * @param { boolean } [request.isPointLightListed] - 물체마다 고른 점광 번호 목록을 도는 몸인지. (점광이 LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS 보다 많은 장면, 기본 false)
 	 * @returns { string } 열쇠.
 	 * @example
 	 * import { ShaderProgramCache, ShaderLibrary } from "./vanilla.js";
@@ -143,6 +145,9 @@ export class ShaderProgramCache extends Object {
 		if (request.indirectMode !== undefined && request.indirectMode !== IndirectMode.hemisphere) {
 			key += `/i${request.indirectMode}`;
 		}
+		if (request.isPointLightListed === true) {
+			key += "/pointLightList";
+		}
 		return key;
 	}
 
@@ -156,9 +161,14 @@ export class ShaderProgramCache extends Object {
 	 * @returns { ShaderProgram } 지은 프로그램. (셰이더가 그 패스를 내지 않거나 짓지 못하면 던진다)
 	 */
 	startProgram(shader, request, isDeferred) {
-		const sources = shader.readProgramSources(request);
+		let sources = shader.readProgramSources(request);
 		if (sources === null) {
 			throw new System.Error(`ShaderProgramCache: 셰이더 ${shader.getName()} 는 패스 ${request.pass} 를 내지 않는다`);
+		}
+		if (request.isPointLightListed === true) {
+			// 점광이 많은 장면의 몸. (바꿀 자리가 없는 글이면 보통 글 그대로 짓고, 렌더러가 고른 빛을 옛 유니폼에 올린다)
+			const listedSources = insertPointLightList(sources, request);
+			sources = listedSources !== null ? listedSources : sources;
 		}
 		return new ShaderProgram(this.#webGL2RenderingContext, sources.vertexShader, sources.fragmentShader, sources.attributeLocationTable, isDeferred);
 	}

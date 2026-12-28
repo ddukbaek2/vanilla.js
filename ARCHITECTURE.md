@@ -213,7 +213,7 @@ UIWindowLayer (노드) ── UIWindow[] (맨 위 창만 보임, UIScale 만큼 
 툰 3D (graphics3d/toon)
 ├── MeshBuilder, readGlbArrays ── 꼭짓점 배열 짓기와 GLB 읽기 (UV, 재질 범위 포함, GL 무관)
 ├── ToonRenderer ── 몸, 바깥선 껍데기, 그림자 깊이 프로그램 + 머티리얼과 인스턴스 꼴마다 지은 프로그램
-│   ├── ToonLightSet (기본 빛 묶음: 해, 채움 빛, 점광과 스포트라이트 8 개, 그늘 램프나 램프 텍스처, 하이라이트, 림, 빛 꼴)
+│   ├── ToonLightSet (기본 빛 묶음: 해, 채움 빛, 점광과 스포트라이트 512 개까지(물체마다 센 것 8 개), 그늘 램프나 램프 텍스처, 하이라이트, 림, 빛 꼴)
 │   └── ToonMaterial (참조, 셰이더 조각: uniform, surface, light, vertex)
 ├── MtoonMaterialSet ── readGlbArrays 의 isMtoonFollowed 로 읽은 VRM 툰 재질(MToon)의 그리기 꼴, 텍스처, 재질마다의 ToonLightSet (셈은 GL 무관인 mtoonmaterial.js)
 ├── ToonDrawQueue ── 한 프레임에 그릴 모형을 담아 불투명, 바깥선, 비치는 것 차례로 + 단계 콜백
@@ -329,6 +329,8 @@ rim        = 색 x mix(0.5 를 가른 pow(1 - N.V, 거듭제곱), 그대로, 부
 
 - 그늘 색이 해의 색으로 물들고 그림자가 그늘 색으로 들어가는 것은 유니티 툰 셰이더의 바탕, 1 차, 2 차 그늘과 System Shadows 의 꼴이다. 다른 빛이 등진 면을 밝히지 않게 단계만 받는 것은 고도 diffuse_toon 처럼 빛마다 툰 경계를 거는 꼴이다.
 - 노멀은 모형 행렬과 본 행렬의 역행렬의 전치로 옮긴다.
+- 장면의 점광이 8 개 이하면 모든 물체가 유니폼 배열 8 칸을 돌며 닿지 않는 빛은 비트로 건너뛴다. 8 개를 넘으면 셰이더가 물체마다의 빛 번호 목록을 돈다(PointLightList, 유니티 URP 포워드의 물체마다 빛 목록과 같은 꼴). 빛 값은 장면마다 유니폼 블록 둘(빛 256 개씩)에 한 번 올리고, 번호는 보통 그리기면 유니폼 하나, 묶어 그린 인스턴스면 인스턴스 어트리뷰트 하나(vec4, 번호 둘씩)로 준다. 그래서 받는 빛이 달라도 같은 묶음으로 그린다.
+- 고르기는 물체의 경계 구에 닿는 빛 가운데 밝기 x 범위 창 x 거리 감쇠가 큰 것부터다. 영구 인스턴스 버퍼와 지형 조각은 통째로 물체 하나다. 재질 조각이 점광 유니폼을 직접 읽거나 프로그램을 짓는 동안은 고른 빛을 옛 유니폼 8 칸에 모아 올린다.
 - 점광과 스포트라이트 그림자(setLocalShadows, ShadowAtlas)는 그 빛의 x 에 그림자를 곱한다. 셰이더가 빛에서 면으로의 쪽의 가장 큰 축으로 점광의 큐브 면을 고르고, 앞쪽, 위쪽, 오른쪽 바탕과 가까운 거리, 먼 거리로 칸 안 자리와 깊이를 셈해 3x3 PCF 로 견준다.
 - 색마다 빛 색을 곱할지(setLightColorUsage), 빛 세기 막기(setLightIntensityLimited, 해는 채널마다 1, 점광과 스포트라이트는 세기 1), 그늘 쪽 림, 천사 고리(보기 노멀 x 와 2 번 UV 의 y, 카메라 기울임을 되돌림), 매트캡은 유니티 툰 셰이더 소스의 식이다.
 - 그림자 아틀라스 칸은 유니티 URP 기본처럼 칸마다 1024 를 바라고 2048 아틀라스에 다 들어갈 때까지 반씩 줄인다.
@@ -384,7 +386,7 @@ Scene3D (scene3d.js) ── 문서(JSON)를 쥐고 엔진 객체를 문서대로
 |---|---|
 | `kind`, `version`, `name`, `colorSpace` | `"scene3d"`, `1`, 이름, `"gamma"` 나 `"linear"`(적지 않으면 gamma, 엔진의 색 공간과 다르면 한 번 알린다) |
 | `cameras[]`, `activeCamera` | name, isOrthographic, fieldOfView(세로, 라디안), orthographicHeight, nearDistance, farDistance, eyePosition, targetPosition, upDirection, fit { object, margin } |
-| `light` | sunDirection(빛이 나아가는 쪽), sunColor, skyColor, groundColor, fillDirection, fillColor, pointLights[](direction 을 주면 스포트라이트), pointLightLimit, isEnergyNormalized, sunBakeMode, fillBakeMode, isLightmapDirectional, isLightmapBicubic |
+| `light` | sunDirection(빛이 나아가는 쪽), sunColor, skyColor, groundColor, fillDirection, fillColor, pointLights[](512 개까지, direction 을 주면 스포트라이트), pointLightLimit(물체마다 받는 수, 0 ~ 8), isEnergyNormalized, sunBakeMode, fillBakeMode, isLightmapDirectional, isLightmapBicubic |
 | `environment` | file(.hdr 이나 정거 원통 그림)이나 faceFiles[6] 이나 sky { zenithColor, horizonColor, groundColor, sunsetColor, sun, sunDirection }, reflectionResolution, rotation, exposure, reflectionIntensity, indirectMode, isReflectionEnabled, isSkyVisible, skyBlur, backgroundColor(선형), backgroundAlpha, 반사 프로브의 섞기와 상자 투영과 해상도 |
 | `fog` | color, startDistance, endDistance (셋 다 적는다) |
 | `shadow` | resolution, filter, strength, depthBias, normalBias, lightAngularRadius, characterResolution, updateMode, updateInterval, focusStep, 덮는 자리 focusPosition, extent, nearDistance, farDistance(extent 를 적지 않으면 드리우는 물체에 저절로 맞춘다, 여유는 margin), 점광 그림자 atlas |
@@ -399,7 +401,7 @@ Scene3D (scene3d.js) ── 문서(JSON)를 쥐고 엔진 객체를 문서대로
 - 빈 자리(isSlot)의 `fit` 은 모형의 기본 자세를 size 로 맞춰 바닥 가운데를 물체의 자리에 놓는다. 카메라의 `fit` 은 보는 쪽을 두고 거리와 보는 곳을 물체에 맞춘다. 둘과 그림자의 덮는 자리는 기본 자세와 클립 전체의 경계로 셈해, 돌리는 동안 흔들리지 않고 저장했다 다시 읽어도 같다.
 - glTF 2.0 과 같은 뜻: 좌표축, 쿼터니언, 라디안, 선형 색, 세로 시야각(yfov), 스포트라이트의 안팎 각과 창, Lit 재질의 인자. 다른 것: 이름이 겹치지 않아야 한다(부모와 재질을 이름으로 가리킨다), 카메라와 빛은 노드에 붙지 않는 월드 값이다, 바탕색의 알파는 opacity 다, orthographicHeight 는 ymag 의 두 배다, 빛의 세기는 칸델라가 아니라 엔진의 배다(isEnergyNormalized 면 칸델라와 같은 셈).
 - 엔진 씬 안에서는 `attachToView(ToonView3D)`, 캔버스 하나면 `draw()`. 엔진이 있으면 파일에 적지 않은 품질 항목은 엔진의 품질 단계를 따르고, 적은 것(depthRim, screenReflection 처럼 낮은 단계가 끄는 효과까지)은 단계와 상관없이 그린다.
-- 도구: tools/sceneviewer (씬 에디터, 씬 템플릿 여섯). 예제: examples/scene3d.
+- 도구: tools/sceneviewer (씬 에디터, 씬 템플릿 일곱). 예제: examples/scene3d.
 
 ---
 

@@ -3,6 +3,7 @@
 //==============================================================================
 const System = globalThis;
 import { MESH_PARAMETER_TABLE, parseSceneText, writeSceneText } from "../../src/graphics3d/scene3ddocument.js";
+import { TerrainData } from "../../src/graphics3d/terraindata.js";
 import { AnimationBar, writePlaying } from "./animationbar.js";
 import { AssetPanel } from "./assetpanel.js";
 import { HierarchyPanel } from "./hierarchypanel.js";
@@ -12,11 +13,13 @@ import { readList, readPrefabBytes, readValue, readWholeFileTable, SceneLayout, 
 import { composePrefabFileName, createPrefab, isPrefabLooped, readPrefabName, unpackPrefab } from "./prefabedits.js";
 import { SceneDocument, ViewMode } from "./scenedocument.js";
 import * as SceneEdits from "./sceneedits.js";
-import { canWriteFiles, chooseFiles, chooseSaveHandle, downloadBlob, readDroppedFiles, readFileName, readModelCredit, SCENE_FILE_SUFFIX, writeFolder, writeHandle } from "./scenefile.js";
+import { canWriteFiles, chooseFiles, chooseFolder, chooseSaveHandle, downloadBlob, readDroppedFiles, readFileName, readModelCredit, SCENE_FILE_SUFFIX, writeFolder, writeHandle } from "./scenefile.js";
 import { addVector, clampValue, invertQuaternion, multiplyQuaternion, readBoundsCenter, readBoundsSize, rotateVector, roundValue, roundVector, subtractVector, uniteBounds } from "./scenemath.js";
+import { createFirstLayers, createTerrainLayer, LAYER_PRESET_LIST, makeLayerName, readBundledTerrainFile, readLayerList, TERRAIN_FILE_NAME, TERRAIN_LAYER_LIMIT } from "./terrainassets.js";
+import { TERRAIN_BRUSH_LIST } from "./terraintool.js";
 import { ThumbnailMaker } from "./thumbnailmaker.js";
 import { closePopup, createButton, createElement, openMenu } from "./viewercontrols.js";
-import { askUnsaved, chooseTemplate, createTemplateGrid, openShortcuts, showToast } from "./viewerdialog.js";
+import { askTerrain, askUnsaved, chooseTemplate, createTemplateGrid, openShortcuts, showToast } from "./viewerdialog.js";
 import { applyViewerStyle } from "./viewerstyle.js";
 import { getViewerLanguage, readViewerText, setViewerLanguage } from "./viewertext.js";
 import { ViewerToolbar } from "./viewertoolbar.js";
@@ -27,12 +30,14 @@ import outdoorSceneText from "./scenes/outdoor.scene3d.json";
 import studioSceneText from "./scenes/studio.scene3d.json";
 import toonSceneText from "./scenes/toon.scene3d.json";
 import realisticSceneText from "./scenes/realistic.scene3d.json";
+import terrainSceneText from "./scenes/terrain.scene3d.json";
 import examplePicture from "./scenes/example.webp";
 import emptyPicture from "./scenes/empty.webp";
 import outdoorPicture from "./scenes/outdoor.webp";
 import studioPicture from "./scenes/studio.webp";
 import toonPicture from "./scenes/toon.webp";
 import realisticPicture from "./scenes/realistic.webp";
+import terrainPicture from "./scenes/terrain.webp";
 
 
 //==============================================================================
@@ -43,18 +48,24 @@ const BUILTIN_SCENE_TABLE = {
 	empty: { textName: "emptyScene", jsonText: emptySceneText, picture: emptyPicture },
 	studio: { textName: "studioScene", jsonText: studioSceneText, picture: studioPicture },
 	outdoor: { textName: "outdoorScene", jsonText: outdoorSceneText, picture: outdoorPicture },
+	terrain: { textName: "terrainScene", jsonText: terrainSceneText, picture: terrainPicture },
 	toon: { textName: "toonScene", jsonText: toonSceneText, picture: toonPicture },
 	realistic: { textName: "realisticScene", jsonText: realisticSceneText, picture: realisticPicture },
 	example: { textName: "exampleScene", jsonText: exampleSceneText, picture: examplePicture },
 };
 const JSON_FILE_PATTERN = /\.json$/i; // 씬과 프리팹.
 const MODEL_FILE_PATTERN = /\.(glb|vrm|fbx)$/i;
+const VRM_FILE_PATTERN = /\.vrm$/i;
+const TERRAIN_FILE_PATTERN = /\.terrain$/i;
+const NORMAL_PICTURE_PATTERN = /(normal|nrm|nor|_n)(?![a-z])/i; // 이름으로 알아보는 노멀 그림.
 const MODEL_EXTENSION_LIST = [".glb", ".vrm", ".fbx"];
 const ENVIRONMENT_FILE_PATTERN = /\.hdr$/i;
 const TEXTURE_FILE_PATTERN = /\.(png|jpe?g|webp)$/i;
 const FIT_MARGIN = 1.15;
 const START_VIEW_DROP = 0.16; // 시작 화면의 카드 위로 예시 장면이 보이게 내려다보는 몫. (거리의 비율)
 const START_VIEW_SCALE = 1.5;
+const NEW_TERRAIN_VIEW_SCALE = 0.62; // 새 지형을 보는 거리. (가장 긴 변의 배수)
+const NEW_TERRAIN_VIEW_ELEVATION = 0.5; // 라디안.
 const MAXIMUM_FRAME_SECONDS = 0.1; // 다른 탭에 다녀온 뒤 클립이 한꺼번에 뛰지 않게.
 const STATISTICS_MILLISECONDS = 500;
 const PHONE_WIDTH = 600;
@@ -90,6 +101,9 @@ class SceneViewer {
 	/** @private @type { object | null } */ #modelFile; // 빈 자리에 끼운 모델. ({ name, bytes, address }, 씬을 바꿔도 이어 끼운다, address 는 주소에서 받은 모델의 주소이고 끌어다 놓은 것이면 null)
 	/** @private @type { Map<string, File> } */ #droppedFileTable; // 끌어다 놓은 파일. (경로 → 파일)
 	/** @private @type { FileSystemFileHandle | null } */ #fileHandle; // 저장이 덮어쓸 파일.
+	/** @private @type { FileSystemDirectoryHandle | null } */ #folderHandle; // 저장이 씬과 파일들을 함께 쓰는 폴더.
+	/** @private @type { Map<string, any> } */ #folderFileTable; // 그 폴더에 마지막으로 쓴 것. (경로 → 바이트, 같으면 다시 쓰지 않는다)
+	/** @private @type { string } */ #previousToolName; // 지형 붓을 들기 앞의 도구.
 	/** @private @type { boolean } */ #isEditing;
 	/** @private @type { boolean } */ #isStarting; // 시작 화면이 떠 있는지.
 	/** @private @type { object } */ #layout; // 칸의 크기.
@@ -126,6 +140,9 @@ class SceneViewer {
 		this.#modelFile = null;
 		this.#droppedFileTable = new System.Map();
 		this.#fileHandle = null;
+		this.#folderHandle = null;
+		this.#folderFileTable = new System.Map();
+		this.#previousToolName = "move";
 		this.#isEditing = true;
 		this.#isStarting = false;
 		this.#layout = readStoredLayout();
@@ -284,7 +301,7 @@ class SceneViewer {
 			setLocked: (nameList, isLocked) => this.#setLocked(nameList, isLocked),
 		});
 		this.#inspectorPanel = new InspectorPanel(this.#document, this.#viewport, {
-			execute: execute, rename: (id, name) => this.#rename(id, name), chooseFile: (kind, receive) => this.#chooseAssetFile(kind, receive),
+			execute: execute, rename: (id, name) => this.#rename(id, name), chooseFile: (kind, receive) => this.#chooseAssetFile(kind, receive), changeBrush: (values) => this.#changeBrush(values), readTerrainPicture: (path) => this.#readTerrainPicture(path),
 			writePlaying: (data, name, isPlaying) => writePlaying(this.#document, data, name, isPlaying), writeCameraFit: (data, name, isFitted) => this.#writeCameraFit(data, name, isFitted),
 		});
 		this.#assetPanel = new AssetPanel(this.#document, {
@@ -459,6 +476,7 @@ class SceneViewer {
 		return [
 			...System.Object.keys(MESH_PARAMETER_TABLE).map((type) => add("mesh:" + type, readViewerText("mesh." + type), "mesh")), null,
 			add("create:pointLight", readViewerText("pointLight"), "light"), add("create:spotLight", readViewerText("spotLight"), "spot"), add("create:probe", readViewerText("probe"), "probe"), null,
+			{ text: readViewerText("createTerrain"), icon: "terrain", click: () => this.executeCommand("createTerrain") }, null,
 			{ text: readViewerText("cameraFromView"), icon: "camera", click: () => this.executeCommand("cameraFromView") }, add("create:empty", readViewerText("emptyObject"), "folder"), null,
 			{ text: readViewerText("importModels"), icon: "model", click: () => this.executeCommand("importModels") },
 		];
@@ -511,8 +529,24 @@ class SceneViewer {
 		const viewport = this.#viewport;
 		switch (group) {
 			case "tool": {
+				if (name === "terrain") {
+					return this.#useTerrainTool();
+				}
 				viewport.setTool(name);
 				return;
+			}
+			case "brush": {
+				this.#changeBrush({ brush: name });
+				return this.#useTerrainTool();
+			}
+			case "createTerrain": {
+				return this.#chooseNewTerrain();
+			}
+			case "addTerrainLayer": {
+				return this.#addTerrainLayer(value.name, value.preset, value.path !== undefined ? value.path : null);
+			}
+			case "removeTerrainLayer": {
+				return this.#removeTerrainLayer(value.name, value.index);
 			}
 			case "shading": {
 				document.setViewMode(name);
@@ -1174,7 +1208,10 @@ class SceneViewer {
 			}
 			return;
 		}
-		const commandId = { KeyQ: "tool.look", KeyW: "tool.move", KeyE: "tool.rotate", KeyR: "tool.scale", KeyX: "toggleLocal", KeyG: "toggleGrid", KeyH: "toggleVisible", Delete: "delete", Backspace: "delete", F2: "rename", End: "dropToFloor", Home: "frameAll" }[code];
+		if (this.#viewport.getToolName() === "terrain" && this.#useBrushKey(keyboardEvent)) {
+			return;
+		}
+		const commandId = { KeyB: "tool.terrain", KeyQ: "tool.look", KeyW: "tool.move", KeyE: "tool.rotate", KeyR: "tool.scale", KeyX: "toggleLocal", KeyG: "toggleGrid", KeyH: "toggleVisible", Delete: "delete", Backspace: "delete", F2: "rename", End: "dropToFloor", Home: "frameAll" }[code];
 		if (commandId !== undefined && !this.#viewport.isBusy()) {
 			run(commandId);
 			return;
@@ -1252,6 +1289,10 @@ class SceneViewer {
 		const filtered = SceneEdits.filterSelection(this.#document.getData(), this.#document.getLayout(), this.#document.getSelection());
 		if (filtered.length !== this.#document.getSelection().length) {
 			this.#document.setSelection(filtered);
+		}
+		const terrainTool = this.#viewport.getTool("terrain");
+		if (this.#viewport.getToolName() === "terrain" && terrainTool.getTerrainName() === null && !this.#viewport.isBusy()) {
+			this.#viewport.setTool(this.#previousToolName); // 고르던 지형을 놓았다.
 		}
 		const cameraName = this.#viewport.getCamera().getCameraName();
 		if (cameraName !== null && !readList(this.#document.getData(), "cameras").some((camera) => camera.name === cameraName) && this.#isEditing) {
@@ -1353,13 +1394,21 @@ class SceneViewer {
 	}
 
 	//==============================================================================
+	// 도구에 든 씬이 쓰는 파일. (시작 틀의 지형과 그림은 도구에 들어 있다)
+	//==============================================================================
+	async #readBundledFile(path) {
+		const bytes = readBundledTerrainFile(path);
+		return bytes !== null ? bytes : this.#readLinkedFile(path);
+	}
+
+	//==============================================================================
 	// 도구에 든 씬 열기.
 	//==============================================================================
 	/**
-	 * @param { string } name - "empty", "studio", "outdoor", "toon", "realistic", "example".
+	 * @param { string } name - "empty", "studio", "outdoor", "terrain", "toon", "realistic", "example".
 	 */
 	async openBuiltinScene(name) {
-		await this.#openScene({ key: name, name: this.#isStarting ? readViewerText(BUILTIN_SCENE_TABLE[name].textName) : name, jsonText: BUILTIN_SCENE_TABLE[name].jsonText, readFile: (path) => this.#readLinkedFile(path) });
+		await this.#openScene({ key: name, name: this.#isStarting ? readViewerText(BUILTIN_SCENE_TABLE[name].textName) : name, jsonText: BUILTIN_SCENE_TABLE[name].jsonText, readFile: (path) => this.#readBundledFile(path) });
 	}
 
 	//==============================================================================
@@ -1415,7 +1464,7 @@ class SceneViewer {
 			}
 			const directory = scenePath.slice(0, scenePath.lastIndexOf("/") + 1);
 			const jsonText = await fileTable.get(scenePath).text();
-			this.#fileHandle = null;
+			this.#forgetSavePlace();
 			this.#leaveStart();
 			await this.#openScene({ key: scenePath, name: readFileName(scenePath).replace(SCENE_FILE_SUFFIX, "").replace(/\.json$/i, ""), jsonText: jsonText, readFile: (path) => this.#readDroppedFile(directory, path) });
 			const usedNameSet = new System.Set(this.#readUsedPathList().map(readFileName));
@@ -1451,6 +1500,9 @@ class SceneViewer {
 		if (this.#isStarting && restPathList.some((path) => MODEL_FILE_PATTERN.test(path))) {
 			// 예시 장면은 보여 주려고 둔 것이라, 놓은 모델은 새 씬에서 시작한다.
 			await this.#createFromTemplate("studio");
+		}
+		else if (this.#isStarting && restPathList.some((path) => TERRAIN_FILE_PATTERN.test(path))) {
+			await this.#createFromTemplate("empty");
 		}
 		// 모델이 찾던 그림이면 그 모델을 다시 읽는다.
 		const usedTexturePathSet = new System.Set();
@@ -1489,6 +1541,9 @@ class SceneViewer {
 				if (!hasModel) {
 					this.#dropTexture(addedPath, point);
 				}
+			}
+			else if (TERRAIN_FILE_PATTERN.test(path) && this.#isEditing) {
+				await this.#placeTerrainFile(name, await readBytes(path));
 			}
 			else {
 				this.#toast(readViewerText("unknownFile", [name]), { isError: true });
@@ -1555,8 +1610,23 @@ class SceneViewer {
 	// 그림을 물체에 놓기. (그 물체의 재질의 바탕 그림으로)
 	//==============================================================================
 	#dropTexture(path, point) {
+		const element = point !== null ? System.document.elementFromPoint(point[0], point[1]) : null;
+		const layerElement = element !== null ? element.closest("[data-layer], .terrainLayers") : null;
+		if (layerElement !== null) {
+			const terrainName = this.#viewport.getTool("terrain").getTerrainName();
+			if (terrainName !== null) {
+				this.#dropLayerTexture(terrainName, layerElement.hasAttribute("data-layer") ? System.Number(layerElement.getAttribute("data-layer")) : null, path);
+			}
+			return;
+		}
 		const rect = this.#viewport.getElement().getBoundingClientRect();
 		const id = point !== null ? this.#viewport.pickAt(point[0] - rect.left, point[1] - rect.top) : null;
+		if (id !== null && id.startsWith("object:") && this.#document.getLayout().findObject(id.slice(7)).terrain !== undefined) {
+			const isBrushed = this.#document.getSelection().includes(id);
+			this.#document.setSelection([id]);
+			this.#dropLayerTexture(id.slice(7), isBrushed ? this.#viewport.getTool("terrain").getSettings().layerIndex : 0, path);
+			return;
+		}
 		const materialName = id !== null && id.startsWith("object:") ? this.#document.getLayout().findObject(id.slice(7)).material : undefined;
 		if (materialName === undefined) {
 			this.#toast(readViewerText("textureHint", [path]));
@@ -1596,6 +1666,9 @@ class SceneViewer {
 			};
 			if (!await this.#document.open({ ...source, jsonText: jsonText, readFile: readFile, originalText: source.jsonText, originalReadFile: source.readFile }, this.#isCapture)) {
 				return;
+			}
+			if (BUILTIN_SCENE_TABLE[source.key] !== undefined) {
+				this.#document.setBundledFiles(System.Array.from(this.#document.readFileTable().keys()).filter((path) => readBundledTerrainFile(path) !== null));
 			}
 			if (slotName !== null) {
 				this.#playFirstClip(slotName, true);
@@ -1706,7 +1779,7 @@ class SceneViewer {
 	//==============================================================================
 	async #measure(id) {
 		const { kind, key } = parseId(id);
-		const object = { [kind]: key };
+		const object = kind === "model" ? replaceModelPath({}, key) : { [kind]: key };
 		const source = System.Array.from(readWholeFileTable({ objects: [object] }, this.#document.readPrefab).keys(), (path) => this.#document.getFileBytes(path));
 		const known = this.#thumbnailTable.get(id);
 		if (known !== undefined && known.source.length === source.length && known.source.every((bytes, index) => bytes === source[index])) {
@@ -1770,6 +1843,200 @@ class SceneViewer {
 	}
 
 	//==============================================================================
+	// 새 지형. (크기와 해상도를 정하고, 놓은 뒤 바로 깎을 수 있게 붓을 쥔다)
+	//==============================================================================
+	async #chooseNewTerrain() {
+		if (!this.#isEditing || this.#document.getScene() === null) {
+			return;
+		}
+		const settings = await askTerrain((size) => this.#readTerrainObstacles(size).isAny);
+		if (settings !== null) {
+			await this.#addTerrain(TERRAIN_FILE_NAME, TerrainData.create({ resolution: settings.resolution, width: settings.width, depth: settings.depth, layerCount: 3 }), settings.isSceneFitted);
+		}
+	}
+
+	async #placeTerrainFile(name, bytes) {
+		const terrainData = TerrainData.createFromBytes(bytes);
+		if (terrainData === null) {
+			this.#toast(readViewerText("terrainUnreadable", [name]), { isError: true });
+			return;
+		}
+		await this.#addTerrain(name, terrainData, false);
+	}
+
+	async #addTerrain(fileName, terrainData, isSceneFitted) {
+		const document = this.#document;
+		const { layers, fileList } = createFirstLayers((path, bytes) => document.makeFilePath(path, bytes));
+		const layerCount = terrainData.getLayerCount();
+		const layerList = System.Array.from({ length: layerCount }, (item, index) => index < layers.length ? layers[index] : { name: `layer${index + 1}` });
+		const usedPathSet = new System.Set(layerList.flatMap((layer) => [layer.baseColorTexture, layer.normalTexture]));
+		const filePath = document.makeNewFilePath(fileName);
+		const size = System.Math.max(terrainData.getWidth(), terrainData.getDepth());
+		const obstacles = this.#readTerrainObstacles(size);
+		const position = [-terrainData.getWidth() / 2, 0, -terrainData.getDepth() / 2];
+		const added = SceneEdits.addObjects(isSceneFitted ? this.#fitSceneToTerrain(document.getData(), size, obstacles) : document.getData(), [{ name: readFileName(filePath).replace(TERRAIN_FILE_PATTERN, ""), position: position, terrain: { file: filePath, layers: layerList } }]);
+		document.change("add", added.data, { selection: added.selection, fileList: [{ path: filePath, bytes: terrainData.writeBytes() }, ...this.#filterNewFiles(fileList).filter((file) => usedPathSet.has(file.path))] });
+		await document.waitUntilIdle();
+		this.#changeBrush({ brush: "raise", radius: roundValue(size / 20, 1), levelHeight: null, layerIndex: 0 });
+		this.#useTerrainTool();
+		// 넓은 땅을 다 담으면 붓이 점처럼 작다. 가운데를 깎기 좋은 거리에서 내려다본다.
+		const camera = this.#viewport.getCamera();
+		const view = camera.readView();
+		camera.moveTo({ ...view, target: addVector(position, [terrainData.getWidth() / 2, terrainData.readHeight(terrainData.getWidth() / 2, terrainData.getDepth() / 2), terrainData.getDepth() / 2]), distance: size * NEW_TERRAIN_VIEW_SCALE, orthographicHeight: size * NEW_TERRAIN_VIEW_SCALE, elevation: System.Math.max(view.elevation, NEW_TERRAIN_VIEW_ELEVATION) });
+		if (!isSceneFitted && obstacles.isAny) {
+			this.#toast(readViewerText("terrainHidden"), { action: { text: readViewerText("fitSceneToTerrain"), click: () => document.change("fitSceneToTerrain", this.#fitSceneToTerrain(document.getData(), size, this.#readTerrainObstacles(size))) } });
+		}
+		if (this.#isCompact()) {
+			this.#closeDrawers();
+		}
+	}
+
+	//==============================================================================
+	// 이미 있는 파일은 뺀 것. (다시 넣으면 저장하지 않은 파일이 된다)
+	//==============================================================================
+	#filterNewFiles(fileList) {
+		return fileList.filter((file) => this.#document.getFileBytes(file.path) === null);
+	}
+
+	//==============================================================================
+	// 새 지형을 가리는 것. (작은 장면의 바닥은 지형과 겹쳐 어른거리고, 가까운 포그는 지형을 덮는다)
+	//==============================================================================
+	#readTerrainObstacles(size) {
+		const data = this.#document.getData();
+		const floorNameList = readList(data, "objects").filter((object) => {
+			if (object.mesh === undefined || !this.#document.getLayout().isShown(object.name)) {
+				return false;
+			}
+			const bounds = this.#viewport.getPicker().getWorldBounds(object.name);
+			return bounds !== null && System.Math.abs(bounds.maximum[1]) < 0.05 && System.Math.min(bounds.maximum[0] - bounds.minimum[0], bounds.maximum[2] - bounds.minimum[2]) > 5;
+		}).map((object) => object.name);
+		const hasNearFog = data.fog !== undefined && data.fog !== null && data.fog.endDistance !== undefined && data.fog.endDistance < size;
+		return { floorNameList: floorNameList, hasNearFog: hasNearFog, isAny: floorNameList.length > 0 || hasNearFog };
+	}
+
+	#fitSceneToTerrain(data, size, obstacles) {
+		const result = obstacles.floorNameList.length > 0 ? SceneEdits.setVisible(data, obstacles.floorNameList, false) : data;
+		return obstacles.hasNearFog ? { ...result, fog: { ...result.fog, startDistance: roundValue(size, 1), endDistance: roundValue(size * 4, 1) } } : result;
+	}
+
+	//==============================================================================
+	// 지형 붓 쥐기. (지형을 고르지 않았으면 씬의 지형을 고르고, 하나도 없으면 새로 만든다)
+	//==============================================================================
+	#useTerrainTool() {
+		const document = this.#document;
+		const viewport = this.#viewport;
+		const tool = viewport.getTool("terrain");
+		if (document.getScene() === null || !this.#isEditing) {
+			return;
+		}
+		if (tool.getTerrainName() === null) {
+			const terrain = readList(document.getData(), "objects").find((object) => object.terrain !== undefined && document.getLayout().isShown(object.name) && !this.#isLocked("object:" + object.name) && document.readTerrainData(object.name) !== null);
+			if (terrain === undefined) {
+				return this.#chooseNewTerrain();
+			}
+			document.setSelection(["object:" + terrain.name]);
+		}
+		if (viewport.getToolName() !== "terrain") {
+			this.#previousToolName = viewport.getToolName();
+		}
+		viewport.setTool("terrain");
+	}
+
+	#changeBrush(values) {
+		this.#viewport.getTool("terrain").setSettings(values);
+		this.#dirtySet.add("state");
+	}
+
+	//==============================================================================
+	// 붓의 단축키. (숫자는 붓의 갈래, [ ] 는 크기, - = 는 세기, 쉼표와 마침표는 가장자리 풀림)
+	//==============================================================================
+	#useBrushKey(keyboardEvent) {
+		const { radius, strength, falloff } = this.#viewport.getTool("terrain").getSettings();
+		const code = keyboardEvent.code;
+		const brushIndex = code.startsWith("Digit") ? System.Number(code.slice(5)) - 1 : -1;
+		const values = brushIndex >= 0 && brushIndex < TERRAIN_BRUSH_LIST.length ? { brush: TERRAIN_BRUSH_LIST[brushIndex] } : {
+			BracketLeft: { radius: roundValue(radius / 1.15, 2) }, BracketRight: { radius: roundValue(radius * 1.15, 2) },
+			Minus: { strength: roundValue(strength - 0.05, 2) }, Equal: { strength: roundValue(strength + 0.05, 2) },
+			Comma: { falloff: roundValue(falloff - 0.1, 2) }, Period: { falloff: roundValue(falloff + 0.1, 2) },
+		}[code];
+		if (values === undefined) {
+			return false;
+		}
+		keyboardEvent.preventDefault();
+		this.#changeBrush(values);
+		return true;
+	}
+
+	//==============================================================================
+	// 지형의 레이어 더하기와 빼기. (같은 지형 파일을 쓰는 지형의 레이어를 함께)
+	//==============================================================================
+	#writeTerrainLayers(terrainName, convert) {
+		const data = this.#document.getData();
+		const file = this.#document.getLayout().findObject(terrainName).terrain.file;
+		const terrainData = this.#document.readTerrainData(terrainName);
+		return readList(data, "objects").filter((object) => object.terrain !== undefined && object.terrain.file === file).reduce((result, object) => writeValue(result, ["objects", { name: object.name }, "terrain", "layers"], convert(readLayerList(object, terrainData))), data);
+	}
+
+	#addTerrainLayer(terrainName, presetName, texturePath = null) {
+		const document = this.#document;
+		const terrainData = document.readTerrainData(terrainName);
+		if (terrainData === null) {
+			return;
+		}
+		const layerList = readLayerList(document.getLayout().findObject(terrainName), terrainData);
+		if (layerList.length >= TERRAIN_LAYER_LIMIT) {
+			this.#toast(readViewerText("tooManyLayers", [TERRAIN_LAYER_LIMIT]), { isError: true });
+			return;
+		}
+		const made = texturePath === null ? createTerrainLayer(LAYER_PRESET_LIST.includes(presetName) ? presetName : "plain", layerList, (path, bytes) => document.makeFilePath(path, bytes)) : { layer: { name: makeLayerName(readFileName(texturePath).replace(/\.[^.]+$/, ""), layerList), [NORMAL_PICTURE_PATTERN.test(texturePath) ? "normalTexture" : "baseColorTexture"]: texturePath }, fileList: [] };
+		document.changeTerrainLayers("addLayer", terrainName, (data) => data.setLayerCount(layerList.length + 1), this.#writeTerrainLayers(terrainName, (layers) => [...layers, made.layer]), this.#filterNewFiles(made.fileList));
+		this.#changeBrush({ brush: "paint", layerIndex: layerList.length });
+	}
+
+	#removeTerrainLayer(terrainName, layerIndex) {
+		const document = this.#document;
+		const terrainData = document.readTerrainData(terrainName);
+		const layerCount = terrainData !== null ? readLayerList(document.getLayout().findObject(terrainName), terrainData).length : 0;
+		if (layerCount < 2 || layerIndex >= layerCount) {
+			return;
+		}
+		document.changeTerrainLayers("removeLayer", terrainName, (data) => layerIndex < data.getLayerCount() && data.removeLayer(layerIndex), this.#writeTerrainLayers(terrainName, (layers) => layers.filter((layer, index) => index !== layerIndex)));
+		this.#changeBrush({ layerIndex: System.Math.min(this.#viewport.getTool("terrain").getSettings().layerIndex, layerCount - 2) });
+	}
+
+	//==============================================================================
+	// 그림을 레이어에 놓기. (layerIndex 가 null 이면 새 레이어, 이름이 노멀 그림 같으면 노멀 칸에)
+	//==============================================================================
+	#dropLayerTexture(terrainName, layerIndex, path) {
+		const isNormal = NORMAL_PICTURE_PATTERN.test(path);
+		if (layerIndex === null && !isNormal) {
+			this.#addTerrainLayer(terrainName, "plain", path);
+			return;
+		}
+		const usedIndex = layerIndex !== null ? layerIndex : this.#viewport.getTool("terrain").getSettings().layerIndex;
+		const textureName = isNormal ? "normalTexture" : "baseColorTexture";
+		this.#document.change(textureName, writeValue(this.#document.getData(), ["objects", { name: terrainName }, "terrain", "layers", usedIndex, textureName], path));
+		this.#changeBrush({ layerIndex: usedIndex });
+	}
+
+	//==============================================================================
+	// 레이어 목록에 보일 그림의 주소. (파일이 바뀔 때까지 담아 둔다, 없으면 null)
+	//==============================================================================
+	#readTerrainPicture(path) {
+		const bytes = this.#document.getFileBytes(path);
+		if (bytes === null) {
+			return null;
+		}
+		const known = this.#thumbnailTable.get("texture:" + path);
+		if (known !== undefined && known.source === bytes) {
+			return known.url;
+		}
+		const url = System.URL.createObjectURL(new System.Blob([bytes]));
+		this.#thumbnailTable.set("texture:" + path, { source: bytes, url: url });
+		return url;
+	}
+
+	//==============================================================================
 	// 놓을 것. (번호표 → 상자, 크기, 더하는 일)
 	//==============================================================================
 	#createItem(id) {
@@ -1819,7 +2086,7 @@ class SceneViewer {
 		const size = System.Math.max(...readBoundsSize(measured.bounds));
 		const isUnitStrange = size > MAXIMUM_NATURAL_SIZE || (size > 0 && size < MINIMUM_NATURAL_SIZE);
 		const scale = isUnitStrange ? roundValue(System.Math.pow(10, -System.Math.round(System.Math.log10(size / 1.5))), 6) : 1;
-		const object = { name: name, model: path };
+		const object = { name: name, ...replaceModelPath({}, path) };
 		if (measured.clipNameList.length > 0) {
 			object.animation = { clip: measured.clipNameList[0] };
 		}
@@ -1839,6 +2106,10 @@ class SceneViewer {
 			this.executeCommand("findMissingFiles");
 			return;
 		}
+		if (id === "create:terrain") {
+			this.executeCommand("createTerrain");
+			return;
+		}
 		const item = this.#createItem(id);
 		if (item === null) {
 			return;
@@ -1855,7 +2126,7 @@ class SceneViewer {
 
 	#dragAsset(id, clientX, clientY) {
 		if (this.#assetDrag === null) {
-			this.#assetDrag = { id: id, item: id.startsWith("material:") ? null : this.#createItem(id), isPlaced: false };
+			this.#assetDrag = { id: id, item: id.startsWith("material:") || id === "create:terrain" ? null : this.#createItem(id), isPlaced: false };
 			if (id.startsWith("material:")) {
 				this.#assetDrag.data = this.#document.getData();
 			}
@@ -1881,6 +2152,9 @@ class SceneViewer {
 		}
 		if (drag.data !== undefined) {
 			this.#document.commitInteraction("assignMaterial");
+		}
+		else if (id === "create:terrain") {
+			this.executeCommand("createTerrain"); // 지형은 크기부터 정한다.
 		}
 		else if (drag.isPlaced) {
 			this.#viewport.finishPlacement("add");
@@ -1929,12 +2203,12 @@ class SceneViewer {
 		if (!await this.#confirmLeaving()) {
 			return;
 		}
-		this.#fileHandle = null;
+		this.#forgetSavePlace();
 		this.#modelFile = null;
 		this.#isEditing = true;
 		this.#leaveStart();
 		const data = parseSceneText(BUILTIN_SCENE_TABLE[id].jsonText);
-		await this.#openScene({ key: id, name: readViewerText("untitled"), jsonText: writeSceneText(createTemplateData(data)), readFile: (path) => this.#readLinkedFile(path) });
+		await this.#openScene({ key: id, name: readViewerText("untitled"), jsonText: writeSceneText(createTemplateData(data)), readFile: (path) => this.#readBundledFile(path) });
 		this.#toolbarRebuild();
 	}
 
@@ -1949,7 +2223,7 @@ class SceneViewer {
 	// 파일 고르는 창으로 열기.
 	//==============================================================================
 	async #openChosenFiles() {
-		const chosenList = await chooseFiles({ extensions: [".json", ...MODEL_EXTENSION_LIST, ".hdr", ".png", ".jpg", ".jpeg", ".webp"], isMultiple: true });
+		const chosenList = await chooseFiles({ extensions: [".json", ...MODEL_EXTENSION_LIST, ".terrain", ".hdr", ".png", ".jpg", ".jpeg", ".webp"], isMultiple: true });
 		if (chosenList.length === 0) {
 			return;
 		}
@@ -1989,7 +2263,7 @@ class SceneViewer {
 			const path = this.#document.addFile(chosen.file.name, new System.Uint8Array(await chosen.file.arrayBuffer()));
 			const objectPath = ["objects", { name: objectName }];
 			const { animation, drawableMaterials, ...rest } = readValue(this.#document.getData(), objectPath);
-			this.#document.change("replaceModel", writeValue(this.#document.getData(), objectPath, { ...rest, model: path }), { mergeKey: "replaceModel" });
+			this.#document.change("replaceModel", writeValue(this.#document.getData(), objectPath, replaceModelPath(rest, path)), { mergeKey: "replaceModel" });
 			await this.#document.waitUntilIdle();
 			this.#playFirstClip(objectName, false);
 		}
@@ -2014,11 +2288,16 @@ class SceneViewer {
 				this.downloadScene();
 				return true;
 			}
+			// 지형은 붓질이 지형 파일에 담기므로 씬 파일 하나만 쓰면 남지 않는다. 폴더를 한 번 고르면 그 뒤로는 묻지 않고 함께 쓴다.
+			if (!isNewPlace && typeof System.showDirectoryPicker === "function" && (this.#folderHandle !== null || this.#document.getMadeFileList().some((path) => TERRAIN_FILE_PATTERN.test(path)))) {
+				return this.#saveFolder(this.#folderHandle);
+			}
 			if (isNewPlace || this.#fileHandle === null) {
 				const handle = await chooseSaveHandle(this.readSceneName());
 				if (handle === null) {
 					return false;
 				}
+				this.#forgetSavePlace();
 				this.#fileHandle = handle;
 				this.#document.setSource({ ...this.#document.getSource(), name: handle.name.replace(SCENE_FILE_SUFFIX, "").replace(/\.json$/i, "") });
 			}
@@ -2035,13 +2314,22 @@ class SceneViewer {
 	}
 
 	//==============================================================================
+	// 다른 씬을 열거나 다른 자리에 저장하면 앞의 저장 자리는 쓰지 않는다.
+	//==============================================================================
+	#forgetSavePlace() {
+		this.#fileHandle = null;
+		this.#folderHandle = null;
+		this.#folderFileTable = new System.Map();
+	}
+
+	//==============================================================================
 	// 씬과 함께 두어야 하는 파일 알리기.
 	//==============================================================================
 	#tellNeededFiles() {
 		const madePathList = this.#document.getMadeFileList();
 		const pathList = madePathList.length > 0 ? madePathList : this.#readUsedPathList();
 		if (pathList.length > 0) {
-			this.#toast(readViewerText(madePathList.length > 0 ? "prefabFilesUnsaved" : "neededFiles", [pathList.slice(0, 3).join(", ") + (pathList.length > 3 ? " ..." : "")]), canWriteFiles() ? { action: { text: readViewerText("saveFolderShort"), click: () => this.executeCommand("saveFolder") } } : {});
+			this.#toast(readViewerText(madePathList.length > 0 ? "madeFilesUnsaved" : "neededFiles", [pathList.slice(0, 3).join(", ") + (pathList.length > 3 ? " ..." : "")]), canWriteFiles() ? { action: { text: readViewerText("saveFolderShort"), click: () => this.executeCommand("saveFolder") } } : {});
 		}
 	}
 
@@ -2052,8 +2340,8 @@ class SceneViewer {
 	//==============================================================================
 	// 폴더 하나에 씬과 쓰는 파일 모두 저장. (폴더에 쓰지 못하는 브라우저면 하나씩 내려받는다)
 	//==============================================================================
-	async #saveFolder() {
-		const fileTable = new System.Map([[this.readSceneName() + SCENE_FILE_SUFFIX, this.#document.toText()]]);
+	async #saveFolder(knownHandle = null) {
+		const fileTable = new System.Map();
 		const madePathList = this.#document.getMadeFileList();
 		for (const path of [...this.#readUsedPathList(), ...madePathList]) {
 			const bytes = this.#document.getFileBytes(path);
@@ -2063,22 +2351,36 @@ class SceneViewer {
 		}
 		try {
 			if (typeof System.showDirectoryPicker !== "function") {
-				for (const [path, contents] of fileTable) {
+				for (const [path, contents] of [[this.readSceneName() + SCENE_FILE_SUFFIX, this.#document.toText()], ...fileTable]) {
 					downloadBlob(new System.Blob([contents]), readFileName(path));
 				}
 				this.#document.markSaved();
 				this.#document.markFilesSaved(madePathList);
-				return;
+				return true;
 			}
-			const folderName = await writeFolder(fileTable);
-			if (folderName !== null) {
-				this.#document.markSaved();
-				this.#document.markFilesSaved(madePathList);
-				this.#showStatus(readViewerText("savedFolder", [folderName, fileTable.size]));
+			const folderHandle = knownHandle !== null ? knownHandle : await chooseFolder();
+			if (folderHandle === null) {
+				return false;
 			}
+			if (folderHandle !== this.#folderHandle) {
+				this.#forgetSavePlace();
+				this.#folderHandle = folderHandle;
+				if (this.readSceneName() === readViewerText("untitled")) {
+					this.#document.setSource({ ...this.#document.getSource(), name: folderHandle.name });
+				}
+			}
+			fileTable.set(this.readSceneName() + SCENE_FILE_SUFFIX, this.#document.toText());
+			const changedTable = new System.Map(System.Array.from(fileTable).filter(([path, contents]) => this.#folderFileTable.get(path) !== contents));
+			await writeFolder(folderHandle, changedTable);
+			this.#folderFileTable = fileTable;
+			this.#document.markSaved();
+			this.#document.markFilesSaved(madePathList);
+			this.#showStatus(readViewerText("savedFolder", [folderHandle.name, changedTable.size]));
+			return true;
 		}
 		catch (error) {
 			this.#reportError(error);
+			return false;
 		}
 	}
 
@@ -2107,13 +2409,13 @@ class SceneViewer {
 	}
 
 	//==============================================================================
-	// 씬 파일로 내려받기. (만든 프리팹 파일도 함께)
+	// 씬 파일로 내려받기. (만든 프리팹과 지형 파일도 함께)
 	//==============================================================================
 	downloadScene() {
 		if (this.#document.getScene() !== null) {
 			const madePathList = this.#document.getMadeFileList();
 			for (const path of madePathList) {
-				downloadBlob(new System.Blob([this.#document.getFileBytes(path)], { type: "application/json" }), readFileName(path));
+				downloadBlob(new System.Blob([this.#document.getFileBytes(path)], { type: JSON_FILE_PATTERN.test(path) ? "application/json" : "application/octet-stream" }), readFileName(path));
 			}
 			this.#document.markFilesSaved(madePathList);
 			downloadBlob(new System.Blob([this.#document.toText()], { type: "application/json" }), this.readSceneName() + SCENE_FILE_SUFFIX);
@@ -2214,10 +2516,19 @@ function findSlot(data) {
 function attachModel(data, path) {
 	const slot = findSlot(data);
 	if (slot === null) {
-		return { ...data, objects: [...readList(data, "objects"), { name: "model", isSlot: true, model: path }] };
+		return { ...data, objects: [...readList(data, "objects"), { name: "model", isSlot: true, ...replaceModelPath({}, path) }] };
 	}
 	const { animation, mesh, prefab, ...rest } = slot;
-	return writeValue(data, ["objects", { name: slot.name }], { ...rest, model: path });
+	return writeValue(data, ["objects", { name: slot.name }], replaceModelPath(rest, path));
+}
+
+//==============================================================================
+// 물체의 모델 바꾸기. (새로 놓는 VRM 은 저의 툰 재질로 그린다, VRM 끼리 바꾸면 켜고 끈 것을 따른다)
+//==============================================================================
+function replaceModelPath(object, path) {
+	const { isMtoonFollowed, ...rest } = object;
+	const isFollowed = VRM_FILE_PATTERN.test(path) && (isMtoonFollowed === true || object.model === undefined || !VRM_FILE_PATTERN.test(object.model));
+	return isFollowed ? { ...rest, model: path, isMtoonFollowed: true } : { ...rest, model: path };
 }
 
 //==============================================================================

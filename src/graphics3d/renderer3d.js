@@ -578,8 +578,22 @@ export function uploadLightEnvironment(webGL2RenderingContext, shaderProgram, li
 	webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("groundColor"), groundColor[0], groundColor[1], groundColor[2]);
 	webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("fillDirection"), fillLight.direction[0], fillLight.direction[1], fillLight.direction[2]);
 	webGL2RenderingContext.uniform3f(shaderProgram.getUniformLocation("fillColor"), fillLight.color[0], fillLight.color[1], fillLight.color[2]);
-	const pointLights = lightEnvironment.getPointLights();
-	const pointLightCount = lightEnvironment.getPointLightCount();
+	uploadPointLights(webGL2RenderingContext, shaderProgram, lightEnvironment.getPointLights(), null, lightEnvironment.getPointLightCount(), renderOrigin, removedPointParts);
+}
+
+//==============================================================================
+// 점광과 스포트라이트를 여덟 칸 유니폼에 올리기. (앞의 pointLightCount 개, placedIndices 를 주면 칸마다 그 번호의 빛)
+//==============================================================================
+/**
+ * @param { WebGL2RenderingContext } webGL2RenderingContext - 렌더링 컨텍스트.
+ * @param { ShaderProgram } shaderProgram - 올릴 프로그램. (지금 쓰는 것)
+ * @param { Array<object> } pointLights - LightEnvironment.getPointLights 의 결과.
+ * @param { Int32Array | null } placedIndices - 칸마다 놓을 빛 번호. (빈 칸은 -1, null 이면 칸 번호와 같은 빛)
+ * @param { number } pointLightCount - 셰이더가 볼 칸 수.
+ * @param { Array<number> } renderOrigin - 렌더 원점.
+ * @param { number } removedPointParts - 기여를 없앨 점광 갈래. (LIGHT_UPLOAD_NO_POINT_* 의 합)
+ */
+export function uploadPointLights(webGL2RenderingContext, shaderProgram, pointLights, placedIndices, pointLightCount, renderOrigin, removedPointParts) {
 	const positionValues = POINT_POSITION_VALUES;
 	const colorValues = POINT_COLOR_VALUES;
 	const shapeValues = POINT_SHAPE_VALUES;
@@ -594,7 +608,10 @@ export function uploadLightEnvironment(webGL2RenderingContext, shaderProgram, li
 	const isDecayRemoved = (removedPointParts & LIGHT_UPLOAD_NO_POINT_DECAY) !== 0;
 	const isSpotRemoved = (removedPointParts & LIGHT_UPLOAD_NO_POINT_SPOT) !== 0;
 	for (let lightIndex = 0; lightIndex < pointLightCount; ++lightIndex) {
-		const pointLight = pointLights[lightIndex];
+		if (placedIndices !== null && placedIndices[lightIndex] < 0) {
+			continue;
+		}
+		const pointLight = pointLights[placedIndices !== null ? placedIndices[lightIndex] : lightIndex];
 		positionValues.set([pointLight.position[0] - renderOrigin[0], pointLight.position[1] - renderOrigin[1], pointLight.position[2] - renderOrigin[2], isRangeRemoved ? 0 : pointLight.range], lightIndex * 4);
 		colorValues.set([pointLight.color[0] * pointLight.intensity, pointLight.color[1] * pointLight.intensity, pointLight.color[2] * pointLight.intensity], lightIndex * 3);
 		shapeValues.set([isDecayRemoved ? 0 : pointLight.decay, pointLight.rangeExponent, pointLight.wrap], lightIndex * 3);
@@ -761,7 +778,7 @@ function isSameOptionsSnapshot(entry, options) {
  * @param { ArrayLike<number> } elements - 행렬의 수를 담은 배열. (열 우선 16 개, 맨 아래 줄은 읽지 않는다)
  * @param { number } offset - elements 안의 행렬 자리.
  */
-function writeTransformedSphere(sphere, center, radius, elements, offset) {
+export function writeTransformedSphere(sphere, center, radius, elements, offset) {
 	sphere[0] = elements[offset] * center[0] + elements[offset + 4] * center[1] + elements[offset + 8] * center[2] + elements[offset + 12];
 	sphere[1] = elements[offset + 1] * center[0] + elements[offset + 5] * center[1] + elements[offset + 9] * center[2] + elements[offset + 13];
 	sphere[2] = elements[offset + 2] * center[0] + elements[offset + 6] * center[1] + elements[offset + 10] * center[2] + elements[offset + 14];
