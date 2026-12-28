@@ -264,6 +264,7 @@ export { GamepadKind, readGamepadKind } from "./src/core/gamepadmanager.js";
 export { Camera3D } from "./src/graphics3d/camera3d.js";
 export { LodGroup, LodFadeMode } from "./src/graphics3d/lodgroup.js";
 export { TerrainData, TERRAIN_MAXIMUM_LAYERS, TERRAIN_MAXIMUM_RESOLUTION } from "./src/graphics3d/terraindata.js";
+export { FoliageData, FOLIAGE_MAXIMUM_LEVELS, FOLIAGE_MAXIMUM_TYPES } from "./src/graphics3d/foliagedata.js";
 export { Terrain3D } from "./src/graphics3d/terrain3d.js";
 export { TerrainLayerSet } from "./src/graphics3d/terrainlayerset.js";
 export { TerrainMaterial, TerrainToonMaterial } from "./src/graphics3d/terrainmaterial.js";
