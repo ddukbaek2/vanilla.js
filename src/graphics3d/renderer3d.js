@@ -1387,6 +1387,19 @@ export class InstanceLayout3D {
 	getMatrixChunk() {
 		return this.#matrixChunk;
 	}
+
+	//==============================================================================
+	// 인스턴스마다의 점광 번호 어트리뷰트 자리 반환. (엔진의 뿌리기만 쓴다, 버퍼의 pointLightCells 로 고른 번호를 이 자리에 붙인다)
+	// - 사용자 어트리뷰트의 마지막 자리다. (선 번호도, 셋째 사용자 어트리뷰트도 없을 때만 비어 있다)
+	//==============================================================================
+	/**
+	 * @returns { number } 자리. (받지 않는 꼴이면 -1, 버퍼 전체가 같은 번호를 유니폼으로 받는다)
+	 * @private
+	 */
+	getPointLightLocation() {
+		const isUsed = this.#attributes.some((attribute) => attribute.location === TOON_INSTANCE_LINE_ID_LOCATION);
+		return this.#matrixChunk !== "" && !isUsed ? TOON_INSTANCE_LINE_ID_LOCATION : -1;
+	}
 }
 
 
@@ -3373,7 +3386,7 @@ export class Renderer3D extends Object {
 		const glUsage = usage === ToonBufferUsage.dynamic ? webGL2RenderingContext.DYNAMIC_DRAW : webGL2RenderingContext.STATIC_DRAW;
 		const buffer = this.createArrayBuffer(data, glUsage);
 		const copy = instanceLayout.hasMatrix() ? new System.Float32Array(data) : null;
-		return { layout: instanceLayout, buffer: buffer, usage: glUsage, floatCount: data.length, vertexArrays: new Map(), generation: 0, bounds: readInstanceBounds(instanceLayout, data), data: copy, renderer: this, uniformValues: null };
+		return { layout: instanceLayout, buffer: buffer, usage: glUsage, floatCount: data.length, vertexArrays: new Map(), generation: 0, bounds: readInstanceBounds(instanceLayout, data), data: copy, renderer: this, uniformValues: null, pointLightCells: null, pointLightLists: null };
 	}
 
 	//==============================================================================
@@ -3458,6 +3471,15 @@ export class Renderer3D extends Object {
 			}
 		}
 		instanceBuffer.vertexArrays.clear();
+		if (instanceBuffer.pointLightLists !== null) {
+			for (const list of instanceBuffer.pointLightLists) {
+				if (list !== null) {
+					webGL2RenderingContext.deleteBuffer(list.buffer);
+				}
+			}
+		}
+		instanceBuffer.pointLightLists = null;
+		instanceBuffer.pointLightCells = null;
 		webGL2RenderingContext.deleteBuffer(instanceBuffer.buffer);
 		instanceBuffer.buffer = null;
 		instanceBuffer.floatCount = 0;
@@ -4257,7 +4279,7 @@ export class Renderer3D extends Object {
 			this.attachLayoutAttributes(instanceBuffer.layout, instanceBuffer.buffer);
 		}
 		webGL2RenderingContext.bindVertexArray(null);
-		const vertexArrays = { body: body, outline: outline };
+		const vertexArrays = { body: body, outline: outline, pointLightBuffer: null };
 		instanceBuffer.vertexArrays.set(mesh, vertexArrays);
 		return vertexArrays;
 	}

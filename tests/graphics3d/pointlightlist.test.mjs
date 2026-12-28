@@ -6,8 +6,10 @@
 // - 4. 옛 유니폼 여덟 칸에 놓기: 그림자를 받는 빛은 제 번호의 자리, 나머지는 그 밖의 자리다.
 // - 5. 한도: 장면 512 개, 물체마다 8 개, setPointLightLimit 과 품질 항목은 물체마다의 수를 정한다.
 // - 6. 묶은 번호를 푸는 셰이더 글의 int 는 모두 highp 다. (조각 셰이더의 int 는 처음에 mediump 라 16 비트로 셈하는 GPU 가 번호를 잃는다)
+// - 7. 인스턴스 꼴의 번호 자리: 행렬 조각을 단 꼴(뿌리기)만, 사용자 어트리뷰트의 마지막 자리가 비었을 때 그 자리다. (번호 16 개 안)
 //==============================================================================
 import { LightEnvironment, LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS, LIGHT_ENVIRONMENT_MAXIMUM_SCENE_POINT_LIGHTS } from "../../import.js";
+import { InstanceLayout3D } from "../../src/graphics3d/renderer3d.js";
 import { PointLightList } from "../../src/graphics3d/pointlightlist.js";
 import fs from "node:fs";
 import { check, checkEqual, finish } from "../testcheck.mjs";
@@ -112,4 +114,12 @@ const source = fs.readFileSync(new URL("../../src/graphics3d/pointlightlist.js",
 for (const text of ["highp int readPointLightIndex(int slot)", "highp int indexPair = ", "highp int index = (slot & 1)", "void selectPointLight(highp int index)", "highp int index = readPointLightIndex(slot);"]) {
 	check(source.includes(text), `번호를 32 비트로 풂: ${text}`);
 }
+
+// 7. 인스턴스 꼴의 번호 자리.
+const twoAttributes = [{ name: "instancePlacement", size: 4 }, { name: "instanceTurn", size: 4 }, { name: "instanceTint", size: 4 }];
+const matrixChunk = "mat4 readInstanceMatrix(mat4 objectMatrix, vec3 localPosition) { return objectMatrix; }";
+checkEqual(new InstanceLayout3D(twoAttributes, matrixChunk).getPointLightLocation(), 15, "행렬 조각을 단 꼴");
+checkEqual(new InstanceLayout3D(twoAttributes).getPointLightLocation(), -1, "사용자가 지은 꼴은 버퍼 전체가 같은 번호");
+checkEqual(new InstanceLayout3D([...twoAttributes, { name: "instanceExtra", size: 1 }], matrixChunk).getPointLightLocation(), -1, "마지막 자리를 쓰는 꼴");
+checkEqual(new InstanceLayout3D([...twoAttributes, { name: "instanceLineId", size: 1 }], matrixChunk).getPointLightLocation(), -1, "선 번호를 쓰는 꼴");
 finish("pointlightlist");

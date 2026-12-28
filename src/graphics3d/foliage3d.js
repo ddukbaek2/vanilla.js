@@ -23,6 +23,8 @@ const WIND_VECTOR_COUNT = 4;
 // 버퍼의 가장 작은 인스턴스 수와 늘릴 때의 여유.
 const MINIMUM_CAPACITY = 64;
 const CAPACITY_MARGIN = 1.25;
+// 점광을 고를 칸 하나의 수 개수. (구의 가운데 셋, 반지름, 인스턴스 수, ToonRenderer 의 applyCellPointLights 가 읽는다)
+const POINT_LIGHT_CELL_VALUE_COUNT = 5;
 // 그림자를 고르는 눈 자리를 끊는 칸. (그림자 거리의 이만큼마다, 카메라가 조금 움직일 때 구운 그림자를 다시 굽지 않게)
 const SHADOW_EYE_STEP_COUNT = 64;
 // 바람의 세 물결의 빠르기. (돌풍, 좌우 흔들림, 잔떨림 둘, 초마다 라디안)
@@ -152,6 +154,8 @@ function writeCellDistances(point, cell, result) {
 // - 단계: setTypeLevels 가 종류의 단계마다 메시와 재질을 준다. 거리는 FoliageData 의 단계 endDistance 이고 엔진 전역 LOD 배율(Engine.setLodBias)이 곱해진다.
 //   단계 사이와 끝 거리에서는 fadeRatio 만큼의 폭에서 엇갈린 디더로 바뀐다. (LodGroup 의 교차 페이드와 같은 디더, 그림자와 선의 판도 같이)
 // - 그림자: 종류의 shadowDistance 안의 것만, 화면 밖의 칸도 드리운다. 그리기 줄에는 그림자만 드리우는 항목으로 따로 담는다. (isShadowOnly)
+// - 점광: 장면의 점광과 스포트라이트가 여덟보다 많으면 칸마다 그 칸에 닿는 센 여덟을 고른다. 그리기 수는 늘지 않는다. (LightEnvironment 의 설명)
+//   한 칸에 닿는 빛이 여덟보다 많으면 FoliageData 의 cellSize 를 줄인다.
 // - 재질: LitMaterial, UnlitMaterial, 툰 재질을 모두 받는다. 부분마다의 꼴은 DrawQueue3D.addMesh 와 같다. (바깥선, 알파 시험, 양면, 스텐실) 심은 것의 틴트는 바탕색에 곱한다.
 // - 바람: setWind 로 방향과 세기와 빠르기를 준다. 종류의 windInfluence 를 곱하고, 바람이 없거나 0 인 종류는 셈이 셰이더에 없다.
 // - 자리: 심은 것의 자리는 setPosition 이 정한 원점에서 잰다. Terrain3D.setPosition 과 같은 값을 주면 지형 자료의 좌표로 심은 것이 지형 위에 놓인다.
@@ -465,6 +469,7 @@ export class Foliage3D extends Object {
 			}
 			const windReach = type.reach * windInfluence;
 			this.writeSlot(level.view, isWindy, windReach);
+			this.writeSlotLightCells(level.view, type.reach + windReach);
 			this.writeSlotValues(level.view, [eye[0], eye[1], eye[2], distanceScale, startDistance, startWidth, endDistance, endDistance * settings.fadeRatio, ...windValues]);
 			this.writeSlot(level.shadow, isWindy, windReach);
 			this.writeSlotValues(level.shadow, [shadowEye[0], shadowEye[1], shadowEye[2], distanceScale, startDistance, startWidth, shadowEndDistance, shadowEndDistance * settings.fadeRatio, ...windValues]);
@@ -518,6 +523,51 @@ export class Foliage3D extends Object {
 		}
 		if (slot.buffer.bounds !== null) {
 			slot.buffer.bounds.radius = slot.buffer.bounds.placementRadius + slot.buffer.bounds.scale * windReach;
+		}
+	}
+
+	//==============================================================================
+	// 몸을 그릴 버퍼에 칸마다의 경계 구와 심은 수 적기. (장면의 점광이 많을 때 렌더러가 칸마다 빛을 고른다, 달라졌을 때만 다시 적는다)
+	//==============================================================================
+	/**
+	 * @param { object } slot 단계의 인스턴스 자리. (칸은 버퍼에 담은 차례)
+	 * @param { number } reach 배율 1 인 것이 심은 자리에서 닿는 거리. (바람에 옮겨지는 거리까지)
+	 * @private
+	 */
+	writeSlotLightCells(slot, reach) {
+		if (slot.buffer === null) {
+			return;
+		}
+		if (slot.buffer.pointLightCells === null) {
+			slot.buffer.pointLightCells = { count: 0, values: new System.Float64Array(0), offset: this.#worldOffset, generation: 0 };
+		}
+		const lightCells = slot.buffer.pointLightCells;
+		const cells = slot.cells;
+		let isChanged = lightCells.count !== cells.length;
+		if (lightCells.values.length < cells.length * POINT_LIGHT_CELL_VALUE_COUNT) {
+			lightCells.values = new System.Float64Array(cells.length * POINT_LIGHT_CELL_VALUE_COUNT * 2);
+		}
+		const values = lightCells.values;
+		for (let index = 0; index < cells.length; ++index) {
+			const cell = cells[index];
+			const offset = index * POINT_LIGHT_CELL_VALUE_COUNT;
+			const sizeX = cell.maximum[0] - cell.minimum[0];
+			const sizeY = cell.maximum[1] - cell.minimum[1];
+			const sizeZ = cell.maximum[2] - cell.minimum[2];
+			const centerX = (cell.minimum[0] + cell.maximum[0]) * 0.5;
+			const centerY = (cell.minimum[1] + cell.maximum[1]) * 0.5;
+			const centerZ = (cell.minimum[2] + cell.maximum[2]) * 0.5;
+			const radius = System.Math.sqrt(sizeX * sizeX + sizeY * sizeY + sizeZ * sizeZ) * 0.5 + cell.maximumScale * reach;
+			isChanged = isChanged || values[offset] !== centerX || values[offset + 1] !== centerY || values[offset + 2] !== centerZ || values[offset + 3] !== radius || values[offset + 4] !== cell.ids.length;
+			values[offset] = centerX;
+			values[offset + 1] = centerY;
+			values[offset + 2] = centerZ;
+			values[offset + 3] = radius;
+			values[offset + 4] = cell.ids.length;
+		}
+		if (isChanged) {
+			lightCells.count = cells.length;
+			lightCells.generation += 1;
 		}
 	}
 

@@ -2984,6 +2984,7 @@ const IDENTITY_ELEMENTS = new Matrix4().getElements(); // 인스턴스 버퍼 �
 const INSTANCE_BUFFER_SPHERE = [0, 0, 0, 0]; // 인스턴스 버퍼 거르기의 경계 구 칸. (다시 쓴다)
 const POINT_LIGHT_SPHERE = [0, 0, 0, 0]; // 점광을 고를 물체의 경계 구. (렌더 원점을 뺀 자리, 다시 쓴다)
 const POINT_LIGHT_LIST_VALUES = [0, 0, 0, 0]; // 보통 그리기의 빛 번호 목록 칸. (다시 쓴다)
+const POINT_LIGHT_CELL_VALUE_COUNT = 5; // 뿌리기의 칸 하나의 수 개수. (구의 가운데 셋, 반지름, 인스턴스 수, 고른 쪽은 번호 넷과 인스턴스 수)
 const PLACED_POINT_LIGHTS = new System.Int32Array(TOON_MAXIMUM_POINT_LIGHTS); // 고른 점광을 여덟 칸 유니폼에 놓을 자리. (다시 쓴다)
 const PROBE_SPHERE = [0, 0, 0, 0]; // 프로브를 고를 물체의 월드 경계 구. (다시 쓴다)
 const PROBE_SELECTION = { first: null, second: null }; // 고른 반사 프로브. (다시 쓴다)
@@ -9468,7 +9469,8 @@ export class ToonRenderer extends Renderer3D {
 	// 이 그리기에 걸 점광 고르기. (장면의 점광이 TOON_MAXIMUM_POINT_LIGHTS 보다 많을 때, 몸 프로그램을 쓰는 중에 부른다)
 	// - 번호 목록을 도는 프로그램: 보통 그리기는 고른 번호를 유니폼 하나로, 묶어 그린 인스턴스는 저마다 고른 번호를 인스턴스 어트리뷰트로 준다. 빛 값은 장면의 유니폼 블록에 한 번 올린다.
 	// - 그 밖의 프로그램(짓는 동안 대신 그리는 몸, 점광 유니폼을 직접 읽는 재질): 고른 점광을 여덟 칸 유니폼에 모아 올린다. 묶어 그린 인스턴스는 모두를 두르는 구로 한 번 고른다.
-	// - 영구 인스턴스 버퍼는 버퍼 전체를 물체 하나로 보고 고른다. 경계를 모르는 그리기는 카메라에 가까운 빛부터 고른다.
+	// - 영구 인스턴스 버퍼는 버퍼 전체를 물체 하나로 보고 고른다. 뿌리기(Foliage3D)의 버퍼는 칸마다 고른 번호를 인스턴스 어트리뷰트로 준다. (applyCellPointLights)
+	//   경계를 모르는 그리기는 카메라에 가까운 빛부터 고른다.
 	//==============================================================================
 	/**
 	 * @param { object } entry - 몸 프로그램 칸.
@@ -9492,6 +9494,12 @@ export class ToonRenderer extends Renderer3D {
 			this.#pointLightList.bind(record);
 			if (draw.drawBoundsKind === DRAW_BOUNDS_INSTANCE_DATA) {
 				frameStatistics.culledPointLightCount += record.lightCount - this.applyInstancePointLights(record, draw, limit, isBoundsTrusted, isBakedSkipped);
+				this.writeUniformFloats(entry.program, "drawPointLights", 4, -1, 0, 0, 0);
+				return;
+			}
+			const maximumCount = draw.instanceBuffer !== null && draw.instanceBuffer.pointLightCells !== null ? this.applyCellPointLights(record, draw, limit, isBoundsTrusted, isBakedSkipped) : -1;
+			if (maximumCount >= 0) {
+				frameStatistics.culledPointLightCount += record.lightCount - maximumCount;
 				this.writeUniformFloats(entry.program, "drawPointLights", 4, -1, 0, 0, 0);
 				return;
 			}
@@ -9652,6 +9660,121 @@ export class ToonRenderer extends Renderer3D {
 			webGL2RenderingContext.bindVertexArray(null);
 		}
 		return maximumCount;
+	}
+
+	//==============================================================================
+	// 뿌리기의 칸마다 점광을 골라 그 칸의 인스턴스에 인스턴스 어트리뷰트로 올리기.
+	// - 칸, 장면의 점광, 옮김이 그대로면 다시 고르지 않는다. 다시 골라도 칸마다의 인스턴스 수와 번호가 그대로면 올리지 않는다. (카메라 상대 그리기의 렌더 원점은 번호를 바꾸지 않는다)
+	// - 버퍼 하나를 여러 메시(줄기와 잎)가 같이 쓰므로 번호 버퍼도 같이 쓴다. 경계를 믿는지와 구운 점광을 빼는지가 다른 그리기만 번호 버퍼가 따로다.
+	//==============================================================================
+	/**
+	 * @param { object } record - PointLightList.readRecord 의 칸.
+	 * @param { object } draw - applyDrawPointLights 의 draw. (instanceBuffer.pointLightCells 는 { count, values (칸마다 구의 가운데 셋, 반지름, 인스턴스 수), offset (버퍼 전체의 월드 옮김), generation })
+	 * @param { number } limit - 칸 하나가 받을 수의 한도.
+	 * @param { boolean } isBoundsTrusted - 경계를 믿는지.
+	 * @param { boolean } isBakedSkipped - 직접까지 구운 점광을 뺄지.
+	 * @returns { number } 가장 많이 고른 칸의 수. (칸의 인스턴스 수가 그리는 수보다 적으면 -1, 버퍼 전체로 고른다)
+	 * @private
+	 */
+	applyCellPointLights(record, draw, limit, isBoundsTrusted, isBakedSkipped) {
+		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		const instanceBuffer = draw.instanceBuffer;
+		const cells = instanceBuffer.pointLightCells;
+		if (instanceBuffer.pointLightLists === null) {
+			instanceBuffer.pointLightLists = [null, null, null, null];
+		}
+		const listIndex = (isBoundsTrusted ? 1 : 0) + (isBakedSkipped ? 2 : 0);
+		let list = instanceBuffer.pointLightLists[listIndex];
+		if (list === null) {
+			list = { buffer: webGL2RenderingContext.createBuffer(), pointLights: null, limit: -1, generation: -1, offset: [0, 0, 0], values: new System.Float32Array(0), cellCount: -1, instanceCount: 0, maximumCount: 0 };
+			instanceBuffer.pointLightLists[listIndex] = list;
+		}
+		const offset = cells.offset;
+		if (list.pointLights !== record.pointLights || list.limit !== limit || list.generation !== cells.generation || list.offset[0] !== offset[0] || list.offset[1] !== offset[1] || list.offset[2] !== offset[2]) {
+			list.pointLights = record.pointLights;
+			list.limit = limit;
+			list.generation = cells.generation;
+			for (let axis = 0; axis < 3; ++axis) {
+				list.offset[axis] = offset[axis];
+			}
+			this.uploadCellPointLights(record, cells, list, limit, isBoundsTrusted, isBakedSkipped);
+		}
+		if (list.instanceCount < draw.instanceCount) {
+			return -1;
+		}
+		const vertexArrays = instanceBuffer.vertexArrays.get(draw.mesh);
+		if (vertexArrays.pointLightBuffer !== list.buffer) {
+			vertexArrays.pointLightBuffer = list.buffer;
+			const location = instanceBuffer.layout.getPointLightLocation();
+			webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, list.buffer);
+			webGL2RenderingContext.bindVertexArray(draw.vertexArray);
+			webGL2RenderingContext.enableVertexAttribArray(location);
+			webGL2RenderingContext.vertexAttribPointer(location, 4, webGL2RenderingContext.FLOAT, false, 16, 0);
+			webGL2RenderingContext.vertexAttribDivisor(location, 1);
+			webGL2RenderingContext.bindVertexArray(null);
+		}
+		return list.maximumCount;
+	}
+
+	//==============================================================================
+	// 칸마다 점광을 고르고 달라졌으면 번호 버퍼 올리기. (applyCellPointLights 가 부른다)
+	//==============================================================================
+	/**
+	 * @param { object } record - PointLightList.readRecord 의 칸.
+	 * @param { object } cells - 인스턴스 버퍼의 pointLightCells.
+	 * @param { object } list - 인스턴스 버퍼의 pointLightLists 의 칸. (values 는 칸마다 번호 넷과 인스턴스 수)
+	 * @param { number } limit - 칸 하나가 받을 수의 한도.
+	 * @param { boolean } isBoundsTrusted - 경계를 믿는지.
+	 * @param { boolean } isBakedSkipped - 직접까지 구운 점광을 뺄지.
+	 * @private
+	 */
+	uploadCellPointLights(record, cells, list, limit, isBoundsTrusted, isBakedSkipped) {
+		const cellValues = cells.values;
+		const cellCount = cells.count;
+		const shiftX = cells.offset[0] - record.renderOrigin[0];
+		const shiftY = cells.offset[1] - record.renderOrigin[1];
+		const shiftZ = cells.offset[2] - record.renderOrigin[2];
+		let isChanged = list.cellCount !== cellCount;
+		if (list.values.length < cellCount * POINT_LIGHT_CELL_VALUE_COUNT) {
+			list.values = new System.Float32Array(cellCount * POINT_LIGHT_CELL_VALUE_COUNT * 2);
+		}
+		const values = list.values;
+		const selectedValues = POINT_LIGHT_LIST_VALUES;
+		list.cellCount = cellCount;
+		list.instanceCount = 0;
+		list.maximumCount = 0;
+		for (let offset = 0; offset < cellCount * POINT_LIGHT_CELL_VALUE_COUNT; offset += POINT_LIGHT_CELL_VALUE_COUNT) {
+			const selectedCount = PointLightList.selectPointLights(record, cellValues[offset] + shiftX, cellValues[offset + 1] + shiftY, cellValues[offset + 2] + shiftZ, cellValues[offset + 3], limit, isBoundsTrusted, isBakedSkipped);
+			PointLightList.writeSelectedList(selectedValues, 0, selectedCount);
+			for (let component = 0; component < 4; ++component) {
+				isChanged = isChanged || values[offset + component] !== selectedValues[component];
+				values[offset + component] = selectedValues[component];
+			}
+			isChanged = isChanged || values[offset + 4] !== cellValues[offset + 4];
+			values[offset + 4] = cellValues[offset + 4];
+			list.instanceCount += cellValues[offset + 4];
+			list.maximumCount = System.Math.max(list.maximumCount, selectedCount);
+		}
+		if (!isChanged || list.instanceCount === 0) {
+			return;
+		}
+		if (this.#pointLightListData.length < list.instanceCount * 4) {
+			this.#pointLightListData = new System.Float32Array(list.instanceCount * 4);
+		}
+		const listData = this.#pointLightListData;
+		let writeOffset = 0;
+		for (let offset = 0; offset < cellCount * POINT_LIGHT_CELL_VALUE_COUNT; offset += POINT_LIGHT_CELL_VALUE_COUNT) {
+			for (let index = 0; index < values[offset + 4]; ++index) {
+				listData[writeOffset] = values[offset];
+				listData[writeOffset + 1] = values[offset + 1];
+				listData[writeOffset + 2] = values[offset + 2];
+				listData[writeOffset + 3] = values[offset + 3];
+				writeOffset += 4;
+			}
+		}
+		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, list.buffer);
+		webGL2RenderingContext.bufferData(webGL2RenderingContext.ARRAY_BUFFER, listData, webGL2RenderingContext.DYNAMIC_DRAW, 0, writeOffset);
 	}
 
 	//==============================================================================

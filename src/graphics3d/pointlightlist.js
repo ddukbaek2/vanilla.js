@@ -8,7 +8,7 @@ import { LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS, LIGHT_ENVIRONMENT_MAXIMUM_SCENE
 //==============================================================================
 // 전역 상수 목록.
 //==============================================================================
-export const POINT_LIGHT_LIST_ATTRIBUTE_LOCATION = 13; // 인스턴스마다의 빛 번호 어트리뷰트 자리. (사용자 인스턴스 꼴의 첫 자리와 같다, 꼴이 있는 그리기는 유니폼으로 받는다)
+export const POINT_LIGHT_LIST_ATTRIBUTE_LOCATION = 13; // 인스턴스마다의 빛 번호 어트리뷰트 자리. (사용자 인스턴스 꼴의 첫 자리와 같다, 꼴이 있는 그리기는 InstanceLayout3D.getPointLightLocation 의 자리나 유니폼으로 받는다)
 const POINT_LIGHT_LIST_ATTRIBUTE_NAME = "instancePointLights";
 const POINT_LIGHT_LIST_UNIFORM_NAME = "drawPointLights";
 const POINT_LIGHT_PAGE_NAMES = ["PointLightPage0", "PointLightPage1"]; // 빛 값 블록 둘. (WebGL2 가 보장하는 블록 크기 16KB 씩)
@@ -153,13 +153,15 @@ export function insertPointLightList(sources, request) {
 	if (mainIndex < 0 || hasPointLightName(fragmentShader)) {
 		return null;
 	}
-	const isInstanceRead = (request.instanceLayout === undefined || request.instanceLayout === null) && !System.Object.values(sources.attributeLocationTable).includes(POINT_LIGHT_LIST_ATTRIBUTE_LOCATION);
+	const instanceLayout = request.instanceLayout !== undefined ? request.instanceLayout : null;
+	const listLocation = instanceLayout === null ? POINT_LIGHT_LIST_ATTRIBUTE_LOCATION : instanceLayout.getPointLightLocation();
+	const isInstanceRead = listLocation >= 0 && !System.Object.values(sources.attributeLocationTable).includes(listLocation);
 	const declaration = `uniform highp vec4 ${POINT_LIGHT_LIST_UNIFORM_NAME};\nflat out highp vec4 pointLightList;\n${isInstanceRead ? `in highp vec4 ${POINT_LIGHT_LIST_ATTRIBUTE_NAME};\n` : ""}`;
 	const readList = isInstanceRead ? `${POINT_LIGHT_LIST_UNIFORM_NAME}.x < -0.5 ? ${POINT_LIGHT_LIST_ATTRIBUTE_NAME} : ${POINT_LIGHT_LIST_UNIFORM_NAME}` : POINT_LIGHT_LIST_UNIFORM_NAME;
 	return {
 		vertexShader: `${vertexShader.slice(0, mainIndex)}${declaration}${mainText}	pointLightList = ${readList};\n${vertexShader.slice(mainIndex + mainText.length)}`,
 		fragmentShader: fragmentShader,
-		attributeLocationTable: isInstanceRead ? { ...sources.attributeLocationTable, [POINT_LIGHT_LIST_ATTRIBUTE_NAME]: POINT_LIGHT_LIST_ATTRIBUTE_LOCATION } : sources.attributeLocationTable,
+		attributeLocationTable: isInstanceRead ? { ...sources.attributeLocationTable, [POINT_LIGHT_LIST_ATTRIBUTE_NAME]: listLocation } : sources.attributeLocationTable,
 	};
 }
 
