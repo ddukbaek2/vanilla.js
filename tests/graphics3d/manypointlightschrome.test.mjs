@@ -14,6 +14,7 @@
 // - 11. 프로그램을 맡겨 짓는 동안에도 고른 빛으로 그린다.
 // - 12. 카메라 상대 그리기에서도 같은 빛을 고른다.
 // - 13. 점광 40 개를 적은 3D 씬 파일이 마지막 빛과 그 그림자까지 그린다.
+// - 14. 미리 짓기(prewarmDrawQueue)가 번호 목록을 도는 프로그램을 짓는다.
 //   puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
 //==============================================================================
 import fs from "node:fs";
@@ -387,6 +388,27 @@ try {
 			output.relativeList.push({ name: name, ...compare(drawScene("queue", material).pixels, reference.pixels) });
 			renderer.setCameraRelativeRendering(false);
 		}
+
+		// 14. 미리 짓기. (새 재질 둘을 담은 줄을 미리 지으면 첫 그리기가 짓는 것이 없다)
+		let linkCount = 0;
+		const originalLinkProgram = gl.linkProgram.bind(gl);
+		gl.linkProgram = (program) => {
+			linkCount += 1;
+			originalLinkProgram(program);
+		};
+		renderer.setPointLights(lightList);
+		const prewarmQueue = new DrawQueue3D();
+		const surfaceChunk = "void applySurface(inout ToonSurface surface) { surface.baseColor *= 0.8; }";
+		for (const material of [new ToonMaterial({ name: "manyLightPrewarm", surfaceChunk: surfaceChunk }), new LitMaterial({ name: "manyLightPrewarmLit", baseColorFactor: [0.5, 0.5, 0.5], opacity: 0.5 })]) {
+			prewarmQueue.addMesh(sphereMesh, objectList[3].matrix, { material: material });
+		}
+		await renderer.prewarmDrawQueue(prewarmQueue).wait();
+		output.prewarmLinkCount = linkCount;
+		linkCount = 0;
+		bindTarget();
+		prewarmQueue.drawWithMatrices(renderer, viewMatrix, projectionMatrix);
+		output.drawLinkCount = linkCount;
+		gl.linkProgram = originalLinkProgram;
 		output.glErrorList.push(gl.getError());
 		renderer.destroy();
 
@@ -453,6 +475,8 @@ check(result.asyncLast.maximumDifference <= result.asyncLast.maximumValue * 0.00
 for (const relative of result.relativeList) {
 	check(relative.maximumDifference <= relative.maximumValue * 0.01, "카메라 상대 그리기 " + relative.name + " (" + relative.maximumDifference + ")");
 }
+check(result.prewarmLinkCount > 0, "미리 지은 프로그램이 있음 (" + result.prewarmLinkCount + ")");
+checkEqual(result.drawLinkCount, 0, "미리 지은 뒤 첫 그리기가 짓는 프로그램");
 check(result.sceneFile.maximumValue > 60 && result.sceneFile.maximumDifference === 0, "점광 40 개의 3D 씬 파일 (" + result.sceneFile.maximumDifference + " / " + result.sceneFile.maximumValue + ")");
 check(result.glErrorList.every((glError) => glError === 0), "GL 오류 없음 (" + result.glErrorList.join() + ")");
 finish("manypointlightschrome");
