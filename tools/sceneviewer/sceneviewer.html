@@ -1046,6 +1046,10 @@
     return sum / amplitudeSum;
   }
   __name(readFractalNoise, "readFractalNoise");
+  function isStorableHeight(height) {
+    return System5.Number.isFinite(System5.Math.fround(height));
+  }
+  __name(isStorableHeight, "isStorableHeight");
   function readBrush(brush) {
     const strength = brush.strength !== void 0 ? brush.strength : 1;
     const falloff = brush.falloff !== void 0 ? brush.falloff : 0.5;
@@ -1171,7 +1175,7 @@
      * console.log(terrainData.getHeight(0, 0), terrainData.getHeight(2, 2), terrainData.getHeight(4, 4));
      */
     static createFromHeightSamples(samples, sampleWidth, sampleHeight, sampleMaximum, minimumHeight, maximumHeight, options = {}) {
-      if (!(sampleWidth >= 2) || !(sampleHeight >= 2) || samples.length < sampleWidth * sampleHeight || !(sampleMaximum > 0) || !System5.Number.isFinite(minimumHeight) || !System5.Number.isFinite(maximumHeight)) {
+      if (!(sampleWidth >= 2) || !(sampleHeight >= 2) || samples.length < sampleWidth * sampleHeight || !(sampleMaximum > 0) || !isStorableHeight(minimumHeight) || !isStorableHeight(maximumHeight)) {
         return null;
       }
       const terrainData = _TerrainData.create(options);
@@ -1192,7 +1196,11 @@
           const offset = sampleRow * sampleWidth + sampleColumn;
           const top = samples[offset] * (1 - blendX) + samples[offset + 1] * blendX;
           const bottom = samples[offset + sampleWidth] * (1 - blendX) + samples[offset + sampleWidth + 1] * blendX;
-          heights[row * resolution + column] = minimumHeight + (top * (1 - blendZ) + bottom * blendZ) * scale;
+          const height = minimumHeight + (top * (1 - blendZ) + bottom * blendZ) * scale;
+          if (!isStorableHeight(height)) {
+            return null;
+          }
+          heights[row * resolution + column] = height;
         }
       }
       return terrainData;
@@ -1396,11 +1404,11 @@
      * @param { number } column x 쪽 점 번호.
      * @param { number } row z 쪽 점 번호.
      * @param { number } height 높이. (미터)
-     * @returns { { column: number, row: number, columnCount: number, rowCount: number } | null } 바뀐 네모. (밖이거나 유한한 수가 아니면 null)
+     * @returns { { column: number, row: number, columnCount: number, rowCount: number } | null } 바뀐 네모. (밖이거나 f32 로 담을 수 있는 유한한 수가 아니면 null)
      */
     setHeight(column, row, height) {
       const resolution = this.#resolution;
-      if (!(column >= 0 && column < resolution && row >= 0 && row < resolution) || !System5.Number.isFinite(height)) {
+      if (!(column >= 0 && column < resolution && row >= 0 && row < resolution) || !isStorableHeight(height)) {
         return null;
       }
       this.#heights[row * resolution + column] = height;
@@ -1436,11 +1444,16 @@
     /**
      * @param { { column: number, row: number, columnCount: number, rowCount: number } } region 네모.
      * @param { ArrayLike<number> } heights 줄마다 이어 담은 높이.
-     * @returns { { column: number, row: number, columnCount: number, rowCount: number } | null } 바뀐 네모. (격자를 벗어나거나 수가 모자라면 쓰지 않고 null)
+     * @returns { { column: number, row: number, columnCount: number, rowCount: number } | null } 바뀐 네모. (격자를 벗어나거나 수가 모자라거나 f32 로 담을 수 있는 유한한 수가 아닌 높이가 있으면 쓰지 않고 null)
      */
     writeHeights(region, heights) {
       if (!this.isRegionInside(region, this.#resolution) || heights.length < region.columnCount * region.rowCount) {
         return null;
+      }
+      for (let index = 0; index < region.columnCount * region.rowCount; ++index) {
+        if (!isStorableHeight(heights[index])) {
+          return null;
+        }
       }
       for (let row = 0; row < region.rowCount; ++row) {
         const offset = (region.row + row) * this.#resolution + region.column;
@@ -1987,7 +2000,7 @@
      */
     levelHeights(brush, targetHeight) {
       const values = readBrush(brush);
-      if (values === null || !System5.Number.isFinite(targetHeight)) {
+      if (values === null || !isStorableHeight(targetHeight)) {
         return null;
       }
       const strength = clampUnit(values.strength);
@@ -2089,7 +2102,7 @@
       return bytes;
     }
     //==============================================================================
-    // 붓이 닿는 점마다 높이 바꾸기.
+    // 붓이 닿는 점마다 높이 바꾸기. (새 높이가 f32 의 범위를 넘는 점은 그대로 둔다)
     //==============================================================================
     /**
      * @param { object } brush 붓.
@@ -2111,7 +2124,10 @@
           const mask = readBrushMask(values, column * cellWidth - values.x, row * cellDepth - values.z);
           if (mask > 0) {
             const index = row * resolution + column;
-            this.#heights[index] = readNextHeight(this.#heights[index], mask, column, row);
+            const nextHeight = readNextHeight(this.#heights[index], mask, column, row);
+            if (isStorableHeight(nextHeight)) {
+              this.#heights[index] = nextHeight;
+            }
           }
         }
       }
@@ -2178,6 +2194,7 @@
   var FOLIAGE_VALUE_COUNT = 12;
   var COORDINATE_LIMIT = 1e6;
   var SCALE_LIMIT = 1e3;
+  var MINIMUM_HEIGHT_SCALE = System6.Math.fround(5e-5);
   var CELL_SIZE_LIMIT = 4096;
   var CELL_INDEX_OFFSET = 1048576;
   var CELL_INDEX_STRIDE = 2097152;
@@ -2345,7 +2362,7 @@
     if (System6.Math.abs(position[0]) > COORDINATE_LIMIT || System6.Math.abs(position[1]) > COORDINATE_LIMIT || System6.Math.abs(position[2]) > COORDINATE_LIMIT) {
       return null;
     }
-    if (!(widthScale >= 1e-3 && widthScale <= SCALE_LIMIT && heightScale >= 5e-5 && heightScale <= SCALE_LIMIT * 2)) {
+    if (!(widthScale >= 1e-3 && widthScale <= SCALE_LIMIT && heightScale >= MINIMUM_HEIGHT_SCALE && heightScale <= SCALE_LIMIT * 2)) {
       return null;
     }
     const length = System6.Math.sqrt(rotation[0] * rotation[0] + rotation[1] * rotation[1] + rotation[2] * rotation[2] + rotation[3] * rotation[3]);
@@ -2515,6 +2532,9 @@
     /** @private @type { number } */
     #generation = 1;
     // 바뀔 때마다 오른다.
+    /** @private @type { number } */
+    #cellSerial = 0;
+    // 칸을 지을 때마다 오른다. (칸의 generation, 종류가 달라도 겹치지 않아 종류의 번호가 밀려도 그리는 쪽이 다른 칸으로 안다)
     //==============================================================================
     // 생성. (create 와 createFromBytes 가 만든다)
     //==============================================================================
@@ -3646,7 +3666,8 @@
       cell.type.count += ids.length - previousIds.length;
       cell.ids = ids;
       cell.values = values.subarray(0, ids.length * FOLIAGE_VALUE_COUNT);
-      cell.generation = this.#generation;
+      this.#cellSerial += 1;
+      cell.generation = this.#cellSerial;
       if (ids.length === 0) {
         cell.type.cells.delete(cell.key);
         cell.type.cellList = null;
@@ -14562,6 +14583,61 @@ void main() {
     }
   }
   __name(runWithFileColors, "runWithFileColors");
+  function readStraightPixels(webGL2RenderingContext, source) {
+    const width = source.width;
+    const height = source.height;
+    const canvas = new System32.OffscreenCanvas(width, height);
+    const canvasRenderingContext = canvas.getContext("2d", { willReadFrequently: true });
+    canvasRenderingContext.drawImage(source, 0, 0);
+    const image = { width, height, data: new System32.Uint8Array(canvasRenderingContext.getImageData(0, 0, width, height).data.buffer) };
+    let isOpaque = true;
+    for (let offset = 3; isOpaque && offset < image.data.length; offset += 4) {
+      isOpaque = image.data[offset] === 255;
+    }
+    if (isOpaque || webGL2RenderingContext.isContextLost() || System32.Math.max(width, height) > webGL2RenderingContext.getParameter(webGL2RenderingContext.MAX_TEXTURE_SIZE)) {
+      return image;
+    }
+    const settingList = [
+      [webGL2RenderingContext.UNPACK_COLORSPACE_CONVERSION_WEBGL, webGL2RenderingContext.BROWSER_DEFAULT_WEBGL],
+      [webGL2RenderingContext.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false],
+      [webGL2RenderingContext.UNPACK_FLIP_Y_WEBGL, false],
+      [webGL2RenderingContext.UNPACK_ALIGNMENT, 4],
+      [webGL2RenderingContext.UNPACK_ROW_LENGTH, 0],
+      [webGL2RenderingContext.UNPACK_SKIP_ROWS, 0],
+      [webGL2RenderingContext.UNPACK_SKIP_PIXELS, 0],
+      [webGL2RenderingContext.PACK_ALIGNMENT, 4],
+      [webGL2RenderingContext.PACK_ROW_LENGTH, 0],
+      [webGL2RenderingContext.PACK_SKIP_ROWS, 0],
+      [webGL2RenderingContext.PACK_SKIP_PIXELS, 0]
+    ];
+    const previousList = settingList.map(([name]) => webGL2RenderingContext.getParameter(name));
+    const previousTexture = webGL2RenderingContext.getParameter(webGL2RenderingContext.TEXTURE_BINDING_2D);
+    const previousFramebuffer = webGL2RenderingContext.getParameter(webGL2RenderingContext.READ_FRAMEBUFFER_BINDING);
+    const previousUnpackBuffer = webGL2RenderingContext.getParameter(webGL2RenderingContext.PIXEL_UNPACK_BUFFER_BINDING);
+    const previousPackBuffer = webGL2RenderingContext.getParameter(webGL2RenderingContext.PIXEL_PACK_BUFFER_BINDING);
+    const texture = webGL2RenderingContext.createTexture();
+    const framebuffer = webGL2RenderingContext.createFramebuffer();
+    try {
+      settingList.forEach(([name, value]) => webGL2RenderingContext.pixelStorei(name, value));
+      webGL2RenderingContext.bindBuffer(webGL2RenderingContext.PIXEL_UNPACK_BUFFER, null);
+      webGL2RenderingContext.bindBuffer(webGL2RenderingContext.PIXEL_PACK_BUFFER, null);
+      webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, texture);
+      runWithFileColors(webGL2RenderingContext, source, () => webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, webGL2RenderingContext.RGBA8, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, source));
+      webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.READ_FRAMEBUFFER, framebuffer);
+      webGL2RenderingContext.framebufferTexture2D(webGL2RenderingContext.READ_FRAMEBUFFER, webGL2RenderingContext.COLOR_ATTACHMENT0, webGL2RenderingContext.TEXTURE_2D, texture, 0);
+      webGL2RenderingContext.readPixels(0, 0, width, height, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, image.data);
+    } finally {
+      webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.READ_FRAMEBUFFER, previousFramebuffer);
+      webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, previousTexture);
+      webGL2RenderingContext.bindBuffer(webGL2RenderingContext.PIXEL_UNPACK_BUFFER, previousUnpackBuffer);
+      webGL2RenderingContext.bindBuffer(webGL2RenderingContext.PIXEL_PACK_BUFFER, previousPackBuffer);
+      settingList.forEach(([name], index) => webGL2RenderingContext.pixelStorei(name, previousList[index]));
+      webGL2RenderingContext.deleteFramebuffer(framebuffer);
+      webGL2RenderingContext.deleteTexture(texture);
+    }
+    return image;
+  }
+  __name(readStraightPixels, "readStraightPixels");
 
   // src/core/graphic/compressedimage.js
   var CompressedImage = class extends Object2 {
@@ -15812,6 +15888,29 @@ void main() {
     return bigValue;
   }
   __name(readExactInteger, "readExactInteger");
+  function writeFlatNormals(positions, normals) {
+    for (let offset = 0; offset < positions.length; offset += 9) {
+      const firstX = positions[offset + 3] - positions[offset];
+      const firstY = positions[offset + 4] - positions[offset + 1];
+      const firstZ = positions[offset + 5] - positions[offset + 2];
+      const secondX = positions[offset + 6] - positions[offset];
+      const secondY = positions[offset + 7] - positions[offset + 1];
+      const secondZ = positions[offset + 8] - positions[offset + 2];
+      const crossX = firstY * secondZ - firstZ * secondY;
+      const crossY = firstZ * secondX - firstX * secondZ;
+      const crossZ = firstX * secondY - firstY * secondX;
+      const length = System40.Math.sqrt(crossX * crossX + crossY * crossY + crossZ * crossZ);
+      if (!(length > 0)) {
+        continue;
+      }
+      for (let corner = 0; corner < 9; corner += 3) {
+        normals[offset + corner] = crossX / length;
+        normals[offset + corner + 1] = crossY / length;
+        normals[offset + corner + 2] = crossZ / length;
+      }
+    }
+  }
+  __name(writeFlatNormals, "writeFlatNormals");
   var FbxLoader = class _FbxLoader extends Object2 {
     static {
       __name(this, "FbxLoader");
@@ -16251,21 +16350,27 @@ void main() {
         outputPositions[cornerIndex * 3] = positions[originalVertexIndex * 3];
         outputPositions[cornerIndex * 3 + 1] = positions[originalVertexIndex * 3 + 1];
         outputPositions[cornerIndex * 3 + 2] = positions[originalVertexIndex * 3 + 2];
-        const normal = normalReader(originalVertexIndex, polygonVertexPosition);
+        const polygonOrder = trianglePolygonIndices[System40.Math.floor(cornerIndex / 3)];
+        const normal = normalReader(originalVertexIndex, polygonVertexPosition, polygonOrder);
         outputNormals[cornerIndex * 3] = normal[0];
         outputNormals[cornerIndex * 3 + 1] = normal[1];
         outputNormals[cornerIndex * 3 + 2] = normal[2];
-        const textureCoordinate = uvReader(originalVertexIndex, polygonVertexPosition);
+        const textureCoordinate = uvReader(originalVertexIndex, polygonVertexPosition, polygonOrder);
         outputTextureCoordinates[cornerIndex * 2] = textureCoordinate[0];
         outputTextureCoordinates[cornerIndex * 2 + 1] = textureCoordinate[1];
         if (secondUvReader !== null) {
-          const secondTextureCoordinate = secondUvReader(originalVertexIndex, polygonVertexPosition);
+          const secondTextureCoordinate = secondUvReader(originalVertexIndex, polygonVertexPosition, polygonOrder);
           outputSecondTextureCoordinates[cornerIndex * 2] = secondTextureCoordinate[0];
           outputSecondTextureCoordinates[cornerIndex * 2 + 1] = secondTextureCoordinate[1];
         }
       }
       for (let triangleIndex = 0; triangleIndex < triangleCount; ++triangleIndex) {
         materialIndexPerTriangle[triangleIndex] = materialLayer(trianglePolygonIndices[triangleIndex]);
+      }
+      const normalNode = geometryNode.children.find((child) => child.name === "LayerElementNormal");
+      const normalDataNode = normalNode ? normalNode.children.find((child) => child.name === "Normals") : void 0;
+      if (!normalDataNode || normalDataNode.properties.length === 0) {
+        writeFlatNormals(outputPositions, outputNormals);
       }
       const geometry = {
         positions: outputPositions,
@@ -16288,7 +16393,7 @@ void main() {
      * @param { string } dataArrayName
      * @param { number } componentCount
      * @param { number } [layerOrder] 같은 이름의 레이어가 여럿일 때 파일 차례로 몇 번째 것인지. (기본 0, UV 1 은 2 번 UV)
-     * @returns { function(number, number): number[] }
+     * @returns { function(number, number, number): number[] } 원본 정점 번호, 폴리곤 정점 순번, 폴리곤 순번을 받아 값을 돌려준다.
      */
     buildLayerReader(geometryNode, layerElementName, dataArrayName, componentCount, layerOrder = 0) {
       const layerNode = geometryNode.children.filter((child) => child.name === layerElementName)[layerOrder];
@@ -16312,12 +16417,14 @@ void main() {
           return zeroVector;
         };
       }
-      return (originalVertexIndex, polygonVertexPosition) => {
+      return (originalVertexIndex, polygonVertexPosition, polygonIndex) => {
         let mappedIndex = 0;
         if (mappingType === "ByVertice" || mappingType === "ByVertex") {
           mappedIndex = originalVertexIndex;
         } else if (mappingType === "ByPolygonVertex") {
           mappedIndex = polygonVertexPosition;
+        } else if (mappingType === "ByPolygon") {
+          mappedIndex = polygonIndex;
         } else if (mappingType === "AllSame") {
           mappedIndex = 0;
         }
@@ -23679,14 +23786,20 @@ void main() {
       const contextLossCount = readContextLossCount(webGL2RenderingContext);
       this.destroy();
       const materialList = [];
-      for (const materialDescription of materialDescriptionList) {
-        const material = await LitMaterial.createFromDescription(webGL2RenderingContext, shaderProgram, materialDescription);
-        material.markEncodedColorTextures(isEncodedColorImage(materialDescription.baseColorImage), isEncodedColorImage(materialDescription.emissiveImage));
-        materialList.push(material);
+      let defaultMaterial = null;
+      try {
+        for (const materialDescription of materialDescriptionList) {
+          const material = await LitMaterial.createFromDescription(webGL2RenderingContext, shaderProgram, materialDescription);
+          material.markEncodedColorTextures(isEncodedColorImage(materialDescription.baseColorImage), isEncodedColorImage(materialDescription.emissiveImage));
+          materialList.push(material);
+        }
+        const defaultDescription = LitMaterial.createDefaultDescription();
+        defaultDescription.isDoubleSided = this.#isDefaultMaterialDoubleSided;
+        defaultMaterial = await LitMaterial.createFromDescription(webGL2RenderingContext, shaderProgram, defaultDescription);
+      } catch (error) {
+        materialList.forEach((material) => material.destroy());
+        throw error;
       }
-      const defaultDescription = LitMaterial.createDefaultDescription();
-      defaultDescription.isDoubleSided = this.#isDefaultMaterialDoubleSided;
-      const defaultMaterial = await LitMaterial.createFromDescription(webGL2RenderingContext, shaderProgram, defaultDescription);
       const assetMaterialList = materialList.concat([defaultMaterial]);
       const constantAttributeBuffer = createConstantAttributeBuffer(webGL2RenderingContext);
       let bufferByteCount = CONSTANT_ATTRIBUTE_BYTE_COUNT;
@@ -36016,7 +36129,8 @@ float readDissolveEdge(float value) {
   var POINT_LIGHT_FLOAT_COUNT = 16;
   var POINT_LIGHT_INDEX_SCALE = 4096;
   var POINT_LIGHT_INDEX_NONE = 4095;
-  var POINT_LIGHT_RECORD_MAXIMUM = 16;
+  var POINT_LIGHT_RECORD_LIMIT = 16;
+  var POINT_LIGHT_DROPPED_MAXIMUM = 1024;
   var POINT_LIGHT_REACH_SCALE = 1.001;
   var POINT_LIGHT_REACH_MARGIN = 1e-3;
   var POINT_LIGHT_UNREACHED_WINDOW = 1e-4;
@@ -36154,7 +36268,16 @@ ${vertexShader.slice(mainIndex + mainText.length)}`,
     #webGL2RenderingContext;
     /** @private @type { Map<number, object> } */
     #recordTable;
-    // 장면 빛 번호 → { pointLights, renderOrigin, shadowSlots, lightCount, values, serial, buffers, uploadedSerial }.
+    // 장면 빛 번호 → { pointLights, renderOrigin, shadowSlots, lightCount, values, serial, buffers, uploadedSerial, readSerial }.
+    /** @private @type { number } */
+    #recordLimit;
+    // 기억할 장면 빛 수. (한 프레임에 쓰는 빛 묶음이 더 많으면 는다)
+    /** @private @type { Set<number> } */
+    #droppedIds;
+    // 자리가 모자라 버린 장면 빛 번호. (다시 읽으면 자리가 모자란 것이다)
+    /** @private @type { number } */
+    #readSerial;
+    // 칸을 읽을 때마다 오르는 번호.
     /** @private @type { object | null } */
     #boundRecord;
     // 지금 바인딩 자리에 블록을 묶은 장면 빛의 칸.
@@ -36174,6 +36297,9 @@ ${vertexShader.slice(mainIndex + mainText.length)}`,
     constructor(webGL2RenderingContext) {
       this.#webGL2RenderingContext = webGL2RenderingContext;
       this.#recordTable = new System64.Map();
+      this.#recordLimit = POINT_LIGHT_RECORD_LIMIT;
+      this.#droppedIds = new System64.Set();
+      this.#readSerial = 0;
       this.#boundRecord = null;
       this.#serial = 0;
       this.#blockValues = null;
@@ -36186,6 +36312,7 @@ ${vertexShader.slice(mainIndex + mainText.length)}`,
         this.#deleteBuffers(record);
       }
       this.#recordTable.clear();
+      this.#droppedIds.clear();
       this.#boundRecord = null;
     }
     //==============================================================================
@@ -36206,14 +36333,12 @@ ${vertexShader.slice(mainIndex + mainText.length)}`,
     readRecord(lightEnvironment, renderOrigin, shadowLights) {
       let record = this.#recordTable.get(lightEnvironment.getId());
       if (record === void 0) {
-        if (this.#recordTable.size >= POINT_LIGHT_RECORD_MAXIMUM) {
-          const [oldestId, oldestRecord] = this.#recordTable.entries().next().value;
-          this.#deleteBuffers(oldestRecord);
-          this.#recordTable.delete(oldestId);
-        }
-        record = { pointLights: null, renderOrigin: [0, 0, 0], shadowSlots: [], lightCount: 0, values: new System64.Float64Array(0), serial: 0, buffers: [null, null], uploadedSerial: 0 };
+        this.#reserveRecord(lightEnvironment.getId());
+        record = { pointLights: null, renderOrigin: [0, 0, 0], shadowSlots: [], lightCount: 0, values: new System64.Float64Array(0), serial: 0, buffers: [null, null], uploadedSerial: 0, readSerial: 0 };
         this.#recordTable.set(lightEnvironment.getId(), record);
       }
+      this.#readSerial += 1;
+      record.readSerial = this.#readSerial;
       const pointLights = lightEnvironment.getPointLights();
       const shadowSlotCount = shadowLights !== null ? shadowLights.length : 0;
       let isSame = record.pointLights === pointLights && record.shadowSlots.length === shadowSlotCount;
@@ -36260,6 +36385,36 @@ ${vertexShader.slice(mainIndex + mainText.length)}`,
       this.#serial += 1;
       record.serial = this.#serial;
       return record;
+    }
+    //==============================================================================
+    // 새 칸의 자리 비우기. (꽉 찼으면 가장 오래 읽지 않은 칸을 버린다)
+    // - 버린 장면 빛이 다시 오면 번갈아 쓰는 빛 묶음이 자리보다 많은 것이라 자리를 늘린다. (재질마다 빛 묶음이 있는 모형, 늘리지 않으면 프레임마다 버리고 다시 짓는다)
+    //==============================================================================
+    /**
+     * @param { number } lightEnvironmentId - 새로 넣을 장면 빛 번호.
+     * @private
+     */
+    #reserveRecord(lightEnvironmentId) {
+      if (this.#droppedIds.delete(lightEnvironmentId)) {
+        this.#recordLimit = System64.Math.max(this.#recordLimit, this.#recordTable.size * 2);
+      }
+      if (this.#recordTable.size < this.#recordLimit) {
+        return;
+      }
+      let oldestId = -1;
+      let oldestRecord = null;
+      for (const [id, record] of this.#recordTable) {
+        if (oldestRecord === null || record.readSerial < oldestRecord.readSerial) {
+          oldestId = id;
+          oldestRecord = record;
+        }
+      }
+      this.#deleteBuffers(oldestRecord);
+      this.#recordTable.delete(oldestId);
+      this.#droppedIds.add(oldestId);
+      if (this.#droppedIds.size > POINT_LIGHT_DROPPED_MAXIMUM) {
+        this.#droppedIds.delete(this.#droppedIds.values().next().value);
+      }
     }
     //==============================================================================
     // 장면 빛의 블록 묶기. (값이 바뀌었으면 먼저 올린다, 빛이 한 블록에 다 들면 두 자리에 같은 버퍼를 묶는다)
@@ -74762,7 +74917,7 @@ ${isWindy ? windText : ""}	if (outgoing <= 0.0 || incoming >= 1.0) {
     return result;
   }
   __name(resampleTerrainImage, "resampleTerrainImage");
-  function readImage(image) {
+  function readImage(webGL2RenderingContext, image) {
     if (image === null || image === void 0 || !(image.width > 0) || !(image.height > 0)) {
       return null;
     }
@@ -74770,10 +74925,7 @@ ${isWindy ? windText : ""}	if (outgoing <= 0.0 || incoming >= 1.0) {
       const data = new System104.Uint8Array(image.data.buffer, image.data.byteOffset, image.data.byteLength);
       return data.length === image.width * image.height * 4 ? { width: image.width, height: image.height, data } : null;
     }
-    const canvas = new System104.OffscreenCanvas(image.width, image.height);
-    const context = canvas.getContext("2d", { willReadFrequently: true });
-    context.drawImage(image, 0, 0);
-    return { width: image.width, height: image.height, data: new System104.Uint8Array(context.getImageData(0, 0, image.width, image.height).data.buffer) };
+    return readStraightPixels(webGL2RenderingContext, image);
   }
   __name(readImage, "readImage");
   var TerrainLayerSet = class extends Object2 {
@@ -74940,8 +75092,9 @@ ${isWindy ? windText : ""}	if (outgoing <= 0.0 || incoming >= 1.0) {
       if (this.#layerList[index] === void 0) {
         return;
       }
-      const colorImage = readImage(baseColorImage);
-      const redImage = readImage(heightImage);
+      const webGL2RenderingContext = this.#renderer.getWebGL2RenderingContext();
+      const colorImage = readImage(webGL2RenderingContext, baseColorImage);
+      const redImage = readImage(webGL2RenderingContext, heightImage);
       const size = this.#textureSize;
       const texels = new System104.Uint8Array(size * size * 4).fill(255);
       const colors = colorImage !== null ? resampleTerrainImage(colorImage, size) : null;
@@ -74970,8 +75123,9 @@ ${isWindy ? windText : ""}	if (outgoing <= 0.0 || incoming >= 1.0) {
       if (this.#layerList[index] === void 0) {
         return;
       }
-      const slopeImage = readImage(normalImage);
-      const surfaceImage = readImage(occlusionRoughnessImage);
+      const webGL2RenderingContext = this.#renderer.getWebGL2RenderingContext();
+      const slopeImage = readImage(webGL2RenderingContext, normalImage);
+      const surfaceImage = readImage(webGL2RenderingContext, occlusionRoughnessImage);
       const size = this.#textureSize;
       const texels = new System104.Uint8Array(size * size * 4).fill(255);
       const normals = slopeImage !== null ? resampleTerrainImage(slopeImage, size) : null;
@@ -75853,6 +76007,9 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
     /** @private @type { Map<string, WebGLTexture | null> } */
     #textureTable;
     // 지은 텍스처. (쓰임과 그림 차례로 지은 이름마다)
+    /** @private @type { ToonMaterial | null } */
+    #toonMaterial;
+    // 뼈대 모형의 드로어블을 툰으로 그리게 하는 재질. (loadForSkinnedModel 만, 없으면 null)
     /** @private @type { number } */
     #environmentKey;
     // 마지막으로 베낀 장면 빛의 판 번호 합.
@@ -75875,6 +76032,7 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
       this.#screenOutlinedList = [];
       this.#lightTable = new System107.Map();
       this.#textureTable = new System107.Map();
+      this.#toonMaterial = null;
       this.#environmentKey = -1;
       this.#responseVersion = -1;
     }
@@ -75921,11 +76079,11 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
      */
     static async loadForSkinnedModel(renderer, arrayBuffer) {
       const materialSet = await _MtoonMaterialSet.load(renderer, arrayBuffer, readGlbDrawableRanges(arrayBuffer, renderer.getColorSpace()));
-      const toonMaterial = new ToonMaterial({ name: "mtoon" });
+      materialSet.#toonMaterial = new ToonMaterial({ name: "mtoon" });
       for (const drawOptions of materialSet.#drawOptionsList) {
         delete drawOptions.indexStart;
         delete drawOptions.indexCount;
-        drawOptions.material = toonMaterial;
+        drawOptions.material = materialSet.#toonMaterial;
       }
       return materialSet;
     }
@@ -76323,13 +76481,17 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
       }
     }
     //==============================================================================
-    // 지은 텍스처 지우기. (그리기 꼴은 더 쓰지 않는다)
+    // 지은 텍스처와 이 묶음의 재질로 지은 프로그램 지우기. (그리기 꼴은 더 쓰지 않는다)
     //==============================================================================
     destroy() {
       for (const texture of this.#textureTable.values()) {
         this.#renderer.deleteTexture(texture);
       }
       this.#textureTable.clear();
+      if (this.#toonMaterial !== null) {
+        this.#renderer.deleteMaterial(this.#toonMaterial);
+        this.#toonMaterial = null;
+      }
       this.#lightTable.clear();
       this.#drawOptionsList = [];
       this.#scrolledList = [];
@@ -76379,16 +76541,13 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
     return decodeStraightImage(new System108.Blob([bytes]), { premultiplyAlpha: "none", colorSpaceConversion: "none" });
   }
   __name(decodeImageBytes, "decodeImageBytes");
-  async function readFacePixels(bytes) {
+  async function readFacePixels(webGL2RenderingContext, bytes) {
     if (isHdrFile(bytes)) {
       const hdrImage = HdrImage.decode(bytes);
       return { size: hdrImage.getWidth(), data: hdrImage.getData() };
     }
     const image = await decodeImageBytes(bytes);
-    const canvas = new System108.OffscreenCanvas(image.width, image.height);
-    const canvasRenderingContext = canvas.getContext("2d", { willReadFrequently: true });
-    canvasRenderingContext.drawImage(image, 0, 0);
-    const pixels = canvasRenderingContext.getImageData(0, 0, image.width, image.height).data;
+    const pixels = readStraightPixels(webGL2RenderingContext, image).data;
     const data = new System108.Float32Array(pixels.length);
     for (let index = 0; index < pixels.length; ++index) {
       const value = pixels[index] * BYTE_SCALE;
@@ -76861,6 +77020,9 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
     /** @private @type { Map<string, object> } */
     #materialTable;
     // 이름 → { settings, textures, textureEntryList, shared, variantTable }.
+    /** @private @type { Array<object> } */
+    #retiredTextureEntryList;
+    // 갈아 끼운 재질이 쥐던 텍스처의 칸. (앞의 재질로 그리는 물체가 남아 있을 수 있어 일의 줄이 비면 놓는다)
     /** @private @type { Map<string, ToonMaterial> } */
     #toonMaterialTable;
     // 나눠 쓰는 툰 재질.
@@ -76876,6 +77038,9 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
     /** @private @type { Map<string, object> } */
     #meshMaterialTable;
     // 재질을 적지 않은 기본 도형의 흰 Lit. (하나)
+    /** @private @type { Set<object> } */
+    #loadingSourceSet;
+    // 지었지만 아직 물체에 걸지 않은 원본. (읽는 사이 지우거나 컨텍스트를 잃으면 여기서 놓는다)
     /** @private @type { Array<object> } */
     #recordList;
     // 물체의 지금 상태. (문서의 objects 차례, 물체의 값은 여기 것이 원본이다)
@@ -77045,7 +77210,7 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
       scene.#recordList = scene.#readList("objects").map((object) => scene.#createRecord(object));
       scene.#recordTable = new System108.Map(scene.#recordList.map((record) => [record.data.name, record]));
       try {
-        await scene.#enqueue((serial) => scene.#buildResources(serial));
+        await scene.#enqueue((serial) => scene.#buildResources(serial, false));
       } catch (error) {
         scene.destroy();
         throw error;
@@ -77157,6 +77322,11 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
         return;
       }
       this.#fileRevisionTable.set(key, this.#readFileRevision(key) + 1);
+      for (const dataEntry of System108.Array.from(this.#fieldDataTable.values())) {
+        if (dataEntry.count <= 0 && joinScenePath("", dataEntry.file) === key) {
+          this.#fieldDataTable.delete(dataEntry.key);
+        }
+      }
       if (nextBytes === void 0) {
         this.#givenFileTable.delete(key);
         return;
@@ -77379,6 +77549,7 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
         } catch (error) {
           if (error !== STALE_TASK && this.#readList("materials").includes(nextMaterial)) {
             this.#data.materials = previousMaterial !== void 0 ? this.#readList("materials").map((material) => material === nextMaterial ? previousMaterial : material) : this.#readList("materials").filter((material) => material !== nextMaterial);
+            await this.#syncMaterial(nextMaterial.name, serial);
           }
           throw error;
         } finally {
@@ -78524,6 +78695,9 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
             modelEntry.bytes = null;
           }
           this.#pendingTaskCount -= 1;
+          if (this.#pendingTaskCount === 0) {
+            this.#releaseRetiredTextures();
+          }
         }
       });
       this.#taskPromise = promise.catch(() => {
@@ -78644,9 +78818,11 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
       this.#isProbeDirty = false;
       this.#textureTable = new System108.Map();
       this.#materialTable = new System108.Map();
+      this.#retiredTextureEntryList = [];
       this.#toonMaterialTable = new System108.Map();
       this.#modelTable = new System108.Map();
       this.#meshTable = new System108.Map();
+      this.#loadingSourceSet = new System108.Set();
       this.#meshMaterialTable = new System108.Map();
       this.#isLayoutDirty = true;
       this.#casterBounds = null;
@@ -78663,8 +78839,19 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
     }
     //==============================================================================
     // 문서대로 모두 짓기. (읽은 뒤와 컨텍스트를 되살린 뒤)
+    // - 되살린 뒤에는 짓지 못한 구역과 물체만 알리고 나머지는 이어 짓는다. (컨텍스트를 잃은 동안 고친 값은 파일을 읽어 보지 못했다)
     //==============================================================================
-    async #buildResources(serial) {
+    async #buildResources(serial, isRestored) {
+      const build = /* @__PURE__ */ __name(async (label, task) => {
+        try {
+          await task();
+        } catch (error) {
+          if (!isRestored || error === STALE_TASK) {
+            throw error;
+          }
+          System108.console.error(`Scene3D: \uCEE8\uD14D\uC2A4\uD2B8\uB97C \uB418\uC0B4\uB9B0 \uB4A4 ${label} \uC744(\uB97C) \uB2E4\uC2DC \uC9D3\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.`, error);
+        }
+      }, "build");
       const environment = this.#readSection(SceneSection3D.environment);
       this.#stalePrefabFileSet.forEach((file) => this.#forgetPrefab(file));
       this.#stalePrefabFileSet.clear();
@@ -78673,11 +78860,11 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
         for (const section of System108.Object.values(SceneSection3D)) {
           this.#applySection(section);
           if (this.#isSectionLoadNeeded(section)) {
-            await this.#loadSection(section, serial);
+            await build(`\uAD6C\uC5ED ${section}`, () => this.#loadSection(section, serial));
           }
         }
         for (const record of this.#recordList.slice()) {
-          await this.#syncObjects([record], serial);
+          await build(`\uBB3C\uCCB4 "${record.data.name}"`, () => this.#syncObjects([record], serial));
         }
       } finally {
         this.#fetchedFileTable.clear();
@@ -78698,6 +78885,9 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
       this.#queue.setScreenOutline(null);
       for (const record of this.#recordList) {
         this.#releaseRecordSource(record);
+      }
+      for (const source of System108.Array.from(this.#loadingSourceSet)) {
+        this.#releaseSource(source);
       }
       for (const name of System108.Array.from(this.#materialTable.keys())) {
         this.#deleteMaterialEntry(name);
@@ -78737,7 +78927,7 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
       }
       this.#isContextLost = false;
       this.#createRenderer();
-      this.#enqueue((serial) => this.#buildResources(serial)).catch((error) => {
+      this.#enqueue((serial) => this.#buildResources(serial, true)).catch((error) => {
         System108.console.error("Scene3D: \uCEE8\uD14D\uC2A4\uD2B8\uB97C \uB418\uC0B4\uB9B0 \uB4A4 \uC52C\uC744 \uB2E4\uC2DC \uC9D3\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.", error);
       });
     }
@@ -78967,7 +79157,7 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
       }
       const settings = this.#readSection(SceneSection3D.postProcess).colorLookup;
       const bytes = await this.#readBytes(settings.file);
-      const lookup = settings.file.toLowerCase().endsWith(".cube") ? readCubeColorLookup(new System108.TextDecoder().decode(bytes)) : readStripColorLookup(await decodeImageBytes(bytes), { isBottomUp: settings.isBottomUp === true });
+      const lookup = settings.file.toLowerCase().endsWith(".cube") ? readCubeColorLookup(new System108.TextDecoder().decode(bytes)) : readStripColorLookup(readStraightPixels(this.#webGL2RenderingContext, await decodeImageBytes(bytes)), { isBottomUp: settings.isBottomUp === true });
       this.#checkSerial(serial);
       this.#colorLookupFile = { key, lookup };
       this.#deletePostProcess();
@@ -79042,7 +79232,7 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
         if (isGiven(faceFiles)) {
           faceList = [];
           for (const file of faceFiles) {
-            faceList.push(await readFacePixels(await this.#readBytes(file)));
+            faceList.push(await readFacePixels(this.#webGL2RenderingContext, await this.#readBytes(file)));
           }
         }
         const position = isGiven(values.position) ? values.position : [0, 0, 0];
@@ -79144,7 +79334,7 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
       return materialEntry;
     }
     //==============================================================================
-    // 재질의 칸 지우기. (텍스처를 놓고, 지은 재질의 프로그램도)
+    // 재질의 칸 지우기. (텍스처는 줄에 선 일이 모두 끝나 앞의 재질로 그리는 물체가 없을 때 놓는다)
     //==============================================================================
     #deleteMaterialEntry(name) {
       const materialEntry = this.#materialTable.get(name);
@@ -79152,7 +79342,16 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
         return;
       }
       this.#materialTable.delete(name);
-      materialEntry.textureEntryList.forEach((textureEntry) => this.#releaseTexture(textureEntry));
+      this.#retiredTextureEntryList.push(...materialEntry.textureEntryList);
+      if (this.#pendingTaskCount === 0) {
+        this.#releaseRetiredTextures();
+      }
+    }
+    //==============================================================================
+    // 갈아 끼운 재질이 쥐던 텍스처 놓기.
+    //==============================================================================
+    #releaseRetiredTextures() {
+      this.#retiredTextureEntryList.splice(0).forEach((textureEntry) => this.#releaseTexture(textureEntry));
     }
     //==============================================================================
     // 재질의 그리기 꼴 꺼내기. (모형의 재질을 이어받는 것은 모형의 재질마다, 아니면 하나를 나눠 쓴다)
@@ -79297,6 +79496,7 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
             throw new System108.Error(`Scene3D: \uBAA8\uD615 ${file} \uC758 \uD230 \uC7AC\uC9C8\uC744 \uC77D\uC9C0 \uBABB\uD588\uB2E4. (${error.message})`);
           }
           this.#checkSerial(serial, () => {
+            mtoonSet.destroy();
             source.destroy();
           });
         }
@@ -79547,6 +79747,7 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
             loadedList.push(await this.#loadObject(record, serial));
           }
         }
+        this.#checkSerial(serial);
         this.#checkPartNames(loadedList);
       } catch (error) {
         if (error !== STALE_TASK) {
@@ -79587,6 +79788,7 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
         if (source !== null) {
           const previousSource = { modelEntry: record.modelEntry, model: record.model, meshEntry: record.meshEntry, terrain: record.terrain, foliage: record.foliage };
           System108.Object.assign(record, source, { appliedClipName: null });
+          this.#loadingSourceSet.delete(source);
           this.#releaseSource(previousSource);
           this.#refreshClip(record);
         }
@@ -79781,6 +79983,7 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
     // 물체 하나의 모형이나 도형과 그리기 꼴 짓기. (아직 걸지 않는다, 원본이 그대로면 source 는 null, 펼친 프리팹이 그대로면 expansion 은 null)
     //==============================================================================
     async #loadObject(record, serial) {
+      this.#checkSerial(serial);
       const data = record.data;
       const sourceKey = this.#readSourceKey(record);
       let nextSource = null;
@@ -79788,6 +79991,7 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
         nextSource = { sourceKey, modelEntry: null, model: null, meshEntry: null, mesh: null, terrain: null, foliage: null, restBounds: null, isModelTaken: false };
         if (sourceKey.startsWith("model:")) {
           nextSource.modelEntry = await this.#acquireModel(sourceKey, this.#readModelPath(data), data.isMtoonFollowed === true, serial);
+          this.#checkSerial(serial);
           nextSource.model = nextSource.modelEntry.source.createInstance();
           nextSource.restBounds = nextSource.modelEntry.restBounds;
         } else if (sourceKey.startsWith("terrain:")) {
@@ -79799,6 +80003,7 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
           nextSource.mesh = nextSource.meshEntry.mesh;
           nextSource.restBounds = nextSource.meshEntry.restBounds;
         }
+        this.#loadingSourceSet.add(nextSource);
       }
       try {
         const prefabKey = record.root === null && isGiven(data.prefab) ? `${joinScenePath("", data.prefab)}|${isGiven(data.lightmapName) ? data.lightmapName : ""}` : "";
@@ -79940,6 +80145,7 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
     // 모형과 도형 놓기.
     //==============================================================================
     #releaseSource(source) {
+      this.#loadingSourceSet.delete(source);
       if (source.model !== null) {
         source.model.destroy();
       }
