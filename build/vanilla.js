@@ -37927,8 +37927,12 @@ var JointBlockBuffer = class extends System98.Object {
     }
     const boundBuffer = webGL2RenderingContext.getIndexedParameter(webGL2RenderingContext.UNIFORM_BUFFER_BINDING, JOINT_BLOCK_BINDING);
     if (boundBuffer === null) {
-      const liveBuffer = liveBufferList[liveBufferList.length - 1];
-      liveBuffer.bind();
+      while (liveBufferList.length > 0 && !webGL2RenderingContext.isBuffer(liveBufferList[liveBufferList.length - 1].#buffer)) {
+        liveBufferList.pop();
+      }
+      if (liveBufferList.length > 0) {
+        liveBufferList[liveBufferList.length - 1].bind();
+      }
     }
   }
 };
