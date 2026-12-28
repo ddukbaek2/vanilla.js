@@ -3,16 +3,19 @@
 //==============================================================================
 const System = globalThis;
 import { ShadowFilter } from "../../src/core/qualitysettings.js";
+import { FOLIAGE_MAXIMUM_LEVELS, FoliageData } from "../../src/graphics3d/foliagedata.js";
 import { ToneMapping } from "../../src/graphics3d/postprocessstack.js";
 import { isSameSceneValue, MATERIAL_TYPE_LIST, MESH_PARAMETER_TABLE } from "../../src/graphics3d/scene3ddocument.js";
+import { FOLIAGE_PRESET_LIST, FOLIAGE_TYPE_LIMIT, readTypeList } from "./foliageassets.js";
+import { FOLIAGE_BRUSH_LIST, readTypeTitle } from "./foliagetool.js";
 import { isSpotLight, parseId, readCameraView } from "./placement.js";
 import { countMaterialUsers } from "./sceneedits.js";
 import { readModelCredit } from "./scenefile.js";
-import { NameMaker, readList, readTexturePath, readTransform, readValue, ROTATION_DIGIT_COUNT, writeValue } from "./scenedata.js";
+import { isGroundObject, isShapedObject, NameMaker, readList, readTexturePath, readTransform, readValue, ROTATION_DIGIT_COUNT, writeValue } from "./scenedata.js";
 import { clampValue, convertEulerToQuaternion, convertQuaternionToEuler, DEGREES_PER_RADIAN, readBoundsSize, roundValue, roundVector } from "./scenemath.js";
 import { LAYER_PRESET_LIST, readLayerList, readLayerTexturePath, TERRAIN_LAYER_LIMIT } from "./terrainassets.js";
 import { BRUSH_RADIUS_RANGE, TERRAIN_BRUSH_LIST } from "./terraintool.js";
-import { ColorField, composeHexText, createButton, createElement, NumberField, openMenu, SelectField, setPressed, SunField, ToggleField } from "./viewercontrols.js";
+import { ColorField, composeHexText, createButton, createElement, NumberField, openMenu, parseHexText, SelectField, setPressed, SunField, ToggleField } from "./viewercontrols.js";
 import { createIcon } from "./viewericon.js";
 import { hasViewerText, readViewerText } from "./viewertext.js";
 
@@ -25,7 +28,13 @@ const TRANSFORM_KEY_LIST = ["position", "rotation", "scale"];
 const EnvironmentKind = System.Object.freeze({ none: "environmentNone", sky: "environmentSky", file: "environmentFile" });
 const WHOLE_NUMBER_NAME_SET = new System.Set(["segments", "widthSegments", "heightSegments", "radialSegments", "capSegments", "tubularSegments"]);
 const VRM_FILE_PATTERN = /\.vrm$/i;
-const DEFAULT_FOLDED_LIST = ["terrainInfo", "ambientLight", "outline", "meshDetail", "cameraClip", "materialMore", "drawing"];
+const DEFAULT_FOLDED_LIST = ["terrainInfo", "foliageInfo", "foliagePlacement", "foliageShape", "foliageGround", "ambientLight", "outline", "meshDetail", "cameraClip", "materialMore", "drawing"];
+// 아무 조건도 없는 종류. (높이 제한을 켰는지 견준다)
+const EVERY_TYPE = (() => {
+	const foliageData = FoliageData.create();
+	foliageData.addType({});
+	return foliageData.getType(0);
+})();
 
 
 //==============================================================================
@@ -54,7 +63,7 @@ export class InspectorPanel {
 	/**
 	 * @param { SceneDocument } document - 고치고 있는 씬.
 	 * @param { SceneViewport } viewport - 씬 화면.
-	 * @param { object } handlers - { execute (명령, 값), rename (번호표, 이름), chooseFile (갈래, 받을 함수), changeBrush (지형 붓의 값), readTerrainPicture (경로) => 그림의 주소 | null }.
+	 * @param { object } handlers - { execute (명령, 값), rename (번호표, 이름), chooseFile (갈래, 받을 함수), changeBrush (지형 붓의 값), readTerrainPicture (경로) => 그림의 주소 | null, changeFoliageBrush (폴리지 붓의 값), readFoliagePicture (단계) => 그림의 주소 | null }.
 	 */
 	constructor(document, viewport, handlers) {
 		this.#document = document;
@@ -107,7 +116,8 @@ export class InspectorPanel {
 				const modelKey = object.model !== undefined ? `${object.model} ${this.#findModel(key) !== null}` : "";
 				const prefabKey = object.prefab !== undefined ? `${object.prefab} ${this.#document.hasMissingFile(object)}` : "";
 				const terrainKey = object.terrain !== undefined ? `${this.#readTerrainLayers(object).length} ${this.#viewport.getTool("terrain").getSettings().layerIndex} ${this.#document.readTerrainData(key) !== null} ${object.terrain.materialType}` : "";
-				return `${id} ${modelKey} ${prefabKey} ${terrainKey} ${object.mesh !== undefined ? object.mesh.type : ""} ${object.material} ${System.JSON.stringify(System.Object.keys(object.userData !== undefined ? object.userData : {}))}`;
+				const foliageKey = object.foliage !== undefined ? this.#readFoliageKey(object) : "";
+				return `${id} ${modelKey} ${prefabKey} ${terrainKey} ${foliageKey} ${object.mesh !== undefined ? object.mesh.type : ""} ${object.material} ${System.JSON.stringify(System.Object.keys(object.userData !== undefined ? object.userData : {}))}`;
 			}
 			if (kind === "material") {
 				const material = readList(data, "materials").find((entry) => entry.name === key);
@@ -115,6 +125,17 @@ export class InspectorPanel {
 			}
 			return id;
 		}).join("\n");
+	}
+
+	//==============================================================================
+	// 폴리지의 칸을 다시 지을 까닭. (종류의 수와 고른 종류, 그 종류의 단계, 심는 땅의 레이어)
+	//==============================================================================
+	#readFoliageKey(object) {
+		const foliageData = this.#document.readFoliageData(object.name);
+		const typeList = readTypeList(object, foliageData);
+		const typeIndex = this.#readFoliageTypeIndex(foliageData);
+		const levelKey = typeList[typeIndex] !== undefined ? typeList[typeIndex].levels.map((level) => level.model !== undefined ? level.model : level.mesh.type).join(",") : "";
+		return `${foliageData !== null} ${typeList.length} ${typeIndex} ${levelKey} ${object.foliage.surface} ${this.#document.hasMissingFile(object)}`;
 	}
 
 	#findModel(name) {
@@ -452,12 +473,16 @@ export class InspectorPanel {
 		const idList = nameList.map((name) => "object:" + name);
 		const first = objectList[0];
 		const isAllTerrain = objectList.every((object) => object.terrain !== undefined);
-		const isSlot = first.isSlot === true && first.model === undefined && first.mesh === undefined && first.prefab === undefined && first.terrain === undefined;
-		const detail = nameList.length > 1 ? "" : (isAllMesh ? readViewerText("mesh." + first.mesh.type) : (isAllModel ? first.model : (isAllPrefab ? readViewerText("prefab") : readViewerText(isAllTerrain ? "terrain" : (isSlot ? "slotEmpty" : "emptyObject")))));
-		this.#buildHeader(isAllMesh ? "mesh" : (isAllModel ? "model" : (isAllPrefab ? "prefab" : (isAllTerrain ? "terrain" : "folder"))), nameList, idList, detail).classList.toggle("isPrefab", isAllPrefab);
-		this.#buildTransform(this.#addSection("placement"), objectList.some((object) => object.terrain !== undefined));
+		const isAllFoliage = objectList.every((object) => object.foliage !== undefined);
+		const isSlot = first.isSlot === true && first.model === undefined && first.mesh === undefined && first.prefab === undefined && !isGroundObject(first);
+		const detail = nameList.length > 1 ? "" : (isAllMesh ? readViewerText("mesh." + first.mesh.type) : (isAllModel ? first.model : (isAllPrefab ? readViewerText("prefab") : readViewerText(isAllTerrain ? "terrain" : (isAllFoliage ? "foliage" : (isSlot ? "slotEmpty" : "emptyObject"))))));
+		this.#buildHeader(isAllMesh ? "mesh" : (isAllModel ? "model" : (isAllPrefab ? "prefab" : (isAllTerrain ? "terrain" : (isAllFoliage ? "foliage" : "folder")))), nameList, idList, detail).classList.toggle("isPrefab", isAllPrefab);
+		this.#buildTransform(this.#addSection("placement"), objectList.some(isGroundObject));
 		if (isAllTerrain) {
 			this.#buildTerrain(nameList, objectList);
+		}
+		if (isAllFoliage) {
+			this.#buildFoliage(nameList, objectList);
 		}
 		if (isAllMesh && objectList.every((object) => object.mesh.type === first.mesh.type)) {
 			this.#buildMeshRows(this.#addSection("shape"), first.mesh.type);
@@ -564,9 +589,9 @@ export class InspectorPanel {
 	//==============================================================================
 	// 자리, 돌림, 크기.
 	//==============================================================================
-	#buildTransform(parent, hasTerrain) {
+	#buildTransform(parent, isMovedOnly) {
 		this.#addVector(parent, "position", ["position"], { defaultValue: [0, 0, 0] });
-		if (hasTerrain) { // 지형은 옮기기만 한다.
+		if (isMovedOnly) { // 지형과 폴리지는 옮기기만 한다.
 			this.#addButtons(parent, [{ icon: "focus", text: readViewerText("frame"), title: readViewerText("frameHint"), click: () => this.#handlers.execute("fitModel") }]);
 			return;
 		}
@@ -981,6 +1006,341 @@ export class InspectorPanel {
 			this.#addTexture(parent, "heightTexture", () => true);
 			this.#addTexture(parent, "occlusionRoughnessTexture", () => true);
 		});
+	}
+
+	//==============================================================================
+	// 폴리지. (붓, 종류, 고른 종류의 값, 바람, 심는 땅)
+	//==============================================================================
+	#buildFoliage(nameList, objectList) {
+		const isSingle = nameList.length === 1;
+		const [name, object] = [nameList[0], objectList[0]];
+		if (isSingle && this.#document.readFoliageData(name) !== null) {
+			if (object.foliage.surface === undefined) {
+				this.#bodyElement.appendChild(createElement("p", "inspectorDetail", { text: readViewerText("foliageNoSurface") }));
+			}
+			this.#buildFoliageBrushRows(this.#addSection("foliageBrush"));
+			this.#buildFoliageTypeCards(this.#addSection("foliageTypes"), name);
+			this.#buildFoliageType(name);
+		}
+		else if (isSingle && this.#document.hasMissingFile(object)) {
+			this.#bodyElement.appendChild(createElement("p", "inspectorDetail", { text: readViewerText("foliageMissing", [object.foliage.file]) }));
+		}
+		const wind = this.#addSection("foliageWind");
+		this.#addNumber(wind, "windStrength", ["foliage", "wind", "strength"], { defaultValue: this.#readFoliageWindStrength, minimum: 0, maximum: 1, isLimited: true });
+		this.#addNumber(wind, "windDirection", ["foliage", "wind", "direction"], { defaultValue: 0, minimum: -180, maximum: 180, step: 1, digitCount: 1, unit: "\u00B0", ratio: DEGREES_PER_RADIAN });
+		this.#addNumber(wind, "windSpeed", ["foliage", "wind", "speed"], { defaultValue: 1, minimum: 0, maximum: 4 });
+		const ground = this.#addSection("foliageGround");
+		this.#addSelect(ground, "foliageSurface", ["foliage", "surface"], {
+			readItems: () => [{ value: undefined, text: readViewerText("foliageSurfaceNone") }, ...readList(this.#document.getData(), "objects").filter((entry) => isShapedObject(entry) && entry.foliage === undefined).map((entry) => ({ value: entry.name, text: entry.name }))], defaultValue: undefined,
+		});
+		if (isSingle) {
+			this.#addButtons(ground, [{ icon: "floor", text: readViewerText("snapFoliage"), title: readViewerText("snapFoliageHint"), click: () => this.#handlers.execute("snapFoliage", name) }], () => this.#readShared(["foliage", "surface"], undefined) !== undefined);
+		}
+		const drawing = this.#addSection("drawing");
+		this.#addToggle(drawing, "castsShadow", ["drawOptions", "castsShadow"], { readIsOn: (value) => value !== false, isOnRemoved: true, offValue: false });
+		this.#addToggle(drawing, "receivesShadow", ["drawOptions", "receivesShadow"], { readIsOn: (value) => value !== false, isOnRemoved: true, offValue: false });
+		if (isSingle) {
+			const info = this.#addSection("foliageInfo");
+			this.#addInfo(info, "foliageFile", () => this.#readShared(["foliage", "file"], ""));
+			this.#addInfo(info, "foliageCount", () => {
+				const data = this.#document.readFoliageData(name);
+				return data !== null ? data.getInstanceCount().toLocaleString("en") : "";
+			});
+		}
+	}
+
+	//==============================================================================
+	// 적지 않은 바람의 세기. (바람 칸이 없으면 바람이 없고, 있으면 엔진의 처음 값)
+	//==============================================================================
+	#readFoliageWindStrength = (base) => readValue(this.#document.getData(), [...base, "foliage", "wind"]) !== undefined ? 0.3 : 0;
+
+	//==============================================================================
+	// 붓의 갈래와 값. (갈래를 누르면 붓을 쥔다)
+	//==============================================================================
+	#buildFoliageBrushRows(parent) {
+		const tool = this.#viewport.getTool("foliage");
+		const readBrush = () => tool.getSettings().brush;
+		const buttonList = FOLIAGE_BRUSH_LIST.map((brush, index) => createElement("button", "brushButton", { type: "button", "data-brush": brush, title: `${readViewerText("foliageBrush." + brush)} (${index + 1})`, onclick: () => this.#handlers.execute("foliageBrush." + brush) }, [createIcon("foliage" + brush[0].toUpperCase() + brush.slice(1), 20), createElement("span", "", { text: readViewerText("foliageBrush." + brush) })]));
+		parent.appendChild(createElement("div", "brushGrid isFour", { role: "group", "aria-label": readViewerText("foliageBrush") }, buttonList));
+		const hint = createElement("p", "notice");
+		parent.appendChild(hint);
+		this.#refreshList.push(() => {
+			buttonList.forEach((button) => setPressed(button, this.#viewport.getToolName() === "foliage" && button.getAttribute("data-brush") === readBrush()));
+			hint.textContent = readViewerText("foliageBrushHint." + readBrush());
+		});
+		const addSetting = (textName, name, options) => {
+			const field = new NumberField({ ...options, label: readViewerText(textName), input: (value) => this.#handlers.changeFoliageBrush({ [name]: value }), commit: () => {} });
+			this.#addRow(parent, textName, [field.getElement()], { isShown: () => ["plant", "erase"].includes(readBrush()), refresh: () => field.setValue(tool.getSettings()[name]) });
+		};
+		addSetting("brushRadius", "radius", { minimum: BRUSH_RADIUS_RANGE[0], maximum: 60, step: 0.1, unit: "m" });
+		addSetting("foliageStrength", "strength", { minimum: 0.01, maximum: 1, isLimited: true, step: 0.01 });
+		addSetting("brushFalloff", "falloff", { minimum: 0, maximum: 1, isLimited: true, step: 0.01 });
+		const everyField = new ToggleField({ label: readViewerText("isEveryTypeErased"), change: (isOn) => this.#handlers.changeFoliageBrush({ isEveryTypeErased: isOn }) });
+		this.#addRow(parent, "isEveryTypeErased", [everyField.getElement()], { isShown: () => readBrush() === "erase", refresh: () => everyField.setValue(tool.getSettings().isEveryTypeErased) });
+		// 고르기로 고른 것.
+		const readPicked = () => tool.readPickedValues();
+		const isSelecting = () => readBrush() === "select";
+		this.#addInfo(parent, "pickedCount", () => readPicked() !== null ? String(readPicked().count) : readViewerText("pickedNone"), isSelecting);
+		const addPicked = (textName, key, ratio, options) => {
+			const field = new NumberField({ ...options, label: readViewerText(textName), input: (value) => tool.changePicked({ [key]: value / ratio }), commit: () => this.#document.endFoliageStroke() });
+			this.#addRow(parent, textName, [field.getElement()], { isShown: () => isSelecting() && readPicked() !== null, refresh: () => field.setValue(readPicked()[key] * ratio) });
+		};
+		addPicked("pickedScale", "scale", 1, { step: 0.01, digitCount: 2, minimum: 0.1, maximum: 4 });
+		addPicked("pickedYaw", "yaw", DEGREES_PER_RADIAN, { step: 1, digitCount: 1, unit: "\u00B0" });
+		this.#addButtons(parent, [{ icon: "trash", text: readViewerText("removePicked"), click: () => tool.removePicked() }], () => isSelecting() && readPicked() !== null);
+	}
+
+	//==============================================================================
+	// 값을 보일 종류. (여럿을 골랐으면 마지막에 누른 것, 종류가 없으면 -1)
+	//==============================================================================
+	#readFoliageTypeIndex(foliageData) {
+		const typeIndexList = foliageData !== null ? this.#viewport.getTool("foliage").readTypeIndexList(foliageData) : [];
+		return typeIndexList.length > 0 ? typeIndexList[typeIndexList.length - 1] : -1;
+	}
+
+	//==============================================================================
+	// 종류의 카드들. (누르면 그 종류로, Shift 나 Ctrl 로 여럿을 함께 심는다)
+	//==============================================================================
+	#buildFoliageTypeCards(parent, name) {
+		const tool = this.#viewport.getTool("foliage");
+		const readTypes = () => {
+			const object = this.#document.getLayout().findObject(name);
+			return object !== null && object.foliage !== undefined ? readTypeList(object, this.#document.readFoliageData(name)) : [];
+		};
+		const typeCount = readTypes().length;
+		const select = (typeIndex, isAdded) => {
+			const { typeIndexList, brush } = tool.getSettings();
+			const nextList = !isAdded ? [typeIndex] : (typeIndexList.includes(typeIndex) ? typeIndexList.filter((index) => index !== typeIndex) : [...typeIndexList, typeIndex]);
+			this.#handlers.changeFoliageBrush({ typeIndexList: nextList.length > 0 ? nextList : [typeIndex], ...(brush === "select" ? { brush: "plant" } : {}) });
+			this.#handlers.execute("tool.foliage");
+		};
+		const cardList = System.Array.from({ length: typeCount }, (item, index) => createElement("button", "layerCard", { type: "button", "data-foliage-type": String(index), onclick: (mouseEvent) => select(index, mouseEvent.shiftKey || mouseEvent.ctrlKey || mouseEvent.metaKey) }, [createElement("span", "layerPicture", {}, [createElement("span", "foliageCount")]), createElement("span", "layerName")]));
+		const addButton = createElement("button", "layerCard isAdding", { type: "button", title: readViewerText("addFoliageType"), "aria-label": readViewerText("addFoliageType"), "data-popup-owner": true, onclick: () => {
+			const modelPathList = System.Array.from(this.#document.readFileTable()).filter(([path, kind]) => kind === "model" && !this.#document.getMissingFileList().includes(path)).map(([path]) => path);
+			openMenu([
+				...FOLIAGE_PRESET_LIST.map((preset) => ({ text: readViewerText("foliageType." + preset), click: () => this.#handlers.execute("addFoliageType", { name: name, preset: preset }) })), null,
+				...modelPathList.slice(0, 12).map((path) => ({ text: path.slice(path.lastIndexOf("/") + 1), icon: "model", click: () => this.#handlers.execute("addFoliageType", { name: name, pathList: [path] }) })), ...(modelPathList.length > 0 ? [null] : []),
+				{ text: readViewerText("foliageFromFile"), icon: "open", click: () => this.#handlers.execute("importFoliageModels", name) },
+			], addButton.getBoundingClientRect());
+		} }, [createElement("span", "layerPicture", {}, [createIcon("plus", 18)]), createElement("span", "layerName", { text: readViewerText("addFoliageType") })]);
+		addButton.disabled = typeCount >= FOLIAGE_TYPE_LIMIT;
+		parent.appendChild(createElement("div", "terrainLayers foliageTypes", { role: "group", "aria-label": readViewerText("foliageTypes") }, [...cardList, addButton]));
+		parent.appendChild(createElement("p", "notice", { text: readViewerText("foliageTypeHint") }));
+		this.#refreshList.push(() => {
+			const data = this.#document.readFoliageData(name);
+			if (data === null) {
+				return;
+			}
+			const selectedList = tool.readTypeIndexList(data);
+			readTypes().slice(0, typeCount).forEach(({ settings, levels }, index) => {
+				const card = cardList[index];
+				const [picture, label] = card.children;
+				const address = this.#handlers.readFoliagePicture(levels[0]);
+				if (card.pictureKey !== address) {
+					card.pictureKey = address;
+					picture.style.backgroundImage = address !== null ? `url(${address})` : "none";
+				}
+				const count = data.getInstanceCount(index);
+				picture.firstChild.textContent = count > 0 ? count.toLocaleString("en") : "";
+				label.textContent = readTypeTitle(settings, index);
+				card.title = label.textContent;
+				setPressed(card, selectedList.includes(index));
+			});
+		});
+		this.#addButtons(parent, [
+			{ icon: "world", text: readViewerText("fillFoliage"), title: readViewerText("fillFoliageHint"), click: () => this.#handlers.execute("fillFoliage", name) },
+			{ icon: "trash", text: readViewerText("clearFoliage"), title: readViewerText("clearFoliageHint"), click: () => this.#handlers.execute("clearFoliage", name) },
+		], () => readTypes().length > 0);
+	}
+
+	//==============================================================================
+	// 고른 종류의 값. (심기 설정, 심는 조건, 모양)
+	//==============================================================================
+	#buildFoliageType(name) {
+		const foliageData = this.#document.readFoliageData(name);
+		const typeIndex = this.#readFoliageTypeIndex(foliageData);
+		const settings = typeIndex >= 0 ? foliageData.getType(typeIndex) : null;
+		if (settings === null) {
+			return;
+		}
+		const readType = () => {
+			const data = this.#document.readFoliageData(name);
+			const type = data !== null ? data.getType(typeIndex) : null;
+			return type !== null ? type : settings;
+		};
+		const row = { name: name, typeIndex: typeIndex, readType: readType, preview: (label, values) => this.#document.previewFoliageType(label, name, typeIndex, values), commit: () => this.#document.endFoliageStroke() };
+		const planting = this.#addSection("foliagePlanting");
+		const nameField = createTextField(readViewerText("foliageTypeName"), readViewerText("foliageUnnamed", [typeIndex + 1]), (text) => {
+			row.preview("foliageTypeName", { name: text.trim() });
+			row.commit();
+			return true;
+		});
+		const removeButton = createButton({ icon: "trash", title: readViewerText("removeFoliageType"), className: "removeLayer", click: () => this.#handlers.execute("removeFoliageType", { name: name, index: typeIndex }) });
+		this.#addRow(planting, "foliageTypeName", [nameField.element, removeButton], { refresh: () => nameField.setValue(readType().name) });
+		this.#addTypeNumber(planting, "density", "density", row, { minimum: 0, step: 0.001, digitCount: 3 });
+		this.#addTypeNumber(planting, "minimumSpacing", "minimumSpacing", row, { minimum: 0, step: 0.05, digitCount: 2, unit: "m" });
+		this.#addTypeRange(planting, "scaleRange", ["minimumScale", "maximumScale"], row, { minimum: 0.01, step: 0.01, digitCount: 2 });
+		this.#addTypeNumber(planting, "heightVariation", "heightVariation", row, { minimum: 0, maximum: 0.9, isLimited: true });
+		this.#addTypeRange(planting, "yawRange", ["minimumYaw", "maximumYaw"], row, { step: 1, digitCount: 0, unit: "\u00B0", ratio: DEGREES_PER_RADIAN });
+		this.#addTypeNumber(planting, "surfaceAlign", "surfaceAlign", row, { minimum: 0, maximum: 1, isLimited: true });
+		this.#addTypeNumber(planting, "verticalOffset", "verticalOffset", row, { step: 0.01, digitCount: 2, unit: "m" });
+		this.#addTypeTints(planting, row);
+		this.#buildFoliagePlacementRows(this.#addSection("foliagePlacement"), row);
+		this.#buildFoliageShapeRows(this.#addSection("foliageShape"), row);
+	}
+
+	#addTypeNumber(parent, textName, key, row, options) {
+		const ratio = options.ratio !== undefined ? options.ratio : 1;
+		const field = new NumberField({ ...options, isLimited: true, label: readViewerText(textName), input: (value) => row.preview(textName, { [key]: value / ratio }), commit: row.commit });
+		return this.#addRow(parent, textName, [field.getElement()], { isShown: options.isShown, refresh: () => field.setValue(row.readType()[key] * ratio) });
+	}
+
+	//==============================================================================
+	// 작은 값과 큰 값 한 줄. (한쪽이 다른 쪽을 넘으면 함께 민다)
+	//==============================================================================
+	#addTypeRange(parent, textName, keyList, row, options) {
+		const ratio = options.ratio !== undefined ? options.ratio : 1;
+		const fieldList = keyList.map((key, side) => new NumberField({
+			...options, isLimited: true, label: `${readViewerText(textName)} ${readViewerText(side === 0 ? "rangeMinimum" : "rangeMaximum")}`,
+			input: (value) => {
+				const next = value / ratio;
+				const other = row.readType()[keyList[1 - side]];
+				row.preview(textName, { [key]: next, [keyList[1 - side]]: side === 0 ? System.Math.max(other, next) : System.Math.min(other, next) });
+			},
+			commit: row.commit,
+		}));
+		return this.#addRow(parent, textName, fieldList.map((field) => field.getElement()), { isShown: options.isShown, refresh: () => fieldList.forEach((field, side) => field.setValue(options.read !== undefined ? options.read(row.readType()[keyList[side]] * ratio) : row.readType()[keyList[side]] * ratio)) });
+	}
+
+	#addTypeTints(parent, row) {
+		const fieldList = ["minimumTint", "maximumTint"].map((key, side) => new ColorField({
+			label: `${readViewerText("tintRange")} ${readViewerText(side === 0 ? "rangeMinimum" : "rangeMaximum")}`,
+			input: (color) => row.preview("tintRange", { [key]: color.slice(0, 3).map((value) => clampValue(value, 0, 1)) }), commit: row.commit,
+		}));
+		this.#addRow(parent, "tintRange", fieldList.map((field) => field.getElement()), { refresh: () => fieldList.forEach((field, side) => field.setValue(row.readType()[side === 0 ? "minimumTint" : "maximumTint"])) });
+	}
+
+	//==============================================================================
+	// 심는 조건. (경사, 높이, 지형 레이어)
+	//==============================================================================
+	#buildFoliagePlacementRows(parent, row) {
+		this.#addTypeRange(parent, "slopeRange", ["minimumSlope", "maximumSlope"], row, { minimum: 0, maximum: 90, step: 1, digitCount: 0, unit: "\u00B0", ratio: DEGREES_PER_RADIAN, read: (degrees) => System.Math.min(degrees, 90) });
+		const isLimited = () => row.readType().minimumHeight > EVERY_TYPE.minimumHeight || row.readType().maximumHeight < EVERY_TYPE.maximumHeight;
+		const heightField = new ToggleField({ label: readViewerText("isHeightLimited"), change: (isOn) => {
+			const surfaceName = this.#document.getLayout().findObject(row.name).foliage.surface;
+			const bounds = surfaceName !== undefined ? this.#viewport.getPicker().getWorldBounds(surfaceName) : null;
+			const originY = this.#document.getScene().findObject(row.name).getWorldMatrix().getElements()[13];
+			row.preview("isHeightLimited", isOn ? { minimumHeight: bounds !== null ? roundValue(bounds.minimum[1] - originY, 1) : 0, maximumHeight: bounds !== null ? roundValue(bounds.maximum[1] - originY + 0.1, 1) : 100 } : { minimumHeight: EVERY_TYPE.minimumHeight, maximumHeight: EVERY_TYPE.maximumHeight });
+			row.commit();
+		} });
+		this.#addRow(parent, "isHeightLimited", [heightField.getElement()], { refresh: () => heightField.setValue(isLimited()) });
+		this.#addTypeRange(parent, "heightRange", ["minimumHeight", "maximumHeight"], row, { step: 0.1, digitCount: 1, unit: "m", isShown: isLimited });
+		const readSurface = () => {
+			const surfaceName = this.#document.getLayout().findObject(row.name).foliage.surface;
+			const surface = surfaceName !== undefined ? this.#document.getLayout().findObject(surfaceName) : null;
+			return surface !== null && surface.terrain !== undefined ? surface : null;
+		};
+		const layerField = new SelectField({
+			label: readViewerText("foliageLayer"),
+			readItems: () => [{ value: -1, text: readViewerText("foliageLayerNone") }, ...this.#readTerrainLayers(readSurface()).map((layer, index) => ({ value: index, text: layer.name !== undefined && layer.name !== "" ? layer.name : readViewerText("layerUnnamed", [index + 1]) }))],
+			change: (value) => {
+				row.preview("foliageLayer", { layerIndex: value });
+				row.commit();
+			},
+		});
+		this.#addRow(parent, "foliageLayer", [layerField.getElement()], { isShown: () => readSurface() !== null, refresh: () => layerField.setValue(row.readType().layerIndex) });
+		this.#addTypeNumber(parent, "minimumLayerWeight", "minimumLayerWeight", row, { minimum: 0, maximum: 1, isShown: () => readSurface() !== null && row.readType().layerIndex >= 0 });
+	}
+
+	//==============================================================================
+	// 모양. (LOD 마다의 모델과 거리, 그림자 거리, 바람, 내장 메시의 치수, 재질)
+	//==============================================================================
+	#buildFoliageShapeRows(parent, row) {
+		const { name, typeIndex } = row;
+		const readLevels = () => {
+			const { levels } = readTypeList(this.#document.getLayout().findObject(name), this.#document.readFoliageData(name))[typeIndex];
+			return levels;
+		};
+		const levels = readLevels();
+		if (levels.length === 0) {
+			parent.appendChild(createElement("p", "notice", { text: readViewerText("levelEmpty") }));
+		}
+		levels.forEach((level, levelIndex) => {
+			const text = level.model !== undefined ? level.model.slice(level.model.lastIndexOf("/") + 1) : readViewerText(level.mesh.type === "grassTuft" ? "levelGrass" : "levelPlane");
+			const field = new NumberField({
+				step: 1, digitCount: 0, minimum: 1, isLimited: true, unit: "m", label: readViewerText("foliageLevelDistance", [levelIndex]), commit: row.commit,
+				input: (value) => row.preview("foliageShape", { levels: row.readType().levels.map((entry, index) => index === levelIndex ? { ...entry, endDistance: value } : entry) }),
+			});
+			const removeButton = createButton({ icon: "trash", title: readViewerText("removeFoliageLevel"), className: "removeLayer", click: () => this.#handlers.execute("removeFoliageLevel", { name: name, index: typeIndex, levelIndex: levelIndex }) });
+			removeButton.disabled = levels.length < 2;
+			const element = this.#addRow(parent, "foliageLevelDistance", [createElement("span", "levelName", { text: text, title: text }), field.getElement(), removeButton], { refresh: () => field.setValue(row.readType().levels[levelIndex] !== undefined ? row.readType().levels[levelIndex].endDistance : 0) });
+			element.querySelector(".rowLabel").textContent = `LOD ${levelIndex}`;
+			element.querySelector(".rowLabel").title = readViewerText("foliageLevelDistance", [levelIndex]);
+		});
+		const hint = createElement("p", "notice");
+		parent.appendChild(hint);
+		this.#refreshList.push(() => {
+			const { levels: distanceList } = row.readType();
+			hint.textContent = readViewerText("foliageLevelHint", [roundValue(distanceList[distanceList.length - 1].endDistance, 1)]);
+		});
+		if (levels.length < FOLIAGE_MAXIMUM_LEVELS) {
+			this.#addButtons(parent, [{ icon: "plus", text: readViewerText("addFoliageLevel"), click: () => this.#handlers.chooseFile("model", (path) => this.#handlers.execute("addFoliageLevel", { name: name, index: typeIndex, path: path })) }]);
+		}
+		this.#addTypeNumber(parent, "fadeRatio", "fadeRatio", row, { minimum: 0, maximum: 1 });
+		this.#addTypeNumber(parent, "shadowDistance", "shadowDistance", row, { minimum: 0, step: 1, digitCount: 0, unit: "m" });
+		this.#addTypeNumber(parent, "windInfluence", "windInfluence", row, { minimum: 0, maximum: 2 });
+		this.#buildFoliageMeshRows(parent, row, levels);
+		const writeMaterial = (data, value) => levels.reduce((result, level, levelIndex) => writeValue(result, [...this.#composeFoliageLevelPath(row, levelIndex), "material"], value), data);
+		if (levels.length > 0) {
+			const field = new SelectField({
+				label: readViewerText("foliageMaterial"), readItems: () => [{ value: undefined, text: readViewerText("foliageMaterialNone") }, ...readList(this.#document.getData(), "materials").map((material) => ({ value: material.name, text: material.name }))],
+				change: (value) => this.#document.change("foliageMaterial", writeMaterial(this.#document.getData(), value)),
+			});
+			this.#addRow(parent, "foliageMaterial", [field.getElement()], { refresh: () => field.setValue(readLevels()[0].material) });
+		}
+	}
+
+	#composeFoliageLevelPath(row, levelIndex) {
+		return ["objects", { name: row.name }, "foliage", "types", row.typeIndex, "levels", levelIndex];
+	}
+
+	//==============================================================================
+	// 내장 메시의 치수. (LOD 모두에 함께 적는다, 풀잎 수와 폭은 첫 LOD 의 것에 맞춰 같은 비율로)
+	//==============================================================================
+	#buildFoliageMeshRows(parent, row, levels) {
+		if (levels.length === 0 || levels.some((level) => level.mesh === undefined || level.mesh.type !== levels[0].mesh.type)) {
+			return;
+		}
+		const readMesh = () => readValue(this.#document.getData(), [...this.#composeFoliageLevelPath(row, 0), "mesh"]);
+		const write = (values) => this.#preview((data) => levels.reduce((result, level, levelIndex) => {
+			const path = [...this.#composeFoliageLevelPath(row, levelIndex), "mesh"];
+			return writeValue(result, path, { ...readValue(result, path), ...values(readValue(result, path)) });
+		}, data));
+		const addNumber = (textName, key, defaultValue, options, isScaled = false) => {
+			const read = () => readMesh()[key] !== undefined ? readMesh()[key] : defaultValue;
+			const field = new NumberField({
+				...options, isLimited: true, label: readViewerText(textName), commit: () => this.#document.commitInteraction(textName),
+				input: (value) => {
+					const ratio = isScaled ? value / read() : 1;
+					write((mesh) => ({ [key]: !isScaled ? value : (key === "bladeCount" ? clampValue(System.Math.round((mesh[key] !== undefined ? mesh[key] : defaultValue) * ratio), 1, 256) : roundValue((mesh[key] !== undefined ? mesh[key] : defaultValue) * ratio, 4)) }));
+				},
+			});
+			this.#addRow(parent, textName, [field.getElement()], { refresh: () => field.setValue(read()) });
+		};
+		if (levels[0].mesh.type === "crossPlane") {
+			const field = new NumberField({ step: 0.01, digitCount: 2, minimum: 0.05, isLimited: true, unit: "m", label: readViewerText("planeSize"), commit: () => this.#document.commitInteraction("planeSize"), input: (value) => write((mesh) => ({ height: value, width: roundValue(value * (mesh.width !== undefined ? mesh.width : 1) / (mesh.height !== undefined ? mesh.height : 1), 4) })) });
+			this.#addRow(parent, "planeSize", [field.getElement()], { refresh: () => field.setValue(readMesh().height !== undefined ? readMesh().height : 1) });
+			return;
+		}
+		addNumber("foliageHeight", "height", 0.5, { minimum: 0.02, step: 0.01, digitCount: 2, unit: "m" });
+		addNumber("foliageRadius", "radius", 0.15, { minimum: 0, step: 0.01, digitCount: 2, unit: "m" });
+		addNumber("foliageBladeCount", "bladeCount", 12, { minimum: 1, maximum: 64, step: 1, digitCount: 0 }, true);
+		addNumber("foliageBladeWidth", "bladeWidth", 0.03, { minimum: 0.002, step: 0.001, digitCount: 3, unit: "m" }, true);
+		addNumber("foliageBend", "bend", 0.4, { minimum: 0, maximum: 1.5 });
+		for (const [key, defaultText] of [["rootColor", "#3b5a24"], ["tipColor", "#93b550"]]) {
+			const field = new ColorField({ label: readViewerText(key), input: (color) => write(() => ({ [key]: composeHexText(color) })), commit: () => this.#document.commitInteraction(key) });
+			this.#addRow(parent, key, [field.getElement()], { refresh: () => field.setValue(parseHexText(readMesh()[key] !== undefined ? readMesh()[key] : defaultText)) });
+		}
 	}
 
 	//==============================================================================

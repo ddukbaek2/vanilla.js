@@ -40,6 +40,7 @@ const TEMPLATE_SIZE = 240; // 지형이 있는 시작 틀.
 const TEMPLATE_RESOLUTION = 257;
 const TEMPLATE_PATH_WIDTH = 2.6;
 const bundledFileTable = new System.Map(); // 한 번 지은 바이트. (같은 파일이면 늘 같은 배열)
+let templateTerrain = null;
 
 
 //==============================================================================
@@ -59,7 +60,7 @@ export function readBundledTerrainFile(path) {
 			bundledFileTable.set(path, System.Uint8Array.from(text, (letter) => letter.charCodeAt(0)));
 		}
 		else if (path === TERRAIN_FILE_NAME) {
-			bundledFileTable.set(path, createTemplateTerrain().writeBytes());
+			bundledFileTable.set(path, readTemplateTerrain().writeBytes());
 		}
 	}
 	const bytes = bundledFileTable.get(path);
@@ -119,8 +120,15 @@ export function readLayerTexturePath(layer, textureName) {
 }
 
 //==============================================================================
-// 지형이 있는 시작 틀의 땅. (가운데는 완만하고 둘레로 갈수록 솟는 언덕, 굽은 흙길, 가파른 곳은 바위)
+// 지형이 있는 시작 틀의 땅. (가운데는 완만하고 둘레로 갈수록 솟는 언덕, 굽은 흙길, 가파른 곳은 바위, 한 번 지은 것을 담아 두니 고치지 않는다)
 //==============================================================================
+export function readTemplateTerrain() {
+	if (templateTerrain === null) {
+		templateTerrain = createTemplateTerrain();
+	}
+	return templateTerrain;
+}
+
 function createTemplateTerrain() {
 	const terrainData = TerrainData.create({ resolution: TEMPLATE_RESOLUTION, width: TEMPLATE_SIZE, depth: TEMPLATE_SIZE, layerCount: FIRST_LAYER_LIST.length });
 	const heights = terrainData.getHeights();

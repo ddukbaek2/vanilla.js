@@ -5,7 +5,7 @@ const System = globalThis;
 import { createSceneGeometry } from "../../src/graphics3d/scene3dsettings.js";
 import { readFitTransform, readPositionBounds } from "../../src/graphics3d/scene3dbounds.js";
 import { Vector3 } from "../../src/base/vector3.js";
-import { readTransform } from "./scenedata.js";
+import { isGroundObject, isShapedObject, readTransform } from "./scenedata.js";
 import {
 	addVector, composeMatrix, dotVector, IDENTITY_MATRIX, IDENTITY_QUATERNION, intersectRayBounds, intersectRayTriangles, invertMatrix, multiplyMatrix, normalizeQuaternion, normalizeVector, scaleVector, transformBounds, transformDirection, transformPoint, uniteBounds,
 } from "./scenemath.js";
@@ -91,6 +91,19 @@ export class ScenePicker {
 	}
 
 	//==============================================================================
+	// 심을 땅 하나에 빛줄기 쏘기. (지형이나 도형이나 모형, 다른 물체에 가리지 않는다)
+	//==============================================================================
+	/**
+	 * @param { string } name - 땅이 되는 물체의 이름.
+	 * @param { { origin: Array<number>, direction: Array<number> } } ray - 월드의 빛줄기.
+	 * @returns { object | null } { distance, point, normal }.
+	 */
+	pickGround(name, ray) {
+		const object = this.#document.getLayout().findObject(name);
+		return object !== null && object.terrain !== undefined ? this.pickTerrain(name, ray) : this.pick(ray, (otherName) => otherName !== name);
+	}
+
+	//==============================================================================
 	// 도형의 모양.
 	//==============================================================================
 	readMeshGeometry(mesh) {
@@ -154,14 +167,14 @@ export class ScenePicker {
 		if (object.mesh !== undefined || object.model !== undefined) {
 			return [{ object: object, sceneObject: scene.findObject(name), matrix: layout.getWorldMatrix(name) }];
 		}
-		if (object.terrain !== undefined) {
+		if (isGroundObject(object)) {
 			return [{ object: object, sceneObject: scene.findObject(name), matrix: createTranslation(layout.getWorldMatrix(name)) }];
 		}
 		if (object.prefab === undefined) {
 			return [];
 		}
 		const worldMatrix = layout.getWorldMatrix(name);
-		return this.#readPrefabShapes(scene.findObject(name)).map((shape) => ({ object: shape.object, sceneObject: shape.sceneObject, matrix: shape.object.terrain !== undefined ? createTranslation(multiplyMatrix(worldMatrix, shape.localMatrix)) : multiplyMatrix(worldMatrix, shape.localMatrix) }));
+		return this.#readPrefabShapes(scene.findObject(name)).map((shape) => ({ object: shape.object, sceneObject: shape.sceneObject, matrix: isGroundObject(shape.object) ? createTranslation(multiplyMatrix(worldMatrix, shape.localMatrix)) : multiplyMatrix(worldMatrix, shape.localMatrix) }));
 	}
 
 	//==============================================================================
@@ -190,7 +203,7 @@ export class ScenePicker {
 			}
 			return partTable.get(partName);
 		};
-		const shapeList = partList.map((part) => ({ object: settingsTable.get(part.getName()), sceneObject: part, ...read(part.getName()) })).filter((part) => part.isShown && (part.object.mesh !== undefined || part.object.model !== undefined || part.object.terrain !== undefined)).map((part) => ({ object: part.object, sceneObject: part.sceneObject, localMatrix: part.matrix }));
+		const shapeList = partList.map((part) => ({ object: settingsTable.get(part.getName()), sceneObject: part, ...read(part.getName()) })).filter((part) => part.isShown && isShapedObject(part.object)).map((part) => ({ object: part.object, sceneObject: part.sceneObject, localMatrix: part.matrix }));
 		this.#prefabCache.set(partList[0], shapeList);
 		return shapeList;
 	}
@@ -205,6 +218,9 @@ export class ScenePicker {
 		if (shape.object.terrain !== undefined) {
 			const terrain = shape.sceneObject !== null ? shape.sceneObject.getTerrain() : null;
 			return terrain !== null ? terrain.getBounds() : null;
+		}
+		if (shape.object.foliage !== undefined) {
+			return shape.sceneObject !== null ? shape.sceneObject.getModelBounds() : null; // 심은 것을 두르는 상자.
 		}
 		const fit = this.#readModelFit(shape);
 		return fit === null ? null : (fit.fitMatrix !== null ? transformBounds(fit.fitMatrix, fit.bounds) : fit.bounds);
@@ -239,6 +255,9 @@ export class ScenePicker {
 	}
 
 	#readDrawItem(shape) {
+		if (shape.object.foliage !== undefined) {
+			return null; // 심은 것마다 테두리를 두르면 땅이 덮인다.
+		}
 		if (shape.object.mesh !== undefined) {
 			return { mesh: shape.object.mesh, matrix: shape.matrix };
 		}
@@ -293,8 +312,7 @@ export class ScenePicker {
 		const candidateList = [];
 		let nearest = null;
 		for (const object of layout.getObjects()) {
-			const isShape = object.mesh !== undefined || object.model !== undefined || object.prefab !== undefined || object.terrain !== undefined;
-			if (!isShape || isIgnored(object.name) || !layout.isShown(object.name)) {
+			if ((!isShapedObject(object) && object.prefab === undefined) || isIgnored(object.name) || !layout.isShown(object.name)) {
 				continue;
 			}
 			for (const shape of this.readShapeList(object.name)) {

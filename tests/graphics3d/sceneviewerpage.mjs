@@ -257,6 +257,7 @@ export async function drag(page, from, to, { key = null, release = true } = {}) 
 export function readCard(page, text) {
 	return page.evaluate((cardText) => {
 		const card = Array.from(document.querySelectorAll(".assetCard")).find((element) => element.textContent === cardText);
+		card.scrollIntoView({ block: "nearest" }); // 창이 좁으면 카드가 다음 줄로 내려간다.
 		const rect = card.getBoundingClientRect();
 		return [rect.left + rect.width / 2, rect.top + 30];
 	}, text);

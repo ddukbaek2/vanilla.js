@@ -7,7 +7,7 @@ import {
 	addVector, clampValue, createArcQuaternion, createBasisQuaternion, crossVector, decomposeMatrix, IDENTITY_QUATERNION, invertMatrix, invertQuaternion, multiplyQuaternion, normalizeVector, ONE_VECTOR, readBoundsCenter, readBoundsSize, readLength,
 	rotateVector, roundVector, subtractVector, transformPoint,
 } from "./scenemath.js";
-import { POSITION_DIGIT_COUNT, readList, readTransform, replaceObjects, writeTransform, writeValue } from "./scenedata.js";
+import { isGroundObject, POSITION_DIGIT_COUNT, readList, readTransform, replaceObjects, writeTransform, writeValue } from "./scenedata.js";
 
 
 //==============================================================================
@@ -80,7 +80,7 @@ export function readPlacement(data, layout, id, readBounds) {
 				return null;
 			}
 			const world = decomposeMatrix(layout.getWorldMatrix(key));
-			return { position: world.position, rotation: world.rotation, scale: readTransform(object).scale, canRotate: object.terrain === undefined, canScale: object.terrain === undefined }; // 지형은 옮기기만 한다.
+			return { position: world.position, rotation: world.rotation, scale: readTransform(object).scale, canRotate: !isGroundObject(object), canScale: !isGroundObject(object) }; // 지형과 뿌리기는 옮기기만 한다.
 		}
 		case "light": {
 			const light = readPointLight(data, key);

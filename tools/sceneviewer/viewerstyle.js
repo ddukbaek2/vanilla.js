@@ -253,6 +253,7 @@ h1, h2, h3, p, dl, dd { margin: 0; }
 .textField::placeholder { color: var(--quiet); }
 .textField.isWrong { box-shadow: 0 0 0 1px var(--danger); }
 .brushGrid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 3px; padding: 3px; margin: 2px 0 4px; border-radius: 6px; background: var(--ground); }
+.brushGrid.isFour { grid-template-columns: repeat(4, 1fr); }
 .brushButton { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; height: 48px; min-width: 0; border-radius: 4px; color: var(--quiet); font-size: 11px; white-space: nowrap; overflow: hidden; }
 .brushButton:hover { color: var(--text); background: var(--field); }
 .brushButton[aria-pressed=true] { color: var(--gold); background: var(--goldWash); }
@@ -264,6 +265,15 @@ h1, h2, h3, p, dl, dd { margin: 0; }
 .layerCard[aria-pressed=true] .layerName { color: var(--gold); }
 .layerCard.isAdding .layerPicture { background: none; box-shadow: inset 0 0 0 1px var(--edge); }
 .layerCard.isAdding:hover .layerPicture { background: var(--field); color: var(--text); }
+[data-row=tintRange] .colorText { display: none; }
+[data-row=tintRange] .colorSwatch { width: 100%; }
+.foliageTypes { grid-template-columns: repeat(auto-fill, minmax(66px, 1fr)); }
+.foliageTypes.isDropTarget { outline: 1px dashed var(--gold); outline-offset: 3px; border-radius: 5px; }
+.foliageTypes .layerPicture { position: relative; background-blend-mode: normal; }
+.foliageCount { position: absolute; right: 3px; bottom: 3px; padding: 0 4px; border-radius: 3px; background: rgba(20,20,22,0.72); color: var(--text); font-size: 10px; line-height: 15px; }
+.foliageCount:empty { display: none; }
+.levelName + .numberField { flex: 0 0 72px; }
+.levelName { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--quiet); font-size: 11px; }
 .layerCard:disabled { opacity: 0.35; }
 .layerName { font-size: 11px; color: var(--quiet); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .removeLayer { height: 24px; min-width: 26px; padding: 0; }

@@ -88,6 +88,124 @@
 				],
 				"isTriplanar": true
 			}
+		},
+		{
+			"name": "foliage",
+			"parent": "terrain",
+			"foliage": {
+				"file": "foliage.foliage",
+				"surface": "terrain",
+				"wind": {
+					"direction": 0.6,
+					"strength": 0.25,
+					"speed": 1
+				},
+				"types": [
+					{
+						"levels": [
+							{
+								"mesh": {
+									"type": "grassTuft",
+									"height": 0.38,
+									"bladeCount": 16,
+									"bladeWidth": 0.024,
+									"radius": 0.24,
+									"bend": 0.45,
+									"segmentCount": 2,
+									"rootColor": "#3e5424",
+									"tipColor": "#7f9a4a"
+								}
+							},
+							{
+								"mesh": {
+									"type": "grassTuft",
+									"height": 0.38,
+									"bladeCount": 6,
+									"bladeWidth": 0.055,
+									"radius": 0.24,
+									"bend": 0.4,
+									"segmentCount": 1,
+									"rootColor": "#3e5424",
+									"tipColor": "#7f9a4a"
+								}
+							},
+							{
+								"mesh": {
+									"type": "grassTuft",
+									"height": 0.38,
+									"bladeCount": 3,
+									"bladeWidth": 0.11,
+									"radius": 0.22,
+									"bend": 0.4,
+									"segmentCount": 1,
+									"rootColor": "#3e5424",
+									"tipColor": "#7f9a4a"
+								}
+							}
+						]
+					},
+					{
+						"levels": [
+							{
+								"mesh": {
+									"type": "crossPlane",
+									"width": 0.5,
+									"height": 0.5,
+									"planeCount": 2,
+									"segmentCount": 2
+								},
+								"material": "daisy"
+							}
+						]
+					},
+					{
+						"levels": [
+							{
+								"model": "bush.glb"
+							},
+							{
+								"model": "bush-far.glb"
+							}
+						]
+					},
+					{
+						"levels": [
+							{
+								"model": "broadleaf.glb"
+							},
+							{
+								"model": "broadleaf-far.glb"
+							}
+						]
+					},
+					{
+						"levels": [
+							{
+								"model": "conifer.glb"
+							},
+							{
+								"model": "conifer-far.glb"
+							}
+						]
+					},
+					{
+						"levels": [
+							{
+								"model": "rock.glb"
+							}
+						]
+					}
+				]
+			}
+		}
+	],
+	"materials": [
+		{
+			"name": "daisy",
+			"type": "lit",
+			"baseColorTexture": "foliage-daisy.webp",
+			"roughnessFactor": 0.9,
+			"alphaCutoff": 0.4
 		}
 	]
 }

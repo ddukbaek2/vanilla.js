@@ -4,7 +4,7 @@
 const System = globalThis;
 import { isSpotLight, parseId } from "./placement.js";
 import { readPointLights } from "./sceneedits.js";
-import { readList } from "./scenedata.js";
+import { isShapedObject, readList } from "./scenedata.js";
 import { createButton, createElement } from "./viewercontrols.js";
 import { createIcon } from "./viewericon.js";
 import { readViewerText } from "./viewertext.js";
@@ -131,9 +131,9 @@ export class HierarchyPanel {
 			const childNameList = layout.getChildNameList(name);
 			const isOpen = !this.#closedSet.has(name);
 			const isMissing = this.#document.hasMissingFile(object);
-			const isSlot = object.isSlot === true && object.model === undefined && object.mesh === undefined && object.prefab === undefined && object.terrain === undefined;
+			const isSlot = object.isSlot === true && !isShapedObject(object);
 			add({
-				id: "object:" + name, name: name, icon: isMissing ? "warning" : (object.mesh !== undefined ? "mesh" : (object.model !== undefined ? "model" : (object.prefab !== undefined ? "prefab" : (object.terrain !== undefined ? "terrain" : "folder")))), depth: word === "" ? depth : 0, hasChildren: word === "" && childNameList.length > 0, isOpen: isOpen, isObject: true,
+				id: "object:" + name, name: name, icon: isMissing ? "warning" : (object.mesh !== undefined ? "mesh" : (object.model !== undefined ? "model" : (object.prefab !== undefined ? "prefab" : (object.terrain !== undefined ? "terrain" : (object.foliage !== undefined ? "foliage" : "folder"))))), depth: word === "" ? depth : 0, hasChildren: word === "" && childNameList.length > 0, isOpen: isOpen, isObject: true,
 				isHidden: object.isVisible === false, isShown: layout.isShown(name), isLocked: this.#handlers.isLocked("object:" + name), isMissing: isMissing, isPrefab: object.prefab !== undefined, note: isMissing ? readViewerText("missingShort") : (isSlot ? readViewerText("slotEmpty") : undefined),
 			});
 			if (isOpen || word !== "") {

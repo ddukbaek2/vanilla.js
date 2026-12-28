@@ -2,6 +2,7 @@
 // 포함 모듈 목록.
 //==============================================================================
 const System = globalThis;
+import { FoliageData } from "../../src/graphics3d/foliagedata.js";
 import { Scene3D } from "../../src/graphics3d/scene3d.js";
 
 
@@ -9,6 +10,7 @@ import { Scene3D } from "../../src/graphics3d/scene3d.js";
 // 전역 상수 목록.
 //==============================================================================
 const THUMBNAIL_SIZE = 168;
+const FOLIAGE_FILE_NAME = "item.foliage";
 const THUMBNAIL_SCENE = {
 	kind: "scene3d", version: 1, activeCamera: "main",
 	cameras: [{ name: "main", fieldOfView: 0.5, eyePosition: [2.2, 1.7, 3.2], targetPosition: [0, 0, 0], fit: { object: "item", margin: 1.12 } }],
@@ -50,10 +52,27 @@ export class ThumbnailMaker {
 		return promise;
 	}
 
+	//==============================================================================
+	// 내장 풀이나 판 하나의 그림 맡기기. (하나만 심은 뿌리기로 그린다)
+	//==============================================================================
+	/**
+	 * @param { object } mesh - 씬 파일의 단계의 mesh.
+	 * @param { object | null } material - 입힐 재질. (null 은 메시의 색 그대로)
+	 * @param { Function } readFile - (경로) => Uint8Array | null.
+	 * @returns { Promise<object> } make 와 같은 것.
+	 */
+	makeFoliage(mesh, material, readFile) {
+		const level = material !== null ? { mesh: mesh, material: "item" } : { mesh: mesh };
+		const foliageData = FoliageData.create();
+		foliageData.addType({ levels: [{ source: "", endDistance: 1000 }] });
+		foliageData.addInstance(0, { position: [0, 0, 0] });
+		return this.make({ foliage: { file: FOLIAGE_FILE_NAME, types: [{ levels: [level] }] } }, material, (path) => path === FOLIAGE_FILE_NAME ? foliageData.writeBytes() : readFile(path));
+	}
+
 	async #make(object, material, readFile) {
 		const usedMaterial = material !== null ? { ...material, name: "item" } : (object.mesh !== undefined ? DEFAULT_MATERIAL : null);
 		const item = { ...object, name: "item" };
-		if (usedMaterial !== null) {
+		if (usedMaterial !== null && object.foliage === undefined) {
 			item.material = "item";
 		}
 		const data = { ...THUMBNAIL_SCENE, materials: usedMaterial !== null ? [usedMaterial] : [], objects: [item] };

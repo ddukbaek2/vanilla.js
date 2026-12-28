@@ -12,7 +12,7 @@ import { readViewerText } from "./viewertext.js";
 //==============================================================================
 // 전역 상수 목록.
 //==============================================================================
-const TOOL_LIST = [["look", "Q"], ["move", "W"], ["rotate", "E"], ["scale", "R"], ["terrain", "B"]];
+const TOOL_LIST = [["look", "Q"], ["move", "W"], ["rotate", "E"], ["scale", "R"], ["terrain", "B"], ["foliage", "P"]];
 const FREE_VIEW = "";
 
 

@@ -57,6 +57,11 @@ export class ViewportTool {
 		return false;
 	}
 
+	/** 땅을 깎거나 심는 붓인지. (고른 땅의 테두리 대신 붓 자국을 보인다) */
+	isBrush() {
+		return false;
+	}
+
 	hover(pointer) {}
 
 	/** 포인터가 화면을 떠났을 때. (남은 자국을 지운다) */

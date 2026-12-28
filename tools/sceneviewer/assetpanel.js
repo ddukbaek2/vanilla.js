@@ -15,7 +15,7 @@ import { readViewerText } from "./viewertext.js";
 //==============================================================================
 const DRAG_DISTANCE = 6;
 const AssetTab = System.Object.freeze({ create: "assetCreate", models: "assetModels", prefabs: "assetPrefabs", materials: "assetMaterials" });
-const CREATE_ICON_TABLE = { terrain: "terrain", pointLight: "light", spotLight: "spot", camera: "camera", probe: "probe", empty: "folder" };
+const CREATE_ICON_TABLE = { terrain: "terrain", foliage: "foliage", pointLight: "light", spotLight: "spot", camera: "camera", probe: "probe", empty: "folder" };
 
 
 //==============================================================================

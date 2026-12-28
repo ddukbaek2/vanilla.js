@@ -2,7 +2,7 @@
 // 포함 모듈 목록.
 //==============================================================================
 const System = globalThis;
-import { isSameSceneValue, joinScenePath, parseSceneText, readScenePrefab, readTerrainLayers, SceneSection3D, TERRAIN_LAYER_TEXTURE_NAME_LIST } from "../../src/graphics3d/scene3ddocument.js";
+import { isSameSceneValue, joinScenePath, parseSceneText, readFoliageLevels, readFoliageTypes, readObjectMaterialNames, readScenePrefab, readTerrainLayers, SceneSection3D, TERRAIN_LAYER_TEXTURE_NAME_LIST } from "../../src/graphics3d/scene3ddocument.js";
 import { composeMatrix, decomposeMatrix, IDENTITY_MATRIX, IDENTITY_QUATERNION, invertMatrix, multiplyMatrix, normalizeQuaternion, ONE_VECTOR, roundVector, ZERO_VECTOR } from "./scenemath.js";
 
 
@@ -211,7 +211,7 @@ export function writeTransform(object, transform) {
 		}
 	};
 	write("position", transform.position, ZERO_VECTOR, POSITION_DIGIT_COUNT);
-	if (object.terrain !== undefined) {
+	if (isGroundObject(object)) {
 		return nextObject;
 	}
 	write("rotation", transform.rotation !== undefined ? normalizeQuaternion(transform.rotation) : undefined, IDENTITY_QUATERNION, ROTATION_DIGIT_COUNT);
@@ -235,6 +235,45 @@ export function replaceObjects(data, objectTable) {
 }
 
 //==============================================================================
+// 옮기기만 하는 물체인지. (지형과 뿌리기는 돌리거나 키우지 않는다)
+//==============================================================================
+export function isGroundObject(object) {
+	return object.terrain !== undefined || object.foliage !== undefined;
+}
+
+//==============================================================================
+// 저의 모양이 있는 물체인지. (아니면 빈 물체다)
+//==============================================================================
+export function isShapedObject(object) {
+	return object.mesh !== undefined || object.model !== undefined || object.prefab !== undefined || isGroundObject(object);
+}
+
+//==============================================================================
+// 뿌리기 종류의 단계들을 바꾼 물체. (뿌리기가 아니거나 바뀐 것이 없으면 그대로)
+//==============================================================================
+/**
+ * @param { object } object - 물체.
+ * @param { Function } convert - (단계) => 단계. (그대로면 같은 객체)
+ * @returns { object } 물체.
+ */
+export function mapFoliageLevels(object, convert) {
+	if (!isRecord(object.foliage)) {
+		return object;
+	}
+	let isChanged = false;
+	const types = readFoliageTypes(object.foliage).map((type) => {
+		const levels = readFoliageLevels(type);
+		const nextLevels = levels.map(convert);
+		if (nextLevels.every((level, index) => level === levels[index])) {
+			return type;
+		}
+		isChanged = true;
+		return { ...type, levels: nextLevels };
+	});
+	return isChanged ? { ...object, foliage: { ...object.foliage, types: types } } : object;
+}
+
+//==============================================================================
 // 목록 읽기. (없으면 빈 배열)
 //==============================================================================
 export function readList(data, name) {
@@ -242,11 +281,11 @@ export function readList(data, name) {
 }
 
 //==============================================================================
-// 씬이 읽는 파일의 경로들. (모델, 프리팹, 지형, 텍스처, 환경 그림, 색 표, 구운 것, 프리팹 안의 것은 readWholeFileTable)
+// 씬이 읽는 파일의 경로들. (모델, 프리팹, 지형, 뿌리기, 텍스처, 환경 그림, 색 표, 구운 것, 프리팹 안의 것은 readWholeFileTable)
 //==============================================================================
 /**
  * @param { object } data - 씬 문서.
- * @returns { Map<string, string> } 경로 → 갈래. ("model", "prefab", "terrain", "texture", "environment", "data")
+ * @returns { Map<string, string> } 경로 → 갈래. ("model", "prefab", "terrain", "foliage", "texture", "environment", "data")
  */
 export function readFileTable(data) {
 	const fileTable = new System.Map();
@@ -263,8 +302,12 @@ export function readFileTable(data) {
 			add(object.terrain.file, "terrain");
 			readTerrainLayers(object.terrain).forEach((layer) => TERRAIN_LAYER_TEXTURE_NAME_LIST.forEach((name) => add(layer[name], "texture")));
 		}
+		if (isRecord(object.foliage)) {
+			add(object.foliage.file, "foliage");
+			readFoliageTypes(object.foliage).flatMap(readFoliageLevels).forEach((level) => add(level.model, "model"));
+		}
 	}
-	const usedMaterialSet = new System.Set(readList(data, "objects").flatMap((object) => [object.material, ...(System.Array.isArray(object.drawableMaterials) ? object.drawableMaterials.map((entry) => entry.material) : [])]));
+	const usedMaterialSet = new System.Set(readList(data, "objects").flatMap(readObjectMaterialNames));
 	for (const material of readList(data, "materials")) {
 		if (usedMaterialSet.has(material.name)) {
 			for (const name of readTextureNameList(material)) {
@@ -343,11 +386,24 @@ export function readTexturePath(value) {
 /**
  * @param { object } object - 물체.
  * @param { Set<string> } missingFileSet - 없는 파일의 경로. (안의 파일이 없는 프리팹까지)
- * @returns { object } 모델과 프리팹과 지형을 뺀 물체. (지형의 레이어 그림은 그 칸만 뺀다, 없는 파일이 아니면 그대로)
+ * @returns { object } 모델과 프리팹과 지형과 뿌리기를 뺀 물체. (지형의 레이어 그림은 그 칸만 뺀다, 뿌리기의 단계는 같은 종류의 다른 단계로 채운다, 없는 파일이 아니면 그대로)
  */
 export function stripMissingModel(object, missingFileSet) {
 	const isMissing = (path) => typeof path === "string" && missingFileSet.has(joinScenePath("", path));
 	const result = ["model", "prefab"].reduce((stripped, name) => isMissing(object[name]) ? writeValue(stripped, [name], undefined) : stripped, object);
+	if (isRecord(object.foliage)) {
+		if (isMissing(object.foliage.file)) {
+			return writeValue(result, ["foliage"], undefined);
+		}
+		if (!readFoliageTypes(object.foliage).flatMap(readFoliageLevels).some((level) => isMissing(level.model))) {
+			return result;
+		}
+		const types = readFoliageTypes(object.foliage).map((type) => {
+			const keptLevel = readFoliageLevels(type).find((level) => !isMissing(level.model));
+			return { ...type, levels: keptLevel !== undefined ? readFoliageLevels(type).map((level) => isMissing(level.model) ? keptLevel : level) : [] };
+		});
+		return { ...result, foliage: { ...object.foliage, types: types } };
+	}
 	if (!isRecord(object.terrain)) {
 		return result;
 	}
