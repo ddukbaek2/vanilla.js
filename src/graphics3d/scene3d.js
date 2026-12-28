@@ -41,6 +41,7 @@ const DEFAULT_SHADOW_STRENGTH = 0.6; // LightEnvironment.setShadowMap 의 처음
 const DEFAULT_SHADOW_MARGIN = 0.05; // 그림자 판을 저절로 맞출 때 반지름에 더할 여유의 비율.
 const DEFAULT_FIT_MARGIN = 1.1; // 카메라를 저절로 맞출 때 둘레에 둘 여유의 배.
 const DEFAULT_PROBE_EXTENT = 5; // 반사 프로브가 구역을 적지 않았을 때의 반 변.
+const SOURCE_VALUE_NAME_LIST = ["model", "mesh", "material", "drawableMaterials", "drawOptions", "lightmapName"]; // 바뀌면 모형과 그리기 꼴을 다시 짓는 물체의 칸.
 const MOTION_SAMPLE_COUNT = 12; // 클립이 지나는 자리를 재는 자세의 수.
 const BYTE_SCALE = 1 / 255;
 
@@ -405,8 +406,11 @@ export class Scene3D extends Object {
 	/** @private @type { Map<string, ToonMaterial> } */ #toonMaterialTable; // 나눠 쓰는 툰 재질.
 	/** @private @type { Map<string, object> } */ #modelTable; // 원본 열쇠 → { key, file, source, json, bytes, imageBytesList (FBX 의 그림, GLB 면 null), warningList, count, restBounds, motionBoundsTable, imageTextureTable }.
 	/** @private @type { Map<string, object> } */ #meshMaterialTable; // 재질을 적지 않은 기본 도형의 흰 Lit. (하나)
-	/** @private @type { Array<object> } */ #recordList; // 물체의 지금 상태. (문서의 objects 와 같은 차례)
-	/** @private @type { boolean } */ #isLayoutDirty; // 월드 행렬과 경계를 다시 셈할지.
+	/** @private @type { Array<object> } */ #recordList; // 물체의 지금 상태. (문서의 objects 차례, 물체의 값은 여기 것이 원본이다)
+	/** @private @type { Map<string, object> } */ #recordTable; // 이름 → 물체의 상태.
+	/** @private @type { boolean } */ #isObjectListDirty; // 물체의 값을 문서의 objects 로 옮길지. (저장할 때 한 번에 옮긴다)
+	/** @private @type { boolean } */ #isLayoutDirty; // 월드 행렬과 경계를 다시 셈할지. (바뀐 물체는 상태의 isLayoutDirty 가 켜진다)
+	/** @private @type { number } */ #layoutSerial; // 월드 행렬을 다시 셈할 때마다 오르는 번호.
 	/** @private @type { object | null } */ #casterBounds;
 	/** @private @type { object | null } */ #sceneBounds;
 	/** @private @type { number } */ #elapsedTime; // 셰이더 시간 애니메이션의 시각.
@@ -440,6 +444,9 @@ export class Scene3D extends Object {
 		this.#queue = new DrawQueue3D();
 		this.#camera = new Camera3D();
 		this.#recordList = [];
+		this.#recordTable = new System.Map();
+		this.#isObjectListDirty = false;
+		this.#layoutSerial = 0;
 		this.#elapsedTime = 0;
 		this.#viewSet = new System.Set();
 		this.#taskPromise = System.Promise.resolve();
@@ -519,6 +526,8 @@ export class Scene3D extends Object {
 		}
 		const scene = new Scene3D(webGL2RenderingContext, { colorSpace: colorSpace, readFile: readFile });
 		scene.#data = data;
+		scene.#recordList = scene.#readList("objects").map((object) => scene.#createRecord(object));
+		scene.#recordTable = new System.Map(scene.#recordList.map((record) => [record.data.name, record]));
 		try {
 			await scene.#enqueue((serial) => scene.#buildResources(serial));
 		}
@@ -541,12 +550,16 @@ export class Scene3D extends Object {
 			this.detachFromView(view);
 		}
 		this.#releaseResources();
+		for (const record of this.#recordList) {
+			record.isRemoved = true;
+		}
 		const canvas = this.#webGL2RenderingContext.canvas;
 		if (canvas !== undefined && canvas !== null && typeof canvas.removeEventListener === "function") {
 			canvas.removeEventListener("webglcontextlost", this.#contextLostListener);
 			canvas.removeEventListener("webglcontextrestored", this.#contextRestoredListener);
 		}
 		this.#recordList = [];
+		this.#recordTable.clear();
 		this.#givenFileTable.clear();
 		super.destroy();
 	}
@@ -561,6 +574,10 @@ export class Scene3D extends Object {
 	toJsonText() {
 		for (const record of this.#recordList) {
 			this.#writeAnimationTime(record);
+		}
+		if (this.#isObjectListDirty) {
+			this.#data.objects = this.#recordList.map((record) => record.data);
+			this.#isObjectListDirty = false;
 		}
 		return writeSceneText(this.#data);
 	}
@@ -892,7 +909,7 @@ export class Scene3D extends Object {
 	 * @returns { Array<string> } 이름. (그리는 차례)
 	 */
 	getObjectNameList() {
-		return this.#readList("objects").map((object) => object.name);
+		return this.#recordList.map((record) => record.data.name);
 	}
 
 	//==============================================================================
@@ -926,28 +943,89 @@ export class Scene3D extends Object {
 	 * @returns { Promise<SceneObject3D> } 모형과 재질까지 걸린 물체. (이름이 겹치거나 꼴이 틀리면 바로 던지고, 파일을 읽지 못하면 빼고 거절된다)
 	 */
 	addObject(settings) {
-		const data = mergeSceneRecord(null, settings);
-		if (typeof data.name !== "string" || data.name === "") {
-			throw new System.Error("Scene3D: 물체의 name 이(가) 없다.");
+		return this.addObjectList([settings]).then((objectList) => objectList[0]);
+	}
+
+	//==============================================================================
+	// 물체 여럿 더하기. (한 번에 살피고 한 번에 건다, 맵처럼 물체가 많을 때)
+	// - 부모는 이미 있는 물체이거나 같은 목록의 물체다. (목록 안의 차례는 상관없다)
+	// - 하나라도 틀리면 아무것도 더하지 않는다. 파일을 하나라도 읽지 못하면 모두 빼고 거절된다.
+	//==============================================================================
+	/**
+	 * @param { Array<object> } settingsList - 물체마다의 값. (씬 파일의 칸 이름, name 은 꼭 준다)
+	 * @returns { Promise<Array<SceneObject3D>> } 모형과 재질까지 걸린 물체. (준 차례, 이름이 겹치거나 꼴이 틀리면 바로 던진다)
+	 * @example <caption>울타리 말뚝을 한 줄로 놓기</caption>
+	 * import { Scene3D } from "./vanilla.js";
+	 * const scene = new Scene3D(document.createElement("canvas").getContext("webgl2"));
+	 * const settingsList = [{ name: "fence" }];
+	 * for (let index = 0; index < 20; ++index) {
+	 * 	settingsList.push({ name: "post " + index, parent: "fence", mesh: { type: "box", width: 0.1, height: 1, depth: 0.1 }, position: [index, 0.5, 0] });
+	 * }
+	 * const objectList = await scene.addObjectList(settingsList);
+	 * objectList[0].setSettings({ position: [0, 0, 3] });
+	 * if (scene.getObjectNameList().length !== 21 || objectList[20].getWorldMatrix().getElements()[14] !== 3) {
+	 * 	throw new Error("the posts should follow the fence");
+	 * }
+	 * scene.destroy();
+	 */
+	addObjectList(settingsList) {
+		const dataTable = new System.Map();
+		for (const settings of settingsList) {
+			const data = mergeSceneRecord(null, settings);
+			if (typeof data.name !== "string" || data.name === "") {
+				throw new System.Error("Scene3D: 물체의 name 이(가) 없다.");
+			}
+			if (this.#recordTable.has(data.name) || dataTable.has(data.name)) {
+				throw new System.Error(`Scene3D: 물체의 이름 "${data.name}" 이(가) 겹친다.`);
+			}
+			dataTable.set(data.name, data);
 		}
-		if (this.#findRecord(data.name) !== null) {
-			throw new System.Error(`Scene3D: 물체의 이름 "${data.name}" 이(가) 겹친다.`);
+		this.#checkObjects(System.Array.from(dataTable.values(), (data) => ({ data: data, previousData: null })), dataTable);
+		const recordList = System.Array.from(dataTable.values(), (data) => this.#createRecord(data));
+		for (const record of recordList) {
+			this.#recordList.push(record);
+			this.#recordTable.set(record.data.name, record);
 		}
-		this.#checkObject(data);
-		this.#data.objects = [...this.#readList("objects"), data];
-		const record = this.#createRecord(data);
-		this.#recordList.push(record);
+		this.#isObjectListDirty = true;
 		return this.#enqueue(async (serial) => {
 			try {
-				await this.#syncObject(record, serial);
+				await this.#syncObjects(recordList, serial);
 			}
 			catch (error) {
 				if (error !== STALE_TASK) {
-					this.removeObject(data.name);
+					this.removeObjectList(recordList.filter((record) => !record.isRemoved).map((record) => record.data.name));
 				}
 				throw error;
 			}
-		}).then(() => record.object);
+		}).then(() => recordList.map((record) => record.object));
+	}
+
+	//==============================================================================
+	// 물체 여럿의 값 고치기. (한 번에 살피고 한 번에 건다, 여럿을 함께 끌거나 게임이 많은 물체를 옮길 때)
+	// - 물체마다 준 칸만 고친다. (SceneObject3D.setSettings 와 같다) 부모를 서로 바꾸는 고침도 끝난 모습만 살피므로 한 번에 된다.
+	// - 하나라도 틀리면 아무것도 바뀌지 않는다. 파일을 하나라도 읽지 못하면 모두 앞의 값으로 돌아가고 거절된다.
+	//==============================================================================
+	/**
+	 * @param { Array<object> } settingsList - 물체마다 이름(name)과 고칠 칸. (씬 파일의 칸 이름, null 은 그 칸을 지운다)
+	 * @returns { Promise<void> } 다 걸리면 풀린다. (없는 물체이거나 꼴이 틀리면 바로 던진다)
+	 * @example <caption>물체 셋을 한 번에 들어 올리기</caption>
+	 * import { Scene3D } from "./vanilla.js";
+	 * const scene = new Scene3D(document.createElement("canvas").getContext("webgl2"));
+	 * await scene.addObjectList(["a", "b", "c"].map((name, index) => ({ name: name, mesh: { type: "box" }, position: [index * 2, 0, 0] })));
+	 * await scene.setObjectSettingsList(["a", "b", "c"].map((name, index) => ({ name: name, position: [index * 2, 1, 0] })));
+	 * if (scene.findObject("c").getWorldMatrix().getElements()[13] !== 1) {
+	 * 	throw new Error("the boxes should be lifted");
+	 * }
+	 * scene.destroy();
+	 */
+	setObjectSettingsList(settingsList) {
+		return this.#changeObjects(settingsList.map((settings) => {
+			const record = this.#findRecord(settings.name);
+			if (record === null) {
+				throw new System.Error(`Scene3D: 물체 "${settings.name}" 이(가) 없다.`);
+			}
+			return { record: record, values: settings };
+		}), false);
 	}
 
 	//==============================================================================
@@ -957,16 +1035,48 @@ export class Scene3D extends Object {
 	 * @param { string } name - 물체의 이름. (없으면 아무것도 하지 않는다)
 	 */
 	removeObject(name) {
-		const record = this.#findRecord(name);
-		if (record === null) {
+		this.removeObjectList([name]);
+	}
+
+	//==============================================================================
+	// 물체 여럿 빼기. (딸린 물체도 같이 뺀다)
+	//==============================================================================
+	/**
+	 * @param { Array<string> } nameList - 물체의 이름. (없는 이름은 건너뛴다)
+	 */
+	removeObjectList(nameList) {
+		const removedList = nameList.map((name) => this.#findRecord(name)).filter((record) => record !== null);
+		if (removedList.length === 0) {
 			return;
 		}
-		for (const child of this.#recordList.filter((entry) => entry.data.parent === name)) {
-			this.removeObject(child.data.name);
+		const childTable = new System.Map();
+		for (const record of this.#recordList) {
+			const parentName = record.data.parent;
+			if (isGiven(parentName)) {
+				const childList = childTable.get(parentName);
+				if (childList === undefined) {
+					childTable.set(parentName, [record]);
+				}
+				else {
+					childList.push(record);
+				}
+			}
 		}
-		this.#data.objects = this.#readList("objects").filter((object) => object !== record.data);
-		this.#recordList = this.#recordList.filter((entry) => entry !== record);
-		this.#releaseRecordSource(record);
+		while (removedList.length > 0) {
+			const record = removedList.pop();
+			if (record.isRemoved) {
+				continue;
+			}
+			record.isRemoved = true;
+			this.#recordTable.delete(record.data.name);
+			this.#releaseRecordSource(record);
+			const childList = childTable.get(record.data.name);
+			if (childList !== undefined) {
+				removedList.push(...childList);
+			}
+		}
+		this.#recordList = this.#recordList.filter((record) => !record.isRemoved);
+		this.#isObjectListDirty = true;
 		this.#isLayoutDirty = true;
 		this.#isProbeDirty = true;
 	}
@@ -1139,28 +1249,50 @@ export class Scene3D extends Object {
 	 * @private
 	 */
 	changeObject(record, values, isFileChanged = false) {
-		if (!this.#recordList.includes(record)) {
-			throw new System.Error(`Scene3D: 뺀 물체는 고치지 못한다. ("${record.data.name}")`);
+		return this.#changeObjects([{ record: record, values: values }], isFileChanged);
+	}
+
+	//==============================================================================
+	// 물체 여럿의 값 고치기. (모두 살핀 뒤에 바꾼다, 파일을 읽지 못하면 모두 앞의 값으로)
+	//==============================================================================
+	#changeObjects(entryList, isFileChanged) {
+		const changeTable = new System.Map(); // 상태 → { data, previousData }. (같은 물체를 거듭 주면 이어 고친다)
+		const dataTable = new System.Map();
+		for (const { record, values } of entryList) {
+			if (record.isRemoved) {
+				throw new System.Error(`Scene3D: 뺀 물체는 고치지 못한다. ("${record.data.name}")`);
+			}
+			if (values.name !== undefined && values.name !== record.data.name) {
+				throw new System.Error("Scene3D: 물체의 이름은 바꾸지 못한다.");
+			}
+			this.#writeAnimationTime(record);
+			const change = changeTable.get(record);
+			const data = mergeSceneRecord(change !== undefined ? change.data : record.data, values);
+			changeTable.set(record, { data: data, previousData: record.data });
+			dataTable.set(data.name, data);
 		}
-		if (values.name !== undefined && values.name !== record.data.name) {
-			throw new System.Error("Scene3D: 물체의 이름은 바꾸지 못한다.");
+		this.#checkObjects(changeTable.values(), dataTable);
+		const sourceRecordList = [];
+		for (const [record, { data, previousData }] of changeTable) {
+			this.#replaceObjectData(record, data);
+			if (isFileChanged || SOURCE_VALUE_NAME_LIST.some((name) => previousData[name] !== data[name] && !isSameSceneValue(previousData[name], data[name]))) {
+				sourceRecordList.push(record);
+			}
 		}
-		this.#writeAnimationTime(record);
-		const previousData = record.data;
-		const nextData = mergeSceneRecord(previousData, values);
-		this.#checkObject(nextData, previousData);
-		this.#replaceObjectData(record, nextData);
-		const isSourceChanged = isFileChanged || ["model", "mesh", "material", "drawableMaterials", "drawOptions", "lightmapName"].some((name) => !isSameSceneValue(previousData[name], nextData[name]));
-		if (!isSourceChanged) {
+		if (sourceRecordList.length === 0) {
 			return System.Promise.resolve();
 		}
 		return this.#enqueue(async (serial) => {
 			try {
-				await this.#syncObject(record, serial);
+				await this.#syncObjects(sourceRecordList, serial);
 			}
 			catch (error) {
-				if (error !== STALE_TASK && record.data === nextData) {
-					this.#replaceObjectData(record, previousData);
+				if (error !== STALE_TASK) {
+					for (const [record, { data, previousData }] of changeTable) {
+						if (record.data === data) {
+							this.#replaceObjectData(record, previousData);
+						}
+					}
 				}
 				throw error;
 			}
@@ -1201,11 +1333,11 @@ export class Scene3D extends Object {
 			return;
 		}
 		this.#isLayoutDirty = false;
-		const doneSet = new System.Set();
+		this.#layoutSerial += 1;
 		let casterBounds = null;
 		let sceneBounds = null;
 		for (const record of this.#recordList) {
-			this.#refreshRecordLayout(record, doneSet);
+			this.#refreshRecordLayout(record);
 			if (!record.isShown) {
 				continue;
 			}
@@ -1219,25 +1351,25 @@ export class Scene3D extends Object {
 	}
 
 	//==============================================================================
-	// 물체 하나의 월드 행렬과 경계. (부모부터)
+	// 물체 하나의 월드 행렬과 경계. (부모부터, 자신도 부모도 바뀌지 않았으면 앞의 값 그대로)
 	//==============================================================================
-	#refreshRecordLayout(record, doneSet) {
-		if (doneSet.has(record)) {
+	#refreshRecordLayout(record) {
+		if (record.layoutSerial === this.#layoutSerial) {
 			return;
 		}
-		doneSet.add(record);
+		record.layoutSerial = this.#layoutSerial;
 		const data = record.data;
 		const parentRecord = isGiven(data.parent) ? this.#findRecord(data.parent) : null;
-		let worldMatrix = null;
-		let isParentShown = true;
 		if (parentRecord !== null) {
-			this.#refreshRecordLayout(parentRecord, doneSet);
-			worldMatrix = parentRecord.worldMatrix.clone();
-			isParentShown = parentRecord.isShown;
+			this.#refreshRecordLayout(parentRecord);
 		}
-		else {
-			worldMatrix = Matrix4.createIdentity();
+		record.isLayoutChanged = record.isLayoutDirty || (parentRecord !== null && parentRecord.isLayoutChanged);
+		if (!record.isLayoutChanged) {
+			return;
 		}
+		record.isLayoutDirty = false;
+		const worldMatrix = parentRecord !== null ? parentRecord.worldMatrix.clone() : Matrix4.createIdentity();
+		const isParentShown = parentRecord === null || parentRecord.isShown;
 		if (isGiven(data.position)) {
 			worldMatrix.translate(data.position[0], data.position[1], data.position[2]);
 		}
@@ -1328,7 +1460,7 @@ export class Scene3D extends Object {
 	// 물체의 상태 찾기.
 	//==============================================================================
 	#findRecord(name) {
-		const record = this.#recordList.find((entry) => entry.data.name === name);
+		const record = this.#recordTable.get(name);
 		return record !== undefined ? record : null;
 	}
 
@@ -1357,6 +1489,10 @@ export class Scene3D extends Object {
 			worldBounds: null,
 			worldMotionBounds: null,
 			isShown: true,
+			isLayoutDirty: true, // 월드 행렬과 경계를 다시 셈할지.
+			isLayoutChanged: false, // 마지막 셈에서 바뀌었는지. (딸린 물체도 다시 셈한다)
+			layoutSerial: 0,
+			isRemoved: false,
 		};
 		record.object = new SceneObject3D(this, record);
 		record.time = isGiven(data.animation) && isGiven(data.animation.time) ? data.animation.time : 0;
@@ -1364,32 +1500,57 @@ export class Scene3D extends Object {
 	}
 
 	//==============================================================================
-	// 물체의 값 살피기. (꼴, 재질의 이름, 부모)
+	// 물체의 값 살피기. (꼴, 재질의 이름, 부모, 재질과 부모는 바뀐 것만 살핀다)
 	//==============================================================================
-	#checkObject(data, previousData = null) {
-		checkSceneObject(data, `물체 "${data.name}"`);
-		const materialNameList = this.getMaterialNameList();
-		for (const materialName of readObjectMaterialNames(data)) {
-			if (!materialNameList.includes(materialName)) {
-				throw new System.Error(`Scene3D: 물체 "${data.name}" 의 재질 "${materialName}" 이(가) 없다. 재질을 먼저 짓는다.`);
+	/**
+	 * @param { Iterable<{ data: object, previousData: object | null }> } changeList - 새 값과 앞의 값. (새 물체면 null)
+	 * @param { Map<string, object> } dataTable - 이름 → 새 값.
+	 * @private
+	 */
+	#checkObjects(changeList, dataTable) {
+		let materialNameSet = null;
+		const parentChangedList = [];
+		for (const { data, previousData } of changeList) {
+			checkSceneObject(data, `물체 "${data.name}"`);
+			if (previousData === null || data.material !== previousData.material || data.drawableMaterials !== previousData.drawableMaterials) {
+				materialNameSet = materialNameSet !== null ? materialNameSet : new System.Set(this.getMaterialNameList());
+				for (const materialName of readObjectMaterialNames(data)) {
+					if (!materialNameSet.has(materialName)) {
+						throw new System.Error(`Scene3D: 물체 "${data.name}" 의 재질 "${materialName}" 이(가) 없다. 재질을 먼저 짓는다.`);
+					}
+				}
+			}
+			if (isGiven(data.parent) && (previousData === null || data.parent !== previousData.parent)) {
+				parentChangedList.push(data);
 			}
 		}
-		checkSceneParents([...this.#readList("objects").filter((object) => object !== previousData), data]);
+		checkSceneParents(parentChangedList, (name) => {
+			const data = dataTable.get(name);
+			if (data !== undefined) {
+				return data;
+			}
+			const record = this.#recordTable.get(name);
+			return record !== undefined ? record.data : undefined;
+		});
 	}
 
 	//==============================================================================
-	// 물체의 문서 바꾸기. (자세와 배치를 다시 셈하게 한다)
+	// 물체의 값 바꾸기. (자세와 배치를 다시 셈하게 한다)
 	//==============================================================================
 	#replaceObjectData(record, nextData) {
-		const previousAnimation = record.data.animation;
-		this.#data.objects = this.#readList("objects").map((object) => object === record.data ? nextData : object);
+		const { animation: previousAnimation, morphWeights: previousMorphWeights } = record.data;
 		record.data = nextData;
+		this.#isObjectListDirty = true;
 		const animation = nextData.animation;
-		if (!isSameSceneValue(previousAnimation, animation)) {
+		if (previousAnimation !== animation && !isSameSceneValue(previousAnimation, animation)) {
 			record.time = isGiven(animation) && isGiven(animation.time) ? animation.time : 0;
+			this.#refreshClip(record);
+			record.isPoseDirty = true;
 		}
-		this.#refreshClip(record);
-		record.isPoseDirty = true;
+		if (previousMorphWeights !== nextData.morphWeights) {
+			record.isPoseDirty = true;
+		}
+		record.isLayoutDirty = true;
 		this.#isLayoutDirty = true;
 		this.#isProbeDirty = true;
 	}
@@ -1503,27 +1664,23 @@ export class Scene3D extends Object {
 	}
 
 	//==============================================================================
-	// 씬이 쓰는 파일을 한꺼번에 읽기 시작하기. (짓는 차례는 하나씩이라 받는 것을 앞당긴다)
+	// 물체들이 쓰는 파일을 한꺼번에 읽기 시작하기. (짓는 차례는 하나씩이라 받는 것을 앞당긴다, 이미 올린 모형과 재질은 다시 읽지 않는다)
 	//==============================================================================
-	#startFetching() {
+	#startFetching(recordList, filePathList) {
 		if (this.#readFile === null) {
 			return;
 		}
-		const pathSet = new System.Set();
-		for (const object of this.#readList("objects")) {
-			if (isGiven(object.model)) {
-				pathSet.add(object.model);
+		const pathSet = new System.Set(filePathList);
+		for (const record of recordList) {
+			if (isGiven(record.data.model) && !this.#modelTable.has(this.#readSourceKey(record.data))) {
+				pathSet.add(record.data.model);
 			}
 		}
-		const usedMaterialNameSet = new System.Set(this.#readList("objects").flatMap(readObjectMaterialNames));
+		const usedMaterialNameSet = new System.Set(recordList.flatMap((record) => readObjectMaterialNames(record.data)));
 		for (const material of this.#readList("materials")) {
-			if (usedMaterialNameSet.has(material.name)) {
+			if (usedMaterialNameSet.has(material.name) && !this.#materialTable.has(material.name)) {
 				readMaterialTextureEntries(material).forEach((entry) => pathSet.add(entry.file));
 			}
-		}
-		const environment = this.#readSection(SceneSection3D.environment);
-		if (isGiven(environment.file)) {
-			pathSet.add(environment.file);
 		}
 		for (const path of pathSet) {
 			const key = joinScenePath("", path);
@@ -1583,20 +1740,17 @@ export class Scene3D extends Object {
 	// 문서대로 모두 짓기. (읽은 뒤와 컨텍스트를 되살린 뒤)
 	//==============================================================================
 	async #buildResources(serial) {
-		this.#startFetching();
+		const environment = this.#readSection(SceneSection3D.environment);
+		this.#startFetching(this.#recordList, isGiven(environment.file) ? [environment.file] : []);
 		try {
-			this.#recordList = this.#readList("objects").map((data) => {
-				const record = this.#findRecord(data.name);
-				return record !== null ? record : this.#createRecord(data);
-			});
 			for (const section of System.Object.values(SceneSection3D)) {
 				this.#applySection(section);
 				if (this.#isSectionLoadNeeded(section)) {
 					await this.#loadSection(section, serial);
 				}
 			}
-			for (const record of this.#recordList) {
-				await this.#syncObject(record, serial);
+			for (const record of this.#recordList.slice()) {
+				await this.#syncObjects([record], serial);
 			}
 		}
 		finally {
@@ -1931,7 +2085,7 @@ export class Scene3D extends Object {
 		}
 		for (const record of this.#recordList) {
 			if (record.sourceKey !== "") {
-				await this.#syncObject(record, serial);
+				await this.#syncObjects([record], serial);
 			}
 		}
 	}
@@ -2294,9 +2448,7 @@ export class Scene3D extends Object {
 			this.#deleteMaterialEntry(name);
 			return;
 		}
-		for (const record of userList) {
-			await this.#syncObject(record, serial);
-		}
+		await this.#syncObjects(userList, serial);
 	}
 
 	//==============================================================================
@@ -2322,12 +2474,56 @@ export class Scene3D extends Object {
 	}
 
 	//==============================================================================
-	// 물체를 문서에 맞추기. (모형이나 도형을 읽어 바꾸고, 그리기 꼴을 짓는다)
+	// 물체들을 문서에 맞추기. (모형과 도형과 그리기 꼴을 모두 지은 뒤에 한꺼번에 건다, 하나라도 읽지 못하면 모두 앞의 모습 그대로)
 	//==============================================================================
-	async #syncObject(record, serial) {
-		if (!this.#recordList.includes(record)) {
-			return;
+	async #syncObjects(recordList, serial) {
+		const loadedList = [];
+		if (recordList.length > 1) {
+			this.#startFetching(recordList, []);
 		}
+		try {
+			for (const record of recordList) {
+				if (!record.isRemoved) {
+					loadedList.push(await this.#loadObject(record, serial));
+				}
+			}
+		}
+		catch (error) {
+			if (error !== STALE_TASK) {
+				loadedList.filter((loaded) => loaded.source !== null).forEach((loaded) => this.#releaseSource(loaded.source));
+			}
+			throw error;
+		}
+		finally {
+			if (recordList.length > 1) {
+				this.#fetchedFileTable.clear();
+			}
+		}
+		for (const { record, source, drawing } of loadedList) {
+			if (record.isRemoved) {
+				if (source !== null) {
+					this.#releaseSource(source);
+				}
+				continue;
+			}
+			if (source !== null) {
+				const previousSource = { modelEntry: record.modelEntry, model: record.model, mesh: record.mesh };
+				System.Object.assign(record, source, { appliedClipName: null });
+				this.#releaseSource(previousSource);
+				this.#refreshClip(record);
+			}
+			System.Object.assign(record, drawing);
+			record.isPoseDirty = true;
+			record.isLayoutDirty = true;
+		}
+		this.#isLayoutDirty = true;
+		this.#isProbeDirty = true;
+	}
+
+	//==============================================================================
+	// 물체 하나의 모형이나 도형과 그리기 꼴 짓기. (아직 걸지 않는다, 원본이 그대로면 source 는 null)
+	//==============================================================================
+	async #loadObject(record, serial) {
 		const data = record.data;
 		const sourceKey = this.#readSourceKey(data);
 		let nextSource = null;
@@ -2342,10 +2538,8 @@ export class Scene3D extends Object {
 				this.#createMesh(data, nextSource);
 			}
 		}
-		const source = nextSource !== null ? nextSource : record;
-		let drawing = null;
 		try {
-			drawing = await this.#createDrawing(data, source, serial);
+			return { record: record, source: nextSource, drawing: await this.#createDrawing(data, nextSource !== null ? nextSource : record, serial) };
 		}
 		catch (error) {
 			if (nextSource !== null && error !== STALE_TASK) {
@@ -2353,22 +2547,6 @@ export class Scene3D extends Object {
 			}
 			throw error;
 		}
-		if (!this.#recordList.includes(record)) {
-			if (nextSource !== null) {
-				this.#releaseSource(nextSource);
-			}
-			return;
-		}
-		if (nextSource !== null) {
-			const previousSource = { modelEntry: record.modelEntry, model: record.model, mesh: record.mesh };
-			System.Object.assign(record, nextSource, { appliedClipName: null });
-			this.#releaseSource(previousSource);
-			this.#refreshClip(record);
-		}
-		System.Object.assign(record, drawing);
-		record.isPoseDirty = true;
-		this.#isLayoutDirty = true;
-		this.#isProbeDirty = true;
 	}
 
 	//==============================================================================
@@ -2460,6 +2638,7 @@ export class Scene3D extends Object {
 	#releaseRecordSource(record) {
 		const source = { modelEntry: record.modelEntry, model: record.model, mesh: record.mesh };
 		System.Object.assign(record, { sourceKey: "", modelEntry: null, model: null, mesh: null, restBounds: null, options: EMPTY_RECORD, drawableOptionsList: [], hiddenDrawableSet: null, clipName: null, appliedClipName: null });
+		record.isLayoutDirty = true;
 		this.#releaseSource(source);
 	}
 

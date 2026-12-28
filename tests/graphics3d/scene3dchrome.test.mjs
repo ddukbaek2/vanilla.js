@@ -11,6 +11,7 @@
 // - 8. 지우기: 엔진이 지은 텍스처, 버퍼, 렌더버퍼, 프레임버퍼, 버텍스 어레이, 프로그램이 하나도 남지 않는다. 읽는 도중에 지워도 남지 않는다.
 // - 9. 컨텍스트 잃음: 잃은 동안 그리지 않고, 되살리면 잃기 전과 바이트까지 같은 화면으로 다시 짓는다.
 // - 10. 노드 뷰: 엔진 씬의 ToonView3D 에 붙인 것이 캔버스에 바로 그린 것과 같고, 뷰의 카메라가 씬의 카메라를 따른다.
+// - 11. 여럿 고치기: 한꺼번에 더하고 고친 화면이 하나씩 한 것과 같고, 하나라도 틀리거나 읽지 못하면 아무것도 바뀌지 않는다.
 // - 러스트 판(vanilla-engine) tests/scene3d.rs 가 같은 장면과 같은 기준이다.
 //   puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
 //==============================================================================
@@ -870,6 +871,94 @@ try {
 	checkEqual(attached.restoredDifferenceCount, 0, "엔진 안에서 되살린 화면의 다른 화소");
 	checkNear(attached.viewPoint, attached.scenePoint, 0.01, "뷰의 카메라");
 	check(attached.isDetached, "떼면 렌더러를 놓는다");
+
+	//==============================================================================
+	// 11. 여럿 고치기.
+	//==============================================================================
+	const listed = await runInPage(async () => {
+		const { vanilla, countDifferences, createScene, drawScene } = window.helpers;
+		const data = {
+			kind: "scene3d", version: 1, cameras: [{ name: "main", eyePosition: [0, 4, 8], targetPosition: [0, 0, 0] }], shadow: { resolution: 512 },
+			materials: [{ name: "red", baseColorFactor: [0.8, 0.2, 0.2] }], objects: [{ name: "ground", mesh: { type: "plane", width: 12, depth: 12 } }],
+		};
+		const settingsList = [{ name: "leaf", parent: "row", mesh: { type: "sphere", radius: 0.3 }, position: [0, 1, 0] }, { name: "row", position: [0, 0, -1] }];
+		for (let index = 0; index < 8; ++index) {
+			settingsList.push({ name: "box " + index, parent: "row", mesh: { type: "box", width: 0.6, height: 0.6, depth: 0.6 }, position: [index - 3.5, 0.3, 0], ...(index % 2 === 0 ? { material: "red" } : {}) });
+		}
+		const changeList = settingsList.slice(2).map((settings, index) => ({ name: settings.name, position: [index - 3.5, 0.3, index * 0.3], drawOptions: { castsShadow: index % 3 !== 0 } }));
+		// 하나씩.
+		const singleScene = await createScene(data);
+		await singleScene.addObject(settingsList[1]);
+		await singleScene.addObject(settingsList[0]);
+		for (const settings of settingsList.slice(2)) {
+			await singleScene.addObject(settings);
+		}
+		const singlePixels = drawScene(singleScene);
+		for (const change of changeList) {
+			await singleScene.findObject(change.name).setSettings(change);
+		}
+		const singleChangedPixels = drawScene(singleScene);
+		singleScene.destroy();
+		// 한꺼번에.
+		const scene = await createScene(data);
+		const objectList = await scene.addObjectList(settingsList);
+		const addedPixels = drawScene(scene);
+		await scene.setObjectSettingsList(changeList);
+		const changedPixels = drawScene(scene);
+		const text = scene.toJsonText();
+		const messageList = [];
+		const readError = (callback) => {
+			try {
+				callback();
+				messageList.push("");
+			}
+			catch (error) {
+				messageList.push(error.message);
+			}
+		};
+		readError(() => scene.addObjectList([{ name: "new" }, { name: "new" }]));
+		readError(() => scene.addObjectList([{ name: "new" }, { name: "row" }]));
+		readError(() => scene.addObjectList([{ name: "new", parent: "newer" }, { name: "newer", parent: "new" }]));
+		readError(() => scene.addObjectList([{ name: "new" }, { name: "newer", parent: "nothing" }]));
+		readError(() => scene.addObjectList([{ name: "new" }, { name: "newer", material: "nothing" }]));
+		readError(() => scene.setObjectSettingsList([{ name: "row", position: [1, 2, 3] }, { name: "leaf", position: "here" }]));
+		readError(() => scene.setObjectSettingsList([{ name: "row", position: [1, 2, 3] }, { name: "nothing" }]));
+		readError(() => scene.setObjectSettingsList([{ name: "leaf", position: [1, 2, 3] }, { name: "row", parent: "leaf" }]));
+		const isTextKept = scene.toJsonText() === text;
+		// 파일 하나를 읽지 못하면 모두 앞의 값으로.
+		let isChangeRejected = false;
+		await scene.setObjectSettingsList([{ name: "row", position: [5, 0, 0] }, { name: "box 0", mesh: null, model: "examples/ancientmountain/assets/fox.glb" }, { name: "box 1", mesh: null, model: "nothing.glb" }]).catch(() => {
+			isChangeRejected = true;
+		});
+		let isAddRejected = false;
+		await scene.addObjectList([{ name: "new", mesh: { type: "box" } }, { name: "newer", model: "nothing.glb" }]).catch(() => {
+			isAddRejected = true;
+		});
+		const isTextRestored = scene.toJsonText() === text;
+		const restoredPixels = drawScene(scene);
+		// 부모 바꿔치기. (한 번에 하나씩이면 돌고 도는 부모가 되는 고침)
+		await scene.setObjectSettingsList([{ name: "row", parent: "leaf" }, { name: "leaf", parent: null }]);
+		const rowHeight = objectList[2].getWorldMatrix().getElements()[13];
+		scene.removeObjectList(["row", "nothing", "box 3"]);
+		const nameList = scene.getObjectNameList();
+		readError(() => objectList[1].setSettings({ position: [0, 0, 0] }));
+		const result = {
+			added: countDifferences(singlePixels, addedPixels), changed: countDifferences(singleChangedPixels, changedPixels), restored: countDifferences(changedPixels, restoredPixels),
+			nameList: objectList.map((object) => object.getName()), messageList: messageList, isTextKept: isTextKept, isTextRestored: isTextRestored, isChangeRejected: isChangeRejected, isAddRejected: isAddRejected, rowHeight: rowHeight, finalNameList: nameList,
+			isLeafFound: scene.findObject("leaf") === objectList[0], isRowFound: scene.findObject("row") !== null,
+		};
+		scene.destroy();
+		return result;
+	});
+	checkEqual([listed.added, listed.changed, listed.restored].join(), "0,0,0", "여럿 고친 화면과 하나씩 고친 화면의 다른 화소");
+	checkEqual(listed.nameList.slice(0, 3).join(), "leaf,row,box 0", "준 차례의 손잡이");
+	["\"new\" 이(가) 겹친다", "\"row\" 이(가) 겹친다", "돌고 돈다", "\"nothing\" 이(가) 없다", "재질 \"nothing\"", "position", "\"nothing\" 이(가) 없다", "돌고 돈다", "뺀 물체"].forEach((text, index) => {
+		check(listed.messageList[index].includes(text), `여럿 고치기의 오류 ${index}: ${listed.messageList[index]}`);
+	});
+	check(listed.isTextKept, "틀린 것이 하나라도 있으면 아무것도 바뀌지 않는다");
+	check(listed.isChangeRejected && listed.isAddRejected && listed.isTextRestored, "파일을 읽지 못하면 모두 앞의 값으로");
+	checkNear([listed.rowHeight], [1.3], 1e-6, "부모를 바꾼 뒤의 자리");
+	checkEqual(listed.finalNameList.join() + listed.isLeafFound + listed.isRowFound, "ground,leaftruefalse", "여럿 빼기 (딸린 것까지)");
 }
 finally {
 	await browser.close();

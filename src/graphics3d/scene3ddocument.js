@@ -511,15 +511,17 @@ function checkNames(list, path) {
 // 물체의 부모 살피기. (없는 부모, 돌고 도는 부모)
 //==============================================================================
 /**
- * @param { Array<object> } objects - 물체 목록.
+ * @param { Array<object> } objects - 살필 물체 목록.
+ * @param { Function } [findObject] - (이름) → 물체나 undefined. (기본은 그 목록에서 찾는다, 부모가 바뀐 물체만 살필 때 준다)
  */
-export function checkSceneParents(objects) {
-	const objectTable = new System.Map(objects.map((object) => [object.name, object]));
+export function checkSceneParents(objects, findObject = null) {
+	const objectTable = findObject === null ? new System.Map(objects.map((object) => [object.name, object])) : null;
+	const checkedSet = new System.Set(); // 맨 위까지 이어지는 것을 본 물체. (위는 다시 보지 않는다)
 	for (const object of objects) {
 		const visitedSet = new System.Set([object.name]);
 		let current = object;
-		while (typeof current.parent === "string") {
-			const parent = objectTable.get(current.parent);
+		while (typeof current.parent === "string" && !checkedSet.has(current.name)) {
+			const parent = objectTable !== null ? objectTable.get(current.parent) : findObject(current.parent);
 			if (parent === undefined) {
 				throw new System.Error(`Scene3D: 물체 "${current.name}" 의 부모 "${current.parent}" 이(가) 없다.`);
 			}
@@ -529,6 +531,7 @@ export function checkSceneParents(objects) {
 			visitedSet.add(parent.name);
 			current = parent;
 		}
+		visitedSet.forEach((name) => checkedSet.add(name));
 	}
 }
 
@@ -664,7 +667,7 @@ export function cloneSceneValue(value) {
  * @returns { object } 고친 새 객체. (있던 칸의 차례는 그대로, 새 칸은 뒤에)
  */
 export function mergeSceneRecord(record, changes) {
-	const result = isRecord(record) ? cloneSceneValue(record) : {};
+	const result = isRecord(record) ? { ...record } : {};
 	for (const name of System.Object.keys(changes)) {
 		const value = changes[name];
 		if (value === undefined) {
