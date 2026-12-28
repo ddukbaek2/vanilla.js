@@ -20,6 +20,8 @@ export const FOLIAGE_VALUE_COUNT = 12; // (Foliage3D 가 같이 쓴다, 바깥�
 const COORDINATE_LIMIT = 1000000;
 // 배율의 한계.
 const SCALE_LIMIT = 1000;
+// 가장 작은 높이 배율. (f32 로 담은 값을 다시 읽을 때도 같은 자리에서 가르게 f32 로 맞춘 값)
+const MINIMUM_HEIGHT_SCALE = System.Math.fround(0.00005);
 // 칸 한 변의 한계. (미터)
 const CELL_SIZE_LIMIT = 4096;
 // 칸 번호를 수 하나로 잇는 값. (번호의 절댓값은 COORDINATE_LIMIT 을 넘지 않는다)
@@ -293,7 +295,7 @@ function createValues(position, rotation, widthScale, heightScale, tint) {
 	if (System.Math.abs(position[0]) > COORDINATE_LIMIT || System.Math.abs(position[1]) > COORDINATE_LIMIT || System.Math.abs(position[2]) > COORDINATE_LIMIT) {
 		return null;
 	}
-	if (!(widthScale >= 0.001 && widthScale <= SCALE_LIMIT && heightScale >= 0.00005 && heightScale <= SCALE_LIMIT * 2)) {
+	if (!(widthScale >= 0.001 && widthScale <= SCALE_LIMIT && heightScale >= MINIMUM_HEIGHT_SCALE && heightScale <= SCALE_LIMIT * 2)) {
 		return null;
 	}
 	const length = System.Math.sqrt(rotation[0] * rotation[0] + rotation[1] * rotation[1] + rotation[2] * rotation[2] + rotation[3] * rotation[3]);
@@ -527,6 +529,7 @@ export class FoliageData extends Object {
 	/** @private @type { Map<number, object> } */ #cellTable = new System.Map(); // 번호마다 든 칸.
 	/** @private @type { number } */ #nextId = 1;
 	/** @private @type { number } */ #generation = 1; // 바뀔 때마다 오른다.
+	/** @private @type { number } */ #cellSerial = 0; // 칸을 지을 때마다 오른다. (칸의 generation, 종류가 달라도 겹치지 않아 종류의 번호가 밀려도 그리는 쪽이 다른 칸으로 안다)
 
 	//==============================================================================
 	// 생성. (create 와 createFromBytes 가 만든다)
@@ -1712,7 +1715,8 @@ export class FoliageData extends Object {
 		cell.type.count += ids.length - previousIds.length;
 		cell.ids = ids;
 		cell.values = values.subarray(0, ids.length * FOLIAGE_VALUE_COUNT);
-		cell.generation = this.#generation;
+		this.#cellSerial += 1;
+		cell.generation = this.#cellSerial;
 		if (ids.length === 0) {
 			cell.type.cells.delete(cell.key);
 			cell.type.cellList = null;

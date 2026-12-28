@@ -190,4 +190,29 @@ const readAll = (foliageData, typeIndex = 0) => foliageData.findInstances(0, 0, 
 	check(foliageData.getInstanceCount() > 90000, "많은 수");
 }
 
+// 받아들인 배율의 양 끝은 저장한 뒤에도 읽힌다. (f32 로 담으며 하한보다 작아지는 값이 있다)
+{
+	const foliageData = FoliageData.create({ cellSize: 8 });
+	foliageData.addType({});
+	for (const [widthScale, heightScale] of [[0.001, 0.00005], [1000, 2000]]) {
+		check(foliageData.addInstance(0, { position: [0, 0, 0], widthScale: widthScale, heightScale: heightScale }) !== null, "배율의 끝 " + heightScale);
+	}
+	checkEqual(foliageData.addInstance(0, { position: [0, 0, 0], heightScale: 0.00004 }), null, "하한보다 작은 배율");
+	const loaded = FoliageData.createFromBytes(foliageData.writeBytes());
+	check(loaded !== null && loaded.getInstanceCount() === 2, "저장한 것을 다시 읽음");
+}
+
+// 한 번에 고친 칸들도 저마다 다른 번호를 갖는다. (종류를 빼면 뒤 종류가 앞 번호로 오니, 같은 번호면 그리는 쪽이 뺀 종류의 칸을 그대로 그린다)
+{
+	const foliageData = FoliageData.create({ cellSize: 32 });
+	for (const typeIndex of [0, 1]) {
+		foliageData.addType({});
+		foliageData.addInstance(typeIndex, { position: [2, 0, 4 + typeIndex * 10] });
+		foliageData.addInstance(typeIndex, { position: [40, 0, 4 + typeIndex * 10] });
+	}
+	foliageData.snapToSurface(() => ({ height: 0.5, normal: { x: 0, y: 1, z: 0 } }));
+	const generations = [0, 1].flatMap((typeIndex) => foliageData.readTypeCells(typeIndex).map((cell) => cell.generation));
+	checkEqual(new Set(generations).size, 4, "칸마다 다른 번호 " + generations.join());
+}
+
 finish("foliagedata");
