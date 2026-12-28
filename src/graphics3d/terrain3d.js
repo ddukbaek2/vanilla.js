@@ -87,6 +87,30 @@ export function createTerrainIndices(patchSize) {
 }
 
 //==============================================================================
+// 구멍이 있는 조각의 번호 짓기. (가장 고운 단계의 칸에서 뚫린 것을 뺀 것)
+//==============================================================================
+/**
+ * @param { number } patchSize 조각 한 변의 칸 수.
+ * @param { Uint8Array } holes 조각의 칸마다 하나. (줄 차례, 뚫렸으면 1)
+ * @returns { Uint16Array } 번호. (모두 뚫렸으면 비어 있다)
+ * @private
+ */
+export function createTerrainHoleIndices(patchSize, holes) {
+	const pointCount = patchSize + 1;
+	const indexList = [];
+	for (let row = 0; row < patchSize; ++row) {
+		for (let column = 0; column < patchSize; ++column) {
+			if (holes[row * patchSize + column] === 0) {
+				const first = row * pointCount + column;
+				const last = first + pointCount + 1;
+				indexList.push(first, first + pointCount, last, first, last, first + 1);
+			}
+		}
+	}
+	return System.Uint16Array.from(indexList);
+}
+
+//==============================================================================
 // 조각의 높이 범위와 단계마다의 어긋남 재기. (가장 고운 면과의 높이 차 가운데 가장 큰 것, 거친 단계일수록 작아지지 않게)
 //==============================================================================
 /**
@@ -250,6 +274,8 @@ export function uploadTerrainTexture(webGL2RenderingContext, upload) {
 // - 재질: setMaterial 에 TerrainMaterial(PBR)이나 TerrainToonMaterial(툰)을 준다. 무게 그림과 노멀 그림은 지형이 쥐고 재질이 읽는다. 다른 재질도 되지만 텍스처 좌표는 없다.
 //   노멀 그림은 가장 고운 단계의 노멀이라 단계가 바뀌어도 음영이 튀지 않는다.
 // - 편집: TerrainData 의 편집 함수가 돌려준 네모를 updateHeights 나 updateWeights 에 넘기면 닿는 조각의 닿는 줄만 다시 올린다.
+// - 구멍: 뚫린 칸의 삼각형을 번호에서 뺀다. 구멍이 있는 조각만 제 번호를 따로 쥐고, 구멍의 모양이 멀어져도 그대로이게 그 조각과 맞닿은 네 조각은 늘 가장 고운 단계로 그린다.
+//   번호에 없으니 그림자, 깊이, 바깥선에서도 뚫려 있다. 고친 구멍은 updateHoles 에 넘긴다.
 // - 자리: 지형은 옮길 수만 있고 돌리거나 늘리지 않는다. (유니티 Terrain 과 같다) setPosition 은 격자의 첫 점(모서리)이 놓일 월드 자리다.
 // - TerrainData 는 쥐지 않는다. 읽는 함수와 고치는 함수에 지은 때와 같은 자료를 준다. (격자의 점 수와 크기가 같아야 한다)
 //==============================================================================
@@ -294,7 +320,7 @@ export class Terrain3D extends Object {
 	/** @private @type { number } */ #indexCount;
 	/** @private @type { WebGLBuffer } */ #indexBuffer;
 	/** @private @type { WebGLBuffer } */ #constantAttributeBuffer;
-	/** @private @type { Array<object> } */ #patchList; // 조각마다 { item, vertexBuffer, column, row, minimumHeight, maximumHeight, level, edgeMask }.
+	/** @private @type { Array<object> } */ #patchList; // 조각마다 { mesh, item, vertexBuffer, column, row, minimumHeight, maximumHeight, level, edgeMask, holeIndexBuffer (구멍이 있는 조각의 제 번호, 없으면 null), isFinest (늘 가장 고운 단계로 그릴지) }.
 	/** @private @type { Float64Array } */ #errors; // 조각마다 단계마다의 어긋남.
 	/** @private @type { Uint8Array } */ #levels;
 	/** @private @type { Float32Array } */ #vertexData; // 조각 하나를 지을 때 다시 쓰는 칸.
@@ -376,6 +402,9 @@ export class Terrain3D extends Object {
 				this.#patchList.push(this.createPatch(terrainData, column, row));
 			}
 		}
+		if (terrainData.hasHoles()) {
+			this.updateHoles(terrainData);
+		}
 	}
 
 	//==============================================================================
@@ -392,17 +421,37 @@ export class Terrain3D extends Object {
 		const webGL2RenderingContext = this.#renderer.getWebGL2RenderingContext();
 		this.writePatchVertices(terrainData, column, row, 0, this.#patchSize);
 		const vertexBuffer = webGL2RenderingContext.createBuffer();
+		webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, vertexBuffer);
+		webGL2RenderingContext.bufferData(webGL2RenderingContext.ARRAY_BUFFER, this.#vertexData, webGL2RenderingContext.STATIC_DRAW);
+		const mesh = this.createPatchMesh(vertexBuffer, this.#indexBuffer, this.#indexCount);
+		const options = { indexStart: this.#indexStarts[0], indexCount: this.#indexCounts[0] };
+		const patch = { mesh: mesh, vertexBuffer: vertexBuffer, item: new DrawItem3D(mesh, Matrix4.createIdentity(), options), column: column, row: row, minimumHeight: 0, maximumHeight: 0, level: 0, edgeMask: 0, holeIndexBuffer: null, isFinest: false };
+		this.updatePatchBounds(terrainData, patch);
+		return patch;
+	}
+
+	//==============================================================================
+	// 조각의 꼭짓점과 번호를 이은 모형 짓기.
+	//==============================================================================
+	/**
+	 * @param { WebGLBuffer } vertexBuffer 조각의 꼭짓점.
+	 * @param { WebGLBuffer } indexBuffer 번호. (나눠 쓰는 것이나 구멍이 있는 조각의 것)
+	 * @param { number } indexCount 번호의 수.
+	 * @returns { object } 모형.
+	 * @private
+	 */
+	createPatchMesh(vertexBuffer, indexBuffer, indexCount) {
+		const webGL2RenderingContext = this.#renderer.getWebGL2RenderingContext();
 		const vertexArray = webGL2RenderingContext.createVertexArray();
 		webGL2RenderingContext.bindVertexArray(vertexArray);
 		webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, vertexBuffer);
-		webGL2RenderingContext.bufferData(webGL2RenderingContext.ARRAY_BUFFER, this.#vertexData, webGL2RenderingContext.STATIC_DRAW);
 		for (const [name, floatOffset] of [["vertexPosition", 0], ["vertexNormal", 3]]) {
 			const location = ATTRIBUTE_LOCATIONS_3D[name];
 			webGL2RenderingContext.enableVertexAttribArray(location);
 			webGL2RenderingContext.vertexAttribPointer(location, 3, webGL2RenderingContext.FLOAT, false, VERTEX_FLOAT_COUNT * 4, floatOffset * 4);
 		}
 		attachConstantAttributes(webGL2RenderingContext, this.#constantAttributeBuffer);
-		webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ELEMENT_ARRAY_BUFFER, this.#indexBuffer);
+		webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ELEMENT_ARRAY_BUFFER, indexBuffer);
 		webGL2RenderingContext.bindVertexArray(null);
 		webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, null);
 
@@ -410,8 +459,8 @@ export class Terrain3D extends Object {
 		const drawable = {
 			vertexArray: vertexArray,
 			isIndexed: true,
-			indexBuffer: this.#indexBuffer,
-			indexCount: this.#indexCount, // 모든 단계의 번호. (그릴 범위는 항목의 indexStart 와 indexCount)
+			indexBuffer: indexBuffer,
+			indexCount: indexCount, // 모든 단계의 번호. (그릴 범위는 항목의 indexStart 와 indexCount)
 			indexComponentType: webGL2RenderingContext.UNSIGNED_SHORT,
 			vertexCount: pointCount * pointCount,
 			outlineVertexArray: null,
@@ -421,10 +470,7 @@ export class Terrain3D extends Object {
 		};
 		const mesh = createDrawableMesh(drawable, this.#constantAttributeBuffer, 0, null);
 		mesh.isSkinned = false;
-		const options = { indexStart: this.#indexStarts[0], indexCount: this.#indexCounts[0] };
-		const patch = { mesh: mesh, vertexBuffer: vertexBuffer, item: new DrawItem3D(mesh, Matrix4.createIdentity(), options), column: column, row: row, minimumHeight: 0, maximumHeight: 0, level: 0, edgeMask: 0 };
-		this.updatePatchBounds(terrainData, patch);
-		return patch;
+		return mesh;
 	}
 
 	//==============================================================================
@@ -519,6 +565,94 @@ export class Terrain3D extends Object {
 		webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, null);
 		this.uploadNormals(terrainData, firstColumn, firstRow, lastColumn, lastRow);
 		return updatedCount;
+	}
+
+	//==============================================================================
+	// 바뀐 구멍 올리기. (네모에 닿는 조각의 번호를 다시 짓는다)
+	//==============================================================================
+	/**
+	 * @param { TerrainData } terrainData 지은 때와 같은 지형 자료.
+	 * @param { { column: number, row: number, columnCount: number, rowCount: number } | null } [region] 바뀐 칸의 네모. (paintHoles, setHole, writeHoles 가 돌려준 것, null 이면 하지 않는다, 주지 않으면 전체)
+	 * @returns { number } 번호를 다시 지은 조각 수.
+	 * @example <caption>지하로 들어가는 구멍 뚫기</caption>
+	 * import { Terrain3D, TerrainData, ToonRenderer } from "./vanilla.js";
+	 * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+	 * const terrainData = TerrainData.create({ resolution: 65, width: 64, depth: 64 });
+	 * const terrain = new Terrain3D(renderer, terrainData);
+	 * const triangleCount = terrain.getTriangleCount();
+	 * terrain.updateHoles(terrainData, terrainData.paintHoles({ x: 32, z: 32, radius: 3 }));
+	 * console.log(terrain.getTriangleCount() < triangleCount);
+	 */
+	updateHoles(terrainData, region = undefined) {
+		if (region === null || terrainData.getResolution() !== this.#resolution) {
+			return 0;
+		}
+		const patchSize = this.#patchSize;
+		let updatedCount = 0;
+		for (const patch of this.#patchList) {
+			const cells = { column: patch.column * patchSize, row: patch.row * patchSize, columnCount: patchSize, rowCount: patchSize };
+			if (region !== undefined && (region.column + region.columnCount <= cells.column || region.column >= cells.column + patchSize || region.row + region.rowCount <= cells.row || region.row >= cells.row + patchSize)) {
+				continue;
+			}
+			const holes = terrainData.hasHoles() ? terrainData.readHoles(cells) : null;
+			const hasHole = holes !== null && holes.includes(1);
+			if (hasHole || patch.holeIndexBuffer !== null) {
+				this.updatePatchHoles(patch, hasHole ? holes : null);
+				updatedCount += 1;
+			}
+		}
+		const hasPatchHole = (column, row) => column >= 0 && column < this.#patchCount && row >= 0 && row < this.#patchCount && this.#patchList[row * this.#patchCount + column].holeIndexBuffer !== null;
+		for (const patch of this.#patchList) {
+			patch.isFinest = [[0, 0], [-1, 0], [1, 0], [0, -1], [0, 1]].some(([offsetColumn, offsetRow]) => hasPatchHole(patch.column + offsetColumn, patch.row + offsetRow));
+		}
+		return updatedCount;
+	}
+
+	//==============================================================================
+	// 조각 하나의 구멍 올리기. (구멍이 있으면 제 번호로, 없어졌으면 나눠 쓰는 번호로)
+	//==============================================================================
+	/**
+	 * @param { object } patch 조각.
+	 * @param { Uint8Array | null } holes 조각의 칸마다 하나. (구멍이 없어졌으면 null)
+	 * @private
+	 */
+	updatePatchHoles(patch, holes) {
+		const webGL2RenderingContext = this.#renderer.getWebGL2RenderingContext();
+		const options = patch.item.getOptions();
+		if ((holes !== null) !== (patch.holeIndexBuffer !== null)) {
+			const previousMesh = patch.mesh;
+			if (holes !== null) {
+				patch.holeIndexBuffer = webGL2RenderingContext.createBuffer();
+				patch.mesh = this.createPatchMesh(patch.vertexBuffer, patch.holeIndexBuffer, this.#patchSize * this.#patchSize * 6);
+			}
+			else {
+				webGL2RenderingContext.deleteBuffer(patch.holeIndexBuffer);
+				patch.holeIndexBuffer = null;
+				patch.mesh = this.createPatchMesh(patch.vertexBuffer, this.#indexBuffer, this.#indexCount);
+			}
+			patch.mesh.boundingCenter = previousMesh.boundingCenter;
+			patch.mesh.boundingRadius = previousMesh.boundingRadius;
+			patch.item.setMesh(patch.mesh);
+			webGL2RenderingContext.deleteVertexArray(previousMesh.bodyVertexArray);
+		}
+		// 맞닿은 조각도 가장 고운 단계라 이웃에 맞출 가장자리가 없다. (구멍이 없어지면 다음 selectLevels 가 다시 고른다)
+		patch.level = 0;
+		patch.edgeMask = 0;
+		options.indexStart = this.#indexStarts[0];
+		options.indexCount = this.#indexCounts[0];
+		if (this.#isLevelColored) {
+			options.tintColor = LEVEL_COLORS[0];
+		}
+		if (holes !== null) {
+			const indices = createTerrainHoleIndices(this.#patchSize, holes);
+			webGL2RenderingContext.bindVertexArray(null);
+			webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ELEMENT_ARRAY_BUFFER, patch.holeIndexBuffer);
+			webGL2RenderingContext.bufferData(webGL2RenderingContext.ELEMENT_ARRAY_BUFFER, indices, webGL2RenderingContext.DYNAMIC_DRAW);
+			webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ELEMENT_ARRAY_BUFFER, null);
+			options.indexStart = 0;
+			options.indexCount = indices.length;
+		}
+		patch.item.markDirty();
 	}
 
 	//==============================================================================
@@ -802,7 +936,7 @@ export class Terrain3D extends Object {
 	getTriangleCount() {
 		let indexCount = 0;
 		for (const patch of this.#patchList) {
-			indexCount += this.#indexCounts[patch.level * EDGE_COMBINATION_COUNT + patch.edgeMask];
+			indexCount += patch.item.getOptions().indexCount;
 		}
 		return indexCount / 3;
 	}
@@ -874,7 +1008,7 @@ export class Terrain3D extends Object {
 			const distanceY = readAxisDistance(eyeY, patch.minimumHeight, patch.maximumHeight);
 			const distanceZ = readAxisDistance(eyeZ, patch.row * patchDepth, (patch.row + 1) * patchDepth);
 			const distance = isOrthographic ? 1 : System.Math.sqrt(distanceX * distanceX + distanceY * distanceY + distanceZ * distanceZ);
-			let level = this.#levelCount - 1;
+			let level = patch.isFinest ? 0 : this.#levelCount - 1;
 			while (level > 0 && this.#errors[index * this.#levelCount + level] * projectionScale > this.#pixelError * distance) {
 				level -= 1;
 			}
@@ -918,7 +1052,10 @@ export class Terrain3D extends Object {
 			}
 		}
 		for (const patch of this.#patchList) {
-			drawQueue.addItem(patch.item);
+			// 모두 뚫린 조각은 그릴 것이 없다.
+			if (patch.item.getOptions().indexCount > 0) {
+				drawQueue.addItem(patch.item);
+			}
 		}
 	}
 
@@ -992,6 +1129,7 @@ export class Terrain3D extends Object {
 		for (const patch of this.#patchList) {
 			webGL2RenderingContext.deleteVertexArray(patch.mesh.bodyVertexArray);
 			webGL2RenderingContext.deleteBuffer(patch.vertexBuffer);
+			webGL2RenderingContext.deleteBuffer(patch.holeIndexBuffer);
 		}
 		this.#patchList = [];
 		webGL2RenderingContext.deleteBuffer(this.#indexBuffer);

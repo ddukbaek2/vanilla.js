@@ -419,7 +419,7 @@ export function createSurfaceReader(surface) {
 	}
 	if (surface instanceof TerrainData) {
 		return (x, z, layerIndex) => {
-			if (!surface.contains(x, z)) {
+			if (!surface.contains(x, z) || surface.isHoleAt(x, z)) {
 				return null;
 			}
 			return { height: surface.readHeight(x, z), normal: surface.readNormal(x, z), layerWeight: layerIndex >= 0 ? surface.readLayerWeight(layerIndex, x, z) : 1 };

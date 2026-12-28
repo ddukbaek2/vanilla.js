@@ -814,6 +814,7 @@ export class HeightField3D extends Object {
 	//==============================================================================
 	// 지형 자료로 만들기. (정적, 충돌과 길 찾기가 그리는 땅과 같은 면을 쓴다)
 	// - 높이 배열을 베끼지 않고 나눠 쓴다. 지형을 고친 뒤에는 다시 만들어 모양을 바꿔 붙인다. (높이의 범위와 자고 있는 몸은 저절로 바뀌지 않는다)
+	// - 뚫린 칸(TerrainData.paintHoles)에는 부딪히지 않고 길 찾기의 면도 없다.
 	// - 몸은 지형의 첫 점(Terrain3D.getPosition)에 둔다. 길 찾기는 NavigationMeshSource3D.addShape 에 같은 자리로 넣는다.
 	//==============================================================================
 	/**
@@ -836,6 +837,7 @@ export class HeightField3D extends Object {
 		data.cellWidth = terrainData.getCellWidth();
 		data.cellDepth = terrainData.getCellDepth();
 		data.heights = heights;
+		data.holes = terrainData.getHoles();
 		data.minimumHeight = heights[0];
 		data.maximumHeight = heights[0];
 		for (const height of heights) {
@@ -893,6 +895,20 @@ export class HeightField3D extends Object {
 		}
 		return data.heights[row * data.columnCount + column];
 	}
+
+	//==============================================================================
+	// 칸이 뚫렸는지. (createFromTerrain 으로 지은 것만 뚫릴 수 있다)
+	//==============================================================================
+	/**
+	 * @param { number } column x 쪽 칸 번호. (0 ~ getColumnCount() - 2)
+	 * @param { number } row z 쪽 칸 번호.
+	 * @returns { boolean } 뚫렸으면 true. (밖이면 false)
+	 */
+	isHole(column, row) {
+		const data = this.getHeightFieldData();
+		const cellColumnCount = data.columnCount - 1;
+		return column >= 0 && column < cellColumnCount && row >= 0 && row < data.rowCount - 1 && isHeightFieldHole(data, row * cellColumnCount + column);
+	}
 }
 
 //==============================================================================
@@ -909,7 +925,20 @@ export class HeightFieldData3D extends Object {
 		this.cellWidth = 1;
 		this.cellDepth = 1;
 		this.heights = new System.Float64Array(0);
+		this.holes = null; // 칸마다 하나, 뚫렸으면 1. (뚫린 칸이 없으면 null)
 		this.minimumHeight = 0;
 		this.maximumHeight = 0;
 	}
+}
+
+//==============================================================================
+// 높이판의 칸이 뚫렸는지. (안에서 쓴다)
+//==============================================================================
+/**
+ * @param { HeightFieldData3D } field
+ * @param { number } cell 칸 번호. (줄 차례)
+ * @returns { boolean }
+ */
+export function isHeightFieldHole(field, cell) {
+	return field.holes !== null && field.holes[cell] !== 0;
 }

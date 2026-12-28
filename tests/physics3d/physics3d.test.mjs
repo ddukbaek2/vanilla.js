@@ -403,6 +403,19 @@ test("terrainheightfield", () => {
 	// 고친 뒤에는 다시 짓는다.
 	terrainData.raiseHeights({ x: 24, z: 20, radius: 5, strength: 9 });
 	checkEqual(E.HeightField3D.createFromTerrain(terrainData).getHeightFieldData().maximumHeight, Math.max(...terrainData.getHeights()), "다시 지은 높이판의 범위");
+	// 뚫린 칸은 광선도 공도 지나간다.
+	terrainData.paintHoles({ x: 24, z: 20, radius: 3 });
+	const holed = E.HeightField3D.createFromTerrain(terrainData);
+	checkEqual([holed.isHole(16, 16), holed.isHole(3, 3), holed.isHole(-1, 0), heightField.isHole(16, 16)].join(), "true,false,false,false", "높이판의 구멍");
+	const holedWorld = createWorld();
+	createBody(holedWorld, E.BodyType3D.static, origin, holed);
+	checkEqual(holedWorld.castRayClosest(vector(0, 50, 0), vector(0, -100, 0), new E.QueryFilter3D()), null, "구멍을 지나는 광선");
+	check(holedWorld.castRayClosest(vector(10, 50, 0), vector(0, -100, 0), new E.QueryFilter3D()) !== null, "구멍 옆의 땅");
+	const faller = createBody(holedWorld, E.BodyType3D.dynamic, vector(0, 20, 0), E.Sphere3D.create(vector(0, 0, 0), 0.5)).body;
+	for (let step = 0; step < 240; ++step) {
+		holedWorld.step(STEP, 4);
+	}
+	check(faller.getPosition().y < -10, "구멍으로 떨어진다 (" + faller.getPosition().y + ")");
 });
 
 // 메시 바닥과 높이판 위를 구르는 공, 미끄러지는 상자와 캡슐이 삼각형 모서리에 걸리지 않는다.

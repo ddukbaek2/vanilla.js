@@ -123,6 +123,11 @@ export async function writeSceneCollisionDump(E, webGL2RenderingContext) {
 	woods.updateFoliage();
 	synchronize("sculpted");
 
+	// 지형에 구멍 뚫기. (충돌과 길 찾기와 지문이 따라온다)
+	ground.updateTerrainHoles(ground.getTerrainData().paintHoles({ x: 22, z: 14, radius: 4 }));
+	synchronize("holed");
+	writeNavigation(E, lineList, "holed", navigation);
+
 	// 프리팹의 원본 바꾸기.
 	const hutText = new TextDecoder().decode(await readFixtureFile("hut.scene3d.json")).replace(`"width": 3,`, `"width": 4,`);
 	await scene.reloadPrefab("hut.scene3d.json", new TextEncoder().encode(hutText));

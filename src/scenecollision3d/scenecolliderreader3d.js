@@ -262,6 +262,9 @@ export function writeRecipeHash(hash, recipe) {
 			hash.addNumber(data.getCellWidth());
 			hash.addNumber(data.getCellDepth());
 			hash.addFloats(data.getHeights());
+			if (data.hasHoles()) {
+				data.getHoles().forEach((hole) => hash.addInteger(hole));
+			}
 			return;
 		}
 		default: {

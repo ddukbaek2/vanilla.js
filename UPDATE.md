@@ -35,6 +35,7 @@
 - 씬 에디터에 콜라이더와 내비메시를 더했다. 인스펙터에서 물체와 심은 종류의 충돌 모양, 트리거, 필터를 고르고, 화면에 콜라이더(C)와 내비메시(N)를 겹쳐 본다. 내비메시는 화면이 멈추지 않게 나눠 굽고, 구운 파일은 씬과 함께 저장된다. 구운 뒤 맵이 바뀌면 다시 구워야 한다고 알린다. 걸어 보기(T)는 캡슐 캐릭터로 맵을 바로 걸어 본다.
 - 맵을 짓는 기본 도형 다섯을 더했다. 경사로(wedge), 박공지붕(prism), 모임지붕(pyramid), 단 수를 정하는 계단(stairs), 문이나 창이나 아치가 뚫린 벽(doorway)을 씬 파일의 mesh.type 에 적거나 createWedgeGeometry, createPrismGeometry, createPyramidGeometry, createStairsGeometry, createDoorwayGeometry 로 짓는다. 텍스처는 면의 실제 길이에 맞게 펴지고, 충돌은 저절로 맞는 모양으로 지어진다. 씬 에디터의 도형 칸에도 있다.
 - 기본 도형(상자, 둥근 상자, 원기둥의 밑면, 고리, 팔면체)의 세모가 노멀과 반대로 감겨 있던 것을 고쳤다. MeshBuilder 가 노멀을 보고 바로잡아 화면은 전과 같고, 도형의 배열을 한쪽만 부딪히는 충돌 메시에 그대로 넘길 때 바르게 된다.
+- - 지형에 구멍을 뚫는다. (`TerrainData.paintHoles`, `setHole`, `isHoleAt`, `Terrain3D.updateHoles`, `SceneObject3D.updateTerrainHoles`) 동굴과 지하의 입구에 쓴다. 뚫린 칸은 그림과 그림자, 광선, 충돌, 길 찾기, 뿌리기에서 모두 없는 땅이고, 구멍이 없는 지형의 그림과 파일은 전과 같다. `TerrainData.createResized` 는 만든 뒤에 해상도, 크기, 높이 범위를 바꾼 새 자료를 모양을 지켜 짓는다.
 
 ## 고친 것
 

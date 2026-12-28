@@ -401,7 +401,7 @@ export class SceneObject3D extends Object {
 
 	//==============================================================================
 	// 지형 자료 반환. (높이와 레이어 무게, 같은 파일을 쓰는 물체는 하나를 나눠 쓴다)
-	// - 고친 뒤에는 바뀐 네모를 updateTerrainHeights 나 updateTerrainWeights 에 준다. 고친 것은 씬의 글이 아니라 writeBytes 로 낸 지형 파일에 담긴다.
+	// - 고친 뒤에는 바뀐 네모를 updateTerrainHeights 나 updateTerrainWeights 나 updateTerrainHoles 에 준다. 고친 것은 씬의 글이 아니라 writeBytes 로 낸 지형 파일에 담긴다.
 	//==============================================================================
 	/**
 	 * @returns { TerrainData | null } 지형 자료. (지형이 아니거나 아직 읽는 중이면 null)
@@ -453,7 +453,7 @@ export class SceneObject3D extends Object {
 	 * scene.destroy();
 	 */
 	updateTerrainHeights(region = undefined) {
-		this.#scene.updateObjectTerrain(this.#record, region, true);
+		this.#scene.updateObjectTerrain(this.#record, region, "heights");
 	}
 
 	//==============================================================================
@@ -463,7 +463,27 @@ export class SceneObject3D extends Object {
 	 * @param { { column: number, row: number, columnCount: number, rowCount: number } | null } [region] - 무게 그림의 바뀐 네모. (TerrainData.paintLayer 가 돌려준 것, null 이면 하지 않는다, 주지 않으면 전체, 레이어 수를 바꿨으면 주지 않는다)
 	 */
 	updateTerrainWeights(region = undefined) {
-		this.#scene.updateObjectTerrain(this.#record, region, false);
+		this.#scene.updateObjectTerrain(this.#record, region, "weights");
+	}
+
+	//==============================================================================
+	// 고친 지형 구멍 올리기. (같은 지형 자료를 쓰는 물체 모두, 충돌과 길 찾기는 ScenePhysics3D 와 SceneNavigation3D 가 다음에 맞출 때 따라온다)
+	//==============================================================================
+	/**
+	 * @param { { column: number, row: number, columnCount: number, rowCount: number } | null } [region] - 바뀐 칸의 네모. (TerrainData 의 paintHoles, setHole, writeHoles 가 돌려준 것, null 이면 하지 않는다, 주지 않으면 전체)
+	 * @example <caption>땅에 동굴의 입구 뚫기</caption>
+	 * import { Scene3D, TerrainData, Vector3 } from "./vanilla.js";
+	 * const scene = new Scene3D(document.createElement("canvas").getContext("webgl2"));
+	 * scene.setFileBytes("ground.terrain", TerrainData.create({ resolution: 65, width: 64, depth: 64 }).writeBytes());
+	 * const ground = await scene.addObject({ name: "ground", terrain: { file: "ground.terrain" } });
+	 * ground.updateTerrainHoles(ground.getTerrainData().paintHoles({ x: 20, z: 20, radius: 2 }));
+	 * if (scene.raycast(Vector3.create(20, 10, 20), Vector3.create(0, -1, 0)) !== null) {
+	 * 	throw new Error("the ray should fall into the hole");
+	 * }
+	 * scene.destroy();
+	 */
+	updateTerrainHoles(region = undefined) {
+		this.#scene.updateObjectTerrain(this.#record, region, "holes");
 	}
 
 	//==============================================================================
@@ -595,7 +615,7 @@ export class SceneObject3D extends Object {
 //   그 파일의 카메라와 빛과 환경 같은 구역은 읽지 않는다. 모형과 텍스처의 경로는 프리팹 파일의 폴더에서 푼다.
 // - 지형(terrain): 높이와 레이어 무게는 지형 파일(TerrainData.writeBytes)에 있고, 레이어의 값과 그림과 재질의 갈래는 씬 파일에 적는다. 물체의 자리는 지형의 첫 점(모서리)이 놓이는 곳이다.
 //   지형은 옮기기만 한다. rotation 이나 scale 을 적으면 알리고 막는다. 부모가 돌거나 커도 지형은 부모가 옮긴 자리에 곧게 제 크기로 놓이고, 지형에 딸린 물체도 그 자리에서 셈한다. (유니티의 Terrain 과 같다)
-//   땅의 높이는 SceneObject3D.readTerrainHeight, 붓으로 고친 것은 updateTerrainHeights 와 updateTerrainWeights 로 올린다.
+//   땅의 높이는 SceneObject3D.readTerrainHeight, 붓으로 고친 것은 updateTerrainHeights 와 updateTerrainWeights 와 updateTerrainHoles 로 올린다.
 // - 뿌리기(foliage): 심은 풀과 나무다. 심은 자리와 종류의 심는 값과 단계의 거리는 뿌리기 파일(FoliageData.writeBytes)에 있고, 종류마다 그릴 것(모형 파일이나 풀 다발과 엇갈린 판, 재질)과 바람과 심는 면은 씬 파일에 적는다.
 //   types 와 levels 는 뿌리기 자료의 종류와 단계와 같은 차례다. 지형처럼 옮기기만 한다. 지형에 딸린 물체로 두면 지형과 같은 좌표로 심고 지형을 옮길 때 따라간다.
 //   게임이 심고 지운 것은 updateFoliage, 땅을 고친 뒤에는 snapFoliage 로 올린다.
@@ -2300,22 +2320,25 @@ export class Scene3D extends Object {
 	/**
 	 * @param { object } record - 물체의 상태.
 	 * @param { object | null | undefined } region - 바뀐 네모. (null 이면 하지 않는다, undefined 면 전체)
-	 * @param { boolean } isHeight - 높이면 true, 레이어 무게면 false.
+	 * @param { "heights" | "weights" | "holes" } kind - 무엇이 바뀌었는지.
 	 * @private
 	 */
-	updateObjectTerrain(record, region, isHeight) {
+	updateObjectTerrain(record, region, kind) {
 		if (record.terrain === null || region === null) {
 			return;
 		}
 		const dataEntry = record.terrain.getDataEntry();
 		dataEntry.isEdited = true;
-		dataEntry.heightRevision += isHeight ? 1 : 0;
+		dataEntry.heightRevision += kind !== "weights" ? 1 : 0;
 		for (const user of this.#recordList) {
 			if (user.terrain === null || user.terrain.getDataEntry() !== dataEntry) {
 				continue;
 			}
 			const terrain = user.terrain.getTerrain();
-			if (isHeight) {
+			if (kind === "holes") {
+				terrain.updateHoles(dataEntry.data, region);
+			}
+			else if (kind === "heights") {
 				terrain.updateHeights(dataEntry.data, region);
 				user.restBounds = terrain.getBounds();
 				user.isLayoutDirty = true;

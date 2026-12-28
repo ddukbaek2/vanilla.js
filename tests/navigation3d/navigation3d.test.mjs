@@ -350,6 +350,12 @@ test("shapes", () => {
 	for (const position of terrainMesh.samplePath(terrainPath, 0.5)) {
 		checkNear(position.y, terrainData.readHeight(position.x + 16, position.z + 16), 0.1, "지형 높이");
 	}
+	// 뚫린 칸에는 면이 없다. (길이 구멍을 돌아간다)
+	terrainData.paintHoles({ x: 16, z: 16, radius: 5 });
+	const holedMesh = buildMesh((source) => source.addShape(E.HeightField3D.createFromTerrain(terrainData), vector(-16, 0, -16)));
+	const holedPath = holedMesh.findPath(vector(-10, 0, 0), vector(10, 0, 0), new E.NavigationQueryFilter3D());
+	checkEqual(holedPath.status, Status.complete, "구멍을 도는 길");
+	check(holedMesh.samplePath(holedPath, 0.5).every((position) => !terrainData.isHoleAt(position.x + 16, position.z + 16)), "구멍 위를 지나지 않는다");
 	const triangleMesh = E.TriangleMesh3D.create([-5, 0, -5, -5, 0, 5, 5, 0, 5, 5, 0, -5], [0, 1, 2, 0, 2, 3]);
 	checkEqual(buildMesh((source) => source.addShape(triangleMesh)).findPath(vector(-4, 0, -4), vector(4, 0, 4), new E.NavigationQueryFilter3D()).status, Status.complete, "삼각형 메시");
 	// 뒤집힌 삼각형은 걸을 수 없고, 두 쪽 메시면 걸을 수 있다.

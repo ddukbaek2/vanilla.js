@@ -112,6 +112,12 @@ const readAll = (foliageData, typeIndex = 0) => foliageData.findInstances(0, 0, 
 	check(change.added.ids.length < foliageData.getInstanceCount() / 2, "닿은 것만");
 	checkEqual(foliageData.snapToSurface(terrainData), null, "두 번째는 바뀐 것이 없다");
 	check(foliageData.revertChange(change) && isSameBytes(foliageData.writeBytes(), before), "되돌리면 바이트까지 같다");
+	// 구멍에는 심지 않는다.
+	terrainData.paintHoles({ x: 32, z: 32, radius: 10 });
+	const holedFoliage = FoliageData.create({ cellSize: 16 });
+	holedFoliage.addType({ density: 1 });
+	holedFoliage.scatter(0, { x: 32, z: 32, radius: 20 }, terrainData);
+	check(holedFoliage.getInstanceCount() > 100 && readAll(holedFoliage, 0).every(({ position }) => !terrainData.isHoleAt(position.x, position.z)), "구멍에는 심지 않는다");
 }
 
 // 되돌리기와 다시 하기, 모으기, 고르기.
