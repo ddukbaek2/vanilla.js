@@ -9,56 +9,12 @@
 //==============================================================================
 import { check, checkEqual, finish } from "../testcheck.mjs";
 import { createPatternPng, createTestFbx } from "./fbxfixture.mjs";
-import { clickTreeRow, downloadSceneText, dropFiles, execute, FOX_PATH, readCanvas, readData, readTreeRow, settle, startViewer, typeNumber, waitForData, waitForStatus } from "./sceneviewerpage.mjs";
+import {
+	clickTreeRow, downloadSceneText, drag, dropFiles, execute, FOX_PATH, pressKeys, projectPoint, readCanvas, readCard, readData, readObject, readSelection, readTreeRow, settle, startViewer, typeNumber, waitForData, waitForStatus,
+} from "./sceneviewerpage.mjs";
 
 const { openViewer, readErrors, close } = await startViewer();
 const TOLERANCE = 0.001;
-
-//==============================================================================
-// 물체와 고른 것 읽기.
-//==============================================================================
-async function readObject(page, name) {
-	return (await readData(page)).objects.find((object) => object.name === name);
-}
-
-function readSelection(page) {
-	return page.evaluate(() => window.sceneViewer.getDocument().getSelection());
-}
-
-//==============================================================================
-// 월드의 점이 보이는 창의 점.
-//==============================================================================
-function projectPoint(page, point) {
-	return page.evaluate(([x, y, z]) => {
-		const viewport = window.sceneViewer.getViewport();
-		const { viewProjection, width, height } = viewport.getFrame();
-		const rect = viewport.getElement().getBoundingClientRect();
-		const read = (row) => viewProjection[row] * x + viewProjection[row + 4] * y + viewProjection[row + 8] * z + viewProjection[row + 12];
-		return [rect.left + (read(0) / read(3) + 1) * 0.5 * width, rect.top + (1 - read(1) / read(3)) * 0.5 * height];
-	}, point);
-}
-
-//==============================================================================
-// 끌기. (끄는 동안 화면이 따라 그려지게 마디마다 옮긴다)
-//==============================================================================
-async function drag(page, from, to, { key = null, release = true } = {}) {
-	await page.mouse.move(...from);
-	await settle(page);
-	if (key !== null) {
-		await page.keyboard.down(key);
-	}
-	await page.mouse.down();
-	await page.mouse.move((from[0] * 4 + to[0]) / 5, (from[1] * 4 + to[1]) / 5, { steps: 4 });
-	await page.mouse.move(...to, { steps: 10 });
-	await settle(page);
-	if (release) {
-		await page.mouse.up();
-	}
-	if (key !== null) {
-		await page.keyboard.up(key);
-	}
-	await settle(page);
-}
 
 //==============================================================================
 // 축 손잡이를 그 축으로 끌기.
@@ -71,26 +27,6 @@ async function dragHandle(page, axis, length, options) {
 	const unit = [(end[0] - center[0]) / distance, (end[1] - center[1]) / distance];
 	const tip = [center[0] + unit[0] * 80, center[1] + unit[1] * 80];
 	await drag(page, tip, [tip[0] + unit[0] * length, tip[1] + unit[1] * length], options);
-}
-
-function readCard(page, text) {
-	return page.evaluate((cardText) => {
-		const card = Array.from(document.querySelectorAll(".assetCard")).find((element) => element.textContent === cardText);
-		const rect = card.getBoundingClientRect();
-		return [rect.left + rect.width / 2, rect.top + 30];
-	}, text);
-}
-
-async function pressKeys(page, ...keyList) {
-	const modifierList = keyList.slice(0, -1);
-	for (const key of modifierList) {
-		await page.keyboard.down(key);
-	}
-	await page.keyboard.press(keyList[keyList.length - 1]);
-	for (const key of modifierList.reverse()) {
-		await page.keyboard.up(key);
-	}
-	await settle(page);
 }
 
 try {

@@ -3,6 +3,7 @@
 //==============================================================================
 const System = globalThis;
 import { MESH_PARAMETER_TABLE } from "../../src/graphics3d/scene3ddocument.js";
+import { readPrefabName } from "./prefabedits.js";
 import { readList } from "./scenedata.js";
 import { createButton, createElement } from "./viewercontrols.js";
 import { createIcon } from "./viewericon.js";
@@ -13,12 +14,12 @@ import { readViewerText } from "./viewertext.js";
 // 전역 상수 목록.
 //==============================================================================
 const DRAG_DISTANCE = 6;
-const AssetTab = System.Object.freeze({ create: "assetCreate", models: "assetModels", materials: "assetMaterials" });
+const AssetTab = System.Object.freeze({ create: "assetCreate", models: "assetModels", prefabs: "assetPrefabs", materials: "assetMaterials" });
 const CREATE_ICON_TABLE = { pointLight: "light", spotLight: "spot", camera: "camera", probe: "probe", empty: "folder" };
 
 
 //==============================================================================
-// 아래의 애셋 칸. (기본 도형과 빛, 모델, 재질)
+// 아래의 애셋 칸. (기본 도형과 빛, 모델, 프리팹, 재질)
 // - 누르면 화면 가운데에 놓고, 끌면 끄는 동안 놓일 자리에 미리 보인다. 재질은 누르면 고르고, 끌면 그 물체에 입힌다.
 //==============================================================================
 export class AssetPanel {
@@ -26,11 +27,12 @@ export class AssetPanel {
 	// 멤버 변수 목록.
 	//==============================================================================
 	/** @private @type { SceneDocument } */ #document;
-	/** @private @type { object } */ #handlers; // { execute, click (번호표), drag (번호표, x, y), drop, cancelDrag, contextMenu (x, y, 번호표), readThumbnail (번호표) => 주소 | null }.
+	/** @private @type { object } */ #handlers; // { execute, click (번호표), drag (번호표, x, y), drop, cancelDrag, contextMenu (x, y, 번호표), readThumbnail (번호표) => 주소 | null, readModelPathList, readPrefabPathList }.
 	/** @private @type { HTMLElement } */ #element;
 	/** @private @type { HTMLElement } */ #gridElement;
 	/** @private @type { Map<string, HTMLButtonElement> } */ #tabTable;
 	/** @private @type { HTMLButtonElement } */ #importButton;
+	/** @private @type { HTMLButtonElement } */ #prefabButton;
 	/** @private @type { HTMLButtonElement } */ #materialButton;
 	/** @private @type { string } */ #tab;
 	/** @private @type { Map<string, HTMLElement> } */ #cardTable;
@@ -44,8 +46,9 @@ export class AssetPanel {
 		this.#shownKey = "";
 		this.#tabTable = new System.Map(System.Object.values(AssetTab).map((name) => [name, createElement("button", "tab", { type: "button", role: "tab", text: readViewerText(name), onclick: () => this.showTab(name) })]));
 		this.#importButton = createButton({ icon: "plus", text: readViewerText("importModel"), className: "small", click: () => handlers.execute("importModels") });
+		this.#prefabButton = createButton({ icon: "plus", text: readViewerText("importPrefab"), className: "small", click: () => handlers.execute("importPrefabs") });
 		this.#materialButton = createButton({ icon: "plus", text: readViewerText("newMaterial"), className: "small", click: () => handlers.execute("newMaterial", []) });
-		const header = createElement("header", "panelHeader", {}, [createElement("div", "tabs", { role: "tablist" }, System.Array.from(this.#tabTable.values())), createElement("span", "assetHint", { text: readViewerText("assetHint") }), this.#importButton, this.#materialButton]);
+		const header = createElement("header", "panelHeader", {}, [createElement("div", "tabs", { role: "tablist" }, System.Array.from(this.#tabTable.values())), createElement("span", "assetHint", { text: readViewerText("assetHint") }), this.#importButton, this.#prefabButton, this.#materialButton]);
 		this.#gridElement = createElement("div", "assetGrid", { role: "tabpanel" });
 		this.#element = createElement("section", "panel assetPanel", { "aria-label": readViewerText("assets") }, [header, this.#gridElement]);
 		this.#listen();
@@ -62,6 +65,7 @@ export class AssetPanel {
 			button.setAttribute("aria-selected", String(tabName === name));
 		}
 		this.#importButton.hidden = name !== AssetTab.models;
+		this.#prefabButton.hidden = name !== AssetTab.prefabs;
 		this.#materialButton.hidden = name !== AssetTab.materials;
 		this.#element.setAttribute("data-tab", name);
 		this.#shownKey = "";
@@ -70,6 +74,18 @@ export class AssetPanel {
 
 	showModels() {
 		this.showTab(AssetTab.models);
+	}
+
+	//==============================================================================
+	// 프리팹 칸을 펴고 그 카드가 보이게 굴리기.
+	//==============================================================================
+	showPrefab(path) {
+		this.showTab(AssetTab.prefabs);
+		const card = this.#cardTable.get("prefab:" + path);
+		if (card !== undefined) {
+			card.scrollIntoView({ block: "nearest" });
+			card.focus({ preventScroll: true });
+		}
 	}
 
 	//==============================================================================
@@ -83,7 +99,7 @@ export class AssetPanel {
 			this.#cardTable = new System.Map(itemList.map((item) => [item.id, this.#createCard(item)]));
 			this.#gridElement.replaceChildren(...this.#cardTable.values());
 			if (itemList.length === 0) {
-				this.#gridElement.appendChild(createElement("p", "assetEmpty", { text: readViewerText(this.#tab === AssetTab.models ? "modelsEmpty" : "materialsEmpty") }));
+				this.#gridElement.appendChild(createElement("p", "assetEmpty", { text: readViewerText(this.#tab === AssetTab.models ? "modelsEmpty" : (this.#tab === AssetTab.prefabs ? "prefabsEmpty" : "materialsEmpty")) }));
 			}
 		}
 		const selection = this.#document.getSelection();
@@ -107,11 +123,14 @@ export class AssetPanel {
 		if (this.#tab === AssetTab.models) {
 			return this.#handlers.readModelPathList().map((path) => ({ id: "model:" + path, text: path.slice(path.lastIndexOf("/") + 1), icon: "model", isMissing: this.#document.getMissingFileList().includes(path) }));
 		}
+		if (this.#tab === AssetTab.prefabs) {
+			return this.#handlers.readPrefabPathList().map((path) => ({ id: "prefab:" + path, text: readPrefabName(path), icon: "prefab", isPrefab: true, isMissing: this.#document.hasMissingFile({ prefab: path }) }));
+		}
 		return readList(data, "materials").map((material) => ({ id: "material:" + material.name, text: material.name, icon: "material" }));
 	}
 
 	#createCard(item) {
-		return createElement("button", "assetCard" + (item.isMissing === true ? " isMissing" : ""), { type: "button", "data-id": item.id, title: item.isMissing === true ? readViewerText("modelMissing", [item.id.slice(6)]) : item.text }, [
+		return createElement("button", "assetCard" + (item.isPrefab === true ? " isPrefab" : "") + (item.isMissing === true ? " isMissing" : ""), { type: "button", "data-id": item.id, title: item.isMissing === true ? readViewerText(item.isPrefab === true ? "prefabMissing" : "modelMissing", [item.id.slice(item.id.indexOf(":") + 1)]) : item.text }, [
 			createElement("span", "assetPicture", {}, [createIcon(item.isMissing === true ? "warning" : item.icon, 30)]), createElement("span", "assetName", { text: item.text }),
 		]);
 	}
@@ -179,7 +198,7 @@ export class AssetPanel {
 		grid.addEventListener("contextmenu", (mouseEvent) => {
 			mouseEvent.preventDefault();
 			const id = readId(mouseEvent.target);
-			if (id !== null && id.startsWith("material:")) {
+			if (id !== null && (id.startsWith("material:") || id.startsWith("prefab:"))) {
 				this.#handlers.contextMenu(mouseEvent.clientX, mouseEvent.clientY, id);
 			}
 		});
