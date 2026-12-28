@@ -269,3 +269,61 @@ export function runWithFileColors(webGL2RenderingContext, source, upload, isFlip
 		settingList.forEach(([name], index) => webGL2RenderingContext.pixelStorei(name, previousList[index]));
 	}
 }
+
+//==============================================================================
+// 그림을 곧은 알파의 RGBA 바이트로 읽기. (맨 윗줄부터)
+// - 2D 캔버스는 알파를 곱해 담아 알파가 작은 화소의 색이 뭉개지고 0 이면 검정이 된다. 비치는 화소가 있는 그림만 텍스처로 올렸다가 되읽는다.
+// - 컨텍스트의 상태는 앞의 값으로 돌려 놓는다. 컨텍스트를 잃었거나 텍스처의 한계보다 큰 그림이면 캔버스로 읽은 것을 준다.
+//==============================================================================
+/**
+ * @param { WebGL2RenderingContext } webGL2RenderingContext - 되읽을 때 쓸 컨텍스트.
+ * @param { any } source - ImageBitmap, 이미지, 캔버스.
+ * @returns { { width: number, height: number, data: Uint8Array } } RGBA 그림.
+ */
+export function readStraightPixels(webGL2RenderingContext, source) {
+	const width = source.width;
+	const height = source.height;
+	const canvas = new System.OffscreenCanvas(width, height);
+	const canvasRenderingContext = canvas.getContext("2d", { willReadFrequently: true });
+	canvasRenderingContext.drawImage(source, 0, 0);
+	const image = { width: width, height: height, data: new System.Uint8Array(canvasRenderingContext.getImageData(0, 0, width, height).data.buffer) };
+	let isOpaque = true;
+	for (let offset = 3; isOpaque && offset < image.data.length; offset += 4) {
+		isOpaque = image.data[offset] === 255;
+	}
+	if (isOpaque || webGL2RenderingContext.isContextLost() || System.Math.max(width, height) > webGL2RenderingContext.getParameter(webGL2RenderingContext.MAX_TEXTURE_SIZE)) {
+		return image;
+	}
+	const settingList = [
+		[webGL2RenderingContext.UNPACK_COLORSPACE_CONVERSION_WEBGL, webGL2RenderingContext.BROWSER_DEFAULT_WEBGL], [webGL2RenderingContext.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false], [webGL2RenderingContext.UNPACK_FLIP_Y_WEBGL, false],
+		[webGL2RenderingContext.UNPACK_ALIGNMENT, 4], [webGL2RenderingContext.UNPACK_ROW_LENGTH, 0], [webGL2RenderingContext.UNPACK_SKIP_ROWS, 0], [webGL2RenderingContext.UNPACK_SKIP_PIXELS, 0],
+		[webGL2RenderingContext.PACK_ALIGNMENT, 4], [webGL2RenderingContext.PACK_ROW_LENGTH, 0], [webGL2RenderingContext.PACK_SKIP_ROWS, 0], [webGL2RenderingContext.PACK_SKIP_PIXELS, 0],
+	];
+	const previousList = settingList.map(([name]) => webGL2RenderingContext.getParameter(name));
+	const previousTexture = webGL2RenderingContext.getParameter(webGL2RenderingContext.TEXTURE_BINDING_2D);
+	const previousFramebuffer = webGL2RenderingContext.getParameter(webGL2RenderingContext.READ_FRAMEBUFFER_BINDING);
+	const previousUnpackBuffer = webGL2RenderingContext.getParameter(webGL2RenderingContext.PIXEL_UNPACK_BUFFER_BINDING);
+	const previousPackBuffer = webGL2RenderingContext.getParameter(webGL2RenderingContext.PIXEL_PACK_BUFFER_BINDING);
+	const texture = webGL2RenderingContext.createTexture();
+	const framebuffer = webGL2RenderingContext.createFramebuffer();
+	try {
+		settingList.forEach(([name, value]) => webGL2RenderingContext.pixelStorei(name, value));
+		webGL2RenderingContext.bindBuffer(webGL2RenderingContext.PIXEL_UNPACK_BUFFER, null);
+		webGL2RenderingContext.bindBuffer(webGL2RenderingContext.PIXEL_PACK_BUFFER, null);
+		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, texture);
+		runWithFileColors(webGL2RenderingContext, source, () => webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, webGL2RenderingContext.RGBA8, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, source));
+		webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.READ_FRAMEBUFFER, framebuffer);
+		webGL2RenderingContext.framebufferTexture2D(webGL2RenderingContext.READ_FRAMEBUFFER, webGL2RenderingContext.COLOR_ATTACHMENT0, webGL2RenderingContext.TEXTURE_2D, texture, 0);
+		webGL2RenderingContext.readPixels(0, 0, width, height, webGL2RenderingContext.RGBA, webGL2RenderingContext.UNSIGNED_BYTE, image.data);
+	}
+	finally {
+		webGL2RenderingContext.bindFramebuffer(webGL2RenderingContext.READ_FRAMEBUFFER, previousFramebuffer);
+		webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, previousTexture);
+		webGL2RenderingContext.bindBuffer(webGL2RenderingContext.PIXEL_UNPACK_BUFFER, previousUnpackBuffer);
+		webGL2RenderingContext.bindBuffer(webGL2RenderingContext.PIXEL_PACK_BUFFER, previousPackBuffer);
+		settingList.forEach(([name], index) => webGL2RenderingContext.pixelStorei(name, previousList[index]));
+		webGL2RenderingContext.deleteFramebuffer(framebuffer);
+		webGL2RenderingContext.deleteTexture(texture);
+	}
+	return image;
+}

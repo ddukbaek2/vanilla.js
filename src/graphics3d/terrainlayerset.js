@@ -3,6 +3,7 @@
 //==============================================================================
 const System = globalThis;
 import { Object } from "../base/object.js";
+import { readStraightPixels } from "../core/graphic/browsergraphiclimit.js";
 import { ColorSpace } from "../core/graphic/colorspace.js";
 import { uploadTerrainTexture } from "./terrain3d.js";
 import { TERRAIN_MAXIMUM_LAYERS } from "./terraindata.js";
@@ -73,13 +74,14 @@ export function resampleTerrainImage(image, size) {
 }
 
 //==============================================================================
-// 그림을 RGBA 바이트로 읽기. (바이트를 든 것은 그대로, 그 밖의 그림은 캔버스에 그려 읽는다)
+// 그림을 RGBA 바이트로 읽기. (바이트를 든 것은 그대로, 그 밖의 그림은 알파를 곱하지 않은 색으로 읽는다)
 //==============================================================================
 /**
+ * @param { WebGL2RenderingContext } webGL2RenderingContext GL 컨텍스트.
  * @param { object | null | undefined } image { width, height, data } 나 ImageBitmap, 이미지, 캔버스.
  * @returns { { width: number, height: number, data: Uint8Array } | null } RGBA 그림. (없거나 크기가 맞지 않으면 null)
  */
-function readImage(image) {
+function readImage(webGL2RenderingContext, image) {
 	if (image === null || image === undefined || !(image.width > 0) || !(image.height > 0)) {
 		return null;
 	}
@@ -87,10 +89,7 @@ function readImage(image) {
 		const data = new System.Uint8Array(image.data.buffer, image.data.byteOffset, image.data.byteLength);
 		return data.length === image.width * image.height * 4 ? { width: image.width, height: image.height, data: data } : null;
 	}
-	const canvas = new System.OffscreenCanvas(image.width, image.height);
-	const context = canvas.getContext("2d", { willReadFrequently: true });
-	context.drawImage(image, 0, 0);
-	return { width: image.width, height: image.height, data: new System.Uint8Array(context.getImageData(0, 0, image.width, image.height).data.buffer) };
+	return readStraightPixels(webGL2RenderingContext, image);
 }
 
 
@@ -266,8 +265,9 @@ export class TerrainLayerSet extends Object {
 		if (this.#layerList[index] === undefined) {
 			return;
 		}
-		const colorImage = readImage(baseColorImage);
-		const redImage = readImage(heightImage);
+		const webGL2RenderingContext = this.#renderer.getWebGL2RenderingContext();
+		const colorImage = readImage(webGL2RenderingContext, baseColorImage);
+		const redImage = readImage(webGL2RenderingContext, heightImage);
 		const size = this.#textureSize;
 		const texels = new System.Uint8Array(size * size * 4).fill(255);
 		const colors = colorImage !== null ? resampleTerrainImage(colorImage, size) : null;
@@ -297,8 +297,9 @@ export class TerrainLayerSet extends Object {
 		if (this.#layerList[index] === undefined) {
 			return;
 		}
-		const slopeImage = readImage(normalImage);
-		const surfaceImage = readImage(occlusionRoughnessImage);
+		const webGL2RenderingContext = this.#renderer.getWebGL2RenderingContext();
+		const slopeImage = readImage(webGL2RenderingContext, normalImage);
+		const surfaceImage = readImage(webGL2RenderingContext, occlusionRoughnessImage);
 		const size = this.#textureSize;
 		const texels = new System.Uint8Array(size * size * 4).fill(255);
 		const normals = slopeImage !== null ? resampleTerrainImage(slopeImage, size) : null;
