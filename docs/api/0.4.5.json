@@ -132146,6 +132146,2719 @@
 			]
 		},
 		{
+			"name": "graphics3d/terraindata",
+			"summary": {
+				"ko": "지형 자료. (정사각 격자의 높이와 레이어 무게, 유니티 TerrainData 자리)",
+				"en": ""
+			},
+			"classes": [
+				{
+					"name": "TerrainData",
+					"summary": {
+						"ko": "지형 자료. (정사각 격자의 높이와 레이어 무게, 유니티 TerrainData 자리)\n- 좌표는 지형 기준이다. 원점은 격자의 첫 점(모서리)이고 칸은 +x 와 +z 로 이어지며 높이는 y 다. 월드 자리에서 읽으려면 Terrain3D 의 readWorldHeight 와 raycast 를 쓴다.\n- 높이: 한 변이 2^n + 1 인 점(3 ~ 4097)의 Float32. 점 (column, row) 는 heights[row * resolution + column] 이고 단위는 미터다.\n  칸 하나는 (column, row) 와 (column + 1, row + 1) 을 잇는 대각선으로 나눈 삼각형 둘이다. 그리는 메시, 높이 읽기, 광선, 물리의 HeightField3D 가 모두 같은 면을 본다.\n- 레이어 무게: 한 변이 weightResolution 인 칸마다 레이어(1 ~ 16)의 무게를 8 비트로 둔다. 한 칸의 합은 늘 255 다. 처음에는 레이어 0 이 모두 덮는다.\n  레이어 넷이 RGBA 한 장이고 장이 차례로 이어진다. (칸의 값은 칸 가운데의 무게)\n- 편집: 붓({ x, z, radius, strength, falloff })으로 올리고, 다듬고, 평평하게 하고, 정한 높이로 맞추고, 노이즈를 얹고, 레이어를 칠한다.\n  편집 함수는 바뀐 네모 { column, row, columnCount, rowCount } 를 돌려준다. (바뀐 것이 없으면 null) 높이는 Terrain3D.updateHeights, 무게는 Terrain3D.updateWeights 에 그대로 넘긴다.\n- 되돌리기: 편집 앞에 readHeights(네모)나 readWeights(네모)로 떠 두고 writeHeights, writeWeights 로 되돌린다. (붓이 닿을 네모는 readBrushRegion)\n- 파일: writeBytes 와 createFromBytes. 두 엔진이 같은 꼴을 읽고 쓴다. 모두 리틀 엔디언이다.\n  0 \"VTER\", 4 판 번호(u32, 지금 1), 8 resolution(u32), 12 layerCount(u32), 16 weightResolution(u32), 20 비움(u32, 0), 24 width(f64), 32 depth(f64), 40 높이(f32 x resolution^2), 그 뒤 무게(u8 x weightResolution^2 x 4 x 장 수).\n- 노이즈와 붓의 셈은 사칙과 제곱근만 써서 두 엔진이 같은 값을 낸다.",
+						"en": ""
+					},
+					"examples": [
+						{
+							"title": {
+								"ko": "언덕을 올리고 길을 칠한 뒤 높이 읽기",
+								"en": ""
+							},
+							"code": "import { TerrainData } from \"./vanilla.js\";\nconst terrainData = TerrainData.create({ resolution: 129, width: 256, depth: 256, layerCount: 4 });\nterrainData.raiseHeights({ x: 128, z: 128, radius: 60, strength: 20 });\nconst region = terrainData.paintLayer({ x: 128, z: 128, radius: 10 }, 1);\nconsole.log(terrainData.readHeight(128, 128), terrainData.readLayerWeight(1, 128, 128), region !== null);",
+							"language": "javascript"
+						}
+					],
+					"extends": "Object",
+					"members": [
+						{
+							"kind": "static",
+							"name": "create",
+							"signature": "static create(options = {})",
+							"params": [
+								{
+									"name": "options",
+									"type": "object",
+									"description": {
+										"ko": "지형 값. ({ resolution = 129 (한 변의 점 수, 2^n + 1), width = 128 (x 쪽 미터), depth = 128 (z 쪽 미터), layerCount = 4 (1 ~ 16), weightResolution = resolution - 1 (무게 그림 한 변의 칸 수) })",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "TerrainData | null",
+								"description": {
+									"ko": "새 지형 자료. (값이 맞지 않으면 null)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "만들기. (정적, 높이 0 의 평평한 땅에 레이어 0)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js",
+							"examples": [
+								{
+									"title": {
+										"ko": "가로 세로 512 미터, 점 사이 1 미터",
+										"en": ""
+									},
+									"code": "import { TerrainData } from \"./vanilla.js\";\nconst terrainData = TerrainData.create({ resolution: 513, width: 512, depth: 512, layerCount: 8 });\nconsole.log(terrainData.getCellWidth(), terrainData.getLayerCount(), TerrainData.create({ resolution: 100 }) === null);",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "static",
+							"name": "createFromHeightSamples",
+							"signature": "static createFromHeightSamples(samples, sampleWidth, sampleHeight, sampleMaximum, minimumHeight, maximumHeight, options = {})",
+							"params": [
+								{
+									"name": "samples",
+									"type": "ArrayLike<number>",
+									"description": {
+										"ko": "화소마다 값 하나. (Uint8Array, Uint16Array, Float32Array)",
+										"en": ""
+									}
+								},
+								{
+									"name": "sampleWidth",
+									"type": "number",
+									"description": {
+										"ko": "그림의 가로 화소 수. (2 이상)",
+										"en": ""
+									}
+								},
+								{
+									"name": "sampleHeight",
+									"type": "number",
+									"description": {
+										"ko": "그림의 세로 화소 수. (2 이상)",
+										"en": ""
+									}
+								},
+								{
+									"name": "sampleMaximum",
+									"type": "number",
+									"description": {
+										"ko": "가장 밝은 값. (8 비트면 255, 16 비트면 65535, 실수 그림이면 1)",
+										"en": ""
+									}
+								},
+								{
+									"name": "minimumHeight",
+									"type": "number",
+									"description": {
+										"ko": "값 0 의 높이. (미터)",
+										"en": ""
+									}
+								},
+								{
+									"name": "maximumHeight",
+									"type": "number",
+									"description": {
+										"ko": "가장 밝은 값의 높이. (미터)",
+										"en": ""
+									}
+								},
+								{
+									"name": "options",
+									"type": "object",
+									"description": {
+										"ko": "create 와 같은 지형 값.",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "TerrainData | null",
+								"description": {
+									"ko": "새 지형 자료. (값이 맞지 않으면 null)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "높이 그림에서 만들기. (정적, 8 비트나 16 비트 회색 그림의 값, 첫 줄이 z = 0)\n- 그림의 크기가 격자와 달라도 된다. 양 끝을 맞추고 사이는 네 화소로 부드럽게 읽는다.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js",
+							"examples": [
+								{
+									"title": {
+										"ko": "16 비트 높이 그림에서",
+										"en": ""
+									},
+									"code": "import { TerrainData } from \"./vanilla.js\";\nconst samples = new Uint16Array([0, 65535, 0, 65535]);\nconst terrainData = TerrainData.createFromHeightSamples(samples, 2, 2, 65535, 0, 40, { resolution: 5, width: 4, depth: 4 });\nconsole.log(terrainData.getHeight(0, 0), terrainData.getHeight(2, 2), terrainData.getHeight(4, 4));",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "static",
+							"name": "createFromBytes",
+							"signature": "static createFromBytes(bytes)",
+							"params": [
+								{
+									"name": "bytes",
+									"type": "Uint8Array",
+									"description": {
+										"ko": "writeBytes 가 낸 바이트.",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "TerrainData | null",
+								"description": {
+									"ko": "새 지형 자료. (꼴이 다르거나 모르는 판이거나 길이가 맞지 않으면 null)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "바이트에서 만들기. (정적, writeBytes 의 꼴, 머리말)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js",
+							"examples": [
+								{
+									"title": {
+										"ko": "저장하고 다시 읽기",
+										"en": ""
+									},
+									"code": "import { TerrainData } from \"./vanilla.js\";\nconst terrainData = TerrainData.create({ resolution: 17, width: 16, depth: 16 });\nterrainData.setHeight(3, 4, 2.5);\nconst loaded = TerrainData.createFromBytes(terrainData.writeBytes());\nconsole.log(loaded.getHeight(3, 4), TerrainData.createFromBytes(new Uint8Array(4)) === null);",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "static",
+							"name": "uniteRegions",
+							"signature": "static uniteRegions(first, second)",
+							"params": [
+								{
+									"name": "first",
+									"type": "{ column: number, row: number, columnCount: number, rowCount: number } | null",
+									"description": {
+										"ko": "네모.",
+										"en": "Region."
+									}
+								},
+								{
+									"name": "second",
+									"type": "{ column: number, row: number, columnCount: number, rowCount: number } | null",
+									"description": {
+										"ko": "네모.",
+										"en": "Region."
+									}
+								}
+							],
+							"returns": {
+								"type": "{ column: number, row: number, columnCount: number, rowCount: number } | null",
+								"description": {
+									"ko": "두른 네모. (둘 다 null 이면 null)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "두 네모를 두르는 네모. (정적, 붓질 하나가 여러 번 바꾼 네모를 모을 때)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js",
+							"examples": [
+								{
+									"title": {
+										"ko": "두 번 바꾼 네모 모으기",
+										"en": ""
+									},
+									"code": "import { TerrainData } from \"./vanilla.js\";\nconst region = TerrainData.uniteRegions({ column: 0, row: 0, columnCount: 2, rowCount: 2 }, { column: 4, row: 1, columnCount: 1, rowCount: 3 });\nconsole.log(region.columnCount, region.rowCount);",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "method",
+							"name": "getResolution",
+							"signature": "getResolution()",
+							"params": [],
+							"returns": {
+								"type": "number",
+								"description": {
+									"ko": "점 수. (2^n + 1)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "높이 격자 한 변의 점 수 반환.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js"
+						},
+						{
+							"kind": "method",
+							"name": "getWidth",
+							"signature": "getWidth()",
+							"params": [],
+							"returns": {
+								"type": "number",
+								"description": {
+									"ko": "미터.",
+									"en": "Meters."
+								}
+							},
+							"description": {
+								"ko": "x 쪽 크기 반환.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js"
+						},
+						{
+							"kind": "method",
+							"name": "getDepth",
+							"signature": "getDepth()",
+							"params": [],
+							"returns": {
+								"type": "number",
+								"description": {
+									"ko": "미터.",
+									"en": "Meters."
+								}
+							},
+							"description": {
+								"ko": "z 쪽 크기 반환.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js"
+						},
+						{
+							"kind": "method",
+							"name": "getCellWidth",
+							"signature": "getCellWidth()",
+							"params": [],
+							"returns": {
+								"type": "number",
+								"description": {
+									"ko": "미터.",
+									"en": "Meters."
+								}
+							},
+							"description": {
+								"ko": "x 쪽 점 사이 거리 반환.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js"
+						},
+						{
+							"kind": "method",
+							"name": "getCellDepth",
+							"signature": "getCellDepth()",
+							"params": [],
+							"returns": {
+								"type": "number",
+								"description": {
+									"ko": "미터.",
+									"en": "Meters."
+								}
+							},
+							"description": {
+								"ko": "z 쪽 점 사이 거리 반환.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js"
+						},
+						{
+							"kind": "method",
+							"name": "getLayerCount",
+							"signature": "getLayerCount()",
+							"params": [],
+							"returns": {
+								"type": "number",
+								"description": {
+									"ko": "레이어 수. (1 ~ 16)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "레이어 수 반환.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js"
+						},
+						{
+							"kind": "method",
+							"name": "getWeightResolution",
+							"signature": "getWeightResolution()",
+							"params": [],
+							"returns": {
+								"type": "number",
+								"description": {
+									"ko": "칸 수.",
+									"en": "Number of cells."
+								}
+							},
+							"description": {
+								"ko": "무게 그림 한 변의 칸 수 반환.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js"
+						},
+						{
+							"kind": "method",
+							"name": "getWeightSliceCount",
+							"signature": "getWeightSliceCount()",
+							"params": [],
+							"returns": {
+								"type": "number",
+								"description": {
+									"ko": "장 수.",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "무게 그림의 장 수 반환. (한 장이 레이어 넷)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js"
+						},
+						{
+							"kind": "method",
+							"name": "getHeights",
+							"signature": "getHeights()",
+							"params": [],
+							"returns": {
+								"type": "Float32Array",
+								"description": {
+									"ko": "높이. (점 (column, row) 는 row * resolution + column)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "높이 전체 반환. (쥔 배열 그대로, 그 자리에서 고쳤으면 바뀐 네모를 Terrain3D.updateHeights 에 스스로 넘긴다)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js"
+						},
+						{
+							"kind": "method",
+							"name": "getWeights",
+							"signature": "getWeights()",
+							"params": [],
+							"returns": {
+								"type": "Uint8Array",
+								"description": {
+									"ko": "무게. (칸마다 레이어를 모두 더하면 255)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "무게 전체 반환. (쥔 배열 그대로, 레이어 넷이 RGBA 한 장이고 장이 차례로 이어진다)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js"
+						},
+						{
+							"kind": "method",
+							"name": "getHeight",
+							"signature": "getHeight(column, row)",
+							"params": [
+								{
+									"name": "column",
+									"type": "number",
+									"description": {
+										"ko": "x 쪽 점 번호.",
+										"en": ""
+									}
+								},
+								{
+									"name": "row",
+									"type": "number",
+									"description": {
+										"ko": "z 쪽 점 번호.",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "number",
+								"description": {
+									"ko": "높이. (밖이면 0)",
+									"en": "Height. (0 if outside)"
+								}
+							},
+							"description": {
+								"ko": "점의 높이 반환.",
+								"en": "Returns the height of a point."
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js"
+						},
+						{
+							"kind": "method",
+							"name": "setHeight",
+							"signature": "setHeight(column, row, height)",
+							"params": [
+								{
+									"name": "column",
+									"type": "number",
+									"description": {
+										"ko": "x 쪽 점 번호.",
+										"en": ""
+									}
+								},
+								{
+									"name": "row",
+									"type": "number",
+									"description": {
+										"ko": "z 쪽 점 번호.",
+										"en": ""
+									}
+								},
+								{
+									"name": "height",
+									"type": "number",
+									"description": {
+										"ko": "높이. (미터)",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "{ column: number, row: number, columnCount: number, rowCount: number } | null",
+								"description": {
+									"ko": "바뀐 네모. (밖이거나 유한한 수가 아니면 null)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "점의 높이 설정.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js"
+						},
+						{
+							"kind": "method",
+							"name": "readHeights",
+							"signature": "readHeights(region)",
+							"params": [
+								{
+									"name": "region",
+									"type": "{ column: number, row: number, columnCount: number, rowCount: number }",
+									"description": {
+										"ko": "격자 안의 네모.",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "Float32Array",
+								"description": {
+									"ko": "줄마다 이어 담은 높이.",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "네모의 높이 떠 두기. (되돌리기에 쓴다)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js",
+							"examples": [
+								{
+									"title": {
+										"ko": "붓질을 되돌리기",
+										"en": ""
+									},
+									"code": "import { TerrainData } from \"./vanilla.js\";\nconst terrainData = TerrainData.create({ resolution: 33, width: 32, depth: 32 });\nconst brush = { x: 16, z: 16, radius: 5, strength: 3 };\nconst region = terrainData.readBrushRegion(brush);\nconst savedHeights = terrainData.readHeights(region);\nterrainData.raiseHeights(brush);\nterrainData.writeHeights(region, savedHeights);\nconsole.log(terrainData.readHeight(16, 16));",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "method",
+							"name": "writeHeights",
+							"signature": "writeHeights(region, heights)",
+							"params": [
+								{
+									"name": "region",
+									"type": "{ column: number, row: number, columnCount: number, rowCount: number }",
+									"description": {
+										"ko": "네모.",
+										"en": "Region."
+									}
+								},
+								{
+									"name": "heights",
+									"type": "ArrayLike<number>",
+									"description": {
+										"ko": "줄마다 이어 담은 높이.",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "{ column: number, row: number, columnCount: number, rowCount: number } | null",
+								"description": {
+									"ko": "바뀐 네모. (격자를 벗어나거나 수가 모자라면 쓰지 않고 null)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "네모의 높이 쓰기.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js"
+						},
+						{
+							"kind": "method",
+							"name": "readWeights",
+							"signature": "readWeights(region)",
+							"params": [
+								{
+									"name": "region",
+									"type": "{ column: number, row: number, columnCount: number, rowCount: number }",
+									"description": {
+										"ko": "무게 그림 안의 네모.",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "Uint8Array",
+								"description": {
+									"ko": "장마다 줄마다 이어 담은 무게. (장 하나가 columnCount x rowCount x 4)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "네모의 무게 떠 두기. (되돌리기에 쓴다, 칸마다 장 수 x 4)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js"
+						},
+						{
+							"kind": "method",
+							"name": "writeWeights",
+							"signature": "writeWeights(region, weights)",
+							"params": [
+								{
+									"name": "region",
+									"type": "{ column: number, row: number, columnCount: number, rowCount: number }",
+									"description": {
+										"ko": "네모.",
+										"en": "Region."
+									}
+								},
+								{
+									"name": "weights",
+									"type": "Uint8Array",
+									"description": {
+										"ko": "readWeights 의 꼴.",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "{ column: number, row: number, columnCount: number, rowCount: number } | null",
+								"description": {
+									"ko": "바뀐 네모. (그림을 벗어나거나 수가 모자라면 쓰지 않고 null)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "네모의 무게 쓰기. (readWeights 의 꼴, 칸마다의 합은 255 여야 한다)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js"
+						},
+						{
+							"kind": "method",
+							"name": "setLayerCount",
+							"signature": "setLayerCount(layerCount)",
+							"params": [
+								{
+									"name": "layerCount",
+									"type": "number",
+									"description": {
+										"ko": "레이어 수. (1 ~ 16, 아니면 무시한다)",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "boolean",
+								"description": {
+									"ko": "바꿨으면 true. (장 수가 달라질 수 있으니 Terrain3D.updateWeights 를 네모 없이 부른다)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "레이어 수 바꾸기. (늘리면 새 레이어의 무게는 0, 줄이면 빠진 레이어의 몫을 남은 레이어가 나눠 갖는다)\n- 줄여서 남은 무게가 없는 칸은 레이어 0 이 덮는다.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js"
+						},
+						{
+							"kind": "method",
+							"name": "contains",
+							"signature": "contains(x, z)",
+							"params": [
+								{
+									"name": "x",
+									"type": "number",
+									"description": {
+										"ko": "지형 기준 x. (미터)",
+										"en": ""
+									}
+								},
+								{
+									"name": "z",
+									"type": "number",
+									"description": {
+										"ko": "지형 기준 z. (미터)",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "boolean",
+								"description": {
+									"ko": "가장자리를 포함해 안이면 true.",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "지형 안의 자리인지.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js"
+						},
+						{
+							"kind": "method",
+							"name": "readHeight",
+							"signature": "readHeight(x, z)",
+							"params": [
+								{
+									"name": "x",
+									"type": "number",
+									"description": {
+										"ko": "지형 기준 x. (미터)",
+										"en": ""
+									}
+								},
+								{
+									"name": "z",
+									"type": "number",
+									"description": {
+										"ko": "지형 기준 z. (미터)",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "number",
+								"description": {
+									"ko": "높이. (미터)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "자리의 높이 읽기. (그리는 면과 같은 삼각형 위의 높이, 밖이면 가장 가까운 가장자리)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js",
+							"examples": [
+								{
+									"title": {
+										"ko": "칸 가운데의 높이",
+										"en": ""
+									},
+									"code": "import { TerrainData } from \"./vanilla.js\";\nconst terrainData = TerrainData.create({ resolution: 3, width: 2, depth: 2 });\nterrainData.setHeight(1, 1, 4);\nconsole.log(terrainData.readHeight(0.5, 0.5));",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "method",
+							"name": "writeVertexNormal",
+							"signature": "writeVertexNormal(column, row, target, offset)",
+							"params": [
+								{
+									"name": "column",
+									"type": "number",
+									"description": {
+										"ko": "x 쪽 점 번호.",
+										"en": ""
+									}
+								},
+								{
+									"name": "row",
+									"type": "number",
+									"description": {
+										"ko": "z 쪽 점 번호.",
+										"en": ""
+									}
+								},
+								{
+									"name": "target",
+									"type": "{ [index: number]: number }",
+									"description": {
+										"ko": "쓸 곳.",
+										"en": ""
+									}
+								},
+								{
+									"name": "offset",
+									"type": "number",
+									"description": {
+										"ko": "쓸 자리. (x, y, z 셋)",
+										"en": ""
+									}
+								}
+							],
+							"description": {
+								"ko": "점의 노멀 쓰기. (이웃 네 점의 높이 차, 가장자리는 안쪽 이웃과의 차)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js"
+						},
+						{
+							"kind": "method",
+							"name": "readNormal",
+							"signature": "readNormal(x, z)",
+							"params": [
+								{
+									"name": "x",
+									"type": "number",
+									"description": {
+										"ko": "지형 기준 x. (미터)",
+										"en": ""
+									}
+								},
+								{
+									"name": "z",
+									"type": "number",
+									"description": {
+										"ko": "지형 기준 z. (미터)",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "Vector3",
+								"description": {
+									"ko": "길이 1 의 위쪽 노멀.",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "자리의 노멀 읽기. (네 점의 노멀을 부드럽게 섞은 것, 밖이면 가장 가까운 가장자리)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js",
+							"examples": [
+								{
+									"title": {
+										"ko": "평평한 땅의 노멀",
+										"en": ""
+									},
+									"code": "import { TerrainData } from \"./vanilla.js\";\nconst normal = TerrainData.create({ resolution: 17 }).readNormal(10, 10);\nconsole.log(normal.y);",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "method",
+							"name": "readSlope",
+							"signature": "readSlope(x, z)",
+							"params": [
+								{
+									"name": "x",
+									"type": "number",
+									"description": {
+										"ko": "지형 기준 x. (미터)",
+										"en": ""
+									}
+								},
+								{
+									"name": "z",
+									"type": "number",
+									"description": {
+										"ko": "지형 기준 z. (미터)",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "number",
+								"description": {
+									"ko": "라디안.",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "자리의 가파르기 읽기. (평평하면 0, 곧은 절벽에 가까울수록 90 도)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js",
+							"examples": [
+								{
+									"title": {
+										"ko": "30 도보다 완만한 풀밭에만 나무 심기",
+										"en": ""
+									},
+									"code": "import { TerrainData, SeededRandom } from \"./vanilla.js\";\nconst terrainData = TerrainData.create({ resolution: 65, width: 64, depth: 64 });\nconst seededRandom = new SeededRandom(7);\nconst treeList = [];\nfor (let index = 0; index < 100; ++index) {\n\tconst x = seededRandom.nextRange(0, terrainData.getWidth());\n\tconst z = seededRandom.nextRange(0, terrainData.getDepth());\n\tif (terrainData.readSlope(x, z) < Math.PI / 6 && terrainData.readLayerWeight(0, x, z) > 0.5) {\n\t\ttreeList.push([x, terrainData.readHeight(x, z), z]);\n\t}\n}\nconsole.log(treeList.length);",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "method",
+							"name": "getLayerWeight",
+							"signature": "getLayerWeight(layerIndex, column, row)",
+							"params": [
+								{
+									"name": "layerIndex",
+									"type": "number",
+									"description": {
+										"ko": "레이어 번호.",
+										"en": ""
+									}
+								},
+								{
+									"name": "column",
+									"type": "number",
+									"description": {
+										"ko": "무게 그림의 x 쪽 칸 번호.",
+										"en": ""
+									}
+								},
+								{
+									"name": "row",
+									"type": "number",
+									"description": {
+										"ko": "무게 그림의 z 쪽 칸 번호.",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "number",
+								"description": {
+									"ko": "0 ~ 255. (밖이면 0)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "칸의 레이어 무게 반환.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js"
+						},
+						{
+							"kind": "method",
+							"name": "readLayerWeight",
+							"signature": "readLayerWeight(layerIndex, x, z)",
+							"params": [
+								{
+									"name": "layerIndex",
+									"type": "number",
+									"description": {
+										"ko": "레이어 번호.",
+										"en": ""
+									}
+								},
+								{
+									"name": "x",
+									"type": "number",
+									"description": {
+										"ko": "지형 기준 x. (미터)",
+										"en": ""
+									}
+								},
+								{
+									"name": "z",
+									"type": "number",
+									"description": {
+										"ko": "지형 기준 z. (미터)",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "number",
+								"description": {
+									"ko": "0 ~ 1. (모든 레이어를 더하면 1)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "자리의 레이어 무게 읽기. (칸 가운데끼리 부드럽게, 셰이더가 읽는 값과 같은 꼴)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js"
+						},
+						{
+							"kind": "method",
+							"name": "readDominantLayer",
+							"signature": "readDominantLayer(x, z)",
+							"params": [
+								{
+									"name": "x",
+									"type": "number",
+									"description": {
+										"ko": "지형 기준 x. (미터)",
+										"en": ""
+									}
+								},
+								{
+									"name": "z",
+									"type": "number",
+									"description": {
+										"ko": "지형 기준 z. (미터)",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "number",
+								"description": {
+									"ko": "레이어 번호. (같으면 앞의 것)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "자리에서 가장 짙은 레이어 읽기. (발소리, 먼지, 뿌리기를 가를 때)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js"
+						},
+						{
+							"kind": "method",
+							"name": "raycast",
+							"signature": "raycast(origin, direction, maximumDistance = System.Infinity)",
+							"params": [
+								{
+									"name": "origin",
+									"type": "Vector3",
+									"description": {
+										"ko": "지형 기준 시작 자리.",
+										"en": ""
+									}
+								},
+								{
+									"name": "direction",
+									"type": "Vector3",
+									"description": {
+										"ko": "방향. (길이는 상관없다)",
+										"en": ""
+									}
+								},
+								{
+									"name": "maximumDistance",
+									"type": "number",
+									"description": {
+										"ko": "볼 거리. (미터, 기본 끝없이)",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "{ distance: number, position: Vector3, normal: Vector3 } | null",
+								"description": {
+									"ko": "맞은 거리와 자리와 노멀. (지형 기준, 맞지 않으면 null)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "광선으로 맞히기. (위에서 내려오는 쪽만, 처음 맞은 자리)\n- 광선을 칸의 가장자리와 대각선마다 끊어 가며 높이와의 차가 0 을 지나는 곳을 찾는다. 이웃한 칸이 같은 점을 나눠 봐서 틈으로 새지 않는다.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js",
+							"examples": [
+								{
+									"title": {
+										"ko": "곧게 내려다보기",
+										"en": ""
+									},
+									"code": "import { TerrainData, Vector3 } from \"./vanilla.js\";\nconst terrainData = TerrainData.create({ resolution: 17, width: 16, depth: 16 });\nconst hit = terrainData.raycast(Vector3.create(8, 10, 8), Vector3.create(0, -1, 0));\nconsole.log(hit.distance, hit.position.y);",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "method",
+							"name": "readBrushRegion",
+							"signature": "readBrushRegion(brush)",
+							"params": [
+								{
+									"name": "brush",
+									"type": "object",
+									"description": {
+										"ko": "붓. ({ x, z, radius, strength, falloff })",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "{ column: number, row: number, columnCount: number, rowCount: number } | null",
+								"description": {
+									"ko": "네모. (지형 밖이거나 쓸 수 없는 붓이면 null)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "붓이 닿는 높이 점의 네모. (편집 앞에 떠 둘 때)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js"
+						},
+						{
+							"kind": "method",
+							"name": "readBrushWeightRegion",
+							"signature": "readBrushWeightRegion(brush)",
+							"params": [
+								{
+									"name": "brush",
+									"type": "object",
+									"description": {
+										"ko": "붓. ({ x, z, radius, strength, falloff })",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "{ column: number, row: number, columnCount: number, rowCount: number } | null",
+								"description": {
+									"ko": "네모. (지형 밖이거나 쓸 수 없는 붓이면 null)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "붓이 닿는 무게 칸의 네모. (칠하기 앞에 떠 둘 때)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js"
+						},
+						{
+							"kind": "method",
+							"name": "raiseHeights",
+							"signature": "raiseHeights(brush)",
+							"params": [
+								{
+									"name": "brush",
+									"type": "object",
+									"description": {
+										"ko": "붓. ({ x, z, radius (미터), strength = 1 (미터), falloff = 0.5 (0 이면 가장자리까지 그대로, 1 이면 가운데부터 풀림) })",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "{ column: number, row: number, columnCount: number, rowCount: number } | null",
+								"description": {
+									"ko": "바뀐 네모.",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "올리기와 내리기. (붓 가운데에서 strength 미터만큼, 음수면 내린다)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js",
+							"examples": [
+								{
+									"title": {
+										"ko": "언덕과 구덩이",
+										"en": ""
+									},
+									"code": "import { TerrainData } from \"./vanilla.js\";\nconst terrainData = TerrainData.create({ resolution: 65, width: 64, depth: 64 });\nterrainData.raiseHeights({ x: 20, z: 20, radius: 10, strength: 5 });\nterrainData.raiseHeights({ x: 44, z: 44, radius: 10, strength: -3 });\nconsole.log(terrainData.readHeight(20, 20), terrainData.readHeight(44, 44));",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "method",
+							"name": "smoothHeights",
+							"signature": "smoothHeights(brush)",
+							"params": [
+								{
+									"name": "brush",
+									"type": "object",
+									"description": {
+										"ko": "붓. (strength 는 한 번에 다가가는 몫 0 ~ 1)",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "{ column: number, row: number, columnCount: number, rowCount: number } | null",
+								"description": {
+									"ko": "바뀐 네모.",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "부드럽게 하기. (둘레 아홉 점의 평균 쪽으로, 붓을 대기 전의 높이로 셈한다)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js"
+						},
+						{
+							"kind": "method",
+							"name": "flattenHeights",
+							"signature": "flattenHeights(brush)",
+							"params": [
+								{
+									"name": "brush",
+									"type": "object",
+									"description": {
+										"ko": "붓. (strength 는 한 번에 다가가는 몫 0 ~ 1)",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "{ column: number, row: number, columnCount: number, rowCount: number } | null",
+								"description": {
+									"ko": "바뀐 네모.",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "평평하게 하기. (붓 안의 평균 높이 쪽으로, 평균은 가장자리 풀림만큼 덜 친다)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js"
+						},
+						{
+							"kind": "method",
+							"name": "levelHeights",
+							"signature": "levelHeights(brush, targetHeight)",
+							"params": [
+								{
+									"name": "brush",
+									"type": "object",
+									"description": {
+										"ko": "붓. (strength 는 한 번에 다가가는 몫 0 ~ 1)",
+										"en": ""
+									}
+								},
+								{
+									"name": "targetHeight",
+									"type": "number",
+									"description": {
+										"ko": "맞출 높이. (미터)",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "{ column: number, row: number, columnCount: number, rowCount: number } | null",
+								"description": {
+									"ko": "바뀐 네모.",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "정한 높이로 맞추기.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js",
+							"examples": [
+								{
+									"title": {
+										"ko": "집터 닦기",
+										"en": ""
+									},
+									"code": "import { TerrainData } from \"./vanilla.js\";\nconst terrainData = TerrainData.create({ resolution: 65, width: 64, depth: 64 });\nterrainData.addHeightNoise({ x: 32, z: 32, radius: 40, strength: 3 }, 12, 5);\nterrainData.levelHeights({ x: 32, z: 32, radius: 10, falloff: 0.3 }, 2);\nconsole.log(terrainData.readHeight(32, 32));",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "method",
+							"name": "addHeightNoise",
+							"signature": "addHeightNoise(brush, noiseSize, seed = 0)",
+							"params": [
+								{
+									"name": "brush",
+									"type": "object",
+									"description": {
+										"ko": "붓. (strength 는 가장 큰 높이, 미터)",
+										"en": ""
+									}
+								},
+								{
+									"name": "noiseSize",
+									"type": "number",
+									"description": {
+										"ko": "가장 큰 굴곡의 크기. (미터, 0 보다 커야 한다)",
+										"en": ""
+									}
+								},
+								{
+									"name": "seed",
+									"type": "number",
+									"description": {
+										"ko": "씨앗. (정수)",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "{ column: number, row: number, columnCount: number, rowCount: number } | null",
+								"description": {
+									"ko": "바뀐 네모.",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "노이즈 얹기. (네 옥타브의 기울기 노이즈, 같은 씨앗이면 붓을 옮겨도 이어진다)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js"
+						},
+						{
+							"kind": "method",
+							"name": "paintLayer",
+							"signature": "paintLayer(brush, layerIndex)",
+							"params": [
+								{
+									"name": "brush",
+									"type": "object",
+									"description": {
+										"ko": "붓. (strength 는 한 번에 다가가는 몫 0 ~ 1)",
+										"en": ""
+									}
+								},
+								{
+									"name": "layerIndex",
+									"type": "number",
+									"description": {
+										"ko": "칠할 레이어 번호.",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "{ column: number, row: number, columnCount: number, rowCount: number } | null",
+								"description": {
+									"ko": "무게 그림에서 바뀐 네모. (Terrain3D.updateWeights 에 넘긴다)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "레이어 칠하기. (그 레이어의 무게를 1 쪽으로, 나머지는 서로의 비율을 지키며 줄인다, 칸마다의 합은 늘 255)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js",
+							"examples": [
+								{
+									"title": {
+										"ko": "길 칠하기",
+										"en": ""
+									},
+									"code": "import { TerrainData } from \"./vanilla.js\";\nconst terrainData = TerrainData.create({ resolution: 65, width: 64, depth: 64, layerCount: 3 });\nlet region = null;\nfor (let x = 0; x <= 64; x += 2) {\n\tregion = TerrainData.uniteRegions(region, terrainData.paintLayer({ x: x, z: 32, radius: 4 }, 2));\n}\nconsole.log(region.columnCount, terrainData.readDominantLayer(32, 32));",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "method",
+							"name": "writeBytes",
+							"signature": "writeBytes()",
+							"params": [],
+							"returns": {
+								"type": "Uint8Array",
+								"description": {
+									"ko": "바이트.",
+									"en": "Bytes."
+								}
+							},
+							"description": {
+								"ko": "바이트로 내보내기. (판 번호가 있는 두 엔진 공통의 꼴, 리틀 엔디언, 클래스 머리말)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js"
+						}
+					]
+				}
+			],
+			"functions": [
+				{
+					"kind": "field",
+					"name": "TERRAIN_MAXIMUM_LAYERS",
+					"signature": "TERRAIN_MAXIMUM_LAYERS = 16",
+					"params": [],
+					"returns": {
+						"type": "number",
+						"description": {
+							"ko": "",
+							"en": ""
+						}
+					},
+					"description": {
+						"ko": "지형 하나가 쓸 수 있는 레이어 수. (무게 그림 한 장이 레이어 넷이라 네 장)",
+						"en": ""
+					},
+					"since": "0.4.5",
+					"source": "src/graphics3d/terraindata.js"
+				},
+				{
+					"kind": "field",
+					"name": "TERRAIN_MAXIMUM_RESOLUTION",
+					"signature": "TERRAIN_MAXIMUM_RESOLUTION = 4097",
+					"params": [],
+					"returns": {
+						"type": "number",
+						"description": {
+							"ko": "",
+							"en": ""
+						}
+					},
+					"description": {
+						"ko": "높이 격자 한 변의 가장 큰 점 수.",
+						"en": ""
+					},
+					"since": "0.4.5",
+					"source": "src/graphics3d/terraindata.js"
+				}
+			],
+			"enums": []
+		},
+		{
+			"name": "graphics3d/terrain3d",
+			"summary": {
+				"ko": "3D 지형. (TerrainData 를 조각으로 나눠 그린다, 유니티 Terrain 과 언리얼 Landscape 자리)",
+				"en": ""
+			},
+			"classes": [
+				{
+					"name": "Terrain3D",
+					"summary": {
+						"ko": "3D 지형. (TerrainData 를 조각으로 나눠 그린다, 유니티 Terrain 과 언리얼 Landscape 자리)\n- 격자를 조각(기본 64 x 64 칸)으로 나누고 조각마다 꼭짓점 버퍼 하나를 둔다. 번호는 단계와 이웃 조합마다 하나씩 지어 모든 조각이 나눠 쓴다.\n- 단계(LOD): 단계 L 은 점을 2^L 칸마다 쓴다. 조각마다 그 단계로 그리면 생기는 가장 큰 높이 차를 재 두고, 그것이 화면에서 setPixelError 의 화소(기본 5)를 넘지 않는 가장 거친 단계를 고른다.\n  거리는 카메라에서 조각의 상자까지다. 이웃한 조각의 단계 차는 1 까지이고, 고운 쪽의 가장자리를 거친 쪽의 점에 맞춰 이어 틈이 없다. 엔진 전역 LOD 배율(Engine.setLodBias)도 곱한다.\n- 그리기: addToDrawQueue 가 조각마다 그리기 항목(DrawItem3D)을 담는다. 그 뒤는 다른 메시와 같다. (조각마다의 절두체 컬링, 해와 점광의 그림자, 안개, 모서리 어둠, 반사 프로브, 바깥선)\n  그림자도 같은 프레임에 고른 단계로 그리니 addToDrawQueue 에는 주 카메라를 준다.\n- 재질: setMaterial 에 TerrainMaterial(PBR)이나 TerrainToonMaterial(툰)을 준다. 무게 그림과 노멀 그림은 지형이 쥐고 재질이 읽는다. 다른 재질도 되지만 텍스처 좌표는 없다.\n  노멀 그림은 가장 고운 단계의 노멀이라 단계가 바뀌어도 음영이 튀지 않는다.\n- 편집: TerrainData 의 편집 함수가 돌려준 네모를 updateHeights 나 updateWeights 에 넘기면 닿는 조각의 닿는 줄만 다시 올린다.\n- 자리: 지형은 옮길 수만 있고 돌리거나 늘리지 않는다. (유니티 Terrain 과 같다) setPosition 은 격자의 첫 점(모서리)이 놓일 월드 자리다.\n- TerrainData 는 쥐지 않는다. 읽는 함수와 고치는 함수에 지은 때와 같은 자료를 준다. (격자의 점 수와 크기가 같아야 한다)",
+						"en": ""
+					},
+					"examples": [
+						{
+							"title": {
+								"ko": "언덕을 해와 그림자 아래 그리기",
+								"en": ""
+							},
+							"code": "import { Terrain3D, TerrainData, ToonRenderer, DrawQueue3D, Camera3D, Vector3 } from \"./vanilla.js\";\nconst canvas = document.createElement(\"canvas\");\nconst renderer = new ToonRenderer(canvas.getContext(\"webgl2\"));\nconst terrainData = TerrainData.create({ resolution: 129, width: 128, depth: 128 });\nterrainData.raiseHeights({ x: 64, z: 64, radius: 40, strength: 15 });\nconst terrain = new Terrain3D(renderer, terrainData);\nterrain.setPosition(-64, 0, -64);\nconst camera = new Camera3D();\ncamera.setPerspective(Math.PI / 3, 0.1, 500);\ncamera.lookAt(Vector3.create(0, 40, 80), Vector3.create(0, 0, 0), Vector3.up());\nconst drawQueue = new DrawQueue3D();\ndrawQueue.clear();\nterrain.addToDrawQueue(drawQueue, camera, canvas.height);\ndrawQueue.draw(renderer, camera);\n// 편집은 바뀐 네모만 올린다.\nterrain.updateHeights(terrainData, terrainData.raiseHeights({ x: 30, z: 30, radius: 8, strength: 2 }));\nterrain.destroy();",
+							"language": "javascript"
+						}
+					],
+					"extends": "Object",
+					"members": [
+						{
+							"kind": "constructor",
+							"name": "constructor",
+							"signature": "constructor(renderer, terrainData, options = {})",
+							"params": [
+								{
+									"name": "renderer",
+									"type": "object",
+									"description": {
+										"ko": "ToonRenderer.",
+										"en": "ToonRenderer."
+									}
+								},
+								{
+									"name": "terrainData",
+									"type": "TerrainData",
+									"description": {
+										"ko": "지형 자료.",
+										"en": ""
+									}
+								},
+								{
+									"name": "options",
+									"type": "object",
+									"description": {
+										"ko": "지형 값. ({ material = null, patchSize = 64 (조각 한 변의 칸 수, 8 ~ 128 의 2 의 거듭제곱, 격자보다 크면 격자 크기), pixelError = 5 (화소) })",
+										"en": ""
+									}
+								}
+							],
+							"description": {
+								"ko": "생성.",
+								"en": "Constructor."
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrain3d.js"
+						},
+						{
+							"kind": "method",
+							"name": "updateHeights",
+							"signature": "updateHeights(terrainData, region = undefined)",
+							"params": [
+								{
+									"name": "terrainData",
+									"type": "TerrainData",
+									"description": {
+										"ko": "지은 때와 같은 지형 자료.",
+										"en": ""
+									}
+								},
+								{
+									"name": "region",
+									"type": "{ column: number, row: number, columnCount: number, rowCount: number } | null",
+									"description": {
+										"ko": "바뀐 네모. (편집 함수가 돌려준 것, null 이면 하지 않는다, 주지 않으면 전체)",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "number",
+								"description": {
+									"ko": "다시 올린 조각 수.",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "바뀐 높이 올리기. (네모에 닿는 조각의 닿는 줄만, 노멀이 이웃 점을 보니 한 점 넓게 본다)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrain3d.js"
+						},
+						{
+							"kind": "method",
+							"name": "updateWeights",
+							"signature": "updateWeights(terrainData, region = undefined)",
+							"params": [
+								{
+									"name": "terrainData",
+									"type": "TerrainData",
+									"description": {
+										"ko": "지은 때와 같은 지형 자료.",
+										"en": ""
+									}
+								},
+								{
+									"name": "region",
+									"type": "{ column: number, row: number, columnCount: number, rowCount: number } | null",
+									"description": {
+										"ko": "무게 그림의 바뀐 네모. (paintLayer 가 돌려준 것, null 이면 하지 않는다, 주지 않으면 전체를 새로 짓는다. 레이어 수를 바꿨으면 주지 않는다)",
+										"en": ""
+									}
+								}
+							],
+							"description": {
+								"ko": "바뀐 레이어 무게 올리기.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrain3d.js"
+						},
+						{
+							"kind": "method",
+							"name": "getMaterial",
+							"signature": "getMaterial()",
+							"params": [],
+							"returns": {
+								"type": "object | null",
+								"description": {
+									"ko": "재질.",
+									"en": "Material."
+								}
+							},
+							"description": {
+								"ko": "재질 반환.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrain3d.js"
+						},
+						{
+							"kind": "method",
+							"name": "setMaterial",
+							"signature": "setMaterial(material)",
+							"params": [
+								{
+									"name": "material",
+									"type": "object | null",
+									"description": {
+										"ko": "재질. (null 이면 툰 기본 재질)",
+										"en": ""
+									}
+								}
+							],
+							"description": {
+								"ko": "재질 바꾸기. (TerrainMaterial, TerrainToonMaterial, 그 밖의 메시 재질)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrain3d.js"
+						},
+						{
+							"kind": "method",
+							"name": "setDrawOption",
+							"signature": "setDrawOption(name, value)",
+							"params": [
+								{
+									"name": "name",
+									"type": "string",
+									"description": {
+										"ko": "칸 이름.",
+										"en": "Slot name."
+									}
+								},
+								{
+									"name": "value",
+									"type": "any",
+									"description": {
+										"ko": "값. (undefined 면 칸을 지워 기본값으로)",
+										"en": "Value. (undefined removes the option to use the default)"
+									}
+								}
+							],
+							"description": {
+								"ko": "모든 조각의 그리기 꼴 칸 바꾸기. (DrawQueue3D.addMesh 의 꼴, castsShadow, receivesShadow, lineId, stencil 같은 것)\n- indexStart 와 indexCount 는 지형이 단계마다 정하니 바꾸지 않는다.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrain3d.js",
+							"examples": [
+								{
+									"title": {
+										"ko": "그림자를 드리우지 않는 지형",
+										"en": ""
+									},
+									"code": "import { Terrain3D, TerrainData, ToonRenderer } from \"./vanilla.js\";\nconst renderer = new ToonRenderer(document.createElement(\"canvas\").getContext(\"webgl2\"));\nconst terrain = new Terrain3D(renderer, TerrainData.create({ resolution: 33 }));\nterrain.setDrawOption(\"castsShadow\", false);",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "method",
+							"name": "setPosition",
+							"signature": "setPosition(x, y, z)",
+							"params": [
+								{
+									"name": "x",
+									"type": "number",
+									"description": {
+										"ko": "월드 x.",
+										"en": "World x."
+									}
+								},
+								{
+									"name": "y",
+									"type": "number",
+									"description": {
+										"ko": "월드 y.",
+										"en": "World y."
+									}
+								},
+								{
+									"name": "z",
+									"type": "number",
+									"description": {
+										"ko": "월드 z.",
+										"en": "World z."
+									}
+								}
+							],
+							"description": {
+								"ko": "격자의 첫 점이 놓일 월드 자리 바꾸기.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrain3d.js"
+						},
+						{
+							"kind": "method",
+							"name": "getPosition",
+							"signature": "getPosition()",
+							"params": [],
+							"returns": {
+								"type": "Vector3",
+								"description": {
+									"ko": "월드 자리. (담아 둔 벡터, 고치지 않는다)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "격자의 첫 점이 놓인 월드 자리 반환.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrain3d.js"
+						},
+						{
+							"kind": "method",
+							"name": "setPixelError",
+							"signature": "setPixelError(pixelError)",
+							"params": [
+								{
+									"name": "pixelError",
+									"type": "number",
+									"description": {
+										"ko": "화소. (0 이상의 유한한 수, 0 이면 어긋남이 없는 단계만, 아니면 무시한다)",
+										"en": ""
+									}
+								}
+							],
+							"description": {
+								"ko": "화면에서 허락하는 높이 어긋남 바꾸기. (작을수록 곱고 무겁다)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrain3d.js"
+						},
+						{
+							"kind": "method",
+							"name": "getPixelError",
+							"signature": "getPixelError()",
+							"params": [],
+							"returns": {
+								"type": "number",
+								"description": {
+									"ko": "화소. (기본 5)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "화면에서 허락하는 높이 어긋남 반환.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrain3d.js"
+						},
+						{
+							"kind": "method",
+							"name": "setLevelColored",
+							"signature": "setLevelColored(isLevelColored)",
+							"params": [
+								{
+									"name": "isLevelColored",
+									"type": "boolean",
+									"description": {
+										"ko": "켤지.",
+										"en": "Whether to enable it."
+									}
+								}
+							],
+							"description": {
+								"ko": "단계 색 보기. (고운 단계부터 빨강, 주황, 노랑, 초록, 하늘, 파랑, 보라, 흰색을 틴트로 곱한다, 단계가 알맞은지 볼 때)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrain3d.js"
+						},
+						{
+							"kind": "method",
+							"name": "getPatchCount",
+							"signature": "getPatchCount()",
+							"params": [],
+							"returns": {
+								"type": "number",
+								"description": {
+									"ko": "조각 수.",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "한 변의 조각 수 반환.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrain3d.js"
+						},
+						{
+							"kind": "method",
+							"name": "getPatchSize",
+							"signature": "getPatchSize()",
+							"params": [],
+							"returns": {
+								"type": "number",
+								"description": {
+									"ko": "칸 수.",
+									"en": "Number of cells."
+								}
+							},
+							"description": {
+								"ko": "조각 한 변의 칸 수 반환.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrain3d.js"
+						},
+						{
+							"kind": "method",
+							"name": "getPatchLevel",
+							"signature": "getPatchLevel(column, row)",
+							"params": [
+								{
+									"name": "column",
+									"type": "number",
+									"description": {
+										"ko": "조각의 x 쪽 번호.",
+										"en": ""
+									}
+								},
+								{
+									"name": "row",
+									"type": "number",
+									"description": {
+										"ko": "조각의 z 쪽 번호.",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "number",
+								"description": {
+									"ko": "단계. (0 이 가장 곱다, 밖이면 -1)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "조각의 지금 단계 반환. (selectLevels 가 고른 것)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrain3d.js"
+						},
+						{
+							"kind": "method",
+							"name": "getTriangleCount",
+							"signature": "getTriangleCount()",
+							"params": [],
+							"returns": {
+								"type": "number",
+								"description": {
+									"ko": "삼각형 수.",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "지금 단계로 모든 조각을 그릴 때의 삼각형 수. (화면 밖의 조각도 센다)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrain3d.js"
+						},
+						{
+							"kind": "method",
+							"name": "getWeightTexture",
+							"signature": "getWeightTexture()",
+							"params": [],
+							"returns": {
+								"type": "WebGLTexture",
+								"description": {
+									"ko": "배열 텍스처. (updateWeights 가 새로 지을 수 있으니 쥐지 않는다)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "레이어 무게 그림 반환. (레이어 넷이 한 장인 배열 텍스처, 재질이 읽는다)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrain3d.js"
+						},
+						{
+							"kind": "method",
+							"name": "getNormalTexture",
+							"signature": "getNormalTexture()",
+							"params": [],
+							"returns": {
+								"type": "WebGLTexture",
+								"description": {
+									"ko": "텍스처.",
+									"en": "Texture."
+								}
+							},
+							"description": {
+								"ko": "노멀 그림 반환. (가장 고운 단계의 노멀 x, z)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrain3d.js"
+						},
+						{
+							"kind": "method",
+							"name": "getLayerCount",
+							"signature": "getLayerCount()",
+							"params": [],
+							"returns": {
+								"type": "number",
+								"description": {
+									"ko": "레이어 수.",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "레이어 수 반환. (updateWeights 가 마지막으로 읽은 것)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrain3d.js"
+						},
+						{
+							"kind": "method",
+							"name": "selectLevels",
+							"signature": "selectLevels(camera, viewportHeight)",
+							"params": [
+								{
+									"name": "camera",
+									"type": "object",
+									"description": {
+										"ko": "주 카메라. (Camera3D)",
+										"en": "Main camera. (Camera3D)"
+									}
+								},
+								{
+									"name": "viewportHeight",
+									"type": "number",
+									"description": {
+										"ko": "그리는 화면의 세로 화소 수.",
+										"en": ""
+									}
+								}
+							],
+							"description": {
+								"ko": "조각마다의 단계 고르기. (addToDrawQueue 가 부른다, 담지 않고 단계만 볼 때 따로 부른다)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrain3d.js"
+						},
+						{
+							"kind": "method",
+							"name": "addToDrawQueue",
+							"signature": "addToDrawQueue(drawQueue, camera, viewportHeight)",
+							"params": [
+								{
+									"name": "drawQueue",
+									"type": "DrawQueue3D",
+									"description": {
+										"ko": "그리기 줄. (clear 뒤)",
+										"en": ""
+									}
+								},
+								{
+									"name": "camera",
+									"type": "object",
+									"description": {
+										"ko": "주 카메라. (Camera3D)",
+										"en": "Main camera. (Camera3D)"
+									}
+								},
+								{
+									"name": "viewportHeight",
+									"type": "number",
+									"description": {
+										"ko": "그리는 화면의 세로 화소 수.",
+										"en": ""
+									}
+								}
+							],
+							"description": {
+								"ko": "그리기 줄에 담기. (단계를 고르고 조각마다 그리기 항목 하나, 화면 밖의 조각은 그리기 줄이 거른다)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrain3d.js"
+						},
+						{
+							"kind": "method",
+							"name": "readWorldHeight",
+							"signature": "readWorldHeight(terrainData, x, z)",
+							"params": [
+								{
+									"name": "terrainData",
+									"type": "TerrainData",
+									"description": {
+										"ko": "지형 자료.",
+										"en": ""
+									}
+								},
+								{
+									"name": "x",
+									"type": "number",
+									"description": {
+										"ko": "월드 x.",
+										"en": "World x."
+									}
+								},
+								{
+									"name": "z",
+									"type": "number",
+									"description": {
+										"ko": "월드 z.",
+										"en": "World z."
+									}
+								}
+							],
+							"returns": {
+								"type": "number",
+								"description": {
+									"ko": "월드 y. (지형 밖이면 가장 가까운 가장자리)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "월드 자리의 땅 높이 읽기.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrain3d.js"
+						},
+						{
+							"kind": "method",
+							"name": "raycast",
+							"signature": "raycast(terrainData, origin, direction, maximumDistance = System.Infinity)",
+							"params": [
+								{
+									"name": "terrainData",
+									"type": "TerrainData",
+									"description": {
+										"ko": "지형 자료.",
+										"en": ""
+									}
+								},
+								{
+									"name": "origin",
+									"type": "Vector3",
+									"description": {
+										"ko": "월드 시작 자리.",
+										"en": ""
+									}
+								},
+								{
+									"name": "direction",
+									"type": "Vector3",
+									"description": {
+										"ko": "방향. (길이는 상관없다)",
+										"en": ""
+									}
+								},
+								{
+									"name": "maximumDistance",
+									"type": "number",
+									"description": {
+										"ko": "볼 거리. (미터, 기본 끝없이)",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "{ distance: number, position: Vector3, normal: Vector3 } | null",
+								"description": {
+									"ko": "맞은 거리와 월드 자리와 노멀. (맞지 않으면 null)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "월드의 광선으로 맞히기. (TerrainData.raycast 를 월드 자리로)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrain3d.js",
+							"examples": [
+								{
+									"title": {
+										"ko": "옮긴 지형을 내려다보기",
+										"en": ""
+									},
+									"code": "import { Terrain3D, TerrainData, ToonRenderer, Vector3 } from \"./vanilla.js\";\nconst renderer = new ToonRenderer(document.createElement(\"canvas\").getContext(\"webgl2\"));\nconst terrainData = TerrainData.create({ resolution: 33, width: 32, depth: 32 });\nconst terrain = new Terrain3D(renderer, terrainData);\nterrain.setPosition(-16, 2, -16);\nconst hit = terrain.raycast(terrainData, Vector3.create(0, 10, 0), Vector3.create(0, -1, 0));\nconsole.log(hit.distance, hit.position.y);",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "method",
+							"name": "destroy",
+							"signature": "destroy()",
+							"params": [],
+							"description": {
+								"ko": "파괴. (버퍼와 그림을 지운다, 재질은 남긴다)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrain3d.js"
+						}
+					]
+				}
+			],
+			"functions": [],
+			"enums": []
+		},
+		{
+			"name": "graphics3d/terrainlayerset",
+			"summary": {
+				"ko": "지형 레이어 묶음. (흙, 풀, 바위 같은 레이어마다의 그림과 값, 유니티 TerrainLayer 를 모은 것)",
+				"en": ""
+			},
+			"classes": [
+				{
+					"name": "TerrainLayerSet",
+					"summary": {
+						"ko": "지형 레이어 묶음. (흙, 풀, 바위 같은 레이어마다의 그림과 값, 유니티 TerrainLayer 를 모은 것)\n- 지형 재질(TerrainMaterial, TerrainToonMaterial)이 읽는다. 여러 재질과 여러 지형이 하나를 나눠 쓴다.\n- 레이어는 4 개가 기본이고 16 개까지다. 모든 레이어의 그림이 배열 텍스처 두 장(색과 높이, 노멀과 거칠기와 가려짐)에 들어 레이어가 늘어도 텍스처 칸을 더 쓰지 않는다.\n  그래서 그림의 크기는 모두 textureSize 하나다. 크기가 다른 그림은 다시 뽑는다. (같은 크기로 주는 것이 가장 또렷하다)\n- 그림은 지형 위에서 내려다본 것이다. 그림의 오른쪽이 +x, 위쪽이 -z 이고 tileSize 미터마다 되풀이한다. 노멀 그림은 초록이 그림의 위쪽이다. (OpenGL 꼴)",
+						"en": ""
+					},
+					"examples": [
+						{
+							"title": {
+								"ko": "색만 다른 레이어 둘",
+								"en": ""
+							},
+							"code": "import { TerrainLayerSet, ToonRenderer } from \"./vanilla.js\";\nconst renderer = new ToonRenderer(document.createElement(\"canvas\").getContext(\"webgl2\"));\nconst layerSet = new TerrainLayerSet(renderer, { layerCount: 2, textureSize: 4 });\nlayerSet.setLayer(0, { color: [0.1, 0.3, 0.05], roughness: 0.9 });\nlayerSet.setLayer(1, { color: [0.4, 0.35, 0.3], roughness: 0.7, tileSize: 6 });\nconsole.log(layerSet.getLayer(1).tileSize);\nlayerSet.destroy();",
+							"language": "javascript"
+						}
+					],
+					"extends": "Object",
+					"members": [
+						{
+							"kind": "constructor",
+							"name": "constructor",
+							"signature": "constructor(renderer, options = {})",
+							"params": [
+								{
+									"name": "renderer",
+									"type": "object",
+									"description": {
+										"ko": "ToonRenderer.",
+										"en": "ToonRenderer."
+									}
+								},
+								{
+									"name": "options",
+									"type": "object",
+									"description": {
+										"ko": "묶음의 값. ({ layerCount = 4 (1 ~ 16), textureSize = 512 (그림 한 변의 화소, 1 ~ 4096), anisotropy = 4 (이방성, 1 이면 끔, 품질 항목 textureAnisotropy 가 이긴다) })",
+										"en": ""
+									}
+								}
+							],
+							"description": {
+								"ko": "생성. (모든 레이어가 흰색, 거칠기 1, 평평한 노멀이다)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrainlayerset.js"
+						},
+						{
+							"kind": "method",
+							"name": "setLayer",
+							"signature": "setLayer(index, values)",
+							"params": [
+								{
+									"name": "index",
+									"type": "number",
+									"description": {
+										"ko": "레이어 번호. (0 ~ getLayerCount() - 1, 밖이면 무시한다)",
+										"en": ""
+									}
+								},
+								{
+									"name": "values",
+									"type": "object",
+									"description": {
+										"ko": "바꿀 칸. ({ tileSize (그림 하나가 덮는 미터, 0 보다 큼, 처음 4), color ([r, g, b] 선형, 색 그림에 곱한다, 처음 흰색), roughness (0 ~ 1, 거칠기 그림에 곱한다, 처음 1), metallic (0 ~ 1, 처음 0), normalScale (노멀 그림의 세기, 처음 1),\n  baseColorImage (색, sRGB), heightImage (빨강이 높이, 높이 기준 섞기가 쓴다, 없으면 1), normalImage (노멀, 초록이 위), occlusionRoughnessImage (빨강이 가려짐, 초록이 거칠기, glTF 의 꼴, 없으면 1) }. 그림은 { width, height, data (RGBA 바이트) } 나 ImageBitmap, 이미지, 캔버스.\n  색과 높이, 노멀과 가려짐과 거칠기는 짝마다 한 장에 담기니 짝의 하나를 바꿀 때 다른 하나도 같이 준다. 주지 않은 쪽은 없는 것으로 친다.)",
+										"en": ""
+									}
+								}
+							],
+							"description": {
+								"ko": "레이어 바꾸기. (준 칸만 바꾼다, 그림을 null 로 주면 뺀다)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrainlayerset.js",
+							"examples": [
+								{
+									"title": {
+										"ko": "그림을 넣은 레이어",
+										"en": ""
+									},
+									"code": "import { TerrainLayerSet, ToonRenderer } from \"./vanilla.js\";\nconst renderer = new ToonRenderer(document.createElement(\"canvas\").getContext(\"webgl2\"));\nconst layerSet = new TerrainLayerSet(renderer, { textureSize: 2 });\nconst baseColorImage = { width: 2, height: 2, data: new Uint8Array([90, 120, 40, 255, 70, 100, 30, 255, 70, 100, 30, 255, 90, 120, 40, 255]) };\nlayerSet.setLayer(0, { baseColorImage: baseColorImage, tileSize: 2 });",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "method",
+							"name": "getLayer",
+							"signature": "getLayer(index)",
+							"params": [
+								{
+									"name": "index",
+									"type": "number",
+									"description": {
+										"ko": "레이어 번호.",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "{ tileSize: number, color: number[], roughness: number, metallic: number, normalScale: number } | null",
+								"description": {
+									"ko": "값의 사본. (없는 번호면 null)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "레이어의 값 반환.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrainlayerset.js"
+						},
+						{
+							"kind": "method",
+							"name": "setLayerColorImages",
+							"signature": "setLayerColorImages(index, baseColorImage, heightImage)",
+							"params": [
+								{
+									"name": "index",
+									"type": "number",
+									"description": {
+										"ko": "레이어 번호. (밖이면 무시한다)",
+										"en": ""
+									}
+								},
+								{
+									"name": "baseColorImage",
+									"type": "object | null | undefined",
+									"description": {
+										"ko": "색 그림. (sRGB, 없으면 흰색)",
+										"en": ""
+									}
+								},
+								{
+									"name": "heightImage",
+									"type": "object | null | undefined",
+									"description": {
+										"ko": "높이 그림. (빨강이 높이, 없으면 1)",
+										"en": ""
+									}
+								}
+							],
+							"description": {
+								"ko": "레이어의 색과 높이 그림 바꾸기. (setLayer 의 baseColorImage 와 heightImage, 한 장에 담겨 같이 바뀐다)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrainlayerset.js"
+						},
+						{
+							"kind": "method",
+							"name": "setLayerDetailImages",
+							"signature": "setLayerDetailImages(index, normalImage, occlusionRoughnessImage)",
+							"params": [
+								{
+									"name": "index",
+									"type": "number",
+									"description": {
+										"ko": "레이어 번호. (밖이면 무시한다)",
+										"en": ""
+									}
+								},
+								{
+									"name": "normalImage",
+									"type": "object | null | undefined",
+									"description": {
+										"ko": "노멀 그림. (초록이 위, 없으면 평평하다)",
+										"en": ""
+									}
+								},
+								{
+									"name": "occlusionRoughnessImage",
+									"type": "object | null | undefined",
+									"description": {
+										"ko": "가려짐(빨강)과 거칠기(초록) 그림. (없으면 1)",
+										"en": ""
+									}
+								}
+							],
+							"description": {
+								"ko": "레이어의 노멀과 가려짐과 거칠기 그림 바꾸기. (setLayer 의 normalImage 와 occlusionRoughnessImage, 한 장에 담겨 같이 바뀐다)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrainlayerset.js"
+						},
+						{
+							"kind": "method",
+							"name": "getLayerCount",
+							"signature": "getLayerCount()",
+							"params": [],
+							"returns": {
+								"type": "number",
+								"description": {
+									"ko": "레이어 수.",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "레이어 수 반환.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrainlayerset.js"
+						},
+						{
+							"kind": "method",
+							"name": "getTextureSize",
+							"signature": "getTextureSize()",
+							"params": [],
+							"returns": {
+								"type": "number",
+								"description": {
+									"ko": "화소 수.",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "그림 한 변의 화소 수 반환.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrainlayerset.js"
+						},
+						{
+							"kind": "method",
+							"name": "getVersion",
+							"signature": "getVersion()",
+							"params": [],
+							"returns": {
+								"type": "number",
+								"description": {
+									"ko": "바뀔 때마다 오르는 수.",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "값이 바뀐 차례 반환. (재질이 유니폼을 다시 올릴지 본다)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrainlayerset.js"
+						},
+						{
+							"kind": "method",
+							"name": "getColorTexture",
+							"signature": "getColorTexture()",
+							"params": [],
+							"returns": {
+								"type": "WebGLTexture",
+								"description": {
+									"ko": "텍스처. (RGB 색, A 높이)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "색과 높이의 배열 텍스처 반환.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrainlayerset.js"
+						},
+						{
+							"kind": "method",
+							"name": "getDetailTexture",
+							"signature": "getDetailTexture()",
+							"params": [],
+							"returns": {
+								"type": "WebGLTexture",
+								"description": {
+									"ko": "텍스처. (RG 노멀, B 거칠기, A 가려짐)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "노멀과 거칠기와 가려짐의 배열 텍스처 반환.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrainlayerset.js"
+						},
+						{
+							"kind": "method",
+							"name": "destroy",
+							"signature": "destroy()",
+							"params": [],
+							"description": {
+								"ko": "파괴. (텍스처를 지운다)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrainlayerset.js"
+						}
+					]
+				}
+			],
+			"functions": [],
+			"enums": []
+		},
+		{
+			"name": "graphics3d/terrainmaterial",
+			"summary": {
+				"ko": "지형의 PBR 재질. (레이어 묶음을 무게 그림으로 섞는 LitMaterial, 유니티 URP TerrainLit 자리)",
+				"en": ""
+			},
+			"classes": [
+				{
+					"name": "TerrainMaterial",
+					"summary": {
+						"ko": "지형의 PBR 재질. (레이어 묶음을 무게 그림으로 섞는 LitMaterial, 유니티 URP TerrainLit 자리)\n- Terrain3D.setMaterial 에 준다. 여러 지형이 하나를 나눠 쓴다. 지형이 아닌 메시에는 쓰지 않는다.\n- 해와 점광, 그림자, 안개, 환경빛과 반사, 모서리 어둠은 LitMaterial 과 같다. LitMaterial 의 baseColorFactor 와 roughnessFactor 는 섞은 값에 곱하고, metallicFactor 와 emissiveFactor 는 더한다.\n- isHeightBlended: 레이어의 높이 그림으로 섞는다. 돌 틈에 흙이 남는 것처럼 낮은 데부터 덮인다. heightTransition(기본 0.2)이 섞이는 폭이다.\n- isTriplanar: 가파른 면에 그림을 세 방향에서 입혀 늘어나지 않게 한다. triplanarSharpness(기본 4)가 클수록 방향이 또렷이 갈린다. 비탈에서 텍스처를 더 읽어 무겁다.\n  두 기능은 지을 때 정하고 바꾸지 않는다. 끈 기능은 셰이더에 들지 않는다.\n- 텍스처는 네 칸(무게, 지형 노멀, 레이어 색, 레이어 노멀)을 쓴다. 레이어가 늘어도 같다.",
+						"en": ""
+					},
+					"examples": [
+						{
+							"title": {
+								"ko": "풀과 바위를 칠한 언덕",
+								"en": ""
+							},
+							"code": "import { Terrain3D, TerrainData, TerrainLayerSet, TerrainMaterial, ToonRenderer, DrawQueue3D, Camera3D, Vector3 } from \"./vanilla.js\";\nconst renderer = new ToonRenderer(document.createElement(\"canvas\").getContext(\"webgl2\"));\nconst layerSet = new TerrainLayerSet(renderer, { layerCount: 2, textureSize: 4 });\nlayerSet.setLayer(0, { color: [0.1, 0.3, 0.05], roughness: 0.9 });\nlayerSet.setLayer(1, { color: [0.4, 0.35, 0.3], roughness: 0.7 });\nconst terrainData = TerrainData.create({ resolution: 65, width: 64, depth: 64, layerCount: 2 });\nterrainData.raiseHeights({ x: 32, z: 32, radius: 20, strength: 8 });\nterrainData.paintLayer({ x: 32, z: 32, radius: 10 }, 1);\nconst terrain = new Terrain3D(renderer, terrainData, { material: new TerrainMaterial(layerSet, { isTriplanar: true }) });\nconst camera = new Camera3D();\ncamera.setPerspective(Math.PI / 3, 0.1, 500);\ncamera.lookAt(Vector3.create(32, 30, 80), Vector3.create(32, 0, 32), Vector3.up());\nconst drawQueue = new DrawQueue3D();\nterrain.addToDrawQueue(drawQueue, camera, 150);\ndrawQueue.draw(renderer, camera);",
+							"language": "javascript"
+						}
+					],
+					"extends": "LitMaterial",
+					"members": [
+						{
+							"kind": "constructor",
+							"name": "constructor",
+							"signature": "constructor(layerSet, options = {})",
+							"params": [
+								{
+									"name": "layerSet",
+									"type": "TerrainLayerSet",
+									"description": {
+										"ko": "레이어 묶음. (재질이 쥐고 읽는다, 지우지는 않는다)",
+										"en": ""
+									}
+								},
+								{
+									"name": "options",
+									"type": "object",
+									"description": {
+										"ko": "재질 값. (LitMaterial 의 것에 더해 { isTriplanar = false, isHeightBlended = false, heightTransition = 0.2 (0 ~ 1), triplanarSharpness = 4 (1 ~ 16) }, uniformChunk 와 surfaceChunk 는 지형이 쓰니 받지 않는다)",
+										"en": ""
+									}
+								}
+							],
+							"description": {
+								"ko": "생성.",
+								"en": "Constructor."
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrainmaterial.js"
+						},
+						{
+							"kind": "method",
+							"name": "createInstance",
+							"signature": "createInstance()",
+							"params": [],
+							"returns": {
+								"type": "TerrainMaterial",
+								"description": {
+									"ko": "사본.",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "머티리얼 사본 만들기. (레이어 묶음은 나눠 쓰고 값은 갈라진다)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrainmaterial.js"
+						},
+						{
+							"kind": "method",
+							"name": "getLayerSet",
+							"signature": "getLayerSet()",
+							"params": [],
+							"returns": {
+								"type": "TerrainLayerSet",
+								"description": {
+									"ko": "레이어 묶음.",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "레이어 묶음 반환.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrainmaterial.js"
+						},
+						{
+							"kind": "method",
+							"name": "setHeightTransition",
+							"signature": "setHeightTransition(heightTransition)",
+							"params": [
+								{
+									"name": "heightTransition",
+									"type": "number",
+									"description": {
+										"ko": "폭. (0 ~ 1, 작을수록 경계가 또렷하다, 수가 아니거나 음수면 무시한다)",
+										"en": ""
+									}
+								}
+							],
+							"description": {
+								"ko": "높이 기준 섞기의 폭 바꾸기. (isHeightBlended 로 지은 재질만 쓴다)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrainmaterial.js"
+						},
+						{
+							"kind": "method",
+							"name": "getHeightTransition",
+							"signature": "getHeightTransition()",
+							"params": [],
+							"returns": {
+								"type": "number",
+								"description": {
+									"ko": "폭.",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "높이 기준 섞기의 폭 반환.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrainmaterial.js"
+						},
+						{
+							"kind": "method",
+							"name": "setTriplanarSharpness",
+							"signature": "setTriplanarSharpness(triplanarSharpness)",
+							"params": [
+								{
+									"name": "triplanarSharpness",
+									"type": "number",
+									"description": {
+										"ko": "날카로움. (1 ~ 16, 수가 아니거나 음수면 무시한다)",
+										"en": ""
+									}
+								}
+							],
+							"description": {
+								"ko": "세 방향이 갈리는 날카로움 바꾸기. (isTriplanar 로 지은 재질만 쓴다)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrainmaterial.js"
+						},
+						{
+							"kind": "method",
+							"name": "getTriplanarSharpness",
+							"signature": "getTriplanarSharpness()",
+							"params": [],
+							"returns": {
+								"type": "number",
+								"description": {
+									"ko": "날카로움.",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "세 방향이 갈리는 날카로움 반환.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrainmaterial.js"
+						}
+					]
+				},
+				{
+					"name": "TerrainToonMaterial",
+					"summary": {
+						"ko": "지형의 툰 재질. (레이어의 색과 노멀을 툰 빛으로 그린다, 거칠기와 금속과 가려짐은 쓰지 않는다)\n- 섞기와 세 방향 입히기는 TerrainMaterial 과 같다. 그늘 램프, 림 같은 툰의 값은 Terrain3D.setDrawOption 으로 준다.",
+						"en": ""
+					},
+					"examples": [
+						{
+							"title": {
+								"ko": "같은 레이어를 툰으로",
+								"en": ""
+							},
+							"code": "import { Terrain3D, TerrainData, TerrainLayerSet, TerrainToonMaterial, ToonRenderer } from \"./vanilla.js\";\nconst renderer = new ToonRenderer(document.createElement(\"canvas\").getContext(\"webgl2\"));\nconst layerSet = new TerrainLayerSet(renderer, { textureSize: 4 });\nlayerSet.setLayer(0, { color: [0.2, 0.5, 0.1] });\nconst terrain = new Terrain3D(renderer, TerrainData.create({ resolution: 33 }), { material: new TerrainToonMaterial(layerSet) });\nconsole.log(terrain.getMaterial().getLayerSet() === layerSet);",
+							"language": "javascript"
+						}
+					],
+					"extends": "ToonMaterial",
+					"members": [
+						{
+							"kind": "constructor",
+							"name": "constructor",
+							"signature": "constructor(layerSet, options = {})",
+							"params": [
+								{
+									"name": "layerSet",
+									"type": "TerrainLayerSet",
+									"description": {
+										"ko": "레이어 묶음. (재질이 쥐고 읽는다, 지우지는 않는다)",
+										"en": ""
+									}
+								},
+								{
+									"name": "options",
+									"type": "object",
+									"description": {
+										"ko": "재질 값. ({ name, lightChunk, isTriplanar = false, isHeightBlended = false, heightTransition = 0.2 (0 ~ 1), triplanarSharpness = 4 (1 ~ 16) })",
+										"en": ""
+									}
+								}
+							],
+							"description": {
+								"ko": "생성.",
+								"en": "Constructor."
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrainmaterial.js"
+						},
+						{
+							"kind": "method",
+							"name": "getLayerSet",
+							"signature": "getLayerSet()",
+							"params": [],
+							"returns": {
+								"type": "TerrainLayerSet",
+								"description": {
+									"ko": "레이어 묶음.",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "레이어 묶음 반환.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrainmaterial.js"
+						},
+						{
+							"kind": "method",
+							"name": "setHeightTransition",
+							"signature": "setHeightTransition(heightTransition)",
+							"params": [
+								{
+									"name": "heightTransition",
+									"type": "number",
+									"description": {
+										"ko": "폭. (0 ~ 1, 작을수록 경계가 또렷하다, 수가 아니거나 음수면 무시한다)",
+										"en": ""
+									}
+								}
+							],
+							"description": {
+								"ko": "높이 기준 섞기의 폭 바꾸기. (isHeightBlended 로 지은 재질만 쓴다)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrainmaterial.js"
+						},
+						{
+							"kind": "method",
+							"name": "getHeightTransition",
+							"signature": "getHeightTransition()",
+							"params": [],
+							"returns": {
+								"type": "number",
+								"description": {
+									"ko": "폭.",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "높이 기준 섞기의 폭 반환.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrainmaterial.js"
+						},
+						{
+							"kind": "method",
+							"name": "setTriplanarSharpness",
+							"signature": "setTriplanarSharpness(triplanarSharpness)",
+							"params": [
+								{
+									"name": "triplanarSharpness",
+									"type": "number",
+									"description": {
+										"ko": "날카로움. (1 ~ 16, 수가 아니거나 음수면 무시한다)",
+										"en": ""
+									}
+								}
+							],
+							"description": {
+								"ko": "세 방향이 갈리는 날카로움 바꾸기. (isTriplanar 로 지은 재질만 쓴다)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrainmaterial.js"
+						},
+						{
+							"kind": "method",
+							"name": "getTriplanarSharpness",
+							"signature": "getTriplanarSharpness()",
+							"params": [],
+							"returns": {
+								"type": "number",
+								"description": {
+									"ko": "날카로움.",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "세 방향이 갈리는 날카로움 반환.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrainmaterial.js"
+						}
+					]
+				}
+			],
+			"functions": [],
+			"enums": []
+		},
+		{
 			"name": "graphics3d/camerashake",
 			"summary": {
 				"ko": "3D 카메라 흔들림. (유니티 Cinemachine Impulse, 언리얼 Camera Shake 꼴의 엔진 흔들림)",
