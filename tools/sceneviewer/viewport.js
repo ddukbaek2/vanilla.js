@@ -6,7 +6,7 @@ import { drawSceneMarks, findMark } from "./scenemarks.js";
 import { FoliageTool } from "./foliagetool.js";
 import { AXIS_COLOR_LIST, LookTool, TransformTool } from "./gizmotools.js";
 import { SurfaceDragTool, VertexTool, findSurface, readRestPosition } from "./placetools.js";
-import { readPlacement } from "./placement.js";
+import { isAttachedTo, readPlacement } from "./placement.js";
 import { isGroundObject, isShapedObject, SceneLayout } from "./scenedata.js";
 import { ViewMode } from "./scenedocument.js";
 import { clampValue, IDENTITY_QUATERNION, ONE_VECTOR, readBoundsCornerList } from "./scenemath.js";
@@ -207,7 +207,7 @@ export class SceneViewport {
 		const layout = this.#document.getLayout();
 		const rootNameSet = new System.Set(layout.readRootNameList(this.#document.getSelectedObjectNameList()));
 		// 물체는 있기만 하면 자리가 있다. (많이 골랐을 때 자리를 모두 셈하지 않게)
-		return selection.filter((id) => !this.#handlers.isLocked(id) && (id.startsWith("object:") ? rootNameSet.has(id.slice(7)) && layout.findObject(id.slice(7)) !== null : readPlacement(this.#document.getData(), layout, id, this.readBounds) !== null));
+		return selection.filter((id) => !this.#handlers.isLocked(id) && (id.startsWith("object:") ? rootNameSet.has(id.slice(7)) && layout.findObject(id.slice(7)) !== null : !isAttachedTo(this.#document.getData(), layout, id, rootNameSet) && readPlacement(this.#document.getData(), layout, id, this.readBounds) !== null));
 	}
 
 	readPivotPlacement() {
@@ -701,6 +701,7 @@ export class SceneViewport {
 		}
 		scene.draw();
 		if (isGridDrawn && postProcess === null && scene.getPostProcess() === null) {
+			this.#renderer.setViewportSize(this.#canvas.width, this.#canvas.height); // 씬은 그리기 전의 뷰포트를 되돌려 놓는다.
 			drawGrid();
 		}
 	}

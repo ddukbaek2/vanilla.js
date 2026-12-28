@@ -95,20 +95,52 @@ function readGivenValues(settings) {
 }
 
 //==============================================================================
+// 점광과 스포트라이트 걸기. (light 구역의 pointLights, 그 뒤에 물체에 단 것)
+//==============================================================================
+/**
+ * @param { LightEnvironment } lightEnvironment - 장면 빛.
+ * @param { object } settings - light 구역.
+ * @param { Array<object> } objectLightList - 물체에 단 점광과 스포트라이트. (createObjectLight)
+ */
+export function applyPointLights(lightEnvironment, settings, objectLightList) {
+	lightEnvironment.setPointLights([...readValue(settings, "pointLights", []).map((pointLight) => ({ position: [0, 0, 0], ...readGivenValues(pointLight) })), ...objectLightList]);
+}
+
+//==============================================================================
+// 물체에 단 빛의 월드 값. (자리는 물체의 자리, 스포트라이트는 물체의 -Z 쪽, 물체의 크기는 범위를 바꾸지 않는다)
+//==============================================================================
+/**
+ * @param { object } settings - 물체의 light 칸.
+ * @param { Matrix4 } worldMatrix - 물체의 월드 행렬.
+ * @returns { object } LightEnvironment.setPointLights 가 받는 빛 하나.
+ */
+export function createObjectLight(settings, worldMatrix) {
+	const { type, direction, innerConeAngle, outerConeAngle, ...values } = readGivenValues(settings);
+	const elements = worldMatrix.getElements();
+	const pointLight = { ...values, position: [elements[12], elements[13], elements[14]] };
+	if (type === "spot") {
+		pointLight.direction = [-elements[8], -elements[9], -elements[10]];
+		System.Object.assign(pointLight, readGivenValues({ innerConeAngle: innerConeAngle, outerConeAngle: outerConeAngle }));
+	}
+	return pointLight;
+}
+
+//==============================================================================
 // 장면 빛 걸기. (해, 바탕빛, 채움 빛, 점광과 스포트라이트, 안개)
 //==============================================================================
 /**
  * @param { object } lightSet - ToonLightSet. (렌더러의 기본 빛 묶음)
  * @param { object } settings - light 구역.
  * @param { object | null | undefined } fog - fog 구역.
+ * @param { Array<object> } objectLightList - 물체에 단 점광과 스포트라이트. (createObjectLight)
  */
-export function applyLightSettings(lightSet, settings, fog) {
+export function applyLightSettings(lightSet, settings, fog, objectLightList) {
 	const lightEnvironment = lightSet.getLightEnvironment();
 	const defaults = new LightEnvironment();
 	lightEnvironment.setLight(readValue(settings, "sunDirection", defaults.getSunDirection()), readValue(settings, "sunColor", defaults.getSunColor()), readValue(settings, "skyColor", defaults.getSkyColor()), readValue(settings, "groundColor", defaults.getGroundColor()));
 	const defaultFillLight = defaults.getFillLight();
 	lightEnvironment.setFillLight(readValue(settings, "fillDirection", defaultFillLight.direction), readValue(settings, "fillColor", defaultFillLight.color));
-	lightEnvironment.setPointLights(readValue(settings, "pointLights", []).map((pointLight) => ({ position: [0, 0, 0], ...readGivenValues(pointLight) })));
+	applyPointLights(lightEnvironment, settings, objectLightList);
 	lightEnvironment.setPointLightLimit(readValue(settings, "pointLightLimit", LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS));
 	lightEnvironment.setQualityFollowing(QualityItem.pointLightLimit, !isGiven(settings.pointLightLimit));
 	lightEnvironment.setSunBakeMode(readValue(settings, "sunBakeMode", defaults.getSunBakeMode()));

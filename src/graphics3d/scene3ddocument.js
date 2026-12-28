@@ -69,7 +69,7 @@ const BLEND_MODE_LIST = ["alpha", "premultiplied", "additive"];
 // 카메라. (Camera3D, 각은 라디안이고 fieldOfView 는 세로 시야각이다)
 const CAMERA_TABLE = {
 	name: "string", isOrthographic: "boolean", fieldOfView: "number", orthographicHeight: "number", nearDistance: "number", farDistance: "number",
-	eyePosition: "vector3", targetPosition: "vector3", upDirection: "vector3",
+	eyePosition: "vector3", targetPosition: "vector3", upDirection: "vector3", parent: "string",
 	fit: { table: { object: "string", margin: "number" } },
 };
 
@@ -150,7 +150,7 @@ const HAIR_SHADOW_TABLE = {
 
 // 반사 프로브. (ReflectionProbe 의 값, faceFiles 를 주면 찍지 않고 그 그림으로 채운다)
 const REFLECTION_PROBE_TABLE = {
-	name: "string", position: "vector3", minimum: "vector3", maximum: "vector3", blendDistance: "number", priority: "number", intensity: "number", isBoxProjected: "boolean",
+	name: "string", parent: "string", position: "vector3", minimum: "vector3", maximum: "vector3", blendDistance: "number", priority: "number", intensity: "number", isBoxProjected: "boolean",
 	projectionMinimum: "vector3", projectionMaximum: "vector3", nearDistance: "number", farDistance: "number", refresh: { choice: ["once", "manual", "continuous"] }, faceFiles: { list: "file" },
 };
 
@@ -267,6 +267,12 @@ const FOLIAGE_TABLE = {
 	file: "file", surface: "string", wind: { table: { direction: "number", strength: "number", speed: "number" } }, types: { list: { table: { levels: { list: { table: FOLIAGE_LEVEL_TABLE } } } } },
 };
 
+// 물체에 단 점광이나 스포트라이트. (자리는 물체의 자리, 스포트라이트는 물체의 -Z 쪽을 비춘다, glTF 의 KHR_lights_punctual 과 같은 뜻)
+const OBJECT_LIGHT_TABLE = {
+	type: { choice: ["point", "spot"] }, color: "vector3", intensity: "number", range: "number", decay: "number", rangeExponent: "number", wrap: "number",
+	innerConeAngle: "number", outerConeAngle: "number", bakeMode: { choice: BAKE_MODE_LIST }, castsShadow: "boolean", shadowNear: "number",
+};
+
 // 물체.
 const OBJECT_TABLE = {
 	name: "string", parent: "string", position: "vector3", rotation: "vector4", scale: "vector3", isVisible: "boolean", isSlot: "boolean",
@@ -274,7 +280,8 @@ const OBJECT_TABLE = {
 	terrain: { table: TERRAIN_TABLE }, foliage: { table: FOLIAGE_TABLE },
 	model: "file", isMtoonFollowed: "boolean", mesh: { table: MESH_TABLE }, fit: { table: { size: "number", axis: { choice: ["largest", "height"] } } },
 	material: "string", drawableMaterials: { list: { table: { drawable: "drawable", material: "string", isVisible: "boolean" } } },
-	animation: { table: { clip: "string", time: "number", timeScale: "number", isPlaying: "boolean" } }, morphWeights: "weights", lightmapName: "string", drawOptions: { table: COMMON_DRAW_OPTION_TABLE },
+	animation: { table: { clip: "string", time: "number", timeScale: "number", isPlaying: "boolean", isLoop: "boolean" } }, morphWeights: "weights", lightmapName: "string", drawOptions: { table: COMMON_DRAW_OPTION_TABLE },
+	light: { table: OBJECT_LIGHT_TABLE },
 };
 
 // 맨 위. (materials 는 type 마다 표가 달라 따로 살핀다)
@@ -287,13 +294,13 @@ export const SCENE_TABLE = {
 };
 
 // 프리팹을 놓은 물체가 함께 적지 못하는 칸. (안의 물체는 원본 파일이 정한다)
-const PREFAB_EXCLUDED_NAME_LIST = ["terrain", "foliage", "model", "isMtoonFollowed", "mesh", "fit", "material", "drawableMaterials", "animation", "morphWeights", "drawOptions", "isSlot"];
+const PREFAB_EXCLUDED_NAME_LIST = ["terrain", "foliage", "model", "isMtoonFollowed", "mesh", "fit", "material", "drawableMaterials", "animation", "morphWeights", "drawOptions", "isSlot", "light"];
 
 // 지형인 물체가 함께 적지 못하는 칸. (모양과 재질은 terrain 이 정한다)
-const TERRAIN_EXCLUDED_NAME_LIST = ["foliage", "model", "isMtoonFollowed", "mesh", "fit", "material", "drawableMaterials", "animation", "morphWeights", "isSlot"];
+const TERRAIN_EXCLUDED_NAME_LIST = ["foliage", "model", "isMtoonFollowed", "mesh", "fit", "material", "drawableMaterials", "animation", "morphWeights", "isSlot", "light"];
 
 // 뿌리기인 물체가 함께 적지 못하는 칸. (모양과 재질은 foliage 가 정한다)
-const FOLIAGE_EXCLUDED_NAME_LIST = ["model", "isMtoonFollowed", "mesh", "fit", "material", "drawableMaterials", "animation", "morphWeights", "isSlot"];
+const FOLIAGE_EXCLUDED_NAME_LIST = ["model", "isMtoonFollowed", "mesh", "fit", "material", "drawableMaterials", "animation", "morphWeights", "isSlot", "light"];
 
 const TEXTURE_TABLE = { file: "file", isMipmapped: "boolean", isRepeated: "boolean", isFiltered: "boolean", anisotropy: "number" };
 const VECTOR_LENGTH_TABLE = { vector2: 2, vector3: 3, vector4: 4 };
@@ -735,6 +742,22 @@ export function checkSceneParents(objects, findObject = null) {
 }
 
 //==============================================================================
+// 카메라와 반사 프로브가 달린 물체 살피기. (없는 물체면 던진다)
+//==============================================================================
+/**
+ * @param { Array<object> | null | undefined } list - 카메라나 반사 프로브의 목록.
+ * @param { string } listName - 알림 글에 쓸 목록의 이름.
+ * @param { Function } hasObject - (이름) → 그 물체가 있으면 true.
+ */
+export function checkSceneAttachments(list, listName, hasObject) {
+	(list !== undefined && list !== null ? list : []).forEach((item, index) => {
+		if (typeof item.parent === "string" && !hasObject(item.parent)) {
+			throw new System.Error(`Scene3D: ${listName}[${index}] 의 부모 "${item.parent}" 이(가) objects 에 없다.`);
+		}
+	});
+}
+
+//==============================================================================
 // 씬 글 읽기. (꼴을 살핀 JSON 을 돌려준다, 모르는 칸은 그대로 든다)
 //==============================================================================
 /**
@@ -768,7 +791,7 @@ export function parseSceneText(jsonText) {
 	}
 	const materialNameSet = checkNames(data.materials, "materials");
 	const objects = System.Array.isArray(data.objects) ? data.objects : [];
-	checkNames(objects, "objects");
+	const objectNameSet = checkNames(objects, "objects");
 	objects.forEach((object, index) => {
 		checkSceneObject(object, `objects[${index}]`);
 		for (const materialName of readObjectMaterialNames(object)) {
@@ -778,6 +801,8 @@ export function parseSceneText(jsonText) {
 		}
 	});
 	checkSceneParents(objects);
+	checkSceneAttachments(data.cameras, "cameras", (name) => objectNameSet.has(name));
+	checkSceneAttachments(data.reflectionProbes, "reflectionProbes", (name) => objectNameSet.has(name));
 	return data;
 }
 

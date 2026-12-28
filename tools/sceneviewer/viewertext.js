@@ -3,6 +3,9 @@
 //==============================================================================
 const System = globalThis;
 
+// 모델에서 다 읽지 못한 것의 글에 적는 이름의 수. (나머지는 수만)
+const WARNING_NAME_COUNT = 5;
+
 
 //==============================================================================
 // 씬 에디터의 화면 글자. (글 이름 → [한국어, 영어], {0} 은 넣을 값)
@@ -124,6 +127,8 @@ const VIEWER_TEXT_TABLE = {
 	groupName: ["group", "group"],
 	cameraNewName: ["camera", "camera"],
 	probeNewName: ["probe", "probe"],
+	pointLightNewName: ["point light", "point light"],
+	spotLightNewName: ["spot light", "spot light"],
 	materialNewName: ["material", "material"],
 
 	// 인스펙터.
@@ -159,7 +164,7 @@ const VIEWER_TEXT_TABLE = {
 	modelSize: ["원본 크기", "Import Size"],
 	modelCredit: ["저작권", "Copyright"],
 	modelParts: ["메시 정보", "Mesh Info"],
-	partsAndTriangles: ["메시 {0}개, 삼각형 {1}개", "{0} meshes, {1} triangles"],
+	partsAndTriangles: ["메시 {0}개, 삼각형 {1}개", "Meshes {0}, triangles {1}"],
 	modelMissing: ["{0} 파일이 없습니다. 이 창에 끌어다 놓으면 제자리에 나타납니다.", "{0} is missing. Drop it on this window and it appears in place."],
 	chooseModel: ["모델 고르기...", "Choose Model..."],
 	replaceModel: ["모델 바꾸기...", "Replace Model..."],
@@ -224,7 +229,11 @@ const VIEWER_TEXT_TABLE = {
 	innerConeAngle: ["안쪽 각도", "Inner Angle"],
 	outerConeAngle: ["바깥쪽 각도", "Outer Angle"],
 	lightDirection: ["방향", "Direction"],
-	lightNameNotice: ["라이트는 씬 파일에 이름이 없어 번호로 표시됩니다", "Lights have no name in the scene file, so they are numbered"],
+	lightNameNotice: ["씬 설정에 적힌 라이트라 이름과 부모가 없습니다", "This light is stored in the scene settings, so it has no name or parent"],
+	convertLight: ["오브젝트로 바꾸기", "Convert to Object"],
+	convertLightHint: ["이름을 붙이고 다른 오브젝트에 달 수 있게 합니다. 비추는 모습은 그대로입니다", "Lets you name the light and parent it to another object. The lighting stays the same"],
+	attachedParent: ["부모", "Parent"],
+	attachedNone: ["없음", "None"],
 	lookThrough: ["이 카메라로 보기", "Look Through Camera"],
 	lookThroughHint: ["뷰를 움직이면 카메라가 움직입니다", "Moving the view moves this camera"],
 	matchView: ["현재 뷰에 맞추기", "Align with View"],
@@ -381,6 +390,8 @@ const VIEWER_TEXT_TABLE = {
 	fadeRatio: ["LOD 페이드 폭", "LOD Fade Width"],
 	shadowDistance: ["그림자 거리", "Shadow Distance"],
 	windInfluence: ["바람 받는 정도", "Wind Influence"],
+	isDensityScaled: ["밀도 배율 받기", "Density Scaling"],
+	isDensityScaledHint: ["게임이 낮은 품질에서 솎아 그릴 수 있습니다. (Engine.setFoliageDensityScale)", "Lets the game draw fewer of these at low quality. (Engine.setFoliageDensityScale)"],
 	foliageHeight: ["풀 높이", "Blade Height"],
 	foliageBladeCount: ["풀잎 수", "Blade Count"],
 	foliageBladeWidth: ["풀잎 폭", "Blade Width"],
@@ -425,7 +436,7 @@ const VIEWER_TEXT_TABLE = {
 	prefabNewName: ["prefab", "prefab"],
 	prefabFile: ["원본 파일", "Source File"],
 	prefabParts: ["포함된 오브젝트", "Contents"],
-	prefabPartCount: ["오브젝트 {0}개, 삼각형 {1}개", "{0} objects, {1} triangles"],
+	prefabPartCount: ["오브젝트 {0}개, 삼각형 {1}개", "Objects {0}, triangles {1}"],
 	prefabCreated: ["프리팹을 만들었습니다: {0}. 씬을 저장할 때 폴더에 함께 저장하세요.", "Created prefab {0}. Save it to the scene's folder along with the scene."],
 	prefabReplaced: ["프리팹을 교체했습니다: {0}. 인스턴스 {1}개가 함께 바뀝니다.", "Replaced prefab {0}. {1} instances were updated."],
 	prefabUpdated: ["프리팹을 새 파일로 교체했습니다: {0}", "Reloaded prefab {0} from the new file"],
@@ -544,6 +555,16 @@ const VIEWER_TEXT_TABLE = {
 	ready: ["준비됨", "Ready"],
 	readyWithWarnings: ["준비됨, 다 읽지 못한 것이 있습니다", "Ready with warnings"],
 	modelWarning: ["{0}: {1}", "{0}: {1}"],
+	modelWarningNoMesh: ["그릴 메시가 없습니다. 뼈대나 애니메이션만 든 파일입니다.", "There is no mesh to draw. The file only holds a skeleton or animations."],
+	modelWarningTextureMissing: ["텍스처 {0} 파일이 없습니다. 찾은 자리: {1}.", "Texture {0} was not found. Looked in: {1}."],
+	modelWarningTextureUnreadable: ["텍스처 {0} 의 형식은 읽지 못합니다. PNG, JPEG, WebP, GIF, BMP 를 쓰세요.", "Texture {0} is in an unsupported format. Use PNG, JPEG, WebP, GIF or BMP."],
+	modelWarningLeftHandedAxes: ["왼손 좌표로 저장한 파일이라 좌우가 뒤집힙니다. 오른손 좌표로 다시 내보내세요.", "The file uses left-handed axes, so the model is mirrored. Export it again with right-handed axes."],
+	modelWarningInBetweenShape: ["블렌드 셰이프 {0} 의 중간 셰이프는 읽지 않고 마지막 셰이프만 씁니다.", "In-between shapes of blend shape {0} are ignored. Only the last shape is used."],
+	modelWarningUnknownDeformer: ["디포머 {0} 은(는) 지원하지 않습니다.", "Deformer {0} is not supported."],
+	modelWarningTooManyShapes: ["노드 {0} 의 블렌드 셰이프가 너무 많아 앞의 것만 그립니다.", "Node {0} has too many blend shapes. Only the first ones are drawn."],
+	modelWarningSphericRotation: ["노드 {0} 의 회전 순서 SphericXYZ 는 지원하지 않아 XYZ 로 읽습니다.", "Node {0} uses the SphericXYZ rotation order, which is read as XYZ."],
+	modelWarningInheritType: ["노드 {0} 의 InheritType 은 지원하지 않습니다. 부모의 크기를 그대로 물려받습니다.", "InheritType of node {0} is not supported. The parent scale is inherited as is."],
+	modelWarningNames: ["{0} 외 {1}개", "{0} and {1} more"],
 	modelWarningHint: ["모델이 참조하는 텍스처를 이 창에 끌어다 놓으면 다시 읽습니다.", "Drop the textures this model references and it reloads."],
 	saved: ["{0} 에 저장했습니다", "Saved to {0}"],
 	savedFolder: ["{0} 폴더에 파일 {1}개를 저장했습니다", "Saved {1} files to {0}"],
@@ -561,6 +582,8 @@ const VIEWER_TEXT_TABLE = {
 	cameraAdded: ["현재 뷰를 카메라 \"{0}\" 로 만들었습니다", "Created camera \"{0}\" from this view"],
 	textureHint: ["텍스처 {0} 을 임포트했습니다. 머티리얼의 텍스처 칸에서 고르거나, 머티리얼을 입힌 오브젝트 위에 놓으세요.", "Imported texture {0}. Select it in a material, or drop it on an object with a material."],
 	unknownFile: ["{0} 은 열 수 없는 파일입니다", "{0} cannot be opened"],
+	modelAsciiFbx: ["{0} 은(는) 글자(ASCII)로 저장한 FBX 입니다. 이진(Binary) FBX 로 다시 내보내세요", "{0} is an ASCII FBX. Export it again as a binary FBX"],
+	modelUnknownFormat: ["{0} 은(는) GLB 나 이진 FBX 파일이 아닙니다", "{0} is not a GLB or binary FBX file"],
 	tooManyLights: ["포인트 라이트와 스포트 라이트는 씬에 {0}개까지 배치할 수 있습니다", "A scene can hold up to {0} point and spot lights"],
 	noWebGL2: ["이 브라우저는 WebGL2 를 쓸 수 없어 씬을 그리지 못합니다.", "This browser has no WebGL2, so the scene cannot be drawn."],
 	statObjects: ["오브젝트", "Objects"],
@@ -640,4 +663,21 @@ export function hasViewerText(name) {
  */
 export function readViewerText(name, valueList = []) {
 	return VIEWER_TEXT_TABLE[name][languageIndex].replace(/\{(\d)\}/g, (match, index) => String(valueList[System.Number(index)]));
+}
+
+//==============================================================================
+// 모델에서 다 읽지 못한 것의 글. (엔진이 알린 코드로 고르고, 모르는 코드면 엔진의 글 그대로)
+//==============================================================================
+/**
+ * @param { { code: string, nameList: Array<string>, pathList: Array<string>, text: string } } warning - SceneObject3D.getModelWarningList 의 칸.
+ * @returns { string } 지금 언어의 글.
+ */
+export function readModelWarningText(warning) {
+	const textName = `modelWarning${warning.code.charAt(0).toUpperCase()}${warning.code.slice(1)}`;
+	if (VIEWER_TEXT_TABLE[textName] === undefined) {
+		return warning.text;
+	}
+	const nameText = warning.nameList.slice(0, WARNING_NAME_COUNT).map((name) => `"${name}"`).join(", ");
+	const restCount = warning.nameList.length - WARNING_NAME_COUNT;
+	return readViewerText(textName, [restCount > 0 ? readViewerText("modelWarningNames", [nameText, restCount]) : nameText, warning.pathList.join(", ")]);
 }

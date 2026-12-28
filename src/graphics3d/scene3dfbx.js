@@ -51,6 +51,19 @@ const IMAGE_MAGIC_LIST = [
 	[0, [0x42, 0x4d]], // BMP
 ];
 
+// 다 읽지 못한 것의 코드마다 알릴 글. (이름의 글, 경로의 글)
+const WARNING_TEXT_TABLE = {
+	noMesh: () => "그릴 메시가 없다. (뼈대나 애니메이션만 든 FBX)",
+	textureMissing: (nameText, pathText) => `텍스처 ${nameText} 이(가) 없다. (찾은 자리: ${pathText})`,
+	textureUnreadable: (nameText) => `텍스처 ${nameText} 은(는) 읽지 못하는 꼴이다. (PNG, JPEG, WebP, GIF, BMP 를 읽는다)`,
+	leftHandedAxes: () => "왼손 좌표로 저장한 파일이다. 오른손 좌표로 읽어 좌우가 뒤집힌다",
+	inBetweenShape: (nameText) => `블렌드 셰이프 ${nameText} 의 사이 셰이프는 읽지 않는다. (마지막 셰이프만 쓴다)`,
+	unknownDeformer: (nameText) => `디포머 ${nameText} 은(는) 읽지 않는 종류다`,
+	tooManyShapes: (nameText) => `노드 ${nameText} 의 블렌드 셰이프는 앞의 ${MORPH_TARGET_MAXIMUM} 개만 그린다`,
+	sphericRotation: (nameText) => `노드 ${nameText} 의 회전 차례 SphericXYZ 는 읽지 않는다. (XYZ 로 읽는다)`,
+	inheritType: (nameText) => `노드 ${nameText} 의 InheritType 은 읽지 않는다. (부모의 크기를 부모의 축으로 그대로 물려받는다)`,
+};
+
 
 //==============================================================================
 // 전역 함수 목록.
@@ -60,7 +73,7 @@ const IMAGE_MAGIC_LIST = [
 //==============================================================================
 /**
  * @param { Uint8Array } bytes - 모형 파일의 바이트.
- * @returns { string } "glb" 나 "fbx". (글로 저장한 FBX 이거나 모르는 꼴이면 까닭을 담아 던진다)
+ * @returns { string } "glb" 나 "fbx". (글로 저장한 FBX 이거나 모르는 꼴이면 까닭과 code (asciiFbx, unknownFormat)를 담아 던진다)
  */
 export function readSceneModelFormat(bytes) {
 	const headText = System.String.fromCharCode(...bytes.subarray(0, HEAD_BYTE_COUNT));
@@ -71,9 +84,9 @@ export function readSceneModelFormat(bytes) {
 		return "fbx";
 	}
 	if (headText.includes("FBXHeaderExtension") || (headText.trimStart().startsWith(";") && headText.includes("FBX"))) {
-		throw new System.Error("글로 저장한 FBX 는 읽지 않는다. 이진(Binary) FBX 로 다시 내보낸다");
+		throw System.Object.assign(new System.Error("글로 저장한 FBX 는 읽지 않는다. 이진(Binary) FBX 로 다시 내보낸다"), { code: "asciiFbx" });
 	}
-	throw new System.Error("GLB(.glb, .vrm)도 이진 FBX(.fbx)도 아니다");
+	throw System.Object.assign(new System.Error("GLB(.glb, .vrm)도 이진 FBX(.fbx)도 아니다"), { code: "unknownFormat" });
 }
 
 //==============================================================================
@@ -82,7 +95,7 @@ export function readSceneModelFormat(bytes) {
 /**
  * @param { ArrayBuffer } arrayBuffer - 이진 FBX 파일 전체.
  * @param { string } file - 씬 파일의 폴더에서 본 모형 파일의 경로. (바깥 텍스처를 찾을 자리)
- * @returns { Promise<{ sceneData: object, missingTextureList: Array<{ textureId: number, name: string, pathList: Array<string> }>, warningList: Array<string> }> } SkinnedModel.parseFbxContent 에 줄 중간 표현과, 파일에 그림이 들지 않은 텍스처(찾을 경로의 차례), 알릴 글.
+ * @returns { Promise<{ sceneData: object, missingTextureList: Array<{ textureId: number, name: string, pathList: Array<string> }>, warningList: Array<{ code: string, nameList: Array<string>, pathList: Array<string>, text: string }> }> } SkinnedModel.parseFbxContent 에 줄 중간 표현과, 파일에 그림이 들지 않은 텍스처(찾을 경로의 차례), 알릴 것.
  */
 export async function readSceneFbx(arrayBuffer, file) {
 	const fbxLoader = new FbxLoader();
@@ -95,7 +108,7 @@ export async function readSceneFbx(arrayBuffer, file) {
 	addRigidSkins(sceneData, objectRecordById);
 	addRootNode(sceneData, topNodeList);
 	if (sceneData.skinDeformerById.size === 0) {
-		warningList.push("그릴 메시가 없다. (뼈대나 애니메이션만 든 FBX)");
+		warningList.push(createWarning("noMesh"));
 	}
 	const missingTextureList = [];
 	for (const textureId of listUsedTextureIds(sceneData)) {
@@ -106,7 +119,7 @@ export async function readSceneFbx(arrayBuffer, file) {
 		if (video !== undefined && video.contentBytes !== null && video.contentBytes.length > 0) {
 			if (!isReadableImage(video.contentBytes)) {
 				video.contentBytes = null;
-				warningList.push(composeImageWarning(name));
+				warningList.push(createWarning("textureUnreadable", [name]));
 			}
 			continue;
 		}
@@ -124,15 +137,15 @@ export async function readSceneFbx(arrayBuffer, file) {
  * @param { object } sceneData - readSceneFbx 의 중간 표현.
  * @param { object } missingTexture - readSceneFbx 의 missingTextureList 의 칸.
  * @param { Uint8Array | null } bytes - 그림 파일의 바이트. (찾지 못했으면 null)
- * @returns { string | null } 알릴 글. (넣었으면 null)
+ * @returns { { code: string, nameList: Array<string>, pathList: Array<string>, text: string } | null } 알릴 것. (넣었으면 null)
  */
 export function writeSceneFbxTexture(sceneData, missingTexture, bytes) {
 	const { textureId, name, pathList } = missingTexture;
 	if (bytes === null) {
-		return `텍스처 "${name}" 이(가) 없다. (찾은 자리: ${pathList.join(", ")})`;
+		return createWarning("textureMissing", [name], pathList);
 	}
 	if (!isReadableImage(bytes)) {
-		return composeImageWarning(name);
+		return createWarning("textureUnreadable", [name]);
 	}
 	sceneData.videoById.set(textureId, { contentBytes: bytes, filename: name });
 	sceneData.textureById.get(textureId).videoId = textureId;
@@ -214,22 +227,23 @@ function isReadableImage(bytes) {
 }
 
 //==============================================================================
-// 풀지 못하는 그림을 알릴 글.
+// 다 읽지 못한 것 하나. (부르는 쪽이 제 언어로 적게 코드와 이름을 따로 두고, 글에는 이름을 다섯까지만 적는다)
 //==============================================================================
-function composeImageWarning(name) {
-	return `텍스처 "${name}" 은(는) 읽지 못하는 꼴이다. (PNG, JPEG, WebP, GIF, BMP 를 읽는다)`;
+function createWarning(code, nameList = [], pathList = []) {
+	const restText = nameList.length > WARNING_NAME_COUNT ? ` (모두 ${nameList.length} 개)` : "";
+	const nameText = nameList.slice(0, WARNING_NAME_COUNT).map((name) => `"${name}"`).join(", ") + restText;
+	return { code: code, nameList: nameList, pathList: pathList, text: WARNING_TEXT_TABLE[code](nameText, pathList.join(", ")) };
 }
 
 //==============================================================================
-// 되는 만큼만 읽은 것을 알릴 글. (읽지 않는 것의 종류마다 하나, 파일에 적힌 이름과 함께)
+// 되는 만큼만 읽은 것. (읽지 않는 것의 종류마다 하나, 파일에 적힌 이름과 함께)
 //==============================================================================
 function listUnreadParts(sceneData, topNodeList, objectRecordById) {
 	const warningList = [];
 	const readName = (id) => readFbxObjectName(objectRecordById.get(id).properties[1]?.value ?? "");
-	const addWarning = (nameList, composeWarning) => {
+	const addWarning = (code, nameList) => {
 		if (nameList.length > 0) {
-			const restText = nameList.length > WARNING_NAME_COUNT ? ` (모두 ${nameList.length} 개)` : "";
-			warningList.push(composeWarning(nameList.slice(0, WARNING_NAME_COUNT).map((name) => `"${name}"`).join(", ") + restText));
+			warningList.push(createWarning(code, nameList));
 		}
 	};
 
@@ -237,7 +251,7 @@ function listUnreadParts(sceneData, topNodeList, objectRecordById) {
 	const [up, front, coord] = [["UpAxis", 1], ["FrontAxis", 2], ["CoordAxis", 0]].map(([name, defaultAxis]) => readAxis(settingsRecord, name, defaultAxis));
 	const right = crossAxes(up, front);
 	if (findProperty(settingsRecord, "CoordAxis") !== undefined && right.reduce((sum, value, index) => sum + value * coord[index], 0) < 0) {
-		warningList.push("왼손 좌표로 저장한 파일이다. 오른손 좌표로 읽어 좌우가 뒤집힌다");
+		warningList.push(createWarning("leftHandedAxes"));
 	}
 
 	const deformerIdList = System.Array.from(objectRecordById.keys()).filter((id) => objectRecordById.get(id).name === "Deformer");
@@ -250,13 +264,13 @@ function listUnreadParts(sceneData, topNodeList, objectRecordById) {
 			shapeCountByChannel.set(destinationId, (shapeCountByChannel.get(destinationId) ?? 0) + 1);
 		}
 	}
-	addWarning(deformerIdList.filter((id) => readDeformerType(id) === "BlendShapeChannel" && shapeCountByChannel.get(id) > 1).map(readName), (nameText) => `블렌드 셰이프 ${nameText} 의 사이 셰이프는 읽지 않는다. (마지막 셰이프만 쓴다)`);
-	addWarning(deformerIdList.filter((id) => !DEFORMER_TYPE_LIST.includes(readDeformerType(id))).map((id) => `${readName(id)} (${readDeformerType(id)})`), (nameText) => `디포머 ${nameText} 은(는) 읽지 않는 종류다`);
-	addWarning(sceneData.nodeList.filter((node) => (sceneData.geometryById.get(node.geometryId)?.morphTargets?.length ?? 0) > MORPH_TARGET_MAXIMUM).map((node) => node.name), (nameText) => `노드 ${nameText} 의 블렌드 셰이프는 앞의 ${MORPH_TARGET_MAXIMUM} 개만 그린다`);
+	addWarning("inBetweenShape", deformerIdList.filter((id) => readDeformerType(id) === "BlendShapeChannel" && shapeCountByChannel.get(id) > 1).map(readName));
+	addWarning("unknownDeformer", deformerIdList.filter((id) => !DEFORMER_TYPE_LIST.includes(readDeformerType(id))).map((id) => `${readName(id)} (${readDeformerType(id)})`));
+	addWarning("tooManyShapes", sceneData.nodeList.filter((node) => (sceneData.geometryById.get(node.geometryId)?.morphTargets?.length ?? 0) > MORPH_TARGET_MAXIMUM).map((node) => node.name));
 
 	const modelList = sceneData.nodeList.filter((node) => node.name !== FBX_PIVOT_NODE_NAME).map((node) => ({ node, record: objectRecordById.get(node.id) }));
-	addWarning(modelList.filter(({ record }) => readNumberProperty(record, "RotationOrder", 0) === SPHERIC_ROTATION_ORDER).map(({ node }) => node.name), (nameText) => `노드 ${nameText} 의 회전 차례 SphericXYZ 는 읽지 않는다. (XYZ 로 읽는다)`);
-	addWarning(modelList.filter(({ node, record }) => isScaleInheritedOtherwise(sceneData, node, record)).map(({ node }) => node.name), (nameText) => `노드 ${nameText} 의 InheritType 은 읽지 않는다. (부모의 크기를 부모의 축으로 그대로 물려받는다)`);
+	addWarning("sphericRotation", modelList.filter(({ record }) => readNumberProperty(record, "RotationOrder", 0) === SPHERIC_ROTATION_ORDER).map(({ node }) => node.name));
+	addWarning("inheritType", modelList.filter(({ node, record }) => isScaleInheritedOtherwise(sceneData, node, record)).map(({ node }) => node.name));
 	return warningList;
 }
 

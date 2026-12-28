@@ -159,12 +159,19 @@ export class FoliageTool extends ViewportTool {
 		const viewport = this.getViewport();
 		const name = this.getFoliageName();
 		const data = name !== null ? viewport.getDocument().readFoliageData(name) : null;
-		const foliage = data !== null ? viewport.getDocument().getScene().findObject(name).getFoliage() : null;
+		const scene = viewport.getDocument().getScene();
+		const foliage = data !== null ? scene.findObject(name).getFoliage() : null;
 		if (foliage === null) {
 			return null;
 		}
 		const ray = createScreenRay(viewport.getFrame(), pointer.x, pointer.y);
-		const found = foliage.raycast(data, Vector3.create(...ray.origin), Vector3.create(...ray.direction), hit !== null ? hit.distance : undefined);
+		const [origin, direction, maximumDistance] = [Vector3.create(...ray.origin), Vector3.create(...ray.direction), hit !== null ? hit.distance : System.Infinity];
+		const drawn = scene.raycast(origin, direction, maximumDistance, { filter: (object) => object.getName() === name });
+		if (drawn !== null) {
+			return drawn.foliageInstanceId;
+		}
+		// 잎 사이를 가리켰으면 두르는 구로. (가는 풀도 고르기 쉽게)
+		const found = foliage.raycast(data, origin, direction, maximumDistance);
 		return found !== null ? found.id : null;
 	}
 

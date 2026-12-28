@@ -4,7 +4,7 @@
 const System = globalThis;
 import { isSameSceneValue, joinScenePath, readObjectMaterialNames, readSceneDirectory, readTerrainLayers, SCENE3D_KIND, SCENE3D_VERSION, TERRAIN_LAYER_TEXTURE_NAME_LIST, writeSceneText } from "../../src/graphics3d/scene3ddocument.js";
 import { isGroundObject, mapFoliageLevels, NameMaker, readList, readTextureNameList, readTexturePath, readWholeFileTable } from "./scenedata.js";
-import { mapCameras } from "./sceneedits.js";
+import { attach, mapCameras, readAttachedIdList } from "./sceneedits.js";
 import { readFileName, SCENE_FILE_SUFFIX } from "./scenefile.js";
 
 
@@ -124,7 +124,9 @@ export function createPrefab(data, layout, rootName, path) {
 	});
 	const file = { kind: SCENE3D_KIND, version: SCENE3D_VERSION, name: readPrefabName(path), ...(data.colorSpace !== undefined ? { colorSpace: data.colorSpace } : {}), materials: materials, objects: objects };
 	const placedObject = { name: rootName, ...(root.parent !== undefined ? { parent: root.parent } : {}), prefab: path, ...pickNames(root, PLACED_NAME_LIST) };
-	const nextData = { ...data, objects: readList(data, "objects").filter((object) => object === root || !branchNameSet.has(object.name)).map((object) => object === root ? placedObject : object) };
+	// 안으로 들어간 물체에 달린 카메라와 반사 프로브는 놓은 물체에 단다. (프리팹에는 물체와 재질만 든다)
+	const attachedData = attach(data, layout, System.Array.from(branchNameSet).filter((name) => name !== rootName).flatMap((name) => readAttachedIdList(data, name)), rootName);
+	const nextData = { ...attachedData, objects: readList(data, "objects").filter((object) => object === root || !branchNameSet.has(object.name)).map((object) => object === root ? placedObject : object) };
 	// 안으로 들어간 물체에 맞추던 카메라는 프리팹 전체에 맞춘다.
 	return { data: mapCameras(nextData, (camera) => camera.fit !== undefined && camera.fit.object !== rootName && branchNameSet.has(camera.fit.object) ? { ...camera, fit: { ...camera.fit, object: rootName } } : camera), text: writeSceneText(file) };
 }

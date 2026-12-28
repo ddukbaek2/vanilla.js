@@ -6,9 +6,9 @@ import fs from "node:fs";
 import path from "node:path";
 import url from "node:url";
 import { check, checkEqual, checkNear, finish } from "../testcheck.mjs";
-import { FoliageData } from "../../src/graphics3d/foliagedata.js";
+import { FOLIAGE_VALUE_COUNT, FoliageData, readDensityThreshold } from "../../src/graphics3d/foliagedata.js";
 import { TerrainData } from "../../src/graphics3d/terraindata.js";
-import { createFixtureFoliage } from "./foliagedatafixture.mjs";
+import { createDensityFoliage, createFixtureFoliage } from "./foliagedatafixture.mjs";
 
 const fixturePath = path.join(path.dirname(url.fileURLToPath(import.meta.url)), "testdata", "foliagedata.bin");
 const ground = () => ({ height: 0, normal: { x: 0, y: 1, z: 0 } });
@@ -174,6 +174,42 @@ const readAll = (foliageData, typeIndex = 0) => foliageData.findInstances(0, 0, 
 			check(result === null || result.writeBytes().length > 0, "깨진 바이트 " + offset);
 		}
 	}
+}
+
+// 밀도 배율. (받는 종류가 있을 때만 판 2 로 적고, 남는 몫은 자리로 정해져 배율을 올리면 더해지기만 한다)
+{
+	const foliageData = createDensityFoliage();
+	const bytes = foliageData.writeBytes();
+	const readKept = (data, scale) => data.readTypeCells(0).flatMap((cell) => cell.ids.filter((id, index) => readDensityThreshold(cell.values, index * FOLIAGE_VALUE_COUNT) < scale));
+	const keptTable = Object.fromEntries([0, 0.25, 0.5, 0.75].map((scale) => [scale, readKept(FoliageData.createFromBytes(bytes), scale)]));
+	const binaryPath = fixturePath.replace("foliagedata.bin", "foliagedensity.bin");
+	const listPath = fixturePath.replace("foliagedata.bin", "foliagedensity.json");
+	if (process.argv.includes("--write")) {
+		fs.writeFileSync(binaryPath, bytes);
+		fs.writeFileSync(listPath, JSON.stringify(keptTable) + "\n");
+	}
+	check(isSameBytes(bytes, new Uint8Array(fs.readFileSync(binaryPath))), "두 엔진 공통의 판 2 바이트와 같다");
+	checkEqual(JSON.stringify(keptTable), fs.readFileSync(listPath, "utf8").trim(), "두 엔진 공통의 남는 번호와 같다");
+	checkEqual(new DataView(bytes.buffer).getUint32(4, true), 2, "받는 종류가 있으면 판 2");
+	const loaded = FoliageData.createFromBytes(bytes);
+	check(loaded.getType(0).isDensityScaled && !loaded.getType(1).isDensityScaled && isSameBytes(loaded.writeBytes(), bytes), "읽어서 다시 써도 같다");
+	const count = foliageData.getInstanceCount(0);
+	checkEqual(keptTable[0].length, 0, "0 이면 아무것도 남지 않는다");
+	for (const [lower, higher] of [[0.25, 0.5], [0.5, 0.75]]) {
+		check(Math.abs(keptTable[lower].length / count - lower) < 0.04, `배율만큼 남는다 ${lower}: ${keptTable[lower].length} / ${count}`);
+		const higherSet = new Set(keptTable[higher]);
+		check(keptTable[lower].every((id) => higherSet.has(id)), "배율을 올리면 더해지기만 한다");
+	}
+	checkEqual(readKept(foliageData, 1).length, count, "1 이면 모두");
+	foliageData.setType(0, { isDensityScaled: false });
+	checkEqual(new DataView(foliageData.writeBytes().buffer).getUint32(4, true), 1, "받는 종류가 없으면 앞 판");
+	check(!foliageData.setType(0, { isDensityScaled: 1 }) && !foliageData.getType(0).isDensityScaled, "참과 거짓이 아니면 받지 않는다");
+	for (let length = 0; length < bytes.length; length += length < 700 ? 1 : 997) {
+		checkEqual(FoliageData.createFromBytes(bytes.subarray(0, length)), null, "잘린 바이트 " + length);
+	}
+	const newer = bytes.slice();
+	newer[4] = 3;
+	checkEqual(FoliageData.createFromBytes(newer), null, "모르는 판");
 }
 
 // 많은 수의 뿌리기 시간. (시간으로 가르지 않고 찍기만 한다)

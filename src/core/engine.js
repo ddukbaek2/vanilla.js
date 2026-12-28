@@ -282,6 +282,7 @@ export class Engine extends Object {
 	/** @private @type { number } */ #frameLimitFrameCount; // 세기 시작한 뒤 처리한 프레임 수.
 	/** @private @type { number } */ #frameLimitFramePerSecond; // 세고 있는 최대 FPS. (바뀌면 다시 센다)
 	/** @private @type { number } */ #lodBias; // 전역 LOD 배율. (LodGroup 의 화면 높이 비율에 곱한다, 기본 1)
+	/** @private @type { number } */ #foliageDensityScale; // 전역 뿌리기 밀도 배율. (Foliage3D 가 읽는다, 기본 1)
 	/** @private @type { boolean } */ #isLodBiasQualityFollowing; // 전역 LOD 배율이 품질 항목 lodBias 를 따르는지. (처음 따름, setLodBias 를 부르면 끈다)
 	/** @private @type { number } */ #appliedLodBiasQualityChangeSerial; // LOD 배율을 마지막으로 따른 품질 설정의 바뀜 차례 번호.
 	/** @private @type { Rect } */ #statisticsTextRect;
@@ -371,6 +372,7 @@ export class Engine extends Object {
 		this.#frameLimitFrameCount = 0;
 		this.#frameLimitFramePerSecond = 0;
 		this.#lodBias = 1;
+		this.#foliageDensityScale = 1;
 		this.#isLodBiasQualityFollowing = true;
 		this.#appliedLodBiasQualityChangeSerial = -1;
 
@@ -2178,6 +2180,37 @@ export class Engine extends Object {
 	getLodBias() {
 		return this.#lodBias;
 	}
+	//==============================================================================
+	// 전역 뿌리기 밀도 배율 설정. (언리얼 foliage.DensityScale, 유니티 Terrain.detailObjectDensity, 실행 중에 바꿀 수 있다)
+	// - Foliage3D 가 밀도 배율을 받는 종류(FoliageData 의 isDensityScaled)에서 심은 것의 이만큼만 그린다. 받지 않는 종류는 그대로다. 심은 자료는 바뀌지 않는다.
+	// - 빠지는 것은 심은 자리로 정해져 카메라가 움직여도 바뀌지 않고, 배율을 올리면 그리던 것에 더해지기만 한다. 그림자와 광선에서도 함께 빠진다.
+	// - 0 과 1 사이로 자르고, 유한한 수가 아니면 1 로 둔다.
+	//==============================================================================
+	/**
+	 * @param { number } foliageDensityScale 그리는 몫. (0 ~ 1, 기본 1)
+	 * @example <caption>낮은 품질에서 풀을 반만 그리기</caption>
+	 * import { Engine } from "./vanilla.js";
+	 * const engine = Engine.getEngine();
+	 * if (engine !== undefined) {
+	 * 	engine.setFoliageDensityScale(0.5);
+	 * 	console.log(engine.getFoliageDensityScale());
+	 * }
+	 */
+	setFoliageDensityScale(foliageDensityScale) {
+		const isNumber = typeof foliageDensityScale === "number" && System.Number.isFinite(foliageDensityScale);
+		this.#foliageDensityScale = isNumber ? System.Math.max(0, System.Math.min(1, foliageDensityScale)) : 1;
+	}
+
+	//==============================================================================
+	// 전역 뿌리기 밀도 배율 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 그리는 몫. (0 ~ 1, 기본 1)
+	 */
+	getFoliageDensityScale() {
+		return this.#foliageDensityScale;
+	}
+
 
 	//==============================================================================
 	// 엔진 설정 반환.

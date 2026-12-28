@@ -371,6 +371,8 @@ When it opens, pick one of seven scene templates: Empty, Studio, Outdoor, Terrai
 On a Mac, `Cmd` also works in place of `Ctrl`. The remaining shortcuts are listed in the tool's Help menu.
 
 - In the hierarchy you drag to change the parent, hide, lock, and rename. Changing the parent keeps the object where it is on screen.
+- Drag a light, camera, or reflection probe onto an object in the hierarchy to attach it, and it moves with that object. A light is an object with a name, and `F2` renames it. An unnamed light from an earlier scene becomes an object when you drag it onto one or choose "Convert to Object" in the right-click menu.
+- For a model with animations, turn off the loop under "Animation" in the inspector to stop in the last pose of the clip. The loop button on the playback bar is the same value, and it is saved in the scene.
 - The inspector edits the transform, mesh, material and animation of the selection. With nothing selected it shows the scene settings: directional light, ambient, sky, fog, post-processing and outline.
 - Every change can be undone (`Ctrl+Z`) and redone (`Ctrl+Shift+Z`).
 - A scene holds up to 512 point and spot lights together. Each object receives up to eight of the lights that reach it, strongest first. Set a range on each light so that distant lights do not take up those places.
@@ -420,6 +422,7 @@ Press `P` for the foliage brush. When the scene has no foliage, the editor makes
 - Under "Painting" set the density, the minimum spacing, and the ranges of scale, rotation and tint. A changed value applies to what you plant next. What is already planted stays as it is.
 - Under "Placement" set the slope, the height and the terrain layer. With the layer set to grass, nothing is planted on a painted dirt path.
 - Under "Shape and LODs" set the end distance of each LOD, the shadow distance and the wind influence. Built-in grass also has blade height, blade count and colors. Beyond the end distance of the last LOD, what you plant is not drawn, and the label next to the brush says so.
+- A type with "Density Scaling" on, under "Shape and LODs", is drawn thinner when the game runs at low quality. It is on for the built-in grass and flowers, and off for bushes, trees and rocks.
 - "Fill Surface" plants the selected types everywhere the placement allows, up to 60,000 of each type.
 - When you sculpt the terrain, planted foliage follows the ground, and one undo brings both back. After moving an object that serves as the surface, press "Snap to Surface".
 
@@ -430,6 +433,7 @@ Make a group you place many times, such as a tree or a section of fence, into a 
 - Select an object and choose "Create Prefab" in the Edit menu or the right-click menu, or drag it from the hierarchy to the assets panel. With several objects selected, they are grouped into one prefab. An instance stays in their place and the picture does not change.
 - Drag it from the "Prefabs" tab of the assets panel into the viewport. To use another scene file as a prefab, press "Import" in that tab or drop the file on the assets panel.
 - In the hierarchy a prefab is a single blue row. Each instance can have its own transform, visibility, tag and user data.
+- A light inside a prefab turns on once for each placement, so a house with a lantern or a street lamp is one prefab. The editor shows no marks for lights inside a prefab.
 - To edit the source, turn one instance into regular objects with "Unpack Prefab", edit it, then right-click the card and choose "Replace Prefab with Selection". Every instance changes with it. If you edited the prefab file yourself, drop it on the window again. "Unpack Prefab Completely" also unpacks the prefabs inside.
 - Creating, replacing and unpacking can all be undone.
 

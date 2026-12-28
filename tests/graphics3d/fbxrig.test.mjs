@@ -9,7 +9,7 @@ import { readSceneFbx } from "../../src/graphics3d/scene3dfbx.js";
 import { SkinnedModel } from "../../src/graphics3d/skinnedmodel.js";
 import { check, checkEqual, checkJson, checkNear, finish } from "../testcheck.mjs";
 import { createTestFbx } from "./fbxfixture.mjs";
-import { PIVOT_NODE_LIST, SHAPE_LIST, WARNING_TEXT_LIST, composePivotMatrices, createMorphFbx, createPivotFbx, createWarningFbx, readPivotMatrices } from "./fbxrigfixture.mjs";
+import { PIVOT_NODE_LIST, SHAPE_LIST, WARNING_LIST, composePivotMatrices, createMorphFbx, createPivotFbx, createWarningFbx, readPivotMatrices } from "./fbxrigfixture.mjs";
 
 const toArrayBuffer = (buffer) => buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength);
 const VERTEX_LIST = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [2, 0, 0], [2, 1, 0]];
@@ -88,8 +88,8 @@ for (const isScene of [false, true]) {
 // 되는 만큼만 읽은 것의 알림. (다 읽은 파일에는 없다)
 {
 	const readWarnings = async (bytes) => (await readSceneFbx(toArrayBuffer(bytes), "model.fbx")).warningList;
-	checkJson(await readWarnings(createWarningFbx()), WARNING_TEXT_LIST, "알림");
-	checkJson(await readWarnings(createMorphFbx()), ['블렌드 셰이프 "Blink" 의 사이 셰이프는 읽지 않는다. (마지막 셰이프만 쓴다)'], "사이 셰이프의 알림");
+	checkJson(await readWarnings(createWarningFbx()), WARNING_LIST, "알림");
+	checkJson(await readWarnings(createMorphFbx()), [{ code: "inBetweenShape", nameList: ["Blink"], pathList: [], text: '블렌드 셰이프 "Blink" 의 사이 셰이프는 읽지 않는다. (마지막 셰이프만 쓴다)' }], "사이 셰이프의 알림");
 }
 
 // 커브가 없는 축은 멈춘 값에 머문다. (커브노드가 적은 d|X 의 값이 먼저, 없으면 노드의 값, 0 으로 떨어지지 않는다)

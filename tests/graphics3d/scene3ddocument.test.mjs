@@ -144,6 +144,13 @@ for (const [extra, word] of [
 	[{ objects: [{ name: "a", drawableMaterials: [{ drawable: 0, material: "steel" }] }] }, "steel"],
 	[{ objects: [{ name: "a", drawableMaterials: [{ drawable: -1 }] }] }, "objects[0].drawableMaterials[0].drawable"],
 	[{ objects: [{ name: "a", parent: "b" }] }, "부모"],
+	[{ objects: [{ name: "a", light: { type: "area" } }] }, "objects[0].light.type"],
+	[{ objects: [{ name: "a", light: { range: "far" } }] }, "objects[0].light.range"],
+	[{ objects: [{ name: "a", prefab: "a.scene3d.json", light: {} }] }, "prefab 과 light"],
+	[{ objects: [{ name: "a", terrain: { file: "a.terrain" }, light: {} }] }, "terrain 과 light"],
+	[{ objects: [{ name: "a", foliage: { file: "a.foliage" }, light: {} }] }, "foliage 와 light"],
+	[{ cameras: [{ name: "a", parent: "car" }] }, "cameras[0] 의 부모 \"car\""],
+	[{ reflectionProbes: [{}, { parent: "car" }], objects: [{ name: "a" }] }, "reflectionProbes[1] 의 부모 \"car\""],
 	[{ objects: [{ name: "a", parent: "b" }, { name: "b", parent: "a" }] }, "돌고 돈다"],
 	[{ objects: [{ name: "a", drawOptions: { castsShadow: "no" } }] }, "objects[0].drawOptions.castsShadow"],
 	[{ reflectionProbes: [{ refresh: "always" }] }, "reflectionProbes[0].refresh"],
@@ -206,6 +213,7 @@ const checkChoice = (pathText, enumeration, table = SCENE_TABLE) => {
 };
 checkChoice("colorSpace", vanilla.ColorSpace);
 checkChoice("light.sunBakeMode", vanilla.LightBakeMode);
+checkChoice("objects.light.bakeMode", vanilla.LightBakeMode);
 checkChoice("shadow.filter", vanilla.ShadowFilter);
 checkChoice("shadow.updateMode", vanilla.ShadowUpdateMode);
 checkChoice("postProcess.toneMapping", vanilla.ToneMapping);

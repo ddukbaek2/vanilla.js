@@ -25,6 +25,7 @@ const MINIMUM_FRONT_DEPTH = 0.0001;
 // - 같은 카메라를 렌더러(ToonRenderer.beginFrameWithCamera)와 2D 표시(projectToView)가 함께 써, 3D 점 위에 글이나 단추를 얹는다.
 // - projectToView(x, y, z, viewRect): 월드 점을 viewRect 안의 자리로. viewRect 는 3D 를 그리는 사각형을 부르는 쪽의 좌표(보통 뷰 좌표)로 준 것이다.
 // - unprojectToPlane(viewPosition, planeHeight, viewRect): viewRect 안의 자리에서 나간 시선이 높이 planeHeight 의 수평면(y = planeHeight)과 만나는 점.
+// - unprojectToRay(viewPosition, viewRect): viewRect 안의 자리에서 나간 시선. (Scene3D.raycast 에 주어 클릭한 물체를 고른다)
 // - 원 행렬: setMatrices(보기, 투영) 로 게임이 셈한 행렬을 그대로 쓴다. (기울인 직교, 화면 변환을 곱한 투영 같은 것) 위 함수들이 모두 그 행렬로 돈다.
 //   보기 행렬은 월드 → 카메라의 강체 변환(카메라는 -Z 를 봄)으로 준다. 눈, 보는 곳(눈 앞 1), 위쪽과 isOrthographic 은 그 행렬에서 뽑는다.
 //   시야각, 보이는 높이, 가까운 거리, 먼 거리, 가로 세로 비는 마지막으로 준 값 그대로다. setPerspective, setOrthographic, lookAt 을 부르면 원 행렬을 버리고 셈하는 길로 돌아간다.
@@ -663,5 +664,39 @@ export class Camera3D {
 			return null;
 		}
 		return Vector3.create(nearX + (farX - nearX) * ratio, planeHeight, nearZ + (farZ - nearZ) * ratio);
+	}
+
+	//==============================================================================
+	// viewRect 안의 자리에서 나간 시선. (클릭하고 터치한 자리로 3D 물체를 고를 때 Scene3D.raycast 에 준다)
+	// - 시작은 가까운 면 위의 점이다. 원근이면 눈에서 퍼지고, 직교면 서로 나란하다.
+	//==============================================================================
+	/**
+	 * @param { Vector2 } viewPosition viewRect 와 같은 좌표.
+	 * @param { Rect } viewRect 3D 를 그리는 사각형. (viewPosition 과 같은 좌표)
+	 * @returns { { origin: Vector3, direction: Vector3 } | null } 월드의 시작 자리와 길이 1 의 방향. (viewRect 크기가 0 이하거나 뒤집을 수 없는 행렬이면 null)
+	 * @example <caption>화면 가운데로 나간 시선</caption>
+	 * import { Camera3D, Rect, Vector2, Vector3 } from "./build/vanilla.js";
+	 *
+	 * const camera = new Camera3D();
+	 * camera.setAspectRatio(640 / 360);
+	 * camera.lookAt(Vector3.create(0, 0, 10), Vector3.create(0, 0, 0));
+	 * const ray = camera.unprojectToRay(Vector2.create(320, 180), Rect.create(0, 0, 640, 360));
+	 * if (!(Math.abs(ray.direction.z + 1) < 0.001 && ray.origin.z < 10)) {
+	 * 	throw new Error("unexpected ray " + ray.direction.z);
+	 * }
+	 */
+	unprojectToRay(viewPosition, viewRect) {
+		if (!(viewRect.size.x > 0) || !(viewRect.size.y > 0)) {
+			return null;
+		}
+		const normalizedX = (viewPosition.x - viewRect.position.x) / viewRect.size.x * 2 - 1;
+		const normalizedY = 1 - (viewPosition.y - viewRect.position.y) / viewRect.size.y * 2;
+		const inverseMatrix = this.getInverseViewProjectionMatrix();
+		const nearPoint = inverseMatrix.transformPoint(normalizedX, normalizedY, -1);
+		const farPoint = inverseMatrix.transformPoint(normalizedX, normalizedY, 1);
+		const origin = Vector3.create(nearPoint.x / nearPoint.w, nearPoint.y / nearPoint.w, nearPoint.z / nearPoint.w);
+		const [x, y, z] = [farPoint.x / farPoint.w - origin.x, farPoint.y / farPoint.w - origin.y, farPoint.z / farPoint.w - origin.z];
+		const length = System.Math.hypot(x, y, z);
+		return length > 0 && length < System.Infinity ? { origin: origin, direction: Vector3.create(x / length, y / length, z / length) } : null;
 	}
 }

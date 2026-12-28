@@ -282,7 +282,7 @@ export class SceneDocument {
 	}
 
 	//==============================================================================
-	// 모델에서 다 읽지 못한 것. (경로 → 알릴 글의 목록)
+	// 모델에서 다 읽지 못한 것. (경로 → 엔진이 알린 것의 목록)
 	//==============================================================================
 	readModelWarnings() {
 		const warningTable = new System.Map();
@@ -320,6 +320,9 @@ export class SceneDocument {
 			const sceneObject = object.animation !== undefined && this.#scene !== null ? this.#scene.findObject(object.name) : null;
 			if (sceneObject === null) {
 				continue;
+			}
+			if (object.animation.isLoop === false && object.animation.isPlaying !== false) {
+				continue; // 한 번만 도는 클립은 적어 둔 시각에서 시작한다. (에디터에서 끝난 채로 저장하면 게임에서 돌지 않는다)
 			}
 			const time = sceneObject.getAnimationTime();
 			if (time !== (object.animation.time !== undefined ? object.animation.time : 0)) {
@@ -1230,11 +1233,14 @@ export class SceneDocument {
 		const failedData = this.#data;
 		const promiseList = [];
 		try {
-			this.#applySections(scene, from, to, promiseList);
-			this.#applyCameras(scene, from, to);
+			// 카메라와 반사 프로브는 달릴 물체가 있어야 하므로 물체 뒤에 옮긴다.
+			const sectionList = System.Object.values(SceneSection3D);
+			this.#applySections(scene, from, to, sectionList.filter((section) => section !== SceneSection3D.reflectionProbes), promiseList);
 			this.#applyMaterials(scene, from, to, promiseList);
 			this.#applyObjects(scene, from, to, promiseList);
 			this.#removeMaterials(scene, from, to);
+			this.#applyCameras(scene, from, to);
+			this.#applySections(scene, from, to, [SceneSection3D.reflectionProbes], promiseList);
 		}
 		catch (error) {
 			promiseList.push(System.Promise.reject(error));
@@ -1248,11 +1254,11 @@ export class SceneDocument {
 		this.#watch(promiseList, (error) => this.#recover(error, failedData), isModelChanged);
 	}
 
-	#applySections(scene, from, to, promiseList) {
+	#applySections(scene, from, to, sectionList, promiseList) {
 		if (from.name !== to.name) {
 			scene.setName(to.name !== undefined ? to.name : "");
 		}
-		for (const section of System.Object.values(SceneSection3D)) {
+		for (const section of sectionList) {
 			if (from[section] === to[section]) {
 				continue;
 			}
@@ -1274,13 +1280,14 @@ export class SceneDocument {
 		}
 		const fromTable = new System.Map(readList(from, "cameras").map((camera) => [camera.name, camera]));
 		const toNameSet = new System.Set(readList(to, "cameras").map((camera) => camera.name));
+		const keptNameSet = new System.Set(scene.getCameraNameList()); // 달려 있던 물체를 빼며 엔진이 같이 뺀 것은 통째로 다시 건다.
 		for (const name of fromTable.keys()) {
 			if (!toNameSet.has(name)) {
 				scene.removeCamera(name);
 			}
 		}
 		for (const camera of readList(to, "cameras")) {
-			const difference = readDifference(fromTable.get(camera.name), camera);
+			const difference = readDifference(keptNameSet.has(camera.name) ? fromTable.get(camera.name) : undefined, camera);
 			if (difference !== null) {
 				scene.setCameraSettings(camera.name, difference);
 			}
@@ -1353,7 +1360,7 @@ export class SceneDocument {
 			// 돌고 있는 클립의 시각은 고치기에 들지 않는다. (다른 것을 되돌릴 때 앞으로 뛰지 않게)
 			const animation = difference.animation;
 			if (animation !== undefined && animation !== null && applied.animation !== undefined && animation.time === undefined && animation.clip === undefined) {
-				animation.time = scene.findObject(object.name).getAnimationTime();
+				animation.time = readRunningTime(scene.findObject(object.name), applied.animation, object.animation);
 			}
 			isSourceChanged = isSourceChanged || difference.mesh !== undefined || difference.model !== undefined || difference.prefab !== undefined;
 			settingsList.push({ ...difference, name: object.name });
@@ -1450,6 +1457,20 @@ class FoliageChangeStack {
 //==============================================================================
 // 전역 함수 목록.
 //==============================================================================
+//==============================================================================
+// 고친 뒤에 이을 클립의 시각. (되풀이를 끄면 돌던 자리에서 이어 끝까지 간다)
+//==============================================================================
+function readRunningTime(sceneObject, previousAnimation, animation) {
+	const time = sceneObject.getAnimationTime();
+	const model = sceneObject.getModel();
+	if (animation.isLoop !== false || previousAnimation.isLoop === false || model === null) {
+		return time;
+	}
+	const clip = model.getAnimationList().find((entry) => animation.clip === undefined || entry.name === animation.clip);
+	return clip !== undefined && clip.duration > 0 ? time % clip.duration : time;
+}
+
+
 //==============================================================================
 // 이름만 바뀐 것들. (같은 자리에서 앞 이름은 없어지고 새 이름이 생겼으며, 이름과 이름을 따라 바뀌는 칸 말고는 같은 것, 앞 이름 → 새 이름)
 //==============================================================================

@@ -3,13 +3,14 @@
 //==============================================================================
 const System = globalThis;
 import { isSameSceneValue, MESH_PARAMETER_TABLE, parseSceneText, writeSceneText } from "../../src/graphics3d/scene3ddocument.js";
+import { readSceneModelFormat } from "../../src/graphics3d/scene3dfbx.js";
 import { FoliageData } from "../../src/graphics3d/foliagedata.js";
 import { TerrainData } from "../../src/graphics3d/terraindata.js";
 import { AnimationBar, writePlaying } from "./animationbar.js";
 import { AssetPanel } from "./assetpanel.js";
 import { HierarchyPanel } from "./hierarchypanel.js";
 import { InspectorPanel } from "./inspectorpanel.js";
-import { parseId, readCameraView, readPlacement, writePlacements } from "./placement.js";
+import { parseId, readCameraView, readPlacement, writePlacements, writeWorldCamera } from "./placement.js";
 import { isShapedObject, NameMaker, readList, readPrefabBytes, readValue, readWholeFileTable, SceneLayout, writeTransform, writeValue } from "./scenedata.js";
 import { composePrefabFileName, createPrefab, isPrefabLooped, readPrefabName, unpackPrefab } from "./prefabedits.js";
 import { SceneDocument, ViewMode } from "./scenedocument.js";
@@ -24,7 +25,7 @@ import { ThumbnailMaker } from "./thumbnailmaker.js";
 import { closePopup, createButton, createElement, openMenu } from "./viewercontrols.js";
 import { askTerrain, askUnsaved, chooseTemplate, createTemplateGrid, openShortcuts, showToast } from "./viewerdialog.js";
 import { applyViewerStyle } from "./viewerstyle.js";
-import { getViewerLanguage, readViewerText, setViewerLanguage } from "./viewertext.js";
+import { getViewerLanguage, readModelWarningText, readViewerText, setViewerLanguage } from "./viewertext.js";
 import { ViewerToolbar } from "./viewertoolbar.js";
 import { isTypingTarget, SceneViewport } from "./viewport.js";
 import exampleSceneText from "./scenes/example.scene3d.json";
@@ -82,8 +83,8 @@ const MAXIMUM_NATURAL_SIZE = 40;
 const LAYOUT_STORAGE_KEY = "vanilla.sceneEditor.layout";
 const DEFAULT_LAYOUT = { hierarchy: 236, inspector: 308, assets: 176 };
 const LAYOUT_LIMIT_TABLE = { hierarchy: [170, 460], inspector: [250, 560], assets: [120, 460] };
-// 놓을 때 바닥에서 띄울 높이. (빛, 프로브, 카메라)
-const RAISED_BOUNDS = { minimum: [0, -1.6, 0], maximum: [0, 0, 0] };
+// 놓을 때 바닥에서 띄울 높이와 벽과 천장에서 띄울 틈. (빛, 프로브, 카메라, 벽의 면에 딱 붙은 빛은 그 벽을 비추지 못한다)
+const RAISED_BOUNDS = { minimum: [-0.3, -1.6, -0.3], maximum: [0.3, 0.3, 0.3] };
 
 
 //==============================================================================
@@ -303,7 +304,7 @@ class SceneViewer {
 		const execute = (commandId, value) => this.executeCommand(commandId, value);
 		this.#hierarchyPanel = new HierarchyPanel(this.#document, {
 			execute: execute, contextMenu: (clientX, clientY, id) => this.#openContextMenu(clientX, clientY, id), rename: (id, name) => this.#rename(id, name), isLocked: (id) => this.#isLocked(id),
-			reparent: (nameList, parentName, beforeName) => this.#document.change("reparent", SceneEdits.reparent(this.#document.getData(), this.#document.getLayout(), nameList, parentName, beforeName)),
+			reparent: (idList, parentName, beforeName) => this.#reparent(idList, parentName, beforeName),
 			setVisible: (nameList, isVisible) => this.#document.change(isVisible ? "show" : "hide", SceneEdits.setVisible(this.#document.getData(), nameList, isVisible)),
 			setLocked: (nameList, isLocked) => this.#setLocked(nameList, isLocked),
 		});
@@ -517,8 +518,8 @@ class SceneViewer {
 		const isObject = kind === "object";
 		const object = isObject ? this.#document.getLayout().findObject(key) : null;
 		openMenu([
-			item("frameSelection", "F", "focus"), ...(kind === "camera" ? [item("lookThrough", undefined, "eye", key), item("matchView", undefined, "camera", key)] : []), item("rename", "F2", "edit"), item("duplicate", "Ctrl+D", "duplicate"), item("repeatDuplicate", "Ctrl+Shift+D"),
-			...(isObject ? [null, item("group", "Ctrl+G", "folder"), ...(this.#document.getLayout().getChildNameList(key).length > 0 ? [item("ungroup", "Ctrl+Shift+G")] : []), item("addEmptyChild", undefined, undefined, key), item("createPrefab", undefined, "prefab"), ...(object.prefab !== undefined ? [item("unpackPrefab", undefined, "unlink"), item("unpackPrefabCompletely")] : []), item("dropToFloor", "End", "floor"), item(object.isVisible === false ? "show" : "hide", "H", object.isVisible === false ? "eye" : "eyeOff"), item(this.#isLocked(id) ? "unlock" : "lock", undefined, this.#isLocked(id) ? "unlock" : "lock"), ...(object.model !== undefined ? [item("replaceModel", undefined, "open", key)] : [])] : [item("dropToFloor", "End", "floor")]),
+			item("frameSelection", "F", "focus"), ...(kind === "camera" ? [item("lookThrough", undefined, "eye", key), item("matchView", undefined, "camera", key)] : []), ...(kind === "light" ? [item("convertLight", undefined, "light")] : []), item("rename", "F2", "edit"), item("duplicate", "Ctrl+D", "duplicate"), item("repeatDuplicate", "Ctrl+Shift+D"),
+			...(isObject ? [null, item("group", "Ctrl+G", "folder"), ...(this.#document.getLayout().getChildNameList(key).length > 0 || SceneEdits.readAttachedIdList(this.#document.getData(), key).length > 0 ? [item("ungroup", "Ctrl+Shift+G")] : []), item("addEmptyChild", undefined, undefined, key), item("createPrefab", undefined, "prefab"), ...(object.prefab !== undefined ? [item("unpackPrefab", undefined, "unlink"), item("unpackPrefabCompletely")] : []), item("dropToFloor", "End", "floor"), item(object.isVisible === false ? "show" : "hide", "H", object.isVisible === false ? "eye" : "eyeOff"), item(this.#isLocked(id) ? "unlock" : "lock", undefined, this.#isLocked(id) ? "unlock" : "lock"), ...(object.model !== undefined ? [item("replaceModel", undefined, "open", key)] : [])] : [item("dropToFloor", "End", "floor")]),
 			null, { ...item("delete", "Delete", "trash"), isDangerous: true },
 		], anchor);
 	}
@@ -785,6 +786,10 @@ class SceneViewer {
 				}
 				return;
 			}
+			case "convertLight": {
+				this.#convertLights(selection);
+				return;
+			}
 			case "addEmptyChild": {
 				apply("add", SceneEdits.addObjects(data, [{ name: readViewerText("emptyName"), parent: value }]));
 				return;
@@ -937,7 +942,35 @@ class SceneViewer {
 		this.#dirtySet.add("state");
 	}
 
+	//==============================================================================
+	// 하이어라키에서 끌어 놓기. (물체는 차례까지, 카메라와 반사 프로브는 부모만, 이름 없는 빛은 빛을 단 물체로 바꿔 옮긴다)
+	//==============================================================================
+	#reparent(idList, parentName, beforeName) {
+		const document = this.#document;
+		const converted = SceneEdits.convertLights(document.getData(), idList, this.#readLightName);
+		const layout = new SceneLayout();
+		layout.setData(converted.data);
+		const attached = SceneEdits.attach(converted.data, layout, converted.selection, parentName);
+		const nameList = converted.selection.filter((id) => id.startsWith("object:")).map((id) => id.slice(7));
+		document.change("reparent", SceneEdits.reparent(attached, layout, nameList, parentName, beforeName), { selection: converted.selection });
+	}
+
+	#readLightName = (isSpot) => readViewerText(isSpot ? "spotLightNewName" : "pointLightNewName");
+
+	//==============================================================================
+	// 이름 없는 빛을 빛을 단 물체로 바꾸기. (이름과 부모를 가질 수 있게)
+	//==============================================================================
+	#convertLights(idList) {
+		const converted = SceneEdits.convertLights(this.#document.getData(), idList, this.#readLightName);
+		this.#document.change("convertLight", converted.data, { selection: converted.selection });
+	}
+
 	#rename(id, name) {
+		if (parseId(id).kind === "light") {
+			const converted = SceneEdits.convertLights(this.#document.getData(), [id], () => name.trim());
+			this.#document.change("rename", converted.data, { selection: converted.selection });
+			return;
+		}
 		const renamed = SceneEdits.rename(this.#document.getData(), id, name);
 		this.#document.change("rename", renamed.data, { selection: this.#document.getSelection().map((entry) => entry === id ? renamed.id : entry) });
 		const camera = this.#viewport.getCamera();
@@ -1118,8 +1151,8 @@ class SceneViewer {
 		if (!isFitted) {
 			// 지금 맞춰진 자리에서 손으로 잇게 값을 적는다.
 			const { fit, ...rest } = camera;
-			const view = readCameraView(camera, this.#viewport.readBounds);
-			return writeValue(data, path, { ...rest, eyePosition: roundVector(view.eye, 4), targetPosition: roundVector(view.target, 4) });
+			const view = readCameraView(camera, this.#document.getLayout(), this.#viewport.readBounds);
+			return writeValue(data, path, writeWorldCamera({ ...rest, eyePosition: roundVector(view.eye, 4), targetPosition: roundVector(view.target, 4), ...(camera.upDirection !== undefined ? { upDirection: view.up } : {}) }, this.#document.getLayout()));
 		}
 		const slotName = this.#findSlotName();
 		const fit = { margin: FIT_MARGIN };
@@ -1153,7 +1186,7 @@ class SceneViewer {
 			return;
 		}
 		const { fit, isOrthographic, orthographicHeight, upDirection, ...rest } = readValue(document.getData(), ["cameras", { name: cameraName }]);
-		document.change("matchView", writeValue(document.getData(), ["cameras", { name: cameraName }], { ...rest, ...values }));
+		document.change("matchView", writeValue(document.getData(), ["cameras", { name: cameraName }], writeWorldCamera({ ...rest, ...values }, document.getLayout())));
 	}
 
 	//==============================================================================
@@ -1389,7 +1422,7 @@ class SceneViewer {
 	#readOpeningView() {
 		const data = this.#document.getData();
 		const camera = readList(data, "cameras").find((entry) => entry.name === this.#readActiveCameraName());
-		const view = readCameraView(camera !== undefined ? camera : { eyePosition: [5, 3.6, 7], targetPosition: [0, 0.5, 0] }, this.#viewport.readBounds);
+		const view = readCameraView(camera !== undefined ? camera : { eyePosition: [5, 3.6, 7], targetPosition: [0, 0.5, 0] }, this.#document.getLayout(), this.#viewport.readBounds);
 		const offset = subtractVector(view.eye, view.target);
 		const distance = System.Math.max(System.Math.hypot(...offset), 0.001);
 		return {
@@ -1496,7 +1529,8 @@ class SceneViewer {
 		for (const [path, file] of fileTable) {
 			this.#droppedFileTable.set(path, file);
 		}
-		const pathList = System.Array.from(fileTable.keys());
+		const unreadablePathSet = await this.#findUnreadableModels(fileTable);
+		const pathList = System.Array.from(fileTable.keys()).filter((path) => !unreadablePathSet.has(path));
 		const jsonPathList = pathList.filter((path) => JSON_FILE_PATTERN.test(path));
 		const scenePath = await this.#findScenePath(jsonPathList, fileTable, point, isPrefabImport);
 		const modelPathList = pathList.filter((path) => MODEL_FILE_PATTERN.test(path));
@@ -1552,7 +1586,7 @@ class SceneViewer {
 		// 모델이 찾던 그림이면 그 모델을 다시 읽는다.
 		const usedTexturePathSet = new System.Set();
 		for (const [modelPath, warningList] of this.#document.readModelWarnings()) {
-			const foundPathList = restPathList.filter((path) => TEXTURE_FILE_PATTERN.test(path) && warningList.some((warning) => warning.includes(readFileName(path))));
+			const foundPathList = restPathList.filter((path) => TEXTURE_FILE_PATTERN.test(path) && warningList.some((warning) => warning.nameList.concat(warning.pathList).some((name) => readFileName(name) === readFileName(path))));
 			if (foundPathList.length > 0 && this.#document.getFileBytes(modelPath) !== null) {
 				foundPathList.forEach((path) => usedTexturePathSet.add(path));
 				this.#thumbnailTable.delete("model:" + modelPath);
@@ -1606,6 +1640,26 @@ class SceneViewer {
 				this.#toast(readViewerText("unknownFile", [name]), { isError: true });
 			}
 		}
+	}
+
+	//==============================================================================
+	// 놓은 모델 가운데 읽지 못하는 꼴인 것. (까닭도 화면의 언어로 알린다)
+	//==============================================================================
+	async #findUnreadableModels(fileTable) {
+		const unreadablePathSet = new System.Set();
+		for (const [path, file] of fileTable) {
+			if (!MODEL_FILE_PATTERN.test(path)) {
+				continue;
+			}
+			try {
+				readSceneModelFormat(new System.Uint8Array(await file.arrayBuffer()));
+			}
+			catch (error) {
+				unreadablePathSet.add(path);
+				this.#toast(readViewerText(error.code === "asciiFbx" ? "modelAsciiFbx" : "modelUnknownFormat", [readFileName(path)]), { isError: true });
+			}
+		}
+		return unreadablePathSet;
 	}
 
 	//==============================================================================
@@ -1753,9 +1807,9 @@ class SceneViewer {
 			this.#showStatus(readViewerText("ready"));
 			return;
 		}
-		this.#showStatus(`${readViewerText("readyWithWarnings")}: ${System.Array.from(warningTable.values()).flat().join(" ")}`, true);
+		this.#showStatus(`${readViewerText("readyWithWarnings")}: ${System.Array.from(warningTable.values()).flat().map(readModelWarningText).join(" ")}`, true);
 		const [path, warningList] = System.Array.from(warningTable)[0];
-		this.#toast(`${readViewerText("modelWarning", [readFileName(path), warningList[0]])} ${readViewerText("modelWarningHint")}`, { isError: true, key: "modelWarning" });
+		this.#toast(`${readViewerText("modelWarning", [readFileName(path), readModelWarningText(warningList[0])])} ${readViewerText("modelWarningHint")}`, { isError: true, key: "modelWarning" });
 	}
 
 	#playFirstClip(name, isOpening) {
@@ -2523,11 +2577,11 @@ class SceneViewer {
 		switch (key) {
 			case "pointLight":
 			case "spotLight": {
-				if (SceneEdits.readPointLights(this.#document.getData()).length >= SceneEdits.POINT_LIGHT_LIMIT) {
+				if (SceneEdits.countLights(this.#document.getData()) >= SceneEdits.POINT_LIGHT_LIMIT) {
 					this.#toast(readViewerText("tooManyLights", [SceneEdits.POINT_LIGHT_LIMIT]), { isError: true });
 					return null;
 				}
-				return { bounds: RAISED_BOUNDS, add: (data, position) => SceneEdits.addPointLight(data, key === "spotLight", position) };
+				return { bounds: RAISED_BOUNDS, add: (data, position) => SceneEdits.addLight(data, key === "spotLight", readViewerText(`${key}NewName`), position) };
 			}
 			case "probe": {
 				return { bounds: RAISED_BOUNDS, add: (data, position) => SceneEdits.addProbe(data, readViewerText("probeNewName"), position) };

@@ -149,7 +149,11 @@ try {
 							graphic.setQualityFollowing(QualityItem.backdropBlurEnabled, true);
 							graphic.setQualityFollowing(QualityItem.backdropBlurResolutionScale, true);
 							const followingRestored = [engine.isQualityFollowing(QualityItem.lodBias), graphic.isQualityFollowing(QualityItem.backdropBlurEnabled), graphic.isQualityFollowing(QualityItem.backdropBlurResolutionScale)];
-							followList.push({ followedQuality, followingBefore, keptQuality, followingAfter, followingRestored });
+							const foliageDensityScales = [engine.getFoliageDensityScale(), ...[0.5, 3, -1, NaN].map((scale) => {
+								engine.setFoliageDensityScale(scale);
+								return engine.getFoliageDensityScale();
+							})];
+							followList.push({ followedQuality, followingBefore, keptQuality, followingAfter, followingRestored, foliageDensityScales });
 						}
 						if (tickCount === 10) {
 							const deviceLimits = qualitySettings.readDeviceLimits();
@@ -272,7 +276,7 @@ for (const { caseName, result } of resultList) {
 	check(followList[1].maxRenderPixelRatio === 1.5 && !followList[1].isFollowing, caseName + ": setMaxRenderPixelRatio 뒤 따르지 않음 " + JSON.stringify(followList[1]));
 	check(followList[2].maxRenderPixelRatio === 3 && followList[2].isFollowing, caseName + ": 다시 따르면 항목 값 " + JSON.stringify(followList[2]));
 	check(JSON.stringify(followList[4]) === JSON.stringify({ followed: [0.5, 0.5, 4], kept: [0.75, 0.25, 20], following: [false, false, false], refollowed: [0.5, 0.5, 4] }), caseName + ": 바깥선, 파티클, 피부 그림자 따름 " + JSON.stringify(followList[4]));
-	check(JSON.stringify(followList[5]) === JSON.stringify({ followedQuality: [0.4, false, 0.25], followingBefore: [true, true, true], keptQuality: [1.5, true, 0.5], followingAfter: [false, false, false], followingRestored: [true, true, true] }), caseName + ": LOD 배율, UI 뒤 흐림 따름 " + JSON.stringify(followList[5]));
+	check(JSON.stringify(followList[5]) === JSON.stringify({ followedQuality: [0.4, false, 0.25], followingBefore: [true, true, true], keptQuality: [1.5, true, 0.5], followingAfter: [false, false, false], followingRestored: [true, true, true], foliageDensityScales: [1, 0.5, 1, 0, 1] }), caseName + ": LOD 배율, UI 뒤 흐림 따름, 뿌리기 밀도 배율 " + JSON.stringify(followList[5]));
 	check(followList[3].followedRenderScale === 0.6 && !followList[3].isFollowingAfterSet && followList[3].keptRenderScale === 0.5 && followList[3].refollowedRenderScale === 0.7, caseName + ": 툰 뷰 렌더 스케일 따름 " + JSON.stringify(followList[3]));
 
 	// 텍스처 품질.

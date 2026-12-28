@@ -6,6 +6,8 @@ import { Object } from "../base/object.js";
 import { Foliage3D } from "./foliage3d.js";
 import { createCrossPlaneArrays, createGrassTuftArrays } from "./foliagegeometry.js";
 import { readFoliageLevels, readFoliageTypes } from "./scene3ddocument.js";
+import { readModelParts } from "./scene3draycast.js";
+import { VERTEX_FLOAT_COUNT } from "./toon/meshbuilder.js";
 
 
 //==============================================================================
@@ -148,7 +150,7 @@ export class SceneFoliage extends Object {
 	/** @private @type { object } */ #renderer;
 	/** @private @type { object } */ #dataEntry; // 씬이 쥔 뿌리기 자료의 칸. ({ key, data, ... })
 	/** @private @type { Foliage3D } */ #foliage;
-	/** @private @type { Array<object> } */ #typeList; // 종류마다 { levelList: [{ key, modelEntry, partList, optionsList }], drawKey, reach }.
+	/** @private @type { Array<object> } */ #typeList; // 종류마다 { levelList: [{ key, modelEntry, model, meshSettings, partList, optionsList, rayPartList }], drawKey, reach }.
 	/** @private @type { string } */ #windKey;
 
 	//==============================================================================
@@ -218,13 +220,13 @@ export class SceneFoliage extends Object {
 			const levelList = levelPlanList.map((levelPlan, levelIndex) => {
 				const previousLevel = previousType.levelList[levelIndex];
 				const isMeshKept = previousLevel !== undefined && previousLevel.key === levelPlan.key;
-				const partList = isMeshKept ? previousLevel.partList : this.#createParts(levelSettings[levelIndex], levelPlan.model);
+				const partList = isMeshKept ? previousLevel.partList : this.#createParts(levelSettings[levelIndex].mesh, levelPlan.model);
 				const isOptionsKept = isMeshKept && partList.every((part, partIndex) => previousLevel.optionsList[partIndex] === levelPlan.optionsList[partIndex]);
 				isChanged = isChanged || !isOptionsKept;
 				if (isMeshKept) {
 					previousLevel.partList = []; // 넘겨받은 메시다.
 				}
-				return { key: levelPlan.key, modelEntry: levelPlan.modelEntry, partList: partList, optionsList: levelPlan.optionsList };
+				return { key: levelPlan.key, modelEntry: levelPlan.modelEntry, model: levelPlan.model, meshSettings: levelSettings[levelIndex].mesh, partList: partList, optionsList: levelPlan.optionsList, rayPartList: isMeshKept ? previousLevel.rayPartList : null };
 			});
 			const type = { levelList: levelList, drawKey: drawKey, reach: SceneFoliage.#readReach(levelList) };
 			if (isChanged) {
@@ -250,17 +252,51 @@ export class SceneFoliage extends Object {
 	//==============================================================================
 	// 단계 하나의 부분 짓기. (모형의 드로어블마다, 풀과 판은 하나)
 	//==============================================================================
-	#createParts(levelSettings, model) {
+	#createParts(meshSettings, model) {
 		if (model !== null) {
 			return Foliage3D.createModelParts(this.#renderer, model);
 		}
-		const { type, ...options } = levelSettings.mesh;
+		return [{ mesh: this.#renderer.createMesh(SceneFoliage.#createMeshArrays(meshSettings)), material: null }];
+	}
+
+	//==============================================================================
+	// 풀과 판의 꼭짓점 짓기.
+	//==============================================================================
+	static #createMeshArrays(meshSettings) {
+		const { type, ...options } = meshSettings;
 		for (const name of System.Object.keys(options)) {
 			if (options[name] === null) {
 				delete options[name];
 			}
 		}
-		return [{ mesh: this.#renderer.createMesh(type === "grassTuft" ? createGrassTuftArrays(options) : createCrossPlaneArrays(options)), material: null }];
+		return type === "grassTuft" ? createGrassTuftArrays(options) : createCrossPlaneArrays(options);
+	}
+
+	//==============================================================================
+	// 종류의 가장 가까운 단계의 모양. (광선이 맞히는 세모, 처음 맞혀 볼 때 짓는다)
+	//==============================================================================
+	/**
+	 * @param { number } typeIndex - 종류의 번호.
+	 * @returns { Array<{ positions: ArrayLike<number>, indices: ArrayLike<number> | null }> } 모양의 목록.
+	 */
+	readRayParts(typeIndex) {
+		const level = typeIndex < this.#typeList.length ? this.#typeList[typeIndex].levelList[0] : undefined;
+		if (level === undefined) {
+			return [];
+		}
+		if (level.rayPartList === null) {
+			level.rayPartList = level.model !== null ? readModelParts(level.model) : [SceneFoliage.#createMeshRayPart(level.meshSettings)];
+		}
+		return level.rayPartList;
+	}
+
+	static #createMeshRayPart(meshSettings) {
+		const { vertexData, indexData } = SceneFoliage.#createMeshArrays(meshSettings);
+		const positions = new System.Float32Array(vertexData.length / VERTEX_FLOAT_COUNT * 3);
+		for (let index = 0; index < positions.length; ++index) {
+			positions[index] = vertexData[System.Math.floor(index / 3) * VERTEX_FLOAT_COUNT + index % 3];
+		}
+		return { positions: positions, indices: indexData };
 	}
 
 	//==============================================================================

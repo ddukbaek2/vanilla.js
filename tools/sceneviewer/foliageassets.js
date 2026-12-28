@@ -36,19 +36,19 @@ const MATERIAL_TABLE = {
 	poppy: { type: "lit", baseColorTexture: "foliage-poppy.webp", roughnessFactor: 0.9, alphaCutoff: 0.4 },
 };
 const FLOWER_LEVEL = { type: "crossPlane", width: 0.5, height: 0.5, planeCount: 2, segmentCount: 2 };
-const FLOWER_VALUES = { density: 0.7, minimumScale: 0.75, maximumScale: 1.2, heightVariation: 0.15, maximumSlope: 35 * DEGREE, surfaceAlign: 0.4, windInfluence: 0.8, shadowDistance: 0 };
+const FLOWER_VALUES = { density: 0.7, minimumScale: 0.75, maximumScale: 1.2, heightVariation: 0.15, maximumSlope: 35 * DEGREE, surfaceAlign: 0.4, windInfluence: 0.8, shadowDistance: 0, isDensityScaled: true };
 const TREE_VALUES = { shadowDistance: 90, windInfluence: 0.12, verticalOffset: -0.08 };
 // 더하기에서 고르는 종류. (글 이름은 "foliageType.이름", levels 는 씬 파일의 단계, distances 는 단계의 끝 거리, values 는 심는 값)
 const TYPE_PRESET_TABLE = {
 	grass: {
 		levels: [{ mesh: { type: "grassTuft", height: 0.38, bladeCount: 16, bladeWidth: 0.024, radius: 0.24, bend: 0.45, segmentCount: 2, rootColor: "#3e5424", tipColor: "#7f9a4a" } }, { mesh: { type: "grassTuft", height: 0.38, bladeCount: 6, bladeWidth: 0.055, radius: 0.24, bend: 0.4, segmentCount: 1, rootColor: "#3e5424", tipColor: "#7f9a4a" } }, { mesh: { type: "grassTuft", height: 0.38, bladeCount: 3, bladeWidth: 0.11, radius: 0.22, bend: 0.4, segmentCount: 1, rootColor: "#3e5424", tipColor: "#7f9a4a" } }],
 		distances: [16, 45, 130],
-		values: { density: 5, minimumScale: 0.75, maximumScale: 1.35, heightVariation: 0.2, maximumSlope: 38 * DEGREE, surfaceAlign: 0.5, windInfluence: 1, shadowDistance: 12, minimumTint: [0.8, 0.86, 0.75], maximumTint: [1, 1, 0.9] },
+		values: { density: 5, minimumScale: 0.75, maximumScale: 1.35, heightVariation: 0.2, maximumSlope: 38 * DEGREE, surfaceAlign: 0.5, windInfluence: 1, shadowDistance: 12, isDensityScaled: true, minimumTint: [0.8, 0.86, 0.75], maximumTint: [1, 1, 0.9] },
 	},
 	tallGrass: {
 		levels: [{ mesh: { type: "grassTuft", height: 0.9, bladeCount: 14, bladeWidth: 0.026, radius: 0.2, bend: 0.35, segmentCount: 3, rootColor: "#4d5a28", tipColor: "#c0ae6c", seed: 4 } }, { mesh: { type: "grassTuft", height: 0.9, bladeCount: 6, bladeWidth: 0.05, radius: 0.2, bend: 0.3, segmentCount: 1, rootColor: "#4d5a28", tipColor: "#c0ae6c", seed: 4 } }, { mesh: { type: "grassTuft", height: 0.9, bladeCount: 3, bladeWidth: 0.1, radius: 0.18, bend: 0.3, segmentCount: 1, rootColor: "#4d5a28", tipColor: "#c0ae6c", seed: 4 } }],
 		distances: [22, 60, 160],
-		values: { density: 1.6, minimumScale: 0.7, maximumScale: 1.3, heightVariation: 0.2, maximumSlope: 38 * DEGREE, surfaceAlign: 0.3, windInfluence: 1.1, shadowDistance: 20, minimumTint: [0.85, 0.85, 0.8] },
+		values: { density: 1.6, minimumScale: 0.7, maximumScale: 1.3, heightVariation: 0.2, maximumSlope: 38 * DEGREE, surfaceAlign: 0.3, windInfluence: 1.1, shadowDistance: 20, isDensityScaled: true, minimumTint: [0.85, 0.85, 0.8] },
 	},
 	daisy: { levels: [{ mesh: FLOWER_LEVEL, material: "daisy" }], distances: [90], values: FLOWER_VALUES },
 	poppy: { levels: [{ mesh: FLOWER_LEVEL, material: "poppy" }], distances: [90], values: { ...FLOWER_VALUES, density: 0.5 } },

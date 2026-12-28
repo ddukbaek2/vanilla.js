@@ -304,8 +304,7 @@ export class NumberField {
 				keyboardEvent.stopPropagation();
 			}
 			if (keyboardEvent.key === "Enter") {
-				this.#writeText();
-				input.select();
+				input.blur(); // 적고 나온다. (다음에 누르는 단축키를 칸이 먹지 않게)
 			}
 			else if (keyboardEvent.key === "Escape") {
 				this.#show();

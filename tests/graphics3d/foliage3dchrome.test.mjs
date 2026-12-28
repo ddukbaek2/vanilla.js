@@ -4,7 +4,7 @@
 // - 2. 단계 사이의 교차 페이드에 빈 화소가 없고 끝 거리에서 차츰 사라진다.
 // - 3. 바람을 끄면 셰이더에 셈이 없고, 켜면 뿌리는 그대로 두고 흔들린다.
 // - 4. 화면 밖의 칸은 그리지 않고, 멈춘 카메라는 아무것도 올리지 않으며, 고친 칸부터만 올린다.
-// - 5. 그림자, 6. 화면 공간 바깥선, 7. 모형 파일의 부분, 8. 광선.
+// - 5. 그림자, 6. 화면 공간 바깥선, 7. 모형 파일의 부분, 8. 광선, 9. 전역 밀도 배율.
 //   puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
 //==============================================================================
 import fs from "node:fs";
@@ -300,6 +300,47 @@ try {
 		wideFoliage.update(FoliageData.create(), camera);
 		output.emptyStatistics = wideFoliage.getStatistics();
 
+		// 9. 전역 밀도 배율. (받는 종류만 솎고, 남은 것만 심은 자료와 화면이 바이트까지 같다)
+		const { FOLIAGE_VALUE_COUNT, readDensityThreshold } = await import("/src/graphics3d/foliagedata.js");
+		const densityData = FoliageData.createFromBytes(wideData.writeBytes());
+		densityData.addType({ name: "tree", levels: [{ endDistance: 400 }], density: 0.02, shadowDistance: 60 });
+		densityData.scatter(1, { x: 0, z: 0, radius: 80, seed: 6 }, ground);
+		const densityFoliage = new Foliage3D(renderer);
+		densityFoliage.setTypeLevels(0, [[{ mesh: tuftMesh }], [{ mesh: planeMesh, options: { castsShadow: false } }]]);
+		densityFoliage.setTypeLevels(1, [[{ mesh: rockMesh }]]);
+		const drawDensity = (data) => {
+			densityFoliage.update(data, camera);
+			queue.clear();
+			densityFoliage.addToDrawQueue(queue);
+			return { pixels: drawQueue(), ...densityFoliage.getStatistics() };
+		};
+		const fakeEngine = { scale: 0.5, getLodBias: () => 1, getFoliageDensityScale: () => fakeEngine.scale, getTimeManager: () => ({ getTime: () => 0 }) };
+		const plainDraw = drawDensity(densityData);
+		globalThis.vanillaEngine = fakeEngine;
+		const unscaledDraw = drawDensity(densityData);
+		densityData.setType(0, { isDensityScaled: true });
+		const halfDraw = drawDensity(densityData);
+		const halfAgainDraw = drawDensity(densityData);
+		const keptData = FoliageData.createFromBytes(densityData.writeBytes());
+		const droppedIds = keptData.readTypeCells(0).flatMap((cell) => cell.ids.filter((id, index) => readDensityThreshold(cell.values, index * FOLIAGE_VALUE_COUNT) >= 0.5));
+		keptData.removeInstances(droppedIds);
+		fakeEngine.scale = 1;
+		const keptDraw = drawDensity(keptData);
+		const fullDraw = drawDensity(densityData);
+		const droppedInstance = densityData.getInstance(densityData.readTypeCells(0).flatMap((cell) => cell.ids.filter((id, index) => readDensityThreshold(cell.values, index * FOLIAGE_VALUE_COUNT) >= 0.5))[0]);
+		const castDown = () => densityFoliage.raycast(densityData, Vector3.create(droppedInstance.position.x, 100, droppedInstance.position.z), Vector3.create(0, -1, 0));
+		const fullHit = castDown();
+		fakeEngine.scale = 0;
+		const emptyHit = castDown();
+		densityData.setType(1, { isDensityScaled: true });
+		const emptyDraw = drawDensity(densityData);
+		delete globalThis.vanillaEngine;
+		output.density = {
+			unscaledDifference: countDifferent(plainDraw.pixels, unscaledDraw.pixels, 0), keptDifference: countDifferent(halfDraw.pixels, keptDraw.pixels, 0), fullDifference: countDifferent(plainDraw.pixels, fullDraw.pixels, 0), halfDifference: countDifferent(plainDraw.pixels, halfDraw.pixels, 0),
+			instanceCounts: [plainDraw, halfDraw, keptDraw].map((draw) => draw.instanceCount), shadowCounts: [plainDraw, halfDraw].map((draw) => draw.shadowInstanceCount), halfUploadCount: halfDraw.uploadedInstanceCount, repeatUploadCount: halfAgainDraw.uploadedInstanceCount,
+			isDroppedHit: fullHit !== null && fullHit.typeIndex === 0, isEmptyHit: emptyHit !== null && emptyHit.typeIndex === 0, emptyDrawCount: emptyDraw.drawCount,
+		};
+
 		// 5. 그림자. (땅에 지고, 그림자 거리 밖이면 없고, 화면 밖의 것도 드리운다)
 		const groundBuilder = new MeshBuilder();
 		groundBuilder.addPart(createBoxGeometry(60, 0.2, 60), Matrix4.createTranslation(0, -0.1, 0), "#d0d0d0");
@@ -444,6 +485,12 @@ checkEqual(result.editUploadBytes, result.editStatistics.uploadedInstanceCount *
 checkEqual(result.editFreshDifference, 0, "고친 뒤의 화면은 새로 지은 화면과 같다");
 checkEqual(result.awayStatistics.drawCount, 0, "등지면 그리지 않는다");
 check(result.otherDataUploadCount > 0, "자료를 바꾸면 다시 올린다");
+
+const density = result.density;
+check(density.unscaledDifference === 0 && density.fullDifference === 0, "받지 않는 종류와 배율 1 은 화면이 바이트까지 같다", JSON.stringify(density));
+check(density.halfDifference > 100 && density.keptDifference === 0 && density.instanceCounts[1] < density.instanceCounts[0] * 0.65 && density.shadowCounts[1] < density.shadowCounts[0], "배율 0.5 는 남는 것만 심은 자료와 화면이 바이트까지 같다", JSON.stringify(density));
+check(density.halfUploadCount > 0 && density.repeatUploadCount === 0, "배율이 그대로면 다시 올리지 않는다", JSON.stringify(density));
+check(density.isDroppedHit && !density.isEmptyHit && density.emptyDrawCount === 0, "그리지 않는 것은 광선도 지나간다", JSON.stringify(density));
 checkEqual(result.emptyStatistics.drawCount, 0, "빈 자료");
 for (const shadow of result.shadowList) {
 	check(shadow.different > 100, "그림자가 진다 " + shadow.name + " (" + shadow.different + ")");

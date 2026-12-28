@@ -4,11 +4,10 @@
 const System = globalThis;
 import { createSceneGeometry } from "../../src/graphics3d/scene3dsettings.js";
 import { readFitTransform, readPositionBounds } from "../../src/graphics3d/scene3dbounds.js";
+import { readModelParts } from "../../src/graphics3d/scene3draycast.js";
 import { Vector3 } from "../../src/base/vector3.js";
 import { isGroundObject, isShapedObject, readTransform } from "./scenedata.js";
-import {
-	addVector, composeMatrix, dotVector, IDENTITY_MATRIX, IDENTITY_QUATERNION, intersectRayBounds, intersectRayTriangles, invertMatrix, multiplyMatrix, normalizeQuaternion, normalizeVector, scaleVector, transformBounds, transformDirection, transformPoint, uniteBounds,
-} from "./scenemath.js";
+import { composeMatrix, IDENTITY_MATRIX, IDENTITY_QUATERNION, multiplyMatrix, normalizeQuaternion, transformBounds, transformPoint, uniteBounds } from "./scenemath.js";
 
 
 //==============================================================================
@@ -19,8 +18,7 @@ const TERRAIN_CELL_LIMIT = 128; // 테두리와 뼈대 선으로 그리는 지�
 
 
 //==============================================================================
-// 물체의 모양 읽기와 화면에서 고르기. (엔진에 고르기가 없어 도구가 CPU 로 잰다)
-// - 상자로 먼저 거르고 맞은 것만 세모까지 본다. 모델은 지금 자세의 꼭짓점을 셈해 담아 둔다.
+// 물체의 모양 읽기와 화면에서 고르기. (고르기는 엔진의 Scene3D.raycast 다, 여기는 이름으로 바꾸고 뿌리기를 뺀다)
 //==============================================================================
 export class ScenePicker {
 	//==============================================================================
@@ -29,7 +27,6 @@ export class ScenePicker {
 	/** @private @type { SceneDocument } */ #document;
 	/** @private @type { WeakMap<object, object> } */ #meshCache; // 물체의 mesh → { positions, indices, bounds }.
 	/** @private @type { Map<string, object> } */ #shapeCache; // 도형의 치수 → 같은 것.
-	/** @private @type { WeakMap<object, object> } */ #poseCache; // SkinnedModel → { time, clipName, partList }.
 	/** @private @type { WeakMap<object, object> } */ #fitCache; // 물체의 문서 → { model, bounds, fitMatrix }.
 	/** @private @type { WeakMap<object, Array<object>> } */ #prefabCache; // 프리팹 안의 첫 물체 → 보이는 모양들. (프리팹을 다시 펼치면 물체가 새것이라 저절로 낡는다)
 	/** @private @type { WeakMap<object, object> } */ #terrainCache; // TerrainData → { revision, geometry }. (테두리와 뼈대 선에 쓰는 성긴 격자)
@@ -41,7 +38,6 @@ export class ScenePicker {
 		this.#document = document;
 		this.#meshCache = new System.WeakMap();
 		this.#shapeCache = new System.Map();
-		this.#poseCache = new System.WeakMap();
 		this.#fitCache = new System.WeakMap();
 		this.#prefabCache = new System.WeakMap();
 		this.#terrainCache = new System.WeakMap();
@@ -283,20 +279,7 @@ export class ScenePicker {
 		if (model === null) {
 			return [];
 		}
-		const time = sceneObject.getAnimationTime();
-		const clipName = object.animation !== undefined ? String(object.animation.clip) : "";
-		const cached = this.#poseCache.get(model);
-		if (cached !== undefined && cached.time === time && cached.clipName === clipName) {
-			return cached.partList;
-		}
-		const skinList = model.getSkinList();
-		const partList = model.getDrawableList().map((drawable) => {
-			const { positions, joints, weights, indices } = drawable.meshDescription;
-			const posedPositions = poseVertices(positions, joints, weights, skinList[drawable.skinIndex].jointMatrixArray);
-			return { positions: posedPositions, indices: indices !== undefined && indices !== null ? indices : System.Array.from({ length: positions.length / 3 }, (item, index) => index) };
-		});
-		this.#poseCache.set(model, { time: time, clipName: clipName, partList: partList });
-		return partList;
+		return readModelParts(model);
 	}
 
 	//==============================================================================
@@ -308,61 +291,11 @@ export class ScenePicker {
 	 * @returns { object | null } { name, distance, point, normal }.
 	 */
 	pick(ray, isIgnored = () => false) {
-		const layout = this.#document.getLayout();
-		const candidateList = [];
-		let nearest = null;
-		for (const object of layout.getObjects()) {
-			if ((!isShapedObject(object) && object.prefab === undefined) || isIgnored(object.name) || !layout.isShown(object.name)) {
-				continue;
-			}
-			for (const shape of this.readShapeList(object.name)) {
-				if (shape.object.terrain !== undefined) {
-					const hit = shape.sceneObject !== null && shape.sceneObject.getTerrain() !== null ? raycastTerrain(shape.sceneObject, ray) : null;
-					if (hit !== null && (nearest === null || hit.distance < nearest.distance)) {
-						nearest = { name: object.name, distance: hit.distance, matrix: null, normal: hit.normal };
-					}
-					continue;
-				}
-				const item = this.#readDrawItem(shape);
-				const inverseMatrix = item !== null ? invertMatrix(item.matrix) : null;
-				if (inverseMatrix === null) {
-					continue;
-				}
-				// 클립이 도는 모델은 자세가 상자를 벗어날 수 있어 넉넉히 잡는다.
-				const restBounds = item.mesh !== undefined ? this.readMeshGeometry(item.mesh).bounds : growBounds(this.#readModelFit(shape).bounds, shape.object.animation !== undefined ? 0.6 : 0.02);
-				const localRay = { origin: transformPoint(inverseMatrix, ray.origin), direction: transformDirection(inverseMatrix, ray.direction) };
-				const distance = intersectRayBounds(localRay, restBounds);
-				if (distance !== null) {
-					candidateList.push({ name: object.name, shape: shape, distance: distance, localRay: localRay, matrix: item.matrix });
-				}
-			}
-		}
-		candidateList.sort((first, second) => first.distance - second.distance);
-		for (const candidate of candidateList) {
-			if (nearest !== null && candidate.distance > nearest.distance) {
-				break;
-			}
-			for (const part of this.#readPartList(candidate.shape)) {
-				const hit = intersectRayTriangles(candidate.localRay, part.positions, part.indices);
-				if (hit !== null && (nearest === null || hit.distance < nearest.distance)) {
-					nearest = { name: candidate.name, distance: hit.distance, matrix: candidate.matrix, localNormal: hit.normal };
-				}
-			}
-		}
-		if (nearest === null) {
-			return null;
-		}
-		if (nearest.matrix === null) {
-			return { name: nearest.name, distance: nearest.distance, point: addVector(ray.origin, scaleVector(ray.direction, nearest.distance)), normal: nearest.normal };
-		}
-		// 면의 법선은 역행렬의 전치로 옮긴다. (크기가 축마다 달라도 곧게)
-		const inverse = invertMatrix(nearest.matrix);
-		const [x, y, z] = nearest.localNormal;
-		let normal = normalizeVector([inverse[0] * x + inverse[1] * y + inverse[2] * z, inverse[4] * x + inverse[5] * y + inverse[6] * z, inverse[8] * x + inverse[9] * y + inverse[10] * z]);
-		if (dotVector(normal, ray.direction) > 0) {
-			normal = scaleVector(normal, -1);
-		}
-		return { name: nearest.name, distance: nearest.distance, point: addVector(ray.origin, scaleVector(ray.direction, nearest.distance)), normal: normal };
+		const scene = this.#document.getScene();
+		// 뿌리기는 고르지 않고 지나친다. (심은 것은 뿌리기 도구가 고른다)
+		const filter = (object, prefabObject) => !isIgnored(object.getName()) && (prefabObject !== null ? prefabObject : object).getFoliage() === null;
+		const hit = scene !== null ? scene.raycast(Vector3.create(...ray.origin), Vector3.create(...ray.direction), System.Infinity, { filter: filter }) : null;
+		return hit !== null ? { name: hit.object.getName(), distance: hit.distance, point: hit.position.toArray(), normal: hit.normal.toArray() } : null;
 	}
 
 	//==============================================================================
@@ -439,32 +372,4 @@ function readTerrainCorners(shape, ray) {
 //==============================================================================
 function createTranslation(matrix) {
 	return composeMatrix([matrix[12], matrix[13], matrix[14]], IDENTITY_QUATERNION, [1, 1, 1]);
-}
-
-function growBounds(bounds, amount) {
-	const margin = System.Math.max(...bounds.maximum.map((value, axis) => value - bounds.minimum[axis])) * amount;
-	return { minimum: bounds.minimum.map((value) => value - margin), maximum: bounds.maximum.map((value) => value + margin) };
-}
-
-//==============================================================================
-// 꼭짓점을 관절 행렬로 옮기기.
-//==============================================================================
-function poseVertices(positions, joints, weights, matrices) {
-	const result = new System.Float32Array(positions.length);
-	for (let vertexIndex = 0; vertexIndex * 3 < positions.length; ++vertexIndex) {
-		const x = positions[vertexIndex * 3];
-		const y = positions[vertexIndex * 3 + 1];
-		const z = positions[vertexIndex * 3 + 2];
-		for (let slot = 0; slot < 4; ++slot) {
-			const weight = weights[vertexIndex * 4 + slot];
-			const offset = joints[vertexIndex * 4 + slot] * 16;
-			if (!(weight > 0) || offset + 16 > matrices.length) {
-				continue;
-			}
-			for (let row = 0; row < 3; ++row) {
-				result[vertexIndex * 3 + row] += weight * (matrices[offset + row] * x + matrices[offset + 4 + row] * y + matrices[offset + 8 + row] * z + matrices[offset + 12 + row]);
-			}
-		}
-	}
-	return result;
 }

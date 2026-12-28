@@ -10147,6 +10147,30 @@
 			"vanilla-engine": {
 				"module": "core/engine",
 				"class": "Engine",
+				"name": "set_foliage_density_scale"
+			},
+			"vanilla.js": {
+				"module": "core/engine",
+				"class": "Engine",
+				"name": "setFoliageDensityScale"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "core/engine",
+				"class": "Engine",
+				"name": "get_foliage_density_scale"
+			},
+			"vanilla.js": {
+				"module": "core/engine",
+				"class": "Engine",
+				"name": "getFoliageDensityScale"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "core/engine",
+				"class": "Engine",
 				"name": "get_time_manager"
 			},
 			"vanilla.js": {
@@ -28763,6 +28787,18 @@
 			"vanilla-engine": {
 				"module": "graphics3d/scene3d",
 				"class": "Scene3D",
+				"name": "raycast"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/scene3d",
+				"class": "Scene3D",
+				"name": "raycast"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/scene3d",
+				"class": "Scene3D",
 				"name": "get_renderer"
 			},
 			"vanilla.js": {
@@ -31371,6 +31407,30 @@
 				"module": "graphics3d/skinnedmodel",
 				"class": "SkinnedModel",
 				"name": "setAnimationTime"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/skinnedmodel",
+				"class": "SkinnedModel",
+				"name": "set_animation_loop"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/skinnedmodel",
+				"class": "SkinnedModel",
+				"name": "setAnimationLoop"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/skinnedmodel",
+				"class": "SkinnedModel",
+				"name": "is_animation_loop"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/skinnedmodel",
+				"class": "SkinnedModel",
+				"name": "isAnimationLoop"
 			}
 		},
 		{
@@ -38007,6 +38067,18 @@
 				"module": "graphics3d/camera3d",
 				"class": "Camera3D",
 				"name": "unprojectToPlane"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/camera3d",
+				"class": "Camera3D",
+				"name": "unproject_to_ray"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/camera3d",
+				"class": "Camera3D",
+				"name": "unprojectToRay"
 			}
 		},
 		{

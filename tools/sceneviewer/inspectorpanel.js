@@ -9,7 +9,7 @@ import { isSameSceneValue, MATERIAL_TYPE_LIST, MESH_PARAMETER_TABLE } from "../.
 import { FOLIAGE_PRESET_LIST, FOLIAGE_TYPE_LIMIT, readTypeList } from "./foliageassets.js";
 import { FOLIAGE_BRUSH_LIST, readTypeTitle } from "./foliagetool.js";
 import { isSpotLight, parseId, readCameraView } from "./placement.js";
-import { countMaterialUsers } from "./sceneedits.js";
+import { attach, countMaterialUsers } from "./sceneedits.js";
 import { readModelCredit } from "./scenefile.js";
 import { isGroundObject, isShapedObject, NameMaker, readList, readTexturePath, readTransform, readValue, ROTATION_DIGIT_COUNT, writeValue } from "./scenedata.js";
 import { clampValue, convertEulerToQuaternion, convertQuaternionToEuler, DEGREES_PER_RADIAN, readBoundsSize, roundValue, roundVector } from "./scenemath.js";
@@ -117,7 +117,7 @@ export class InspectorPanel {
 				const prefabKey = object.prefab !== undefined ? `${object.prefab} ${this.#document.hasMissingFile(object)}` : "";
 				const terrainKey = object.terrain !== undefined ? `${this.#readTerrainLayers(object).length} ${this.#viewport.getTool("terrain").getSettings().layerIndex} ${this.#document.readTerrainData(key) !== null} ${object.terrain.materialType}` : "";
 				const foliageKey = object.foliage !== undefined ? this.#readFoliageKey(object) : "";
-				return `${id} ${modelKey} ${prefabKey} ${terrainKey} ${foliageKey} ${object.mesh !== undefined ? object.mesh.type : ""} ${object.material} ${System.JSON.stringify(System.Object.keys(object.userData !== undefined ? object.userData : {}))}`;
+				return `${id} ${modelKey} ${prefabKey} ${terrainKey} ${foliageKey} ${object.mesh !== undefined ? object.mesh.type : ""} ${object.light !== undefined ? object.light.type : ""} ${object.material} ${System.JSON.stringify(System.Object.keys(object.userData !== undefined ? object.userData : {}))}`;
 			}
 			if (kind === "material") {
 				const material = readList(data, "materials").find((entry) => entry.name === key);
@@ -474,10 +474,14 @@ export class InspectorPanel {
 		const first = objectList[0];
 		const isAllTerrain = objectList.every((object) => object.terrain !== undefined);
 		const isAllFoliage = objectList.every((object) => object.foliage !== undefined);
+		const isAllLight = objectList.every((object) => object.light !== undefined);
 		const isSlot = first.isSlot === true && first.model === undefined && first.mesh === undefined && first.prefab === undefined && !isGroundObject(first);
-		const detail = nameList.length > 1 ? "" : (isAllMesh ? readViewerText("mesh." + first.mesh.type) : (isAllModel ? first.model : (isAllPrefab ? readViewerText("prefab") : readViewerText(isAllTerrain ? "terrain" : (isAllFoliage ? "foliage" : (isSlot ? "slotEmpty" : "emptyObject"))))));
-		this.#buildHeader(isAllMesh ? "mesh" : (isAllModel ? "model" : (isAllPrefab ? "prefab" : (isAllTerrain ? "terrain" : (isAllFoliage ? "foliage" : "folder")))), nameList, idList, detail).classList.toggle("isPrefab", isAllPrefab);
+		const detail = nameList.length > 1 ? "" : (isAllMesh ? readViewerText("mesh." + first.mesh.type) : (isAllModel ? first.model : (isAllPrefab ? readViewerText("prefab") : readViewerText(isAllTerrain ? "terrain" : (isAllFoliage ? "foliage" : (isSlot ? "slotEmpty" : (isAllLight ? (isSpotLight(first.light) ? "spotLight" : "pointLight") : "emptyObject")))))));
+		this.#buildHeader(isAllMesh ? "mesh" : (isAllModel ? "model" : (isAllPrefab ? "prefab" : (isAllTerrain ? "terrain" : (isAllFoliage ? "foliage" : (isAllLight ? (isSpotLight(first.light) ? "spot" : "light") : "folder"))))), nameList, idList, detail).classList.toggle("isPrefab", isAllPrefab);
 		this.#buildTransform(this.#addSection("placement"), objectList.some(isGroundObject));
+		if (isAllLight) {
+			this.#buildObjectLight(nameList);
+		}
 		if (isAllTerrain) {
 			this.#buildTerrain(nameList, objectList);
 		}
@@ -728,6 +732,7 @@ export class InspectorPanel {
 			},
 		});
 		this.#addToggle(parent, "isPlaying", ["animation", "isPlaying"], { readIsOn: (value) => value !== false, isShown: hasAnimation, write: (data, isOn) => this.#handlers.writePlaying(data, name, isOn) });
+		this.#addToggle(parent, "loop", ["animation", "isLoop"], { readIsOn: (value) => value !== false, isOnRemoved: true, offValue: false, isShown: hasAnimation });
 		this.#addNumber(parent, "timeScale", ["animation", "timeScale"], { defaultValue: 1, minimum: 0, maximum: 3, step: 0.05, isShown: hasAnimation });
 	}
 
@@ -1290,6 +1295,11 @@ export class InspectorPanel {
 		this.#addTypeNumber(parent, "fadeRatio", "fadeRatio", row, { minimum: 0, maximum: 1 });
 		this.#addTypeNumber(parent, "shadowDistance", "shadowDistance", row, { minimum: 0, step: 1, digitCount: 0, unit: "m" });
 		this.#addTypeNumber(parent, "windInfluence", "windInfluence", row, { minimum: 0, maximum: 2 });
+		const scalingField = new ToggleField({ label: readViewerText("isDensityScaled"), change: (isOn) => {
+			row.preview("isDensityScaled", { isDensityScaled: isOn });
+			row.commit();
+		} });
+		this.#addRow(parent, "isDensityScaled", [scalingField.getElement()], { refresh: () => scalingField.setValue(row.readType().isDensityScaled) }).title = readViewerText("isDensityScaledHint");
 		this.#buildFoliageMeshRows(parent, row, levels);
 		const writeMaterial = (data, value) => levels.reduce((result, level, levelIndex) => writeValue(result, [...this.#composeFoliageLevelPath(row, levelIndex), "material"], value), data);
 		if (levels.length > 0) {
@@ -1379,6 +1389,7 @@ export class InspectorPanel {
 		const light = readValue(this.#document.getData(), this.#baseList[0]);
 		const isSpot = isSpotLight(light);
 		this.#buildHeader(isSpot ? "spot" : "light", [`${readViewerText(isSpot ? "spotLight" : "pointLight")} ${System.Number(keyList[0]) + 1}`], idList, readViewerText("lightNameNotice"));
+		this.#addButtons(this.#bodyElement, [{ icon: "light", text: readViewerText("convertLight"), title: readViewerText("convertLightHint"), click: () => this.#handlers.execute("convertLight") }]);
 		const parent = this.#addSection("light");
 		const isAnySpot = () => this.#readShared([], undefined, (value) => value !== undefined && isSpotLight(value)) === true;
 		this.#addSelect(parent, "lightType", ["direction"], {
@@ -1389,15 +1400,38 @@ export class InspectorPanel {
 				return writeValue(result, base, isNextSpot ? { ...rest, direction: [0, -1, 0], innerConeAngle: 0.35, outerConeAngle: 0.6 } : rest);
 			}, data),
 		});
+		this.#buildLightRows(parent, isAnySpot);
+		const placement = this.#addSection("placement");
+		this.#addVector(placement, "position", ["position"], { defaultValue: [0, 0, 0] });
+		this.#addVector(placement, "lightDirection", ["direction"], { defaultValue: [0, -1, 0], isShown: isAnySpot });
+	}
+
+	//==============================================================================
+	// 물체에 단 빛. (자리와 방향은 물체의 것, 스포트라이트는 물체의 -Z 를 비춘다)
+	//==============================================================================
+	#buildObjectLight(nameList) {
+		const parent = this.#addSection("light");
+		this.#withBase(nameList.map((name) => ["objects", { name: name }, "light"]), () => {
+			const isAnySpot = this.#bind(() => this.#readShared([], undefined, (value) => value !== undefined && isSpotLight(value)) === true);
+			this.#addSelect(parent, "lightType", ["type"], {
+				readItems: () => [{ value: false, text: readViewerText("pointLight") }, { value: true, text: readViewerText("spotLight") }],
+				read: isAnySpot,
+				write: this.#bind((data, isNextSpot) => this.#baseList.reduce((result, base) => {
+					const { innerConeAngle, outerConeAngle, castsShadow, ...rest } = readValue(result, base);
+					return writeValue(result, base, isNextSpot ? { ...rest, type: "spot", innerConeAngle: 0.35, outerConeAngle: 0.6 } : { ...rest, type: "point" });
+				}, data)),
+			});
+			this.#buildLightRows(parent, isAnySpot);
+		});
+	}
+
+	#buildLightRows(parent, isAnySpot) {
 		this.#addColor(parent, "color", ["color"], { defaultValue: [1, 1, 1] });
 		this.#addNumber(parent, "intensity", ["intensity"], { defaultValue: 1, minimum: 0, maximum: 30, step: 0.05 });
 		this.#addNumber(parent, "lightRange", ["range"], { defaultValue: 0, minimum: 0, maximum: 30, step: 0.1 });
 		this.#addNumber(parent, "innerConeAngle", ["innerConeAngle"], { defaultValue: 0, minimum: 0, maximum: 89, step: 1, digitCount: 1, ratio: DEGREES_PER_RADIAN, isShown: isAnySpot });
 		this.#addNumber(parent, "outerConeAngle", ["outerConeAngle"], { defaultValue: 0.6, minimum: 1, maximum: 89, step: 1, digitCount: 1, ratio: DEGREES_PER_RADIAN, isShown: isAnySpot });
 		this.#addToggle(parent, "castsShadow", ["castsShadow"], { isShown: isAnySpot });
-		const placement = this.#addSection("placement");
-		this.#addVector(placement, "position", ["position"], { defaultValue: [0, 0, 0] });
-		this.#addVector(placement, "lightDirection", ["direction"], { defaultValue: [0, -1, 0], isShown: isAnySpot });
 	}
 
 	//==============================================================================
@@ -1424,8 +1458,20 @@ export class InspectorPanel {
 			this.#addNumber(clip, "farDistance", ["farDistance"], { defaultValue: 1000, step: 1, digitCount: 3 });
 		}
 		const placement = this.#addSection("placement");
+		this.#addParentRow(placement);
 		this.#addVector(placement, "eyePosition", ["eyePosition"], { defaultValue: [0, 0, 5] });
 		this.#addVector(placement, "targetPosition", ["targetPosition"], { defaultValue: [0, 0, 0] });
+	}
+
+	//==============================================================================
+	// 카메라와 반사 프로브가 달린 물체. (자리와 보는 곳은 그 물체의 좌표다)
+	//==============================================================================
+	#addParentRow(parent) {
+		const idList = this.#document.getSelection();
+		this.#addSelect(parent, "attachedParent", ["parent"], {
+			readItems: () => [{ value: undefined, text: readViewerText("attachedNone") }, ...readList(this.#document.getData(), "objects").map((object) => ({ value: object.name, text: object.name }))],
+			write: (data, name) => attach(data, this.#document.getLayout(), idList, name !== undefined ? name : null),
+		});
 	}
 
 	//==============================================================================
@@ -1443,7 +1489,7 @@ export class InspectorPanel {
 					return writeValue(data, ["cameras", { name: name }], rest);
 				}
 				// 바꿔도 보이는 크기가 그대로이게 높이를 셈한다.
-				const view = readCameraView(camera, this.#viewport.readBounds);
+				const view = readCameraView(camera, this.#document.getLayout(), this.#viewport.readBounds);
 				const distance = System.Math.hypot(...view.eye.map((value, axis) => value - view.target[axis]));
 				return writeValue(data, ["cameras", { name: name }], { ...camera, isOrthographic: true, orthographicHeight: roundValue(2 * distance * System.Math.tan((camera.fieldOfView !== undefined ? camera.fieldOfView : 0.8) * 0.5), 4) });
 			},
@@ -1459,6 +1505,7 @@ export class InspectorPanel {
 	//==============================================================================
 	#buildProbe() {
 		const parent = this.#addSection("placement");
+		this.#addParentRow(parent);
 		this.#addVector(parent, "position", ["position"], { defaultValue: [0, 0, 0] });
 		this.#addVector(parent, "probeMinimum", ["minimum"], { defaultValue: [-1, -1, -1] });
 		this.#addVector(parent, "probeMaximum", ["maximum"], { defaultValue: [1, 1, 1] });

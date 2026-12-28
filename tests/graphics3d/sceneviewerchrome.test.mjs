@@ -70,6 +70,29 @@ try {
 	await dropFiles(page, [["light.hdr", { bytes: [...hdrHeader, ...Array.from({ length: 8 }, () => [128, 100, 80, 129]).flat()] }]]);
 	await waitForData(page, (data) => data.environment !== undefined && data.environment.file === "light.hdr" && data.environment.isSkyVisible === true);
 
+	// 루프를 끄면 문서에 적히고, 끝에서 멈추면 재생 단추로 돌아와 처음부터 다시 돈다.
+	const loopPage = await openViewer(`?scene=studio&model=${FOX_ADDRESS}&lang=en`);
+	await waitForStatus(loopPage, "Ready");
+	const readClip = () => loopPage.evaluate(() => {
+		const object = window.sceneViewer.getDocument().getScene().findObject("model");
+		return { time: object.getAnimationTime(), duration: object.getModel().getAnimationList().find((clip) => clip.name === "Survey").duration };
+	});
+	const readPlayTitle = () => loopPage.evaluate(() => document.querySelector(".animationBar .playButton").title);
+	await loopPage.evaluate(() => document.querySelector(".animationBar .playButton + button").click());
+	await waitForData(loopPage, (data) => data.objects.find((object) => object.name === "model").animation.isLoop === false);
+	checkEqual(await readPlayTitle(), "Pause", "도는 동안은 일시 정지 단추");
+	await loopPage.evaluate(() => window.sceneViewer.getDocument().getScene().update(100));
+	await loopPage.waitForFunction(() => document.querySelector(".animationBar .playButton").title === "Play", { timeout: 60000 });
+	const endedClip = await readClip();
+	checkEqual(endedClip.time, endedClip.duration, "루프를 끈 클립은 끝에서 멈춘다");
+	checkEqual(JSON.stringify(JSON.parse((await downloadSceneText(loopPage)).text).objects.find((object) => object.name === "model").animation), `{"clip":"Survey","isLoop":false}`, "끝난 채로 저장해도 게임에서는 처음부터 돈다");
+	await loopPage.evaluate(() => document.querySelector(".animationBar .playButton").click());
+	await loopPage.waitForFunction(() => document.querySelector(".animationBar .playButton").title === "Pause", { timeout: 60000 });
+	check((await readClip()).time < endedClip.duration, "재생 단추로 처음부터 다시 돈다");
+	await loopPage.evaluate(() => document.querySelector(".animationBar .playButton + button").click());
+	await waitForData(loopPage, (data) => data.objects.find((object) => object.name === "model").animation.isLoop === undefined);
+	await loopPage.close();
+
 	//==============================================================================
 	// 3. 고쳐서 내려받기.
 	//==============================================================================
@@ -139,7 +162,12 @@ try {
 	await waitForStatus(fbxPage, "Ready");
 	await dropFiles(fbxPage, [fbxFile]);
 	await waitForStatus(fbxPage, "Ready with warnings");
-	check((await fbxPage.evaluate(() => document.body.innerText)).includes(`"pattern.png"`), "없는 텍스처의 이름이 상태줄에 뜬다");
+	const readScreenText = () => fbxPage.evaluate(() => document.body.innerText);
+	check((await readScreenText()).includes(`Texture "pattern.png" was not found. Looked in: textures/pattern.png, pattern.png.`), "없는 텍스처를 영어 화면에는 영어로 알린다: " + (await readScreenText()).slice(-400));
+	checkEqual((await readScreenText()).match(/[가-힣]+/g)?.filter((text) => text !== "한국어").join() ?? "", "", "영어 화면에 한국어가 없다");
+	await dropFiles(fbxPage, [["words.fbx", { text: "; FBX 7.4.0 project file\nFBXHeaderExtension:  {\n}\n" }], ["notes.glb", { text: "hello" }]]);
+	await fbxPage.waitForFunction(() => document.body.innerText.includes("notes.glb is not a GLB or binary FBX file") && document.body.innerText.includes("words.fbx is an ASCII FBX"), { timeout: 60000 });
+	check(!JSON.stringify(await readData(fbxPage)).includes("words.fbx"), "읽지 못하는 모델은 씬에 들이지 않는다");
 	await execute(fbxPage, "togglePlaying");
 	const untexturedImage = await readCanvas(fbxPage);
 	await dropFiles(fbxPage, [patternFile]);
