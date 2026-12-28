@@ -3,7 +3,8 @@
 //==============================================================================
 const System = globalThis;
 import { Matrix4 } from "../base/matrix4.js";
-import { FbxLoader, readPropertyVector } from "./fbxloader.js";
+import { FbxLoader } from "./fbxloader.js";
+import { readNumberProperty, readVectorProperty } from "./fbxproperty.js";
 import { isAbsolutePath, joinScenePath, readSceneDirectory } from "./scene3ddocument.js";
 import { createQuaternionFromFbxEuler } from "./skinnedmodel.js";
 
@@ -14,7 +15,7 @@ import { createQuaternionFromFbxEuler } from "./skinnedmodel.js";
 // - 단위와 축: 파일의 GlobalSettings(UnitScaleFactor 는 단위 하나의 센티미터, UpAxis, FrontAxis)를 뿌리 노드 하나로 풀어 미터와 +Y 위, +Z 앞이 되게 한다. (glTF 와 같은 뜻, 적지 않은 파일은 센티미터와 +Y 위)
 // - 스킨이 없는 메시: 제 노드 하나에 매인 스킨을 붙여 그리게 한다. (노드의 클립도 그대로 따라 움직인다, 3ds Max 의 Geometric 자리도 여기 담는다)
 // - 바깥 텍스처: 파일에 든 그림이 없으면 적힌 상대 경로, 모형 옆의 같은 이름 차례로 찾는다. 찾지 못한 것은 그 그림 없이 그리고 글로 알린다.
-// - 읽지 않는 것: 글로 저장한 FBX, 모프(블렌드 셰이프), 노드의 회전축 옮김(RotationPivot 같은 것), 왼손 좌표.
+// - 읽지 않는 것: 글로 저장한 FBX, 노드의 회전축 옮김(RotationPivot 같은 것), 왼손 좌표.
 //==============================================================================
 
 
@@ -203,31 +204,6 @@ function isReadableImage(bytes) {
 //==============================================================================
 function composeImageWarning(name) {
 	return `텍스처 "${name}" 은(는) 읽지 못하는 꼴이다. (PNG, JPEG, WebP, GIF, BMP 를 읽는다)`;
-}
-
-//==============================================================================
-// Properties70 의 레코드 찾기. (없으면 undefined)
-//==============================================================================
-function findProperty(record, name) {
-	const properties70Node = record !== undefined ? record.children.find((child) => child.name === "Properties70") : undefined;
-	return properties70Node !== undefined ? properties70Node.children.find((child) => child.properties.length > 0 && child.properties[0].value === name) : undefined;
-}
-
-//==============================================================================
-// Properties70 의 벡터. (없으면 처음 값)
-//==============================================================================
-function readVectorProperty(record, name, defaultVector) {
-	const property = findProperty(record, name);
-	const vector = property !== undefined ? readPropertyVector(property) : null;
-	return vector !== null ? vector : defaultVector;
-}
-
-//==============================================================================
-// Properties70 의 수. (없으면 처음 값)
-//==============================================================================
-function readNumberProperty(record, name, defaultValue) {
-	const property = findProperty(record, name);
-	return property !== undefined && property.properties.length > 4 && typeof property.properties[4].value === "number" ? property.properties[4].value : defaultValue;
 }
 
 //==============================================================================

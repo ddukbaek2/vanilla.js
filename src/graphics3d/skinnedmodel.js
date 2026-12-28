@@ -6,6 +6,7 @@ import { Object } from "../base/object.js";
 import { Matrix4 } from "../base/matrix4.js";
 import { Quaternion } from "../base/quaternion.js";
 import { CUBIC_SPLINE_GROUP_COUNT, sampleCubicSpline } from "./cubicspline.js";
+import { retargetFbxMorphChannel, splitFbxMorphTargets } from "./fbxblendshape.js";
 import { FbxLoader } from "./fbxloader.js";
 import { LitMaterial } from "./litmaterial.js";
 import { readContextLossCount, SkinnedModelAsset } from "./skinnedmodelasset.js";
@@ -303,21 +304,16 @@ export function createQuaternionFromFbxEuler(xDegree, yDegree, zDegree) {
 
 //==============================================================================
 // FBX 애니메이션 채널 변환. (회전 = 오일러 도 → 사전회전 합성 쿼터니언 4성분)
-// - resolveNodeIndex 로 대상 노드 인덱스를 재지정한다. (본 이름 매칭 리타게팅용)
+// - 채널마다 대상 노드 인덱스를 따로 받는다. (본 이름 매칭 리타게팅용)
 //==============================================================================
 /**
  * @param { object } sceneData
- * @param { object } fbxAnimation
- * @param { function(number): (number | undefined) } resolveNodeIndex
+ * @param { Array<{ nodeIndex: number, channel: object }> } targetList 대상 노드 인덱스와 FBX 채널.
  * @returns { object[] }
  */
-function convertFbxAnimationChannels(sceneData, fbxAnimation, resolveNodeIndex) {
+function convertFbxAnimationChannels(sceneData, targetList) {
 	const channels = [];
-	for (const fbxChannel of fbxAnimation.channels) {
-		const targetNodeIndex = resolveNodeIndex(fbxChannel.nodeIndex);
-		if (targetNodeIndex === undefined) {
-			continue;
-		}
+	for (const { nodeIndex: targetNodeIndex, channel: fbxChannel } of targetList) {
 		if (fbxChannel.path === "rotation") {
 			const sourceFbxNode = sceneData.nodeList[fbxChannel.nodeIndex];
 			const preRotationQuaternion = createQuaternionFromFbxEuler(sourceFbxNode.preRotationDegrees[0], sourceFbxNode.preRotationDegrees[1], sourceFbxNode.preRotationDegrees[2]);
@@ -1265,6 +1261,7 @@ export class SkinnedModel extends Object {
 	//==============================================================================
 	// FBX 중간 표현 해석. (GL 무관, 노드 / 스킨 / 애니메이션을 채우고 중립 메시 / 머티리얼 서술을 돌려준다)
 	// - 본이 없는 클러스터는 단위 조인트, 배열 밖 정점 번호는 건너뛴다. 원본처럼 스킨이 붙은 메시만 담는다.
+	// - 블렌드 셰이프는 GLB 의 것과 같은 모프 타깃이다. (이름은 채널의 이름, 처음 가중치는 DeformPercent)
 	//==============================================================================
 	/**
 	 * @param { object } sceneData FbxLoader 가 읽은 중간 표현.
@@ -1434,6 +1431,7 @@ export class SkinnedModel extends Object {
 			const ownerNode = findNodeByGeometryId(skinDeformer.geometryId);
 			const ownerMaterialIds = ownerNode ? ownerNode.materialIds : [];
 			const nodeIndex = ownerNode ? sceneData.nodeList.indexOf(ownerNode) : -1;
+			const morphTargets = geometry.morphTargets ?? [];
 			const subMeshList = SkinnedModel.splitFbxCornersByMaterial(geometry.materialIndexPerTriangle, {
 				positions: geometry.positions,
 				normals: geometry.normals,
@@ -1457,15 +1455,15 @@ export class SkinnedModel extends Object {
 					materialIndex: materialIndex,
 					materialName: materialIndex !== -1 ? sceneData.materialById.get(materialId).name : "",
 					nodeIndex: nodeIndex,
-					morphTargets: [],
-					morphWeights: new System.Float32Array(0),
+					morphTargets: splitFbxMorphTargets(morphTargets, geometry.materialIndexPerTriangle, subMesh.localMaterialIndex),
+					morphWeights: System.Float32Array.from(morphTargets, (morphTarget) => morphTarget.weight),
 				});
 			}
 		}
 
 		// 애니메이션 구성. (회전 채널은 오일러 도 → 사전회전 합성 쿼터니언 4성분으로 변환)
 		this.#animationList = sceneData.animationList.map((fbxAnimation) => {
-			const channels = convertFbxAnimationChannels(sceneData, fbxAnimation, (nodeIndex) => nodeIndex);
+			const channels = convertFbxAnimationChannels(sceneData, fbxAnimation.channels.map((channel) => ({ nodeIndex: channel.nodeIndex, channel: channel })));
 			return { name: fbxAnimation.name, duration: fbxAnimation.duration, channels: channels };
 		});
 
@@ -1580,10 +1578,18 @@ export class SkinnedModel extends Object {
 		const channelAnimationList = sceneData.animationList.filter((fbxAnimation) => fbxAnimation.channels.length > 0);
 		for (let stackIndex = 0; stackIndex < channelAnimationList.length; ++stackIndex) {
 			const fbxAnimation = channelAnimationList[stackIndex];
-			let channels = convertFbxAnimationChannels(sceneData, fbxAnimation, (nodeIndex) => {
-				const sourceNode = sceneData.nodeList[nodeIndex];
-				return sourceNode ? nodeIndexByName.get(sourceNode.name) : undefined;
-			});
+			const targetList = fbxAnimation.channels.map((channel) => ({ nodeIndex: nodeIndexByName.get(sceneData.nodeList[channel.nodeIndex]?.name), channel: channel })).filter((target) => target.nodeIndex !== undefined);
+			let channels = convertFbxAnimationChannels(sceneData, targetList.flatMap((target) => {
+				if (target.channel.path !== "weights") {
+					return [target];
+				}
+				// 모프 가중치는 타깃의 이름으로 다시 맞춘다. (이 모형의 그 노드에 같은 이름의 타깃이 없으면 뺀다)
+				const drawable = this.#drawableList.find((candidate) => candidate.nodeIndex === target.nodeIndex);
+				const sourceGeometry = sceneData.geometryById.get(sceneData.nodeList[target.channel.nodeIndex].geometryId);
+				const readNames = (morphTargetList) => (morphTargetList ?? []).map((morphTarget) => morphTarget.name);
+				const channel = drawable !== undefined && sourceGeometry !== undefined ? retargetFbxMorphChannel(target.channel, readNames(sourceGeometry.morphTargets), readNames(drawable.morphTargetList)) : null;
+				return channel !== null ? [{ nodeIndex: target.nodeIndex, channel: channel }] : [];
+			}));
 			if (ignoreTranslation) {
 				channels = channels.filter((channel) => channel.path !== "translation");
 			}

@@ -4,6 +4,8 @@
 const System = globalThis;
 import { Object } from "../base/object.js";
 import { isResponseSuccess } from "../resource/responsecheck.js";
+import { attachFbxBlendShapes, createFbxMorphChannels } from "./fbxblendshape.js";
+import { readFbxObjectName, readPropertyVector } from "./fbxproperty.js";
 
 
 //==============================================================================
@@ -30,47 +32,12 @@ function readExactInteger(bigValue) {
 	return bigValue;
 }
 
-//==============================================================================
-// Properties70 레코드의 벡터 값 읽기. (P: 이름, 타입, 레이블, 플래그, x, y, z, 모자라면 null)
-//==============================================================================
-/**
- * @param { object } propertyRecord
- * @returns { number[] | null }
- * @private
- */
-export function readPropertyVector(propertyRecord) {
-	const properties = propertyRecord.properties;
-	if (properties.length < 7) {
-		return null;
-	}
-	const vector = [properties[4].value, properties[5].value, properties[6].value];
-	for (const component of vector) {
-		if (typeof component !== "number") {
-			return null;
-		}
-	}
-	return vector;
-}
-
-//==============================================================================
-// 오브젝트 이름 읽기. (바이너리 FBX 의 "이름\u0000\u0001종류" 꼴에서 종류 꼬리를 뗀다, "Take 001\u0000\u0001AnimStack" 은 "Take 001")
-// - three.js FBXLoader(BinaryReader.getString 이 첫 널 바이트에서 자른다)와 Assimp(FBXDocument 가 "종류::이름" 으로 바꾸고
-//   FBXConverter 가 "Model::", "AnimStack::" 를 뗀다)도 같은 이름을 낸다.
-//==============================================================================
-/**
- * @param { string } fbxName FBX 오브젝트의 두 번째 프로퍼티 글.
- * @returns { string } 종류 꼬리를 뗀 이름. (꼬리가 없으면 그대로)
- */
-function readFbxObjectName(fbxName) {
-	const separatorIndex = fbxName.indexOf("\u0000");
-	return separatorIndex !== -1 ? fbxName.substring(0, separatorIndex) : fbxName;
-}
-
 
 //==============================================================================
 // FBX 로더. (바이너리 FBX → GL 무관 중간 표현 데이터)
 // - 저수준 노드/프로퍼티 파싱 후, 오브젝트/커넥션 그래프를 해석하여
-//   노드 계층 / 스키닝 메시 / 머티리얼 / 임베디드 텍스처 / 골격 애니메이션을 추출한다.
+//   노드 계층 / 스키닝 메시 / 블렌드 셰이프 / 머티리얼 / 임베디드 텍스처 / 골격과 가중치 애니메이션을 추출한다.
+// - 블렌드 셰이프는 지오메트리의 morphTargets([{ name, positionDeltas, normalDeltas, weight }])이고, DeformPercent 의 클립은 path 가 "weights" 인 채널이다.
 // - 결과는 SkinnedModel 이 GL 리소스로 소비한다.
 // - 노드와 애니메이션 스택의 name 은 FBX 이름에서 종류 꼬리("\u0000\u0001Model", "\u0000\u0001AnimStack")를 뗀 것이다. (본 이름 맞추기도 이 이름으로 한다)
 //==============================================================================
@@ -416,7 +383,8 @@ export class FbxLoader extends Object {
 		const textureById = this.interpretTextures(objectsNode, objectConnectionList);
 		const materialById = this.interpretMaterials(objectsNode, propertyConnectionList, textureById);
 		const nodeResult = this.interpretModels(objectsNode, objectConnectionList, geometryById, skinResult.skinDeformerById, materialById);
-		const animationList = this.interpretAnimations(objectsNode, objectConnectionList, propertyConnectionList, nodeResult.nodeIdToIndex);
+		const morphTable = attachFbxBlendShapes(objectsNode, objectConnectionList, geometryById, nodeResult.nodeList);
+		const animationList = this.interpretAnimations(objectsNode, objectConnectionList, propertyConnectionList, nodeResult.nodeIdToIndex, morphTable);
 
 		const sceneData = {
 			nodeList: nodeResult.nodeList,
@@ -990,16 +958,17 @@ export class FbxLoader extends Object {
 	}
 
 	//==============================================================================
-	// 애니메이션 해석. (스택 → 레이어 → 커브노드(T/R/S) → 커브(X/Y/Z))
+	// 애니메이션 해석. (스택 → 레이어 → 커브노드(T/R/S, DeformPercent) → 커브(X/Y/Z))
 	//==============================================================================
 	/**
 	 * @param { object } objectsNode
 	 * @param { object[] } objectConnectionList
 	 * @param { object[] } propertyConnectionList
 	 * @param { Map<number, number> } nodeIdToIndex
+	 * @param { object | null } [morphTable] 블렌드 셰이프 채널의 자리. (interpret 이 준다, 없으면 가중치 채널을 짓지 않는다)
 	 * @returns { object[] }
 	 */
-	interpretAnimations(objectsNode, objectConnectionList, propertyConnectionList, nodeIdToIndex) {
+	interpretAnimations(objectsNode, objectConnectionList, propertyConnectionList, nodeIdToIndex, morphTable = null) {
 		// 커브 / 커브노드 / 레이어 / 스택 수집.
 		const curveById = new System.Map();
 		const curveNodeById = new System.Map();
@@ -1016,7 +985,7 @@ export class FbxLoader extends Object {
 				});
 			}
 			else if (objectNode.name === "AnimationCurveNode") {
-				curveNodeById.set(objectId, { targetNodeId: null, targetProperty: null, curveByChannel: {} });
+				curveNodeById.set(objectId, { targetNodeId: null, targetProperty: null, targetMorphChannelId: null, curveByChannel: {} });
 			}
 			else if (objectNode.name === "AnimationLayer") {
 				layerIds.push(objectId);
@@ -1038,6 +1007,9 @@ export class FbxLoader extends Object {
 				curveNode.targetNodeId = connection.destinationId;
 				curveNode.targetProperty = connection.propertyName;
 			}
+			else if (curveNodeById.has(connection.sourceId) && morphTable !== null && morphTable.channelById.has(connection.destinationId)) {
+				curveNodeById.get(connection.sourceId).targetMorphChannelId = connection.destinationId;
+			}
 		}
 
 		// 레이어 → 스택 소속 + 커브노드 → 레이어 소속.
@@ -1056,8 +1028,12 @@ export class FbxLoader extends Object {
 		const animationList = [];
 		for (const [stackId, stack] of stackById) {
 			const channelList = [];
+			const curveIdByMorphChannelId = new System.Map();
 			let duration = 0;
 			for (const [curveNodeId, curveNode] of curveNodeById) {
+				if (curveNode.targetMorphChannelId !== null && stack.layerIds.includes(layerIdByCurveNodeId.get(curveNodeId)) && curveById.has(curveNode.curveByChannel.DeformPercent)) {
+					curveIdByMorphChannelId.set(curveNode.targetMorphChannelId, curveNode.curveByChannel.DeformPercent);
+				}
 				if (curveNode.targetNodeId === null || !nodeIdToIndex.has(curveNode.targetNodeId)) {
 					continue;
 				}
@@ -1069,6 +1045,12 @@ export class FbxLoader extends Object {
 				if (channelResult) {
 					channelList.push(channelResult.channel);
 					duration = System.Math.max(duration, channelResult.duration);
+				}
+			}
+			if (curveIdByMorphChannelId.size > 0) {
+				for (const channel of createFbxMorphChannels(morphTable, curveIdByMorphChannelId, curveById, (curveId, keyTime) => this.sampleCurveAtTime(curveId, curveById, keyTime), FBX_TIME_UNIT)) {
+					channelList.push(channel);
+					duration = System.Math.max(duration, channel.times[channel.times.length - 1]);
 				}
 			}
 			animationList.push({ name: stack.name, duration: duration, channels: channelList });
