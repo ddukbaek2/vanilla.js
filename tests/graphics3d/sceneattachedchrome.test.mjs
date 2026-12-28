@@ -63,8 +63,8 @@ try {
 	await execute(page, "convertLight");
 	let data = await readData(page);
 	check(data.light.pointLights === undefined && data.objects.length === 4, "이름 없는 빛이 물체가 된다");
-	checkEqual((await readSelection(page)).join(), "object:Point Light,object:Spot Light", "바뀐 물체를 고른다");
-	checkEqual((await readObject(page, "Spot Light")).light.type, "spot", "방향이 있던 빛은 스포트라이트");
+	checkEqual((await readSelection(page)).join(), "object:point light,object:spot light", "바뀐 물체를 고른다");
+	checkEqual((await readObject(page, "spot light")).light.type, "spot", "방향이 있던 빛은 스포트라이트");
 	const converted = await readEngine(page);
 	const wantedDirection = [0.3, -1, 0.2].map((value) => value / Math.hypot(0.3, 1, 0.2));
 	check(isNear(converted.lights[1].direction, wantedDirection), "비추는 쪽이 같다: " + converted.lights[1].direction);
@@ -75,10 +75,10 @@ try {
 	// 2. 끌어서 달기. (이름 없는 빛은 달면서 물체가 된다)
 	//==============================================================================
 	await dropRow(page, "Point Light 1", "cart");
-	const lamp = await readObject(page, "Point Light");
+	const lamp = await readObject(page, "point light");
 	check(lamp !== undefined && lamp.parent === "cart", "끌어 놓은 빛이 물체에 달린다");
 	check(isNear((await readEngine(page)).lights[1].position, [1, 1.5, 1]), "달아도 비추는 자리는 그대로: " + JSON.stringify(await readEngine(page)));
-	await page.evaluate(() => window.sceneViewer.getDocument().setSelection(["object:Point Light"]));
+	await page.evaluate(() => window.sceneViewer.getDocument().setSelection(["object:point light"]));
 	await pressKeys(page, "F2");
 	await page.keyboard.type("lamp");
 	await page.keyboard.press("Enter");

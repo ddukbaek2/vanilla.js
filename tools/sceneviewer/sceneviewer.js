@@ -83,8 +83,8 @@ const MAXIMUM_NATURAL_SIZE = 40;
 const LAYOUT_STORAGE_KEY = "vanilla.sceneEditor.layout";
 const DEFAULT_LAYOUT = { hierarchy: 236, inspector: 308, assets: 176 };
 const LAYOUT_LIMIT_TABLE = { hierarchy: [170, 460], inspector: [250, 560], assets: [120, 460] };
-// 놓을 때 바닥에서 띄울 높이. (빛, 프로브, 카메라)
-const RAISED_BOUNDS = { minimum: [0, -1.6, 0], maximum: [0, 0, 0] };
+// 놓을 때 바닥에서 띄울 높이와 벽과 천장에서 띄울 틈. (빛, 프로브, 카메라, 벽의 면에 딱 붙은 빛은 그 벽을 비추지 못한다)
+const RAISED_BOUNDS = { minimum: [-0.3, -1.6, -0.3], maximum: [0.3, 0.3, 0.3] };
 
 
 //==============================================================================
@@ -955,7 +955,7 @@ class SceneViewer {
 		document.change("reparent", SceneEdits.reparent(attached, layout, nameList, parentName, beforeName), { selection: converted.selection });
 	}
 
-	#readLightName = (isSpot) => readViewerText(isSpot ? "spotLight" : "pointLight");
+	#readLightName = (isSpot) => readViewerText(isSpot ? "spotLightNewName" : "pointLightNewName");
 
 	//==============================================================================
 	// 이름 없는 빛을 빛을 단 물체로 바꾸기. (이름과 부모를 가질 수 있게)
@@ -2581,7 +2581,7 @@ class SceneViewer {
 					this.#toast(readViewerText("tooManyLights", [SceneEdits.POINT_LIGHT_LIMIT]), { isError: true });
 					return null;
 				}
-				return { bounds: RAISED_BOUNDS, add: (data, position) => SceneEdits.addLight(data, key === "spotLight", readViewerText(key), position) };
+				return { bounds: RAISED_BOUNDS, add: (data, position) => SceneEdits.addLight(data, key === "spotLight", readViewerText(`${key}NewName`), position) };
 			}
 			case "probe": {
 				return { bounds: RAISED_BOUNDS, add: (data, position) => SceneEdits.addProbe(data, readViewerText("probeNewName"), position) };

@@ -28633,6 +28633,8 @@ float readPercentageCloserSoftShadow(highp sampler2D depthTexture, vec3 projecte
     groupName: ["group", "group"],
     cameraNewName: ["camera", "camera"],
     probeNewName: ["probe", "probe"],
+    pointLightNewName: ["point light", "point light"],
+    spotLightNewName: ["spot light", "spot light"],
     materialNewName: ["material", "material"],
     // 인스펙터.
     name: ["\uC774\uB984", "Name"],
@@ -28667,7 +28669,7 @@ float readPercentageCloserSoftShadow(highp sampler2D depthTexture, vec3 projecte
     modelSize: ["\uC6D0\uBCF8 \uD06C\uAE30", "Import Size"],
     modelCredit: ["\uC800\uC791\uAD8C", "Copyright"],
     modelParts: ["\uBA54\uC2DC \uC815\uBCF4", "Mesh Info"],
-    partsAndTriangles: ["\uBA54\uC2DC {0}\uAC1C, \uC0BC\uAC01\uD615 {1}\uAC1C", "{0} meshes, {1} triangles"],
+    partsAndTriangles: ["\uBA54\uC2DC {0}\uAC1C, \uC0BC\uAC01\uD615 {1}\uAC1C", "Meshes {0}, triangles {1}"],
     modelMissing: ["{0} \uD30C\uC77C\uC774 \uC5C6\uC2B5\uB2C8\uB2E4. \uC774 \uCC3D\uC5D0 \uB04C\uC5B4\uB2E4 \uB193\uC73C\uBA74 \uC81C\uC790\uB9AC\uC5D0 \uB098\uD0C0\uB0A9\uB2C8\uB2E4.", "{0} is missing. Drop it on this window and it appears in place."],
     chooseModel: ["\uBAA8\uB378 \uACE0\uB974\uAE30...", "Choose Model..."],
     replaceModel: ["\uBAA8\uB378 \uBC14\uAFB8\uAE30...", "Replace Model..."],
@@ -28891,7 +28893,7 @@ float readPercentageCloserSoftShadow(highp sampler2D depthTexture, vec3 projecte
     fadeRatio: ["LOD \uD398\uC774\uB4DC \uD3ED", "LOD Fade Width"],
     shadowDistance: ["\uADF8\uB9BC\uC790 \uAC70\uB9AC", "Shadow Distance"],
     windInfluence: ["\uBC14\uB78C \uBC1B\uB294 \uC815\uB3C4", "Wind Influence"],
-    isDensityScaled: ["\uBC00\uB3C4 \uBC30\uC728 \uBC1B\uAE30", "Enable Density Scaling"],
+    isDensityScaled: ["\uBC00\uB3C4 \uBC30\uC728 \uBC1B\uAE30", "Density Scaling"],
     isDensityScaledHint: ["\uAC8C\uC784\uC774 \uB0AE\uC740 \uD488\uC9C8\uC5D0\uC11C \uC18E\uC544 \uADF8\uB9B4 \uC218 \uC788\uC2B5\uB2C8\uB2E4. (Engine.setFoliageDensityScale)", "Lets the game draw fewer of these at low quality. (Engine.setFoliageDensityScale)"],
     foliageHeight: ["\uD480 \uB192\uC774", "Blade Height"],
     foliageBladeCount: ["\uD480\uC78E \uC218", "Blade Count"],
@@ -28936,7 +28938,7 @@ float readPercentageCloserSoftShadow(highp sampler2D depthTexture, vec3 projecte
     prefabNewName: ["prefab", "prefab"],
     prefabFile: ["\uC6D0\uBCF8 \uD30C\uC77C", "Source File"],
     prefabParts: ["\uD3EC\uD568\uB41C \uC624\uBE0C\uC81D\uD2B8", "Contents"],
-    prefabPartCount: ["\uC624\uBE0C\uC81D\uD2B8 {0}\uAC1C, \uC0BC\uAC01\uD615 {1}\uAC1C", "{0} objects, {1} triangles"],
+    prefabPartCount: ["\uC624\uBE0C\uC81D\uD2B8 {0}\uAC1C, \uC0BC\uAC01\uD615 {1}\uAC1C", "Objects {0}, triangles {1}"],
     prefabCreated: ["\uD504\uB9AC\uD339\uC744 \uB9CC\uB4E4\uC5C8\uC2B5\uB2C8\uB2E4: {0}. \uC52C\uC744 \uC800\uC7A5\uD560 \uB54C \uD3F4\uB354\uC5D0 \uD568\uAED8 \uC800\uC7A5\uD558\uC138\uC694.", "Created prefab {0}. Save it to the scene's folder along with the scene."],
     prefabReplaced: ["\uD504\uB9AC\uD339\uC744 \uAD50\uCCB4\uD588\uC2B5\uB2C8\uB2E4: {0}. \uC778\uC2A4\uD134\uC2A4 {1}\uAC1C\uAC00 \uD568\uAED8 \uBC14\uB01D\uB2C8\uB2E4.", "Replaced prefab {0}. {1} instances were updated."],
     prefabUpdated: ["\uD504\uB9AC\uD339\uC744 \uC0C8 \uD30C\uC77C\uB85C \uAD50\uCCB4\uD588\uC2B5\uB2C8\uB2E4: {0}", "Reloaded prefab {0} from the new file"],
@@ -29391,8 +29393,7 @@ float readPercentageCloserSoftShadow(highp sampler2D depthTexture, vec3 projecte
           keyboardEvent.stopPropagation();
         }
         if (keyboardEvent.key === "Enter") {
-          this.#writeText();
-          input.select();
+          input.blur();
         } else if (keyboardEvent.key === "Escape") {
           this.#show();
           input.blur();
@@ -88546,7 +88547,7 @@ void main() {
   var LAYOUT_STORAGE_KEY = "vanilla.sceneEditor.layout";
   var DEFAULT_LAYOUT = { hierarchy: 236, inspector: 308, assets: 176 };
   var LAYOUT_LIMIT_TABLE = { hierarchy: [170, 460], inspector: [250, 560], assets: [120, 460] };
-  var RAISED_BOUNDS = { minimum: [0, -1.6, 0], maximum: [0, 0, 0] };
+  var RAISED_BOUNDS = { minimum: [-0.3, -1.6, -0.3], maximum: [0.3, 0.3, 0.3] };
   var SceneViewer = class {
     static {
       __name(this, "SceneViewer");
@@ -89494,7 +89495,7 @@ void main() {
       const nameList = converted.selection.filter((id) => id.startsWith("object:")).map((id) => id.slice(7));
       document.change("reparent", reparent(attached, layout, nameList, parentName, beforeName), { selection: converted.selection });
     }
-    #readLightName = /* @__PURE__ */ __name((isSpot) => readViewerText(isSpot ? "spotLight" : "pointLight"), "#readLightName");
+    #readLightName = /* @__PURE__ */ __name((isSpot) => readViewerText(isSpot ? "spotLightNewName" : "pointLightNewName"), "#readLightName");
     //==============================================================================
     // 이름 없는 빛을 빛을 단 물체로 바꾸기. (이름과 부모를 가질 수 있게)
     //==============================================================================
@@ -91019,7 +91020,7 @@ void main() {
             this.#toast(readViewerText("tooManyLights", [POINT_LIGHT_LIMIT]), { isError: true });
             return null;
           }
-          return { bounds: RAISED_BOUNDS, add: /* @__PURE__ */ __name((data, position) => addLight(data, key === "spotLight", readViewerText(key), position), "add") };
+          return { bounds: RAISED_BOUNDS, add: /* @__PURE__ */ __name((data, position) => addLight(data, key === "spotLight", readViewerText(`${key}NewName`), position), "add") };
         }
         case "probe": {
           return { bounds: RAISED_BOUNDS, add: /* @__PURE__ */ __name((data, position) => addProbe(data, readViewerText("probeNewName"), position), "add") };

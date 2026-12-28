@@ -155,12 +155,13 @@ try {
 	await page.evaluate(() => Array.from(document.querySelectorAll(".assetPanel .tab")).find((element) => element.textContent === "Primitives & Lights").click());
 	await settle(page);
 	await drag(page, await readCard(page, "Point Light"), [viewportCenter[0] + 40, viewportCenter[1] + 60]);
-	check((await readObject(page, "Point Light")).position[1] > 1 && (await readObject(page, "Point Light")).light.type === "point", "점광은 빛을 단 물체로 바닥에서 띄워 놓는다");
+	check((await readObject(page, "point light")).position[1] > 1 && (await readObject(page, "point light")).light.type === "point", "점광은 빛을 단 물체로 바닥에서 띄워 놓는다");
 	await execute(page, "cameraFromView");
 	checkEqual((await readData(page)).cameras.length, 2, "지금 보는 자리를 카메라로 담는다");
 	await pressKeys(page, "Escape");
 	await clickTreeRow(page, "Directional Light (Sun)");
 	await typeNumber(page, "Elevation", "35");
+	checkEqual(await page.evaluate(() => document.activeElement.classList.contains("numberInput")), false, "Enter 를 누르면 칸에서 나와 단축키가 듣는다");
 	const sunDirection = (await readData(page)).light.sunDirection;
 	check(Math.abs(Math.asin(-sunDirection[1] / Math.hypot(...sunDirection)) * 180 / Math.PI - 35) < 0.1, "해의 높이: " + sunDirection);
 
