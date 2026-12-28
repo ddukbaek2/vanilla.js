@@ -162267,8 +162267,8 @@
 								}
 							],
 							"description": {
-								"ko": "물체의 이름 바꾸기. (딸린 물체와 카메라와 반사 프로브의 parent, 카메라의 fit.object 가 따라 바뀐다, 화면은 그대로)\n- 구운 라이트맵은 구울 때의 이름으로 찾으므로, 라이트맵이 걸린 씬이면 앞의 이름을 lightmapName 에 적어 둔다.",
-								"en": "Renames an object. (the parent of attached objects, cameras and reflection probes and fit.object of cameras change with it, the picture stays the same)\n- A baked lightmap is found by the name at baking time, so for a scene with a lightmap, the previous name is written in lightmapName."
+								"ko": "물체의 이름 바꾸기. (딸린 물체와 카메라와 반사 프로브의 parent, 카메라의 fit.object 가 따라 바뀐다, 화면은 그대로)\n- \"house/door\" 처럼 놓은 프리팹 안의 물체를 가리키던 칸도 앞의 이름이 따라 바뀐다.\n- 구운 라이트맵은 구울 때의 이름으로 찾으므로, 라이트맵이 걸린 씬이면 앞의 이름을 lightmapName 에 적어 둔다.",
+								"en": ""
 							},
 							"since": "0.4.5",
 							"source": "src/graphics3d/scene3d.js",

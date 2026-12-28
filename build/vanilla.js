@@ -98880,6 +98880,7 @@ var PhysicsWorld3D = class extends Object2 {
   }
   synchronizeTransformChanges() {
     const state = this.getState();
+    const touchTable = this.collectMovedTouches();
     for (let bodyIndex = 0; bodyIndex < state.bodyDataList.length; ++bodyIndex) {
       const data = state.bodyDataList[bodyIndex];
       if (data === null || !data.isTransformDirty) {
@@ -98892,13 +98893,36 @@ var PhysicsWorld3D = class extends Object2 {
         moveShape(state.shapeDataList[shapeIndex], data.positionX, data.positionY, data.positionZ, data.matrix);
         this.synchronizeProxy(shapeIndex, true);
       }
-      for (const contact of state.contactList) {
-        if (contact.isAlive && contact.isTouching && !contact.isSensor && (contact.bodyIndexA === bodyIndex || contact.bodyIndexB === bodyIndex)) {
-          this.wakeBodyIndex(contact.bodyIndexA);
-          this.wakeBodyIndex(contact.bodyIndexB);
+      for (const contact of touchTable.get(bodyIndex)) {
+        this.wakeBodyIndex(contact.bodyIndexA);
+        this.wakeBodyIndex(contact.bodyIndexB);
+      }
+    }
+  }
+  collectMovedTouches() {
+    const state = this.getState();
+    const touchTable = new System229.Map();
+    for (let bodyIndex = 0; bodyIndex < state.bodyDataList.length; ++bodyIndex) {
+      const data = state.bodyDataList[bodyIndex];
+      if (data !== null && data.isTransformDirty) {
+        touchTable.set(bodyIndex, []);
+      }
+    }
+    if (touchTable.size === 0) {
+      return touchTable;
+    }
+    for (const contact of state.contactList) {
+      if (!contact.isAlive || !contact.isTouching || contact.isSensor) {
+        continue;
+      }
+      for (const bodyIndex of [contact.bodyIndexA, contact.bodyIndexB]) {
+        const touchList = touchTable.get(bodyIndex);
+        if (touchList !== void 0) {
+          touchList.push(contact);
         }
       }
     }
+    return touchTable;
   }
   synchronizeProxy(shapeIndex, isForced) {
     const state = this.getState();
@@ -108605,12 +108629,16 @@ var ScenePhysics3D = class extends Object2 {
   synchronize() {
     const { groupList } = this.#reader.read();
     const planList = [];
+    const replacedList = [];
     const keySet = new System250.Set();
     for (const group of groupList) {
       keySet.add(group.key);
       const entry = this.#entryTable.get(group.key);
       const settingsKey = System250.JSON.stringify(group.settings);
       if (entry !== void 0 && entry.shapeKey === group.shapeKey && entry.settingsKey === settingsKey) {
+        if (entry.object !== group.object) {
+          replacedList.push({ entry, object: group.object });
+        }
         if (!isSamePlace(entry.position, group.position) || !isSamePlace(entry.rotation, group.rotation)) {
           planList.push({ group, entry, settingsKey, shapeList: null });
         }
@@ -108618,6 +108646,12 @@ var ScenePhysics3D = class extends Object2 {
       }
       const shapeList = this.#reader.readRecipes(group).map(({ recipe, instanceId }) => ({ geometry: this.#reader.createGeometry(group, recipe), instanceId }));
       planList.push({ group, entry, settingsKey, shapeList });
+    }
+    for (const { entry, object } of replacedList) {
+      entry.object = object;
+      for (const shapeId of entry.shapeIdList) {
+        this.#shapeTable.get(shapeId.getIndex()).object = object;
+      }
     }
     let changeCount = 0;
     for (const [key, entry] of [...this.#entryTable]) {
@@ -108695,7 +108729,7 @@ var ScenePhysics3D = class extends Object2 {
       shapeIdList.push(shapeId);
       this.#shapeTable.set(shapeId.getIndex(), { shapeId, object: group.object, instanceId });
     }
-    this.#entryTable.set(group.key, { shapeKey: group.shapeKey, settingsKey, position: group.position, rotation: group.rotation, bodyId, shapeIdList });
+    this.#entryTable.set(group.key, { shapeKey: group.shapeKey, settingsKey, position: group.position, rotation: group.rotation, bodyId, shapeIdList, object: group.object });
   }
   #removeEntry(key, entry) {
     for (const shapeId of entry.shapeIdList) {
@@ -110658,6 +110692,14 @@ var Scene3D = class _Scene3D extends Object2 {
         throw new System257.Error(`Scene3D: \uBB3C\uCCB4\uC758 \uC774\uB984 "${nextName}" \uC774(\uAC00) \uACB9\uCE5C\uB2E4.`);
       }
     }
+    const documentNameSet = new System257.Set(this.#recordList.filter((entry) => entry.root === null).map((entry) => entry.data.name));
+    const innerPrefix = isGiven(record.data.prefab) ? `${name}/` : null;
+    const convertReference = __name((reference) => {
+      if (reference === name) {
+        return newName;
+      }
+      return innerPrefix !== null && typeof reference === "string" && reference.startsWith(innerPrefix) && !documentNameSet.has(reference) ? newName + reference.slice(name.length) : reference;
+    }, "convertReference");
     for (const data of [...this.#recordList.map((entry) => entry.data), ...this.#heldObjectSet]) {
       if (data.name === name) {
         data.name = newName;
@@ -110665,21 +110707,21 @@ var Scene3D = class _Scene3D extends Object2 {
           data.lightmapName = name;
         }
       }
-      if (data.parent === name) {
-        data.parent = newName;
+      if (isGiven(data.parent)) {
+        data.parent = convertReference(data.parent);
       }
-      if (isGiven(data.foliage) && data.foliage.surface === name) {
-        data.foliage.surface = newName;
+      if (isGiven(data.foliage) && isGiven(data.foliage.surface)) {
+        data.foliage.surface = convertReference(data.foliage.surface);
       }
     }
     for (const camera of this.#readList("cameras")) {
-      if (isGiven(camera.fit) && camera.fit.object === name) {
-        camera.fit.object = newName;
+      if (isGiven(camera.fit) && isGiven(camera.fit.object)) {
+        camera.fit.object = convertReference(camera.fit.object);
       }
     }
     for (const attached of [...this.#readList("cameras"), ...this.#readList("reflectionProbes")]) {
-      if (attached.parent === name) {
-        attached.parent = newName;
+      if (isGiven(attached.parent)) {
+        attached.parent = convertReference(attached.parent);
       }
     }
     this.#recordTable.delete(name);
