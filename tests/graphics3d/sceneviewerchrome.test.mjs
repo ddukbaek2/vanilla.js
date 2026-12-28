@@ -66,8 +66,8 @@ try {
 	await waitForStatus(page, "Ready");
 	checkEqual((await readData(page)).objects[1].model, "models/animal.glb", "씬이 쓰는 모델은 따로 끼우지 않는다");
 	checkEqual(await page.evaluate(() => window.sceneViewer.getDocument().getMissingFileList().length), 0, "딸린 파일을 이름으로 찾는다");
-	const hdrHeader = Array.from(new TextEncoder().encode("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 2 +X 4\n"));
-	await dropFiles(page, [["light.hdr", { bytes: [...hdrHeader, ...Array.from({ length: 8 }, () => [128, 100, 80, 129]).flat()] }]]);
+	const hdrFile = ["light.hdr", { bytes: [...Array.from(new TextEncoder().encode("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 2 +X 4\n")), ...Array.from({ length: 8 }, () => [128, 100, 80, 129]).flat()] }];
+	await dropFiles(page, [hdrFile]);
 	await waitForData(page, (data) => data.environment !== undefined && data.environment.file === "light.hdr" && data.environment.isSkyVisible === true);
 
 	// 루프를 끄면 문서에 적히고, 끝에서 멈추면 재생 단추로 돌아와 처음부터 다시 돈다.
@@ -142,7 +142,7 @@ try {
 	const editedImage = await readCanvas(page);
 	// 내려받은 씬을 같은 파일들과 다시 연다.
 	const waitForSceneName = (target, name) => target.waitForFunction((expectedName) => window.sceneViewer.readSceneName() === expectedName, { timeout: 60000 }, name);
-	await dropFiles(page, [["again.scene3d.json", { text: saved.text }]]);
+	await dropFiles(page, [["again.scene3d.json", { text: saved.text }], ["pattern.png", { path: "examples/assets/spritesheet.png" }], ["animal.glb", { path: FOX_PATH }], hdrFile]);
 	await waitForSceneName(page, "again");
 	await waitForStatus(page, "Ready");
 	check((await downloadSceneText(page)).text === saved.text, "다시 연 씬의 글이 바이트까지 같다");

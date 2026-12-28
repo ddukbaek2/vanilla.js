@@ -85,8 +85,8 @@ export class SurfaceDragTool extends ViewportTool {
 	begin(pointer, id) {
 		const viewport = this.getViewport();
 		const document = viewport.getDocument();
-		document.beginInteraction();
 		const isDuplicated = pointer.isAlt;
+		document.beginInteraction(isDuplicated ? "duplicate" : "tool.move");
 		if (isDuplicated) {
 			viewport.duplicateForDrag();
 		}
@@ -182,7 +182,7 @@ export class VertexTool extends ViewportTool {
 		}
 		const viewport = this.getViewport();
 		const document = viewport.getDocument();
-		document.beginInteraction();
+		document.beginInteraction("tool.move");
 		const data = document.getData();
 		const selectedNameSet = new System.Set(this.#readSelectedNameList());
 		this.#drag = {

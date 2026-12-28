@@ -230,8 +230,8 @@ export class TransformTool extends ViewportTool {
 			return false;
 		}
 		const document = viewport.getDocument();
-		document.beginInteraction();
 		const isDuplicated = pointer.isAlt && this.#mode === "move";
+		document.beginInteraction(isDuplicated ? "duplicate" : "tool." + this.#mode);
 		if (isDuplicated) {
 			viewport.duplicateForDrag();
 		}

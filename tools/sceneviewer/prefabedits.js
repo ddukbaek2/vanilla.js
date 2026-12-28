@@ -4,7 +4,7 @@
 const System = globalThis;
 import { isSameSceneValue, joinScenePath, readObjectMaterialNames, readSceneDirectory, readTerrainLayers, SCENE3D_KIND, SCENE3D_VERSION, TERRAIN_LAYER_TEXTURE_NAME_LIST, writeSceneText } from "../../src/graphics3d/scene3ddocument.js";
 import { isGroundObject, mapFoliageLevels, NameMaker, readList, readTextureNameList, readTexturePath, readWholeFileTable } from "./scenedata.js";
-import { attach, mapCameras, readAttachedIdList } from "./sceneedits.js";
+import { attach, convertFitObjects, convertReference, mapCameras, readAttachedIdList } from "./sceneedits.js";
 import { readFileName, SCENE_FILE_SUFFIX } from "./scenefile.js";
 
 
@@ -128,7 +128,8 @@ export function createPrefab(data, layout, rootName, path) {
 	const attachedData = attach(data, layout, System.Array.from(branchNameSet).filter((name) => name !== rootName).flatMap((name) => readAttachedIdList(data, name)), rootName);
 	const nextData = { ...attachedData, objects: readList(data, "objects").filter((object) => object === root || !branchNameSet.has(object.name)).map((object) => object === root ? placedObject : object) };
 	// 안으로 들어간 물체에 맞추던 카메라는 프리팹 전체에 맞춘다.
-	return { data: mapCameras(nextData, (camera) => camera.fit !== undefined && camera.fit.object !== rootName && branchNameSet.has(camera.fit.object) ? { ...camera, fit: { ...camera.fit, object: rootName } } : camera), text: writeSceneText(file) };
+	const goneNameTable = new System.Map(System.Array.from(branchNameSet, (name) => [name, undefined]));
+	return { data: mapCameras(nextData, (camera) => camera.fit !== undefined && camera.fit.object !== undefined && convertReference(camera.fit.object, data, goneNameTable) === undefined ? { ...camera, fit: { ...camera.fit, object: rootName } } : camera), text: writeSceneText(file) };
 }
 
 //==============================================================================
@@ -214,8 +215,5 @@ export function unpackPrefab(data, name, prefab) {
 	if (materials.length > readList(data, "materials").length) {
 		nextData.materials = materials;
 	}
-	return mapCameras(nextData, (camera) => {
-		const innerName = camera.fit !== undefined && typeof camera.fit.object === "string" && camera.fit.object.startsWith(name + "/") ? nameTable.get(camera.fit.object.slice(name.length + 1)) : undefined;
-		return innerName !== undefined ? { ...camera, fit: { ...camera.fit, object: innerName } } : camera;
-	});
+	return convertFitObjects(nextData, data, new System.Map(System.Array.from(nameTable, ([innerName, nextName]) => [name + "/" + innerName, nextName])));
 }

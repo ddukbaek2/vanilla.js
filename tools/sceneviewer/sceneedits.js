@@ -216,7 +216,7 @@ export function remove(data, layout, selection) {
 	let result = data;
 	if (nameSet.size > 0) {
 		result = { ...result, objects: readList(result, "objects").filter((object) => !nameSet.has(object.name)) };
-		result = mapCameras(result, (camera) => camera.fit !== undefined && nameSet.has(camera.fit.object) ? writeValue(camera, ["fit", "object"], undefined) : camera);
+		result = convertFitObjects(result, data, new System.Map(System.Array.from(nameSet, (name) => [name, undefined])));
 	}
 	const readKeySet = (kind) => new System.Set(selection.map(parseId).filter((entry) => entry.kind === kind).map((entry) => entry.key));
 	const lightKeySet = readKeySet("light");
@@ -244,6 +244,36 @@ export function remove(data, layout, selection) {
 
 export function mapCameras(data, convert) {
 	return mapList(data, "cameras", convert);
+}
+
+//==============================================================================
+// 물체의 이름을 가리키는 값을 새 이름으로. ("house/door" 처럼 놓은 프리팹 안의 물체를 가리켜도 앞의 이름이 바뀐다)
+//==============================================================================
+/**
+ * @param { string | undefined } reference - 가리키는 이름.
+ * @param { object } data - 이름을 바꾸기 앞의 씬 문서.
+ * @param { Map<string, string | undefined> } nameTable - 앞 이름 → 새 이름. (없어졌으면 undefined)
+ * @returns { string | undefined } 새 이름. (가리키던 것이 없어졌으면 undefined)
+ */
+export function convertReference(reference, data, nameTable) {
+	if (typeof reference !== "string" || (!nameTable.has(reference) && readList(data, "objects").some((object) => object.name === reference))) {
+		return reference;
+	}
+	for (let end = reference.length; end > 0; end = reference.lastIndexOf("/", end - 1)) {
+		const name = reference.slice(0, end);
+		if (nameTable.has(name)) {
+			const nextName = nameTable.get(name);
+			return nextName !== undefined ? nextName + reference.slice(end) : undefined;
+		}
+	}
+	return reference;
+}
+
+//==============================================================================
+// 카메라가 맞추는 물체의 이름 따라 바꾸기. (없어진 것이면 그 칸을 뺀다)
+//==============================================================================
+export function convertFitObjects(data, previousData, nameTable) {
+	return mapCameras(data, (camera) => camera.fit !== undefined ? writeValue(camera, ["fit", "object"], convertReference(camera.fit.object, previousData, nameTable)) : camera);
 }
 
 export function mapProbes(data, convert) {
@@ -282,14 +312,15 @@ export function rename(data, id, wantedName) {
 	const name = new NameMaker(list.filter((item) => item.name !== key)).make(cleanName);
 	let result = { ...data, [listName]: list.map((item) => item.name === key ? { ...item, name: name } : item) };
 	if (kind === "object") {
+		const nameTable = new System.Map([[key, name]]);
 		result.objects = result.objects.map((object) => {
 			if (object.name === name && typeof data.lightmap === "string" && object.lightmapName === undefined && (object.mesh !== undefined || object.model !== undefined || object.prefab !== undefined)) {
 				return { ...object, lightmapName: key };
 			}
 			const nextObject = object.parent === key ? { ...object, parent: name } : object;
-			return object.foliage !== undefined && object.foliage.surface === key ? writeValue(nextObject, ["foliage", "surface"], name) : nextObject;
+			return object.foliage !== undefined ? writeValue(nextObject, ["foliage", "surface"], convertReference(object.foliage.surface, data, nameTable)) : nextObject;
 		});
-		result = mapCameras(result, (camera) => camera.fit !== undefined && camera.fit.object === key ? writeValue(camera, ["fit", "object"], name) : camera);
+		result = convertFitObjects(result, data, nameTable);
 		const renameParent = (item) => item.parent === key ? { ...item, parent: name } : item;
 		result = mapProbes(mapCameras(result, renameParent), renameParent);
 	}
@@ -422,7 +453,7 @@ export function ungroup(data, layout, nameList) {
 		result = reparent(attach(result, currentLayout, attachedIdList, parentName), currentLayout, childNameList, parentName, null);
 		selection.push(...childNameList.map((childName) => "object:" + childName), ...attachedIdList);
 		if (isEmptyObject(object)) {
-			result = { ...result, objects: result.objects.filter((entry) => entry.name !== name) };
+			result = convertFitObjects({ ...result, objects: result.objects.filter((entry) => entry.name !== name) }, result, new System.Map([[name, undefined]]));
 		}
 	}
 	return { data: result, selection: selection.length > 0 ? selection : nameList.map((name) => "object:" + name) };

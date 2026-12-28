@@ -200,7 +200,7 @@ try {
 	check((await page.evaluate(() => document.querySelector("dialog[open]").innerText)).includes("Don't Save"), "저장하지 않은 고치기가 있으면 묻는다");
 	await page.evaluate(() => Array.from(document.querySelectorAll("dialog[open] button")).find((element) => element.textContent === "Don't Save").click());
 	await waitForData(page, (data) => data.objects.length === 1 && data.objects[0].name === "floor");
-	await dropFiles(page, [["map.scene3d.json", { text: saved.text }]]);
+	await dropFiles(page, [["map.scene3d.json", { text: saved.text }], ["fox.glb", { path: FOX_PATH }], ["part.fbx", { bytes: Array.from(createTestFbx()) }], ["pattern.png", { bytes: Array.from(createPatternPng()) }]]);
 	await waitForData(page, (data) => data.objects.length > 5);
 	await waitForStatus(page, "Ready");
 	checkEqual((await downloadSceneText(page)).text, saved.text, "다시 연 글이 바이트까지 같다");

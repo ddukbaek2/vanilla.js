@@ -394,11 +394,11 @@ export function readTexturePath(value) {
 /**
  * @param { object } object - 물체.
  * @param { Set<string> } missingFileSet - 없는 파일의 경로. (안의 파일이 없는 프리팹까지)
- * @returns { object } 모델과 프리팹과 지형과 뿌리기를 뺀 물체. (지형의 레이어 그림은 그 칸만 뺀다, 뿌리기의 단계는 같은 종류의 다른 단계로 채운다, 없는 파일이 아니면 그대로)
+ * @returns { object } 모델과 프리팹과 지형과 뿌리기를 뺀 물체. (그 모양에서 정하던 충돌도 뺀다, 지형의 레이어 그림은 그 칸만 뺀다, 뿌리기의 단계는 같은 종류의 다른 단계로 채운다, 없는 파일이 아니면 그대로)
  */
 export function stripMissingModel(object, missingFileSet) {
 	const isMissing = (path) => typeof path === "string" && missingFileSet.has(joinScenePath("", path));
-	const result = ["model", "prefab"].reduce((stripped, name) => isMissing(object[name]) ? writeValue(stripped, [name], undefined) : stripped, object);
+	const result = ["model", "prefab"].reduce((stripped, name) => isMissing(object[name]) ? writeValue(writeValue(stripped, [name], undefined), ["collider"], undefined) : stripped, object);
 	if (isRecord(object.foliage)) {
 		if (isMissing(object.foliage.file)) {
 			return writeValue(result, ["foliage"], undefined);
@@ -416,7 +416,7 @@ export function stripMissingModel(object, missingFileSet) {
 		return result;
 	}
 	if (isMissing(object.terrain.file)) {
-		return writeValue(result, ["terrain"], undefined);
+		return writeValue(writeValue(result, ["terrain"], undefined), ["collider"], undefined);
 	}
 	return readTerrainLayers(object.terrain).reduce((stripped, layer, index) => {
 		return TERRAIN_LAYER_TEXTURE_NAME_LIST.filter((name) => isMissing(layer[name])).reduce((layerStripped, name) => writeValue(layerStripped, ["terrain", "layers", index, name], undefined), stripped);

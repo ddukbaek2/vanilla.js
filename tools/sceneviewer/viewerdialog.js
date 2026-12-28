@@ -11,6 +11,7 @@ import { hasViewerText, readViewerText } from "./viewertext.js";
 // 전역 상수 목록.
 //==============================================================================
 const TOAST_MILLISECONDS = 5200;
+const OVERWRITE_LINE_LIMIT = 8;
 const SHORTCUT_GROUP_LIST = [
 	{ textName: "shortcutTools", rowList: [["Q", "tool.look"], ["W", "tool.move"], ["E", "tool.rotate"], ["R", "tool.scale"], ["B", "tool.terrain"], ["P", "tool.foliage"], ["X", "toggleLocal"], ["V", "shortcutVertex"], ["Ctrl", "shortcutSnap"], ["Alt", "shortcutDuplicateDrag"], ["Shift", "shortcutAddSelection"]] },
 	{ textName: "shortcutEdit", rowList: [["Ctrl+Z", "undo"], ["Ctrl+Shift+Z", "redo"], ["Ctrl+D", "duplicate"], ["Ctrl+Shift+D", "repeatDuplicate"], ["Delete", "delete"], ["Ctrl+A", "selectAll"], ["F2", "rename"], ["Ctrl+G", "group"], ["Ctrl+Shift+G", "ungroup"], ["End", "dropToFloor"], ["H", "toggleVisible"]] },
@@ -76,10 +77,29 @@ export function openDialog(options) {
 //==============================================================================
 // 저장하지 않은 고치기를 어떻게 할지. ("save", "discard", null)
 //==============================================================================
-export function askUnsaved(sceneName) {
+export function askUnsaved(sceneName, textName = "unsavedText") {
 	return openDialog({
-		title: readViewerText("unsavedTitle"), className: "narrow", body: createElement("p", "dialogText", { text: readViewerText("unsavedText", [sceneName]) }),
+		title: readViewerText("unsavedTitle"), className: "narrow", body: createElement("p", "dialogText", { text: readViewerText(textName, [sceneName]) }),
 		buttonList: [{ text: readViewerText("cancel"), value: null }, { text: readViewerText("discard"), value: "discard", isDangerous: true }, { text: readViewerText("save"), value: "save", isPrimary: true }],
+	}).promise;
+}
+
+//==============================================================================
+// 폴더에 있던 다른 파일을 덮을지. ("overwrite", "other", null)
+//==============================================================================
+/**
+ * @param { string } folderName - 고른 폴더의 이름.
+ * @param { Array<string> } pathList - 덮게 되는 파일.
+ * @returns { Promise<string | null> } 고른 것.
+ */
+export function askOverwrite(folderName, pathList) {
+	const lineList = pathList.slice(0, OVERWRITE_LINE_LIMIT).map((path) => createElement("li", "", { text: path }));
+	if (pathList.length > OVERWRITE_LINE_LIMIT) {
+		lineList.push(createElement("li", "", { text: readViewerText("overwriteMore", [pathList.length - OVERWRITE_LINE_LIMIT]) }));
+	}
+	return openDialog({
+		title: readViewerText("overwriteTitle"), className: "narrow", body: createElement("div", "dialogText overwriteBody", {}, [createElement("p", "", { text: readViewerText("overwriteText", [folderName]) }), createElement("ul", "", {}, lineList)]),
+		buttonList: [{ text: readViewerText("cancel"), value: null }, { text: readViewerText("overwrite"), value: "overwrite", isDangerous: true }, { text: readViewerText("chooseOtherFolder"), value: "other", isPrimary: true }],
 	}).promise;
 }
 

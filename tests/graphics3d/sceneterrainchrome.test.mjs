@@ -255,8 +255,13 @@ try {
 		window.folderWriteList = [];
 		window.pickCount = 0;
 		const createHandle = (name) => ({
-			name: name, getDirectoryHandle: async (childName) => createHandle(childName),
-			getFileHandle: async (fileName) => ({ name: fileName, createWritable: async () => ({ write: async (contents) => window.folderWriteList.push([fileName, contents.length]), close: async () => {} }) }),
+			name: name, getDirectoryHandle: async (childName) => createHandle(childName), isSameEntry: async () => false,
+			getFileHandle: async (fileName, options) => {
+				if (options === undefined || options.create !== true) {
+					throw new DOMException("no file", "NotFoundError"); // 빈 폴더.
+				}
+				return { name: fileName, createWritable: async () => ({ write: async (contents) => window.folderWriteList.push([fileName, contents.length]), close: async () => {} }) };
+			},
 		});
 		window.showSaveFilePicker = async () => {
 			throw new Error("not expected");

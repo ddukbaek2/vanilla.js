@@ -181,6 +181,18 @@ export class SceneViewport {
 		this.#handlers.stateChanged();
 	}
 
+	//==============================================================================
+	// 다른 고치기가 끌기를 끝냈으면 도구도 놓기. (뗄 때까지 남은 움직임은 버린다)
+	//==============================================================================
+	#dropInterruptedPress() {
+		const press = this.#press;
+		if (press !== null && press.kind === "tool" && press.interruptCount !== this.#document.getInterruptCount()) {
+			press.tool.cancel();
+			press.kind = "idle";
+			press.isMoved = true;
+		}
+	}
+
 	setTool(name) {
 		if (this.#press !== null && this.#press.kind === "tool") {
 			return;
@@ -384,6 +396,7 @@ export class SceneViewport {
 		if (tool.pointerDown(pointer)) {
 			press.kind = "tool";
 			press.tool = tool;
+			press.interruptCount = this.#document.getInterruptCount();
 			return;
 		}
 		if (this.#tool.isNavigating()) {
@@ -442,8 +455,9 @@ export class SceneViewport {
 			return;
 		}
 		this.#pointerTable.set(pointerEvent.pointerId, pointer);
+		this.#dropInterruptedPress();
 		const press = this.#press;
-		if (press === null) {
+		if (press === null || press.kind === "idle") {
 			return;
 		}
 		const isImmediate = press.kind === "tool" && press.tool.isImmediate();
@@ -477,6 +491,7 @@ export class SceneViewport {
 				press.kind = "tool";
 				press.tool = this.#surfaceTool;
 				this.#surfaceTool.begin({ ...pointer, x: press.startX, y: press.startY }, this.#findSelectedAncestor(press.pickedId));
+				press.interruptCount = this.#document.getInterruptCount();
 				this.#surfaceTool.pointerMove(pointer);
 				break;
 			}
@@ -518,6 +533,7 @@ export class SceneViewport {
 	//==============================================================================
 	#pointerUp(pointerEvent) {
 		this.#pointerTable.delete(pointerEvent.pointerId);
+		this.#dropInterruptedPress();
 		const press = this.#press;
 		if (press === null) {
 			return;
@@ -630,7 +646,7 @@ export class SceneViewport {
 			return false;
 		}
 		if (this.#placement === null) {
-			this.#document.beginInteraction();
+			this.#document.beginInteraction("add");
 			this.#placement = { data: this.#document.getData(), addedNameSet: new System.Set() };
 		}
 		const placement = this.#placement;
@@ -684,6 +700,7 @@ export class SceneViewport {
 		this.#fly(deltaTime);
 		this.#camera.update(deltaTime);
 		this.#camera.apply();
+		this.#dropInterruptedPress();
 		if (this.#press !== null && this.#press.kind === "tool") {
 			this.#press.tool.update(deltaTime);
 		}

@@ -106,8 +106,9 @@ export async function chooseFolder() {
 /**
  * @param { FileSystemDirectoryHandle } rootHandle - 고른 폴더.
  * @param { Map<string, any> } fileTable - 경로 → 내용.
+ * @param { Function } writtenEvent - 하나를 다 쓸 때마다 부를 함수. ((경로, 내용), 가운데서 실패해도 어디까지 썼는지 안다)
  */
-export async function writeFolder(rootHandle, fileTable) {
+export async function writeFolder(rootHandle, fileTable, writtenEvent) {
 	for (const [path, contents] of fileTable) {
 		const nameList = path.split("/");
 		let directoryHandle = rootHandle;
@@ -115,7 +116,54 @@ export async function writeFolder(rootHandle, fileTable) {
 			directoryHandle = await directoryHandle.getDirectoryHandle(name, { create: true });
 		}
 		await writeHandle(await directoryHandle.getFileHandle(nameList[nameList.length - 1], { create: true }), contents);
+		writtenEvent(path, contents);
 	}
+}
+
+//==============================================================================
+// 쓰면 있던 내용이 사라지는 파일 찾기. (쓸 것과 내용이 같은 것과 아는 내용인 것은 뺀다)
+//==============================================================================
+/**
+ * @param { FileSystemDirectoryHandle } rootHandle - 쓸 폴더.
+ * @param { Map<string, any> } fileTable - 쓸 것. (경로 → 바이트나 글)
+ * @param { Function } readKnownList - (경로) => 이 씬이 디스크에서 읽었거나 쓴 내용들.
+ * @returns { Promise<Array<string>> } 덮게 되는 경로.
+ */
+export async function findOverwrittenPaths(rootHandle, fileTable, readKnownList) {
+	const pathList = [];
+	for (const [path, contents] of fileTable) {
+		const file = await readFolderFile(rootHandle, path);
+		if (file === null) {
+			continue;
+		}
+		const bytes = new System.Uint8Array(await file.arrayBuffer());
+		if (![contents, ...readKnownList(path)].some((known) => isSameContents(bytes, known))) {
+			pathList.push(path);
+		}
+	}
+	return pathList;
+}
+
+async function readFolderFile(rootHandle, path) {
+	const nameList = path.split("/");
+	try {
+		let directoryHandle = rootHandle;
+		for (const name of nameList.slice(0, -1)) {
+			directoryHandle = await directoryHandle.getDirectoryHandle(name);
+		}
+		return await (await directoryHandle.getFileHandle(nameList[nameList.length - 1])).getFile();
+	}
+	catch (error) {
+		if (error.name === "NotFoundError") {
+			return null;
+		}
+		throw error;
+	}
+}
+
+function isSameContents(bytes, contents) {
+	const known = typeof contents === "string" ? new System.TextEncoder().encode(contents) : contents;
+	return known.length === bytes.length && known.every((value, index) => value === bytes[index]);
 }
 
 //==============================================================================

@@ -33,12 +33,15 @@ export const ViewMode = System.Object.freeze({
 // 고치고 있는 씬. (문서 하나와 그것을 그리는 Scene3D, 되돌리기, 고른 것, 파일)
 // - 문서(data)가 하나뿐인 원본이다. 고치기는 모두 새 문서를 지어 change 에 주고, 엔진의 Scene3D 에는 앞 문서와 다른 칸만 공개 API 로 옮긴다.
 //   그래서 되돌리기와 여럿을 한꺼번에 고치는 일도 한 길로 되고, 엔진에는 한 번에 옮긴다.
+// - 파일은 연 씬의 것만 쥔다. 다른 씬을 열면 앞 씬의 파일은 버린다. (이름이 같은 다른 파일로 말없이 채우지 않게)
 // - 없는 파일은 엔진에 옮길 때만 뺀다. 문서에는 남아 있어, 파일을 주면 그 자리에 나타나고 저장한 글도 그대로다.
 // - 프리팹 파일을 지어 넣거나 바꾼 것도 되돌리기에 든다. 파일이 바뀌면 놓인 자리마다 따라 바뀐다.
 // - 지형의 붓질은 문서가 아니라 엔진이 쥔 지형 자료를 바로 고친다. 되돌리기에는 바뀐 네모의 값 한 벌만 두고, 되돌릴 때 지금 값과 맞바꾼다.
 //   지형 파일의 바이트는 저장하거나 읽을 때 자료에서 짓는다. (getFileBytes)
 // - 뿌리기의 붓질도 같다. 자료를 바로 고치고, 되돌리기에는 바뀐 것(FoliageData 의 { removed, added })을 둔다. 지형을 깎으면 그 위에 심은 것이 따라 붙고, 그 바뀐 것까지 같은 칸에 든다.
 // - 끄는 동안은 beginInteraction 뒤에 preview 로 바꾸고, 놓을 때 commitInteraction 으로 되돌리기 한 칸을 남긴다.
+//   끄는 사이 다른 고치기(단축키, 메뉴, 늦게 끝난 읽기)가 들어오면 끌던 것까지를 한 칸으로 남기고 끌기를 끝낸다. 끌던 쪽이 이어 준 preview 는 받지 않는다. (getInterruptCount 로 안다)
+// - 저장은 createSaveMark 로 적어 둔 때의 것을 쓰고 그 표를 markSaved 에 준다. 쓰는 사이 고친 것은 저장하지 않은 것으로 남는다.
 //==============================================================================
 export class SceneDocument {
 	//==============================================================================
@@ -51,7 +54,7 @@ export class SceneDocument {
 	/** @private @type { object } */ #appliedData; // 엔진에 옮긴 문서.
 	/** @private @type { SceneLayout } */ #layout;
 	/** @private @type { object | null } */ #source; // { key, name, readFile }.
-	/** @private @type { Map<string, Uint8Array> } */ #fileTable; // 경로 → 바이트. (씬을 바꿔도 남는 애셋)
+	/** @private @type { Map<string, Uint8Array> } */ #fileTable; // 경로 → 바이트.
 	/** @private @type { Set<string> } */ #missingFileSet;
 	/** @private @type { Set<string> } */ #linkedFileSet; // 씬 문서에는 없지만 모델이 가리켜 읽은 파일. (FBX 의 바깥 텍스처)
 	/** @private @type { Set<string> } */ #madeFileSet; // 도구가 짓고 아직 디스크에 쓰지 않은 프리팹 파일.
@@ -59,7 +62,9 @@ export class SceneDocument {
 	/** @private @type { Array<object> } */ #history; // { label, before, after, selectionBefore, selectionAfter, isView, mergeKey, fileList, terrainEdit, foliageEditList }.
 	/** @private @type { number } */ #historyIndex;
 	/** @private @type { number } */ #savedIndex; // 저장한 때의 자리. (그 자리로 돌아올 수 없으면 -1)
-	/** @private @type { object | null } */ #interaction; // 끄는 동안의 시작. ({ data, selection })
+	/** @private @type { number } */ #droppedHistoryCount; // 너무 많아 버린 오래된 칸의 수.
+	/** @private @type { object | null } */ #interaction; // 끄는 동안의 시작. ({ data, selection, label })
+	/** @private @type { number } */ #interruptCount; // 끌기와 붓질을 다른 고치기가 끝낸 횟수.
 	/** @private @type { Map<string, object> } */ #editedFileTable; // 지형과 뿌리기 파일의 경로 → { data, isStale, version, savedVersion }. (고친 것만)
 	/** @private @type { Set<string> } */ #bundledFileSet; // 도구에 들어 있고 아직 디스크에 쓰지 않은 파일.
 	/** @private @type { WeakMap<object, number> } */ #terrainRevisionTable; // TerrainData → 높이를 고친 횟수.
@@ -97,7 +102,9 @@ export class SceneDocument {
 		this.#history = [];
 		this.#historyIndex = 0;
 		this.#savedIndex = 0;
+		this.#droppedHistoryCount = 0;
 		this.#interaction = null;
+		this.#interruptCount = 0;
 		this.#editedFileTable = new System.Map();
 		this.#terrainRevisionTable = new System.WeakMap();
 		this.#editVersionCount = 0;
@@ -121,15 +128,18 @@ export class SceneDocument {
 	/**
 	 * @param { object } source - { key, name, jsonText, readFile (async (경로) → Uint8Array | null) }.
 	 * @param { boolean } [isStrict] - 파일이 하나라도 없으면 던질지. (고정 화면)
+	 * @param { boolean } [isSameScene] - 연 씬을 처음부터 다시 여는 것인지. (읽지 못하는 파일은 쥐고 있던 것을 쓴다)
 	 * @returns { Promise<boolean> } 이 씬으로 바뀌었으면 true. (여는 사이 다른 씬을 열었으면 false)
 	 */
-	async open(source, isStrict = false) {
+	async open(source, isStrict = false, isSameScene = false) {
 		this.#openSerial += 1;
 		const serial = this.#openSerial;
 		const data = parseSceneText(source.jsonText);
 		const missingFileSet = new System.Set();
-		this.#editedFileTable.forEach((entry, path) => this.getFileBytes(path)); // 붓으로 고친 것을 바이트로 남긴다.
-		const fileTable = new System.Map(this.#fileTable);
+		if (isSameScene) {
+			this.#editedFileTable.forEach((entry, path) => this.getFileBytes(path)); // 붓으로 고친 것을 바이트로 남긴다.
+		}
+		const fileTable = new System.Map(isSameScene ? this.#fileTable : []);
 		const readFile = async (path) => {
 			let bytes = null;
 			try {
@@ -196,7 +206,9 @@ export class SceneDocument {
 		this.#history = [];
 		this.#historyIndex = 0;
 		this.#savedIndex = 0;
+		this.#droppedHistoryCount = 0;
 		this.#interaction = null;
+		this.#interruptCount += 1;
 		this.#editedFileTable = new System.Map();
 		this.#terrainStroke = null;
 		this.#foliageStroke = null;
@@ -342,9 +354,7 @@ export class SceneDocument {
 	 */
 	change(label, nextData, options = {}) {
 		this.#endStroke();
-		if (this.#interaction !== null) {
-			this.commitInteraction(label);
-		}
+		this.#endInteraction(label);
 		const selection = options.selection !== undefined ? options.selection : this.#selection;
 		const fileList = (options.fileList !== undefined ? options.fileList : []).map(({ path, bytes }) => ({ path: path, before: this.getFileBytes(path), after: bytes }));
 		const terrainEdit = options.terrainEdit !== undefined ? options.terrainEdit : null;
@@ -376,6 +386,7 @@ export class SceneDocument {
 		let editByteCount = this.#history.reduce((total, item) => total + readEditByteLength(item), 0);
 		while (this.#history.length > HISTORY_LIMIT || (editByteCount > EDIT_HISTORY_BYTE_LIMIT && this.#history.length > 1)) {
 			editByteCount -= readEditByteLength(this.#history.shift());
+			this.#droppedHistoryCount += 1;
 			this.#savedIndex = this.#savedIndex > 0 ? this.#savedIndex - 1 : -1;
 		}
 		this.#historyIndex = this.#history.length;
@@ -391,6 +402,7 @@ export class SceneDocument {
 	 * @returns { TerrainData | null } 고칠 자료. (아직 읽는 중이면 null)
 	 */
 	beginTerrainStroke(name, isHeight, label) {
+		this.#endInteraction(label);
 		this.#endStroke();
 		const data = this.readTerrainData(name);
 		if (data === null) {
@@ -439,6 +451,9 @@ export class SceneDocument {
 	}
 
 	#endStroke() {
+		if (this.#terrainStroke !== null || this.#foliageStroke !== null) {
+			this.#interruptCount += 1;
+		}
 		this.endTerrainStroke();
 		this.endFoliageStroke();
 	}
@@ -482,6 +497,7 @@ export class SceneDocument {
 	 * @returns { FoliageData | null } 고칠 자료. (아직 읽는 중이면 null)
 	 */
 	beginFoliageStroke(name, label) {
+		this.#endInteraction(label);
 		this.#endStroke();
 		const data = this.readFoliageData(name);
 		if (data === null) {
@@ -763,10 +779,33 @@ export class SceneDocument {
 	//==============================================================================
 	// 끄는 동안의 고치기.
 	//==============================================================================
-	beginInteraction() {
+	/**
+	 * @param { string | null } [label] - 다른 고치기가 끼어들어 끝날 때 되돌리기에 보일 이름. (없으면 끼어든 고치기의 이름)
+	 * @returns { object } 끌기를 시작한 때의 문서. (이미 끄는 중이면 그 시작)
+	 */
+	beginInteraction(label = null) {
 		if (this.#interaction === null) {
-			this.#interaction = { data: this.#data, selection: this.#selection };
+			this.#endStroke();
+			this.#interaction = { data: this.#data, selection: this.#selection, label: label };
 		}
+		return this.#interaction.data;
+	}
+
+	//==============================================================================
+	// 다른 고치기가 들어와 끌기 끝내기. (끌던 것까지가 되돌리기 한 칸)
+	//==============================================================================
+	#endInteraction(label) {
+		if (this.#interaction !== null) {
+			this.#interruptCount += 1;
+			this.commitInteraction(this.#interaction.label !== null ? this.#interaction.label : label);
+		}
+	}
+
+	//==============================================================================
+	// 끌기나 붓질을 다른 고치기가 끝낸 횟수. (시작할 때와 달라졌으면 끌던 쪽은 그만둔다)
+	//==============================================================================
+	getInterruptCount() {
+		return this.#interruptCount;
 	}
 
 	isInteracting() {
@@ -774,6 +813,9 @@ export class SceneDocument {
 	}
 
 	preview(nextData, selection = this.#selection) {
+		if (this.#interaction === null) {
+			return; // 다른 고치기가 끝낸 끌기의 남은 움직임이다. 그때의 문서에서 지은 것이라 받으면 사이의 고치기가 사라진다.
+		}
 		this.#selection = selection;
 		if (nextData !== this.#data) {
 			this.#setData(nextData);
@@ -819,6 +861,9 @@ export class SceneDocument {
 	}
 
 	undo() {
+		if (this.#terrainStroke !== null || this.#foliageStroke !== null || this.#interaction !== null) {
+			this.#interruptCount += 1;
+		}
 		if (this.#terrainStroke !== null) {
 			this.cancelTerrainStroke();
 			return;
@@ -867,9 +912,42 @@ export class SceneDocument {
 		return this.#history.slice(start, end).some((entry) => !entry.isView);
 	}
 
-	markSaved() {
-		this.#savedIndex = this.#historyIndex;
+	//==============================================================================
+	// 저장할 때를 적어 두기. (쓸 글과 바이트를 읽기 바로 앞에, 끄던 것은 여기서 끝낸다)
+	//==============================================================================
+	/**
+	 * @returns { object } markSaved 와 markFilesSaved 에 줄 표.
+	 */
+	createSaveMark() {
+		this.#endInteraction("save");
+		this.#endStroke();
+		const entry = this.#historyIndex > 0 ? this.#history[this.#historyIndex - 1] : null;
+		if (entry !== null) {
+			entry.mergeKey = null; // 쓰는 사이 고친 것이 저장한 칸에 합쳐지지 않게.
+		}
+		return {
+			scene: this.#scene, entry: entry, droppedHistoryCount: this.#droppedHistoryCount, fileTable: new System.Map(this.#fileTable),
+			versionTable: new System.Map(System.Array.from(this.#editedFileTable, ([path, editedEntry]) => [path, editedEntry.version])),
+		};
+	}
+
+	/**
+	 * @param { object } [mark] - 저장한 때. (createSaveMark, 없으면 지금)
+	 * @returns { boolean } 그때의 씬이 그대로 열려 있는지. (쓰는 사이 다른 씬을 열었으면 아무것도 하지 않고 false)
+	 */
+	markSaved(mark = this.createSaveMark()) {
+		if (mark.scene !== this.#scene) {
+			return false;
+		}
+		if (mark.entry === null) {
+			this.#savedIndex = mark.droppedHistoryCount === this.#droppedHistoryCount ? 0 : -1;
+		}
+		else {
+			const index = this.#history.indexOf(mark.entry);
+			this.#savedIndex = index >= 0 ? index + 1 : -1;
+		}
 		this.#changedEvent("data");
+		return true;
 	}
 
 	//==============================================================================
@@ -879,13 +957,28 @@ export class SceneDocument {
 		return this.#filterUsedFiles(new System.Set([...this.#madeFileSet, ...this.#bundledFileSet]));
 	}
 
+	//==============================================================================
+	// 짓거나 고치고 아직 디스크에 쓰지 않은 것만. (도구에 들어 있던 그대로인 것은 뺀다)
+	//==============================================================================
+	getUnsavedFileList() {
+		return this.#filterUsedFiles(this.#madeFileSet);
+	}
+
 	#filterUsedFiles(pathSet) {
 		const pathList = System.Array.from(pathSet);
 		if (pathList.every((path) => PREFAB_FILE_PATTERN.test(path))) {
 			return pathList;
 		}
 		const usedTable = this.readFileTable();
-		return pathList.filter((path) => PREFAB_FILE_PATTERN.test(path) || usedTable.has(path));
+		const heldTable = this.readPrefabFileTable(this.getFilePathList()); // 놓은 것을 지운 프리팹도 파일은 남는다.
+		return pathList.filter((path) => PREFAB_FILE_PATTERN.test(path) || usedTable.has(path) || heldTable.has(path));
+	}
+
+	//==============================================================================
+	// 프리팹 파일들이 쓰는 파일. (씬에 놓지 않은 것도, 프리팹이 아닌 경로는 거른다, 경로 → 갈래)
+	//==============================================================================
+	readPrefabFileTable(pathList) {
+		return readWholeFileTable({ objects: pathList.filter((path) => PREFAB_FILE_PATTERN.test(path)).map((path) => ({ prefab: path })) }, this.readPrefab);
 	}
 
 	//==============================================================================
@@ -895,13 +988,23 @@ export class SceneDocument {
 		this.#bundledFileSet = new System.Set(pathList);
 	}
 
-	markFilesSaved(pathList) {
+	/**
+	 * @param { Array<string> } pathList - 디스크에 쓴 파일.
+	 * @param { object } [mark] - 저장한 때. (createSaveMark, 없으면 지금)
+	 */
+	markFilesSaved(pathList, mark = null) {
+		if (mark !== null && mark.scene !== this.#scene) {
+			return;
+		}
 		for (const path of pathList) {
-			this.#madeFileSet.delete(path);
 			this.#bundledFileSet.delete(path);
 			const entry = this.#editedFileTable.get(path);
 			if (entry !== undefined) {
-				entry.savedVersion = entry.version;
+				entry.savedVersion = mark === null ? entry.version : (mark.versionTable.has(path) ? mark.versionTable.get(path) : 0);
+			}
+			// 쓰는 사이 또 고쳤으면 아직 저장하지 않은 파일이다.
+			if (mark === null || (entry !== undefined ? entry.version === entry.savedVersion : this.#fileTable.get(path) === mark.fileTable.get(path))) {
+				this.#madeFileSet.delete(path);
 			}
 		}
 		this.#changedEvent("data");
@@ -1397,24 +1500,67 @@ export class SceneDocument {
 	//==============================================================================
 	// 옮기지 못한 고치기 물리기. (읽지 못하는 모델 같은 것, 엔진의 지금 상태에서 앞 문서로 맞춘다)
 	//==============================================================================
+	/**
+	 * @param { Error } error - 까닭.
+	 * @param { object } failedData - 옮기지 못한 문서.
+	 */
 	#recover(error, failedData) {
 		const engineData = System.JSON.parse(this.#scene.toJsonText());
 		engineData.cameras = readList(engineData, "cameras").filter((camera) => camera.name !== VIEW_CAMERA_NAME);
 		this.#appliedData = engineData;
-		const entry = this.#historyIndex > 0 ? this.#history[this.#historyIndex - 1] : null;
-		if (this.#data === failedData && entry !== null && entry.after === failedData) {
-			this.#history.length = this.#historyIndex - 1;
-			this.#historyIndex -= 1;
-			this.#selection = entry.selectionBefore;
-			this.#swapTerrainEdit(entry.terrainEdit, true);
-			this.#swapFoliageEdits(entry.foliageEditList, true);
-			this.#writeFiles(entry.fileList.map(({ path, before }) => [path, before]));
-			this.#setData(entry.before);
-		}
-		else if (this.#interaction !== null) {
+		if (this.#interaction !== null && !this.#history.some((entry) => entry.after === failedData)) {
+			this.#interruptCount += 1;
 			this.cancelInteraction();
 		}
+		else {
+			this.#endInteraction(null);
+			this.#endStroke();
+			const index = this.#history.slice(0, this.#historyIndex).findIndex((entry) => entry.after === failedData);
+			if (index >= 0) {
+				this.#dropHistoryEntry(index);
+			}
+			else if (this.#data !== failedData) {
+				this.#setData(this.#data); // 실패한 사이 고친 것을 엔진의 지금 상태에서 다시 맞춘다.
+			}
+		}
 		this.#errorEvent(error);
+	}
+
+	//==============================================================================
+	// 옮기지 못한 되돌리기 칸 하나 빼기. (읽는 사이 이어 고친 것은 남긴다)
+	// - 지형과 뿌리기의 값이 든 칸이나 뒤의 칸이 같은 파일을 또 바꾼 칸은 가운데서 뺄 수 없어, 그 뒤까지 물린다.
+	//==============================================================================
+	#dropHistoryEntry(index) {
+		const dropped = this.#history[index];
+		const laterPathSet = new System.Set(this.#history.slice(index + 1).flatMap((entry) => entry.fileList.map(({ path }) => path)));
+		const isRebasable = index < this.#historyIndex - 1 && dropped.terrainEdit === null && dropped.foliageEditList.length === 0 && dropped.fileList.every(({ path }) => !laterPathSet.has(path));
+		if (this.#savedIndex > index) {
+			this.#savedIndex = -1; // 저장한 글에는 뺀 칸이 들어 있다.
+		}
+		if (!isRebasable) {
+			while (this.#historyIndex > index) {
+				this.#historyIndex -= 1;
+				const entry = this.#history[this.#historyIndex];
+				this.#swapTerrainEdit(entry.terrainEdit, true);
+				this.#swapFoliageEdits(entry.foliageEditList, true);
+				this.#writeFiles(entry.fileList.map(({ path, before }) => [path, before]));
+			}
+			this.#history.length = index;
+			this.#selection = dropped.selectionBefore;
+			this.#setData(dropped.before);
+			return;
+		}
+		const rebasedTable = new System.Map();
+		const rebase = (data) => {
+			if (!rebasedTable.has(data)) {
+				rebasedTable.set(data, rebaseData(data, dropped.after, dropped.before));
+			}
+			return rebasedTable.get(data);
+		};
+		this.#history = [...this.#history.slice(0, index), ...this.#history.slice(index + 1).map((entry) => ({ ...entry, before: rebase(entry.before), after: rebase(entry.after) }))];
+		this.#historyIndex -= 1;
+		this.#writeFiles(dropped.fileList.map(({ path, before }) => [path, before]));
+		this.#setData(rebase(this.#data));
 	}
 
 	destroy() {
@@ -1476,6 +1622,52 @@ function readRunningTime(sceneObject, previousAnimation, animation) {
 	return clip !== undefined && clip.duration > 0 ? time % clip.duration : time;
 }
 
+
+//==============================================================================
+// 문서에서 앞의 고치기 하나 빼기. (from 에서 to 로 되돌린 것을 그 뒤에 고친 문서에 옮긴다, 둘 다 고친 칸은 뒤의 것을 남긴다)
+//==============================================================================
+/**
+ * @param { object } data - from 뒤에 더 고친 문서.
+ * @param { object } from - 빼는 고치기의 뒤.
+ * @param { object } to - 빼는 고치기의 앞.
+ * @returns { object } 그 고치기가 없었을 때의 문서.
+ */
+function rebaseData(data, from, to) {
+	const result = rebaseValues(data, from, to);
+	for (const listName of ["objects", "materials", "cameras"]) {
+		if (data[listName] === from[listName] || from[listName] === to[listName]) {
+			continue;
+		}
+		const [fromTable, toTable] = [from, to].map((source) => new System.Map(readList(source, listName).map((item) => [item.name, item])));
+		const itemList = readList(data, listName).filter((item) => !fromTable.has(item.name) || toTable.has(item.name)).map((item) => fromTable.has(item.name) ? rebaseValues(item, fromTable.get(item.name), toTable.get(item.name)) : item);
+		const nameSet = new System.Set(itemList.map((item) => item.name));
+		result[listName] = [...itemList, ...readList(to, listName).filter((item) => !fromTable.has(item.name) && !nameSet.has(item.name))];
+	}
+	// 빠진 물체에 딸렸던 것은 맨 위로 올린다.
+	const objectNameSet = new System.Set(readList(result, "objects").map((object) => object.name));
+	for (const listName of ["objects", "cameras", "reflectionProbes"]) {
+		if (readList(result, listName).some((item) => item.parent !== undefined && !objectNameSet.has(item.parent))) {
+			result[listName] = result[listName].map((item) => item.parent !== undefined && !objectNameSet.has(item.parent) ? writeValue(item, ["parent"], undefined) : item);
+		}
+	}
+	return result;
+}
+
+function rebaseValues(value, from, to) {
+	if (value === from) {
+		return to;
+	}
+	const result = { ...value };
+	for (const name of new System.Set([...System.Object.keys(from), ...System.Object.keys(to)])) {
+		if (from[name] !== to[name] && isSameSceneValue(value[name], from[name])) {
+			result[name] = to[name];
+			if (to[name] === undefined) {
+				delete result[name];
+			}
+		}
+	}
+	return result;
+}
 
 //==============================================================================
 // 이름만 바뀐 것들. (같은 자리에서 앞 이름은 없어지고 새 이름이 생겼으며, 이름과 이름을 따라 바뀌는 칸 말고는 같은 것, 앞 이름 → 새 이름)

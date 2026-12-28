@@ -323,6 +323,10 @@ export class FoliageTool extends ViewportTool {
 		if (stroke === null || stroke.kind === "idle") {
 			return;
 		}
+		const document = this.getViewport().getDocument();
+		if (document.readFoliageData(stroke.name) !== stroke.data || (stroke.kind === "brush" && !document.isFoliageStroking())) {
+			return; // 붓질이 이미 끝났다. 자료만 고치면 문서에 남지 않는다.
+		}
 		const [moveX, moveZ] = [this.#hit.x - stroke.lastX, this.#hit.z - stroke.lastZ];
 		const distance = System.Math.hypot(moveX, moveZ);
 		if (stroke.kind === "drag") {
@@ -366,6 +370,9 @@ export class FoliageTool extends ViewportTool {
 	#moveInstances(stroke, moveX, moveZ) {
 		const { data, surface } = stroke;
 		const document = this.getViewport().getDocument();
+		if (stroke.idList.some((id) => data.getInstance(id) === null)) {
+			return; // 끄는 사이 지우거나 되돌린 것.
+		}
 		if (!document.isFoliageStroking()) {
 			document.beginFoliageStroke(stroke.name, "foliageMove");
 		}

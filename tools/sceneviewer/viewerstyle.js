@@ -318,6 +318,7 @@ h1, h2, h3, p, dl, dd { margin: 0; }
 .dialogHeader h2 { font-size: 17px; font-weight: 650; }
 .dialogBody { padding: 8px 20px 22px; }
 .dialogText { padding: 2px 20px 8px; color: var(--quiet); }
+.overwriteBody ul { margin: 10px 0 0; padding: 0 0 0 18px; color: var(--text); overflow-wrap: anywhere; }
 .dialogButtons { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 16px 16px; }
 .dialogButtons .button { height: 32px; padding: 0 14px; }
 .shortcutBody { display: grid; grid-template-columns: 1fr 1fr; gap: 18px 34px; }

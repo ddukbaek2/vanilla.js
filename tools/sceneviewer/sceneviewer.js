@@ -15,7 +15,7 @@ import { isShapedObject, NameMaker, readList, readPrefabBytes, readValue, readWh
 import { composePrefabFileName, createPrefab, isPrefabLooped, readPrefabName, unpackPrefab } from "./prefabedits.js";
 import { SceneDocument, ViewMode } from "./scenedocument.js";
 import * as SceneEdits from "./sceneedits.js";
-import { canWriteFiles, chooseFiles, chooseFolder, chooseSaveHandle, downloadBlob, readDroppedFiles, readFileName, readModelCredit, SCENE_FILE_SUFFIX, writeFolder, writeHandle } from "./scenefile.js";
+import { canWriteFiles, chooseFiles, chooseFolder, chooseSaveHandle, downloadBlob, findOverwrittenPaths, readDroppedFiles, readFileName, readModelCredit, SCENE_FILE_SUFFIX, writeFolder, writeHandle } from "./scenefile.js";
 import { addVector, clampValue, invertQuaternion, multiplyQuaternion, readBoundsCenter, readBoundsSize, rotateVector, roundValue, roundVector, subtractVector, uniteBounds } from "./scenemath.js";
 import { composeSceneType, createFoliageType, createModelFoliageType, FIRST_FOLIAGE_PRESET_LIST, FOLIAGE_FILE_NAME, FOLIAGE_PRESET_LIST, FOLIAGE_TYPE_LIMIT, FOLIAGE_WIND, readBundledFoliageFile, readTypeList } from "./foliageassets.js";
 import { FOLIAGE_BRUSH_LIST } from "./foliagetool.js";
@@ -23,7 +23,7 @@ import { createFirstLayers, createTerrainLayer, LAYER_PRESET_LIST, makeLayerName
 import { TERRAIN_BRUSH_LIST } from "./terraintool.js";
 import { ThumbnailMaker } from "./thumbnailmaker.js";
 import { closePopup, createButton, createElement, openMenu } from "./viewercontrols.js";
-import { askTerrain, askUnsaved, chooseTemplate, createTemplateGrid, openShortcuts, showToast } from "./viewerdialog.js";
+import { askOverwrite, askTerrain, askUnsaved, chooseTemplate, createTemplateGrid, openShortcuts, showToast } from "./viewerdialog.js";
 import { applyViewerStyle } from "./viewerstyle.js";
 import { getViewerLanguage, readModelWarningText, readViewerText, setViewerLanguage } from "./viewertext.js";
 import { ViewerToolbar } from "./viewertoolbar.js";
@@ -79,6 +79,8 @@ const NEW_TERRAIN_VIEW_SCALE = 0.62; // 새 지형을 보는 거리. (가장 긴
 const NEW_TERRAIN_VIEW_ELEVATION = 0.5; // 라디안.
 const MAXIMUM_FRAME_SECONDS = 0.1; // 다른 탭에 다녀온 뒤 클립이 한꺼번에 뛰지 않게.
 const STATISTICS_MILLISECONDS = 500;
+const EDIT_CHORD_LIST = ["KeyO", "KeyS", "KeyZ", "KeyY", "KeyD", "KeyA", "KeyG", "Backspace"]; // 끄는 동안 받지 않는 단축키. (Ctrl 과 함께)
+const EDIT_KEY_LIST = ["Space", "Delete", "Backspace", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"];
 const PHONE_WIDTH = 600;
 const COMPACT_WIDTH = 900; // 이보다 좁으면 옆 칸이 화면 위로 덮는 서랍이 된다.
 const MINIMUM_NATURAL_SIZE = 0.05; // 가장 긴 쪽이 이 사이를 벗어난 모델은 단위가 다른 것으로 보고 10 의 거듭제곱으로 맞춰 놓는다.
@@ -110,10 +112,12 @@ class SceneViewer {
 	/** @private @type { ThumbnailMaker | null } */ #thumbnailMaker;
 	/** @private @type { Map<string, object> } */ #thumbnailTable; // 카드의 번호표 → { source, url, ... }.
 	/** @private @type { object | null } */ #modelFile; // 빈 자리에 끼운 모델. ({ name, bytes, address }, 씬을 바꿔도 이어 끼운다, address 는 주소에서 받은 모델의 주소이고 끌어다 놓은 것이면 null)
-	/** @private @type { Map<string, File> } */ #droppedFileTable; // 끌어다 놓은 파일. (경로 → 파일)
+	/** @private @type { Map<string, File> } */ #droppedFileTable; // 이 씬을 열며, 그리고 연 뒤에 끌어다 놓은 파일. (경로 → 파일, 다른 씬을 열면 버린다)
 	/** @private @type { FileSystemFileHandle | null } */ #fileHandle; // 저장이 덮어쓸 파일.
 	/** @private @type { FileSystemDirectoryHandle | null } */ #folderHandle; // 저장이 씬과 파일들을 함께 쓰는 폴더.
-	/** @private @type { Map<string, any> } */ #folderFileTable; // 그 폴더에 마지막으로 쓴 것. (경로 → 바이트, 같으면 다시 쓰지 않는다)
+	/** @private @type { Array<object> } */ #savedFolderList; // 이 씬을 저장한 폴더들. ({ handle, fileTable (경로 → 그 폴더에 마지막으로 쓴 것, 같으면 다시 쓰지 않는다) })
+	/** @private @type { Map<string, any> } */ #diskFileTable; // 폴더로 저장한 것 말고 이 씬이 디스크에서 받거나 쓴 파일. (경로 → 그 내용)
+	/** @private @type { Promise<boolean> | null } */ #savePromise; // 하고 있는 저장.
 	/** @private @type { string } */ #previousToolName; // 지형이나 폴리지 붓을 들기 앞의 도구.
 	/** @private @type { boolean } */ #isEditing;
 	/** @private @type { boolean } */ #isStarting; // 시작 화면이 떠 있는지.
@@ -155,7 +159,9 @@ class SceneViewer {
 		this.#droppedFileTable = new System.Map();
 		this.#fileHandle = null;
 		this.#folderHandle = null;
-		this.#folderFileTable = new System.Map();
+		this.#savedFolderList = [];
+		this.#diskFileTable = new System.Map();
+		this.#savePromise = null;
 		this.#previousToolName = "move";
 		this.#isEditing = true;
 		this.#isStarting = false;
@@ -195,7 +201,7 @@ class SceneViewer {
 			}
 			if (this.#webGL2RenderingContext !== null) {
 				this.#viewport = new SceneViewport(this.#document, this.#canvas, this.#webGL2RenderingContext, {
-					duplicate: () => this.#duplicate(), contextMenu: (clientX, clientY, id) => this.#openContextMenu(clientX, clientY, id), frameSelection: () => this.executeCommand("frameSelection"),
+					duplicate: () => this.#duplicate(true), contextMenu: (clientX, clientY, id) => this.#openContextMenu(clientX, clientY, id), frameSelection: () => this.executeCommand("frameSelection"),
 					fitModel: () => this.executeCommand("fitModel"), isLocked: (id) => this.#isLocked(id), stateChanged: () => this.#dirtySet.add("state"),
 				});
 				this.#collisionView = new CollisionView(this.#document, {
@@ -678,13 +684,13 @@ class SceneViewer {
 				return this.#findMissingFiles();
 			}
 			case "save": {
-				return this.#save(false);
+				return this.#queueSave(() => this.#save(false));
 			}
 			case "saveAs": {
-				return this.#save(true);
+				return this.#queueSave(() => this.#save(true));
 			}
 			case "saveFolder": {
-				return this.#saveFolder();
+				return this.#queueSave(() => this.#saveFolder());
 			}
 			case "downloadScene": {
 				this.downloadScene();
@@ -1080,14 +1086,14 @@ class SceneViewer {
 	//==============================================================================
 	// 복제. (Alt 로 끄는 동안이면 그 끌기에 든다)
 	//==============================================================================
-	#duplicate() {
+	#duplicate(isInDrag = false) {
 		const document = this.#document;
 		const sourceIdList = this.#viewport.readMovableIdList();
 		if (sourceIdList.length === 0) {
 			return;
 		}
 		const duplicated = SceneEdits.duplicate(document.getData(), document.getLayout(), sourceIdList);
-		if (document.isInteracting()) {
+		if (isInDrag) {
 			document.preview(duplicated.data, duplicated.selection);
 		}
 		else {
@@ -1304,6 +1310,10 @@ class SceneViewer {
 		const isCommandKey = keyboardEvent.ctrlKey || keyboardEvent.metaKey;
 		const code = keyboardEvent.code;
 		const isTyping = isTypingTarget(keyboardEvent.target);
+		if (this.#isDragging() && (isCommandKey ? EDIT_CHORD_LIST : EDIT_KEY_LIST).includes(code)) {
+			keyboardEvent.preventDefault(); // 끄는 동안에는 문서를 바꾸는 단축키를 받지 않는다. (Esc 로 물리거나 놓은 뒤에)
+			return;
+		}
 		const run = (commandId, value) => {
 			keyboardEvent.preventDefault();
 			this.executeCommand(commandId, value);
@@ -1378,6 +1388,22 @@ class SceneViewer {
 		if (direction !== undefined && !isOnControl && this.#document.getSelection().length > 0) {
 			keyboardEvent.preventDefault();
 			this.#nudge(direction, keyboardEvent.shiftKey);
+		}
+	}
+
+	//==============================================================================
+	// 화면이나 애셋을 끌고 있는지. (날아다니기는 뺀다)
+	//==============================================================================
+	#isDragging() {
+		return this.#assetDrag !== null || (this.#viewport.isBusy() && !this.#viewport.isFlying());
+	}
+
+	//==============================================================================
+	// 끌던 것을 놓을 때까지. (늦게 끝난 읽기가 끌기를 끊지 않게)
+	//==============================================================================
+	async #waitUntilReleased() {
+		while (this.#isDragging()) {
+			await new System.Promise((resolve) => System.requestAnimationFrame(resolve));
 		}
 	}
 
@@ -1616,12 +1642,12 @@ class SceneViewer {
 	//==============================================================================
 	// 끌어다 놓은 파일 찾기. (씬 파일의 폴더에서 본 경로, 없으면 파일 이름만 같은 것)
 	//==============================================================================
-	async #readDroppedFile(directory, path) {
+	async #readDroppedFile(directory, path, droppedFileTable = this.#droppedFileTable) {
 		const joinedPath = new System.URL(path, "file:///" + directory).pathname.slice(1);
-		let file = this.#droppedFileTable.get(System.decodeURIComponent(joinedPath));
+		let file = droppedFileTable.get(System.decodeURIComponent(joinedPath));
 		if (file === undefined) {
 			const fileName = readFileName(path);
-			file = System.Array.from(this.#droppedFileTable.entries()).filter(([droppedPath]) => readFileName(droppedPath) === fileName).map((entry) => entry[1])[0];
+			file = System.Array.from(droppedFileTable.entries()).filter(([droppedPath]) => readFileName(droppedPath) === fileName).map((entry) => entry[1])[0];
 		}
 		return file !== undefined ? new System.Uint8Array(await file.arrayBuffer()) : null;
 	}
@@ -1697,9 +1723,6 @@ class SceneViewer {
 	 * @param { boolean } [isPrefabImport] - 씬 파일을 열지 않고 프리팹으로 들일지.
 	 */
 	async openFiles(fileTable, point = null, isPrefabImport = false) {
-		for (const [path, file] of fileTable) {
-			this.#droppedFileTable.set(path, file);
-		}
 		const unreadablePathSet = await this.#findUnreadableModels(fileTable);
 		const pathList = System.Array.from(fileTable.keys()).filter((path) => !unreadablePathSet.has(path));
 		const jsonPathList = pathList.filter((path) => JSON_FILE_PATTERN.test(path));
@@ -1714,9 +1737,11 @@ class SceneViewer {
 			}
 			const directory = scenePath.slice(0, scenePath.lastIndexOf("/") + 1);
 			const jsonText = await fileTable.get(scenePath).text();
-			this.#forgetSavePlace();
 			this.#leaveStart();
-			await this.#openScene({ key: scenePath, name: readFileName(scenePath).replace(SCENE_FILE_SUFFIX, "").replace(/\.json$/i, ""), jsonText: jsonText, readFile: (path) => this.#readDroppedFile(directory, path) });
+			const droppedFileTable = new System.Map(fileTable); // 앞 씬에 놓은 같은 이름의 파일로 채우지 않게, 함께 놓은 것만.
+			if (!await this.#openScene({ key: scenePath, name: readFileName(scenePath).replace(SCENE_FILE_SUFFIX, "").replace(/\.json$/i, ""), jsonText: jsonText, readFile: (path) => this.#readDroppedFile(directory, path, droppedFileTable), isOnDisk: true }, droppedFileTable)) {
+				return;
+			}
 			const usedNameSet = new System.Set(this.#readUsedPathList().map(readFileName));
 			const unusedPathList = modelPathList.filter((path) => !usedNameSet.has(readFileName(path)));
 			for (const path of jsonPathList.filter((entry) => entry !== scenePath && !usedNameSet.has(readFileName(entry)))) {
@@ -1735,13 +1760,18 @@ class SceneViewer {
 			}
 			return;
 		}
+		for (const [path, file] of fileTable) {
+			this.#droppedFileTable.set(path, file);
+		}
 		await this.#importPrefabFiles(jsonPathList, readBytes);
 		// 씬이 찾던 파일이면 제자리에 넣는다.
 		const restPathList = [];
 		for (const path of [...modelPathList, ...(environmentPath !== undefined ? [environmentPath] : []), ...texturePathList, ...pathList.filter((entry) => ![...jsonPathList, ...modelPathList, environmentPath, ...texturePathList].includes(entry))]) {
 			const missingPath = this.#document.getMissingFileList().find((entry) => readFileName(entry) === readFileName(path));
 			if (missingPath !== undefined) {
-				this.#document.setFile(missingPath, await readBytes(path));
+				const bytes = await readBytes(path);
+				this.#diskFileTable.set(missingPath, bytes);
+				this.#document.setFile(missingPath, bytes);
 			}
 			else {
 				restPathList.push(path);
@@ -1749,10 +1779,10 @@ class SceneViewer {
 		}
 		if (this.#isStarting && restPathList.some((path) => MODEL_FILE_PATTERN.test(path))) {
 			// 예시 장면은 보여 주려고 둔 것이라, 놓은 모델은 새 씬에서 시작한다.
-			await this.#createFromTemplate("studio");
+			await this.#createFromTemplate("studio", fileTable);
 		}
 		else if (this.#isStarting && restPathList.some((path) => TERRAIN_FILE_PATTERN.test(path))) {
-			await this.#createFromTemplate("empty");
+			await this.#createFromTemplate("empty", fileTable);
 		}
 		// 모델이 찾던 그림이면 그 모델을 다시 읽는다.
 		const usedTexturePathSet = new System.Set();
@@ -1920,7 +1950,13 @@ class SceneViewer {
 	//==============================================================================
 	// 씬 열기. (다 읽은 뒤 바꾸고, 끼워 둔 모델을 이어 끼운다)
 	//==============================================================================
-	async #openScene(source) {
+	/**
+	 * @param { object } source - { key, name, jsonText, readFile, isOnDisk (디스크의 파일에서 연 것인지) }.
+	 * @param { Map<string, File> } [droppedFileTable] - 함께 놓은 파일.
+	 * @param { boolean } [isSameScene] - 연 씬을 처음부터 다시 여는 것인지.
+	 * @returns { Promise<boolean> } 이 씬으로 바뀌었는지.
+	 */
+	async #openScene(source, droppedFileTable = new System.Map(), isSameScene = false) {
 		this.#showStatus(readViewerText("loading"));
 		try {
 			let jsonText = source.jsonText;
@@ -1936,6 +1972,7 @@ class SceneViewer {
 				}
 			}
 			const modelFile = this.#modelFile;
+			const openedFileTable = new System.Map(); // 연 때의 바이트. (처음 값으로 되돌릴 때 쓴다, 디스크의 파일은 저장하며 바뀐다)
 			const readFile = async (path) => {
 				if (path === addedPath) {
 					return modelFile.bytes;
@@ -1944,11 +1981,19 @@ class SceneViewer {
 				if (bytes === null && this.#isCapture) {
 					throw new System.Error(path);
 				}
+				if (bytes !== null) {
+					openedFileTable.set(path, bytes);
+				}
 				return bytes;
 			};
-			if (!await this.#document.open({ ...source, jsonText: jsonText, readFile: readFile, originalText: source.jsonText, originalReadFile: source.readFile }, this.#isCapture)) {
-				return;
+			const originalReadFile = async (path) => openedFileTable.has(path) ? openedFileTable.get(path) : source.readFile(path);
+			if (!await this.#document.open({ ...source, jsonText: jsonText, readFile: readFile, originalText: source.jsonText, originalReadFile: originalReadFile, openedFileTable: openedFileTable }, this.#isCapture, isSameScene)) {
+				return false;
 			}
+			this.#droppedFileTable = droppedFileTable;
+			this.#forgetSavePlace();
+			this.#savedFolderList = [];
+			this.#diskFileTable = new System.Map();
 			if (BUILTIN_SCENE_TABLE[source.key] !== undefined) {
 				this.#document.setBundledFiles(System.Array.from(this.#document.readFileTable().keys()).filter((path) => readBundledSceneFile(path) !== null));
 			}
@@ -1959,9 +2004,11 @@ class SceneViewer {
 			if (this.#document.getMissingFileList().length > 0) {
 				this.#toast(readViewerText("missingFiles", [this.#document.getMissingFileList().map(readFileName).slice(0, 3).join(", ")]), { action: { text: readViewerText("findFiles"), click: () => this.executeCommand("findMissingFiles") } });
 			}
+			return true;
 		}
 		catch (error) {
 			this.#reportError(error);
+			return false;
 		}
 	}
 
@@ -2034,8 +2081,13 @@ class SceneViewer {
 	async #placeModelFile(name, bytes, point) {
 		this.#showStatus(readViewerText("loading"));
 		const path = this.#document.addFile(name, bytes);
+		const scene = this.#document.getScene();
 		try {
 			const measured = await this.#measure("model:" + path);
+			await this.#waitUntilReleased();
+			if (scene !== this.#document.getScene()) {
+				return; // 읽는 사이 다른 씬을 열었다.
+			}
 			const item = this.#createModelItem(path, measured);
 			const position = this.#viewport.readDropPosition(point !== null ? point[0] : null, point !== null ? point[1] : null, item);
 			const added = item.add(this.#document.getData(), position);
@@ -2573,6 +2625,7 @@ class SceneViewer {
 				typeList.push(createModelFoliageType(levelPathList, [...this.#readFoliageTypeNames(name), ...typeList.map(({ settings }) => settings.name)], System.Math.max(...readBoundsSize(measured.bounds)), item.scale !== undefined ? item.scale[0] : 1));
 				this.#tellScale(item, measured);
 			}
+			await this.#waitUntilReleased();
 			if (typeList.length > 0 && this.#document.getLayout().findObject(name) !== null && this.#document.readFoliageData(name) !== null) {
 				this.#addFoliageTypes(name, typeList, this.#document.getData(), []);
 			}
@@ -2825,26 +2878,26 @@ class SceneViewer {
 
 	#dragAsset(id, clientX, clientY) {
 		if (this.#assetDrag === null) {
-			this.#assetDrag = { id: id, item: id.startsWith("material:") || id === "create:terrain" || id === "create:foliage" ? null : this.#createItem(id), isPlaced: false };
-			if (id.startsWith("material:")) {
-				this.#assetDrag.data = this.#document.getData();
-			}
-			else if (id.startsWith("model:")) {
+			this.#assetDrag = { id: id, item: id.startsWith("material:") || id === "create:terrain" || id === "create:foliage" ? null : this.#createItem(id), isPlaced: false, isMaterial: id.startsWith("material:"), interruptCount: this.#document.getInterruptCount() };
+			if (id.startsWith("model:")) {
 				this.#assetDrag.foliageDrop = this.#readFoliageDrop(); // 화면 위를 지나는 동안에는 미리 놓은 물체가 골라져 종류의 카드가 사라진다.
 			}
 		}
 		const drag = this.#assetDrag;
+		if (drag.interruptCount !== this.#document.getInterruptCount()) {
+			return; // 다른 고치기가 끝낸 끌기다. 미리 놓인 것은 그 자리에 남는다.
+		}
 		const foliageDrop = drag.foliageDrop !== undefined ? drag.foliageDrop : null;
 		drag.foliageName = foliageDrop !== null && clientX >= foliageDrop.left && clientX <= foliageDrop.right && clientY >= foliageDrop.top && clientY <= foliageDrop.bottom ? foliageDrop.name : null;
 		if (drag.item !== null) {
 			drag.isPlaced = this.#viewport.movePlacement(clientX, clientY, drag.item);
 		}
-		else if (drag.data !== undefined) {
+		else if (drag.isMaterial) {
 			const rect = this.#viewport.getElement().getBoundingClientRect();
 			const isInside = clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom;
 			const targetId = isInside ? this.#viewport.pickAt(clientX - rect.left, clientY - rect.top) : null;
-			this.#document.beginInteraction();
-			this.#document.preview(targetId !== null && targetId.startsWith("object:") ? SceneEdits.assignMaterial(drag.data, [targetId.slice(7)], id.slice(9)) : drag.data);
+			const startData = this.#document.beginInteraction("assignMaterial");
+			this.#document.preview(targetId !== null && targetId.startsWith("object:") ? SceneEdits.assignMaterial(startData, [targetId.slice(7)], id.slice(9)) : startData);
 		}
 	}
 
@@ -2854,7 +2907,7 @@ class SceneViewer {
 		if (drag === null) {
 			return;
 		}
-		if (drag.data !== undefined) {
+		if (drag.isMaterial) {
 			this.#document.commitInteraction("assignMaterial");
 		}
 		else if (id === "create:terrain" || id === "create:foliage") {
@@ -2874,7 +2927,7 @@ class SceneViewer {
 	#cancelAssetDrag() {
 		const drag = this.#assetDrag;
 		this.#assetDrag = null;
-		if (drag !== null && drag.data !== undefined) {
+		if (drag !== null && drag.isMaterial) {
 			this.#document.cancelInteraction();
 		}
 		else if (drag !== null) {
@@ -2885,15 +2938,17 @@ class SceneViewer {
 	//==============================================================================
 	// 저장하지 않은 고치기가 있으면 묻기. (그만두면 false)
 	//==============================================================================
-	async #confirmLeaving() {
-		if (!this.#document.isDirty()) {
-			return true;
+	async #confirmLeaving(textName = "unsavedText") {
+		while (this.#document.isDirty()) { // 저장하는 사이 또 고쳤으면 다시 묻는다.
+			const answer = await askUnsaved(this.readSceneName(), textName);
+			if (answer !== "save") {
+				return answer === "discard";
+			}
+			if (!await this.#queueSave(() => this.#save(false, true))) {
+				return false;
+			}
 		}
-		const answer = await askUnsaved(this.readSceneName());
-		if (answer === "save") {
-			return this.#save(false);
-		}
-		return answer === "discard";
+		return true;
 	}
 
 	//==============================================================================
@@ -2906,24 +2961,27 @@ class SceneViewer {
 		}
 	}
 
-	async #createFromTemplate(id) {
+	async #createFromTemplate(id, fileTable = new System.Map()) {
 		if (!await this.#confirmLeaving()) {
 			return;
 		}
-		this.#forgetSavePlace();
 		this.#modelFile = null;
 		this.#isEditing = true;
 		this.#leaveStart();
 		const data = parseSceneText(BUILTIN_SCENE_TABLE[id].jsonText);
-		await this.#openScene({ key: id, name: readViewerText("untitled"), jsonText: writeSceneText(createTemplateData(data)), readFile: (path) => this.#readBundledFile(path) });
+		await this.#openScene({ key: id, name: readViewerText("untitled"), jsonText: writeSceneText(createTemplateData(data)), readFile: (path) => this.#readBundledFile(path) }, new System.Map(fileTable));
 		this.#toolbarRebuild();
 	}
 
+	//==============================================================================
+	// 처음 값으로. (저장한 자리는 잊는다, 이어 저장할 때 저장해 둔 것을 말없이 덮지 않게)
+	//==============================================================================
 	async #resetScene() {
-		const source = this.#document.getSource();
-		if (source !== null) {
-			await this.#openScene({ key: source.key, name: source.name, jsonText: source.originalText, readFile: source.originalReadFile });
+		if (this.#document.getSource() === null || !await this.#confirmLeaving("unsavedResetText")) {
+			return;
 		}
+		const source = this.#document.getSource();
+		await this.#openScene({ key: source.key, name: source.name, jsonText: source.originalText, readFile: source.originalReadFile, isOnDisk: source.isOnDisk }, this.#droppedFileTable, true);
 	}
 
 	//==============================================================================
@@ -2986,7 +3044,12 @@ class SceneViewer {
 	//==============================================================================
 	// 저장. (열었거나 앞서 저장한 파일에 덮어쓴다, 그런 자리가 없으면 고르고, 못 하는 브라우저면 내려받는다)
 	//==============================================================================
-	async #save(isNewPlace) {
+	/**
+	 * @param { boolean } isNewPlace - 자리를 새로 고를지.
+	 * @param { boolean } [isLeaving] - 저장한 뒤 이 씬을 닫는지. (따로 저장할 때가 다시 없으니, 지은 파일이 있으면 폴더에 함께 쓴다)
+	 * @returns { Promise<boolean> } 저장했는지.
+	 */
+	async #save(isNewPlace, isLeaving = false) {
 		if (this.#document.getScene() === null) {
 			return false;
 		}
@@ -2996,21 +3059,26 @@ class SceneViewer {
 				return true;
 			}
 			// 지형과 폴리지는 붓질이 저마다의 파일에 담기므로 씬 파일 하나만 쓰면 남지 않는다. 폴더를 한 번 고르면 그 뒤로는 묻지 않고 함께 쓴다.
-			if (!isNewPlace && typeof System.showDirectoryPicker === "function" && (this.#folderHandle !== null || this.#document.getMadeFileList().some((path) => TERRAIN_FILE_PATTERN.test(path) || FOLIAGE_FILE_PATTERN.test(path) || NAVIGATION_FILE_PATTERN.test(path)))) {
+			if (!isNewPlace && typeof System.showDirectoryPicker === "function" && (this.#folderHandle !== null || this.#document.getMadeFileList().some((path) => TERRAIN_FILE_PATTERN.test(path) || FOLIAGE_FILE_PATTERN.test(path) || NAVIGATION_FILE_PATTERN.test(path)) || (isLeaving && this.#document.getUnsavedFileList().length > 0))) {
 				return this.#saveFolder(this.#folderHandle);
 			}
-			if (isNewPlace || this.#fileHandle === null) {
-				const handle = await chooseSaveHandle(this.readSceneName());
-				if (handle === null) {
-					return false;
-				}
+			const handle = isNewPlace || this.#fileHandle === null ? await chooseSaveHandle(this.readSceneName()) : this.#fileHandle;
+			if (handle === null) {
+				return false;
+			}
+			const mark = this.#document.createSaveMark();
+			const text = this.#document.toText();
+			await writeHandle(handle, text);
+			if (!this.#document.markSaved(mark)) {
+				return true; // 쓰는 사이 다른 씬을 열었다. 저장 자리는 그 씬의 것이 아니다.
+			}
+			this.#diskFileTable.set(handle.name, text);
+			if (handle !== this.#fileHandle) {
 				this.#forgetSavePlace();
 				this.#fileHandle = handle;
 				this.#document.setSource({ ...this.#document.getSource(), name: handle.name.replace(SCENE_FILE_SUFFIX, "").replace(/\.json$/i, "") });
 			}
-			await writeHandle(this.#fileHandle, this.#document.toText());
-			this.#document.markSaved();
-			this.#showStatus(readViewerText("saved", [this.#fileHandle.name]));
+			this.#showStatus(readViewerText("saved", [handle.name]));
 			this.#tellNeededFiles();
 			return true;
 		}
@@ -3026,7 +3094,21 @@ class SceneViewer {
 	#forgetSavePlace() {
 		this.#fileHandle = null;
 		this.#folderHandle = null;
-		this.#folderFileTable = new System.Map();
+	}
+
+	//==============================================================================
+	// 저장을 차례로 하기. (앞의 저장이 끝난 뒤에, 먼저 시작한 것이 늦게 끝나 새 것을 덮지 않게, 앞의 것을 그만두었으면 하지 않는다)
+	//==============================================================================
+	#queueSave(save) {
+		const promise = this.#savePromise === null ? save() : this.#savePromise.then((isSaved) => isSaved ? save() : false);
+		this.#savePromise = promise;
+		const finish = () => {
+			if (this.#savePromise === promise) {
+				this.#savePromise = null;
+			}
+		};
+		promise.then(finish, finish);
+		return promise;
 	}
 
 	//==============================================================================
@@ -3048,40 +3130,35 @@ class SceneViewer {
 	// 폴더 하나에 씬과 쓰는 파일 모두 저장. (폴더에 쓰지 못하는 브라우저면 하나씩 내려받는다)
 	//==============================================================================
 	async #saveFolder(knownHandle = null) {
-		const fileTable = new System.Map();
-		const madePathList = this.#document.getMadeFileList();
-		for (const path of [...this.#readUsedPathList(), ...madePathList]) {
-			const bytes = this.#document.getFileBytes(path);
-			if (bytes !== null) {
-				fileTable.set(path, bytes);
-			}
-		}
 		try {
 			if (typeof System.showDirectoryPicker !== "function") {
-				for (const [path, contents] of [[this.readSceneName() + SCENE_FILE_SUFFIX, this.#document.toText()], ...fileTable]) {
+				const downloadMark = this.#document.createSaveMark();
+				const downloadPathList = this.#document.getMadeFileList();
+				for (const [path, contents] of this.#readFolderFiles(this.readSceneName())) {
 					downloadBlob(new System.Blob([contents]), readFileName(path));
 				}
-				this.#document.markSaved();
-				this.#document.markFilesSaved(madePathList);
+				this.#document.markSaved(downloadMark);
+				this.#document.markFilesSaved(downloadPathList, downloadMark);
 				return true;
 			}
-			const folderHandle = knownHandle !== null ? knownHandle : await chooseFolder();
-			if (folderHandle === null) {
+			const chosen = await this.#chooseSafeFolder(knownHandle);
+			if (chosen === null) {
 				return false;
+			}
+			const { folderHandle, writtenTable, sceneName } = chosen;
+			const mark = this.#document.createSaveMark();
+			const madePathList = this.#document.getMadeFileList();
+			const changedTable = new System.Map(System.Array.from(this.#readFolderFiles(sceneName)).filter(([path, contents]) => writtenTable.get(path) !== contents));
+			await writeFolder(folderHandle, changedTable, (path, contents) => writtenTable.set(path, contents));
+			if (!this.#document.markSaved(mark)) {
+				return true; // 쓰는 사이 다른 씬을 열었다. 이 폴더는 그 씬의 자리가 아니다.
 			}
 			if (folderHandle !== this.#folderHandle) {
 				this.#forgetSavePlace();
 				this.#folderHandle = folderHandle;
-				if (this.readSceneName() === readViewerText("untitled")) {
-					this.#document.setSource({ ...this.#document.getSource(), name: folderHandle.name });
-				}
+				this.#document.setSource({ ...this.#document.getSource(), name: sceneName });
 			}
-			fileTable.set(this.readSceneName() + SCENE_FILE_SUFFIX, this.#document.toText());
-			const changedTable = new System.Map(System.Array.from(fileTable).filter(([path, contents]) => this.#folderFileTable.get(path) !== contents));
-			await writeFolder(folderHandle, changedTable);
-			this.#folderFileTable = fileTable;
-			this.#document.markSaved();
-			this.#document.markFilesSaved(madePathList);
+			this.#document.markFilesSaved(madePathList, mark);
 			this.#showStatus(readViewerText("savedFolder", [folderHandle.name, changedTable.size]));
 			return true;
 		}
@@ -3092,9 +3169,62 @@ class SceneViewer {
 	}
 
 	//==============================================================================
+	// 폴더에 함께 쓸 것. (씬과 쓰는 파일, 지은 프리팹과 그 안에서 쓰는 파일, 경로 → 내용)
+	//==============================================================================
+	#readFolderFiles(sceneName) {
+		const fileTable = new System.Map();
+		const madePathList = this.#document.getMadeFileList();
+		for (const path of [...this.#readUsedPathList(), ...madePathList, ...this.#document.readPrefabFileTable(madePathList).keys()]) {
+			const bytes = this.#document.getFileBytes(path);
+			if (bytes !== null) {
+				fileTable.set(path, bytes);
+			}
+		}
+		fileTable.set(sceneName + SCENE_FILE_SUFFIX, this.#document.toText());
+		return fileTable;
+	}
+
+	//==============================================================================
+	// 저장할 폴더 정하기. (이 씬의 것이 아닌 파일을 덮게 되면 묻는다, 그만두면 null)
+	// - 이 씬이 그 폴더에 쓴 파일, 그리고 이 씬을 연 때나 마지막으로 쓴 때와 내용이 같은 파일은 이 씬의 것이다.
+	//==============================================================================
+	/**
+	 * @param { FileSystemDirectoryHandle | null } knownHandle - 앞서 저장한 폴더. (없으면 고른다)
+	 * @returns { Promise<object | null> } { folderHandle, writtenTable (이 씬이 그 폴더에 쓴 것), sceneName }.
+	 */
+	async #chooseSafeFolder(knownHandle) {
+		const source = this.#document.getSource();
+		const openedSceneName = source.isOnDisk === true ? readFileName(source.key) : null;
+		const readKnownList = (path) => [path === openedSceneName ? source.originalText : (openedSceneName !== null ? source.openedFileTable.get(path) : undefined), this.#diskFileTable.get(path)].filter((contents) => contents !== undefined);
+		for (let folderHandle = knownHandle !== null ? knownHandle : await chooseFolder(); folderHandle !== null; folderHandle = await chooseFolder()) {
+			const sceneName = this.readSceneName() === readViewerText("untitled") ? folderHandle.name : this.readSceneName();
+			const writtenTable = await this.#findWrittenTable(folderHandle);
+			const newTable = new System.Map(System.Array.from(this.#readFolderFiles(sceneName)).filter(([path]) => !writtenTable.has(path)));
+			const overwrittenPathList = await findOverwrittenPaths(folderHandle, newTable, readKnownList);
+			const answer = overwrittenPathList.length > 0 ? await askOverwrite(folderHandle.name, overwrittenPathList) : "overwrite";
+			if (answer !== "other") {
+				return answer === "overwrite" ? { folderHandle: folderHandle, writtenTable: writtenTable, sceneName: sceneName } : null;
+			}
+		}
+		return null;
+	}
+
+	async #findWrittenTable(folderHandle) {
+		for (const { handle, fileTable } of this.#savedFolderList) {
+			if (handle === folderHandle || await handle.isSameEntry(folderHandle)) {
+				return fileTable;
+			}
+		}
+		const saved = { handle: folderHandle, fileTable: new System.Map() };
+		this.#savedFolderList.push(saved);
+		return saved.fileTable;
+	}
+
+	//==============================================================================
 	// 프리팹 파일 하나 저장.
 	//==============================================================================
 	async #savePrefabFile(path) {
+		const mark = this.#document.createSaveMark();
 		const bytes = this.#document.getFileBytes(path);
 		try {
 			if (canWriteFiles()) {
@@ -3103,12 +3233,16 @@ class SceneViewer {
 					return;
 				}
 				await writeHandle(handle, bytes);
+				if (mark.scene !== this.#document.getScene()) {
+					return;
+				}
+				this.#diskFileTable.set(handle.name, bytes);
 				this.#showStatus(readViewerText("saved", [handle.name]));
 			}
 			else {
 				downloadBlob(new System.Blob([bytes], { type: "application/json" }), readFileName(path));
 			}
-			this.#document.markFilesSaved([path]);
+			this.#document.markFilesSaved([path], mark);
 		}
 		catch (error) {
 			this.#reportError(error);
@@ -3120,13 +3254,14 @@ class SceneViewer {
 	//==============================================================================
 	downloadScene() {
 		if (this.#document.getScene() !== null) {
+			const mark = this.#document.createSaveMark();
 			const madePathList = this.#document.getMadeFileList();
 			for (const path of madePathList) {
 				downloadBlob(new System.Blob([this.#document.getFileBytes(path)], { type: JSON_FILE_PATTERN.test(path) ? "application/json" : "application/octet-stream" }), readFileName(path));
 			}
 			this.#document.markFilesSaved(madePathList);
 			downloadBlob(new System.Blob([this.#document.toText()], { type: "application/json" }), this.readSceneName() + SCENE_FILE_SUFFIX);
-			this.#document.markSaved();
+			this.#document.markSaved(mark);
 		}
 	}
 
