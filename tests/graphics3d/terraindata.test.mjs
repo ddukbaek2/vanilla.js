@@ -176,6 +176,13 @@ function isWeightTotalKept(terrainData) {
 	check(terrainData.setLayerCount(2) && isWeightTotalKept(terrainData), "줄여도 합은 255");
 	checkEqual(terrainData.getLayerWeight(0, 16, 16), 255, "남은 무게가 없으면 레이어 0");
 	check(terrainData.setLayerCount(16) && terrainData.getWeights().length === 32 * 32 * 16 && !terrainData.setLayerCount(17), "늘리기");
+	// 가운데 레이어 빼기: 뒤의 레이어가 당겨지고, 뺀 레이어만 덮던 자리는 레이어 0 이 덮는다.
+	const layered = TerrainData.create({ resolution: 33, width: 32, depth: 32, layerCount: 3, weightResolution: 32 });
+	layered.paintLayer({ x: 8, z: 8, radius: 4 }, 1);
+	layered.paintLayer({ x: 24, z: 24, radius: 4 }, 2);
+	check(layered.removeLayer(1) && layered.getLayerCount() === 2 && isWeightTotalKept(layered), "레이어 빼기");
+	checkEqual([layered.readDominantLayer(8, 8), layered.readDominantLayer(24, 24), layered.readDominantLayer(16, 8)].join(), "0,1,0", "뺀 뒤의 레이어");
+	check(!layered.removeLayer(2) && !layered.removeLayer(-1) && !layered.removeLayer(0.5) && layered.removeLayer(0) && !layered.removeLayer(0) && isWeightTotalKept(layered), "없는 레이어와 마지막 레이어는 빼지 않는다");
 	// 두 칸의 가운데.
 	const blended = TerrainData.create({ resolution: 3, width: 2, depth: 2, layerCount: 2 });
 	blended.paintLayer({ x: 0.5, z: 0.5, radius: 0.1, falloff: 0 }, 1);

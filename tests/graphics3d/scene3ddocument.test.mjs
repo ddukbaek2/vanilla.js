@@ -143,11 +143,23 @@ for (const [extra, word] of [
 	[{ objects: [{ name: "a", parent: "b" }, { name: "b", parent: "a" }] }, "돌고 돈다"],
 	[{ objects: [{ name: "a", drawOptions: { castsShadow: "no" } }] }, "objects[0].drawOptions.castsShadow"],
 	[{ reflectionProbes: [{ refresh: "always" }] }, "reflectionProbes[0].refresh"],
+	[{ objects: [{ name: "a", terrain: {} }] }, "objects[0].terrain.file"],
+	[{ objects: [{ name: "a", terrain: { file: "a.terrain", materialType: "unlit" } }] }, "objects[0].terrain.materialType"],
+	[{ objects: [{ name: "a", terrain: { file: "a.terrain", layers: Array.from({ length: 17 }, () => ({})) } }] }, "objects[0].terrain.layers"],
+	[{ objects: [{ name: "a", terrain: { file: "a.terrain", layers: [{}, { tileSize: 0 }] } }] }, "objects[0].terrain.layers[1].tileSize"],
+	[{ objects: [{ name: "a", terrain: { file: "a.terrain", layers: [{ baseColorTexture: 1 }] } }] }, "objects[0].terrain.layers[0].baseColorTexture"],
+	[{ objects: [{ name: "a", terrain: { file: "a.terrain", textureSize: 4097 } }] }, "objects[0].terrain.textureSize"],
+	[{ objects: [{ name: "a", terrain: { file: "a.terrain", heightTransition: 1.5 } }] }, "objects[0].terrain.heightTransition"],
+	[{ objects: [{ name: "a", terrain: { file: "a.terrain" }, rotation: [0, 1, 0, 0] }] }, "objects[0].rotation"],
+	[{ objects: [{ name: "a", terrain: { file: "a.terrain" }, scale: [1, 2, 1] }] }, "objects[0].scale"],
+	[{ objects: [{ name: "a", terrain: { file: "a.terrain" }, model: "a.glb" }] }, "terrain 과 model"],
+	[{ objects: [{ name: "a", terrain: { file: "a.terrain" }, prefab: "a.scene3d.json" }] }, "prefab"],
 ]) {
 	const errorText = readSceneError(extra);
 	check(errorText.startsWith("Scene3D: ") && errorText.includes(word), `${JSON.stringify(extra)} 의 오류: ${errorText}`);
 }
 parseSceneText(JSON.stringify({ kind: "scene3d", version: 1, light: { sunDirection: null }, objects: [{ name: "a", mesh: null, model: null }] }));
+parseSceneText(JSON.stringify({ kind: "scene3d", version: 1, objects: [{ name: "a", isMtoonFollowed: true, model: "a.vrm" }, { name: "b", rotation: [0, 0, 0, 1], scale: [1, 1, 1], terrain: { file: "a.terrain", layers: [{ name: "grass", tileSize: null }] }, drawOptions: { castsShadow: false } }] }));
 
 //==============================================================================
 // 5. 엔진과의 짝.

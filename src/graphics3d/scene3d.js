@@ -19,15 +19,19 @@ import { readCubeColorLookup, readStripColorLookup } from "./postprocessstack.js
 import { ProceduralSky } from "./proceduralsky.js";
 import { ReflectionProbeGroup, ReflectionProbeRefresh } from "./reflectionprobe.js";
 import { readBoundsCenter, readBoundsRadius, readFitShadow, readFitTransform, readFitView, readPositionBounds, readSkinnedBounds, transformBounds, uniteBounds } from "./scene3dbounds.js";
-import { checkSceneCamera, checkSceneMaterial, checkSceneObject, checkSceneParents, checkSceneSection, cloneSceneValue, COMMON_DRAW_OPTION_TABLE, isDrawOrderFixed, isSameSceneValue, joinScenePath, mergeSceneRecord, parseSceneText, readMaterialType, readObjectMaterialNames, readSceneDirectory, readSceneFileUrl, readScenePrefab, SCENE3D_KIND, SCENE3D_VERSION, SceneSection3D, writeSceneText } from "./scene3ddocument.js";
+import { checkSceneCamera, checkSceneMaterial, checkSceneObject, checkSceneParents, checkSceneSection, cloneSceneValue, COMMON_DRAW_OPTION_TABLE, isDrawOrderFixed, isSameSceneValue, joinScenePath, mergeSceneRecord, parseSceneText, readMaterialType, readObjectMaterialNames, readTerrainLayers, readSceneDirectory, readSceneFileUrl, readScenePrefab, SCENE3D_KIND, SCENE3D_VERSION, SceneSection3D, TERRAIN_LAYER_TEXTURE_NAME_LIST, writeSceneText } from "./scene3ddocument.js";
 import { createFbxMaterialJson, readSceneFbx, readSceneModelFormat, writeSceneFbxTexture } from "./scene3dfbx.js";
 import { applyEnvironmentSettings, applyLightSettings, applyPostProcessSettings, applyScreenOutlineSettings, applySkySettings, applyToonSettings, createMaterialOptions, createPostProcess, createSceneGeometry, createScreenOutline, encodeDisplayColor, hasRemovedSetting, isGiven, readDrawOptions, readMaterialTextureEntries } from "./scene3dsettings.js";
+import { SceneTerrain } from "./scene3dterrain.js";
 import { SCREEN_OUTLINE_MAXIMUM_LINE_ID } from "./screenoutline.js";
 import { ShadowAtlas, ShadowMap } from "./shadowmap.js";
 import { SkinnedModel } from "./skinnedmodel.js";
 import { findDrawableOptions } from "./skinnedmodelmesh.js";
+import { TerrainData } from "./terraindata.js";
 import { decodeGlbImage } from "./toon/glbmeshreader.js";
 import { MeshBuilder } from "./toon/meshbuilder.js";
+import { readMtoonDescription, readMtoonMaterials } from "./toon/mtoonmaterial.js";
+import { MtoonMaterialSet } from "./toon/mtoonmaterialset.js";
 import { ToonRenderer } from "./toon/toonrenderer.js";
 
 
@@ -41,7 +45,7 @@ const DEFAULT_SHADOW_STRENGTH = 0.6; // LightEnvironment.setShadowMap 의 처음
 const DEFAULT_SHADOW_MARGIN = 0.05; // 그림자 판을 저절로 맞출 때 반지름에 더할 여유의 비율.
 const DEFAULT_FIT_MARGIN = 1.1; // 카메라를 저절로 맞출 때 둘레에 둘 여유의 배.
 const DEFAULT_PROBE_EXTENT = 5; // 반사 프로브가 구역을 적지 않았을 때의 반 변.
-const SOURCE_VALUE_NAME_LIST = ["prefab", "model", "mesh", "material", "drawableMaterials", "drawOptions", "lightmapName"]; // 바뀌면 모형과 그리기 꼴을 다시 짓는 물체의 칸.
+const SOURCE_VALUE_NAME_LIST = ["prefab", "terrain", "model", "isMtoonFollowed", "mesh", "material", "drawableMaterials", "drawOptions", "lightmapName"]; // 바뀌면 모형과 그리기 꼴을 다시 짓는 물체의 칸.
 const MOTION_SAMPLE_COUNT = 12; // 클립이 지나는 자리를 재는 자세의 수.
 const BYTE_SCALE = 1 / 255;
 
@@ -224,7 +228,7 @@ export class SceneObject3D extends Object {
 	// - 이름은 바꾸지 못한다. (부모와 카메라가 이름으로 가리킨다, Scene3D.renameObject 로 바꾼다)
 	//==============================================================================
 	/**
-	 * @param { object } values - 고칠 칸. (parent, position, rotation, scale, isVisible, isSlot, tag, userData, prefab, model, mesh, fit, material, drawableMaterials, animation, morphWeights, lightmapName, drawOptions)
+	 * @param { object } values - 고칠 칸. (parent, position, rotation, scale, isVisible, isSlot, tag, userData, prefab, terrain, model, isMtoonFollowed, mesh, fit, material, drawableMaterials, animation, morphWeights, lightmapName, drawOptions)
 	 * @returns { Promise<void> } 다 걸리면 풀린다. (꼴이 틀리면 바로 던지고, 파일을 읽지 못하면 거절된다)
 	 * @example <caption>상자를 돌려 놓고 그림자를 끄기</caption>
 	 * import { Scene3D, Quaternion } from "./vanilla.js";
@@ -251,7 +255,7 @@ export class SceneObject3D extends Object {
 	 * @returns { Promise<void> } 다 읽어 걸리면 풀린다. (읽지 못하면 앞의 모형을 두고 거절된다)
 	 */
 	setModel(file, bytes = null) {
-		const values = { prefab: null, model: file, mesh: null, animation: null, morphWeights: null };
+		const values = { prefab: null, terrain: null, model: file, mesh: null, animation: null, morphWeights: null };
 		if (file === null || bytes === null) {
 			return this.#scene.changeObject(this.#record, values);
 		}
@@ -353,6 +357,85 @@ export class SceneObject3D extends Object {
 	}
 
 	//==============================================================================
+	// 그리는 지형 반환. (물체의 terrain, 광선으로 맞히기와 조각의 단계 같은 것을 볼 때)
+	//==============================================================================
+	/**
+	 * @returns { Terrain3D | null } 지형. (지형이 아니거나 아직 읽는 중이면 null, 씬의 것이라 지우지 않고, 고친 값은 문서에 담기지 않는다)
+	 */
+	getTerrain() {
+		this.#scene.refreshLayout();
+		const terrain = this.#record.terrain;
+		return terrain !== null ? terrain.getTerrain() : null;
+	}
+
+	//==============================================================================
+	// 지형 자료 반환. (높이와 레이어 무게, 같은 파일을 쓰는 물체는 하나를 나눠 쓴다)
+	// - 고친 뒤에는 바뀐 네모를 updateTerrainHeights 나 updateTerrainWeights 에 준다. 고친 것은 씬의 글이 아니라 writeBytes 로 낸 지형 파일에 담긴다.
+	//==============================================================================
+	/**
+	 * @returns { TerrainData | null } 지형 자료. (지형이 아니거나 아직 읽는 중이면 null)
+	 */
+	getTerrainData() {
+		const terrain = this.#record.terrain;
+		return terrain !== null ? terrain.getDataEntry().data : null;
+	}
+
+	//==============================================================================
+	// 월드 자리의 땅 높이 읽기. (캐릭터의 발, 물건 놓기)
+	//==============================================================================
+	/**
+	 * @param { number } x - 월드 x.
+	 * @param { number } z - 월드 z.
+	 * @returns { number | null } 월드 y. (지형 밖이면 가장 가까운 가장자리, 지형이 아니거나 아직 읽는 중이면 null)
+	 * @example <caption>지형을 놓고 땅의 높이에 공 세우기</caption>
+	 * import { Scene3D, TerrainData } from "./vanilla.js";
+	 * const terrainData = TerrainData.create({ resolution: 65, width: 64, depth: 64 });
+	 * terrainData.raiseHeights({ x: 32, z: 32, radius: 20, strength: 6 });
+	 * const scene = new Scene3D(document.createElement("canvas").getContext("webgl2"));
+	 * scene.setFileBytes("ground.terrain", terrainData.writeBytes());
+	 * const ground = await scene.addObject({ name: "ground", position: [-32, 0, -32], terrain: { file: "ground.terrain", layers: [{ color: [0.2, 0.4, 0.1] }] } });
+	 * await scene.addObject({ name: "ball", mesh: { type: "sphere" }, position: [0, ground.readTerrainHeight(0, 0) + 0.5, 0] });
+	 * if (ground.readTerrainHeight(0, 0) !== 6) {
+	 * 	throw new Error("the ball should stand on the hill");
+	 * }
+	 * scene.destroy();
+	 */
+	readTerrainHeight(x, z) {
+		const terrain = this.getTerrain();
+		return terrain !== null ? terrain.readWorldHeight(this.getTerrainData(), x, z) : null;
+	}
+
+	//==============================================================================
+	// 고친 지형 높이 올리기. (같은 지형 자료를 쓰는 물체 모두, 물체와 장면의 경계 상자도 다시 잰다)
+	//==============================================================================
+	/**
+	 * @param { { column: number, row: number, columnCount: number, rowCount: number } | null } [region] - 바뀐 네모. (TerrainData 의 편집 함수가 돌려준 것, null 이면 하지 않는다, 주지 않으면 전체)
+	 * @example <caption>폭발로 땅 파기</caption>
+	 * import { Scene3D, TerrainData } from "./vanilla.js";
+	 * const scene = new Scene3D(document.createElement("canvas").getContext("webgl2"));
+	 * scene.setFileBytes("ground.terrain", TerrainData.create({ resolution: 65, width: 64, depth: 64 }).writeBytes());
+	 * const ground = await scene.addObject({ name: "ground", terrain: { file: "ground.terrain" } });
+	 * ground.updateTerrainHeights(ground.getTerrainData().raiseHeights({ x: 20, z: 20, radius: 4, strength: -1.5 }));
+	 * if (ground.readTerrainHeight(20, 20) !== -1.5) {
+	 * 	throw new Error("there should be a hole");
+	 * }
+	 * scene.destroy();
+	 */
+	updateTerrainHeights(region = undefined) {
+		this.#scene.updateObjectTerrain(this.#record, region, true);
+	}
+
+	//==============================================================================
+	// 고친 지형 레이어 무게 올리기. (같은 지형 자료를 쓰는 물체 모두)
+	//==============================================================================
+	/**
+	 * @param { { column: number, row: number, columnCount: number, rowCount: number } | null } [region] - 무게 그림의 바뀐 네모. (TerrainData.paintLayer 가 돌려준 것, null 이면 하지 않는다, 주지 않으면 전체, 레이어 수를 바꿨으면 주지 않는다)
+	 */
+	updateTerrainWeights(region = undefined) {
+		this.#scene.updateObjectTerrain(this.#record, region, false);
+	}
+
+	//==============================================================================
 	// 이 물체를 품은 프리팹의 자리 반환. (씬 문서에 적힌 물체, 화면에서 고른 것이 프리팹의 안쪽인지 볼 때)
 	//==============================================================================
 	/**
@@ -392,8 +475,12 @@ export class SceneObject3D extends Object {
 // - 프리팹(prefab): 다른 씬 파일의 물체들을 통째로 놓은 물체다. 같은 파일을 몇 번이든 놓고, 저장에는 그 경로만 남아 원본 파일이 바뀌면 모두 따라 바뀐다. (유니티의 프리팹)
 //   놓은 자리마다 고치는 것은 그 물체의 자리와 보임, tag, userData 다. 안의 물체는 "놓은 물체/안의 물체" 이름으로 찾아 읽기만 한다. 파일 안의 프리팹도 읽고, 자신을 가리키는 고리는 알리고 막는다.
 //   그 파일의 카메라와 빛과 환경 같은 구역은 읽지 않는다. 모형과 텍스처의 경로는 프리팹 파일의 폴더에서 푼다.
+// - 지형(terrain): 높이와 레이어 무게는 지형 파일(TerrainData.writeBytes)에 있고, 레이어의 값과 그림과 재질의 갈래는 씬 파일에 적는다. 물체의 자리는 지형의 첫 점(모서리)이 놓이는 곳이다.
+//   지형은 옮기기만 한다. rotation 이나 scale 을 적으면 알리고 막는다. 부모가 돌거나 커도 지형은 부모가 옮긴 자리에 곧게 제 크기로 놓이고, 지형에 딸린 물체도 그 자리에서 셈한다. (유니티의 Terrain 과 같다)
+//   땅의 높이는 SceneObject3D.readTerrainHeight, 붓으로 고친 것은 updateTerrainHeights 와 updateTerrainWeights 로 올린다.
 // - 저절로 맞추기: 카메라의 fit 은 물체가 화면에 들도록 거리와 보는 곳을 정하고, 그림자는 extent 를 적지 않으면 드리우는 물체를 모두 덮게 맞춘다. 둘 다 클립의 시각에 흔들리지 않는다.
 // - 모형 파일: GLB(.glb, .vrm)와 이진 FBX(.fbx). FBX 는 파일의 단위와 축을 풀어 미터와 +Y 위로 놓고, 스킨이 없는 메시도 그린다. 바깥 텍스처는 모형 파일에서 본 상대 경로와 모형 옆에서 찾고, 없으면 그것 없이 그리고 getModelWarningList 로 알린다.
+// - VRM 의 툰 재질: isMtoonFollowed 를 켜면 모형 파일의 MToon 재질(1.0 과 0.x)로 그린다. 바깥선과 텍스처의 흐름까지 나온다. 물체나 드로어블에 재질을 적은 것은 그 재질이 먼저다. MToon 이 없는 파일이면 켜도 그대로다.
 // - 애니메이션: animation 을 적지 않은 모형은 모형 파일의 기본 자세다. 적으면 그 클립이 update 의 시간만큼 나아간다.
 // - 재질: lit, toon, unlit, skin. isMaterialFollowed 를 켜면 모형 파일의 재질(바탕 그림, 노멀 맵, 빛남, 면과 알파)을 이어받고 적은 칸만 덮는다. 빈 자리에 어떤 모형이 와도 제 그림으로 툰이 된다.
 //   재질을 적지 않은 모형은 파일의 재질(LitMaterial), 기본 도형은 흰 Lit 이다.
@@ -476,7 +563,8 @@ export class Scene3D extends Object {
 	/** @private @type { Map<string, object> } */ #textureTable; // 열쇠 → { key, texture, count }.
 	/** @private @type { Map<string, object> } */ #materialTable; // 이름 → { settings, textures, textureEntryList, shared, variantTable }.
 	/** @private @type { Map<string, ToonMaterial> } */ #toonMaterialTable; // 나눠 쓰는 툰 재질.
-	/** @private @type { Map<string, object> } */ #modelTable; // 원본 열쇠 → { key, file, source, json, bytes, imageBytesList (FBX 의 그림, GLB 면 null), warningList, count, restBounds, restModel (기본 자세로 서 있는 물체가 같이 쓰는 인스턴스), motionBoundsTable, imageTextureTable }.
+	/** @private @type { Map<string, object> } */ #modelTable; // 원본 열쇠 → { key, file, source, json, bytes, imageBytesList (FBX 의 그림, GLB 면 null), warningList, count, restBounds, restModel (기본 자세로 서 있는 물체가 같이 쓰는 인스턴스), motionBoundsTable, imageTextureTable, mtoonSet (MToon 재질로 읽은 VRM, 아니면 null) }.
+	/** @private @type { Map<string, object> } */ #terrainDataTable; // 지형 파일의 열쇠 → { key, file, data, count, isEdited }. (GPU 자원이 없어 컨텍스트를 잃어도 남는다, 고친 것은 물체를 빼도 남는다)
 	/** @private @type { Map<string, object> } */ #meshTable; // 원본 열쇠 → { key, mesh, restBounds, count }. (같은 값의 기본 도형은 하나만 올려 나눠 쓴다)
 	/** @private @type { Map<string, object> } */ #meshMaterialTable; // 재질을 적지 않은 기본 도형의 흰 Lit. (하나)
 	/** @private @type { Array<object> } */ #recordList; // 물체의 지금 상태. (문서의 objects 차례, 물체의 값은 여기 것이 원본이다)
@@ -530,6 +618,7 @@ export class Scene3D extends Object {
 		this.#prefabTable = new System.Map();
 		this.#prefabMaterialTable = new System.Map();
 		this.#stalePrefabFileSet = new System.Set();
+		this.#terrainDataTable = new System.Map();
 		this.#isObjectListDirty = false;
 		this.#layoutSerial = 0;
 		this.#elapsedTime = 0;
@@ -646,6 +735,7 @@ export class Scene3D extends Object {
 		this.#recordList = [];
 		this.#recordTable.clear();
 		this.#givenFileTable.clear();
+		this.#terrainDataTable.clear();
 		super.destroy();
 	}
 
@@ -1473,6 +1563,7 @@ export class Scene3D extends Object {
 	 */
 	update(deltaTime) {
 		this.#elapsedTime += deltaTime;
+		this.#updateMtoonSets(deltaTime);
 		for (const record of this.#recordList) {
 			const animation = record.data.animation;
 			if (!isGiven(animation) || animation.isPlaying === false || record.clipName === null) {
@@ -1714,7 +1805,7 @@ export class Scene3D extends Object {
 			return;
 		}
 		record.isLayoutDirty = false;
-		const worldMatrix = parentRecord !== null ? parentRecord.worldMatrix.clone() : Matrix4.createIdentity();
+		let worldMatrix = parentRecord !== null ? parentRecord.worldMatrix.clone() : Matrix4.createIdentity();
 		const isParentShown = parentRecord === null || parentRecord.isShown;
 		if (isGiven(data.position)) {
 			worldMatrix.translate(data.position[0], data.position[1], data.position[2]);
@@ -1727,6 +1818,11 @@ export class Scene3D extends Object {
 		if (isGiven(data.scale)) {
 			worldMatrix.scale(data.scale[0], data.scale[1], data.scale[2]);
 		}
+		if (isGiven(data.terrain)) {
+			// 지형은 옮기기만 한다. (부모가 돌거나 커도 그 자리에 곧게 놓인다)
+			const elements = worldMatrix.getElements();
+			worldMatrix = Matrix4.createTranslation(elements[12], elements[13], elements[14]);
+		}
 		record.worldMatrix = worldMatrix;
 		record.isShown = isParentShown && data.isVisible !== false;
 		const restBounds = record.restBounds;
@@ -1738,8 +1834,55 @@ export class Scene3D extends Object {
 			modelMatrix.scale(fit.scale, fit.scale, fit.scale);
 		}
 		record.modelMatrix = modelMatrix;
+		if (record.terrain !== null) {
+			this.#placeTerrain(record.terrain.getTerrain(), worldMatrix);
+		}
 		record.worldBounds = transformBounds(restBounds, modelMatrix);
 		record.worldMotionBounds = transformBounds(uniteBounds(restBounds, this.#readMotionBounds(record)), modelMatrix);
+	}
+
+	//==============================================================================
+	// 지형의 자리 맞추기. (옮긴 때만, 자리를 걸면 모든 조각을 다시 담는다)
+	//==============================================================================
+	#placeTerrain(terrain, worldMatrix) {
+		const elements = worldMatrix.getElements();
+		const position = terrain.getPosition();
+		if (position.x !== elements[12] || position.y !== elements[13] || position.z !== elements[14]) {
+			terrain.setPosition(elements[12], elements[13], elements[14]);
+		}
+	}
+
+	//==============================================================================
+	// 고친 지형 자료를 GPU 와 경계에 옮기기. (SceneObject3D 가 부른다)
+	//==============================================================================
+	/**
+	 * @param { object } record - 물체의 상태.
+	 * @param { object | null | undefined } region - 바뀐 네모. (null 이면 하지 않는다, undefined 면 전체)
+	 * @param { boolean } isHeight - 높이면 true, 레이어 무게면 false.
+	 * @private
+	 */
+	updateObjectTerrain(record, region, isHeight) {
+		if (record.terrain === null || region === null) {
+			return;
+		}
+		const dataEntry = record.terrain.getDataEntry();
+		dataEntry.isEdited = true;
+		for (const user of this.#recordList) {
+			if (user.terrain === null || user.terrain.getDataEntry() !== dataEntry) {
+				continue;
+			}
+			const terrain = user.terrain.getTerrain();
+			if (isHeight) {
+				terrain.updateHeights(dataEntry.data, region);
+				user.restBounds = terrain.getBounds();
+				user.isLayoutDirty = true;
+				this.#isLayoutDirty = true;
+			}
+			else {
+				terrain.updateWeights(dataEntry.data, region);
+			}
+		}
+		this.#isProbeDirty = true;
 	}
 
 	//==============================================================================
@@ -1847,6 +1990,7 @@ export class Scene3D extends Object {
 			isOrderFixed: false, // 그리는 차례를 지켜야 하는지. (다른 물체와 메시를 나눠 쓰지 않는다)
 			meshEntry: null,
 			mesh: null,
+			terrain: null, // 지형이면 SceneTerrain.
 			restBounds: null, // 기본 자세의 상자. (모형 좌표)
 			options: EMPTY_RECORD, // 기본 도형의 그리기 꼴.
 			drawableOptionsList: [], // 모형의 드로어블마다의 꼴.
@@ -2055,6 +2199,14 @@ export class Scene3D extends Object {
 			}
 			if (isGiven(record.data.prefab) && !this.#prefabTable.has(joinScenePath("", record.data.prefab))) {
 				pathSet.add(record.data.prefab);
+			}
+			if (isGiven(record.data.terrain) && record.terrain === null) {
+				if (!this.#terrainDataTable.has(this.#readTerrainDataKey(record.data.terrain.file))) {
+					pathSet.add(record.data.terrain.file);
+				}
+				for (const layer of readTerrainLayers(record.data.terrain)) {
+					TERRAIN_LAYER_TEXTURE_NAME_LIST.filter((name) => isGiven(layer[name])).forEach((name) => pathSet.add(layer[name]));
+				}
 			}
 		}
 		const usedMaterialNameSet = new System.Set(recordList.flatMap((record) => readObjectMaterialNames(record.data)));
@@ -2754,7 +2906,7 @@ export class Scene3D extends Object {
 	//==============================================================================
 	// 모형 꺼내기. (같은 파일은 한 번만 올려 나눠 쓴다, 다 쓰면 releaseModel)
 	//==============================================================================
-	async #acquireModel(key, file, serial) {
+	async #acquireModel(key, file, isMtoonFollowed, serial) {
 		let modelEntry = this.#modelTable.get(key);
 		if (modelEntry === undefined) {
 			const bytes = await this.#readBytes(file);
@@ -2762,6 +2914,8 @@ export class Scene3D extends Object {
 			let fbxContent = null;
 			let json = null;
 			let source = null;
+			let isMtoonUsed = false;
+			let mtoonSet = null;
 			try {
 				if (readSceneModelFormat(bytes) === "fbx") {
 					fbxContent = await this.#readFbxContent(arrayBuffer, file, serial);
@@ -2773,7 +2927,8 @@ export class Scene3D extends Object {
 					await source.parseFbxContent(fbxContent.sceneData);
 				}
 				else {
-					source = await SkinnedModel.loadFromBytes(this.#webGL2RenderingContext, arrayBuffer, null, this.#colorSpace);
+					isMtoonUsed = isMtoonFollowed && readMtoonMaterials(json).some((material) => readMtoonDescription(json, material) !== null);
+					source = await SkinnedModel.loadFromBytes(this.#webGL2RenderingContext, arrayBuffer, null, this.#colorSpace, isMtoonUsed ? { isMtoonFollowed: true } : null);
 				}
 			}
 			catch (error) {
@@ -2784,8 +2939,21 @@ export class Scene3D extends Object {
 				throw new System.Error(`Scene3D: 모형 ${file} 을(를) 읽지 못했다. (${error.message})`);
 			}
 			this.#checkSerial(serial, () => source.destroy());
+			if (isMtoonUsed) {
+				try {
+					mtoonSet = await MtoonMaterialSet.loadForSkinnedModel(this.#renderer, arrayBuffer);
+				}
+				catch (error) {
+					source.destroy();
+					this.#checkSerial(serial);
+					throw new System.Error(`Scene3D: 모형 ${file} 의 툰 재질을 읽지 못했다. (${error.message})`);
+				}
+				this.#checkSerial(serial, () => {
+					source.destroy();
+				});
+			}
 			source.applyPose([]);
-			modelEntry = { key: key, file: file, source: source, json: json, bytes: bytes, imageBytesList: fbxContent !== null ? fbxContent.imageBytesList : null, warningList: fbxContent !== null ? fbxContent.warningList : [], count: 0, restBounds: readSkinnedBounds(source), restModel: null, motionBoundsTable: new System.Map(), imageTextureTable: new System.Map() };
+			modelEntry = { key: key, file: file, source: source, json: json, bytes: bytes, imageBytesList: fbxContent !== null ? fbxContent.imageBytesList : null, warningList: fbxContent !== null ? fbxContent.warningList : [], count: 0, restBounds: readSkinnedBounds(source), restModel: null, motionBoundsTable: new System.Map(), imageTextureTable: new System.Map(), mtoonSet: mtoonSet };
 			this.#modelTable.set(key, modelEntry);
 		}
 		modelEntry.count += 1;
@@ -2824,7 +2992,116 @@ export class Scene3D extends Object {
 			modelEntry.restModel.getDrawableList().forEach((drawable) => this.#renderer.deleteMeshBatches(drawable.mesh));
 			modelEntry.restModel.destroy();
 		}
+		if (modelEntry.mtoonSet !== null) {
+			modelEntry.mtoonSet.destroy();
+		}
 		modelEntry.source.destroy();
+	}
+
+	//==============================================================================
+	// 모형 파일의 툰 재질을 시간과 장면의 빛에 맞추기.
+	//==============================================================================
+	#updateMtoonSets(deltaTime) {
+		for (const modelEntry of this.#modelTable.values()) {
+			if (modelEntry.mtoonSet !== null) {
+				modelEntry.mtoonSet.update(deltaTime);
+			}
+		}
+	}
+
+	//==============================================================================
+	// 화면 비율 바깥선의 굵기를 물체의 거리에 맞추기. (같은 모형을 여러 거리에 놓을 수 있어 물체의 꼴마다 적는다)
+	//==============================================================================
+	#refreshMtoonOutline(record) {
+		const mtoonSet = record.modelEntry.mtoonSet;
+		if (mtoonSet === null || record.worldBounds === null) {
+			return;
+		}
+		const camera = this.#camera;
+		const elements = record.modelMatrix.getElements();
+		const scale = System.Math.sqrt(elements[4] * elements[4] + elements[5] * elements[5] + elements[6] * elements[6]);
+		if (camera.isOrthographic()) {
+			mtoonSet.updateScreenOutline(camera.getOrthographicHeight() * 0.5 / scale, System.Math.PI / 2);
+		}
+		else {
+			const center = readBoundsCenter(record.worldBounds);
+			const eyePosition = camera.getEyePosition();
+			const [x, y, z] = [center[0] - eyePosition.x, center[1] - eyePosition.y, center[2] - eyePosition.z];
+			mtoonSet.updateScreenOutline(System.Math.sqrt(x * x + y * y + z * z) / scale, camera.getFieldOfView());
+		}
+		const drawOptionsList = mtoonSet.getDrawOptionsList();
+		for (const { drawable, options } of record.drawableOptionsList) {
+			const drawOptions = drawOptionsList[drawable];
+			if (options.material === drawOptions.material && drawOptions.outlineWidthScale !== undefined) {
+				options.outlineWidthScale = drawOptions.outlineWidthScale;
+			}
+		}
+	}
+
+	//==============================================================================
+	// 지형 자료의 열쇠. (파일의 번호와 경로)
+	//==============================================================================
+	#readTerrainDataKey(file) {
+		const path = joinScenePath("", file);
+		return `${this.#readFileRevision(path)}:${path}`;
+	}
+
+	//==============================================================================
+	// 지형 자료 꺼내기. (같은 파일은 하나를 나눠 쓴다, 다 쓰면 releaseTerrainData)
+	//==============================================================================
+	async #acquireTerrainData(file, serial) {
+		const key = this.#readTerrainDataKey(file);
+		let dataEntry = this.#terrainDataTable.get(key);
+		if (dataEntry === undefined) {
+			const bytes = await this.#readBytes(file);
+			this.#checkSerial(serial);
+			const data = TerrainData.createFromBytes(bytes);
+			if (data === null) {
+				throw new System.Error(`Scene3D: 지형 ${file} 을(를) 읽지 못했다. (지형 자료의 꼴이 아니거나 깨졌다)`);
+			}
+			dataEntry = { key: key, file: file, data: data, count: 0, isEdited: false };
+			this.#terrainDataTable.set(key, dataEntry);
+		}
+		dataEntry.count += 1;
+		return dataEntry;
+	}
+
+	//==============================================================================
+	// 지형 자료 놓기. (아무도 쓰지 않으면 지운다, 붓으로 고친 것은 파일에 없는 것이라 파일이 바뀔 때까지 남긴다)
+	//==============================================================================
+	#releaseTerrainData(dataEntry) {
+		dataEntry.count -= 1;
+		if (dataEntry.count <= 0 && (!dataEntry.isEdited || dataEntry.key !== this.#readTerrainDataKey(dataEntry.file))) {
+			this.#terrainDataTable.delete(dataEntry.key);
+		}
+	}
+
+	//==============================================================================
+	// 지형을 문서에 맞출 계획 짓기. (새로 쓰는 그림을 모두 읽는다, 아직 걸지 않는다)
+	//==============================================================================
+	async #loadTerrainPlan(terrain, settings, serial) {
+		const plan = terrain.createPlan(settings, (file) => this.#readTerrainDataKey(file));
+		const imageTable = new System.Map();
+		for (const imageEntry of plan.imageList) {
+			for (let slot = 0; slot < imageEntry.fileList.length; ++slot) {
+				const file = imageEntry.fileList[slot];
+				if (file === null) {
+					continue;
+				}
+				if (!imageTable.has(file)) {
+					const bytes = await this.#readBytes(file);
+					try {
+						imageTable.set(file, await decodeImageBytes(bytes));
+					}
+					catch (error) {
+						throw new System.Error(`Scene3D: 텍스처 ${file} 을(를) 풀지 못했다. (${error.message})`);
+					}
+					this.#checkSerial(serial);
+				}
+				imageEntry.images[slot] = imageTable.get(file);
+			}
+		}
+		return plan;
 	}
 
 	//==============================================================================
@@ -2854,7 +3131,10 @@ export class Scene3D extends Object {
 		const data = record.data;
 		if (isGiven(data.model)) {
 			const file = this.#readModelPath(data);
-			return `model:${this.#readFileRevision(file)}:${file}`;
+			return `model:${this.#readFileRevision(file)}:${file}${data.isMtoonFollowed === true ? "|mtoon" : ""}`;
+		}
+		if (isGiven(data.terrain)) {
+			return `terrain:${this.#readTerrainDataKey(data.terrain.file)}`;
 		}
 		if (isGiven(data.mesh)) {
 			// 저만의 도형을 쓰는 것. (구운 두 번째 UV 는 구울 때의 이름마다 다르고, 그리는 차례를 지키는 것은 나눠 쓰지 않는다)
@@ -2915,18 +3195,22 @@ export class Scene3D extends Object {
 	//==============================================================================
 	#applyLoadedObjects(loadedList) {
 		for (const loaded of loadedList) {
-			const { record, source, drawing } = loaded;
+			const { record, source, drawing, terrainPlan } = loaded;
 			if (record.isRemoved) {
 				this.#releaseLoaded(loaded);
 				continue;
 			}
 			if (source !== null) {
-				const previousSource = { modelEntry: record.modelEntry, model: record.model, meshEntry: record.meshEntry };
+				const previousSource = { modelEntry: record.modelEntry, model: record.model, meshEntry: record.meshEntry, terrain: record.terrain };
 				System.Object.assign(record, source, { appliedClipName: null });
 				this.#releaseSource(previousSource);
 				this.#refreshClip(record);
 			}
 			System.Object.assign(record, drawing);
+			if (terrainPlan !== null) {
+				record.terrain.apply(terrainPlan.settings, terrainPlan.plan, drawing.options);
+				record.restBounds = record.terrain.getTerrain().getBounds();
+			}
 			record.isPoseDirty = true;
 			record.isLayoutDirty = true;
 		}
@@ -3117,11 +3401,14 @@ export class Scene3D extends Object {
 		const sourceKey = this.#readSourceKey(record);
 		let nextSource = null;
 		if (sourceKey !== record.sourceKey) {
-			nextSource = { sourceKey: sourceKey, modelEntry: null, model: null, meshEntry: null, mesh: null, restBounds: null, isModelTaken: false };
+			nextSource = { sourceKey: sourceKey, modelEntry: null, model: null, meshEntry: null, mesh: null, terrain: null, restBounds: null, isModelTaken: false };
 			if (sourceKey.startsWith("model:")) {
-				nextSource.modelEntry = await this.#acquireModel(sourceKey, this.#readModelPath(data), serial);
+				nextSource.modelEntry = await this.#acquireModel(sourceKey, this.#readModelPath(data), data.isMtoonFollowed === true, serial);
 				nextSource.model = nextSource.modelEntry.source.createInstance();
 				nextSource.restBounds = nextSource.modelEntry.restBounds;
+			}
+			else if (sourceKey.startsWith("terrain:")) {
+				nextSource.terrain = new SceneTerrain(this.#renderer, await this.#acquireTerrainData(data.terrain.file, serial));
 			}
 			else if (sourceKey !== "") {
 				nextSource.meshEntry = this.#acquireMesh(sourceKey, data);
@@ -3133,7 +3420,9 @@ export class Scene3D extends Object {
 			// 안쪽의 프리팹은 놓은 물체가 한꺼번에 펼친다.
 			const prefabKey = record.root === null && isGiven(data.prefab) ? `${joinScenePath("", data.prefab)}|${isGiven(data.lightmapName) ? data.lightmapName : ""}` : "";
 			const expansion = prefabKey !== record.prefabKey ? await this.#expandPrefab(record, prefabKey, serial) : null;
-			return { record: record, source: nextSource, drawing: await this.#createDrawing(data, nextSource !== null ? nextSource : record, serial), expansion: expansion };
+			const source = nextSource !== null ? nextSource : record;
+			const terrainPlan = source.terrain !== null ? { settings: data.terrain, plan: await this.#loadTerrainPlan(source.terrain, data.terrain, serial) } : null;
+			return { record: record, source: nextSource, drawing: await this.#createDrawing(data, source, serial), expansion: expansion, terrainPlan: terrainPlan };
 		}
 		catch (error) {
 			if (nextSource !== null && error !== STALE_TASK) {
@@ -3226,12 +3515,14 @@ export class Scene3D extends Object {
 			return drawing;
 		}
 		if (source.model === null) {
+			drawing.options = source.terrain !== null ? objectOptions : EMPTY_RECORD;
 			return drawing;
 		}
 		const nodeList = source.model.getNodeList();
 		const drawableList = source.model.getDrawableList();
 		const overrideList = (isGiven(data.drawableMaterials) ? data.drawableMaterials : []).map((entry) => ({ drawable: entry.drawable, options: entry }));
 		const hiddenDrawableSet = new System.Set();
+		const mtoonOptionsList = source.modelEntry.mtoonSet !== null ? source.modelEntry.mtoonSet.getDrawOptionsList() : null;
 		let isShadowCaster = false;
 		for (let drawableIndex = 0; drawableIndex < drawableList.length; ++drawableIndex) {
 			const drawable = drawableList[drawableIndex];
@@ -3241,7 +3532,7 @@ export class Scene3D extends Object {
 				continue;
 			}
 			const materialName = override !== null && isGiven(override.material) ? override.material : data.material;
-			const materialOptions = isGiven(materialName) ? await this.#readMaterialOptions(materialName, source.modelEntry, source.modelEntry.source.getDrawableList()[drawableIndex], serial) : {};
+			const materialOptions = isGiven(materialName) ? await this.#readMaterialOptions(materialName, source.modelEntry, source.modelEntry.source.getDrawableList()[drawableIndex], serial) : mtoonOptionsList !== null ? mtoonOptionsList[drawableIndex] : {};
 			const options = { ...materialOptions, ...lightmapOptions, ...objectOptions };
 			drawing.drawableOptionsList.push({ drawable: drawableIndex, options: options });
 			isShadowCaster = isShadowCaster || readCastsShadow(options);
@@ -3273,6 +3564,10 @@ export class Scene3D extends Object {
 		if (source.modelEntry !== null) {
 			this.#releaseModel(source.modelEntry);
 		}
+		if (source.terrain !== null) {
+			source.terrain.destroy();
+			this.#releaseTerrainData(source.terrain.getDataEntry());
+		}
 		const meshEntry = source.meshEntry;
 		if (meshEntry !== null) {
 			meshEntry.count -= 1;
@@ -3287,8 +3582,8 @@ export class Scene3D extends Object {
 	// 물체가 쥔 모형과 도형 놓기. (빈 물체가 된다)
 	//==============================================================================
 	#releaseRecordSource(record) {
-		const source = { modelEntry: record.modelEntry, model: record.model, meshEntry: record.meshEntry };
-		System.Object.assign(record, { sourceKey: "", modelEntry: null, model: null, meshEntry: null, mesh: null, restBounds: null, isModelTaken: false, options: EMPTY_RECORD, drawableOptionsList: [], hiddenDrawableSet: null, clipName: null, appliedClipName: null });
+		const source = { modelEntry: record.modelEntry, model: record.model, meshEntry: record.meshEntry, terrain: record.terrain };
+		System.Object.assign(record, { sourceKey: "", modelEntry: null, model: null, meshEntry: null, mesh: null, terrain: null, restBounds: null, isModelTaken: false, options: EMPTY_RECORD, drawableOptionsList: [], hiddenDrawableSet: null, clipName: null, appliedClipName: null });
 		record.isLayoutDirty = true;
 		this.#releaseSource(source);
 	}
@@ -3570,7 +3865,7 @@ export class Scene3D extends Object {
 	//==============================================================================
 	// 물체를 그리기 줄에 담기. (문서의 차례대로)
 	//==============================================================================
-	#fillQueue() {
+	#fillQueue(viewportHeight) {
 		const queue = this.#queue;
 		queue.clear();
 		for (const record of this.#recordList) {
@@ -3580,8 +3875,12 @@ export class Scene3D extends Object {
 			if (record.mesh !== null) {
 				queue.addMesh(record.mesh, record.modelMatrix, record.options);
 			}
+			else if (record.terrain !== null) {
+				record.terrain.getTerrain().addToDrawQueue(queue, this.#camera, viewportHeight);
+			}
 			else if (record.model !== null) {
 				const model = this.#readDrawnModel(record);
+				this.#refreshMtoonOutline(record);
 				if (record.hiddenDrawableSet === null) {
 					queue.addSkinnedModel(model, record.modelMatrix, EMPTY_RECORD, record.drawableOptionsList);
 				}
@@ -3631,7 +3930,8 @@ export class Scene3D extends Object {
 		this.#applyCamera(cameraSettings !== null ? cameraSettings : EMPTY_RECORD, width / height);
 		this.#refreshShadowMap();
 		this.#refreshShadowAtlas();
-		this.#fillQueue();
+		this.#updateMtoonSets(0); // 고친 빛을 따라간다.
+		this.#fillQueue(height);
 		const queue = this.#queue;
 		const camera = this.#camera;
 		renderer.clearScreenRect();
