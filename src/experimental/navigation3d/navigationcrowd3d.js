@@ -4,6 +4,7 @@
 const System = globalThis;
 import { Object } from "../../base/object.js";
 import { Vector3 } from "../../base/vector3.js";
+import { chooseUsableNumber, isUsableNumber, isUsableVector } from "../physics3d/physicsmath3d.js";
 import { NavigationMesh3D } from "./navigationmesh3d.js";
 import { computeSegmentAmount } from "./navigationtile3d.js";
 import { NavigationPathPoint3D, NavigationPoint3D, NavigationQueryFilter3D, collectWalls, findCorridor, moveAlongSurface, pullString } from "./navigationquery3d.js";
@@ -113,22 +114,24 @@ class NavigationAgentData3D extends Object {
 	constructor(id, definition) {
 		super();
 		this.id = id;
-		this.radius = System.Math.max(0, definition.radius);
-		this.height = definition.height;
-		this.maximumSpeed = System.Math.max(0, definition.maximumSpeed);
-		this.maximumAcceleration = System.Math.max(0, definition.maximumAcceleration);
-		this.stoppingDistance = System.Math.max(0, definition.stoppingDistance);
-		this.neighborDistance = System.Math.max(0, definition.neighborDistance);
-		this.maximumNeighborCount = definition.maximumNeighborCount;
-		this.timeHorizon = System.Math.max(0.01, definition.timeHorizon);
-		this.wallTimeHorizon = System.Math.max(0.01, definition.wallTimeHorizon);
-		this.avoidancePriority = definition.avoidancePriority;
+		const fallback = new NavigationAgentDefinition3D();
+		const position = isUsableVector(definition.position) ? definition.position : fallback.position;
+		this.radius = System.Math.max(0, chooseUsableNumber(definition.radius, fallback.radius));
+		this.height = chooseUsableNumber(definition.height, fallback.height);
+		this.maximumSpeed = System.Math.max(0, chooseUsableNumber(definition.maximumSpeed, fallback.maximumSpeed));
+		this.maximumAcceleration = System.Math.max(0, chooseUsableNumber(definition.maximumAcceleration, fallback.maximumAcceleration));
+		this.stoppingDistance = System.Math.max(0, chooseUsableNumber(definition.stoppingDistance, fallback.stoppingDistance));
+		this.neighborDistance = System.Math.max(0, chooseUsableNumber(definition.neighborDistance, fallback.neighborDistance));
+		this.maximumNeighborCount = System.Math.max(0, System.Math.floor(chooseUsableNumber(definition.maximumNeighborCount, fallback.maximumNeighborCount)));
+		this.timeHorizon = System.Math.max(0.01, chooseUsableNumber(definition.timeHorizon, fallback.timeHorizon));
+		this.wallTimeHorizon = System.Math.max(0.01, chooseUsableNumber(definition.wallTimeHorizon, fallback.wallTimeHorizon));
+		this.avoidancePriority = chooseUsableNumber(definition.avoidancePriority, fallback.avoidancePriority);
 		this.isAvoidanceEnabled = definition.isAvoidanceEnabled;
 		this.isMovedExternally = definition.isMovedExternally;
 		this.filter = definition.filter;
-		this.x = definition.position.x;
-		this.y = definition.position.y;
-		this.z = definition.position.z;
+		this.x = position.x;
+		this.y = position.y;
+		this.z = position.z;
 		this.polygon = 0;
 		this.velocityX = 0;
 		this.velocityY = 0;
@@ -216,6 +219,9 @@ export class NavigationAgent3D extends Object {
 	 * @param { Vector3 } target 목표 자리. (월드)
 	 */
 	setTarget(target) {
+		if (!isUsableVector(target)) {
+			return;
+		}
 		const data = this.#data;
 		data.target = Vector3.create(target.x, target.y, target.z);
 		data.isPathNeeded = true;
@@ -257,6 +263,9 @@ export class NavigationAgent3D extends Object {
 	 * @param { Vector3 } position 자리. (월드)
 	 */
 	setPosition(position) {
+		if (!isUsableVector(position)) {
+			return;
+		}
 		this.#data.pendingPosition = Vector3.create(position.x, position.y, position.z);
 	}
 
@@ -364,7 +373,7 @@ export class NavigationAgent3D extends Object {
 	 * @param { number } maximumSpeed 속도.
 	 */
 	setMaximumSpeed(maximumSpeed) {
-		this.#data.maximumSpeed = System.Math.max(0, maximumSpeed);
+		this.#data.maximumSpeed = System.Math.max(0, chooseUsableNumber(maximumSpeed, this.#data.maximumSpeed));
 	}
 
 	//==============================================================================
@@ -384,7 +393,7 @@ export class NavigationAgent3D extends Object {
 	 * @param { number } avoidancePriority 우선순위. (작을수록 먼저 가고 큰 쪽이 비킨다)
 	 */
 	setAvoidancePriority(avoidancePriority) {
-		this.#data.avoidancePriority = avoidancePriority;
+		this.#data.avoidancePriority = chooseUsableNumber(avoidancePriority, this.#data.avoidancePriority);
 	}
 
 	//==============================================================================
@@ -540,7 +549,7 @@ export class NavigationCrowd3D extends Object {
 	 * @param { number } timeStep 걸음의 시간. (초)
 	 */
 	update(mesh, timeStep) {
-		if (!(timeStep > 0)) {
+		if (!(timeStep > 0) || !isUsableNumber(timeStep) || !isUsableNumber(1 / timeStep)) {
 			return;
 		}
 		const isMeshChanged = this.#meshRevision !== mesh.getRevision();

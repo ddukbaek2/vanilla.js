@@ -8,6 +8,7 @@ import { AABB3D } from "../spatial/aabb3d.js";
 import { ShapeType3D, Sphere3D, Capsule3D, Box3D, ConvexHull3D, TriangleMesh3D, HeightField3D, createBoxHull } from "./geometry3d.js";
 import { HullData3D, computeHullMass } from "./hullbuilder3d.js";
 import { ShapeId3D, BodyId3D } from "./physicsid3d.js";
+import { isUsableNumber, isUsableRotation, isUsableVector } from "./physicsmath3d.js";
 import { DistanceWork3D, computeDistance, computeTriangleBarycentric } from "./distance3d.js";
 import { WorldShape3D, CollisionWork3D, setWorldShapeHull, moveWorldShape } from "./narrowphase3d.js";
 import { TriangleWork3D, loadMeshTriangle, loadHeightFieldTriangle, queryMeshTriangles, queryHeightFieldTriangles } from "./trianglecollision3d.js";
@@ -338,6 +339,9 @@ export class Shape3D extends Object {
 	 */
 	setFriction(friction) {
 		const data = this.getData();
+		if (!isUsableNumber(friction)) {
+			return;
+		}
 		data.friction = System.Math.max(0, friction);
 	}
 
@@ -360,6 +364,9 @@ export class Shape3D extends Object {
 	 */
 	setRestitution(restitution) {
 		const data = this.getData();
+		if (!isUsableNumber(restitution)) {
+			return;
+		}
 		data.restitution = System.Math.max(0, restitution);
 	}
 
@@ -400,6 +407,9 @@ export class Shape3D extends Object {
 	 */
 	setRollingResistance(rollingResistance) {
 		const data = this.getData();
+		if (!isUsableNumber(rollingResistance)) {
+			return;
+		}
 		data.rollingResistance = System.Math.max(0, rollingResistance);
 	}
 
@@ -533,13 +543,13 @@ export function copyShapeGeometry(geometry) {
  */
 export function setShapeGeometry(data, geometry) {
 	if (geometry instanceof Sphere3D) {
-		if (!(geometry.radius > 0)) {
+		if (!(geometry.radius > 0) || !isUsableNumber(geometry.radius) || !isUsableVector(geometry.center)) {
 			return false;
 		}
 		setRoundGeometry(data, ShapeType3D.sphere, geometry.center, geometry.center, geometry.radius);
 	}
 	else if (geometry instanceof Capsule3D) {
-		if (!(geometry.radius > 0)) {
+		if (!(geometry.radius > 0) || !isUsableNumber(geometry.radius) || !isUsableVector(geometry.center1) || !isUsableVector(geometry.center2)) {
 			return false;
 		}
 		const isPoint = geometry.center1.x === geometry.center2.x && geometry.center1.y === geometry.center2.y && geometry.center1.z === geometry.center2.z;
@@ -547,6 +557,9 @@ export function setShapeGeometry(data, geometry) {
 	}
 	else if (geometry instanceof Box3D) {
 		if (!(geometry.halfWidth > 0) || !(geometry.halfHeight > 0) || !(geometry.halfDepth > 0)) {
+			return false;
+		}
+		if (!isUsableNumber(geometry.halfWidth) || !isUsableNumber(geometry.halfHeight) || !isUsableNumber(geometry.halfDepth) || !isUsableVector(geometry.center) || !isUsableRotation(geometry.rotation)) {
 			return false;
 		}
 		data.type = ShapeType3D.box;

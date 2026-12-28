@@ -7,7 +7,7 @@ import { Vector3 } from "../../base/vector3.js";
 import { Quaternion } from "../../base/quaternion.js";
 import { AABB3D } from "../spatial/aabb3d.js";
 import { PhysicsMath2D } from "../physics2d/physicsmath2d.js";
-import { writeRotationMatrix } from "../physics3d/physicsmath3d.js";
+import { isUsableNumber, isUsableRotation, isUsableVector, writeRotationMatrix } from "../physics3d/physicsmath3d.js";
 import { Box3D, Capsule3D, ConvexHull3D, HeightField3D, Sphere3D, TriangleMesh3D, createBoxHull } from "../physics3d/geometry3d.js";
 import { HullData3D } from "../physics3d/hullbuilder3d.js";
 import { NAVIGATION3D_MAXIMUM_AREAS, NavigationArea3D } from "./navigationsettings3d.js";
@@ -116,7 +116,7 @@ export class NavigationMeshSource3D extends Object {
 	addTriangles(positions, indices, area = NavigationArea3D.walkable) {
 		const vertexCount = System.Math.floor(positions.length / 3);
 		for (let index = 0; index < positions.length; ++index) {
-			if (!System.Number.isFinite(positions[index])) {
+			if (!isUsableNumber(positions[index])) {
 				return 0;
 			}
 		}
@@ -206,7 +206,7 @@ export class NavigationMeshSource3D extends Object {
 	 */
 	setTransform(sourceId, position, rotation) {
 		const entry = this.#findEntry(sourceId);
-		if (entry === null) {
+		if (entry === null || !isUsableVector(position) || !isUsableRotation(rotation)) {
 			return false;
 		}
 		this.#changedBoundsList.push(copyBounds(entry.bounds));
@@ -262,6 +262,40 @@ export class NavigationMeshSource3D extends Object {
 	}
 
 	//==============================================================================
+	// 구울 자리의 상자들 반환. (삼각형 묶음마다 하나, 멀리 떨어진 덩이 사이의 빈 자리가 빠진다)
+	// - NavigationMeshBuilder3D 에 넘기면 원본 전체를 굽는다. 넓은 맵에서는 getBounds 하나보다 볼 타일이 적다.
+	//==============================================================================
+	/**
+	 * @returns { AABB3D[] } 상자들. (걸을 면이 없는 구역 상자는 뺀다)
+	 * @example <caption>멀리 떨어진 두 섬 굽기</caption>
+	 * import { Vector3 } from "./import.js";
+	 * import * as Experimental from "./src/experimental/experimental.js";
+	 *
+	 * const source = new Experimental.NavigationMeshSource3D();
+	 * source.addShape(Experimental.Box3D.makeBox(5, 0.5, 5), Vector3.create(0, -0.5, 0));
+	 * source.addShape(Experimental.Box3D.makeBox(5, 0.5, 5), Vector3.create(5000, -0.5, 0));
+	 * const mesh = new Experimental.NavigationMesh3D(new Experimental.NavigationMeshSettings3D());
+	 * const builder = new Experimental.NavigationMeshBuilder3D(mesh, source.getBuildBounds());
+	 * while (!builder.step(mesh, source, 64)) {
+	 * 	// one frame
+	 * }
+	 * console.log(builder.getTileCount() < 20, mesh.getTileCount() > 0); // true true
+	 */
+	getBuildBounds() {
+		const boundsList = [];
+		for (const entry of this.#entryList) {
+			if (entry.kind === SOURCE_VOLUME) {
+				continue;
+			}
+			const chunkBounds = entry.chunkBounds;
+			for (let offset = 0; offset < chunkBounds.length; offset += 6) {
+				boundsList.push(AABB3D.create(chunkBounds[offset], chunkBounds[offset + 1], chunkBounds[offset + 2], chunkBounds[offset + 3], chunkBounds[offset + 4], chunkBounds[offset + 5]));
+			}
+		}
+		return boundsList;
+	}
+
+	//==============================================================================
 	// 바뀐 자리를 꺼내고 비우기. (지난번 꺼낸 뒤에 넣고 옮기고 뺀 것의 상자들)
 	//==============================================================================
 	/**
@@ -306,6 +340,9 @@ export class NavigationMeshSource3D extends Object {
 	 * @returns { number }
 	 */
 	#addEntry(entry, position, rotation, area) {
+		if (!isUsableVector(position) || !isUsableRotation(rotation) || !entry.localPositions.every(isUsableNumber)) {
+			return 0;
+		}
 		entry.id = this.#nextId;
 		entry.area = System.Math.min(NAVIGATION3D_MAXIMUM_AREAS - 1, System.Math.max(0, System.Math.floor(area)));
 		this.#nextId += 1;

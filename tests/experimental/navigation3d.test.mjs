@@ -823,6 +823,74 @@ test("crowdcontroller", () => {
 	});
 });
 
+// 넓게 흩어진 맵과 한도: 덩이마다 닿는 타일만 보고, 너무 넓으면 아무것도 굽지 않는다.
+test("buildlimit", () => {
+	const settings = new E.NavigationMeshSettings3D();
+	const far = new E.NavigationMeshSource3D();
+	addFloor(far, 5);
+	far.addShape(E.Box3D.makeBox(5, 0.5, 5), vector(100000, -0.5, 100000));
+	checkEqual(far.getBuildBounds().length, 2, "덩이의 상자 수");
+	const empty = new E.NavigationMesh3D(settings);
+	const farBuilder = new E.NavigationMeshBuilder3D(empty, far.getBuildBounds());
+	check(farBuilder.getTileCount() < 40 && !farBuilder.isTileLimitExceeded(), "먼 섬의 타일 " + farBuilder.getTileCount());
+	const mesh = E.NavigationMesh3D.build(settings, far);
+	check(mesh.getPolygonCount() >= 2, "먼 섬도 구움");
+	check(new E.NavigationMeshBuilder3D(empty, [far.getBounds()]).isTileLimitExceeded(), "상자 하나로는 한도를 넘음");
+
+	const huge = new E.NavigationMeshSource3D();
+	huge.addTriangles([-1e8, 0, -1e8, -1e8, 0, 1e8, 1e8, 0, 1e8], [0, 1, 2]);
+	const hugeBuilder = new E.NavigationMeshBuilder3D(empty, huge.getBuildBounds());
+	check(hugeBuilder.isTileLimitExceeded(), "너무 넓은 땅");
+	checkEqual(hugeBuilder.getTileCount(), 0, "굽지 않음");
+	check(hugeBuilder.step(empty, huge, 1), "바로 끝남");
+	checkEqual(E.NavigationMesh3D.build(settings, huge).getTileCount(), 0, "빈 메시");
+	checkEqual(empty.buildTile(far, 1048576, 0), false, "자리 밖의 타일");
+});
+
+// 깨진 저장 자료: 어디를 바꾸고 잘라도 멈추지 않고, 받아들인 것은 묻고 굽고 다시 저장할 수 있다.
+test("brokenbytes", () => {
+	const source = new E.NavigationMeshSource3D();
+	addFloor(source, 9);
+	source.addShape(E.Box3D.makeBox(1, 1, 3), vector(0, 1, 0));
+	const mesh = E.NavigationMesh3D.build(new E.NavigationMeshSettings3D(), source);
+	mesh.addLink(new E.NavigationLinkDefinition3D(vector(-3, 0, 0), vector(3, 0, 0)));
+	const bytes = mesh.toBytes();
+	const random = createRandom(7);
+	const filter = new E.NavigationQueryFilter3D();
+	let hash = 2166136261;
+	let acceptedCount = 0;
+	for (let round = 0; round < 3000; ++round) {
+		const isCut = random() < 0.1;
+		const copy = bytes.slice(0, isCut ? Math.floor(random() * bytes.length) : bytes.length);
+		const changeCount = 1 + Math.floor(random() * 3);
+		for (let index = 0; index < changeCount && copy.length > 0; ++index) {
+			const range = random() < 0.5 ? copy.length : Math.min(copy.length, 260);
+			const place = Math.floor(random() * range);
+			copy[place] = Math.floor(random() * 256);
+		}
+		const loaded = E.NavigationMesh3D.fromBytes(copy);
+		hash = Math.imul(hash ^ (loaded === null ? 0 : 1), 16777619) >>> 0;
+		if (loaded === null) {
+			continue;
+		}
+		acceptedCount += 1;
+		const path = loaded.findPath(vector(-5, 0, 1), vector(5, 0, -1), filter);
+		loaded.samplePath(path, 0.5);
+		const point = loaded.findNearestPoint(vector(1.5, 0, 1), filter);
+		if (point !== null) {
+			loaded.raycast(point, vector(9, 0, 9), filter);
+			loaded.moveAlongSurface(point, vector(-9, 0, -9), filter);
+			loaded.findClosestEdge(point, 5, filter);
+		}
+		loaded.findRandomPoint(0.5, 0.5, filter);
+		check(E.NavigationMesh3D.fromBytes(loaded.toBytes()) !== null, "받아들인 것은 다시 읽는다 " + round);
+		if (round % 8 === 0) {
+			loaded.buildTile(source, 0, 0);
+		}
+	}
+	checkEqual([acceptedCount, hash], [703, 1888130466], "두 엔진이 같은 것을 받아들임");
+});
+
 // 확인용 선분.
 test("debugdraw", () => {
 	const mesh = buildMesh((source) => {

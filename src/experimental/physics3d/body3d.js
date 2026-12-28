@@ -6,7 +6,7 @@ import { Object } from "../../base/object.js";
 import { Vector3 } from "../../base/vector3.js";
 import { Quaternion } from "../../base/quaternion.js";
 import { PhysicsMath2D } from "../physics2d/physicsmath2d.js";
-import { InertiaTensor3D, writeRotationMatrix, rotateSymmetric, invertSymmetric } from "./physicsmath3d.js";
+import { InertiaTensor3D, isUsableNumber, isUsableRotation, isUsableVector, writeRotationMatrix, rotateSymmetric, invertSymmetric } from "./physicsmath3d.js";
 import { BodyId3D, ShapeId3D } from "./physicsid3d.js";
 
 
@@ -340,6 +340,9 @@ export class Body3D extends Object {
 	 * @param { Quaternion } rotation 새 돌림. (길이를 맞춰 넣는다)
 	 */
 	setTransform(position, rotation) {
+		if (!isUsableVector(position) || !isUsableRotation(rotation)) {
+			return;
+		}
 		const data = this.getData();
 		setBodyRotation(data, rotation.x, rotation.y, rotation.z, rotation.w);
 		data.positionX = position.x;
@@ -367,7 +370,7 @@ export class Body3D extends Object {
 	 */
 	setTargetTransform(position, rotation, timeStep) {
 		const data = this.getData();
-		if (data.type === BodyType3D.static || !(timeStep > 0)) {
+		if (data.type === BodyType3D.static || !(timeStep > 0) || !isUsableNumber(1 / timeStep) || !isUsableVector(position) || !isUsableRotation(rotation)) {
 			return;
 		}
 		const matrix = new System.Float64Array(9);
@@ -430,7 +433,7 @@ export class Body3D extends Object {
 	 */
 	setLinearVelocity(linearVelocity) {
 		const data = this.getData();
-		if (data.type === BodyType3D.static) {
+		if (data.type === BodyType3D.static || !isUsableVector(linearVelocity)) {
 			return;
 		}
 		if (linearVelocity.x * linearVelocity.x + linearVelocity.y * linearVelocity.y + linearVelocity.z * linearVelocity.z > 0) {
@@ -461,7 +464,7 @@ export class Body3D extends Object {
 	 */
 	setAngularVelocity(angularVelocity) {
 		const data = this.getData();
-		if (data.type === BodyType3D.static) {
+		if (data.type === BodyType3D.static || !isUsableVector(angularVelocity)) {
 			return;
 		}
 		if (angularVelocity.x * angularVelocity.x + angularVelocity.y * angularVelocity.y + angularVelocity.z * angularVelocity.z > 0) {
@@ -513,6 +516,9 @@ export class Body3D extends Object {
 	 * @param { boolean } wake 몸을 깨울지.
 	 */
 	applyForce(force, worldPoint, wake) {
+		if (!isUsableVector(force) || !isUsableVector(worldPoint)) {
+			return;
+		}
 		const data = this.getData();
 		const isApplied = this.prepareApply(wake);
 		if (!isApplied) {
@@ -537,6 +543,9 @@ export class Body3D extends Object {
 	 * @param { boolean } wake 몸을 깨울지.
 	 */
 	applyForceToCenter(force, wake) {
+		if (!isUsableVector(force)) {
+			return;
+		}
 		const data = this.getData();
 		const isApplied = this.prepareApply(wake);
 		if (!isApplied) {
@@ -555,6 +564,9 @@ export class Body3D extends Object {
 	 * @param { boolean } wake 몸을 깨울지.
 	 */
 	applyTorque(torque, wake) {
+		if (!isUsableVector(torque)) {
+			return;
+		}
 		const data = this.getData();
 		const isApplied = this.prepareApply(wake);
 		if (!isApplied) {
@@ -574,6 +586,9 @@ export class Body3D extends Object {
 	 * @param { boolean } wake 몸을 깨울지.
 	 */
 	applyLinearImpulse(impulse, worldPoint, wake) {
+		if (!isUsableVector(impulse) || !isUsableVector(worldPoint)) {
+			return;
+		}
 		const data = this.getData();
 		const isApplied = this.prepareApply(wake);
 		if (!isApplied) {
@@ -597,6 +612,9 @@ export class Body3D extends Object {
 	 * @param { boolean } wake 몸을 깨울지.
 	 */
 	applyLinearImpulseToCenter(impulse, wake) {
+		if (!isUsableVector(impulse)) {
+			return;
+		}
 		const data = this.getData();
 		const isApplied = this.prepareApply(wake);
 		if (!isApplied) {
@@ -616,6 +634,9 @@ export class Body3D extends Object {
 	 * @param { boolean } wake 몸을 깨울지.
 	 */
 	applyAngularImpulse(impulse, wake) {
+		if (!isUsableVector(impulse)) {
+			return;
+		}
 		const data = this.getData();
 		const isApplied = this.prepareApply(wake);
 		if (!isApplied) {
@@ -691,6 +712,9 @@ export class Body3D extends Object {
 	 */
 	setLinearDamping(linearDamping) {
 		const data = this.getData();
+		if (System.Number.isNaN(linearDamping)) {
+			return;
+		}
 		data.linearDamping = System.Math.max(0, linearDamping);
 	}
 
@@ -713,6 +737,9 @@ export class Body3D extends Object {
 	 */
 	setAngularDamping(angularDamping) {
 		const data = this.getData();
+		if (System.Number.isNaN(angularDamping)) {
+			return;
+		}
 		data.angularDamping = System.Math.max(0, angularDamping);
 	}
 
@@ -735,6 +762,9 @@ export class Body3D extends Object {
 	 */
 	setGravityScale(gravityScale) {
 		const data = this.getData();
+		if (!isUsableNumber(gravityScale)) {
+			return;
+		}
 		data.gravityScale = gravityScale;
 	}
 
@@ -1019,7 +1049,7 @@ export class Body3D extends Object {
 }
 
 //==============================================================================
-// 몸의 돌림을 길이를 맞춰 넣기. (길이가 0 이면 회전 없음, 안에서 쓴다)
+// 몸의 돌림을 길이를 맞춰 넣기. (길이가 0 이거나 셈할 수 없으면 회전 없음, 안에서 쓴다)
 //==============================================================================
 /**
  * @param { BodyData3D } data
@@ -1030,7 +1060,7 @@ export class Body3D extends Object {
  */
 export function setBodyRotation(data, x, y, z, w) {
 	const length = System.Math.sqrt(x * x + y * y + z * z + w * w);
-	if (!(length > 0)) {
+	if (!(length > 0) || !isUsableNumber(length)) {
 		data.rotationX = 0;
 		data.rotationY = 0;
 		data.rotationZ = 0;

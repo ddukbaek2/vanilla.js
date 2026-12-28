@@ -13,7 +13,7 @@ import { makeSoftness } from "../physics2d/solver2d.js";
 import { ShapeType3D, Sphere3D, Capsule3D, Box3D, ConvexHull3D, TriangleMesh3D, HeightField3D } from "./geometry3d.js";
 import { BodyId3D, JointId3D, ShapeId3D } from "./physicsid3d.js";
 import { BodyType3D, MotionLock3D, BodyDefinition3D, BodyData3D, Body3D, applyMotionLocks, setBodyRotation, updateBodyTransform } from "./body3d.js";
-import { invertSymmetric, writeRotationMatrix } from "./physicsmath3d.js";
+import { chooseNumber, chooseUsableNumber, invertSymmetric, isUsableNumber, isUsableRotation, isUsableVector, writeRotationMatrix } from "./physicsmath3d.js";
 import { ShapeDefinition3D, QueryFilter3D, ShapeData3D, Shape3D, setShapeGeometry, computeShapeMass, computeShapeExtent, computeShapeCoreRadius, moveShape, queryShapeTriangles, loadShapeTriangle, findClosestPointOnShape, shouldFiltersCollide } from "./shape3d.js";
 import { CollisionWork3D, CONTACT_POINT_STRIDE, collideConvexShapes, reduceContactPoints } from "./narrowphase3d.js";
 import { TriangleWork3D, appendToCluster, collideTriangle, compactCluster, getClusterBase } from "./trianglecollision3d.js";
@@ -37,6 +37,8 @@ const MATCH_ALIGNMENT = 0.9;
 const CACHE_MOTION = 0.5;
 // 순간 이동한 몸의 움직인 거리에 더하는 값. (고른 면을 다시 쓰지 않게)
 const TELEPORT_MOTION = 1000;
+// 한 걸음을 나누는 하위 걸음의 최대 수. (이보다 많이 청하면 이 수로 나눈다)
+const MAXIMUM_SUB_STEP_COUNT = 256;
 
 
 //==============================================================================
@@ -78,7 +80,7 @@ export class WorldDefinition3D extends Object {
 	 */
 	constructor(lengthUnitsPerMeter = 1) {
 		super();
-		const unitsPerMeter = lengthUnitsPerMeter > 0 ? lengthUnitsPerMeter : 1;
+		const unitsPerMeter = lengthUnitsPerMeter > 0 && isUsableNumber(lengthUnitsPerMeter) ? lengthUnitsPerMeter : 1;
 		this.lengthUnitsPerMeter = unitsPerMeter;
 		this.gravity = Vector3.create(0, -10 * unitsPerMeter, 0);
 		this.enableSleep = true;
@@ -503,21 +505,23 @@ export class PhysicsWorld3D extends Object {
 		super();
 		const state = new WorldState3D();
 		this.#state = state;
-		const unitsPerMeter = worldDefinition.lengthUnitsPerMeter > 0 ? worldDefinition.lengthUnitsPerMeter : 1;
+		const unitsPerMeter = worldDefinition.lengthUnitsPerMeter > 0 && isUsableNumber(worldDefinition.lengthUnitsPerMeter) ? worldDefinition.lengthUnitsPerMeter : 1;
+		const fallback = new WorldDefinition3D(unitsPerMeter);
+		const gravity = isUsableVector(worldDefinition.gravity) ? worldDefinition.gravity : fallback.gravity;
 		state.lengthUnitsPerMeter = unitsPerMeter;
-		state.gravityX = worldDefinition.gravity.x;
-		state.gravityY = worldDefinition.gravity.y;
-		state.gravityZ = worldDefinition.gravity.z;
+		state.gravityX = gravity.x;
+		state.gravityY = gravity.y;
+		state.gravityZ = gravity.z;
 		state.enableSleep = worldDefinition.enableSleep;
 		state.enableContinuous = worldDefinition.enableContinuous;
-		state.contactHertz = System.Math.max(0, worldDefinition.contactHertz);
-		state.contactDampingRatio = System.Math.max(0, worldDefinition.contactDampingRatio);
-		state.jointHertz = System.Math.max(0, worldDefinition.jointHertz);
-		state.jointDampingRatio = System.Math.max(0, worldDefinition.jointDampingRatio);
-		state.restitutionThreshold = System.Math.max(0, worldDefinition.restitutionThreshold);
-		state.hitEventThreshold = System.Math.max(0, worldDefinition.hitEventThreshold);
-		state.maximumContactPushSpeed = System.Math.max(0, worldDefinition.maximumContactPushSpeed);
-		state.maximumLinearSpeed = System.Math.max(0, worldDefinition.maximumLinearSpeed);
+		state.contactHertz = System.Math.max(0, chooseUsableNumber(worldDefinition.contactHertz, fallback.contactHertz));
+		state.contactDampingRatio = System.Math.max(0, chooseUsableNumber(worldDefinition.contactDampingRatio, fallback.contactDampingRatio));
+		state.jointHertz = System.Math.max(0, chooseUsableNumber(worldDefinition.jointHertz, fallback.jointHertz));
+		state.jointDampingRatio = System.Math.max(0, chooseUsableNumber(worldDefinition.jointDampingRatio, fallback.jointDampingRatio));
+		state.restitutionThreshold = System.Math.max(0, chooseNumber(worldDefinition.restitutionThreshold, fallback.restitutionThreshold));
+		state.hitEventThreshold = System.Math.max(0, chooseNumber(worldDefinition.hitEventThreshold, fallback.hitEventThreshold));
+		state.maximumContactPushSpeed = System.Math.max(0, chooseNumber(worldDefinition.maximumContactPushSpeed, fallback.maximumContactPushSpeed));
+		state.maximumLinearSpeed = System.Math.max(0, chooseNumber(worldDefinition.maximumLinearSpeed, fallback.maximumLinearSpeed));
 		state.linearSlop = 0.005 * unitsPerMeter;
 		state.speculativeDistance = 4 * state.linearSlop;
 		state.aabbMargin = 0.05 * unitsPerMeter;
@@ -554,6 +558,9 @@ export class PhysicsWorld3D extends Object {
 	 * @param { Vector3 } gravity 중력 가속도.
 	 */
 	setGravity(gravity) {
+		if (!isUsableVector(gravity)) {
+			return;
+		}
 		const state = this.getState();
 		state.gravityX = gravity.x;
 		state.gravityY = gravity.y;
@@ -655,25 +662,28 @@ export class PhysicsWorld3D extends Object {
 		const data = new BodyData3D();
 		data.id = new BodyId3D(index, generation);
 		data.type = bodyDefinition.type;
-		data.positionX = bodyDefinition.position.x;
-		data.positionY = bodyDefinition.position.y;
-		data.positionZ = bodyDefinition.position.z;
+		const position = isUsableVector(bodyDefinition.position) ? bodyDefinition.position : Vector3.zero();
+		data.positionX = position.x;
+		data.positionY = position.y;
+		data.positionZ = position.z;
 		setBodyRotation(data, bodyDefinition.rotation.x, bodyDefinition.rotation.y, bodyDefinition.rotation.z, bodyDefinition.rotation.w);
 		savePreviousTransform(data);
 		updateBodyTransform(data);
 		data.motionLocks = bodyDefinition.motionLocks & 63;
 		if (data.type !== BodyType3D.static) {
-			data.linearVelocityX = bodyDefinition.linearVelocity.x;
-			data.linearVelocityY = bodyDefinition.linearVelocity.y;
-			data.linearVelocityZ = bodyDefinition.linearVelocity.z;
-			data.angularVelocityX = bodyDefinition.angularVelocity.x;
-			data.angularVelocityY = bodyDefinition.angularVelocity.y;
-			data.angularVelocityZ = bodyDefinition.angularVelocity.z;
+			const linearVelocity = isUsableVector(bodyDefinition.linearVelocity) ? bodyDefinition.linearVelocity : Vector3.zero();
+			const angularVelocity = isUsableVector(bodyDefinition.angularVelocity) ? bodyDefinition.angularVelocity : Vector3.zero();
+			data.linearVelocityX = linearVelocity.x;
+			data.linearVelocityY = linearVelocity.y;
+			data.linearVelocityZ = linearVelocity.z;
+			data.angularVelocityX = angularVelocity.x;
+			data.angularVelocityY = angularVelocity.y;
+			data.angularVelocityZ = angularVelocity.z;
 			applyMotionLocks(data);
 		}
-		data.linearDamping = System.Math.max(0, bodyDefinition.linearDamping);
-		data.angularDamping = System.Math.max(0, bodyDefinition.angularDamping);
-		data.gravityScale = bodyDefinition.gravityScale;
+		data.linearDamping = System.Math.max(0, chooseNumber(bodyDefinition.linearDamping, 0));
+		data.angularDamping = System.Math.max(0, chooseNumber(bodyDefinition.angularDamping, 0));
+		data.gravityScale = chooseUsableNumber(bodyDefinition.gravityScale, 1);
 		data.enableSleep = bodyDefinition.enableSleep;
 		data.isAwake = data.type !== BodyType3D.static && bodyDefinition.isAwake;
 		data.isBullet = bodyDefinition.isBullet;
@@ -898,10 +908,10 @@ export class PhysicsWorld3D extends Object {
 		const generation = state.shapeGenerationList[index];
 		data.id = new ShapeId3D(index, generation);
 		data.bodyIndex = bodyIndex;
-		data.density = System.Math.max(0, shapeDefinition.density);
-		data.friction = System.Math.max(0, shapeDefinition.friction);
-		data.restitution = System.Math.max(0, shapeDefinition.restitution);
-		data.rollingResistance = System.Math.max(0, shapeDefinition.rollingResistance);
+		data.density = System.Math.max(0, chooseUsableNumber(shapeDefinition.density, 1));
+		data.friction = System.Math.max(0, chooseUsableNumber(shapeDefinition.friction, 0.6));
+		data.restitution = System.Math.max(0, chooseUsableNumber(shapeDefinition.restitution, 0));
+		data.rollingResistance = System.Math.max(0, chooseUsableNumber(shapeDefinition.rollingResistance, 0));
 		data.categoryBits = shapeDefinition.filter.categoryBits >>> 0;
 		data.maskBits = shapeDefinition.filter.maskBits >>> 0;
 		data.groupIndex = shapeDefinition.filter.groupIndex;
@@ -1056,7 +1066,10 @@ export class PhysicsWorld3D extends Object {
 		const state = this.getState();
 		const bodyIndexA = this.resolveBodyIndex(definition.bodyIdA);
 		const bodyIndexB = this.resolveBodyIndex(definition.bodyIdB);
-		if (bodyIndexA < 0 || bodyIndexB < 0 || bodyIndexA === bodyIndexB) {
+		if (bodyIndexA < 0 || bodyIndexB < 0 || bodyIndexA === bodyIndexB || !isUsableVector(definition.localAnchorA) || !isUsableVector(definition.localAnchorB)) {
+			return null;
+		}
+		if (type !== JointType3D.distance && (!isUsableRotation(definition.localRotationA) || !isUsableRotation(definition.localRotationB))) {
 			return null;
 		}
 		let index = state.jointDataList.length;
@@ -1128,12 +1141,12 @@ export class PhysicsWorld3D extends Object {
 			return null;
 		}
 		const state = this.getState();
-		data.restLength = System.Math.max(state.linearSlop, definition.length);
-		data.minLength = System.Math.max(0, System.Math.min(definition.minLength, definition.maxLength));
-		data.maxLength = System.Math.max(definition.minLength, definition.maxLength);
+		data.restLength = System.Math.max(state.linearSlop, chooseUsableNumber(definition.length, 1));
+		data.minLength = System.Math.max(0, System.Math.min(chooseNumber(definition.minLength, 0), chooseNumber(definition.maxLength, 0)));
+		data.maxLength = System.Math.max(chooseNumber(definition.minLength, 0), chooseNumber(definition.maxLength, 0));
 		data.enableSpring = definition.enableSpring;
-		data.hertz = System.Math.max(0, definition.hertz);
-		data.dampingRatio = System.Math.max(0, definition.dampingRatio);
+		data.hertz = System.Math.max(0, chooseUsableNumber(definition.hertz, 0));
+		data.dampingRatio = System.Math.max(0, chooseUsableNumber(definition.dampingRatio, 0));
 		data.enableLimit = definition.enableLimit;
 		return data.id;
 	}
@@ -1151,10 +1164,10 @@ export class PhysicsWorld3D extends Object {
 			return null;
 		}
 		data.enableConeLimit = definition.enableConeLimit;
-		data.coneAngle = System.Math.max(0, definition.coneAngle);
+		data.coneAngle = System.Math.max(0, chooseNumber(definition.coneAngle, 0));
 		data.enableLimit = definition.enableTwistLimit;
-		data.lowerLimit = System.Math.min(definition.lowerTwistAngle, definition.upperTwistAngle);
-		data.upperLimit = System.Math.max(definition.lowerTwistAngle, definition.upperTwistAngle);
+		data.lowerLimit = System.Math.min(chooseNumber(definition.lowerTwistAngle, 0), chooseNumber(definition.upperTwistAngle, 0));
+		data.upperLimit = System.Math.max(chooseNumber(definition.lowerTwistAngle, 0), chooseNumber(definition.upperTwistAngle, 0));
 		return data.id;
 	}
 
@@ -1171,15 +1184,15 @@ export class PhysicsWorld3D extends Object {
 			return null;
 		}
 		data.enableSpring = definition.enableSpring;
-		data.hertz = System.Math.max(0, definition.hertz);
-		data.dampingRatio = System.Math.max(0, definition.dampingRatio);
-		data.springTarget = definition.targetAngle;
+		data.hertz = System.Math.max(0, chooseUsableNumber(definition.hertz, 0));
+		data.dampingRatio = System.Math.max(0, chooseUsableNumber(definition.dampingRatio, 0));
+		data.springTarget = chooseUsableNumber(definition.targetAngle, 0);
 		data.enableMotor = definition.enableMotor;
-		data.maxMotorTorque = System.Math.max(0, definition.maxMotorTorque);
-		data.motorSpeed = definition.motorSpeed;
+		data.maxMotorTorque = System.Math.max(0, chooseNumber(definition.maxMotorTorque, 0));
+		data.motorSpeed = chooseUsableNumber(definition.motorSpeed, 0);
 		data.enableLimit = definition.enableLimit;
-		data.lowerLimit = System.Math.min(definition.lowerAngle, definition.upperAngle);
-		data.upperLimit = System.Math.max(definition.lowerAngle, definition.upperAngle);
+		data.lowerLimit = System.Math.min(chooseNumber(definition.lowerAngle, 0), chooseNumber(definition.upperAngle, 0));
+		data.upperLimit = System.Math.max(chooseNumber(definition.lowerAngle, 0), chooseNumber(definition.upperAngle, 0));
 		return data.id;
 	}
 
@@ -1196,15 +1209,15 @@ export class PhysicsWorld3D extends Object {
 			return null;
 		}
 		data.enableSpring = definition.enableSpring;
-		data.hertz = System.Math.max(0, definition.hertz);
-		data.dampingRatio = System.Math.max(0, definition.dampingRatio);
-		data.springTarget = definition.targetTranslation;
+		data.hertz = System.Math.max(0, chooseUsableNumber(definition.hertz, 0));
+		data.dampingRatio = System.Math.max(0, chooseUsableNumber(definition.dampingRatio, 0));
+		data.springTarget = chooseUsableNumber(definition.targetTranslation, 0);
 		data.enableMotor = definition.enableMotor;
-		data.maxMotorTorque = System.Math.max(0, definition.maxMotorForce);
-		data.motorSpeed = definition.motorSpeed;
+		data.maxMotorTorque = System.Math.max(0, chooseNumber(definition.maxMotorForce, 0));
+		data.motorSpeed = chooseUsableNumber(definition.motorSpeed, 0);
 		data.enableLimit = definition.enableLimit;
-		data.lowerLimit = System.Math.min(definition.lowerTranslation, definition.upperTranslation);
-		data.upperLimit = System.Math.max(definition.lowerTranslation, definition.upperTranslation);
+		data.lowerLimit = System.Math.min(chooseNumber(definition.lowerTranslation, 0), chooseNumber(definition.upperTranslation, 0));
+		data.upperLimit = System.Math.max(chooseNumber(definition.lowerTranslation, 0), chooseNumber(definition.upperTranslation, 0));
 		return data.id;
 	}
 
@@ -1220,10 +1233,10 @@ export class PhysicsWorld3D extends Object {
 		if (data === null) {
 			return null;
 		}
-		data.linearHertz = System.Math.max(0, definition.linearHertz);
-		data.linearDampingRatio = System.Math.max(0, definition.linearDampingRatio);
-		data.angularHertz = System.Math.max(0, definition.angularHertz);
-		data.angularDampingRatio = System.Math.max(0, definition.angularDampingRatio);
+		data.linearHertz = System.Math.max(0, chooseUsableNumber(definition.linearHertz, 0));
+		data.linearDampingRatio = System.Math.max(0, chooseUsableNumber(definition.linearDampingRatio, 0));
+		data.angularHertz = System.Math.max(0, chooseUsableNumber(definition.angularHertz, 0));
+		data.angularDampingRatio = System.Math.max(0, chooseUsableNumber(definition.angularDampingRatio, 0));
 		return data.id;
 	}
 
@@ -1240,17 +1253,17 @@ export class PhysicsWorld3D extends Object {
 			return null;
 		}
 		data.enableSpring = definition.enableSpring;
-		data.hertz = System.Math.max(0, definition.hertz);
-		data.dampingRatio = System.Math.max(0, definition.dampingRatio);
+		data.hertz = System.Math.max(0, chooseUsableNumber(definition.hertz, 0));
+		data.dampingRatio = System.Math.max(0, chooseUsableNumber(definition.dampingRatio, 0));
 		data.enableLimit = definition.enableLimit;
-		data.lowerLimit = System.Math.min(definition.lowerTranslation, definition.upperTranslation);
-		data.upperLimit = System.Math.max(definition.lowerTranslation, definition.upperTranslation);
+		data.lowerLimit = System.Math.min(chooseNumber(definition.lowerTranslation, 0), chooseNumber(definition.upperTranslation, 0));
+		data.upperLimit = System.Math.max(chooseNumber(definition.lowerTranslation, 0), chooseNumber(definition.upperTranslation, 0));
 		data.enableMotor = definition.enableMotor;
-		data.maxMotorTorque = System.Math.max(0, definition.maxMotorTorque);
-		data.motorSpeed = definition.motorSpeed;
-		data.steeringAngle = definition.steeringAngle;
-		data.angularHertz = System.Math.max(0, definition.steeringHertz);
-		data.angularDampingRatio = System.Math.max(0, definition.steeringDampingRatio);
+		data.maxMotorTorque = System.Math.max(0, chooseNumber(definition.maxMotorTorque, 0));
+		data.motorSpeed = chooseUsableNumber(definition.motorSpeed, 0);
+		data.steeringAngle = chooseUsableNumber(definition.steeringAngle, 0);
+		data.angularHertz = System.Math.max(0, chooseUsableNumber(definition.steeringHertz, 0));
+		data.angularDampingRatio = System.Math.max(0, chooseUsableNumber(definition.steeringDampingRatio, 0));
 		return data.id;
 	}
 
@@ -1537,7 +1550,7 @@ export class PhysicsWorld3D extends Object {
 	 */
 	setSubStepCount(subStepCount) {
 		const state = this.getState();
-		state.subStepCount = System.Math.max(1, System.Math.floor(subStepCount));
+		state.subStepCount = limitSubStepCount(subStepCount);
 	}
 
 	//==============================================================================
@@ -1611,10 +1624,10 @@ export class PhysicsWorld3D extends Object {
 		this.applyPendingChanges();
 		this.updatePairs();
 		this.collide();
-		if (!(timeStep > 0)) {
+		if (!(timeStep > 0) || !isUsableNumber(timeStep) || !isUsableNumber(1 / timeStep)) {
 			return;
 		}
-		const stepCount = System.Math.max(1, System.Math.floor(subStepCount));
+		const stepCount = limitSubStepCount(subStepCount);
 		const context = state.context;
 		context.timeStep = timeStep;
 		context.inverseTimeStep = 1 / timeStep;
@@ -2537,6 +2550,9 @@ export class PhysicsWorld3D extends Object {
 	 * @param { Function } callback (shapeId, point, normal, fraction) => number
 	 */
 	castRay(origin, translation, queryFilter, callback) {
+		if (!isUsableVector(origin) || !isUsableVector(translation)) {
+			return;
+		}
 		const state = this.getState();
 		this.synchronizeTransformChanges();
 		const work = state.queryWork;
@@ -2608,6 +2624,9 @@ export class PhysicsWorld3D extends Object {
 	 * @param { Function } callback (shapeId, point, normal, fraction) => number
 	 */
 	castShape(geometry, position, rotation, translation, queryFilter, callback) {
+		if (!isUsableVector(translation)) {
+			return;
+		}
 		const state = this.getState();
 		this.synchronizeTransformChanges();
 		const queryData = createQueryShape(geometry, position, rotation);
@@ -2708,6 +2727,9 @@ export class PhysicsWorld3D extends Object {
 	 * @param { Function } callback (shapeId) => boolean
 	 */
 	overlapPoint(point, queryFilter, callback) {
+		if (!isUsableVector(point)) {
+			return;
+		}
 		const state = this.getState();
 		this.synchronizeTransformChanges();
 		const tree = state.tree;
@@ -2771,6 +2793,9 @@ export class PhysicsWorld3D extends Object {
 	 * @returns { ClosestPointResult3D | null } 가장 가까운 것. (없으면 null)
 	 */
 	findClosestPoint(point, maximumDistance, queryFilter) {
+		if (!isUsableVector(point) || System.Number.isNaN(maximumDistance)) {
+			return null;
+		}
 		const state = this.getState();
 		this.synchronizeTransformChanges();
 		const tree = state.tree;
@@ -2919,7 +2944,7 @@ function compareHits(fraction1, index1, fraction2, index2) {
 function createQueryShape(geometry, position, rotation) {
 	const queryData = new ShapeData3D();
 	const isValid = setShapeGeometry(queryData, geometry);
-	if (!isValid || queryData.type >= ShapeType3D.triangleMesh) {
+	if (!isValid || !isUsableVector(position) || !isUsableRotation(rotation) || queryData.type >= ShapeType3D.triangleMesh) {
 		return null;
 	}
 	const matrix = new System.Float64Array(9);
@@ -3208,4 +3233,15 @@ function matchManifold(manifold, oldManifolds, oldManifoldCount, maximumDistance
 			usedBits = usedBits | (1 << bestOld);
 		}
 	}
+}
+
+//==============================================================================
+// 하위 걸음 수를 1 부터 최대 수까지로 맞추기.
+//==============================================================================
+/**
+ * @param { number } subStepCount
+ * @returns { number }
+ */
+function limitSubStepCount(subStepCount) {
+	return subStepCount >= 1 ? System.Math.min(MAXIMUM_SUB_STEP_COUNT, System.Math.floor(subStepCount)) : 1;
 }

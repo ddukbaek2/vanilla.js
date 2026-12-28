@@ -9,7 +9,7 @@ import { PhysicsMath2D } from "../physics2d/physicsmath2d.js";
 import { Softness, makeSoftness } from "../physics2d/solver2d.js";
 import { BodyData3D } from "./body3d.js";
 import { BodyId3D, JointId3D } from "./physicsid3d.js";
-import { PhysicsMath3D, invertSymmetric, writeRotationMatrix } from "./physicsmath3d.js";
+import { PhysicsMath3D, chooseNumber, chooseUsableNumber, invertSymmetric, isUsableNumber, writeRotationMatrix } from "./physicsmath3d.js";
 import { BODY_DELTA, BODY_INVERSE_INERTIA, BODY_MATRIX, BODY_STRIDE, StepContext3D, applySolverImpulse, computeAxisInertia } from "./solver3d.js";
 
 
@@ -825,7 +825,7 @@ export class Joint3D extends Object {
 	 */
 	setLength(length) {
 		const data = this.getData();
-		if (length > 0) {
+		if (length > 0 && isUsableNumber(length)) {
 			data.restLength = length;
 			data.isWakeRequested = true;
 		}
@@ -874,7 +874,7 @@ export class Joint3D extends Object {
 	 */
 	setSpringHertz(hertz) {
 		const data = this.getData();
-		data.hertz = System.Math.max(0, hertz);
+		data.hertz = System.Math.max(0, chooseUsableNumber(hertz, data.hertz));
 		data.isWakeRequested = true;
 	}
 
@@ -886,7 +886,7 @@ export class Joint3D extends Object {
 	 */
 	setSpringDampingRatio(dampingRatio) {
 		const data = this.getData();
-		data.dampingRatio = System.Math.max(0, dampingRatio);
+		data.dampingRatio = System.Math.max(0, chooseUsableNumber(dampingRatio, data.dampingRatio));
 		data.isWakeRequested = true;
 	}
 
@@ -898,7 +898,7 @@ export class Joint3D extends Object {
 	 */
 	setSpringTarget(springTarget) {
 		const data = this.getData();
-		data.springTarget = springTarget;
+		data.springTarget = chooseUsableNumber(springTarget, data.springTarget);
 		data.isWakeRequested = true;
 	}
 
@@ -945,7 +945,7 @@ export class Joint3D extends Object {
 	 */
 	setMotorSpeed(motorSpeed) {
 		const data = this.getData();
-		data.motorSpeed = motorSpeed;
+		data.motorSpeed = chooseUsableNumber(motorSpeed, data.motorSpeed);
 		data.isWakeRequested = true;
 	}
 
@@ -968,7 +968,7 @@ export class Joint3D extends Object {
 	 */
 	setMaxMotorTorque(maxMotorTorque) {
 		const data = this.getData();
-		data.maxMotorTorque = System.Math.max(0, maxMotorTorque);
+		data.maxMotorTorque = System.Math.max(0, chooseNumber(maxMotorTorque, data.maxMotorTorque));
 		data.isWakeRequested = true;
 	}
 
@@ -1017,6 +1017,9 @@ export class Joint3D extends Object {
 	 * @param { number } upper 위 한도.
 	 */
 	setLimits(lower, upper) {
+		if (System.Number.isNaN(lower) || System.Number.isNaN(upper)) {
+			return;
+		}
 		const data = this.getData();
 		const low = System.Math.min(lower, upper);
 		const high = System.Math.max(lower, upper);
@@ -1071,7 +1074,7 @@ export class Joint3D extends Object {
 	setConeLimit(enableConeLimit, coneAngle) {
 		const data = this.getData();
 		data.enableConeLimit = enableConeLimit;
-		data.coneAngle = System.Math.max(0, coneAngle);
+		data.coneAngle = System.Math.max(0, chooseNumber(coneAngle, data.coneAngle));
 		data.impulses[10] = 0;
 		data.isWakeRequested = true;
 	}
@@ -1084,7 +1087,7 @@ export class Joint3D extends Object {
 	 */
 	setSteeringAngle(steeringAngle) {
 		const data = this.getData();
-		data.steeringAngle = steeringAngle;
+		data.steeringAngle = chooseUsableNumber(steeringAngle, data.steeringAngle);
 		data.isWakeRequested = true;
 	}
 
@@ -1108,8 +1111,8 @@ export class Joint3D extends Object {
 	 */
 	setLinearSpring(hertz, dampingRatio) {
 		const data = this.getData();
-		data.linearHertz = System.Math.max(0, hertz);
-		data.linearDampingRatio = System.Math.max(0, dampingRatio);
+		data.linearHertz = System.Math.max(0, chooseUsableNumber(hertz, data.linearHertz));
+		data.linearDampingRatio = System.Math.max(0, chooseUsableNumber(dampingRatio, data.linearDampingRatio));
 		data.isWakeRequested = true;
 	}
 
@@ -1122,8 +1125,8 @@ export class Joint3D extends Object {
 	 */
 	setAngularSpring(hertz, dampingRatio) {
 		const data = this.getData();
-		data.angularHertz = System.Math.max(0, hertz);
-		data.angularDampingRatio = System.Math.max(0, dampingRatio);
+		data.angularHertz = System.Math.max(0, chooseUsableNumber(hertz, data.angularHertz));
+		data.angularDampingRatio = System.Math.max(0, chooseUsableNumber(dampingRatio, data.angularDampingRatio));
 		data.isWakeRequested = true;
 	}
 

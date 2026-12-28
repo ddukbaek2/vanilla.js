@@ -10,6 +10,12 @@ import { Object } from "../../base/object.js";
 //==============================================================================
 // 구역 값의 수. (0 부터 63 까지)
 export const NAVIGATION3D_MAXIMUM_AREAS = 64;
+// 칸 한 변의 최소 길이.
+const MINIMUM_CELL_SIZE = 0.0001;
+// 길이로 받는 값의 한도.
+const MAXIMUM_LENGTH = 1000000;
+// 반지름이 차지할 수 있는 칸 수의 한도. (타일 둘레로 더 굽는 폭이 이만큼 는다)
+const MAXIMUM_RADIUS_CELLS = 256;
 
 
 //==============================================================================
@@ -59,7 +65,7 @@ export class NavigationMeshSettings3D extends Object {
 	//==============================================================================
 	/** @type { number } */ cellSize; // 칸 한 변의 길이.
 	/** @type { number } */ tileSize; // 타일 한 변의 칸 수. (16 부터 256 까지)
-	/** @type { number } */ agentRadius; // 에이전트의 반지름. (벽과 낭떠러지에서 이만큼 깎는다)
+	/** @type { number } */ agentRadius; // 에이전트의 반지름. (벽과 낭떠러지에서 이만큼 깎는다, 칸 256 개 폭까지)
 	/** @type { number } */ agentHeight; // 에이전트의 키. (머리 위가 이보다 낮으면 지나가지 못한다)
 	/** @type { number } */ stepHeight; // 오를 수 있는 턱의 높이.
 	/** @type { number } */ slopeLimit; // 걸을 수 있는 비탈의 한도. (라디안)
@@ -89,23 +95,23 @@ export class NavigationMeshSettings3D extends Object {
 	}
 
 	//==============================================================================
-	// 복사본 반환. (쓸 수 없는 값은 가까운 값으로 고친다)
+	// 복사본 반환. (쓸 수 없는 값은 가까운 값으로, 수가 아닌 값은 처음 값으로 고친다)
 	//==============================================================================
 	/**
 	 * @returns { NavigationMeshSettings3D } 새 설정.
 	 */
 	clone() {
 		const settings = new NavigationMeshSettings3D();
-		settings.cellSize = this.cellSize > 0 ? this.cellSize : settings.cellSize;
-		settings.tileSize = System.Math.min(256, System.Math.max(16, System.Math.floor(this.tileSize)));
-		settings.agentRadius = System.Math.max(0, this.agentRadius);
-		settings.agentHeight = System.Math.max(settings.cellSize * 0.5, this.agentHeight);
-		settings.stepHeight = System.Math.min(System.Math.max(0, this.stepHeight), settings.agentHeight * 0.9);
-		settings.slopeLimit = System.Math.min(System.Math.max(0, this.slopeLimit), 0.5 * System.Math.PI);
-		settings.minimumRegionArea = System.Math.max(0, this.minimumRegionArea);
-		settings.edgeMaximumError = System.Math.max(0, this.edgeMaximumError);
-		settings.detailSampleDistance = System.Math.max(0, this.detailSampleDistance);
-		settings.detailMaximumError = System.Math.max(0, this.detailMaximumError);
+		settings.cellSize = this.cellSize > 0 ? limitSetting(this.cellSize, MINIMUM_CELL_SIZE, MAXIMUM_LENGTH, settings.cellSize) : settings.cellSize;
+		settings.tileSize = System.Math.floor(limitSetting(this.tileSize, 16, 256, settings.tileSize));
+		settings.agentRadius = limitSetting(this.agentRadius, 0, settings.cellSize * MAXIMUM_RADIUS_CELLS, settings.agentRadius);
+		settings.agentHeight = limitSetting(this.agentHeight, settings.cellSize * 0.5, MAXIMUM_LENGTH, settings.agentHeight);
+		settings.stepHeight = System.Math.min(limitSetting(this.stepHeight, 0, MAXIMUM_LENGTH, settings.stepHeight), settings.agentHeight * 0.9);
+		settings.slopeLimit = limitSetting(this.slopeLimit, 0, 0.5 * System.Math.PI, settings.slopeLimit);
+		settings.minimumRegionArea = limitSetting(this.minimumRegionArea, 0, MAXIMUM_LENGTH * MAXIMUM_LENGTH, settings.minimumRegionArea);
+		settings.edgeMaximumError = limitSetting(this.edgeMaximumError, 0, MAXIMUM_LENGTH, settings.edgeMaximumError);
+		settings.detailSampleDistance = limitSetting(this.detailSampleDistance, 0, MAXIMUM_LENGTH, settings.detailSampleDistance);
+		settings.detailMaximumError = limitSetting(this.detailMaximumError, 0, MAXIMUM_LENGTH, settings.detailMaximumError);
 		return settings;
 	}
 
@@ -119,4 +125,19 @@ export class NavigationMeshSettings3D extends Object {
 	getBorderSize() {
 		return System.Math.ceil(this.agentRadius / this.cellSize - 0.000001) + 3;
 	}
+}
+
+//==============================================================================
+// 설정 하나를 쓸 수 있는 범위로 맞추기. (수가 아니면 대신할 값)
+//==============================================================================
+/**
+ * @param { number } value
+ * @param { number } minimum
+ * @param { number } maximum
+ * @param { number } fallback
+ * @returns { number }
+ */
+function limitSetting(value, minimum, maximum, fallback) {
+	const usable = System.Number.isNaN(value) ? fallback : value;
+	return System.Math.min(maximum, System.Math.max(minimum, usable));
 }

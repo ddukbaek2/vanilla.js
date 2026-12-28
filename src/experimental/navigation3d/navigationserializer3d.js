@@ -299,7 +299,8 @@ export function readHeader(reader) {
 	settings.detailMaximumError = valueList[9];
 	// 쓸 수 있는 값으로 고친 것과 다르면 틀린 자료다.
 	const usable = settings.clone();
-	if (usable.tileSize !== settings.tileSize || usable.agentHeight !== settings.agentHeight || usable.stepHeight !== settings.stepHeight || usable.slopeLimit !== settings.slopeLimit) {
+	const usableList = [usable.cellSize, usable.tileSize, usable.agentRadius, usable.agentHeight, usable.stepHeight, usable.slopeLimit, usable.minimumRegionArea, usable.edgeMaximumError, usable.detailSampleDistance, usable.detailMaximumError];
+	if (usableList.some((value, index) => value !== valueList[index])) {
 		return null;
 	}
 	return settings;

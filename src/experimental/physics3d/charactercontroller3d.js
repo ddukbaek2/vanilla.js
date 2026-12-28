@@ -9,6 +9,7 @@ import { Capsule3D } from "./geometry3d.js";
 import { BodyId3D, ShapeId3D } from "./physicsid3d.js";
 import { QueryFilter3D, ShapeData3D, moveShape, setShapeGeometry } from "./shape3d.js";
 import { MoverHit3D, PhysicsWorld3D } from "./physicsworld3d.js";
+import { PhysicsMath3D, chooseUsableNumber, isUsableNumber, isUsableVector } from "./physicsmath3d.js";
 
 
 //==============================================================================
@@ -23,6 +24,8 @@ const PROBE_DEPTH = 1;
 const PROBE_HEIGHT = 4;
 // 위나 아래를 보는 면으로 치는 기울기. (법선의 가로 길이)
 const ABOVE_ALIGNMENT = 0.01;
+// 캡슐의 가장 작은 반지름. (0 이면 부딪힐 겉면이 없다)
+const MINIMUM_RADIUS = 0.0001;
 
 
 //==============================================================================
@@ -164,8 +167,8 @@ export class CharacterController3D extends Object {
 	 */
 	constructor(radius = 0.4, height = 1.8) {
 		super();
-		this.#radius = System.Math.max(0, radius);
-		this.#height = System.Math.max(2 * this.#radius, height);
+		this.#radius = System.Math.max(MINIMUM_RADIUS, chooseUsableNumber(radius, 0.4));
+		this.#height = System.Math.max(2 * this.#radius, chooseUsableNumber(height, 1.8));
 		this.#skinWidth = 0.05 * this.#radius;
 		this.#stepHeight = this.#height / 6;
 		this.#groundSnapDistance = this.#stepHeight;
@@ -196,8 +199,11 @@ export class CharacterController3D extends Object {
 	 * @param { number } height 온 키. (양 끝 반구까지)
 	 */
 	setSize(radius, height) {
+		if (!isUsableNumber(radius) || !isUsableNumber(height)) {
+			return;
+		}
 		const footPosition = this.getFootPosition();
-		this.#radius = System.Math.max(0, radius);
+		this.#radius = System.Math.max(MINIMUM_RADIUS, radius);
 		this.#height = System.Math.max(2 * this.#radius, height);
 		this.#isShapeChanged = true;
 		this.setFootPosition(footPosition);
@@ -230,6 +236,9 @@ export class CharacterController3D extends Object {
 	 * @param { number } skinWidth 겉두께. (0 보다 커야 한다, 반지름의 5% 쯤)
 	 */
 	setSkinWidth(skinWidth) {
+		if (!isUsableNumber(skinWidth)) {
+			return;
+		}
 		this.#skinWidth = System.Math.max(0.0001 * this.#radius, skinWidth);
 		this.#isShapeChanged = true;
 	}
@@ -251,6 +260,9 @@ export class CharacterController3D extends Object {
 	 * @param { number } stepHeight 높이. (0 이면 턱을 오르지 않는다)
 	 */
 	setStepHeight(stepHeight) {
+		if (!isUsableNumber(stepHeight)) {
+			return;
+		}
 		this.#stepHeight = System.Math.max(0, stepHeight);
 	}
 
@@ -271,6 +283,9 @@ export class CharacterController3D extends Object {
 	 * @param { number } slopeLimit 기울기 한도. (라디안, 0 부터 반의 파이까지)
 	 */
 	setSlopeLimit(slopeLimit) {
+		if (System.Number.isNaN(slopeLimit)) {
+			return;
+		}
 		this.#slopeLimit = System.Math.min(System.Math.max(0, slopeLimit), 0.5 * System.Math.PI);
 		this.#slopeCosine = PhysicsMath2D.computeRotation(this.#slopeLimit).cosine;
 	}
@@ -292,6 +307,9 @@ export class CharacterController3D extends Object {
 	 * @param { number } groundSnapDistance 거리. (0 이면 붙지 않는다)
 	 */
 	setGroundSnapDistance(groundSnapDistance) {
+		if (!isUsableNumber(groundSnapDistance)) {
+			return;
+		}
 		this.#groundSnapDistance = System.Math.max(0, groundSnapDistance);
 	}
 
@@ -312,7 +330,7 @@ export class CharacterController3D extends Object {
 	 * @param { Vector3 } upDirection 위 방향. (길이는 맞추지 않아도 된다, 길이가 0 이면 그대로 둔다)
 	 */
 	setUpDirection(upDirection) {
-		if (!(upDirection.length() > 0)) {
+		if (!(upDirection.length() > 0) || !isUsableVector(upDirection)) {
 			return;
 		}
 		this.#upDirection = upDirection.normalize();
@@ -357,6 +375,9 @@ export class CharacterController3D extends Object {
 	 * @param { Vector3 } position 캡슐 가운데 자리. (월드)
 	 */
 	setPosition(position) {
+		if (!isUsableVector(position)) {
+			return;
+		}
 		this.#position = Vector3.create(position.x, position.y, position.z);
 	}
 
@@ -377,6 +398,9 @@ export class CharacterController3D extends Object {
 	 * @param { Vector3 } footPosition 캡슐 맨 아래 자리. (월드)
 	 */
 	setFootPosition(footPosition) {
+		if (!isUsableVector(footPosition)) {
+			return;
+		}
 		this.#position = footPosition.add(this.#upDirection.multiplyScalar(0.5 * this.#height));
 	}
 
@@ -450,6 +474,33 @@ export class CharacterController3D extends Object {
 	}
 
 	//==============================================================================
+	// 선 점이 땅과 함께 움직인 거리. (월드가 걸은 뒤의 몸에서 거꾸로 셈한다)
+	// - 도는 발판에서는 속도에 시간을 곱하면 원의 접선으로 나가 조금씩 바깥으로 밀린다. 돈 만큼 돌려서 옮긴다.
+	//==============================================================================
+	/**
+	 * @private
+	 * @param { PhysicsWorld3D } world 월드.
+	 * @param { number } timeStep 월드가 걸은 시간. (초)
+	 * @returns { Vector3 } 옮길 거리.
+	 */
+	#computeGroundTranslation(world, timeStep) {
+		const shape = this.#isGrounded && this.#groundShapeId !== null ? world.getShape(this.#groundShapeId) : null;
+		if (shape === null) {
+			return Vector3.zero();
+		}
+		const body = world.getBody(shape.getBodyId());
+		const movement = body.getLinearVelocity().multiplyScalar(timeStep);
+		const angularVelocity = body.getAngularVelocity();
+		const speed = angularVelocity.length();
+		if (!(speed > 0)) {
+			return movement;
+		}
+		const center = body.getWorldCenterOfMass();
+		const lever = this.#groundPoint.subtract(center.subtract(movement));
+		return center.add(PhysicsMath3D.rotateVector(PhysicsMath3D.computeRotation(angularVelocity, speed * timeStep), lever)).subtract(this.#groundPoint);
+	}
+
+	//==============================================================================
 	// 지난 moveBy 에서 부딪힌 자리 반환. (부딪힌 차례, 선 땅도 든다)
 	//==============================================================================
 	/**
@@ -468,8 +519,8 @@ export class CharacterController3D extends Object {
 	 * @param { number } timeStep 월드가 걸은 시간. (초)
 	 */
 	followGround(world, timeStep) {
-		const translation = this.getGroundVelocity(world).multiplyScalar(timeStep);
-		if (!(translation.lengthSquared() > 0)) {
+		const translation = this.#computeGroundTranslation(world, timeStep);
+		if (!(translation.lengthSquared() > 0) || !isUsableVector(translation)) {
 			return;
 		}
 		this.#prepare(world);
@@ -503,12 +554,14 @@ export class CharacterController3D extends Object {
 	moveBy(world, translation) {
 		this.#prepare(world);
 		const wasGrounded = this.#isGrounded;
+		const startPosition = this.#position;
 		this.#collisions = CharacterCollision3D.none;
 		this.#hitList = [];
 		this.#recover(world);
 		const up = this.#upDirection;
-		const rise = translation.dot(up);
-		const horizontal = translation.subtract(up.multiplyScalar(rise));
+		const usableTranslation = isUsableVector(translation) ? translation : Vector3.zero();
+		const rise = usableTranslation.dot(up);
+		const horizontal = usableTranslation.subtract(up.multiplyScalar(rise));
 		const isWalking = wasGrounded && rise <= 0;
 		if (!isWalking) {
 			this.#isGrounded = false;
@@ -520,6 +573,10 @@ export class CharacterController3D extends Object {
 		this.#moveSideways(world, horizontal, isWalking);
 		if (rise <= 0) {
 			this.#moveDown(world, -rise, isWalking);
+		}
+		// 셈할 수 없는 자리로 가면 옮기지 않은 것으로 둔다.
+		if (!isUsableVector(this.#position)) {
+			this.#position = startPosition;
 		}
 		return this.#collisions;
 	}

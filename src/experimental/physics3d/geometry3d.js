@@ -6,7 +6,7 @@ import { Object } from "../../base/object.js";
 import { Vector3 } from "../../base/vector3.js";
 import { Quaternion } from "../../base/quaternion.js";
 import { HullData3D, createHullData, buildConvexHull, computeHullMass } from "./hullbuilder3d.js";
-import { writeRotationMatrix } from "./physicsmath3d.js";
+import { isUsableNumber, writeRotationMatrix } from "./physicsmath3d.js";
 
 
 //==============================================================================
@@ -294,7 +294,7 @@ export class ConvexHull3D extends Object {
 	static makeHullFromPositions(positions, maximumVertices = 32) {
 		const limit = System.Math.max(4, System.Math.min(PHYSICS3D_MAXIMUM_HULL_VERTICES, System.Math.floor(maximumVertices)));
 		for (let index = 0; index < positions.length; ++index) {
-			if (!System.Number.isFinite(positions[index])) {
+			if (!isUsableNumber(positions[index])) {
 				return null;
 			}
 		}
@@ -496,7 +496,7 @@ function buildTriangleMesh(positions, indices, isDoubleSided) {
 	// 자리가 같은 점 합치기. (정렬해 이웃한 것끼리 견준다)
 	const orderList = [];
 	for (let index = 0; index < sourceVertexCount; ++index) {
-		if (!System.Number.isFinite(positions[index * 3]) || !System.Number.isFinite(positions[index * 3 + 1]) || !System.Number.isFinite(positions[index * 3 + 2])) {
+		if (!isUsableNumber(positions[index * 3]) || !isUsableNumber(positions[index * 3 + 1]) || !isUsableNumber(positions[index * 3 + 2])) {
 			return null;
 		}
 		orderList.push(index);
@@ -529,7 +529,7 @@ function buildTriangleMesh(positions, indices, isDoubleSided) {
 		const index1 = indices[triangle * 3];
 		const index2 = indices[triangle * 3 + 1];
 		const index3 = indices[triangle * 3 + 2];
-		if (!(index1 >= 0 && index1 < sourceVertexCount && index2 >= 0 && index2 < sourceVertexCount && index3 >= 0 && index3 < sourceVertexCount)) {
+		if (!(index1 >= 0 && index1 < sourceVertexCount && index2 >= 0 && index2 < sourceVertexCount && index3 >= 0 && index3 < sourceVertexCount) || !System.Number.isInteger(index1) || !System.Number.isInteger(index2) || !System.Number.isInteger(index3)) {
 			return null;
 		}
 		const vertex1 = weldedIndex[index1];
@@ -800,7 +800,7 @@ export class HeightField3D extends Object {
 	 * @returns { HeightField3D | null } 새 높이판. (값이 맞지 않으면 null)
 	 */
 	static create(columnCount, rowCount, heights, cellWidth, cellDepth) {
-		if (!(columnCount >= 2) || !(rowCount >= 2) || heights.length < columnCount * rowCount || !(cellWidth > 0) || !(cellDepth > 0)) {
+		if (!System.Number.isInteger(columnCount) || !System.Number.isInteger(rowCount) || columnCount < 2 || rowCount < 2 || heights.length < columnCount * rowCount || !(cellWidth > 0) || !(cellDepth > 0) || !isUsableNumber((columnCount - 1) * cellWidth) || !isUsableNumber((rowCount - 1) * cellDepth)) {
 			return null;
 		}
 		const data = new HeightFieldData3D();
@@ -812,7 +812,7 @@ export class HeightField3D extends Object {
 		data.minimumHeight = data.heights[0];
 		data.maximumHeight = data.heights[0];
 		for (let index = 0; index < columnCount * rowCount; ++index) {
-			if (!System.Number.isFinite(data.heights[index])) {
+			if (!isUsableNumber(data.heights[index])) {
 				return null;
 			}
 			data.minimumHeight = System.Math.min(data.minimumHeight, data.heights[index]);

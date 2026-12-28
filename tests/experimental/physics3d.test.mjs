@@ -1055,6 +1055,154 @@ test("character", () => {
 	checkNear(toArray(surveyor.getFootPosition()), [-28, 1 + skin, -34 + 6.2], 1e-3, "메시 위를 곧게 걸음");
 });
 
+// 맵에서 흔한 길: 지형의 비탈, 계단, 좁은 틈, 벽과 바닥의 이음매, 비탈 한도, 움직이는 발판, 높은 데서 떨어지기.
+test("mapwalk", () => {
+	const skin = 0.02;
+	const place = (world, geometry, position = vector(0, 0, 0)) => createBody(world, E.BodyType3D.static, position, geometry);
+	const createCharacter = (x, y, z) => {
+		const controller = new E.CharacterController3D(0.4, 1.8);
+		controller.setFootPosition(vector(x, y, z));
+		return controller;
+	};
+	const walk = (world, controller, velocity, count, each = null) => {
+		let verticalSpeed = velocity.y;
+		for (let index = 0; index < count; ++index) {
+			verticalSpeed = controller.isGrounded() && index > 0 ? 0 : verticalSpeed - 10 * STEP;
+			controller.moveBy(world, vector(velocity.x * STEP, verticalSpeed * STEP, velocity.z * STEP));
+			if (each !== null) {
+				each(controller);
+			}
+		}
+	};
+
+	// 지형: 오르내리는 동안 땅에서 뜨지도 묻히지도 않는다.
+	const terrainData = TerrainData.create({ resolution: 65, width: 64, depth: 64 });
+	for (let row = 0; row < 65; ++row) {
+		for (let column = 0; column < 65; ++column) {
+			terrainData.setHeight(column, row, 2 * E.PhysicsMath2D.computeSine(column * 0.25) * E.PhysicsMath2D.computeCosine(row * 0.2) + 0.15 * E.PhysicsMath2D.computeSine(column * 1.7 + row * 2.3));
+		}
+	}
+	const terrainWorld = createWorld();
+	place(terrainWorld, E.HeightField3D.createFromTerrain(terrainData));
+	for (const [speedX, speedZ] of [[4, 0], [2.8, 2.8], [0, 7]]) {
+		const hiker = createCharacter(4, 4, 4);
+		walk(terrainWorld, hiker, vector(0, 0, 0), 90);
+		walk(terrainWorld, hiker, vector(speedX, 0, speedZ), 400, () => {
+			const foot = hiker.getFootPosition();
+			const gap = foot.y - terrainData.readHeight(foot.x, foot.z);
+			check(hiker.isGrounded() && gap > 0 && gap < 0.13, "지형 위 " + gap);
+		});
+		check(hiker.getPosition().x + hiker.getPosition().z > 8 + (speedX + speedZ) * 400 * STEP * 0.95, "지형에서 멈추지 않음");
+	}
+	// 떨어지기: 캐릭터와 빠른 강체가 지형을 뚫지 않는다. (지형 밖으로 나간 것은 보지 않는다)
+	for (let index = 0; index < 40; ++index) {
+		const x = 8 + (index * 7.31) % 48;
+		const z = 8 + (index * 3.77) % 48;
+		const faller = createCharacter(x, 40 + index * 4, z);
+		walk(terrainWorld, faller, vector(1, 0, 0.5), 400);
+		const foot = faller.getFootPosition();
+		check(faller.isGrounded() && foot.y > terrainData.readHeight(foot.x, foot.z), "떨어진 캐릭터 " + index);
+	}
+	const fallerList = [];
+	for (let index = 0; index < 24; ++index) {
+		const geometry = [E.Sphere3D.create(vector(0, 0, 0), 0.1), E.Box3D.makeBox(0.1, 0.1, 0.1), E.Capsule3D.create(vector(0, -0.2, 0), vector(0, 0.2, 0), 0.1)][index % 3];
+		fallerList.push(createBody(terrainWorld, E.BodyType3D.dynamic, vector(20 + (index * 7.31) % 24, 60 + index * 3, 20 + (index * 3.77) % 24), geometry, { linearVelocity: vector(0, -80, 0) }).body);
+	}
+	for (let step = 0; step < 300; ++step) {
+		terrainWorld.step(STEP, 4);
+		for (const faller of fallerList) {
+			const { x, y, z } = faller.getPosition();
+			check(x < 0 || x > 64 || z < 0 || z > 64 || y > terrainData.readHeight(x, z) - 0.1, "떨어진 강체 " + x + " " + y + " " + z);
+		}
+	}
+
+	// 계단: 한 칸 0.25, 비스듬히 오르고 내려온다.
+	const stairWorld = createWorld();
+	createGround(stairWorld);
+	for (let index = 0; index < 10; ++index) {
+		place(stairWorld, E.Box3D.makeBox(10, (index + 1) * 0.125, 20), vector(12 + index * 0.3, (index + 1) * 0.125, 0));
+	}
+	const climber = createCharacter(0, 0.05, 0);
+	walk(stairWorld, climber, vector(0, 0, 0), 10);
+	walk(stairWorld, climber, vector(2.6, 0, 1.4), 200, () => check(climber.isGrounded(), "계단에서 땅에"));
+	checkNear(climber.getFootPosition().y, 2.5 + skin, 0.005, "계단 위");
+	walk(stairWorld, climber, vector(-2.6, 0, -1.4), 200, () => check(climber.isGrounded(), "내려오며 땅에"));
+	checkNear(climber.getFootPosition().y, skin, 0.005, "계단 아래");
+
+	// 틈: 지름과 겉두께보다 넓으면 어긋나게 들어가도 지나고, 좁으면 막힌다.
+	for (const [gap, offset, isOpen] of [[0.86, 0, true], [0.86, 0.3, true], [1, 0.3, true], [0.8, 0, false]]) {
+		const world = createWorld();
+		createGround(world);
+		place(world, E.Box3D.makeBox(1, 2, 5), vector(4, 2, gap / 2 + 5));
+		place(world, E.Box3D.makeBox(1, 2, 5), vector(4, 2, -gap / 2 - 5));
+		const walker = createCharacter(0, 0.05, offset);
+		walk(world, walker, vector(3, 0, 0), 200);
+		check((walker.getPosition().x > 5.5) === isOpen, "틈 " + gap + " " + offset + " " + walker.getPosition().x);
+	}
+
+	// 이음매: 상자를 이은 바닥은 곧게, 상자와 삼각형을 이은 벽은 밀면서도 앞으로 간다.
+	const seamWorld = createWorld();
+	for (let row = 0; row < 14; ++row) {
+		for (let column = 0; column < 14; ++column) {
+			place(seamWorld, E.Box3D.makeBox(0.5, 0.25, 0.5), vector(column, -0.25, row));
+		}
+	}
+	const surveyor = createCharacter(1, 0.05, 1);
+	walk(seamWorld, surveyor, vector(0, 0, 0), 10);
+	walk(seamWorld, surveyor, vector(4, 0, 3.1), 150, () => check(surveyor.isGrounded(), "상자 바닥 위"));
+	checkNear(toArray(surveyor.getFootPosition()), [11, skin, 8.75], 1e-3, "상자 바닥을 곧게 걸음");
+	const wallPositions = [];
+	const wallIndices = [];
+	for (let row = 0; row <= 6; ++row) {
+		for (let column = 0; column <= 40; ++column) {
+			wallPositions.push(column * 0.5, row * 0.5, 0);
+			if (row < 6 && column < 40) {
+				const first = row * 41 + column;
+				wallIndices.push(first, first + 42, first + 1, first, first + 41, first + 42);
+			}
+		}
+	}
+	const wallWorld = createWorld();
+	createGround(wallWorld);
+	place(wallWorld, E.TriangleMesh3D.create(wallPositions, wallIndices), vector(0, 0, 2));
+	for (let index = 0; index < 40; ++index) {
+		place(wallWorld, E.Box3D.makeBox(0.25, 1.5, 0.25), vector(index * 0.5, 1.5, -2));
+	}
+	for (const side of [1, -1]) {
+		const pusher = createCharacter(1, 0.05, 0);
+		walk(wallWorld, pusher, vector(3, 0, 2.5 * side), 200);
+		checkNear(pusher.getPosition().x, 11, 0.02, "이은 벽을 따라감 " + side);
+	}
+
+	// 비탈: 한도(45 도) 아래는 오르고 위는 막힌다.
+	for (const [degree, isOpen] of [[30, true], [44, true], [46, false]]) {
+		const angle = degree * Math.PI / 180;
+		const world = createWorld();
+		createGround(world);
+		const { cosine, sine } = E.PhysicsMath2D.computeRotation(angle);
+		createBody(world, E.BodyType3D.static, vector(2 + 10 * cosine + 0.5 * sine, 10 * sine - 0.5 * cosine, 0), E.Box3D.makeBox(10, 0.5, 10), { rotation: E.PhysicsMath3D.computeRotation(vector(0, 0, 1), angle) });
+		const walker = createCharacter(0, 0.05, 0);
+		walk(world, walker, vector(3, 0, 0), 150);
+		check((walker.getFootPosition().y > 1) === isOpen, "비탈 " + degree + " " + walker.getFootPosition().y);
+	}
+
+	// 발판: 옆과 위아래로 오가고 도는 발판 위에서 제자리에 있다.
+	const platformWorld = createWorld();
+	const platform = createBody(platformWorld, E.BodyType3D.kinematic, vector(0, 2, 0), E.Box3D.makeBox(2, 0.25, 2)).body;
+	const rider = createCharacter(1, 2.3, 0);
+	walk(platformWorld, rider, vector(0, 0, 0), 5);
+	for (let step = 1; step <= 400; ++step) {
+		const time = step * STEP;
+		platform.setTargetTransform(vector(3 * E.PhysicsMath2D.computeSine(time), 2 + 1.5 * E.PhysicsMath2D.computeSine(time * 2), 0), E.PhysicsMath3D.computeRotation(vector(0, 1, 0), time), STEP);
+		platformWorld.step(STEP, 4);
+		rider.followGround(platformWorld, STEP);
+		rider.moveBy(platformWorld, vector(0, -0.003, 0));
+		check(rider.isGrounded(), "발판 위 " + step);
+	}
+	const local = platform.getLocalPoint(rider.getFootPosition());
+	checkNear(toArray(local), [1, 0.25 + skin, 0], 0.005, "발판의 같은 자리");
+});
+
 // 같은 장면을 두 번 돌리면 비트까지 같다.
 test("determinism", () => {
 	function runScene() {

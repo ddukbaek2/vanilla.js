@@ -6,6 +6,7 @@ import { Object } from "../../base/object.js";
 import { Vector3 } from "../../base/vector3.js";
 import { AABB3D } from "../spatial/aabb3d.js";
 import { NAVIGATION3D_MAXIMUM_AREAS, NavigationArea3D, NavigationMeshSettings3D } from "./navigationsettings3d.js";
+import { isUsableNumber, isUsableVector } from "../physics3d/physicsmath3d.js";
 import { NavigationMeshSource3D } from "./navigationmeshsource3d.js";
 import { DIRECTION_X, DIRECTION_Z, NavigationTileWork3D } from "./navigationtilebuilder3d.js";
 import { NavigationTile3D, NavigationTileData3D, computeSegmentAmount } from "./navigationtile3d.js";
@@ -23,6 +24,14 @@ const SLOT_RANGE = 1048576;
 const TILE_RANGE = 1048576;
 // 이음이 없는 다각형의 빈 목록.
 const NO_LINKS = [];
+// 한 번에 구울 타일의 한도. (타일 칸의 수)
+const MAXIMUM_BUILD_TILE_COUNT = SLOT_RANGE;
+// 구울 타일을 모으며 볼 자리의 한도. (상자들이 겹쳐도 이만큼까지만 본다)
+const MAXIMUM_BUILD_VISIT_COUNT = SLOT_RANGE * 16;
+// 길의 한 토막을 나누는 점의 한도.
+const MAXIMUM_SAMPLE_COUNT = 65536;
+// 읽을 수 있는 다음 이음 번호의 한도.
+const MAXIMUM_LINK_ID = 2147483647;
 
 
 //==============================================================================
@@ -166,12 +175,9 @@ export class NavigationMesh3D extends Object {
 	 */
 	static build(settings, source) {
 		const mesh = new NavigationMesh3D(settings);
-		const bounds = source.getBounds();
-		if (bounds !== null) {
-			const builder = new NavigationMeshBuilder3D(mesh, [bounds]);
-			while (!builder.step(mesh, source, 1024)) {
-				// 끝까지.
-			}
+		const builder = new NavigationMeshBuilder3D(mesh, source.getBuildBounds());
+		while (!builder.step(mesh, source, 1024)) {
+			// 끝까지.
 		}
 		return mesh;
 	}
@@ -192,7 +198,11 @@ export class NavigationMesh3D extends Object {
 		const mesh = new NavigationMesh3D(settings);
 		const nextLinkId = reader.readUint32();
 		const linkCount = reader.readUint32();
+		if (nextLinkId === 0 || nextLinkId > MAXIMUM_LINK_ID) {
+			return null;
+		}
 		const linkList = [];
+		const knownIds = new System.Set();
 		for (let index = 0; index < linkCount && !reader.isFailed; ++index) {
 			const entry = new NavigationLinkEntry3D();
 			entry.id = reader.readUint32();
@@ -204,12 +214,20 @@ export class NavigationMesh3D extends Object {
 			entry.area = reader.readUint8() % NAVIGATION3D_MAXIMUM_AREAS;
 			entry.cost = reader.readFloat64();
 			entry.searchRadius = reader.readFloat64();
+			// 셈할 수 없는 값, 겹치거나 아직 주지 않은 번호는 틀린 자료다.
+			if (!isUsableVector(entry.start) || !isUsableVector(entry.end) || !isUsableNumber(entry.cost) || !isUsableNumber(entry.searchRadius) || entry.searchRadius < 0) {
+				return null;
+			}
+			if (entry.id === 0 || entry.id >= nextLinkId || knownIds.has(entry.id)) {
+				return null;
+			}
+			knownIds.add(entry.id);
 			linkList.push(entry);
 		}
 		const tileCount = reader.readUint32();
 		for (let index = 0; index < tileCount && !reader.isFailed; ++index) {
 			const data = readTile(reader, mesh.#settings);
-			if (data === null) {
+			if (data === null || mesh.getTileAt(data.x, data.z) !== null) {
 				return null;
 			}
 			mesh.installTile(data.x, data.z, data);
@@ -308,6 +326,9 @@ export class NavigationMesh3D extends Object {
 	 * @returns { boolean } 면이 있으면 참.
 	 */
 	buildTile(source, tileX, tileZ) {
+		if (!System.Number.isInteger(tileX) || !System.Number.isInteger(tileZ) || System.Math.abs(tileX) >= TILE_RANGE || System.Math.abs(tileZ) >= TILE_RANGE) {
+			return false;
+		}
 		const work = new NavigationTileWork3D(this.#settings, tileX, tileZ);
 		while (!work.step(source)) {
 			// 끝까지.
@@ -340,6 +361,9 @@ export class NavigationMesh3D extends Object {
 	 * @returns { number } 이음의 번호. (1 부터)
 	 */
 	addLink(definition) {
+		if (!isUsableVector(definition.start) || !isUsableVector(definition.end) || !isUsableNumber(definition.cost) || !isUsableNumber(definition.searchRadius)) {
+			return 0;
+		}
 		const entry = new NavigationLinkEntry3D();
 		entry.id = this.#nextLinkId;
 		entry.start = Vector3.create(definition.start.x, definition.start.y, definition.start.z);
@@ -547,7 +571,7 @@ export class NavigationMesh3D extends Object {
 			const next = path.points[index + 1];
 			const offsetX = next.position.x - point.position.x;
 			const offsetZ = next.position.z - point.position.z;
-			const count = System.Math.ceil(System.Math.sqrt(offsetX * offsetX + offsetZ * offsetZ) / spacing);
+			const count = System.Math.min(MAXIMUM_SAMPLE_COUNT, System.Math.ceil(System.Math.sqrt(offsetX * offsetX + offsetZ * offsetZ) / spacing));
 			const walk = castRay(this, new NavigationPoint3D(point.position, point.polygon), next.position.x, next.position.z, new NavigationQueryFilter3D());
 			let order = 0;
 			for (let step = 1; step < count; ++step) {
@@ -574,7 +598,7 @@ export class NavigationMesh3D extends Object {
 	 * @returns { NavigationRaycastResult3D | null } 결과. (번호가 무효면 null)
 	 */
 	raycast(startPoint, end, filter) {
-		if (!this.isPolygonValid(startPoint.polygon)) {
+		if (!this.isPolygonValid(startPoint.polygon) || !isUsableVector(startPoint.position) || !isUsableVector(end)) {
 			return null;
 		}
 		const walk = castRay(this, startPoint, end.x, end.z, filter);
@@ -600,7 +624,7 @@ export class NavigationMesh3D extends Object {
 	 * @returns { NavigationPoint3D | null } 옮긴 자리. (번호가 무효면 null)
 	 */
 	moveAlongSurface(startPoint, target, filter) {
-		if (!this.isPolygonValid(startPoint.polygon)) {
+		if (!this.isPolygonValid(startPoint.polygon) || !isUsableVector(startPoint.position) || !isUsableVector(target)) {
 			return null;
 		}
 		const move = moveAlongSurface(this, startPoint, target.x, target.z, filter);
@@ -617,7 +641,7 @@ export class NavigationMesh3D extends Object {
 	 * @returns { NavigationEdgeResult3D | null } 벽의 자리. (거리 안에 없거나 번호가 무효면 null)
 	 */
 	findClosestEdge(point, maximumDistance, filter) {
-		if (!this.isPolygonValid(point.polygon)) {
+		if (!this.isPolygonValid(point.polygon) || !isUsableVector(point.position)) {
 			return null;
 		}
 		const { x, y, z } = point.position;
@@ -664,9 +688,12 @@ export class NavigationMesh3D extends Object {
 	 */
 	findRandomPoint(firstRandom, secondRandom, filter) {
 		const tileList = this.getSortedTiles();
+		const firstAmount = firstRandom > 0 ? System.Math.min(1, firstRandom) : 0;
+		const secondAmount = secondRandom > 0 ? System.Math.min(1, secondRandom) : 0;
 		let total = 0;
+		let candidateCount = 0;
 		for (let pass = 0; pass < 2; ++pass) {
-			let remaining = firstRandom * total;
+			let remaining = firstAmount * total;
 			for (const tile of tileList) {
 				const { data, vertices } = tile;
 				for (let polygon = 0; polygon < data.polygonCount; ++polygon) {
@@ -680,16 +707,23 @@ export class NavigationMesh3D extends Object {
 						const area = (vertices[second] - vertices[origin]) * (vertices[third + 2] - vertices[origin + 2]) - (vertices[second + 2] - vertices[origin + 2]) * (vertices[third] - vertices[origin]);
 						if (pass === 0) {
 							total += area;
+							candidateCount += area > 0 ? 1 : 0;
 							continue;
 						}
-						if (remaining >= area) {
+						if (!(area > 0)) {
+							continue;
+						}
+						// 난수가 1 이거나 뺄셈의 끝수가 남으면 마지막 삼각형의 끝이다.
+						candidateCount -= 1;
+						if (remaining >= area && candidateCount > 0) {
 							remaining -= area;
 							continue;
 						}
+						remaining = System.Math.min(remaining, area);
 						// 삼각형 안의 고른 자리. (첫 난수의 나머지와 둘째 난수)
 						const spread = System.Math.sqrt(remaining / area);
-						const weight2 = spread * (1 - secondRandom);
-						const weight3 = spread * secondRandom;
+						const weight2 = spread * (1 - secondAmount);
+						const weight3 = spread * secondAmount;
 						const x = vertices[origin] + (vertices[second] - vertices[origin]) * weight2 + (vertices[third] - vertices[origin]) * weight3;
 						const z = vertices[origin + 2] + (vertices[second + 2] - vertices[origin + 2]) * weight2 + (vertices[third + 2] - vertices[origin + 2]) * weight3;
 						return new NavigationPoint3D(Vector3.create(x, tile.getHeight(polygon, x, z), z), tile.getReference(polygon));
@@ -1033,7 +1067,8 @@ function getTileKey(tileX, tileZ) {
 // 나눠 굽기. (프레임마다 몇 토막씩, 다 구운 타일부터 메시에 놓인다)
 // - 초안: 0.4.0 뒤 기능, API 가 바뀔 수 있다.
 // - 굽는 동안에도 메시는 그대로 쓰인다. 결과는 한 번에 구운 것과 같다.
-// - 상자들에 닿는 타일만 굽는다. NavigationMeshSource3D.getBounds 를 주면 전체, takeChangedBounds 를 주면 바뀐 자리만이다.
+// - 상자들에 닿는 타일만 굽는다. NavigationMeshSource3D.getBuildBounds 를 주면 전체, takeChangedBounds 를 주면 바뀐 자리만이다.
+// - 상자들에 닿는 타일이 1048576 개를 넘으면 아무것도 굽지 않는다. (isTileLimitExceeded 가 참, cellSize 나 tileSize 를 키운다)
 //==============================================================================
 /**
  * @example <caption>한 프레임에 여덟 토막씩 굽기</caption>
@@ -1043,7 +1078,7 @@ function getTileKey(tileX, tileZ) {
  * const source = new Experimental.NavigationMeshSource3D();
  * source.addShape(Experimental.Box3D.makeBox(30, 0.5, 30), Vector3.create(0, -0.5, 0));
  * const mesh = new Experimental.NavigationMesh3D(new Experimental.NavigationMeshSettings3D());
- * const builder = new Experimental.NavigationMeshBuilder3D(mesh, [source.getBounds()]);
+ * const builder = new Experimental.NavigationMeshBuilder3D(mesh, source.getBuildBounds());
  * let frameCount = 0;
  * while (!builder.step(mesh, source, 8)) {
  * 	frameCount += 1;
@@ -1056,6 +1091,7 @@ export class NavigationMeshBuilder3D extends Object {
 	//==============================================================================
 	/** @private @type { number[] } */ #tileList; // 구울 타일. (x, z 두 값씩, z 와 x 차례)
 	/** @private @type { number } */ #tileIndex; // 지금 타일.
+	/** @private @type { boolean } */ #isTileLimitExceeded; // 구울 타일이 한도를 넘었는지.
 	/** @private @type { NavigationTileWork3D | null } */ #work; // 굽고 있는 타일.
 
 	//==============================================================================
@@ -1071,13 +1107,26 @@ export class NavigationMeshBuilder3D extends Object {
 		const settings = mesh.getSettingsReference();
 		const tileLength = settings.tileSize * settings.cellSize;
 		const margin = settings.getBorderSize() * settings.cellSize;
-		const placeList = [];
+		let placeList = [];
+		let visitCount = 0;
+		this.#isTileLimitExceeded = false;
 		const knownKeys = new System.Set();
 		for (const bounds of boundsList) {
-			const lastX = System.Math.floor((bounds.maxX + margin) / tileLength);
-			const lastZ = System.Math.floor((bounds.maxZ + margin) / tileLength);
-			for (let tileZ = System.Math.floor((bounds.minZ - margin) / tileLength); tileZ <= lastZ; ++tileZ) {
-				for (let tileX = System.Math.floor((bounds.minX - margin) / tileLength); tileX <= lastX; ++tileX) {
+			const firstX = System.Math.max(1 - TILE_RANGE, System.Math.floor((bounds.minX - margin) / tileLength));
+			const firstZ = System.Math.max(1 - TILE_RANGE, System.Math.floor((bounds.minZ - margin) / tileLength));
+			const lastX = System.Math.min(TILE_RANGE - 1, System.Math.floor((bounds.maxX + margin) / tileLength));
+			const lastZ = System.Math.min(TILE_RANGE - 1, System.Math.floor((bounds.maxZ + margin) / tileLength));
+			if (!(firstX <= lastX) || !(firstZ <= lastZ)) {
+				continue;
+			}
+			const rangeCount = (lastX - firstX + 1) * (lastZ - firstZ + 1);
+			visitCount += rangeCount;
+			if (rangeCount > MAXIMUM_BUILD_TILE_COUNT || visitCount > MAXIMUM_BUILD_VISIT_COUNT) {
+				this.#isTileLimitExceeded = true;
+				break;
+			}
+			for (let tileZ = firstZ; tileZ <= lastZ; ++tileZ) {
+				for (let tileX = firstX; tileX <= lastX; ++tileX) {
 					const key = getTileKey(tileX, tileZ);
 					if (!knownKeys.has(key)) {
 						knownKeys.add(key);
@@ -1085,6 +1134,13 @@ export class NavigationMeshBuilder3D extends Object {
 					}
 				}
 			}
+			if (placeList.length > MAXIMUM_BUILD_TILE_COUNT) {
+				this.#isTileLimitExceeded = true;
+				break;
+			}
+		}
+		if (this.#isTileLimitExceeded) {
+			placeList = [];
 		}
 		placeList.sort((first, second) => first[1] !== second[1] ? first[1] - second[1] : first[0] - second[0]);
 		this.#tileList = [];
@@ -1118,6 +1174,26 @@ export class NavigationMeshBuilder3D extends Object {
 			}
 		}
 		return this.#tileIndex >= this.#tileList.length;
+	}
+
+	//==============================================================================
+	// 구울 타일 수 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 타일 수. (한도를 넘었으면 0)
+	 */
+	getTileCount() {
+		return this.#tileList.length / 2;
+	}
+
+	//==============================================================================
+	// 구울 타일이 한도를 넘었는지. (넘으면 아무것도 굽지 않는다)
+	//==============================================================================
+	/**
+	 * @returns { boolean } 넘었으면 참.
+	 */
+	isTileLimitExceeded() {
+		return this.#isTileLimitExceeded;
 	}
 
 	//==============================================================================
