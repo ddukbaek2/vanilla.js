@@ -8,7 +8,7 @@ import { isSameSceneValue, MATERIAL_TYPE_LIST, MESH_PARAMETER_TABLE } from "../.
 import { isSpotLight, parseId, readCameraView } from "./placement.js";
 import { countMaterialUsers } from "./sceneedits.js";
 import { readModelCredit } from "./scenefile.js";
-import { readList, readTexturePath, readTransform, readValue, ROTATION_DIGIT_COUNT, writeValue } from "./scenedata.js";
+import { NameMaker, readList, readTexturePath, readTransform, readValue, ROTATION_DIGIT_COUNT, writeValue } from "./scenedata.js";
 import { clampValue, convertEulerToQuaternion, convertQuaternionToEuler, DEGREES_PER_RADIAN, readBoundsSize, roundValue, roundVector } from "./scenemath.js";
 import { ColorField, createButton, createElement, NumberField, SelectField, SunField, ToggleField } from "./viewercontrols.js";
 import { createIcon } from "./viewericon.js";
@@ -46,6 +46,7 @@ export class InspectorPanel {
 	/** @private @type { Map<string, Array<number>> } */ #tintTable; // 세기를 0 으로 내려도 남길 빛깔.
 	/** @private @type { object } */ #eulerCache; // { key, euler }. (쿼터니언을 거치며 각이 튀지 않게)
 	/** @private @type { boolean } */ #isScaleLinked;
+	/** @private @type { string | null } */ #addedDataName; // 방금 더한 사용자 데이터. (칸을 지은 뒤 이름을 바로 적게 고른다)
 
 	/**
 	 * @param { SceneDocument } document - 고치고 있는 씬.
@@ -65,6 +66,7 @@ export class InspectorPanel {
 		this.#tintTable = new System.Map();
 		this.#eulerCache = { key: "", euler: [0, 0, 0] };
 		this.#isScaleLinked = true;
+		this.#addedDataName = null;
 	}
 
 	getElement() {
@@ -100,7 +102,8 @@ export class InspectorPanel {
 					return "";
 				}
 				const modelKey = object.model !== undefined ? `${object.model} ${this.#findModel(key) !== null}` : "";
-				return `${id} ${modelKey} ${object.mesh !== undefined ? object.mesh.type : ""} ${object.material}`;
+				const prefabKey = object.prefab !== undefined ? `${object.prefab} ${this.#document.hasMissingFile(object)}` : "";
+				return `${id} ${modelKey} ${prefabKey} ${object.mesh !== undefined ? object.mesh.type : ""} ${object.material} ${System.JSON.stringify(System.Object.keys(object.userData !== undefined ? object.userData : {}))}`;
 			}
 			if (kind === "material") {
 				const material = readList(data, "materials").find((entry) => entry.name === key);
@@ -441,11 +444,12 @@ export class InspectorPanel {
 		const objectList = nameList.map((name) => layout.findObject(name));
 		const isAllMesh = objectList.every((object) => object.mesh !== undefined);
 		const isAllModel = objectList.every((object) => object.model !== undefined);
+		const isAllPrefab = objectList.every((object) => object.prefab !== undefined);
 		const idList = nameList.map((name) => "object:" + name);
 		const first = objectList[0];
-		const isSlot = first.isSlot === true && first.model === undefined && first.mesh === undefined;
-		const detail = nameList.length > 1 ? "" : (isAllMesh ? readViewerText("mesh." + first.mesh.type) : (isAllModel ? first.model : readViewerText(isSlot ? "slotEmpty" : "emptyObject")));
-		this.#buildHeader(isAllMesh ? "mesh" : (isAllModel ? "model" : "folder"), nameList, idList, detail);
+		const isSlot = first.isSlot === true && first.model === undefined && first.mesh === undefined && first.prefab === undefined;
+		const detail = nameList.length > 1 ? "" : (isAllMesh ? readViewerText("mesh." + first.mesh.type) : (isAllModel ? first.model : (isAllPrefab ? readViewerText("prefab") : readViewerText(isSlot ? "slotEmpty" : "emptyObject"))));
+		this.#buildHeader(isAllMesh ? "mesh" : (isAllModel ? "model" : (isAllPrefab ? "prefab" : "folder")), nameList, idList, detail).classList.toggle("isPrefab", isAllPrefab);
 		this.#buildTransform(this.#addSection("placement"));
 		if (isAllMesh && objectList.every((object) => object.mesh.type === first.mesh.type)) {
 			this.#buildMeshRows(this.#addSection("shape"), first.mesh.type);
@@ -453,12 +457,99 @@ export class InspectorPanel {
 		if ((isAllModel || isSlot) && nameList.length === 1) {
 			this.#buildModelRows(this.#addSection("model"), nameList[0], isSlot);
 		}
+		if (isAllPrefab) {
+			this.#buildPrefabRows(this.#addSection("prefab"), nameList);
+		}
 		if (objectList.some((object) => object.mesh !== undefined || object.model !== undefined)) {
 			this.#buildObjectMaterial(this.#addSection("material"), objectList, nameList);
 			const drawing = this.#addSection("drawing");
 			this.#addToggle(drawing, "castsShadow", ["drawOptions", "castsShadow"], { readIsOn: (value) => value !== false, isOnRemoved: true, offValue: false });
 			this.#addToggle(drawing, "receivesShadow", ["drawOptions", "receivesShadow"], { readIsOn: (value) => value !== false, isOnRemoved: true, offValue: false });
 			this.#addToggle(drawing, "hasScreenOutline", ["drawOptions", "hasScreenOutline"], { readIsOn: (value) => value !== false, isOnRemoved: true, offValue: false });
+		}
+		this.#buildDataRows(this.#addSection("tagAndData"));
+	}
+
+	//==============================================================================
+	// 프리팹. (원본 파일과 든 것, 풀기)
+	//==============================================================================
+	#buildPrefabRows(parent, nameList) {
+		const layout = this.#document.getLayout();
+		const readObject = () => layout.findObject(nameList[0]);
+		this.#addInfo(parent, "prefabFile", () => {
+			const path = this.#readShared(["prefab"], "");
+			return path !== null ? path : readViewerText("mixed");
+		});
+		if (nameList.length === 1) {
+			if (this.#document.hasMissingFile(readObject())) {
+				parent.appendChild(createElement("p", "notice", { text: readViewerText("prefabMissing", [readObject().prefab]) }));
+			}
+			this.#addInfo(parent, "prefabParts", () => {
+				const sceneObject = this.#document.getScene().findObject(nameList[0]);
+				return readViewerText("prefabPartCount", [sceneObject !== null ? sceneObject.getPrefabObjectList().length : 0, System.Math.round(this.#viewport.countTriangles(nameList[0])).toLocaleString("en")]);
+			});
+		}
+		this.#addButtons(parent, [
+			{ icon: "unlink", text: readViewerText("unpackPrefab"), title: readViewerText("unpackPrefabHint"), click: () => this.#handlers.execute("unpackPrefab") },
+			{ icon: "search", text: readViewerText("findPrefabAsset"), click: () => this.#handlers.execute("findPrefabAsset", readObject().prefab) },
+		]);
+	}
+
+	//==============================================================================
+	// 게임이 읽는 태그와 사용자 데이터.
+	//==============================================================================
+	#buildDataRows(parent) {
+		const tagField = createTextField(readViewerText("tag"), readViewerText("tagEmpty"), this.#bind((text) => {
+			this.#document.change("tag", this.#writeAll(this.#document.getData(), ["tag"], text.trim() !== "" ? text.trim() : undefined));
+			return true;
+		}));
+		this.#addRow(parent, "tag", [tagField.element], { paths: this.#composePaths(["tag"]), refresh: () => tagField.setValue(this.#readShared(["tag"], "")) });
+		const readNameList = () => System.Array.from(new System.Set(this.#baseList.flatMap((base) => {
+			const userData = readValue(this.#document.getData(), [...base, "userData"]);
+			return userData !== undefined ? System.Object.keys(userData) : [];
+		})));
+		const nameList = readNameList();
+		parent.appendChild(createElement("p", "notice", { text: readViewerText("userDataHint"), title: readViewerText("userDataHint") }));
+		for (const name of nameList) {
+			this.#addDataRow(parent, name, readNameList);
+		}
+		this.#addButtons(parent, [{ icon: "plus", text: readViewerText("addUserData"), click: this.#bind(() => {
+			this.#addedDataName = new NameMaker(readNameList().map((name) => ({ name: name }))).make(readViewerText("userDataNewName"));
+			this.#document.change("addUserData", this.#writeAll(this.#document.getData(), ["userData", this.#addedDataName], ""));
+		}) }]);
+	}
+
+	#addDataRow(parent, name, readNameList) {
+		const nameField = createTextField(readViewerText("userDataName"), "", this.#bind((text) => {
+			const nextName = text.trim();
+			if (nextName === "" || (nextName !== name && readNameList().includes(nextName))) {
+				return false;
+			}
+			const data = this.#baseList.reduce((result, base) => {
+				const userData = readValue(result, [...base, "userData"]);
+				return userData !== undefined ? writeValue(result, [...base, "userData"], System.Object.fromEntries(System.Object.entries(userData).map(([key, value]) => [key === name ? nextName : key, value]))) : result;
+			}, this.#document.getData());
+			this.#document.change("userData", data);
+			return true;
+		}));
+		const valueField = createTextField(`${readViewerText("userDataValue")} ${name}`, "", this.#bind((text) => {
+			const value = parseDataText(text);
+			if (value === null) {
+				return false;
+			}
+			this.#document.change("userData", this.#writeAll(this.#document.getData(), ["userData", name], value));
+			return true;
+		}));
+		nameField.setValue(name);
+		const removeButton = createButton({ icon: "close", title: readViewerText("removeUserData"), click: this.#bind(() => this.#document.change("removeUserData", this.#writeAll(this.#document.getData(), ["userData", name], undefined))) });
+		parent.appendChild(createElement("div", "dataRow", { "data-name": name }, [nameField.element, valueField.element, removeButton]));
+		this.#refreshList.push(this.#bind(() => {
+			const shared = this.#readShared(["userData", name], undefined, (value) => [value !== undefined ? composeDataText(value) : ""]);
+			valueField.setValue(shared !== null ? shared[0] : null);
+		}));
+		if (name === this.#addedDataName) {
+			this.#addedDataName = null;
+			System.queueMicrotask(() => nameField.element.select());
 		}
 	}
 
@@ -570,7 +661,7 @@ export class InspectorPanel {
 				const bounds = sceneObject.getModelBounds();
 				return bounds !== null ? readBoundsSize(bounds).map((value) => System.String(System.Number(value.toPrecision(3)))).join(" x ") : "";
 			});
-			this.#addInfo(parent, "modelParts", () => readViewerText("partsAndTriangles", [model.getDrawableList().length, System.Math.round(this.#viewport.countTriangles(readObject())).toLocaleString("en")]));
+			this.#addInfo(parent, "modelParts", () => readViewerText("partsAndTriangles", [model.getDrawableList().length, System.Math.round(this.#viewport.countTriangles(name)).toLocaleString("en")]));
 			const bytes = this.#document.getFileBytes(readObject().model);
 			const credit = bytes !== null ? readModelCredit(bytes) : "";
 			if (credit !== "") {
@@ -1059,6 +1150,59 @@ export class InspectorPanel {
 //==============================================================================
 // 전역 함수 목록.
 //==============================================================================
+//==============================================================================
+// 글 한 칸. (Enter 나 떠날 때 담고 Esc 는 그만둔다, commit 이 false 면 받지 못하는 글이라 붉은 테를 두른다)
+//==============================================================================
+function createTextField(label, placeholder, commit) {
+	const element = createElement("input", "textField", { type: "text", spellcheck: "false", "aria-label": label, placeholder: placeholder });
+	let shownValue = "";
+	element.addEventListener("keydown", (keyboardEvent) => {
+		if (!keyboardEvent.ctrlKey && !keyboardEvent.metaKey) { // 저장과 열기는 칸에 적는 중에도 듣는다.
+			keyboardEvent.stopPropagation();
+		}
+		if (keyboardEvent.key === "Enter") {
+			element.blur();
+		}
+		else if (keyboardEvent.key === "Escape") {
+			element.value = shownValue;
+			element.blur();
+		}
+	});
+	element.addEventListener("focus", () => element.classList.remove("isWrong"));
+	element.addEventListener("blur", () => {
+		if (element.value !== shownValue) {
+			element.classList.toggle("isWrong", !commit(element.value));
+		}
+	});
+	return {
+		element: element,
+		// 서로 다르면 null. (적는 동안에는 건드리지 않는다)
+		setValue: (value) => {
+			shownValue = value !== null ? value : "";
+			element.placeholder = value !== null ? placeholder : readViewerText("mixed");
+			if (System.document.activeElement !== element && !element.classList.contains("isWrong") && element.value !== shownValue) {
+				element.value = shownValue;
+			}
+		},
+	};
+}
+
+//==============================================================================
+// 사용자 데이터의 값과 글. (JSON 으로 읽히면 그 값, 아니면 글 그대로, null 은 빈 칸과 같아 받지 않는다)
+//==============================================================================
+function parseDataText(text) {
+	try {
+		return System.JSON.parse(text);
+	}
+	catch {
+		return text;
+	}
+}
+
+function composeDataText(value) {
+	return typeof value === "string" && parseDataText(value) === value ? value : System.JSON.stringify(value);
+}
+
 //==============================================================================
 // 빛의 색을 세기와 빛깔로 나누기. (세기는 가장 큰 채널)
 //==============================================================================

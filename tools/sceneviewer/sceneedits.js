@@ -186,7 +186,7 @@ export function remove(data, layout, selection) {
 	return { data: result, selection: [] };
 }
 
-function mapCameras(data, convert) {
+export function mapCameras(data, convert) {
 	const cameras = readList(data, "cameras");
 	const nextCameras = cameras.map(convert);
 	return nextCameras.every((camera, index) => camera === cameras[index]) ? data : { ...data, cameras: nextCameras };
@@ -194,6 +194,7 @@ function mapCameras(data, convert) {
 
 //==============================================================================
 // 이름 바꾸기. (그 이름을 가리키던 칸까지, 겹치면 번호를 붙인다)
+// - 구운 라이트맵은 구울 때의 이름으로 찾으므로, 라이트맵이 걸린 씬이면 앞의 이름을 lightmapName 에 적어 둔다. (Scene3D.renameObject 와 같다)
 //==============================================================================
 /**
  * @param { object } data - 씬 문서.
@@ -217,7 +218,12 @@ export function rename(data, id, wantedName) {
 	const name = new NameMaker(list.filter((item) => item.name !== key)).make(cleanName);
 	let result = { ...data, [listName]: list.map((item) => item.name === key ? { ...item, name: name } : item) };
 	if (kind === "object") {
-		result.objects = result.objects.map((object) => object.parent === key ? { ...object, parent: name } : object);
+		result.objects = result.objects.map((object) => {
+			if (object.name === name && typeof data.lightmap === "string" && object.lightmapName === undefined && (object.mesh !== undefined || object.model !== undefined || object.prefab !== undefined)) {
+				return { ...object, lightmapName: key };
+			}
+			return object.parent === key ? { ...object, parent: name } : object;
+		});
 		result = mapCameras(result, (camera) => camera.fit !== undefined && camera.fit.object === key ? writeValue(camera, ["fit", "object"], name) : camera);
 	}
 	else if (kind === "camera" && data.activeCamera === key) {
@@ -313,7 +319,7 @@ export function ungroup(data, layout, nameList) {
 		}
 		result = reparent(result, currentLayout, childNameList, object.parent !== undefined ? object.parent : null, null);
 		selection.push(...childNameList.map((childName) => "object:" + childName));
-		if (object.mesh === undefined && object.model === undefined) {
+		if (object.mesh === undefined && object.model === undefined && object.prefab === undefined) {
 			result = { ...result, objects: result.objects.filter((entry) => entry.name !== name) };
 		}
 	}

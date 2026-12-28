@@ -191,8 +191,10 @@ export class SceneViewport {
 	//==============================================================================
 	readMovableIdList() {
 		const selection = this.#document.getSelection();
-		const rootNameSet = new System.Set(this.#document.getLayout().readRootNameList(this.#document.getSelectedObjectNameList()));
-		return selection.filter((id) => !this.#handlers.isLocked(id) && (id.startsWith("object:") ? rootNameSet.has(id.slice(7)) : true)).filter((id) => readPlacement(this.#document.getData(), this.#document.getLayout(), id, this.readBounds) !== null);
+		const layout = this.#document.getLayout();
+		const rootNameSet = new System.Set(layout.readRootNameList(this.#document.getSelectedObjectNameList()));
+		// 물체는 있기만 하면 자리가 있다. (많이 골랐을 때 자리를 모두 셈하지 않게)
+		return selection.filter((id) => !this.#handlers.isLocked(id) && (id.startsWith("object:") ? rootNameSet.has(id.slice(7)) && layout.findObject(id.slice(7)) !== null : readPlacement(this.#document.getData(), layout, id, this.readBounds) !== null));
 	}
 
 	readPivotPlacement() {
@@ -698,8 +700,7 @@ export class SceneViewport {
 			const selectedNameSet = new System.Set(this.#document.getSelectedObjectNameList());
 			const itemList = [];
 			for (const object of layout.getObjects()) {
-				const item = layout.isShown(object.name) ? this.#picker.readDrawItem(object.name) : null;
-				if (item !== null) {
+				for (const item of layout.isShown(object.name) ? this.#picker.readDrawItemList(object.name) : []) {
 					itemList.push({ ...item, color: selectedNameSet.has(object.name) ? [1, 0.76, 0.28, 1] : [0.72, 0.75, 0.8, 0.55] });
 				}
 			}
@@ -713,8 +714,7 @@ export class SceneViewport {
 		const selectedNameSet = new System.Set(selectedNameList);
 		const itemList = [];
 		for (const name of new System.Set(selectedNameList.flatMap((rootName) => layout.readBranchNameList(rootName)))) {
-			const item = layout.isShown(name) ? this.#picker.readDrawItem(name) : null;
-			if (item !== null) {
+			for (const item of layout.isShown(name) ? this.#picker.readDrawItemList(name) : []) {
 				itemList.push({ ...item, isChild: !selectedNameSet.has(name) });
 			}
 		}
@@ -879,22 +879,23 @@ export class SceneViewport {
 		let triangleCount = 0;
 		let objectCount = 0;
 		for (const object of layout.getObjects()) {
-			if ((object.mesh === undefined && object.model === undefined) || !layout.isShown(object.name)) {
+			if ((object.mesh === undefined && object.model === undefined && object.prefab === undefined) || !layout.isShown(object.name)) {
 				continue;
 			}
 			objectCount += 1;
-			triangleCount += this.countTriangles(object);
+			triangleCount += this.countTriangles(object.name);
 		}
 		return { framesPerSecond: this.#statistics.framesPerSecond, drawCallCount: scene.getRenderer().getFrameStatistics().drawCallCount, triangleCount: triangleCount, objectCount: objectCount };
 	}
 
-	countTriangles(object) {
-		if (object.mesh !== undefined) {
-			return this.#picker.readMeshGeometry(object.mesh).indices.length / 3;
-		}
-		const sceneObject = this.#document.getScene().findObject(object.name);
-		const model = sceneObject !== null ? sceneObject.getModel() : null;
-		return model !== null ? model.getDrawableList().reduce((sum, drawable) => sum + (drawable.isIndexed ? drawable.indexCount : drawable.vertexCount) / 3, 0) : 0;
+	countTriangles(name) {
+		return this.#picker.readShapeList(name).reduce((total, { object, sceneObject }) => {
+			if (object.mesh !== undefined) {
+				return total + this.#picker.readMeshGeometry(object.mesh).indices.length / 3;
+			}
+			const model = sceneObject !== null ? sceneObject.getModel() : null;
+			return total + (model !== null ? model.getDrawableList().reduce((sum, drawable) => sum + (drawable.isIndexed ? drawable.indexCount : drawable.vertexCount) / 3, 0) : 0);
+		}, 0);
 	}
 
 	//==============================================================================

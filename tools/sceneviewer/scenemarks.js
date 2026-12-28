@@ -44,7 +44,7 @@ function readMarkList(viewport) {
 	}
 	for (const name of document.getSelectedObjectNameList()) {
 		const object = layout.findObject(name);
-		if (object !== null && object.mesh === undefined && object.model === undefined) {
+		if (object !== null && object.mesh === undefined && object.model === undefined && object.prefab === undefined) {
 			markList.push({ id: "object:" + name, kind: "empty", position: transformPoint(layout.getWorldMatrix(name), [0, 0, 0]) });
 		}
 	}
@@ -250,7 +250,7 @@ function drawEmptyBounds(viewport, context) {
 	for (const id of viewport.getDocument().getSelection()) {
 		const { kind, key } = parseId(id);
 		const object = kind === "object" ? layout.findObject(key) : null;
-		if (object === null || object.mesh !== undefined || object.model !== undefined || layout.getChildNameList(key).length === 0) {
+		if (object === null || object.mesh !== undefined || object.model !== undefined || object.prefab !== undefined || layout.getChildNameList(key).length === 0) {
 			continue;
 		}
 		const bounds = viewport.getPicker().getBranchBounds([key]);

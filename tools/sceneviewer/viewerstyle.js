@@ -12,7 +12,7 @@ const STYLE_TEXT = `
 :root {
 	color-scheme: dark;
 	--ground: #161617; --panel: #1f1f20; --field: #2a2a2c; --fieldHover: #343437; --line: #101011; --edge: #38383b;
-	--text: #e9e7e2; --quiet: #aeaba4; --gold: #dcb869; --goldText: #221a08; --goldWash: rgba(220,184,105,0.17); --danger: #f08a7c; --axisX: #ee6a6f; --axisY: #8fcf5b; --axisZ: #5aa3f5;
+	--text: #e9e7e2; --quiet: #aeaba4; --gold: #dcb869; --goldText: #221a08; --goldWash: rgba(220,184,105,0.17); --danger: #f08a7c; --prefab: #7db4f0; --axisX: #ee6a6f; --axisY: #8fcf5b; --axisZ: #5aa3f5;
 	--row: 26px; --font: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Segoe UI", "Malgun Gothic", "Noto Sans KR", Roboto, sans-serif;
 }
 *, *::before, *::after { box-sizing: border-box; }
@@ -146,6 +146,7 @@ h1, h2, h3, p, dl, dd { margin: 0; }
 .treeRow.isSelected > .icon, .treeRow.isSelected .treeName { color: var(--gold); }
 .treeScroll:focus-visible .treeRow.isSelected { box-shadow: inset 2px 0 var(--gold); }
 .treeRow.isDimmed .treeName, .treeRow.isDimmed > .icon { opacity: 0.45; }
+.treeRow.isPrefab > .icon, .treeRow.isPrefab .treeName { color: var(--prefab); }
 .treeRow.isMissing > .icon { color: var(--danger); }
 .treeFold { width: 14px; height: 100%; display: grid; place-items: center; flex: none; color: var(--quiet); }
 .treeFold.isOpen .icon { transform: rotate(90deg); }
@@ -174,6 +175,7 @@ h1, h2, h3, p, dl, dd { margin: 0; }
 .assetPicture { aspect-ratio: 1; width: 100%; max-width: 80px; margin: 0 auto; display: grid; place-items: center; background: #252526; border-radius: 4px; overflow: hidden; color: var(--quiet); }
 .assetPicture img { width: 100%; height: 100%; display: block; }
 .assetCard.isMissing .assetPicture { color: var(--danger); }
+.assetCard.isPrefab .assetName { color: var(--prefab); }
 .assetName { font-size: 12px; line-height: 1.25; text-align: center; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
 .assetEmpty { grid-column: 1 / -1; color: var(--quiet); padding: 14px 8px; }
 .isPlacing, .isPlacing * { cursor: grabbing !important; }
@@ -182,6 +184,7 @@ h1, h2, h3, p, dl, dd { margin: 0; }
 .inspectorBody { flex: 1; min-height: 0; overflow-y: auto; padding-bottom: 60px; scrollbar-gutter: stable; }
 .inspectorHeader { display: flex; align-items: center; gap: 8px; min-height: 42px; padding: 6px 10px; }
 .inspectorHeader > .icon { color: var(--gold); }
+.inspectorHeader.isPrefab > .icon { color: var(--prefab); }
 .nameInput { flex: 1; min-width: 0; height: 28px; border: 0; border-radius: 5px; background: var(--field); padding: 0 9px; font-weight: 600; user-select: text; }
 .nameText { font-weight: 600; font-size: 14px; }
 .inspectorDetail { padding: 0 12px 8px 36px; color: var(--quiet); overflow-wrap: anywhere; }
@@ -243,6 +246,15 @@ h1, h2, h3, p, dl, dd { margin: 0; }
 .sunKnob { position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%; background: #ffe9a8; box-shadow: 0 0 0 2px #7a5a12, 0 0 12px 3px rgba(255,225,140,0.8); }
 .sunAngles { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; padding-left: 6px; }
 .sunAngles .numberField { flex: none; }
+
+.textField { flex: 1; min-width: 0; width: 100%; height: 24px; border: 0; border-radius: 4px; background: var(--field); padding: 0 8px; user-select: text; }
+.textField:hover { background: var(--fieldHover); }
+.textField:focus { background: var(--ground); box-shadow: 0 0 0 1px var(--gold); outline: none; }
+.textField::placeholder { color: var(--quiet); }
+.textField.isWrong { box-shadow: 0 0 0 1px var(--danger); }
+.dataRow { display: flex; align-items: center; gap: 4px; min-height: 28px; }
+.dataRow .textField:first-child { flex: 0 1 38%; }
+.dataRow .button { height: 24px; min-width: 24px; padding: 0; }
 
 /* 떠 있는 것. */
 .popup { position: fixed; z-index: 30; background: #29292b; border-radius: 7px; box-shadow: 0 0 0 1px #000, 0 12px 40px rgba(0,0,0,0.55); max-height: calc(100vh - 16px); overflow-y: auto; }

@@ -45265,6 +45265,10 @@ function attachSkinAttributes(webGL2RenderingContext, skinBuffer) {
 }
 __name(attachSkinAttributes, "attachSkinAttributes");
 function attachBodyAttributes(webGL2RenderingContext, mesh) {
+  if (mesh.vertexBuffer === null) {
+    mesh.attachBody(webGL2RenderingContext);
+    return;
+  }
   const stride = VERTEX_FLOAT_COUNT * 4;
   const attributeLayouts = [[ATTRIBUTE_LOCATIONS_3D.vertexPosition, 3, 0], [ATTRIBUTE_LOCATIONS_3D.vertexNormal, 3, 12], [ATTRIBUTE_LOCATIONS_3D.vertexColor, 3, 24], [ATTRIBUTE_LOCATIONS_3D.vertexMaterial, 2, 36], [ATTRIBUTE_LOCATIONS_3D.vertexDetail, 4, 44]];
   webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, mesh.vertexBuffer);
@@ -46753,6 +46757,10 @@ var Renderer3D = class extends Object2 {
   }
   attachOutlineAttributes(mesh) {
     const webGL2RenderingContext = this.getWebGL2RenderingContext();
+    if (mesh.vertexBuffer === null) {
+      mesh.attachOutline(webGL2RenderingContext);
+      return;
+    }
     webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, mesh.outlineBuffer);
     webGL2RenderingContext.enableVertexAttribArray(ATTRIBUTE_LOCATIONS_3D.vertexPosition);
     webGL2RenderingContext.vertexAttribPointer(ATTRIBUTE_LOCATIONS_3D.vertexPosition, 3, webGL2RenderingContext.FLOAT, false, 24, 0);
@@ -46877,6 +46885,7 @@ var CONSTANT_ATTRIBUTE_LIST = System119.Object.freeze([["vertexColor", 3, [1, 1,
 var CONSTANT_FLOAT_COUNT = CONSTANT_ATTRIBUTE_LIST.reduce((count, attribute) => count + attribute[1], 0);
 var CONSTANT_ATTRIBUTE_BYTE_COUNT = CONSTANT_FLOAT_COUNT * 4;
 var JOINT_BOUNDS_FLOAT_COUNT = 5;
+var constantRowCounts = new System119.WeakMap();
 var poseSphereValues = new System119.Float64Array(4 * 96);
 function createConstantAttributeBuffer(webGL2RenderingContext) {
   const values = new System119.Float32Array(CONSTANT_FLOAT_COUNT);
@@ -46891,6 +46900,22 @@ function createConstantAttributeBuffer(webGL2RenderingContext) {
   return buffer;
 }
 __name(createConstantAttributeBuffer, "createConstantAttributeBuffer");
+function reserveConstantAttributes(webGL2RenderingContext, buffer, instanceCount) {
+  const rowCount = constantRowCounts.get(buffer) ?? 1;
+  if (instanceCount <= rowCount) {
+    return;
+  }
+  const nextRowCount = System119.Math.max(instanceCount, rowCount * 2);
+  const row = CONSTANT_ATTRIBUTE_LIST.flatMap((attribute) => attribute[2]);
+  const values = new System119.Float32Array(nextRowCount * CONSTANT_FLOAT_COUNT);
+  for (let rowIndex = 0; rowIndex < nextRowCount; ++rowIndex) {
+    values.set(row, rowIndex * CONSTANT_FLOAT_COUNT);
+  }
+  webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, buffer);
+  webGL2RenderingContext.bufferData(webGL2RenderingContext.ARRAY_BUFFER, values, webGL2RenderingContext.STATIC_DRAW);
+  constantRowCounts.set(buffer, nextRowCount);
+}
+__name(reserveConstantAttributes, "reserveConstantAttributes");
 function attachConstantAttributes(webGL2RenderingContext, buffer) {
   webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, buffer);
   let offset = 0;
@@ -47035,7 +47060,7 @@ function createOutlineShellData(meshDescription, normals) {
 }
 __name(createOutlineShellData, "createOutlineShellData");
 function createDrawableMesh(drawable, constantAttributeBuffer, uvComponentCount, probeBounds) {
-  return { bodyVertexArray: drawable.vertexArray, bodyIndexCount: drawable.isIndexed ? drawable.indexCount : drawable.vertexCount, outlineVertexArray: drawable.outlineVertexArray, outlineIndexCount: drawable.outlineIndexCount, instanceBuffer: constantAttributeBuffer, buffers: [], isSkinned: true, hasUv: uvComponentCount > 0, hasSecondUv: uvComponentCount === 4, hasVertexColor: readVertexColors(drawable.meshDescription) !== null, isPoseMirrored: false, boundingCenter: [0, 0, 0], boundingRadius: 0, vertexBuffer: null, vertexDataCopy: null, skinBuffer: null, uvBuffer: null, bodyIndexBuffer: drawable.indexBuffer, outlineBuffer: null, outlineSkinBuffer: null, outlineColorBuffer: null, outlineColorSource: null, outlineColorVertexArrays: [], outlineDepthBuffer: null, outlineUvBuffer: null, outlineIndexBuffer: null, morph: null, outlineMorph: null, morphTargetNames: [], morphWeights: drawable.morphWeights, bodyIndexComponentType: drawable.isIndexed ? drawable.indexComponentType : 0, probeBounds };
+  return { bodyVertexArray: drawable.vertexArray, bodyIndexCount: drawable.isIndexed ? drawable.indexCount : drawable.vertexCount, outlineVertexArray: drawable.outlineVertexArray, outlineIndexCount: drawable.outlineIndexCount, instanceBuffer: constantAttributeBuffer, buffers: [], isSkinned: true, hasUv: uvComponentCount > 0, hasSecondUv: uvComponentCount === 4, hasVertexColor: readVertexColors(drawable.meshDescription) !== null, isPoseMirrored: false, boundingCenter: [0, 0, 0], boundingRadius: 0, vertexBuffer: null, attachBody: null, attachOutline: null, reserveInstances: __name((webGL2RenderingContext, instanceCount) => reserveConstantAttributes(webGL2RenderingContext, constantAttributeBuffer, instanceCount), "reserveInstances"), vertexDataCopy: null, skinBuffer: null, uvBuffer: null, bodyIndexBuffer: drawable.indexBuffer, outlineBuffer: null, outlineSkinBuffer: null, outlineColorBuffer: null, outlineColorSource: null, outlineColorVertexArrays: [], outlineDepthBuffer: null, outlineUvBuffer: null, outlineIndexBuffer: null, morph: null, outlineMorph: null, morphTargetNames: [], morphWeights: drawable.morphWeights, bodyIndexComponentType: drawable.isIndexed ? drawable.indexComponentType : 0, probeBounds };
 }
 __name(createDrawableMesh, "createDrawableMesh");
 function syncDrawableMesh(drawable) {
@@ -48941,6 +48966,16 @@ __name(createInstanceSkin, "createInstanceSkin");
 function createInstanceDrawable(templateDrawable, constantAttributeBuffer, probeBounds) {
   const drawable = { ...templateDrawable, wireframeIndexBuffer: null, wireframeIndexCount: 0, wireframeIndexComponentType: 0, morphWeights: new System122.Float32Array(templateDrawable.morphWeights), isMorphTextureShared: templateDrawable.morphTexture !== null, isMorphDirty: false };
   drawable.mesh = createDrawableMesh(drawable, constantAttributeBuffer, readUvComponentCount(drawable.meshDescription), probeBounds);
+  drawable.mesh.attachBody = (webGL2RenderingContext) => {
+    attachDrawableAttributes(webGL2RenderingContext, drawable, readStandardVertexAttributeList());
+    attachConstantAttributes(webGL2RenderingContext, constantAttributeBuffer);
+    if (drawable.mesh.hasVertexColor) {
+      attachVertexColors(webGL2RenderingContext, drawable.vertexBufferList[drawable.vertexBufferList.length - 1]);
+    }
+  };
+  drawable.mesh.attachOutline = (webGL2RenderingContext) => {
+    attachOutlineShell(webGL2RenderingContext, drawable, drawable.outlineBuffer, drawable.outlineIndexBuffer, constantAttributeBuffer);
+  };
   syncDrawableMesh(drawable);
   return drawable;
 }
@@ -49033,6 +49068,17 @@ function attachDrawableAttributes(webGL2RenderingContext, drawable, attributeLis
   }
 }
 __name(attachDrawableAttributes, "attachDrawableAttributes");
+function attachOutlineShell(webGL2RenderingContext, drawable, outlineBuffer, outlineIndexBuffer, constantAttributeBuffer) {
+  webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, outlineBuffer);
+  webGL2RenderingContext.enableVertexAttribArray(ATTRIBUTE_LOCATIONS_3D.vertexPosition);
+  webGL2RenderingContext.vertexAttribPointer(ATTRIBUTE_LOCATIONS_3D.vertexPosition, 3, webGL2RenderingContext.FLOAT, false, 24, 0);
+  webGL2RenderingContext.enableVertexAttribArray(ATTRIBUTE_LOCATIONS_3D.vertexNormal);
+  webGL2RenderingContext.vertexAttribPointer(ATTRIBUTE_LOCATIONS_3D.vertexNormal, 3, webGL2RenderingContext.FLOAT, false, 24, 12);
+  const sharedAttributeList = readStandardVertexAttributeList().filter((attribute) => attribute.name !== "vertexPosition" && attribute.name !== "vertexNormal");
+  attachDrawableAttributes(webGL2RenderingContext, { vertexBufferList: drawable.vertexBufferList, meshDescription: drawable.meshDescription, indexBuffer: outlineIndexBuffer }, sharedAttributeList);
+  attachConstantAttributes(webGL2RenderingContext, constantAttributeBuffer);
+}
+__name(attachOutlineShell, "attachOutlineShell");
 function writeMorphTexture(webGL2RenderingContext, texture, width, height, texelData) {
   webGL2RenderingContext.bindTexture(webGL2RenderingContext.TEXTURE_2D, texture);
   webGL2RenderingContext.texImage2D(webGL2RenderingContext.TEXTURE_2D, 0, webGL2RenderingContext.RGBA32F, width, height, 0, webGL2RenderingContext.RGBA, webGL2RenderingContext.FLOAT, texelData);
@@ -49904,16 +49950,10 @@ var SkinnedModel = class _SkinnedModel extends Object2 {
         outlineBuffer = webGL2RenderingContext.createBuffer();
         webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, outlineBuffer);
         webGL2RenderingContext.bufferData(webGL2RenderingContext.ARRAY_BUFFER, outlineShellData.vertexData, webGL2RenderingContext.STATIC_DRAW);
-        webGL2RenderingContext.enableVertexAttribArray(ATTRIBUTE_LOCATIONS_3D.vertexPosition);
-        webGL2RenderingContext.vertexAttribPointer(ATTRIBUTE_LOCATIONS_3D.vertexPosition, 3, webGL2RenderingContext.FLOAT, false, 24, 0);
-        webGL2RenderingContext.enableVertexAttribArray(ATTRIBUTE_LOCATIONS_3D.vertexNormal);
-        webGL2RenderingContext.vertexAttribPointer(ATTRIBUTE_LOCATIONS_3D.vertexNormal, 3, webGL2RenderingContext.FLOAT, false, 24, 12);
         outlineIndexBuffer = webGL2RenderingContext.createBuffer();
         webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ELEMENT_ARRAY_BUFFER, outlineIndexBuffer);
         webGL2RenderingContext.bufferData(webGL2RenderingContext.ELEMENT_ARRAY_BUFFER, outlineShellData.indexData, webGL2RenderingContext.STATIC_DRAW);
-        const sharedAttributeList = readStandardVertexAttributeList().filter((attribute) => attribute.name !== "vertexPosition" && attribute.name !== "vertexNormal");
-        attachDrawableAttributes(webGL2RenderingContext, { vertexBufferList, meshDescription, indexBuffer: null }, sharedAttributeList);
-        attachConstantAttributes(webGL2RenderingContext, constantAttributeBuffer);
+        attachOutlineShell(webGL2RenderingContext, { vertexBufferList, meshDescription }, outlineBuffer, outlineIndexBuffer, constantAttributeBuffer);
         webGL2RenderingContext.bindVertexArray(null);
         bufferByteCount += outlineShellData.vertexData.byteLength + outlineShellData.indexData.byteLength;
       }
@@ -53155,6 +53195,9 @@ var ScreenOutline = class {
       slot.count = count;
       webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, slot.buffer);
       webGL2RenderingContext.bufferData(webGL2RenderingContext.ARRAY_BUFFER, instanceData, webGL2RenderingContext.DYNAMIC_DRAW, 0, floatCount);
+    }
+    if (mesh.vertexBuffer === null) {
+      mesh.reserveInstances(webGL2RenderingContext, count);
     }
     let vertexArray = slot.vertexArrays.get(mesh);
     if (vertexArray === void 0) {
@@ -60236,9 +60279,9 @@ var UV_MOTION_VALUES2 = new System140.Float64Array(UV_MOTION_FLOAT_COUNT);
 function isSameBatchState(state, other) {
   const isObjectSunOverride = state[DRAW_STATE_SUN_DIRECTION_OVERRIDE] !== null && state[DRAW_STATE_SUN_DIRECTION_SPACE] === ToonSunDirectionSpace.object;
   if (state === other) {
-    return state[DRAW_STATE_JOINT_MATRICES] === null && state[DRAW_STATE_MORPH_WEIGHTS] === null && state[DRAW_STATE_ON_BEFORE_DRAW] === null && !state[DRAW_STATE_IS_TRANSPARENT] && !isObjectSunOverride;
+    return state[DRAW_STATE_MORPH_WEIGHTS] === null && state[DRAW_STATE_ON_BEFORE_DRAW] === null && !state[DRAW_STATE_IS_TRANSPARENT] && !isObjectSunOverride;
   }
-  if (state[DRAW_STATE_JOINT_MATRICES] !== null || state[DRAW_STATE_MORPH_WEIGHTS] !== null || state[DRAW_STATE_ON_BEFORE_DRAW] !== null || state[DRAW_STATE_IS_TRANSPARENT] || isObjectSunOverride) {
+  if (state[DRAW_STATE_MORPH_WEIGHTS] !== null || state[DRAW_STATE_ON_BEFORE_DRAW] !== null || state[DRAW_STATE_IS_TRANSPARENT] || isObjectSunOverride) {
     return false;
   }
   for (let index = 0; index < DRAW_STATE_COUNT; ++index) {
@@ -61707,10 +61750,13 @@ var ToonRenderer = class extends Renderer3D {
     if (mesh === null) {
       return;
     }
+    this.deleteMeshBatches(mesh);
+    super.deleteMesh(mesh);
+  }
+  deleteMeshBatches(mesh) {
     for (const slot of this.#batchSlots.concat(this.#shadowBatchSlots)) {
       this.deleteBatchVertexArrays(slot, mesh);
     }
-    super.deleteMesh(mesh);
   }
   isDrawVisible(mesh, modelMatrix, options) {
     const modelElements = this.readShiftedModelElements(modelMatrix.getElements(), options.worldOffset, this.#shiftedModelElements);
@@ -61962,6 +62008,9 @@ var ToonRenderer = class extends Renderer3D {
       slot.count = count;
       webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, slot.buffer);
       webGL2RenderingContext.bufferData(webGL2RenderingContext.ARRAY_BUFFER, instanceData, webGL2RenderingContext.DYNAMIC_DRAW, 0, floatCount);
+    }
+    if (mesh.vertexBuffer === null) {
+      mesh.reserveInstances(webGL2RenderingContext, count);
     }
     let vertexArrays = slot.vertexArrays.get(mesh);
     if (vertexArrays === void 0) {
@@ -84239,6 +84288,7 @@ var DrawQueue3D = class {
   #lineGroupCount;
   #lineBatchSlotCount;
   #lineGroupSerial;
+  #lineJointCounts;
   #lineGroupOfMesh;
   #skinnedOptionsPool;
   #transparentPool;
@@ -84297,6 +84347,7 @@ var DrawQueue3D = class {
     this.#lineGroupSerial = 0;
     this.#lineBatchSlotCount = 0;
     this.#lineGroupOfMesh = new System205.WeakMap();
+    this.#lineJointCounts = new System205.Map();
     this.#skinnedOptionsPool = [];
     this.#transparentPool = [];
     this.#transparentList = [];
@@ -85433,6 +85484,7 @@ var DrawQueue3D = class {
       this.#lineGroupSerial += 1;
       this.#lineBatchSlotCount = 0;
       const itemList = this.#itemList;
+      this.countLineJoints();
       for (let itemIndex = 1; itemIndex <= this.#itemCount; ++itemIndex) {
         const item = itemList[itemIndex - 1];
         if (!item.drawsDepthNormals) {
@@ -85456,7 +85508,8 @@ var DrawQueue3D = class {
           screenOutline.drawMeshInstanced(item.mesh, item.instances, lineId, item.options);
           continue;
         }
-        if (item.mesh.vertexBuffer === null || item.state[DRAW_STATE_JOINT_MATRICES] !== null || item.state[DRAW_STATE_MORPH_WEIGHTS] !== null || item.state[DRAW_STATE_DISSOLVE_AMOUNT] > 0 || item.state[DRAW_STATE_UV_MOTION] !== null) {
+        const jointMatrices = item.state[DRAW_STATE_JOINT_MATRICES];
+        if (jointMatrices !== null && this.#lineJointCounts.get(jointMatrices) < 2 || item.mesh.vertexBuffer === null && jointMatrices === null || item.state[DRAW_STATE_MORPH_WEIGHTS] !== null || item.state[DRAW_STATE_DISSOLVE_AMOUNT] > 0 || item.state[DRAW_STATE_UV_MOTION] !== null) {
           this.flushLineGroups(screenOutline);
           screenOutline.drawMesh(item.mesh, item.modelMatrix, lineId, item.options);
           continue;
@@ -85489,7 +85542,7 @@ var DrawQueue3D = class {
         let group = null;
         for (let groupIndex = meshGroups.firstIndex; groupIndex >= 0; groupIndex = groupPool[groupIndex].nextIndex) {
           const candidate = groupPool[groupIndex];
-          if (candidate.lineFlags === lineFlags && candidate.isMirrored === isMirrored && candidate.indexStart === indexStart && candidate.indexCount === indexCount && candidate.surfaceVariant === surfaceVariant && candidate.cullMode === lineCullMode && candidate.alphaTestBlock === alphaTestBlock && candidate.alphaTestMaterial === alphaTestMaterial && candidate.alphaTestTexture === alphaTestTexture && isSameWorldOffset(candidate.item.options.worldOffset, options.worldOffset)) {
+          if (candidate.lineFlags === lineFlags && candidate.item.state[DRAW_STATE_JOINT_MATRICES] === jointMatrices && candidate.isMirrored === isMirrored && candidate.indexStart === indexStart && candidate.indexCount === indexCount && candidate.surfaceVariant === surfaceVariant && candidate.cullMode === lineCullMode && candidate.alphaTestBlock === alphaTestBlock && candidate.alphaTestMaterial === alphaTestMaterial && candidate.alphaTestTexture === alphaTestTexture && isSameWorldOffset(candidate.item.options.worldOffset, options.worldOffset)) {
             group = candidate;
             break;
           }
@@ -85530,6 +85583,22 @@ var DrawQueue3D = class {
     }
     screenOutline.setJointBlockRenderer(null);
     webGL2RenderingContext.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+  }
+  countLineJoints() {
+    const lineJointCounts = this.#lineJointCounts;
+    lineJointCounts.clear();
+    let previousMatrix = null;
+    let previousJoints = null;
+    for (let itemIndex = 0; itemIndex < this.#itemCount; ++itemIndex) {
+      const item = this.#itemList[itemIndex];
+      const jointMatrices = item.state[DRAW_STATE_JOINT_MATRICES];
+      if (jointMatrices === null || !item.drawsDepthNormals || item.modelMatrix === previousMatrix && jointMatrices === previousJoints) {
+        continue;
+      }
+      previousMatrix = item.modelMatrix;
+      previousJoints = jointMatrices;
+      lineJointCounts.set(jointMatrices, (lineJointCounts.get(jointMatrices) ?? 0) + 1);
+    }
   }
   flushLineGroups(screenOutline) {
     const lineMatrices = this.#lineMatrices;
@@ -85831,7 +85900,7 @@ var DrawQueue3D = class {
     return opaqueItemList;
   }
   collectBatch(renderer, itemList, itemIndex, item) {
-    if (item.materialBlock === null || item.mesh.vertexBuffer === null) {
+    if (item.materialBlock === null || item.mesh.vertexBuffer === null && item.state[DRAW_STATE_JOINT_MATRICES] === null) {
       return itemIndex;
     }
     let probeKey = null;
@@ -87213,8 +87282,9 @@ var MATERIAL_TABLE_BY_TYPE = System210.Object.freeze({ lit: LIT_MATERIAL_TABLE, 
 var MATERIAL_HEAD_TABLE = { name: "string", type: { choice: MATERIAL_TYPE_LIST }, isMaterialFollowed: "boolean" };
 var MESH_PARAMETER_TABLE = System210.Object.freeze({ box: { width: 1, height: 1, depth: 1 }, roundedBox: { width: 1, height: 1, depth: 1, segments: 4, radius: 0.1 }, sphere: { radius: 0.5, widthSegments: 48, heightSegments: 32 }, cylinder: { radiusTop: 0.5, radiusBottom: 0.5, height: 1, radialSegments: 48 }, capsule: { radius: 0.25, length: 0.5, capSegments: 12, radialSegments: 32 }, torus: { radius: 0.4, tube: 0.1, radialSegments: 20, tubularSegments: 48 }, plane: { width: 1, depth: 1 } });
 var MESH_TABLE = { type: { choice: System210.Object.keys(MESH_PARAMETER_TABLE) }, width: "number", height: "number", depth: "number", radius: "number", segments: "number", widthSegments: "number", heightSegments: "number", radiusTop: "number", radiusBottom: "number", radialSegments: "number", length: "number", capSegments: "number", tube: "number", tubularSegments: "number", outlineWidth: "number" };
-var OBJECT_TABLE = { name: "string", parent: "string", position: "vector3", rotation: "vector4", scale: "vector3", isVisible: "boolean", isSlot: "boolean", model: "file", mesh: { table: MESH_TABLE }, fit: { table: { size: "number", axis: { choice: ["largest", "height"] } } }, material: "string", drawableMaterials: { list: { table: { drawable: "drawable", material: "string", isVisible: "boolean" } } }, animation: { table: { clip: "string", time: "number", timeScale: "number", isPlaying: "boolean" } }, morphWeights: "weights", lightmapName: "string", drawOptions: { table: COMMON_DRAW_OPTION_TABLE } };
+var OBJECT_TABLE = { name: "string", parent: "string", position: "vector3", rotation: "vector4", scale: "vector3", isVisible: "boolean", isSlot: "boolean", tag: "string", userData: "record", prefab: "file", model: "file", mesh: { table: MESH_TABLE }, fit: { table: { size: "number", axis: { choice: ["largest", "height"] } } }, material: "string", drawableMaterials: { list: { table: { drawable: "drawable", material: "string", isVisible: "boolean" } } }, animation: { table: { clip: "string", time: "number", timeScale: "number", isPlaying: "boolean" } }, morphWeights: "weights", lightmapName: "string", drawOptions: { table: COMMON_DRAW_OPTION_TABLE } };
 var SCENE_TABLE = { kind: "string", version: "number", name: "string", colorSpace: { choice: COLOR_SPACE_LIST }, activeCamera: "string", cameras: { list: { table: CAMERA_TABLE } }, light: { table: LIGHT_TABLE }, environment: { table: ENVIRONMENT_TABLE }, fog: { table: FOG_TABLE }, shadow: { table: SHADOW_TABLE }, toon: { table: TOON_TABLE }, postProcess: { table: POST_PROCESS_TABLE }, screenOutline: { table: SCREEN_OUTLINE_TABLE }, hairShadow: { table: HAIR_SHADOW_TABLE }, lightmap: "file", lightProbes: "file", reflectionProbes: { list: { table: REFLECTION_PROBE_TABLE } }, materials: { list: "material" }, objects: { list: { table: OBJECT_TABLE } } };
+var PREFAB_EXCLUDED_NAME_LIST = ["model", "mesh", "fit", "material", "drawableMaterials", "animation", "morphWeights", "drawOptions", "isSlot"];
 var TEXTURE_TABLE = { file: "file", isMipmapped: "boolean", isRepeated: "boolean", isFiltered: "boolean", anisotropy: "number" };
 var VECTOR_LENGTH_TABLE = { vector2: 2, vector3: 3, vector4: 4 };
 function isDataTextureName(name) {
@@ -87306,6 +87376,12 @@ function checkSceneValue(value, type, path) {
       }
       return;
     }
+    case "record": {
+      if (!isRecord(value)) {
+        throwInvalid(path, "\uAC1D\uCCB4");
+      }
+      return;
+    }
     case "texture": {
       if (isRecord(value)) {
         checkSceneRecord(value, TEXTURE_TABLE, path);
@@ -87357,6 +87433,10 @@ function checkSceneObject(object, path) {
   if (typeof object.model === "string" && isRecord(object.mesh)) {
     throw new System210.Error(`Scene3D: ${path} \uC5D0 model \uACFC mesh \uAC00 \uAC19\uC774 \uC788\uB2E4. \uD558\uB098\uB9CC \uC801\uB294\uB2E4.`);
   }
+  const excludedName = typeof object.prefab === "string" ? PREFAB_EXCLUDED_NAME_LIST.find((name) => object[name] !== void 0 && object[name] !== null) : void 0;
+  if (excludedName !== void 0) {
+    throw new System210.Error(`Scene3D: ${path} \uC5D0 prefab \uACFC ${excludedName} \uC774(\uAC00) \uAC19\uC774 \uC788\uB2E4. \uD504\uB9AC\uD339\uC744 \uB193\uC740 \uBB3C\uCCB4\uC5D0\uB294 \uC790\uB9AC\uC640 \uBCF4\uC784, tag, userData \uB9CC \uC801\uB294\uB2E4.`);
+  }
 }
 __name(checkSceneObject, "checkSceneObject");
 function checkSceneCamera(camera, path) {
@@ -87388,13 +87468,14 @@ function checkNames(list, path) {
   return nameSet;
 }
 __name(checkNames, "checkNames");
-function checkSceneParents(objects) {
-  const objectTable = new System210.Map(objects.map((object) => [object.name, object]));
+function checkSceneParents(objects, findObject = null) {
+  const objectTable = findObject === null ? new System210.Map(objects.map((object) => [object.name, object])) : null;
+  const checkedSet = new System210.Set();
   for (const object of objects) {
     const visitedSet = new System210.Set([object.name]);
     let current = object;
-    while (typeof current.parent === "string") {
-      const parent = objectTable.get(current.parent);
+    while (typeof current.parent === "string" && !checkedSet.has(current.name)) {
+      const parent = objectTable !== null ? objectTable.get(current.parent) : findObject(current.parent);
       if (parent === void 0) {
         throw new System210.Error(`Scene3D: \uBB3C\uCCB4 "${current.name}" \uC758 \uBD80\uBAA8 "${current.parent}" \uC774(\uAC00) \uC5C6\uB2E4.`);
       }
@@ -87404,6 +87485,7 @@ function checkSceneParents(objects) {
       visitedSet.add(parent.name);
       current = parent;
     }
+    visitedSet.forEach((name) => checkedSet.add(name));
   }
 }
 __name(checkSceneParents, "checkSceneParents");
@@ -87446,6 +87528,43 @@ function parseSceneText(jsonText) {
   return data;
 }
 __name(parseSceneText, "parseSceneText");
+function readScenePrefab(data, file) {
+  const directory = readSceneDirectory(file);
+  const readMaterialName = __name((name) => `${file}#${name}`, "readMaterialName");
+  const materials = (isRecord(data) && System210.Array.isArray(data.materials) ? data.materials : []).map((material) => {
+    const result = { ...cloneSceneValue(material), name: readMaterialName(material.name) };
+    const table = MATERIAL_TABLE_BY_TYPE[readMaterialType(material)];
+    for (const name of System210.Object.keys(result)) {
+      if (table[name] !== "texture") {
+        continue;
+      }
+      if (typeof result[name] === "string") {
+        result[name] = joinScenePath(directory, result[name]);
+      } else if (isRecord(result[name])) {
+        result[name].file = joinScenePath(directory, result[name].file);
+      }
+    }
+    return result;
+  });
+  const objects = (System210.Array.isArray(data.objects) ? data.objects : []).map((object) => {
+    const result = cloneSceneValue(object);
+    delete result.isSlot;
+    delete result.lightmapName;
+    for (const name of ["model", "prefab"]) {
+      if (typeof result[name] === "string") {
+        result[name] = joinScenePath(directory, result[name]);
+      }
+    }
+    for (const user of [result, ...System210.Array.isArray(result.drawableMaterials) ? result.drawableMaterials : []]) {
+      if (typeof user.material === "string") {
+        user.material = readMaterialName(user.material);
+      }
+    }
+    return result;
+  });
+  return { file, materials, objects };
+}
+__name(readScenePrefab, "readScenePrefab");
 function readObjectMaterialNames(object) {
   const nameList = typeof object.material === "string" ? [object.material] : [];
   for (const entry of System210.Array.isArray(object.drawableMaterials) ? object.drawableMaterials : []) {
@@ -87456,6 +87575,10 @@ function readObjectMaterialNames(object) {
   return nameList;
 }
 __name(readObjectMaterialNames, "readObjectMaterialNames");
+function isDrawOrderFixed(settings) {
+  return isRecord(settings) && (isRecord(settings.stencilState) || settings.depthWrite === false || settings.depthTest === false || typeof settings.depthCompare === "string" && settings.depthCompare !== "lessEqual");
+}
+__name(isDrawOrderFixed, "isDrawOrderFixed");
 function writeSceneValue(value, indentation) {
   if (System210.Array.isArray(value)) {
     if (value.length === 0) {
@@ -87499,7 +87622,7 @@ function cloneSceneValue(value) {
 }
 __name(cloneSceneValue, "cloneSceneValue");
 function mergeSceneRecord(record, changes) {
-  const result = isRecord(record) ? cloneSceneValue(record) : {};
+  const result = isRecord(record) ? { ...record } : {};
   for (const name of System210.Object.keys(changes)) {
     const value = changes[name];
     if (value === void 0) {
@@ -88327,6 +88450,7 @@ var DEFAULT_SHADOW_STRENGTH = 0.6;
 var DEFAULT_SHADOW_MARGIN = 0.05;
 var DEFAULT_FIT_MARGIN = 1.1;
 var DEFAULT_PROBE_EXTENT = 5;
+var SOURCE_VALUE_NAME_LIST = ["prefab", "model", "mesh", "material", "drawableMaterials", "drawOptions", "lightmapName"];
 var MOTION_SAMPLE_COUNT = 12;
 var BYTE_SCALE = 1 / 255;
 function readFileBytes(file, path) {
@@ -88346,6 +88470,10 @@ function readArrayBuffer(bytes) {
   return bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength ? bytes.buffer : bytes.slice().buffer;
 }
 __name(readArrayBuffer, "readArrayBuffer");
+function readLightmapName(data) {
+  return isGiven(data.lightmapName) ? data.lightmapName : data.name;
+}
+__name(readLightmapName, "readLightmapName");
 function isHdrFile(bytes) {
   return bytes.length > 2 && bytes[0] === 35 && bytes[1] === 63;
 }
@@ -88386,6 +88514,14 @@ var SceneObject3D = class extends Object2 {
   getName() {
     return this.#record.data.name;
   }
+  getTag() {
+    const tag = this.#record.data.tag;
+    return isGiven(tag) ? tag : "";
+  }
+  getUserData() {
+    const userData = this.#record.data.userData;
+    return isGiven(userData) ? cloneSceneValue(userData) : {};
+  }
   isSlot() {
     return this.#record.data.isSlot === true;
   }
@@ -88396,14 +88532,14 @@ var SceneObject3D = class extends Object2 {
     return this.#scene.changeObject(this.#record, values);
   }
   setModel(file, bytes = null) {
-    const values = { model: file, mesh: null, animation: null, morphWeights: null };
+    const values = { prefab: null, model: file, mesh: null, animation: null, morphWeights: null };
     if (file === null || bytes === null) {
       return this.#scene.changeObject(this.#record, values);
     }
     return this.#scene.changeObjectFile(this.#record, values, file, bytes);
   }
   getModel() {
-    return this.#record.model;
+    return this.#scene.takeObjectModel(this.#record);
   }
   getModelWarningList() {
     const modelEntry = this.#record.modelEntry;
@@ -88422,6 +88558,13 @@ var SceneObject3D = class extends Object2 {
   }
   getModelBounds() {
     return cloneSceneValue(this.#record.restBounds);
+  }
+  getPrefabObjectList() {
+    return this.#record.partList.map((part) => part.object);
+  }
+  getPrefabRoot() {
+    const root = this.#record.root;
+    return root !== null ? root.object : null;
   }
   getBounds() {
     this.#scene.refreshLayout();
@@ -88464,9 +88607,19 @@ var Scene3D = class _Scene3D extends Object2 {
   #materialTable;
   #toonMaterialTable;
   #modelTable;
+  #meshTable;
   #meshMaterialTable;
   #recordList;
+  #recordTable;
+  #recordSerial;
+  #heldObjectSet;
+  #heldMaterialSet;
+  #prefabTable;
+  #prefabMaterialTable;
+  #stalePrefabFileSet;
+  #isObjectListDirty;
   #isLayoutDirty;
+  #layoutSerial;
   #casterBounds;
   #sceneBounds;
   #elapsedTime;
@@ -88490,6 +88643,15 @@ var Scene3D = class _Scene3D extends Object2 {
     this.#queue = new DrawQueue3D();
     this.#camera = new Camera3D();
     this.#recordList = [];
+    this.#recordTable = new System213.Map();
+    this.#recordSerial = 0;
+    this.#heldObjectSet = new System213.Set();
+    this.#heldMaterialSet = new System213.Set();
+    this.#prefabTable = new System213.Map();
+    this.#prefabMaterialTable = new System213.Map();
+    this.#stalePrefabFileSet = new System213.Set();
+    this.#isObjectListDirty = false;
+    this.#layoutSerial = 0;
     this.#elapsedTime = 0;
     this.#viewSet = new System213.Set();
     this.#taskPromise = System213.Promise.resolve();
@@ -88534,6 +88696,8 @@ var Scene3D = class _Scene3D extends Object2 {
     }
     const scene = new _Scene3D(webGL2RenderingContext, { colorSpace, readFile });
     scene.#data = data;
+    scene.#recordList = scene.#readList("objects").map((object) => scene.#createRecord(object));
+    scene.#recordTable = new System213.Map(scene.#recordList.map((record) => [record.data.name, record]));
     try {
       await scene.#enqueue((serial) => scene.#buildResources(serial));
     } catch (error) {
@@ -88551,18 +88715,26 @@ var Scene3D = class _Scene3D extends Object2 {
       this.detachFromView(view);
     }
     this.#releaseResources();
+    for (const record of this.#recordList) {
+      record.isRemoved = true;
+    }
     const canvas = this.#webGL2RenderingContext.canvas;
     if (canvas !== void 0 && canvas !== null && typeof canvas.removeEventListener === "function") {
       canvas.removeEventListener("webglcontextlost", this.#contextLostListener);
       canvas.removeEventListener("webglcontextrestored", this.#contextRestoredListener);
     }
     this.#recordList = [];
+    this.#recordTable.clear();
     this.#givenFileTable.clear();
     super.destroy();
   }
   toJsonText() {
     for (const record of this.#recordList) {
       this.#writeAnimationTime(record);
+    }
+    if (this.#isObjectListDirty) {
+      this.#data.objects = this.#recordList.filter((record) => record.root === null).map((record) => record.data);
+      this.#isObjectListDirty = false;
     }
     return writeSceneText(this.#data);
   }
@@ -88679,26 +88851,69 @@ var Scene3D = class _Scene3D extends Object2 {
     return this.#readList("materials").map((material) => material.name);
   }
   getMaterialSettings(name) {
-    const material = this.#readList("materials").find((entry) => entry.name === name);
-    return material !== void 0 ? cloneSceneValue(material) : null;
+    const material = this.#findMaterial(name);
+    return material !== null ? cloneSceneValue(material) : null;
   }
   setMaterialSettings(name, values) {
+    if (this.#prefabMaterialTable.has(name)) {
+      throw new System213.Error(`Scene3D: \uD504\uB9AC\uD339 \uC548\uC758 \uC7AC\uC9C8\uC740 \uACE0\uCE58\uC9C0 \uBABB\uD55C\uB2E4. ("${name}", \uC6D0\uBCF8 \uD30C\uC77C\uC744 \uACE0\uCE5C\uB2E4)`);
+    }
     const materials = this.#readList("materials");
     const index = materials.findIndex((material) => material.name === name);
     const previousMaterial = index >= 0 ? materials[index] : void 0;
     const nextMaterial = mergeSceneRecord(previousMaterial !== void 0 ? previousMaterial : { name }, { ...values, name });
     checkSceneMaterial(nextMaterial, `materials "${name}"`);
     this.#replaceMaterialData(name, nextMaterial);
+    const heldList = previousMaterial !== void 0 ? [previousMaterial, nextMaterial] : [nextMaterial];
+    heldList.forEach((material) => this.#heldMaterialSet.add(material));
     return this.#enqueue(async (serial) => {
       try {
-        await this.#syncMaterial(name, serial);
+        await this.#syncMaterial(nextMaterial.name, serial);
       } catch (error) {
         if (error !== STALE_TASK && this.#readList("materials").includes(nextMaterial)) {
           this.#data.materials = previousMaterial !== void 0 ? this.#readList("materials").map((material) => material === nextMaterial ? previousMaterial : material) : this.#readList("materials").filter((material) => material !== nextMaterial);
         }
         throw error;
+      } finally {
+        heldList.forEach((material) => this.#heldMaterialSet.delete(material));
       }
     });
+  }
+  renameMaterial(name, newName) {
+    const material = this.#readList("materials").find((entry) => entry.name === name);
+    if (material === void 0) {
+      throw new System213.Error(`Scene3D: \uC7AC\uC9C8 "${name}" \uC774(\uAC00) \uC5C6\uB2E4.`);
+    }
+    if (typeof newName !== "string" || newName === "") {
+      throw new System213.Error("Scene3D: \uC7AC\uC9C8\uC758 name \uC774(\uAC00) \uC5C6\uB2E4.");
+    }
+    if (newName === name) {
+      return;
+    }
+    if (this.getMaterialNameList().includes(newName) || this.#prefabMaterialTable.has(newName)) {
+      throw new System213.Error(`Scene3D: \uC7AC\uC9C8\uC758 \uC774\uB984 "${newName}" \uC774(\uAC00) \uACB9\uCE5C\uB2E4.`);
+    }
+    for (const entry of new System213.Set([material, ...this.#heldMaterialSet])) {
+      if (entry.name === name) {
+        entry.name = newName;
+      }
+    }
+    for (const data of [...this.#recordList.map((record) => record.data), ...this.#heldObjectSet]) {
+      if (data.material === name) {
+        data.material = newName;
+      }
+      for (const entry of isGiven(data.drawableMaterials) ? data.drawableMaterials : []) {
+        if (entry.material === name) {
+          entry.material = newName;
+        }
+      }
+    }
+    const materialEntry = this.#materialTable.get(name);
+    if (materialEntry !== void 0) {
+      this.#materialTable.delete(name);
+      this.#materialTable.set(newName, materialEntry);
+    }
+    this.#isObjectListDirty = true;
   }
   removeMaterial(name) {
     const user = this.#recordList.find((record) => readObjectMaterialNames(record.data).includes(name));
@@ -88709,52 +88924,208 @@ var Scene3D = class _Scene3D extends Object2 {
     this.#deleteMaterialEntry(name);
   }
   getObjectNameList() {
-    return this.#readList("objects").map((object) => object.name);
+    return this.#recordList.filter((record) => record.root === null).map((record) => record.data.name);
   }
   findObject(name) {
     const record = this.#findRecord(name);
     return record !== null ? record.object : null;
+  }
+  findObjectsByTag(tag) {
+    return this.#recordList.filter((record) => record.data.tag === tag).map((record) => record.object);
+  }
+  findObjectsByUserData(name, value = void 0) {
+    return this.#recordList.filter((record) => {
+      const userData = record.data.userData;
+      return isGiven(userData) && System213.Object.prototype.hasOwnProperty.call(userData, name) && (value === void 0 || isSameSceneValue(userData[name], value));
+    }).map((record) => record.object);
   }
   findSlot() {
     const record = this.#recordList.find((entry) => entry.data.isSlot === true);
     return record !== void 0 ? record.object : null;
   }
   addObject(settings) {
-    const data = mergeSceneRecord(null, settings);
-    if (typeof data.name !== "string" || data.name === "") {
-      throw new System213.Error("Scene3D: \uBB3C\uCCB4\uC758 name \uC774(\uAC00) \uC5C6\uB2E4.");
+    return this.addObjectList([settings]).then((objectList) => objectList[0]);
+  }
+  addObjectList(settingsList) {
+    const dataTable = new System213.Map();
+    for (const settings of settingsList) {
+      const data = mergeSceneRecord(null, settings);
+      if (typeof data.name !== "string" || data.name === "") {
+        throw new System213.Error("Scene3D: \uBB3C\uCCB4\uC758 name \uC774(\uAC00) \uC5C6\uB2E4.");
+      }
+      if (this.#recordTable.has(data.name) || dataTable.has(data.name)) {
+        throw new System213.Error(`Scene3D: \uBB3C\uCCB4\uC758 \uC774\uB984 "${data.name}" \uC774(\uAC00) \uACB9\uCE5C\uB2E4.`);
+      }
+      dataTable.set(data.name, data);
     }
-    if (this.#findRecord(data.name) !== null) {
-      throw new System213.Error(`Scene3D: \uBB3C\uCCB4\uC758 \uC774\uB984 "${data.name}" \uC774(\uAC00) \uACB9\uCE5C\uB2E4.`);
+    this.#checkObjects(System213.Array.from(dataTable.values(), (data) => ({ data, previousData: null })), dataTable);
+    const recordList = System213.Array.from(dataTable.values(), (data) => this.#createRecord(data));
+    for (const record of recordList) {
+      this.#recordList.push(record);
+      this.#recordTable.set(record.data.name, record);
     }
-    this.#checkObject(data);
-    this.#data.objects = [...this.#readList("objects"), data];
-    const record = this.#createRecord(data);
-    this.#recordList.push(record);
+    this.#isObjectListDirty = true;
     return this.#enqueue(async (serial) => {
       try {
-        await this.#syncObject(record, serial);
+        await this.#syncObjects(recordList, serial);
       } catch (error) {
         if (error !== STALE_TASK) {
-          this.removeObject(data.name);
+          this.removeObjectList(recordList.filter((record) => !record.isRemoved).map((record) => record.data.name));
         }
         throw error;
       }
-    }).then(() => record.object);
+    }).then(() => recordList.map((record) => record.object));
   }
-  removeObject(name) {
+  setObjectSettingsList(settingsList) {
+    return this.#changeObjects(settingsList.map((settings) => {
+      const record = this.#findRecord(settings.name);
+      if (record === null) {
+        throw new System213.Error(`Scene3D: \uBB3C\uCCB4 "${settings.name}" \uC774(\uAC00) \uC5C6\uB2E4.`);
+      }
+      return { record, values: settings };
+    }), false);
+  }
+  renameObject(name, newName) {
     const record = this.#findRecord(name);
     if (record === null) {
+      throw new System213.Error(`Scene3D: \uBB3C\uCCB4 "${name}" \uC774(\uAC00) \uC5C6\uB2E4.`);
+    }
+    if (typeof newName !== "string" || newName === "") {
+      throw new System213.Error("Scene3D: \uBB3C\uCCB4\uC758 name \uC774(\uAC00) \uC5C6\uB2E4.");
+    }
+    this.#checkDocumentRecord(record);
+    if (newName === name) {
       return;
     }
-    for (const child of this.#recordList.filter((entry) => entry.data.parent === name)) {
-      this.removeObject(child.data.name);
+    for (const nextName of [newName, ...record.partList.map((part) => `${newName}/${part.partName}`)]) {
+      if (this.#recordTable.has(nextName)) {
+        throw new System213.Error(`Scene3D: \uBB3C\uCCB4\uC758 \uC774\uB984 "${nextName}" \uC774(\uAC00) \uACB9\uCE5C\uB2E4.`);
+      }
     }
-    this.#data.objects = this.#readList("objects").filter((object) => object !== record.data);
-    this.#recordList = this.#recordList.filter((entry) => entry !== record);
-    this.#releaseRecordSource(record);
+    for (const data of [...this.#recordList.map((entry) => entry.data), ...this.#heldObjectSet]) {
+      if (data.name === name) {
+        data.name = newName;
+        if (isGiven(this.#data.lightmap) && !isGiven(data.lightmapName) && (isGiven(data.mesh) || isGiven(data.model) || isGiven(data.prefab))) {
+          data.lightmapName = name;
+        }
+      }
+      if (data.parent === name) {
+        data.parent = newName;
+      }
+    }
+    for (const camera of this.#readList("cameras")) {
+      if (isGiven(camera.fit) && camera.fit.object === name) {
+        camera.fit.object = newName;
+      }
+    }
+    this.#recordTable.delete(name);
+    this.#recordTable.set(newName, record);
+    for (const part of record.partList) {
+      this.#recordTable.delete(part.data.name);
+      this.#namePart(record, part);
+      this.#recordTable.set(part.data.name, part);
+    }
+    this.#isObjectListDirty = true;
+  }
+  reorderObjectList(nameList, nextName = null) {
+    const movedSet = new System213.Set();
+    for (const name of nameList) {
+      const record = this.#findRecord(name);
+      if (record === null) {
+        throw new System213.Error(`Scene3D: \uBB3C\uCCB4 "${name}" \uC774(\uAC00) \uC5C6\uB2E4.`);
+      }
+      this.#checkDocumentRecord(record);
+      movedSet.add(record);
+    }
+    const nextRecord = nextName !== null ? this.#findRecord(nextName) : null;
+    if (nextName !== null && (nextRecord === null || movedSet.has(nextRecord))) {
+      throw new System213.Error(`Scene3D: \uBB3C\uCCB4 "${nextName}" \uC55E\uC5D0 \uB193\uC9C0 \uBABB\uD55C\uB2E4. (\uC5C6\uAC70\uB098 \uC62E\uAE30\uB294 \uBB3C\uCCB4\uB2E4)`);
+    }
+    if (nextRecord !== null) {
+      this.#checkDocumentRecord(nextRecord);
+    }
+    const recordList = this.#recordList.filter((record) => record.root === null && !movedSet.has(record));
+    recordList.splice(nextRecord !== null ? recordList.indexOf(nextRecord) : recordList.length, 0, ...movedSet);
+    this.#recordList = recordList;
+    this.#placeParts();
+    this.#isObjectListDirty = true;
+    this.#isProbeDirty = true;
+  }
+  removeObject(name) {
+    this.removeObjectList([name]);
+  }
+  removeObjectList(nameList) {
+    const removedList = nameList.map((name) => this.#findRecord(name)).filter((record) => record !== null && record.root === null);
+    if (removedList.length === 0) {
+      return;
+    }
+    const childTable = new System213.Map();
+    for (const record of this.#recordList) {
+      const parentName = record.data.parent;
+      if (isGiven(parentName)) {
+        const childList = childTable.get(parentName);
+        if (childList === void 0) {
+          childTable.set(parentName, [record]);
+        } else {
+          childList.push(record);
+        }
+      }
+    }
+    while (removedList.length > 0) {
+      const record = removedList.pop();
+      if (record.isRemoved) {
+        continue;
+      }
+      record.isRemoved = true;
+      this.#recordTable.delete(record.data.name);
+      this.#releaseRecordSource(record);
+      const childList = childTable.get(record.data.name);
+      if (childList !== void 0) {
+        removedList.push(...childList);
+      }
+    }
+    this.#recordList = this.#recordList.filter((record) => !record.isRemoved);
+    this.#isObjectListDirty = true;
     this.#isLayoutDirty = true;
     this.#isProbeDirty = true;
+  }
+  reloadPrefab(file, bytes = null) {
+    const key = joinScenePath("", file);
+    const previousBytes = this.#givenFileTable.get(key);
+    if (bytes !== null) {
+      this.setFileBytes(key, bytes);
+    }
+    const givenBytes = this.#givenFileTable.get(key);
+    this.#stalePrefabFileSet.add(key);
+    return this.#enqueue(async (serial) => {
+      const prefab = this.#prefabTable.get(key);
+      const userList = this.#recordList.filter((record) => record.prefabFileList.includes(key));
+      const prefabKeyList = userList.map((record) => record.prefabKey);
+      this.#forgetPrefab(key);
+      try {
+        await this.#syncObjects(userList, serial);
+      } catch (error) {
+        if (error !== STALE_TASK) {
+          this.#stalePrefabFileSet.delete(key);
+          this.#forgetPrefab(key);
+          if (prefab !== void 0) {
+            this.#addPrefab(prefab);
+          }
+          userList.forEach((record, index) => {
+            record.prefabKey = prefabKeyList[index];
+          });
+          if (bytes !== null && this.#givenFileTable.get(key) === givenBytes) {
+            this.setFileBytes(key, previousBytes !== void 0 ? previousBytes : null);
+          }
+          await this.#syncObjects(userList.flatMap((record) => record.partList), serial);
+        }
+        throw error;
+      }
+      this.#stalePrefabFileSet.delete(key);
+      if (prefab !== void 0) {
+        prefab.materials.filter((material) => !this.#prefabMaterialTable.has(material.name)).forEach((material) => this.#deleteMaterialEntry(material.name));
+      }
+    });
   }
   getBounds() {
     this.refreshLayout();
@@ -88807,29 +89178,51 @@ var Scene3D = class _Scene3D extends Object2 {
     return cloneSceneValue(record.data);
   }
   changeObject(record, values, isFileChanged = false) {
-    if (!this.#recordList.includes(record)) {
-      throw new System213.Error(`Scene3D: \uBE80 \uBB3C\uCCB4\uB294 \uACE0\uCE58\uC9C0 \uBABB\uD55C\uB2E4. ("${record.data.name}")`);
+    return this.#changeObjects([{ record, values }], isFileChanged);
+  }
+  #changeObjects(entryList, isFileChanged) {
+    const changeTable = new System213.Map();
+    const dataTable = new System213.Map();
+    for (const { record, values } of entryList) {
+      if (record.isRemoved) {
+        throw new System213.Error(`Scene3D: \uBE80 \uBB3C\uCCB4\uB294 \uACE0\uCE58\uC9C0 \uBABB\uD55C\uB2E4. ("${record.data.name}")`);
+      }
+      this.#checkDocumentRecord(record);
+      if (values.name !== void 0 && values.name !== record.data.name) {
+        throw new System213.Error("Scene3D: \uBB3C\uCCB4\uC758 \uC774\uB984\uC740 \uBC14\uAFB8\uC9C0 \uBABB\uD55C\uB2E4. (renameObject \uB85C \uBC14\uAFBC\uB2E4)");
+      }
+      this.#writeAnimationTime(record);
+      const change = changeTable.get(record);
+      const data = mergeSceneRecord(change !== void 0 ? change.data : record.data, values);
+      changeTable.set(record, { data, previousData: record.data });
+      dataTable.set(data.name, data);
     }
-    if (values.name !== void 0 && values.name !== record.data.name) {
-      throw new System213.Error("Scene3D: \uBB3C\uCCB4\uC758 \uC774\uB984\uC740 \uBC14\uAFB8\uC9C0 \uBABB\uD55C\uB2E4.");
+    this.#checkObjects(changeTable.values(), dataTable);
+    const sourceRecordList = [];
+    for (const [record, { data, previousData }] of changeTable) {
+      this.#replaceObjectData(record, data);
+      if (isFileChanged || SOURCE_VALUE_NAME_LIST.some((name) => previousData[name] !== data[name] && !isSameSceneValue(previousData[name], data[name]))) {
+        sourceRecordList.push(record);
+      }
     }
-    this.#writeAnimationTime(record);
-    const previousData = record.data;
-    const nextData = mergeSceneRecord(previousData, values);
-    this.#checkObject(nextData, previousData);
-    this.#replaceObjectData(record, nextData);
-    const isSourceChanged = isFileChanged || ["model", "mesh", "material", "drawableMaterials", "drawOptions", "lightmapName"].some((name) => !isSameSceneValue(previousData[name], nextData[name]));
-    if (!isSourceChanged) {
+    if (sourceRecordList.length === 0) {
       return System213.Promise.resolve();
     }
+    changeTable.forEach((change) => this.#heldObjectSet.add(change.previousData));
     return this.#enqueue(async (serial) => {
       try {
-        await this.#syncObject(record, serial);
+        await this.#syncObjects(sourceRecordList, serial);
       } catch (error) {
-        if (error !== STALE_TASK && record.data === nextData) {
-          this.#replaceObjectData(record, previousData);
+        if (error !== STALE_TASK) {
+          for (const [record, { data, previousData }] of changeTable) {
+            if (record.data === data) {
+              this.#replaceObjectData(record, previousData);
+            }
+          }
         }
         throw error;
+      } finally {
+        changeTable.forEach((change) => this.#heldObjectSet.delete(change.previousData));
       }
     });
   }
@@ -88848,12 +89241,12 @@ var Scene3D = class _Scene3D extends Object2 {
       return;
     }
     this.#isLayoutDirty = false;
-    const doneSet = new System213.Set();
+    this.#layoutSerial += 1;
     let casterBounds = null;
     let sceneBounds = null;
     for (const record of this.#recordList) {
-      this.#refreshRecordLayout(record, doneSet);
-      if (!record.isShown) {
+      this.#refreshRecordLayout(record);
+      if (!record.isShown || record.partList.length > 0) {
         continue;
       }
       sceneBounds = uniteBounds(sceneBounds, record.worldMotionBounds);
@@ -88861,25 +89254,33 @@ var Scene3D = class _Scene3D extends Object2 {
         casterBounds = uniteBounds(casterBounds, record.worldMotionBounds);
       }
     }
+    for (const record of this.#recordList) {
+      if (record.partList.length > 0) {
+        const boundsPartList = record.isShown ? record.partList.filter((part) => part.isShown) : record.partList;
+        record.worldBounds = boundsPartList.reduce((bounds, part) => uniteBounds(bounds, part.sourceKey !== "" ? part.worldBounds : null), null);
+        record.worldMotionBounds = boundsPartList.reduce((bounds, part) => uniteBounds(bounds, part.sourceKey !== "" ? part.worldMotionBounds : null), null);
+      }
+    }
     this.#casterBounds = casterBounds;
     this.#sceneBounds = sceneBounds;
   }
-  #refreshRecordLayout(record, doneSet) {
-    if (doneSet.has(record)) {
+  #refreshRecordLayout(record) {
+    if (record.layoutSerial === this.#layoutSerial) {
       return;
     }
-    doneSet.add(record);
+    record.layoutSerial = this.#layoutSerial;
     const data = record.data;
     const parentRecord = isGiven(data.parent) ? this.#findRecord(data.parent) : null;
-    let worldMatrix = null;
-    let isParentShown = true;
     if (parentRecord !== null) {
-      this.#refreshRecordLayout(parentRecord, doneSet);
-      worldMatrix = parentRecord.worldMatrix.clone();
-      isParentShown = parentRecord.isShown;
-    } else {
-      worldMatrix = Matrix4.createIdentity();
+      this.#refreshRecordLayout(parentRecord);
     }
+    record.isLayoutChanged = record.isLayoutDirty || parentRecord !== null && parentRecord.isLayoutChanged;
+    if (!record.isLayoutChanged) {
+      return;
+    }
+    record.isLayoutDirty = false;
+    const worldMatrix = parentRecord !== null ? parentRecord.worldMatrix.clone() : Matrix4.createIdentity();
+    const isParentShown = parentRecord === null || parentRecord.isShown;
     if (isGiven(data.position)) {
       worldMatrix.translate(data.position[0], data.position[1], data.position[2]);
     }
@@ -88946,35 +89347,69 @@ var Scene3D = class _Scene3D extends Object2 {
     return isGiven(value) && value.isEnabled !== false ? value : null;
   }
   #findRecord(name) {
-    const record = this.#recordList.find((entry) => entry.data.name === name);
+    const record = this.#recordTable.get(name);
     return record !== void 0 ? record : null;
   }
+  #findMaterial(name) {
+    const material = this.#readList("materials").find((entry) => entry.name === name);
+    if (material !== void 0) {
+      return material;
+    }
+    const prefabMaterial = this.#prefabMaterialTable.get(name);
+    return prefabMaterial !== void 0 ? prefabMaterial : null;
+  }
+  #checkDocumentRecord(record) {
+    if (record.root !== null) {
+      throw new System213.Error(`Scene3D: \uD504\uB9AC\uD339 \uC548\uC758 \uBB3C\uCCB4 "${record.data.name}" \uC740(\uB294) \uACE0\uCE58\uC9C0 \uBABB\uD55C\uB2E4. (\uC6D0\uBCF8 \uD30C\uC77C ${record.root.data.prefab} \uC744(\uB97C) \uACE0\uCE5C\uB2E4)`);
+    }
+  }
   #createRecord(data) {
-    const record = { data, object: null, sourceKey: "", modelEntry: null, model: null, mesh: null, restBounds: null, options: EMPTY_RECORD, drawableOptionsList: [], hiddenDrawableSet: null, isShadowCaster: true, time: 0, clipName: null, appliedClipName: null, isPoseDirty: true, worldMatrix: Matrix4.createIdentity(), modelMatrix: Matrix4.createIdentity(), worldBounds: null, worldMotionBounds: null, isShown: true };
+    this.#recordSerial += 1;
+    const record = { data, serial: this.#recordSerial, object: null, sourceKey: "", modelEntry: null, model: null, isModelTaken: false, isOrderFixed: false, meshEntry: null, mesh: null, restBounds: null, options: EMPTY_RECORD, drawableOptionsList: [], hiddenDrawableSet: null, isShadowCaster: true, time: 0, clipName: null, appliedClipName: null, isPoseDirty: true, worldMatrix: Matrix4.createIdentity(), modelMatrix: Matrix4.createIdentity(), worldBounds: null, worldMotionBounds: null, isShown: true, isLayoutDirty: true, isLayoutChanged: false, layoutSerial: 0, isRemoved: false, root: null, partName: "", partParentName: "", partList: [], prefabKey: "", prefabFileList: [] };
     record.object = new SceneObject3D(this, record);
     record.time = isGiven(data.animation) && isGiven(data.animation.time) ? data.animation.time : 0;
     return record;
   }
-  #checkObject(data, previousData = null) {
-    checkSceneObject(data, `\uBB3C\uCCB4 "${data.name}"`);
-    const materialNameList = this.getMaterialNameList();
-    for (const materialName of readObjectMaterialNames(data)) {
-      if (!materialNameList.includes(materialName)) {
-        throw new System213.Error(`Scene3D: \uBB3C\uCCB4 "${data.name}" \uC758 \uC7AC\uC9C8 "${materialName}" \uC774(\uAC00) \uC5C6\uB2E4. \uC7AC\uC9C8\uC744 \uBA3C\uC800 \uC9D3\uB294\uB2E4.`);
+  #checkObjects(changeList, dataTable) {
+    let materialNameSet = null;
+    const parentChangedList = [];
+    for (const { data, previousData } of changeList) {
+      checkSceneObject(data, `\uBB3C\uCCB4 "${data.name}"`);
+      if (previousData === null || data.material !== previousData.material || data.drawableMaterials !== previousData.drawableMaterials) {
+        materialNameSet = materialNameSet !== null ? materialNameSet : new System213.Set(this.getMaterialNameList());
+        for (const materialName of readObjectMaterialNames(data)) {
+          if (!materialNameSet.has(materialName)) {
+            throw new System213.Error(`Scene3D: \uBB3C\uCCB4 "${data.name}" \uC758 \uC7AC\uC9C8 "${materialName}" \uC774(\uAC00) \uC5C6\uB2E4. \uC7AC\uC9C8\uC744 \uBA3C\uC800 \uC9D3\uB294\uB2E4.`);
+          }
+        }
+      }
+      if (isGiven(data.parent) && (previousData === null || data.parent !== previousData.parent)) {
+        parentChangedList.push(data);
       }
     }
-    checkSceneParents([...this.#readList("objects").filter((object) => object !== previousData), data]);
+    checkSceneParents(parentChangedList, (name) => {
+      const data = dataTable.get(name);
+      if (data !== void 0) {
+        return data;
+      }
+      const record = this.#recordTable.get(name);
+      return record !== void 0 && record.root === null ? record.data : void 0;
+    });
   }
   #replaceObjectData(record, nextData) {
-    const previousAnimation = record.data.animation;
-    this.#data.objects = this.#readList("objects").map((object) => object === record.data ? nextData : object);
+    const { animation: previousAnimation, morphWeights: previousMorphWeights } = record.data;
     record.data = nextData;
+    this.#isObjectListDirty = true;
     const animation = nextData.animation;
-    if (!isSameSceneValue(previousAnimation, animation)) {
+    if (previousAnimation !== animation && !isSameSceneValue(previousAnimation, animation)) {
       record.time = isGiven(animation) && isGiven(animation.time) ? animation.time : 0;
+      this.#refreshClip(record);
+      record.isPoseDirty = true;
     }
-    this.#refreshClip(record);
-    record.isPoseDirty = true;
+    if (previousMorphWeights !== nextData.morphWeights) {
+      record.isPoseDirty = true;
+    }
+    record.isLayoutDirty = true;
     this.#isLayoutDirty = true;
     this.#isProbeDirty = true;
   }
@@ -89057,25 +89492,24 @@ var Scene3D = class _Scene3D extends Object2 {
     }
     return readFileBytes(await this.#readFile(key), key);
   }
-  #startFetching() {
+  #startFetching(recordList, filePathList) {
     if (this.#readFile === null) {
       return;
     }
-    const pathSet = new System213.Set();
-    for (const object of this.#readList("objects")) {
-      if (isGiven(object.model)) {
-        pathSet.add(object.model);
+    const pathSet = new System213.Set(filePathList);
+    for (const record of recordList) {
+      if (isGiven(record.data.model) && !this.#modelTable.has(this.#readSourceKey(record))) {
+        pathSet.add(record.data.model);
+      }
+      if (isGiven(record.data.prefab) && !this.#prefabTable.has(joinScenePath("", record.data.prefab))) {
+        pathSet.add(record.data.prefab);
       }
     }
-    const usedMaterialNameSet = new System213.Set(this.#readList("objects").flatMap(readObjectMaterialNames));
-    for (const material of this.#readList("materials")) {
-      if (usedMaterialNameSet.has(material.name)) {
+    const usedMaterialNameSet = new System213.Set(recordList.flatMap((record) => readObjectMaterialNames(record.data)));
+    for (const material of [...this.#readList("materials"), ...this.#prefabMaterialTable.values()]) {
+      if (usedMaterialNameSet.has(material.name) && !this.#materialTable.has(material.name)) {
         readMaterialTextureEntries(material).forEach((entry) => pathSet.add(entry.file));
       }
-    }
-    const environment = this.#readSection(SceneSection3D.environment);
-    if (isGiven(environment.file)) {
-      pathSet.add(environment.file);
     }
     for (const path of pathSet) {
       const key = joinScenePath("", path);
@@ -89112,6 +89546,7 @@ var Scene3D = class _Scene3D extends Object2 {
     this.#materialTable = new System213.Map();
     this.#toonMaterialTable = new System213.Map();
     this.#modelTable = new System213.Map();
+    this.#meshTable = new System213.Map();
     this.#meshMaterialTable = new System213.Map();
     this.#isLayoutDirty = true;
     this.#casterBounds = null;
@@ -89124,20 +89559,19 @@ var Scene3D = class _Scene3D extends Object2 {
     }
   }
   async #buildResources(serial) {
-    this.#startFetching();
+    const environment = this.#readSection(SceneSection3D.environment);
+    this.#stalePrefabFileSet.forEach((file) => this.#forgetPrefab(file));
+    this.#stalePrefabFileSet.clear();
+    this.#startFetching(this.#recordList, isGiven(environment.file) ? [environment.file] : []);
     try {
-      this.#recordList = this.#readList("objects").map((data) => {
-        const record = this.#findRecord(data.name);
-        return record !== null ? record : this.#createRecord(data);
-      });
       for (const section of System213.Object.values(SceneSection3D)) {
         this.#applySection(section);
         if (this.#isSectionLoadNeeded(section)) {
           await this.#loadSection(section, serial);
         }
       }
-      for (const record of this.#recordList) {
-        await this.#syncObject(record, serial);
+      for (const record of this.#recordList.slice()) {
+        await this.#syncObjects([record], serial);
       }
     } finally {
       this.#fetchedFileTable.clear();
@@ -89408,7 +89842,7 @@ var Scene3D = class _Scene3D extends Object2 {
     }
     for (const record of this.#recordList) {
       if (record.sourceKey !== "") {
-        await this.#syncObject(record, serial);
+        await this.#syncObjects([record], serial);
       }
     }
   }
@@ -89507,7 +89941,7 @@ var Scene3D = class _Scene3D extends Object2 {
     }
   }
   async #readMaterialEntry(name, serial) {
-    const settings = this.#readList("materials").find((material) => material.name === name);
+    const settings = this.#findMaterial(name);
     const previousEntry = this.#materialTable.get(name);
     if (previousEntry !== void 0 && previousEntry.settings === settings) {
       return previousEntry;
@@ -89526,9 +89960,9 @@ var Scene3D = class _Scene3D extends Object2 {
       }
       throw error;
     }
-    this.#deleteMaterialEntry(name);
+    this.#deleteMaterialEntry(settings.name);
     const materialEntry = { settings, textures, textureEntryList, shared: null, variantTable: new System213.Map() };
-    this.#materialTable.set(name, materialEntry);
+    this.#materialTable.set(settings.name, materialEntry);
     return materialEntry;
   }
   #deleteMaterialEntry(name) {
@@ -89656,7 +90090,7 @@ var Scene3D = class _Scene3D extends Object2 {
       }
       this.#checkSerial(serial, () => source.destroy());
       source.applyPose([]);
-      modelEntry = { key, file, source, json, bytes, imageBytesList: fbxContent !== null ? fbxContent.imageBytesList : null, warningList: fbxContent !== null ? fbxContent.warningList : [], count: 0, restBounds: readSkinnedBounds(source), motionBoundsTable: new System213.Map(), imageTextureTable: new System213.Map() };
+      modelEntry = { key, file, source, json, bytes, imageBytesList: fbxContent !== null ? fbxContent.imageBytesList : null, warningList: fbxContent !== null ? fbxContent.warningList : [], count: 0, restBounds: readSkinnedBounds(source), restModel: null, motionBoundsTable: new System213.Map(), imageTextureTable: new System213.Map() };
       this.#modelTable.set(key, modelEntry);
     }
     modelEntry.count += 1;
@@ -89683,6 +90117,10 @@ var Scene3D = class _Scene3D extends Object2 {
     for (const texture of modelEntry.imageTextureTable.values()) {
       this.#renderer.deleteTexture(texture);
     }
+    if (modelEntry.restModel !== null) {
+      modelEntry.restModel.getDrawableList().forEach((drawable) => this.#renderer.deleteMeshBatches(drawable.mesh));
+      modelEntry.restModel.destroy();
+    }
     modelEntry.source.destroy();
   }
   async #syncMaterial(name, serial) {
@@ -89691,81 +90129,281 @@ var Scene3D = class _Scene3D extends Object2 {
       this.#deleteMaterialEntry(name);
       return;
     }
-    for (const record of userList) {
-      await this.#syncObject(record, serial);
-    }
+    await this.#syncObjects(userList, serial);
   }
   #readModelPath(data) {
     const bakedFile = this.#lightmapBake !== null ? this.#lightmapBake.readMeshFileName(data.model) : null;
     return bakedFile !== null ? joinScenePath(readSceneDirectory(this.#data.lightmap), bakedFile) : joinScenePath("", data.model);
   }
-  #readSourceKey(data) {
+  #readSourceKey(record) {
+    const data = record.data;
     if (isGiven(data.model)) {
       const file = this.#readModelPath(data);
       return `model:${this.#readFileRevision(file)}:${file}`;
     }
     if (isGiven(data.mesh)) {
-      return `mesh:${this.#lightmapBake !== null ? this.#data.lightmap : ""}:${System213.JSON.stringify(data.mesh)}`;
+      const lightmapKey = this.#lightmapBake !== null ? `${this.#data.lightmap}:${readLightmapName(data)}` : "";
+      return `mesh:${this.#isOrderFixed(data) ? record.serial : ""}:${lightmapKey}:${System213.JSON.stringify(data.mesh)}`;
     }
     return "";
   }
-  async #syncObject(record, serial) {
-    if (!this.#recordList.includes(record)) {
-      return;
+  async #syncObjects(recordList, serial) {
+    const loadedList = [];
+    const isFetchStarted = this.#fetchedFileTable.size === 0;
+    if (recordList.length > 1) {
+      this.#startFetching(recordList, []);
     }
+    try {
+      for (const record of recordList) {
+        if (!record.isRemoved) {
+          loadedList.push(await this.#loadObject(record, serial));
+        }
+      }
+      this.#checkPartNames(loadedList);
+    } catch (error) {
+      if (error !== STALE_TASK) {
+        loadedList.forEach((loaded) => this.#releaseLoaded(loaded));
+      }
+      throw error;
+    } finally {
+      if (isFetchStarted) {
+        this.#fetchedFileTable.clear();
+      }
+    }
+    this.#applyLoadedObjects(loadedList);
+    const expandedList = loadedList.filter(({ record, expansion }) => expansion !== null && !record.isRemoved);
+    for (const { record, expansion } of expandedList) {
+      const previousCount = record.partList.length;
+      this.#replaceParts(record, expansion);
+      if (expandedList.length === 1) {
+        const partIndex = this.#recordList.indexOf(record) + 1;
+        this.#recordList = [...this.#recordList.slice(0, partIndex), ...record.partList, ...this.#recordList.slice(partIndex + previousCount)];
+      }
+    }
+    if (expandedList.length > 1) {
+      this.#placeParts();
+    }
+    this.#isLayoutDirty = true;
+    this.#isProbeDirty = true;
+  }
+  #applyLoadedObjects(loadedList) {
+    for (const loaded of loadedList) {
+      const { record, source, drawing } = loaded;
+      if (record.isRemoved) {
+        this.#releaseLoaded(loaded);
+        continue;
+      }
+      if (source !== null) {
+        const previousSource = { modelEntry: record.modelEntry, model: record.model, meshEntry: record.meshEntry };
+        System213.Object.assign(record, source, { appliedClipName: null });
+        this.#releaseSource(previousSource);
+        this.#refreshClip(record);
+      }
+      System213.Object.assign(record, drawing);
+      record.isPoseDirty = true;
+      record.isLayoutDirty = true;
+    }
+  }
+  #releaseLoaded(loaded) {
+    if (loaded.source !== null) {
+      this.#releaseSource(loaded.source);
+    }
+    if (loaded.expansion !== null) {
+      loaded.expansion.loadedList.forEach((loadedPart) => this.#releaseLoaded(loadedPart));
+    }
+  }
+  #checkPartNames(loadedList) {
+    const nameSet = new System213.Set();
+    for (const { record, expansion } of loadedList) {
+      if (expansion === null || record.isRemoved) {
+        continue;
+      }
+      for (const { record: part } of expansion.loadedList) {
+        this.#namePart(record, part);
+        const name = part.data.name;
+        const otherRecord = this.#findRecord(name);
+        if (nameSet.has(name) || otherRecord !== null && otherRecord.root !== record) {
+          throw new System213.Error(`Scene3D: \uD504\uB9AC\uD339 ${record.data.prefab} \uC548\uC758 \uBB3C\uCCB4\uC758 \uC774\uB984 "${name}" \uC774(\uAC00) \uACB9\uCE5C\uB2E4.`);
+        }
+        nameSet.add(name);
+      }
+    }
+  }
+  #replaceParts(record, expansion) {
+    for (const part of record.partList) {
+      part.isRemoved = true;
+      this.#recordTable.delete(part.data.name);
+      this.#releaseRecordSource(part);
+    }
+    record.partList = expansion.loadedList.map((loadedPart) => loadedPart.record);
+    record.prefabKey = expansion.key;
+    record.prefabFileList = expansion.fileList;
+    record.partList.forEach((part) => this.#recordTable.set(part.data.name, part));
+    this.#applyLoadedObjects(expansion.loadedList);
+  }
+  #placeParts() {
+    this.#recordList = this.#recordList.filter((record) => record.root === null).flatMap((record) => [record, ...record.partList]);
+  }
+  #namePart(root, part) {
+    const data = part.data;
+    data.name = `${root.data.name}/${part.partName}`;
+    data.parent = part.partParentName !== "" ? `${root.data.name}/${part.partParentName}` : root.data.name;
+    data.lightmapName = `${readLightmapName(root.data)}/${part.partName}`;
+  }
+  async #expandPrefab(record, prefabKey, serial) {
+    const loadedList = [];
+    const fileList = [];
+    if (prefabKey !== "") {
+      const partList = await this.#createParts(record, record, "", [], fileList, serial);
+      this.#startFetching(partList, []);
+      try {
+        for (const part of partList) {
+          loadedList.push(await this.#loadObject(part, serial));
+        }
+      } catch (error) {
+        if (error !== STALE_TASK) {
+          loadedList.forEach((loaded) => this.#releaseLoaded(loaded));
+        }
+        throw error;
+      }
+    }
+    return { key: prefabKey, fileList, loadedList };
+  }
+  async #createParts(root, owner, ownerName, chainList, fileList, serial) {
+    const file = joinScenePath("", owner.data.prefab);
+    const nextChainList = [...chainList, file];
+    if (chainList.includes(file)) {
+      throw new System213.Error(`Scene3D: \uD504\uB9AC\uD339\uC774 \uC790\uC2E0\uC744 \uD488\uACE0 \uC788\uB2E4. (${nextChainList.join(" \u2192 ")})`);
+    }
+    const prefab = await this.#acquirePrefab(file, serial);
+    if (!fileList.includes(file)) {
+      fileList.push(file);
+    }
+    const readPartName = __name((name) => ownerName !== "" ? `${ownerName}/${name}` : name, "readPartName");
+    const partList = [];
+    for (const object of prefab.objects) {
+      const part = this.#createRecord(cloneSceneValue(object));
+      part.root = root;
+      part.partName = readPartName(object.name);
+      part.partParentName = isGiven(object.parent) ? readPartName(object.parent) : ownerName;
+      this.#namePart(root, part);
+      if (isGiven(object.prefab)) {
+        part.partList = await this.#createParts(root, part, part.partName, nextChainList, fileList, serial);
+      }
+      partList.push(part, ...part.partList);
+    }
+    return partList;
+  }
+  async #acquirePrefab(file, serial) {
+    const readyPrefab = this.#prefabTable.get(file);
+    if (readyPrefab !== void 0) {
+      return readyPrefab;
+    }
+    const bytes = await this.#readBytes(file);
+    this.#checkSerial(serial);
+    let data = null;
+    try {
+      data = parseSceneText(new System213.TextDecoder().decode(bytes));
+    } catch (error) {
+      throw new System213.Error(`Scene3D: \uD504\uB9AC\uD339 ${file} \uC744(\uB97C) \uC77D\uC9C0 \uBABB\uD588\uB2E4. (${error.message})`);
+    }
+    const colorSpace = isGiven(data.colorSpace) ? data.colorSpace : ColorSpace.gamma;
+    if (colorSpace !== this.#colorSpace) {
+      System213.console.warn(`Scene3D: \uD504\uB9AC\uD339 ${file} \uC758 \uC0C9 \uACF5\uAC04(${colorSpace})\uC774 \uC52C\uC758 \uC0C9 \uACF5\uAC04(${this.#colorSpace})\uACFC \uB2E4\uB985\uB2C8\uB2E4. \uC52C\uC758 \uC0C9 \uACF5\uAC04\uC73C\uB85C \uADF8\uB9BD\uB2C8\uB2E4.`);
+    }
+    const prefab = readScenePrefab(data, file);
+    this.#addPrefab(prefab);
+    return prefab;
+  }
+  #addPrefab(prefab) {
+    this.#prefabTable.set(prefab.file, prefab);
+    prefab.materials.forEach((material) => this.#prefabMaterialTable.set(material.name, material));
+  }
+  #forgetPrefab(file) {
+    const prefab = this.#prefabTable.get(file);
+    if (prefab !== void 0) {
+      this.#prefabTable.delete(file);
+      prefab.materials.forEach((material) => this.#prefabMaterialTable.delete(material.name));
+    }
+    this.#recordList.filter((record) => record.prefabFileList.includes(file)).forEach((record) => {
+      record.prefabKey = "";
+    });
+  }
+  async #loadObject(record, serial) {
     const data = record.data;
-    const sourceKey = this.#readSourceKey(data);
+    const sourceKey = this.#readSourceKey(record);
     let nextSource = null;
     if (sourceKey !== record.sourceKey) {
-      nextSource = { sourceKey, modelEntry: null, model: null, mesh: null, restBounds: null };
+      nextSource = { sourceKey, modelEntry: null, model: null, meshEntry: null, mesh: null, restBounds: null, isModelTaken: false };
       if (sourceKey.startsWith("model:")) {
         nextSource.modelEntry = await this.#acquireModel(sourceKey, this.#readModelPath(data), serial);
         nextSource.model = nextSource.modelEntry.source.createInstance();
         nextSource.restBounds = nextSource.modelEntry.restBounds;
       } else if (sourceKey !== "") {
-        this.#createMesh(data, nextSource);
+        nextSource.meshEntry = this.#acquireMesh(sourceKey, data);
+        nextSource.mesh = nextSource.meshEntry.mesh;
+        nextSource.restBounds = nextSource.meshEntry.restBounds;
       }
     }
-    const source = nextSource !== null ? nextSource : record;
-    let drawing = null;
     try {
-      drawing = await this.#createDrawing(data, source, serial);
+      const prefabKey = record.root === null && isGiven(data.prefab) ? `${joinScenePath("", data.prefab)}|${isGiven(data.lightmapName) ? data.lightmapName : ""}` : "";
+      const expansion = prefabKey !== record.prefabKey ? await this.#expandPrefab(record, prefabKey, serial) : null;
+      return { record, source: nextSource, drawing: await this.#createDrawing(data, nextSource !== null ? nextSource : record, serial), expansion };
     } catch (error) {
       if (nextSource !== null && error !== STALE_TASK) {
         this.#releaseSource(nextSource);
       }
       throw error;
     }
-    if (!this.#recordList.includes(record)) {
-      if (nextSource !== null) {
-        this.#releaseSource(nextSource);
-      }
-      return;
-    }
-    if (nextSource !== null) {
-      const previousSource = { modelEntry: record.modelEntry, model: record.model, mesh: record.mesh };
-      System213.Object.assign(record, nextSource, { appliedClipName: null });
-      this.#releaseSource(previousSource);
-      this.#refreshClip(record);
-    }
-    System213.Object.assign(record, drawing);
-    record.isPoseDirty = true;
-    this.#isLayoutDirty = true;
-    this.#isProbeDirty = true;
   }
-  #createMesh(data, source) {
+  #acquireMesh(key, data) {
+    let meshEntry = this.#meshTable.get(key);
+    if (meshEntry !== void 0) {
+      meshEntry.count += 1;
+      return meshEntry;
+    }
     const geometry = createSceneGeometry(data.mesh);
     const builder = new MeshBuilder();
     const outlineWidth = isGiven(data.mesh.outlineWidth) ? data.mesh.outlineWidth : 0;
     builder.addPart(geometry, Matrix4.createIdentity(), "#ffffff", outlineWidth > 0 ? { outlineWidth } : { hasOutline: false });
     const arrays = builder.readArrays();
-    source.mesh = this.#renderer.createMesh(this.#lightmapBake !== null ? this.#lightmapBake.readMeshArrays(data.name, arrays) : arrays);
-    source.restBounds = readPositionBounds(geometry.positions);
+    meshEntry = { key, mesh: this.#renderer.createMesh(this.#lightmapBake !== null ? this.#lightmapBake.readMeshArrays(readLightmapName(data), arrays) : arrays), restBounds: readPositionBounds(geometry.positions), count: 1 };
+    this.#meshTable.set(key, meshEntry);
+    return meshEntry;
+  }
+  #isOrderFixed(data) {
+    if (isDrawOrderFixed(data.drawOptions)) {
+      return true;
+    }
+    const materialNameList = readObjectMaterialNames(data);
+    return materialNameList.some((name) => {
+      const material = this.#findMaterial(name);
+      return material !== null && isDrawOrderFixed(material);
+    });
+  }
+  takeObjectModel(record) {
+    if (record.model !== null && !record.isModelTaken) {
+      record.isModelTaken = true;
+      this.#refreshPose(record);
+    }
+    return record.model;
+  }
+  #readDrawnModel(record) {
+    if (record.clipName !== null || isGiven(record.data.morphWeights) || record.isModelTaken || record.isOrderFixed) {
+      this.#refreshPose(record);
+      return record.model;
+    }
+    const modelEntry = record.modelEntry;
+    if (modelEntry.restModel === null) {
+      modelEntry.restModel = modelEntry.source.createInstance();
+      modelEntry.restModel.applyPose([]);
+    }
+    return modelEntry.restModel;
   }
   async #createDrawing(data, source, serial) {
     const objectOptions = readDrawOptions(isGiven(data.drawOptions) ? data.drawOptions : EMPTY_RECORD, COMMON_DRAW_OPTION_TABLE, EMPTY_TEXTURE_TABLE);
-    const lightmapOptions = this.#lightmapBake !== null ? this.#lightmapBake.readDrawOptions(isGiven(data.lightmapName) ? data.lightmapName : data.name) : {};
-    const drawing = { options: EMPTY_RECORD, drawableOptionsList: [], hiddenDrawableSet: null, isShadowCaster: objectOptions.castsShadow !== false };
+    const lightmapOptions = this.#lightmapBake !== null ? this.#lightmapBake.readDrawOptions(readLightmapName(data)) : {};
+    const drawing = { options: EMPTY_RECORD, drawableOptionsList: [], hiddenDrawableSet: null, isShadowCaster: objectOptions.castsShadow !== false, isOrderFixed: this.#isOrderFixed(data) };
     const readCastsShadow = __name((options) => {
       const material = options.material;
       return options.castsShadow !== false && (material === void 0 || material.getCastsShadow());
@@ -89816,13 +90454,19 @@ var Scene3D = class _Scene3D extends Object2 {
     if (source.modelEntry !== null) {
       this.#releaseModel(source.modelEntry);
     }
-    if (source.mesh !== null) {
-      this.#renderer.deleteMesh(source.mesh);
+    const meshEntry = source.meshEntry;
+    if (meshEntry !== null) {
+      meshEntry.count -= 1;
+      if (meshEntry.count <= 0) {
+        this.#meshTable.delete(meshEntry.key);
+        this.#renderer.deleteMesh(meshEntry.mesh);
+      }
     }
   }
   #releaseRecordSource(record) {
-    const source = { modelEntry: record.modelEntry, model: record.model, mesh: record.mesh };
-    System213.Object.assign(record, { sourceKey: "", modelEntry: null, model: null, mesh: null, restBounds: null, options: EMPTY_RECORD, drawableOptionsList: [], hiddenDrawableSet: null, clipName: null, appliedClipName: null });
+    const source = { modelEntry: record.modelEntry, model: record.model, meshEntry: record.meshEntry };
+    System213.Object.assign(record, { sourceKey: "", modelEntry: null, model: null, meshEntry: null, mesh: null, restBounds: null, isModelTaken: false, options: EMPTY_RECORD, drawableOptionsList: [], hiddenDrawableSet: null, clipName: null, appliedClipName: null });
+    record.isLayoutDirty = true;
     this.#releaseSource(source);
   }
   #refreshPose(record) {
@@ -90060,18 +90704,17 @@ var Scene3D = class _Scene3D extends Object2 {
       if (record.mesh !== null) {
         queue.addMesh(record.mesh, record.modelMatrix, record.options);
       } else if (record.model !== null) {
-        this.#refreshPose(record);
+        const model = this.#readDrawnModel(record);
         if (record.hiddenDrawableSet === null) {
-          queue.addSkinnedModel(record.model, record.modelMatrix, EMPTY_RECORD, record.drawableOptionsList);
+          queue.addSkinnedModel(model, record.modelMatrix, EMPTY_RECORD, record.drawableOptionsList);
         } else {
-          this.#addVisibleDrawables(record);
+          this.#addVisibleDrawables(record, model);
         }
       }
     }
   }
-  #addVisibleDrawables(record) {
+  #addVisibleDrawables(record, model) {
     const queue = this.#queue;
-    const model = record.model;
     const drawableList = model.getDrawableList();
     const skinList = model.getSkinList();
     const sharedLineId = queue.getItemCount() % SCREEN_OUTLINE_MAXIMUM_LINE_ID + 1;

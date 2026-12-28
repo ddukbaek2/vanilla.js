@@ -8,7 +8,8 @@ import { AssetPanel } from "./assetpanel.js";
 import { HierarchyPanel } from "./hierarchypanel.js";
 import { InspectorPanel } from "./inspectorpanel.js";
 import { parseId, readCameraView, readPlacement, writePlacements } from "./placement.js";
-import { readList, readFileTable, readValue, SceneLayout, writeTransform, writeValue } from "./scenedata.js";
+import { readList, readPrefabBytes, readValue, readWholeFileTable, SceneLayout, writeTransform, writeValue } from "./scenedata.js";
+import { composePrefabFileName, createPrefab, isPrefabLooped, readPrefabName, unpackPrefab } from "./prefabedits.js";
 import { SceneDocument, ViewMode } from "./scenedocument.js";
 import * as SceneEdits from "./sceneedits.js";
 import { canWriteFiles, chooseFiles, chooseSaveHandle, downloadBlob, readDroppedFiles, readFileName, readModelCredit, SCENE_FILE_SUFFIX, writeFolder, writeHandle } from "./scenefile.js";
@@ -46,6 +47,7 @@ const BUILTIN_SCENE_TABLE = {
 	realistic: { textName: "realisticScene", jsonText: realisticSceneText, picture: realisticPicture },
 	example: { textName: "exampleScene", jsonText: exampleSceneText, picture: examplePicture },
 };
+const JSON_FILE_PATTERN = /\.json$/i; // 씬과 프리팹.
 const MODEL_FILE_PATTERN = /\.(glb|vrm|fbx)$/i;
 const MODEL_EXTENSION_LIST = [".glb", ".vrm", ".fbx"];
 const ENVIRONMENT_FILE_PATTERN = /\.hdr$/i;
@@ -287,7 +289,7 @@ class SceneViewer {
 		});
 		this.#assetPanel = new AssetPanel(this.#document, {
 			execute: execute, click: (id) => this.#clickAsset(id), drag: (id, clientX, clientY) => this.#dragAsset(id, clientX, clientY), drop: (id) => this.#dropAsset(id), cancelDrag: () => this.#cancelAssetDrag(),
-			contextMenu: (clientX, clientY, id) => this.#openContextMenu(clientX, clientY, id), readThumbnail: (id) => this.#readThumbnail(id), readModelPathList: () => this.#readModelPathList(),
+			contextMenu: (clientX, clientY, id) => this.#openContextMenu(clientX, clientY, id), readThumbnail: (id) => this.#readThumbnail(id), readModelPathList: () => this.#readModelPathList(), readPrefabPathList: () => this.#readPrefabPathList(),
 		});
 		this.#animationBar = new AnimationBar(this.#document);
 		this.#toolbar = new ViewerToolbar(this);
@@ -419,11 +421,12 @@ class SceneViewer {
 		const command = (id, shortcut, options = {}) => ({ text: readViewerText(id), shortcut: shortcut, click: () => this.executeCommand(id, options.value), ...options });
 		const hasSelection = document.getSelection().length > 0;
 		const hasObjects = document.getSelectedObjectNameList().length > 0;
+		const hasPrefabs = document.getSelectedObjectNameList().some((name) => document.getLayout().findObject(name).prefab !== undefined);
 		const editOnly = (itemList) => this.#isEditing ? itemList : [];
 		const cameraNameList = readList(document.getData(), "cameras").map((camera) => camera.name);
 		return [
 			{ name: "file", itemList: [
-				command("newScene", "Alt+N"), command("openFiles", "Ctrl+O"), command("importModels"), null,
+				command("newScene", "Alt+N"), command("openFiles", "Ctrl+O"), command("importModels"), command("importPrefabs"), null,
 				command("save", "Ctrl+S"), command("saveAs", "Ctrl+Shift+S"), command("saveFolder"), null,
 				command("downloadScene"), command("downloadImage"), null, command("resetScene"),
 			] },
@@ -431,7 +434,8 @@ class SceneViewer {
 				{ name: "edit", itemList: [
 					{ ...command("undo", "Ctrl+Z", { isDisabled: !document.canUndo() }) }, { ...command("redo", "Ctrl+Shift+Z", { isDisabled: !document.canRedo() }) }, null,
 					command("duplicate", "Ctrl+D", { isDisabled: !hasSelection }), command("repeatDuplicate", "Ctrl+Shift+D", { isDisabled: !hasSelection }), command("rename", "F2", { isDisabled: !hasSelection }), command("delete", "Delete", { isDisabled: !hasSelection }), command("selectAll", "Ctrl+A"), null,
-					command("group", "Ctrl+G", { isDisabled: !hasObjects }), command("ungroup", "Ctrl+Shift+G", { isDisabled: !hasObjects }), command("dropToFloor", "End", { isDisabled: !hasSelection }), command("useSizeAsGrid", undefined, { isDisabled: !hasObjects }),
+					command("group", "Ctrl+G", { isDisabled: !hasObjects }), command("ungroup", "Ctrl+Shift+G", { isDisabled: !hasObjects }), null,
+					command("createPrefab", undefined, { isDisabled: !hasObjects }), command("unpackPrefab", undefined, { isDisabled: !hasPrefabs }), command("unpackPrefabCompletely", undefined, { isDisabled: !hasPrefabs }), null, command("dropToFloor", "End", { isDisabled: !hasSelection }), command("useSizeAsGrid", undefined, { isDisabled: !hasObjects }),
 				] },
 				{ name: "add", itemList: this.#readAddItems() },
 			]),
@@ -477,11 +481,18 @@ class SceneViewer {
 			], anchor);
 			return;
 		}
+		if (kind === "prefab") {
+			openMenu([
+				item("selectPrefabInstances", undefined, "prefab", key), { ...item("replacePrefab", undefined, undefined, key), isDisabled: this.#document.getSelectedObjectNameList().length === 0 },
+				{ ...item("savePrefabFile", undefined, "save", key), isDisabled: this.#document.getFileBytes(key) === null },
+			], anchor);
+			return;
+		}
 		const isObject = kind === "object";
 		const object = isObject ? this.#document.getLayout().findObject(key) : null;
 		openMenu([
 			item("frameSelection", "F", "focus"), ...(kind === "camera" ? [item("lookThrough", undefined, "eye", key), item("matchView", undefined, "camera", key)] : []), item("rename", "F2", "edit"), item("duplicate", "Ctrl+D", "duplicate"), item("repeatDuplicate", "Ctrl+Shift+D"),
-			...(isObject ? [null, item("group", "Ctrl+G", "folder"), ...(this.#document.getLayout().getChildNameList(key).length > 0 ? [item("ungroup", "Ctrl+Shift+G")] : []), item("addEmptyChild", undefined, undefined, key), item("dropToFloor", "End", "floor"), item(object.isVisible === false ? "show" : "hide", "H", object.isVisible === false ? "eye" : "eyeOff"), item(this.#isLocked(id) ? "unlock" : "lock", undefined, this.#isLocked(id) ? "unlock" : "lock"), ...(object.model !== undefined ? [item("replaceModel", undefined, "open", key)] : [])] : [item("dropToFloor", "End", "floor")]),
+			...(isObject ? [null, item("group", "Ctrl+G", "folder"), ...(this.#document.getLayout().getChildNameList(key).length > 0 ? [item("ungroup", "Ctrl+Shift+G")] : []), item("addEmptyChild", undefined, undefined, key), item("createPrefab", undefined, "prefab"), ...(object.prefab !== undefined ? [item("unpackPrefab", undefined, "unlink"), item("unpackPrefabCompletely")] : []), item("dropToFloor", "End", "floor"), item(object.isVisible === false ? "show" : "hide", "H", object.isVisible === false ? "eye" : "eyeOff"), item(this.#isLocked(id) ? "unlock" : "lock", undefined, this.#isLocked(id) ? "unlock" : "lock"), ...(object.model !== undefined ? [item("replaceModel", undefined, "open", key)] : [])] : [item("dropToFloor", "End", "floor")]),
 			null, { ...item("delete", "Delete", "trash"), isDangerous: true },
 		], anchor);
 	}
@@ -537,6 +548,19 @@ class SceneViewer {
 			}
 			case "importModels": {
 				return this.#importModels();
+			}
+			case "importPrefabs": {
+				return this.#importPrefabs();
+			}
+			case "savePrefabFile": {
+				return this.#savePrefabFile(value);
+			}
+			case "findPrefabAsset": {
+				if (!this.#panelTable.assets) {
+					this.executeCommand("panel.assets");
+				}
+				this.#assetPanel.showPrefab(value);
+				return;
 			}
 			case "findMissingFiles": {
 				return this.#findMissingFiles();
@@ -756,10 +780,80 @@ class SceneViewer {
 				this.#replaceModel(value);
 				return;
 			}
+			case "createPrefab":
+			case "replacePrefab": {
+				if (nameList.length > 0) {
+					this.#createPrefab(nameList, commandId === "replacePrefab" ? value : null);
+				}
+				return;
+			}
+			case "unpackPrefab":
+			case "unpackPrefabCompletely": {
+				this.#unpackPrefabs(nameList, commandId === "unpackPrefabCompletely");
+				return;
+			}
+			case "selectPrefabInstances": {
+				document.setSelection(layout.getObjects().filter((object) => object.prefab === value).map((object) => "object:" + object.name));
+				return;
+			}
 			default: {
 				System.console.warn("모르는 명령: " + commandId);
 			}
 		}
+	}
+
+	//==============================================================================
+	// 고른 것을 프리팹 파일로 만들고, 그 자리에 놓은 것으로 바꾸기. (path 를 주면 그 프리팹을 갈아 끼운다)
+	//==============================================================================
+	#createPrefab(nameList, replacedPath) {
+		const document = this.#document;
+		let data = document.getData();
+		let layout = document.getLayout();
+		const rootNameList = layout.readRootNameList(nameList);
+		let rootName = rootNameList[0];
+		if (rootNameList.length > 1) {
+			const bounds = this.#viewport.getPicker().getBranchBounds(rootNameList);
+			const center = bounds !== null ? readBoundsCenter(bounds) : [0, 0, 0];
+			const grouped = SceneEdits.group(data, layout, rootNameList, replacedPath !== null ? readPrefabName(replacedPath) : readViewerText("prefabNewName"), bounds !== null ? [center[0], bounds.minimum[1], center[2]] : center);
+			data = grouped.data;
+			rootName = grouped.selection[0].slice(7);
+			layout = new SceneLayout();
+			layout.setData(data);
+		}
+		const path = replacedPath !== null ? replacedPath : document.makeFilePath(composePrefabFileName(rootName));
+		const created = createPrefab(data, layout, rootName, path);
+		const bytes = new System.TextEncoder().encode(created.text);
+		if (isPrefabLooped(readPrefabBytes(bytes, path), document.readPrefab)) {
+			this.#toast(readViewerText("prefabLooped", [readPrefabName(path)]), { isError: true });
+			return;
+		}
+		document.change(replacedPath !== null ? "replacePrefab" : "createPrefab", created.data, { selection: ["object:" + rootName], fileList: [{ path: path, bytes: bytes }] });
+		const instanceCount = readList(created.data, "objects").filter((object) => object.prefab === path).length;
+		this.#toast(replacedPath !== null ? readViewerText("prefabReplaced", [readPrefabName(path), instanceCount]) : readViewerText("prefabCreated", [readPrefabName(path)]));
+		this.#assetPanel.showPrefab(path);
+	}
+
+	//==============================================================================
+	// 프리팹 풀기. (isWhole 이면 안에 든 프리팹까지 모두)
+	//==============================================================================
+	#unpackPrefabs(nameList, isWhole) {
+		const document = this.#document;
+		let data = document.getData();
+		const waitingList = [...nameList];
+		while (waitingList.length > 0) {
+			const name = waitingList.shift();
+			const object = readValue(data, ["objects", { name: name }]);
+			const prefab = object.prefab !== undefined ? document.readPrefab(object.prefab) : null;
+			if (prefab === null) {
+				continue;
+			}
+			const knownNameSet = new System.Set(readList(data, "objects").map((entry) => entry.name));
+			data = unpackPrefab(data, name, prefab);
+			if (isWhole) {
+				waitingList.push(name, ...readList(data, "objects").map((entry) => entry.name).filter((entry) => !knownNameSet.has(entry)));
+			}
+		}
+		document.change(isWhole ? "unpackPrefabCompletely" : "unpackPrefab", data);
 	}
 
 	changeSnap(values) {
@@ -1185,7 +1279,7 @@ class SceneViewer {
 	// 씬이 쓰는 모델의 저작자. (모델 파일에 적힌 것)
 	//==============================================================================
 	#showCredits() {
-		const creditList = System.Array.from(readFileTable(this.#document.getData())).filter(([path, kind]) => kind === "model" && this.#document.getFileBytes(path) !== null).map(([path]) => [readFileName(path), readModelCredit(this.#document.getFileBytes(path))]).filter(([, credit]) => credit !== "");
+		const creditList = System.Array.from(this.#document.readFileTable()).filter(([path, kind]) => kind === "model" && this.#document.getFileBytes(path) !== null).map(([path]) => [readFileName(path), readModelCredit(this.#document.getFileBytes(path))]).filter(([, credit]) => credit !== "");
 		const text = creditList.map(([name, credit]) => `${name}: ${credit}`).join("  ");
 		this.#creditElement.textContent = text;
 		this.#creditElement.title = text;
@@ -1301,14 +1395,16 @@ class SceneViewer {
 	//==============================================================================
 	/**
 	 * @param { Map<string, File> } fileTable - 경로 → 파일.
-	 * @param { Array<number> | null } [point] - 놓은 자리. (창의 점, 없으면 화면 가운데)
+	 * @param { Array<number> | null } [point] - 놓은 자리. (창의 점, 없으면 화면 가운데, 애셋 칸이면 씬 파일을 프리팹으로 들인다)
+	 * @param { boolean } [isPrefabImport] - 씬 파일을 열지 않고 프리팹으로 들일지.
 	 */
-	async openFiles(fileTable, point = null) {
+	async openFiles(fileTable, point = null, isPrefabImport = false) {
 		for (const [path, file] of fileTable) {
 			this.#droppedFileTable.set(path, file);
 		}
 		const pathList = System.Array.from(fileTable.keys());
-		const scenePath = pathList.find((path) => path.toLowerCase().endsWith(".json"));
+		const jsonPathList = pathList.filter((path) => JSON_FILE_PATTERN.test(path));
+		const scenePath = await this.#findScenePath(jsonPathList, fileTable, point, isPrefabImport);
 		const modelPathList = pathList.filter((path) => MODEL_FILE_PATTERN.test(path));
 		const environmentPath = pathList.find((path) => ENVIRONMENT_FILE_PATTERN.test(path));
 		const texturePathList = pathList.filter((path) => TEXTURE_FILE_PATTERN.test(path));
@@ -1322,7 +1418,14 @@ class SceneViewer {
 			this.#fileHandle = null;
 			this.#leaveStart();
 			await this.#openScene({ key: scenePath, name: readFileName(scenePath).replace(SCENE_FILE_SUFFIX, "").replace(/\.json$/i, ""), jsonText: jsonText, readFile: (path) => this.#readDroppedFile(directory, path) });
-			const unusedPathList = modelPathList.filter((path) => !this.#document.toText().includes(System.JSON.stringify(readFileName(path)).slice(1, -1)));
+			const usedNameSet = new System.Set(this.#readUsedPathList().map(readFileName));
+			const unusedPathList = modelPathList.filter((path) => !usedNameSet.has(readFileName(path)));
+			for (const path of jsonPathList.filter((entry) => entry !== scenePath && !usedNameSet.has(readFileName(entry)))) {
+				const bytes = await readBytes(path);
+				if (readPrefabBytes(bytes, readFileName(path)) !== null) {
+					this.#document.addFile(readFileName(path), bytes);
+				}
+			}
 			if (!this.#isEditing && unusedPathList.length > 0) {
 				await this.openModel(readFileName(unusedPathList[0]), await readBytes(unusedPathList[0]));
 			}
@@ -1333,9 +1436,10 @@ class SceneViewer {
 			}
 			return;
 		}
+		await this.#importPrefabFiles(jsonPathList, readBytes);
 		// 씬이 찾던 파일이면 제자리에 넣는다.
 		const restPathList = [];
-		for (const path of [...modelPathList, ...(environmentPath !== undefined ? [environmentPath] : []), ...texturePathList, ...pathList.filter((entry) => ![...modelPathList, environmentPath, ...texturePathList].includes(entry))]) {
+		for (const path of [...modelPathList, ...(environmentPath !== undefined ? [environmentPath] : []), ...texturePathList, ...pathList.filter((entry) => ![...jsonPathList, ...modelPathList, environmentPath, ...texturePathList].includes(entry))]) {
 			const missingPath = this.#document.getMissingFileList().find((entry) => readFileName(entry) === readFileName(path));
 			if (missingPath !== undefined) {
 				this.#document.setFile(missingPath, await readBytes(path));
@@ -1389,6 +1493,61 @@ class SceneViewer {
 			else {
 				this.#toast(readViewerText("unknownFile", [name]), { isError: true });
 			}
+		}
+	}
+
+	//==============================================================================
+	// 놓은 씬 파일 가운데 열 것. (프리팹으로 들일 것뿐이면 undefined)
+	// - 다른 파일이 프리팹으로 쓰는 것은 열 씬이 아니다. 하나만 놓았는데 지금 씬이 쓰는 프리팹이면 그 프리팹을 갈아 끼운다.
+	//==============================================================================
+	async #findScenePath(jsonPathList, fileTable, point, isPrefabImport) {
+		const element = point !== null ? System.document.elementFromPoint(point[0], point[1]) : null;
+		if (isPrefabImport || jsonPathList.length === 0 || (element !== null && element.closest(".assetPanel") !== null)) {
+			return undefined;
+		}
+		if (jsonPathList.length === 1) {
+			const isKnown = !this.#isStarting && this.#readPrefabPathList().some((path) => readFileName(path) === readFileName(jsonPathList[0]));
+			return isKnown ? undefined : jsonPathList[0];
+		}
+		const usedNameSet = new System.Set();
+		const viewedPathSet = new System.Set(); // 카메라나 빛이 있는 씬. (프리팹 파일에는 없다)
+		for (const path of jsonPathList) {
+			const data = readSceneData(await fileTable.get(path).text());
+			readList(data, "objects").filter((object) => typeof object.prefab === "string").forEach((object) => usedNameSet.add(readFileName(object.prefab)));
+			if (readList(data, "cameras").length > 0 || (data.light !== undefined && data.light !== null)) {
+				viewedPathSet.add(path);
+			}
+		}
+		const topPathList = jsonPathList.filter((path) => !usedNameSet.has(readFileName(path)));
+		return [topPathList.find((path) => viewedPathSet.has(path)), ...topPathList, ...jsonPathList].find((path) => path !== undefined);
+	}
+
+	//==============================================================================
+	// 씬 파일을 프리팹으로 들이기. (이름이 같은 프리팹이 있으면 갈아 끼운다)
+	//==============================================================================
+	async #importPrefabFiles(pathList, readBytes) {
+		let shownPath = null;
+		for (const path of pathList) {
+			const name = readFileName(path);
+			const bytes = await readBytes(path);
+			if (readPrefabBytes(bytes, name) === null) {
+				this.#toast(readViewerText("prefabUnreadable", [name]), { isError: true });
+				continue;
+			}
+			const knownPath = this.#readPrefabPathList().find((entry) => readFileName(entry) === name);
+			const usedPath = knownPath !== undefined ? knownPath : name;
+			if (isPrefabLooped(readPrefabBytes(bytes, usedPath), this.#document.readPrefab)) {
+				this.#toast(readViewerText("prefabLooped", [readPrefabName(name)]), { isError: true });
+				continue;
+			}
+			this.#document.setFile(usedPath, bytes);
+			this.#document.markFilesSaved([usedPath]); // 디스크에 있는 것이다.
+			this.#toast(readViewerText(knownPath !== undefined ? "prefabUpdated" : "prefabImported", [readPrefabName(name)]));
+			shownPath = usedPath;
+		}
+		if (shownPath !== null) {
+			await this.#document.waitUntilIdle();
+			this.#assetPanel.showPrefab(shownPath);
 		}
 	}
 
@@ -1521,7 +1680,7 @@ class SceneViewer {
 		this.#showStatus(readViewerText("loading"));
 		const path = this.#document.addFile(name, bytes);
 		try {
-			const measured = await this.#measureModel(path);
+			const measured = await this.#measure("model:" + path);
 			const item = this.#createModelItem(path, measured);
 			const position = this.#viewport.readDropPosition(point !== null ? point[0] : null, point !== null ? point[1] : null, item);
 			const added = item.add(this.#document.getData(), position);
@@ -1543,17 +1702,18 @@ class SceneViewer {
 	}
 
 	//==============================================================================
-	// 모델의 치수와 그림. (한 번 재면 담아 둔다)
+	// 모델과 프리팹의 치수와 그림. (한 번 재면 쓰는 파일이 바뀔 때까지 담아 둔다)
 	//==============================================================================
-	async #measureModel(path) {
-		const id = "model:" + path;
-		const bytes = this.#document.getFileBytes(path);
+	async #measure(id) {
+		const { kind, key } = parseId(id);
+		const object = { [kind]: key };
+		const source = System.Array.from(readWholeFileTable({ objects: [object] }, this.#document.readPrefab).keys(), (path) => this.#document.getFileBytes(path));
 		const known = this.#thumbnailTable.get(id);
-		if (known !== undefined && known.source === bytes) {
+		if (known !== undefined && known.source.length === source.length && known.source.every((bytes, index) => bytes === source[index])) {
 			return known.promise;
 		}
-		const entry = { source: bytes, url: null, promise: null };
-		entry.promise = this.#thumbnailMaker.make({ model: path }, null, async (filePath) => {
+		const entry = { source: source, url: null, promise: null };
+		entry.promise = this.#thumbnailMaker.make(object, null, async (filePath) => {
 			const heldBytes = this.#document.getFileBytes(filePath);
 			return heldBytes !== null ? heldBytes : this.#readLinkedFile(filePath);
 		}).then((result) => {
@@ -1572,11 +1732,11 @@ class SceneViewer {
 		if (this.#document.getScene() === null || kind === "create") {
 			return null;
 		}
-		if (kind === "model") {
-			if (this.#document.getFileBytes(key) === null) {
+		if (kind === "model" || kind === "prefab") {
+			if (this.#document.getFileBytes(key) === null || this.#document.hasMissingFile({ [kind]: key })) {
 				return null;
 			}
-			this.#measureModel(key).catch(() => {});
+			this.#measure(id).catch(() => {});
 			return this.#thumbnailTable.get(id).url;
 		}
 		const source = kind === "mesh" ? key : readValue(this.#document.getData(), ["materials", { name: key }]);
@@ -1597,8 +1757,16 @@ class SceneViewer {
 	}
 
 	#readModelPathList() {
-		const usedList = System.Array.from(readFileTable(this.#document.getData())).filter(([path, kind]) => kind === "model").map(([path]) => path);
-		return System.Array.from(new System.Set([...usedList, ...this.#document.getFilePathList().filter((path) => MODEL_FILE_PATTERN.test(path))]));
+		return this.#readPathList("model", MODEL_FILE_PATTERN);
+	}
+
+	#readPrefabPathList() {
+		return this.#readPathList("prefab", JSON_FILE_PATTERN);
+	}
+
+	#readPathList(usedKind, pattern) {
+		const usedList = System.Array.from(this.#document.readFileTable()).filter(([, kind]) => kind === usedKind).map(([path]) => path);
+		return System.Array.from(new System.Set([...usedList, ...this.#document.getFilePathList().filter((path) => pattern.test(path))]));
 	}
 
 	//==============================================================================
@@ -1612,6 +1780,10 @@ class SceneViewer {
 		if (kind === "model") {
 			const measured = this.#thumbnailTable.get(id);
 			return measured !== undefined && measured.bounds !== undefined && measured.bounds !== null ? this.#createModelItem(key, measured) : null;
+		}
+		if (kind === "prefab") {
+			const measured = this.#thumbnailTable.get(id);
+			return measured !== undefined && measured.bounds !== undefined ? { bounds: measured.bounds, add: (data, position) => SceneEdits.addObjects(data, [writeTransform({ name: readPrefabName(key), prefab: key }, { position: position })]) } : null;
 		}
 		switch (key) {
 			case "pointLight":
@@ -1662,7 +1834,8 @@ class SceneViewer {
 			this.#document.setSelection([id]);
 			return;
 		}
-		if (id.startsWith("model:") && this.#document.getFileBytes(id.slice(6)) === null) {
+		const { kind, key } = parseId(id);
+		if ((kind === "model" || kind === "prefab") && this.#document.hasMissingFile({ [kind]: key })) {
 			this.executeCommand("findMissingFiles");
 			return;
 		}
@@ -1795,6 +1968,13 @@ class SceneViewer {
 		}
 	}
 
+	async #importPrefabs() {
+		const chosenList = await chooseFiles({ extensions: [".json", ...MODEL_EXTENSION_LIST, ".png", ".jpg", ".jpeg", ".webp"], isMultiple: true });
+		if (chosenList.length > 0) {
+			await this.openFiles(new System.Map(chosenList.map(({ file }) => [file.name, file])), null, true);
+		}
+	}
+
 	async #findMissingFiles() {
 		const missingList = this.#document.getMissingFileList();
 		const chosenList = await chooseFiles({ extensions: System.Array.from(new System.Set(missingList.map((path) => path.slice(path.lastIndexOf(".")).toLowerCase()))), isMultiple: true });
@@ -1858,14 +2038,15 @@ class SceneViewer {
 	// 씬과 함께 두어야 하는 파일 알리기.
 	//==============================================================================
 	#tellNeededFiles() {
-		const pathList = this.#readUsedPathList();
+		const madePathList = this.#document.getMadeFileList();
+		const pathList = madePathList.length > 0 ? madePathList : this.#readUsedPathList();
 		if (pathList.length > 0) {
-			this.#toast(readViewerText("neededFiles", [pathList.slice(0, 3).join(", ") + (pathList.length > 3 ? " ..." : "")]), canWriteFiles() ? { action: { text: readViewerText("saveFolderShort"), click: () => this.executeCommand("saveFolder") } } : {});
+			this.#toast(readViewerText(madePathList.length > 0 ? "prefabFilesUnsaved" : "neededFiles", [pathList.slice(0, 3).join(", ") + (pathList.length > 3 ? " ..." : "")]), canWriteFiles() ? { action: { text: readViewerText("saveFolderShort"), click: () => this.executeCommand("saveFolder") } } : {});
 		}
 	}
 
 	#readUsedPathList() {
-		return [...readFileTable(this.#document.getData()).keys(), ...this.#document.getLinkedFileList()];
+		return [...this.#document.readFileTable().keys(), ...this.#document.getLinkedFileList()];
 	}
 
 	//==============================================================================
@@ -1873,7 +2054,8 @@ class SceneViewer {
 	//==============================================================================
 	async #saveFolder() {
 		const fileTable = new System.Map([[this.readSceneName() + SCENE_FILE_SUFFIX, this.#document.toText()]]);
-		for (const path of this.#readUsedPathList()) {
+		const madePathList = this.#document.getMadeFileList();
+		for (const path of [...this.#readUsedPathList(), ...madePathList]) {
 			const bytes = this.#document.getFileBytes(path);
 			if (bytes !== null) {
 				fileTable.set(path, bytes);
@@ -1885,11 +2067,13 @@ class SceneViewer {
 					downloadBlob(new System.Blob([contents]), readFileName(path));
 				}
 				this.#document.markSaved();
+				this.#document.markFilesSaved(madePathList);
 				return;
 			}
 			const folderName = await writeFolder(fileTable);
 			if (folderName !== null) {
 				this.#document.markSaved();
+				this.#document.markFilesSaved(madePathList);
 				this.#showStatus(readViewerText("savedFolder", [folderName, fileTable.size]));
 			}
 		}
@@ -1899,10 +2083,39 @@ class SceneViewer {
 	}
 
 	//==============================================================================
-	// 씬 파일로 내려받기.
+	// 프리팹 파일 하나 저장.
+	//==============================================================================
+	async #savePrefabFile(path) {
+		const bytes = this.#document.getFileBytes(path);
+		try {
+			if (canWriteFiles()) {
+				const handle = await chooseSaveHandle(readPrefabName(path));
+				if (handle === null) {
+					return;
+				}
+				await writeHandle(handle, bytes);
+				this.#showStatus(readViewerText("saved", [handle.name]));
+			}
+			else {
+				downloadBlob(new System.Blob([bytes], { type: "application/json" }), readFileName(path));
+			}
+			this.#document.markFilesSaved([path]);
+		}
+		catch (error) {
+			this.#reportError(error);
+		}
+	}
+
+	//==============================================================================
+	// 씬 파일로 내려받기. (만든 프리팹 파일도 함께)
 	//==============================================================================
 	downloadScene() {
 		if (this.#document.getScene() !== null) {
+			const madePathList = this.#document.getMadeFileList();
+			for (const path of madePathList) {
+				downloadBlob(new System.Blob([this.#document.getFileBytes(path)], { type: "application/json" }), readFileName(path));
+			}
+			this.#document.markFilesSaved(madePathList);
 			downloadBlob(new System.Blob([this.#document.toText()], { type: "application/json" }), this.readSceneName() + SCENE_FILE_SUFFIX);
 			this.#document.markSaved();
 		}
@@ -1967,6 +2180,18 @@ function readStoredLayout() {
 }
 
 //==============================================================================
+// 씬 파일의 글 읽기. (깨진 것이면 빈 문서, 열 때 까닭을 알린다)
+//==============================================================================
+function readSceneData(jsonText) {
+	try {
+		return parseSceneText(jsonText);
+	}
+	catch {
+		return {};
+	}
+}
+
+//==============================================================================
 // 씬이나 모델의 주소에서 본 파일의 주소.
 //==============================================================================
 function composeFileAddress(path, baseAddress) {
@@ -1991,7 +2216,7 @@ function attachModel(data, path) {
 	if (slot === null) {
 		return { ...data, objects: [...readList(data, "objects"), { name: "model", isSlot: true, model: path }] };
 	}
-	const { animation, mesh, ...rest } = slot;
+	const { animation, mesh, prefab, ...rest } = slot;
 	return writeValue(data, ["objects", { name: slot.name }], { ...rest, model: path });
 }
 

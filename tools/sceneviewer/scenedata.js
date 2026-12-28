@@ -2,7 +2,7 @@
 // 포함 모듈 목록.
 //==============================================================================
 const System = globalThis;
-import { isSameSceneValue, joinScenePath, SceneSection3D } from "../../src/graphics3d/scene3ddocument.js";
+import { isSameSceneValue, joinScenePath, parseSceneText, readScenePrefab, SceneSection3D } from "../../src/graphics3d/scene3ddocument.js";
 import { composeMatrix, decomposeMatrix, IDENTITY_MATRIX, IDENTITY_QUATERNION, invertMatrix, multiplyMatrix, normalizeQuaternion, ONE_VECTOR, roundVector, ZERO_VECTOR } from "./scenemath.js";
 
 
@@ -19,7 +19,10 @@ import { composeMatrix, decomposeMatrix, IDENTITY_MATRIX, IDENTITY_QUATERNION, i
 //==============================================================================
 export const POSITION_DIGIT_COUNT = 4;
 export const ROTATION_DIGIT_COUNT = 6;
-const PRUNED_GROUP_SET = new System.Set(["drawOptions"]); // 비면 칸째 지우는 묶음. (빈 객체와 없는 것이 같은 뜻인 것만)
+const PRUNED_GROUP_SET = new System.Set(["drawOptions", "userData"]); // 비면 칸째 지우는 묶음. (빈 객체와 없는 것이 같은 뜻인 것만)
+const INDEXED_FIND_COUNT = 8; // 한 목록에서 이만큼 넘게 찾으면 이름표를 만든다.
+
+const nameIndexCache = new System.WeakMap(); // 이름 있는 목록 → { findCount, indexTable }.
 
 
 //==============================================================================
@@ -27,9 +30,29 @@ const PRUNED_GROUP_SET = new System.Set(["drawOptions"]); // 비면 칸째 지�
 //==============================================================================
 //==============================================================================
 // 경로 한 마디가 가리키는 열쇠.
+// - 목록은 고칠 때마다 새로 지어지므로, 같은 목록을 여러 번 찾을 때만 이름표를 만들어 쓴다. (물체가 많은 씬에서 여럿을 고른 칸들이 저마다 처음부터 훑지 않게)
 //==============================================================================
 function readKey(container, part) {
-	return typeof part === "object" ? container.findIndex((item) => item.name === part.name) : part;
+	if (typeof part !== "object") {
+		return part;
+	}
+	const cached = nameIndexCache.get(container);
+	if (cached === undefined) {
+		nameIndexCache.set(container, { findCount: 1, indexTable: null });
+	}
+	else if (cached.indexTable === null) {
+		cached.findCount += 1;
+		if (cached.findCount > INDEXED_FIND_COUNT) {
+			cached.indexTable = new System.Map(container.map((item, index) => [item.name, index]));
+		}
+	}
+	else {
+		const index = cached.indexTable.get(part.name);
+		if (index !== undefined && container[index] !== undefined && container[index].name === part.name) {
+			return index;
+		}
+	}
+	return container.findIndex((item) => item.name === part.name);
 }
 
 //==============================================================================
@@ -212,11 +235,11 @@ export function readList(data, name) {
 }
 
 //==============================================================================
-// 씬이 읽는 파일의 경로들. (모델, 텍스처, 환경 그림, 색 표, 구운 것)
+// 씬이 읽는 파일의 경로들. (모델, 프리팹, 텍스처, 환경 그림, 색 표, 구운 것, 프리팹 안의 것은 readWholeFileTable)
 //==============================================================================
 /**
  * @param { object } data - 씬 문서.
- * @returns { Map<string, string> } 경로 → 갈래. ("model", "texture", "environment", "data")
+ * @returns { Map<string, string> } 경로 → 갈래. ("model", "prefab", "texture", "environment", "data")
  */
 export function readFileTable(data) {
 	const fileTable = new System.Map();
@@ -225,8 +248,8 @@ export function readFileTable(data) {
 			fileTable.set(joinScenePath("", path), kind);
 		}
 	};
-	for (const object of readList(data, "objects")) {
-		add(object.model, "model");
+	for (const name of ["model", "prefab"]) {
+		new System.Set(readList(data, "objects").map((object) => object[name])).forEach((path) => add(path, name));
 	}
 	const usedMaterialSet = new System.Set(readList(data, "objects").flatMap((object) => [object.material, ...(System.Array.isArray(object.drawableMaterials) ? object.drawableMaterials.map((entry) => entry.material) : [])]));
 	for (const material of readList(data, "materials")) {
@@ -250,6 +273,44 @@ export function readFileTable(data) {
 }
 
 //==============================================================================
+// 프리팹 안의 것까지 씬이 읽는 파일의 경로들.
+//==============================================================================
+/**
+ * @param { object } data - 씬 문서.
+ * @param { Function } readPrefab - (경로) => 읽은 프리팹 | null.
+ * @returns { Map<string, string> } 경로 → 갈래.
+ */
+export function readWholeFileTable(data, readPrefab) {
+	const fileTable = readFileTable(data);
+	for (const [path, kind] of fileTable) { // 도는 동안 넣은 것도 이어서 돈다.
+		const prefab = kind === "prefab" ? readPrefab(path) : null;
+		for (const [innerPath, innerKind] of prefab !== null ? readFileTable(prefab) : []) {
+			if (!fileTable.has(innerPath)) {
+				fileTable.set(innerPath, innerKind);
+			}
+		}
+	}
+	return fileTable;
+}
+
+//==============================================================================
+// 프리팹 파일 읽기. (엔진이 펼치는 꼴로, 재질은 "파일#이름", 경로는 씬에서 본 것)
+//==============================================================================
+/**
+ * @param { Uint8Array } bytes - 파일의 바이트.
+ * @param { string } path - 씬에서 본 그 파일의 경로.
+ * @returns { object | null } { file, materials, objects }. (씬 파일이 아니면 null)
+ */
+export function readPrefabBytes(bytes, path) {
+	try {
+		return readScenePrefab(parseSceneText(new System.TextDecoder().decode(bytes)), path);
+	}
+	catch {
+		return null;
+	}
+}
+
+//==============================================================================
 // 재질의 텍스처 칸 이름들과 그 경로.
 //==============================================================================
 export function readTextureNameList(material) {
@@ -268,15 +329,11 @@ export function readTexturePath(value) {
 //==============================================================================
 /**
  * @param { object } object - 물체.
- * @param { Set<string> } missingFileSet - 없는 파일의 경로.
- * @returns { object } 모델을 뺀 물체. (없는 파일이 아니면 그대로)
+ * @param { Set<string> } missingFileSet - 없는 파일의 경로. (안의 파일이 없는 프리팹까지)
+ * @returns { object } 모델과 프리팹을 뺀 물체. (없는 파일이 아니면 그대로)
  */
 export function stripMissingModel(object, missingFileSet) {
-	if (typeof object.model !== "string" || !missingFileSet.has(joinScenePath("", object.model))) {
-		return object;
-	}
-	const { model, ...rest } = object;
-	return rest;
+	return ["model", "prefab"].reduce((result, name) => typeof object[name] === "string" && missingFileSet.has(joinScenePath("", object[name])) ? writeValue(result, [name], undefined) : result, object);
 }
 
 export function stripMissingTextures(material, missingFileSet) {

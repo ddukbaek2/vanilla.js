@@ -4,8 +4,9 @@
 const System = globalThis;
 import { createSceneGeometry } from "../../src/graphics3d/scene3dsettings.js";
 import { readFitTransform, readPositionBounds } from "../../src/graphics3d/scene3dbounds.js";
+import { readTransform } from "./scenedata.js";
 import {
-	addVector, composeMatrix, dotVector, IDENTITY_QUATERNION, intersectRayBounds, intersectRayTriangles, invertMatrix, multiplyMatrix, normalizeVector, scaleVector, transformBounds, transformDirection, transformPoint, uniteBounds,
+	addVector, composeMatrix, dotVector, IDENTITY_MATRIX, IDENTITY_QUATERNION, intersectRayBounds, intersectRayTriangles, invertMatrix, multiplyMatrix, normalizeQuaternion, normalizeVector, scaleVector, transformBounds, transformDirection, transformPoint, uniteBounds,
 } from "./scenemath.js";
 
 
@@ -28,6 +29,7 @@ export class ScenePicker {
 	/** @private @type { Map<string, object> } */ #shapeCache; // 도형의 치수 → 같은 것.
 	/** @private @type { WeakMap<object, object> } */ #poseCache; // SkinnedModel → { time, clipName, partList }.
 	/** @private @type { WeakMap<object, object> } */ #fitCache; // 물체의 문서 → { model, bounds, fitMatrix }.
+	/** @private @type { WeakMap<object, Array<object>> } */ #prefabCache; // 프리팹 안의 첫 물체 → 보이는 모양들. (프리팹을 다시 펼치면 물체가 새것이라 저절로 낡는다)
 
 	/**
 	 * @param { SceneDocument } document - 고치고 있는 씬.
@@ -38,6 +40,7 @@ export class ScenePicker {
 		this.#shapeCache = new System.Map();
 		this.#poseCache = new System.WeakMap();
 		this.#fitCache = new System.WeakMap();
+		this.#prefabCache = new System.WeakMap();
 	}
 
 	//==============================================================================
@@ -65,16 +68,11 @@ export class ScenePicker {
 	//==============================================================================
 	// 모델과 그 맞춤. (다 읽지 않았으면 null)
 	//==============================================================================
-	readModelFit(name) {
-		const object = this.#document.getLayout().findObject(name);
-		if (object === null || object.model === undefined || this.#document.getScene() === null) {
-			return null;
-		}
+	#readModelFit({ object, sceneObject }) {
 		const cached = this.#fitCache.get(object);
 		if (cached !== undefined) {
 			return cached;
 		}
-		const sceneObject = this.#document.getScene().findObject(name);
 		const model = sceneObject !== null ? sceneObject.getModel() : null;
 		const bounds = model !== null ? sceneObject.getModelBounds() : null;
 		if (bounds === null) {
@@ -93,23 +91,78 @@ export class ScenePicker {
 	}
 
 	//==============================================================================
-	// 물체 좌표의 상자. (모델은 맞춘 크기까지, 모양이 없으면 null)
+	// 물체가 그리는 모양들. (도형이나 모델이면 하나, 프리팹이면 안의 보이는 것 모두, 빈 물체면 없다)
 	//==============================================================================
-	getLocalBounds(name) {
-		const object = this.#document.getLayout().findObject(name);
-		if (object === null) {
-			return null;
+	/**
+	 * @param { string } name - 문서에 있는 물체의 이름.
+	 * @returns { Array<object> } { object (물체의 값), sceneObject, matrix (월드) }.
+	 */
+	readShapeList(name) {
+		const layout = this.#document.getLayout();
+		const object = layout.findObject(name);
+		const scene = this.#document.getScene();
+		if (object === null || scene === null) {
+			return [];
 		}
-		if (object.mesh !== undefined) {
-			return this.readMeshGeometry(object.mesh).bounds;
+		if (object.mesh !== undefined || object.model !== undefined) {
+			return [{ object: object, sceneObject: scene.findObject(name), matrix: layout.getWorldMatrix(name) }];
 		}
-		const fit = this.readModelFit(name);
+		if (object.prefab === undefined) {
+			return [];
+		}
+		const worldMatrix = layout.getWorldMatrix(name);
+		return this.#readPrefabShapes(scene.findObject(name)).map((shape) => ({ object: shape.object, sceneObject: shape.sceneObject, matrix: multiplyMatrix(worldMatrix, shape.localMatrix) }));
+	}
+
+	//==============================================================================
+	// 프리팹 안의 보이는 모양들. (놓은 물체에서 본 행렬, 다 읽지 않았으면 빈 배열)
+	//==============================================================================
+	#readPrefabShapes(rootObject) {
+		const partList = rootObject !== null ? rootObject.getPrefabObjectList() : [];
+		if (partList.length === 0) {
+			return [];
+		}
+		const cached = this.#prefabCache.get(partList[0]);
+		if (cached !== undefined) {
+			return cached;
+		}
+		const partTable = new System.Map(); // 이름 → { matrix, isShown }. (부모가 늘 먼저 있는 것은 아니라 찾을 때 셈한다)
+		const settingsTable = new System.Map(partList.map((part) => [part.getName(), part.getSettings()]));
+		const read = (partName) => {
+			const settings = settingsTable.get(partName);
+			if (settings === undefined) {
+				return { matrix: IDENTITY_MATRIX, isShown: true }; // 놓은 물체.
+			}
+			if (!partTable.has(partName)) {
+				const parent = read(settings.parent);
+				const transform = readTransform(settings);
+				partTable.set(partName, { matrix: multiplyMatrix(parent.matrix, composeMatrix(transform.position, normalizeQuaternion(transform.rotation), transform.scale)), isShown: parent.isShown && settings.isVisible !== false });
+			}
+			return partTable.get(partName);
+		};
+		const shapeList = partList.map((part) => ({ object: settingsTable.get(part.getName()), sceneObject: part, ...read(part.getName()) })).filter((part) => part.isShown && (part.object.mesh !== undefined || part.object.model !== undefined)).map((part) => ({ object: part.object, sceneObject: part.sceneObject, localMatrix: part.matrix }));
+		this.#prefabCache.set(partList[0], shapeList);
+		return shapeList;
+	}
+
+	//==============================================================================
+	// 모양 하나의 물체 좌표의 상자. (모델은 맞춘 크기까지, 다 읽지 않았으면 null)
+	//==============================================================================
+	#readShapeBounds(shape) {
+		if (shape.object.mesh !== undefined) {
+			return this.readMeshGeometry(shape.object.mesh).bounds;
+		}
+		const fit = this.#readModelFit(shape);
 		return fit === null ? null : (fit.fitMatrix !== null ? transformBounds(fit.fitMatrix, fit.bounds) : fit.bounds);
 	}
 
 	getWorldBounds(name) {
-		const bounds = this.getLocalBounds(name);
-		return bounds !== null ? transformBounds(this.#document.getLayout().getWorldMatrix(name), bounds) : null;
+		let bounds = null;
+		for (const shape of this.readShapeList(name)) {
+			const shapeBounds = this.#readShapeBounds(shape);
+			bounds = shapeBounds !== null ? uniteBounds(bounds, transformBounds(shape.matrix, shapeBounds)) : bounds;
+		}
+		return bounds;
 	}
 
 	//==============================================================================
@@ -127,32 +180,29 @@ export class ScenePicker {
 	//==============================================================================
 	// 그리는 모양과 행렬. (테두리와 뼈대 선)
 	//==============================================================================
-	readDrawItem(name) {
-		const object = this.#document.getLayout().findObject(name);
-		if (object === null) {
-			return null;
+	readDrawItemList(name) {
+		return this.readShapeList(name).map((shape) => this.#readDrawItem(shape)).filter((item) => item !== null);
+	}
+
+	#readDrawItem(shape) {
+		if (shape.object.mesh !== undefined) {
+			return { mesh: shape.object.mesh, matrix: shape.matrix };
 		}
-		const worldMatrix = this.#document.getLayout().getWorldMatrix(name);
-		if (object.mesh !== undefined) {
-			return { mesh: object.mesh, matrix: worldMatrix };
-		}
-		const fit = this.readModelFit(name);
+		const fit = this.#readModelFit(shape);
 		if (fit === null) {
 			return null;
 		}
-		const model = this.#document.getScene().findObject(name).getModel();
-		return model !== null ? { model: model, matrix: fit.fitMatrix !== null ? multiplyMatrix(worldMatrix, fit.fitMatrix) : worldMatrix } : null;
+		const model = shape.sceneObject.getModel();
+		return model !== null ? { model: model, matrix: fit.fitMatrix !== null ? multiplyMatrix(shape.matrix, fit.fitMatrix) : shape.matrix } : null;
 	}
 
 	//==============================================================================
 	// 물체의 세모들. (모델은 지금 자세로)
 	//==============================================================================
-	readPartList(name) {
-		const object = this.#document.getLayout().findObject(name);
-		if (object !== null && object.mesh !== undefined) {
+	#readPartList({ object, sceneObject }) {
+		if (object.mesh !== undefined) {
 			return [this.readMeshGeometry(object.mesh)];
 		}
-		const sceneObject = this.#document.getScene().findObject(name);
 		const model = sceneObject !== null ? sceneObject.getModel() : null;
 		if (model === null) {
 			return [];
@@ -185,24 +235,23 @@ export class ScenePicker {
 		const layout = this.#document.getLayout();
 		const candidateList = [];
 		for (const object of layout.getObjects()) {
-			const isShape = object.mesh !== undefined || object.model !== undefined;
+			const isShape = object.mesh !== undefined || object.model !== undefined || object.prefab !== undefined;
 			if (!isShape || isIgnored(object.name) || !layout.isShown(object.name)) {
 				continue;
 			}
-			const item = this.readDrawItem(object.name);
-			if (item === null) {
-				continue;
-			}
-			// 클립이 도는 모델은 자세가 상자를 벗어날 수 있어 넉넉히 잡는다.
-			const restBounds = item.mesh !== undefined ? this.readMeshGeometry(item.mesh).bounds : growBounds(this.readModelFit(object.name).bounds, object.animation !== undefined ? 0.6 : 0.02);
-			const inverseMatrix = invertMatrix(item.matrix);
-			if (inverseMatrix === null) {
-				continue;
-			}
-			const localRay = { origin: transformPoint(inverseMatrix, ray.origin), direction: transformDirection(inverseMatrix, ray.direction) };
-			const distance = intersectRayBounds(localRay, restBounds);
-			if (distance !== null) {
-				candidateList.push({ name: object.name, distance: distance, localRay: localRay, matrix: item.matrix });
+			for (const shape of this.readShapeList(object.name)) {
+				const item = this.#readDrawItem(shape);
+				const inverseMatrix = item !== null ? invertMatrix(item.matrix) : null;
+				if (inverseMatrix === null) {
+					continue;
+				}
+				// 클립이 도는 모델은 자세가 상자를 벗어날 수 있어 넉넉히 잡는다.
+				const restBounds = item.mesh !== undefined ? this.readMeshGeometry(item.mesh).bounds : growBounds(this.#readModelFit(shape).bounds, shape.object.animation !== undefined ? 0.6 : 0.02);
+				const localRay = { origin: transformPoint(inverseMatrix, ray.origin), direction: transformDirection(inverseMatrix, ray.direction) };
+				const distance = intersectRayBounds(localRay, restBounds);
+				if (distance !== null) {
+					candidateList.push({ name: object.name, shape: shape, distance: distance, localRay: localRay, matrix: item.matrix });
+				}
 			}
 		}
 		candidateList.sort((first, second) => first.distance - second.distance);
@@ -211,7 +260,7 @@ export class ScenePicker {
 			if (nearest !== null && candidate.distance > nearest.distance) {
 				break;
 			}
-			for (const part of this.readPartList(candidate.name)) {
+			for (const part of this.#readPartList(candidate.shape)) {
 				const hit = intersectRayTriangles(candidate.localRay, part.positions, part.indices);
 				if (hit !== null && (nearest === null || hit.distance < nearest.distance)) {
 					nearest = { name: candidate.name, distance: hit.distance, matrix: candidate.matrix, localNormal: hit.normal };
@@ -247,23 +296,22 @@ export class ScenePicker {
 		let nearestDistance = maximumDistance;
 		let nearestDepth = System.Infinity;
 		for (const name of nameList) {
-			const item = this.readDrawItem(name);
-			if (item === null) {
-				continue;
-			}
-			for (const part of this.readPartList(name)) {
-				for (let index = 0; index < part.positions.length; index += 3) {
-					const point = transformPoint(item.matrix, [part.positions[index], part.positions[index + 1], part.positions[index + 2]]);
-					const projected = project(point);
-					if (projected === null) {
-						continue;
-					}
-					const distance = System.Math.hypot(projected.x - x, projected.y - y);
-					// 화면에서 거의 같은 자리면 앞에 있는 것을 고른다.
-					if (distance < nearestDistance - 1 || (distance < nearestDistance + 1 && distance < maximumDistance && projected.depth < nearestDepth)) {
-						nearestDistance = distance;
-						nearestDepth = projected.depth;
-						nearestPoint = point;
+			for (const shape of this.readShapeList(name)) {
+				const item = this.#readDrawItem(shape);
+				for (const part of item !== null ? this.#readPartList(shape) : []) {
+					for (let index = 0; index < part.positions.length; index += 3) {
+						const point = transformPoint(item.matrix, [part.positions[index], part.positions[index + 1], part.positions[index + 2]]);
+						const projected = project(point);
+						if (projected === null) {
+							continue;
+						}
+						const distance = System.Math.hypot(projected.x - x, projected.y - y);
+						// 화면에서 거의 같은 자리면 앞에 있는 것을 고른다.
+						if (distance < nearestDistance - 1 || (distance < nearestDistance + 1 && distance < maximumDistance && projected.depth < nearestDepth)) {
+							nearestDistance = distance;
+							nearestDepth = projected.depth;
+							nearestPoint = point;
+						}
 					}
 				}
 			}

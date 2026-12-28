@@ -372,10 +372,24 @@ On a Mac, `Cmd` also works in place of `Ctrl`. The remaining shortcuts are liste
 - Every change can be undone (`Ctrl+Z`) and redone (`Ctrl+Shift+Z`).
 - A scene holds up to eight point and spot lights together.
 
+### Making and placing prefabs
+
+Make a group you place many times, such as a tree or a section of fence, into a prefab. A prefab is a scene file (`.scene3d.json`) with only objects and materials, and the game uses the same file (see "Prefabs" in the "3D" chapter).
+
+- Select an object and choose "Create Prefab" in the Edit menu or the right-click menu, or drag it from the hierarchy to the assets panel. With several objects selected, they are grouped into one prefab. An instance stays in their place and the picture does not change.
+- Drag it from the "Prefabs" tab of the assets panel into the viewport. To use another scene file as a prefab, press "Import" in that tab or drop the file on the assets panel.
+- In the hierarchy a prefab is a single blue row. Each instance can have its own transform, visibility, tag and user data.
+- To edit the source, turn one instance into regular objects with "Unpack Prefab", edit it, then right-click the card and choose "Replace Prefab with Selection". Every instance changes with it. If you edited the prefab file yourself, drop it on the window again. "Unpack Prefab Completely" also unpacks the prefabs inside.
+- Creating, replacing and unpacking can all be undone.
+
+### Tag and user data
+
+Under "Tag & User Data" in the inspector, write the values your game reads. The tag is one string, and the user data is a list of keys and values. Numbers, `true`, `false`, `[1, 2]` and `{"a": 1}` are saved as those values, and anything else is saved as text. With several objects selected, you edit them together.
+
 ### Saving
 
 - Chromium-based browsers write over the file you picked first (`Ctrl+S`). Other browsers download the file.
-- Models and textures are not stored in the scene file, so keep them in the same folder. "Save Scene and Models to Folder" in the File menu writes them all at once.
+- Models and textures are not stored in the scene file, so keep them in the same folder. "Save Scene with Models and Prefabs to Folder" in the File menu writes them all at once. New prefab files are also separate from the scene file, so save with this menu.
 - Values only the tool uses, such as the lock, go in the `editor` field of the object. The engine keeps that field and does not use it.
 
 ### Opening by address

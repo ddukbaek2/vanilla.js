@@ -244,6 +244,7 @@ const MESH_TABLE = {
 // 물체.
 const OBJECT_TABLE = {
 	name: "string", parent: "string", position: "vector3", rotation: "vector4", scale: "vector3", isVisible: "boolean", isSlot: "boolean",
+	tag: "string", userData: "record", prefab: "file",
 	model: "file", mesh: { table: MESH_TABLE }, fit: { table: { size: "number", axis: { choice: ["largest", "height"] } } },
 	material: "string", drawableMaterials: { list: { table: { drawable: "drawable", material: "string", isVisible: "boolean" } } },
 	animation: { table: { clip: "string", time: "number", timeScale: "number", isPlaying: "boolean" } }, morphWeights: "weights", lightmapName: "string", drawOptions: { table: COMMON_DRAW_OPTION_TABLE },
@@ -257,6 +258,9 @@ export const SCENE_TABLE = {
 	lightmap: "file", lightProbes: "file", reflectionProbes: { list: { table: REFLECTION_PROBE_TABLE } },
 	materials: { list: "material" }, objects: { list: { table: OBJECT_TABLE } },
 };
+
+// 프리팹을 놓은 물체가 함께 적지 못하는 칸. (안의 물체는 원본 파일이 정한다)
+const PREFAB_EXCLUDED_NAME_LIST = ["model", "mesh", "fit", "material", "drawableMaterials", "animation", "morphWeights", "drawOptions", "isSlot"];
 
 const TEXTURE_TABLE = { file: "file", isMipmapped: "boolean", isRepeated: "boolean", isFiltered: "boolean", anisotropy: "number" };
 const VECTOR_LENGTH_TABLE = { vector2: 2, vector3: 3, vector4: 4 };
@@ -378,6 +382,13 @@ export function checkSceneValue(value, type, path) {
 			}
 			return;
 		}
+		case "record": {
+			// 게임의 값이라 안은 살피지 않는다. (glTF 의 extras 와 같은 뜻)
+			if (!isRecord(value)) {
+				throwInvalid(path, "객체");
+			}
+			return;
+		}
 		case "texture": {
 			if (isRecord(value)) {
 				checkSceneRecord(value, TEXTURE_TABLE, path);
@@ -459,6 +470,10 @@ export function checkSceneObject(object, path) {
 	if (typeof object.model === "string" && isRecord(object.mesh)) {
 		throw new System.Error(`Scene3D: ${path} 에 model 과 mesh 가 같이 있다. 하나만 적는다.`);
 	}
+	const excludedName = typeof object.prefab === "string" ? PREFAB_EXCLUDED_NAME_LIST.find((name) => object[name] !== undefined && object[name] !== null) : undefined;
+	if (excludedName !== undefined) {
+		throw new System.Error(`Scene3D: ${path} 에 prefab 과 ${excludedName} 이(가) 같이 있다. 프리팹을 놓은 물체에는 자리와 보임, tag, userData 만 적는다.`);
+	}
 }
 
 //==============================================================================
@@ -511,15 +526,17 @@ function checkNames(list, path) {
 // 물체의 부모 살피기. (없는 부모, 돌고 도는 부모)
 //==============================================================================
 /**
- * @param { Array<object> } objects - 물체 목록.
+ * @param { Array<object> } objects - 살필 물체 목록.
+ * @param { Function } [findObject] - (이름) → 물체나 undefined. (기본은 그 목록에서 찾는다, 부모가 바뀐 물체만 살필 때 준다)
  */
-export function checkSceneParents(objects) {
-	const objectTable = new System.Map(objects.map((object) => [object.name, object]));
+export function checkSceneParents(objects, findObject = null) {
+	const objectTable = findObject === null ? new System.Map(objects.map((object) => [object.name, object])) : null;
+	const checkedSet = new System.Set(); // 맨 위까지 이어지는 것을 본 물체. (위는 다시 보지 않는다)
 	for (const object of objects) {
 		const visitedSet = new System.Set([object.name]);
 		let current = object;
-		while (typeof current.parent === "string") {
-			const parent = objectTable.get(current.parent);
+		while (typeof current.parent === "string" && !checkedSet.has(current.name)) {
+			const parent = objectTable !== null ? objectTable.get(current.parent) : findObject(current.parent);
 			if (parent === undefined) {
 				throw new System.Error(`Scene3D: 물체 "${current.name}" 의 부모 "${current.parent}" 이(가) 없다.`);
 			}
@@ -529,6 +546,7 @@ export function checkSceneParents(objects) {
 			visitedSet.add(parent.name);
 			current = parent;
 		}
+		visitedSet.forEach((name) => checkedSet.add(name));
 	}
 }
 
@@ -580,6 +598,53 @@ export function parseSceneText(jsonText) {
 }
 
 //==============================================================================
+// 프리팹 파일의 물체와 재질을 씬에서 본 것으로. (파일의 경로는 프리팹의 폴더에서 풀고, 재질의 이름은 파일마다 따로인 "파일#이름" 이 된다)
+// - 카메라와 빛, 환경, 후처리 같은 구역은 읽지 않는다. 빈 자리(isSlot)와 구울 때의 이름은 그 파일의 것이라 뺀다.
+//==============================================================================
+/**
+ * @param { object } data - parseSceneText 가 돌려준 문서.
+ * @param { string } file - 프리팹 파일의 경로. (씬 파일의 폴더에서 본 자리)
+ * @returns { { file: string, materials: Array<object>, objects: Array<object> } } 재질과 물체. (물체의 이름과 부모는 파일의 것 그대로)
+ */
+export function readScenePrefab(data, file) {
+	const directory = readSceneDirectory(file);
+	const readMaterialName = (name) => `${file}#${name}`;
+	const materials = (isRecord(data) && System.Array.isArray(data.materials) ? data.materials : []).map((material) => {
+		const result = { ...cloneSceneValue(material), name: readMaterialName(material.name) };
+		const table = MATERIAL_TABLE_BY_TYPE[readMaterialType(material)];
+		for (const name of System.Object.keys(result)) {
+			if (table[name] !== "texture") {
+				continue;
+			}
+			if (typeof result[name] === "string") {
+				result[name] = joinScenePath(directory, result[name]);
+			}
+			else if (isRecord(result[name])) {
+				result[name].file = joinScenePath(directory, result[name].file);
+			}
+		}
+		return result;
+	});
+	const objects = (System.Array.isArray(data.objects) ? data.objects : []).map((object) => {
+		const result = cloneSceneValue(object);
+		delete result.isSlot;
+		delete result.lightmapName;
+		for (const name of ["model", "prefab"]) {
+			if (typeof result[name] === "string") {
+				result[name] = joinScenePath(directory, result[name]);
+			}
+		}
+		for (const user of [result, ...(System.Array.isArray(result.drawableMaterials) ? result.drawableMaterials : [])]) {
+			if (typeof user.material === "string") {
+				user.material = readMaterialName(user.material);
+			}
+		}
+		return result;
+	});
+	return { file: file, materials: materials, objects: objects };
+}
+
+//==============================================================================
 // 물체가 쓰는 재질의 이름들.
 //==============================================================================
 /**
@@ -594,6 +659,17 @@ export function readObjectMaterialNames(object) {
 		}
 	}
 	return nameList;
+}
+
+//==============================================================================
+// 그리는 차례가 화면을 바꾸는 꼴인지. (스텐실, 깊이를 쓰지 않거나 견주는 법을 바꾼 것, 이런 물체는 같은 모형끼리 묶어 차례를 바꾸지 않는다)
+//==============================================================================
+/**
+ * @param { object | null | undefined } settings - 재질이나 물체의 drawOptions.
+ * @returns { boolean } 차례를 지켜야 하면 true.
+ */
+export function isDrawOrderFixed(settings) {
+	return isRecord(settings) && (isRecord(settings.stencilState) || settings.depthWrite === false || settings.depthTest === false || (typeof settings.depthCompare === "string" && settings.depthCompare !== "lessEqual"));
 }
 
 //==============================================================================
@@ -664,7 +740,7 @@ export function cloneSceneValue(value) {
  * @returns { object } 고친 새 객체. (있던 칸의 차례는 그대로, 새 칸은 뒤에)
  */
 export function mergeSceneRecord(record, changes) {
-	const result = isRecord(record) ? cloneSceneValue(record) : {};
+	const result = isRecord(record) ? { ...record } : {};
 	for (const name of System.Object.keys(changes)) {
 		const value = changes[name];
 		if (value === undefined) {

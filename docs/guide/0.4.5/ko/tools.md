@@ -8,7 +8,7 @@
 | Particle Editor | 파티클 프리셋 저작. 미리보기에서 값을 바꾸며 조정 | [열기](https://vanillapunch.com/tools/editor/particleeditor/) | [`tools/particleeditor`](https://github.com/ddukbaek2/vanilla.js/blob/release/tools/particleeditor) |
 | Timeline Editor | 유니티 타임라인 / 언리얼 시퀀서 쓰임새의 키프레임 저작. 도프 시트 + 커브, 자동 키, 이벤트 / 마커 | [열기](https://vanillapunch.com/tools/editor/timelineeditor/) | [`tools/timelineeditor`](https://github.com/ddukbaek2/vanilla.js/blob/release/tools/timelineeditor) |
 | Visual Editor | 유니티처럼 도킹 창(하이어라키, 씬, 게임, 인스펙터, 프로젝트, 콘솔)을 갖춘 통합 편집기. 폴더 열기, 프리팹, 되돌리기, 재생. 씬은 UIDocument 형식(`.scene.json`)으로 저장 | [열기](https://vanillapunch.com/tools/editor/visualeditor/) | [`tools/visualeditor`](https://github.com/ddukbaek2/vanilla.js/blob/release/tools/visualeditor) |
-| Scene Editor | 3D 씬을 배치하는 편집기. 기본 도형, 라이트, 카메라, 모델(`.glb`, `.vrm`, `.fbx`)을 끌어다 놓고, 이동/회전/스케일 기즈모, 하이어라키, 인스펙터, 머티리얼, 실행 취소를 갖췄다. 씬 파일(`.scene3d.json`)로 저장하고 `Scene3D.loadFromUrl` 로 읽는다. 주소 꼬리로 씬이나 모델 하나를 바로 띄우는 뷰어로도 쓴다 | [열기](https://vanillapunch.com/tools/editor/sceneviewer/) | [`tools/sceneviewer`](https://github.com/ddukbaek2/vanilla.js/blob/release/tools/sceneviewer) |
+| Scene Editor | 3D 씬을 배치하는 편집기. 기본 도형, 라이트, 카메라, 모델(`.glb`, `.vrm`, `.fbx`)을 끌어다 놓고, 이동/회전/스케일 기즈모, 하이어라키, 인스펙터, 머티리얼, 프리팹, 실행 취소를 갖췄다. 씬 파일(`.scene3d.json`)로 저장하고 `Scene3D.loadFromUrl` 로 읽는다. 주소 꼬리로 씬이나 모델 하나를 바로 띄우는 뷰어로도 쓴다 | [열기](https://vanillapunch.com/tools/editor/sceneviewer/) | [`tools/sceneviewer`](https://github.com/ddukbaek2/vanilla.js/blob/release/tools/sceneviewer) |
 
 명령줄 도구는 Node.js 로 실행합니다. 자세한 사용법은 [`tools/TOOLS.md`](https://github.com/ddukbaek2/vanilla.js/blob/release/tools/TOOLS.md) 에 있습니다.
 

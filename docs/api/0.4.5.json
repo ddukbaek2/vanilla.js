@@ -137290,6 +137290,54 @@
 						},
 						{
 							"kind": "method",
+							"name": "getTag",
+							"signature": "getTag()",
+							"params": [],
+							"returns": {
+								"type": "string",
+								"description": {
+									"ko": "태그. (적지 않았으면 빈 글)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "태그 반환. (게임이 물체를 고르는 표시, 씬 파일의 tag, Scene3D.findObjectsByTag 로 찾는다)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/scene3d.js"
+						},
+						{
+							"kind": "method",
+							"name": "getUserData",
+							"signature": "getUserData()",
+							"params": [],
+							"returns": {
+								"type": "object",
+								"description": {
+									"ko": "이름마다의 값. (사본, 적지 않았으면 빈 객체, 고치려면 setSettings 의 userData)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "사용자 데이터 반환. (게임이 읽는 자유로운 값, 씬 파일의 userData, 엔진은 읽지 않는다)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/scene3d.js",
+							"examples": [
+								{
+									"title": {
+										"ko": "문이 이끄는 곳을 읽기",
+										"en": ""
+									},
+									"code": "import { Scene3D } from \"./vanilla.js\";\nconst scene = new Scene3D(document.createElement(\"canvas\").getContext(\"webgl2\"));\nconst door = await scene.addObject({ name: \"door\", tag: \"portal\", userData: { target: \"cave\", level: 3 } });\nif (door.getTag() !== \"portal\" || door.getUserData().target !== \"cave\") {\n\tthrow new Error(\"the door should know its target\");\n}\nscene.destroy();",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "method",
 							"name": "isSlot",
 							"signature": "isSlot()",
 							"params": [],
@@ -137347,8 +137395,8 @@
 									"name": "values",
 									"type": "object",
 									"description": {
-										"ko": "고칠 칸. (parent, position, rotation, scale, isVisible, isSlot, model, mesh, fit, material, drawableMaterials, animation, morphWeights, lightmapName, drawOptions)",
-										"en": "The fields to change. (parent, position, rotation, scale, isVisible, isSlot, model, mesh, fit, material, drawableMaterials, animation, morphWeights, lightmapName, drawOptions)"
+										"ko": "고칠 칸. (parent, position, rotation, scale, isVisible, isSlot, tag, userData, prefab, model, mesh, fit, material, drawableMaterials, animation, morphWeights, lightmapName, drawOptions)",
+										"en": ""
 									}
 								}
 							],
@@ -137360,8 +137408,8 @@
 								}
 							},
 							"description": {
-								"ko": "값 고치기. (씬 파일의 칸 이름으로 준 칸만 고친다, null 은 그 칸을 지워 처음 값으로)\n- 자리와 보임, 애니메이션은 다음 그리기에 바로 걸린다. 모형, 도형, 재질은 읽은 뒤에 걸린다.\n- 이름은 바꾸지 못한다. (부모와 카메라가 이름으로 가리킨다)",
-								"en": "Changes the values. (only the fields that are passed with the field names of the scene file, null removes the field and returns it to the initial value)\n- Placement, visibility, and animation apply to the next draw. Models, shapes, and materials apply after they are read.\n- The name cannot be changed. (parents and cameras point to it by name)"
+								"ko": "값 고치기. (씬 파일의 칸 이름으로 준 칸만 고친다, null 은 그 칸을 지워 처음 값으로)\n- 자리와 보임, 애니메이션은 다음 그리기에 바로 걸린다. 모형, 도형, 재질은 읽은 뒤에 걸린다.\n- 이름은 바꾸지 못한다. (부모와 카메라가 이름으로 가리킨다, Scene3D.renameObject 로 바꾼다)",
+								"en": ""
 							},
 							"since": "0.4.4",
 							"source": "src/graphics3d/scene3d.js",
@@ -137580,6 +137628,54 @@
 						},
 						{
 							"kind": "method",
+							"name": "getPrefabObjectList",
+							"signature": "getPrefabObjectList()",
+							"params": [],
+							"returns": {
+								"type": "Array<SceneObject3D>",
+								"description": {
+									"ko": "안의 물체. (그리는 차례, 프리팹이 아니거나 아직 읽는 중이면 빈 배열)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "이 물체가 놓은 프리팹 안의 물체 반환. (프리팹 안의 프리팹까지 모두)\n- 이름은 \"놓은 물체/안의 물체\" 꼴이라 Scene3D.findObject 로도 찾는다. 읽기만 한다. (고치려면 원본 파일을 고치고 Scene3D.reloadPrefab)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/scene3d.js",
+							"examples": [
+								{
+									"title": {
+										"ko": "나무 하나를 두 자리에 놓기",
+										"en": ""
+									},
+									"code": "import { Scene3D } from \"./vanilla.js\";\nconst treeText = JSON.stringify({ kind: \"scene3d\", version: 1, objects: [{ name: \"trunk\", mesh: { type: \"cylinder\" } }, { name: \"leaf\", parent: \"trunk\", tag: \"leaf\", mesh: { type: \"sphere\" }, position: [0, 1, 0] }] });\nconst scene = new Scene3D(document.createElement(\"canvas\").getContext(\"webgl2\"));\nscene.setFileBytes(\"tree.scene3d.json\", new TextEncoder().encode(treeText));\nconst [first, second] = await scene.addObjectList([{ name: \"tree 1\", prefab: \"tree.scene3d.json\" }, { name: \"tree 2\", prefab: \"tree.scene3d.json\", position: [3, 0, 0] }]);\nif (second.getPrefabObjectList()[1].getName() !== \"tree 2/leaf\" || scene.findObjectsByTag(\"leaf\").length !== 2 || scene.findObject(\"tree 1/leaf\").getPrefabRoot() !== first) {\n\tthrow new Error(\"two trees should stand\");\n}\nscene.destroy();",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "method",
+							"name": "getPrefabRoot",
+							"signature": "getPrefabRoot()",
+							"params": [],
+							"returns": {
+								"type": "SceneObject3D | null",
+								"description": {
+									"ko": "프리팹을 놓은 물체. (프리팹 안의 물체가 아니면 null)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "이 물체를 품은 프리팹의 자리 반환. (씬 문서에 적힌 물체, 화면에서 고른 것이 프리팹의 안쪽인지 볼 때)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/scene3d.js"
+						},
+						{
+							"kind": "method",
 							"name": "getBounds",
 							"signature": "getBounds()",
 							"params": [],
@@ -137591,8 +137687,8 @@
 								}
 							},
 							"description": {
-								"ko": "월드의 경계 상자 반환. (기본 자세의 모형이나 도형, 클립으로 움직여도 그대로다)",
-								"en": "Returns the bounding box in the world. (the model or shape in its default pose, it stays the same even when a clip moves)"
+								"ko": "월드의 경계 상자 반환. (기본 자세의 모형이나 도형, 클립으로 움직여도 그대로다, 프리팹을 놓은 물체면 안의 것 모두)",
+								"en": ""
 							},
 							"since": "0.4.4",
 							"source": "src/graphics3d/scene3d.js",
@@ -137608,8 +137704,8 @@
 				{
 					"name": "Scene3D",
 					"summary": {
-						"ko": "3D 씬. (.scene3d.json 하나로 카메라, 빛, 환경, 그림자, 툰, 후처리, 재질, 물체를 짓고 그리고 저장한다, 유니티의 씬 파일, 언리얼의 레벨 자리)\n- 같은 씬 파일과 같은 모형 파일이면 어느 도구에서 열어도 같은 화면이다. 팀마다 뷰어를 따로 짓지 않고 씬 파일 하나를 나눠 쓴다.\n- 새 렌더러가 아니다. ToonRenderer, DrawQueue3D, ShadowMap, ShadowAtlas, EnvironmentMap, PostProcessStack, ScreenOutline, SkinnedModel 을 문서대로 조립한다.\n  그래서 화면은 같은 값으로 손수 조립한 것과 바이트까지 같다.\n- 문서가 하나뿐인 원본이다. 고치는 함수는 모두 문서를 고치고 엔진 객체를 문서에 맞춘다. 그래서 toJsonText 가 곧 지금 상태이고, 읽고 저장하고 다시 읽으면 같은 화면이다.\n  엔진 객체(getRenderer, getPostProcess 같은 것)를 바로 고친 것은 문서에 담기지 않는다.\n- 읽기: loadFromUrl(주소) 나 createFromFiles(글, 파일 읽는 함수). 파일 경로는 씬 파일이 든 폴더에서의 자리다. 빈 씬은 new Scene3D 로 짓는다.\n- 고치기: 구역은 setSettings(SceneSection3D.x, 값), 카메라는 setCameraSettings, 재질은 setMaterialSettings, 물체는 addObject, removeObject, findObject 다.\n  준 칸만 고치고 null 은 그 칸을 지워 처음 값으로 돌린다. 파일을 읽는 고침은 부른 차례대로 하나씩 하고, 다 걸리면 풀리는 프로미스를 돌려준다.\n- 그리기: 프레임마다 update(흐른 시간) 와 draw(). 캔버스 하나면 draw() 가 캔버스 전체에 그린다. 엔진 씬 안에서는 attachToView(ToonView3D) 로 노드 사각형에 그린다.\n- 적지 않은 구역은 쓰지 않는다. (postProcess, screenOutline, shadow, fog, 환경의 sky 와 file) 빈 객체를 적으면 엔진의 처음 값으로 켠다.\n- 빈 자리(isSlot): 모형을 갈아 끼우라고 비워 둔 물체다. fit 을 적으면 모형의 기본 자세를 그 크기로 맞춰 바닥 가운데를 물체의 자리에 놓으므로, 센티미터로 만든 모형도 미터로 만든 모형도 같은 크기로 선다.\n- 저절로 맞추기: 카메라의 fit 은 물체가 화면에 들도록 거리와 보는 곳을 정하고, 그림자는 extent 를 적지 않으면 드리우는 물체를 모두 덮게 맞춘다. 둘 다 클립의 시각에 흔들리지 않는다.\n- 모형 파일: GLB(.glb, .vrm)와 이진 FBX(.fbx). FBX 는 파일의 단위와 축을 풀어 미터와 +Y 위로 놓고, 스킨이 없는 메시도 그린다. 바깥 텍스처는 모형 파일에서 본 상대 경로와 모형 옆에서 찾고, 없으면 그것 없이 그리고 getModelWarningList 로 알린다.\n- 애니메이션: animation 을 적지 않은 모형은 모형 파일의 기본 자세다. 적으면 그 클립이 update 의 시간만큼 나아간다.\n- 재질: lit, toon, unlit, skin. isMaterialFollowed 를 켜면 모형 파일의 재질(바탕 그림, 노멀 맵, 빛남, 면과 알파)을 이어받고 적은 칸만 덮는다. 빈 자리에 어떤 모형이 와도 제 그림으로 툰이 된다.\n  재질을 적지 않은 모형은 파일의 재질(LitMaterial), 기본 도형은 흰 Lit 이다.\n- 반사 프로브: faceFiles 를 적지 않은 것은 그릴 때 장면을 찍고, 씬을 고치면 다시 찍는다. (클립이 움직인 것만으로는 다시 찍지 않는다, 움직이는 것까지 비추려면 refresh 를 continuous 로)\n- 색 공간: 씬 파일의 colorSpace 로 그린다. (적지 않으면 gamma) 엔진의 색 공간과 다르면 한 번 알린다. (엔진이 그리는 2D 와 다른 3D 는 이 씬의 값 그대로 맞게 나온다)\n- 품질 단계: 엔진이 있으면 파일에 적지 않은 품질 항목(그림자 해상도 같은 것)은 엔진의 품질 단계를 따른다. 어디서나 똑같아야 하는 값은 파일에 적는다. 엔진이 없는 뷰어는 단계가 없어 늘 같다.\n- 컨텍스트를 잃으면 GPU 자원을 놓고, 되살아나면 문서와 파일로 다시 짓는다. (그동안 draw 는 아무것도 하지 않는다)\n- glTF 2.0 과 같은 뜻: 오른손 좌표와 +Y 위, 회전 쿼터니언 [x, y, z, w], 라디안, 선형 색, 세로 시야각, 스포트라이트의 안팎 각, 빛이 나아가는 쪽, Lit 재질의 인자.\n  다른 것: 이름이 겹치지 않아야 하고(부모와 재질을 이름으로 가리킨다), 카메라와 빛은 노드에 붙지 않는 월드 값이며, 바탕색의 알파는 opacity, 직교 카메라의 orthographicHeight 는 ymag 의 두 배다.\n  빛의 세기는 칸델라가 아니라 엔진의 배다. (light.isEnergyNormalized 를 켜면 바탕색을 π 로 나눠 칸델라와 같은 셈이 된다)",
-						"en": "3D scene. (builds, draws, and saves the camera, light, environment, shadows, toon, post-processing, materials, and objects from one .scene3d.json)\n- The same scene file and the same model file give the same picture in any tool. Teams share one scene file instead of building a viewer each.\n- It is not a new renderer. It assembles ToonRenderer, DrawQueue3D, ShadowMap, ShadowAtlas, EnvironmentMap, PostProcessStack, ScreenOutline, and SkinnedModel as the document says.\n  So the picture is byte for byte the same as one assembled by hand with the same values.\n- The document is the single source. Every function that changes something changes the document and makes the engine objects match it. So toJsonText is the current state, and reading, saving, and reading again gives the same picture.\n  Changes made directly to engine objects (such as getRenderer or getPostProcess) are not carried into the document.\n- Reading: loadFromUrl(url) or createFromFiles(text, file reading function). File paths are seen from the folder that holds the scene file. An empty scene is built with new Scene3D.\n- Changing: sections with setSettings(SceneSection3D.x, values), cameras with setCameraSettings, materials with setMaterialSettings, objects with addObject, removeObject, and findObject.\n  Only the fields that are passed change, and null removes the field and returns it to the initial value. Changes that read files run one at a time in the order they were called, and return a promise that resolves when everything is applied.\n- Drawing: update(elapsed time) and draw() every frame. With one canvas, draw() draws on the whole canvas. Inside an engine scene, attachToView(ToonView3D) draws in the rectangle of a node.\n- A section that is not written is not used. (postProcess, screenOutline, shadow, fog, the sky and file of the environment) Writing an empty object turns it on with the initial values of the engine.\n- Slot (isSlot): an object left empty so a model can be swapped in. With fit, the default pose of the model is sized to that size and the middle of its floor is placed at the position of the object, so a model made in centimeters and one made in meters stand at the same size.\n- Automatic fitting: the fit of a camera sets the distance and the target so the object is in view, and a shadow without extent is fitted to cover every caster. Neither is shaken by the time of a clip.\n- Model files: GLB (.glb, .vrm) and binary FBX (.fbx). For FBX, the units and axes in the file are resolved to meters and +Y up, and meshes without a skin are drawn too. External textures are looked up at the relative path seen from the model file and next to the model. One that is not found is left out and reported by getModelWarningList.\n- Animation: a model without animation is in the default pose of the model file. When written, that clip advances by the time of update.\n- Materials: lit, toon, unlit, skin. With isMaterialFollowed on, it inherits the material of the model file (base image, normal map, emission, faces and alpha) and only the fields that are written cover it. Whatever model comes to a slot becomes toon with its own picture.\n  A model without a written material uses the material of the file (LitMaterial), and a primitive shape is a white Lit.\n- Reflection probes: one without faceFiles photographs the scene when drawing and photographs it again when the scene changes. (a moving clip alone does not photograph again, set refresh to continuous to reflect moving things)\n- Color space: it draws in the colorSpace of the scene file. (gamma when omitted) If it differs from the color space of the engine a notice is shown once. (a 3D scene that differs from the 2D that the engine draws comes out right with this scene's value as it is)\n- Quality levels: when there is an engine, quality items that the file does not state (such as the shadow resolution) follow the quality level of the engine. Values that must be the same everywhere are written in the file. A viewer without an engine has no level and is always the same.\n- When the context is lost, GPU resources are released, and when it comes back they are rebuilt from the document and the files. (draw does nothing in between)\n- Same meaning as glTF 2.0: right handed coordinates with +Y up, rotation quaternions [x, y, z, w], radians, linear colors, vertical field of view, inner and outer angles of a spot light, the way the light travels, the parameters of the Lit material.\n  Different: names must not repeat (parents and materials are pointed to by name), cameras and lights are world values not attached to a node, the alpha of the background color is opacity, and orthographicHeight of an orthographic camera is twice ymag.\n  The light intensity is a multiplier of the engine, not candela. (with light.isEnergyNormalized on the background color is divided by pi and it matches candela)"
+						"ko": "3D 씬. (.scene3d.json 하나로 카메라, 빛, 환경, 그림자, 툰, 후처리, 재질, 물체를 짓고 그리고 저장한다, 유니티의 씬 파일, 언리얼의 레벨 자리)\n- 같은 씬 파일과 같은 모형 파일이면 어느 도구에서 열어도 같은 화면이다. 팀마다 뷰어를 따로 짓지 않고 씬 파일 하나를 나눠 쓴다.\n- 새 렌더러가 아니다. ToonRenderer, DrawQueue3D, ShadowMap, ShadowAtlas, EnvironmentMap, PostProcessStack, ScreenOutline, SkinnedModel 을 문서대로 조립한다.\n  그래서 화면은 같은 값으로 손수 조립한 것과 바이트까지 같다.\n- 문서가 하나뿐인 원본이다. 고치는 함수는 모두 문서를 고치고 엔진 객체를 문서에 맞춘다. 그래서 toJsonText 가 곧 지금 상태이고, 읽고 저장하고 다시 읽으면 같은 화면이다.\n  엔진 객체(getRenderer, getPostProcess 같은 것)를 바로 고친 것은 문서에 담기지 않는다.\n- 읽기: loadFromUrl(주소) 나 createFromFiles(글, 파일 읽는 함수). 파일 경로는 씬 파일이 든 폴더에서의 자리다. 빈 씬은 new Scene3D 로 짓는다.\n- 고치기: 구역은 setSettings(SceneSection3D.x, 값), 카메라는 setCameraSettings, 재질은 setMaterialSettings, 물체는 addObject, removeObject, findObject 다.\n  준 칸만 고치고 null 은 그 칸을 지워 처음 값으로 돌린다. 파일을 읽는 고침은 부른 차례대로 하나씩 하고, 다 걸리면 풀리는 프로미스를 돌려준다.\n- 그리기: 프레임마다 update(흐른 시간) 와 draw(). 캔버스 하나면 draw() 가 캔버스 전체에 그린다. 엔진 씬 안에서는 attachToView(ToonView3D) 로 노드 사각형에 그린다.\n- 적지 않은 구역은 쓰지 않는다. (postProcess, screenOutline, shadow, fog, 환경의 sky 와 file) 빈 객체를 적으면 엔진의 처음 값으로 켠다.\n- 빈 자리(isSlot): 모형을 갈아 끼우라고 비워 둔 물체다. fit 을 적으면 모형의 기본 자세를 그 크기로 맞춰 바닥 가운데를 물체의 자리에 놓으므로, 센티미터로 만든 모형도 미터로 만든 모형도 같은 크기로 선다.\n- 프리팹(prefab): 다른 씬 파일의 물체들을 통째로 놓은 물체다. 같은 파일을 몇 번이든 놓고, 저장에는 그 경로만 남아 원본 파일이 바뀌면 모두 따라 바뀐다. (유니티의 프리팹)\n  놓은 자리마다 고치는 것은 그 물체의 자리와 보임, tag, userData 다. 안의 물체는 \"놓은 물체/안의 물체\" 이름으로 찾아 읽기만 한다. 파일 안의 프리팹도 읽고, 자신을 가리키는 고리는 알리고 막는다.\n  그 파일의 카메라와 빛과 환경 같은 구역은 읽지 않는다. 모형과 텍스처의 경로는 프리팹 파일의 폴더에서 푼다.\n- 저절로 맞추기: 카메라의 fit 은 물체가 화면에 들도록 거리와 보는 곳을 정하고, 그림자는 extent 를 적지 않으면 드리우는 물체를 모두 덮게 맞춘다. 둘 다 클립의 시각에 흔들리지 않는다.\n- 모형 파일: GLB(.glb, .vrm)와 이진 FBX(.fbx). FBX 는 파일의 단위와 축을 풀어 미터와 +Y 위로 놓고, 스킨이 없는 메시도 그린다. 바깥 텍스처는 모형 파일에서 본 상대 경로와 모형 옆에서 찾고, 없으면 그것 없이 그리고 getModelWarningList 로 알린다.\n- 애니메이션: animation 을 적지 않은 모형은 모형 파일의 기본 자세다. 적으면 그 클립이 update 의 시간만큼 나아간다.\n- 재질: lit, toon, unlit, skin. isMaterialFollowed 를 켜면 모형 파일의 재질(바탕 그림, 노멀 맵, 빛남, 면과 알파)을 이어받고 적은 칸만 덮는다. 빈 자리에 어떤 모형이 와도 제 그림으로 툰이 된다.\n  재질을 적지 않은 모형은 파일의 재질(LitMaterial), 기본 도형은 흰 Lit 이다.\n- 반사 프로브: faceFiles 를 적지 않은 것은 그릴 때 장면을 찍고, 씬을 고치면 다시 찍는다. (클립이 움직인 것만으로는 다시 찍지 않는다, 움직이는 것까지 비추려면 refresh 를 continuous 로)\n- 색 공간: 씬 파일의 colorSpace 로 그린다. (적지 않으면 gamma) 엔진의 색 공간과 다르면 한 번 알린다. (엔진이 그리는 2D 와 다른 3D 는 이 씬의 값 그대로 맞게 나온다)\n- 품질 단계: 엔진이 있으면 파일에 적지 않은 품질 항목(그림자 해상도 같은 것)은 엔진의 품질 단계를 따른다. 어디서나 똑같아야 하는 값은 파일에 적는다. 엔진이 없는 뷰어는 단계가 없어 늘 같다.\n- 컨텍스트를 잃으면 GPU 자원을 놓고, 되살아나면 문서와 파일로 다시 짓는다. (그동안 draw 는 아무것도 하지 않는다)\n- glTF 2.0 과 같은 뜻: 오른손 좌표와 +Y 위, 회전 쿼터니언 [x, y, z, w], 라디안, 선형 색, 세로 시야각, 스포트라이트의 안팎 각, 빛이 나아가는 쪽, Lit 재질의 인자.\n  다른 것: 이름이 겹치지 않아야 하고(부모와 재질을 이름으로 가리킨다), 카메라와 빛은 노드에 붙지 않는 월드 값이며, 바탕색의 알파는 opacity, 직교 카메라의 orthographicHeight 는 ymag 의 두 배다.\n  빛의 세기는 칸델라가 아니라 엔진의 배다. (light.isEnergyNormalized 를 켜면 바탕색을 π 로 나눠 칸델라와 같은 셈이 된다)",
+						"en": ""
 					},
 					"examples": [
 						{
@@ -138351,8 +138447,8 @@
 							"returns": {
 								"type": "object | null",
 								"description": {
-									"ko": "적은 칸. (없는 이름이면 null)",
-									"en": "The fields that were written. (null for an unknown name)"
+									"ko": "적은 칸. (없는 이름이면 null, 프리팹 안의 물체가 쓰는 \"파일#이름\" 도 읽는다)",
+									"en": ""
 								}
 							},
 							"description": {
@@ -138412,6 +138508,35 @@
 						},
 						{
 							"kind": "method",
+							"name": "renameMaterial",
+							"signature": "renameMaterial(name, newName)",
+							"params": [
+								{
+									"name": "name",
+									"type": "string",
+									"description": {
+										"ko": "지금 이름. (없으면 던진다)",
+										"en": ""
+									}
+								},
+								{
+									"name": "newName",
+									"type": "string",
+									"description": {
+										"ko": "새 이름. (비었거나 다른 재질의 이름이면 던진다)",
+										"en": ""
+									}
+								}
+							],
+							"description": {
+								"ko": "재질의 이름 바꾸기. (그 재질을 쓰는 물체의 material 과 drawableMaterials 가 따라 바뀐다, 화면은 그대로)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/scene3d.js"
+						},
+						{
+							"kind": "method",
 							"name": "removeMaterial",
 							"signature": "removeMaterial(name)",
 							"params": [
@@ -138445,8 +138570,8 @@
 							"returns": {
 								"type": "Array<string>",
 								"description": {
-									"ko": "이름. (그리는 차례)",
-									"en": "Name. (the order of drawing)"
+									"ko": "이름. (그리는 차례, 씬 문서에 적힌 물체만, 프리팹 안의 물체는 SceneObject3D.getPrefabObjectList)",
+									"en": ""
 								}
 							},
 							"description": {
@@ -138471,8 +138596,8 @@
 									"name": "name",
 									"type": "string",
 									"description": {
-										"ko": "물체의 이름.",
-										"en": "Name of the object."
+										"ko": "물체의 이름. (프리팹 안의 물체는 \"놓은 물체/안의 물체\")",
+										"en": ""
 									}
 								}
 							],
@@ -138495,6 +138620,80 @@
 								"class": "Scene3D",
 								"name": "find_object"
 							}
+						},
+						{
+							"kind": "method",
+							"name": "findObjectsByTag",
+							"signature": "findObjectsByTag(tag)",
+							"params": [
+								{
+									"name": "tag",
+									"type": "string",
+									"description": {
+										"ko": "태그. (씬 파일의 tag, 글자까지 같은 것)",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "Array<SceneObject3D>",
+								"description": {
+									"ko": "그 태그를 단 물체. (그리는 차례, 없으면 빈 배열)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "태그로 물체 찾기.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/scene3d.js",
+							"examples": [
+								{
+									"title": {
+										"ko": "맵에 놓인 동전을 모두 찾기",
+										"en": ""
+									},
+									"code": "import { Scene3D } from \"./vanilla.js\";\nconst scene = new Scene3D(document.createElement(\"canvas\").getContext(\"webgl2\"));\nawait scene.addObjectList([1, 5, 10].map((value, index) => ({ name: \"coin \" + index, tag: \"coin\", userData: { value: value }, mesh: { type: \"cylinder\", height: 0.1 }, position: [index, 0.5, 0] })));\nconst total = scene.findObjectsByTag(\"coin\").reduce((sum, coin) => sum + coin.getUserData().value, 0);\nif (total !== 16) {\n\tthrow new Error(\"three coins should be worth 16\");\n}\nscene.destroy();",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "method",
+							"name": "findObjectsByUserData",
+							"signature": "findObjectsByUserData(name, value = undefined)",
+							"params": [
+								{
+									"name": "name",
+									"type": "string",
+									"description": {
+										"ko": "userData 안의 이름. (맨 위 칸)",
+										"en": ""
+									}
+								},
+								{
+									"name": "value",
+									"type": "any",
+									"description": {
+										"ko": "바라는 값. (객체와 배열은 안까지 같은지 본다, 주지 않으면 그 이름을 적은 물체 모두)",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "Array<SceneObject3D>",
+								"description": {
+									"ko": "물체. (그리는 차례, 없으면 빈 배열)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "사용자 데이터로 물체 찾기.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/scene3d.js"
 						},
 						{
 							"kind": "method",
@@ -138557,6 +138756,160 @@
 						},
 						{
 							"kind": "method",
+							"name": "addObjectList",
+							"signature": "addObjectList(settingsList)",
+							"params": [
+								{
+									"name": "settingsList",
+									"type": "Array<object>",
+									"description": {
+										"ko": "물체마다의 값. (씬 파일의 칸 이름, name 은 꼭 준다)",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "Promise<Array<SceneObject3D>>",
+								"description": {
+									"ko": "모형과 재질까지 걸린 물체. (준 차례, 이름이 겹치거나 꼴이 틀리면 바로 던진다)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "물체 여럿 더하기. (한 번에 살피고 한 번에 건다, 맵처럼 물체가 많을 때)\n- 부모는 이미 있는 물체이거나 같은 목록의 물체다. (목록 안의 차례는 상관없다)\n- 하나라도 틀리면 아무것도 더하지 않는다. 파일을 하나라도 읽지 못하면 모두 빼고 거절된다.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/scene3d.js",
+							"examples": [
+								{
+									"title": {
+										"ko": "울타리 말뚝을 한 줄로 놓기",
+										"en": ""
+									},
+									"code": "import { Scene3D } from \"./vanilla.js\";\nconst scene = new Scene3D(document.createElement(\"canvas\").getContext(\"webgl2\"));\nconst settingsList = [{ name: \"fence\" }];\nfor (let index = 0; index < 20; ++index) {\n\tsettingsList.push({ name: \"post \" + index, parent: \"fence\", mesh: { type: \"box\", width: 0.1, height: 1, depth: 0.1 }, position: [index, 0.5, 0] });\n}\nconst objectList = await scene.addObjectList(settingsList);\nobjectList[0].setSettings({ position: [0, 0, 3] });\nif (scene.getObjectNameList().length !== 21 || objectList[20].getWorldMatrix().getElements()[14] !== 3) {\n\tthrow new Error(\"the posts should follow the fence\");\n}\nscene.destroy();",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "method",
+							"name": "setObjectSettingsList",
+							"signature": "setObjectSettingsList(settingsList)",
+							"params": [
+								{
+									"name": "settingsList",
+									"type": "Array<object>",
+									"description": {
+										"ko": "물체마다 이름(name)과 고칠 칸. (씬 파일의 칸 이름, null 은 그 칸을 지운다)",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "Promise<void>",
+								"description": {
+									"ko": "다 걸리면 풀린다. (없는 물체이거나 꼴이 틀리면 바로 던진다)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "물체 여럿의 값 고치기. (한 번에 살피고 한 번에 건다, 여럿을 함께 끌거나 게임이 많은 물체를 옮길 때)\n- 물체마다 준 칸만 고친다. (SceneObject3D.setSettings 와 같다) 부모를 서로 바꾸는 고침도 끝난 모습만 살피므로 한 번에 된다.\n- 하나라도 틀리면 아무것도 바뀌지 않는다. 파일을 하나라도 읽지 못하면 모두 앞의 값으로 돌아가고 거절된다.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/scene3d.js",
+							"examples": [
+								{
+									"title": {
+										"ko": "물체 셋을 한 번에 들어 올리기",
+										"en": ""
+									},
+									"code": "import { Scene3D } from \"./vanilla.js\";\nconst scene = new Scene3D(document.createElement(\"canvas\").getContext(\"webgl2\"));\nawait scene.addObjectList([\"a\", \"b\", \"c\"].map((name, index) => ({ name: name, mesh: { type: \"box\" }, position: [index * 2, 0, 0] })));\nawait scene.setObjectSettingsList([\"a\", \"b\", \"c\"].map((name, index) => ({ name: name, position: [index * 2, 1, 0] })));\nif (scene.findObject(\"c\").getWorldMatrix().getElements()[13] !== 1) {\n\tthrow new Error(\"the boxes should be lifted\");\n}\nscene.destroy();",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "method",
+							"name": "renameObject",
+							"signature": "renameObject(name, newName)",
+							"params": [
+								{
+									"name": "name",
+									"type": "string",
+									"description": {
+										"ko": "지금 이름. (없으면 던진다)",
+										"en": ""
+									}
+								},
+								{
+									"name": "newName",
+									"type": "string",
+									"description": {
+										"ko": "새 이름. (비었거나 다른 물체의 이름이면 던진다)",
+										"en": ""
+									}
+								}
+							],
+							"description": {
+								"ko": "물체의 이름 바꾸기. (딸린 물체의 parent 와 카메라의 fit.object 가 따라 바뀐다, 화면은 그대로)\n- 구운 라이트맵은 구울 때의 이름으로 찾으므로, 라이트맵이 걸린 씬이면 앞의 이름을 lightmapName 에 적어 둔다.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/scene3d.js",
+							"examples": [
+								{
+									"title": {
+										"ko": "딸린 물체가 있는 물체의 이름 바꾸기",
+										"en": ""
+									},
+									"code": "import { Scene3D } from \"./vanilla.js\";\nconst scene = new Scene3D(document.createElement(\"canvas\").getContext(\"webgl2\"));\nawait scene.addObjectList([{ name: \"table\" }, { name: \"cup\", parent: \"table\", mesh: { type: \"cylinder\" } }]);\nscene.renameObject(\"table\", \"desk\");\nif (scene.findObject(\"cup\").getSettings().parent !== \"desk\" || scene.findObject(\"table\") !== null) {\n\tthrow new Error(\"the cup should follow the desk\");\n}\nscene.destroy();",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "method",
+							"name": "reorderObjectList",
+							"signature": "reorderObjectList(nameList, nextName = null)",
+							"params": [
+								{
+									"name": "nameList",
+									"type": "Array<string>",
+									"description": {
+										"ko": "옮길 물체의 이름. (준 차례로 놓인다, 모든 이름을 주면 그 차례가 된다)",
+										"en": ""
+									}
+								},
+								{
+									"name": "nextName",
+									"type": "string | null",
+									"description": {
+										"ko": "이 물체 바로 앞에 놓는다. (기본 null 이면 맨 뒤, 옮기는 물체면 던진다)",
+										"en": ""
+									}
+								}
+							],
+							"description": {
+								"ko": "물체의 차례 바꾸기. (문서의 차례가 곧 그리는 차례다, 딸린 물체는 따라 옮기지 않는다)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/scene3d.js",
+							"examples": [
+								{
+									"title": {
+										"ko": "바닥을 맨 앞으로 옮기기",
+										"en": ""
+									},
+									"code": "import { Scene3D } from \"./vanilla.js\";\nconst scene = new Scene3D(document.createElement(\"canvas\").getContext(\"webgl2\"));\nawait scene.addObjectList([{ name: \"box\" }, { name: \"ball\" }, { name: \"ground\" }]);\nscene.reorderObjectList([\"ground\"], \"box\");\nif (scene.getObjectNameList().join() !== \"ground,box,ball\") {\n\tthrow new Error(\"the ground should come first\");\n}\nscene.destroy();",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "method",
 							"name": "removeObject",
 							"signature": "removeObject(name)",
 							"params": [
@@ -138564,8 +138917,8 @@
 									"name": "name",
 									"type": "string",
 									"description": {
-										"ko": "물체의 이름. (없으면 아무것도 하지 않는다)",
-										"en": "Name of the object. (does nothing if there is none)"
+										"ko": "물체의 이름. (없거나 프리팹 안의 물체면 아무것도 하지 않는다)",
+										"en": ""
 									}
 								}
 							],
@@ -138581,6 +138934,73 @@
 								"class": "Scene3D",
 								"name": "remove_object"
 							}
+						},
+						{
+							"kind": "method",
+							"name": "removeObjectList",
+							"signature": "removeObjectList(nameList)",
+							"params": [
+								{
+									"name": "nameList",
+									"type": "Array<string>",
+									"description": {
+										"ko": "물체의 이름. (없는 이름과 프리팹 안의 물체는 건너뛴다)",
+										"en": ""
+									}
+								}
+							],
+							"description": {
+								"ko": "물체 여럿 빼기. (딸린 물체도 같이 뺀다)",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/scene3d.js"
+						},
+						{
+							"kind": "method",
+							"name": "reloadPrefab",
+							"signature": "reloadPrefab(file, bytes = null)",
+							"params": [
+								{
+									"name": "file",
+									"type": "string",
+									"description": {
+										"ko": "프리팹 파일의 경로. (씬 파일의 폴더에서 본 자리, 다른 프리팹이 품은 것이어도 된다)",
+										"en": ""
+									}
+								},
+								{
+									"name": "bytes",
+									"type": "Uint8Array | ArrayBuffer | null",
+									"description": {
+										"ko": "새 파일. (기본 null 이면 앞에 받은 것이나 읽는 함수로 읽는다)",
+										"en": ""
+									}
+								}
+							],
+							"returns": {
+								"type": "Promise<void>",
+								"description": {
+									"ko": "다 걸리면 풀린다. (읽지 못하면 모두 앞의 모습 그대로 두고 거절된다)",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "프리팹 파일을 다시 읽어 놓은 자리마다 갈아 끼우기. (편집기가 원본을 고쳐 저장했을 때, 놓은 물체의 값은 그대로)\n- 안의 물체는 새로 짓는다. 앞서 받은 안쪽 물체의 객체는 뺀 물체가 되니 다시 찾는다.",
+								"en": ""
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/scene3d.js",
+							"examples": [
+								{
+									"title": {
+										"ko": "놓인 나무를 모두 키 큰 나무로 바꾸기",
+										"en": ""
+									},
+									"code": "import { Scene3D } from \"./vanilla.js\";\nconst writeTree = (height) => new TextEncoder().encode(JSON.stringify({ kind: \"scene3d\", version: 1, objects: [{ name: \"trunk\", mesh: { type: \"box\", height: height } }] }));\nconst scene = new Scene3D(document.createElement(\"canvas\").getContext(\"webgl2\"));\nscene.setFileBytes(\"tree.scene3d.json\", writeTree(1));\nconst tree = await scene.addObject({ name: \"tree\", prefab: \"tree.scene3d.json\" });\nawait scene.reloadPrefab(\"tree.scene3d.json\", writeTree(4));\nif (tree.getBounds().maximum[1] !== 2) {\n\tthrow new Error(\"the tree should be taller\");\n}\nscene.destroy();",
+									"language": "javascript"
+								}
+							]
 						},
 						{
 							"kind": "method",

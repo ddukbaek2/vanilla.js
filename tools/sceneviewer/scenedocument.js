@@ -4,7 +4,8 @@
 const System = globalThis;
 import { Scene3D } from "../../src/graphics3d/scene3d.js";
 import { joinScenePath, parseSceneText, SceneSection3D, writeSceneText } from "../../src/graphics3d/scene3ddocument.js";
-import { readDifference, readFileTable, readList, SceneLayout, stripMissingModel, stripMissingSections, stripMissingTextures, writeValue } from "./scenedata.js";
+import { readDifference, readFileTable, readList, readPrefabBytes, readWholeFileTable, SceneLayout, stripMissingModel, stripMissingSections, stripMissingTextures, writeValue } from "./scenedata.js";
+import { readFileName, SCENE_FILE_SUFFIX } from "./scenefile.js";
 
 
 //==============================================================================
@@ -12,7 +13,9 @@ import { readDifference, readFileTable, readList, SceneLayout, stripMissingModel
 //==============================================================================
 const VIEW_CAMERA_NAME = "__editorView"; // 도구가 둘러보는 카메라. (엔진의 씬에만 두고 저장하는 글에는 넣지 않는다)
 const FOLLOWED_UNLIT_NAME = "__editorUnlit"; // 빛 없이 보기에서 재질을 적지 않은 모델이 쓰는 재질.
-const KEEPER_NAME = "__editorKeeper"; // 물체의 이름을 바꾸는 동안 모델 파일을 쥐는 물체.
+const FOLLOWED_UNLIT_MATERIAL = System.Object.freeze({ name: FOLLOWED_UNLIT_NAME, type: "unlit", isMaterialFollowed: true });
+const UNLIT_FILE_MARK = "__editorUnlit "; // 빛 없이 보기에서 프리팹 대신 엔진에 주는 파일의 이름 앞. (빛 없는 재질로 바꿔 지은 것)
+const PREFAB_FILE_PATTERN = /\.json$/i;
 const HISTORY_LIMIT = 300;
 
 export const ViewMode = System.Object.freeze({
@@ -26,8 +29,9 @@ export const ViewMode = System.Object.freeze({
 //==============================================================================
 // 고치고 있는 씬. (문서 하나와 그것을 그리는 Scene3D, 되돌리기, 고른 것, 파일)
 // - 문서(data)가 하나뿐인 원본이다. 고치기는 모두 새 문서를 지어 change 에 주고, 엔진의 Scene3D 에는 앞 문서와 다른 칸만 공개 API 로 옮긴다.
-//   그래서 되돌리기, 이름 바꾸기, 차례 바꾸기처럼 Scene3D 에 바로 없는 고치기도 한 길로 된다.
+//   그래서 되돌리기와 여럿을 한꺼번에 고치는 일도 한 길로 되고, 엔진에는 한 번에 옮긴다.
 // - 없는 파일은 엔진에 옮길 때만 뺀다. 문서에는 남아 있어, 파일을 주면 그 자리에 나타나고 저장한 글도 그대로다.
+// - 프리팹 파일을 지어 넣거나 바꾼 것도 되돌리기에 든다. 파일이 바뀌면 놓인 자리마다 따라 바뀐다.
 // - 끄는 동안은 beginInteraction 뒤에 preview 로 바꾸고, 놓을 때 commitInteraction 으로 되돌리기 한 칸을 남긴다.
 //==============================================================================
 export class SceneDocument {
@@ -44,14 +48,16 @@ export class SceneDocument {
 	/** @private @type { Map<string, Uint8Array> } */ #fileTable; // 경로 → 바이트. (씬을 바꿔도 남는 애셋)
 	/** @private @type { Set<string> } */ #missingFileSet;
 	/** @private @type { Set<string> } */ #linkedFileSet; // 씬 문서에는 없지만 모델이 가리켜 읽은 파일. (FBX 의 바깥 텍스처)
-	/** @private @type { Array<object> } */ #history; // { label, before, after, selectionBefore, selectionAfter, isView, mergeKey }.
+	/** @private @type { Set<string> } */ #madeFileSet; // 도구가 짓고 아직 디스크에 쓰지 않은 프리팹 파일.
+	/** @private @type { WeakMap<Uint8Array, object> } */ #prefabCache; // 바이트 → { path, prefab }.
+	/** @private @type { Array<object> } */ #history; // { label, before, after, selectionBefore, selectionAfter, isView, mergeKey, fileList }.
 	/** @private @type { number } */ #historyIndex;
 	/** @private @type { number } */ #savedIndex; // 저장한 때의 자리. (그 자리로 돌아올 수 없으면 -1)
 	/** @private @type { object | null } */ #interaction; // 끄는 동안의 시작. ({ data, selection })
 	/** @private @type { Array<string> } */ #selection; // 고른 것의 번호표. ("object:이름", 마지막이 기준)
 	/** @private @type { string } */ #viewMode;
 	/** @private @type { WeakMap<object, object> } */ #projectionCache;
-	/** @private @type { number } */ #frozenCount; // 0 보다 크면 그리지 않고 앞 화면을 둔다. (물체의 이름을 바꾸는 동안)
+	/** @private @type { number } */ #frozenCount; // 0 보다 크면 그리지 않고 앞 화면을 둔다. (물체를 빼고 다른 것으로 바꾸는 동안)
 	/** @private @type { Function } */ #changedEvent; // (이유) => void. ("open", "data", "selection", "files")
 	/** @private @type { Function } */ #errorEvent; // (오류) => void.
 	/** @private @type { number } */ #openSerial;
@@ -73,6 +79,8 @@ export class SceneDocument {
 		this.#fileTable = new System.Map();
 		this.#missingFileSet = new System.Set();
 		this.#linkedFileSet = new System.Set();
+		this.#madeFileSet = new System.Set();
+		this.#prefabCache = new System.WeakMap();
 		this.#history = [];
 		this.#historyIndex = 0;
 		this.#savedIndex = 0;
@@ -101,7 +109,7 @@ export class SceneDocument {
 		const data = parseSceneText(source.jsonText);
 		const missingFileSet = new System.Set();
 		const fileTable = new System.Map(this.#fileTable);
-		await System.Promise.all(System.Array.from(readFileTable(data).keys(), async (path) => {
+		const readFile = async (path) => {
 			let bytes = null;
 			try {
 				bytes = await source.readFile(path);
@@ -117,13 +125,23 @@ export class SceneDocument {
 			else if (!fileTable.has(path)) {
 				missingFileSet.add(path);
 			}
-		}));
+		};
+		// 프리팹을 읽어야 그 안에서 쓰는 파일을 안다.
+		const readPathSet = new System.Set();
+		const readPrefab = (path) => this.#readPrefab(path, fileTable);
+		for (let pathList = System.Array.from(readFileTable(data).keys()); pathList.length > 0; pathList = System.Array.from(readWholeFileTable(data, readPrefab).keys()).filter((path) => !readPathSet.has(path))) {
+			pathList.forEach((path) => readPathSet.add(path));
+			await System.Promise.all(pathList.map(readFile));
+		}
 		if (serial !== this.#openSerial) {
 			return false;
 		}
-		const projectedData = this.#projectData(data, missingFileSet, new System.WeakMap());
+		const projectedData = this.#projectData(data, missingFileSet, fileTable, new System.WeakMap());
 		const linkedFileSet = new System.Set();
 		const scene = await Scene3D.createFromFiles(this.#webGL2RenderingContext, writeSceneText(projectedData), async (path) => {
+			if (readFileName(path).startsWith(UNLIT_FILE_MARK)) {
+				return createUnlitPrefab(fileTable.get(path.replace(UNLIT_FILE_MARK, "")));
+			}
 			// 문서에 적힌 파일은 모두 담아 두었으니, 없는 것은 모델이 가리키는 텍스처다.
 			const heldBytes = fileTable.get(path);
 			const bytes = heldBytes !== undefined ? heldBytes : await source.readFile(path);
@@ -152,6 +170,7 @@ export class SceneDocument {
 		this.#fileTable = fileTable;
 		this.#missingFileSet = missingFileSet;
 		this.#linkedFileSet = linkedFileSet;
+		this.#madeFileSet = new System.Set();
 		this.#projectionCache = new System.WeakMap();
 		this.#history = [];
 		this.#historyIndex = 0;
@@ -197,15 +216,67 @@ export class SceneDocument {
 	}
 
 	//==============================================================================
+	// 읽은 프리팹. (엔진이 펼치는 꼴, 파일이 없거나 씬 파일이 아니면 null)
+	//==============================================================================
+	readPrefab = (path) => this.#readPrefab(path, this.#fileTable);
+
+	#readPrefab(path, fileTable) {
+		const bytes = fileTable.get(joinScenePath("", path));
+		if (bytes === undefined) {
+			return null;
+		}
+		const cached = this.#prefabCache.get(bytes);
+		if (cached !== undefined && cached.path === path) {
+			return cached.prefab;
+		}
+		const prefab = readPrefabBytes(bytes, joinScenePath("", path));
+		this.#prefabCache.set(bytes, { path: path, prefab: prefab });
+		return prefab;
+	}
+
+	//==============================================================================
+	// 프리팹 안의 것까지 씬이 쓰는 파일. (경로 → 갈래)
+	//==============================================================================
+	readFileTable() {
+		return readWholeFileTable(this.#data, this.readPrefab);
+	}
+
+	//==============================================================================
+	// 없는 파일이 있어 그리지 못하는 물체인지. (프리팹은 안에서 쓰는 파일까지)
+	//==============================================================================
+	hasMissingFile(object) {
+		if (this.#missingFileSet.size === 0) {
+			return false;
+		}
+		return (object.model !== undefined && this.#missingFileSet.has(joinScenePath("", object.model))) || (object.prefab !== undefined && this.#isPrefabBroken(object.prefab, this.#missingFileSet, this.#fileTable));
+	}
+
+	#isPrefabBroken(path, missingFileSet, fileTable) {
+		return System.Array.from(readWholeFileTable({ objects: [{ prefab: path }] }, (innerPath) => this.#readPrefab(innerPath, fileTable)).keys()).some((innerPath) => missingFileSet.has(innerPath));
+	}
+
+	//==============================================================================
 	// 모델에서 다 읽지 못한 것. (경로 → 알릴 글의 목록)
 	//==============================================================================
 	readModelWarnings() {
 		const warningTable = new System.Map();
-		for (const object of readList(this.#data, "objects")) {
-			const sceneObject = object.model !== undefined && !warningTable.has(object.model) ? this.#scene.findObject(object.name) : null;
-			if (sceneObject !== null && sceneObject.getModelWarningList().length > 0) {
-				warningTable.set(object.model, sceneObject.getModelWarningList());
+		const add = (path, sceneObject) => {
+			if (!warningTable.has(path) && sceneObject.getModelWarningList().length > 0) {
+				warningTable.set(path, sceneObject.getModelWarningList());
 			}
+		};
+		const shownPrefabSet = new System.Set();
+		for (const object of readList(this.#data, "objects")) {
+			const sceneObject = object.model !== undefined || object.prefab !== undefined ? this.#scene.findObject(object.name) : null;
+			if (sceneObject === null || shownPrefabSet.has(object.prefab)) {
+				continue;
+			}
+			if (object.model !== undefined) {
+				add(object.model, sceneObject);
+				continue;
+			}
+			shownPrefabSet.add(object.prefab);
+			sceneObject.getPrefabObjectList().forEach((part) => add(part.getSettings().model, part));
 		}
 		return warningTable;
 	}
@@ -238,21 +309,23 @@ export class SceneDocument {
 	/**
 	 * @param { string } label - 되돌리기에 보일 이름.
 	 * @param { object } nextData - 고친 문서.
-	 * @param { object } [options] - { selection, isView (보는 카메라를 옮긴 것이라 저장하라고 묻지 않는다), mergeKey }.
+	 * @param { object } [options] - { selection, isView (보는 카메라를 옮긴 것이라 저장하라고 묻지 않는다), mergeKey, fileList (함께 바꿀 프리팹 파일, { path, bytes }) }.
 	 */
 	change(label, nextData, options = {}) {
 		if (this.#interaction !== null) {
 			this.commitInteraction(label);
 		}
 		const selection = options.selection !== undefined ? options.selection : this.#selection;
-		if (nextData === this.#data) {
+		const fileList = (options.fileList !== undefined ? options.fileList : []).map(({ path, bytes }) => ({ path: path, before: this.getFileBytes(path), after: bytes }));
+		if (nextData === this.#data && fileList.length === 0) {
 			if (options.selection !== undefined) {
 				this.setSelection(selection);
 			}
 			return;
 		}
-		this.#pushHistory({ label: label, before: this.#data, after: nextData, selectionBefore: this.#selection, selectionAfter: selection, isView: options.isView === true, mergeKey: options.mergeKey !== undefined ? options.mergeKey : null });
+		this.#pushHistory({ label: label, before: this.#data, after: nextData, selectionBefore: this.#selection, selectionAfter: selection, isView: options.isView === true, mergeKey: options.mergeKey !== undefined ? options.mergeKey : null, fileList: fileList });
 		this.#selection = selection;
+		this.#writeFiles(fileList.map(({ path, after }) => [path, after]));
 		this.#setData(nextData);
 	}
 
@@ -301,7 +374,7 @@ export class SceneDocument {
 		if (interaction === null || interaction.data === this.#data) {
 			return;
 		}
-		this.#pushHistory({ label: label, before: interaction.data, after: this.#data, selectionBefore: interaction.selection, selectionAfter: this.#selection, isView: false, mergeKey: null });
+		this.#pushHistory({ label: label, before: interaction.data, after: this.#data, selectionBefore: interaction.selection, selectionAfter: this.#selection, isView: false, mergeKey: null, fileList: [] });
 		this.#changedEvent("data");
 	}
 
@@ -344,6 +417,7 @@ export class SceneDocument {
 		this.#historyIndex -= 1;
 		const entry = this.#history[this.#historyIndex];
 		this.#selection = entry.selectionBefore;
+		this.#writeFiles(entry.fileList.map(({ path, before }) => [path, before]));
 		this.#setData(entry.before);
 	}
 
@@ -354,14 +428,15 @@ export class SceneDocument {
 		const entry = this.#history[this.#historyIndex];
 		this.#historyIndex += 1;
 		this.#selection = entry.selectionAfter;
+		this.#writeFiles(entry.fileList.map(({ path, after }) => [path, after]));
 		this.#setData(entry.after);
 	}
 
 	//==============================================================================
-	// 저장하지 않은 고치기가 있는지. (보는 카메라만 옮긴 것은 치지 않는다)
+	// 저장하지 않은 고치기가 있는지. (보는 카메라만 옮긴 것은 치지 않는다, 지은 프리팹 파일을 쓰지 않은 것은 친다)
 	//==============================================================================
 	isDirty() {
-		if (this.#savedIndex < 0) {
+		if (this.#savedIndex < 0 || this.#madeFileSet.size > 0) {
 			return true;
 		}
 		const [start, end] = this.#savedIndex < this.#historyIndex ? [this.#savedIndex, this.#historyIndex] : [this.#historyIndex, this.#savedIndex];
@@ -370,6 +445,18 @@ export class SceneDocument {
 
 	markSaved() {
 		this.#savedIndex = this.#historyIndex;
+		this.#changedEvent("data");
+	}
+
+	//==============================================================================
+	// 도구가 짓고 아직 디스크에 쓰지 않은 프리팹 파일.
+	//==============================================================================
+	getMadeFileList() {
+		return System.Array.from(this.#madeFileSet);
+	}
+
+	markFilesSaved(pathList) {
+		pathList.forEach((path) => this.#madeFileSet.delete(path));
 		this.#changedEvent("data");
 	}
 
@@ -409,23 +496,106 @@ export class SceneDocument {
 	 * @returns { string } 담은 경로.
 	 */
 	addFile(path, bytes) {
+		const madePath = this.makeFilePath(path, bytes);
+		this.setFile(madePath, bytes);
+		return madePath;
+	}
+
+	//==============================================================================
+	// 겹치지 않는 파일의 경로. (bytes 와 같은 것이 이미 있으면 그 경로)
+	//==============================================================================
+	makeFilePath(path, bytes = null) {
 		const key = joinScenePath("", path);
-		const dotIndex = key.lastIndexOf(".");
+		const suffixIndex = key.toLowerCase().endsWith(SCENE_FILE_SUFFIX) ? key.length - SCENE_FILE_SUFFIX.length : key.lastIndexOf(".");
 		let madeKey = key;
-		for (let number = 2; this.#fileTable.has(madeKey) && !isSameBytes(this.#fileTable.get(madeKey), bytes); ++number) {
-			madeKey = `${key.slice(0, dotIndex)} ${number}${key.slice(dotIndex)}`;
+		for (let number = 2; this.#fileTable.has(madeKey) && (bytes === null || !isSameBytes(this.#fileTable.get(madeKey), bytes)); ++number) {
+			madeKey = `${key.slice(0, suffixIndex)} ${number}${key.slice(suffixIndex)}`;
 		}
-		this.setFile(madeKey, bytes);
 		return madeKey;
 	}
 
 	setFile(path, bytes) {
-		this.#fileTable.set(path, bytes);
-		if (this.#missingFileSet.delete(path)) {
-			this.#projectionCache = new System.WeakMap();
-			this.#synchronize();
+		if (PREFAB_FILE_PATTERN.test(path)) {
+			this.#writePrefabFile(path, bytes);
+		}
+		else {
+			this.#fileTable.set(path, bytes);
+			if (this.#missingFileSet.delete(path)) {
+				this.#projectionCache = new System.WeakMap();
+				this.#synchronize();
+			}
 		}
 		this.#changedEvent("files");
+	}
+
+	//==============================================================================
+	// 되돌리기에 든 프리팹 파일 쓰기. (null 이면 지운다)
+	//==============================================================================
+	#writeFiles(entryList) {
+		for (const [path, bytes] of entryList) {
+			this.#writePrefabFile(path, bytes);
+			if (bytes !== null) {
+				this.#madeFileSet.add(path);
+			}
+			else {
+				this.#madeFileSet.delete(path);
+			}
+			this.#changedEvent("files");
+		}
+	}
+
+	//==============================================================================
+	// 프리팹 파일 하나를 넣거나 바꾸거나 지우고, 놓인 자리를 갈아 끼우기.
+	//==============================================================================
+	#writePrefabFile(path, bytes) {
+		const scene = this.#scene;
+		const previousBytes = this.#fileTable.get(path);
+		if (bytes === null) {
+			this.#fileTable.delete(path); // 쓰는 물체는 함께 되돌리는 문서에서 빠진다.
+			return;
+		}
+		this.#fileTable.set(path, bytes);
+		this.#missingFileSet.delete(path);
+		for (const innerPath of readWholeFileTable({ objects: [{ prefab: path }] }, this.readPrefab).keys()) {
+			if (!this.#fileTable.has(innerPath)) {
+				this.#missingFileSet.add(innerPath);
+			}
+		}
+		this.#projectionCache = new System.WeakMap();
+		if (scene === null) {
+			return;
+		}
+		// 없는 파일을 쓰게 됐으면 먼저 빼고, 있게 됐으면 새 파일을 읽힌 뒤에 넣는다.
+		const isBroken = this.#isPrefabBroken(path, this.#missingFileSet, this.#fileTable);
+		if (isBroken) {
+			this.#synchronize();
+		}
+		this.#watch([scene.reloadPrefab(path), scene.reloadPrefab(composeUnlitPath(path))], (error) => {
+			if (previousBytes !== undefined && this.#fileTable.get(path) === bytes) {
+				this.#fileTable.set(path, previousBytes); // 엔진은 앞의 모습 그대로다.
+			}
+			this.#errorEvent(error);
+		}, true);
+		if (!isBroken) {
+			this.#synchronize();
+		}
+	}
+
+	//==============================================================================
+	// 맡긴 일이 끝나기를 기다렸다 알리기.
+	//==============================================================================
+	#watch(promiseList, failEvent, isModelChanged) {
+		const scene = this.#scene;
+		const settledPromise = System.Promise.allSettled(promiseList).then((resultList) => {
+			if (isModelChanged && scene === this.#scene) {
+				this.#changedEvent("model"); // 모델을 다 읽어 클립과 치수를 알 수 있다.
+			}
+			const failure = resultList.find((result) => result.status === "rejected");
+			if (failure !== undefined && scene === this.#scene) {
+				failEvent(failure.reason);
+			}
+		});
+		this.#idlePromise = System.Promise.all([this.#idlePromise, settledPromise]).then(() => {});
 	}
 
 	//==============================================================================
@@ -510,7 +680,7 @@ export class SceneDocument {
 	//==============================================================================
 	// 엔진에 줄 문서. (없는 파일을 빼고 보기 방식에 맞춘다, 바꿀 것이 없는 물체는 같은 객체 그대로)
 	//==============================================================================
-	#projectData(data, missingFileSet, cache) {
+	#projectData(data, missingFileSet, fileTable, cache) {
 		const isUnlit = this.#viewMode === ViewMode.unlit;
 		if (missingFileSet.size === 0 && !isUnlit) {
 			return data;
@@ -523,9 +693,17 @@ export class SceneDocument {
 			}
 			return projected;
 		};
+		const strippedFileSet = new System.Set(missingFileSet);
+		if (missingFileSet.size > 0) {
+			new System.Set(readList(data, "objects").map((object) => object.prefab)).forEach((path) => {
+				if (path !== undefined && this.#isPrefabBroken(path, missingFileSet, fileTable)) {
+					strippedFileSet.add(joinScenePath("", path));
+				}
+			});
+		}
 		const projectObject = (object) => {
-			const stripped = stripMissingModel(object, missingFileSet);
-			return isUnlit && stripped.model !== undefined && stripped.material === undefined ? { ...stripped, material: FOLLOWED_UNLIT_NAME } : stripped;
+			const stripped = stripMissingModel(object, strippedFileSet);
+			return isUnlit ? createUnlitObject(stripped) : stripped;
 		};
 		const projectMaterial = (material) => {
 			const stripped = stripMissingTextures(material, missingFileSet);
@@ -534,7 +712,7 @@ export class SceneDocument {
 		let result = stripMissingSections(data, missingFileSet);
 		result = { ...result, objects: readList(data, "objects").map((object) => project(object, projectObject)), materials: readList(data, "materials").map((material) => project(material, projectMaterial)) };
 		if (isUnlit) {
-			result.materials.push({ name: FOLLOWED_UNLIT_NAME, type: "unlit", isMaterialFollowed: true });
+			result.materials.push(FOLLOWED_UNLIT_MATERIAL);
 			result.postProcess = { sampleCount: 4, depthBits: 24, toneMapping: "linear", bloom: { isEnabled: false }, fxaa: { isEnabled: true } };
 			delete result.shadow;
 			delete result.fog;
@@ -552,7 +730,7 @@ export class SceneDocument {
 			return;
 		}
 		const from = this.#appliedData;
-		const to = this.#projectData(this.#data, this.#missingFileSet, this.#projectionCache);
+		const to = this.#projectData(this.#data, this.#missingFileSet, this.#fileTable, this.#projectionCache);
 		if (from === to) {
 			return;
 		}
@@ -572,18 +750,10 @@ export class SceneDocument {
 		if (promiseList.length === 0) {
 			return;
 		}
-		const appliedModelTable = new System.Map(from.objects !== to.objects ? readList(from, "objects").map((object) => [object.name, object.model]) : []);
-		const isModelChanged = from.objects !== to.objects && readList(to, "objects").some((object) => object.model !== undefined && appliedModelTable.get(object.name) !== object.model);
-		const settledPromise = System.Promise.allSettled(promiseList).then((resultList) => {
-			if (isModelChanged && scene === this.#scene) {
-				this.#changedEvent("model"); // 모델을 다 읽어 클립과 치수를 알 수 있다.
-			}
-			const failure = resultList.find((result) => result.status === "rejected");
-			if (failure !== undefined && scene === this.#scene) {
-				this.#recover(failure.reason, failedData);
-			}
-		});
-		this.#idlePromise = System.Promise.all([this.#idlePromise, settledPromise]).then(() => {});
+		const readModelPath = (object) => object.model !== undefined ? object.model : object.prefab;
+		const appliedModelTable = new System.Map(from.objects !== to.objects ? readList(from, "objects").map((object) => [object.name, readModelPath(object)]) : []);
+		const isModelChanged = from.objects !== to.objects && readList(to, "objects").some((object) => readModelPath(object) !== undefined && appliedModelTable.get(object.name) !== readModelPath(object));
+		this.#watch(promiseList, (error) => this.#recover(error, failedData), isModelChanged);
 	}
 
 	#applySections(scene, from, to, promiseList) {
@@ -630,6 +800,11 @@ export class SceneDocument {
 			return;
 		}
 		const fromTable = new System.Map(readList(from, "materials").map((material) => [material.name, material]));
+		for (const [name, newName] of readRenamedTable(from, to, "materials")) {
+			scene.renameMaterial(name, newName); // 쓰는 물체의 칸까지 따라 바뀐다.
+			fromTable.set(newName, fromTable.get(name));
+			fromTable.delete(name);
+		}
 		for (const material of readList(to, "materials")) {
 			const difference = readDifference(fromTable.get(material.name), material);
 			if (difference !== null) {
@@ -643,17 +818,18 @@ export class SceneDocument {
 			return;
 		}
 		const toNameSet = new System.Set(readList(to, "materials").map((material) => material.name));
+		const renamedTable = readRenamedTable(from, to, "materials");
 		for (const material of readList(from, "materials")) {
-			if (!toNameSet.has(material.name)) {
+			if (!toNameSet.has(material.name) && !renamedTable.has(material.name)) {
 				scene.removeMaterial(material.name);
 			}
 		}
 	}
 
 	//==============================================================================
-	// 물체 옮기기. (이름으로 견줘 뺀 것, 더한 것, 바뀐 것만)
-	// - 이름을 바꾸면 Scene3D 에는 빼고 다시 더하는 일이다. 그동안 모델 파일은 숨은 물체가 쥐어 다시 읽지 않고, 화면은 앞의 것을 둔다.
-	// - 엔진 쪽의 물체 차례는 맞추지 않는다. 저장하는 글의 차례는 문서의 것이고, 화면은 깊이로 가려 차례를 타지 않는다.
+	// 물체 옮기기. (이름으로 견줘 이름만 바뀐 것, 더한 것, 바뀐 것, 뺀 것, 차례를 저마다 한 번에)
+	// - 뺄 물체는 맨 뒤에 뺀다. 그 아래에 있던 남는 물체가 새 부모를 먼저 찾게. (부모를 빼면 자식도 같이 빠진다)
+	// - 물체를 빼며 다른 것으로 바꾸면 (프리팹 만들기와 풀기) 다 읽을 때까지 앞 화면을 둔다.
 	//==============================================================================
 	#applyObjects(scene, from, to, promiseList) {
 		const fromList = readList(from, "objects");
@@ -661,76 +837,55 @@ export class SceneDocument {
 		if (fromList === toList) {
 			return;
 		}
+		const renamedTable = readRenamedTable(from, to, "objects");
+		renamedTable.forEach((newName, name) => scene.renameObject(name, newName));
+		const renamedMaterialTable = readRenamedTable(from, to, "materials");
+		// 이름을 바꾸며 엔진이 따라 고친 칸은 앞 문서에도 고쳐 두고 견준다.
+		const isRenamed = renamedTable.size > 0 || renamedMaterialTable.size > 0;
+		const appliedTable = new System.Map(fromList.map((object) => isRenamed ? renameReferences(object, renamedTable, renamedMaterialTable) : object).map((object) => [object.name, object]));
 		const toNameSet = new System.Set(toList.map((object) => object.name));
-		const removedNameSet = new System.Set(fromList.filter((object) => !toNameSet.has(object.name)).map((object) => object.name));
-		const appliedTable = new System.Map(fromList.filter((object) => !removedNameSet.has(object.name)).map((object) => [object.name, object]));
+		const removedNameList = System.Array.from(appliedTable.keys()).filter((name) => !toNameSet.has(name));
 		const addedList = toList.filter((object) => !appliedTable.has(object.name));
-		const isReplaced = removedNameSet.size > 0 && addedList.length > 0;
-		const keeperNameList = [];
-		if (isReplaced) {
-			for (const path of new System.Set(addedList.map((object) => object.model).filter((path) => path !== undefined))) {
-				const keeperName = `${KEEPER_NAME} ${keeperNameList.length} ${path}`;
-				keeperNameList.push(keeperName);
-				scene.addObject({ name: keeperName, model: path, isVisible: false }).catch(() => {});
-			}
+		if (addedList.length > 0) {
+			promiseList.push(scene.addObjectList(addedList));
 		}
-		// 떠나는 물체가 남는 물체의 부모면 먼저 떼어 낸다. (부모를 빼면 자식도 같이 빠진다)
-		for (const [name, object] of appliedTable) {
-			if (object.parent !== undefined && removedNameSet.has(object.parent)) {
-				promiseList.push(scene.findObject(name).setSettings({ parent: null }));
-				appliedTable.set(name, writeValue(object, ["parent"], undefined));
-			}
-		}
-		for (const name of removedNameSet) {
-			scene.removeObject(name);
-		}
-		const readyNameSet = new System.Set(appliedTable.keys());
-		const lateParentList = [];
-		for (const object of addedList) {
-			const isParentReady = object.parent === undefined || readyNameSet.has(object.parent);
-			if (!isParentReady) {
-				lateParentList.push(object);
-			}
-			readyNameSet.add(object.name);
-			promiseList.push(scene.addObject(isParentReady ? object : writeValue(object, ["parent"], undefined)));
-		}
-		for (const object of lateParentList) {
-			promiseList.push(scene.findObject(object.name).setSettings({ parent: object.parent }));
-		}
-		const keptList = toList.filter((object) => appliedTable.has(object.name));
-		this.#changeObjects(scene, keptList.map((object) => appliedTable.get(object.name)), keptList, promiseList);
-		if (isReplaced) {
-			this.#frozenCount += 1;
-			System.Promise.allSettled(promiseList).then(() => {
-				keeperNameList.forEach((name) => scene.removeObject(name));
-				this.#frozenCount -= 1;
-			});
-		}
-	}
-
-	#changeObjects(scene, fromList, toList, promiseList) {
-		const changeList = [];
-		for (let index = 0; index < toList.length; ++index) {
-			if (fromList[index] === toList[index]) {
+		const isLightmapped = typeof to.lightmap === "string";
+		const settingsList = [];
+		let isSourceChanged = addedList.length > 0;
+		for (const object of toList) {
+			const applied = appliedTable.get(object.name);
+			const difference = applied !== undefined ? readDifference(applied, object) : null;
+			if (difference === null) {
 				continue;
 			}
-			const difference = readDifference(fromList[index], toList[index]);
-			if (difference !== null) {
-				changeList.push({ sceneObject: scene.findObject(toList[index].name), from: fromList[index], difference: difference });
-			}
-		}
-		// 부모를 여럿 바꿀 때는 모두 떼었다가 붙인다. (서로 바꾸는 사이에 돌고 도는 부모가 되지 않게)
-		const parentChangeList = changeList.filter((change) => typeof change.difference.parent === "string" && change.from.parent !== undefined);
-		if (parentChangeList.length > 1) {
-			parentChangeList.forEach((change) => change.sceneObject.setSettings({ parent: null }));
-		}
-		for (const { sceneObject, from, difference } of changeList) {
 			// 돌고 있는 클립의 시각은 고치기에 들지 않는다. (다른 것을 되돌릴 때 앞으로 뛰지 않게)
 			const animation = difference.animation;
-			if (animation !== undefined && animation !== null && from.animation !== undefined && animation.time === undefined && animation.clip === undefined) {
-				animation.time = sceneObject.getAnimationTime();
+			if (animation !== undefined && animation !== null && applied.animation !== undefined && animation.time === undefined && animation.clip === undefined) {
+				animation.time = scene.findObject(object.name).getAnimationTime();
 			}
-			promiseList.push(sceneObject.setSettings(difference));
+			isSourceChanged = isSourceChanged || difference.mesh !== undefined || difference.model !== undefined || difference.prefab !== undefined;
+			settingsList.push({ ...difference, name: object.name });
+		}
+		for (const newName of renamedTable.values()) {
+			if (isLightmapped && toNameSet.has(newName) && toList.find((object) => object.name === newName).lightmapName === undefined) {
+				settingsList.push({ name: newName, lightmapName: null }); // 엔진이 구울 때의 이름을 적어 두었어도 문서를 따른다.
+			}
+		}
+		if (settingsList.length > 0) {
+			promiseList.push(scene.setObjectSettingsList(settingsList));
+		}
+		if (removedNameList.length > 0) {
+			scene.removeObjectList(removedNameList);
+		}
+		const keptNameList = [...System.Array.from(appliedTable.keys()).filter((name) => toNameSet.has(name)), ...addedList.map((object) => object.name)];
+		if (toList.some((object, index) => object.name !== keptNameList[index])) {
+			scene.reorderObjectList(toList.map((object) => object.name));
+		}
+		if (removedNameList.length > 0 && isSourceChanged) {
+			this.#frozenCount += 1;
+			System.Promise.allSettled(promiseList).then(() => {
+				this.#frozenCount -= 1;
+			});
 		}
 	}
 
@@ -746,6 +901,7 @@ export class SceneDocument {
 			this.#history.length = this.#historyIndex - 1;
 			this.#historyIndex -= 1;
 			this.#selection = entry.selectionBefore;
+			this.#writeFiles(entry.fileList.map(({ path, before }) => [path, before]));
 			this.#setData(entry.before);
 		}
 		else if (this.#interaction !== null) {
@@ -766,6 +922,72 @@ export class SceneDocument {
 //==============================================================================
 // 전역 함수 목록.
 //==============================================================================
+//==============================================================================
+// 이름만 바뀐 것들. (같은 자리에서 앞 이름은 없어지고 새 이름이 생겼으며, 이름과 이름을 따라 바뀌는 칸 말고는 같은 것, 앞 이름 → 새 이름)
+//==============================================================================
+function readRenamedTable(from, to, listName) {
+	const [fromList, toList] = [readList(from, listName), readList(to, listName)];
+	const renamedTable = new System.Map();
+	if (fromList.length !== toList.length) {
+		return renamedTable;
+	}
+	const pairList = fromList.map((item, index) => [item, toList[index]]).filter(([item, toItem]) => item !== toItem && item.name !== toItem.name);
+	if (pairList.length === 0) {
+		return renamedTable;
+	}
+	const [fromNameSet, toNameSet] = [fromList, toList].map((list) => new System.Set(list.map((item) => item.name)));
+	for (const [item, toItem] of pairList) {
+		const isSame = System.Object.keys(readDifference(item, toItem)).every((name) => ["name", "parent", "material", "lightmapName"].includes(name));
+		if (isSame && !toNameSet.has(item.name) && !fromNameSet.has(toItem.name)) {
+			renamedTable.set(item.name, toItem.name);
+		}
+	}
+	return renamedTable;
+}
+
+//==============================================================================
+// 이름이 바뀐 물체와 재질을 가리키던 칸을 새 이름으로.
+//==============================================================================
+function renameReferences(object, objectTable, materialTable) {
+	const result = { ...object };
+	const rename = (container, name, table) => {
+		if (table.has(container[name])) {
+			container[name] = table.get(container[name]);
+		}
+	};
+	rename(result, "name", objectTable);
+	rename(result, "parent", objectTable);
+	rename(result, "material", materialTable);
+	if (System.Array.isArray(result.drawableMaterials)) {
+		result.drawableMaterials = result.drawableMaterials.map((entry) => {
+			const nextEntry = { ...entry };
+			rename(nextEntry, "material", materialTable);
+			return nextEntry;
+		});
+	}
+	return result;
+}
+
+//==============================================================================
+// 빛 없이 보기의 물체. (재질을 적지 않은 모델은 저의 바탕 그림으로, 프리팹은 빛 없는 재질로 바꿔 지은 파일로)
+//==============================================================================
+function createUnlitObject(object) {
+	if (object.prefab !== undefined) {
+		return { ...object, prefab: composeUnlitPath(object.prefab) };
+	}
+	return object.model !== undefined && object.material === undefined ? { ...object, material: FOLLOWED_UNLIT_NAME } : object;
+}
+
+function composeUnlitPath(path) {
+	return path.slice(0, path.length - readFileName(path).length) + UNLIT_FILE_MARK + readFileName(path);
+}
+
+function createUnlitPrefab(bytes) {
+	const data = parseSceneText(new System.TextDecoder().decode(bytes));
+	const unlitData = { ...data, objects: readList(data, "objects").map(createUnlitObject), materials: [...readList(data, "materials").map(createUnlitMaterial), FOLLOWED_UNLIT_MATERIAL] };
+	return new System.TextEncoder().encode(writeSceneText(unlitData));
+}
+
 //==============================================================================
 // 재질의 바탕색과 바탕 그림만 남긴 빛 없는 재질.
 //==============================================================================

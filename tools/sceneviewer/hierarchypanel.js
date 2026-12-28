@@ -24,7 +24,8 @@ const AUTO_SCROLL_MARGIN = 24;
 //==============================================================================
 // 왼쪽의 하이어라키. (해, 카메라, 빛, 프로브와 물체의 나무)
 // - 보이는 줄만 짓는다. 물체가 수천이어도 요소는 화면에 드는 만큼이다.
-// - 끌어서 부모와 차례를 바꾼다. (줄의 위아래 끝은 사이로, 가운데는 안으로)
+// - 끌어서 부모와 차례를 바꾼다. (줄의 위아래 끝은 사이로, 가운데는 안으로) 애셋 칸에 끌어 놓으면 프리팹이 된다.
+// - 프리팹은 한 줄이고 색이 다르다. (안의 물체는 원본 파일의 것이라 여기서 고치지 않는다)
 //==============================================================================
 export class HierarchyPanel {
 	//==============================================================================
@@ -129,11 +130,11 @@ export class HierarchyPanel {
 			const object = layout.findObject(name);
 			const childNameList = layout.getChildNameList(name);
 			const isOpen = !this.#closedSet.has(name);
-			const isMissing = object.model !== undefined && this.#document.getMissingFileList().includes(object.model);
-			const isSlot = object.isSlot === true && object.model === undefined && object.mesh === undefined;
+			const isMissing = this.#document.hasMissingFile(object);
+			const isSlot = object.isSlot === true && object.model === undefined && object.mesh === undefined && object.prefab === undefined;
 			add({
-				id: "object:" + name, name: name, icon: isMissing ? "warning" : (object.mesh !== undefined ? "mesh" : (object.model !== undefined ? "model" : "folder")), depth: word === "" ? depth : 0, hasChildren: word === "" && childNameList.length > 0, isOpen: isOpen, isObject: true,
-				isHidden: object.isVisible === false, isShown: layout.isShown(name), isLocked: this.#handlers.isLocked("object:" + name), isMissing: isMissing, note: isMissing ? readViewerText("missingShort") : (isSlot ? readViewerText("slotEmpty") : undefined),
+				id: "object:" + name, name: name, icon: isMissing ? "warning" : (object.mesh !== undefined ? "mesh" : (object.model !== undefined ? "model" : (object.prefab !== undefined ? "prefab" : "folder"))), depth: word === "" ? depth : 0, hasChildren: word === "" && childNameList.length > 0, isOpen: isOpen, isObject: true,
+				isHidden: object.isVisible === false, isShown: layout.isShown(name), isLocked: this.#handlers.isLocked("object:" + name), isMissing: isMissing, isPrefab: object.prefab !== undefined, note: isMissing ? readViewerText("missingShort") : (isSlot ? readViewerText("slotEmpty") : undefined),
 			});
 			if (isOpen || word !== "") {
 				childNameList.forEach((childName) => addBranch(childName, depth + 1));
@@ -156,7 +157,7 @@ export class HierarchyPanel {
 			const row = this.#rowList[index];
 			const isSelected = selectionSet.has(row.id);
 			usedSet.add(row.id);
-			const key = `${row.name}|${row.icon}|${row.depth}|${row.hasChildren}|${row.isOpen}|${row.isHidden}|${row.isShown}|${row.isLocked}|${row.note}`;
+			const key = `${row.name}|${row.icon}|${row.depth}|${row.hasChildren}|${row.isOpen}|${row.isHidden}|${row.isShown}|${row.isLocked}|${row.isPrefab}|${row.note}`;
 			let element = this.#shownTable.get(row.id);
 			if (element === undefined || (element.rowKey !== key && row.id !== this.#editingId)) {
 				const nextElement = this.#createRow(row, key);
@@ -185,7 +186,7 @@ export class HierarchyPanel {
 	}
 
 	#createRow(row, key) {
-		const element = createElement("div", "treeRow" + (row.isShown === false ? " isDimmed" : "") + (row.isMissing === true ? " isMissing" : ""), { role: "treeitem", "data-id": row.id, "aria-level": row.depth + 1, "aria-expanded": row.hasChildren === true ? String(row.isOpen) : undefined });
+		const element = createElement("div", "treeRow" + (row.isShown === false ? " isDimmed" : "") + (row.isPrefab === true ? " isPrefab" : "") + (row.isMissing === true ? " isMissing" : ""), { role: "treeitem", "data-id": row.id, "aria-level": row.depth + 1, "aria-expanded": row.hasChildren === true ? String(row.isOpen) : undefined });
 		element.rowKey = key;
 		element.style.paddingLeft = 6 + row.depth * INDENT + "px";
 		const foldElement = createElement("span", "treeFold" + (row.isOpen === true ? " isOpen" : ""), { "data-action": row.hasChildren === true ? "fold" : undefined }, [row.hasChildren === true ? createIcon("chevron", 11) : null]);
@@ -308,6 +309,11 @@ export class HierarchyPanel {
 			this.#scrollElement.setPointerCapture(press.pointerId);
 			this.#scrollElement.classList.add("isDragging");
 		}
+		if (isOverAssets(pointerEvent)) {
+			this.#drop = null;
+			this.#showDrop();
+			return;
+		}
 		const rect = this.#scrollElement.getBoundingClientRect();
 		if (pointerEvent.clientY < rect.top + AUTO_SCROLL_MARGIN) {
 			this.#scrollElement.scrollTop -= 10;
@@ -371,7 +377,10 @@ export class HierarchyPanel {
 		const drop = this.#drop;
 		this.#cancelPress();
 		if (press.isDragging) {
-			if (drop !== null) {
+			if (isOverAssets(pointerEvent)) {
+				this.#handlers.execute("createPrefab");
+			}
+			else if (drop !== null) {
 				if (drop.parentName !== null) {
 					this.#closedSet.delete(drop.parentName);
 				}
@@ -530,6 +539,11 @@ export class HierarchyPanel {
 //==============================================================================
 // 전역 함수 목록.
 //==============================================================================
+function isOverAssets(pointerEvent) {
+	const element = System.document.elementFromPoint(pointerEvent.clientX, pointerEvent.clientY);
+	return element !== null && element.closest(".assetPanel") !== null;
+}
+
 function readRowId(target) {
 	const row = target.closest(".treeRow");
 	return row !== null ? row.getAttribute("data-id") : null;

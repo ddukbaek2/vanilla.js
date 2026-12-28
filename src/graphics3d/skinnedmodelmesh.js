@@ -47,6 +47,9 @@ export const CONSTANT_ATTRIBUTE_BYTE_COUNT = CONSTANT_FLOAT_COUNT * 4;
 // 관절 하나의 경계 칸 수. (관절 번호, 가운데 x, y, z, 반지름)
 const JOINT_BOUNDS_FLOAT_COUNT = 5;
 
+// 값 하나짜리 버퍼 → 담은 줄 수. (늘린 것만, 없으면 한 줄)
+const constantRowCounts = new System.WeakMap();
+
 // 자세 경계를 셈할 때 다시 쓰는 칸. (옮긴 구마다 x, y, z, 반지름, 가장 많은 것에 맞춰 는다)
 let poseSphereValues = new System.Float64Array(4 * 96);
 
@@ -70,6 +73,31 @@ export function createConstantAttributeBuffer(webGL2RenderingContext) {
 	webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, buffer);
 	webGL2RenderingContext.bufferData(webGL2RenderingContext.ARRAY_BUFFER, values, webGL2RenderingContext.STATIC_DRAW);
 	return buffer;
+}
+
+//==============================================================================
+// 값 하나짜리 버퍼를 인스턴스 수만큼 늘리기. (같은 값을 줄마다 되풀이해 담는다, 버퍼 객체는 그대로라 지어 둔 버텍스 어레이도 그대로 쓴다)
+//==============================================================================
+/**
+ * @param { WebGL2RenderingContext } webGL2RenderingContext - GL 컨텍스트.
+ * @param { WebGLBuffer } buffer - createConstantAttributeBuffer 의 결과.
+ * @param { number } instanceCount - 한 번에 그릴 인스턴스 수.
+ * @private
+ */
+export function reserveConstantAttributes(webGL2RenderingContext, buffer, instanceCount) {
+	const rowCount = constantRowCounts.get(buffer) ?? 1;
+	if (instanceCount <= rowCount) {
+		return;
+	}
+	const nextRowCount = System.Math.max(instanceCount, rowCount * 2);
+	const row = CONSTANT_ATTRIBUTE_LIST.flatMap((attribute) => attribute[2]);
+	const values = new System.Float32Array(nextRowCount * CONSTANT_FLOAT_COUNT);
+	for (let rowIndex = 0; rowIndex < nextRowCount; ++rowIndex) {
+		values.set(row, rowIndex * CONSTANT_FLOAT_COUNT);
+	}
+	webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, buffer);
+	webGL2RenderingContext.bufferData(webGL2RenderingContext.ARRAY_BUFFER, values, webGL2RenderingContext.STATIC_DRAW);
+	constantRowCounts.set(buffer, nextRowCount);
 }
 
 //==============================================================================
@@ -303,7 +331,10 @@ export function createDrawableMesh(drawable, constantAttributeBuffer, uvComponen
 		isPoseMirrored: false, // 지금 자세의 관절 행렬이 거울인지. (writePoseBounds)
 		boundingCenter: [0, 0, 0],
 		boundingRadius: 0,
-		vertexBuffer: null, // 섞어 담은 몸 꼭짓점 버퍼가 없다. (인스턴스로 묶지 않는다)
+		vertexBuffer: null, // 섞어 담은 몸 꼭짓점 버퍼가 없다. (attachBody 가 드로어블의 버퍼를 붙인다)
+		attachBody: null, // 드로어블의 꼭짓점과 번호 버퍼를 지금 묶인 버텍스 어레이에 붙이는 함수. (자동 인스턴싱의 묶음 자리, 스킨 모형이 채운다)
+		attachOutline: null, // 바깥선 껍데기를 붙이는 함수. (attachBody 와 같다)
+		reserveInstances: (webGL2RenderingContext, instanceCount) => reserveConstantAttributes(webGL2RenderingContext, constantAttributeBuffer, instanceCount), // 묶음의 인스턴스마다 값 하나짜리 칸을 둔다.
 		vertexDataCopy: null,
 		skinBuffer: null,
 		uvBuffer: null,

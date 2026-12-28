@@ -39,7 +39,7 @@ export class ThumbnailMaker {
 	// 그림 하나 맡기기.
 	//==============================================================================
 	/**
-	 * @param { object } object - 그릴 물체. (mesh 나 model)
+	 * @param { object } object - 그릴 물체. (mesh 나 model 이나 prefab)
 	 * @param { object | null } material - 입힐 재질. (null 은 회색, 모델은 저의 재질)
 	 * @param { Function } readFile - (경로) => Uint8Array | null.
 	 * @returns { Promise<object> } { url, bounds, clipNameList, triangleCount }.
@@ -89,7 +89,7 @@ export class ThumbnailMaker {
 			const sceneObject = scene.findObject("item");
 			const model = sceneObject.getModel();
 			waiting.resolve({
-				url: picture.toDataURL("image/webp", 0.9), bounds: model !== null ? sceneObject.getModelBounds() : null, clipNameList: sceneObject.getAnimationNameList(),
+				url: picture.toDataURL("image/webp", 0.9), bounds: model !== null ? sceneObject.getModelBounds() : sceneObject.getBounds(), clipNameList: sceneObject.getAnimationNameList(),
 				triangleCount: model !== null ? model.getDrawableList().reduce((sum, drawable) => sum + (drawable.isIndexed ? drawable.indexCount : drawable.vertexCount) / 3, 0) : 0,
 			});
 		}

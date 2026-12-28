@@ -204,3 +204,75 @@ export async function clickTreeRow(page, name) {
 	await page.mouse.click(row.x, row.y);
 	await settle(page);
 }
+
+//==============================================================================
+// 물체와 고른 것 읽기.
+//==============================================================================
+export async function readObject(page, name) {
+	return (await readData(page)).objects.find((object) => object.name === name);
+}
+
+export function readSelection(page) {
+	return page.evaluate(() => window.sceneViewer.getDocument().getSelection());
+}
+
+//==============================================================================
+// 월드의 점이 보이는 창의 점.
+//==============================================================================
+export function projectPoint(page, point) {
+	return page.evaluate(([x, y, z]) => {
+		const viewport = window.sceneViewer.getViewport();
+		const { viewProjection, width, height } = viewport.getFrame();
+		const rect = viewport.getElement().getBoundingClientRect();
+		const read = (row) => viewProjection[row] * x + viewProjection[row + 4] * y + viewProjection[row + 8] * z + viewProjection[row + 12];
+		return [rect.left + (read(0) / read(3) + 1) * 0.5 * width, rect.top + (1 - read(1) / read(3)) * 0.5 * height];
+	}, point);
+}
+
+//==============================================================================
+// 끌기. (끄는 동안 화면이 따라 그려지게 마디마다 옮긴다)
+//==============================================================================
+export async function drag(page, from, to, { key = null, release = true } = {}) {
+	await page.mouse.move(...from);
+	await settle(page);
+	if (key !== null) {
+		await page.keyboard.down(key);
+	}
+	await page.mouse.down();
+	await page.mouse.move((from[0] * 4 + to[0]) / 5, (from[1] * 4 + to[1]) / 5, { steps: 4 });
+	await page.mouse.move(...to, { steps: 10 });
+	await settle(page);
+	if (release) {
+		await page.mouse.up();
+	}
+	if (key !== null) {
+		await page.keyboard.up(key);
+	}
+	await settle(page);
+}
+
+//==============================================================================
+// 이름이 적힌 애셋 카드의 자리.
+//==============================================================================
+export function readCard(page, text) {
+	return page.evaluate((cardText) => {
+		const card = Array.from(document.querySelectorAll(".assetCard")).find((element) => element.textContent === cardText);
+		const rect = card.getBoundingClientRect();
+		return [rect.left + rect.width / 2, rect.top + 30];
+	}, text);
+}
+
+//==============================================================================
+// 자판 누르기. (마지막 것 앞은 누른 채로)
+//==============================================================================
+export async function pressKeys(page, ...keyList) {
+	const modifierList = keyList.slice(0, -1);
+	for (const key of modifierList) {
+		await page.keyboard.down(key);
+	}
+	await page.keyboard.press(keyList[keyList.length - 1]);
+	for (const key of modifierList.reverse()) {
+		await page.keyboard.up(key);
+	}
+	await settle(page);
+}
