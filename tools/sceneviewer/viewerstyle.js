@@ -174,7 +174,7 @@ h1, h2, h3, p, dl, dd { margin: 0; }
 .assetPicture { aspect-ratio: 1; width: 100%; max-width: 80px; margin: 0 auto; display: grid; place-items: center; background: #252526; border-radius: 4px; overflow: hidden; color: var(--quiet); }
 .assetPicture img { width: 100%; height: 100%; display: block; }
 .assetCard.isMissing .assetPicture { color: var(--danger); }
-.assetName { font-size: 12px; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.assetName { font-size: 12px; line-height: 1.25; text-align: center; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
 .assetEmpty { grid-column: 1 / -1; color: var(--quiet); padding: 14px 8px; }
 .isPlacing, .isPlacing * { cursor: grabbing !important; }
 

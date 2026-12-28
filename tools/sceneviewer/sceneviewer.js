@@ -1176,8 +1176,8 @@ class SceneViewer {
 		const missingCount = this.#document.getMissingFileList().length;
 		this.#missingButton.hidden = missingCount === 0;
 		this.#missingButton.lastChild.textContent = readViewerText("missingCount", [missingCount]);
-		if (dirtySet.has("selection") && this.#isEditing && this.#document.getSelection().length === 1 && !this.#document.getSelection()[0].startsWith("material:")) {
-			this.#hierarchyPanel.reveal(this.#document.getSelection()[0]);
+		if (this.#isEditing) {
+			this.#hierarchyPanel.revealSelection();
 		}
 	}
 

@@ -5,6 +5,7 @@
 // - 3. 하이어라키: 고르기, 여럿 고르기, 묶기, 이름 바꾸기, 끌어서 부모 바꾸기, 숨기기, 잠그기.
 // - 4. 애셋: 같은 모델 여러 번, 재질을 끌어다 입히기, 점광과 카메라, FBX 와 텍스처.
 // - 5. 저장: 고른 파일에 덮어쓰기, 저장하지 않은 채 새로 만들 때 묻기, 다시 열면 글과 화면이 바이트까지 같다.
+// - 6. 물체가 많을 때: 놓거나 화면에서 고른 것의 줄이 하이어라키에 보이고(접힌 부모는 펴고), 꼭짓점 붙기와 크기를 격자 칸으로.
 //==============================================================================
 import { check, checkEqual, finish } from "../testcheck.mjs";
 import { createPatternPng, createTestFbx } from "./fbxfixture.mjs";
@@ -112,7 +113,7 @@ try {
 		const rect = document.querySelector(".sceneViewport").getBoundingClientRect();
 		return [rect.left + rect.width / 2, rect.top + rect.height / 2];
 	});
-	await drag(page, await readCard(page, "Box"), [viewportCenter[0] - 60, viewportCenter[1] + 40]);
+	await drag(page, await readCard(page, "Cube"), [viewportCenter[0] - 60, viewportCenter[1] + 40]);
 	const placed = await readObject(page, "box");
 	check(placed !== undefined && Math.abs(placed.position[1] - 0.5) < TOLERANCE, "끌어다 놓은 상자가 바닥에 선다: " + JSON.stringify(placed));
 	await dragHandle(page, 0, 90);
@@ -215,14 +216,14 @@ try {
 	const boxLocal = (await readObject(page, "box")).position;
 	await drag(page, await readCard(page, "material"), await projectPoint(page, boxLocal.map((value, axis) => value + wallPosition[axis])));
 	checkEqual((await readData(page)).objects.filter((object) => object.material === "material").length, 1, "재질을 끌어다 물체에 입힌다");
-	await page.evaluate(() => Array.from(document.querySelectorAll(".assetPanel .tab")).find((element) => element.textContent === "Create").click());
+	await page.evaluate(() => Array.from(document.querySelectorAll(".assetPanel .tab")).find((element) => element.textContent === "Primitives & Lights").click());
 	await settle(page);
 	await drag(page, await readCard(page, "Point Light"), [viewportCenter[0] + 40, viewportCenter[1] + 60]);
 	check((await readData(page)).light.pointLights[0].position[1] > 1, "점광은 바닥에서 띄워 놓는다");
 	await execute(page, "cameraFromView");
 	checkEqual((await readData(page)).cameras.length, 2, "지금 보는 자리를 카메라로 담는다");
 	await pressKeys(page, "Escape");
-	await clickTreeRow(page, "Sun");
+	await clickTreeRow(page, "Directional Light (Sun)");
 	await typeNumber(page, "Elevation", "35");
 	const sunDirection = (await readData(page)).light.sunDirection;
 	check(Math.abs(Math.asin(-sunDirection[1] / Math.hypot(...sunDirection)) * 180 / Math.PI - 35) < 0.1, "해의 높이: " + sunDirection);
@@ -268,6 +269,47 @@ try {
 	checkEqual((await downloadSceneText(page)).text, saved.text, "다시 연 글이 바이트까지 같다");
 	await execute(page, "lookThrough", "camera");
 	check(await readCanvas(page) === savedImage, "다시 연 화면이 바이트까지 같다");
+
+	//==============================================================================
+	// 6. 하이어라키의 줄 보이기와 꼭짓점 붙기.
+	//==============================================================================
+	await execute(page, "freeView");
+	await page.evaluate(() => {
+		const sceneDocument = window.sceneViewer.getDocument();
+		const partList = Array.from({ length: 60 }, (_, index) => ({ name: "part " + index, parent: "holder", mesh: { type: "box" }, position: [index % 10 * 2 - 9, 0.5, Math.floor(index / 10) * 2 - 5] }));
+		sceneDocument.change("add", { ...sceneDocument.getData(), objects: [{ name: "holder" }, ...partList] });
+	});
+	await execute(page, "frameAll");
+	const isRowInside = (name) => page.evaluate((rowName) => {
+		const row = Array.from(document.querySelectorAll(".treeRow.isSelected")).find((element) => element.querySelector(".treeName").textContent === rowName);
+		const box = document.querySelector(".treeScroll").getBoundingClientRect();
+		const rect = row !== undefined ? row.getBoundingClientRect() : null;
+		return rect !== null && rect.top >= box.top - 1 && rect.bottom <= box.bottom + 1;
+	}, name);
+	await page.click('.treeRow[data-id="object:holder"] .treeFold');
+	await settle(page);
+	check(await page.evaluate(() => document.querySelector('.treeRow[data-id="object:part 0"]') === null), "부모를 접는다");
+	await page.mouse.click(...await projectPoint(page, (await readObject(page, "part 55")).position));
+	await settle(page);
+	checkEqual((await readSelection(page)).join(), "object:part 55", "먼 물체를 화면에서 고른다");
+	check(await isRowInside("part 55"), "화면에서 고르면 접힌 부모를 펴고 그 줄까지 굴린다");
+	await page.evaluate(() => { document.querySelector(".treeScroll").scrollTop = 0; });
+	await settle(page);
+	await drag(page, await readCard(page, "Sphere"), viewportCenter);
+	check(await isRowInside("sphere"), "놓은 물체의 줄이 보인다");
+	await clickTreeRow(page, "sphere");
+	await pressKeys(page, "Delete");
+	await page.evaluate(() => {
+		const sceneDocument = window.sceneViewer.getDocument();
+		sceneDocument.change("add", { ...sceneDocument.getData(), objects: [{ name: "left", mesh: { type: "box", width: 2 }, position: [0, 0.5, 0] }, { name: "right", mesh: { type: "box" }, position: [2.37, 0.5, 0.21] }] }, { selection: ["object:right"] });
+	});
+	await execute(page, "frameAll");
+	await drag(page, await projectPoint(page, [1.87, 1, 0.71]), await projectPoint(page, [1, 1, 0.5]), { key: "v" });
+	const joined = (await readObject(page, "right")).position;
+	check([1.5, 0.5, 0].every((value, axis) => Math.abs(joined[axis] - value) < TOLERANCE), "V 를 누르고 끌면 꼭짓점끼리 꼭 붙는다: " + joined);
+	await page.evaluate(() => window.sceneViewer.getDocument().setSelection(["object:left"]));
+	await execute(page, "useSizeAsGrid");
+	checkEqual(await page.evaluate(() => window.sceneViewer.getViewport().getSnapSettings().moveStep), 2, "고른 것의 크기를 격자 칸으로");
 	await page.close();
 	checkEqual(readErrors(), "", "페이지 오류");
 }

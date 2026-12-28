@@ -41,6 +41,7 @@ export class HierarchyPanel {
 	/** @private @type { Array<object> } */ #rowList; // { id, name, icon, depth, hasChildren, isOpen, note }.
 	/** @private @type { Map<string, HTMLElement> } */ #shownTable;
 	/** @private @type { Set<string> } */ #closedSet; // 접은 물체의 이름.
+	/** @private @type { Array<string> } */ #revealedSelection; // 줄을 보이게 맞춘 고른 것.
 	/** @private @type { string | null } */ #anchorId; // Shift 로 이어 고를 때의 시작.
 	/** @private @type { string | null } */ #editingId;
 	/** @private @type { object | null } */ #press;
@@ -53,6 +54,7 @@ export class HierarchyPanel {
 		this.#rowList = [];
 		this.#shownTable = new System.Map();
 		this.#closedSet = new System.Set();
+		this.#revealedSelection = [];
 		this.#anchorId = null;
 		this.#editingId = null;
 		this.#press = null;
@@ -422,6 +424,28 @@ export class HierarchyPanel {
 			keyboardEvent.stopPropagation();
 			this.startRename(row.id);
 		}
+	}
+
+	//==============================================================================
+	// 고른 것이 바뀌었으면 그 줄이 보이게. (놓기, 복제, 묶기, 되돌리기로 바뀐 것도, 여럿이면 하나도 안 보일 때만)
+	//==============================================================================
+	revealSelection() {
+		const selection = this.#document.getSelection();
+		if (selection === this.#revealedSelection) {
+			return;
+		}
+		const isChanged = selection.join("\n") !== this.#revealedSelection.join("\n");
+		this.#revealedSelection = selection;
+		const rowIdList = selection.filter((id) => !id.startsWith("material:"));
+		if (isChanged && rowIdList.length > 0 && (rowIdList.length === 1 || !rowIdList.some((id) => this.#isRowShown(id)))) {
+			this.reveal(rowIdList[rowIdList.length - 1]);
+		}
+	}
+
+	#isRowShown(id) {
+		const index = this.#rowList.findIndex((row) => row.id === id);
+		const rowHeight = this.#readRowHeight();
+		return index >= 0 && index * rowHeight >= this.#scrollElement.scrollTop && (index + 1) * rowHeight <= this.#scrollElement.scrollTop + this.#scrollElement.clientHeight;
 	}
 
 	//==============================================================================

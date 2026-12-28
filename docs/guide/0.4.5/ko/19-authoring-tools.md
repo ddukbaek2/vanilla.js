@@ -1,6 +1,6 @@
 # 저작 도구
 
-엔진과 함께 오는 저작 도구가 만드는 파일을 게임에서 불러 쓰는 방법을 다룹니다. UI Editor 의 `.uiasset.json`, Timeline Editor 의 `.timeline.json`, Particle Editor 의 `.vfx.json`, Visual Editor 의 `.scene.json` 과 `.prefab.json`, Scene Viewer 의 `.scene3d.json` 차례로 보고, 끝에 명령줄 도구가 만든 결과를 어디에 쓰는지 정리합니다. 도구 목록과 여는 곳은 "도구" 장에 있습니다.
+엔진과 함께 오는 저작 도구가 만드는 파일을 게임에서 불러 쓰는 방법을 다룹니다. UI Editor 의 `.uiasset.json`, Timeline Editor 의 `.timeline.json`, Particle Editor 의 `.vfx.json`, Visual Editor 의 `.scene.json` 과 `.prefab.json`, Scene Editor 의 `.scene3d.json` 차례로 보고, 끝에 명령줄 도구가 만든 결과를 어디에 쓰는지 정리합니다. 도구 목록과 여는 곳은 "도구" 장에 있습니다.
 
 ## 도구와 파일
 
@@ -10,10 +10,10 @@
 | Timeline Editor | [열기](https://vanillapunch.com/tools/editor/timelineeditor/) | `.timeline.json` (처음 이름 `titlecard.timeline.json`) | `Timeline.loadFromUrl`, `loadFromText`, `createFromJsonAsset` |
 | Particle Editor | [열기](https://vanillapunch.com/tools/editor/particleeditor/) | `.vfx.json` (처음 이름 `effect.vfx.json`) | `ParticleSystem.applyDescription` |
 | Visual Editor | [열기](https://vanillapunch.com/tools/editor/visualeditor/) | `scenes/*.scene.json`, `prefabs/*.prefab.json` | `new UIDocument().fromJsonText` |
-| Scene Viewer | [열기](https://vanillapunch.com/tools/editor/sceneviewer/) | `.scene3d.json` | `Scene3D.loadFromUrl`, `createFromFiles` ("3D" 장) |
+| Scene Editor | [열기](https://vanillapunch.com/tools/editor/sceneviewer/) | `.scene3d.json` | `Scene3D.loadFromUrl`, `createFromFiles` ("3D" 장) |
 
 - 도구마다 `tools/<도구 이름>/<도구 이름>.html` 이 엔진까지 한 파일에 담은 빌드라서, 서버 없이 파일로 열어도 동작합니다. 소스를 고친 뒤에는 `node tools/<도구 이름>/build.mjs` 로 다시 만듭니다.
-- UI Editor, Timeline Editor, Particle Editor 는 저장하면 브라우저 내려받기로 파일을 받습니다. Visual Editor 는 크롬 계열 브라우저에서 폴더 열기로 연 폴더에 바로 쓰고, 그 밖의 브라우저에서는 내려받기로 받습니다.
+- UI Editor, Timeline Editor, Particle Editor 는 저장하면 브라우저 내려받기로 파일을 받습니다. Visual Editor 는 크롬 계열 브라우저에서 폴더 열기로 연 폴더에 바로 쓰고, Scene Editor 는 고른 파일에 바로 씁니다. 그 밖의 브라우저에서는 내려받기로 받습니다.
 - 받은 파일은 게임의 애셋 폴더에 두고 아래처럼 불러옵니다.
 
 ## UI Editor 문서 불러오기
@@ -337,23 +337,60 @@ engine.run(new VisualScene());
 
 게임에서는 `TextAsset` 으로 `scenes/main.scene.json` 같은 파일을 받아 `textAsset.text` 를 넘깁니다.
 
-## Scene Viewer 로 3D 씬 파일 열기
+## Scene Editor 로 3D 씬 만들기
 
-Scene Viewer 는 3D 씬 파일(`.scene3d.json`) 하나와 모델 파일 하나를 띄우고, 고쳐서 씬 파일로 내려받는 도구입니다. 엔진이 들어 있어 서버 없이 파일로도 열립니다. 파일로 열면 주소로 읽지 못하니 파일을 끌어다 놓습니다. 씬 파일의 꼴과 게임에서 읽는 법은 "3D" 장의 "3D 씬 파일" 절에 있습니다.
+Scene Editor 는 3D 씬을 배치해 씬 파일(`.scene3d.json`)로 저장하는 편집기입니다. 엔진이 들어 있어 서버 없이 파일로도 열립니다. 파일로 열면 주소로 읽지 못하니 파일을 끌어다 놓습니다. 도구의 폴더와 주소 이름은 `sceneviewer` 그대로입니다. 씬 파일의 꼴과 게임에서 읽는 법은 "3D" 장의 "3D 씬 파일" 절에 있습니다.
 
-주소 꼬리로 무엇을 띄울지 정합니다. 모두 없어도 됩니다.
+![Scene Editor 에 예제 씬을 연 화면: 왼쪽 하이어라키, 가운데 뷰포트와 이동 기즈모, 아래 애셋 패널, 오른쪽 인스펙터](../images/tool-scene-editor.webp)
+
+처음 열면 씬 템플릿 여섯(빈 씬, 스튜디오, 야외, 툰, PBR 쇼룸, 예제 씬)에서 하나를 고릅니다.
+
+### 배치하기
+
+- 애셋 패널에서 기본 도형, 라이트, 카메라, 모델을 뷰포트로 끌면 바닥이나 다른 오브젝트 위에 붙어 미리 보이고, 놓은 자리에 생깁니다. 머티리얼은 오브젝트 위에 끌어 적용합니다.
+- 모델 파일(`.glb`, `.vrm`, 바이너리 `.fbx`)은 창에 끌어다 놓습니다. 한 번 임포트한 모델은 애셋 패널에서 여러 번 놓을 수 있습니다. 텍스처가 따로 있는 FBX 는 텍스처도 함께 놓습니다. 찾지 못한 텍스처는 상태줄에 이름이 나오고, 나중에 놓으면 다시 읽습니다.
+- 가장 긴 변이 40 을 넘거나 0.05 보다 작은 모델은 10 의 거듭제곱 스케일로 맞춰 놓고 알려 줍니다.
+
+| 키 | 하는 일 |
+| --- | --- |
+| `W`, `E`, `R` | 이동, 회전, 스케일 기즈모 |
+| `X` | 로컬 축과 월드 축 전환 |
+| `F` | 선택한 오브젝트에 포커스 |
+| `End` | 아래 오브젝트나 바닥에 내려놓기 |
+| `Ctrl` 누른 채 드래그 | 그리드, 회전, 스케일 스냅을 잠시 반대로 |
+| `V` 누른 채 드래그 | 버텍스 스냅 |
+| `Alt` 누른 채 기즈모 드래그 | 복제하며 이동 |
+| `Ctrl+D`, `Ctrl+Shift+D` | 복제, 같은 간격으로 반복 복제 |
+| `Ctrl+G` | 그룹으로 묶기 |
+| `Alt` 드래그, 오른쪽 드래그와 `W A S D` | 오빗, 플라이스루 |
+| `Tab` | 편집과 보기 전환 |
+
+맥에서는 `Ctrl` 자리에 `Cmd` 를 눌러도 됩니다. 나머지 단축키는 도구의 도움말에 있습니다.
+
+- 하이어라키에서 끌어 부모를 바꾸고, 숨기고, 잠그고, 이름을 바꿉니다. 부모가 바뀌어도 화면의 자리는 그대로입니다.
+- 인스펙터는 선택한 오브젝트의 트랜스폼, 메시, 머티리얼, 애니메이션을 고칩니다. 아무것도 선택하지 않으면 디렉셔널 라이트, 앰비언트, 스카이, 포그, 포스트 프로세싱, 아웃라인 같은 씬 설정이 나옵니다.
+- 모든 변경은 실행 취소(`Ctrl+Z`)와 다시 실행(`Ctrl+Shift+Z`)이 됩니다.
+- 포인트 라이트와 스포트 라이트는 합쳐 여덟 개까지 놓을 수 있습니다.
+
+### 저장하기
+
+- 크롬 계열 브라우저는 처음 고른 파일에 덮어쓰고(`Ctrl+S`), 그 밖의 브라우저는 내려받습니다.
+- 모델과 텍스처는 씬 파일에 들지 않으니 씬 파일과 같은 폴더에 둡니다. 파일 메뉴의 "모델까지 폴더에 모아 저장" 이 한꺼번에 씁니다.
+- 잠금처럼 도구만 쓰는 값은 오브젝트의 `editor` 칸에 적습니다. 엔진은 그 칸을 지키기만 하고 쓰지 않습니다.
+
+### 주소로 열기
+
+주소 꼬리로 씬이나 모델을 정하면 편집 패널을 접은 보기로 열립니다. 팀에 씬을 보여 주거나 헤드리스 브라우저로 화면을 찍을 때 씁니다.
 
 | 꼬리 | 뜻 |
 | --- | --- |
-| `scene` | 씬 파일의 주소, 또는 기본 씬 셋의 이름(`studio`, `toon`, `realistic`) |
-| `model` | 모델의 주소. 씬의 빈 자리(`isSlot`)에 끼우고, 빈 자리가 없는 씬이면 물체를 더해 끼웁니다 |
-| `clip`, `time` | 돌릴 클립의 이름과 멈출 시각(초). 주지 않으면 모델의 기본 자세입니다 |
-| `lang` | 도구의 글 언어(`ko`, `en`) |
-| `capture` | `1` 이면 조작 칸 없이 창 전체에 그립니다. 모델과 텍스처를 다 읽고 셰이더까지 지은 화면을 고정한 뒤 `window.__sceneReady` 를 참으로 두고, 읽지 못하면 `window.__sceneError` 에 글을 둡니다 |
+| `scene` | 씬 파일의 주소, 또는 템플릿의 이름(`empty`, `studio`, `outdoor`, `toon`, `realistic`, `example`) |
+| `model` | 모델의 주소. 씬의 모델 슬롯(`isSlot`)에 끼우고, 슬롯이 없는 씬이면 오브젝트를 더해 끼웁니다 |
+| `clip`, `time` | 재생할 클립의 이름과 멈출 시간(초). 주지 않으면 모델의 바인드 포즈입니다 |
+| `lang` | 도구의 언어(`ko`, `en`) |
+| `capture` | `1` 이면 패널 없이 창 전체에 그립니다. 모델과 텍스처를 다 읽고 셰이더까지 지은 화면을 고정한 뒤 `window.__sceneReady` 를 참으로 두고, 읽지 못하면 `window.__sceneError` 에 글을 둡니다 |
 
-- 끌어다 놓기: `.scene3d.json`(딸린 모델과 텍스처를 같이, 폴더째도 됩니다), `.glb` 와 `.vrm` 과 `.fbx`(빈 자리에, FBX 의 바깥 텍스처는 같이 놓습니다), `.hdr`(환경으로). 다른 씬으로 바꿔도 끼운 모델은 이어서 끼웁니다.
-- 조작: 끌기는 돌리기, 오른쪽 끌기나 시프트 끌기는 옮기기, 휠과 두 손가락은 확대, 두 번 누르기나 `F` 는 모델에 맞추기입니다. 오른쪽 칸에서 애니메이션, 카메라 시야각, 해, 환경, 후처리를 고칩니다.
-- 내려받기: 고친 것은 모두 씬 문서에 담겨, 내려받는 `.scene3d.json` 에 들어갑니다. 팀의 씬 파일은 기본 씬 셋(`tools/sceneviewer/scenes`)을 베껴 고쳐 만듭니다.
+보기에서는 드래그가 오빗, 오른쪽 드래그나 시프트 드래그가 팬, 휠과 두 손가락이 줌, 더블 클릭과 `F` 가 모델에 맞추기입니다. 보기에서 놓은 모델은 모델 슬롯에 끼우고, 다른 씬으로 바꿔도 이어서 끼웁니다. 애니메이션이 있는 모델은 아래에 재생 막대가 나옵니다.
 
 ## 명령줄 도구
 

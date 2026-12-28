@@ -49,7 +49,7 @@ try {
 	await waitForStatus(page, "Ready");
 	check(await page.evaluate(() => !window.sceneViewer.isEditing() && document.querySelector(".hierarchyPanel").offsetParent === null), "주소의 씬은 고치는 칸을 접은 보기로 연다");
 	await execute(page, "mode.edit");
-	check((await readTreeRow(page, "model")).text.includes("empty slot"), "처음에는 빈 자리");
+	check((await readTreeRow(page, "model")).text.includes("model slot"), "처음에는 모델 슬롯");
 	await execute(page, "mode.view");
 	await dropFiles(page, [["my fox.glb", { path: FOX_PATH }]]);
 	await waitForData(page, (data) => data.objects.some((object) => object.name === "model" && object.model === "my fox.glb" && object.animation !== undefined));
@@ -99,7 +99,7 @@ try {
 	check(Math.hypot(...pannedCamera.targetPosition.map((value, axis) => value - zoomedCamera.targetPosition[axis])) > 0.05 && Math.abs(readDistance(pannedCamera) - readDistance(zoomedCamera)) < 0.0002, "오른쪽 끌기로 옮긴다");
 	await execute(page, "mode.edit");
 	await clickTreeRow(page, "main");
-	await typeNumber(page, "Field of view", "40");
+	await typeNumber(page, "Field of View", "40");
 	await execute(page, "mode.view");
 	const saved = await downloadSceneText(page);
 	const savedData = JSON.parse(saved.text);
@@ -157,7 +157,7 @@ try {
 	await execute(bothPage, "mode.edit");
 	await typeNumber(bothPage, "Elevation", "20");
 	await clickTreeRow(bothPage, "main");
-	await typeNumber(bothPage, "Field of view", "40");
+	await typeNumber(bothPage, "Field of View", "40");
 	await execute(bothPage, "mode.view");
 	const fbxSaved = await downloadSceneText(bothPage);
 	const fbxEditedData = JSON.parse(fbxSaved.text);

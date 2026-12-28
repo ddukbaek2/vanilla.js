@@ -113,7 +113,7 @@ export async function settle(page) {
 	await page.waitForFunction(() => window.sceneViewer.getDocument().getScene() !== null && !window.sceneViewer.getDocument().isFrozen(), { timeout: WAIT_MILLISECONDS });
 	await page.evaluate(async () => {
 		await window.sceneViewer.getDocument().waitUntilIdle();
-		for (let count = 0; count < 3; ++count) {
+		for (let count = 0; count < 3 || window.sceneViewer.getViewport().getCamera().isMoving(); ++count) { // 맞춰 보기가 멈출 때까지.
 			await new Promise((resolve) => requestAnimationFrame(resolve));
 		}
 	});
