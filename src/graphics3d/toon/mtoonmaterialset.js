@@ -65,6 +65,7 @@ export class MtoonMaterialSet extends Object {
 	/** @private @type { Array<object> } */ #screenOutlinedList; // 바깥선이 화면 비율인 꼴. ({ drawOptions, maximumDistance })
 	/** @private @type { Map<number, object> } */ #lightTable; // 재질 차례마다의 빛 묶음. ({ lightSet, description })
 	/** @private @type { Map<string, WebGLTexture | null> } */ #textureTable; // 지은 텍스처. (쓰임과 그림 차례로 지은 이름마다)
+	/** @private @type { ToonMaterial | null } */ #toonMaterial; // 뼈대 모형의 드로어블을 툰으로 그리게 하는 재질. (loadForSkinnedModel 만, 없으면 null)
 	/** @private @type { number } */ #environmentKey; // 마지막으로 베낀 장면 빛의 판 번호 합.
 	/** @private @type { number } */ #responseVersion; // 마지막으로 베낀 빛 반응의 판 번호.
 
@@ -84,6 +85,7 @@ export class MtoonMaterialSet extends Object {
 		this.#screenOutlinedList = [];
 		this.#lightTable = new System.Map();
 		this.#textureTable = new System.Map();
+		this.#toonMaterial = null;
 		this.#environmentKey = -1;
 		this.#responseVersion = -1;
 	}
@@ -132,11 +134,11 @@ export class MtoonMaterialSet extends Object {
 	 */
 	static async loadForSkinnedModel(renderer, arrayBuffer) {
 		const materialSet = await MtoonMaterialSet.load(renderer, arrayBuffer, readGlbDrawableRanges(arrayBuffer, renderer.getColorSpace()));
-		const toonMaterial = new ToonMaterial({ name: "mtoon" });
+		materialSet.#toonMaterial = new ToonMaterial({ name: "mtoon" });
 		for (const drawOptions of materialSet.#drawOptionsList) {
 			delete drawOptions.indexStart;
 			delete drawOptions.indexCount;
-			drawOptions.material = toonMaterial;
+			drawOptions.material = materialSet.#toonMaterial;
 		}
 		return materialSet;
 	}
@@ -557,13 +559,17 @@ export class MtoonMaterialSet extends Object {
 	}
 
 	//==============================================================================
-	// 지은 텍스처 지우기. (그리기 꼴은 더 쓰지 않는다)
+	// 지은 텍스처와 이 묶음의 재질로 지은 프로그램 지우기. (그리기 꼴은 더 쓰지 않는다)
 	//==============================================================================
 	destroy() {
 		for (const texture of this.#textureTable.values()) {
 			this.#renderer.deleteTexture(texture);
 		}
 		this.#textureTable.clear();
+		if (this.#toonMaterial !== null) {
+			this.#renderer.deleteMaterial(this.#toonMaterial); // 프로그램은 재질마다 따로다.
+			this.#toonMaterial = null;
+		}
 		this.#lightTable.clear();
 		this.#drawOptionsList = [];
 		this.#scrolledList = [];
