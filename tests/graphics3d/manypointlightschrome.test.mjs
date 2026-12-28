@@ -13,6 +13,7 @@
 // - 10. 영구 인스턴스 버퍼는 버퍼 전체를 물체 하나로 보고 고른다.
 // - 11. 프로그램을 맡겨 짓는 동안에도 고른 빛으로 그린다.
 // - 12. 카메라 상대 그리기에서도 같은 빛을 고른다.
+// - 13. 점광 40 개를 적은 3D 씬 파일이 마지막 빛과 그 그림자까지 그린다.
 //   puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
 //==============================================================================
 import fs from "node:fs";
@@ -64,7 +65,7 @@ try {
 	const page = await browser.newPage();
 	await gotoPage(page, "http://127.0.0.1:" + port + "/");
 	result = await page.evaluate(async () => {
-		const { ToonMaterial, ToonRenderer, LitMaterial, MeshBuilder, LightEnvironment, createBoxGeometry, createSphereGeometry, DrawQueue3D, ShadowAtlas, SkinnedModel, SkinnedModelRenderer, Matrix4, Vector3 } = await import("/import.js");
+		const { ToonMaterial, ToonRenderer, LitMaterial, MeshBuilder, LightEnvironment, createBoxGeometry, createSphereGeometry, DrawQueue3D, ShadowAtlas, SkinnedModel, SkinnedModelRenderer, Scene3D, Matrix4, Vector3 } = await import("/import.js");
 		const WIDTH = 240;
 		const HEIGHT = 180;
 		const gl = document.getElementById("canvas").getContext("webgl2", { antialias: false });
@@ -388,6 +389,24 @@ try {
 		}
 		output.glErrorList.push(gl.getError());
 		renderer.destroy();
+
+		// 13. 3D 씬 파일. (빛 40 개 가운데 물체에 닿는 마지막 하나가 그 빛 하나만 적은 씬과 같다, 점광 그림자까지)
+		const drawSceneFile = async (pointLights) => {
+			const sceneLight = { sunColor: [0, 0, 0], skyColor: [0.02, 0.02, 0.02], groundColor: [0.02, 0.02, 0.02], pointLights: pointLights };
+			const data = { kind: "scene3d", version: 1, light: sceneLight, cameras: [{ name: "main", eyePosition: [0, 3, 5], targetPosition: [0, 0.5, 0] }], materials: [{ name: "lit", type: "lit" }], objects: [{ name: "floor", mesh: { type: "box", width: 6, height: 0.1, depth: 6 }, material: "lit" }, { name: "ball", mesh: { type: "sphere", radius: 0.5 }, position: [0, 1, 0], material: "lit" }] };
+			const scene = await Scene3D.createFromFiles(gl, JSON.stringify(data), async () => null);
+			gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+			gl.viewport(0, 0, WIDTH, HEIGHT);
+			gl.clearColor(0, 0, 0, 1);
+			gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+			scene.draw();
+			const pixels = new Uint8Array(WIDTH * HEIGHT * 4);
+			gl.readPixels(0, 0, WIDTH, HEIGHT, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+			scene.destroy();
+			return pixels;
+		};
+		const sceneFileLight = { position: [0.6, 3, 0.4], color: [1, 0.8, 0.5], intensity: 5, range: 8, castsShadow: true };
+		output.sceneFile = compare(await drawSceneFile([...farLights, ...farLights.slice(0, 9), sceneFileLight]), await drawSceneFile([sceneFileLight]));
 		output.glErrorList.push(gl.getError());
 		return output;
 	});
@@ -434,5 +453,6 @@ check(result.asyncLast.maximumDifference <= result.asyncLast.maximumValue * 0.00
 for (const relative of result.relativeList) {
 	check(relative.maximumDifference <= relative.maximumValue * 0.01, "카메라 상대 그리기 " + relative.name + " (" + relative.maximumDifference + ")");
 }
+check(result.sceneFile.maximumValue > 60 && result.sceneFile.maximumDifference === 0, "점광 40 개의 3D 씬 파일 (" + result.sceneFile.maximumDifference + " / " + result.sceneFile.maximumValue + ")");
 check(result.glErrorList.every((glError) => glError === 0), "GL 오류 없음 (" + result.glErrorList.join() + ")");
 finish("manypointlightschrome");

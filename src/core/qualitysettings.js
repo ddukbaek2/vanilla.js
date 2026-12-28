@@ -34,7 +34,7 @@ export const QualityItem = System.Object.freeze({
 	localShadowResolution: "localShadowResolution", // 점광 그림자 아틀라스 한 변. (정수 픽셀, 16 ~ 16384)
 	localShadowTileResolution: "localShadowTileResolution", // 점광 그림자 아틀라스 칸 한 변. (정수 픽셀, 16 ~ 16384)
 	characterShadowResolution: "characterShadowResolution", // 캐릭터 그림자 맵 칸 한 변. (정수 픽셀, 0 이면 끔, 16 ~ 16384, 게임이 켠 칸(ShadowMap.setCharacterShadowEnabled)의 크기를 정하고 끄는 것이고 칸을 켜는 것은 게임 몫)
-	pointLightLimit: "pointLightLimit", // 툰 점광 수. (정수, 0 ~ 8)
+	pointLightLimit: "pointLightLimit", // 물체 하나가 받는 점광 수. (정수, 0 ~ 8, 장면이 드는 점광 수는 줄이지 않는다)
 	environmentReflection: "environmentReflection", // 환경맵의 반사를 읽을지. (참, 거짓. 거짓이면 반사 큐브를 짓지 않고 환경의 확산 빛으로 대신한다. 환경맵을 거는 것은 게임 몫)
 	environmentReflectionResolution: "environmentReflectionResolution", // 환경 반사 큐브 한 변. (정수 픽셀, 16 ~ 1024, 2 의 거듭제곱으로 내린다)
 	reflectionProbeBlending: "reflectionProbeBlending", // 반사 프로브를 화소마다 섞을지. (참, 거짓. 거짓이면 물체 가운데가 든 프로브 하나만 비춘다)
@@ -143,7 +143,7 @@ const SAMPLE_COUNT_STEP_LIST = System.Object.freeze([0, 2, 4, 8]);
 const SHADOW_RESOLUTION_MINIMUM = 16;
 const SHADOW_RESOLUTION_MAXIMUM = 16384;
 
-// 툰 점광 수의 상한. (툰 렌더러 TOON_MAXIMUM_POINT_LIGHTS 와 같다)
+// 물체 하나가 받는 점광 수의 상한. (LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS 와 같다)
 const POINT_LIGHT_LIMIT_MAXIMUM = 8;
 
 // 사람 피부 그림자 표본 수의 상한. (HumanSkinRenderer 의 표본 표 길이와 같다)

@@ -210,7 +210,7 @@ UIWindowLayer (노드) ── UIWindow[] (맨 위 창만 보임, UIScale 만큼 
 공통 길 (graphics3d, 재질이 달라도 같은 줄)
 ├── DrawQueue3D ── 한 프레임에 그릴 모형과 스킨 모형을 담아 그림자, 불투명, 하늘, 바깥선, 비치는 것 차례로 + 단계 콜백
 ├── MaterialBase ── LitMaterial, UnlitMaterial, ToonMaterial 의 공통 상태 (그리는 차례, 섞기, 면 버리기, 깊이, 스텐실)
-├── LightEnvironment ── 장면 빛 (해, 바탕빛, 점광 8 개, 안개)
+├── LightEnvironment ── 장면 빛 (해, 바탕빛, 점광 512 개까지, 안개)
 │   ├── EnvironmentMap (참조), ReflectionProbeGroup (참조), LightProbeGroup (참조), Lightmap[] (참조)
 │   └── ShadowMap (참조), ShadowAtlas (참조)
 ├── ScreenOutline ── 같은 모형을 한 번 더 그려 노멀, 선 번호, 깊이의 판과 화면 공간 바깥선

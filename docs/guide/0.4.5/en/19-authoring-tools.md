@@ -370,7 +370,7 @@ On a Mac, `Cmd` also works in place of `Ctrl`. The remaining shortcuts are liste
 - In the hierarchy you drag to change the parent, hide, lock, and rename. Changing the parent keeps the object where it is on screen.
 - The inspector edits the transform, mesh, material and animation of the selection. With nothing selected it shows the scene settings: directional light, ambient, sky, fog, post-processing and outline.
 - Every change can be undone (`Ctrl+Z`) and redone (`Ctrl+Shift+Z`).
-- A scene holds up to eight point and spot lights together.
+- A scene holds up to 512 point and spot lights together. Each object receives up to eight of the lights that reach it, strongest first. Set a range on each light so that distant lights do not take up those places.
 
 ### Making and placing prefabs
 

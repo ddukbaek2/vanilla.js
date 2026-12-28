@@ -21,7 +21,7 @@ import { ToonLightResponse, TOON_MAXIMUM_BAND_STEPS } from "./toonlightresponse.
 //==============================================================================
 // 전역 상수 목록.
 //==============================================================================
-// 한 그리기에 받는 점광과 스포트라이트 수의 상한. (셰이더의 유니폼 배열 크기, 장면 빛의 상한과 같다)
+// 한 그리기에 받는 점광과 스포트라이트 수의 상한. (셰이더의 유니폼 배열 크기, LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS 와 같다, 장면이 드는 수의 상한은 LIGHT_ENVIRONMENT_MAXIMUM_SCENE_POINT_LIGHTS)
 export const TOON_MAXIMUM_POINT_LIGHTS = LIGHT_ENVIRONMENT_MAXIMUM_POINT_LIGHTS;
 
 // 그늘 램프 칸 수의 상한. (셰이더의 유니폼 배열 크기, ToonLightResponse 에 있다)
@@ -61,7 +61,7 @@ let nextLightSetId = 1;
 // - 빛 세기 막기(setLightIntensityLimited): 빛마다 받은 몫을 1 로 막는다. 해와 채움 빛은 채널마다 1 로 자르고, 점광과 스포트라이트는 감쇠까지 곱한 색의 세기가 1 을 넘으면 세기로 나눈다.
 //   (유니티 툰 셰이더의 Limit Light Intensity, 기본 켬) HDR 블룸에 센 빛을 쓰려면 끈다.
 //   옛 게임 셰이더(빛 세기를 막지 않던 것)를 옮길 때나 세기 1 을 넘는 점광, HDR 블룸을 쓸 때는 setLightIntensityLimited(false).
-// - 점광과 스포트라이트: TOON_MAXIMUM_POINT_LIGHTS 까지. { position, color(선형), intensity, range, decay, rangeExponent, wrap, direction, innerConeAngle, outerConeAngle, castsShadow, shadowNear }
+// - 점광과 스포트라이트: 장면에 LIGHT_ENVIRONMENT_MAXIMUM_SCENE_POINT_LIGHTS 까지, 물체 하나에는 닿는 빛 가운데 센 것부터 TOON_MAXIMUM_POINT_LIGHTS 까지. (LightEnvironment 의 설명) { position, color(선형), intensity, range, decay, rangeExponent, wrap, direction, innerConeAngle, outerConeAngle, castsShadow, shadowNear }
 //   castsShadow 가 true 인 빛은 ShadowAtlas.updateLights 가 그림자 칸을 준다. (점광은 큐브 여섯 면, 스포트라이트는 원근 한 칸, 먼 거리는 range, 가까운 거리는 shadowNear 기본 0.05, 아주 작은 빛은 range 에 견줘 줄인다, readPointLightShadowNear)
 //   감쇠는 창 x 거리 감쇠다. 창은 range 가 0 보다 크면 (1 - (거리 / range)^rangeExponent) 를 0 ~ 1 로 막아 제곱, 0 이면 1. 거리 감쇠는 decay 가 0 보다 크면 1 / max(거리^decay, 0.01), 0 이면 1.
 //   기본(decay 2, rangeExponent 4)은 three.js 와 언리얼, 고도 4 의 점광 꼴이다.
@@ -503,7 +503,8 @@ export class ToonLightSet {
 	}
 
 	//==============================================================================
-	// 점광과 스포트라이트 설정. (TOON_MAXIMUM_POINT_LIGHTS 를 넘는 것은 버린다, direction 을 주면 스포트라이트)
+	// 점광과 스포트라이트 설정. (LIGHT_ENVIRONMENT_MAXIMUM_SCENE_POINT_LIGHTS 를 넘는 것은 버린다, direction 을 주면 스포트라이트)
+	// - TOON_MAXIMUM_POINT_LIGHTS 보다 많으면 물체마다 닿는 빛 가운데 센 것부터 한도(setPointLightLimit)까지 받는다.
 	//==============================================================================
 	/**
 	 * @param { Array<object> } pointLights - { position [x, y, z], color [r, g, b] 선형, intensity (기본 1), range (기본 0 = 끝없음), decay (기본 2), rangeExponent (기본 4), wrap (기본 0),
@@ -528,7 +529,7 @@ export class ToonLightSet {
 	}
 
 	//==============================================================================
-	// 셰이더에 넣을 점광 수의 한도 설정. (0 ~ TOON_MAXIMUM_POINT_LIGHTS, 가벼운 길에서 줄인다)
+	// 셰이더에 넣을 점광 수의 한도 설정. (0 ~ TOON_MAXIMUM_POINT_LIGHTS, 가벼운 길에서 줄인다, 점광이 TOON_MAXIMUM_POINT_LIGHTS 보다 많은 장면에서는 물체마다의 한도)
 	// - 부르면 품질 항목 pointLightLimit 을 따르지 않고 이 값을 쓴다. (다시 따르게 하려면 setQualityFollowing)
 	//==============================================================================
 	/**
@@ -601,7 +602,7 @@ export class ToonLightSet {
 	}
 
 	//==============================================================================
-	// 셰이더에 넣을 점광 수. (설정한 수와 한도 가운데 작은 것)
+	// 셰이더에 넣을 점광 수. (설정한 수와 한도 가운데 작은 것, 점광이 더 많은 장면에서는 물체 하나가 받는 수의 한도)
 	//==============================================================================
 	/**
 	 * @returns { number } 셰이더에 넣을 점광 수.
