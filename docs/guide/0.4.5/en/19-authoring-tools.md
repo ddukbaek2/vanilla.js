@@ -351,7 +351,7 @@ Address tails choose what to show. All of them are optional.
 | `lang` | the language of the tool (`ko`, `en`) |
 | `capture` | with `1` it draws on the whole window with no controls. After the models and textures are read and the shaders are built it freezes the picture and sets `window.__sceneReady` to true, and if reading fails it puts the message in `window.__sceneError` |
 
-- Drag and drop: `.scene3d.json` (with the models and textures it lists, a whole folder also works), `.glb` and `.vrm` (into the slot), `.hdr` (as the environment). Changing to another scene keeps the model you put in.
+- Drag and drop: `.scene3d.json` (with the models and textures it lists, a whole folder also works), `.glb`, `.vrm` and `.fbx` (into the slot, drop the external textures of an FBX with it), `.hdr` (as the environment). Changing to another scene keeps the model you put in.
 - Controls: drag to orbit, right drag or shift drag to pan, wheel and two fingers to zoom, double click or `F` to fit the model. The right panel edits animation, camera field of view, sun, environment, and post-processing.
 - Download: everything you changed is held in the scene document and goes into the downloaded `.scene3d.json`. A team's scene file is made by copying and editing a default scene (`tools/sceneviewer/scenes`).
 
