@@ -365,6 +365,7 @@ Scene3D (scene3d.js) ── 문서(JSON)를 쥐고 엔진 객체를 문서대로
 ├── scene3ddocument.js ── 꼴의 표, 살피기, 글 쓰기, 상대 경로 (GL 없음)
 ├── scene3dsettings.js ── 씬 파일의 값을 엔진 객체에 거는 자리 (처음 값은 갓 지은 엔진 객체에서 읽는다)
 ├── scene3dbounds.js ── 경계 상자와 저절로 맞추기 (GL 없음)
+├── scene3dfbx.js ── 모형 파일의 꼴 가르기, FBX 의 단위와 축과 스킨 없는 메시와 바깥 텍스처를 씬의 약속으로 (GL 없음)
 ├── ToonRenderer, DrawQueue3D, Camera3D, ShadowMap, ShadowAtlas, EnvironmentMap, PostProcessStack, ScreenOutline, LightmapBake, LightProbeGroup, ReflectionProbeGroup
 └── SceneObject3D ── 물체의 손잡이 (모형은 SkinnedModel 인스턴스, 기본 도형은 MeshBuilder)
 ```

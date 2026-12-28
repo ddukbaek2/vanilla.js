@@ -225,7 +225,7 @@ const SETTER_TABLE_LIST = [
 	}],
 	[vanilla.ToonLightResponse, SCENE_TABLE, {
 		setBacklight: "toon.backlight", setBandCount: "toon.bandCount", setBandRamp: "toon.bandRamp", setEnvironmentDiffuse: "toon.isEnvironmentDiffuse", setLightColorUsage: "toon.lightColorUsage", setLightColorUsageAmount: "toon.lightColorUsage",
-		setLightIntensityLimited: "toon.isLightIntensityLimited", setLightModel: "light.isEnergyNormalized", setLightProbeDiffuse: "toon.isLightProbeDiffuse", setLightmapDiffuse: "toon.isLightmapDiffuse", setRampTexture: "toon.rampTexture", setRimLight: "toon.rimLight",
+		setLightIntensityLimited: "toon.isLightIntensityLimited", setLightModel: "light.isEnergyNormalized", setLightProbeDiffuse: "toon.isLightProbeDiffuse", setLightmapDiffuse: "toon.isLightmapDiffuse", setRampTexture: "toon.rampTexture", setRimLift: "toon.rimLight.lift", setRimLight: "toon.rimLight",
 		setRimShade: "toon.rimShade", setShade: "toon.shade", setShadeRamp: "toon.shadeRamp", setShadeRimLight: "toon.shadeRimLight", setSpecular: "toon.specular", setSpecularRamp: "toon.specularRamp",
 	}],
 	[vanilla.MaterialBase, MATERIAL_STATE_TABLE, {

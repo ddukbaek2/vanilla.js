@@ -20,6 +20,7 @@ import { ProceduralSky } from "./proceduralsky.js";
 import { ReflectionProbeGroup, ReflectionProbeRefresh } from "./reflectionprobe.js";
 import { readBoundsCenter, readBoundsRadius, readFitShadow, readFitTransform, readFitView, readPositionBounds, readSkinnedBounds, transformBounds, uniteBounds } from "./scene3dbounds.js";
 import { checkSceneCamera, checkSceneMaterial, checkSceneObject, checkSceneParents, checkSceneSection, cloneSceneValue, COMMON_DRAW_OPTION_TABLE, isSameSceneValue, joinScenePath, mergeSceneRecord, parseSceneText, readMaterialType, readObjectMaterialNames, readSceneDirectory, readSceneFileUrl, SCENE3D_KIND, SCENE3D_VERSION, SceneSection3D, writeSceneText } from "./scene3ddocument.js";
+import { createFbxMaterialJson, readSceneFbx, readSceneModelFormat, writeSceneFbxTexture } from "./scene3dfbx.js";
 import { applyEnvironmentSettings, applyLightSettings, applyPostProcessSettings, applyScreenOutlineSettings, applySkySettings, applyToonSettings, createMaterialOptions, createPostProcess, createSceneGeometry, createScreenOutline, encodeDisplayColor, hasRemovedSetting, isGiven, readDrawOptions, readMaterialTextureEntries } from "./scene3dsettings.js";
 import { SCREEN_OUTLINE_MAXIMUM_LINE_ID } from "./screenoutline.js";
 import { ShadowAtlas, ShadowMap } from "./shadowmap.js";
@@ -207,7 +208,7 @@ export class SceneObject3D extends Object {
 	// - 앞 모형의 애니메이션과 모프 값은 지운다. (다른 모형의 이름이라 뜻이 없다)
 	//==============================================================================
 	/**
-	 * @param { string | null } file - 모형 파일의 경로. (.glb, .vrm 같은 GLB, 씬 파일에서 본 자리, null 이면 비운다)
+	 * @param { string | null } file - 모형 파일의 경로. (.glb, .vrm 같은 GLB 나 이진 .fbx, 확장자가 아니라 파일의 첫머리로 가른다, 씬 파일에서 본 자리, null 이면 비운다)
 	 * @param { Uint8Array | ArrayBuffer | null } [bytes] - 이미 받은 파일. (주면 그 경로를 읽지 않고 이것을 쓴다, 끌어다 놓은 파일, 같은 경로로 다시 주면 새 파일로 갈아 끼운다)
 	 * @returns { Promise<void> } 다 읽어 걸리면 풀린다. (읽지 못하면 앞의 모형을 두고 거절된다)
 	 */
@@ -227,6 +228,27 @@ export class SceneObject3D extends Object {
 	 */
 	getModel() {
 		return this.#record.model;
+	}
+
+	//==============================================================================
+	// 모형 파일에서 다 읽지 못한 것 반환. (FBX 가 가리키는 텍스처 파일이 없거나 풀 수 없는 꼴인 것, 메시가 없는 것, 그것 없이 그린다)
+	//==============================================================================
+	/**
+	 * @returns { Array<string> } 알릴 글. (모두 읽었거나 모형이 없으면 빈 배열, 콘솔에도 모형을 읽을 때 한 번 알린다)
+	 * @example <caption>모형을 끼운 뒤 없는 텍스처를 알리기</caption>
+	 * import { Scene3D } from "./vanilla.js";
+	 * const scene = new Scene3D(document.createElement("canvas").getContext("webgl2"));
+	 * const object = await scene.addObject({ name: "model", isSlot: true, fit: { size: 1.8 } });
+	 * const response = await fetch("examples/ancientmountain/assets/mannequin.fbx");
+	 * await object.setModel("mannequin.fbx", new Uint8Array(await response.arrayBuffer()));
+	 * for (const warning of object.getModelWarningList()) {
+	 * 	console.log(warning);
+	 * }
+	 * scene.destroy();
+	 */
+	getModelWarningList() {
+		const modelEntry = this.#record.modelEntry;
+		return modelEntry !== null ? modelEntry.warningList.slice() : [];
 	}
 
 	//==============================================================================
@@ -298,6 +320,7 @@ export class SceneObject3D extends Object {
 // - 적지 않은 구역은 쓰지 않는다. (postProcess, screenOutline, shadow, fog, 환경의 sky 와 file) 빈 객체를 적으면 엔진의 처음 값으로 켠다.
 // - 빈 자리(isSlot): 모형을 갈아 끼우라고 비워 둔 물체다. fit 을 적으면 모형의 기본 자세를 그 크기로 맞춰 바닥 가운데를 물체의 자리에 놓으므로, 센티미터로 만든 모형도 미터로 만든 모형도 같은 크기로 선다.
 // - 저절로 맞추기: 카메라의 fit 은 물체가 화면에 들도록 거리와 보는 곳을 정하고, 그림자는 extent 를 적지 않으면 드리우는 물체를 모두 덮게 맞춘다. 둘 다 클립의 시각에 흔들리지 않는다.
+// - 모형 파일: GLB(.glb, .vrm)와 이진 FBX(.fbx). FBX 는 파일의 단위와 축을 풀어 미터와 +Y 위로 놓고, 스킨이 없는 메시도 그린다. 바깥 텍스처는 모형 파일에서 본 상대 경로와 모형 옆에서 찾고, 없으면 그것 없이 그리고 getModelWarningList 로 알린다.
 // - 애니메이션: animation 을 적지 않은 모형은 모형 파일의 기본 자세다. 적으면 그 클립이 update 의 시간만큼 나아간다.
 // - 재질: lit, toon, unlit, skin. isMaterialFollowed 를 켜면 모형 파일의 재질(바탕 그림, 노멀 맵, 빛남, 면과 알파)을 이어받고 적은 칸만 덮는다. 빈 자리에 어떤 모형이 와도 제 그림으로 툰이 된다.
 //   재질을 적지 않은 모형은 파일의 재질(LitMaterial), 기본 도형은 흰 Lit 이다.
@@ -380,7 +403,7 @@ export class Scene3D extends Object {
 	/** @private @type { Map<string, object> } */ #textureTable; // 열쇠 → { key, texture, count }.
 	/** @private @type { Map<string, object> } */ #materialTable; // 이름 → { settings, textures, textureEntryList, shared, variantTable }.
 	/** @private @type { Map<string, ToonMaterial> } */ #toonMaterialTable; // 나눠 쓰는 툰 재질.
-	/** @private @type { Map<string, object> } */ #modelTable; // 원본 열쇠 → { key, file, source, json, bytes, count, restBounds, motionBoundsTable, imageTextureTable }.
+	/** @private @type { Map<string, object> } */ #modelTable; // 원본 열쇠 → { key, file, source, json, bytes, imageBytesList (FBX 의 그림, GLB 면 null), warningList, count, restBounds, motionBoundsTable, imageTextureTable }.
 	/** @private @type { Map<string, object> } */ #meshMaterialTable; // 재질을 적지 않은 기본 도형의 흰 Lit. (하나)
 	/** @private @type { Array<object> } */ #recordList; // 물체의 지금 상태. (문서의 objects 와 같은 차례)
 	/** @private @type { boolean } */ #isLayoutDirty; // 월드 행렬과 경계를 다시 셈할지.
@@ -2139,6 +2162,13 @@ export class Scene3D extends Object {
 		if (readyTexture !== undefined) {
 			return readyTexture;
 		}
+		if (modelEntry.imageBytesList !== null) {
+			// FBX 의 그림은 아래 줄이 V 0 이라, 모형이 제 재질의 그림을 올리는 길로 뒤집어 올린다.
+			const flippedTexture = await modelEntry.source.getSharedMaterial(0).createTexture({ bytes: modelEntry.imageBytesList[imageIndex], mimeType: null, flipY: true, isColorData: isColorData && this.#colorSpace === ColorSpace.linear }, [255, 255, 255, 255]);
+			this.#checkSerial(serial, () => this.#webGL2RenderingContext.deleteTexture(flippedTexture));
+			modelEntry.imageTextureTable.set(key, flippedTexture);
+			return flippedTexture;
+		}
 		const image = modelEntry.json.images[imageIndex];
 		if (image === undefined || image.bufferView === undefined) {
 			return null;
@@ -2157,6 +2187,33 @@ export class Scene3D extends Object {
 	}
 
 	//==============================================================================
+	// FBX 의 중간 표현 읽기. (바깥 텍스처까지, 찾지 못한 것은 알릴 글로)
+	//==============================================================================
+	async #readFbxContent(arrayBuffer, file, serial) {
+		const { sceneData, missingTextureList, warningList } = await readSceneFbx(arrayBuffer, file);
+		const imageBytesList = await System.Promise.all(missingTextureList.map(async (missingTexture) => {
+			for (const path of missingTexture.pathList) {
+				try {
+					return await this.#readBytes(path);
+				}
+				catch {
+					// 다음 자리에서 찾는다.
+				}
+			}
+			return null;
+		}));
+		this.#checkSerial(serial);
+		missingTextureList.forEach((missingTexture, index) => {
+			const warning = writeSceneFbxTexture(sceneData, missingTexture, imageBytesList[index]);
+			if (warning !== null) {
+				warningList.push(warning);
+			}
+		});
+		warningList.forEach((warning) => System.console.warn(`Scene3D: 모형 ${file}: ${warning}`));
+		return { sceneData: sceneData, warningList: warningList, ...createFbxMaterialJson(sceneData) };
+	}
+
+	//==============================================================================
 	// 모형 꺼내기. (같은 파일은 한 번만 올려 나눠 쓴다, 다 쓰면 releaseModel)
 	//==============================================================================
 	async #acquireModel(key, file, serial) {
@@ -2164,12 +2221,22 @@ export class Scene3D extends Object {
 		if (modelEntry === undefined) {
 			const bytes = await this.#readBytes(file);
 			const arrayBuffer = readArrayBuffer(bytes);
+			let fbxContent = null;
 			let json = null;
 			let source = null;
 			try {
-				json = SkinnedModel.readGlbChunks(arrayBuffer).json;
+				if (readSceneModelFormat(bytes) === "fbx") {
+					fbxContent = await this.#readFbxContent(arrayBuffer, file, serial);
+				}
+				json = fbxContent !== null ? fbxContent.json : SkinnedModel.readGlbChunks(arrayBuffer).json;
 				this.#checkSerial(serial);
-				source = await SkinnedModel.loadFromBytes(this.#webGL2RenderingContext, arrayBuffer, null, this.#colorSpace);
+				if (fbxContent !== null) {
+					source = SkinnedModel.createWithoutShaderProgram(this.#webGL2RenderingContext);
+					await source.parseFbxContent(fbxContent.sceneData);
+				}
+				else {
+					source = await SkinnedModel.loadFromBytes(this.#webGL2RenderingContext, arrayBuffer, null, this.#colorSpace);
+				}
 			}
 			catch (error) {
 				if (error === STALE_TASK) {
@@ -2180,7 +2247,7 @@ export class Scene3D extends Object {
 			}
 			this.#checkSerial(serial, () => source.destroy());
 			source.applyPose([]);
-			modelEntry = { key: key, file: file, source: source, json: json, bytes: bytes, count: 0, restBounds: readSkinnedBounds(source), motionBoundsTable: new System.Map(), imageTextureTable: new System.Map() };
+			modelEntry = { key: key, file: file, source: source, json: json, bytes: bytes, imageBytesList: fbxContent !== null ? fbxContent.imageBytesList : null, warningList: fbxContent !== null ? fbxContent.warningList : [], count: 0, restBounds: readSkinnedBounds(source), motionBoundsTable: new System.Map(), imageTextureTable: new System.Map() };
 			this.#modelTable.set(key, modelEntry);
 		}
 		modelEntry.count += 1;

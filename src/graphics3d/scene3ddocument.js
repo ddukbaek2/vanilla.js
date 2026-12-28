@@ -113,7 +113,7 @@ const TOON_TABLE = {
 	rampTexture: { table: { file: "file", isHalfLambert: "boolean", rowCount: "number", hasSpecularRows: "boolean", isFiltered: "boolean" } },
 	specular: { table: { strength: "number", exponent: "number", feather: "number", color: "vector3" } },
 	specularRamp: { table: { positions: "numbers", colors: { list: "vector3" }, feathers: "numbers" } },
-	rimLight: { table: { color: "vector3", power: "number", feather: "number", lightMask: "number" } },
+	rimLight: { table: { color: "vector3", power: "number", feather: "number", lightMask: "number", lift: "number" } },
 	shadeRimLight: { table: { color: "vector3", power: "number" } },
 	rimShade: { table: { color: "vector3", strength: "number", border: "number", feather: "number", fresnelPower: "number", normalStrength: "number" } },
 	backlight: { table: { color: "vector3", border: "number", feather: "number", directivity: "number", viewInfluence: "number", receivesShadow: "boolean", isBackfaceDisabled: "boolean" } },
@@ -713,7 +713,11 @@ export function isSameSceneValue(value, other) {
 //==============================================================================
 // 주소틀이 있거나 / 로 시작하는 경로인지. (씬 파일의 폴더에 잇지 않는다)
 //==============================================================================
-function isAbsolutePath(path) {
+/**
+ * @param { string } path - 경로. (역슬래시는 / 로 바꾼 것)
+ * @returns { boolean } 이어 붙이지 않을 경로면 true.
+ */
+export function isAbsolutePath(path) {
 	return /^([a-zA-Z][a-zA-Z0-9+.-]*:|\/)/.test(path);
 }
 

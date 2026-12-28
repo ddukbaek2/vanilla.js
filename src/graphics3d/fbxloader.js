@@ -36,8 +36,9 @@ function readExactInteger(bigValue) {
 /**
  * @param { object } propertyRecord
  * @returns { number[] | null }
+ * @private
  */
-function readPropertyVector(propertyRecord) {
+export function readPropertyVector(propertyRecord) {
 	const properties = propertyRecord.properties;
 	if (properties.length < 7) {
 		return null;
