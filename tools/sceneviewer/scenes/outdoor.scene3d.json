@@ -1,0 +1,80 @@
+{
+	"kind": "scene3d",
+	"version": 1,
+	"name": "Outdoor Sky",
+	"colorSpace": "linear",
+	"activeCamera": "main",
+	"cameras": [
+		{
+			"name": "main",
+			"fieldOfView": 0.85,
+			"eyePosition": [6, 2.6, 9],
+			"targetPosition": [0, 1.2, 0]
+		}
+	],
+	"light": {
+		"isEnergyNormalized": true,
+		"sunDirection": [-0.5, -0.62, -0.6],
+		"sunColor": [4.4, 4, 3.4]
+	},
+	"environment": {
+		"sky": {
+			"zenithColor": [0.13, 0.3, 0.68],
+			"horizonColor": [0.62, 0.76, 0.92],
+			"groundColor": [0.24, 0.25, 0.2]
+		},
+		"isSkyVisible": true,
+		"backgroundColor": [0.62, 0.76, 0.92]
+	},
+	"fog": {
+		"color": [0.62, 0.76, 0.92],
+		"startDistance": 30,
+		"endDistance": 130
+	},
+	"shadow": {
+		"resolution": 4096,
+		"filter": "pcf3x3",
+		"strength": 0.9,
+		"extent": 18,
+		"focusPosition": [0, 0, 0]
+	},
+	"postProcess": {
+		"sampleCount": 4,
+		"depthBits": 24,
+		"toneMapping": "aces",
+		"bloom": {
+			"isEnabled": false
+		},
+		"ambientOcclusion": {
+			"isEnabled": true,
+			"intensity": 0.6,
+			"radius": 0.3
+		},
+		"fxaa": {
+			"isEnabled": true
+		},
+		"exposure": 0.85
+	},
+	"materials": [
+		{
+			"name": "ground",
+			"type": "lit",
+			"baseColorFactor": [0.1651, 0.2159, 0.1022],
+			"roughnessFactor": 1
+		}
+	],
+	"objects": [
+		{
+			"name": "ground",
+			"mesh": {
+				"type": "plane",
+				"width": 240,
+				"depth": 240
+			},
+			"material": "ground",
+			"drawOptions": {
+				"castsShadow": false
+			}
+		}
+	]
+}
