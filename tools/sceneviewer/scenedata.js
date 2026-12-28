@@ -285,7 +285,7 @@ export function readList(data, name) {
 //==============================================================================
 /**
  * @param { object } data - 씬 문서.
- * @returns { Map<string, string> } 경로 → 갈래. ("model", "prefab", "terrain", "foliage", "texture", "environment", "data")
+ * @returns { Map<string, string> } 경로 → 갈래. ("model", "prefab", "terrain", "foliage", "texture", "environment", "data", "navigation")
  */
 export function readFileTable(data) {
 	const fileTable = new System.Map();
@@ -322,6 +322,7 @@ export function readFileTable(data) {
 	add(readValue(data, ["postProcess", "colorLookup", "file"]), "data");
 	add(data.lightmap, "data");
 	add(data.lightProbes, "data");
+	add(readValue(data, ["navigation", "file"]), "navigation");
 	for (const probe of readList(data, "reflectionProbes")) {
 		(System.Array.isArray(probe.faceFiles) ? probe.faceFiles : []).forEach((path) => add(path, "environment"));
 	}

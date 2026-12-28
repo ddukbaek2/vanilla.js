@@ -27,6 +27,7 @@
 - 그리기 꼴에 isShadowOnly 를 더했다. 몸은 그리지 않고 그림자만 드리운다.
 - 초안이던 3D 물리와 3D 길 찾기가 정식이 되었다(src/physics3d, src/navigation3d). PhysicsWorld3D, CharacterController3D, HeightField3D, NavigationMesh3D, NavigationCrowd3D 들을 import.js 와 묶음에서 바로 부른다. 지형과 상자와 메시로 된 맵을 걷고, 길 찾기 메시를 굽고 저장하고 일부만 다시 굽는다. 초안 때의 이름과 경로(src/experimental/experimental.js)도 그대로 돈다. 2D 물리는 아직 초안이다. 예제는 examples/navigation3d 다.
 - 3D 씬 파일에 충돌과 길 찾기를 적는다. 물체의 collider 칸(상자, 공, 캡슐, 볼록 다면체, 메시, 지형, 적지 않으면 도형과 모형에 맞는 것)과 뿌리기 종류의 collider 를 ScenePhysics3D 가 PhysicsWorld3D 에 넣고, 맞은 모양에서 씬의 물체를 되찾고(findObject), 고친 물체만 다시 맞춘다(synchronize). SceneNavigation3D 는 같은 모양으로 길 찾기 메시를 굽고(build), 구운 파일을 씬과 함께 저장했다 읽고(storeBaked, loadBaked), 맵이 바뀌어 낡았는지 알려 준다(isStale). collider 를 적지 않은 씬은 전과 같다.
+- 씬 에디터에 콜라이더와 내비메시를 더했다. 인스펙터에서 물체와 심은 종류의 충돌 모양, 트리거, 필터를 고르고, 화면에 콜라이더(C)와 내비메시(N)를 겹쳐 본다. 내비메시는 화면이 멈추지 않게 나눠 굽고, 구운 파일은 씬과 함께 저장된다. 구운 뒤 맵이 바뀌면 다시 구워야 한다고 알린다. 걸어 보기(T)는 캡슐 캐릭터로 맵을 바로 걸어 본다.
 
 ## 고친 것
 

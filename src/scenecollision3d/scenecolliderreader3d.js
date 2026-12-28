@@ -181,6 +181,17 @@ function createCapsuleRecipe(center, direction, halfLength, radius) {
 }
 
 //==============================================================================
+// 가장 긴 축의 번호. (같으면 세로)
+//==============================================================================
+function readLongestAxis(size) {
+	let axis = 1;
+	for (const candidate of [0, 2]) {
+		axis = size[candidate] > size[axis] ? candidate : axis;
+	}
+	return axis;
+}
+
+//==============================================================================
 // 충돌 칸의 재질과 거르기. (처음 값은 ShapeDefinition3D 와 같다)
 //==============================================================================
 function readShapeSettings(collider) {
@@ -359,6 +370,30 @@ export class SceneColliderReader3D extends Object {
 			}
 		}
 		return { groupList: groupList, volumeList: volumeList };
+	}
+
+	//==============================================================================
+	// 크기를 적지 않은 충돌이 쓰는 값. (물체의 좌표, 도구가 적는 칸의 처음 값)
+	//==============================================================================
+	/**
+	 * @param { string } name - 물체의 이름.
+	 * @param { string } type - "box", "sphere", "capsule".
+	 * @returns { object | null } collider 에 적을 칸. ({ center, size }, { center, radius }, { center, radius, height, axis }, 모형이 없으면 null)
+	 */
+	readFittedValues(name, type) {
+		const record = this.#scene.readCollisionRecords().find((entry) => entry.data.name === name);
+		if (record === undefined || (record.modelKey === "" && !isGiven(record.data.mesh))) {
+			return null;
+		}
+		const { center, size } = this.#readExtents(record, new System.Set());
+		if (type === "box") {
+			return { center: center, size: size.map((length) => System.Math.max(length, MINIMUM_HALF_EXTENT * 2)) };
+		}
+		if (type === "sphere") {
+			return { center: center, radius: System.Math.max(...size) / 2 };
+		}
+		const axis = readLongestAxis(size);
+		return { center: center, radius: System.Math.max(size[(axis + 1) % 3], size[(axis + 2) % 3]) / 2, height: size[axis], axis: AXIS_NAME_LIST[axis] };
 	}
 
 	//==============================================================================
@@ -803,10 +838,7 @@ export class SceneColliderReader3D extends Object {
 		}
 		let axis = isGiven(collider.axis) ? AXIS_NAME_LIST.indexOf(collider.axis) : 1;
 		if (!isGiven(collider.axis) && extents !== null) {
-			// 가장 긴 쪽으로 눕힌다. (같으면 세로)
-			for (const candidate of [0, 2]) {
-				axis = extents.size[candidate] > extents.size[axis] ? candidate : axis;
-			}
+			axis = readLongestAxis(extents.size);
 		}
 		const [firstSide, secondSide] = [(axis + 1) % 3, (axis + 2) % 3];
 		const radius = isGiven(collider.radius) ? collider.radius : System.Math.max(extents.size[firstSide], extents.size[secondSide]) / 2;

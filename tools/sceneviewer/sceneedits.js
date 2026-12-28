@@ -61,7 +61,7 @@ export function addMesh(data, type, name, position, materialName = null) {
 			result = { ...result, materials: [...materials, createMaterial(DEFAULT_MATERIAL_NAME, readDefaultMaterialType(data))] };
 		}
 	}
-	return addObjects(result, [writeTransform({ name: name, mesh: { type: type }, material: usedMaterialName }, { position: position })]);
+	return addObjects(result, [writeTransform({ name: name, mesh: { type: type }, material: usedMaterialName, collider: {} }, { position: position })]);
 }
 
 //==============================================================================

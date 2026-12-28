@@ -88,6 +88,7 @@
 	"objects": [
 		{
 			"name": "floor",
+			"collider": {},
 			"mesh": {
 				"type": "plane",
 				"width": 60,

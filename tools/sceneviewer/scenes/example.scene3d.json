@@ -176,6 +176,7 @@
 		},
 		{
 			"name": "sand",
+			"collider": {},
 			"parent": "island",
 			"mesh": {
 				"type": "cylinder",
@@ -189,6 +190,7 @@
 		},
 		{
 			"name": "grass",
+			"collider": {},
 			"parent": "island",
 			"mesh": {
 				"type": "cylinder",
@@ -202,6 +204,7 @@
 		},
 		{
 			"name": "rock",
+			"collider": {},
 			"parent": "island",
 			"mesh": {
 				"type": "sphere",
@@ -216,6 +219,7 @@
 		},
 		{
 			"name": "rock 2",
+			"collider": {},
 			"parent": "island",
 			"mesh": {
 				"type": "sphere",
@@ -230,6 +234,7 @@
 		},
 		{
 			"name": "rock 3",
+			"collider": {},
 			"parent": "island",
 			"mesh": {
 				"type": "sphere",
@@ -244,6 +249,7 @@
 		},
 		{
 			"name": "rock 4",
+			"collider": {},
 			"parent": "island",
 			"mesh": {
 				"type": "sphere",
@@ -258,6 +264,7 @@
 		},
 		{
 			"name": "rock 5",
+			"collider": {},
 			"parent": "island",
 			"mesh": {
 				"type": "sphere",
@@ -272,6 +279,7 @@
 		},
 		{
 			"name": "rock 6",
+			"collider": {},
 			"parent": "island",
 			"mesh": {
 				"type": "sphere",
@@ -290,6 +298,7 @@
 		},
 		{
 			"name": "base",
+			"collider": {},
 			"parent": "lighthouse",
 			"mesh": {
 				"type": "cylinder",
@@ -303,6 +312,7 @@
 		},
 		{
 			"name": "tower",
+			"collider": {},
 			"parent": "lighthouse",
 			"mesh": {
 				"type": "cylinder",
@@ -316,6 +326,7 @@
 		},
 		{
 			"name": "tower 2",
+			"collider": {},
 			"parent": "lighthouse",
 			"mesh": {
 				"type": "cylinder",
@@ -329,6 +340,7 @@
 		},
 		{
 			"name": "tower 3",
+			"collider": {},
 			"parent": "lighthouse",
 			"mesh": {
 				"type": "cylinder",
@@ -342,6 +354,7 @@
 		},
 		{
 			"name": "tower 4",
+			"collider": {},
 			"parent": "lighthouse",
 			"mesh": {
 				"type": "cylinder",
@@ -355,6 +368,7 @@
 		},
 		{
 			"name": "gallery",
+			"collider": {},
 			"parent": "lighthouse",
 			"mesh": {
 				"type": "cylinder",
@@ -368,6 +382,7 @@
 		},
 		{
 			"name": "rail",
+			"collider": {},
 			"parent": "lighthouse",
 			"mesh": {
 				"type": "torus",
@@ -379,6 +394,7 @@
 		},
 		{
 			"name": "rail post",
+			"collider": {},
 			"parent": "lighthouse",
 			"mesh": {
 				"type": "cylinder",
@@ -392,6 +408,7 @@
 		},
 		{
 			"name": "rail post 2",
+			"collider": {},
 			"parent": "lighthouse",
 			"mesh": {
 				"type": "cylinder",
@@ -405,6 +422,7 @@
 		},
 		{
 			"name": "rail post 3",
+			"collider": {},
 			"parent": "lighthouse",
 			"mesh": {
 				"type": "cylinder",
@@ -418,6 +436,7 @@
 		},
 		{
 			"name": "rail post 4",
+			"collider": {},
 			"parent": "lighthouse",
 			"mesh": {
 				"type": "cylinder",
@@ -431,6 +450,7 @@
 		},
 		{
 			"name": "rail post 5",
+			"collider": {},
 			"parent": "lighthouse",
 			"mesh": {
 				"type": "cylinder",
@@ -444,6 +464,7 @@
 		},
 		{
 			"name": "rail post 6",
+			"collider": {},
 			"parent": "lighthouse",
 			"mesh": {
 				"type": "cylinder",
@@ -457,6 +478,7 @@
 		},
 		{
 			"name": "rail post 7",
+			"collider": {},
 			"parent": "lighthouse",
 			"mesh": {
 				"type": "cylinder",
@@ -470,6 +492,7 @@
 		},
 		{
 			"name": "rail post 8",
+			"collider": {},
 			"parent": "lighthouse",
 			"mesh": {
 				"type": "cylinder",
@@ -483,6 +506,7 @@
 		},
 		{
 			"name": "lamp",
+			"collider": {},
 			"parent": "lighthouse",
 			"mesh": {
 				"type": "cylinder",
@@ -499,6 +523,7 @@
 		},
 		{
 			"name": "cap",
+			"collider": {},
 			"parent": "lighthouse",
 			"mesh": {
 				"type": "cylinder",
@@ -512,6 +537,7 @@
 		},
 		{
 			"name": "cap ball",
+			"collider": {},
 			"parent": "lighthouse",
 			"mesh": {
 				"type": "sphere",
@@ -524,6 +550,7 @@
 		},
 		{
 			"name": "door",
+			"collider": {},
 			"parent": "lighthouse",
 			"mesh": {
 				"type": "box",
@@ -541,6 +568,7 @@
 		},
 		{
 			"name": "walls",
+			"collider": {},
 			"parent": "house",
 			"mesh": {
 				"type": "box",
@@ -553,6 +581,7 @@
 		},
 		{
 			"name": "roof left",
+			"collider": {},
 			"parent": "house",
 			"mesh": {
 				"type": "box",
@@ -566,6 +595,7 @@
 		},
 		{
 			"name": "roof right",
+			"collider": {},
 			"parent": "house",
 			"mesh": {
 				"type": "box",
@@ -579,6 +609,7 @@
 		},
 		{
 			"name": "gable",
+			"collider": {},
 			"parent": "house",
 			"mesh": {
 				"type": "cylinder",
@@ -594,6 +625,7 @@
 		},
 		{
 			"name": "chimney",
+			"collider": {},
 			"parent": "house",
 			"mesh": {
 				"type": "box",
@@ -606,6 +638,7 @@
 		},
 		{
 			"name": "front door",
+			"collider": {},
 			"parent": "house",
 			"mesh": {
 				"type": "box",
@@ -618,6 +651,7 @@
 		},
 		{
 			"name": "window",
+			"collider": {},
 			"parent": "house",
 			"mesh": {
 				"type": "box",
@@ -630,6 +664,7 @@
 		},
 		{
 			"name": "window 2",
+			"collider": {},
 			"parent": "house",
 			"mesh": {
 				"type": "box",
@@ -648,6 +683,7 @@
 		},
 		{
 			"name": "trunk",
+			"collider": {},
 			"parent": "tree",
 			"mesh": {
 				"type": "cylinder",
@@ -661,6 +697,7 @@
 		},
 		{
 			"name": "leaves 1",
+			"collider": {},
 			"parent": "tree",
 			"mesh": {
 				"type": "cylinder",
@@ -675,6 +712,7 @@
 		},
 		{
 			"name": "leaves 2",
+			"collider": {},
 			"parent": "tree",
 			"mesh": {
 				"type": "cylinder",
@@ -689,6 +727,7 @@
 		},
 		{
 			"name": "leaves 3",
+			"collider": {},
 			"parent": "tree",
 			"mesh": {
 				"type": "cylinder",
@@ -709,6 +748,7 @@
 		},
 		{
 			"name": "trunk 2",
+			"collider": {},
 			"parent": "tree 2",
 			"mesh": {
 				"type": "cylinder",
@@ -722,6 +762,7 @@
 		},
 		{
 			"name": "leaves 4",
+			"collider": {},
 			"parent": "tree 2",
 			"mesh": {
 				"type": "cylinder",
@@ -736,6 +777,7 @@
 		},
 		{
 			"name": "leaves 5",
+			"collider": {},
 			"parent": "tree 2",
 			"mesh": {
 				"type": "cylinder",
@@ -750,6 +792,7 @@
 		},
 		{
 			"name": "leaves 6",
+			"collider": {},
 			"parent": "tree 2",
 			"mesh": {
 				"type": "cylinder",
@@ -770,6 +813,7 @@
 		},
 		{
 			"name": "trunk 3",
+			"collider": {},
 			"parent": "tree 3",
 			"mesh": {
 				"type": "cylinder",
@@ -783,6 +827,7 @@
 		},
 		{
 			"name": "leaves 7",
+			"collider": {},
 			"parent": "tree 3",
 			"mesh": {
 				"type": "cylinder",
@@ -797,6 +842,7 @@
 		},
 		{
 			"name": "leaves 8",
+			"collider": {},
 			"parent": "tree 3",
 			"mesh": {
 				"type": "cylinder",
@@ -811,6 +857,7 @@
 		},
 		{
 			"name": "leaves 9",
+			"collider": {},
 			"parent": "tree 3",
 			"mesh": {
 				"type": "cylinder",
@@ -831,6 +878,7 @@
 		},
 		{
 			"name": "trunk 4",
+			"collider": {},
 			"parent": "tree 4",
 			"mesh": {
 				"type": "cylinder",
@@ -844,6 +892,7 @@
 		},
 		{
 			"name": "leaves 10",
+			"collider": {},
 			"parent": "tree 4",
 			"mesh": {
 				"type": "cylinder",
@@ -858,6 +907,7 @@
 		},
 		{
 			"name": "leaves 11",
+			"collider": {},
 			"parent": "tree 4",
 			"mesh": {
 				"type": "cylinder",
@@ -872,6 +922,7 @@
 		},
 		{
 			"name": "leaves 12",
+			"collider": {},
 			"parent": "tree 4",
 			"mesh": {
 				"type": "cylinder",
@@ -890,6 +941,7 @@
 		},
 		{
 			"name": "plank",
+			"collider": {},
 			"parent": "dock",
 			"mesh": {
 				"type": "box",
@@ -902,6 +954,7 @@
 		},
 		{
 			"name": "plank 2",
+			"collider": {},
 			"parent": "dock",
 			"mesh": {
 				"type": "box",
@@ -914,6 +967,7 @@
 		},
 		{
 			"name": "plank 3",
+			"collider": {},
 			"parent": "dock",
 			"mesh": {
 				"type": "box",
@@ -926,6 +980,7 @@
 		},
 		{
 			"name": "plank 4",
+			"collider": {},
 			"parent": "dock",
 			"mesh": {
 				"type": "box",
@@ -938,6 +993,7 @@
 		},
 		{
 			"name": "plank 5",
+			"collider": {},
 			"parent": "dock",
 			"mesh": {
 				"type": "box",
@@ -950,6 +1006,7 @@
 		},
 		{
 			"name": "plank 6",
+			"collider": {},
 			"parent": "dock",
 			"mesh": {
 				"type": "box",
@@ -962,6 +1019,7 @@
 		},
 		{
 			"name": "plank 7",
+			"collider": {},
 			"parent": "dock",
 			"mesh": {
 				"type": "box",
@@ -974,6 +1032,7 @@
 		},
 		{
 			"name": "plank 8",
+			"collider": {},
 			"parent": "dock",
 			"mesh": {
 				"type": "box",
@@ -986,6 +1045,7 @@
 		},
 		{
 			"name": "post",
+			"collider": {},
 			"parent": "dock",
 			"mesh": {
 				"type": "cylinder",
@@ -999,6 +1059,7 @@
 		},
 		{
 			"name": "post 2",
+			"collider": {},
 			"parent": "dock",
 			"mesh": {
 				"type": "cylinder",
@@ -1012,6 +1073,7 @@
 		},
 		{
 			"name": "post 3",
+			"collider": {},
 			"parent": "dock",
 			"mesh": {
 				"type": "cylinder",
@@ -1025,6 +1087,7 @@
 		},
 		{
 			"name": "post 4",
+			"collider": {},
 			"parent": "dock",
 			"mesh": {
 				"type": "cylinder",
@@ -1043,6 +1106,7 @@
 		},
 		{
 			"name": "hull",
+			"collider": {},
 			"parent": "boat",
 			"mesh": {
 				"type": "capsule",
@@ -1058,6 +1122,7 @@
 		},
 		{
 			"name": "deck",
+			"collider": {},
 			"parent": "boat",
 			"mesh": {
 				"type": "box",
@@ -1070,6 +1135,7 @@
 		},
 		{
 			"name": "cabin",
+			"collider": {},
 			"parent": "boat",
 			"mesh": {
 				"type": "box",
@@ -1082,6 +1148,7 @@
 		},
 		{
 			"name": "cabin roof",
+			"collider": {},
 			"parent": "boat",
 			"mesh": {
 				"type": "box",

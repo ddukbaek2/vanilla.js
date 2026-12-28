@@ -168,6 +168,9 @@ export class ViewerToolbar {
 			change: (mode) => viewer.executeCommand("shading." + mode),
 		});
 		const gridButton = createButton({ icon: "grid", title: readViewerText("toggleGrid") + " (G)", click: () => viewer.executeCommand("toggleGrid") });
+		const colliderButton = createButton({ icon: "collider", title: readViewerText("toggleColliders") + " (C)", click: () => viewer.executeCommand("toggleColliders") });
+		const navigationButton = createButton({ icon: "navigation", title: readViewerText("toggleNavigation") + " (N)", click: () => viewer.executeCommand("toggleNavigation") });
+		const walkButton = createButton({ icon: "person", title: readViewerText("walk") + " (T)", click: () => viewer.executeCommand("walk") });
 		const fullButton = createButton({ icon: "fullscreen", title: readViewerText("fullscreen"), click: () => viewer.executeCommand("fullscreen") });
 		const freeButton = createButton({ icon: "close", text: readViewerText("leaveCamera"), className: "small leaveButton", click: () => viewer.executeCommand("lookThrough", null) });
 		this.#refreshList.push(() => {
@@ -176,8 +179,12 @@ export class ViewerToolbar {
 			shadingField.setValue(viewer.getDocument().getViewMode());
 			setPressed(gridButton, viewport.isGridShown());
 			gridButton.hidden = !viewer.isEditing();
+			setPressed(colliderButton, viewer.getCollisionView().isColliderShown());
+			setPressed(navigationButton, viewer.getCollisionView().isNavigationShown());
+			colliderButton.hidden = !viewer.isEditing();
+			navigationButton.hidden = !viewer.isEditing();
 			freeButton.hidden = !viewer.isEditing() || cameraName === null;
 		});
-		return createElement("div", "viewBar", {}, [cameraField.getElement(), shadingField.getElement(), gridButton, fullButton, freeButton]);
+		return createElement("div", "viewBar", {}, [cameraField.getElement(), shadingField.getElement(), gridButton, colliderButton, navigationButton, walkButton, fullButton, freeButton]);
 	}
 }
