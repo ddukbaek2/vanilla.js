@@ -8,6 +8,9 @@ const System = globalThis;
 // 전역 상수 목록.
 //==============================================================================
 export const SCENE_FILE_SUFFIX = ".scene3d.json";
+const GLB_MAGIC = 0x46546c67; // "glTF"
+
+const creditCache = new System.WeakMap(); // 바이트 → 저작자 글.
 
 
 //==============================================================================
@@ -149,4 +152,29 @@ async function ignoreAbort(action) {
 		}
 		throw error;
 	}
+}
+
+//==============================================================================
+// 모델 파일에 적힌 저작자. (glTF 의 asset.copyright, VRM 의 저작권 글이나 지은이)
+//==============================================================================
+/**
+ * @param { Uint8Array } bytes - 모델 파일.
+ * @returns { string } 글. (GLB 가 아니거나 적힌 것이 없으면 "")
+ */
+export function readModelCredit(bytes) {
+	const known = creditCache.get(bytes);
+	if (known !== undefined) {
+		return known;
+	}
+	let credit = "";
+	const view = new System.DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	if (bytes.byteLength > 20 && view.getUint32(0, true) === GLB_MAGIC) {
+		const { asset, extensions } = System.JSON.parse(new System.TextDecoder().decode(bytes.subarray(20, 20 + view.getUint32(12, true))));
+		const extensionTable = extensions !== undefined ? extensions : {};
+		const meta = extensionTable.VRMC_vrm !== undefined ? extensionTable.VRMC_vrm.meta : (extensionTable.VRM !== undefined ? extensionTable.VRM.meta : undefined);
+		const author = meta !== undefined ? [meta.copyrightInformation, meta.authors !== undefined ? meta.authors.join(", ") : meta.author].find((text) => typeof text === "string" && text !== "") : undefined;
+		credit = asset !== undefined && typeof asset.copyright === "string" && asset.copyright !== "" ? asset.copyright : (author !== undefined ? author : "");
+	}
+	creditCache.set(bytes, credit);
+	return credit;
 }

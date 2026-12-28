@@ -126,11 +126,11 @@ function readKeyNameList(keyText) {
  */
 export function showToast(parent, text, options = {}) {
 	for (const element of parent.querySelectorAll(".toast")) {
-		if (element.getAttribute("data-text") === text) {
+		if (element.getAttribute("data-text") === text || (options.key !== undefined && element.getAttribute("data-key") === options.key)) {
 			element.remove();
 		}
 	}
-	const toast = createElement("div", "toast" + (options.isError === true ? " isError" : ""), { role: options.isError === true ? "alert" : "status", "data-text": text }, [createElement("span", "", { text: text })]);
+	const toast = createElement("div", "toast" + (options.isError === true ? " isError" : ""), { role: options.isError === true ? "alert" : "status", "data-text": text, "data-key": options.key !== undefined ? options.key : "" }, [createElement("span", "", { text: text })]);
 	if (options.action !== undefined) {
 		toast.appendChild(createButton({ text: options.action.text, className: "small", click: () => {
 			toast.remove();

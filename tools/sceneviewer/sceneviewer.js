@@ -11,7 +11,7 @@ import { parseId, readCameraView, readPlacement, writePlacements } from "./place
 import { readList, readFileTable, readValue, SceneLayout, writeTransform, writeValue } from "./scenedata.js";
 import { SceneDocument, ViewMode } from "./scenedocument.js";
 import * as SceneEdits from "./sceneedits.js";
-import { canWriteFiles, chooseFiles, chooseSaveHandle, downloadBlob, readDroppedFiles, readFileName, SCENE_FILE_SUFFIX, writeFolder, writeHandle } from "./scenefile.js";
+import { canWriteFiles, chooseFiles, chooseSaveHandle, downloadBlob, readDroppedFiles, readFileName, readModelCredit, SCENE_FILE_SUFFIX, writeFolder, writeHandle } from "./scenefile.js";
 import { addVector, clampValue, invertQuaternion, multiplyQuaternion, readBoundsCenter, readBoundsSize, rotateVector, roundValue, roundVector, subtractVector, uniteBounds } from "./scenemath.js";
 import { ThumbnailMaker } from "./thumbnailmaker.js";
 import { closePopup, createButton, createElement, openMenu } from "./viewercontrols.js";
@@ -46,7 +46,8 @@ const BUILTIN_SCENE_TABLE = {
 	realistic: { textName: "realisticScene", jsonText: realisticSceneText, picture: realisticPicture },
 	example: { textName: "exampleScene", jsonText: exampleSceneText, picture: examplePicture },
 };
-const MODEL_FILE_PATTERN = /\.(glb|vrm)$/i;
+const MODEL_FILE_PATTERN = /\.(glb|vrm|fbx)$/i;
+const MODEL_EXTENSION_LIST = [".glb", ".vrm", ".fbx"];
 const ENVIRONMENT_FILE_PATTERN = /\.hdr$/i;
 const TEXTURE_FILE_PATTERN = /\.(png|jpe?g|webp)$/i;
 const FIT_MARGIN = 1.15;
@@ -54,6 +55,7 @@ const START_VIEW_DROP = 0.16; // 시작 화면의 카드 위로 예시 장면이
 const START_VIEW_SCALE = 1.5;
 const MAXIMUM_FRAME_SECONDS = 0.1; // 다른 탭에 다녀온 뒤 클립이 한꺼번에 뛰지 않게.
 const STATISTICS_MILLISECONDS = 500;
+const PHONE_WIDTH = 600;
 const COMPACT_WIDTH = 900; // 이보다 좁으면 옆 칸이 화면 위로 덮는 서랍이 된다.
 const MINIMUM_NATURAL_SIZE = 0.05; // 가장 긴 쪽이 이 사이를 벗어난 모델은 단위가 다른 것으로 보고 10 의 거듭제곱으로 맞춰 놓는다.
 const MAXIMUM_NATURAL_SIZE = 40;
@@ -83,7 +85,7 @@ class SceneViewer {
 	/** @private @type { SceneViewport | null } */ #viewport;
 	/** @private @type { ThumbnailMaker | null } */ #thumbnailMaker;
 	/** @private @type { Map<string, object> } */ #thumbnailTable; // 카드의 번호표 → { source, url, ... }.
-	/** @private @type { object | null } */ #modelFile; // 빈 자리에 끼운 모델. ({ name, bytes }, 씬을 바꿔도 이어 끼운다)
+	/** @private @type { object | null } */ #modelFile; // 빈 자리에 끼운 모델. ({ name, bytes, address }, 씬을 바꿔도 이어 끼운다, address 는 주소에서 받은 모델의 주소이고 끌어다 놓은 것이면 null)
 	/** @private @type { Map<string, File> } */ #droppedFileTable; // 끌어다 놓은 파일. (경로 → 파일)
 	/** @private @type { FileSystemFileHandle | null } */ #fileHandle; // 저장이 덮어쓸 파일.
 	/** @private @type { boolean } */ #isEditing;
@@ -98,6 +100,7 @@ class SceneViewer {
 	/** @private @type { ViewerToolbar } */ #toolbar;
 	/** @private @type { HTMLElement } */ #startElement;
 	/** @private @type { HTMLElement } */ #statusElement;
+	/** @private @type { HTMLElement } */ #creditElement;
 	/** @private @type { HTMLElement } */ #missingButton;
 	/** @private @type { HTMLElement } */ #statisticsElement;
 	/** @private @type { HTMLElement } */ #toastElement;
@@ -151,7 +154,7 @@ class SceneViewer {
 		}
 		else {
 			applyViewerStyle();
-			this.#isEditing = !isGiven;
+			this.#isEditing = !isGiven && System.innerWidth >= PHONE_WIDTH; // 폰은 보기가 처음이다. (시작 틀을 고르면 편집으로 간다)
 			this.#isStarting = !isGiven;
 			if (System.innerWidth < COMPACT_WIDTH) {
 				this.#panelTable = { hierarchy: false, inspector: false, assets: false };
@@ -188,7 +191,8 @@ class SceneViewer {
 		const modelAddress = this.#parameters.get("model");
 		if (modelAddress !== null) {
 			try {
-				this.#modelFile = { name: readFileName(modelAddress), bytes: await this.#fetchBytes(new System.URL(modelAddress, System.document.baseURI).href) };
+				const address = new System.URL(modelAddress, System.document.baseURI).href;
+				this.#modelFile = { name: readFileName(modelAddress), bytes: await this.#fetchBytes(address), address: address };
 			}
 			catch (error) {
 				this.#reportError(error);
@@ -292,10 +296,11 @@ class SceneViewer {
 		this.#dropElement = createElement("div", "dropCover", { hidden: true }, [createElement("strong", "", { text: readViewerText("dropTitle") }), createElement("span", "", { text: readViewerText("dropHint") })]);
 		this.#statusElement = createElement("span", "statusText", { role: "status" });
 		this.#missingButton = createButton({ icon: "warning", text: "", className: "missingButton", click: () => this.executeCommand("findMissingFiles") });
+		this.#creditElement = createElement("span", "creditText");
 		this.#statisticsElement = createElement("span", "statisticsText");
 		const viewportHolder = createElement("div", "viewportHolder", {}, [this.#viewport.getElement(), this.#toolbar.getViewBarElement(), this.#animationBar.getElement(), this.#startElement, this.#toastElement, this.#dropElement]);
 		const center = createElement("main", "centerColumn", {}, [viewportHolder, this.#createSplitter("assets"), this.#assetPanel.getElement()]);
-		const statusBar = createElement("footer", "statusBar", {}, [this.#statusElement, this.#missingButton, createElement("span", "statusHint"), this.#statisticsElement]);
+		const statusBar = createElement("footer", "statusBar", {}, [this.#statusElement, this.#missingButton, this.#creditElement, this.#statisticsElement]);
 		this.#appElement = createElement("div", "app", {}, [
 			this.#toolbar.getElement(),
 			createElement("div", "body", {}, [this.#hierarchyPanel.getElement(), this.#createSplitter("hierarchy"), center, this.#createSplitter("inspector"), this.#inspectorPanel.getElement(), createElement("div", "drawerShade", { onclick: () => this.#closeDrawers() })]),
@@ -312,7 +317,7 @@ class SceneViewer {
 	//==============================================================================
 	#createStartElement() {
 		return createElement("div", "startPanel", { hidden: true }, [
-			createElement("header", "", {}, [createElement("h1", "", { text: readViewerText("startTitle") }), createButton({ icon: "close", title: readViewerText("close"), click: () => this.#leaveStart() })]),
+			createElement("header", "", {}, [createElement("h1", "", { text: readViewerText("startTitle") }), createButton({ icon: "close", title: readViewerText("close"), click: () => this.#closeStart() })]),
 			createElement("p", "", { text: readViewerText("startText") }),
 			createTemplateGrid(this.#readTemplateList(), (id) => this.executeCommand("newFromTemplate", id)),
 			createElement("div", "startButtons", {}, [createButton({ icon: "open", text: readViewerText("openFiles"), className: "", click: () => this.executeCommand("openFiles") }), createElement("span", "", { text: readViewerText("startDropHint") })]),
@@ -321,6 +326,16 @@ class SceneViewer {
 
 	#readTemplateList() {
 		return System.Object.keys(BUILTIN_SCENE_TABLE).map((id) => ({ id: id, text: readViewerText(BUILTIN_SCENE_TABLE[id].textName), detail: readViewerText(BUILTIN_SCENE_TABLE[id].textName + "Detail"), picture: BUILTIN_SCENE_TABLE[id].picture }));
+	}
+
+	#closeStart() {
+		this.#leaveStart();
+		if (this.#document.getScene() !== null) {
+			this.#useModeCamera();
+			if (this.#isEditing) {
+				this.#viewport.getCamera().setFreeView(this.#readOpeningView());
+			}
+		}
 	}
 
 	#leaveStart() {
@@ -506,6 +521,9 @@ class SceneViewer {
 			case "language": {
 				setViewerLanguage(name);
 				this.buildLayout();
+				if (this.#document.getScene() !== null) {
+					this.#showReady();
+				}
 				return;
 			}
 			case "newScene": {
@@ -864,6 +882,7 @@ class SceneViewer {
 		}
 		this.#toolbarRebuild();
 		this.#applyLayout();
+		this.#refreshAll(true); // 보기에서는 고치는 칸을 맞추지 않았다.
 	}
 
 	#toolbarRebuild() {
@@ -1012,6 +1031,9 @@ class SceneViewer {
 			this.executeCommand(commandId, value);
 		};
 		if (isCommandKey && (code === "KeyO" || code === "KeyS")) {
+			if (isTyping) {
+				keyboardEvent.target.blur(); // 적던 값까지 담는다.
+			}
 			run(code === "KeyO" ? "openFiles" : (keyboardEvent.shiftKey ? "saveAs" : "save"));
 			return;
 		}
@@ -1143,11 +1165,14 @@ class SceneViewer {
 		}
 		if (this.#isEditing) {
 			this.#hierarchyPanel.refresh(isForced || isOpened || dirtySet.has("files"));
-			this.#inspectorPanel.refresh(isForced || isOpened);
+			this.#inspectorPanel.refresh(isForced || isOpened || dirtySet.has("model"));
 			this.#assetPanel.refresh();
 		}
 		this.#animationBar.refresh();
 		this.#toolbar.refresh();
+		if (isForced || isOpened || dirtySet.has("model") || dirtySet.has("data")) {
+			this.#showCredits();
+		}
 		const missingCount = this.#document.getMissingFileList().length;
 		this.#missingButton.hidden = missingCount === 0;
 		this.#missingButton.lastChild.textContent = readViewerText("missingCount", [missingCount]);
@@ -1156,13 +1181,24 @@ class SceneViewer {
 		}
 	}
 
+	//==============================================================================
+	// 씬이 쓰는 모델의 저작자. (모델 파일에 적힌 것)
+	//==============================================================================
+	#showCredits() {
+		const creditList = System.Array.from(readFileTable(this.#document.getData())).filter(([path, kind]) => kind === "model" && this.#document.getFileBytes(path) !== null).map(([path]) => [readFileName(path), readModelCredit(this.#document.getFileBytes(path))]).filter(([, credit]) => credit !== "");
+		const text = creditList.map(([name, credit]) => `${name}: ${credit}`).join("  ");
+		this.#creditElement.textContent = text;
+		this.#creditElement.title = text;
+	}
+
 	#useOpenedScene() {
 		const camera = this.#viewport.getCamera();
 		this.#repeat = null;
 		this.#viewport.setEditing(this.#isEditing && !this.#isStarting); // 시작 화면 뒤에는 격자와 표시 없이 그림만.
 		this.#useModeCamera();
-		if (this.#isEditing) {
+		if (this.#isEditing || this.#isStarting) {
 			const view = this.#readOpeningView();
+			camera.setCameraName(null);
 			camera.setFreeView(this.#isStarting ? { ...view, distance: view.distance * START_VIEW_SCALE, target: [view.target[0], view.target[1] - view.distance * START_VIEW_DROP, view.target[2]] } : view);
 		}
 	}
@@ -1207,13 +1243,29 @@ class SceneViewer {
 	}
 
 	//==============================================================================
+	// 모델이 가리키는 파일 찾기. (끌어다 놓은 파일, 없으면 주소로 끼운 모델의 옆, 어디에도 없으면 null)
+	//==============================================================================
+	async #readLinkedFile(path) {
+		const bytes = await this.#readDroppedFile("", path);
+		if (bytes !== null || this.#modelFile === null || this.#modelFile.address === null) {
+			return bytes;
+		}
+		try {
+			return await this.#fetchBytes(composeFileAddress(path, this.#modelFile.address));
+		}
+		catch {
+			return null;
+		}
+	}
+
+	//==============================================================================
 	// 도구에 든 씬 열기.
 	//==============================================================================
 	/**
 	 * @param { string } name - "empty", "studio", "outdoor", "toon", "realistic", "example".
 	 */
 	async openBuiltinScene(name) {
-		await this.#openScene({ key: name, name: this.#isStarting ? readViewerText(BUILTIN_SCENE_TABLE[name].textName) : name, jsonText: BUILTIN_SCENE_TABLE[name].jsonText, readFile: (path) => this.#readDroppedFile("", path) });
+		await this.#openScene({ key: name, name: this.#isStarting ? readViewerText(BUILTIN_SCENE_TABLE[name].textName) : name, jsonText: BUILTIN_SCENE_TABLE[name].jsonText, readFile: (path) => this.#readLinkedFile(path) });
 	}
 
 	//==============================================================================
@@ -1225,7 +1277,19 @@ class SceneViewer {
 	async openSceneAddress(address) {
 		try {
 			const jsonText = new System.TextDecoder().decode(await this.#fetchBytes(address));
-			await this.#openScene({ key: address, name: readFileName(address).replace(SCENE_FILE_SUFFIX, ""), jsonText: jsonText, readFile: (path) => this.#fetchBytes(new System.URL(path.split("/").map(System.encodeURIComponent).join("/"), address).href) });
+			await this.#openScene({ key: address, name: readFileName(address).replace(SCENE_FILE_SUFFIX, ""), jsonText: jsonText, readFile: async (path) => {
+				try {
+					return await this.#fetchBytes(composeFileAddress(path, address));
+				}
+				catch (error) {
+					// 이 씬에 놓은 모델의 텍스처는 씬의 주소에 없다.
+					const bytes = await this.#readLinkedFile(path);
+					if (bytes === null) {
+						throw error;
+					}
+					return bytes;
+				}
+			} });
 		}
 		catch (error) {
 			this.#reportError(error);
@@ -1284,8 +1348,24 @@ class SceneViewer {
 			// 예시 장면은 보여 주려고 둔 것이라, 놓은 모델은 새 씬에서 시작한다.
 			await this.#createFromTemplate("studio");
 		}
+		// 모델이 찾던 그림이면 그 모델을 다시 읽는다.
+		const usedTexturePathSet = new System.Set();
+		for (const [modelPath, warningList] of this.#document.readModelWarnings()) {
+			const foundPathList = restPathList.filter((path) => TEXTURE_FILE_PATTERN.test(path) && warningList.some((warning) => warning.includes(readFileName(path))));
+			if (foundPathList.length > 0 && this.#document.getFileBytes(modelPath) !== null) {
+				foundPathList.forEach((path) => usedTexturePathSet.add(path));
+				this.#thumbnailTable.delete("model:" + modelPath);
+				this.#document.reloadModel(modelPath);
+				await this.#document.waitUntilIdle();
+				this.#showReady();
+			}
+		}
+		const hasModel = restPathList.some((path) => MODEL_FILE_PATTERN.test(path));
 		for (const path of restPathList) {
 			const name = readFileName(path);
+			if (usedTexturePathSet.has(path) || (hasModel && this.#document.getLinkedFileList().some((entry) => readFileName(entry) === name))) {
+				continue; // 모델이 쓰는 그림.
+			}
 			if (MODEL_FILE_PATTERN.test(path)) {
 				if (this.#isEditing) {
 					await this.#placeModelFile(name, await readBytes(path), point);
@@ -1301,7 +1381,10 @@ class SceneViewer {
 				await this.#document.waitUntilIdle();
 			}
 			else if (TEXTURE_FILE_PATTERN.test(path)) {
-				this.#dropTexture(this.#document.addFile(name, await readBytes(path)), point);
+				const addedPath = this.#document.addFile(name, await readBytes(path));
+				if (!hasModel) {
+					this.#dropTexture(addedPath, point);
+				}
 			}
 			else {
 				this.#toast(readViewerText("unknownFile", [name]), { isError: true });
@@ -1358,7 +1441,7 @@ class SceneViewer {
 			if (slotName !== null) {
 				this.#playFirstClip(slotName, true);
 			}
-			this.#showStatus(readViewerText("ready"));
+			this.#showReady();
 			if (this.#document.getMissingFileList().length > 0) {
 				this.#toast(readViewerText("missingFiles", [this.#document.getMissingFileList().map(readFileName).slice(0, 3).join(", ")]), { action: { text: readViewerText("findFiles"), click: () => this.executeCommand("findMissingFiles") } });
 			}
@@ -1366,6 +1449,24 @@ class SceneViewer {
 		catch (error) {
 			this.#reportError(error);
 		}
+	}
+
+	//==============================================================================
+	// 다 읽었음 알리기. (모델이 가리키는 텍스처가 없는 것처럼 다 읽지 못한 것이 있으면 그 글까지)
+	//==============================================================================
+	#showReady() {
+		if (this.#appElement === null) {
+			return; // 고정한 화면에는 알릴 칸이 없다.
+		}
+		const warningTable = this.#document.readModelWarnings();
+		this.#toastElement.querySelectorAll("[data-key=modelWarning]").forEach((element) => element.remove());
+		if (warningTable.size === 0) {
+			this.#showStatus(readViewerText("ready"));
+			return;
+		}
+		this.#showStatus(`${readViewerText("readyWithWarnings")}: ${System.Array.from(warningTable.values()).flat().join(" ")}`, true);
+		const [path, warningList] = System.Array.from(warningTable)[0];
+		this.#toast(`${readViewerText("modelWarning", [readFileName(path), warningList[0]])} ${readViewerText("modelWarningHint")}`, { isError: true, key: "modelWarning" });
 	}
 
 	#playFirstClip(name, isOpening) {
@@ -1378,7 +1479,7 @@ class SceneViewer {
 			this.#document.amend(nextData);
 		}
 		else {
-			this.#document.change("replaceModel", nextData, { mergeKey: "replaceModel" });
+			this.#document.change("replaceModel", nextData, { mergeKey: "replaceModel", isView: !this.#isEditing });
 		}
 	}
 
@@ -1390,7 +1491,7 @@ class SceneViewer {
 	 * @param { Uint8Array } bytes - 파일의 바이트.
 	 */
 	async openModel(name, bytes) {
-		this.#modelFile = { name: name, bytes: bytes };
+		this.#modelFile = { name: name, bytes: bytes, address: null };
 		if (this.#document.getScene() === null) {
 			return;
 		}
@@ -1399,12 +1500,12 @@ class SceneViewer {
 			this.#toast(readViewerText("noSlot"));
 		}
 		const path = this.#document.addFile(name, bytes);
-		this.#modelFile = { name: path, bytes: bytes };
-		this.#document.change("replaceModel", attachModel(this.#document.getData(), path), { mergeKey: "replaceModel" });
+		this.#modelFile = { name: path, bytes: bytes, address: null };
+		this.#document.change("replaceModel", attachModel(this.#document.getData(), path), { mergeKey: "replaceModel", isView: true }); // 다른 씬에도 이어 끼우므로 저장하라고 묻지 않는다.
 		await this.#document.waitUntilIdle();
 		if (!this.#status.isError) {
 			this.#playFirstClip(this.#findSlotName(), false);
-			this.#showStatus(readViewerText("ready"));
+			this.#showReady();
 		}
 	}
 
@@ -1426,7 +1527,7 @@ class SceneViewer {
 			const added = item.add(this.#document.getData(), position);
 			this.#document.change("add", added.data, { selection: added.selection });
 			await this.#document.waitUntilIdle();
-			this.#showStatus(readViewerText("ready"));
+			this.#showReady();
 			this.#assetPanel.showModels();
 			this.#tellScale(item, measured);
 		}
@@ -1452,7 +1553,10 @@ class SceneViewer {
 			return known.promise;
 		}
 		const entry = { source: bytes, url: null, promise: null };
-		entry.promise = this.#thumbnailMaker.make({ model: path }, null, (filePath) => this.#document.getFileBytes(filePath)).then((result) => {
+		entry.promise = this.#thumbnailMaker.make({ model: path }, null, async (filePath) => {
+			const heldBytes = this.#document.getFileBytes(filePath);
+			return heldBytes !== null ? heldBytes : this.#readLinkedFile(filePath);
+		}).then((result) => {
 			System.Object.assign(entry, result);
 			return entry;
 		});
@@ -1657,7 +1761,7 @@ class SceneViewer {
 		this.#isEditing = true;
 		this.#leaveStart();
 		const data = parseSceneText(BUILTIN_SCENE_TABLE[id].jsonText);
-		await this.#openScene({ key: id, name: readViewerText("untitled"), jsonText: writeSceneText(createTemplateData(data)), readFile: async () => null });
+		await this.#openScene({ key: id, name: readViewerText("untitled"), jsonText: writeSceneText(createTemplateData(data)), readFile: (path) => this.#readLinkedFile(path) });
 		this.#toolbarRebuild();
 	}
 
@@ -1672,7 +1776,7 @@ class SceneViewer {
 	// 파일 고르는 창으로 열기.
 	//==============================================================================
 	async #openChosenFiles() {
-		const chosenList = await chooseFiles({ extensions: [".json", ".glb", ".vrm", ".hdr", ".png", ".jpg", ".jpeg", ".webp"], isMultiple: true });
+		const chosenList = await chooseFiles({ extensions: [".json", ...MODEL_EXTENSION_LIST, ".hdr", ".png", ".jpg", ".jpeg", ".webp"], isMultiple: true });
 		if (chosenList.length === 0) {
 			return;
 		}
@@ -1685,7 +1789,7 @@ class SceneViewer {
 	}
 
 	async #importModels() {
-		const chosenList = await chooseFiles({ extensions: [".glb", ".vrm"], isMultiple: true });
+		const chosenList = await chooseFiles({ extensions: [...MODEL_EXTENSION_LIST, ".png", ".jpg", ".jpeg", ".webp"], isMultiple: true });
 		if (chosenList.length > 0) {
 			await this.openFiles(new System.Map(chosenList.map(({ file }) => [file.name, file])));
 		}
@@ -1700,7 +1804,7 @@ class SceneViewer {
 	}
 
 	async #replaceModel(objectName) {
-		const [chosen] = await chooseFiles({ extensions: [".glb", ".vrm"], isMultiple: false });
+		const [chosen] = await chooseFiles({ extensions: MODEL_EXTENSION_LIST, isMultiple: false });
 		if (chosen !== undefined) {
 			const path = this.#document.addFile(chosen.file.name, new System.Uint8Array(await chosen.file.arrayBuffer()));
 			const objectPath = ["objects", { name: objectName }];
@@ -1761,7 +1865,7 @@ class SceneViewer {
 	}
 
 	#readUsedPathList() {
-		return System.Array.from(readFileTable(this.#document.getData()).keys());
+		return [...readFileTable(this.#document.getData()).keys(), ...this.#document.getLinkedFileList()];
 	}
 
 	//==============================================================================
@@ -1860,6 +1964,13 @@ function readStoredLayout() {
 	catch {
 		return { ...DEFAULT_LAYOUT };
 	}
+}
+
+//==============================================================================
+// 씬이나 모델의 주소에서 본 파일의 주소.
+//==============================================================================
+function composeFileAddress(path, baseAddress) {
+	return new System.URL(path.split("/").map(System.encodeURIComponent).join("/"), baseAddress).href;
 }
 
 //==============================================================================

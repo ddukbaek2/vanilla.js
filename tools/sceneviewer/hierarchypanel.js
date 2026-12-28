@@ -61,7 +61,9 @@ export class HierarchyPanel {
 		this.#searchInput = createElement("input", "searchInput", { type: "search", placeholder: readViewerText("searchObjects"), "aria-label": readViewerText("searchObjects"), spellcheck: "false" });
 		this.#searchInput.addEventListener("input", () => this.refresh(true));
 		this.#searchInput.addEventListener("keydown", (keyboardEvent) => {
-			keyboardEvent.stopPropagation();
+			if (!keyboardEvent.ctrlKey && !keyboardEvent.metaKey) { // 저장과 열기는 칸에 적는 중에도 듣는다.
+				keyboardEvent.stopPropagation();
+			}
 			if (keyboardEvent.key === "Escape") {
 				this.#searchInput.value = "";
 				this.#searchInput.blur();
@@ -483,7 +485,9 @@ export class HierarchyPanel {
 			this.#scrollElement.focus({ preventScroll: true });
 		};
 		input.addEventListener("keydown", (keyboardEvent) => {
-			keyboardEvent.stopPropagation();
+			if (!keyboardEvent.ctrlKey && !keyboardEvent.metaKey) { // 저장과 열기는 칸에 적는 중에도 듣는다.
+				keyboardEvent.stopPropagation();
+			}
 			if (keyboardEvent.key === "Enter") {
 				finish(true);
 			}

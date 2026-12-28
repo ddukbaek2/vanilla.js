@@ -7,6 +7,7 @@ import { ToneMapping } from "../../src/graphics3d/postprocessstack.js";
 import { isSameSceneValue, MATERIAL_TYPE_LIST, MESH_PARAMETER_TABLE } from "../../src/graphics3d/scene3ddocument.js";
 import { isSpotLight, parseId, readCameraView } from "./placement.js";
 import { countMaterialUsers } from "./sceneedits.js";
+import { readModelCredit } from "./scenefile.js";
 import { readList, readTexturePath, readTransform, readValue, ROTATION_DIGIT_COUNT, writeValue } from "./scenedata.js";
 import { clampValue, convertEulerToQuaternion, convertQuaternionToEuler, DEGREES_PER_RADIAN, readBoundsSize, roundValue, roundVector } from "./scenemath.js";
 import { ColorField, createButton, createElement, NumberField, SelectField, SunField, ToggleField } from "./viewercontrols.js";
@@ -175,7 +176,9 @@ export class InspectorPanel {
 			const input = createElement("input", "nameInput", { type: "text", spellcheck: "false", "aria-label": readViewerText("name") });
 			input.value = nameList[0] !== undefined ? nameList[0] : "";
 			input.addEventListener("keydown", (keyboardEvent) => {
-				keyboardEvent.stopPropagation();
+				if (!keyboardEvent.ctrlKey && !keyboardEvent.metaKey) { // 저장과 열기는 칸에 적는 중에도 듣는다.
+					keyboardEvent.stopPropagation();
+				}
 				if (keyboardEvent.key === "Enter") {
 					input.blur();
 				}
@@ -568,6 +571,11 @@ export class InspectorPanel {
 				return bounds !== null ? readBoundsSize(bounds).map((value) => System.String(System.Number(value.toPrecision(3)))).join(" x ") : "";
 			});
 			this.#addInfo(parent, "modelParts", () => readViewerText("partsAndTriangles", [model.getDrawableList().length, System.Math.round(this.#viewport.countTriangles(readObject())).toLocaleString("en")]));
+			const bytes = this.#document.getFileBytes(readObject().model);
+			const credit = bytes !== null ? readModelCredit(bytes) : "";
+			if (credit !== "") {
+				parent.appendChild(createElement("p", "notice credit", { text: `${readViewerText("modelCredit")}: ${credit}` }));
+			}
 		}
 		this.#addButtons(parent, [{ icon: "open", text: readViewerText("replaceModel"), click: () => this.#handlers.execute("replaceModel", name) }]);
 		this.#addToggle(parent, "isFitted", ["fit"], { readIsOn: (value) => value !== undefined, onValue: { size: 1.8, axis: "largest" } });
@@ -821,7 +829,7 @@ export class InspectorPanel {
 	#buildCameraRows(parent, name) {
 		const read = (settingName) => readValue(this.#document.getData(), ["cameras", { name: name }, settingName]);
 		const isOrthographic = () => read("isOrthographic") === true;
-		this.#addNumber(parent, "fieldOfView", ["fieldOfView"], { defaultValue: 0.8, minimum: 5, maximum: 110, step: 1, digitCount: 2, ratio: DEGREES_PER_RADIAN, unit: "°", isShown: () => !isOrthographic() });
+		this.#addNumber(parent, "fieldOfView", ["fieldOfView"], { defaultValue: 0.8, minimum: 5, maximum: 110, isLimited: true, step: 1, digitCount: 2, ratio: DEGREES_PER_RADIAN, unit: "°", isShown: () => !isOrthographic() });
 		this.#addToggle(parent, "isOrthographic", ["isOrthographic"], {
 			write: (data, isOn) => {
 				const camera = readValue(data, ["cameras", { name: name }]);

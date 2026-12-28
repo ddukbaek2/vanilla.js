@@ -183,7 +183,9 @@ export function openMenu(itemList, anchor, options = {}) {
 			const step = keyboardEvent.key === "ArrowDown" ? 1 : -1;
 			rowList[(index + step + rowList.length) % rowList.length].focus();
 		}
-		keyboardEvent.stopPropagation();
+		if (!keyboardEvent.ctrlKey && !keyboardEvent.metaKey) { // 저장과 열기는 칸에 적는 중에도 듣는다.
+			keyboardEvent.stopPropagation();
+		}
 	});
 	openPopup(menuElement, anchor, "below", options.closed !== undefined ? options.closed : null);
 	const checkedRow = menuElement.querySelector("[aria-checked=true]");
@@ -208,6 +210,7 @@ export class NumberField {
 	/** @private @type { HTMLElement } */ #element;
 	/** @private @type { number | null } */ #value; // 섞였으면 null.
 	/** @private @type { boolean } */ #isDragging;
+	/** @private @type { string } */ #shownText;
 
 	/**
 	 * @param { object } options - { minimum, maximum (막대의 범위), isLimited (적는 값도 범위 안으로), step, digitCount, unit, mark (앞에 붙는 X, Y, Z), axis, label, input, commit }.
@@ -219,6 +222,7 @@ export class NumberField {
 		}
 		this.#value = undefined; // 아직 안 받음. (null 은 섞임)
 		this.#isDragging = false;
+		this.#shownText = "";
 		this.#input = createElement("input", "numberInput", { type: "text", inputmode: "decimal", spellcheck: "false", autocomplete: "off", "aria-label": options.label, role: "spinbutton" });
 		this.#element = createElement("div", "numberField" + (options.axis !== undefined ? " axis" + options.axis : ""), {}, [options.mark !== undefined ? createElement("span", "numberMark", { text: options.mark }) : null, this.#input, options.unit !== undefined ? createElement("span", "numberUnit", { text: options.unit }) : null]);
 		if (this.#hasRange()) {
@@ -288,7 +292,7 @@ export class NumberField {
 		this.#element.addEventListener("pointercancel", finish);
 		input.addEventListener("focus", () => {
 			this.#element.classList.add("isEditing");
-			System.requestAnimationFrame(() => input.select());
+			input.select();
 		});
 		input.addEventListener("blur", () => {
 			this.#element.classList.remove("isEditing");
@@ -296,7 +300,9 @@ export class NumberField {
 			this.#show();
 		});
 		input.addEventListener("keydown", (keyboardEvent) => {
-			keyboardEvent.stopPropagation();
+			if (!keyboardEvent.ctrlKey && !keyboardEvent.metaKey) { // 저장과 열기는 칸에 적는 중에도 듣는다.
+				keyboardEvent.stopPropagation();
+			}
 			if (keyboardEvent.key === "Enter") {
 				this.#writeText();
 				input.select();
@@ -321,7 +327,7 @@ export class NumberField {
 	//==============================================================================
 	#writeText() {
 		const text = this.#input.value.replace(/,/g, "").trim();
-		if (text === "" || text === this.#readText()) {
+		if (text === "" || text === this.#shownText) { // 보인 글 그대로면 고친 것이 아니다. (자리 수를 줄여 보인 값을 지킨다)
 			return;
 		}
 		const value = readExpression(text);
@@ -361,6 +367,7 @@ export class NumberField {
 		const { minimum, maximum, digitCount } = this.#options;
 		this.#input.placeholder = this.#value === null ? readViewerText("mixed") : "";
 		this.#input.value = this.#value === null ? "" : (this.#hasRange() ? this.#value.toFixed(System.Math.min(digitCount, 2)) : this.#readText());
+		this.#shownText = this.#input.value;
 		if (this.#value !== null) {
 			this.#input.setAttribute("aria-valuenow", this.#readText());
 		}
@@ -606,7 +613,9 @@ export class ColorField {
 		});
 		hexInput.addEventListener("keydown", (keyboardEvent) => {
 			if (keyboardEvent.key !== "Escape") {
-				keyboardEvent.stopPropagation();
+				if (!keyboardEvent.ctrlKey && !keyboardEvent.metaKey) { // 저장과 열기는 칸에 적는 중에도 듣는다.
+					keyboardEvent.stopPropagation();
+				}
 			}
 		});
 		hexInput.addEventListener("input", () => {

@@ -65,6 +65,7 @@ h1, h2, h3, p, dl, dd { margin: 0; }
 .toolGroup { display: flex; align-items: center; gap: 2px; flex: none; }
 .toolGroup.snap { gap: 8px; }
 .toolSpace { flex: 1; }
+.isStarting .viewBar { display: none; }
 .isViewing .toolRow { display: none; }
 .button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 28px; height: 28px; padding: 0 6px; border-radius: 5px; color: var(--text); white-space: nowrap; flex: none; }
 .button:hover { background: var(--fieldHover); }
@@ -205,6 +206,7 @@ h1, h2, h3, p, dl, dd { margin: 0; }
 .buttonRow { display: flex; flex-wrap: wrap; gap: 6px; padding: 5px 0; }
 .inspectorBody > .buttonRow { padding: 0 10px 10px; }
 .buttonRow .button { flex: 1 1 auto; }
+.credit { overflow-wrap: anywhere; user-select: text; }
 .notice { color: var(--quiet); font-size: 12px; padding: 4px 0; }
 
 /* 조작 부품. */
@@ -281,7 +283,7 @@ kbd { font: inherit; font-size: 12px; min-width: 22px; height: 21px; padding: 0 
 .statusText { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
 .statusText.isError { color: var(--danger); }
 .missingButton { height: 20px; color: var(--gold); font-size: 12px; }
-.statusHint { flex: 1; }
+.creditText { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
 .statisticsText { display: flex; gap: 16px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .statistic { display: flex; gap: 5px; }
 .statistic b { font-weight: 500; color: var(--text); min-width: 2ch; text-align: right; }
@@ -296,6 +298,7 @@ kbd { font: inherit; font-size: 12px; min-width: 22px; height: 21px; padding: 0 
 .isCompact .saveButton span { display: none; }
 .isCompact .saveButton { padding: 0 8px; }
 .isCompact .splitter { display: none; }
+.isCompact .toolRow > .toolGroup:last-child { position: sticky; right: -8px; padding: 0 8px; background: var(--panel); box-shadow: -10px 0 12px var(--panel); }
 .isCompact .hierarchyPanel, .isCompact .inspectorPanel { position: absolute; top: 0; bottom: 0; z-index: 12; width: min(340px, calc(100% - 44px)); box-shadow: 0 0 40px rgba(0,0,0,0.6); }
 .isCompact .hierarchyPanel { left: 0; } .isCompact .inspectorPanel { right: 0; }
 .isCompact .assetPanel { position: absolute; left: 0; right: 0; bottom: 0; z-index: 12; height: min(320px, 55%); box-shadow: 0 0 40px rgba(0,0,0,0.6); }
@@ -304,7 +307,7 @@ kbd { font: inherit; font-size: 12px; min-width: 22px; height: 21px; padding: 0 
 .isCompact .startPanel .templateGrid, .isCompact ~ .dialog .templateGrid { grid-template-columns: repeat(3, 1fr); }
 .isCompact .statistic:nth-child(n+2):nth-child(-n+3) { display: none; }
 @media (max-width: 560px) {
-	.templateDetail, .animationName, .startButtons span { display: none; }
+	.templateDetail, .animationName, .startButtons > span { display: none; }
 	.modeButton { padding: 0 9px; }
 	.documentTitle { justify-content: flex-start; }
 	.dirtyMark { display: none; }

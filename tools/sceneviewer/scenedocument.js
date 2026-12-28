@@ -43,6 +43,7 @@ export class SceneDocument {
 	/** @private @type { object | null } */ #source; // { key, name, readFile }.
 	/** @private @type { Map<string, Uint8Array> } */ #fileTable; // 경로 → 바이트. (씬을 바꿔도 남는 애셋)
 	/** @private @type { Set<string> } */ #missingFileSet;
+	/** @private @type { Set<string> } */ #linkedFileSet; // 씬 문서에는 없지만 모델이 가리켜 읽은 파일. (FBX 의 바깥 텍스처)
 	/** @private @type { Array<object> } */ #history; // { label, before, after, selectionBefore, selectionAfter, isView, mergeKey }.
 	/** @private @type { number } */ #historyIndex;
 	/** @private @type { number } */ #savedIndex; // 저장한 때의 자리. (그 자리로 돌아올 수 없으면 -1)
@@ -71,6 +72,7 @@ export class SceneDocument {
 		this.#source = null;
 		this.#fileTable = new System.Map();
 		this.#missingFileSet = new System.Set();
+		this.#linkedFileSet = new System.Set();
 		this.#history = [];
 		this.#historyIndex = 0;
 		this.#savedIndex = 0;
@@ -120,9 +122,19 @@ export class SceneDocument {
 			return false;
 		}
 		const projectedData = this.#projectData(data, missingFileSet, new System.WeakMap());
+		const linkedFileSet = new System.Set();
 		const scene = await Scene3D.createFromFiles(this.#webGL2RenderingContext, writeSceneText(projectedData), async (path) => {
-			const bytes = fileTable.get(path);
-			return bytes !== undefined ? bytes : source.readFile(path);
+			// 문서에 적힌 파일은 모두 담아 두었으니, 없는 것은 모델이 가리키는 텍스처다.
+			const heldBytes = fileTable.get(path);
+			const bytes = heldBytes !== undefined ? heldBytes : await source.readFile(path);
+			if (bytes === null) {
+				throw new System.Error(path);
+			}
+			if (heldBytes === undefined) {
+				fileTable.set(path, bytes);
+				linkedFileSet.add(path);
+			}
+			return bytes;
 		});
 		if (serial !== this.#openSerial) {
 			scene.destroy();
@@ -139,6 +151,7 @@ export class SceneDocument {
 		this.#appliedData = projectedData;
 		this.#fileTable = fileTable;
 		this.#missingFileSet = missingFileSet;
+		this.#linkedFileSet = linkedFileSet;
 		this.#projectionCache = new System.WeakMap();
 		this.#history = [];
 		this.#historyIndex = 0;
@@ -177,6 +190,24 @@ export class SceneDocument {
 
 	getMissingFileList() {
 		return System.Array.from(this.#missingFileSet);
+	}
+
+	getLinkedFileList() {
+		return System.Array.from(this.#linkedFileSet);
+	}
+
+	//==============================================================================
+	// 모델에서 다 읽지 못한 것. (경로 → 알릴 글의 목록)
+	//==============================================================================
+	readModelWarnings() {
+		const warningTable = new System.Map();
+		for (const object of readList(this.#data, "objects")) {
+			const sceneObject = object.model !== undefined && !warningTable.has(object.model) ? this.#scene.findObject(object.name) : null;
+			if (sceneObject !== null && sceneObject.getModelWarningList().length > 0) {
+				warningTable.set(object.model, sceneObject.getModelWarningList());
+			}
+		}
+		return warningTable;
 	}
 
 	isFrozen() {
@@ -397,6 +428,23 @@ export class SceneDocument {
 		this.#changedEvent("files");
 	}
 
+	//==============================================================================
+	// 모델 다시 읽기. (모델이 찾던 텍스처를 뒤늦게 받았을 때)
+	//==============================================================================
+	reloadModel(path) {
+		this.#scene.setFileBytes(path, this.getFileBytes(path));
+		for (const isMissing of [true, false]) {
+			if (isMissing) {
+				this.#missingFileSet.add(path);
+			}
+			else {
+				this.#missingFileSet.delete(path);
+			}
+			this.#projectionCache = new System.WeakMap();
+			this.#synchronize();
+		}
+	}
+
 	getFileBytes(path) {
 		const bytes = this.#fileTable.get(joinScenePath("", path));
 		return bytes !== undefined ? bytes : null;
@@ -524,7 +572,12 @@ export class SceneDocument {
 		if (promiseList.length === 0) {
 			return;
 		}
+		const appliedModelTable = new System.Map(from.objects !== to.objects ? readList(from, "objects").map((object) => [object.name, object.model]) : []);
+		const isModelChanged = from.objects !== to.objects && readList(to, "objects").some((object) => object.model !== undefined && appliedModelTable.get(object.name) !== object.model);
 		const settledPromise = System.Promise.allSettled(promiseList).then((resultList) => {
+			if (isModelChanged && scene === this.#scene) {
+				this.#changedEvent("model"); // 모델을 다 읽어 클립과 치수를 알 수 있다.
+			}
 			const failure = resultList.find((result) => result.status === "rejected");
 			if (failure !== undefined && scene === this.#scene) {
 				this.#recover(failure.reason, failedData);
