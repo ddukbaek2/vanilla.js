@@ -23,7 +23,7 @@
 - 3D 지형을 더했다. TerrainData 가 높이와 레이어 무게를 들고 높이와 노멀과 광선을 읽으며 붓으로 고친다(올리기, 부드럽게, 평평하게, 노이즈, 레이어 칠하기). Terrain3D 는 조각마다 단계를 골라 틈 없이 그리고 고친 네모만 다시 올린다. TerrainLayerSet 과 TerrainMaterial(PBR), TerrainToonMaterial(툰)은 레이어를 16 개까지 섞고, 높이 기준 섞기와 세 방향 입히기를 켤 수 있다. 충돌과 길 찾기에는 HeightField3D.createFromTerrain 으로 넘긴다.
 - 나무, 풀, 바위를 많이 뿌려 그리는 기능을 더했다. FoliageData 가 종류와 심은 것을 들고 붓으로 심고 지우고(scatter, erase), 고친 땅에 다시 붙이고(snapToSurface), 바뀐 것을 돌려줘 되돌리며(revertChange), 이진 파일로 읽고 쓴다. 지형만이 아니라 높이를 돌려주는 함수면 어느 면에나 심는다. Foliage3D 는 칸 단위로 골라 종류와 단계와 부분마다 한 번에 그리고, 단계가 바뀔 때 엇갈린 화소로 섞고, 그림자 거리와 바람을 종류마다 준다. 장면의 점광이 많으면 칸마다 닿는 센 여덟을 받는다. 재질은 LitMaterial, UnlitMaterial, 툰을 받고, 불러온 모형은 Foliage3D.createModelParts 로 뿌린다. 풀은 createGrassTuftArrays 와 createCrossPlaneArrays 가 짓는다. 예제 examples/foliage.
 - 그리기 꼴에 isShadowOnly 를 더했다. 몸은 그리지 않고 그림자만 드리운다.
-- 초안이던 3D 물리와 3D 길 찾기가 정식이 되었다(src/physics3d, src/navigation3d). PhysicsWorld3D, CharacterController3D, HeightField3D, NavigationMesh3D, NavigationCrowd3D 들을 import.js 와 묶음에서 바로 부른다. 지형과 상자와 메시로 된 맵을 걷고, 길 찾기 메시를 굽고 저장하고 일부만 다시 굽는다. 초안 때의 이름과 경로(src/experimental/experimental.js)도 그대로 돈다. 2D 물리는 아직 초안이다.
+- 초안이던 3D 물리와 3D 길 찾기가 정식이 되었다(src/physics3d, src/navigation3d). PhysicsWorld3D, CharacterController3D, HeightField3D, NavigationMesh3D, NavigationCrowd3D 들을 import.js 와 묶음에서 바로 부른다. 지형과 상자와 메시로 된 맵을 걷고, 길 찾기 메시를 굽고 저장하고 일부만 다시 굽는다. 초안 때의 이름과 경로(src/experimental/experimental.js)도 그대로 돈다. 2D 물리는 아직 초안이다. 예제는 examples/navigation3d 다.
 
 ## 고친 것
 

@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Navigation 3D</title>
+<link rel="icon" href="../assets/favicon.svg">
+<style>
+html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #000000; }
+#mainCanvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block; }
+</style>
+</head>
+<body>
+<canvas id="mainCanvas"></canvas>
+<script type="module">
+"use strict";
+const System = globalThis;
+
+//==============================================================================
+// 3D 길 찾기 예제. (지형, 계단, 비탈, 바위로 된 맵을 누른 자리까지 걸어간다, 러스트 예제 navigation3d 와 같은 장면)
+// - 맵의 모양 하나를 물리(PhysicsWorld3D)와 길 찾기 메시의 원본(NavigationMeshSource3D)에 같이 넣는다. 지형은 HeightField3D, 바위는 ConvexHull3D, 비탈은 TriangleMesh3D 다.
+// - NavigationCrowd3D 가 길을 따라갈 속도를 정하고, CharacterController3D 가 벽과 계단과 비탈을 지나 옮긴다.
+// - 땅을 누르면 그 자리까지 길을 찾는다. 누르기 전에는 정해 둔 자리들을 돈다.
+// - 자산 파일이 없다. 메시와 땅의 그림은 모두 코드로 짓는다.
+// - 화면 저장: ?capture=60 (러스트 VANILLA_CAPTURE_FRAMES=60)
+//==============================================================================
+import { BodyDefinition3D, Box3D, Camera3D, CharacterController3D, ColorSpace, ConvexHull3D, createBoxGeometry, createCapsuleGeometry, createCylinderGeometry, createFacetedChunkGeometry, createTorusGeometry, DrawQueue3D, Engine, EngineConfiguration, EnvironmentMap, FixedStepper, HeightField3D, LitMaterial, Matrix4, MeshBuilder, NavigationAgentDefinition3D, NavigationAgentState3D, NavigationCrowd3D, NavigationMesh3D, NavigationMeshSettings3D, NavigationMeshSource3D, NavigationQueryFilter3D, PhysicsWorld3D, Pivot, PostProcessStack, ProceduralSky, Quaternion, QueryFilter3D, Rect, Scene, ShadowMap, ShapeDefinition3D, Terrain3D, TerrainData, TerrainLayerSet, TerrainMaterial, Text, TextAlign, ToonView3D, TriangleMesh3D, UnlitMaterial, Vector2, Vector3, WorldDefinition3D, WorldNode } from "../../import.js";
+
+//==============================================================================
+// 전역 상수 목록.
+//==============================================================================
+const VIEW_WIDTH = 1280;
+const VIEW_HEIGHT = 720;
+const TERRAIN_SIZE = 64;
+const SUN_DIRECTION = [-0.5, -0.72, -0.4];
+const SHADOW_EXTENT = 30; // 그림자 지도가 덮는 반지름. (미터)
+const GRAVITY = 10;
+const STEP_COUNT = 8; // 계단의 수.
+const PLATFORM_HEIGHT = 2;
+const ROCK_COUNT = 26;
+const DOT_SPACING = 0.7; // 길을 보이는 점의 간격. (미터)
+const TOUR_POINTS = [[32, 32], [47, 12], [32, 47.5], [12, 34], [54, 50], [14, 52]]; // 누르기 전에 도는 자리들.
+const RAMP_POSITIONS = [0, PLATFORM_HEIGHT, -1.5, 0, PLATFORM_HEIGHT, 1.5, 5, 0, 1.5, 5, 0, -1.5, 0, 0, -1.5, 0, 0, 1.5]; // 비탈의 꼭짓점. (높은 쪽이 단에 닿는다)
+const RAMP_INDICES = [0, 1, 2, 0, 2, 3, 1, 5, 2, 0, 3, 4];
+
+//==============================================================================
+// 난수. (씨앗과 번호로 정해지는 0 이상 1 미만, 러스트 예제와 같은 값)
+//==============================================================================
+function readNoise(seed, index) {
+	let hash = System.Math.imul(seed, 374761393) + System.Math.imul(index, 668265263) | 0;
+	hash = System.Math.imul(hash ^ (hash >>> 13), 1274126177);
+	hash = System.Math.imul(hash ^ (hash >>> 16), 1911520717);
+	return ((hash ^ (hash >>> 15)) >>> 0) / 4294967296;
+}
+
+//==============================================================================
+// 부드러운 결. (가로세로로 이어지는 값 잡음, 0 ~ 1)
+//==============================================================================
+function readSmoothNoise(seed, x, y, period) {
+	const column = System.Math.floor(x);
+	const row = System.Math.floor(y);
+	const blendX = (x - column) * (x - column) * (3 - 2 * (x - column));
+	const blendY = (y - row) * (y - row) * (3 - 2 * (y - row));
+	const read = (offsetX, offsetY) => readNoise(seed, (row + offsetY) % period * period + (column + offsetX) % period);
+	const upper = read(0, 0) + (read(1, 0) - read(0, 0)) * blendX;
+	const lower = read(0, 1) + (read(1, 1) - read(0, 1)) * blendX;
+	return upper + (lower - upper) * blendY;
+}
+
+//==============================================================================
+// 땅 그림. (밝기만 얼룩진 되풀이 그림, 색은 레이어의 color 가 곱한다)
+//==============================================================================
+function createGroundImage(seed, contrast) {
+	const size = 128;
+	const data = new System.Uint8Array(size * size * 4);
+	for (let index = 0; index < size * size; ++index) {
+		const x = index % size / size;
+		const y = System.Math.floor(index / size) / size;
+		const value = readSmoothNoise(seed, x * 8, y * 8, 8) * 0.5 + readSmoothNoise(seed + 1, x * 32, y * 32, 32) * 0.3 + readNoise(seed + 2, index) * 0.2;
+		const level = System.Math.floor((1 - contrast * value) * 255);
+		data.set([level, level, level, 255], index * 4);
+	}
+	return { width: size, height: size, data: data };
+}
+
+//==============================================================================
+// 지형 자료. (낮은 굴곡, 가운데의 평지, 오르지 못하는 가파른 산과 오를 수 있는 언덕)
+//==============================================================================
+function createTerrainData() {
+	const terrainData = TerrainData.create({ resolution: 129, width: TERRAIN_SIZE, depth: TERRAIN_SIZE, layerCount: 3 });
+	terrainData.addHeightNoise({ x: 32, z: 32, radius: 100, strength: 1.6, falloff: 0 }, 13, 5);
+	terrainData.raiseHeights({ x: 50, z: 44, radius: 13, strength: 3.6, falloff: 1 });
+	terrainData.raiseHeights({ x: 17, z: 19, radius: 9, strength: 9, falloff: 1 });
+	terrainData.levelHeights({ x: 32, z: 32, radius: 15, strength: 1, falloff: 0.35 }, 0);
+	terrainData.paintLayer({ x: 32, z: 32, radius: 11, strength: 0.9, falloff: 0.8 }, 1);
+	terrainData.paintLayer({ x: 17, z: 19, radius: 8.5, strength: 1, falloff: 0.5 }, 2);
+	return terrainData;
+}
+
+//==============================================================================
+// 맵의 모양들. (모양, 자리, 도는 각도, 그릴 메시와 색, 지형은 따로 그려 메시가 없다)
+//==============================================================================
+function createMapPieces(terrainData) {
+	const pieces = [];
+	const addPiece = (geometry, position, yaw, drawGeometry, color) => pieces.push({ geometry: geometry, position: position, yaw: yaw, drawGeometry: drawGeometry, color: color });
+	const addBox = (width, height, depth, x, z, yaw, color) => addPiece(Box3D.makeBox(width / 2, height / 2, depth / 2), Vector3.create(x, height / 2, z), yaw, createBoxGeometry(width, height, depth), color);
+	addPiece(HeightField3D.createFromTerrain(terrainData), Vector3.zero(), 0, null, "");
+	// 단과 계단과 비탈.
+	addBox(6, PLATFORM_HEIGHT, 6, 32, 32, 0, "#a79a86");
+	for (let index = 0; index < STEP_COUNT; ++index) {
+		addBox(0.4, PLATFORM_HEIGHT * (index + 1) / STEP_COUNT, 3, 26 + index * 0.4, 32, 0, index % 2 === 0 ? "#b8ab95" : "#a0937f");
+	}
+	addPiece(TriangleMesh3D.create(RAMP_POSITIONS, RAMP_INDICES, true), Vector3.create(35, 0, 32), 0, createFlatGeometry(RAMP_POSITIONS, RAMP_INDICES), "#8f8676");
+	// 틈이 있는 담.
+	addBox(9, 1.6, 0.6, 24.5, 43, 0, "#93887a");
+	addBox(9, 1.6, 0.6, 35.2, 43, 0, "#93887a");
+	addBox(0.6, 1.6, 7, 42, 25, 0.5, "#93887a");
+	// 바위. (평지와 산을 비켜 흩는다)
+	for (let index = 0; index < ROCK_COUNT; ++index) {
+		const x = 4 + readNoise(31, index) * 56;
+		const z = 4 + readNoise(32, index) * 56;
+		if (System.Math.max(System.Math.abs(x - 32), System.Math.abs(z - 32)) < 9 || (x - 17) * (x - 17) + (z - 19) * (z - 19) < 90) {
+			continue;
+		}
+		const vertexScales = [];
+		for (let corner = 0; corner < 12; ++corner) {
+			vertexScales.push(0.78 + readNoise(33 + index, corner) * 0.4);
+		}
+		const radius = 0.7 + readNoise(34, index) * 1.1;
+		const drawGeometry = createFacetedChunkGeometry(radius, vertexScales, [1.2, 0.95, 1]);
+		const pointList = [];
+		for (let offset = 0; offset < drawGeometry.positions.length; offset += 3) {
+			pointList.push(Vector3.create(drawGeometry.positions[offset], drawGeometry.positions[offset + 1], drawGeometry.positions[offset + 2]));
+		}
+		addPiece(ConvexHull3D.makeHull(pointList, 16), Vector3.create(x, terrainData.readHeight(x, z) + radius * 0.35, z), readNoise(35, index) * 6, drawGeometry, index % 2 === 0 ? "#8d877c" : "#7e796f");
+	}
+	return pieces;
+}
+
+//==============================================================================
+// 각진 메시. (삼각형마다 제 꼭짓점과 노멀)
+//==============================================================================
+function createFlatGeometry(positions, indices) {
+	const geometry = { positions: [], normals: [], indices: [], uvs: [] };
+	for (let index = 0; index < indices.length; index += 3) {
+		const corners = [0, 1, 2].map((corner) => Vector3.create(positions[indices[index + corner] * 3], positions[indices[index + corner] * 3 + 1], positions[indices[index + corner] * 3 + 2]));
+		const normal = corners[1].subtract(corners[0]).cross(corners[2].subtract(corners[0])).normalize();
+		for (const corner of corners) {
+			geometry.indices.push(geometry.positions.length / 3);
+			geometry.positions.push(corner.x, corner.y, corner.z);
+			geometry.normals.push(normal.x, normal.y, normal.z);
+			geometry.uvs.push(0, 0);
+		}
+	}
+	return geometry;
+}
+
+//==============================================================================
+// 부품 하나짜리 메시.
+//==============================================================================
+function createPartMesh(renderer, geometry, colorText) {
+	const builder = new MeshBuilder();
+	builder.addPart(geometry, Matrix4.createIdentity(), colorText);
+	return renderer.createMesh(builder.readArrays());
+}
+
+//==============================================================================
+// 걷는 맵. (물리, 길 찾기 메시, 무리와 캐릭터)
+//==============================================================================
+class MapWalk {
+	//==============================================================================
+	// 생성. (맵의 모양을 물리와 길 찾기 메시의 원본에 같이 넣고 굽는다)
+	//==============================================================================
+	constructor(pieces) {
+		this.world = new PhysicsWorld3D(new WorldDefinition3D(1));
+		const source = new NavigationMeshSource3D();
+		for (const { geometry, position, yaw } of pieces) {
+			const rotation = Quaternion.createFromEuler(0, yaw, 0);
+			const bodyDefinition = new BodyDefinition3D();
+			bodyDefinition.position = position;
+			bodyDefinition.rotation = rotation;
+			this.world.createShape(this.world.createBody(bodyDefinition), new ShapeDefinition3D(), geometry);
+			source.addShape(geometry, position, rotation);
+		}
+		// 굽는 설정과 캐릭터의 처음 값은 서로 맞다. (반지름 0.4, 키 1.8, 턱 0.3, 비탈 45 도)
+		this.navigationMesh = NavigationMesh3D.build(new NavigationMeshSettings3D(), source);
+		this.controller = new CharacterController3D();
+		const start = this.findGround(14, 40);
+		this.controller.setFootPosition(start);
+		const agentDefinition = new NavigationAgentDefinition3D();
+		agentDefinition.position = start;
+		agentDefinition.isMovedExternally = true;
+		this.crowd = new NavigationCrowd3D();
+		this.agent = this.crowd.getAgent(this.crowd.addAgent(agentDefinition));
+		this.verticalSpeed = 0;
+		this.heading = 0;
+		this.target = start;
+		this.dotList = [];
+		this.isTouring = true;
+		this.tourIndex = 0;
+		this.setTarget(this.findGround(TOUR_POINTS[0][0], TOUR_POINTS[0][1]));
+	}
+
+	//==============================================================================
+	// 그 자리의 바닥. (위에서 아래로 쏜 광선이 처음 닿는 면)
+	//==============================================================================
+	findGround(x, z) {
+		const hit = this.world.castRayClosest(Vector3.create(x, 60, z), Vector3.create(0, -120, 0), new QueryFilter3D());
+		return hit === null ? Vector3.create(x, 0, z) : hit.point;
+	}
+
+	//==============================================================================
+	// 목표 정하기. (길을 따라 바닥에 점을 놓는다)
+	//==============================================================================
+	setTarget(target) {
+		this.target = target;
+		this.agent.setTarget(target);
+		this.dotList = [];
+		const points = this.navigationMesh.findPath(this.controller.getFootPosition(), target, new NavigationQueryFilter3D()).points;
+		let carried = DOT_SPACING;
+		for (let index = 1; index < points.length; ++index) {
+			const from = points[index - 1].position;
+			const to = points[index].position;
+			const length = System.Math.sqrt((to.x - from.x) * (to.x - from.x) + (to.z - from.z) * (to.z - from.z));
+			while (carried < length) {
+				this.dotList.push(this.findGround(from.x + (to.x - from.x) * carried / length, from.z + (to.z - from.z) * carried / length));
+				carried += DOT_SPACING;
+			}
+			carried -= length;
+		}
+	}
+
+	//==============================================================================
+	// 한 걸음. (무리가 정한 속도로 캐릭터를 옮기고, 옮긴 자리를 무리에 알린다)
+	//==============================================================================
+	step(stepSeconds) {
+		this.crowd.update(this.navigationMesh, stepSeconds);
+		const velocity = this.agent.getVelocity();
+		this.verticalSpeed = this.controller.isGrounded() ? 0 : this.verticalSpeed;
+		this.verticalSpeed -= GRAVITY * stepSeconds;
+		this.controller.moveBy(this.world, Vector3.create(velocity.x * stepSeconds, this.verticalSpeed * stepSeconds, velocity.z * stepSeconds));
+		const foot = this.controller.getFootPosition();
+		this.agent.setPosition(foot);
+		if (velocity.x * velocity.x + velocity.z * velocity.z > 0.04) {
+			const difference = System.Math.atan2(velocity.x, velocity.z) - this.heading;
+			this.heading += System.Math.atan2(System.Math.sin(difference), System.Math.cos(difference)) * System.Math.min(1, stepSeconds * 10);
+		}
+		while (this.dotList.length > 0 && (this.dotList[0].x - foot.x) * (this.dotList[0].x - foot.x) + (this.dotList[0].z - foot.z) * (this.dotList[0].z - foot.z) < 0.25) {
+			this.dotList.shift();
+		}
+		const state = this.agent.getState();
+		if (this.isTouring && (state === NavigationAgentState3D.arrived || state === NavigationAgentState3D.unreachable)) {
+			this.tourIndex = (this.tourIndex + 1) % TOUR_POINTS.length;
+			this.setTarget(this.findGround(TOUR_POINTS[this.tourIndex][0], TOUR_POINTS[this.tourIndex][1]));
+		}
+	}
+}
+
+//==============================================================================
+// 길 찾기를 띄우는 씬.
+//==============================================================================
+class NavigationScene extends Scene {
+	/** @private @type { TerrainData | null } */ #terrainData = null;
+	/** @private @type { Array<object> } */ #pieces = [];
+	/** @private @type { MapWalk | null } */ #mapWalk = null;
+	/** @private @type { FixedStepper } */ #stepper = new FixedStepper(1 / 60, 5);
+	/** @private @type { Camera3D | null } */ #camera = null;
+	/** @private @type { Vector3 } */ #focus = Vector3.zero(); // 카메라가 보는 자리. (캐릭터를 부드럽게 따라간다)
+	/** @private @type { object | null } */ #resources = null; // 렌더러로 지은 것들. (처음 그릴 때)
+	/** @private @type { Text | null } */ #statusText = null;
+
+	//==============================================================================
+	// 초기화. (맵, 3D 노드와 제목)
+	//==============================================================================
+	initialize(engine) {
+		super.initialize(engine);
+		this.#terrainData = createTerrainData();
+		this.#pieces = createMapPieces(this.#terrainData);
+		this.#mapWalk = new MapWalk(this.#pieces);
+		this.#focus = this.#mapWalk.controller.getFootPosition();
+		const viewNode = new WorldNode();
+		this.getRoot().addChild(viewNode);
+		viewNode.setPivot(Pivot.topLeft);
+		viewNode.setContentSizeXY(VIEW_WIDTH, VIEW_HEIGHT);
+		const view = viewNode.addComponent(ToonView3D);
+		this.#camera = view.getCamera();
+		this.#camera.setPerspective(0.9, 0.1, 300);
+		view.setDrawCallback((renderer, camera, screenRect, webGL2RenderingContext, output) => this.#draw(renderer, camera, webGL2RenderingContext, output));
+		this.#createText(Vector2.create(VIEW_WIDTH / 2, 44), "NAVIGATION 3D", 34);
+		this.#createText(Vector2.create(VIEW_WIDTH / 2, 76), "click the ground to walk there", 17);
+		this.#statusText = this.#createText(Vector2.create(VIEW_WIDTH / 2, 100), "", 15);
+		this.#createText(Vector2.create(VIEW_WIDTH / 2, VIEW_HEIGHT - 28), "VANILLAPUNCH.COM", 17);
+		System.navigationScene = this;
+	}
+
+	//==============================================================================
+	// 글 노드.
+	//==============================================================================
+	#createText(position, textValue, fontSize) {
+		const node = new WorldNode();
+		this.getRoot().addChild(node);
+		node.setPivot(Pivot.middleCenter);
+		node.setLocalPosition(position);
+		node.setContentSize(Vector2.create(900, fontSize * 1.4));
+		const text = node.addComponent(Text);
+		text.setText(textValue);
+		text.setFontSize(fontSize);
+		text.setTextColor("#ffffff");
+		text.setTextAlign(TextAlign.center);
+		return text;
+	}
+
+	//==============================================================================
+	// 렌더러로 지을 것. (지형, 맵의 메시, 캐릭터, 하늘, 그림자)
+	//==============================================================================
+	#createResources(renderer, webGL2RenderingContext) {
+		const layerSet = new TerrainLayerSet(renderer, { layerCount: 3, textureSize: 128 });
+		layerSet.setLayer(0, { color: [0.2, 0.3, 0.09], roughness: 1, tileSize: 5 });
+		layerSet.setLayer(1, { color: [0.4, 0.31, 0.2], roughness: 1, tileSize: 4 });
+		layerSet.setLayer(2, { color: [0.32, 0.31, 0.29], roughness: 0.9, tileSize: 6 });
+		layerSet.setLayerColorImages(0, createGroundImage(50, 0.55), null);
+		layerSet.setLayerColorImages(1, createGroundImage(60, 0.4), null);
+		layerSet.setLayerColorImages(2, createGroundImage(70, 0.4), null);
+		const terrain = new Terrain3D(renderer, this.#terrainData, { material: new TerrainMaterial(layerSet) });
+		const pieceMeshes = this.#pieces.map((piece) => piece.drawGeometry === null ? null : createPartMesh(renderer, piece.drawGeometry, piece.color));
+		// 캐릭터. (캡슐 몸과 앞을 보이는 눈가리개, 발끝이 원점)
+		const characterBuilder = new MeshBuilder();
+		characterBuilder.addPart(createCapsuleGeometry(0.4, 1, 6, 20), Matrix4.createTranslation(0, 0.9, 0), "#3d7dd8");
+		characterBuilder.addPart(createBoxGeometry(0.5, 0.2, 0.3), Matrix4.createTranslation(0, 1.35, 0.28), "#1c2430");
+		const environmentMap = EnvironmentMap.createFromSky(webGL2RenderingContext, new ProceduralSky());
+		const lightEnvironment = renderer.getLightSet().getLightEnvironment();
+		lightEnvironment.setEnvironmentMap(environmentMap);
+		lightEnvironment.setSkyVisible(true);
+		lightEnvironment.setFog([0.55, 0.66, 0.8], 60, 300);
+		renderer.setLight(SUN_DIRECTION, [2.6, 2.4, 2.05], [0.5, 0.6, 0.75], [0.25, 0.24, 0.18]);
+		const shadowMap = new ShadowMap(webGL2RenderingContext, 2048);
+		renderer.setShadow(shadowMap, 1);
+		return {
+			terrain: terrain,
+			pieceMeshes: pieceMeshes,
+			characterMesh: renderer.createMesh(characterBuilder.readArrays()),
+			dotMesh: createPartMesh(renderer, createCylinderGeometry(0.13, 0.13, 0.04, 14), "#ffd24a"),
+			targetMesh: createPartMesh(renderer, createTorusGeometry(0.55, 0.07, 8, 28), "#ff7a3c"),
+			litMaterial: new LitMaterial({ roughnessFactor: 0.85 }),
+			markMaterial: new UnlitMaterial(),
+			shadowMap: shadowMap,
+			drawQueue: new DrawQueue3D(),
+			postProcess: null,
+		};
+	}
+
+	//==============================================================================
+	// 3D 그리기. (맵, 캐릭터, 길의 점과 목표)
+	//==============================================================================
+	#draw(renderer, camera, webGL2RenderingContext, output) {
+		if (this.#resources === null) {
+			this.#resources = this.#createResources(renderer, webGL2RenderingContext);
+		}
+		const { terrain, pieceMeshes, characterMesh, dotMesh, targetMesh, litMaterial, markMaterial, shadowMap, drawQueue } = this.#resources;
+		const [, , width, height] = output.outputViewport;
+		if (this.#resources.postProcess === null) {
+			this.#resources.postProcess = new PostProcessStack(webGL2RenderingContext, width, height, { sampleCount: 4 });
+			this.#resources.postProcess.setExposure(0.68);
+		}
+		const postProcess = this.#resources.postProcess;
+		postProcess.resize(width, height);
+		const focus = this.#focus;
+		camera.lookAt(Vector3.create(focus.x - 3, focus.y + 12, focus.z + 13), Vector3.create(focus.x, focus.y + 0.5, focus.z - 1), Vector3.create(0, 1, 0));
+		drawQueue.clear();
+		terrain.addToDrawQueue(drawQueue, camera, height);
+		const solidOptions = { material: litMaterial };
+		for (let index = 0; index < pieceMeshes.length; ++index) {
+			if (pieceMeshes[index] !== null) {
+				const { position, yaw } = this.#pieces[index];
+				drawQueue.addMesh(pieceMeshes[index], createPlacement(position, yaw), solidOptions);
+			}
+		}
+		const mapWalk = this.#mapWalk;
+		drawQueue.addMesh(characterMesh, createPlacement(mapWalk.controller.getFootPosition(), mapWalk.heading), solidOptions);
+		const markOptions = { material: markMaterial, castsShadow: false };
+		for (const dot of mapWalk.dotList) {
+			drawQueue.addMesh(dotMesh, Matrix4.createTranslation(dot.x, dot.y + 0.06, dot.z), markOptions);
+		}
+		const targetMatrix = Matrix4.createTranslation(mapWalk.target.x, mapWalk.target.y + 0.12, mapWalk.target.z);
+		targetMatrix.multiply(Matrix4.createRotationX(System.Math.PI / 2));
+		drawQueue.addMesh(targetMesh, targetMatrix, markOptions);
+		shadowMap.updateLightMatrix(focus, Vector3.create(SUN_DIRECTION[0], SUN_DIRECTION[1], SUN_DIRECTION[2]), SHADOW_EXTENT, 1, 200);
+		renderer.clearScreenRect();
+		drawQueue.drawShadows(renderer, shadowMap);
+		renderer.setHdrOutput(postProcess.getUseFloatColor());
+		postProcess.begin([0.55, 0.66, 0.8]);
+		drawQueue.draw(renderer, camera);
+		postProcess.end(output.outputFramebuffer, output.outputViewport);
+	}
+
+	//==============================================================================
+	// 화면을 누르면 그 자리까지 걷는다. (화면의 자리를 두 높이의 평면에 비춰 광선을 만들고 물리로 쏜다)
+	//==============================================================================
+	touchPress(viewInputPosition) {
+		const viewRect = Rect.create(0, 0, VIEW_WIDTH, VIEW_HEIGHT);
+		const eye = this.#camera.getEyePosition();
+		const point = this.#camera.unprojectToPlane(viewInputPosition, eye.y - 10, viewRect);
+		if (point === null) {
+			return;
+		}
+		const hit = this.#mapWalk.world.castRayClosest(eye, point.subtract(eye).multiply(20), new QueryFilter3D());
+		if (hit !== null) {
+			this.#mapWalk.isTouring = false;
+			this.#mapWalk.setTarget(hit.point);
+		}
+	}
+
+	//==============================================================================
+	// 캐릭터의 자리와 상태. (확인용)
+	//==============================================================================
+	readReport() {
+		const foot = this.#mapWalk.controller.getFootPosition();
+		return { foot: [foot.x, foot.y, foot.z], isGrounded: this.#mapWalk.controller.isGrounded(), state: this.#mapWalk.agent.getState(), tourIndex: this.#mapWalk.tourIndex, polygonCount: this.#mapWalk.navigationMesh.getPolygonCount() };
+	}
+
+	//==============================================================================
+	// 갱신. (고정 걸음으로 걷고, 카메라가 따라간다)
+	//==============================================================================
+	tick(timeDelta) {
+		super.tick(timeDelta);
+		const mapWalk = this.#mapWalk;
+		this.#stepper.advance(timeDelta, (stepSeconds) => {
+			mapWalk.step(stepSeconds);
+			const foot = mapWalk.controller.getFootPosition();
+			this.#focus = this.#focus.add(foot.subtract(this.#focus).multiply(stepSeconds * 4));
+		});
+		this.#statusText.setText(mapWalk.navigationMesh.getPolygonCount() + " polygons, " + mapWalk.agent.getRemainingDistance().toFixed(1) + " m to go");
+	}
+}
+
+//==============================================================================
+// 놓을 자리의 행렬. (옮기고 y 축으로 돈다)
+//==============================================================================
+function createPlacement(position, yaw) {
+	const matrix = Matrix4.createTranslation(position.x, position.y, position.z);
+	matrix.multiply(Matrix4.createRotationFromQuaternion(Quaternion.createFromEuler(0, yaw, 0)));
+	return matrix;
+}
+
+//==============================================================================
+// 시작.
+//==============================================================================
+const engineConfiguration = new EngineConfiguration();
+engineConfiguration.title = "3D 길 찾기 (바닐라엔진)";
+engineConfiguration.canvasId = "mainCanvas";
+engineConfiguration.referenceResolutionSize = Vector2.create(VIEW_WIDTH, VIEW_HEIGHT);
+engineConfiguration.autoResizeOnWindowResize = true;
+engineConfiguration.colorSpace = ColorSpace.linear;
+const engine = new Engine(engineConfiguration);
+engine.run(new NavigationScene());
+</script>
+</body>
+</html>
