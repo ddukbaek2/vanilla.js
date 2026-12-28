@@ -732,9 +732,31 @@ export class Foliage3D extends Object {
 	 * }
 	 */
 	raycast(foliageData, origin, direction, maximumDistance = System.Infinity) {
+		let nearest = null;
+		for (const { id, typeIndex, distance } of this.readRayInstances(foliageData, origin, direction, maximumDistance)) {
+			if (nearest === null || distance < nearest.distance) {
+				nearest = { id: id, typeIndex: typeIndex, distance: distance };
+			}
+		}
+		return nearest;
+	}
+
+	//==============================================================================
+	// 월드의 광선이 경계 구에 닿는 심은 것 모두. (raycast 와 Scene3D 의 광선이 함께 쓴다)
+	//==============================================================================
+	/**
+	 * @param { FoliageData } foliageData 뿌리기 자료.
+	 * @param { Vector3 } origin 월드 시작 자리.
+	 * @param { Vector3 } direction 방향. (길이는 상관없다)
+	 * @param { number } maximumDistance 볼 거리.
+	 * @returns { Array<{ id: number, typeIndex: number, distance: number, elements: Float32Array }> } 심은 것과 구에 닿는 거리와 놓은 행렬. (심은 좌표, 차례는 정하지 않는다)
+	 * @private
+	 */
+	readRayInstances(foliageData, origin, direction, maximumDistance) {
+		const instanceList = [];
 		const length = System.Math.hypot(direction.x, direction.y, direction.z);
 		if (!(length > 0)) {
-			return null;
+			return instanceList;
 		}
 		const ray = [direction.x / length, direction.y / length, direction.z / length];
 		const start = [origin.x - this.#position.x, origin.y - this.#position.y, origin.z - this.#position.z];
@@ -749,8 +771,6 @@ export class Foliage3D extends Object {
 			}
 			return along > 0 || discriminant < 0 ? System.Infinity : -along - System.Math.sqrt(discriminant);
 		};
-		let nearest = null;
-		let nearestDistance = maximumDistance;
 		for (let typeIndex = 0; typeIndex < this.#typeList.length; ++typeIndex) {
 			const type = this.#typeList[typeIndex];
 			if (type === null || type.levels.length === 0 || foliageData.getType(typeIndex) === null) {
@@ -758,26 +778,26 @@ export class Foliage3D extends Object {
 			}
 			for (const cell of foliageData.readTypeCells(typeIndex)) {
 				const cellBounds = Foliage3D.readCellBounds([cell]);
-				if (readSphereDistance(cellBounds.center, cellBounds.radius + cellBounds.scale * type.reach) > nearestDistance) {
+				if (readSphereDistance(cellBounds.center, cellBounds.radius + cellBounds.scale * type.reach) > maximumDistance) {
 					continue;
 				}
 				for (let index = 0; index < cell.ids.length; ++index) {
 					const modelMatrix = Foliage3D.createInstanceMatrix(cell.values, index * FOLIAGE_VALUE_COUNT);
 					const scale = System.Math.max(cell.values[index * FOLIAGE_VALUE_COUNT + 3], cell.values[index * FOLIAGE_VALUE_COUNT + 7]);
+					const elements = modelMatrix.getElements();
+					let nearestDistance = System.Infinity;
 					for (const part of type.levels[0].parts) {
-						const elements = modelMatrix.getElements();
 						const meshCenter = part.mesh.boundingCenter;
 						const center = [0, 1, 2].map((axis) => elements[axis] * meshCenter[0] + elements[4 + axis] * meshCenter[1] + elements[8 + axis] * meshCenter[2] + elements[12 + axis]);
-						const distance = readSphereDistance(center, part.mesh.boundingRadius * scale);
-						if (distance < nearestDistance) {
-							nearestDistance = distance;
-							nearest = { id: cell.ids[index], typeIndex: typeIndex, distance: distance };
-						}
+						nearestDistance = System.Math.min(nearestDistance, readSphereDistance(center, part.mesh.boundingRadius * scale));
+					}
+					if (nearestDistance < maximumDistance) {
+						instanceList.push({ id: cell.ids[index], typeIndex: typeIndex, distance: nearestDistance, elements: elements });
 					}
 				}
 			}
 		}
-		return nearest;
+		return instanceList;
 	}
 
 	//==============================================================================

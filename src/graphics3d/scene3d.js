@@ -5,6 +5,7 @@ const System = globalThis;
 import { Object } from "../base/object.js";
 import { Matrix4 } from "../base/matrix4.js";
 import { Quaternion } from "../base/quaternion.js";
+import { Vector3 } from "../base/vector3.js";
 import { decodeStraightImage } from "../core/graphic/browsergraphiclimit.js";
 import { ColorSpace, readColorSpace, readEngineColorSpace } from "../core/graphic/colorspace.js";
 import { QualityItem, ShadowFilter } from "../core/qualitysettings.js";
@@ -24,6 +25,7 @@ import { checkSceneAttachments, checkSceneCamera, checkSceneMaterial, checkScene
 import { createFbxMaterialJson, readSceneFbx, readSceneModelFormat, writeSceneFbxTexture } from "./scene3dfbx.js";
 import { applyEnvironmentSettings, applyLightSettings, applyPointLights, applyPostProcessSettings, applyScreenOutlineSettings, applySkySettings, applyToonSettings, createMaterialOptions, createObjectLight, createPostProcess, createSceneGeometry, createScreenOutline, encodeDisplayColor, hasRemovedSetting, isGiven, readDrawOptions, readMaterialTextureEntries } from "./scene3dsettings.js";
 import { createTriangleSurface, readModelTriangles, SceneFoliage, transformTriangles } from "./scene3dfoliage.js";
+import { intersectRayBounds, intersectRaySphere, raycastParts, readModelParts } from "./scene3draycast.js";
 import { SceneTerrain } from "./scene3dterrain.js";
 import { SCREEN_OUTLINE_MAXIMUM_LINE_ID } from "./screenoutline.js";
 import { ShadowAtlas, ShadowMap } from "./shadowmap.js";
@@ -1646,6 +1648,143 @@ export class Scene3D extends Object {
 	getBounds() {
 		this.refreshLayout();
 		return cloneSceneValue(this.#sceneBounds);
+	}
+
+	//==============================================================================
+	// 광선에 맞는 가장 가까운 물체. (클릭과 터치로 고르기, 시야가 가렸는지 보기, 유니티의 Physics.Raycast, 언리얼의 LineTrace 자리)
+	// - 충돌체가 아니라 그려지는 세모를 맞힌다. 도형, 모형(건 클립이나 게임이 잡은 지금 자세, 모프는 보지 않는다), 지형, 뿌리기(심은 것 하나까지, 가장 가까운 단계의 모양)다.
+	// - 세모는 앞뒤를 가리지 않고, 재질의 투명한 자리도 맞는다. 숨긴 드로어블은 맞지 않는다.
+	// - 경계 상자로 먼저 거르고 가까운 것부터 세모를 본다. 아직 읽는 중인 물체는 맞지 않는다.
+	//==============================================================================
+	/**
+	 * @param { Vector3 } origin - 월드의 시작 자리.
+	 * @param { Vector3 } direction - 방향. (길이는 상관없다, 0 이면 null 을 돌려준다)
+	 * @param { number } [maximumDistance] - 볼 거리. (미터, 기본은 끝없이)
+	 * @param { object } [options]
+	 * @param { boolean } [options.includesHidden] - 숨긴 물체도 맞힐지. (기본 false)
+	 * @param { (object: SceneObject3D, prefabObject: SceneObject3D | null) => boolean } [options.filter] - 맞힐 물체면 true. (제 몸을 빼거나 태그로 고르기, 돌려주는 것과 같은 두 물체를 받는다)
+	 * @returns { { object: SceneObject3D, prefabObject: SceneObject3D | null, distance: number, position: Vector3, normal: Vector3, foliageInstanceId: number | null } | null }
+	 *   object 는 씬 문서의 물체다. 프리팹을 놓은 물체면 prefabObject 가 맞은 안의 물체다. normal 은 광선이 온 쪽을 보는 면의 노멀(길이 1)이고, foliageInstanceId 는 맞은 심은 것의 번호(FoliageData.getInstance)다. 맞은 것이 없으면 null.
+	 * @example <caption>화면에서 누른 자리의 물체 고르기</caption>
+	 * import { Rect, Scene3D, Vector2 } from "./build/vanilla.js";
+	 *
+	 * const scene = new Scene3D(document.createElement("canvas").getContext("webgl2"));
+	 * scene.setCameraSettings("main", { eyePosition: [0, 2, 6], targetPosition: [0, 0.5, 0] });
+	 * scene.addObject({ name: "ground", mesh: { type: "plane", width: 20, depth: 20 } });
+	 * scene.addObject({ name: "crate", tag: "item", mesh: { type: "box", width: 1, height: 1, depth: 1 }, position: [0, 0.5, 0] });
+	 * await scene.waitUntilReady();
+	 * scene.draw(null, [0, 0, 640, 360]);
+	 * const ray = scene.getCamera().unprojectToRay(Vector2.create(320, 180), Rect.create(0, 0, 640, 360));
+	 * const hit = scene.raycast(ray.origin, ray.direction, 100, { filter: (object) => object.getTag() === "item" });
+	 * if (hit === null || hit.object.getName() !== "crate") {
+	 * 	throw new Error("the crate was not hit");
+	 * }
+	 * console.log(hit.distance, hit.position.y, hit.normal.z);
+	 */
+	raycast(origin, direction, maximumDistance = System.Infinity, options = {}) {
+		const length = System.Math.hypot(direction.x, direction.y, direction.z);
+		if (!(length > 0 && length < System.Infinity)) {
+			return null;
+		}
+		this.refreshLayout();
+		const ray = { origin: [origin.x, origin.y, origin.z], direction: [direction.x / length, direction.y / length, direction.z / length] };
+		const candidateList = [];
+		for (const record of this.#recordList) {
+			if (!record.isShown && options.includesHidden !== true) {
+				continue;
+			}
+			const distance = this.#readRayBoundsDistance(record, ray);
+			if (distance !== null && distance <= maximumDistance) {
+				candidateList.push({ record: record, distance: distance });
+			}
+		}
+		candidateList.sort((first, second) => first.distance - second.distance);
+		let nearest = null;
+		for (const { record, distance } of candidateList) {
+			if (nearest !== null && distance > nearest.distance) {
+				break;
+			}
+			const object = record.root !== null ? record.root.object : record.object;
+			const prefabObject = record.root !== null ? record.object : null;
+			if (options.filter !== undefined && options.filter(object, prefabObject) !== true) {
+				continue;
+			}
+			const hit = this.#raycastRecord(record, ray, nearest !== null ? nearest.distance : maximumDistance);
+			if (hit !== null && (nearest === null || hit.distance < nearest.distance)) {
+				nearest = { object: object, prefabObject: prefabObject, ...hit };
+			}
+		}
+		if (nearest === null) {
+			return null;
+		}
+		const { object, prefabObject, distance, normal, foliageInstanceId } = nearest;
+		const position = Vector3.from(ray.origin.map((value, axis) => value + ray.direction[axis] * distance));
+		return { object: object, prefabObject: prefabObject, distance: distance, position: position, normal: Vector3.from(normal), foliageInstanceId: foliageInstanceId };
+	}
+
+	//==============================================================================
+	// 광선이 물체를 두르는 것에 닿는 거리. (빗나가거나 그리는 것이 없으면 null, 자세가 바뀌는 모형은 지금 자세의 경계 구로 본다)
+	//==============================================================================
+	#readRayBoundsDistance(record, ray) {
+		if (record.worldBounds === null || record.partList.length > 0) {
+			return null;
+		}
+		if (record.model === null || !this.#isPosed(record)) {
+			return intersectRayBounds(ray, record.worldBounds);
+		}
+		this.#refreshPose(record);
+		const { center, radius } = record.model.getBoundingSphere();
+		const elements = record.modelMatrix.getElements();
+		const scale = System.Math.max(...[0, 4, 8].map((column) => System.Math.hypot(elements[column], elements[column + 1], elements[column + 2])));
+		return intersectRaySphere(ray, transformPosition(record.modelMatrix, center), radius * scale);
+	}
+
+	//==============================================================================
+	// 물체 하나의 세모에 광선 쏘기.
+	//==============================================================================
+	#raycastRecord(record, ray, maximumDistance) {
+		if (record.terrain !== null) {
+			const hit = record.terrain.getTerrain().raycast(record.terrain.getDataEntry().data, Vector3.from(ray.origin), Vector3.from(ray.direction), maximumDistance);
+			return hit !== null ? { distance: hit.distance, normal: hit.normal.toArray(), foliageInstanceId: null } : null;
+		}
+		if (record.foliage !== null) {
+			return this.#raycastFoliage(record, ray, maximumDistance);
+		}
+		let partList = [];
+		if (record.meshEntry !== null) {
+			if (record.meshEntry.rayPartList === undefined) {
+				const { positions, indices } = createSceneGeometry(record.data.mesh);
+				record.meshEntry.rayPartList = [{ positions: positions, indices: indices !== undefined ? indices : null }];
+			}
+			partList = record.meshEntry.rayPartList;
+		}
+		else if (record.model !== null) {
+			partList = readModelParts(this.#readDrawnModel(record));
+			partList = record.hiddenDrawableSet !== null ? partList.filter((part, drawableIndex) => !record.hiddenDrawableSet.has(drawableIndex)) : partList;
+		}
+		const hit = raycastParts(ray, partList, record.modelMatrix.getElements(), maximumDistance);
+		return hit !== null ? { ...hit, foliageInstanceId: null } : null;
+	}
+
+	//==============================================================================
+	// 심은 것에 광선 쏘기. (경계 구에 닿는 것만 가까운 것부터 세모를 본다)
+	//==============================================================================
+	#raycastFoliage(record, ray, maximumDistance) {
+		const instanceList = record.foliage.getFoliage().readRayInstances(record.foliage.getDataEntry().data, Vector3.from(ray.origin), Vector3.from(ray.direction), maximumDistance);
+		instanceList.sort((first, second) => first.distance - second.distance || first.id - second.id);
+		const offset = record.worldMatrix.getElements();
+		let nearest = null;
+		for (const { id, typeIndex, distance, elements } of instanceList) {
+			if (nearest !== null && distance > nearest.distance) {
+				break;
+			}
+			const worldElements = System.Array.from(elements, (value, index) => index >= 12 && index < 15 ? value + offset[index] : value);
+			const hit = raycastParts(ray, record.foliage.readRayParts(typeIndex), worldElements, nearest !== null ? nearest.distance : maximumDistance);
+			if (hit !== null && (nearest === null || hit.distance < nearest.distance)) {
+				nearest = { ...hit, foliageInstanceId: id };
+			}
+		}
+		return nearest;
 	}
 
 	//==============================================================================
@@ -3891,11 +4030,18 @@ export class Scene3D extends Object {
 	// 그릴 모형 인스턴스. (클립도 모프 가중치도 없는 물체는 모형마다 하나인 기본 자세의 것을 같이 쓴다, 그래서 한 번에 묶여 그려진다)
 	//==============================================================================
 	#readDrawnModel(record) {
-		if (record.clipName !== null || isGiven(record.data.morphWeights) || record.isModelTaken || record.isOrderFixed) {
+		if (this.#isPosed(record) || record.isOrderFixed) {
 			this.#refreshPose(record);
 			return record.model;
 		}
 		return this.#readRestModel(record.modelEntry);
+	}
+
+	//==============================================================================
+	// 기본 자세가 아닐 수 있는 모형인지. (클립, 모프 가중치, 게임이 꺼내 간 것)
+	//==============================================================================
+	#isPosed(record) {
+		return record.clipName !== null || isGiven(record.data.morphWeights) || record.isModelTaken;
 	}
 
 	//==============================================================================
