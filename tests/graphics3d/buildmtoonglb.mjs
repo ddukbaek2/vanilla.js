@@ -49,12 +49,13 @@ export function createPng(width, height, pixels) {
 }
 
 //==============================================================================
-// GLB 짓기. ({ plates, materials, images, textures, samplers, extensions, extensionsUsed, isSkinned, node })
+// GLB 짓기. ({ plates, materials, images, textures, samplers, extensions, extensionsUsed, isSkinned, node, isSplit })
 // - plates 의 원소는 { center: [x, y], size, normal, material, color, isBox } 다. color 를 주면 네 점에 같은 COLOR_0 을 담는다. isBox 면 그 크기의 정육면체다. (바깥선은 닫힌 모양이라야 보인다)
 // - images 의 원소는 { width, height, pixels } 다.
 //   정육면체에 morph 를 주면 위쪽 점을 그만큼 옮기고 모든 점의 노멀을 +Z 로 더하는 모프 타깃 "raise" 를 담는다.
 // - isSkinned 면 위치를 100 배로 담고 0.01 배의 본 root 에 묶는다. 정육면체의 위쪽 점은 그 자식 본 bend 에 묶는다.
 // - node 는 메시 노드에 덮을 칸이다. (translation, rotation, scale)
+// - isSplit 면 판마다 메시와 노드를 따로 두고 장면에는 거꾸로 늘어놓는다. (노드 번호 차례와 장면 나무의 차례가 다른 GLB, 스킨은 없다)
 //==============================================================================
 export function createMtoonGlb(source) {
 	const pieceList = [];
@@ -127,6 +128,11 @@ export function createMtoonGlb(source) {
 		meshes: [{ primitives: primitives, extras: { targetNames: ["raise"] } }],
 		materials: source.materials,
 	};
+	if (source.isSplit === true) {
+		json.meshes = primitives.map((primitive) => ({ primitives: [primitive], extras: { targetNames: ["raise"] } }));
+		json.nodes = primitives.map((primitive, index) => ({ name: `plate${index}`, mesh: index, ...source.node }));
+		json.scenes[0].nodes = primitives.map((primitive, index) => primitives.length - 1 - index);
+	}
 	if (source.isSkinned === true) {
 		json.nodes[0].skin = 0;
 		json.nodes.push({ name: "root", scale: [0.01, 0.01, 0.01], children: [2] }, { name: "bend" });

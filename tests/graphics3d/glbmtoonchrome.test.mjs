@@ -4,7 +4,7 @@
 //   판은 화면을 보고 노멀만 판마다 다르다. 보는 쪽은 직교라 어디서나 +Z 다.
 // - 감마와 선형 색 공간 모두 본다. (그림을 푸는 곡선과 화면에 쓰는 곡선이 감마는 pow 2.2, 선형은 sRGB 표준 곡선)
 // - 텍스처 흐름, 화면 비율 바깥선, 기본 빛 따라가기, 지우기도 보고, GL 오류가 없다.
-// - 같은 판을 뼈대 모형(SkinnedModel)으로 읽어 드로어블마다의 꼴로 그려도 같은 화소다.
+// - 같은 판을 뼈대 모형(SkinnedModel)으로 읽어 MtoonMaterialSet.loadForSkinnedModel 의 드로어블마다의 꼴로 그려도 같은 화소다. (노드 차례가 장면 나무의 차례와 달라도)
 // - isMtoonFollowed 로 읽은 뼈대 모형은 바깥선 껍데기도 readGlbArrays 의 것과 같은 화소다. (쉬는 자세, 뼈대가 움직인 자세, 모프, 크기와 거울이 걸린 스킨 없는 노드)
 //   바깥선이 몸을 따라 움직이고, 켜지 않고 읽은 모형에는 껍데기가 없고 GPU 바이트가 껍데기만큼 작다.
 //   puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
@@ -155,10 +155,12 @@ const shellSource = {
 };
 const shellGlb = createMtoonGlb({ ...shellSource, isSkinned: true });
 const staticShellGlb = createMtoonGlb({ ...shellSource, node: { translation: [4.5, 0.2, 0], rotation: [0, 0, Math.sin(0.05), Math.cos(0.05)], scale: [-0.9, 0.9, 0.9] } });
+// 노드 번호 차례와 장면 나무의 차례가 다른 GLB. (가운데 판은 MToon 이 아닌 빛나는 재질이다)
+const splitGlb = createMtoonGlb({ ...shellSource, plates: [...shellSource.plates, { center: [4.5, 2], size: 0.5, material: 4, isBox: true }], materials: [...shellSource.materials, { pbrMetallicRoughness: { baseColorFactor: [0.2, 0.1, 0.05, 1] }, emissiveFactor: [0.4, 0.2, 0.1] }], isSplit: true });
 const contentTypeTable = { ".js": "text/javascript", ".mjs": "text/javascript" };
 const server = http.createServer((request, response) => {
 	const requestPath = decodeURIComponent(new URL(request.url, "http://localhost").pathname);
-	const memoryTable = { "/plates.glb": plateGlb, "/skinned.glb": skinnedGlb, "/outline.glb": outlineGlb, "/shell.glb": shellGlb, "/staticshell.glb": staticShellGlb };
+	const memoryTable = { "/plates.glb": plateGlb, "/skinned.glb": skinnedGlb, "/outline.glb": outlineGlb, "/shell.glb": shellGlb, "/staticshell.glb": staticShellGlb, "/split.glb": splitGlb };
 	if (memoryTable[requestPath] !== undefined) {
 		response.writeHead(200, { "Content-Type": "model/gltf-binary" });
 		response.end(Buffer.from(memoryTable[requestPath]));
@@ -193,7 +195,7 @@ check(executablePath !== undefined, "크롬을 찾지 못함 (CHROME_PATH)");
 // 페이지에서 도는 시험. (판 가운데의 화소와 바깥선이 든 줄을 돌려준다)
 //==============================================================================
 async function runPageTest({ columnCount, rowCount, plateCount, light, colorSpace }) {
-	const { ToonRenderer, DrawQueue3D, MtoonMaterialSet, SkinnedModel, ToonMaterial, Matrix4, Vector3, readGlbArrays } = await import("/import.js");
+	const { ToonRenderer, DrawQueue3D, MtoonMaterialSet, SkinnedModel, Matrix4, Vector3, readGlbArrays } = await import("/import.js");
 	const CELL = 40;
 	const canvas = Object.assign(document.createElement("canvas"), { width: columnCount * CELL, height: rowCount * CELL });
 	const gl = canvas.getContext("webgl2", { antialias: false, preserveDrawingBuffer: true });
@@ -230,17 +232,9 @@ async function runPageTest({ columnCount, rowCount, plateCount, light, colorSpac
 		const arrayBuffer = await (await fetch(address)).arrayBuffer();
 		const skinnedModel = await SkinnedModel.loadFromBytes(gl, arrayBuffer, null, colorSpace);
 		skinnedModel.update(0);
-		const { materialRanges } = readGlbArrays(arrayBuffer, null, colorSpace, { isMtoonFollowed: true });
-		const materialSet = await MtoonMaterialSet.load(renderer, arrayBuffer, materialRanges);
-		const toonMaterial = new ToonMaterial({ name: "mtoon" });
-		const encode = (value) => (colorSpace === "gamma" ? Math.pow(value, 1 / 2.2) : (value <= 0.0031308 ? value * 12.92 : 1.055 * Math.pow(value, 1 / 2.4) - 0.055));
-		const drawableOptionsList = materialSet.getDrawOptionsList().map((drawOptions, index) => {
-			const { indexStart, indexCount, ...surfaceOptions } = drawOptions;
-			const tintColor = [...materialRanges[index].baseColorFactor.slice(0, 3).map(encode), 1];
-			return { drawable: index, options: { ...surfaceOptions, hasOutline: false, material: toonMaterial, tintColor: tintColor } };
-		});
+		const materialSet = await MtoonMaterialSet.loadForSkinnedModel(renderer, arrayBuffer);
 		const queue = new DrawQueue3D();
-		queue.addSkinnedModel(skinnedModel, Matrix4.createIdentity(), {}, drawableOptionsList);
+		queue.addSkinnedModel(skinnedModel, Matrix4.createIdentity(), {}, materialSet.getDrawableOptionsList());
 		const colors = readPlates(drawQueue(queue, columnCount, rowCount), -0.2);
 		materialSet.destroy();
 		return { drawableCount: skinnedModel.getDrawableList().length, colors: colors };
@@ -268,12 +262,7 @@ async function runPageTest({ columnCount, rowCount, plateCount, light, colorSpac
 		});
 		skinnedModel.applyPose(poseValues);
 		skinnedModel.setMorphWeight("raise", morphWeight);
-		const toonMaterial = new ToonMaterial({ name: "mtoon" });
-		const encode = (value) => (colorSpace === "gamma" ? Math.pow(value, 1 / 2.2) : (value <= 0.0031308 ? value * 12.92 : 1.055 * Math.pow(value, 1 / 2.4) - 0.055));
-		const drawableOptionsList = materialSet.getDrawOptionsList().map((drawOptions, index) => {
-			const { indexStart, indexCount, outlineIndexStart, outlineIndexCount, ...surfaceOptions } = drawOptions;
-			return { drawable: index, options: { ...surfaceOptions, material: toonMaterial, tintColor: [...arrays.materialRanges[index].baseColorFactor.slice(0, 3).map(encode), 1] } };
-		});
+		const drawableSet = await MtoonMaterialSet.loadForSkinnedModel(renderer, arrayBuffer);
 		const readPixels = (queue) => {
 			drawQueue(queue, 5, 4);
 			const pixels = new Uint8Array(5 * 4 * CELL * CELL * 4);
@@ -281,7 +270,7 @@ async function runPageTest({ columnCount, rowCount, plateCount, light, colorSpac
 			return pixels;
 		};
 		const skinnedQueue = new DrawQueue3D();
-		skinnedQueue.addSkinnedModel(skinnedModel, Matrix4.createIdentity(), {}, drawableOptionsList);
+		skinnedQueue.addSkinnedModel(skinnedModel, Matrix4.createIdentity(), {}, drawableSet.getDrawableOptionsList());
 		const skinnedPixels = readPixels(skinnedQueue);
 		const image = canvas.toDataURL("image/png");
 		const meshQueue = new DrawQueue3D();
@@ -290,7 +279,8 @@ async function runPageTest({ columnCount, rowCount, plateCount, light, colorSpac
 			meshQueue.addMesh(mesh, Matrix4.createIdentity(), { ...drawOptions, ...poseOptions, morphWeights: [morphWeight] });
 		}
 		const meshPixels = readPixels(meshQueue);
-		const result = { byteDifference: byteDifference, plainShellCount: plainShellCount, maximumDifference: 0, greenCount: 0, greenTop: 0, blueCount: 0, legacyColor: null, image: image };
+		const emissiveOffset = (2 * CELL * 5 * CELL + 4.5 * CELL) * 4;
+		const result = { emissiveColor: [...skinnedPixels.subarray(emissiveOffset, emissiveOffset + 3)], byteDifference: byteDifference, plainShellCount: plainShellCount, maximumDifference: 0, greenCount: 0, greenTop: 0, blueCount: 0, legacyColor: null, image: image };
 		for (let offset = 0; offset < meshPixels.length; offset += 4) {
 			for (let channel = 0; channel < 3; ++channel) {
 				result.maximumDifference = Math.max(result.maximumDifference, Math.abs(meshPixels[offset + channel] - skinnedPixels[offset + channel]));
@@ -316,6 +306,8 @@ async function runPageTest({ columnCount, rowCount, plateCount, light, colorSpac
 		result.isShellReleased = isShellShared && !gl.isVertexArray(outlineVertexArray);
 		renderer.deleteMesh(mesh);
 		materialSet.destroy();
+		drawableSet.destroy();
+		result.isDrawableListReleased = drawableSet.getDrawableOptionsList().length === 0;
 		return result;
 	};
 	const loadScene = async (address) => {
@@ -343,6 +335,7 @@ async function runPageTest({ columnCount, rowCount, plateCount, light, colorSpac
 		bent: await compareShellScene("/shell.glb", bendEvent, 0),
 		morphed: await compareShellScene("/shell.glb", bendEvent, 0.8),
 		mirrored: await compareShellScene("/staticshell.glb", () => {}, 0.8),
+		split: await compareShellScene("/split.glb", () => {}, 0),
 	};
 	checkError("뼈대 모형의 바깥선");
 	plateScene.materialSet.update(2);
@@ -411,12 +404,14 @@ try {
 			check(shellResult.maximumDifference <= 1, `${colorSpace} ${name}: readGlbArrays 의 껍데기와 다른 화소 ${shellResult.maximumDifference}`);
 			check(shellResult.greenCount > 100 && shellResult.blueCount > 50, `${colorSpace} ${name}: 바깥선이 보임`);
 			check(shellResult.byteDifference === 0 && shellResult.plainShellCount === 0, `${colorSpace} ${name}: 켜지 않은 모형에는 껍데기가 없음`);
+			check(shellResult.isDrawableListReleased, `${colorSpace} ${name}: 드로어블마다의 꼴을 비움`);
 			check(shellResult.isShellReleased, `${colorSpace} ${name}: 껍데기를 나눠 쓰고 지움`);
 		}
 		// 위쪽 본이 오른쪽과 위로 움직이면 바깥선의 맨 위도 따라 올라간다. (0.2 월드가 8 화소, 돌림으로 더 오른다) 모프는 거기서 더 올린다.
 		check(result.shellResults.bent.greenTop >= result.shellResults.rest.greenTop + 8, `바깥선이 뼈대를 따름 ${result.shellResults.rest.greenTop} -> ${result.shellResults.bent.greenTop}`);
 		check(result.shellResults.morphed.greenCount !== result.shellResults.bent.greenCount, "바깥선이 모프를 따름");
 		check(result.shellResults.rest.legacyColor[1] > 100 && result.shellResults.rest.legacyColor[0] < 40, `0.x 의 _MainTex 옮김 ${result.shellResults.rest.legacyColor}`);
+		check(result.shellResults.split.emissiveColor[0] > result.shellResults.split.emissiveColor[1] && result.shellResults.split.emissiveColor[1] > 60, `MToon 이 아닌 재질의 빛남 ${result.shellResults.split.emissiveColor}`);
 		const scrolledIndex = caseList.length - 1;
 		const [red, green] = result.plateColors[scrolledIndex];
 		const [scrolledRed, scrolledGreen] = result.scrolledColors[scrolledIndex];

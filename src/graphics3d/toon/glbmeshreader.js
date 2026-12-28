@@ -692,23 +692,8 @@ function addPrimitive(builder, json, binaryBuffer, node, primitive, matrix, isOu
 	if (morphTargets.length > 0) {
 		builder.addMorphTargets(firstVertex, morphTargets, partMatrix, readMorphDefaultWeights(json, node));
 	}
-	const emissiveFactor = System.Array.isArray(material.emissiveFactor) ? material.emissiveFactor.slice(0, 3) : [0, 0, 0];
 	const indexCount = builder.getIndexCount() - indexStart;
-	const materialRange = {
-		name: typeof material.name === "string" ? material.name : "",
-		materialIndex: primitive.material !== undefined ? primitive.material : -1,
-		nodeName: typeof partNode.name === "string" ? partNode.name : "",
-		indexStart: indexStart,
-		indexCount: indexCount,
-		extras: extras,
-		alphaMode: typeof material.alphaMode === "string" ? material.alphaMode : "OPAQUE",
-		alphaCutoff: typeof material.alphaCutoff === "number" ? material.alphaCutoff : 0.5,
-		baseColorFactor: baseColor.slice(0, 4),
-		emissiveFactor: emissiveFactor,
-		baseColorImage: readTextureImage(json, pbrMetallicRoughness.baseColorTexture),
-		emissiveImage: emissiveImage,
-		hasUv: uvs !== null,
-	};
+	const materialRange = createMaterialRange(json, primitive, partNode, indexStart, indexCount, uvs !== null);
 	if (isMaterialFollowed) {
 		materialRange.drawOptions = createSurfaceDrawOptions(material, indexStart, indexCount);
 	}
@@ -729,6 +714,72 @@ function addPrimitive(builder, json, binaryBuffer, node, primitive, matrix, isOu
 		}
 	}
 	builder.addMaterialRange(materialRange);
+}
+
+//==============================================================================
+// 프리미티브의 재질 범위. (그리기 꼴과 MToon 서술은 부르는 쪽이 얹는다)
+//==============================================================================
+/**
+ * @param { object } json - glTF 의 JSON 덩어리.
+ * @param { object } primitive - glTF 프리미티브.
+ * @param { object } partNode - 재질 범위의 nodeName 으로 쓸 부품 노드.
+ * @param { number } indexStart - 첫 번호.
+ * @param { number } indexCount - 번호 수.
+ * @param { boolean } hasUv - UV 가 있는지.
+ * @returns { object } 재질 범위.
+ */
+function createMaterialRange(json, primitive, partNode, indexStart, indexCount, hasUv) {
+	const material = primitive.material !== undefined && json.materials !== undefined ? json.materials[primitive.material] : {};
+	const pbrMetallicRoughness = material.pbrMetallicRoughness !== undefined ? material.pbrMetallicRoughness : {};
+	return {
+		name: typeof material.name === "string" ? material.name : "",
+		materialIndex: primitive.material !== undefined ? primitive.material : -1,
+		nodeName: typeof partNode.name === "string" ? partNode.name : "",
+		indexStart: indexStart,
+		indexCount: indexCount,
+		extras: material.extras !== undefined ? material.extras : {},
+		alphaMode: typeof material.alphaMode === "string" ? material.alphaMode : "OPAQUE",
+		alphaCutoff: typeof material.alphaCutoff === "number" ? material.alphaCutoff : 0.5,
+		baseColorFactor: pbrMetallicRoughness.baseColorFactor !== undefined ? pbrMetallicRoughness.baseColorFactor.slice(0, 4) : [1, 1, 1, 1],
+		emissiveFactor: System.Array.isArray(material.emissiveFactor) ? material.emissiveFactor.slice(0, 3) : [0, 0, 0],
+		baseColorImage: readTextureImage(json, pbrMetallicRoughness.baseColorTexture),
+		emissiveImage: readTextureImage(json, material.emissiveTexture),
+		hasUv: hasUv,
+	};
+}
+
+//==============================================================================
+// 뼈대 모형(SkinnedModel)의 드로어블마다의 재질 범위. (MToon 을 따른다, 기하는 읽지 않는다)
+// - 차례는 SkinnedModel 의 드로어블과 같은 노드 번호 차례다. (readGlbArrays 의 재질 범위는 장면 나무를 도는 차례라 다를 수 있다)
+// - 드로어블은 저마다 제 모형이라 그리기 꼴에 번호 범위가 없다. 바탕색은 꼭짓점에 굽지 않으므로 tintColor 로 담는다.
+//==============================================================================
+/**
+ * @param { ArrayBuffer } arrayBuffer - GLB 파일 전체.
+ * @param { string } colorSpace - 색 공간. (ColorSpace)
+ * @returns { Array<object> } 재질 범위. (indexStart 와 indexCount 는 0)
+ * @private
+ */
+export function readGlbDrawableRanges(arrayBuffer, colorSpace) {
+	const { json } = readGlbChunks(arrayBuffer);
+	json.materials = readMtoonMaterials(json);
+	const materialRanges = [];
+	for (const node of json.nodes) {
+		if (node.mesh === undefined) {
+			continue;
+		}
+		for (const primitive of json.meshes[node.mesh].primitives) {
+			const materialRange = createMaterialRange(json, primitive, node, 0, 0, primitive.attributes.TEXCOORD_0 !== undefined);
+			const material = json.materials[primitive.material] !== undefined ? json.materials[primitive.material] : {};
+			const { indexStart, indexCount, ...drawOptions } = createSurfaceDrawOptions(material, 0, 0);
+			const mtoon = readMtoonDescription(json, material);
+			if (mtoon !== null) {
+				System.Object.assign(drawOptions, createMtoonDrawOptions(mtoon, materialRange.alphaMode, colorSpace), { hasOutline: isMtoonOutlined(mtoon) });
+			}
+			drawOptions.tintColor = [...readVertexBaseColor(materialRange.baseColorFactor, colorSpace), 1];
+			materialRanges.push(System.Object.assign(materialRange, { drawOptions: drawOptions, mtoon: mtoon }));
+		}
+	}
+	return materialRanges;
 }
 
 //==============================================================================

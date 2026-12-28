@@ -3,14 +3,16 @@
 //==============================================================================
 const System = globalThis;
 import { Object } from "../../base/object.js";
-import { decodeGlbImage, readGlbImages } from "./glbmeshreader.js";
-import { applyMtoonAmbientLight, applyMtoonLightResponse, encodeMtoonColor, isMtoonOutlined, MtoonOutlineWidthMode, multiplyMtoonPixels, packMtoonMaskPixels, readMtoonOutlineWidthPixels, resolveMtoonShade } from "./mtoonmaterial.js";
+import { decodeGlbImage, readGlbDrawableRanges, readGlbImages } from "./glbmeshreader.js";
+import { applyMtoonAmbientLight, applyMtoonLightResponse, encodeMtoonColor, isColorGiven, isMtoonOutlined, MtoonOutlineWidthMode, multiplyMtoonPixels, packMtoonMaskPixels, readMtoonOutlineWidthPixels, resolveMtoonShade } from "./mtoonmaterial.js";
+import { ToonMaterial } from "./toonmaterial.js";
 
 
 //==============================================================================
 // VRM 툰 재질(MToon)의 그리기 꼴 묶음. (재질 범위마다의 그리기 꼴과 그것이 쓰는 텍스처, 재질마다의 빛 묶음을 쥔다)
 // - readGlbArrays 를 readOptions.isMtoonFollowed 로 읽은 재질 범위를 받는다. MToon 이 아닌 범위는 바탕 텍스처와 빛남 텍스처만 더한다.
 // - 그리기 꼴은 범위의 drawOptions 를 베낀 평범한 객체다. 그대로 ToonRenderer.drawMesh 나 DrawQueue3D.addMesh 에 주고, 뼈대가 있으면 jointMatrices 를, 표정이 있으면 morphWeights 를 더해 쓴다.
+// - 뼈대 모형(SkinnedModel)은 loadForSkinnedModel 로 지어 getDrawableOptionsList 를 DrawQueue3D.addSkinnedModel 이나 ToonRenderer.drawSkinnedModel 의 드로어블마다의 꼴로 준다.
 // - 그늘 띠와 림과 바탕빛 고르기는 재질마다 달라 빛 묶음(ToonLightSet)을 재질마다 하나 둔다. 값은 렌더러의 기본 빛 묶음에서 베껴 온다.
 //   기본 빛을 고치면 update 를 부른 뒤부터 따라간다. (판 번호가 같으면 베끼지 않는다) 그림자는 렌더러의 기본 빛 묶음 것을 받는다.
 // - 텍스처 흐름(uvAnimationScroll)은 update 가 uvTransform 의 옮김으로 건다.
@@ -34,6 +36,23 @@ import { applyMtoonAmbientLight, applyMtoonLightResponse, encodeMtoonColor, isMt
  * }
  * queue.draw(renderer, camera);
  * materialSet.destroy();
+ * @example <caption>VRM 을 뼈대 모형으로 그리기</caption>
+ * import { ToonRenderer, DrawQueue3D, MtoonMaterialSet, SkinnedModel, Camera3D, Matrix4, Vector3 } from "./vanilla.js";
+ * const webGL2RenderingContext = document.createElement("canvas").getContext("webgl2");
+ * const renderer = new ToonRenderer(webGL2RenderingContext);
+ * const arrayBuffer = await (await fetch("examples/ancientmountain/assets/mannequin_female.glb")).arrayBuffer();
+ * const skinnedModel = await SkinnedModel.loadFromBytes(webGL2RenderingContext, arrayBuffer, null, renderer.getColorSpace(), { isMtoonFollowed: true });
+ * const materialSet = await MtoonMaterialSet.loadForSkinnedModel(renderer, arrayBuffer);
+ * const camera = new Camera3D();
+ * camera.setPerspective(0.8, 0.1, 100);
+ * camera.lookAt(Vector3.create(0, 1.5, 4), Vector3.create(0, 1, 0), Vector3.create(0, 1, 0));
+ * skinnedModel.update(1 / 60);
+ * materialSet.update(1 / 60);
+ * const queue = new DrawQueue3D();
+ * queue.addSkinnedModel(skinnedModel, Matrix4.createIdentity(), {}, materialSet.getDrawableOptionsList());
+ * queue.draw(renderer, camera);
+ * materialSet.destroy();
+ * skinnedModel.destroy();
  */
 export class MtoonMaterialSet extends Object {
 	//==============================================================================
@@ -96,6 +115,27 @@ export class MtoonMaterialSet extends Object {
 			materialSet.addMaterialRange(materialRange, decodedImages);
 		}
 		materialSet.updateLights();
+		return materialSet;
+	}
+
+	//==============================================================================
+	// 뼈대 모형(SkinnedModel)의 드로어블마다의 묶음. (재질 범위를 따로 읽지 않아도 된다)
+	// - 드로어블마다의 꼴은 getDrawableOptionsList 로 받는다. 드로어블은 저마다 제 모형이라 번호 범위가 없고, 바탕색은 tintColor 에, 툰으로 그리게 하는 ToonMaterial 은 material 에 담아 둔다.
+	// - 바깥선은 모형도 isMtoonFollowed 로 읽어야 나온다. (켜지 않고 읽은 모형에는 껍데기가 없어 몸만 그린다)
+	//==============================================================================
+	/**
+	 * @param { ToonRenderer } renderer - 그릴 렌더러.
+	 * @param { ArrayBuffer } arrayBuffer - GLB 파일 전체. (모형을 SkinnedModel.loadFromBytes 로 읽은 것)
+	 * @returns { Promise<MtoonMaterialSet> } 지은 묶음. (다 쓰면 destroy)
+	 */
+	static async loadForSkinnedModel(renderer, arrayBuffer) {
+		const materialSet = await MtoonMaterialSet.load(renderer, arrayBuffer, readGlbDrawableRanges(arrayBuffer, renderer.getColorSpace()));
+		const toonMaterial = new ToonMaterial({ name: "mtoon" });
+		for (const drawOptions of materialSet.#drawOptionsList) {
+			delete drawOptions.indexStart;
+			delete drawOptions.indexCount;
+			drawOptions.material = toonMaterial;
+		}
 		return materialSet;
 	}
 
@@ -176,6 +216,9 @@ export class MtoonMaterialSet extends Object {
 		const emissiveTexture = this.readImageTexture(createReference(materialRange.emissiveImage), decodedImages, true);
 		if (emissiveTexture !== null) {
 			drawOptions.emissiveTexture = emissiveTexture;
+		}
+		// 드로어블(번호 범위가 없는 것)은 꼭짓점에 구운 빛남이 없어 그림이 없어도 색을 건다.
+		if (emissiveTexture !== null || (materialRange.indexCount === 0 && isColorGiven(materialRange.emissiveFactor))) {
 			drawOptions.emissiveColor = encodeMtoonColor(materialRange.emissiveFactor, this.#renderer.getColorSpace());
 		}
 	}
@@ -381,6 +424,18 @@ export class MtoonMaterialSet extends Object {
 	 */
 	getDrawOptionsList() {
 		return this.#drawOptionsList;
+	}
+
+	//==============================================================================
+	// 뼈대 모형의 드로어블마다의 꼴 반환. (loadForSkinnedModel 로 지은 묶음의 것, options 는 getDrawOptionsList 와 같은 객체라 update 와 updateScreenOutline 이 그대로 걸린다)
+	//==============================================================================
+	/**
+	 * @returns { Array<{ drawable: number, options: object }> } DrawQueue3D.addSkinnedModel 과 ToonRenderer.drawSkinnedModel 의 drawableOptionsList. (부를 때마다 새 배열)
+	 */
+	getDrawableOptionsList() {
+		return this.#drawOptionsList.map((drawOptions, drawableIndex) => {
+			return { drawable: drawableIndex, options: drawOptions };
+		});
 	}
 
 	//==============================================================================

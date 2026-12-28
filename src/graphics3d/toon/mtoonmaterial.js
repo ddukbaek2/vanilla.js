@@ -104,7 +104,12 @@ function clampUnit(value) {
 //==============================================================================
 // 색에 0 이 아닌 성분이 있는지.
 //==============================================================================
-function isColorGiven(color) {
+/**
+ * @param { Array<number> } color - 선형 [r, g, b].
+ * @returns { boolean } 있으면 true.
+ * @private
+ */
+export function isColorGiven(color) {
 	return color[0] > 0 || color[1] > 0 || color[2] > 0;
 }
 
