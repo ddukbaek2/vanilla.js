@@ -331,6 +331,25 @@ test("events", () => {
 	check(world.getBody(ground.bodyId) !== null, "바닥");
 });
 
+// advance 의 사건. (한 프레임에 여러 걸음을 돌아도, 걸음이 없는 프레임이 끼어도 사건마다 한 번)
+test("advanceevents", () => {
+	for (const framesPerSecond of [16, 64, 256]) {
+		const world = createWorld();
+		world.setFixedStepSeconds(1 / 64);
+		createGround(world);
+		createBody(world, E.BodyType2D.static, vector(0, -2), E.Polygon2D.makeBox(2, 0.5), { shape: { isSensor: true } });
+		createBody(world, E.BodyType2D.dynamic, vector(0, -4), E.Polygon2D.makeBox(0.25, 0.25), { shape: { enableHitEvents: true } });
+		const counts = [0, 0, 0, 0, 0];
+		for (let frame = 0; frame < framesPerSecond * 2; ++frame) {
+			world.advance(1 / framesPerSecond);
+			[world.getContactBeginEvents(), world.getContactEndEvents(), world.getSensorBeginEvents(), world.getSensorEndEvents(), world.getContactHitEvents()].forEach((eventList, index) => {
+				counts[index] += eventList.length;
+			});
+		}
+		checkEqual(counts.join(), "1,0,1,1,1", "1 초에 " + framesPerSecond + " 프레임일 때의 사건");
+	}
+});
+
 // 받침이 옮겨지거나 사라지거나 막지 않게 되면 잠든 몸이 깨어 떨어진다.
 test("wakesupport", () => {
 	const actionList = [

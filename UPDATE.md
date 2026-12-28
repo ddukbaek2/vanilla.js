@@ -29,13 +29,15 @@
 - 3D 지형을 더했다. TerrainData 가 높이와 레이어 무게를 들고 높이와 노멀과 광선을 읽으며 붓으로 고친다(올리기, 부드럽게, 평평하게, 노이즈, 레이어 칠하기). Terrain3D 는 조각마다 단계를 골라 틈 없이 그리고 고친 네모만 다시 올린다. TerrainLayerSet 과 TerrainMaterial(PBR), TerrainToonMaterial(툰)은 레이어를 16 개까지 섞고, 높이 기준 섞기와 세 방향 입히기를 켤 수 있다. 충돌과 길 찾기에는 HeightField3D.createFromTerrain 으로 넘긴다.
 - 나무, 풀, 바위를 많이 뿌려 그리는 기능을 더했다. FoliageData 가 종류와 심은 것을 들고 붓으로 심고 지우고(scatter, erase), 고친 땅에 다시 붙이고(snapToSurface), 바뀐 것을 돌려줘 되돌리며(revertChange), 이진 파일로 읽고 쓴다. 지형만이 아니라 높이를 돌려주는 함수면 어느 면에나 심는다. Foliage3D 는 칸 단위로 골라 종류와 단계와 부분마다 한 번에 그리고, 단계가 바뀔 때 엇갈린 화소로 섞고, 그림자 거리와 바람을 종류마다 준다. 장면의 점광이 많으면 칸마다 닿는 센 여덟을 받는다. 재질은 LitMaterial, UnlitMaterial, 툰을 받고, 불러온 모형은 Foliage3D.createModelParts 로 뿌린다. 풀은 createGrassTuftArrays 와 createCrossPlaneArrays 가 짓는다. 예제 examples/foliage.
 - 그리기 꼴에 isShadowOnly 를 더했다. 몸은 그리지 않고 그림자만 드리운다.
-- 초안이던 3D 물리와 3D 길 찾기가 정식이 되었다(src/physics3d, src/navigation3d). PhysicsWorld3D, CharacterController3D, HeightField3D, NavigationMesh3D, NavigationCrowd3D 들을 import.js 와 묶음에서 바로 부른다. 지형과 상자와 메시로 된 맵을 걷고, 길 찾기 메시를 굽고 저장하고 일부만 다시 굽는다. 초안 때의 이름과 경로(src/experimental/experimental.js)도 그대로 돈다. 2D 물리는 아직 초안이다. 예제는 examples/navigation3d 다.
+- 초안이던 3D 물리와 3D 길 찾기가 정식이 되었다(src/physics3d, src/navigation3d). PhysicsWorld3D, CharacterController3D, HeightField3D, NavigationMesh3D, NavigationCrowd3D 들을 import.js 와 묶음에서 바로 부른다. 지형과 상자와 메시로 된 맵을 걷고, 길 찾기 메시를 굽고 저장하고 일부만 다시 굽는다. 초안 때의 이름과 경로(src/experimental/experimental.js)도 그대로 돈다. 예제는 examples/navigation3d 다.
+- 초안이던 2D 물리가 정식이 되었다(src/physics2d). 캐릭터 컨트롤러(CharacterController2D), 미닫이 이음매, 한쪽만 막는 발판, 표면 속도, 모양 던지기, 가장 가까운 점, 세게 부딪힌 사건, 축 잠금, 얇은 벽을 뚫지 않는 연속 충돌을 더했다. 초안 때의 경로도 돌지만 createRevoluteJoint 는 createHingeJoint, JointType2D.revolute 는 JointType2D.hinge, isFixedRotation 은 motionLocks 로 이름이 바뀌었다. 예제는 examples/physics2d 다.
 - 3D 씬 파일에 충돌과 길 찾기를 적는다. 물체의 collider 칸(상자, 공, 캡슐, 볼록 다면체, 메시, 지형, 적지 않으면 도형과 모형에 맞는 것)과 뿌리기 종류의 collider 를 ScenePhysics3D 가 PhysicsWorld3D 에 넣고, 맞은 모양에서 씬의 물체를 되찾고(findObject), 고친 물체만 다시 맞춘다(synchronize). SceneNavigation3D 는 같은 모양으로 길 찾기 메시를 굽고(build), 구운 파일을 씬과 함께 저장했다 읽고(storeBaked, loadBaked), 맵이 바뀌어 낡았는지 알려 준다(isStale). collider 를 적지 않은 씬은 전과 같다.
 - 예제 scenewalk(examples/scenewalk)를 더했다. 씬 파일 하나를 읽어 구워 둔 길 찾기 메시로 바로 걷고, 누른 자리까지 길을 찾아 간다.
 - 씬 에디터에 콜라이더와 내비메시를 더했다. 인스펙터에서 물체와 심은 종류의 충돌 모양, 트리거, 필터를 고르고, 화면에 콜라이더(C)와 내비메시(N)를 겹쳐 본다. 내비메시는 화면이 멈추지 않게 나눠 굽고, 구운 파일은 씬과 함께 저장된다. 구운 뒤 맵이 바뀌면 다시 구워야 한다고 알린다. 걸어 보기(T)는 캡슐 캐릭터로 맵을 바로 걸어 본다.
 
 ## 고친 것
 
+- 2D 물리에서 걸음 사이에 없앤 모양의 닿기 끝과 센서 나감 사건이 오지 않던 것, 겉면에서 안으로 쏜 광선이 맞지 않던 것, 받침을 옮겨도 그 위에 잠든 몸이 떠 있던 것을 고쳤다. 2D 와 3D 물리의 advance 는 한 프레임에 돈 걸음의 사건을 모두 한 번씩 남긴다. (마지막 걸음의 것만 남거나, 걸음이 없는 프레임에 지난 것이 다시 읽혔다)
 - WebGL 컨텍스트를 잃었다가 되살린 뒤 ScreenEffect 와 HeatHazeEffect 와 ToonView3D 가 깨지던 것을 고쳤다. 사라진 판과 셰이더와 렌더러를 그대로 써서 화면이 통째로 틀리게 나왔다. 이제 되살린 뒤 처음 그릴 때 새로 짓는다. ToonView3D 는 렌더 배율의 판과 스스로 지은 렌더러를 새로 짓고, setRenderer 로 넣은 렌더러와 게임이 지은 메시는 전처럼 게임이 새로 지어 넣는다. 잃지 않은 화면은 전과 같다.
 - WebGL 컨텍스트를 잃었을 때 지우지 않고 버린 3D 렌더러가 있으면, 되살린 뒤 새 렌더러를 지울 때 GL 오류 1282 가 남던 것을 고쳤다. 사라진 뼈 행렬 버퍼를 다시 묶으려 해서였다. 화면은 전과 같다.
 - 3D 셰이더가 반복문 안에서 읽는 밉 없는 텍스처(그림자 지도, 깊이 판, 화면 판)를 textureLod 로 단계 0 을 정해 읽는다. 해 그림자와 캐릭터 그림자와 점광 그림자의 거르기, PCSS, 그림자 꿰뚫음, 피부의 그림자와 표면 아래 흐림, 화면 공간 차폐, 블룸과 글레어의 흐림이 든다. GLSL ES 3.00 은 화소마다 다르게 도는 반복문 안의 texture() 가 고르는 밉 단계를 정하지 않는다. 화면은 전과 같다.

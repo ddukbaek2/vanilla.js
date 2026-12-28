@@ -670,6 +670,25 @@ test("events", () => {
 	checkNear(second.body.getPosition().y, 0.5, 0.01, "받침이 없어져 떨어짐");
 });
 
+// advance 의 사건. (한 프레임에 여러 걸음을 돌아도, 걸음이 없는 프레임이 끼어도 사건마다 한 번)
+test("advanceevents", () => {
+	for (const framesPerSecond of [16, 64, 256]) {
+		const world = createWorld();
+		world.setFixedStepSeconds(1 / 64);
+		createGround(world);
+		createBody(world, E.BodyType3D.static, vector(0, 2, 0), E.Box3D.makeBox(2, 0.5, 2), { shape: { isSensor: true } });
+		createBody(world, E.BodyType3D.dynamic, vector(0, 4, 0), E.Box3D.makeBox(0.25, 0.25, 0.25), { shape: { enableHitEvents: true } });
+		const counts = [0, 0, 0, 0, 0];
+		for (let frame = 0; frame < framesPerSecond * 2; ++frame) {
+			world.advance(1 / framesPerSecond);
+			[world.getContactBeginEvents(), world.getContactEndEvents(), world.getSensorBeginEvents(), world.getSensorEndEvents(), world.getContactHitEvents()].forEach((eventList, index) => {
+				counts[index] += eventList.length;
+			});
+		}
+		checkEqual(counts.join(), "1,0,1,1,1", "1 초에 " + framesPerSecond + " 프레임일 때의 사건");
+	}
+});
+
 // 두 상자의 거리는 답의 법선으로 잰 틈과 같다. (그 틈은 참 거리의 아래 한계다)
 test("distance", () => {
 	let state = 5;
