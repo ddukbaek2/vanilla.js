@@ -5,7 +5,7 @@
 // - 3. 상대 경로: ".", "..", 역슬래시, 폴더 잇기, 주소로 바꾸기(공백, 한글, #).
 // - 4. 잘못된 글: 틀린 칸의 자리를 적은 오류.
 // - 5. 엔진과의 짝: 고르는 글이 엔진의 열거와 같고, 후처리와 바깥선과 툰 빛 반응과 장면 빛과 재질의 세터가 모두 씬 파일의 칸을 가진다. (세터를 더하면 이 표에도 더해야 통과한다)
-// - 6. 기본 씬 파일(tools/sceneviewer/scenes)이 읽히고 빈 자리가 하나씩 있다.
+// - 6. 기본 씬 파일(tools/sceneviewer/scenes)이 읽히고 저장한 꼴 그대로다. 모델을 끼워 보는 셋(studio, toon, realistic)은 빈 자리가 하나씩이고, 편집의 시작 틀(empty, outdoor, example)은 없다.
 // - 7. 맞추기 셈: 물체의 fit, 카메라의 fit, 그림자의 덮는 자리.
 // - 러스트 판(vanilla-engine) src/graphics3d/scene3ddocumenttests.rs 가 같은 자료와 같은 기준이다.
 //==============================================================================
@@ -259,12 +259,13 @@ for (const [engineClass, table, setterTable] of SETTER_TABLE_LIST) {
 //==============================================================================
 const scenesPath = path.join(repositoryPath, "tools/sceneviewer/scenes");
 const sceneFileList = fs.readdirSync(scenesPath).filter((name) => name.endsWith(".scene3d.json"));
-check(sceneFileList.length >= 3, "기본 씬 셋");
+const slotSceneNameSet = new Set(["studio", "toon", "realistic"]);
+check([...slotSceneNameSet].every((name) => sceneFileList.includes(`${name}.scene3d.json`)), "모델을 끼워 보는 씬 셋");
 for (const fileName of sceneFileList) {
 	const text = fs.readFileSync(path.join(scenesPath, fileName), "utf8");
 	const data = parseSceneText(text);
 	checkEqual(writeSceneText(data), text, `${fileName} 은 저장한 꼴 그대로`);
-	checkEqual(data.objects.filter((object) => object.isSlot === true).length, 1, `${fileName} 의 빈 자리`);
+	checkEqual(data.objects.filter((object) => object.isSlot === true).length, slotSceneNameSet.has(fileName.replace(".scene3d.json", "")) ? 1 : 0, `${fileName} 의 빈 자리`);
 }
 
 //==============================================================================
