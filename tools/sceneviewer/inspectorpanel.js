@@ -64,7 +64,7 @@ export class InspectorPanel {
 	/** @private @type { Set<string> } */ #foldedSet; // 접은 묶음. (다시 지어도 접힌 채)
 	/** @private @type { string } */ #structureKey;
 	/** @private @type { Map<string, Array<number>> } */ #tintTable; // 세기를 0 으로 내려도 남길 빛깔.
-	/** @private @type { object } */ #eulerCache; // { key, euler }. (쿼터니언을 거치며 각이 튀지 않게)
+	/** @private @type { Map<string, object> } */ #eulerCache; // 물체의 이름 → { key, euler }. (쿼터니언을 거치며 각이 튀지 않게)
 	/** @private @type { boolean } */ #isScaleLinked;
 	/** @private @type { string | null } */ #addedDataName; // 방금 더한 사용자 데이터. (칸을 지은 뒤 이름을 바로 적게 고른다)
 
@@ -84,7 +84,7 @@ export class InspectorPanel {
 		this.#foldedSet = new System.Set(DEFAULT_FOLDED_LIST);
 		this.#structureKey = "";
 		this.#tintTable = new System.Map();
-		this.#eulerCache = { key: "", euler: [0, 0, 0] };
+		this.#eulerCache = new System.Map();
 		this.#isScaleLinked = true;
 		this.#addedDataName = null;
 	}
@@ -352,8 +352,8 @@ export class InspectorPanel {
 	// 이어 고치기와 한 번 고치기.
 	//==============================================================================
 	#preview(convert) {
-		this.#document.beginInteraction();
-		this.#document.preview(convert(this.#document.getData()));
+		const startData = this.#document.beginInteraction();
+		this.#document.preview(convert(this.#document.getData(), startData));
 	}
 
 	#writeAll(data, path, value) {
@@ -632,13 +632,16 @@ export class InspectorPanel {
 			return [0, 0, 0];
 		}
 		const key = quaternion.join(",");
-		if (this.#eulerCache.key !== key) {
+		const name = base[1].name;
+		let cached = this.#eulerCache.get(name);
+		if (cached === undefined || cached.key !== key) {
 			// 적은 각이 같은 돌림이면 적은 그대로 보인다. (180 도 같은 자리에서 다른 각의 짝으로 튀지 않게)
-			const written = convertEulerToQuaternion(this.#eulerCache.euler);
+			const written = convertEulerToQuaternion(cached !== undefined ? cached.euler : [0, 0, 0]);
 			const dot = written.reduce((sum, value, index) => sum + value * quaternion[index], 0);
-			this.#eulerCache = { key: key, euler: System.Math.abs(dot) > 0.9999999 ? this.#eulerCache.euler : convertQuaternionToEuler(quaternion) };
+			cached = { key: key, euler: cached !== undefined && System.Math.abs(dot) > 0.9999999 ? cached.euler : convertQuaternionToEuler(quaternion) };
+			this.#eulerCache.set(name, cached);
 		}
-		return this.#eulerCache.euler;
+		return cached.euler;
 	}
 
 	#buildRotationRow(parent) {
@@ -648,7 +651,7 @@ export class InspectorPanel {
 				const euler = [...this.#readEuler(base)];
 				euler[axis] = value;
 				const quaternion = roundVector(convertEulerToQuaternion(euler), ROTATION_DIGIT_COUNT);
-				this.#eulerCache = { key: quaternion.join(","), euler: euler };
+				this.#eulerCache.set(base[1].name, { key: quaternion.join(","), euler: euler });
 				return writeValue(next, [...base, "rotation"], quaternion);
 			}, data)),
 			commit: () => this.#document.commitInteraction("rotationAngle"),
@@ -669,8 +672,9 @@ export class InspectorPanel {
 		} });
 		const fieldList = AXIS_NAME_LIST.map((axisName, axis) => new NumberField({
 			step: 0.01, digitCount: 4, mark: axisName, axis: axisName, label: `${readViewerText("scale")} ${axisName}`,
-			input: (value) => this.#preview((data) => this.#baseList.reduce((next, base) => {
-				const written = readValue(next, [...base, "scale"]);
+			// 끌기를 시작한 때의 크기에서 셈한다. (0 을 지나가도 세 축의 비율이 남게)
+			input: (value) => this.#preview((data, startData) => this.#baseList.reduce((next, base) => {
+				const written = readValue(startData, [...base, "scale"]);
 				const current = written !== undefined ? written : [1, 1, 1];
 				const ratio = this.#isScaleLinked && current[axis] !== 0 ? value / current[axis] : 1;
 				return writeValue(next, [...base, "scale"], current.map((item, index) => index === axis ? value : roundValue(item * ratio, 4)));

@@ -1297,6 +1297,9 @@ class SceneViewer {
 		System.addEventListener("keydown", (keyboardEvent) => this.#keyDown(keyboardEvent));
 		System.addEventListener("resize", () => this.#applyLayout());
 		System.addEventListener("beforeunload", (unloadEvent) => {
+			if (isTypingTarget(System.document.activeElement)) {
+				System.document.activeElement.blur(); // 적던 값까지 고친 것으로 친다.
+			}
 			if (this.#document.isDirty()) {
 				unloadEvent.preventDefault();
 			}

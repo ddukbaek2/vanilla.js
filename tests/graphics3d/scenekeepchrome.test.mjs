@@ -362,7 +362,7 @@ try {
 		await sceneDocument.waitUntilIdle();
 		const move = async (x, isWaited) => {
 			const data = sceneDocument.getData();
-			sceneDocument.change("move", { ...data, objects: data.objects.map((object) => object.name === "box" ? { ...object, position: [x, 0, 0] } : object) });
+			sceneDocument.change("tool.move", { ...data, objects: data.objects.map((object) => object.name === "box" ? { ...object, position: [x, 0, 0] } : object) });
 			if (isWaited) {
 				await sceneDocument.waitUntilIdle();
 				await sceneDocument.waitUntilIdle();
@@ -383,6 +383,56 @@ try {
 		return resultList.join("|");
 	});
 	checkEqual(recovered, "floor,box3|floor,box5|5|floor,box0", "실패한 고치기만 물린다");
+	await page.close();
+
+	//==============================================================================
+	// 10. 인스펙터. (여럿을 함께 돌려도 각이 튀지 않고, 크기는 0 을 지나가도 비율이 남고, 적던 글이 있으면 떠날 때 묻는다)
+	//==============================================================================
+	page = await openTemplate("studio");
+	await page.evaluate(() => {
+		window.addBox("a", -3);
+		window.addBox("b", 3);
+		const sceneDocument = window.sceneViewer.getDocument();
+		const data = sceneDocument.getData();
+		sceneDocument.change("scale", { ...data, objects: data.objects.map((object) => object.name === "a" ? { ...object, scale: [1, 2, 3] } : object) });
+	});
+	const select = async (nameList) => {
+		await page.evaluate((list) => window.sceneViewer.getDocument().setSelection(list.map((name) => "object:" + name)), nameList);
+		await settle(page);
+	};
+	const readCenter = async (label) => {
+		const input = await page.waitForSelector(`.inspectorPanel input[aria-label="${label}"]`);
+		await input.evaluate((element) => element.scrollIntoView({ block: "center" }));
+		const box = await input.boundingBox();
+		return [box.x + box.width / 2, box.y + box.height / 2];
+	};
+	const dragField = async (label, distanceList) => {
+		const [x, y] = await readCenter(label);
+		await page.mouse.move(x, y);
+		await page.mouse.down();
+		for (const distance of distanceList) {
+			await page.mouse.move(x + distance, y, { steps: 10 });
+		}
+		await page.mouse.up();
+		await settle(page);
+	};
+	const readKey = (name, key) => page.evaluate((objectName, keyName) => window.sceneViewer.getDocument().getData().objects.find((object) => object.name === objectName)[keyName], name, key);
+	await select(["a", "b"]);
+	await dragField("Rotation Y", [240]);
+	const rotationList = [await readKey("a", "rotation"), await readKey("b", "rotation")];
+	check(rotationList.every((rotation) => Math.abs(Math.abs(rotation[1]) - Math.sin(Math.PI / 3)) < 0.00001 && Math.abs(Math.abs(rotation[3]) - 0.5) < 0.00001), "함께 고른 둘 다 120 도 돈다: " + JSON.stringify(rotationList));
+	await select(["a"]);
+	await dragField("Scale X", [-100, 100]);
+	checkEqual((await readKey("a", "scale")).join(), "2,4,6", "크기가 0 을 지나가도 비율이 남는다");
+	await page.evaluate(() => window.sceneViewer.getDocument().markSaved());
+	await page.mouse.click(...await readCenter("Tag"));
+	await page.keyboard.type("enemy");
+	const isAsked = await page.evaluate(() => {
+		const unloadEvent = new Event("beforeunload", { cancelable: true });
+		window.dispatchEvent(unloadEvent);
+		return unloadEvent.defaultPrevented;
+	});
+	check(isAsked && await readKey("a", "tag") === "enemy", "적던 글이 있으면 떠날 때 묻는다");
 	await page.close();
 	checkEqual(viewer.readErrors(), "", "페이지 오류");
 }
