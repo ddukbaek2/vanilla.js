@@ -267,6 +267,30 @@ const FOLIAGE_TABLE = {
 	file: "file", surface: "string", wind: { table: { direction: "number", strength: "number", speed: "number" } }, types: { list: { table: { levels: { list: { table: FOLIAGE_LEVEL_TABLE } } } } },
 };
 
+// 충돌 모양. (유니티의 Collider 자리, 적은 물체만 충돌을 만든다. 종류의 이름은 ShapeType3D 와 같고 none 은 값을 둔 채 끈다)
+const COLLIDER_TYPE_LIST = ["box", "sphere", "capsule", "convexHull", "triangleMesh", "heightField", "none"];
+const COLLIDER_TABLE = {
+	type: { choice: COLLIDER_TYPE_LIST }, center: "vector3", size: "vector3", radius: "number", height: "number", axis: { choice: ["x", "y", "z"] }, maximumVertices: "number", isDoubleSided: "boolean",
+	friction: "number", restitution: "number", categoryBits: "number", maskBits: "number", groupIndex: "number", isSensor: "boolean",
+};
+// 심은 것의 충돌 모양. (종류마다 하나, 뿌리에서 선 상자나 공이나 캡슐)
+const FOLIAGE_COLLIDER_TABLE = {
+	type: { choice: ["box", "sphere", "capsule", "none"] }, center: "vector3", size: "vector3", radius: "number", height: "number",
+	friction: "number", restitution: "number", categoryBits: "number", maskBits: "number", groupIndex: "number", isSensor: "boolean",
+};
+FOLIAGE_TABLE.types.list.table.collider = { table: FOLIAGE_COLLIDER_TABLE };
+
+// 길 찾기. (물체마다의 구역과 빼기, 구역 상자, 씬의 굽는 설정)
+const OBJECT_NAVIGATION_TABLE = { area: "number", isIgnored: "boolean" };
+const NAVIGATION_VOLUME_TABLE = { center: "vector3", size: "vector3", area: "number" };
+const NAVIGATION_TABLE = {
+	file: "file", sourceHash: "string",
+	agentRadius: "number", agentHeight: "number", stepHeight: "number", slopeLimit: "number", cellSize: "number", tileSize: "number",
+	minimumRegionArea: "number", edgeMaximumError: "number", detailSampleDistance: "number", detailMaximumError: "number",
+	areas: { list: { table: { index: "number", name: "string", cost: "number", isBlocked: "boolean" } } },
+};
+const NAVIGATION_AREA_COUNT = 64; // NAVIGATION3D_MAXIMUM_AREAS 와 같다. (이 층은 길 찾기를 모른다)
+
 // 물체.
 const OBJECT_TABLE = {
 	name: "string", parent: "string", position: "vector3", rotation: "vector4", scale: "vector3", isVisible: "boolean", isSlot: "boolean",
@@ -275,6 +299,7 @@ const OBJECT_TABLE = {
 	model: "file", isMtoonFollowed: "boolean", mesh: { table: MESH_TABLE }, fit: { table: { size: "number", axis: { choice: ["largest", "height"] } } },
 	material: "string", drawableMaterials: { list: { table: { drawable: "drawable", material: "string", isVisible: "boolean" } } },
 	animation: { table: { clip: "string", time: "number", timeScale: "number", isPlaying: "boolean" } }, morphWeights: "weights", lightmapName: "string", drawOptions: { table: COMMON_DRAW_OPTION_TABLE },
+	collider: { table: COLLIDER_TABLE }, navigation: { table: OBJECT_NAVIGATION_TABLE }, navigationVolume: { table: NAVIGATION_VOLUME_TABLE },
 };
 
 // 맨 위. (materials 는 type 마다 표가 달라 따로 살핀다)
@@ -284,6 +309,7 @@ export const SCENE_TABLE = {
 	postProcess: { table: POST_PROCESS_TABLE }, screenOutline: { table: SCREEN_OUTLINE_TABLE }, hairShadow: { table: HAIR_SHADOW_TABLE },
 	lightmap: "file", lightProbes: "file", reflectionProbes: { list: { table: REFLECTION_PROBE_TABLE } },
 	materials: { list: "material" }, objects: { list: { table: OBJECT_TABLE } },
+	navigation: { table: NAVIGATION_TABLE },
 };
 
 // 프리팹을 놓은 물체가 함께 적지 못하는 칸. (안의 물체는 원본 파일이 정한다)
@@ -513,6 +539,130 @@ export function checkSceneObject(object, path) {
 	if (isRecord(object.foliage)) {
 		checkSceneFoliage(object, path);
 	}
+	checkSceneCollider(object, path);
+	checkSceneObjectNavigation(object, path);
+}
+
+//==============================================================================
+// 물체의 충돌 칸 살피기. (모양이 되는 물체인지, 값의 범위)
+//==============================================================================
+function checkSceneCollider(object, path) {
+	const collider = object.collider;
+	if (!isRecord(collider)) {
+		return;
+	}
+	const colliderPath = `${path}.collider`;
+	const type = typeof collider.type === "string" ? collider.type : "";
+	const fail = (reason) => {
+		throw new System.Error(`Scene3D: ${colliderPath} 을(를) 쓸 수 없다. ${reason}`);
+	};
+	checkColliderValues(collider, colliderPath);
+	checkRange(collider, "maximumVertices", colliderPath, (value) => System.Number.isInteger(value) && value >= 4 && value <= 64, "4 ~ 64 의 정수");
+	if (type === "none") {
+		return;
+	}
+	if (typeof object.prefab === "string") {
+		fail("프리팹을 놓은 물체에는 type 이 none 인 것(안의 충돌을 모두 끄기)만 적는다. 모양은 원본 파일이 정한다.");
+	}
+	if (isRecord(object.foliage)) {
+		fail("뿌리기의 충돌은 foliage.types 의 종류마다 collider 로 적는다.");
+	}
+	if (isRecord(object.terrain)) {
+		if (type !== "" && type !== "heightField") {
+			fail("지형의 충돌은 heightField 뿐이다.");
+		}
+		return;
+	}
+	if (type === "heightField") {
+		fail("heightField 는 terrain 이 있는 물체에만 적는다.");
+	}
+	if (typeof object.model === "string" || isRecord(object.mesh) || object.isSlot === true) {
+		return;
+	}
+	// 모형도 도형도 없는 물체. (모양을 잴 것이 없어 크기를 모두 적어야 한다)
+	const isSized = (type === "box" && System.Array.isArray(collider.size)) || (type === "sphere" && isNumber(collider.radius)) || (type === "capsule" && isNumber(collider.radius) && isNumber(collider.height));
+	if (!isSized) {
+		fail("모형도 도형도 없는 물체에는 size 를 적은 box, radius 를 적은 sphere, radius 와 height 를 적은 capsule 만 된다.");
+	}
+}
+
+//==============================================================================
+// 충돌 칸의 값의 범위 살피기. (물체와 심은 것이 같이 쓴다)
+//==============================================================================
+function checkColliderValues(collider, path) {
+	const isBits = (value) => System.Number.isInteger(value) && value >= 0 && value <= 0xffffffff;
+	checkRange(collider, "size", path, (value) => value.every((length) => length > 0), "0 보다 큰 수 3 개의 배열");
+	checkRange(collider, "radius", path, (value) => value > 0, "0 보다 큰 수");
+	checkRange(collider, "height", path, (value) => value > 0, "0 보다 큰 수");
+	checkRange(collider, "friction", path, (value) => value >= 0, "0 이상의 수");
+	checkRange(collider, "restitution", path, (value) => value >= 0, "0 이상의 수");
+	checkRange(collider, "categoryBits", path, isBits, "0 ~ 4294967295 의 정수");
+	checkRange(collider, "maskBits", path, isBits, "0 ~ 4294967295 의 정수");
+	checkRange(collider, "groupIndex", path, (value) => System.Number.isInteger(value) && value >= -0x80000000 && value <= 0x7fffffff, "32 비트 정수");
+}
+
+//==============================================================================
+// 심은 것의 충돌 칸 살피기. (뿌리기의 그림은 잎까지 커서 크기를 저절로 재지 않는다)
+//==============================================================================
+function checkFoliageCollider(collider, path) {
+	const type = typeof collider.type === "string" ? collider.type : "";
+	checkColliderValues(collider, path);
+	const isSized = type === "none" || (type === "box" && System.Array.isArray(collider.size)) || (type === "sphere" && isNumber(collider.radius)) || (type === "capsule" && isNumber(collider.radius) && isNumber(collider.height));
+	if (!isSized) {
+		throwInvalid(path, "size 를 적은 box, radius 를 적은 sphere, radius 와 height 를 적은 capsule, none 가운데 하나");
+	}
+}
+
+//==============================================================================
+// 물체의 길 찾기 칸 살피기. (구역과 구역 상자)
+//==============================================================================
+function checkSceneObjectNavigation(object, path) {
+	const isArea = (value) => System.Number.isInteger(value) && value >= 0 && value < NAVIGATION_AREA_COUNT;
+	const areaText = `0 ~ ${NAVIGATION_AREA_COUNT - 1} 의 정수`;
+	if (isRecord(object.navigation)) {
+		checkRange(object.navigation, "area", `${path}.navigation`, isArea, areaText);
+	}
+	if (isRecord(object.navigationVolume)) {
+		const volumePath = `${path}.navigationVolume`;
+		if (!System.Array.isArray(object.navigationVolume.size)) {
+			throwInvalid(`${volumePath}.size`, "0 보다 큰 수 3 개의 배열");
+		}
+		checkRange(object.navigationVolume, "size", volumePath, (value) => value.every((length) => length > 0), "0 보다 큰 수 3 개의 배열");
+		checkRange(object.navigationVolume, "area", volumePath, isArea, areaText);
+	}
+}
+
+//==============================================================================
+// 씬의 길 찾기 칸 살피기. (굽는 설정의 범위, 구역의 번호와 비용)
+//==============================================================================
+/**
+ * @param { any } navigation - 맨 위의 navigation. (적지 않았으면 undefined)
+ */
+export function checkSceneNavigation(navigation) {
+	checkSceneValue(navigation, SCENE_TABLE.navigation, "navigation");
+	if (!isRecord(navigation)) {
+		return;
+	}
+	for (const name of ["agentHeight", "cellSize"]) {
+		checkRange(navigation, name, "navigation", (value) => value > 0, "0 보다 큰 수");
+	}
+	for (const name of ["agentRadius", "stepHeight", "minimumRegionArea", "edgeMaximumError", "detailSampleDistance", "detailMaximumError"]) {
+		checkRange(navigation, name, "navigation", (value) => value >= 0, "0 이상의 수");
+	}
+	checkRange(navigation, "slopeLimit", "navigation", (value) => value >= 0 && value <= System.Math.PI / 2, "0 ~ 1.5707963267948966 의 라디안");
+	checkRange(navigation, "tileSize", "navigation", (value) => System.Number.isInteger(value) && value >= 16 && value <= 256, "16 ~ 256 의 정수");
+	const indexSet = new System.Set();
+	(System.Array.isArray(navigation.areas) ? navigation.areas : []).forEach((area, position) => {
+		const areaPath = `navigation.areas[${position}]`;
+		if (!isRecord(area) || !System.Number.isInteger(area.index) || area.index < 1 || area.index >= NAVIGATION_AREA_COUNT) {
+			throwInvalid(`${areaPath}.index`, `1 ~ ${NAVIGATION_AREA_COUNT - 1} 의 정수`);
+		}
+		if (indexSet.has(area.index)) {
+			throw new System.Error(`Scene3D: navigation.areas 에 구역 ${area.index} 이(가) 겹친다.`);
+		}
+		indexSet.add(area.index);
+		checkRange(area, "cost", areaPath, (value) => value > 0, "0 보다 큰 수");
+	});
 }
 
 //==============================================================================
@@ -593,6 +743,9 @@ function checkSceneFoliage(object, path) {
 		const typePath = `${foliagePath}.types[${typeIndex}]`;
 		if (!isRecord(type)) {
 			throwInvalid(typePath, "객체");
+		}
+		if (isRecord(type.collider)) {
+			checkFoliageCollider(type.collider, `${typePath}.collider`);
 		}
 		checkRange(type, "levels", typePath, (value) => value.length <= FOLIAGE_MAXIMUM_LEVELS, `단계 ${FOLIAGE_MAXIMUM_LEVELS} 개까지의 배열`);
 		readFoliageLevels(type).forEach((level, levelIndex) => {
@@ -762,6 +915,7 @@ export function parseSceneText(jsonText) {
 	for (const section of System.Object.values(SceneSection3D)) {
 		checkSceneSection(section, data[section]);
 	}
+	checkSceneNavigation(data.navigation);
 	const cameraNameSet = checkNames(data.cameras, "cameras");
 	if (typeof data.activeCamera === "string" && !cameraNameSet.has(data.activeCamera)) {
 		throw new System.Error(`Scene3D: activeCamera "${data.activeCamera}" 이(가) cameras 에 없다.`);

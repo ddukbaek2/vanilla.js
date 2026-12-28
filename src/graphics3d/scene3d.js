@@ -21,9 +21,10 @@ import { ProceduralSky } from "./proceduralsky.js";
 import { ReflectionProbeGroup, ReflectionProbeRefresh } from "./reflectionprobe.js";
 import { readBoundsCenter, readBoundsRadius, readFitShadow, readFitTransform, readFitView, readPositionBounds, readSkinnedBounds, transformBounds, uniteBounds } from "./scene3dbounds.js";
 import { checkSceneCamera, checkSceneMaterial, checkSceneObject, checkSceneParents, checkSceneSection, cloneSceneValue, COMMON_DRAW_OPTION_TABLE, isDrawOrderFixed, isSameSceneValue, joinScenePath, mergeSceneRecord, parseSceneText, readFoliageLevels, readFoliageTypes, readMaterialType, readObjectMaterialNames, readTerrainLayers, readSceneDirectory, readSceneFileUrl, readScenePrefab, SCENE3D_KIND, SCENE3D_VERSION, SceneSection3D, TERRAIN_LAYER_TEXTURE_NAME_LIST, writeSceneText } from "./scene3ddocument.js";
+import { checkSceneNavigation } from "./scene3ddocument.js";
 import { createFbxMaterialJson, readSceneFbx, readSceneModelFormat, writeSceneFbxTexture } from "./scene3dfbx.js";
 import { applyEnvironmentSettings, applyLightSettings, applyPostProcessSettings, applyScreenOutlineSettings, applySkySettings, applyToonSettings, createMaterialOptions, createPostProcess, createSceneGeometry, createScreenOutline, encodeDisplayColor, hasRemovedSetting, isGiven, readDrawOptions, readMaterialTextureEntries } from "./scene3dsettings.js";
-import { createTriangleSurface, readModelTriangles, SceneFoliage, transformTriangles } from "./scene3dfoliage.js";
+import { createTriangleSurface, readModelTriangles, readModelVertices, SceneFoliage, transformTriangles } from "./scene3dfoliage.js";
 import { SceneTerrain } from "./scene3dterrain.js";
 import { SCREEN_OUTLINE_MAXIMUM_LINE_ID } from "./screenoutline.js";
 import { ShadowAtlas, ShadowMap } from "./shadowmap.js";
@@ -984,6 +985,59 @@ export class Scene3D extends Object {
 				throw error;
 			}
 		});
+	}
+
+	//==============================================================================
+	// 씬 파일에서 본 경로의 파일 바이트 읽기. (setFileBytes 로 준 것, 읽는 함수의 차례, 구운 길 찾기 메시 같은 딸린 파일)
+	//==============================================================================
+	/**
+	 * @param { string } path - 씬 파일의 폴더에서 본 경로.
+	 * @returns { Promise<Uint8Array> } 바이트. (읽지 못하면 거절된다)
+	 * @example <caption>준 파일을 다시 읽기</caption>
+	 * import { Scene3D } from "./vanilla.js";
+	 * const scene = new Scene3D(document.createElement("canvas").getContext("webgl2"));
+	 * scene.setFileBytes("maps/room.navigation", new Uint8Array([1, 2, 3]));
+	 * const bytes = await scene.readFileBytes("maps/room.navigation");
+	 * if (bytes.length !== 3) {
+	 * 	throw new Error("the bytes should come back");
+	 * }
+	 * scene.destroy();
+	 */
+	async readFileBytes(path) {
+		return this.#readBytes(path);
+	}
+
+	//==============================================================================
+	// 길 찾기의 값 반환. (씬 파일의 navigation, 구운 파일과 굽는 설정과 구역, 사본)
+	//==============================================================================
+	/**
+	 * @returns { object | null } 적은 칸. (적지 않았으면 null)
+	 */
+	getNavigationSettings() {
+		const value = this.#data.navigation;
+		return isGiven(value) ? cloneSceneValue(value) : null;
+	}
+
+	//==============================================================================
+	// 길 찾기의 값 고치기. (준 칸만, null 인 칸은 지워 처음 값으로, 값 자체가 null 이면 모두 지운다)
+	// - 화면에는 걸리지 않는다. 굽고 읽는 것은 SceneNavigation3D 가 한다.
+	//==============================================================================
+	/**
+	 * @param { object | null } values - 고칠 칸. (file, agentRadius, agentHeight, stepHeight, slopeLimit, cellSize, tileSize, areas 같은 씬 파일의 칸 이름)
+	 * @example <caption>작은 캐릭터와 물 구역</caption>
+	 * import { Scene3D } from "./vanilla.js";
+	 * const scene = new Scene3D(document.createElement("canvas").getContext("webgl2"));
+	 * scene.setNavigationSettings({ agentRadius: 0.3, agentHeight: 1.2, areas: [{ index: 2, name: "water", cost: 4 }] });
+	 * scene.setNavigationSettings({ agentHeight: null });
+	 * if (scene.getNavigationSettings().agentHeight !== undefined) {
+	 * 	throw new Error("the height should be back to its default");
+	 * }
+	 * scene.destroy();
+	 */
+	setNavigationSettings(values) {
+		const nextValue = values !== null ? mergeSceneRecord(this.#data.navigation, values) : undefined;
+		checkSceneNavigation(nextValue);
+		this.#writeDataValue("navigation", nextValue);
 	}
 
 	//==============================================================================
@@ -1966,6 +2020,7 @@ export class Scene3D extends Object {
 		}
 		const dataEntry = record.terrain.getDataEntry();
 		dataEntry.isEdited = true;
+		dataEntry.heightRevision += isHeight ? 1 : 0;
 		for (const user of this.#recordList) {
 			if (user.terrain === null || user.terrain.getDataEntry() !== dataEntry) {
 				continue;
@@ -1982,6 +2037,38 @@ export class Scene3D extends Object {
 			}
 		}
 		this.#isProbeDirty = true;
+	}
+
+	//==============================================================================
+	// 충돌과 길 찾기가 읽을 물체들. (문서의 차례, 프리팹 안의 것은 놓은 물체 바로 뒤, 위층의 SceneColliderReader3D 가 읽는다)
+	//==============================================================================
+	/**
+	 * @returns { Array<object> } { object, data, worldMatrix, modelKey, terrain, foliage, root }. (modelKey 는 걸린 모형의 열쇠, terrain 과 foliage 는 자료 표의 칸 { key, data, heightRevision }, root 는 이 물체를 품은 프리팹을 놓은 물체의 값)
+	 * @private
+	 */
+	readCollisionRecords() {
+		this.refreshLayout();
+		return this.#recordList.map((record) => ({
+			object: record.object,
+			data: record.data,
+			worldMatrix: record.worldMatrix,
+			modelKey: record.modelEntry !== null ? record.sourceKey : "",
+			terrain: record.terrain !== null ? record.terrain.getDataEntry() : null,
+			foliage: record.foliage !== null ? record.foliage.getDataEntry() : null,
+			root: record.root !== null ? record.root.data : null,
+		}));
+	}
+
+	//==============================================================================
+	// 모형의 기본 자세의 꼭짓점과 세모. (모형 좌표, 위층의 SceneColliderReader3D 가 읽는다)
+	//==============================================================================
+	/**
+	 * @param { string } modelKey - readCollisionRecords 의 modelKey.
+	 * @returns { { positions: Float32Array, indices: Uint32Array } } 드로어블을 모두 이은 것.
+	 * @private
+	 */
+	readCollisionModel(modelKey) {
+		return readModelVertices(this.#readRestModel(this.#modelTable.get(modelKey)));
 	}
 
 	//==============================================================================
@@ -3288,7 +3375,7 @@ export class Scene3D extends Object {
 				const kindText = isFoliage ? "뿌리기" : "지형";
 				throw new System.Error(`Scene3D: ${kindText} ${file} 을(를) 읽지 못했다. (${kindText} 자료의 꼴이 아니거나 깨졌다)`);
 			}
-			dataEntry = { key: key, file: file, data: data, count: 0, isEdited: false };
+			dataEntry = { key: key, file: file, data: data, count: 0, isEdited: false, heightRevision: 0 };
 			this.#fieldDataTable.set(key, dataEntry);
 		}
 		dataEntry.count += 1;
