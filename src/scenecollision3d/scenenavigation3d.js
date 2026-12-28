@@ -5,6 +5,7 @@ const System = globalThis;
 import { Object } from "../base/object.js";
 import { Quaternion } from "../base/quaternion.js";
 import { Vector3 } from "../base/vector3.js";
+import { SceneError3D } from "../graphics3d/sceneerror3d.js";
 import { NavigationMesh3D } from "../navigation3d/navigationmesh3d.js";
 import { NavigationMeshSource3D } from "../navigation3d/navigationmeshsource3d.js";
 import { NavigationQueryFilter3D } from "../navigation3d/navigationquery3d.js";
@@ -198,7 +199,7 @@ export class SceneNavigation3D extends Object {
 	storeBaked(mesh, file = null) {
 		const path = file !== null ? file : this.#readValues().file;
 		if (typeof path !== "string") {
-			throw new System.Error("Scene3D: 구운 길 찾기 메시를 둘 파일의 경로가 없다. (storeBaked 의 file 이나 씬 파일의 navigation.file)");
+			throw new SceneError3D("navigationFileMissing", "Scene3D: 구운 길 찾기 메시를 둘 파일의 경로가 없다. (storeBaked 의 file 이나 씬 파일의 navigation.file)", { pathList: ["navigation.file"] });
 		}
 		const bytes = mesh.toBytes();
 		this.#scene.setNavigationSettings({ file: path, sourceHash: this.computeSourceHash() });
@@ -219,7 +220,7 @@ export class SceneNavigation3D extends Object {
 		}
 		const mesh = NavigationMesh3D.fromBytes(await this.#scene.readFileBytes(file));
 		if (mesh === null) {
-			throw new System.Error(`Scene3D: 구운 길 찾기 메시 ${file} 을(를) 읽지 못했다. (꼴이 아니거나 깨졌다)`);
+			throw new SceneError3D("navigationUnreadable", `Scene3D: 구운 길 찾기 메시 ${file} 을(를) 읽지 못했다. (꼴이 아니거나 깨졌다)`, { pathList: [file] });
 		}
 		return mesh;
 	}

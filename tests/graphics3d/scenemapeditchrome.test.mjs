@@ -228,6 +228,19 @@ try {
 	checkNear(reopened.gap, 0, 1e-3, "땅에 붙어 있다");
 	await secondPage.close();
 	checkEqual(viewer.readErrors(), "", "페이지 오류");
+
+	// 읽지 못한 까닭은 화면의 언어로. (콘솔에는 엔진의 글이 남는다)
+	const readErrorToast = async (sceneText) => {
+		await page.evaluate(() => document.querySelectorAll(".toast").forEach((element) => element.remove()));
+		await dropFiles(page, [["wrong.scene3d.json", { bytes: Array.from(new TextEncoder().encode(sceneText)) }]]);
+		await page.waitForSelector(".toast.isError");
+		return page.evaluate(() => document.querySelector(".toast.isError").textContent);
+	};
+	await execute(page, "newFromTemplate", "studio");
+	const createText = (objects) => JSON.stringify({ kind: "scene3d", version: 1, objects: objects });
+	checkEqual(await readErrorToast(createText([{ name: "a" }, { name: "b", mesh: { type: "stairs", stepCount: 0 } }])), "Could not load: objects[1].mesh.stepCount must be a whole number from 1 to 256.", "틀린 칸");
+	checkEqual(await readErrorToast(createText([{ name: "a", material: "steel" }])), "Could not load: There is no material \"steel\". objects \"a\"", "없는 재질");
+	checkEqual(/[\uac00-\ud7a3]/.test(await readErrorToast("{")), false, "JSON 이 아닌 글");
 }
 finally {
 	await viewer.close();

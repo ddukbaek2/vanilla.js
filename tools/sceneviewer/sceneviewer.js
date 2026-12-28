@@ -25,7 +25,7 @@ import { ThumbnailMaker } from "./thumbnailmaker.js";
 import { closePopup, createButton, createElement, openMenu } from "./viewercontrols.js";
 import { askClearFoliage, askTerrain, askTerrainResize, askUnsaved, chooseTemplate, createTemplateGrid, openShortcuts, showToast } from "./viewerdialog.js";
 import { applyViewerStyle } from "./viewerstyle.js";
-import { getViewerLanguage, readModelWarningText, readViewerText, setViewerLanguage } from "./viewertext.js";
+import { getViewerLanguage, readErrorText, readModelWarningText, readViewerText, setViewerLanguage } from "./viewertext.js";
 import { ViewerToolbar } from "./viewertoolbar.js";
 import { isTypingTarget, SceneViewport } from "./viewport.js";
 import { CollisionView, NAVIGATION_FILE_NAME } from "./collisionview.js";
@@ -1431,7 +1431,7 @@ class SceneViewer {
 			reason = this.#walkMode.start(this.#document.getScene());
 		}
 		catch (error) {
-			this.#toast(error.message, { isError: true }); // 지을 수 없는 충돌의 물체 이름이 들어 있다.
+			this.#toast(readErrorText(error), { isError: true }); // 지을 수 없는 충돌의 물체 이름이 들어 있다.
 			return;
 		}
 		if (reason === "walkNoCollider") {
@@ -3248,7 +3248,7 @@ class SceneViewer {
 			System.__sceneError = error.message;
 			return;
 		}
-		const text = `${readViewerText("loadFailed")}: ${error.message}`;
+		const text = `${readViewerText("loadFailed")}: ${readErrorText(error)}`;
 		this.#showStatus(text, true);
 		this.#toast(text, { isError: true });
 	}

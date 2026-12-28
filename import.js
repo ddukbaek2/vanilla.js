@@ -294,6 +294,7 @@ export { DrawQueue3D, DrawItem3D, DrawStage3D, DrawQueue3D as ToonDrawQueue, Dra
 export { ToonView3D } from "./src/graphics3d/toon/toonview3d.js";
 export { Scene3D, SceneObject3D } from "./src/graphics3d/scene3d.js";
 export { SceneSection3D } from "./src/graphics3d/scene3ddocument.js";
+export { SceneError3D } from "./src/graphics3d/sceneerror3d.js";
 export { GraphicsQualityGovernor, GraphicsQuality } from "./src/misc/graphicsqualitygovernor.js";
 export { FixedStepper } from "./src/misc/fixedstepper.js";
 export { AssetLoader } from "./src/resource/assetloader.js";

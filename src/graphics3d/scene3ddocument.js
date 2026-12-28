@@ -3,6 +3,7 @@
 //==============================================================================
 const System = globalThis;
 import { FOLIAGE_MAXIMUM_LEVELS, FOLIAGE_MAXIMUM_TYPES } from "./foliagedata.js";
+import { SceneError3D } from "./sceneerror3d.js";
 import { TERRAIN_MAXIMUM_LAYERS } from "./terraindata.js";
 
 
@@ -337,6 +338,23 @@ const FOLIAGE_EXCLUDED_NAME_LIST = ["model", "isMtoonFollowed", "mesh", "fit", "
 const TEXTURE_TABLE = { file: "file", isMipmapped: "boolean", isRepeated: "boolean", isFiltered: "boolean", anisotropy: "number" };
 const VECTOR_LENGTH_TABLE = { vector2: 2, vector3: 3, vector4: 4 };
 
+// 칸의 바란 꼴 가운데 이름이 없는 것.
+const NUMBER_EXPECTED = createExpectation("numberExpected", "수");
+const BOOLEAN_EXPECTED = createExpectation("booleanExpected", "true 나 false");
+const TEXT_EXPECTED = createExpectation("textExpected", "글");
+const AMOUNT_EXPECTED = createExpectation("amountExpected", "0 ~ 1 의 수나 true, false");
+const DRAWABLE_EXPECTED = createExpectation("drawableExpected", "드로어블의 이름이나 번호");
+const ARRAY_EXPECTED = createExpectation("arrayExpected", "배열");
+const OBJECT_EXPECTED = createExpectation("objectExpected", "객체");
+const NUMBER_ARRAY_EXPECTED = createExpectation("numberArrayExpected", "수의 배열");
+const WEIGHTS_EXPECTED = createExpectation("weightsExpected", "이름마다 수인 객체");
+const TEXTURE_EXPECTED = createExpectation("textureExpected", "그림 파일의 경로나 { file, isRepeated, isMipmapped, isFiltered, anisotropy }");
+const POSITIVE_NUMBER_EXPECTED = createExpectation("positiveNumberExpected", "0 보다 큰 수");
+const POSITIVE_VECTOR_EXPECTED = createExpectation("positiveVectorExpected", "0 보다 큰 수 3 개의 배열", [3]);
+const COLOR_EXPECTED = createExpectation("colorExpected", "\"#rrggbb\" 꼴의 글");
+const FOLIAGE_COLLIDER_EXPECTED = createExpectation("foliageColliderExpected", "size 를 적은 box, radius 를 적은 sphere, radius 와 height 를 적은 capsule, none 가운데 하나");
+const FOLIAGE_LEVEL_EXPECTED = createExpectation("foliageLevelExpected", "model 이나 mesh 하나를 적은 객체");
+
 
 //==============================================================================
 // 전역 함수 목록.
@@ -367,10 +385,25 @@ function isRecord(value) {
 }
 
 //==============================================================================
+// 칸의 바란 꼴. (코드, 글, 이름들, SceneError3D 의 코드 목록)
+//==============================================================================
+function createExpectation(code, text, nameList = []) {
+	return { code: code, text: text, nameList: nameList };
+}
+
+const expectFile = (text) => createExpectation("fileExpected", text);
+const expectVector = (length) => createExpectation("vectorExpected", `수 ${length} 개의 배열`, [length]);
+const expectChoice = (choiceList) => createExpectation("choiceExpected", choiceList.map((choice) => `"${choice}"`).join(", ") + " 가운데 하나", choiceList);
+const expectMinimum = (minimum) => createExpectation("minimumNumberExpected", `${minimum} 이상의 수`, [minimum]);
+const expectRange = (minimum, maximum, unitText = "수") => createExpectation("numberRangeExpected", `${minimum} ~ ${maximum} 의 ${unitText}`, [minimum, maximum]);
+const expectInteger = (minimum, maximum, text = `${minimum} ~ ${maximum} 의 정수`) => createExpectation("integerRangeExpected", text, [minimum, maximum]);
+const expectCount = (itemText, maximum) => createExpectation("itemCountExpected", `${itemText} ${maximum} 개까지의 배열`, [maximum]);
+
+//==============================================================================
 // 틀린 칸 알리기. (자리와 바란 꼴을 적어 던진다)
 //==============================================================================
 function throwInvalid(path, expectation) {
-	throw new System.Error(`Scene3D: ${path} 은(는) ${expectation} 이어야 한다.`);
+	throw new SceneError3D(expectation.code, `Scene3D: ${path} 은(는) ${expectation.text} 이어야 한다.`, { nameList: expectation.nameList, pathList: [path] });
 }
 
 //==============================================================================
@@ -388,19 +421,19 @@ export function checkSceneValue(value, type, path) {
 	if (typeof type === "object") {
 		if (type.choice !== undefined) {
 			if (!type.choice.includes(value)) {
-				throwInvalid(path, type.choice.map((choice) => `"${choice}"`).join(", ") + " 가운데 하나");
+				throwInvalid(path, expectChoice(type.choice));
 			}
 			return;
 		}
 		if (type.list !== undefined) {
 			if (!System.Array.isArray(value)) {
-				throwInvalid(path, "배열");
+				throwInvalid(path, ARRAY_EXPECTED);
 			}
 			value.forEach((item, index) => checkSceneValue(item, type.list, `${path}[${index}]`));
 			return;
 		}
 		if (!isRecord(value)) {
-			throwInvalid(path, "객체");
+			throwInvalid(path, OBJECT_EXPECTED);
 		}
 		checkSceneRecord(value, type.table, path);
 		return;
@@ -408,56 +441,56 @@ export function checkSceneValue(value, type, path) {
 	switch (type) {
 		case "number": {
 			if (!isNumber(value)) {
-				throwInvalid(path, "수");
+				throwInvalid(path, NUMBER_EXPECTED);
 			}
 			return;
 		}
 		case "boolean": {
 			if (typeof value !== "boolean") {
-				throwInvalid(path, "true 나 false");
+				throwInvalid(path, BOOLEAN_EXPECTED);
 			}
 			return;
 		}
 		case "string": {
 			if (typeof value !== "string") {
-				throwInvalid(path, "글");
+				throwInvalid(path, TEXT_EXPECTED);
 			}
 			return;
 		}
 		case "file": {
 			if (typeof value !== "string" || value === "") {
-				throwInvalid(path, "씬 파일에서 본 파일 경로");
+				throwInvalid(path, expectFile("씬 파일에서 본 파일 경로"));
 			}
 			return;
 		}
 		case "amount": {
 			if (!isNumber(value) && typeof value !== "boolean") {
-				throwInvalid(path, "0 ~ 1 의 수나 true, false");
+				throwInvalid(path, AMOUNT_EXPECTED);
 			}
 			return;
 		}
 		case "drawable": {
 			if (typeof value !== "string" && !(isNumber(value) && value >= 0 && System.Number.isInteger(value))) {
-				throwInvalid(path, "드로어블의 이름이나 번호");
+				throwInvalid(path, DRAWABLE_EXPECTED);
 			}
 			return;
 		}
 		case "numbers": {
 			if (!System.Array.isArray(value) || !value.every(isNumber)) {
-				throwInvalid(path, "수의 배열");
+				throwInvalid(path, NUMBER_ARRAY_EXPECTED);
 			}
 			return;
 		}
 		case "weights": {
 			if (!isRecord(value) || !System.Object.values(value).every(isNumber)) {
-				throwInvalid(path, "이름마다 수인 객체");
+				throwInvalid(path, WEIGHTS_EXPECTED);
 			}
 			return;
 		}
 		case "record": {
 			// 게임의 값이라 안은 살피지 않는다. (glTF 의 extras 와 같은 뜻)
 			if (!isRecord(value)) {
-				throwInvalid(path, "객체");
+				throwInvalid(path, OBJECT_EXPECTED);
 			}
 			return;
 		}
@@ -471,7 +504,7 @@ export function checkSceneValue(value, type, path) {
 			else if (typeof value === "string" && value !== "") {
 				return;
 			}
-			throwInvalid(path, "그림 파일의 경로나 { file, isRepeated, isMipmapped, isFiltered, anisotropy }");
+			throwInvalid(path, TEXTURE_EXPECTED);
 			return;
 		}
 		case "material": {
@@ -481,7 +514,7 @@ export function checkSceneValue(value, type, path) {
 		default: {
 			const length = VECTOR_LENGTH_TABLE[type];
 			if (!System.Array.isArray(value) || value.length !== length || !value.every(isNumber)) {
-				throwInvalid(path, `수 ${length} 개의 배열`);
+				throwInvalid(path, expectVector(length));
 			}
 		}
 	}
@@ -512,7 +545,7 @@ export function checkSceneRecord(record, table, path) {
  */
 export function checkSceneMaterial(material, path) {
 	if (!isRecord(material)) {
-		throwInvalid(path, "객체");
+		throwInvalid(path, OBJECT_EXPECTED);
 	}
 	checkSceneRecord(material, MATERIAL_HEAD_TABLE, path);
 	checkSceneRecord(material, MATERIAL_STATE_TABLE, path);
@@ -540,12 +573,12 @@ export function readMaterialType(material) {
 export function checkSceneObject(object, path) {
 	checkSceneValue(object, { table: OBJECT_TABLE }, path);
 	if (typeof object.model === "string" && isRecord(object.mesh)) {
-		throw new System.Error(`Scene3D: ${path} 에 model 과 mesh 가 같이 있다. 하나만 적는다.`);
+		throw new SceneError3D("meshWithModel", `Scene3D: ${path} 에 model 과 mesh 가 같이 있다. 하나만 적는다.`, { pathList: [path] });
 	}
 	checkSceneMesh(object, path);
 	const excludedName = typeof object.prefab === "string" ? PREFAB_EXCLUDED_NAME_LIST.find((name) => object[name] !== undefined && object[name] !== null) : undefined;
 	if (excludedName !== undefined) {
-		throw new System.Error(`Scene3D: ${path} 에 prefab 과 ${excludedName} 이(가) 같이 있다. 프리팹을 놓은 물체에는 자리와 보임, tag, userData 만 적는다.`);
+		throw new SceneError3D("excludedWithPrefab", `Scene3D: ${path} 에 prefab 과 ${excludedName} 이(가) 같이 있다. 프리팹을 놓은 물체에는 자리와 보임, tag, userData 만 적는다.`, { nameList: [excludedName], pathList: [path] });
 	}
 	if (isRecord(object.terrain)) {
 		checkSceneTerrain(object, path);
@@ -567,13 +600,13 @@ function checkSceneMesh(object, path) {
 	}
 	const meshPath = `${path}.mesh`;
 	for (const name of ["width", "height", "depth", "openingWidth", "openingHeight"]) {
-		checkRange(mesh, name, meshPath, (value) => value > 0, "0 보다 큰 수");
+		checkRange(mesh, name, meshPath, (value) => value > 0, POSITIVE_NUMBER_EXPECTED);
 	}
 	for (const name of ["openingBottom", "archHeight"]) {
-		checkRange(mesh, name, meshPath, (value) => value >= 0, "0 이상의 수");
+		checkRange(mesh, name, meshPath, (value) => value >= 0, expectMinimum(0));
 	}
-	checkRange(mesh, "stepCount", meshPath, (value) => System.Number.isInteger(value) && value >= 1 && value <= 256, "1 ~ 256 의 정수");
-	checkRange(mesh, "archSegments", meshPath, (value) => System.Number.isInteger(value) && value >= 1 && value <= 64, "1 ~ 64 의 정수");
+	checkRange(mesh, "stepCount", meshPath, (value) => System.Number.isInteger(value) && value >= 1 && value <= 256, expectInteger(1, 256));
+	checkRange(mesh, "archSegments", meshPath, (value) => System.Number.isInteger(value) && value >= 1 && value <= 64, expectInteger(1, 64));
 }
 
 //==============================================================================
@@ -586,28 +619,28 @@ function checkSceneCollider(object, path) {
 	}
 	const colliderPath = `${path}.collider`;
 	const type = typeof collider.type === "string" ? collider.type : "";
-	const fail = (reason) => {
-		throw new System.Error(`Scene3D: ${colliderPath} 을(를) 쓸 수 없다. ${reason}`);
+	const fail = (code, reason) => {
+		throw new SceneError3D(code, `Scene3D: ${colliderPath} 을(를) 쓸 수 없다. ${reason}`, { pathList: [colliderPath] });
 	};
 	checkColliderValues(collider, colliderPath);
-	checkRange(collider, "maximumVertices", colliderPath, (value) => System.Number.isInteger(value) && value >= 4 && value <= 64, "4 ~ 64 의 정수");
+	checkRange(collider, "maximumVertices", colliderPath, (value) => System.Number.isInteger(value) && value >= 4 && value <= 64, expectInteger(4, 64));
 	if (type === "none") {
 		return;
 	}
 	if (typeof object.prefab === "string") {
-		fail("프리팹을 놓은 물체에는 type 이 none 인 것(안의 충돌을 모두 끄기)만 적는다. 모양은 원본 파일이 정한다.");
+		fail("colliderOnPrefab", "프리팹을 놓은 물체에는 type 이 none 인 것(안의 충돌을 모두 끄기)만 적는다. 모양은 원본 파일이 정한다.");
 	}
 	if (isRecord(object.foliage)) {
-		fail("뿌리기의 충돌은 foliage.types 의 종류마다 collider 로 적는다.");
+		fail("colliderOnFoliage", "뿌리기의 충돌은 foliage.types 의 종류마다 collider 로 적는다.");
 	}
 	if (isRecord(object.terrain)) {
 		if (type !== "" && type !== "heightField") {
-			fail("지형의 충돌은 heightField 뿐이다.");
+			fail("colliderOnTerrain", "지형의 충돌은 heightField 뿐이다.");
 		}
 		return;
 	}
 	if (type === "heightField") {
-		fail("heightField 는 terrain 이 있는 물체에만 적는다.");
+		fail("heightFieldWithoutTerrain", "heightField 는 terrain 이 있는 물체에만 적는다.");
 	}
 	if (typeof object.model === "string" || isRecord(object.mesh) || object.isSlot === true) {
 		return;
@@ -615,7 +648,7 @@ function checkSceneCollider(object, path) {
 	// 모형도 도형도 없는 물체. (모양을 잴 것이 없어 크기를 모두 적어야 한다)
 	const isSized = (type === "box" && System.Array.isArray(collider.size)) || (type === "sphere" && isNumber(collider.radius)) || (type === "capsule" && isNumber(collider.radius) && isNumber(collider.height));
 	if (!isSized) {
-		fail("모형도 도형도 없는 물체에는 size 를 적은 box, radius 를 적은 sphere, radius 와 height 를 적은 capsule 만 된다.");
+		fail("colliderSizeMissing", "모형도 도형도 없는 물체에는 size 를 적은 box, radius 를 적은 sphere, radius 와 height 를 적은 capsule 만 된다.");
 	}
 }
 
@@ -624,14 +657,14 @@ function checkSceneCollider(object, path) {
 //==============================================================================
 function checkColliderValues(collider, path) {
 	const isBits = (value) => System.Number.isInteger(value) && value >= 0 && value <= 0xffffffff;
-	checkRange(collider, "size", path, (value) => value.every((length) => length > 0), "0 보다 큰 수 3 개의 배열");
-	checkRange(collider, "radius", path, (value) => value > 0, "0 보다 큰 수");
-	checkRange(collider, "height", path, (value) => value > 0, "0 보다 큰 수");
-	checkRange(collider, "friction", path, (value) => value >= 0, "0 이상의 수");
-	checkRange(collider, "restitution", path, (value) => value >= 0, "0 이상의 수");
-	checkRange(collider, "categoryBits", path, isBits, "0 ~ 4294967295 의 정수");
-	checkRange(collider, "maskBits", path, isBits, "0 ~ 4294967295 의 정수");
-	checkRange(collider, "groupIndex", path, (value) => System.Number.isInteger(value) && value >= -0x80000000 && value <= 0x7fffffff, "32 비트 정수");
+	checkRange(collider, "size", path, (value) => value.every((length) => length > 0), POSITIVE_VECTOR_EXPECTED);
+	checkRange(collider, "radius", path, (value) => value > 0, POSITIVE_NUMBER_EXPECTED);
+	checkRange(collider, "height", path, (value) => value > 0, POSITIVE_NUMBER_EXPECTED);
+	checkRange(collider, "friction", path, (value) => value >= 0, expectMinimum(0));
+	checkRange(collider, "restitution", path, (value) => value >= 0, expectMinimum(0));
+	checkRange(collider, "categoryBits", path, isBits, expectInteger(0, 4294967295));
+	checkRange(collider, "maskBits", path, isBits, expectInteger(0, 4294967295));
+	checkRange(collider, "groupIndex", path, (value) => System.Number.isInteger(value) && value >= -0x80000000 && value <= 0x7fffffff, expectInteger(-0x80000000, 0x7fffffff, "32 비트 정수"));
 }
 
 //==============================================================================
@@ -642,7 +675,7 @@ function checkFoliageCollider(collider, path) {
 	checkColliderValues(collider, path);
 	const isSized = type === "none" || (type === "box" && System.Array.isArray(collider.size)) || (type === "sphere" && isNumber(collider.radius)) || (type === "capsule" && isNumber(collider.radius) && isNumber(collider.height));
 	if (!isSized) {
-		throwInvalid(path, "size 를 적은 box, radius 를 적은 sphere, radius 와 height 를 적은 capsule, none 가운데 하나");
+		throwInvalid(path, FOLIAGE_COLLIDER_EXPECTED);
 	}
 }
 
@@ -651,17 +684,17 @@ function checkFoliageCollider(collider, path) {
 //==============================================================================
 function checkSceneObjectNavigation(object, path) {
 	const isArea = (value) => System.Number.isInteger(value) && value >= 0 && value < NAVIGATION_AREA_COUNT;
-	const areaText = `0 ~ ${NAVIGATION_AREA_COUNT - 1} 의 정수`;
+	const areaExpectation = expectInteger(0, NAVIGATION_AREA_COUNT - 1);
 	if (isRecord(object.navigation)) {
-		checkRange(object.navigation, "area", `${path}.navigation`, isArea, areaText);
+		checkRange(object.navigation, "area", `${path}.navigation`, isArea, areaExpectation);
 	}
 	if (isRecord(object.navigationVolume)) {
 		const volumePath = `${path}.navigationVolume`;
 		if (!System.Array.isArray(object.navigationVolume.size)) {
-			throwInvalid(`${volumePath}.size`, "0 보다 큰 수 3 개의 배열");
+			throwInvalid(`${volumePath}.size`, POSITIVE_VECTOR_EXPECTED);
 		}
-		checkRange(object.navigationVolume, "size", volumePath, (value) => value.every((length) => length > 0), "0 보다 큰 수 3 개의 배열");
-		checkRange(object.navigationVolume, "area", volumePath, isArea, areaText);
+		checkRange(object.navigationVolume, "size", volumePath, (value) => value.every((length) => length > 0), POSITIVE_VECTOR_EXPECTED);
+		checkRange(object.navigationVolume, "area", volumePath, isArea, areaExpectation);
 	}
 }
 
@@ -677,24 +710,24 @@ export function checkSceneNavigation(navigation) {
 		return;
 	}
 	for (const name of ["agentHeight", "cellSize"]) {
-		checkRange(navigation, name, "navigation", (value) => value > 0, "0 보다 큰 수");
+		checkRange(navigation, name, "navigation", (value) => value > 0, POSITIVE_NUMBER_EXPECTED);
 	}
 	for (const name of ["agentRadius", "stepHeight", "minimumRegionArea", "edgeMaximumError", "detailSampleDistance", "detailMaximumError"]) {
-		checkRange(navigation, name, "navigation", (value) => value >= 0, "0 이상의 수");
+		checkRange(navigation, name, "navigation", (value) => value >= 0, expectMinimum(0));
 	}
-	checkRange(navigation, "slopeLimit", "navigation", (value) => value >= 0 && value <= System.Math.PI / 2, "0 ~ 1.5707963267948966 의 라디안");
-	checkRange(navigation, "tileSize", "navigation", (value) => System.Number.isInteger(value) && value >= 16 && value <= 256, "16 ~ 256 의 정수");
+	checkRange(navigation, "slopeLimit", "navigation", (value) => value >= 0 && value <= System.Math.PI / 2, expectRange(0, System.Math.PI / 2, "라디안"));
+	checkRange(navigation, "tileSize", "navigation", (value) => System.Number.isInteger(value) && value >= 16 && value <= 256, expectInteger(16, 256));
 	const indexSet = new System.Set();
 	(System.Array.isArray(navigation.areas) ? navigation.areas : []).forEach((area, position) => {
 		const areaPath = `navigation.areas[${position}]`;
 		if (!isRecord(area) || !System.Number.isInteger(area.index) || area.index < 1 || area.index >= NAVIGATION_AREA_COUNT) {
-			throwInvalid(`${areaPath}.index`, `1 ~ ${NAVIGATION_AREA_COUNT - 1} 의 정수`);
+			throwInvalid(`${areaPath}.index`, expectInteger(1, NAVIGATION_AREA_COUNT - 1));
 		}
 		if (indexSet.has(area.index)) {
-			throw new System.Error(`Scene3D: navigation.areas 에 구역 ${area.index} 이(가) 겹친다.`);
+			throw new SceneError3D("areaRepeated", `Scene3D: navigation.areas 에 구역 ${area.index} 이(가) 겹친다.`, { nameList: [area.index], pathList: ["navigation.areas"] });
 		}
 		indexSet.add(area.index);
-		checkRange(area, "cost", areaPath, (value) => value > 0, "0 보다 큰 수");
+		checkRange(area, "cost", areaPath, (value) => value > 0, POSITIVE_NUMBER_EXPECTED);
 	});
 }
 
@@ -706,41 +739,41 @@ function checkSceneTerrain(object, path) {
 	const terrainPath = `${path}.terrain`;
 	const excludedName = TERRAIN_EXCLUDED_NAME_LIST.find((name) => object[name] !== undefined && object[name] !== null);
 	if (excludedName !== undefined) {
-		throw new System.Error(`Scene3D: ${path} 에 terrain 과 ${excludedName} 이(가) 같이 있다. 지형의 모양과 재질은 terrain 에만 적는다.`);
+		throw new SceneError3D("excludedWithTerrain", `Scene3D: ${path} 에 terrain 과 ${excludedName} 이(가) 같이 있다. 지형의 모양과 재질은 terrain 에만 적는다.`, { nameList: [excludedName], pathList: [path] });
 	}
 	if (typeof terrain.file !== "string") {
-		throwInvalid(`${terrainPath}.file`, "지형 자료 파일의 경로");
+		throwInvalid(`${terrainPath}.file`, expectFile("지형 자료 파일의 경로"));
 	}
-	checkSceneUpright(object, path, "지형은", "크기는 지형 자료의 가로와 세로로 정한다");
+	checkSceneUpright(object, path, "terrain", "지형은", "크기는 지형 자료의 가로와 세로로 정한다");
 	const isUnit = (value) => value >= 0 && value <= 1;
-	checkRange(terrain, "layers", terrainPath, (value) => value.length <= TERRAIN_MAXIMUM_LAYERS, `레이어 ${TERRAIN_MAXIMUM_LAYERS} 개까지의 배열`);
-	checkRange(terrain, "textureSize", terrainPath, (value) => System.Number.isInteger(value) && value >= 1 && value <= 4096, "1 ~ 4096 의 정수");
-	checkRange(terrain, "patchSize", terrainPath, (value) => value >= 1, "1 이상의 수");
-	checkRange(terrain, "anisotropy", terrainPath, (value) => value >= 1, "1 이상의 수");
-	checkRange(terrain, "pixelError", terrainPath, (value) => value >= 0, "0 이상의 수");
-	checkRange(terrain, "heightTransition", terrainPath, isUnit, "0 ~ 1 의 수");
-	checkRange(terrain, "triplanarSharpness", terrainPath, (value) => value >= 1 && value <= 16, "1 ~ 16 의 수");
+	checkRange(terrain, "layers", terrainPath, (value) => value.length <= TERRAIN_MAXIMUM_LAYERS, expectCount("레이어", TERRAIN_MAXIMUM_LAYERS));
+	checkRange(terrain, "textureSize", terrainPath, (value) => System.Number.isInteger(value) && value >= 1 && value <= 4096, expectInteger(1, 4096));
+	checkRange(terrain, "patchSize", terrainPath, (value) => value >= 1, expectMinimum(1));
+	checkRange(terrain, "anisotropy", terrainPath, (value) => value >= 1, expectMinimum(1));
+	checkRange(terrain, "pixelError", terrainPath, (value) => value >= 0, expectMinimum(0));
+	checkRange(terrain, "heightTransition", terrainPath, isUnit, expectRange(0, 1));
+	checkRange(terrain, "triplanarSharpness", terrainPath, (value) => value >= 1 && value <= 16, expectRange(1, 16));
 	readTerrainLayers(terrain).forEach((layer, index) => {
 		const layerPath = `${terrainPath}.layers[${index}]`;
 		if (!isRecord(layer)) {
-			throwInvalid(layerPath, "객체");
+			throwInvalid(layerPath, OBJECT_EXPECTED);
 		}
-		checkRange(layer, "tileSize", layerPath, (value) => value > 0, "0 보다 큰 수");
-		checkRange(layer, "roughness", layerPath, isUnit, "0 ~ 1 의 수");
-		checkRange(layer, "metallic", layerPath, isUnit, "0 ~ 1 의 수");
+		checkRange(layer, "tileSize", layerPath, (value) => value > 0, POSITIVE_NUMBER_EXPECTED);
+		checkRange(layer, "roughness", layerPath, isUnit, expectRange(0, 1));
+		checkRange(layer, "metallic", layerPath, isUnit, expectRange(0, 1));
 	});
 }
 
 //==============================================================================
 // 옮기기만 하는 물체의 돌림과 크기 살피기. (지형, 뿌리기)
 //==============================================================================
-function checkSceneUpright(object, path, subject, sizeText) {
+function checkSceneUpright(object, path, kind, subject, sizeText) {
 	const rotation = object.rotation;
 	if (System.Array.isArray(rotation) && (rotation[0] !== 0 || rotation[1] !== 0 || rotation[2] !== 0)) {
-		throw new System.Error(`Scene3D: ${path}.rotation 이 돌아 있다. ${subject} 옮기기만 하고 돌리지 못한다.`);
+		throw new SceneError3D(`${kind}Rotated`, `Scene3D: ${path}.rotation 이 돌아 있다. ${subject} 옮기기만 하고 돌리지 못한다.`, { pathList: [`${path}.rotation`] });
 	}
 	if (System.Array.isArray(object.scale) && !object.scale.every((value) => value === 1)) {
-		throw new System.Error(`Scene3D: ${path}.scale 이 1 이 아니다. ${subject} 늘리지 못한다. (${sizeText})`);
+		throw new SceneError3D(`${kind}Scaled`, `Scene3D: ${path}.scale 이 1 이 아니다. ${subject} 늘리지 못한다. (${sizeText})`, { pathList: [`${path}.scale`] });
 	}
 }
 
@@ -762,29 +795,29 @@ function checkSceneFoliage(object, path) {
 	const foliagePath = `${path}.foliage`;
 	const excludedName = FOLIAGE_EXCLUDED_NAME_LIST.find((name) => object[name] !== undefined && object[name] !== null);
 	if (excludedName !== undefined) {
-		throw new System.Error(`Scene3D: ${path} 에 foliage 와 ${excludedName} 이(가) 같이 있다. 뿌리기의 모양과 재질은 foliage 에만 적는다.`);
+		throw new SceneError3D("excludedWithFoliage", `Scene3D: ${path} 에 foliage 와 ${excludedName} 이(가) 같이 있다. 뿌리기의 모양과 재질은 foliage 에만 적는다.`, { nameList: [excludedName], pathList: [path] });
 	}
 	if (typeof foliage.file !== "string") {
-		throwInvalid(`${foliagePath}.file`, "뿌리기 자료 파일의 경로");
+		throwInvalid(`${foliagePath}.file`, expectFile("뿌리기 자료 파일의 경로"));
 	}
-	checkSceneUpright(object, path, "뿌리기는", "크기는 심은 것마다 정한다");
+	checkSceneUpright(object, path, "foliage", "뿌리기는", "크기는 심은 것마다 정한다");
 	if (isRecord(foliage.wind)) {
-		checkRange(foliage.wind, "strength", `${foliagePath}.wind`, (value) => value >= 0 && value <= 1, "0 ~ 1 의 수");
+		checkRange(foliage.wind, "strength", `${foliagePath}.wind`, (value) => value >= 0 && value <= 1, expectRange(0, 1));
 	}
-	checkRange(foliage, "types", foliagePath, (value) => value.length <= FOLIAGE_MAXIMUM_TYPES, `종류 ${FOLIAGE_MAXIMUM_TYPES} 개까지의 배열`);
+	checkRange(foliage, "types", foliagePath, (value) => value.length <= FOLIAGE_MAXIMUM_TYPES, expectCount("종류", FOLIAGE_MAXIMUM_TYPES));
 	readFoliageTypes(foliage).forEach((type, typeIndex) => {
 		const typePath = `${foliagePath}.types[${typeIndex}]`;
 		if (!isRecord(type)) {
-			throwInvalid(typePath, "객체");
+			throwInvalid(typePath, OBJECT_EXPECTED);
 		}
 		if (isRecord(type.collider)) {
 			checkFoliageCollider(type.collider, `${typePath}.collider`);
 		}
-		checkRange(type, "levels", typePath, (value) => value.length <= FOLIAGE_MAXIMUM_LEVELS, `단계 ${FOLIAGE_MAXIMUM_LEVELS} 개까지의 배열`);
+		checkRange(type, "levels", typePath, (value) => value.length <= FOLIAGE_MAXIMUM_LEVELS, expectCount("단계", FOLIAGE_MAXIMUM_LEVELS));
 		readFoliageLevels(type).forEach((level, levelIndex) => {
 			const levelPath = `${typePath}.levels[${levelIndex}]`;
 			if (!isRecord(level) || (typeof level.model === "string") === isRecord(level.mesh)) {
-				throwInvalid(levelPath, "model 이나 mesh 하나를 적은 객체");
+				throwInvalid(levelPath, FOLIAGE_LEVEL_EXPECTED);
 			}
 			if (isRecord(level.mesh)) {
 				checkFoliageMesh(level.mesh, `${levelPath}.mesh`);
@@ -798,21 +831,21 @@ function checkSceneFoliage(object, path) {
 //==============================================================================
 function checkFoliageMesh(mesh, path) {
 	if (typeof mesh.type !== "string") {
-		throwInvalid(`${path}.type`, "\"grassTuft\" 나 \"crossPlane\"");
+		throwInvalid(`${path}.type`, createExpectation("choiceExpected", "\"grassTuft\" 나 \"crossPlane\"", ["grassTuft", "crossPlane"]));
 	}
 	for (const name of ["height", "bladeWidth", "width"]) {
-		checkRange(mesh, name, path, (value) => value > 0, "0 보다 큰 수");
+		checkRange(mesh, name, path, (value) => value > 0, POSITIVE_NUMBER_EXPECTED);
 	}
 	for (const name of ["radius", "bend"]) {
-		checkRange(mesh, name, path, (value) => value >= 0, "0 이상의 수");
+		checkRange(mesh, name, path, (value) => value >= 0, expectMinimum(0));
 	}
 	for (const [name, maximum] of [["bladeCount", 256], ["planeCount", 8], ["segmentCount", mesh.type === "grassTuft" ? 8 : 16]]) {
-		checkRange(mesh, name, path, (value) => System.Number.isInteger(value) && value >= 1 && value <= maximum, `1 ~ ${maximum} 의 정수`);
+		checkRange(mesh, name, path, (value) => System.Number.isInteger(value) && value >= 1 && value <= maximum, expectInteger(1, maximum));
 	}
-	checkRange(mesh, "groundNormal", path, (value) => value >= 0 && value <= 1, "0 ~ 1 의 수");
-	checkRange(mesh, "seed", path, (value) => System.Number.isInteger(value) && value >= 0 && value <= 0x7fffffff, "0 이상의 정수");
+	checkRange(mesh, "groundNormal", path, (value) => value >= 0 && value <= 1, expectRange(0, 1));
+	checkRange(mesh, "seed", path, (value) => System.Number.isInteger(value) && value >= 0 && value <= 0x7fffffff, expectInteger(0, 0x7fffffff, "0 이상의 정수"));
 	for (const name of ["rootColor", "tipColor", "color"]) {
-		checkRange(mesh, name, path, (value) => /^#[0-9a-fA-F]{6}$/.test(value), "\"#rrggbb\" 꼴의 글");
+		checkRange(mesh, name, path, (value) => /^#[0-9a-fA-F]{6}$/.test(value), COLOR_EXPECTED);
 	}
 }
 
@@ -869,7 +902,7 @@ export function checkSceneSection(section, values) {
 	if (section === SceneSection3D.fog && isRecord(values)) {
 		for (const name of ["color", "startDistance", "endDistance"]) {
 			if (values[name] === undefined || values[name] === null) {
-				throw new System.Error(`Scene3D: fog.${name} 이(가) 없다. 안개는 color, startDistance, endDistance 를 모두 적는다.`);
+				throw new SceneError3D("fogIncomplete", `Scene3D: fog.${name} 이(가) 없다. 안개는 color, startDistance, endDistance 를 모두 적는다.`, { nameList: [name], pathList: [`fog.${name}`] });
 			}
 		}
 	}
@@ -882,10 +915,10 @@ function checkNames(list, path) {
 	const nameSet = new System.Set();
 	(list !== undefined && list !== null ? list : []).forEach((item, index) => {
 		if (!isRecord(item) || typeof item.name !== "string" || item.name === "") {
-			throw new System.Error(`Scene3D: ${path}[${index}].name 이(가) 없다.`);
+			throw new SceneError3D("nameMissing", `Scene3D: ${path}[${index}].name 이(가) 없다.`, { pathList: [`${path}[${index}].name`] });
 		}
 		if (nameSet.has(item.name)) {
-			throw new System.Error(`Scene3D: ${path} 에 이름 "${item.name}" 이(가) 겹친다.`);
+			throw new SceneError3D("nameRepeated", `Scene3D: ${path} 에 이름 "${item.name}" 이(가) 겹친다.`, { nameList: [item.name], pathList: [`${path}[${index}].name`] });
 		}
 		nameSet.add(item.name);
 	});
@@ -908,10 +941,10 @@ export function checkSceneParents(objects, findObject = null) {
 		while (typeof current.parent === "string" && !checkedSet.has(current.name)) {
 			const parent = objectTable !== null ? objectTable.get(current.parent) : findObject(current.parent);
 			if (parent === undefined) {
-				throw new System.Error(`Scene3D: 물체 "${current.name}" 의 부모 "${current.parent}" 이(가) 없다.`);
+				throw new SceneError3D("parentMissing", `Scene3D: 물체 "${current.name}" 의 부모 "${current.parent}" 이(가) 없다.`, { nameList: [current.parent], pathList: [`objects "${current.name}".parent`] });
 			}
 			if (visitedSet.has(parent.name)) {
-				throw new System.Error(`Scene3D: 물체 "${object.name}" 의 부모가 돌고 돈다.`);
+				throw new SceneError3D("parentCycle", `Scene3D: 물체 "${object.name}" 의 부모가 돌고 돈다.`, { nameList: [object.name], pathList: [`objects "${object.name}".parent`] });
 			}
 			visitedSet.add(parent.name);
 			current = parent;
@@ -931,7 +964,7 @@ export function checkSceneParents(objects, findObject = null) {
 export function checkSceneAttachments(list, listName, hasObject) {
 	(list !== undefined && list !== null ? list : []).forEach((item, index) => {
 		if (typeof item.parent === "string" && !hasObject(item.parent)) {
-			throw new System.Error(`Scene3D: ${listName}[${index}] 의 부모 "${item.parent}" 이(가) objects 에 없다.`);
+			throw new SceneError3D("parentMissing", `Scene3D: ${listName}[${index}] 의 부모 "${item.parent}" 이(가) objects 에 없다.`, { nameList: [item.parent], pathList: [`${listName}[${index}].parent`] });
 		}
 	});
 }
@@ -949,16 +982,16 @@ export function parseSceneText(jsonText) {
 		data = System.JSON.parse(jsonText.charCodeAt(0) === 0xfeff ? jsonText.slice(1) : jsonText);
 	}
 	catch (error) {
-		throw new System.Error(`Scene3D: 씬 파일이 JSON 이 아니다. (${error.message})`);
+		throw new SceneError3D("fileNotJson", `Scene3D: 씬 파일이 JSON 이 아니다. (${error.message})`, { nameList: [error.message] });
 	}
 	if (!isRecord(data) || data.kind !== SCENE3D_KIND) {
-		throw new System.Error(`Scene3D: 3D 씬 파일이 아니다. (맨 위의 kind 가 "${SCENE3D_KIND}" 여야 한다)`);
+		throw new SceneError3D("fileNotScene", `Scene3D: 3D 씬 파일이 아니다. (맨 위의 kind 가 "${SCENE3D_KIND}" 여야 한다)`, { pathList: ["kind"] });
 	}
 	if (!System.Number.isInteger(data.version) || data.version < 1) {
-		throw new System.Error("Scene3D: version 은 1 이상의 정수여야 한다.");
+		throw new SceneError3D("versionInvalid", "Scene3D: version 은 1 이상의 정수여야 한다.", { pathList: ["version"] });
 	}
 	if (data.version > SCENE3D_VERSION) {
-		throw new System.Error(`Scene3D: 이 엔진이 읽는 씬 파일은 ${SCENE3D_VERSION} 판까지다. (파일은 ${data.version} 판)`);
+		throw new SceneError3D("versionTooNew", `Scene3D: 이 엔진이 읽는 씬 파일은 ${SCENE3D_VERSION} 판까지다. (파일은 ${data.version} 판)`, { nameList: [SCENE3D_VERSION, data.version], pathList: ["version"] });
 	}
 	checkSceneRecord(data, SCENE_TABLE, "");
 	for (const section of System.Object.values(SceneSection3D)) {
@@ -967,7 +1000,7 @@ export function parseSceneText(jsonText) {
 	checkSceneNavigation(data.navigation);
 	const cameraNameSet = checkNames(data.cameras, "cameras");
 	if (typeof data.activeCamera === "string" && !cameraNameSet.has(data.activeCamera)) {
-		throw new System.Error(`Scene3D: activeCamera "${data.activeCamera}" 이(가) cameras 에 없다.`);
+		throw new SceneError3D("cameraMissing", `Scene3D: activeCamera "${data.activeCamera}" 이(가) cameras 에 없다.`, { nameList: [data.activeCamera], pathList: ["activeCamera"] });
 	}
 	const materialNameSet = checkNames(data.materials, "materials");
 	const objects = System.Array.isArray(data.objects) ? data.objects : [];
@@ -976,7 +1009,7 @@ export function parseSceneText(jsonText) {
 		checkSceneObject(object, `objects[${index}]`);
 		for (const materialName of readObjectMaterialNames(object)) {
 			if (!materialNameSet.has(materialName)) {
-				throw new System.Error(`Scene3D: 물체 "${object.name}" 의 재질 "${materialName}" 이(가) materials 에 없다.`);
+				throw new SceneError3D("materialMissing", `Scene3D: 물체 "${object.name}" 의 재질 "${materialName}" 이(가) materials 에 없다.`, { nameList: [materialName], pathList: [`objects "${object.name}"`] });
 			}
 		}
 	});

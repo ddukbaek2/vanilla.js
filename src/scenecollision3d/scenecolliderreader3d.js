@@ -8,6 +8,7 @@ import { Vector3 } from "../base/vector3.js";
 import { readFitTransform } from "../graphics3d/scene3dbounds.js";
 import { MESH_PARAMETER_TABLE, readFoliageTypes } from "../graphics3d/scene3ddocument.js";
 import { createSceneGeometry } from "../graphics3d/scene3dsettings.js";
+import { SceneError3D } from "../graphics3d/sceneerror3d.js";
 import { Box3D, Capsule3D, ConvexHull3D, HeightField3D, Sphere3D, TriangleMesh3D } from "../physics3d/geometry3d.js";
 import { SceneHash3D } from "./scenehash3d.js";
 
@@ -313,7 +314,7 @@ export class SceneColliderReader3D extends Object {
 	// 충돌 무리와 구역 상자 읽기.
 	//==============================================================================
 	/**
-	 * @param { Array<{ name: string, message: string }> | null } errorList - 짓지 못하는 물체의 까닭을 담을 목록. (null 이면 던진다)
+	 * @param { Array<{ name: string, error: Error }> | null } errorList - 짓지 못하는 물체의 까닭(SceneError3D)을 담을 목록. (null 이면 던진다)
 	 * @returns { { groupList: Array<object>, volumeList: Array<object> } } 무리 { key, object, shapeKey, position, rotation, settings, area, isIgnored, recipe 나 cell } 와 구역 상자 { key, shapeKey, position, rotation, area, recipe }.
 	 */
 	read(errorList = null) {
@@ -347,7 +348,7 @@ export class SceneColliderReader3D extends Object {
 				if (errorList === null) {
 					throw error;
 				}
-				errorList.push({ name: name, message: error.message });
+				errorList.push({ name: name, error: error });
 			}
 		}
 		for (const key of [...this.#sourceTable.keys()]) {
@@ -457,7 +458,7 @@ export class SceneColliderReader3D extends Object {
 		if (recipe.kind === "convexHull") {
 			geometry = ConvexHull3D.makeHullFromPositions(points, recipe.maximumVertices);
 			if (geometry === null) {
-				throw new System.Error(`Scene3D: 물체 "${group.object.getName()}" 의 볼록 다면체를 짓지 못했다. (부피가 없거나 수가 너무 크다, 납작한 것은 triangleMesh 나 box 로 적는다)`);
+				throw new SceneError3D("convexHullFailed", `Scene3D: 물체 "${group.object.getName()}" 의 볼록 다면체를 짓지 못했다. (부피가 없거나 수가 너무 크다, 납작한 것은 triangleMesh 나 box 로 적는다)`, { nameList: [group.object.getName()] });
 			}
 		}
 		else {
@@ -471,7 +472,7 @@ export class SceneColliderReader3D extends Object {
 			}
 			geometry = TriangleMesh3D.create(points, triangleIndices, recipe.isDoubleSided);
 			if (geometry === null) {
-				throw new System.Error(`Scene3D: 물체 "${group.object.getName()}" 의 충돌 메시를 짓지 못했다. (쓸 수 있는 세모가 없거나 수가 너무 크다)`);
+				throw new SceneError3D("triangleMeshFailed", `Scene3D: 물체 "${group.object.getName()}" 의 충돌 메시를 짓지 못했다. (쓸 수 있는 세모가 없거나 수가 너무 크다)`, { nameList: [group.object.getName()] });
 			}
 		}
 		this.#geometryTable.set(group.shapeKey, geometry);
@@ -524,7 +525,7 @@ export class SceneColliderReader3D extends Object {
 	#readRecordFrame(record) {
 		const frame = readFrame(record.worldMatrix.getElements());
 		if (frame === null) {
-			throw new System.Error(`Scene3D: 물체 "${record.data.name}" 의 충돌을 짓지 못했다. (배율이 0 인 축이 있거나 부모의 배율에 납작하게 눌렸다)`);
+			throw new SceneError3D("colliderFlat", `Scene3D: 물체 "${record.data.name}" 의 충돌을 짓지 못했다. (배율이 0 인 축이 있거나 부모의 배율에 납작하게 눌렸다)`, { nameList: [record.data.name] });
 		}
 		return frame;
 	}
@@ -785,7 +786,7 @@ export class SceneColliderReader3D extends Object {
 	//==============================================================================
 	#readSourceExtents(data, source) {
 		if (source.positions.length === 0) {
-			throw new System.Error(`Scene3D: 물체 "${data.name}" 의 모형에 메시가 없어 충돌의 크기를 재지 못했다. (collider 에 크기를 적는다)`);
+			throw new SceneError3D("colliderUnmeasured", `Scene3D: 물체 "${data.name}" 의 모형에 메시가 없어 충돌의 크기를 재지 못했다. (collider 에 크기를 적는다)`, { nameList: [data.name] });
 		}
 		const fit = this.#readFit(data, source);
 		return {

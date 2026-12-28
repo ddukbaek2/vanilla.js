@@ -590,6 +590,73 @@ const VIEWER_TEXT_TABLE = {
 	dropHint: ["모델(.glb, .vrm, .fbx)이나 씬(.scene3d.json)을 끌어다 놓으세요", "Drop a model (.glb, .vrm, .fbx) or a scene (.scene3d.json)"],
 	loading: ["읽는 중...", "Loading..."],
 	loadFailed: ["읽지 못했습니다", "Could not load"],
+	// 씬 오류. (엔진의 SceneError3D 의 코드마다, {0} 은 따옴표를 붙인 이름들, {1} 은 자리, {2} 와 {3} 은 첫째와 둘째 값)
+	sceneErrorNumberExpected: ["{1} 값은 숫자여야 합니다.", "{1} must be a number."],
+	sceneErrorBooleanExpected: ["{1} 값은 true 나 false 여야 합니다.", "{1} must be true or false."],
+	sceneErrorTextExpected: ["{1} 값은 텍스트여야 합니다.", "{1} must be text."],
+	sceneErrorFileExpected: ["{1} 에 파일 경로가 없습니다.", "{1} must be a file path."],
+	sceneErrorAmountExpected: ["{1} 값은 0 ~ 1 의 숫자나 true, false 여야 합니다.", "{1} must be a number from 0 to 1, true or false."],
+	sceneErrorDrawableExpected: ["{1} 값은 드로어블의 이름이나 번호여야 합니다.", "{1} must be the name or index of a drawable."],
+	sceneErrorArrayExpected: ["{1} 값은 배열이어야 합니다.", "{1} must be an array."],
+	sceneErrorObjectExpected: ["{1} 값은 객체여야 합니다.", "{1} must be an object."],
+	sceneErrorNumberArrayExpected: ["{1} 값은 숫자 배열이어야 합니다.", "{1} must be an array of numbers."],
+	sceneErrorWeightsExpected: ["{1} 값은 이름마다 숫자를 적은 객체여야 합니다.", "{1} must be an object of numbers by name."],
+	sceneErrorTextureExpected: ["{1} 값은 이미지 파일 경로나 file 을 적은 객체여야 합니다.", "{1} must be an image path or an object with a file."],
+	sceneErrorVectorExpected: ["{1} 값은 숫자 {2}개의 배열이어야 합니다.", "{1} must be an array of {2} numbers."],
+	sceneErrorChoiceExpected: ["{1} 값은 다음 중 하나여야 합니다: {0}.", "{1} must be one of: {0}."],
+	sceneErrorPositiveNumberExpected: ["{1} 값은 0보다 커야 합니다.", "{1} must be greater than 0."],
+	sceneErrorMinimumNumberExpected: ["{1} 값은 {2} 이상이어야 합니다.", "{1} must be {2} or more."],
+	sceneErrorNumberRangeExpected: ["{1} 값은 {2} ~ {3} 사이여야 합니다.", "{1} must be from {2} to {3}."],
+	sceneErrorIntegerRangeExpected: ["{1} 값은 {2} ~ {3} 사이의 정수여야 합니다.", "{1} must be a whole number from {2} to {3}."],
+	sceneErrorPositiveVectorExpected: ["{1} 값은 0보다 큰 숫자 {2}개의 배열이어야 합니다.", "{1} must be an array of {2} numbers greater than 0."],
+	sceneErrorItemCountExpected: ["{1} 에는 {2}개까지만 넣을 수 있습니다.", "{1} can hold up to {2} items."],
+	sceneErrorColorExpected: ["{1} 값은 \"#rrggbb\" 형식의 컬러여야 합니다.", "{1} must be a color like \"#rrggbb\"."],
+	sceneErrorFoliageColliderExpected: ["{1} 에 크기를 적은 box, sphere, capsule 이나 none 을 적으세요.", "{1} must be none, or a box, sphere or capsule with its size."],
+	sceneErrorFoliageLevelExpected: ["{1} 에는 model 과 mesh 중 하나만 있어야 합니다.", "{1} must have either a model or a mesh."],
+	sceneErrorMeshWithModel: ["{1} 에 모델과 메시가 함께 있습니다. 하나만 남기세요.", "{1} has both a model and a mesh. Keep only one."],
+	sceneErrorExcludedWithPrefab: ["{1} 은(는) 프리팹 인스턴스라 {0} 을(를) 넣을 수 없습니다.", "{1} is a prefab instance and cannot have {0}."],
+	sceneErrorExcludedWithTerrain: ["{1} 은(는) 지형이라 {0} 을(를) 넣을 수 없습니다.", "{1} is a terrain and cannot have {0}."],
+	sceneErrorExcludedWithFoliage: ["{1} 은(는) 폴리지라 {0} 을(를) 넣을 수 없습니다.", "{1} is foliage and cannot have {0}."],
+	sceneErrorColliderOnPrefab: ["{1}: 프리팹 인스턴스의 콜라이더는 끌 수만 있습니다(none). 모양은 프리팹 파일에서 정하세요.", "{1}: a prefab instance can only turn its colliders off (none). Set the shape in the prefab file."],
+	sceneErrorColliderOnFoliage: ["{1}: 폴리지의 콜라이더는 종류마다 정합니다.", "{1}: foliage colliders are set for each type."],
+	sceneErrorColliderOnTerrain: ["{1}: 지형의 콜라이더는 heightField 만 됩니다.", "{1}: a terrain can only use a heightField collider."],
+	sceneErrorHeightFieldWithoutTerrain: ["{1}: heightField 콜라이더는 지형에만 쓸 수 있습니다.", "{1}: a heightField collider only works on a terrain."],
+	sceneErrorColliderSizeMissing: ["{1}: 모델도 메시도 없는 오브젝트의 콜라이더에는 크기가 필요합니다.", "{1}: a collider on an object without a model or mesh needs a size."],
+	sceneErrorTerrainRotated: ["{1}: 지형은 회전할 수 없습니다.", "{1}: a terrain cannot be rotated."],
+	sceneErrorTerrainScaled: ["{1}: 지형은 스케일을 바꿀 수 없습니다. 지형의 크기를 바꾸세요.", "{1}: a terrain cannot be scaled. Change the terrain size instead."],
+	sceneErrorFoliageRotated: ["{1}: 폴리지는 회전할 수 없습니다.", "{1}: foliage cannot be rotated."],
+	sceneErrorFoliageScaled: ["{1}: 폴리지는 스케일을 바꿀 수 없습니다.", "{1}: foliage cannot be scaled."],
+	sceneErrorAreaRepeated: ["{1} 에 영역 {2} 이(가) 두 번 있습니다.", "{1} lists area {2} twice."],
+	sceneErrorFogIncomplete: ["{1} 이(가) 없습니다. 포그에는 컬러와 시작, 끝 거리가 모두 필요합니다.", "{1} is missing. Fog needs a color, a start distance and an end distance."],
+	sceneErrorNameMissing: ["이름이 없습니다. {1}", "The name is missing. {1}"],
+	sceneErrorNameRepeated: ["이름 {0} 이(가) 이미 있습니다. {1}", "The name {0} is already used. {1}"],
+	sceneErrorParentMissing: ["{1}: 부모 오브젝트 {0} 이(가) 없습니다.", "{1}: there is no parent object {0}."],
+	sceneErrorParentCycle: ["오브젝트 {0} 이(가) 자기 자신의 자식이 됩니다.", "Object {0} ends up under itself."],
+	sceneErrorCameraMissing: ["카메라 {0} 이(가) 없습니다.", "There is no camera {0}."],
+	sceneErrorObjectMissing: ["오브젝트 {0} 이(가) 없습니다.", "There is no object {0}."],
+	sceneErrorMaterialMissing: ["머티리얼 {0} 이(가) 없습니다. {1}", "There is no material {0}. {1}"],
+	sceneErrorMaterialInUse: ["오브젝트 \"{2}\" 에서 머티리얼 \"{3}\" 을(를) 쓰고 있습니다.", "Object \"{2}\" uses the material \"{3}\"."],
+	sceneErrorFileNotJson: ["JSON 파일이 아니거나 깨졌습니다. ({2})", "The file is not JSON or is damaged. ({2})"],
+	sceneErrorFileNotScene: ["3D 씬 파일이 아닙니다.", "This is not a 3D scene file."],
+	sceneErrorVersionInvalid: ["씬 파일의 버전이 잘못되었습니다.", "The scene file has an invalid version."],
+	sceneErrorVersionTooNew: ["더 새로운 버전({3})의 씬 파일입니다. 이 에디터는 버전 {2} 까지 읽습니다.", "The scene file has a newer version ({3}). This editor reads up to version {2}."],
+	sceneErrorFileUnreadable: ["파일 {1} 을(를) 읽지 못했습니다.", "Could not read {1}."],
+	sceneErrorTextureUnreadable: ["텍스처 {1} 을(를) 읽지 못했습니다.", "Could not read the texture {1}."],
+	sceneErrorModelUnreadable: ["모델 {1} 을(를) 읽지 못했습니다.", "Could not read the model {1}."],
+	sceneErrorModelToonUnreadable: ["모델 {1} 의 툰 머티리얼을 읽지 못했습니다.", "Could not read the toon materials of {1}."],
+	sceneErrorTerrainUnreadable: ["지형 파일 {1} 이(가) 깨졌거나 지형이 아닙니다.", "{1} is damaged or is not a terrain file."],
+	sceneErrorFoliageUnreadable: ["폴리지 파일 {1} 이(가) 깨졌거나 폴리지가 아닙니다.", "{1} is damaged or is not a foliage file."],
+	sceneErrorPrefabUnreadable: ["프리팹 {1} 을(를) 읽지 못했습니다.", "Could not read the prefab {1}."],
+	sceneErrorNavigationUnreadable: ["내비게이션 메시 {1} 이(가) 깨졌거나 내비게이션 메시가 아닙니다.", "{1} is damaged or is not a navigation mesh file."],
+	sceneErrorAsciiFbx: ["글자(ASCII)로 저장한 FBX 입니다. 이진(Binary) FBX 로 다시 내보내세요.", "It is an ASCII FBX. Export it again as a binary FBX."],
+	sceneErrorUnknownFormat: ["GLB 나 이진 FBX 파일이 아닙니다.", "It is not a GLB or binary FBX file."],
+	sceneErrorPrefabCycle: ["프리팹 안에 자기 자신이 들어 있습니다. ({1})", "The prefab contains itself. ({1})"],
+	sceneErrorPrefabReadOnly: ["프리팹 안의 {0} 은(는) 여기서 고칠 수 없습니다. 프리팹 파일을 고치세요.", "{0} is inside a prefab and cannot be edited here. Edit the prefab file."],
+	sceneErrorNavigationFileMissing: ["내비게이션 메시를 저장할 파일 경로가 없습니다.", "There is no file path for the navigation mesh."],
+	sceneErrorColliderFlat: ["오브젝트 {0} 의 콜라이더를 만들지 못했습니다. 스케일이 0 이거나 납작하게 눌린 축이 있습니다.", "Could not create the collider of {0}. Its scale is 0 or flattened on an axis."],
+	sceneErrorConvexHullFailed: ["오브젝트 {0} 의 컨벡스 콜라이더를 만들지 못했습니다. 부피가 없거나 너무 큽니다. 납작한 것에는 메시나 박스 콜라이더를 쓰세요.", "Could not create the convex collider of {0}. It has no volume or is too large. Use a mesh or box collider for flat shapes."],
+	sceneErrorTriangleMeshFailed: ["오브젝트 {0} 의 메시 콜라이더를 만들지 못했습니다. 쓸 수 있는 삼각형이 없거나 너무 큽니다.", "Could not create the mesh collider of {0}. It has no usable triangles or is too large."],
+	sceneErrorColliderUnmeasured: ["오브젝트 {0} 의 모델에 메시가 없어 콜라이더의 크기를 정하지 못했습니다. 크기를 직접 적으세요.", "The model of {0} has no mesh to measure. Enter the collider size yourself."],
 	ready: ["준비됨", "Ready"],
 	readyWithWarnings: ["준비됨, 다 읽지 못한 것이 있습니다", "Ready with warnings"],
 	modelWarning: ["{0}: {1}", "{0}: {1}"],
@@ -782,6 +849,28 @@ export function hasViewerText(name) {
  */
 export function readViewerText(name, valueList = []) {
 	return VIEWER_TEXT_TABLE[name][languageIndex].replace(/\{(\d)\}/g, (match, index) => String(valueList[System.Number(index)]));
+}
+
+//==============================================================================
+// 오류의 글. (엔진의 씬 오류면 코드로 고르고, 아니면 오류의 글 그대로)
+//==============================================================================
+/**
+ * @param { any } error - 던져진 오류. (SceneError3D 면 { code, nameList, pathList, cause })
+ * @returns { string } 지금 언어의 글.
+ */
+export function readErrorText(error) {
+	const textName = typeof error.code === "string" ? `sceneError${error.code.charAt(0).toUpperCase()}${error.code.slice(1)}` : "";
+	if (VIEWER_TEXT_TABLE[textName] === undefined) {
+		return error.message;
+	}
+	const { nameList = [], pathList = [], cause } = error;
+	const text = readViewerText(textName, [nameList.map((name) => `"${name}"`).join(", "), pathList.join(error.code === "prefabCycle" ? " → " : ", "), ...nameList]).trim();
+	if (cause === undefined || cause === null) {
+		return text;
+	}
+	// 안쪽의 까닭. (코드가 없는 한국어 글은 다른 언어의 화면에 내지 않는다)
+	const causeText = readErrorText(cause);
+	return languageIndex !== 0 && /[\uac00-\ud7a3]/.test(causeText) ? text : `${text} (${causeText.replace(/\.$/, "")})`;
 }
 
 //==============================================================================

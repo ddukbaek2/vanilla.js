@@ -22,6 +22,7 @@ import { ProceduralSky } from "./proceduralsky.js";
 import { ReflectionProbeGroup, ReflectionProbeRefresh } from "./reflectionprobe.js";
 import { readBoundsCenter, readBoundsRadius, readFitShadow, readFitTransform, readFitView, readPositionBounds, readSkinnedBounds, transformBounds, transformDirection, transformPosition, uniteBounds } from "./scene3dbounds.js";
 import { checkSceneAttachments, checkSceneCamera, checkSceneMaterial, checkSceneNavigation, checkSceneObject, checkSceneParents, checkSceneSection, cloneSceneValue, COMMON_DRAW_OPTION_TABLE, isDrawOrderFixed, isSameSceneValue, joinScenePath, mergeSceneRecord, parseSceneText, readFoliageLevels, readFoliageTypes, readMaterialType, readObjectMaterialNames, readTerrainLayers, readSceneDirectory, readSceneFileUrl, readScenePrefab, SCENE3D_KIND, SCENE3D_VERSION, SceneSection3D, TERRAIN_LAYER_TEXTURE_NAME_LIST, writeSceneText } from "./scene3ddocument.js";
+import { SceneError3D } from "./sceneerror3d.js";
 import { createFbxMaterialJson, readSceneFbx, readSceneModelFormat, writeSceneFbxTexture } from "./scene3dfbx.js";
 import { applyEnvironmentSettings, applyLightSettings, applyPointLights, applyPostProcessSettings, applyScreenOutlineSettings, applySkySettings, applyToonSettings, createMaterialOptions, createObjectLight, createPostProcess, createSceneGeometry, createScreenOutline, encodeDisplayColor, hasRemovedSetting, isGiven, readDrawOptions, readMaterialTextureEntries } from "./scene3dsettings.js";
 import { createTriangleSurface, readModelTriangles, readModelVertices, SceneFoliage, transformTriangles } from "./scene3dfoliage.js";
@@ -70,7 +71,7 @@ function readFileBytes(file, path) {
 	if (System.ArrayBuffer.isView(file)) {
 		return new System.Uint8Array(file.buffer, file.byteOffset, file.byteLength);
 	}
-	throw new System.Error(`Scene3D: 파일 ${path} 을(를) 읽지 못했다. (읽는 함수가 Uint8Array 를 돌려주지 않았다)`);
+	throw new SceneError3D("fileUnreadable", `Scene3D: 파일 ${path} 을(를) 읽지 못했다. (읽는 함수가 Uint8Array 를 돌려주지 않았다)`, { pathList: [path] });
 }
 
 //==============================================================================
@@ -863,7 +864,7 @@ export class Scene3D extends Object {
 		const readUrl = async (fileUrl) => {
 			const response = await System.fetch(fileUrl);
 			if (!isResponseSuccess(response, fileUrl)) {
-				throw new System.Error(`Scene3D: 파일을 받지 못했다. (${fileUrl}, ${response.status})`);
+				throw new SceneError3D("fileUnreadable", `Scene3D: 파일을 받지 못했다. (${fileUrl}, ${response.status})`, { pathList: [fileUrl] });
 			}
 			return new System.Uint8Array(await response.arrayBuffer());
 		};
@@ -1177,7 +1178,7 @@ export class Scene3D extends Object {
 	 */
 	setActiveCamera(name) {
 		if (!this.getCameraNameList().includes(name)) {
-			throw new System.Error(`Scene3D: 카메라 "${name}" 이(가) 없다.`);
+			throw new SceneError3D("cameraMissing", `Scene3D: 카메라 "${name}" 이(가) 없다.`, { nameList: [name] });
 		}
 		this.#data.activeCamera = name;
 	}
@@ -1310,7 +1311,7 @@ export class Scene3D extends Object {
 	 */
 	setMaterialSettings(name, values) {
 		if (this.#prefabMaterialTable.has(name)) {
-			throw new System.Error(`Scene3D: 프리팹 안의 재질은 고치지 못한다. ("${name}", 원본 파일을 고친다)`);
+			throw new SceneError3D("prefabReadOnly", `Scene3D: 프리팹 안의 재질은 고치지 못한다. ("${name}", 원본 파일을 고친다)`, { nameList: [name] });
 		}
 		const materials = this.#readList("materials");
 		const index = materials.findIndex((material) => material.name === name);
@@ -1346,16 +1347,16 @@ export class Scene3D extends Object {
 	renameMaterial(name, newName) {
 		const material = this.#readList("materials").find((entry) => entry.name === name);
 		if (material === undefined) {
-			throw new System.Error(`Scene3D: 재질 "${name}" 이(가) 없다.`);
+			throw new SceneError3D("materialMissing", `Scene3D: 재질 "${name}" 이(가) 없다.`, { nameList: [name] });
 		}
 		if (typeof newName !== "string" || newName === "") {
-			throw new System.Error("Scene3D: 재질의 name 이(가) 없다.");
+			throw new SceneError3D("nameMissing", "Scene3D: 재질의 name 이(가) 없다.");
 		}
 		if (newName === name) {
 			return;
 		}
 		if (this.getMaterialNameList().includes(newName) || this.#prefabMaterialTable.has(newName)) {
-			throw new System.Error(`Scene3D: 재질의 이름 "${newName}" 이(가) 겹친다.`);
+			throw new SceneError3D("nameRepeated", `Scene3D: 재질의 이름 "${newName}" 이(가) 겹친다.`, { nameList: [newName] });
 		}
 		for (const entry of new System.Set([material, ...this.#heldMaterialSet])) {
 			if (entry.name === name) {
@@ -1390,7 +1391,7 @@ export class Scene3D extends Object {
 	removeMaterial(name) {
 		const user = this.#recordList.find((record) => readObjectMaterialNames(record.data).includes(name));
 		if (user !== undefined) {
-			throw new System.Error(`Scene3D: 물체 "${user.data.name}" 이(가) 재질 "${name}" 을(를) 쓴다.`);
+			throw new SceneError3D("materialInUse", `Scene3D: 물체 "${user.data.name}" 이(가) 재질 "${name}" 을(를) 쓴다.`, { nameList: [user.data.name, name] });
 		}
 		this.#data.materials = this.#readList("materials").filter((material) => material.name !== name);
 		this.#deleteMaterialEntry(name);
@@ -1502,10 +1503,10 @@ export class Scene3D extends Object {
 		for (const settings of settingsList) {
 			const data = mergeSceneRecord(null, settings);
 			if (typeof data.name !== "string" || data.name === "") {
-				throw new System.Error("Scene3D: 물체의 name 이(가) 없다.");
+				throw new SceneError3D("nameMissing", "Scene3D: 물체의 name 이(가) 없다.");
 			}
 			if (this.#recordTable.has(data.name) || dataTable.has(data.name)) {
-				throw new System.Error(`Scene3D: 물체의 이름 "${data.name}" 이(가) 겹친다.`);
+				throw new SceneError3D("nameRepeated", `Scene3D: 물체의 이름 "${data.name}" 이(가) 겹친다.`, { nameList: [data.name] });
 			}
 			dataTable.set(data.name, data);
 		}
@@ -1551,7 +1552,7 @@ export class Scene3D extends Object {
 		return this.#changeObjects(settingsList.map((settings) => {
 			const record = this.#findRecord(settings.name);
 			if (record === null) {
-				throw new System.Error(`Scene3D: 물체 "${settings.name}" 이(가) 없다.`);
+				throw new SceneError3D("objectMissing", `Scene3D: 물체 "${settings.name}" 이(가) 없다.`, { nameList: [settings.name] });
 			}
 			return { record: record, values: settings };
 		}), false);
@@ -1577,10 +1578,10 @@ export class Scene3D extends Object {
 	renameObject(name, newName) {
 		const record = this.#findRecord(name);
 		if (record === null) {
-			throw new System.Error(`Scene3D: 물체 "${name}" 이(가) 없다.`);
+			throw new SceneError3D("objectMissing", `Scene3D: 물체 "${name}" 이(가) 없다.`, { nameList: [name] });
 		}
 		if (typeof newName !== "string" || newName === "") {
-			throw new System.Error("Scene3D: 물체의 name 이(가) 없다.");
+			throw new SceneError3D("nameMissing", "Scene3D: 물체의 name 이(가) 없다.");
 		}
 		this.#checkDocumentRecord(record);
 		if (newName === name) {
@@ -1588,7 +1589,7 @@ export class Scene3D extends Object {
 		}
 		for (const nextName of [newName, ...record.partList.map((part) => `${newName}/${part.partName}`)]) {
 			if (this.#recordTable.has(nextName)) {
-				throw new System.Error(`Scene3D: 물체의 이름 "${nextName}" 이(가) 겹친다.`);
+				throw new SceneError3D("nameRepeated", `Scene3D: 물체의 이름 "${nextName}" 이(가) 겹친다.`, { nameList: [nextName] });
 			}
 		}
 		for (const data of [...this.#recordList.map((entry) => entry.data), ...this.#heldObjectSet]) {
@@ -1646,7 +1647,7 @@ export class Scene3D extends Object {
 		for (const name of nameList) {
 			const record = this.#findRecord(name);
 			if (record === null) {
-				throw new System.Error(`Scene3D: 물체 "${name}" 이(가) 없다.`);
+				throw new SceneError3D("objectMissing", `Scene3D: 물체 "${name}" 이(가) 없다.`, { nameList: [name] });
 			}
 			this.#checkDocumentRecord(record);
 			movedSet.add(record);
@@ -2689,7 +2690,7 @@ export class Scene3D extends Object {
 	//==============================================================================
 	#checkDocumentRecord(record) {
 		if (record.root !== null) {
-			throw new System.Error(`Scene3D: 프리팹 안의 물체 "${record.data.name}" 은(는) 고치지 못한다. (원본 파일 ${record.root.data.prefab} 을(를) 고친다)`);
+			throw new SceneError3D("prefabReadOnly", `Scene3D: 프리팹 안의 물체 "${record.data.name}" 은(는) 고치지 못한다. (원본 파일 ${record.root.data.prefab} 을(를) 고친다)`, { nameList: [record.data.name], pathList: [record.root.data.prefab] });
 		}
 	}
 
@@ -2761,7 +2762,7 @@ export class Scene3D extends Object {
 				materialNameSet = materialNameSet !== null ? materialNameSet : new System.Set(this.getMaterialNameList());
 				for (const materialName of readObjectMaterialNames(data)) {
 					if (!materialNameSet.has(materialName)) {
-						throw new System.Error(`Scene3D: 물체 "${data.name}" 의 재질 "${materialName}" 이(가) 없다. 재질을 먼저 짓는다.`);
+						throw new SceneError3D("materialMissing", `Scene3D: 물체 "${data.name}" 의 재질 "${materialName}" 이(가) 없다. 재질을 먼저 짓는다.`, { nameList: [materialName], pathList: [`objects "${data.name}"`] });
 					}
 				}
 			}
@@ -2905,7 +2906,7 @@ export class Scene3D extends Object {
 			return fetchedPromise;
 		}
 		if (this.#readFile === null) {
-			throw new System.Error(`Scene3D: 파일 ${key} 을(를) 읽을 함수가 없다. (생성의 readFile 이나 setFileBytes)`);
+			throw new SceneError3D("fileUnreadable", `Scene3D: 파일 ${key} 을(를) 읽을 함수가 없다. (생성의 readFile 이나 setFileBytes)`, { pathList: [key] });
 		}
 		return readFileBytes(await this.#readFile(key), key);
 	}
@@ -3462,7 +3463,7 @@ export class Scene3D extends Object {
 			}
 			catch (error) {
 				this.#checkSerial(serial);
-				throw new System.Error(`Scene3D: 텍스처 ${file} 을(를) 풀지 못했다. (${error.message})`);
+				throw new SceneError3D("textureUnreadable", `Scene3D: 텍스처 ${file} 을(를) 풀지 못했다. (${error.message})`, { pathList: [file], cause: error });
 			}
 			this.#checkSerial(serial, () => this.#webGL2RenderingContext.deleteTexture(texture));
 			textureEntry = { key: key, texture: texture, count: 0 };
@@ -3666,7 +3667,7 @@ export class Scene3D extends Object {
 					throw error;
 				}
 				this.#checkSerial(serial);
-				throw new System.Error(`Scene3D: 모형 ${file} 을(를) 읽지 못했다. (${error.message})`);
+				throw new SceneError3D("modelUnreadable", `Scene3D: 모형 ${file} 을(를) 읽지 못했다. (${error.message})`, { pathList: [file], cause: error });
 			}
 			this.#checkSerial(serial, () => source.destroy());
 			if (isMtoonUsed) {
@@ -3676,7 +3677,7 @@ export class Scene3D extends Object {
 				catch (error) {
 					source.destroy();
 					this.#checkSerial(serial);
-					throw new System.Error(`Scene3D: 모형 ${file} 의 툰 재질을 읽지 못했다. (${error.message})`);
+					throw new SceneError3D("modelToonUnreadable", `Scene3D: 모형 ${file} 의 툰 재질을 읽지 못했다. (${error.message})`, { pathList: [file], cause: error });
 				}
 				this.#checkSerial(serial, () => {
 					source.destroy();
@@ -3802,7 +3803,7 @@ export class Scene3D extends Object {
 			const data = isFoliage ? FoliageData.createFromBytes(bytes) : TerrainData.createFromBytes(bytes);
 			if (data === null) {
 				const kindText = isFoliage ? "뿌리기" : "지형";
-				throw new System.Error(`Scene3D: ${kindText} ${file} 을(를) 읽지 못했다. (${kindText} 자료의 꼴이 아니거나 깨졌다)`);
+				throw new SceneError3D(isFoliage ? "foliageUnreadable" : "terrainUnreadable", `Scene3D: ${kindText} ${file} 을(를) 읽지 못했다. (${kindText} 자료의 꼴이 아니거나 깨졌다)`, { pathList: [file] });
 			}
 			dataEntry = { key: key, file: file, data: data, count: 0, isEdited: false, heightRevision: 0 };
 			this.#fieldDataTable.set(key, dataEntry);
@@ -3840,7 +3841,7 @@ export class Scene3D extends Object {
 						imageTable.set(file, await decodeImageBytes(bytes));
 					}
 					catch (error) {
-						throw new System.Error(`Scene3D: 텍스처 ${file} 을(를) 풀지 못했다. (${error.message})`);
+						throw new SceneError3D("textureUnreadable", `Scene3D: 텍스처 ${file} 을(를) 풀지 못했다. (${error.message})`, { pathList: [file], cause: error });
 					}
 					this.#checkSerial(serial);
 				}
@@ -4041,7 +4042,7 @@ export class Scene3D extends Object {
 				const name = part.data.name;
 				const otherRecord = this.#findRecord(name);
 				if (nameSet.has(name) || (otherRecord !== null && otherRecord.root !== record)) {
-					throw new System.Error(`Scene3D: 프리팹 ${record.data.prefab} 안의 물체의 이름 "${name}" 이(가) 겹친다.`);
+					throw new SceneError3D("nameRepeated", `Scene3D: 프리팹 ${record.data.prefab} 안의 물체의 이름 "${name}" 이(가) 겹친다.`, { nameList: [name], pathList: [record.data.prefab] });
 				}
 				nameSet.add(name);
 			}
@@ -4125,7 +4126,7 @@ export class Scene3D extends Object {
 		const file = joinScenePath("", owner.data.prefab);
 		const nextChainList = [...chainList, file];
 		if (chainList.includes(file)) {
-			throw new System.Error(`Scene3D: 프리팹이 자신을 품고 있다. (${nextChainList.join(" → ")})`);
+			throw new SceneError3D("prefabCycle", `Scene3D: 프리팹이 자신을 품고 있다. (${nextChainList.join(" → ")})`, { pathList: nextChainList });
 		}
 		const prefab = await this.#acquirePrefab(file, serial);
 		if (!fileList.includes(file)) {
@@ -4163,7 +4164,7 @@ export class Scene3D extends Object {
 			data = parseSceneText(new System.TextDecoder().decode(bytes));
 		}
 		catch (error) {
-			throw new System.Error(`Scene3D: 프리팹 ${file} 을(를) 읽지 못했다. (${error.message})`);
+			throw new SceneError3D("prefabUnreadable", `Scene3D: 프리팹 ${file} 을(를) 읽지 못했다. (${error.message})`, { pathList: [file], cause: error });
 		}
 		const colorSpace = isGiven(data.colorSpace) ? data.colorSpace : ColorSpace.gamma;
 		if (colorSpace !== this.#colorSpace) {

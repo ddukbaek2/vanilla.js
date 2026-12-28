@@ -39,6 +39,7 @@
 - 만든 뒤에 지형의 해상도, 크기, 높이 범위를 바꾼다. TerrainData.createResized 가 모양을 지켜 새 자료를 짓고, SceneObject3D.setTerrainData 가 씬의 지형을 그것으로 바꾸고 심은 것을 새 높이에 다시 붙인다.
 - 심은 풀을 비울 자리를 찾는다. SceneObject3D.findFoliageUnder 는 집이나 길 같은 물체의 아래와 속에 든 것, FoliageData.findUnsupportedInstances 는 구멍처럼 땅이 없어진 자리의 것, FoliageData.findUnfitInstances 는 나중에 길을 칠해 종류의 조건에 맞지 않게 된 것의 번호를 준다. removeInstances 로 지우고 되돌릴 수 있다.
 - 씬 에디터의 지형 붓에 구멍(6)을 더했다. 끌면 뚫리고 Shift 로 메운다. 지형 정보의 '크기와 해상도 바꾸기'로 만든 뒤에도 크기, 해상도, 높이 범위를 바꾼다. 심은 것은 새 땅에 다시 붙고, 땅이 없어진 자리의 것은 지워진다. 고른 집, 길, 바위의 '아래 폴리지 지우기'와 폴리지의 '조건 밖 지우기'로 풀을 비운다. 모두 실행 취소가 된다.
+- 씬 파일과 씬의 충돌, 길 찾기의 오류에 코드와 칸의 자리를 더했다. 던지는 것은 SceneError3D { code, nameList, pathList, text, cause } 이고 글은 그대로다. 게임과 도구가 화면의 언어로 옮겨 보일 수 있고, 씬 에디터의 영어 화면도 까닭을 영어로 보인다.
 
 ## 고친 것
 
