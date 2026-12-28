@@ -87,6 +87,32 @@ function readLightmapName(data) {
 }
 
 //==============================================================================
+// 충돌이 읽을 자리. (그리는 자리와 같고, 적힌 회전의 길이만 1 로 맞춘다)
+// - 그리는 자리는 적힌 회전을 그대로 쓴다. 소수 몇 자리로 적은 회전은 길이가 1 에서 조금 벗어나, 그대로 쓰면 러스트 엔진과 충돌 모양의 끝자리가 달라 구운 길 찾기 파일이 낡은 것으로 읽힌다.
+//==============================================================================
+function composeCollisionMatrix(parentRecord, data, worldMatrix) {
+	const isParentSame = parentRecord === null || parentRecord.collisionMatrix === parentRecord.worldMatrix;
+	if (isParentSame && !isGiven(data.rotation)) {
+		return worldMatrix;
+	}
+	const matrix = parentRecord !== null ? parentRecord.collisionMatrix.clone() : Matrix4.createIdentity();
+	if (isGiven(data.position)) {
+		matrix.translate(data.position[0], data.position[1], data.position[2]);
+	}
+	if (isGiven(data.rotation)) {
+		matrix.multiply(Matrix4.createRotationFromQuaternion(Quaternion.create(data.rotation[0], data.rotation[1], data.rotation[2], data.rotation[3]).normalize()));
+	}
+	if (isGiven(data.scale)) {
+		matrix.scale(data.scale[0], data.scale[1], data.scale[2]);
+	}
+	if (isGiven(data.terrain) || isGiven(data.foliage)) {
+		const elements = matrix.getElements(); // 지형과 뿌리기는 옮기기만 한다.
+		return Matrix4.createTranslation(elements[12], elements[13], elements[14]);
+	}
+	return matrix;
+}
+
+//==============================================================================
 // 래디언스 .hdr 파일인지. (첫머리의 "#?")
 //==============================================================================
 function isHdrFile(bytes) {
@@ -1974,6 +2000,7 @@ export class Scene3D extends Object {
 			worldMatrix = Matrix4.createTranslation(elements[12], elements[13], elements[14]);
 		}
 		record.worldMatrix = worldMatrix;
+		record.collisionMatrix = composeCollisionMatrix(parentRecord, data, worldMatrix);
 		record.isShown = isParentShown && data.isVisible !== false;
 		const restBounds = record.restBounds;
 		let modelMatrix = worldMatrix;
@@ -2043,7 +2070,7 @@ export class Scene3D extends Object {
 	// 충돌과 길 찾기가 읽을 물체들. (문서의 차례, 프리팹 안의 것은 놓은 물체 바로 뒤, 위층의 SceneColliderReader3D 가 읽는다)
 	//==============================================================================
 	/**
-	 * @returns { Array<object> } { object, data, worldMatrix, modelKey, terrain, foliage, root }. (modelKey 는 걸린 모형의 열쇠, terrain 과 foliage 는 자료 표의 칸 { key, data, heightRevision }, root 는 이 물체를 품은 프리팹을 놓은 물체의 값)
+	 * @returns { Array<object> } { object, data, worldMatrix, modelKey, terrain, foliage, root }. (worldMatrix 는 회전의 길이를 1 로 맞춘 자리, modelKey 는 걸린 모형의 열쇠, terrain 과 foliage 는 자료 표의 칸 { key, data, heightRevision }, root 는 이 물체를 품은 프리팹을 놓은 물체의 값)
 	 * @private
 	 */
 	readCollisionRecords() {
@@ -2051,7 +2078,7 @@ export class Scene3D extends Object {
 		return this.#recordList.map((record) => ({
 			object: record.object,
 			data: record.data,
-			worldMatrix: record.worldMatrix,
+			worldMatrix: record.collisionMatrix,
 			modelKey: record.modelEntry !== null ? record.sourceKey : "",
 			terrain: record.terrain !== null ? record.terrain.getDataEntry() : null,
 			foliage: record.foliage !== null ? record.foliage.getDataEntry() : null,
@@ -2291,6 +2318,7 @@ export class Scene3D extends Object {
 			appliedClipName: null, // 모형에 건 클립.
 			isPoseDirty: true,
 			worldMatrix: Matrix4.createIdentity(),
+			collisionMatrix: Matrix4.createIdentity(),
 			modelMatrix: Matrix4.createIdentity(),
 			worldBounds: null,
 			worldMotionBounds: null,

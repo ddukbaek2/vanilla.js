@@ -183,6 +183,22 @@ const result = await runCollisionPage(async () => {
 	output.forest = { shapeCount: forestPhysics.getShapeCount(), bodyCount: forestPhysics.getBodyCount(), instanceId: instanceId, changeCount: changeCount, firstDistance: hit.point.z, nextDistance: nextHit.point.z, createTime: createTime, idleTime: idleTime, cutTime: cutTime };
 	forest.destroy();
 
+	// 예제 scenewalk 의 맵. (구워 둔 파일이 지금 엔진이 굽는 것과 같고, 도는 자리끼리 모두 이어진다)
+	const ruins = await E.Scene3D.loadFromUrl(webGL2RenderingContext, "/examples/scenewalk/ruins.scene3d.json");
+	const ruinsNavigation = new E.SceneNavigation3D(ruins);
+	const ruinsMesh = await ruinsNavigation.loadBaked();
+	const ruinsBytes = new Uint8Array(await (await fetch("/examples/scenewalk/walk.navigation")).arrayBuffer());
+	const tourList = ruins.findObjectsByTag("tour").map((object) => object.getSettings().position).map(([x, y, z]) => vector(x, y, z));
+	const nextBytes = ruinsNavigation.build().toBytes();
+	output.ruins = {
+		isStale: ruinsNavigation.isStale(),
+		isSame: nextBytes.length === ruinsBytes.length && nextBytes.every((value, index) => value === ruinsBytes[index]),
+		tourCount: tourList.length,
+		statusList: tourList.map((point, index) => ruinsMesh.findPath(point, tourList[(index + 1) % tourList.length], ruinsNavigation.createQueryFilter()).status === E.NavigationPathStatus3D.complete),
+		pondStatus: ruinsMesh.findPath(tourList[0], vector(15, -0.3, 15), ruinsNavigation.createQueryFilter()).status === E.NavigationPathStatus3D.complete,
+	};
+	ruins.destroy();
+
 	output.lineCount = (await writeSceneCollisionDump(E, webGL2RenderingContext)).length;
 	return output;
 });
@@ -219,4 +235,7 @@ check(Math.abs(result.forest.firstDistance - 0.7) < 0.0001 && Math.abs(result.fo
 console.log(`심은 것 2 천 그루: 몸 ${result.forest.bodyCount}, 짓기 ${result.forest.createTime.toFixed(1)} ms, 바뀐 것 없이 맞추기 ${result.forest.idleTime.toFixed(2)} ms, 한 그루 베고 맞추기 ${result.forest.cutTime.toFixed(2)} ms`);
 check(result.forest.createTime < 1000, "짓는 시간");
 check(result.lineCount > 400, "덤프의 줄");
+checkEqual(JSON.stringify([result.ruins.isStale, result.ruins.isSame, result.ruins.tourCount]), JSON.stringify([false, true, 6]), "예제 scenewalk 의 구운 파일이 낡지 않고 다시 구운 것과 바이트까지 같음");
+check(result.ruins.statusList.every((isComplete) => isComplete), `도는 자리끼리 이어짐 (${result.ruins.statusList})`);
+check(!result.ruins.pondStatus, "막은 구역(물) 가운데로는 가지 못함");
 finish("씬의 충돌과 길 찾기");
