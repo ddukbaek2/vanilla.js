@@ -94,17 +94,20 @@ export async function writeHandle(handle, contents) {
 }
 
 //==============================================================================
+// 저장할 폴더 고르기. (그만두면 null)
+//==============================================================================
+export async function chooseFolder() {
+	return ignoreAbort(() => System.showDirectoryPicker({ mode: "readwrite" }));
+}
+
+//==============================================================================
 // 폴더에 씬과 딸린 파일 함께 쓰기. (경로의 폴더까지 만든다)
 //==============================================================================
 /**
+ * @param { FileSystemDirectoryHandle } rootHandle - 고른 폴더.
  * @param { Map<string, any> } fileTable - 경로 → 내용.
- * @returns { Promise<string | null> } 쓴 폴더의 이름. (고르지 않으면 null)
  */
-export async function writeFolder(fileTable) {
-	const rootHandle = await ignoreAbort(() => System.showDirectoryPicker({ mode: "readwrite" }));
-	if (rootHandle === null) {
-		return null;
-	}
+export async function writeFolder(rootHandle, fileTable) {
 	for (const [path, contents] of fileTable) {
 		const nameList = path.split("/");
 		let directoryHandle = rootHandle;
@@ -113,7 +116,6 @@ export async function writeFolder(fileTable) {
 		}
 		await writeHandle(await directoryHandle.getFileHandle(nameList[nameList.length - 1], { create: true }), contents);
 	}
-	return rootHandle.name;
 }
 
 //==============================================================================

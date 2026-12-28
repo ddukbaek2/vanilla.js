@@ -105,12 +105,12 @@ h1, h2, h3, p, dl, dd { margin: 0; }
 .timeFill::after { content: ""; position: absolute; right: -5px; top: -6px; width: 3px; height: 16px; border-radius: 2px; background: var(--text); transform: translateX(-4px); }
 .timeText { font-variant-numeric: tabular-nums; min-width: 82px; text-align: right; color: var(--quiet); }
 
-.startPanel { position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%); width: min(780px, calc(100% - 32px)); max-height: calc(100% - 60px); overflow-y: auto; padding: 20px 22px 18px; background: rgba(27,27,28,0.95); border-radius: 10px; box-shadow: 0 18px 60px rgba(0,0,0,0.45); }
+.startPanel { position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%); width: min(900px, calc(100% - 32px)); max-height: calc(100% - 60px); overflow-y: auto; padding: 20px 22px 18px; background: rgba(27,27,28,0.95); border-radius: 10px; box-shadow: 0 18px 60px rgba(0,0,0,0.45); }
 .startPanel header { display: flex; align-items: center; justify-content: space-between; }
 .startPanel h1 { font-size: 21px; font-weight: 680; letter-spacing: -0.01em; }
 .startPanel > p { color: var(--quiet); margin: 4px 0 14px; max-width: 62ch; user-select: text; }
-.templateGrid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; }
-.dialog .templateGrid { grid-template-columns: repeat(3, 1fr); gap: 14px; }
+.templateGrid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 10px; }
+.dialog .templateGrid { grid-template-columns: repeat(4, 1fr); gap: 14px; }
 .templateCard { text-align: left; display: flex; flex-direction: column; border-radius: 6px; padding: 0 0 4px; }
 .templateCard img { width: 100%; height: auto; aspect-ratio: 3 / 2; object-fit: cover; border-radius: 5px; display: block; background: var(--field); }
 .templateCard:hover img { box-shadow: 0 0 0 2px var(--gold); }
@@ -252,6 +252,23 @@ h1, h2, h3, p, dl, dd { margin: 0; }
 .textField:focus { background: var(--ground); box-shadow: 0 0 0 1px var(--gold); outline: none; }
 .textField::placeholder { color: var(--quiet); }
 .textField.isWrong { box-shadow: 0 0 0 1px var(--danger); }
+.brushGrid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 3px; padding: 3px; margin: 2px 0 4px; border-radius: 6px; background: var(--ground); }
+.brushButton { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; height: 48px; min-width: 0; border-radius: 4px; color: var(--quiet); font-size: 11px; white-space: nowrap; overflow: hidden; }
+.brushButton:hover { color: var(--text); background: var(--field); }
+.brushButton[aria-pressed=true] { color: var(--gold); background: var(--goldWash); }
+.terrainLayers { display: grid; grid-template-columns: repeat(auto-fill, minmax(58px, 1fr)); gap: 6px; padding: 3px 0 2px; }
+.layerCard { display: flex; flex-direction: column; gap: 3px; min-width: 0; padding: 0; text-align: center; }
+.layerPicture { display: grid; place-items: center; width: 100%; aspect-ratio: 1; border-radius: 5px; background-color: var(--field); background-size: cover; background-blend-mode: multiply; color: var(--quiet); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.08); }
+.layerCard:hover .layerPicture { box-shadow: inset 0 0 0 1px rgba(255,255,255,0.45); }
+.layerCard[aria-pressed=true] .layerPicture { box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--gold); }
+.layerCard[aria-pressed=true] .layerName { color: var(--gold); }
+.layerCard.isAdding .layerPicture { background: none; box-shadow: inset 0 0 0 1px var(--edge); }
+.layerCard.isAdding:hover .layerPicture { background: var(--field); color: var(--text); }
+.layerCard:disabled { opacity: 0.35; }
+.layerName { font-size: 11px; color: var(--quiet); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.removeLayer { height: 24px; min-width: 26px; padding: 0; }
+.terrainBody .row { min-height: 34px; } .terrainBody .rowLabel { max-width: none; } .terrainBody .numberField, .terrainBody .selectField { height: 28px; }
+.dialogGuide { color: var(--quiet); font-size: 12px; padding-top: 10px; line-height: 1.55; }
 .dataRow { display: flex; align-items: center; gap: 4px; min-height: 28px; }
 .dataRow .textField:first-child { flex: 0 1 38%; }
 .dataRow .button { height: 24px; min-width: 24px; padding: 0; }
