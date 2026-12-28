@@ -143,8 +143,13 @@ export class JointBlockBuffer extends System.Object {
 		}
 		const boundBuffer = webGL2RenderingContext.getIndexedParameter(webGL2RenderingContext.UNIFORM_BUFFER_BINDING, JOINT_BLOCK_BINDING);
 		if (boundBuffer === null) {
-			const liveBuffer = liveBufferList[liveBufferList.length - 1];
-			liveBuffer.bind();
+			// 컨텍스트를 잃었다 되살린 뒤에는 지우지 않고 버린 렌더러의 버퍼가 목록에 남는다. 새 컨텍스트의 것이 아니라 묶을 수 없으니 뺀다.
+			while (liveBufferList.length > 0 && !webGL2RenderingContext.isBuffer(liveBufferList[liveBufferList.length - 1].#buffer)) {
+				liveBufferList.pop();
+			}
+			if (liveBufferList.length > 0) {
+				liveBufferList[liveBufferList.length - 1].bind();
+			}
 		}
 	}
 }
