@@ -7,6 +7,7 @@
 // - 5. 이어받은 재질: Unlit 이 FBX 의 바탕색과 그림을 바르게(뒤집지 않고) 쓴다.
 // - 6. 왕복과 지우기: 저장한 글을 다시 읽으면 화면이 바이트까지 같고, 지우면 텍스처가 남지 않는다.
 // - 7. 저장소의 스킨 모형(mannequin.fbx)이 빈 자리에 1.8 로 선다.
+// - 8. 블렌드 셰이프: 가중치 칸과 DeformPercent 의 클립이 같은 화면을 낸다. 다른 파일의 클립은 타깃의 이름으로 맞춘다.
 // - 러스트 판(vanilla-engine) src/graphics3d/scene3dfbx.rs 의 시험이 같은 기준이다.
 //   puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
 //==============================================================================
@@ -18,6 +19,7 @@ import { createRequire } from "node:module";
 import { check, checkEqual, checkNear, finish } from "../testcheck.mjs";
 import { gotoPage, launchBrowser } from "../chromepage.mjs";
 import { createPatternPng, createTestFbx } from "./fbxfixture.mjs";
+import { createRigTable } from "./fbxrigfixture.mjs";
 import { Matrix4 } from "../../src/base/matrix4.js";
 import { createQuaternionFromFbxEuler } from "../../src/graphics3d/skinnedmodel.js";
 import { readSceneFbx, readSceneModelFormat } from "../../src/graphics3d/scene3dfbx.js";
@@ -89,6 +91,7 @@ const virtualFileTable = {
 	"targa/box.fbx": createTestFbx({ imageBytes: Buffer.from([0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 24, 0, 1, 2, 3]), imageFileName: "pattern.tga", imageRelativeName: "pattern.tga" }),
 	"empty.fbx": createTestFbx({ hasMesh: false }),
 	"ascii.fbx": asciiFbx,
+	...createRigTable(),
 	"mannequin.fbx": fs.readFileSync(path.join(repositoryPath, "examples/ancientmountain/assets/mannequin.fbx")),
 };
 const server = http.createServer((request, response) => {
@@ -232,6 +235,25 @@ try {
 		result.mannequinRange = [rowList[0], rowList[rowList.length - 1]].map((y) => (y - 120) / 240 * 2.4 + 1);
 		result.warningTable.mannequin = slotScene.findSlot().getModelWarningList();
 		slotScene.destroy();
+
+		// 8. 블렌드 셰이프.
+		const drawMorph = async (object) => {
+			const data = createData("morph.fbx", object);
+			data.cameras = [{ name: "main", isOrthographic: true, orthographicHeight: 3, eyePosition: [1, 1.5, 5], targetPosition: [1, 1.5, 0], nearDistance: 0.1, farDistance: 20 }];
+			const morphScene = await createScene(data);
+			return { morphScene, morphPixels: drawScene(morphScene) };
+		};
+		const flat = await drawMorph({ morphWeights: { Smile: 0, Blink: 0, Frown: 0 } });
+		const smile = await drawMorph({ morphWeights: { Smile: 0.5, Blink: 1, Frown: 0 } });
+		const talk = await drawMorph({ animation: { clip: "Talk", time: 0.5, isPlaying: false } });
+		result.morphDifferenceList = [measureDifference(flat.morphPixels, smile.morphPixels), measureDifference(smile.morphPixels, talk.morphPixels)];
+		const model = talk.morphScene.findObject("model").getModel();
+		await model.addAnimationsFromFbxBytes((await readFile("morphreversed.fbx")).buffer, "Other");
+		model.playAnimation("Other", 0);
+		model.setAnimationTime(0.75);
+		model.update(0);
+		result.morphWeightList = ["Smile", "Blink", "Frown"].map((name) => model.getMorphWeight(name));
+		[flat, smile, talk].forEach(({ morphScene }) => morphScene.destroy());
 		result.error = gl.getError();
 		return result;
 	});
@@ -258,6 +280,9 @@ try {
 	checkNear(result.mannequinRange[0], 0, 0.03, "마네킹의 바닥");
 	checkNear(result.mannequinRange[1], 1.8, 0.03, "마네킹의 키");
 	checkEqual(result.warningTable.mannequin.length, 0, "마네킹의 알림");
+	check(result.morphDifferenceList[0] > 500, "가중치로 모습이 바뀐다: " + result.morphDifferenceList[0]);
+	checkEqual(result.morphDifferenceList[1], 0, "가중치 칸과 클립의 화면");
+	checkNear(result.morphWeightList, [0, 0.5, 0], 1e-6, "차례와 이름이 다른 파일의 가중치");
 	checkEqual(result.error, 0, "GL 오류");
 	checkEqual(pageErrorList.join("\n"), "", "페이지 오류");
 	await page.close();

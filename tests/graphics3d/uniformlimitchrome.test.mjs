@@ -154,7 +154,7 @@ try {
 		const { ToonRenderer, ToonMaterial, ToonInstanceLayout, ToonScreenOutline, ToonVfx, ToonPostProcess, ToonToneMapping, ShadowMap, ShadowAtlas, SkinnedModelRenderer, HumanSkinRenderer, AmbientOcclusionEffect, SubsurfaceScatteringEffect, BloomEffect, MultiLevelBloomEffect, composeToonProgramSources, readToonSolidSamplerCount, TOON_MAXIMUM_SOLID_SAMPLERS, TOON_MAXIMUM_MATERIAL_TEXTURES, ShaderProgram, ShaderLibrary, ShadowFilter } = engine;
 		// 몸 기능 갈래 이름. (그리기 낱말 다음 빛 낱말, 엔진의 TOON_DRAW_FEATURE_LIST 와 TOON_LIGHT_FEATURE_LIST 차례)
 		const drawFeatureNameList = ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "shadow", "normalMap", "boxProjection", "maskTexture", "shadeColorTexture", "faceShadowTexture", "hairHighlight", "hairShiftTexture", "alphaTest", "shadeGrade", "maximumBrightness", "vertexShade", "sunOverride", "rampRowControl", "matcapTransform", "matcapNormalTexture", "hatching", "parallax", "emissionAnimation", "dissolve", "characterShadow", "shadowExtinction", "surfaceCoverage"];
-		const lightFeatureNameList = ["rampTexture", "shadeStops", "rim", "shadeRim", "intensityLimit", "pointSpot", "pointDecay", "pointRange", "pointLights", "specular", "softShadow", "shadowCompare", "rampRows", "specularRamp", "rimShade", "backlight", "environmentDiffuse", "lightProbeDiffuse"];
+		const lightFeatureNameList = ["rampTexture", "shadeStops", "rim", "shadeRim", "intensityLimit", "pointSpot", "pointDecay", "pointRange", "pointLights", "specular", "softShadow", "shadowCompare", "rampRows", "specularRamp", "rimShade", "backlight", "environmentDiffuse", "lightProbeDiffuse", "rimLift"];
 		const featureNameList = drawFeatureNameList.concat(lightFeatureNameList);
 		const instanceLayout = new ToonInstanceLayout([{ name: "instanceMatrix", size: 16 }, { name: "instanceTint", size: 4 }, { name: "instanceLineId", size: 1 }]);
 		const material = new ToonMaterial({ name: "probe", surfaceChunk: "void applySurface(inout ToonSurface surface) { surface.baseColor *= 0.8; }" });
@@ -167,7 +167,7 @@ try {
 		});
 		const samplerCheck = { built: 0, skipped: 0, mismatch: [] };
 		// 더하는 갈래(켤 때만 몸 글에 들어가는 것)는 지울 갈래에 없으면 켠다. (다른 갈래와 같은 뜻: 목록에 없는 갈래는 켠 것, rampRows 와 rampRowControl, 두 매트캡 갈래, 캐릭터 그림자 칸과 그림자 꿰뚫음은 기대는 갈래가 지워지면 엔진이 넣지 않는다)
-		const addedFeatureNameList = ["shadeGrade", "maximumBrightness", "vertexShade", "sunOverride", "rampRowControl", "matcapTransform", "matcapNormalTexture", "hatching", "parallax", "emissionAnimation", "dissolve", "characterShadow", "shadowExtinction", "surfaceCoverage", "rampRows", "specularRamp", "rimShade", "backlight", "environmentDiffuse", "lightProbeDiffuse", "ambientOcclusionColor"];
+		const addedFeatureNameList = ["shadeGrade", "maximumBrightness", "vertexShade", "sunOverride", "rampRowControl", "matcapTransform", "matcapNormalTexture", "hatching", "parallax", "emissionAnimation", "dissolve", "characterShadow", "shadowExtinction", "surfaceCoverage", "rampRows", "specularRamp", "rimShade", "backlight", "environmentDiffuse", "lightProbeDiffuse", "ambientOcclusionColor", "rimLift"];
 		const buildSources = (sourceMaterial, layout, isAmbientOcclusion, disabledFeatures, isMorphed) => {
 			const enabledFeatures = addedFeatureNameList.filter((name) => !disabledFeatures.includes(name));
 			const sources = composeToonProgramSources(sourceMaterial, layout, isAmbientOcclusion, undefined, disabledFeatures, isMorphed, false, enabledFeatures);
@@ -213,6 +213,20 @@ try {
 				for (const disabledFeatures of samplerFeatureSetList) {
 					buildSources(sourceMaterial, null, isAmbientOcclusion, disabledFeatures, false);
 				}
+			}
+		}
+		// 텍스처 좌표의 움직임: 마스크가 샘플러 하나라 다른 더하는 갈래를 모두 켠 몸(열여섯)에는 들지 않는다. 기본 갈래를 모두 켠 몸에 혼자 켠 것을 모서리 어둠, 인스턴스 꼴, 모프 타깃과 짓는다.
+		for (const [layout, isAmbientOcclusion, isMorphed] of [[null, false, false], [instanceLayout, true, true]]) {
+			const sources = composeToonProgramSources(material, layout, isAmbientOcclusion, undefined, [], isMorphed, false, ["uvMotion"]);
+			expectedSolidSamplers = readToonSolidSamplerCount(material, isAmbientOcclusion, [], ["uvMotion"]);
+			new ShaderProgram(gl, sources.solidVertexShader, sources.solidFragmentShader, sources.attributeLocationTable);
+			expectedSolidSamplers = -1;
+			samplerCheck.built += 1;
+			const depthSources = composeToonProgramSources(null, layout, false, undefined, [], isMorphed, false, [], [], ["dissolve", "uvMotion"]);
+			new ShaderProgram(gl, depthSources.depthAlphaTestVertexShader, depthSources.depthAlphaTestFragmentShader, depthSources.attributeLocationTable);
+			for (const outlineFeatures of [["outlineWidthTexture"], ["outlineColorTexture"], ["outlineBaseColor"], ["outlineWidthTexture", "outlineColorTexture", "outlineBaseColor", "dissolve", "outlineVertexDepth"]]) {
+				const outlineSources = composeToonProgramSources(null, layout, false, undefined, [], isMorphed, false, [], [...outlineFeatures, "uvMotion"]);
+				new ShaderProgram(gl, outlineSources.outlineVertexShader, outlineSources.outlineFragmentShader, outlineSources.attributeLocationTable);
 			}
 		}
 		// 바깥선 갈래: 하나씩 켠 것과, 모두 켠 것의 인스턴스 꼴과 모프 타깃 조합. (굵기 텍스처는 바깥선 정점 셰이더의 샘플러, 색 텍스처와 바탕색은 조각 셰이더의 샘플러)

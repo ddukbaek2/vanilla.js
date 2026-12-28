@@ -159,7 +159,7 @@ try {
 			light: { sunDirection: [-0.5, -1, -0.4], sunColor: [1, 0.95, 0.9], skyColor: [0.3, 0.35, 0.45], groundColor: [0.2, 0.18, 0.15], fillDirection: [0.8, -0.2, -0.5], fillColor: [0.1, 0.12, 0.2], pointLights: pointLights },
 			environment: { sky: { zenithColor: [0.2, 0.3, 0.6] }, reflectionResolution: 32, isSkyVisible: true, exposure: 0.8, backgroundColor: [0.1, 0.2, 0.3] },
 			shadow: { resolution: 512, filter: "pcss16", strength: 0.8, depthBias: 1.5, normalBias: 1, focusPosition: [0, 0.5, 0], extent: 4, nearDistance: 0.5, farDistance: 20, atlas: { resolution: 512, tileResolution: 128 } },
-			toon: { shade: { step: 0.45, feather: 0.05, color: [0.5, 0.4, 0.6] }, rimLight: { color: [0.3, 0.3, 0.4], power: 4, feather: 0.4 } },
+			toon: { shade: { step: 0.45, feather: 0.05, color: [0.5, 0.4, 0.6] }, rimLight: { color: [0.3, 0.3, 0.4], power: 4, feather: 0.4, lift: 0.1 } },
 			postProcess: { sampleCount: 4, depthBits: 24, exposure: 1.1, toneMapping: "neutral", bloom: bloom, ambientOcclusion: { isEnabled: true, intensity: 0.6, radius: 0.3 }, vignetteStrength: 0.2, colorGrade: { saturation: 0.9, contrast: 1.05 }, fxaa: { isEnabled: true, sharpenStrength: 0.2 } },
 			screenOutline: { color: [0.2, 0.05, 0.05, 1], width: 1.5, crease: { angle: 50, width: 1, opacity: 0.5 } },
 			materials: [
@@ -196,6 +196,7 @@ try {
 		const lightResponse = lightSet.getLightResponse();
 		lightResponse.setShade({ step: 0.45, feather: 0.05, color: [0.5, 0.4, 0.6] });
 		lightResponse.setRimLight([0.3, 0.3, 0.4], 4, 0.4);
+		lightResponse.setRimLift(0.1);
 		const createMesh = (geometry) => {
 			const builder = new MeshBuilder();
 			builder.addPart(geometry, Matrix4.createIdentity(), "#ffffff", { hasOutline: false });

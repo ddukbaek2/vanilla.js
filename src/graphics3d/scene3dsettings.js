@@ -188,6 +188,7 @@ export function applyToonSettings(renderer, settings, rampTexture) {
 	const defaults = new ToonLightResponse();
 	const rimLight = { ...defaults.getRimLight(), ...readGivenValues(readGroup(settings, "rimLight")) };
 	lightResponse.setRimLight(rimLight.color, rimLight.power, rimLight.feather, rimLight.lightMask);
+	lightResponse.setRimLift(readValue(readGroup(settings, "rimLight"), "lift", defaults.getRimLift()));
 	const shadeRimLight = { ...defaults.getShadeRimLight(), ...readGivenValues(readGroup(settings, "shadeRimLight")) };
 	lightResponse.setShadeRimLight(shadeRimLight.color, shadeRimLight.power);
 	const rimShade = { ...defaults.getRimShade(), ...readGivenValues(readGroup(settings, "rimShade")) };

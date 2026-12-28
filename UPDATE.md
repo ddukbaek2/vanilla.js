@@ -5,6 +5,11 @@
 ## 새 기능
 
 - 3D 씬 파일이 바이너리 FBX 모형을 읽는다. GLB 와 VRM 을 적던 자리에 .fbx 를 그대로 적는다. 파일에 적힌 단위와 축을 미터와 +Y 위로 맞추고, 뼈대가 없는 메시도 그린다. 바깥 텍스처는 파일에 적힌 상대 경로와 모형 옆에서 찾고, 찾지 못한 것은 빼고 그린 뒤 SceneObject3D.getModelWarningList 이 알려 준다.
+- FBX 의 블렌드 셰이프를 모프 타깃으로 읽고 DeformPercent 애니메이션도 재생한다. 노드의 회전 차례, 앞뒤 회전, 회전과 크기의 중심도 따르며, 다 읽지 못한 것은 SceneObject3D.getModelWarningList 이 이름과 함께 알려 준다.
+- VRM 의 툰 재질(MToon 1.0 과 0.x)을 읽어 툰 렌더러로 그린다. 그늘 색과 띠, 바깥선, 림, 매트캡, 이미시브, 텍스처 흐름과 회전과 마스크가 나온다. 뼈대가 있는 모형은 SkinnedModel.loadFromBytes 의 isMtoonFollowed 와 MtoonMaterialSet.loadForSkinnedModel 로 짓는다.
+- 툰 재질에 림 들기(ToonLightResponse.setRimLift)와 텍스처 회전, 마스크(그리기 꼴의 uvMotion)를 더했다. 켜지 않은 재질의 셰이더는 전과 같다. 3D 씬 파일의 toon.rimLight 에 lift 를 적는다.
+- FBX 애니메이션에서 X, Y, Z 가운데 커브가 없는 축이 0 으로 떨어지던 것을 고쳤다. 파일이 적은 값이나 노드의 처음 값에 머문다.
+- glTF 의 KHR_texture_transform 에 회전이 있으면 텍스처가 반대로 돌던 것을 고쳤다. 크로노스의 시험 모형(TextureTransformTest)과 같은 방향이다. 회전이 없는 모형의 화면은 전과 같다.
 - 씬 뷰어를 씬 에디터(Scene Editor)로 바꿨다. 기본 도형, 라이트, 카메라, 모델(GLB, VRM, FBX 와 그 텍스처)을 끌어다 놓아 3D 씬을 배치한다. 이동/회전/스케일 기즈모, 그리드와 버텍스 스냅, 하이어라키(그룹, 부모 바꾸기, 숨기기, 잠그기), 인스펙터, 머티리얼, 실행 취소, 씬 템플릿 여섯을 갖추고, 저장한 씬을 다시 열면 같은 화면이 나온다. 도구의 주소와 폴더 이름(tools/sceneviewer), 주소 꼬리(scene, model, clip, time, lang, capture), capture 로 찍은 그림은 전과 같다.
 
 ## 고친 것

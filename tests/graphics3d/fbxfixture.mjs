@@ -7,24 +7,24 @@
 //==============================================================================
 import zlib from "node:zlib";
 
-const FBX_SECOND = 46186158000n;
+export const FBX_SECOND = 46186158000n;
 
 //==============================================================================
 // 프로퍼티와 노드 적기. (7.4 형식, 32 비트 오프셋)
 //==============================================================================
-const writeLong = (value) => {
+export const writeLong = (value) => {
 	const buffer = Buffer.alloc(9);
 	buffer.write("L");
 	buffer.writeBigInt64LE(BigInt(value), 1);
 	return buffer;
 };
-const writeDouble = (value) => {
+export const writeDouble = (value) => {
 	const buffer = Buffer.alloc(9);
 	buffer.write("D");
 	buffer.writeDoubleLE(value, 1);
 	return buffer;
 };
-const writeInteger = (value) => {
+export const writeInteger = (value) => {
 	const buffer = Buffer.alloc(5);
 	buffer.write("I");
 	buffer.writeInt32LE(value, 1);
@@ -36,8 +36,8 @@ const writeBlock = (typeCode, bytes) => {
 	head.writeUInt32LE(bytes.length, 1);
 	return Buffer.concat([head, bytes]);
 };
-const writeText = (value) => writeBlock("S", Buffer.from(value));
-const writeArray = (typeCode, typedArray) => {
+export const writeText = (value) => writeBlock("S", Buffer.from(value));
+export const writeArray = (typeCode, typedArray) => {
 	const head = Buffer.alloc(13);
 	head.write(typeCode);
 	head.writeUInt32LE(typedArray.length, 1);
@@ -45,9 +45,9 @@ const writeArray = (typeCode, typedArray) => {
 	head.writeUInt32LE(typedArray.byteLength, 9);
 	return Buffer.concat([head, Buffer.from(typedArray.buffer, typedArray.byteOffset, typedArray.byteLength)]);
 };
-const createNode = (name, propertyList = [], children = []) => ({ name, propertyList, children });
-const createPropertyRecord = (name, type, valueList) => createNode("P", [writeText(name), writeText(type), writeText(""), writeText("A"), ...valueList]);
-const createVectorRecord = (name, vector) => createPropertyRecord(name, name, vector.map(writeDouble));
+export const createNode = (name, propertyList = [], children = []) => ({ name, propertyList, children });
+export const createPropertyRecord = (name, type, valueList) => createNode("P", [writeText(name), writeText(type), writeText(""), writeText("A"), ...valueList]);
+export const createVectorRecord = (name, vector) => createPropertyRecord(name, name, vector.map(writeDouble));
 
 function encodeNode(node, startOffset) {
 	const propertyBytes = Buffer.concat(node.propertyList);
@@ -70,6 +70,29 @@ function encodeNode(node, startOffset) {
 	header.writeUInt8(node.name.length, 12);
 	header.write(node.name, 13);
 	return Buffer.concat([header, propertyBytes, ...childBytesList]);
+}
+
+//==============================================================================
+// 최상위 노드들을 파일로.
+//==============================================================================
+export function encodeFbx(topNodeList) {
+	const version = Buffer.alloc(4);
+	version.writeUInt32LE(7400);
+	const partList = [Buffer.from("Kaydara FBX Binary  \u0000\u001a\u0000"), version];
+	let offset = 27;
+	for (const node of topNodeList) {
+		const bytes = encodeNode(node, offset);
+		partList.push(bytes);
+		offset += bytes.length;
+	}
+	return Buffer.concat([...partList, Buffer.alloc(13), Buffer.alloc(176)]);
+}
+
+//==============================================================================
+// 커넥션 목록의 노드. ([종류, 보내는 id, 받는 id, 프로퍼티 이름])
+//==============================================================================
+export function createConnectionsNode(connectionList) {
+	return createNode("Connections", [], connectionList.map(([type, sourceId, targetId, propertyName]) => createNode("C", [writeText(type), writeLong(sourceId), writeLong(targetId), ...(propertyName !== undefined ? [writeText(propertyName)] : [])])));
 }
 
 //==============================================================================
@@ -138,10 +161,11 @@ function createBoxNode(id, center, size, materialIndexList, toFileDirection, uni
  * @param { Buffer | null } [options.imageBytes] - 파일에 넣을 그림. (null 이면 바깥 파일이다)
  * @param { string } [options.imageFileName] - 저장한 기계의 그림 경로.
  * @param { string } [options.imageRelativeName] - 상대 경로.
+ * @param { object[] } [options.armRecordList] - 팔의 Properties70 에 더 적을 칸.
  * @param { boolean } [options.hasMesh] - false 면 메시 없이 노드와 클립만.
  * @returns { Buffer } 이진 FBX.
  */
-export function createTestFbx({ unitScaleFactor = 1, up = [0, 1, 0], front = [0, 0, 1], imageBytes = null, imageFileName = "C:\\work\\textures\\pattern.png", imageRelativeName = "textures\\pattern.png", hasMesh = true } = {}) {
+export function createTestFbx({ unitScaleFactor = 1, up = [0, 1, 0], front = [0, 0, 1], imageBytes = null, imageFileName = "C:\\work\\textures\\pattern.png", imageRelativeName = "textures\\pattern.png", armRecordList = [], hasMesh = true } = {}) {
 	const unitsPerMeter = 100 / (unitScaleFactor ?? 1);
 	const right = [up[1] * front[2] - up[2] * front[1], up[2] * front[0] - up[0] * front[2], up[0] * front[1] - up[1] * front[0]];
 	const toFileDirection = (vector) => [0, 1, 2].map((axis) => right[axis] * vector[0] + up[axis] * vector[1] + front[axis] * vector[2] + 0);
@@ -159,7 +183,7 @@ export function createTestFbx({ unitScaleFactor = 1, up = [0, 1, 0], front = [0,
 	const createNameNodes = (name) => [createNode(name, [writeText(imageFileName)]), createNode("RelativeFilename", [writeText(imageRelativeName)])];
 	const objectList = [
 		createModel(201, "Body", [createVectorRecord("Lcl Translation", toFilePosition([0, 0.5, 0]))]),
-		createModel(202, "Arm", [createVectorRecord("Lcl Translation", toFilePosition([0.3, 0.3, 0])), createVectorRecord("GeometricTranslation", toFilePosition([0.25, 0, 0]))]),
+		createModel(202, "Arm", [createVectorRecord("Lcl Translation", toFilePosition([0.3, 0.3, 0])), createVectorRecord("GeometricTranslation", toFilePosition([0.25, 0, 0])), ...armRecordList]),
 	];
 	const connectionList = [["OO", 201, 0], ["OO", 202, 201]];
 	if (hasMesh) {
@@ -177,19 +201,9 @@ export function createTestFbx({ unitScaleFactor = 1, up = [0, 1, 0], front = [0,
 		objectList.push(createNode("AnimationCurve", [writeLong(530 + axis), writeText("\u0000\u0001AnimCurve"), writeText("")], [createNode("KeyTime", [writeArray("l", new BigInt64Array([0n, FBX_SECOND]))]), createNode("KeyValueFloat", [writeArray("f", new Float32Array([0, degree]))])]));
 		connectionList.push(["OP", 530 + axis, 520, "d|" + "XYZ"[axis]]);
 	});
-	const topNodeList = [
+	return encodeFbx([
 		createNode("GlobalSettings", [], [createNode("Properties70", [], settingRecordList)]),
 		createNode("Objects", [], objectList),
-		createNode("Connections", [], connectionList.map(([type, sourceId, targetId, propertyName]) => createNode("C", [writeText(type), writeLong(sourceId), writeLong(targetId), ...(propertyName !== undefined ? [writeText(propertyName)] : [])]))),
-	];
-	const version = Buffer.alloc(4);
-	version.writeUInt32LE(7400);
-	const partList = [Buffer.from("Kaydara FBX Binary  \u0000\u001a\u0000"), version];
-	let offset = 27;
-	for (const node of topNodeList) {
-		const bytes = encodeNode(node, offset);
-		partList.push(bytes);
-		offset += bytes.length;
-	}
-	return Buffer.concat([...partList, Buffer.alloc(13), Buffer.alloc(176)]);
+		createConnectionsNode(connectionList),
+	]);
 }

@@ -64,6 +64,7 @@ function readLightColorUsageAmount(value) {
 // - 하이라이트(정반사): 블린 퐁 pow(max(dot(N, H), 0), exponent) 를 0.5 에서 가른 단단한 점(부드러움 0)에서 그대로의 부드러운 빛(부드러움 1)까지. 색 x 세기 x 빛 색 x 빛을 받는 단계.
 //   해와 점광, 스포트라이트 모두에 선다. 기본 세기 0 이면 없다.
 // - 림 빛(rim): pow(1 - max(dot(N, V), 0), power) 를 0.5 에서 가른 단단한 테(부드러움 0)에서 부드러운 테(1)까지. lightMask 가 1 이면 해를 받는 쪽에만. 바탕색과 상관없이 더한다.
+//   림 들기(setRimLift)는 1 - dot(N, V) 에 값을 더해 0 ~ 1 로 자른 뒤 거듭제곱한다. 테가 면 안쪽까지 들어오고 1 이면 면 전체가 림이다. (VRM MToon 의 parametricRimLiftFactor, 그늘 쪽 림에는 걸리지 않는다)
 //   그늘 쪽 림(setShadeRimLight)은 같은 테를 해와 등진 쪽에 (테 - (dot(N, L) x 0.5 + 0.5)) 만큼 더한다. (유니티 툰 셰이더의 Antipodean(Ap) Rim Light)
 // - 림 그늘(setRimShade): 림을 그늘로 쓴다. 프레넬 f = pow(1 - max(dot(N, V), 0), fresnelPower) 를 border 에서 feather 너비로 가른 값 x 세기 x 림 마스크(마스크 텍스처 G 와 그리기의 rimScale)만큼
 //   확산(해, 바탕빛, 채움 빛, 점광)에 림 그늘 색을 곱한다. N 은 모형 노멀과 노멀 맵을 얹은 노멀을 normalStrength 로 섞은 것이다. 기본 세기 0 이면 없다.
@@ -103,6 +104,7 @@ export class ToonLightResponse {
 	/** @private @type { number } */ #rimPower;
 	/** @private @type { number } */ #rimFeather;
 	/** @private @type { number } */ #rimLightMask;
+	/** @private @type { number } */ #rimLift = 0;
 	/** @private @type { Array<number> } */ #shadeRimColor;
 	/** @private @type { number } */ #shadeRimPower;
 	/** @private @type { object } */ #lightColorUsage; // { base, shade, highlight, rim, shadeRim, matcap, angelRing, outline } (준 꼴 그대로, 참 거짓이나 0 ~ 1 수)
@@ -223,6 +225,34 @@ export class ToonLightResponse {
 		this.#rimFeather = System.Math.max(0, System.Math.min(1, rimFeather));
 		this.#rimLightMask = System.Math.max(0, System.Math.min(1, rimLightMask));
 		this.markChanged();
+	}
+
+	//==============================================================================
+	// 림 들기 설정. (림의 거듭제곱에 드는 1 - N.V 에 더할 값, 유한하지 않거나 0 이면 끔)
+	// - setRimLight 와 따로 기억한다. 0 이 아니고 림 빛이 있는 빛 묶음만 빛 기능 비트 rimLift 로 그린다. (끈 빛 묶음은 셰이더와 화면이 그대로다)
+	//==============================================================================
+	/**
+	 * @param { number } rimLift - 더할 값. (0 보다 크면 림이 면 안쪽까지 들어온다)
+	 * @example <caption>면 안쪽까지 들어오는 림</caption>
+	 * import { ToonLightResponse } from "./vanilla.js";
+	 * const lightResponse = new ToonLightResponse();
+	 * lightResponse.setRimLight([0.6, 0.65, 0.8], 2.5);
+	 * lightResponse.setRimLift(0.2);
+	 * console.log(lightResponse.getRimLift());
+	 */
+	setRimLift(rimLift) {
+		this.#rimLift = System.Number.isFinite(rimLift) ? rimLift : 0;
+		this.markChanged();
+	}
+
+	//==============================================================================
+	// 림 들기 반환.
+	//==============================================================================
+	/**
+	 * @returns { number } 림의 1 - N.V 에 더하는 값.
+	 */
+	getRimLift() {
+		return this.#rimLift;
 	}
 
 	//==============================================================================

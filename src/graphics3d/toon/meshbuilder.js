@@ -2126,6 +2126,9 @@ export class MeshBuilder {
 				const combinedRange = System.Object.assign({}, range, { indexStart: range.indexStart + indexOffset });
 				if (range.drawOptions !== undefined) {
 					combinedRange.drawOptions = System.Object.assign({}, range.drawOptions, { indexStart: combinedRange.indexStart });
+					if (range.drawOptions.outlineIndexStart !== undefined) {
+						combinedRange.drawOptions.outlineIndexStart = range.drawOptions.outlineIndexStart + outlineIndexOffset;
+					}
 				}
 				materialRanges.push(combinedRange);
 			}
