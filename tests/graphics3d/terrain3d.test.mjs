@@ -5,6 +5,7 @@
 //==============================================================================
 import { createTerrainIndices, limitTerrainLevels, readTerrainEdgeMask, writeTerrainPatchErrors } from "../../src/graphics3d/terrain3d.js";
 import { resampleTerrainImage } from "../../src/graphics3d/terrainlayerset.js";
+import { readTerrainSurfaceChunk, readTerrainUniformChunk } from "../../src/graphics3d/terrainmaterial.js";
 import { TerrainData } from "../../src/graphics3d/terraindata.js";
 import { SeededRandom } from "../../src/base/seededrandom.js";
 import { check, checkEqual, checkJson, checkNear, finish } from "../testcheck.mjs";
@@ -144,6 +145,22 @@ function readEdgePoints(ranges, level, edgeMask, edge) {
 	const stripes = Uint8Array.from({ length: 8 * 8 * 4 }, (value, index) => (index >> 2) % 2 === 0 ? 200 : 100);
 	check(resampleTerrainImage({ width: 8, height: 8, data: stripes }, 2).every((value) => value === 150), "줄이면 고르게 섞인다");
 	checkJson(Array.from(resampleTerrainImage({ width: 2, height: 1, data: Uint8Array.from([0, 0, 0, 0, 240, 240, 240, 240]) }, 4)).filter((value, index) => index < 16 && index % 4 === 0), [60, 60, 180, 180], "키우면 되풀이로 이어 섞는다");
+}
+
+// 재질의 셰이더 글. (모든 레이어 수와 기능의 FNV-1a 해시, 러스트 판의 시험이 같은 수를 본다. 글을 고치면 두 엔진의 글과 이 수를 같이 고친다)
+{
+	let hash = 0x811C9DC5;
+	for (let layerCount = 1; layerCount <= 16; ++layerCount) {
+		for (let features = 0; features < 4; ++features) {
+			const isTriplanar = (features & 1) !== 0;
+			const isHeightBlended = (features & 2) !== 0;
+			const text = readTerrainUniformChunk(layerCount, isTriplanar, isHeightBlended) + readTerrainSurfaceChunk(layerCount, isTriplanar, isHeightBlended, false) + readTerrainSurfaceChunk(layerCount, isTriplanar, isHeightBlended, true);
+			for (let index = 0; index < text.length; ++index) {
+				hash = Math.imul(hash ^ text.charCodeAt(index), 0x01000193) >>> 0;
+			}
+		}
+	}
+	checkEqual(hash, 1186541811, "지형 재질의 셰이더 글");
 }
 
 finish("terrain3d");

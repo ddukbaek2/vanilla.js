@@ -153,8 +153,8 @@ export class TerrainLayerSet extends Object {
 		for (let index = 0; index < this.#layerCount; ++index) {
 			this.#layerList.push({ tileSize: 4, color: [1, 1, 1], roughness: 1, metallic: 0, normalScale: 1 });
 			this.writeLayerValues(index);
-			this.uploadColorImage(index, null, null);
-			this.uploadDetailImage(index, null, null);
+			this.setLayerColorImages(index, null, null);
+			this.setLayerDetailImages(index, null, null);
 		}
 	}
 
@@ -217,10 +217,10 @@ export class TerrainLayerSet extends Object {
 		layer.metallic = readUnit(values.metallic, layer.metallic);
 		this.writeLayerValues(index);
 		if (values.baseColorImage !== undefined || values.heightImage !== undefined) {
-			this.uploadColorImage(index, readImage(values.baseColorImage), readImage(values.heightImage));
+			this.setLayerColorImages(index, values.baseColorImage, values.heightImage);
 		}
 		if (values.normalImage !== undefined || values.occlusionRoughnessImage !== undefined) {
-			this.uploadDetailImage(index, readImage(values.normalImage), readImage(values.occlusionRoughnessImage));
+			this.setLayerDetailImages(index, values.normalImage, values.occlusionRoughnessImage);
 		}
 	}
 
@@ -255,19 +255,23 @@ export class TerrainLayerSet extends Object {
 	}
 
 	//==============================================================================
-	// 색과 높이 그림 올리기.
+	// 레이어의 색과 높이 그림 바꾸기. (setLayer 의 baseColorImage 와 heightImage, 한 장에 담겨 같이 바뀐다)
 	//==============================================================================
 	/**
-	 * @param { number } index 레이어 번호.
-	 * @param { object | null } colorImage 색 그림.
-	 * @param { object | null } heightImage 높이 그림.
-	 * @private
+	 * @param { number } index 레이어 번호. (밖이면 무시한다)
+	 * @param { object | null | undefined } baseColorImage 색 그림. (sRGB, 없으면 흰색)
+	 * @param { object | null | undefined } heightImage 높이 그림. (빨강이 높이, 없으면 1)
 	 */
-	uploadColorImage(index, colorImage, heightImage) {
+	setLayerColorImages(index, baseColorImage, heightImage) {
+		if (this.#layerList[index] === undefined) {
+			return;
+		}
+		const colorImage = readImage(baseColorImage);
+		const redImage = readImage(heightImage);
 		const size = this.#textureSize;
 		const texels = new System.Uint8Array(size * size * 4).fill(255);
 		const colors = colorImage !== null ? resampleTerrainImage(colorImage, size) : null;
-		const heights = heightImage !== null ? resampleTerrainImage(heightImage, size) : null;
+		const heights = redImage !== null ? resampleTerrainImage(redImage, size) : null;
 		for (let offset = 0; offset < texels.length; offset += 4) {
 			if (colors !== null) {
 				texels[offset] = colors[offset];
@@ -282,19 +286,23 @@ export class TerrainLayerSet extends Object {
 	}
 
 	//==============================================================================
-	// 노멀과 거칠기와 가려짐 그림 올리기. (노멀의 x, y, 거칠기, 가려짐, 평평한 노멀은 128)
+	// 레이어의 노멀과 가려짐과 거칠기 그림 바꾸기. (setLayer 의 normalImage 와 occlusionRoughnessImage, 한 장에 담겨 같이 바뀐다)
 	//==============================================================================
 	/**
-	 * @param { number } index 레이어 번호.
-	 * @param { object | null } normalImage 노멀 그림.
-	 * @param { object | null } occlusionRoughnessImage 가려짐과 거칠기 그림.
-	 * @private
+	 * @param { number } index 레이어 번호. (밖이면 무시한다)
+	 * @param { object | null | undefined } normalImage 노멀 그림. (초록이 위, 없으면 평평하다)
+	 * @param { object | null | undefined } occlusionRoughnessImage 가려짐(빨강)과 거칠기(초록) 그림. (없으면 1)
 	 */
-	uploadDetailImage(index, normalImage, occlusionRoughnessImage) {
+	setLayerDetailImages(index, normalImage, occlusionRoughnessImage) {
+		if (this.#layerList[index] === undefined) {
+			return;
+		}
+		const slopeImage = readImage(normalImage);
+		const surfaceImage = readImage(occlusionRoughnessImage);
 		const size = this.#textureSize;
 		const texels = new System.Uint8Array(size * size * 4).fill(255);
-		const normals = normalImage !== null ? resampleTerrainImage(normalImage, size) : null;
-		const surfaces = occlusionRoughnessImage !== null ? resampleTerrainImage(occlusionRoughnessImage, size) : null;
+		const normals = slopeImage !== null ? resampleTerrainImage(slopeImage, size) : null;
+		const surfaces = surfaceImage !== null ? resampleTerrainImage(surfaceImage, size) : null;
 		for (let offset = 0; offset < texels.length; offset += 4) {
 			texels[offset] = normals !== null ? normals[offset] : 128;
 			texels[offset + 1] = normals !== null ? normals[offset + 1] : 128;
