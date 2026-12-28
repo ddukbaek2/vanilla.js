@@ -253,6 +253,14 @@ try {
 	checkEqual(JSON.stringify(typesAfter.slice(0, typesBefore.length)), JSON.stringify(typesBefore), "종류를 더해도 앞 종류의 충돌이 남는다");
 	checkEqual(typesAfter.length, typesBefore.length + 1, "더한 종류");
 
+	// 예제의 맵. (돌고 기울고 프리팹이 든 맵도 구운 파일이 최신으로 읽힌다)
+	const ruinsPage = await openViewer("?lang=en");
+	await waitForStatus(ruinsPage, "Ready");
+	await dropFiles(ruinsPage, ["ruins.scene3d.json", "pine.scene3d.json", "hero.scene3d.json", "ground.terrain", "grass.foliage", "walk.navigation"].map((name) => [name, { path: "examples/scenewalk/" + name }]));
+	await waitForData(ruinsPage, (data) => data.navigation !== undefined && data.navigation.file === "walk.navigation");
+	await ruinsPage.waitForFunction(() => window.sceneViewer.getCollisionView().readBakeState() !== "missing");
+	checkEqual(await read(ruinsPage, "view.readBakeState()"), "fresh", "예제 scenewalk 의 구운 파일");
+
 	//==============================================================================
 	// 7. 옛 씬 파일.
 	//==============================================================================
