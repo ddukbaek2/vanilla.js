@@ -42,7 +42,7 @@ export class MtoonMaterialSet extends Object {
 	/** @private @type { ToonRenderer } */ #renderer;
 	/** @private @type { Array<object> } */ #drawOptionsList; // 재질 범위와 같은 차례의 그리기 꼴.
 	/** @private @type { Array<object> } */ #scrolledList; // 흐르는 꼴. ({ drawOptions, speed })
-	/** @private @type { Array<object> } */ #screenOutlinedList; // 바깥선이 화면 비율인 그리기 꼴.
+	/** @private @type { Array<object> } */ #screenOutlinedList; // 바깥선이 화면 비율인 꼴. ({ drawOptions, maximumDistance })
 	/** @private @type { Map<number, object> } */ #lightTable; // 재질 차례마다의 빛 묶음. ({ lightSet, description })
 	/** @private @type { Map<string, WebGLTexture | null> } */ #textureTable; // 지은 텍스처. (쓰임과 그림 차례로 지은 이름마다)
 	/** @private @type { number } */ #environmentKey; // 마지막으로 베낀 장면 빛의 판 번호 합.
@@ -151,7 +151,8 @@ export class MtoonMaterialSet extends Object {
 		}
 		if (isMtoonOutlined(mtoon) && mtoon.outlineWidthMode === MtoonOutlineWidthMode.screenCoordinates) {
 			drawOptions.outlineWidthScale = 1;
-			this.#screenOutlinedList.push(drawOptions);
+			const maximumDistance = mtoon.outlineScaledMaxDistance !== null ? mtoon.outlineScaledMaxDistance : System.Infinity;
+			this.#screenOutlinedList.push({ drawOptions: drawOptions, maximumDistance: maximumDistance });
 		}
 	}
 
@@ -306,7 +307,8 @@ export class MtoonMaterialSet extends Object {
 	 * @private
 	 */
 	readMaskTexture(mtoon, decodedImages) {
-		const isRimUsed = mtoon.matcapTexture !== null || mtoon.parametricRimColorFactor.some((value) => {
+		const isMatcapMultiplied = mtoon.isMatcapRimMultiplied;
+		const isRimUsed = (mtoon.matcapTexture !== null && isMatcapMultiplied) || mtoon.parametricRimColorFactor.some((value) => {
 			return value > 0;
 		});
 		const readGivenReference = (reference) => {
@@ -319,11 +321,11 @@ export class MtoonMaterialSet extends Object {
 			return null;
 		}
 		const isShiftNegative = mtoon.shadingShiftTextureScale < 0;
-		const key = `mask ${rimReference !== null ? rimReference.imageIndex : -1} ${shiftReference !== null ? shiftReference.imageIndex : -1} ${isShiftNegative} ${samplerReference.isRepeated} ${samplerReference.isFiltered}`;
+		const key = `mask ${rimReference !== null ? rimReference.imageIndex : -1} ${shiftReference !== null ? shiftReference.imageIndex : -1} ${isShiftNegative} ${isMatcapMultiplied} ${samplerReference.isRepeated} ${samplerReference.isFiltered}`;
 		return this.readCachedTexture(key, () => {
 			const rimPixels = rimReference !== null ? this.readImagePixels(decodedImages.get(rimReference.imageIndex)) : null;
 			const shiftPixels = shiftReference !== null ? this.readImagePixels(decodedImages.get(shiftReference.imageIndex)) : null;
-			const maskPixels = packMtoonMaskPixels(rimPixels, shiftPixels, mtoon.shadingShiftTextureScale, this.#renderer.getColorSpace());
+			const maskPixels = packMtoonMaskPixels(rimPixels, shiftPixels, mtoon.shadingShiftTextureScale, this.#renderer.getColorSpace(), isMatcapMultiplied);
 			return this.#renderer.createTexture(maskPixels, { isRepeated: samplerReference.isRepeated, isFiltered: samplerReference.isFiltered, isColorData: false });
 		});
 	}
@@ -342,8 +344,8 @@ export class MtoonMaterialSet extends Object {
 		if (reference === null || !decodedImages.has(reference.imageIndex) || !isMtoonOutlined(mtoon)) {
 			return null;
 		}
-		return this.readCachedTexture(`outline ${reference.imageIndex} ${reference.isRepeated} ${reference.isFiltered}`, () => {
-			const widthPixels = readMtoonOutlineWidthPixels(this.readImagePixels(decodedImages.get(reference.imageIndex)));
+		return this.readCachedTexture(`outline ${reference.imageIndex} ${mtoon.outlineWidthChannel} ${reference.isRepeated} ${reference.isFiltered}`, () => {
+			const widthPixels = readMtoonOutlineWidthPixels(this.readImagePixels(decodedImages.get(reference.imageIndex)), mtoon.outlineWidthChannel);
 			return this.#renderer.createTexture(widthPixels, { isRepeated: reference.isRepeated, isFiltered: reference.isFiltered, isColorData: false });
 		});
 	}
@@ -432,15 +434,15 @@ export class MtoonMaterialSet extends Object {
 	//==============================================================================
 	// 화면 비율 바깥선의 굵기 맞추기. (outlineWidthMode 가 screenCoordinates 인 재질만, 모형 하나에 거리 하나)
 	// - 껍데기는 비율을 그대로 길이로 지었다. 그 거리에서 화면 높이에 드는 길이를 배로 준다. 모형 안의 앞뒤는 거리가 달라도 같은 굵기다.
+	// - VRM 0.x 의 재질은 _OutlineScaledMaxDistance 보다 멀면 그 거리의 길이로 멈춰 멀수록 가늘어진다.
 	//==============================================================================
 	/**
 	 * @param { number } distance - 카메라에서 모형까지의 거리. (모형을 키워 그리면 그 배로 나눈 값)
 	 * @param { number } fieldOfView - 세로 시야각. (라디안)
 	 */
 	updateScreenOutline(distance, fieldOfView) {
-		const viewHeight = 2 * distance * System.Math.tan(fieldOfView / 2);
-		for (const drawOptions of this.#screenOutlinedList) {
-			drawOptions.outlineWidthScale = viewHeight;
+		for (const { drawOptions, maximumDistance } of this.#screenOutlinedList) {
+			drawOptions.outlineWidthScale = 2 * System.Math.min(distance, maximumDistance) * System.Math.tan(fieldOfView / 2);
 		}
 	}
 

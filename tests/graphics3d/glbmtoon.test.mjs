@@ -76,6 +76,7 @@ function checkSameArrays(actualArrays, expectedArrays, message) {
 	checkEqual(mtoon.rimLightingMixFactor, 1, "rimLightingMixFactor 기본값");
 	checkEqual(mtoon.outlineWidthMode, "none", "outlineWidthMode 기본값");
 	checkEqual(mtoon.outlineLightingMixFactor, 1, "outlineLightingMixFactor 기본값");
+	checkJson([mtoon.matcapLightingMixFactor, mtoon.isMatcapRimMultiplied, mtoon.outlineWidthChannel, mtoon.outlineScaledMaxDistance, mtoon.lightColorAttenuationFactor], [1, true, 1, null, 0], "0.x 만 다른 칸은 1.0 의 값");
 	checkJson(mtoon.unsupportedList, [], "못 옮긴 칸 없음");
 	checkEqual(drawOptions.hasOutline, false, "바깥선 없음");
 	checkEqual(arrays.outlineIndexData.length, 0, "껍데기 없음");
@@ -207,12 +208,14 @@ for (const [shift, toony] of [[0, 0.9], [-0.3, 0.5], [0.4, 0], [0.1, 1]]) {
 {
 	const shiftPixels = { width: 1, height: 1, data: new Uint8Array([128, 0, 0, 255]) };
 	const rimPixels = { width: 2, height: 1, data: new Uint8Array([255, 255, 255, 255, 0, 0, 0, 0]) };
-	checkJson([...packMtoonMaskPixels(rimPixels, null, 1, ColorSpace.gamma).data], [255, 255, 255, 128, 255, 0, 0, 128], "림 곱은 G 와 B");
-	checkJson([...packMtoonMaskPixels(null, shiftPixels, 1, ColorSpace.gamma).data], [255, 255, 255, 192], "그늘 자리는 A");
-	checkJson([...packMtoonMaskPixels(null, shiftPixels, -1, ColorSpace.gamma).data], [255, 255, 255, 64], "배가 음수면 반대로");
-	checkEqual(packMtoonMaskPixels(null, null, 1, ColorSpace.gamma), null, "둘 다 없으면 null");
+	checkJson([...packMtoonMaskPixels(rimPixels, null, 1, ColorSpace.gamma, true).data], [255, 255, 255, 128, 255, 0, 0, 128], "림 곱은 G 와 B");
+	checkJson([...packMtoonMaskPixels(rimPixels, null, 1, ColorSpace.gamma, false).data], [255, 255, 255, 128, 255, 0, 255, 128], "0.x 의 림 곱은 G 만");
+	checkJson([...packMtoonMaskPixels(null, shiftPixels, 1, ColorSpace.gamma, true).data], [255, 255, 255, 192], "그늘 자리는 A");
+	checkJson([...packMtoonMaskPixels(null, shiftPixels, -1, ColorSpace.gamma, true).data], [255, 255, 255, 64], "배가 음수면 반대로");
+	checkEqual(packMtoonMaskPixels(null, null, 1, ColorSpace.gamma, true), null, "둘 다 없으면 null");
 	checkEqual(readMaterial(createMtoonMaterial({ shadingShiftTexture: { index: 0, scale: -0.6 } })).drawOptions.shadeGradeStrength, 0.3, "그늘 자리의 세기");
-	checkJson([...readMtoonOutlineWidthPixels({ width: 1, height: 1, data: new Uint8Array([1, 77, 3, 4]) }).data], [77, 77, 77, 255], "굵기는 G 를 R 로");
+	checkJson([...readMtoonOutlineWidthPixels({ width: 1, height: 1, data: new Uint8Array([1, 77, 3, 4]) }, 1).data], [77, 77, 77, 255], "굵기는 G 를 R 로");
+	checkJson([...readMtoonOutlineWidthPixels({ width: 1, height: 1, data: new Uint8Array([11, 77, 3, 4]) }, 0).data], [11, 11, 11, 255], "0.x 의 굵기는 R");
 	const factored = multiplyMtoonPixels({ width: 1, height: 1, data: new Uint8Array([255, 128, 0, 9]) }, [0.5, 1, 1], ColorSpace.gamma).data;
 	checkJson([...factored], [Math.round(Math.pow(0.5, 1 / 2.2) * 255), 128, 0, 9], "선형으로 곱하고 알파는 그대로");
 }
@@ -261,10 +264,47 @@ for (const [shift, toony] of [[0, 0.9], [-0.3, 0.5], [0.4, 0], [0.1, 1]]) {
 	checkEqual(mtoon.outlineLightingMixFactor, 0.75, "0.x 선의 빛 몫");
 	checkEqual(mtoon.rimLightingMixFactor, 0.5, "0.x 림의 빛 몫");
 	checkJson(mtoon.uvScrollSpeed, [0.1, -0.2], "0.x 의 V 는 반대");
-	checkJson([drawOptions.renderQueue, drawOptions.depthWrite, drawOptions.cullMode], [2510, true, "off"], "0.x 깊이를 쓰는 비침 (차례는 2501 부터 아홉 칸 안)");
-	checkEqual(readLegacy({}, { pbrMetallicRoughness: { baseColorFactor: [1, 0, 0, 1] } }).range.baseColorFactor[1], 0, "glTF 재질의 바탕색이 먼저");
+	checkJson([drawOptions.renderQueue, drawOptions.depthWrite, drawOptions.cullMode], [2501, true, "off"], "0.x 깊이를 쓰는 비침 (혼자면 첫 자리)");
+	// 서술이 glTF 재질을 덮는다. 서술에 없는 칸만 glTF 재질이다.
+	const fallbackMaterial = { pbrMetallicRoughness: { baseColorFactor: [1, 0, 0, 1], baseColorTexture: { index: 6 } }, emissiveFactor: [1, 1, 1], doubleSided: false, alphaCutoff: 0.9 };
+	const covered = readLegacy({}, fallbackMaterial);
+	checkColor(covered.range.baseColorFactor, [decode(0.5), decode(0.5), decode(0.5)], 1e-9, "서술의 바탕색이 먼저");
+	checkJson([covered.mtoon.baseColorTexture.imageIndex, covered.mtoon.emissiveFactor, covered.drawOptions.cullMode], [0, [0.1, 0, 0], "off"], "서술의 그림과 빛남과 면이 먼저");
+	const uncovered = readLegacy({ floatProperties: {}, vectorProperties: {}, textureProperties: {} }, fallbackMaterial);
+	checkJson([uncovered.range.baseColorFactor, uncovered.mtoon.baseColorTexture.imageIndex, uncovered.mtoon.emissiveFactor, uncovered.drawOptions.cullMode], [[1, 0, 0, 1], 6, [1, 1, 1], "back"], "서술에 없으면 glTF 재질");
+	// 0.x 셰이더의 기본값.
+	checkColor(uncovered.mtoon.shadeColorFactor, [0.97, 0.81, 0.86].map(decode), 1e-9, "0.x 그늘 색 기본값");
+	checkJson([uncovered.mtoon.rimLightingMixFactor, uncovered.mtoon.parametricRimFresnelPowerFactor, uncovered.mtoon.outlineWidthMode, uncovered.mtoon.outlineLightingMixFactor], [0, 1, "none", 0], "0.x 림과 바깥선 기본값");
+	checkNear(uncovered.mtoon.shadingToonyFactor, 0.95, 1e-9, "0.x 띠 기본값 (UniVRM 의 셰이더 처음 값과 같다)");
+	checkNear(uncovered.mtoon.shadingShiftFactor, -0.05, 1e-9, "0.x 띠 자리 기본값");
+	// 그늘 그림이 없으면 바탕 그림이다.
+	const shadeless = readLegacy({ textureProperties: { _MainTex: 4 } });
+	checkEqual(shadeless.mtoon.shadeMultiplyTexture.imageIndex, 4, "0.x 그늘 그림이 없으면 바탕 그림");
+	checkEqual(resolveMtoonShade(shadeless.mtoon).isTextureUsed, false, "같은 그림이라 램프");
+	// 매트캡은 빛과 림 곱을 받지 않는다.
+	const legacyResponse = new ToonLightResponse();
+	applyMtoonLightResponse(legacyResponse, mtoon);
+	checkJson([legacyResponse.getLightColorUsageAmount().rim, legacyResponse.getLightColorUsageAmount().matcap, mtoon.isMatcapRimMultiplied, mtoon.outlineWidthChannel], [0.5, 0, false, 0], "0.x 의 매트캡과 굵기 채널");
+	// 그림자 받기의 값이 0 이어도 0.x 셰이더는 그림자를 받는다. 옮기지 못하는 그림은 이름으로 남긴다.
+	const graded = readLegacy({ floatProperties: { _ReceiveShadowRate: 0 }, textureProperties: { _ShadingGradeTexture: 1, _ReceiveShadowTexture: 2 } });
+	checkEqual(graded.drawOptions.receivesShadow, undefined, "0.x 는 늘 그림자를 받음");
+	checkJson(graded.mtoon.unsupportedList, ["_ShadingGradeTexture", "_ReceiveShadowTexture"], "0.x 의 없는 칸");
+	// UV 의 옮김은 _MainTex 의 벡터이고 V 를 뒤집는다. 흐름은 옮김보다 나중이라 배를 곱하지 않는다. 돌림은 1 초의 바퀴 수다.
+	const tiled = readLegacy({ floatProperties: { _UvAnimScrollX: 0.1, _UvAnimScrollY: 0.2, _UvAnimRotation: 0.5 }, vectorProperties: { _MainTex: [0.25, 0.125, 2, 4] } });
+	checkJson([...tiled.arrays.uvData.slice(0, 6)], [0.25, 0.875, 2.25, 0.875, 2.25, -3.125], "0.x 의 UV 옮김");
+	checkJson(tiled.mtoon.uvScrollSpeed, [0.1, -0.2], "0.x 의 흐름은 옮김보다 나중");
+	checkNear(tiled.mtoon.uvAnimationRotationSpeedFactor, Math.PI, 1e-9, "0.x 의 돌림은 바퀴 수");
+	checkJson(tiled.mtoon.unsupportedList, ["uvAnimationRotationSpeedFactor"], "모든 그림이 같은 옮김");
+	// 그리기 차례는 값의 차이가 아니라 늘어놓은 자리다.
+	const queueGlb = createMtoonGlb({
+		plates: [0, 1, 2, 3, 4].map((index) => ({ center: [index, 0], size: 1, material: index })),
+		materials: [{}, {}, {}, {}, {}],
+		extensions: { VRM: { materialProperties: [[2, 2960], [2, 3000], [2, 2980], [3, 2540], [3, 2501]].map(([blendMode, renderQueue]) => ({ shader: "VRM/MToon", renderQueue: renderQueue, floatProperties: { _BlendMode: blendMode } })) } },
+	});
+	checkJson(readGlbArrays(queueGlb, null, ColorSpace.gamma, FOLLOWED).materialRanges.map((materialRange) => materialRange.drawOptions.renderQueue), [2998, 3000, 2999, 2502, 2501], "0.x 의 그리기 차례");
 	const screen = readLegacy({ floatProperties: { _OutlineWidthMode: 2, _OutlineWidth: 1, _OutlineColorMode: 0 } }).mtoon;
 	checkJson([screen.outlineWidthMode, screen.outlineWidthFactor, screen.outlineLightingMixFactor], ["screenCoordinates", 0.005, 0], "0.x 화면 굵기");
+	checkJson([screen.outlineScaledMaxDistance, mtoon.outlineScaledMaxDistance], [1, null], "0.x 화면 굵기의 거리 한도");
 	checkEqual(readLegacy({ shader: "VRM/UnlitTexture" }).mtoon, null, "0.x 의 다른 셰이더는 그대로");
 	checkEqual(readLegacy({ shader: "VRM_USE_GLTFSHADER" }).mtoon, null, "0.x 의 glTF 재질은 그대로");
 	// 1.0 확장이 같이 있으면 1.0 이 먼저다.

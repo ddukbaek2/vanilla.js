@@ -112,14 +112,23 @@ const rowCount = Math.ceil(caseList.length / COLUMN_COUNT);
 const plates = caseList.map((testCase, index) => ({ center: [index % COLUMN_COUNT + 0.5, rowCount - Math.floor(index / COLUMN_COUNT) - 0.5], size: 0.8, normal: testCase.normal, material: index }));
 const plateGlb = createMtoonGlb({ plates: plates, materials: caseList.map(({ extension, material }) => createMtoonMaterial(extension, material)), images: IMAGES, extensionsUsed: ["VRMC_materials_mtoon"] });
 const OUTLINE_EXTENSION = { shadeColorFactor: [0, 0, 0], outlineColorFactor: [0, 1, 0], outlineLightingMixFactor: 0 };
+// VRM 0.x 의 화면 굵기: 화면 높이 반의 20% 라 비율 0.1 이고, 거리 1 에서 멈춘다. 굵기 그림은 R 이다.
+const LEGACY_OUTLINE_PROPERTIES = {
+	shader: "VRM/MToon",
+	floatProperties: { _OutlineWidthMode: 2, _OutlineWidth: 20, _OutlineScaledMaxDistance: 1 },
+	vectorProperties: { _Color: [1, 0, 0, 1], _ShadeColor: [0, 0, 0, 1], _OutlineColor: [0, 1, 0, 1] },
+	textureProperties: { _OutlineWidthTexture: 0 },
+};
 const outlineGlb = createMtoonGlb({
-	plates: [{ center: [1, 1], size: 1, material: 0, isBox: true }, { center: [3, 1], size: 1, material: 1, isBox: true }, { center: [1, 3], size: 1, material: 2, isBox: true }],
+	plates: [{ center: [1, 1], size: 1, material: 0, isBox: true }, { center: [3, 1], size: 1, material: 1, isBox: true }, { center: [1, 3], size: 1, material: 2, isBox: true }, { center: [3, 3], size: 1, material: 3, isBox: true }],
 	materials: [
 		createMtoonMaterial({ ...OUTLINE_EXTENSION, outlineWidthMode: "worldCoordinates", outlineWidthFactor: 0.1 }, { pbrMetallicRoughness: { baseColorFactor: [1, 0, 0, 1] } }),
 		createMtoonMaterial({ ...OUTLINE_EXTENSION, outlineWidthMode: "screenCoordinates", outlineWidthFactor: 0.05 }, { pbrMetallicRoughness: { baseColorFactor: [1, 0, 0, 1] } }),
 		createMtoonMaterial({ ...OUTLINE_EXTENSION, outlineWidthMode: "worldCoordinates", outlineWidthFactor: 0.2, outlineWidthMultiplyTexture: { index: 0 } }, { pbrMetallicRoughness: { baseColorFactor: [1, 0, 0, 1] } }),
+		{},
 	],
 	images: [solidImage([255, 128, 0])],
+	extensions: { VRM: { materialProperties: [{}, {}, {}, LEGACY_OUTLINE_PROPERTIES] } },
 });
 const contentTypeTable = { ".js": "text/javascript", ".mjs": "text/javascript" };
 const server = http.createServer((request, response) => {
@@ -218,7 +227,7 @@ async function runPageTest({ columnCount, rowCount, plateCount, light, colorSpac
 		}
 		return count;
 	};
-	const outlineWidths = [readWidth(0, 1), readWidth(2, 1), readWidth(0, 3)];
+	const outlineWidths = [readWidth(0, 1), readWidth(2, 1), readWidth(0, 3), readWidth(2, 3)];
 	const outlineColors = [readOutlinePixel(0.46, 1), readOutlinePixel(1, 1)];
 	checkError("바깥선");
 	const textureList = plateScene.materialSet.getDrawOptionsList().map((drawOptions) => drawOptions.shadeColorTexture).filter((texture) => texture !== undefined);
@@ -258,9 +267,9 @@ try {
 		const [scrolledRed, scrolledGreen] = result.scrolledColors[scrolledIndex];
 		check(red > green && scrolledGreen > scrolledRed, `텍스처 흐름 (${result.plateColors[scrolledIndex]} -> ${result.scrolledColors[scrolledIndex]})`);
 		check(result.dimColors[0][0] < result.plateColors[0][0] - 20, `기본 빛 따라가기 (${result.plateColors[0]} -> ${result.dimColors[0]})`);
-		// 월드 1 이 40 화소다. 굵기는 0.1, 높이 4 의 화면에서 비율 0.05 인 0.2, 0.2 에 굵기 그림의 G 128 / 255 를 곱한 0.1 이다.
+		// 월드 1 이 40 화소다. 굵기는 0.1, 높이 4 의 화면에서 비율 0.05 인 0.2, 0.2 에 굵기 그림의 G 128 / 255 를 곱한 0.1 이다. 넷째(0.x)는 거리 2 가 1 로 막혀 높이 2 의 비율 0.1 인 0.2 다.
 		// 껍데기는 모서리에서 세 면의 노멀을 평균한 쪽으로 굵기 / MINIMUM_OUTLINE_MITER_COSINE(0.85) 만큼 밀려, 면에서는 굵기 x 0.68 만큼 떨어진다.
-		const expectedWidths = [0.1, 0.2, 0.2 * 128 / 255].map((width) => Math.round(width * 40 / Math.sqrt(3) / 0.85));
+		const expectedWidths = [0.1, 0.2, 0.2 * 128 / 255, 0.2].map((width) => Math.round(width * 40 / Math.sqrt(3) / 0.85));
 		console.log("바깥선 폭(화소): " + result.outlineWidths.join(", ") + ", 색 " + JSON.stringify(result.outlineColors));
 		expectedWidths.forEach((width, index) => check(result.outlineWidths[index] === width, `바깥선 폭 ${index}: ${result.outlineWidths[index]} (바란 것 ${width})`));
 		check(result.outlineColors[0].join() === "0,255,0", `바깥선 색 ${result.outlineColors[0]}`);
