@@ -28,7 +28,7 @@ const BUILTIN_SCENE_TABLE = {
 	realistic: { textName: "realisticScene", jsonText: realisticSceneText },
 };
 const SCENE_FILE_SUFFIX = ".scene3d.json";
-const MODEL_FILE_PATTERN = /\.(glb|vrm)$/i;
+const MODEL_FILE_PATTERN = /\.(glb|vrm|fbx)$/i;
 const ENVIRONMENT_FILE_PATTERN = /\.hdr$/i;
 const FIT_MARGIN = 1.15;
 const MAXIMUM_FRAME_SECONDS = 0.1; // 다른 탭에 다녀온 뒤 클립이 한꺼번에 뛰지 않게.
@@ -151,7 +151,7 @@ class SceneViewer {
 	/** @private @type { WebGL2RenderingContext } */ #webGL2RenderingContext;
 	/** @private @type { Scene3D | null } */ #scene;
 	/** @private @type { object | null } */ #sceneSource; // 지금 씬의 원본. ({ key, jsonText, readFile }, 처음 값으로 되돌릴 때)
-	/** @private @type { object | null } */ #modelFile; // 빈 자리에 끼운 모델. ({ name, bytes }, 씬을 바꿔도 이어 끼운다)
+	/** @private @type { object | null } */ #modelFile; // 빈 자리에 끼운 모델. ({ name, bytes, address }, 씬을 바꿔도 이어 끼운다, address 는 주소에서 받은 모델의 주소이고 끌어다 놓은 것이면 null)
 	/** @private @type { Map<string, File> } */ #droppedFileTable; // 끌어다 놓은 파일. (경로 → 파일)
 	/** @private @type { Pane | null } */ #rootPane;
 	/** @private @type { HTMLElement | null } */ #sceneListElement;
@@ -236,7 +236,8 @@ class SceneViewer {
 		const modelAddress = this.#parameters.get("model");
 		if (modelAddress !== null) {
 			try {
-				this.#modelFile = { name: readFileName(modelAddress), bytes: await this.#fetchBytes(new System.URL(modelAddress, System.document.baseURI).href) };
+				const address = new System.URL(modelAddress, System.document.baseURI).href;
+				this.#modelFile = { name: readFileName(modelAddress), bytes: await this.#fetchBytes(address), address: address };
 			}
 			catch (error) {
 				this.#reportError(error);
@@ -526,10 +527,13 @@ class SceneViewer {
 			key: name, name: name, jsonText: BUILTIN_SCENE_TABLE[name].jsonText,
 			readFile: async (path) => {
 				const bytes = await this.#readDroppedFile("", path);
-				if (bytes === null) {
+				if (bytes !== null) {
+					return bytes;
+				}
+				if (this.#modelFile === null || this.#modelFile.address === null) {
 					throw new System.Error(path);
 				}
-				return bytes;
+				return this.#fetchBytes(new System.URL(path.split("/").map(System.encodeURIComponent).join("/"), this.#modelFile.address).href);
 			},
 		});
 	}
@@ -543,7 +547,22 @@ class SceneViewer {
 	async openSceneAddress(address) {
 		try {
 			const jsonText = new System.TextDecoder().decode(await this.#fetchBytes(address));
-			await this.#openScene({ key: address, name: readFileName(address).replace(SCENE_FILE_SUFFIX, ""), jsonText: jsonText, readFile: (path) => this.#fetchBytes(new System.URL(path.split("/").map(System.encodeURIComponent).join("/"), address).href) });
+			await this.#openScene({
+				key: address, name: readFileName(address).replace(SCENE_FILE_SUFFIX, ""), jsonText: jsonText,
+				readFile: async (path) => {
+					try {
+						return await this.#fetchBytes(new System.URL(path.split("/").map(System.encodeURIComponent).join("/"), address).href);
+					}
+					catch (error) {
+						// 이 씬에 끌어다 놓은 모델의 텍스처는 주소에 없고 함께 놓은 파일에 있다.
+						const bytes = await this.#readDroppedFile("", path);
+						if (bytes === null) {
+							throw error;
+						}
+						return bytes;
+					}
+				},
+			});
 		}
 		catch (error) {
 			this.#reportError(error);
@@ -614,7 +633,7 @@ class SceneViewer {
 			if (this.#modelFile !== null && (this.#readSlot() === null || this.#readSlot().getModel() === null)) {
 				await this.#attachModel();
 			}
-			this.#showStatus(readViewerText("ready"));
+			this.#showReady();
 		}
 		catch (error) {
 			this.#reportError(error);
@@ -631,12 +650,12 @@ class SceneViewer {
 	 * @param { Uint8Array } bytes - 파일의 바이트.
 	 */
 	async openModel(name, bytes) {
-		this.#modelFile = { name: name, bytes: bytes };
+		this.#modelFile = { name: name, bytes: bytes, address: null };
 		if (this.#scene !== null) {
 			this.#showStatus(readViewerText("loading"));
 			try {
 				await this.#attachModel();
-				this.#showStatus(readViewerText("ready"));
+				this.#showReady();
 			}
 			catch (error) {
 				this.#reportError(error);
@@ -720,6 +739,21 @@ class SceneViewer {
 		if (this.#statusTextElement !== null) {
 			this.#statusTextElement.textContent = text;
 			this.#statusTextElement.style.color = "";
+		}
+	}
+
+	//==============================================================================
+	// 다 읽었음 알리기. (모델이 가리키는 텍스처가 없는 것처럼 다 읽지 못한 것이 있으면 그 글까지)
+	//==============================================================================
+	#showReady() {
+		const warningList = this.#scene.getObjectNameList().flatMap((name) => this.#scene.findObject(name).getModelWarningList());
+		if (warningList.length === 0) {
+			this.#showStatus(readViewerText("ready"));
+			return;
+		}
+		this.#showStatus(`${readViewerText("readyWithWarnings")}: ${warningList.join(" ")}`);
+		if (this.#statusTextElement !== null) {
+			this.#statusTextElement.style.color = EditorTheme.errorColor;
 		}
 	}
 

@@ -4,7 +4,8 @@
 // - 1. 고정 화면(capture=1): 기본 씬 셋에 모델을 넣어 window.__sceneReady 가 서고, 두 번 연 화면이 바이트까지 같다. 읽지 못하면 __sceneError 가 서고 __sceneReady 는 거짓이다.
 // - 2. 끌어다 놓기: 모델, 씬과 딸린 모델과 텍스처, .hdr 환경 그림.
 // - 3. 손으로 돌리고 옮기고 다가간 카메라와 고친 값이 내려받은 씬 파일에 담기고, 그 파일을 다시 열면 같은 화면이다.
-// - 4. 한국어와 영어.
+// - 4. FBX: 모델과 바깥 텍스처를 함께 놓고, 조명과 카메라를 고쳐 내려받아 다시 열면 같은 화면이다. 텍스처가 없으면 무엇이 없는지 상태줄에 알린다. 주소로 연 FBX 는 그 주소 옆에서 텍스처를 찾는다.
+// - 5. 한국어와 영어.
 //   puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
 //==============================================================================
 import fs from "node:fs";
@@ -14,6 +15,7 @@ import url from "node:url";
 import { createRequire } from "node:module";
 import { check, checkEqual, finish } from "../testcheck.mjs";
 import { gotoPage, launchBrowser } from "../chromepage.mjs";
+import { createPatternPng, createTestFbx } from "./fbxfixture.mjs";
 
 const require = createRequire(import.meta.url);
 const puppeteer = require("puppeteer-core");
@@ -23,8 +25,17 @@ const contentTypeTable = { ".js": "text/javascript", ".json": "application/json"
 //==============================================================================
 // 저장소를 잠깐 내주는 http 서버.
 //==============================================================================
+const fbxBytes = createTestFbx();
+const patternBytes = createPatternPng();
+const virtualFileTable = { "/virtual/box.fbx": fbxBytes, "/virtual/textures/pattern.png": patternBytes };
 const server = http.createServer((request, response) => {
-	const filePath = path.join(repositoryPath, decodeURIComponent(new URL(request.url, "http://localhost").pathname));
+	const requestPath = decodeURIComponent(new URL(request.url, "http://localhost").pathname);
+	if (virtualFileTable[requestPath] !== undefined) {
+		response.writeHead(200, { "Content-Type": "application/octet-stream" });
+		response.end(virtualFileTable[requestPath]);
+		return;
+	}
+	const filePath = path.join(repositoryPath, requestPath);
 	if (!filePath.startsWith(repositoryPath) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
 		response.writeHead(404);
 		response.end();
@@ -211,7 +222,48 @@ try {
 	check(await readCanvas(page) === editedImage, "다시 연 화면이 바이트까지 같다");
 
 	//==============================================================================
-	// 4. 언어.
+	// 4. FBX.
+	//==============================================================================
+	const fbxPage = await openViewer("?scene=studio&lang=en");
+	await waitForStatus(fbxPage, "Ready");
+	await dropFiles(fbxPage, [["box.fbx", { bytes: Array.from(fbxBytes) }]]);
+	await waitForStatus(fbxPage, "Ready with warnings");
+	check((await fbxPage.evaluate(() => document.body.innerText)).includes(`"pattern.png"`), "없는 텍스처의 이름이 상태줄에 뜬다");
+	const untexturedImage = await readCanvas(fbxPage);
+	await dropFiles(fbxPage, [["box.fbx", { bytes: Array.from(fbxBytes) }], ["pattern.png", { bytes: Array.from(patternBytes) }]]);
+	await fbxPage.waitForFunction(() => !document.body.innerText.includes("Ready with warnings") && document.body.innerText.includes("Ready"), { timeout: 60000 });
+	check(await readCanvas(fbxPage) !== untexturedImage, "함께 놓은 텍스처가 그려진다");
+	const fbxStartData = JSON.parse((await downloadSceneText(fbxPage)).text);
+	await fbxPage.evaluate(() => {
+		// 재생을 멈추고 시야각과 해의 막대를 끈다.
+		Array.from(document.querySelectorAll("span")).find((element) => element.textContent === "Play").parentElement.querySelector("input[type=checkbox]").click();
+		for (const [label, value] of [["Field of view (deg)", "40"], ["Elevation (deg)", "20"]]) {
+			const sliderElement = Array.from(document.querySelectorAll("span")).find((element) => element.textContent === label).parentElement.querySelector("input[type=range]");
+			sliderElement.value = value;
+			sliderElement.dispatchEvent(new Event("input", { bubbles: true }));
+		}
+	});
+	await new Promise((resolve) => setTimeout(resolve, 500));
+	const fbxEditedData = JSON.parse((await downloadSceneText(fbxPage)).text);
+	check(fbxEditedData.cameras[0].fieldOfView !== fbxStartData.cameras[0].fieldOfView && JSON.stringify(fbxEditedData.light) !== JSON.stringify(fbxStartData.light), "고친 카메라와 조명이 담긴다");
+	const fbxImage = await readCanvas(fbxPage);
+	const fbxSaved = await downloadSceneText(fbxPage);
+	checkEqual(JSON.parse(fbxSaved.text).objects.find((object) => object.isSlot).model, "box.fbx", "내려받은 씬의 모델");
+	await fbxPage.close();
+	const againPage = await openViewer("?scene=toon&lang=en");
+	await waitForStatus(againPage, "Ready");
+	await dropFiles(againPage, [["again.scene3d.json", { text: fbxSaved.text }], ["box.fbx", { bytes: Array.from(fbxBytes) }], ["pattern.png", { bytes: Array.from(patternBytes) }]]);
+	await againPage.waitForFunction(() => document.body.innerText.includes("again") && document.body.innerText.includes("Ready"), { timeout: 60000 });
+	check((await downloadSceneText(againPage)).text === fbxSaved.text, "다시 연 FBX 씬의 글이 바이트까지 같다");
+	check(await readCanvas(againPage) === fbxImage, "다시 연 FBX 씬의 화면이 바이트까지 같다");
+	await againPage.close();
+	const addressPage = await openViewer("?scene=studio&model=/virtual/box.fbx&clip=Swing&time=0.5&lang=en");
+	await waitForStatus(addressPage, "Ready");
+	check(!(await addressPage.evaluate(() => document.body.innerText)).includes("Ready with warnings"), "주소로 연 FBX 의 텍스처를 그 옆에서 찾는다");
+	await addressPage.close();
+
+	//==============================================================================
+	// 5. 언어.
 	//==============================================================================
 	await page.evaluate(() => window.sceneViewer.executeCommand("language.ko"));
 	await waitForStatus(page, "씬 파일 내려받기");
