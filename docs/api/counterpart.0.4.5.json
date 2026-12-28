@@ -1443,6 +1443,184 @@
 		},
 		{
 			"vanilla-engine": {
+				"module": "base/aabb3d",
+				"class": "AABB3D"
+			},
+			"vanilla.js": {
+				"module": "base/aabb3d",
+				"class": "AABB3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "base/aabb3d",
+				"class": "AABB3D",
+				"name": "min_x"
+			},
+			"vanilla.js": {
+				"module": "base/aabb3d",
+				"class": "AABB3D",
+				"name": "minX"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "base/aabb3d",
+				"class": "AABB3D",
+				"name": "min_y"
+			},
+			"vanilla.js": {
+				"module": "base/aabb3d",
+				"class": "AABB3D",
+				"name": "minY"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "base/aabb3d",
+				"class": "AABB3D",
+				"name": "min_z"
+			},
+			"vanilla.js": {
+				"module": "base/aabb3d",
+				"class": "AABB3D",
+				"name": "minZ"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "base/aabb3d",
+				"class": "AABB3D",
+				"name": "max_x"
+			},
+			"vanilla.js": {
+				"module": "base/aabb3d",
+				"class": "AABB3D",
+				"name": "maxX"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "base/aabb3d",
+				"class": "AABB3D",
+				"name": "max_y"
+			},
+			"vanilla.js": {
+				"module": "base/aabb3d",
+				"class": "AABB3D",
+				"name": "maxY"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "base/aabb3d",
+				"class": "AABB3D",
+				"name": "max_z"
+			},
+			"vanilla.js": {
+				"module": "base/aabb3d",
+				"class": "AABB3D",
+				"name": "maxZ"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "base/aabb3d",
+				"class": "AABB3D",
+				"name": "new"
+			},
+			"vanilla.js": {
+				"module": "base/aabb3d",
+				"class": "AABB3D",
+				"name": "constructor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "base/aabb3d",
+				"class": "AABB3D",
+				"name": "create"
+			},
+			"vanilla.js": {
+				"module": "base/aabb3d",
+				"class": "AABB3D",
+				"name": "create"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "base/aabb3d",
+				"class": "AABB3D",
+				"name": "combine"
+			},
+			"vanilla.js": {
+				"module": "base/aabb3d",
+				"class": "AABB3D",
+				"name": "combine"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "base/aabb3d",
+				"class": "AABB3D",
+				"name": "set"
+			},
+			"vanilla.js": {
+				"module": "base/aabb3d",
+				"class": "AABB3D",
+				"name": "set"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "base/aabb3d",
+				"class": "AABB3D",
+				"name": "get_surface_area"
+			},
+			"vanilla.js": {
+				"module": "base/aabb3d",
+				"class": "AABB3D",
+				"name": "getSurfaceArea"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "base/aabb3d",
+				"class": "AABB3D",
+				"name": "overlaps"
+			},
+			"vanilla.js": {
+				"module": "base/aabb3d",
+				"class": "AABB3D",
+				"name": "overlaps"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "base/aabb3d",
+				"class": "AABB3D",
+				"name": "contains"
+			},
+			"vanilla.js": {
+				"module": "base/aabb3d",
+				"class": "AABB3D",
+				"name": "contains"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "base/aabb3d",
+				"class": "AABB3D",
+				"name": "contains_point"
+			},
+			"vanilla.js": {
+				"module": "base/aabb3d",
+				"class": "AABB3D",
+				"name": "containsPoint"
+			}
+		},
+		{
+			"vanilla-engine": {
 				"module": "base/color",
 				"class": "Color"
 			},
@@ -1747,6 +1925,208 @@
 				"module": "base/colors",
 				"class": "Colors",
 				"name": "lightVanilla"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "base/dynamictree3d",
+				"class": "DynamicTree3D"
+			},
+			"vanilla.js": {
+				"module": "base/dynamictree3d",
+				"class": "DynamicTree3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "base/dynamictree3d",
+				"class": "DynamicTree3D",
+				"name": "new"
+			},
+			"vanilla.js": {
+				"module": "base/dynamictree3d",
+				"class": "DynamicTree3D",
+				"name": "constructor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "base/dynamictree3d",
+				"class": "DynamicTree3D",
+				"name": "get_root"
+			},
+			"vanilla.js": {
+				"module": "base/dynamictree3d",
+				"class": "DynamicTree3D",
+				"name": "getRoot"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "base/dynamictree3d",
+				"class": "DynamicTree3D",
+				"name": "get_proxy_count"
+			},
+			"vanilla.js": {
+				"module": "base/dynamictree3d",
+				"class": "DynamicTree3D",
+				"name": "getProxyCount"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "base/dynamictree3d",
+				"class": "DynamicTree3D",
+				"name": "create_proxy"
+			},
+			"vanilla.js": {
+				"module": "base/dynamictree3d",
+				"class": "DynamicTree3D",
+				"name": "createProxy"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "base/dynamictree3d",
+				"class": "DynamicTree3D",
+				"name": "destroy_proxy"
+			},
+			"vanilla.js": {
+				"module": "base/dynamictree3d",
+				"class": "DynamicTree3D",
+				"name": "destroyProxy"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "base/dynamictree3d",
+				"class": "DynamicTree3D",
+				"name": "move_proxy"
+			},
+			"vanilla.js": {
+				"module": "base/dynamictree3d",
+				"class": "DynamicTree3D",
+				"name": "moveProxy"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "base/dynamictree3d",
+				"class": "DynamicTree3D",
+				"name": "is_proxy"
+			},
+			"vanilla.js": {
+				"module": "base/dynamictree3d",
+				"class": "DynamicTree3D",
+				"name": "isProxy"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "base/dynamictree3d",
+				"class": "DynamicTree3D",
+				"name": "get_aabb"
+			},
+			"vanilla.js": {
+				"module": "base/dynamictree3d",
+				"class": "DynamicTree3D",
+				"name": "getAabb"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "base/dynamictree3d",
+				"class": "DynamicTree3D",
+				"name": "get_user_data"
+			},
+			"vanilla.js": {
+				"module": "base/dynamictree3d",
+				"class": "DynamicTree3D",
+				"name": "getUserData"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "base/dynamictree3d",
+				"class": "DynamicTree3D",
+				"name": "get_category_bits"
+			},
+			"vanilla.js": {
+				"module": "base/dynamictree3d",
+				"class": "DynamicTree3D",
+				"name": "getCategoryBits"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "base/dynamictree3d",
+				"class": "DynamicTree3D",
+				"name": "get_height"
+			},
+			"vanilla.js": {
+				"module": "base/dynamictree3d",
+				"class": "DynamicTree3D",
+				"name": "getHeight"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "base/dynamictree3d",
+				"class": "DynamicTree3D",
+				"name": "get_area_ratio"
+			},
+			"vanilla.js": {
+				"module": "base/dynamictree3d",
+				"class": "DynamicTree3D",
+				"name": "getAreaRatio"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "base/dynamictree3d",
+				"class": "DynamicTree3D",
+				"name": "query"
+			},
+			"vanilla.js": {
+				"module": "base/dynamictree3d",
+				"class": "DynamicTree3D",
+				"name": "query"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "base/dynamictree3d",
+				"class": "DynamicTree3D",
+				"name": "ray_cast"
+			},
+			"vanilla.js": {
+				"module": "base/dynamictree3d",
+				"class": "DynamicTree3D",
+				"name": "rayCast"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "base/dynamictree3d",
+				"class": "DynamicTree3D",
+				"name": "box_cast"
+			},
+			"vanilla.js": {
+				"module": "base/dynamictree3d",
+				"class": "DynamicTree3D",
+				"name": "boxCast"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "base/dynamictree3d",
+				"class": "DynamicTree3D",
+				"name": "validate"
+			},
+			"vanilla.js": {
+				"module": "base/dynamictree3d",
+				"class": "DynamicTree3D",
+				"name": "validate"
 			}
 		},
 		{
@@ -45851,6 +46231,7442 @@
 			"vanilla.js": {
 				"module": "misc/uifont",
 				"name": "readUiFontFamily"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgentDefinition3D"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgentDefinition3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgentDefinition3D",
+				"name": "position"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgentDefinition3D",
+				"name": "position"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgentDefinition3D",
+				"name": "radius"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgentDefinition3D",
+				"name": "radius"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgentDefinition3D",
+				"name": "height"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgentDefinition3D",
+				"name": "height"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgentDefinition3D",
+				"name": "maximum_speed"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgentDefinition3D",
+				"name": "maximumSpeed"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgentDefinition3D",
+				"name": "maximum_acceleration"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgentDefinition3D",
+				"name": "maximumAcceleration"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgentDefinition3D",
+				"name": "stopping_distance"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgentDefinition3D",
+				"name": "stoppingDistance"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgentDefinition3D",
+				"name": "neighbor_distance"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgentDefinition3D",
+				"name": "neighborDistance"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgentDefinition3D",
+				"name": "maximum_neighbor_count"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgentDefinition3D",
+				"name": "maximumNeighborCount"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgentDefinition3D",
+				"name": "time_horizon"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgentDefinition3D",
+				"name": "timeHorizon"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgentDefinition3D",
+				"name": "wall_time_horizon"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgentDefinition3D",
+				"name": "wallTimeHorizon"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgentDefinition3D",
+				"name": "avoidance_priority"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgentDefinition3D",
+				"name": "avoidancePriority"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgentDefinition3D",
+				"name": "is_avoidance_enabled"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgentDefinition3D",
+				"name": "isAvoidanceEnabled"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgentDefinition3D",
+				"name": "is_moved_externally"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgentDefinition3D",
+				"name": "isMovedExternally"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgentDefinition3D",
+				"name": "filter"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgentDefinition3D",
+				"name": "filter"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgentDefinition3D",
+				"name": "new"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgentDefinition3D",
+				"name": "constructor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgent3D"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgent3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgent3D",
+				"name": "get_id"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgent3D",
+				"name": "getId"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgent3D",
+				"name": "set_target"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgent3D",
+				"name": "setTarget"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgent3D",
+				"name": "clear_target"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgent3D",
+				"name": "clearTarget"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgent3D",
+				"name": "get_target"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgent3D",
+				"name": "getTarget"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgent3D",
+				"name": "set_position"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgent3D",
+				"name": "setPosition"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgent3D",
+				"name": "get_position"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgent3D",
+				"name": "getPosition"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgent3D",
+				"name": "get_velocity"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgent3D",
+				"name": "getVelocity"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgent3D",
+				"name": "get_desired_velocity"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgent3D",
+				"name": "getDesiredVelocity"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgent3D",
+				"name": "get_state"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgent3D",
+				"name": "getState"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgent3D",
+				"name": "is_path_partial"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgent3D",
+				"name": "isPathPartial"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgent3D",
+				"name": "get_remaining_distance"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgent3D",
+				"name": "getRemainingDistance"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgent3D",
+				"name": "get_next_corner"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgent3D",
+				"name": "getNextCorner"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgent3D",
+				"name": "get_link_id"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgent3D",
+				"name": "getLinkId"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgent3D",
+				"name": "get_link_end"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgent3D",
+				"name": "getLinkEnd"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgent3D",
+				"name": "finish_link"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgent3D",
+				"name": "finishLink"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgent3D",
+				"name": "set_maximum_speed"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgent3D",
+				"name": "setMaximumSpeed"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgent3D",
+				"name": "get_maximum_speed"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgent3D",
+				"name": "getMaximumSpeed"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgent3D",
+				"name": "set_avoidance_priority"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgent3D",
+				"name": "setAvoidancePriority"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgent3D",
+				"name": "get_radius"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgent3D",
+				"name": "getRadius"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgent3D",
+				"name": "get_corners"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgent3D",
+				"name": "getCorners"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationCrowd3D"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationCrowd3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationCrowd3D",
+				"name": "maximum_path_count"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationCrowd3D",
+				"name": "maximumPathCount"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationCrowd3D",
+				"name": "new"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationCrowd3D",
+				"name": "constructor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationCrowd3D",
+				"name": "add_agent"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationCrowd3D",
+				"name": "addAgent"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationCrowd3D",
+				"name": "remove_agent"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationCrowd3D",
+				"name": "removeAgent"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationCrowd3D",
+				"name": "get_agent"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationCrowd3D",
+				"name": "getAgent"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationCrowd3D",
+				"name": "get_agent_mut"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationCrowd3D",
+				"name": "getAgent"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationCrowd3D",
+				"name": "get_agent_ids"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationCrowd3D",
+				"name": "getAgentIds"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationCrowd3D",
+				"name": "update"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationCrowd3D",
+				"name": "update"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgentState3D"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationcrowd3d",
+				"class": "NavigationAgentState3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationdebugdraw3d",
+				"class": "NavigationDebugDraw3D"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationdebugdraw3d",
+				"class": "NavigationDebugDraw3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationdebugdraw3d",
+				"class": "NavigationDebugDraw3D",
+				"name": "get_mesh_lines"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationdebugdraw3d",
+				"class": "NavigationDebugDraw3D",
+				"name": "getMeshLines"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationdebugdraw3d",
+				"class": "NavigationDebugDraw3D",
+				"name": "get_path_lines"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationdebugdraw3d",
+				"class": "NavigationDebugDraw3D",
+				"name": "getPathLines"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationdebugdraw3d",
+				"class": "NavigationDebugDraw3D",
+				"name": "get_crowd_lines"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationdebugdraw3d",
+				"class": "NavigationDebugDraw3D",
+				"name": "getCrowdLines"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationLinkDefinition3D"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationLinkDefinition3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationLinkDefinition3D",
+				"name": "start"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationLinkDefinition3D",
+				"name": "start"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationLinkDefinition3D",
+				"name": "end"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationLinkDefinition3D",
+				"name": "end"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationLinkDefinition3D",
+				"name": "is_bidirectional"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationLinkDefinition3D",
+				"name": "isBidirectional"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationLinkDefinition3D",
+				"name": "area"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationLinkDefinition3D",
+				"name": "area"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationLinkDefinition3D",
+				"name": "cost"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationLinkDefinition3D",
+				"name": "cost"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationLinkDefinition3D",
+				"name": "search_radius"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationLinkDefinition3D",
+				"name": "searchRadius"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationLinkDefinition3D",
+				"name": "new"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationLinkDefinition3D",
+				"name": "constructor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "new"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "constructor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "build"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "build"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "from_bytes"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "fromBytes"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "to_bytes"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "toBytes"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "get_settings"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "getSettings"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "get_revision"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "getRevision"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "get_tile_count"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "getTileCount"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "get_polygon_count"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "getPolygonCount"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "build_tile"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "buildTile"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "remove_tile"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "removeTile"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "add_link"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "addLink"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "remove_link"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "removeLink"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "set_link_enabled"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "setLinkEnabled"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "is_link_connected"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "isLinkConnected"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "is_polygon_valid"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "isPolygonValid"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "get_polygon_area"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "getPolygonArea"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "get_polygon_vertices"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "getPolygonVertices"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "find_nearest_point"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "findNearestPoint"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "find_path"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "findPath"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "find_path_between"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "findPathBetween"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "sample_path"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "samplePath"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "raycast"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "raycast"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "move_along_surface"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "moveAlongSurface"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "find_closest_edge"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "findClosestEdge"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "find_random_point"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMesh3D",
+				"name": "findRandomPoint"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMeshBuilder3D"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMeshBuilder3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMeshBuilder3D",
+				"name": "new"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMeshBuilder3D",
+				"name": "constructor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMeshBuilder3D",
+				"name": "step"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMeshBuilder3D",
+				"name": "step"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMeshBuilder3D",
+				"name": "get_tile_count"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMeshBuilder3D",
+				"name": "getTileCount"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMeshBuilder3D",
+				"name": "is_tile_limit_exceeded"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMeshBuilder3D",
+				"name": "isTileLimitExceeded"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMeshBuilder3D",
+				"name": "get_progress"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmesh3d",
+				"class": "NavigationMeshBuilder3D",
+				"name": "getProgress"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmeshsource3d",
+				"class": "NavigationMeshSource3D"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmeshsource3d",
+				"class": "NavigationMeshSource3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmeshsource3d",
+				"class": "NavigationMeshSource3D",
+				"name": "new"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmeshsource3d",
+				"class": "NavigationMeshSource3D",
+				"name": "constructor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmeshsource3d",
+				"class": "NavigationMeshSource3D",
+				"name": "add_triangles"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmeshsource3d",
+				"class": "NavigationMeshSource3D",
+				"name": "addTriangles"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmeshsource3d",
+				"class": "NavigationMeshSource3D",
+				"name": "add_shape"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmeshsource3d",
+				"class": "NavigationMeshSource3D",
+				"name": "addShape"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmeshsource3d",
+				"class": "NavigationMeshSource3D",
+				"name": "add_area_volume"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmeshsource3d",
+				"class": "NavigationMeshSource3D",
+				"name": "addAreaVolume"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmeshsource3d",
+				"class": "NavigationMeshSource3D",
+				"name": "set_transform"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmeshsource3d",
+				"class": "NavigationMeshSource3D",
+				"name": "setTransform"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmeshsource3d",
+				"class": "NavigationMeshSource3D",
+				"name": "remove"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmeshsource3d",
+				"class": "NavigationMeshSource3D",
+				"name": "remove"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmeshsource3d",
+				"class": "NavigationMeshSource3D",
+				"name": "get_count"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmeshsource3d",
+				"class": "NavigationMeshSource3D",
+				"name": "getCount"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmeshsource3d",
+				"class": "NavigationMeshSource3D",
+				"name": "get_bounds"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmeshsource3d",
+				"class": "NavigationMeshSource3D",
+				"name": "getBounds"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmeshsource3d",
+				"class": "NavigationMeshSource3D",
+				"name": "get_build_bounds"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmeshsource3d",
+				"class": "NavigationMeshSource3D",
+				"name": "getBuildBounds"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationmeshsource3d",
+				"class": "NavigationMeshSource3D",
+				"name": "take_changed_bounds"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationmeshsource3d",
+				"class": "NavigationMeshSource3D",
+				"name": "takeChangedBounds"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationQueryFilter3D"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationQueryFilter3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationQueryFilter3D",
+				"name": "search_half_extents"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationQueryFilter3D",
+				"name": "searchHalfExtents"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationQueryFilter3D",
+				"name": "maximum_node_count"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationQueryFilter3D",
+				"name": "maximumNodeCount"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationQueryFilter3D",
+				"name": "new"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationQueryFilter3D",
+				"name": "constructor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationQueryFilter3D",
+				"name": "set_area_cost"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationQueryFilter3D",
+				"name": "setAreaCost"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationQueryFilter3D",
+				"name": "get_area_cost"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationQueryFilter3D",
+				"name": "getAreaCost"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationQueryFilter3D",
+				"name": "set_area_blocked"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationQueryFilter3D",
+				"name": "setAreaBlocked"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationQueryFilter3D",
+				"name": "is_area_blocked"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationQueryFilter3D",
+				"name": "isAreaBlocked"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationPoint3D"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationPoint3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationPoint3D",
+				"name": "position"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationPoint3D",
+				"name": "position"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationPoint3D",
+				"name": "polygon"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationPoint3D",
+				"name": "polygon"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationPathPoint3D"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationPathPoint3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationPathPoint3D",
+				"name": "position"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationPathPoint3D",
+				"name": "position"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationPathPoint3D",
+				"name": "polygon"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationPathPoint3D",
+				"name": "polygon"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationPathPoint3D",
+				"name": "link_id"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationPathPoint3D",
+				"name": "linkId"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationPath3D"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationPath3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationPath3D",
+				"name": "status"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationPath3D",
+				"name": "status"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationPath3D",
+				"name": "points"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationPath3D",
+				"name": "points"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationPath3D",
+				"name": "polygons"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationPath3D",
+				"name": "polygons"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationPath3D",
+				"name": "cost"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationPath3D",
+				"name": "cost"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationPath3D",
+				"name": "new"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationPath3D",
+				"name": "constructor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationPath3D",
+				"name": "get_length"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationPath3D",
+				"name": "getLength"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationRaycastResult3D"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationRaycastResult3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationRaycastResult3D",
+				"name": "is_hit"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationRaycastResult3D",
+				"name": "isHit"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationRaycastResult3D",
+				"name": "fraction"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationRaycastResult3D",
+				"name": "fraction"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationRaycastResult3D",
+				"name": "position"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationRaycastResult3D",
+				"name": "position"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationRaycastResult3D",
+				"name": "normal"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationRaycastResult3D",
+				"name": "normal"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationRaycastResult3D",
+				"name": "polygon"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationRaycastResult3D",
+				"name": "polygon"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationEdgeResult3D"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationEdgeResult3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationEdgeResult3D",
+				"name": "distance"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationEdgeResult3D",
+				"name": "distance"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationEdgeResult3D",
+				"name": "position"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationEdgeResult3D",
+				"name": "position"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationEdgeResult3D",
+				"name": "normal"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationEdgeResult3D",
+				"name": "normal"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationPathStatus3D"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationquery3d",
+				"class": "NavigationPathStatus3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationsettings3d",
+				"class": "NavigationArea3D"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationsettings3d",
+				"class": "NavigationArea3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationsettings3d",
+				"class": "NavigationArea3D",
+				"name": "NOT_WALKABLE"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationsettings3d",
+				"class": "NavigationArea3D",
+				"name": "notWalkable"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationsettings3d",
+				"class": "NavigationArea3D",
+				"name": "WALKABLE"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationsettings3d",
+				"class": "NavigationArea3D",
+				"name": "walkable"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationsettings3d",
+				"class": "NavigationMeshSettings3D"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationsettings3d",
+				"class": "NavigationMeshSettings3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationsettings3d",
+				"class": "NavigationMeshSettings3D",
+				"name": "cell_size"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationsettings3d",
+				"class": "NavigationMeshSettings3D",
+				"name": "cellSize"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationsettings3d",
+				"class": "NavigationMeshSettings3D",
+				"name": "tile_size"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationsettings3d",
+				"class": "NavigationMeshSettings3D",
+				"name": "tileSize"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationsettings3d",
+				"class": "NavigationMeshSettings3D",
+				"name": "agent_radius"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationsettings3d",
+				"class": "NavigationMeshSettings3D",
+				"name": "agentRadius"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationsettings3d",
+				"class": "NavigationMeshSettings3D",
+				"name": "agent_height"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationsettings3d",
+				"class": "NavigationMeshSettings3D",
+				"name": "agentHeight"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationsettings3d",
+				"class": "NavigationMeshSettings3D",
+				"name": "step_height"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationsettings3d",
+				"class": "NavigationMeshSettings3D",
+				"name": "stepHeight"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationsettings3d",
+				"class": "NavigationMeshSettings3D",
+				"name": "slope_limit"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationsettings3d",
+				"class": "NavigationMeshSettings3D",
+				"name": "slopeLimit"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationsettings3d",
+				"class": "NavigationMeshSettings3D",
+				"name": "minimum_region_area"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationsettings3d",
+				"class": "NavigationMeshSettings3D",
+				"name": "minimumRegionArea"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationsettings3d",
+				"class": "NavigationMeshSettings3D",
+				"name": "edge_maximum_error"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationsettings3d",
+				"class": "NavigationMeshSettings3D",
+				"name": "edgeMaximumError"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationsettings3d",
+				"class": "NavigationMeshSettings3D",
+				"name": "detail_sample_distance"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationsettings3d",
+				"class": "NavigationMeshSettings3D",
+				"name": "detailSampleDistance"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationsettings3d",
+				"class": "NavigationMeshSettings3D",
+				"name": "detail_maximum_error"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationsettings3d",
+				"class": "NavigationMeshSettings3D",
+				"name": "detailMaximumError"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationsettings3d",
+				"class": "NavigationMeshSettings3D",
+				"name": "new"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationsettings3d",
+				"class": "NavigationMeshSettings3D",
+				"name": "constructor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "navigation3d/navigationsettings3d",
+				"name": "NAVIGATION3D_MAXIMUM_AREAS"
+			},
+			"vanilla.js": {
+				"module": "navigation3d/navigationsettings3d",
+				"name": "NAVIGATION3D_MAXIMUM_AREAS"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "MotionLock3D"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "MotionLock3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "MotionLock3D",
+				"name": "NONE"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "MotionLock3D",
+				"name": "none"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "MotionLock3D",
+				"name": "POSITION_X"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "MotionLock3D",
+				"name": "positionX"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "MotionLock3D",
+				"name": "POSITION_Y"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "MotionLock3D",
+				"name": "positionY"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "MotionLock3D",
+				"name": "POSITION_Z"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "MotionLock3D",
+				"name": "positionZ"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "MotionLock3D",
+				"name": "POSITION"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "MotionLock3D",
+				"name": "position"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "MotionLock3D",
+				"name": "ROTATION_X"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "MotionLock3D",
+				"name": "rotationX"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "MotionLock3D",
+				"name": "ROTATION_Y"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "MotionLock3D",
+				"name": "rotationY"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "MotionLock3D",
+				"name": "ROTATION_Z"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "MotionLock3D",
+				"name": "rotationZ"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "MotionLock3D",
+				"name": "ROTATION"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "MotionLock3D",
+				"name": "rotation"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "BodyDefinition3D"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "BodyDefinition3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "BodyDefinition3D",
+				"name": "position"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "BodyDefinition3D",
+				"name": "position"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "BodyDefinition3D",
+				"name": "rotation"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "BodyDefinition3D",
+				"name": "rotation"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "BodyDefinition3D",
+				"name": "linear_velocity"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "BodyDefinition3D",
+				"name": "linearVelocity"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "BodyDefinition3D",
+				"name": "angular_velocity"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "BodyDefinition3D",
+				"name": "angularVelocity"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "BodyDefinition3D",
+				"name": "linear_damping"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "BodyDefinition3D",
+				"name": "linearDamping"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "BodyDefinition3D",
+				"name": "angular_damping"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "BodyDefinition3D",
+				"name": "angularDamping"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "BodyDefinition3D",
+				"name": "gravity_scale"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "BodyDefinition3D",
+				"name": "gravityScale"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "BodyDefinition3D",
+				"name": "enable_sleep"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "BodyDefinition3D",
+				"name": "enableSleep"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "BodyDefinition3D",
+				"name": "is_awake"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "BodyDefinition3D",
+				"name": "isAwake"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "BodyDefinition3D",
+				"name": "is_bullet"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "BodyDefinition3D",
+				"name": "isBullet"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "BodyDefinition3D",
+				"name": "motion_locks"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "BodyDefinition3D",
+				"name": "motionLocks"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "BodyDefinition3D",
+				"name": "user_data"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "BodyDefinition3D",
+				"name": "userData"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "BodyDefinition3D",
+				"name": "new"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "BodyDefinition3D",
+				"name": "constructor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "get_id"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "getId"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "get_type"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "getType"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "get_position"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "getPosition"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "get_rotation"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "getRotation"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "set_transform"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "setTransform"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "set_target_transform"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "setTargetTransform"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "get_world_center_of_mass"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "getWorldCenterOfMass"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "get_local_center_of_mass"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "getLocalCenterOfMass"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "set_linear_velocity"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "setLinearVelocity"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "get_linear_velocity"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "getLinearVelocity"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "set_angular_velocity"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "setAngularVelocity"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "get_angular_velocity"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "getAngularVelocity"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "get_world_point_velocity"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "getWorldPointVelocity"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "apply_force"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "applyForce"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "apply_force_to_center"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "applyForceToCenter"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "apply_torque"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "applyTorque"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "apply_linear_impulse"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "applyLinearImpulse"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "apply_linear_impulse_to_center"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "applyLinearImpulseToCenter"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "apply_angular_impulse"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "applyAngularImpulse"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "get_mass"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "getMass"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "get_local_inertia_tensor"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "getLocalInertiaTensor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "get_angular_momentum"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "getAngularMomentum"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "set_linear_damping"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "setLinearDamping"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "get_linear_damping"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "getLinearDamping"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "set_angular_damping"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "setAngularDamping"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "get_angular_damping"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "getAngularDamping"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "set_gravity_scale"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "setGravityScale"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "get_gravity_scale"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "getGravityScale"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "set_motion_locks"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "setMotionLocks"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "get_motion_locks"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "getMotionLocks"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "set_bullet"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "setBullet"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "is_bullet"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "isBullet"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "is_awake"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "isAwake"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "set_awake"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "setAwake"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "set_sleep_enabled"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "setSleepEnabled"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "is_sleep_enabled"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "isSleepEnabled"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "get_shape_ids"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "getShapeIds"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "get_world_point"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "getWorldPoint"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "get_local_point"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "getLocalPoint"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "get_world_vector"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "getWorldVector"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "get_local_vector"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "getLocalVector"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "get_interpolated_position"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "getInterpolatedPosition"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "get_interpolated_rotation"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "getInterpolatedRotation"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "set_user_data"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "setUserData"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "get_user_data"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "Body3D",
+				"name": "getUserData"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/body3d",
+				"class": "BodyType3D"
+			},
+			"vanilla.js": {
+				"module": "physics3d/body3d",
+				"class": "BodyType3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterCollision3D"
+			},
+			"vanilla.js": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterCollision3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterCollision3D",
+				"name": "NONE"
+			},
+			"vanilla.js": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterCollision3D",
+				"name": "none"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterCollision3D",
+				"name": "SIDES"
+			},
+			"vanilla.js": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterCollision3D",
+				"name": "sides"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterCollision3D",
+				"name": "ABOVE"
+			},
+			"vanilla.js": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterCollision3D",
+				"name": "above"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterCollision3D",
+				"name": "BELOW"
+			},
+			"vanilla.js": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterCollision3D",
+				"name": "below"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterHit3D"
+			},
+			"vanilla.js": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterHit3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterHit3D",
+				"name": "shape_id"
+			},
+			"vanilla.js": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterHit3D",
+				"name": "shapeId"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterHit3D",
+				"name": "point"
+			},
+			"vanilla.js": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterHit3D",
+				"name": "point"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterHit3D",
+				"name": "normal"
+			},
+			"vanilla.js": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterHit3D",
+				"name": "normal"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterHit3D",
+				"name": "translation"
+			},
+			"vanilla.js": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterHit3D",
+				"name": "translation"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D"
+			},
+			"vanilla.js": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "new"
+			},
+			"vanilla.js": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "constructor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "set_size"
+			},
+			"vanilla.js": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "setSize"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "get_radius"
+			},
+			"vanilla.js": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "getRadius"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "get_height"
+			},
+			"vanilla.js": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "getHeight"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "set_skin_width"
+			},
+			"vanilla.js": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "setSkinWidth"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "get_skin_width"
+			},
+			"vanilla.js": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "getSkinWidth"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "set_step_height"
+			},
+			"vanilla.js": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "setStepHeight"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "get_step_height"
+			},
+			"vanilla.js": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "getStepHeight"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "set_slope_limit"
+			},
+			"vanilla.js": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "setSlopeLimit"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "get_slope_limit"
+			},
+			"vanilla.js": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "getSlopeLimit"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "set_ground_snap_distance"
+			},
+			"vanilla.js": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "setGroundSnapDistance"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "get_ground_snap_distance"
+			},
+			"vanilla.js": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "getGroundSnapDistance"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "set_up_direction"
+			},
+			"vanilla.js": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "setUpDirection"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "get_up_direction"
+			},
+			"vanilla.js": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "getUpDirection"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "set_query_filter"
+			},
+			"vanilla.js": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "setQueryFilter"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "set_ignored_body"
+			},
+			"vanilla.js": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "setIgnoredBody"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "set_position"
+			},
+			"vanilla.js": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "setPosition"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "get_position"
+			},
+			"vanilla.js": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "getPosition"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "set_foot_position"
+			},
+			"vanilla.js": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "setFootPosition"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "get_foot_position"
+			},
+			"vanilla.js": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "getFootPosition"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "is_grounded"
+			},
+			"vanilla.js": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "isGrounded"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "get_ground_normal"
+			},
+			"vanilla.js": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "getGroundNormal"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "get_ground_shape_id"
+			},
+			"vanilla.js": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "getGroundShapeId"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "get_ground_velocity"
+			},
+			"vanilla.js": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "getGroundVelocity"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "get_collisions"
+			},
+			"vanilla.js": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "getCollisions"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "get_hits"
+			},
+			"vanilla.js": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "getHits"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "follow_ground"
+			},
+			"vanilla.js": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "followGround"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "move_by"
+			},
+			"vanilla.js": {
+				"module": "physics3d/charactercontroller3d",
+				"class": "CharacterController3D",
+				"name": "moveBy"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/geometry3d",
+				"class": "Sphere3D"
+			},
+			"vanilla.js": {
+				"module": "physics3d/geometry3d",
+				"class": "Sphere3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/geometry3d",
+				"class": "Sphere3D",
+				"name": "center"
+			},
+			"vanilla.js": {
+				"module": "physics3d/geometry3d",
+				"class": "Sphere3D",
+				"name": "center"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/geometry3d",
+				"class": "Sphere3D",
+				"name": "radius"
+			},
+			"vanilla.js": {
+				"module": "physics3d/geometry3d",
+				"class": "Sphere3D",
+				"name": "radius"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/geometry3d",
+				"class": "Sphere3D",
+				"name": "new"
+			},
+			"vanilla.js": {
+				"module": "physics3d/geometry3d",
+				"class": "Sphere3D",
+				"name": "constructor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/geometry3d",
+				"class": "Sphere3D",
+				"name": "create"
+			},
+			"vanilla.js": {
+				"module": "physics3d/geometry3d",
+				"class": "Sphere3D",
+				"name": "create"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/geometry3d",
+				"class": "Capsule3D"
+			},
+			"vanilla.js": {
+				"module": "physics3d/geometry3d",
+				"class": "Capsule3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/geometry3d",
+				"class": "Capsule3D",
+				"name": "center1"
+			},
+			"vanilla.js": {
+				"module": "physics3d/geometry3d",
+				"class": "Capsule3D",
+				"name": "center1"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/geometry3d",
+				"class": "Capsule3D",
+				"name": "center2"
+			},
+			"vanilla.js": {
+				"module": "physics3d/geometry3d",
+				"class": "Capsule3D",
+				"name": "center2"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/geometry3d",
+				"class": "Capsule3D",
+				"name": "radius"
+			},
+			"vanilla.js": {
+				"module": "physics3d/geometry3d",
+				"class": "Capsule3D",
+				"name": "radius"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/geometry3d",
+				"class": "Capsule3D",
+				"name": "new"
+			},
+			"vanilla.js": {
+				"module": "physics3d/geometry3d",
+				"class": "Capsule3D",
+				"name": "constructor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/geometry3d",
+				"class": "Capsule3D",
+				"name": "create"
+			},
+			"vanilla.js": {
+				"module": "physics3d/geometry3d",
+				"class": "Capsule3D",
+				"name": "create"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/geometry3d",
+				"class": "Box3D"
+			},
+			"vanilla.js": {
+				"module": "physics3d/geometry3d",
+				"class": "Box3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/geometry3d",
+				"class": "Box3D",
+				"name": "center"
+			},
+			"vanilla.js": {
+				"module": "physics3d/geometry3d",
+				"class": "Box3D",
+				"name": "center"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/geometry3d",
+				"class": "Box3D",
+				"name": "rotation"
+			},
+			"vanilla.js": {
+				"module": "physics3d/geometry3d",
+				"class": "Box3D",
+				"name": "rotation"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/geometry3d",
+				"class": "Box3D",
+				"name": "half_width"
+			},
+			"vanilla.js": {
+				"module": "physics3d/geometry3d",
+				"class": "Box3D",
+				"name": "halfWidth"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/geometry3d",
+				"class": "Box3D",
+				"name": "half_height"
+			},
+			"vanilla.js": {
+				"module": "physics3d/geometry3d",
+				"class": "Box3D",
+				"name": "halfHeight"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/geometry3d",
+				"class": "Box3D",
+				"name": "half_depth"
+			},
+			"vanilla.js": {
+				"module": "physics3d/geometry3d",
+				"class": "Box3D",
+				"name": "halfDepth"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/geometry3d",
+				"class": "Box3D",
+				"name": "new"
+			},
+			"vanilla.js": {
+				"module": "physics3d/geometry3d",
+				"class": "Box3D",
+				"name": "constructor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/geometry3d",
+				"class": "Box3D",
+				"name": "make_box"
+			},
+			"vanilla.js": {
+				"module": "physics3d/geometry3d",
+				"class": "Box3D",
+				"name": "makeBox"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/geometry3d",
+				"class": "Box3D",
+				"name": "make_offset_box"
+			},
+			"vanilla.js": {
+				"module": "physics3d/geometry3d",
+				"class": "Box3D",
+				"name": "makeOffsetBox"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/geometry3d",
+				"class": "ConvexHull3D"
+			},
+			"vanilla.js": {
+				"module": "physics3d/geometry3d",
+				"class": "ConvexHull3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/geometry3d",
+				"class": "ConvexHull3D",
+				"name": "make_hull"
+			},
+			"vanilla.js": {
+				"module": "physics3d/geometry3d",
+				"class": "ConvexHull3D",
+				"name": "makeHull"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/geometry3d",
+				"class": "ConvexHull3D",
+				"name": "make_hull_from_positions"
+			},
+			"vanilla.js": {
+				"module": "physics3d/geometry3d",
+				"class": "ConvexHull3D",
+				"name": "makeHullFromPositions"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/geometry3d",
+				"class": "ConvexHull3D",
+				"name": "get_vertex_count"
+			},
+			"vanilla.js": {
+				"module": "physics3d/geometry3d",
+				"class": "ConvexHull3D",
+				"name": "getVertexCount"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/geometry3d",
+				"class": "ConvexHull3D",
+				"name": "get_face_count"
+			},
+			"vanilla.js": {
+				"module": "physics3d/geometry3d",
+				"class": "ConvexHull3D",
+				"name": "getFaceCount"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/geometry3d",
+				"class": "ConvexHull3D",
+				"name": "get_vertices"
+			},
+			"vanilla.js": {
+				"module": "physics3d/geometry3d",
+				"class": "ConvexHull3D",
+				"name": "getVertices"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/geometry3d",
+				"class": "ConvexHull3D",
+				"name": "get_volume"
+			},
+			"vanilla.js": {
+				"module": "physics3d/geometry3d",
+				"class": "ConvexHull3D",
+				"name": "getVolume"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/geometry3d",
+				"class": "TriangleMesh3D"
+			},
+			"vanilla.js": {
+				"module": "physics3d/geometry3d",
+				"class": "TriangleMesh3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/geometry3d",
+				"class": "TriangleMesh3D",
+				"name": "create"
+			},
+			"vanilla.js": {
+				"module": "physics3d/geometry3d",
+				"class": "TriangleMesh3D",
+				"name": "create"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/geometry3d",
+				"class": "TriangleMesh3D",
+				"name": "get_triangle_count"
+			},
+			"vanilla.js": {
+				"module": "physics3d/geometry3d",
+				"class": "TriangleMesh3D",
+				"name": "getTriangleCount"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/geometry3d",
+				"class": "TriangleMesh3D",
+				"name": "is_double_sided"
+			},
+			"vanilla.js": {
+				"module": "physics3d/geometry3d",
+				"class": "TriangleMesh3D",
+				"name": "isDoubleSided"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/geometry3d",
+				"class": "HeightField3D"
+			},
+			"vanilla.js": {
+				"module": "physics3d/geometry3d",
+				"class": "HeightField3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/geometry3d",
+				"class": "HeightField3D",
+				"name": "create"
+			},
+			"vanilla.js": {
+				"module": "physics3d/geometry3d",
+				"class": "HeightField3D",
+				"name": "create"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/geometry3d",
+				"class": "HeightField3D",
+				"name": "create_from_terrain"
+			},
+			"vanilla.js": {
+				"module": "physics3d/geometry3d",
+				"class": "HeightField3D",
+				"name": "createFromTerrain"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/geometry3d",
+				"class": "HeightField3D",
+				"name": "get_column_count"
+			},
+			"vanilla.js": {
+				"module": "physics3d/geometry3d",
+				"class": "HeightField3D",
+				"name": "getColumnCount"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/geometry3d",
+				"class": "HeightField3D",
+				"name": "get_row_count"
+			},
+			"vanilla.js": {
+				"module": "physics3d/geometry3d",
+				"class": "HeightField3D",
+				"name": "getRowCount"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/geometry3d",
+				"class": "HeightField3D",
+				"name": "get_height"
+			},
+			"vanilla.js": {
+				"module": "physics3d/geometry3d",
+				"class": "HeightField3D",
+				"name": "getHeight"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/geometry3d",
+				"class": "ShapeType3D"
+			},
+			"vanilla.js": {
+				"module": "physics3d/geometry3d",
+				"class": "ShapeType3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/geometry3d",
+				"name": "PHYSICS3D_MAXIMUM_HULL_VERTICES"
+			},
+			"vanilla.js": {
+				"module": "physics3d/geometry3d",
+				"name": "PHYSICS3D_MAXIMUM_HULL_VERTICES"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "DistanceJointDefinition3D"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "DistanceJointDefinition3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "DistanceJointDefinition3D",
+				"name": "body_id_a"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "DistanceJointDefinition3D",
+				"name": "bodyIdA"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "DistanceJointDefinition3D",
+				"name": "body_id_b"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "DistanceJointDefinition3D",
+				"name": "bodyIdB"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "DistanceJointDefinition3D",
+				"name": "local_anchor_a"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "DistanceJointDefinition3D",
+				"name": "localAnchorA"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "DistanceJointDefinition3D",
+				"name": "local_anchor_b"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "DistanceJointDefinition3D",
+				"name": "localAnchorB"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "DistanceJointDefinition3D",
+				"name": "length"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "DistanceJointDefinition3D",
+				"name": "length"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "DistanceJointDefinition3D",
+				"name": "enable_spring"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "DistanceJointDefinition3D",
+				"name": "enableSpring"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "DistanceJointDefinition3D",
+				"name": "hertz"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "DistanceJointDefinition3D",
+				"name": "hertz"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "DistanceJointDefinition3D",
+				"name": "damping_ratio"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "DistanceJointDefinition3D",
+				"name": "dampingRatio"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "DistanceJointDefinition3D",
+				"name": "enable_limit"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "DistanceJointDefinition3D",
+				"name": "enableLimit"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "DistanceJointDefinition3D",
+				"name": "min_length"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "DistanceJointDefinition3D",
+				"name": "minLength"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "DistanceJointDefinition3D",
+				"name": "max_length"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "DistanceJointDefinition3D",
+				"name": "maxLength"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "DistanceJointDefinition3D",
+				"name": "collide_connected"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "DistanceJointDefinition3D",
+				"name": "collideConnected"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "DistanceJointDefinition3D",
+				"name": "user_data"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "DistanceJointDefinition3D",
+				"name": "userData"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "DistanceJointDefinition3D",
+				"name": "new"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "DistanceJointDefinition3D",
+				"name": "constructor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "BallJointDefinition3D"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "BallJointDefinition3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "BallJointDefinition3D",
+				"name": "body_id_a"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "BallJointDefinition3D",
+				"name": "bodyIdA"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "BallJointDefinition3D",
+				"name": "body_id_b"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "BallJointDefinition3D",
+				"name": "bodyIdB"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "BallJointDefinition3D",
+				"name": "local_anchor_a"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "BallJointDefinition3D",
+				"name": "localAnchorA"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "BallJointDefinition3D",
+				"name": "local_anchor_b"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "BallJointDefinition3D",
+				"name": "localAnchorB"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "BallJointDefinition3D",
+				"name": "local_rotation_a"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "BallJointDefinition3D",
+				"name": "localRotationA"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "BallJointDefinition3D",
+				"name": "local_rotation_b"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "BallJointDefinition3D",
+				"name": "localRotationB"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "BallJointDefinition3D",
+				"name": "enable_cone_limit"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "BallJointDefinition3D",
+				"name": "enableConeLimit"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "BallJointDefinition3D",
+				"name": "cone_angle"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "BallJointDefinition3D",
+				"name": "coneAngle"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "BallJointDefinition3D",
+				"name": "enable_twist_limit"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "BallJointDefinition3D",
+				"name": "enableTwistLimit"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "BallJointDefinition3D",
+				"name": "lower_twist_angle"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "BallJointDefinition3D",
+				"name": "lowerTwistAngle"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "BallJointDefinition3D",
+				"name": "upper_twist_angle"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "BallJointDefinition3D",
+				"name": "upperTwistAngle"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "BallJointDefinition3D",
+				"name": "collide_connected"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "BallJointDefinition3D",
+				"name": "collideConnected"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "BallJointDefinition3D",
+				"name": "user_data"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "BallJointDefinition3D",
+				"name": "userData"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "BallJointDefinition3D",
+				"name": "new"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "BallJointDefinition3D",
+				"name": "constructor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "BallJointDefinition3D",
+				"name": "set_world_frame"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "BallJointDefinition3D",
+				"name": "setWorldFrame"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "HingeJointDefinition3D"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "HingeJointDefinition3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "HingeJointDefinition3D",
+				"name": "body_id_a"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "HingeJointDefinition3D",
+				"name": "bodyIdA"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "HingeJointDefinition3D",
+				"name": "body_id_b"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "HingeJointDefinition3D",
+				"name": "bodyIdB"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "HingeJointDefinition3D",
+				"name": "local_anchor_a"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "HingeJointDefinition3D",
+				"name": "localAnchorA"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "HingeJointDefinition3D",
+				"name": "local_anchor_b"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "HingeJointDefinition3D",
+				"name": "localAnchorB"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "HingeJointDefinition3D",
+				"name": "local_rotation_a"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "HingeJointDefinition3D",
+				"name": "localRotationA"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "HingeJointDefinition3D",
+				"name": "local_rotation_b"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "HingeJointDefinition3D",
+				"name": "localRotationB"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "HingeJointDefinition3D",
+				"name": "enable_spring"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "HingeJointDefinition3D",
+				"name": "enableSpring"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "HingeJointDefinition3D",
+				"name": "hertz"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "HingeJointDefinition3D",
+				"name": "hertz"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "HingeJointDefinition3D",
+				"name": "damping_ratio"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "HingeJointDefinition3D",
+				"name": "dampingRatio"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "HingeJointDefinition3D",
+				"name": "target_angle"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "HingeJointDefinition3D",
+				"name": "targetAngle"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "HingeJointDefinition3D",
+				"name": "enable_motor"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "HingeJointDefinition3D",
+				"name": "enableMotor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "HingeJointDefinition3D",
+				"name": "max_motor_torque"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "HingeJointDefinition3D",
+				"name": "maxMotorTorque"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "HingeJointDefinition3D",
+				"name": "motor_speed"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "HingeJointDefinition3D",
+				"name": "motorSpeed"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "HingeJointDefinition3D",
+				"name": "enable_limit"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "HingeJointDefinition3D",
+				"name": "enableLimit"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "HingeJointDefinition3D",
+				"name": "lower_angle"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "HingeJointDefinition3D",
+				"name": "lowerAngle"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "HingeJointDefinition3D",
+				"name": "upper_angle"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "HingeJointDefinition3D",
+				"name": "upperAngle"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "HingeJointDefinition3D",
+				"name": "collide_connected"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "HingeJointDefinition3D",
+				"name": "collideConnected"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "HingeJointDefinition3D",
+				"name": "user_data"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "HingeJointDefinition3D",
+				"name": "userData"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "HingeJointDefinition3D",
+				"name": "new"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "HingeJointDefinition3D",
+				"name": "constructor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "HingeJointDefinition3D",
+				"name": "set_world_frame"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "HingeJointDefinition3D",
+				"name": "setWorldFrame"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "SliderJointDefinition3D"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "SliderJointDefinition3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "SliderJointDefinition3D",
+				"name": "body_id_a"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "SliderJointDefinition3D",
+				"name": "bodyIdA"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "SliderJointDefinition3D",
+				"name": "body_id_b"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "SliderJointDefinition3D",
+				"name": "bodyIdB"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "SliderJointDefinition3D",
+				"name": "local_anchor_a"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "SliderJointDefinition3D",
+				"name": "localAnchorA"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "SliderJointDefinition3D",
+				"name": "local_anchor_b"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "SliderJointDefinition3D",
+				"name": "localAnchorB"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "SliderJointDefinition3D",
+				"name": "local_rotation_a"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "SliderJointDefinition3D",
+				"name": "localRotationA"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "SliderJointDefinition3D",
+				"name": "local_rotation_b"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "SliderJointDefinition3D",
+				"name": "localRotationB"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "SliderJointDefinition3D",
+				"name": "enable_spring"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "SliderJointDefinition3D",
+				"name": "enableSpring"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "SliderJointDefinition3D",
+				"name": "hertz"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "SliderJointDefinition3D",
+				"name": "hertz"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "SliderJointDefinition3D",
+				"name": "damping_ratio"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "SliderJointDefinition3D",
+				"name": "dampingRatio"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "SliderJointDefinition3D",
+				"name": "target_translation"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "SliderJointDefinition3D",
+				"name": "targetTranslation"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "SliderJointDefinition3D",
+				"name": "enable_motor"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "SliderJointDefinition3D",
+				"name": "enableMotor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "SliderJointDefinition3D",
+				"name": "max_motor_force"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "SliderJointDefinition3D",
+				"name": "maxMotorForce"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "SliderJointDefinition3D",
+				"name": "motor_speed"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "SliderJointDefinition3D",
+				"name": "motorSpeed"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "SliderJointDefinition3D",
+				"name": "enable_limit"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "SliderJointDefinition3D",
+				"name": "enableLimit"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "SliderJointDefinition3D",
+				"name": "lower_translation"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "SliderJointDefinition3D",
+				"name": "lowerTranslation"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "SliderJointDefinition3D",
+				"name": "upper_translation"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "SliderJointDefinition3D",
+				"name": "upperTranslation"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "SliderJointDefinition3D",
+				"name": "collide_connected"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "SliderJointDefinition3D",
+				"name": "collideConnected"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "SliderJointDefinition3D",
+				"name": "user_data"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "SliderJointDefinition3D",
+				"name": "userData"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "SliderJointDefinition3D",
+				"name": "new"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "SliderJointDefinition3D",
+				"name": "constructor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "SliderJointDefinition3D",
+				"name": "set_world_frame"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "SliderJointDefinition3D",
+				"name": "setWorldFrame"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "WeldJointDefinition3D"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "WeldJointDefinition3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "WeldJointDefinition3D",
+				"name": "body_id_a"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "WeldJointDefinition3D",
+				"name": "bodyIdA"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "WeldJointDefinition3D",
+				"name": "body_id_b"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "WeldJointDefinition3D",
+				"name": "bodyIdB"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "WeldJointDefinition3D",
+				"name": "local_anchor_a"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "WeldJointDefinition3D",
+				"name": "localAnchorA"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "WeldJointDefinition3D",
+				"name": "local_anchor_b"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "WeldJointDefinition3D",
+				"name": "localAnchorB"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "WeldJointDefinition3D",
+				"name": "local_rotation_a"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "WeldJointDefinition3D",
+				"name": "localRotationA"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "WeldJointDefinition3D",
+				"name": "local_rotation_b"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "WeldJointDefinition3D",
+				"name": "localRotationB"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "WeldJointDefinition3D",
+				"name": "linear_hertz"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "WeldJointDefinition3D",
+				"name": "linearHertz"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "WeldJointDefinition3D",
+				"name": "linear_damping_ratio"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "WeldJointDefinition3D",
+				"name": "linearDampingRatio"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "WeldJointDefinition3D",
+				"name": "angular_hertz"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "WeldJointDefinition3D",
+				"name": "angularHertz"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "WeldJointDefinition3D",
+				"name": "angular_damping_ratio"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "WeldJointDefinition3D",
+				"name": "angularDampingRatio"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "WeldJointDefinition3D",
+				"name": "collide_connected"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "WeldJointDefinition3D",
+				"name": "collideConnected"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "WeldJointDefinition3D",
+				"name": "user_data"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "WeldJointDefinition3D",
+				"name": "userData"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "WeldJointDefinition3D",
+				"name": "new"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "WeldJointDefinition3D",
+				"name": "constructor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "WeldJointDefinition3D",
+				"name": "set_world_frame"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "WeldJointDefinition3D",
+				"name": "setWorldFrame"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "body_id_a"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "bodyIdA"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "body_id_b"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "bodyIdB"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "local_anchor_a"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "localAnchorA"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "local_anchor_b"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "localAnchorB"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "local_rotation_a"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "localRotationA"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "local_rotation_b"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "localRotationB"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "enable_spring"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "enableSpring"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "hertz"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "hertz"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "damping_ratio"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "dampingRatio"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "enable_limit"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "enableLimit"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "lower_translation"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "lowerTranslation"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "upper_translation"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "upperTranslation"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "enable_motor"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "enableMotor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "max_motor_torque"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "maxMotorTorque"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "motor_speed"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "motorSpeed"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "steering_angle"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "steeringAngle"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "steering_hertz"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "steeringHertz"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "steering_damping_ratio"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "steeringDampingRatio"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "collide_connected"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "collideConnected"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "user_data"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "userData"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "new"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "constructor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "set_world_frame"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "WheelJointDefinition3D",
+				"name": "setWorldFrame"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "get_id"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "getId"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "get_type"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "getType"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "get_body_id_a"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "getBodyIdA"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "get_body_id_b"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "getBodyIdB"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "get_local_anchor_a"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "getLocalAnchorA"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "get_local_anchor_b"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "getLocalAnchorB"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "get_local_rotation_a"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "getLocalRotationA"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "get_local_rotation_b"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "getLocalRotationB"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "set_length"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "setLength"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "get_length"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "getLength"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "set_spring_enabled"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "setSpringEnabled"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "is_spring_enabled"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "isSpringEnabled"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "set_spring_hertz"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "setSpringHertz"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "set_spring_damping_ratio"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "setSpringDampingRatio"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "set_spring_target"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "setSpringTarget"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "get_spring_target"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "getSpringTarget"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "set_motor_enabled"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "setMotorEnabled"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "is_motor_enabled"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "isMotorEnabled"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "set_motor_speed"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "setMotorSpeed"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "get_motor_speed"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "getMotorSpeed"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "set_max_motor_torque"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "setMaxMotorTorque"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "get_motor_torque"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "getMotorTorque"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "set_limit_enabled"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "setLimitEnabled"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "is_limit_enabled"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "isLimitEnabled"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "set_limits"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "setLimits"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "get_lower_limit"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "getLowerLimit"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "get_upper_limit"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "getUpperLimit"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "set_cone_limit"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "setConeLimit"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "set_steering_angle"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "setSteeringAngle"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "get_steering_angle"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "getSteeringAngle"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "set_linear_spring"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "setLinearSpring"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "set_angular_spring"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "setAngularSpring"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "set_user_data"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "setUserData"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "get_user_data"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "Joint3D",
+				"name": "getUserData"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/joint3d",
+				"class": "JointType3D"
+			},
+			"vanilla.js": {
+				"module": "physics3d/joint3d",
+				"class": "JointType3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsdebugdraw3d",
+				"class": "PhysicsDebugLine3D"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsdebugdraw3d",
+				"class": "PhysicsDebugLine3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsdebugdraw3d",
+				"class": "PhysicsDebugLine3D",
+				"name": "start"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsdebugdraw3d",
+				"class": "PhysicsDebugLine3D",
+				"name": "start"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsdebugdraw3d",
+				"class": "PhysicsDebugLine3D",
+				"name": "end"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsdebugdraw3d",
+				"class": "PhysicsDebugLine3D",
+				"name": "end"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsdebugdraw3d",
+				"class": "PhysicsDebugLine3D",
+				"name": "color"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsdebugdraw3d",
+				"class": "PhysicsDebugLine3D",
+				"name": "color"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsdebugdraw3d",
+				"class": "PhysicsDebugContact3D"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsdebugdraw3d",
+				"class": "PhysicsDebugContact3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsdebugdraw3d",
+				"class": "PhysicsDebugContact3D",
+				"name": "point"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsdebugdraw3d",
+				"class": "PhysicsDebugContact3D",
+				"name": "point"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsdebugdraw3d",
+				"class": "PhysicsDebugContact3D",
+				"name": "normal"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsdebugdraw3d",
+				"class": "PhysicsDebugContact3D",
+				"name": "normal"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsdebugdraw3d",
+				"class": "PhysicsDebugContact3D",
+				"name": "separation"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsdebugdraw3d",
+				"class": "PhysicsDebugContact3D",
+				"name": "separation"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsdebugdraw3d",
+				"class": "PhysicsDebugContact3D",
+				"name": "impulse"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsdebugdraw3d",
+				"class": "PhysicsDebugContact3D",
+				"name": "impulse"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsdebugdraw3d",
+				"class": "PhysicsDebugDraw3D"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsdebugdraw3d",
+				"class": "PhysicsDebugDraw3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsdebugdraw3d",
+				"class": "PhysicsDebugDraw3D",
+				"name": "build_lines"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsdebugdraw3d",
+				"class": "PhysicsDebugDraw3D",
+				"name": "buildLines"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsdebugdraw3d",
+				"class": "PhysicsDebugDraw3D",
+				"name": "build_contacts"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsdebugdraw3d",
+				"class": "PhysicsDebugDraw3D",
+				"name": "buildContacts"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsid3d",
+				"class": "BodyId3D"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsid3d",
+				"class": "BodyId3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsid3d",
+				"class": "BodyId3D",
+				"name": "new"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsid3d",
+				"class": "BodyId3D",
+				"name": "constructor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsid3d",
+				"class": "BodyId3D",
+				"name": "get_index"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsid3d",
+				"class": "BodyId3D",
+				"name": "getIndex"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsid3d",
+				"class": "BodyId3D",
+				"name": "get_generation"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsid3d",
+				"class": "BodyId3D",
+				"name": "getGeneration"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsid3d",
+				"class": "ShapeId3D"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsid3d",
+				"class": "ShapeId3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsid3d",
+				"class": "ShapeId3D",
+				"name": "new"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsid3d",
+				"class": "ShapeId3D",
+				"name": "constructor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsid3d",
+				"class": "ShapeId3D",
+				"name": "get_index"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsid3d",
+				"class": "ShapeId3D",
+				"name": "getIndex"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsid3d",
+				"class": "ShapeId3D",
+				"name": "get_generation"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsid3d",
+				"class": "ShapeId3D",
+				"name": "getGeneration"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsid3d",
+				"class": "JointId3D"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsid3d",
+				"class": "JointId3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsid3d",
+				"class": "JointId3D",
+				"name": "new"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsid3d",
+				"class": "JointId3D",
+				"name": "constructor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsid3d",
+				"class": "JointId3D",
+				"name": "get_index"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsid3d",
+				"class": "JointId3D",
+				"name": "getIndex"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsid3d",
+				"class": "JointId3D",
+				"name": "get_generation"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsid3d",
+				"class": "JointId3D",
+				"name": "getGeneration"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsmath3d",
+				"class": "PhysicsMath3D"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsmath3d",
+				"class": "PhysicsMath3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsmath3d",
+				"class": "PhysicsMath3D",
+				"name": "compute_rotation"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsmath3d",
+				"class": "PhysicsMath3D",
+				"name": "computeRotation"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsmath3d",
+				"class": "PhysicsMath3D",
+				"name": "compute_euler_rotation"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsmath3d",
+				"class": "PhysicsMath3D",
+				"name": "computeEulerRotation"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsmath3d",
+				"class": "PhysicsMath3D",
+				"name": "rotate_vector"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsmath3d",
+				"class": "PhysicsMath3D",
+				"name": "rotateVector"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsmath3d",
+				"class": "PhysicsMath3D",
+				"name": "inverse_rotate_vector"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsmath3d",
+				"class": "PhysicsMath3D",
+				"name": "inverseRotateVector"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsmath3d",
+				"class": "PhysicsMath3D",
+				"name": "compute_relative_rotation"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsmath3d",
+				"class": "PhysicsMath3D",
+				"name": "computeRelativeRotation"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsmath3d",
+				"class": "PhysicsMath3D",
+				"name": "compute_frame_rotation"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsmath3d",
+				"class": "PhysicsMath3D",
+				"name": "computeFrameRotation"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsmath3d",
+				"class": "InertiaTensor3D"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsmath3d",
+				"class": "InertiaTensor3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsmath3d",
+				"class": "InertiaTensor3D",
+				"name": "xx"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsmath3d",
+				"class": "InertiaTensor3D",
+				"name": "xx"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsmath3d",
+				"class": "InertiaTensor3D",
+				"name": "yy"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsmath3d",
+				"class": "InertiaTensor3D",
+				"name": "yy"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsmath3d",
+				"class": "InertiaTensor3D",
+				"name": "zz"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsmath3d",
+				"class": "InertiaTensor3D",
+				"name": "zz"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsmath3d",
+				"class": "InertiaTensor3D",
+				"name": "xy"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsmath3d",
+				"class": "InertiaTensor3D",
+				"name": "xy"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsmath3d",
+				"class": "InertiaTensor3D",
+				"name": "xz"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsmath3d",
+				"class": "InertiaTensor3D",
+				"name": "xz"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsmath3d",
+				"class": "InertiaTensor3D",
+				"name": "yz"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsmath3d",
+				"class": "InertiaTensor3D",
+				"name": "yz"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsmath3d",
+				"class": "InertiaTensor3D",
+				"name": "new"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsmath3d",
+				"class": "InertiaTensor3D",
+				"name": "constructor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsmath3d",
+				"class": "InertiaTensor3D",
+				"name": "create"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsmath3d",
+				"class": "InertiaTensor3D",
+				"name": "create"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsmath3d",
+				"class": "InertiaTensor3D",
+				"name": "multiply_vector"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsmath3d",
+				"class": "InertiaTensor3D",
+				"name": "multiplyVector"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsmath3d",
+				"class": "InertiaTensor3D",
+				"name": "inverse"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsmath3d",
+				"class": "InertiaTensor3D",
+				"name": "inverse"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsmath3d",
+				"class": "InertiaTensor3D",
+				"name": "rotate"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsmath3d",
+				"class": "InertiaTensor3D",
+				"name": "rotate"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "WorldDefinition3D"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "WorldDefinition3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "WorldDefinition3D",
+				"name": "length_units_per_meter"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "WorldDefinition3D",
+				"name": "lengthUnitsPerMeter"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "WorldDefinition3D",
+				"name": "gravity"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "WorldDefinition3D",
+				"name": "gravity"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "WorldDefinition3D",
+				"name": "enable_sleep"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "WorldDefinition3D",
+				"name": "enableSleep"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "WorldDefinition3D",
+				"name": "enable_continuous"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "WorldDefinition3D",
+				"name": "enableContinuous"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "WorldDefinition3D",
+				"name": "contact_hertz"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "WorldDefinition3D",
+				"name": "contactHertz"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "WorldDefinition3D",
+				"name": "contact_damping_ratio"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "WorldDefinition3D",
+				"name": "contactDampingRatio"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "WorldDefinition3D",
+				"name": "joint_hertz"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "WorldDefinition3D",
+				"name": "jointHertz"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "WorldDefinition3D",
+				"name": "joint_damping_ratio"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "WorldDefinition3D",
+				"name": "jointDampingRatio"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "WorldDefinition3D",
+				"name": "restitution_threshold"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "WorldDefinition3D",
+				"name": "restitutionThreshold"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "WorldDefinition3D",
+				"name": "hit_event_threshold"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "WorldDefinition3D",
+				"name": "hitEventThreshold"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "WorldDefinition3D",
+				"name": "maximum_contact_push_speed"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "WorldDefinition3D",
+				"name": "maximumContactPushSpeed"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "WorldDefinition3D",
+				"name": "maximum_linear_speed"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "WorldDefinition3D",
+				"name": "maximumLinearSpeed"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "WorldDefinition3D",
+				"name": "new"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "WorldDefinition3D",
+				"name": "constructor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "ContactEvent3D"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "ContactEvent3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "ContactEvent3D",
+				"name": "shape_id_a"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "ContactEvent3D",
+				"name": "shapeIdA"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "ContactEvent3D",
+				"name": "shape_id_b"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "ContactEvent3D",
+				"name": "shapeIdB"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "ContactHitEvent3D"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "ContactHitEvent3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "ContactHitEvent3D",
+				"name": "shape_id_a"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "ContactHitEvent3D",
+				"name": "shapeIdA"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "ContactHitEvent3D",
+				"name": "shape_id_b"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "ContactHitEvent3D",
+				"name": "shapeIdB"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "ContactHitEvent3D",
+				"name": "point"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "ContactHitEvent3D",
+				"name": "point"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "ContactHitEvent3D",
+				"name": "normal"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "ContactHitEvent3D",
+				"name": "normal"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "ContactHitEvent3D",
+				"name": "approach_speed"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "ContactHitEvent3D",
+				"name": "approachSpeed"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "ContactHitEvent3D",
+				"name": "impulse"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "ContactHitEvent3D",
+				"name": "impulse"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "SensorEvent3D"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "SensorEvent3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "SensorEvent3D",
+				"name": "sensor_shape_id"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "SensorEvent3D",
+				"name": "sensorShapeId"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "SensorEvent3D",
+				"name": "visitor_shape_id"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "SensorEvent3D",
+				"name": "visitorShapeId"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "RayResult3D"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "RayResult3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "RayResult3D",
+				"name": "shape_id"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "RayResult3D",
+				"name": "shapeId"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "RayResult3D",
+				"name": "point"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "RayResult3D",
+				"name": "point"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "RayResult3D",
+				"name": "normal"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "RayResult3D",
+				"name": "normal"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "RayResult3D",
+				"name": "fraction"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "RayResult3D",
+				"name": "fraction"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "ShapeCastResult3D"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "ShapeCastResult3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "ShapeCastResult3D",
+				"name": "shape_id"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "ShapeCastResult3D",
+				"name": "shapeId"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "ShapeCastResult3D",
+				"name": "point"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "ShapeCastResult3D",
+				"name": "point"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "ShapeCastResult3D",
+				"name": "normal"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "ShapeCastResult3D",
+				"name": "normal"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "ShapeCastResult3D",
+				"name": "fraction"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "ShapeCastResult3D",
+				"name": "fraction"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "ClosestPointResult3D"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "ClosestPointResult3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "ClosestPointResult3D",
+				"name": "shape_id"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "ClosestPointResult3D",
+				"name": "shapeId"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "ClosestPointResult3D",
+				"name": "point"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "ClosestPointResult3D",
+				"name": "point"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "ClosestPointResult3D",
+				"name": "distance"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "ClosestPointResult3D",
+				"name": "distance"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "new"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "constructor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "get_length_units_per_meter"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "getLengthUnitsPerMeter"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "set_gravity"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "setGravity"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "get_gravity"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "getGravity"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "set_sleep_enabled"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "setSleepEnabled"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "is_sleep_enabled"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "isSleepEnabled"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "set_continuous_enabled"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "setContinuousEnabled"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "is_continuous_enabled"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "isContinuousEnabled"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "get_broad_phase_tree"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "getBroadPhaseTree"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "create_body"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "createBody"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "destroy_body"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "destroyBody"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "get_body"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "getBody"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "get_body_mut"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "getBody"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "get_body_ids"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "getBodyIds"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "create_shape"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "createShape"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "destroy_shape"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "destroyShape"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "get_shape"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "getShape"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "get_shape_mut"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "getShape"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "create_distance_joint"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "createDistanceJoint"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "create_ball_joint"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "createBallJoint"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "create_hinge_joint"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "createHingeJoint"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "create_slider_joint"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "createSliderJoint"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "create_weld_joint"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "createWeldJoint"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "create_wheel_joint"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "createWheelJoint"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "destroy_joint"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "destroyJoint"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "get_joint"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "getJoint"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "get_joint_mut"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "getJoint"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "get_joint_ids"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "getJointIds"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "get_joint_count"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "getJointCount"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "get_joint_angle"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "getJointAngle"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "get_joint_translation"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "getJointTranslation"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "get_body_count"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "getBodyCount"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "get_awake_body_count"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "getAwakeBodyCount"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "get_shape_count"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "getShapeCount"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "get_contact_count"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "getContactCount"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "get_contact_begin_events"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "getContactBeginEvents"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "get_contact_end_events"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "getContactEndEvents"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "get_sensor_begin_events"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "getSensorBeginEvents"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "get_sensor_end_events"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "getSensorEndEvents"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "set_fixed_step_seconds"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "setFixedStepSeconds"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "get_fixed_step_seconds"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "getFixedStepSeconds"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "set_sub_step_count"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "setSubStepCount"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "get_sub_step_count"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "getSubStepCount"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "advance"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "advance"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "get_interpolation_alpha"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "getInterpolationAlpha"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "get_contact_hit_events"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "getContactHitEvents"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "step"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "step"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "cast_ray"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "castRay"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "cast_ray_closest"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "castRayClosest"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "cast_ray_all"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "castRayAll"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "cast_shape"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "castShape"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "cast_shape_closest"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "castShapeClosest"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "cast_shape_all"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "castShapeAll"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "overlap_aabb"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "overlapAabb"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "overlap_point"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "overlapPoint"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "overlap_shape"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "overlapShape"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "find_closest_point"
+			},
+			"vanilla.js": {
+				"module": "physics3d/physicsworld3d",
+				"class": "PhysicsWorld3D",
+				"name": "findClosestPoint"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/shape3d",
+				"class": "CollisionFilter3D"
+			},
+			"vanilla.js": {
+				"module": "physics3d/shape3d",
+				"class": "CollisionFilter3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/shape3d",
+				"class": "CollisionFilter3D",
+				"name": "category_bits"
+			},
+			"vanilla.js": {
+				"module": "physics3d/shape3d",
+				"class": "CollisionFilter3D",
+				"name": "categoryBits"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/shape3d",
+				"class": "CollisionFilter3D",
+				"name": "mask_bits"
+			},
+			"vanilla.js": {
+				"module": "physics3d/shape3d",
+				"class": "CollisionFilter3D",
+				"name": "maskBits"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/shape3d",
+				"class": "CollisionFilter3D",
+				"name": "group_index"
+			},
+			"vanilla.js": {
+				"module": "physics3d/shape3d",
+				"class": "CollisionFilter3D",
+				"name": "groupIndex"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/shape3d",
+				"class": "CollisionFilter3D",
+				"name": "new"
+			},
+			"vanilla.js": {
+				"module": "physics3d/shape3d",
+				"class": "CollisionFilter3D",
+				"name": "constructor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/shape3d",
+				"class": "CollisionFilter3D",
+				"name": "should_collide"
+			},
+			"vanilla.js": {
+				"module": "physics3d/shape3d",
+				"class": "CollisionFilter3D",
+				"name": "shouldCollide"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/shape3d",
+				"class": "QueryFilter3D"
+			},
+			"vanilla.js": {
+				"module": "physics3d/shape3d",
+				"class": "QueryFilter3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/shape3d",
+				"class": "QueryFilter3D",
+				"name": "category_bits"
+			},
+			"vanilla.js": {
+				"module": "physics3d/shape3d",
+				"class": "QueryFilter3D",
+				"name": "categoryBits"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/shape3d",
+				"class": "QueryFilter3D",
+				"name": "mask_bits"
+			},
+			"vanilla.js": {
+				"module": "physics3d/shape3d",
+				"class": "QueryFilter3D",
+				"name": "maskBits"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/shape3d",
+				"class": "QueryFilter3D",
+				"name": "new"
+			},
+			"vanilla.js": {
+				"module": "physics3d/shape3d",
+				"class": "QueryFilter3D",
+				"name": "constructor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/shape3d",
+				"class": "ShapeDefinition3D"
+			},
+			"vanilla.js": {
+				"module": "physics3d/shape3d",
+				"class": "ShapeDefinition3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/shape3d",
+				"class": "ShapeDefinition3D",
+				"name": "density"
+			},
+			"vanilla.js": {
+				"module": "physics3d/shape3d",
+				"class": "ShapeDefinition3D",
+				"name": "density"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/shape3d",
+				"class": "ShapeDefinition3D",
+				"name": "friction"
+			},
+			"vanilla.js": {
+				"module": "physics3d/shape3d",
+				"class": "ShapeDefinition3D",
+				"name": "friction"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/shape3d",
+				"class": "ShapeDefinition3D",
+				"name": "restitution"
+			},
+			"vanilla.js": {
+				"module": "physics3d/shape3d",
+				"class": "ShapeDefinition3D",
+				"name": "restitution"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/shape3d",
+				"class": "ShapeDefinition3D",
+				"name": "rolling_resistance"
+			},
+			"vanilla.js": {
+				"module": "physics3d/shape3d",
+				"class": "ShapeDefinition3D",
+				"name": "rollingResistance"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/shape3d",
+				"class": "ShapeDefinition3D",
+				"name": "filter"
+			},
+			"vanilla.js": {
+				"module": "physics3d/shape3d",
+				"class": "ShapeDefinition3D",
+				"name": "filter"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/shape3d",
+				"class": "ShapeDefinition3D",
+				"name": "is_sensor"
+			},
+			"vanilla.js": {
+				"module": "physics3d/shape3d",
+				"class": "ShapeDefinition3D",
+				"name": "isSensor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/shape3d",
+				"class": "ShapeDefinition3D",
+				"name": "enable_sensor_events"
+			},
+			"vanilla.js": {
+				"module": "physics3d/shape3d",
+				"class": "ShapeDefinition3D",
+				"name": "enableSensorEvents"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/shape3d",
+				"class": "ShapeDefinition3D",
+				"name": "enable_contact_events"
+			},
+			"vanilla.js": {
+				"module": "physics3d/shape3d",
+				"class": "ShapeDefinition3D",
+				"name": "enableContactEvents"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/shape3d",
+				"class": "ShapeDefinition3D",
+				"name": "enable_hit_events"
+			},
+			"vanilla.js": {
+				"module": "physics3d/shape3d",
+				"class": "ShapeDefinition3D",
+				"name": "enableHitEvents"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/shape3d",
+				"class": "ShapeDefinition3D",
+				"name": "user_data"
+			},
+			"vanilla.js": {
+				"module": "physics3d/shape3d",
+				"class": "ShapeDefinition3D",
+				"name": "userData"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/shape3d",
+				"class": "ShapeDefinition3D",
+				"name": "new"
+			},
+			"vanilla.js": {
+				"module": "physics3d/shape3d",
+				"class": "ShapeDefinition3D",
+				"name": "constructor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/shape3d",
+				"class": "Shape3D"
+			},
+			"vanilla.js": {
+				"module": "physics3d/shape3d",
+				"class": "Shape3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/shape3d",
+				"class": "Shape3D",
+				"name": "get_id"
+			},
+			"vanilla.js": {
+				"module": "physics3d/shape3d",
+				"class": "Shape3D",
+				"name": "getId"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/shape3d",
+				"class": "Shape3D",
+				"name": "get_body_id"
+			},
+			"vanilla.js": {
+				"module": "physics3d/shape3d",
+				"class": "Shape3D",
+				"name": "getBodyId"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/shape3d",
+				"class": "Shape3D",
+				"name": "get_type"
+			},
+			"vanilla.js": {
+				"module": "physics3d/shape3d",
+				"class": "Shape3D",
+				"name": "getType"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/shape3d",
+				"class": "Shape3D",
+				"name": "get_geometry"
+			},
+			"vanilla.js": {
+				"module": "physics3d/shape3d",
+				"class": "Shape3D",
+				"name": "getGeometry"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/shape3d",
+				"class": "Shape3D",
+				"name": "get_density"
+			},
+			"vanilla.js": {
+				"module": "physics3d/shape3d",
+				"class": "Shape3D",
+				"name": "getDensity"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/shape3d",
+				"class": "Shape3D",
+				"name": "set_friction"
+			},
+			"vanilla.js": {
+				"module": "physics3d/shape3d",
+				"class": "Shape3D",
+				"name": "setFriction"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/shape3d",
+				"class": "Shape3D",
+				"name": "get_friction"
+			},
+			"vanilla.js": {
+				"module": "physics3d/shape3d",
+				"class": "Shape3D",
+				"name": "getFriction"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/shape3d",
+				"class": "Shape3D",
+				"name": "set_restitution"
+			},
+			"vanilla.js": {
+				"module": "physics3d/shape3d",
+				"class": "Shape3D",
+				"name": "setRestitution"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/shape3d",
+				"class": "Shape3D",
+				"name": "get_restitution"
+			},
+			"vanilla.js": {
+				"module": "physics3d/shape3d",
+				"class": "Shape3D",
+				"name": "getRestitution"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/shape3d",
+				"class": "Shape3D",
+				"name": "set_rolling_resistance"
+			},
+			"vanilla.js": {
+				"module": "physics3d/shape3d",
+				"class": "Shape3D",
+				"name": "setRollingResistance"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/shape3d",
+				"class": "Shape3D",
+				"name": "get_rolling_resistance"
+			},
+			"vanilla.js": {
+				"module": "physics3d/shape3d",
+				"class": "Shape3D",
+				"name": "getRollingResistance"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/shape3d",
+				"class": "Shape3D",
+				"name": "is_sensor"
+			},
+			"vanilla.js": {
+				"module": "physics3d/shape3d",
+				"class": "Shape3D",
+				"name": "isSensor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/shape3d",
+				"class": "Shape3D",
+				"name": "set_filter"
+			},
+			"vanilla.js": {
+				"module": "physics3d/shape3d",
+				"class": "Shape3D",
+				"name": "setFilter"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/shape3d",
+				"class": "Shape3D",
+				"name": "get_filter"
+			},
+			"vanilla.js": {
+				"module": "physics3d/shape3d",
+				"class": "Shape3D",
+				"name": "getFilter"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/shape3d",
+				"class": "Shape3D",
+				"name": "set_user_data"
+			},
+			"vanilla.js": {
+				"module": "physics3d/shape3d",
+				"class": "Shape3D",
+				"name": "setUserData"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/shape3d",
+				"class": "Shape3D",
+				"name": "get_user_data"
+			},
+			"vanilla.js": {
+				"module": "physics3d/shape3d",
+				"class": "Shape3D",
+				"name": "getUserData"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/shape3d",
+				"class": "Shape3D",
+				"name": "get_aabb"
+			},
+			"vanilla.js": {
+				"module": "physics3d/shape3d",
+				"class": "Shape3D",
+				"name": "getAabb"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/shape3d",
+				"class": "Shape3D",
+				"name": "get_closest_point"
+			},
+			"vanilla.js": {
+				"module": "physics3d/shape3d",
+				"class": "Shape3D",
+				"name": "getClosestPoint"
 			}
 		},
 		{

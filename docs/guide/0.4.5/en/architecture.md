@@ -3,7 +3,7 @@
 This design document organizes the class composition and ownership structure of the whole engine. It is not an API reference but a document for seeing "what creates what, what holds what, and in what order things run".
 
 - Reference date: 2026-11-26 (dev)
-- Reference source: all of `src/` (200 .js files, not counting the draft area src/experimental) + `import.js`
+- Reference source: all of `src/` (not counting the draft area src/experimental) + `import.js`
 
 ---
 
@@ -324,7 +324,7 @@ mannequin_female.glb ──> parseBinary ──> glTF JSON+BIN
 
 ## 9. Relationship with the Rust Version
 
-- The Rust version (vanilla-engine) ported 182 of this engine's 200 `src/` files (not counting the draft area src/experimental). The 18 files intentionally not ported are empty files (calculator, layer, resources, uibuilder), dead code (aabb, transform2d, gl2d, webgl2, anchoredworldmnode in deprecated), things the Rust language and standard library take care of (object, reflection, singleton and the five in base/collection), and deprecated/camera.js, which Camera2D covers.
+- The Rust version (vanilla-engine) ports this engine's `src/` (not counting the draft area src/experimental). The files intentionally not ported are empty files (calculator, layer, resources, uibuilder), dead code (aabb, transform2d, gl2d, webgl2, anchoredworldmnode in deprecated), things the Rust language and standard library take care of (object, reflection, singleton and the five in base/collection), and deprecated/camera.js, which Camera2D covers.
 - The folders are the same as in the Rust version. (graphics3d, graphics3d/toon, animation, misc, resource) Only the original core/graphic/* sits directly under core/ in the Rust version.
 - The public API and behavior of the two engines are kept the same. Only the names change to Rust conventions (snake_case, UpperCamelCase, SCREAMING_SNAKE_CASE). (setFillColor → set_fill_color)
 - The remaining differences (things that truly cannot be matched and forms decided to suit Rust) are collected in sections 9 and 10 of ARCHITECTURE.md in the Rust version repository. Key points: the Rust version runs async/await on a single-threaded executor the engine carries (core/task.rs), builds reflection at compile time with the `#[vanilla::reflect]` procedural macro, passes the engine as an argument instead of a global, uses handles (NodeId) for nodes, and the desktop has no DOM or browser settings and its safe area insets are 0 like Chrome desktop (they can be set with `set_safe_area_insets`).

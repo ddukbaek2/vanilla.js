@@ -5,7 +5,7 @@
 const System = globalThis;
 import { Object } from "../../base/object.js";
 import { Vector2 } from "../../base/vector2.js";
-import { PhysicsMath2D, Rotation2D } from "./physicsmath2d.js";
+import { PhysicsMath2D, Rotation2D } from "../../base/physicsmath2d.js";
 import { BodyId2D, ShapeId2D } from "./physicsid2d.js";
 
 

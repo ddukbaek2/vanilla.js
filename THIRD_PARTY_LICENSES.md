@@ -18,7 +18,7 @@ This file collects the license notices for the third-party code and materials bu
 | gl-matrix | `src/base/matrix4.js` | yes | UI editor, visual editor |
 | Separable SSS | `src/graphics3d/subsurfacescatteringeffect.js` | yes | UI editor |
 | libtiled | `src/experimental/tilemap/tilemap.js` (draft) | no | no |
-| Box2D | `src/experimental/physics2d/`, `src/experimental/physics3d/`, `src/experimental/spatial/dynamictree.js`, `src/experimental/spatial/dynamictree3d.js` (drafts) | no | no |
+| Box2D | `src/physics3d/`, `src/base/dynamictree3d.js`, `src/base/physicsmath2d.js`; `src/experimental/physics2d/`, `src/experimental/spatial/dynamictree.js` (drafts) | yes (the drafts are not) | wherever these files are bundled |
 | Public domain and CC0 code (MurmurHash3 fmix32, ACES curve fit) | `src/effect/screeneffect.js`, `src/effect/shadersprite.js`, `src/graphics3d/toon/toonvfx.js`, `src/graphics3d/postprocessstack.js` | yes | wherever these files are bundled (no notice required) |
 
 ### Chromium and Blink
@@ -256,10 +256,10 @@ OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF
 ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ````
 
-### Box2D (draft, not in the bundles)
+### Box2D
 
-- `src/experimental/physics2d/` and `src/experimental/spatial/dynamictree.js`: the 2D physics and the dynamic AABB tree follow Box2D (soft step solver, tree insertion and rotation).
-- `src/experimental/physics3d/` and `src/experimental/spatial/dynamictree3d.js`: the 3D physics uses the same step order, soft constraints and tree as the 2D ones above. Its shapes, collision and joints are written for this engine.
+- `src/experimental/physics2d/` and `src/experimental/spatial/dynamictree.js` (drafts, not in the bundles): the 2D physics and the dynamic AABB tree follow Box2D (soft step solver, tree insertion and rotation).
+- `src/physics3d/`, `src/base/dynamictree3d.js` and `src/base/physicsmath2d.js`: the 3D physics uses the same step order, soft constraints, sine, cosine and arctangent, and tree as the 2D ones above. Its shapes, collision and joints are written for this engine.
 
 ````text
 MIT License

@@ -22,9 +22,10 @@
 - 3D 씬 파일에서 VRM 을 파일의 툰 재질(MToon)로 그린다. 물체에 isMtoonFollowed 를 적는다. 씬 에디터는 새로 놓는 VRM 에 켜 두고, 앞서 저장한 씬의 화면은 전과 같다.
 - 물체가 많은 3D 씬이 빨라졌다. 같은 도형과 같은 모델 파일은 메시를 하나만 짓고, 메시와 재질이 같으면 한 번에 묶어 그리고, 물체를 옮길 때 씬 전체를 다시 살피지 않는다. 기본 도형 1000 개를 모두 옮기는 프레임이 72 ms 에서 7 ms 로, 가만히 있을 때가 8.6 ms 에서 4.1 ms 로 줄고, 드로우콜이 1941 번에서 42 번이 된다. 씬 에디터에서 1000 개를 끌 때는 92 ms 에서 11 ms 다. (맥 M2 Pro, 크롬) 화면은 전과 같다.
 - 점광과 스포트라이트를 장면에 512 개까지 둔다. 전에는 앞의 8 개만 쓰고 나머지를 버렸다. 물체마다 닿는 빛 가운데 센 것부터 8 개를 골라 받고(유니티 URP 포워드의 물체마다 한도와 같은 꼴), setPointLightLimit 과 품질 항목 pointLightLimit 은 물체마다의 한도다. 받는 빛이 달라도 같은 메시와 재질은 한 번에 묶어 그린다. 물체 500 개와 지형에 빛 100 개를 켠 장면의 자바스크립트 시간은 1.2 ms(빛 1 개일 때 0.9 ms), 드로우콜은 242 번 그대로다. (맥 M2 Pro, 크롬) 상한은 LIGHT_ENVIRONMENT_MAXIMUM_SCENE_POINT_LIGHTS 로 읽는다. 빛이 8 개 이하인 장면의 셰이더와 화면은 전과 같다.
-- 3D 지형을 더했다. TerrainData 가 높이와 레이어 무게를 들고 높이와 노멀과 광선을 읽으며 붓으로 고친다(올리기, 부드럽게, 평평하게, 노이즈, 레이어 칠하기). Terrain3D 는 조각마다 단계를 골라 틈 없이 그리고 고친 네모만 다시 올린다. TerrainLayerSet 과 TerrainMaterial(PBR), TerrainToonMaterial(툰)은 레이어를 16 개까지 섞고, 높이 기준 섞기와 세 방향 입히기를 켤 수 있다. 충돌과 길 찾기에는 HeightField3D.createFromTerrain(experimental)으로 넘긴다.
+- 3D 지형을 더했다. TerrainData 가 높이와 레이어 무게를 들고 높이와 노멀과 광선을 읽으며 붓으로 고친다(올리기, 부드럽게, 평평하게, 노이즈, 레이어 칠하기). Terrain3D 는 조각마다 단계를 골라 틈 없이 그리고 고친 네모만 다시 올린다. TerrainLayerSet 과 TerrainMaterial(PBR), TerrainToonMaterial(툰)은 레이어를 16 개까지 섞고, 높이 기준 섞기와 세 방향 입히기를 켤 수 있다. 충돌과 길 찾기에는 HeightField3D.createFromTerrain 으로 넘긴다.
 - 나무, 풀, 바위를 많이 뿌려 그리는 기능을 더했다. FoliageData 가 종류와 심은 것을 들고 붓으로 심고 지우고(scatter, erase), 고친 땅에 다시 붙이고(snapToSurface), 바뀐 것을 돌려줘 되돌리며(revertChange), 이진 파일로 읽고 쓴다. 지형만이 아니라 높이를 돌려주는 함수면 어느 면에나 심는다. Foliage3D 는 칸 단위로 골라 종류와 단계와 부분마다 한 번에 그리고, 단계가 바뀔 때 엇갈린 화소로 섞고, 그림자 거리와 바람을 종류마다 준다. 장면의 점광이 많으면 칸마다 닿는 센 여덟을 받는다. 재질은 LitMaterial, UnlitMaterial, 툰을 받고, 불러온 모형은 Foliage3D.createModelParts 로 뿌린다. 풀은 createGrassTuftArrays 와 createCrossPlaneArrays 가 짓는다. 예제 examples/foliage.
 - 그리기 꼴에 isShadowOnly 를 더했다. 몸은 그리지 않고 그림자만 드리운다.
+- 초안이던 3D 물리와 3D 길 찾기가 정식이 되었다(src/physics3d, src/navigation3d). PhysicsWorld3D, CharacterController3D, HeightField3D, NavigationMesh3D, NavigationCrowd3D 들을 import.js 와 묶음에서 바로 부른다. 지형과 상자와 메시로 된 맵을 걷고, 길 찾기 메시를 굽고 저장하고 일부만 다시 굽는다. 초안 때의 이름과 경로(src/experimental/experimental.js)도 그대로 돈다. 2D 물리는 아직 초안이다. 예제는 examples/navigation3d 다.
 
 ## 고친 것
 
@@ -35,6 +36,9 @@
 - 섞기 모드나 텍스처가 자주 바뀌어 끊긴 2D 묶음을 그리는 자바스크립트 시간을 줄였다. 묶음마다 같은 투영 행렬과 자르기 사각형을 다시 올리던 것을 바뀔 때만 올린다. 사각형 1500 개를 섞기 모드를 번갈아 그리는 장면에서 1.9 ms 가 1.6 ms 로 줄었다. (맥 M2 Pro, 크롬) 화면은 전과 같다.
 - 색을 글로 주는 그리기에서 색 글을 캐시에서 찾는 시간을 줄였다. (Color.fromCache, Graphic 의 색 정하기와 Text 가 쓴다) 찾을 때마다 차례를 고쳐 적던 것을 두 세대로 나눠 없앴다. 색 64 가지를 번갈아 찾을 때 한 번에 111 ns 가 22 ns 로 줄었다. (맥 M2 Pro, Node) 같은 글에 같은 인스턴스를 주는 것과 1024 개까지 두는 것은 전과 같다.
 - 깨진 모형 파일이 게임을 멈추거나 메모리를 다 쓰던 것을 고쳤다. 노드의 끝이 앞을 가리키거나 너무 깊은 FBX, 자식이 고리를 이루는 노드, 자료보다 긴 접근자, 꼭짓점 수와 어긋난 속성과 번호를 읽는 때에 오류로 알린다. (0.4.4 와 그 전 판에도 있던 결함, FBX, GLB, VRM)
+- 3D 물리와 3D 길 찾기가 NaN, 무한, 1e15 보다 큰 값을 받지 않는다. 전에는 몸 하나에 넣은 NaN 이 닿은 몸과 질의까지 번지거나 끝나지 않았다. 설정하는 함수는 옛 값을 지키고, 만드는 함수는 없음이나 0 을 돌려주며, 정의에 적힌 것은 처음 값으로 바꾼다.
+- 도는 발판에 선 캐릭터가 조금씩 바깥으로 밀리고 뒤처지던 것을 고쳤다(CharacterController3D.followGround). 도는 발판에서만 자리가 달라진다.
+- 멀리 떨어진 땅이 섞인 맵에서 길 찾기 메시를 구울 때 사이의 빈 타일까지 훑어 끝나지 않던 것을 고쳤다. NavigationMeshSource3D.getBuildBounds 가 덩이마다의 상자를 주고, 한 번에 구울 타일이 1048576 개를 넘으면 굽지 않고 NavigationMeshBuilder3D.isTileLimitExceeded 로 알린다. 깨진 저장 자료를 읽는 검사도 늘렸다.
 
 # 0.4.4 (2026-12-25)
 
