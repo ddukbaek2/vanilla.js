@@ -1684,6 +1684,9 @@ export class ScreenOutline {
 			webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, slot.buffer);
 			webGL2RenderingContext.bufferData(webGL2RenderingContext.ARRAY_BUFFER, instanceData, webGL2RenderingContext.DYNAMIC_DRAW, 0, floatCount); // 앞의 칸만. (subarray 를 짓지 않는다)
 		}
+		if (mesh.vertexBuffer === null) {
+			mesh.reserveInstances(webGL2RenderingContext, count);
+		}
 		let vertexArray = slot.vertexArrays.get(mesh);
 		if (vertexArray === undefined) {
 			if (slot.vertexArrays.size >= BATCH_SLOT_MESH_LIMIT) {

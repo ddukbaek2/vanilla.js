@@ -19,7 +19,7 @@ import { readCubeColorLookup, readStripColorLookup } from "./postprocessstack.js
 import { ProceduralSky } from "./proceduralsky.js";
 import { ReflectionProbeGroup, ReflectionProbeRefresh } from "./reflectionprobe.js";
 import { readBoundsCenter, readBoundsRadius, readFitShadow, readFitTransform, readFitView, readPositionBounds, readSkinnedBounds, transformBounds, uniteBounds } from "./scene3dbounds.js";
-import { checkSceneCamera, checkSceneMaterial, checkSceneObject, checkSceneParents, checkSceneSection, cloneSceneValue, COMMON_DRAW_OPTION_TABLE, isSameSceneValue, joinScenePath, mergeSceneRecord, parseSceneText, readMaterialType, readObjectMaterialNames, readSceneDirectory, readSceneFileUrl, SCENE3D_KIND, SCENE3D_VERSION, SceneSection3D, writeSceneText } from "./scene3ddocument.js";
+import { checkSceneCamera, checkSceneMaterial, checkSceneObject, checkSceneParents, checkSceneSection, cloneSceneValue, COMMON_DRAW_OPTION_TABLE, isDrawOrderFixed, isSameSceneValue, joinScenePath, mergeSceneRecord, parseSceneText, readMaterialType, readObjectMaterialNames, readSceneDirectory, readSceneFileUrl, SCENE3D_KIND, SCENE3D_VERSION, SceneSection3D, writeSceneText } from "./scene3ddocument.js";
 import { createFbxMaterialJson, readSceneFbx, readSceneModelFormat, writeSceneFbxTexture } from "./scene3dfbx.js";
 import { applyEnvironmentSettings, applyLightSettings, applyPostProcessSettings, applyScreenOutlineSettings, applySkySettings, applyToonSettings, createMaterialOptions, createPostProcess, createSceneGeometry, createScreenOutline, encodeDisplayColor, hasRemovedSetting, isGiven, readDrawOptions, readMaterialTextureEntries } from "./scene3dsettings.js";
 import { SCREEN_OUTLINE_MAXIMUM_LINE_ID } from "./screenoutline.js";
@@ -70,6 +70,13 @@ function readFileBytes(file, path) {
 //==============================================================================
 function readArrayBuffer(bytes) {
 	return bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength ? bytes.buffer : bytes.slice().buffer;
+}
+
+//==============================================================================
+// 물체를 구웠을 때의 이름. (lightmapName, 없으면 물체의 이름)
+//==============================================================================
+function readLightmapName(data) {
+	return isGiven(data.lightmapName) ? data.lightmapName : data.name;
 }
 
 //==============================================================================
@@ -228,7 +235,7 @@ export class SceneObject3D extends Object {
 	 * @returns { SkinnedModel | null } 이 물체의 모형. (기본 도형이거나 비었거나 아직 읽는 중이면 null, 씬의 것이라 지우지 않는다)
 	 */
 	getModel() {
-		return this.#record.model;
+		return this.#scene.takeObjectModel(this.#record);
 	}
 
 	//==============================================================================
@@ -404,7 +411,8 @@ export class Scene3D extends Object {
 	/** @private @type { Map<string, object> } */ #textureTable; // 열쇠 → { key, texture, count }.
 	/** @private @type { Map<string, object> } */ #materialTable; // 이름 → { settings, textures, textureEntryList, shared, variantTable }.
 	/** @private @type { Map<string, ToonMaterial> } */ #toonMaterialTable; // 나눠 쓰는 툰 재질.
-	/** @private @type { Map<string, object> } */ #modelTable; // 원본 열쇠 → { key, file, source, json, bytes, imageBytesList (FBX 의 그림, GLB 면 null), warningList, count, restBounds, motionBoundsTable, imageTextureTable }.
+	/** @private @type { Map<string, object> } */ #modelTable; // 원본 열쇠 → { key, file, source, json, bytes, imageBytesList (FBX 의 그림, GLB 면 null), warningList, count, restBounds, restModel (기본 자세로 서 있는 물체가 같이 쓰는 인스턴스), motionBoundsTable, imageTextureTable }.
+	/** @private @type { Map<string, object> } */ #meshTable; // 원본 열쇠 → { key, mesh, restBounds, count }. (같은 값의 기본 도형은 하나만 올려 나눠 쓴다)
 	/** @private @type { Map<string, object> } */ #meshMaterialTable; // 재질을 적지 않은 기본 도형의 흰 Lit. (하나)
 	/** @private @type { Array<object> } */ #recordList; // 물체의 지금 상태. (문서의 objects 차례, 물체의 값은 여기 것이 원본이다)
 	/** @private @type { Map<string, object> } */ #recordTable; // 이름 → 물체의 상태.
@@ -1474,6 +1482,9 @@ export class Scene3D extends Object {
 			sourceKey: "", // 지금 걸린 모형이나 도형. (문서와 다르면 다시 읽는다)
 			modelEntry: null,
 			model: null,
+			isModelTaken: false, // 게임이 모형을 꺼내 갔는지. (제 인스턴스로 그린다)
+			isOrderFixed: false, // 그리는 차례를 지켜야 하는지. (다른 물체와 메시를 나눠 쓰지 않는다)
+			meshEntry: null,
 			mesh: null,
 			restBounds: null, // 기본 자세의 상자. (모형 좌표)
 			options: EMPTY_RECORD, // 기본 도형의 그리기 꼴.
@@ -1720,6 +1731,7 @@ export class Scene3D extends Object {
 		this.#materialTable = new System.Map();
 		this.#toonMaterialTable = new System.Map();
 		this.#modelTable = new System.Map();
+		this.#meshTable = new System.Map();
 		this.#meshMaterialTable = new System.Map();
 		this.#isLayoutDirty = true;
 		this.#casterBounds = null;
@@ -2401,7 +2413,7 @@ export class Scene3D extends Object {
 			}
 			this.#checkSerial(serial, () => source.destroy());
 			source.applyPose([]);
-			modelEntry = { key: key, file: file, source: source, json: json, bytes: bytes, imageBytesList: fbxContent !== null ? fbxContent.imageBytesList : null, warningList: fbxContent !== null ? fbxContent.warningList : [], count: 0, restBounds: readSkinnedBounds(source), motionBoundsTable: new System.Map(), imageTextureTable: new System.Map() };
+			modelEntry = { key: key, file: file, source: source, json: json, bytes: bytes, imageBytesList: fbxContent !== null ? fbxContent.imageBytesList : null, warningList: fbxContent !== null ? fbxContent.warningList : [], count: 0, restBounds: readSkinnedBounds(source), restModel: null, motionBoundsTable: new System.Map(), imageTextureTable: new System.Map() };
 			this.#modelTable.set(key, modelEntry);
 		}
 		modelEntry.count += 1;
@@ -2436,6 +2448,10 @@ export class Scene3D extends Object {
 		for (const texture of modelEntry.imageTextureTable.values()) {
 			this.#renderer.deleteTexture(texture);
 		}
+		if (modelEntry.restModel !== null) {
+			modelEntry.restModel.getDrawableList().forEach((drawable) => this.#renderer.deleteMeshBatches(drawable.mesh));
+			modelEntry.restModel.destroy();
+		}
 		modelEntry.source.destroy();
 	}
 
@@ -2468,7 +2484,8 @@ export class Scene3D extends Object {
 			return `model:${this.#readFileRevision(file)}:${file}`;
 		}
 		if (isGiven(data.mesh)) {
-			return `mesh:${this.#lightmapBake !== null ? this.#data.lightmap : ""}:${System.JSON.stringify(data.mesh)}`;
+			const isOwned = this.#lightmapBake !== null || this.#isOrderFixed(data); // 저만의 도형을 쓰는 것. (구운 두 번째 UV 가 물체마다 다르거나 그리는 차례를 지켜야 한다)
+			return `mesh:${this.#lightmapBake !== null ? this.#data.lightmap : ""}:${isOwned ? readLightmapName(data) : ""}:${System.JSON.stringify(data.mesh)}`;
 		}
 		return "";
 	}
@@ -2507,7 +2524,7 @@ export class Scene3D extends Object {
 				continue;
 			}
 			if (source !== null) {
-				const previousSource = { modelEntry: record.modelEntry, model: record.model, mesh: record.mesh };
+				const previousSource = { modelEntry: record.modelEntry, model: record.model, meshEntry: record.meshEntry };
 				System.Object.assign(record, source, { appliedClipName: null });
 				this.#releaseSource(previousSource);
 				this.#refreshClip(record);
@@ -2528,14 +2545,16 @@ export class Scene3D extends Object {
 		const sourceKey = this.#readSourceKey(data);
 		let nextSource = null;
 		if (sourceKey !== record.sourceKey) {
-			nextSource = { sourceKey: sourceKey, modelEntry: null, model: null, mesh: null, restBounds: null };
+			nextSource = { sourceKey: sourceKey, modelEntry: null, model: null, meshEntry: null, mesh: null, restBounds: null, isModelTaken: false };
 			if (sourceKey.startsWith("model:")) {
 				nextSource.modelEntry = await this.#acquireModel(sourceKey, this.#readModelPath(data), serial);
 				nextSource.model = nextSource.modelEntry.source.createInstance();
 				nextSource.restBounds = nextSource.modelEntry.restBounds;
 			}
 			else if (sourceKey !== "") {
-				this.#createMesh(data, nextSource);
+				nextSource.meshEntry = this.#acquireMesh(sourceKey, data);
+				nextSource.mesh = nextSource.meshEntry.mesh;
+				nextSource.restBounds = nextSource.meshEntry.restBounds;
 			}
 		}
 		try {
@@ -2550,16 +2569,65 @@ export class Scene3D extends Object {
 	}
 
 	//==============================================================================
-	// 기본 도형 올리기.
+	// 기본 도형 얻기. (같은 값으로 올린 것이 있으면 나눠 쓴다, 라이트맵을 구운 물체처럼 따로여야 하는 것은 열쇠가 다르다)
 	//==============================================================================
-	#createMesh(data, source) {
+	#acquireMesh(key, data) {
+		let meshEntry = this.#meshTable.get(key);
+		if (meshEntry !== undefined) {
+			meshEntry.count += 1;
+			return meshEntry;
+		}
 		const geometry = createSceneGeometry(data.mesh);
 		const builder = new MeshBuilder();
 		const outlineWidth = isGiven(data.mesh.outlineWidth) ? data.mesh.outlineWidth : 0;
 		builder.addPart(geometry, Matrix4.createIdentity(), "#ffffff", outlineWidth > 0 ? { outlineWidth: outlineWidth } : { hasOutline: false });
 		const arrays = builder.readArrays();
-		source.mesh = this.#renderer.createMesh(this.#lightmapBake !== null ? this.#lightmapBake.readMeshArrays(data.name, arrays) : arrays);
-		source.restBounds = readPositionBounds(geometry.positions);
+		meshEntry = { key: key, mesh: this.#renderer.createMesh(this.#lightmapBake !== null ? this.#lightmapBake.readMeshArrays(readLightmapName(data), arrays) : arrays), restBounds: readPositionBounds(geometry.positions), count: 1 };
+		this.#meshTable.set(key, meshEntry);
+		return meshEntry;
+	}
+
+	//==============================================================================
+	// 그리는 차례가 화면을 바꾸는 물체인지. (그 재질이나 drawOptions 가 스텐실이나 깊이 쓰기를 바꾼 것, 메시를 나눠 쓰지 않아 전과 같은 차례로 그린다)
+	//==============================================================================
+	#isOrderFixed(data) {
+		if (isDrawOrderFixed(data.drawOptions)) {
+			return true;
+		}
+		const materialNameList = readObjectMaterialNames(data);
+		return materialNameList.length > 0 && this.#readList("materials").some((material) => isDrawOrderFixed(material) && materialNameList.includes(material.name));
+	}
+
+	//==============================================================================
+	// 물체의 모형 내주기. (게임이 자세를 바꿀 수 있어 그 뒤로는 제 인스턴스로 그린다, SceneObject3D 가 부른다)
+	//==============================================================================
+	/**
+	 * @param { object } record - 물체의 상태.
+	 * @returns { SkinnedModel | null } 모형. (없으면 null)
+	 * @private
+	 */
+	takeObjectModel(record) {
+		if (record.model !== null && !record.isModelTaken) {
+			record.isModelTaken = true;
+			this.#refreshPose(record);
+		}
+		return record.model;
+	}
+
+	//==============================================================================
+	// 그릴 모형 인스턴스. (클립도 모프 가중치도 없는 물체는 모형마다 하나인 기본 자세의 것을 같이 쓴다, 그래서 한 번에 묶여 그려진다)
+	//==============================================================================
+	#readDrawnModel(record) {
+		if (record.clipName !== null || isGiven(record.data.morphWeights) || record.isModelTaken || record.isOrderFixed) {
+			this.#refreshPose(record);
+			return record.model;
+		}
+		const modelEntry = record.modelEntry;
+		if (modelEntry.restModel === null) {
+			modelEntry.restModel = modelEntry.source.createInstance();
+			modelEntry.restModel.applyPose([]);
+		}
+		return modelEntry.restModel;
 	}
 
 	//==============================================================================
@@ -2567,8 +2635,8 @@ export class Scene3D extends Object {
 	//==============================================================================
 	async #createDrawing(data, source, serial) {
 		const objectOptions = readDrawOptions(isGiven(data.drawOptions) ? data.drawOptions : EMPTY_RECORD, COMMON_DRAW_OPTION_TABLE, EMPTY_TEXTURE_TABLE);
-		const lightmapOptions = this.#lightmapBake !== null ? this.#lightmapBake.readDrawOptions(isGiven(data.lightmapName) ? data.lightmapName : data.name) : {};
-		const drawing = { options: EMPTY_RECORD, drawableOptionsList: [], hiddenDrawableSet: null, isShadowCaster: objectOptions.castsShadow !== false };
+		const lightmapOptions = this.#lightmapBake !== null ? this.#lightmapBake.readDrawOptions(readLightmapName(data)) : {};
+		const drawing = { options: EMPTY_RECORD, drawableOptionsList: [], hiddenDrawableSet: null, isShadowCaster: objectOptions.castsShadow !== false, isOrderFixed: this.#isOrderFixed(data) };
 		const readCastsShadow = (options) => {
 			const material = options.material;
 			return options.castsShadow !== false && (material === undefined || material.getCastsShadow());
@@ -2627,8 +2695,13 @@ export class Scene3D extends Object {
 		if (source.modelEntry !== null) {
 			this.#releaseModel(source.modelEntry);
 		}
-		if (source.mesh !== null) {
-			this.#renderer.deleteMesh(source.mesh);
+		const meshEntry = source.meshEntry;
+		if (meshEntry !== null) {
+			meshEntry.count -= 1;
+			if (meshEntry.count <= 0) {
+				this.#meshTable.delete(meshEntry.key);
+				this.#renderer.deleteMesh(meshEntry.mesh);
+			}
 		}
 	}
 
@@ -2636,8 +2709,8 @@ export class Scene3D extends Object {
 	// 물체가 쥔 모형과 도형 놓기. (빈 물체가 된다)
 	//==============================================================================
 	#releaseRecordSource(record) {
-		const source = { modelEntry: record.modelEntry, model: record.model, mesh: record.mesh };
-		System.Object.assign(record, { sourceKey: "", modelEntry: null, model: null, mesh: null, restBounds: null, options: EMPTY_RECORD, drawableOptionsList: [], hiddenDrawableSet: null, clipName: null, appliedClipName: null });
+		const source = { modelEntry: record.modelEntry, model: record.model, meshEntry: record.meshEntry };
+		System.Object.assign(record, { sourceKey: "", modelEntry: null, model: null, meshEntry: null, mesh: null, restBounds: null, isModelTaken: false, options: EMPTY_RECORD, drawableOptionsList: [], hiddenDrawableSet: null, clipName: null, appliedClipName: null });
 		record.isLayoutDirty = true;
 		this.#releaseSource(source);
 	}
@@ -2930,12 +3003,12 @@ export class Scene3D extends Object {
 				queue.addMesh(record.mesh, record.modelMatrix, record.options);
 			}
 			else if (record.model !== null) {
-				this.#refreshPose(record);
+				const model = this.#readDrawnModel(record);
 				if (record.hiddenDrawableSet === null) {
-					queue.addSkinnedModel(record.model, record.modelMatrix, EMPTY_RECORD, record.drawableOptionsList);
+					queue.addSkinnedModel(model, record.modelMatrix, EMPTY_RECORD, record.drawableOptionsList);
 				}
 				else {
-					this.#addVisibleDrawables(record);
+					this.#addVisibleDrawables(record, model);
 				}
 			}
 		}
@@ -2944,9 +3017,8 @@ export class Scene3D extends Object {
 	//==============================================================================
 	// 숨기지 않은 드로어블만 담기. (addSkinnedModel 과 같은 꼴과 차례, 숨긴 것은 그림자와 선에도 들지 않게 담지 않는다)
 	//==============================================================================
-	#addVisibleDrawables(record) {
+	#addVisibleDrawables(record, model) {
 		const queue = this.#queue;
-		const model = record.model;
 		const drawableList = model.getDrawableList();
 		const skinList = model.getSkinList();
 		const sharedLineId = queue.getItemCount() % SCREEN_OUTLINE_MAXIMUM_LINE_ID + 1;

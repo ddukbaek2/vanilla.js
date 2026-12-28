@@ -167,6 +167,16 @@ function createInstanceDrawable(templateDrawable, constantAttributeBuffer, probe
 		isMorphDirty: false,
 	};
 	drawable.mesh = createDrawableMesh(drawable, constantAttributeBuffer, readUvComponentCount(drawable.meshDescription), probeBounds);
+	drawable.mesh.attachBody = (webGL2RenderingContext) => {
+		attachDrawableAttributes(webGL2RenderingContext, drawable, readStandardVertexAttributeList());
+		attachConstantAttributes(webGL2RenderingContext, constantAttributeBuffer);
+		if (drawable.mesh.hasVertexColor) {
+			attachVertexColors(webGL2RenderingContext, drawable.vertexBufferList[drawable.vertexBufferList.length - 1]);
+		}
+	};
+	drawable.mesh.attachOutline = (webGL2RenderingContext) => {
+		attachOutlineShell(webGL2RenderingContext, drawable, drawable.outlineBuffer, drawable.outlineIndexBuffer, constantAttributeBuffer);
+	};
 	syncDrawableMesh(drawable);
 	return drawable;
 }
@@ -294,6 +304,27 @@ function attachDrawableAttributes(webGL2RenderingContext, drawable, attributeLis
 	if (drawable.indexBuffer) {
 		webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ELEMENT_ARRAY_BUFFER, drawable.indexBuffer);
 	}
+}
+
+//==============================================================================
+// 바깥선 껍데기를 지금 묶인 버텍스 어레이에 붙이기. (자리와 미는 쪽과 번호는 껍데기의 버퍼, UV 와 관절과 가중치는 몸의 버퍼)
+//==============================================================================
+/**
+ * @param { WebGL2RenderingContext } webGL2RenderingContext
+ * @param { object } drawable 드로어블. (vertexBufferList, meshDescription)
+ * @param { WebGLBuffer } outlineBuffer 꼭짓점마다 [바탕 자리 3, 미는 쪽 3].
+ * @param { WebGLBuffer } outlineIndexBuffer 껍데기의 번호 버퍼.
+ * @param { WebGLBuffer } constantAttributeBuffer 값 하나짜리 버퍼.
+ */
+function attachOutlineShell(webGL2RenderingContext, drawable, outlineBuffer, outlineIndexBuffer, constantAttributeBuffer) {
+	webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, outlineBuffer);
+	webGL2RenderingContext.enableVertexAttribArray(ATTRIBUTE_LOCATIONS_3D.vertexPosition);
+	webGL2RenderingContext.vertexAttribPointer(ATTRIBUTE_LOCATIONS_3D.vertexPosition, 3, webGL2RenderingContext.FLOAT, false, 24, 0);
+	webGL2RenderingContext.enableVertexAttribArray(ATTRIBUTE_LOCATIONS_3D.vertexNormal);
+	webGL2RenderingContext.vertexAttribPointer(ATTRIBUTE_LOCATIONS_3D.vertexNormal, 3, webGL2RenderingContext.FLOAT, false, 24, 12);
+	const sharedAttributeList = readStandardVertexAttributeList().filter((attribute) => attribute.name !== "vertexPosition" && attribute.name !== "vertexNormal");
+	attachDrawableAttributes(webGL2RenderingContext, { vertexBufferList: drawable.vertexBufferList, meshDescription: drawable.meshDescription, indexBuffer: outlineIndexBuffer }, sharedAttributeList);
+	attachConstantAttributes(webGL2RenderingContext, constantAttributeBuffer);
 }
 
 //==============================================================================
@@ -1781,16 +1812,10 @@ export class SkinnedModel extends Object {
 				outlineBuffer = webGL2RenderingContext.createBuffer();
 				webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, outlineBuffer);
 				webGL2RenderingContext.bufferData(webGL2RenderingContext.ARRAY_BUFFER, outlineShellData.vertexData, webGL2RenderingContext.STATIC_DRAW);
-				webGL2RenderingContext.enableVertexAttribArray(ATTRIBUTE_LOCATIONS_3D.vertexPosition);
-				webGL2RenderingContext.vertexAttribPointer(ATTRIBUTE_LOCATIONS_3D.vertexPosition, 3, webGL2RenderingContext.FLOAT, false, 24, 0);
-				webGL2RenderingContext.enableVertexAttribArray(ATTRIBUTE_LOCATIONS_3D.vertexNormal);
-				webGL2RenderingContext.vertexAttribPointer(ATTRIBUTE_LOCATIONS_3D.vertexNormal, 3, webGL2RenderingContext.FLOAT, false, 24, 12);
 				outlineIndexBuffer = webGL2RenderingContext.createBuffer();
 				webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ELEMENT_ARRAY_BUFFER, outlineIndexBuffer);
 				webGL2RenderingContext.bufferData(webGL2RenderingContext.ELEMENT_ARRAY_BUFFER, outlineShellData.indexData, webGL2RenderingContext.STATIC_DRAW);
-				const sharedAttributeList = readStandardVertexAttributeList().filter((attribute) => attribute.name !== "vertexPosition" && attribute.name !== "vertexNormal");
-				attachDrawableAttributes(webGL2RenderingContext, { vertexBufferList: vertexBufferList, meshDescription: meshDescription, indexBuffer: null }, sharedAttributeList);
-				attachConstantAttributes(webGL2RenderingContext, constantAttributeBuffer);
+				attachOutlineShell(webGL2RenderingContext, { vertexBufferList: vertexBufferList, meshDescription: meshDescription }, outlineBuffer, outlineIndexBuffer, constantAttributeBuffer);
 				webGL2RenderingContext.bindVertexArray(null);
 				bufferByteCount += outlineShellData.vertexData.byteLength + outlineShellData.indexData.byteLength;
 			}

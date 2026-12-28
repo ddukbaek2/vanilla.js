@@ -768,6 +768,7 @@ export class DrawQueue3D {
 	/** @private @type { number } */ #lineGroupCount; // 지금 쓰는 묶음 칸 수.
 	/** @private @type { number } */ #lineBatchSlotCount; // 이 프레임 선의 판에서 지금까지 쓴 묶음 자리 수. (프레임마다 같은 차례로 자리를 준다)
 	/** @private @type { number } */ #lineGroupSerial; // 묶음을 비울 때마다 오르는 번호. (모형마다 기억한 첫 묶음이 지금 것인지)
+	/** @private @type { Map<Float32Array, number> } */ #lineJointCounts; // 뼈대 행렬 → 선의 판에 그릴 자리의 수. (countLineJoints)
 	/** @private @type { WeakMap<object, object> } */ #lineGroupOfMesh; // 모형 → { serial, firstIndex, lastIndex } (모형마다 한 번 짓는다)
 	/** @private @type { Array<object> } */ #skinnedOptionsPool; // 스킨 모형의 드로어블을 그릴 꼴. (담은 차례 번호마다 하나, 프레임마다 다시 쓴다)
 	/** @private @type { Array<object> } */ #transparentPool; // 비치는 것 덩어리 칸. ({ depthSum, itemList, isDepthPrepassed, group }, 다시 쓴다)
@@ -830,6 +831,7 @@ export class DrawQueue3D {
 		this.#lineGroupSerial = 0;
 		this.#lineBatchSlotCount = 0;
 		this.#lineGroupOfMesh = new System.WeakMap();
+		this.#lineJointCounts = new System.Map();
 		this.#skinnedOptionsPool = [];
 		this.#transparentPool = [];
 		this.#transparentList = [];
@@ -2781,6 +2783,7 @@ export class DrawQueue3D {
 			this.#lineGroupSerial += 1;
 			this.#lineBatchSlotCount = 0;
 			const itemList = this.#itemList;
+			this.countLineJoints();
 			for (let itemIndex = 1; itemIndex <= this.#itemCount; ++itemIndex) {
 				const item = itemList[itemIndex - 1];
 				if (!item.drawsDepthNormals) {
@@ -2804,8 +2807,9 @@ export class DrawQueue3D {
 					screenOutline.drawMeshInstanced(item.mesh, item.instances, lineId, item.options);
 					continue;
 				}
-				// 뼈대와 모프 가중치를 준 것, 디졸브를 켠 것, 텍스처 좌표의 움직임을 준 것, 스킨 모형의 드로어블(섞어 담은 꼭짓점 버퍼가 없는 것)은 하나씩 그린다. (몸의 자동 인스턴싱과 같은 가름, isSameBatchState, 묶으면 첫 모형의 뼈대나 가중치, 디졸브 값으로 모두 그린다)
-				if (item.mesh.vertexBuffer === null || item.state[DRAW_STATE_JOINT_MATRICES] !== null || item.state[DRAW_STATE_MORPH_WEIGHTS] !== null || item.state[DRAW_STATE_DISSOLVE_AMOUNT] > 0 || item.state[DRAW_STATE_UV_MOTION] !== null) {
+				// 모프 가중치를 준 것, 디졸브를 켠 것, 텍스처 좌표의 움직임을 준 것, 저만의 뼈대를 쓰는 것은 하나씩 그린다. (몸의 자동 인스턴싱과 같은 가름, isSameBatchState, 묶으면 첫 모형의 뼈대나 가중치, 디졸브 값으로 모두 그린다)
+				const jointMatrices = item.state[DRAW_STATE_JOINT_MATRICES];
+				if ((jointMatrices !== null && this.#lineJointCounts.get(jointMatrices) < 2) || (item.mesh.vertexBuffer === null && jointMatrices === null) || item.state[DRAW_STATE_MORPH_WEIGHTS] !== null || item.state[DRAW_STATE_DISSOLVE_AMOUNT] > 0 || item.state[DRAW_STATE_UV_MOTION] !== null) {
 					this.flushLineGroups(screenOutline);
 					screenOutline.drawMesh(item.mesh, item.modelMatrix, lineId, item.options);
 					continue;
@@ -2840,7 +2844,7 @@ export class DrawQueue3D {
 				let group = null;
 				for (let groupIndex = meshGroups.firstIndex; groupIndex >= 0; groupIndex = groupPool[groupIndex].nextIndex) {
 					const candidate = groupPool[groupIndex];
-					if (candidate.lineFlags === lineFlags && candidate.isMirrored === isMirrored && candidate.indexStart === indexStart && candidate.indexCount === indexCount && candidate.surfaceVariant === surfaceVariant && candidate.cullMode === lineCullMode && candidate.alphaTestBlock === alphaTestBlock && candidate.alphaTestMaterial === alphaTestMaterial && candidate.alphaTestTexture === alphaTestTexture && isSameWorldOffset(candidate.item.options.worldOffset, options.worldOffset)) {
+					if (candidate.lineFlags === lineFlags && candidate.item.state[DRAW_STATE_JOINT_MATRICES] === jointMatrices && candidate.isMirrored === isMirrored && candidate.indexStart === indexStart && candidate.indexCount === indexCount && candidate.surfaceVariant === surfaceVariant && candidate.cullMode === lineCullMode && candidate.alphaTestBlock === alphaTestBlock && candidate.alphaTestMaterial === alphaTestMaterial && candidate.alphaTestTexture === alphaTestTexture && isSameWorldOffset(candidate.item.options.worldOffset, options.worldOffset)) {
 						group = candidate;
 						break;
 					}
@@ -2883,6 +2887,29 @@ export class DrawQueue3D {
 		}
 		screenOutline.setJointBlockRenderer(null);
 		webGL2RenderingContext.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+	}
+
+	//==============================================================================
+	// 뼈대 행렬마다 모형 행렬이 다른 그리기의 수 세기. (둘 이상이면 같은 자세를 여러 자리에 세운 것이라 선의 판에서 묶는다)
+	//==============================================================================
+	/**
+	 * @private
+	 */
+	countLineJoints() {
+		const lineJointCounts = this.#lineJointCounts;
+		lineJointCounts.clear();
+		let previousMatrix = null;
+		let previousJoints = null;
+		for (let itemIndex = 0; itemIndex < this.#itemCount; ++itemIndex) {
+			const item = this.#itemList[itemIndex];
+			const jointMatrices = item.state[DRAW_STATE_JOINT_MATRICES];
+			if (jointMatrices === null || !item.drawsDepthNormals || (item.modelMatrix === previousMatrix && jointMatrices === previousJoints)) {
+				continue;
+			}
+			previousMatrix = item.modelMatrix;
+			previousJoints = jointMatrices;
+			lineJointCounts.set(jointMatrices, (lineJointCounts.get(jointMatrices) ?? 0) + 1);
+		}
 	}
 
 	//==============================================================================
@@ -3304,7 +3331,8 @@ export class DrawQueue3D {
 	 * @private
 	 */
 	collectBatch(renderer, itemList, itemIndex, item) {
-		if (item.materialBlock === null || item.mesh.vertexBuffer === null) {
+		// 뼈대를 주지 않은 드로어블은 모형이 없이 메시만 담은 것이라 하나씩 그린다.
+		if (item.materialBlock === null || (item.mesh.vertexBuffer === null && item.state[DRAW_STATE_JOINT_MATRICES] === null)) {
 			return itemIndex;
 		}
 		let probeKey = null; // 받는 프로브의 열쇠. (묶을 것이 처음 나올 때 읽는다, 0 은 프로브를 받지 않는 그리기라 견주지 않고, 0 보다 작으면 묶지 않는다)

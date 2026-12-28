@@ -12,6 +12,7 @@
 // - 9. 컨텍스트 잃음: 잃은 동안 그리지 않고, 되살리면 잃기 전과 바이트까지 같은 화면으로 다시 짓는다.
 // - 10. 노드 뷰: 엔진 씬의 ToonView3D 에 붙인 것이 캔버스에 바로 그린 것과 같고, 뷰의 카메라가 씬의 카메라를 따른다.
 // - 11. 여럿 고치기: 한꺼번에 더하고 고친 화면이 하나씩 한 것과 같고, 하나라도 틀리거나 읽지 못하면 아무것도 바뀌지 않는다.
+// - 12. 묶어 그리기: 같은 도형과 같은 모형이 하나씩 그린 것과 바이트까지 같은 화면을 몇 번 안 되는 그리기로 낸다. 클립을 돌리거나 모형을 꺼내 간 물체는 따로 그린다.
 // - 러스트 판(vanilla-engine) tests/scene3d.rs 가 같은 장면과 같은 기준이다.
 //   puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
 //==============================================================================
@@ -960,6 +961,57 @@ try {
 	check(listed.isChangeRejected && listed.isAddRejected && listed.isTextRestored, "파일을 읽지 못하면 모두 앞의 값으로");
 	checkNear([listed.rowHeight], [1.3], 1e-6, "부모를 바꾼 뒤의 자리");
 	checkEqual(listed.finalNameList.join() + listed.isLeafFound + listed.isRowFound, "ground,leaftruefalse", "여럿 빼기 (딸린 것까지)");
+
+	//==============================================================================
+	// 12. 묶어 그리기.
+	//==============================================================================
+	const batched = await runInPage(async () => {
+		const { countDifferences, createScene, drawScene, gl } = window.helpers;
+		// 도형의 outlineWidth 가 0 아래면 껍데기가 없는 같은 도형이고, 빈 morphWeights 는 저만의 인스턴스로 그린다. (하나씩 그리는 견줄 씬)
+		const createData = (isSeparate) => {
+			const objects = [{ name: "ground", mesh: { type: "plane", width: 30, depth: 30 } }];
+			for (let index = 0; index < 24; ++index) {
+				const position = [(index % 6) * 2 - 5, 0.5, Math.floor(index / 6) * -2];
+				objects.push({ name: "box " + index, mesh: { type: "box", ...(isSeparate ? { outlineWidth: -index } : {}) }, position: position, scale: [index % 5 === 0 ? -1 : 1, 1, 1], material: index % 2 === 0 ? "red" : "toon" });
+				objects.push({ name: "fox " + index, model: "examples/ancientmountain/assets/fox.glb", position: [position[0] + 1, 0, position[2] + 1], scale: [0.01, 0.01, 0.01], ...(isSeparate ? { morphWeights: {} } : {}) });
+			}
+			return {
+				kind: "scene3d", version: 1, cameras: [{ name: "main", eyePosition: [0, 6, 9], targetPosition: [0, 0, -2] }], shadow: { resolution: 512 }, screenOutline: { width: 1 },
+				materials: [{ name: "red", baseColorFactor: [0.8, 0.2, 0.2] }, { name: "toon", type: "toon", tintColor: [0.3, 0.6, 0.9, 1] }, { name: "late", type: "unlit", depthWrite: false }], objects: objects,
+			};
+		};
+		const drawBoth = (scenes) => {
+			const pixelsList = scenes.map((scene) => drawScene(scene));
+			return countDifferences(pixelsList[0], pixelsList[1]);
+		};
+		const readDrawCount = (scene) => scene.getRenderer().getFrameStatistics().drawCallCount;
+		const scenes = [await createScene(createData(false)), await createScene(createData(true))];
+		const differenceList = [drawBoth(scenes)];
+		const drawCountList = scenes.map(readDrawCount);
+		// 클립을 돌리는 것, 게임이 꺼내 간 것, 깊이를 쓰지 않는 것, 숨긴 것, 뺀 것.
+		for (const scene of scenes) {
+			await scene.setObjectSettingsList([{ name: "fox 3", animation: { clip: "Run", time: 0.3 } }, { name: "box 4", material: "late" }, { name: "box 5", isVisible: false }]);
+			scene.removeObjectList(["box 0", "fox 0"]);
+		}
+		differenceList.push(drawBoth(scenes));
+		for (const scene of scenes) {
+			const model = scene.findObject("fox 7").getModel();
+			model.playAnimation("Walk");
+			model.update(0.4);
+		}
+		differenceList.push(drawBoth(scenes));
+		const isPoseSeen = countDifferences(drawScene(scenes[0]), (await (async () => {
+			await scenes[0].findObject("fox 7").setSettings({ isVisible: false });
+			return drawScene(scenes[0]);
+		})())) > 0;
+		const errorCode = gl.getError();
+		scenes.forEach((scene) => scene.destroy());
+		return { differences: differenceList.join(), drawCountList: drawCountList, isPoseSeen: isPoseSeen, errorCode: errorCode };
+	});
+	checkEqual(batched.differences, "0,0,0", "묶어 그린 화면과 하나씩 그린 화면의 다른 화소");
+	check(batched.drawCountList[0] <= 14 && batched.drawCountList[1] >= 40, `그리기 수 ${batched.drawCountList.join()}`);
+	check(batched.isPoseSeen, "게임이 꺼내 간 모형의 자세가 보인다");
+	checkEqual(batched.errorCode, 0, "GL 오류");
 }
 finally {
 	await browser.close();

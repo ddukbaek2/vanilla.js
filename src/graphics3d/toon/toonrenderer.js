@@ -3392,7 +3392,7 @@ const UV_MOTION_VALUES = new System.Float64Array(UV_MOTION_FLOAT_COUNT); // 텍�
 //==============================================================================
 // 자동 인스턴싱으로 묶을 수 있는 푼 칸인지. (그리기 줄이 같은 모형, 같은 재질 블록의 이어진 것을 drawMeshBatch 한 번으로 그린다)
 // - 선 번호, 묶음, 깊이 먼저, 그림자와 앞머리 그림자 드리우기와 받기, 거르기 말고 모든 칸이 같아야 한다. (거르기는 그리기 줄이 하나씩 먼저 한다)
-// - 뼈대 행렬, 모프 가중치, 그리기 앞 함수가 있거나 비치는 것, 모형 공간 해 방향 덮기는 묶지 않는다. (그리기마다 다를 수 있다)
+// - 모프 가중치, 그리기 앞 함수가 있거나 비치는 것, 모형 공간 해 방향 덮기는 묶지 않는다. (그리기마다 다를 수 있다) 뼈대 행렬은 같은 배열일 때만 묶는다. (같은 모형 인스턴스를 여러 자리에, 모두 같은 자세)
 //   모프 가중치를 주지 않은 그리기는 같은 모형의 기본 가중치로 그리니 묶는다. (인스턴스가 모두 같은 표정)
 //==============================================================================
 /**
@@ -3404,9 +3404,9 @@ export function isSameBatchState(state, other) {
 	// 모형 공간 해 방향 덮기는 그리기마다 모형 행렬로 셈하니 묶지 않는다. (묶으면 첫 모형의 행렬로 모두 그린다)
 	const isObjectSunOverride = state[DRAW_STATE_SUN_DIRECTION_OVERRIDE] !== null && state[DRAW_STATE_SUN_DIRECTION_SPACE] === ToonSunDirectionSpace.object;
 	if (state === other) {
-		return state[DRAW_STATE_JOINT_MATRICES] === null && state[DRAW_STATE_MORPH_WEIGHTS] === null && state[DRAW_STATE_ON_BEFORE_DRAW] === null && !state[DRAW_STATE_IS_TRANSPARENT] && !isObjectSunOverride;
+		return state[DRAW_STATE_MORPH_WEIGHTS] === null && state[DRAW_STATE_ON_BEFORE_DRAW] === null && !state[DRAW_STATE_IS_TRANSPARENT] && !isObjectSunOverride;
 	}
-	if (state[DRAW_STATE_JOINT_MATRICES] !== null || state[DRAW_STATE_MORPH_WEIGHTS] !== null || state[DRAW_STATE_ON_BEFORE_DRAW] !== null || state[DRAW_STATE_IS_TRANSPARENT] || isObjectSunOverride) {
+	if (state[DRAW_STATE_MORPH_WEIGHTS] !== null || state[DRAW_STATE_ON_BEFORE_DRAW] !== null || state[DRAW_STATE_IS_TRANSPARENT] || isObjectSunOverride) {
 		return false;
 	}
 	for (let index = 0; index < DRAW_STATE_COUNT; ++index) {
@@ -6029,10 +6029,21 @@ export class ToonRenderer extends Renderer3D {
 		if (mesh === null) {
 			return;
 		}
+		this.deleteMeshBatches(mesh);
+		super.deleteMesh(mesh);
+	}
+
+	//==============================================================================
+	// 묶음 자리에 지어 둔 모형의 버텍스 어레이 지우기. (스킨 모형의 드로어블처럼 deleteMesh 로 지우지 않는 모형을 놓을 때)
+	//==============================================================================
+	/**
+	 * @param { object } mesh - 모형.
+	 * @private
+	 */
+	deleteMeshBatches(mesh) {
 		for (const slot of this.#batchSlots.concat(this.#shadowBatchSlots)) {
 			this.deleteBatchVertexArrays(slot, mesh);
 		}
-		super.deleteMesh(mesh);
 	}
 
 	//==============================================================================
@@ -6720,6 +6731,9 @@ export class ToonRenderer extends Renderer3D {
 			webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, slot.buffer);
 			// WebGL2 의 bufferData(대상, 자료, 쓰임, 시작, 수) 로 앞의 floatCount 만 올린다. (subarray 를 짓지 않는다)
 			webGL2RenderingContext.bufferData(webGL2RenderingContext.ARRAY_BUFFER, instanceData, webGL2RenderingContext.DYNAMIC_DRAW, 0, floatCount);
+		}
+		if (mesh.vertexBuffer === null) {
+			mesh.reserveInstances(webGL2RenderingContext, count);
 		}
 		let vertexArrays = slot.vertexArrays.get(mesh);
 		if (vertexArrays === undefined) {

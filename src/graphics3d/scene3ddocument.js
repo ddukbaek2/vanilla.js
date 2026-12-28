@@ -600,6 +600,17 @@ export function readObjectMaterialNames(object) {
 }
 
 //==============================================================================
+// 그리는 차례가 화면을 바꾸는 꼴인지. (스텐실, 깊이를 쓰지 않거나 견주는 법을 바꾼 것, 이런 물체는 같은 모형끼리 묶어 차례를 바꾸지 않는다)
+//==============================================================================
+/**
+ * @param { object | null | undefined } settings - 재질이나 물체의 drawOptions.
+ * @returns { boolean } 차례를 지켜야 하면 true.
+ */
+export function isDrawOrderFixed(settings) {
+	return isRecord(settings) && (isRecord(settings.stencilState) || settings.depthWrite === false || settings.depthTest === false || (typeof settings.depthCompare === "string" && settings.depthCompare !== "lessEqual"));
+}
+
+//==============================================================================
 // 값 하나를 글로. (열쇠와 값의 객체는 줄마다 한 칸, 수와 글만 든 배열은 한 줄, 그 밖의 배열은 줄마다 하나)
 //==============================================================================
 function writeSceneValue(value, indentation) {

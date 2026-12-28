@@ -1113,9 +1113,13 @@ function attachSkinAttributes(webGL2RenderingContext, skinBuffer) {
 
 
 //==============================================================================
-// 몸의 꼭짓점, 뼈대, UV 어트리뷰트와 번호 버퍼를 지금 묶인 버텍스 어레이에 붙이기.
+// 몸의 꼭짓점, 뼈대, UV 어트리뷰트와 번호 버퍼를 지금 묶인 버텍스 어레이에 붙이기. (스킨 모형의 드로어블은 그 버퍼들을 스스로 붙인다)
 //==============================================================================
 function attachBodyAttributes(webGL2RenderingContext, mesh) {
+	if (mesh.vertexBuffer === null) {
+		mesh.attachBody(webGL2RenderingContext);
+		return;
+	}
 	const stride = VERTEX_FLOAT_COUNT * 4;
 	const attributeLayouts = [
 		[ATTRIBUTE_LOCATIONS_3D.vertexPosition, 3, 0],
@@ -4031,7 +4035,7 @@ export class Renderer3D extends Object {
 	}
 
 	//==============================================================================
-	// 바깥선 껍데기의 자리, 뼈대 어트리뷰트와 번호 버퍼를 지금 묶인 버텍스 어레이에 붙이기.
+	// 바깥선 껍데기의 자리, 뼈대 어트리뷰트와 번호 버퍼를 지금 묶인 버텍스 어레이에 붙이기. (스킨 모형의 드로어블은 스스로 붙인다)
 	// - 껍데기의 꼭짓점 색(vertexColor), 깊이 밀기(vertexMaterial 의 x), 텍스처 좌표(vertexUv 의 x, y)는 그 버퍼가 있는 모형만 붙인다. (없으면 어트리뷰트 기본값, 꼭짓점 색 버퍼는 applyOutlineColor 가 올린 뒤에만 있다)
 	//==============================================================================
 	/**
@@ -4040,6 +4044,10 @@ export class Renderer3D extends Object {
 	 */
 	attachOutlineAttributes(mesh) {
 		const webGL2RenderingContext = this.getWebGL2RenderingContext();
+		if (mesh.vertexBuffer === null) {
+			mesh.attachOutline(webGL2RenderingContext);
+			return;
+		}
 		webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, mesh.outlineBuffer);
 		webGL2RenderingContext.enableVertexAttribArray(ATTRIBUTE_LOCATIONS_3D.vertexPosition);
 		webGL2RenderingContext.vertexAttribPointer(ATTRIBUTE_LOCATIONS_3D.vertexPosition, 3, webGL2RenderingContext.FLOAT, false, 24, 0);
