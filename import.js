@@ -287,6 +287,8 @@ export { NavigationQueryFilter3D, NavigationPoint3D, NavigationPathStatus3D, Nav
 export { NavigationLinkDefinition3D, NavigationMesh3D, NavigationMeshBuilder3D } from "./src/navigation3d/navigationmesh3d.js";
 export { NavigationAgentState3D, NavigationAgentDefinition3D, NavigationAgent3D, NavigationCrowd3D } from "./src/navigation3d/navigationcrowd3d.js";
 export { NavigationDebugDraw3D } from "./src/navigation3d/navigationdebugdraw3d.js";
+export { ScenePhysics3D } from "./src/scenecollision3d/scenephysics3d.js";
+export { SceneNavigation3D } from "./src/scenecollision3d/scenenavigation3d.js";
 export { CameraShake, createOffsetViewMatrix } from "./src/graphics3d/camerashake.js";
 export { DrawQueue3D, DrawItem3D, DrawStage3D, DrawQueue3D as ToonDrawQueue, DrawItem3D as ToonDrawItem, DrawStage3D as ToonDrawStage } from "./src/graphics3d/drawqueue3d.js";
 export { ToonView3D } from "./src/graphics3d/toon/toonview3d.js";
