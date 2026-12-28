@@ -490,7 +490,7 @@ export function readMtoonDescription(json, material) {
 		const transform = uvTransform !== null && isMotionFirst ? uvTransform : readTextureTransform({});
 		const cosine = System.Math.cos(transform.rotation);
 		const sine = System.Math.sin(transform.rotation);
-		const axes = [cosine * transform.scale[0], sine * transform.scale[0], 0 - sine * transform.scale[1], cosine * transform.scale[1]];
+		const axes = [cosine * transform.scale[0], 0 - sine * transform.scale[0], sine * transform.scale[1], cosine * transform.scale[1]];
 		const applyAxes = (u, v) => {
 			return [axes[0] * u + axes[2] * v, axes[1] * u + axes[3] * v];
 		};

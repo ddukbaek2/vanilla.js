@@ -515,7 +515,7 @@ function readVertexColorArray(json, binaryBuffer, accessorIndex) {
 //==============================================================================
 // 텍스처 정보의 KHR_texture_transform 을 텍스처 좌표에 구워 넣기. (변환이 없거나 다른 좌표 묶음의 것이면 그대로 둔다)
 // - 명세의 차례대로 크기, 돌림(시계 반대, 라디안), 자리를 건다. uv' = offset + R(rotation) x (scale x uv)
-//   R 은 명세의 GLSL mat3(cos, sin, 0, -sin, cos, 0, 0, 0, 1) 이다. (열 차례)
+//   R 은 u' = cos u + sin v, v' = -sin u + cos v 다. (명세의 GLSL 예는 부호가 반대지만 크로노스의 시험 모형 TextureTransformTest 와 공식 뷰어, three.js 가 이 방향이다)
 //==============================================================================
 /**
  * @param { Float32Array } textureCoordinates 꼭짓점마다 둘. (그 자리에서 바꾼다)
@@ -540,8 +540,8 @@ function applyTextureTransform(textureCoordinates, textureInfo, texCoordIndex) {
 	for (let valueIndex = 0; valueIndex + 1 < textureCoordinates.length; valueIndex += 2) {
 		const scaledU = textureCoordinates[valueIndex] * scale[0];
 		const scaledV = textureCoordinates[valueIndex + 1] * scale[1];
-		textureCoordinates[valueIndex] = offset[0] + cosine * scaledU - sine * scaledV;
-		textureCoordinates[valueIndex + 1] = offset[1] + sine * scaledU + cosine * scaledV;
+		textureCoordinates[valueIndex] = offset[0] + cosine * scaledU + sine * scaledV;
+		textureCoordinates[valueIndex + 1] = offset[1] - sine * scaledU + cosine * scaledV;
 	}
 }
 

@@ -198,7 +198,7 @@ const readMovedUv = (u, v, { rotation, scroll = [0, 0], mask = 1, isScrolledFirs
 	const turned = [Math.cos(angle) * startU + Math.sin(angle) * startV + 0.5, Math.cos(angle) * startV - Math.sin(angle) * startU + 0.5];
 	const [movedU, movedV] = isScrolledFirst ? turned : [turned[0] + amount[0], turned[1] + amount[1]];
 	const [scaledU, scaledV] = [movedU * transform.scale[0], movedV * transform.scale[1]];
-	return [Math.cos(transform.rotation) * scaledU - Math.sin(transform.rotation) * scaledV + transform.offset[0], Math.sin(transform.rotation) * scaledU + Math.cos(transform.rotation) * scaledV + transform.offset[1]];
+	return [Math.cos(transform.rotation) * scaledU + Math.sin(transform.rotation) * scaledV + transform.offset[0], Math.cos(transform.rotation) * scaledV - Math.sin(transform.rotation) * scaledU + transform.offset[1]];
 };
 const contentTypeTable = { ".js": "text/javascript", ".mjs": "text/javascript" };
 const server = http.createServer((request, response) => {

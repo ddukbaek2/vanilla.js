@@ -311,7 +311,7 @@ function readWeightAccessor(json, binaryBuffer, accessorIndex) {
 //==============================================================================
 // 재질 텍스처의 KHR_texture_transform 을 텍스처 좌표에 구워 넣기. (변환이 없으면 받은 좌표 그대로)
 //   - 명세의 차례대로 크기, 돌림(시계 반대, 라디안), 자리를 건다. uv' = offset + R(rotation) x (scale x uv)
-//     R 은 명세의 GLSL mat3(cos, sin, 0, -sin, cos, 0, 0, 0, 1) 이다. (열 차례)
+//     R 은 u' = cos u + sin v, v' = -sin u + cos v 다. (명세의 GLSL 예는 부호가 반대지만 크로노스의 시험 모형 TextureTransformTest 와 공식 뷰어, three.js 가 이 방향이다)
 //   - 프리미티브의 텍스처 좌표는 재질의 모든 텍스처가 함께 쓰므로, 바탕 텍스처(없으면 빛남 텍스처)의 변환을 건다. (gltfpack 같은 양자화 도구는 한 재질의 텍스처에 같은 변환을 준다)
 //==============================================================================
 /**
@@ -342,8 +342,8 @@ function applyTextureTransform(uvs, textureInfo, texCoordIndex) {
 	for (let valueIndex = 0; valueIndex + 1 < uvs.length; valueIndex += 2) {
 		const scaledU = uvs[valueIndex] * scale[0];
 		const scaledV = uvs[valueIndex + 1] * scale[1];
-		result[valueIndex] = offset[0] + cosine * scaledU - sine * scaledV;
-		result[valueIndex + 1] = offset[1] + sine * scaledU + cosine * scaledV;
+		result[valueIndex] = offset[0] + cosine * scaledU + sine * scaledV;
+		result[valueIndex + 1] = offset[1] - sine * scaledU + cosine * scaledV;
 	}
 	return result;
 }

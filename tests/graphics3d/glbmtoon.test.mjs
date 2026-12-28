@@ -202,18 +202,24 @@ for (const [shift, toony] of [[0, 0.9], [-0.3, 0.5], [0.4, 0], [0.1, 1]]) {
 {
 	const transform = { offset: [0.5, 0], rotation: Math.PI / 2, scale: [2, 4] };
 	const scrolled = readMaterial(createMtoonMaterial({ uvAnimationScrollXSpeedFactor: 0.1, uvAnimationScrollYSpeedFactor: 0.2 }, { pbrMetallicRoughness: { baseColorTexture: { index: 0, extensions: { KHR_texture_transform: transform } } } })).mtoon;
-	checkColor([...scrolled.uvScrollSpeed, 0], [-0.8, 0.2, 0], 1e-9, "흐름은 옮김의 돌림과 배를 거침");
+	checkColor([...scrolled.uvScrollSpeed, 0], [0.8, -0.2, 0], 1e-9, "흐름은 옮김의 돌림과 배를 거침");
 	const rotated = readMaterial(createMtoonMaterial({ uvAnimationRotationSpeedFactor: 1, parametricRimLiftFactor: 0.2, parametricRimColorFactor: [1, 1, 1] })).mtoon;
 	checkJson(rotated.unsupportedList, [], "돌림과 림 들기를 옮김");
 	checkJson(rotated.uvMotion, { pivot: [0.5, 0.5], axes: [1, 0, 0, 1], isScrolledFirst: false }, "옮김이 없는 돌림");
 	const liftedResponse = new ToonLightResponse();
 	applyMtoonLightResponse(liftedResponse, rotated);
 	checkEqual(liftedResponse.getRimLift(), 0.2, "림 들기");
-	// 구워진 옮김의 축과 중심. (u' = 0.5 - 4 v, v' = 2 u)
+	// 구워진 옮김의 축과 중심. (u' = 0.5 + 4 v, v' = -2 u)
 	const turned = readMaterial(createMtoonMaterial({ uvAnimationRotationSpeedFactor: 1 }, { pbrMetallicRoughness: { baseColorTexture: { index: 0, extensions: { KHR_texture_transform: transform } } } })).mtoon;
-	checkColor([...turned.uvMotion.pivot, 0], [-1.5, 1, 0], 1e-9, "돌림의 중심은 옮김을 거침");
-	checkColor([...turned.uvMotion.axes.slice(0, 2), 0], [0, 2, 0], 1e-9, "돌림의 U 축");
-	checkColor([...turned.uvMotion.axes.slice(2), 0], [-4, 0, 0], 1e-9, "돌림의 V 축");
+	checkColor([...turned.uvMotion.pivot, 0], [2.5, -1, 0], 1e-9, "돌림의 중심은 옮김을 거침");
+	checkColor([...turned.uvMotion.axes.slice(0, 2), 0], [0, -2, 0], 1e-9, "돌림의 U 축");
+	checkColor([...turned.uvMotion.axes.slice(2), 0], [4, 0, 0], 1e-9, "돌림의 V 축");
+	// 꼭짓점에 굽는 돌림의 방향. (크로노스의 시험 모형 TextureTransformTest 의 초록 표시 쪽)
+	const plainUvData = readMaterial(createMtoonMaterial({}, { pbrMetallicRoughness: { baseColorTexture: { index: 0 } } })).arrays.uvData;
+	const bakedUvData = readMaterial(createMtoonMaterial({}, { pbrMetallicRoughness: { baseColorTexture: { index: 0, extensions: { KHR_texture_transform: transform } } } })).arrays.uvData;
+	for (let valueIndex = 0; valueIndex < plainUvData.length; valueIndex += 2) {
+		checkColor([bakedUvData[valueIndex], bakedUvData[valueIndex + 1], 0], [0.5 + 4 * plainUvData[valueIndex + 1], -2 * plainUvData[valueIndex], 0], 1e-6, "꼭짓점에 구운 돌림");
+	}
 	const masked = readMaterial(createMtoonMaterial({ uvAnimationScrollXSpeedFactor: 0.1, uvAnimationMaskTexture: { index: 1 } })).mtoon;
 	checkJson([masked.unsupportedList, masked.uvScrollSpeed], [[], [0.1, 0]], "마스크가 있는 흐름");
 	checkJson([masked.uvAnimationMaskTexture.imageIndex, masked.uvAnimationMaskChannel, masked.uvMotion !== null, scrolled.uvMotion], [1, 2, true, null], "마스크는 B, 흐름만이면 uvMotion 이 없음");
