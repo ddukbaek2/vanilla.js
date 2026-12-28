@@ -4,6 +4,7 @@
 // - 모든 단계와 이웃 조합에서 조각이 빈틈과 겹침 없이 네모를 덮는지, 이웃과 맞닿은 가장자리의 점이 같은지, 단계 차 제한, 어긋남을 본다.
 //==============================================================================
 import { createTerrainIndices, limitTerrainLevels, readTerrainEdgeMask, writeTerrainPatchErrors } from "../../src/graphics3d/terrain3d.js";
+import { resampleTerrainImage } from "../../src/graphics3d/terrainlayerset.js";
 import { TerrainData } from "../../src/graphics3d/terraindata.js";
 import { SeededRandom } from "../../src/base/seededrandom.js";
 import { check, checkEqual, checkJson, checkNear, finish } from "../testcheck.mjs";
@@ -133,6 +134,16 @@ function readEdgePoints(ranges, level, edgeMask, edge) {
 	check(errors[4] > errors[1] && errors[1] > 0, "거칠수록 크다");
 	const heights = Array.from(terrainData.readHeights({ column: 16, row: 0, columnCount: 17, rowCount: 17 }));
 	checkJson([range.minimumHeight, range.maximumHeight], [Math.min(...heights), Math.max(...heights)], "높이 범위");
+}
+
+// 레이어 그림의 크기 맞추기.
+{
+	const source = Uint8Array.from({ length: 4 * 4 * 4 }, (value, index) => index * 4);
+	check(resampleTerrainImage({ width: 4, height: 4, data: source }, 4) === source, "같은 크기는 그대로");
+	check(resampleTerrainImage({ width: 3, height: 5, data: new Uint8Array(60).fill(77) }, 8).every((value) => value === 77), "고른 색은 그대로");
+	const stripes = Uint8Array.from({ length: 8 * 8 * 4 }, (value, index) => (index >> 2) % 2 === 0 ? 200 : 100);
+	check(resampleTerrainImage({ width: 8, height: 8, data: stripes }, 2).every((value) => value === 150), "줄이면 고르게 섞인다");
+	checkJson(Array.from(resampleTerrainImage({ width: 2, height: 1, data: Uint8Array.from([0, 0, 0, 0, 240, 240, 240, 240]) }, 4)).filter((value, index) => index < 16 && index % 4 === 0), [60, 60, 180, 180], "키우면 되풀이로 이어 섞는다");
 }
 
 finish("terrain3d");

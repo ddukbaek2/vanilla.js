@@ -655,8 +655,13 @@ export class Terrain3D extends Object {
 	setMaterial(material) {
 		this.#material = material;
 		this.setDrawOption("material", material !== null ? material : undefined);
-		const isTerrainTextured = material !== null && typeof material.bindToonTextures === "function";
-		this.setDrawOption("onBeforeDraw", isTerrainTextured ? (shaderProgram, webGL2RenderingContext, programKind) => material.bindToonTextures(shaderProgram, webGL2RenderingContext, programKind) : undefined);
+		// 지형 재질은 몸을 그릴 때마다 이 지형의 무게와 노멀 그림을 건다. (그림자 깊이는 텍스처를 읽지 않는다)
+		const isTerrainMaterial = material !== null && typeof material.bindTerrain === "function";
+		this.setDrawOption("onBeforeDraw", isTerrainMaterial ? (shaderProgram, webGL2RenderingContext, programKind) => {
+			if (programKind === "solid") {
+				material.bindTerrain(this, webGL2RenderingContext, shaderProgram);
+			}
+		} : undefined);
 	}
 
 	//==============================================================================
