@@ -4,6 +4,7 @@
 //   판은 화면을 보고 노멀만 판마다 다르다. 보는 쪽은 직교라 어디서나 +Z 다.
 // - 감마와 선형 색 공간 모두 본다. (그림을 푸는 곡선과 화면에 쓰는 곡선이 감마는 pow 2.2, 선형은 sRGB 표준 곡선)
 // - 텍스처 흐름, 화면 비율 바깥선, 기본 빛 따라가기, 지우기도 보고, GL 오류가 없다.
+// - 같은 판을 뼈대 모형(SkinnedModel)으로 읽어 드로어블마다의 꼴로 그려도 같은 화소다. (드로어블의 메시에는 껍데기가 없어 MToon 의 껍데기 바깥선은 나오지 않는다)
 //   puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
 //==============================================================================
 import fs from "node:fs";
@@ -110,7 +111,9 @@ function readExpectedColor({ extension, material, normal, isShadeAmbient }, curv
 //==============================================================================
 const rowCount = Math.ceil(caseList.length / COLUMN_COUNT);
 const plates = caseList.map((testCase, index) => ({ center: [index % COLUMN_COUNT + 0.5, rowCount - Math.floor(index / COLUMN_COUNT) - 0.5], size: 0.8, normal: testCase.normal, material: index }));
-const plateGlb = createMtoonGlb({ plates: plates, materials: caseList.map(({ extension, material }) => createMtoonMaterial(extension, material)), images: IMAGES, extensionsUsed: ["VRMC_materials_mtoon"] });
+const plateSource = { plates: plates, materials: caseList.map(({ extension, material }) => createMtoonMaterial(extension, material)), images: IMAGES, extensionsUsed: ["VRMC_materials_mtoon"] };
+const plateGlb = createMtoonGlb(plateSource);
+const skinnedGlb = createMtoonGlb({ ...plateSource, isSkinned: true });
 const OUTLINE_EXTENSION = { shadeColorFactor: [0, 0, 0], outlineColorFactor: [0, 1, 0], outlineLightingMixFactor: 0 };
 // VRM 0.x 의 화면 굵기: 화면 높이 반의 20% 라 비율 0.1 이고, 거리 1 에서 멈춘다. 굵기 그림은 R 이다.
 const LEGACY_OUTLINE_PROPERTIES = {
@@ -133,7 +136,7 @@ const outlineGlb = createMtoonGlb({
 const contentTypeTable = { ".js": "text/javascript", ".mjs": "text/javascript" };
 const server = http.createServer((request, response) => {
 	const requestPath = decodeURIComponent(new URL(request.url, "http://localhost").pathname);
-	const memoryTable = { "/plates.glb": plateGlb, "/outline.glb": outlineGlb };
+	const memoryTable = { "/plates.glb": plateGlb, "/skinned.glb": skinnedGlb, "/outline.glb": outlineGlb };
 	if (memoryTable[requestPath] !== undefined) {
 		response.writeHead(200, { "Content-Type": "model/gltf-binary" });
 		response.end(Buffer.from(memoryTable[requestPath]));
@@ -168,7 +171,7 @@ check(executablePath !== undefined, "크롬을 찾지 못함 (CHROME_PATH)");
 // 페이지에서 도는 시험. (판 가운데의 화소와 바깥선이 든 줄을 돌려준다)
 //==============================================================================
 async function runPageTest({ columnCount, rowCount, plateCount, light, colorSpace }) {
-	const { ToonRenderer, DrawQueue3D, MtoonMaterialSet, Matrix4, Vector3, readGlbArrays } = await import("/import.js");
+	const { ToonRenderer, DrawQueue3D, MtoonMaterialSet, SkinnedModel, ToonMaterial, Matrix4, Vector3, readGlbArrays } = await import("/import.js");
 	const CELL = 40;
 	const canvas = Object.assign(document.createElement("canvas"), { width: columnCount * CELL, height: rowCount * CELL });
 	const gl = canvas.getContext("webgl2", { antialias: false, preserveDrawingBuffer: true });
@@ -182,20 +185,43 @@ async function runPageTest({ columnCount, rowCount, plateCount, light, colorSpac
 	const environment = renderer.getLightSet().getLightEnvironment();
 	const setLight = (scale) => environment.setLight(light.sunDirection, light.sunColor.map((value) => value * scale), light.skyColor, light.groundColor);
 	const viewMatrix = Matrix4.createLookAt(Vector3.create(0, 0, 5), Vector3.create(0, 0, 0), Vector3.create(0, 1, 0));
-	const drawScene = (mesh, materialSet, width, height) => {
+	const drawQueue = (queue, width, height) => {
 		gl.viewport(0, 0, width * CELL, height * CELL);
 		gl.clearColor(0, 0, 0, 1);
 		gl.clearDepth(1);
 		gl.depthMask(true);
 		gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-		const queue = new DrawQueue3D();
-		for (const drawOptions of materialSet.getDrawOptionsList()) {
-			queue.addMesh(mesh, Matrix4.createIdentity(), drawOptions);
-		}
 		queue.drawWithMatrices(renderer, viewMatrix, Matrix4.createOrthographic(0, width, 0, height, 0.1, 20));
 		const pixels = new Uint8Array(width * height * CELL * CELL * 4);
 		gl.readPixels(0, 0, width * CELL, height * CELL, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
 		return (x, y) => [...pixels.subarray((Math.floor(y * CELL) * width * CELL + Math.floor(x * CELL)) * 4, (Math.floor(y * CELL) * width * CELL + Math.floor(x * CELL)) * 4 + 3)];
+	};
+	const drawScene = (mesh, materialSet, width, height) => {
+		const queue = new DrawQueue3D();
+		for (const drawOptions of materialSet.getDrawOptionsList()) {
+			queue.addMesh(mesh, Matrix4.createIdentity(), drawOptions);
+		}
+		return drawQueue(queue, width, height);
+	};
+	// 뼈대 모형. 드로어블은 프리미티브의 차례라 재질 범위와 하나씩 짝이다. 번호 자리는 드로어블의 것이라 빼고, 꼭짓점 색에 없는 바탕색은 틴트로 준다.
+	const drawSkinnedScene = async (address) => {
+		const arrayBuffer = await (await fetch(address)).arrayBuffer();
+		const skinnedModel = await SkinnedModel.loadFromBytes(gl, arrayBuffer, null, colorSpace);
+		skinnedModel.update(0);
+		const { materialRanges } = readGlbArrays(arrayBuffer, null, colorSpace, { isMtoonFollowed: true });
+		const materialSet = await MtoonMaterialSet.load(renderer, arrayBuffer, materialRanges);
+		const toonMaterial = new ToonMaterial({ name: "mtoon" });
+		const encode = (value) => (colorSpace === "gamma" ? Math.pow(value, 1 / 2.2) : (value <= 0.0031308 ? value * 12.92 : 1.055 * Math.pow(value, 1 / 2.4) - 0.055));
+		const drawableOptionsList = materialSet.getDrawOptionsList().map((drawOptions, index) => {
+			const { indexStart, indexCount, ...surfaceOptions } = drawOptions;
+			const tintColor = [...materialRanges[index].baseColorFactor.slice(0, 3).map(encode), 1];
+			return { drawable: index, options: { ...surfaceOptions, hasOutline: false, material: toonMaterial, tintColor: tintColor } };
+		});
+		const queue = new DrawQueue3D();
+		queue.addSkinnedModel(skinnedModel, Matrix4.createIdentity(), {}, drawableOptionsList);
+		const colors = readPlates(drawQueue(queue, columnCount, rowCount), -0.2);
+		materialSet.destroy();
+		return { drawableCount: skinnedModel.getDrawableList().length, colors: colors };
 	};
 	const loadScene = async (address) => {
 		const arrayBuffer = await (await fetch(address)).arrayBuffer();
@@ -209,6 +235,8 @@ async function runPageTest({ columnCount, rowCount, plateCount, light, colorSpac
 	plateScene.materialSet.update(0);
 	const plateColors = readPlates(drawScene(plateScene.mesh, plateScene.materialSet, columnCount, rowCount), -0.2);
 	checkError("판");
+	const skinnedResult = await drawSkinnedScene("/skinned.glb");
+	checkError("뼈대 모형");
 	plateScene.materialSet.update(2);
 	const scrolledColors = readPlates(drawScene(plateScene.mesh, plateScene.materialSet, columnCount, rowCount), -0.2);
 	setLight(0.5);
@@ -236,7 +264,7 @@ async function runPageTest({ columnCount, rowCount, plateCount, light, colorSpac
 	outlineScene.materialSet.destroy();
 	const isTextureAfter = textureList.some((texture) => gl.isTexture(texture));
 	checkError("지우기");
-	return { plateColors, scrolledColors, dimColors, outlineWidths, outlineColors, isTextureBefore, isTextureAfter, errorList, image: canvas.toDataURL("image/png") };
+	return { plateColors, skinnedResult, scrolledColors, dimColors, outlineWidths, outlineColors, isTextureBefore, isTextureAfter, errorList, image: canvas.toDataURL("image/png") };
 }
 
 const browser = await launchBrowser(puppeteer, { executablePath: executablePath, headless: true, args: ["--no-sandbox", "--mute-audio"] });
@@ -261,6 +289,10 @@ try {
 				const expected = curve.encode(Math.max(0, Math.min(1, value))) * alpha * 255;
 				checkNear(result.plateColors[index][channel], expected, 3, `${colorSpace} ${testCase.name} [${channel}]`);
 			});
+		});
+		check(result.skinnedResult.drawableCount === caseList.length, `뼈대 모형의 드로어블 ${result.skinnedResult.drawableCount}`);
+		caseList.forEach((testCase, index) => {
+			result.plateColors[index].forEach((value, channel) => checkNear(result.skinnedResult.colors[index][channel], value, 1, `${colorSpace} 뼈대 모형 ${testCase.name} [${channel}]`));
 		});
 		const scrolledIndex = caseList.length - 1;
 		const [red, green] = result.plateColors[scrolledIndex];
