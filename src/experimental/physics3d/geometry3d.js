@@ -822,6 +822,40 @@ export class HeightField3D extends Object {
 	}
 
 	//==============================================================================
+	// 지형 자료로 만들기. (정적, 충돌과 길 찾기가 그리는 땅과 같은 면을 쓴다)
+	// - 높이 배열을 베끼지 않고 나눠 쓴다. 지형을 고친 뒤에는 다시 만들어 모양을 바꿔 붙인다. (높이의 범위와 자고 있는 몸은 저절로 바뀌지 않는다)
+	// - 몸은 지형의 첫 점(Terrain3D.getPosition)에 둔다. 길 찾기는 NavigationMeshSource3D.addShape 에 같은 자리로 넣는다.
+	//==============================================================================
+	/**
+	 * @param { TerrainData } terrainData 지형 자료.
+	 * @returns { HeightField3D } 새 높이판.
+	 * @example <caption>지형을 충돌 모양으로</caption>
+	 * import { TerrainData } from "./vanilla.js";
+	 * import * as Experimental from "./src/experimental/experimental.js";
+	 *
+	 * const terrainData = TerrainData.create({ resolution: 33, width: 32, depth: 32 });
+	 * terrainData.raiseHeights({ x: 16, z: 16, radius: 8, strength: 3 });
+	 * const heightField = Experimental.HeightField3D.createFromTerrain(terrainData);
+	 * console.log(heightField.getColumnCount(), heightField.getHeight(16, 16));
+	 */
+	static createFromTerrain(terrainData) {
+		const data = new HeightFieldData3D();
+		const heights = terrainData.getHeights();
+		data.columnCount = terrainData.getResolution();
+		data.rowCount = terrainData.getResolution();
+		data.cellWidth = terrainData.getCellWidth();
+		data.cellDepth = terrainData.getCellDepth();
+		data.heights = heights;
+		data.minimumHeight = heights[0];
+		data.maximumHeight = heights[0];
+		for (const height of heights) {
+			data.minimumHeight = System.Math.min(data.minimumHeight, height);
+			data.maximumHeight = System.Math.max(data.maximumHeight, height);
+		}
+		return new HeightField3D(data);
+	}
+
+	//==============================================================================
 	// 높이판 자료 반환. (안에서 쓴다)
 	//==============================================================================
 	/**
