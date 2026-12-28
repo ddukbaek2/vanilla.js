@@ -343,17 +343,19 @@ The Scene Editor lays out 3D scenes and saves them as scene files (`.scene3d.jso
 
 ![The Scene Editor with the example scene open: hierarchy on the left, the viewport and move gizmo in the middle, the assets panel below, the inspector on the right](../images/tool-scene-editor.webp)
 
-When it opens, pick one of six scene templates: Empty, Studio, Outdoor, Toon, PBR Showroom, or Example.
+When it opens, pick one of seven scene templates: Empty, Studio, Outdoor, Terrain, Toon, PBR Showroom, or Example.
 
 ### Placing objects
 
 - Drag primitives, lights, cameras and models from the assets panel into the viewport. A preview rests on the floor or on other objects, and the object is created where you drop it. Drag a material onto an object to assign it.
 - Drop model files (`.glb`, `.vrm`, binary `.fbx`) on the window. Once imported, a model can be placed many times from the assets panel. If an FBX uses external textures, drop those with it. Textures that are not found are named in the status bar, and the model reloads when you drop them later.
 - A model whose longest side is over 40 or under 0.05 is placed at a power-of-ten scale, and the editor tells you so.
+- A VRM you place is drawn with the toon materials (MToon) in its file. Turn this off under "Model" in the inspector. A VRM in a scene saved earlier looks the same until you turn it on.
 
 | Key | Action |
 | --- | --- |
 | `W`, `E`, `R` | Move, rotate, scale gizmo |
+| `B` | Terrain brush |
 | `X` | Toggle local and world axes |
 | `F` | Frame the selection |
 | `End` | Drop onto the object below or the floor |
@@ -372,6 +374,30 @@ On a Mac, `Cmd` also works in place of `Ctrl`. The remaining shortcuts are liste
 - Every change can be undone (`Ctrl+Z`) and redone (`Ctrl+Shift+Z`).
 - A scene holds up to eight point and spot lights together.
 
+### Making and sculpting terrain
+
+![The Scene Editor with the terrain template open, raising a hill with the brush](../images/tool-scene-terrain.webp)
+
+Choose "Create Terrain" in the Add menu or the terrain in the assets panel, and the editor asks for the size and resolution. About one meter between points suits ground you walk on. The size and resolution cannot be changed later. Dropping a saved `.terrain` file on the window also makes a terrain.
+
+Select the terrain and press `B` for the brush. The round mark on the ground shows where the brush reaches: full strength up to the inner circle, then weaker toward the edge. One stroke is one undo step.
+
+| Key | Action |
+| --- | --- |
+| `1` | Raise. Hold `Shift` to lower |
+| `2` | Smooth |
+| `3` | Level to the height you press on. `Shift`-click picks a height to keep using |
+| `4` | Noise. Hold `Shift` to invert |
+| `5` | Paint the selected layer |
+| `[`, `]` | Brush size |
+| `-`, `=` | Strength |
+| `,`, `.` | Edge falloff |
+
+- Pick a layer from the cards in the inspector. A new terrain has grass, dirt and rock, and you can have up to sixteen. Drop an image on the list to add a layer, or on a card to use it as the texture of that layer. If the file name says it is a normal map, it goes into the normal slot.
+- When you remove a layer, the remaining layers show in its place.
+- Under "Terrain Material" choose PBR or toon, and turn on height blend and triplanar mapping.
+- Primitives, models and prefabs you drag in rest on the terrain. Dropping with `End` also lands on it.
+
 ### Making and placing prefabs
 
 Make a group you place many times, such as a tree or a section of fence, into a prefab. A prefab is a scene file (`.scene3d.json`) with only objects and materials, and the game uses the same file (see "Prefabs" in the "3D" chapter).
@@ -389,7 +415,7 @@ Under "Tag & User Data" in the inspector, write the values your game reads. The 
 ### Saving
 
 - Chromium-based browsers write over the file you picked first (`Ctrl+S`). Other browsers download the file.
-- Models and textures are not stored in the scene file, so keep them in the same folder. "Save Scene with Models and Prefabs to Folder" in the File menu writes them all at once. New prefab files are also separate from the scene file, so save with this menu.
+- Models and textures are not stored in the scene file, so keep them in the same folder. "Save Scene with Models and Prefabs to Folder" in the File menu writes them all at once. New prefabs and sculpted terrain are also saved separately from the scene file. When there are such files, `Ctrl+S` asks for a folder, and after that it writes only the changed files to the folder you picked. Browsers that cannot write to a folder download the files one by one.
 - Values only the tool uses, such as the lock, go in the `editor` field of the object. The engine keeps that field and does not use it.
 
 ### Opening by address
@@ -398,7 +424,7 @@ When address tails name a scene or a model, the tool opens in View with the edit
 
 | Tail | Meaning |
 | --- | --- |
-| `scene` | the address of a scene file, or the name of a template (`empty`, `studio`, `outdoor`, `toon`, `realistic`, `example`) |
+| `scene` | the address of a scene file, or the name of a template (`empty`, `studio`, `outdoor`, `terrain`, `toon`, `realistic`, `example`) |
 | `model` | the address of a model. It is put in the model slot (`isSlot`) of the scene, and in a scene with no slot an object is added for it |
 | `clip`, `time` | the name of the clip to play and the time (seconds) to stop at. Omitted, the model stays in its bind pose |
 | `lang` | the language of the tool (`ko`, `en`) |

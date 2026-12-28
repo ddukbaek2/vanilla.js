@@ -269,7 +269,7 @@ export function uploadTerrainTexture(webGL2RenderingContext, upload) {
  * drawQueue.clear();
  * terrain.addToDrawQueue(drawQueue, camera, canvas.height);
  * drawQueue.draw(renderer, camera);
- * // 편집은 바뀐 네모만 올린다.
+ * // Upload only the rectangle that changed.
  * terrain.updateHeights(terrainData, terrainData.raiseHeights({ x: 30, z: 30, radius: 8, strength: 2 }));
  * terrain.destroy();
  */
