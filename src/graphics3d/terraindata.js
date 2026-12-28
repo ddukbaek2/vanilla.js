@@ -1216,6 +1216,41 @@ export class TerrainData extends Object {
 	 * console.log(hit.distance, hit.position.y);
 	 */
 	raycast(origin, direction, maximumDistance = System.Infinity) {
+		return this.raycastSurface(origin, direction, maximumDistance, false);
+	}
+
+	//==============================================================================
+	// 구멍도 막힌 땅으로 보고 광선으로 맞히기. (뚫린 자리를 메우는 붓처럼 구멍이 있는 자리를 집을 때)
+	//==============================================================================
+	/**
+	 * @param { Vector3 } origin 지형 기준 시작 자리.
+	 * @param { Vector3 } direction 방향. (길이는 상관없다)
+	 * @param { number } [maximumDistance] 볼 거리. (미터, 기본 끝없이)
+	 * @returns { { distance: number, position: Vector3, normal: Vector3 } | null } raycast 와 같은 것.
+	 * @example <caption>구멍을 집어 메우기</caption>
+	 * import { TerrainData, Vector3 } from "./vanilla.js";
+	 * const terrainData = TerrainData.create({ resolution: 17, width: 16, depth: 16 });
+	 * terrainData.paintHoles({ x: 8, z: 8, radius: 2 });
+	 * const { position } = terrainData.raycastIncludingHoles(Vector3.create(8, 10, 8), Vector3.create(0, -1, 0));
+	 * terrainData.paintHoles({ x: position.x, z: position.z, radius: 3 }, false);
+	 * console.log(terrainData.hasHoles());
+	 */
+	raycastIncludingHoles(origin, direction, maximumDistance = System.Infinity) {
+		return this.raycastSurface(origin, direction, maximumDistance, true);
+	}
+
+	//==============================================================================
+	// 광선으로 맞히기의 본체.
+	//==============================================================================
+	/**
+	 * @param { Vector3 } origin 지형 기준 시작 자리.
+	 * @param { Vector3 } direction 방향.
+	 * @param { number } maximumDistance 볼 거리.
+	 * @param { boolean } isHoleIncluded 뚫린 칸도 맞힐지.
+	 * @returns { { distance: number, position: Vector3, normal: Vector3 } | null }
+	 * @private
+	 */
+	raycastSurface(origin, direction, maximumDistance, isHoleIncluded) {
 		const directionLength = System.Math.sqrt(direction.x * direction.x + direction.y * direction.y + direction.z * direction.z);
 		if (!(directionLength > 0) || !System.Number.isFinite(directionLength)) {
 			return null;
@@ -1248,9 +1283,9 @@ export class TerrainData extends Object {
 		}
 		if (ray.directionX === 0 && ray.directionZ === 0) {
 			const drop = ray.originY - this.readHeight(ray.originX, ray.originZ);
-			return ray.directionY < 0 && drop >= 0 && drop <= maximumDistance && !this.isHoleAt(ray.originX, ray.originZ) ? this.createRaycastHit(ray, drop) : null;
+			return ray.directionY < 0 && drop >= 0 && drop <= maximumDistance && (isHoleIncluded || !this.isHoleAt(ray.originX, ray.originZ)) ? this.createRaycastHit(ray, drop) : null;
 		}
-		return this.raycastCells(ray, enterDistance, exitDistance);
+		return this.raycastCells(ray, enterDistance, exitDistance, isHoleIncluded);
 	}
 
 	//==============================================================================
@@ -1260,10 +1295,11 @@ export class TerrainData extends Object {
 	 * @param { object } ray 방향의 길이가 1 인 광선.
 	 * @param { number } enterDistance 들어가는 거리.
 	 * @param { number } exitDistance 나가는 거리.
+	 * @param { boolean } isHoleIncluded 뚫린 칸도 맞힐지.
 	 * @returns { { distance: number, position: Vector3, normal: Vector3 } | null }
 	 * @private
 	 */
-	raycastCells(ray, enterDistance, exitDistance) {
+	raycastCells(ray, enterDistance, exitDistance, isHoleIncluded) {
 		const cellWidth = this.getCellWidth();
 		const cellDepth = this.getCellDepth();
 		const lastCell = this.#resolution - 2;
@@ -1283,7 +1319,7 @@ export class TerrainData extends Object {
 			const diagonalDistance = diagonalStep !== 0 ? ((column - row) - (ray.originX / cellWidth - ray.originZ / cellDepth)) / diagonalStep : -1;
 			for (const stopDistance of diagonalDistance > distance && diagonalDistance < nextDistance ? [diagonalDistance, nextDistance] : [nextDistance]) {
 				const nextGap = this.readRayGap(ray, stopDistance);
-				if (gap >= 0 && nextGap < 0 && !this.isHole(column, row)) {
+				if (gap >= 0 && nextGap < 0 && (isHoleIncluded || !this.isHole(column, row))) {
 					return this.createRaycastHit(ray, distance + (stopDistance - distance) * gap / (gap - nextGap));
 				}
 				distance = stopDistance;

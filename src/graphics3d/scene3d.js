@@ -487,6 +487,27 @@ export class SceneObject3D extends Object {
 	}
 
 	//==============================================================================
+	// 지형 자료를 통째로 바꿔 끼우기. (TerrainData.createResized 로 크기와 해상도를 바꾼 것이나 게임이 그 자리에서 지은 땅, 같은 지형 자료를 쓰는 물체 모두)
+	// - 물체의 자리와 레이어와 재질은 그대로다. 충돌과 길 찾기는 ScenePhysics3D 와 SceneNavigation3D 가 다음에 맞출 때 따라오고, 심은 것은 snapFoliage 로 새 땅에 다시 붙인다.
+	// - 넘긴 자료는 씬의 것이 된다. 앞의 자료는 씬이 더 쓰지 않으니 getTerrainData 로 다시 받는다.
+	//==============================================================================
+	/**
+	 * @param { TerrainData } terrainData - 새 지형 자료. (레이어 수가 지금 자료와 같아야 한다)
+	 * @returns { boolean } 바꿨으면 true. (지형이 아니거나 아직 읽는 중이거나 레이어 수가 다르면 false)
+	 * @example <caption>땅을 두 배로 넓히기</caption>
+	 * import { Scene3D, TerrainData } from "./vanilla.js";
+	 * const scene = new Scene3D(document.createElement("canvas").getContext("webgl2"));
+	 * scene.setFileBytes("ground.terrain", TerrainData.create({ resolution: 65, width: 64, depth: 64 }).writeBytes());
+	 * const ground = await scene.addObject({ name: "ground", terrain: { file: "ground.terrain" } });
+	 * ground.setTerrainData(ground.getTerrainData().createResized({ resolution: 129, width: 128, depth: 128, isStretched: false }));
+	 * console.log(ground.getTerrain().getBounds().maximum[0]);
+	 * scene.destroy();
+	 */
+	setTerrainData(terrainData) {
+		return this.#scene.replaceTerrainData(this.#record, terrainData);
+	}
+
+	//==============================================================================
 	// 그리는 뿌리기 반환. (물체의 foliage, 광선으로 하나 집기와 그린 수 같은 것을 볼 때)
 	//==============================================================================
 	/**
@@ -571,6 +592,35 @@ export class SceneObject3D extends Object {
 	 */
 	snapFoliage(region = undefined) {
 		return this.#scene.snapObjectFoliage(this.#record, region);
+	}
+
+	//==============================================================================
+	// 다른 물체의 아래와 속에 든 심은 것 찾기. (풀밭에 집이나 길을 놓은 뒤, FoliageData.removeInstances 로 지우고 updateFoliage 를 부른다)
+	// - 도형과 모형의 지금 놓인 모습으로 본다. (프리팹이면 안의 것까지, 딸린 물체는 따로 부른다) 지형과 뿌리기에는 든 것이 없다.
+	//==============================================================================
+	/**
+	 * @param { SceneObject3D } object - 볼 물체. (같은 씬의 것)
+	 * @param { object } [options] - { heightAbove = 2, depthBelow = 0.05, margin = 0 }. (FoliageData.findInstancesUnderTriangles)
+	 * @param { Array<number> | null } [typeIndexes] - 볼 종류들. (null 이면 모두)
+	 * @returns { Array<number> } 번호들. (작은 것부터)
+	 * @example <caption>풀밭에 집을 놓고 그 자리의 풀 비우기</caption>
+	 * import { FoliageData, Scene3D } from "./vanilla.js";
+	 * const foliageData = FoliageData.create();
+	 * foliageData.addType({ density: 4 });
+	 * foliageData.scatter(0, { x: 0, z: 0, radius: 8 }, () => ({ height: 0 }));
+	 * const scene = new Scene3D(document.createElement("canvas").getContext("webgl2"));
+	 * scene.setFileBytes("field.foliage", foliageData.writeBytes());
+	 * const field = await scene.addObject({ name: "field", foliage: { file: "field.foliage", types: [{ levels: [{ mesh: { type: "grassTuft" } }] }] } });
+	 * const house = await scene.addObject({ name: "house", mesh: { type: "box", width: 4, height: 3, depth: 4 }, position: [0, 1.5, 0] });
+	 * field.getFoliageData().removeInstances(field.findFoliageUnder(house, { margin: 0.3 }));
+	 * field.updateFoliage();
+	 * if (field.getFoliageData().findInstances(0, 0, 2).length !== 0) {
+	 * 	throw new Error("the floor should be clear");
+	 * }
+	 * scene.destroy();
+	 */
+	findFoliageUnder(object, options = {}, typeIndexes = null) {
+		return this.#scene.findObjectFoliageUnder(this.#record, object.#record, options, typeIndexes);
 	}
 
 	//==============================================================================
@@ -2352,6 +2402,35 @@ export class Scene3D extends Object {
 	}
 
 	//==============================================================================
+	// 지형 자료를 통째로 바꿔 끼우기. (SceneObject3D.setTerrainData 가 부른다)
+	//==============================================================================
+	/**
+	 * @param { object } record - 물체의 상태.
+	 * @param { TerrainData } terrainData - 새 지형 자료.
+	 * @returns { boolean } 바꿨으면 true.
+	 * @private
+	 */
+	replaceTerrainData(record, terrainData) {
+		if (record.terrain === null || record.terrain.getDataEntry().data.getLayerCount() !== terrainData.getLayerCount()) {
+			return false;
+		}
+		const dataEntry = record.terrain.getDataEntry();
+		dataEntry.data = terrainData;
+		dataEntry.isEdited = true;
+		dataEntry.heightRevision += 1;
+		for (const user of this.#recordList) {
+			if (user.terrain !== null && user.terrain.getDataEntry() === dataEntry) {
+				user.terrain.rebuildTerrain();
+				user.restBounds = user.terrain.getTerrain().getBounds();
+				user.isLayoutDirty = true;
+			}
+		}
+		this.#isLayoutDirty = true;
+		this.#isProbeDirty = true;
+		return true;
+	}
+
+	//==============================================================================
 	// 충돌과 길 찾기가 읽을 물체들. (문서의 차례, 프리팹 안의 것은 놓은 물체 바로 뒤, 위층의 SceneColliderReader3D 가 읽는다)
 	//==============================================================================
 	/**
@@ -2441,8 +2520,16 @@ export class Scene3D extends Object {
 				return point !== null ? { height: point.height - offsetY, normal: point.normal, layerWeight: point.layerWeight } : null;
 			};
 		}
+		const trianglesList = this.#readObjectTriangles(surfaceRecord, origin);
+		return trianglesList.length > 0 ? createTriangleSurface(trianglesList) : null;
+	}
+
+	//==============================================================================
+	// 물체의 도형과 모형의 세모들. (프리팹이면 안의 것까지, origin 이 놓인 자리를 원점으로)
+	//==============================================================================
+	#readObjectTriangles(record, origin) {
 		const trianglesList = [];
-		for (const part of [surfaceRecord, ...surfaceRecord.partList]) {
+		for (const part of [record, ...record.partList]) {
 			const matrix = Matrix4.createTranslation(-origin[12], -origin[13], -origin[14]);
 			matrix.multiply(part.modelMatrix);
 			if (part.mesh !== null) {
@@ -2453,7 +2540,34 @@ export class Scene3D extends Object {
 				trianglesList.push(...readModelTriangles(this.#readDrawnModel(part), matrix.getElements()));
 			}
 		}
-		return trianglesList.length > 0 ? createTriangleSurface(trianglesList) : null;
+		return trianglesList;
+	}
+
+	//==============================================================================
+	// 물체의 아래와 속에 든 심은 것 찾기. (SceneObject3D 가 부른다)
+	//==============================================================================
+	/**
+	 * @param { object } record - 뿌리기 물체의 상태.
+	 * @param { object } target - 볼 물체의 상태.
+	 * @param { object } options - FoliageData.findInstancesUnderTriangles 의 값.
+	 * @param { Array<number> | null } typeIndexes
+	 * @returns { Array<number> } 번호들.
+	 * @private
+	 */
+	findObjectFoliageUnder(record, target, options, typeIndexes) {
+		this.refreshLayout();
+		if (record.foliage === null) {
+			return [];
+		}
+		// 드로어블을 하나로 이어야 여러 드로어블로 나뉜 닫힌 모형의 속을 가릴 수 있다.
+		const trianglesList = this.#readObjectTriangles(target, record.worldMatrix.getElements());
+		const triangles = new System.Float64Array(trianglesList.reduce((length, list) => length + list.length, 0));
+		let offset = 0;
+		for (const list of trianglesList) {
+			triangles.set(list, offset);
+			offset += list.length;
+		}
+		return record.foliage.getDataEntry().data.findInstancesUnderTriangles(triangles, options, typeIndexes);
 	}
 
 	//==============================================================================

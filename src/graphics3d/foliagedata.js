@@ -450,6 +450,105 @@ function readSurfacePoint(readSurface, x, z, layerIndex) {
 	return { height: point.height, normal: normal, layerWeight: point.layerWeight !== undefined ? point.layerWeight : 1 };
 }
 
+//==============================================================================
+// 면의 한 자리가 종류의 기울기, 높이, 레이어의 조건에 맞는지.
+//==============================================================================
+/**
+ * @param { object } settings 종류의 값.
+ * @param { { height: number, normal: { x: number, y: number, z: number }, layerWeight: number } } point
+ * @returns { boolean }
+ */
+function isSurfaceAllowed(settings, point) {
+	const normal = point.normal;
+	const normalLength = System.Math.sqrt(normal.x * normal.x + normal.y * normal.y + normal.z * normal.z);
+	if (!(normalLength > 0)) {
+		return false;
+	}
+	// 기울기는 코사인으로 견준다. (아주 조금의 셈 차이로 평지가 걸리지 않게 여유를 둔다)
+	const cosine = normal.y / normalLength;
+	const isSlopeAllowed = cosine <= readSineCosine(settings.minimumSlope)[1] + 1e-9 && cosine >= readSineCosine(settings.maximumSlope)[1] - 1e-9;
+	const isLayerAllowed = settings.layerIndex < 0 || point.layerWeight >= settings.minimumLayerWeight;
+	return isSlopeAllowed && isLayerAllowed && point.height >= settings.minimumHeight && point.height <= settings.maximumHeight;
+}
+
+//==============================================================================
+// 세모 하나가 덮는 것 표시하기. (면이 볼 높이 안에 있으면 isCovered, 위와 아래로 지나는 면은 앞면이면 1, 뒷면이면 -1 을 더해 둔다. 닫힌 모양의 속이면 둘 다 0 이 아니다)
+//==============================================================================
+/**
+ * @param { Array<object> } candidateList x 의 차례로 늘어놓은 { x, y, z, isCovered, windingAbove, windingBelow }.
+ * @param { ArrayLike<number> } triangles
+ * @param { number } start 세모의 자리.
+ * @param { number } heightAbove
+ * @param { number } depthBelow
+ * @param { number } margin
+ */
+function coverCandidates(candidateList, triangles, start, heightAbove, depthBelow, margin) {
+	const corners = [0, 3, 6].map((offset) => [triangles[start + offset], triangles[start + offset + 1], triangles[start + offset + 2]]);
+	const minimumX = System.Math.min(corners[0][0], corners[1][0], corners[2][0]) - margin;
+	const maximumX = System.Math.max(corners[0][0], corners[1][0], corners[2][0]) + margin;
+	const minimumZ = System.Math.min(corners[0][2], corners[1][2], corners[2][2]) - margin;
+	const maximumZ = System.Math.max(corners[0][2], corners[1][2], corners[2][2]) + margin;
+	const [first, second, third] = corners;
+	const determinant = (second[0] - first[0]) * (third[2] - first[2]) - (third[0] - first[0]) * (second[2] - first[2]);
+	let lower = 0;
+	let upper = candidateList.length;
+	while (lower < upper) {
+		const middle = (lower + upper) >> 1;
+		if (candidateList[middle].x < minimumX) {
+			lower = middle + 1;
+		}
+		else {
+			upper = middle;
+		}
+	}
+	for (let index = lower; index < candidateList.length && candidateList[index].x <= maximumX; ++index) {
+		const candidate = candidateList[index];
+		const { x, y, z } = candidate;
+		if (candidate.isCovered || z < minimumZ || z > maximumZ) {
+			continue;
+		}
+		let lowest = System.Infinity;
+		let highest = -System.Infinity;
+		let isCrossed = false;
+		for (let cornerIndex = 0; cornerIndex < 3; ++cornerIndex) {
+			// 맞닿은 세모가 같은 모서리를 같은 셈으로 보게 z 가 작은 꼭짓점부터 잇는다.
+			const corner = corners[cornerIndex];
+			const nextCorner = corners[(cornerIndex + 1) % 3];
+			const [from, to] = corner[2] <= nextCorner[2] ? [corner, nextCorner] : [nextCorner, corner];
+			if (from[2] > z !== to[2] > z && x < from[0] + (to[0] - from[0]) * (z - from[2]) / (to[2] - from[2])) {
+				isCrossed = !isCrossed;
+			}
+			// 위에서 보아 margin 안에 드는 모서리의 가장 가까운 점.
+			const edgeX = to[0] - from[0];
+			const edgeZ = to[2] - from[2];
+			const lengthSquared = edgeX * edgeX + edgeZ * edgeZ;
+			const amount = lengthSquared > 0 ? System.Math.min(System.Math.max(((x - from[0]) * edgeX + (z - from[2]) * edgeZ) / lengthSquared, 0), 1) : 0;
+			const deltaX = from[0] + edgeX * amount - x;
+			const deltaZ = from[2] + edgeZ * amount - z;
+			if (deltaX * deltaX + deltaZ * deltaZ <= margin * margin) {
+				const height = from[1] + (to[1] - from[1]) * amount;
+				const otherHeight = lengthSquared > 0 ? height : to[1]; // 곧게 선 모서리는 두 끝을 다 본다.
+				lowest = System.Math.min(lowest, height, otherHeight);
+				highest = System.Math.max(highest, height, otherHeight);
+			}
+		}
+		if (isCrossed && determinant !== 0) {
+			const secondAmount = ((x - first[0]) * (third[2] - first[2]) - (third[0] - first[0]) * (z - first[2])) / determinant;
+			const thirdAmount = ((second[0] - first[0]) * (z - first[2]) - (x - first[0]) * (second[2] - first[2])) / determinant;
+			const height = first[1] + (second[1] - first[1]) * secondAmount + (third[1] - first[1]) * thirdAmount;
+			if (height > y) {
+				candidate.windingAbove += determinant > 0 ? 1 : -1;
+			}
+			else {
+				candidate.windingBelow += determinant > 0 ? 1 : -1;
+			}
+			lowest = System.Math.min(lowest, height);
+			highest = System.Math.max(highest, height);
+		}
+		candidate.isCovered = lowest <= y + heightAbove && highest >= y - depthBelow;
+	}
+}
+
 
 //==============================================================================
 // 간격을 보는 격자. (한 붓질 동안만 쓴다, 점을 칸에 이어 담아 가까운 것만 견준다)
@@ -1206,15 +1305,10 @@ export class FoliageData extends Object {
 		if (!(normalLength > 0)) {
 			return null;
 		}
-		const unitNormal = { x: normal.x / normalLength, y: normal.y / normalLength, z: normal.z / normalLength };
-		if (isFiltered) {
-			// 기울기는 코사인으로 견준다. (아주 조금의 셈 차이로 평지가 걸리지 않게 여유를 둔다)
-			const isSlopeAllowed = unitNormal.y <= readSineCosine(settings.minimumSlope)[1] + 1e-9 && unitNormal.y >= readSineCosine(settings.maximumSlope)[1] - 1e-9;
-			const isLayerAllowed = settings.layerIndex < 0 || point.layerWeight >= settings.minimumLayerWeight;
-			if (!isSlopeAllowed || !isLayerAllowed || point.height < settings.minimumHeight || point.height > settings.maximumHeight) {
-				return null;
-			}
+		if (isFiltered && !isSurfaceAllowed(settings, point)) {
+			return null;
 		}
+		const unitNormal = { x: normal.x / normalLength, y: normal.y / normalLength, z: normal.z / normalLength };
 		const yaw = options !== null && options.yaw !== undefined ? options.yaw : settings.minimumYaw + (settings.maximumYaw - settings.minimumYaw) * readRandom(seed, index, RANDOM_YAW);
 		const scale = options !== null && options.scale !== undefined ? options.scale : settings.minimumScale + (settings.maximumScale - settings.minimumScale) * readRandom(seed, index, RANDOM_SCALE);
 		const heightScale = scale * (1 + settings.heightVariation * (readRandom(seed, index, RANDOM_HEIGHT) * 2 - 1));
@@ -1496,6 +1590,132 @@ export class FoliageData extends Object {
 	}
 
 	//==============================================================================
+	// 모양의 아래와 속에 든 심은 것 찾기. (집, 길, 바위를 놓은 자리의 풀을 비울 때, removeInstances 에 준다)
+	// - 심은 자리에서 위로 heightAbove, 아래로 depthBelow 사이에 모양의 면이 있거나, 닫힌 모양의 속이면 든 것이다. (높은 처마나 다리 아래는 남는다)
+	//==============================================================================
+	/**
+	 * @param { ArrayLike<number> } triangles 모양의 세모. (이 자료의 좌표, 세모마다 꼭짓점 셋의 아홉 수)
+	 * @param { object } [options] { heightAbove = 2 (심은 자리에서 위로 볼 높이), depthBelow = 0.05 (아래로 볼 깊이), margin = 0 (모양의 둘레를 넓힐 폭) }. (미터, 0 이상, heightAbove 는 Infinity 도 된다)
+	 * @param { Array<number> | null } [typeIndexes] 볼 종류들. (null 이면 모두)
+	 * @returns { Array<number> } 번호들. (작은 것부터)
+	 * @example <caption>네모난 바닥을 깐 자리 비우기</caption>
+	 * import { FoliageData } from "./vanilla.js";
+	 * const foliageData = FoliageData.create();
+	 * foliageData.addType({ density: 4 });
+	 * foliageData.scatter(0, { x: 0, z: 0, radius: 10 }, () => ({ height: 0 }));
+	 * const floor = [-3, 0.1, -3, -3, 0.1, 3, 3, 0.1, 3, -3, 0.1, -3, 3, 0.1, 3, 3, 0.1, -3];
+	 * const change = foliageData.removeInstances(foliageData.findInstancesUnderTriangles(floor, { margin: 0.2 }));
+	 * console.log(change.removed.ids.length > 0, foliageData.findInstances(0, 0, 3).length === 0);
+	 */
+	findInstancesUnderTriangles(triangles, options = {}, typeIndexes = null) {
+		const heightAbove = options.heightAbove !== undefined ? options.heightAbove : 2;
+		const depthBelow = options.depthBelow !== undefined ? options.depthBelow : 0.05;
+		const margin = options.margin !== undefined ? options.margin : 0;
+		if (!(heightAbove >= 0) || !(depthBelow >= 0) || !(margin >= 0 && margin <= COORDINATE_LIMIT)) {
+			return [];
+		}
+		const triangleCount = System.Math.floor(triangles.length / 9);
+		const area = { x: System.Infinity, z: System.Infinity, width: 0, depth: 0 };
+		let maximumX = -System.Infinity;
+		let maximumZ = -System.Infinity;
+		for (let offset = 0; offset < triangleCount * 9; offset += 3) {
+			area.x = System.Math.min(area.x, triangles[offset] - margin);
+			area.z = System.Math.min(area.z, triangles[offset + 2] - margin);
+			maximumX = System.Math.max(maximumX, triangles[offset] + margin);
+			maximumZ = System.Math.max(maximumZ, triangles[offset + 2] + margin);
+		}
+		area.width = maximumX - area.x;
+		area.depth = maximumZ - area.z;
+		if (!System.Number.isFinite(area.width) || !System.Number.isFinite(area.depth)) {
+			return [];
+		}
+		// 모양의 네모 안의 것만 x 의 차례로 늘어놓고, 세모마다 제 x 범위의 것만 본다.
+		const candidateList = [];
+		for (const typeIndex of this.readTypeIndexes(typeIndexes)) {
+			this.visitArea(typeIndex, area, (cell, index) => {
+				const offset = index * FOLIAGE_VALUE_COUNT;
+				candidateList.push({ id: cell.ids[index], x: cell.values[offset], y: cell.values[offset + 1], z: cell.values[offset + 2], isCovered: false, windingAbove: 0, windingBelow: 0 });
+			});
+		}
+		candidateList.sort((first, second) => first.x - second.x);
+		for (let triangleIndex = 0; triangleIndex < triangleCount; ++triangleIndex) {
+			coverCandidates(candidateList, triangles, triangleIndex * 9, heightAbove, depthBelow, margin);
+		}
+		return candidateList.filter((candidate) => candidate.isCovered || (candidate.windingAbove !== 0 && candidate.windingBelow !== 0)).map((candidate) => candidate.id).sort((first, second) => first - second);
+	}
+
+	//==============================================================================
+	// 아래에 면이 없는 심은 것 찾기. (지형에 구멍을 뚫거나 지형을 줄인 뒤, removeInstances 에 준다)
+	//==============================================================================
+	/**
+	 * @param { TerrainData | Function | object } surface 면. (머리말)
+	 * @param { { x: number, z: number, width: number, depth: number } | null } [area] 볼 네모. (null 이면 모두, 지형이면 FoliageData.readTerrainArea)
+	 * @param { Array<number> | null } [typeIndexes] 볼 종류들. (null 이면 모두)
+	 * @returns { Array<number> } 번호들. (작은 것부터)
+	 * @example <caption>구멍을 뚫고 그 위에 뜬 것 지우기</caption>
+	 * import { FoliageData, TerrainData } from "./vanilla.js";
+	 * const terrainData = TerrainData.create();
+	 * const foliageData = FoliageData.create();
+	 * foliageData.addType({ density: 4 });
+	 * foliageData.scatter(0, { x: 64, z: 64, radius: 10 }, terrainData);
+	 * terrainData.paintHoles({ x: 64, z: 64, radius: 5 });
+	 * foliageData.removeInstances(foliageData.findUnsupportedInstances(terrainData));
+	 * console.log(foliageData.findInstances(64, 64, 3).length === 0);
+	 */
+	findUnsupportedInstances(surface, area = null, typeIndexes = null) {
+		return this.findSurfaceInstances(surface, area, typeIndexes, (point) => point === null);
+	}
+
+	//==============================================================================
+	// 종류의 조건에 맞지 않는 심은 것 찾기. (심은 뒤에 길을 칠하거나 땅을 깎은 자리, removeInstances 에 준다)
+	// - 뿌릴 때와 같은 조건(기울기, 높이, 레이어)으로 지금의 면을 본다. 아래에 면이 없는 것도 든다.
+	//==============================================================================
+	/**
+	 * @param { TerrainData | Function | object } surface 면. (머리말)
+	 * @param { { x: number, z: number, width: number, depth: number } | null } [area] 볼 네모. (null 이면 모두, 지형이면 FoliageData.readTerrainArea)
+	 * @param { Array<number> | null } [typeIndexes] 볼 종류들. (null 이면 모두)
+	 * @returns { Array<number> } 번호들. (작은 것부터)
+	 * @example <caption>풀밭에 길을 칠하고 길 위의 풀 지우기</caption>
+	 * import { FoliageData, TerrainData } from "./vanilla.js";
+	 * const terrainData = TerrainData.create();
+	 * const foliageData = FoliageData.create();
+	 * foliageData.addType({ density: 4, layerIndex: 0, minimumLayerWeight: 0.5 });
+	 * foliageData.scatter(0, { x: 64, z: 64, radius: 10 }, terrainData);
+	 * terrainData.paintLayer({ x: 64, z: 64, radius: 4, strength: 1 }, 1);
+	 * foliageData.removeInstances(foliageData.findUnfitInstances(terrainData));
+	 * console.log(foliageData.findInstances(64, 64, 2).length === 0);
+	 */
+	findUnfitInstances(surface, area = null, typeIndexes = null) {
+		return this.findSurfaceInstances(surface, area, typeIndexes, (point, settings) => point === null || !isSurfaceAllowed(settings, point));
+	}
+
+	//==============================================================================
+	// 제 자리의 면으로 고른 심은 것 찾기.
+	//==============================================================================
+	/**
+	 * @param { TerrainData | Function | object } surface
+	 * @param { object | null } area
+	 * @param { Array<number> | null } typeIndexes
+	 * @param { (point: object | null, settings: object) => boolean } isChosen
+	 * @returns { Array<number> }
+	 * @private
+	 */
+	findSurfaceInstances(surface, area, typeIndexes, isChosen) {
+		const readSurface = createSurfaceReader(surface);
+		const ids = [];
+		for (const typeIndex of this.readTypeIndexes(typeIndexes)) {
+			const settings = this.#types[typeIndex].settings;
+			this.visitArea(typeIndex, area, (cell, index) => {
+				const offset = index * FOLIAGE_VALUE_COUNT;
+				if (isChosen(readSurfacePoint(readSurface, cell.values[offset], cell.values[offset + 2], settings.layerIndex), settings)) {
+					ids.push(cell.ids[index]);
+				}
+			});
+		}
+		return ids.sort((first, second) => first - second);
+	}
+
+	//==============================================================================
 	// 가장 가까운 심은 것 찾기. (위에서 본 거리, 화면에서 눌러 고를 때는 Foliage3D.raycast)
 	//==============================================================================
 	/**
@@ -1575,6 +1795,30 @@ export class FoliageData extends Object {
 				const distance = System.Math.sqrt(deltaX * deltaX + deltaZ * deltaZ);
 				if (distance <= radius) {
 					visit(cell, index, distance);
+				}
+			}
+		}
+	}
+
+	//==============================================================================
+	// 네모 안의 한 종류를 차례로 돌기. (칸의 차례, 칸 안에서는 번호의 차례, 네모가 null 이면 모두)
+	//==============================================================================
+	/**
+	 * @param { number } typeIndex
+	 * @param { { x: number, z: number, width: number, depth: number } | null } area
+	 * @param { (cell: object, index: number) => void } visit
+	 * @private
+	 */
+	visitArea(typeIndex, area, visit) {
+		for (const cell of this.readTypeCells(typeIndex)) {
+			if (area !== null && (cell.maximum[0] < area.x || cell.minimum[0] > area.x + area.width || cell.maximum[2] < area.z || cell.minimum[2] > area.z + area.depth)) {
+				continue;
+			}
+			for (let index = 0; index < cell.ids.length; ++index) {
+				const x = cell.values[index * FOLIAGE_VALUE_COUNT];
+				const z = cell.values[index * FOLIAGE_VALUE_COUNT + 2];
+				if (area === null || (x >= area.x && x <= area.x + area.width && z >= area.z && z <= area.z + area.depth)) {
+					visit(cell, index);
 				}
 			}
 		}

@@ -253,6 +253,8 @@ function hashBytes(bytes) {
 	checkNear(square.raycast(Vector3.create(4, 2, 16.5), slanted).position.x, 8, 1e-9, "비스듬한 광선");
 	square.paintHoles({ x: 8, z: 16.5, radius: 2 });
 	checkEqual(square.raycast(Vector3.create(4, 2, 16.5), slanted), null, "비스듬한 광선이 구멍을 지난다");
+	checkNear(square.raycastIncludingHoles(Vector3.create(4, 2, 16.5), slanted).position.x, 8, 1e-9, "구멍도 막힌 것으로 본 광선");
+	check(square.raycast(Vector3.create(8, 50, 16.5), down) === null && square.raycastIncludingHoles(Vector3.create(8, 50, 16.5), down) !== null, "구멍도 막힌 것으로 본 곧은 아래");
 	// 되돌리기.
 	const region = terrainData.readBrushHoleRegion({ x: 20, z: 12, radius: 6 });
 	const saved = terrainData.readHoles(region);
