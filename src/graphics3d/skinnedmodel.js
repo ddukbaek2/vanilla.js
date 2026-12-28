@@ -8,6 +8,7 @@ import { Quaternion } from "../base/quaternion.js";
 import { CUBIC_SPLINE_GROUP_COUNT, sampleCubicSpline } from "./cubicspline.js";
 import { retargetFbxMorphChannel, splitFbxMorphTargets } from "./fbxblendshape.js";
 import { FbxLoader } from "./fbxloader.js";
+import { mapFbxNodeNames, retargetFbxChannels } from "./fbxpivot.js";
 import { LitMaterial } from "./litmaterial.js";
 import { readContextLossCount, SkinnedModelAsset } from "./skinnedmodelasset.js";
 import { readEngineColorSpace } from "../core/graphic/colorspace.js";
@@ -1569,17 +1570,12 @@ export class SkinnedModel extends Object {
 	 * @param { boolean } ignoreTranslation 참이면 이동 채널을 버린다. (기본 false)
 	 */
 	addAnimationsFromFbxSceneData(sceneData, clipName, ignoreTranslation = false) {
-		const nodeList = this.getNodeList();
-		const nodeIndexByName = new System.Map();
-		for (let nodeIndex = 0; nodeIndex < nodeList.length; ++nodeIndex) {
-			nodeIndexByName.set(nodeList[nodeIndex].name, nodeIndex);
-		}
+		const nodeIndexByName = mapFbxNodeNames(this.getNodeList());
 		// 채널이 있는 스택만 클립이 된다. (스택이 여럿이면 스택마다 제 이름의 클립)
 		const channelAnimationList = sceneData.animationList.filter((fbxAnimation) => fbxAnimation.channels.length > 0);
 		for (let stackIndex = 0; stackIndex < channelAnimationList.length; ++stackIndex) {
 			const fbxAnimation = channelAnimationList[stackIndex];
-			const targetList = fbxAnimation.channels.map((channel) => ({ nodeIndex: nodeIndexByName.get(sceneData.nodeList[channel.nodeIndex]?.name), channel: channel })).filter((target) => target.nodeIndex !== undefined);
-			let channels = convertFbxAnimationChannels(sceneData, targetList.flatMap((target) => {
+			let channels = convertFbxAnimationChannels(sceneData, retargetFbxChannels(sceneData, fbxAnimation, nodeIndexByName).flatMap((target) => {
 				if (target.channel.path !== "weights") {
 					return [target];
 				}

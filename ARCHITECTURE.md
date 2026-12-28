@@ -272,6 +272,7 @@ engine.run(scene)  → 기본 폰트 로드 + sceneManager.loadScene(scene) + rA
 ```
 mannequin.fbx ──> FbxLoader.parse ──> FBX IR (노드/지오메트리/스킨/머티리얼/애니 원본 구조)
                   ├── fbxblendshape.js ── 블렌드 셰이프를 코너마다의 모프 타깃과 가중치 클립으로
+                  ├── fbxpivot.js ── 노드의 회전 차례, 앞뒤 회전, 회전과 크기의 중심을 이동, 회전, 크기로 (담기지 않는 것만 보조 노드)
                   └── fbxproperty.js ── 레코드의 이름과 Properties70 읽기
                                      │
 mannequin_female.glb ──> parseBinary ──> glTF JSON+BIN

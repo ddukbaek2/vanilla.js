@@ -14,4 +14,4 @@ fs.mkdirSync(outputDirectory, { recursive: true });
 for (const [fileName, bytes] of Object.entries(createRigTable())) {
 	fs.writeFileSync(path.join(outputDirectory, fileName), bytes);
 }
-fs.writeFileSync(path.join(outputDirectory, "reference.json"), JSON.stringify(await createRigReference(), null, "\t") + "\n");
+fs.writeFileSync(path.join(outputDirectory, "reference.json"), JSON.stringify(await createRigReference()) + "\n");

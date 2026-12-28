@@ -1,6 +1,6 @@
 //==============================================================================
-// FBX 의 블렌드 셰이프 시험. (node tests/graphics3d/fbxrig.test.mjs)
-// - 러스트 판 짝: src/graphics3d/fbxblendshape.rs 의 시험. (같은 바이트의 파일과 같은 기대값)
+// FBX 의 블렌드 셰이프와 노드의 회전 자리 시험. (node tests/graphics3d/fbxrig.test.mjs)
+// - 러스트 판 짝: src/graphics3d/fbxblendshape.rs 와 fbxpivot.rs 의 시험. (같은 바이트의 파일과 같은 기대값)
 // - GL 없이 SkinnedModel.createWithoutShaderProgram 으로 해석과 update 만 쓴다.
 //==============================================================================
 import { retargetFbxMorphChannel } from "../../src/graphics3d/fbxblendshape.js";
@@ -9,7 +9,7 @@ import { readSceneFbx } from "../../src/graphics3d/scene3dfbx.js";
 import { SkinnedModel } from "../../src/graphics3d/skinnedmodel.js";
 import { check, checkEqual, checkJson, checkNear, finish } from "../testcheck.mjs";
 import { createTestFbx } from "./fbxfixture.mjs";
-import { SHAPE_LIST, createMorphFbx } from "./fbxrigfixture.mjs";
+import { PIVOT_NODE_LIST, SHAPE_LIST, composePivotMatrices, createMorphFbx, createPivotFbx, readPivotMatrices } from "./fbxrigfixture.mjs";
 
 const toArrayBuffer = (buffer) => buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength);
 const VERTEX_LIST = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [2, 0, 0], [2, 1, 0]];
@@ -59,4 +59,30 @@ for (const isScene of [false, true]) {
 	checkEqual(Array.from(sceneData.geometryById.values()).some((geometry) => geometry.morphTargets !== undefined), false, "셰이프가 없는 지오메트리");
 }
 
-finish("FBX 블렌드 셰이프");
+// 회전 자리: 명세의 식을 그대로 곱한 행렬과 같다. (멈춘 자세, 클립의 키, 다른 파일의 클립을 이름으로 붙인 것)
+{
+	const pivotFbx = createPivotFbx();
+	const pivotlessFbx = createPivotFbx({ hasPivots: false });
+	const checkMatrices = (matrixByName, expectedByName, tolerance, label) => {
+		checkEqual(matrixByName.size, PIVOT_NODE_LIST.length, label + " 노드 수");
+		expectedByName.forEach((expected, name) => checkNear(matrixByName.get(name), expected, tolerance, `${label} ${name}`));
+	};
+	checkMatrices(await readPivotMatrices(createPivotFbx({ hasAnimation: false })), composePivotMatrices(), 2e-5, "멈춘 자세");
+	for (const time of [0, 0.5, 1]) {
+		checkMatrices(await readPivotMatrices(pivotFbx, { clipName: "Turn", time }), composePivotMatrices({ clipName: "Turn", time }), 5e-5, `Turn ${time}`);
+		checkMatrices(await readPivotMatrices(pivotFbx, { clipName: "Slide", time }), composePivotMatrices({ clipName: "Slide", time }), 5e-5, `Slide ${time}`);
+		checkMatrices(await readPivotMatrices(pivotFbx, { clipSource: pivotFbx, clipName: "Turn", time }), composePivotMatrices({ clipName: "Turn", time }), 5e-5, `같은 뼈대에 붙인 Turn ${time}`);
+		checkMatrices(await readPivotMatrices(pivotlessFbx, { clipSource: pivotFbx, clipName: "Turn", time }), composePivotMatrices({ clipName: "Turn", time }), 5e-5, `회전 자리가 없는 뼈대에 붙인 Turn ${time}`);
+		checkMatrices(await readPivotMatrices(pivotFbx, { clipSource: pivotlessFbx, clipName: "Turn", time }), composePivotMatrices({ clipName: "Turn", time, hasPivots: false }), 5e-5, `회전 자리가 없는 파일의 Turn ${time}`);
+	}
+	// 키 사이에서도 구운 이동이 호를 따른다.
+	checkMatrices(await readPivotMatrices(pivotlessFbx, { clipSource: pivotFbx, clipName: "Turn", time: 0.309 }), await readPivotMatrices(pivotFbx, { clipName: "Turn", time: 0.309 }), 3e-3, "키 사이");
+	// 회전이 바뀌는 자리만 보조 노드를 끼운다. (멈춘 파일에는 없다, 앞의 노드 번호는 그대로)
+	const readNames = async (bytes) => (await new FbxLoader().parse(toArrayBuffer(bytes))).nodeList.map((node) => node.name);
+	const nameList = PIVOT_NODE_LIST.map((node) => node.name);
+	checkJson(await readNames(pivotFbx), [...nameList, "$FbxPivot", "$FbxPivot"], "보조 노드");
+	checkJson(await readNames(createPivotFbx({ hasAnimation: false })), nameList, "멈춘 파일의 노드");
+	checkJson(await readNames(pivotlessFbx), nameList, "회전 자리가 없는 파일의 노드");
+}
+
+finish("FBX 블렌드 셰이프와 회전 자리");

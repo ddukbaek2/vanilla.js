@@ -1,8 +1,9 @@
 //==============================================================================
-// 시험용 이진 FBX 둘째. (블렌드 셰이프, node 에서만, 파일로 두지 않고 그때 짓는다)
+// 시험용 이진 FBX 둘째. (블렌드 셰이프와 노드의 회전 자리, node 에서만, 파일로 두지 않고 그때 짓는다)
 // - 러스트 판은 같은 바이트를 tests/assets/fbxrig 에 둔다. (node tests/graphics3d/buildfbxrig.mjs <폴더> 로 짓는다)
 //==============================================================================
 import { FbxLoader } from "../../src/graphics3d/fbxloader.js";
+import { SkinnedModel } from "../../src/graphics3d/skinnedmodel.js";
 import { FBX_SECOND, createConnectionsNode, createNode, createPropertyRecord, createVectorRecord, encodeFbx, writeArray, writeDouble, writeInteger, writeLong, writeText } from "./fbxfixture.mjs";
 
 const createObject = (type, id, name, className, subType, children) => createNode(type, [writeLong(id), writeText(`${name}\u0000\u0001${className}`), writeText(subType)], children);
@@ -84,12 +85,123 @@ export function createMorphFbx({ isReversed = false } = {}) {
 }
 
 //==============================================================================
+// 회전 자리의 노드. (각은 도, tracks 는 클립 "Turn" 의 키 [초, [x, y, z]])
+// - Order0 ~ 5: 회전 차례 여섯에 앞뒤 회전. Moving: 모두 든 노드가 돌고 커진다. Hand 와 Rim: 그 자식. (Rim 도 회전 자리가 있다)
+// - Held: 클립이 멈춘 자세와 다른 회전으로 붙잡는다. Still: 회전 없이 옮기고 커진다. Shifted: 옮김만 있다. Gimbal: Y 가 90 도. Plain: 모두 기본값.
+//==============================================================================
+const PIVOT_VALUES = { rotationOffset: [0.1, -0.2, 0.3], rotationPivot: [0.5, 0.25, -0.4], scalingOffset: [-0.05, 0.1, 0.2], scalingPivot: [0.3, -0.6, 0.1] };
+const createTracks = (seed) => ({
+	translation: [[0, [seed, 1, 0]], [0.5, [seed, 2, 0.5]], [1, [seed + 1, 0, -0.5]]],
+	rotation: [[0, [10, 20, 30]], [0.5, [50, -40, 70]], [1, [80, 10, -20]]],
+	scale: [[0, [1, 1, 1]], [0.5, [1.5, 0.5, 2]], [1, [2, 2, 0.5]]],
+});
+const createNodeValues = (name, parentName, values) => ({ name, parentName, translation: [1, 2, 3], rotation: [30, 40, 50], scale: [1, 1, 1], preRotation: [0, 0, 0], postRotation: [0, 0, 0], order: 0, rotationOffset: [0, 0, 0], rotationPivot: [0, 0, 0], scalingOffset: [0, 0, 0], scalingPivot: [0, 0, 0], tracks: createTracks(0), ...values });
+export const PIVOT_NODE_LIST = [
+	...[0, 1, 2, 3, 4, 5].map((order) => createNodeValues(`Order${order}`, null, { order, preRotation: [15, -25, 35], postRotation: [-20, 10, 40], tracks: createTracks(order) })),
+	createNodeValues("Moving", null, { ...PIVOT_VALUES, order: 4, preRotation: [90, 0, 0], postRotation: [0, 0, 30], scale: [1.2, 0.8, 1], tracks: createTracks(2) }),
+	createNodeValues("Hand", "Moving", { tracks: createTracks(-1) }),
+	createNodeValues("Rim", "Moving", { ...PIVOT_VALUES, tracks: createTracks(1) }),
+	createNodeValues("Held", "Hand", { ...PIVOT_VALUES, order: 3, tracks: { ...createTracks(3), rotation: [[0, [-60, 25, 5]], [1, [-60, 25, 5]]] } }),
+	createNodeValues("Still", "Rim", { ...PIVOT_VALUES, preRotation: [0, 45, 0], scale: [2, 1, 0.5], tracks: { ...createTracks(4), rotation: [[0, [30, 40, 50]]] } }),
+	createNodeValues("Shifted", null, { rotationOffset: [1, 2, 3] }),
+	createNodeValues("Gimbal", null, { order: 1, rotation: [20, 0, 90], tracks: { ...createTracks(0), rotation: [[0, [20, 0, 90]], [0.5, [0, 90, 0]], [1, [35, 90, -90]]] } }),
+	// 마지막 키가 1.5 초라 1 초의 자세가 처음으로 되감기지 않는다.
+	createNodeValues("Plain", null, { tracks: { ...createTracks(5), translation: [...createTracks(5).translation, [1.5, [0, 0, 0]]] } }),
+];
+
+/**
+ * 회전 자리 FBX. (클립 "Turn" 은 모든 노드의 이동, 회전, 크기. "Slide" 는 이동만이나 크기만)
+ * @param { object } [options]
+ * @param { boolean } [options.hasPivots] - 거짓이면 이름과 클립만 같고 회전 자리(PreRotation 말고)는 없다.
+ * @param { boolean } [options.hasAnimation] - 거짓이면 클립이 없다.
+ * @returns { Buffer }
+ */
+export function createPivotFbx({ hasPivots = true, hasAnimation = true } = {}) {
+	const idByName = new Map(PIVOT_NODE_LIST.map((node, index) => [node.name, 901 + index]));
+	const objectList = PIVOT_NODE_LIST.map((node) => createObject("Model", idByName.get(node.name), node.name, "Model", "LimbNode", [createProperties([
+		...[["Lcl Translation", node.translation], ["Lcl Rotation", node.rotation], ["Lcl Scaling", node.scale], ["PreRotation", node.preRotation]].map(([name, vector]) => createVectorRecord(name, vector)),
+		...(hasPivots ? [createPropertyRecord("RotationOrder", "enum", [writeInteger(node.order)]), ...[["PostRotation", node.postRotation], ["RotationOffset", node.rotationOffset], ["RotationPivot", node.rotationPivot], ["ScalingOffset", node.scalingOffset], ["ScalingPivot", node.scalingPivot]].map(([name, vector]) => createVectorRecord(name, vector))] : []),
+	])]));
+	const connectionList = PIVOT_NODE_LIST.map((node) => ["OO", idByName.get(node.name), node.parentName !== null ? idByName.get(node.parentName) : 0]);
+	if (hasAnimation) {
+		const createCurveSet = (node, trackName) => [trackName[0].toUpperCase(), idByName.get(node.name), { translation: "Lcl Translation", rotation: "Lcl Rotation", scale: "Lcl Scaling" }[trackName], Object.fromEntries(["X", "Y", "Z"].map((axisName, axis) => [axisName, node.tracks[trackName].map(([seconds, vector]) => [seconds, vector[axis]])]))];
+		addStack(objectList, connectionList, 10000, "Turn", PIVOT_NODE_LIST.flatMap((node) => ["translation", "rotation", "scale"].map((trackName) => createCurveSet(node, trackName))));
+		addStack(objectList, connectionList, 20000, "Slide", SLIDE_TRACK_LIST.map(([name, trackName]) => createCurveSet(PIVOT_NODE_LIST.find((node) => node.name === name), trackName)));
+	}
+	return encodeFbx([createSettings(), createNode("Objects", [], objectList), createConnectionsNode(connectionList)]);
+}
+const SLIDE_TRACK_LIST = [["Moving", "translation"], ["Rim", "scale"], ["Held", "translation"], ["Still", "scale"], ["Plain", "translation"], ["Order3", "scale"]];
+
+//==============================================================================
+// 노드의 월드 행렬을 명세의 식 그대로. (엔진의 코드를 쓰지 않는다, 열 우선, 키의 시각에서만)
+//==============================================================================
+/**
+ * @param { object } [options]
+ * @param { "Turn" | "Slide" | null } [options.clipName] - 클립. (null 이면 멈춘 자세)
+ * @param { number } [options.time] - 키의 시각.
+ * @param { boolean } [options.hasPivots] - createPivotFbx 와 같다.
+ * @returns { Map<string, number[]> } 노드 이름 → 행렬.
+ */
+export function composePivotMatrices({ clipName = null, time = 0, hasPivots = true } = {}) {
+	const multiply = (left, right) => Array.from({ length: 16 }, (value, index) => [0, 1, 2, 3].reduce((sum, inner) => sum + left[inner * 4 + index % 4] * right[Math.floor(index / 4) * 4 + inner], 0));
+	const move = (vector, sign = 1) => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, ...vector.map((value) => value * sign), 1];
+	const turnAxis = (axis, degrees) => {
+		const [cosine, sine] = [Math.cos(degrees * Math.PI / 180), Math.sin(degrees * Math.PI / 180)];
+		const matrix = move([0, 0, 0]);
+		const [first, second] = [(axis + 1) % 3, (axis + 2) % 3];
+		matrix[first * 5] = matrix[second * 5] = cosine;
+		matrix[first * 4 + second] = sine;
+		matrix[second * 4 + first] = -sine;
+		return matrix;
+	};
+	const turn = (degrees, orderText) => [...orderText].reduce((matrix, axisName) => multiply(turnAxis("XYZ".indexOf(axisName), degrees["XYZ".indexOf(axisName)]), matrix), move([0, 0, 0]));
+	const transpose = (matrix) => matrix.map((value, index) => matrix[index % 4 * 4 + Math.floor(index / 4)]);
+	const matrixByName = new Map();
+	for (const node of PIVOT_NODE_LIST) {
+		const read = (trackName) => {
+			const isAnimated = clipName === "Turn" || (clipName === "Slide" && SLIDE_TRACK_LIST.some(([name, slideName]) => name === node.name && slideName === trackName));
+			return isAnimated ? node.tracks[trackName].findLast(([seconds]) => seconds <= time)[1] : node[trackName];
+		};
+		const readPivot = (name) => hasPivots ? node[name] : [0, 0, 0];
+		const [scaleX, scaleY, scaleZ] = read("scale");
+		const local = [
+			move(read("translation")), move(readPivot("rotationOffset")), move(readPivot("rotationPivot")),
+			turn(node.preRotation, "XYZ"), turn(read("rotation"), ["XYZ", "XZY", "YZX", "YXZ", "ZXY", "ZYX"][hasPivots ? node.order : 0]), transpose(turn(readPivot("postRotation"), "XYZ")),
+			move(readPivot("rotationPivot"), -1), move(readPivot("scalingOffset")), move(readPivot("scalingPivot")), [scaleX, 0, 0, 0, 0, scaleY, 0, 0, 0, 0, scaleZ, 0, 0, 0, 0, 1], move(readPivot("scalingPivot"), -1),
+		].reduce(multiply);
+		matrixByName.set(node.name, node.parentName !== null ? multiply(matrixByName.get(node.parentName), local) : local);
+	}
+	return matrixByName;
+}
+
+//==============================================================================
+// 엔진이 낸 월드 행렬. (clipSource 를 주면 그 파일의 클립을 이름으로 붙여 튼다, 보조 노드는 뺀다)
+//==============================================================================
+export async function readPivotMatrices(modelBytes, { clipSource = null, clipName = null, time = 0 } = {}) {
+	const toArrayBuffer = (bytes) => new Uint8Array(bytes).buffer;
+	const skinnedModel = SkinnedModel.createWithoutShaderProgram();
+	skinnedModel.interpretFbxContent(await new FbxLoader().parse(toArrayBuffer(modelBytes)));
+	if (clipSource !== null) {
+		await skinnedModel.addAnimationsFromFbxBytes(toArrayBuffer(clipSource), "Other");
+	}
+	if (clipName !== null) {
+		skinnedModel.playAnimation(clipSource !== null ? `Other/${clipName}` : clipName, 0);
+		skinnedModel.setAnimationTime(time);
+	}
+	skinnedModel.update(0);
+	return new Map(skinnedModel.getNodeList().filter((node) => PIVOT_NODE_LIST.some(({ name }) => name === node.name)).map((node) => [node.name, Array.from(node.worldMatrix.getElements())]));
+}
+
+//==============================================================================
 // 파일로 쓸 FBX. (이름 → 바이트)
 //==============================================================================
 export function createRigTable() {
 	return {
 		"morph.fbx": createMorphFbx(),
 		"morphreversed.fbx": createMorphFbx({ isReversed: true }),
+		"pivot.fbx": createPivotFbx(),
+		"pivotrest.fbx": createPivotFbx({ hasAnimation: false }),
+		"pivotless.fbx": createPivotFbx({ hasPivots: false }),
 	};
 }
 
@@ -100,7 +212,22 @@ export async function createRigReference() {
 	const sceneData = await new FbxLoader().parse(new Uint8Array(createMorphFbx()).buffer);
 	// 스킨이 없는 메시라 표의 모프만 담는다.
 	const { morphTargets } = sceneData.geometryById.values().next().value;
+	const table = createRigTable();
+	const poses = [];
+	const addPose = async (model, clip, clipName, time) => {
+		const matrixByName = await readPivotMatrices(table[model], { clipSource: clip !== null ? table[clip] : null, clipName, time });
+		poses.push({ model, clip, clipName, time, matrices: Object.fromEntries(matrixByName) });
+	};
+	await addPose("pivotrest.fbx", null, null, 0);
+	for (const time of [0, 0.2, 0.5, 0.77, 1]) {
+		await addPose("pivot.fbx", null, "Turn", time);
+		await addPose("pivot.fbx", null, "Slide", time);
+		for (const [model, clip] of [["pivot.fbx", "pivot.fbx"], ["pivotless.fbx", "pivot.fbx"], ["pivot.fbx", "pivotless.fbx"]]) {
+			await addPose(model, clip, "Turn", time);
+		}
+	}
 	return {
+		poses,
 		morph: {
 			targets: morphTargets.map(({ name, weight, positionDeltas, normalDeltas }) => ({ name, weight, positionDeltas: Array.from(positionDeltas), normalDeltas: normalDeltas !== null ? Array.from(normalDeltas) : null })),
 			channels: sceneData.animationList[0].channels.map(({ nodeIndex, path, times, values }) => ({ nodeIndex, path, times: Array.from(times), values: Array.from(values) })),

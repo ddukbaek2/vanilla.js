@@ -5,6 +5,7 @@ const System = globalThis;
 import { Object } from "../base/object.js";
 import { isResponseSuccess } from "../resource/responsecheck.js";
 import { attachFbxBlendShapes, createFbxMorphChannels } from "./fbxblendshape.js";
+import { applyFbxPivots } from "./fbxpivot.js";
 import { readFbxObjectName, readPropertyVector } from "./fbxproperty.js";
 
 
@@ -38,6 +39,7 @@ function readExactInteger(bigValue) {
 // - 저수준 노드/프로퍼티 파싱 후, 오브젝트/커넥션 그래프를 해석하여
 //   노드 계층 / 스키닝 메시 / 블렌드 셰이프 / 머티리얼 / 임베디드 텍스처 / 골격과 가중치 애니메이션을 추출한다.
 // - 블렌드 셰이프는 지오메트리의 morphTargets([{ name, positionDeltas, normalDeltas, weight }])이고, DeformPercent 의 클립은 path 가 "weights" 인 채널이다.
+// - 노드의 회전 자리(RotationOrder, PostRotation, RotationPivot 같은 것)는 이동, 회전, 크기로 풀어 담는다. 한 노드로 담기지 않는 것만 보조 노드 "$FbxPivot" 을 부모와 노드 사이에 끼운다.
 // - 결과는 SkinnedModel 이 GL 리소스로 소비한다.
 // - 노드와 애니메이션 스택의 name 은 FBX 이름에서 종류 꼬리("\u0000\u0001Model", "\u0000\u0001AnimStack")를 뗀 것이다. (본 이름 맞추기도 이 이름으로 한다)
 //==============================================================================
@@ -398,6 +400,7 @@ export class FbxLoader extends Object {
 			videoById: videoById,
 			animationList: animationList,
 		};
+		applyFbxPivots(sceneData, objectById);
 		return sceneData;
 	}
 
