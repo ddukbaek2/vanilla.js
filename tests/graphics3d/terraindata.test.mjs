@@ -39,7 +39,7 @@ function isWeightTotalKept(terrainData) {
 	checkEqual(terrainData.getCellWidth(), 1, "점 사이 거리");
 	checkEqual(terrainData.getLayerCount(), 4, "기본 레이어 수");
 	checkEqual(terrainData.readLayerWeight(0, 3, 3), 1, "처음에는 레이어 0 이 덮는다");
-	for (const options of [{ resolution: 100 }, { resolution: 2 }, { resolution: 16385 }, { width: 0 }, { depth: Infinity }, { layerCount: 0 }, { layerCount: TERRAIN_MAXIMUM_LAYERS + 1 }, { weightResolution: 0 }]) {
+	for (const options of [{ resolution: 100 }, { resolution: 2 }, { resolution: 8193 }, { width: 0 }, { depth: Infinity }, { layerCount: 0 }, { layerCount: TERRAIN_MAXIMUM_LAYERS + 1 }, { weightResolution: 0 }]) {
 		checkEqual(TerrainData.create(options), null, "틀린 값은 null " + JSON.stringify(options));
 	}
 	checkEqual(TerrainData.create({ layerCount: 9 }).getWeightSliceCount(), 3, "레이어 아홉은 무게 그림 셋");

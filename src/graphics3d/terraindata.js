@@ -11,7 +11,7 @@ import { Vector3 } from "../base/vector3.js";
 // 지형 하나가 쓸 수 있는 레이어 수. (무게 그림 한 장이 레이어 넷이라 네 장)
 export const TERRAIN_MAXIMUM_LAYERS = 16;
 // 높이 격자 한 변의 가장 큰 점 수.
-export const TERRAIN_MAXIMUM_RESOLUTION = 8193;
+export const TERRAIN_MAXIMUM_RESOLUTION = 4097;
 // 무게의 합. (한 칸의 레이어 무게를 모두 더한 값)
 const WEIGHT_TOTAL = 255;
 // 바이트 꼴의 머리말. (VTER, 판 번호, 머리 길이)
@@ -206,7 +206,7 @@ function createRegion(firstColumn, firstRow, lastColumn, lastRow, count) {
 //==============================================================================
 // 지형 자료. (정사각 격자의 높이와 레이어 무게, 유니티 TerrainData 자리)
 // - 좌표는 지형 기준이다. 원점은 격자의 첫 점(모서리)이고 칸은 +x 와 +z 로 이어지며 높이는 y 다. 월드 자리에서 읽으려면 Terrain3D 의 readWorldHeight 와 raycast 를 쓴다.
-// - 높이: 한 변이 2^n + 1 인 점(3 ~ 8193)의 Float32. 점 (column, row) 는 heights[row * resolution + column] 이고 단위는 미터다.
+// - 높이: 한 변이 2^n + 1 인 점(3 ~ 4097)의 Float32. 점 (column, row) 는 heights[row * resolution + column] 이고 단위는 미터다.
 //   칸 하나는 (column, row) 와 (column + 1, row + 1) 을 잇는 대각선으로 나눈 삼각형 둘이다. 그리는 메시, 높이 읽기, 광선, 물리의 HeightField3D 가 모두 같은 면을 본다.
 // - 레이어 무게: 한 변이 weightResolution 인 칸마다 레이어(1 ~ 16)의 무게를 8 비트로 둔다. 한 칸의 합은 늘 255 다. 처음에는 레이어 0 이 모두 덮는다.
 //   레이어 넷이 RGBA 한 장이고 장이 차례로 이어진다. (칸의 값은 칸 가운데의 무게)
