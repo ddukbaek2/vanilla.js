@@ -215,6 +215,7 @@ UIWindowLayer (노드) ── UIWindow[] (맨 위 창만 보임, UIScale 만큼 
 ├── ToonRenderer ── 몸, 바깥선 껍데기, 그림자 깊이 프로그램 + 머티리얼과 인스턴스 꼴마다 지은 프로그램
 │   ├── ToonLightSet (기본 빛 묶음: 해, 채움 빛, 점광과 스포트라이트 8 개, 그늘 램프나 램프 텍스처, 하이라이트, 림, 빛 꼴)
 │   └── ToonMaterial (참조, 셰이더 조각: uniform, surface, light, vertex)
+├── MtoonMaterialSet ── readGlbArrays 의 isMtoonFollowed 로 읽은 VRM 툰 재질(MToon)의 그리기 꼴, 텍스처, 재질마다의 ToonLightSet (셈은 GL 무관인 mtoonmaterial.js)
 ├── ToonDrawQueue ── 한 프레임에 그릴 모형을 담아 불투명, 바깥선, 비치는 것 차례로 + 단계 콜백
 ├── ToonScreenOutline ── 같은 모형을 한 번 더 그려 노멀, 선 번호, 깊이로 화면 공간 바깥선 (경계 잡기, 점프 플러딩, 거리로 섞기)
 ├── ToonVfx ── 코드로 짓는 아틀라스와 인스턴스 GPU 효과 (파티클, 불덩이, 충격파, 자국, 기둥, 빔, 리본, 번개, 빛 점)

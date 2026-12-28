@@ -307,6 +307,8 @@ export { measureTextWithoutGraphic } from "./src/core/graphic/textstringtexturec
 export { ToonLightSet, TOON_MAXIMUM_POINT_LIGHTS } from "./src/graphics3d/toon/toonlightset.js";
 export { ToonLightResponse, TOON_MAXIMUM_BAND_STEPS, TOON_MAXIMUM_SPECULAR_RAMP_STEPS } from "./src/graphics3d/toon/toonlightresponse.js";
 export { ToonMaterial, ToonBlendMode, ToonDissolveMode, ToonMatcapBlend, ToonShadeColorBlend, ToonOutlineBaseColorMode, ToonBufferUsage, ToonSunDirectionSpace, ToonSunDirectionBlend, ToonVertexDetailChannel } from "./src/graphics3d/toon/toonmaterial.js";
+export { MtoonOutlineWidthMode } from "./src/graphics3d/toon/mtoonmaterial.js";
+export { MtoonMaterialSet } from "./src/graphics3d/toon/mtoonmaterialset.js";
 export { ToonProgramKind, TOON_MAXIMUM_MATERIAL_TEXTURES, TOON_MAXIMUM_SOLID_SAMPLERS, TOON_MORPH_GLSL, composeToonProgramSources, readToonSolidSamplerCount, createReflectionMatrix } from "./src/graphics3d/toon/toonrenderer.js";
 export { AudioManager } from "./src/core/audiomanager.js";
 export { DevTools } from "./src/misc/devtools.js";
