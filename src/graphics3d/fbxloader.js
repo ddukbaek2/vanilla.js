@@ -14,6 +14,8 @@ import { findProperty, readFbxObjectName, readPropertyVector } from "./fbxproper
 //==============================================================================
 // FBX 시간 단위. (1초 = 46186158000 ktime)
 const FBX_TIME_UNIT = 46186158000;
+// 노드가 겹치는 깊이의 한도. (보통 파일은 열을 넘지 않는다, 깨진 파일이 스택을 넘기지 않게)
+const FBX_MAXIMUM_DEPTH = 64;
 
 
 //==============================================================================
@@ -163,11 +165,14 @@ export class FbxLoader extends Object {
 
 	//==============================================================================
 	// 노드 레코드 읽기. (재귀 — 프로퍼티 + 자식)
+	// - 노드의 끝은 프로퍼티의 뒤이고 부모의 끝 안이다. 깨진 파일의 끝이 앞을 가리키면 같은 자리를 끝없이 읽으므로 오류로 멈춘다.
 	//==============================================================================
 	/**
+	 * @param { number } [ limitOffset ] 이 노드가 넘지 못하는 자리. (부모의 끝, 처음은 파일의 끝)
+	 * @param { number } [ depth ] 겹친 깊이.
 	 * @returns { Promise<object | null> }
 	 */
-	async readNodeRecord() {
+	async readNodeRecord(limitOffset = this.getFileBytes().byteLength, depth = 0) {
 		const dataView = this.getDataView();
 		const fileBytes = this.getFileBytes();
 		const textDecoder = this.getTextDecoder();
@@ -187,10 +192,16 @@ export class FbxLoader extends Object {
 			const property = await this.readProperty();
 			propertyList.push(property);
 		}
+		if (endOffset < this.#readCursor || endOffset > limitOffset) {
+			throw new Error(`FbxLoader: node end is out of range: ${nodeName}`);
+		}
+		if (depth >= FBX_MAXIMUM_DEPTH) {
+			throw new Error("FbxLoader: nodes are nested too deeply.");
+		}
 
 		const childNodeList = [];
 		while (this.#readCursor < endOffset) {
-			const childNode = await this.readNodeRecord();
+			const childNode = await this.readNodeRecord(endOffset, depth + 1);
 			if (childNode === null) {
 				break;
 			}
@@ -228,6 +239,9 @@ export class FbxLoader extends Object {
 			this.#readCursor += rawByteLength;
 		}
 
+		if (sourceBytes.byteLength < arrayLength * elementByteSize) {
+			throw new Error("FbxLoader: array property is shorter than its length.");
+		}
 		const elementView = new System.DataView(sourceBytes.buffer, sourceBytes.byteOffset, sourceBytes.byteLength);
 		const resultArray = new System.Array(arrayLength);
 		for (let elementIndex = 0; elementIndex < arrayLength; ++elementIndex) {

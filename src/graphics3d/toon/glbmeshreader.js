@@ -2,6 +2,7 @@
 // 포함 모듈 목록.
 //==============================================================================
 const System = globalThis;
+import { checkAccessorByteSize, checkGltfModel, checkIndexRange } from "../modelfilecheck.js";
 import { Matrix4 } from "../../base/matrix4.js";
 import { CUBIC_SPLINE_GROUP_COUNT, sampleCubicSpline } from "../cubicspline.js";
 import { MeshBuilder } from "./meshbuilder.js";
@@ -196,6 +197,7 @@ function readAccessor(json, binaryBuffer, accessorIndex) {
 	const accessor = json.accessors[accessorIndex];
 	const componentCount = TYPE_COMPONENT_COUNTS[accessor.type];
 	const ArrayConstructor = COMPONENT_ARRAYS[accessor.componentType];
+	checkAccessorByteSize(accessor.count, componentCount * ArrayConstructor.BYTES_PER_ELEMENT, binaryBuffer.byteLength);
 	if (accessor.bufferView === undefined) {
 		return applySparseAccessor(json, binaryBuffer, accessor, new ArrayConstructor(accessor.count * componentCount));
 	}
@@ -607,6 +609,7 @@ function addPrimitive(builder, json, binaryBuffer, node, primitive, matrix, isOu
 	let indices = null;
 	if (primitive.indices !== undefined) {
 		indices = readAccessor(json, binaryBuffer, primitive.indices);
+		checkIndexRange(indices, positions.length / 3);
 	}
 	else {
 		indices = System.Array.from({ length: positions.length / 3 }, (value, index) => {
@@ -946,6 +949,7 @@ function addRebuiltOutline(builder, json, binaryBuffer, node, matrix, outlineWid
 		let primitiveIndices = null;
 		if (primitive.indices !== undefined) {
 			primitiveIndices = readAccessor(json, binaryBuffer, primitive.indices);
+			checkIndexRange(primitiveIndices, primitivePositions.length / 3);
 		}
 		else {
 			primitiveIndices = System.Array.from({ length: primitivePositions.length / 3 }, (value, index) => {
@@ -1261,6 +1265,7 @@ function readGlbChunks(arrayBuffer) {
 		throw new System.Error("GLB 의 덩어리가 모자랍니다.");
 	}
 	checkRequiredExtensions(json);
+	checkGltfModel(json);
 	return { json: json, binaryBuffer: binaryBuffer };
 }
 

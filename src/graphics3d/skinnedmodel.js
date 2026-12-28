@@ -3,6 +3,7 @@
 //==============================================================================
 const System = globalThis;
 import { Object } from "../base/object.js";
+import { checkAccessorByteSize, checkGltfModel, checkIndexRange, checkNodeHierarchy } from "./modelfilecheck.js";
 import { Matrix4 } from "../base/matrix4.js";
 import { Quaternion } from "../base/quaternion.js";
 import { CUBIC_SPLINE_GROUP_COUNT, sampleCubicSpline } from "./cubicspline.js";
@@ -413,6 +414,7 @@ export function readAccessorArray(json, binaryBuffer, accessorIndex) {
 	const accessor = json.accessors[accessorIndex];
 	const componentCount = TYPE_COMPONENT_COUNT_TABLE[accessor.type];
 	const ArrayConstructor = COMPONENT_ARRAY_TABLE[accessor.componentType];
+	checkAccessorByteSize(accessor.count, componentCount * ArrayConstructor.BYTES_PER_ELEMENT, binaryBuffer.byteLength);
 	let resultArray = null;
 	if (accessor.bufferView === undefined) {
 		resultArray = new ArrayConstructor(accessor.count * componentCount);
@@ -1090,6 +1092,7 @@ export class SkinnedModel extends Object {
 		const skinBindScaleTable = new System.Map(); // 스킨 번호 → 메시 좌표 1 의 모형 좌표 크기. (바깥선 굵기를 메시 좌표로 바꾼다)
 
 		// 노드 구성.
+		checkGltfModel(json);
 		this.#nodeList = json.nodes.map((node) => {
 			const rotation = node.rotation ? Quaternion.create(node.rotation[0], node.rotation[1], node.rotation[2], node.rotation[3]) : Quaternion.identity();
 			return {
@@ -1234,6 +1237,7 @@ export class SkinnedModel extends Object {
 				let indices = null;
 				if (primitive.indices !== undefined) {
 					const indexSource = readAccessorArray(json, binaryBuffer, primitive.indices);
+					checkIndexRange(indexSource, positions.length / 3);
 					indices = indexSource instanceof System.Uint8Array ? new System.Uint16Array(indexSource) : indexSource;
 				}
 
@@ -1350,6 +1354,7 @@ export class SkinnedModel extends Object {
 	 */
 	interpretFbxContent(sceneData) {
 		// 노드 구성. (오일러 도 → 쿼터니언, 사전회전 우측 누적)
+		checkNodeHierarchy(sceneData.nodeList.map((fbxNode) => fbxNode.childIndices));
 		this.#nodeList = sceneData.nodeList.map((fbxNode) => {
 			const rotationQuaternion = createQuaternionFromFbxEuler(fbxNode.rotationEulerDegrees[0], fbxNode.rotationEulerDegrees[1], fbxNode.rotationEulerDegrees[2]);
 			const preRotationQuaternion = createQuaternionFromFbxEuler(fbxNode.preRotationDegrees[0], fbxNode.preRotationDegrees[1], fbxNode.preRotationDegrees[2]);
