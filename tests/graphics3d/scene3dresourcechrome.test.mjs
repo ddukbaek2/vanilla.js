@@ -4,7 +4,7 @@
 // - 2. 한 번에 고친 뿌리기에서 종류를 빼면 남은 종류만 그린다. (처음부터 그것만 심은 화면과 같다)
 // - 3. 프리팹과 재질을 다시 읽는 동안 앞의 화면을 그대로 그리고 GL 오류가 없다. 읽지 못하면 앞의 화면으로 남는다.
 // - 4. 알파가 작은 그림도 색이 그대로다. (지형 레이어, 반사 프로브의 면, 띠 그림의 색 표)
-// - 5. 읽는 도중 어느 때에 지워도 GPU 자원이 남지 않는다.
+// - 5. 읽는 도중 어느 때에 지워도, 모형의 그림 하나를 풀지 못해도 GPU 자원이 남지 않는다.
 // - 6. 컨텍스트를 잃은 동안 더한 물체 하나를 읽지 못해도 나머지는 되살아난다. 짓지 못한 것은 이름과 함께 알린다.
 // - 7. 붓으로 고친 지형 자료는 물체를 빼도 남고, 파일을 바꾸면 놓는다.
 // - 8. 화면 바깥선을 켜고 끄기를 되풀이해도 GPU 자원이 늘지 않는다.
@@ -330,6 +330,21 @@ try {
 	});
 	checkEqual(destroyResult.emptyCounts.replace(/[^1-9]/g, ""), "", "앞 시험이 남긴 GPU 자원");
 	checkEqual(JSON.stringify(destroyResult.leftTable), "{}", `읽는 도중 지운 ${destroyResult.stepCount} 번에 남은 GPU 자원`);
+
+	const brokenResult = await page.evaluate(async () => {
+		const { vanilla, gl, files, readCounts } = window.helpers;
+		const previousCounts = readCounts();
+		const createImage = (imageBytes) => ({ bytes: imageBytes, mimeType: "image/png", flipY: false });
+		const model = vanilla.SkinnedModel.createWithoutShaderProgram(gl);
+		const createDescription = (image) => Object.assign(vanilla.LitMaterial.createDefaultDescription(), { baseColorImage: image });
+		let message = "";
+		await model.uploadMeshesAndMaterials([], [createDescription(createImage(files["red.png"])), createDescription(createImage(new Uint8Array(16)))]).catch((error) => {
+			message = String(error);
+		});
+		return { message: message, previousCounts: previousCounts, counts: readCounts() };
+	});
+	check(brokenResult.message !== "", "깨진 그림의 재질을 알림: " + JSON.stringify(brokenResult));
+	checkEqual(brokenResult.counts, brokenResult.previousCounts, "그림 하나를 풀지 못한 모형이 남긴 GPU 자원");
 
 	// 6. 컨텍스트를 잃은 동안 더한 것.
 	checkEqual(messageList.join(" | "), "", "콘솔에 찍힌 것");
