@@ -9,7 +9,7 @@ import { readSceneFbx } from "../../src/graphics3d/scene3dfbx.js";
 import { SkinnedModel } from "../../src/graphics3d/skinnedmodel.js";
 import { check, checkEqual, checkJson, checkNear, finish } from "../testcheck.mjs";
 import { createTestFbx } from "./fbxfixture.mjs";
-import { PIVOT_NODE_LIST, SHAPE_LIST, composePivotMatrices, createMorphFbx, createPivotFbx, readPivotMatrices } from "./fbxrigfixture.mjs";
+import { PIVOT_NODE_LIST, SHAPE_LIST, WARNING_TEXT_LIST, composePivotMatrices, createMorphFbx, createPivotFbx, createWarningFbx, readPivotMatrices } from "./fbxrigfixture.mjs";
 
 const toArrayBuffer = (buffer) => buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength);
 const VERTEX_LIST = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [2, 0, 0], [2, 1, 0]];
@@ -83,6 +83,13 @@ for (const isScene of [false, true]) {
 	checkJson(await readNames(pivotFbx), [...nameList, "$FbxPivot", "$FbxPivot"], "보조 노드");
 	checkJson(await readNames(createPivotFbx({ hasAnimation: false })), nameList, "멈춘 파일의 노드");
 	checkJson(await readNames(pivotlessFbx), nameList, "회전 자리가 없는 파일의 노드");
+}
+
+// 되는 만큼만 읽은 것의 알림. (다 읽은 파일에는 없다)
+{
+	const readWarnings = async (bytes) => (await readSceneFbx(toArrayBuffer(bytes), "model.fbx")).warningList;
+	checkJson(await readWarnings(createWarningFbx()), WARNING_TEXT_LIST, "알림");
+	checkJson(await readWarnings(createMorphFbx()), ['블렌드 셰이프 "Blink" 의 사이 셰이프는 읽지 않는다. (마지막 셰이프만 쓴다)'], "사이 셰이프의 알림");
 }
 
 finish("FBX 블렌드 셰이프와 회전 자리");

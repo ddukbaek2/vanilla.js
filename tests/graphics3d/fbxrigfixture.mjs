@@ -8,8 +8,8 @@ import { FBX_SECOND, createConnectionsNode, createNode, createPropertyRecord, cr
 
 const createObject = (type, id, name, className, subType, children) => createNode(type, [writeLong(id), writeText(`${name}\u0000\u0001${className}`), writeText(subType)], children);
 const createProperties = (recordList) => createNode("Properties70", [], recordList);
-const createSettings = () => createNode("GlobalSettings", [], [createProperties([
-	...[["UpAxis", 1], ["UpAxisSign", 1], ["FrontAxis", 2], ["FrontAxisSign", 1], ["CoordAxis", 0], ["CoordAxisSign", 1]].map(([name, value]) => createPropertyRecord(name, "int", [writeInteger(value)])),
+const createSettings = (coordSign = 1) => createNode("GlobalSettings", [], [createProperties([
+	...[["UpAxis", 1], ["UpAxisSign", 1], ["FrontAxis", 2], ["FrontAxisSign", 1], ["CoordAxis", 0], ["CoordAxisSign", coordSign]].map(([name, value]) => createPropertyRecord(name, "int", [writeInteger(value)])),
 	createPropertyRecord("UnitScaleFactor", "double", [writeDouble(100)]),
 ])]);
 
@@ -193,6 +193,45 @@ export async function readPivotMatrices(modelBytes, { clipSource = null, clipNam
 }
 
 //==============================================================================
+// 되는 만큼만 읽는 것을 모은 FBX. (왼손 좌표, 사이 셰이프, 처음 보는 디포머, 97 개의 타깃, 구면 회전 차례, 부모의 크기를 달리 물려받는 노드)
+//==============================================================================
+export function createWarningFbx() {
+	const createModel = (id, name, inheritType, recordList) => createObject("Model", id, name, "Model", id === 701 ? "Mesh" : "Null", [createProperties([createPropertyRecord("InheritType", "enum", [writeInteger(inheritType)]), ...recordList])]);
+	const rotationRecord = createVectorRecord("Lcl Rotation", [0, 30, 0]);
+	const objectList = [
+		createModel(701, "Stretched", 1, [createVectorRecord("Lcl Scaling", [2, 1, 1])]),
+		createModel(702, "Turned", 1, [rotationRecord]),
+		createModel(703, "Unscaled", 2, []),
+		createModel(704, "Sheared", 0, [rotationRecord]),
+		createModel(705, "Aligned", 0, []),
+		createModel(706, "Ball", 2, [createPropertyRecord("RotationOrder", "enum", [writeInteger(6)])]),
+		createObject("Geometry", 710, "Face", "Geometry", "Mesh", [
+			createNode("Vertices", [writeArray("d", new Float64Array([0, 0, 0, 1, 0, 0, 0, 1, 0]))]),
+			createNode("PolygonVertexIndex", [writeArray("i", new Int32Array([0, 1, -3]))]),
+		]),
+		createObject("Deformer", 711, "Wave", "Deformer", "VertexCacheDeformer", []),
+		createObject("Deformer", 712, "Face", "Deformer", "BlendShape", []),
+		createObject("Geometry", 713, "Half", "Geometry", "Shape", [createNode("Indexes", [writeArray("i", new Int32Array([0]))]), createNode("Vertices", [writeArray("d", new Float64Array([0, 0, 1]))])]),
+	];
+	const connectionList = [["OO", 701, 0], ["OO", 702, 701], ["OO", 703, 701], ["OO", 704, 701], ["OO", 705, 701], ["OO", 706, 0], ["OO", 710, 701], ["OO", 711, 710], ["OO", 712, 710]];
+	for (let index = 0; index < 97; ++index) {
+		objectList.push(createObject("Deformer", 1000 + index, `Shape${index}`, "SubDeformer", "BlendShapeChannel", []));
+		connectionList.push(["OO", 1000 + index, 712], ["OO", 713, 1000 + index], ...(index < 7 ? [["OO", 713, 1000 + index]] : []));
+	}
+	return encodeFbx([createSettings(-1), createNode("Objects", [], objectList), createConnectionsNode(connectionList)]);
+}
+
+// createWarningFbx 의 알림. (두 엔진이 같다)
+export const WARNING_TEXT_LIST = [
+	"왼손 좌표로 저장한 파일이다. 오른손 좌표로 읽어 좌우가 뒤집힌다",
+	'블렌드 셰이프 "Shape0", "Shape1", "Shape2", "Shape3", "Shape4" (모두 7 개) 의 사이 셰이프는 읽지 않는다. (마지막 셰이프만 쓴다)',
+	'디포머 "Wave (VertexCacheDeformer)" 은(는) 읽지 않는 종류다',
+	'노드 "Stretched" 의 블렌드 셰이프는 앞의 96 개만 그린다',
+	'노드 "Ball" 의 회전 차례 SphericXYZ 는 읽지 않는다. (XYZ 로 읽는다)',
+	'노드 "Unscaled", "Sheared" 의 InheritType 은 읽지 않는다. (부모의 크기를 부모의 축으로 그대로 물려받는다)',
+];
+
+//==============================================================================
 // 파일로 쓸 FBX. (이름 → 바이트)
 //==============================================================================
 export function createRigTable() {
@@ -200,6 +239,7 @@ export function createRigTable() {
 		"morph.fbx": createMorphFbx(),
 		"morphreversed.fbx": createMorphFbx({ isReversed: true }),
 		"pivot.fbx": createPivotFbx(),
+		"warning.fbx": createWarningFbx(),
 		"pivotrest.fbx": createPivotFbx({ hasAnimation: false }),
 		"pivotless.fbx": createPivotFbx({ hasPivots: false }),
 	};
@@ -227,6 +267,7 @@ export async function createRigReference() {
 		}
 	}
 	return {
+		warnings: WARNING_TEXT_LIST,
 		poses,
 		morph: {
 			targets: morphTargets.map(({ name, weight, positionDeltas, normalDeltas }) => ({ name, weight, positionDeltas: Array.from(positionDeltas), normalDeltas: normalDeltas !== null ? Array.from(normalDeltas) : null })),

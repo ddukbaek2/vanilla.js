@@ -4,9 +4,10 @@
 const System = globalThis;
 import { Matrix4 } from "../base/matrix4.js";
 import { FbxLoader } from "./fbxloader.js";
-import { readNumberProperty, readVectorProperty } from "./fbxproperty.js";
+import { FBX_PIVOT_NODE_NAME } from "./fbxpivot.js";
+import { findProperty, readFbxObjectName, readNumberProperty, readVectorProperty } from "./fbxproperty.js";
 import { isAbsolutePath, joinScenePath, readSceneDirectory } from "./scene3ddocument.js";
-import { createQuaternionFromFbxEuler } from "./skinnedmodel.js";
+import { createQuaternionFromFbxEuler, MORPH_TARGET_MAXIMUM } from "./skinnedmodel.js";
 
 
 //==============================================================================
@@ -15,7 +16,7 @@ import { createQuaternionFromFbxEuler } from "./skinnedmodel.js";
 // - 단위와 축: 파일의 GlobalSettings(UnitScaleFactor 는 단위 하나의 센티미터, UpAxis, FrontAxis)를 뿌리 노드 하나로 풀어 미터와 +Y 위, +Z 앞이 되게 한다. (glTF 와 같은 뜻, 적지 않은 파일은 센티미터와 +Y 위)
 // - 스킨이 없는 메시: 제 노드 하나에 매인 스킨을 붙여 그리게 한다. (노드의 클립도 그대로 따라 움직인다, 3ds Max 의 Geometric 자리도 여기 담는다)
 // - 바깥 텍스처: 파일에 든 그림이 없으면 적힌 상대 경로, 모형 옆의 같은 이름 차례로 찾는다. 찾지 못한 것은 그 그림 없이 그리고 글로 알린다.
-// - 읽지 않는 것: 글로 저장한 FBX, 왼손 좌표.
+// - 읽지 않는 것: 글로 저장한 FBX 는 까닭을 담아 던진다. 왼손 좌표, 사이 셰이프, 처음 보는 디포머, 구면 회전 차례, 부모의 크기를 달리 물려받는 노드는 되는 만큼 읽고 이름과 함께 알린다.
 //==============================================================================
 
 
@@ -26,6 +27,19 @@ const GLB_MAGIC = "glTF";
 const BINARY_FBX_MAGIC = "Kaydara FBX Binary";
 const HEAD_BYTE_COUNT = 1024; // 글로 저장한 FBX 인지 볼 앞머리.
 const METER_PER_CENTIMETER = 0.01;
+
+// 읽는 디포머의 종류.
+const DEFORMER_TYPE_LIST = ["Skin", "Cluster", "BlendShape", "BlendShapeChannel"];
+
+// 구면 회전 차례(SphericXYZ)의 번호.
+const SPHERIC_ROTATION_ORDER = 6;
+
+// 알림 하나에 이름을 다 적을 수.
+const WARNING_NAME_COUNT = 5;
+
+// 같은 크기로 볼 차이.
+const SCALE_TOLERANCE = 1e-5;
+
 const RADIAN_TO_DEGREE = 180 / System.Math.PI;
 
 // 두 엔진이 모두 푸는 그림의 첫머리. ([자리, 바이트])
@@ -75,7 +89,7 @@ export async function readSceneFbx(arrayBuffer, file) {
 	const topNodeList = await fbxLoader.parseNodeRecords(arrayBuffer);
 	const sceneData = await fbxLoader.interpret(topNodeList);
 	const objectRecordById = new System.Map(topNodeList.find((node) => node.name === "Objects").children.map((record) => [record.properties[0].value, record]));
-	const warningList = [];
+	const warningList = listUnreadParts(sceneData, topNodeList, objectRecordById);
 	// 채널이 없는 스택은 클립이 아니다. (자세만 담는 프로그램이 남기는 빈 "Take 001")
 	sceneData.animationList = sceneData.animationList.filter((animation) => animation.channels.length > 0);
 	addRigidSkins(sceneData, objectRecordById);
@@ -207,6 +221,68 @@ function composeImageWarning(name) {
 }
 
 //==============================================================================
+// 되는 만큼만 읽은 것을 알릴 글. (읽지 않는 것의 종류마다 하나, 파일에 적힌 이름과 함께)
+//==============================================================================
+function listUnreadParts(sceneData, topNodeList, objectRecordById) {
+	const warningList = [];
+	const readName = (id) => readFbxObjectName(objectRecordById.get(id).properties[1]?.value ?? "");
+	const addWarning = (nameList, composeWarning) => {
+		if (nameList.length > 0) {
+			const restText = nameList.length > WARNING_NAME_COUNT ? ` (모두 ${nameList.length} 개)` : "";
+			warningList.push(composeWarning(nameList.slice(0, WARNING_NAME_COUNT).map((name) => `"${name}"`).join(", ") + restText));
+		}
+	};
+
+	const settingsRecord = topNodeList.find((node) => node.name === "GlobalSettings");
+	const [up, front, coord] = [["UpAxis", 1], ["FrontAxis", 2], ["CoordAxis", 0]].map(([name, defaultAxis]) => readAxis(settingsRecord, name, defaultAxis));
+	const right = crossAxes(up, front);
+	if (findProperty(settingsRecord, "CoordAxis") !== undefined && right.reduce((sum, value, index) => sum + value * coord[index], 0) < 0) {
+		warningList.push("왼손 좌표로 저장한 파일이다. 오른손 좌표로 읽어 좌우가 뒤집힌다");
+	}
+
+	const deformerIdList = System.Array.from(objectRecordById.keys()).filter((id) => objectRecordById.get(id).name === "Deformer");
+	const readDeformerType = (id) => objectRecordById.get(id).properties[2]?.value ?? "";
+	const shapeCountByChannel = new System.Map();
+	for (const connection of topNodeList.find((node) => node.name === "Connections").children) {
+		const [type, sourceId, destinationId] = connection.properties.map((property) => property.value);
+		const sourceRecord = objectRecordById.get(sourceId);
+		if (type === "OO" && sourceRecord !== undefined && sourceRecord.name === "Geometry" && sourceRecord.properties[2]?.value === "Shape") {
+			shapeCountByChannel.set(destinationId, (shapeCountByChannel.get(destinationId) ?? 0) + 1);
+		}
+	}
+	addWarning(deformerIdList.filter((id) => readDeformerType(id) === "BlendShapeChannel" && shapeCountByChannel.get(id) > 1).map(readName), (nameText) => `블렌드 셰이프 ${nameText} 의 사이 셰이프는 읽지 않는다. (마지막 셰이프만 쓴다)`);
+	addWarning(deformerIdList.filter((id) => !DEFORMER_TYPE_LIST.includes(readDeformerType(id))).map((id) => `${readName(id)} (${readDeformerType(id)})`), (nameText) => `디포머 ${nameText} 은(는) 읽지 않는 종류다`);
+	addWarning(sceneData.nodeList.filter((node) => (sceneData.geometryById.get(node.geometryId)?.morphTargets?.length ?? 0) > MORPH_TARGET_MAXIMUM).map((node) => node.name), (nameText) => `노드 ${nameText} 의 블렌드 셰이프는 앞의 ${MORPH_TARGET_MAXIMUM} 개만 그린다`);
+
+	const modelList = sceneData.nodeList.filter((node) => node.name !== FBX_PIVOT_NODE_NAME).map((node) => ({ node, record: objectRecordById.get(node.id) }));
+	addWarning(modelList.filter(({ record }) => readNumberProperty(record, "RotationOrder", 0) === SPHERIC_ROTATION_ORDER).map(({ node }) => node.name), (nameText) => `노드 ${nameText} 의 회전 차례 SphericXYZ 는 읽지 않는다. (XYZ 로 읽는다)`);
+	addWarning(modelList.filter(({ node, record }) => isScaleInheritedOtherwise(sceneData, node, record)).map(({ node }) => node.name), (nameText) => `노드 ${nameText} 의 InheritType 은 읽지 않는다. (부모의 크기를 부모의 축으로 그대로 물려받는다)`);
+	return warningList;
+}
+
+//==============================================================================
+// 부모의 크기를 엔진과 달리 물려받는 노드인지. (InheritType 2 는 부모의 크기를 받지 않고, 0 은 부모의 크기를 제 축으로 받는다)
+//==============================================================================
+function isScaleInheritedOtherwise(sceneData, node, record) {
+	const { nodeList, nodeIdToIndex, animationList } = sceneData;
+	const inheritType = readNumberProperty(record, "InheritType", 0);
+	const parentNode = nodeList[nodeIdToIndex.get(node.parentId)];
+	const pivotNode = parentNode !== undefined && parentNode.name === FBX_PIVOT_NODE_NAME ? parentNode : undefined;
+	const scaledNode = pivotNode !== undefined ? nodeList[nodeIdToIndex.get(pivotNode.parentId)] : parentNode;
+	if (scaledNode === undefined || (inheritType !== 0 && inheritType !== 2)) {
+		return false;
+	}
+	const listValues = (candidate, path) => animationList.flatMap((animation) => animation.channels).filter((channel) => nodeList[channel.nodeIndex] === candidate && channel.path === path).flatMap((channel) => System.Array.from(channel.values));
+	const scaleValues = [...scaledNode.scale, ...listValues(scaledNode, "scale")];
+	const isDifferent = (left, right) => System.Math.abs(left - right) > SCALE_TOLERANCE;
+	if (inheritType === 2) {
+		return scaleValues.some((value) => isDifferent(value, 1));
+	}
+	const isTurned = pivotNode !== undefined || [...node.rotationEulerDegrees, ...node.preRotationDegrees, ...listValues(node, "rotation")].some((value) => value !== 0);
+	return isTurned && scaleValues.some((value, index) => isDifferent(value, scaleValues[index - index % 3]));
+}
+
+//==============================================================================
 // 스킨이 없는 메시에 제 노드 하나만 따르는 스킨 붙이기. (역바인드 자리는 3ds Max 의 Geometric 이동, 회전, 배율)
 // - 지오메트리 하나를 노드 여럿이 나눠 쓰기도 하므로 노드마다 노드의 id 로 새 칸을 만든다. (FBX 의 id 는 파일 안에서 하나뿐이다)
 //==============================================================================
@@ -244,17 +320,12 @@ function addRigidSkins(sceneData, objectRecordById) {
 function addRootNode(sceneData, topNodeList) {
 	const record = topNodeList.find((node) => node.name === "GlobalSettings");
 	const unitScale = readNumberProperty(record, "UnitScaleFactor", 1) * METER_PER_CENTIMETER;
-	const readAxis = (name, defaultAxis) => {
-		const axis = readNumberProperty(record, name, defaultAxis);
-		const sign = readNumberProperty(record, name + "Sign", 1);
-		return [0, 1, 2].map((index) => index === axis ? sign : 0);
-	};
 	sceneData.nodeList.push({
 		id: 0,
 		name: "",
 		isBone: false,
 		translation: [0, 0, 0],
-		rotationEulerDegrees: readAxisRotation(readAxis("UpAxis", 1), readAxis("FrontAxis", 2)),
+		rotationEulerDegrees: readAxisRotation(readAxis(record, "UpAxis", 1), readAxis(record, "FrontAxis", 2)),
 		preRotationDegrees: [0, 0, 0],
 		scale: [unitScale, unitScale, unitScale],
 		geometryId: null,
@@ -267,6 +338,22 @@ function addRootNode(sceneData, topNodeList) {
 }
 
 //==============================================================================
+// GlobalSettings 의 축 하나. ([x, y, z], 한 칸만 1 이나 -1)
+//==============================================================================
+function readAxis(settingsRecord, name, defaultAxis) {
+	const axis = readNumberProperty(settingsRecord, name, defaultAxis);
+	const sign = readNumberProperty(settingsRecord, name + "Sign", 1);
+	return [0, 1, 2].map((index) => index === axis ? sign : 0);
+}
+
+//==============================================================================
+// 두 축의 외적.
+//==============================================================================
+function crossAxes(left, right) {
+	return [left[1] * right[2] - left[2] * right[1], left[2] * right[0] - left[0] * right[2], left[0] * right[1] - left[1] * right[0]];
+}
+
+//==============================================================================
 // 파일의 위와 앞을 +Y 와 +Z 로 돌리는 오일러 각. (도, X 먼저, 위와 앞이 곧지 않은 파일은 돌리지 않는다)
 //==============================================================================
 /**
@@ -275,7 +362,7 @@ function addRootNode(sceneData, topNodeList) {
  * @returns { Array<number> } [x, y, z] 도.
  */
 function readAxisRotation(up, front) {
-	const right = [up[1] * front[2] - up[2] * front[1], up[2] * front[0] - up[0] * front[2], up[0] * front[1] - up[1] * front[0]];
+	const right = crossAxes(up, front);
 	if (right.every((value) => value === 0)) {
 		return [0, 0, 0];
 	}

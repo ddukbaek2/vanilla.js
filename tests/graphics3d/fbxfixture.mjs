@@ -161,10 +161,11 @@ function createBoxNode(id, center, size, materialIndexList, toFileDirection, uni
  * @param { Buffer | null } [options.imageBytes] - 파일에 넣을 그림. (null 이면 바깥 파일이다)
  * @param { string } [options.imageFileName] - 저장한 기계의 그림 경로.
  * @param { string } [options.imageRelativeName] - 상대 경로.
+ * @param { object[] } [options.armRecordList] - 팔의 Properties70 에 더 적을 칸.
  * @param { boolean } [options.hasMesh] - false 면 메시 없이 노드와 클립만.
  * @returns { Buffer } 이진 FBX.
  */
-export function createTestFbx({ unitScaleFactor = 1, up = [0, 1, 0], front = [0, 0, 1], imageBytes = null, imageFileName = "C:\\work\\textures\\pattern.png", imageRelativeName = "textures\\pattern.png", hasMesh = true } = {}) {
+export function createTestFbx({ unitScaleFactor = 1, up = [0, 1, 0], front = [0, 0, 1], imageBytes = null, imageFileName = "C:\\work\\textures\\pattern.png", imageRelativeName = "textures\\pattern.png", armRecordList = [], hasMesh = true } = {}) {
 	const unitsPerMeter = 100 / (unitScaleFactor ?? 1);
 	const right = [up[1] * front[2] - up[2] * front[1], up[2] * front[0] - up[0] * front[2], up[0] * front[1] - up[1] * front[0]];
 	const toFileDirection = (vector) => [0, 1, 2].map((axis) => right[axis] * vector[0] + up[axis] * vector[1] + front[axis] * vector[2] + 0);
@@ -182,7 +183,7 @@ export function createTestFbx({ unitScaleFactor = 1, up = [0, 1, 0], front = [0,
 	const createNameNodes = (name) => [createNode(name, [writeText(imageFileName)]), createNode("RelativeFilename", [writeText(imageRelativeName)])];
 	const objectList = [
 		createModel(201, "Body", [createVectorRecord("Lcl Translation", toFilePosition([0, 0.5, 0]))]),
-		createModel(202, "Arm", [createVectorRecord("Lcl Translation", toFilePosition([0.3, 0.3, 0])), createVectorRecord("GeometricTranslation", toFilePosition([0.25, 0, 0]))]),
+		createModel(202, "Arm", [createVectorRecord("Lcl Translation", toFilePosition([0.3, 0.3, 0])), createVectorRecord("GeometricTranslation", toFilePosition([0.25, 0, 0])), ...armRecordList]),
 	];
 	const connectionList = [["OO", 201, 0], ["OO", 202, 201]];
 	if (hasMesh) {
