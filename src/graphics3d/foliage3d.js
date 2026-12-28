@@ -776,7 +776,7 @@ export class Foliage3D extends Object {
 			const description = drawable.meshDescription;
 			const skin = skinList[description.skinIndex];
 			const jointMatrixArray = skin !== undefined ? skin.jointMatrixArray : null;
-			const baked = Foliage3D.bakeVertices(description, jointMatrixArray);
+			const baked = Foliage3D.bakeVertices(description, jointMatrixArray, model);
 			const vertexCount = baked.positions.length / 3;
 			const indices = description.indices !== null && description.indices !== undefined ? description.indices : System.Uint32Array.from({ length: vertexCount }, (value, index) => index);
 			const builder = new MeshBuilder();
@@ -799,12 +799,14 @@ export class Foliage3D extends Object {
 	/**
 	 * @param { object } description 메시 서술.
 	 * @param { Float32Array | null } jointMatrixArray 관절 행렬. (없으면 그대로)
+	 * @param { SkinnedModel } model 노멀이 없는 메시의 노멀을 지을 모형.
 	 * @returns { { positions: Float32Array, normals: Float32Array } } 굳힌 꼭짓점.
 	 * @private
 	 */
-	static bakeVertices(description, jointMatrixArray) {
+	static bakeVertices(description, jointMatrixArray, model) {
 		const positions = System.Float32Array.from(description.positions);
-		const normals = System.Float32Array.from(description.normals);
+		const hasNormals = description.normals !== null && description.normals !== undefined && description.normals.length === positions.length;
+		const normals = System.Float32Array.from(hasNormals ? description.normals : model.generateSmoothNormals(description.positions, description.indices));
 		const joints = description.joints;
 		const weights = description.weights;
 		if (jointMatrixArray === null || joints === null || joints === undefined || weights === null || weights === undefined) {
@@ -816,7 +818,11 @@ export class Foliage3D extends Object {
 			for (let influence = 0; influence < 4; ++influence) {
 				const weight = weights[vertexIndex * 4 + influence];
 				const jointOffset = joints[vertexIndex * 4 + influence] * 16;
-				for (let column = 0; column < 4 && weight !== 0; ++column) {
+				// 없는 관절은 건너뛴다.
+				if (!(jointOffset + 16 <= jointMatrixArray.length) || weight === 0) {
+					continue;
+				}
+				for (let column = 0; column < 4; ++column) {
 					for (let row = 0; row < 3; ++row) {
 						matrix[column * 3 + row] += jointMatrixArray[jointOffset + column * 4 + row] * weight;
 					}
