@@ -11,11 +11,12 @@ import { hasViewerText, readViewerText } from "./viewertext.js";
 // 전역 상수 목록.
 //==============================================================================
 const TOAST_MILLISECONDS = 5200;
+const TERRAIN_HEIGHT_LIMIT = 10000; // 높이 범위에 적을 수 있는 끝. (미터)
 const SHORTCUT_GROUP_LIST = [
 	{ textName: "shortcutTools", rowList: [["Q", "tool.look"], ["W", "tool.move"], ["E", "tool.rotate"], ["R", "tool.scale"], ["B", "tool.terrain"], ["P", "tool.foliage"], ["X", "toggleLocal"], ["V", "shortcutVertex"], ["Ctrl", "shortcutSnap"], ["Alt", "shortcutDuplicateDrag"], ["Shift", "shortcutAddSelection"]] },
 	{ textName: "shortcutEdit", rowList: [["Ctrl+Z", "undo"], ["Ctrl+Shift+Z", "redo"], ["Ctrl+D", "duplicate"], ["Ctrl+Shift+D", "repeatDuplicate"], ["Delete", "delete"], ["Ctrl+A", "selectAll"], ["F2", "rename"], ["Ctrl+G", "group"], ["Ctrl+Shift+G", "ungroup"], ["End", "dropToFloor"], ["H", "toggleVisible"]] },
 	{ textName: "shortcutView", rowList: [["shortcutLeftDrag", "shortcutSelect"], ["shortcutAltDrag", "shortcutOrbit"], ["shortcutRightDrag", "shortcutFly"], ["shortcutMiddleDrag", "shortcutPan"], ["shortcutWheel", "shortcutZoom"], ["F", "frameSelection"], ["Home", "frameAll"], ["G", "toggleGrid"], ["C", "toggleColliders"], ["N", "toggleNavigation"], ["T", "walk"], ["Tab", "toggleViewMode"], ["Space", "togglePlaying"]] },
-	{ textName: "shortcutTerrain", rowList: [["1 2 3 4 5", "shortcutBrush"], ["[ ]", "brushRadius"], ["- =", "brushStrength"], [", .", "brushFalloff"], ["shortcutShiftDrag", "shortcutLower"], ["shortcutShiftClick", "shortcutPickHeight"]] },
+	{ textName: "shortcutTerrain", rowList: [["1 2 3 4 5 6", "shortcutBrush"], ["[ ]", "brushRadius"], ["- =", "brushStrength"], [", .", "brushFalloff"], ["shortcutShiftDrag", "shortcutLower"], ["shortcutShiftClick", "shortcutPickHeight"]] },
 	{ textName: "shortcutFoliage", rowList: [["1 2 3 4", "shortcutFoliageBrush"], ["[ ]", "brushRadius"], ["- =", "foliageStrength"], [", .", "brushFalloff"], ["shortcutShiftDrag", "shortcutFoliageErase"], ["shortcutShiftClick", "shortcutFoliageAdd"], ["Delete", "shortcutFoliageDelete"]] },
 	{ textName: "file", rowList: [["Alt+N", "newScene"], ["Ctrl+O", "openFiles"], ["Ctrl+S", "save"], ["Ctrl+Shift+S", "saveAs"], ["?", "shortcuts"]] },
 ];
@@ -93,14 +94,11 @@ export function askUnsaved(sceneName) {
 export async function askTerrain(readIsHidden) {
 	const settings = { width: 200, depth: 200, resolution: 257, isSceneFitted: true };
 	const guide = createElement("p", "dialogGuide");
-	const format = (value) => System.Math.round(value).toLocaleString("en");
 	const refresh = () => {
-		const cellCount = settings.resolution - 1;
-		const byteCount = settings.resolution * settings.resolution * 4 + cellCount * cellCount * 4;
 		const isHidden = readIsHidden(System.Math.max(settings.width, settings.depth));
 		fitRow.hidden = !isHidden;
 		fitGuide.hidden = !isHidden;
-		guide.textContent = readViewerText("terrainGuide", [System.String(System.Number((System.Math.max(settings.width, settings.depth) / cellCount).toPrecision(2))), format(cellCount * cellCount * 2), (byteCount / 1024 / 1024).toFixed(1)]);
+		guide.textContent = readTerrainGuide(settings) + " " + readViewerText("terrainGuideLater");
 	};
 	const fitField = new ToggleField({
 		label: readViewerText("fitSceneToTerrain"),
@@ -110,7 +108,118 @@ export async function askTerrain(readIsHidden) {
 		},
 	});
 	fitField.setValue(settings.isSceneFitted);
-	const createRow = (textName, field) => createElement("div", "row", { "data-row": textName }, [createElement("span", "rowLabel", { text: readViewerText(textName) }), createElement("div", "rowField", {}, [field.getElement()])]);
+	const fitRow = createDialogRow("fitSceneToTerrain", fitField);
+	const fitGuide = createElement("p", "dialogGuide", { text: readViewerText("terrainFitGuide") });
+	refresh();
+	const body = createElement("div", "dialogBody terrainBody", {}, [...createTerrainSizeRows(settings, TERRAIN_RESOLUTION_LIST, refresh), guide, fitRow, fitGuide]);
+	const dialog = openDialog({
+		title: readViewerText("createTerrainTitle"), className: "narrow", body: body,
+		buttonList: [{ text: readViewerText("cancel"), value: null }, { text: readViewerText("create"), value: true, isPrimary: true }],
+	});
+	dialog.element.querySelector(".primary").focus(); // Enter 로 바로 만든다.
+	return await dialog.promise === true ? settings : null;
+}
+
+//==============================================================================
+// 만든 지형의 크기, 해상도, 높이 범위를 다시 묻기. (그만두면 null)
+//==============================================================================
+/**
+ * @param { TerrainData } terrainData - 지금 지형 자료.
+ * @returns { Promise<object | null> } TerrainData.createResized 에 줄 값. ({ width, depth, resolution, isStretched, heightScale, heightOffset })
+ */
+export async function askTerrainResize(terrainData) {
+	const range = terrainData.readHeightRange();
+	const settings = { width: terrainData.getWidth(), depth: terrainData.getDepth(), resolution: terrainData.getResolution(), isStretched: false, minimumHeight: range.minimum, maximumHeight: range.maximum };
+	const isFlat = range.maximum - range.minimum < 1e-6;
+	const guide = createElement("p", "dialogGuide");
+	const modeGuide = createElement("p", "dialogGuide");
+	const refresh = () => {
+		guide.textContent = readTerrainGuide(settings);
+		const isSizeKept = settings.width === terrainData.getWidth() && settings.depth === terrainData.getDepth();
+		modeRow.hidden = isSizeKept;
+		modeGuide.hidden = isSizeKept;
+		modeGuide.textContent = readViewerText(settings.isStretched ? "terrainStretchedGuide" : "terrainExtendedGuide");
+	};
+	const modeField = new SelectField({
+		label: readViewerText("terrainSizeMode"), readItems: () => [{ value: false, text: readViewerText("terrainExtended") }, { value: true, text: readViewerText("terrainStretched") }],
+		change: (value) => {
+			settings.isStretched = value;
+			modeField.setValue(value);
+			refresh();
+		},
+	});
+	modeField.setValue(settings.isStretched);
+	const modeRow = createDialogRow("terrainSizeMode", modeField);
+	// 두 끝의 높이는 엇갈리지 않는다. (평평한 땅은 한 높이라 낮은 쪽만 묻는다)
+	const createHeightRow = (textName, name) => {
+		const field = new NumberField({
+			label: readViewerText(textName), step: 0.1, digitCount: 2, unit: "m",
+			input: (value) => {
+				const limited = System.Math.min(System.Math.max(value, -TERRAIN_HEIGHT_LIMIT), TERRAIN_HEIGHT_LIMIT);
+				settings[name] = isFlat ? limited : (name === "minimumHeight" ? System.Math.min(limited, settings.maximumHeight) : System.Math.max(limited, settings.minimumHeight));
+			},
+			commit: () => field.setValue(settings[name]),
+		});
+		field.setValue(settings[name]);
+		return createDialogRow(textName, field);
+	};
+	const resolutionList = [...new System.Set([...TERRAIN_RESOLUTION_LIST, settings.resolution])].sort((first, second) => first - second);
+	const heightRowList = isFlat ? [createHeightRow("terrainHeight", "minimumHeight")] : [createHeightRow("terrainMinimumHeight", "minimumHeight"), createHeightRow("terrainMaximumHeight", "maximumHeight")];
+	refresh();
+	const body = createElement("div", "dialogBody terrainBody", {}, [...createTerrainSizeRows(settings, resolutionList, refresh), guide, modeRow, modeGuide, ...heightRowList]);
+	const dialog = openDialog({
+		title: readViewerText("resizeTerrain"), className: "narrow", body: body,
+		buttonList: [{ text: readViewerText("cancel"), value: null }, { text: readViewerText("apply"), value: true, isPrimary: true }],
+	});
+	dialog.element.querySelector(".primary").focus();
+	if (await dialog.promise !== true) {
+		return null;
+	}
+	const heightScale = isFlat ? 1 : (settings.maximumHeight - settings.minimumHeight) / (range.maximum - range.minimum);
+	return { width: settings.width, depth: settings.depth, resolution: settings.resolution, isStretched: settings.isStretched, heightScale: heightScale, heightOffset: settings.minimumHeight - range.minimum * heightScale };
+}
+
+//==============================================================================
+// 고른 물체 아래의 폴리지를 지울 범위 묻기. (지워질 수를 바로 보인다, 그만두면 null)
+//==============================================================================
+/**
+ * @param { { heightAbove: number, margin: number } } firstSettings - 처음 값. (앞서 쓴 값)
+ * @param { Function } readCount - (값) => 지워질 수.
+ * @returns { Promise<object | null> } { heightAbove, margin }. (FoliageData.findInstancesUnderTriangles 의 값)
+ */
+export async function askClearFoliage(firstSettings, readCount) {
+	const settings = { ...firstSettings };
+	const count = createElement("p", "dialogText clearCount");
+	const refresh = () => {
+		const value = readCount(settings);
+		count.textContent = value > 0 ? readViewerText("clearFoliageCount", [value.toLocaleString("en")]) : readViewerText("clearFoliageNone");
+		dialog.element.querySelector(".danger").disabled = value === 0;
+	};
+	const createRow = (textName, name, options) => {
+		const field = new NumberField({
+			...options, label: readViewerText(textName), digitCount: 2, unit: "m", minimum: 0, isLimited: true,
+			input: (value) => {
+				settings[name] = System.Math.max(value, 0);
+				refresh();
+			},
+			commit: () => field.setValue(settings[name]),
+		});
+		field.setValue(settings[name]);
+		return createDialogRow(textName, field);
+	};
+	const body = createElement("div", "dialogBody terrainBody", {}, [createRow("clearHeight", "heightAbove", { step: 0.1 }), createRow("clearMargin", "margin", { step: 0.05 }), createElement("p", "dialogGuide", { text: readViewerText("clearFoliageGuide") }), count]);
+	const dialog = openDialog({
+		title: readViewerText("clearFoliageUnder"), className: "narrow", body: body,
+		buttonList: [{ text: readViewerText("cancel"), value: null }, { text: readViewerText("delete"), value: true, isDangerous: true }],
+	});
+	refresh();
+	return await dialog.promise === true ? settings : null;
+}
+
+//==============================================================================
+// 지형 창의 줄들. (settings 의 width, depth, resolution 을 바꾸고 refresh 를 부른다)
+//==============================================================================
+function createTerrainSizeRows(settings, resolutionList, refresh) {
 	const createSizeRow = (textName, name) => {
 		const field = new NumberField({
 			label: readViewerText(textName), step: 1, digitCount: 1, unit: "m", minimum: TERRAIN_SIZE_RANGE[0], isLimited: true,
@@ -121,10 +230,10 @@ export async function askTerrain(readIsHidden) {
 			commit: () => field.setValue(settings[name]),
 		});
 		field.setValue(settings[name]);
-		return createRow(textName, field);
+		return createDialogRow(textName, field);
 	};
 	const resolutionField = new SelectField({
-		label: readViewerText("terrainResolution"), readItems: () => TERRAIN_RESOLUTION_LIST.map((resolution) => ({ value: resolution, text: `${resolution} x ${resolution}` })),
+		label: readViewerText("terrainResolution"), readItems: () => resolutionList.map((resolution) => ({ value: resolution, text: `${resolution} x ${resolution}` })),
 		change: (value) => {
 			settings.resolution = value;
 			resolutionField.setValue(value);
@@ -132,16 +241,17 @@ export async function askTerrain(readIsHidden) {
 		},
 	});
 	resolutionField.setValue(settings.resolution);
-	const fitRow = createRow("fitSceneToTerrain", fitField);
-	const fitGuide = createElement("p", "dialogGuide", { text: readViewerText("terrainFitGuide") });
-	refresh();
-	const body = createElement("div", "dialogBody terrainBody", {}, [createSizeRow("terrainWidth", "width"), createSizeRow("terrainDepth", "depth"), createRow("terrainResolution", resolutionField), guide, fitRow, fitGuide]);
-	const dialog = openDialog({
-		title: readViewerText("createTerrainTitle"), className: "narrow", body: body,
-		buttonList: [{ text: readViewerText("cancel"), value: null }, { text: readViewerText("create"), value: true, isPrimary: true }],
-	});
-	dialog.element.querySelector(".primary").focus(); // Enter 로 바로 만든다.
-	return await dialog.promise === true ? settings : null;
+	return [createSizeRow("terrainWidth", "width"), createSizeRow("terrainDepth", "depth"), createDialogRow("terrainResolution", resolutionField)];
+}
+
+function createDialogRow(textName, field) {
+	return createElement("div", "row", { "data-row": textName }, [createElement("span", "rowLabel", { text: readViewerText(textName) }), createElement("div", "rowField", {}, [field.getElement()])]);
+}
+
+function readTerrainGuide(settings) {
+	const cellCount = settings.resolution - 1;
+	const byteCount = settings.resolution * settings.resolution * 4 + cellCount * cellCount * 4;
+	return readViewerText("terrainGuide", [System.String(System.Number((System.Math.max(settings.width, settings.depth) / cellCount).toPrecision(2))), System.Math.round(cellCount * cellCount * 2).toLocaleString("en"), (byteCount / 1024 / 1024).toFixed(1)]);
 }
 
 //==============================================================================

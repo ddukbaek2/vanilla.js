@@ -38,6 +38,7 @@
 - 지형에 구멍을 뚫는다. TerrainData.paintHoles 와 setHole 로 뚫고 Terrain3D.updateHoles, SceneObject3D.updateTerrainHoles 로 올린다. 동굴과 지하의 입구에 쓴다. 뚫린 칸은 그림과 그림자, 광선, 충돌, 길 찾기, 뿌리기에서 모두 없는 땅이고, 구멍이 없는 지형의 그림과 파일은 전과 같다.
 - 만든 뒤에 지형의 해상도, 크기, 높이 범위를 바꾼다. TerrainData.createResized 가 모양을 지켜 새 자료를 짓고, SceneObject3D.setTerrainData 가 씬의 지형을 그것으로 바꾸고 심은 것을 새 높이에 다시 붙인다.
 - 심은 풀을 비울 자리를 찾는다. SceneObject3D.findFoliageUnder 는 집이나 길 같은 물체의 아래와 속에 든 것, FoliageData.findUnsupportedInstances 는 구멍처럼 땅이 없어진 자리의 것, FoliageData.findUnfitInstances 는 나중에 길을 칠해 종류의 조건에 맞지 않게 된 것의 번호를 준다. removeInstances 로 지우고 되돌릴 수 있다.
+- 씬 에디터의 지형 붓에 구멍(6)을 더했다. 끌면 뚫리고 Shift 로 메운다. 지형 정보의 '크기와 해상도 바꾸기'로 만든 뒤에도 크기, 해상도, 높이 범위를 바꾼다. 심은 것은 새 땅에 다시 붙고, 땅이 없어진 자리의 것은 지워진다. 고른 집, 길, 바위의 '아래 폴리지 지우기'와 폴리지의 '조건 밖 지우기'로 풀을 비운다. 모두 실행 취소가 된다.
 
 ## 고친 것
 

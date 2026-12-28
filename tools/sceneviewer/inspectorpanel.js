@@ -129,7 +129,7 @@ export class InspectorPanel {
 				}
 				const modelKey = object.model !== undefined ? `${object.model} ${this.#findModel(key) !== null}` : "";
 				const prefabKey = object.prefab !== undefined ? `${object.prefab} ${this.#document.hasMissingFile(object)}` : "";
-				const terrainKey = object.terrain !== undefined ? `${this.#readTerrainLayers(object).length} ${this.#viewport.getTool("terrain").getSettings().layerIndex} ${this.#document.readTerrainData(key) !== null} ${object.terrain.materialType}` : "";
+				const terrainKey = object.terrain !== undefined ? `${this.#readTerrainLayers(object).length} ${this.#viewport.getTool("terrain").getSettings().layerIndex} ${this.#readTerrainSizeKey(key)} ${object.terrain.materialType}` : "";
 				const foliageKey = object.foliage !== undefined ? this.#readFoliageKey(object) : "";
 				return `${id} ${modelKey} ${prefabKey} ${terrainKey} ${foliageKey} ${object.mesh !== undefined ? object.mesh.type : ""} ${object.light !== undefined ? object.light.type : ""} ${object.material} ${object.navigationVolume !== undefined} ${System.JSON.stringify(System.Object.keys(object.userData !== undefined ? object.userData : {}))}`;
 			}
@@ -630,6 +630,8 @@ export class InspectorPanel {
 			{ icon: "floor", text: readViewerText("dropToFloor"), title: readViewerText("dropToFloorHint"), click: () => this.#handlers.execute("dropToFloor") },
 			{ icon: "focus", text: readViewerText("frame"), title: readViewerText("frameHint"), click: () => this.#handlers.execute("fitModel") },
 		]);
+		// 폴리지가 있는 씬에서만. (집이나 길을 놓은 자리의 풀을 비운다)
+		this.#addButtons(parent, [{ icon: "trash", text: readViewerText("clearFoliageUnder") + "...", title: readViewerText("clearFoliageUnderHint"), click: () => this.#handlers.execute("clearFoliageUnder") }], () => readList(this.#document.getData(), "objects").some((object) => object.foliage !== undefined));
 	}
 
 	#readEuler(base) {
@@ -943,6 +945,11 @@ export class InspectorPanel {
 			this.#addInfo(info, "terrainFile", () => this.#readShared(["terrain", "file"], ""));
 			this.#addInfo(info, "terrainSize", () => readData() !== null ? `${roundValue(readData().getWidth(), 2)} x ${roundValue(readData().getDepth(), 2)} m` : "");
 			this.#addInfo(info, "terrainResolution", () => readData() !== null ? `${readData().getResolution()} x ${readData().getResolution()}` : "");
+			this.#addInfo(info, "terrainHeightRange", () => {
+				const range = readData() !== null ? readData().readHeightRange() : null;
+				return range !== null ? `${roundValue(range.minimum, 2)} ~ ${roundValue(range.maximum, 2)} m` : "";
+			});
+			this.#addButtons(info, [{ icon: "scale", text: readViewerText("resizeTerrain") + "...", title: readViewerText("resizeTerrainHint"), click: () => this.#handlers.execute("resizeTerrain", nameList[0]) }], () => readData() !== null);
 		}
 	}
 
@@ -959,7 +966,7 @@ export class InspectorPanel {
 		this.#refreshList.push(() => {
 			const { brush } = readSettings();
 			buttonList.forEach((button) => setPressed(button, readIsBrushing() && button.getAttribute("data-brush") === brush));
-			hint.textContent = readViewerText("brushHint." + brush);
+			hint.textContent = readViewerText("brushHint." + brush, [System.String(System.Number(System.Math.max(terrainData.getCellWidth(), terrainData.getCellDepth()).toPrecision(2)))]);
 		});
 		const addSetting = (textName, name, options) => {
 			const field = new NumberField({ ...options, label: readViewerText(textName), input: (value) => this.#handlers.changeBrush({ [name]: value }), commit: () => {} });
@@ -967,13 +974,19 @@ export class InspectorPanel {
 		};
 		const halfSize = System.Math.max(terrainData.getWidth(), terrainData.getDepth()) / 2;
 		addSetting("brushRadius", "radius", { minimum: BRUSH_RADIUS_RANGE[0], maximum: System.Math.min(halfSize, BRUSH_RADIUS_RANGE[1]), isLimited: true, step: 0.1, unit: "m" });
-		addSetting("brushStrength", "strength", { minimum: 0.01, maximum: 1, isLimited: true, step: 0.01 });
-		addSetting("brushFalloff", "falloff", { minimum: 0, maximum: 1, isLimited: true, step: 0.01 });
+		const isSoft = () => readSettings().brush !== "hole"; // 칸은 뚫리거나 막히거나 둘 중 하나다.
+		addSetting("brushStrength", "strength", { minimum: 0.01, maximum: 1, isLimited: true, step: 0.01, isShown: isSoft });
+		addSetting("brushFalloff", "falloff", { minimum: 0, maximum: 1, isLimited: true, step: 0.01, isShown: isSoft });
 		addSetting("brushNoiseSize", "noiseSize", { minimum: 0.5, maximum: System.Math.min(halfSize, 100), isLimited: true, step: 0.1, unit: "m", isShown: () => readSettings().brush === "noise" });
 		addSetting("brushLevelHeight", "levelHeight", {
 			step: 0.05, digitCount: 2, unit: "m", isShown: () => readSettings().brush === "level" && readSettings().levelHeight !== null,
 			extraList: [createButton({ icon: "close", title: readViewerText("clearLevelHeight"), className: "clearButton", click: () => this.#handlers.changeBrush({ levelHeight: null }) })],
 		});
+	}
+
+	#readTerrainSizeKey(name) {
+		const terrainData = this.#document.readTerrainData(name);
+		return terrainData !== null ? `${terrainData.getResolution()} ${terrainData.getWidth()} ${terrainData.getDepth()}` : "";
 	}
 
 	#readTerrainLayers(object) {
@@ -1069,7 +1082,7 @@ export class InspectorPanel {
 			readItems: () => [{ value: undefined, text: readViewerText("foliageSurfaceNone") }, ...readList(this.#document.getData(), "objects").filter((entry) => isShapedObject(entry) && entry.foliage === undefined).map((entry) => ({ value: entry.name, text: entry.name }))], defaultValue: undefined,
 		});
 		if (isSingle) {
-			this.#addButtons(ground, [{ icon: "floor", text: readViewerText("snapFoliage"), title: readViewerText("snapFoliageHint"), click: () => this.#handlers.execute("snapFoliage", name) }], () => this.#readShared(["foliage", "surface"], undefined) !== undefined);
+			this.#addButtons(ground, [{ icon: "floor", text: readViewerText("snapFoliage"), title: readViewerText("snapFoliageHint"), click: () => this.#handlers.execute("snapFoliage", name) }, { icon: "trash", text: readViewerText("clearUnfitFoliage"), title: readViewerText("clearUnfitFoliageHint"), click: () => this.#handlers.execute("clearUnfitFoliage", name) }], () => this.#readShared(["foliage", "surface"], undefined) !== undefined);
 		}
 		const drawing = this.#addSection("drawing");
 		this.#addToggle(drawing, "castsShadow", ["drawOptions", "castsShadow"], { readIsOn: (value) => value !== false, isOnRemoved: true, offValue: false });

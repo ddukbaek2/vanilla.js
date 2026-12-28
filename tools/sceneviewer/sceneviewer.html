@@ -1013,6 +1013,7 @@
   var BYTES_MAGIC = [86, 84, 69, 82];
   var BYTES_VERSION = 1;
   var BYTES_HEADER_LENGTH = 40;
+  var BYTES_FLAG_HOLES = 1;
   var NOISE_OCTAVE_COUNT = 4;
   var NOISE_GRADIENTS = [1, 0, -1, 0, 0, 1, 0, -1, 1, 1, -1, 1, 1, -1, -1, -1];
   var PAINT_MINIMUM_STRENGTH = 0.02;
@@ -1125,6 +1126,11 @@
     /** @private @type { Uint8Array } */
     #weights;
     // 레이어 넷이 RGBA 한 장, 장이 차례로 이어진다.
+    /** @private @type { Uint8Array | null } */
+    #holes;
+    // 칸마다 하나, 뚫렸으면 1. (뚫린 칸이 없으면 null)
+    /** @private @type { number } */
+    #holeCount;
     //==============================================================================
     // 생성. (create, createFromHeightSamples, createFromBytes 가 만든다)
     //==============================================================================
@@ -1146,6 +1152,8 @@
       for (let texel = 0; texel < texelCount; ++texel) {
         this.#weights[texel * 4] = WEIGHT_TOTAL;
       }
+      this.#holes = null;
+      this.#holeCount = 0;
     }
     //==============================================================================
     // 만들기. (정적, 높이 0 의 평평한 땅에 레이어 0)
@@ -1260,6 +1268,15 @@
       }
       const weightOffset = BYTES_HEADER_LENGTH + heights.length * 4;
       terrainData.#weights.set(bytes.subarray(weightOffset, weightOffset + terrainData.#weights.length));
+      if (view.getUint32(20, true) === BYTES_FLAG_HOLES) {
+        const holeOffset = weightOffset + terrainData.#weights.length;
+        const cellCount = (terrainData.#resolution - 1) * (terrainData.#resolution - 1);
+        for (let cell = 0; cell < cellCount; ++cell) {
+          if ((bytes[holeOffset + (cell >> 3)] >> (cell & 7) & 1) !== 0) {
+            terrainData.writeHoleCell(cell, true);
+          }
+        }
+      }
       return terrainData;
     }
     //==============================================================================
@@ -1275,10 +1292,107 @@
       const resolution = view.getUint32(8, true);
       const layerCount = view.getUint32(12, true);
       const weightResolution = view.getUint32(16, true);
-      if (byteLength !== BYTES_HEADER_LENGTH + resolution * resolution * 4 + weightResolution * weightResolution * 4 * readSliceCount(layerCount)) {
+      const flags = view.getUint32(20, true);
+      if (flags !== 0 && flags !== BYTES_FLAG_HOLES) {
+        return null;
+      }
+      const holeLength = flags === BYTES_FLAG_HOLES ? System5.Math.ceil((resolution - 1) * (resolution - 1) / 8) : 0;
+      if (byteLength !== BYTES_HEADER_LENGTH + resolution * resolution * 4 + weightResolution * weightResolution * 4 * readSliceCount(layerCount) + holeLength) {
         return null;
       }
       return _TerrainData.create({ resolution, width: view.getFloat64(24, true), depth: view.getFloat64(32, true), layerCount, weightResolution });
+    }
+    //==============================================================================
+    // 크기, 해상도, 높이 범위를 바꾼 새 자료 짓기. (이 자료는 그대로다, 유니티 Terrain Settings 의 Mesh Resolution 자리)
+    // - 높이는 그리는 면(칸마다 삼각형 둘) 위에서 다시 읽는다. 그래서 해상도를 두 배, 네 배로 올리면 면이 꼭 그대로다. 레이어 무게는 부드럽게 다시 뽑고 칸마다의 합은 255 로 남는다. 구멍은 새 칸의 가운데가 든 칸을 따른다.
+    // - isStretched 가 true(기본)면 땅 모양이 새 크기에 맞춰 늘고 줄어든다. false 면 미터가 그대로라 모양이 제자리에 남고, 넓어진 +x 와 +z 쪽은 가장자리의 높이와 무게가 이어지며, 좁아진 쪽은 잘린다.
+    // - 그 위에 심은 것은 FoliageData.snapToSurface 로 새 높이에 다시 붙인다. 그리는 Terrain3D 와 충돌 모양은 새로 짓는다.
+    //==============================================================================
+    /**
+     * @param { object } [options] 바꿀 값. ({ resolution, width, depth, weightResolution (주지 않으면 resolution 과 같은 배율로), isStretched = true, heightScale = 1 (높이에 곱할 값), heightOffset = 0 (곱한 뒤 더할 미터) }, 주지 않은 칸은 지금 값)
+     * @returns { TerrainData | null } 새 지형 자료. (값이 맞지 않으면 null)
+     * @example <caption>두 배 촘촘하게, 그리고 옆으로 넓히기</caption>
+     * import { TerrainData } from "./vanilla.js";
+     * const terrainData = TerrainData.create({ resolution: 65, width: 64, depth: 64 });
+     * terrainData.raiseHeights({ x: 20, z: 20, radius: 10, strength: 4 });
+     * const fineData = terrainData.createResized({ resolution: 129 });
+     * const wideData = terrainData.createResized({ resolution: 129, width: 128, depth: 128, isStretched: false });
+     * console.log(fineData.readHeight(20, 20), wideData.readHeight(20, 20), wideData.getWidth());
+     */
+    createResized(options = {}) {
+      const previousResolution = this.#resolution;
+      const resolution = options.resolution !== void 0 ? options.resolution : previousResolution;
+      if (!isTerrainResolution(resolution)) {
+        return null;
+      }
+      const width = options.width !== void 0 ? options.width : this.#width;
+      const depth = options.depth !== void 0 ? options.depth : this.#depth;
+      const scaledWeightResolution = System5.Math.floor(this.#weightResolution * (resolution - 1) / (previousResolution - 1));
+      const weightResolution = options.weightResolution !== void 0 ? options.weightResolution : System5.Math.min(System5.Math.max(scaledWeightResolution, 1), TERRAIN_MAXIMUM_RESOLUTION);
+      const heightScale = options.heightScale !== void 0 ? options.heightScale : 1;
+      const heightOffset = options.heightOffset !== void 0 ? options.heightOffset : 0;
+      const terrainData = _TerrainData.create({ resolution, width, depth, layerCount: this.#layerCount, weightResolution });
+      if (terrainData === null || !System5.Number.isFinite(heightScale) || !System5.Number.isFinite(heightOffset)) {
+        return null;
+      }
+      const spanX = options.isStretched !== false ? 1 : width / this.#width;
+      const spanZ = options.isStretched !== false ? 1 : depth / this.#depth;
+      const lastPoint = previousResolution - 1;
+      const pointRatio = lastPoint / (resolution - 1);
+      for (let row = 0; row < resolution; ++row) {
+        const gridZ = System5.Math.min(row * pointRatio * spanZ, lastPoint);
+        for (let column = 0; column < resolution; ++column) {
+          const height = System5.Math.fround(this.readGridHeight(System5.Math.min(column * pointRatio * spanX, lastPoint), gridZ) * heightScale + heightOffset);
+          if (!System5.Number.isFinite(height)) {
+            return null;
+          }
+          terrainData.#heights[row * resolution + column] = height;
+        }
+      }
+      this.writeResizedWeights(terrainData, spanX, spanZ);
+      if (this.#holes !== null) {
+        for (let row = 0; row < resolution - 1; ++row) {
+          const previousRow = System5.Math.floor((row + 0.5) * pointRatio * spanZ);
+          for (let column = 0; column < resolution - 1; ++column) {
+            if (this.isHole(System5.Math.floor((column + 0.5) * pointRatio * spanX), previousRow)) {
+              terrainData.writeHoleCell(row * (resolution - 1) + column, true);
+            }
+          }
+        }
+      }
+      return terrainData;
+    }
+    //==============================================================================
+    // 새 자료의 무게를 다시 뽑아 쓰기. (칸 가운데끼리 부드럽게, 칸마다의 합은 255)
+    //==============================================================================
+    /**
+     * @param { TerrainData } terrainData 새 자료.
+     * @param { number } spanX 새 자료의 x 쪽 길이가 앞 자료의 몇 배를 덮는지.
+     * @param { number } spanZ 새 자료의 z 쪽 길이가 앞 자료의 몇 배를 덮는지.
+     * @private
+     */
+    writeResizedWeights(terrainData, spanX, spanZ) {
+      const previousResolution = this.#weightResolution;
+      const weightResolution = terrainData.#weightResolution;
+      if (previousResolution === weightResolution && spanX === 1 && spanZ === 1) {
+        terrainData.#weights.set(this.#weights);
+        return;
+      }
+      const lastTexel = previousResolution - 1;
+      const texelRatio = previousResolution / weightResolution;
+      const values = new System5.Float64Array(TERRAIN_MAXIMUM_LAYERS);
+      for (let row = 0; row < weightResolution; ++row) {
+        const texelZ = System5.Math.min(System5.Math.max((row + 0.5) * texelRatio * spanZ - 0.5, 0), lastTexel);
+        for (let column = 0; column < weightResolution; ++column) {
+          const texelX = System5.Math.min(System5.Math.max((column + 0.5) * texelRatio * spanX - 0.5, 0), lastTexel);
+          let sum = 0;
+          for (let layer = 0; layer < this.#layerCount; ++layer) {
+            values[layer] = this.readTexelWeight(layer, texelX, texelZ);
+            sum += values[layer];
+          }
+          terrainData.writeSharedWeights(row * weightResolution + column, values, this.#layerCount, -1, sum, WEIGHT_TOTAL);
+        }
+      }
     }
     //==============================================================================
     // 두 네모를 두르는 네모. (정적, 붓질 하나가 여러 번 바꾼 네모를 모을 때)
@@ -1516,6 +1630,135 @@
       return region;
     }
     //==============================================================================
+    // 뚫린 칸이 있는지.
+    //==============================================================================
+    /**
+     * @returns { boolean } 하나라도 있으면 true.
+     */
+    hasHoles() {
+      return this.#holeCount > 0;
+    }
+    //==============================================================================
+    // 구멍 전체 반환. (쥔 배열 그대로, 고치는 것은 setHole, writeHoles, paintHoles 로 한다)
+    //==============================================================================
+    /**
+     * @returns { Uint8Array | null } 칸마다 하나, 뚫렸으면 1. (칸 (column, row) 는 row * (resolution - 1) + column, 뚫린 칸이 없으면 null)
+     */
+    getHoles() {
+      return this.#holes;
+    }
+    //==============================================================================
+    // 칸이 뚫렸는지.
+    //==============================================================================
+    /**
+     * @param { number } column x 쪽 칸 번호. (0 ~ resolution - 2)
+     * @param { number } row z 쪽 칸 번호.
+     * @returns { boolean } 뚫렸으면 true. (밖이면 false)
+     */
+    isHole(column, row) {
+      const cellCount = this.#resolution - 1;
+      return this.#holes !== null && column >= 0 && column < cellCount && row >= 0 && row < cellCount && this.#holes[row * cellCount + column] === 1;
+    }
+    //==============================================================================
+    // 자리가 뚫렸는지. (그 자리에 땅의 면이 없는지)
+    //==============================================================================
+    /**
+     * @param { number } x 지형 기준 x. (미터)
+     * @param { number } z 지형 기준 z. (미터)
+     * @returns { boolean } 뚫렸으면 true. (지형 밖이면 false)
+     * @example <caption>지하로 들어가는 자리인지</caption>
+     * import { TerrainData } from "./vanilla.js";
+     * const terrainData = TerrainData.create({ resolution: 65, width: 64, depth: 64 });
+     * terrainData.paintHoles({ x: 32, z: 32, radius: 3 });
+     * console.log(terrainData.isHoleAt(32, 32), terrainData.isHoleAt(10, 10));
+     */
+    isHoleAt(x, z) {
+      if (this.#holes === null || !this.contains(x, z)) {
+        return false;
+      }
+      const lastCell = this.#resolution - 2;
+      return this.isHole(System5.Math.min(System5.Math.floor(x / this.#width * (this.#resolution - 1)), lastCell), System5.Math.min(System5.Math.floor(z / this.#depth * (this.#resolution - 1)), lastCell));
+    }
+    //==============================================================================
+    // 칸 하나 뚫거나 메우기.
+    //==============================================================================
+    /**
+     * @param { number } column x 쪽 칸 번호. (0 ~ resolution - 2)
+     * @param { number } row z 쪽 칸 번호.
+     * @param { boolean } [isHole] 뚫으면 true, 메우면 false. (기본 true)
+     * @returns { { column: number, row: number, columnCount: number, rowCount: number } | null } 칸의 네모. (Terrain3D.updateHoles 에 넘긴다, 밖이면 null)
+     */
+    setHole(column, row, isHole = true) {
+      const cellCount = this.#resolution - 1;
+      if (!System5.Number.isInteger(column) || !System5.Number.isInteger(row) || column < 0 || column >= cellCount || row < 0 || row >= cellCount) {
+        return null;
+      }
+      this.writeHoleCell(row * cellCount + column, isHole);
+      return { column, row, columnCount: 1, rowCount: 1 };
+    }
+    //==============================================================================
+    // 네모의 구멍 떠 두기. (되돌리기에 쓴다)
+    //==============================================================================
+    /**
+     * @param { { column: number, row: number, columnCount: number, rowCount: number } } region 칸의 네모.
+     * @returns { Uint8Array } 줄마다 이어 담은 구멍. (뚫렸으면 1)
+     */
+    readHoles(region) {
+      const holes = new System5.Uint8Array(region.columnCount * region.rowCount);
+      for (let row = 0; row < region.rowCount; ++row) {
+        for (let column = 0; column < region.columnCount; ++column) {
+          holes[row * region.columnCount + column] = this.isHole(region.column + column, region.row + row) ? 1 : 0;
+        }
+      }
+      return holes;
+    }
+    //==============================================================================
+    // 네모의 구멍 쓰기.
+    //==============================================================================
+    /**
+     * @param { { column: number, row: number, columnCount: number, rowCount: number } } region 칸의 네모.
+     * @param { ArrayLike<number> } holes 줄마다 이어 담은 구멍. (0 이 아니면 뚫는다)
+     * @returns { { column: number, row: number, columnCount: number, rowCount: number } | null } 바뀐 네모. (격자를 벗어나거나 수가 모자라면 쓰지 않고 null)
+     */
+    writeHoles(region, holes) {
+      const cellCount = this.#resolution - 1;
+      if (!this.isRegionInside(region, cellCount) || holes.length < region.columnCount * region.rowCount) {
+        return null;
+      }
+      for (let row = 0; row < region.rowCount; ++row) {
+        for (let column = 0; column < region.columnCount; ++column) {
+          this.writeHoleCell((region.row + row) * cellCount + region.column + column, holes[row * region.columnCount + column] !== 0);
+        }
+      }
+      return region;
+    }
+    //==============================================================================
+    // 칸 하나의 구멍 쓰기. (처음 뚫을 때 배열을 짓고, 마지막 구멍을 메우면 버린다)
+    //==============================================================================
+    /**
+     * @param { number } cell 칸 번호.
+     * @param { boolean } isHole 뚫을지.
+     * @returns { boolean } 바뀌었으면 true.
+     * @private
+     */
+    writeHoleCell(cell, isHole) {
+      if (this.#holes === null) {
+        if (!isHole) {
+          return false;
+        }
+        this.#holes = new System5.Uint8Array((this.#resolution - 1) * (this.#resolution - 1));
+      }
+      if (this.#holes[cell] !== 0 === isHole) {
+        return false;
+      }
+      this.#holes[cell] = isHole ? 1 : 0;
+      this.#holeCount += isHole ? 1 : -1;
+      if (this.#holeCount === 0) {
+        this.#holes = null;
+      }
+      return true;
+    }
+    //==============================================================================
     // 레이어 수 바꾸기. (늘리면 새 레이어의 무게는 0, 줄이면 빠진 레이어의 몫을 남은 레이어가 나눠 갖는다)
     // - 줄여서 남은 무게가 없는 칸은 레이어 0 이 덮는다.
     //==============================================================================
@@ -1613,9 +1856,19 @@
      * console.log(terrainData.readHeight(0.5, 0.5));
      */
     readHeight(x, z) {
+      return this.readGridHeight(clampUnit(x / this.#width) * (this.#resolution - 1), clampUnit(z / this.#depth) * (this.#resolution - 1));
+    }
+    //==============================================================================
+    // 격자 자리의 높이 읽기. (점의 번호로 잰 자리, 칸마다 삼각형 둘)
+    //==============================================================================
+    /**
+     * @param { number } gridX 0 ~ resolution - 1.
+     * @param { number } gridZ 0 ~ resolution - 1.
+     * @returns { number } 높이.
+     * @private
+     */
+    readGridHeight(gridX, gridZ) {
       const resolution = this.#resolution;
-      const gridX = clampUnit(x / this.#width) * (resolution - 1);
-      const gridZ = clampUnit(z / this.#depth) * (resolution - 1);
       const column = System5.Math.min(System5.Math.floor(gridX), resolution - 2);
       const row = System5.Math.min(System5.Math.floor(gridZ), resolution - 2);
       const offsetX = gridX - column;
@@ -1742,6 +1995,20 @@
       const lastTexel = this.#weightResolution - 1;
       const texelX = System5.Math.min(System5.Math.max(x / this.#width * this.#weightResolution - 0.5, 0), lastTexel);
       const texelZ = System5.Math.min(System5.Math.max(z / this.#depth * this.#weightResolution - 0.5, 0), lastTexel);
+      return this.readTexelWeight(layerIndex, texelX, texelZ) / WEIGHT_TOTAL;
+    }
+    //==============================================================================
+    // 무게 그림의 자리의 무게 읽기. (칸 가운데의 번호로 잰 자리, 네 칸을 부드럽게)
+    //==============================================================================
+    /**
+     * @param { number } layerIndex 레이어 번호.
+     * @param { number } texelX 0 ~ weightResolution - 1.
+     * @param { number } texelZ 0 ~ weightResolution - 1.
+     * @returns { number } 0 ~ 255.
+     * @private
+     */
+    readTexelWeight(layerIndex, texelX, texelZ) {
+      const lastTexel = this.#weightResolution - 1;
       const column = System5.Math.floor(texelX);
       const row = System5.Math.floor(texelZ);
       const blendX = texelX - column;
@@ -1750,7 +2017,7 @@
       const nextRow = System5.Math.min(row + 1, lastTexel);
       const top = this.getLayerWeight(layerIndex, column, row) * (1 - blendX) + this.getLayerWeight(layerIndex, nextColumn, row) * blendX;
       const bottom = this.getLayerWeight(layerIndex, column, nextRow) * (1 - blendX) + this.getLayerWeight(layerIndex, nextColumn, nextRow) * blendX;
-      return (top * (1 - blendZ) + bottom * blendZ) / WEIGHT_TOTAL;
+      return top * (1 - blendZ) + bottom * blendZ;
     }
     //==============================================================================
     // 자리에서 가장 짙은 레이어 읽기. (발소리, 먼지, 뿌리기를 가를 때)
@@ -1775,6 +2042,7 @@
     //==============================================================================
     // 광선으로 맞히기. (위에서 내려오는 쪽만, 처음 맞은 자리)
     // - 광선을 칸의 가장자리와 대각선마다 끊어 가며 높이와의 차가 0 을 지나는 곳을 찾는다. 이웃한 칸이 같은 점을 나눠 봐서 틈으로 새지 않는다.
+    // - 뚫린 칸은 지나간다. (땅 밑으로 내려간 광선은 땅을 아래에서 위로 지나는 것이라 다시 맞지 않는다)
     //==============================================================================
     /**
      * @param { Vector3 } origin 지형 기준 시작 자리.
@@ -1788,6 +2056,39 @@
      * console.log(hit.distance, hit.position.y);
      */
     raycast(origin, direction, maximumDistance = System5.Infinity) {
+      return this.raycastSurface(origin, direction, maximumDistance, false);
+    }
+    //==============================================================================
+    // 구멍도 막힌 땅으로 보고 광선으로 맞히기. (뚫린 자리를 메우는 붓처럼 구멍이 있는 자리를 집을 때)
+    //==============================================================================
+    /**
+     * @param { Vector3 } origin 지형 기준 시작 자리.
+     * @param { Vector3 } direction 방향. (길이는 상관없다)
+     * @param { number } [maximumDistance] 볼 거리. (미터, 기본 끝없이)
+     * @returns { { distance: number, position: Vector3, normal: Vector3 } | null } raycast 와 같은 것.
+     * @example <caption>구멍을 집어 메우기</caption>
+     * import { TerrainData, Vector3 } from "./vanilla.js";
+     * const terrainData = TerrainData.create({ resolution: 17, width: 16, depth: 16 });
+     * terrainData.paintHoles({ x: 8, z: 8, radius: 2 });
+     * const { position } = terrainData.raycastIncludingHoles(Vector3.create(8, 10, 8), Vector3.create(0, -1, 0));
+     * terrainData.paintHoles({ x: position.x, z: position.z, radius: 3 }, false);
+     * console.log(terrainData.hasHoles());
+     */
+    raycastIncludingHoles(origin, direction, maximumDistance = System5.Infinity) {
+      return this.raycastSurface(origin, direction, maximumDistance, true);
+    }
+    //==============================================================================
+    // 광선으로 맞히기의 본체.
+    //==============================================================================
+    /**
+     * @param { Vector3 } origin 지형 기준 시작 자리.
+     * @param { Vector3 } direction 방향.
+     * @param { number } maximumDistance 볼 거리.
+     * @param { boolean } isHoleIncluded 뚫린 칸도 맞힐지.
+     * @returns { { distance: number, position: Vector3, normal: Vector3 } | null }
+     * @private
+     */
+    raycastSurface(origin, direction, maximumDistance, isHoleIncluded) {
       const directionLength = System5.Math.sqrt(direction.x * direction.x + direction.y * direction.y + direction.z * direction.z);
       if (!(directionLength > 0) || !System5.Number.isFinite(directionLength)) {
         return null;
@@ -1819,9 +2120,9 @@
       }
       if (ray.directionX === 0 && ray.directionZ === 0) {
         const drop = ray.originY - this.readHeight(ray.originX, ray.originZ);
-        return ray.directionY < 0 && drop >= 0 && drop <= maximumDistance ? this.createRaycastHit(ray, drop) : null;
+        return ray.directionY < 0 && drop >= 0 && drop <= maximumDistance && (isHoleIncluded || !this.isHoleAt(ray.originX, ray.originZ)) ? this.createRaycastHit(ray, drop) : null;
       }
-      return this.raycastCells(ray, enterDistance, exitDistance);
+      return this.raycastCells(ray, enterDistance, exitDistance, isHoleIncluded);
     }
     //==============================================================================
     // 광선이 지나는 칸을 차례로 보기.
@@ -1830,10 +2131,11 @@
      * @param { object } ray 방향의 길이가 1 인 광선.
      * @param { number } enterDistance 들어가는 거리.
      * @param { number } exitDistance 나가는 거리.
+     * @param { boolean } isHoleIncluded 뚫린 칸도 맞힐지.
      * @returns { { distance: number, position: Vector3, normal: Vector3 } | null }
      * @private
      */
-    raycastCells(ray, enterDistance, exitDistance) {
+    raycastCells(ray, enterDistance, exitDistance, isHoleIncluded) {
       const cellWidth = this.getCellWidth();
       const cellDepth = this.getCellDepth();
       const lastCell = this.#resolution - 2;
@@ -1851,7 +2153,7 @@
         const diagonalDistance = diagonalStep !== 0 ? (column - row - (ray.originX / cellWidth - ray.originZ / cellDepth)) / diagonalStep : -1;
         for (const stopDistance of diagonalDistance > distance && diagonalDistance < nextDistance ? [diagonalDistance, nextDistance] : [nextDistance]) {
           const nextGap = this.readRayGap(ray, stopDistance);
-          if (gap >= 0 && nextGap < 0) {
+          if (gap >= 0 && nextGap < 0 && (isHoleIncluded || !this.isHole(column, row))) {
             return this.createRaycastHit(ray, distance + (stopDistance - distance) * gap / (gap - nextGap));
           }
           distance = stopDistance;
@@ -1928,6 +2230,83 @@
       const texelWidth = this.#width / this.#weightResolution;
       const texelDepth = this.#depth / this.#weightResolution;
       return createRegion(System5.Math.ceil((values.x - values.radius) / texelWidth - 0.5), System5.Math.ceil((values.z - values.radius) / texelDepth - 0.5), System5.Math.floor((values.x + values.radius) / texelWidth - 0.5), System5.Math.floor((values.z + values.radius) / texelDepth - 0.5), this.#weightResolution);
+    }
+    //==============================================================================
+    // 붓이 닿는 칸의 네모. (구멍을 뚫기 앞에 떠 둘 때)
+    //==============================================================================
+    /**
+     * @param { object } brush 붓. ({ x, z, radius })
+     * @returns { { column: number, row: number, columnCount: number, rowCount: number } | null } 네모. (지형 밖이거나 쓸 수 없는 붓이면 null)
+     */
+    readBrushHoleRegion(brush) {
+      const values = readBrush(brush);
+      if (values === null) {
+        return null;
+      }
+      const centerX = values.x / this.getCellWidth();
+      const centerZ = values.z / this.getCellDepth();
+      const radiusX = values.radius / this.getCellWidth();
+      const radiusZ = values.radius / this.getCellDepth();
+      return createRegion(System5.Math.min(System5.Math.ceil(centerX - radiusX - 0.5), System5.Math.floor(centerX)), System5.Math.min(System5.Math.ceil(centerZ - radiusZ - 0.5), System5.Math.floor(centerZ)), System5.Math.max(System5.Math.floor(centerX + radiusX - 0.5), System5.Math.floor(centerX)), System5.Math.max(System5.Math.floor(centerZ + radiusZ - 0.5), System5.Math.floor(centerZ)), this.#resolution - 1);
+    }
+    //==============================================================================
+    // 구멍 뚫기와 메우기. (칸의 가운데가 붓의 원 안에 들면, 칸보다 작은 붓이면 붓의 가운데가 든 칸)
+    //==============================================================================
+    /**
+     * @param { object } brush 붓. ({ x, z, radius (미터) }, strength 와 falloff 는 쓰지 않는다)
+     * @param { boolean } [isHole] 뚫으면 true, 메우면 false. (기본 true)
+     * @returns { { column: number, row: number, columnCount: number, rowCount: number } | null } 칸의 네모. (Terrain3D.updateHoles 에 넘긴다, 바뀐 칸이 없으면 null)
+     * @example <caption>동굴의 입구를 뚫고 저장하기</caption>
+     * import { TerrainData, Vector3 } from "./vanilla.js";
+     * const terrainData = TerrainData.create({ resolution: 65, width: 64, depth: 64 });
+     * const region = terrainData.paintHoles({ x: 32, z: 32, radius: 3 });
+     * const hit = terrainData.raycast(Vector3.create(32, 10, 32), Vector3.create(0, -1, 0));
+     * console.log(region.columnCount, hit === null, TerrainData.createFromBytes(terrainData.writeBytes()).hasHoles());
+     */
+    paintHoles(brush, isHole = true) {
+      const values = readBrush(brush);
+      const region = this.readBrushHoleRegion(brush);
+      if (region === null) {
+        return null;
+      }
+      const cellCount = this.#resolution - 1;
+      const cellWidth = this.getCellWidth();
+      const cellDepth = this.getCellDepth();
+      const centerColumn = System5.Math.floor(values.x / cellWidth);
+      const centerRow = System5.Math.floor(values.z / cellDepth);
+      let isChanged = false;
+      for (let row = region.row; row < region.row + region.rowCount; ++row) {
+        for (let column = region.column; column < region.column + region.columnCount; ++column) {
+          const deltaX = (column + 0.5) * cellWidth - values.x;
+          const deltaZ = (row + 0.5) * cellDepth - values.z;
+          if (deltaX * deltaX + deltaZ * deltaZ <= values.radius * values.radius || column === centerColumn && row === centerRow) {
+            isChanged = this.writeHoleCell(row * cellCount + column, isHole) || isChanged;
+          }
+        }
+      }
+      return isChanged ? region : null;
+    }
+    //==============================================================================
+    // 높이의 범위 읽기.
+    //==============================================================================
+    /**
+     * @returns { { minimum: number, maximum: number } } 가장 낮은 높이와 가장 높은 높이. (미터)
+     * @example <caption>가장 높은 곳을 100 미터로 맞추기</caption>
+     * import { TerrainData } from "./vanilla.js";
+     * const terrainData = TerrainData.create({ resolution: 65, width: 64, depth: 64 });
+     * terrainData.raiseHeights({ x: 32, z: 32, radius: 20, strength: 5 });
+     * const range = terrainData.readHeightRange();
+     * const tallData = terrainData.createResized({ heightScale: 100 / (range.maximum - range.minimum) });
+     * console.log(range.maximum, tallData.readHeightRange().maximum);
+     */
+    readHeightRange() {
+      let minimum = this.#heights[0];
+      let maximum = this.#heights[0];
+      for (const height of this.#heights) {
+        minimum = System5.Math.min(minimum, height);
+        maximum = System5.Math.max(maximum, height);
+      }
+      return { minimum, maximum };
     }
     //==============================================================================
     // 올리기와 내리기. (붓 가운데에서 strength 미터만큼, 음수면 내린다)
@@ -2097,19 +2476,26 @@
     writeBytes() {
       const heights = this.#heights;
       const weightOffset = BYTES_HEADER_LENGTH + heights.length * 4;
-      const bytes = new System5.Uint8Array(weightOffset + this.#weights.length);
+      const holeOffset = weightOffset + this.#weights.length;
+      const bytes = new System5.Uint8Array(holeOffset + (this.#holes !== null ? System5.Math.ceil(this.#holes.length / 8) : 0));
       const view = new System5.DataView(bytes.buffer);
       bytes.set(BYTES_MAGIC, 0);
       view.setUint32(4, BYTES_VERSION, true);
       view.setUint32(8, this.#resolution, true);
       view.setUint32(12, this.#layerCount, true);
       view.setUint32(16, this.#weightResolution, true);
+      view.setUint32(20, this.#holes !== null ? BYTES_FLAG_HOLES : 0, true);
       view.setFloat64(24, this.#width, true);
       view.setFloat64(32, this.#depth, true);
       for (let index = 0; index < heights.length; ++index) {
         view.setFloat32(BYTES_HEADER_LENGTH + index * 4, heights[index], true);
       }
       bytes.set(this.#weights, weightOffset);
+      if (this.#holes !== null) {
+        for (let cell = 0; cell < this.#holes.length; ++cell) {
+          bytes[holeOffset + (cell >> 3)] |= this.#holes[cell] << (cell & 7);
+        }
+      }
       return bytes;
     }
     //==============================================================================
@@ -2444,7 +2830,7 @@
     }
     if (surface instanceof TerrainData) {
       return (x, z, layerIndex) => {
-        if (!surface.contains(x, z)) {
+        if (!surface.contains(x, z) || surface.isHoleAt(x, z)) {
           return null;
         }
         return { height: surface.readHeight(x, z), normal: surface.readNormal(x, z), layerWeight: layerIndex >= 0 ? surface.readLayerWeight(layerIndex, x, z) : 1 };
@@ -2465,6 +2851,81 @@
     return { height: point.height, normal, layerWeight: point.layerWeight !== void 0 ? point.layerWeight : 1 };
   }
   __name(readSurfacePoint, "readSurfacePoint");
+  function isSurfaceAllowed(settings, point) {
+    const normal = point.normal;
+    const normalLength = System6.Math.sqrt(normal.x * normal.x + normal.y * normal.y + normal.z * normal.z);
+    if (!(normalLength > 0)) {
+      return false;
+    }
+    const cosine = normal.y / normalLength;
+    const isSlopeAllowed = cosine <= readSineCosine(settings.minimumSlope)[1] + 1e-9 && cosine >= readSineCosine(settings.maximumSlope)[1] - 1e-9;
+    const isLayerAllowed = settings.layerIndex < 0 || point.layerWeight >= settings.minimumLayerWeight;
+    return isSlopeAllowed && isLayerAllowed && point.height >= settings.minimumHeight && point.height <= settings.maximumHeight;
+  }
+  __name(isSurfaceAllowed, "isSurfaceAllowed");
+  function coverCandidates(candidateList, triangles, start, heightAbove, depthBelow, margin) {
+    const corners = [0, 3, 6].map((offset) => [triangles[start + offset], triangles[start + offset + 1], triangles[start + offset + 2]]);
+    const minimumX = System6.Math.min(corners[0][0], corners[1][0], corners[2][0]) - margin;
+    const maximumX = System6.Math.max(corners[0][0], corners[1][0], corners[2][0]) + margin;
+    const minimumZ = System6.Math.min(corners[0][2], corners[1][2], corners[2][2]) - margin;
+    const maximumZ = System6.Math.max(corners[0][2], corners[1][2], corners[2][2]) + margin;
+    const [first, second, third] = corners;
+    const determinant = (second[0] - first[0]) * (third[2] - first[2]) - (third[0] - first[0]) * (second[2] - first[2]);
+    let lower = 0;
+    let upper = candidateList.length;
+    while (lower < upper) {
+      const middle = lower + upper >> 1;
+      if (candidateList[middle].x < minimumX) {
+        lower = middle + 1;
+      } else {
+        upper = middle;
+      }
+    }
+    for (let index = lower; index < candidateList.length && candidateList[index].x <= maximumX; ++index) {
+      const candidate = candidateList[index];
+      const { x, y, z } = candidate;
+      if (candidate.isCovered || z < minimumZ || z > maximumZ) {
+        continue;
+      }
+      let lowest = System6.Infinity;
+      let highest = -System6.Infinity;
+      let isCrossed = false;
+      for (let cornerIndex = 0; cornerIndex < 3; ++cornerIndex) {
+        const corner = corners[cornerIndex];
+        const nextCorner = corners[(cornerIndex + 1) % 3];
+        const [from, to] = corner[2] <= nextCorner[2] ? [corner, nextCorner] : [nextCorner, corner];
+        if (from[2] > z !== to[2] > z && x < from[0] + (to[0] - from[0]) * (z - from[2]) / (to[2] - from[2])) {
+          isCrossed = !isCrossed;
+        }
+        const edgeX = to[0] - from[0];
+        const edgeZ = to[2] - from[2];
+        const lengthSquared = edgeX * edgeX + edgeZ * edgeZ;
+        const amount = lengthSquared > 0 ? System6.Math.min(System6.Math.max(((x - from[0]) * edgeX + (z - from[2]) * edgeZ) / lengthSquared, 0), 1) : 0;
+        const deltaX = from[0] + edgeX * amount - x;
+        const deltaZ = from[2] + edgeZ * amount - z;
+        if (deltaX * deltaX + deltaZ * deltaZ <= margin * margin) {
+          const height = from[1] + (to[1] - from[1]) * amount;
+          const otherHeight = lengthSquared > 0 ? height : to[1];
+          lowest = System6.Math.min(lowest, height, otherHeight);
+          highest = System6.Math.max(highest, height, otherHeight);
+        }
+      }
+      if (isCrossed && determinant !== 0) {
+        const secondAmount = ((x - first[0]) * (third[2] - first[2]) - (third[0] - first[0]) * (z - first[2])) / determinant;
+        const thirdAmount = ((second[0] - first[0]) * (z - first[2]) - (x - first[0]) * (second[2] - first[2])) / determinant;
+        const height = first[1] + (second[1] - first[1]) * secondAmount + (third[1] - first[1]) * thirdAmount;
+        if (height > y) {
+          candidate.windingAbove += determinant > 0 ? 1 : -1;
+        } else {
+          candidate.windingBelow += determinant > 0 ? 1 : -1;
+        }
+        lowest = System6.Math.min(lowest, height);
+        highest = System6.Math.max(highest, height);
+      }
+      candidate.isCovered = lowest <= y + heightAbove && highest >= y - depthBelow;
+    }
+  }
+  __name(coverCandidates, "coverCandidates");
   var SpacingGrid = class {
     static {
       __name(this, "SpacingGrid");
@@ -3180,14 +3641,10 @@
       if (!(normalLength > 0)) {
         return null;
       }
-      const unitNormal = { x: normal.x / normalLength, y: normal.y / normalLength, z: normal.z / normalLength };
-      if (isFiltered) {
-        const isSlopeAllowed = unitNormal.y <= readSineCosine(settings.minimumSlope)[1] + 1e-9 && unitNormal.y >= readSineCosine(settings.maximumSlope)[1] - 1e-9;
-        const isLayerAllowed = settings.layerIndex < 0 || point.layerWeight >= settings.minimumLayerWeight;
-        if (!isSlopeAllowed || !isLayerAllowed || point.height < settings.minimumHeight || point.height > settings.maximumHeight) {
-          return null;
-        }
+      if (isFiltered && !isSurfaceAllowed(settings, point)) {
+        return null;
       }
+      const unitNormal = { x: normal.x / normalLength, y: normal.y / normalLength, z: normal.z / normalLength };
       const yaw = options !== null && options.yaw !== void 0 ? options.yaw : settings.minimumYaw + (settings.maximumYaw - settings.minimumYaw) * readRandom(seed, index, RANDOM_YAW);
       const scale = options !== null && options.scale !== void 0 ? options.scale : settings.minimumScale + (settings.maximumScale - settings.minimumScale) * readRandom(seed, index, RANDOM_SCALE);
       const heightScale = scale * (1 + settings.heightVariation * (readRandom(seed, index, RANDOM_HEIGHT) * 2 - 1));
@@ -3456,6 +3913,127 @@
       return ids;
     }
     //==============================================================================
+    // 모양의 아래와 속에 든 심은 것 찾기. (집, 길, 바위를 놓은 자리의 풀을 비울 때, removeInstances 에 준다)
+    // - 심은 자리에서 위로 heightAbove, 아래로 depthBelow 사이에 모양의 면이 있거나, 닫힌 모양의 속이면 든 것이다. (높은 처마나 다리 아래는 남는다)
+    //==============================================================================
+    /**
+     * @param { ArrayLike<number> } triangles 모양의 세모. (이 자료의 좌표, 세모마다 꼭짓점 셋의 아홉 수)
+     * @param { object } [options] { heightAbove = 2 (심은 자리에서 위로 볼 높이), depthBelow = 0.05 (아래로 볼 깊이), margin = 0 (모양의 둘레를 넓힐 폭) }. (미터, 0 이상, heightAbove 는 Infinity 도 된다)
+     * @param { Array<number> | null } [typeIndexes] 볼 종류들. (null 이면 모두)
+     * @returns { Array<number> } 번호들. (작은 것부터)
+     * @example <caption>네모난 바닥을 깐 자리 비우기</caption>
+     * import { FoliageData } from "./vanilla.js";
+     * const foliageData = FoliageData.create();
+     * foliageData.addType({ density: 4 });
+     * foliageData.scatter(0, { x: 0, z: 0, radius: 10 }, () => ({ height: 0 }));
+     * const floor = [-3, 0.1, -3, -3, 0.1, 3, 3, 0.1, 3, -3, 0.1, -3, 3, 0.1, 3, 3, 0.1, -3];
+     * const change = foliageData.removeInstances(foliageData.findInstancesUnderTriangles(floor, { margin: 0.2 }));
+     * console.log(change.removed.ids.length > 0, foliageData.findInstances(0, 0, 3).length === 0);
+     */
+    findInstancesUnderTriangles(triangles, options = {}, typeIndexes = null) {
+      const heightAbove = options.heightAbove !== void 0 ? options.heightAbove : 2;
+      const depthBelow = options.depthBelow !== void 0 ? options.depthBelow : 0.05;
+      const margin = options.margin !== void 0 ? options.margin : 0;
+      if (!(heightAbove >= 0) || !(depthBelow >= 0) || !(margin >= 0 && margin <= COORDINATE_LIMIT)) {
+        return [];
+      }
+      const triangleCount = System6.Math.floor(triangles.length / 9);
+      const area = { x: System6.Infinity, z: System6.Infinity, width: 0, depth: 0 };
+      let maximumX = -System6.Infinity;
+      let maximumZ = -System6.Infinity;
+      for (let offset = 0; offset < triangleCount * 9; offset += 3) {
+        area.x = System6.Math.min(area.x, triangles[offset] - margin);
+        area.z = System6.Math.min(area.z, triangles[offset + 2] - margin);
+        maximumX = System6.Math.max(maximumX, triangles[offset] + margin);
+        maximumZ = System6.Math.max(maximumZ, triangles[offset + 2] + margin);
+      }
+      area.width = maximumX - area.x;
+      area.depth = maximumZ - area.z;
+      if (!System6.Number.isFinite(area.width) || !System6.Number.isFinite(area.depth)) {
+        return [];
+      }
+      const candidateList = [];
+      for (const typeIndex of this.readTypeIndexes(typeIndexes)) {
+        this.visitArea(typeIndex, area, (cell, index) => {
+          const offset = index * FOLIAGE_VALUE_COUNT;
+          candidateList.push({ id: cell.ids[index], x: cell.values[offset], y: cell.values[offset + 1], z: cell.values[offset + 2], isCovered: false, windingAbove: 0, windingBelow: 0 });
+        });
+      }
+      candidateList.sort((first, second) => first.x - second.x);
+      for (let triangleIndex = 0; triangleIndex < triangleCount; ++triangleIndex) {
+        coverCandidates(candidateList, triangles, triangleIndex * 9, heightAbove, depthBelow, margin);
+      }
+      return candidateList.filter((candidate) => candidate.isCovered || candidate.windingAbove !== 0 && candidate.windingBelow !== 0).map((candidate) => candidate.id).sort((first, second) => first - second);
+    }
+    //==============================================================================
+    // 아래에 면이 없는 심은 것 찾기. (지형에 구멍을 뚫거나 지형을 줄인 뒤, removeInstances 에 준다)
+    //==============================================================================
+    /**
+     * @param { TerrainData | Function | object } surface 면. (머리말)
+     * @param { { x: number, z: number, width: number, depth: number } | null } [area] 볼 네모. (null 이면 모두, 지형이면 FoliageData.readTerrainArea)
+     * @param { Array<number> | null } [typeIndexes] 볼 종류들. (null 이면 모두)
+     * @returns { Array<number> } 번호들. (작은 것부터)
+     * @example <caption>구멍을 뚫고 그 위에 뜬 것 지우기</caption>
+     * import { FoliageData, TerrainData } from "./vanilla.js";
+     * const terrainData = TerrainData.create();
+     * const foliageData = FoliageData.create();
+     * foliageData.addType({ density: 4 });
+     * foliageData.scatter(0, { x: 64, z: 64, radius: 10 }, terrainData);
+     * terrainData.paintHoles({ x: 64, z: 64, radius: 5 });
+     * foliageData.removeInstances(foliageData.findUnsupportedInstances(terrainData));
+     * console.log(foliageData.findInstances(64, 64, 3).length === 0);
+     */
+    findUnsupportedInstances(surface, area = null, typeIndexes = null) {
+      return this.findSurfaceInstances(surface, area, typeIndexes, (point) => point === null);
+    }
+    //==============================================================================
+    // 종류의 조건에 맞지 않는 심은 것 찾기. (심은 뒤에 길을 칠하거나 땅을 깎은 자리, removeInstances 에 준다)
+    // - 뿌릴 때와 같은 조건(기울기, 높이, 레이어)으로 지금의 면을 본다. 아래에 면이 없는 것도 든다.
+    //==============================================================================
+    /**
+     * @param { TerrainData | Function | object } surface 면. (머리말)
+     * @param { { x: number, z: number, width: number, depth: number } | null } [area] 볼 네모. (null 이면 모두, 지형이면 FoliageData.readTerrainArea)
+     * @param { Array<number> | null } [typeIndexes] 볼 종류들. (null 이면 모두)
+     * @returns { Array<number> } 번호들. (작은 것부터)
+     * @example <caption>풀밭에 길을 칠하고 길 위의 풀 지우기</caption>
+     * import { FoliageData, TerrainData } from "./vanilla.js";
+     * const terrainData = TerrainData.create();
+     * const foliageData = FoliageData.create();
+     * foliageData.addType({ density: 4, layerIndex: 0, minimumLayerWeight: 0.5 });
+     * foliageData.scatter(0, { x: 64, z: 64, radius: 10 }, terrainData);
+     * terrainData.paintLayer({ x: 64, z: 64, radius: 4, strength: 1 }, 1);
+     * foliageData.removeInstances(foliageData.findUnfitInstances(terrainData));
+     * console.log(foliageData.findInstances(64, 64, 2).length === 0);
+     */
+    findUnfitInstances(surface, area = null, typeIndexes = null) {
+      return this.findSurfaceInstances(surface, area, typeIndexes, (point, settings) => point === null || !isSurfaceAllowed(settings, point));
+    }
+    //==============================================================================
+    // 제 자리의 면으로 고른 심은 것 찾기.
+    //==============================================================================
+    /**
+     * @param { TerrainData | Function | object } surface
+     * @param { object | null } area
+     * @param { Array<number> | null } typeIndexes
+     * @param { (point: object | null, settings: object) => boolean } isChosen
+     * @returns { Array<number> }
+     * @private
+     */
+    findSurfaceInstances(surface, area, typeIndexes, isChosen) {
+      const readSurface = createSurfaceReader(surface);
+      const ids = [];
+      for (const typeIndex of this.readTypeIndexes(typeIndexes)) {
+        const settings = this.#types[typeIndex].settings;
+        this.visitArea(typeIndex, area, (cell, index) => {
+          const offset = index * FOLIAGE_VALUE_COUNT;
+          if (isChosen(readSurfacePoint(readSurface, cell.values[offset], cell.values[offset + 2], settings.layerIndex), settings)) {
+            ids.push(cell.ids[index]);
+          }
+        });
+      }
+      return ids.sort((first, second) => first - second);
+    }
+    //==============================================================================
     // 가장 가까운 심은 것 찾기. (위에서 본 거리, 화면에서 눌러 고를 때는 Foliage3D.raycast)
     //==============================================================================
     /**
@@ -3531,6 +4109,29 @@
           const distance = System6.Math.sqrt(deltaX * deltaX + deltaZ * deltaZ);
           if (distance <= radius) {
             visit(cell, index, distance);
+          }
+        }
+      }
+    }
+    //==============================================================================
+    // 네모 안의 한 종류를 차례로 돌기. (칸의 차례, 칸 안에서는 번호의 차례, 네모가 null 이면 모두)
+    //==============================================================================
+    /**
+     * @param { number } typeIndex
+     * @param { { x: number, z: number, width: number, depth: number } | null } area
+     * @param { (cell: object, index: number) => void } visit
+     * @private
+     */
+    visitArea(typeIndex, area, visit) {
+      for (const cell of this.readTypeCells(typeIndex)) {
+        if (area !== null && (cell.maximum[0] < area.x || cell.minimum[0] > area.x + area.width || cell.maximum[2] < area.z || cell.minimum[2] > area.z + area.depth)) {
+          continue;
+        }
+        for (let index = 0; index < cell.ids.length; ++index) {
+          const x = cell.values[index * FOLIAGE_VALUE_COUNT];
+          const z = cell.values[index * FOLIAGE_VALUE_COUNT + 2];
+          if (area === null || x >= area.x && x <= area.x + area.width && z >= area.z && z <= area.z + area.depth) {
+            visit(cell, index);
           }
         }
       }
@@ -28880,6 +29481,7 @@ float readPercentageCloserSoftShadow(highp sampler2D depthTexture, vec3 projecte
     brushSmooth: "<path d='M1.500 9.500c1.600-4.500 3.300-4.500 5 0s3 3 4 1.200 2-2.200 4-2.200' stroke-opacity='.45'/><path d='M1.500 12.500c4-2.500 9-2.500 13 0'/>",
     brushLevel: "<path d='M1.500 12.500h2.300l1.700-5h5l1.700 5h2.300M8 1.500v3.300M6.400 3.400L8 5l1.600-1.600'/>",
     brushNoise: "<path d='M1.500 11.500l1.800-4 1.700 3 2-6.500 2 5.500 1.700-3.500 1.600 4 1-1.500 1.200 3'/>",
+    brushHole: "<path d='M1.500 6.500h2.600M11.900 6.500h2.600'/><ellipse cx='8' cy='6.500' rx='3.900' ry='1.900'/><path d='M4.100 6.500v3.800c0 1 1.700 1.900 3.900 1.900s3.900-.9 3.900-1.900V6.500' stroke-opacity='.55'/>",
     brushPaint: "<path d='M13.800 2.200L7.600 8.800l-1.300-1.200zM6.300 7.800c-1.700-.2-2.700.9-2.900 2.500-.1 1.300-.8 2-1.700 2.300 1.500 1.200 5.200 1.200 5.900-1.900'/>",
     scene: "<path d='M1.800 12.500L6 6l3 4 2-2.500 3.200 5z'/><circle cx='11.500' cy='4.300' r='1.300'/>",
     plus: "<path d='M8 3v10M3 8h10'/>",
@@ -29183,18 +29785,21 @@ float readPercentageCloserSoftShadow(highp sampler2D depthTexture, vec3 projecte
     terrainWidth: ["\uAC00\uB85C (X)", "Width (X)"],
     terrainDepth: ["\uC138\uB85C (Z)", "Depth (Z)"],
     terrainResolution: ["\uD574\uC0C1\uB3C4", "Resolution"],
-    terrainGuide: ["\uC810 \uC0AC\uC774 \uAC04\uACA9 {0} m, \uAC00\uAE4C\uC774\uC11C \uBCFC \uB54C \uC0BC\uAC01\uD615 \uCD5C\uB300 {1}\uAC1C, \uC9C0\uD615 \uD30C\uC77C \uC57D {2} MB. \uB9CC\uB4E0 \uB4A4\uC5D0\uB294 \uD06C\uAE30\uC640 \uD574\uC0C1\uB3C4\uB97C \uBC14\uAFC0 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.", "{0} m between points, up to {1} triangles at full detail, about {2} MB on disk. Size and resolution cannot be changed later."],
+    terrainGuide: ["\uC810 \uC0AC\uC774 \uAC04\uACA9 {0} m, \uAC00\uAE4C\uC774\uC11C \uBCFC \uB54C \uC0BC\uAC01\uD615 \uCD5C\uB300 {1}\uAC1C, \uC9C0\uD615 \uD30C\uC77C \uC57D {2} MB.", "{0} m between points, up to {1} triangles at full detail, about {2} MB on disk."],
+    terrainGuideLater: ["\uD06C\uAE30\uC640 \uD574\uC0C1\uB3C4\uB294 \uB9CC\uB4E0 \uB4A4\uC5D0\uB3C4 \uBC14\uAFC0 \uC218 \uC788\uC2B5\uB2C8\uB2E4.", "Size and resolution can be changed later."],
     terrainBrush: ["\uC9C0\uD615 \uBD93", "Terrain Brush"],
     "brush.raise": ["\uB192\uC774", "Raise"],
     "brush.smooth": ["\uBD80\uB4DC\uB7FD\uAC8C", "Smooth"],
     "brush.level": ["\uD3C9\uD3C9\uD558\uAC8C", "Level"],
     "brush.noise": ["\uB178\uC774\uC988", "Noise"],
     "brush.paint": ["\uCE60\uD558\uAE30", "Paint"],
+    "brush.hole": ["\uAD6C\uBA4D", "Holes"],
     "brushHint.raise": ["\uB204\uB974\uACE0 \uC788\uC73C\uBA74 \uC62C\uB77C\uAC00\uACE0, Shift \uB97C \uD568\uAED8 \uB204\uB974\uBA74 \uB0B4\uB824\uAC11\uB2C8\uB2E4.", "Hold to raise. Hold Shift to lower."],
     "brushHint.smooth": ["\uB204\uB974\uACE0 \uC788\uC73C\uBA74 \uB458\uB808\uC640 \uC774\uC5B4\uC9C0\uAC8C \uB2E4\uB4EC\uC2B5\uB2C8\uB2E4.", "Hold to blend heights into their surroundings."],
     "brushHint.level": ["\uB204\uB978 \uC790\uB9AC\uC758 \uB192\uC774\uB85C \uACE0\uB985\uB2C8\uB2E4. Shift \uB97C \uB204\uB974\uACE0 \uD074\uB9AD\uD558\uBA74 \uADF8 \uB192\uC774\uB97C \uC9D1\uC5B4 \uACC4\uC18D \uC501\uB2C8\uB2E4.", "Levels to the height you press on. Shift-click picks a height to keep using."],
     "brushHint.noise": ["\uB204\uB974\uACE0 \uC788\uC73C\uBA74 \uC6B8\uD241\uBD88\uD241\uD574\uC9C0\uACE0, Shift \uB97C \uD568\uAED8 \uB204\uB974\uBA74 \uAC70\uAFB8\uB85C \uAE4E\uC2B5\uB2C8\uB2E4.", "Hold to roughen the ground. Hold Shift to invert."],
     "brushHint.paint": ["\uC544\uB798\uC5D0\uC11C \uACE0\uB978 \uB808\uC774\uC5B4\uB97C \uCE60\uD569\uB2C8\uB2E4.", "Paints the layer selected below."],
+    "brushHint.hole": ["\uB204\uB974\uACE0 \uB04C\uBA74 \uB545\uC774 \uB6AB\uB9AC\uACE0, Shift \uB97C \uD568\uAED8 \uB204\uB974\uBA74 \uBA54\uC6CC\uC9D1\uB2C8\uB2E4. \uB3D9\uAD74\uACFC \uC9C0\uD558\uC758 \uC785\uAD6C\uB97C \uB0C5\uB2C8\uB2E4. \uB6AB\uB9AC\uB294 \uB2E8\uC704\uB294 {0} m \uC774\uACE0, \uB354 \uC798\uAC8C \uB6AB\uC73C\uB824\uBA74 \uD574\uC0C1\uB3C4\uB97C \uC62C\uB9AC\uC138\uC694.", "Drag to cut holes, hold Shift to fill them. Use it for cave and basement entrances. Holes snap to {0} m cells. Raise the resolution for finer edges."],
     brushRadius: ["\uD06C\uAE30 (\uBC18\uC9C0\uB984)", "Size (Radius)"],
     brushStrength: ["\uC138\uAE30", "Strength"],
     brushFalloff: ["\uAC00\uC7A5\uC790\uB9AC \uD480\uB9BC", "Edge Falloff"],
@@ -29205,6 +29810,7 @@ float readPercentageCloserSoftShadow(highp sampler2D depthTexture, vec3 projecte
     brushLevelTo: ["\uB192\uC774 {0} m", "Height {0} m"],
     terrainSculpt: ["\uC9C0\uD615 \uAE4E\uAE30", "Sculpt Terrain"],
     terrainPaint: ["\uC9C0\uD615 \uCE60\uD558\uAE30", "Paint Terrain"],
+    terrainHole: ["\uC9C0\uD615 \uAD6C\uBA4D", "Terrain Holes"],
     terrainLayers: ["\uB808\uC774\uC5B4", "Layers"],
     terrainLayerHint: ["\uC774\uBBF8\uC9C0\uB97C \uBAA9\uB85D\uC5D0 \uB193\uC73C\uBA74 \uC0C8 \uB808\uC774\uC5B4\uAC00 \uB418\uACE0, \uB808\uC774\uC5B4 \uC704\uC5D0 \uB193\uC73C\uBA74 \uADF8 \uD14D\uC2A4\uCC98\uAC00 \uB429\uB2C8\uB2E4.", "Drop an image on the list to add a layer, or on a layer to replace its texture."],
     addLayer: ["\uB808\uC774\uC5B4 \uCD94\uAC00", "Add Layer"],
@@ -29229,6 +29835,18 @@ float readPercentageCloserSoftShadow(highp sampler2D depthTexture, vec3 projecte
     pixelError: ["\uB514\uD14C\uC77C \uC624\uCC28 (\uD53D\uC140)", "Pixel Error"],
     terrainInfo: ["\uC9C0\uD615 \uC815\uBCF4", "Terrain Info"],
     terrainSize: ["\uD06C\uAE30", "Size"],
+    terrainHeightRange: ["\uB192\uC774 \uBC94\uC704", "Height Range"],
+    resizeTerrain: ["\uD06C\uAE30\uC640 \uD574\uC0C1\uB3C4 \uBC14\uAFB8\uAE30", "Resize Terrain"],
+    resizeTerrainHint: ["\uB9CC\uB4E4\uC5B4 \uB454 \uB545\uC758 \uBAA8\uC591\uC744 \uC9C0\uD0A4\uBA70 \uD06C\uAE30, \uD574\uC0C1\uB3C4, \uB192\uC774 \uBC94\uC704\uB97C \uBC14\uAFC9\uB2C8\uB2E4. \uC2EC\uC740 \uAC83\uC740 \uC0C8 \uB545\uC5D0 \uB2E4\uC2DC \uBD99\uC2B5\uB2C8\uB2E4.", "Changes size, resolution and height range while keeping the landscape. Planted foliage snaps to the new ground."],
+    terrainSizeMode: ["\uD06C\uAE30\uB97C \uBC14\uAFC0 \uB54C", "When Size Changes"],
+    terrainExtended: ["\uB545\uC740 \uADF8\uB300\uB85C \uB450\uACE0 \uB113\uD788\uAC70\uB098 \uC790\uB974\uAE30", "Extend or crop, keep the ground"],
+    terrainStretched: ["\uB545 \uBAA8\uC591\uC744 \uB298\uB9AC\uAC70\uB098 \uC904\uC774\uAE30", "Stretch the landscape"],
+    terrainExtendedGuide: ["\uC624\uB978\uCABD(+X)\uACFC \uC55E\uCABD(+Z)\uC73C\uB85C \uB113\uC5B4\uC9C0\uACE0, \uB113\uC5B4\uC9C4 \uB545\uC740 \uAC00\uC7A5\uC790\uB9AC\uC758 \uB192\uC774\uC640 \uB808\uC774\uC5B4\uB97C \uC774\uC5B4 \uAC11\uB2C8\uB2E4. \uC904\uC774\uBA74 \uADF8\uCABD\uC774 \uC798\uB9BD\uB2C8\uB2E4.", "Grows toward +X and +Z, continuing the edge height and layers. Shrinking crops that side."],
+    terrainStretchedGuide: ["\uC5B8\uB355\uACFC \uAE38\uC774 \uC0C8 \uD06C\uAE30\uC5D0 \uB9DE\uCDB0 \uB298\uC5B4\uB0A9\uB2C8\uB2E4. \uB193\uC544 \uB454 \uC624\uBE0C\uC81D\uD2B8\uC758 \uC790\uB9AC\uB294 \uADF8\uB300\uB85C\uC785\uB2C8\uB2E4.", "Hills and paths scale with the new size. Placed objects stay where they are."],
+    terrainMinimumHeight: ["\uAC00\uC7A5 \uB0AE\uC740 \uACF3", "Lowest Point"],
+    terrainMaximumHeight: ["\uAC00\uC7A5 \uB192\uC740 \uACF3", "Highest Point"],
+    terrainHeight: ["\uB545 \uB192\uC774", "Ground Height"],
+    apply: ["\uC801\uC6A9", "Apply"],
     terrainFile: ["\uD30C\uC77C", "File"],
     terrainMissing: ["{0} \uD30C\uC77C\uC774 \uC5C6\uC2B5\uB2C8\uB2E4. \uC774 \uCC3D\uC5D0 \uB04C\uC5B4\uB2E4 \uB193\uC73C\uBA74 \uC81C\uC790\uB9AC\uC5D0 \uB098\uD0C0\uB0A9\uB2C8\uB2E4.", "{0} is missing. Drop it on this window and it appears in place."],
     terrainUnreadable: ["{0} \uC740 \uC77D\uC744 \uC218 \uC5C6\uB294 \uC9C0\uD615 \uD30C\uC77C\uC785\uB2C8\uB2E4", "{0} is not a readable terrain file"],
@@ -29331,6 +29949,17 @@ float readPercentageCloserSoftShadow(highp sampler2D depthTexture, vec3 projecte
     foliageSurfaceNone: ["\uC5C6\uC74C", "None"],
     snapFoliage: ["\uB545\uC5D0 \uB2E4\uC2DC \uBD99\uC774\uAE30", "Snap to Surface"],
     snapFoliageHint: ["\uB545\uC774 \uB41C \uBB3C\uCCB4\uB97C \uC62E\uAE30\uAC70\uB098 \uBC14\uAFBC \uB4A4 \uC2EC\uC740 \uAC83\uC744 \uB545 \uB192\uC774\uC5D0 \uB9DE\uCDA5\uB2C8\uB2E4. \uC9C0\uD615\uC744 \uAE4E\uC744 \uB54C\uB294 \uC800\uC808\uB85C \uB530\uB77C \uBD99\uC2B5\uB2C8\uB2E4.", "Moves planted foliage onto the surface after the surface object changes. Sculpting terrain does this automatically."],
+    clearUnfitFoliage: ["\uC870\uAC74 \uBC16 \uC9C0\uC6B0\uAE30", "Remove Misplaced"],
+    clearUnfitFoliageHint: ["\uC2EC\uC740 \uB4A4\uC5D0 \uAE38\uC744 \uCE60\uD558\uAC70\uB098 \uB545\uC744 \uAE4E\uC544 \uC885\uB958\uC758 \uC2EC\uB294 \uC870\uAC74(\uACBD\uC0AC, \uB192\uC774, \uC9C0\uD615 \uB808\uC774\uC5B4)\uC5D0 \uB9DE\uC9C0 \uC54A\uAC8C \uB41C \uAC83\uACFC, \uB545\uC774 \uC5C6\uC5B4\uC9C4 \uC790\uB9AC\uC758 \uAC83\uC744 \uC9C0\uC6C1\uB2C8\uB2E4.", "Removes foliage that no longer meets its type's placement rules (slope, height, terrain layer), such as grass under a path painted later, and anything left without ground."],
+    foliageFits: ["\uBAA8\uB450 \uC2EC\uB294 \uC870\uAC74\uC5D0 \uB9DE\uC2B5\uB2C8\uB2E4", "Everything meets its placement rules"],
+    foliageRemoved: ["\uD3F4\uB9AC\uC9C0 {0}\uAC1C\uB97C \uC9C0\uC6E0\uC2B5\uB2C8\uB2E4", "Removed {0} foliage instances"],
+    clearFoliageUnder: ["\uC544\uB798 \uD3F4\uB9AC\uC9C0 \uC9C0\uC6B0\uAE30", "Clear Foliage Under"],
+    clearFoliageUnderHint: ["\uC120\uD0DD\uD55C \uC9D1, \uAE38, \uBC14\uC704\uC758 \uC544\uB798\uC640 \uC18D\uC5D0 \uB4E0 \uD480\uACFC \uB098\uBB34\uB97C \uC9C0\uC6C1\uB2C8\uB2E4.", "Removes grass and trees under and inside the selected houses, paths and rocks."],
+    clearHeight: ["\uBA38\uB9AC \uC704 \uB192\uC774", "Clearance Height"],
+    clearMargin: ["\uB458\uB808 \uC5EC\uC720", "Margin"],
+    clearFoliageGuide: ["\uC2EC\uC740 \uC790\uB9AC\uC5D0\uC11C \uC774 \uB192\uC774 \uC548\uC5D0 \uC624\uBE0C\uC81D\uD2B8\uAC00 \uC788\uAC70\uB098 \uC624\uBE0C\uC81D\uD2B8\uC758 \uC18D\uC774\uBA74 \uC9C0\uC6C1\uB2C8\uB2E4. \uB192\uC740 \uCC98\uB9C8\uB098 \uB2E4\uB9AC \uC544\uB798\uC758 \uD480\uC740 \uB0A8\uC2B5\uB2C8\uB2E4.", "Removes foliage with the object within this height above it, and foliage inside the object. Grass under high eaves or bridges stays."],
+    clearFoliageCount: ["\uC9C0\uC6CC\uC9C8 \uD3F4\uB9AC\uC9C0 {0}\uAC1C", "{0} instances will be removed"],
+    clearFoliageNone: ["\uC774 \uBC94\uC704\uC5D0\uB294 \uD3F4\uB9AC\uC9C0\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4.", "No foliage in this range."],
     foliageSnapped: ["\uC774\uBBF8 \uB545\uC5D0 \uBD99\uC5B4 \uC788\uC2B5\uB2C8\uB2E4", "Everything already sits on the surface"],
     foliageInfo: ["\uD3F4\uB9AC\uC9C0 \uC815\uBCF4", "Foliage Info"],
     foliageFile: ["\uD30C\uC77C", "File"],
@@ -29524,14 +30153,14 @@ float readPercentageCloserSoftShadow(highp sampler2D depthTexture, vec3 projecte
     shortcutPan: ["\uD32C", "Pan"],
     shortcutWheel: ["\uD720", "Wheel"],
     shortcutTerrain: ["\uC9C0\uD615 \uBD93", "Terrain Brush"],
-    shortcutBrush: ["\uB192\uC774, \uBD80\uB4DC\uB7FD\uAC8C, \uD3C9\uD3C9\uD558\uAC8C, \uB178\uC774\uC988, \uCE60\uD558\uAE30", "Raise, Smooth, Level, Noise, Paint"],
+    shortcutBrush: ["\uB192\uC774, \uBD80\uB4DC\uB7FD\uAC8C, \uD3C9\uD3C9\uD558\uAC8C, \uB178\uC774\uC988, \uCE60\uD558\uAE30, \uAD6C\uBA4D", "Raise, Smooth, Level, Noise, Paint, Holes"],
     shortcutFoliage: ["\uD3F4\uB9AC\uC9C0 \uBD93", "Foliage Brush"],
     shortcutFoliageBrush: ["\uC2EC\uAE30, \uC9C0\uC6B0\uAE30, \uD558\uB098\uC529, \uC120\uD0DD", "Paint, Erase, Single, Select"],
     shortcutFoliageErase: ["\uC120\uD0DD\uD55C \uC885\uB958\uB9CC \uC9C0\uC6B0\uAE30 (\uC2EC\uAE30)", "Erase the selected types (Paint)"],
     shortcutFoliageAdd: ["\uD558\uB098 \uC9C0\uC6B0\uAE30 (\uD558\uB098\uC529), \uC120\uD0DD\uC5D0 \uCD94\uAC00 (\uC120\uD0DD)", "Remove one (Single), add to selection (Select)"],
     shortcutFoliageDelete: ["\uC120\uD0DD\uD55C \uD3F4\uB9AC\uC9C0 \uC0AD\uC81C (\uC120\uD0DD)", "Delete the selected foliage (Select)"],
     shortcutShiftDrag: ["Shift + \uB4DC\uB798\uADF8", "Shift + drag"],
-    shortcutLower: ["\uB0B4\uB9AC\uAE30 (\uB192\uC774, \uB178\uC774\uC988)", "Lower (Raise, Noise)"],
+    shortcutLower: ["\uB0B4\uB9AC\uAE30 (\uB192\uC774, \uB178\uC774\uC988), \uBA54\uC6B0\uAE30 (\uAD6C\uBA4D)", "Lower (Raise, Noise), fill (Holes)"],
     shortcutShiftClick: ["Shift + \uD074\uB9AD", "Shift + click"],
     shortcutPickHeight: ["\uB192\uC774 \uC9D1\uAE30 (\uD3C9\uD3C9\uD558\uAC8C)", "Pick a height (Level)"],
     shortcutZoom: ["\uC90C", "Zoom"],
@@ -65160,7 +65789,8 @@ void main() {
 
   // tools/sceneviewer/terraintool.js
   var System91 = globalThis;
-  var TERRAIN_BRUSH_LIST = ["raise", "smooth", "level", "noise", "paint"];
+  var TERRAIN_BRUSH_LIST = ["raise", "smooth", "level", "noise", "paint", "hole"];
+  var BRUSH_STROKE_TABLE = { paint: { kind: "weights", label: "terrainPaint" }, hole: { kind: "holes", label: "terrainHole" } };
   var BRUSH_RADIUS_RANGE = [0.25, 500];
   var STAMP_SPACING = 0.25;
   var MAXIMUM_STAMP_COUNT = 12;
@@ -65243,7 +65873,7 @@ void main() {
     #findHit(pointer) {
       const viewport = this.getViewport();
       const name = this.getTerrainName();
-      const hit = name !== null ? viewport.getPicker().pickTerrain(name, createScreenRay(viewport.getFrame(), pointer.x, pointer.y)) : null;
+      const hit = name !== null ? viewport.getPicker().pickTerrain(name, createScreenRay(viewport.getFrame(), pointer.x, pointer.y), true) : null;
       return hit !== null ? { name, x: hit.point[0], y: hit.point[1], z: hit.point[2] } : null;
     }
     #readPosition(name) {
@@ -65271,11 +65901,11 @@ void main() {
         this.getViewport().notifyStateChanged();
         return true;
       }
-      const isPainting = this.#settings.brush === "paint";
-      if (isPainting) {
+      if (this.#settings.brush === "paint") {
         this.#prepareLayer(hit.name);
       }
-      const data = document.beginTerrainStroke(hit.name, !isPainting, isPainting ? "terrainPaint" : "terrainSculpt");
+      const { kind, label } = this.#settings.brush in BRUSH_STROKE_TABLE ? BRUSH_STROKE_TABLE[this.#settings.brush] : { kind: "heights", label: "terrainSculpt" };
+      const data = document.beginTerrainStroke(hit.name, kind, label);
       if (data === null) {
         return false;
       }
@@ -65359,6 +65989,9 @@ void main() {
         case "noise": {
           return data.addHeightNoise(create(strength * noiseSize * NOISE_RATE * seconds * (this.#isShiftHeld ? -1 : 1)), noiseSize, NOISE_SEED);
         }
+        case "hole": {
+          return data.paintHoles(create(1), !this.#isShiftHeld);
+        }
         default: {
           return data.paintLayer(create(readShare(PAINT_RATE)), layerIndex);
         }
@@ -65377,8 +66010,8 @@ void main() {
       const position = this.#readPosition(hit.name);
       const data = viewport.getDocument().readTerrainData(hit.name);
       const readHeight = /* @__PURE__ */ __name((x, z) => data.contains(x - position.x, z - position.z) ? data.readHeight(x - position.x, z - position.z) + position.y : null, "readHeight");
-      const outerRing = readBrushRing(viewport.getFrame(), hit, radius, readHeight, (ray) => viewport.getPicker().pickTerrain(hit.name, ray));
-      const innerRing = falloff > 0.02 && falloff < 0.98 ? readBrushRing(viewport.getFrame(), hit, radius * (1 - falloff), readHeight, null) : null;
+      const outerRing = readBrushRing(viewport.getFrame(), hit, radius, readHeight, (ray) => viewport.getPicker().pickTerrain(hit.name, ray, true));
+      const innerRing = brush !== "hole" && falloff > 0.02 && falloff < 0.98 ? readBrushRing(viewport.getFrame(), hit, radius * (1 - falloff), readHeight, null) : null;
       context.save();
       context.lineCap = "round";
       context.lineJoin = "round";
@@ -66056,7 +66689,7 @@ void main() {
           }
           const modelKey = object.model !== void 0 ? `${object.model} ${this.#findModel(key) !== null}` : "";
           const prefabKey = object.prefab !== void 0 ? `${object.prefab} ${this.#document.hasMissingFile(object)}` : "";
-          const terrainKey = object.terrain !== void 0 ? `${this.#readTerrainLayers(object).length} ${this.#viewport.getTool("terrain").getSettings().layerIndex} ${this.#document.readTerrainData(key) !== null} ${object.terrain.materialType}` : "";
+          const terrainKey = object.terrain !== void 0 ? `${this.#readTerrainLayers(object).length} ${this.#viewport.getTool("terrain").getSettings().layerIndex} ${this.#readTerrainSizeKey(key)} ${object.terrain.materialType}` : "";
           const foliageKey = object.foliage !== void 0 ? this.#readFoliageKey(object) : "";
           return `${id} ${modelKey} ${prefabKey} ${terrainKey} ${foliageKey} ${object.mesh !== void 0 ? object.mesh.type : ""} ${object.light !== void 0 ? object.light.type : ""} ${object.material} ${object.navigationVolume !== void 0} ${System93.JSON.stringify(System93.Object.keys(object.userData !== void 0 ? object.userData : {}))}`;
         }
@@ -66537,6 +67170,7 @@ void main() {
         { icon: "floor", text: readViewerText("dropToFloor"), title: readViewerText("dropToFloorHint"), click: /* @__PURE__ */ __name(() => this.#handlers.execute("dropToFloor"), "click") },
         { icon: "focus", text: readViewerText("frame"), title: readViewerText("frameHint"), click: /* @__PURE__ */ __name(() => this.#handlers.execute("fitModel"), "click") }
       ]);
+      this.#addButtons(parent, [{ icon: "trash", text: readViewerText("clearFoliageUnder") + "...", title: readViewerText("clearFoliageUnderHint"), click: /* @__PURE__ */ __name(() => this.#handlers.execute("clearFoliageUnder"), "click") }], () => readList(this.#document.getData(), "objects").some((object) => object.foliage !== void 0));
     }
     #readEuler(base) {
       const quaternion = readValue(this.#document.getData(), [...base, "rotation"]);
@@ -66843,6 +67477,11 @@ void main() {
         this.#addInfo(info, "terrainFile", () => this.#readShared(["terrain", "file"], ""));
         this.#addInfo(info, "terrainSize", () => readData() !== null ? `${roundValue(readData().getWidth(), 2)} x ${roundValue(readData().getDepth(), 2)} m` : "");
         this.#addInfo(info, "terrainResolution", () => readData() !== null ? `${readData().getResolution()} x ${readData().getResolution()}` : "");
+        this.#addInfo(info, "terrainHeightRange", () => {
+          const range = readData() !== null ? readData().readHeightRange() : null;
+          return range !== null ? `${roundValue(range.minimum, 2)} ~ ${roundValue(range.maximum, 2)} m` : "";
+        });
+        this.#addButtons(info, [{ icon: "scale", text: readViewerText("resizeTerrain") + "...", title: readViewerText("resizeTerrainHint"), click: /* @__PURE__ */ __name(() => this.#handlers.execute("resizeTerrain", nameList[0]), "click") }], () => readData() !== null);
       }
     }
     //==============================================================================
@@ -66858,7 +67497,7 @@ void main() {
       this.#refreshList.push(() => {
         const { brush } = readSettings();
         buttonList.forEach((button) => setPressed(button, readIsBrushing() && button.getAttribute("data-brush") === brush));
-        hint.textContent = readViewerText("brushHint." + brush);
+        hint.textContent = readViewerText("brushHint." + brush, [System93.String(System93.Number(System93.Math.max(terrainData.getCellWidth(), terrainData.getCellDepth()).toPrecision(2)))]);
       });
       const addSetting = /* @__PURE__ */ __name((textName, name, options) => {
         const field = new NumberField({ ...options, label: readViewerText(textName), input: /* @__PURE__ */ __name((value) => this.#handlers.changeBrush({ [name]: value }), "input"), commit: /* @__PURE__ */ __name(() => {
@@ -66867,8 +67506,9 @@ void main() {
       }, "addSetting");
       const halfSize = System93.Math.max(terrainData.getWidth(), terrainData.getDepth()) / 2;
       addSetting("brushRadius", "radius", { minimum: BRUSH_RADIUS_RANGE[0], maximum: System93.Math.min(halfSize, BRUSH_RADIUS_RANGE[1]), isLimited: true, step: 0.1, unit: "m" });
-      addSetting("brushStrength", "strength", { minimum: 0.01, maximum: 1, isLimited: true, step: 0.01 });
-      addSetting("brushFalloff", "falloff", { minimum: 0, maximum: 1, isLimited: true, step: 0.01 });
+      const isSoft = /* @__PURE__ */ __name(() => readSettings().brush !== "hole", "isSoft");
+      addSetting("brushStrength", "strength", { minimum: 0.01, maximum: 1, isLimited: true, step: 0.01, isShown: isSoft });
+      addSetting("brushFalloff", "falloff", { minimum: 0, maximum: 1, isLimited: true, step: 0.01, isShown: isSoft });
       addSetting("brushNoiseSize", "noiseSize", { minimum: 0.5, maximum: System93.Math.min(halfSize, 100), isLimited: true, step: 0.1, unit: "m", isShown: /* @__PURE__ */ __name(() => readSettings().brush === "noise", "isShown") });
       addSetting("brushLevelHeight", "levelHeight", {
         step: 0.05,
@@ -66877,6 +67517,10 @@ void main() {
         isShown: /* @__PURE__ */ __name(() => readSettings().brush === "level" && readSettings().levelHeight !== null, "isShown"),
         extraList: [createButton({ icon: "close", title: readViewerText("clearLevelHeight"), className: "clearButton", click: /* @__PURE__ */ __name(() => this.#handlers.changeBrush({ levelHeight: null }), "click") })]
       });
+    }
+    #readTerrainSizeKey(name) {
+      const terrainData = this.#document.readTerrainData(name);
+      return terrainData !== null ? `${terrainData.getResolution()} ${terrainData.getWidth()} ${terrainData.getDepth()}` : "";
     }
     #readTerrainLayers(object) {
       return readLayerList(object, this.#document.readTerrainData(object.name));
@@ -66970,7 +67614,7 @@ void main() {
         defaultValue: void 0
       });
       if (isSingle) {
-        this.#addButtons(ground, [{ icon: "floor", text: readViewerText("snapFoliage"), title: readViewerText("snapFoliageHint"), click: /* @__PURE__ */ __name(() => this.#handlers.execute("snapFoliage", name), "click") }], () => this.#readShared(["foliage", "surface"], void 0) !== void 0);
+        this.#addButtons(ground, [{ icon: "floor", text: readViewerText("snapFoliage"), title: readViewerText("snapFoliageHint"), click: /* @__PURE__ */ __name(() => this.#handlers.execute("snapFoliage", name), "click") }, { icon: "trash", text: readViewerText("clearUnfitFoliage"), title: readViewerText("clearUnfitFoliageHint"), click: /* @__PURE__ */ __name(() => this.#handlers.execute("clearUnfitFoliage", name), "click") }], () => this.#readShared(["foliage", "surface"], void 0) !== void 0);
       }
       const drawing = this.#addSection("drawing");
       this.#addToggle(drawing, "castsShadow", ["drawOptions", "castsShadow"], { readIsOn: /* @__PURE__ */ __name((value) => value !== false, "readIsOn"), isOnRemoved: true, offValue: false });
@@ -75404,6 +76048,21 @@ ${isWindy ? windText : ""}	if (outgoing <= 0.0 || incoming >= 1.0) {
     return { indices: System105.Uint16Array.from(indexList), starts, counts, levelCount };
   }
   __name(createTerrainIndices, "createTerrainIndices");
+  function createTerrainHoleIndices(patchSize, holes) {
+    const pointCount = patchSize + 1;
+    const indexList = [];
+    for (let row = 0; row < patchSize; ++row) {
+      for (let column = 0; column < patchSize; ++column) {
+        if (holes[row * patchSize + column] === 0) {
+          const first = row * pointCount + column;
+          const last = first + pointCount + 1;
+          indexList.push(first, first + pointCount, last, first, last, first + 1);
+        }
+      }
+    }
+    return System105.Uint16Array.from(indexList);
+  }
+  __name(createTerrainHoleIndices, "createTerrainHoleIndices");
   function writeTerrainPatchErrors(terrainData, firstColumn, firstRow, patchSize, levelCount, errors, offset) {
     const resolution = terrainData.getResolution();
     const heights = terrainData.getHeights();
@@ -75549,7 +76208,7 @@ ${isWindy ? windText : ""}	if (outgoing <= 0.0 || incoming >= 1.0) {
     #constantAttributeBuffer;
     /** @private @type { Array<object> } */
     #patchList;
-    // 조각마다 { item, vertexBuffer, column, row, minimumHeight, maximumHeight, level, edgeMask }.
+    // 조각마다 { mesh, item, vertexBuffer, column, row, minimumHeight, maximumHeight, level, edgeMask, holeIndexBuffer (구멍이 있는 조각의 제 번호, 없으면 null), isFinest (늘 가장 고운 단계로 그릴지) }.
     /** @private @type { Float64Array } */
     #errors;
     // 조각마다 단계마다의 어긋남.
@@ -75643,6 +76302,9 @@ ${isWindy ? windText : ""}	if (outgoing <= 0.0 || incoming >= 1.0) {
           this.#patchList.push(this.createPatch(terrainData, column, row));
         }
       }
+      if (terrainData.hasHoles()) {
+        this.updateHoles(terrainData);
+      }
     }
     //==============================================================================
     // 조각 하나 짓기.
@@ -75658,25 +76320,44 @@ ${isWindy ? windText : ""}	if (outgoing <= 0.0 || incoming >= 1.0) {
       const webGL2RenderingContext = this.#renderer.getWebGL2RenderingContext();
       this.writePatchVertices(terrainData, column, row, 0, this.#patchSize);
       const vertexBuffer = webGL2RenderingContext.createBuffer();
+      webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, vertexBuffer);
+      webGL2RenderingContext.bufferData(webGL2RenderingContext.ARRAY_BUFFER, this.#vertexData, webGL2RenderingContext.STATIC_DRAW);
+      const mesh = this.createPatchMesh(vertexBuffer, this.#indexBuffer, this.#indexCount);
+      const options = { indexStart: this.#indexStarts[0], indexCount: this.#indexCounts[0] };
+      const patch = { mesh, vertexBuffer, item: new DrawItem3D(mesh, Matrix4.createIdentity(), options), column, row, minimumHeight: 0, maximumHeight: 0, level: 0, edgeMask: 0, holeIndexBuffer: null, isFinest: false };
+      this.updatePatchBounds(terrainData, patch);
+      return patch;
+    }
+    //==============================================================================
+    // 조각의 꼭짓점과 번호를 이은 모형 짓기.
+    //==============================================================================
+    /**
+     * @param { WebGLBuffer } vertexBuffer 조각의 꼭짓점.
+     * @param { WebGLBuffer } indexBuffer 번호. (나눠 쓰는 것이나 구멍이 있는 조각의 것)
+     * @param { number } indexCount 번호의 수.
+     * @returns { object } 모형.
+     * @private
+     */
+    createPatchMesh(vertexBuffer, indexBuffer, indexCount) {
+      const webGL2RenderingContext = this.#renderer.getWebGL2RenderingContext();
       const vertexArray = webGL2RenderingContext.createVertexArray();
       webGL2RenderingContext.bindVertexArray(vertexArray);
       webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, vertexBuffer);
-      webGL2RenderingContext.bufferData(webGL2RenderingContext.ARRAY_BUFFER, this.#vertexData, webGL2RenderingContext.STATIC_DRAW);
       for (const [name, floatOffset] of [["vertexPosition", 0], ["vertexNormal", 3]]) {
         const location = ATTRIBUTE_LOCATIONS_3D[name];
         webGL2RenderingContext.enableVertexAttribArray(location);
         webGL2RenderingContext.vertexAttribPointer(location, 3, webGL2RenderingContext.FLOAT, false, VERTEX_FLOAT_COUNT2 * 4, floatOffset * 4);
       }
       attachConstantAttributes(webGL2RenderingContext, this.#constantAttributeBuffer);
-      webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ELEMENT_ARRAY_BUFFER, this.#indexBuffer);
+      webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ELEMENT_ARRAY_BUFFER, indexBuffer);
       webGL2RenderingContext.bindVertexArray(null);
       webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, null);
       const pointCount = this.#patchSize + 1;
       const drawable = {
         vertexArray,
         isIndexed: true,
-        indexBuffer: this.#indexBuffer,
-        indexCount: this.#indexCount,
+        indexBuffer,
+        indexCount,
         // 모든 단계의 번호. (그릴 범위는 항목의 indexStart 와 indexCount)
         indexComponentType: webGL2RenderingContext.UNSIGNED_SHORT,
         vertexCount: pointCount * pointCount,
@@ -75687,10 +76368,7 @@ ${isWindy ? windText : ""}	if (outgoing <= 0.0 || incoming >= 1.0) {
       };
       const mesh = createDrawableMesh(drawable, this.#constantAttributeBuffer, 0, null);
       mesh.isSkinned = false;
-      const options = { indexStart: this.#indexStarts[0], indexCount: this.#indexCounts[0] };
-      const patch = { mesh, vertexBuffer, item: new DrawItem3D(mesh, Matrix4.createIdentity(), options), column, row, minimumHeight: 0, maximumHeight: 0, level: 0, edgeMask: 0 };
-      this.updatePatchBounds(terrainData, patch);
-      return patch;
+      return mesh;
     }
     //==============================================================================
     // 조각의 꼭짓점을 줄 범위만큼 다시 쓰는 칸에 쓰기. (자리는 지형 기준이라 모든 조각이 같은 모형 행렬을 쓴다)
@@ -75782,6 +76460,90 @@ ${isWindy ? windText : ""}	if (outgoing <= 0.0 || incoming >= 1.0) {
       webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, null);
       this.uploadNormals(terrainData, firstColumn, firstRow, lastColumn, lastRow);
       return updatedCount;
+    }
+    //==============================================================================
+    // 바뀐 구멍 올리기. (네모에 닿는 조각의 번호를 다시 짓는다)
+    //==============================================================================
+    /**
+     * @param { TerrainData } terrainData 지은 때와 같은 지형 자료.
+     * @param { { column: number, row: number, columnCount: number, rowCount: number } | null } [region] 바뀐 칸의 네모. (paintHoles, setHole, writeHoles 가 돌려준 것, null 이면 하지 않는다, 주지 않으면 전체)
+     * @returns { number } 번호를 다시 지은 조각 수.
+     * @example <caption>지하로 들어가는 구멍 뚫기</caption>
+     * import { Terrain3D, TerrainData, ToonRenderer } from "./vanilla.js";
+     * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+     * const terrainData = TerrainData.create({ resolution: 65, width: 64, depth: 64 });
+     * const terrain = new Terrain3D(renderer, terrainData);
+     * const triangleCount = terrain.getTriangleCount();
+     * terrain.updateHoles(terrainData, terrainData.paintHoles({ x: 32, z: 32, radius: 3 }));
+     * console.log(terrain.getTriangleCount() < triangleCount);
+     */
+    updateHoles(terrainData, region = void 0) {
+      if (region === null || terrainData.getResolution() !== this.#resolution) {
+        return 0;
+      }
+      const patchSize = this.#patchSize;
+      let updatedCount = 0;
+      for (const patch of this.#patchList) {
+        const cells = { column: patch.column * patchSize, row: patch.row * patchSize, columnCount: patchSize, rowCount: patchSize };
+        if (region !== void 0 && (region.column + region.columnCount <= cells.column || region.column >= cells.column + patchSize || region.row + region.rowCount <= cells.row || region.row >= cells.row + patchSize)) {
+          continue;
+        }
+        const holes = terrainData.hasHoles() ? terrainData.readHoles(cells) : null;
+        const hasHole = holes !== null && holes.includes(1);
+        if (hasHole || patch.holeIndexBuffer !== null) {
+          this.updatePatchHoles(patch, hasHole ? holes : null);
+          updatedCount += 1;
+        }
+      }
+      const hasPatchHole = /* @__PURE__ */ __name((column, row) => column >= 0 && column < this.#patchCount && row >= 0 && row < this.#patchCount && this.#patchList[row * this.#patchCount + column].holeIndexBuffer !== null, "hasPatchHole");
+      for (const patch of this.#patchList) {
+        patch.isFinest = [[0, 0], [-1, 0], [1, 0], [0, -1], [0, 1]].some(([offsetColumn, offsetRow]) => hasPatchHole(patch.column + offsetColumn, patch.row + offsetRow));
+      }
+      return updatedCount;
+    }
+    //==============================================================================
+    // 조각 하나의 구멍 올리기. (구멍이 있으면 제 번호로, 없어졌으면 나눠 쓰는 번호로)
+    //==============================================================================
+    /**
+     * @param { object } patch 조각.
+     * @param { Uint8Array | null } holes 조각의 칸마다 하나. (구멍이 없어졌으면 null)
+     * @private
+     */
+    updatePatchHoles(patch, holes) {
+      const webGL2RenderingContext = this.#renderer.getWebGL2RenderingContext();
+      const options = patch.item.getOptions();
+      if (holes !== null !== (patch.holeIndexBuffer !== null)) {
+        const previousMesh = patch.mesh;
+        if (holes !== null) {
+          patch.holeIndexBuffer = webGL2RenderingContext.createBuffer();
+          patch.mesh = this.createPatchMesh(patch.vertexBuffer, patch.holeIndexBuffer, this.#patchSize * this.#patchSize * 6);
+        } else {
+          webGL2RenderingContext.deleteBuffer(patch.holeIndexBuffer);
+          patch.holeIndexBuffer = null;
+          patch.mesh = this.createPatchMesh(patch.vertexBuffer, this.#indexBuffer, this.#indexCount);
+        }
+        patch.mesh.boundingCenter = previousMesh.boundingCenter;
+        patch.mesh.boundingRadius = previousMesh.boundingRadius;
+        patch.item.setMesh(patch.mesh);
+        webGL2RenderingContext.deleteVertexArray(previousMesh.bodyVertexArray);
+      }
+      patch.level = 0;
+      patch.edgeMask = 0;
+      options.indexStart = this.#indexStarts[0];
+      options.indexCount = this.#indexCounts[0];
+      if (this.#isLevelColored) {
+        options.tintColor = LEVEL_COLORS[0];
+      }
+      if (holes !== null) {
+        const indices = createTerrainHoleIndices(this.#patchSize, holes);
+        webGL2RenderingContext.bindVertexArray(null);
+        webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ELEMENT_ARRAY_BUFFER, patch.holeIndexBuffer);
+        webGL2RenderingContext.bufferData(webGL2RenderingContext.ELEMENT_ARRAY_BUFFER, indices, webGL2RenderingContext.DYNAMIC_DRAW);
+        webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ELEMENT_ARRAY_BUFFER, null);
+        options.indexStart = 0;
+        options.indexCount = indices.length;
+      }
+      patch.item.markDirty();
     }
     //==============================================================================
     // 바뀐 레이어 무게 올리기.
@@ -76046,7 +76808,7 @@ ${isWindy ? windText : ""}	if (outgoing <= 0.0 || incoming >= 1.0) {
     getTriangleCount() {
       let indexCount = 0;
       for (const patch of this.#patchList) {
-        indexCount += this.#indexCounts[patch.level * EDGE_COMBINATION_COUNT + patch.edgeMask];
+        indexCount += patch.item.getOptions().indexCount;
       }
       return indexCount / 3;
     }
@@ -76113,7 +76875,7 @@ ${isWindy ? windText : ""}	if (outgoing <= 0.0 || incoming >= 1.0) {
         const distanceY = readAxisDistance(eyeY, patch.minimumHeight, patch.maximumHeight);
         const distanceZ = readAxisDistance(eyeZ, patch.row * patchDepth, (patch.row + 1) * patchDepth);
         const distance = isOrthographic ? 1 : System105.Math.sqrt(distanceX * distanceX + distanceY * distanceY + distanceZ * distanceZ);
-        let level = this.#levelCount - 1;
+        let level = patch.isFinest ? 0 : this.#levelCount - 1;
         while (level > 0 && this.#errors[index * this.#levelCount + level] * projectionScale > this.#pixelError * distance) {
           level -= 1;
         }
@@ -76156,7 +76918,9 @@ ${isWindy ? windText : ""}	if (outgoing <= 0.0 || incoming >= 1.0) {
         }
       }
       for (const patch of this.#patchList) {
-        drawQueue.addItem(patch.item);
+        if (patch.item.getOptions().indexCount > 0) {
+          drawQueue.addItem(patch.item);
+        }
       }
     }
     //==============================================================================
@@ -76226,6 +76990,7 @@ ${isWindy ? windText : ""}	if (outgoing <= 0.0 || incoming >= 1.0) {
       for (const patch of this.#patchList) {
         webGL2RenderingContext.deleteVertexArray(patch.mesh.bodyVertexArray);
         webGL2RenderingContext.deleteBuffer(patch.vertexBuffer);
+        webGL2RenderingContext.deleteBuffer(patch.holeIndexBuffer);
       }
       this.#patchList = [];
       webGL2RenderingContext.deleteBuffer(this.#indexBuffer);
@@ -77251,6 +78016,22 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
       this.#drawOptions = drawOptions;
     }
     //==============================================================================
+    // 자료의 칸에 새로 끼운 자료로 지형만 다시 짓기. (레이어와 재질과 그리기 꼴은 그대로 이어 쓴다)
+    //==============================================================================
+    rebuildTerrain() {
+      const previousTerrain = this.#terrain;
+      const position = previousTerrain.getPosition();
+      const terrain = new Terrain3D(this.#renderer, this.#dataEntry.data, this.#patchSize > 0 ? { patchSize: this.#patchSize } : {});
+      terrain.setPosition(position.x, position.y, position.z);
+      terrain.setMaterial(this.#material);
+      terrain.setPixelError(previousTerrain.getPixelError());
+      for (const name of System108.Object.keys(this.#drawOptions)) {
+        terrain.setDrawOption(name, this.#drawOptions[name]);
+      }
+      this.#terrain = terrain;
+      previousTerrain.destroy();
+    }
+    //==============================================================================
     // 레이어의 값과 그림 걸기.
     //==============================================================================
     #applyLayers(settings, plan) {
@@ -78159,7 +78940,7 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
     }
     //==============================================================================
     // 지형 자료 반환. (높이와 레이어 무게, 같은 파일을 쓰는 물체는 하나를 나눠 쓴다)
-    // - 고친 뒤에는 바뀐 네모를 updateTerrainHeights 나 updateTerrainWeights 에 준다. 고친 것은 씬의 글이 아니라 writeBytes 로 낸 지형 파일에 담긴다.
+    // - 고친 뒤에는 바뀐 네모를 updateTerrainHeights 나 updateTerrainWeights 나 updateTerrainHoles 에 준다. 고친 것은 씬의 글이 아니라 writeBytes 로 낸 지형 파일에 담긴다.
     //==============================================================================
     /**
      * @returns { TerrainData | null } 지형 자료. (지형이 아니거나 아직 읽는 중이면 null)
@@ -78209,7 +78990,7 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
      * scene.destroy();
      */
     updateTerrainHeights(region = void 0) {
-      this.#scene.updateObjectTerrain(this.#record, region, true);
+      this.#scene.updateObjectTerrain(this.#record, region, "heights");
     }
     //==============================================================================
     // 고친 지형 레이어 무게 올리기. (같은 지형 자료를 쓰는 물체 모두)
@@ -78218,7 +78999,46 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
      * @param { { column: number, row: number, columnCount: number, rowCount: number } | null } [region] - 무게 그림의 바뀐 네모. (TerrainData.paintLayer 가 돌려준 것, null 이면 하지 않는다, 주지 않으면 전체, 레이어 수를 바꿨으면 주지 않는다)
      */
     updateTerrainWeights(region = void 0) {
-      this.#scene.updateObjectTerrain(this.#record, region, false);
+      this.#scene.updateObjectTerrain(this.#record, region, "weights");
+    }
+    //==============================================================================
+    // 고친 지형 구멍 올리기. (같은 지형 자료를 쓰는 물체 모두, 충돌과 길 찾기는 ScenePhysics3D 와 SceneNavigation3D 가 다음에 맞출 때 따라온다)
+    //==============================================================================
+    /**
+     * @param { { column: number, row: number, columnCount: number, rowCount: number } | null } [region] - 바뀐 칸의 네모. (TerrainData 의 paintHoles, setHole, writeHoles 가 돌려준 것, null 이면 하지 않는다, 주지 않으면 전체)
+     * @example <caption>땅에 동굴의 입구 뚫기</caption>
+     * import { Scene3D, TerrainData, Vector3 } from "./vanilla.js";
+     * const scene = new Scene3D(document.createElement("canvas").getContext("webgl2"));
+     * scene.setFileBytes("ground.terrain", TerrainData.create({ resolution: 65, width: 64, depth: 64 }).writeBytes());
+     * const ground = await scene.addObject({ name: "ground", terrain: { file: "ground.terrain" } });
+     * ground.updateTerrainHoles(ground.getTerrainData().paintHoles({ x: 20, z: 20, radius: 2 }));
+     * if (scene.raycast(Vector3.create(20, 10, 20), Vector3.create(0, -1, 0)) !== null) {
+     * 	throw new Error("the ray should fall into the hole");
+     * }
+     * scene.destroy();
+     */
+    updateTerrainHoles(region = void 0) {
+      this.#scene.updateObjectTerrain(this.#record, region, "holes");
+    }
+    //==============================================================================
+    // 지형 자료를 통째로 바꿔 끼우기. (TerrainData.createResized 로 크기와 해상도를 바꾼 것이나 게임이 그 자리에서 지은 땅, 같은 지형 자료를 쓰는 물체 모두)
+    // - 물체의 자리와 레이어와 재질은 그대로다. 충돌과 길 찾기는 ScenePhysics3D 와 SceneNavigation3D 가 다음에 맞출 때 따라오고, 심은 것은 snapFoliage 로 새 땅에 다시 붙인다.
+    // - 넘긴 자료는 씬의 것이 된다. 앞의 자료는 씬이 더 쓰지 않으니 getTerrainData 로 다시 받는다.
+    //==============================================================================
+    /**
+     * @param { TerrainData } terrainData - 새 지형 자료. (레이어 수가 지금 자료와 같아야 한다)
+     * @returns { boolean } 바꿨으면 true. (지형이 아니거나 아직 읽는 중이거나 레이어 수가 다르면 false)
+     * @example <caption>땅을 두 배로 넓히기</caption>
+     * import { Scene3D, TerrainData } from "./vanilla.js";
+     * const scene = new Scene3D(document.createElement("canvas").getContext("webgl2"));
+     * scene.setFileBytes("ground.terrain", TerrainData.create({ resolution: 65, width: 64, depth: 64 }).writeBytes());
+     * const ground = await scene.addObject({ name: "ground", terrain: { file: "ground.terrain" } });
+     * ground.setTerrainData(ground.getTerrainData().createResized({ resolution: 129, width: 128, depth: 128, isStretched: false }));
+     * console.log(ground.getTerrain().getBounds().maximum[0]);
+     * scene.destroy();
+     */
+    setTerrainData(terrainData) {
+      return this.#scene.replaceTerrainData(this.#record, terrainData);
     }
     //==============================================================================
     // 그리는 뿌리기 반환. (물체의 foliage, 광선으로 하나 집기와 그린 수 같은 것을 볼 때)
@@ -78301,6 +79121,34 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
      */
     snapFoliage(region = void 0) {
       return this.#scene.snapObjectFoliage(this.#record, region);
+    }
+    //==============================================================================
+    // 다른 물체의 아래와 속에 든 심은 것 찾기. (풀밭에 집이나 길을 놓은 뒤, FoliageData.removeInstances 로 지우고 updateFoliage 를 부른다)
+    // - 도형과 모형의 지금 놓인 모습으로 본다. (프리팹이면 안의 것까지, 딸린 물체는 따로 부른다) 지형과 뿌리기에는 든 것이 없다.
+    //==============================================================================
+    /**
+     * @param { SceneObject3D } object - 볼 물체. (같은 씬의 것)
+     * @param { object } [options] - { heightAbove = 2, depthBelow = 0.05, margin = 0 }. (FoliageData.findInstancesUnderTriangles)
+     * @param { Array<number> | null } [typeIndexes] - 볼 종류들. (null 이면 모두)
+     * @returns { Array<number> } 번호들. (작은 것부터)
+     * @example <caption>풀밭에 집을 놓고 그 자리의 풀 비우기</caption>
+     * import { FoliageData, Scene3D } from "./vanilla.js";
+     * const foliageData = FoliageData.create();
+     * foliageData.addType({ density: 4 });
+     * foliageData.scatter(0, { x: 0, z: 0, radius: 8 }, () => ({ height: 0 }));
+     * const scene = new Scene3D(document.createElement("canvas").getContext("webgl2"));
+     * scene.setFileBytes("field.foliage", foliageData.writeBytes());
+     * const field = await scene.addObject({ name: "field", foliage: { file: "field.foliage", types: [{ levels: [{ mesh: { type: "grassTuft" } }] }] } });
+     * const house = await scene.addObject({ name: "house", mesh: { type: "box", width: 4, height: 3, depth: 4 }, position: [0, 1.5, 0] });
+     * field.getFoliageData().removeInstances(field.findFoliageUnder(house, { margin: 0.3 }));
+     * field.updateFoliage();
+     * if (field.getFoliageData().findInstances(0, 0, 2).length !== 0) {
+     * 	throw new Error("the floor should be clear");
+     * }
+     * scene.destroy();
+     */
+    findFoliageUnder(object, options = {}, typeIndexes = null) {
+      return this.#scene.findObjectFoliageUnder(this.#record, object.#record, options, typeIndexes);
     }
     //==============================================================================
     // 이 물체를 품은 프리팹의 자리 반환. (씬 문서에 적힌 물체, 화면에서 고른 것이 프리팹의 안쪽인지 볼 때)
@@ -79986,22 +80834,24 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
     /**
      * @param { object } record - 물체의 상태.
      * @param { object | null | undefined } region - 바뀐 네모. (null 이면 하지 않는다, undefined 면 전체)
-     * @param { boolean } isHeight - 높이면 true, 레이어 무게면 false.
+     * @param { "heights" | "weights" | "holes" } kind - 무엇이 바뀌었는지.
      * @private
      */
-    updateObjectTerrain(record, region, isHeight) {
+    updateObjectTerrain(record, region, kind) {
       if (record.terrain === null || region === null) {
         return;
       }
       const dataEntry = record.terrain.getDataEntry();
       dataEntry.isEdited = true;
-      dataEntry.heightRevision += isHeight ? 1 : 0;
+      dataEntry.heightRevision += kind !== "weights" ? 1 : 0;
       for (const user of this.#recordList) {
         if (user.terrain === null || user.terrain.getDataEntry() !== dataEntry) {
           continue;
         }
         const terrain = user.terrain.getTerrain();
-        if (isHeight) {
+        if (kind === "holes") {
+          terrain.updateHoles(dataEntry.data, region);
+        } else if (kind === "heights") {
           terrain.updateHeights(dataEntry.data, region);
           user.restBounds = terrain.getBounds();
           user.isLayoutDirty = true;
@@ -80011,6 +80861,34 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
         }
       }
       this.#isProbeDirty = true;
+    }
+    //==============================================================================
+    // 지형 자료를 통째로 바꿔 끼우기. (SceneObject3D.setTerrainData 가 부른다)
+    //==============================================================================
+    /**
+     * @param { object } record - 물체의 상태.
+     * @param { TerrainData } terrainData - 새 지형 자료.
+     * @returns { boolean } 바꿨으면 true.
+     * @private
+     */
+    replaceTerrainData(record, terrainData) {
+      if (record.terrain === null || record.terrain.getDataEntry().data.getLayerCount() !== terrainData.getLayerCount()) {
+        return false;
+      }
+      const dataEntry = record.terrain.getDataEntry();
+      dataEntry.data = terrainData;
+      dataEntry.isEdited = true;
+      dataEntry.heightRevision += 1;
+      for (const user of this.#recordList) {
+        if (user.terrain !== null && user.terrain.getDataEntry() === dataEntry) {
+          user.terrain.rebuildTerrain();
+          user.restBounds = user.terrain.getTerrain().getBounds();
+          user.isLayoutDirty = true;
+        }
+      }
+      this.#isLayoutDirty = true;
+      this.#isProbeDirty = true;
+      return true;
     }
     //==============================================================================
     // 충돌과 길 찾기가 읽을 물체들. (문서의 차례, 프리팹 안의 것은 놓은 물체 바로 뒤, 위층의 SceneColliderReader3D 가 읽는다)
@@ -80098,8 +80976,15 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
           return point !== null ? { height: point.height - offsetY, normal: point.normal, layerWeight: point.layerWeight } : null;
         };
       }
+      const trianglesList = this.#readObjectTriangles(surfaceRecord, origin);
+      return trianglesList.length > 0 ? createTriangleSurface(trianglesList) : null;
+    }
+    //==============================================================================
+    // 물체의 도형과 모형의 세모들. (프리팹이면 안의 것까지, origin 이 놓인 자리를 원점으로)
+    //==============================================================================
+    #readObjectTriangles(record, origin) {
       const trianglesList = [];
-      for (const part of [surfaceRecord, ...surfaceRecord.partList]) {
+      for (const part of [record, ...record.partList]) {
         const matrix = Matrix4.createTranslation(-origin[12], -origin[13], -origin[14]);
         matrix.multiply(part.modelMatrix);
         if (part.mesh !== null) {
@@ -80109,7 +80994,32 @@ ${detailBody}	materialValues += vec3(roughnessOcclusion.x * terrainLayerColors[l
           trianglesList.push(...readModelTriangles(this.#readDrawnModel(part), matrix.getElements()));
         }
       }
-      return trianglesList.length > 0 ? createTriangleSurface(trianglesList) : null;
+      return trianglesList;
+    }
+    //==============================================================================
+    // 물체의 아래와 속에 든 심은 것 찾기. (SceneObject3D 가 부른다)
+    //==============================================================================
+    /**
+     * @param { object } record - 뿌리기 물체의 상태.
+     * @param { object } target - 볼 물체의 상태.
+     * @param { object } options - FoliageData.findInstancesUnderTriangles 의 값.
+     * @param { Array<number> | null } typeIndexes
+     * @returns { Array<number> } 번호들.
+     * @private
+     */
+    findObjectFoliageUnder(record, target, options, typeIndexes) {
+      this.refreshLayout();
+      if (record.foliage === null) {
+        return [];
+      }
+      const trianglesList = this.#readObjectTriangles(target, record.worldMatrix.getElements());
+      const triangles = new System110.Float64Array(trianglesList.reduce((length, list) => length + list.length, 0));
+      let offset = 0;
+      for (const list of trianglesList) {
+        triangles.set(list, offset);
+        offset += list.length;
+      }
+      return record.foliage.getDataEntry().data.findInstancesUnderTriangles(triangles, options, typeIndexes);
     }
     //==============================================================================
     // 심은 것을 땅에 다시 붙이기. (SceneObject3D 가 부른다)
@@ -82371,7 +83281,7 @@ ${isLoop}`;
     #editVersionCount;
     /** @private @type { object | null } */
     #terrainStroke;
-    // 누르고 있는 붓질. ({ label, path, data, isHeight, snapshot, region, foliageTable })
+    // 누르고 있는 붓질. ({ label, path, data, kind, snapshot, region, foliageTable })
     /** @private @type { object | null } */
     #foliageStroke;
     // 심고 지우는 붓질. ({ label, name, data, changeStack, typeStep })
@@ -82684,18 +83594,18 @@ ${isLoop}`;
     //==============================================================================
     /**
      * @param { string } name - 지형 물체의 이름.
-     * @param { boolean } isHeight - 높이를 고치면 true, 레이어 무게면 false.
+     * @param { string } kind - 고치는 값. ("heights" 높이, "weights" 레이어 무게, "holes" 구멍)
      * @param { string } label - 되돌리기에 보일 이름.
      * @returns { TerrainData | null } 고칠 자료. (아직 읽는 중이면 null)
      */
-    beginTerrainStroke(name, isHeight, label) {
+    beginTerrainStroke(name, kind, label) {
       this.#endStroke();
       const data = this.readTerrainData(name);
       if (data === null) {
         return null;
       }
       const path = joinScenePath("", this.#layout.findObject(name).terrain.file);
-      this.#terrainStroke = { label, path, data, isHeight, snapshot: (isHeight ? data.getHeights() : data.getWeights()).slice(), region: null, foliageTable: new System111.Map() };
+      this.#terrainStroke = { label, path, data, kind, snapshot: readTerrainValues(data, kind), region: null, foliageTable: new System111.Map() };
       return data;
     }
     isTerrainStroking() {
@@ -82710,27 +83620,47 @@ ${isLoop}`;
         return;
       }
       stroke.region = TerrainData.uniteRegions(stroke.region, region);
-      this.#showTerrainEdit(stroke.data, stroke.isHeight, region);
-      if (stroke.isHeight) {
-        this.#snapFoliage(stroke, region);
+      this.#showTerrainEdit(stroke.data, stroke.kind, region);
+      if (stroke.kind !== "weights") {
+        this.#fitFoliage(stroke, region);
       }
     }
     //==============================================================================
-    // 깎은 땅 위에 심은 것을 땅에 다시 붙이기. (바뀐 것은 붓질에 모은다)
+    // 바뀐 땅 위에 심은 것을 땅에 맞추기. (깎은 높이에 다시 붙이고, 구멍이 뚫리거나 지형이 줄어 땅이 없어진 것은 지운다, 바뀐 것은 stroke 에 모은다)
     //==============================================================================
-    #snapFoliage(stroke, region) {
-      const snappedSet = new System111.Set();
+    #fitFoliage(stroke, region) {
+      const fittedSet = new System111.Set();
       for (const { name, foliage } of readList(this.#data, "objects")) {
         const foliageData = foliage !== void 0 ? this.readFoliageData(name) : null;
-        if (foliageData === null || snappedSet.has(foliageData) || typeof foliage.surface !== "string" || this.readTerrainData(foliage.surface) !== stroke.data) {
+        if (foliageData === null || fittedSet.has(foliageData) || typeof foliage.surface !== "string" || this.readTerrainData(foliage.surface) !== stroke.data) {
           continue;
         }
-        snappedSet.add(foliageData);
+        fittedSet.add(foliageData);
         if (!stroke.foliageTable.has(foliageData)) {
           stroke.foliageTable.set(foliageData, { name, changeStack: new FoliageChangeStack() });
         }
-        stroke.foliageTable.get(foliageData).changeStack.add(this.#scene.findObject(name).snapFoliage(region));
+        const { changeStack } = stroke.foliageTable.get(foliageData);
+        const sceneObject = this.#scene.findObject(name);
+        if (stroke.kind !== "heights") {
+          const change = foliageData.removeInstances(foliageData.findUnsupportedInstances(sceneObject.createFoliageSurface(), region !== void 0 ? this.#readFoliageArea(sceneObject, foliage.surface, region) : null));
+          if (change !== null) {
+            changeStack.add(change);
+            sceneObject.updateFoliage();
+          }
+        }
+        if (stroke.kind !== "holes") {
+          changeStack.add(sceneObject.snapFoliage(region));
+        }
       }
+    }
+    //==============================================================================
+    // 지형의 네모를 뿌리기의 좌표로.
+    //==============================================================================
+    #readFoliageArea(sceneObject, terrainName, region) {
+      const terrainObject = this.#scene.findObject(terrainName);
+      const area = FoliageData.readTerrainArea(terrainObject.getTerrainData(), region);
+      const [origin, terrainOrigin] = [sceneObject.getWorldMatrix().getElements(), terrainObject.getWorldMatrix().getElements()];
+      return { ...area, x: area.x - origin[12] + terrainOrigin[12], z: area.z - origin[14] + terrainOrigin[14] };
     }
     #endStroke() {
       this.endTerrainStroke();
@@ -82745,9 +83675,11 @@ ${isLoop}`;
       if (stroke === null || stroke.region === null) {
         return;
       }
-      const { label, data, isHeight, region } = stroke;
-      const values = isHeight ? cutRegion(stroke.snapshot, region, data.getResolution(), 1, 1) : cutRegion(stroke.snapshot, region, data.getWeightResolution(), 4, data.getWeightSliceCount());
-      const terrainEdit = this.#createTerrainEdit(stroke.path, data, isHeight ? "heights" : "weights", region, values);
+      const { label, data, kind, region } = stroke;
+      const values = kind === "weights" ? cutRegion(stroke.snapshot, region, data.getWeightResolution(), 4, data.getWeightSliceCount()) : cutRegion(stroke.snapshot, region, kind === "heights" ? data.getResolution() : data.getResolution() - 1, 1, 1);
+      this.#recordTerrainEdit(label, this.#createTerrainEdit(stroke.path, data, kind, region, values), stroke);
+    }
+    #recordTerrainEdit(label, terrainEdit, stroke) {
       const foliageEditList = System111.Array.from(stroke.foliageTable.values()).map(({ name, changeStack }) => this.#recordFoliageEdit(name, [{ kind: "instances", change: changeStack.unite() }])).filter((edit) => edit !== null);
       this.#pushHistory({ label, before: this.#data, after: this.#data, selectionBefore: this.#selection, selectionAfter: this.#selection, isView: false, mergeKey: null, fileList: [], terrainEdit, foliageEditList });
       this.#changedEvent("data");
@@ -82756,8 +83688,12 @@ ${isLoop}`;
       const stroke = this.#terrainStroke;
       this.#terrainStroke = null;
       if (stroke !== null && stroke.region !== null) {
-        (stroke.isHeight ? stroke.data.getHeights() : stroke.data.getWeights()).set(stroke.snapshot);
-        this.#showTerrainEdit(stroke.data, stroke.isHeight, stroke.region);
+        if (stroke.kind === "holes") {
+          stroke.data.writeHoles(readWholeHoleRegion(stroke.data), stroke.snapshot);
+        } else {
+          (stroke.kind === "heights" ? stroke.data.getHeights() : stroke.data.getWeights()).set(stroke.snapshot);
+        }
+        this.#showTerrainEdit(stroke.data, stroke.kind, stroke.region);
         for (const [foliageData, { changeStack }] of stroke.foliageTable) {
           changeStack.revert(foliageData);
           this.#showFoliageEdit(foliageData);
@@ -82941,9 +83877,28 @@ ${isLoop}`;
       const values = readLayerValues(data);
       const terrainEdit = edit(data) ? this.#createTerrainEdit(joinScenePath("", this.#layout.findObject(name).terrain.file), data, "layers", null, values) : null;
       if (terrainEdit !== null) {
-        this.#showTerrainEdit(data, false, void 0);
+        this.#showTerrainEdit(data, "layers", void 0);
       }
       this.change(label, nextData, { ...options, terrainEdit });
+    }
+    //==============================================================================
+    // 지형 자료를 통째로 바꾸기. (해상도와 크기와 높이 범위, 심은 것은 새 땅에 맞춘다, 되돌리기 한 칸)
+    // - 되돌리기는 두 자료의 객체를 맞바꾼다. 앞서 한 붓질의 되돌리기가 그 객체를 고치기 때문이다.
+    //==============================================================================
+    /**
+     * @param { string } label - 되돌리기에 보일 이름.
+     * @param { string } name - 지형 물체의 이름.
+     * @param { TerrainData } terrainData - 새 자료.
+     */
+    changeTerrainData(label, name, terrainData) {
+      this.#endStroke();
+      const previousData = this.readTerrainData(name);
+      if (previousData === null || !this.#scene.findObject(name).setTerrainData(terrainData)) {
+        return;
+      }
+      const stroke = { data: terrainData, kind: "data", foliageTable: new System111.Map() };
+      this.#fitFoliage(stroke, void 0);
+      this.#recordTerrainEdit(label, this.#createTerrainEdit(joinScenePath("", this.#layout.findObject(name).terrain.file), terrainData, "data", null, readDataValues(previousData)), stroke);
     }
     #createTerrainEdit(path, data, kind, region, values) {
       const entry = this.#readEditedEntry(path);
@@ -82966,13 +83921,44 @@ ${isLoop}`;
       } else if (kind === "weights") {
         terrainEdit.values = data.readWeights(region);
         data.writeWeights(region, values);
-      } else {
+      } else if (kind === "holes") {
+        terrainEdit.values = data.readHoles(region);
+        data.writeHoles(region, values);
+      } else if (kind === "layers") {
         terrainEdit.values = readLayerValues(data);
         data.setLayerCount(values.layerCount);
         data.getWeights().set(values.weights);
+      } else {
+        terrainEdit.values = readDataValues(data);
+        terrainEdit.data = values.data;
       }
-      this.#markFileEdited(path, data, isUndone ? terrainEdit.versionBefore : terrainEdit.versionAfter);
-      this.#showTerrainEdit(data, kind === "heights", kind === "layers" ? void 0 : region);
+      this.#markFileEdited(path, terrainEdit.data, isUndone ? terrainEdit.versionBefore : terrainEdit.versionAfter);
+      if (kind === "data") {
+        this.#showTerrainData(path, data, terrainEdit.data);
+      } else {
+        this.#showTerrainEdit(data, kind, kind === "layers" ? void 0 : region);
+      }
+    }
+    //==============================================================================
+    // 바꿔 끼운 자료를 화면에 옮기기. (지운 지형을 되살려 다시 읽는 중이면 다 읽은 뒤에)
+    //==============================================================================
+    #showTerrainData(path, previousData, terrainData) {
+      const sceneObject = this.#findTerrainObject(previousData);
+      if (sceneObject !== null) {
+        sceneObject.setTerrainData(terrainData);
+        return;
+      }
+      this.waitUntilIdle().then(() => {
+        const object = readList(this.#data, "objects").find((entry) => entry.terrain !== void 0 && joinScenePath("", entry.terrain.file) === path && this.readTerrainData(entry.name) !== null);
+        if (object !== void 0) {
+          this.#scene.findObject(object.name).setTerrainData(terrainData);
+          this.#changedEvent("data");
+        }
+      });
+    }
+    #findTerrainObject(data) {
+      const object = readList(this.#data, "objects").find((entry) => entry.terrain !== void 0 && this.readTerrainData(entry.name) === data);
+      return object !== void 0 ? this.#scene.findObject(object.name) : null;
     }
     #readEditedEntry(path) {
       let entry = this.#editedFileTable.get(path);
@@ -82996,17 +83982,18 @@ ${isLoop}`;
     //==============================================================================
     // 고친 지형 자료를 화면에 옮기기. (같은 자료를 쓰는 지형은 엔진이 함께 옮긴다)
     //==============================================================================
-    #showTerrainEdit(data, isHeight, region) {
-      if (isHeight) {
+    #showTerrainEdit(data, kind, region) {
+      if (kind === "heights") {
         this.#terrainRevisionTable.set(data, this.getTerrainRevision(data) + 1);
       }
-      const object = readList(this.#data, "objects").find((entry) => entry.terrain !== void 0 && this.readTerrainData(entry.name) === data);
-      if (object === void 0) {
+      const sceneObject = this.#findTerrainObject(data);
+      if (sceneObject === null) {
         return;
       }
-      const sceneObject = this.#scene.findObject(object.name);
-      if (isHeight) {
+      if (kind === "heights") {
         sceneObject.updateTerrainHeights(region);
+      } else if (kind === "holes") {
+        sceneObject.updateTerrainHoles(region);
       } else {
         sceneObject.updateTerrainWeights(region);
       }
@@ -83823,6 +84810,19 @@ ${isLoop}`;
     return { layerCount: data.getLayerCount(), weights, byteLength: weights.byteLength };
   }
   __name(readLayerValues, "readLayerValues");
+  function readDataValues(data) {
+    return { data, byteLength: data.getHeights().byteLength + data.getWeights().byteLength };
+  }
+  __name(readDataValues, "readDataValues");
+  function readTerrainValues(data, kind) {
+    return kind === "holes" ? data.readHoles(readWholeHoleRegion(data)) : (kind === "heights" ? data.getHeights() : data.getWeights()).slice();
+  }
+  __name(readTerrainValues, "readTerrainValues");
+  function readWholeHoleRegion(data) {
+    const cellCount = data.getResolution() - 1;
+    return { column: 0, row: 0, columnCount: cellCount, rowCount: cellCount };
+  }
+  __name(readWholeHoleRegion, "readWholeHoleRegion");
   function isSameBytes(bytes, other) {
     if (bytes === other) {
       return true;
@@ -83957,11 +84957,12 @@ ${isLoop}`;
   // tools/sceneviewer/viewerdialog.js
   var System113 = globalThis;
   var TOAST_MILLISECONDS = 5200;
+  var TERRAIN_HEIGHT_LIMIT = 1e4;
   var SHORTCUT_GROUP_LIST = [
     { textName: "shortcutTools", rowList: [["Q", "tool.look"], ["W", "tool.move"], ["E", "tool.rotate"], ["R", "tool.scale"], ["B", "tool.terrain"], ["P", "tool.foliage"], ["X", "toggleLocal"], ["V", "shortcutVertex"], ["Ctrl", "shortcutSnap"], ["Alt", "shortcutDuplicateDrag"], ["Shift", "shortcutAddSelection"]] },
     { textName: "shortcutEdit", rowList: [["Ctrl+Z", "undo"], ["Ctrl+Shift+Z", "redo"], ["Ctrl+D", "duplicate"], ["Ctrl+Shift+D", "repeatDuplicate"], ["Delete", "delete"], ["Ctrl+A", "selectAll"], ["F2", "rename"], ["Ctrl+G", "group"], ["Ctrl+Shift+G", "ungroup"], ["End", "dropToFloor"], ["H", "toggleVisible"]] },
     { textName: "shortcutView", rowList: [["shortcutLeftDrag", "shortcutSelect"], ["shortcutAltDrag", "shortcutOrbit"], ["shortcutRightDrag", "shortcutFly"], ["shortcutMiddleDrag", "shortcutPan"], ["shortcutWheel", "shortcutZoom"], ["F", "frameSelection"], ["Home", "frameAll"], ["G", "toggleGrid"], ["C", "toggleColliders"], ["N", "toggleNavigation"], ["T", "walk"], ["Tab", "toggleViewMode"], ["Space", "togglePlaying"]] },
-    { textName: "shortcutTerrain", rowList: [["1 2 3 4 5", "shortcutBrush"], ["[ ]", "brushRadius"], ["- =", "brushStrength"], [", .", "brushFalloff"], ["shortcutShiftDrag", "shortcutLower"], ["shortcutShiftClick", "shortcutPickHeight"]] },
+    { textName: "shortcutTerrain", rowList: [["1 2 3 4 5 6", "shortcutBrush"], ["[ ]", "brushRadius"], ["- =", "brushStrength"], [", .", "brushFalloff"], ["shortcutShiftDrag", "shortcutLower"], ["shortcutShiftClick", "shortcutPickHeight"]] },
     { textName: "shortcutFoliage", rowList: [["1 2 3 4", "shortcutFoliageBrush"], ["[ ]", "brushRadius"], ["- =", "foliageStrength"], [", .", "brushFalloff"], ["shortcutShiftDrag", "shortcutFoliageErase"], ["shortcutShiftClick", "shortcutFoliageAdd"], ["Delete", "shortcutFoliageDelete"]] },
     { textName: "file", rowList: [["Alt+N", "newScene"], ["Ctrl+O", "openFiles"], ["Ctrl+S", "save"], ["Ctrl+Shift+S", "saveAs"], ["?", "shortcuts"]] }
   ];
@@ -84019,14 +85020,11 @@ ${isLoop}`;
   async function askTerrain(readIsHidden) {
     const settings = { width: 200, depth: 200, resolution: 257, isSceneFitted: true };
     const guide = createElement("p", "dialogGuide");
-    const format = /* @__PURE__ */ __name((value) => System113.Math.round(value).toLocaleString("en"), "format");
     const refresh = /* @__PURE__ */ __name(() => {
-      const cellCount = settings.resolution - 1;
-      const byteCount = settings.resolution * settings.resolution * 4 + cellCount * cellCount * 4;
       const isHidden = readIsHidden(System113.Math.max(settings.width, settings.depth));
       fitRow.hidden = !isHidden;
       fitGuide.hidden = !isHidden;
-      guide.textContent = readViewerText("terrainGuide", [System113.String(System113.Number((System113.Math.max(settings.width, settings.depth) / cellCount).toPrecision(2))), format(cellCount * cellCount * 2), (byteCount / 1024 / 1024).toFixed(1)]);
+      guide.textContent = readTerrainGuide(settings) + " " + readViewerText("terrainGuideLater");
     }, "refresh");
     const fitField = new ToggleField({
       label: readViewerText("fitSceneToTerrain"),
@@ -84036,7 +85034,114 @@ ${isLoop}`;
       }, "change")
     });
     fitField.setValue(settings.isSceneFitted);
-    const createRow = /* @__PURE__ */ __name((textName, field) => createElement("div", "row", { "data-row": textName }, [createElement("span", "rowLabel", { text: readViewerText(textName) }), createElement("div", "rowField", {}, [field.getElement()])]), "createRow");
+    const fitRow = createDialogRow("fitSceneToTerrain", fitField);
+    const fitGuide = createElement("p", "dialogGuide", { text: readViewerText("terrainFitGuide") });
+    refresh();
+    const body = createElement("div", "dialogBody terrainBody", {}, [...createTerrainSizeRows(settings, TERRAIN_RESOLUTION_LIST, refresh), guide, fitRow, fitGuide]);
+    const dialog = openDialog({
+      title: readViewerText("createTerrainTitle"),
+      className: "narrow",
+      body,
+      buttonList: [{ text: readViewerText("cancel"), value: null }, { text: readViewerText("create"), value: true, isPrimary: true }]
+    });
+    dialog.element.querySelector(".primary").focus();
+    return await dialog.promise === true ? settings : null;
+  }
+  __name(askTerrain, "askTerrain");
+  async function askTerrainResize(terrainData) {
+    const range = terrainData.readHeightRange();
+    const settings = { width: terrainData.getWidth(), depth: terrainData.getDepth(), resolution: terrainData.getResolution(), isStretched: false, minimumHeight: range.minimum, maximumHeight: range.maximum };
+    const isFlat = range.maximum - range.minimum < 1e-6;
+    const guide = createElement("p", "dialogGuide");
+    const modeGuide = createElement("p", "dialogGuide");
+    const refresh = /* @__PURE__ */ __name(() => {
+      guide.textContent = readTerrainGuide(settings);
+      const isSizeKept = settings.width === terrainData.getWidth() && settings.depth === terrainData.getDepth();
+      modeRow.hidden = isSizeKept;
+      modeGuide.hidden = isSizeKept;
+      modeGuide.textContent = readViewerText(settings.isStretched ? "terrainStretchedGuide" : "terrainExtendedGuide");
+    }, "refresh");
+    const modeField = new SelectField({
+      label: readViewerText("terrainSizeMode"),
+      readItems: /* @__PURE__ */ __name(() => [{ value: false, text: readViewerText("terrainExtended") }, { value: true, text: readViewerText("terrainStretched") }], "readItems"),
+      change: /* @__PURE__ */ __name((value) => {
+        settings.isStretched = value;
+        modeField.setValue(value);
+        refresh();
+      }, "change")
+    });
+    modeField.setValue(settings.isStretched);
+    const modeRow = createDialogRow("terrainSizeMode", modeField);
+    const createHeightRow = /* @__PURE__ */ __name((textName, name) => {
+      const field = new NumberField({
+        label: readViewerText(textName),
+        step: 0.1,
+        digitCount: 2,
+        unit: "m",
+        input: /* @__PURE__ */ __name((value) => {
+          const limited = System113.Math.min(System113.Math.max(value, -TERRAIN_HEIGHT_LIMIT), TERRAIN_HEIGHT_LIMIT);
+          settings[name] = isFlat ? limited : name === "minimumHeight" ? System113.Math.min(limited, settings.maximumHeight) : System113.Math.max(limited, settings.minimumHeight);
+        }, "input"),
+        commit: /* @__PURE__ */ __name(() => field.setValue(settings[name]), "commit")
+      });
+      field.setValue(settings[name]);
+      return createDialogRow(textName, field);
+    }, "createHeightRow");
+    const resolutionList = [...new System113.Set([...TERRAIN_RESOLUTION_LIST, settings.resolution])].sort((first, second) => first - second);
+    const heightRowList = isFlat ? [createHeightRow("terrainHeight", "minimumHeight")] : [createHeightRow("terrainMinimumHeight", "minimumHeight"), createHeightRow("terrainMaximumHeight", "maximumHeight")];
+    refresh();
+    const body = createElement("div", "dialogBody terrainBody", {}, [...createTerrainSizeRows(settings, resolutionList, refresh), guide, modeRow, modeGuide, ...heightRowList]);
+    const dialog = openDialog({
+      title: readViewerText("resizeTerrain"),
+      className: "narrow",
+      body,
+      buttonList: [{ text: readViewerText("cancel"), value: null }, { text: readViewerText("apply"), value: true, isPrimary: true }]
+    });
+    dialog.element.querySelector(".primary").focus();
+    if (await dialog.promise !== true) {
+      return null;
+    }
+    const heightScale = isFlat ? 1 : (settings.maximumHeight - settings.minimumHeight) / (range.maximum - range.minimum);
+    return { width: settings.width, depth: settings.depth, resolution: settings.resolution, isStretched: settings.isStretched, heightScale, heightOffset: settings.minimumHeight - range.minimum * heightScale };
+  }
+  __name(askTerrainResize, "askTerrainResize");
+  async function askClearFoliage(firstSettings, readCount) {
+    const settings = { ...firstSettings };
+    const count = createElement("p", "dialogText clearCount");
+    const refresh = /* @__PURE__ */ __name(() => {
+      const value = readCount(settings);
+      count.textContent = value > 0 ? readViewerText("clearFoliageCount", [value.toLocaleString("en")]) : readViewerText("clearFoliageNone");
+      dialog.element.querySelector(".danger").disabled = value === 0;
+    }, "refresh");
+    const createRow = /* @__PURE__ */ __name((textName, name, options) => {
+      const field = new NumberField({
+        ...options,
+        label: readViewerText(textName),
+        digitCount: 2,
+        unit: "m",
+        minimum: 0,
+        isLimited: true,
+        input: /* @__PURE__ */ __name((value) => {
+          settings[name] = System113.Math.max(value, 0);
+          refresh();
+        }, "input"),
+        commit: /* @__PURE__ */ __name(() => field.setValue(settings[name]), "commit")
+      });
+      field.setValue(settings[name]);
+      return createDialogRow(textName, field);
+    }, "createRow");
+    const body = createElement("div", "dialogBody terrainBody", {}, [createRow("clearHeight", "heightAbove", { step: 0.1 }), createRow("clearMargin", "margin", { step: 0.05 }), createElement("p", "dialogGuide", { text: readViewerText("clearFoliageGuide") }), count]);
+    const dialog = openDialog({
+      title: readViewerText("clearFoliageUnder"),
+      className: "narrow",
+      body,
+      buttonList: [{ text: readViewerText("cancel"), value: null }, { text: readViewerText("delete"), value: true, isDangerous: true }]
+    });
+    refresh();
+    return await dialog.promise === true ? settings : null;
+  }
+  __name(askClearFoliage, "askClearFoliage");
+  function createTerrainSizeRows(settings, resolutionList, refresh) {
     const createSizeRow = /* @__PURE__ */ __name((textName, name) => {
       const field = new NumberField({
         label: readViewerText(textName),
@@ -84052,11 +85157,11 @@ ${isLoop}`;
         commit: /* @__PURE__ */ __name(() => field.setValue(settings[name]), "commit")
       });
       field.setValue(settings[name]);
-      return createRow(textName, field);
+      return createDialogRow(textName, field);
     }, "createSizeRow");
     const resolutionField = new SelectField({
       label: readViewerText("terrainResolution"),
-      readItems: /* @__PURE__ */ __name(() => TERRAIN_RESOLUTION_LIST.map((resolution) => ({ value: resolution, text: `${resolution} x ${resolution}` })), "readItems"),
+      readItems: /* @__PURE__ */ __name(() => resolutionList.map((resolution) => ({ value: resolution, text: `${resolution} x ${resolution}` })), "readItems"),
       change: /* @__PURE__ */ __name((value) => {
         settings.resolution = value;
         resolutionField.setValue(value);
@@ -84064,20 +85169,19 @@ ${isLoop}`;
       }, "change")
     });
     resolutionField.setValue(settings.resolution);
-    const fitRow = createRow("fitSceneToTerrain", fitField);
-    const fitGuide = createElement("p", "dialogGuide", { text: readViewerText("terrainFitGuide") });
-    refresh();
-    const body = createElement("div", "dialogBody terrainBody", {}, [createSizeRow("terrainWidth", "width"), createSizeRow("terrainDepth", "depth"), createRow("terrainResolution", resolutionField), guide, fitRow, fitGuide]);
-    const dialog = openDialog({
-      title: readViewerText("createTerrainTitle"),
-      className: "narrow",
-      body,
-      buttonList: [{ text: readViewerText("cancel"), value: null }, { text: readViewerText("create"), value: true, isPrimary: true }]
-    });
-    dialog.element.querySelector(".primary").focus();
-    return await dialog.promise === true ? settings : null;
+    return [createSizeRow("terrainWidth", "width"), createSizeRow("terrainDepth", "depth"), createDialogRow("terrainResolution", resolutionField)];
   }
-  __name(askTerrain, "askTerrain");
+  __name(createTerrainSizeRows, "createTerrainSizeRows");
+  function createDialogRow(textName, field) {
+    return createElement("div", "row", { "data-row": textName }, [createElement("span", "rowLabel", { text: readViewerText(textName) }), createElement("div", "rowField", {}, [field.getElement()])]);
+  }
+  __name(createDialogRow, "createDialogRow");
+  function readTerrainGuide(settings) {
+    const cellCount = settings.resolution - 1;
+    const byteCount = settings.resolution * settings.resolution * 4 + cellCount * cellCount * 4;
+    return readViewerText("terrainGuide", [System113.String(System113.Number((System113.Math.max(settings.width, settings.depth) / cellCount).toPrecision(2))), System113.Math.round(cellCount * cellCount * 2).toLocaleString("en"), (byteCount / 1024 / 1024).toFixed(1)]);
+  }
+  __name(readTerrainGuide, "readTerrainGuide");
   function createTemplateGrid(templateList, choose) {
     return createElement("div", "templateGrid", {}, templateList.map((template) => createElement("button", "templateCard", { type: "button", "data-template": template.id, onclick: /* @__PURE__ */ __name(() => choose(template.id), "onclick") }, [
       createElement("img", "", { src: template.picture, alt: "", width: "240", height: "135", draggable: "false" }),
@@ -84390,7 +85494,7 @@ h1, h2, h3, p, dl, dd { margin: 0; }
 .textField:focus { background: var(--ground); box-shadow: 0 0 0 1px var(--gold); outline: none; }
 .textField::placeholder { color: var(--quiet); }
 .textField.isWrong { box-shadow: 0 0 0 1px var(--danger); }
-.brushGrid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 3px; padding: 3px; margin: 2px 0 4px; border-radius: 6px; background: var(--ground); }
+.brushGrid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 3px; padding: 3px; margin: 2px 0 4px; border-radius: 6px; background: var(--ground); }
 .brushGrid.isFour { grid-template-columns: repeat(4, 1fr); }
 .brushButton { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; height: 48px; min-width: 0; border-radius: 4px; color: var(--quiet); font-size: 11px; white-space: nowrap; overflow: hidden; }
 .brushButton:hover { color: var(--text); background: var(--field); }
@@ -84447,6 +85551,7 @@ h1, h2, h3, p, dl, dd { margin: 0; }
 .dialogHeader h2 { font-size: 17px; font-weight: 650; }
 .dialogBody { padding: 8px 20px 22px; }
 .dialogText { padding: 2px 20px 8px; color: var(--quiet); }
+.clearCount { padding: 12px 0 0; color: var(--text); }
 .dialogButtons { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 16px 16px; }
 .dialogButtons .button { height: 32px; padding: 0 14px; }
 .shortcutBody { display: grid; grid-template-columns: 1fr 1fr; gap: 18px 34px; }
@@ -85212,12 +86317,13 @@ kbd { font: inherit; font-size: 12px; min-width: 22px; height: 21px; padding: 0 
     /**
      * @param { string } name - 지형 물체의 이름.
      * @param { { origin: Array<number>, direction: Array<number> } } ray - 월드의 빛줄기.
+     * @param { boolean } [isHoleIncluded] - 구멍도 막힌 땅으로 볼지. (붓은 구멍 위에도 닿아야 메울 수 있다)
      * @returns { object | null } { distance, point, normal }.
      */
-    pickTerrain(name, ray) {
+    pickTerrain(name, ray, isHoleIncluded = false) {
       const scene = this.#document.getScene();
       const sceneObject = scene !== null ? scene.findObject(name) : null;
-      return sceneObject !== null && sceneObject.getTerrain() !== null ? raycastTerrain(sceneObject, ray) : null;
+      return sceneObject !== null && sceneObject.getTerrain() !== null ? raycastTerrain(sceneObject, ray, isHoleIncluded) : null;
     }
     //==============================================================================
     // 심을 땅 하나에 빛줄기 쏘기. (지형이나 도형이나 모형, 다른 물체에 가리지 않는다)
@@ -85456,8 +86562,14 @@ kbd { font: inherit; font-size: 12px; min-width: 22px; height: 21px; padding: 0 
       return nearestPoint;
     }
   };
-  function raycastTerrain(sceneObject, ray) {
-    const hit = sceneObject.getTerrain().raycast(sceneObject.getTerrainData(), Vector3.create(...ray.origin), Vector3.create(...ray.direction));
+  function raycastTerrain(sceneObject, ray, isHoleIncluded = false) {
+    const direction = Vector3.create(...ray.direction);
+    if (isHoleIncluded) {
+      const { x, y, z } = sceneObject.getTerrain().getPosition();
+      const hit2 = sceneObject.getTerrainData().raycastIncludingHoles(Vector3.create(ray.origin[0] - x, ray.origin[1] - y, ray.origin[2] - z), direction);
+      return hit2 !== null ? { distance: hit2.distance, point: [hit2.position.x + x, hit2.position.y + y, hit2.position.z + z], normal: hit2.normal.toArray() } : null;
+    }
+    const hit = sceneObject.getTerrain().raycast(sceneObject.getTerrainData(), Vector3.create(...ray.origin), direction);
     return hit !== null ? { distance: hit.distance, point: hit.position.toArray(), normal: hit.normal.toArray() } : null;
   }
   __name(raycastTerrain, "raycastTerrain");
@@ -91543,6 +92655,7 @@ void main() {
     //==============================================================================
     // 지형 자료로 만들기. (정적, 충돌과 길 찾기가 그리는 땅과 같은 면을 쓴다)
     // - 높이 배열을 베끼지 않고 나눠 쓴다. 지형을 고친 뒤에는 다시 만들어 모양을 바꿔 붙인다. (높이의 범위와 자고 있는 몸은 저절로 바뀌지 않는다)
+    // - 뚫린 칸(TerrainData.paintHoles)에는 부딪히지 않고 길 찾기의 면도 없다.
     // - 몸은 지형의 첫 점(Terrain3D.getPosition)에 둔다. 길 찾기는 NavigationMeshSource3D.addShape 에 같은 자리로 넣는다.
     //==============================================================================
     /**
@@ -91565,6 +92678,7 @@ void main() {
       data.cellWidth = terrainData.getCellWidth();
       data.cellDepth = terrainData.getCellDepth();
       data.heights = heights;
+      data.holes = terrainData.getHoles();
       data.minimumHeight = heights[0];
       data.maximumHeight = heights[0];
       for (const height of heights) {
@@ -91618,6 +92732,19 @@ void main() {
       }
       return data.heights[row * data.columnCount + column];
     }
+    //==============================================================================
+    // 칸이 뚫렸는지. (createFromTerrain 으로 지은 것만 뚫릴 수 있다)
+    //==============================================================================
+    /**
+     * @param { number } column x 쪽 칸 번호. (0 ~ getColumnCount() - 2)
+     * @param { number } row z 쪽 칸 번호.
+     * @returns { boolean } 뚫렸으면 true. (밖이면 false)
+     */
+    isHole(column, row) {
+      const data = this.getHeightFieldData();
+      const cellColumnCount = data.columnCount - 1;
+      return column >= 0 && column < cellColumnCount && row >= 0 && row < data.rowCount - 1 && isHeightFieldHole(data, row * cellColumnCount + column);
+    }
   };
   var HeightFieldData3D = class extends Object2 {
     static {
@@ -91633,10 +92760,15 @@ void main() {
       this.cellWidth = 1;
       this.cellDepth = 1;
       this.heights = new System127.Float64Array(0);
+      this.holes = null;
       this.minimumHeight = 0;
       this.maximumHeight = 0;
     }
   };
+  function isHeightFieldHole(field, cell) {
+    return field.holes !== null && field.holes[cell] !== 0;
+  }
+  __name(isHeightFieldHole, "isHeightFieldHole");
 
   // src/navigation3d/navigationmeshsource3d.js
   var System128 = globalThis;
@@ -92027,10 +93159,14 @@ void main() {
         positions[index * 3 + 2] = row * data.cellDepth;
       }
     }
-    const indices = new System128.Int32Array((columnCount - 1) * (rowCount - 1) * 6);
+    const holeCount = data.holes !== null ? data.holes.reduce((count, hole) => count + (hole !== 0 ? 1 : 0), 0) : 0;
+    const indices = new System128.Int32Array(((columnCount - 1) * (rowCount - 1) - holeCount) * 6);
     let offset = 0;
     for (let row = 0; row + 1 < rowCount; ++row) {
       for (let column = 0; column + 1 < columnCount; ++column) {
+        if (isHeightFieldHole(data, row * (columnCount - 1) + column)) {
+          continue;
+        }
         const first = row * columnCount + column;
         indices[offset] = first;
         indices[offset + 1] = first + columnCount;
@@ -100720,7 +101856,7 @@ void main() {
     const neighborVertices = triangle.scratchNeighbor;
     for (let side = 0; side < 3; ++side) {
       const neighbor = findHeightFieldNeighbor(field, index, side);
-      if (neighbor < 0) {
+      if (neighbor < 0 || isHeightFieldHole(field, System141.Math.floor(neighbor / 2))) {
         triangle.edgeKinds[side] = TRIANGLE_EDGE_BOUNDARY;
         continue;
       }
@@ -101260,6 +102396,9 @@ void main() {
         const height01 = field.heights[(row + 1) * field.columnCount + column];
         const height11 = field.heights[(row + 1) * field.columnCount + column + 1];
         const cell = row * (field.columnCount - 1) + column;
+        if (isHeightFieldHole(field, cell)) {
+          continue;
+        }
         const lowShared = System141.Math.min(height00, height11);
         const highShared = System141.Math.max(height00, height11);
         if (System141.Math.min(lowShared, height01) <= maxY && System141.Math.max(highShared, height01) >= minY) {
@@ -108657,6 +109796,9 @@ void main() {
     }
     const triangleCount = shapeData.type === ShapeType3D.triangleMesh ? shapeData.mesh.triangleCount : (shapeData.heightField.columnCount - 1) * (shapeData.heightField.rowCount - 1) * 2;
     for (let index = 0; index < triangleCount; ++index) {
+      if (shapeData.type === ShapeType3D.heightField && isHeightFieldHole(shapeData.heightField, System150.Math.floor(index / 2))) {
+        continue;
+      }
       loadShapeTriangle(shapeData, index, triangle);
       for (let side = 0; side < 3; ++side) {
         let isOwner = triangle.edgeKinds[side] === TRIANGLE_EDGE_BOUNDARY;
@@ -109034,6 +110176,9 @@ void main() {
         hash.addNumber(data.getCellWidth());
         hash.addNumber(data.getCellDepth());
         hash.addFloats(data.getHeights());
+        if (data.hasHoles()) {
+          data.getHoles().forEach((hole) => hash.addInteger(hole));
+        }
         return;
       }
       default: {
@@ -111855,6 +113000,9 @@ void main() {
     /** @private @type { Map<string, any> } */
     #folderFileTable;
     // 그 폴더에 마지막으로 쓴 것. (경로 → 바이트, 같으면 다시 쓰지 않는다)
+    /** @private @type { object } */
+    #clearSettings;
+    // 오브젝트 아래의 폴리지를 지울 때 앞서 고른 범위. ({ heightAbove, margin } 미터)
     /** @private @type { string } */
     #previousToolName;
     // 지형이나 폴리지 붓을 들기 앞의 도구.
@@ -111932,6 +113080,7 @@ void main() {
       this.#folderHandle = null;
       this.#folderFileTable = new System158.Map();
       this.#previousToolName = "move";
+      this.#clearSettings = { heightAbove: 2, margin: 0.2 };
       this.#isEditing = true;
       this.#isStarting = false;
       this.#layout = readStoredLayout();
@@ -112289,6 +113438,7 @@ void main() {
             command("unpackPrefabCompletely", void 0, { isDisabled: !hasPrefabs }),
             null,
             command("dropToFloor", "End", { isDisabled: !hasSelection }),
+            command("clearFoliageUnder", void 0, { isDisabled: !hasObjects }),
             command("useSizeAsGrid", void 0, { isDisabled: !hasObjects }),
             null,
             command("addColliders", void 0, { isDisabled: !hasObjects }),
@@ -112437,11 +113587,20 @@ void main() {
         case "clearFoliage": {
           return this.#clearFoliage(value);
         }
+        case "clearFoliageUnder": {
+          return this.#clearFoliageUnder();
+        }
+        case "clearUnfitFoliage": {
+          return this.#clearUnfitFoliage(value);
+        }
         case "snapFoliage": {
           return this.#snapFoliage(value);
         }
         case "createTerrain": {
           return this.#chooseNewTerrain();
+        }
+        case "resizeTerrain": {
+          return this.#resizeTerrain(value);
         }
         case "addTerrainLayer": {
           return this.#addTerrainLayer(value.name, value.preset, value.path !== void 0 ? value.path : null);
@@ -113878,6 +115037,25 @@ void main() {
         await this.#addTerrain(TERRAIN_FILE_NAME, TerrainData.create({ resolution: settings.resolution, width: settings.width, depth: settings.depth, layerCount: 3 }), settings.isSceneFitted);
       }
     }
+    //==============================================================================
+    // 만든 지형의 크기, 해상도, 높이 범위 바꾸기.
+    //==============================================================================
+    async #resizeTerrain(name) {
+      const document = this.#document;
+      if (!this.#isEditing || document.readTerrainData(name) === null) {
+        return;
+      }
+      const settings = await askTerrainResize(document.readTerrainData(name));
+      const terrainData = document.readTerrainData(name);
+      if (settings === null || terrainData === null) {
+        return;
+      }
+      const isSame = settings.width === terrainData.getWidth() && settings.depth === terrainData.getDepth() && settings.resolution === terrainData.getResolution() && settings.heightScale === 1 && settings.heightOffset === 0;
+      const resizedData = isSame ? null : terrainData.createResized(settings);
+      if (resizedData !== null) {
+        document.changeTerrainData("resizeTerrain", name, resizedData);
+      }
+    }
     async #placeTerrainFile(name, bytes) {
       const terrainData = TerrainData.createFromBytes(bytes);
       if (terrainData === null) {
@@ -114389,6 +115567,52 @@ void main() {
         this.#document.updateFoliageStroke(data.removeInstances(idList));
         this.#document.endFoliageStroke();
       }
+    }
+    //==============================================================================
+    // 고른 물체의 아래와 속에 든 것 지우기. (딸린 물체까지, 보이고 잠그지 않은 폴리지 모두에서, 그 물체에 심은 것은 남긴다)
+    //==============================================================================
+    async #clearFoliageUnder() {
+      const document = this.#document;
+      const nameList = document.getSelectedObjectNameList();
+      if (!this.#isEditing || nameList.length === 0) {
+        return;
+      }
+      const layout = document.getLayout();
+      const branchNameSet = new System158.Set(nameList.flatMap((name) => layout.readBranchNameList(name)));
+      const foliageList = this.#readUsableObjects((object) => object.foliage !== void 0 && document.readFoliageData(object.name) !== null && !branchNameSet.has(object.name) && !branchNameSet.has(object.foliage.surface)).filter((object, index, list) => list.findIndex((other) => document.readFoliageData(other.name) === document.readFoliageData(object.name)) === index);
+      const readIdTable = /* @__PURE__ */ __name((options2) => {
+        const scene = document.getScene();
+        const targetList = System158.Array.from(branchNameSet, (name) => scene.findObject(name)).filter((sceneObject) => sceneObject !== null);
+        return foliageList.filter((object) => scene.findObject(object.name) !== null).map((object) => ({ name: object.name, ids: System158.Array.from(new System158.Set(targetList.flatMap((target) => scene.findObject(object.name).findFoliageUnder(target, options2)))) }));
+      }, "readIdTable");
+      const readCount = /* @__PURE__ */ __name((options2) => readIdTable(options2).reduce((count, { ids }) => count + ids.length, 0), "readCount");
+      const options = await askClearFoliage(this.#clearSettings, readCount);
+      if (options === null) {
+        return;
+      }
+      this.#clearSettings = options;
+      const foliageChangeList = readIdTable(options).map(({ name, ids }) => ({ name, stepList: [{ kind: "instances", change: document.readFoliageData(name).removeInstances(ids) }] }));
+      this.#viewport.getTool("foliage").clearPicked();
+      document.change("clearFoliageUnder", document.getData(), { foliageChangeList });
+    }
+    //==============================================================================
+    // 종류의 심는 조건에 맞지 않게 된 것 지우기.
+    //==============================================================================
+    #clearUnfitFoliage(name) {
+      const document = this.#document;
+      const foliageData = document.readFoliageData(name);
+      const surface = foliageData !== null ? document.getScene().findObject(name).createFoliageSurface() : null;
+      if (surface === null) {
+        return;
+      }
+      const change = foliageData.removeInstances(foliageData.findUnfitInstances(surface));
+      if (change === null) {
+        this.#showStatus(readViewerText("foliageFits"));
+        return;
+      }
+      this.#viewport.getTool("foliage").clearPicked();
+      document.changeFoliage("clearUnfitFoliage", name, [{ kind: "instances", change }]);
+      this.#showStatus(readViewerText("foliageRemoved", [change.removed.ids.length.toLocaleString("en")]));
     }
     //==============================================================================
     // 심은 것을 땅에 다시 붙이기. (땅이 된 물체를 옮기거나 다른 땅으로 바꾼 뒤)

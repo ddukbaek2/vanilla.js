@@ -261,7 +261,7 @@ h1, h2, h3, p, dl, dd { margin: 0; }
 .textField:focus { background: var(--ground); box-shadow: 0 0 0 1px var(--gold); outline: none; }
 .textField::placeholder { color: var(--quiet); }
 .textField.isWrong { box-shadow: 0 0 0 1px var(--danger); }
-.brushGrid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 3px; padding: 3px; margin: 2px 0 4px; border-radius: 6px; background: var(--ground); }
+.brushGrid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 3px; padding: 3px; margin: 2px 0 4px; border-radius: 6px; background: var(--ground); }
 .brushGrid.isFour { grid-template-columns: repeat(4, 1fr); }
 .brushButton { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; height: 48px; min-width: 0; border-radius: 4px; color: var(--quiet); font-size: 11px; white-space: nowrap; overflow: hidden; }
 .brushButton:hover { color: var(--text); background: var(--field); }
@@ -318,6 +318,7 @@ h1, h2, h3, p, dl, dd { margin: 0; }
 .dialogHeader h2 { font-size: 17px; font-weight: 650; }
 .dialogBody { padding: 8px 20px 22px; }
 .dialogText { padding: 2px 20px 8px; color: var(--quiet); }
+.clearCount { padding: 12px 0 0; color: var(--text); }
 .dialogButtons { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 16px 16px; }
 .dialogButtons .button { height: 32px; padding: 0 14px; }
 .shortcutBody { display: grid; grid-template-columns: 1fr 1fr; gap: 18px 34px; }

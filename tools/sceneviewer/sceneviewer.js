@@ -23,7 +23,7 @@ import { createFirstLayers, createTerrainLayer, LAYER_PRESET_LIST, makeLayerName
 import { TERRAIN_BRUSH_LIST } from "./terraintool.js";
 import { ThumbnailMaker } from "./thumbnailmaker.js";
 import { closePopup, createButton, createElement, openMenu } from "./viewercontrols.js";
-import { askTerrain, askUnsaved, chooseTemplate, createTemplateGrid, openShortcuts, showToast } from "./viewerdialog.js";
+import { askClearFoliage, askTerrain, askTerrainResize, askUnsaved, chooseTemplate, createTemplateGrid, openShortcuts, showToast } from "./viewerdialog.js";
 import { applyViewerStyle } from "./viewerstyle.js";
 import { getViewerLanguage, readModelWarningText, readViewerText, setViewerLanguage } from "./viewertext.js";
 import { ViewerToolbar } from "./viewertoolbar.js";
@@ -114,6 +114,7 @@ class SceneViewer {
 	/** @private @type { FileSystemFileHandle | null } */ #fileHandle; // 저장이 덮어쓸 파일.
 	/** @private @type { FileSystemDirectoryHandle | null } */ #folderHandle; // 저장이 씬과 파일들을 함께 쓰는 폴더.
 	/** @private @type { Map<string, any> } */ #folderFileTable; // 그 폴더에 마지막으로 쓴 것. (경로 → 바이트, 같으면 다시 쓰지 않는다)
+	/** @private @type { object } */ #clearSettings; // 오브젝트 아래의 폴리지를 지울 때 앞서 고른 범위. ({ heightAbove, margin } 미터)
 	/** @private @type { string } */ #previousToolName; // 지형이나 폴리지 붓을 들기 앞의 도구.
 	/** @private @type { boolean } */ #isEditing;
 	/** @private @type { boolean } */ #isStarting; // 시작 화면이 떠 있는지.
@@ -157,6 +158,7 @@ class SceneViewer {
 		this.#folderHandle = null;
 		this.#folderFileTable = new System.Map();
 		this.#previousToolName = "move";
+		this.#clearSettings = { heightAbove: 2, margin: 0.2 };
 		this.#isEditing = true;
 		this.#isStarting = false;
 		this.#layout = readStoredLayout();
@@ -493,7 +495,7 @@ class SceneViewer {
 					{ ...command("undo", "Ctrl+Z", { isDisabled: !document.canUndo() }) }, { ...command("redo", "Ctrl+Shift+Z", { isDisabled: !document.canRedo() }) }, null,
 					command("duplicate", "Ctrl+D", { isDisabled: !hasSelection }), command("repeatDuplicate", "Ctrl+Shift+D", { isDisabled: !hasSelection }), command("rename", "F2", { isDisabled: !hasSelection }), command("delete", "Delete", { isDisabled: !hasSelection }), command("selectAll", "Ctrl+A"), null,
 					command("group", "Ctrl+G", { isDisabled: !hasObjects }), command("ungroup", "Ctrl+Shift+G", { isDisabled: !hasObjects }), null,
-					command("createPrefab", undefined, { isDisabled: !hasObjects }), command("unpackPrefab", undefined, { isDisabled: !hasPrefabs }), command("unpackPrefabCompletely", undefined, { isDisabled: !hasPrefabs }), null, command("dropToFloor", "End", { isDisabled: !hasSelection }), command("useSizeAsGrid", undefined, { isDisabled: !hasObjects }), null,
+					command("createPrefab", undefined, { isDisabled: !hasObjects }), command("unpackPrefab", undefined, { isDisabled: !hasPrefabs }), command("unpackPrefabCompletely", undefined, { isDisabled: !hasPrefabs }), null, command("dropToFloor", "End", { isDisabled: !hasSelection }), command("clearFoliageUnder", undefined, { isDisabled: !hasObjects }), command("useSizeAsGrid", undefined, { isDisabled: !hasObjects }), null,
 					command("addColliders", undefined, { isDisabled: !hasObjects }), command("addAllColliders"), command("bakeNavigation"),
 				] },
 				{ name: "add", itemList: this.#readAddItems() },
@@ -614,11 +616,20 @@ class SceneViewer {
 			case "clearFoliage": {
 				return this.#clearFoliage(value);
 			}
+			case "clearFoliageUnder": {
+				return this.#clearFoliageUnder();
+			}
+			case "clearUnfitFoliage": {
+				return this.#clearUnfitFoliage(value);
+			}
 			case "snapFoliage": {
 				return this.#snapFoliage(value);
 			}
 			case "createTerrain": {
 				return this.#chooseNewTerrain();
+			}
+			case "resizeTerrain": {
+				return this.#resizeTerrain(value);
 			}
 			case "addTerrainLayer": {
 				return this.#addTerrainLayer(value.name, value.preset, value.path !== undefined ? value.path : null);
@@ -2137,6 +2148,26 @@ class SceneViewer {
 		}
 	}
 
+	//==============================================================================
+	// 만든 지형의 크기, 해상도, 높이 범위 바꾸기.
+	//==============================================================================
+	async #resizeTerrain(name) {
+		const document = this.#document;
+		if (!this.#isEditing || document.readTerrainData(name) === null) {
+			return;
+		}
+		const settings = await askTerrainResize(document.readTerrainData(name));
+		const terrainData = document.readTerrainData(name); // 묻는 동안 다시 읽었을 수 있다.
+		if (settings === null || terrainData === null) {
+			return;
+		}
+		const isSame = settings.width === terrainData.getWidth() && settings.depth === terrainData.getDepth() && settings.resolution === terrainData.getResolution() && settings.heightScale === 1 && settings.heightOffset === 0;
+		const resizedData = isSame ? null : terrainData.createResized(settings);
+		if (resizedData !== null) {
+			document.changeTerrainData("resizeTerrain", name, resizedData);
+		}
+	}
+
 	async #placeTerrainFile(name, bytes) {
 		const terrainData = TerrainData.createFromBytes(bytes);
 		if (terrainData === null) {
@@ -2680,6 +2711,54 @@ class SceneViewer {
 			this.#document.updateFoliageStroke(data.removeInstances(idList));
 			this.#document.endFoliageStroke();
 		}
+	}
+
+	//==============================================================================
+	// 고른 물체의 아래와 속에 든 것 지우기. (딸린 물체까지, 보이고 잠그지 않은 폴리지 모두에서, 그 물체에 심은 것은 남긴다)
+	//==============================================================================
+	async #clearFoliageUnder() {
+		const document = this.#document;
+		const nameList = document.getSelectedObjectNameList();
+		if (!this.#isEditing || nameList.length === 0) {
+			return;
+		}
+		const layout = document.getLayout();
+		const branchNameSet = new System.Set(nameList.flatMap((name) => layout.readBranchNameList(name)));
+		const foliageList = this.#readUsableObjects((object) => object.foliage !== undefined && document.readFoliageData(object.name) !== null && !branchNameSet.has(object.name) && !branchNameSet.has(object.foliage.surface)).filter((object, index, list) => list.findIndex((other) => document.readFoliageData(other.name) === document.readFoliageData(object.name)) === index);
+		const readIdTable = (options) => {
+			const scene = document.getScene();
+			const targetList = System.Array.from(branchNameSet, (name) => scene.findObject(name)).filter((sceneObject) => sceneObject !== null);
+			return foliageList.filter((object) => scene.findObject(object.name) !== null).map((object) => ({ name: object.name, ids: System.Array.from(new System.Set(targetList.flatMap((target) => scene.findObject(object.name).findFoliageUnder(target, options)))) }));
+		};
+		const readCount = (options) => readIdTable(options).reduce((count, { ids }) => count + ids.length, 0);
+		const options = await askClearFoliage(this.#clearSettings, readCount);
+		if (options === null) {
+			return;
+		}
+		this.#clearSettings = options;
+		const foliageChangeList = readIdTable(options).map(({ name, ids }) => ({ name: name, stepList: [{ kind: "instances", change: document.readFoliageData(name).removeInstances(ids) }] }));
+		this.#viewport.getTool("foliage").clearPicked();
+		document.change("clearFoliageUnder", document.getData(), { foliageChangeList: foliageChangeList });
+	}
+
+	//==============================================================================
+	// 종류의 심는 조건에 맞지 않게 된 것 지우기.
+	//==============================================================================
+	#clearUnfitFoliage(name) {
+		const document = this.#document;
+		const foliageData = document.readFoliageData(name);
+		const surface = foliageData !== null ? document.getScene().findObject(name).createFoliageSurface() : null;
+		if (surface === null) {
+			return;
+		}
+		const change = foliageData.removeInstances(foliageData.findUnfitInstances(surface));
+		if (change === null) {
+			this.#showStatus(readViewerText("foliageFits"));
+			return;
+		}
+		this.#viewport.getTool("foliage").clearPicked();
+		document.changeFoliage("clearUnfitFoliage", name, [{ kind: "instances", change: change }]);
+		this.#showStatus(readViewerText("foliageRemoved", [change.removed.ids.length.toLocaleString("en")]));
 	}
 
 	//==============================================================================
