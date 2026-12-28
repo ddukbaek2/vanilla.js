@@ -5,7 +5,7 @@ const System = globalThis;
 import { Object } from "../base/object.js";
 import { Matrix4 } from "../base/matrix4.js";
 import { Quaternion } from "../base/quaternion.js";
-import { decodeStraightImage } from "../core/graphic/browsergraphiclimit.js";
+import { decodeStraightImage, readStraightPixels } from "../core/graphic/browsergraphiclimit.js";
 import { ColorSpace, readColorSpace, readEngineColorSpace } from "../core/graphic/colorspace.js";
 import { QualityItem, ShadowFilter } from "../core/qualitysettings.js";
 import { isResponseSuccess } from "../resource/responsecheck.js";
@@ -102,16 +102,13 @@ function decodeImageBytes(bytes) {
 //==============================================================================
 // 큐브 한 면의 선형 RGBA. (.hdr 은 그대로, 보통 그림은 sRGB 를 푼다)
 //==============================================================================
-async function readFacePixels(bytes) {
+async function readFacePixels(webGL2RenderingContext, bytes) {
 	if (isHdrFile(bytes)) {
 		const hdrImage = HdrImage.decode(bytes);
 		return { size: hdrImage.getWidth(), data: hdrImage.getData() };
 	}
 	const image = await decodeImageBytes(bytes);
-	const canvas = new System.OffscreenCanvas(image.width, image.height);
-	const canvasRenderingContext = canvas.getContext("2d", { willReadFrequently: true });
-	canvasRenderingContext.drawImage(image, 0, 0);
-	const pixels = canvasRenderingContext.getImageData(0, 0, image.width, image.height).data;
+	const pixels = readStraightPixels(webGL2RenderingContext, image).data;
 	const data = new System.Float32Array(pixels.length);
 	for (let index = 0; index < pixels.length; ++index) {
 		const value = pixels[index] * BYTE_SCALE;
@@ -654,11 +651,13 @@ export class Scene3D extends Object {
 	/** @private @type { boolean } */ #isProbeDirty; // 빛이나 물체가 바뀌어 반사 프로브를 다시 찍을지. (저장했다 다시 읽은 화면과 같게)
 	/** @private @type { Map<string, object> } */ #textureTable; // 열쇠 → { key, texture, count }.
 	/** @private @type { Map<string, object> } */ #materialTable; // 이름 → { settings, textures, textureEntryList, shared, variantTable }.
+	/** @private @type { Array<object> } */ #retiredTextureEntryList; // 갈아 끼운 재질이 쥐던 텍스처의 칸. (앞의 재질로 그리는 물체가 남아 있을 수 있어 일의 줄이 비면 놓는다)
 	/** @private @type { Map<string, ToonMaterial> } */ #toonMaterialTable; // 나눠 쓰는 툰 재질.
 	/** @private @type { Map<string, object> } */ #modelTable; // 원본 열쇠 → { key, file, source, json, bytes, imageBytesList (FBX 의 그림, GLB 면 null), warningList, count, restBounds, restModel (기본 자세로 서 있는 물체가 같이 쓰는 인스턴스), motionBoundsTable, imageTextureTable, mtoonSet (MToon 재질로 읽은 VRM, 아니면 null) }.
 	/** @private @type { Map<string, object> } */ #fieldDataTable; // 지형과 뿌리기 파일의 열쇠 → { key, file, data, count, isEdited }. (GPU 자원이 없어 컨텍스트를 잃어도 남는다, 고친 것은 물체를 빼도 남는다)
 	/** @private @type { Map<string, object> } */ #meshTable; // 원본 열쇠 → { key, mesh, restBounds, count }. (같은 값의 기본 도형은 하나만 올려 나눠 쓴다)
 	/** @private @type { Map<string, object> } */ #meshMaterialTable; // 재질을 적지 않은 기본 도형의 흰 Lit. (하나)
+	/** @private @type { Set<object> } */ #loadingSourceSet; // 지었지만 아직 물체에 걸지 않은 원본. (읽는 사이 지우거나 컨텍스트를 잃으면 여기서 놓는다)
 	/** @private @type { Array<object> } */ #recordList; // 물체의 지금 상태. (문서의 objects 차례, 물체의 값은 여기 것이 원본이다)
 	/** @private @type { Map<string, object> } */ #recordTable; // 이름 → 물체의 상태.
 	/** @private @type { number } */ #recordSerial; // 물체의 상태를 지을 때마다 오르는 번호.
@@ -795,7 +794,7 @@ export class Scene3D extends Object {
 		scene.#recordList = scene.#readList("objects").map((object) => scene.#createRecord(object));
 		scene.#recordTable = new System.Map(scene.#recordList.map((record) => [record.data.name, record]));
 		try {
-			await scene.#enqueue((serial) => scene.#buildResources(serial));
+			await scene.#enqueue((serial) => scene.#buildResources(serial, false));
 		}
 		catch (error) {
 			scene.destroy();
@@ -916,6 +915,11 @@ export class Scene3D extends Object {
 			return;
 		}
 		this.#fileRevisionTable.set(key, this.#readFileRevision(key) + 1);
+		for (const dataEntry of System.Array.from(this.#fieldDataTable.values())) {
+			if (dataEntry.count <= 0 && joinScenePath("", dataEntry.file) === key) {
+				this.#fieldDataTable.delete(dataEntry.key); // 붓으로 고쳐 남겨 둔 앞 파일의 자료.
+			}
+		}
 		if (nextBytes === undefined) {
 			this.#givenFileTable.delete(key);
 			return;
@@ -1153,6 +1157,7 @@ export class Scene3D extends Object {
 			catch (error) {
 				if (error !== STALE_TASK && this.#readList("materials").includes(nextMaterial)) {
 					this.#data.materials = previousMaterial !== undefined ? this.#readList("materials").map((material) => material === nextMaterial ? previousMaterial : material) : this.#readList("materials").filter((material) => material !== nextMaterial);
+					await this.#syncMaterial(nextMaterial.name, serial); // 먼저 읽힌 물체가 새 값의 재질을 쥐고 있을 수 있다.
 				}
 				throw error;
 			}
@@ -1589,7 +1594,7 @@ export class Scene3D extends Object {
 					if (bytes !== null && this.#givenFileTable.get(key) === givenBytes) {
 						this.setFileBytes(key, previousBytes !== undefined ? previousBytes : null);
 					}
-					await this.#syncObjects(userList.flatMap((record) => record.partList), serial); // 새 재질을 지으며 놓은 앞의 재질을 되돌린다.
+					await this.#syncObjects(userList.flatMap((record) => record.partList), serial); // 새로 지은 재질을 앞의 것으로 되돌린다.
 				}
 				throw error;
 			}
@@ -2342,6 +2347,9 @@ export class Scene3D extends Object {
 					modelEntry.bytes = null; // 그림을 다 풀었으면 파일을 쥐고 있지 않는다. (다시 쓸 때 다시 읽는다)
 				}
 				this.#pendingTaskCount -= 1;
+				if (this.#pendingTaskCount === 0) {
+					this.#releaseRetiredTextures();
+				}
 			}
 		});
 		this.#taskPromise = promise.catch(() => {});
@@ -2465,9 +2473,11 @@ export class Scene3D extends Object {
 		this.#isProbeDirty = false;
 		this.#textureTable = new System.Map();
 		this.#materialTable = new System.Map();
+		this.#retiredTextureEntryList = [];
 		this.#toonMaterialTable = new System.Map();
 		this.#modelTable = new System.Map();
 		this.#meshTable = new System.Map();
+		this.#loadingSourceSet = new System.Set();
 		this.#meshMaterialTable = new System.Map();
 		this.#isLayoutDirty = true;
 		this.#casterBounds = null;
@@ -2486,8 +2496,20 @@ export class Scene3D extends Object {
 
 	//==============================================================================
 	// 문서대로 모두 짓기. (읽은 뒤와 컨텍스트를 되살린 뒤)
+	// - 되살린 뒤에는 짓지 못한 구역과 물체만 알리고 나머지는 이어 짓는다. (컨텍스트를 잃은 동안 고친 값은 파일을 읽어 보지 못했다)
 	//==============================================================================
-	async #buildResources(serial) {
+	async #buildResources(serial, isRestored) {
+		const build = async (label, task) => {
+			try {
+				await task();
+			}
+			catch (error) {
+				if (!isRestored || error === STALE_TASK) {
+					throw error;
+				}
+				System.console.error(`Scene3D: 컨텍스트를 되살린 뒤 ${label} 을(를) 다시 짓지 못했습니다.`, error);
+			}
+		};
 		const environment = this.#readSection(SceneSection3D.environment);
 		this.#stalePrefabFileSet.forEach((file) => this.#forgetPrefab(file));
 		this.#stalePrefabFileSet.clear();
@@ -2496,11 +2518,11 @@ export class Scene3D extends Object {
 			for (const section of System.Object.values(SceneSection3D)) {
 				this.#applySection(section);
 				if (this.#isSectionLoadNeeded(section)) {
-					await this.#loadSection(section, serial);
+					await build(`구역 ${section}`, () => this.#loadSection(section, serial));
 				}
 			}
 			for (const record of this.#recordList.slice()) {
-				await this.#syncObjects([record], serial);
+				await build(`물체 "${record.data.name}"`, () => this.#syncObjects([record], serial));
 			}
 		}
 		finally {
@@ -2523,6 +2545,9 @@ export class Scene3D extends Object {
 		this.#queue.setScreenOutline(null);
 		for (const record of this.#recordList) {
 			this.#releaseRecordSource(record);
+		}
+		for (const source of System.Array.from(this.#loadingSourceSet)) {
+			this.#releaseSource(source);
 		}
 		for (const name of System.Array.from(this.#materialTable.keys())) {
 			this.#deleteMaterialEntry(name);
@@ -2563,7 +2588,7 @@ export class Scene3D extends Object {
 		}
 		this.#isContextLost = false;
 		this.#createRenderer();
-		this.#enqueue((serial) => this.#buildResources(serial)).catch((error) => {
+		this.#enqueue((serial) => this.#buildResources(serial, true)).catch((error) => {
 			System.console.error("Scene3D: 컨텍스트를 되살린 뒤 씬을 다시 짓지 못했습니다.", error);
 		});
 	}
@@ -2808,7 +2833,7 @@ export class Scene3D extends Object {
 		}
 		const settings = this.#readSection(SceneSection3D.postProcess).colorLookup;
 		const bytes = await this.#readBytes(settings.file);
-		const lookup = settings.file.toLowerCase().endsWith(".cube") ? readCubeColorLookup(new System.TextDecoder().decode(bytes)) : readStripColorLookup(await decodeImageBytes(bytes), { isBottomUp: settings.isBottomUp === true });
+		const lookup = settings.file.toLowerCase().endsWith(".cube") ? readCubeColorLookup(new System.TextDecoder().decode(bytes)) : readStripColorLookup(readStraightPixels(this.#webGL2RenderingContext, await decodeImageBytes(bytes)), { isBottomUp: settings.isBottomUp === true });
 		this.#checkSerial(serial);
 		this.#colorLookupFile = { key: key, lookup: lookup };
 		this.#deletePostProcess(); // 다음 그리기에서 새 색 표로 다시 짓는다.
@@ -2889,7 +2914,7 @@ export class Scene3D extends Object {
 			if (isGiven(faceFiles)) {
 				faceList = [];
 				for (const file of faceFiles) {
-					faceList.push(await readFacePixels(await this.#readBytes(file)));
+					faceList.push(await readFacePixels(this.#webGL2RenderingContext, await this.#readBytes(file)));
 				}
 			}
 			const position = isGiven(values.position) ? values.position : [0, 0, 0];
@@ -2998,7 +3023,7 @@ export class Scene3D extends Object {
 	}
 
 	//==============================================================================
-	// 재질의 칸 지우기. (텍스처를 놓고, 지은 재질의 프로그램도)
+	// 재질의 칸 지우기. (텍스처는 줄에 선 일이 모두 끝나 앞의 재질로 그리는 물체가 없을 때 놓는다)
 	//==============================================================================
 	#deleteMaterialEntry(name) {
 		const materialEntry = this.#materialTable.get(name);
@@ -3006,7 +3031,17 @@ export class Scene3D extends Object {
 			return;
 		}
 		this.#materialTable.delete(name);
-		materialEntry.textureEntryList.forEach((textureEntry) => this.#releaseTexture(textureEntry));
+		this.#retiredTextureEntryList.push(...materialEntry.textureEntryList);
+		if (this.#pendingTaskCount === 0) {
+			this.#releaseRetiredTextures();
+		}
+	}
+
+	//==============================================================================
+	// 갈아 끼운 재질이 쥐던 텍스처 놓기.
+	//==============================================================================
+	#releaseRetiredTextures() {
+		this.#retiredTextureEntryList.splice(0).forEach((textureEntry) => this.#releaseTexture(textureEntry));
 	}
 
 	//==============================================================================
@@ -3163,6 +3198,7 @@ export class Scene3D extends Object {
 					throw new System.Error(`Scene3D: 모형 ${file} 의 툰 재질을 읽지 못했다. (${error.message})`);
 				}
 				this.#checkSerial(serial, () => {
+					mtoonSet.destroy();
 					source.destroy();
 				});
 			}
@@ -3433,6 +3469,7 @@ export class Scene3D extends Object {
 					loadedList.push(await this.#loadObject(record, serial));
 				}
 			}
+			this.#checkSerial(serial);
 			this.#checkPartNames(loadedList);
 		}
 		catch (error) {
@@ -3477,6 +3514,7 @@ export class Scene3D extends Object {
 			if (source !== null) {
 				const previousSource = { modelEntry: record.modelEntry, model: record.model, meshEntry: record.meshEntry, terrain: record.terrain, foliage: record.foliage };
 				System.Object.assign(record, source, { appliedClipName: null });
+				this.#loadingSourceSet.delete(source);
 				this.#releaseSource(previousSource);
 				this.#refreshClip(record);
 			}
@@ -3684,6 +3722,7 @@ export class Scene3D extends Object {
 	// 물체 하나의 모형이나 도형과 그리기 꼴 짓기. (아직 걸지 않는다, 원본이 그대로면 source 는 null, 펼친 프리팹이 그대로면 expansion 은 null)
 	//==============================================================================
 	async #loadObject(record, serial) {
+		this.#checkSerial(serial);
 		const data = record.data;
 		const sourceKey = this.#readSourceKey(record);
 		let nextSource = null;
@@ -3691,6 +3730,7 @@ export class Scene3D extends Object {
 			nextSource = { sourceKey: sourceKey, modelEntry: null, model: null, meshEntry: null, mesh: null, terrain: null, foliage: null, restBounds: null, isModelTaken: false };
 			if (sourceKey.startsWith("model:")) {
 				nextSource.modelEntry = await this.#acquireModel(sourceKey, this.#readModelPath(data), data.isMtoonFollowed === true, serial);
+				this.#checkSerial(serial);
 				nextSource.model = nextSource.modelEntry.source.createInstance();
 				nextSource.restBounds = nextSource.modelEntry.restBounds;
 			}
@@ -3705,6 +3745,7 @@ export class Scene3D extends Object {
 				nextSource.mesh = nextSource.meshEntry.mesh;
 				nextSource.restBounds = nextSource.meshEntry.restBounds;
 			}
+			this.#loadingSourceSet.add(nextSource);
 		}
 		try {
 			// 안쪽의 프리팹은 놓은 물체가 한꺼번에 펼친다.
@@ -3856,6 +3897,7 @@ export class Scene3D extends Object {
 	// 모형과 도형 놓기.
 	//==============================================================================
 	#releaseSource(source) {
+		this.#loadingSourceSet.delete(source);
 		if (source.model !== null) {
 			source.model.destroy();
 		}
