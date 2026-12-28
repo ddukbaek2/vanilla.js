@@ -35,7 +35,9 @@
 		"resolution": 4096,
 		"filter": "pcf3x3",
 		"strength": 0.9,
-		"extent": 90,
+		"depthBias": 0.5,
+		"normalBias": 0.5,
+		"extent": 60,
 		"focusPosition": [0, 0, 0]
 	},
 	"postProcess": {
