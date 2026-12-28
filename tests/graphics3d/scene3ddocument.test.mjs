@@ -158,6 +158,23 @@ for (const [extra, word] of [
 	[{ objects: [{ name: "a", terrain: { file: "a.terrain" }, scale: [1, 2, 1] }] }, "objects[0].scale"],
 	[{ objects: [{ name: "a", terrain: { file: "a.terrain" }, model: "a.glb" }] }, "terrain 과 model"],
 	[{ objects: [{ name: "a", terrain: { file: "a.terrain" }, prefab: "a.scene3d.json" }] }, "prefab"],
+	[{ objects: [{ name: "a", foliage: {} }] }, "objects[0].foliage.file"],
+	[{ objects: [{ name: "a", foliage: { file: "a.foliage" }, terrain: { file: "a.terrain" } }] }, "terrain 과 foliage"],
+	[{ objects: [{ name: "a", foliage: { file: "a.foliage" }, mesh: { type: "box" } }] }, "foliage 와 mesh"],
+	[{ objects: [{ name: "a", foliage: { file: "a.foliage" }, prefab: "a.scene3d.json" }] }, "prefab"],
+	[{ objects: [{ name: "a", foliage: { file: "a.foliage" }, rotation: [0, 1, 0, 0] }] }, "objects[0].rotation"],
+	[{ objects: [{ name: "a", foliage: { file: "a.foliage" }, scale: [1, 2, 1] }] }, "objects[0].scale"],
+	[{ objects: [{ name: "a", foliage: { file: "a.foliage", surface: 3 } }] }, "objects[0].foliage.surface"],
+	[{ objects: [{ name: "a", foliage: { file: "a.foliage", wind: { strength: 2 } } }] }, "objects[0].foliage.wind.strength"],
+	[{ objects: [{ name: "a", foliage: { file: "a.foliage", types: Array.from({ length: 257 }, () => ({})) } }] }, "objects[0].foliage.types"],
+	[{ objects: [{ name: "a", foliage: { file: "a.foliage", types: [{ levels: Array.from({ length: 9 }, () => ({ model: "a.glb" })) }] } }] }, "objects[0].foliage.types[0].levels"],
+	[{ objects: [{ name: "a", foliage: { file: "a.foliage", types: [{ levels: [{}] }] } }] }, "objects[0].foliage.types[0].levels[0]"],
+	[{ objects: [{ name: "a", foliage: { file: "a.foliage", types: [{ levels: [{ model: "a.glb", mesh: { type: "grassTuft" } }] }] } }] }, "objects[0].foliage.types[0].levels[0]"],
+	[{ objects: [{ name: "a", foliage: { file: "a.foliage", types: [{ levels: [{ mesh: { type: "box" } }] }] } }] }, "levels[0].mesh.type"],
+	[{ objects: [{ name: "a", foliage: { file: "a.foliage", types: [{ levels: [{ mesh: {} }] }] } }] }, "levels[0].mesh.type"],
+	[{ objects: [{ name: "a", foliage: { file: "a.foliage", types: [{ levels: [{ mesh: { type: "grassTuft", bladeCount: 300 } }] }] } }] }, "levels[0].mesh.bladeCount"],
+	[{ objects: [{ name: "a", foliage: { file: "a.foliage", types: [{ levels: [{ mesh: { type: "grassTuft", tipColor: "green" } }] }] } }] }, "levels[0].mesh.tipColor"],
+	[{ objects: [{ name: "a", foliage: { file: "a.foliage", types: [{ levels: [{ mesh: { type: "crossPlane" }, material: "leaf" }] }] } }] }, "leaf"],
 ]) {
 	const errorText = readSceneError(extra);
 	check(errorText.startsWith("Scene3D: ") && errorText.includes(word), `${JSON.stringify(extra)} 의 오류: ${errorText}`);

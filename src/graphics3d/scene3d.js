@@ -12,6 +12,7 @@ import { isResponseSuccess } from "../resource/responsecheck.js";
 import { Camera3D } from "./camera3d.js";
 import { DrawQueue3D } from "./drawqueue3d.js";
 import { EnvironmentMap } from "./environmentmap.js";
+import { createSurfaceReader, FoliageData } from "./foliagedata.js";
 import { HdrImage } from "./hdrimage.js";
 import { LightmapBake } from "./lightmap.js";
 import { LightProbeGroup } from "./lightprobegroup.js";
@@ -19,9 +20,10 @@ import { readCubeColorLookup, readStripColorLookup } from "./postprocessstack.js
 import { ProceduralSky } from "./proceduralsky.js";
 import { ReflectionProbeGroup, ReflectionProbeRefresh } from "./reflectionprobe.js";
 import { readBoundsCenter, readBoundsRadius, readFitShadow, readFitTransform, readFitView, readPositionBounds, readSkinnedBounds, transformBounds, uniteBounds } from "./scene3dbounds.js";
-import { checkSceneCamera, checkSceneMaterial, checkSceneObject, checkSceneParents, checkSceneSection, cloneSceneValue, COMMON_DRAW_OPTION_TABLE, isDrawOrderFixed, isSameSceneValue, joinScenePath, mergeSceneRecord, parseSceneText, readMaterialType, readObjectMaterialNames, readTerrainLayers, readSceneDirectory, readSceneFileUrl, readScenePrefab, SCENE3D_KIND, SCENE3D_VERSION, SceneSection3D, TERRAIN_LAYER_TEXTURE_NAME_LIST, writeSceneText } from "./scene3ddocument.js";
+import { checkSceneCamera, checkSceneMaterial, checkSceneObject, checkSceneParents, checkSceneSection, cloneSceneValue, COMMON_DRAW_OPTION_TABLE, isDrawOrderFixed, isSameSceneValue, joinScenePath, mergeSceneRecord, parseSceneText, readFoliageLevels, readFoliageTypes, readMaterialType, readObjectMaterialNames, readTerrainLayers, readSceneDirectory, readSceneFileUrl, readScenePrefab, SCENE3D_KIND, SCENE3D_VERSION, SceneSection3D, TERRAIN_LAYER_TEXTURE_NAME_LIST, writeSceneText } from "./scene3ddocument.js";
 import { createFbxMaterialJson, readSceneFbx, readSceneModelFormat, writeSceneFbxTexture } from "./scene3dfbx.js";
 import { applyEnvironmentSettings, applyLightSettings, applyPostProcessSettings, applyScreenOutlineSettings, applySkySettings, applyToonSettings, createMaterialOptions, createPostProcess, createSceneGeometry, createScreenOutline, encodeDisplayColor, hasRemovedSetting, isGiven, readDrawOptions, readMaterialTextureEntries } from "./scene3dsettings.js";
+import { createTriangleSurface, readModelTriangles, SceneFoliage, transformTriangles } from "./scene3dfoliage.js";
 import { SceneTerrain } from "./scene3dterrain.js";
 import { SCREEN_OUTLINE_MAXIMUM_LINE_ID } from "./screenoutline.js";
 import { ShadowAtlas, ShadowMap } from "./shadowmap.js";
@@ -45,7 +47,7 @@ const DEFAULT_SHADOW_STRENGTH = 0.6; // LightEnvironment.setShadowMap 의 처음
 const DEFAULT_SHADOW_MARGIN = 0.05; // 그림자 판을 저절로 맞출 때 반지름에 더할 여유의 비율.
 const DEFAULT_FIT_MARGIN = 1.1; // 카메라를 저절로 맞출 때 둘레에 둘 여유의 배.
 const DEFAULT_PROBE_EXTENT = 5; // 반사 프로브가 구역을 적지 않았을 때의 반 변.
-const SOURCE_VALUE_NAME_LIST = ["prefab", "terrain", "model", "isMtoonFollowed", "mesh", "material", "drawableMaterials", "drawOptions", "lightmapName"]; // 바뀌면 모형과 그리기 꼴을 다시 짓는 물체의 칸.
+const SOURCE_VALUE_NAME_LIST = ["prefab", "terrain", "foliage", "model", "isMtoonFollowed", "mesh", "material", "drawableMaterials", "drawOptions", "lightmapName"]; // 바뀌면 모형과 그리기 꼴을 다시 짓는 물체의 칸.
 const MOTION_SAMPLE_COUNT = 12; // 클립이 지나는 자리를 재는 자세의 수.
 const BYTE_SCALE = 1 / 255;
 
@@ -228,7 +230,7 @@ export class SceneObject3D extends Object {
 	// - 이름은 바꾸지 못한다. (부모와 카메라가 이름으로 가리킨다, Scene3D.renameObject 로 바꾼다)
 	//==============================================================================
 	/**
-	 * @param { object } values - 고칠 칸. (parent, position, rotation, scale, isVisible, isSlot, tag, userData, prefab, terrain, model, isMtoonFollowed, mesh, fit, material, drawableMaterials, animation, morphWeights, lightmapName, drawOptions)
+	 * @param { object } values - 고칠 칸. (parent, position, rotation, scale, isVisible, isSlot, tag, userData, prefab, terrain, foliage, model, isMtoonFollowed, mesh, fit, material, drawableMaterials, animation, morphWeights, lightmapName, drawOptions)
 	 * @returns { Promise<void> } 다 걸리면 풀린다. (꼴이 틀리면 바로 던지고, 파일을 읽지 못하면 거절된다)
 	 * @example <caption>상자를 돌려 놓고 그림자를 끄기</caption>
 	 * import { Scene3D, Quaternion } from "./vanilla.js";
@@ -255,7 +257,7 @@ export class SceneObject3D extends Object {
 	 * @returns { Promise<void> } 다 읽어 걸리면 풀린다. (읽지 못하면 앞의 모형을 두고 거절된다)
 	 */
 	setModel(file, bytes = null) {
-		const values = { prefab: null, terrain: null, model: file, mesh: null, animation: null, morphWeights: null };
+		const values = { prefab: null, terrain: null, foliage: null, model: file, mesh: null, animation: null, morphWeights: null };
 		if (file === null || bytes === null) {
 			return this.#scene.changeObject(this.#record, values);
 		}
@@ -436,6 +438,93 @@ export class SceneObject3D extends Object {
 	}
 
 	//==============================================================================
+	// 그리는 뿌리기 반환. (물체의 foliage, 광선으로 하나 집기와 그린 수 같은 것을 볼 때)
+	//==============================================================================
+	/**
+	 * @returns { Foliage3D | null } 뿌리기. (뿌리기가 아니거나 아직 읽는 중이면 null, 씬의 것이라 지우지 않고, 고친 값은 문서에 담기지 않는다)
+	 */
+	getFoliage() {
+		this.#scene.refreshLayout();
+		const foliage = this.#record.foliage;
+		return foliage !== null ? foliage.getFoliage() : null;
+	}
+
+	//==============================================================================
+	// 뿌리기 자료 반환. (심은 것과 종류의 심는 값, 같은 파일을 쓰는 물체는 하나를 나눠 쓴다, 자리는 물체의 자리에서 잰다)
+	// - 고친 뒤에는 updateFoliage 를 부른다. 고친 것은 씬의 글이 아니라 writeBytes 로 낸 뿌리기 파일에 담긴다.
+	//==============================================================================
+	/**
+	 * @returns { FoliageData | null } 뿌리기 자료. (뿌리기가 아니거나 아직 읽는 중이면 null)
+	 */
+	getFoliageData() {
+		const foliage = this.#record.foliage;
+		return foliage !== null ? foliage.getDataEntry().data : null;
+	}
+
+	//==============================================================================
+	// 고친 뿌리기 자료 알리기. (같은 자료를 쓰는 물체 모두, 물체와 장면의 경계 상자도 다시 잰다)
+	//==============================================================================
+	/**
+	 * @example <caption>게임 중에 풀을 심고 지나간 자리는 지우기</caption>
+	 * import { FoliageData, Scene3D } from "./vanilla.js";
+	 * const foliageData = FoliageData.create();
+	 * foliageData.addType({ name: "Grass", levels: [{ source: "", endDistance: 40 }], density: 4, windInfluence: 1 });
+	 * const scene = new Scene3D(document.createElement("canvas").getContext("webgl2"));
+	 * scene.setFileBytes("field.foliage", foliageData.writeBytes());
+	 * await scene.addObject({ name: "ground", mesh: { type: "plane", width: 20, depth: 20 } });
+	 * const field = await scene.addObject({ name: "field", foliage: { file: "field.foliage", surface: "ground", wind: { strength: 0.3 }, types: [{ levels: [{ mesh: { type: "grassTuft", height: 0.4 } }] }] } });
+	 * field.getFoliageData().scatter(0, { x: 0, z: 0, radius: 6 }, field.createFoliageSurface());
+	 * field.getFoliageData().erase({ x: 0, z: 0, radius: 1 });
+	 * field.updateFoliage();
+	 * if (field.getFoliageData().getInstanceCount() === 0 || field.getBounds() === null) {
+	 * 	throw new Error("the field should be covered");
+	 * }
+	 * scene.destroy();
+	 */
+	updateFoliage() {
+		this.#scene.updateObjectFoliage(this.#record);
+	}
+
+	//==============================================================================
+	// 뿌리기를 심을 면 짓기. (foliage 의 surface 가 가리키는 지형이나 물체, FoliageData 의 scatter 와 placeInstance 와 snapToSurface 에 준다)
+	// - 뿌리기의 좌표로 읽는다. 지형은 지금 높이를 그때그때 읽고, 모형과 도형은 지금 놓인 모습을 담아 둔다. (옮겼으면 다시 짓는다)
+	//==============================================================================
+	/**
+	 * @returns { ((x: number, z: number, layerIndex: number) => { height: number, normal: { x: number, y: number, z: number }, layerWeight?: number } | null) | null } 면. (surface 를 적지 않았거나 그 물체가 없거나 아직 읽는 중이면 null)
+	 */
+	createFoliageSurface() {
+		return this.#scene.createObjectFoliageSurface(this.#record);
+	}
+
+	//==============================================================================
+	// 심은 것을 땅에 다시 붙이기. (지형을 깎거나 땅이 된 물체를 옮긴 뒤, updateFoliage 까지 한다)
+	//==============================================================================
+	/**
+	 * @param { { column: number, row: number, columnCount: number, rowCount: number } | null } [region] - 바뀐 지형 높이의 네모. (TerrainData 의 편집 함수가 돌려준 것, null 이면 하지 않는다, 주지 않으면 심은 것 모두)
+	 * @returns { object | null } 바뀐 것. (FoliageData.snapToSurface 의 결과, revertChange 로 되돌린다, 없으면 null)
+	 * @example <caption>언덕을 올리면 그 위의 풀이 따라 오르기</caption>
+	 * import { FoliageData, Scene3D, TerrainData } from "./vanilla.js";
+	 * const foliageData = FoliageData.create();
+	 * foliageData.addType({ density: 1 });
+	 * const scene = new Scene3D(document.createElement("canvas").getContext("webgl2"));
+	 * scene.setFileBytes("ground.terrain", TerrainData.create({ resolution: 65, width: 64, depth: 64 }).writeBytes());
+	 * scene.setFileBytes("field.foliage", foliageData.writeBytes());
+	 * const ground = await scene.addObject({ name: "ground", terrain: { file: "ground.terrain" } });
+	 * const field = await scene.addObject({ name: "field", parent: "ground", foliage: { file: "field.foliage", surface: "ground", types: [{ levels: [{ mesh: { type: "grassTuft" } }] }] } });
+	 * const id = field.getFoliageData().addInstance(0, { position: [32, 0, 32] }).added.ids[0];
+	 * const region = ground.getTerrainData().raiseHeights({ x: 32, z: 32, radius: 10, strength: 3 });
+	 * ground.updateTerrainHeights(region);
+	 * field.snapFoliage(region);
+	 * if (field.getFoliageData().getInstance(id).position.y !== 3) {
+	 * 	throw new Error("the grass should stand on the hill");
+	 * }
+	 * scene.destroy();
+	 */
+	snapFoliage(region = undefined) {
+		return this.#scene.snapObjectFoliage(this.#record, region);
+	}
+
+	//==============================================================================
 	// 이 물체를 품은 프리팹의 자리 반환. (씬 문서에 적힌 물체, 화면에서 고른 것이 프리팹의 안쪽인지 볼 때)
 	//==============================================================================
 	/**
@@ -478,6 +567,9 @@ export class SceneObject3D extends Object {
 // - 지형(terrain): 높이와 레이어 무게는 지형 파일(TerrainData.writeBytes)에 있고, 레이어의 값과 그림과 재질의 갈래는 씬 파일에 적는다. 물체의 자리는 지형의 첫 점(모서리)이 놓이는 곳이다.
 //   지형은 옮기기만 한다. rotation 이나 scale 을 적으면 알리고 막는다. 부모가 돌거나 커도 지형은 부모가 옮긴 자리에 곧게 제 크기로 놓이고, 지형에 딸린 물체도 그 자리에서 셈한다. (유니티의 Terrain 과 같다)
 //   땅의 높이는 SceneObject3D.readTerrainHeight, 붓으로 고친 것은 updateTerrainHeights 와 updateTerrainWeights 로 올린다.
+// - 뿌리기(foliage): 심은 풀과 나무다. 심은 자리와 종류의 심는 값과 단계의 거리는 뿌리기 파일(FoliageData.writeBytes)에 있고, 종류마다 그릴 것(모형 파일이나 풀 다발과 엇갈린 판, 재질)과 바람과 심는 면은 씬 파일에 적는다.
+//   types 와 levels 는 뿌리기 자료의 종류와 단계와 같은 차례다. 지형처럼 옮기기만 한다. 지형에 딸린 물체로 두면 지형과 같은 좌표로 심고 지형을 옮길 때 따라간다.
+//   게임이 심고 지운 것은 updateFoliage, 땅을 고친 뒤에는 snapFoliage 로 올린다.
 // - 저절로 맞추기: 카메라의 fit 은 물체가 화면에 들도록 거리와 보는 곳을 정하고, 그림자는 extent 를 적지 않으면 드리우는 물체를 모두 덮게 맞춘다. 둘 다 클립의 시각에 흔들리지 않는다.
 // - 모형 파일: GLB(.glb, .vrm)와 이진 FBX(.fbx). FBX 는 파일의 단위와 축을 풀어 미터와 +Y 위로 놓고, 스킨이 없는 메시도 그린다. 바깥 텍스처는 모형 파일에서 본 상대 경로와 모형 옆에서 찾고, 없으면 그것 없이 그리고 getModelWarningList 로 알린다.
 // - VRM 의 툰 재질: isMtoonFollowed 를 켜면 모형 파일의 MToon 재질(1.0 과 0.x)로 그린다. 바깥선과 텍스처의 흐름까지 나온다. 물체나 드로어블에 재질을 적은 것은 그 재질이 먼저다. MToon 이 없는 파일이면 켜도 그대로다.
@@ -564,7 +656,7 @@ export class Scene3D extends Object {
 	/** @private @type { Map<string, object> } */ #materialTable; // 이름 → { settings, textures, textureEntryList, shared, variantTable }.
 	/** @private @type { Map<string, ToonMaterial> } */ #toonMaterialTable; // 나눠 쓰는 툰 재질.
 	/** @private @type { Map<string, object> } */ #modelTable; // 원본 열쇠 → { key, file, source, json, bytes, imageBytesList (FBX 의 그림, GLB 면 null), warningList, count, restBounds, restModel (기본 자세로 서 있는 물체가 같이 쓰는 인스턴스), motionBoundsTable, imageTextureTable, mtoonSet (MToon 재질로 읽은 VRM, 아니면 null) }.
-	/** @private @type { Map<string, object> } */ #terrainDataTable; // 지형 파일의 열쇠 → { key, file, data, count, isEdited }. (GPU 자원이 없어 컨텍스트를 잃어도 남는다, 고친 것은 물체를 빼도 남는다)
+	/** @private @type { Map<string, object> } */ #fieldDataTable; // 지형과 뿌리기 파일의 열쇠 → { key, file, data, count, isEdited }. (GPU 자원이 없어 컨텍스트를 잃어도 남는다, 고친 것은 물체를 빼도 남는다)
 	/** @private @type { Map<string, object> } */ #meshTable; // 원본 열쇠 → { key, mesh, restBounds, count }. (같은 값의 기본 도형은 하나만 올려 나눠 쓴다)
 	/** @private @type { Map<string, object> } */ #meshMaterialTable; // 재질을 적지 않은 기본 도형의 흰 Lit. (하나)
 	/** @private @type { Array<object> } */ #recordList; // 물체의 지금 상태. (문서의 objects 차례, 물체의 값은 여기 것이 원본이다)
@@ -618,7 +710,7 @@ export class Scene3D extends Object {
 		this.#prefabTable = new System.Map();
 		this.#prefabMaterialTable = new System.Map();
 		this.#stalePrefabFileSet = new System.Set();
-		this.#terrainDataTable = new System.Map();
+		this.#fieldDataTable = new System.Map();
 		this.#isObjectListDirty = false;
 		this.#layoutSerial = 0;
 		this.#elapsedTime = 0;
@@ -735,7 +827,7 @@ export class Scene3D extends Object {
 		this.#recordList = [];
 		this.#recordTable.clear();
 		this.#givenFileTable.clear();
-		this.#terrainDataTable.clear();
+		this.#fieldDataTable.clear();
 		super.destroy();
 	}
 
@@ -1334,6 +1426,9 @@ export class Scene3D extends Object {
 			if (data.parent === name) {
 				data.parent = newName;
 			}
+			if (isGiven(data.foliage) && data.foliage.surface === name) {
+				data.foliage.surface = newName;
+			}
 		}
 		for (const camera of this.#readList("cameras")) {
 			if (isGiven(camera.fit) && camera.fit.object === name) {
@@ -1818,8 +1913,8 @@ export class Scene3D extends Object {
 		if (isGiven(data.scale)) {
 			worldMatrix.scale(data.scale[0], data.scale[1], data.scale[2]);
 		}
-		if (isGiven(data.terrain)) {
-			// 지형은 옮기기만 한다. (부모가 돌거나 커도 그 자리에 곧게 놓인다)
+		if (isGiven(data.terrain) || isGiven(data.foliage)) {
+			// 지형과 뿌리기는 옮기기만 한다. (부모가 돌거나 커도 그 자리에 곧게 놓인다)
 			const elements = worldMatrix.getElements();
 			worldMatrix = Matrix4.createTranslation(elements[12], elements[13], elements[14]);
 		}
@@ -1837,12 +1932,15 @@ export class Scene3D extends Object {
 		if (record.terrain !== null) {
 			this.#placeTerrain(record.terrain.getTerrain(), worldMatrix);
 		}
+		if (record.foliage !== null) {
+			this.#placeTerrain(record.foliage.getFoliage(), worldMatrix);
+		}
 		record.worldBounds = transformBounds(restBounds, modelMatrix);
 		record.worldMotionBounds = transformBounds(uniteBounds(restBounds, this.#readMotionBounds(record)), modelMatrix);
 	}
 
 	//==============================================================================
-	// 지형의 자리 맞추기. (옮긴 때만, 자리를 걸면 모든 조각을 다시 담는다)
+	// 지형이나 뿌리기의 자리 맞추기. (옮긴 때만, 지형은 자리를 걸면 모든 조각을 다시 담는다)
 	//==============================================================================
 	#placeTerrain(terrain, worldMatrix) {
 		const elements = worldMatrix.getElements();
@@ -1883,6 +1981,109 @@ export class Scene3D extends Object {
 			}
 		}
 		this.#isProbeDirty = true;
+	}
+
+	//==============================================================================
+	// 고친 뿌리기 자료를 경계에 옮기기. (그리기는 자료의 바뀐 칸을 프레임마다 스스로 올린다, SceneObject3D 가 부른다)
+	//==============================================================================
+	/**
+	 * @param { object } record - 물체의 상태.
+	 * @private
+	 */
+	updateObjectFoliage(record) {
+		if (record.foliage === null) {
+			return;
+		}
+		const dataEntry = record.foliage.getDataEntry();
+		dataEntry.isEdited = true;
+		for (const user of this.#recordList) {
+			if (user.foliage !== null && user.foliage.getDataEntry() === dataEntry) {
+				user.restBounds = user.foliage.readBounds();
+				user.isLayoutDirty = true;
+				this.#isLayoutDirty = true;
+			}
+		}
+		this.#isProbeDirty = true;
+	}
+
+	//==============================================================================
+	// 뿌리기를 심는 면의 물체. (프리팹 안에서는 그 프리팹 안의 이름이다)
+	//==============================================================================
+	#findSurfaceRecord(record) {
+		const surfaceName = isGiven(record.data.foliage) ? record.data.foliage.surface : undefined;
+		return isGiven(surfaceName) ? this.#findRecord(surfaceName) : null;
+	}
+
+	//==============================================================================
+	// 뿌리기를 심을 면 짓기. (SceneObject3D 가 부른다)
+	//==============================================================================
+	/**
+	 * @param { object } record - 물체의 상태.
+	 * @returns { Function | null } 뿌리기의 좌표로 읽는 면. (없으면 null)
+	 * @private
+	 */
+	createObjectFoliageSurface(record) {
+		this.refreshLayout();
+		const surfaceRecord = record.foliage !== null ? this.#findSurfaceRecord(record) : null;
+		if (surfaceRecord === null) {
+			return null;
+		}
+		const origin = record.worldMatrix.getElements();
+		if (surfaceRecord.terrain !== null) {
+			const surfaceOrigin = surfaceRecord.worldMatrix.getElements();
+			const [offsetX, offsetY, offsetZ] = [12, 13, 14].map((index) => origin[index] - surfaceOrigin[index]);
+			const readSurface = createSurfaceReader(surfaceRecord.terrain.getDataEntry().data);
+			if (offsetX === 0 && offsetY === 0 && offsetZ === 0) {
+				return readSurface;
+			}
+			return (x, z, layerIndex) => {
+				const point = readSurface(x + offsetX, z + offsetZ, layerIndex);
+				return point !== null ? { height: point.height - offsetY, normal: point.normal, layerWeight: point.layerWeight } : null;
+			};
+		}
+		const trianglesList = [];
+		for (const part of [surfaceRecord, ...surfaceRecord.partList]) {
+			const matrix = Matrix4.createTranslation(-origin[12], -origin[13], -origin[14]);
+			matrix.multiply(part.modelMatrix);
+			if (part.mesh !== null) {
+				const { positions, indices } = createSceneGeometry(part.data.mesh);
+				trianglesList.push(transformTriangles(positions, indices, matrix.getElements()));
+			}
+			else if (part.model !== null) {
+				trianglesList.push(...readModelTriangles(this.#readDrawnModel(part), matrix.getElements()));
+			}
+		}
+		return trianglesList.length > 0 ? createTriangleSurface(trianglesList) : null;
+	}
+
+	//==============================================================================
+	// 심은 것을 땅에 다시 붙이기. (SceneObject3D 가 부른다)
+	//==============================================================================
+	/**
+	 * @param { object } record - 물체의 상태.
+	 * @param { object | null | undefined } region - 바뀐 지형 높이의 네모. (null 이면 하지 않는다, undefined 면 모두)
+	 * @returns { object | null } 바뀐 것.
+	 * @private
+	 */
+	snapObjectFoliage(record, region) {
+		const surface = region !== null ? this.createObjectFoliageSurface(record) : null;
+		if (surface === null) {
+			return null;
+		}
+		const surfaceRecord = this.#findSurfaceRecord(record);
+		let area = null;
+		if (region !== undefined && surfaceRecord.terrain !== null) {
+			const origin = record.worldMatrix.getElements();
+			const surfaceOrigin = surfaceRecord.worldMatrix.getElements();
+			area = FoliageData.readTerrainArea(surfaceRecord.terrain.getDataEntry().data, region);
+			area.x -= origin[12] - surfaceOrigin[12];
+			area.z -= origin[14] - surfaceOrigin[14];
+		}
+		const change = record.foliage.getDataEntry().data.snapToSurface(surface, area);
+		if (change !== null) {
+			this.updateObjectFoliage(record);
+		}
+		return change;
 	}
 
 	//==============================================================================
@@ -1991,6 +2192,7 @@ export class Scene3D extends Object {
 			meshEntry: null,
 			mesh: null,
 			terrain: null, // 지형이면 SceneTerrain.
+			foliage: null, // 뿌리기면 SceneFoliage.
 			restBounds: null, // 기본 자세의 상자. (모형 좌표)
 			options: EMPTY_RECORD, // 기본 도형의 그리기 꼴.
 			drawableOptionsList: [], // 모형의 드로어블마다의 꼴.
@@ -2012,6 +2214,7 @@ export class Scene3D extends Object {
 			root: null, // 이 물체를 품은 프리팹을 놓은 문서의 물체. (문서의 물체면 null)
 			partName: "", // 놓은 물체에서 본 이름. ("가지/잎", 문서의 물체면 빈 글)
 			partParentName: "", // 놓은 물체에서 본 부모의 이름. (놓은 물체에 바로 달렸으면 빈 글)
+			partSurfaceName: "", // 놓은 물체에서 본, 뿌리기를 심는 면의 이름. (뿌리기가 아니면 빈 글)
 			partList: [], // 프리팹 안의 물체. (안의 프리팹까지 그리는 차례로, #recordList 에서 이 물체 바로 뒤에 있다)
 			prefabKey: "", // 지금 펼친 프리팹. (문서와 다르면 다시 펼친다)
 			prefabFileList: [], // 펼치며 읽은 프리팹 파일. (안의 프리팹까지)
@@ -2034,7 +2237,7 @@ export class Scene3D extends Object {
 		const parentChangedList = [];
 		for (const { data, previousData } of changeList) {
 			checkSceneObject(data, `물체 "${data.name}"`);
-			if (previousData === null || data.material !== previousData.material || data.drawableMaterials !== previousData.drawableMaterials) {
+			if (previousData === null || data.material !== previousData.material || data.drawableMaterials !== previousData.drawableMaterials || data.foliage !== previousData.foliage) {
 				materialNameSet = materialNameSet !== null ? materialNameSet : new System.Set(this.getMaterialNameList());
 				for (const materialName of readObjectMaterialNames(data)) {
 					if (!materialNameSet.has(materialName)) {
@@ -2201,11 +2404,21 @@ export class Scene3D extends Object {
 				pathSet.add(record.data.prefab);
 			}
 			if (isGiven(record.data.terrain) && record.terrain === null) {
-				if (!this.#terrainDataTable.has(this.#readTerrainDataKey(record.data.terrain.file))) {
+				if (!this.#fieldDataTable.has(this.#readTerrainDataKey(record.data.terrain.file))) {
 					pathSet.add(record.data.terrain.file);
 				}
 				for (const layer of readTerrainLayers(record.data.terrain)) {
 					TERRAIN_LAYER_TEXTURE_NAME_LIST.filter((name) => isGiven(layer[name])).forEach((name) => pathSet.add(layer[name]));
+				}
+			}
+			if (isGiven(record.data.foliage) && record.foliage === null) {
+				if (!this.#fieldDataTable.has(this.#readFoliageDataKey(record.data.foliage.file))) {
+					pathSet.add(record.data.foliage.file);
+				}
+				for (const level of readFoliageTypes(record.data.foliage).flatMap(readFoliageLevels)) {
+					if (isGiven(level.model) && !this.#modelTable.has(this.#readFoliageModelKey(level.model))) {
+						pathSet.add(level.model);
+					}
 				}
 			}
 		}
@@ -3047,32 +3260,48 @@ export class Scene3D extends Object {
 	}
 
 	//==============================================================================
-	// 지형 자료 꺼내기. (같은 파일은 하나를 나눠 쓴다, 다 쓰면 releaseTerrainData)
+	// 뿌리기 자료의 열쇠. (지형과 같은 표에 담아 갈래를 앞에 붙인다)
 	//==============================================================================
-	async #acquireTerrainData(file, serial) {
-		const key = this.#readTerrainDataKey(file);
-		let dataEntry = this.#terrainDataTable.get(key);
+	#readFoliageDataKey(file) {
+		return `foliage|${this.#readTerrainDataKey(file)}`;
+	}
+
+	//==============================================================================
+	// 뿌리기가 쓰는 모형의 열쇠. (같은 파일을 놓은 물체와 하나를 나눠 쓴다)
+	//==============================================================================
+	#readFoliageModelKey(file) {
+		return `model:${this.#readTerrainDataKey(file)}`;
+	}
+
+	//==============================================================================
+	// 지형이나 뿌리기의 자료 꺼내기. (같은 파일은 하나를 나눠 쓴다, 다 쓰면 releaseFieldData)
+	//==============================================================================
+	async #acquireFieldData(key, file, serial) {
+		let dataEntry = this.#fieldDataTable.get(key);
 		if (dataEntry === undefined) {
 			const bytes = await this.#readBytes(file);
 			this.#checkSerial(serial);
-			const data = TerrainData.createFromBytes(bytes);
+			const isFoliage = key.startsWith("foliage|");
+			const data = isFoliage ? FoliageData.createFromBytes(bytes) : TerrainData.createFromBytes(bytes);
 			if (data === null) {
-				throw new System.Error(`Scene3D: 지형 ${file} 을(를) 읽지 못했다. (지형 자료의 꼴이 아니거나 깨졌다)`);
+				const kindText = isFoliage ? "뿌리기" : "지형";
+				throw new System.Error(`Scene3D: ${kindText} ${file} 을(를) 읽지 못했다. (${kindText} 자료의 꼴이 아니거나 깨졌다)`);
 			}
 			dataEntry = { key: key, file: file, data: data, count: 0, isEdited: false };
-			this.#terrainDataTable.set(key, dataEntry);
+			this.#fieldDataTable.set(key, dataEntry);
 		}
 		dataEntry.count += 1;
 		return dataEntry;
 	}
 
 	//==============================================================================
-	// 지형 자료 놓기. (아무도 쓰지 않으면 지운다, 붓으로 고친 것은 파일에 없는 것이라 파일이 바뀔 때까지 남긴다)
+	// 지형이나 뿌리기의 자료 놓기. (아무도 쓰지 않으면 지운다, 붓으로 고친 것은 파일에 없는 것이라 파일이 바뀔 때까지 남긴다)
 	//==============================================================================
-	#releaseTerrainData(dataEntry) {
+	#releaseFieldData(dataEntry) {
 		dataEntry.count -= 1;
-		if (dataEntry.count <= 0 && (!dataEntry.isEdited || dataEntry.key !== this.#readTerrainDataKey(dataEntry.file))) {
-			this.#terrainDataTable.delete(dataEntry.key);
+		const key = dataEntry.key.startsWith("foliage|") ? this.#readFoliageDataKey(dataEntry.file) : this.#readTerrainDataKey(dataEntry.file);
+		if (dataEntry.count <= 0 && (!dataEntry.isEdited || dataEntry.key !== key)) {
+			this.#fieldDataTable.delete(dataEntry.key);
 		}
 	}
 
@@ -3102,6 +3331,47 @@ export class Scene3D extends Object {
 			}
 		}
 		return plan;
+	}
+
+	//==============================================================================
+	// 뿌리기를 문서에 맞출 계획 짓기. (종류마다 단계의 모형과 재질을 모두 읽는다, 아직 걸지 않는다)
+	//==============================================================================
+	async #loadFoliagePlan(settings, serial) {
+		const plan = [];
+		try {
+			for (const type of readFoliageTypes(settings)) {
+				const levelPlanList = [];
+				plan.push(levelPlanList);
+				for (const level of readFoliageLevels(type)) {
+					if (!isGiven(level.model)) {
+						const options = isGiven(level.material) ? await this.#readMaterialOptions(level.material, null, null, serial) : this.#readDefaultMeshOptions();
+						levelPlanList.push({ key: `mesh:${System.JSON.stringify(level.mesh)}`, modelEntry: null, model: null, optionsList: [options] });
+						continue;
+					}
+					const key = this.#readFoliageModelKey(level.model);
+					const levelPlan = { key: key, modelEntry: await this.#acquireModel(key, joinScenePath("", level.model), false, serial), model: null, optionsList: [] };
+					levelPlanList.push(levelPlan);
+					levelPlan.model = this.#readRestModel(levelPlan.modelEntry);
+					for (const drawable of levelPlan.modelEntry.source.getDrawableList()) {
+						levelPlan.optionsList.push(isGiven(level.material) ? await this.#readMaterialOptions(level.material, levelPlan.modelEntry, drawable, serial) : EMPTY_RECORD);
+					}
+				}
+			}
+		}
+		catch (error) {
+			if (error !== STALE_TASK) {
+				this.#releaseFoliagePlan(plan);
+			}
+			throw error;
+		}
+		return plan;
+	}
+
+	//==============================================================================
+	// 걸지 않은 뿌리기 계획의 모형 놓기.
+	//==============================================================================
+	#releaseFoliagePlan(plan) {
+		plan.flat().filter((levelPlan) => levelPlan.modelEntry !== null).forEach((levelPlan) => this.#releaseModel(levelPlan.modelEntry));
 	}
 
 	//==============================================================================
@@ -3135,6 +3405,9 @@ export class Scene3D extends Object {
 		}
 		if (isGiven(data.terrain)) {
 			return `terrain:${this.#readTerrainDataKey(data.terrain.file)}`;
+		}
+		if (isGiven(data.foliage)) {
+			return `foliage:${this.#readFoliageDataKey(data.foliage.file)}`;
 		}
 		if (isGiven(data.mesh)) {
 			// 저만의 도형을 쓰는 것. (구운 두 번째 UV 는 구울 때의 이름마다 다르고, 그리는 차례를 지키는 것은 나눠 쓰지 않는다)
@@ -3195,13 +3468,13 @@ export class Scene3D extends Object {
 	//==============================================================================
 	#applyLoadedObjects(loadedList) {
 		for (const loaded of loadedList) {
-			const { record, source, drawing, terrainPlan } = loaded;
+			const { record, source, drawing, terrainPlan, foliagePlan } = loaded;
 			if (record.isRemoved) {
 				this.#releaseLoaded(loaded);
 				continue;
 			}
 			if (source !== null) {
-				const previousSource = { modelEntry: record.modelEntry, model: record.model, meshEntry: record.meshEntry, terrain: record.terrain };
+				const previousSource = { modelEntry: record.modelEntry, model: record.model, meshEntry: record.meshEntry, terrain: record.terrain, foliage: record.foliage };
 				System.Object.assign(record, source, { appliedClipName: null });
 				this.#releaseSource(previousSource);
 				this.#refreshClip(record);
@@ -3210,6 +3483,12 @@ export class Scene3D extends Object {
 			if (terrainPlan !== null) {
 				record.terrain.apply(terrainPlan.settings, terrainPlan.plan, drawing.options);
 				record.restBounds = record.terrain.getTerrain().getBounds();
+			}
+			if (foliagePlan !== null) {
+				const previousEntryList = record.foliage.getModelEntryList();
+				record.foliage.apply(foliagePlan.settings, foliagePlan.plan, drawing.options);
+				previousEntryList.forEach((modelEntry) => this.#releaseModel(modelEntry));
+				record.restBounds = record.foliage.readBounds();
 			}
 			record.isPoseDirty = true;
 			record.isLayoutDirty = true;
@@ -3222,6 +3501,9 @@ export class Scene3D extends Object {
 	#releaseLoaded(loaded) {
 		if (loaded.source !== null) {
 			this.#releaseSource(loaded.source);
+		}
+		if (loaded.foliagePlan !== null) {
+			this.#releaseFoliagePlan(loaded.foliagePlan.plan);
 		}
 		if (loaded.expansion !== null) {
 			loaded.expansion.loadedList.forEach((loadedPart) => this.#releaseLoaded(loadedPart));
@@ -3280,6 +3562,9 @@ export class Scene3D extends Object {
 		data.name = `${root.data.name}/${part.partName}`;
 		data.parent = part.partParentName !== "" ? `${root.data.name}/${part.partParentName}` : root.data.name;
 		data.lightmapName = `${readLightmapName(root.data)}/${part.partName}`;
+		if (part.partSurfaceName !== "") {
+			data.foliage.surface = `${root.data.name}/${part.partSurfaceName}`;
+		}
 	}
 
 	//==============================================================================
@@ -3336,6 +3621,7 @@ export class Scene3D extends Object {
 			part.root = root;
 			part.partName = readPartName(object.name);
 			part.partParentName = isGiven(object.parent) ? readPartName(object.parent) : ownerName;
+			part.partSurfaceName = isGiven(object.foliage) && isGiven(object.foliage.surface) ? readPartName(object.foliage.surface) : "";
 			this.#namePart(root, part);
 			if (isGiven(object.prefab)) {
 				part.partList = await this.#createParts(root, part, part.partName, nextChainList, fileList, serial);
@@ -3401,14 +3687,17 @@ export class Scene3D extends Object {
 		const sourceKey = this.#readSourceKey(record);
 		let nextSource = null;
 		if (sourceKey !== record.sourceKey) {
-			nextSource = { sourceKey: sourceKey, modelEntry: null, model: null, meshEntry: null, mesh: null, terrain: null, restBounds: null, isModelTaken: false };
+			nextSource = { sourceKey: sourceKey, modelEntry: null, model: null, meshEntry: null, mesh: null, terrain: null, foliage: null, restBounds: null, isModelTaken: false };
 			if (sourceKey.startsWith("model:")) {
 				nextSource.modelEntry = await this.#acquireModel(sourceKey, this.#readModelPath(data), data.isMtoonFollowed === true, serial);
 				nextSource.model = nextSource.modelEntry.source.createInstance();
 				nextSource.restBounds = nextSource.modelEntry.restBounds;
 			}
 			else if (sourceKey.startsWith("terrain:")) {
-				nextSource.terrain = new SceneTerrain(this.#renderer, await this.#acquireTerrainData(data.terrain.file, serial));
+				nextSource.terrain = new SceneTerrain(this.#renderer, await this.#acquireFieldData(this.#readTerrainDataKey(data.terrain.file), data.terrain.file, serial));
+			}
+			else if (sourceKey.startsWith("foliage:")) {
+				nextSource.foliage = new SceneFoliage(this.#renderer, await this.#acquireFieldData(this.#readFoliageDataKey(data.foliage.file), data.foliage.file, serial));
 			}
 			else if (sourceKey !== "") {
 				nextSource.meshEntry = this.#acquireMesh(sourceKey, data);
@@ -3422,7 +3711,9 @@ export class Scene3D extends Object {
 			const expansion = prefabKey !== record.prefabKey ? await this.#expandPrefab(record, prefabKey, serial) : null;
 			const source = nextSource !== null ? nextSource : record;
 			const terrainPlan = source.terrain !== null ? { settings: data.terrain, plan: await this.#loadTerrainPlan(source.terrain, data.terrain, serial) } : null;
-			return { record: record, source: nextSource, drawing: await this.#createDrawing(data, source, serial), expansion: expansion, terrainPlan: terrainPlan };
+			const drawing = await this.#createDrawing(data, source, serial);
+			const foliagePlan = source.foliage !== null ? { settings: data.foliage, plan: await this.#loadFoliagePlan(data.foliage, serial) } : null;
+			return { record: record, source: nextSource, drawing: drawing, expansion: expansion, terrainPlan: terrainPlan, foliagePlan: foliagePlan };
 		}
 		catch (error) {
 			if (nextSource !== null && error !== STALE_TASK) {
@@ -3489,7 +3780,13 @@ export class Scene3D extends Object {
 			this.#refreshPose(record);
 			return record.model;
 		}
-		const modelEntry = record.modelEntry;
+		return this.#readRestModel(record.modelEntry);
+	}
+
+	//==============================================================================
+	// 기본 자세로 서 있는 인스턴스. (모형마다 하나)
+	//==============================================================================
+	#readRestModel(modelEntry) {
 		if (modelEntry.restModel === null) {
 			modelEntry.restModel = modelEntry.source.createInstance();
 			modelEntry.restModel.applyPose([]);
@@ -3515,7 +3812,7 @@ export class Scene3D extends Object {
 			return drawing;
 		}
 		if (source.model === null) {
-			drawing.options = source.terrain !== null ? objectOptions : EMPTY_RECORD;
+			drawing.options = source.terrain !== null || source.foliage !== null ? objectOptions : EMPTY_RECORD;
 			return drawing;
 		}
 		const nodeList = source.model.getNodeList();
@@ -3566,7 +3863,13 @@ export class Scene3D extends Object {
 		}
 		if (source.terrain !== null) {
 			source.terrain.destroy();
-			this.#releaseTerrainData(source.terrain.getDataEntry());
+			this.#releaseFieldData(source.terrain.getDataEntry());
+		}
+		if (source.foliage !== null) {
+			const modelEntryList = source.foliage.getModelEntryList();
+			source.foliage.destroy();
+			modelEntryList.forEach((modelEntry) => this.#releaseModel(modelEntry));
+			this.#releaseFieldData(source.foliage.getDataEntry());
 		}
 		const meshEntry = source.meshEntry;
 		if (meshEntry !== null) {
@@ -3582,8 +3885,8 @@ export class Scene3D extends Object {
 	// 물체가 쥔 모형과 도형 놓기. (빈 물체가 된다)
 	//==============================================================================
 	#releaseRecordSource(record) {
-		const source = { modelEntry: record.modelEntry, model: record.model, meshEntry: record.meshEntry, terrain: record.terrain };
-		System.Object.assign(record, { sourceKey: "", modelEntry: null, model: null, meshEntry: null, mesh: null, terrain: null, restBounds: null, isModelTaken: false, options: EMPTY_RECORD, drawableOptionsList: [], hiddenDrawableSet: null, clipName: null, appliedClipName: null });
+		const source = { modelEntry: record.modelEntry, model: record.model, meshEntry: record.meshEntry, terrain: record.terrain, foliage: record.foliage };
+		System.Object.assign(record, { sourceKey: "", modelEntry: null, model: null, meshEntry: null, mesh: null, terrain: null, foliage: null, restBounds: null, isModelTaken: false, options: EMPTY_RECORD, drawableOptionsList: [], hiddenDrawableSet: null, clipName: null, appliedClipName: null });
 		record.isLayoutDirty = true;
 		this.#releaseSource(source);
 	}
@@ -3877,6 +4180,12 @@ export class Scene3D extends Object {
 			}
 			else if (record.terrain !== null) {
 				record.terrain.getTerrain().addToDrawQueue(queue, this.#camera, viewportHeight);
+			}
+			else if (record.foliage !== null) {
+				const foliage = record.foliage.getFoliage();
+				foliage.setTime(this.#elapsedTime);
+				foliage.update(record.foliage.getDataEntry().data, this.#camera);
+				foliage.addToDrawQueue(queue);
 			}
 			else if (record.model !== null) {
 				const model = this.#readDrawnModel(record);

@@ -18,6 +18,7 @@
 // - 15. 프리팹: 놓은 화면이 손으로 적은 것과 바이트까지 같다. 경로와 재질과 이름과 상자, 저장, 이름과 차례 바꾸기, 원본 다시 읽기, 고리와 틀린 파일.
 // - 16. 지형: 씬 파일의 지형이 Terrain3D 로 손수 지은 것과 바이트까지 같다. 값과 그림과 재질을 고친 화면이 처음부터 그렇게 적은 것과 같다. 붓으로 고친 것, 높이 읽기, 상자, 부모의 회전, 프리팹의 경로, 저장, 컨텍스트 잃음, 틀린 파일, 남는 GPU 자원.
 // - 17. VRM 의 툰 재질: isMtoonFollowed 를 켠 화면이 MtoonMaterialSet 으로 손수 그린 것과 같다. 끈 화면은 적지 않은 것과 같고, 적은 재질이 먼저다.
+// - 18. 뿌리기: 씬 파일의 풀과 모형이 Foliage3D 로 손수 지은 것과 바이트까지 같다. 고친 화면이 처음부터 그렇게 적은 것과 같다. 게임 중에 심고 지운 것, 지형을 고친 뒤 붙이기, 모형과 도형 위에 심기, 이름 바꾸기, 프리팹, 저장, 컨텍스트 잃음, 틀린 파일.
 // - 러스트 판(vanilla-engine) tests/scene3d.rs 가 같은 장면과 같은 기준이다.
 //   puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
 //==============================================================================
@@ -709,6 +710,7 @@ try {
 			data.objects[data.objects.length - 2].model = "examples/ancientmountain/assets/fox.glb";
 			data.objects[data.objects.length - 2].animation = { clip: "Survey", time: 1.2 };
 			data.objects.push({ name: "field", position: [-20, -4, -12], terrain: { file: "tests/graphics3d/testdata/terraindata.bin", layers: [{ baseColorTexture: "examples/assets/spritesheet.png", normalTexture: "examples/assets/spritesheet.png" }], textureSize: 32, isTriplanar: name === "studio", materialType: name === "toon" ? "toon" : "lit" } });
+			data.objects.push({ name: "meadow", foliage: { file: "tests/graphics3d/testdata/foliagedata.bin", types: [{ levels: [{ mesh: { type: "grassTuft" } }, { mesh: { type: "crossPlane" }, material: "textured" }] }, { levels: [{ model: "examples/ancientmountain/assets/fox.glb" }] }] } });
 			data.objects.push({ name: "actor", position: [-1, 0, 0], model: "examples/toonshading/assets/VRM1_Constraint_Twist_Sample.vrm", isMtoonFollowed: true });
 			return createScene(data);
 		};
@@ -1492,6 +1494,237 @@ try {
 	checkEqual(terrained.keptDifferences, 0, "거절한 뒤의 화면");
 	checkEqual(terrained.restoredDifferences, 0, "되살린 지형");
 	checkEqual(terrained.errorCode, 0, "GL 오류");
+
+	//==============================================================================
+	// 18. 뿌리기.
+	//==============================================================================
+	const planted = await runInPage(async () => {
+		const { vanilla, canvas, gl, readBytes, readPixels, countDifferences, createScene, drawScene } = window.helpers;
+		const { Camera3D, createCrossPlaneArrays, createGrassTuftArrays, DrawQueue3D, Foliage3D, FoliageData, LitMaterial, SkinnedModel, TerrainData, ToonRenderer, Vector3 } = vanilla;
+		const FOX_PATH = "examples/ancientmountain/assets/fox.glb";
+		const terrainData = TerrainData.create({ resolution: 65, width: 24, depth: 16 });
+		terrainData.raiseHeights({ x: 12, z: 8, radius: 7, strength: 2 });
+		const foliageData = FoliageData.create({ cellSize: 8 });
+		foliageData.addType({ name: "Grass", levels: [{ source: "", endDistance: 18 }, { source: "", endDistance: 60 }], density: 3, minimumScale: 0.8, maximumScale: 1.4, windInfluence: 1, minimumTint: [0.8, 0.9, 0.7] });
+		foliageData.addType({ name: "Fox", levels: [{ source: "", endDistance: 80 }], density: 0.05, minimumSpacing: 2, minimumScale: 0.01, maximumScale: 0.015, surfaceAlign: 1 });
+		foliageData.scatter(0, { x: 12, z: 8, radius: 7, seed: 3 }, terrainData);
+		foliageData.scatter(1, { x: 12, z: 8, radius: 7, seed: 5 }, terrainData);
+		const fileTable = {
+			"maps/ground.terrain": terrainData.writeBytes(), "maps/field.foliage": foliageData.writeBytes(), "broken.foliage": foliageData.writeBytes().slice(0, 90),
+			"maps/fox.glb": new Uint8Array(await readBytes(FOX_PATH)), "broken.glb": new Uint8Array([1, 2, 3, 4]),
+		};
+		const readFile = async (path) => {
+			if (fileTable[path] === undefined) {
+				throw new Error("missing file " + path);
+			}
+			return fileTable[path].slice();
+		};
+		const foliage = {
+			file: "maps/field.foliage", surface: "ground", wind: { direction: 0.5, strength: 0.4, speed: 1.5 },
+			types: [
+				{ levels: [{ mesh: { type: "grassTuft", bladeCount: 9, height: 0.7, bladeWidth: 0.06 } }, { mesh: { type: "crossPlane", width: 0.5, height: 0.6, segmentCount: 2, color: "#5a8038" }, material: "leaf" }] },
+				{ levels: [{ model: "maps/fox.glb" }] },
+			],
+		};
+		const createData = (values, data = {}) => ({
+			kind: "scene3d", version: 1, colorSpace: "linear",
+			cameras: [{ name: "main", fieldOfView: 0.8, farDistance: 100, eyePosition: [0, 9, 17], targetPosition: [0, 1, 0] }],
+			light: { sunDirection: [-0.5, -1, -0.4], sunColor: [1, 0.95, 0.9], skyColor: [0.3, 0.35, 0.45], groundColor: [0.2, 0.18, 0.15] },
+			materials: [{ name: "leaf", type: "lit", roughnessFactor: 0.9 }],
+			objects: [{ name: "ground", position: [-12, 0.5, -8], isVisible: false, terrain: { file: "maps/ground.terrain" } }, { name: "field", position: [-12, 0.5, -8], foliage: foliage, ...values }], ...data,
+		});
+		const drawByHand = async () => {
+			const renderer = new ToonRenderer(gl, { colorSpace: "linear" });
+			renderer.setAsyncProgramBuild(false);
+			renderer.getLightSet().getLightEnvironment().setLight([-0.5, -1, -0.4], [1, 0.95, 0.9], [0.3, 0.35, 0.45], [0.2, 0.18, 0.15]);
+			const camera = new Camera3D();
+			camera.setPerspective(0.8, 0.1, 100);
+			camera.setAspectRatio(canvas.width / canvas.height);
+			camera.lookAt([0, 9, 17], [0, 1, 0]);
+			const model = await SkinnedModel.loadFromBytes(gl, fileTable["maps/fox.glb"].buffer.slice(0), null, "linear");
+			model.applyPose([]);
+			const field = new Foliage3D(renderer);
+			field.setTypeLevels(0, [
+				[{ mesh: renderer.createMesh(createGrassTuftArrays({ bladeCount: 9, height: 0.7, bladeWidth: 0.06 })), material: new LitMaterial() }],
+				[{ mesh: renderer.createMesh(createCrossPlaneArrays({ width: 0.5, height: 0.6, segmentCount: 2, color: "#5a8038" })), material: new LitMaterial({ roughnessFactor: 0.9 }) }],
+			]);
+			field.setTypeLevels(1, [Foliage3D.createModelParts(renderer, model)]);
+			field.setPosition(-12, 0.5, -8);
+			field.setWind(foliage.wind);
+			field.setTime(0.75);
+			field.update(foliageData, camera);
+			const queue = new DrawQueue3D();
+			field.addToDrawQueue(queue);
+			gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+			gl.viewport(0, 0, canvas.width, canvas.height);
+			gl.disable(gl.SCISSOR_TEST);
+			gl.depthMask(true);
+			gl.colorMask(true, true, true, true);
+			gl.clearColor(0, 0, 0, 1);
+			gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+			queue.draw(renderer, camera);
+			return readPixels();
+		};
+		const drawFresh = async (data) => {
+			const fresh = await createScene(data, readFile);
+			fresh.update(0.75);
+			const pixels = drawScene(fresh);
+			fresh.destroy();
+			return pixels;
+		};
+		const scene = await createScene(createData({}), readFile);
+		scene.update(0.75);
+		const pixels = drawScene(scene);
+		const text = scene.toJsonText();
+		const handDifferences = countDifferences(pixels, await drawByHand());
+		const coveredCount = countDifferences(pixels, new Uint8Array(pixels.length).map((value, index) => index % 4 === 3 ? 255 : 0));
+		const reopened = await vanilla.Scene3D.createFromFiles(gl, text, readFile);
+		reopened.getRenderer().setAsyncProgramBuild(false);
+		reopened.update(0.75);
+		const roundTrip = [countDifferences(pixels, drawScene(reopened)), reopened.toJsonText() === text];
+		reopened.destroy();
+
+		// 고친 화면은 처음부터 그렇게 적은 화면이다. (그림자를 드리우는 해까지)
+		const shadow = { resolution: 512, strength: 0.8 };
+		const field = scene.findObject("field");
+		scene.setSettings("shadow", shadow);
+		const editList = [];
+		for (const changes of [
+			{ wind: null }, { wind: { strength: 0.2 } }, { types: [foliage.types[1], foliage.types[0]] }, { types: [{ levels: [{ mesh: { type: "crossPlane" } }] }] }, { types: null }, foliage,
+			{ types: [{ levels: [{ model: "maps/fox.glb", material: "leaf" }] }, { levels: [foliage.types[0].levels[0]] }] }, foliage,
+		]) {
+			await field.setSettings({ foliage: changes });
+			const current = JSON.parse(scene.toJsonText()).objects[1].foliage;
+			editList.push(countDifferences(drawScene(scene), await drawFresh(createData({ foliage: current }, { shadow: shadow }))));
+		}
+		await scene.setMaterialSettings("leaf", { baseColorFactor: [1, 0.2, 0.2] });
+		editList.push(countDifferences(drawScene(scene), await drawFresh(createData({}, { shadow: shadow, materials: [{ name: "leaf", type: "lit", roughnessFactor: 0.9, baseColorFactor: [1, 0.2, 0.2] }] }))));
+		await scene.setMaterialSettings("leaf", { baseColorFactor: null });
+		await field.setSettings({ drawOptions: { castsShadow: false } });
+		editList.push(countDifferences(drawScene(scene), await drawFresh(createData({ drawOptions: { castsShadow: false } }, { shadow: shadow }))));
+		await field.setSettings({ drawOptions: null });
+		scene.setSettings("shadow", null);
+		editList.push(countDifferences(drawScene(scene), pixels));
+
+		// 게임 중에 심고 지우고, 땅을 고친 뒤 붙이기.
+		const data = field.getFoliageData();
+		const boundsBefore = field.getBounds();
+		const change = data.erase({ x: 12, z: 8, radius: 3 });
+		data.scatter(0, { x: 3, z: 3, radius: 2, seed: 9 }, field.createFoliageSurface());
+		field.updateFoliage();
+		const editedPixels = drawScene(scene);
+		const originalBytes = fileTable["maps/field.foliage"];
+		fileTable["maps/field.foliage"] = data.writeBytes();
+		const edited = [change !== null, countDifferences(editedPixels, pixels) > 100, countDifferences(editedPixels, await drawFresh(createData({}))), field.getBounds().minimum[0] < boundsBefore.minimum[0]];
+		fileTable["maps/field.foliage"] = originalBytes;
+		const ground = scene.findObject("ground");
+		const readGaps = (object, surface) => {
+			const current = object.getFoliageData();
+			return current.findInstances(12, 8, 30).map((id) => {
+				const position = current.getInstance(id).position;
+				const point = surface(position.x, position.z, -1);
+				return point !== null ? Math.abs(position.y - point.height) : 0;
+			}).reduce((largest, value) => Math.max(largest, value), 0);
+		};
+		const region = ground.getTerrainData().raiseHeights({ x: 9, z: 8, radius: 4, strength: 3 });
+		ground.updateTerrainHeights(region);
+		const gapBefore = readGaps(field, field.createFoliageSurface());
+		const snapChange = field.snapFoliage(region);
+		const snapped = [gapBefore > 1, readGaps(field, field.createFoliageSurface()) < 1e-4, snapChange !== null, field.snapFoliage(null) === null, field.snapFoliage() === null];
+
+		// 옮긴 지형, 돌고 커진 도형, 모형 위에 심기.
+		fileTable["maps/empty.foliage"] = (() => {
+			const empty = FoliageData.create();
+			empty.addType({ density: 4 });
+			return empty.writeBytes();
+		})();
+		const half = Math.SQRT1_2;
+		await scene.addObjectList([
+			{ name: "slope", mesh: { type: "box", width: 4, height: 1, depth: 4 }, position: [20, 2, 0], rotation: [0, 0, Math.sin(0.15), Math.cos(0.15)], scale: [1, 2, 1] },
+			{ name: "onSlope", position: [18, 1, 0], foliage: { file: "maps/empty.foliage", surface: "slope", types: [foliage.types[0]] } },
+			{ name: "shifted", position: [-10, 4, -7], foliage: { file: "maps/field.foliage", surface: "ground", types: foliage.types } },
+			{ name: "statue", model: "maps/fox.glb", fit: { size: 4 }, position: [40, 0, 0] },
+			{ name: "onStatue", foliage: { file: "maps/empty.foliage", surface: "statue" } },
+			{ name: "nowhere", foliage: { file: "maps/empty.foliage" } },
+		]);
+		const slopeSurface = scene.findObject("onSlope").createFoliageSurface();
+		const slopePoint = slopeSurface(2, 0, -1);
+		const groundSurface = scene.findObject("shifted").createFoliageSurface();
+		const statueSurface = scene.findObject("onStatue").createFoliageSurface();
+		const statuePoint = statueSurface(40, 0, -1);
+		const surfaces = [
+			slopePoint.height - (1 + 1 / Math.cos(0.3)), slopePoint.normal.x + Math.sin(0.3), slopePoint.normal.y - Math.cos(0.3), slopeSurface(6, 0, -1) === null ? 0 : 1,
+			groundSurface(4, 5, -1).height - (ground.readTerrainHeight(-6, -2) - 4), statuePoint !== null && statuePoint.height > 0.5 && statuePoint.normal.y > 0 ? 0 : 1, scene.findObject("nowhere").createFoliageSurface() === null ? 0 : 1,
+		];
+		scene.renameObject("slope", "hill");
+		const surfaceName = scene.findObject("onSlope").getSettings().foliage.surface;
+		scene.removeObjectList(["hill", "onSlope", "shifted", "statue", "onStatue", "nowhere"]);
+
+		// 광선으로 집기.
+		const hit = field.getFoliage().raycast(field.getFoliageData(), Vector3.create(0, 9, 17), Vector3.create(0, -8, -17));
+
+		// 프리팹은 제 폴더에서 경로를 풀고, 심는 면은 프리팹 안의 이름이다.
+		const island = createData({}, {});
+		fileTable["maps/island.scene3d.json"] = new TextEncoder().encode(JSON.stringify({ ...island, objects: island.objects.map((object) => ({ ...object, position: [0, 0, 0] })) }).replaceAll("maps/", ""));
+		const nested = await createScene(createData({}, { objects: [{ name: "island", prefab: "maps/island.scene3d.json", position: [-12, 0.5, -8] }] }), readFile);
+		nested.update(0.75);
+		const prefabDifferences = countDifferences(pixels, drawScene(nested));
+		const isPrefabSurface = nested.findObject("island/field").createFoliageSurface() !== null;
+		nested.destroy();
+
+		// 틀린 것은 거절되고 그대로다.
+		const beforeError = drawScene(scene);
+		const errorList = [];
+		for (const changes of [
+			{ foliage: { file: "nothing.foliage" } }, { foliage: { file: "broken.foliage" } }, { foliage: { file: "maps/ground.terrain" } }, { foliage: { types: [foliage.types[1], { levels: [{ model: "nothing.glb" }] }] } }, { foliage: { types: [{ levels: [{ model: "broken.glb" }] }] } },
+			{ rotation: [0, half, 0, half] }, { mesh: { type: "box" } }, { foliage: { types: [{ levels: [{ model: "maps/fox.glb", material: "none" }] }] } },
+		]) {
+			try {
+				await field.setSettings(changes);
+				errorList.push("");
+			}
+			catch (error) {
+				errorList.push(error.message);
+			}
+		}
+		const keptDifferences = countDifferences(beforeError, drawScene(scene));
+
+		// 컨텍스트를 잃어도 고친 것까지 돌아온다.
+		const extension = gl.getExtension("WEBGL_lose_context");
+		const lost = new Promise((resolve) => canvas.addEventListener("webglcontextlost", (event) => {
+			event.preventDefault();
+			resolve();
+		}, { once: true }));
+		extension.loseContext();
+		await lost;
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		const restored = new Promise((resolve) => canvas.addEventListener("webglcontextrestored", resolve, { once: true }));
+		extension.restoreContext();
+		await restored;
+		await scene.waitUntilReady();
+		scene.getRenderer().setAsyncProgramBuild(false);
+		const restoredDifferences = countDifferences(beforeError, drawScene(scene));
+		scene.destroy();
+		return {
+			handDifferences: handDifferences, coveredCount: coveredCount, roundTrip: roundTrip, editList: editList, edited: edited, snapped: snapped, surfaces: surfaces, surfaceName: surfaceName, isPicked: hit !== null, prefabDifferences: prefabDifferences,
+			isPrefabSurface: isPrefabSurface, errorList: errorList, keptDifferences: keptDifferences, restoredDifferences: restoredDifferences, errorCode: gl.getError(),
+		};
+	});
+	checkEqual(planted.handDifferences, 0, "손으로 지은 뿌리기와 다른 화소");
+	check(planted.coveredCount > 5000, "뿌리기가 덮은 화소 " + planted.coveredCount);
+	checkEqual(planted.roundTrip.join(), "0,true", "뿌리기의 왕복");
+	checkEqual(planted.editList.join(), Array.from({ length: 11 }, () => 0).join(), "고친 뿌리기와 새로 연 뿌리기의 다른 화소");
+	checkEqual(planted.edited.join(), "true,true,0,true", "게임 중에 심고 지운 것");
+	checkEqual(planted.snapped.join(), "true,true,true,true,true", "땅에 다시 붙이기");
+	planted.surfaces.forEach((value, index) => checkNear(value, 0, 1e-4, `심는 면 ${index}`));
+	checkEqual(planted.surfaceName, "hill", "이름을 바꾸면 심는 면도 따라간다");
+	check(planted.isPicked, "광선으로 하나를 집는다");
+	checkEqual(planted.prefabDifferences, 0, "프리팹의 뿌리기");
+	check(planted.isPrefabSurface, "프리팹 안의 심는 면");
+	["nothing.foliage", "뿌리기 broken.foliage", "뿌리기 maps/ground.terrain", "nothing.glb", "broken.glb", "rotation 이 돌아 있다", "foliage 와 mesh", "none"].forEach((message, index) => check(planted.errorList[index].includes(message), `${message}: ${planted.errorList[index]}`));
+	checkEqual(planted.keptDifferences, 0, "거절한 뒤의 화면");
+	checkEqual(planted.restoredDifferences, 0, "되살린 뿌리기");
+	checkEqual(planted.errorCode, 0, "GL 오류");
 
 	//==============================================================================
 	// 17. VRM 의 툰 재질.

@@ -2,6 +2,7 @@
 // 포함 모듈 목록.
 //==============================================================================
 const System = globalThis;
+import { FOLIAGE_MAXIMUM_LEVELS, FOLIAGE_MAXIMUM_TYPES } from "./foliagedata.js";
 import { TERRAIN_MAXIMUM_LAYERS } from "./terraindata.js";
 
 
@@ -255,11 +256,22 @@ const TERRAIN_TABLE = {
 // 지형 레이어의 그림 칸. (파일 경로)
 export const TERRAIN_LAYER_TEXTURE_NAME_LIST = System.Object.freeze(["baseColorTexture", "heightTexture", "normalTexture", "occlusionRoughnessTexture"]);
 
+// 뿌리기. (심은 것과 종류의 심는 값, 단계의 거리는 file 에 있고, 여기는 종류마다 그릴 것과 바람을 적는다)
+const FOLIAGE_MESH_TABLE = {
+	type: { choice: ["grassTuft", "crossPlane"] }, height: "number", groundNormal: "number", segmentCount: "number",
+	bladeCount: "number", bladeWidth: "number", radius: "number", bend: "number", rootColor: "string", tipColor: "string", seed: "number",
+	width: "number", planeCount: "number", color: "string",
+};
+const FOLIAGE_LEVEL_TABLE = { model: "file", mesh: { table: FOLIAGE_MESH_TABLE }, material: "string" };
+const FOLIAGE_TABLE = {
+	file: "file", surface: "string", wind: { table: { direction: "number", strength: "number", speed: "number" } }, types: { list: { table: { levels: { list: { table: FOLIAGE_LEVEL_TABLE } } } } },
+};
+
 // 물체.
 const OBJECT_TABLE = {
 	name: "string", parent: "string", position: "vector3", rotation: "vector4", scale: "vector3", isVisible: "boolean", isSlot: "boolean",
 	tag: "string", userData: "record", prefab: "file",
-	terrain: { table: TERRAIN_TABLE },
+	terrain: { table: TERRAIN_TABLE }, foliage: { table: FOLIAGE_TABLE },
 	model: "file", isMtoonFollowed: "boolean", mesh: { table: MESH_TABLE }, fit: { table: { size: "number", axis: { choice: ["largest", "height"] } } },
 	material: "string", drawableMaterials: { list: { table: { drawable: "drawable", material: "string", isVisible: "boolean" } } },
 	animation: { table: { clip: "string", time: "number", timeScale: "number", isPlaying: "boolean" } }, morphWeights: "weights", lightmapName: "string", drawOptions: { table: COMMON_DRAW_OPTION_TABLE },
@@ -275,10 +287,13 @@ export const SCENE_TABLE = {
 };
 
 // 프리팹을 놓은 물체가 함께 적지 못하는 칸. (안의 물체는 원본 파일이 정한다)
-const PREFAB_EXCLUDED_NAME_LIST = ["terrain", "model", "isMtoonFollowed", "mesh", "fit", "material", "drawableMaterials", "animation", "morphWeights", "drawOptions", "isSlot"];
+const PREFAB_EXCLUDED_NAME_LIST = ["terrain", "foliage", "model", "isMtoonFollowed", "mesh", "fit", "material", "drawableMaterials", "animation", "morphWeights", "drawOptions", "isSlot"];
 
 // 지형인 물체가 함께 적지 못하는 칸. (모양과 재질은 terrain 이 정한다)
-const TERRAIN_EXCLUDED_NAME_LIST = ["model", "isMtoonFollowed", "mesh", "fit", "material", "drawableMaterials", "animation", "morphWeights", "isSlot"];
+const TERRAIN_EXCLUDED_NAME_LIST = ["foliage", "model", "isMtoonFollowed", "mesh", "fit", "material", "drawableMaterials", "animation", "morphWeights", "isSlot"];
+
+// 뿌리기인 물체가 함께 적지 못하는 칸. (모양과 재질은 foliage 가 정한다)
+const FOLIAGE_EXCLUDED_NAME_LIST = ["model", "isMtoonFollowed", "mesh", "fit", "material", "drawableMaterials", "animation", "morphWeights", "isSlot"];
 
 const TEXTURE_TABLE = { file: "file", isMipmapped: "boolean", isRepeated: "boolean", isFiltered: "boolean", anisotropy: "number" };
 const VECTOR_LENGTH_TABLE = { vector2: 2, vector3: 3, vector4: 4 };
@@ -495,6 +510,9 @@ export function checkSceneObject(object, path) {
 	if (isRecord(object.terrain)) {
 		checkSceneTerrain(object, path);
 	}
+	if (isRecord(object.foliage)) {
+		checkSceneFoliage(object, path);
+	}
 }
 
 //==============================================================================
@@ -510,19 +528,7 @@ function checkSceneTerrain(object, path) {
 	if (typeof terrain.file !== "string") {
 		throwInvalid(`${terrainPath}.file`, "지형 자료 파일의 경로");
 	}
-	const rotation = object.rotation;
-	if (System.Array.isArray(rotation) && (rotation[0] !== 0 || rotation[1] !== 0 || rotation[2] !== 0)) {
-		throw new System.Error(`Scene3D: ${path}.rotation 이 돌아 있다. 지형은 옮기기만 하고 돌리지 못한다.`);
-	}
-	if (System.Array.isArray(object.scale) && !object.scale.every((value) => value === 1)) {
-		throw new System.Error(`Scene3D: ${path}.scale 이 1 이 아니다. 지형은 늘리지 못한다. (크기는 지형 자료의 가로와 세로로 정한다)`);
-	}
-	const checkRange = (record, name, recordPath, isValid, expectation) => {
-		const value = record[name];
-		if (value !== undefined && value !== null && !isValid(value)) {
-			throwInvalid(`${recordPath}.${name}`, expectation);
-		}
-	};
+	checkSceneUpright(object, path, "지형은", "크기는 지형 자료의 가로와 세로로 정한다");
 	const isUnit = (value) => value >= 0 && value <= 1;
 	checkRange(terrain, "layers", terrainPath, (value) => value.length <= TERRAIN_MAXIMUM_LAYERS, `레이어 ${TERRAIN_MAXIMUM_LAYERS} 개까지의 배열`);
 	checkRange(terrain, "textureSize", terrainPath, (value) => System.Number.isInteger(value) && value >= 1 && value <= 4096, "1 ~ 4096 의 정수");
@@ -540,6 +546,107 @@ function checkSceneTerrain(object, path) {
 		checkRange(layer, "roughness", layerPath, isUnit, "0 ~ 1 의 수");
 		checkRange(layer, "metallic", layerPath, isUnit, "0 ~ 1 의 수");
 	});
+}
+
+//==============================================================================
+// 옮기기만 하는 물체의 돌림과 크기 살피기. (지형, 뿌리기)
+//==============================================================================
+function checkSceneUpright(object, path, subject, sizeText) {
+	const rotation = object.rotation;
+	if (System.Array.isArray(rotation) && (rotation[0] !== 0 || rotation[1] !== 0 || rotation[2] !== 0)) {
+		throw new System.Error(`Scene3D: ${path}.rotation 이 돌아 있다. ${subject} 옮기기만 하고 돌리지 못한다.`);
+	}
+	if (System.Array.isArray(object.scale) && !object.scale.every((value) => value === 1)) {
+		throw new System.Error(`Scene3D: ${path}.scale 이 1 이 아니다. ${subject} 늘리지 못한다. (${sizeText})`);
+	}
+}
+
+//==============================================================================
+// 적은 칸의 값이 되는 범위인지 살피기.
+//==============================================================================
+function checkRange(record, name, recordPath, isValid, expectation) {
+	const value = record[name];
+	if (value !== undefined && value !== null && !isValid(value)) {
+		throwInvalid(`${recordPath}.${name}`, expectation);
+	}
+}
+
+//==============================================================================
+// 뿌리기 물체 살피기. (함께 적지 못하는 칸, 옮기기만 하는 자리, 단계마다 모형이나 도형 하나, 값의 범위)
+//==============================================================================
+function checkSceneFoliage(object, path) {
+	const foliage = object.foliage;
+	const foliagePath = `${path}.foliage`;
+	const excludedName = FOLIAGE_EXCLUDED_NAME_LIST.find((name) => object[name] !== undefined && object[name] !== null);
+	if (excludedName !== undefined) {
+		throw new System.Error(`Scene3D: ${path} 에 foliage 와 ${excludedName} 이(가) 같이 있다. 뿌리기의 모양과 재질은 foliage 에만 적는다.`);
+	}
+	if (typeof foliage.file !== "string") {
+		throwInvalid(`${foliagePath}.file`, "뿌리기 자료 파일의 경로");
+	}
+	checkSceneUpright(object, path, "뿌리기는", "크기는 심은 것마다 정한다");
+	if (isRecord(foliage.wind)) {
+		checkRange(foliage.wind, "strength", `${foliagePath}.wind`, (value) => value >= 0 && value <= 1, "0 ~ 1 의 수");
+	}
+	checkRange(foliage, "types", foliagePath, (value) => value.length <= FOLIAGE_MAXIMUM_TYPES, `종류 ${FOLIAGE_MAXIMUM_TYPES} 개까지의 배열`);
+	readFoliageTypes(foliage).forEach((type, typeIndex) => {
+		const typePath = `${foliagePath}.types[${typeIndex}]`;
+		if (!isRecord(type)) {
+			throwInvalid(typePath, "객체");
+		}
+		checkRange(type, "levels", typePath, (value) => value.length <= FOLIAGE_MAXIMUM_LEVELS, `단계 ${FOLIAGE_MAXIMUM_LEVELS} 개까지의 배열`);
+		readFoliageLevels(type).forEach((level, levelIndex) => {
+			const levelPath = `${typePath}.levels[${levelIndex}]`;
+			if (!isRecord(level) || (typeof level.model === "string") === isRecord(level.mesh)) {
+				throwInvalid(levelPath, "model 이나 mesh 하나를 적은 객체");
+			}
+			if (isRecord(level.mesh)) {
+				checkFoliageMesh(level.mesh, `${levelPath}.mesh`);
+			}
+		});
+	});
+}
+
+//==============================================================================
+// 뿌리는 풀과 판의 값 살피기.
+//==============================================================================
+function checkFoliageMesh(mesh, path) {
+	if (typeof mesh.type !== "string") {
+		throwInvalid(`${path}.type`, "\"grassTuft\" 나 \"crossPlane\"");
+	}
+	for (const name of ["height", "bladeWidth", "width"]) {
+		checkRange(mesh, name, path, (value) => value > 0, "0 보다 큰 수");
+	}
+	for (const name of ["radius", "bend"]) {
+		checkRange(mesh, name, path, (value) => value >= 0, "0 이상의 수");
+	}
+	for (const [name, maximum] of [["bladeCount", 256], ["planeCount", 8], ["segmentCount", mesh.type === "grassTuft" ? 8 : 16]]) {
+		checkRange(mesh, name, path, (value) => System.Number.isInteger(value) && value >= 1 && value <= maximum, `1 ~ ${maximum} 의 정수`);
+	}
+	checkRange(mesh, "groundNormal", path, (value) => value >= 0 && value <= 1, "0 ~ 1 의 수");
+	checkRange(mesh, "seed", path, (value) => System.Number.isInteger(value) && value >= 0 && value <= 0x7fffffff, "0 이상의 정수");
+	for (const name of ["rootColor", "tipColor", "color"]) {
+		checkRange(mesh, name, path, (value) => /^#[0-9a-fA-F]{6}$/.test(value), "\"#rrggbb\" 꼴의 글");
+	}
+}
+
+//==============================================================================
+// 뿌리기의 종류 목록과 종류의 단계 목록. (적지 않았으면 빈 배열)
+//==============================================================================
+/**
+ * @param { object } foliage - 물체의 foliage 칸.
+ * @returns { Array<object> } 종류마다의 값. (뿌리기 자료의 종류와 같은 차례)
+ */
+export function readFoliageTypes(foliage) {
+	return System.Array.isArray(foliage.types) ? foliage.types : [];
+}
+
+/**
+ * @param { object } type - 종류의 값.
+ * @returns { Array<object> } 단계마다의 값. (뿌리기 자료의 단계와 같은 차례)
+ */
+export function readFoliageLevels(type) {
+	return System.Array.isArray(type.levels) ? type.levels : [];
 }
 
 //==============================================================================
@@ -721,7 +828,16 @@ export function readScenePrefab(data, file) {
 				}
 			}
 		}
-		for (const user of [result, ...(System.Array.isArray(result.drawableMaterials) ? result.drawableMaterials : [])]) {
+		const foliageLevelList = isRecord(result.foliage) ? readFoliageTypes(result.foliage).flatMap(readFoliageLevels) : [];
+		if (isRecord(result.foliage)) {
+			result.foliage.file = joinScenePath(directory, result.foliage.file);
+			for (const level of foliageLevelList) {
+				if (typeof level.model === "string") {
+					level.model = joinScenePath(directory, level.model);
+				}
+			}
+		}
+		for (const user of [result, ...(System.Array.isArray(result.drawableMaterials) ? result.drawableMaterials : []), ...foliageLevelList]) {
 			if (typeof user.material === "string") {
 				user.material = readMaterialName(user.material);
 			}
@@ -740,7 +856,8 @@ export function readScenePrefab(data, file) {
  */
 export function readObjectMaterialNames(object) {
 	const nameList = typeof object.material === "string" ? [object.material] : [];
-	for (const entry of System.Array.isArray(object.drawableMaterials) ? object.drawableMaterials : []) {
+	const foliageLevelList = isRecord(object.foliage) ? readFoliageTypes(object.foliage).flatMap(readFoliageLevels) : [];
+	for (const entry of [...(System.Array.isArray(object.drawableMaterials) ? object.drawableMaterials : []), ...foliageLevelList]) {
 		if (typeof entry.material === "string") {
 			nameList.push(entry.material);
 		}
