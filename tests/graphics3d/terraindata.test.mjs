@@ -198,6 +198,9 @@ function isWeightTotalKept(terrainData) {
 	checkEqual(Buffer.compare(loaded.writeBytes(), bytes), 0, "읽어서 다시 써도 같다");
 	checkEqual(loaded.getDepth(), 24, "크기");
 	checkEqual(loaded.getLayerCount(), 5, "레이어 수");
+	const notFinite = bytes.slice();
+	new DataView(notFinite.buffer).setFloat32(40, NaN, true);
+	checkEqual(TerrainData.createFromBytes(notFinite), null, "숫자가 아닌 높이");
 	const broken = bytes.slice();
 	broken[4] = 2;
 	checkEqual(TerrainData.createFromBytes(broken), null, "모르는 판");

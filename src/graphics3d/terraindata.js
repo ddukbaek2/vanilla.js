@@ -370,6 +370,9 @@ export class TerrainData extends Object {
 		const heights = terrainData.#heights;
 		for (let index = 0; index < heights.length; ++index) {
 			heights[index] = view.getFloat32(BYTES_HEADER_LENGTH + index * 4, true);
+			if (!System.Number.isFinite(heights[index])) {
+				return null;
+			}
 		}
 		const weightOffset = BYTES_HEADER_LENGTH + heights.length * 4;
 		terrainData.#weights.set(bytes.subarray(weightOffset, weightOffset + terrainData.#weights.length));
