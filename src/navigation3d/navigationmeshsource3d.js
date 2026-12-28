@@ -8,7 +8,7 @@ import { Quaternion } from "../base/quaternion.js";
 import { AABB3D } from "../base/aabb3d.js";
 import { PhysicsMath2D } from "../base/physicsmath2d.js";
 import { isUsableNumber, isUsableRotation, isUsableVector, writeRotationMatrix } from "../physics3d/physicsmath3d.js";
-import { Box3D, Capsule3D, ConvexHull3D, HeightField3D, Sphere3D, TriangleMesh3D, createBoxHull } from "../physics3d/geometry3d.js";
+import { Box3D, Capsule3D, ConvexHull3D, HeightField3D, Sphere3D, TriangleMesh3D, createBoxHull, isHeightFieldHole } from "../physics3d/geometry3d.js";
 import { HullData3D } from "../physics3d/hullbuilder3d.js";
 import { NAVIGATION3D_MAXIMUM_AREAS, NavigationArea3D } from "./navigationsettings3d.js";
 
@@ -471,10 +471,14 @@ function writeHeightFieldTriangles(heightField, entry) {
 			positions[index * 3 + 2] = row * data.cellDepth;
 		}
 	}
-	const indices = new System.Int32Array((columnCount - 1) * (rowCount - 1) * 6);
+	const holeCount = data.holes !== null ? data.holes.reduce((count, hole) => count + (hole !== 0 ? 1 : 0), 0) : 0;
+	const indices = new System.Int32Array(((columnCount - 1) * (rowCount - 1) - holeCount) * 6);
 	let offset = 0;
 	for (let row = 0; row + 1 < rowCount; ++row) {
 		for (let column = 0; column + 1 < columnCount; ++column) {
+			if (isHeightFieldHole(data, row * (columnCount - 1) + column)) {
+				continue;
+			}
 			const first = row * columnCount + column;
 			indices[offset] = first;
 			indices[offset + 1] = first + columnCount;

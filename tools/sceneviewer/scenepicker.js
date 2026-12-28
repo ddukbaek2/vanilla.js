@@ -78,12 +78,13 @@ export class ScenePicker {
 	/**
 	 * @param { string } name - 지형 물체의 이름.
 	 * @param { { origin: Array<number>, direction: Array<number> } } ray - 월드의 빛줄기.
+	 * @param { boolean } [isHoleIncluded] - 구멍도 막힌 땅으로 볼지. (붓은 구멍 위에도 닿아야 메울 수 있다)
 	 * @returns { object | null } { distance, point, normal }.
 	 */
-	pickTerrain(name, ray) {
+	pickTerrain(name, ray, isHoleIncluded = false) {
 		const scene = this.#document.getScene();
 		const sceneObject = scene !== null ? scene.findObject(name) : null;
-		return sceneObject !== null && sceneObject.getTerrain() !== null ? raycastTerrain(sceneObject, ray) : null;
+		return sceneObject !== null && sceneObject.getTerrain() !== null ? raycastTerrain(sceneObject, ray, isHoleIncluded) : null;
 	}
 
 	//==============================================================================
@@ -346,8 +347,14 @@ export class ScenePicker {
 //==============================================================================
 // 빛줄기로 지형 맞히기. (월드의 자리와 바깥쪽)
 //==============================================================================
-function raycastTerrain(sceneObject, ray) {
-	const hit = sceneObject.getTerrain().raycast(sceneObject.getTerrainData(), Vector3.create(...ray.origin), Vector3.create(...ray.direction));
+function raycastTerrain(sceneObject, ray, isHoleIncluded = false) {
+	const direction = Vector3.create(...ray.direction);
+	if (isHoleIncluded) {
+		const { x, y, z } = sceneObject.getTerrain().getPosition();
+		const hit = sceneObject.getTerrainData().raycastIncludingHoles(Vector3.create(ray.origin[0] - x, ray.origin[1] - y, ray.origin[2] - z), direction);
+		return hit !== null ? { distance: hit.distance, point: [hit.position.x + x, hit.position.y + y, hit.position.z + z], normal: hit.normal.toArray() } : null;
+	}
+	const hit = sceneObject.getTerrain().raycast(sceneObject.getTerrainData(), Vector3.create(...ray.origin), direction);
 	return hit !== null ? { distance: hit.distance, point: hit.position.toArray(), normal: hit.normal.toArray() } : null;
 }
 

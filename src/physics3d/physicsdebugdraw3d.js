@@ -6,7 +6,7 @@ import { Object } from "../base/object.js";
 import { Vector3 } from "../base/vector3.js";
 import { Color } from "../base/color.js";
 import { PhysicsMath2D } from "../base/physicsmath2d.js";
-import { ShapeType3D, TRIANGLE_EDGE_BOUNDARY } from "./geometry3d.js";
+import { ShapeType3D, TRIANGLE_EDGE_BOUNDARY, isHeightFieldHole } from "./geometry3d.js";
 import { BodyData3D, BodyType3D } from "./body3d.js";
 import { ShapeData3D, loadShapeTriangle } from "./shape3d.js";
 import { WorldShape3D } from "./narrowphase3d.js";
@@ -263,6 +263,9 @@ function appendShapeLines(shapeData, matrix, color, triangle, lineList) {
 	// 메시와 높이판. (나눠 가진 변은 한 번만)
 	const triangleCount = shapeData.type === ShapeType3D.triangleMesh ? shapeData.mesh.triangleCount : (shapeData.heightField.columnCount - 1) * (shapeData.heightField.rowCount - 1) * 2;
 	for (let index = 0; index < triangleCount; ++index) {
+		if (shapeData.type === ShapeType3D.heightField && isHeightFieldHole(shapeData.heightField, System.Math.floor(index / 2))) {
+			continue;
+		}
 		loadShapeTriangle(shapeData, index, triangle);
 		for (let side = 0; side < 3; ++side) {
 			let isOwner = triangle.edgeKinds[side] === TRIANGLE_EDGE_BOUNDARY;

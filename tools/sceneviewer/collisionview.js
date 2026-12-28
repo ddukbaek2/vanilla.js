@@ -13,6 +13,7 @@ import { ShapeDefinition3D } from "../../src/physics3d/shape3d.js";
 import { SceneColliderReader3D } from "../../src/scenecollision3d/scenecolliderreader3d.js";
 import { SceneNavigation3D } from "../../src/scenecollision3d/scenenavigation3d.js";
 import { readList, readValue } from "./scenedata.js";
+import { readErrorText } from "./viewertext.js";
 
 
 //==============================================================================
@@ -54,7 +55,7 @@ export class CollisionView {
 	/** @private @type { boolean } */ #isHashDirty;
 	/** @private @type { Array<object> } */ #groupList;
 	/** @private @type { Array<object> } */ #volumeList;
-	/** @private @type { Map<string, string> } */ #errorTable; // 충돌을 짓지 못한 물체의 이름 → 까닭.
+	/** @private @type { Map<string, Error> } */ #errorTable; // 충돌을 짓지 못한 물체의 이름 → 까닭. (SceneError3D)
 	/** @private @type { Map<string, Float32Array> } */ #lineTable; // 무리의 shapeKey → 선의 점들.
 	/** @private @type { Map<string, object> } */ #failedTable; // 짓지 못한 shapeKey → 까닭.
 	/** @private @type { PhysicsWorld3D } */ #scratchWorld; // 모양 하나씩 선으로 바꿀 때 쓰는 빈 세계.
@@ -130,12 +131,12 @@ export class CollisionView {
 	}
 
 	//==============================================================================
-	// 충돌을 짓지 못한 까닭. (물체의 이름, 지을 수 있으면 null)
+	// 충돌을 짓지 못한 까닭. (물체의 이름, 지금 언어의 글, 지을 수 있으면 null)
 	//==============================================================================
 	readError(name) {
 		this.#readGroups();
-		const message = this.#errorTable.get(name);
-		return message !== undefined ? message : null;
+		const error = this.#errorTable.get(name);
+		return error !== undefined ? readErrorText(error) : null;
 	}
 
 	//==============================================================================
@@ -174,7 +175,7 @@ export class CollisionView {
 		const { groupList, volumeList } = this.#reader.read(errorList);
 		this.#groupList = groupList;
 		this.#volumeList = volumeList;
-		this.#errorTable = new System.Map(errorList.map(({ name, message }) => [name, message]));
+		this.#errorTable = new System.Map(errorList.map(({ name, error }) => [name, error]));
 		const usedKeySet = new System.Set(groupList.map((group) => group.shapeKey));
 		for (const table of [this.#lineTable, this.#failedTable]) {
 			for (const key of [...table.keys()]) {
@@ -189,7 +190,7 @@ export class CollisionView {
 					this.#reader.createGeometry(group, group.recipe); // 지을 수 있는지. (지은 것은 읽개가 쥐고 있다가 선을 그을 때 쓴다)
 				}
 				catch (error) {
-					this.#failedTable.set(group.shapeKey, error.message);
+					this.#failedTable.set(group.shapeKey, error);
 				}
 			}
 			if (this.#failedTable.has(group.shapeKey)) {
@@ -283,7 +284,7 @@ export class CollisionView {
 		}
 		catch (error) {
 			this.#scratchWorld = new PhysicsWorld3D();
-			this.#failedTable.set(group.shapeKey, error.message);
+			this.#failedTable.set(group.shapeKey, error);
 			return new System.Float32Array(0);
 		}
 	}
@@ -431,7 +432,7 @@ export function composeLinePositions(lineList) {
 }
 
 //==============================================================================
-// 지형의 선. (줄의 수만 줄이고 줄마다 모든 점을 지나 땅에 붙는다)
+// 지형의 선. (줄의 수만 줄이고 줄마다 모든 점을 지나 땅에 붙는다, 양옆의 칸이 모두 뚫린 자리는 비운다)
 //==============================================================================
 function createTerrainLines(terrainData) {
 	const resolution = terrainData.getResolution();
@@ -451,15 +452,20 @@ function createTerrainLines(terrainData) {
 		positions[offset + 2] = z * cellDepth;
 		offset += 3;
 	};
+	const isSolid = (x, z) => x >= 0 && z >= 0 && x < resolution - 1 && z < resolution - 1 && !terrainData.isHole(x, z);
 	for (const row of rowList) {
 		for (let index = 0; index < resolution - 1; ++index) {
-			add(index, row);
-			add(index + 1, row);
-			add(row, index);
-			add(row, index + 1);
+			if (isSolid(index, row) || isSolid(index, row - 1)) {
+				add(index, row);
+				add(index + 1, row);
+			}
+			if (isSolid(row, index) || isSolid(row - 1, index)) {
+				add(row, index);
+				add(row, index + 1);
+			}
 		}
 	}
-	return positions;
+	return offset === positions.length ? positions : positions.slice(0, offset);
 }
 
 //==============================================================================

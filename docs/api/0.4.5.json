@@ -75404,6 +75404,349 @@
 				},
 				{
 					"kind": "method",
+					"name": "createWedgeGeometry",
+					"signature": "createWedgeGeometry(width, height, depth)",
+					"params": [
+						{
+							"name": "width",
+							"type": "number",
+							"description": {
+								"ko": "X 축 길이.",
+								"en": "X axis length."
+							}
+						},
+						{
+							"name": "height",
+							"type": "number",
+							"description": {
+								"ko": "Y 축 길이.",
+								"en": "Y axis length."
+							}
+						},
+						{
+							"name": "depth",
+							"type": "number",
+							"description": {
+								"ko": "Z 축 길이.",
+								"en": "Z axis length."
+							}
+						}
+					],
+					"returns": {
+						"type": "object",
+						"description": {
+							"ko": "{ positions, normals, indices, uvs } 도형. (UV 는 면마다 왼쪽 위가 0 이고 실제 길이로 는다)",
+							"en": "{ positions, normals, indices, uvs } shape. (the UVs are 0 at the top left of each face and grow with the real length)"
+						}
+					},
+					"description": {
+						"ko": "쐐기. (경사로, 앞(+Z)의 바닥에서 뒤(-Z)의 꼭대기로 오른다)",
+						"en": "A wedge. (a ramp, climbs from the floor at the front (+Z) to the top at the back (-Z))"
+					},
+					"since": "0.4.5",
+					"source": "src/graphics3d/toon/meshbuilder.js",
+					"counterpart": {
+						"engine": "vanilla-engine",
+						"module": "graphics3d/toon/meshbuilder",
+						"name": "create_wedge_geometry"
+					},
+					"examples": [
+						{
+							"title": {
+								"ko": "올라가는 경사로",
+								"en": "A ramp going up"
+							},
+							"code": "import { MeshBuilder, createWedgeGeometry, Matrix4 } from \"./vanilla.js\";\nconst builder = new MeshBuilder();\nbuilder.addPart(createWedgeGeometry(2, 1, 4), Matrix4.createTranslation(0, 0.5, 0), \"#a0a0a0\");\nconsole.log(builder.getIndexCount() / 3);",
+							"language": "javascript"
+						}
+					]
+				},
+				{
+					"kind": "method",
+					"name": "createPrismGeometry",
+					"signature": "createPrismGeometry(width, height, depth)",
+					"params": [
+						{
+							"name": "width",
+							"type": "number",
+							"description": {
+								"ko": "X 축 길이. (바닥의 폭)",
+								"en": "The length on the X axis. (the width of the floor)"
+							}
+						},
+						{
+							"name": "height",
+							"type": "number",
+							"description": {
+								"ko": "Y 축 길이. (바닥에서 마루까지)",
+								"en": "The length on the Y axis. (from the floor to the ridge)"
+							}
+						},
+						{
+							"name": "depth",
+							"type": "number",
+							"description": {
+								"ko": "Z 축 길이. (마루의 길이)",
+								"en": "The length on the Z axis. (the length of the ridge)"
+							}
+						}
+					],
+					"returns": {
+						"type": "object",
+						"description": {
+							"ko": "{ positions, normals, indices, uvs } 도형. (UV 는 면마다 왼쪽 위가 0 이고 실제 길이로 는다, 지붕면의 v 는 비탈을 따라 잰 길이)",
+							"en": "{ positions, normals, indices, uvs } shape. (the UVs are 0 at the top left of each face and grow with the real length, v of a roof face is the length measured along the slope)"
+						}
+					},
+					"description": {
+						"ko": "삼각기둥. (박공지붕, 마루가 Z 축을 따라 놓인다)",
+						"en": "A triangular prism. (a gable roof, the ridge lies along the Z axis)"
+					},
+					"since": "0.4.5",
+					"source": "src/graphics3d/toon/meshbuilder.js",
+					"counterpart": {
+						"engine": "vanilla-engine",
+						"module": "graphics3d/toon/meshbuilder",
+						"name": "create_prism_geometry"
+					},
+					"examples": [
+						{
+							"title": {
+								"ko": "상자 위에 박공지붕",
+								"en": "A gable roof on a box"
+							},
+							"code": "import { MeshBuilder, createBoxGeometry, createPrismGeometry, Matrix4 } from \"./vanilla.js\";\nconst builder = new MeshBuilder();\nbuilder.addPart(createBoxGeometry(4, 2.5, 6), Matrix4.createTranslation(0, 1.25, 0), \"#e0d0b0\");\nbuilder.addPart(createPrismGeometry(4.6, 1.6, 6.6), Matrix4.createTranslation(0, 3.3, 0), \"#a04030\");\nconsole.log(builder.getIndexCount() / 3);",
+							"language": "javascript"
+						}
+					]
+				},
+				{
+					"kind": "method",
+					"name": "createPyramidGeometry",
+					"signature": "createPyramidGeometry(width, height, depth)",
+					"params": [
+						{
+							"name": "width",
+							"type": "number",
+							"description": {
+								"ko": "X 축 길이.",
+								"en": "X axis length."
+							}
+						},
+						{
+							"name": "height",
+							"type": "number",
+							"description": {
+								"ko": "Y 축 길이.",
+								"en": "Y axis length."
+							}
+						},
+						{
+							"name": "depth",
+							"type": "number",
+							"description": {
+								"ko": "Z 축 길이.",
+								"en": "Z axis length."
+							}
+						}
+					],
+					"returns": {
+						"type": "object",
+						"description": {
+							"ko": "{ positions, normals, indices, uvs } 도형. (UV 는 면마다 왼쪽 위가 0 이고 실제 길이로 는다, 옆면의 v 는 비탈을 따라 잰 길이)",
+							"en": "{ positions, normals, indices, uvs } shape. (the UVs are 0 at the top left of each face and grow with the real length, v of a side face is the length measured along the slope)"
+						}
+					},
+					"description": {
+						"ko": "피라미드. (모임지붕, 바닥이 네모이고 꼭대기가 가운데)",
+						"en": "A pyramid. (a hip roof, the floor is a rectangle and the top is at the center)"
+					},
+					"since": "0.4.5",
+					"source": "src/graphics3d/toon/meshbuilder.js",
+					"counterpart": {
+						"engine": "vanilla-engine",
+						"module": "graphics3d/toon/meshbuilder",
+						"name": "create_pyramid_geometry"
+					},
+					"examples": [
+						{
+							"title": {
+								"ko": "모임지붕을 얹은 탑",
+								"en": "A tower with a hip roof"
+							},
+							"code": "import { MeshBuilder, createBoxGeometry, createPyramidGeometry, Matrix4 } from \"./vanilla.js\";\nconst builder = new MeshBuilder();\nbuilder.addPart(createBoxGeometry(2, 5, 2), Matrix4.createTranslation(0, 2.5, 0), \"#c0b8a8\");\nbuilder.addPart(createPyramidGeometry(2.6, 1.8, 2.6), Matrix4.createTranslation(0, 5.9, 0), \"#405070\");\nconsole.log(builder.getIndexCount() / 3);",
+							"language": "javascript"
+						}
+					]
+				},
+				{
+					"kind": "method",
+					"name": "createStairsGeometry",
+					"signature": "createStairsGeometry(width, height, depth, stepCount)",
+					"params": [
+						{
+							"name": "width",
+							"type": "number",
+							"description": {
+								"ko": "X 축 길이. (디딤면의 폭)",
+								"en": "The length on the X axis. (the width of a tread)"
+							}
+						},
+						{
+							"name": "height",
+							"type": "number",
+							"description": {
+								"ko": "Y 축 길이. (단 하나의 높이는 height / stepCount)",
+								"en": "The length on the Y axis. (the height of one step is height / stepCount)"
+							}
+						},
+						{
+							"name": "depth",
+							"type": "number",
+							"description": {
+								"ko": "Z 축 길이. (디딤면 하나의 깊이는 depth / stepCount)",
+								"en": "The length on the Z axis. (the depth of one tread is depth / stepCount)"
+							}
+						},
+						{
+							"name": "stepCount",
+							"type": "number",
+							"description": {
+								"ko": "단 수. (1 이상의 정수)",
+								"en": "The number of steps. (an integer of 1 or more)"
+							}
+						}
+					],
+					"returns": {
+						"type": "object",
+						"description": {
+							"ko": "{ positions, normals, indices, uvs } 도형. (UV 는 면마다 왼쪽 위가 0 이고 실제 길이로 는다)",
+							"en": "{ positions, normals, indices, uvs } shape. (the UVs are 0 at the top left of each face and grow with the real length)"
+						}
+					},
+					"description": {
+						"ko": "계단. (앞(+Z)의 바닥에서 뒤(-Z)의 꼭대기로 오르고 속이 찬 덩어리, 마지막 디딤면이 꼭대기)",
+						"en": "Stairs. (a solid block that climbs from the floor at the front (+Z) to the top at the back (-Z), the last tread is the top)"
+					},
+					"since": "0.4.5",
+					"source": "src/graphics3d/toon/meshbuilder.js",
+					"counterpart": {
+						"engine": "vanilla-engine",
+						"module": "graphics3d/toon/meshbuilder",
+						"name": "create_stairs_geometry"
+					},
+					"examples": [
+						{
+							"title": {
+								"ko": "한 단이 20 센티미터인 계단",
+								"en": "Stairs with steps of 20 centimeters"
+							},
+							"code": "import { MeshBuilder, createStairsGeometry, Matrix4 } from \"./vanilla.js\";\nconst builder = new MeshBuilder();\nbuilder.addPart(createStairsGeometry(1.5, 2, 3, 10), Matrix4.createTranslation(0, 1, 0), \"#b0a898\");\nconsole.log(builder.getIndexCount() / 3);",
+							"language": "javascript"
+						}
+					]
+				},
+				{
+					"kind": "method",
+					"name": "createDoorwayGeometry",
+					"signature": "createDoorwayGeometry(width, height, depth, openingWidth, openingHeight, openingBottom = 0, archHeight = 0, archSegments = 12)",
+					"params": [
+						{
+							"name": "width",
+							"type": "number",
+							"description": {
+								"ko": "벽의 X 축 길이.",
+								"en": "The length of the wall on the X axis."
+							}
+						},
+						{
+							"name": "height",
+							"type": "number",
+							"description": {
+								"ko": "벽의 Y 축 길이.",
+								"en": "The length of the wall on the Y axis."
+							}
+						},
+						{
+							"name": "depth",
+							"type": "number",
+							"description": {
+								"ko": "벽의 두께. (Z 축)",
+								"en": "The thickness of the wall. (Z axis)"
+							}
+						},
+						{
+							"name": "openingWidth",
+							"type": "number",
+							"description": {
+								"ko": "뚫린 자리의 폭. (벽보다 넓으면 벽의 폭)",
+								"en": "The width of the opening. (the width of the wall if wider than the wall)"
+							}
+						},
+						{
+							"name": "openingHeight",
+							"type": "number",
+							"description": {
+								"ko": "뚫린 자리의 높이. (아치의 꼭대기까지, 벽을 넘으면 벽의 위까지)",
+								"en": "The height of the opening. (up to the top of the arch, up to the top of the wall if it goes past the wall)"
+							}
+						},
+						{
+							"name": "openingBottom",
+							"type": "number",
+							"description": {
+								"ko": "벽의 밑에서 뚫린 자리까지. (기본 0 이면 문, 0 보다 크면 창)",
+								"en": "From the bottom of the wall to the opening. (a door if 0, the default, a window if greater than 0)"
+							}
+						},
+						{
+							"name": "archHeight",
+							"type": "number",
+							"description": {
+								"ko": "뚫린 자리의 위쪽 가운데 아치인 높이. (기본 0 이면 네모, openingWidth / 2 면 반원, 뚫린 높이를 넘지 않는다)",
+								"en": "The height of the arch part at the top of the opening. (a rectangle if 0, the default, a half circle if openingWidth / 2, does not go past the height of the opening)"
+							}
+						},
+						{
+							"name": "archSegments",
+							"type": "number",
+							"description": {
+								"ko": "아치의 마디 수. (기본 12)",
+								"en": "The number of segments of the arch. (12 by default)"
+							}
+						}
+					],
+					"returns": {
+						"type": "object",
+						"description": {
+							"ko": "{ positions, normals, indices, uvs } 도형. (UV 는 면마다 왼쪽 위가 0 이고 실제 길이로 는다, 아치 안쪽의 v 는 왼쪽부터 호를 따라 잰 길이)",
+							"en": "{ positions, normals, indices, uvs } shape. (the UVs are 0 at the top left of each face and grow with the real length, v inside the arch is the length measured along the curve from the left)"
+						}
+					},
+					"description": {
+						"ko": "문이나 창이 뚫린 벽. (벽은 XY 평면에 서고 뚫린 자리는 가로의 가운데, 위를 아치로 둥글릴 수 있다)",
+						"en": "A wall with a door or a window cut in it. (the wall stands on the XY plane, the opening is at the horizontal center, and its top can be rounded into an arch)"
+					},
+					"since": "0.4.5",
+					"source": "src/graphics3d/toon/meshbuilder.js",
+					"counterpart": {
+						"engine": "vanilla-engine",
+						"module": "graphics3d/toon/meshbuilder",
+						"name": "create_doorway_geometry"
+					},
+					"examples": [
+						{
+							"title": {
+								"ko": "문 하나와 아치 창 하나",
+								"en": "One door and one arched window"
+							},
+							"code": "import { MeshBuilder, createDoorwayGeometry, Matrix4 } from \"./vanilla.js\";\nconst builder = new MeshBuilder();\nbuilder.addPart(createDoorwayGeometry(3, 2.6, 0.2, 1, 2.1), Matrix4.createTranslation(0, 1.3, 0), \"#d8d0c0\");\nbuilder.addPart(createDoorwayGeometry(3, 2.6, 0.2, 1.2, 1.4, 0.8, 0.6, 16), Matrix4.createTranslation(3, 1.3, 0), \"#d8d0c0\");\nconsole.log(builder.getIndexCount() / 3);",
+							"language": "javascript"
+						}
+					]
+				},
+				{
+					"kind": "method",
 					"name": "createOctahedronGeometry",
 					"signature": "createOctahedronGeometry(radius)",
 					"params": [
@@ -132393,8 +132736,8 @@
 				{
 					"name": "TerrainData",
 					"summary": {
-						"ko": "지형 자료. (정사각 격자의 높이와 레이어 무게, 유니티 TerrainData 자리)\n- 좌표는 지형 기준이다. 원점은 격자의 첫 점(모서리)이고 칸은 +x 와 +z 로 이어지며 높이는 y 다. 월드 자리에서 읽으려면 Terrain3D 의 readWorldHeight 와 raycast 를 쓴다.\n- 높이: 한 변이 2^n + 1 인 점(3 ~ 4097)의 Float32. 점 (column, row) 는 heights[row * resolution + column] 이고 단위는 미터다.\n  칸 하나는 (column, row) 와 (column + 1, row + 1) 을 잇는 대각선으로 나눈 삼각형 둘이다. 그리는 메시, 높이 읽기, 광선, 물리의 HeightField3D 가 모두 같은 면을 본다.\n- 레이어 무게: 한 변이 weightResolution 인 칸마다 레이어(1 ~ 16)의 무게를 8 비트로 둔다. 한 칸의 합은 늘 255 다. 처음에는 레이어 0 이 모두 덮는다.\n  레이어 넷이 RGBA 한 장이고 장이 차례로 이어진다. (칸의 값은 칸 가운데의 무게)\n- 편집: 붓({ x, z, radius, strength, falloff })으로 올리고, 다듬고, 평평하게 하고, 정한 높이로 맞추고, 노이즈를 얹고, 레이어를 칠한다.\n  편집 함수는 바뀐 네모 { column, row, columnCount, rowCount } 를 돌려준다. (바뀐 것이 없으면 null) 높이는 Terrain3D.updateHeights, 무게는 Terrain3D.updateWeights 에 그대로 넘긴다.\n- 되돌리기: 편집 앞에 readHeights(네모)나 readWeights(네모)로 떠 두고 writeHeights, writeWeights 로 되돌린다. (붓이 닿을 네모는 readBrushRegion)\n- 파일: writeBytes 와 createFromBytes. 두 엔진이 같은 꼴을 읽고 쓴다. 모두 리틀 엔디언이다.\n  0 \"VTER\", 4 판 번호(u32, 지금 1), 8 resolution(u32), 12 layerCount(u32), 16 weightResolution(u32), 20 비움(u32, 0), 24 width(f64), 32 depth(f64), 40 높이(f32 x resolution^2), 그 뒤 무게(u8 x weightResolution^2 x 4 x 장 수).\n- 노이즈와 붓의 셈은 사칙과 제곱근만 써서 두 엔진이 같은 값을 낸다.",
-						"en": "Terrain data. (heights and layer weights of a square grid, the place of Unity TerrainData)\n- Coordinates are relative to the terrain. The origin is the first point (corner) of the grid, cells continue along +x and +z, and height is y. To read at a world position, use readWorldHeight and raycast of Terrain3D.\n- Height: a Float32 per point, with 2^n + 1 points per side (3 ~ 4097). Point (column, row) is heights[row * resolution + column] and the unit is meters.\n  One cell is two triangles split by the diagonal that joins (column, row) and (column + 1, row + 1). The drawn mesh, height reading, rays, and the physics HeightField3D all see the same surface.\n- Layer weights: each cell, with weightResolution cells per side, holds 8-bit weights of the layers (1 ~ 16). The sum of one cell is always 255. At first layer 0 covers everything.\n  Four layers make one RGBA sheet, and the sheets follow one another. (the value of a cell is the weight at the cell center)\n- Editing: a brush ({ x, z, radius, strength, falloff }) raises, smooths, flattens, sets to a given height, adds noise, and paints layers.\n  An editing function returns the changed rectangle { column, row, columnCount, rowCount }. (null if nothing changed) Pass it as it is to Terrain3D.updateHeights for heights and Terrain3D.updateWeights for weights.\n- Undo: copy with readHeights(rectangle) or readWeights(rectangle) before editing, and restore with writeHeights and writeWeights. (the rectangle a brush will reach is readBrushRegion)\n- File: writeBytes and createFromBytes. Both engines read and write the same format. Everything is little endian.\n  0 \"VTER\", 4 version number (u32, currently 1), 8 resolution(u32), 12 layerCount(u32), 16 weightResolution(u32), 20 empty (u32, 0), 24 width(f64), 32 depth(f64), 40 heights (f32 x resolution^2), then weights (u8 x weightResolution^2 x 4 x number of sheets).\n- The noise and brush math uses only the four arithmetic operations and square roots, so both engines give the same values."
+						"ko": "지형 자료. (정사각 격자의 높이와 레이어 무게, 유니티 TerrainData 자리)\n- 좌표는 지형 기준이다. 원점은 격자의 첫 점(모서리)이고 칸은 +x 와 +z 로 이어지며 높이는 y 다. 월드 자리에서 읽으려면 Terrain3D 의 readWorldHeight 와 raycast 를 쓴다.\n- 높이: 한 변이 2^n + 1 인 점(3 ~ 4097)의 Float32. 점 (column, row) 는 heights[row * resolution + column] 이고 단위는 미터다.\n  칸 하나는 (column, row) 와 (column + 1, row + 1) 을 잇는 대각선으로 나눈 삼각형 둘이다. 그리는 메시, 높이 읽기, 광선, 물리의 HeightField3D 가 모두 같은 면을 본다.\n- 레이어 무게: 한 변이 weightResolution 인 칸마다 레이어(1 ~ 16)의 무게를 8 비트로 둔다. 한 칸의 합은 늘 255 다. 처음에는 레이어 0 이 모두 덮는다.\n  레이어 넷이 RGBA 한 장이고 장이 차례로 이어진다. (칸의 값은 칸 가운데의 무게)\n- 편집: 붓({ x, z, radius, strength, falloff })으로 올리고, 다듬고, 평평하게 하고, 정한 높이로 맞추고, 노이즈를 얹고, 레이어를 칠한다.\n  편집 함수는 바뀐 네모 { column, row, columnCount, rowCount } 를 돌려준다. (바뀐 것이 없으면 null) 높이는 Terrain3D.updateHeights, 무게는 Terrain3D.updateWeights 에 그대로 넘긴다.\n- 되돌리기: 편집 앞에 readHeights(네모)나 readWeights(네모)로 떠 두고 writeHeights, writeWeights 로 되돌린다. (붓이 닿을 네모는 readBrushRegion)\n- 파일: writeBytes 와 createFromBytes. 두 엔진이 같은 꼴을 읽고 쓴다. 모두 리틀 엔디언이다.\n  0 \"VTER\", 4 판 번호(u32, 지금 1), 8 resolution(u32), 12 layerCount(u32), 16 weightResolution(u32), 20 깃발(u32, 구멍이 있으면 1, 없으면 0), 24 width(f64), 32 depth(f64), 40 높이(f32 x resolution^2), 그 뒤 무게(u8 x weightResolution^2 x 4 x 장 수).\n  깃발이 1 이면 그 뒤에 구멍이 이어진다. 칸 (resolution - 1)^2 개를 줄 차례로 비트 하나씩, 여덟 칸이 한 바이트이고 낮은 비트가 앞의 칸이다.\n- 구멍: 칸 하나하나를 뚫을 수 있다. (동굴과 지하의 입구, 유니티의 Paint Holes) 뚫린 칸은 그리지 않고, 광선과 충돌과 길 찾기와 뿌리기가 그 칸의 면을 없는 것으로 본다.\n  높이는 그대로 남는다. (readHeight 는 구멍에서도 높이를 주니, 면이 있는지는 isHoleAt 으로 본다)\n- 크기와 해상도 바꾸기: createResized 가 모양을 지킨 새 자료를 준다. 이미 지은 자료의 점 수와 크기는 바뀌지 않는다.\n- 노이즈와 붓의 셈은 사칙과 제곱근만 써서 두 엔진이 같은 값을 낸다.",
+						"en": "Terrain data. (heights and layer weights of a square grid, the place of Unity TerrainData)\n- Coordinates are relative to the terrain. The origin is the first point (corner) of the grid, cells continue along +x and +z, and height is y. To read at a world position, use readWorldHeight and raycast of Terrain3D.\n- Height: a Float32 per point, with 2^n + 1 points per side (3 ~ 4097). Point (column, row) is heights[row * resolution + column] and the unit is meters.\n  One cell is two triangles split by the diagonal that joins (column, row) and (column + 1, row + 1). The drawn mesh, height reading, rays, and the physics HeightField3D all see the same surface.\n- Layer weights: each cell, with weightResolution cells per side, holds 8-bit weights of the layers (1 ~ 16). The sum of one cell is always 255. At first layer 0 covers everything.\n  Four layers make one RGBA sheet, and the sheets follow one another. (the value of a cell is the weight at the cell center)\n- Editing: a brush ({ x, z, radius, strength, falloff }) raises, smooths, flattens, sets to a given height, adds noise, and paints layers.\n  An editing function returns the changed rectangle { column, row, columnCount, rowCount }. (null if nothing changed) Pass it as it is to Terrain3D.updateHeights for heights and Terrain3D.updateWeights for weights.\n- Undo: copy with readHeights(rectangle) or readWeights(rectangle) before editing, and restore with writeHeights and writeWeights. (the rectangle a brush will reach is readBrushRegion)\n- File: writeBytes and createFromBytes. Both engines read and write the same format. Everything is little endian.\n  0 \"VTER\", 4 version number (u32, now 1), 8 resolution(u32), 12 layerCount(u32), 16 weightResolution(u32), 20 flags (u32, 1 if there are holes, 0 if not), 24 width(f64), 32 depth(f64), 40 heights (f32 x resolution^2), then weights (u8 x weightResolution^2 x 4 x number of maps).\n  If the flag is 1, the holes follow. The (resolution - 1)^2 cells are one bit each in row order, eight cells make one byte, and the low bit is the earlier cell.\n- Holes: each cell can be cut. (entrances to caves and underground places, Paint Holes of Unity) A cut cell is not drawn, and rays, collision, navigation and foliage treat the faces of that cell as not there.\n  The heights stay. (readHeight gives a height even at a hole, so check with isHoleAt whether there is a face)\n- Changing size and resolution: createResized gives new data that keeps the shape. The number of points and the size of data already made do not change.\n- The noise and brush math uses only the four arithmetic operations and square roots, so both engines give the same values."
 					},
 					"examples": [
 						{
@@ -132589,6 +132932,50 @@
 										"en": "Saving and reading again"
 									},
 									"code": "import { TerrainData } from \"./vanilla.js\";\nconst terrainData = TerrainData.create({ resolution: 17, width: 16, depth: 16 });\nterrainData.setHeight(3, 4, 2.5);\nconst loaded = TerrainData.createFromBytes(terrainData.writeBytes());\nconsole.log(loaded.getHeight(3, 4), TerrainData.createFromBytes(new Uint8Array(4)) === null);",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "method",
+							"name": "createResized",
+							"signature": "createResized(options = {})",
+							"params": [
+								{
+									"name": "options",
+									"type": "object",
+									"description": {
+										"ko": "바꿀 값. ({ resolution, width, depth, weightResolution (주지 않으면 resolution 과 같은 배율로), isStretched = true, heightScale = 1 (높이에 곱할 값), heightOffset = 0 (곱한 뒤 더할 미터) }, 주지 않은 칸은 지금 값)",
+										"en": "The values to change. ({ resolution, width, depth, weightResolution (the same ratio as resolution if not given), isStretched = true, heightScale = 1 (the value to multiply the heights by), heightOffset = 0 (the meters to add after multiplying) }, a field not given keeps the current value)"
+									}
+								}
+							],
+							"returns": {
+								"type": "TerrainData | null",
+								"description": {
+									"ko": "새 지형 자료. (값이 맞지 않으면 null)",
+									"en": "New terrain data. (null if the values are not valid)"
+								}
+							},
+							"description": {
+								"ko": "크기, 해상도, 높이 범위를 바꾼 새 자료 짓기. (이 자료는 그대로다, 유니티 Terrain Settings 의 Mesh Resolution 자리)\n- 높이는 그리는 면(칸마다 삼각형 둘) 위에서 다시 읽는다. 그래서 해상도를 두 배, 네 배로 올리면 면이 꼭 그대로다. 레이어 무게는 부드럽게 다시 뽑고 칸마다의 합은 255 로 남는다. 구멍은 새 칸의 가운데가 든 칸을 따른다.\n- isStretched 가 true(기본)면 땅 모양이 새 크기에 맞춰 늘고 줄어든다. false 면 미터가 그대로라 모양이 제자리에 남고, 넓어진 +x 와 +z 쪽은 가장자리의 높이와 무게가 이어지며, 좁아진 쪽은 잘린다.\n- 그 위에 심은 것은 FoliageData.snapToSurface 로 새 높이에 다시 붙인다. 그리는 Terrain3D 와 충돌 모양은 새로 짓는다.",
+								"en": "Creates new data with a changed size, resolution and height range. (this data stays as it is, the place of Mesh Resolution in Unity Terrain Settings)\n- The heights are read again on the drawn surface (two triangles per cell). So raising the resolution two or four times keeps the surface exactly. The layer weights are resampled smoothly and the sum of each cell stays 255. A hole follows the cell that holds the center of the new cell.\n- If isStretched is true (default), the shape of the land stretches and shrinks to the new size. If false, the meters stay, so the shape remains in place, the widened +x and +z sides continue the heights and weights of the edge, and narrowed sides are cut off.\n- Attach the foliage on it to the new heights again with FoliageData.snapToSurface. Build the drawing Terrain3D and the collision shape again."
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "graphics3d/terraindata",
+								"class": "TerrainData",
+								"name": "create_resized"
+							},
+							"examples": [
+								{
+									"title": {
+										"ko": "두 배 촘촘하게, 그리고 옆으로 넓히기",
+										"en": "Making it twice as dense and wider to the side"
+									},
+									"code": "import { TerrainData } from \"./vanilla.js\";\nconst terrainData = TerrainData.create({ resolution: 65, width: 64, depth: 64 });\nterrainData.raiseHeights({ x: 20, z: 20, radius: 10, strength: 4 });\nconst fineData = terrainData.createResized({ resolution: 129 });\nconst wideData = terrainData.createResized({ resolution: 129, width: 128, depth: 128, isStretched: false });\nconsole.log(fineData.readHeight(20, 20), wideData.readHeight(20, 20), wideData.getWidth());",
 									"language": "javascript"
 								}
 							]
@@ -133151,6 +133538,276 @@
 						},
 						{
 							"kind": "method",
+							"name": "hasHoles",
+							"signature": "hasHoles()",
+							"params": [],
+							"returns": {
+								"type": "boolean",
+								"description": {
+									"ko": "하나라도 있으면 true.",
+									"en": "true if there is at least one."
+								}
+							},
+							"description": {
+								"ko": "뚫린 칸이 있는지.",
+								"en": "Whether there is a cut cell."
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "graphics3d/terraindata",
+								"class": "TerrainData",
+								"name": "has_holes"
+							}
+						},
+						{
+							"kind": "method",
+							"name": "getHoles",
+							"signature": "getHoles()",
+							"params": [],
+							"returns": {
+								"type": "Uint8Array | null",
+								"description": {
+									"ko": "칸마다 하나, 뚫렸으면 1. (칸 (column, row) 는 row * (resolution - 1) + column, 뚫린 칸이 없으면 null)",
+									"en": "One per cell, 1 if cut. (cell (column, row) is row * (resolution - 1) + column, null if no cell is cut)"
+								}
+							},
+							"description": {
+								"ko": "구멍 전체 반환. (쥔 배열 그대로, 고치는 것은 setHole, writeHoles, paintHoles 로 한다)",
+								"en": "Returns all the holes. (the array it holds itself, change it with setHole, writeHoles and paintHoles)"
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "graphics3d/terraindata",
+								"class": "TerrainData",
+								"name": "get_holes"
+							}
+						},
+						{
+							"kind": "method",
+							"name": "isHole",
+							"signature": "isHole(column, row)",
+							"params": [
+								{
+									"name": "column",
+									"type": "number",
+									"description": {
+										"ko": "x 쪽 칸 번호. (0 ~ resolution - 2)",
+										"en": "The cell number on the x side. (0 ~ resolution - 2)"
+									}
+								},
+								{
+									"name": "row",
+									"type": "number",
+									"description": {
+										"ko": "z 쪽 칸 번호.",
+										"en": "The cell number on the z side."
+									}
+								}
+							],
+							"returns": {
+								"type": "boolean",
+								"description": {
+									"ko": "뚫렸으면 true. (밖이면 false)",
+									"en": "true if cut. (false if outside)"
+								}
+							},
+							"description": {
+								"ko": "칸이 뚫렸는지.",
+								"en": "Whether the cell is cut."
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "graphics3d/terraindata",
+								"class": "TerrainData",
+								"name": "is_hole"
+							}
+						},
+						{
+							"kind": "method",
+							"name": "isHoleAt",
+							"signature": "isHoleAt(x, z)",
+							"params": [
+								{
+									"name": "x",
+									"type": "number",
+									"description": {
+										"ko": "지형 기준 x. (미터)",
+										"en": "x relative to the terrain. (meters)"
+									}
+								},
+								{
+									"name": "z",
+									"type": "number",
+									"description": {
+										"ko": "지형 기준 z. (미터)",
+										"en": "z relative to the terrain. (meters)"
+									}
+								}
+							],
+							"returns": {
+								"type": "boolean",
+								"description": {
+									"ko": "뚫렸으면 true. (지형 밖이면 false)",
+									"en": "true if cut. (false if outside the terrain)"
+								}
+							},
+							"description": {
+								"ko": "자리가 뚫렸는지. (그 자리에 땅의 면이 없는지)",
+								"en": "Whether the position is cut. (whether there is no face of the ground at that position)"
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "graphics3d/terraindata",
+								"class": "TerrainData",
+								"name": "is_hole_at"
+							},
+							"examples": [
+								{
+									"title": {
+										"ko": "지하로 들어가는 자리인지",
+										"en": "Whether it is a way down underground"
+									},
+									"code": "import { TerrainData } from \"./vanilla.js\";\nconst terrainData = TerrainData.create({ resolution: 65, width: 64, depth: 64 });\nterrainData.paintHoles({ x: 32, z: 32, radius: 3 });\nconsole.log(terrainData.isHoleAt(32, 32), terrainData.isHoleAt(10, 10));",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "method",
+							"name": "setHole",
+							"signature": "setHole(column, row, isHole = true)",
+							"params": [
+								{
+									"name": "column",
+									"type": "number",
+									"description": {
+										"ko": "x 쪽 칸 번호. (0 ~ resolution - 2)",
+										"en": "The cell number on the x side. (0 ~ resolution - 2)"
+									}
+								},
+								{
+									"name": "row",
+									"type": "number",
+									"description": {
+										"ko": "z 쪽 칸 번호.",
+										"en": "The cell number on the z side."
+									}
+								},
+								{
+									"name": "isHole",
+									"type": "boolean",
+									"description": {
+										"ko": "뚫으면 true, 메우면 false. (기본 true)",
+										"en": "true to cut, false to fill. (true by default)"
+									}
+								}
+							],
+							"returns": {
+								"type": "{ column: number, row: number, columnCount: number, rowCount: number } | null",
+								"description": {
+									"ko": "칸의 네모. (Terrain3D.updateHoles 에 넘긴다, 밖이면 null)",
+									"en": "The rectangle of the cell. (pass it to Terrain3D.updateHoles, null if outside)"
+								}
+							},
+							"description": {
+								"ko": "칸 하나 뚫거나 메우기.",
+								"en": "Cuts or fills one cell."
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "graphics3d/terraindata",
+								"class": "TerrainData",
+								"name": "set_hole"
+							}
+						},
+						{
+							"kind": "method",
+							"name": "readHoles",
+							"signature": "readHoles(region)",
+							"params": [
+								{
+									"name": "region",
+									"type": "{ column: number, row: number, columnCount: number, rowCount: number }",
+									"description": {
+										"ko": "칸의 네모.",
+										"en": "The rectangle of cells."
+									}
+								}
+							],
+							"returns": {
+								"type": "Uint8Array",
+								"description": {
+									"ko": "줄마다 이어 담은 구멍. (뚫렸으면 1)",
+									"en": "The holes stored row by row. (1 if cut)"
+								}
+							},
+							"description": {
+								"ko": "네모의 구멍 떠 두기. (되돌리기에 쓴다)",
+								"en": "Copies out the holes of a rectangle. (used for undo)"
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "graphics3d/terraindata",
+								"class": "TerrainData",
+								"name": "read_holes"
+							}
+						},
+						{
+							"kind": "method",
+							"name": "writeHoles",
+							"signature": "writeHoles(region, holes)",
+							"params": [
+								{
+									"name": "region",
+									"type": "{ column: number, row: number, columnCount: number, rowCount: number }",
+									"description": {
+										"ko": "칸의 네모.",
+										"en": "The rectangle of cells."
+									}
+								},
+								{
+									"name": "holes",
+									"type": "ArrayLike<number>",
+									"description": {
+										"ko": "줄마다 이어 담은 구멍. (0 이 아니면 뚫는다)",
+										"en": "The holes stored row by row. (cuts if not 0)"
+									}
+								}
+							],
+							"returns": {
+								"type": "{ column: number, row: number, columnCount: number, rowCount: number } | null",
+								"description": {
+									"ko": "바뀐 네모. (격자를 벗어나거나 수가 모자라면 쓰지 않고 null)",
+									"en": "Changed rectangle. (writes nothing and returns null if it leaves the grid or there are too few values)"
+								}
+							},
+							"description": {
+								"ko": "네모의 구멍 쓰기.",
+								"en": "Writes the holes of a rectangle."
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "graphics3d/terraindata",
+								"class": "TerrainData",
+								"name": "write_holes"
+							}
+						},
+						{
+							"kind": "method",
 							"name": "setLayerCount",
 							"signature": "setLayerCount(layerCount)",
 							"params": [
@@ -133650,8 +134307,8 @@
 								}
 							},
 							"description": {
-								"ko": "광선으로 맞히기. (위에서 내려오는 쪽만, 처음 맞은 자리)\n- 광선을 칸의 가장자리와 대각선마다 끊어 가며 높이와의 차가 0 을 지나는 곳을 찾는다. 이웃한 칸이 같은 점을 나눠 봐서 틈으로 새지 않는다.",
-								"en": "Hits with a ray. (only from above going down, the first hit position)\n- The ray is cut at every cell edge and diagonal to find where the difference from the height crosses 0. Neighboring cells share the same points, so nothing leaks through gaps."
+								"ko": "광선으로 맞히기. (위에서 내려오는 쪽만, 처음 맞은 자리)\n- 광선을 칸의 가장자리와 대각선마다 끊어 가며 높이와의 차가 0 을 지나는 곳을 찾는다. 이웃한 칸이 같은 점을 나눠 봐서 틈으로 새지 않는다.\n- 뚫린 칸은 지나간다. (땅 밑으로 내려간 광선은 땅을 아래에서 위로 지나는 것이라 다시 맞지 않는다)",
+								"en": "Hits with a ray. (only from above going down, the first hit position)\n- The ray is cut at every cell edge and diagonal to find where the difference from the height crosses 0. Neighboring cells share the same points, so nothing leaks through gaps.\n- Passes through cut cells. (a ray that went below the ground crosses the ground from below, so it does not hit again)"
 							},
 							"since": "0.4.5",
 							"source": "src/graphics3d/terraindata.js",
@@ -133668,6 +134325,66 @@
 										"en": "Looking straight down"
 									},
 									"code": "import { TerrainData, Vector3 } from \"./vanilla.js\";\nconst terrainData = TerrainData.create({ resolution: 17, width: 16, depth: 16 });\nconst hit = terrainData.raycast(Vector3.create(8, 10, 8), Vector3.create(0, -1, 0));\nconsole.log(hit.distance, hit.position.y);",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "method",
+							"name": "raycastIncludingHoles",
+							"signature": "raycastIncludingHoles(origin, direction, maximumDistance = System.Infinity)",
+							"params": [
+								{
+									"name": "origin",
+									"type": "Vector3",
+									"description": {
+										"ko": "지형 기준 시작 자리.",
+										"en": "Start position relative to the terrain."
+									}
+								},
+								{
+									"name": "direction",
+									"type": "Vector3",
+									"description": {
+										"ko": "방향. (길이는 상관없다)",
+										"en": "Direction. (the length does not matter)"
+									}
+								},
+								{
+									"name": "maximumDistance",
+									"type": "number",
+									"description": {
+										"ko": "볼 거리. (미터, 기본 끝없이)",
+										"en": "Distance to look. (meters, endless by default)"
+									}
+								}
+							],
+							"returns": {
+								"type": "{ distance: number, position: Vector3, normal: Vector3 } | null",
+								"description": {
+									"ko": "raycast 와 같은 것.",
+									"en": "The same as raycast."
+								}
+							},
+							"description": {
+								"ko": "구멍도 막힌 땅으로 보고 광선으로 맞히기. (뚫린 자리를 메우는 붓처럼 구멍이 있는 자리를 집을 때)",
+								"en": "Hits with a ray, treating holes as solid ground too. (to pick a position with a hole, as with a brush that fills cut places)"
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "graphics3d/terraindata",
+								"class": "TerrainData",
+								"name": "raycast_including_holes"
+							},
+							"examples": [
+								{
+									"title": {
+										"ko": "구멍을 집어 메우기",
+										"en": "Picking a hole and filling it"
+									},
+									"code": "import { TerrainData, Vector3 } from \"./vanilla.js\";\nconst terrainData = TerrainData.create({ resolution: 17, width: 16, depth: 16 });\nterrainData.paintHoles({ x: 8, z: 8, radius: 2 });\nconst { position } = terrainData.raycastIncludingHoles(Vector3.create(8, 10, 8), Vector3.create(0, -1, 0));\nterrainData.paintHoles({ x: position.x, z: position.z, radius: 3 }, false);\nconsole.log(terrainData.hasHoles());",
 									"language": "javascript"
 								}
 							]
@@ -133739,6 +134456,127 @@
 								"class": "TerrainData",
 								"name": "read_brush_weight_region"
 							}
+						},
+						{
+							"kind": "method",
+							"name": "readBrushHoleRegion",
+							"signature": "readBrushHoleRegion(brush)",
+							"params": [
+								{
+									"name": "brush",
+									"type": "object",
+									"description": {
+										"ko": "붓. ({ x, z, radius })",
+										"en": "The brush. ({ x, z, radius })"
+									}
+								}
+							],
+							"returns": {
+								"type": "{ column: number, row: number, columnCount: number, rowCount: number } | null",
+								"description": {
+									"ko": "네모. (지형 밖이거나 쓸 수 없는 붓이면 null)",
+									"en": "Rectangle. (null if outside the terrain or the brush is unusable)"
+								}
+							},
+							"description": {
+								"ko": "붓이 닿는 칸의 네모. (구멍을 뚫기 앞에 떠 둘 때)",
+								"en": "The rectangle of cells the brush touches. (to copy out before cutting holes)"
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "graphics3d/terraindata",
+								"class": "TerrainData",
+								"name": "read_brush_hole_region"
+							}
+						},
+						{
+							"kind": "method",
+							"name": "paintHoles",
+							"signature": "paintHoles(brush, isHole = true)",
+							"params": [
+								{
+									"name": "brush",
+									"type": "object",
+									"description": {
+										"ko": "붓. ({ x, z, radius (미터) }, strength 와 falloff 는 쓰지 않는다)",
+										"en": "The brush. ({ x, z, radius (meters) }, strength and falloff are not used)"
+									}
+								},
+								{
+									"name": "isHole",
+									"type": "boolean",
+									"description": {
+										"ko": "뚫으면 true, 메우면 false. (기본 true)",
+										"en": "true to cut, false to fill. (true by default)"
+									}
+								}
+							],
+							"returns": {
+								"type": "{ column: number, row: number, columnCount: number, rowCount: number } | null",
+								"description": {
+									"ko": "칸의 네모. (Terrain3D.updateHoles 에 넘긴다, 바뀐 칸이 없으면 null)",
+									"en": "The rectangle of cells. (pass it to Terrain3D.updateHoles, null if no cell changed)"
+								}
+							},
+							"description": {
+								"ko": "구멍 뚫기와 메우기. (칸의 가운데가 붓의 원 안에 들면, 칸보다 작은 붓이면 붓의 가운데가 든 칸)",
+								"en": "Cuts and fills holes. (a cell is included if its center is inside the circle of the brush, or for a brush smaller than a cell, the cell that holds the center of the brush)"
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "graphics3d/terraindata",
+								"class": "TerrainData",
+								"name": "paint_holes"
+							},
+							"examples": [
+								{
+									"title": {
+										"ko": "동굴의 입구를 뚫고 저장하기",
+										"en": "Cutting a cave entrance and saving"
+									},
+									"code": "import { TerrainData, Vector3 } from \"./vanilla.js\";\nconst terrainData = TerrainData.create({ resolution: 65, width: 64, depth: 64 });\nconst region = terrainData.paintHoles({ x: 32, z: 32, radius: 3 });\nconst hit = terrainData.raycast(Vector3.create(32, 10, 32), Vector3.create(0, -1, 0));\nconsole.log(region.columnCount, hit === null, TerrainData.createFromBytes(terrainData.writeBytes()).hasHoles());",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "method",
+							"name": "readHeightRange",
+							"signature": "readHeightRange()",
+							"params": [],
+							"returns": {
+								"type": "{ minimum: number, maximum: number }",
+								"description": {
+									"ko": "가장 낮은 높이와 가장 높은 높이. (미터)",
+									"en": "The lowest and highest heights. (meters)"
+								}
+							},
+							"description": {
+								"ko": "높이의 범위 읽기.",
+								"en": "Reads the range of the heights."
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terraindata.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "graphics3d/terraindata",
+								"class": "TerrainData",
+								"name": "read_height_range"
+							},
+							"examples": [
+								{
+									"title": {
+										"ko": "가장 높은 곳을 100 미터로 맞추기",
+										"en": "Setting the highest place to 100 meters"
+									},
+									"code": "import { TerrainData } from \"./vanilla.js\";\nconst terrainData = TerrainData.create({ resolution: 65, width: 64, depth: 64 });\nterrainData.raiseHeights({ x: 32, z: 32, radius: 20, strength: 5 });\nconst range = terrainData.readHeightRange();\nconst tallData = terrainData.createResized({ heightScale: 100 / (range.maximum - range.minimum) });\nconsole.log(range.maximum, tallData.readHeightRange().maximum);",
+									"language": "javascript"
+								}
+							]
 						},
 						{
 							"kind": "method",
@@ -135108,6 +135946,186 @@
 						},
 						{
 							"kind": "method",
+							"name": "findInstancesUnderTriangles",
+							"signature": "findInstancesUnderTriangles(triangles, options = {}, typeIndexes = null)",
+							"params": [
+								{
+									"name": "triangles",
+									"type": "ArrayLike<number>",
+									"description": {
+										"ko": "모양의 세모. (이 자료의 좌표, 세모마다 꼭짓점 셋의 아홉 수)",
+										"en": "The triangles of the shape. (in the coordinates of this data, nine numbers of three vertices per triangle)"
+									}
+								},
+								{
+									"name": "options",
+									"type": "object",
+									"description": {
+										"ko": "{ heightAbove = 2 (심은 자리에서 위로 볼 높이), depthBelow = 0.05 (아래로 볼 깊이), margin = 0 (모양의 둘레를 넓힐 폭) }. (미터, 0 이상, heightAbove 는 Infinity 도 된다)",
+										"en": "{ heightAbove = 2 (the height to look up from the planted position), depthBelow = 0.05 (the depth to look down), margin = 0 (the width to widen the outline of the shape by) }. (meters, 0 or more, heightAbove can also be Infinity)"
+									}
+								},
+								{
+									"name": "typeIndexes",
+									"type": "Array<number> | null",
+									"description": {
+										"ko": "볼 종류들. (null 이면 모두)",
+										"en": "Types to look at. (all if null)"
+									}
+								}
+							],
+							"returns": {
+								"type": "Array<number>",
+								"description": {
+									"ko": "번호들. (작은 것부터)",
+									"en": "The numbers. (from the smallest)"
+								}
+							},
+							"description": {
+								"ko": "모양의 아래와 속에 든 심은 것 찾기. (집, 길, 바위를 놓은 자리의 풀을 비울 때, removeInstances 에 준다)\n- 심은 자리에서 위로 heightAbove, 아래로 depthBelow 사이에 모양의 면이 있거나, 닫힌 모양의 속이면 든 것이다. (높은 처마나 다리 아래는 남는다)",
+								"en": "Finds the foliage instances under or inside a shape. (to clear grass where a house, road or rock was placed, pass them to removeInstances)\n- An instance is included if a face of the shape is between heightAbove above and depthBelow below the planted position, or if it is inside a closed shape. (those under high eaves or bridges stay)"
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/foliagedata.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "graphics3d/foliagedata",
+								"class": "FoliageData",
+								"name": "find_instances_under_triangles"
+							},
+							"examples": [
+								{
+									"title": {
+										"ko": "네모난 바닥을 깐 자리 비우기",
+										"en": "Clearing the place where a rectangular floor was laid"
+									},
+									"code": "import { FoliageData } from \"./vanilla.js\";\nconst foliageData = FoliageData.create();\nfoliageData.addType({ density: 4 });\nfoliageData.scatter(0, { x: 0, z: 0, radius: 10 }, () => ({ height: 0 }));\nconst floor = [-3, 0.1, -3, -3, 0.1, 3, 3, 0.1, 3, -3, 0.1, -3, 3, 0.1, 3, 3, 0.1, -3];\nconst change = foliageData.removeInstances(foliageData.findInstancesUnderTriangles(floor, { margin: 0.2 }));\nconsole.log(change.removed.ids.length > 0, foliageData.findInstances(0, 0, 3).length === 0);",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "method",
+							"name": "findUnsupportedInstances",
+							"signature": "findUnsupportedInstances(surface, area = null, typeIndexes = null)",
+							"params": [
+								{
+									"name": "surface",
+									"type": "TerrainData | Function | object",
+									"description": {
+										"ko": "면. (머리말)",
+										"en": "Surface. (header comment)"
+									}
+								},
+								{
+									"name": "area",
+									"type": "{ x: number, z: number, width: number, depth: number } | null",
+									"description": {
+										"ko": "볼 네모. (null 이면 모두, 지형이면 FoliageData.readTerrainArea)",
+										"en": "Rectangle to look at. (all if null, for a terrain FoliageData.readTerrainArea)"
+									}
+								},
+								{
+									"name": "typeIndexes",
+									"type": "Array<number> | null",
+									"description": {
+										"ko": "볼 종류들. (null 이면 모두)",
+										"en": "Types to look at. (all if null)"
+									}
+								}
+							],
+							"returns": {
+								"type": "Array<number>",
+								"description": {
+									"ko": "번호들. (작은 것부터)",
+									"en": "The numbers. (from the smallest)"
+								}
+							},
+							"description": {
+								"ko": "아래에 면이 없는 심은 것 찾기. (지형에 구멍을 뚫거나 지형을 줄인 뒤, removeInstances 에 준다)",
+								"en": "Finds the foliage instances with no surface below. (after cutting holes in the terrain or shrinking it, pass them to removeInstances)"
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/foliagedata.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "graphics3d/foliagedata",
+								"class": "FoliageData",
+								"name": "find_unsupported_instances"
+							},
+							"examples": [
+								{
+									"title": {
+										"ko": "구멍을 뚫고 그 위에 뜬 것 지우기",
+										"en": "Cutting a hole and removing what floats above it"
+									},
+									"code": "import { FoliageData, TerrainData } from \"./vanilla.js\";\nconst terrainData = TerrainData.create();\nconst foliageData = FoliageData.create();\nfoliageData.addType({ density: 4 });\nfoliageData.scatter(0, { x: 64, z: 64, radius: 10 }, terrainData);\nterrainData.paintHoles({ x: 64, z: 64, radius: 5 });\nfoliageData.removeInstances(foliageData.findUnsupportedInstances(terrainData));\nconsole.log(foliageData.findInstances(64, 64, 3).length === 0);",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "method",
+							"name": "findUnfitInstances",
+							"signature": "findUnfitInstances(surface, area = null, typeIndexes = null)",
+							"params": [
+								{
+									"name": "surface",
+									"type": "TerrainData | Function | object",
+									"description": {
+										"ko": "면. (머리말)",
+										"en": "Surface. (header comment)"
+									}
+								},
+								{
+									"name": "area",
+									"type": "{ x: number, z: number, width: number, depth: number } | null",
+									"description": {
+										"ko": "볼 네모. (null 이면 모두, 지형이면 FoliageData.readTerrainArea)",
+										"en": "Rectangle to look at. (all if null, for a terrain FoliageData.readTerrainArea)"
+									}
+								},
+								{
+									"name": "typeIndexes",
+									"type": "Array<number> | null",
+									"description": {
+										"ko": "볼 종류들. (null 이면 모두)",
+										"en": "Types to look at. (all if null)"
+									}
+								}
+							],
+							"returns": {
+								"type": "Array<number>",
+								"description": {
+									"ko": "번호들. (작은 것부터)",
+									"en": "The numbers. (from the smallest)"
+								}
+							},
+							"description": {
+								"ko": "종류의 조건에 맞지 않는 심은 것 찾기. (심은 뒤에 길을 칠하거나 땅을 깎은 자리, removeInstances 에 준다)\n- 뿌릴 때와 같은 조건(기울기, 높이, 레이어)으로 지금의 면을 본다. 아래에 면이 없는 것도 든다.",
+								"en": "Finds the foliage instances that do not meet the conditions of their type. (places where a road was painted or the ground was dug after planting, pass them to removeInstances)\n- Looks at the current surface with the same conditions as scattering (slope, height, layer). Those with no surface below are included too."
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/foliagedata.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "graphics3d/foliagedata",
+								"class": "FoliageData",
+								"name": "find_unfit_instances"
+							},
+							"examples": [
+								{
+									"title": {
+										"ko": "풀밭에 길을 칠하고 길 위의 풀 지우기",
+										"en": "Painting a road on a meadow and removing the grass on the road"
+									},
+									"code": "import { FoliageData, TerrainData } from \"./vanilla.js\";\nconst terrainData = TerrainData.create();\nconst foliageData = FoliageData.create();\nfoliageData.addType({ density: 4, layerIndex: 0, minimumLayerWeight: 0.5 });\nfoliageData.scatter(0, { x: 64, z: 64, radius: 10 }, terrainData);\nterrainData.paintLayer({ x: 64, z: 64, radius: 4, strength: 1 }, 1);\nfoliageData.removeInstances(foliageData.findUnfitInstances(terrainData));\nconsole.log(foliageData.findInstances(64, 64, 2).length === 0);",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "method",
 							"name": "findNearestInstance",
 							"signature": "findNearestInstance(x, z, radius, typeIndexes = null)",
 							"params": [
@@ -135859,8 +136877,8 @@
 				{
 					"name": "Terrain3D",
 					"summary": {
-						"ko": "3D 지형. (TerrainData 를 조각으로 나눠 그린다, 유니티 Terrain 과 언리얼 Landscape 자리)\n- 격자를 조각(기본 64 x 64 칸)으로 나누고 조각마다 꼭짓점 버퍼 하나를 둔다. 번호는 단계와 이웃 조합마다 하나씩 지어 모든 조각이 나눠 쓴다.\n- 단계(LOD): 단계 L 은 점을 2^L 칸마다 쓴다. 조각마다 그 단계로 그리면 생기는 가장 큰 높이 차를 재 두고, 그것이 화면에서 setPixelError 의 화소(기본 5)를 넘지 않는 가장 거친 단계를 고른다.\n  거리는 카메라에서 조각의 상자까지다. 이웃한 조각의 단계 차는 1 까지이고, 고운 쪽의 가장자리를 거친 쪽의 점에 맞춰 이어 틈이 없다. 엔진 전역 LOD 배율(Engine.setLodBias)도 곱한다.\n- 그리기: addToDrawQueue 가 조각마다 그리기 항목(DrawItem3D)을 담는다. 그 뒤는 다른 메시와 같다. (조각마다의 절두체 컬링, 해와 점광의 그림자, 안개, 모서리 어둠, 반사 프로브, 바깥선)\n  그림자도 같은 프레임에 고른 단계로 그리니 addToDrawQueue 에는 주 카메라를 준다.\n- 재질: setMaterial 에 TerrainMaterial(PBR)이나 TerrainToonMaterial(툰)을 준다. 무게 그림과 노멀 그림은 지형이 쥐고 재질이 읽는다. 다른 재질도 되지만 텍스처 좌표는 없다.\n  노멀 그림은 가장 고운 단계의 노멀이라 단계가 바뀌어도 음영이 튀지 않는다.\n- 편집: TerrainData 의 편집 함수가 돌려준 네모를 updateHeights 나 updateWeights 에 넘기면 닿는 조각의 닿는 줄만 다시 올린다.\n- 자리: 지형은 옮길 수만 있고 돌리거나 늘리지 않는다. (유니티 Terrain 과 같다) setPosition 은 격자의 첫 점(모서리)이 놓일 월드 자리다.\n- TerrainData 는 쥐지 않는다. 읽는 함수와 고치는 함수에 지은 때와 같은 자료를 준다. (격자의 점 수와 크기가 같아야 한다)",
-						"en": "3D terrain. (draws TerrainData split into patches, the place of Unity Terrain and Unreal Landscape)\n- The grid is split into patches (64 x 64 cells by default) with one vertex buffer per patch. Indices are built one for each combination of level and neighbors and shared by all patches.\n- Levels (LOD): level L uses a point every 2^L cells. For each patch the largest height difference caused by drawing at a level is measured, and the coarsest level where it does not exceed the pixels of setPixelError (5 by default) on screen is chosen.\n  Distance is from the camera to the box of the patch. The levels of neighboring patches differ by at most 1, and the edge of the finer side is matched to the points of the coarser side so there are no gaps. The global LOD bias of the engine (Engine.setLodBias) is also multiplied.\n- Drawing: addToDrawQueue adds a draw item (DrawItem3D) per patch. After that it is the same as other meshes. (frustum culling per patch, shadows of the sun and point lights, fog, ambient occlusion, reflection probes, outlines)\n  Shadows are also drawn with the levels chosen in the same frame, so give addToDrawQueue the main camera.\n- Material: give setMaterial a TerrainMaterial (PBR) or TerrainToonMaterial (toon). The terrain holds the weight map and the normal map, and the material reads them. Other materials also work, but there are no texture coordinates.\n  The normal map holds the normals of the finest level, so shading does not pop when the level changes.\n- Editing: pass the rectangle returned by an editing function of TerrainData to updateHeights or updateWeights, and only the affected rows of the affected patches are uploaded again.\n- Position: the terrain can only be moved, not rotated or scaled. (same as Unity Terrain) setPosition is the world position where the first point (corner) of the grid is placed.\n- It does not hold TerrainData. Give the reading and changing functions the same data as when it was built. (the number of points and the size of the grid must be the same)"
+						"ko": "3D 지형. (TerrainData 를 조각으로 나눠 그린다, 유니티 Terrain 과 언리얼 Landscape 자리)\n- 격자를 조각(기본 64 x 64 칸)으로 나누고 조각마다 꼭짓점 버퍼 하나를 둔다. 번호는 단계와 이웃 조합마다 하나씩 지어 모든 조각이 나눠 쓴다.\n- 단계(LOD): 단계 L 은 점을 2^L 칸마다 쓴다. 조각마다 그 단계로 그리면 생기는 가장 큰 높이 차를 재 두고, 그것이 화면에서 setPixelError 의 화소(기본 5)를 넘지 않는 가장 거친 단계를 고른다.\n  거리는 카메라에서 조각의 상자까지다. 이웃한 조각의 단계 차는 1 까지이고, 고운 쪽의 가장자리를 거친 쪽의 점에 맞춰 이어 틈이 없다. 엔진 전역 LOD 배율(Engine.setLodBias)도 곱한다.\n- 그리기: addToDrawQueue 가 조각마다 그리기 항목(DrawItem3D)을 담는다. 그 뒤는 다른 메시와 같다. (조각마다의 절두체 컬링, 해와 점광의 그림자, 안개, 모서리 어둠, 반사 프로브, 바깥선)\n  그림자도 같은 프레임에 고른 단계로 그리니 addToDrawQueue 에는 주 카메라를 준다.\n- 재질: setMaterial 에 TerrainMaterial(PBR)이나 TerrainToonMaterial(툰)을 준다. 무게 그림과 노멀 그림은 지형이 쥐고 재질이 읽는다. 다른 재질도 되지만 텍스처 좌표는 없다.\n  노멀 그림은 가장 고운 단계의 노멀이라 단계가 바뀌어도 음영이 튀지 않는다.\n- 편집: TerrainData 의 편집 함수가 돌려준 네모를 updateHeights 나 updateWeights 에 넘기면 닿는 조각의 닿는 줄만 다시 올린다.\n- 구멍: 뚫린 칸의 삼각형을 번호에서 뺀다. 구멍이 있는 조각만 제 번호를 따로 쥐고, 구멍의 모양이 멀어져도 그대로이게 그 조각과 맞닿은 네 조각은 늘 가장 고운 단계로 그린다.\n  번호에 없으니 그림자, 깊이, 바깥선에서도 뚫려 있다. 고친 구멍은 updateHoles 에 넘긴다.\n- 자리: 지형은 옮길 수만 있고 돌리거나 늘리지 않는다. (유니티 Terrain 과 같다) setPosition 은 격자의 첫 점(모서리)이 놓일 월드 자리다.\n- TerrainData 는 쥐지 않는다. 읽는 함수와 고치는 함수에 지은 때와 같은 자료를 준다. (격자의 점 수와 크기가 같아야 한다)",
+						"en": "3D terrain. (draws TerrainData split into patches, the place of Unity Terrain and Unreal Landscape)\n- The grid is split into patches (64 x 64 cells by default) with one vertex buffer per patch. Indices are built one for each combination of level and neighbors and shared by all patches.\n- Levels (LOD): level L uses a point every 2^L cells. For each patch the largest height difference caused by drawing at a level is measured, and the coarsest level where it does not exceed the pixels of setPixelError (5 by default) on screen is chosen.\n  Distance is from the camera to the box of the patch. The levels of neighboring patches differ by at most 1, and the edge of the finer side is matched to the points of the coarser side so there are no gaps. The global LOD bias of the engine (Engine.setLodBias) is also multiplied.\n- Drawing: addToDrawQueue adds a draw item (DrawItem3D) per patch. After that it is the same as other meshes. (frustum culling per patch, shadows of the sun and point lights, fog, ambient occlusion, reflection probes, outlines)\n  Shadows are also drawn with the levels chosen in the same frame, so give addToDrawQueue the main camera.\n- Material: give setMaterial a TerrainMaterial (PBR) or TerrainToonMaterial (toon). The terrain holds the weight map and the normal map, and the material reads them. Other materials also work, but there are no texture coordinates.\n  The normal map holds the normals of the finest level, so shading does not pop when the level changes.\n- Editing: pass the rectangle returned by an editing function of TerrainData to updateHeights or updateWeights, and only the affected rows of the affected patches are uploaded again.\n- Holes: the triangles of cut cells are left out of the indices. Only a patch with holes holds its own indices, and so that the shape of a hole stays the same when far away, that patch and the four patches touching it are always drawn at the finest level.\n  They are not in the indices, so they are open in shadows, depth and outlines too. Pass changed holes to updateHoles.\n- Position: the terrain can only be moved, not rotated or scaled. (same as Unity Terrain) setPosition is the world position where the first point (corner) of the grid is placed.\n- It does not hold TerrainData. Give the reading and changing functions the same data as when it was built. (the number of points and the size of the grid must be the same)"
 					},
 					"examples": [
 						{
@@ -135963,6 +136981,58 @@
 								"class": "Terrain3D",
 								"name": "update_heights"
 							}
+						},
+						{
+							"kind": "method",
+							"name": "updateHoles",
+							"signature": "updateHoles(terrainData, region = undefined)",
+							"params": [
+								{
+									"name": "terrainData",
+									"type": "TerrainData",
+									"description": {
+										"ko": "지은 때와 같은 지형 자료.",
+										"en": "The same terrain data as when it was built."
+									}
+								},
+								{
+									"name": "region",
+									"type": "{ column: number, row: number, columnCount: number, rowCount: number } | null",
+									"description": {
+										"ko": "바뀐 칸의 네모. (paintHoles, setHole, writeHoles 가 돌려준 것, null 이면 하지 않는다, 주지 않으면 전체)",
+										"en": "The rectangle of changed cells. (what paintHoles, setHole or writeHoles returned, does nothing if null, the whole if not given)"
+									}
+								}
+							],
+							"returns": {
+								"type": "number",
+								"description": {
+									"ko": "번호를 다시 지은 조각 수.",
+									"en": "The number of patches whose indices were built again."
+								}
+							},
+							"description": {
+								"ko": "바뀐 구멍 올리기. (네모에 닿는 조각의 번호를 다시 짓는다)",
+								"en": "Uploads changed holes. (builds the indices of the patches touching the rectangle again)"
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/terrain3d.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "graphics3d/terrain3d",
+								"class": "Terrain3D",
+								"name": "update_holes"
+							},
+							"examples": [
+								{
+									"title": {
+										"ko": "지하로 들어가는 구멍 뚫기",
+										"en": "Cutting a hole down to underground"
+									},
+									"code": "import { Terrain3D, TerrainData, ToonRenderer } from \"./vanilla.js\";\nconst renderer = new ToonRenderer(document.createElement(\"canvas\").getContext(\"webgl2\"));\nconst terrainData = TerrainData.create({ resolution: 65, width: 64, depth: 64 });\nconst terrain = new Terrain3D(renderer, terrainData);\nconst triangleCount = terrain.getTriangleCount();\nterrain.updateHoles(terrainData, terrainData.paintHoles({ x: 32, z: 32, radius: 3 }));\nconsole.log(terrain.getTriangleCount() < triangleCount);",
+									"language": "javascript"
+								}
+							]
 						},
 						{
 							"kind": "method",
@@ -140404,8 +141474,8 @@
 								}
 							},
 							"description": {
-								"ko": "지형 자료로 만들기. (정적, 충돌과 길 찾기가 그리는 땅과 같은 면을 쓴다)\n- 높이 배열을 베끼지 않고 나눠 쓴다. 지형을 고친 뒤에는 다시 만들어 모양을 바꿔 붙인다. (높이의 범위와 자고 있는 몸은 저절로 바뀌지 않는다)\n- 몸은 지형의 첫 점(Terrain3D.getPosition)에 둔다. 길 찾기는 NavigationMeshSource3D.addShape 에 같은 자리로 넣는다.",
-								"en": "Creates from terrain data. (static, collision and pathfinding use the same surface as the drawn ground)\n- The height array is shared without copying. After changing the terrain, build it again and attach it to the shape. (the height range and sleeping bodies do not change by themselves)\n- Put the body at the first point of the terrain (Terrain3D.getPosition). For pathfinding, add it to NavigationMeshSource3D.addShape at the same position."
+								"ko": "지형 자료로 만들기. (정적, 충돌과 길 찾기가 그리는 땅과 같은 면을 쓴다)\n- 높이 배열을 베끼지 않고 나눠 쓴다. 지형을 고친 뒤에는 다시 만들어 모양을 바꿔 붙인다. (높이의 범위와 자고 있는 몸은 저절로 바뀌지 않는다)\n- 뚫린 칸(TerrainData.paintHoles)에는 부딪히지 않고 길 찾기의 면도 없다.\n- 몸은 지형의 첫 점(Terrain3D.getPosition)에 둔다. 길 찾기는 NavigationMeshSource3D.addShape 에 같은 자리로 넣는다.",
+								"en": "Creates from terrain data. (static, collision and pathfinding use the same surface as the drawn ground)\n- The height array is shared without copying. After changing the terrain, build it again and attach it to the shape. (the height range and sleeping bodies do not change by themselves)\n- Cut cells (TerrainData.paintHoles) are not collided with and have no navigation surface either.\n- Put the body at the first point of the terrain (Terrain3D.getPosition). For pathfinding, add it to NavigationMeshSource3D.addShape at the same position."
 							},
 							"since": "0.4.5",
 							"source": "src/physics3d/geometry3d.js",
@@ -140516,6 +141586,48 @@
 								"module": "physics3d/geometry3d",
 								"class": "HeightField3D",
 								"name": "get_height"
+							}
+						},
+						{
+							"kind": "method",
+							"name": "isHole",
+							"signature": "isHole(column, row)",
+							"params": [
+								{
+									"name": "column",
+									"type": "number",
+									"description": {
+										"ko": "x 쪽 칸 번호. (0 ~ getColumnCount() - 2)",
+										"en": "The cell number on the x side. (0 ~ getColumnCount() - 2)"
+									}
+								},
+								{
+									"name": "row",
+									"type": "number",
+									"description": {
+										"ko": "z 쪽 칸 번호.",
+										"en": "The cell number on the z side."
+									}
+								}
+							],
+							"returns": {
+								"type": "boolean",
+								"description": {
+									"ko": "뚫렸으면 true. (밖이면 false)",
+									"en": "true if cut. (false if outside)"
+								}
+							},
+							"description": {
+								"ko": "칸이 뚫렸는지. (createFromTerrain 으로 지은 것만 뚫릴 수 있다)",
+								"en": "Whether the cell is cut. (only one built with createFromTerrain can be cut)"
+							},
+							"since": "0.4.5",
+							"source": "src/physics3d/geometry3d.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "physics3d/geometry3d",
+								"class": "HeightField3D",
+								"name": "is_hole"
 							}
 						}
 					]
@@ -160644,8 +161756,8 @@
 								}
 							},
 							"description": {
-								"ko": "지형 자료 반환. (높이와 레이어 무게, 같은 파일을 쓰는 물체는 하나를 나눠 쓴다)\n- 고친 뒤에는 바뀐 네모를 updateTerrainHeights 나 updateTerrainWeights 에 준다. 고친 것은 씬의 글이 아니라 writeBytes 로 낸 지형 파일에 담긴다.",
-								"en": "Returns the terrain data. (heights and layer weights, objects using the same file share one)\n- After editing, pass the changed rectangle to updateTerrainHeights or updateTerrainWeights. Edits are kept not in the scene text but in the terrain file written with writeBytes."
+								"ko": "지형 자료 반환. (높이와 레이어 무게, 같은 파일을 쓰는 물체는 하나를 나눠 쓴다)\n- 고친 뒤에는 바뀐 네모를 updateTerrainHeights 나 updateTerrainWeights 나 updateTerrainHoles 에 준다. 고친 것은 씬의 글이 아니라 writeBytes 로 낸 지형 파일에 담긴다.",
+								"en": "Returns the terrain data. (heights and layer weights, objects using the same file share one)\n- After editing, pass the changed rectangle to updateTerrainHeights, updateTerrainWeights or updateTerrainHoles. The edits are not in the scene text but in the terrain file written out with writeBytes."
 							},
 							"since": "0.4.5",
 							"source": "src/graphics3d/scene3d.js",
@@ -160771,6 +161883,87 @@
 								"class": "SceneObject3D",
 								"name": "update_terrain_weights"
 							}
+						},
+						{
+							"kind": "method",
+							"name": "updateTerrainHoles",
+							"signature": "updateTerrainHoles(region = undefined)",
+							"params": [
+								{
+									"name": "region",
+									"type": "{ column: number, row: number, columnCount: number, rowCount: number } | null",
+									"description": {
+										"ko": "바뀐 칸의 네모. (TerrainData 의 paintHoles, setHole, writeHoles 가 돌려준 것, null 이면 하지 않는다, 주지 않으면 전체)",
+										"en": "The rectangle of changed cells. (what paintHoles, setHole or writeHoles of TerrainData returned, does nothing if null, the whole if not given)"
+									}
+								}
+							],
+							"description": {
+								"ko": "고친 지형 구멍 올리기. (같은 지형 자료를 쓰는 물체 모두, 충돌과 길 찾기는 ScenePhysics3D 와 SceneNavigation3D 가 다음에 맞출 때 따라온다)",
+								"en": "Uploads edited terrain holes. (to all objects that use the same terrain data, collision and navigation follow when ScenePhysics3D and SceneNavigation3D next sync)"
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/scene3d.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "graphics3d/scene3d",
+								"class": "SceneObject3D",
+								"name": "update_terrain_holes"
+							},
+							"examples": [
+								{
+									"title": {
+										"ko": "땅에 동굴의 입구 뚫기",
+										"en": "Cutting a cave entrance in the ground"
+									},
+									"code": "import { Scene3D, TerrainData, Vector3 } from \"./vanilla.js\";\nconst scene = new Scene3D(document.createElement(\"canvas\").getContext(\"webgl2\"));\nscene.setFileBytes(\"ground.terrain\", TerrainData.create({ resolution: 65, width: 64, depth: 64 }).writeBytes());\nconst ground = await scene.addObject({ name: \"ground\", terrain: { file: \"ground.terrain\" } });\nground.updateTerrainHoles(ground.getTerrainData().paintHoles({ x: 20, z: 20, radius: 2 }));\nif (scene.raycast(Vector3.create(20, 10, 20), Vector3.create(0, -1, 0)) !== null) {\n\tthrow new Error(\"the ray should fall into the hole\");\n}\nscene.destroy();",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "method",
+							"name": "setTerrainData",
+							"signature": "setTerrainData(terrainData)",
+							"params": [
+								{
+									"name": "terrainData",
+									"type": "TerrainData",
+									"description": {
+										"ko": "새 지형 자료. (레이어 수가 지금 자료와 같아야 한다)",
+										"en": "The new terrain data. (the number of layers must be the same as in the current data)"
+									}
+								}
+							],
+							"returns": {
+								"type": "boolean",
+								"description": {
+									"ko": "바꿨으면 true. (지형이 아니거나 아직 읽는 중이거나 레이어 수가 다르면 false)",
+									"en": "true if replaced. (false if not a terrain, still loading, or the number of layers differs)"
+								}
+							},
+							"description": {
+								"ko": "지형 자료를 통째로 바꿔 끼우기. (TerrainData.createResized 로 크기와 해상도를 바꾼 것이나 게임이 그 자리에서 지은 땅, 같은 지형 자료를 쓰는 물체 모두)\n- 물체의 자리와 레이어와 재질은 그대로다. 충돌과 길 찾기는 ScenePhysics3D 와 SceneNavigation3D 가 다음에 맞출 때 따라오고, 심은 것은 snapFoliage 로 새 땅에 다시 붙인다.\n- 넘긴 자료는 씬의 것이 된다. 앞의 자료는 씬이 더 쓰지 않으니 getTerrainData 로 다시 받는다.",
+								"en": "Replaces the terrain data as a whole. (with one whose size and resolution were changed by TerrainData.createResized, or ground the game built on the spot, on all objects that use the same terrain data)\n- The position, layers and materials of the object stay. Collision and navigation follow when ScenePhysics3D and SceneNavigation3D next sync, and foliage is attached to the new ground again with snapFoliage.\n- The data passed in becomes the scene's. The scene no longer uses the previous data, so get it again with getTerrainData."
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/scene3d.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "graphics3d/scene3d",
+								"class": "SceneObject3D",
+								"name": "set_terrain_data"
+							},
+							"examples": [
+								{
+									"title": {
+										"ko": "땅을 두 배로 넓히기",
+										"en": "Widening the ground to twice the size"
+									},
+									"code": "import { Scene3D, TerrainData } from \"./vanilla.js\";\nconst scene = new Scene3D(document.createElement(\"canvas\").getContext(\"webgl2\"));\nscene.setFileBytes(\"ground.terrain\", TerrainData.create({ resolution: 65, width: 64, depth: 64 }).writeBytes());\nconst ground = await scene.addObject({ name: \"ground\", terrain: { file: \"ground.terrain\" } });\nground.setTerrainData(ground.getTerrainData().createResized({ resolution: 129, width: 128, depth: 128, isStretched: false }));\nconsole.log(ground.getTerrain().getBounds().maximum[0]);\nscene.destroy();",
+									"language": "javascript"
+								}
+							]
 						},
 						{
 							"kind": "method",
@@ -160921,6 +162114,66 @@
 						},
 						{
 							"kind": "method",
+							"name": "findFoliageUnder",
+							"signature": "findFoliageUnder(object, options = {}, typeIndexes = null)",
+							"params": [
+								{
+									"name": "object",
+									"type": "SceneObject3D",
+									"description": {
+										"ko": "볼 물체. (같은 씬의 것)",
+										"en": "The object to check. (in the same scene)"
+									}
+								},
+								{
+									"name": "options",
+									"type": "object",
+									"description": {
+										"ko": "{ heightAbove = 2, depthBelow = 0.05, margin = 0 }. (FoliageData.findInstancesUnderTriangles)",
+										"en": "{ heightAbove = 2, depthBelow = 0.05, margin = 0 }. (FoliageData.findInstancesUnderTriangles)"
+									}
+								},
+								{
+									"name": "typeIndexes",
+									"type": "Array<number> | null",
+									"description": {
+										"ko": "볼 종류들. (null 이면 모두)",
+										"en": "Types to look at. (all if null)"
+									}
+								}
+							],
+							"returns": {
+								"type": "Array<number>",
+								"description": {
+									"ko": "번호들. (작은 것부터)",
+									"en": "The numbers. (from the smallest)"
+								}
+							},
+							"description": {
+								"ko": "다른 물체의 아래와 속에 든 심은 것 찾기. (풀밭에 집이나 길을 놓은 뒤, FoliageData.removeInstances 로 지우고 updateFoliage 를 부른다)\n- 도형과 모형의 지금 놓인 모습으로 본다. (프리팹이면 안의 것까지, 딸린 물체는 따로 부른다) 지형과 뿌리기에는 든 것이 없다.",
+								"en": "Finds foliage instances under and inside another object. (after placing a house or a road on a grass field, remove them with FoliageData.removeInstances and call updateFoliage)\n- It checks the shapes and models as they are placed now. (for a prefab, including what is inside it; attached objects are called separately) Terrain and foliage have nothing inside."
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/scene3d.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "graphics3d/scene3d",
+								"class": "SceneObject3D",
+								"name": "find_foliage_under"
+							},
+							"examples": [
+								{
+									"title": {
+										"ko": "풀밭에 집을 놓고 그 자리의 풀 비우기",
+										"en": "Placing a house on a grass field and clearing the grass on that spot"
+									},
+									"code": "import { FoliageData, Scene3D } from \"./vanilla.js\";\nconst foliageData = FoliageData.create();\nfoliageData.addType({ density: 4 });\nfoliageData.scatter(0, { x: 0, z: 0, radius: 8 }, () => ({ height: 0 }));\nconst scene = new Scene3D(document.createElement(\"canvas\").getContext(\"webgl2\"));\nscene.setFileBytes(\"field.foliage\", foliageData.writeBytes());\nconst field = await scene.addObject({ name: \"field\", foliage: { file: \"field.foliage\", types: [{ levels: [{ mesh: { type: \"grassTuft\" } }] }] } });\nconst house = await scene.addObject({ name: \"house\", mesh: { type: \"box\", width: 4, height: 3, depth: 4 }, position: [0, 1.5, 0] });\nfield.getFoliageData().removeInstances(field.findFoliageUnder(house, { margin: 0.3 }));\nfield.updateFoliage();\nif (field.getFoliageData().findInstances(0, 0, 2).length !== 0) {\n\tthrow new Error(\"the floor should be clear\");\n}\nscene.destroy();",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "method",
 							"name": "getPrefabRoot",
 							"signature": "getPrefabRoot()",
 							"params": [],
@@ -160974,8 +162227,8 @@
 				{
 					"name": "Scene3D",
 					"summary": {
-						"ko": "3D 씬. (.scene3d.json 하나로 카메라, 빛, 환경, 그림자, 툰, 후처리, 재질, 물체를 짓고 그리고 저장한다, 유니티의 씬 파일, 언리얼의 레벨 자리)\n- 같은 씬 파일과 같은 모형 파일이면 어느 도구에서 열어도 같은 화면이다. 팀마다 뷰어를 따로 짓지 않고 씬 파일 하나를 나눠 쓴다.\n- 새 렌더러가 아니다. ToonRenderer, DrawQueue3D, ShadowMap, ShadowAtlas, EnvironmentMap, PostProcessStack, ScreenOutline, SkinnedModel 을 문서대로 조립한다.\n  그래서 화면은 같은 값으로 손수 조립한 것과 바이트까지 같다.\n- 문서가 하나뿐인 원본이다. 고치는 함수는 모두 문서를 고치고 엔진 객체를 문서에 맞춘다. 그래서 toJsonText 가 곧 지금 상태이고, 읽고 저장하고 다시 읽으면 같은 화면이다.\n  엔진 객체(getRenderer, getPostProcess 같은 것)를 바로 고친 것은 문서에 담기지 않는다.\n- 읽기: loadFromUrl(주소) 나 createFromFiles(글, 파일 읽는 함수). 파일 경로는 씬 파일이 든 폴더에서의 자리다. 빈 씬은 new Scene3D 로 짓는다.\n- 고치기: 구역은 setSettings(SceneSection3D.x, 값), 카메라는 setCameraSettings, 재질은 setMaterialSettings, 물체는 addObject, removeObject, findObject 다.\n  준 칸만 고치고 null 은 그 칸을 지워 처음 값으로 돌린다. 파일을 읽는 고침은 부른 차례대로 하나씩 하고, 다 걸리면 풀리는 프로미스를 돌려준다.\n- 그리기: 프레임마다 update(흐른 시간) 와 draw(). 캔버스 하나면 draw() 가 캔버스 전체에 그린다. 엔진 씬 안에서는 attachToView(ToonView3D) 로 노드 사각형에 그린다.\n- 적지 않은 구역은 쓰지 않는다. (postProcess, screenOutline, shadow, fog, 환경의 sky 와 file) 빈 객체를 적으면 엔진의 처음 값으로 켠다.\n- 빈 자리(isSlot): 모형을 갈아 끼우라고 비워 둔 물체다. fit 을 적으면 모형의 기본 자세를 그 크기로 맞춰 바닥 가운데를 물체의 자리에 놓으므로, 센티미터로 만든 모형도 미터로 만든 모형도 같은 크기로 선다.\n- 프리팹(prefab): 다른 씬 파일의 물체들을 통째로 놓은 물체다. 같은 파일을 몇 번이든 놓고, 저장에는 그 경로만 남아 원본 파일이 바뀌면 모두 따라 바뀐다. (유니티의 프리팹)\n  놓은 자리마다 고치는 것은 그 물체의 자리와 보임, tag, userData 다. 안의 물체는 \"놓은 물체/안의 물체\" 이름으로 찾아 읽기만 한다. 파일 안의 프리팹도 읽고, 자신을 가리키는 고리는 알리고 막는다.\n  그 파일의 카메라와 빛과 환경 같은 구역은 읽지 않는다. 모형과 텍스처의 경로는 프리팹 파일의 폴더에서 푼다.\n- 지형(terrain): 높이와 레이어 무게는 지형 파일(TerrainData.writeBytes)에 있고, 레이어의 값과 그림과 재질의 갈래는 씬 파일에 적는다. 물체의 자리는 지형의 첫 점(모서리)이 놓이는 곳이다.\n  지형은 옮기기만 한다. rotation 이나 scale 을 적으면 알리고 막는다. 부모가 돌거나 커도 지형은 부모가 옮긴 자리에 곧게 제 크기로 놓이고, 지형에 딸린 물체도 그 자리에서 셈한다. (유니티의 Terrain 과 같다)\n  땅의 높이는 SceneObject3D.readTerrainHeight, 붓으로 고친 것은 updateTerrainHeights 와 updateTerrainWeights 로 올린다.\n- 뿌리기(foliage): 심은 풀과 나무다. 심은 자리와 종류의 심는 값과 단계의 거리는 뿌리기 파일(FoliageData.writeBytes)에 있고, 종류마다 그릴 것(모형 파일이나 풀 다발과 엇갈린 판, 재질)과 바람과 심는 면은 씬 파일에 적는다.\n  types 와 levels 는 뿌리기 자료의 종류와 단계와 같은 차례다. 지형처럼 옮기기만 한다. 지형에 딸린 물체로 두면 지형과 같은 좌표로 심고 지형을 옮길 때 따라간다.\n  게임이 심고 지운 것은 updateFoliage, 땅을 고친 뒤에는 snapFoliage 로 올린다.\n- 물체에 단 빛(light): 점광(point)이나 스포트라이트(spot)다. 이름과 부모를 물체가 주므로 등불을 든 물체를 옮기면 빛이 따라가고, 숨기면 꺼지고, 프리팹 안에 두면 놓은 자리마다 하나씩 켜진다. (유니티의 Light 컴포넌트)\n  스포트라이트는 물체의 -Z 쪽을 비춘다. (glTF 의 KHR_lights_punctual) 물체의 크기는 빛의 범위를 바꾸지 않는다. 모형이나 도형이 있는 물체에도 단다.\n  light 구역의 pointLights 는 이름도 부모도 없는 월드의 빛이다. 둘을 함께 쓸 수 있고, 걸리는 차례는 pointLights 가 앞이다.\n- 카메라와 반사 프로브의 parent: 물체의 이름을 적으면 그 물체를 따라간다. 카메라의 세 자리는 부모의 좌표로 읽고, 반사 프로브는 옮기기만 한다. (상자는 돌거나 커지지 않는다, 유니티와 같다)\n- 저절로 맞추기: 카메라의 fit 은 물체가 화면에 들도록 거리와 보는 곳을 정하고, 그림자는 extent 를 적지 않으면 드리우는 물체를 모두 덮게 맞춘다. 둘 다 클립의 시각에 흔들리지 않는다.\n- 모형 파일: GLB(.glb, .vrm)와 이진 FBX(.fbx). FBX 는 파일의 단위와 축을 풀어 미터와 +Y 위로 놓고, 스킨이 없는 메시도 그린다. 바깥 텍스처는 모형 파일에서 본 상대 경로와 모형 옆에서 찾고, 없으면 그것 없이 그리고 getModelWarningList 로 알린다.\n- VRM 의 툰 재질: isMtoonFollowed 를 켜면 모형 파일의 MToon 재질(1.0 과 0.x)로 그린다. 바깥선과 텍스처의 흐름까지 나온다. 물체나 드로어블에 재질을 적은 것은 그 재질이 먼저다. MToon 이 없는 파일이면 켜도 그대로다.\n- 애니메이션: animation 을 적지 않은 모형은 모형 파일의 기본 자세다. 적으면 그 클립이 update 의 시간만큼 나아간다. isLoop 를 false 로 적으면 끝에서 그 자세로 멈춘다. (다시 돌리려면 time 을 0 으로 고친다)\n- 재질: lit, toon, unlit, skin. isMaterialFollowed 를 켜면 모형 파일의 재질(바탕 그림, 노멀 맵, 빛남, 면과 알파)을 이어받고 적은 칸만 덮는다. 빈 자리에 어떤 모형이 와도 제 그림으로 툰이 된다.\n  재질을 적지 않은 모형은 파일의 재질(LitMaterial), 기본 도형은 흰 Lit 이다.\n- 반사 프로브: faceFiles 를 적지 않은 것은 그릴 때 장면을 찍고, 씬을 고치면 다시 찍는다. (클립이 움직인 것만으로는 다시 찍지 않는다, 움직이는 것까지 비추려면 refresh 를 continuous 로)\n- 색 공간: 씬 파일의 colorSpace 로 그린다. (적지 않으면 gamma) 엔진의 색 공간과 다르면 한 번 알린다. (엔진이 그리는 2D 와 다른 3D 는 이 씬의 값 그대로 맞게 나온다)\n- 품질 단계: 엔진이 있으면 파일에 적지 않은 품질 항목(그림자 해상도 같은 것)은 엔진의 품질 단계를 따른다. 어디서나 똑같아야 하는 값은 파일에 적는다. 엔진이 없는 뷰어는 단계가 없어 늘 같다.\n- 컨텍스트를 잃으면 GPU 자원을 놓고, 되살아나면 문서와 파일로 다시 짓는다. (그동안 draw 는 아무것도 하지 않는다)\n- glTF 2.0 과 같은 뜻: 오른손 좌표와 +Y 위, 회전 쿼터니언 [x, y, z, w], 라디안, 선형 색, 세로 시야각, 스포트라이트의 안팎 각, 빛이 나아가는 쪽, Lit 재질의 인자.\n  다른 것: 이름이 겹치지 않아야 하고(부모와 재질을 이름으로 가리킨다), 카메라는 parent 를 적지 않으면 월드 값이며, 바탕색의 알파는 opacity, 직교 카메라의 orthographicHeight 는 ymag 의 두 배다.\n  빛의 세기는 칸델라가 아니라 엔진의 배다. (light.isEnergyNormalized 를 켜면 바탕색을 π 로 나눠 칸델라와 같은 셈이 된다)",
-						"en": "3D scene. (builds, draws, and saves the camera, light, environment, shadows, toon, post-processing, materials, and objects from one .scene3d.json, the place of a Unity scene file and an Unreal level)\n- The same scene file and the same model file give the same picture in any tool. Teams share one scene file instead of building a viewer each.\n- It is not a new renderer. It assembles ToonRenderer, DrawQueue3D, ShadowMap, ShadowAtlas, EnvironmentMap, PostProcessStack, ScreenOutline, and SkinnedModel as the document says.\n  So the picture is byte for byte the same as one assembled by hand with the same values.\n- The document is the single source. Every function that changes something changes the document and makes the engine objects match it. So toJsonText is the current state, and reading, saving, and reading again gives the same picture.\n  Changes made directly to engine objects (such as getRenderer or getPostProcess) are not carried into the document.\n- Reading: loadFromUrl(url) or createFromFiles(text, file reading function). File paths are seen from the folder that holds the scene file. An empty scene is built with new Scene3D.\n- Changing: sections with setSettings(SceneSection3D.x, values), cameras with setCameraSettings, materials with setMaterialSettings, objects with addObject, removeObject, and findObject.\n  Only the fields that are passed change, and null removes the field and returns it to the initial value. Changes that read files run one at a time in the order they were called, and return a promise that resolves when everything is applied.\n- Drawing: update(elapsed time) and draw() every frame. With one canvas, draw() draws on the whole canvas. Inside an engine scene, attachToView(ToonView3D) draws in the rectangle of a node.\n- A section that is not written is not used. (postProcess, screenOutline, shadow, fog, the sky and file of the environment) Writing an empty object turns it on with the initial values of the engine.\n- Slot (isSlot): an object left empty so a model can be swapped in. With fit, the default pose of the model is sized to that size and the middle of its floor is placed at the position of the object, so a model made in centimeters and one made in meters stand at the same size.\n- Prefab (prefab): an object that places the objects of another scene file as a whole. The same file can be placed any number of times, only its path remains when saved, and when the original file changes they all change with it. (Unity prefab)\n  What you change per placement is the position, visibility, tag, and userData of that object. Inner objects are only found by the name \"placed object/inner object\" and read. Prefabs inside the file are read too, and a loop that points to itself is reported and blocked.\n  Sections of that file such as cameras, lights, and environment are not read. Paths of models and textures are resolved from the folder of the prefab file.\n- Terrain (terrain): heights and layer weights are in the terrain file (TerrainData.writeBytes), and the values, pictures, and material type of the layers are written in the scene file. The position of the object is where the first point (corner) of the terrain is placed.\n  A terrain can only be moved. Writing rotation or scale is reported and blocked. Even if the parent is rotated or scaled, the terrain is placed upright at its own size at the position the parent moved it to, and objects attached to the terrain are computed from that position too. (same as Unity Terrain)\n  Read the ground height with SceneObject3D.readTerrainHeight, and upload what was edited with a brush with updateTerrainHeights and updateTerrainWeights.\n- Foliage (foliage): planted grass and trees. The placed positions, the placement settings of each type and the level distances are in the foliage file (FoliageData.writeBytes). What to draw for each type (a model file, a grass tuft or crossed planes, and materials), the wind and the surface to plant on are written in the scene file.\n  types and levels are in the same order as the types and levels of the foliage data. Like terrain, it can only be moved. As a child of the terrain, it is planted in the coordinates of the terrain and follows when the terrain moves.\n  After the game plants or erases, call updateFoliage. After changing the ground, call snapFoliage.\n- Light attached to an object (light): a point light (point) or a spotlight (spot). The object gives it its name and parent, so moving an object that holds a lamp moves the light, hiding it turns the light off, and inside a prefab one light turns on for each placement. (Unity's Light component)\n  A spotlight shines toward the object's -Z side. (glTF's KHR_lights_punctual) The object's scale does not change the light's range. A light can also be attached to an object that has a model or a shape.\n  pointLights in the light section are world lights without a name or a parent. Both can be used together, and pointLights are applied first.\n- parent of cameras and reflection probes: write the name of an object to follow that object. The three positions of a camera are read in the parent's coordinates, and a reflection probe only moves. (its box does not rotate or scale, the same as Unity)\n- Automatic fitting: the fit of a camera sets the distance and the target so the object is in view, and a shadow without extent is fitted to cover every caster. Neither is shaken by the time of a clip.\n- Model files: GLB (.glb, .vrm) and binary FBX (.fbx). For FBX, the units and axes in the file are resolved to meters and +Y up, and meshes without a skin are drawn too. External textures are looked up at the relative path seen from the model file and next to the model. One that is not found is left out and reported by getModelWarningList.\n- VRM toon materials: with isMtoonFollowed on, it draws with the MToon materials of the model file (1.0 and 0.x). Outlines and texture scrolling come out too. A material written on the object or a drawable comes first. For a file without MToon, turning it on changes nothing.\n- Animation: a model without animation stays in the default pose of the model file. With it, the clip advances by the time given to update. Write isLoop as false to stop at the pose at the end. (to play it again, change time to 0)\n- Materials: lit, toon, unlit, skin. With isMaterialFollowed on, it inherits the material of the model file (base image, normal map, emission, faces and alpha) and only the fields that are written cover it. Whatever model comes to a slot becomes toon with its own picture.\n  A model without a written material uses the material of the file (LitMaterial), and a primitive shape is a white Lit.\n- Reflection probes: one without faceFiles photographs the scene when drawing and photographs it again when the scene changes. (a moving clip alone does not photograph again, set refresh to continuous to reflect moving things)\n- Color space: it draws in the colorSpace of the scene file. (gamma when omitted) If it differs from the color space of the engine a notice is shown once. (a 3D scene that differs from the 2D that the engine draws comes out right with this scene's value as it is)\n- Quality levels: when there is an engine, quality items that the file does not state (such as the shadow resolution) follow the quality level of the engine. Values that must be the same everywhere are written in the file. A viewer without an engine has no level and is always the same.\n- When the context is lost, GPU resources are released, and when it comes back they are rebuilt from the document and the files. (draw does nothing in between)\n- Same meaning as glTF 2.0: right handed coordinates with +Y up, rotation quaternions [x, y, z, w], radians, linear colors, vertical field of view, inner and outer angles of a spot light, the way the light travels, the parameters of the Lit material.\n  Differences: names must not repeat (parents and materials are referenced by name), a camera uses world values unless it has a parent, the alpha of the base color is opacity, and orthographicHeight of an orthographic camera is twice ymag.\n  The light intensity is a multiplier of the engine, not candela. (with light.isEnergyNormalized on the background color is divided by π and it matches candela)"
+						"ko": "3D 씬. (.scene3d.json 하나로 카메라, 빛, 환경, 그림자, 툰, 후처리, 재질, 물체를 짓고 그리고 저장한다, 유니티의 씬 파일, 언리얼의 레벨 자리)\n- 같은 씬 파일과 같은 모형 파일이면 어느 도구에서 열어도 같은 화면이다. 팀마다 뷰어를 따로 짓지 않고 씬 파일 하나를 나눠 쓴다.\n- 새 렌더러가 아니다. ToonRenderer, DrawQueue3D, ShadowMap, ShadowAtlas, EnvironmentMap, PostProcessStack, ScreenOutline, SkinnedModel 을 문서대로 조립한다.\n  그래서 화면은 같은 값으로 손수 조립한 것과 바이트까지 같다.\n- 문서가 하나뿐인 원본이다. 고치는 함수는 모두 문서를 고치고 엔진 객체를 문서에 맞춘다. 그래서 toJsonText 가 곧 지금 상태이고, 읽고 저장하고 다시 읽으면 같은 화면이다.\n  엔진 객체(getRenderer, getPostProcess 같은 것)를 바로 고친 것은 문서에 담기지 않는다.\n- 읽기: loadFromUrl(주소) 나 createFromFiles(글, 파일 읽는 함수). 파일 경로는 씬 파일이 든 폴더에서의 자리다. 빈 씬은 new Scene3D 로 짓는다.\n- 고치기: 구역은 setSettings(SceneSection3D.x, 값), 카메라는 setCameraSettings, 재질은 setMaterialSettings, 물체는 addObject, removeObject, findObject 다.\n  준 칸만 고치고 null 은 그 칸을 지워 처음 값으로 돌린다. 파일을 읽는 고침은 부른 차례대로 하나씩 하고, 다 걸리면 풀리는 프로미스를 돌려준다.\n- 그리기: 프레임마다 update(흐른 시간) 와 draw(). 캔버스 하나면 draw() 가 캔버스 전체에 그린다. 엔진 씬 안에서는 attachToView(ToonView3D) 로 노드 사각형에 그린다.\n- 적지 않은 구역은 쓰지 않는다. (postProcess, screenOutline, shadow, fog, 환경의 sky 와 file) 빈 객체를 적으면 엔진의 처음 값으로 켠다.\n- 빈 자리(isSlot): 모형을 갈아 끼우라고 비워 둔 물체다. fit 을 적으면 모형의 기본 자세를 그 크기로 맞춰 바닥 가운데를 물체의 자리에 놓으므로, 센티미터로 만든 모형도 미터로 만든 모형도 같은 크기로 선다.\n- 프리팹(prefab): 다른 씬 파일의 물체들을 통째로 놓은 물체다. 같은 파일을 몇 번이든 놓고, 저장에는 그 경로만 남아 원본 파일이 바뀌면 모두 따라 바뀐다. (유니티의 프리팹)\n  놓은 자리마다 고치는 것은 그 물체의 자리와 보임, tag, userData 다. 안의 물체는 \"놓은 물체/안의 물체\" 이름으로 찾아 읽기만 한다. 파일 안의 프리팹도 읽고, 자신을 가리키는 고리는 알리고 막는다.\n  그 파일의 카메라와 빛과 환경 같은 구역은 읽지 않는다. 모형과 텍스처의 경로는 프리팹 파일의 폴더에서 푼다.\n- 지형(terrain): 높이와 레이어 무게는 지형 파일(TerrainData.writeBytes)에 있고, 레이어의 값과 그림과 재질의 갈래는 씬 파일에 적는다. 물체의 자리는 지형의 첫 점(모서리)이 놓이는 곳이다.\n  지형은 옮기기만 한다. rotation 이나 scale 을 적으면 알리고 막는다. 부모가 돌거나 커도 지형은 부모가 옮긴 자리에 곧게 제 크기로 놓이고, 지형에 딸린 물체도 그 자리에서 셈한다. (유니티의 Terrain 과 같다)\n  땅의 높이는 SceneObject3D.readTerrainHeight, 붓으로 고친 것은 updateTerrainHeights 와 updateTerrainWeights 와 updateTerrainHoles 로 올린다.\n- 뿌리기(foliage): 심은 풀과 나무다. 심은 자리와 종류의 심는 값과 단계의 거리는 뿌리기 파일(FoliageData.writeBytes)에 있고, 종류마다 그릴 것(모형 파일이나 풀 다발과 엇갈린 판, 재질)과 바람과 심는 면은 씬 파일에 적는다.\n  types 와 levels 는 뿌리기 자료의 종류와 단계와 같은 차례다. 지형처럼 옮기기만 한다. 지형에 딸린 물체로 두면 지형과 같은 좌표로 심고 지형을 옮길 때 따라간다.\n  게임이 심고 지운 것은 updateFoliage, 땅을 고친 뒤에는 snapFoliage 로 올린다.\n- 물체에 단 빛(light): 점광(point)이나 스포트라이트(spot)다. 이름과 부모를 물체가 주므로 등불을 든 물체를 옮기면 빛이 따라가고, 숨기면 꺼지고, 프리팹 안에 두면 놓은 자리마다 하나씩 켜진다. (유니티의 Light 컴포넌트)\n  스포트라이트는 물체의 -Z 쪽을 비춘다. (glTF 의 KHR_lights_punctual) 물체의 크기는 빛의 범위를 바꾸지 않는다. 모형이나 도형이 있는 물체에도 단다.\n  light 구역의 pointLights 는 이름도 부모도 없는 월드의 빛이다. 둘을 함께 쓸 수 있고, 걸리는 차례는 pointLights 가 앞이다.\n- 카메라와 반사 프로브의 parent: 물체의 이름을 적으면 그 물체를 따라간다. 카메라의 세 자리는 부모의 좌표로 읽고, 반사 프로브는 옮기기만 한다. (상자는 돌거나 커지지 않는다, 유니티와 같다)\n- 저절로 맞추기: 카메라의 fit 은 물체가 화면에 들도록 거리와 보는 곳을 정하고, 그림자는 extent 를 적지 않으면 드리우는 물체를 모두 덮게 맞춘다. 둘 다 클립의 시각에 흔들리지 않는다.\n- 모형 파일: GLB(.glb, .vrm)와 이진 FBX(.fbx). FBX 는 파일의 단위와 축을 풀어 미터와 +Y 위로 놓고, 스킨이 없는 메시도 그린다. 바깥 텍스처는 모형 파일에서 본 상대 경로와 모형 옆에서 찾고, 없으면 그것 없이 그리고 getModelWarningList 로 알린다.\n- VRM 의 툰 재질: isMtoonFollowed 를 켜면 모형 파일의 MToon 재질(1.0 과 0.x)로 그린다. 바깥선과 텍스처의 흐름까지 나온다. 물체나 드로어블에 재질을 적은 것은 그 재질이 먼저다. MToon 이 없는 파일이면 켜도 그대로다.\n- 애니메이션: animation 을 적지 않은 모형은 모형 파일의 기본 자세다. 적으면 그 클립이 update 의 시간만큼 나아간다. isLoop 를 false 로 적으면 끝에서 그 자세로 멈춘다. (다시 돌리려면 time 을 0 으로 고친다)\n- 재질: lit, toon, unlit, skin. isMaterialFollowed 를 켜면 모형 파일의 재질(바탕 그림, 노멀 맵, 빛남, 면과 알파)을 이어받고 적은 칸만 덮는다. 빈 자리에 어떤 모형이 와도 제 그림으로 툰이 된다.\n  재질을 적지 않은 모형은 파일의 재질(LitMaterial), 기본 도형은 흰 Lit 이다.\n- 반사 프로브: faceFiles 를 적지 않은 것은 그릴 때 장면을 찍고, 씬을 고치면 다시 찍는다. (클립이 움직인 것만으로는 다시 찍지 않는다, 움직이는 것까지 비추려면 refresh 를 continuous 로)\n- 색 공간: 씬 파일의 colorSpace 로 그린다. (적지 않으면 gamma) 엔진의 색 공간과 다르면 한 번 알린다. (엔진이 그리는 2D 와 다른 3D 는 이 씬의 값 그대로 맞게 나온다)\n- 품질 단계: 엔진이 있으면 파일에 적지 않은 품질 항목(그림자 해상도 같은 것)은 엔진의 품질 단계를 따른다. 어디서나 똑같아야 하는 값은 파일에 적는다. 엔진이 없는 뷰어는 단계가 없어 늘 같다.\n- 컨텍스트를 잃으면 GPU 자원을 놓고, 되살아나면 문서와 파일로 다시 짓는다. (그동안 draw 는 아무것도 하지 않는다)\n- glTF 2.0 과 같은 뜻: 오른손 좌표와 +Y 위, 회전 쿼터니언 [x, y, z, w], 라디안, 선형 색, 세로 시야각, 스포트라이트의 안팎 각, 빛이 나아가는 쪽, Lit 재질의 인자.\n  다른 것: 이름이 겹치지 않아야 하고(부모와 재질을 이름으로 가리킨다), 카메라는 parent 를 적지 않으면 월드 값이며, 바탕색의 알파는 opacity, 직교 카메라의 orthographicHeight 는 ymag 의 두 배다.\n  빛의 세기는 칸델라가 아니라 엔진의 배다. (light.isEnergyNormalized 를 켜면 바탕색을 π 로 나눠 칸델라와 같은 셈이 된다)",
+						"en": "3D scene. (builds, draws, and saves the camera, light, environment, shadows, toon, post-processing, materials, and objects from one .scene3d.json, the place of a Unity scene file and an Unreal level)\n- The same scene file and the same model file give the same picture in any tool. Teams share one scene file instead of building a viewer each.\n- It is not a new renderer. It assembles ToonRenderer, DrawQueue3D, ShadowMap, ShadowAtlas, EnvironmentMap, PostProcessStack, ScreenOutline, and SkinnedModel as the document says.\n  So the picture is byte for byte the same as one assembled by hand with the same values.\n- The document is the single source. Every function that changes something changes the document and makes the engine objects match it. So toJsonText is the current state, and reading, saving, and reading again gives the same picture.\n  Changes made directly to engine objects (such as getRenderer or getPostProcess) are not carried into the document.\n- Reading: loadFromUrl(url) or createFromFiles(text, file reading function). File paths are seen from the folder that holds the scene file. An empty scene is built with new Scene3D.\n- Changing: sections with setSettings(SceneSection3D.x, values), cameras with setCameraSettings, materials with setMaterialSettings, objects with addObject, removeObject, and findObject.\n  Only the fields that are passed change, and null removes the field and returns it to the initial value. Changes that read files run one at a time in the order they were called, and return a promise that resolves when everything is applied.\n- Drawing: update(elapsed time) and draw() every frame. With one canvas, draw() draws on the whole canvas. Inside an engine scene, attachToView(ToonView3D) draws in the rectangle of a node.\n- A section that is not written is not used. (postProcess, screenOutline, shadow, fog, the sky and file of the environment) Writing an empty object turns it on with the initial values of the engine.\n- Slot (isSlot): an object left empty so a model can be swapped in. With fit, the default pose of the model is sized to that size and the middle of its floor is placed at the position of the object, so a model made in centimeters and one made in meters stand at the same size.\n- Prefab (prefab): an object that places the objects of another scene file as a whole. The same file can be placed any number of times, only its path remains when saved, and when the original file changes they all change with it. (Unity prefab)\n  What you change per placement is the position, visibility, tag, and userData of that object. Inner objects are only found by the name \"placed object/inner object\" and read. Prefabs inside the file are read too, and a loop that points to itself is reported and blocked.\n  Sections of that file such as cameras, lights, and environment are not read. Paths of models and textures are resolved from the folder of the prefab file.\n- Terrain (terrain): heights and layer weights are in the terrain file (TerrainData.writeBytes), and the values, pictures, and material type of the layers are written in the scene file. The position of the object is where the first point (corner) of the terrain is placed.\n  A terrain can only be moved. Writing rotation or scale is reported and blocked. Even if the parent is rotated or scaled, the terrain is placed upright at its own size at the position the parent moved it to, and objects attached to the terrain are computed from that position too. (same as Unity Terrain)\n  The ground height is read with SceneObject3D.readTerrainHeight, and what was edited with a brush is uploaded with updateTerrainHeights, updateTerrainWeights, and updateTerrainHoles.\n- Foliage (foliage): planted grass and trees. The placed positions, the placement settings of each type and the level distances are in the foliage file (FoliageData.writeBytes). What to draw for each type (a model file, a grass tuft or crossed planes, and materials), the wind and the surface to plant on are written in the scene file.\n  types and levels are in the same order as the types and levels of the foliage data. Like terrain, it can only be moved. As a child of the terrain, it is planted in the coordinates of the terrain and follows when the terrain moves.\n  After the game plants or erases, call updateFoliage. After changing the ground, call snapFoliage.\n- Light attached to an object (light): a point light (point) or a spotlight (spot). The object gives it its name and parent, so moving an object that holds a lamp moves the light, hiding it turns the light off, and inside a prefab one light turns on for each placement. (Unity's Light component)\n  A spotlight shines toward the object's -Z side. (glTF's KHR_lights_punctual) The object's scale does not change the light's range. A light can also be attached to an object that has a model or a shape.\n  pointLights in the light section are world lights without a name or a parent. Both can be used together, and pointLights are applied first.\n- parent of cameras and reflection probes: write the name of an object to follow that object. The three positions of a camera are read in the parent's coordinates, and a reflection probe only moves. (its box does not rotate or scale, the same as Unity)\n- Automatic fitting: the fit of a camera sets the distance and the target so the object is in view, and a shadow without extent is fitted to cover every caster. Neither is shaken by the time of a clip.\n- Model files: GLB (.glb, .vrm) and binary FBX (.fbx). For FBX, the units and axes in the file are resolved to meters and +Y up, and meshes without a skin are drawn too. External textures are looked up at the relative path seen from the model file and next to the model. One that is not found is left out and reported by getModelWarningList.\n- VRM toon materials: with isMtoonFollowed on, it draws with the MToon materials of the model file (1.0 and 0.x). Outlines and texture scrolling come out too. A material written on the object or a drawable comes first. For a file without MToon, turning it on changes nothing.\n- Animation: a model without animation stays in the default pose of the model file. With it, the clip advances by the time given to update. Write isLoop as false to stop at the pose at the end. (to play it again, change time to 0)\n- Materials: lit, toon, unlit, skin. With isMaterialFollowed on, it inherits the material of the model file (base image, normal map, emission, faces and alpha) and only the fields that are written cover it. Whatever model comes to a slot becomes toon with its own picture.\n  A model without a written material uses the material of the file (LitMaterial), and a primitive shape is a white Lit.\n- Reflection probes: one without faceFiles photographs the scene when drawing and photographs it again when the scene changes. (a moving clip alone does not photograph again, set refresh to continuous to reflect moving things)\n- Color space: it draws in the colorSpace of the scene file. (gamma when omitted) If it differs from the color space of the engine a notice is shown once. (a 3D scene that differs from the 2D that the engine draws comes out right with this scene's value as it is)\n- Quality levels: when there is an engine, quality items that the file does not state (such as the shadow resolution) follow the quality level of the engine. Values that must be the same everywhere are written in the file. A viewer without an engine has no level and is always the same.\n- When the context is lost, GPU resources are released, and when it comes back they are rebuilt from the document and the files. (draw does nothing in between)\n- Same meaning as glTF 2.0: right handed coordinates with +Y up, rotation quaternions [x, y, z, w], radians, linear colors, vertical field of view, inner and outer angles of a spot light, the way the light travels, the parameters of the Lit material.\n  Differences: names must not repeat (parents and materials are referenced by name), a camera uses world values unless it has a parent, the alpha of the base color is opacity, and orthographicHeight of an orthographic camera is twice ymag.\n  The light intensity is a multiplier of the engine, not candela. (with light.isEnergyNormalized on the background color is divided by π and it matches candela)"
 					},
 					"examples": [
 						{
@@ -162268,7 +163521,7 @@
 							],
 							"description": {
 								"ko": "물체의 이름 바꾸기. (딸린 물체와 카메라와 반사 프로브의 parent, 카메라의 fit.object 가 따라 바뀐다, 화면은 그대로)\n- \"house/door\" 처럼 놓은 프리팹 안의 물체를 가리키던 칸도 앞의 이름이 따라 바뀐다.\n- 구운 라이트맵은 구울 때의 이름으로 찾으므로, 라이트맵이 걸린 씬이면 앞의 이름을 lightmapName 에 적어 둔다.",
-								"en": ""
+								"en": "Renames an object. (the parent of attached objects, cameras and reflection probes and fit.object of cameras change with it, the picture stays the same)\n- For fields that pointed to an object inside a placed prefab, like \"house/door\", the leading name is changed along with it.\n- A baked lightmap is found by the name at baking time, so for a scene with a lightmap, the previous name is written in lightmapName."
 							},
 							"since": "0.4.5",
 							"source": "src/graphics3d/scene3d.js",
@@ -162907,6 +164160,179 @@
 					]
 				}
 			]
+		},
+		{
+			"name": "graphics3d/sceneerror3d",
+			"summary": {
+				"ko": "3D 씬의 오류. (Scene3D 와 씬의 충돌과 길 찾기가 던진다, 러스트 판 src/graphics3d/sceneerror3d.rs 와 같은 코드)",
+				"en": "Errors of a 3D scene. (thrown by Scene3D and by the scene's collision and navigation, the same codes as src/graphics3d/sceneerror3d.rs of the Rust version)"
+			},
+			"classes": [
+				{
+					"name": "SceneError3D",
+					"summary": {
+						"ko": "3D 씬의 오류. (Scene3D 와 씬의 충돌과 길 찾기가 던진다, 러스트 판 src/graphics3d/sceneerror3d.rs 와 같은 코드)\n- 글(text, message)은 콘솔에 적는 한국어다. 다른 언어로 보이거나 까닭마다 달리 다루려면 code 로 가르고 nameList 와 pathList 로 글을 짓는다. (SceneObject3D.getModelWarningList 의 칸과 같다)\n- 칸의 값이 틀린 것. (pathList 는 그 칸의 자리 하나, objects[2].mesh.width 꼴)\n  numberExpected (수), booleanExpected, textExpected, fileExpected (파일의 경로), amountExpected (0 ~ 1 의 수나 true, false), drawableExpected (드로어블의 이름이나 번호), arrayExpected, objectExpected, numberArrayExpected, weightsExpected (이름마다 수),\n  textureExpected, vectorExpected (nameList 는 수의 개수), choiceExpected (고를 값들), positiveNumberExpected, minimumNumberExpected (가장 작은 값), numberRangeExpected (가장 작은 값과 큰 값), integerRangeExpected (같다), positiveVectorExpected (개수),\n  itemCountExpected (가장 많은 수), colorExpected (\"#rrggbb\"), foliageColliderExpected (심은 것의 충돌에 크기가 없음), foliageLevelExpected (단계에 모형이나 도형 하나가 없음).\n- 칸들이 서로 맞지 않는 것. (pathList 는 그 물체나 칸)\n  meshWithModel, excludedWithPrefab, excludedWithTerrain, excludedWithFoliage (nameList 는 함께 적지 못하는 칸), colliderOnPrefab, colliderOnFoliage, colliderOnTerrain, heightFieldWithoutTerrain, colliderSizeMissing, terrainRotated, terrainScaled, foliageRotated, foliageScaled,\n  areaRepeated (구역의 번호), fogIncomplete (빠진 칸), nameMissing, nameRepeated (이름), parentMissing (부모의 이름), parentCycle (물체의 이름), cameraMissing (이름), objectMissing (이름), materialMissing (재질의 이름), materialInUse (물체와 재질).\n- 파일. fileNotJson (까닭), fileNotScene, versionInvalid, versionTooNew (읽는 판과 파일의 판), fileUnreadable, textureUnreadable, modelUnreadable, modelToonUnreadable, terrainUnreadable, foliageUnreadable, prefabUnreadable, navigationUnreadable (모두 pathList 가 그 파일, cause 가 안쪽의 까닭),\n  asciiFbx, unknownFormat (modelUnreadable 의 cause), prefabCycle (pathList 가 도는 차례), prefabReadOnly (물체나 재질의 이름과 원본 파일), navigationFileMissing.\n- 충돌. (nameList 는 물체의 이름) colliderFlat (배율에 눌림), convexHullFailed, triangleMeshFailed, colliderUnmeasured (모형에 메시가 없음).",
+						"en": "Errors of a 3D scene. (thrown by Scene3D and by the scene's collision and navigation, the same codes as src/graphics3d/sceneerror3d.rs of the Rust version)\n- The text (text, message) is Korean written to the console. To show it in another language or to handle each cause differently, branch on code and build the text with nameList and pathList. (the same fields as in SceneObject3D.getModelWarningList)\n- A field has a wrong value. (pathList holds the one location of that field, in the form objects[2].mesh.width)\n  numberExpected (number), booleanExpected, textExpected, fileExpected (path of a file), amountExpected (a number from 0 to 1, or true or false), drawableExpected (name or number of a drawable), arrayExpected, objectExpected, numberArrayExpected, weightsExpected (a number for each name),\n  textureExpected, vectorExpected (nameList is the count of numbers), choiceExpected (the values to choose from), positiveNumberExpected, minimumNumberExpected (the smallest value), numberRangeExpected (the smallest and largest values), integerRangeExpected (same), positiveVectorExpected (count),\n  itemCountExpected (the maximum count), colorExpected (\"#rrggbb\"), foliageColliderExpected (the collider of a foliage instance has no size), foliageLevelExpected (a level lacks a model or a shape).\n- Fields do not agree with each other. (pathList holds that object or field)\n  meshWithModel, excludedWithPrefab, excludedWithTerrain, excludedWithFoliage (nameList holds the fields that cannot be written together), colliderOnPrefab, colliderOnFoliage, colliderOnTerrain, heightFieldWithoutTerrain, colliderSizeMissing, terrainRotated, terrainScaled, foliageRotated, foliageScaled,\n  areaRepeated (number of the area), fogIncomplete (the missing field), nameMissing, nameRepeated (name), parentMissing (name of the parent), parentCycle (name of the object), cameraMissing (name), objectMissing (name), materialMissing (name of the material), materialInUse (object and material).\n- Files. fileNotJson (cause), fileNotScene, versionInvalid, versionTooNew (the version that is read and the version of the file), fileUnreadable, textureUnreadable, modelUnreadable, modelToonUnreadable, terrainUnreadable, foliageUnreadable, prefabUnreadable, navigationUnreadable (for all of these pathList holds the file and cause holds the inner cause),\n  asciiFbx, unknownFormat (cause of modelUnreadable), prefabCycle (pathList holds the order of the cycle), prefabReadOnly (name of the object or material and the source file), navigationFileMissing.\n- Collision. (nameList holds the name of the object) colliderFlat (flattened by the scale), convexHullFailed, triangleMeshFailed, colliderUnmeasured (the model has no mesh)."
+					},
+					"examples": [
+						{
+							"title": {
+								"ko": "오류를 화면의 언어로 보이기",
+								"en": "Showing errors in the language of the screen"
+							},
+							"code": "import { Scene3D, SceneError3D } from \"./vanilla.js\";\nconst context = document.createElement(\"canvas\").getContext(\"webgl2\");\nconst text = JSON.stringify({ kind: \"scene3d\", version: 1, objects: [{ name: \"ramp\", mesh: { type: \"wedge\", width: -1 } }] });\ntry {\n\tawait Scene3D.createFromFiles(context, text, async () => new Uint8Array(0));\n}\ncatch (error) {\n\tconst isSize = error instanceof SceneError3D && error.code === \"positiveNumberExpected\";\n\tconsole.log(isSize ? `${error.pathList[0]} must be greater than 0` : error.message);\n}",
+							"language": "javascript"
+						}
+					],
+					"extends": "System.Error",
+					"counterpart": {
+						"engine": "vanilla-engine",
+						"module": "graphics3d/sceneerror3d",
+						"class": "SceneError3D"
+					},
+					"members": [
+						{
+							"kind": "field",
+							"name": "code",
+							"signature": "code",
+							"params": [],
+							"returns": {
+								"type": "string",
+								"description": {
+									"ko": "",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "무엇이 틀렸는지의 코드.",
+								"en": "The code for what is wrong."
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/sceneerror3d.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "graphics3d/sceneerror3d",
+								"class": "SceneError3D",
+								"name": "code"
+							}
+						},
+						{
+							"kind": "field",
+							"name": "nameList",
+							"signature": "nameList",
+							"params": [],
+							"returns": {
+								"type": "Array<string>",
+								"description": {
+									"ko": "",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "이름과 값들. (코드마다 뜻이 다르다, 위의 목록)",
+								"en": "Names and values. (the meaning differs by code, see the list above)"
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/sceneerror3d.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "graphics3d/sceneerror3d",
+								"class": "SceneError3D",
+								"name": "name_list"
+							}
+						},
+						{
+							"kind": "field",
+							"name": "pathList",
+							"signature": "pathList",
+							"params": [],
+							"returns": {
+								"type": "Array<string>",
+								"description": {
+									"ko": "",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "씬 파일의 칸이나 파일의 자리들.",
+								"en": "Locations of fields in the scene file, or of files."
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/sceneerror3d.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "graphics3d/sceneerror3d",
+								"class": "SceneError3D",
+								"name": "path_list"
+							}
+						},
+						{
+							"kind": "field",
+							"name": "text",
+							"signature": "text",
+							"params": [],
+							"returns": {
+								"type": "string",
+								"description": {
+									"ko": "",
+									"en": ""
+								}
+							},
+							"description": {
+								"ko": "콘솔에 적는 글. (message 와 같다)",
+								"en": "The text written to the console. (same as message)"
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/sceneerror3d.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "graphics3d/sceneerror3d",
+								"class": "SceneError3D",
+								"name": "text"
+							}
+						},
+						{
+							"kind": "constructor",
+							"name": "constructor",
+							"signature": "constructor(code, text, { nameList = [], pathList = [], cause = undefined } = {})",
+							"params": [
+								{
+									"name": "code",
+									"type": "string",
+									"description": {
+										"ko": "코드.",
+										"en": "The code."
+									}
+								},
+								{
+									"name": "text",
+									"type": "string",
+									"description": {
+										"ko": "콘솔에 적는 글.",
+										"en": "The text written to the console."
+									}
+								},
+								{
+									"name": "{ nameList",
+									"type": "{ nameList?: Array<string | number>, pathList?: Array<string>, cause?: any }",
+									"description": {
+										"ko": "이름들, 자리들, 안쪽의 까닭. (cause 는 자바스크립트 Error 의 칸 그대로)",
+										"en": "Names, locations, and the inner cause. (cause is the field of the JavaScript Error as it is)"
+									}
+								}
+							],
+							"description": {
+								"ko": "생성.",
+								"en": "Constructor."
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/sceneerror3d.js"
+						}
+					]
+				}
+			],
+			"functions": [],
+			"enums": []
 		},
 		{
 			"name": "misc/graphicsqualitygovernor",

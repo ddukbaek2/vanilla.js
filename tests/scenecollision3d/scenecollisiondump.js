@@ -123,6 +123,18 @@ export async function writeSceneCollisionDump(E, webGL2RenderingContext) {
 	woods.updateFoliage();
 	synchronize("sculpted");
 
+	// 지형에 구멍 뚫기. (충돌과 길 찾기와 지문이 따라온다)
+	ground.updateTerrainHoles(ground.getTerrainData().paintHoles({ x: 22, z: 14, radius: 4 }));
+	synchronize("holed");
+	writeNavigation(E, lineList, "holed", navigation);
+
+	// 지형의 크기와 해상도 바꾸기. (모양과 구멍은 제자리, 심은 것은 새 땅에 붙는다)
+	const terrainData = ground.getTerrainData();
+	const wideData = terrainData.createResized({ resolution: (terrainData.getResolution() - 1) * 2 + 1, width: terrainData.getWidth() * 1.5, depth: terrainData.getDepth() * 1.5, isStretched: false, heightScale: 1.25 });
+	lineList.push(`resized ${ground.setTerrainData(wideData)} ${ground.getTerrainData().getResolution()} ${ground.getTerrain().getTriangleCount()} ${ground.setTerrainData(E.TerrainData.create({ layerCount: 16 }))}`);
+	woods.snapFoliage();
+	synchronize("resized");
+
 	// 프리팹의 원본 바꾸기.
 	const hutText = new TextDecoder().decode(await readFixtureFile("hut.scene3d.json")).replace(`"width": 3,`, `"width": 4,`);
 	await scene.reloadPrefab("hut.scene3d.json", new TextEncoder().encode(hutText));

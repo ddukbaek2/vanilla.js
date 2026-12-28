@@ -347,7 +347,7 @@ When it opens, pick one of seven scene templates: Empty, Studio, Outdoor, Terrai
 
 ### Placing objects
 
-- Drag primitives, lights, cameras and models from the assets panel into the viewport. A preview rests on the floor or on other objects, and the object is created where you drop it. Drag a material onto an object to assign it.
+- Drag primitives, lights, cameras and models from the assets panel into the viewport. A preview rests on the floor or on other objects, and the object is created where you drop it. Clicking a card puts the object on the floor in the middle of the view. Drag a material onto an object to assign it.
 - Drop model files (`.glb`, `.vrm`, binary `.fbx`) on the window. Once imported, a model can be placed many times from the assets panel. If an FBX uses external textures, drop those with it. Textures that are not found are named in the status bar, and the model reloads when you drop them later.
 - A model whose longest side is over 40 or under 0.05 is placed at a power-of-ten scale, and the editor tells you so.
 - A VRM you place is drawn with the toon materials (MToon) in its file. Turn this off under "Model" in the inspector. A VRM in a scene saved earlier looks the same until you turn it on.
@@ -381,7 +381,7 @@ On a Mac, `Cmd` also works in place of `Ctrl`. The remaining shortcuts are liste
 
 ![The Scene Editor with the terrain template open, raising a hill with the brush](../images/tool-scene-terrain.webp)
 
-Choose "Create Terrain" in the Add menu or the terrain in the assets panel, and the editor asks for the size and resolution. About one meter between points suits ground you walk on. The size and resolution cannot be changed later. Dropping a saved `.terrain` file on the window also makes a terrain.
+Choose "Create Terrain" in the Add menu or the terrain in the assets panel, and the editor asks for the size and resolution. About one meter between points suits ground you walk on. You can change the size and resolution later. Dropping a saved `.terrain` file on the window also makes a terrain.
 
 Select the terrain and press `B` for the brush. The round mark on the ground shows where the brush reaches: full strength up to the inner circle, then weaker toward the edge. One stroke is one undo step.
 
@@ -392,12 +392,15 @@ Select the terrain and press `B` for the brush. The round mark on the ground sho
 | `3` | Level to the height you press on. `Shift`-click picks a height to keep using |
 | `4` | Noise. Hold `Shift` to invert |
 | `5` | Paint the selected layer |
+| `6` | Cut holes. Hold `Shift` to fill them |
 | `[`, `]` | Brush size |
 | `-`, `=` | Strength |
 | `,`, `.` | Edge falloff |
 
 - Pick a layer from the cards in the inspector. A new terrain has grass, dirt and rock, and you can have up to sixteen. Drop an image on the list to add a layer, or on a card to use it as the texture of that layer. If the file name says it is a normal map, it goes into the normal slot.
 - When you remove a layer, the remaining layers show in its place.
+- Use holes for the entrance to a cave or a basement. Characters fall through them, the NavMesh leaves them empty, and whatever is planted there is removed with them. Holes are cut in steps of the distance between points, so cover the edge with primitives or rocks.
+- "Resize Terrain" in the inspector changes the size, resolution and height range while keeping the landscape. Choose whether to extend or cut the ground as it is, or to stretch it to the new size. Planted foliage snaps to the new ground, and what falls outside is removed.
 - Under "Terrain Material" choose PBR or toon, and turn on height blend and triplanar mapping.
 - Primitives, models and prefabs you drag in rest on the terrain. Dropping with `End` also lands on it.
 
@@ -405,7 +408,7 @@ Select the terrain and press `B` for the brush. The round mark on the ground sho
 
 ![The Scene Editor planting trees on terrain with the foliage brush: the brush mark, and the brush and type cards on the right](../images/tool-scene-foliage.webp)
 
-Press `P` for the foliage brush. When the scene has no foliage, the editor makes one on the selected object or the terrain, and when there is no ground it makes a terrain first. New foliage comes with grass, flowers, a bush, a broadleaf tree, a conifer and a rock. One stroke is one undo step.
+Press `P` for the foliage brush. When the scene has no foliage, the editor makes one on the terrain, or on the selected object when there is no terrain. With neither, it makes a terrain first. New foliage comes with grass, flowers, a bush, a broadleaf tree, a conifer and a rock. One stroke is one undo step.
 
 | Key | Action |
 | --- | --- |
@@ -424,6 +427,8 @@ Press `P` for the foliage brush. When the scene has no foliage, the editor makes
 - Under "Shape and LODs" set the end distance of each LOD, the shadow distance and the wind influence. Built-in grass also has blade height, blade count and colors. Beyond the end distance of the last LOD, what you plant is not drawn, and the label next to the brush says so.
 - A type with "Density Scaling" on, under "Shape and LODs", is drawn thinner when the game runs at low quality. It is on for the built-in grass and flowers, and off for bushes, trees and rocks.
 - "Fill Surface" plants the selected types everywhere the placement allows, up to 60,000 of each type.
+- To clear the grass where you placed a house, a path or a rock, select the object and press "Clear Foliage Under". Set the clearance height and the margin while watching how many will be removed. Grass under high eaves or bridges stays.
+- After painting a path over planted ground, press "Remove Misplaced" on the foliage. It removes everything that no longer meets its placement rules. To clear grass from a path, the terrain layer of the grass has to be set to grass.
 - When you sculpt the terrain, planted foliage follows the ground, and one undo brings both back. After moving an object that serves as the surface, press "Snap to Surface".
 
 ### Colliders and NavMesh

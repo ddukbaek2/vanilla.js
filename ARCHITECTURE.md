@@ -30,7 +30,7 @@ src/graphics3d/            # 3D (WebGL2): FbxLoader, SkinnedModel, LitMaterial, 
                            #     AmbientOcclusionEffect, SubsurfaceScatteringEffect (FullscreenPass 는 core),
                            #     LightEnvironment, EnvironmentMap(HdrImage, SphericalHarmonics, ProceduralSky, cubemapfilter, skyrenderer),
                            #     ReflectionProbeGroup, LightProbeGroup(probecapture), Lightmap 과 LightmapBake(구운 빛), LightBakeScene(굽는 도구에 줄 자료),
-                           #     Scene3D(씬 파일 .scene3d.json, scene3ddocument, scene3dsettings, scene3dbounds)
+                           #     Scene3D(씬 파일 .scene3d.json, scene3ddocument, scene3dsettings, scene3dbounds, sceneerror3d)
 src/graphics3d/toon/       # 툰 3D: MeshBuilder, glbmeshreader, ToonRenderer, ToonLightSet, ToonMaterial,
                            #     ToonDrawQueue, ToonScreenOutline, ToonVfx, ToonPostProcess, ToonView3D
 src/physics3d/             # 3D 강체 물리: PhysicsWorld3D, Body3D, Shape3D(공, 캡슐, 상자, 다면체, 메시, 높이판), Joint3D, CharacterController3D, PhysicsDebugDraw3D
@@ -373,6 +373,7 @@ Scene3D (scene3d.js) ── 문서(JSON)를 쥐고 엔진 객체를 문서대로
 ├── scene3ddocument.js ── 꼴의 표, 살피기, 글 쓰기, 상대 경로 (GL 없음)
 ├── scene3dsettings.js ── 씬 파일의 값을 엔진 객체에 거는 자리 (처음 값은 갓 지은 엔진 객체에서 읽는다)
 ├── scene3dbounds.js ── 경계 상자와 저절로 맞추기 (GL 없음)
+├── sceneerror3d.js ── 던지는 오류(SceneError3D). 글은 한국어 그대로이고, 코드와 이름과 칸의 자리로 다른 언어의 글을 짓는다
 ├── scene3dfbx.js ── 모형 파일의 꼴 가르기, FBX 의 단위와 축과 스킨 없는 메시와 바깥 텍스처를 씬의 약속으로 (GL 없음)
 ├── ToonRenderer, DrawQueue3D, Camera3D, ShadowMap, ShadowAtlas, EnvironmentMap, PostProcessStack, ScreenOutline, LightmapBake, LightProbeGroup, ReflectionProbeGroup
 └── SceneObject3D ── 물체의 손잡이 (모형은 SkinnedModel 인스턴스, 기본 도형은 MeshBuilder)

@@ -14,7 +14,8 @@ import { readViewerText } from "./viewertext.js";
 //==============================================================================
 // 전역 상수 목록.
 //==============================================================================
-export const TERRAIN_BRUSH_LIST = ["raise", "smooth", "level", "noise", "paint"]; // 붓의 갈래. (글 이름 "brush.이름", 아이콘 이름 "brushRaise" 꼴)
+export const TERRAIN_BRUSH_LIST = ["raise", "smooth", "level", "noise", "paint", "hole"]; // 붓의 갈래. (글 이름 "brush.이름", 아이콘 이름 "brushRaise" 꼴)
+const BRUSH_STROKE_TABLE = { paint: { kind: "weights", label: "terrainPaint" }, hole: { kind: "holes", label: "terrainHole" } }; // 높이가 아닌 것을 고치는 붓. (고치는 값과 되돌리기의 이름)
 export const BRUSH_RADIUS_RANGE = [0.25, 500]; // 미터.
 const STAMP_SPACING = 0.25; // 끄는 동안 찍는 간격. (반지름의 배수)
 const MAXIMUM_STAMP_COUNT = 12; // 한 프레임에 찍는 수. (빠르게 끌면 간격을 벌린다)
@@ -106,7 +107,7 @@ export class TerrainTool extends ViewportTool {
 	#findHit(pointer) {
 		const viewport = this.getViewport();
 		const name = this.getTerrainName();
-		const hit = name !== null ? viewport.getPicker().pickTerrain(name, createScreenRay(viewport.getFrame(), pointer.x, pointer.y)) : null;
+		const hit = name !== null ? viewport.getPicker().pickTerrain(name, createScreenRay(viewport.getFrame(), pointer.x, pointer.y), true) : null;
 		return hit !== null ? { name: name, x: hit.point[0], y: hit.point[1], z: hit.point[2] } : null;
 	}
 
@@ -138,11 +139,11 @@ export class TerrainTool extends ViewportTool {
 			this.getViewport().notifyStateChanged();
 			return true;
 		}
-		const isPainting = this.#settings.brush === "paint";
-		if (isPainting) {
+		if (this.#settings.brush === "paint") {
 			this.#prepareLayer(hit.name);
 		}
-		const data = document.beginTerrainStroke(hit.name, !isPainting, isPainting ? "terrainPaint" : "terrainSculpt");
+		const { kind, label } = this.#settings.brush in BRUSH_STROKE_TABLE ? BRUSH_STROKE_TABLE[this.#settings.brush] : { kind: "heights", label: "terrainSculpt" };
+		const data = document.beginTerrainStroke(hit.name, kind, label);
 		if (data === null) {
 			return false;
 		}
@@ -233,6 +234,9 @@ export class TerrainTool extends ViewportTool {
 			case "noise": {
 				return data.addHeightNoise(create(strength * noiseSize * NOISE_RATE * seconds * (this.#isShiftHeld ? -1 : 1)), noiseSize, NOISE_SEED);
 			}
+			case "hole": {
+				return data.paintHoles(create(1), !this.#isShiftHeld);
+			}
 			default: {
 				return data.paintLayer(create(readShare(PAINT_RATE)), layerIndex);
 			}
@@ -252,8 +256,8 @@ export class TerrainTool extends ViewportTool {
 		const position = this.#readPosition(hit.name);
 		const data = viewport.getDocument().readTerrainData(hit.name);
 		const readHeight = (x, z) => data.contains(x - position.x, z - position.z) ? data.readHeight(x - position.x, z - position.z) + position.y : null;
-		const outerRing = readBrushRing(viewport.getFrame(), hit, radius, readHeight, (ray) => viewport.getPicker().pickTerrain(hit.name, ray));
-		const innerRing = falloff > 0.02 && falloff < 0.98 ? readBrushRing(viewport.getFrame(), hit, radius * (1 - falloff), readHeight, null) : null;
+		const outerRing = readBrushRing(viewport.getFrame(), hit, radius, readHeight, (ray) => viewport.getPicker().pickTerrain(hit.name, ray, true));
+		const innerRing = brush !== "hole" && falloff > 0.02 && falloff < 0.98 ? readBrushRing(viewport.getFrame(), hit, radius * (1 - falloff), readHeight, null) : null;
 		context.save();
 		context.lineCap = "round";
 		context.lineJoin = "round";

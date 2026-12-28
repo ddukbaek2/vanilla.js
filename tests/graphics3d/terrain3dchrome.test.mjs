@@ -4,6 +4,7 @@
 // - 2. 단계: 가까운 조각이 멀리 있는 조각보다 곱고, 허락하는 어긋남이 0 이면 모두 가장 곱다. 단계가 섞인 화면의 높이는 허락한 화소 안에 든다.
 // - 3. 편집: 닿는 조각만 다시 올리고, 고친 뒤의 화면이 새로 지은 지형의 화면과 바이트까지 같다. 무게 그림도 같다.
 // - 4. 컬링과 그림자: 화면 밖의 조각은 그리지 않고, 언덕의 그림자가 땅에 진다. 옮긴 지형도 같다.
+// - 5. 구멍: 뚫린 칸으로 바탕이 보이고, 단계가 거친 거리에서도 구멍의 모양이 그대로이며, 고친 지형과 새로 지은 지형의 화면이 같고, 메우면 처음 화면이다. 그림자도 뚫린다.
 //   puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
 //==============================================================================
 import fs from "node:fs";
@@ -210,6 +211,61 @@ try {
 		const awayCamera = createCamera([64, 70, 500], [64, 70, 900]);
 		draw(freshTerrain, awayCamera);
 		output.awayDrawnCount = renderer.getFrameStatistics().drawnObjectCount;
+
+		// 5. 구멍. (위에서 내려다본 화면, 멀리서는 단계가 거칠어진다)
+		const holeData = TerrainData.create({ resolution: 129, width: 128, depth: 128 });
+		const holeTerrain = new Terrain3D(renderer, holeData, { patchSize: 32, pixelError: 8 });
+		const holeCamera = createCamera([64, 60, 64], [64, 0, 64]);
+		const farHoleCamera = createCamera([64, 900, 64], [64, 0, 64], Math.PI / 24);
+		const solidPixels = draw(holeTerrain, holeCamera);
+		output.solidBackground = countBackground(solidPixels);
+		output.holePatchCount = holeTerrain.updateHoles(holeData, holeData.paintHoles({ x: 64, z: 64, radius: 6 }));
+		const cellHoleCount = holeData.getHoles().reduce((sum, hole) => sum + hole, 0);
+		const holePixels = draw(holeTerrain, holeCamera);
+		output.holeBackground = countBackground(holePixels);
+		output.expectedHoleBackground = cellHoleCount * (HEIGHT / (2 * 60 * Math.tan(Math.PI / 6))) ** 2;
+		draw(holeTerrain, createCamera([64, 3000, 64], [64, 0, 64]));
+		output.holeLevels = [holeTerrain.getPatchLevel(1, 1), holeTerrain.getPatchLevel(0, 1), holeTerrain.getPatchLevel(0, 0)].join();
+		output.farHoleBackground = countBackground(draw(holeTerrain, farHoleCamera));
+		const freshHoleTerrain = new Terrain3D(renderer, holeData, { patchSize: 32, pixelError: 8 });
+		output.holeFreshDifference = countDifferent(holePixels, draw(freshHoleTerrain, holeCamera));
+		// 조각 하나를 모두 뚫은 것.
+		holeData.writeHoles({ column: 32, row: 32, columnCount: 32, rowCount: 32 }, new Uint8Array(1024).fill(1));
+		freshHoleTerrain.updateHoles(holeData);
+		draw(freshHoleTerrain, holeCamera);
+		output.fullHoleDrawnDifference = renderer.getFrameStatistics().drawnObjectCount;
+		holeData.writeHoles({ column: 0, row: 0, columnCount: 128, rowCount: 128 }, new Uint8Array(128 * 128));
+		output.filledPatchCount = holeTerrain.updateHoles(holeData, { column: 0, row: 0, columnCount: 128, rowCount: 128 });
+		output.filledDifference = countDifferent(solidPixels, draw(holeTerrain, holeCamera));
+		// 그림자: 땅 위에 뜬 판의 그림자가 구멍 자리만큼 뚫린다.
+		const floorTerrain = new Terrain3D(renderer, holeData, { patchSize: 32 });
+		const roofData = TerrainData.create({ resolution: 33, width: 32, depth: 32 });
+		const roofTerrain = new Terrain3D(renderer, roofData, { patchSize: 32 });
+		roofTerrain.setPosition(48, 20, 48);
+		const drawRoofShadow = () => {
+			queue.clear();
+			roofTerrain.addToDrawQueue(queue, holeCamera, HEIGHT);
+			queue.drawShadows(renderer, shadowMap);
+			queue.clear();
+			floorTerrain.addToDrawQueue(queue, holeCamera, HEIGHT, { castsShadow: false });
+			target.bind();
+			gl.depthMask(true);
+			gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+			queue.draw(renderer, holeCamera);
+			const pixels = new Uint8Array(WIDTH * HEIGHT * 4);
+			target.resolve();
+			gl.bindFramebuffer(gl.FRAMEBUFFER, target.getResolveFramebuffer());
+			gl.readPixels(0, 0, WIDTH, HEIGHT, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+			return pixels;
+		};
+		renderer.setShadow(shadowMap, 1);
+		const roofShadowPixels = drawRoofShadow();
+		roofTerrain.updateHoles(roofData, roofData.paintHoles({ x: 16, z: 16, radius: 5 }));
+		output.shadowHoleDifference = countDifferent(roofShadowPixels, drawRoofShadow());
+		renderer.setShadow(null);
+		for (const terrain of [holeTerrain, freshHoleTerrain, floorTerrain, roofTerrain]) {
+			terrain.destroy();
+		}
 		for (const terrain of [roughTerrain, editTerrain, freshTerrain]) {
 			terrain.destroy();
 		}
@@ -250,5 +306,15 @@ checkEqual(result.movedDifference, 0, "지형과 카메라를 같이 옮기면 �
 checkEqual(result.worldHeightDifference, 16, "월드 높이");
 checkEqual(result.worldHitDifference, 0, "월드 광선");
 checkEqual(result.awayDrawnCount, 0, "등진 지형은 그리지 않는다");
+checkEqual(result.solidBackground, 0, "구멍이 없는 땅");
+checkEqual(result.holePatchCount, 4, "네 조각이 만나는 곳의 구멍");
+check(Math.abs(result.holeBackground - result.expectedHoleBackground) < result.expectedHoleBackground * 0.03, "뚫린 넓이 (" + result.holeBackground + ", " + result.expectedHoleBackground + ")");
+checkEqual(result.holeLevels, "0,0,1", "구멍이 있는 조각과 맞닿은 조각은 가장 곱다");
+check(result.farHoleBackground > 0, "멀리서도 구멍이 보인다");
+checkEqual(result.holeFreshDifference, 0, "뚫은 지형은 새로 지은 지형과 같은 화면");
+checkEqual(result.fullHoleDrawnDifference, 15, "모두 뚫린 조각은 그리지 않는다");
+checkEqual(result.filledPatchCount, 4, "메운 조각");
+checkEqual(result.filledDifference, 0, "메우면 처음 화면");
+check(result.shadowHoleDifference > 100, "그림자도 뚫린다 (" + result.shadowHoleDifference + ")");
 checkEqual(result.error, 0, "GL 오류 없음");
 finish("terrain3d 크롬");

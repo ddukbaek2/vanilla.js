@@ -69,7 +69,7 @@ export class SceneDocument {
 	/** @private @type { Set<string> } */ #bundledFileSet; // 도구에 들어 있고 아직 디스크에 쓰지 않은 파일.
 	/** @private @type { WeakMap<object, number> } */ #terrainRevisionTable; // TerrainData → 높이를 고친 횟수.
 	/** @private @type { number } */ #editVersionCount;
-	/** @private @type { object | null } */ #terrainStroke; // 누르고 있는 붓질. ({ label, path, data, isHeight, snapshot, region, foliageTable })
+	/** @private @type { object | null } */ #terrainStroke; // 누르고 있는 붓질. ({ label, path, data, kind, snapshot, region, foliageTable })
 	/** @private @type { object | null } */ #foliageStroke; // 심고 지우는 붓질. ({ label, name, data, changeStack, typeStep })
 	/** @private @type { Map<string, Uint8Array> } */ #engineBytesTable; // 엔진이 그 경로에서 읽었을 바이트. (다른 바이트로 바꿀 때만 새 파일이라고 알린다)
 	/** @private @type { Array<string> } */ #selection; // 고른 것의 번호표. ("object:이름", 마지막이 기준)
@@ -397,11 +397,11 @@ export class SceneDocument {
 	//==============================================================================
 	/**
 	 * @param { string } name - 지형 물체의 이름.
-	 * @param { boolean } isHeight - 높이를 고치면 true, 레이어 무게면 false.
+	 * @param { string } kind - 고치는 값. ("heights" 높이, "weights" 레이어 무게, "holes" 구멍)
 	 * @param { string } label - 되돌리기에 보일 이름.
 	 * @returns { TerrainData | null } 고칠 자료. (아직 읽는 중이면 null)
 	 */
-	beginTerrainStroke(name, isHeight, label) {
+	beginTerrainStroke(name, kind, label) {
 		this.#endInteraction(label);
 		this.#endStroke();
 		const data = this.readTerrainData(name);
@@ -409,7 +409,7 @@ export class SceneDocument {
 			return null;
 		}
 		const path = joinScenePath("", this.#layout.findObject(name).terrain.file);
-		this.#terrainStroke = { label: label, path: path, data: data, isHeight: isHeight, snapshot: (isHeight ? data.getHeights() : data.getWeights()).slice(), region: null, foliageTable: new System.Map() };
+		this.#terrainStroke = { label: label, path: path, data: data, kind: kind, snapshot: readTerrainValues(data, kind), region: null, foliageTable: new System.Map() };
 		return data;
 	}
 
@@ -426,28 +426,49 @@ export class SceneDocument {
 			return;
 		}
 		stroke.region = TerrainData.uniteRegions(stroke.region, region);
-		this.#showTerrainEdit(stroke.data, stroke.isHeight, region);
-		if (stroke.isHeight) {
-			this.#snapFoliage(stroke, region);
+		this.#showTerrainEdit(stroke.data, stroke.kind, region);
+		if (stroke.kind !== "weights") {
+			this.#fitFoliage(stroke, region);
 		}
 	}
 
 	//==============================================================================
-	// 깎은 땅 위에 심은 것을 땅에 다시 붙이기. (바뀐 것은 붓질에 모은다)
+	// 바뀐 땅 위에 심은 것을 땅에 맞추기. (깎은 높이에 다시 붙이고, 구멍이 뚫리거나 지형이 줄어 땅이 없어진 것은 지운다, 바뀐 것은 stroke 에 모은다)
 	//==============================================================================
-	#snapFoliage(stroke, region) {
-		const snappedSet = new System.Set();
+	#fitFoliage(stroke, region) {
+		const fittedSet = new System.Set();
 		for (const { name, foliage } of readList(this.#data, "objects")) {
 			const foliageData = foliage !== undefined ? this.readFoliageData(name) : null;
-			if (foliageData === null || snappedSet.has(foliageData) || typeof foliage.surface !== "string" || this.readTerrainData(foliage.surface) !== stroke.data) {
+			if (foliageData === null || fittedSet.has(foliageData) || typeof foliage.surface !== "string" || this.readTerrainData(foliage.surface) !== stroke.data) {
 				continue;
 			}
-			snappedSet.add(foliageData);
+			fittedSet.add(foliageData);
 			if (!stroke.foliageTable.has(foliageData)) {
 				stroke.foliageTable.set(foliageData, { name: name, changeStack: new FoliageChangeStack() });
 			}
-			stroke.foliageTable.get(foliageData).changeStack.add(this.#scene.findObject(name).snapFoliage(region));
+			const { changeStack } = stroke.foliageTable.get(foliageData);
+			const sceneObject = this.#scene.findObject(name);
+			if (stroke.kind !== "heights") {
+				const change = foliageData.removeInstances(foliageData.findUnsupportedInstances(sceneObject.createFoliageSurface(), region !== undefined ? this.#readFoliageArea(sceneObject, foliage.surface, region) : null));
+				if (change !== null) {
+					changeStack.add(change);
+					sceneObject.updateFoliage();
+				}
+			}
+			if (stroke.kind !== "holes") {
+				changeStack.add(sceneObject.snapFoliage(region));
+			}
 		}
+	}
+
+	//==============================================================================
+	// 지형의 네모를 뿌리기의 좌표로.
+	//==============================================================================
+	#readFoliageArea(sceneObject, terrainName, region) {
+		const terrainObject = this.#scene.findObject(terrainName);
+		const area = FoliageData.readTerrainArea(terrainObject.getTerrainData(), region);
+		const [origin, terrainOrigin] = [sceneObject.getWorldMatrix().getElements(), terrainObject.getWorldMatrix().getElements()];
+		return { ...area, x: area.x - origin[12] + terrainOrigin[12], z: area.z - origin[14] + terrainOrigin[14] };
 	}
 
 	#endStroke() {
@@ -467,9 +488,12 @@ export class SceneDocument {
 		if (stroke === null || stroke.region === null) {
 			return;
 		}
-		const { label, data, isHeight, region } = stroke;
-		const values = isHeight ? cutRegion(stroke.snapshot, region, data.getResolution(), 1, 1) : cutRegion(stroke.snapshot, region, data.getWeightResolution(), 4, data.getWeightSliceCount());
-		const terrainEdit = this.#createTerrainEdit(stroke.path, data, isHeight ? "heights" : "weights", region, values);
+		const { label, data, kind, region } = stroke;
+		const values = kind === "weights" ? cutRegion(stroke.snapshot, region, data.getWeightResolution(), 4, data.getWeightSliceCount()) : cutRegion(stroke.snapshot, region, kind === "heights" ? data.getResolution() : data.getResolution() - 1, 1, 1);
+		this.#recordTerrainEdit(label, this.#createTerrainEdit(stroke.path, data, kind, region, values), stroke);
+	}
+
+	#recordTerrainEdit(label, terrainEdit, stroke) {
 		const foliageEditList = System.Array.from(stroke.foliageTable.values()).map(({ name, changeStack }) => this.#recordFoliageEdit(name, [{ kind: "instances", change: changeStack.unite() }])).filter((edit) => edit !== null);
 		this.#pushHistory({ label: label, before: this.#data, after: this.#data, selectionBefore: this.#selection, selectionAfter: this.#selection, isView: false, mergeKey: null, fileList: [], terrainEdit: terrainEdit, foliageEditList: foliageEditList });
 		this.#changedEvent("data");
@@ -479,8 +503,13 @@ export class SceneDocument {
 		const stroke = this.#terrainStroke;
 		this.#terrainStroke = null;
 		if (stroke !== null && stroke.region !== null) {
-			(stroke.isHeight ? stroke.data.getHeights() : stroke.data.getWeights()).set(stroke.snapshot);
-			this.#showTerrainEdit(stroke.data, stroke.isHeight, stroke.region);
+			if (stroke.kind === "holes") {
+				stroke.data.writeHoles(readWholeHoleRegion(stroke.data), stroke.snapshot);
+			}
+			else {
+				(stroke.kind === "heights" ? stroke.data.getHeights() : stroke.data.getWeights()).set(stroke.snapshot);
+			}
+			this.#showTerrainEdit(stroke.data, stroke.kind, stroke.region);
 			for (const [foliageData, { changeStack }] of stroke.foliageTable) {
 				changeStack.revert(foliageData);
 				this.#showFoliageEdit(foliageData);
@@ -680,9 +709,29 @@ export class SceneDocument {
 		const values = readLayerValues(data);
 		const terrainEdit = edit(data) ? this.#createTerrainEdit(joinScenePath("", this.#layout.findObject(name).terrain.file), data, "layers", null, values) : null;
 		if (terrainEdit !== null) {
-			this.#showTerrainEdit(data, false, undefined);
+			this.#showTerrainEdit(data, "layers", undefined);
 		}
 		this.change(label, nextData, { ...options, terrainEdit: terrainEdit });
+	}
+
+	//==============================================================================
+	// 지형 자료를 통째로 바꾸기. (해상도와 크기와 높이 범위, 심은 것은 새 땅에 맞춘다, 되돌리기 한 칸)
+	// - 되돌리기는 두 자료의 객체를 맞바꾼다. 앞서 한 붓질의 되돌리기가 그 객체를 고치기 때문이다.
+	//==============================================================================
+	/**
+	 * @param { string } label - 되돌리기에 보일 이름.
+	 * @param { string } name - 지형 물체의 이름.
+	 * @param { TerrainData } terrainData - 새 자료.
+	 */
+	changeTerrainData(label, name, terrainData) {
+		this.#endStroke();
+		const previousData = this.readTerrainData(name);
+		if (previousData === null || !this.#scene.findObject(name).setTerrainData(terrainData)) {
+			return;
+		}
+		const stroke = { data: terrainData, kind: "data", foliageTable: new System.Map() };
+		this.#fitFoliage(stroke, undefined);
+		this.#recordTerrainEdit(label, this.#createTerrainEdit(joinScenePath("", this.#layout.findObject(name).terrain.file), terrainData, "data", null, readDataValues(previousData)), stroke);
 	}
 
 	#createTerrainEdit(path, data, kind, region, values) {
@@ -709,13 +758,49 @@ export class SceneDocument {
 			terrainEdit.values = data.readWeights(region);
 			data.writeWeights(region, values);
 		}
-		else {
+		else if (kind === "holes") {
+			terrainEdit.values = data.readHoles(region);
+			data.writeHoles(region, values);
+		}
+		else if (kind === "layers") {
 			terrainEdit.values = readLayerValues(data);
 			data.setLayerCount(values.layerCount);
 			data.getWeights().set(values.weights);
 		}
-		this.#markFileEdited(path, data, isUndone ? terrainEdit.versionBefore : terrainEdit.versionAfter);
-		this.#showTerrainEdit(data, kind === "heights", kind === "layers" ? undefined : region);
+		else {
+			terrainEdit.values = readDataValues(data);
+			terrainEdit.data = values.data;
+		}
+		this.#markFileEdited(path, terrainEdit.data, isUndone ? terrainEdit.versionBefore : terrainEdit.versionAfter);
+		if (kind === "data") {
+			this.#showTerrainData(path, data, terrainEdit.data);
+		}
+		else {
+			this.#showTerrainEdit(data, kind, kind === "layers" ? undefined : region);
+		}
+	}
+
+	//==============================================================================
+	// 바꿔 끼운 자료를 화면에 옮기기. (지운 지형을 되살려 다시 읽는 중이면 다 읽은 뒤에)
+	//==============================================================================
+	#showTerrainData(path, previousData, terrainData) {
+		const sceneObject = this.#findTerrainObject(previousData);
+		if (sceneObject !== null) {
+			sceneObject.setTerrainData(terrainData);
+			return;
+		}
+		this.waitUntilIdle().then(() => {
+			const object = readList(this.#data, "objects").find((entry) => entry.terrain !== undefined && joinScenePath("", entry.terrain.file) === path && this.readTerrainData(entry.name) !== null);
+			if (object !== undefined) {
+				this.#scene.findObject(object.name).setTerrainData(terrainData);
+				this.#changedEvent("data");
+			}
+		});
+	}
+
+	#findTerrainObject(data) {
+		const object = readList(this.#data, "objects").find((entry) => entry.terrain !== undefined && this.readTerrainData(entry.name) === data);
+		return object !== undefined ? this.#scene.findObject(object.name) : null;
 	}
 
 	#readEditedEntry(path) {
@@ -743,17 +828,19 @@ export class SceneDocument {
 	//==============================================================================
 	// 고친 지형 자료를 화면에 옮기기. (같은 자료를 쓰는 지형은 엔진이 함께 옮긴다)
 	//==============================================================================
-	#showTerrainEdit(data, isHeight, region) {
-		if (isHeight) {
+	#showTerrainEdit(data, kind, region) {
+		if (kind === "heights") {
 			this.#terrainRevisionTable.set(data, this.getTerrainRevision(data) + 1);
 		}
-		const object = readList(this.#data, "objects").find((entry) => entry.terrain !== undefined && this.readTerrainData(entry.name) === data);
-		if (object === undefined) {
+		const sceneObject = this.#findTerrainObject(data);
+		if (sceneObject === null) {
 			return; // 다시 읽는 중이면 고친 자료를 그대로 이어 쓴다.
 		}
-		const sceneObject = this.#scene.findObject(object.name);
-		if (isHeight) {
+		if (kind === "heights") {
 			sceneObject.updateTerrainHeights(region);
+		}
+		else if (kind === "holes") {
+			sceneObject.updateTerrainHoles(region);
 		}
 		else {
 			sceneObject.updateTerrainWeights(region);
@@ -1837,6 +1924,25 @@ function readChangeSize(change) {
 function readLayerValues(data) {
 	const weights = data.getWeights().slice();
 	return { layerCount: data.getLayerCount(), weights: weights, byteLength: weights.byteLength };
+}
+
+//==============================================================================
+// 되돌리기에 둔 지형 자료 하나. (객체를 그대로 쥔다)
+//==============================================================================
+function readDataValues(data) {
+	return { data: data, byteLength: data.getHeights().byteLength + data.getWeights().byteLength };
+}
+
+//==============================================================================
+// 붓질 앞의 값을 통째로 뜬 것.
+//==============================================================================
+function readTerrainValues(data, kind) {
+	return kind === "holes" ? data.readHoles(readWholeHoleRegion(data)) : (kind === "heights" ? data.getHeights() : data.getWeights()).slice();
+}
+
+function readWholeHoleRegion(data) {
+	const cellCount = data.getResolution() - 1;
+	return { column: 0, row: 0, columnCount: cellCount, rowCount: cellCount };
 }
 
 function isSameBytes(bytes, other) {

@@ -162,6 +162,23 @@ export class SceneTerrain extends Object {
 	}
 
 	//==============================================================================
+	// 자료의 칸에 새로 끼운 자료로 지형만 다시 짓기. (레이어와 재질과 그리기 꼴은 그대로 이어 쓴다)
+	//==============================================================================
+	rebuildTerrain() {
+		const previousTerrain = this.#terrain;
+		const position = previousTerrain.getPosition();
+		const terrain = new Terrain3D(this.#renderer, this.#dataEntry.data, this.#patchSize > 0 ? { patchSize: this.#patchSize } : {});
+		terrain.setPosition(position.x, position.y, position.z);
+		terrain.setMaterial(this.#material);
+		terrain.setPixelError(previousTerrain.getPixelError());
+		for (const name of System.Object.keys(this.#drawOptions)) {
+			terrain.setDrawOption(name, this.#drawOptions[name]);
+		}
+		this.#terrain = terrain;
+		previousTerrain.destroy();
+	}
+
+	//==============================================================================
 	// 레이어의 값과 그림 걸기.
 	//==============================================================================
 	#applyLayers(settings, plan) {

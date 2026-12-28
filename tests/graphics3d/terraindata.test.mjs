@@ -240,4 +240,84 @@ function isWeightTotalKept(terrainData) {
 	check(TerrainData.createFromBytes(terrainData.writeBytes()) !== null, "저장한 것을 다시 읽음");
 }
 
+// 바이트의 FNV-1a 값. (러스트 시험과 같은 값)
+function hashBytes(bytes) {
+	return bytes.reduce((hash, byte) => Math.imul(hash ^ byte, 0x01000193) >>> 0, 0x811c9dc5);
+}
+
+// 구멍.
+{
+	const terrainData = createFixtureTerrain();
+	const plainBytes = terrainData.writeBytes();
+	checkEqual([terrainData.hasHoles(), terrainData.getHoles(), terrainData.isHole(3, 3)].join(), "false,,false", "처음에는 구멍이 없다");
+	// 칸은 1.25 x 0.75 미터.
+	checkJson(terrainData.paintHoles({ x: 20, z: 12, radius: 3 }), { column: 14, row: 12, columnCount: 4, rowCount: 8 }, "바뀐 칸의 네모");
+	checkEqual([terrainData.isHole(16, 16), terrainData.isHole(14, 12), terrainData.isHoleAt(20, 12), terrainData.isHoleAt(5, 5), terrainData.isHoleAt(-1, 5), terrainData.isHole(-1, 0), terrainData.isHole(0.5, 16)].join(), "true,false,true,false,false,false,false", "뚫린 칸");
+	checkEqual(terrainData.paintHoles({ x: 20, z: 12, radius: 3 }), null, "바뀐 칸이 없으면 null");
+	checkJson(terrainData.paintHoles({ x: 1, z: 1, radius: 0.01 }), { column: 0, row: 1, columnCount: 1, rowCount: 1 }, "칸보다 작은 붓은 가운데가 든 칸");
+	check(terrainData.paintHoles({ x: 90, z: 12, radius: 3 }) === null && terrainData.paintHoles({ x: NaN, z: 12, radius: 3 }) === null && terrainData.setHole(32, 0) === null && terrainData.setHole(0.5, 0) === null, "지형 밖과 틀린 붓");
+	const bytes = terrainData.writeBytes();
+	checkEqual(bytes.length, plainBytes.length + 128, "구멍은 칸마다 비트 하나");
+	checkEqual(bytes[20], 1, "머리의 깃발");
+	checkEqual(hashBytes(bytes), 0x19700003, "두 엔진 공통의 구멍 바이트");
+	const loaded = TerrainData.createFromBytes(bytes);
+	checkEqual(Buffer.compare(loaded.writeBytes(), bytes), 0, "읽어서 다시 써도 같다");
+	checkEqual(TerrainData.createFromBytes(bytes.subarray(0, bytes.length - 1)), null, "잘린 구멍");
+	checkEqual(TerrainData.createFromBytes(plainBytes.map((byte, index) => index === 20 ? 1 : byte)), null, "깃발만 있고 구멍이 없는 파일");
+	checkEqual(TerrainData.createFromBytes(bytes.map((byte, index) => index === 20 ? 2 : byte)), null, "모르는 깃발");
+	// 광선은 구멍을 지나간다.
+	const down = Vector3.create(0, -1, 0);
+	check(terrainData.raycast(Vector3.create(20, 50, 12), down) === null && terrainData.raycast(Vector3.create(30, 50, 12), down) !== null, "곧은 아래 광선");
+	const square = TerrainData.create({ resolution: 33, width: 32, depth: 32 });
+	const slanted = Vector3.create(1, -0.5, 0);
+	checkNear(square.raycast(Vector3.create(4, 2, 16.5), slanted).position.x, 8, 1e-9, "비스듬한 광선");
+	square.paintHoles({ x: 8, z: 16.5, radius: 2 });
+	checkEqual(square.raycast(Vector3.create(4, 2, 16.5), slanted), null, "비스듬한 광선이 구멍을 지난다");
+	checkNear(square.raycastIncludingHoles(Vector3.create(4, 2, 16.5), slanted).position.x, 8, 1e-9, "구멍도 막힌 것으로 본 광선");
+	check(square.raycast(Vector3.create(8, 50, 16.5), down) === null && square.raycastIncludingHoles(Vector3.create(8, 50, 16.5), down) !== null, "구멍도 막힌 것으로 본 곧은 아래");
+	// 되돌리기.
+	const region = terrainData.readBrushHoleRegion({ x: 20, z: 12, radius: 6 });
+	const saved = terrainData.readHoles(region);
+	terrainData.paintHoles({ x: 20, z: 12, radius: 6 });
+	terrainData.writeHoles(region, saved);
+	checkEqual(Buffer.compare(terrainData.writeBytes(), bytes), 0, "떠 둔 구멍으로 되돌린다");
+	terrainData.paintHoles({ x: 20, z: 12, radius: 6 }, false);
+	terrainData.setHole(0, 1, false);
+	check(!terrainData.hasHoles() && terrainData.getHoles() === null, "모두 메우면 없다");
+	checkEqual(Buffer.compare(terrainData.writeBytes(), plainBytes), 0, "모두 메우면 처음의 바이트");
+}
+
+// 크기와 해상도 바꾸기.
+{
+	const terrainData = createFixtureTerrain();
+	terrainData.paintHoles({ x: 20, z: 12, radius: 3 });
+	const before = terrainData.writeBytes();
+	checkEqual(Buffer.compare(terrainData.createResized().writeBytes(), before), 0, "아무것도 바꾸지 않으면 같은 바이트");
+	const fine = terrainData.createResized({ resolution: 65 });
+	checkEqual([fine.getResolution(), fine.getWeightResolution(), fine.getWidth(), fine.getDepth()].join(), "65,64,40,24", "두 배 촘촘하게");
+	let isSame = true;
+	for (let index = 0; index < 400; ++index) {
+		const x = (index * 7.31) % 40;
+		const z = (index * 3.17) % 24;
+		isSame = isSame && Math.abs(fine.readHeight(x, z) - terrainData.readHeight(x, z)) < 1e-5 && fine.isHoleAt(x, z) === terrainData.isHoleAt(x, z);
+	}
+	check(isSame, "두 배로 올리면 면과 구멍이 그대로다");
+	check(isWeightTotalKept(fine), "다시 뽑은 무게의 합");
+	const wide = terrainData.createResized({ resolution: 65, width: 80, depth: 48, isStretched: false });
+	checkEqual([wide.readHeight(12.5, 9), wide.isHoleAt(20, 12), wide.isHoleAt(60, 36)].join(), [terrainData.readHeight(12.5, 9), true, false].join(), "제자리에 두고 넓히기");
+	checkEqual(wide.readHeight(70, 9), terrainData.readHeight(40, 9), "넓어진 쪽은 가장자리가 이어진다");
+	const stretched = terrainData.createResized({ width: 80, depth: 48, heightScale: 2, heightOffset: -3 });
+	checkNear(stretched.readHeight(25, 18), terrainData.readHeight(12.5, 9) * 2 - 3, 1e-5, "늘이고 높이 바꾸기");
+	check(stretched.isHoleAt(40, 24), "늘인 자리의 구멍");
+	const small = terrainData.createResized({ resolution: 17, width: 20, depth: 12, weightResolution: 24, isStretched: false });
+	check(isWeightTotalKept(small), "잘라 낸 무게의 합");
+	checkEqual([fine, wide, stretched, small].map((data) => hashBytes(data.writeBytes()).toString(16)).join(), "8134ac78,30ab2d52,ea2a8055,89d6189b", "두 엔진 공통의 바이트");
+	checkEqual(Buffer.compare(terrainData.writeBytes(), before), 0, "앞의 자료는 그대로다");
+	for (const options of [{ resolution: 100 }, { width: 0 }, { depth: Infinity }, { heightScale: NaN }, { heightOffset: Infinity }, { heightScale: 1e39 }, { weightResolution: 0 }]) {
+		checkEqual(terrainData.createResized(options), null, "틀린 값은 null " + Object.keys(options));
+	}
+	const range = terrainData.readHeightRange();
+	checkEqual([range.minimum, range.maximum].join(), [Math.min(...terrainData.getHeights()), Math.max(...terrainData.getHeights())].join(), "높이의 범위");
+}
+
 finish("terraindata");

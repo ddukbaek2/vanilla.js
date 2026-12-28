@@ -8,6 +8,7 @@ import { Vector3 } from "../base/vector3.js";
 import { readFitTransform } from "../graphics3d/scene3dbounds.js";
 import { MESH_PARAMETER_TABLE, readFoliageTypes } from "../graphics3d/scene3ddocument.js";
 import { createSceneGeometry } from "../graphics3d/scene3dsettings.js";
+import { SceneError3D } from "../graphics3d/sceneerror3d.js";
 import { Box3D, Capsule3D, ConvexHull3D, HeightField3D, Sphere3D, TriangleMesh3D } from "../physics3d/geometry3d.js";
 import { SceneHash3D } from "./scenehash3d.js";
 
@@ -149,23 +150,6 @@ function readFrame(elements) {
 }
 
 //==============================================================================
-// 세모를 노멀 쪽으로 감기. (부딪히는 쪽은 감는 방향이 정하고 그리는 쪽은 노멀이 정해서, 감는 방향이 거꾸로인 도형을 바로잡는다)
-//==============================================================================
-function orientTriangles(positions, normals, indices) {
-	for (let index = 0; index + 2 < indices.length; index += 3) {
-		const [a, b, c] = [indices[index] * 3, indices[index + 1] * 3, indices[index + 2] * 3];
-		const first = [0, 1, 2].map((axis) => positions[b + axis] - positions[a + axis]);
-		const second = [0, 1, 2].map((axis) => positions[c + axis] - positions[a + axis]);
-		const cross = [first[1] * second[2] - first[2] * second[1], first[2] * second[0] - first[0] * second[2], first[0] * second[1] - first[1] * second[0]];
-		const side = [0, 1, 2].map((axis) => normals[a + axis] + normals[b + axis] + normals[c + axis]);
-		if (cross[0] * side[0] + cross[1] * side[1] + cross[2] * side[2] < 0) {
-			[indices[index + 1], indices[index + 2]] = [indices[index + 2], indices[index + 1]];
-		}
-	}
-	return indices;
-}
-
-//==============================================================================
 // 세로로 선 캡슐이나 축을 따라 누운 캡슐의 모양. (두 끝의 사이가 없으면 공)
 //==============================================================================
 function createCapsuleRecipe(center, direction, halfLength, radius) {
@@ -279,6 +263,9 @@ export function writeRecipeHash(hash, recipe) {
 			hash.addNumber(data.getCellWidth());
 			hash.addNumber(data.getCellDepth());
 			hash.addFloats(data.getHeights());
+			if (data.hasHoles()) {
+				data.getHoles().forEach((hole) => hash.addInteger(hole));
+			}
 			return;
 		}
 		default: {
@@ -327,7 +314,7 @@ export class SceneColliderReader3D extends Object {
 	// 충돌 무리와 구역 상자 읽기.
 	//==============================================================================
 	/**
-	 * @param { Array<{ name: string, message: string }> | null } errorList - 짓지 못하는 물체의 까닭을 담을 목록. (null 이면 던진다)
+	 * @param { Array<{ name: string, error: Error }> | null } errorList - 짓지 못하는 물체의 까닭(SceneError3D)을 담을 목록. (null 이면 던진다)
 	 * @returns { { groupList: Array<object>, volumeList: Array<object> } } 무리 { key, object, shapeKey, position, rotation, settings, area, isIgnored, recipe 나 cell } 와 구역 상자 { key, shapeKey, position, rotation, area, recipe }.
 	 */
 	read(errorList = null) {
@@ -361,7 +348,7 @@ export class SceneColliderReader3D extends Object {
 				if (errorList === null) {
 					throw error;
 				}
-				errorList.push({ name: name, message: error.message });
+				errorList.push({ name: name, error: error });
 			}
 		}
 		for (const key of [...this.#sourceTable.keys()]) {
@@ -471,7 +458,7 @@ export class SceneColliderReader3D extends Object {
 		if (recipe.kind === "convexHull") {
 			geometry = ConvexHull3D.makeHullFromPositions(points, recipe.maximumVertices);
 			if (geometry === null) {
-				throw new System.Error(`Scene3D: 물체 "${group.object.getName()}" 의 볼록 다면체를 짓지 못했다. (부피가 없거나 수가 너무 크다, 납작한 것은 triangleMesh 나 box 로 적는다)`);
+				throw new SceneError3D("convexHullFailed", `Scene3D: 물체 "${group.object.getName()}" 의 볼록 다면체를 짓지 못했다. (부피가 없거나 수가 너무 크다, 납작한 것은 triangleMesh 나 box 로 적는다)`, { nameList: [group.object.getName()] });
 			}
 		}
 		else {
@@ -485,7 +472,7 @@ export class SceneColliderReader3D extends Object {
 			}
 			geometry = TriangleMesh3D.create(points, triangleIndices, recipe.isDoubleSided);
 			if (geometry === null) {
-				throw new System.Error(`Scene3D: 물체 "${group.object.getName()}" 의 충돌 메시를 짓지 못했다. (쓸 수 있는 세모가 없거나 수가 너무 크다)`);
+				throw new SceneError3D("triangleMeshFailed", `Scene3D: 물체 "${group.object.getName()}" 의 충돌 메시를 짓지 못했다. (쓸 수 있는 세모가 없거나 수가 너무 크다)`, { nameList: [group.object.getName()] });
 			}
 		}
 		this.#geometryTable.set(group.shapeKey, geometry);
@@ -538,7 +525,7 @@ export class SceneColliderReader3D extends Object {
 	#readRecordFrame(record) {
 		const frame = readFrame(record.worldMatrix.getElements());
 		if (frame === null) {
-			throw new System.Error(`Scene3D: 물체 "${record.data.name}" 의 충돌을 짓지 못했다. (배율이 0 인 축이 있거나 부모의 배율에 납작하게 눌렸다)`);
+			throw new SceneError3D("colliderFlat", `Scene3D: 물체 "${record.data.name}" 의 충돌을 짓지 못했다. (배율이 0 인 축이 있거나 부모의 배율에 납작하게 눌렸다)`, { nameList: [record.data.name] });
 		}
 		return frame;
 	}
@@ -637,7 +624,7 @@ export class SceneColliderReader3D extends Object {
 	}
 
 	//==============================================================================
-	// 종류를 적지 않은 충돌의 모양 고르기. (기본 도형은 같은 꼴, 고르지 않게 늘린 공과 캡슐과 원기둥은 볼록 다면체, 모형과 그 밖의 도형은 메시)
+	// 종류를 적지 않은 충돌의 모양 고르기. (기본 도형은 같은 꼴, 고르지 않게 늘린 공과 캡슐, 원기둥, 쐐기, 삼각기둥, 피라미드는 볼록 다면체, 모형과 그 밖의 도형은 메시)
 	//==============================================================================
 	#chooseType(data, frame) {
 		if (!isGiven(data.mesh)) {
@@ -656,7 +643,10 @@ export class SceneColliderReader3D extends Object {
 			case "capsule": {
 				return !frame.isSheared && isNear(x, z) ? "capsule" : "convexHull";
 			}
-			case "cylinder": {
+			case "cylinder":
+			case "wedge":
+			case "prism":
+			case "pyramid": {
 				return "convexHull";
 			}
 			default: {
@@ -717,8 +707,7 @@ export class SceneColliderReader3D extends Object {
 		}
 		return this.#acquireSource(`mesh|${System.JSON.stringify(settings)}`, usedSourceSet, () => {
 			const geometry = createSceneGeometry(settings);
-			const positions = System.Float32Array.from(geometry.positions);
-			return { positions: positions, indices: orientTriangles(positions, System.Float32Array.from(geometry.normals), System.Uint32Array.from(geometry.indices)) };
+			return { positions: System.Float32Array.from(geometry.positions), indices: System.Uint32Array.from(geometry.indices) };
 		});
 	}
 
@@ -797,7 +786,7 @@ export class SceneColliderReader3D extends Object {
 	//==============================================================================
 	#readSourceExtents(data, source) {
 		if (source.positions.length === 0) {
-			throw new System.Error(`Scene3D: 물체 "${data.name}" 의 모형에 메시가 없어 충돌의 크기를 재지 못했다. (collider 에 크기를 적는다)`);
+			throw new SceneError3D("colliderUnmeasured", `Scene3D: 물체 "${data.name}" 의 모형에 메시가 없어 충돌의 크기를 재지 못했다. (collider 에 크기를 적는다)`, { nameList: [data.name] });
 		}
 		const fit = this.#readFit(data, source);
 		return {

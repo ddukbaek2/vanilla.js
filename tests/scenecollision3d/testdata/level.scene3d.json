@@ -331,6 +331,65 @@
 			"navigation": {
 				"isIgnored": true
 			}
+		},
+		{
+			"name": "stairs",
+			"mesh": {
+				"type": "stairs",
+				"width": 2,
+				"height": 1.6,
+				"depth": 4,
+				"stepCount": 8
+			},
+			"position": [-28, 10.8, 11],
+			"rotation": [0, 0.19866933079506122, 0, 0.9800665778412416],
+			"collider": {}
+		},
+		{
+			"name": "wedge",
+			"mesh": {
+				"type": "wedge",
+				"width": 2,
+				"height": 1,
+				"depth": 3
+			},
+			"position": [-40.5, 10.5, 0],
+			"collider": {}
+		},
+		{
+			"name": "roof",
+			"mesh": {
+				"type": "prism",
+				"width": 3,
+				"depth": 2
+			},
+			"position": [-23, 11.5, -10.5],
+			"rotation": [0, 0.14943813247359922, 0, 0.9887710779360422],
+			"scale": [1, 1.2, 1],
+			"collider": {}
+		},
+		{
+			"name": "tower",
+			"mesh": {
+				"type": "pyramid"
+			},
+			"position": [-33, 10.5, -10.5],
+			"scale": [2, 1, 1.5],
+			"collider": {}
+		},
+		{
+			"name": "gate",
+			"mesh": {
+				"type": "doorway",
+				"width": 3,
+				"openingWidth": 1.6,
+				"archHeight": 0.6,
+				"archSegments": 6,
+				"depth": 0.4
+			},
+			"position": [-28, 11.25, -10],
+			"rotation": [0, 0.24740395925452294, 0, 0.9689124217106447],
+			"collider": {}
 		}
 	]
 }

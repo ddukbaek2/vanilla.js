@@ -3,7 +3,7 @@
 // - 러스트 판 짝: src/graphics3d/terrain3d.rs 의 시험. (같은 값을 본다)
 // - 모든 단계와 이웃 조합에서 조각이 빈틈과 겹침 없이 네모를 덮는지, 이웃과 맞닿은 가장자리의 점이 같은지, 단계 차 제한, 어긋남을 본다.
 //==============================================================================
-import { createTerrainIndices, limitTerrainLevels, readTerrainEdgeMask, writeTerrainPatchErrors } from "../../src/graphics3d/terrain3d.js";
+import { createTerrainHoleIndices, createTerrainIndices, limitTerrainLevels, readTerrainEdgeMask, writeTerrainPatchErrors } from "../../src/graphics3d/terrain3d.js";
 import { resampleTerrainImage } from "../../src/graphics3d/terrainlayerset.js";
 import { readTerrainSurfaceChunk, readTerrainUniformChunk } from "../../src/graphics3d/terrainmaterial.js";
 import { TerrainData } from "../../src/graphics3d/terraindata.js";
@@ -39,6 +39,18 @@ function readEdgePoints(ranges, level, edgeMask, edge) {
 		}
 	}
 	return { points: [...pointSet].sort((first, second) => first - second), length: length };
+}
+
+// 구멍이 있는 조각의 번호. (구멍이 없으면 가장 고운 단계와 같다)
+{
+	const ranges = createTerrainIndices(PATCH_SIZE);
+	const holes = new Uint8Array(PATCH_SIZE * PATCH_SIZE);
+	checkJson([...createTerrainHoleIndices(PATCH_SIZE, holes)], [...ranges.indices.subarray(0, ranges.counts[0])], "구멍이 없는 번호");
+	holes[3 * PATCH_SIZE + 5] = 1;
+	const indices = createTerrainHoleIndices(PATCH_SIZE, holes);
+	const start = (3 * PATCH_SIZE + 5) * 6;
+	checkJson([...indices], [...ranges.indices.subarray(0, start), ...ranges.indices.subarray(start + 6, ranges.counts[0])], "뚫린 칸의 삼각형 둘만 빠진다");
+	checkEqual(createTerrainHoleIndices(PATCH_SIZE, holes.fill(1)).length, 0, "모두 뚫리면 비어 있다");
 }
 
 // 번호: 넓이, 방향, 가장자리.

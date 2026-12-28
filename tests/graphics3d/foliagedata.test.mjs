@@ -7,6 +7,7 @@ import path from "node:path";
 import url from "node:url";
 import { check, checkEqual, checkNear, finish } from "../testcheck.mjs";
 import { FOLIAGE_VALUE_COUNT, FoliageData, readDensityThreshold } from "../../src/graphics3d/foliagedata.js";
+import { createBoxGeometry, createSphereGeometry } from "../../src/graphics3d/toon/meshbuilder.js";
 import { TerrainData } from "../../src/graphics3d/terraindata.js";
 import { createDensityFoliage, createFixtureFoliage } from "./foliagedatafixture.mjs";
 
@@ -112,6 +113,12 @@ const readAll = (foliageData, typeIndex = 0) => foliageData.findInstances(0, 0, 
 	check(change.added.ids.length < foliageData.getInstanceCount() / 2, "닿은 것만");
 	checkEqual(foliageData.snapToSurface(terrainData), null, "두 번째는 바뀐 것이 없다");
 	check(foliageData.revertChange(change) && isSameBytes(foliageData.writeBytes(), before), "되돌리면 바이트까지 같다");
+	// 구멍에는 심지 않는다.
+	terrainData.paintHoles({ x: 32, z: 32, radius: 10 });
+	const holedFoliage = FoliageData.create({ cellSize: 16 });
+	holedFoliage.addType({ density: 1 });
+	holedFoliage.scatter(0, { x: 32, z: 32, radius: 20 }, terrainData);
+	check(holedFoliage.getInstanceCount() > 100 && readAll(holedFoliage, 0).every(({ position }) => !terrainData.isHoleAt(position.x, position.z)), "구멍에는 심지 않는다");
 }
 
 // 되돌리기와 다시 하기, 모으기, 고르기.
@@ -210,6 +217,69 @@ const readAll = (foliageData, typeIndex = 0) => foliageData.findInstances(0, 0, 
 	const newer = bytes.slice();
 	newer[4] = 3;
 	checkEqual(FoliageData.createFromBytes(newer), null, "모르는 판");
+}
+
+// 모양의 아래와 속, 면이 없는 자리, 종류의 조건에 맞지 않는 자리의 것 찾기. (러스트의 시험이 같은 자료와 같은 지문을 쓴다)
+{
+	const foliageData = FoliageData.create(8);
+	foliageData.addType({ density: 4 });
+	foliageData.addType({ density: 1, layerIndex: 0, minimumLayerWeight: 0.5, maximumSlope: 0.5 });
+	const terrainData = TerrainData.create({ resolution: 65, width: 32, depth: 32 });
+	foliageData.scatter(0, { x: 16, z: 16, radius: 12 }, terrainData);
+	foliageData.scatter(1, { x: 16, z: 16, radius: 14, seed: 3 }, terrainData);
+	const readAll = (typeIndexes = null) => foliageData.findInstances(16, 16, 100, typeIndexes).map((id) => ({ id: id, ...foliageData.getInstance(id) }));
+	const createTriangles = (geometry, x, y, z) => {
+		const triangles = [];
+		for (const index of geometry.indices) {
+			triangles.push(geometry.positions[index * 3] + x, geometry.positions[index * 3 + 1] + y, geometry.positions[index * 3 + 2] + z);
+		}
+		return triangles;
+	};
+	const readHash = (ids) => {
+		let hash = 0x811C9DC5;
+		for (const id of ids) {
+			hash = Math.imul(hash ^ id, 0x01000193) >>> 0;
+		}
+		return hash.toString(16);
+	};
+	const readExpected = (isInside) => readAll().filter((instance) => isInside(instance.position.x, instance.position.z)).map((instance) => instance.id).sort((first, second) => first - second);
+	// 높이 40 의 상자 속에 땅이 있다. (면은 멀어도 속이다)
+	const tower = createTriangles(createBoxGeometry(6, 40, 4), 16, 0, 16);
+	const inside = readExpected((x, z) => Math.abs(x - 16) < 3 && Math.abs(z - 16) < 2);
+	check(inside.length > 80, "속에 든 것이 넉넉하다");
+	checkEqual(foliageData.findInstancesUnderTriangles(tower).join(), inside.join(), "닫힌 모양의 속");
+	checkEqual(foliageData.findInstancesUnderTriangles([...tower, ...createTriangles(createBoxGeometry(5, 30, 3), 16, 0, 16)]).join(), inside.join(), "겹친 두 모양의 속");
+	// 둘레를 넓히면 모서리는 둥글다.
+	const wide = readExpected((x, z) => Math.hypot(Math.max(Math.abs(x - 16) - 3, 0), Math.max(Math.abs(z - 16) - 2, 0)) <= 0.75);
+	checkEqual(foliageData.findInstancesUnderTriangles(tower, { margin: 0.75 }).join(), wide.join(), "둘레 넓히기");
+	check(wide.length > inside.length, "넓힌 것이 많다");
+	// 얇은 판은 높이로 가린다. (판의 아래 면이 2 미터보다 높으면 남는다)
+	for (const [height, isCovered] of [[-0.2, false], [0, true], [1.9, true], [2.2, false]]) {
+		checkEqual(foliageData.findInstancesUnderTriangles(createTriangles(createBoxGeometry(6, 0.1, 4), 16, height, 16)).length > 0, isCovered, "판의 높이 " + height);
+	}
+	checkEqual(foliageData.findInstancesUnderTriangles(createTriangles(createBoxGeometry(6, 0.1, 4), 16, 9, 16), { heightAbove: Infinity }).join(), inside.join(), "끝없이 위까지");
+	const sphere = foliageData.findInstancesUnderTriangles(createTriangles(createSphereGeometry(5, 24, 16), 14, 1, 17), { margin: 0.1 });
+	checkEqual(sphere.length + " " + readHash(sphere), "386 9e5e100b", "공, 두 엔진 공통의 번호");
+	checkEqual(foliageData.findInstancesUnderTriangles(tower, {}, [1]).every((id) => foliageData.getInstance(id).typeIndex === 1), true, "종류 고르기");
+	for (const options of [{ heightAbove: -1 }, { depthBelow: NaN }, { margin: Infinity }]) {
+		checkEqual(foliageData.findInstancesUnderTriangles(tower, options).length, 0, "맞지 않는 값");
+	}
+	checkEqual(foliageData.findInstancesUnderTriangles([]).length + foliageData.findInstancesUnderTriangles([NaN, 0, 0, 1, 0, 0, 0, 0, 1]).length, 0, "빈 모양과 깨진 모양");
+	// 면이 없는 자리.
+	const region = terrainData.paintHoles({ x: 10, z: 16, radius: 3 });
+	const holed = foliageData.findUnsupportedInstances(terrainData);
+	checkEqual(holed.join(), readExpected((x, z) => terrainData.isHoleAt(x, z)).join(), "구멍 위의 것");
+	check(holed.length > 60, "구멍 위의 것이 넉넉하다");
+	checkEqual(foliageData.findUnsupportedInstances(terrainData, FoliageData.readTerrainArea(terrainData, region)).join(), holed.join(), "바뀐 네모만 보아도 같다");
+	// 조건에 맞지 않게 된 것. (레이어를 보는 종류만 길에서 걸린다)
+	terrainData.paintLayer({ x: 20, z: 16, radius: 4, strength: 1 }, 1);
+	const unfit = foliageData.findUnfitInstances(terrainData);
+	checkEqual(unfit.join(), readAll().filter((instance) => terrainData.isHoleAt(instance.position.x, instance.position.z) || (instance.typeIndex === 1 && terrainData.readLayerWeight(0, instance.position.x, instance.position.z) < 0.5)).map((instance) => instance.id).sort((first, second) => first - second).join(), "조건에 맞지 않는 것");
+	checkEqual(unfit.length + " " + readHash(unfit), "150 261fb675", "두 엔진 공통의 번호");
+	const before = foliageData.writeBytes();
+	const change = foliageData.removeInstances(unfit);
+	checkEqual(foliageData.findUnfitInstances(terrainData).length, 0, "지운 뒤에는 없다");
+	check(foliageData.revertChange(change) && isSameBytes(foliageData.writeBytes(), before), "되돌리기");
 }
 
 // 많은 수의 뿌리기 시간. (시간으로 가르지 않고 찍기만 한다)

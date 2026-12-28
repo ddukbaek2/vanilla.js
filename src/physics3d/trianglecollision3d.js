@@ -3,7 +3,7 @@
 //==============================================================================
 const System = globalThis;
 import { Object } from "../base/object.js";
-import { ShapeType3D, TRIANGLE_EDGE_BOUNDARY, TRIANGLE_EDGE_CONVEX, TRIANGLE_EDGE_FLAT, TriangleMeshData3D, HeightFieldData3D, classifyTriangleEdge } from "./geometry3d.js";
+import { ShapeType3D, TRIANGLE_EDGE_BOUNDARY, TRIANGLE_EDGE_CONVEX, TRIANGLE_EDGE_FLAT, TriangleMeshData3D, HeightFieldData3D, isHeightFieldHole, classifyTriangleEdge } from "./geometry3d.js";
 import { computeDistance, computeTriangleBarycentric } from "./distance3d.js";
 import { WorldShape3D, CollisionWork3D, CONTACT_POINT_STRIDE, clipPolygon, clipPolygonToFace, findIncidentFace, loadFacePolygon, projectMinimum, pushContactPoint, pushEdgeContact, pushPolygonContacts, reduceContactPoints, writeHullEdge } from "./narrowphase3d.js";
 
@@ -211,7 +211,7 @@ export function loadHeightFieldTriangle(triangle, field, index, positionX, posit
 	const neighborVertices = triangle.scratchNeighbor;
 	for (let side = 0; side < 3; ++side) {
 		const neighbor = findHeightFieldNeighbor(field, index, side);
-		if (neighbor < 0) {
+		if (neighbor < 0 || isHeightFieldHole(field, System.Math.floor(neighbor / 2))) {
 			triangle.edgeKinds[side] = TRIANGLE_EDGE_BOUNDARY;
 			continue;
 		}
@@ -900,6 +900,9 @@ export function queryHeightFieldTriangles(triangle, field, minX, minY, minZ, max
 			const height01 = field.heights[(row + 1) * field.columnCount + column];
 			const height11 = field.heights[(row + 1) * field.columnCount + column + 1];
 			const cell = row * (field.columnCount - 1) + column;
+			if (isHeightFieldHole(field, cell)) {
+				continue;
+			}
 			const lowShared = System.Math.min(height00, height11);
 			const highShared = System.Math.max(height00, height11);
 			if (System.Math.min(lowShared, height01) <= maxY && System.Math.max(highShared, height01) >= minY) {

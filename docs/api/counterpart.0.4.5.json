@@ -28201,6 +28201,30 @@
 			"vanilla-engine": {
 				"module": "graphics3d/scene3d",
 				"class": "SceneObject3D",
+				"name": "update_terrain_holes"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/scene3d",
+				"class": "SceneObject3D",
+				"name": "updateTerrainHoles"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/scene3d",
+				"class": "SceneObject3D",
+				"name": "set_terrain_data"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/scene3d",
+				"class": "SceneObject3D",
+				"name": "setTerrainData"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/scene3d",
+				"class": "SceneObject3D",
 				"name": "get_foliage"
 			},
 			"vanilla.js": {
@@ -28255,6 +28279,18 @@
 				"module": "graphics3d/scene3d",
 				"class": "SceneObject3D",
 				"name": "snapFoliage"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/scene3d",
+				"class": "SceneObject3D",
+				"name": "find_foliage_under"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/scene3d",
+				"class": "SceneObject3D",
+				"name": "findFoliageUnder"
 			}
 		},
 		{
@@ -28971,6 +29007,64 @@
 			"vanilla.js": {
 				"module": "graphics3d/scene3ddocument",
 				"class": "SceneSection3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/sceneerror3d",
+				"class": "SceneError3D"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/sceneerror3d",
+				"class": "SceneError3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/sceneerror3d",
+				"class": "SceneError3D",
+				"name": "code"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/sceneerror3d",
+				"class": "SceneError3D",
+				"name": "code"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/sceneerror3d",
+				"class": "SceneError3D",
+				"name": "name_list"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/sceneerror3d",
+				"class": "SceneError3D",
+				"name": "nameList"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/sceneerror3d",
+				"class": "SceneError3D",
+				"name": "path_list"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/sceneerror3d",
+				"class": "SceneError3D",
+				"name": "pathList"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/sceneerror3d",
+				"class": "SceneError3D",
+				"name": "text"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/sceneerror3d",
+				"class": "SceneError3D",
+				"name": "text"
 			}
 		},
 		{
@@ -33967,6 +34061,56 @@
 			"vanilla.js": {
 				"module": "graphics3d/toon/meshbuilder",
 				"name": "createTorusGeometry"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/toon/meshbuilder",
+				"name": "create_wedge_geometry"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/toon/meshbuilder",
+				"name": "createWedgeGeometry"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/toon/meshbuilder",
+				"name": "create_prism_geometry"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/toon/meshbuilder",
+				"name": "createPrismGeometry"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/toon/meshbuilder",
+				"name": "create_pyramid_geometry"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/toon/meshbuilder",
+				"name": "createPyramidGeometry"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/toon/meshbuilder",
+				"name": "create_stairs_geometry"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/toon/meshbuilder",
+				"name": "createStairsGeometry"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/toon/meshbuilder",
+				"name": "create_doorway_geometry"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/toon/meshbuilder",
+				"name": "createDoorwayGeometry"
 			}
 		},
 		{
@@ -39403,6 +39547,42 @@
 			"vanilla-engine": {
 				"module": "graphics3d/foliagedata",
 				"class": "FoliageData",
+				"name": "find_instances_under_triangles"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "findInstancesUnderTriangles"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "find_unsupported_instances"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "findUnsupportedInstances"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "find_unfit_instances"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
+				"name": "findUnfitInstances"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/foliagedata",
+				"class": "FoliageData",
 				"name": "find_nearest_instance"
 			},
 			"vanilla.js": {
@@ -39507,6 +39687,18 @@
 				"module": "graphics3d/terrain3d",
 				"class": "Terrain3D",
 				"name": "updateHeights"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "update_holes"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terrain3d",
+				"class": "Terrain3D",
+				"name": "updateHoles"
 			}
 		},
 		{
@@ -39811,6 +40003,18 @@
 			"vanilla-engine": {
 				"module": "graphics3d/terraindata",
 				"class": "TerrainData",
+				"name": "create_resized"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "createResized"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
 				"name": "unite_regions"
 			},
 			"vanilla.js": {
@@ -40039,6 +40243,90 @@
 			"vanilla-engine": {
 				"module": "graphics3d/terraindata",
 				"class": "TerrainData",
+				"name": "has_holes"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "hasHoles"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "get_holes"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "getHoles"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "is_hole"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "isHole"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "is_hole_at"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "isHoleAt"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "set_hole"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "setHole"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "read_holes"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "readHoles"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "write_holes"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "writeHoles"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
 				"name": "set_layer_count"
 			},
 			"vanilla.js": {
@@ -40159,6 +40447,18 @@
 			"vanilla-engine": {
 				"module": "graphics3d/terraindata",
 				"class": "TerrainData",
+				"name": "raycast_including_holes"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "raycastIncludingHoles"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
 				"name": "read_brush_region"
 			},
 			"vanilla.js": {
@@ -40177,6 +40477,42 @@
 				"module": "graphics3d/terraindata",
 				"class": "TerrainData",
 				"name": "readBrushWeightRegion"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "read_brush_hole_region"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "readBrushHoleRegion"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "paint_holes"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "paintHoles"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "read_height_range"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/terraindata",
+				"class": "TerrainData",
+				"name": "readHeightRange"
 			}
 		},
 		{
@@ -49851,6 +50187,18 @@
 				"module": "physics3d/geometry3d",
 				"class": "HeightField3D",
 				"name": "getHeight"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "physics3d/geometry3d",
+				"class": "HeightField3D",
+				"name": "is_hole"
+			},
+			"vanilla.js": {
+				"module": "physics3d/geometry3d",
+				"class": "HeightField3D",
+				"name": "isHole"
 			}
 		},
 		{

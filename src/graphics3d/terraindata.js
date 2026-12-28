@@ -18,6 +18,8 @@ const WEIGHT_TOTAL = 255;
 const BYTES_MAGIC = [0x56, 0x54, 0x45, 0x52];
 const BYTES_VERSION = 1;
 const BYTES_HEADER_LENGTH = 40;
+// 머리의 깃발. (무게 뒤에 구멍의 비트가 이어진다, 구멍이 없는 파일은 깃발이 0 이다)
+const BYTES_FLAG_HOLES = 1;
 // 노이즈 붓의 옥타브 수. (한 옥타브마다 두 배 촘촘하고 반만큼 낮다)
 const NOISE_OCTAVE_COUNT = 4;
 // 노이즈의 기울기 여덟 쪽. (x, z 를 이어 담았다)
@@ -225,7 +227,11 @@ function createRegion(firstColumn, firstRow, lastColumn, lastRow, count) {
 //   편집 함수는 바뀐 네모 { column, row, columnCount, rowCount } 를 돌려준다. (바뀐 것이 없으면 null) 높이는 Terrain3D.updateHeights, 무게는 Terrain3D.updateWeights 에 그대로 넘긴다.
 // - 되돌리기: 편집 앞에 readHeights(네모)나 readWeights(네모)로 떠 두고 writeHeights, writeWeights 로 되돌린다. (붓이 닿을 네모는 readBrushRegion)
 // - 파일: writeBytes 와 createFromBytes. 두 엔진이 같은 꼴을 읽고 쓴다. 모두 리틀 엔디언이다.
-//   0 "VTER", 4 판 번호(u32, 지금 1), 8 resolution(u32), 12 layerCount(u32), 16 weightResolution(u32), 20 비움(u32, 0), 24 width(f64), 32 depth(f64), 40 높이(f32 x resolution^2), 그 뒤 무게(u8 x weightResolution^2 x 4 x 장 수).
+//   0 "VTER", 4 판 번호(u32, 지금 1), 8 resolution(u32), 12 layerCount(u32), 16 weightResolution(u32), 20 깃발(u32, 구멍이 있으면 1, 없으면 0), 24 width(f64), 32 depth(f64), 40 높이(f32 x resolution^2), 그 뒤 무게(u8 x weightResolution^2 x 4 x 장 수).
+//   깃발이 1 이면 그 뒤에 구멍이 이어진다. 칸 (resolution - 1)^2 개를 줄 차례로 비트 하나씩, 여덟 칸이 한 바이트이고 낮은 비트가 앞의 칸이다.
+// - 구멍: 칸 하나하나를 뚫을 수 있다. (동굴과 지하의 입구, 유니티의 Paint Holes) 뚫린 칸은 그리지 않고, 광선과 충돌과 길 찾기와 뿌리기가 그 칸의 면을 없는 것으로 본다.
+//   높이는 그대로 남는다. (readHeight 는 구멍에서도 높이를 주니, 면이 있는지는 isHoleAt 으로 본다)
+// - 크기와 해상도 바꾸기: createResized 가 모양을 지킨 새 자료를 준다. 이미 지은 자료의 점 수와 크기는 바뀌지 않는다.
 // - 노이즈와 붓의 셈은 사칙과 제곱근만 써서 두 엔진이 같은 값을 낸다.
 //==============================================================================
 /**
@@ -247,6 +253,8 @@ export class TerrainData extends Object {
 	/** @private @type { number } */ #weightResolution;
 	/** @private @type { Float32Array } */ #heights;
 	/** @private @type { Uint8Array } */ #weights; // 레이어 넷이 RGBA 한 장, 장이 차례로 이어진다.
+	/** @private @type { Uint8Array | null } */ #holes; // 칸마다 하나, 뚫렸으면 1. (뚫린 칸이 없으면 null)
+	/** @private @type { number } */ #holeCount;
 
 	//==============================================================================
 	// 생성. (create, createFromHeightSamples, createFromBytes 가 만든다)
@@ -270,6 +278,8 @@ export class TerrainData extends Object {
 		for (let texel = 0; texel < texelCount; ++texel) {
 			this.#weights[texel * 4] = WEIGHT_TOTAL;
 		}
+		this.#holes = null;
+		this.#holeCount = 0;
 	}
 
 	//==============================================================================
@@ -391,6 +401,15 @@ export class TerrainData extends Object {
 		}
 		const weightOffset = BYTES_HEADER_LENGTH + heights.length * 4;
 		terrainData.#weights.set(bytes.subarray(weightOffset, weightOffset + terrainData.#weights.length));
+		if (view.getUint32(20, true) === BYTES_FLAG_HOLES) {
+			const holeOffset = weightOffset + terrainData.#weights.length;
+			const cellCount = (terrainData.#resolution - 1) * (terrainData.#resolution - 1);
+			for (let cell = 0; cell < cellCount; ++cell) {
+				if ((bytes[holeOffset + (cell >> 3)] >> (cell & 7) & 1) !== 0) {
+					terrainData.writeHoleCell(cell, true);
+				}
+			}
+		}
 		return terrainData;
 	}
 
@@ -407,10 +426,110 @@ export class TerrainData extends Object {
 		const resolution = view.getUint32(8, true);
 		const layerCount = view.getUint32(12, true);
 		const weightResolution = view.getUint32(16, true);
-		if (byteLength !== BYTES_HEADER_LENGTH + resolution * resolution * 4 + weightResolution * weightResolution * 4 * readSliceCount(layerCount)) {
+		const flags = view.getUint32(20, true);
+		if (flags !== 0 && flags !== BYTES_FLAG_HOLES) {
+			return null;
+		}
+		const holeLength = flags === BYTES_FLAG_HOLES ? System.Math.ceil((resolution - 1) * (resolution - 1) / 8) : 0;
+		if (byteLength !== BYTES_HEADER_LENGTH + resolution * resolution * 4 + weightResolution * weightResolution * 4 * readSliceCount(layerCount) + holeLength) {
 			return null;
 		}
 		return TerrainData.create({ resolution: resolution, width: view.getFloat64(24, true), depth: view.getFloat64(32, true), layerCount: layerCount, weightResolution: weightResolution });
+	}
+
+	//==============================================================================
+	// 크기, 해상도, 높이 범위를 바꾼 새 자료 짓기. (이 자료는 그대로다, 유니티 Terrain Settings 의 Mesh Resolution 자리)
+	// - 높이는 그리는 면(칸마다 삼각형 둘) 위에서 다시 읽는다. 그래서 해상도를 두 배, 네 배로 올리면 면이 꼭 그대로다. 레이어 무게는 부드럽게 다시 뽑고 칸마다의 합은 255 로 남는다. 구멍은 새 칸의 가운데가 든 칸을 따른다.
+	// - isStretched 가 true(기본)면 땅 모양이 새 크기에 맞춰 늘고 줄어든다. false 면 미터가 그대로라 모양이 제자리에 남고, 넓어진 +x 와 +z 쪽은 가장자리의 높이와 무게가 이어지며, 좁아진 쪽은 잘린다.
+	// - 그 위에 심은 것은 FoliageData.snapToSurface 로 새 높이에 다시 붙인다. 그리는 Terrain3D 와 충돌 모양은 새로 짓는다.
+	//==============================================================================
+	/**
+	 * @param { object } [options] 바꿀 값. ({ resolution, width, depth, weightResolution (주지 않으면 resolution 과 같은 배율로), isStretched = true, heightScale = 1 (높이에 곱할 값), heightOffset = 0 (곱한 뒤 더할 미터) }, 주지 않은 칸은 지금 값)
+	 * @returns { TerrainData | null } 새 지형 자료. (값이 맞지 않으면 null)
+	 * @example <caption>두 배 촘촘하게, 그리고 옆으로 넓히기</caption>
+	 * import { TerrainData } from "./vanilla.js";
+	 * const terrainData = TerrainData.create({ resolution: 65, width: 64, depth: 64 });
+	 * terrainData.raiseHeights({ x: 20, z: 20, radius: 10, strength: 4 });
+	 * const fineData = terrainData.createResized({ resolution: 129 });
+	 * const wideData = terrainData.createResized({ resolution: 129, width: 128, depth: 128, isStretched: false });
+	 * console.log(fineData.readHeight(20, 20), wideData.readHeight(20, 20), wideData.getWidth());
+	 */
+	createResized(options = {}) {
+		const previousResolution = this.#resolution;
+		const resolution = options.resolution !== undefined ? options.resolution : previousResolution;
+		if (!isTerrainResolution(resolution)) {
+			return null;
+		}
+		const width = options.width !== undefined ? options.width : this.#width;
+		const depth = options.depth !== undefined ? options.depth : this.#depth;
+		const scaledWeightResolution = System.Math.floor(this.#weightResolution * (resolution - 1) / (previousResolution - 1));
+		const weightResolution = options.weightResolution !== undefined ? options.weightResolution : System.Math.min(System.Math.max(scaledWeightResolution, 1), TERRAIN_MAXIMUM_RESOLUTION);
+		const heightScale = options.heightScale !== undefined ? options.heightScale : 1;
+		const heightOffset = options.heightOffset !== undefined ? options.heightOffset : 0;
+		const terrainData = TerrainData.create({ resolution: resolution, width: width, depth: depth, layerCount: this.#layerCount, weightResolution: weightResolution });
+		if (terrainData === null || !System.Number.isFinite(heightScale) || !System.Number.isFinite(heightOffset)) {
+			return null;
+		}
+		// 새 자료의 길이 1 이 앞 자료의 몇인지. (늘이면 크기의 비를 뺀 것, 촘촘함의 비만)
+		const spanX = options.isStretched !== false ? 1 : width / this.#width;
+		const spanZ = options.isStretched !== false ? 1 : depth / this.#depth;
+		const lastPoint = previousResolution - 1;
+		const pointRatio = lastPoint / (resolution - 1);
+		for (let row = 0; row < resolution; ++row) {
+			const gridZ = System.Math.min(row * pointRatio * spanZ, lastPoint);
+			for (let column = 0; column < resolution; ++column) {
+				const height = System.Math.fround(this.readGridHeight(System.Math.min(column * pointRatio * spanX, lastPoint), gridZ) * heightScale + heightOffset);
+				if (!System.Number.isFinite(height)) {
+					return null;
+				}
+				terrainData.#heights[row * resolution + column] = height;
+			}
+		}
+		this.writeResizedWeights(terrainData, spanX, spanZ);
+		if (this.#holes !== null) {
+			for (let row = 0; row < resolution - 1; ++row) {
+				const previousRow = System.Math.floor((row + 0.5) * pointRatio * spanZ);
+				for (let column = 0; column < resolution - 1; ++column) {
+					if (this.isHole(System.Math.floor((column + 0.5) * pointRatio * spanX), previousRow)) {
+						terrainData.writeHoleCell(row * (resolution - 1) + column, true);
+					}
+				}
+			}
+		}
+		return terrainData;
+	}
+
+	//==============================================================================
+	// 새 자료의 무게를 다시 뽑아 쓰기. (칸 가운데끼리 부드럽게, 칸마다의 합은 255)
+	//==============================================================================
+	/**
+	 * @param { TerrainData } terrainData 새 자료.
+	 * @param { number } spanX 새 자료의 x 쪽 길이가 앞 자료의 몇 배를 덮는지.
+	 * @param { number } spanZ 새 자료의 z 쪽 길이가 앞 자료의 몇 배를 덮는지.
+	 * @private
+	 */
+	writeResizedWeights(terrainData, spanX, spanZ) {
+		const previousResolution = this.#weightResolution;
+		const weightResolution = terrainData.#weightResolution;
+		if (previousResolution === weightResolution && spanX === 1 && spanZ === 1) {
+			terrainData.#weights.set(this.#weights);
+			return;
+		}
+		const lastTexel = previousResolution - 1;
+		const texelRatio = previousResolution / weightResolution;
+		const values = new System.Float64Array(TERRAIN_MAXIMUM_LAYERS);
+		for (let row = 0; row < weightResolution; ++row) {
+			const texelZ = System.Math.min(System.Math.max((row + 0.5) * texelRatio * spanZ - 0.5, 0), lastTexel);
+			for (let column = 0; column < weightResolution; ++column) {
+				const texelX = System.Math.min(System.Math.max((column + 0.5) * texelRatio * spanX - 0.5, 0), lastTexel);
+				let sum = 0;
+				for (let layer = 0; layer < this.#layerCount; ++layer) {
+					values[layer] = this.readTexelWeight(layer, texelX, texelZ);
+					sum += values[layer];
+				}
+				terrainData.writeSharedWeights(row * weightResolution + column, values, this.#layerCount, -1, sum, WEIGHT_TOTAL);
+			}
+		}
 	}
 
 	//==============================================================================
@@ -671,6 +790,143 @@ export class TerrainData extends Object {
 	}
 
 	//==============================================================================
+	// 뚫린 칸이 있는지.
+	//==============================================================================
+	/**
+	 * @returns { boolean } 하나라도 있으면 true.
+	 */
+	hasHoles() {
+		return this.#holeCount > 0;
+	}
+
+	//==============================================================================
+	// 구멍 전체 반환. (쥔 배열 그대로, 고치는 것은 setHole, writeHoles, paintHoles 로 한다)
+	//==============================================================================
+	/**
+	 * @returns { Uint8Array | null } 칸마다 하나, 뚫렸으면 1. (칸 (column, row) 는 row * (resolution - 1) + column, 뚫린 칸이 없으면 null)
+	 */
+	getHoles() {
+		return this.#holes;
+	}
+
+	//==============================================================================
+	// 칸이 뚫렸는지.
+	//==============================================================================
+	/**
+	 * @param { number } column x 쪽 칸 번호. (0 ~ resolution - 2)
+	 * @param { number } row z 쪽 칸 번호.
+	 * @returns { boolean } 뚫렸으면 true. (밖이면 false)
+	 */
+	isHole(column, row) {
+		const cellCount = this.#resolution - 1;
+		return this.#holes !== null && column >= 0 && column < cellCount && row >= 0 && row < cellCount && this.#holes[row * cellCount + column] === 1;
+	}
+
+	//==============================================================================
+	// 자리가 뚫렸는지. (그 자리에 땅의 면이 없는지)
+	//==============================================================================
+	/**
+	 * @param { number } x 지형 기준 x. (미터)
+	 * @param { number } z 지형 기준 z. (미터)
+	 * @returns { boolean } 뚫렸으면 true. (지형 밖이면 false)
+	 * @example <caption>지하로 들어가는 자리인지</caption>
+	 * import { TerrainData } from "./vanilla.js";
+	 * const terrainData = TerrainData.create({ resolution: 65, width: 64, depth: 64 });
+	 * terrainData.paintHoles({ x: 32, z: 32, radius: 3 });
+	 * console.log(terrainData.isHoleAt(32, 32), terrainData.isHoleAt(10, 10));
+	 */
+	isHoleAt(x, z) {
+		if (this.#holes === null || !this.contains(x, z)) {
+			return false;
+		}
+		const lastCell = this.#resolution - 2;
+		return this.isHole(System.Math.min(System.Math.floor(x / this.#width * (this.#resolution - 1)), lastCell), System.Math.min(System.Math.floor(z / this.#depth * (this.#resolution - 1)), lastCell));
+	}
+
+	//==============================================================================
+	// 칸 하나 뚫거나 메우기.
+	//==============================================================================
+	/**
+	 * @param { number } column x 쪽 칸 번호. (0 ~ resolution - 2)
+	 * @param { number } row z 쪽 칸 번호.
+	 * @param { boolean } [isHole] 뚫으면 true, 메우면 false. (기본 true)
+	 * @returns { { column: number, row: number, columnCount: number, rowCount: number } | null } 칸의 네모. (Terrain3D.updateHoles 에 넘긴다, 밖이면 null)
+	 */
+	setHole(column, row, isHole = true) {
+		const cellCount = this.#resolution - 1;
+		if (!System.Number.isInteger(column) || !System.Number.isInteger(row) || column < 0 || column >= cellCount || row < 0 || row >= cellCount) {
+			return null;
+		}
+		this.writeHoleCell(row * cellCount + column, isHole);
+		return { column: column, row: row, columnCount: 1, rowCount: 1 };
+	}
+
+	//==============================================================================
+	// 네모의 구멍 떠 두기. (되돌리기에 쓴다)
+	//==============================================================================
+	/**
+	 * @param { { column: number, row: number, columnCount: number, rowCount: number } } region 칸의 네모.
+	 * @returns { Uint8Array } 줄마다 이어 담은 구멍. (뚫렸으면 1)
+	 */
+	readHoles(region) {
+		const holes = new System.Uint8Array(region.columnCount * region.rowCount);
+		for (let row = 0; row < region.rowCount; ++row) {
+			for (let column = 0; column < region.columnCount; ++column) {
+				holes[row * region.columnCount + column] = this.isHole(region.column + column, region.row + row) ? 1 : 0;
+			}
+		}
+		return holes;
+	}
+
+	//==============================================================================
+	// 네모의 구멍 쓰기.
+	//==============================================================================
+	/**
+	 * @param { { column: number, row: number, columnCount: number, rowCount: number } } region 칸의 네모.
+	 * @param { ArrayLike<number> } holes 줄마다 이어 담은 구멍. (0 이 아니면 뚫는다)
+	 * @returns { { column: number, row: number, columnCount: number, rowCount: number } | null } 바뀐 네모. (격자를 벗어나거나 수가 모자라면 쓰지 않고 null)
+	 */
+	writeHoles(region, holes) {
+		const cellCount = this.#resolution - 1;
+		if (!this.isRegionInside(region, cellCount) || holes.length < region.columnCount * region.rowCount) {
+			return null;
+		}
+		for (let row = 0; row < region.rowCount; ++row) {
+			for (let column = 0; column < region.columnCount; ++column) {
+				this.writeHoleCell((region.row + row) * cellCount + region.column + column, holes[row * region.columnCount + column] !== 0);
+			}
+		}
+		return region;
+	}
+
+	//==============================================================================
+	// 칸 하나의 구멍 쓰기. (처음 뚫을 때 배열을 짓고, 마지막 구멍을 메우면 버린다)
+	//==============================================================================
+	/**
+	 * @param { number } cell 칸 번호.
+	 * @param { boolean } isHole 뚫을지.
+	 * @returns { boolean } 바뀌었으면 true.
+	 * @private
+	 */
+	writeHoleCell(cell, isHole) {
+		if (this.#holes === null) {
+			if (!isHole) {
+				return false;
+			}
+			this.#holes = new System.Uint8Array((this.#resolution - 1) * (this.#resolution - 1));
+		}
+		if ((this.#holes[cell] !== 0) === isHole) {
+			return false;
+		}
+		this.#holes[cell] = isHole ? 1 : 0;
+		this.#holeCount += isHole ? 1 : -1;
+		if (this.#holeCount === 0) {
+			this.#holes = null;
+		}
+		return true;
+	}
+
+	//==============================================================================
 	// 레이어 수 바꾸기. (늘리면 새 레이어의 무게는 0, 줄이면 빠진 레이어의 몫을 남은 레이어가 나눠 갖는다)
 	// - 줄여서 남은 무게가 없는 칸은 레이어 0 이 덮는다.
 	//==============================================================================
@@ -771,9 +1027,20 @@ export class TerrainData extends Object {
 	 * console.log(terrainData.readHeight(0.5, 0.5));
 	 */
 	readHeight(x, z) {
+		return this.readGridHeight(clampUnit(x / this.#width) * (this.#resolution - 1), clampUnit(z / this.#depth) * (this.#resolution - 1));
+	}
+
+	//==============================================================================
+	// 격자 자리의 높이 읽기. (점의 번호로 잰 자리, 칸마다 삼각형 둘)
+	//==============================================================================
+	/**
+	 * @param { number } gridX 0 ~ resolution - 1.
+	 * @param { number } gridZ 0 ~ resolution - 1.
+	 * @returns { number } 높이.
+	 * @private
+	 */
+	readGridHeight(gridX, gridZ) {
 		const resolution = this.#resolution;
-		const gridX = clampUnit(x / this.#width) * (resolution - 1);
-		const gridZ = clampUnit(z / this.#depth) * (resolution - 1);
 		const column = System.Math.min(System.Math.floor(gridX), resolution - 2);
 		const row = System.Math.min(System.Math.floor(gridZ), resolution - 2);
 		const offsetX = gridX - column;
@@ -905,6 +1172,21 @@ export class TerrainData extends Object {
 		const lastTexel = this.#weightResolution - 1;
 		const texelX = System.Math.min(System.Math.max(x / this.#width * this.#weightResolution - 0.5, 0), lastTexel);
 		const texelZ = System.Math.min(System.Math.max(z / this.#depth * this.#weightResolution - 0.5, 0), lastTexel);
+		return this.readTexelWeight(layerIndex, texelX, texelZ) / WEIGHT_TOTAL;
+	}
+
+	//==============================================================================
+	// 무게 그림의 자리의 무게 읽기. (칸 가운데의 번호로 잰 자리, 네 칸을 부드럽게)
+	//==============================================================================
+	/**
+	 * @param { number } layerIndex 레이어 번호.
+	 * @param { number } texelX 0 ~ weightResolution - 1.
+	 * @param { number } texelZ 0 ~ weightResolution - 1.
+	 * @returns { number } 0 ~ 255.
+	 * @private
+	 */
+	readTexelWeight(layerIndex, texelX, texelZ) {
+		const lastTexel = this.#weightResolution - 1;
 		const column = System.Math.floor(texelX);
 		const row = System.Math.floor(texelZ);
 		const blendX = texelX - column;
@@ -913,7 +1195,7 @@ export class TerrainData extends Object {
 		const nextRow = System.Math.min(row + 1, lastTexel);
 		const top = this.getLayerWeight(layerIndex, column, row) * (1 - blendX) + this.getLayerWeight(layerIndex, nextColumn, row) * blendX;
 		const bottom = this.getLayerWeight(layerIndex, column, nextRow) * (1 - blendX) + this.getLayerWeight(layerIndex, nextColumn, nextRow) * blendX;
-		return (top * (1 - blendZ) + bottom * blendZ) / WEIGHT_TOTAL;
+		return top * (1 - blendZ) + bottom * blendZ;
 	}
 
 	//==============================================================================
@@ -940,6 +1222,7 @@ export class TerrainData extends Object {
 	//==============================================================================
 	// 광선으로 맞히기. (위에서 내려오는 쪽만, 처음 맞은 자리)
 	// - 광선을 칸의 가장자리와 대각선마다 끊어 가며 높이와의 차가 0 을 지나는 곳을 찾는다. 이웃한 칸이 같은 점을 나눠 봐서 틈으로 새지 않는다.
+	// - 뚫린 칸은 지나간다. (땅 밑으로 내려간 광선은 땅을 아래에서 위로 지나는 것이라 다시 맞지 않는다)
 	//==============================================================================
 	/**
 	 * @param { Vector3 } origin 지형 기준 시작 자리.
@@ -953,6 +1236,41 @@ export class TerrainData extends Object {
 	 * console.log(hit.distance, hit.position.y);
 	 */
 	raycast(origin, direction, maximumDistance = System.Infinity) {
+		return this.raycastSurface(origin, direction, maximumDistance, false);
+	}
+
+	//==============================================================================
+	// 구멍도 막힌 땅으로 보고 광선으로 맞히기. (뚫린 자리를 메우는 붓처럼 구멍이 있는 자리를 집을 때)
+	//==============================================================================
+	/**
+	 * @param { Vector3 } origin 지형 기준 시작 자리.
+	 * @param { Vector3 } direction 방향. (길이는 상관없다)
+	 * @param { number } [maximumDistance] 볼 거리. (미터, 기본 끝없이)
+	 * @returns { { distance: number, position: Vector3, normal: Vector3 } | null } raycast 와 같은 것.
+	 * @example <caption>구멍을 집어 메우기</caption>
+	 * import { TerrainData, Vector3 } from "./vanilla.js";
+	 * const terrainData = TerrainData.create({ resolution: 17, width: 16, depth: 16 });
+	 * terrainData.paintHoles({ x: 8, z: 8, radius: 2 });
+	 * const { position } = terrainData.raycastIncludingHoles(Vector3.create(8, 10, 8), Vector3.create(0, -1, 0));
+	 * terrainData.paintHoles({ x: position.x, z: position.z, radius: 3 }, false);
+	 * console.log(terrainData.hasHoles());
+	 */
+	raycastIncludingHoles(origin, direction, maximumDistance = System.Infinity) {
+		return this.raycastSurface(origin, direction, maximumDistance, true);
+	}
+
+	//==============================================================================
+	// 광선으로 맞히기의 본체.
+	//==============================================================================
+	/**
+	 * @param { Vector3 } origin 지형 기준 시작 자리.
+	 * @param { Vector3 } direction 방향.
+	 * @param { number } maximumDistance 볼 거리.
+	 * @param { boolean } isHoleIncluded 뚫린 칸도 맞힐지.
+	 * @returns { { distance: number, position: Vector3, normal: Vector3 } | null }
+	 * @private
+	 */
+	raycastSurface(origin, direction, maximumDistance, isHoleIncluded) {
 		const directionLength = System.Math.sqrt(direction.x * direction.x + direction.y * direction.y + direction.z * direction.z);
 		if (!(directionLength > 0) || !System.Number.isFinite(directionLength)) {
 			return null;
@@ -985,9 +1303,9 @@ export class TerrainData extends Object {
 		}
 		if (ray.directionX === 0 && ray.directionZ === 0) {
 			const drop = ray.originY - this.readHeight(ray.originX, ray.originZ);
-			return ray.directionY < 0 && drop >= 0 && drop <= maximumDistance ? this.createRaycastHit(ray, drop) : null;
+			return ray.directionY < 0 && drop >= 0 && drop <= maximumDistance && (isHoleIncluded || !this.isHoleAt(ray.originX, ray.originZ)) ? this.createRaycastHit(ray, drop) : null;
 		}
-		return this.raycastCells(ray, enterDistance, exitDistance);
+		return this.raycastCells(ray, enterDistance, exitDistance, isHoleIncluded);
 	}
 
 	//==============================================================================
@@ -997,10 +1315,11 @@ export class TerrainData extends Object {
 	 * @param { object } ray 방향의 길이가 1 인 광선.
 	 * @param { number } enterDistance 들어가는 거리.
 	 * @param { number } exitDistance 나가는 거리.
+	 * @param { boolean } isHoleIncluded 뚫린 칸도 맞힐지.
 	 * @returns { { distance: number, position: Vector3, normal: Vector3 } | null }
 	 * @private
 	 */
-	raycastCells(ray, enterDistance, exitDistance) {
+	raycastCells(ray, enterDistance, exitDistance, isHoleIncluded) {
 		const cellWidth = this.getCellWidth();
 		const cellDepth = this.getCellDepth();
 		const lastCell = this.#resolution - 2;
@@ -1020,7 +1339,7 @@ export class TerrainData extends Object {
 			const diagonalDistance = diagonalStep !== 0 ? ((column - row) - (ray.originX / cellWidth - ray.originZ / cellDepth)) / diagonalStep : -1;
 			for (const stopDistance of diagonalDistance > distance && diagonalDistance < nextDistance ? [diagonalDistance, nextDistance] : [nextDistance]) {
 				const nextGap = this.readRayGap(ray, stopDistance);
-				if (gap >= 0 && nextGap < 0) {
+				if (gap >= 0 && nextGap < 0 && (isHoleIncluded || !this.isHole(column, row))) {
 					return this.createRaycastHit(ray, distance + (stopDistance - distance) * gap / (gap - nextGap));
 				}
 				distance = stopDistance;
@@ -1101,6 +1420,87 @@ export class TerrainData extends Object {
 		const texelWidth = this.#width / this.#weightResolution;
 		const texelDepth = this.#depth / this.#weightResolution;
 		return createRegion(System.Math.ceil((values.x - values.radius) / texelWidth - 0.5), System.Math.ceil((values.z - values.radius) / texelDepth - 0.5), System.Math.floor((values.x + values.radius) / texelWidth - 0.5), System.Math.floor((values.z + values.radius) / texelDepth - 0.5), this.#weightResolution);
+	}
+
+	//==============================================================================
+	// 붓이 닿는 칸의 네모. (구멍을 뚫기 앞에 떠 둘 때)
+	//==============================================================================
+	/**
+	 * @param { object } brush 붓. ({ x, z, radius })
+	 * @returns { { column: number, row: number, columnCount: number, rowCount: number } | null } 네모. (지형 밖이거나 쓸 수 없는 붓이면 null)
+	 */
+	readBrushHoleRegion(brush) {
+		const values = readBrush(brush);
+		if (values === null) {
+			return null;
+		}
+		const centerX = values.x / this.getCellWidth();
+		const centerZ = values.z / this.getCellDepth();
+		const radiusX = values.radius / this.getCellWidth();
+		const radiusZ = values.radius / this.getCellDepth();
+		// 칸보다 작은 붓도 가운데가 든 칸에는 닿는다.
+		return createRegion(System.Math.min(System.Math.ceil(centerX - radiusX - 0.5), System.Math.floor(centerX)), System.Math.min(System.Math.ceil(centerZ - radiusZ - 0.5), System.Math.floor(centerZ)), System.Math.max(System.Math.floor(centerX + radiusX - 0.5), System.Math.floor(centerX)), System.Math.max(System.Math.floor(centerZ + radiusZ - 0.5), System.Math.floor(centerZ)), this.#resolution - 1);
+	}
+
+	//==============================================================================
+	// 구멍 뚫기와 메우기. (칸의 가운데가 붓의 원 안에 들면, 칸보다 작은 붓이면 붓의 가운데가 든 칸)
+	//==============================================================================
+	/**
+	 * @param { object } brush 붓. ({ x, z, radius (미터) }, strength 와 falloff 는 쓰지 않는다)
+	 * @param { boolean } [isHole] 뚫으면 true, 메우면 false. (기본 true)
+	 * @returns { { column: number, row: number, columnCount: number, rowCount: number } | null } 칸의 네모. (Terrain3D.updateHoles 에 넘긴다, 바뀐 칸이 없으면 null)
+	 * @example <caption>동굴의 입구를 뚫고 저장하기</caption>
+	 * import { TerrainData, Vector3 } from "./vanilla.js";
+	 * const terrainData = TerrainData.create({ resolution: 65, width: 64, depth: 64 });
+	 * const region = terrainData.paintHoles({ x: 32, z: 32, radius: 3 });
+	 * const hit = terrainData.raycast(Vector3.create(32, 10, 32), Vector3.create(0, -1, 0));
+	 * console.log(region.columnCount, hit === null, TerrainData.createFromBytes(terrainData.writeBytes()).hasHoles());
+	 */
+	paintHoles(brush, isHole = true) {
+		const values = readBrush(brush);
+		const region = this.readBrushHoleRegion(brush);
+		if (region === null) {
+			return null;
+		}
+		const cellCount = this.#resolution - 1;
+		const cellWidth = this.getCellWidth();
+		const cellDepth = this.getCellDepth();
+		const centerColumn = System.Math.floor(values.x / cellWidth);
+		const centerRow = System.Math.floor(values.z / cellDepth);
+		let isChanged = false;
+		for (let row = region.row; row < region.row + region.rowCount; ++row) {
+			for (let column = region.column; column < region.column + region.columnCount; ++column) {
+				const deltaX = (column + 0.5) * cellWidth - values.x;
+				const deltaZ = (row + 0.5) * cellDepth - values.z;
+				if (deltaX * deltaX + deltaZ * deltaZ <= values.radius * values.radius || (column === centerColumn && row === centerRow)) {
+					isChanged = this.writeHoleCell(row * cellCount + column, isHole) || isChanged;
+				}
+			}
+		}
+		return isChanged ? region : null;
+	}
+
+	//==============================================================================
+	// 높이의 범위 읽기.
+	//==============================================================================
+	/**
+	 * @returns { { minimum: number, maximum: number } } 가장 낮은 높이와 가장 높은 높이. (미터)
+	 * @example <caption>가장 높은 곳을 100 미터로 맞추기</caption>
+	 * import { TerrainData } from "./vanilla.js";
+	 * const terrainData = TerrainData.create({ resolution: 65, width: 64, depth: 64 });
+	 * terrainData.raiseHeights({ x: 32, z: 32, radius: 20, strength: 5 });
+	 * const range = terrainData.readHeightRange();
+	 * const tallData = terrainData.createResized({ heightScale: 100 / (range.maximum - range.minimum) });
+	 * console.log(range.maximum, tallData.readHeightRange().maximum);
+	 */
+	readHeightRange() {
+		let minimum = this.#heights[0];
+		let maximum = this.#heights[0];
+		for (const height of this.#heights) {
+			minimum = System.Math.min(minimum, height);
+			maximum = System.Math.max(maximum, height);
+		}
+		return { minimum: minimum, maximum: maximum };
 	}
 
 	//==============================================================================
@@ -1278,19 +1678,26 @@ export class TerrainData extends Object {
 	writeBytes() {
 		const heights = this.#heights;
 		const weightOffset = BYTES_HEADER_LENGTH + heights.length * 4;
-		const bytes = new System.Uint8Array(weightOffset + this.#weights.length);
+		const holeOffset = weightOffset + this.#weights.length;
+		const bytes = new System.Uint8Array(holeOffset + (this.#holes !== null ? System.Math.ceil(this.#holes.length / 8) : 0));
 		const view = new System.DataView(bytes.buffer);
 		bytes.set(BYTES_MAGIC, 0);
 		view.setUint32(4, BYTES_VERSION, true);
 		view.setUint32(8, this.#resolution, true);
 		view.setUint32(12, this.#layerCount, true);
 		view.setUint32(16, this.#weightResolution, true);
+		view.setUint32(20, this.#holes !== null ? BYTES_FLAG_HOLES : 0, true);
 		view.setFloat64(24, this.#width, true);
 		view.setFloat64(32, this.#depth, true);
 		for (let index = 0; index < heights.length; ++index) {
 			view.setFloat32(BYTES_HEADER_LENGTH + index * 4, heights[index], true);
 		}
 		bytes.set(this.#weights, weightOffset);
+		if (this.#holes !== null) {
+			for (let cell = 0; cell < this.#holes.length; ++cell) {
+				bytes[holeOffset + (cell >> 3)] |= this.#holes[cell] << (cell & 7);
+			}
+		}
 		return bytes;
 	}
 
