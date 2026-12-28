@@ -383,6 +383,20 @@ test("wakesupport", () => {
 	checkNear(box.getLinearVelocity().x, 2, 1e-3, "벨트의 속력");
 });
 
+// 한꺼번에 옮긴 받침 위의 몸만 깬다. (옮기지 않은 받침 위의 몸은 잠든 채)
+test("wakemovedsupports", () => {
+	const world = createWorld();
+	const pairList = Array.from({ length: 12 }, (_, index) => ({
+		support: createBody(world, fixed, vector(index * 4, 0.5), E.Polygon2D.makeBox(1, 0.5)).body,
+		sleeper: createBody(world, dynamic, vector(index * 4, -0.5), E.Polygon2D.makeBox(0.5, 0.5)).body,
+	}));
+	run(world, 200);
+	check(pairList.every(({ sleeper }) => !sleeper.isAwake()), "잠듦");
+	pairList.forEach(({ support }, index) => index % 3 !== 0 && support.setTransform(vector(index * 4, 50), 0));
+	run(world, 60);
+	pairList.forEach(({ sleeper }, index) => check(index % 3 !== 0 ? sleeper.getPosition().y > 4 : !sleeper.isAwake(), `옮긴 받침 위만 떨어진다 ${index}`));
+});
+
 // 빠른 몸은 얇은 벽을 뚫지 않고, 총알은 움직이는 몸도 뚫지 않는다.
 test("continuous", () => {
 	const wallList = [E.Segment2D.create(vector(0, -5), vector(0, 5)), E.Polygon2D.makeBox(0.01, 5), null];

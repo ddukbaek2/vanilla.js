@@ -1746,6 +1746,15 @@ export class PhysicsWorld2D extends Object {
 	 */
 	synchronizeTransformChanges() {
 		const state = this.getState();
+		// 닿아 있던 몸은 디디던 것을 잃었을 수 있다. (옮긴 몸이 많아도 닿기는 한 번만 훑는다)
+		if (state.bodyDataList.some((data) => data !== null && data.isTransformDirty)) {
+			for (const contact of state.contactList) {
+				if (contact.isAlive && contact.isTouching && !contact.isSensor && (state.bodyDataList[contact.bodyIndexA].isTransformDirty || state.bodyDataList[contact.bodyIndexB].isTransformDirty)) {
+					this.wakeBodyIndex(contact.bodyIndexA);
+					this.wakeBodyIndex(contact.bodyIndexB);
+				}
+			}
+		}
 		for (let bodyIndex = 0; bodyIndex < state.bodyDataList.length; ++bodyIndex) {
 			const data = state.bodyDataList[bodyIndex];
 			if (data === null || !data.isTransformDirty) {
@@ -1756,13 +1765,6 @@ export class PhysicsWorld2D extends Object {
 				const shapeIndex = shapeId.getIndex();
 				moveShape(state.shapeDataList[shapeIndex], data.positionX, data.positionY, data.rotationCosine, data.rotationSine);
 				this.synchronizeProxy(shapeIndex, true);
-			}
-			// 닿아 있던 몸은 디디던 것을 잃었을 수 있다.
-			for (const contact of state.contactList) {
-				if (contact.isAlive && contact.isTouching && !contact.isSensor && (contact.bodyIndexA === bodyIndex || contact.bodyIndexB === bodyIndex)) {
-					this.wakeBodyIndex(contact.bodyIndexA);
-					this.wakeBodyIndex(contact.bodyIndexB);
-				}
 			}
 		}
 	}
