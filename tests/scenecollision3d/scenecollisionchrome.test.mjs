@@ -103,6 +103,23 @@ const result = await runCollisionPage(async () => {
 	output.move = [scenePhysics.synchronize(), world.getBody(scenePhysics.getBodyId("ball")).getShapeIds()[0].equals(previousShapeId), world.castRayClosest(vector(-20, 20, 5), vector(0, -10, 0), new E.QueryFilter3D()).point.y, scenePhysics.findObject(previousShapeId).getName()];
 	await scene.findObject("ball").setSettings({ scale: [2, 2, 2] });
 	output.scale = [scenePhysics.synchronize(), scenePhysics.findObject(previousShapeId), world.castRayClosest(vector(-20, 20, 5), vector(0, -10, 0), new E.QueryFilter3D()).point.y];
+	// 이름과 모양이 그대로여도 다른 물체면 임자가 바뀐다. (이름 맞바꾸기, 빼고 다시 넣기)
+	const twinScene = new E.Scene3D(webGL2RenderingContext);
+	const createTwin = (name, x) => ({ name: name, mesh: { type: "box" }, collider: {}, position: [x, 0, 0] });
+	await twinScene.addObjectList([createTwin("a", 0), createTwin("b", 3)]);
+	const twinWorld = createWorld();
+	const twinPhysics = new E.ScenePhysics3D(twinScene, twinWorld);
+	const findTwin = (x) => twinPhysics.findObject(twinWorld.castRayClosest(vector(x, 5, 0), vector(0, -10, 0), new E.QueryFilter3D()).shapeId);
+	twinScene.renameObject("a", "c");
+	twinScene.renameObject("b", "a");
+	twinScene.renameObject("c", "b");
+	twinPhysics.synchronize();
+	output.swapped = [findTwin(0).getName(), findTwin(0) === twinScene.findObject("b"), findTwin(3).getName(), findTwin(3) === twinScene.findObject("a")];
+	twinScene.removeObject("a");
+	const freshObject = await twinScene.addObject(createTwin("a", 3));
+	output.replaced = [twinPhysics.synchronize(), findTwin(3) === freshObject];
+	twinPhysics.destroy();
+	twinScene.destroy();
 	scenePhysics.destroy();
 	output.own = [world.getBodyIds().length, world.getBody(ownBodyId) !== null];
 
@@ -219,6 +236,8 @@ for (const { name, type, gap, matchCount, mismatchCount } of result.surfaceList)
 check(result.missingList.every((bodyId) => bodyId === null), "충돌을 적지 않은 것과 끈 것은 몸이 없음");
 checkEqual(JSON.stringify(result.trigger), JSON.stringify([true, 4, 3, -2]), "센서와 분류 비트");
 checkEqual(result.defaultMask, 0xffffffff, "적지 않은 비트는 모두");
+checkEqual(result.swapped.join(), "b,true,a,true", "이름을 맞바꾼 물체");
+checkEqual(result.replaced.join(), "0,true", "빼고 다시 넣은 물체");
 check(result.move[0] === 1 && result.move[1] === true && Math.abs(result.move[2] - 13.125) < 0.0001 && result.move[3] === "ball", `옮긴 물체 (${result.move})`);
 check(result.scale[0] === 1 && result.scale[1] === null && Math.abs(result.scale[2] - 13.5) < 0.0001, `배율을 바꾼 물체 (${result.scale})`);
 checkEqual(JSON.stringify(result.own), JSON.stringify([1, true]), "게임이 넣은 몸은 남음");

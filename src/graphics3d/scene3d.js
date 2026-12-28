@@ -1494,6 +1494,7 @@ export class Scene3D extends Object {
 
 	//==============================================================================
 	// 물체의 이름 바꾸기. (딸린 물체와 카메라와 반사 프로브의 parent, 카메라의 fit.object 가 따라 바뀐다, 화면은 그대로)
+	// - "house/door" 처럼 놓은 프리팹 안의 물체를 가리키던 칸도 앞의 이름이 따라 바뀐다.
 	// - 구운 라이트맵은 구울 때의 이름으로 찾으므로, 라이트맵이 걸린 씬이면 앞의 이름을 lightmapName 에 적어 둔다.
 	//==============================================================================
 	/**
@@ -1526,6 +1527,14 @@ export class Scene3D extends Object {
 				throw new System.Error(`Scene3D: 물체의 이름 "${nextName}" 이(가) 겹친다.`);
 			}
 		}
+		const documentNameSet = new System.Set(this.#recordList.filter((entry) => entry.root === null).map((entry) => entry.data.name));
+		const innerPrefix = isGiven(record.data.prefab) ? `${name}/` : null;
+		const convertReference = (reference) => {
+			if (reference === name) {
+				return newName;
+			}
+			return innerPrefix !== null && typeof reference === "string" && reference.startsWith(innerPrefix) && !documentNameSet.has(reference) ? newName + reference.slice(name.length) : reference;
+		};
 		for (const data of [...this.#recordList.map((entry) => entry.data), ...this.#heldObjectSet]) {
 			if (data.name === name) {
 				data.name = newName;
@@ -1533,21 +1542,21 @@ export class Scene3D extends Object {
 					data.lightmapName = name;
 				}
 			}
-			if (data.parent === name) {
-				data.parent = newName;
+			if (isGiven(data.parent)) {
+				data.parent = convertReference(data.parent);
 			}
-			if (isGiven(data.foliage) && data.foliage.surface === name) {
-				data.foliage.surface = newName;
+			if (isGiven(data.foliage) && isGiven(data.foliage.surface)) {
+				data.foliage.surface = convertReference(data.foliage.surface);
 			}
 		}
 		for (const camera of this.#readList("cameras")) {
-			if (isGiven(camera.fit) && camera.fit.object === name) {
-				camera.fit.object = newName;
+			if (isGiven(camera.fit) && isGiven(camera.fit.object)) {
+				camera.fit.object = convertReference(camera.fit.object);
 			}
 		}
 		for (const attached of [...this.#readList("cameras"), ...this.#readList("reflectionProbes")]) {
-			if (attached.parent === name) {
-				attached.parent = newName;
+			if (isGiven(attached.parent)) {
+				attached.parent = convertReference(attached.parent);
 			}
 		}
 		this.#recordTable.delete(name);

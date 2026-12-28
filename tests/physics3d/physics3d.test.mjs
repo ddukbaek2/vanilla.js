@@ -783,6 +783,24 @@ test("wakesupport", () => {
 	}
 });
 
+// 한꺼번에 옮긴 받침 위의 몸만 깬다. (옮기지 않은 받침 위의 몸은 잠든 채)
+test("wakemovedsupports", () => {
+	const world = createWorld();
+	const pairList = Array.from({ length: 12 }, (_, index) => ({
+		support: createBody(world, E.BodyType3D.static, vector(index * 4, -0.5, 0), E.Box3D.makeBox(1, 0.5, 1)).body,
+		sleeper: createBody(world, E.BodyType3D.dynamic, vector(index * 4, 0.5, 0), E.Box3D.makeBox(0.5, 0.5, 0.5)).body,
+	}));
+	for (let step = 0; step < 200; ++step) {
+		world.step(STEP, 4);
+	}
+	check(pairList.every(({ sleeper }) => !sleeper.isAwake()), "잠듦");
+	pairList.forEach(({ support }, index) => index % 3 !== 0 && support.setTransform(vector(index * 4, -50, 0), Quaternion.identity()));
+	for (let step = 0; step < 60; ++step) {
+		world.step(STEP, 4);
+	}
+	pairList.forEach(({ sleeper }, index) => check(index % 3 !== 0 ? sleeper.getPosition().y < -4 : !sleeper.isAwake(), `옮긴 받침 위만 떨어진다 ${index}`));
+});
+
 // 축 잠금, 중력 배율, 감쇠, 힘과 돌림힘, 운동학 몸, 거르기.
 test("control", () => {
 	const world = createWorld({ enableSleep: false });

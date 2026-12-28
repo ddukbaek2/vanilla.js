@@ -1690,6 +1690,7 @@ export class PhysicsWorld3D extends Object {
 	 */
 	synchronizeTransformChanges() {
 		const state = this.getState();
+		const touchTable = this.collectMovedTouches();
 		for (let bodyIndex = 0; bodyIndex < state.bodyDataList.length; ++bodyIndex) {
 			const data = state.bodyDataList[bodyIndex];
 			if (data === null || !data.isTransformDirty) {
@@ -1703,13 +1704,44 @@ export class PhysicsWorld3D extends Object {
 				this.synchronizeProxy(shapeIndex, true);
 			}
 			// 닿아 있던 몸은 디디던 것을 잃었을 수 있다.
-			for (const contact of state.contactList) {
-				if (contact.isAlive && contact.isTouching && !contact.isSensor && (contact.bodyIndexA === bodyIndex || contact.bodyIndexB === bodyIndex)) {
-					this.wakeBodyIndex(contact.bodyIndexA);
-					this.wakeBodyIndex(contact.bodyIndexB);
+			for (const contact of touchTable.get(bodyIndex)) {
+				this.wakeBodyIndex(contact.bodyIndexA);
+				this.wakeBodyIndex(contact.bodyIndexB);
+			}
+		}
+	}
+
+	//==============================================================================
+	// 순간 이동한 몸마다 닿아 있던 것 모으기. (옮긴 몸이 많아도 닿기는 한 번만 훑는다, 안에서 쓴다)
+	//==============================================================================
+	/**
+	 * @private
+	 * @returns { Map<number, Array<object>> } 몸의 칸 번호 → 닿기.
+	 */
+	collectMovedTouches() {
+		const state = this.getState();
+		const touchTable = new System.Map();
+		for (let bodyIndex = 0; bodyIndex < state.bodyDataList.length; ++bodyIndex) {
+			const data = state.bodyDataList[bodyIndex];
+			if (data !== null && data.isTransformDirty) {
+				touchTable.set(bodyIndex, []);
+			}
+		}
+		if (touchTable.size === 0) {
+			return touchTable;
+		}
+		for (const contact of state.contactList) {
+			if (!contact.isAlive || !contact.isTouching || contact.isSensor) {
+				continue;
+			}
+			for (const bodyIndex of [contact.bodyIndexA, contact.bodyIndexB]) {
+				const touchList = touchTable.get(bodyIndex);
+				if (touchList !== undefined) {
+					touchList.push(contact);
 				}
 			}
 		}
+		return touchTable;
 	}
 
 	//==============================================================================

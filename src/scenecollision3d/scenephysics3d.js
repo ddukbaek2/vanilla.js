@@ -92,12 +92,16 @@ export class ScenePhysics3D extends Object {
 	synchronize() {
 		const { groupList } = this.#reader.read();
 		const planList = [];
+		const replacedList = []; // 모양은 그대로인데 임자가 바뀐 것. (같은 이름으로 다시 넣은 물체, 이름을 맞바꾼 물체)
 		const keySet = new System.Set();
 		for (const group of groupList) {
 			keySet.add(group.key);
 			const entry = this.#entryTable.get(group.key);
 			const settingsKey = System.JSON.stringify(group.settings);
 			if (entry !== undefined && entry.shapeKey === group.shapeKey && entry.settingsKey === settingsKey) {
+				if (entry.object !== group.object) {
+					replacedList.push({ entry: entry, object: group.object });
+				}
 				if (!isSamePlace(entry.position, group.position) || !isSamePlace(entry.rotation, group.rotation)) {
 					planList.push({ group: group, entry: entry, settingsKey: settingsKey, shapeList: null });
 				}
@@ -105,6 +109,12 @@ export class ScenePhysics3D extends Object {
 			}
 			const shapeList = this.#reader.readRecipes(group).map(({ recipe, instanceId }) => ({ geometry: this.#reader.createGeometry(group, recipe), instanceId: instanceId }));
 			planList.push({ group: group, entry: entry, settingsKey: settingsKey, shapeList: shapeList });
+		}
+		for (const { entry, object } of replacedList) {
+			entry.object = object;
+			for (const shapeId of entry.shapeIdList) {
+				this.#shapeTable.get(shapeId.getIndex()).object = object;
+			}
 		}
 		let changeCount = 0;
 		for (const [key, entry] of [...this.#entryTable]) {
@@ -235,7 +245,7 @@ export class ScenePhysics3D extends Object {
 			shapeIdList.push(shapeId);
 			this.#shapeTable.set(shapeId.getIndex(), { shapeId: shapeId, object: group.object, instanceId: instanceId });
 		}
-		this.#entryTable.set(group.key, { shapeKey: group.shapeKey, settingsKey: settingsKey, position: group.position, rotation: group.rotation, bodyId: bodyId, shapeIdList: shapeIdList });
+		this.#entryTable.set(group.key, { shapeKey: group.shapeKey, settingsKey: settingsKey, position: group.position, rotation: group.rotation, bodyId: bodyId, shapeIdList: shapeIdList, object: group.object });
 	}
 
 	//==============================================================================

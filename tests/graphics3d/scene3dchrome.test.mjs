@@ -1245,6 +1245,13 @@ try {
 		nameList.push(String(readNames(scene.findObjectsByTag("leaf")).split("+").length));
 		scene.removeObject("tree 3");
 		nameList.push(String(scene.findObject("tree 3/trunk")));
+		// 안의 물체를 가리키던 칸도 따라 바뀐다. (이름의 앞이 같은 다른 물체는 그대로)
+		const fitScene = await createScene({ ...data, cameras: [{ name: "inner", eyePosition: [0, 2, 6], targetPosition: [0, 0, 0], fit: { object: "tree 1/crown/ball" } }, { name: "other", fit: { object: "tree 2/trunk" } }] }, readFile);
+		const fitPixels = drawScene(fitScene);
+		fitScene.renameObject("tree 1", "oak");
+		differenceList.push(countDifferences(fitPixels, drawScene(fitScene)));
+		nameList.push(fitScene.getCameraNameList().map((name) => fitScene.getCameraSettings(name).fit.object).join("+"));
+		fitScene.destroy();
 		differenceList.push(countDifferences(pixels, drawScene(scene)));
 		// 막는 것.
 		const errorList = [];
@@ -1301,14 +1308,14 @@ try {
 		scene.destroy();
 		return { differences: differenceList.join(), readText: readText, isBoundsSame: isBoundsSame, nameList: nameList, isTextSame: isTextSame, movedText: movedList.join(), errorList: errorList, isChanged: isChanged, errorCode: errorCode };
 	});
-	checkEqual(prefabbed.differences, "0,0,0,0", "프리팹 화면의 다른 화소");
+	checkEqual(prefabbed.differences, "0,0,0,0,0", "프리팹 화면의 다른 화소");
 	checkEqual(prefabbed.readText, "fox.glb,maps/parts/leaf.scene3d.json,maps/tree.scene3d.json,pictures/icons.png", "읽은 파일");
 	check(prefabbed.isBoundsSame, "프리팹의 상자");
 	check(prefabbed.isTextSame, "프리팹의 저장");
 	checkEqual(prefabbed.movedText, "-3,true", "옮기고 숨긴 프리팹");
 	checkEqual(prefabbed.nameList.join("|"), [
 		"ground+tree 1+tree 2+last", "tree 1/trunk+tree 1/crown+tree 1/crown/ball+tree 1/fox", "tree 1/crown/ball+tree 2/crown/ball", "tree 1/crown+tree 2/crown", "tree 2", "null", "null", "maps/parts/leaf.scene3d.json#skin", "skin", "pictures/icons.png",
-		"tree 2/crown/ball+oak/crown/ball", "ground+tree 2+last+oak", "oak/crown", "null", "3", "null", "ground+oak+tree 2+last", "oak/crown/worm+tree 2/crown/worm", "same", "other", "", "name+position+tag+model", "true", "null", "null",
+		"tree 2/crown/ball+oak/crown/ball", "ground+tree 2+last+oak", "oak/crown", "null", "3", "null", "oak/crown/ball+tree 2/trunk", "ground+oak+tree 2+last", "oak/crown/worm+tree 2/crown/worm", "same", "other", "", "name+position+tag+model", "true", "null", "null",
 	].join("|"), "프리팹의 이름");
 	["프리팹 안의 물체 \"tree 2/crown/ball\"", "프리팹 안의 물체", "프리팹 안의 물체", "부모 \"oak/trunk\" 이(가) 없다", "prefab 과 mesh 이(가) 같이 있다", "nothing.scene3d.json", "프리팹 안의 재질", "wrong.scene3d.json 을(를) 읽지 못했다", "(a.scene3d.json → b.scene3d.json → a.scene3d.json)", "\"tree 4/trunk\" 이(가) 겹친다", "leaf.scene3d.json 을(를) 읽지 못했다", "nothing.glb"].forEach((message, index) => check(prefabbed.errorList[index].includes(message), `${message}: ${prefabbed.errorList[index]}`));
 	check(prefabbed.isChanged, "원본을 고친 화면");
