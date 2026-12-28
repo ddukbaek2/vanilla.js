@@ -5,8 +5,8 @@ const System = globalThis;
 import { ShaderProgram } from "../core/graphic/shaderprogram.js";
 import { JOINT_BLOCK_GLSL, JointBlockBuffer, MORPH_WEIGHT_VECTOR_COUNT } from "./jointblock.js";
 import { CullMode, readDrawCullMode } from "./materialbase.js";
-import { extractFrustumPlanes, isMirroredMesh, readHypot, writeShiftedModelElements, createMeshInstanceVertexArray, drawTriangleRange, ZERO_RENDER_ORIGIN, TOON_INSTANCE_MATRIX_NAME, TOON_INSTANCE_LINE_ID_LOCATION } from "./renderer3d.js";
-import { TOON_ATTRIBUTE_LOCATIONS, TOON_INSTANCE_FLOAT_COUNT, TOON_MORPH_GLSL, writeInstanceBufferSphere, isSphereInFrustum, readActiveMorphWeights } from "./toon/toonrenderer.js";
+import { insertInstanceMatrix, uploadInstanceValues, extractFrustumPlanes, isMirroredMesh, readHypot, writeShiftedModelElements, createMeshInstanceVertexArray, drawTriangleRange, ZERO_RENDER_ORIGIN, TOON_INSTANCE_MATRIX_NAME, TOON_INSTANCE_LINE_ID_LOCATION } from "./renderer3d.js";
+import { TOON_ATTRIBUTE_LOCATIONS, TOON_INSTANCE_FLOAT_COUNT, TOON_MORPH_GLSL, insertInstanceFade, writeInstanceBufferSphere, isSphereInFrustum, readActiveMorphWeights } from "./toon/toonrenderer.js";
 import { readUvMotion, readUvMotionMaskTexture, UV_MOTION_FLOAT_COUNT, UV_MOTION_GLSL, writeUvMotionUniformValues } from "./toon/toonuvmotion.js";
 import { DISSOLVE_FRAGMENT_GLSL, DISSOLVE_SAMPLER_GLSL, DISSOLVE_UNIFORM_FLOAT_COUNT, DISSOLVE_UNIFORM_NAMES, DISSOLVE_VERTEX_BODY_GLSL, DISSOLVE_VERTEX_HEAD_GLSL, readDissolveAmount, readDissolveMaskTexture, writeDissolveUniformValues } from "./toon/toondissolve.js";
 import { ColorSpace, readColorSpace, readEngineColorSpace, addColorSpaceDefine } from "../core/graphic/colorspace.js";
@@ -253,6 +253,7 @@ ${isDissolved ? DISSOLVE_VERTEX_BODY_GLSL : ""}${morphLines}${alphaTestLines}${m
 `;
 }
 const LINE_VERTEX_SHADER = composeLineVertexShader(false);
+const LINE_MATRIX_TEXT = "instanced > 0.5 ? mat4(vec4(instanceMatrix0.xyz, 0.0), vec4(instanceMatrix1.xyz, 0.0), vec4(instanceMatrix2.xyz, 0.0), vec4(instanceMatrix3.xyz + instanceOrigin, 1.0)) : modelMatrix"; // 위 정점 셰이더가 모형 행렬을 짓는 셈. (인스턴스 행렬 조각이 이것을 싼다)
 // 노멀은 팔면체로 접어 rg, 번호는 낮은 8 비트를 b, 높은 6 비트와 꼴 2 비트(꺾임 선 64, 바깥 선 128)를 a 에 쓴다.
 const LINE_FRAGMENT_SHADER = `#version 300 es
 precision highp float;
@@ -328,10 +329,33 @@ export function readDepthNormalsProgramSources(isMorphed = false, isDissolved = 
 //==============================================================================
 /**
  * @param { number } variantIndex - 변형 번호. (LINE_VARIANT_ 비트의 합)
+ * @param { InstanceLayout3D | null } [instanceLayout] - 행렬 조각이 있는 인스턴스 꼴. (기본 null)
  * @returns { object } { vertexShader, fragmentShader, attributeLocationTable }
  */
-function readLineVariantSources(variantIndex) {
-	return readDepthNormalsProgramSources((variantIndex & LINE_VARIANT_MORPH) !== 0, (variantIndex & LINE_VARIANT_DISSOLVE) !== 0, (variantIndex & LINE_VARIANT_DOUBLE_SIDED) !== 0, (variantIndex & LINE_VARIANT_ALPHA_TEST) !== 0, (variantIndex & LINE_VARIANT_MATERIAL_TARGET) !== 0, (variantIndex & LINE_VARIANT_MATERIAL) !== 0, (variantIndex & LINE_VARIANT_UV_MOTION) !== 0);
+function readLineVariantSources(variantIndex, instanceLayout = null) {
+	const sources = readDepthNormalsProgramSources((variantIndex & LINE_VARIANT_MORPH) !== 0, (variantIndex & LINE_VARIANT_DISSOLVE) !== 0, (variantIndex & LINE_VARIANT_DOUBLE_SIDED) !== 0, (variantIndex & LINE_VARIANT_ALPHA_TEST) !== 0, (variantIndex & LINE_VARIANT_MATERIAL_TARGET) !== 0, (variantIndex & LINE_VARIANT_MATERIAL) !== 0, (variantIndex & LINE_VARIANT_UV_MOTION) !== 0);
+	return instanceLayout !== null ? insertLineInstanceMatrix(sources, instanceLayout, (variantIndex & LINE_VARIANT_MORPH) !== 0) : sources;
+}
+
+//==============================================================================
+// 선의 판 소스에 인스턴스 행렬 조각과 디더 넣기. (몸과 같은 조각이라 바람과 사라짐이 몸과 맞는다)
+//==============================================================================
+/**
+ * @param { object } sources - 선의 판 소스. ({ vertexShader, fragmentShader, attributeLocationTable })
+ * @param { InstanceLayout3D } instanceLayout - 행렬 조각이 있는 인스턴스 꼴.
+ * @param { boolean } isMorphed - 모프 타깃을 거는 정점 셰이더인지.
+ * @returns { object } { vertexShader, fragmentShader, attributeLocationTable }
+ */
+function insertLineInstanceMatrix(sources, instanceLayout, isMorphed) {
+	const attributeLocationTable = System.Object.assign({}, sources.attributeLocationTable);
+	for (const attribute of instanceLayout.getAttributes()) {
+		if (attribute.location >= 0) {
+			attributeLocationTable[attribute.name] = attribute.location;
+		}
+	}
+	const headAnchor = "mat4 readSkinMatrix() {";
+	const vertexShader = insertInstanceMatrix(sources.vertexShader, instanceLayout, headAnchor, LINE_MATRIX_TEXT, isMorphed ? "morphedPosition" : "vertexPosition").replace("in vec3 vertexPosition;\n", () => instanceLayout.readDeclarationSource() + "in vec3 vertexPosition;\n");
+	return { vertexShader: vertexShader, fragmentShader: insertInstanceFade(sources.fragmentShader, instanceLayout), attributeLocationTable: attributeLocationTable };
 }
 
 //==============================================================================
@@ -919,6 +943,7 @@ export class ScreenOutline {
 	/** @private @type { WebGL2RenderingContext } */ #webGL2RenderingContext;
 	/** @private @type { ShaderProgram } */ #lineProgram;
 	/** @private @type { Array<object | null> } */ #lineVariants = new System.Array(LINE_VARIANT_COUNT).fill(null); // 모프, 디졸브, 양면, 알파 시험, 재질 판을 넣은 선의 판 프로그램. (자리는 LINE_VARIANT_ 비트의 합, 0 은 쓰지 않는다, { program, uniformValues, isFrameDirty, instanceOrigin }, 처음 그런 그리기 때 짓는다)
+	/** @private @type { Map<number, object> } */ #layoutLineVariants = new System.Map(); // 행렬 조각이 있는 인스턴스 꼴의 선의 판 프로그램. (열쇠는 꼴 번호 x LINE_VARIANT_COUNT + 변형 번호, 칸은 #lineVariants 와 같다)
 	/** @private @type { Array<ShaderProgram | null> } */ #pendingLinePrograms = new System.Array(LINE_VARIANT_COUNT).fill(null); // 미리 짓기가 컴파일을 맡겨 둔 선의 판 프로그램. (같은 자리, ToonRenderer.prewarmDrawQueue, 처음 그런 그리기나 미리 짓기 걸음이 끝내 쓴다)
 	/** @private @type { WebGLTexture | null } */ #whiteTexture = null; // 디졸브 마스크를 주지 않은 그리기의 흰 텍스처. (처음 그런 그리기 때 짓는다)
 	/** @private @type { object | null } */ #textureStreaming = null; // 디졸브 마스크 텍스처의 지금 단계를 읽을 텍스처 스트리밍. (그리기 줄이 선의 판을 그리기 앞에 준다, null 이면 준 텍스처 그대로)
@@ -1574,6 +1599,10 @@ export class ScreenOutline {
 				lineVariant.isFrameDirty = true;
 			}
 		}
+		for (const lineVariant of this.#layoutLineVariants.values()) {
+			lineVariant.uniformValues.fill(System.NaN);
+			lineVariant.isFrameDirty = true;
+		}
 		return true;
 	}
 
@@ -1840,7 +1869,8 @@ export class ScreenOutline {
 			return;
 		}
 		const instanceLayout = instanceBuffer.layout;
-		if (!instanceLayout.hasMatrix()) {
+		const isMatrixComposed = instanceLayout.getMatrixChunk() !== "";
+		if (!instanceLayout.hasMatrix() && !isMatrixComposed) {
 			return;
 		}
 		const layoutFloatCount = instanceLayout.getFloatCount();
@@ -1883,6 +1913,11 @@ export class ScreenOutline {
 			}
 		}
 		const vertexArrays = instanceBuffer.renderer.readInstanceVertexArrays(mesh, instanceBuffer);
+		if (isMatrixComposed) {
+			// 행렬을 조각이 짓는 꼴은 옮김을 모형 행렬로 준다.
+			this.drawWithCount(mesh, shiftElements, count, lineId, 0, options.isMirrored === true, options, vertexArrays.body, null, instanceBuffer);
+			return;
+		}
 		const instanceOrigin = hasShift ? [shiftX, shiftY, shiftZ] : null;
 		this.drawWithCount(mesh, IDENTITY_ELEMENTS, count, lineId, instanceLayout.hasLineId() ? 2 : 0, options.isMirrored === true, options, vertexArrays.body, instanceOrigin);
 	}
@@ -1900,8 +1935,9 @@ export class ScreenOutline {
 	 * @param { object } options - drawMesh 의 꼴.
 	 * @param { WebGLVertexArrayObject } vertexArray - 그릴 버텍스 어레이. (모형의 몸이나 모형과 인스턴스 버퍼를 묶은 것)
 	 * @param { Array<number> | null } [instanceOrigin] - 인스턴스 행렬에 더할 옮김. ([x, y, z], 기본 null 이면 0)
+	 * @param { object | null } [composedBuffer] - 꼴에 행렬 조각이 있는 인스턴스 버퍼. (그 꼴의 선의 판 프로그램으로 그린다, 기본 null)
 	 */
-	drawWithCount(mesh, modelElements, instanceCount, lineId, lineIdSource, isMirrored, options, vertexArray, instanceOrigin = null) {
+	drawWithCount(mesh, modelElements, instanceCount, lineId, lineIdSource, isMirrored, options, vertexArray, instanceOrigin = null, composedBuffer = null) {
 		const webGL2RenderingContext = this.#webGL2RenderingContext;
 		// 모프 가중치, 디졸브, 양면, 알파 시험을 쓰는 그리기는 그 갈래를 넣은 선의 판 프로그램으로 그리고 끝에 기본 선의 판 프로그램으로 돌린다. (몸과 같은 가림, readActiveMorphWeights, readDissolveAmount, readLineSurfaceVariant)
 		const morphWeights = readActiveMorphWeights(mesh, options.morphWeights);
@@ -1909,13 +1945,16 @@ export class ScreenOutline {
 		const isDissolved = readDissolveAmount(options) > 0;
 		const surfaceVariant = readLineSurfaceVariant(options, this.#isMaterialDrawn);
 		const variantIndex = (isMorphed ? LINE_VARIANT_MORPH : 0) | (isDissolved ? LINE_VARIANT_DISSOLVE : 0) | surfaceVariant;
-		const lineVariant = variantIndex !== 0 ? this.readLineVariant(variantIndex) : null;
+		const lineVariant = composedBuffer !== null ? this.readLayoutLineVariant(variantIndex, composedBuffer.layout) : (variantIndex !== 0 ? this.readLineVariant(variantIndex) : null);
 		const lineProgram = lineVariant !== null ? lineVariant.program : this.#lineProgram;
 		if (lineVariant !== null) {
 			lineProgram.useProgram();
 			if (lineVariant.isFrameDirty) {
 				webGL2RenderingContext.uniformMatrix4fv(lineProgram.getUniformLocation("viewProjectionMatrix"), false, this.#frame.viewProjectionElements);
 				lineVariant.isFrameDirty = false;
+			}
+			if (composedBuffer !== null) {
+				uploadInstanceValues(webGL2RenderingContext, lineProgram, composedBuffer.uniformValues);
 			}
 			if (isMorphed) {
 				this.uploadLineMorphUniforms(lineProgram, mesh.morph, morphWeights);
@@ -2036,6 +2075,42 @@ export class ScreenOutline {
 			const sources = readLineVariantSources(variantIndex);
 			lineProgram = new ShaderProgram(webGL2RenderingContext, sources.vertexShader, sources.fragmentShader, sources.attributeLocationTable);
 		}
+		const lineVariant = this.createLineVariant(variantIndex, lineProgram);
+		this.#lineVariants[variantIndex] = lineVariant;
+		return lineVariant;
+	}
+
+	//==============================================================================
+	// 행렬 조각이 있는 인스턴스 꼴의 선의 판 프로그램 칸 반환. (꼴과 변형 번호마다 하나, 없으면 짓는다)
+	//==============================================================================
+	/**
+	 * @param { number } variantIndex - 변형 번호. (LINE_VARIANT_ 비트의 합)
+	 * @param { InstanceLayout3D } instanceLayout - 인스턴스 꼴.
+	 * @returns { object } 선의 판 프로그램 칸.
+	 * @private
+	 */
+	readLayoutLineVariant(variantIndex, instanceLayout) {
+		const key = instanceLayout.getId() * LINE_VARIANT_COUNT + variantIndex;
+		let lineVariant = this.#layoutLineVariants.get(key);
+		if (lineVariant === undefined) {
+			const sources = readLineVariantSources(variantIndex, instanceLayout);
+			lineVariant = this.createLineVariant(variantIndex, new ShaderProgram(this.#webGL2RenderingContext, sources.vertexShader, sources.fragmentShader, sources.attributeLocationTable));
+			this.#layoutLineVariants.set(key, lineVariant);
+		}
+		return lineVariant;
+	}
+
+	//==============================================================================
+	// 선의 판 프로그램의 칸 짓기. (샘플러 유닛을 걸고 값을 모르는 상태로 둔다)
+	//==============================================================================
+	/**
+	 * @param { number } variantIndex - 변형 번호.
+	 * @param { ShaderProgram } lineProgram - 지은 프로그램.
+	 * @returns { object } 선의 판 프로그램 칸. ({ program, uniformValues, isFrameDirty, instanceOrigin })
+	 * @private
+	 */
+	createLineVariant(variantIndex, lineProgram) {
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
 		const previousProgram = webGL2RenderingContext.getParameter(webGL2RenderingContext.CURRENT_PROGRAM);
 		lineProgram.useProgram();
 		for (const [samplerName, unit, variantBit] of LINE_SAMPLER_UNIT_LIST) {
@@ -2045,9 +2120,7 @@ export class ScreenOutline {
 		}
 		webGL2RenderingContext.useProgram(previousProgram);
 		// 새 프로그램의 유니폼은 0 이다. (instanceOrigin 은 0, instanced, instanceLineIds, skinned, lineFlags 는 모르는 값으로 두어 다시 올린다)
-		const lineVariant = { program: lineProgram, uniformValues: new System.Float32Array([System.NaN, System.NaN, System.NaN, System.NaN]), isFrameDirty: true, instanceOrigin: new System.Float64Array(3) };
-		this.#lineVariants[variantIndex] = lineVariant;
-		return lineVariant;
+		return { program: lineProgram, uniformValues: new System.Float32Array([System.NaN, System.NaN, System.NaN, System.NaN]), isFrameDirty: true, instanceOrigin: new System.Float64Array(3) };
 	}
 
 	//==============================================================================
@@ -3145,6 +3218,10 @@ export class ScreenOutline {
 				this.#pendingLinePrograms[variantIndex] = null;
 			}
 		}
+		for (const lineVariant of this.#layoutLineVariants.values()) {
+			lineVariant.program.destroy();
+		}
+		this.#layoutLineVariants.clear();
 		if (this.#whiteTexture !== null) {
 			webGL2RenderingContext.deleteTexture(this.#whiteTexture);
 			this.#whiteTexture = null;

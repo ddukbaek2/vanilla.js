@@ -6,14 +6,14 @@ import { addColorSpaceDefine, readEngineColorSpace } from "../core/graphic/color
 import { ENVIRONMENT_INDIRECT_GLSL, ENVIRONMENT_REFLECTION_SAMPLER_NAME, LIGHTMAP_DIRECTION_SAMPLER_NAME, LIGHTMAP_SAMPLER_NAME, readEnvironmentIndirectGlsl, REFLECTION_PROBE_SAMPLER_NAME, replaceShaderAnchor } from "./environmentlight.js";
 import { insertLegacyLitLighting, LEGACY_LIT_CHARACTER_SHADOW_BODY_ANCHOR, LEGACY_LIT_CHARACTER_SHADOW_BODY_GLSL, LEGACY_LIT_COLOR_CHUNK, LEGACY_LIT_FRAGMENT_INPUT_CHUNK, LEGACY_LIT_PLAIN_DEPTH_VERTEX_CHUNK, LEGACY_LIT_PLAIN_VIEW_DIRECTION_CHUNK, LEGACY_LIT_SHADOW_CHUNK, LEGACY_LIT_SHADOW_REGION_CHUNK, LEGACY_LIT_SURFACE_CHUNK, LEGACY_LIT_TEXTURE_CHUNK, LEGACY_LIT_VERTEX_BODY, readLegacyLitPlainMain, readLegacyLitPlainVertex } from "./legacylitshader.js";
 import { ADDITIONAL_LIGHTING_GLSL, LIT_MODEL_GLSL, SURFACE_LIGHT_GLSL, TANGENT_NORMAL_GLSL } from "./litshader.js";
-import { ATTRIBUTE_LOCATIONS_3D } from "./renderer3d.js";
+import { ATTRIBUTE_LOCATIONS_3D, insertInstanceMatrix } from "./renderer3d.js";
 import { IndirectMode, readMaterialChunk, Shader, ShaderLibrary, ShaderPass } from "./shader.js";
 import { SHADOW_PCSS_GLSL } from "./shadowmap.js";
 import { liftSurfaceFields, rewriteSurfaceChunks } from "./surfacefield.js";
 import { SKIN_HAIR_SWAY_GLSL, SKIN_SHADING_KEYWORD_DEFINE_TABLE, SKIN_SURFACE_GLSL, WRINKLE_CHANNEL_COUNT } from "./skinshader.js";
 import { CHARACTER_SHADOW_VERTEX_BODY_ANCHOR, CHARACTER_SHADOW_VERTEX_BODY_GLSL, CHARACTER_SHADOW_VERTEX_HEAD_ANCHOR, CHARACTER_SHADOW_VERTEX_HEAD_GLSL, SHADOW_REGION_GLSL } from "./shadowregion.js";
 import { DISSOLVE_FRAGMENT_GLSL, DISSOLVE_SAMPLER_GLSL } from "./toon/toondissolve.js";
-import { AMBIENT_OCCLUSION_CHUNK, AMBIENT_OCCLUSION_COLOR_GLSL, COLOR_SPACE_CHUNK, DEFAULT_VERTEX_CHUNK, DEPTH_FRAGMENT_SHADER, DEPTH_VERTEX_BODY, FRAME_BLOCK_CHUNK, insertLodFadeDither, MORPH_VERTEX_STRUCT_CHUNK, SOLID_VERTEX_BODY, SUN_SHADOW_CHUNK, TOON_DISSOLVE_VERTEX_GLSL, TOON_MORPH_GLSL, VERTEX_COMMON_CHUNK, VERTEX_HEAD_CHUNK, VERTEX_STRUCT_CHUNK, VIEW_DIRECTION_CHUNK } from "./toon/toonrenderer.js";
+import { AMBIENT_OCCLUSION_CHUNK, AMBIENT_OCCLUSION_COLOR_GLSL, COLOR_SPACE_CHUNK, DEFAULT_VERTEX_CHUNK, DEPTH_FRAGMENT_SHADER, DEPTH_VERTEX_BODY, FRAME_BLOCK_CHUNK, insertInstanceFade, insertLodFadeDither, INSTANCE_MATRIX_HEAD_ANCHOR, INSTANCE_MATRIX_POSITION, INSTANCE_MATRIX_TEXT, MORPH_VERTEX_STRUCT_CHUNK, SOLID_VERTEX_BODY, SUN_SHADOW_CHUNK, TOON_DISSOLVE_VERTEX_GLSL, TOON_MORPH_GLSL, VERTEX_COMMON_CHUNK, VERTEX_HEAD_CHUNK, VERTEX_STRUCT_CHUNK, VIEW_DIRECTION_CHUNK } from "./toon/toonrenderer.js";
 
 
 //==============================================================================
@@ -911,7 +911,7 @@ function composeMeshShaderSources(request, shader, isLit, isSkin = false, isLega
 		vertexStructChunk = replaceShaderAnchor(vertexStructChunk, VERTEX_COLOR_READ_ANCHOR, VERTEX_COLOR_READ_GLSL);
 		vertexStructChunk = isOpaqueAlpha ? vertexStructChunk : replaceShaderAnchor(vertexStructChunk, VERTEX_COLOR_ALPHA_ANCHOR, VERTEX_COLOR_ALPHA_GLSL);
 	}
-	const vertexHead = vertexHeadChunk + FRAME_BLOCK_CHUNK + VERTEX_COMMON_CHUNK + (instanceLayout !== null ? instanceLayout.readDeclarationSource() : "") + (request.isMorphed ? TOON_MORPH_GLSL : "") + vertexStructChunk + vertexChunk + (isHairSwayed ? SKIN_HAIR_SWAY_VERTEX_CHUNK : "");
+	const vertexHead = vertexHeadChunk + FRAME_BLOCK_CHUNK + VERTEX_COMMON_CHUNK + (instanceLayout !== null ? instanceLayout.readDeclarationSource() : "") + (request.isMorphed ? TOON_MORPH_GLSL : "") + insertInstanceMatrix(vertexStructChunk, instanceLayout, INSTANCE_MATRIX_HEAD_ANCHOR, INSTANCE_MATRIX_TEXT, INSTANCE_MATRIX_POSITION) + vertexChunk + (isHairSwayed ? SKIN_HAIR_SWAY_VERTEX_CHUNK : "");
 	const attributeLocationTable = System.Object.assign({}, ATTRIBUTE_LOCATIONS_3D);
 	if (instanceLayout !== null) {
 		for (const attribute of instanceLayout.getAttributes()) {
@@ -920,7 +920,7 @@ function composeMeshShaderSources(request, shader, isLit, isSkin = false, isLega
 			}
 		}
 	}
-	const readFragment = (fragmentShader) => addColorSpaceDefine(request.isLodFaded ? insertLodFadeDither(fragmentShader) : fragmentShader, colorSpace);
+	const readFragment = (fragmentShader) => addColorSpaceDefine(insertInstanceFade(request.isLodFaded ? insertLodFadeDither(fragmentShader) : fragmentShader, instanceLayout), colorSpace);
 	const disabledKeywordList = shader.readDisabledKeywordList(request.materialKeywordMask, request.sceneKeywordMask);
 	// 환경 반사와 프로브와 화면 공간 반사가 바꿀 몫은 장면 낱말에 그 비트가 있을 때만 켠다. (모두 켬을 뜻하는 -1 은 켜지 않는다) 모서리 어둠의 색은 모서리 어둠을 받는 몸에만 켠다.
 	const [isReflection, isReflectionProbe, isBlending, , isLightmap, isLightmapDirectional, isLightmapBicubic, isCharacterShadow, isShadowExtinction, isOcclusionColor, isReflectionShare] = LIT_EXPLICIT_KEYWORD_LIST.map((name) => {

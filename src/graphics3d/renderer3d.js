@@ -1208,15 +1208,18 @@ export class InstanceLayout3D {
 	/** @private @type { boolean } */ #hasMatrix;
 	/** @private @type { boolean } */ #hasTint;
 	/** @private @type { boolean } */ #hasLineId;
+	/** @private @type { string } */ #matrixChunk; // 인스턴스마다 모형 행렬을 짓는 정점 조각. (엔진의 뿌리기만 쓴다, 없으면 빈 글)
 
 	//==============================================================================
 	// 생성. (이름이 겹치거나, 크기가 맞지 않거나, 사용자 어트리뷰트가 너무 많으면 던진다)
+	// - matrixChunk 는 엔진 안에서만 쓴다: mat4 readInstanceMatrix(mat4 objectMatrix, vec3 localPosition) 을 내는 GLSL. (insertInstanceMatrix 머리말)
 	//==============================================================================
 	/**
 	 * @constructor
 	 * @param { Array<object> } attributes - { name, size } 의 배열.
 	 */
-	constructor(attributes) {
+	constructor(attributes, matrixChunk = "") {
+		this.#matrixChunk = matrixChunk;
 		this.#id = nextInstanceLayoutId;
 		nextInstanceLayoutId += 1;
 		this.#attributes = [];
@@ -1355,6 +1358,60 @@ export class InstanceLayout3D {
 		}
 		return source;
 	}
+
+	//==============================================================================
+	// 인스턴스마다 모형 행렬을 짓는 정점 조각 반환. (엔진의 뿌리기만 쓴다)
+	//==============================================================================
+	/**
+	 * @returns { string } GLSL. (없으면 빈 글)
+	 * @private
+	 */
+	getMatrixChunk() {
+		return this.#matrixChunk;
+	}
+}
+
+
+//==============================================================================
+// 정점 셰이더에 인스턴스 행렬 조각 넣기. (꼴에 조각이 없으면 글이 그대로다)
+// - 조각은 mat4 readInstanceMatrix(mat4 objectMatrix, vec3 localPosition) 하나를 낸다. objectMatrix 는 버퍼 전체의 옮김(카메라 상대, worldOffset)이고, 돌려준 행렬이 그 꼭짓점의 모형 행렬이다.
+//   모프 뒤, 재질의 정점 조각과 뼈대 앞에 돈다. 몸, 바깥선 껍데기, 그림자 깊이, 선의 판이 같은 조각을 쓰니 어긋나지 않는다.
+// - 조각은 instanceFade 도 쓴다. (flat varying, lodFade 와 같은 뜻, 1 이상이면 버리지 않는다) 조각 셰이더에는 insertInstanceFade 가 디더를 넣는다.
+//==============================================================================
+/**
+ * @param { string } source - 정점 셰이더나 그 조각.
+ * @param { InstanceLayout3D | null } instanceLayout - 인스턴스 꼴.
+ * @param { string } headAnchor - 조각을 그 앞에 넣을 글.
+ * @param { string } matrixText - 모형 행렬을 짓는 셈. (이것을 readInstanceMatrix 로 싼다)
+ * @param { string } positionText - 모형 안 자리의 이름.
+ * @returns { string } 넣은 글.
+ * @private
+ */
+export function insertInstanceMatrix(source, instanceLayout, headAnchor, matrixText, positionText) {
+	const matrixChunk = instanceLayout !== null ? instanceLayout.getMatrixChunk() : "";
+	if (matrixChunk === "") {
+		return source;
+	}
+	const headIndex = source.lastIndexOf(headAnchor);
+	const matrixIndex = source.indexOf(matrixText, headIndex);
+	if (headIndex < 0 || matrixIndex < 0) {
+		throw new System.Error("vertex shader has no place for the instance matrix");
+	}
+	return source.slice(0, headIndex) + "flat out highp float instanceFade;\n" + matrixChunk + source.slice(headIndex, matrixIndex) + `readInstanceMatrix(modelMatrix, ${positionText})` + source.slice(matrixIndex + matrixText.length);
+}
+
+
+//==============================================================================
+// 3D 렌더러가 쓰는 인스턴스 값 올리기. (행렬 조각이 읽는 유니폼 배열 instanceValues, 인스턴스 버퍼마다)
+//==============================================================================
+/**
+ * @param { WebGL2RenderingContext } webGL2RenderingContext - GL 컨텍스트.
+ * @param { ShaderProgram } shaderProgram - 지금 쓰는 프로그램.
+ * @param { Float32Array } values - vec4 를 이어 담은 수.
+ * @private
+ */
+export function uploadInstanceValues(webGL2RenderingContext, shaderProgram, values) {
+	webGL2RenderingContext.uniform4fv(shaderProgram.getUniformLocation("instanceValues[0]"), values);
 }
 
 
@@ -3298,7 +3355,7 @@ export class Renderer3D extends Object {
 		const glUsage = usage === ToonBufferUsage.dynamic ? webGL2RenderingContext.DYNAMIC_DRAW : webGL2RenderingContext.STATIC_DRAW;
 		const buffer = this.createArrayBuffer(data, glUsage);
 		const copy = instanceLayout.hasMatrix() ? new System.Float32Array(data) : null;
-		return { layout: instanceLayout, buffer: buffer, usage: glUsage, floatCount: data.length, vertexArrays: new Map(), generation: 0, bounds: readInstanceBounds(instanceLayout, data), data: copy, renderer: this };
+		return { layout: instanceLayout, buffer: buffer, usage: glUsage, floatCount: data.length, vertexArrays: new Map(), generation: 0, bounds: readInstanceBounds(instanceLayout, data), data: copy, renderer: this, uniformValues: null };
 	}
 
 	//==============================================================================

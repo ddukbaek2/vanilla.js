@@ -83,8 +83,9 @@ let nextIdentity = 1;
  * @param { number } index
  * @param { number } counter
  * @returns { number }
+ * @private
  */
-function readRandom(seed, index, counter) {
+export function readRandom(seed, index, counter) {
 	let hash = System.Math.imul(seed | 0, 0x9E3779B1 | 0) ^ System.Math.imul(index | 0, 0x27D4EB2D) ^ System.Math.imul(counter | 0, 0x165667B1);
 	hash = System.Math.imul(hash ^ (hash >>> 15), 0x85EBCA6B | 0);
 	hash = System.Math.imul(hash ^ (hash >>> 13), 0xC2B2AE35 | 0);
@@ -98,8 +99,9 @@ function readRandom(seed, index, counter) {
 /**
  * @param { number } angle 라디안.
  * @returns { Array<number> } [사인, 코사인]
+ * @private
  */
-function readSineCosine(angle) {
+export function readSineCosine(angle) {
 	const quarter = System.Math.floor(angle / 1.5707963267948966 + 0.5);
 	const rest = angle - quarter * 1.5707963267948966;
 	const square = rest * rest;
