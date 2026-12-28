@@ -1,20 +1,20 @@
 //==============================================================================
-// 3D 내비게이션 초안의 두 엔진 견주기. (vanilla.js 와 러스트 vanilla-engine 이 같은 장면에 같은 수를 내는지)
+// 3D 내비게이션 두 엔진 견주기. (vanilla.js 와 러스트 vanilla-engine 이 같은 장면에 같은 수를 내는지)
 // - 실행: node tools/navigation3dcompare.mjs                     장면을 돌려 덤프를 찍는다.
-//         node tools/navigation3dcompare.mjs --write <파일>       덤프를 파일에 쓴다. (러스트 저장소의 src/experimental/navigation3d/comparison.txt)
+//         node tools/navigation3dcompare.mjs --write <파일>       덤프를 파일에 쓴다. (러스트 저장소의 src/navigation3d/comparison.txt)
 //         node tools/navigation3dcompare.mjs --check <파일>       파일과 견준다. 다르면 첫 다른 줄을 찍고 끝 코드 1.
 // - 장면: 여섯 모양과 구역 상자와 이음이 섞인 언덕, 겹친 층과 나선 계단, 장애물을 옮기며 일부만 다시 굽기, 이음을 건너고 문을 지나는 무리,
 //   지형과 상자와 메시로 된 맵을 구워 캐릭터가 걸어가고 저장한 것을 읽기, 쓸 수 없는 값을 넣기.
 //   타일마다 저장 바이트의 해시(FNV-1a)와 개수, 찾은 길과 광선과 미끄러짐과 벽과 무작위 자리, 무리의 자리와 속도를 f64 비트(16 진수)로 적는다.
-// - 러스트 쪽은 src/experimental/navigation3d/tests.rs 의 같은 장면이 이 파일과 견준다. (cargo test)
+// - 러스트 쪽은 src/navigation3d/tests.rs 의 같은 장면이 이 파일과 견준다. (cargo test)
 //==============================================================================
 import { Quaternion, TerrainData, Vector3 } from "../import.js";
-import * as Experimental from "../src/experimental/experimental.js";
-import { NavigationByteWriter3D, writeTile } from "../src/experimental/navigation3d/navigationserializer3d.js";
+import * as E from "../import.js";
+import { PhysicsMath2D } from "../src/base/physicsmath2d.js";
+import { NavigationByteWriter3D, writeTile } from "../src/navigation3d/navigationserializer3d.js";
 import * as fs from "node:fs";
 
 const System = globalThis;
-const E = Experimental;
 const STEP = 1 / 60;
 
 //==============================================================================
@@ -130,7 +130,7 @@ function runHillScene(lineList) {
 	const heights = [];
 	for (let row = 0; row < 41; ++row) {
 		for (let column = 0; column < 41; ++column) {
-			heights.push(1.4 * E.PhysicsMath2D.computeSine(column * 0.3) * E.PhysicsMath2D.computeCosine(row * 0.26) + 0.3 * random());
+			heights.push(1.4 * PhysicsMath2D.computeSine(column * 0.3) * PhysicsMath2D.computeCosine(row * 0.26) + 0.3 * random());
 		}
 	}
 	source.addShape(E.HeightField3D.create(41, 41, heights, 1, 1), vector(-20, 0, -20));
@@ -192,7 +192,7 @@ function runTowerScene(lineList) {
 	}
 	source.addShape(E.Box3D.makeBox(1, 0.15, 1.4), vector(2.8, 2.85, 0));
 	for (let index = 0; index < 40; ++index) {
-		const rotation = E.PhysicsMath2D.computeRotation(index * System.Math.PI / 8);
+		const rotation = PhysicsMath2D.computeRotation(index * System.Math.PI / 8);
 		source.addShape(E.Box3D.makeBox(0.75, 0.1, 1.4), vector(rotation.cosine * 2.6 + 4, index * 0.2, rotation.sine * 2.6 + 5), turn(0.5 * System.Math.PI - index * System.Math.PI / 8));
 	}
 	const settings = new E.NavigationMeshSettings3D();

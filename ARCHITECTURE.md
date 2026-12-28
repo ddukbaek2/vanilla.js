@@ -33,11 +33,13 @@ src/graphics3d/            # 3D (WebGL2): FbxLoader, SkinnedModel, LitMaterial, 
                            #     Scene3D(씬 파일 .scene3d.json, scene3ddocument, scene3dsettings, scene3dbounds)
 src/graphics3d/toon/       # 툰 3D: MeshBuilder, glbmeshreader, ToonRenderer, ToonLightSet, ToonMaterial,
                            #     ToonDrawQueue, ToonScreenOutline, ToonVfx, ToonPostProcess, ToonView3D
+src/physics3d/             # 3D 강체 물리: PhysicsWorld3D, Body3D, Shape3D(공, 캡슐, 상자, 다면체, 메시, 높이판), Joint3D, CharacterController3D, PhysicsDebugDraw3D
+src/navigation3d/          # 3D 길 찾기: NavigationMeshSource3D, NavigationMesh3D, NavigationMeshBuilder3D(나눠 굽기), NavigationCrowd3D, NavigationDebugDraw3D
 src/experimental/          # 0.4.0 뒤 기능의 초안 (import.js 와 묶음에 들지 않고 experimental.js 를 직접 불러온다, API 가 바뀔 수 있다)
 src/deprecated/            # AnchoredWorldNode (폐기), Camera (폐기 예정, Camera2D 가 덮는다), 죽은 코드 aabb, transform2d, gl2d, webgl2
 ```
 
-레이어 방향은 아래에서 위로만 의존한다: `base` ← `core` ← (`resource`, `effect`, `ui`, `game`, `misc`, `animation`, `graphics3d`, `experimental`). `src/web` 은 엔진 노드 트리와 무관한 DOM 세계다.
+레이어 방향은 아래에서 위로만 의존한다: `base` ← `core` ← (`resource`, `effect`, `ui`, `game`, `misc`, `animation`, `graphics3d`) ← `physics3d` ← `navigation3d` ← `experimental`. `physics3d` 가 위층에서 쓰는 것은 `misc` 의 FixedStepper 뿐이고, 지형(TerrainData)은 값만 읽는다. `src/web` 은 엔진 노드 트리와 무관한 DOM 세계다.
 
 ---
 

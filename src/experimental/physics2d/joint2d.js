@@ -5,9 +5,10 @@
 const System = globalThis;
 import { Object } from "../../base/object.js";
 import { Vector2 } from "../../base/vector2.js";
-import { PhysicsMath2D } from "./physicsmath2d.js";
+import { PhysicsMath2D } from "../../base/physicsmath2d.js";
 import { BodyId2D, JointId2D } from "./physicsid2d.js";
-import { Softness, makeSoftness, STATIC_SOLVER_BODY } from "./solver2d.js";
+import { STATIC_SOLVER_BODY } from "./solver2d.js";
+import { Softness, makeSoftness } from "../../physics3d/softness.js";
 
 
 //==============================================================================

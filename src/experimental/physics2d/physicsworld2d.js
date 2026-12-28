@@ -8,13 +8,14 @@ import { Vector2 } from "../../base/vector2.js";
 import { FixedStepper } from "../../misc/fixedstepper.js";
 import { AABB2D } from "../spatial/aabb2d.js";
 import { DynamicTree } from "../spatial/dynamictree.js";
-import { PhysicsMath2D } from "./physicsmath2d.js";
+import { PhysicsMath2D } from "../../base/physicsmath2d.js";
 import { ShapeType2D, Segment2D, Circle2D, Capsule2D, Polygon2D } from "./geometry2d.js";
 import { BodyId2D, ShapeId2D, JointId2D } from "./physicsid2d.js";
 import { BodyType2D, BodyDefinition2D, BodyData, Body2D, updateBodyCenter } from "./body2d.js";
 import { ShapeDefinition2D, ChainDefinition2D, QueryFilter2D, ShapeData, Shape2D, setShapeGeometry, computeShapeMass, computeShapeAabb, computeShapeExtent, shouldFiltersCollide } from "./shape2d.js";
 import { WorldShape, Manifold, fillWorldShape, collideShapes, rayCastWorldShape, testPointInWorldShape } from "./narrowphase2d.js";
-import { StepContext, SolverBody, Contact, makeSoftness, prepareContact, warmStartContact, solveContact, applyContactRestitution, integrateRotation } from "./solver2d.js";
+import { StepContext, SolverBody, Contact, prepareContact, warmStartContact, solveContact, applyContactRestitution, integrateRotation } from "./solver2d.js";
+import { makeSoftness } from "../../physics3d/softness.js";
 import { JointType2D, DistanceJointDefinition2D, RevoluteJointDefinition2D, WeldJointDefinition2D, WheelJointDefinition2D, JointData, Joint2D, prepareJoint, warmStartJoint, solveJoint } from "./joint2d.js";
 
 

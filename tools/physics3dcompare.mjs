@@ -1,21 +1,21 @@
 //==============================================================================
-// 3D 물리 초안의 두 엔진 견주기. (vanilla.js 와 러스트 vanilla-engine 이 같은 장면에 같은 수를 내는지)
+// 3D 물리 두 엔진 견주기. (vanilla.js 와 러스트 vanilla-engine 이 같은 장면에 같은 수를 내는지)
 // - 실행: node tools/physics3dcompare.mjs                     장면을 돌려 덤프를 찍는다.
-//         node tools/physics3dcompare.mjs --write <파일>       덤프를 파일에 쓴다. (러스트 저장소의 src/experimental/physics3d/comparison.txt)
+//         node tools/physics3dcompare.mjs --write <파일>       덤프를 파일에 쓴다. (러스트 저장소의 src/physics3d/comparison.txt)
 //         node tools/physics3dcompare.mjs --check <파일>       파일과 견준다. 다르면 첫 다른 줄을 찍고 끝 코드 1.
 // - 장면: 물결치는 메시 땅과 높이판, 상자 벽, 공과 캡슐과 다면체 비, 합친 몸, 관성이 다른 몸, 센서, 운동학 발판, 총알과 얇은 벽, 축 잠금,
 //   이음매 여섯 가지(사슬, 용수철 추, 문, 서랍, 고정, 수레), 걷고 뛰는 캐릭터 넷, 충격과 순간 이동과 없애기.
 //   마지막에 구름 저항이 다른 공과 캡슐이 평지, 비탈, 메시를 구르는 작은 장면과, 쓸 수 없는 값(NaN, 무한, 아주 큰 수)을 넣는 장면을 더 돌린다.
 //   400 걸음(1/60 초, 하위 걸음 4) 동안 걸음마다 사건 수를 적고, 50 걸음마다 질의(광선, 쓸기, 겹침, 가장 가까운 점)와 접점 수를 적고,
 //   끝에 다면체 자료와 몸마다 자리, 돌림, 속도, 확인용 선분의 합을 f64 비트(16 진수)로 적는다.
-// - 러스트 쪽은 src/experimental/physics3d/tests.rs 의 같은 장면이 이 파일과 견준다. (cargo test)
+// - 러스트 쪽은 src/physics3d/tests.rs 의 같은 장면이 이 파일과 견준다. (cargo test)
 //==============================================================================
 import { Quaternion, Vector3 } from "../import.js";
-import * as Experimental from "../src/experimental/experimental.js";
+import * as E from "../import.js";
+import { PhysicsMath2D } from "../src/base/physicsmath2d.js";
 import * as fs from "node:fs";
 
 const System = globalThis;
-const E = Experimental;
 
 //==============================================================================
 // f64 를 16 진수 비트로.
@@ -74,7 +74,7 @@ export function runComparisonScene() {
 		for (let column = 0; column <= 32; ++column) {
 			const x = (column - 16) * 1.25;
 			const z = (row - 16) * 1.25;
-			positions.push(x, 0.4 * E.PhysicsMath2D.computeSine(0.5 * x) * E.PhysicsMath2D.computeCosine(0.4 * z), z);
+			positions.push(x, 0.4 * PhysicsMath2D.computeSine(0.5 * x) * PhysicsMath2D.computeCosine(0.4 * z), z);
 		}
 	}
 	for (let row = 0; row < 32; ++row) {
