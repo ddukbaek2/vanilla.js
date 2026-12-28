@@ -1116,7 +1116,8 @@ export class InspectorPanel {
 		};
 		const cardList = System.Array.from({ length: typeCount }, (item, index) => createElement("button", "layerCard", { type: "button", "data-foliage-type": String(index), onclick: (mouseEvent) => select(index, mouseEvent.shiftKey || mouseEvent.ctrlKey || mouseEvent.metaKey) }, [createElement("span", "layerPicture", {}, [createElement("span", "foliageCount")]), createElement("span", "layerName")]));
 		const addButton = createElement("button", "layerCard isAdding", { type: "button", title: readViewerText("addFoliageType"), "aria-label": readViewerText("addFoliageType"), "data-popup-owner": true, onclick: () => {
-			const modelPathList = System.Array.from(this.#document.readFileTable()).filter(([path, kind]) => kind === "model" && !this.#document.getMissingFileList().includes(path)).map(([path]) => path);
+			const usedPathSet = new System.Set(readTypes().flatMap(({ levels }) => levels.map((level) => level.model)));
+			const modelPathList = System.Array.from(this.#document.readFileTable()).filter(([path, kind]) => kind === "model" && !usedPathSet.has(path) && !this.#document.getMissingFileList().includes(path)).map(([path]) => path);
 			openMenu([
 				...FOLIAGE_PRESET_LIST.map((preset) => ({ text: readViewerText("foliageType." + preset), click: () => this.#handlers.execute("addFoliageType", { name: name, preset: preset }) })), null,
 				...modelPathList.slice(0, 12).map((path) => ({ text: path.slice(path.lastIndexOf("/") + 1), icon: "model", click: () => this.#handlers.execute("addFoliageType", { name: name, pathList: [path] }) })), ...(modelPathList.length > 0 ? [null] : []),

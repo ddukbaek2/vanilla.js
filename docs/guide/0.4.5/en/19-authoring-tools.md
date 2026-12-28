@@ -356,6 +356,7 @@ When it opens, pick one of seven scene templates: Empty, Studio, Outdoor, Terrai
 | --- | --- |
 | `W`, `E`, `R` | Move, rotate, scale gizmo |
 | `B` | Terrain brush |
+| `P` | Foliage brush |
 | `X` | Toggle local and world axes |
 | `F` | Frame the selection |
 | `End` | Drop onto the object below or the floor |
@@ -398,6 +399,30 @@ Select the terrain and press `B` for the brush. The round mark on the ground sho
 - Under "Terrain Material" choose PBR or toon, and turn on height blend and triplanar mapping.
 - Primitives, models and prefabs you drag in rest on the terrain. Dropping with `End` also lands on it.
 
+### Planting trees and grass
+
+![The Scene Editor planting trees on terrain with the foliage brush: the brush mark, and the brush and type cards on the right](../images/tool-scene-foliage.webp)
+
+Press `P` for the foliage brush. When the scene has no foliage, the editor makes one on the selected object or the terrain, and when there is no ground it makes a terrain first. New foliage comes with grass, flowers, a bush, a broadleaf tree, a conifer and a rock. One stroke is one undo step.
+
+| Key | Action |
+| --- | --- |
+| `1` | Paint. Hold `Shift` to erase only the selected types |
+| `2` | Erase. At first it erases every type |
+| `3` | Single. Drag while pressing to position it. `Shift`-click removes one |
+| `4` | Select. Drag to move, `Shift`-click to select several, `Delete` to remove |
+| `[`, `]` | Brush size |
+| `-`, `=` | Brush density |
+| `,`, `.` | Edge falloff |
+
+- Pick the type to plant from the cards in the inspector. `Shift`-click selects several to plant together. The number on a card is how many are planted.
+- Drop a model file on the cards to make a new type. Files whose names end in `_LOD0` and `_LOD1` become the LODs of one type when dropped together. You can also drag a model card from the assets panel.
+- Under "Painting" set the density, the minimum spacing, and the ranges of scale, rotation and tint. A changed value applies to what you plant next. What is already planted stays as it is.
+- Under "Placement" set the slope, the height and the terrain layer. With the layer set to grass, nothing is planted on a painted dirt path.
+- Under "Shape and LODs" set the end distance of each LOD, the shadow distance and the wind influence. Built-in grass also has blade height, blade count and colors. Beyond the end distance of the last LOD, what you plant is not drawn, and the label next to the brush says so.
+- "Fill Surface" plants the selected types everywhere the placement allows, up to 60,000 of each type.
+- When you sculpt the terrain, planted foliage follows the ground, and one undo brings both back. After moving an object that serves as the surface, press "Snap to Surface".
+
 ### Making and placing prefabs
 
 Make a group you place many times, such as a tree or a section of fence, into a prefab. A prefab is a scene file (`.scene3d.json`) with only objects and materials, and the game uses the same file (see "Prefabs" in the "3D" chapter).
@@ -415,7 +440,7 @@ Under "Tag & User Data" in the inspector, write the values your game reads. The 
 ### Saving
 
 - Chromium-based browsers write over the file you picked first (`Ctrl+S`). Other browsers download the file.
-- Models and textures are not stored in the scene file, so keep them in the same folder. "Save Scene with Models and Prefabs to Folder" in the File menu writes them all at once. New prefabs and sculpted terrain are also saved separately from the scene file. When there are such files, `Ctrl+S` asks for a folder, and after that it writes only the changed files to the folder you picked. Browsers that cannot write to a folder download the files one by one.
+- Models and textures are not stored in the scene file, so keep them in the same folder. "Save Scene with Models and Prefabs to Folder" in the File menu writes them all at once. New prefabs, sculpted terrain and planted foliage (`.foliage`) are also saved separately from the scene file. When there are such files, `Ctrl+S` asks for a folder, and after that it writes only the changed files to the folder you picked. Browsers that cannot write to a folder download the files one by one.
 - Values only the tool uses, such as the lock, go in the `editor` field of the object. The engine keeps that field and does not use it.
 
 ### Opening by address

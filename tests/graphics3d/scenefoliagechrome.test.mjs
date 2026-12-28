@@ -102,9 +102,15 @@ try {
 	check(planted.gap < 0.01, `언덕에 붙는다 (${planted.gap.toFixed(4)})`);
 	checkEqual(await readUndoLabel(page), "foliagePlant", "되돌리기의 이름");
 	await stroke(page, [[0.4, 0.5], [0.6, 0.55]]);
-	const again = await readFoliage(page);
-	check(again.countList[0] < planted.countList[0] * 1.35, `같은 자리에 되풀이해 칠해도 끝없이 늘지 않는다 (${planted.countList[0]} → ${again.countList[0]})`);
-	await execute(page, "undo");
+	const strokeCountList = [planted.countList[0], (await readFoliage(page)).countList[0]];
+	for (let strokeIndex = 0; strokeIndex < 4; ++strokeIndex) {
+		await stroke(page, [[0.4, 0.5], [0.6, 0.55]]);
+		strokeCountList.push((await readFoliage(page)).countList[0]);
+	}
+	check(strokeCountList[5] < strokeCountList[4] * 1.1, `같은 자리에 되풀이해 칠해도 끝없이 늘지 않는다 (${strokeCountList.join()})`);
+	for (let strokeIndex = 1; strokeIndex < strokeCountList.length; ++strokeIndex) {
+		await execute(page, "undo");
+	}
 	checkEqual((await readFoliage(page)).mark, planted.mark, "붓질 하나를 한 번에 되돌린다");
 	await execute(page, "undo");
 	checkEqual((await readFoliage(page)).count, 0, "첫 붓질까지 되돌린다");
@@ -225,6 +231,26 @@ try {
 	await stroke(page, [[0.6, 0.6], [0.7, 0.62]]);
 	check((await readFoliage(page)).countList[typeCount + 1] > 0, "놓은 모델을 바로 심는다");
 
+	// 애셋 패널의 모델 카드를 화면을 지나 종류의 카드 위로 끌어다 놓기.
+	const beforeDrag = await readFoliage(page);
+	const objectCount = (await readData(page)).objects.length;
+	const [cardPoint, typesPoint] = await page.evaluate(() => {
+		document.querySelectorAll(".tabs .tab")[1].click();
+		document.querySelector(".foliageTypes").scrollIntoView({ block: "center" });
+		const rectList = [document.querySelector(".assetCard[data-id='model:fox.glb']"), document.querySelector(".foliageTypes")].map((element) => element.getBoundingClientRect());
+		return rectList.map((rect) => [rect.left + 20, rect.top + 20]);
+	});
+	await page.mouse.move(...cardPoint);
+	await page.mouse.down();
+	await page.mouse.move(...await readPoint(page, 0.6, 0.6), { steps: 6 });
+	await page.mouse.move(...typesPoint, { steps: 6 });
+	await page.mouse.up();
+	await page.waitForFunction((count) => window.sceneViewer.getDocument().getData().objects.find((entry) => entry.foliage !== undefined).foliage.types.length > count, {}, beforeDrag.drawnTypeCount);
+	await settle(page);
+	checkEqual([(await readFoliage(page)).typeNameList.length, (await readData(page)).objects.length].join(), [beforeDrag.typeNameList.length + 1, objectCount].join(), "애셋 패널의 모델도 종류가 되고 물체로는 더하지 않는다");
+	await execute(page, "undo");
+	checkEqual((await readFoliage(page)).mark, beforeDrag.mark, "끌어다 놓은 종류도 한 번에 되돌린다");
+
 	// 전체에 심기와 모두 지우기.
 	await clickElement(page, "[data-foliage-type='4']");
 	const beforeFill = await readFoliage(page);
@@ -285,6 +311,20 @@ try {
 	await page.waitForFunction(() => !window.sceneViewer.getDocument().isDirty());
 	const secondNameList = await page.evaluate(() => window.folderWriteList.map(([fileName]) => fileName));
 	check(secondNameList.includes("foliage.foliage") && !secondNameList.includes("terrain.terrain") && !secondNameList.includes("conifer.glb"), "두 번째부터는 바뀐 파일만 쓴다: " + secondNameList.join());
+
+	// 앞에 열었던 씬이 쓰던 내장 파일도 새 씬을 저장할 때 나간다.
+	await execute(page, "newFromTemplate", "studio");
+	await waitForData(page, (value) => value.objects.every((object) => object.terrain === undefined));
+	await page.keyboard.press("p");
+	await page.waitForSelector("dialog[open] .terrainBody");
+	await page.click("dialog .button.primary");
+	await waitForData(page, (value) => value.objects.some((object) => object.foliage !== undefined));
+	const nextNameList = await page.evaluate(() => {
+		window.downloadList.length = 0;
+		window.sceneViewer.executeCommand("downloadScene");
+		return window.downloadList.map((entry) => entry.name);
+	});
+	check(["terrain-grass.webp", "conifer.glb", "foliage-daisy.webp"].every((fileName) => nextNameList.includes(fileName)), "앞 씬과 같은 내장 파일도 함께 나간다: " + nextNameList.join());
 
 	// 깨진 폴리지 파일은 알리고 아무것도 더하지 않는다.
 	const beforeBroken = await readFoliage(page);

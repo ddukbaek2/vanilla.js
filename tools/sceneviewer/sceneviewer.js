@@ -1949,10 +1949,12 @@ class SceneViewer {
 	}
 
 	//==============================================================================
-	// 이미 있는 파일은 뺀 것. (다시 넣으면 저장하지 않은 파일이 된다)
+	// 이 씬이 이미 쓰는 파일은 뺀 것. (다시 넣으면 저장하지 않은 파일이 된다)
+	// - 앞에 열었던 씬의 파일은 이름과 바이트가 같아도 남긴다. 이 씬의 폴더에는 아직 없어서 빼면 저장한 것에서 빠진다.
 	//==============================================================================
 	#filterNewFiles(fileList) {
-		return fileList.filter((file) => this.#document.getFileBytes(file.path) === null);
+		const usedTable = this.#document.readFileTable();
+		return fileList.filter((file) => this.#document.getFileBytes(file.path) === null || !usedTable.has(file.path));
 	}
 
 	//==============================================================================
@@ -2372,6 +2374,20 @@ class SceneViewer {
 	}
 
 	//==============================================================================
+	// 종류의 카드가 보이는 네모와 그 폴리지의 이름. (보이지 않으면 null)
+	//==============================================================================
+	#readFoliageDrop() {
+		const element = System.document.querySelector(".foliageTypes");
+		const name = this.#viewport.getTool("foliage").getFoliageName();
+		if (element === null || name === null) {
+			return null;
+		}
+		const rect = element.getBoundingClientRect();
+		const panelRect = this.#inspectorPanel.getElement().getBoundingClientRect();
+		return { name: name, left: System.Math.max(rect.left, panelRect.left), right: System.Math.min(rect.right, panelRect.right), top: System.Math.max(rect.top, panelRect.top), bottom: System.Math.min(rect.bottom, panelRect.bottom) };
+	}
+
+	//==============================================================================
 	// 종류 빼기. (심은 것까지 함께, 뒤의 종류는 번호가 하나씩 당겨진다)
 	//==============================================================================
 	#removeFoliageType(name, typeIndex) {
@@ -2582,9 +2598,13 @@ class SceneViewer {
 			if (id.startsWith("material:")) {
 				this.#assetDrag.data = this.#document.getData();
 			}
+			else if (id.startsWith("model:")) {
+				this.#assetDrag.foliageDrop = this.#readFoliageDrop(); // 화면 위를 지나는 동안에는 미리 놓은 물체가 골라져 종류의 카드가 사라진다.
+			}
 		}
 		const drag = this.#assetDrag;
-		drag.foliageName = id.startsWith("model:") ? this.#findFoliageDrop(clientX, clientY) : null;
+		const foliageDrop = drag.foliageDrop !== undefined ? drag.foliageDrop : null;
+		drag.foliageName = foliageDrop !== null && clientX >= foliageDrop.left && clientX <= foliageDrop.right && clientY >= foliageDrop.top && clientY <= foliageDrop.bottom ? foliageDrop.name : null;
 		if (drag.item !== null) {
 			drag.isPlaced = this.#viewport.movePlacement(clientX, clientY, drag.item);
 		}
