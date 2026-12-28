@@ -138,6 +138,19 @@ for (const [shift, toony] of [[0, 0.9], [-0.3, 0.5], [0.4, 0], [0.1, 1]]) {
 	checkJson([lightResponse.getLightColorUsageAmount().rim, lightResponse.getLightColorUsageAmount().matcap], [0.25, 0.25], "림과 매트캡의 빛 색 몫");
 }
 
+// 5-1. 빛남 세기.
+{
+	const readStrong = (material, strength) => readMaterial(createMtoonMaterialWithStrength(material, strength)).drawOptions;
+	const createMtoonMaterialWithStrength = (material, strength) => {
+		return createMtoonMaterial({}, { ...material, extensions: { KHR_materials_emissive_strength: { emissiveStrength: strength } } });
+	};
+	const strong = readStrong({ emissiveFactor: [0.5, 0.5, 0.5] }, 3);
+	checkEqual(strong.emissiveIntensity, 3, "빛남 세기");
+	checkNear(strong.emissiveColor[0], Math.pow(0.5, 1 / 2.2), 1e-9, "빛남 색은 그대로");
+	checkEqual("emissiveIntensity" in readStrong({ emissiveFactor: [0.5, 0.5, 0.5] }, 1), false, "세기 1 이면 칸이 없음");
+	checkEqual("emissiveIntensity" in readStrong({}, 3), false, "빛남이 없으면 칸이 없음");
+}
+
 // 6. 비침의 차례.
 {
 	const readQueue = (extension) => {
@@ -191,9 +204,21 @@ for (const [shift, toony] of [[0, 0.9], [-0.3, 0.5], [0.4, 0], [0.1, 1]]) {
 	const scrolled = readMaterial(createMtoonMaterial({ uvAnimationScrollXSpeedFactor: 0.1, uvAnimationScrollYSpeedFactor: 0.2 }, { pbrMetallicRoughness: { baseColorTexture: { index: 0, extensions: { KHR_texture_transform: transform } } } })).mtoon;
 	checkColor([...scrolled.uvScrollSpeed, 0], [-0.8, 0.2, 0], 1e-9, "흐름은 옮김의 돌림과 배를 거침");
 	const rotated = readMaterial(createMtoonMaterial({ uvAnimationRotationSpeedFactor: 1, parametricRimLiftFactor: 0.2, parametricRimColorFactor: [1, 1, 1] })).mtoon;
-	checkJson(rotated.unsupportedList, ["uvAnimationRotationSpeedFactor", "parametricRimLiftFactor"], "없는 칸");
+	checkJson(rotated.unsupportedList, [], "돌림과 림 들기를 옮김");
+	checkJson(rotated.uvMotion, { pivot: [0.5, 0.5], axes: [1, 0, 0, 1], isScrolledFirst: false }, "옮김이 없는 돌림");
+	const liftedResponse = new ToonLightResponse();
+	applyMtoonLightResponse(liftedResponse, rotated);
+	checkEqual(liftedResponse.getRimLift(), 0.2, "림 들기");
+	// 구워진 옮김의 축과 중심. (u' = 0.5 - 4 v, v' = 2 u)
+	const turned = readMaterial(createMtoonMaterial({ uvAnimationRotationSpeedFactor: 1 }, { pbrMetallicRoughness: { baseColorTexture: { index: 0, extensions: { KHR_texture_transform: transform } } } })).mtoon;
+	checkColor([...turned.uvMotion.pivot, 0], [-1.5, 1, 0], 1e-9, "돌림의 중심은 옮김을 거침");
+	checkColor([...turned.uvMotion.axes.slice(0, 2), 0], [0, 2, 0], 1e-9, "돌림의 U 축");
+	checkColor([...turned.uvMotion.axes.slice(2), 0], [-4, 0, 0], 1e-9, "돌림의 V 축");
 	const masked = readMaterial(createMtoonMaterial({ uvAnimationScrollXSpeedFactor: 0.1, uvAnimationMaskTexture: { index: 1 } })).mtoon;
-	checkJson([masked.unsupportedList, masked.uvScrollSpeed], [["uvAnimationMaskTexture"], [0, 0]], "마스크가 있으면 흐르지 않음");
+	checkJson([masked.unsupportedList, masked.uvScrollSpeed], [[], [0.1, 0]], "마스크가 있는 흐름");
+	checkJson([masked.uvAnimationMaskTexture.imageIndex, masked.uvAnimationMaskChannel, masked.uvMotion !== null, scrolled.uvMotion], [1, 2, true, null], "마스크는 B, 흐름만이면 uvMotion 이 없음");
+	const still = readMaterial(createMtoonMaterial({ uvAnimationMaskTexture: { index: 1, texCoord: 1 } })).mtoon;
+	checkJson([still.uvAnimationMaskTexture, still.uvMotion, still.unsupportedList], [null, null, []], "움직이지 않으면 마스크를 읽지 않음");
 	const mixed = readMaterial(createMtoonMaterial({ shadeMultiplyTexture: { index: 1, texCoord: 1 }, rimMultiplyTexture: { index: 2 } }, { pbrMetallicRoughness: { baseColorTexture: { index: 0, extensions: { KHR_texture_transform: transform } } } })).mtoon;
 	checkJson(mixed.unsupportedList, ["shadeMultiplyTexture.texCoord", "rimMultiplyTexture.KHR_texture_transform"], "텍스처마다 다른 옮김");
 	// 바탕 텍스처가 없으면 처음 쓰는 텍스처의 옮김을 굽는다.
@@ -294,7 +319,10 @@ for (const [shift, toony] of [[0, 0.9], [-0.3, 0.5], [0.4, 0], [0.1, 1]]) {
 	checkJson([...tiled.arrays.uvData.slice(0, 6)], [0.25, 0.875, 2.25, 0.875, 2.25, -3.125], "0.x 의 UV 옮김");
 	checkJson(tiled.mtoon.uvScrollSpeed, [0.1, -0.2], "0.x 의 흐름은 옮김보다 나중");
 	checkNear(tiled.mtoon.uvAnimationRotationSpeedFactor, Math.PI, 1e-9, "0.x 의 돌림은 바퀴 수");
-	checkJson(tiled.mtoon.unsupportedList, ["uvAnimationRotationSpeedFactor"], "모든 그림이 같은 옮김");
+	checkJson(tiled.mtoon.unsupportedList, [], "모든 그림이 같은 옮김");
+	checkJson(tiled.mtoon.uvMotion, { pivot: [0.5, 0.5], axes: [1, 0, 0, 1], isScrolledFirst: true }, "0.x 는 옮긴 UV 를 흐른 다음 돌림");
+	const maskedLegacy = readLegacy({ floatProperties: { _UvAnimScrollX: 0.1, _UvAnimRotation: 0.5 }, textureProperties: { _UvAnimMaskTexture: 5 } }).mtoon;
+	checkJson([maskedLegacy.uvAnimationMaskTexture.imageIndex, maskedLegacy.uvAnimationMaskChannel, maskedLegacy.unsupportedList], [5, 0, ["uvAnimationMaskTexture"]], "0.x 의 마스크는 R, 흐름과 돌림이 다 있으면 차례가 다름");
 	// 그리기 차례는 값의 차이가 아니라 늘어놓은 자리다.
 	const queueGlb = createMtoonGlb({
 		plates: [0, 1, 2, 3, 4].map((index) => ({ center: [index, 0], size: 1, material: index })),

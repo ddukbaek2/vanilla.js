@@ -3,6 +3,7 @@
 // - 헤드리스 크롬(창을 띄우지 않는다)에서 판마다 재질 하나인 모형(buildmtoonglb.mjs)을 readGlbArrays 의 isMtoonFollowed 와 MtoonMaterialSet 으로 그려, 판 가운데 화소를 VRMC_materials_mtoon-1.0 의 식으로 셈한 색과 견준다.
 //   판은 화면을 보고 노멀만 판마다 다르다. 보는 쪽은 직교라 어디서나 +Z 다.
 // - 감마와 선형 색 공간 모두 본다. (그림을 푸는 곡선과 화면에 쓰는 곡선이 감마는 pow 2.2, 선형은 sRGB 표준 곡선)
+// - 텍스처의 흐름과 돌림과 마스크(1.0 과 0.x, 옮김이 구워진 UV)는 시각마다 명세의 식으로 옮긴 좌표의 색과 견준다.
 // - 텍스처 흐름, 화면 비율 바깥선, 기본 빛 따라가기, 지우기도 보고, GL 오류가 없다.
 // - 같은 판을 뼈대 모형(SkinnedModel)으로 읽어 MtoonMaterialSet.loadForSkinnedModel 의 드로어블마다의 꼴로 그려도 같은 화소다. (노드 차례가 장면 나무의 차례와 달라도)
 // - isMtoonFollowed 로 읽은 뼈대 모형은 바깥선 껍데기도 readGlbArrays 의 것과 같은 화소다. (쉬는 자세, 뼈대가 움직인 자세, 모프, 크기와 거울이 걸린 스킨 없는 노드)
@@ -60,10 +61,13 @@ const caseList = [
 	{ name: "바탕보다 밝은 그늘", extension: { shadeColorFactor: [0.9, 0.9, 0.9], shadingShiftFactor: -1 }, material: BASE, normal: FRONT, isShadeAmbient: true },
 	{ name: "그늘 자리 텍스처", extension: { shadeColorFactor: [0.4, 0.2, 0.1], shadingShiftFactor: -0.6, shadingToonyFactor: 0.2, shadingShiftTexture: { index: 2, scale: -0.7 } }, material: BASE, normal: FRONT },
 	{ name: "림", extension: { shadeColorFactor: [0.4, 0.2, 0.1], parametricRimColorFactor: [0.5, 0.3, 0.6], parametricRimFresnelPowerFactor: 2, rimLightingMixFactor: 0 }, material: BASE, normal: SIDE },
+	{ name: "들린 림", extension: { shadeColorFactor: [0.4, 0.2, 0.1], parametricRimColorFactor: [0.5, 0.3, 0.6], parametricRimFresnelPowerFactor: 2, parametricRimLiftFactor: 0.2, rimLightingMixFactor: 0 }, material: BASE, normal: SIDE },
 	{ name: "빛을 받는 림과 림 곱", extension: { shadeColorFactor: [0.4, 0.2, 0.1], parametricRimColorFactor: [0.5, 0.3, 0.6], parametricRimFresnelPowerFactor: 1, rimLightingMixFactor: 0.6, rimMultiplyTexture: { index: 4 } }, material: BASE, normal: SIDE },
 	{ name: "매트캡", extension: { shadeColorFactor: [0.4, 0.2, 0.1], matcapTexture: { index: 3 }, matcapFactor: [1, 0.5, 0.25], rimLightingMixFactor: 0.5 }, material: BASE, normal: SIDE },
 	{ name: "빛남", extension: { shadeColorFactor: [0.4, 0.2, 0.1], shadingShiftFactor: -1 }, material: { ...BASE, emissiveFactor: [0.1, 0.3, 0.2] }, normal: FRONT },
 	{ name: "빛남 그림", extension: { shadeColorFactor: [0.4, 0.2, 0.1], shadingShiftFactor: -1 }, material: { ...BASE, emissiveFactor: [0.5, 0.5, 1], emissiveTexture: { index: 0 } }, normal: FRONT },
+	{ name: "빛남 세기", extension: { shadeColorFactor: [0.4, 0.2, 0.1], shadingShiftFactor: -1 }, material: { ...BASE, emissiveFactor: [0.02, 0.1, 0.05], extensions: { KHR_materials_emissive_strength: { emissiveStrength: 4 } } }, normal: FRONT },
+	{ name: "빛남 그림의 세기", extension: { shadeColorFactor: [0.4, 0.2, 0.1], shadingShiftFactor: -1 }, material: { ...BASE, emissiveFactor: [0.2, 0.3, 0.5], emissiveTexture: { index: 0 }, extensions: { KHR_materials_emissive_strength: { emissiveStrength: 2.5 } } }, normal: FRONT },
 	{ name: "검은 빛남 색의 그림", extension: { shadingShiftFactor: -1 }, material: { ...BASE, emissiveTexture: { index: 0 } }, normal: FRONT },
 	{ name: "바탕빛 그대로", extension: { giEqualizationFactor: 0, shadingShiftFactor: -2 }, material: BASE, normal: UP },
 	{ name: "바탕빛 고르기", extension: { giEqualizationFactor: 0.8, shadingShiftFactor: -2 }, material: BASE, normal: UP },
@@ -90,10 +94,11 @@ function readExpectedColor({ extension, material, normal, isShadeAmbient }, curv
 	const matcapTexel = extension.matcapTexture !== undefined ? readTexel(extension.matcapTexture) : [0, 0, 0];
 	const matcapFactor = extension.matcapFactor ?? [1, 1, 1];
 	const rimColor = extension.parametricRimColorFactor ?? [0, 0, 0];
-	const rimAmount = Math.pow(Math.max(0, Math.min(1, 1 - normal[2])), extension.parametricRimFresnelPowerFactor ?? 5);
+	const rimAmount = Math.pow(Math.max(0, Math.min(1, 1 - normal[2] + (extension.parametricRimLiftFactor ?? 0))), extension.parametricRimFresnelPowerFactor ?? 5);
 	const rimMultiply = readTexel(extension.rimMultiplyTexture);
 	const rimMix = extension.rimLightingMixFactor ?? 1;
 	const emissiveTexel = readTexel(material.emissiveTexture);
+	const emissiveStrength = material.extensions?.KHR_materials_emissive_strength.emissiveStrength ?? 1;
 	const alpha = material.alphaMode === "BLEND" ? factor[3] : 1;
 	return [0, 1, 2].map((channel) => {
 		const lit = factor[channel] * baseTexel[channel];
@@ -103,7 +108,7 @@ function readExpectedColor({ extension, material, normal, isShadeAmbient }, curv
 		const uniformAmbient = (SKY_COLOR[channel] + GROUND_COLOR[channel]) / 2;
 		const ambient = (rawAmbient + (uniformAmbient - rawAmbient) * equalization) * (isShadeAmbient === true ? shade : lit);
 		const rim = (matcapTexel[channel] * matcapFactor[channel] + rimAmount * rimColor[channel]) * rimMultiply[channel] * (1 + (SUN_COLOR[channel] - 1) * rimMix);
-		const emissive = (material.emissiveFactor ?? [0, 0, 0])[channel] * emissiveTexel[channel];
+		const emissive = (material.emissiveFactor ?? [0, 0, 0])[channel] * emissiveTexel[channel] * emissiveStrength;
 		return { value: direct + ambient + rim + emissive, alpha: alpha };
 	});
 }
@@ -157,10 +162,48 @@ const shellGlb = createMtoonGlb({ ...shellSource, isSkinned: true });
 const staticShellGlb = createMtoonGlb({ ...shellSource, node: { translation: [4.5, 0.2, 0], rotation: [0, 0, Math.sin(0.05), Math.cos(0.05)], scale: [-0.9, 0.9, 0.9] } });
 // 노드 번호 차례와 장면 나무의 차례가 다른 GLB. (가운데 판은 MToon 이 아닌 빛나는 재질이다)
 const splitGlb = createMtoonGlb({ ...shellSource, plates: [...shellSource.plates, { center: [4.5, 2], size: 0.5, material: 4, isBox: true }], materials: [...shellSource.materials, { pbrMetallicRoughness: { baseColorFactor: [0.2, 0.1, 0.05, 1] }, emissiveFactor: [0.4, 0.2, 0.1] }], isSplit: true });
+// 움직이는 텍스처. 빛남 그림이 좌표를 그대로 색으로 담은 비탈이라 화소의 색이 읽은 좌표다. (바탕과 그늘은 검정)
+// - motion 은 셈할 값이다. scroll 과 rotation 은 1 초의 양(1.0 의 좌표), mask 는 마스크 값, isScrolledFirst 는 0.x 의 차례, transform 은 꼭짓점에 구워지는 옮김이다.
+const RAMP_SIZE = 64;
+const rampImage = { width: RAMP_SIZE, height: RAMP_SIZE, pixels: Array.from({ length: RAMP_SIZE * RAMP_SIZE }, (value, index) => [(index % RAMP_SIZE + 0.5) / RAMP_SIZE * 255, (Math.floor(index / RAMP_SIZE) + 0.5) / RAMP_SIZE * 255, 0, 255].map(Math.round)).flat() };
+const MOTION_TRANSFORM = { offset: [0.35, 0.05], rotation: 0.3, scale: [0.7, 0.9] };
+const createRampMaterial = (extension, transform) => {
+	return createMtoonMaterial({ shadeColorFactor: [0, 0, 0], ...extension }, { pbrMetallicRoughness: { baseColorFactor: [0, 0, 0, 1] }, emissiveFactor: [1, 1, 1], emissiveTexture: { index: 0, ...(transform !== undefined ? { extensions: { KHR_texture_transform: transform } } : {}) } });
+};
+const createLegacyRamp = (floatProperties, textureProperties = {}) => {
+	return { shader: "VRM/MToon", floatProperties: floatProperties, vectorProperties: { _Color: [0, 0, 0, 1], _ShadeColor: [0, 0, 0, 1], _EmissionColor: [1, 1, 1, 1] }, textureProperties: { _EmissionMap: 0, ...textureProperties } };
+};
+const motionList = [
+	{ name: "돌림", material: createRampMaterial({ uvAnimationRotationSpeedFactor: 0.6 }), motion: { rotation: 0.6 } },
+	{ name: "옮김이 구워진 돌림과 흐름", material: createRampMaterial({ uvAnimationRotationSpeedFactor: 0.6, uvAnimationScrollXSpeedFactor: 0.1, uvAnimationScrollYSpeedFactor: -0.05 }, MOTION_TRANSFORM), motion: { rotation: 0.6, scroll: [0.1, -0.05], transform: MOTION_TRANSFORM } },
+	{ name: "마스크 B", material: createRampMaterial({ uvAnimationRotationSpeedFactor: 1, uvAnimationScrollXSpeedFactor: 0.2, uvAnimationMaskTexture: { index: 1 } }), motion: { rotation: 1, scroll: [0.2, 0], mask: 102 / 255 } },
+	{ name: "0.x 의 흐른 다음 돌림", material: {}, legacy: createLegacyRamp({ _UvAnimScrollX: 0.1, _UvAnimScrollY: 0.15, _UvAnimRotation: 0.1 }), motion: { rotation: Math.PI * 0.2, scroll: [0.1, -0.15], isScrolledFirst: true } },
+	{ name: "0.x 의 마스크 R", material: {}, legacy: createLegacyRamp({ _UvAnimRotation: 0.1 }, { _UvAnimMaskTexture: 1 }), motion: { rotation: Math.PI * 0.2, mask: 204 / 255 } },
+];
+const motionGlb = createMtoonGlb({
+	plates: motionList.map((entry, index) => ({ center: [index + 0.5, 0.5], size: 0.8, material: index })),
+	materials: motionList.map(({ material }) => material),
+	images: [rampImage, { width: 1, height: 1, pixels: [204, 0, 102, 255] }],
+	textures: [{ source: 0, sampler: 0 }, { source: 1 }],
+	samplers: [{ wrapS: 33071, wrapT: 33071 }],
+	extensions: { VRM: { materialProperties: motionList.map(({ legacy }) => legacy ?? {}) } },
+});
+const MOTION_TIME_LIST = [1, 25];
+const MOTION_POINT_LIST = [[0.3, 0.3], [0.7, 0.3], [0.5, 0.5], [0.35, 0.65], [0.6, 0.72], [0.45, 0.55]]; // 판 안의 자리. (칸의 왼쪽 아래부터)
+// 시각 time 에 처음 좌표 (u, v) 가 읽는 좌표.
+const readMovedUv = (u, v, { rotation, scroll = [0, 0], mask = 1, isScrolledFirst = false, transform = { offset: [0, 0], rotation: 0, scale: [1, 1] } }, time) => {
+	const angle = rotation * time * mask;
+	const amount = scroll.map((speed) => speed * time * mask);
+	const [startU, startV] = isScrolledFirst ? [u + amount[0] - 0.5, v + amount[1] - 0.5] : [u - 0.5, v - 0.5];
+	const turned = [Math.cos(angle) * startU + Math.sin(angle) * startV + 0.5, Math.cos(angle) * startV - Math.sin(angle) * startU + 0.5];
+	const [movedU, movedV] = isScrolledFirst ? turned : [turned[0] + amount[0], turned[1] + amount[1]];
+	const [scaledU, scaledV] = [movedU * transform.scale[0], movedV * transform.scale[1]];
+	return [Math.cos(transform.rotation) * scaledU - Math.sin(transform.rotation) * scaledV + transform.offset[0], Math.sin(transform.rotation) * scaledU + Math.cos(transform.rotation) * scaledV + transform.offset[1]];
+};
 const contentTypeTable = { ".js": "text/javascript", ".mjs": "text/javascript" };
 const server = http.createServer((request, response) => {
 	const requestPath = decodeURIComponent(new URL(request.url, "http://localhost").pathname);
-	const memoryTable = { "/plates.glb": plateGlb, "/skinned.glb": skinnedGlb, "/outline.glb": outlineGlb, "/shell.glb": shellGlb, "/staticshell.glb": staticShellGlb, "/split.glb": splitGlb };
+	const memoryTable = { "/plates.glb": plateGlb, "/skinned.glb": skinnedGlb, "/outline.glb": outlineGlb, "/motion.glb": motionGlb, "/shell.glb": shellGlb, "/staticshell.glb": staticShellGlb, "/split.glb": splitGlb };
 	if (memoryTable[requestPath] !== undefined) {
 		response.writeHead(200, { "Content-Type": "model/gltf-binary" });
 		response.end(Buffer.from(memoryTable[requestPath]));
@@ -194,7 +237,7 @@ check(executablePath !== undefined, "크롬을 찾지 못함 (CHROME_PATH)");
 //==============================================================================
 // 페이지에서 도는 시험. (판 가운데의 화소와 바깥선이 든 줄을 돌려준다)
 //==============================================================================
-async function runPageTest({ columnCount, rowCount, plateCount, light, colorSpace }) {
+async function runPageTest({ columnCount, rowCount, plateCount, light, colorSpace, motionCount, motionTimes, motionPoints }) {
 	const { ToonRenderer, DrawQueue3D, MtoonMaterialSet, SkinnedModel, Matrix4, Vector3, readGlbArrays } = await import("/import.js");
 	const CELL = 40;
 	const canvas = Object.assign(document.createElement("canvas"), { width: columnCount * CELL, height: rowCount * CELL });
@@ -359,13 +402,31 @@ async function runPageTest({ columnCount, rowCount, plateCount, light, colorSpac
 	const outlineWidths = [readWidth(0, 1), readWidth(2, 1), readWidth(0, 3), readWidth(2, 3)];
 	const outlineColors = [readOutlinePixel(0.46, 1), readOutlinePixel(1, 1)];
 	checkError("바깥선");
+	const motionScene = await loadScene("/motion.glb");
+	let motionTime = 0;
+	const motionColors = motionTimes.map((time) => {
+		// 프레임으로 나눠 갱신한다. (접는 자리를 여러 번 지난다)
+		const stepCount = Math.round((time - motionTime) * 8);
+		for (let step = 0; step < stepCount; ++step) {
+			motionScene.materialSet.update(0.125);
+		}
+		motionTime = time;
+		const readPixel = drawScene(motionScene.mesh, motionScene.materialSet, columnCount, rowCount);
+		return Array.from({ length: motionCount }, (value, index) => motionPoints.map(([x, y]) => readPixel(index + x, y)));
+	});
+	const motionGivenList = motionScene.materialSet.getDrawOptionsList().map((drawOptions) => drawOptions.uvMotion !== undefined);
+	const motionMask = motionScene.materialSet.getDrawOptionsList()[2].uvMotion.maskTexture;
+	const isMotionMaskBefore = gl.isTexture(motionMask);
+	motionScene.materialSet.destroy();
+	const isMotionMaskReleased = isMotionMaskBefore && !gl.isTexture(motionMask);
+	checkError("텍스처의 움직임");
 	const textureList = plateScene.materialSet.getDrawOptionsList().map((drawOptions) => drawOptions.shadeColorTexture).filter((texture) => texture !== undefined);
 	const isTextureBefore = textureList.length > 0 && textureList.every((texture) => gl.isTexture(texture));
 	plateScene.materialSet.destroy();
 	outlineScene.materialSet.destroy();
 	const isTextureAfter = textureList.some((texture) => gl.isTexture(texture));
 	checkError("지우기");
-	return { plateColors, skinnedResult, shellResults, scrolledColors, dimColors, outlineWidths, outlineColors, isTextureBefore, isTextureAfter, errorList, image: canvas.toDataURL("image/png") };
+	return { motionColors, isMotionGiven: motionGivenList.every((isGiven) => isGiven), isMotionMaskReleased, plateColors, skinnedResult, shellResults, scrolledColors, dimColors, outlineWidths, outlineColors, isTextureBefore, isTextureAfter, errorList, image: canvas.toDataURL("image/png") };
 }
 
 const browser = await launchBrowser(puppeteer, { executablePath: executablePath, headless: true, args: ["--no-sandbox", "--mute-audio"] });
@@ -377,7 +438,7 @@ try {
 	page.on("pageerror", (error) => messageList.push(String(error)));
 	await gotoPage(page, `http://127.0.0.1:${server.address().port}/`);
 	for (const [colorSpace, curve] of Object.entries(CURVE_TABLE)) {
-		const result = await page.evaluate(runPageTest, { columnCount: COLUMN_COUNT, rowCount: rowCount, plateCount: caseList.length, colorSpace: colorSpace, light: { sunDirection: SUN_DIRECTION, sunColor: SUN_COLOR, skyColor: SKY_COLOR, groundColor: GROUND_COLOR } });
+		const result = await page.evaluate(runPageTest, { columnCount: COLUMN_COUNT, rowCount: rowCount, plateCount: caseList.length, colorSpace: colorSpace, motionCount: motionList.length, motionTimes: MOTION_TIME_LIST, motionPoints: MOTION_POINT_LIST, light: { sunDirection: SUN_DIRECTION, sunColor: SUN_COLOR, skyColor: SKY_COLOR, groundColor: GROUND_COLOR } });
 		if (process.env.VANILLA_CAPTURE_PATH !== undefined && colorSpace === "gamma") {
 			fs.writeFileSync(process.env.VANILLA_CAPTURE_PATH, Buffer.from(result.image.split(",")[1], "base64"));
 			for (const [name, shellResult] of Object.entries(result.shellResults)) {
@@ -412,6 +473,25 @@ try {
 		check(result.shellResults.morphed.greenCount !== result.shellResults.bent.greenCount, "바깥선이 모프를 따름");
 		check(result.shellResults.rest.legacyColor[1] > 100 && result.shellResults.rest.legacyColor[0] < 40, `0.x 의 _MainTex 옮김 ${result.shellResults.rest.legacyColor}`);
 		check(result.shellResults.split.emissiveColor[0] > result.shellResults.split.emissiveColor[1] && result.shellResults.split.emissiveColor[1] > 60, `MToon 이 아닌 재질의 빛남 ${result.shellResults.split.emissiveColor}`);
+		motionList.forEach(({ name, motion }, index) => {
+			let checkedCount = 0;
+			MOTION_TIME_LIST.forEach((time, timeIndex) => {
+				MOTION_POINT_LIST.forEach(([x, y], pointIndex) => {
+					// 화소 가운데의 처음 좌표. (판은 0.8 이고 V 는 아래로 자란다)
+					const [startU, startV] = [(Math.floor(x * 40) + 0.5) / 40, (Math.floor(y * 40) + 0.5) / 40].map((value) => (value - 0.1) / 0.8);
+					const [u, v] = readMovedUv(startU, 1 - startV, motion, time);
+					if (u < 0.02 || u > 0.98 || v < 0.02 || v > 0.98) {
+						return;
+					}
+					checkedCount += 1;
+					const color = result.motionColors[timeIndex][index][pointIndex];
+					checkNear(color[0], u * 255, 3, `${colorSpace} ${name} ${time} 초 자리 ${pointIndex} 의 u`);
+					checkNear(color[1], v * 255, 3, `${colorSpace} ${name} ${time} 초 자리 ${pointIndex} 의 v`);
+				});
+			});
+			check(checkedCount >= 5, `${colorSpace} ${name}: 견준 자리 ${checkedCount}`);
+		});
+		check(result.isMotionGiven && result.isMotionMaskReleased, `${colorSpace} 움직임의 꼴을 주고 마스크를 지움`);
 		const scrolledIndex = caseList.length - 1;
 		const [red, green] = result.plateColors[scrolledIndex];
 		const [scrolledRed, scrolledGreen] = result.scrolledColors[scrolledIndex];

@@ -28,6 +28,8 @@ import { ToonMatcapBlend, ToonOutlineBaseColorMode, ToonShadeColorBlend } from "
 //   자리 1 - toony / 2, 부드러움 1 - toony 인 램프 칸과 같다. shift 는 shadeOffset 에 반으로 넣는다. (그림자는 옮긴 뒤의 x 에 곱해져 늘 그늘로 들어간다)
 // - 그늘 색: 바탕과 그늘이 같은 그림이면 램프의 바닥 칸을 그늘 색 / 바탕색으로 두어 명세와 같은 색이다. 그림이 다르면 그늘 색을 곱한 그늘 색 텍스처(replace)로 옮긴다.
 //   램프의 바닥 칸이 흰색이면 밝기 단계를 가를 수 없어 휘도를 SHADE_LUMINANCE_LIMIT 로 막는다. (그늘 색이 바탕색과 같은 재질의 그늘이 2% 어둡다)
+// - 텍스처의 움직임: 흐름만 있는 재질은 uvTransform 의 옮김이다. 돌림이나 마스크가 있으면 그리기 꼴의 uvMotion 이고, 꼭짓점에 구운 옮김의 축과 중심을 주어 옮기기 앞의 좌표에서 돈 것과 같게 한다.
+//   1.0 은 돌린 다음 흐르고, 0.x 는 흐른 다음 돈다. 0.x 에 마스크와 흐름과 돌림이 모두 있으면 1.0 의 차례로 그리고 unsupportedList 에 남긴다. (마스크가 0 과 1 사이인 곳만 다르다)
 // - 옮기지 못하는 칸은 서술의 unsupportedList 에 이름으로 남긴다.
 //==============================================================================
 
@@ -53,6 +55,7 @@ export const MtoonOutlineWidthMode = System.Object.freeze({
 
 const MTOON_EXTENSION_NAME = "VRMC_materials_mtoon";
 const TEXTURE_TRANSFORM_EXTENSION_NAME = "KHR_texture_transform";
+const EMISSIVE_STRENGTH_EXTENSION_NAME = "KHR_materials_emissive_strength";
 const LEGACY_MTOON_SHADER_NAME = "VRM/MToon"; // VRM 0.x 의 materialProperties.shader.
 const LEGACY_SPEC_VERSION = "0.x"; // VRM 0.x 에서 바꾼 확장의 specVersion.
 const SHADE_LUMINANCE_LIMIT = 0.98; // 램프 바닥 칸의 휘도 한도. (맨 위 칸 1 과 갈라야 채움 빛과 점광의 밝기 단계가 선다)
@@ -67,6 +70,7 @@ const LEGACY_WRITTEN_TRANSPARENT_BLEND_MODE = 3; // VRM 0.x 의 _BlendMode 가 �
 const LEGACY_SHADE_COLOR = System.Object.freeze([0.97, 0.81, 0.86]); // VRM 0.x 셰이더의 _ShadeColor 기본값. (sRGB)
 const RED_CHANNEL = 0; // VRM 0.x 의 바깥선 굵기 그림이 쓰는 채널.
 const GREEN_CHANNEL = 1; // 1.0 의 바깥선 굵기 그림이 쓰는 채널.
+const BLUE_CHANNEL = 2; // 1.0 의 움직임 마스크 그림이 쓰는 채널. (0.x 는 R)
 const RENDER_QUEUE_OFFSET_LIMIT = 9; // renderQueueOffsetNumber 의 크기 한도.
 const LEGACY_OUTLINE_WIDTH_SCALE = 0.01; // VRM 0.x 의 굵기(센티미터)를 미터로.
 const LEGACY_SCREEN_OUTLINE_WIDTH_SCALE = 0.005; // VRM 0.x 의 화면 굵기(화면 높이 반의 백분율)를 화면 높이의 비율로.
@@ -318,6 +322,9 @@ function convertLegacyMaterial(material, properties, renderQueueOffset) {
 		}),
 	};
 	convertedMaterial.extensions = System.Object.assign({}, material.extensions, { [MTOON_EXTENSION_NAME]: extension });
+	if (System.Array.isArray(vectors._EmissionColor)) {
+		delete convertedMaterial.extensions[EMISSIVE_STRENGTH_EXTENSION_NAME]; // 0.x 의 빛남 색에는 세기가 이미 들어 있다.
+	}
 	return convertedMaterial;
 }
 
@@ -390,7 +397,7 @@ export function readMtoonMaterials(json) {
 // - shadeColorFactor 의 기본값은 명세의 글(README 의 표와 shadeColorFactor 절, [0, 0, 0])과 스키마([1, 1, 1])가 다르다. 글을 따른다.
 // - 텍스처는 모두 한 UV 를 읽는다. uvTextureInfo 가 그 UV 를 정하는 텍스처이고, 옮김이 다른 텍스처는 unsupportedList 에 남긴다. (매트캡은 노멀로 읽어 상관없다)
 // - VRM 0.x 에서 온 재질만 값이 다른 칸: matcapLightingMixFactor(매트캡이 받을 빛의 몫, 1.0 은 rimLightingMixFactor 와 같다), isMatcapRimMultiplied(매트캡에도 rimMultiplyTexture 를 곱할지),
-//   outlineWidthChannel(굵기 그림의 채널, 1.0 은 G), outlineScaledMaxDistance(화면 비율 바깥선이 더 굵어지지 않는 거리, 1.0 은 null), lightColorAttenuationFactor(빛 색을 회색으로 줄이는 몫, 1.0 은 0).
+//   outlineWidthChannel(굵기 그림의 채널, 1.0 은 G), uvAnimationMaskChannel(움직임 마스크 그림의 채널, 1.0 은 B), outlineScaledMaxDistance(화면 비율 바깥선이 더 굵어지지 않는 거리, 1.0 은 null), lightColorAttenuationFactor(빛 색을 회색으로 줄이는 몫, 1.0 은 0).
 //==============================================================================
 /**
  * @param { object } json - glTF 의 JSON 덩어리.
@@ -406,6 +413,10 @@ export function readMtoonDescription(json, material) {
 	const pbrMetallicRoughness = material.pbrMetallicRoughness !== undefined ? material.pbrMetallicRoughness : {};
 	const isLegacy = extension.specVersion === LEGACY_SPEC_VERSION;
 	const baseColorFactor = readColor(pbrMetallicRoughness.baseColorFactor, [1, 1, 1]);
+	const scrollSpeed = [readNumber(extension.uvAnimationScrollXSpeedFactor, 0), readNumber(extension.uvAnimationScrollYSpeedFactor, 0)];
+	const rotationSpeed = readNumber(extension.uvAnimationRotationSpeedFactor, 0);
+	const isScrolled = scrollSpeed[0] !== 0 || scrollSpeed[1] !== 0;
+	const isRotated = rotationSpeed !== 0;
 	const textureInfoTable = {
 		baseColorTexture: pbrMetallicRoughness.baseColorTexture,
 		shadeMultiplyTexture: extension.shadeMultiplyTexture,
@@ -414,7 +425,9 @@ export function readMtoonDescription(json, material) {
 		shadingShiftTexture: extension.shadingShiftTexture,
 		rimMultiplyTexture: extension.rimMultiplyTexture,
 		outlineWidthMultiplyTexture: extension.outlineWidthMultiplyTexture,
+		uvAnimationMaskTexture: isScrolled || isRotated ? extension.uvAnimationMaskTexture : undefined, // 움직이지 않는 재질은 읽지 않는다.
 	};
+	const emissiveStrengthExtension = material.extensions[EMISSIVE_STRENGTH_EXTENSION_NAME];
 	const description = {
 		specVersion: typeof extension.specVersion === "string" ? extension.specVersion : "1.0",
 		baseColorFactor: baseColorFactor,
@@ -426,6 +439,7 @@ export function readMtoonDescription(json, material) {
 		shadingToonyFactor: clampUnit(readNumber(extension.shadingToonyFactor, 0.9)),
 		giEqualizationFactor: clampUnit(readNumber(extension.giEqualizationFactor, 0.9)),
 		emissiveFactor: readColor(material.emissiveFactor, [0, 0, 0]),
+		emissiveStrength: emissiveStrengthExtension !== undefined && emissiveStrengthExtension !== null ? System.Math.max(0, readNumber(emissiveStrengthExtension.emissiveStrength, 1)) : 1,
 		normalTextureScale: material.normalTexture !== undefined ? readNumber(material.normalTexture.scale, 1) : 1,
 		matcapFactor: readColor(extension.matcapFactor, [1, 1, 1]),
 		matcapTexture: readTexture(json, extension.matcapTexture),
@@ -441,12 +455,14 @@ export function readMtoonDescription(json, material) {
 		outlineScaledMaxDistance: isLegacy && extension.outlineScaledMaxDistance !== undefined ? extension.outlineScaledMaxDistance : null,
 		outlineColorFactor: readColor(extension.outlineColorFactor, [0, 0, 0]),
 		outlineLightingMixFactor: clampUnit(readNumber(extension.outlineLightingMixFactor, 1)),
-		uvAnimationScrollXSpeedFactor: readNumber(extension.uvAnimationScrollXSpeedFactor, 0),
-		uvAnimationScrollYSpeedFactor: readNumber(extension.uvAnimationScrollYSpeedFactor, 0),
-		uvAnimationRotationSpeedFactor: readNumber(extension.uvAnimationRotationSpeedFactor, 0),
+		uvAnimationScrollXSpeedFactor: scrollSpeed[0],
+		uvAnimationScrollYSpeedFactor: scrollSpeed[1],
+		uvAnimationRotationSpeedFactor: rotationSpeed,
+		uvAnimationMaskChannel: isLegacy ? RED_CHANNEL : BLUE_CHANNEL,
 		lightColorAttenuationFactor: isLegacy ? clampUnit(readNumber(extension.lightColorAttenuationFactor, 0)) : 0,
 		uvTextureInfo: null,
 		uvScrollSpeed: [0, 0],
+		uvMotion: null,
 		unsupportedList: isLegacy ? extension.unsupportedList.slice() : [],
 	};
 	let uvTransform = null;
@@ -468,27 +484,25 @@ export function readMtoonDescription(json, material) {
 			description.unsupportedList.push(name + "." + TEXTURE_TRANSFORM_EXTENSION_NAME);
 		}
 	}
-	// 흐름은 KHR_texture_transform 보다 먼저 걸린다. 꼭짓점 UV 에는 그 옮김이 이미 구워져 있어 같은 돌림과 배를 건 만큼 옮긴다. (0.x 의 흐름은 옮김보다 나중이라 그대로다)
-	const isScrolled = description.uvAnimationScrollXSpeedFactor !== 0 || description.uvAnimationScrollYSpeedFactor !== 0;
-	const isRotated = description.uvAnimationRotationSpeedFactor !== 0;
-	const isAnimationMasked = readTexture(json, extension.uvAnimationMaskTexture) !== null && (isScrolled || isRotated);
-	if (isAnimationMasked) {
-		description.unsupportedList.push("uvAnimationMaskTexture");
-	}
-	else if (isScrolled) {
-		const isTransformed = uvTransform !== null && !(isLegacy && extension.isUvAnimationTransformed === false);
-		const transform = isTransformed ? uvTransform : readTextureTransform({});
-		const scaledU = description.uvAnimationScrollXSpeedFactor * transform.scale[0];
-		const scaledV = description.uvAnimationScrollYSpeedFactor * transform.scale[1];
+	// 움직임은 KHR_texture_transform 보다 먼저 걸린다. 꼭짓점 UV 에는 그 옮김이 이미 구워져 있어 흐름에는 같은 돌림과 배를 걸고, 돌림에는 옮긴 축과 중심을 준다. (0.x 의 움직임은 옮김보다 나중이라 그대로다)
+	if (isScrolled || isRotated) {
+		const isMotionFirst = !(isLegacy && extension.isUvAnimationTransformed === false);
+		const transform = uvTransform !== null && isMotionFirst ? uvTransform : readTextureTransform({});
 		const cosine = System.Math.cos(transform.rotation);
 		const sine = System.Math.sin(transform.rotation);
-		description.uvScrollSpeed = [cosine * scaledU - sine * scaledV, sine * scaledU + cosine * scaledV];
-	}
-	if (isRotated) {
-		description.unsupportedList.push("uvAnimationRotationSpeedFactor");
-	}
-	if (description.parametricRimLiftFactor !== 0 && isColorGiven(description.parametricRimColorFactor)) {
-		description.unsupportedList.push("parametricRimLiftFactor");
+		const axes = [cosine * transform.scale[0], sine * transform.scale[0], 0 - sine * transform.scale[1], cosine * transform.scale[1]];
+		const applyAxes = (u, v) => {
+			return [axes[0] * u + axes[2] * v, axes[1] * u + axes[3] * v];
+		};
+		const isMasked = description.uvAnimationMaskTexture !== null;
+		description.uvScrollSpeed = applyAxes(scrollSpeed[0], scrollSpeed[1]);
+		if (isRotated || isMasked) {
+			const center = applyAxes(0.5, 0.5);
+			description.uvMotion = { pivot: [center[0] + transform.offset[0], center[1] + transform.offset[1]], axes: axes, isScrolledFirst: !isMotionFirst };
+		}
+		if (!isMotionFirst && isMasked && isScrolled && isRotated) {
+			description.unsupportedList.push("uvAnimationMaskTexture");
+		}
 	}
 	return description;
 }
@@ -542,6 +556,7 @@ export function applyMtoonLightResponse(lightResponse, description) {
 	const rimColor = description.parametricRimColorFactor;
 	const rimPower = isColorGiven(rimColor) ? System.Math.max(description.parametricRimFresnelPowerFactor, MINIMUM_RIM_POWER) : 0;
 	lightResponse.setRimLight(rimColor, rimPower, 1, 0);
+	lightResponse.setRimLift(description.parametricRimLiftFactor);
 	const colorUsage = 1 - description.lightColorAttenuationFactor;
 	lightResponse.setLightColorUsage({ base: colorUsage, shade: colorUsage, rim: description.rimLightingMixFactor, matcap: description.matcapLightingMixFactor, outline: description.outlineLightingMixFactor });
 }
@@ -594,6 +609,9 @@ export function createMtoonDrawOptions(description, alphaMode, colorSpace) {
 	}
 	if (isColorGiven(description.emissiveFactor)) {
 		drawOptions.emissiveColor = encodeMtoonColor(description.emissiveFactor, colorSpace);
+		if (description.emissiveStrength !== 1) {
+			drawOptions.emissiveIntensity = description.emissiveStrength;
+		}
 	}
 	if (description.normalTexture !== null) {
 		drawOptions.normalScale = description.normalTextureScale;
@@ -660,11 +678,11 @@ export function multiplyMtoonPixels(pixels, factor, colorSpace) {
 }
 
 //==============================================================================
-// 바깥선 굵기 그림을 엔진의 채널로. (MToon 1.0 은 G, 0.x 는 R, 엔진의 outlineWidthTexture 는 R)
+// 바깥선 굵기 그림과 움직임 마스크 그림을 엔진의 채널로. (MToon 1.0 은 G 와 B, 0.x 는 둘 다 R, 엔진의 outlineWidthTexture 와 uvMotion.maskTexture 는 R)
 //==============================================================================
 /**
  * @param { object } pixels - { width, height, data: Uint8Array RGBA }.
- * @param { number } channelIndex - 굵기가 든 채널. (서술의 outlineWidthChannel)
+ * @param { number } channelIndex - 값이 든 채널. (서술의 outlineWidthChannel 이나 uvAnimationMaskChannel)
  * @returns { object } { width, height, data } 그 채널을 RGB 에 옮긴 새 그림.
  * @private
  */

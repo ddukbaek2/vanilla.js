@@ -173,5 +173,5 @@ export function createMtoonGlb(source) {
 // VRMC_materials_mtoon 을 단 재질.
 //==============================================================================
 export function createMtoonMaterial(extension, material = {}) {
-	return { ...material, extensions: { VRMC_materials_mtoon: { specVersion: "1.0", ...extension } } };
+	return { ...material, extensions: { ...material.extensions, VRMC_materials_mtoon: { specVersion: "1.0", ...extension } } };
 }

@@ -208,6 +208,17 @@ try {
 		const surfaceCoverageBit = toonShader.readMaterialKeywordBit("surfaceCoverage");
 		addSources("toon/drawon/surfaceCoverage", ToonRenderer.readProgramSources(null, null, false, gamma, false, drawFeatureAll | surfaceCoverageBit, lightFeatureAll).slice(0, 1), TOON_SET_NAMES);
 		addSources("toon/drawon/surfaceCoverageNormals", ToonRenderer.readProgramSources(null, null, false, gamma, false, drawFeatureAll | surfaceCoverageBit | toonShader.readMaterialKeywordBit("parallax"), lightFeatureAll | toonShader.readSceneKeywordBit("rimShade") | toonShader.readSceneKeywordBit("lightmapDiffuse")).slice(0, 1), TOON_SET_NAMES);
+		// 텍스처 좌표의 움직임. (몸, 바깥선, 알파 시험 그림자 깊이, 알파 시험 선의 판이 같은 갈래를 켠다, 바깥선은 읽는 텍스처마다와 모두 켠 것, 바깥선 낱말 비트 32)
+		const uvMotionBit = toonShader.readMaterialKeywordBit("uvMotion");
+		addSources("toon/uvmotion", ToonRenderer.readProgramSources(null, null, false, gamma, false, drawFeatureAll | uvMotionBit, lightFeatureAll, true), TOON_SET_NAMES);
+		addSources("toon/uvmotiondissolve", ToonRenderer.readProgramSources(null, null, false, ColorSpace.linear, true, drawFeatureAll | 16384 | uvMotionBit | dissolveBit, lightFeatureAll, true), TOON_SET_NAMES);
+		for (const [name, outlineMask] of [["width", 1], ["color", 2], ["basecolor", 4], ["all", outlineFeatureAll | 8]]) {
+			addSources("toon/outlineon/uvmotion", ToonRenderer.readOutlineProgramSources(null, null, gamma, false, false, outlineMask | 32), [name]);
+		}
+		const { readDepthNormalsProgramSources } = await import("/src/graphics3d/screenoutline.js");
+		addSources("screenoutline/uvmotion", [readDepthNormalsProgramSources(false, false, false, true, false, false, true), readDepthNormalsProgramSources(true, true, true, true, true, true, true)], ["alphatest", "all"]);
+		// 림 들기. (림 갈래와 같이 켠 몸)
+		addSources("toon/lighton/rimLift", ToonRenderer.readProgramSources(null, null, false, gamma, false, drawFeatureAll, lightFeatureAll | toonShader.readSceneKeywordBit("rimLift")).slice(0, 1), TOON_SET_NAMES);
 		// 가짜 그림자. (그림자 깊이의 글에 밀기와 색을 넣은 것)
 		addSources("toon/fakeshadow", ToonRenderer.readFakeShadowProgramSources(null, null, gamma), ["default"]);
 		addSources("toon/fakeshadow", ToonRenderer.readFakeShadowProgramSources(null, null, ColorSpace.linear), ["linear"]);

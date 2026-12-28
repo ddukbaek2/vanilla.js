@@ -15,7 +15,7 @@ import { ToonMaterial } from "./toonmaterial.js";
 // - 뼈대 모형(SkinnedModel)은 loadForSkinnedModel 로 지어 getDrawableOptionsList 를 DrawQueue3D.addSkinnedModel 이나 ToonRenderer.drawSkinnedModel 의 드로어블마다의 꼴로 준다.
 // - 그늘 띠와 림과 바탕빛 고르기는 재질마다 달라 빛 묶음(ToonLightSet)을 재질마다 하나 둔다. 값은 렌더러의 기본 빛 묶음에서 베껴 온다.
 //   기본 빛을 고치면 update 를 부른 뒤부터 따라간다. (판 번호가 같으면 베끼지 않는다) 그림자는 렌더러의 기본 빛 묶음 것을 받는다.
-// - 텍스처 흐름(uvAnimationScroll)은 update 가 uvTransform 의 옮김으로 건다.
+// - 텍스처 흐름(uvAnimationScroll)은 update 가 uvTransform 의 옮김으로, 돌림(uvAnimationRotation)과 마스크는 uvMotion 으로 건다.
 //==============================================================================
 /**
  * @example <caption>VRM 의 툰 재질로 그리기</caption>
@@ -60,7 +60,8 @@ export class MtoonMaterialSet extends Object {
 	//==============================================================================
 	/** @private @type { ToonRenderer } */ #renderer;
 	/** @private @type { Array<object> } */ #drawOptionsList; // 재질 범위와 같은 차례의 그리기 꼴.
-	/** @private @type { Array<object> } */ #scrolledList; // 흐르는 꼴. ({ drawOptions, speed })
+	/** @private @type { Array<object> } */ #scrolledList; // 흐르기만 하는 꼴. ({ drawOptions, speed })
+	/** @private @type { Array<object> } */ #movedList; // 돌거나 움직임 마스크가 있는 꼴. ({ drawOptions, speed, rotationSpeed, isScrolledFirst, isMasked, scroll })
 	/** @private @type { Array<object> } */ #screenOutlinedList; // 바깥선이 화면 비율인 꼴. ({ drawOptions, maximumDistance })
 	/** @private @type { Map<number, object> } */ #lightTable; // 재질 차례마다의 빛 묶음. ({ lightSet, description })
 	/** @private @type { Map<string, WebGLTexture | null> } */ #textureTable; // 지은 텍스처. (쓰임과 그림 차례로 지은 이름마다)
@@ -79,6 +80,7 @@ export class MtoonMaterialSet extends Object {
 		this.#renderer = renderer;
 		this.#drawOptionsList = [];
 		this.#scrolledList = [];
+		this.#movedList = [];
 		this.#screenOutlinedList = [];
 		this.#lightTable = new System.Map();
 		this.#textureTable = new System.Map();
@@ -154,7 +156,7 @@ export class MtoonMaterialSet extends Object {
 				return imageIndex >= 0;
 			});
 		}
-		const textures = [mtoon.baseColorTexture, mtoon.shadeMultiplyTexture, mtoon.emissiveTexture, mtoon.normalTexture, mtoon.shadingShiftTexture, mtoon.rimMultiplyTexture, mtoon.matcapTexture, mtoon.outlineWidthMultiplyTexture];
+		const textures = [mtoon.baseColorTexture, mtoon.shadeMultiplyTexture, mtoon.emissiveTexture, mtoon.normalTexture, mtoon.shadingShiftTexture, mtoon.rimMultiplyTexture, mtoon.matcapTexture, mtoon.outlineWidthMultiplyTexture, mtoon.uvAnimationMaskTexture];
 		return textures.filter((texture) => {
 			return texture !== null;
 		}).map((texture) => {
@@ -185,7 +187,12 @@ export class MtoonMaterialSet extends Object {
 			this.#lightTable.set(materialRange.materialIndex, { lightSet: lightSet, description: mtoon });
 		}
 		drawOptions.lightSet = this.#lightTable.get(materialRange.materialIndex).lightSet;
-		if (mtoon.uvScrollSpeed[0] !== 0 || mtoon.uvScrollSpeed[1] !== 0) {
+		if (mtoon.uvMotion !== null) {
+			drawOptions.uvTransform = [0, 0, 1, 1];
+			drawOptions.uvMotion = { rotation: 0, pivot: mtoon.uvMotion.pivot, axes: mtoon.uvMotion.axes, maskTexture: this.readUvMotionMaskTexture(mtoon, decodedImages) };
+			this.#movedList.push({ drawOptions: drawOptions, speed: mtoon.uvScrollSpeed, rotationSpeed: mtoon.uvAnimationRotationSpeedFactor, isScrolledFirst: mtoon.uvMotion.isScrolledFirst, isMasked: drawOptions.uvMotion.maskTexture !== null, scroll: [0, 0] });
+		}
+		else if (mtoon.uvScrollSpeed[0] !== 0 || mtoon.uvScrollSpeed[1] !== 0) {
 			drawOptions.uvTransform = [0, 0, 1, 1];
 			this.#scrolledList.push({ drawOptions: drawOptions, speed: mtoon.uvScrollSpeed });
 		}
@@ -394,6 +401,26 @@ export class MtoonMaterialSet extends Object {
 	}
 
 	//==============================================================================
+	// 움직임 마스크 텍스처. (움직이지 않거나 마스크가 없는 재질은 null)
+	//==============================================================================
+	/**
+	 * @param { object } mtoon - MToon 서술.
+	 * @param { Map<number, object> } decodedImages - 풀어 낸 그림.
+	 * @returns { WebGLTexture | null } 텍스처.
+	 * @private
+	 */
+	readUvMotionMaskTexture(mtoon, decodedImages) {
+		const reference = mtoon.uvAnimationMaskTexture;
+		if (reference === null || !decodedImages.has(reference.imageIndex)) {
+			return null;
+		}
+		return this.readCachedTexture(`motion ${reference.imageIndex} ${mtoon.uvAnimationMaskChannel} ${reference.isRepeated} ${reference.isFiltered}`, () => {
+			const maskPixels = readMtoonOutlineWidthPixels(this.readImagePixels(decodedImages.get(reference.imageIndex)), mtoon.uvAnimationMaskChannel);
+			return this.#renderer.createTexture(maskPixels, { isRepeated: reference.isRepeated, isFiltered: reference.isFiltered, isColorData: false });
+		});
+	}
+
+	//==============================================================================
 	// 풀어 낸 그림의 화소. (텍스처로 올려 프레임버퍼로 읽는다, 2D 캔버스는 알파를 곱했다 나눠 비치는 화소의 색을 잃는다)
 	//==============================================================================
 	/**
@@ -439,7 +466,7 @@ export class MtoonMaterialSet extends Object {
 	}
 
 	//==============================================================================
-	// 갱신. (흐르는 텍스처를 옮기고 렌더러의 기본 빛을 따라간다, 기본 빛을 고친 뒤 그리기 전에 프레임마다 한 번)
+	// 갱신. (흐르고 도는 텍스처를 움직이고 렌더러의 기본 빛을 따라간다, 기본 빛을 고친 뒤 그리기 전에 프레임마다 한 번)
 	//==============================================================================
 	/**
 	 * @param { number } deltaTime - 앞 갱신에서 지난 시간. (초)
@@ -450,7 +477,35 @@ export class MtoonMaterialSet extends Object {
 			drawOptions.uvTransform[0] = (drawOptions.uvTransform[0] + speed[0] * deltaTime) % 1;
 			drawOptions.uvTransform[1] = (drawOptions.uvTransform[1] + speed[1] * deltaTime) % 1;
 		}
+		for (const motion of this.#movedList) {
+			this.updateUvMotion(motion, deltaTime);
+		}
 		this.updateLights();
+	}
+
+	//==============================================================================
+	// 돌거나 움직임 마스크가 있는 꼴 하나 움직이기.
+	// - 마스크가 없으면 각은 한 바퀴, 돌림 다음에 걸리는 흐름은 되풀이 하나 안에 둔다. 마스크를 곱하는 값은 접으면 0 과 1 사이인 곳이 튀어 접지 않는다.
+	// - 흐른 다음 도는 것(0.x)은 돌린 흐름을 옮김으로 준다. (마스크가 있으면 돌림 다음에 흐르는 차례다)
+	//==============================================================================
+	/**
+	 * @param { object } motion - #movedList 의 원소.
+	 * @param { number } deltaTime - 지난 시간. (초)
+	 * @private
+	 */
+	updateUvMotion(motion, deltaTime) {
+		const { drawOptions, speed, scroll } = motion;
+		const isRotatedFirst = motion.isMasked || !motion.isScrolledFirst;
+		const rotation = drawOptions.uvMotion.rotation + motion.rotationSpeed * deltaTime;
+		drawOptions.uvMotion.rotation = motion.isMasked ? rotation : rotation % (System.Math.PI * 2);
+		for (let axis = 0; axis < 2; ++axis) {
+			const value = scroll[axis] + speed[axis] * deltaTime;
+			scroll[axis] = motion.isMasked || !isRotatedFirst ? value : value % 1;
+		}
+		const cosine = isRotatedFirst ? 1 : System.Math.cos(drawOptions.uvMotion.rotation);
+		const sine = isRotatedFirst ? 0 : System.Math.sin(drawOptions.uvMotion.rotation);
+		drawOptions.uvTransform[0] = cosine * scroll[0] + sine * scroll[1];
+		drawOptions.uvTransform[1] = cosine * scroll[1] - sine * scroll[0];
 	}
 
 	//==============================================================================
@@ -512,6 +567,7 @@ export class MtoonMaterialSet extends Object {
 		this.#lightTable.clear();
 		this.#drawOptionsList = [];
 		this.#scrolledList = [];
+		this.#movedList = [];
 		this.#screenOutlinedList = [];
 	}
 }
