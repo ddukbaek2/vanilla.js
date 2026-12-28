@@ -2,6 +2,7 @@
 // WebGL 컨텍스트를 잃었다 되살린 뒤 GL 자원을 스스로 쥔 것들의 크롬 시험. (NODE_PATH=$(npm root -g) node tests/core/contextlosteffectschrome.test.mjs)
 // - 헤드리스 크롬(창을 띄우지 않는다)에서 ScreenEffect, HeatHazeEffect, ToonView3D(렌더 배율 0.5, 스스로 지은 렌더러)를 그리다가 WEBGL_lose_context 로 잃게 하고 되살린다.
 // - 잃기 앞의 화면과 되살린 뒤의 화면이 바이트까지 같고, 화면이 한 가지 색이 아니고(효과와 3D 가 실제로 그려짐), 콘솔 오류와 GL 오류가 없다.
+// - 잃을 때 지우지 않고 버린 렌더러가 있어도, 되살린 뒤 새 렌더러를 지울 때 GL 오류가 없다.
 //   puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
 //==============================================================================
 const System = globalThis;
@@ -68,7 +69,7 @@ try {
 		});
 		await gotoPage(page, "http://127.0.0.1:" + port + "/");
 		const result = await page.evaluate(async (sceneName) => {
-			const { Engine, EngineConfiguration, Scene, Vector2, Rect, WorldNode, ScreenEffect, ScreenEffectType, HeatHazeEffect, ToonView3D, ToonDrawQueue, MeshBuilder, createSphereGeometry, Matrix4, Vector3 } = await import("/import.js");
+			const { Engine, EngineConfiguration, Scene, Vector2, Rect, WorldNode, ScreenEffect, ScreenEffectType, HeatHazeEffect, ToonView3D, ToonRenderer, ToonDrawQueue, MeshBuilder, createSphereGeometry, Matrix4, Vector3 } = await import("/import.js");
 			const sleepFrames = (frameCount) => new Promise((resolve) => {
 				let remaining = frameCount;
 				const step = () => {
@@ -170,6 +171,8 @@ try {
 			});
 			const extension = webGL2RenderingContext.getExtension("WEBGL_lose_context");
 			const beforePixels = await capture();
+			// 지우지 않고 버리는 렌더러. (되살린 뒤 새 렌더러를 지울 때 이것의 뼈 행렬 버퍼를 묶지 않는지 아래에서 본다)
+			const abandonedRenderer = sceneName === "screenEffect" ? new ToonRenderer(webGL2RenderingContext) : null;
 			const differentCountList = [];
 			// 두 번 잃는다. (한 번 새로 지은 뒤에도 다시 짓는지)
 			for (let round = 0; round < 2; ++round) {
@@ -189,6 +192,9 @@ try {
 					}
 				}
 				differentCountList.push(differentCount);
+			}
+			if (abandonedRenderer !== null) {
+				new ToonRenderer(webGL2RenderingContext).destroy();
 			}
 			const colorSet = new Set();
 			for (let index = 0; index < beforePixels.length; index += 4) {
