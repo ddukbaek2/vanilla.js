@@ -200,6 +200,10 @@ function isWeightTotalKept(terrainData) {
 		fs.writeFileSync(fixturePath, bytes);
 	}
 	const fixtureBytes = new Uint8Array(fs.readFileSync(fixturePath));
+	// 레이어를 뺀 바이트. (러스트 시험과 같은 FNV-1a 값)
+	const removed = TerrainData.createFromBytes(fixtureBytes);
+	check(removed.removeLayer(1), "레이어 빼기");
+	checkEqual(removed.writeBytes().reduce((hash, byte) => Math.imul(hash ^ byte, 0x01000193) >>> 0, 0x811c9dc5), 0x8fc6dcd6, "레이어를 뺀 바이트");
 	checkEqual(Buffer.compare(bytes, fixtureBytes), 0, "두 엔진 공통의 바이트와 같다");
 	const loaded = TerrainData.createFromBytes(fixtureBytes);
 	checkEqual(Buffer.compare(loaded.writeBytes(), bytes), 0, "읽어서 다시 써도 같다");

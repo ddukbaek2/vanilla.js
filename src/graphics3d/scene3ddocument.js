@@ -508,7 +508,7 @@ function checkSceneTerrain(object, path) {
 		throw new System.Error(`Scene3D: ${path} 에 terrain 과 ${excludedName} 이(가) 같이 있다. 지형의 모양과 재질은 terrain 에만 적는다.`);
 	}
 	if (typeof terrain.file !== "string") {
-		throwInvalid(`${terrainPath}.file`, "지형 자료(TerrainData.writeBytes)의 파일 경로");
+		throwInvalid(`${terrainPath}.file`, "지형 자료 파일의 경로");
 	}
 	const rotation = object.rotation;
 	if (System.Array.isArray(rotation) && (rotation[0] !== 0 || rotation[1] !== 0 || rotation[2] !== 0)) {
