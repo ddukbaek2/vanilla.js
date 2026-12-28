@@ -19,10 +19,10 @@ import { LightProbeGroup } from "./lightprobegroup.js";
 import { readCubeColorLookup, readStripColorLookup } from "./postprocessstack.js";
 import { ProceduralSky } from "./proceduralsky.js";
 import { ReflectionProbeGroup, ReflectionProbeRefresh } from "./reflectionprobe.js";
-import { readBoundsCenter, readBoundsRadius, readFitShadow, readFitTransform, readFitView, readPositionBounds, readSkinnedBounds, transformBounds, uniteBounds } from "./scene3dbounds.js";
-import { checkSceneCamera, checkSceneMaterial, checkSceneObject, checkSceneParents, checkSceneSection, cloneSceneValue, COMMON_DRAW_OPTION_TABLE, isDrawOrderFixed, isSameSceneValue, joinScenePath, mergeSceneRecord, parseSceneText, readFoliageLevels, readFoliageTypes, readMaterialType, readObjectMaterialNames, readTerrainLayers, readSceneDirectory, readSceneFileUrl, readScenePrefab, SCENE3D_KIND, SCENE3D_VERSION, SceneSection3D, TERRAIN_LAYER_TEXTURE_NAME_LIST, writeSceneText } from "./scene3ddocument.js";
+import { readBoundsCenter, readBoundsRadius, readFitShadow, readFitTransform, readFitView, readPositionBounds, readSkinnedBounds, transformBounds, transformDirection, transformPosition, uniteBounds } from "./scene3dbounds.js";
+import { checkSceneAttachments, checkSceneCamera, checkSceneMaterial, checkSceneObject, checkSceneParents, checkSceneSection, cloneSceneValue, COMMON_DRAW_OPTION_TABLE, isDrawOrderFixed, isSameSceneValue, joinScenePath, mergeSceneRecord, parseSceneText, readFoliageLevels, readFoliageTypes, readMaterialType, readObjectMaterialNames, readTerrainLayers, readSceneDirectory, readSceneFileUrl, readScenePrefab, SCENE3D_KIND, SCENE3D_VERSION, SceneSection3D, TERRAIN_LAYER_TEXTURE_NAME_LIST, writeSceneText } from "./scene3ddocument.js";
 import { createFbxMaterialJson, readSceneFbx, readSceneModelFormat, writeSceneFbxTexture } from "./scene3dfbx.js";
-import { applyEnvironmentSettings, applyLightSettings, applyPostProcessSettings, applyScreenOutlineSettings, applySkySettings, applyToonSettings, createMaterialOptions, createPostProcess, createSceneGeometry, createScreenOutline, encodeDisplayColor, hasRemovedSetting, isGiven, readDrawOptions, readMaterialTextureEntries } from "./scene3dsettings.js";
+import { applyEnvironmentSettings, applyLightSettings, applyPointLights, applyPostProcessSettings, applyScreenOutlineSettings, applySkySettings, applyToonSettings, createMaterialOptions, createObjectLight, createPostProcess, createSceneGeometry, createScreenOutline, encodeDisplayColor, hasRemovedSetting, isGiven, readDrawOptions, readMaterialTextureEntries } from "./scene3dsettings.js";
 import { createTriangleSurface, readModelTriangles, SceneFoliage, transformTriangles } from "./scene3dfoliage.js";
 import { SceneTerrain } from "./scene3dterrain.js";
 import { SCREEN_OUTLINE_MAXIMUM_LINE_ID } from "./screenoutline.js";
@@ -230,7 +230,7 @@ export class SceneObject3D extends Object {
 	// - 이름은 바꾸지 못한다. (부모와 카메라가 이름으로 가리킨다, Scene3D.renameObject 로 바꾼다)
 	//==============================================================================
 	/**
-	 * @param { object } values - 고칠 칸. (parent, position, rotation, scale, isVisible, isSlot, tag, userData, prefab, terrain, foliage, model, isMtoonFollowed, mesh, fit, material, drawableMaterials, animation, morphWeights, lightmapName, drawOptions)
+	 * @param { object } values - 고칠 칸. (parent, position, rotation, scale, isVisible, isSlot, tag, userData, prefab, terrain, foliage, model, isMtoonFollowed, mesh, fit, material, drawableMaterials, animation, morphWeights, lightmapName, drawOptions, light)
 	 * @returns { Promise<void> } 다 걸리면 풀린다. (꼴이 틀리면 바로 던지고, 파일을 읽지 못하면 거절된다)
 	 * @example <caption>상자를 돌려 놓고 그림자를 끄기</caption>
 	 * import { Scene3D, Quaternion } from "./vanilla.js";
@@ -570,6 +570,10 @@ export class SceneObject3D extends Object {
 // - 뿌리기(foliage): 심은 풀과 나무다. 심은 자리와 종류의 심는 값과 단계의 거리는 뿌리기 파일(FoliageData.writeBytes)에 있고, 종류마다 그릴 것(모형 파일이나 풀 다발과 엇갈린 판, 재질)과 바람과 심는 면은 씬 파일에 적는다.
 //   types 와 levels 는 뿌리기 자료의 종류와 단계와 같은 차례다. 지형처럼 옮기기만 한다. 지형에 딸린 물체로 두면 지형과 같은 좌표로 심고 지형을 옮길 때 따라간다.
 //   게임이 심고 지운 것은 updateFoliage, 땅을 고친 뒤에는 snapFoliage 로 올린다.
+// - 물체에 단 빛(light): 점광(point)이나 스포트라이트(spot)다. 이름과 부모를 물체가 주므로 등불을 든 물체를 옮기면 빛이 따라가고, 숨기면 꺼지고, 프리팹 안에 두면 놓은 자리마다 하나씩 켜진다. (유니티의 Light 컴포넌트)
+//   스포트라이트는 물체의 -Z 쪽을 비춘다. (glTF 의 KHR_lights_punctual) 물체의 크기는 빛의 범위를 바꾸지 않는다. 모형이나 도형이 있는 물체에도 단다.
+//   light 구역의 pointLights 는 이름도 부모도 없는 월드의 빛이다. 둘을 함께 쓸 수 있고, 걸리는 차례는 pointLights 가 앞이다.
+// - 카메라와 반사 프로브의 parent: 물체의 이름을 적으면 그 물체를 따라간다. 카메라의 세 자리는 부모의 좌표로 읽고, 반사 프로브는 옮기기만 한다. (상자는 돌거나 커지지 않는다, 유니티와 같다)
 // - 저절로 맞추기: 카메라의 fit 은 물체가 화면에 들도록 거리와 보는 곳을 정하고, 그림자는 extent 를 적지 않으면 드리우는 물체를 모두 덮게 맞춘다. 둘 다 클립의 시각에 흔들리지 않는다.
 // - 모형 파일: GLB(.glb, .vrm)와 이진 FBX(.fbx). FBX 는 파일의 단위와 축을 풀어 미터와 +Y 위로 놓고, 스킨이 없는 메시도 그린다. 바깥 텍스처는 모형 파일에서 본 상대 경로와 모형 옆에서 찾고, 없으면 그것 없이 그리고 getModelWarningList 로 알린다.
 // - VRM 의 툰 재질: isMtoonFollowed 를 켜면 모형 파일의 MToon 재질(1.0 과 0.x)로 그린다. 바깥선과 텍스처의 흐름까지 나온다. 물체나 드로어블에 재질을 적은 것은 그 재질이 먼저다. MToon 이 없는 파일이면 켜도 그대로다.
@@ -581,7 +585,7 @@ export class SceneObject3D extends Object {
 // - 품질 단계: 엔진이 있으면 파일에 적지 않은 품질 항목(그림자 해상도 같은 것)은 엔진의 품질 단계를 따른다. 어디서나 똑같아야 하는 값은 파일에 적는다. 엔진이 없는 뷰어는 단계가 없어 늘 같다.
 // - 컨텍스트를 잃으면 GPU 자원을 놓고, 되살아나면 문서와 파일로 다시 짓는다. (그동안 draw 는 아무것도 하지 않는다)
 // - glTF 2.0 과 같은 뜻: 오른손 좌표와 +Y 위, 회전 쿼터니언 [x, y, z, w], 라디안, 선형 색, 세로 시야각, 스포트라이트의 안팎 각, 빛이 나아가는 쪽, Lit 재질의 인자.
-//   다른 것: 이름이 겹치지 않아야 하고(부모와 재질을 이름으로 가리킨다), 카메라와 빛은 노드에 붙지 않는 월드 값이며, 바탕색의 알파는 opacity, 직교 카메라의 orthographicHeight 는 ymag 의 두 배다.
+//   다른 것: 이름이 겹치지 않아야 하고(부모와 재질을 이름으로 가리킨다), 카메라는 parent 를 적지 않으면 월드 값이며, 바탕색의 알파는 opacity, 직교 카메라의 orthographicHeight 는 ymag 의 두 배다.
 //   빛의 세기는 칸델라가 아니라 엔진의 배다. (light.isEnergyNormalized 를 켜면 바탕색을 π 로 나눠 칸델라와 같은 셈이 된다)
 //==============================================================================
 /**
@@ -669,6 +673,8 @@ export class Scene3D extends Object {
 	/** @private @type { Set<string> } */ #stalePrefabFileSet; // 다시 읽으라고 한 프리팹 파일. (컨텍스트를 잃어 못 읽었으면 다시 지을 때 읽는다)
 	/** @private @type { boolean } */ #isObjectListDirty; // 물체의 값을 문서의 objects 로 옮길지. (저장할 때 한 번에 옮긴다)
 	/** @private @type { boolean } */ #isLayoutDirty; // 월드 행렬과 경계를 다시 셈할지. (바뀐 물체는 상태의 isLayoutDirty 가 켜진다)
+	/** @private @type { Array<object> } */ #objectLightList; // 물체에 단 빛의 월드 값. (장면 빛에 걸어 둔 것)
+	/** @private @type { Array<{ settings: object, probe: ReflectionProbe }> } */ #attachedProbeList; // 물체에 달린 반사 프로브. (물체가 움직이면 자리를 옮긴다)
 	/** @private @type { number } */ #layoutSerial; // 월드 행렬을 다시 셈할 때마다 오르는 번호.
 	/** @private @type { object | null } */ #casterBounds;
 	/** @private @type { object | null } */ #sceneBounds;
@@ -712,6 +718,7 @@ export class Scene3D extends Object {
 		this.#stalePrefabFileSet = new System.Set();
 		this.#fieldDataTable = new System.Map();
 		this.#isObjectListDirty = false;
+		this.#objectLightList = [];
 		this.#layoutSerial = 0;
 		this.#elapsedTime = 0;
 		this.#viewSet = new System.Set();
@@ -967,6 +974,9 @@ export class Scene3D extends Object {
 			nextValue = typeof values === "object" && !System.Array.isArray(values) ? mergeSceneRecord(previousValue, values) : cloneSceneValue(values);
 		}
 		checkSceneSection(section, nextValue);
+		if (section === SceneSection3D.reflectionProbes) {
+			checkSceneAttachments(nextValue, section, (name) => this.#isParentName(name));
+		}
 		this.#writeDataValue(section, nextValue);
 		this.#applySection(section);
 		if (!this.#isSectionLoadNeeded(section)) {
@@ -1034,11 +1044,11 @@ export class Scene3D extends Object {
 
 	//==============================================================================
 	// 카메라의 값 고치기. (준 칸만, null 인 칸은 지워 처음 값으로, 없는 이름이면 새로 짓는다)
-	// - 값은 월드의 자리다. fit 을 적은 카메라는 보는 쪽(eyePosition 에서 targetPosition)만 쓰고 거리와 보는 곳은 물체에 맞춘다.
+	// - 값은 월드의 자리다. parent 에 물체의 이름을 적으면 그 물체의 좌표로 읽고 물체를 따라간다. fit 을 적은 카메라는 보는 쪽(eyePosition 에서 targetPosition)만 쓰고 거리와 보는 곳은 물체에 맞춘다.
 	//==============================================================================
 	/**
 	 * @param { string } name - 카메라의 이름.
-	 * @param { object } values - 고칠 칸. (isOrthographic, fieldOfView 세로 시야각 라디안, orthographicHeight, nearDistance, farDistance, eyePosition, targetPosition, upDirection, fit)
+	 * @param { object } values - 고칠 칸. (isOrthographic, fieldOfView 세로 시야각 라디안, orthographicHeight, nearDistance, farDistance, eyePosition, targetPosition, upDirection, parent, fit)
 	 * @example <caption>직교 카메라를 더해 고르기</caption>
 	 * import { Scene3D } from "./vanilla.js";
 	 * const scene = new Scene3D(document.createElement("canvas").getContext("webgl2"));
@@ -1049,12 +1059,24 @@ export class Scene3D extends Object {
 	 * 	throw new Error("the camera should be orthographic");
 	 * }
 	 * scene.destroy();
+	 * @example <caption>자동차 뒤를 따라가는 카메라</caption>
+	 * import { Scene3D } from "./vanilla.js";
+	 * const scene = new Scene3D(document.createElement("canvas").getContext("webgl2"));
+	 * const car = await scene.addObject({ name: "car", mesh: { type: "box" } });
+	 * scene.setCameraSettings("chase", { parent: "car", eyePosition: [0, 2, 5], targetPosition: [0, 0.5, 0] });
+	 * car.setSettings({ position: [10, 0, 0] });
+	 * scene.draw();
+	 * if (scene.getCamera().getEyePosition().x !== 10) {
+	 * 	throw new Error("the camera should follow the car");
+	 * }
+	 * scene.destroy();
 	 */
 	setCameraSettings(name, values) {
 		const cameras = this.#readList("cameras");
 		const index = cameras.findIndex((camera) => camera.name === name);
 		const nextCamera = mergeSceneRecord(index >= 0 ? cameras[index] : { name: name }, { ...values, name: name });
 		checkSceneCamera(nextCamera, `cameras "${name}"`);
+		checkSceneAttachments([nextCamera], "cameras", (objectName) => this.#isParentName(objectName));
 		if (index >= 0) {
 			cameras[index] = nextCamera;
 			return;
@@ -1097,7 +1119,7 @@ export class Scene3D extends Object {
 		const name = settings !== null ? settings.name : "main";
 		this.#applyCamera({ ...(settings !== null ? settings : EMPTY_RECORD), nearDistance: null, farDistance: null, fit: { object: objectName, margin: margin } }, this.#camera.getAspectRatio());
 		const camera = this.#camera;
-		const values = { eyePosition: camera.getEyePosition().toArray(), targetPosition: camera.getTargetPosition().toArray(), nearDistance: camera.getNearDistance(), farDistance: camera.getFarDistance(), fit: null };
+		const values = { ...this.#readCameraPlace(settings, camera), nearDistance: camera.getNearDistance(), farDistance: camera.getFarDistance(), fit: null };
 		if (camera.isOrthographic()) {
 			values.orthographicHeight = camera.getOrthographicHeight();
 		}
@@ -1384,7 +1406,7 @@ export class Scene3D extends Object {
 	}
 
 	//==============================================================================
-	// 물체의 이름 바꾸기. (딸린 물체의 parent 와 카메라의 fit.object 가 따라 바뀐다, 화면은 그대로)
+	// 물체의 이름 바꾸기. (딸린 물체와 카메라와 반사 프로브의 parent, 카메라의 fit.object 가 따라 바뀐다, 화면은 그대로)
 	// - 구운 라이트맵은 구울 때의 이름으로 찾으므로, 라이트맵이 걸린 씬이면 앞의 이름을 lightmapName 에 적어 둔다.
 	//==============================================================================
 	/**
@@ -1434,6 +1456,11 @@ export class Scene3D extends Object {
 		for (const camera of this.#readList("cameras")) {
 			if (isGiven(camera.fit) && camera.fit.object === name) {
 				camera.fit.object = newName;
+			}
+		}
+		for (const attached of [...this.#readList("cameras"), ...this.#readList("reflectionProbes")]) {
+			if (attached.parent === name) {
+				attached.parent = newName;
 			}
 		}
 		this.#recordTable.delete(name);
@@ -1488,7 +1515,7 @@ export class Scene3D extends Object {
 	}
 
 	//==============================================================================
-	// 물체 빼기. (딸린 물체도 같이 뺀다)
+	// 물체 빼기. (딸린 물체와 카메라와 반사 프로브도 같이 뺀다)
 	//==============================================================================
 	/**
 	 * @param { string } name - 물체의 이름. (없거나 프리팹 안의 물체면 아무것도 하지 않는다)
@@ -1498,7 +1525,7 @@ export class Scene3D extends Object {
 	}
 
 	//==============================================================================
-	// 물체 여럿 빼기. (딸린 물체도 같이 뺀다)
+	// 물체 여럿 빼기. (딸린 물체와 카메라와 반사 프로브도 같이 뺀다)
 	//==============================================================================
 	/**
 	 * @param { Array<string> } nameList - 물체의 이름. (없는 이름과 프리팹 안의 물체는 건너뛴다)
@@ -1521,12 +1548,14 @@ export class Scene3D extends Object {
 				}
 			}
 		}
+		const removedNameSet = new System.Set();
 		while (removedList.length > 0) {
 			const record = removedList.pop();
 			if (record.isRemoved) {
 				continue;
 			}
 			record.isRemoved = true;
+			removedNameSet.add(record.data.name);
 			this.#recordTable.delete(record.data.name);
 			this.#releaseRecordSource(record);
 			const childList = childTable.get(record.data.name);
@@ -1538,6 +1567,14 @@ export class Scene3D extends Object {
 		this.#isObjectListDirty = true;
 		this.#isLayoutDirty = true;
 		this.#isProbeDirty = true;
+		this.#readList("cameras").filter((camera) => removedNameSet.has(camera.parent)).forEach((camera) => this.removeCamera(camera.name));
+		const probes = this.#readList("reflectionProbes");
+		const keptProbes = probes.filter((probe) => !removedNameSet.has(probe.parent));
+		if (keptProbes.length < probes.length) {
+			this.setSettings(SceneSection3D.reflectionProbes, keptProbes.length > 0 ? keptProbes : null).catch((error) => {
+				System.console.error("Scene3D: 물체를 뺀 뒤 반사 프로브를 다시 짓지 못했습니다.", error);
+			});
+		}
 	}
 
 	//==============================================================================
@@ -1618,6 +1655,9 @@ export class Scene3D extends Object {
 	 * @returns { ToonRenderer | null } 렌더러. (지웠거나 컨텍스트를 잃은 동안은 null)
 	 */
 	getRenderer() {
+		if (this.#renderer !== null) {
+			this.refreshLayout(); // 물체에 단 빛까지 걸린 렌더러를 준다.
+		}
 		return this.#renderer;
 	}
 
@@ -1881,6 +1921,85 @@ export class Scene3D extends Object {
 		}
 		this.#casterBounds = casterBounds;
 		this.#sceneBounds = sceneBounds;
+		this.#refreshObjectLights();
+		for (const { settings, probe } of this.#attachedProbeList) {
+			const options = this.#createProbeOptions(settings);
+			if (options.position.some((value, axis) => value !== probe.getOptions().position[axis])) {
+				probe.setOptions(options);
+			}
+		}
+	}
+
+	//==============================================================================
+	// 물체에 단 빛을 장면 빛에 걸기. (빛이나 물체의 자리가 바뀐 때만)
+	//==============================================================================
+	#refreshObjectLights() {
+		const objectLightList = this.#recordList.filter((record) => record.isShown && isGiven(record.data.light)).map((record) => createObjectLight(record.data.light, record.worldMatrix));
+		if (isSameSceneValue(objectLightList, this.#objectLightList)) {
+			return;
+		}
+		this.#objectLightList = objectLightList;
+		this.#isProbeDirty = true;
+		if (this.#renderer !== null) {
+			applyPointLights(this.#renderer.getLightSet().getLightEnvironment(), this.#readSection(SceneSection3D.light), objectLightList);
+		}
+	}
+
+	//==============================================================================
+	// 카메라나 반사 프로브가 달릴 수 있는 물체의 이름인지. (씬 문서에 적힌 물체만)
+	//==============================================================================
+	#isParentName(name) {
+		const record = this.#findRecord(name);
+		return record !== null && record.root === null;
+	}
+
+	//==============================================================================
+	// 카메라나 반사 프로브가 달린 물체의 월드 행렬. (달리지 않았으면 null)
+	//==============================================================================
+	#readAttachedMatrix(settings) {
+		const record = isGiven(settings.parent) ? this.#findRecord(settings.parent) : null;
+		if (record === null) {
+			return null;
+		}
+		this.refreshLayout();
+		return record.worldMatrix;
+	}
+
+	//==============================================================================
+	// 카메라의 지금 눈과 보는 곳을 문서의 값으로. (물체에 달렸으면 그 물체의 좌표)
+	//==============================================================================
+	#readCameraPlace(settings, camera) {
+		const matrix = settings !== null ? this.#readAttachedMatrix(settings) : null;
+		const inverseMatrix = matrix !== null ? Matrix4.createInverse(matrix) : null;
+		const [eyePosition, targetPosition] = [camera.getEyePosition(), camera.getTargetPosition()].map((point) => inverseMatrix !== null ? transformPosition(inverseMatrix, point.toArray()) : point.toArray());
+		return { eyePosition: eyePosition, targetPosition: targetPosition };
+	}
+
+	//==============================================================================
+	// 반사 프로브의 월드 값. (적지 않은 구역은 자리에서 반 변 5 미터, 물체에 달렸으면 자리와 상자를 함께 옮긴다)
+	//==============================================================================
+	#createProbeOptions(settings) {
+		const { name, parent, faceFiles, ...values } = settings;
+		const position = isGiven(values.position) ? values.position : [0, 0, 0];
+		const options = { position: position, minimum: position.map((value) => value - DEFAULT_PROBE_EXTENT), maximum: position.map((value) => value + DEFAULT_PROBE_EXTENT) };
+		for (const valueName of System.Object.keys(values)) {
+			if (isGiven(values[valueName])) {
+				options[valueName] = values[valueName];
+			}
+		}
+		if (isGiven(faceFiles)) {
+			options.refresh = ReflectionProbeRefresh.manual;
+		}
+		const matrix = this.#readAttachedMatrix(settings);
+		if (matrix !== null) {
+			const move = transformPosition(matrix, position).map((value, axis) => value - position[axis]);
+			for (const valueName of ["position", "minimum", "maximum", "projectionMinimum", "projectionMaximum"]) {
+				if (isGiven(options[valueName])) {
+					options[valueName] = options[valueName].map((value, axis) => value + move[axis]);
+				}
+			}
+		}
+		return options;
 	}
 
 	//==============================================================================
@@ -2461,6 +2580,7 @@ export class Scene3D extends Object {
 		this.#lightmapBake = null;
 		this.#lightProbes = null;
 		this.#reflectionProbes = null;
+		this.#attachedProbeList = [];
 		this.#reflectionProbeResolution = 0;
 		this.#isProbeDirty = false;
 		this.#textureTable = new System.Map();
@@ -2581,7 +2701,7 @@ export class Scene3D extends Object {
 		switch (section) {
 			case SceneSection3D.light:
 			case SceneSection3D.fog: {
-				applyLightSettings(lightSet, this.#readSection(SceneSection3D.light), this.#data.fog);
+				applyLightSettings(lightSet, this.#readSection(SceneSection3D.light), this.#data.fog, this.#objectLightList);
 				return;
 			}
 			case SceneSection3D.environment: {
@@ -2884,7 +3004,7 @@ export class Scene3D extends Object {
 	async #loadReflectionProbes(serial) {
 		const probeList = [];
 		for (const settings of this.#readList("reflectionProbes")) {
-			const { name, faceFiles, ...values } = settings;
+			const faceFiles = settings.faceFiles;
 			let faceList = null;
 			if (isGiven(faceFiles)) {
 				faceList = [];
@@ -2892,26 +3012,20 @@ export class Scene3D extends Object {
 					faceList.push(await readFacePixels(await this.#readBytes(file)));
 				}
 			}
-			const position = isGiven(values.position) ? values.position : [0, 0, 0];
-			const options = { position: position, minimum: position.map((value) => value - DEFAULT_PROBE_EXTENT), maximum: position.map((value) => value + DEFAULT_PROBE_EXTENT) };
-			for (const valueName of System.Object.keys(values)) {
-				if (isGiven(values[valueName])) {
-					options[valueName] = values[valueName];
-				}
-			}
-			if (faceList !== null) {
-				options.refresh = ReflectionProbeRefresh.manual;
-			}
-			probeList.push({ options: options, faceList: faceList });
+			probeList.push({ settings: settings, faceList: faceList });
 		}
 		this.#checkSerial(serial);
 		const previousProbes = this.#reflectionProbes;
 		this.#reflectionProbes = null;
+		this.#attachedProbeList = [];
 		if (probeList.length > 0) {
 			this.#reflectionProbeResolution = this.#readReflectionProbeResolution();
 			this.#reflectionProbes = new ReflectionProbeGroup(this.#webGL2RenderingContext, { resolution: this.#reflectionProbeResolution });
-			for (const { options, faceList } of probeList) {
-				const probe = this.#reflectionProbes.addProbe(options);
+			for (const { settings, faceList } of probeList) {
+				const probe = this.#reflectionProbes.addProbe(this.#createProbeOptions(settings));
+				if (isGiven(settings.parent)) {
+					this.#attachedProbeList.push({ settings: settings, probe: probe });
+				}
 				if (faceList !== null) {
 					this.#reflectionProbes.setProbeFaces(probe, faceList.map((face) => face.data), faceList[0].size);
 				}
@@ -3947,7 +4061,13 @@ export class Scene3D extends Object {
 		const readValue = (name, defaultValue) => isGiven(settings[name]) ? settings[name] : defaultValue;
 		let eyePosition = readValue("eyePosition", defaults.getEyePosition().toArray());
 		let targetPosition = readValue("targetPosition", defaults.getTargetPosition().toArray());
-		const upDirection = readValue("upDirection", defaults.getUpDirection().toArray());
+		let upDirection = readValue("upDirection", defaults.getUpDirection().toArray());
+		const parentMatrix = this.#readAttachedMatrix(settings);
+		if (parentMatrix !== null) {
+			eyePosition = transformPosition(parentMatrix, eyePosition);
+			targetPosition = transformPosition(parentMatrix, targetPosition);
+			upDirection = transformDirection(parentMatrix, upDirection);
+		}
 		const isOrthographic = settings.isOrthographic === true;
 		const fieldOfView = readValue("fieldOfView", defaults.getFieldOfView());
 		let orthographicHeight = readValue("orthographicHeight", defaults.getOrthographicHeight());

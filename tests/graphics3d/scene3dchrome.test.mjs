@@ -19,6 +19,7 @@
 // - 16. 지형: 씬 파일의 지형이 Terrain3D 로 손수 지은 것과 바이트까지 같다. 값과 그림과 재질을 고친 화면이 처음부터 그렇게 적은 것과 같다. 붓으로 고친 것, 높이 읽기, 상자, 부모의 회전, 프리팹의 경로, 저장, 컨텍스트 잃음, 틀린 파일, 남는 GPU 자원.
 // - 17. VRM 의 툰 재질: isMtoonFollowed 를 켠 화면이 MtoonMaterialSet 으로 손수 그린 것과 같다. 끈 화면은 적지 않은 것과 같고, 적은 재질이 먼저다.
 // - 18. 뿌리기: 씬 파일의 풀과 모형이 Foliage3D 로 손수 지은 것과 바이트까지 같다. 고친 화면이 처음부터 그렇게 적은 것과 같다. 게임 중에 심고 지운 것, 지형을 고친 뒤 붙이기, 모형과 도형 위에 심기, 이름 바꾸기, 프리팹, 저장, 컨텍스트 잃음, 틀린 파일.
+// - 19. 물체에 단 빛과 달린 카메라와 반사 프로브: 부모를 따라간 화면이 월드 값으로 적은 것과 바이트까지 같다. 숨기기, 프리팹마다 하나씩, 이름 바꾸기, 빼기, 카메라 맞추기, 저장, 컨텍스트 잃음, 틀린 값.
 // - 러스트 판(vanilla-engine) tests/scene3d.rs 가 같은 장면과 같은 기준이다.
 //   puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
 //==============================================================================
@@ -1804,6 +1805,118 @@ try {
 	checkEqual([mtoon.offDifferences, mtoon.onDifferences, mtoon.foxDifferences, mtoon.dimDifferences].join(), "0,0,0,0", "끄고 켜기, MToon 이 없는 모형, 고친 빛");
 	checkEqual(mtoon.overridden.join(), "0,true", "적은 재질이 먼저");
 	checkEqual(mtoon.errorCode, 0, "GL 오류");
+
+	//==============================================================================
+	// 19. 물체에 단 빛과 달린 카메라와 반사 프로브.
+	//==============================================================================
+	const lamped = await runInPage(async () => {
+		const { countDifferences, createScene, drawScene, gl } = window.helpers;
+		const halfTurn = [0, 1, 0, 0];
+		const down = [-Math.SQRT1_2, 0, 0, Math.SQRT1_2];
+		const base = { kind: "scene3d", version: 1, light: { sunColor: [0.1, 0.1, 0.1], skyColor: [0.02, 0.02, 0.03], groundColor: [0, 0, 0] }, shadow: { atlas: { resolution: 512 } }, materials: [{ name: "mirror", metallicFactor: 1, roughnessFactor: 0.1 }] };
+		const ground = { name: "ground", mesh: { type: "plane", width: 12, depth: 12 } };
+		const ball = { name: "ball", mesh: { type: "sphere", radius: 0.5 }, material: "mirror", position: [0, 0.5, 1] };
+		const lamp = { color: [1, 0.6, 0.2], intensity: 3, range: 6 };
+		const spot = { color: [0.3, 0.5, 1], intensity: 8, range: 8, innerConeAngle: 0.2, outerConeAngle: 0.6, castsShadow: true };
+		const probe = { name: "room", position: [0, 1, 0], minimum: [-6, -1, -6], maximum: [6, 5, 6], resolution: 32 };
+		const createData = (extra, objects) => ({ ...base, ...extra, objects: [ground, ball, ...objects] });
+		// 부모(반 바퀴 돌고 두 배) 밑의 빛과 카메라. 월드의 값은 손으로 셈했다.
+		const data = createData({
+			cameras: [{ name: "main", parent: "cart", eyePosition: [0, 1.5, -3], targetPosition: [0, 0, 0] }], reflectionProbes: [{ ...probe, parent: "cart", position: [0, 0.5, 0], minimum: [-6, -1.5, -6], maximum: [6, 4.5, 6] }],
+		}, [
+			{ name: "cart", rotation: halfTurn, scale: [2, 2, 2] }, { name: "lantern", parent: "cart", position: [1, 0.5, 0], light: { type: "point", ...lamp } }, { name: "beam", parent: "cart", position: [0, 2, 0], rotation: down, light: { type: "spot", ...spot } },
+		]);
+		const readLights = (scene) => scene.getRenderer().getLightSet().getLightEnvironment().getPointLights();
+		const createWritten = (offset) => createData({
+			light: { ...base.light, pointLights: [{ position: [-2 + offset, 1, 0], ...lamp }, { position: [offset, 4, 0], direction: [0, -1, 0], ...spot }] },
+			cameras: [{ name: "main", eyePosition: [offset, 3, 6], targetPosition: [offset, 0, 0] }], reflectionProbes: [{ ...probe, position: [offset, 1, 0], minimum: [offset - 6, -1, -6], maximum: [offset + 6, 5, 6] }],
+		}, []);
+		const drawWritten = async (sceneData) => {
+			const scene = await createScene(sceneData);
+			const pixels = drawScene(scene);
+			scene.destroy();
+			return pixels;
+		};
+		const scene = await createScene(data);
+		const pixels = drawScene(scene);
+		const isLit = countDifferences(pixels, await drawWritten({ ...createWritten(0), light: base.light })) > 5000;
+		const countList = [];
+		const compare = (first, second) => {
+			let maximum = 0;
+			for (let index = 0; index < first.length; ++index) {
+				maximum = Math.max(maximum, Math.abs(first[index] - second[index]));
+			}
+			countList.push(maximum);
+		};
+		compare(pixels, await drawWritten(createWritten(0)));
+		// 부모를 옮기면 모두 따라간다.
+		await scene.findObject("cart").setSettings({ position: [1, 0, 0] });
+		const movedPixels = drawScene(scene);
+		compare(movedPixels, await drawWritten(createWritten(1)));
+		const text = scene.toJsonText();
+		const copy = await createScene(text);
+		compare(movedPixels, drawScene(copy));
+		copy.destroy();
+		// 숨기면 꺼지고, light 구역을 고쳐도 남고, 값을 고치면 바로 걸린다.
+		const noteList = [readLights(scene).length];
+		await scene.findObject("cart").setSettings({ isVisible: false });
+		noteList.push(readLights(scene).length);
+		await scene.findObject("cart").setSettings({ isVisible: null });
+		await scene.setSettings("light", { pointLights: [{ position: [0, 9, 0], intensity: 0 }] });
+		noteList.push(readLights(scene).map((light) => light.intensity).join("+"));
+		await scene.setSettings("light", { pointLights: null });
+		await scene.findObject("lantern").setSettings({ light: { intensity: 5 } });
+		noteList.push(readLights(scene).map((light) => light.intensity).join("+"));
+		await scene.findObject("lantern").setSettings({ light: { intensity: 3 } });
+		compare(movedPixels, drawScene(scene));
+		// 이름 바꾸기.
+		scene.renameObject("cart", "wagon");
+		noteList.push([scene.getCameraSettings("main").parent, scene.getSettings("reflectionProbes")[0].parent, scene.findObject("lantern").getSettings().parent].join("+"));
+		compare(movedPixels, drawScene(scene));
+		// 컨텍스트 잃음.
+		const extension = gl.getExtension("WEBGL_lose_context");
+		const waitForEvent = (name) => new Promise((resolve) => gl.canvas.addEventListener(name, resolve, { once: true }));
+		const lostPromise = waitForEvent("webglcontextlost");
+		extension.loseContext();
+		await lostPromise;
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		const restoredPromise = waitForEvent("webglcontextrestored");
+		extension.restoreContext();
+		await restoredPromise;
+		await scene.waitUntilReady();
+		scene.getRenderer().setAsyncProgramBuild(false);
+		compare(movedPixels, drawScene(scene));
+		// 카메라 맞추기는 부모의 좌표로 적는다.
+		scene.fitCamera("ball", 1.2);
+		drawScene(scene);
+		const target = scene.getCamera().getTargetPosition();
+		noteList.push([target.x, target.y, target.z].map((value) => value.toFixed(3)).join("+"), scene.getCameraSettings("main").targetPosition.map((value) => (value + 0).toFixed(3)).join("+"));
+		// 빼면 달린 것도 빠진다.
+		scene.removeObject("wagon");
+		noteList.push([scene.getObjectNameList().join("+"), String(scene.getCameraSettings("main")), JSON.stringify(scene.getSettings("reflectionProbes")), readLights(scene).length].join("/"));
+		// 프리팹마다 하나씩.
+		const prefabData = { kind: "scene3d", version: 1, objects: [{ name: "pole", mesh: { type: "box" } }, { name: "bulb", parent: "pole", position: [0, 1, 0], light: lamp }] };
+		const prefabScene = await createScene(createData({}, [{ name: "left", prefab: "lamp.scene3d.json", position: [-2, 0, 0] }, { name: "right", prefab: "lamp.scene3d.json", position: [2, 0, 0] }]), async () => new TextEncoder().encode(JSON.stringify(prefabData)));
+		noteList.push(readLights(prefabScene).map((light) => light.position.join(":")).join("+"), prefabScene.findObject("right/bulb").getSettings().light.intensity);
+		const errorList = [];
+		for (const task of [() => prefabScene.setCameraSettings("a", { parent: "nothing" }), () => prefabScene.setCameraSettings("a", { parent: "left/bulb" }), () => prefabScene.setSettings("reflectionProbes", [{ parent: "nothing" }]), () => prefabScene.findObject("ball").setSettings({ light: { type: "area" } })]) {
+			try {
+				await task();
+				errorList.push("");
+			}
+			catch (error) {
+				errorList.push(error.message);
+			}
+		}
+		prefabScene.destroy();
+		scene.destroy();
+		return { isLit: isLit, counts: countList.join(), notes: noteList, errorList: errorList, errorCode: gl.getError() };
+	});
+	check(lamped.isLit, "물체에 단 빛이 비춘다");
+	checkEqual(lamped.counts, "0,0,0,0,0,0", "달린 것과 월드 값의 화면");
+	checkEqual(lamped.notes.join(" "), "2 0 0+3+8 5+8 wagon+wagon+wagon 0.000+0.500+1.000 0.500+0.250+-0.500 ground+ball/null/null/0 -2:1:0+2:1:0 3", "달린 것의 값");
+	["부모 \"nothing\"", "부모 \"left/bulb\"", "부모 \"nothing\"", "light.type"].forEach((word, index) => check(lamped.errorList[index].includes(word), `${word}: ${lamped.errorList[index]}`));
+	checkEqual(lamped.errorCode, 0, "GL 오류");
 }
 finally {
 	await browser.close();
