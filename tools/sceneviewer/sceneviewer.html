@@ -30013,6 +30013,7 @@ float readPercentageCloserSoftShadow(highp sampler2D depthTexture, vec3 projecte
     snapFoliageHint: ["\uB545\uC774 \uB41C \uBB3C\uCCB4\uB97C \uC62E\uAE30\uAC70\uB098 \uBC14\uAFBC \uB4A4 \uC2EC\uC740 \uAC83\uC744 \uB545 \uB192\uC774\uC5D0 \uB9DE\uCDA5\uB2C8\uB2E4. \uC9C0\uD615\uC744 \uAE4E\uC744 \uB54C\uB294 \uC800\uC808\uB85C \uB530\uB77C \uBD99\uC2B5\uB2C8\uB2E4.", "Moves planted foliage onto the surface after the surface object changes. Sculpting terrain does this automatically."],
     clearUnfitFoliage: ["\uC870\uAC74 \uBC16 \uC9C0\uC6B0\uAE30", "Remove Misplaced"],
     clearUnfitFoliageHint: ["\uC2EC\uC740 \uB4A4\uC5D0 \uAE38\uC744 \uCE60\uD558\uAC70\uB098 \uB545\uC744 \uAE4E\uC544 \uC885\uB958\uC758 \uC2EC\uB294 \uC870\uAC74(\uACBD\uC0AC, \uB192\uC774, \uC9C0\uD615 \uB808\uC774\uC5B4)\uC5D0 \uB9DE\uC9C0 \uC54A\uAC8C \uB41C \uAC83\uACFC, \uB545\uC774 \uC5C6\uC5B4\uC9C4 \uC790\uB9AC\uC758 \uAC83\uC744 \uC9C0\uC6C1\uB2C8\uB2E4.", "Removes foliage that no longer meets its type's placement rules (slope, height, terrain layer), such as grass under a path painted later, and anything left without ground."],
+    foliageFitsAnyLayer: ["\uC9C0\uC6B8 \uD3F4\uB9AC\uC9C0\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4. \uAE38 \uC704\uC758 \uD480\uC744 \uC9C0\uC6B0\uB824\uBA74 \uD480 \uC885\uB958\uC758 '\uC9C0\uD615 \uB808\uC774\uC5B4'\uB97C \uD480\uBC2D \uB808\uC774\uC5B4\uB85C \uACE0\uB978 \uB4A4 \uB2E4\uC2DC \uB204\uB974\uC138\uC694.", "Nothing to remove. To clear grass on a path, set the Terrain Layer of the grass type to your grass layer and try again."],
     foliageFits: ["\uBAA8\uB450 \uC2EC\uB294 \uC870\uAC74\uC5D0 \uB9DE\uC2B5\uB2C8\uB2E4", "Everything meets its placement rules"],
     foliageRemoved: ["\uD3F4\uB9AC\uC9C0 {0}\uAC1C\uB97C \uC9C0\uC6E0\uC2B5\uB2C8\uB2E4", "Removed {0} foliage instances"],
     clearFoliageUnder: ["\uC544\uB798 \uD3F4\uB9AC\uC9C0 \uC9C0\uC6B0\uAE30", "Clear Foliage Under"],
@@ -89915,6 +89916,7 @@ void main() {
   var LOOK_RADIAN_PER_PIXEL = 35e-4;
   var ZOOM_PER_WHEEL_PIXEL = 12e-4;
   var CLICK_DISTANCE = 4;
+  var WALL_SLOPE = 0.5;
   var COMPASS_RADIUS = 34;
   var COMPASS_MARGIN = 54;
   var FLY_KEY_TABLE = { KeyW: [0, 0, 1], KeyS: [0, 0, -1], KeyA: [-1, 0, 0], KeyD: [1, 0, 0], KeyQ: [0, -1, 0], KeyE: [0, 1, 0], ArrowUp: [0, 0, 1], ArrowDown: [0, 0, -1], ArrowLeft: [-1, 0, 0], ArrowRight: [1, 0, 0] };
@@ -90532,7 +90534,18 @@ void main() {
     readDropPosition(clientX, clientY, item) {
       const rect = this.#overlayCanvas.getBoundingClientRect();
       const isInside = clientX !== null && clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom;
-      return this.#readDropPosition(isInside ? clientX - rect.left : rect.width * 0.5, isInside ? clientY - rect.top : rect.height * 0.5, item, () => false);
+      if (isInside) {
+        return this.#readDropPosition(clientX - rect.left, clientY - rect.top, item, () => false);
+      }
+      const surface = findSurface(this, rect.width * 0.5, rect.height * 0.5, () => false);
+      const scale = item.scale !== void 0 ? item.scale : ONE_VECTOR;
+      const position = readRestPosition(surface, item.bounds, IDENTITY_QUATERNION, scale, this.#snapSettings);
+      if (surface.normal[1] > WALL_SLOPE) {
+        return position;
+      }
+      const bounds = item.bounds !== null ? item.bounds : { minimum: [0, 0, 0], maximum: [0, 0, 0] };
+      const hit = this.#picker.pick({ origin: [position[0], position[1] + System123.Math.max(bounds.maximum[1] * scale[1], 1e-3), position[2]], direction: [0, -1, 0] });
+      return [position[0], (hit !== null ? hit.point[1] : 0) - bounds.minimum[1] * scale[1], position[2]];
     }
     finishPlacement(label) {
       if (this.#placement !== null) {
@@ -111761,15 +111774,20 @@ void main() {
       positions[offset + 2] = z * cellDepth;
       offset += 3;
     }, "add");
+    const isSolid = /* @__PURE__ */ __name((x, z) => x >= 0 && z >= 0 && x < resolution - 1 && z < resolution - 1 && !terrainData.isHole(x, z), "isSolid");
     for (const row of rowList) {
       for (let index = 0; index < resolution - 1; ++index) {
-        add(index, row);
-        add(index + 1, row);
-        add(row, index);
-        add(row, index + 1);
+        if (isSolid(index, row) || isSolid(index, row - 1)) {
+          add(index, row);
+          add(index + 1, row);
+        }
+        if (isSolid(row, index) || isSolid(row - 1, index)) {
+          add(row, index);
+          add(row, index + 1);
+        }
       }
     }
-    return positions;
+    return offset === positions.length ? positions : positions.slice(0, offset);
   }
   __name(createTerrainLines, "createTerrainLines");
   function createMeshItems(mesh) {
@@ -115482,19 +115500,20 @@ void main() {
       this.#changeFoliageBrush({ brush: "plant", typeIndexList: [0, 1] });
     }
     //==============================================================================
-    // 새 폴리지를 심을 땅. (고른 물체 하나, 아니면 폴리지가 없는 지형, 아니면 첫 지형, 없으면 null)
+    // 새 폴리지를 심을 땅. (고른 지형, 아니면 폴리지가 없는 지형, 아니면 고른 물체 하나, 아니면 첫 지형, 없으면 null)
+    // - 방금 놓은 등불이나 상자를 고른 채로 더해도 그 위가 아니라 지형에 심는다.
     //==============================================================================
     #findNewSurface() {
       const selectedNameList = this.#document.getSelectedObjectNameList();
       const usableList = this.#readUsableObjects((object) => isShapedObject(object) && object.foliage === void 0);
       const selected = selectedNameList.length === 1 ? usableList.find((object) => object.name === selectedNameList[0]) : void 0;
-      if (selected !== void 0) {
+      if (selected !== void 0 && selected.terrain !== void 0) {
         return selected.name;
       }
       const terrainList = usableList.filter((object) => object.terrain !== void 0);
       const usedNameSet = new System159.Set(readList(this.#document.getData(), "objects").filter((object) => object.foliage !== void 0).map((object) => object.foliage.surface));
-      const terrain = [...terrainList.filter((object) => !usedNameSet.has(object.name)), ...terrainList][0];
-      return terrain !== void 0 ? terrain.name : null;
+      const surface = [...terrainList.filter((object) => !usedNameSet.has(object.name)), ...selected !== void 0 ? [selected] : [], ...terrainList][0];
+      return surface !== void 0 ? surface.name : null;
     }
     async #addFoliage(fileName, foliageData, surfaceName, types, data, fileList) {
       const document = this.#document;
@@ -115750,7 +115769,9 @@ void main() {
       }
       const change = foliageData.removeInstances(foliageData.findUnfitInstances(surface));
       if (change === null) {
-        this.#showStatus(readViewerText("foliageFits"));
+        const isTerrain = document.getLayout().findObject(document.getLayout().findObject(name).foliage.surface)?.terrain !== void 0;
+        const isLayerFree = isTerrain && System159.Array.from({ length: foliageData.getTypeCount() }, (value, typeIndex) => foliageData.getType(typeIndex)).every((type) => type.layerIndex < 0);
+        this.#toast(readViewerText(isLayerFree ? "foliageFitsAnyLayer" : "foliageFits"));
         return;
       }
       this.#viewport.getTool("foliage").clearPicked();

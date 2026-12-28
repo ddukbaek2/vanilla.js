@@ -23,6 +23,7 @@ const ROTATE_RADIAN_PER_PIXEL = 0.008; // 끈 점마다 도는 각.
 const LOOK_RADIAN_PER_PIXEL = 0.0035;
 const ZOOM_PER_WHEEL_PIXEL = 0.0012; // 휠 한 칸(점)마다 거리의 배를 바꾸는 몫.
 const CLICK_DISTANCE = 4; // 이보다 덜 움직이면 누름이다.
+const WALL_SLOPE = 0.5; // 면의 위쪽 성분이 이보다 작으면 벽으로 본다.
 const COMPASS_RADIUS = 34;
 const COMPASS_MARGIN = 54;
 const FLY_KEY_TABLE = { KeyW: [0, 0, 1], KeyS: [0, 0, -1], KeyA: [-1, 0, 0], KeyD: [1, 0, 0], KeyQ: [0, -1, 0], KeyE: [0, 1, 0], ArrowUp: [0, 0, 1], ArrowDown: [0, 0, -1], ArrowLeft: [-1, 0, 0], ArrowRight: [1, 0, 0] };
@@ -651,7 +652,19 @@ export class SceneViewport {
 	readDropPosition(clientX, clientY, item) {
 		const rect = this.#overlayCanvas.getBoundingClientRect();
 		const isInside = clientX !== null && clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom;
-		return this.#readDropPosition(isInside ? clientX - rect.left : rect.width * 0.5, isInside ? clientY - rect.top : rect.height * 0.5, item, () => false);
+		if (isInside) {
+			return this.#readDropPosition(clientX - rect.left, clientY - rect.top, item, () => false);
+		}
+		// 자리를 고르지 않고 더한 것. (가운데의 세로 면에 붙어 뜨지 않게 그 앞의 바닥에 세운다)
+		const surface = findSurface(this, rect.width * 0.5, rect.height * 0.5, () => false);
+		const scale = item.scale !== undefined ? item.scale : ONE_VECTOR;
+		const position = readRestPosition(surface, item.bounds, IDENTITY_QUATERNION, scale, this.#snapSettings);
+		if (surface.normal[1] > WALL_SLOPE) {
+			return position;
+		}
+		const bounds = item.bounds !== null ? item.bounds : { minimum: [0, 0, 0], maximum: [0, 0, 0] };
+		const hit = this.#picker.pick({ origin: [position[0], position[1] + System.Math.max(bounds.maximum[1] * scale[1], 0.001), position[2]], direction: [0, -1, 0] });
+		return [position[0], (hit !== null ? hit.point[1] : 0) - bounds.minimum[1] * scale[1], position[2]];
 	}
 
 	finishPlacement(label) {

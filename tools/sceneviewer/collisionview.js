@@ -432,7 +432,7 @@ export function composeLinePositions(lineList) {
 }
 
 //==============================================================================
-// 지형의 선. (줄의 수만 줄이고 줄마다 모든 점을 지나 땅에 붙는다)
+// 지형의 선. (줄의 수만 줄이고 줄마다 모든 점을 지나 땅에 붙는다, 양옆의 칸이 모두 뚫린 자리는 비운다)
 //==============================================================================
 function createTerrainLines(terrainData) {
 	const resolution = terrainData.getResolution();
@@ -452,15 +452,20 @@ function createTerrainLines(terrainData) {
 		positions[offset + 2] = z * cellDepth;
 		offset += 3;
 	};
+	const isSolid = (x, z) => x >= 0 && z >= 0 && x < resolution - 1 && z < resolution - 1 && !terrainData.isHole(x, z);
 	for (const row of rowList) {
 		for (let index = 0; index < resolution - 1; ++index) {
-			add(index, row);
-			add(index + 1, row);
-			add(row, index);
-			add(row, index + 1);
+			if (isSolid(index, row) || isSolid(index, row - 1)) {
+				add(index, row);
+				add(index + 1, row);
+			}
+			if (isSolid(row, index) || isSolid(row - 1, index)) {
+				add(row, index);
+				add(row, index + 1);
+			}
 		}
 	}
-	return positions;
+	return offset === positions.length ? positions : positions.slice(0, offset);
 }
 
 //==============================================================================

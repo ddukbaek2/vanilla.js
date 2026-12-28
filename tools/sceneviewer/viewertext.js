@@ -440,6 +440,7 @@ const VIEWER_TEXT_TABLE = {
 	snapFoliageHint: ["땅이 된 물체를 옮기거나 바꾼 뒤 심은 것을 땅 높이에 맞춥니다. 지형을 깎을 때는 저절로 따라 붙습니다.", "Moves planted foliage onto the surface after the surface object changes. Sculpting terrain does this automatically."],
 	clearUnfitFoliage: ["조건 밖 지우기", "Remove Misplaced"],
 	clearUnfitFoliageHint: ["심은 뒤에 길을 칠하거나 땅을 깎아 종류의 심는 조건(경사, 높이, 지형 레이어)에 맞지 않게 된 것과, 땅이 없어진 자리의 것을 지웁니다.", "Removes foliage that no longer meets its type's placement rules (slope, height, terrain layer), such as grass under a path painted later, and anything left without ground."],
+	foliageFitsAnyLayer: ["지울 폴리지가 없습니다. 길 위의 풀을 지우려면 풀 종류의 '지형 레이어'를 풀밭 레이어로 고른 뒤 다시 누르세요.", "Nothing to remove. To clear grass on a path, set the Terrain Layer of the grass type to your grass layer and try again."],
 	foliageFits: ["모두 심는 조건에 맞습니다", "Everything meets its placement rules"],
 	foliageRemoved: ["폴리지 {0}개를 지웠습니다", "Removed {0} foliage instances"],
 	clearFoliageUnder: ["아래 폴리지 지우기", "Clear Foliage Under"],

@@ -2,6 +2,7 @@
 // 씬 에디터로 맵을 고치는 일. (크롬)
 // - 지형의 구멍 뚫기와 메우기, 크기와 해상도와 높이 범위 바꾸기, 고른 물체 아래의 폴리지 지우기, 심는 조건에 맞지 않게 된 것 지우기와
 //   그 되돌리기, 지형을 지웠다 되살린 뒤의 되돌리기, 저장한 파일로 다시 열기까지 본다.
+// - 카드를 눌러 더한 것이 벽에 뜨지 않고 바닥에 서는지, 물체를 고른 채로 더한 폴리지가 지형에 심어지는지도 본다.
 //==============================================================================
 import { check, checkEqual, checkNear, finish } from "../testcheck.mjs";
 import { dropFiles, execute, readData, settle, startViewer, waitForData, waitForStatus } from "./sceneviewerpage.mjs";
@@ -227,16 +228,80 @@ try {
 	checkEqual([reopened.mark, reopened.holeCount].join(), [last.mark, last.holeCount].join(), "다시 열면 구멍과 폴리지가 같다");
 	checkNear(reopened.gap, 0, 1e-3, "땅에 붙어 있다");
 	await secondPage.close();
+
+	// 지울 것이 없을 때의 안내. (레이어를 가리지 않는 종류뿐이면 그 까닭까지)
+	const pressUnfit = async () => {
+		await page.evaluate(() => document.querySelectorAll(".toast").forEach((element) => element.remove()));
+		await execute(page, "clearUnfitFoliage", "foliage");
+		return page.evaluate(() => document.querySelector(".toast").textContent);
+	};
+	check((await pressUnfit()).startsWith("Everything meets"), "모두 맞는다");
+	await page.evaluate(() => {
+		const viewerDocument = window.sceneViewer.getDocument();
+		const foliageData = viewerDocument.readFoliageData("foliage");
+		viewerDocument.changeFoliage("foliageLayer", "foliage", Array.from({ length: foliageData.getTypeCount() }, (value, typeIndex) => ({ kind: "set", typeIndex: typeIndex, after: { ...foliageData.getType(typeIndex), layerIndex: -1 } })));
+	});
+	await settle(page);
+	check((await pressUnfit()).includes("Terrain Layer"), "레이어를 고르라고 알린다");
+
+	// 충돌 선은 구멍을 건너뛴다.
+	await execute(page, "addAllColliders");
+	const readLineCount = () => page.evaluate(() => {
+		const collisionView = window.sceneViewer.getCollisionView();
+		collisionView.setColliderShown(true);
+		return collisionView.readShapeItems().reduce((count, item) => Math.max(count, item.positions.length / 6), 0);
+	});
+	const holedLineCount = await readLineCount();
+	await page.evaluate(() => {
+		const viewerDocument = window.sceneViewer.getDocument();
+		viewerDocument.setSelection(["object:terrain"]);
+	});
+	await execute(page, "undo"); // 충돌.
+	await execute(page, "undo"); // 레이어.
+	await execute(page, "undo"); // 구멍.
+	await execute(page, "addAllColliders");
+	check(await readLineCount() > holedLineCount && holedLineCount > 0, "구멍만큼 선이 적다: " + holedLineCount);
+	await page.evaluate(() => window.sceneViewer.getCollisionView().setColliderShown(false));
+
+	// 카드를 눌러 더하기. (화면 가운데가 벽이면 그 앞의 바닥에)
+	const emptyPage = await viewer.openViewer("?lang=en");
+	await waitForStatus(emptyPage, "Ready");
+	await execute(emptyPage, "newFromTemplate", "empty");
+	await emptyPage.evaluate(() => {
+		const viewerDocument = window.sceneViewer.getDocument();
+		viewerDocument.change("add", { ...viewerDocument.getData(), objects: [{ name: "wall", mesh: { type: "box", width: 20, height: 10, depth: 1 }, position: [0, 5, -3] }] });
+	});
+	await settle(emptyPage);
+	await emptyPage.evaluate(() => window.sceneViewer.getViewport().getCamera().setFreeView({ target: [0, 5, 0], distance: 10, azimuth: 0, elevation: 0, isOrthographic: false, orthographicHeight: 6, fieldOfView: 0.8 }));
+	await settle(emptyPage);
+	await emptyPage.evaluate(() => document.querySelector(".assetCard[data-id='mesh:box']").click());
+	await settle(emptyPage);
+	const box = (await readData(emptyPage)).objects.at(-1);
+	checkNear(box.position[1], (box.mesh.height ?? 1) / 2, 1e-3, "바닥에 선다: " + JSON.stringify(box.position));
+	check(box.position[2] > -2.51 + 0.4, "벽 앞이다: " + JSON.stringify(box.position));
+
+	// 새 폴리지를 심을 땅. (상자를 고르고 있어도 지형)
+	await openDialog(emptyPage, "createTerrain");
+	await emptyPage.click("dialog .primary");
+	await waitForData(emptyPage, (value) => value.objects.some((object) => object.terrain !== undefined));
+	await settle(emptyPage);
+	await select(emptyPage, "object:" + box.name);
+	await execute(emptyPage, "createFoliage");
+	await waitForData(emptyPage, (value) => value.objects.some((object) => object.foliage !== undefined));
+	checkEqual((await readData(emptyPage)).objects.find((object) => object.foliage !== undefined).foliage.surface, "terrain", "지형에 심는다");
+	await emptyPage.close();
 	checkEqual(viewer.readErrors(), "", "페이지 오류");
 
 	// 읽지 못한 까닭은 화면의 언어로. (콘솔에는 엔진의 글이 남는다)
+	const errorPage = await viewer.openViewer("?lang=en");
+	await waitForStatus(errorPage, "Ready");
 	const readErrorToast = async (sceneText) => {
-		await page.evaluate(() => document.querySelectorAll(".toast").forEach((element) => element.remove()));
-		await dropFiles(page, [["wrong.scene3d.json", { bytes: Array.from(new TextEncoder().encode(sceneText)) }]]);
-		await page.waitForSelector(".toast.isError");
-		return page.evaluate(() => document.querySelector(".toast.isError").textContent);
+		await errorPage.evaluate(() => document.querySelectorAll(".toast").forEach((element) => element.remove()));
+		await dropFiles(errorPage, [["wrong.scene3d.json", { bytes: Array.from(new TextEncoder().encode(sceneText)) }]]);
+		await errorPage.waitForSelector(".toast.isError");
+		return errorPage.evaluate(() => document.querySelector(".toast.isError").textContent);
 	};
-	await execute(page, "newFromTemplate", "studio");
+	await execute(errorPage, "newFromTemplate", "studio");
 	const createText = (objects) => JSON.stringify({ kind: "scene3d", version: 1, objects: objects });
 	checkEqual(await readErrorToast(createText([{ name: "a" }, { name: "b", mesh: { type: "stairs", stepCount: 0 } }])), "Could not load: objects[1].mesh.stepCount must be a whole number from 1 to 256.", "틀린 칸");
 	checkEqual(await readErrorToast(createText([{ name: "a", material: "steel" }])), "Could not load: There is no material \"steel\". objects \"a\"", "없는 재질");

@@ -2466,19 +2466,20 @@ class SceneViewer {
 	}
 
 	//==============================================================================
-	// 새 폴리지를 심을 땅. (고른 물체 하나, 아니면 폴리지가 없는 지형, 아니면 첫 지형, 없으면 null)
+	// 새 폴리지를 심을 땅. (고른 지형, 아니면 폴리지가 없는 지형, 아니면 고른 물체 하나, 아니면 첫 지형, 없으면 null)
+	// - 방금 놓은 등불이나 상자를 고른 채로 더해도 그 위가 아니라 지형에 심는다.
 	//==============================================================================
 	#findNewSurface() {
 		const selectedNameList = this.#document.getSelectedObjectNameList();
 		const usableList = this.#readUsableObjects((object) => isShapedObject(object) && object.foliage === undefined);
 		const selected = selectedNameList.length === 1 ? usableList.find((object) => object.name === selectedNameList[0]) : undefined;
-		if (selected !== undefined) {
+		if (selected !== undefined && selected.terrain !== undefined) {
 			return selected.name;
 		}
 		const terrainList = usableList.filter((object) => object.terrain !== undefined);
 		const usedNameSet = new System.Set(readList(this.#document.getData(), "objects").filter((object) => object.foliage !== undefined).map((object) => object.foliage.surface));
-		const terrain = [...terrainList.filter((object) => !usedNameSet.has(object.name)), ...terrainList][0];
-		return terrain !== undefined ? terrain.name : null;
+		const surface = [...terrainList.filter((object) => !usedNameSet.has(object.name)), ...(selected !== undefined ? [selected] : []), ...terrainList][0];
+		return surface !== undefined ? surface.name : null;
 	}
 
 	async #addFoliage(fileName, foliageData, surfaceName, types, data, fileList) {
@@ -2753,7 +2754,10 @@ class SceneViewer {
 		}
 		const change = foliageData.removeInstances(foliageData.findUnfitInstances(surface));
 		if (change === null) {
-			this.#showStatus(readViewerText("foliageFits"));
+			// 길을 칠한 뒤에 눌렀는데 레이어를 가리는 종류가 없으면 그 까닭을 알린다.
+			const isTerrain = document.getLayout().findObject(document.getLayout().findObject(name).foliage.surface)?.terrain !== undefined;
+			const isLayerFree = isTerrain && System.Array.from({ length: foliageData.getTypeCount() }, (value, typeIndex) => foliageData.getType(typeIndex)).every((type) => type.layerIndex < 0);
+			this.#toast(readViewerText(isLayerFree ? "foliageFitsAnyLayer" : "foliageFits"));
 			return;
 		}
 		this.#viewport.getTool("foliage").clearPicked();
