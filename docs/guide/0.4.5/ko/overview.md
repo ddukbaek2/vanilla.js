@@ -52,6 +52,7 @@ src/            엔진 소스
 	graphics3d/   3D 그래픽스 (툰 3D 는 toon/)
 	physics3d/    3D 강체 물리와 캐릭터 컨트롤러
 	navigation3d/ 3D 길 찾기 메시와 무리
+	scenecollision3d/ 3D 씬 파일의 충돌과 길 찾기
 	game/ misc/   게임 보조 기능
 	resource/     애셋 로더
 	web/          브라우저 연동

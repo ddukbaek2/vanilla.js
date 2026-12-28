@@ -60,6 +60,7 @@
 	"objects": [
 		{
 			"name": "terrain",
+			"collider": {},
 			"position": [-120, 0, -120],
 			"terrain": {
 				"file": "terrain.terrain",
@@ -169,6 +170,12 @@
 						]
 					},
 					{
+						"collider": {
+							"type": "capsule",
+							"center": [0.05, 1.4, 0],
+							"radius": 0.18,
+							"height": 3.4
+						},
 						"levels": [
 							{
 								"model": "broadleaf.glb"
@@ -179,6 +186,12 @@
 						]
 					},
 					{
+						"collider": {
+							"type": "capsule",
+							"center": [0, 3, 0],
+							"radius": 0.15,
+							"height": 6.6
+						},
 						"levels": [
 							{
 								"model": "conifer.glb"
@@ -189,6 +202,11 @@
 						]
 					},
 					{
+						"collider": {
+							"type": "sphere",
+							"center": [0, 0.2, 0],
+							"radius": 0.65
+						},
 						"levels": [
 							{
 								"model": "rock.glb"

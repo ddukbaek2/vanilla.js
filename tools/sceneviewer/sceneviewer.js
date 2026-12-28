@@ -2,7 +2,7 @@
 // 포함 모듈 목록.
 //==============================================================================
 const System = globalThis;
-import { isSameSceneValue, MESH_PARAMETER_TABLE, parseSceneText, writeSceneText } from "../../src/graphics3d/scene3ddocument.js";
+import { isSameSceneValue, joinScenePath, MESH_PARAMETER_TABLE, parseSceneText, writeSceneText } from "../../src/graphics3d/scene3ddocument.js";
 import { readSceneModelFormat } from "../../src/graphics3d/scene3dfbx.js";
 import { FoliageData } from "../../src/graphics3d/foliagedata.js";
 import { TerrainData } from "../../src/graphics3d/terraindata.js";
@@ -17,7 +17,7 @@ import { SceneDocument, ViewMode } from "./scenedocument.js";
 import * as SceneEdits from "./sceneedits.js";
 import { canWriteFiles, chooseFiles, chooseFolder, chooseSaveHandle, downloadBlob, readDroppedFiles, readFileName, readModelCredit, SCENE_FILE_SUFFIX, writeFolder, writeHandle } from "./scenefile.js";
 import { addVector, clampValue, invertQuaternion, multiplyQuaternion, readBoundsCenter, readBoundsSize, rotateVector, roundValue, roundVector, subtractVector, uniteBounds } from "./scenemath.js";
-import { createFoliageType, createModelFoliageType, FIRST_FOLIAGE_PRESET_LIST, FOLIAGE_FILE_NAME, FOLIAGE_PRESET_LIST, FOLIAGE_TYPE_LIMIT, FOLIAGE_WIND, readBundledFoliageFile, readTypeList } from "./foliageassets.js";
+import { composeSceneType, createFoliageType, createModelFoliageType, FIRST_FOLIAGE_PRESET_LIST, FOLIAGE_FILE_NAME, FOLIAGE_PRESET_LIST, FOLIAGE_TYPE_LIMIT, FOLIAGE_WIND, readBundledFoliageFile, readTypeList } from "./foliageassets.js";
 import { FOLIAGE_BRUSH_LIST } from "./foliagetool.js";
 import { createFirstLayers, createTerrainLayer, LAYER_PRESET_LIST, makeLayerName, readBundledTerrainFile, readLayerList, TERRAIN_FILE_NAME, TERRAIN_LAYER_LIMIT } from "./terrainassets.js";
 import { TERRAIN_BRUSH_LIST } from "./terraintool.js";
@@ -28,6 +28,8 @@ import { applyViewerStyle } from "./viewerstyle.js";
 import { getViewerLanguage, readModelWarningText, readViewerText, setViewerLanguage } from "./viewertext.js";
 import { ViewerToolbar } from "./viewertoolbar.js";
 import { isTypingTarget, SceneViewport } from "./viewport.js";
+import { CollisionView, NAVIGATION_FILE_NAME } from "./collisionview.js";
+import { WalkMode } from "./walkmode.js";
 import exampleSceneText from "./scenes/example.scene3d.json";
 import emptySceneText from "./scenes/empty.scene3d.json";
 import outdoorSceneText from "./scenes/outdoor.scene3d.json";
@@ -62,6 +64,7 @@ const MODEL_FILE_PATTERN = /\.(glb|vrm|fbx)$/i;
 const VRM_FILE_PATTERN = /\.vrm$/i;
 const TERRAIN_FILE_PATTERN = /\.terrain$/i;
 const FOLIAGE_FILE_PATTERN = /\.foliage$/i;
+const NAVIGATION_FILE_PATTERN = /\.navigation$/i;
 const LEVEL_NAME_PATTERN = /[-_ ]?lod[-_ ]?(\d+)$/i; // 단계마다 나눈 모형 파일의 이름.
 const BRUSH_TOOL_LIST = ["terrain", "foliage"];
 const FOLIAGE_FILL_LIMIT = 60000; // 땅 전체에 심을 때 한 종류가 더 심을 수.
@@ -122,6 +125,9 @@ class SceneViewer {
 	/** @private @type { AssetPanel } */ #assetPanel;
 	/** @private @type { AnimationBar } */ #animationBar;
 	/** @private @type { ViewerToolbar } */ #toolbar;
+	/** @private @type { CollisionView } */ #collisionView;
+	/** @private @type { WalkMode | null } */ #walkMode;
+	/** @private @type { HTMLElement } */ #bakeElement; // 굽는 동안의 진행.
 	/** @private @type { HTMLElement } */ #startElement;
 	/** @private @type { HTMLElement } */ #statusElement;
 	/** @private @type { HTMLElement } */ #creditElement;
@@ -159,6 +165,7 @@ class SceneViewer {
 		this.#dirtySet = new System.Set();
 		this.#repeat = null;
 		this.#assetDrag = null;
+		this.#walkMode = null;
 		this.#status = { text: "", isError: false };
 		this.#previousTime = 0;
 		this.#statisticsTime = 0;
@@ -191,6 +198,11 @@ class SceneViewer {
 					duplicate: () => this.#duplicate(), contextMenu: (clientX, clientY, id) => this.#openContextMenu(clientX, clientY, id), frameSelection: () => this.executeCommand("frameSelection"),
 					fitModel: () => this.executeCommand("fitModel"), isLocked: (id) => this.#isLocked(id), stateChanged: () => this.#dirtySet.add("state"),
 				});
+				this.#collisionView = new CollisionView(this.#document, {
+					changed: () => this.#showBakeProgress(), baked: (result) => this.#storeBaked(result),
+					failed: (reason) => this.#toast(typeof reason === "string" ? readViewerText(reason) : reason.message, { isError: true }),
+				});
+				this.#viewport.setShapeReader(() => [...this.#collisionView.readShapeItems(), ...this.#walkMode.readShapeItems()]);
 				this.#thumbnailMaker = new ThumbnailMaker(this.#webGL2RenderingContext);
 				this.buildLayout();
 				this.#listenInput();
@@ -288,6 +300,14 @@ class SceneViewer {
 		return this.#isEditing;
 	}
 
+	getCollisionView() {
+		return this.#collisionView;
+	}
+
+	getWalkMode() {
+		return this.#walkMode;
+	}
+
 	readSceneName() {
 		const source = this.#document.getSource();
 		return source !== null ? source.name : "";
@@ -298,6 +318,9 @@ class SceneViewer {
 	//==============================================================================
 	buildLayout() {
 		closePopup();
+		if (this.#walkMode !== null) {
+			this.#walkMode.stop();
+		}
 		if (this.#appElement !== null) {
 			this.#appElement.remove();
 		}
@@ -311,6 +334,7 @@ class SceneViewer {
 		this.#inspectorPanel = new InspectorPanel(this.#document, this.#viewport, {
 			execute: execute, rename: (id, name) => this.#rename(id, name), chooseFile: (kind, receive) => this.#chooseAssetFile(kind, receive), changeBrush: (values) => this.#changeBrush(values), readTerrainPicture: (path) => this.#readTerrainPicture(path),
 			changeFoliageBrush: (values) => this.#changeFoliageBrush(values), readFoliagePicture: (level) => this.#readFoliagePicture(level),
+			getCollisionView: () => this.#collisionView,
 			writePlaying: (data, name, isPlaying) => writePlaying(this.#document, data, name, isPlaying), writeCameraFit: (data, name, isFitted) => this.#writeCameraFit(data, name, isFitted),
 		});
 		this.#assetPanel = new AssetPanel(this.#document, {
@@ -326,7 +350,14 @@ class SceneViewer {
 		this.#missingButton = createButton({ icon: "warning", text: "", className: "missingButton", click: () => this.executeCommand("findMissingFiles") });
 		this.#creditElement = createElement("span", "creditText");
 		this.#statisticsElement = createElement("span", "statisticsText");
-		const viewportHolder = createElement("div", "viewportHolder", {}, [this.#viewport.getElement(), this.#toolbar.getViewBarElement(), this.#animationBar.getElement(), this.#startElement, this.#toastElement, this.#dropElement]);
+		if (this.#walkMode === null) {
+			this.#walkMode = new WalkMode(this.#viewport, () => this.#endWalk());
+		}
+		else {
+			this.#walkMode.refreshText();
+		}
+		this.#bakeElement = createElement("div", "bakeBar", { hidden: true, role: "status" }, [createElement("span", "bakeText"), createElement("div", "bakeTrack", {}, [createElement("div", "bakeAmount")]), createButton({ text: readViewerText("cancel"), className: "small", click: () => this.executeCommand("cancelBake") })]);
+		const viewportHolder = createElement("div", "viewportHolder", {}, [this.#viewport.getElement(), this.#walkMode.getElement(), this.#bakeElement, this.#toolbar.getViewBarElement(), this.#animationBar.getElement(), this.#startElement, this.#toastElement, this.#dropElement]);
 		const center = createElement("main", "centerColumn", {}, [viewportHolder, this.#createSplitter("assets"), this.#assetPanel.getElement()]);
 		const statusBar = createElement("footer", "statusBar", {}, [this.#statusElement, this.#missingButton, this.#creditElement, this.#statisticsElement]);
 		this.#appElement = createElement("div", "app", {}, [
@@ -430,6 +461,7 @@ class SceneViewer {
 		const app = this.#appElement;
 		app.classList.toggle("isViewing", !this.#isEditing);
 		app.classList.toggle("isStarting", this.#isStarting);
+		app.classList.toggle("isWalking", this.#walkMode.isWalking());
 		app.classList.toggle("isCompact", this.#isCompact());
 		for (const name of System.Object.keys(this.#layout)) {
 			app.style.setProperty("--" + name, this.#layout[name] + "px");
@@ -461,7 +493,8 @@ class SceneViewer {
 					{ ...command("undo", "Ctrl+Z", { isDisabled: !document.canUndo() }) }, { ...command("redo", "Ctrl+Shift+Z", { isDisabled: !document.canRedo() }) }, null,
 					command("duplicate", "Ctrl+D", { isDisabled: !hasSelection }), command("repeatDuplicate", "Ctrl+Shift+D", { isDisabled: !hasSelection }), command("rename", "F2", { isDisabled: !hasSelection }), command("delete", "Delete", { isDisabled: !hasSelection }), command("selectAll", "Ctrl+A"), null,
 					command("group", "Ctrl+G", { isDisabled: !hasObjects }), command("ungroup", "Ctrl+Shift+G", { isDisabled: !hasObjects }), null,
-					command("createPrefab", undefined, { isDisabled: !hasObjects }), command("unpackPrefab", undefined, { isDisabled: !hasPrefabs }), command("unpackPrefabCompletely", undefined, { isDisabled: !hasPrefabs }), null, command("dropToFloor", "End", { isDisabled: !hasSelection }), command("useSizeAsGrid", undefined, { isDisabled: !hasObjects }),
+					command("createPrefab", undefined, { isDisabled: !hasObjects }), command("unpackPrefab", undefined, { isDisabled: !hasPrefabs }), command("unpackPrefabCompletely", undefined, { isDisabled: !hasPrefabs }), null, command("dropToFloor", "End", { isDisabled: !hasSelection }), command("useSizeAsGrid", undefined, { isDisabled: !hasObjects }), null,
+					command("addColliders", undefined, { isDisabled: !hasObjects }), command("addAllColliders"), command("bakeNavigation"),
 				] },
 				{ name: "add", itemList: this.#readAddItems() },
 			]),
@@ -471,9 +504,10 @@ class SceneViewer {
 				...cameraNameList.map((name) => ({ text: readViewerText("lookThroughNamed", [name]), isChecked: this.#viewport.getCamera().getCameraName() === name, click: () => this.executeCommand("lookThrough", name) })),
 				...editOnly([
 					{ ...command("freeView"), isChecked: this.#viewport.getCamera().isFree() }, null, { ...command("toggleGrid", "G"), isChecked: this.#viewport.isGridShown() },
+					{ ...command("toggleColliders", "C"), isChecked: this.#collisionView.isColliderShown() }, { ...command("toggleNavigation", "N"), isChecked: this.#collisionView.isNavigationShown() }, null,
 					...["hierarchy", "assets", "inspector"].map((name) => ({ text: readViewerText("panel." + name), isChecked: this.#panelTable[name], click: () => this.executeCommand("panel." + name) })),
 				]), null,
-				{ ...command("toggleViewMode", "Tab") }, command("fullscreen"),
+				command("walk", "T"), { ...command("toggleViewMode", "Tab") }, command("fullscreen"),
 			] },
 			{ name: "language", itemList: [{ text: "한국어", isChecked: getViewerLanguage() === "ko", click: () => this.executeCommand("language.ko") }, { text: "English", isChecked: getViewerLanguage() === "en", click: () => this.executeCommand("language.en") }] },
 			{ name: "help", itemList: [command("shortcuts", "?")] },
@@ -485,6 +519,7 @@ class SceneViewer {
 		return [
 			...System.Object.keys(MESH_PARAMETER_TABLE).map((type) => add("mesh:" + type, readViewerText("mesh." + type), "mesh")), null,
 			add("create:pointLight", readViewerText("pointLight"), "light"), add("create:spotLight", readViewerText("spotLight"), "spot"), add("create:probe", readViewerText("probe"), "probe"), null,
+			add("create:colliderBox", readViewerText("colliderBox"), "collider"), add("create:navigationVolume", readViewerText("navigationVolume"), "navigation"), null,
 			{ text: readViewerText("createTerrain"), icon: "terrain", click: () => this.executeCommand("createTerrain") }, { text: readViewerText("createFoliage"), icon: "foliage", click: () => this.executeCommand("createFoliage") }, null,
 			{ text: readViewerText("cameraFromView"), icon: "camera", click: () => this.executeCommand("cameraFromView") }, add("create:empty", readViewerText("emptyObject"), "folder"), null,
 			{ text: readViewerText("importModels"), icon: "model", click: () => this.executeCommand("importModels") },
@@ -687,6 +722,46 @@ class SceneViewer {
 			case "toggleGrid": {
 				viewport.setGridShown(!viewport.isGridShown());
 				this.#dirtySet.add("state");
+				return;
+			}
+			case "toggleColliders": {
+				this.#collisionView.setColliderShown(!this.#collisionView.isColliderShown());
+				this.#dirtySet.add("state");
+				if (this.#collisionView.isColliderShown() && this.#collisionView.countShapes() === 0) {
+					this.#tellNoCollider();
+				}
+				return;
+			}
+			case "toggleNavigation": {
+				this.#collisionView.setNavigationShown(!this.#collisionView.isNavigationShown());
+				this.#dirtySet.add("state");
+				if (this.#collisionView.isNavigationShown() && this.#collisionView.readMesh() === null && !this.#collisionView.isBaking()) {
+					this.#toast(readViewerText("navigationNotBaked"), { key: "navigation", action: { text: readViewerText("bakeNavigation"), click: () => this.executeCommand("bakeNavigation") } });
+				}
+				return;
+			}
+			case "bakeNavigation": {
+				if (this.#collisionView.countShapes() === 0) {
+					this.#tellNoCollider();
+					return;
+				}
+				this.#collisionView.setNavigationShown(true);
+				this.#collisionView.startBake();
+				this.#dirtySet.add("state");
+				return;
+			}
+			case "cancelBake": {
+				this.#collisionView.cancelBake();
+				this.#dirtySet.add("state");
+				return;
+			}
+			case "addColliders":
+			case "addAllColliders": {
+				this.#addColliders(commandId === "addColliders" ? document.getLayout().readRootNameList(document.getSelectedObjectNameList()).flatMap((entry) => document.getLayout().readBranchNameList(entry)) : null);
+				return;
+			}
+			case "walk": {
+				this.#startWalk();
 				return;
 			}
 			case "toggleLocal": {
@@ -1264,6 +1339,10 @@ class SceneViewer {
 			run("fitModel");
 			return;
 		}
+		if (!isCommandKey && !keyboardEvent.altKey && code === "KeyT" && !this.#viewport.isBusy()) {
+			run("walk");
+			return;
+		}
 		if (!this.#isEditing) {
 			return;
 		}
@@ -1289,7 +1368,7 @@ class SceneViewer {
 		if (this.#viewport.getToolName() === "terrain" && this.#useBrushKey(keyboardEvent)) {
 			return;
 		}
-		const commandId = { KeyB: "tool.terrain", KeyP: "tool.foliage", KeyQ: "tool.look", KeyW: "tool.move", KeyE: "tool.rotate", KeyR: "tool.scale", KeyX: "toggleLocal", KeyG: "toggleGrid", KeyH: "toggleVisible", Delete: "delete", Backspace: "delete", F2: "rename", End: "dropToFloor", Home: "frameAll" }[code];
+		const commandId = { KeyB: "tool.terrain", KeyP: "tool.foliage", KeyQ: "tool.look", KeyW: "tool.move", KeyE: "tool.rotate", KeyR: "tool.scale", KeyX: "toggleLocal", KeyG: "toggleGrid", KeyC: "toggleColliders", KeyN: "toggleNavigation", KeyH: "toggleVisible", Delete: "delete", Backspace: "delete", F2: "rename", End: "dropToFloor", Home: "frameAll" }[code];
 		if (commandId !== undefined && !this.#viewport.isBusy()) {
 			run(commandId);
 			return;
@@ -1300,6 +1379,89 @@ class SceneViewer {
 			keyboardEvent.preventDefault();
 			this.#nudge(direction, keyboardEvent.shiftKey);
 		}
+	}
+
+	#tellNoCollider() {
+		this.#toast(readViewerText("walkNoCollider"), { key: "collider", ...(this.#isEditing ? { action: { text: readViewerText("addAllColliders"), click: () => this.executeCommand("addAllColliders") } } : {}) });
+	}
+
+	//==============================================================================
+	// 충돌이 없는 물체들에 저절로 정하는 충돌 주기. (null 이면 씬 전체, 이미 적은 것은 그대로)
+	//==============================================================================
+	#addColliders(nameList) {
+		const document = this.#document;
+		const nameSet = nameList !== null ? new System.Set(nameList) : null;
+		let count = 0;
+		const objects = readList(document.getData(), "objects").map((object) => {
+			if (object.collider !== undefined || (nameSet !== null && !nameSet.has(object.name)) || (object.mesh === undefined && object.model === undefined && object.terrain === undefined)) {
+				return object;
+			}
+			count += 1;
+			return { ...object, collider: {} };
+		});
+		if (count > 0) {
+			document.change("addColliders", { ...document.getData(), objects: objects });
+			this.#collisionView.setColliderShown(true);
+		}
+		this.#toast(readViewerText("collidersAdded", [count]), { key: "collider" });
+	}
+
+	//==============================================================================
+	// 걸어 보기. (고치는 표시를 감추고 걷다가, 끝나면 앞의 시점으로 돌아간다)
+	//==============================================================================
+	#startWalk() {
+		if (this.#walkMode.isWalking() || this.#document.getScene() === null || this.#document.isFrozen() || this.#viewport.getFrame() === null) {
+			return;
+		}
+		this.#leaveStart();
+		closePopup();
+		let reason = null;
+		try {
+			reason = this.#walkMode.start(this.#document.getScene());
+		}
+		catch (error) {
+			this.#toast(error.message, { isError: true }); // 지을 수 없는 충돌의 물체 이름이 들어 있다.
+			return;
+		}
+		if (reason === "walkNoCollider") {
+			this.#tellNoCollider();
+			return;
+		}
+		if (reason !== null) {
+			this.#toast(readViewerText(reason), { isError: true });
+			return;
+		}
+		this.#viewport.setEditing(false);
+		this.#applyLayout();
+	}
+
+	#endWalk() {
+		this.#viewport.setEditing(this.#isEditing);
+		this.#applyLayout();
+	}
+
+	//==============================================================================
+	// 굽는 진행과 구운 것 담기. (파일과 경로와 지문이 되돌리기 한 칸이다)
+	//==============================================================================
+	#showBakeProgress() {
+		const isBaking = this.#collisionView.isBaking();
+		if (this.#bakeElement.hidden === isBaking) {
+			this.#dirtySet.add("state");
+		}
+		this.#bakeElement.hidden = !isBaking;
+		const percent = System.Math.floor(this.#collisionView.getBakeProgress() * 100);
+		this.#bakeElement.firstChild.textContent = readViewerText("bakeProgress", [percent]);
+		this.#bakeElement.querySelector(".bakeAmount").style.width = percent + "%";
+	}
+
+	#storeBaked({ bytes, sourceHash, tileCount, polygonCount, seconds }) {
+		const document = this.#document;
+		const navigation = document.getData().navigation;
+		const isKnown = navigation !== undefined && typeof navigation.file === "string";
+		const path = isKnown ? navigation.file : document.makeNewFilePath(NAVIGATION_FILE_NAME);
+		document.change("bakeNavigation", { ...document.getData(), navigation: { ...navigation, file: path, sourceHash: sourceHash } }, { fileList: [{ path: joinScenePath("", path), bytes: bytes }] });
+		this.#dirtySet.add("state");
+		this.#toast(polygonCount > 0 ? readViewerText("navigationBaked", [polygonCount.toLocaleString("en"), tileCount, seconds.toFixed(1), (bytes.length / 1024).toFixed(0)]) : readViewerText("bakeEmpty"), { isError: polygonCount === 0, key: "navigation" });
 	}
 
 	#nudge([x, y], isVertical) {
@@ -1331,6 +1493,8 @@ class SceneViewer {
 		if (!this.#document.isFrozen() && this.#thumbnailMaker.drawNext()) {
 			this.#dirtySet.add("files");
 		}
+		this.#collisionView.update();
+		this.#walkMode.update(deltaTime);
 		this.#viewport.draw(deltaTime);
 		this.#animationBar.follow();
 		if (currentTime - this.#statisticsTime > STATISTICS_MILLISECONDS && !this.#viewport.isBusy()) {
@@ -1358,6 +1522,13 @@ class SceneViewer {
 			return;
 		}
 		const isOpened = dirtySet.has("open");
+		if (isOpened) {
+			this.#walkMode.stop();
+		}
+		if (["open", "data", "model", "files"].some((reason) => dirtySet.has(reason))) {
+			this.#collisionView.markChanged();
+			this.#walkMode.synchronize();
+		}
 		if (this.#isStarting && dirtySet.has("data") && !isOpened) {
 			this.#leaveStart(); // 예시 장면을 고치기 시작했다.
 		}
@@ -1985,7 +2156,7 @@ class SceneViewer {
 		const size = System.Math.max(terrainData.getWidth(), terrainData.getDepth());
 		const obstacles = this.#readTerrainObstacles(size);
 		const position = [-terrainData.getWidth() / 2, 0, -terrainData.getDepth() / 2];
-		const added = SceneEdits.addObjects(isSceneFitted ? this.#fitSceneToTerrain(document.getData(), size, obstacles) : document.getData(), [{ name: readFileName(filePath).replace(TERRAIN_FILE_PATTERN, ""), position: position, terrain: { file: filePath, layers: layerList } }]);
+		const added = SceneEdits.addObjects(isSceneFitted ? this.#fitSceneToTerrain(document.getData(), size, obstacles) : document.getData(), [{ name: readFileName(filePath).replace(TERRAIN_FILE_PATTERN, ""), position: position, terrain: { file: filePath, layers: layerList }, collider: {} }]);
 		document.change("add", added.data, { selection: added.selection, fileList: [{ path: filePath, bytes: terrainData.writeBytes() }, ...this.#filterNewFiles(fileList).filter((file) => usedPathSet.has(file.path))] });
 		await document.waitUntilIdle();
 		this.#changeBrush({ brush: "raise", radius: roundValue(size / 20, 1), levelHeight: null, layerIndex: 0 });
@@ -2259,7 +2430,7 @@ class SceneViewer {
 		const foliageData = FoliageData.create();
 		const made = this.#makeFoliageTypes(FIRST_FOLIAGE_PRESET_LIST, []);
 		made.typeList.forEach(({ settings }) => foliageData.addType(settings));
-		await this.#addFoliage(FOLIAGE_FILE_NAME, foliageData, surfaceName, made.typeList.map(({ levels }) => ({ levels: levels })), made.data, made.fileList);
+		await this.#addFoliage(FOLIAGE_FILE_NAME, foliageData, surfaceName, made.typeList.map(composeSceneType), made.data, made.fileList);
 		this.#changeFoliageBrush({ brush: "plant", typeIndexList: [0, 1] });
 	}
 
@@ -2356,8 +2527,8 @@ class SceneViewer {
 		// 씬에만 적힌 종류가 있으면 자료에도 자리를 맞춘다.
 		const paddingList = System.Array.from({ length: known.length - foliageData.getTypeCount() }, () => ({}));
 		const stepList = [...paddingList, ...typeList.map(({ settings }) => settings)].map((settings, index) => ({ kind: "insert", typeIndex: foliageData.getTypeCount() + index, settings: settings }));
-		const addedList = typeList.map(({ levels }) => ({ levels: levels }));
-		document.changeFoliage("addFoliageType", name, stepList, this.#writeFoliageTypes(data, name, () => [...known.map(({ levels }) => ({ levels: levels })), ...addedList]), { fileList: this.#filterNewFiles(fileList) });
+		const addedList = typeList.map(composeSceneType);
+		document.changeFoliage("addFoliageType", name, stepList, this.#writeFoliageTypes(data, name, (types) => [...known.map(({ levels }, index) => ({ ...types[index], levels: levels })), ...addedList]), { fileList: this.#filterNewFiles(fileList) });
 		const { brush } = this.#viewport.getTool("foliage").getSettings();
 		this.#changeFoliageBrush({ brush: brush === "single" ? "single" : "plant", typeIndexList: typeList.map((type, index) => known.length + index) });
 	}
@@ -2586,6 +2757,12 @@ class SceneViewer {
 			case "probe": {
 				return { bounds: RAISED_BOUNDS, add: (data, position) => SceneEdits.addProbe(data, readViewerText("probeNewName"), position) };
 			}
+			case "colliderBox": {
+				return { bounds: RAISED_BOUNDS, add: (data, position) => SceneEdits.addObjects(data, [writeTransform({ name: readViewerText("colliderBox"), collider: { type: "box", size: [2, 2, 2] } }, { position: position })]) };
+			}
+			case "navigationVolume": {
+				return { bounds: RAISED_BOUNDS, add: (data, position) => SceneEdits.addObjects(data, [writeTransform({ name: readViewerText("navigationVolume"), navigationVolume: { size: [4, 2, 4], area: 0 } }, { position: position })]) };
+			}
 			case "camera": {
 				return { bounds: RAISED_BOUNDS, add: (data, position) => SceneEdits.addCamera(data, { name: readViewerText("cameraNewName"), fieldOfView: 0.8, eyePosition: roundVector(position, 4), targetPosition: roundVector(this.#readCameraTarget(position), 4) }) };
 			}
@@ -2753,7 +2930,7 @@ class SceneViewer {
 	// 파일 고르는 창으로 열기.
 	//==============================================================================
 	async #openChosenFiles() {
-		const chosenList = await chooseFiles({ extensions: [".json", ...MODEL_EXTENSION_LIST, ".terrain", ".foliage", ".hdr", ".png", ".jpg", ".jpeg", ".webp"], isMultiple: true });
+		const chosenList = await chooseFiles({ extensions: [".json", ...MODEL_EXTENSION_LIST, ".terrain", ".foliage", ".navigation", ".hdr", ".png", ".jpg", ".jpeg", ".webp"], isMultiple: true });
 		if (chosenList.length === 0) {
 			return;
 		}
@@ -2819,7 +2996,7 @@ class SceneViewer {
 				return true;
 			}
 			// 지형과 폴리지는 붓질이 저마다의 파일에 담기므로 씬 파일 하나만 쓰면 남지 않는다. 폴더를 한 번 고르면 그 뒤로는 묻지 않고 함께 쓴다.
-			if (!isNewPlace && typeof System.showDirectoryPicker === "function" && (this.#folderHandle !== null || this.#document.getMadeFileList().some((path) => TERRAIN_FILE_PATTERN.test(path) || FOLIAGE_FILE_PATTERN.test(path)))) {
+			if (!isNewPlace && typeof System.showDirectoryPicker === "function" && (this.#folderHandle !== null || this.#document.getMadeFileList().some((path) => TERRAIN_FILE_PATTERN.test(path) || FOLIAGE_FILE_PATTERN.test(path) || NAVIGATION_FILE_PATTERN.test(path)))) {
 				return this.#saveFolder(this.#folderHandle);
 			}
 			if (isNewPlace || this.#fileHandle === null) {

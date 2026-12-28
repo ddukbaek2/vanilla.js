@@ -113,6 +113,39 @@ export function readModelTriangles(model, elements) {
 }
 
 //==============================================================================
+// 모형의 꼭짓점과 세모를 하나로 잇기. (지금 자세, 모형 좌표, 충돌 모양을 지을 때)
+//==============================================================================
+/**
+ * @param { SkinnedModel } model - 모형.
+ * @returns { { positions: Float32Array, indices: Uint32Array } } 드로어블을 모두 이은 것.
+ * @private
+ */
+export function readModelVertices(model) {
+	const skinList = model.getSkinList();
+	const partList = model.getDrawableList().map((drawable) => {
+		const description = drawable.meshDescription;
+		const skin = skinList[description.skinIndex];
+		return { positions: Foliage3D.bakeVertices(description, skin !== undefined ? skin.jointMatrixArray : null, model).positions, indices: description.indices };
+	});
+	const hasIndices = (part) => part.indices !== null && part.indices !== undefined;
+	const positions = new System.Float32Array(partList.reduce((count, part) => count + part.positions.length, 0));
+	const indices = new System.Uint32Array(partList.reduce((count, part) => count + (hasIndices(part) ? part.indices.length : part.positions.length / 3), 0));
+	let positionOffset = 0;
+	let indexOffset = 0;
+	for (const part of partList) {
+		const firstVertex = positionOffset / 3;
+		const count = hasIndices(part) ? part.indices.length : part.positions.length / 3;
+		for (let index = 0; index < count; ++index) {
+			indices[indexOffset + index] = firstVertex + (hasIndices(part) ? part.indices[index] : index);
+		}
+		positions.set(part.positions, positionOffset);
+		positionOffset += part.positions.length;
+		indexOffset += count;
+	}
+	return { positions: positions, indices: indices };
+}
+
+//==============================================================================
 // 꼭짓점을 행렬로 옮겨 세모마다 이어 담기.
 //==============================================================================
 /**

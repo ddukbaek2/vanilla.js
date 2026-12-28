@@ -66,6 +66,7 @@ export class SceneViewport {
 	/** @private @type { number } */ #flySpeed; // 날기의 빠르기. (배)
 	/** @private @type { object | null } */ #placement; // 놓는 중인 애셋. ({ item, name, position })
 	/** @private @type { object } */ #statistics;
+	/** @private @type { Function } */ #readShapeItems; // 장면에 겹쳐 그릴 선과 면. (충돌 모양, 길 찾기 메시, 걷는 캐릭터)
 
 	/**
 	 * @param { SceneDocument } document - 고치고 있는 씬.
@@ -95,6 +96,7 @@ export class SceneViewport {
 		this.#flyKeySet = new System.Set();
 		this.#flySpeed = 1;
 		this.#placement = null;
+		this.#readShapeItems = () => [];
 		this.#statistics = { framesPerSecond: 0, frameCount: 0, startTime: 0 };
 		this.#element = System.document.createElement("div");
 		this.#element.className = "sceneViewport";
@@ -147,6 +149,13 @@ export class SceneViewport {
 
 	isEditing() {
 		return this.#isEditing;
+	}
+
+	//==============================================================================
+	// 장면에 겹쳐 그릴 것을 읽는 함수 정하기. (viewportrenderer 의 drawShapes 가 받는 꼴)
+	//==============================================================================
+	setShapeReader(readShapeItems) {
+		this.#readShapeItems = readShapeItems;
 	}
 
 	//==============================================================================
@@ -688,19 +697,25 @@ export class SceneViewport {
 	#drawScene(scene) {
 		const isWireframe = this.#document.getViewMode() === ViewMode.wireframe;
 		const isGridDrawn = this.#isGridShown && this.#isEditing && !isWireframe;
+		const shapeItemList = isWireframe ? [] : this.#readShapeItems();
+		const isMarked = isGridDrawn || shapeItemList.length > 0;
 		const drawGrid = () => {
 			const camera = scene.getCamera();
 			const eye = camera.getEyePosition().toArray();
+			this.#renderer.drawShapes(shapeItemList, { viewProjection: camera.getViewProjectionMatrix().getElements(), eye: eye }, true);
+			if (!isGridDrawn) {
+				return;
+			}
 			const target = camera.getTargetPosition().toArray();
 			const distance = System.Math.max(System.Math.hypot(...eye.map((value, axis) => value - target[axis])), camera.isOrthographic() ? camera.getOrthographicHeight() : 0);
 			this.#renderer.drawGrid({ viewProjection: camera.getViewProjectionMatrix().getElements(), target: target, distance: distance }, this.#snapSettings.moveStep > 0 ? this.#snapSettings.moveStep : 1, this.#readIsDarkBackground());
 		};
 		const postProcess = scene.getPostProcess();
-		if (isGridDrawn && postProcess !== null) {
+		if (isMarked && postProcess !== null) {
 			postProcess.addAfterPostProcessPass(drawGrid);
 		}
 		scene.draw();
-		if (isGridDrawn && postProcess === null && scene.getPostProcess() === null) {
+		if (isMarked && postProcess === null && scene.getPostProcess() === null) {
 			this.#renderer.setViewportSize(this.#canvas.width, this.#canvas.height); // 씬은 그리기 전의 뷰포트를 되돌려 놓는다.
 			drawGrid();
 		}
@@ -732,6 +747,7 @@ export class SceneViewport {
 				}
 			}
 			this.#renderer.drawWireframe(itemList, frame.viewProjection, width, height);
+			this.#renderer.drawShapes(this.#readShapeItems(), frame, false);
 			return;
 		}
 		if (!this.#isEditing) {

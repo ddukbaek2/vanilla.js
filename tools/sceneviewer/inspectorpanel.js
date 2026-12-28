@@ -4,6 +4,7 @@
 const System = globalThis;
 import { ShadowFilter } from "../../src/core/qualitysettings.js";
 import { FOLIAGE_MAXIMUM_LEVELS, FoliageData } from "../../src/graphics3d/foliagedata.js";
+import { NAVIGATION3D_MAXIMUM_AREAS } from "../../src/navigation3d/navigationsettings3d.js";
 import { ToneMapping } from "../../src/graphics3d/postprocessstack.js";
 import { isSameSceneValue, MATERIAL_TYPE_LIST, MESH_PARAMETER_TABLE } from "../../src/graphics3d/scene3ddocument.js";
 import { FOLIAGE_PRESET_LIST, FOLIAGE_TYPE_LIMIT, readTypeList } from "./foliageassets.js";
@@ -28,7 +29,14 @@ const TRANSFORM_KEY_LIST = ["position", "rotation", "scale"];
 const EnvironmentKind = System.Object.freeze({ none: "environmentNone", sky: "environmentSky", file: "environmentFile" });
 const WHOLE_NUMBER_NAME_SET = new System.Set(["segments", "widthSegments", "heightSegments", "radialSegments", "capSegments", "tubularSegments"]);
 const VRM_FILE_PATTERN = /\.vrm$/i;
-const DEFAULT_FOLDED_LIST = ["terrainInfo", "foliageInfo", "foliagePlacement", "foliageShape", "foliageGround", "ambientLight", "outline", "meshDetail", "cameraClip", "materialMore", "drawing"];
+const DEFAULT_FOLDED_LIST = ["terrainInfo", "foliageInfo", "foliagePlacement", "foliageShape", "foliageGround", "ambientLight", "outline", "meshDetail", "cameraClip", "materialMore", "drawing", "colliderFilter", "foliageCollider", "navigationMesh", "navigationDetail", "navigationAreas", "objectNavigation"];
+// 충돌의 종류를 고르는 칸의 값. (나머지는 씬 파일의 type 그대로)
+const ABSENT_TYPE = "absent"; // collider 칸이 없다.
+const AUTOMATIC_TYPE = "automatic"; // 칸은 있고 type 이 없다.
+const COLLIDER_SIZE_NAME_LIST = ["center", "size", "radius", "height", "axis"];
+const COLLIDER_SURFACE_NAME_LIST = ["friction", "restitution", "isSensor", "categoryBits", "maskBits", "groupIndex"]; // 종류를 바꿔도 남기는 칸.
+const EMPTY_COLLIDER_TABLE = { box: { size: [2, 2, 2] }, sphere: { radius: 1 }, capsule: { radius: 0.5, height: 2 } }; // 크기를 구할 모형이 없는 물체의 처음 값.
+const FOLIAGE_COLLIDER_TABLE = { box: { center: [0, 0.5, 0], size: [1, 1, 1] }, sphere: { center: [0, 0.5, 0], radius: 0.5 }, capsule: { center: [0, 1.5, 0], radius: 0.2, height: 3 } };
 // 아무 조건도 없는 종류. (높이 제한을 켰는지 견준다)
 const EVERY_TYPE = (() => {
 	const foliageData = FoliageData.create();
@@ -106,6 +114,9 @@ export class InspectorPanel {
 
 	#readStructureKey() {
 		const data = this.#document.getData();
+		if (this.#document.getSelection().length === 0) {
+			return "scene " + readAreaList(data).map((area) => area.index).join(" ");
+		}
 		return this.#document.getSelection().slice(0, 400).map((id) => {
 			const { kind, key } = parseId(id);
 			if (kind === "object") {
@@ -117,7 +128,7 @@ export class InspectorPanel {
 				const prefabKey = object.prefab !== undefined ? `${object.prefab} ${this.#document.hasMissingFile(object)}` : "";
 				const terrainKey = object.terrain !== undefined ? `${this.#readTerrainLayers(object).length} ${this.#viewport.getTool("terrain").getSettings().layerIndex} ${this.#document.readTerrainData(key) !== null} ${object.terrain.materialType}` : "";
 				const foliageKey = object.foliage !== undefined ? this.#readFoliageKey(object) : "";
-				return `${id} ${modelKey} ${prefabKey} ${terrainKey} ${foliageKey} ${object.mesh !== undefined ? object.mesh.type : ""} ${object.light !== undefined ? object.light.type : ""} ${object.material} ${System.JSON.stringify(System.Object.keys(object.userData !== undefined ? object.userData : {}))}`;
+				return `${id} ${modelKey} ${prefabKey} ${terrainKey} ${foliageKey} ${object.mesh !== undefined ? object.mesh.type : ""} ${object.light !== undefined ? object.light.type : ""} ${object.material} ${object.navigationVolume !== undefined} ${System.JSON.stringify(System.Object.keys(object.userData !== undefined ? object.userData : {}))}`;
 			}
 			if (kind === "material") {
 				const material = readList(data, "materials").find((entry) => entry.name === key);
@@ -503,6 +514,14 @@ export class InspectorPanel {
 			this.#addToggle(drawing, "castsShadow", ["drawOptions", "castsShadow"], { readIsOn: (value) => value !== false, isOnRemoved: true, offValue: false });
 			this.#addToggle(drawing, "receivesShadow", ["drawOptions", "receivesShadow"], { readIsOn: (value) => value !== false, isOnRemoved: true, offValue: false });
 			this.#addToggle(drawing, "hasScreenOutline", ["drawOptions", "hasScreenOutline"], { readIsOn: (value) => value !== false, isOnRemoved: true, offValue: false });
+		}
+		// 갈래가 섞였으면 맞는 종류가 저마다 달라 칸을 내지 않는다. (한꺼번에 주기는 메뉴의 "충돌 넣기")
+		const readShapeGroup = (object) => object.terrain !== undefined ? "terrain" : (object.prefab !== undefined ? "prefab" : (object.mesh !== undefined || object.model !== undefined ? "shape" : "empty"));
+		if (objectList.every((object) => object.foliage === undefined && object.navigationVolume === undefined && object.isSlot !== true && readShapeGroup(object) === readShapeGroup(first))) {
+			this.#buildCollider(nameList, objectList);
+		}
+		if (objectList.every((object) => (object.navigationVolume !== undefined) === (first.navigationVolume !== undefined))) {
+			this.#buildObjectNavigation(objectList);
 		}
 		this.#buildDataRows(this.#addSection("tagAndData"));
 	}
@@ -1193,6 +1212,9 @@ export class InspectorPanel {
 		this.#addTypeTints(planting, row);
 		this.#buildFoliagePlacementRows(this.#addSection("foliagePlacement"), row);
 		this.#buildFoliageShapeRows(this.#addSection("foliageShape"), row);
+		if (readValue(this.#document.getData(), ["objects", { name: name }, "foliage", "types", typeIndex]) !== undefined) {
+			this.#buildFoliageCollider(name, typeIndex);
+		}
 	}
 
 	#addTypeNumber(parent, textName, key, row, options) {
@@ -1531,6 +1553,7 @@ export class InspectorPanel {
 		}
 		this.#buildPostProcessRows(this.#addSection("postProcess"));
 		this.#buildOutlineRows(this.#addSection("outline"));
+		this.#buildNavigationRows(this.#addSection("navigationMesh"));
 	}
 
 	#buildSceneCamera(parent) {
@@ -1705,6 +1728,196 @@ export class InspectorPanel {
 		this.#addColor(parent, "outlineColor", ["screenOutline", "color"], { defaultValue: [0, 0, 0, 1], isShown: isEnabled });
 		this.#addNumber(parent, "outlineWidth", ["screenOutline", "width"], { defaultValue: 2, minimum: 0, maximum: 10, step: 0.1, digitCount: 2, isShown: isEnabled });
 	}
+
+	//==============================================================================
+	// 충돌. (종류, 손으로 맞춘 크기, 재질, 거르기)
+	//==============================================================================
+	#buildCollider(nameList, objectList) {
+		const parent = this.#addSection("collider");
+		const path = ["collider"];
+		const isAllGround = objectList.every((object) => object.terrain !== undefined);
+		const isAllPrefab = objectList.every((object) => object.prefab !== undefined);
+		const hasShape = objectList.every((object) => object.mesh !== undefined || object.model !== undefined);
+		const readType = (value) => value === undefined ? ABSENT_TYPE : (value.type !== undefined ? value.type : AUTOMATIC_TYPE);
+		const readSharedType = () => this.#readShared(path, undefined, readType);
+		const typeList = isAllPrefab ? [ABSENT_TYPE, "none"] : (isAllGround ? [ABSENT_TYPE, AUTOMATIC_TYPE] : (hasShape ? [ABSENT_TYPE, AUTOMATIC_TYPE, "box", "sphere", "capsule", "convexHull", "triangleMesh"] : [ABSENT_TYPE, "box", "sphere", "capsule"]));
+		this.#addSelect(parent, "colliderType", path, {
+			readItems: () => typeList.map((type) => ({ value: type, text: readViewerText(isAllPrefab && type === ABSENT_TYPE ? "colliderType.prefab" : "colliderType." + type) })), read: readSharedType,
+			write: (data, type) => this.#baseList.reduce((result, base) => {
+				if (type === ABSENT_TYPE) {
+					return writeValue(result, [...base, ...path], undefined);
+				}
+				const written = readValue(result, [...base, ...path]);
+				const kept = System.Object.fromEntries(System.Object.entries(written !== undefined ? written : {}).filter(([name]) => COLLIDER_SURFACE_NAME_LIST.includes(name)));
+				return writeValue(result, [...base, ...path], { ...(type !== AUTOMATIC_TYPE ? { type: type } : {}), ...(!hasShape && !isAllPrefab && type !== AUTOMATIC_TYPE ? EMPTY_COLLIDER_TABLE[type] : {}), ...kept });
+			}, data),
+		});
+		const view = this.#handlers.getCollisionView();
+		const errorElement = createElement("p", "inspectorDetail isError", { "data-row": "colliderError" });
+		parent.appendChild(errorElement);
+		this.#refreshList.push(() => {
+			if (!this.#document.isInteracting()) {
+				const message = nameList.map((name) => view.readError(name)).find((entry) => entry !== null);
+				errorElement.hidden = message === undefined;
+				errorElement.textContent = message !== undefined ? message : "";
+			}
+		});
+		const isPresent = () => readSharedType() !== ABSENT_TYPE && readSharedType() !== "none";
+		if (nameList.length === 1 && hasShape) {
+			this.#addInfo(parent, "colliderResolved", () => {
+				const kind = view.readShapeKind(nameList[0]);
+				return kind !== null ? readNamedText("colliderType", kind === "hull" ? "convexHull" : kind) : "";
+			}, () => readSharedType() === AUTOMATIC_TYPE);
+		}
+		const isSized = () => ["box", "sphere", "capsule"].includes(readSharedType());
+		const hasSize = () => isSized() && this.#readShared(path, {}, (value) => value.size !== undefined || value.radius !== undefined || value.height !== undefined) !== false;
+		if (hasShape) {
+			this.#addToggle(parent, "colliderFitted", path, {
+				isShown: isSized, readIsOn: (value) => value === undefined || COLLIDER_SIZE_NAME_LIST.every((name) => value[name] === undefined),
+				write: (data, isOn) => this.#baseList.reduce((result, base) => {
+					const collider = readValue(result, [...base, ...path]);
+					const kept = System.Object.fromEntries(System.Object.entries(collider).filter(([name]) => !COLLIDER_SIZE_NAME_LIST.includes(name)));
+					const fitted = isOn ? null : view.readFittedValues(base[1].name, collider.type);
+					const rounded = fitted !== null ? System.Object.fromEntries(System.Object.entries(fitted).map(([name, value]) => [name, System.Array.isArray(value) ? roundVector(value, 4) : (typeof value === "number" ? roundValue(value, 4) : value)])) : {};
+					return writeValue(result, [...base, ...path], { ...kept, ...rounded });
+				}, data),
+			});
+		}
+		this.#buildColliderSizeRows(parent, path, readSharedType, hasSize);
+		this.#addNumber(parent, "maximumVertices", [...path, "maximumVertices"], { defaultValue: 32, minimum: 4, maximum: 64, isLimited: true, step: 1, isShown: () => readSharedType() === "convexHull" });
+		this.#addToggle(parent, "isDoubleSided", [...path, "isDoubleSided"], { isShown: () => readSharedType() === "triangleMesh" });
+		this.#buildColliderSurfaceRows(parent, path, isPresent);
+	}
+
+	#buildColliderSizeRows(parent, path, readType, isShown) {
+		this.#addVector(parent, "colliderCenter", [...path, "center"], { defaultValue: [0, 0, 0], isShown: isShown });
+		this.#addVector(parent, "colliderSize", [...path, "size"], { defaultValue: [1, 1, 1], isShown: () => isShown() && readType() === "box" });
+		this.#addNumber(parent, "colliderRadius", [...path, "radius"], { defaultValue: 0.5, minimum: 0.001, step: 0.01, digitCount: 3, unit: "m", isShown: () => isShown() && readType() !== "box" });
+		this.#addNumber(parent, "colliderHeight", [...path, "height"], { defaultValue: 2, minimum: 0.001, step: 0.01, digitCount: 3, unit: "m", isShown: () => isShown() && readType() === "capsule" });
+		if (path.length === 1) {
+			this.#addSelect(parent, "colliderAxis", [...path, "axis"], { defaultValue: "y", readItems: () => ["x", "y", "z"].map((axis) => ({ value: axis, text: axis.toUpperCase() })), isShown: () => isShown() && readType() === "capsule" });
+		}
+	}
+
+	#buildColliderSurfaceRows(parent, path, isShown) {
+		this.#addNumber(parent, "friction", [...path, "friction"], { defaultValue: 0.6, minimum: 0, maximum: 1, step: 0.01, isShown: isShown });
+		this.#addNumber(parent, "restitution", [...path, "restitution"], { defaultValue: 0, minimum: 0, maximum: 1, step: 0.01, isShown: isShown });
+		this.#addToggle(parent, "isSensor", [...path, "isSensor"], { isShown: isShown });
+		const filter = this.#addSection("colliderFilter", isShown);
+		this.#addNumber(filter, "categoryBits", [...path, "categoryBits"], { defaultValue: 1, step: 1, digitCount: 0 });
+		this.#addNumber(filter, "maskBits", [...path, "maskBits"], { defaultValue: 0xffffffff, step: 1, digitCount: 0 });
+		this.#addNumber(filter, "groupIndex", [...path, "groupIndex"], { defaultValue: 0, step: 1, digitCount: 0 });
+	}
+
+	//==============================================================================
+	// 폴리지 종류 하나의 충돌. (나무 줄기의 캡슐처럼, 크기는 모형의 좌표로 적는다)
+	//==============================================================================
+	#buildFoliageCollider(name, typeIndex) {
+		const parent = this.#addSection("foliageCollider");
+		const path = ["foliage", "types", typeIndex, "collider"];
+		const readType = () => this.#readShared(path, undefined, (value) => value === undefined ? ABSENT_TYPE : (value.type !== undefined ? value.type : ABSENT_TYPE));
+		this.#addSelect(parent, "colliderType", path, {
+			readItems: () => [ABSENT_TYPE, "capsule", "box", "sphere"].map((type) => ({ value: type, text: readViewerText("colliderType." + type) })), read: readType,
+			write: (data, type) => this.#writeAll(data, path, type === ABSENT_TYPE ? undefined : { type: type, ...FOLIAGE_COLLIDER_TABLE[type] }),
+		});
+		const isPresent = () => readType() !== ABSENT_TYPE && readType() !== "none";
+		this.#buildColliderSizeRows(parent, path, readType, isPresent);
+		this.#buildColliderSurfaceRows(parent, path, isPresent);
+	}
+
+	//==============================================================================
+	// 물체의 길 찾기. (구역과 빼기, 구역 상자)
+	//==============================================================================
+	#buildObjectNavigation(objectList) {
+		const parent = this.#addSection("objectNavigation");
+		const isVolume = objectList.every((object) => object.navigationVolume !== undefined);
+		if (isVolume) {
+			this.#addSelect(parent, "navigationArea", ["navigationVolume", "area"], { defaultValue: 0, readItems: () => this.#readAreaItems([0, 1]) });
+			this.#addVector(parent, "colliderCenter", ["navigationVolume", "center"], { defaultValue: [0, 0, 0] });
+			this.#addVector(parent, "colliderSize", ["navigationVolume", "size"], { defaultValue: [1, 1, 1] });
+			return;
+		}
+		this.#addToggle(parent, "isNavigationIgnored", ["navigation", "isIgnored"]);
+		this.#addSelect(parent, "navigationArea", ["navigation", "area"], { defaultValue: undefined, readItems: () => [{ value: undefined, text: readViewerText("navigationAreaInherited") }, ...this.#readAreaItems([0, 1])], isShown: () => this.#readShared(["navigation", "isIgnored"], false) !== true });
+	}
+
+	#readAreaItems(baseIndexList) {
+		const areaList = readAreaList(this.#document.getData());
+		return [
+			...baseIndexList.filter((index) => !areaList.some((area) => area.index === index)).map((index) => ({ value: index, text: readViewerText(index === 0 ? "navigationNotWalkable" : "navigationWalkable") })),
+			...areaList.map((area) => ({ value: area.index, text: area.name !== undefined ? area.name : readViewerText("navigationAreaNumber", [area.index]) })),
+		];
+	}
+
+	//==============================================================================
+	// 씬의 길 찾기. (에이전트와 셀, 굽기와 상태, 구역)
+	//==============================================================================
+	#buildNavigationRows(parent) {
+		const view = this.#handlers.getCollisionView();
+		this.#addInfo(parent, "navigationState", () => readViewerText("navigationState." + (view.isBaking() ? "baking" : view.readBakeState())));
+		this.#addInfo(parent, "navigationFile", () => this.#readShared(["navigation", "file"], ""), () => this.#readShared(["navigation", "file"], "") !== "");
+		this.#addButtons(parent, [{ icon: "navigation", text: readViewerText("bakeNavigation"), click: () => this.#handlers.execute("bakeNavigation") }], () => !view.isBaking());
+		this.#addNumber(parent, "agentRadius", ["navigation", "agentRadius"], { defaultValue: 0.4, minimum: 0, step: 0.01, digitCount: 2, unit: "m" });
+		this.#addNumber(parent, "agentHeight", ["navigation", "agentHeight"], { defaultValue: 1.8, minimum: 0.01, step: 0.01, digitCount: 2, unit: "m" });
+		this.#addNumber(parent, "stepHeight", ["navigation", "stepHeight"], { defaultValue: 0.3, minimum: 0, step: 0.01, digitCount: 2, unit: "m" });
+		this.#addNumber(parent, "slopeLimit", ["navigation", "slopeLimit"], { defaultValue: System.Math.PI / 4, minimum: 0, maximum: 89, isLimited: true, step: 1, digitCount: 1, unit: "\u00B0", ratio: DEGREES_PER_RADIAN });
+		this.#addNumber(parent, "navigationCellSize", ["navigation", "cellSize"], { defaultValue: 0.2, minimum: 0.01, step: 0.01, digitCount: 2, unit: "m" });
+		const detail = this.#addSection("navigationDetail");
+		this.#addSelect(detail, "navigationTileSize", ["navigation", "tileSize"], { defaultValue: 64, readItems: () => [32, 64, 128, 256].map((size) => ({ value: size, text: String(size) })) });
+		this.#addNumber(detail, "minimumRegionArea", ["navigation", "minimumRegionArea"], { defaultValue: 1, minimum: 0, step: 0.1, digitCount: 2, unit: "m\u00B2" });
+		this.#addNumber(detail, "edgeMaximumError", ["navigation", "edgeMaximumError"], { defaultValue: 1.3, minimum: 0, step: 0.1, digitCount: 2 });
+		this.#addNumber(detail, "detailSampleDistance", ["navigation", "detailSampleDistance"], { defaultValue: 1.2, minimum: 0, step: 0.1, digitCount: 2, unit: "m" });
+		this.#addNumber(detail, "detailMaximumError", ["navigation", "detailMaximumError"], { defaultValue: 0.1, minimum: 0, step: 0.01, digitCount: 2, unit: "m" });
+		this.#buildAreaRows(this.#addSection("navigationAreas"));
+	}
+
+	#buildAreaRows(parent) {
+		readAreaList(this.#document.getData()).forEach((area, position) => {
+			this.#withBase([["navigation", "areas", position]], () => {
+				const nameField = createTextField(readViewerText("navigationAreaName"), readViewerText("navigationAreaNumber", [area.index]), this.#bind((text) => {
+					this.#document.change("navigationAreaName", this.#writeAll(this.#document.getData(), ["name"], text.trim() !== "" ? text.trim() : undefined));
+					return true;
+				}));
+				const removeButton = createButton({ icon: "trash", title: readViewerText("removeNavigationArea"), className: "removeLayer", click: () => this.#removeArea(area.index) });
+				this.#addRow(parent, "navigationAreaName", [nameField.element, removeButton], { refresh: () => nameField.setValue(this.#readShared(["name"], "")) });
+				this.#addNumber(parent, "navigationAreaCost", ["cost"], { defaultValue: 1, minimum: 0.01, step: 0.1, digitCount: 2, isLimited: true });
+				this.#addToggle(parent, "navigationAreaBlocked", ["isBlocked"]);
+			});
+		});
+		this.#addButtons(parent, [{ icon: "plus", text: readViewerText("addNavigationArea"), click: () => this.#addArea() }]);
+	}
+
+	#addArea() {
+		const data = this.#document.getData();
+		const areaList = readAreaList(data);
+		let index = 2; // 1 은 보통 땅이다.
+		while (areaList.some((area) => area.index === index)) {
+			index += 1;
+		}
+		if (index < NAVIGATION3D_MAXIMUM_AREAS) {
+			this.#document.change("addNavigationArea", writeValue(data, ["navigation", "areas"], [...areaList, { index: index, name: readViewerText("navigationAreaNumber", [index]), cost: 2 }]));
+		}
+	}
+
+	//==============================================================================
+	// 구역 빼기. (그 구역을 쓰던 물체는 보통 땅으로, 상자는 못 걷는 곳으로)
+	//==============================================================================
+	#removeArea(index) {
+		const data = this.#document.getData();
+		const areaList = readAreaList(data).filter((area) => area.index !== index);
+		const objects = readList(data, "objects").map((object) => {
+			let result = object;
+			if (object.navigation !== undefined && object.navigation.area === index) {
+				const { area, ...rest } = object.navigation;
+				result = { ...result, navigation: rest };
+			}
+			if (object.navigationVolume !== undefined && object.navigationVolume.area === index) {
+				result = { ...result, navigationVolume: { ...object.navigationVolume, area: 0 } };
+			}
+			return result;
+		});
+		this.#document.change("removeNavigationArea", writeValue({ ...data, objects: objects }, ["navigation", "areas"], areaList.length > 0 ? areaList : undefined));
+	}
 }
 
 
@@ -1762,6 +1975,13 @@ function parseDataText(text) {
 
 function composeDataText(value) {
 	return typeof value === "string" && parseDataText(value) === value ? value : System.JSON.stringify(value);
+}
+
+//==============================================================================
+// 씬에 적힌 길 찾기 구역들.
+//==============================================================================
+function readAreaList(data) {
+	return data.navigation !== undefined && data.navigation !== null ? readList(data.navigation, "areas") : [];
 }
 
 //==============================================================================

@@ -1,0 +1,336 @@
+{
+	"kind": "scene3d",
+	"version": 1,
+	"name": "Collision Level",
+	"navigation": {
+		"agentRadius": 0.4,
+		"agentHeight": 1.8,
+		"stepHeight": 0.35,
+		"slopeLimit": 0.8,
+		"cellSize": 0.25,
+		"tileSize": 48,
+		"areas": [
+			{
+				"index": 2,
+				"name": "mud",
+				"cost": 3
+			},
+			{
+				"index": 3,
+				"name": "door",
+				"isBlocked": true
+			}
+		]
+	},
+	"objects": [
+		{
+			"name": "ground",
+			"position": [-4, -3, -6],
+			"terrain": {
+				"file": "terraindata.bin",
+				"layers": [
+					{},
+					{},
+					{},
+					{}
+				]
+			},
+			"collider": {
+				"friction": 0.9
+			}
+		},
+		{
+			"name": "woods",
+			"parent": "ground",
+			"foliage": {
+				"file": "foliagedata.bin",
+				"types": [
+					{
+						"levels": [
+							{
+								"mesh": {
+									"type": "crossPlane"
+								}
+							}
+						],
+						"collider": {
+							"type": "capsule",
+							"radius": 0.25,
+							"height": 4
+						}
+					},
+					{
+						"levels": [
+							{
+								"mesh": {
+									"type": "grassTuft"
+								}
+							}
+						]
+					},
+					{
+						"levels": [
+							{
+								"mesh": {
+									"type": "crossPlane"
+								}
+							}
+						],
+						"collider": {
+							"type": "box",
+							"size": [0.8, 0.6, 1],
+							"restitution": 0.25
+						}
+					}
+				]
+			}
+		},
+		{
+			"name": "floor",
+			"mesh": {
+				"type": "box",
+				"width": 24,
+				"height": 1,
+				"depth": 24
+			},
+			"position": [-30, 9.5, 0],
+			"collider": {}
+		},
+		{
+			"name": "ramp",
+			"mesh": {
+				"type": "box",
+				"width": 4,
+				"height": 0.5,
+				"depth": 8
+			},
+			"position": [-34, 11, 4],
+			"rotation": [-0.19866933079506122, 0, 0, 0.9800665778412416],
+			"collider": {}
+		},
+		{
+			"name": "ball",
+			"mesh": {
+				"type": "sphere",
+				"radius": 0.75
+			},
+			"position": [-28, 10.75, 3],
+			"scale": [1.5, 1.5, 1.5],
+			"collider": {
+				"restitution": 0.5
+			}
+		},
+		{
+			"name": "egg",
+			"mesh": {
+				"type": "sphere"
+			},
+			"position": [-25, 11, 3],
+			"rotation": [0, 0.34289780745545134, 0, 0.9393727128473789],
+			"scale": [1.5, 3, 1],
+			"collider": {}
+		},
+		{
+			"name": "pill",
+			"mesh": {
+				"type": "capsule",
+				"radius": 0.4,
+				"length": 1.2
+			},
+			"position": [-22, 11, 3],
+			"scale": [1, 1.5, 1],
+			"collider": {}
+		},
+		{
+			"name": "column",
+			"mesh": {
+				"type": "cylinder",
+				"radiusTop": 0.4,
+				"radiusBottom": 0.7,
+				"height": 4
+			},
+			"position": [-36, 12, -6],
+			"collider": {}
+		},
+		{
+			"name": "ring",
+			"mesh": {
+				"type": "torus",
+				"radius": 1.5,
+				"tube": 0.4
+			},
+			"position": [-32, 12, -6],
+			"rotation": [0, 0.5226872289306592, 0, 0.8525245220595057],
+			"collider": {}
+		},
+		{
+			"name": "sheet",
+			"mesh": {
+				"type": "plane",
+				"width": 3,
+				"depth": 3
+			},
+			"position": [-28, 12, -6],
+			"collider": {
+				"isDoubleSided": true
+			}
+		},
+		{
+			"name": "stretch",
+			"position": [-24, 10, -6],
+			"scale": [2, 1, 0.5]
+		},
+		{
+			"name": "skewed",
+			"parent": "stretch",
+			"mesh": {
+				"type": "box"
+			},
+			"position": [0, 0.8, 0],
+			"rotation": [0, 0.29552020666133955, 0, 0.955336489125606],
+			"collider": {}
+		},
+		{
+			"name": "skewedPill",
+			"parent": "stretch",
+			"mesh": {
+				"type": "capsule"
+			},
+			"position": [1.5, 0.8, 0],
+			"rotation": [0, 0.29552020666133955, 0, 0.955336489125606],
+			"collider": {
+				"type": "capsule"
+			}
+		},
+		{
+			"name": "mirror",
+			"position": [-38, 10, 6],
+			"scale": [-1.25, 1.25, 1.25],
+			"rotation": [0, 0.19866933079506122, 0, 0.9800665778412416]
+		},
+		{
+			"name": "statue",
+			"parent": "mirror",
+			"model": "skinnedqueue.glb",
+			"fit": {
+				"size": 2.5,
+				"axis": "height"
+			},
+			"collider": {}
+		},
+		{
+			"name": "statueHull",
+			"model": "skinnedqueue.glb",
+			"fit": {
+				"size": 2
+			},
+			"position": [-20, 10, -8],
+			"rotation": [0, 0.8912073600614354, 0, 0.4535961214255773],
+			"collider": {
+				"type": "convexHull",
+				"maximumVertices": 16
+			}
+		},
+		{
+			"name": "statueBox",
+			"model": "skinnedqueue.glb",
+			"position": [-20, 10, 8],
+			"collider": {
+				"type": "box"
+			}
+		},
+		{
+			"name": "statuePill",
+			"model": "skinnedqueue.glb",
+			"position": [-20, 10, 0],
+			"scale": [0.5, 0.5, 0.5],
+			"collider": {
+				"type": "capsule"
+			}
+		},
+		{
+			"name": "trigger",
+			"position": [-30, 11, 0],
+			"collider": {
+				"type": "box",
+				"size": [2, 2, 2],
+				"isSensor": true,
+				"categoryBits": 4,
+				"maskBits": 3,
+				"groupIndex": -2
+			}
+		},
+		{
+			"name": "off",
+			"mesh": {
+				"type": "box"
+			},
+			"position": [-30, 14, 0],
+			"collider": {
+				"type": "none",
+				"size": [2, 2, 2]
+			}
+		},
+		{
+			"name": "plain",
+			"mesh": {
+				"type": "box"
+			},
+			"position": [-32, 14, 0]
+		},
+		{
+			"name": "hutA",
+			"prefab": "hut.scene3d.json",
+			"position": [-26, 10, 8],
+			"rotation": [0, 0.24740395925452294, 0, 0.9689124217106447]
+		},
+		{
+			"name": "hutB",
+			"prefab": "hut.scene3d.json",
+			"position": [-38, 10, -9],
+			"scale": [0.8, 1.2, 0.8],
+			"navigation": {
+				"area": 2
+			}
+		},
+		{
+			"name": "hutGhost",
+			"prefab": "hut.scene3d.json",
+			"position": [-32, 10, 9],
+			"collider": {
+				"type": "none"
+			}
+		},
+		{
+			"name": "mud",
+			"position": [-29, 10, -3],
+			"rotation": [0, 0.14943813247359922, 0, 0.9887710779360422],
+			"navigationVolume": {
+				"size": [5, 1, 2],
+				"area": 2
+			}
+		},
+		{
+			"name": "pit",
+			"position": [-24, 10, 0],
+			"navigationVolume": {
+				"center": [0, 0.25, 0],
+				"size": [2, 1, 2]
+			}
+		},
+		{
+			"name": "canopy",
+			"mesh": {
+				"type": "box",
+				"width": 6,
+				"height": 0.2,
+				"depth": 6
+			},
+			"position": [-34, 11.2, -1],
+			"collider": {},
+			"navigation": {
+				"isIgnored": true
+			}
+		}
+	]
+}

@@ -1,0 +1,47 @@
+{
+	"kind": "scene3d",
+	"version": 1,
+	"name": "Hero",
+	"colorSpace": "linear",
+	"objects": [
+		{
+			"name": "body",
+			"mesh": {
+				"type": "capsule",
+				"radius": 0.4,
+				"length": 1,
+				"capSegments": 8,
+				"radialSegments": 24
+			},
+			"material": "suit",
+			"position": [0, 0.9, 0]
+		},
+		{
+			"name": "visor",
+			"mesh": {
+				"type": "roundedBox",
+				"width": 0.52,
+				"height": 0.22,
+				"depth": 0.3,
+				"segments": 2,
+				"radius": 0.06
+			},
+			"material": "visor",
+			"position": [0, 1.35, 0.26]
+		}
+	],
+	"materials": [
+		{
+			"name": "suit",
+			"type": "lit",
+			"baseColorFactor": [0.045, 0.2, 0.68],
+			"roughnessFactor": 0.5
+		},
+		{
+			"name": "visor",
+			"type": "lit",
+			"baseColorFactor": [0.01, 0.014, 0.025],
+			"roughnessFactor": 0.15
+		}
+	]
+}

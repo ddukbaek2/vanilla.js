@@ -52,6 +52,7 @@ src/            Engine source
 	graphics3d/   3D graphics (toon 3D in toon/)
 	physics3d/    3D rigid body physics and the character controller
 	navigation3d/ 3D navigation mesh and crowd
+	scenecollision3d/ Collision and pathfinding of 3D scene files
 	game/ misc/   Game helper features
 	resource/     Asset loader
 	web/          Browser integration

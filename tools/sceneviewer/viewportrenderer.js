@@ -52,6 +52,19 @@ void main() {
 	gl_Position = viewProjectionMatrix * modelMatrix * vec4(vertexPosition, 1.0);
 }
 `;
+// 그려진 면과 겹치는 선이 끊기지 않게 눈 쪽으로 조금 당긴다. (화면의 자리는 그대로)
+const SHAPE_VERTEXSHADER_SOURCE = `#version 300 es
+layout(location = 0) in vec3 vertexPosition;
+uniform mat4 viewProjectionMatrix;
+uniform mat4 modelMatrix;
+uniform vec3 eyePosition;
+void main() {
+	vec3 worldPosition = (modelMatrix * vec4(vertexPosition, 1.0)).xyz;
+	bool isPerspective = viewProjectionMatrix[0][3] != 0.0 || viewProjectionMatrix[1][3] != 0.0 || viewProjectionMatrix[2][3] != 0.0;
+	gl_Position = viewProjectionMatrix * vec4(isPerspective ? mix(eyePosition, worldPosition, 0.997) : worldPosition, 1.0);
+	gl_Position.z -= isPerspective ? 0.0 : 0.0005;
+}
+`;
 const FLAT_FRAGMENTSHADER_SOURCE = `#version 300 es
 precision mediump float;
 uniform vec4 flatColor;
@@ -92,6 +105,7 @@ void main() {
 }
 `;
 const TERRAIN_MESH_LIMIT = 8; // 테두리와 뼈대 선에 쓰는 지형의 버퍼 수. (고칠 때마다 새 자리라 오래된 것부터 지운다)
+const HIDDEN_SHAPE_OPACITY = 0.16; // 장면에 가린 충돌 선의 진하기.
 const SELECTED_COLOR = [1, 0, 0, 1]; // 가림 그림의 빨강 칸은 고른 것, 초록 칸은 그 자식.
 const CHILD_COLOR = [0, 1, 0, 1];
 
@@ -112,6 +126,7 @@ export class ViewportRenderer {
 	/** @private @type { SkinnedModelRenderer | null } */ #modelRenderer; // 처음 쓸 때 짓는다.
 	/** @private @type { WebGLVertexArrayObject } */ #emptyVertexArray;
 	/** @private @type { object | null } */ #maskTarget; // { framebuffer, texture, width, height }.
+	/** @private @type { Map<Float32Array, object> } */ #shapeTable; // 충돌 모양과 길 찾기 메시의 꼭짓점 → 올린 버퍼. (한 프레임 쓰지 않으면 지운다)
 
 	/**
 	 * @param { WebGL2RenderingContext } webGL2RenderingContext - 렌더링 컨텍스트.
@@ -125,6 +140,7 @@ export class ViewportRenderer {
 		this.#modelRenderer = null;
 		this.#emptyVertexArray = webGL2RenderingContext.createVertexArray();
 		this.#maskTarget = null;
+		this.#shapeTable = new System.Map();
 	}
 
 	//==============================================================================
@@ -198,6 +214,78 @@ export class ViewportRenderer {
 		webGL2RenderingContext.enable(webGL2RenderingContext.BLEND);
 		webGL2RenderingContext.blendEquation(webGL2RenderingContext.FUNC_ADD);
 		webGL2RenderingContext.blendFuncSeparate(webGL2RenderingContext.SRC_ALPHA, webGL2RenderingContext.ONE_MINUS_SRC_ALPHA, webGL2RenderingContext.ONE, webGL2RenderingContext.ONE_MINUS_SRC_ALPHA);
+	}
+
+	//==============================================================================
+	// 충돌 모양과 길 찾기 메시. (지금 묶인 프레임버퍼에, 장면에 가린 선은 옅게)
+	//==============================================================================
+	/**
+	 * @param { Array<object> } itemList - { positions (세 수씩), matrix, color, isFilled (세모로, 아니면 두 점씩 선으로) }.
+	 * @param { object } frame - 보는 카메라. ({ viewProjection, eye })
+	 * @param { boolean } isDepthUsed - 장면의 깊이에 가리는지. (뼈대 선 보기에는 깊이가 없다)
+	 */
+	drawShapes(itemList, frame, isDepthUsed) {
+		const webGL2RenderingContext = this.#webGL2RenderingContext;
+		const usedSet = new System.Set(itemList.map((item) => item.positions));
+		for (const [positions, entry] of this.#shapeTable) {
+			if (!usedSet.has(positions)) {
+				webGL2RenderingContext.deleteVertexArray(entry.vertexArray);
+				webGL2RenderingContext.deleteBuffer(entry.buffer);
+				this.#shapeTable.delete(positions);
+			}
+		}
+		if (itemList.length === 0) {
+			return;
+		}
+		const readLocation = this.#useProgram("shape", SHAPE_VERTEXSHADER_SOURCE, FLAT_FRAGMENTSHADER_SOURCE);
+		webGL2RenderingContext.uniformMatrix4fv(readLocation("viewProjectionMatrix"), false, new System.Float32Array(frame.viewProjection));
+		webGL2RenderingContext.uniform3fv(readLocation("eyePosition"), frame.eye);
+		const matrixLocation = readLocation("modelMatrix");
+		const colorLocation = readLocation("flatColor");
+		webGL2RenderingContext.disable(webGL2RenderingContext.CULL_FACE);
+		webGL2RenderingContext.depthMask(false);
+		this.#enableBlend();
+		const drawPass = (opacity, isLineOnly) => {
+			for (const item of itemList) {
+				if (isLineOnly && item.isFilled) {
+					continue;
+				}
+				const entry = this.#readShape(item.positions);
+				webGL2RenderingContext.uniformMatrix4fv(matrixLocation, false, item.matrix);
+				webGL2RenderingContext.uniform4f(colorLocation, item.color[0], item.color[1], item.color[2], item.color[3] * opacity);
+				webGL2RenderingContext.bindVertexArray(entry.vertexArray);
+				webGL2RenderingContext.drawArrays(item.isFilled ? webGL2RenderingContext.TRIANGLES : webGL2RenderingContext.LINES, 0, entry.vertexCount);
+			}
+		};
+		if (isDepthUsed) {
+			webGL2RenderingContext.enable(webGL2RenderingContext.DEPTH_TEST);
+			webGL2RenderingContext.depthFunc(webGL2RenderingContext.GREATER);
+			drawPass(HIDDEN_SHAPE_OPACITY, true);
+			webGL2RenderingContext.depthFunc(webGL2RenderingContext.LEQUAL);
+		}
+		else {
+			webGL2RenderingContext.disable(webGL2RenderingContext.DEPTH_TEST);
+		}
+		drawPass(1, false);
+		webGL2RenderingContext.bindVertexArray(null);
+		webGL2RenderingContext.disable(webGL2RenderingContext.BLEND);
+		webGL2RenderingContext.depthMask(true);
+	}
+
+	#readShape(positions) {
+		let entry = this.#shapeTable.get(positions);
+		if (entry === undefined) {
+			const webGL2RenderingContext = this.#webGL2RenderingContext;
+			entry = { vertexArray: webGL2RenderingContext.createVertexArray(), buffer: webGL2RenderingContext.createBuffer(), vertexCount: positions.length / 3 };
+			webGL2RenderingContext.bindVertexArray(entry.vertexArray);
+			webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, entry.buffer);
+			webGL2RenderingContext.bufferData(webGL2RenderingContext.ARRAY_BUFFER, positions, webGL2RenderingContext.STATIC_DRAW);
+			webGL2RenderingContext.enableVertexAttribArray(0);
+			webGL2RenderingContext.vertexAttribPointer(0, 3, webGL2RenderingContext.FLOAT, false, 0, 0);
+			webGL2RenderingContext.bindBuffer(webGL2RenderingContext.ARRAY_BUFFER, null);
+			this.#shapeTable.set(positions, entry);
+		}
+		return entry;
 	}
 
 	//==============================================================================

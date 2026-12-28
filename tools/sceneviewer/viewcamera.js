@@ -29,7 +29,7 @@ export class ViewCamera {
 	//==============================================================================
 	/** @private @type { SceneDocument } */ #document;
 	/** @private @type { string | null } */ #cameraName; // 움직이는 문서의 카메라. (자유 시점이면 null)
-	/** @private @type { object } */ #freeView; // { target, distance, azimuth, elevation, isOrthographic, orthographicHeight, fieldOfView }.
+	/** @private @type { object } */ #freeView; // { target, distance, azimuth, elevation, isOrthographic, orthographicHeight, fieldOfView, nearDistance (정한 때만) }.
 	/** @private @type { object | null } */ #movement; // { from, to, elapsed }.
 	/** @private @type { object } */ #frame; // 마지막으로 그린 카메라.
 
@@ -204,6 +204,9 @@ export class ViewCamera {
 			settings.farDistance = System.Math.max(settings.farDistance !== null ? settings.farDistance : 0, view.distance * 12);
 			settings.nearDistance = System.Math.min(settings.nearDistance !== null ? settings.nearDistance : view.distance * 0.01, view.distance * 0.05);
 			settings.nearDistance = System.Math.max(settings.nearDistance, settings.farDistance * 0.00002);
+			if (view.nearDistance !== undefined) {
+				settings.nearDistance = view.nearDistance; // 걸어 보기. (벽에 바짝 붙는다)
+			}
 		}
 		return settings;
 	}

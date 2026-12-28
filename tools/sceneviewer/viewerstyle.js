@@ -94,6 +94,15 @@ h1, h2, h3, p, dl, dd { margin: 0; }
 .viewBar .button[aria-pressed=true] { color: var(--gold); }
 .viewBar .leaveButton { background: var(--gold); color: var(--goldText); font-weight: 600; }
 .viewBar .leaveButton:hover { background: #ecca7f; }
+.walkLayer { position: absolute; inset: 0; z-index: 4; touch-action: none; cursor: crosshair; }
+.walkLayer[hidden], .bakeBar[hidden] { display: none; }
+.walkHint { position: absolute; left: 50%; top: 10px; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; max-width: calc(100% - 24px); padding: 5px 6px 5px 12px; background: rgba(26,26,27,0.86); border-radius: 8px; }
+.isWalking .viewBar, .isWalking .animationBar { display: none; }
+.bakeBar { position: absolute; left: 50%; bottom: 66px; transform: translateX(-50%); z-index: 3; display: flex; align-items: center; gap: 10px; padding: 5px 6px 5px 12px; background: rgba(26,26,27,0.92); border-radius: 8px; white-space: nowrap; }
+.bakeText { font-variant-numeric: tabular-nums; }
+.bakeTrack { width: 140px; height: 4px; border-radius: 2px; background: var(--edge); overflow: hidden; }
+.bakeAmount { height: 100%; width: 0; background: var(--gold); }
+.inspectorDetail.isError { color: #ff9d8a; white-space: normal; }
 .animationBar { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); display: flex; align-items: center; gap: 8px; width: min(820px, calc(100% - 24px)); height: 44px; padding: 0 10px; background: rgba(26,26,27,0.92); border-radius: 8px; }
 .animationName { max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--quiet); }
 .animationBar .selectField { width: 128px; flex: none; }

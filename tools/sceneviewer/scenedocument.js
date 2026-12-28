@@ -1258,6 +1258,12 @@ export class SceneDocument {
 		if (from.name !== to.name) {
 			scene.setName(to.name !== undefined ? to.name : "");
 		}
+		if (from.navigation !== to.navigation) {
+			scene.setNavigationSettings(null);
+			if (to.navigation !== undefined && to.navigation !== null) {
+				scene.setNavigationSettings(to.navigation);
+			}
+		}
 		for (const section of sectionList) {
 			if (from[section] === to[section]) {
 				continue;

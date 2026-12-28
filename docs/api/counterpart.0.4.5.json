@@ -28439,6 +28439,42 @@
 			"vanilla-engine": {
 				"module": "graphics3d/scene3d",
 				"class": "Scene3D",
+				"name": "read_file_bytes"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/scene3d",
+				"class": "Scene3D",
+				"name": "readFileBytes"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/scene3d",
+				"class": "Scene3D",
+				"name": "get_navigation_settings"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/scene3d",
+				"class": "Scene3D",
+				"name": "getNavigationSettings"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/scene3d",
+				"class": "Scene3D",
+				"name": "set_navigation_settings"
+			},
+			"vanilla.js": {
+				"module": "graphics3d/scene3d",
+				"class": "Scene3D",
+				"name": "setNavigationSettings"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "graphics3d/scene3d",
+				"class": "Scene3D",
 				"name": "get_settings"
 			},
 			"vanilla.js": {
@@ -55359,6 +55395,242 @@
 				"module": "resource/spriteatlas",
 				"class": "SpriteAtlas",
 				"name": "applySearchFrame"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "scenecollision3d/scenenavigation3d",
+				"class": "SceneNavigation3D"
+			},
+			"vanilla.js": {
+				"module": "scenecollision3d/scenenavigation3d",
+				"class": "SceneNavigation3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "scenecollision3d/scenenavigation3d",
+				"class": "SceneNavigation3D",
+				"name": "new"
+			},
+			"vanilla.js": {
+				"module": "scenecollision3d/scenenavigation3d",
+				"class": "SceneNavigation3D",
+				"name": "constructor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "scenecollision3d/scenenavigation3d",
+				"class": "SceneNavigation3D",
+				"name": "synchronize"
+			},
+			"vanilla.js": {
+				"module": "scenecollision3d/scenenavigation3d",
+				"class": "SceneNavigation3D",
+				"name": "synchronize"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "scenecollision3d/scenenavigation3d",
+				"class": "SceneNavigation3D",
+				"name": "get_source"
+			},
+			"vanilla.js": {
+				"module": "scenecollision3d/scenenavigation3d",
+				"class": "SceneNavigation3D",
+				"name": "getSource"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "scenecollision3d/scenenavigation3d",
+				"class": "SceneNavigation3D",
+				"name": "create_settings"
+			},
+			"vanilla.js": {
+				"module": "scenecollision3d/scenenavigation3d",
+				"class": "SceneNavigation3D",
+				"name": "createSettings"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "scenecollision3d/scenenavigation3d",
+				"class": "SceneNavigation3D",
+				"name": "create_query_filter"
+			},
+			"vanilla.js": {
+				"module": "scenecollision3d/scenenavigation3d",
+				"class": "SceneNavigation3D",
+				"name": "createQueryFilter"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "scenecollision3d/scenenavigation3d",
+				"class": "SceneNavigation3D",
+				"name": "build"
+			},
+			"vanilla.js": {
+				"module": "scenecollision3d/scenenavigation3d",
+				"class": "SceneNavigation3D",
+				"name": "build"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "scenecollision3d/scenenavigation3d",
+				"class": "SceneNavigation3D",
+				"name": "store_baked"
+			},
+			"vanilla.js": {
+				"module": "scenecollision3d/scenenavigation3d",
+				"class": "SceneNavigation3D",
+				"name": "storeBaked"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "scenecollision3d/scenenavigation3d",
+				"class": "SceneNavigation3D",
+				"name": "load_baked"
+			},
+			"vanilla.js": {
+				"module": "scenecollision3d/scenenavigation3d",
+				"class": "SceneNavigation3D",
+				"name": "loadBaked"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "scenecollision3d/scenenavigation3d",
+				"class": "SceneNavigation3D",
+				"name": "is_stale"
+			},
+			"vanilla.js": {
+				"module": "scenecollision3d/scenenavigation3d",
+				"class": "SceneNavigation3D",
+				"name": "isStale"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "scenecollision3d/scenenavigation3d",
+				"class": "SceneNavigation3D",
+				"name": "compute_source_hash"
+			},
+			"vanilla.js": {
+				"module": "scenecollision3d/scenenavigation3d",
+				"class": "SceneNavigation3D",
+				"name": "computeSourceHash"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "scenecollision3d/scenephysics3d",
+				"class": "ScenePhysics3D"
+			},
+			"vanilla.js": {
+				"module": "scenecollision3d/scenephysics3d",
+				"class": "ScenePhysics3D"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "scenecollision3d/scenephysics3d",
+				"class": "ScenePhysics3D",
+				"name": "new"
+			},
+			"vanilla.js": {
+				"module": "scenecollision3d/scenephysics3d",
+				"class": "ScenePhysics3D",
+				"name": "constructor"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "scenecollision3d/scenephysics3d",
+				"class": "ScenePhysics3D",
+				"name": "synchronize"
+			},
+			"vanilla.js": {
+				"module": "scenecollision3d/scenephysics3d",
+				"class": "ScenePhysics3D",
+				"name": "synchronize"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "scenecollision3d/scenephysics3d",
+				"class": "ScenePhysics3D",
+				"name": "find_object"
+			},
+			"vanilla.js": {
+				"module": "scenecollision3d/scenephysics3d",
+				"class": "ScenePhysics3D",
+				"name": "findObject"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "scenecollision3d/scenephysics3d",
+				"class": "ScenePhysics3D",
+				"name": "find_foliage_instance"
+			},
+			"vanilla.js": {
+				"module": "scenecollision3d/scenephysics3d",
+				"class": "ScenePhysics3D",
+				"name": "findFoliageInstance"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "scenecollision3d/scenephysics3d",
+				"class": "ScenePhysics3D",
+				"name": "get_body_id"
+			},
+			"vanilla.js": {
+				"module": "scenecollision3d/scenephysics3d",
+				"class": "ScenePhysics3D",
+				"name": "getBodyId"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "scenecollision3d/scenephysics3d",
+				"class": "ScenePhysics3D",
+				"name": "get_body_count"
+			},
+			"vanilla.js": {
+				"module": "scenecollision3d/scenephysics3d",
+				"class": "ScenePhysics3D",
+				"name": "getBodyCount"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "scenecollision3d/scenephysics3d",
+				"class": "ScenePhysics3D",
+				"name": "get_shape_count"
+			},
+			"vanilla.js": {
+				"module": "scenecollision3d/scenephysics3d",
+				"class": "ScenePhysics3D",
+				"name": "getShapeCount"
+			}
+		},
+		{
+			"vanilla-engine": {
+				"module": "scenecollision3d/scenephysics3d",
+				"class": "ScenePhysics3D",
+				"name": "destroy"
+			},
+			"vanilla.js": {
+				"module": "scenecollision3d/scenephysics3d",
+				"class": "ScenePhysics3D",
+				"name": "destroy"
 			}
 		},
 		{

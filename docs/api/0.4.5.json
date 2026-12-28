@@ -157215,6 +157215,577 @@
 			"enums": []
 		},
 		{
+			"name": "scenecollision3d/scenephysics3d",
+			"summary": {
+				"ko": "씬의 충돌을 물리 세계에 넣기. (Scene3D 의 collider 칸마다 정적 몸 하나, 유니티의 Collider 만 단 물체와 같다)",
+				"en": "Puts the collision of a scene into a physics world. (one static body for each collider field of Scene3D, the same as a Unity object with only a Collider)"
+			},
+			"classes": [
+				{
+					"name": "ScenePhysics3D",
+					"summary": {
+						"ko": "씬의 충돌을 물리 세계에 넣기. (Scene3D 의 collider 칸마다 정적 몸 하나, 유니티의 Collider 만 단 물체와 같다)\n- 지은 때 한 번 넣고, 씬을 고친 뒤(물체 옮기기, 지우기, 프리팹 다시 읽기, 지형과 뿌리기 고치기) synchronize 를 부르면 바뀐 물체만 다시 맞춘다.\n  자리나 돌림만 바뀐 것은 몸을 옮기기만 해 모양의 번호가 그대로고, 모양이나 값이 바뀐 것은 다시 짓는다.\n- 모형과 지형을 다 읽은 뒤에 짓는다. (Scene3D.waitUntilReady, 아직 읽지 못한 물체는 빠지고 다음 synchronize 에 들어간다)\n- 심은 것(foliage.types 의 collider)은 심은 칸마다 몸 하나에 하나씩 모양을 단다. 심거나 지운 칸만 다시 짓는다.\n- 광선과 닿음 사건의 모양 번호는 findObject 로 씬의 물체가 된다.\n- 화면에 보이지 않는 물체(isVisible 이 false)도 부딪힌다. 끄려면 collider 의 type 을 none 으로 적는다.\n- 움직이는 물체(동적 몸)는 게임이 짓는다. 이 클래스는 게임이 만든 몸을 건드리지 않는다.",
+						"en": "Puts the collision of a scene into a physics world. (one static body for each collider field of Scene3D, the same as a Unity object with only a Collider)\n- It puts everything in once when created. After changing the scene (moving or removing objects, reloading prefabs, editing terrain and foliage), call synchronize to update only the objects that changed.\n  When only the position or rotation changed, the body is just moved and the shape ids stay the same. When the shape or its values changed, it is built again.\n- Create it after all models and terrains are loaded. (Scene3D.waitUntilReady, objects not loaded yet are left out and go in at the next synchronize)\n- Foliage (collider of foliage.types) gets one body for each foliage cell, with one shape for each instance. Only the cells that were planted or cleared are built again.\n- findObject turns the shape id of a ray or a contact event into the object of the scene.\n- Objects that are not shown (isVisible is false) still collide. To turn collision off, write none as the type of collider.\n- The game creates the objects that move (dynamic bodies). This class does not touch bodies made by the game."
+					},
+					"examples": [
+						{
+							"title": {
+								"ko": "씬의 바닥에 광선 쏘기",
+								"en": "Casting a ray at the ground of the scene"
+							},
+							"code": "import { PhysicsWorld3D, QueryFilter3D, Scene3D, ScenePhysics3D, Vector3, WorldDefinition3D } from \"./vanilla.js\";\n\nconst scene = new Scene3D(document.createElement(\"canvas\").getContext(\"webgl2\"));\nawait scene.addObject({ name: \"floor\", mesh: { type: \"box\", width: 20, height: 1, depth: 20 }, position: [0, -0.5, 0], collider: {} });\nconst world = new PhysicsWorld3D(new WorldDefinition3D());\nconst scenePhysics = new ScenePhysics3D(scene, world);\nconst hit = world.castRayClosest(Vector3.create(0, 5, 0), Vector3.create(0, -10, 0), new QueryFilter3D());\nif (scenePhysics.findObject(hit.shapeId).getName() !== \"floor\") {\n\tthrow new Error(\"the ray should hit the floor\");\n}\nscene.findObject(\"floor\").setSettings({ position: [0, 1.5, 0] });\nscenePhysics.synchronize();\nconst movedHit = world.castRayClosest(Vector3.create(0, 5, 0), Vector3.create(0, -10, 0), new QueryFilter3D());\nif (Math.abs(movedHit.point.y - 2) > 0.001) {\n\tthrow new Error(\"the floor should have moved\");\n}\nscenePhysics.destroy();\nscene.destroy();",
+							"language": "javascript"
+						}
+					],
+					"extends": "Object",
+					"counterpart": {
+						"engine": "vanilla-engine",
+						"module": "scenecollision3d/scenephysics3d",
+						"class": "ScenePhysics3D"
+					},
+					"members": [
+						{
+							"kind": "constructor",
+							"name": "constructor",
+							"signature": "constructor(scene, world)",
+							"params": [
+								{
+									"name": "scene",
+									"type": "Scene3D",
+									"description": {
+										"ko": "씬.",
+										"en": "Scene."
+									}
+								},
+								{
+									"name": "world",
+									"type": "PhysicsWorld3D",
+									"description": {
+										"ko": "넣을 물리 세계.",
+										"en": "The physics world to put it into."
+									}
+								}
+							],
+							"description": {
+								"ko": "생성. (지금 씬의 충돌을 모두 넣는다)",
+								"en": "Creates it. (puts in all the collision of the scene as it is now)"
+							},
+							"since": "0.4.5",
+							"source": "src/scenecollision3d/scenephysics3d.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "scenecollision3d/scenephysics3d",
+								"class": "ScenePhysics3D",
+								"name": "new"
+							}
+						},
+						{
+							"kind": "method",
+							"name": "synchronize",
+							"signature": "synchronize()",
+							"params": [],
+							"returns": {
+								"type": "number",
+								"description": {
+									"ko": "넣거나 옮기거나 뺀 몸의 수. (0 이면 바뀐 것이 없다)",
+									"en": "The number of bodies added, moved, or removed. (0 means nothing changed)"
+								}
+							},
+							"description": {
+								"ko": "씬에 맞추기. (바뀐 물체만 다시 짓는다, 물리의 걸음 사이에 부른다)\n- 지을 수 없는 물체(배율이 0, 납작한 볼록 다면체)가 있으면 그 이름을 적은 오류를 던지고 세계는 앞의 모습 그대로다.",
+								"en": "Matches the world to the scene. (builds only the changed objects again, call it between physics steps)\n- If an object cannot be built (a scale of 0, a flat convex hull), it throws an error that names the object, and the world stays as it was."
+							},
+							"since": "0.4.5",
+							"source": "src/scenecollision3d/scenephysics3d.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "scenecollision3d/scenephysics3d",
+								"class": "ScenePhysics3D",
+								"name": "synchronize"
+							}
+						},
+						{
+							"kind": "method",
+							"name": "findObject",
+							"signature": "findObject(shapeId)",
+							"params": [
+								{
+									"name": "shapeId",
+									"type": "ShapeId3D",
+									"description": {
+										"ko": "모양의 번호.",
+										"en": "The shape id."
+									}
+								}
+							],
+							"returns": {
+								"type": "SceneObject3D | null",
+								"description": {
+									"ko": "물체. (게임이 만든 모양이거나 이미 뺀 것이면 null)",
+									"en": "The object. (null if the game made the shape or it was already removed)"
+								}
+							},
+							"description": {
+								"ko": "모양이 어느 물체의 것인지 찾기. (광선, 닿음과 센서 사건, 캐릭터의 땅)",
+								"en": "Finds which object a shape belongs to. (rays, contact and sensor events, the ground of a character)"
+							},
+							"since": "0.4.5",
+							"source": "src/scenecollision3d/scenephysics3d.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "scenecollision3d/scenephysics3d",
+								"class": "ScenePhysics3D",
+								"name": "find_object"
+							}
+						},
+						{
+							"kind": "method",
+							"name": "findFoliageInstance",
+							"signature": "findFoliageInstance(shapeId)",
+							"params": [
+								{
+									"name": "shapeId",
+									"type": "ShapeId3D",
+									"description": {
+										"ko": "모양의 번호.",
+										"en": "The shape id."
+									}
+								}
+							],
+							"returns": {
+								"type": "number | null",
+								"description": {
+									"ko": "심은 것의 번호. (심은 것이 아니면 null)",
+									"en": "The id of the foliage instance. (null if it is not foliage)"
+								}
+							},
+							"description": {
+								"ko": "모양이 심은 것 가운데 어느 것인지 찾기. (FoliageData 의 번호, 나무를 베어 낼 때 removeInstances 에 준다)",
+								"en": "Finds which foliage instance a shape is. (the id in FoliageData, pass it to removeInstances when cutting down a tree)"
+							},
+							"since": "0.4.5",
+							"source": "src/scenecollision3d/scenephysics3d.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "scenecollision3d/scenephysics3d",
+								"class": "ScenePhysics3D",
+								"name": "find_foliage_instance"
+							}
+						},
+						{
+							"kind": "method",
+							"name": "getBodyId",
+							"signature": "getBodyId(name)",
+							"params": [
+								{
+									"name": "name",
+									"type": "string",
+									"description": {
+										"ko": "물체의 이름.",
+										"en": "Name of the object."
+									}
+								}
+							],
+							"returns": {
+								"type": "BodyId3D | null",
+								"description": {
+									"ko": "몸의 번호. (충돌이 없거나 뿌리기면 null)",
+									"en": "The body id. (null if there is no collision or it is foliage)"
+								}
+							},
+							"description": {
+								"ko": "물체의 몸 반환. (이 클래스가 넣은 정적 몸)",
+								"en": "Returns the body of an object. (the static body this class put in)"
+							},
+							"since": "0.4.5",
+							"source": "src/scenecollision3d/scenephysics3d.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "scenecollision3d/scenephysics3d",
+								"class": "ScenePhysics3D",
+								"name": "get_body_id"
+							}
+						},
+						{
+							"kind": "method",
+							"name": "getBodyCount",
+							"signature": "getBodyCount()",
+							"params": [],
+							"returns": {
+								"type": "number",
+								"description": {
+									"ko": "몸의 수. (뿌리기는 심은 칸마다 하나)",
+									"en": "The number of bodies. (foliage has one for each foliage cell)"
+								}
+							},
+							"description": {
+								"ko": "넣은 몸의 수 반환.",
+								"en": "Returns the number of bodies put in."
+							},
+							"since": "0.4.5",
+							"source": "src/scenecollision3d/scenephysics3d.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "scenecollision3d/scenephysics3d",
+								"class": "ScenePhysics3D",
+								"name": "get_body_count"
+							}
+						},
+						{
+							"kind": "method",
+							"name": "getShapeCount",
+							"signature": "getShapeCount()",
+							"params": [],
+							"returns": {
+								"type": "number",
+								"description": {
+									"ko": "모양의 수. (심은 것은 하나마다 하나)",
+									"en": "The number of shapes. (foliage has one for each instance)"
+								}
+							},
+							"description": {
+								"ko": "넣은 모양의 수 반환.",
+								"en": "Returns the number of shapes put in."
+							},
+							"since": "0.4.5",
+							"source": "src/scenecollision3d/scenephysics3d.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "scenecollision3d/scenephysics3d",
+								"class": "ScenePhysics3D",
+								"name": "get_shape_count"
+							}
+						},
+						{
+							"kind": "method",
+							"name": "destroy",
+							"signature": "destroy()",
+							"params": [],
+							"description": {
+								"ko": "넣은 몸을 모두 빼기. (씬과 세계는 그대로다)",
+								"en": "Removes all the bodies that were put in. (the scene and the world stay as they are)"
+							},
+							"since": "0.4.5",
+							"source": "src/scenecollision3d/scenephysics3d.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "scenecollision3d/scenephysics3d",
+								"class": "ScenePhysics3D",
+								"name": "destroy"
+							}
+						}
+					]
+				}
+			],
+			"functions": [],
+			"enums": []
+		},
+		{
+			"name": "scenecollision3d/scenenavigation3d",
+			"summary": {
+				"ko": "씬에서 길 찾기 메시 굽기와 읽기. (유니티의 NavMeshSurface, 언리얼의 Nav Mesh Bounds 자리)",
+				"en": "Bakes and loads a navigation mesh from a scene. (the place of NavMeshSurface in Unity and Nav Mesh Bounds in Unreal)"
+			},
+			"classes": [
+				{
+					"name": "SceneNavigation3D",
+					"summary": {
+						"ko": "씬에서 길 찾기 메시 굽기와 읽기. (유니티의 NavMeshSurface, 언리얼의 Nav Mesh Bounds 자리)\n- 물리와 같은 충돌 모양으로 원본을 채운다. 센서와, navigation.isIgnored 를 켠 물체는 뺀다.\n- 굽는 설정과 구역의 비용은 씬 파일의 navigation 에 적는다. 물체의 navigation.area 는 그 윗면의 구역 값이고, navigationVolume 은 안에 든 면의 구역을 바꾸는 상자다. (0 이면 막는다)\n- 게임은 구워 둔 파일을 loadBaked 로 읽어 굽지 않고 시작한다. 구운 뒤에 맵이 바뀌었는지는 isStale 이 안다. (구울 때의 지문이 씬 파일에 적혀 있다)\n- 게임 중에 맵이 바뀌면 synchronize 를 부르고 getSource().takeChangedBounds() 를 NavigationMeshBuilder3D 에 주어 바뀐 타일만 다시 굽는다.",
+						"en": "Bakes and loads a navigation mesh from a scene. (the place of NavMeshSurface in Unity and Nav Mesh Bounds in Unreal)\n- It fills the source with the same collision shapes as physics. Sensors and objects with navigation.isIgnored turned on are left out.\n- The bake settings and the area costs are written in navigation of the scene file. navigation.area of an object is the area value of its top surfaces, and navigationVolume is a box that changes the area of the surfaces inside it. (0 blocks them)\n- The game loads the baked file with loadBaked and starts without baking. isStale tells whether the map changed after baking. (the fingerprint at bake time is written in the scene file)\n- When the map changes during the game, call synchronize and pass getSource().takeChangedBounds() to NavigationMeshBuilder3D to bake only the changed tiles again."
+					},
+					"examples": [
+						{
+							"title": {
+								"ko": "씬을 굽고, 구운 것을 파일로 두고, 다시 읽어 길 찾기",
+								"en": "Baking a scene, keeping the result as a file, and loading it again to find a path"
+							},
+							"code": "import { NavigationPathStatus3D, Scene3D, SceneNavigation3D, Vector3 } from \"./vanilla.js\";\n\nconst scene = new Scene3D(document.createElement(\"canvas\").getContext(\"webgl2\"));\nscene.setNavigationSettings({ agentRadius: 0.4, cellSize: 0.2 });\nawait scene.addObject({ name: \"floor\", mesh: { type: \"box\", width: 20, height: 1, depth: 20 }, position: [0, -0.5, 0], collider: {} });\nawait scene.addObject({ name: \"wall\", mesh: { type: \"box\", width: 1, height: 3, depth: 12 }, position: [0, 1.5, 0], collider: {} });\nconst navigation = new SceneNavigation3D(scene);\nnavigation.storeBaked(navigation.build(), \"room.navigation\");\nconst mesh = await navigation.loadBaked();\nconst path = mesh.findPath(Vector3.create(-5, 0, 0), Vector3.create(5, 0, 0), navigation.createQueryFilter());\nif (navigation.isStale() || path.status !== NavigationPathStatus3D.complete) {\n\tthrow new Error(\"the baked mesh should be fresh and give a path around the wall\");\n}\nscene.findObject(\"wall\").setSettings({ position: [3, 1.5, 0] });\nif (!navigation.isStale()) {\n\tthrow new Error(\"the baked mesh should be stale after the wall moved\");\n}\nscene.destroy();",
+							"language": "javascript"
+						}
+					],
+					"extends": "Object",
+					"counterpart": {
+						"engine": "vanilla-engine",
+						"module": "scenecollision3d/scenenavigation3d",
+						"class": "SceneNavigation3D"
+					},
+					"members": [
+						{
+							"kind": "constructor",
+							"name": "constructor",
+							"signature": "constructor(scene)",
+							"params": [
+								{
+									"name": "scene",
+									"type": "Scene3D",
+									"description": {
+										"ko": "씬.",
+										"en": "Scene."
+									}
+								}
+							],
+							"description": {
+								"ko": "생성. (원본은 처음 쓸 때 채운다, 구운 파일만 읽는 게임은 모양을 짓지 않는다)",
+								"en": "Creates it. (the source is filled the first time it is used, so a game that only loads the baked file does not build any shapes)"
+							},
+							"since": "0.4.5",
+							"source": "src/scenecollision3d/scenenavigation3d.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "scenecollision3d/scenenavigation3d",
+								"class": "SceneNavigation3D",
+								"name": "new"
+							}
+						},
+						{
+							"kind": "method",
+							"name": "synchronize",
+							"signature": "synchronize()",
+							"params": [],
+							"returns": {
+								"type": "number",
+								"description": {
+									"ko": "넣거나 옮기거나 뺀 무리의 수. (0 이면 바뀐 것이 없다)",
+									"en": "The number of groups added, moved, or removed. (0 means nothing changed)"
+								}
+							},
+							"description": {
+								"ko": "원본을 씬에 맞추기. (바뀐 물체만 다시 넣는다, 바뀐 자리는 원본의 takeChangedBounds 에 쌓인다)\n- 지을 수 없는 물체가 있으면 그 이름을 적은 오류를 던지고 원본은 앞의 모습 그대로다.",
+								"en": "Matches the source to the scene. (puts in only the changed objects again, the changed places are gathered in takeChangedBounds of the source)\n- If an object cannot be built, it throws an error that names the object, and the source stays as it was."
+							},
+							"since": "0.4.5",
+							"source": "src/scenecollision3d/scenenavigation3d.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "scenecollision3d/scenenavigation3d",
+								"class": "SceneNavigation3D",
+								"name": "synchronize"
+							}
+						},
+						{
+							"kind": "method",
+							"name": "getSource",
+							"signature": "getSource()",
+							"params": [],
+							"returns": {
+								"type": "NavigationMeshSource3D",
+								"description": {
+									"ko": "원본. (부를 때마다 씬에 맞춘다)",
+									"en": "The source. (matched to the scene at every call)"
+								}
+							},
+							"description": {
+								"ko": "원본 반환. (씬에 맞춘 것, NavigationMeshBuilder3D 에 준다. 게임이 제 것을 더 넣어도 된다)",
+								"en": "Returns the source. (matched to the scene, pass it to NavigationMeshBuilder3D. The game may add its own to it)"
+							},
+							"since": "0.4.5",
+							"source": "src/scenecollision3d/scenenavigation3d.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "scenecollision3d/scenenavigation3d",
+								"class": "SceneNavigation3D",
+								"name": "get_source"
+							}
+						},
+						{
+							"kind": "method",
+							"name": "createSettings",
+							"signature": "createSettings()",
+							"params": [],
+							"returns": {
+								"type": "NavigationMeshSettings3D",
+								"description": {
+									"ko": "새 설정.",
+									"en": "New settings."
+								}
+							},
+							"description": {
+								"ko": "굽는 설정 만들기. (씬 파일의 navigation, 적지 않은 칸은 NavigationMeshSettings3D 의 처음 값)",
+								"en": "Creates the bake settings. (navigation of the scene file, fields not written have the initial values of NavigationMeshSettings3D)"
+							},
+							"since": "0.4.5",
+							"source": "src/scenecollision3d/scenenavigation3d.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "scenecollision3d/scenenavigation3d",
+								"class": "SceneNavigation3D",
+								"name": "create_settings"
+							}
+						},
+						{
+							"kind": "method",
+							"name": "createQueryFilter",
+							"signature": "createQueryFilter()",
+							"params": [],
+							"returns": {
+								"type": "NavigationQueryFilter3D",
+								"description": {
+									"ko": "새 필터.",
+									"en": "A new filter."
+								}
+							},
+							"description": {
+								"ko": "찾기 필터 만들기. (씬 파일의 navigation.areas 의 비용과 막기를 건 것)",
+								"en": "Creates a query filter. (with the costs and blocking of navigation.areas of the scene file)"
+							},
+							"since": "0.4.5",
+							"source": "src/scenecollision3d/scenenavigation3d.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "scenecollision3d/scenenavigation3d",
+								"class": "SceneNavigation3D",
+								"name": "create_query_filter"
+							}
+						},
+						{
+							"kind": "method",
+							"name": "build",
+							"signature": "build()",
+							"params": [],
+							"returns": {
+								"type": "NavigationMesh3D",
+								"description": {
+									"ko": "구운 메시.",
+									"en": "The baked mesh."
+								}
+							},
+							"description": {
+								"ko": "한 번에 굽기. (큰 맵은 화면이 멈추니 NavigationMeshBuilder3D 로 나눠 굽는다)",
+								"en": "Bakes all at once. (a large map freezes the screen, so bake it in parts with NavigationMeshBuilder3D)"
+							},
+							"since": "0.4.5",
+							"source": "src/scenecollision3d/scenenavigation3d.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "scenecollision3d/scenenavigation3d",
+								"class": "SceneNavigation3D",
+								"name": "build"
+							}
+						},
+						{
+							"kind": "method",
+							"name": "storeBaked",
+							"signature": "storeBaked(mesh, file = null)",
+							"params": [
+								{
+									"name": "mesh",
+									"type": "NavigationMesh3D",
+									"description": {
+										"ko": "구운 메시.",
+										"en": "The baked mesh."
+									}
+								},
+								{
+									"name": "file",
+									"type": "string | null",
+									"description": {
+										"ko": "씬 파일에서 본 경로. (null 이면 적혀 있던 경로, 없으면 던진다)",
+										"en": "The path relative to the scene file. (null uses the path already written, and it throws if there is none)"
+									}
+								}
+							],
+							"returns": {
+								"type": "Uint8Array",
+								"description": {
+									"ko": "파일로 쓸 바이트.",
+									"en": "The bytes to write to a file."
+								}
+							},
+							"description": {
+								"ko": "구운 메시를 씬에 담기. (바이트를 그 경로의 파일로 두고, 경로와 지금 지문을 씬 파일의 navigation 에 적는다)\n- 저장할 때 돌려준 바이트를 씬 파일 옆의 그 경로에 쓰고, 씬은 toJsonText 로 쓴다.",
+								"en": "Stores the baked mesh in the scene. (keeps the bytes as the file at that path, and writes the path and the current fingerprint in navigation of the scene file)\n- When saving, write the returned bytes to that path next to the scene file, and write the scene with toJsonText."
+							},
+							"since": "0.4.5",
+							"source": "src/scenecollision3d/scenenavigation3d.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "scenecollision3d/scenenavigation3d",
+								"class": "SceneNavigation3D",
+								"name": "store_baked"
+							}
+						},
+						{
+							"kind": "method",
+							"name": "loadBaked",
+							"signature": "async loadBaked()",
+							"params": [],
+							"returns": {
+								"type": "Promise<NavigationMesh3D | null>",
+								"description": {
+									"ko": "메시. (파일을 적지 않았으면 null, 읽지 못하거나 깨진 파일이면 거절된다)",
+									"en": "The mesh. (null if no file is written, rejected if the file cannot be read or is broken)"
+								}
+							},
+							"description": {
+								"ko": "구운 파일 읽기. (씬 파일의 navigation.file, 게임은 굽지 않고 이것으로 시작한다)",
+								"en": "Loads the baked file. (navigation.file of the scene file, the game starts with this instead of baking)"
+							},
+							"since": "0.4.5",
+							"source": "src/scenecollision3d/scenenavigation3d.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "scenecollision3d/scenenavigation3d",
+								"class": "SceneNavigation3D",
+								"name": "load_baked"
+							}
+						},
+						{
+							"kind": "method",
+							"name": "isStale",
+							"signature": "isStale()",
+							"params": [],
+							"returns": {
+								"type": "boolean",
+								"description": {
+									"ko": "다시 구워야 하면 참.",
+									"en": "True if it has to be baked again."
+								}
+							},
+							"description": {
+								"ko": "구운 뒤에 맵이 바뀌었는지. (충돌 모양, 자리, 구역, 굽는 설정 가운데 하나라도 다르면 참, 구운 적이 없어도 참)\n- 물체의 이름과 차례, 재질, 마찰, 구역의 비용은 메시를 바꾸지 않아 보지 않는다.",
+								"en": "Whether the map changed after baking. (true if any of the collision shapes, positions, areas, or bake settings differ, also true if it was never baked)\n- The names and order of objects, materials, friction, and area costs do not change the mesh, so they are not checked."
+							},
+							"since": "0.4.5",
+							"source": "src/scenecollision3d/scenenavigation3d.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "scenecollision3d/scenenavigation3d",
+								"class": "SceneNavigation3D",
+								"name": "is_stale"
+							}
+						},
+						{
+							"kind": "method",
+							"name": "computeSourceHash",
+							"signature": "computeSourceHash()",
+							"params": [],
+							"returns": {
+								"type": "string",
+								"description": {
+									"ko": "16 진수 열여섯 글자.",
+									"en": "Sixteen hexadecimal characters."
+								}
+							},
+							"description": {
+								"ko": "지금 씬의 지문. (굽는 데 드는 것 모두, 두 엔진이 같은 글이다)",
+								"en": "The fingerprint of the scene as it is now. (everything that goes into baking, the same text in both engines)"
+							},
+							"since": "0.4.5",
+							"source": "src/scenecollision3d/scenenavigation3d.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "scenecollision3d/scenenavigation3d",
+								"class": "SceneNavigation3D",
+								"name": "compute_source_hash"
+							}
+						}
+					]
+				}
+			],
+			"functions": [],
+			"enums": []
+		},
+		{
 			"name": "graphics3d/camerashake",
 			"summary": {
 				"ko": "3D 카메라 흔들림. (유니티 Cinemachine Impulse, 언리얼 Camera Shake 꼴의 엔진 흔들림)",
@@ -160857,6 +161428,112 @@
 										"en": "Switch to sunset and make only the bloom stronger"
 									},
 									"code": "import { Scene3D, SceneSection3D } from \"./vanilla.js\";\nconst scene = new Scene3D(document.createElement(\"canvas\").getContext(\"webgl2\"));\nscene.setSettings(SceneSection3D.light, { sunDirection: [-0.9, -0.12, -0.3], sunColor: [1.2, 0.7, 0.4] });\nscene.setSettings(SceneSection3D.environment, { sky: {}, isSkyVisible: true });\nscene.setSettings(SceneSection3D.postProcess, { sampleCount: 4, bloom: { strength: 0.9 } });\nscene.setSettings(SceneSection3D.postProcess, { bloom: { thresholdStart: 1.2 } });\nif (scene.getSettings(SceneSection3D.postProcess).bloom.strength !== 0.9) {\n\tthrow new Error(\"the strength should stay\");\n}\nscene.draw();\nscene.destroy();",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "method",
+							"name": "readFileBytes",
+							"signature": "async readFileBytes(path)",
+							"params": [
+								{
+									"name": "path",
+									"type": "string",
+									"description": {
+										"ko": "씬 파일의 폴더에서 본 경로.",
+										"en": "Path seen from the folder of the scene file."
+									}
+								}
+							],
+							"returns": {
+								"type": "Promise<Uint8Array>",
+								"description": {
+									"ko": "바이트. (읽지 못하면 거절된다)",
+									"en": "The bytes. (rejected if the file cannot be read)"
+								}
+							},
+							"description": {
+								"ko": "씬 파일에서 본 경로의 파일 바이트 읽기. (setFileBytes 로 준 것, 읽는 함수의 차례, 구운 길 찾기 메시 같은 딸린 파일)",
+								"en": "Reads the bytes of a file at a path relative to the scene file. (the bytes given with setFileBytes, then the reading function, for files that come with the scene such as a baked navigation mesh)"
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/scene3d.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "graphics3d/scene3d",
+								"class": "Scene3D",
+								"name": "read_file_bytes"
+							},
+							"examples": [
+								{
+									"title": {
+										"ko": "준 파일을 다시 읽기",
+										"en": "Reading back a file that was given"
+									},
+									"code": "import { Scene3D } from \"./vanilla.js\";\nconst scene = new Scene3D(document.createElement(\"canvas\").getContext(\"webgl2\"));\nscene.setFileBytes(\"maps/room.navigation\", new Uint8Array([1, 2, 3]));\nconst bytes = await scene.readFileBytes(\"maps/room.navigation\");\nif (bytes.length !== 3) {\n\tthrow new Error(\"the bytes should come back\");\n}\nscene.destroy();",
+									"language": "javascript"
+								}
+							]
+						},
+						{
+							"kind": "method",
+							"name": "getNavigationSettings",
+							"signature": "getNavigationSettings()",
+							"params": [],
+							"returns": {
+								"type": "object | null",
+								"description": {
+									"ko": "적은 칸. (적지 않았으면 null)",
+									"en": "The fields that are written. (null if none are written)"
+								}
+							},
+							"description": {
+								"ko": "길 찾기의 값 반환. (씬 파일의 navigation, 구운 파일과 굽는 설정과 구역, 사본)",
+								"en": "Returns the navigation values. (navigation of the scene file, the baked file, the bake settings, and the areas, a copy)"
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/scene3d.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "graphics3d/scene3d",
+								"class": "Scene3D",
+								"name": "get_navigation_settings"
+							}
+						},
+						{
+							"kind": "method",
+							"name": "setNavigationSettings",
+							"signature": "setNavigationSettings(values)",
+							"params": [
+								{
+									"name": "values",
+									"type": "object | null",
+									"description": {
+										"ko": "고칠 칸. (file, agentRadius, agentHeight, stepHeight, slopeLimit, cellSize, tileSize, areas 같은 씬 파일의 칸 이름)",
+										"en": "The fields to change. (field names of the scene file such as file, agentRadius, agentHeight, stepHeight, slopeLimit, cellSize, tileSize, areas)"
+									}
+								}
+							],
+							"description": {
+								"ko": "길 찾기의 값 고치기. (준 칸만, null 인 칸은 지워 처음 값으로, 값 자체가 null 이면 모두 지운다)\n- 화면에는 걸리지 않는다. 굽고 읽는 것은 SceneNavigation3D 가 한다.",
+								"en": "Changes the navigation values. (only the given fields, a null field is removed and goes back to its initial value, and null for the whole value removes everything)\n- It does not affect the screen. SceneNavigation3D does the baking and loading."
+							},
+							"since": "0.4.5",
+							"source": "src/graphics3d/scene3d.js",
+							"counterpart": {
+								"engine": "vanilla-engine",
+								"module": "graphics3d/scene3d",
+								"class": "Scene3D",
+								"name": "set_navigation_settings"
+							},
+							"examples": [
+								{
+									"title": {
+										"ko": "작은 캐릭터와 물 구역",
+										"en": "A small character and a water area"
+									},
+									"code": "import { Scene3D } from \"./vanilla.js\";\nconst scene = new Scene3D(document.createElement(\"canvas\").getContext(\"webgl2\"));\nscene.setNavigationSettings({ agentRadius: 0.3, agentHeight: 1.2, areas: [{ index: 2, name: \"water\", cost: 4 }] });\nscene.setNavigationSettings({ agentHeight: null });\nif (scene.getNavigationSettings().agentHeight !== undefined) {\n\tthrow new Error(\"the height should be back to its default\");\n}\nscene.destroy();",
 									"language": "javascript"
 								}
 							]

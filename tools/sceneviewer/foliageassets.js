@@ -38,7 +38,7 @@ const MATERIAL_TABLE = {
 const FLOWER_LEVEL = { type: "crossPlane", width: 0.5, height: 0.5, planeCount: 2, segmentCount: 2 };
 const FLOWER_VALUES = { density: 0.7, minimumScale: 0.75, maximumScale: 1.2, heightVariation: 0.15, maximumSlope: 35 * DEGREE, surfaceAlign: 0.4, windInfluence: 0.8, shadowDistance: 0, isDensityScaled: true };
 const TREE_VALUES = { shadowDistance: 90, windInfluence: 0.12, verticalOffset: -0.08 };
-// 더하기에서 고르는 종류. (글 이름은 "foliageType.이름", levels 는 씬 파일의 단계, distances 는 단계의 끝 거리, values 는 심는 값)
+// 더하기에서 고르는 종류. (글 이름은 "foliageType.이름", levels 는 씬 파일의 단계, distances 는 단계의 끝 거리, values 는 심는 값, collider 는 충돌)
 const TYPE_PRESET_TABLE = {
 	grass: {
 		levels: [{ mesh: { type: "grassTuft", height: 0.38, bladeCount: 16, bladeWidth: 0.024, radius: 0.24, bend: 0.45, segmentCount: 2, rootColor: "#3e5424", tipColor: "#7f9a4a" } }, { mesh: { type: "grassTuft", height: 0.38, bladeCount: 6, bladeWidth: 0.055, radius: 0.24, bend: 0.4, segmentCount: 1, rootColor: "#3e5424", tipColor: "#7f9a4a" } }, { mesh: { type: "grassTuft", height: 0.38, bladeCount: 3, bladeWidth: 0.11, radius: 0.22, bend: 0.4, segmentCount: 1, rootColor: "#3e5424", tipColor: "#7f9a4a" } }],
@@ -53,9 +53,9 @@ const TYPE_PRESET_TABLE = {
 	daisy: { levels: [{ mesh: FLOWER_LEVEL, material: "daisy" }], distances: [90], values: FLOWER_VALUES },
 	poppy: { levels: [{ mesh: FLOWER_LEVEL, material: "poppy" }], distances: [90], values: { ...FLOWER_VALUES, density: 0.5 } },
 	bush: { levels: [{ model: "bush.glb" }, { model: "bush-far.glb" }], distances: [36, 130], values: { density: 0.08, minimumSpacing: 1.4, minimumScale: 0.7, maximumScale: 1.3, heightVariation: 0.12, maximumSlope: 35 * DEGREE, surfaceAlign: 0.3, windInfluence: 0.2, shadowDistance: 45, verticalOffset: -0.05, minimumTint: [0.8, 0.85, 0.75] } },
-	broadleaf: { levels: [{ model: "broadleaf.glb" }, { model: "broadleaf-far.glb" }], distances: [45, 400], values: { ...TREE_VALUES, density: 0.03, minimumSpacing: 5, minimumScale: 0.8, maximumScale: 1.35, heightVariation: 0.1, maximumSlope: 30 * DEGREE, minimumTint: [0.8, 0.85, 0.72], maximumTint: [1, 1, 0.9] } },
-	conifer: { levels: [{ model: "conifer.glb" }, { model: "conifer-far.glb" }], distances: [45, 400], values: { ...TREE_VALUES, density: 0.05, minimumSpacing: 3.6, minimumScale: 0.7, maximumScale: 1.4, heightVariation: 0.12, maximumSlope: 38 * DEGREE, minimumTint: [0.8, 0.85, 0.82] } },
-	rock: { levels: [{ model: "rock.glb" }], distances: [160], values: { density: 0.012, minimumSpacing: 2, minimumScale: 0.35, maximumScale: 1.5, heightVariation: 0.25, surfaceAlign: 0.8, shadowDistance: 60, verticalOffset: -0.12, minimumTint: [0.8, 0.8, 0.8] } },
+	broadleaf: { collider: { type: "capsule", center: [0.05, 1.4, 0], radius: 0.18, height: 3.4 }, levels: [{ model: "broadleaf.glb" }, { model: "broadleaf-far.glb" }], distances: [45, 400], values: { ...TREE_VALUES, density: 0.03, minimumSpacing: 5, minimumScale: 0.8, maximumScale: 1.35, heightVariation: 0.1, maximumSlope: 30 * DEGREE, minimumTint: [0.8, 0.85, 0.72], maximumTint: [1, 1, 0.9] } },
+	conifer: { collider: { type: "capsule", center: [0, 3, 0], radius: 0.15, height: 6.6 }, levels: [{ model: "conifer.glb" }, { model: "conifer-far.glb" }], distances: [45, 400], values: { ...TREE_VALUES, density: 0.05, minimumSpacing: 3.6, minimumScale: 0.7, maximumScale: 1.4, heightVariation: 0.12, maximumSlope: 38 * DEGREE, minimumTint: [0.8, 0.85, 0.82] } },
+	rock: { collider: { type: "sphere", center: [0, 0.2, 0], radius: 0.65 }, levels: [{ model: "rock.glb" }], distances: [160], values: { density: 0.012, minimumSpacing: 2, minimumScale: 0.35, maximumScale: 1.5, heightVariation: 0.25, surfaceAlign: 0.8, shadowDistance: 60, verticalOffset: -0.12, minimumTint: [0.8, 0.8, 0.8] } },
 };
 export const FOLIAGE_PRESET_LIST = System.Object.keys(TYPE_PRESET_TABLE);
 export const FIRST_FOLIAGE_PRESET_LIST = ["grass", "daisy", "bush", "broadleaf", "conifer", "rock"];
@@ -121,7 +121,7 @@ export function createFoliageType(presetName, usedNameList, makeFilePath, makeMa
 		return result;
 	});
 	const settings = { name: makeTypeName(presetName, usedNameList), levels: levels.map((level, index) => ({ source: level.model !== undefined ? level.model : "", endDistance: preset.distances[index] })), ...preset.values };
-	return { settings: settings, levels: levels, fileList: fileList };
+	return { settings: settings, levels: levels, fileList: fileList, ...(preset.collider !== undefined ? { collider: { ...preset.collider } } : {}) };
 }
 
 //==============================================================================
@@ -463,4 +463,11 @@ function writeGlb(name, { positions, normals, uvs, colors, indices }, picture) {
 		offset += chunk.length;
 	}
 	return bytes;
+}
+
+//==============================================================================
+// 씬 파일에 적을 종류 하나. (그릴 단계와 충돌)
+//==============================================================================
+export function composeSceneType({ levels, collider }) {
+	return collider !== undefined ? { levels: levels, collider: collider } : { levels: levels };
 }

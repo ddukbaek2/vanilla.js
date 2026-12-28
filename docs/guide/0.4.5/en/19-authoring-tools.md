@@ -426,6 +426,28 @@ Press `P` for the foliage brush. When the scene has no foliage, the editor makes
 - "Fill Surface" plants the selected types everywhere the placement allows, up to 60,000 of each type.
 - When you sculpt the terrain, planted foliage follows the ground, and one undo brings both back. After moving an object that serves as the surface, press "Snap to Surface".
 
+### Colliders and NavMesh
+
+![The Scene Editor with collider lines and the NavMesh surface shown over the scene, and the Collider section of the inspector on the right](../images/tool-scene-collision.webp)
+
+Colliders are the collision of the map, and the NavMesh is the surface characters can walk on. Both are saved with the scene, and the game reads them as they are (see "Walking a map from a scene file" in the "3D" chapter).
+
+| Key | Action |
+| --- | --- |
+| `C` | Show colliders |
+| `N` | Show the NavMesh |
+| `T` | Walk mode |
+
+- Primitives and terrain you place already have a collider. Add one to models yourself. For a scene made earlier, choose "Add Colliders to All Objects" in the Edit menu.
+- Pick the shape under "Collider" in the inspector. "Automatic" uses a shape that suits the object and shows which one it is below. For a box, sphere or capsule, turn off "Fit to Model" to edit the size. With "Is Trigger" on, it blocks nothing.
+- The colliders of a prefab are set in its source. You can turn them off for each instance.
+- Foliage such as trees and rocks has a "Foliage Collider" for each type. The built-in trees and rock already have one.
+- In the Add menu, "Invisible Wall" is a box that only blocks, and "NavMesh Volume" is a box that changes the ground inside it to another area. Place one over water and set it to "Not Walkable" to keep characters out.
+- With nothing selected, "NavMesh" in the scene settings shows the size of the character, the step height, the maximum slope and "Bake NavMesh". You can keep editing while it bakes, and if the map changes it bakes the new map. Under "NavMesh Areas", give a swamp or water a cost, or block it.
+- When you change the map after baking, the status becomes "Out of date, bake again". Bake again before you save.
+- The baked file (`.navigation`) is saved in the same folder as the scene file. Drop it together with the scene when you open it again.
+- "Walk Mode" puts a capsule character on the ground at the center of the view. Walk with `W A S D`, look with the mouse, run with `Shift`, jump with `Space`, and leave with `Esc`. The size of the character comes from the NavMesh settings.
+
 ### Making and placing prefabs
 
 Make a group you place many times, such as a tree or a section of fence, into a prefab. A prefab is a scene file (`.scene3d.json`) with only objects and materials, and the game uses the same file (see "Prefabs" in the "3D" chapter).
