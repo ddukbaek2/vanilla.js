@@ -194,6 +194,27 @@ try {
 		};
 		output.fadeList = [5, 14.9, 16, 17.5, 19, 20.5, 29, 32.5, 35, 38, 41].map((distance) => ({ distance: distance, ...drawFade(distance) }));
 
+		// 밉맵이 있는 알파 시험 그림도 빈 화소가 없다. (디더가 텍스처를 읽기 전에 버리면 밉 단계가 틀어져 화소가 빠진다)
+		const stripePixels = new Uint8ClampedArray(64 * 64 * 4);
+		for (let index = 0; index < 64 * 64; ++index) {
+			stripePixels.set([200, 200, 200, index % 8 < 3 ? 255 : 0], index * 4);
+		}
+		const stripeMaterial = new UnlitMaterial();
+		stripeMaterial.setBaseColorTexture(renderer.createTexture(new ImageData(stripePixels, 64, 64)));
+		stripeMaterial.setAlphaCutoff(0.5);
+		const stripeFoliage = new Foliage3D(renderer);
+		stripeFoliage.setTypeLevels(0, [[{ mesh: planeMesh, material: stripeMaterial }], [{ mesh: planeMesh, material: stripeMaterial }]]);
+		output.stripeList = [16, 17.5, 19].map((distance) => {
+			look([0, 0.7, distance], [0, 0.7, 0]);
+			stripeFoliage.update(fadeData, camera);
+			queue.clear();
+			stripeFoliage.addToDrawQueue(queue);
+			const stripeFadePixels = drawQueue();
+			queue.clear();
+			queue.addMesh(planeMesh, Matrix4.createIdentity(), { material: stripeMaterial });
+			return { distance: distance, drawn: countDrawn(stripeFadePixels), full: countDrawn(drawQueue()) };
+		});
+
 		// 3. 바람. (끄면 셰이더에 셈이 없고, 켜면 흔들리되 뿌리와 시각이 같으면 그대로)
 		const windData = FoliageData.create();
 		windData.addType({ name: "a", levels: [{ endDistance: 100 }], windInfluence: 1, shadowDistance: 0 });
@@ -399,6 +420,9 @@ for (const fade of result.fadeList) {
 	if (fade.distance <= 30) {
 		checkEqual(fade.drawn, fade.full, "단계 사이에 빈 화소가 없다 " + fade.distance);
 	}
+}
+for (const stripe of result.stripeList) {
+	check(stripe.full > 30 && stripe.drawn === stripe.full, `알파 시험 그림의 단계 사이에 빈 화소가 없다 ${stripe.distance}: ${stripe.drawn} / ${stripe.full}`);
 }
 const lastFade = result.fadeList.slice(-4);
 check(lastFade.every((fade, index) => index === 0 || fade.drawn / fade.full < lastFade[index - 1].drawn / lastFade[index - 1].full), "끝 거리에서 차츰 준다");

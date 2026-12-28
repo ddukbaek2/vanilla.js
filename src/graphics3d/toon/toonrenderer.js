@@ -2021,6 +2021,7 @@ export function insertLodFadeDither(fragmentShader) {
 //==============================================================================
 // 조각 셰이더에 인스턴스마다의 교차 페이드 디더 넣기. (LOD 교차 페이드와 같은 디더, 값만 정점 셰이더가 인스턴스마다 준다, insertInstanceMatrix)
 // - 꼴에 행렬 조각이 없으면 글이 그대로다. LOD 페이드와 이름이 달라 둘을 같이 넣어도 된다.
+// - 버리기는 main 의 맨 끝에서 한다. (텍스처를 읽기 전에 버리면 옆 화소의 미분이 틀어져 먼 밉이 읽히고, 알파 시험 그림의 화소가 빠진다) 먼저 끝나는 길이 있어도 되게 본문을 함수로 감싼다.
 //==============================================================================
 /**
  * @param { string } fragmentShader - 조각 셰이더 소스.
@@ -2038,7 +2039,7 @@ export function insertInstanceFade(fragmentShader, instanceLayout) {
 	}
 	const bodyIndex = mainIndex + TOON_LOD_FADE_MAIN_TEXT.length;
 	const fadeChunk = TOON_LOD_FADE_GLSL.replace("uniform highp float lodFade;", "flat in highp float instanceFade;").replaceAll("lodFade", "instanceFade").replace("applyLodFade", "applyInstanceFade");
-	return fragmentShader.slice(0, mainIndex + 1) + fadeChunk + fragmentShader.slice(mainIndex + 1, bodyIndex) + "\tapplyInstanceFade();\n" + fragmentShader.slice(bodyIndex);
+	return fragmentShader.slice(0, mainIndex + 1) + "void drawInstancePixel() {\n" + fragmentShader.slice(bodyIndex) + "\n" + fadeChunk + "void main() {\n\tdrawInstancePixel();\n\tapplyInstanceFade();\n}\n";
 }
 
 // 더하는 갈래의 몸 조각 셰이더 글. (켠 갈래만 SOLID_FRAGMENT_BODY 의 닻 글을 바꿔 넣는다, 끈 몸은 글이 그대로라 셈이 늘지 않는다, insertAddedFeatures)
