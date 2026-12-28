@@ -109,7 +109,36 @@ lightEnvironment.setPointLightLimit(8);
 lightEnvironment.setPointLights(lights.slice(0, 8));
 check(!lightEnvironment.isPointLightListed(), "여덟 이하면 고르지 않음");
 
-// 6. 묶은 번호를 푸는 셰이더 글.
+// 6. 빛 묶음이 기억할 자리보다 많을 때. (MToon 모형은 재질마다 빛 묶음이 있다)
+const bufferCounts = { created: 0, live: 0 };
+const countingContext = { UNIFORM_BUFFER: 1, DYNAMIC_DRAW: 2, createBuffer: () => { bufferCounts.created += 1; bufferCounts.live += 1; return {}; }, deleteBuffer: () => { bufferCounts.live -= 1; }, bindBuffer: () => {}, bufferData: () => {}, bindBufferBase: () => {} };
+const crowdedList = new PointLightList(countingContext);
+const createSmallEnvironment = () => {
+	const environment = new LightEnvironment();
+	environment.setPointLights(lights.slice(0, 12));
+	return environment;
+};
+const bindAll = (environments) => environments.forEach((environment) => crowdedList.bind(crowdedList.readRecord(environment, [0, 0, 0], null)));
+for (const count of [24, 70]) {
+	const environments = Array.from({ length: count }, createSmallEnvironment);
+	for (let frame = 0; frame < 5; ++frame) {
+		bindAll(environments);
+	}
+	const createdCount = bufferCounts.created;
+	bindAll(environments);
+	bindAll(environments);
+	checkEqual(bufferCounts.created, createdCount, `빛 묶음 ${count} 개를 돌아가며 써도 버퍼를 다시 짓지 않음`);
+}
+crowdedList.destroy();
+checkEqual(bufferCounts.live, 0, "지우면 버퍼가 남지 않음");
+const passingList = new PointLightList(countingContext);
+for (let index = 0; index < 100; ++index) {
+	const environment = createSmallEnvironment();
+	passingList.bind(passingList.readRecord(environment, [0, 0, 0], null));
+}
+checkEqual(bufferCounts.live, 16, "한 번 쓰고 마는 빛 묶음은 쌓이지 않음");
+
+// 7. 묶은 번호를 푸는 셰이더 글.
 const source = fs.readFileSync(new URL("../../src/graphics3d/pointlightlist.js", import.meta.url), "utf8");
 for (const text of ["highp int readPointLightIndex(int slot)", "highp int indexPair = ", "highp int index = (slot & 1)", "void selectPointLight(highp int index)", "highp int index = readPointLightIndex(slot);"]) {
 	check(source.includes(text), `번호를 32 비트로 풂: ${text}`);
