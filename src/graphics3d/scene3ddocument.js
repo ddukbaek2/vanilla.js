@@ -237,11 +237,18 @@ export const MESH_PARAMETER_TABLE = System.Object.freeze({
 	capsule: { radius: 0.25, length: 0.5, capSegments: 12, radialSegments: 32 },
 	torus: { radius: 0.4, tube: 0.1, radialSegments: 20, tubularSegments: 48 },
 	plane: { width: 1, depth: 1 },
+	wedge: { width: 1, height: 1, depth: 1 },
+	prism: { width: 1, height: 1, depth: 1 },
+	pyramid: { width: 1, height: 1, depth: 1 },
+	stairs: { width: 1, height: 1, depth: 1, stepCount: 5 },
+	doorway: { width: 2, height: 2.5, depth: 0.2, openingWidth: 1, openingHeight: 2, openingBottom: 0, archHeight: 0, archSegments: 12 },
 });
 const MESH_TABLE = {
 	type: { choice: System.Object.keys(MESH_PARAMETER_TABLE) }, width: "number", height: "number", depth: "number", radius: "number", segments: "number", widthSegments: "number", heightSegments: "number",
 	radiusTop: "number", radiusBottom: "number", radialSegments: "number", length: "number", capSegments: "number", tube: "number", tubularSegments: "number", outlineWidth: "number",
+	stepCount: "number", openingWidth: "number", openingHeight: "number", openingBottom: "number", archHeight: "number", archSegments: "number",
 };
+const MAP_MESH_TYPE_LIST = ["wedge", "prism", "pyramid", "stairs", "doorway"]; // 값의 범위까지 살피는 도형.
 
 // 지형. (Terrain3D, 높이와 레이어 무게는 file 의 TerrainData 이고 레이어의 값과 그림은 여기 적는다)
 const TERRAIN_LAYER_TABLE = {
@@ -535,6 +542,7 @@ export function checkSceneObject(object, path) {
 	if (typeof object.model === "string" && isRecord(object.mesh)) {
 		throw new System.Error(`Scene3D: ${path} 에 model 과 mesh 가 같이 있다. 하나만 적는다.`);
 	}
+	checkSceneMesh(object, path);
 	const excludedName = typeof object.prefab === "string" ? PREFAB_EXCLUDED_NAME_LIST.find((name) => object[name] !== undefined && object[name] !== null) : undefined;
 	if (excludedName !== undefined) {
 		throw new System.Error(`Scene3D: ${path} 에 prefab 과 ${excludedName} 이(가) 같이 있다. 프리팹을 놓은 물체에는 자리와 보임, tag, userData 만 적는다.`);
@@ -547,6 +555,25 @@ export function checkSceneObject(object, path) {
 	}
 	checkSceneCollider(object, path);
 	checkSceneObjectNavigation(object, path);
+}
+
+//==============================================================================
+// 맵용 도형의 값 살피기. (크기와 단과 마디의 수)
+//==============================================================================
+function checkSceneMesh(object, path) {
+	const mesh = object.mesh;
+	if (!isRecord(mesh) || !MAP_MESH_TYPE_LIST.includes(mesh.type)) {
+		return;
+	}
+	const meshPath = `${path}.mesh`;
+	for (const name of ["width", "height", "depth", "openingWidth", "openingHeight"]) {
+		checkRange(mesh, name, meshPath, (value) => value > 0, "0 보다 큰 수");
+	}
+	for (const name of ["openingBottom", "archHeight"]) {
+		checkRange(mesh, name, meshPath, (value) => value >= 0, "0 이상의 수");
+	}
+	checkRange(mesh, "stepCount", meshPath, (value) => System.Number.isInteger(value) && value >= 1 && value <= 256, "1 ~ 256 의 정수");
+	checkRange(mesh, "archSegments", meshPath, (value) => System.Number.isInteger(value) && value >= 1 && value <= 64, "1 ~ 64 의 정수");
 }
 
 //==============================================================================

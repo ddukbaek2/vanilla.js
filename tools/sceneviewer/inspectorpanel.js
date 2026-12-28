@@ -27,7 +27,10 @@ import { hasViewerText, readViewerText } from "./viewertext.js";
 const AXIS_NAME_LIST = ["X", "Y", "Z"];
 const TRANSFORM_KEY_LIST = ["position", "rotation", "scale"];
 const EnvironmentKind = System.Object.freeze({ none: "environmentNone", sky: "environmentSky", file: "environmentFile" });
-const WHOLE_NUMBER_NAME_SET = new System.Set(["segments", "widthSegments", "heightSegments", "radialSegments", "capSegments", "tubularSegments"]);
+const WHOLE_NUMBER_NAME_SET = new System.Set(["segments", "widthSegments", "heightSegments", "radialSegments", "capSegments", "tubularSegments", "archSegments"]);
+const ZERO_ALLOWED_NAME_SET = new System.Set(["openingBottom", "archHeight"]); // 맵용 도형의 칸에서 0 이 되는 것. (나머지 길이는 0 보다 크다)
+const MAP_MESH_TYPE_SET = new System.Set(["wedge", "prism", "pyramid", "stairs", "doorway"]);
+const MAXIMUM_STEP_COUNT = 256;
 const VRM_FILE_PATTERN = /\.vrm$/i;
 const DEFAULT_FOLDED_LIST = ["terrainInfo", "foliageInfo", "foliagePlacement", "foliageShape", "foliageGround", "ambientLight", "outline", "meshDetail", "cameraClip", "materialMore", "drawing", "colliderFilter", "foliageCollider", "navigationMesh", "navigationDetail", "navigationAreas", "objectNavigation"];
 // 충돌의 종류를 고르는 칸의 값. (나머지는 씬 파일의 type 그대로)
@@ -373,7 +376,10 @@ export class InspectorPanel {
 		const ratio = options.ratio !== undefined ? options.ratio : 1;
 		const field = new NumberField({
 			...options, label: readViewerText(textName),
-			input: this.#bind((value) => this.#preview((data) => this.#writeAll(data, path, ratio === 1 ? value : roundValue(value / ratio, 5)))),
+			input: this.#bind((value) => {
+				const limited = options.limit !== undefined ? options.limit(value) : value;
+				this.#preview((data) => this.#writeAll(data, path, ratio === 1 ? limited : roundValue(limited / ratio, 5)));
+			}),
 			commit: () => this.#document.commitInteraction(textName),
 		});
 		return this.#addRow(parent, textName, [field.getElement()], {
@@ -694,11 +700,16 @@ export class InspectorPanel {
 		const parameters = MESH_PARAMETER_TABLE[type];
 		const nameList = System.Object.keys(parameters);
 		for (const name of nameList.filter((entry) => !WHOLE_NUMBER_NAME_SET.has(entry))) {
-			this.#addNumber(parent, "mesh." + name, ["mesh", name], { defaultValue: parameters[name], step: 0.01, digitCount: 3 });
+			if (name === "stepCount") {
+				this.#addNumber(parent, "mesh." + name, ["mesh", name], { defaultValue: parameters[name], minimum: 1, maximum: 32, step: 1, digitCount: 0, limit: (value) => System.Math.round(clampValue(value, 1, MAXIMUM_STEP_COUNT)) });
+				continue;
+			}
+			const minimum = ZERO_ALLOWED_NAME_SET.has(name) ? 0 : 0.001;
+			this.#addNumber(parent, "mesh." + name, ["mesh", name], { defaultValue: parameters[name], step: 0.01, digitCount: 3, limit: MAP_MESH_TYPE_SET.has(type) ? (value) => System.Math.max(minimum, value) : undefined });
 		}
 		const detailNameList = nameList.filter((entry) => WHOLE_NUMBER_NAME_SET.has(entry));
 		for (const name of detailNameList) {
-			this.#addNumber(parent, "mesh." + name, ["mesh", name], { defaultValue: parameters[name], minimum: name === "capSegments" || name === "segments" ? 1 : 3, maximum: 96, isLimited: true, step: 1 });
+			this.#addNumber(parent, "mesh." + name, ["mesh", name], { defaultValue: parameters[name], minimum: name === "capSegments" || name === "segments" || name === "archSegments" ? 1 : 3, maximum: name === "archSegments" ? 64 : 96, isLimited: true, step: 1 });
 		}
 	}
 

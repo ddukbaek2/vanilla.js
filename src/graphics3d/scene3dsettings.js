@@ -14,7 +14,7 @@ import { SkinMaterial } from "./skinmaterial.js";
 import { SKIN_SHADING_EYE, SKIN_SHADING_FACIALHAIR, SKIN_SHADING_FLUID, SKIN_SHADING_HAIR, SKIN_SHADING_OCCLUSION, SKIN_SHADING_SKIN } from "./skinshader.js";
 import { StencilState } from "./stencilstate.js";
 import { createSurfaceDrawOptions } from "./toon/glbmeshreader.js";
-import { createBoxGeometry, createCapsuleGeometry, createCylinderGeometry, createRoundedBoxGeometry, createSphereGeometry, createTorusGeometry } from "./toon/meshbuilder.js";
+import { createBoxGeometry, createCapsuleGeometry, createCylinderGeometry, createDoorwayGeometry, createPrismGeometry, createPyramidGeometry, createRoundedBoxGeometry, createSphereGeometry, createStairsGeometry, createTorusGeometry, createWedgeGeometry } from "./toon/meshbuilder.js";
 import { ToonLightResponse } from "./toon/toonlightresponse.js";
 import { ToonMaterial } from "./toon/toonmaterial.js";
 import { UnlitMaterial } from "./unlitmaterial.js";
@@ -508,6 +508,21 @@ export function createSceneGeometry(settings) {
 				indices: [0, 1, 2, 0, 2, 3],
 				uvs: [0, 0, 0, 1, 1, 1, 1, 0],
 			};
+		}
+		case "wedge": {
+			return createWedgeGeometry(parameters.width, parameters.height, parameters.depth);
+		}
+		case "prism": {
+			return createPrismGeometry(parameters.width, parameters.height, parameters.depth);
+		}
+		case "pyramid": {
+			return createPyramidGeometry(parameters.width, parameters.height, parameters.depth);
+		}
+		case "stairs": {
+			return createStairsGeometry(parameters.width, parameters.height, parameters.depth, parameters.stepCount);
+		}
+		case "doorway": {
+			return createDoorwayGeometry(parameters.width, parameters.height, parameters.depth, parameters.openingWidth, parameters.openingHeight, parameters.openingBottom, parameters.archHeight, parameters.archSegments);
 		}
 		default: {
 			return createBoxGeometry(parameters.width, parameters.height, parameters.depth);

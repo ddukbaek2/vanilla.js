@@ -33,6 +33,8 @@
 - 3D 씬 파일에 충돌과 길 찾기를 적는다. 물체의 collider 칸(상자, 공, 캡슐, 볼록 다면체, 메시, 지형, 적지 않으면 도형과 모형에 맞는 것)과 뿌리기 종류의 collider 를 ScenePhysics3D 가 PhysicsWorld3D 에 넣고, 맞은 모양에서 씬의 물체를 되찾고(findObject), 고친 물체만 다시 맞춘다(synchronize). SceneNavigation3D 는 같은 모양으로 길 찾기 메시를 굽고(build), 구운 파일을 씬과 함께 저장했다 읽고(storeBaked, loadBaked), 맵이 바뀌어 낡았는지 알려 준다(isStale). collider 를 적지 않은 씬은 전과 같다.
 - 예제 scenewalk(examples/scenewalk)를 더했다. 씬 파일 하나를 읽어 구워 둔 길 찾기 메시로 바로 걷고, 누른 자리까지 길을 찾아 간다.
 - 씬 에디터에 콜라이더와 내비메시를 더했다. 인스펙터에서 물체와 심은 종류의 충돌 모양, 트리거, 필터를 고르고, 화면에 콜라이더(C)와 내비메시(N)를 겹쳐 본다. 내비메시는 화면이 멈추지 않게 나눠 굽고, 구운 파일은 씬과 함께 저장된다. 구운 뒤 맵이 바뀌면 다시 구워야 한다고 알린다. 걸어 보기(T)는 캡슐 캐릭터로 맵을 바로 걸어 본다.
+- 맵을 짓는 기본 도형 다섯을 더했다. 경사로(wedge), 박공지붕(prism), 모임지붕(pyramid), 단 수를 정하는 계단(stairs), 문이나 창이나 아치가 뚫린 벽(doorway)을 씬 파일의 mesh.type 에 적거나 createWedgeGeometry, createPrismGeometry, createPyramidGeometry, createStairsGeometry, createDoorwayGeometry 로 짓는다. 텍스처는 면의 실제 길이에 맞게 펴지고, 충돌은 저절로 맞는 모양으로 지어진다. 씬 에디터의 도형 칸에도 있다.
+- 기본 도형(상자, 둥근 상자, 원기둥의 밑면, 고리, 팔면체)의 세모가 노멀과 반대로 감겨 있던 것을 고쳤다. MeshBuilder 가 노멀을 보고 바로잡아 화면은 전과 같고, 도형의 배열을 한쪽만 부딪히는 충돌 메시에 그대로 넘길 때 바르게 된다.
 
 ## 고친 것
 

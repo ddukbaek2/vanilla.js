@@ -149,23 +149,6 @@ function readFrame(elements) {
 }
 
 //==============================================================================
-// 세모를 노멀 쪽으로 감기. (부딪히는 쪽은 감는 방향이 정하고 그리는 쪽은 노멀이 정해서, 감는 방향이 거꾸로인 도형을 바로잡는다)
-//==============================================================================
-function orientTriangles(positions, normals, indices) {
-	for (let index = 0; index + 2 < indices.length; index += 3) {
-		const [a, b, c] = [indices[index] * 3, indices[index + 1] * 3, indices[index + 2] * 3];
-		const first = [0, 1, 2].map((axis) => positions[b + axis] - positions[a + axis]);
-		const second = [0, 1, 2].map((axis) => positions[c + axis] - positions[a + axis]);
-		const cross = [first[1] * second[2] - first[2] * second[1], first[2] * second[0] - first[0] * second[2], first[0] * second[1] - first[1] * second[0]];
-		const side = [0, 1, 2].map((axis) => normals[a + axis] + normals[b + axis] + normals[c + axis]);
-		if (cross[0] * side[0] + cross[1] * side[1] + cross[2] * side[2] < 0) {
-			[indices[index + 1], indices[index + 2]] = [indices[index + 2], indices[index + 1]];
-		}
-	}
-	return indices;
-}
-
-//==============================================================================
 // 세로로 선 캡슐이나 축을 따라 누운 캡슐의 모양. (두 끝의 사이가 없으면 공)
 //==============================================================================
 function createCapsuleRecipe(center, direction, halfLength, radius) {
@@ -637,7 +620,7 @@ export class SceneColliderReader3D extends Object {
 	}
 
 	//==============================================================================
-	// 종류를 적지 않은 충돌의 모양 고르기. (기본 도형은 같은 꼴, 고르지 않게 늘린 공과 캡슐과 원기둥은 볼록 다면체, 모형과 그 밖의 도형은 메시)
+	// 종류를 적지 않은 충돌의 모양 고르기. (기본 도형은 같은 꼴, 고르지 않게 늘린 공과 캡슐, 원기둥, 쐐기, 삼각기둥, 피라미드는 볼록 다면체, 모형과 그 밖의 도형은 메시)
 	//==============================================================================
 	#chooseType(data, frame) {
 		if (!isGiven(data.mesh)) {
@@ -656,7 +639,10 @@ export class SceneColliderReader3D extends Object {
 			case "capsule": {
 				return !frame.isSheared && isNear(x, z) ? "capsule" : "convexHull";
 			}
-			case "cylinder": {
+			case "cylinder":
+			case "wedge":
+			case "prism":
+			case "pyramid": {
 				return "convexHull";
 			}
 			default: {
@@ -717,8 +703,7 @@ export class SceneColliderReader3D extends Object {
 		}
 		return this.#acquireSource(`mesh|${System.JSON.stringify(settings)}`, usedSourceSet, () => {
 			const geometry = createSceneGeometry(settings);
-			const positions = System.Float32Array.from(geometry.positions);
-			return { positions: positions, indices: orientTriangles(positions, System.Float32Array.from(geometry.normals), System.Uint32Array.from(geometry.indices)) };
+			return { positions: System.Float32Array.from(geometry.positions), indices: System.Uint32Array.from(geometry.indices) };
 		});
 	}
 
