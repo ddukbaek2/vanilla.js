@@ -13,6 +13,8 @@
 // - 10. 노드 뷰: 엔진 씬의 ToonView3D 에 붙인 것이 캔버스에 바로 그린 것과 같고, 뷰의 카메라가 씬의 카메라를 따른다.
 // - 11. 여럿 고치기: 한꺼번에 더하고 고친 화면이 하나씩 한 것과 같고, 하나라도 틀리거나 읽지 못하면 아무것도 바뀌지 않는다.
 // - 12. 묶어 그리기: 같은 도형과 같은 모형이 하나씩 그린 것과 바이트까지 같은 화면을 몇 번 안 되는 그리기로 낸다. 클립을 돌리거나 모형을 꺼내 간 물체는 따로 그린다.
+// - 13. 이름과 차례: 이름을 바꾸면 부모와 카메라와 재질이 따라 바뀌고 화면은 그대로다. 읽지 못해 되돌린 값도 새 이름이다. 차례를 바꾸면 문서의 차례가 바뀐다.
+// - 14. 표시: 태그와 사용자 데이터를 적고 고치고 찾고 저장한다.
 // - 러스트 판(vanilla-engine) tests/scene3d.rs 가 같은 장면과 같은 기준이다.
 //   puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
 //==============================================================================
@@ -1012,6 +1014,102 @@ try {
 	check(batched.drawCountList[0] <= 14 && batched.drawCountList[1] >= 40, `그리기 수 ${batched.drawCountList.join()}`);
 	check(batched.isPoseSeen, "게임이 꺼내 간 모형의 자세가 보인다");
 	checkEqual(batched.errorCode, 0, "GL 오류");
+
+	//==============================================================================
+	// 13. 이름과 차례.
+	//==============================================================================
+	const renamed = await runInPage(async () => {
+		const { countDifferences, createScene, drawScene } = window.helpers;
+		const data = {
+			kind: "scene3d", version: 1, cameras: [{ name: "main", eyePosition: [0, 2, 6], targetPosition: [0, 0, 0], fit: { object: "table" } }],
+			materials: [{ name: "red", baseColorFactor: [0.8, 0.2, 0.2] }, { name: "blue", baseColorFactor: [0.2, 0.3, 0.9] }],
+			objects: [{ name: "table", mesh: { type: "box", width: 2, height: 0.2 }, material: "blue" }, { name: "cup", parent: "table", position: [0, 0.5, 0], mesh: { type: "cylinder" }, material: "red" }, { name: "fox", model: "examples/ancientmountain/assets/fox.glb", scale: [0.01, 0.01, 0.01], position: [1.5, 0, 0], drawableMaterials: [{ drawable: 0, material: "red" }] }],
+		};
+		const scene = await createScene(data);
+		const pixels = drawScene(scene);
+		const table = scene.findObject("table");
+		scene.renameObject("table", "desk");
+		scene.renameMaterial("red", "scarlet");
+		const differenceList = [countDifferences(pixels, drawScene(scene))];
+		const savedScene = await createScene(scene.toJsonText());
+		differenceList.push(countDifferences(pixels, drawScene(savedScene)));
+		savedScene.destroy();
+		const cup = scene.findObject("cup").getSettings();
+		const nameText = [table.getName(), cup.parent, cup.material, scene.findObject("fox").getSettings().drawableMaterials[0].material, scene.getCameraSettings("main").fit.object, scene.findObject("table"), scene.getMaterialNameList().join("+")].join();
+		// 읽는 사이 이름을 바꾼 고침이 실패하면 앞의 값에 새 이름이다.
+		const changePromise = scene.setObjectSettingsList([{ name: "desk", mesh: null, model: "nothing.glb" }, { name: "cup", position: [0, 1, 0] }]);
+		scene.renameObject("desk", "bench");
+		scene.renameMaterial("blue", "navy");
+		const failure = await changePromise.then(() => "", (error) => error.message);
+		const bench = scene.findObject("bench").getSettings();
+		const revertedText = [bench.mesh.type, bench.material, scene.findObject("cup").getSettings().parent].join();
+		differenceList.push(countDifferences(pixels, drawScene(scene)));
+		const readError = (task) => {
+			try {
+				task();
+				return "";
+			}
+			catch (error) {
+				return error.message;
+			}
+		};
+		const errorList = [() => scene.renameObject("nothing", "a"), () => scene.renameObject("cup", ""), () => scene.renameObject("cup", "fox"), () => scene.renameMaterial("nothing", "a"), () => scene.renameMaterial("navy", "scarlet"), () => scene.reorderObjectList(["nothing"]), () => scene.reorderObjectList(["cup"], "cup")].map(readError);
+		// 차례.
+		scene.reorderObjectList(["fox", "bench"]);
+		const orderList = [scene.getObjectNameList().join()];
+		scene.reorderObjectList(["bench"], "cup");
+		orderList.push(scene.getObjectNameList().join());
+		scene.reorderObjectList(["fox", "cup", "bench"]);
+		orderList.push(JSON.parse(scene.toJsonText()).objects.map((object) => object.name).join());
+		scene.destroy();
+		// 구운 것은 구울 때의 이름을 남긴다. (빈 물체는 적지 않는다)
+		const bakedScene = await createScene({ kind: "scene3d", version: 1, objects: [{ name: "wall", mesh: { type: "box" } }, { name: "group" }] });
+		const lightmapPromise = bakedScene.setSettings("lightmap", "nothing.json").catch(() => {});
+		bakedScene.renameObject("wall", "tower");
+		bakedScene.renameObject("group", "room");
+		const bakedText = [bakedScene.findObject("tower").getSettings().lightmapName, bakedScene.findObject("room").getSettings().lightmapName].join();
+		await lightmapPromise;
+		bakedScene.destroy();
+		return { differences: differenceList.join(), nameText: nameText, failure: failure, revertedText: revertedText, errorList: errorList, orderText: orderList.join(" "), bakedText: bakedText };
+	});
+	checkEqual(renamed.differences, "0,0,0", "이름을 바꾼 화면의 다른 화소");
+	checkEqual(renamed.nameText, "desk,desk,scarlet,scarlet,desk,,scarlet+blue", "따라 바뀐 이름");
+	check(renamed.failure.includes("nothing.glb"), "읽지 못한 고침: " + renamed.failure);
+	checkEqual(renamed.revertedText, "box,navy,bench", "되돌린 값의 이름");
+	["\"nothing\" 이(가) 없다", "name 이(가) 없다", "\"fox\" 이(가) 겹친다", "\"nothing\" 이(가) 없다", "\"scarlet\" 이(가) 겹친다", "\"nothing\" 이(가) 없다", "\"cup\" 앞에 놓지 못한다"].forEach((message, index) => check(renamed.errorList[index].includes(message), `${message}: ${renamed.errorList[index]}`));
+	checkEqual(renamed.orderText, "cup,fox,bench bench,cup,fox fox,cup,bench", "차례");
+	checkEqual(renamed.bakedText, "wall,", "구울 때의 이름");
+
+	//==============================================================================
+	// 14. 표시.
+	//==============================================================================
+	const tagged = await runInPage(async () => {
+		const { createScene } = window.helpers;
+		const readNames = (objectList) => objectList.map((object) => object.getName()).join("+");
+		const scene = await createScene({ kind: "scene3d", version: 1, objects: [{ name: "a", tag: "coin", userData: { value: 5, rule: { kind: "gold", list: [1, { deep: true }] } } }, { name: "b", tag: "coin", userData: { value: 1 } }, { name: "c", tag: "Coin" }, { name: "d" }] });
+		const resultList = [readNames(scene.findObjectsByTag("coin")), readNames(scene.findObjectsByTag("none")), readNames(scene.findObjectsByUserData("value")), readNames(scene.findObjectsByUserData("value", 1)), readNames(scene.findObjectsByUserData("rule", { list: [1, { deep: true }], kind: "gold" })), readNames(scene.findObjectsByUserData("toString"))];
+		const [a, d] = [scene.findObject("a"), scene.findObject("d")];
+		await scene.setObjectSettingsList([{ name: "a", tag: null, userData: { value: null, owner: "me" } }, { name: "d", tag: "coin" }]);
+		resultList.push(readNames(scene.findObjectsByTag("coin")), JSON.stringify(a.getUserData()), a.getTag() + "|" + d.getTag(), JSON.stringify(d.getUserData()));
+		const text = scene.toJsonText();
+		const copy = await createScene(text);
+		const isSame = copy.toJsonText() === text;
+		copy.destroy();
+		const errorList = [];
+		for (const settings of [{ tag: 3 }, { userData: [1] }, { userData: "gold" }]) {
+			try {
+				d.setSettings(settings);
+			}
+			catch (error) {
+				errorList.push(error.message);
+			}
+		}
+		scene.destroy();
+		return { resultText: resultList.join(" "), isSame: isSame, errorText: errorList.join() };
+	});
+	checkEqual(tagged.resultText, "a+b  a+b b a  b+d {\"rule\":{\"kind\":\"gold\",\"list\":[1,{\"deep\":true}]},\"owner\":\"me\"} |coin {}", "태그와 사용자 데이터");
+	check(tagged.isSame, "표시의 왕복");
+	check(/tag 은\(는\) 글.*userData 은\(는\) 객체.*userData 은\(는\) 객체/.test(tagged.errorText), "표시의 꼴: " + tagged.errorText);
 }
 finally {
 	await browser.close();

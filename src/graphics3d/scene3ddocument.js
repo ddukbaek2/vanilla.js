@@ -244,6 +244,7 @@ const MESH_TABLE = {
 // 물체.
 const OBJECT_TABLE = {
 	name: "string", parent: "string", position: "vector3", rotation: "vector4", scale: "vector3", isVisible: "boolean", isSlot: "boolean",
+	tag: "string", userData: "record",
 	model: "file", mesh: { table: MESH_TABLE }, fit: { table: { size: "number", axis: { choice: ["largest", "height"] } } },
 	material: "string", drawableMaterials: { list: { table: { drawable: "drawable", material: "string", isVisible: "boolean" } } },
 	animation: { table: { clip: "string", time: "number", timeScale: "number", isPlaying: "boolean" } }, morphWeights: "weights", lightmapName: "string", drawOptions: { table: COMMON_DRAW_OPTION_TABLE },
@@ -375,6 +376,13 @@ export function checkSceneValue(value, type, path) {
 		case "weights": {
 			if (!isRecord(value) || !System.Object.values(value).every(isNumber)) {
 				throwInvalid(path, "이름마다 수인 객체");
+			}
+			return;
+		}
+		case "record": {
+			// 게임의 값이라 안은 살피지 않는다. (glTF 의 extras 와 같은 뜻)
+			if (!isRecord(value)) {
+				throwInvalid(path, "객체");
 			}
 			return;
 		}
