@@ -111,8 +111,7 @@ h1, h2, h3, p, dl, dd { margin: 0; }
 .templateGrid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; }
 .dialog .templateGrid { grid-template-columns: repeat(3, 1fr); gap: 14px; }
 .templateCard { text-align: left; display: flex; flex-direction: column; border-radius: 6px; padding: 0 0 4px; }
-.templateCard img { width: 100%; height: auto; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 5px; display: block; background: var(--field); }
-.startPanel .templateCard img { aspect-ratio: 4 / 3; }
+.templateCard img { width: 100%; height: auto; aspect-ratio: 3 / 2; object-fit: cover; border-radius: 5px; display: block; background: var(--field); }
 .templateCard:hover img { box-shadow: 0 0 0 2px var(--gold); }
 .templateName { font-weight: 600; margin-top: 7px; }
 .templateDetail { color: var(--quiet); font-size: 12px; line-height: 1.35; }
