@@ -430,9 +430,11 @@ class WorldState3D extends Object {
 		this.matrix = new System.Float64Array(9);
 		this.contactBeginEventList = [];
 		this.contactEndEventList = [];
+		this.pendingContactEndEventList = []; // 다음 step 이 끝날 때 보일 닿기 끝 사건. (걸음 사이에 모양을 없애 끝난 것부터)
 		this.contactHitEventList = [];
 		this.sensorBeginEventList = [];
 		this.sensorEndEventList = [];
+		this.pendingSensorEndEventList = [];
 		this.fixedStepper = new FixedStepper(1 / 60, 5);
 		this.subStepCount = 4;
 		this.interpolationAlpha = 1;
@@ -1474,7 +1476,7 @@ export class PhysicsWorld3D extends Object {
 	}
 
 	//==============================================================================
-	// 지난 걸음의 닿기 끝 사건 목록. (모양을 없애 끝난 것 포함)
+	// 지난 걸음의 닿기 끝 사건 목록. (걸음 사이에 모양을 없애 끝난 것은 그다음 걸음의 목록에 든다)
 	//==============================================================================
 	/**
 	 * @returns { ContactEvent3D[] } 닿기 끝 사건.
@@ -1496,7 +1498,7 @@ export class PhysicsWorld3D extends Object {
 	}
 
 	//==============================================================================
-	// 지난 걸음의 센서 나감 사건 목록. (센서나 모양을 없애 나간 것 포함)
+	// 지난 걸음의 센서 나감 사건 목록. (걸음 사이에 센서나 모양을 없애 나간 것은 그다음 걸음의 목록에 든다)
 	//==============================================================================
 	/**
 	 * @returns { SensorEvent3D[] } 센서 나감 사건.
@@ -1598,10 +1600,8 @@ export class PhysicsWorld3D extends Object {
 	step(timeStep, subStepCount) {
 		const state = this.getState();
 		state.contactBeginEventList = [];
-		state.contactEndEventList = [];
 		state.contactHitEventList = [];
 		state.sensorBeginEventList = [];
-		state.sensorEndEventList = [];
 		for (const data of state.bodyDataList) {
 			if (data !== null) {
 				savePreviousTransform(data);
@@ -1610,6 +1610,11 @@ export class PhysicsWorld3D extends Object {
 		this.applyPendingChanges();
 		this.updatePairs();
 		this.collide();
+		// 끝 사건은 모두 여기까지에서 난다. (앞 걸음 뒤에 없앤 것, 거르기, 짝과 접점)
+		state.contactEndEventList = state.pendingContactEndEventList;
+		state.sensorEndEventList = state.pendingSensorEndEventList;
+		state.pendingContactEndEventList = [];
+		state.pendingSensorEndEventList = [];
 		if (!(timeStep > 0) || !isUsableNumber(timeStep) || !isUsableNumber(1 / timeStep)) {
 			return;
 		}
@@ -1665,6 +1670,9 @@ export class PhysicsWorld3D extends Object {
 				if (contact.isAlive && (contact.shapeIndexA === shapeIndex || contact.shapeIndexB === shapeIndex)) {
 					const shouldCollide = this.shouldShapesCollide(contact.shapeIndexA, contact.shapeIndexB);
 					if (!shouldCollide) {
+						// 디디던 것이 막지 않게 되면 잠든 몸도 떨어져야 한다.
+						this.wakeBodyIndex(contact.bodyIndexA);
+						this.wakeBodyIndex(contact.bodyIndexB);
 						this.destroyContact(contactIndex);
 					}
 				}
@@ -1675,14 +1683,15 @@ export class PhysicsWorld3D extends Object {
 	}
 
 	//==============================================================================
-	// 순간 이동한 몸의 모양 상자와 나무 고치기. (안에서 쓴다)
+	// 순간 이동한 몸의 모양 상자와 나무 고치기. (닿아 있던 몸을 깨운다, 안에서 쓴다)
 	//==============================================================================
 	/**
 	 * @private
 	 */
 	synchronizeTransformChanges() {
 		const state = this.getState();
-		for (const data of state.bodyDataList) {
+		for (let bodyIndex = 0; bodyIndex < state.bodyDataList.length; ++bodyIndex) {
+			const data = state.bodyDataList[bodyIndex];
 			if (data === null || !data.isTransformDirty) {
 				continue;
 			}
@@ -1692,6 +1701,13 @@ export class PhysicsWorld3D extends Object {
 				const shapeIndex = shapeId.getIndex();
 				moveShape(state.shapeDataList[shapeIndex], data.positionX, data.positionY, data.positionZ, data.matrix);
 				this.synchronizeProxy(shapeIndex, true);
+			}
+			// 닿아 있던 몸은 디디던 것을 잃었을 수 있다.
+			for (const contact of state.contactList) {
+				if (contact.isAlive && contact.isTouching && !contact.isSensor && (contact.bodyIndexA === bodyIndex || contact.bodyIndexB === bodyIndex)) {
+					this.wakeBodyIndex(contact.bodyIndexA);
+					this.wakeBodyIndex(contact.bodyIndexB);
+				}
 			}
 		}
 	}
@@ -1894,12 +1910,12 @@ export class PhysicsWorld3D extends Object {
 			const sensorShape = shapeA.isSensor ? shapeA : shapeB;
 			const visitorShape = shapeA.isSensor ? shapeB : shapeA;
 			if (visitorShape.enableSensorEvents) {
-				state.sensorEndEventList.push(new SensorEvent3D(sensorShape.id, visitorShape.id));
+				state.pendingSensorEndEventList.push(new SensorEvent3D(sensorShape.id, visitorShape.id));
 			}
 			return;
 		}
 		if (shapeA.enableContactEvents || shapeB.enableContactEvents) {
-			state.contactEndEventList.push(new ContactEvent3D(shapeA.id, shapeB.id));
+			state.pendingContactEndEventList.push(new ContactEvent3D(shapeA.id, shapeB.id));
 		}
 	}
 

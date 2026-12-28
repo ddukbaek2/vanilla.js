@@ -730,6 +730,59 @@ test("raysurface", () => {
 	});
 });
 
+// 걸음 사이에 없앤 모양의 닿기 끝과 센서 나감도 다음 걸음의 사건에 한 번 든다.
+test("endevents", () => {
+	for (const isShapeOnly of [false, true]) {
+		const world = createWorld({ gravity: vector(0, 0, 0) });
+		const sensor = createBody(world, E.BodyType3D.static, vector(0, 0, 0), E.Box3D.makeBox(3, 3, 3), { shape: { isSensor: true } }).shapeId;
+		const wall = createBody(world, E.BodyType3D.static, vector(-1, 0, 0), E.Box3D.makeBox(0.5, 0.5, 0.5)).shapeId;
+		const visitor = createBody(world, E.BodyType3D.dynamic, vector(-0.001, 0, 0), E.Box3D.makeBox(0.5, 0.5, 0.5));
+		world.step(STEP, 4);
+		check(world.getContactBeginEvents().length === 1 && world.getSensorBeginEvents().length === 1, "시작");
+		if (isShapeOnly) {
+			world.destroyShape(visitor.shapeId);
+		}
+		else {
+			world.destroyBody(visitor.bodyId);
+		}
+		world.step(STEP, 4);
+		const contactEndList = world.getContactEndEvents();
+		const sensorEndList = world.getSensorEndEvents();
+		check(contactEndList.length === 1 && sensorEndList.length === 1, "끝 " + contactEndList.length + " " + sensorEndList.length);
+		check([contactEndList[0].shapeIdA, contactEndList[0].shapeIdB].includes(wall) && [contactEndList[0].shapeIdA, contactEndList[0].shapeIdB].includes(visitor.shapeId), "닿았던 짝");
+		check(sensorEndList[0].sensorShapeId === sensor && sensorEndList[0].visitorShapeId === visitor.shapeId, "나간 짝");
+		world.step(STEP, 4);
+		check(world.getContactEndEvents().length === 0 && world.getSensorEndEvents().length === 0, "한 번만");
+	}
+});
+
+// 잠든 몸의 받침을 옮기거나 거르면 깨어 떨어진다.
+test("wakesupport", () => {
+	for (const type of [E.BodyType3D.static, E.BodyType3D.kinematic]) {
+		for (const isFiltered of [false, true]) {
+			const world = createWorld();
+			const support = createBody(world, type, vector(0, -0.5, 0), E.Box3D.makeBox(5, 0.5, 5));
+			const sleeper = createBody(world, E.BodyType3D.dynamic, vector(0, 0.5, 0), E.Box3D.makeBox(0.5, 0.5, 0.5)).body;
+			for (let step = 0; step < 200; ++step) {
+				world.step(STEP, 4);
+			}
+			check(!sleeper.isAwake(), "잠듦");
+			if (isFiltered) {
+				const filter = new E.CollisionFilter3D();
+				filter.maskBits = 0;
+				world.getShape(support.shapeId).setFilter(filter);
+			}
+			else {
+				support.body.setTransform(vector(0, -50, 0), Quaternion.identity());
+			}
+			for (let step = 0; step < 60; ++step) {
+				world.step(STEP, 4);
+			}
+			check(sleeper.getPosition().y < -4, "떨어짐 " + type + " " + isFiltered + " " + sleeper.getPosition().y);
+		}
+	}
+});
+
 // 축 잠금, 중력 배율, 감쇠, 힘과 돌림힘, 운동학 몸, 거르기.
 test("control", () => {
 	const world = createWorld({ enableSleep: false });
