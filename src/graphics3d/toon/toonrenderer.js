@@ -18,6 +18,7 @@ export { readShadowBias } from "../shadowmap.js"; // 옛 자리에서도 같은 
 import { CHARACTER_SHADOW_DEFINE_GLSL, CHARACTER_SHADOW_VERTEX_BODY_ANCHOR, CHARACTER_SHADOW_VERTEX_BODY_GLSL, CHARACTER_SHADOW_VERTEX_HEAD_ANCHOR, CHARACTER_SHADOW_VERTEX_HEAD_GLSL, SHADOW_EXTINCTION_DEFINE_GLSL, SHADOW_REGION_GLSL } from "../shadowregion.js";
 import { QualityItem, ShadowFilter, readEngineQualitySettings } from "../../core/qualitysettings.js";
 import { ToonMaterial, ToonBlendMode, ToonMatcapBlend, ToonShadeColorBlend, ToonSunDirectionSpace, ToonSunDirectionBlend, ToonVertexDetailChannel, ToonOutlineBaseColorMode } from "./toonmaterial.js";
+import { readUvMotion, readUvMotionMaskTexture, UV_MOTION_FLOAT_COUNT, UV_MOTION_GLSL, UV_MOTION_VERTEX_GLSL, writeUvMotionUniformValues } from "./toonuvmotion.js";
 import { DISSOLVE_FRAGMENT_GLSL, DISSOLVE_SAMPLER_GLSL, DISSOLVE_UNIFORM_FLOAT_COUNT, DISSOLVE_UNIFORM_NAMES, DISSOLVE_VERTEX_BODY_GLSL, DISSOLVE_VERTEX_HEAD_GLSL, readDissolveAmount, readDissolveMaskTexture, readDissolveModeIndex, writeDissolveUniformValues } from "./toondissolve.js";
 import { IndirectMode, readMaterialChunk, Shader, ShaderLibrary, ShaderPass, SHADER_MAXIMUM_SAMPLERS, SHADER_VARIANT_KEY_SCALE } from "../shader.js";
 import { Renderer3D, drawTriangleRange, isMirroredMesh, readHypot, readMaximumScale, isSameNumber, createBlockCache, writeInstanceBufferSphere, FRAME_BLOCK_BINDING, ATTRIBUTE_LOCATIONS_3D, MORPH_TEXTURE_UNIT, MATERIAL_BLOCK_BINDING, uploadLightEnvironment, clearBakedLightUniforms, DRAW_BOUNDS_UNKNOWN, DRAW_BOUNDS_MODEL, DRAW_BOUNDS_INSTANCE_DATA, DRAW_BOUNDS_INSTANCE_BUFFER, LIGHT_UPLOAD_NO_POINT_LIGHTS, LIGHT_UPLOAD_NO_POINT_SPOT, LIGHT_UPLOAD_NO_POINT_DECAY, LIGHT_UPLOAD_NO_POINT_RANGE } from "../renderer3d.js";
@@ -107,6 +108,8 @@ const OUTLINE_WIDTH_TEXTURE_UNIT = 27;
 const OUTLINE_COLOR_TEXTURE_UNIT = 28;
 // 머리카락 깊이 판 유닛. (화면 공간 앞머리 그림자 프로그램만 읽는다, 바깥선 굵기와 라이트맵은 제 그리기 앞에 다시 묶는다)
 const HAIR_DEPTH_TEXTURE_UNIT = 27;
+// 텍스처 좌표 움직임의 마스크 유닛. (uvMotion 을 준 그리기만 묶는다. 안 쓰는 그리기는 그 갈래를 넣지 않은 프로그램이라 샘플러가 없다)
+const UV_MOTION_MASK_TEXTURE_UNIT = 29;
 // 셰이더를 든 재질(LitMaterial, UnlitMaterial)의 텍스처 유닛. (셰이더의 샘플러 목록 차례로 준다, 바탕색은 알파 시험 그림자 깊이와 같은 유닛, 툰 그리기는 자기 텍스처를 다시 묶어 겹쳐도 된다)
 const MESH_TEXTURE_UNIT_LIST = [BASE_COLOR_TEXTURE_UNIT, EMISSIVE_TEXTURE_UNIT, DECAL_TEXTURE_UNIT, ANGEL_RING_TEXTURE_UNIT, NORMAL_TEXTURE_UNIT, MASK_TEXTURE_UNIT, SHADE_COLOR_TEXTURE_UNIT, FACE_SHADOW_TEXTURE_UNIT, CONTROL_TEXTURE_UNIT, MATCAP_NORMAL_TEXTURE_UNIT, HATCHING_TEXTURE_UNIT, RAMP_TEXTURE_UNIT, MATCAP_TEXTURE_UNIT];
 // 모프 가중치를 쓰지 않는 것으로 보는 크기. (셰이더 applyMorphTargets 가 건너뛰는 값과 같다)
@@ -509,11 +512,13 @@ const SOLID_FEATURE_CHUNK = `#ifdef TOON_NO_BASE_TEXTURE
 //   characterShadow 는 캐릭터 칸이 있는 그림자 판(ShadowMap.setCharacterShadowEnabled)을 받는 것이다. 칸마다의 자리로 옮겨 읽어야 하니 그런 판을 받는 몸은 모두 켜고, 캐릭터 칸까지 받을지(receivesCharacterShadow)는 유니폼이다.
 //   shadowExtinction 은 그림자 꿰뚫음(0 보다 큰 shadowExtinction)이다. 비교를 끈 샘플러로 날 깊이를 읽는다. (둘 다 그리기 낱말, shadow 갈래에 기대고 받을 그림자가 없으면 끈다, readFeatureMask, shadowregion.js)
 //   surfaceCoverage 는 뒷면을 그리는 것(back 이 아닌 cullMode)과 바탕 텍스처의 알파를 읽지 않는 것(isAlphaIgnored)이다. (그리기 낱말)
+//   uvMotion 은 텍스처 좌표의 돌림과 움직임 마스크(uvMotion 을 준 그리기)다. 바깥선 껍데기, 알파 시험 그림자 깊이, 알파 시험 선의 판도 같은 갈래를 켠다. (그리기 낱말, toonuvmotion.js)
+//   rimLift 는 림 들기(0 이 아닌 setRimLift)다. 림 갈래(rim)가 켜진 몸에만 글이 들어간다. (빛 낱말)
 const TOON_FEATURE_DEFINE_LIST = ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "rampTexture", "shadeStops", "rim", "shadeRim", "shadow", "intensityLimit", "normalMap", "boxProjection", "maskTexture", "shadeColorTexture", "faceShadowTexture", "hairHighlight", "hairShiftTexture", "pointSpot", "pointDecay", "pointRange", "alphaTest", "pointLights", "specular", "softShadow", "shadowCompare"];
 const TOON_FEATURE_DEFINE_TABLE = { baseTexture: "TOON_NO_BASE_TEXTURE", emissiveTexture: "TOON_NO_EMISSIVE_TEXTURE", decalTexture: "TOON_NO_DECAL_TEXTURE", matcap: "TOON_NO_MATCAP", angelRing: "TOON_NO_ANGEL_RING", rampTexture: "TOON_NO_RAMP_TEXTURE", shadeStops: "TOON_NO_SHADE_STOPS", rim: "TOON_NO_RIM", shadeRim: "TOON_NO_SHADE_RIM", shadow: "TOON_NO_SHADOW", intensityLimit: "TOON_NO_INTENSITY_LIMIT", normalMap: "TOON_NO_NORMAL_MAP", boxProjection: "TOON_NO_BOX_PROJECTION", maskTexture: "TOON_NO_MASK_TEXTURE", shadeColorTexture: "TOON_NO_SHADE_COLOR_TEXTURE", faceShadowTexture: "TOON_NO_FACE_SHADOW_TEXTURE", hairHighlight: "TOON_NO_HAIR_HIGHLIGHT", hairShiftTexture: "TOON_NO_HAIR_SHIFT_TEXTURE", pointSpot: "TOON_NO_POINT_SPOT", pointDecay: "TOON_NO_POINT_DECAY", pointRange: "TOON_NO_POINT_RANGE", alphaTest: "TOON_NO_ALPHA_TEST", pointLights: "TOON_NO_POINT_LIGHTS", specular: "TOON_NO_SPECULAR", softShadow: "TOON_NO_SOFT_SHADOW", shadowCompare: "TOON_NO_SHADOW_COMPARE" };
-const TOON_DRAW_FEATURE_LIST = ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "shadow", "normalMap", "boxProjection", "maskTexture", "shadeColorTexture", "faceShadowTexture", "hairHighlight", "hairShiftTexture", "alphaTest", "shadeGrade", "maximumBrightness", "vertexShade", "sunOverride", "rampRowControl", "matcapTransform", "matcapNormalTexture", "hatching", "parallax", "emissionAnimation", "dissolve", "characterShadow", "shadowExtinction", "surfaceCoverage"];
-const TOON_ADDED_FEATURE_LIST = ["shadeGrade", "maximumBrightness", "vertexShade", "sunOverride", "rampRowControl", "matcapTransform", "matcapNormalTexture", "hatching", "parallax", "emissionAnimation", "dissolve", "characterShadow", "shadowExtinction", "surfaceCoverage", "rampRows", "specularRamp", "rimShade", "backlight", "environmentDiffuse", "lightProbeDiffuse", "lightmapDiffuse", "lightmapDirection", "ambientOcclusionColor"]; // 더하는 갈래. (켤 때만 몸 글에 들어간다, 그리기 갈래는 TOON_DRAW_FEATURE_LIST 의 끝, 빛 갈래는 TOON_LIGHT_FEATURE_LIST 의 끝)
-const TOON_LIGHT_FEATURE_LIST = ["rampTexture", "shadeStops", "rim", "shadeRim", "intensityLimit", "pointSpot", "pointDecay", "pointRange", "pointLights", "specular", "softShadow", "shadowCompare", "rampRows", "specularRamp", "rimShade", "backlight", "environmentDiffuse", "lightProbeDiffuse", "lightmapDiffuse", "lightmapDirection", "ambientOcclusionColor"];
+const TOON_DRAW_FEATURE_LIST = ["baseTexture", "emissiveTexture", "decalTexture", "matcap", "angelRing", "shadow", "normalMap", "boxProjection", "maskTexture", "shadeColorTexture", "faceShadowTexture", "hairHighlight", "hairShiftTexture", "alphaTest", "shadeGrade", "maximumBrightness", "vertexShade", "sunOverride", "rampRowControl", "matcapTransform", "matcapNormalTexture", "hatching", "parallax", "emissionAnimation", "dissolve", "characterShadow", "shadowExtinction", "surfaceCoverage", "uvMotion"];
+const TOON_ADDED_FEATURE_LIST = ["shadeGrade", "maximumBrightness", "vertexShade", "sunOverride", "rampRowControl", "matcapTransform", "matcapNormalTexture", "hatching", "parallax", "emissionAnimation", "dissolve", "characterShadow", "shadowExtinction", "surfaceCoverage", "uvMotion", "rampRows", "specularRamp", "rimShade", "backlight", "environmentDiffuse", "lightProbeDiffuse", "lightmapDiffuse", "lightmapDirection", "ambientOcclusionColor", "rimLift"]; // 더하는 갈래. (켤 때만 몸 글에 들어간다, 그리기 갈래는 TOON_DRAW_FEATURE_LIST 의 끝, 빛 갈래는 TOON_LIGHT_FEATURE_LIST 의 끝)
+const TOON_LIGHT_FEATURE_LIST = ["rampTexture", "shadeStops", "rim", "shadeRim", "intensityLimit", "pointSpot", "pointDecay", "pointRange", "pointLights", "specular", "softShadow", "shadowCompare", "rampRows", "specularRamp", "rimShade", "backlight", "environmentDiffuse", "lightProbeDiffuse", "lightmapDiffuse", "lightmapDirection", "ambientOcclusionColor", "rimLift"];
 const TOON_DRAW_FEATURE_BASE_TEXTURE = 1;
 const TOON_DRAW_FEATURE_EMISSIVE_TEXTURE = 2;
 const TOON_DRAW_FEATURE_DECAL_TEXTURE = 4;
@@ -542,7 +547,8 @@ const TOON_DRAW_FEATURE_DISSOLVE = 33554432; // 비트 25. (몸만이 아니라 
 const TOON_DRAW_FEATURE_CHARACTER_SHADOW = 67108864; // 비트 26. (그리기 꼴이 아니라 받는 그림자 판이 정한다, readFeatureMask)
 const TOON_DRAW_FEATURE_SHADOW_EXTINCTION = 134217728; // 비트 27.
 const TOON_DRAW_FEATURE_SURFACE_COVERAGE = 268435456; // 비트 28.
-const TOON_DRAW_FEATURE_ADDED = TOON_DRAW_FEATURE_SHADE_GRADE | TOON_DRAW_FEATURE_MAXIMUM_BRIGHTNESS | TOON_DRAW_FEATURE_VERTEX_SHADE | TOON_DRAW_FEATURE_SUN_OVERRIDE | TOON_DRAW_FEATURE_RAMP_ROW_CONTROL | TOON_DRAW_FEATURE_MATCAP_TRANSFORM | TOON_DRAW_FEATURE_MATCAP_NORMAL_TEXTURE | TOON_DRAW_FEATURE_HATCHING | TOON_DRAW_FEATURE_PARALLAX | TOON_DRAW_FEATURE_EMISSION_ANIMATION | TOON_DRAW_FEATURE_DISSOLVE | TOON_DRAW_FEATURE_CHARACTER_SHADOW | TOON_DRAW_FEATURE_SHADOW_EXTINCTION | TOON_DRAW_FEATURE_SURFACE_COVERAGE; // 더하는 갈래 비트. (기본 몸에 없는 갈래)
+const TOON_DRAW_FEATURE_UV_MOTION = 536870912; // 비트 29. (몸만이 아니라 바깥선 껍데기, 알파 시험 그림자 깊이, 알파 시험 선의 판도 같은 갈래를 넣는다)
+const TOON_DRAW_FEATURE_ADDED = TOON_DRAW_FEATURE_SHADE_GRADE | TOON_DRAW_FEATURE_MAXIMUM_BRIGHTNESS | TOON_DRAW_FEATURE_VERTEX_SHADE | TOON_DRAW_FEATURE_SUN_OVERRIDE | TOON_DRAW_FEATURE_RAMP_ROW_CONTROL | TOON_DRAW_FEATURE_MATCAP_TRANSFORM | TOON_DRAW_FEATURE_MATCAP_NORMAL_TEXTURE | TOON_DRAW_FEATURE_HATCHING | TOON_DRAW_FEATURE_PARALLAX | TOON_DRAW_FEATURE_EMISSION_ANIMATION | TOON_DRAW_FEATURE_DISSOLVE | TOON_DRAW_FEATURE_CHARACTER_SHADOW | TOON_DRAW_FEATURE_SHADOW_EXTINCTION | TOON_DRAW_FEATURE_SURFACE_COVERAGE | TOON_DRAW_FEATURE_UV_MOTION; // 더하는 갈래 비트. (기본 몸에 없는 갈래)
 // 모프 타깃 비트. (그리기 낱말, 몸 조각 셰이더의 갈래가 아니라 세 정점 셰이더에 TOON_MORPH_GLSL 을 넣은 프로그램 칸을 고른다, 모형에 모프 타깃이 있고 쓰는 가중치가 있는 그리기만 켠다)
 // - 나머지 비트는 그 칸 안의 몸 기능 갈래를 고른다. 꺼진 그리기는 모프를 넣기 전과 같은 프로그램을 쓴다.
 // - 그리기 갈래 비트와 겹치지 않게 높은 자리에 둔다. (갈래가 늘어도 그대로, 32 비트 부호 칸은 쓰지 않는다)
@@ -552,18 +558,20 @@ const TOON_DRAW_FEATURE_MORPH = 1073741824;
 const TOON_DRAW_FEATURE_LOD_FADE = 16384;
 // 바깥선 갈래. (켠 것만 바깥선 껍데기의 정점, 조각 셰이더에 넣는다, 끈 그리기는 글이 그대로인 기본 바깥선 프로그램, 비트는 바깥선 낱말)
 // - 바깥선 프로그램은 재질 낱말 자리에 이 낱말을 받는다. (몸의 그리기 낱말과 따로, composeToonShaderSources)
-const TOON_OUTLINE_FEATURE_LIST = ["outlineWidthTexture", "outlineColorTexture", "outlineBaseColor", "dissolve", "outlineVertexDepth"];
+const TOON_OUTLINE_FEATURE_LIST = ["outlineWidthTexture", "outlineColorTexture", "outlineBaseColor", "dissolve", "outlineVertexDepth", "uvMotion"];
 const TOON_OUTLINE_FEATURE_WIDTH_TEXTURE = 1; // 굵기 텍스처. (정점 셰이더가 R 을 굵기 배에 곱한다)
 const TOON_OUTLINE_FEATURE_COLOR_TEXTURE = 2; // 색 텍스처. (조각 셰이더가 rgb 를 선 색에 곱한다)
 const TOON_OUTLINE_FEATURE_BASE_COLOR = 4; // 바탕색 섞기. (몸의 바탕색을 선 색에 곱하거나 섞는다)
 const TOON_OUTLINE_FEATURE_DISSOLVE = 8; // 디졸브. (몸이 녹은 자리의 선을 버리거나 비치게, 몸의 디졸브 갈래와 같이 켠다)
 const TOON_OUTLINE_FEATURE_VERTEX_DEPTH = 16; // 꼭짓점 깊이 밀기. (껍데기 점마다의 깊이 밀기 x outlineVertexDepthScale 을 outlineOffsetZ 에 더한다)
-const TOON_OUTLINE_FEATURE_BIT_TABLE = System.Object.freeze({ outlineWidthTexture: TOON_OUTLINE_FEATURE_WIDTH_TEXTURE, outlineColorTexture: TOON_OUTLINE_FEATURE_COLOR_TEXTURE, outlineBaseColor: TOON_OUTLINE_FEATURE_BASE_COLOR, dissolve: TOON_OUTLINE_FEATURE_DISSOLVE, outlineVertexDepth: TOON_OUTLINE_FEATURE_VERTEX_DEPTH }); // 이름 → 바깥선 낱말 비트.
+const TOON_OUTLINE_FEATURE_UV_MOTION = 32; // 텍스처 좌표의 움직임. (굵기, 색, 바탕 텍스처를 읽는 바깥선만 켠다)
+const TOON_OUTLINE_FEATURE_BIT_TABLE = System.Object.freeze({ outlineWidthTexture: TOON_OUTLINE_FEATURE_WIDTH_TEXTURE, outlineColorTexture: TOON_OUTLINE_FEATURE_COLOR_TEXTURE, outlineBaseColor: TOON_OUTLINE_FEATURE_BASE_COLOR, dissolve: TOON_OUTLINE_FEATURE_DISSOLVE, outlineVertexDepth: TOON_OUTLINE_FEATURE_VERTEX_DEPTH, uvMotion: TOON_OUTLINE_FEATURE_UV_MOTION }); // 이름 → 바깥선 낱말 비트.
 // 그림자 깊이 갈래. (켠 것만 그림자 깊이와 알파 시험 그림자 깊이의 정점, 조각 셰이더에 넣는다, 끈 그리기는 글이 그대로인 기본 깊이 프로그램)
 // - 그림자 깊이와 선의 판(depthNormals) 패스는 그리기 낱말의 그 비트만 읽는다. (composeToonShaderSources)
-const TOON_DEPTH_FEATURE_LIST = ["dissolve"];
+const TOON_DEPTH_FEATURE_LIST = ["dissolve", "uvMotion"]; // uvMotion 은 알파 시험 그림자 깊이에만 글이 들어간다.
 const DEPTH_VARIANT_ALPHA_TEST = 1; // 그림자 깊이 칸 번호의 알파 시험 비트. (readDepthVariantEntry)
 export const DEPTH_VARIANT_DISSOLVE = 2; // 그림자 깊이 칸 번호의 디졸브 비트.
+const DEPTH_VARIANT_UV_MOTION = 4; // 그림자 깊이 칸 번호의 텍스처 좌표 움직임 비트. (알파 시험과 같이 켠다)
 const TOON_LIGHT_FEATURE_RAMP_TEXTURE = 1;
 const TOON_LIGHT_FEATURE_SHADE_STOPS = 2;
 const TOON_LIGHT_FEATURE_RIM = 4;
@@ -585,14 +593,16 @@ const TOON_LIGHT_FEATURE_LIGHT_PROBE_DIFFUSE = 131072;
 const TOON_LIGHT_FEATURE_LIGHTMAP_DIFFUSE = 262144;
 const TOON_LIGHT_FEATURE_LIGHTMAP_DIRECTION = 524288;
 const TOON_LIGHT_FEATURE_AMBIENT_OCCLUSION_COLOR = 1048576; // 비트 20. (빛 묶음이 아니라 렌더러에 건 모서리 어둠의 색이 정한다, readLightFeatureMask)
-const TOON_LIGHT_FEATURE_ADDED = TOON_LIGHT_FEATURE_RAMP_ROWS | TOON_LIGHT_FEATURE_SPECULAR_RAMP | TOON_LIGHT_FEATURE_RIM_SHADE | TOON_LIGHT_FEATURE_BACKLIGHT | TOON_LIGHT_FEATURE_ENVIRONMENT_DIFFUSE | TOON_LIGHT_FEATURE_LIGHT_PROBE_DIFFUSE | TOON_LIGHT_FEATURE_LIGHTMAP_DIFFUSE | TOON_LIGHT_FEATURE_LIGHTMAP_DIRECTION | TOON_LIGHT_FEATURE_AMBIENT_OCCLUSION_COLOR; // 빛 낱말의 더하는 갈래 비트. (기본 몸에 없는 갈래)
+const TOON_LIGHT_FEATURE_RIM_LIFT = 2097152; // 비트 21.
+const TOON_LIGHT_FEATURE_ADDED = TOON_LIGHT_FEATURE_RAMP_ROWS | TOON_LIGHT_FEATURE_SPECULAR_RAMP | TOON_LIGHT_FEATURE_RIM_SHADE | TOON_LIGHT_FEATURE_BACKLIGHT | TOON_LIGHT_FEATURE_ENVIRONMENT_DIFFUSE | TOON_LIGHT_FEATURE_LIGHT_PROBE_DIFFUSE | TOON_LIGHT_FEATURE_LIGHTMAP_DIFFUSE | TOON_LIGHT_FEATURE_LIGHTMAP_DIRECTION | TOON_LIGHT_FEATURE_AMBIENT_OCCLUSION_COLOR | TOON_LIGHT_FEATURE_RIM_LIFT; // 빛 낱말의 더하는 갈래 비트. (기본 몸에 없는 갈래)
 const TOON_LIGHT_FEATURE_POINT_BITS = TOON_LIGHT_FEATURE_POINT_SPOT | TOON_LIGHT_FEATURE_POINT_DECAY | TOON_LIGHT_FEATURE_POINT_RANGE;
 const TOON_LIGHT_FEATURE_SHADOW_BITS = TOON_LIGHT_FEATURE_SOFT_SHADOW | TOON_LIGHT_FEATURE_SHADOW_COMPARE; // 해 그림자 거르기 두 비트. (pcf3x3 이 둘 다 켠 것)
 const DEFAULT_SHADOW_FILTER_SETTINGS = readShadowFilterSettings(null, 1, ShadowFilter.pcf3x3); // 받을 그림자가 없을 때의 거르기 값. (3x3 PCF)
 const TOON_LIGHT_FEATURE_KEY_SCALE = SHADER_VARIANT_KEY_SCALE; // 몸 변형 칸의 수 열쇠 = 그리기 낱말 x 이 값 + 빛 낱말. (Shader.readVariantKey, 빛 낱말은 22 비트 안, 그리기 낱말 31 비트와 곱해도 2^53 안이라 정수로 정확하다)
 // 품질 항목 toonFeatureMask 가 덜지 않는 갈래. (alphaTest 와 dissolve 는 버리기 문이라 빼면 구멍이 메워져 화면 뜻이 바뀌고, 해 그림자 거르기 두 비트는 품질 항목 shadowFilter 와 묶은 그림자 샘플러가 정한다)
 // - characterShadow 는 받는 그림자 판이 정한다. (빼면 칸을 나눈 판을 한 칸으로 읽는다, 캐릭터 칸은 품질 항목 characterShadowResolution 0 으로 끈다)
-const TOON_QUALITY_KEPT_DRAW_FEATURES = TOON_DRAW_FEATURE_ALPHA_TEST | TOON_DRAW_FEATURE_DISSOLVE | TOON_DRAW_FEATURE_CHARACTER_SHADOW;
+// - uvMotion 은 텍스처를 읽는 자리다. (빼면 다른 그림이 된다)
+const TOON_QUALITY_KEPT_DRAW_FEATURES = TOON_DRAW_FEATURE_ALPHA_TEST | TOON_DRAW_FEATURE_DISSOLVE | TOON_DRAW_FEATURE_CHARACTER_SHADOW | TOON_DRAW_FEATURE_UV_MOTION;
 const TOON_QUALITY_KEPT_LIGHT_FEATURES = TOON_LIGHT_FEATURE_SHADOW_BITS;
 //==============================================================================
 // 빛 반응의 램프 쪽 더하는 갈래 비트. (rampRows, specularRamp)
@@ -637,8 +647,8 @@ export function isAmbientOcclusionColorUsed(color, isMultiBounce) {
 }
 
 //==============================================================================
-// 빛 반응의 가장자리 쪽 더하는 갈래 비트. (rimShade, backlight)
-// - rimShade 는 림 그늘 세기가 0 보다 클 때, backlight 는 역광 색의 어느 채널이 0 보다 클 때다.
+// 빛 반응의 가장자리 쪽 더하는 갈래 비트. (rimShade, backlight, rimLift)
+// - rimShade 는 림 그늘 세기가 0 보다 클 때, backlight 는 역광 색의 어느 채널이 0 보다 클 때, rimLift 는 림 빛이 있고 림 들기가 0 이 아닐 때다.
 //==============================================================================
 /**
  * @param { ToonLightResponse } lightResponse - 빛 반응.
@@ -648,7 +658,7 @@ function readEdgeLightFeatureMask(lightResponse) {
 	const rimShade = lightResponse.getRimShade();
 	const backlight = lightResponse.getBacklight();
 	const isBacklight = backlight.color[0] > 0 || backlight.color[1] > 0 || backlight.color[2] > 0;
-	return (rimShade.strength > 0 ? TOON_LIGHT_FEATURE_RIM_SHADE : 0) | (isBacklight ? TOON_LIGHT_FEATURE_BACKLIGHT : 0);
+	return (rimShade.strength > 0 ? TOON_LIGHT_FEATURE_RIM_SHADE : 0) | (isBacklight ? TOON_LIGHT_FEATURE_BACKLIGHT : 0) | (lightResponse.getRimLight().power > 0 && lightResponse.getRimLift() !== 0 ? TOON_LIGHT_FEATURE_RIM_LIFT : 0);
 }
 //==============================================================================
 // 바탕빛을 라이트맵이나 라이트 프로브나 환경맵으로 받는 갈래 비트. (lightmapDiffuse 와 lightmapDirection, lightProbeDiffuse, environmentDiffuse)
@@ -781,6 +791,9 @@ function readQualityFeatureMasks(toonFeatureMask) {
 	if ((lightMask & TOON_LIGHT_FEATURE_SPECULAR) !== 0) {
 		lightMask |= TOON_LIGHT_FEATURE_SPECULAR_RAMP;
 	}
+	if ((lightMask & TOON_LIGHT_FEATURE_RIM) !== 0) {
+		lightMask |= TOON_LIGHT_FEATURE_RIM_LIFT;
+	}
 	if ((lightMask & TOON_LIGHT_FEATURE_RAMP_ROWS) !== 0) {
 		drawMask |= TOON_DRAW_FEATURE_RAMP_ROW_CONTROL;
 	}
@@ -825,6 +838,7 @@ const TOON_BUILTIN_SAMPLER_LIST = [
 	{ name: LIGHTMAP_SAMPLER_NAME, keyword: "lightmapDiffuse", requires: null }, // 라이트맵.
 	{ name: LIGHTMAP_DIRECTION_SAMPLER_NAME, keyword: "lightmapDirection", requires: "lightmapDiffuse" }, // 방향 라이트맵.
 	{ name: "controlTexture", keyword: "parallax", requires: null }, // 컨트롤 텍스처 B 로 시차 높이. (머리카락 이동, 램프 줄 고르기와 같은 유닛, 셰이더가 이름마다 한 번 센다)
+	{ name: "uvMotionMaskTexture", keyword: "uvMotion", requires: null }, // 텍스처 좌표 움직임의 마스크.
 	{ name: "controlTexture", keyword: "dissolve", requires: null }, // 컨트롤 텍스처 A 로 디졸브 마스크. (같은 유닛, 모드는 유니폼이라 마스크가 아니어도 선언된다)
 ];
 
@@ -898,7 +912,7 @@ function readMaterialSamplerCount(material) {
 // - TOON_MAXIMUM_SOLID_SAMPLERS 를 넘는 조합은 렌더러가 짓지 않고 그 그리기를 건너뛰며 알린다. 게임이 머티리얼을 짤 때 미리 셀 수 있다.
 // - 머티리얼 텍스처는 유니폼 조각의 sampler 선언을 센다. (ToonMaterial.getSamplerCount, 쓰지 않는 선언도 센다)
 // - 내장 샘플러는 지우지 않은 갈래가 쓰는 것이다. 모든 갈래를 켠 몸은 13 개(모서리 어둠이면 14 개)라 머티리얼 텍스처는 셋(둘)까지 쓸 수 있고, 그리기가 켠 갈래가 적으면 그만큼 더 쓸 수 있다.
-// - 더하는 갈래는 enabledFeatures 에 준 것만 센다. (rampRowControl, parallax, dissolve 는 컨트롤 텍스처를 읽지만 머리카락 이동과 같은 샘플러라 같이 켜도 하나다, hatching 은 해칭 무늬 하나를 더한다)
+// - 더하는 갈래는 enabledFeatures 에 준 것만 센다. (rampRowControl, parallax, dissolve 는 컨트롤 텍스처를 읽지만 머리카락 이동과 같은 샘플러라 같이 켜도 하나다, hatching 은 해칭 무늬 하나, uvMotion 은 움직임 마스크 하나를 더한다)
 //==============================================================================
 /**
  * @param { ToonMaterial | null } material - 셰이더 조각을 끼울 머티리얼. (null 이면 빈 조각)
@@ -1694,6 +1708,7 @@ void main() {
 //   유니티 툰 셰이더 (위 주소) "Outline color can be set directly or blended with the character's base colors.", lilToon (위 주소) "テクスチャから色を取得することで色トレスのような表現もできます"
 const TOON_OUTLINE_BLOCK_FIELDS_GLSL = "\tfloat premultipliedOutput;\n\t// 바깥선 갈래 칸. (x 꼭짓점 깊이 밀기 배, y 바탕색 섞기 몫, z 섞기 꼴 0 곱하기 1 바꾸기, w 바탕색 배)\n\tvec4 outlineSettings;\n\t// 텍스처 좌표 옮김. (몸의 uvTransform)\n\tvec4 outlineUvTransform;\n\t// 그리기 틴트. (rgb sRGB, w tintAmount, 0 보다 작으면 곱하기)\n\tvec4 outlineBaseTint;\n};\n";
 // - dissolve 디졸브: 몸과 같은 디졸브 값(toondissolve.js)으로 녹은 자리의 선을 버리고, 비치는 그리기는 선의 불투명도에 남김을 곱한다.
+// - uvMotion 텍스처 좌표의 움직임: 굵기 텍스처는 정점 셰이더가, 색과 바탕 텍스처는 조각 셰이더가 몸과 같은 움직임을 건 좌표로 읽는다. (toonuvmotion.js, outlineWidthUvMotion, outlineSurfaceUvMotion 들은 켠 텍스처에 맞춰 insertOutlineFeatures 가 고른다)
 const TOON_DISSOLVE_MAIN_ANCHOR = "void main() {\n\tToonVertex vertex = readVertex();\n"; // 네 정점 셰이더(몸, 바깥선, 그림자 깊이, 알파 시험 그림자 깊이)의 main 첫 줄.
 export const TOON_DISSOLVE_VERTEX_GLSL = {
 	feature: "dissolve",
@@ -1742,6 +1757,21 @@ const TOON_OUTLINE_VERTEX_GLSL_TABLE = [
 		text: "\tgl_Position = viewProjectionMatrix * vec4(position + awayFromCamera * (outlineOffsetZ + vertex.material.x * outlineSettings.x), 1.0);\n",
 	},
 	TOON_DISSOLVE_VERTEX_GLSL,
+	{
+		feature: "outlineWidthUvMotion",
+		anchor: "out float outlineTint;\n",
+		text: "out float outlineTint;\n" + UV_MOTION_VERTEX_GLSL,
+	},
+	{
+		feature: "outlineWidthUvMotion",
+		anchor: "textureLod(outlineWidthTexture, vertex.uv * outlineUvTransform.zw + outlineUvTransform.xy, 0.0)",
+		text: "textureLod(outlineWidthTexture, applyUvMotion(vertex.uv * outlineUvTransform.zw, outlineUvTransform.xy), 0.0)",
+	},
+	{
+		feature: "outlineSurfaceUvMotion",
+		anchor: "\toutlineUv = vertex.uv * outlineUvTransform.zw + outlineUvTransform.xy;\n",
+		text: "\toutlineUv = vertex.uv * outlineUvTransform.zw;\n",
+	},
 ];
 const TOON_OUTLINE_FRAGMENT_GLSL_TABLE = [
 	{
@@ -1799,6 +1829,26 @@ const TOON_OUTLINE_FRAGMENT_GLSL_TABLE = [
 		anchor: "\tfloat outputAlpha = outlineColor.a * alpha * outlineTint;\n",
 		text: "\tfloat outputAlpha = outlineColor.a * alpha * outlineTint * dissolveOpacity;\n",
 	},
+	{
+		feature: "outlineSurfaceUvMotion",
+		anchor: "in vec2 outlineUv;\n",
+		text: "in vec2 outlineUv;\n" + UV_MOTION_GLSL,
+	},
+	{
+		feature: "outlineSurfaceUvMotion",
+		anchor: "vec3 readOutlineLineColor() {\n",
+		text: "vec3 readOutlineLineColor() {\n\tvec2 movedOutlineUv = applyUvMotion(outlineUv, outlineUvTransform.xy);\n",
+	},
+	{
+		feature: "outlineBaseUvMotion",
+		anchor: "texture(baseColorTexture, outlineUv)",
+		text: "texture(baseColorTexture, movedOutlineUv)",
+	},
+	{
+		feature: "outlineColorUvMotion",
+		anchor: "texture(outlineColorTexture, outlineUv)",
+		text: "texture(outlineColorTexture, movedOutlineUv)",
+	},
 ];
 
 // 그림자 깊이를 그리는 셰이더.
@@ -1855,6 +1905,7 @@ void main() {
 
 // 그림자 깊이 갈래의 셰이더 글. (켠 갈래만 그림자 깊이와 알파 시험 그림자 깊이의 정점, 조각 셰이더에 넣는다, 끈 깊이는 글이 그대로다)
 // - dissolve 디졸브: 몸과 같은 디졸브 값(toondissolve.js)으로 녹은 자리를 버려 그림자도 같이 녹는다. (알파 시험과 같이 켜면 둘 가운데 하나라도 걸린 화소를 버린다)
+// - uvMotion 텍스처 좌표의 움직임: 알파 시험이 몸과 같은 자리의 바탕 텍스처를 읽는다. (toonuvmotion.js, 알파 시험이 없는 그림자 깊이는 텍스처를 읽지 않아 글이 그대로다)
 // 가짜 그림자의 셰이더 글. (그림자 깊이와 알파 시험 그림자 깊이의 정점, 조각 셰이더에 넣어 짓는다, 그림자 깊이의 글은 그대로다, composeDepthOverlaySources)
 // - 정점은 월드 자리를 fakeShadowShift 만큼 옮기고, 조각은 버리지 않은 화소에 fakeShadowColor 를 낸다. (섞기가 바탕색에 곱한다)
 //   모프, 뼈대, 머티리얼 정점 조각, 디졸브, 알파 시험, LOD 교차 페이드 디더는 그림자 깊이와 같은 글이라 같은 자리에서 움직이고 버린다.
@@ -1915,6 +1966,16 @@ const TOON_DEPTH_FRAGMENT_GLSL_TABLE = [
 		feature: "dissolve",
 		anchor: "void main() {\n",
 		text: DISSOLVE_SAMPLER_GLSL + DISSOLVE_FRAGMENT_GLSL + "void main() {\n\tapplyDissolve(readDissolveValue());\n",
+	},
+	{
+		feature: "uvMotion",
+		anchor: "uniform sampler2D baseColorTexture;\n",
+		text: "uniform sampler2D baseColorTexture;\n" + UV_MOTION_GLSL,
+	},
+	{
+		feature: "uvMotion",
+		anchor: "\t\tvec2 uv = surfaceUv * uvTransform.zw + uvTransform.xy;\n",
+		text: "\t\tvec2 uv = applyUvMotion(surfaceUv * uvTransform.zw, uvTransform.xy);\n",
 	},
 ];
 
@@ -2001,6 +2062,9 @@ export function insertLodFadeDither(fragmentShader) {
 // - surfaceCoverage 면과 알파: 뒷면의 노멀을 보이는 쪽으로 뒤집고(LitMaterial 의 readSurface 와 같다, 본문의 normalize(worldNormal) 을 모두 바꾼다, composeToonProgramSources),
 //   textureAlphaIgnored 가 1 이면 바탕 텍스처의 알파를 불투명도에 곱하지 않는다. (LitMaterial 의 opaqueAlpha 와 같다)
 //   glTF 2.0 #double-sided "the back-face MUST have its normals reversed before the lighting equation is evaluated.", #alpha-coverage "OPAQUE - The rendered output is fully opaque and any alpha value is ignored."
+// - uvMotion 텍스처 좌표의 움직임: 바탕 UV 에 돌림과 마스크를 건 옮김을 건다. (셈은 toonuvmotion.js) 바탕 UV 를 읽는 텍스처(바탕색, 빛남, 노멀 맵, 마스크, 그늘 색, 컨트롤, 해칭)가 같이 움직인다.
+// - rimLift 림 들기: 림의 거듭제곱에 드는 1 - N.V 에 값을 더한다. (0 ~ 1 로 자름) 값은 빛 유니폼 rimLift 다.
+//   VRMC_materials_mtoon (https://github.com/vrm-c/vrm-specification/tree/master/specification/VRMC_materials_mtoon-1.0) "parametricRimLiftFactor"
 const TOON_ADDED_FEATURE_GLSL_TABLE = [
 	{
 		feature: "shadeGrade",
@@ -2172,6 +2236,16 @@ const TOON_ADDED_FEATURE_GLSL_TABLE = [
 		anchor: "\t\topacity *= texel.a;\n",
 		text: "\t\topacity *= mix(texel.a, 1.0, textureAlphaIgnored);\n",
 	},
+	{
+		feature: "uvMotion",
+		anchor: "\tvec2 uv = surfaceUv * uvTransform.zw + uvTransform.xy;\n",
+		text: "\tvec2 uv = applyUvMotion(surfaceUv * uvTransform.zw, uvTransform.xy);\n",
+	},
+	{
+		feature: "rimLift",
+		anchor: "\t\tfloat rimTerm = pow(1.0 - clamp(dot(normal, viewDirection), 0.0, 1.0), rimLight.a);\n",
+		text: "\t\tfloat rimTerm = pow(clamp(1.0 - dot(normal, viewDirection) + rimLift, 0.0, 1.0), rimLight.a);\n",
+	},
 ];
 
 // 더하는 갈래의 몸 조각 셰이더 머리 글. (켠 갈래만 SOLID_FRAGMENT_HEAD 의 닻 글을 바꿔 넣는다, 본문 표 TOON_ADDED_FEATURE_GLSL_TABLE 과 같은 꼴, 러스트 판 표와 같은 차례)
@@ -2313,6 +2387,16 @@ const TOON_ADDED_FEATURE_HEAD_GLSL_TABLE = [
 		anchor: "uniform sampler2D baseColorTexture;\n",
 		text: "uniform sampler2D baseColorTexture;\n// 바탕 텍스처의 알파를 읽지 않으면 1. (glTF OPAQUE)\nuniform float textureAlphaIgnored;\n",
 	},
+	{
+		feature: "uvMotion",
+		anchor: "uniform sampler2D baseColorTexture;\n",
+		text: "uniform sampler2D baseColorTexture;\n" + UV_MOTION_GLSL,
+	},
+	{
+		feature: "rimLift",
+		anchor: "uniform vec2 rimShape;\n",
+		text: "uniform vec2 rimShape;\n// 림 들기. (1 - N.V 에 더한다)\nuniform float rimLift;\n",
+	},
 ];
 
 //==============================================================================
@@ -2322,6 +2406,7 @@ const TOON_ADDED_FEATURE_HEAD_GLSL_TABLE = [
 // - characterShadow 와 shadowExtinction 은 그림자 갈래(shadow)를 지우지 않은 몸에만 넣는다.
 // - lightmapDiffuse, lightProbeDiffuse, environmentDiffuse 는 같은 바탕빛 자리라 함께 켜면 앞의 것만 넣는다. lightmapDirection 은 lightmapDiffuse 가 들어가는 몸에만 넣는다.
 // - ambientOcclusionColor 는 모서리 어둠 몸에만 넣는다. (composeToonProgramSources 가 가른다)
+// - rimLift 는 림 갈래(rim)를 지우지 않은 몸에만 넣는다.
 //==============================================================================
 /**
  * @param { Array<string> } enabledFeatures - 켤 더하는 갈래 이름.
@@ -2334,7 +2419,8 @@ function readActiveAddedFeatures(enabledFeatures, disabledFeatures) {
 	const isShadowActive = !disabledFeatures.includes("shadow");
 	const isLightmapActive = enabledFeatures.includes("lightmapDiffuse") && !disabledFeatures.includes("lightmapDiffuse");
 	const isLightProbeActive = enabledFeatures.includes("lightProbeDiffuse") && !disabledFeatures.includes("lightProbeDiffuse");
-	return enabledFeatures.filter((feature) => !disabledFeatures.includes(feature) && (feature !== "environmentDiffuse" || (!isLightProbeActive && !isLightmapActive)) && (feature !== "lightProbeDiffuse" || !isLightmapActive) && (feature !== "lightmapDirection" || isLightmapActive) && ((feature !== "rampRows" && feature !== "rampRowControl") || isRampRowsActive) && ((feature !== "matcapTransform" && feature !== "matcapNormalTexture") || isMatcapActive) && ((feature !== "characterShadow" && feature !== "shadowExtinction") || isShadowActive));
+	const isRimActive = !disabledFeatures.includes("rim");
+	return enabledFeatures.filter((feature) => !disabledFeatures.includes(feature) && (feature !== "rimLift" || isRimActive) && (feature !== "environmentDiffuse" || (!isLightProbeActive && !isLightmapActive)) && (feature !== "lightProbeDiffuse" || !isLightmapActive) && (feature !== "lightmapDirection" || isLightmapActive) && ((feature !== "rampRows" && feature !== "rampRowControl") || isRampRowsActive) && ((feature !== "matcapTransform" && feature !== "matcapNormalTexture") || isMatcapActive) && ((feature !== "characterShadow" && feature !== "shadowExtinction") || isShadowActive));
 }
 
 //==============================================================================
@@ -2379,6 +2465,14 @@ function insertOutlineFeatures(vertexBody, fragmentShader, outlineFeatures) {
 	if (outlineFeatures.includes("outlineColorTexture") || outlineFeatures.includes("outlineBaseColor")) {
 		featureList.push("outlineSurfaceUv", "outlineLineColor");
 	}
+	if (outlineFeatures.includes("uvMotion")) {
+		const motionFeatureTable = { outlineWidthTexture: ["outlineWidthUvMotion"], outlineColorTexture: ["outlineSurfaceUvMotion", "outlineColorUvMotion"], outlineBaseColor: ["outlineSurfaceUvMotion", "outlineBaseUvMotion"] };
+		for (const [feature, motionFeatures] of System.Object.entries(motionFeatureTable)) {
+			if (outlineFeatures.includes(feature)) {
+				featureList.push(...motionFeatures);
+			}
+		}
+	}
 	return { vertexBody: insertAddedFeatures(vertexBody, featureList, TOON_OUTLINE_VERTEX_GLSL_TABLE), fragmentShader: insertAddedFeatures(fragmentShader, featureList, TOON_OUTLINE_FRAGMENT_GLSL_TABLE) };
 }
 
@@ -2394,9 +2488,9 @@ function insertOutlineFeatures(vertexBody, fragmentShader, outlineFeatures) {
  * @param { Array<string> } [disabledFeatures] - 몸 조각 셰이더에서 컴파일 때 지울 기능 갈래. (baseTexture, emissiveTexture, decalTexture, matcap, angelRing, rampTexture, shadeStops, rim, shadeRim, shadow, intensityLimit, normalMap, boxProjection, maskTexture, shadeColorTexture, faceShadowTexture, hairHighlight, hairShiftTexture, pointSpot, pointDecay, pointRange, alphaTest, pointLights, specular 가운데, 기본은 없음, 지운 갈래를 그리기 때 켜면 그 갈래는 그려지지 않는다. 렌더러는 그리기가 쓰지 않는 갈래를 스스로 알아 넘긴다)
  * @param { boolean } [isMorphed] - 세 정점 셰이더에 모프 타깃(TOON_MORPH_GLSL)을 넣을지. (기본 false 면 소스가 모프를 넣기 전과 바이트까지 같다, 렌더러는 모프 가중치를 쓰는 그리기만 참으로 짓는다)
  * @param { boolean } [isLodFaded] - 조각 셰이더 넷(몸, 바깥선, 그림자 깊이, 알파 시험 그림자 깊이)에 LOD 교차 페이드 디더를 넣을지. (기본 false 면 소스가 디더를 넣기 전과 바이트까지 같다, 렌더러는 꼴의 lodFade 가 1 보다 작은 그리기만 참으로 짓는다)
- * @param { Array<string> } [enabledFeatures] - 몸 조각 셰이더에 넣을 더하는 갈래. (shadeGrade, maximumBrightness, vertexShade, sunOverride, rampRowControl, matcapTransform, matcapNormalTexture, hatching, parallax, emissionAnimation, dissolve, characterShadow, shadowExtinction, surfaceCoverage, rampRows, specularRamp, rimShade, backlight, environmentDiffuse, lightProbeDiffuse, lightmapDiffuse, lightmapDirection, ambientOcclusionColor 가운데, 기본은 없음, 없으면 소스가 갈래를 더하기 전과 바이트까지 같다, 렌더러는 그 갈래의 꼴을 켠 그리기만 넣는다, disabledFeatures 에도 있으면 넣지 않는다, rampRows 는 rampTexture 를 지우지 않을 때만, rampRowControl 은 rampRows 가 들어갈 때만, matcapTransform 과 matcapNormalTexture 는 matcap 을, characterShadow 와 shadowExtinction 은 shadow 를 지우지 않을 때만, ambientOcclusionColor 는 isAmbientOcclusion 이 참일 때만 넣는다)
- * @param { Array<string> } [outlineFeatures] - 바깥선 셰이더에 넣을 바깥선 갈래. (outlineWidthTexture, outlineColorTexture, outlineBaseColor, dissolve, outlineVertexDepth 가운데, 기본은 없음, 없으면 바깥선 소스가 바이트까지 그대로다, 렌더러는 그 꼴을 켠 그리기만 넣는다, 몸과 그림자 깊이 소스는 바뀌지 않는다)
- * @param { Array<string> } [depthFeatures] - 그림자 깊이 셰이더 둘에 넣을 갈래. (dissolve, 기본은 없음, 없으면 그림자 깊이 소스가 바이트까지 그대로다, 렌더러는 디졸브를 켠 그리기만 넣는다)
+ * @param { Array<string> } [enabledFeatures] - 몸 조각 셰이더에 넣을 더하는 갈래. (shadeGrade, maximumBrightness, vertexShade, sunOverride, rampRowControl, matcapTransform, matcapNormalTexture, hatching, parallax, emissionAnimation, dissolve, characterShadow, shadowExtinction, surfaceCoverage, uvMotion, rampRows, specularRamp, rimShade, backlight, environmentDiffuse, lightProbeDiffuse, lightmapDiffuse, lightmapDirection, ambientOcclusionColor, rimLift 가운데, 기본은 없음, 없으면 소스가 갈래를 더하기 전과 바이트까지 같다, 렌더러는 그 갈래의 꼴을 켠 그리기만 넣는다, disabledFeatures 에도 있으면 넣지 않는다, rampRows 는 rampTexture 를 지우지 않을 때만, rampRowControl 은 rampRows 가 들어갈 때만, matcapTransform 과 matcapNormalTexture 는 matcap 을, characterShadow 와 shadowExtinction 은 shadow 를 지우지 않을 때만, ambientOcclusionColor 는 isAmbientOcclusion 이 참일 때만 넣는다)
+ * @param { Array<string> } [outlineFeatures] - 바깥선 셰이더에 넣을 바깥선 갈래. (outlineWidthTexture, outlineColorTexture, outlineBaseColor, dissolve, outlineVertexDepth, uvMotion 가운데, 기본은 없음, 없으면 바깥선 소스가 바이트까지 그대로다, 렌더러는 그 꼴을 켠 그리기만 넣는다, 몸과 그림자 깊이 소스는 바뀌지 않는다)
+ * @param { Array<string> } [depthFeatures] - 그림자 깊이 셰이더 둘에 넣을 갈래. (dissolve 와 uvMotion, 기본은 없음, 없으면 그림자 깊이 소스가 바이트까지 그대로다, 렌더러는 그 꼴을 켠 그리기만 넣는다, uvMotion 은 알파 시험 그림자 깊이에만 들어간다)
  * @returns { object } 세 프로그램의 소스와 어트리뷰트 자리. ({ solidVertexShader, solidFragmentShader, outlineVertexShader, outlineFragmentShader, depthVertexShader, depthFragmentShader, depthAlphaTestVertexShader, depthAlphaTestFragmentShader, attributeLocationTable }, depthAlphaTest 둘은 alphaCutoff 를 준 그리기의 그림자 깊이)
  * @example <caption>머티리얼과 인스턴스 꼴로 지은 몸 프로그램을 직접 컴파일해 보기</caption>
  * import { composeToonProgramSources, ToonMaterial, ToonInstanceLayout } from "./vanilla.js";
@@ -2475,16 +2569,16 @@ export function composeToonProgramSources(material, instanceLayout, isAmbientOcc
 	const solidVertexBody = addedFeatures.includes("characterShadow") ? insertAddedFeatures(dissolveVertexBody, addedFeatures, TOON_CHARACTER_SHADOW_VERTEX_GLSL_TABLE) : dissolveVertexBody;
 	// 그림자 깊이 갈래는 켠 것만 그림자 깊이와 알파 시험 그림자 깊이에 넣는다.
 	const readDepthVertexBody = (vertexBody) => insertAddedFeatures(vertexBody, depthFeatures, TOON_DEPTH_VERTEX_GLSL_TABLE);
-	const readDepthFragment = (fragmentShader) => insertAddedFeatures(fragmentShader, depthFeatures, TOON_DEPTH_FRAGMENT_GLSL_TABLE);
+	const readDepthFragment = (fragmentShader, features) => insertAddedFeatures(fragmentShader, features, TOON_DEPTH_FRAGMENT_GLSL_TABLE);
 	return {
 		solidVertexShader: addColorSpaceDefine(vertexHead + solidVertexBody, colorSpace),
 		solidFragmentShader: addColorSpaceDefine(readFragment(readSurfaceFragment(fragmentHead + uniformChunk + surfaceChunk + lightChunk + solidFragmentBody)), colorSpace),
 		outlineVertexShader: addColorSpaceDefine(vertexHead + outlineSources.vertexBody, colorSpace),
 		outlineFragmentShader: addColorSpaceDefine(readFragment(outlineSources.fragmentShader), colorSpace),
 		depthVertexShader: addColorSpaceDefine(vertexHead + readDepthVertexBody(DEPTH_VERTEX_BODY), colorSpace),
-		depthFragmentShader: addColorSpaceDefine(readFragment(readDepthFragment(DEPTH_FRAGMENT_SHADER)), colorSpace),
+		depthFragmentShader: addColorSpaceDefine(readFragment(readDepthFragment(DEPTH_FRAGMENT_SHADER, depthFeatures.filter((feature) => feature !== "uvMotion"))), colorSpace),
 		depthAlphaTestVertexShader: addColorSpaceDefine(vertexHead + readDepthVertexBody(DEPTH_ALPHA_TEST_VERTEX_BODY), colorSpace),
-		depthAlphaTestFragmentShader: addColorSpaceDefine(readFragment(readDepthFragment(DEPTH_ALPHA_TEST_FRAGMENT_SHADER)), colorSpace),
+		depthAlphaTestFragmentShader: addColorSpaceDefine(readFragment(readDepthFragment(DEPTH_ALPHA_TEST_FRAGMENT_SHADER, depthFeatures)), colorSpace),
 		attributeLocationTable: attributeLocationTable,
 	};
 }
@@ -2577,10 +2671,10 @@ function readDepthOverlaySources(pass, material, instanceLayout, colorSpace, isM
 //==============================================================================
 // 툰 셰이더의 패스 하나 소스 짓기. (TOON_SHADER 의 소스 짓기, Shader.readProgramSources 가 푼 요청)
 // - 몸 패스는 두 마스크가 모든 갈래를 켰으면 기본 몸이고, 아니면 꺼진 갈래를 지운 몸이다. 바깥선과 그림자 깊이는 갈래를 지우지 않는다.
-// - 더하는 갈래(shadeGrade, maximumBrightness, vertexShade, sunOverride, rampRowControl, matcapTransform, matcapNormalTexture, hatching, parallax, emissionAnimation, dissolve, characterShadow, shadowExtinction, surfaceCoverage)는 재질 낱말에, 빛 쪽 더하는 갈래(rampRows, specularRamp, rimShade, backlight, environmentDiffuse, lightProbeDiffuse, lightmapDiffuse, lightmapDirection, ambientOcclusionColor)는 장면 낱말에 그 비트가 있을 때만 몸에 넣는다.
+// - 더하는 갈래(shadeGrade, maximumBrightness, vertexShade, sunOverride, rampRowControl, matcapTransform, matcapNormalTexture, hatching, parallax, emissionAnimation, dissolve, characterShadow, shadowExtinction, surfaceCoverage, uvMotion)는 재질 낱말에, 빛 쪽 더하는 갈래(rampRows, specularRamp, rimShade, backlight, environmentDiffuse, lightProbeDiffuse, lightmapDiffuse, lightmapDirection, ambientOcclusionColor, rimLift)는 장면 낱말에 그 비트가 있을 때만 몸에 넣는다.
 //   재질 낱말 -1(모든 키워드)은 기본 몸이라 넣지 않는다. 장면 낱말 -1 이면 빛 쪽 갈래를 넣지 않는다.
-// - 바깥선 패스는 재질 낱말 자리를 바깥선 낱말로 읽는다. (1 굵기 텍스처, 2 색 텍스처, 4 바탕색 섞기, 8 디졸브, 16 꼭짓점 깊이 밀기, -1 이나 0 이면 기본 바깥선)
-// - 그림자 깊이와 깊이와 노멀 판과 가짜 그림자와 앞머리 그림자 패스는 재질 낱말의 디졸브 비트만 본다. (-1 이면 기본 깊이)
+// - 바깥선 패스는 재질 낱말 자리를 바깥선 낱말로 읽는다. (1 굵기 텍스처, 2 색 텍스처, 4 바탕색 섞기, 8 디졸브, 16 꼭짓점 깊이 밀기, 32 텍스처 좌표의 움직임, -1 이나 0 이면 기본 바깥선)
+// - 그림자 깊이와 깊이와 노멀 판과 가짜 그림자와 앞머리 그림자 패스는 재질 낱말의 디졸브 비트와, 알파 시험이면 텍스처 좌표 움직임 비트만 본다. (-1 이면 기본 깊이)
 //==============================================================================
 /**
  * @param { object } request - Shader.readProgramSources 가 푼 요청. ({ pass, material, instanceLayout, materialKeywordMask, sceneKeywordMask, isMorphed, isLodFaded, isAmbientOcclusion, isAlphaTested, colorSpace, indirectMode })
@@ -2588,9 +2682,10 @@ function readDepthOverlaySources(pass, material, instanceLayout, colorSpace, isM
  */
 function composeToonShaderSources(request) {
 	const isDissolved = request.materialKeywordMask >= 0 && (request.materialKeywordMask & TOON_DRAW_FEATURE_DISSOLVE) !== 0;
+	const isAlphaTestUvMoved = request.isAlphaTested === true && request.materialKeywordMask >= 0 && (request.materialKeywordMask & TOON_DRAW_FEATURE_UV_MOTION) !== 0;
 	// 깊이와 노멀 판은 재질과 다른 키워드에 상관없는 선의 판 프로그램이다. (ScreenOutline 이 짓는 것, 모프면 모프 선의 판, 디졸브면 디졸브 선의 판)
 	if (request.pass === ShaderPass.depthNormals) {
-		return readDepthNormalsProgramSources(request.isMorphed, isDissolved, false, request.isAlphaTested === true);
+		return readDepthNormalsProgramSources(request.isMorphed, isDissolved, false, request.isAlphaTested === true, false, false, isAlphaTestUvMoved);
 	}
 	const isVariant = request.pass === ShaderPass.forward && !TOON_SHADER.isFullKeywordMask(request.materialKeywordMask, request.sceneKeywordMask);
 	const disabledFeatures = isVariant ? TOON_SHADER.readDisabledKeywordList(request.materialKeywordMask, request.sceneKeywordMask) : [];
@@ -2605,7 +2700,8 @@ function composeToonShaderSources(request) {
 	const enabledFeatures = request.pass === ShaderPass.forward && request.materialKeywordMask >= 0 ? TOON_ADDED_FEATURE_LIST.filter(isAddedFeatureRequested) : [];
 	// 바깥선 패스는 재질 낱말 자리에 바깥선 낱말을 받는다. (0 보다 크면 그 비트의 바깥선 갈래를 넣는다)
 	const outlineFeatures = request.pass === ShaderPass.outline && request.materialKeywordMask > 0 ? TOON_OUTLINE_FEATURE_LIST.filter((feature) => (request.materialKeywordMask & TOON_OUTLINE_FEATURE_BIT_TABLE[feature]) !== 0) : [];
-	const depthFeatures = (request.pass === ShaderPass.shadowCaster || request.pass === ShaderPass.fakeShadow || request.pass === ShaderPass.hairShadow) && isDissolved ? TOON_DEPTH_FEATURE_LIST : [];
+	const isDepthPass = request.pass === ShaderPass.shadowCaster || request.pass === ShaderPass.fakeShadow || request.pass === ShaderPass.hairShadow;
+	const depthFeatures = isDepthPass ? TOON_DEPTH_FEATURE_LIST.filter((feature) => (feature === "uvMotion" ? isAlphaTestUvMoved : isDissolved)) : [];
 	const sources = composeToonProgramSources(request.material, request.instanceLayout, request.isAmbientOcclusion, colorSpace, disabledFeatures, request.isMorphed, request.isLodFaded, enabledFeatures, outlineFeatures, depthFeatures);
 	switch (request.pass) {
 		case ShaderPass.forward: {
@@ -3288,8 +3384,10 @@ export const DRAW_STATE_IS_HAIR_SHADOW_CASTER = 98; // isHairShadowCaster 가 tr
 export const DRAW_STATE_RECEIVES_HAIR_SHADOW = 99; // receivesHairShadow 가 true. (앞머리 그림자를 받는다, 그리기 줄이 읽는다)
 export const DRAW_STATE_CULL_MODE = 100; // 면 버리기. (CullMode, 꼴의 cullMode, 없으면 재질의 것, readDrawCullMode)
 const DRAW_STATE_IS_ALPHA_IGNORED = 101; // isAlphaIgnored 가 true. (알파 시험을 하거나 섞는 방식을 정한 그리기는 읽는다, writeDrawState 와 writeMeshMaterialState)
-const DRAW_STATE_COUNT = 102;
+export const DRAW_STATE_UV_MOTION = 102; // 텍스처 좌표의 움직임. (꼴의 uvMotion 그대로, 주지 않았으면 null, 유니폼 값은 writeUvMotionUniformValues 가 푼다)
+const DRAW_STATE_COUNT = 103;
 const DISSOLVE_UNIFORM_VALUES = new System.Float64Array(DISSOLVE_UNIFORM_FLOAT_COUNT); // 디졸브 유니폼 값 칸. (그리기마다 다시 쓴다)
+const UV_MOTION_VALUES = new System.Float64Array(UV_MOTION_FLOAT_COUNT); // 텍스처 좌표 움직임의 유니폼 값 칸. (그리기마다 다시 쓴다)
 
 //==============================================================================
 // 자동 인스턴싱으로 묶을 수 있는 푼 칸인지. (그리기 줄이 같은 모형, 같은 재질 블록의 이어진 것을 drawMeshBatch 한 번으로 그린다)
@@ -3419,6 +3517,10 @@ function writeDrawState(state, options) {
 	if (state[DRAW_STATE_DISSOLVE_AMOUNT] > 0) {
 		state[DRAW_STATE_OUTLINE_FEATURE_BITS] |= TOON_OUTLINE_FEATURE_DISSOLVE;
 	}
+	state[DRAW_STATE_UV_MOTION] = readUvMotion(options);
+	if (state[DRAW_STATE_UV_MOTION] !== null && (state[DRAW_STATE_OUTLINE_FEATURE_BITS] & (TOON_OUTLINE_FEATURE_WIDTH_TEXTURE | TOON_OUTLINE_FEATURE_COLOR_TEXTURE | TOON_OUTLINE_FEATURE_BASE_COLOR)) !== 0) {
+		state[DRAW_STATE_OUTLINE_FEATURE_BITS] |= TOON_OUTLINE_FEATURE_UV_MOTION;
+	}
 	state[DRAW_STATE_RAMP_ROW] = readRampRow(options);
 	state[DRAW_STATE_SPECULAR_RAMP_OFFSET_STRENGTH] = readSpecularRampOffsetStrength(options);
 	state[DRAW_STATE_MATCAP_BLUR] = readMatcapBlur(options);
@@ -3456,7 +3558,7 @@ function writeDrawState(state, options) {
 	state[DRAW_STATE_SUN_DIRECTION_OVERRIDE] = readSunDirectionOverride(options);
 	state[DRAW_STATE_SUN_DIRECTION_SPACE] = readSunDirectionSpace(options);
 	state[DRAW_STATE_SUN_DIRECTION_BLEND] = options.sunDirectionBlend === ToonSunDirectionBlend.add ? ToonSunDirectionBlend.add : ToonSunDirectionBlend.replace;
-	state[DRAW_STATE_FEATURE_BITS] = (state[DRAW_STATE_BASE_COLOR_TEXTURE] !== null ? TOON_DRAW_FEATURE_BASE_TEXTURE : 0) | (state[DRAW_STATE_EMISSIVE_TEXTURE] !== null ? TOON_DRAW_FEATURE_EMISSIVE_TEXTURE : 0) | (state[DRAW_STATE_DECAL_TEXTURE] !== null ? TOON_DRAW_FEATURE_DECAL_TEXTURE : 0) | (state[DRAW_STATE_MATCAP_TEXTURE] !== null ? TOON_DRAW_FEATURE_MATCAP : 0) | (state[DRAW_STATE_ANGEL_RING_TEXTURE] !== null ? TOON_DRAW_FEATURE_ANGEL_RING : 0) | (options.receivesShadow !== false ? TOON_DRAW_FEATURE_SHADOW : 0) | (state[DRAW_STATE_NORMAL_TEXTURE] !== null ? TOON_DRAW_FEATURE_NORMAL_MAP : 0) | (state[DRAW_STATE_BOX_PROJECTION_SCALE] > 0 ? TOON_DRAW_FEATURE_BOX_PROJECTION : 0) | (state[DRAW_STATE_MASK_TEXTURE] !== null ? TOON_DRAW_FEATURE_MASK_TEXTURE : 0) | (state[DRAW_STATE_SHADE_COLOR_TEXTURE] !== null ? TOON_DRAW_FEATURE_SHADE_COLOR_TEXTURE : 0) | (state[DRAW_STATE_FACE_SHADOW_TEXTURE] !== null ? TOON_DRAW_FEATURE_FACE_SHADOW_TEXTURE : 0) | (state[DRAW_STATE_IS_HAIR_HIGHLIGHTED] ? TOON_DRAW_FEATURE_HAIR_HIGHLIGHT : 0) | (isHairShifted ? TOON_DRAW_FEATURE_HAIR_SHIFT_TEXTURE : 0) | (state[DRAW_STATE_ALPHA_CUTOFF] > 0 ? TOON_DRAW_FEATURE_ALPHA_TEST : 0) | (state[DRAW_STATE_LOD_FADE] < 1 ? TOON_DRAW_FEATURE_LOD_FADE : 0) | (readShadeGradeStrength(options) > 0 ? TOON_DRAW_FEATURE_SHADE_GRADE : 0) | (readMaximumBrightness(options) > 0 ? TOON_DRAW_FEATURE_MAXIMUM_BRIGHTNESS : 0) | (state[DRAW_STATE_VERTEX_SHADE_OFFSET_CHANNEL] >= 0 || state[DRAW_STATE_VERTEX_DIFFUSE_CHANNEL] >= 0 ? TOON_DRAW_FEATURE_VERTEX_SHADE : 0) | (state[DRAW_STATE_SUN_DIRECTION_OVERRIDE] !== null ? TOON_DRAW_FEATURE_SUN_OVERRIDE : 0) | (isRampRowControlled ? TOON_DRAW_FEATURE_RAMP_ROW_CONTROL : 0) | (isMatcapTransformed ? TOON_DRAW_FEATURE_MATCAP_TRANSFORM : 0) | (state[DRAW_STATE_MATCAP_NORMAL_TEXTURE] !== null ? TOON_DRAW_FEATURE_MATCAP_NORMAL_TEXTURE : 0) | (state[DRAW_STATE_HATCHING_TEXTURE] !== null ? TOON_DRAW_FEATURE_HATCHING : 0) | (state[DRAW_STATE_PARALLAX_SCALE] !== 0 ? TOON_DRAW_FEATURE_PARALLAX : 0) | (isEmissionAnimated ? TOON_DRAW_FEATURE_EMISSION_ANIMATION : 0) | (state[DRAW_STATE_DISSOLVE_AMOUNT] > 0 ? TOON_DRAW_FEATURE_DISSOLVE : 0) | (state[DRAW_STATE_SHADOW_EXTINCTION] > 0 ? TOON_DRAW_FEATURE_SHADOW_EXTINCTION : 0) | (isSurfaceCovered ? TOON_DRAW_FEATURE_SURFACE_COVERAGE : 0);
+	state[DRAW_STATE_FEATURE_BITS] = (state[DRAW_STATE_BASE_COLOR_TEXTURE] !== null ? TOON_DRAW_FEATURE_BASE_TEXTURE : 0) | (state[DRAW_STATE_EMISSIVE_TEXTURE] !== null ? TOON_DRAW_FEATURE_EMISSIVE_TEXTURE : 0) | (state[DRAW_STATE_DECAL_TEXTURE] !== null ? TOON_DRAW_FEATURE_DECAL_TEXTURE : 0) | (state[DRAW_STATE_MATCAP_TEXTURE] !== null ? TOON_DRAW_FEATURE_MATCAP : 0) | (state[DRAW_STATE_ANGEL_RING_TEXTURE] !== null ? TOON_DRAW_FEATURE_ANGEL_RING : 0) | (options.receivesShadow !== false ? TOON_DRAW_FEATURE_SHADOW : 0) | (state[DRAW_STATE_NORMAL_TEXTURE] !== null ? TOON_DRAW_FEATURE_NORMAL_MAP : 0) | (state[DRAW_STATE_BOX_PROJECTION_SCALE] > 0 ? TOON_DRAW_FEATURE_BOX_PROJECTION : 0) | (state[DRAW_STATE_MASK_TEXTURE] !== null ? TOON_DRAW_FEATURE_MASK_TEXTURE : 0) | (state[DRAW_STATE_SHADE_COLOR_TEXTURE] !== null ? TOON_DRAW_FEATURE_SHADE_COLOR_TEXTURE : 0) | (state[DRAW_STATE_FACE_SHADOW_TEXTURE] !== null ? TOON_DRAW_FEATURE_FACE_SHADOW_TEXTURE : 0) | (state[DRAW_STATE_IS_HAIR_HIGHLIGHTED] ? TOON_DRAW_FEATURE_HAIR_HIGHLIGHT : 0) | (isHairShifted ? TOON_DRAW_FEATURE_HAIR_SHIFT_TEXTURE : 0) | (state[DRAW_STATE_ALPHA_CUTOFF] > 0 ? TOON_DRAW_FEATURE_ALPHA_TEST : 0) | (state[DRAW_STATE_LOD_FADE] < 1 ? TOON_DRAW_FEATURE_LOD_FADE : 0) | (readShadeGradeStrength(options) > 0 ? TOON_DRAW_FEATURE_SHADE_GRADE : 0) | (readMaximumBrightness(options) > 0 ? TOON_DRAW_FEATURE_MAXIMUM_BRIGHTNESS : 0) | (state[DRAW_STATE_VERTEX_SHADE_OFFSET_CHANNEL] >= 0 || state[DRAW_STATE_VERTEX_DIFFUSE_CHANNEL] >= 0 ? TOON_DRAW_FEATURE_VERTEX_SHADE : 0) | (state[DRAW_STATE_SUN_DIRECTION_OVERRIDE] !== null ? TOON_DRAW_FEATURE_SUN_OVERRIDE : 0) | (isRampRowControlled ? TOON_DRAW_FEATURE_RAMP_ROW_CONTROL : 0) | (isMatcapTransformed ? TOON_DRAW_FEATURE_MATCAP_TRANSFORM : 0) | (state[DRAW_STATE_MATCAP_NORMAL_TEXTURE] !== null ? TOON_DRAW_FEATURE_MATCAP_NORMAL_TEXTURE : 0) | (state[DRAW_STATE_HATCHING_TEXTURE] !== null ? TOON_DRAW_FEATURE_HATCHING : 0) | (state[DRAW_STATE_PARALLAX_SCALE] !== 0 ? TOON_DRAW_FEATURE_PARALLAX : 0) | (isEmissionAnimated ? TOON_DRAW_FEATURE_EMISSION_ANIMATION : 0) | (state[DRAW_STATE_DISSOLVE_AMOUNT] > 0 ? TOON_DRAW_FEATURE_DISSOLVE : 0) | (state[DRAW_STATE_SHADOW_EXTINCTION] > 0 ? TOON_DRAW_FEATURE_SHADOW_EXTINCTION : 0) | (isSurfaceCovered ? TOON_DRAW_FEATURE_SURFACE_COVERAGE : 0) | (state[DRAW_STATE_UV_MOTION] !== null ? TOON_DRAW_FEATURE_UV_MOTION : 0);
 }
 
 //==============================================================================
@@ -3507,13 +3609,13 @@ function writeMeshMaterialState(state, options, material) {
 //==============================================================================
 /**
  * @param { Array<any> } state - 푼 칸.
- * @returns { number } DEPTH_VARIANT_ALPHA_TEST 와 DEPTH_VARIANT_DISSOLVE 의 합.
+ * @returns { number } DEPTH_VARIANT_ALPHA_TEST, DEPTH_VARIANT_DISSOLVE, DEPTH_VARIANT_UV_MOTION 의 합.
  */
 export function readFakeShadowVariant(state) {
 	const material = state[DRAW_STATE_MATERIAL];
 	const shader = material !== null ? material.getShader() : null;
 	const isAlphaTested = state[DRAW_STATE_ALPHA_CUTOFF] > 0 && (shader === null || shader.getName().startsWith("vanilla/"));
-	return (isAlphaTested ? DEPTH_VARIANT_ALPHA_TEST : 0) | (state[DRAW_STATE_DISSOLVE_AMOUNT] > 0 ? DEPTH_VARIANT_DISSOLVE : 0);
+	return (isAlphaTested ? DEPTH_VARIANT_ALPHA_TEST : 0) | (state[DRAW_STATE_DISSOLVE_AMOUNT] > 0 ? DEPTH_VARIANT_DISSOLVE : 0) | (isAlphaTested && state[DRAW_STATE_UV_MOTION] !== null ? DEPTH_VARIANT_UV_MOTION : 0);
 }
 
 //==============================================================================
@@ -3758,14 +3860,15 @@ function isLodFadedProgramRequest(request) {
 }
 
 //==============================================================================
-// 미리 짓기 요청이 쓰는 그림자 깊이 칸 번호. (DEPTH_VARIANT_ALPHA_TEST 와 DEPTH_VARIANT_DISSOLVE 의 합, 0 이면 기본 깊이)
+// 미리 짓기 요청이 쓰는 그림자 깊이 칸 번호. (DEPTH_VARIANT_ALPHA_TEST, DEPTH_VARIANT_DISSOLVE, DEPTH_VARIANT_UV_MOTION 의 합, 0 이면 기본 깊이, 텍스처 좌표의 움직임은 몸의 그리기 낱말에서 읽는다)
 //==============================================================================
 /**
- * @param { object } request - { isShadowAlphaTested, isShadowDissolved } (없으면 거짓)
+ * @param { object } request - { featureMask, isShadowAlphaTested, isShadowDissolved } (없으면 거짓)
  * @returns { number } 그림자 깊이 칸 번호.
  */
 function readRequestDepthVariant(request) {
-	return (request.isShadowAlphaTested === true ? DEPTH_VARIANT_ALPHA_TEST : 0) | (request.isShadowDissolved === true ? DEPTH_VARIANT_DISSOLVE : 0);
+	const isUvMoved = request.isShadowAlphaTested === true && request.featureMask >= 0 && (request.featureMask & TOON_DRAW_FEATURE_UV_MOTION) !== 0;
+	return (request.isShadowAlphaTested === true ? DEPTH_VARIANT_ALPHA_TEST : 0) | (request.isShadowDissolved === true ? DEPTH_VARIANT_DISSOLVE : 0) | (isUvMoved ? DEPTH_VARIANT_UV_MOTION : 0);
 }
 
 //==============================================================================
@@ -3794,6 +3897,9 @@ function readRequestOutlineFeatureMask(request) {
 //   tintColor [r, g, b, a] sRGB 와 alpha. tintAmount 를 주면(0 ~ 1) 틴트를 곱하지 않고 sRGB 로 섞는다. (맞은 번쩍임, 고장 빨강, 선형 색 공간은 선형으로 섞는다)
 //   glowScale 꼭짓점 빛남의 배(기본 1), colorScale 마지막 선형 색의 배(기본 1, 거울에 비친 모습을 어둡게), emissiveColor [r, g, b] sRGB 와 emissiveIntensity(선형 배, 기본 1, 색 기본 검정).
 //   baseColorTexture(바탕색에 곱함, 알파는 불투명도에), emissiveTexture(빛남 색에 곱함), uvTransform [u 옮김, v 옮김, u 배, v 배] (KHR_texture_transform 의 offset, scale).
+//   uvMotion { rotation, pivot, axes, maskTexture } 은 바탕 UV 의 움직임이다. 배를 건 UV 를 pivot (기본 [0.5, 0.5]) 둘레로 rotation (라디안, 기본 0, u' = cos u + sin v, v' = -sin u + cos v) 만큼 돌린 뒤 uvTransform 의 옮김을 더한다.
+//   maskTexture (isColorData false) 는 배만 건 UV 로 읽은 R 을 돌림과 옮김에 곱하는 마스크다. axes [U 축 u, U 축 v, V 축 u, V 축 v] (기본 [1, 0, 0, 1]) 는 꼭짓점 UV 에 옮김이 이미 구워진 모형에서 돌림이 볼 두 축이다. (VRM MToon 의 UV Animation)
+//   바탕색, 빛남, 노멀 맵, 마스크, 그늘 색, 컨트롤 텍스처, 해칭과, 껍데기 바깥선의 텍스처, 알파 시험 그림자와 선의 판의 알파 시험이 같이 움직인다. 데칼, 라이트맵, 디졸브는 제 UV 그대로고 상자 투영에는 걸리지 않는다. 준 그리기만 기능 비트 uvMotion 으로 그린다.
 //   decalTexture 는 바탕색 위에 알파로 덮는다(색 = 텍스처 x decalColor). decalEmission 만큼 그 색으로 빛난다. decalUvTransform 은 묶음 그림의 한 칸을 고를 때.
 //   alphaCutoff 는 불투명도가 그보다 작은 화소를 버린다. (0 이면 끔, glTF MASK)
 //   해 그림자와 점광 그림자의 깊이도 같은 불투명도(alpha, tintColor 와 인스턴스 틴트 알파, 바탕 텍스처 알파)로 버려 그림자가 오린 모양을 따른다. (유니티 URP ShadowCaster 의 _ALPHATEST_ON, 머티리얼 표면 조각이 바꾼 알파는 그림자에 들지 않는다)
@@ -4179,10 +4285,11 @@ export class ToonRenderer extends Renderer3D {
 	 *   33554432 는 dissolve 다. (디졸브를 켠 그리기, 몸만이 아니라 바깥선과 그림자 깊이 소스에도 디졸브가 들어간다)
 	 *   67108864 는 characterShadow (캐릭터 칸이 있는 그림자 판을 받는 그리기), 134217728 은 shadowExtinction (0 보다 큰 shadowExtinction 을 준 그리기) 이다. 둘 다 shadow 를 켠 때만 들어간다.
 	 *   268435456 은 surfaceCoverage 다. (back 이 아닌 cullMode 로 그리거나, isAlphaIgnored 로 바탕 텍스처의 알파를 읽지 않는 그리기)
+	 *   536870912 는 uvMotion 이다. (uvMotion 을 준 그리기)
 	 *   (켤 때만 몸 소스에 셈을 더하는 갈래, 꼴의 shadeGradeStrength 와 maskTexture, maximumBrightness, vertexShadeOffsetChannel 이나 vertexDiffuseChannel, sunDirectionOverride, rampRowFromControl 과 controlTexture,
 	 *   matcapTexture 와 기본값이 아닌 matcapBlur, matcapUvScale, matcapUvRotation, isMatcapRollStabilized, isMatcapMaskInverted, matcapTexture 와 matcapNormalTexture 를 준 그리기, hatchingTexture, 0 이 아닌 parallaxScale, 빛남 흐름, 돌림, 시간 색, 시점 색을 준 그리기, 두 매트캡 갈래는 matcap 과 같이 켤 때만 들어간다)
-	 * @param { number } [lightFeatureMask] - 몸의 빛 낱말. (기본 0, featureMask 가 0 이상일 때만 본다, 비트 i 는 rampTexture, shadeStops, rim, shadeRim, intensityLimit, pointSpot, pointDecay, pointRange, pointLights, specular, softShadow, shadowCompare, rampRows, specularRamp, rimShade, backlight, environmentDiffuse, lightProbeDiffuse, lightmapDiffuse, lightmapDirection, ambientOcclusionColor 차례, pointLights 는 셰이더에 넘기는 점광이 있을 때, specular 는 하이라이트 세기가 0 보다 클 때)
-	 *   4096 은 rampRows, 8192 는 specularRamp, 16384 는 rimShade, 32768 은 backlight, 65536 은 environmentDiffuse, 131072 는 lightProbeDiffuse, 262144 는 lightmapDiffuse, 524288 은 lightmapDirection, 1048576 은 ambientOcclusionColor (모서리 어둠의 색을 건 프레임, isAmbientOcclusion 이 참일 때만 들어간다) 이다. (켤 때만 몸 소스에 셈을 더하는 갈래, 확산 줄이 둘 이상이거나 반사 줄이 있는 램프 텍스처, 반사 램프 칸이나 반사 줄이 있는 빛 묶음,
+	 * @param { number } [lightFeatureMask] - 몸의 빛 낱말. (기본 0, featureMask 가 0 이상일 때만 본다, 비트 i 는 rampTexture, shadeStops, rim, shadeRim, intensityLimit, pointSpot, pointDecay, pointRange, pointLights, specular, softShadow, shadowCompare, rampRows, specularRamp, rimShade, backlight, environmentDiffuse, lightProbeDiffuse, lightmapDiffuse, lightmapDirection, ambientOcclusionColor, rimLift 차례, pointLights 는 셰이더에 넘기는 점광이 있을 때, specular 는 하이라이트 세기가 0 보다 클 때)
+	 *   4096 은 rampRows, 8192 는 specularRamp, 16384 는 rimShade, 32768 은 backlight, 65536 은 environmentDiffuse, 131072 는 lightProbeDiffuse, 262144 는 lightmapDiffuse, 524288 은 lightmapDirection, 1048576 은 ambientOcclusionColor (모서리 어둠의 색을 건 프레임, isAmbientOcclusion 이 참일 때만 들어간다), 2097152 는 rimLift (rim 과 같이 켤 때만 들어간다) 이다. (켤 때만 몸 소스에 셈을 더하는 갈래, 확산 줄이 둘 이상이거나 반사 줄이 있는 램프 텍스처, 반사 램프 칸이나 반사 줄이 있는 빛 묶음,
 	 *   림 그늘 세기가 0 보다 크거나 역광 색이 있는 빛 묶음, rampRows 는 rampTexture 와, rampRowControl 은 rampRows 와 같이 켤 때만 들어간다)
 	 * @param { boolean } [isShadowAlphaTested] - alphaCutoff 를 준 그리기가 그림자를 드리우는지. (기본 false, 참이면 넷째로 알파 시험 그림자 깊이 프로그램을 붙인다)
 	 * @returns { Array<object> } { vertexShader, fragmentShader, attributeLocationTable } 의 배열. (몸, 바깥선, 그림자 깊이, isShadowAlphaTested 면 알파 시험 그림자 깊이까지)
@@ -4233,7 +4340,7 @@ export class ToonRenderer extends Renderer3D {
 
 	//==============================================================================
 	// 바깥선 갈래 프로그램의 소스 반환. (렌더러가 그 바깥선 낱말의 그리기에 짓는 바깥선과 같은 소스, ShaderWarmer 로 미리 링크해 둘 것)
-	// - 바깥선 낱말은 그리기 꼴이 정한다: 1 은 outlineWidthTexture, 2 는 outlineColorTexture, 4 는 0 보다 큰 outlineBaseColorBlend, 8 은 디졸브, 16 은 0 이 아닌 outlineVertexDepthScale 과 껍데기 깊이 밀기(outlineDepthData)가 있는 모형이다.
+	// - 바깥선 낱말은 그리기 꼴이 정한다: 1 은 outlineWidthTexture, 2 는 outlineColorTexture, 4 는 0 보다 큰 outlineBaseColorBlend, 8 은 디졸브, 16 은 0 이 아닌 outlineVertexDepthScale 과 껍데기 깊이 밀기(outlineDepthData)가 있는 모형, 32 는 앞의 세 텍스처 갈래 가운데 하나라도 켠 그리기의 uvMotion 이다.
 	// - 0 이면 기본 바깥선 소스다. (readProgramSources 의 둘째와 같다)
 	//==============================================================================
 	/**
@@ -4341,6 +4448,7 @@ export class ToonRenderer extends Renderer3D {
 		webGL2RenderingContext.uniform1i(solidProgram.getUniformLocation("controlTexture"), CONTROL_TEXTURE_UNIT);
 		webGL2RenderingContext.uniform1i(solidProgram.getUniformLocation("matcapNormalTexture"), MATCAP_NORMAL_TEXTURE_UNIT);
 		webGL2RenderingContext.uniform1i(solidProgram.getUniformLocation("hatchingTexture"), HATCHING_TEXTURE_UNIT);
+		webGL2RenderingContext.uniform1i(solidProgram.getUniformLocation("uvMotionMaskTexture"), UV_MOTION_MASK_TEXTURE_UNIT);
 		if (isAmbientOcclusion) {
 			webGL2RenderingContext.uniform1i(solidProgram.getUniformLocation("ambientOcclusionTexture"), AMBIENT_OCCLUSION_TEXTURE_UNIT);
 		}
@@ -5430,7 +5538,7 @@ export class ToonRenderer extends Renderer3D {
 	 * @param { ToonInstanceLayout | null } instanceLayout - 인스턴스 꼴.
 	 * @param { boolean } isMorphed - 모프 프로그램 칸인지.
 	 * @param { boolean } isLodFaded - LOD 교차 페이드 프로그램 칸인지.
-	 * @param { number } depthVariant - 그림자 깊이 칸 번호. (DEPTH_VARIANT_ALPHA_TEST 1, DEPTH_VARIANT_DISSOLVE 2 의 합)
+	 * @param { number } depthVariant - 그림자 깊이 칸 번호. (DEPTH_VARIANT_ALPHA_TEST 1, DEPTH_VARIANT_DISSOLVE 2, DEPTH_VARIANT_UV_MOTION 4 의 합)
 	 * @returns { string } 열쇠. (툰 셰이더 그림자 깊이 패스의 알파 시험, 디졸브 열쇠)
 	 * @private
 	 */
@@ -5439,7 +5547,7 @@ export class ToonRenderer extends Renderer3D {
 	}
 
 	//==============================================================================
-	// 그림자 깊이 갈래 프로그램의 짓기 요청. (디졸브는 재질 낱말의 디졸브 비트로 넘긴다)
+	// 그림자 깊이 갈래 프로그램의 짓기 요청. (디졸브와 텍스처 좌표의 움직임은 재질 낱말의 그 비트로 넘긴다)
 	//==============================================================================
 	/**
 	 * @param { ToonMaterial | null } material - 머티리얼.
@@ -5451,7 +5559,8 @@ export class ToonRenderer extends Renderer3D {
 	 * @private
 	 */
 	createDepthVariantRequest(material, instanceLayout, isMorphed, isLodFaded, depthVariant) {
-		return { pass: ShaderPass.shadowCaster, material: material, instanceLayout: instanceLayout, isMorphed: isMorphed, isLodFaded: isLodFaded, isAlphaTested: (depthVariant & DEPTH_VARIANT_ALPHA_TEST) !== 0, materialKeywordMask: (depthVariant & DEPTH_VARIANT_DISSOLVE) !== 0 ? TOON_DRAW_FEATURE_DISSOLVE : -1, sceneKeywordMask: (depthVariant & DEPTH_VARIANT_DISSOLVE) !== 0 ? 0 : -1, colorSpace: this.getColorSpace() };
+		const keywordMask = ((depthVariant & DEPTH_VARIANT_DISSOLVE) !== 0 ? TOON_DRAW_FEATURE_DISSOLVE : 0) | ((depthVariant & DEPTH_VARIANT_UV_MOTION) !== 0 ? TOON_DRAW_FEATURE_UV_MOTION : 0);
+		return { pass: ShaderPass.shadowCaster, material: material, instanceLayout: instanceLayout, isMorphed: isMorphed, isLodFaded: isLodFaded, isAlphaTested: (depthVariant & DEPTH_VARIANT_ALPHA_TEST) !== 0, materialKeywordMask: keywordMask !== 0 ? keywordMask : -1, sceneKeywordMask: keywordMask !== 0 ? 0 : -1, colorSpace: this.getColorSpace() };
 	}
 
 	//==============================================================================
@@ -5509,7 +5618,7 @@ export class ToonRenderer extends Renderer3D {
 			depthProgram.finishBuild();
 			const previousProgram = webGL2RenderingContext.getParameter(webGL2RenderingContext.CURRENT_PROGRAM);
 			depthProgram.useProgram();
-			for (const [samplerName, unit] of [["baseColorTexture", BASE_COLOR_TEXTURE_UNIT], ["controlTexture", CONTROL_TEXTURE_UNIT]]) {
+			for (const [samplerName, unit] of [["baseColorTexture", BASE_COLOR_TEXTURE_UNIT], ["controlTexture", CONTROL_TEXTURE_UNIT], ["uvMotionMaskTexture", UV_MOTION_MASK_TEXTURE_UNIT]]) {
 				const location = depthProgram.getUniformLocation(samplerName);
 				if (location !== null) {
 					webGL2RenderingContext.uniform1i(location, unit);
@@ -5526,7 +5635,7 @@ export class ToonRenderer extends Renderer3D {
 		}
 		catch (error) {
 			const name = material !== null && material.getName() !== "" ? material.getName() : `${material !== null ? material.getId() : 0}`;
-			System.console.error(`ToonRenderer: 머티리얼 ${name} 의 그림자 깊이 갈래 ${depthVariant} (1 알파 시험, 2 디졸브) 셰이더를 짓지 못해 갈래 없이 그림자를 그립니다.`, error);
+			System.console.error(`ToonRenderer: 머티리얼 ${name} 의 그림자 깊이 갈래 ${depthVariant} (1 알파 시험, 2 디졸브, 4 텍스처 좌표의 움직임) 셰이더를 짓지 못해 갈래 없이 그림자를 그립니다.`, error);
 			// 셰이더 탓이면 게임에 한 번 알리고 기억한다. 컨텍스트를 잃은 탓이면 기억하지 않고 되살린 뒤 다시 짓는다.
 			if (!reportShaderBuildFailure(webGL2RenderingContext, `ToonRenderer.${name}`, error)) {
 				return depthProgramSet.depth;
@@ -5638,7 +5747,7 @@ export class ToonRenderer extends Renderer3D {
 			outlineProgram.finishBuild();
 			const previousProgram = webGL2RenderingContext.getParameter(webGL2RenderingContext.CURRENT_PROGRAM);
 			outlineProgram.useProgram();
-			for (const [samplerName, unit] of [["outlineWidthTexture", OUTLINE_WIDTH_TEXTURE_UNIT], ["outlineColorTexture", OUTLINE_COLOR_TEXTURE_UNIT], ["baseColorTexture", BASE_COLOR_TEXTURE_UNIT], ["controlTexture", CONTROL_TEXTURE_UNIT]]) {
+			for (const [samplerName, unit] of [["outlineWidthTexture", OUTLINE_WIDTH_TEXTURE_UNIT], ["outlineColorTexture", OUTLINE_COLOR_TEXTURE_UNIT], ["baseColorTexture", BASE_COLOR_TEXTURE_UNIT], ["controlTexture", CONTROL_TEXTURE_UNIT], ["uvMotionMaskTexture", UV_MOTION_MASK_TEXTURE_UNIT]]) {
 				const location = outlineProgram.getUniformLocation(samplerName);
 				if (location !== null) {
 					webGL2RenderingContext.uniform1i(location, unit);
@@ -5683,6 +5792,22 @@ export class ToonRenderer extends Renderer3D {
 			this.writeUniformFloats(shaderProgram, DISSOLVE_UNIFORM_NAMES[index], 4, values[offset], values[offset + 1], values[offset + 2], values[offset + 3]);
 		}
 		this.bindTextureUnit(CONTROL_TEXTURE_UNIT, state[DRAW_STATE_CONTROL_TEXTURE]);
+	}
+
+	//==============================================================================
+	// 텍스처 좌표 움직임의 유니폼과 마스크. (그 갈래를 넣은 프로그램만)
+	//==============================================================================
+	/**
+	 * @param { ShaderProgram } shaderProgram - 지금 쓰는 프로그램.
+	 * @param { object } uvMotion - 푼 칸의 움직임. (null 이 아닌 것)
+	 * @private
+	 */
+	uploadUvMotionUniforms(shaderProgram, uvMotion) {
+		const values = UV_MOTION_VALUES;
+		writeUvMotionUniformValues(values, uvMotion);
+		this.writeUniformFloats(shaderProgram, "uvMotion", 3, values[0], values[1], values[2]);
+		this.writeUniformFloats(shaderProgram, "uvMotionBasis", 4, values[3], values[4], values[5], values[6]);
+		this.bindTextureUnit(UV_MOTION_MASK_TEXTURE_UNIT, readUvMotionMaskTexture(uvMotion));
 	}
 
 	//==============================================================================
@@ -6918,6 +7043,9 @@ export class ToonRenderer extends Renderer3D {
 			webGL2RenderingContext.uniform1fv(shaderProgram.getUniformLocation("specularStopFeathers"), specularFeatherValues);
 			webGL2RenderingContext.uniform3fv(shaderProgram.getUniformLocation("specularStopColors"), specularColorValues);
 		}
+		if ((entryLightFeatureMask & TOON_LIGHT_FEATURE_RIM_LIFT) !== 0) {
+			webGL2RenderingContext.uniform1f(shaderProgram.getUniformLocation("rimLift"), isRemoved(TOON_LIGHT_FEATURE_RIM_LIFT) ? 0 : lightResponse.getRimLift());
+		}
 		if ((entryLightFeatureMask & TOON_LIGHT_FEATURE_RIM_SHADE) !== 0) {
 			const rimShade = lightResponse.getRimShade();
 			webGL2RenderingContext.uniform4f(shaderProgram.getUniformLocation("rimShadeColor"), rimShade.color[0], rimShade.color[1], rimShade.color[2], isRemoved(TOON_LIGHT_FEATURE_RIM_SHADE) ? 0 : rimShade.strength);
@@ -7843,7 +7971,8 @@ export class ToonRenderer extends Renderer3D {
 		// 그림자 패스. (몸의 깊이만, alphaCutoff 를 준 그리기는 바탕 텍스처 알파와 틴트 알파로 버리는 알파 시험 그림자 깊이로, 디졸브를 켠 그리기는 녹은 자리를 버리는 깊이로)
 		if (this.isShadowPass()) {
 			const isAlphaTested = state[DRAW_STATE_ALPHA_CUTOFF] > 0 && (this.#directPass === null || !this.#directPass.isDepthSolid);
-			const depthVariant = (isAlphaTested ? DEPTH_VARIANT_ALPHA_TEST : 0) | (isDissolved ? DEPTH_VARIANT_DISSOLVE : 0);
+			const isUvMoved = isAlphaTested && state[DRAW_STATE_UV_MOTION] !== null;
+			const depthVariant = (isAlphaTested ? DEPTH_VARIANT_ALPHA_TEST : 0) | (isDissolved ? DEPTH_VARIANT_DISSOLVE : 0) | (isUvMoved ? DEPTH_VARIANT_UV_MOTION : 0);
 			const depthEntry = meshShader !== null ? this.readMeshDepthEntry(meshShader, material, instanceLayout, isMorphed, isLodFaded, isAlphaTested, isDissolved, mesh.hasVertexColor === true) : (depthVariant !== 0 ? this.readDepthVariantEntry(programSet, material, instanceLayout, isMorphed, isLodFaded, depthVariant) : programSet.depth);
 			if (depthEntry === null) {
 				this.applyFrontFace(webGL2RenderingContext.CCW);
@@ -7870,6 +7999,9 @@ export class ToonRenderer extends Renderer3D {
 			}
 			if (isDissolved) {
 				this.uploadDissolveUniforms(depthEntry.program, state, options);
+			}
+			if (isUvMoved) {
+				this.uploadUvMotionUniforms(depthEntry.program, state[DRAW_STATE_UV_MOTION]);
 			}
 			// 면 버리기는 몸과 같다. (양면이면 뒷면도 드리운다, 툰의 back 은 패스의 상태 그대로)
 			const isCullModeApplied = meshShader !== null || cullMode !== CullMode.back;
@@ -7937,6 +8069,9 @@ export class ToonRenderer extends Renderer3D {
 			}
 			if (isDissolved) {
 				this.uploadDissolveUniforms(outlineProgram, state, options);
+			}
+			if ((outlineFeatureMask & TOON_OUTLINE_FEATURE_UV_MOTION) !== 0) {
+				this.uploadUvMotionUniforms(outlineProgram, state[DRAW_STATE_UV_MOTION]);
 			}
 			// 선 값은 블록 하나로. (몸의 재질 블록과 같은 꼴)
 			const outlineBlocks = this.#outlineBlocks;
@@ -8125,6 +8260,9 @@ export class ToonRenderer extends Renderer3D {
 		if (isDissolved) {
 			this.uploadDissolveUniforms(solidProgram, state, options);
 		}
+		if ((featureMask & TOON_DRAW_FEATURE_UV_MOTION) !== 0) {
+			this.uploadUvMotionUniforms(solidProgram, state[DRAW_STATE_UV_MOTION]);
+		}
 		if ((featureMask & (TOON_DRAW_FEATURE_CHARACTER_SHADOW | TOON_DRAW_FEATURE_SHADOW_EXTINCTION)) !== 0) {
 			this.uploadShadowRegionUniforms(solidProgram, state[DRAW_STATE_RECEIVES_CHARACTER_SHADOW], state[DRAW_STATE_SHADOW_EXTINCTION]);
 		}
@@ -8306,6 +8444,9 @@ export class ToonRenderer extends Renderer3D {
 			// 곱하는 색은 옅어지지 않으니 불투명한 그리기처럼 남김 0.5 에서 끊는다.
 			this.uploadDissolveUniforms(shaderProgram, state, options, false);
 		}
+		if ((shadowVariant & DEPTH_VARIANT_UV_MOTION) !== 0) {
+			this.uploadUvMotionUniforms(shaderProgram, state[DRAW_STATE_UV_MOTION]);
+		}
 		if (hairShadowDraw !== null) {
 			this.uploadHairShadowUniforms(shaderProgram, hairShadowDraw);
 		}
@@ -8399,7 +8540,7 @@ export class ToonRenderer extends Renderer3D {
 	 * @param { ToonInstanceLayout | null } instanceLayout - 인스턴스 꼴.
 	 * @param { boolean } isMorphed - 모프 타깃을 넣은 프로그램인지.
 	 * @param { boolean } isLodFaded - LOD 교차 페이드 디더를 넣은 프로그램인지.
-	 * @param { number } shadowVariant - 갈래. (DEPTH_VARIANT_ALPHA_TEST 1, DEPTH_VARIANT_DISSOLVE 2 의 합)
+	 * @param { number } shadowVariant - 갈래. (DEPTH_VARIANT_ALPHA_TEST 1, DEPTH_VARIANT_DISSOLVE 2, DEPTH_VARIANT_UV_MOTION 4 의 합)
 	 * @param { string } pass - ShaderPass.fakeShadow 나 hairShadow.
 	 * @param { boolean } hasVertexColor - 모형 파일의 꼭짓점 색을 가진 모형인지. (셰이더를 든 재질의 알파 시험이 그 알파도 읽는다)
 	 * @returns { object } Shader.readProgramSources 의 요청. (shader 는 지을 셰이더)
@@ -8449,7 +8590,7 @@ export class ToonRenderer extends Renderer3D {
 				shaderProgram.finishBuild();
 				const previousProgram = webGL2RenderingContext.getParameter(webGL2RenderingContext.CURRENT_PROGRAM);
 				shaderProgram.useProgram();
-				const materialSamplerList = request.shader === TOON_SHADER ? [["baseColorTexture", BASE_COLOR_TEXTURE_UNIT]] : this.readMeshShaderTable(material.getShader()).samplerUnitTable;
+				const materialSamplerList = request.shader === TOON_SHADER ? [["baseColorTexture", BASE_COLOR_TEXTURE_UNIT], ["uvMotionMaskTexture", UV_MOTION_MASK_TEXTURE_UNIT]] : this.readMeshShaderTable(material.getShader()).samplerUnitTable;
 				for (const [samplerName, unit] of [["controlTexture", CONTROL_TEXTURE_UNIT], ["hairDepthTexture", HAIR_DEPTH_TEXTURE_UNIT], ...materialSamplerList]) {
 					const location = shaderProgram.getUniformLocation(samplerName);
 					if (location !== null) {
@@ -9340,6 +9481,21 @@ export class ToonRenderer extends Renderer3D {
 	 */
 	setRimLight(rimColor, rimPower, rimFeather = 1, rimLightMask = 0) {
 		this.#lightSet.setRimLight(rimColor, rimPower, rimFeather, rimLightMask);
+	}
+
+	//==============================================================================
+	// 림 들기 설정. (ToonLightSet.setRimLift)
+	//==============================================================================
+	/**
+	 * @param { number } rimLift - 림의 1 - N.V 에 더할 값. (0 이면 끔)
+	 * @example <caption>면 전체에 옅게 드는 림</caption>
+	 * import { ToonRenderer } from "./vanilla.js";
+	 * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+	 * renderer.setRimLight([0.3, 0.35, 0.5], 3);
+	 * renderer.setRimLift(0.3);
+	 */
+	setRimLift(rimLift) {
+		this.#lightSet.setRimLift(rimLift);
 	}
 
 	//==============================================================================

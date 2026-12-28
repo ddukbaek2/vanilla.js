@@ -2,8 +2,10 @@
 // 포함 모듈 목록.
 //==============================================================================
 const System = globalThis;
+import { Matrix4 } from "../base/matrix4.js";
 import { ColorSpace } from "../core/graphic/colorspace.js";
-import { ATTRIBUTE_LOCATIONS_3D } from "./renderer3d.js";
+import { ATTRIBUTE_LOCATIONS_3D, readOutlineVertexData } from "./renderer3d.js";
+import { MeshBuilder } from "./toon/meshbuilder.js";
 
 
 //==============================================================================
@@ -14,6 +16,8 @@ import { ATTRIBUTE_LOCATIONS_3D } from "./renderer3d.js";
 //   툰, Lit, Unlit 이 모두 바탕색에 곱하고, 알파는 Lit 과 Unlit 만 읽는다. (재질 키워드 vertexColor)
 // - 경계 구는 지금 자세의 것이다. 관절마다 그 관절을 따르는 꼭짓점의 바인드 자세 구를 한 번 셈해 두고(readJointBounds), 자세가 바뀔 때마다 관절 행렬로 옮긴 구들을 두른다(writePoseBounds).
 //   스킨 꼭짓점은 관절마다 옮긴 자리의 가중 평균이라 옮긴 구들을 두른 구 안에 늘 든다.
+// - 바깥선 껍데기는 메시 서술에 outlineShell 이 있는 드로어블만 짓는다. (MToon 을 따르며 읽은 바깥선 재질, createOutlineShellData)
+//   껍데기의 점은 몸의 꼭짓점과 같은 차례라 관절, 가중치, UV 는 몸의 버퍼를 같이 읽고 자리와 번호 버퍼만 더 올린다.
 // - 그리기 꼴은 모형 전체의 꼴 위에 드로어블마다의 꼴을 덮고 재질과 관절 행렬을 채운 것이다. (writeSkinnedDrawOptions)
 //==============================================================================
 
@@ -237,6 +241,43 @@ export function readVertexColors(meshDescription) {
 }
 
 //==============================================================================
+// 메시 서술의 몸으로 바깥선 껍데기의 자료 짓기. (readGlbArrays 가 짓는 껍데기와 같은 셈 MeshBuilder.addTriangleShell, 점은 몸의 꼭짓점과 같은 차례)
+// - 굵기는 outlineShell.matrix 를 곱한 뒤의 길이다. (스킨 없는 메시는 노드의 쉬는 월드 행렬, 스킨 메시는 단위 행렬) 미는 쪽은 메시 좌표로 되돌려 담는다.
+//==============================================================================
+/**
+ * @param { object } meshDescription - 중립 메시 서술. ({ positions, indices, outlineShell: { width, matrix } })
+ * @param { ArrayLike<number> } normals - 올릴 노멀. (꼭짓점마다 셋)
+ * @returns { { vertexData: Float32Array, indexData: Uint32Array } | null } 꼭짓점마다 [바탕 자리 3, 미는 쪽 3] 과 껍데기 번호. (남은 세모가 없으면 null)
+ * @private
+ */
+export function createOutlineShellData(meshDescription, normals) {
+	const positions = meshDescription.positions;
+	const matrix = meshDescription.outlineShell.matrix;
+	const indices = meshDescription.indices !== null ? meshDescription.indices : System.Array.from({ length: positions.length / 3 }, (value, index) => {
+		return index;
+	});
+	const builder = new MeshBuilder();
+	builder.addTriangleShell(positions, normals, indices, matrix, meshDescription.outlineShell.width, null, null);
+	const arrays = builder.readArrays();
+	if (arrays.outlineIndexData.length === 0) {
+		return null;
+	}
+	const vertexData = readOutlineVertexData(arrays.outlineVertexData, arrays.outlineBaseData);
+	const inverseElements = Matrix4.createInverse(matrix).getElements();
+	for (let vertexIndex = 0; vertexIndex < positions.length / 3; ++vertexIndex) {
+		const offset = vertexIndex * 6;
+		const pushX = vertexData[offset + 3];
+		const pushY = vertexData[offset + 4];
+		const pushZ = vertexData[offset + 5];
+		for (let axis = 0; axis < 3; ++axis) {
+			vertexData[offset + axis] = positions[vertexIndex * 3 + axis];
+			vertexData[offset + 3 + axis] = inverseElements[axis] * pushX + inverseElements[4 + axis] * pushY + inverseElements[8 + axis] * pushZ;
+		}
+	}
+	return { vertexData: vertexData, indexData: arrays.outlineIndexData };
+}
+
+//==============================================================================
 // 드로어블의 공통 길 모형 짓기. (인스턴스마다, Renderer3D.createMesh 의 결과와 같은 칸, 버퍼와 버텍스 어레이는 자산의 것이라 지우지 않는다)
 //==============================================================================
 /**
@@ -251,8 +292,8 @@ export function createDrawableMesh(drawable, constantAttributeBuffer, uvComponen
 	return {
 		bodyVertexArray: drawable.vertexArray,
 		bodyIndexCount: drawable.isIndexed ? drawable.indexCount : drawable.vertexCount,
-		outlineVertexArray: null,
-		outlineIndexCount: 0,
+		outlineVertexArray: drawable.outlineVertexArray,
+		outlineIndexCount: drawable.outlineIndexCount,
 		instanceBuffer: constantAttributeBuffer,
 		buffers: [],
 		isSkinned: true,
@@ -296,6 +337,7 @@ export function syncDrawableMesh(drawable) {
 	mesh.morphWeights = drawable.morphWeights;
 	if (drawable.morphTexture === null) {
 		mesh.morph = null;
+		mesh.outlineMorph = null;
 		return;
 	}
 	const targetCount = drawable.morphTargetList.length;
@@ -303,6 +345,10 @@ export function syncDrawableMesh(drawable) {
 		return;
 	}
 	mesh.morph = { texture: drawable.morphTexture, textureWidth: drawable.morphTextureWidth, rowsPerTarget: drawable.morphRowsPerTarget, firstVertex: 0, vertexCount: drawable.vertexCount, targetCount: targetCount };
+	if (mesh.outlineVertexArray !== null) {
+		// 껍데기의 점은 몸의 꼭짓점과 같은 차례다. (노멀 델타가 있으면 그것을 뺀 텍스처로, 껍데기의 노멀 칸은 미는 쪽이다)
+		mesh.outlineMorph = drawable.outlineMorphTexture !== null ? System.Object.assign({}, mesh.morph, { texture: drawable.outlineMorphTexture }) : mesh.morph;
+	}
 	mesh.morphTargetNames = drawable.morphTargetList.map((morphTarget) => morphTarget.name);
 }
 

@@ -113,7 +113,7 @@ const TOON_TABLE = {
 	rampTexture: { table: { file: "file", isHalfLambert: "boolean", rowCount: "number", hasSpecularRows: "boolean", isFiltered: "boolean" } },
 	specular: { table: { strength: "number", exponent: "number", feather: "number", color: "vector3" } },
 	specularRamp: { table: { positions: "numbers", colors: { list: "vector3" }, feathers: "numbers" } },
-	rimLight: { table: { color: "vector3", power: "number", feather: "number", lightMask: "number" } },
+	rimLight: { table: { color: "vector3", power: "number", feather: "number", lightMask: "number", lift: "number" } },
 	shadeRimLight: { table: { color: "vector3", power: "number" } },
 	rimShade: { table: { color: "vector3", strength: "number", border: "number", feather: "number", fresnelPower: "number", normalStrength: "number" } },
 	backlight: { table: { color: "vector3", border: "number", feather: "number", directivity: "number", viewInfluence: "number", receivesShadow: "boolean", isBackfaceDisabled: "boolean" } },

@@ -245,6 +245,64 @@ export class LightEnvironment {
 	}
 
 	//==============================================================================
+	// 다른 장면 빛의 값을 모두 베끼기. (값과 품질 따름, 그림자 판과 환경맵과 프로브와 라이트맵은 같은 것을 함께 쓴다)
+	// - 물체마다 조금 다른 빛을 줄 때, 장면 빛을 베낀 뒤 다른 값만 고친다. 번호는 그대로이고 판 번호가 오른다.
+	//==============================================================================
+	/**
+	 * @param { LightEnvironment } source - 베낄 장면 빛. (고치지 않는다)
+	 * @example <caption>장면 빛을 베껴 하늘색만 바꾸기</caption>
+	 * import { LightEnvironment } from "./vanilla.js";
+	 * const sceneLight = new LightEnvironment();
+	 * sceneLight.setLight([0, -1, 0], [1, 0.9, 0.8], [0.3, 0.3, 0.4], [0.1, 0.1, 0.1]);
+	 * const objectLight = new LightEnvironment();
+	 * objectLight.copyFrom(sceneLight);
+	 * objectLight.setLight(objectLight.getSunDirection(), objectLight.getSunColor(), [0.5, 0.2, 0.2], objectLight.getGroundColor());
+	 * if (objectLight.getSunColor()[1] !== 0.9 || sceneLight.getSkyColor()[0] !== 0.3) {
+	 * 	throw new Error("unexpected light");
+	 * }
+	 */
+	copyFrom(source) {
+		if (source === this) {
+			return;
+		}
+		const fillLight = source.getFillLight();
+		this.setLight(source.getSunDirection(), source.getSunColor(), source.getSkyColor(), source.getGroundColor());
+		this.setFillLight(fillLight.direction, fillLight.color);
+		this.setPointLights(source.getPointLights());
+		this.setPointLightLimit(source.getPointLightLimit());
+		this.setShadowMap(source.getShadowMap(), source.getShadowStrength());
+		this.setShadowAtlas(source.getShadowAtlas(), source.getShadowAtlasStrength());
+		const fog = source.getFog();
+		if (fog === null) {
+			this.clearFog();
+		}
+		else {
+			this.setFog(fog.color, fog.startDistance, fog.endDistance);
+		}
+		this.setEnvironmentMap(source.getEnvironmentMap());
+		this.setIndirectMode(source.getIndirectMode());
+		this.setEnvironmentRotation(source.getEnvironmentRotation());
+		this.setEnvironmentExposure(source.getEnvironmentExposure());
+		this.setReflectionIntensity(source.getReflectionIntensity());
+		this.setReflectionEnabled(source.isReflectionEnabled());
+		this.setReflectionProbes(source.getReflectionProbes());
+		this.setReflectionProbeBlending(source.isReflectionProbeBlending());
+		this.setReflectionProbeBoxProjection(source.isReflectionProbeBoxProjection());
+		this.setLightProbes(source.getLightProbes());
+		this.setLightmaps(source.getLightmaps());
+		this.setLightmapDirectional(source.isLightmapDirectional());
+		this.setLightmapBicubic(source.isLightmapBicubic());
+		this.setSunBakeMode(source.getSunBakeMode());
+		this.setFillBakeMode(source.getFillBakeMode());
+		this.setSkyVisible(source.isSkyVisible());
+		this.setSkyBlur(source.getSkyBlur());
+		const itemList = [QualityItem.pointLightLimit, QualityItem.environmentReflection, QualityItem.reflectionProbeBlending, QualityItem.reflectionProbeBoxProjection, QualityItem.lightmapDirectional, QualityItem.lightmapBicubic];
+		for (const item of itemList) {
+			this.setQualityFollowing(item, source.isQualityFollowing(item));
+		}
+	}
+
+	//==============================================================================
 	// 해와 바탕빛 설정. (해가 비추는 방향, 해의 색, 하늘색, 땅색, 모두 선형)
 	//==============================================================================
 	/**
