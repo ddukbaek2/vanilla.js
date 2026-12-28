@@ -4,7 +4,9 @@
 //   판은 화면을 보고 노멀만 판마다 다르다. 보는 쪽은 직교라 어디서나 +Z 다.
 // - 감마와 선형 색 공간 모두 본다. (그림을 푸는 곡선과 화면에 쓰는 곡선이 감마는 pow 2.2, 선형은 sRGB 표준 곡선)
 // - 텍스처 흐름, 화면 비율 바깥선, 기본 빛 따라가기, 지우기도 보고, GL 오류가 없다.
-// - 같은 판을 뼈대 모형(SkinnedModel)으로 읽어 드로어블마다의 꼴로 그려도 같은 화소다. (드로어블의 메시에는 껍데기가 없어 MToon 의 껍데기 바깥선은 나오지 않는다)
+// - 같은 판을 뼈대 모형(SkinnedModel)으로 읽어 드로어블마다의 꼴로 그려도 같은 화소다.
+// - isMtoonFollowed 로 읽은 뼈대 모형은 바깥선 껍데기도 readGlbArrays 의 것과 같은 화소다. (쉬는 자세, 뼈대가 움직인 자세, 모프, 크기와 거울이 걸린 스킨 없는 노드)
+//   바깥선이 몸을 따라 움직이고, 켜지 않고 읽은 모형에는 껍데기가 없고 GPU 바이트가 껍데기만큼 작다.
 //   puppeteer-core 나 크롬이 없으면 실패한다. (말없이 건너뛰지 않는다)
 //==============================================================================
 import fs from "node:fs";
@@ -133,10 +135,30 @@ const outlineGlb = createMtoonGlb({
 	images: [solidImage([255, 128, 0])],
 	extensions: { VRM: { materialProperties: [{}, {}, {}, LEGACY_OUTLINE_PROPERTIES] } },
 });
+// 뼈대 모형의 바깥선. 0.x 의 상자는 _MainTex 의 옮김으로 그림의 오른쪽 반(초록)을 읽는다.
+const RED_MATERIAL = { pbrMetallicRoughness: { baseColorFactor: [1, 0, 0, 1] } };
+const shellSource = {
+	plates: [{ center: [1, 1], size: 1, material: 0, isBox: true, morph: [0.3, 0.2, 0], color: [0, 0, 1, 1] }, { center: [3, 1], size: 1, material: 1, isBox: true }, { center: [1, 3], size: 1, material: 2, isBox: true }, { center: [3, 3], size: 1, material: 3, isBox: true }],
+	materials: [
+		createMtoonMaterial({ ...OUTLINE_EXTENSION, outlineWidthMode: "worldCoordinates", outlineWidthFactor: 0.1 }, RED_MATERIAL),
+		createMtoonMaterial({ ...OUTLINE_EXTENSION, outlineWidthMode: "worldCoordinates", outlineWidthFactor: 0.2, outlineWidthMultiplyTexture: { index: 0 } }, RED_MATERIAL),
+		createMtoonMaterial({ shadeColorFactor: [0, 0, 0] }, RED_MATERIAL),
+		{ pbrMetallicRoughness: { baseColorTexture: { index: 1 } } },
+	],
+	images: [solidImage([255, 128, 0]), IMAGES[5]],
+	extensions: { VRM: { materialProperties: [{}, {}, {}, {
+		shader: "VRM/MToon",
+		floatProperties: { _OutlineWidthMode: 1, _OutlineWidth: 10 },
+		vectorProperties: { _Color: [1, 1, 1, 1], _ShadeColor: [1, 1, 1, 1], _OutlineColor: [0, 0, 1, 1], _MainTex: [0.75, 0, 0.01, 1] },
+		textureProperties: { _MainTex: 1 },
+	}] } },
+};
+const shellGlb = createMtoonGlb({ ...shellSource, isSkinned: true });
+const staticShellGlb = createMtoonGlb({ ...shellSource, node: { translation: [4.5, 0.2, 0], rotation: [0, 0, Math.sin(0.05), Math.cos(0.05)], scale: [-0.9, 0.9, 0.9] } });
 const contentTypeTable = { ".js": "text/javascript", ".mjs": "text/javascript" };
 const server = http.createServer((request, response) => {
 	const requestPath = decodeURIComponent(new URL(request.url, "http://localhost").pathname);
-	const memoryTable = { "/plates.glb": plateGlb, "/skinned.glb": skinnedGlb, "/outline.glb": outlineGlb };
+	const memoryTable = { "/plates.glb": plateGlb, "/skinned.glb": skinnedGlb, "/outline.glb": outlineGlb, "/shell.glb": shellGlb, "/staticshell.glb": staticShellGlb };
 	if (memoryTable[requestPath] !== undefined) {
 		response.writeHead(200, { "Content-Type": "model/gltf-binary" });
 		response.end(Buffer.from(memoryTable[requestPath]));
@@ -223,6 +245,79 @@ async function runPageTest({ columnCount, rowCount, plateCount, light, colorSpac
 		materialSet.destroy();
 		return { drawableCount: skinnedModel.getDrawableList().length, colors: colors };
 	};
+	// 뼈대 모형의 바깥선을 readGlbArrays 로 읽은 같은 모형과 화소마다 견준다. (poseEvent 가 노드의 바인드 값을 바꾼 자세, 관절 행렬은 뼈대 모형의 것을 같이 쓴다)
+	const compareShellScene = async (address, poseEvent, morphWeight) => {
+		const arrayBuffer = await (await fetch(address)).arrayBuffer();
+		const arrays = readGlbArrays(arrayBuffer, null, colorSpace, { isMtoonFollowed: true });
+		const mesh = renderer.createMesh(arrays);
+		const materialSet = await MtoonMaterialSet.load(renderer, arrayBuffer, arrays.materialRanges);
+		const skinnedModel = await SkinnedModel.loadFromBytes(gl, arrayBuffer, null, colorSpace, { isMtoonFollowed: true });
+		const plainModel = await SkinnedModel.loadFromBytes(gl, arrayBuffer, null, colorSpace);
+		// 껍데기의 바이트. (꼭짓점마다 여섯 수, 번호마다 4, 노멀 델타가 있는 모프는 몸과 같은 크기의 텍스처 하나 더, MToon 이 읽지 않는 꼭짓점 색은 꼭짓점마다 4 가 빠진다)
+		const shellByteCount = skinnedModel.getDrawableList().filter((drawable) => drawable.mesh.outlineIndexCount > 0).reduce((sum, drawable) => {
+			return sum + drawable.vertexCount * 24 + drawable.mesh.outlineIndexCount * 4 + drawable.morphTextureWidth * drawable.morphRowsPerTarget * 2 * drawable.morphTargetList.length * 16;
+		}, 0);
+		const colorByteCount = plainModel.getDrawableList().filter((drawable) => drawable.mesh.hasVertexColor).reduce((sum, drawable) => sum + drawable.vertexCount * 4, 0);
+		const byteDifference = skinnedModel.getAsset().getGpuByteCount() - plainModel.getAsset().getGpuByteCount() + colorByteCount - shellByteCount;
+		const plainShellCount = plainModel.getDrawableList().filter((drawable) => drawable.mesh.outlineVertexArray !== null).length;
+		plainModel.destroy();
+		const poseValues = skinnedModel.getNodeList().flatMap((node) => {
+			const values = { name: node.name, translation: [...node.baseTranslation], rotation: [node.baseRotation.x, node.baseRotation.y, node.baseRotation.z, node.baseRotation.w], scale: [...node.baseScale] };
+			poseEvent(values);
+			return [...values.translation, ...values.rotation, ...values.scale];
+		});
+		skinnedModel.applyPose(poseValues);
+		skinnedModel.setMorphWeight("raise", morphWeight);
+		const toonMaterial = new ToonMaterial({ name: "mtoon" });
+		const encode = (value) => (colorSpace === "gamma" ? Math.pow(value, 1 / 2.2) : (value <= 0.0031308 ? value * 12.92 : 1.055 * Math.pow(value, 1 / 2.4) - 0.055));
+		const drawableOptionsList = materialSet.getDrawOptionsList().map((drawOptions, index) => {
+			const { indexStart, indexCount, outlineIndexStart, outlineIndexCount, ...surfaceOptions } = drawOptions;
+			return { drawable: index, options: { ...surfaceOptions, material: toonMaterial, tintColor: [...arrays.materialRanges[index].baseColorFactor.slice(0, 3).map(encode), 1] } };
+		});
+		const readPixels = (queue) => {
+			drawQueue(queue, 5, 4);
+			const pixels = new Uint8Array(5 * 4 * CELL * CELL * 4);
+			gl.readPixels(0, 0, 5 * CELL, 4 * CELL, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+			return pixels;
+		};
+		const skinnedQueue = new DrawQueue3D();
+		skinnedQueue.addSkinnedModel(skinnedModel, Matrix4.createIdentity(), {}, drawableOptionsList);
+		const skinnedPixels = readPixels(skinnedQueue);
+		const image = canvas.toDataURL("image/png");
+		const meshQueue = new DrawQueue3D();
+		const poseOptions = mesh.isSkinned ? { jointMatrices: skinnedModel.getSkinList()[0].jointMatrixArray } : {};
+		for (const drawOptions of materialSet.getDrawOptionsList()) {
+			meshQueue.addMesh(mesh, Matrix4.createIdentity(), { ...drawOptions, ...poseOptions, morphWeights: [morphWeight] });
+		}
+		const meshPixels = readPixels(meshQueue);
+		const result = { byteDifference: byteDifference, plainShellCount: plainShellCount, maximumDifference: 0, greenCount: 0, greenTop: 0, blueCount: 0, legacyColor: null, image: image };
+		for (let offset = 0; offset < meshPixels.length; offset += 4) {
+			for (let channel = 0; channel < 3; ++channel) {
+				result.maximumDifference = Math.max(result.maximumDifference, Math.abs(meshPixels[offset + channel] - skinnedPixels[offset + channel]));
+			}
+			const [red, green, blue] = skinnedPixels.subarray(offset, offset + 3);
+			const x = offset / 4 % (5 * CELL);
+			const y = Math.floor(offset / 4 / (5 * CELL));
+			if (green === 255 && red === 0 && blue === 0) {
+				result.greenCount += 1;
+				result.greenTop = Math.max(result.greenTop, y);
+			}
+			result.blueCount += blue === 255 && red === 0 && green === 0 ? 1 : 0;
+			if (x === 3 * CELL && y === 3 * CELL) {
+				result.legacyColor = [red, green, blue];
+			}
+		}
+		// 인스턴스는 껍데기를 나눠 쓰고 마지막 것을 지울 때 함께 지워진다.
+		const instanceModel = skinnedModel.createInstance();
+		const { outlineVertexArray } = instanceModel.getDrawableList()[0].mesh;
+		skinnedModel.destroy();
+		const isShellShared = gl.isVertexArray(outlineVertexArray);
+		instanceModel.destroy();
+		result.isShellReleased = isShellShared && !gl.isVertexArray(outlineVertexArray);
+		renderer.deleteMesh(mesh);
+		materialSet.destroy();
+		return result;
+	};
 	const loadScene = async (address) => {
 		const arrayBuffer = await (await fetch(address)).arrayBuffer();
 		const arrays = readGlbArrays(arrayBuffer, null, renderer.getColorSpace(), { isMtoonFollowed: true });
@@ -237,6 +332,19 @@ async function runPageTest({ columnCount, rowCount, plateCount, light, colorSpac
 	checkError("판");
 	const skinnedResult = await drawSkinnedScene("/skinned.glb");
 	checkError("뼈대 모형");
+	const bendEvent = (values) => {
+		if (values.name === "bend") {
+			values.translation = [40, 20, 0]; // 0.01 배의 본이라 0.4, 0.2 다.
+			values.rotation = [0, 0, Math.sin(0.1), Math.cos(0.1)];
+		}
+	};
+	const shellResults = {
+		rest: await compareShellScene("/shell.glb", () => {}, 0),
+		bent: await compareShellScene("/shell.glb", bendEvent, 0),
+		morphed: await compareShellScene("/shell.glb", bendEvent, 0.8),
+		mirrored: await compareShellScene("/staticshell.glb", () => {}, 0.8),
+	};
+	checkError("뼈대 모형의 바깥선");
 	plateScene.materialSet.update(2);
 	const scrolledColors = readPlates(drawScene(plateScene.mesh, plateScene.materialSet, columnCount, rowCount), -0.2);
 	setLight(0.5);
@@ -264,7 +372,7 @@ async function runPageTest({ columnCount, rowCount, plateCount, light, colorSpac
 	outlineScene.materialSet.destroy();
 	const isTextureAfter = textureList.some((texture) => gl.isTexture(texture));
 	checkError("지우기");
-	return { plateColors, skinnedResult, scrolledColors, dimColors, outlineWidths, outlineColors, isTextureBefore, isTextureAfter, errorList, image: canvas.toDataURL("image/png") };
+	return { plateColors, skinnedResult, shellResults, scrolledColors, dimColors, outlineWidths, outlineColors, isTextureBefore, isTextureAfter, errorList, image: canvas.toDataURL("image/png") };
 }
 
 const browser = await launchBrowser(puppeteer, { executablePath: executablePath, headless: true, args: ["--no-sandbox", "--mute-audio"] });
@@ -279,6 +387,9 @@ try {
 		const result = await page.evaluate(runPageTest, { columnCount: COLUMN_COUNT, rowCount: rowCount, plateCount: caseList.length, colorSpace: colorSpace, light: { sunDirection: SUN_DIRECTION, sunColor: SUN_COLOR, skyColor: SKY_COLOR, groundColor: GROUND_COLOR } });
 		if (process.env.VANILLA_CAPTURE_PATH !== undefined && colorSpace === "gamma") {
 			fs.writeFileSync(process.env.VANILLA_CAPTURE_PATH, Buffer.from(result.image.split(",")[1], "base64"));
+			for (const [name, shellResult] of Object.entries(result.shellResults)) {
+				fs.writeFileSync(process.env.VANILLA_CAPTURE_PATH.replace(/\.png$/, "") + `_shell_${name}.png`, Buffer.from(shellResult.image.split(",")[1], "base64"));
+			}
 		}
 		caseList.forEach((testCase, index) => {
 			if (testCase.isSkipped === true) {
@@ -294,6 +405,18 @@ try {
 		caseList.forEach((testCase, index) => {
 			result.plateColors[index].forEach((value, channel) => checkNear(result.skinnedResult.colors[index][channel], value, 1, `${colorSpace} 뼈대 모형 ${testCase.name} [${channel}]`));
 		});
+		for (const [name, shellResult] of Object.entries(result.shellResults)) {
+			const { image, ...values } = shellResult;
+			console.log(`${colorSpace} 뼈대 모형의 바깥선 ${name}: ${JSON.stringify(values)}`);
+			check(shellResult.maximumDifference <= 1, `${colorSpace} ${name}: readGlbArrays 의 껍데기와 다른 화소 ${shellResult.maximumDifference}`);
+			check(shellResult.greenCount > 100 && shellResult.blueCount > 50, `${colorSpace} ${name}: 바깥선이 보임`);
+			check(shellResult.byteDifference === 0 && shellResult.plainShellCount === 0, `${colorSpace} ${name}: 켜지 않은 모형에는 껍데기가 없음`);
+			check(shellResult.isShellReleased, `${colorSpace} ${name}: 껍데기를 나눠 쓰고 지움`);
+		}
+		// 위쪽 본이 오른쪽과 위로 움직이면 바깥선의 맨 위도 따라 올라간다. (0.2 월드가 8 화소, 돌림으로 더 오른다) 모프는 거기서 더 올린다.
+		check(result.shellResults.bent.greenTop >= result.shellResults.rest.greenTop + 8, `바깥선이 뼈대를 따름 ${result.shellResults.rest.greenTop} -> ${result.shellResults.bent.greenTop}`);
+		check(result.shellResults.morphed.greenCount !== result.shellResults.bent.greenCount, "바깥선이 모프를 따름");
+		check(result.shellResults.rest.legacyColor[1] > 100 && result.shellResults.rest.legacyColor[0] < 40, `0.x 의 _MainTex 옮김 ${result.shellResults.rest.legacyColor}`);
 		const scrolledIndex = caseList.length - 1;
 		const [red, green] = result.plateColors[scrolledIndex];
 		const [scrolledRed, scrolledGreen] = result.scrolledColors[scrolledIndex];

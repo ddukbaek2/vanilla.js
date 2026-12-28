@@ -49,10 +49,12 @@ export function createPng(width, height, pixels) {
 }
 
 //==============================================================================
-// GLB 짓기. ({ plates, materials, images, textures, samplers, extensions, extensionsUsed, isSkinned })
+// GLB 짓기. ({ plates, materials, images, textures, samplers, extensions, extensionsUsed, isSkinned, node })
 // - plates 의 원소는 { center: [x, y], size, normal, material, color, isBox } 다. color 를 주면 네 점에 같은 COLOR_0 을 담는다. isBox 면 그 크기의 정육면체다. (바깥선은 닫힌 모양이라야 보인다)
 // - images 의 원소는 { width, height, pixels } 다.
-// - isSkinned 면 위치를 100 배로 담고 0.01 배의 본 하나에 묶는다.
+//   정육면체에 morph 를 주면 위쪽 점을 그만큼 옮기고 모든 점의 노멀을 +Z 로 더하는 모프 타깃 "raise" 를 담는다.
+// - isSkinned 면 위치를 100 배로 담고 0.01 배의 본 root 에 묶는다. 정육면체의 위쪽 점은 그 자식 본 bend 에 묶는다.
+// - node 는 메시 노드에 덮을 칸이다. (translation, rotation, scale)
 //==============================================================================
 export function createMtoonGlb(source) {
 	const pieceList = [];
@@ -78,14 +80,30 @@ export function createMtoonGlb(source) {
 			// 면마다 (오른쪽, 위) 축을 돌려 앞을 보는 네모 여섯을 놓는다.
 			const faceList = [[[1, 0, 0], [0, 1, 0], [0, 0, 1]], [[-1, 0, 0], [0, 1, 0], [0, 0, -1]], [[0, 0, -1], [0, 1, 0], [1, 0, 0]], [[0, 0, 1], [0, 1, 0], [-1, 0, 0]], [[1, 0, 0], [0, 0, -1], [0, 1, 0]], [[1, 0, 0], [0, 0, 1], [0, -1, 0]]];
 			const center = [plate.center[0], plate.center[1], 0];
-			const positions = faceList.flatMap(([right, up, normal]) => corners.flatMap(([x, y]) => [0, 1, 2].map((axis) => center[axis] + right[axis] * x + up[axis] * y + normal[axis] * half)));
+			const positions = faceList.flatMap(([right, up, normal]) => corners.flatMap(([x, y]) => [0, 1, 2].map((axis) => (center[axis] + right[axis] * x + up[axis] * y + normal[axis] * half) * positionScale)));
+			const vertexCount = positions.length / 3;
+			const isUpperList = Array.from({ length: vertexCount }, (value, index) => positions[index * 3 + 1] > center[1] * positionScale);
 			const boxAttributes = {
 				POSITION: addAccessor(new Float32Array(positions), 5126, "VEC3", 3),
 				NORMAL: addAccessor(new Float32Array(faceList.flatMap(([right, up, normal]) => corners.flatMap(() => normal))), 5126, "VEC3", 3),
 				TEXCOORD_0: addAccessor(new Float32Array(faceList.flatMap(() => [0, 1, 1, 1, 1, 0, 0, 0])), 5126, "VEC2", 2),
 			};
+			if (plate.color !== undefined) {
+				boxAttributes.COLOR_0 = addAccessor(new Float32Array(isUpperList.flatMap(() => plate.color)), 5126, "VEC4", 4);
+			}
+			if (source.isSkinned === true) {
+				boxAttributes.JOINTS_0 = addAccessor(new Uint8Array(isUpperList.flatMap((isUpper) => [isUpper ? 1 : 0, 0, 0, 0])), 5121, "VEC4", 4);
+				boxAttributes.WEIGHTS_0 = addAccessor(new Float32Array(isUpperList.flatMap(() => [1, 0, 0, 0])), 5126, "VEC4", 4);
+			}
 			const boxIndices = faceList.flatMap((face, faceIndex) => [0, 1, 2, 0, 2, 3].map((index) => faceIndex * 4 + index));
-			return { attributes: boxAttributes, indices: addAccessor(new Uint16Array(boxIndices), 5123, "SCALAR", 1), material: plate.material };
+			const box = { attributes: boxAttributes, indices: addAccessor(new Uint16Array(boxIndices), 5123, "SCALAR", 1), material: plate.material };
+			if (plate.morph !== undefined) {
+				box.targets = [{
+					POSITION: addAccessor(new Float32Array(isUpperList.flatMap((isUpper) => plate.morph.map((value) => (isUpper ? value * positionScale : 0)))), 5126, "VEC3", 3),
+					NORMAL: addAccessor(new Float32Array(isUpperList.flatMap(() => [0, 0, 1])), 5126, "VEC3", 3),
+				}];
+			}
+			return box;
 		}
 		const attributes = {
 			POSITION: addAccessor(new Float32Array(corners.flatMap(([x, y]) => [(plate.center[0] + x) * positionScale, (plate.center[1] + y) * positionScale, 0])), 5126, "VEC3", 3),
@@ -105,15 +123,16 @@ export function createMtoonGlb(source) {
 		asset: { version: "2.0" },
 		scene: 0,
 		scenes: [{ nodes: [0] }],
-		nodes: [{ name: "plates", mesh: 0 }],
-		meshes: [{ primitives: primitives }],
+		nodes: [{ name: "plates", mesh: 0, ...source.node }],
+		meshes: [{ primitives: primitives, extras: { targetNames: ["raise"] } }],
 		materials: source.materials,
 	};
 	if (source.isSkinned === true) {
 		json.nodes[0].skin = 0;
-		json.nodes.push({ name: "root", scale: [0.01, 0.01, 0.01] });
+		json.nodes.push({ name: "root", scale: [0.01, 0.01, 0.01], children: [2] }, { name: "bend" });
 		json.scenes[0].nodes.push(1);
-		json.skins = [{ joints: [1], inverseBindMatrices: addAccessor(new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]), 5126, "MAT4", 16) }];
+		const identityValues = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+		json.skins = [{ joints: [1, 2], inverseBindMatrices: addAccessor(new Float32Array([...identityValues, ...identityValues]), 5126, "MAT4", 16) }];
 	}
 	if (source.images !== undefined) {
 		json.images = source.images.map((image) => ({ mimeType: "image/png", bufferView: addBytes(createPng(image.width, image.height, image.pixels)) }));

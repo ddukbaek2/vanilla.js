@@ -536,8 +536,9 @@ function readNodeMatrix(node) {
  * @param { ArrayBuffer } binaryBuffer - GLB 의 바이너리 덩어리.
  * @param { object } skin - glTF skin.
  * @returns { number } 메시 좌표 1 의 모형 좌표 크기. (셀 수 없으면 1)
+ * @private
  */
-function readSkinBindScale(json, binaryBuffer, skin) {
+export function readSkinBindScale(json, binaryBuffer, skin) {
 	const parentIndices = json.nodes.map(() => {
 		return -1;
 	});

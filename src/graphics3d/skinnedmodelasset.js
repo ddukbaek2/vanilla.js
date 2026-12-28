@@ -404,6 +404,12 @@ export class SkinnedModelAsset extends Object {
 			if (drawable.morphTexture) {
 				webGL2RenderingContext.deleteTexture(drawable.morphTexture);
 			}
+			if (drawable.outlineVertexArray) {
+				webGL2RenderingContext.deleteVertexArray(drawable.outlineVertexArray);
+				webGL2RenderingContext.deleteBuffer(drawable.outlineBuffer);
+				webGL2RenderingContext.deleteBuffer(drawable.outlineIndexBuffer);
+				webGL2RenderingContext.deleteTexture(drawable.outlineMorphTexture);
+			}
 		}
 		if (this.#constantAttributeBuffer !== null) {
 			webGL2RenderingContext.deleteBuffer(this.#constantAttributeBuffer);
