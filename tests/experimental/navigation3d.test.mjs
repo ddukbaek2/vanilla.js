@@ -3,7 +3,7 @@
 // - 두 엔진 비교 장면은 tools/navigation3dcompare.mjs --check 로 따로 본다. (러스트 판 comparison.txt 와 비트까지 같은지)
 // - 러스트 판 src/experimental/navigation3d/tests.rs 의 같은 이름 시험과 같은 입력, 같은 기댓값을 본다.
 //==============================================================================
-import { Quaternion, Vector3 } from "../../import.js";
+import { Quaternion, TerrainData, Vector3 } from "../../import.js";
 import * as Experimental from "../../src/experimental/experimental.js";
 import { check, checkEqual, checkNear, finish } from "../testcheck.mjs";
 
@@ -340,6 +340,15 @@ test("shapes", () => {
 		for (const position of mesh.samplePath(path, 0.5)) {
 			checkNear(position.y, 0.05 * (position.x + 10), 0.02, "높이판 높이");
 		}
+	}
+	// 지형 자료로 지은 높이판도 그 땅을 따라간다.
+	const terrainData = TerrainData.create({ resolution: 33, width: 32, depth: 32 });
+	terrainData.raiseHeights({ x: 16, z: 16, radius: 12, strength: 2, falloff: 1 });
+	const terrainMesh = buildMesh((source) => source.addShape(E.HeightField3D.createFromTerrain(terrainData), vector(-16, 0, -16)));
+	const terrainPath = terrainMesh.findPath(vector(-10, 0, 0), vector(10, 0, 0), new E.NavigationQueryFilter3D());
+	checkEqual(terrainPath.status, Status.complete, "지형 위의 길");
+	for (const position of terrainMesh.samplePath(terrainPath, 0.5)) {
+		checkNear(position.y, terrainData.readHeight(position.x + 16, position.z + 16), 0.1, "지형 높이");
 	}
 	const triangleMesh = E.TriangleMesh3D.create([-5, 0, -5, -5, 0, 5, 5, 0, 5, 5, 0, -5], [0, 1, 2, 0, 2, 3]);
 	checkEqual(buildMesh((source) => source.addShape(triangleMesh)).findPath(vector(-4, 0, -4), vector(4, 0, 4), new E.NavigationQueryFilter3D()).status, Status.complete, "삼각형 메시");

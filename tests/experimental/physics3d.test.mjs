@@ -3,9 +3,9 @@
 // - 두 엔진 비교 장면은 tools/physics3dcompare.mjs --check 로 따로 본다. (러스트 판 comparison.txt 와 비트까지 같은지)
 // - 러스트 판 src/experimental/physics3d/tests.rs 의 같은 이름 시험과 같은 입력, 같은 기댓값을 본다.
 //==============================================================================
-import { Quaternion, Vector3 } from "../../import.js";
+import { TerrainData, Quaternion, Vector3 } from "../../import.js";
 import * as Experimental from "../../src/experimental/experimental.js";
-import { check, checkNear, finish } from "../testcheck.mjs";
+import { check, checkEqual, checkNear, finish } from "../testcheck.mjs";
 
 const E = Experimental;
 const STEP = 1 / 60;
@@ -377,6 +377,32 @@ test("continuous", () => {
 		}
 		check((plate.getLinearVelocity().x > 0.1) === isBullet, "총알 " + isBullet + " " + plate.getLinearVelocity().x + " " + ball.getPosition().x);
 	}
+});
+
+// 지형 자료로 지은 높이판은 배열을 나눠 쓰고, 광선과 놓인 공이 지형이 읽는 높이와 맞는다.
+test("terrainheightfield", () => {
+	const terrainData = TerrainData.create({ resolution: 33, width: 48, depth: 40 });
+	terrainData.addHeightNoise({ x: 24, z: 20, radius: 100, strength: 1.5, falloff: 0 }, 17, 5);
+	const heightField = E.HeightField3D.createFromTerrain(terrainData);
+	checkEqual(heightField.getColumnCount(), 33, "x 쪽 점 수");
+	checkEqual(heightField.getHeight(7, 21), terrainData.getHeight(7, 21), "점의 높이");
+	const world = createWorld();
+	const origin = vector(-24, 3, -20);
+	createBody(world, E.BodyType3D.static, origin, heightField);
+	for (const [x, z] of [[4.3, 9.1], [24, 20], [40.7, 33.3], [11.9, 2.2]]) {
+		const hit = world.castRayClosest(vector(x - 24, 50, z - 20), vector(0, -100, 0), new E.QueryFilter3D());
+		checkNear(hit.point.y, terrainData.readHeight(x, z) + 3, 1e-6, "광선의 높이");
+	}
+	const ball = createBody(world, E.BodyType3D.dynamic, vector(0, 8, 0), E.Sphere3D.create(vector(0, 0, 0), 0.5), { angularDamping: 20, linearDamping: 1 }).body;
+	for (let step = 0; step < 240; ++step) {
+		world.step(STEP, 4);
+	}
+	const position = ball.getPosition();
+	const ground = terrainData.readHeight(position.x + 24, position.z + 20) + 3;
+	check(position.y - ground > 0.45 && position.y - ground < 0.7, "공이 땅 위에 있다 (" + (position.y - ground) + ")");
+	// 고친 뒤에는 다시 짓는다.
+	terrainData.raiseHeights({ x: 24, z: 20, radius: 5, strength: 9 });
+	checkEqual(E.HeightField3D.createFromTerrain(terrainData).getHeightFieldData().maximumHeight, Math.max(...terrainData.getHeights()), "다시 지은 높이판의 범위");
 });
 
 // 메시 바닥과 높이판 위를 구르는 공, 미끄러지는 상자와 캡슐이 삼각형 모서리에 걸리지 않는다.

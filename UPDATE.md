@@ -11,6 +11,7 @@
 - FBX 애니메이션에서 X, Y, Z 가운데 커브가 없는 축이 0 으로 떨어지던 것을 고쳤다. 파일이 적은 값이나 노드의 처음 값에 머문다.
 - glTF 의 KHR_texture_transform 에 회전이 있으면 텍스처가 반대로 돌던 것을 고쳤다. 크로노스의 시험 모형(TextureTransformTest)과 같은 방향이다. 회전이 없는 모형의 화면은 전과 같다.
 - 씬 뷰어를 씬 에디터(Scene Editor)로 바꿨다. 기본 도형, 라이트, 카메라, 모델(GLB, VRM, FBX 와 그 텍스처)을 끌어다 놓아 3D 씬을 배치한다. 이동/회전/스케일 기즈모, 그리드와 버텍스 스냅, 하이어라키(그룹, 부모 바꾸기, 숨기기, 잠그기), 인스펙터, 머티리얼, 실행 취소, 씬 템플릿 여섯을 갖추고, 저장한 씬을 다시 열면 같은 화면이 나온다. 도구의 주소와 폴더 이름(tools/sceneviewer), 주소 꼬리(scene, model, clip, time, lang, capture), capture 로 찍은 그림은 전과 같다.
+- 3D 지형을 더했다. TerrainData 가 높이와 레이어 무게를 들고 높이와 노멀과 광선을 읽으며 붓으로 고친다(올리기, 부드럽게, 평평하게, 노이즈, 레이어 칠하기). Terrain3D 는 조각마다 단계를 골라 틈 없이 그리고 고친 네모만 다시 올린다. TerrainLayerSet 과 TerrainMaterial(PBR), TerrainToonMaterial(툰)은 레이어를 16 개까지 섞고, 높이 기준 섞기와 세 방향 입히기를 켤 수 있다. 충돌과 길 찾기에는 HeightField3D.createFromTerrain(experimental)으로 넘긴다.
 
 ## 고친 것
 
