@@ -713,7 +713,11 @@ export function isSameSceneValue(value, other) {
 //==============================================================================
 // 주소틀이 있거나 / 로 시작하는 경로인지. (씬 파일의 폴더에 잇지 않는다)
 //==============================================================================
-function isAbsolutePath(path) {
+/**
+ * @param { string } path - 경로. (역슬래시는 / 로 바꾼 것)
+ * @returns { boolean } 이어 붙이지 않을 경로면 true.
+ */
+export function isAbsolutePath(path) {
 	return /^([a-zA-Z][a-zA-Z0-9+.-]*:|\/)/.test(path);
 }
 
