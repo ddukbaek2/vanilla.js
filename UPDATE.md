@@ -17,6 +17,8 @@
 - 씬 에디터에서 고른 것을 프리팹 파일로 만들고, 애셋 패널에서 끌어 놓고, 풀고, 고친 것으로 갈아 끼운다. 인스펙터에서 태그와 사용자 데이터를 적는다. 모두 실행 취소가 된다.
 - 물체가 많은 3D 씬이 빨라졌다. 같은 도형과 같은 모델 파일은 메시를 하나만 짓고, 메시와 재질이 같으면 한 번에 묶어 그리고, 물체를 옮길 때 씬 전체를 다시 살피지 않는다. 기본 도형 1000 개를 모두 옮기는 프레임이 72 ms 에서 7 ms 로, 가만히 있을 때가 8.6 ms 에서 4.1 ms 로 줄고, 드로우콜이 1941 번에서 42 번이 된다. 씬 에디터에서 1000 개를 끌 때는 92 ms 에서 11 ms 다. (맥 M2 Pro, 크롬) 화면은 전과 같다.
 - 3D 지형을 더했다. TerrainData 가 높이와 레이어 무게를 들고 높이와 노멀과 광선을 읽으며 붓으로 고친다(올리기, 부드럽게, 평평하게, 노이즈, 레이어 칠하기). Terrain3D 는 조각마다 단계를 골라 틈 없이 그리고 고친 네모만 다시 올린다. TerrainLayerSet 과 TerrainMaterial(PBR), TerrainToonMaterial(툰)은 레이어를 16 개까지 섞고, 높이 기준 섞기와 세 방향 입히기를 켤 수 있다. 충돌과 길 찾기에는 HeightField3D.createFromTerrain(experimental)으로 넘긴다.
+- 나무, 풀, 바위를 많이 뿌려 그리는 기능을 더했다. FoliageData 가 종류와 심은 것을 들고 붓으로 심고 지우고(scatter, erase), 고친 땅에 다시 붙이고(snapToSurface), 바뀐 것을 돌려줘 되돌리며(revertChange), 이진 파일로 읽고 쓴다. 지형만이 아니라 높이를 돌려주는 함수면 어느 면에나 심는다. Foliage3D 는 칸 단위로 골라 종류와 단계와 부분마다 한 번에 그리고, 단계가 바뀔 때 엇갈린 화소로 섞고, 그림자 거리와 바람을 종류마다 준다. 재질은 LitMaterial, UnlitMaterial, 툰을 받고, 불러온 모형은 Foliage3D.createModelParts 로 뿌린다. 풀은 createGrassTuftArrays 와 createCrossPlaneArrays 가 짓는다. 예제 examples/foliage.
+- 그리기 꼴에 isShadowOnly 를 더했다. 몸은 그리지 않고 그림자만 드리운다.
 
 ## 고친 것
 

@@ -1217,6 +1217,7 @@ export class InstanceLayout3D {
 	/**
 	 * @constructor
 	 * @param { Array<object> } attributes - { name, size } 의 배열.
+	 * @param { string } [matrixChunk] - 인스턴스의 모형 행렬을 짓는 GLSL. (엔진 안에서만 쓴다, 기본 빈 글)
 	 */
 	constructor(attributes, matrixChunk = "") {
 		this.#matrixChunk = matrixChunk;

@@ -248,7 +248,7 @@ function readBrushMask(brush, distance) {
 }
 
 //==============================================================================
-// 빈 심은 것 목록.
+// 빈 심은 것 목록 짓기.
 //==============================================================================
 /**
  * @returns { { typeIndexes: Array<number>, ids: Array<number>, values: Array<number> } }
@@ -443,6 +443,9 @@ class SpacingGrid {
 	/** @private */ #nexts = [];
 	/** @private */ #points = [];
 
+	//==============================================================================
+	// 생성. (붓을 덮는 격자, 칸 하나의 크기는 사이의 거리)
+	//==============================================================================
 	constructor(brush, spacing) {
 		const span = brush.radius * 2 + spacing * 2;
 		this.#spacing = spacing;

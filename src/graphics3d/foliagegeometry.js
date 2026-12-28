@@ -1,10 +1,30 @@
 //==============================================================================
+// 풀 메시 도우미. (풀잎 다발과 십자 판, Foliage3D 의 부분이나 보통 메시로 쓴다)
+// - 뿌리가 y 0 이다. (Foliage3D 의 바람이 그 위를 눕힌다)
+// - groundNormal 은 노멀을 땅 쪽(위)으로 맞추는 몫이다. 1 이면 땅과 같은 빛을 받는다.
+//==============================================================================
+
+
+//==============================================================================
 // 포함 모듈 목록.
 //==============================================================================
 const System = globalThis;
 import { Matrix4 } from "../base/matrix4.js";
 import { readRandom, readSineCosine } from "./foliagedata.js";
 import { MeshBuilder, readColorValues } from "./toon/meshbuilder.js";
+
+
+/**
+ * @example <caption>풀 한 포기 그리기</caption>
+ * import { Camera3D, LitMaterial, Matrix4, ToonRenderer, Vector3, createGrassTuftArrays } from "./vanilla.js";
+ * const renderer = new ToonRenderer(document.createElement("canvas").getContext("webgl2"));
+ * const mesh = renderer.createMesh(createGrassTuftArrays({ bladeCount: 16, height: 0.6 }));
+ * const camera = new Camera3D();
+ * camera.lookAt(Vector3.create(0, 0.5, 1.5), Vector3.create(0, 0.3, 0));
+ * renderer.beginFrameWithCamera(camera);
+ * renderer.drawMesh(mesh, Matrix4.createIdentity(), { material: new LitMaterial({ roughnessFactor: 0.9 }) });
+ * renderer.endFrame();
+ */
 
 
 //==============================================================================
