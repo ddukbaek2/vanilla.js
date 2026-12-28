@@ -6,7 +6,7 @@ import { Object } from "../base/object.js";
 import { isResponseSuccess } from "../resource/responsecheck.js";
 import { attachFbxBlendShapes, createFbxMorphChannels } from "./fbxblendshape.js";
 import { applyFbxPivots } from "./fbxpivot.js";
-import { readFbxObjectName, readPropertyVector } from "./fbxproperty.js";
+import { findProperty, readFbxObjectName, readPropertyVector } from "./fbxproperty.js";
 
 
 //==============================================================================
@@ -386,7 +386,7 @@ export class FbxLoader extends Object {
 		const materialById = this.interpretMaterials(objectsNode, propertyConnectionList, textureById);
 		const nodeResult = this.interpretModels(objectsNode, objectConnectionList, geometryById, skinResult.skinDeformerById, materialById);
 		const morphTable = attachFbxBlendShapes(objectsNode, objectConnectionList, geometryById, nodeResult.nodeList);
-		const animationList = this.interpretAnimations(objectsNode, objectConnectionList, propertyConnectionList, nodeResult.nodeIdToIndex, morphTable);
+		const animationList = this.interpretAnimations(objectsNode, objectConnectionList, propertyConnectionList, nodeResult.nodeIdToIndex, morphTable, nodeResult.nodeList);
 
 		const sceneData = {
 			nodeList: nodeResult.nodeList,
@@ -969,9 +969,10 @@ export class FbxLoader extends Object {
 	 * @param { object[] } propertyConnectionList
 	 * @param { Map<number, number> } nodeIdToIndex
 	 * @param { object | null } [morphTable] 블렌드 셰이프 채널의 자리. (interpret 이 준다, 없으면 가중치 채널을 짓지 않는다)
+	 * @param { object[] | null } [nodeList] 노드 목록. (커브가 없는 축이 따를 멈춘 값, 없으면 커브노드가 적은 값이나 0)
 	 * @returns { object[] }
 	 */
-	interpretAnimations(objectsNode, objectConnectionList, propertyConnectionList, nodeIdToIndex, morphTable = null) {
+	interpretAnimations(objectsNode, objectConnectionList, propertyConnectionList, nodeIdToIndex, morphTable = null, nodeList = null) {
 		// 커브 / 커브노드 / 레이어 / 스택 수집.
 		const curveById = new System.Map();
 		const curveNodeById = new System.Map();
@@ -988,7 +989,7 @@ export class FbxLoader extends Object {
 				});
 			}
 			else if (objectNode.name === "AnimationCurveNode") {
-				curveNodeById.set(objectId, { targetNodeId: null, targetProperty: null, targetMorphChannelId: null, curveByChannel: {} });
+				curveNodeById.set(objectId, { targetNodeId: null, targetProperty: null, targetMorphChannelId: null, curveByChannel: {}, defaultByChannel: this.readCurveNodeDefaults(objectNode) });
 			}
 			else if (objectNode.name === "AnimationLayer") {
 				layerIds.push(objectId);
@@ -1044,7 +1045,7 @@ export class FbxLoader extends Object {
 				if (!stack.layerIds.includes(owningLayerId)) {
 					continue;
 				}
-				const channelResult = this.buildAnimationChannel(curveNode, curveById, nodeIdToIndex);
+				const channelResult = this.buildAnimationChannel(curveNode, curveById, nodeIdToIndex, nodeList);
 				if (channelResult) {
 					channelList.push(channelResult.channel);
 					duration = System.Math.max(duration, channelResult.duration);
@@ -1068,9 +1069,10 @@ export class FbxLoader extends Object {
 	 * @param { object } curveNode
 	 * @param { Map<number, object> } curveById
 	 * @param { Map<number, number> } nodeIdToIndex
+	 * @param { object[] | null } [nodeList] 노드 목록. (커브가 없는 축이 따를 멈춘 값)
 	 * @returns { object | null }
 	 */
-	buildAnimationChannel(curveNode, curveById, nodeIdToIndex) {
+	buildAnimationChannel(curveNode, curveById, nodeIdToIndex, nodeList = null) {
 		let path = null;
 		if (curveNode.targetProperty === "Lcl Translation") {
 			path = "translation";
@@ -1103,6 +1105,14 @@ export class FbxLoader extends Object {
 			return null;
 		}
 
+		// 커브가 없는 축은 움직이지 않는다. (커브노드가 적은 d|X 의 값, 없으면 노드의 멈춘 값)
+		const nodeIndex = nodeIdToIndex.get(curveNode.targetNodeId);
+		const node = nodeList !== null ? nodeList[nodeIndex] : undefined;
+		let restVector = [0, 0, 0];
+		if (node !== undefined) {
+			restVector = path === "translation" ? node.translation : path === "rotation" ? node.rotationEulerDegrees : node.scale;
+		}
+		const defaultByChannel = curveNode.defaultByChannel || {};
 		const componentCount = path === "rotation" ? 3 : 3;
 		const times = new System.Float32Array(sortedTimes.length);
 		const values = new System.Float32Array(sortedTimes.length * componentCount);
@@ -1110,13 +1120,13 @@ export class FbxLoader extends Object {
 			times[timeIndex] = sortedTimes[timeIndex] / FBX_TIME_UNIT;
 			for (let channelIndex = 0; channelIndex < 3; ++channelIndex) {
 				const curveId = curveNode.curveByChannel[channelNames[channelIndex]];
-				const sampledValue = this.sampleCurveAtTime(curveId, curveById, sortedTimes[timeIndex]);
+				const sampledValue = this.sampleCurveAtTime(curveId, curveById, sortedTimes[timeIndex], defaultByChannel[channelNames[channelIndex]] ?? restVector[channelIndex]);
 				values[timeIndex * componentCount + channelIndex] = sampledValue;
 			}
 		}
 
 		const channel = {
-			nodeIndex: nodeIdToIndex.get(curveNode.targetNodeId),
+			nodeIndex: nodeIndex,
 			path: path,
 			times: times,
 			values: values,
@@ -1127,23 +1137,43 @@ export class FbxLoader extends Object {
 	}
 
 	//==============================================================================
-	// 커브 시간 샘플링. (선형 보간 — 키 사이)
+	// 커브노드가 적은 축마다의 값 읽기. (Properties70 의 d|X, d|Y, d|Z, 커브가 없는 축이 이 값에 멈춘다)
+	//==============================================================================
+	/**
+	 * @param { object } curveNodeRecord
+	 * @returns { object } 적힌 축만 담은 표. (X, Y, Z)
+	 * @private
+	 */
+	readCurveNodeDefaults(curveNodeRecord) {
+		const defaultByChannel = {};
+		for (const channelName of ["X", "Y", "Z"]) {
+			const property = findProperty(curveNodeRecord, `d|${channelName}`);
+			if (property !== undefined && property.properties.length > 4 && typeof property.properties[4].value === "number") {
+				defaultByChannel[channelName] = property.properties[4].value;
+			}
+		}
+		return defaultByChannel;
+	}
+
+	//==============================================================================
+	// 커브 시간 샘플링. (선형 보간 — 키 사이, 커브나 키가 없으면 처음 값)
 	//==============================================================================
 	/**
 	 * @param { number | undefined } curveId
 	 * @param { Map<number, object> } curveById
 	 * @param { number } keyTime
+	 * @param { number } [defaultValue=0] 커브나 키가 없을 때의 값.
 	 * @returns { number }
 	 */
-	sampleCurveAtTime(curveId, curveById, keyTime) {
+	sampleCurveAtTime(curveId, curveById, keyTime, defaultValue = 0) {
 		if (curveId === undefined) {
-			return 0;
+			return defaultValue;
 		}
 		const curve = curveById.get(curveId);
 		const keyTimes = curve.keyTimes;
 		const keyValues = curve.keyValues;
 		if (keyTimes.length === 0) {
-			return 0;
+			return defaultValue;
 		}
 		if (keyTime <= keyTimes[0]) {
 			return keyValues[0];

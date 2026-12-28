@@ -92,4 +92,19 @@ for (const isScene of [false, true]) {
 	checkJson(await readWarnings(createMorphFbx()), ['블렌드 셰이프 "Blink" 의 사이 셰이프는 읽지 않는다. (마지막 셰이프만 쓴다)'], "사이 셰이프의 알림");
 }
 
+// 커브가 없는 축은 멈춘 값에 머문다. (커브노드가 적은 d|X 의 값이 먼저, 없으면 노드의 값, 0 으로 떨어지지 않는다)
+{
+	const createRecord = (name, values, children = []) => ({ name, properties: values.map((value) => ({ value })), children });
+	const loader = new FbxLoader();
+	const curveById = new Map([[1, { keyTimes: [0, 1], keyValues: [1, 3] }]]);
+	const node = { translation: [1, 2, 3], rotationEulerDegrees: [10, 20, 30], scale: [2, 2, 2] };
+	const readValues = (targetProperty, defaultByChannel) => Array.from(loader.buildAnimationChannel({ targetNodeId: 5, targetProperty, curveByChannel: { Y: 1 }, defaultByChannel }, curveById, new Map([[5, 0]]), [node]).channel.values);
+	checkJson(readValues("Lcl Translation", {}), [1, 1, 3, 1, 3, 3], "이동의 멈춘 축");
+	checkJson(readValues("Lcl Rotation", {}), [10, 1, 30, 10, 3, 30], "회전의 멈춘 축");
+	checkJson(readValues("Lcl Scaling", {}), [2, 1, 2, 2, 3, 2], "크기의 멈춘 축");
+	const defaultByChannel = loader.readCurveNodeDefaults(createRecord("AnimationCurveNode", [402], [createRecord("Properties70", [], [createRecord("P", ["d|X", "Number", "", "A", 7.5])])]));
+	checkJson(defaultByChannel, { X: 7.5 }, "커브노드가 적은 값");
+	checkJson(readValues("Lcl Translation", defaultByChannel), [7.5, 1, 3, 7.5, 3, 3], "커브노드의 값이 먼저");
+}
+
 finish("FBX 블렌드 셰이프와 회전 자리");
