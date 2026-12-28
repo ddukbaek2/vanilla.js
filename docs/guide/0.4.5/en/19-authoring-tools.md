@@ -1,6 +1,6 @@
 # Authoring Tools
 
-This chapter covers how to load the files made by the engine's authoring tools in your game. It walks through UI Editor's `.uiasset.json`, Timeline Editor's `.timeline.json`, Particle Editor's `.vfx.json`, Visual Editor's `.scene.json` and `.prefab.json`, and the Scene Viewer's `.scene3d.json`, and ends with where the outputs of the command-line tools are used. The tool list and where to open each tool are in the "Tools" chapter.
+This chapter covers how to load the files made by the engine's authoring tools in your game. It walks through UI Editor's `.uiasset.json`, Timeline Editor's `.timeline.json`, Particle Editor's `.vfx.json`, Visual Editor's `.scene.json` and `.prefab.json`, and Scene Editor's `.scene3d.json`, and ends with where the outputs of the command-line tools are used. The tool list and where to open each tool are in the "Tools" chapter.
 
 ## Tools and files
 
@@ -10,10 +10,10 @@ This chapter covers how to load the files made by the engine's authoring tools i
 | Timeline Editor | [Open](https://vanillapunch.com/tools/editor/timelineeditor/) | `.timeline.json` (default name `titlecard.timeline.json`) | `Timeline.loadFromUrl`, `loadFromText`, `createFromJsonAsset` |
 | Particle Editor | [Open](https://vanillapunch.com/tools/editor/particleeditor/) | `.vfx.json` (default name `effect.vfx.json`) | `ParticleSystem.applyDescription` |
 | Visual Editor | [Open](https://vanillapunch.com/tools/editor/visualeditor/) | `scenes/*.scene.json`, `prefabs/*.prefab.json` | `new UIDocument().fromJsonText` |
-| Scene Viewer | [Open](https://vanillapunch.com/tools/editor/sceneviewer/) | `.scene3d.json` | `Scene3D.loadFromUrl`, `createFromFiles` ("3D" chapter) |
+| Scene Editor | [Open](https://vanillapunch.com/tools/editor/sceneviewer/) | `.scene3d.json` | `Scene3D.loadFromUrl`, `createFromFiles` ("3D" chapter) |
 
 - Each tool's `tools/<tool name>/<tool name>.html` is a build that bundles the engine into one file, so it works when opened as a file without a server. After changing the source, rebuild it with `node tools/<tool name>/build.mjs`.
-- UI Editor, Timeline Editor, and Particle Editor save by downloading the file through the browser. Visual Editor writes directly into a folder opened with Open Folder in Chromium-based browsers, and downloads in other browsers.
+- UI Editor, Timeline Editor, and Particle Editor save by downloading the file through the browser. In Chromium-based browsers, Visual Editor writes directly into a folder opened with Open Folder, and Scene Editor writes to the file you picked. In other browsers they download.
 - Put the saved files in your game's asset folder and load them as shown below.
 
 ## Loading UI Editor documents
@@ -337,23 +337,60 @@ engine.run(new VisualScene());
 
 In a game, load a file such as `scenes/main.scene.json` with `TextAsset` and pass `textAsset.text`.
 
-## Opening 3D scene files in the Scene Viewer
+## Building 3D scenes in the Scene Editor
 
-The Scene Viewer is a tool that shows one 3D scene file (`.scene3d.json`) and one model file, lets you edit them, and downloads the result as a scene file. It has the engine inside, so it also opens from a file without a server. Opened from a file it cannot read by address, so drop the files onto it. The shape of the scene file and how a game reads it are in the "3D scene files" section of the "3D" chapter.
+The Scene Editor lays out 3D scenes and saves them as scene files (`.scene3d.json`). It has the engine inside, so it also opens from a file without a server. Opened from a file it cannot read by address, so drop the files onto it. The folder and address of the tool keep the name `sceneviewer`. The shape of the scene file and how a game reads it are in the "3D scene files" section of the "3D" chapter.
 
-Address tails choose what to show. All of them are optional.
+![The Scene Editor with the example scene open: hierarchy on the left, the viewport and move gizmo in the middle, the assets panel below, the inspector on the right](../images/tool-scene-editor.webp)
+
+When it opens, pick one of six scene templates: Empty, Studio, Outdoor, Toon, PBR Showroom, or Example.
+
+### Placing objects
+
+- Drag primitives, lights, cameras and models from the assets panel into the viewport. A preview rests on the floor or on other objects, and the object is created where you drop it. Drag a material onto an object to assign it.
+- Drop model files (`.glb`, `.vrm`, binary `.fbx`) on the window. Once imported, a model can be placed many times from the assets panel. If an FBX uses external textures, drop those with it. Textures that are not found are named in the status bar, and the model reloads when you drop them later.
+- A model whose longest side is over 40 or under 0.05 is placed at a power-of-ten scale, and the editor tells you so.
+
+| Key | Action |
+| --- | --- |
+| `W`, `E`, `R` | Move, rotate, scale gizmo |
+| `X` | Toggle local and world axes |
+| `F` | Frame the selection |
+| `End` | Drop onto the object below or the floor |
+| Hold `Ctrl` while dragging | Invert grid, rotation and scale snapping |
+| Hold `V` while dragging | Vertex snapping |
+| Hold `Alt` while dragging the gizmo | Duplicate and move |
+| `Ctrl+D`, `Ctrl+Shift+D` | Duplicate, duplicate again with the same offset |
+| `Ctrl+G` | Group |
+| `Alt` drag, right drag with `W A S D` | Orbit, flythrough |
+| `Tab` | Toggle Edit and View |
+
+On a Mac, `Cmd` also works in place of `Ctrl`. The remaining shortcuts are listed in the tool's Help menu.
+
+- In the hierarchy you drag to change the parent, hide, lock, and rename. Changing the parent keeps the object where it is on screen.
+- The inspector edits the transform, mesh, material and animation of the selection. With nothing selected it shows the scene settings: directional light, ambient, sky, fog, post-processing and outline.
+- Every change can be undone (`Ctrl+Z`) and redone (`Ctrl+Shift+Z`).
+- A scene holds up to eight point and spot lights together.
+
+### Saving
+
+- Chromium-based browsers write over the file you picked first (`Ctrl+S`). Other browsers download the file.
+- Models and textures are not stored in the scene file, so keep them in the same folder. "Save Scene and Models to Folder" in the File menu writes them all at once.
+- Values only the tool uses, such as the lock, go in the `editor` field of the object. The engine keeps that field and does not use it.
+
+### Opening by address
+
+When address tails name a scene or a model, the tool opens in View with the editing panels folded away. Use this to show a scene to your team or to capture the screen with a headless browser.
 
 | Tail | Meaning |
 | --- | --- |
-| `scene` | the address of a scene file, or the name of a default scene (`studio`, `toon`, `realistic`) |
-| `model` | the address of a model. It is put in the empty slot (`isSlot`) of the scene, and in a scene with no slot an object is added for it |
-| `clip`, `time` | the name of the clip to play and the time (seconds) to stop at. Omitted, the model stays in its default pose |
+| `scene` | the address of a scene file, or the name of a template (`empty`, `studio`, `outdoor`, `toon`, `realistic`, `example`) |
+| `model` | the address of a model. It is put in the model slot (`isSlot`) of the scene, and in a scene with no slot an object is added for it |
+| `clip`, `time` | the name of the clip to play and the time (seconds) to stop at. Omitted, the model stays in its bind pose |
 | `lang` | the language of the tool (`ko`, `en`) |
-| `capture` | with `1` it draws on the whole window with no controls. After the models and textures are read and the shaders are built it freezes the picture and sets `window.__sceneReady` to true, and if reading fails it puts the message in `window.__sceneError` |
+| `capture` | with `1` it draws on the whole window with no panels. After the models and textures are read and the shaders are built it freezes the picture and sets `window.__sceneReady` to true, and if reading fails it puts the message in `window.__sceneError` |
 
-- Drag and drop: `.scene3d.json` (with the models and textures it lists, a whole folder also works), `.glb`, `.vrm` and `.fbx` (into the slot, drop the external textures of an FBX with it), `.hdr` (as the environment). Changing to another scene keeps the model you put in.
-- Controls: drag to orbit, right drag or shift drag to pan, wheel and two fingers to zoom, double click or `F` to fit the model. The right panel edits animation, camera field of view, sun, environment, and post-processing.
-- Download: everything you changed is held in the scene document and goes into the downloaded `.scene3d.json`. A team's scene file is made by copying and editing a default scene (`tools/sceneviewer/scenes`).
+In View, drag to orbit, right drag or shift drag to pan, wheel and two fingers to zoom, double click or `F` to fit the model. A model dropped in View goes into the model slot and stays when you change to another scene. A model with animations shows a playback bar at the bottom.
 
 ## Command-line tools
 

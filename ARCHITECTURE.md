@@ -272,6 +272,9 @@ engine.run(scene)  → 기본 폰트 로드 + sceneManager.loadScene(scene) + rA
 
 ```
 mannequin.fbx ──> FbxLoader.parse ──> FBX IR (노드/지오메트리/스킨/머티리얼/애니 원본 구조)
+                  ├── fbxblendshape.js ── 블렌드 셰이프를 코너마다의 모프 타깃과 가중치 클립으로
+                  ├── fbxpivot.js ── 노드의 회전 차례, 앞뒤 회전, 회전과 크기의 중심을 이동, 회전, 크기로 (담기지 않는 것만 보조 노드)
+                  └── fbxproperty.js ── 레코드의 이름과 Properties70 읽기
                                      │
 mannequin_female.glb ──> parseBinary ──> glTF JSON+BIN
                                      │
@@ -396,7 +399,7 @@ Scene3D (scene3d.js) ── 문서(JSON)를 쥐고 엔진 객체를 문서대로
 - 빈 자리(isSlot)의 `fit` 은 모형의 기본 자세를 size 로 맞춰 바닥 가운데를 물체의 자리에 놓는다. 카메라의 `fit` 은 보는 쪽을 두고 거리와 보는 곳을 물체에 맞춘다. 둘과 그림자의 덮는 자리는 기본 자세와 클립 전체의 경계로 셈해, 돌리는 동안 흔들리지 않고 저장했다 다시 읽어도 같다.
 - glTF 2.0 과 같은 뜻: 좌표축, 쿼터니언, 라디안, 선형 색, 세로 시야각(yfov), 스포트라이트의 안팎 각과 창, Lit 재질의 인자. 다른 것: 이름이 겹치지 않아야 한다(부모와 재질을 이름으로 가리킨다), 카메라와 빛은 노드에 붙지 않는 월드 값이다, 바탕색의 알파는 opacity 다, orthographicHeight 는 ymag 의 두 배다, 빛의 세기는 칸델라가 아니라 엔진의 배다(isEnergyNormalized 면 칸델라와 같은 셈).
 - 엔진 씬 안에서는 `attachToView(ToonView3D)`, 캔버스 하나면 `draw()`. 엔진이 있으면 파일에 적지 않은 품질 항목은 엔진의 품질 단계를 따르고, 적은 것(depthRim, screenReflection 처럼 낮은 단계가 끄는 효과까지)은 단계와 상관없이 그린다.
-- 도구: tools/sceneviewer (씬 뷰어, 기본 씬 셋). 예제: examples/scene3d.
+- 도구: tools/sceneviewer (씬 에디터, 씬 템플릿 여섯). 예제: examples/scene3d.
 
 ---
 
