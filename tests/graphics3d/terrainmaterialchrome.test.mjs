@@ -221,6 +221,15 @@ try {
 			result.copiedLevel = readPixel(drawTerrain(smallTerrain), 4, 8)[0];
 			smallTerrain.setMaterial(largeMaterial);
 			result.keptColor = readPixel(drawTerrain(smallTerrain), 4, 8);
+			// 셰이더 글이 같은 두 재질은 프로그램을 나눠 쓸 수 있다. 번갈아 그려도 저마다의 값이다.
+			const twinSet = new TerrainLayerSet(renderer, { layerCount: 9, textureSize: 1 });
+			twinSet.setLayer(0, { color: second });
+			const twinMaterial = new TerrainMaterial(twinSet, { isTriplanar: true, isHeightBlended: true });
+			result.twinColors = [];
+			for (const twin of [twinMaterial, largeMaterial, twinMaterial, largeMaterial]) {
+				smallTerrain.setMaterial(twin);
+				result.twinColors.push(readPixel(drawTerrain(smallTerrain), 4, 8));
+			}
 			result.error = gl.getError();
 			output[colorSpace] = result;
 		}
@@ -255,6 +264,7 @@ for (const [colorSpace, drawn] of Object.entries(result)) {
 	checkColor(drawn.sharedColors[1], drawn.sharedExpected[1], 1, colorSpace + ": 아홉째 레이어");
 	check(drawn.copiedLevel < drawn.sharedExpected[0][0] - 20, colorSpace + ": 사본의 값");
 	checkColor(drawn.keptColor, drawn.sharedExpected[0], 1, colorSpace + ": 사본을 바꿔도 원본은 그대로");
+	drawn.twinColors.forEach((color, index) => checkColor(color, drawn.sharedExpected[1 - index % 2], 1, colorSpace + ": 셰이더 글이 같은 재질을 번갈아 " + index));
 	checkEqual(drawn.error, 0, colorSpace + ": GL 오류 없음");
 }
 finish("지형 재질 크롬");
