@@ -143,6 +143,17 @@ function readFractalNoise(x, z, seed) {
 }
 
 //==============================================================================
+// 담을 수 있는 높이인지. (f32 로 담으므로 f32 의 범위를 넘는 수는 무한이 되어 저장한 파일을 다시 읽지 못한다)
+//==============================================================================
+/**
+ * @param { number } height
+ * @returns { boolean }
+ */
+function isStorableHeight(height) {
+	return System.Number.isFinite(System.Math.fround(height));
+}
+
+//==============================================================================
 // 붓의 값 채우기. (주지 않은 칸은 기본 값, 쓸 수 없는 붓이면 null)
 //==============================================================================
 /**
@@ -310,7 +321,7 @@ export class TerrainData extends Object {
 	 * console.log(terrainData.getHeight(0, 0), terrainData.getHeight(2, 2), terrainData.getHeight(4, 4));
 	 */
 	static createFromHeightSamples(samples, sampleWidth, sampleHeight, sampleMaximum, minimumHeight, maximumHeight, options = {}) {
-		if (!(sampleWidth >= 2) || !(sampleHeight >= 2) || samples.length < sampleWidth * sampleHeight || !(sampleMaximum > 0) || !System.Number.isFinite(minimumHeight) || !System.Number.isFinite(maximumHeight)) {
+		if (!(sampleWidth >= 2) || !(sampleHeight >= 2) || samples.length < sampleWidth * sampleHeight || !(sampleMaximum > 0) || !isStorableHeight(minimumHeight) || !isStorableHeight(maximumHeight)) {
 			return null;
 		}
 		const terrainData = TerrainData.create(options);
@@ -331,7 +342,11 @@ export class TerrainData extends Object {
 				const offset = sampleRow * sampleWidth + sampleColumn;
 				const top = samples[offset] * (1 - blendX) + samples[offset + 1] * blendX;
 				const bottom = samples[offset + sampleWidth] * (1 - blendX) + samples[offset + sampleWidth + 1] * blendX;
-				heights[row * resolution + column] = minimumHeight + (top * (1 - blendZ) + bottom * blendZ) * scale;
+				const height = minimumHeight + (top * (1 - blendZ) + bottom * blendZ) * scale;
+				if (!isStorableHeight(height)) {
+					return null;
+				}
+				heights[row * resolution + column] = height;
 			}
 		}
 		return terrainData;
@@ -550,11 +565,11 @@ export class TerrainData extends Object {
 	 * @param { number } column x 쪽 점 번호.
 	 * @param { number } row z 쪽 점 번호.
 	 * @param { number } height 높이. (미터)
-	 * @returns { { column: number, row: number, columnCount: number, rowCount: number } | null } 바뀐 네모. (밖이거나 유한한 수가 아니면 null)
+	 * @returns { { column: number, row: number, columnCount: number, rowCount: number } | null } 바뀐 네모. (밖이거나 f32 로 담을 수 있는 유한한 수가 아니면 null)
 	 */
 	setHeight(column, row, height) {
 		const resolution = this.#resolution;
-		if (!(column >= 0 && column < resolution && row >= 0 && row < resolution) || !System.Number.isFinite(height)) {
+		if (!(column >= 0 && column < resolution && row >= 0 && row < resolution) || !isStorableHeight(height)) {
 			return null;
 		}
 		this.#heights[row * resolution + column] = height;
@@ -592,11 +607,16 @@ export class TerrainData extends Object {
 	/**
 	 * @param { { column: number, row: number, columnCount: number, rowCount: number } } region 네모.
 	 * @param { ArrayLike<number> } heights 줄마다 이어 담은 높이.
-	 * @returns { { column: number, row: number, columnCount: number, rowCount: number } | null } 바뀐 네모. (격자를 벗어나거나 수가 모자라면 쓰지 않고 null)
+	 * @returns { { column: number, row: number, columnCount: number, rowCount: number } | null } 바뀐 네모. (격자를 벗어나거나 수가 모자라거나 f32 로 담을 수 있는 유한한 수가 아닌 높이가 있으면 쓰지 않고 null)
 	 */
 	writeHeights(region, heights) {
 		if (!this.isRegionInside(region, this.#resolution) || heights.length < region.columnCount * region.rowCount) {
 			return null;
+		}
+		for (let index = 0; index < region.columnCount * region.rowCount; ++index) {
+			if (!isStorableHeight(heights[index])) {
+				return null;
+			}
 		}
 		for (let row = 0; row < region.rowCount; ++row) {
 			const offset = (region.row + row) * this.#resolution + region.column;
@@ -1169,7 +1189,7 @@ export class TerrainData extends Object {
 	 */
 	levelHeights(brush, targetHeight) {
 		const values = readBrush(brush);
-		if (values === null || !System.Number.isFinite(targetHeight)) {
+		if (values === null || !isStorableHeight(targetHeight)) {
 			return null;
 		}
 		const strength = clampUnit(values.strength);
@@ -1275,7 +1295,7 @@ export class TerrainData extends Object {
 	}
 
 	//==============================================================================
-	// 붓이 닿는 점마다 높이 바꾸기.
+	// 붓이 닿는 점마다 높이 바꾸기. (새 높이가 f32 의 범위를 넘는 점은 그대로 둔다)
 	//==============================================================================
 	/**
 	 * @param { object } brush 붓.
@@ -1297,7 +1317,10 @@ export class TerrainData extends Object {
 				const mask = readBrushMask(values, column * cellWidth - values.x, row * cellDepth - values.z);
 				if (mask > 0) {
 					const index = row * resolution + column;
-					this.#heights[index] = readNextHeight(this.#heights[index], mask, column, row);
+					const nextHeight = readNextHeight(this.#heights[index], mask, column, row);
+					if (isStorableHeight(nextHeight)) {
+						this.#heights[index] = nextHeight;
+					}
 				}
 			}
 		}
