@@ -23,6 +23,8 @@ const MAXIMUM_DISTANCE_ITERATIONS = 48;
 const MAXIMUM_CAST_ITERATIONS = 48;
 // 쓸기가 맞닿았다고 보는 남은 거리의 비율. (목표 거리에 대한)
 const CAST_TOLERANCE = 0.0000001;
+// 사면체가 납작하다고 보는 높이의 제곱. (가장 먼 점까지의 거리의 제곱에 대한 비율, 반올림 오차의 백 배쯤)
+const FLAT_TETRAHEDRON_TOLERANCE = 1e-28;
 // 이미 닿은 채 옮길 때, 다가가는 속력이 옮기는 빠르기의 이 비율을 넘어야 막는다.
 export const MOVER_APPROACH = 0.000001;
 // 사면체의 네 면. (면마다 세 점과 맞은편 점)
@@ -141,11 +143,13 @@ export function computeTriangleBarycentric(aX, aY, aZ, bX, bY, bZ, cX, cY, cZ, t
 
 //==============================================================================
 // 심플렉스에서 원점에 가장 가까운 부분만 남기기. (넷이 원점을 감싸면 넷 그대로)
+// - 네 점이 한 평면이면(상자의 면끼리 마주 본 때) 안팎을 가를 수 없어 네 면을 모두 견준다. 반올림 오차의 부호를 믿으면 가까운 면을 건너뛴다.
 //==============================================================================
 /**
  * @param { DistanceWork3D } work
+ * @param { number } largestSquared 지금까지 본 가장 먼 점까지의 거리의 제곱.
  */
-function reduceSimplex(work) {
+function reduceSimplex(work, largestSquared) {
 	const points = work.points;
 	if (work.count === 1) {
 		work.weights[0] = 1;
@@ -201,7 +205,8 @@ function reduceSimplex(work) {
 		const normalZ = (bX - aX) * (cY - aY) - (bY - aY) * (cX - aX);
 		const originSide = -(normalX * aX + normalY * aY + normalZ * aZ);
 		const oppositeSide = normalX * (points[opposite * 3] - aX) + normalY * (points[opposite * 3 + 1] - aY) + normalZ * (points[opposite * 3 + 2] - aZ);
-		if (originSide * oppositeSide > 0) {
+		const isFlat = oppositeSide * oppositeSide <= FLAT_TETRAHEDRON_TOLERANCE * largestSquared * (normalX * normalX + normalY * normalY + normalZ * normalZ);
+		if (!isFlat && originSide * oppositeSide > 0) {
 			continue;
 		}
 		computeTriangleBarycentric(aX, aY, aZ, bX, bY, bZ, cX, cY, cZ, work.barycentric);
@@ -339,7 +344,7 @@ export function computeDistance(verticesA, vertexCountA, verticesB, vertexCountB
 		work.count = slot + 1;
 		largestSquared = System.Math.max(largestSquared, newX * newX + newY * newY + newZ * newZ);
 
-		reduceSimplex(work);
+		reduceSimplex(work, largestSquared);
 		if (work.count === 4) {
 			isOverlapped = true;
 			break;
@@ -352,9 +357,14 @@ export function computeDistance(verticesA, vertexCountA, verticesB, vertexCountB
 			closestY += work.weights[index] * work.points[index * 3 + 1];
 			closestZ += work.weights[index] * work.points[index * 3 + 2];
 		}
+		const previousSquared = closestSquared;
 		closestSquared = closestX * closestX + closestY * closestY + closestZ * closestZ;
 		if (closestSquared <= 1e-22 * largestSquared) {
 			isOverlapped = true;
+			break;
+		}
+		if (iteration > 0 && closestSquared >= previousSquared) {
+			// 더 가까워지지 않으면 남은 것은 반올림 오차다.
 			break;
 		}
 
